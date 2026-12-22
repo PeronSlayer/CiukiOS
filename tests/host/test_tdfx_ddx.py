@@ -174,6 +174,12 @@ class TdfxDdx(unittest.TestCase):
         print(f'tdfx i686: {len(objects)} port objects, {len(exported)} tdfx_port_* exports, no FPU/SIMD, '
               'glue links to the port only')
 
+    def test_upstream_reset(self):
+        binary = self.build('reset', 64, 'tdfx_ddx_test.c')
+        done = subprocess.run([str(binary), '--reset'], capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr[-4000:])
+        self.assertIn('0 failures', done.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

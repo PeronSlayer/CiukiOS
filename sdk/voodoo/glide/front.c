@@ -7,11 +7,9 @@
  * the kernel's CM_VOODOO_QUERY (voodoo_wire.h; the board's identity and
  * Glide's own detection, what grGlideInit runs) names the board, that DLL
  * is loaded, and each export of this DLL (dll.py's generated table: the union of the two
- * builds' exports) jumps to the function of the same name there. Without a
- * board, or for a name the loaded build lacks, the export is a stub of the
- * same stack size that returns 0 (FXFALSE, no boards; 0.0 for the float
- * functions), as a Glide DLL without hardware answers grSstQueryBoards and
- * grSstQueryHardware.
+ * builds' exports) jumps to the function of the same name there. A missing
+ * library or export raises a noncontinuable loader exception in the calling
+ * process; it never supplies a fabricated result for an original API.
  *
  * fx-hlupd12u: without a board the DLL does not load at all. Windows 9x had
  * GLIDE2X.DLL/GLIDE3X.DLL only where a 3dfx kit had installed its board
@@ -31,7 +29,7 @@
  * question at any time. Trial upd12u boot 84 (S3 Savage/IX): the front
  * loaded, gldrv\3dfxgl.dll bound to the stubs, and Half-Life's game start
  * failed after its mode change instead of at the driver's load. The stubs
- * stay for a board whose build is missing or lacks a name. */
+ * are replaced by explicit loader exceptions for missing libraries/names. */
 #include <stdint.h>
 #include <string.h>
 #ifdef CIUKI_MESA_PE
@@ -47,6 +45,8 @@ typedef unsigned long cg_dword;
 __declspec(dllimport) void *__stdcall LoadLibraryA(const char *);
 __declspec(dllimport) void *__stdcall GetProcAddress(void *, const char *);
 __declspec(dllimport) int __stdcall FreeLibrary(void *);
+__declspec(dllimport) void __stdcall RaiseException(uint32_t, uint32_t, uint32_t, const uintptr_t *);
+__declspec(dllimport) void __stdcall ExitProcess(uint32_t);
 
 extern const unsigned cg_front_count;
 extern const char *const cg_front_names[];
@@ -76,7 +76,9 @@ static uint32_t board(void)
     a.action = CIUKI_R3D_DRM;
     a.kind = CIUKI_DRM_CONTROL;
     a.token = CIUKI_DRM_VOODOO_TOKEN;
-    a.resource = CM_VOODOO_QUERY;
+    /* Select the original chip library before it loads its INI file. A
+     * default DAC search here would reject a custom-only DAC in DllMain. */
+    a.resource = CM_VOODOO_IDENTITY;
     a.bytes = sizeof(info);
     a.address = (uint32_t)(uintptr_t)&info;
     int32_t e = (int32_t)cg_front_gate(CIUKI_SYS_W32, (uint32_t)(uintptr_t)&a, (uint32_t)sizeof(a), 0);
@@ -88,6 +90,19 @@ static void *chip;
 static volatile int resolved;
 static uint32_t attached;   /* the board DLL_PROCESS_ATTACH found */
 extern void *const cg_front_resolvers[];
+/* Each generated fallback thunk supplies its export index and cannot
+ * return. Match the loader's missing-library/name failure instead of
+ * pretending that a board-specific extension succeeded. */
+void cg_front_unavailable(unsigned index)
+{
+    const char *dll = attached == 1u ? CG_FRONT_API "-voodoo1.dll" : CG_FRONT_API "-voodoo2.dll";
+    uintptr_t details[2] = {(uintptr_t)(index < cg_front_count ? cg_front_names[index] : "?"), (uintptr_t)dll};
+    uint32_t status = chip ? 0xc0000139u : 0xc0000135u;
+    RaiseException(status, 1u, chip ? 2u : 1u, chip ? details : details + 1);
+    /* A broken/unexpected exception handler must not resume a missing API. */
+    ExitProcess(status);
+    __builtin_trap();
+}
 /* The first call of any export: load the board's DLL (outside the loader's
  * DllMain), fill every slot, return the called export's target. */
 void *cg_front_resolve(unsigned index)

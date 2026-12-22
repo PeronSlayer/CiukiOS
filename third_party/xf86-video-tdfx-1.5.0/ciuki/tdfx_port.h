@@ -115,4 +115,16 @@ int tdfx_port_palette(struct xddx *, unsigned first, unsigned count, const uint8
  * they establish. -ETIMEDOUT: the engine did not drain (fault latched). */
 int tdfx_port_fifo_release(struct xddx *);
 int tdfx_port_fifo_reclaim(struct xddx *);
+/* Original ResetFifo, without a mode change. The caller must hold the
+ * presenter and invalidate every 3D context before reusing its memory.
+ * Failed reset retains leases and the fault; no in-flight draw is replayed. */
+int tdfx_port_reset_fifo(struct xddx *);
+/* A FIFO borrower must preserve the desktop context before it can change
+ * destinations, clips or the Y origin. Private, presenter-owned checkpoint. */
+struct tdfx_engine_context {
+    uint32_t misc0;
+    uint32_t registers[26];
+};
+int tdfx_port_engine_context(struct xddx *, struct tdfx_engine_context *);
+int tdfx_port_reset_fifo_to(struct xddx *, const struct tdfx_engine_context *);
 #endif

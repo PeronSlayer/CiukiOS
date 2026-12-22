@@ -9,7 +9,7 @@
 #include "../drivers/video/drm/drm.h"
 struct wire_job {
     struct ciuki_w32_render3d_args args;
-    uint32_t process, refs;
+    uint32_t process, refs, epoch;
     void *data;
     bool queued, done, cancelled;
     int error;
@@ -18,6 +18,12 @@ struct wire_job {
      * poll entry, the job taken and its completion (submit_steps). */
     uint64_t t_entry, t_queued, t_poll, t_taken, t_done;
 };
+/* Kernel-only identity of requests copied before an owner's explicit reset
+ * retirement. The display generation remains unchanged across that reset.
+ * Saturation closes the route instead of ever reusing an old identity. */
+static uint32_t request_epoch=1;
+static bool request_current(uint32_t epoch)
+{ return epoch!=UINT32_MAX && epoch==__atomic_load_n(&request_epoch,__ATOMIC_ACQUIRE); }
 /* fx-q3cpu round 2 (lead decision 2026-11-21 item 2): where a DRM control's
  * wall time goes, per second for the lease's process, so a hardware run
  * separates the steps a Linux DRM ioctl does not have (the worker hand-off)
@@ -530,6 +536,16 @@ extern bool render3d_native_pending(void) __attribute__((weak));
  * that asked the owner before its section still sees an admission another
  * caller found in progress during its poll. */
 static uint32_t admission_marks;
+void render3d_service_revoked(struct render3d_service *s)
+{
+    if (!s || s!=service) return;
+    uint32_t flags=irq_save();
+    uint32_t epoch=__atomic_load_n(&request_epoch,__ATOMIC_RELAXED);
+    if (epoch!=UINT32_MAX) __atomic_store_n(&request_epoch,epoch+1,__ATOMIC_RELEASE);
+    caps_snapshot=(struct ciuki_r3d_caps){0};
+    admission_generation=s->generation; admission_marks++;
+    irq_restore(flags);
+}
 static bool admission_pending(void)
 {
     bool pending=render3d_native_pending && render3d_native_pending();
@@ -840,6 +856,7 @@ void w32_render3d_poll(void)
         j->t_poll=poll_entry; j->t_taken=submit_tsc();
         struct process *p=proc_find(j->process);
         int e=j->cancelled || !p || p->state!=PROC_LIVE ? -ECANCELED : 0;
+        if (!e && !request_current(j->epoch)) e=-EIO;
         int kept=0;
         if (!e) {
             /* c23: a parked service serves only its kept client. */
@@ -975,7 +992,7 @@ static int user_write(void *ctx,uint32_t address,const void *src,uint32_t bytes)
  * copy fails); before round 5 nothing was copied back and the replies a
  * family writes into its record (unichrome ALLOCMEM, nouveau, i810 and
  * mga) never reached the caller. */
-static uint32_t direct_control(struct proc_thread *t,struct ciuki_w32_render3d_args *a,uint64_t t_entry)
+static uint32_t direct_control(struct proc_thread *t,struct ciuki_w32_render3d_args *a,uint64_t t_entry,uint32_t epoch)
 {
     uint32_t pid=t->process->pid;
     struct drm_user_copy user={t->process->memory,user_read,user_write};
@@ -1008,7 +1025,7 @@ static uint32_t direct_control(struct proc_thread *t,struct ciuki_w32_render3d_a
         uint64_t t_held=submit_tsc();
         /* c23: a kept client's request moves with the frame (service_current)
          * and, without a live lease, goes to its device (kept_dispatch). */
-        int st=service_current();
+        int st=request_current(epoch) ? service_current() : -EIO;
         int kept=st<0 ? st : kept_route(pid,a,st);
         if (kept<0) e=kept;
         else if (kept) {
@@ -1057,7 +1074,7 @@ static uint32_t direct_control(struct proc_thread *t,struct ciuki_w32_render3d_a
  * wait_unlocked releases the reservation), so a vblank wait never holds up
  * the display worker or another thread's CONTROL. */
 static void wait_unlocked(void *ctx) { (void)ctx; service_leave(); }
-static uint32_t direct_wait_vblank(struct proc_thread *t,struct ciuki_w32_render3d_args *a)
+static uint32_t direct_wait_vblank(struct proc_thread *t,struct ciuki_w32_render3d_args *a,uint32_t epoch)
 {
     uint32_t pid=t->process->pid;
     struct ciuki_drm_wait_vblank w;
@@ -1066,7 +1083,7 @@ static uint32_t direct_wait_vblank(struct proc_thread *t,struct ciuki_w32_render
         service_enter();
         /* c23: a kept client's wait names its current generation; while its
          * device is away or its window unpublished there is no vblank. */
-        int st=service_current();
+        int st=request_current(epoch) ? service_current() : -EIO;
         int kept=st<0 ? st : kept_route(pid,a,st);
         if (kept) { service_leave(); e=kept<0 ? kept : -EAGAIN; }
         else e=drm_wait_vblank(service,pid,a,&w,wait_unlocked,0);
@@ -1080,13 +1097,13 @@ static uint32_t direct_wait_vblank(struct proc_thread *t,struct ciuki_w32_render
  * caller's is read. Short: the whole call holds the service reservation. */
 static int ages_dispatch(void *s,uint32_t pid,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes,const struct fb_device *fb)
 { (void)bytes; (void)fb; return drm_ages(s,pid,a,data); }
-static uint32_t direct_ages(struct proc_thread *t,struct ciuki_w32_render3d_args *a)
+static uint32_t direct_ages(struct proc_thread *t,struct ciuki_w32_render3d_args *a,uint32_t epoch)
 {
     struct ciuki_drm_ages g={0};
     int e=a->bytes!=sizeof(g) ? -EINVAL : 0;
     if (!e) {
         service_enter();
-        int st=service_current();   /* c23, as direct_wait_vblank */
+        int st=request_current(epoch) ? service_current() : -EIO; /* c23, as direct_wait_vblank */
         int kept=st<0 ? st : kept_route(t->process->pid,a,st);
         e=kept<0 ? kept : kept ? -EAGAIN :
           display_present_drm_live(t->process->pid,a->token,a->generation) ?
@@ -1110,6 +1127,7 @@ uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args 
     if (hangdiag_note_3d) hangdiag_note_3d(); /* fx-hangdiag: phase stamp only, before the timed section */
     uint32_t routed;
     if (display_addin_route && display_addin_route(t,a,&routed)) return routed;
+    uint32_t epoch=__atomic_load_n(&request_epoch,__ATOMIC_ACQUIRE);
     uint64_t t_entry=submit_tsc();
     if (!render3d_wire_valid(a) || (a->action!=CIUKI_R3D_PRESENT && a->bytes &&
         (!a->address || (uint64_t)a->address+a->bytes>UINT32_MAX))) { a->error=EINVAL; return 0; }
@@ -1119,11 +1137,11 @@ uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args 
         a->error=EACCES;return 0;
     }
     if (a->action==CIUKI_R3D_DRM && (a->kind==CIUKI_DRM_CONTROL_REF || a->kind==CIUKI_DRM_CONTROL))
-        return direct_control(t,a,t_entry);
+        return direct_control(t,a,t_entry,epoch);
     if (a->action==CIUKI_R3D_DRM && a->kind==CIUKI_DRM_WAIT_VBLANK)
-        return direct_wait_vblank(t,a);
+        return direct_wait_vblank(t,a,epoch);
     if (a->action==CIUKI_R3D_DRM && a->kind==CIUKI_DRM_AGES)
-        return direct_ages(t,a);
+        return direct_ages(t,a,epoch);
     bool prepared=false;
     if ((a->action==CIUKI_R3D_OPEN || (a->action==CIUKI_R3D_DRM && a->kind==CIUKI_DRM_OPEN)) && render3d_native_prepare) {
         int e=render3d_native_prepare();
@@ -1172,6 +1190,7 @@ uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args 
              * selection points and keeps an open session), never a record
              * without features that the provider would take as the target's
              * verdict. Read-only: no preparation, no qualification start. */
+            if (!request_current(epoch)) { a->error=EIO; a->result=0; return 0; }
             if (busy || unpublished) { a->error=EBUSY; a->result=0; return 0; }
             int e=ua_write(t->process->memory,a->address,&out,sizeof(out));
             a->error=e<0 ? (uint32_t)-e : 0; a->result=!e;
@@ -1208,7 +1227,7 @@ uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args 
     void *arena=j->data; uint32_t capacity=j->capacity;
     if (!capacity) arena=0;
     memset(j,0,sizeof(*j)); j->data=arena; j->capacity=capacity;
-    j->args=*a; j->process=t->process->pid; j->refs=1; j->t_entry=t_entry;
+    j->args=*a; j->process=t->process->pid; j->refs=1; j->t_entry=t_entry; j->epoch=epoch;
     t->cleanup=cleanup; t->operation=j;
     bool output=a->action==CIUKI_R3D_QUERY || a->action==CIUKI_R3D_READ ||
         (a->action==CIUKI_R3D_DRM && (a->kind==CIUKI_DRM_QUERY || a->kind==CIUKI_DRM_OPEN || a->kind==CIUKI_DRM_READ ||

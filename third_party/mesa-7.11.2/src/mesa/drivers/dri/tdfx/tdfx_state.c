@@ -1034,12 +1034,12 @@ static void tdfxDDDrawBuffer( struct gl_context *ctx, GLenum mode )
 
    switch ( ctx->DrawBuffer->_ColorDrawBufferIndexes[0] ) {
    case BUFFER_FRONT_LEFT:
-      fxMesa->DrawBuffer = fxMesa->ReadBuffer = GR_BUFFER_FRONTBUFFER;
+      fxMesa->DrawBuffer = GR_BUFFER_FRONTBUFFER;
       fxMesa->new_state |= TDFX_NEW_RENDER;
       FALLBACK( fxMesa, TDFX_FALLBACK_DRAW_BUFFER, GL_FALSE );
       break;
    case BUFFER_BACK_LEFT:
-      fxMesa->DrawBuffer = fxMesa->ReadBuffer = GR_BUFFER_BACKBUFFER;
+      fxMesa->DrawBuffer = GR_BUFFER_BACKBUFFER;
       fxMesa->new_state |= TDFX_NEW_RENDER;
       FALLBACK( fxMesa, TDFX_FALLBACK_DRAW_BUFFER, GL_FALSE );
       break;
@@ -1056,7 +1056,21 @@ static void tdfxDDDrawBuffer( struct gl_context *ctx, GLenum mode )
 
 static void tdfxDDReadBuffer( struct gl_context *ctx, GLenum mode )
 {
-   /* XXX ??? */
+   tdfxContextPtr fxMesa = TDFX_CONTEXT(ctx);
+   (void) mode;
+   FLUSH_BATCH( fxMesa );
+   /* main/buffers.c has already selected the read renderbuffer. Colour
+    * span locks use that renderbuffer too, independently of DrawBuffer. */
+   switch (ctx->ReadBuffer->_ColorReadBufferIndex) {
+   case BUFFER_FRONT_LEFT:
+      fxMesa->ReadBuffer = GR_BUFFER_FRONTBUFFER;
+      break;
+   case BUFFER_BACK_LEFT:
+      fxMesa->ReadBuffer = GR_BUFFER_BACKBUFFER;
+      break;
+   default:
+      break;  /* GL_NONE has no readable colour attachment. */
+   }
 }
 
 

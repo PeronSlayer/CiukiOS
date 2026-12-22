@@ -74,6 +74,20 @@ for _x87_index, _x87_opcode in enumerate(("fsts", "fstps", "fstl", "fstpl", "fst
                                          "fistl", "fistpl", "fistpll", "fbstp", "fnstcw", "fnstsw", "fnstenv",
                                          "fnsave", "fnstenv", "fnsave", "fisttps", "fisttpl", "fisttpll")):
     FPU_ALLOWED_PER_FUNCTION[f"fpu_x87_store_eval.op{_x87_index}"] = {_x87_opcode}
+# fx-tdfxfin Part 11: the memory-source twin (arch/x87_load.asm) for the
+# trapped user windows of vm/user_trap.c, admitted label by label in the
+# same way; SSE/MMX stay forbidden there too.
+FPU_ALLOWED_PER_FUNCTION.update({
+    "fpu_x87_load_eval": {"fnsave", "frstor"},
+    "fpu_x87_load_eval.done": {"fnsave", "frstor"},
+})
+for _x87_index, _x87_opcode in enumerate(("fadds", "fmuls", "fcoms", "fcomps", "fsubs", "fsubrs", "fdivs", "fdivrs",
+                                         "faddl", "fmull", "fcoml", "fcompl", "fsubl", "fsubrl", "fdivl", "fdivrl",
+                                         "fiaddl", "fimull", "ficoml", "ficompl", "fisubl", "fisubrl", "fidivl",
+                                         "fidivrl", "fiadds", "fimuls", "ficoms", "ficomps", "fisubs", "fisubrs",
+                                         "fidivs", "fidivrs", "flds", "fldl", "fldt", "fildl", "filds", "fildll",
+                                         "fbld", "fldcw", "fldenv", "fldenv", "frstor", "frstor")):
+    FPU_ALLOWED_PER_FUNCTION[f"fpu_x87_load_eval.op{_x87_index}"] = {_x87_opcode}
 
 
 def frame_flags(source: Path) -> list[str]:
@@ -839,7 +853,8 @@ MODULES = [
      "recipes": ["drivers/video/i740/build.py", "drivers/video/intelddx/build.py"],
      "prebuilt": ["i915", "intel_uxa", "i810_drm"]},
     {"name": "VOODOO.CKM", "class": "addin",
-     "sources": ["drivers/video/voodoo/voodoo_hw.c", "drivers/video/voodoo/voodoo_verify.c", "drivers/video/voodoo/voodoo_owner.c", "drivers/video/voodoo/driver.c", "drivers/video/voodoo/module.c"]},
+     "sources": ["drivers/video/voodoo/voodoo_verify.c", "drivers/video/voodoo/voodoo_owner.c", "drivers/video/voodoo/driver.c", "drivers/video/voodoo/module.c"],
+     "private_recipes": ["drivers/video/voodoo/build.py"]},
     {"name": "VMSVGA.CKM", "class": "display",
      "sources": ["drivers/video/vmwaresvga/engine.c", "drivers/video/vmwaresvga/driver.c", "drivers/video/vmwaresvga/io.c", "drivers/video/vmwaresvga/ddx.c", "drivers/video/vmwaresvga/vmwaresvga3d.c", "drivers/video/vmwaresvga/vmwaresvga3d_owner.c", "drivers/video/vmwaresvga/vmwgfx_owner.c", "drivers/video/vmwaresvga/module.c"],
      "recipes": ["drivers/video/vmwaresvga/ddx/build.py"],
@@ -1192,6 +1207,10 @@ def build_modules(out: Path, obj: Path, ident: dict, kernel_objects=None, work: 
         for recipe_path in spec.get("recipes", ()):      # fx-xddxinteg round 4: the family's DDX port
             objects.append(module_port_object(recipe_path, mobj, server_dir=obj,
                 nv61_link="nouveau61" in (prebuilt or {})))
+        # A private add-in library uses the same checked compile/localize
+        # primitive, without joining the DDX/shared-server recipe registry.
+        for recipe_path in spec.get("private_recipes", ()):
+            objects.append(module_port_object(recipe_path, mobj, server_dir=obj))
         for key in spec.get("prebuilt", ()):            # fx-kmod K2: combined DRI1/Linux objects, staged modules
             if prebuilt is None or key not in (prebuilt or {}):
                 if key in ("nouveau61", "i915", "intel_uxa"):   # behind NOUVEAU61_LINK / I915_LINK
@@ -1585,7 +1604,9 @@ def main(argv: list[str] | None = None) -> int:
                         "s3legacy/driver.c", "s3legacy/platform.c", "s3trio64/engine.c", "s3virge/driver.c", "s3virge/ddx.c",
                         "i810/memory.c")] +
                     # fx-voodoo12 round 2: the Voodoo Graphics/Voodoo2 owner and its binding
-                    [SRC / "drivers/video/voodoo" / name for name in ("voodoo_hw.c", "voodoo_verify.c", "voodoo_owner.c", "driver.c")] +
+                    # (VOODOO.CKM). voodoo_hw.c is built only by the module's private recipe
+                    # (drivers/video/voodoo/build.py, fx-tdfxfin part 5), never into VMM.ELF.
+                    [SRC / "drivers/video/voodoo" / name for name in ("voodoo_verify.c", "voodoo_owner.c", "driver.c")] +
                     [SRC / "drivers/video/drm" / name for name in ("drm.c", "dri1_irq.c", "dri1_irq_kernel.c", "shared_map.c")] +
                     [SRC / "drivers/video/linuxdrm" / name for name in ("adapter.c", "kernel.c", "irq_kernel.c", "firmware_kernel.c", "agp_kernel.c", "stolen_kernel.c", "native_ddx.c", "native_vm_kernel.c")] +
                     [SRC / "drivers/video/xddx" / name for name in ("services.c", "agp_kernel.c", "vga_mode.c", "vgahw.c", "resources.c", "dri1.c")] +

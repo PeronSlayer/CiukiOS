@@ -144,6 +144,10 @@ void fs_lock_released(fs_lock *l) {
 void fs_assert_io_unlocked(void) {
     for (unsigned i=0;i<held_count;i++) if (held[i].rank/256==1 || held[i].rank/256==3) abort();
 }
+/* fx-tdfxfin Part 14 (review r2 finding 1): the filesystem locks this
+ * thread holds. In the kernel each one is a preemption hold (fs_port.h
+ * fs_lock_take -> kpreempt_hold), which this host model does not keep. */
+unsigned fs_host_locks_held(void) { return held_count; }
 #endif
 static fs_calendar_clock calendar;
 void fs_set_calendar_clock(fs_calendar_clock clock) { calendar=clock; }

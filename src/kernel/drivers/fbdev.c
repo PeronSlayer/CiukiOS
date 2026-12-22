@@ -4112,6 +4112,17 @@ static bool batch_recovery(void *arg)
     batch_recovery_active=true; batch_recovery_task=g_current;
     int e=batch_sync(arg);
     if (b->reply.flags&CIUKI_FENCE_PARTIAL_DIRTY) {
+        /* A family may have completed its upstream reset while settling the
+         * failed operation. Keep the failed receipt and damage unchanged;
+         * recovery authorizes future batches, never replay of this one. */
+        if (video_cache_epoch < INT32_MAX && acceleration && acceleration->recover_engine && acceleration->capabilities &&
+            !acceleration->recover_engine(acceleration->ctx) &&
+            !batch_sync(arg) && acceleration->capabilities(acceleration->ctx)) {
+            video_cache_epoch++;
+            batch_cursor_shape=false;
+            batch_recovery_active=false; batch_recovery_task=NULL;
+            return true;
+        }
         accel_block();
         if (adapter && adapter->quarantine) adapter->quarantine("batch completion failure");
         /* stop is also the authoritative cursor disable. Quarantine by itself

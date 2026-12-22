@@ -59,6 +59,13 @@ int render3d_native_init(struct render3d_service *s,const struct render3d_host *
  * contexts or discard their attachments, fences or presentation authority. */
 int render3d_native_refresh(struct render3d_service *s)
 {
+    if (s && s->quarantined && s->backend && s->backend->recover_service) {
+        struct display_binding_ref ref;
+        if (!display_driver_enter(&ref)) return -ENODEV;
+        int error=s->backend->recover_service(s,s->device);
+        display_driver_leave(&ref);
+        if (error) return error;
+    }
     if (!s || s->backend || s->queued || s->busy || s->quarantined || s->ram_bytes) return 0;
     for (unsigned i=0;i<R3D_CONTEXTS;i++) if (s->contexts[i].live) return 0;
     struct display_binding_ref ref;

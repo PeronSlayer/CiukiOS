@@ -53,10 +53,12 @@ UBSAN = '--ubsan' in sys.argv
 if UBSAN:
     sys.argv.remove('--ubsan')
 recipe = runpy.run_path(str(ROOT / 'sdk/voodoo/mesa/build.py'))
+# fx-tdfxfin Part 11: the kernel's trapped-LFB path for the i386 sessions
+trap = runpy.run_path(str(ROOT / 'tests/host/user_trap_build.py'))
 ARCHIVE_SHA256 = 'ba7b9cdbde5856c265d7b74bcbda49a24462b7917c49c520c127b1282e9b8fbb'
 SAN = ['-fsanitize=address,undefined', '-fno-sanitize-recover=undefined', '-fno-omit-frame-pointer']
-# The upstream Glide units' two UBSan exclusions (tests/host/test_voodoo_glide.py GLIDE_SAN).
-GLIDE_SAN = ['-fno-sanitize=shift,bounds']
+# The upstream Glide units' UBSan exclusions (tests/host/test_voodoo_glide.py GLIDE_SAN).
+GLIDE_SAN = ['-fno-sanitize=shift,bounds,alignment']
 # Mesa 6.2.1's own per-context leaks, upstream code unchanged: fxDDTexDel
 # (drivers/glide/fxddtex.c:457-474) returns before _mesa_delete_texture_object
 # for objects without driver data, which the core's default and proxy texture
@@ -135,7 +137,22 @@ class VoodooMesa(unittest.TestCase):
         folder = OUT / 'pe'
         archives = recipe['build'](folder, 'pe', ('sst1', 'cvg'), False, 4, True)
         for chip, (name, device, _) in recipe['CHIPS'].items():
-            dll = recipe['link_pe'](folder, chip, archives, [recipe['glide_archive'](folder, 'pe', chip)])
+            glide = recipe['glide_archive'](folder, 'pe', chip)
+            # ini.c includes its reusable original-source implementation.
+            # Check every external it defines against all companion libraries;
+            # archive extraction must not conceal a duplicate definition.
+            members = [archives['core'], archives['fx-' + chip], archives['glue-' + chip], glide]
+            symbols = run(['llvm-nm', '--defined-only', '--extern-only', '--format=posix', *members]).stdout
+            names = re.findall(r'^_?(cg_ini_\w+|cm_voodoo_ini_\w+|cm_voodoo_sst1_getenv)\s+[A-Z]\s', symbols, re.M)
+            want_ini = ('cg_ini_parse', 'cg_ini_destroy', 'cg_ini_get', 'cg_ini_source', 'cg_ini_detect', 'cg_ini_run',
+                        'cg_ini_has_dac', 'cg_ini_manufacturer', 'cg_ini_device',
+                        'cg_ini_hardware_detect', 'cg_ini_hardware_default_detect',
+                        'cg_ini_hardware_default_program', 'cg_ini_hardware_run',
+                        'cm_voodoo_ini_get', 'cm_voodoo_ini_reset', 'cm_voodoo_ini_configuration')
+            self.assertEqual(sorted(names), sorted(want_ini + (('cm_voodoo_sst1_getenv',) if chip == 'sst1' else ())),
+                             (chip, names))
+            print(f'{chip}: nm original INI external symbols each defined once across Mesa core/fx/glue/Glide archives', flush=True)
+            dll = recipe['link_pe'](folder, chip, archives, [glide])
             self.assertEqual(dll.name, name + '.dll')
             exports = run(['llvm-readobj', '--coff-exports', dll]).stdout
             names = sorted(re.findall(r'Name: (\S+)', exports))
@@ -155,6 +172,7 @@ class VoodooMesa(unittest.TestCase):
             run(['clang', '-m32', '-O1', '-g', *SAN, '-std=c17', '-D_DEFAULT_SOURCE', '-Wall', '-Wextra', '-Werror',
                  '-Wno-unused-parameter', '-I', ROOT, '-I', ROOT / 'src/kernel/include', '-c', VOODOO / name, '-o', obj])
             objs.append(obj)
+        objs += trap['objects'](folder, SAN, f'trap_{chip}_')       # fx-tdfxfin Part 11: the trapped LFB
         test = folder / f'voodoo_mesa_test_{chip}.o'
         run(['clang', '-m32', '-O1', '-g', *SAN, '-std=gnu17', '-D_GNU_SOURCE', '-Wall', '-Wextra', '-Werror',
              '-Wno-unused-function', '-Wno-missing-field-initializers', '-isystem', MESA / 'include',
@@ -165,6 +183,14 @@ class VoodooMesa(unittest.TestCase):
         run(['clang', '-m32', *SAN, test, *objs, '-Wl,--start-group', archives['glue-' + chip],
              archives['fx-' + chip], archives['core'], glide, '-Wl,--end-group', '-lm', '-lpthread', '-o', binary])
         return binary
+
+    def test_4a_host_registry_fixture_builds(self):
+        # Compiling/linking is supported in the sandbox. Never hide a
+        # broken host recipe behind the i386 runtime skip below.
+        for chip in ('sst1', 'cvg'):
+            binary = self._registry_binary(chip)
+            self.assertTrue(binary.is_file())
+            print(chip + ': complete i386 registry fixture compiled/linked; no adapter execution', flush=True)
 
     @unittest.skipIf(os.environ.get("CIUKI_SKIP_I386") == "1", "i386 Mesa sessions: lead reruns outside sandbox")
     def test_5_triangle(self):
@@ -224,6 +250,13 @@ class VoodooMesa(unittest.TestCase):
                             VOODOO / 'voodoo_verify.c', VOODOO / 'voodoo_hw.c', ROOT / 'sdk/gallium/platform/pe_math.c'):
                     obj = stage / (src.stem + '.obj')
                     extra = ['-Wno-#warnings'] if src.parent.name == 'platform' else []
+                    # voodoo_hw.c compiles the original INI interpreter in its
+                    # kernel view (third_party/glide3x/ciuki/ini.c includes
+                    # ciuki/kernel.h, Linux errno numbers) inside this Win32
+                    # test program, whose CRT headers (Wine msvcrt errno.h)
+                    # number ENOSYS differently; the kernel unit keeps its own.
+                    if src.name == 'voodoo_hw.c':
+                        extra = ['-Wno-macro-redefined']
                     run(flags + extra + [f'-DCIUKI_VOODOO_CHIP_DEVICE={device}', '-c', src, '-o', obj])
                     objs.append(obj)
                 crt = sorted(n for n in profiles._undefined_imports(objs) if '@' not in n and n in allowed)
@@ -283,6 +316,7 @@ class VoodooMesa(unittest.TestCase):
             run(['clang', '-m32', '-O1', '-g', *SAN, '-std=c17', '-D_DEFAULT_SOURCE', '-Wall', '-Wextra', '-Werror',
                  '-Wno-unused-parameter', '-I', ROOT, '-I', ROOT / 'src/kernel/include', '-c', VOODOO / name, '-o', obj])
             objs.append(obj)
+        objs += trap['objects'](folder, SAN, f'trap_reg_{chip}_')   # fx-tdfxfin Part 11: the trapped LFB
         test = folder / f'voodoo_mesa_registry_test_{chip}.o'
         run(['clang', '-m32', '-O1', '-g', *SAN, '-std=gnu17', '-D_GNU_SOURCE', '-Wall', '-Wextra', '-Werror',
              '-Wno-unused-function', '-Wno-missing-field-initializers', '-isystem', MESA / 'include',

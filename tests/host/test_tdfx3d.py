@@ -52,7 +52,10 @@ class Tdfx3dTests(unittest.TestCase):
             for scenario in ('h3-success', 'h5-success', 'h3-forced', 'h5-forced', 'h3-retained', 'h5-marker', 'h5-clear',
                              'h5-map', 'h5-activate', 'h5-pin', 'h5-inventory', 'h5-fault',
                              'h3-format', 'h5-noopt', 'h5-2dloss', 'h5-fifo', 'h5-delayed',
-                             'h5-pixels', 'h3-pixels', 'h5-ddx', 'h3-ddx', 'h5-v4', 'h5-v5', 'h5-banshee',
+                             'h5-pixels', 'h3-pixels', 'h5-ddx', 'h3-ddx', 'h5-v4', 'h5-v5', 'h5-reset',
+                             'h5-reset-recover', 'h5-reset-recover-ddx', 'h5-reset-restore', 'h5-banshee',
+                             'h3-reset-recover', 'h3-banshee-reset-recover',
+                             'h5-reset-parked', 'h3-reset-parked', 'h3-banshee-reset-parked',
                              'h3-banshee', 'h3-velocity'):
                 subprocess.run([str(binary), scenario], check=True)
 

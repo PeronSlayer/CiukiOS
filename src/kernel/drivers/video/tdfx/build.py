@@ -20,7 +20,7 @@ XDDX = runpy.run_path(str(HERE.parent / "xddx/build.py"))
 # "if DRI" sources (tdfx_dri.c): no X DRI extension in CiukiOS.
 UPSTREAM = ("tdfx_accel.c", "tdfx_dga.c", "tdfx_driver.c", "tdfx_hwcurs.c", "tdfx_io.c", "tdfx_priv.c",
             "tdfx_sli.c", "tdfx_video.c")
-GENERATED = ("tdfx_driver.c",)
+GENERATED = ("tdfx_driver.c", "tdfx_priv.c")
 PORT = ("tdfx_port.c",)
 EXPORTS = "tdfx_port_*"
 ALLOWED_UNDEFINED = XDDX["ALLOWED_UNDEFINED"]
@@ -28,6 +28,11 @@ ALLOWED_UNDEFINED = XDDX["ALLOWED_UNDEFINED"]
 
 def sources():
     files = [(DDX / "ciuki/gen" / n) if n in GENERATED else (DDX / "upstream/src" / n) for n in UPSTREAM]
+    # fx-tdfxops: complete VSA-100 routines from Glide's non-DRI board
+    # driver, with the kernel authority adapter (private tdfx_port_* API).
+    glide = ROOT / "third_party/glide3x/ciuki"
+    files += [glide / "gen/napalm_upstream.c", glide / "napalm.c",
+              glide / "gen/napalm_pack_upstream.c", glide / "napalm_pack.c"]
     return XDDX["sources"](files + [DDX / "ciuki" / n for n in PORT])
 
 

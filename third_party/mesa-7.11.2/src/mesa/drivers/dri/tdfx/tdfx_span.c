@@ -64,32 +64,36 @@
 #define HW_WRITE_LOCK()							\
    tdfxContextPtr fxMesa = TDFX_CONTEXT(ctx);				\
    GrLfbInfo_t info;							\
+   GrBuffer_t spanBuffer = ((driRenderbuffer *) rb)->backBuffer ?     \
+      GR_BUFFER_BACKBUFFER : GR_BUFFER_FRONTBUFFER;                 \
    FLUSH_BATCH( fxMesa );						\
    UNLOCK_HARDWARE( fxMesa );						\
    LOCK_HARDWARE( fxMesa );						\
    info.size = sizeof(GrLfbInfo_t);					\
-   if (fxMesa->Glide.grLfbLock(GR_LFB_WRITE_ONLY, fxMesa->DrawBuffer,	\
+   if (fxMesa->Glide.grLfbLock(GR_LFB_WRITE_ONLY, spanBuffer,	\
 			       LFB_MODE, GR_ORIGIN_UPPER_LEFT, FXFALSE,	\
 			       &info)) {
 
 #define HW_WRITE_UNLOCK()						\
-      fxMesa->Glide.grLfbUnlock( GR_LFB_WRITE_ONLY, fxMesa->DrawBuffer );\
+      fxMesa->Glide.grLfbUnlock( GR_LFB_WRITE_ONLY, spanBuffer );\
    }
 
 
 #define HW_READ_LOCK()							\
    tdfxContextPtr fxMesa = TDFX_CONTEXT(ctx);				\
    GrLfbInfo_t info;							\
+   GrBuffer_t spanBuffer = ((driRenderbuffer *) rb)->backBuffer ?     \
+      GR_BUFFER_BACKBUFFER : GR_BUFFER_FRONTBUFFER;                 \
    FLUSH_BATCH( fxMesa );						\
    UNLOCK_HARDWARE( fxMesa );						\
    LOCK_HARDWARE( fxMesa );						\
    info.size = sizeof(GrLfbInfo_t);					\
-   if ( fxMesa->Glide.grLfbLock( GR_LFB_READ_ONLY, fxMesa->ReadBuffer,	\
+   if ( fxMesa->Glide.grLfbLock( GR_LFB_READ_ONLY, spanBuffer,	\
                    LFB_MODE, GR_ORIGIN_UPPER_LEFT, FXFALSE, &info ) )	\
    {
 
 #define HW_READ_UNLOCK()						\
-      fxMesa->Glide.grLfbUnlock( GR_LFB_READ_ONLY, fxMesa->ReadBuffer );\
+      fxMesa->Glide.grLfbUnlock( GR_LFB_READ_ONLY, spanBuffer );\
    }
 
 

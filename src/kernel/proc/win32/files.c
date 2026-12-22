@@ -1043,6 +1043,11 @@ static __attribute__((noinline)) bool cached_handle_call(struct proc_thread *t, 
 #endif
   struct ua_pin pin;
   uint8_t buffer[W32_CACHED_READ];
+  /* fx-tdfxfin Part 14 (review r2 finding 1): this path copies to the
+   * caller under the namespace lock; a buffer in a display add-in's trapped
+   * window (the grLfbLock pointer, ciuki/uaddr.h ua_trap_set) takes the
+   * complete path, which copies it with the lock released. */
+  if (read && ua_trap_overlap(p->memory, a->buffer, a->bytes)) return false;
   if (read) {
     cost_switch(cost, COST_PIN);
     int pinned = ua_pin(p->memory, &pin, a->buffer, a->bytes, true);
@@ -1759,8 +1764,17 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
       /* Only legacy read-only providers still need their volume window.
        * FAT reads use the pinned identity/private view, with no drive hold
        * across data transfer, read-ahead planning or copying to the caller. */
+      uint32_t lock_mask = d->node->ro ? vfs_drive_mask(d->node->drive) : 0;
+      /* fx-tdfxfin Part 14 (review r2 finding 1): a buffer in a display
+       * add-in's trapped window (the grLfbLock pointer) is copied by the
+       * board an operand at a time, with preemption points between bounded
+       * runs that a held lock would disable. Each chunk's copy then runs
+       * with the namespace lock released; the file position and offset stay
+       * under it (file_io_locked), and a file's synchronous calls stay
+       * serialized by its relay turn (win32_relay_active). */
+      bool bounce = a->bytes && ua_trap_overlap(p->memory, a->buffer, a->bytes);
       cost_switch(cost, COST_ADMIT);
-      vfs_lock(s->vfs, d->node->ro ? vfs_drive_mask(d->node->drive) : 0);
+      vfs_lock(s->vfs, lock_mask);
       cost_switch(cost, COST_OTHER);
       if (write && system_node(d->node)) e=-EACCES;
       do {
@@ -1768,16 +1782,22 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
         if (chunk > n)
           chunk = n;
         cost_switch(cost, COST_COPY);
-        if (!e && write && chunk)
+        if (!e && write && chunk) {
+          if (bounce) vfs_unlock(s->vfs);
           e = copy_from_user(buffer, a->buffer + total, chunk);
+          if (bounce) { cost_switch(cost, COST_ADMIT); vfs_lock(s->vfs, lock_mask); }
+        }
         cost_switch(cost, COST_OTHER);
         size_t copied = 0;
         if (!e)
           e = file_io_locked(d, buffer, chunk, write, positioned, offset + total, &copied);
         cost_switch(cost, COST_COPY);
-        if (!write && copied &&
-            copy_to_user(a->buffer + total, buffer, (uint32_t)copied))
-          e = -EFAULT;
+        if (!write && copied) {
+          if (bounce) vfs_unlock(s->vfs);
+          if (copy_to_user(a->buffer + total, buffer, (uint32_t)copied))
+            e = -EFAULT;
+          if (bounce) { cost_switch(cost, COST_ADMIT); vfs_lock(s->vfs, lock_mask); }
+        }
         cost_switch(cost, COST_OTHER);
         total += (uint32_t)copied;
         if (e || copied < chunk)

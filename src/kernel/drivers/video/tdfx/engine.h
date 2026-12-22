@@ -6,6 +6,7 @@
 #ifndef CIUKI_TDFX_ENGINE_H
 #define CIUKI_TDFX_ENGINE_H
 #include <ciuki/display_driver.h>
+#include "../../../../../third_party/glide3x/ciuki/napalm_pack.h"
 
 /* The register window the platform maps: I/O registers, command FIFO/AGP
  * registers (80000h), 2D (100000h) and the first 3D page (200000h). */
@@ -38,12 +39,27 @@ struct tdfx_engine {
      * request runs until reclaim. */
     int (*fifo_release)(struct tdfx_engine *);
     int (*fifo_reclaim)(struct tdfx_engine *);
-    /* fx-tdfxall: VSA-100 dies on the board (1, 2 or 4), each proven out of
-     * SLI/AA by the 2D owner's read-only topology check (driver.c). Only the
-     * master die (function 0) is driven, as xf86-video-tdfx 1.5.0
-     * (TDFXFindChips numChips=1) and Glide3x h5 DRI (linhwc.c numChips=1)
-     * drive it; 0 in owners that do not report it. */
+    /* VSA-100 dies on the board (1, 2 or 4). driver.c owns independent
+     * slave register/framebuffer decodes and assignment rollback. Mesa's
+     * virtual DRI screen uses them for split-scanline SLI; the DDX keeps
+     * the desktop on the master. Zero in owners without topology. */
     unsigned dies;
+    /* Owned, independent die interfaces. Offscreen begin/end runs only
+     * while the presenter has lent the DDX FIFO. Slave aliases cover the
+     * same card offsets as the master's claimed 3D heap. */
+    const struct tdfx_napalm_io *board_io;
+    volatile uint8_t *die_vram[4];
+    int (*sli_begin)(struct tdfx_engine *);
+    int (*sli_end)(struct tdfx_engine *);
+    int (*sli_idle)(struct tdfx_engine *);
+    int (*sli_masks)(unsigned, unsigned, uint32_t, uint32_t [4]);
+    int (*sli_gather)(const struct tdfx_napalm_gather *, uint16_t *, size_t);
+    int (*sli_pack)(const struct tdfx_napalm_pixels *, enum tdfx_napalm_format, bool, void *, uint32_t, size_t);
+    int (*aa_plan)(const struct tdfx_napalm_aa_request *, struct tdfx_napalm_aa_plan *);
+    int (*aa_gather)(const struct tdfx_napalm_sample_gather *, uint16_t *, size_t, unsigned *);
+    /* Changes before reset invalidates every borrower's old state, even
+     * when reset itself fails. Display generation and mode remain unchanged. */
+    uint32_t reset_epoch;
 };
 void tdfx_engine_quarantine(struct tdfx_engine *, const char *);
 int tdfx_cursor_check(const struct accel_ops *, uint64_t, bool (*)(void *), void *);

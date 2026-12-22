@@ -17,6 +17,7 @@ struct client {
     struct tdfx_mesa_owner *owner;
     struct tdfx_mesa_config config;
     struct tdfx_mesa *verifier;
+    bool started, aa_configured;
 };
 static void *allocate(void *ctx, size_t n) { struct client *c = ctx; return c->service->host.alloc(c->service->host.ctx, n); }
 static void deallocate(void *ctx, void *p) { struct client *c = ctx; c->service->host.free(c->service->host.ctx, p); }
@@ -35,11 +36,13 @@ static int live(const struct client *c)
 {
     return c->owner->ready && c->owner->generation == c->service->generation ? 0 : -13;
 }
+#include "mesa_sli.h"
 static int submit(void *ctx, const uint32_t *w, uint32_t n)
 {
     struct client *c = ctx;
     int e = live(c);
-    if (!e) e = c->owner->submit(c->owner->ctx, &c->config, w, n);
+    c->started = true;
+    if (!e) e = sli_active(c) ? sli_submit_client(c, w, n) : c->owner->submit(c->owner->ctx, &c->config, w, n);
     if (e && !refusal(e)) quarantine(c);
     return e;
 }
@@ -84,6 +87,8 @@ static int open_device(struct render3d_service *s, const struct ciuki_w32_render
     struct tdfx_mesa_config c;
     int e = tdfx_mesa_layout(o->device, a->width, a->height, a->format, a->levels, s->heap_first, s->heap_end, &c);
     if (e) return e;
+    c.samples = c.samples_per_chip = 1;
+    c.sli_count = o->chips > 1 ? o->chips : 1;
     *i = (struct ciuki_drm_info){.version = CIUKI_DRM_VERSION, .driver = CM_TDFX_DRIVER, .chipset = o->device,
         .generation = s->generation, .width = c.width, .height = c.height, .color_bits = c.color_bits,
         .depth_bits = c.depth_bits, .heap_first = s->heap_first, .heap_bytes = s->heap_end - s->heap_first,
@@ -123,11 +128,66 @@ static int close_device(void *ctx)
     if (s->backend->unreserve) s->backend->unreserve(s->device);
     return 0;
 }
+static int configure_aa(struct client *c, struct cm_tdfx_aa *a)
+{
+    if (a->version != 1 || a->force_old > 1 || a->legacy_offsets > 1) return -22;
+    if (a->jitter.present >> CM_TDFX_JITTER_COUNT) return -22;
+    for (unsigned i = 0; i < CM_TDFX_JITTER_COUNT; i++)
+        if (a->jitter.value[i] > 127u || (!(a->jitter.present & (1u << i)) && a->jitter.value[i])) return -22;
+    if (c->started || c->aa_configured) return -16;
+    if (!tdfx_mesa_napalm(c->config.device) || !c->owner->aa_plan || !c->owner->resolve ||
+        !c->owner->sli_enter || !c->owner->sli_leave || !c->owner->sli_submit || !c->owner->chip_memory) return -95;
+    struct tdfx_napalm_aa_request request = {.chips = sli_chips(c), .samples = a->samples,
+        .force_old = a->force_old, .legacy_offsets = a->legacy_offsets,
+        .ctx = &a->jitter, .jitter = cm_tdfx_jitter_get};
+    struct tdfx_napalm_aa_plan plan;
+    int e = c->owner->aa_plan(&request, &plan);
+    if (e) return e;
+    /* Check actual masks before changing storage. No silent sample
+     * reduction, including the corrected four-chip forceOldAA path. */
+    for (unsigned y = 0; y < 256; y++) {
+        unsigned samples = 0;
+        for (unsigned chip = 0; chip < request.chips; chip++)
+            if ((y & (plan.sli[chip]&255u)) == ((plan.sli[chip] >> 8)&255u)) samples += plan.samples_per_chip;
+        if (samples != request.samples) return -95;
+    }
+    struct tdfx_mesa_config k = c->config;
+    k.samples = request.samples; k.sli_count = plan.sli_count; k.samples_per_chip = plan.samples_per_chip;
+    k.force_old = request.force_old; k.legacy_offsets = request.legacy_offsets;
+    k.jitter = a->jitter;
+    if (plan.secondary) {
+        uint32_t front = page_up(k.color_pitch*k.height), tiled = k.buffer_bytes;
+        uint64_t needed = (uint64_t)front + 2ull*tiled + 3u*4096u;
+        if (needed + 1024u*1024u > k.texture_bytes) return -12;
+        k.texture_bytes -= (uint32_t)needed;
+        k.second_front = k.texture+k.texture_bytes+4096u;
+        k.second_back = k.second_front+front+4096u;
+        k.second_depth = k.second_back+tiled+4096u;
+    }
+    struct tdfx_mesa_host h = {.ctx = c, .alloc = allocate, .free = deallocate, .submit = submit, .idle = idle};
+    struct tdfx_mesa *verifier = tdfx_mesa_create(&h, &k);
+    if (!verifier) return -12;
+    tdfx_mesa_destroy(c->verifier);
+    c->verifier = verifier; c->config = k; c->aa_configured = true;
+    *a = (struct cm_tdfx_aa){.version = 1, .samples = k.samples, .force_old = k.force_old,
+        .legacy_offsets = k.legacy_offsets, .texture_bytes = k.texture_bytes,
+        .front = k.second_front, .back = k.second_back, .depth = k.second_depth, .jitter = k.jitter};
+    return 0;
+}
 static int control(void *ctx, struct ciuki_w32_render3d_args *a, void *data, uint32_t bytes)
 {
     struct client *c = ctx;
     if (a->format) return -22;
     int e = live(c);
+    if (!e && a->resource == CM_TDFX_TOPOLOGY) {
+        if (!data || bytes != sizeof(struct cm_tdfx_topology)) return -22;
+        *(struct cm_tdfx_topology *)data = (struct cm_tdfx_topology){1, sli_chips(c), 1, c->config.samples};
+        return 0;
+    }
+    if (!e && a->resource == CM_TDFX_CONFIGURE_AA) {
+        if (!data || bytes != sizeof(struct cm_tdfx_aa)) return -22;
+        return configure_aa(c, data);
+    }
     return e ? e : tdfx_mesa_control(c->verifier, a->resource, data, bytes);
 }
 /* Packed rows of one attachment (device.c spans: width * bytes per pixel)
@@ -142,9 +202,22 @@ static int transfer(void *ctx, uint32_t plane, uint32_t at, void *data, uint32_t
     if (at % row || bytes % row || at / row > k->height || bytes / row > k->height - at / row) return -22;
     int e = live(c);
     if (e) return e;
+    c->started = true;
+    if (!write && plane != CIUKI_DRM_DEPTH && k->samples > 1) {
+        size_t pixels = (size_t)k->width*(bytes/row);
+        uint16_t *components = allocate(c, pixels*8u);
+        if (!components) return -12;
+        e = c->owner->resolve(c->owner->ctx, k, plane, 0, at/row, k->width, bytes/row,
+            components, pixels*8u, data, row);
+        deallocate(c, components);
+        if (e && !refusal(e)) quarantine(c);
+        return e;
+    }
     unsigned char *p = data;
     for (uint32_t y = at / row, end = (at + bytes) / row; y < end; y++, p += row) {
-        if (plane == CIUKI_DRM_FRONT) e = c->owner->memory(c->owner->ctx, k->front + y * k->color_pitch, p, row, write);
+        if (sli_active(c)) e = sli_row(c, plane != CIUKI_DRM_FRONT,
+            plane == CIUKI_DRM_FRONT ? k->front : plane == CIUKI_DRM_BACK ? k->back : k->depth, 0, y, p, row, write);
+        else if (plane == CIUKI_DRM_FRONT) e = c->owner->memory(c->owner->ctx, k->front + y * k->color_pitch, p, row, write);
         else {
             uint32_t base = plane == CIUKI_DRM_BACK ? k->back : k->depth;
             for (uint32_t x = 0; !e && x < row; x += 128u - (x & 127u)) {
@@ -278,6 +351,45 @@ static int convert_rects(struct client *c, const struct fb_device *fb, unsigned 
     deallocate(c, stage);
     return e;
 }
+static int sli_present_rects(struct client *c, const struct fb_device *fb, uint32_t plane,
+                             const uint32_t (*rect)[6], unsigned count)
+{
+    if (!fb->mapped || fb->windowed || !c->owner->resolve) return -95;
+    unsigned cpp = c->config.color_bits/8u;
+    if (fb->pitch < (uint64_t)fb->width*cpp || (uint64_t)fb->pitch*fb->height > fb->size) return -22;
+    for (unsigned i = 0; i < count; i++) {
+        const uint32_t *r = rect[i];
+        if (!r[4] || !r[5] || r[0] > c->config.width || r[4] > c->config.width-r[0] ||
+            r[1] > c->config.height || r[5] > c->config.height-r[1] ||
+            r[2] > fb->width || r[4] > fb->width-r[2] || r[3] > fb->height || r[5] > fb->height-r[3]) return -22;
+    }
+    if (!count) {
+        uint8_t byte;
+        return c->owner->chip_memory(c->owner->ctx, 0, c->config.front, &byte, 1, 0);
+    }
+    unsigned conversion = cpp == 2 ? drm_frame_conversion(fb, false) : 0;
+    for (unsigned i = 0; i < count; i++) {
+        const uint32_t *r = rect[i];
+        size_t pixels = (size_t)r[4]*r[5];
+        uint16_t *components = allocate(c, pixels*8u);
+        uint8_t *stage = allocate(c, pixels*cpp);
+        if (!components || !stage) {
+            if (components) deallocate(c, components);
+            if (stage) deallocate(c, stage);
+            return -12;
+        }
+        int e = c->owner->resolve(c->owner->ctx, &c->config, plane, r[0], r[1], r[4], r[5],
+                                  components, pixels*8u, stage, r[4]*cpp);
+        if (!e && conversion) {
+            const uint32_t moved[1][6] = {{0, 0, r[2], r[3], r[4], r[5]}};
+            e = drm_convert_copy(fb, stage, r[4]*cpp, pixels*cpp, moved, 1, conversion);
+        } else if (!e) for (uint32_t y = 0; y < r[5]; y++)
+            memcpy(fb->mapped+(r[3]+y)*fb->pitch+r[2]*cpp, stage+(size_t)y*r[4]*cpp, r[4]*cpp);
+        deallocate(c, stage); deallocate(c, components);
+        if (e) { if (!refusal(e)) quarantine(c); return e; }
+    }
+    return 0;
+}
 /* The swap already copied the back buffer to the client's front buffer
  * (grDRIBufferSwap); PRESENT copies that front buffer to the leased desktop
  * with the same 2D screen-to-screen blit, generated by the kernel. */
@@ -290,6 +402,7 @@ static int present(void *ctx, const struct fb_device *fb)
     if (!fb || fb->generation != c->owner->generation || fb->bpp != k->color_bits || fb->width < k->width ||
         fb->height < k->height || !c->owner->scanout_pitch) return -13;
     const uint32_t rect[1][6] = {{0, 0, 0, 0, k->width, k->height}};
+    if (sli_active(c)) return sli_present_rects(c, fb, CIUKI_DRM_FRONT, rect, 1);
     unsigned mode = k->color_bits == 16 ? drm_frame_conversion(fb, false) : DRM_CONVERT_NONE;
     if (mode) return convert_rects(c, fb, mode, CIUKI_DRM_FRONT, k->color_pitch | (3u << 16), rect, 1);
     return blit_rects(c, k->width, k->height, k->front, k->color_pitch | ((k->color_bits == 32 ? 5u : 3u) << 16), rect, 1);
@@ -316,6 +429,7 @@ static int present_window(void *ctx, const struct fb_device *fb, uint32_t plane,
     uint32_t format = k->color_bits == 32 ? 5u : 3u;
     uint32_t rect[R3D_WINDOW_BOXES][6];
     unsigned count = drm_window_rects(w, rect);
+    if (sli_active(c)) return sli_present_rects(c, fb, plane, rect, count);
     unsigned mode = k->color_bits == 16 ? drm_frame_conversion(fb, false) : DRM_CONVERT_NONE;
     if (mode && count)   /* fx-gpuhist round 26: the conversion is the copy (no box: the idle proof below) */
         return convert_rects(c, fb, mode, plane, plane == CIUKI_DRM_BACK ? k->tile_stride | (format << 16) :

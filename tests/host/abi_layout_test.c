@@ -4,6 +4,32 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ciuki/abi.h>
+#include "../../src/kernel/drivers/video/voodoo/voodoo_wire.h"
+_Static_assert(CM_VOODOO_LFB_ACCESS == 0x63u, "private individual LFB command");
+_Static_assert(CM_VOODOO_LFB_LOAD == 0u, "private LFB load operation");
+_Static_assert(CM_VOODOO_LFB_STORE == 1u, "private LFB store operation");
+_Static_assert(sizeof(struct cm_voodoo_lfb_access) == 16u, "private LFB access size");
+_Static_assert(__builtin_offsetof(struct cm_voodoo_lfb_access, offset) == 0u, "private LFB byte offset");
+_Static_assert(__builtin_offsetof(struct cm_voodoo_lfb_access, bytes) == 4u, "private LFB access width");
+_Static_assert(__builtin_offsetof(struct cm_voodoo_lfb_access, operation) == 8u, "private LFB operation");
+_Static_assert(__builtin_offsetof(struct cm_voodoo_lfb_access, value) == 12u, "private LFB value/reply");
+_Static_assert(CM_VOODOO_LFB_TRAP == 0x64u, "private trapped LFB range command");
+_Static_assert(CM_VOODOO_LFB_CHECK == 0x65u, "private trapped LFB retirement check (fx-tdfxfin Part 13, no record)");
+_Static_assert(CM_VOODOO_LFB_TRAP_BYTES == 0x400000u, "trapped LFB range: the 4 MiB aperture");
+_Static_assert(sizeof(struct cm_voodoo_lfb_trap) == 12u, "trapped LFB range record size");
+_Static_assert(__builtin_offsetof(struct cm_voodoo_lfb_trap, address) == 0u, "trapped range user address");
+_Static_assert(__builtin_offsetof(struct cm_voodoo_lfb_trap, bytes) == 4u, "trapped range bytes");
+_Static_assert(__builtin_offsetof(struct cm_voodoo_lfb_trap, enable) == 8u, "trapped range enable");
+_Static_assert(CM_VOODOO_GAMMA_VALUE == 0x5du, "private original gamma command");
+_Static_assert(CM_VOODOO_GAMMA_SCALAR == 0u, "private original scalar gamma");
+_Static_assert(CM_VOODOO_GAMMA_RGB == 1u, "private original RGB gamma");
+_Static_assert(sizeof(struct cm_voodoo_gamma_value) == 140u, "private gamma record size");
+_Static_assert(__builtin_offsetof(struct cm_voodoo_gamma_value, kind) == 0u, "gamma entry kind");
+_Static_assert(__builtin_offsetof(struct cm_voodoo_gamma_value, value_bits) == 4u, "gamma binary64 values");
+_Static_assert(sizeof(((struct cm_voodoo_gamma_value *)0)->value_bits) == 24u, "three binary64 gamma values");
+_Static_assert(__builtin_offsetof(struct cm_voodoo_gamma_value, setting_bytes) == 28u, "gamma setting lengths");
+_Static_assert(__builtin_offsetof(struct cm_voodoo_gamma_value, table) == 44u, "gamma loaded table reply");
+_Static_assert(__builtin_offsetof(struct cm_voodoo_gamma_value, settings) == 140u, "gamma copied settings");
 _Static_assert(CIUKI_SYS_BLOCK_JOB == 108u, "block job syscall");
 _Static_assert(CIUKI_BLOCK_JOB_VERSION == 1u, "block job VERSION");
 _Static_assert(CIUKI_BLOCK_JOB_START == 0u, "block job START");

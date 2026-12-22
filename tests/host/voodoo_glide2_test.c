@@ -10,6 +10,7 @@
  * the Glide 2 entry points: grSstQueryHardware, grSstWinOpen (FxBool),
  * GrVertex triangles, grSstIdle, the Glide 2 GrTexInfo, LFB locks (raw and
  * through the pixel pipeline), grLfbReadRegion, grBufferSwap. */
+#include "voodoo_transport.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +19,7 @@
 #include "glue.h"
 #include "voodoo_model.h"
 #include "../../src/kernel/drivers/video/voodoo/voodoo_owner.h"
+#include "user_trap_host.h"
 
 #if defined(CIUKI_GLIDE_CVG)
 #define CHIP_CVG 1
@@ -34,18 +36,18 @@ static int failures;
 static struct vm m;
 static struct voodoo_owner owner;
 static int acquires, releases, last_error;
-static unsigned commands[16];
+static unsigned commands[32];
 static uint64_t open_fifo_violations;
 static int desk_acquire(void *c) { (void)c; acquires++; return 0; }
 static void desk_release(void *c) { (void)c; releases++; }
 static int transport(unsigned command, void *record, uint32_t bytes)
 {
     void *k = NULL;
-    if (command >= 0x50u && command < 0x60u) commands[command - 0x50u]++;
+    if (command >= 0x50u && command < 0x70u) commands[command - 0x50u]++;
     if (bytes) { k = malloc(bytes); memcpy(k, record, bytes); }
-    if (command == CM_VOODOO_OPEN) m.check = 0;
-    int e = voodoo_owner_control(&owner, PID, command, k, bytes);
-    if (command == CM_VOODOO_OPEN && !e) { m.check = 1; open_fifo_violations = m.fifo_violations; }
+    if ((command == CM_VOODOO_OPEN || command == CM_VOODOO_OPEN_VIDEO || command == CM_VOODOO_OPEN_INI)) m.check = 0;
+    int e = voodoo_host_control(&owner, PID, command, k, bytes);
+    if ((command == CM_VOODOO_OPEN || command == CM_VOODOO_OPEN_VIDEO || command == CM_VOODOO_OPEN_INI) && !e) { m.check = 1; open_fifo_violations = m.fifo_violations; }
     if (bytes) { memcpy(record, k, bytes); free(k); }
     if (e && !last_error) {
         last_error = e;
@@ -91,9 +93,10 @@ static void vertex(GrVertex *v, float x, float y)
 static void scenario_session(void)
 {
     vm_init(&m, CHIP_CVG, DAC_ICS, CHIP_CVG ? 4 : 2, CHIP_CVG ? 2 : 1, 2, CHIP_CVG ? 2 : 0);
-    struct voodoo_io io = {&m, vm_cfg_read, vm_cfg_write, vm_read, vm_write, vm_write16, vm_now, vm_delay};
+    struct voodoo_io io = {&m, vm_cfg_read, vm_cfg_write, vm_read, vm_write, vm_write16, vm_now, vm_delay, vm_lfb};
     struct voodoo_display d = {0, desk_acquire, desk_release};
     CHECK(voodoo_owner_claim(&owner, &io, CHIP_CVG ? 0x0002 : 0x0001, 2, &d) == 0);
+    user_trap_host_voodoo(&owner, PID);
     unsigned char *w = window_map();
     CHECK(w != NULL);
     if (!w) return;
@@ -122,7 +125,7 @@ static void scenario_session(void)
         fprintf(stderr, "  %s: type=%d fbRam=%d nTexelfx=%d tmuRam=%d\n", CHIP_NAME, (int)hw.SSTs[0].type,
                 hw.SSTs[0].sstBoard.VoodooConfig.fbRam, hw.SSTs[0].sstBoard.VoodooConfig.nTexelfx,
                 hw.SSTs[0].sstBoard.VoodooConfig.tmuConfig[0].tmuRam);
-    CHECK(owner.stats.detects == 1 && commands[CM_VOODOO_OPEN - 0x50] == 0);   /* QUERY, no probe */
+    CHECK(owner.stats.detects == 1 && commands[CM_VOODOO_OPEN_VIDEO - 0x50] == 0);   /* QUERY, no probe */
     grSstSelect(0);
     CHECK(grSstWinOpen(0, GR_RESOLUTION_640x480, GR_REFRESH_60Hz, GR_COLORFORMAT_ARGB, GR_ORIGIN_UPPER_LEFT, 2, 1));
     if (owner.state != VOODOO_SESSION) { fprintf(stderr, "  %s: no session (error %d)\n", CHIP_NAME, last_error); return; }
@@ -241,12 +244,13 @@ static void scenario_session(void)
     vm_free(&m);
 }
 
+#include "voodoo_triple_session.inc"
 int main(int argc, char **argv)
 {
     const char *which = argc > 1 ? argv[1] : "session";
     if (!strcmp(which, "splash")) unsetenv("FX_GLIDE_NO_SPLASH");
     else setenv("FX_GLIDE_NO_SPLASH", "1", 1);
-    scenario_session();
+    if (!strcmp(which,"triple")) scenario_triple(); else scenario_session();
     fprintf(stderr, "voodoo-glide2 %s %s: %s\n", CHIP_NAME, which, failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;
 }

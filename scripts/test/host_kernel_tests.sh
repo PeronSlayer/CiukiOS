@@ -384,8 +384,13 @@ python3 -B "$root/tests/host/test_rage3d.py"
 python3 -B "$root/tests/host/test_cirrus_ddx.py"
 python3 -B "$root/tests/host/test_cirrus.py"
 python3 -B "$root/tests/host/test_tdfx.py"
+# FIFO ownership at OPEN/submit and bounded polling on a stalled clock/bus.
+nice -n 19 python3 -B "$root/tests/host/test_tdfx_mesa_platform.py"
+# Complete original VSA-100 slave/SLI/AA programming and kernel compilation view.
+nice -n 19 python3 -B "$root/tests/host/test_tdfx_napalm.py"
 python3 -B "$root/tests/host/test_tdfx3d.py"
 # fx-voodoo12: kernel owner of the Voodoo Graphics / Voodoo2 add-in boards (chip model).
+nice -n 19 python3 -B "$root/tests/host/test_voodoo_ini.py"
 python3 -B "$root/tests/host/test_voodoo.py"
 # fx-voodoo12 round 2: Glide3x sst1/cvg client builds (store seam, glue) in real sessions on the chip model;
 # round 4: the Glide game DLLs' window copy.
@@ -475,6 +480,8 @@ else
 fi
 python3 -B "$root/tests/host/test_gallium_r300.py"
 python3 -B "$root/tests/host/test_mesa_tdfx.py"
+python3 -B "$root/tests/host/test_mesa_tdfx.py" --sli
+python3 -B "$root/tests/host/test_mesa_tdfx_wgl.py" --sli
 python3 -B "$root/tests/host/test_mesa_tdfx_wgl.py"
 python3 -B "$root/tests/host/test_mesa_mach64.py"
 python3 -B "$root/tests/host/test_mesa_mach64_wgl.py"

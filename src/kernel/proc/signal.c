@@ -6,6 +6,7 @@
 #include <ciuki/cpu.h>
 #include <ciuki/signal.h>
 #include <ciuki/kpages.h>
+#include <ciuki/user_trap.h>
 
 /* Bounded sidecars use monotonically allocated IDs to reject slot reuse.
  * They own no allocations or user references and require no teardown order. */
@@ -317,7 +318,14 @@ static void signal_return(struct trap_frame *tf);
  * STALE_FRAME, never a kernel fault while restoring segments or on IRET. */
 void proc_signal_return_to_user(struct trap_frame *tf)
 {
+    /* fx-tdfxfin Part 12: while the return path looks at the frame (a
+     * signal handler, an APC, a suspension, a context read or write), an
+     * armed single-step copy is the original instruction (its EIP and
+     * EFLAGS); the copy resumes only from that unchanged frame
+     * (vm/user_trap.c user_trap_step_hide/show). */
+    bool step = g_current && g_current->trap_step && user_trap_step_hide(tf);
     signal_return(tf);
+    if (step) user_trap_step_show(tf);
     if ((tf->cs & 3) == 3 && g_current && g_current->w16_run && w32_win16_resume) w32_win16_resume(tf);
 }
 static void signal_return(struct trap_frame *tf)

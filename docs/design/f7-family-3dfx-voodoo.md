@@ -1,5 +1,21 @@
 # 3dfx Voodoo family (f7-28)
 
+## fx-tdfxfin Part 4: original initialization continuation (2026-12-20)
+
+The next dependency closure is the complete original per-chip register
+bring-up and information/sizing routines in pinned Glide
+[`cvg/init`](https://github.com/sezero/glide/tree/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/cvg/init)
+and `sst1/init/initvg`. The original `info.c` renders and reads the owned
+LFB to measure memory; its chip-specific branches must execute rather than
+using the former common transcription. Keep instance-local sum tables,
+checked register/LFB/configuration access, original retry counts and the
+owner's latched errors and bounded waits. Clock arithmetic crosses the
+existing hash-checked original PLL table service; it grants no additional
+device authority. Source adaptations and verification are recorded in
+`third_party/glide3x/ciuki/PATCHES.md` and the Part 4 report. This work does
+not itself establish physical qualification or close explicit multisample,
+arbitrary LFB event capture or inherited active SLI/AA admission.
+
 Review round 2 supersedes the implementation status in the initial research
 and Review round 1 checkpoints below. The family now nominates a reduced
 `R3D_UNQUALIFIED` direct-register backend. It remains software-only until the
@@ -2165,3 +2181,999 @@ the no-box window present; `TDFXSync` of xf86-video-tdfx 1.5.0), copies the need
 accessor (the linear front buffer in spans, Glide's tiled back buffer one tile row at a time, untiled in RAM) and calls
 `drm_convert_copy`; the desktop is only written, a stalled engine quarantines as the blit's. The Voodoo display driver
 publishes 16 bpp as R5G6B5 only, so the path is the class closure. Record: `docs/validation/fx-gpuhist-r26-A2-convert.md`.
+
+## fx-tdfxops continuation: original individual-chip readback and fresh reset admission
+
+The pinned Glide non-DRI `minihwc.c` now supplies the complete
+`hwcReadRegion565`, `hwcReadRegion1555`, `hwcReadRegion8888` and
+`hwcAAReadRegion16` bodies to the kernel port. The generated view preserves
+per-chip remapping, snoop/SLI/AA read controls, packed scanlines, primary and
+secondary sample accumulation and restoration. Its checked platform loads
+use owned LFB offsets; its original scalar branch needs no kernel FPU/MMX.
+The listed adaptations, source/version and failure-rollback contract are in
+[tdfx-ddx-port.md](tdfx-ddx-port.md),
+`third_party/glide3x/ciuki/PATCHES.md` and `UPSTREAM.json`. Input bounds
+follow the real stride/tile fields, owned extents and address widths.
+
+This is the readback dependency for the SLI bridge. The production DRI
+client still reports one chip; verified geometry, texture uploads and
+front/back/depth residency still use the master. Slave initialization,
+per-chip FIFO/heap authority, the client interface to render masks,
+resolved fullscreen/windowed presentation and complete pair handback
+remain implementation work. The new readback fixture does not establish
+second-chip rendering or an operational multi-chip provider.
+
+A successful original DDX reset now permits a new service at the unchanged
+mode. The completed-reset epoch authorizes full saved 3D baseline emission,
+a fence and an independent 2D self-check under presenter ownership. The
+worker's service reservation and DRM lifetime exclusion then cancel old
+queues, close the old DRM client, retire attachments/claims, and schedule
+fresh Q1-Q4. Handle and fence counters never rewind. Lost contexts are
+retired, never resumed; the first new draw uses new handles and new owner
+qualification. A guard violation, stale epoch/mode, live request, failed
+reset or failed restore keeps admission closed. Marker errors retain the
+existing fx-gpugates diagnostic policy. The optional private recovery hook
+leaves other families' quarantine behavior unchanged.
+
+Host fixtures cover exact sample components on one/two/four dies, all
+supported sample counts and LFB strides, reversed scanline ownership,
+nonzero-origin subrectangles, rollback at every access, permanent rollback
+failure, queued hardware/software cancellation, DRM exclusion/refusal,
+stale handles, the same-mode fresh qualification/draw and failed baseline
+restoration. These are host results; no image, QEMU or physical test runs.
+Exact commands and outstanding obligations remain in
+`build/codex/tdfxops-report.md`.
+
+## fx-tdfxops continuation: independent read buffers and missing Glide exports
+
+Mesa 7.11.2 `main/buffers.c` selects the read renderbuffer independently of
+the draw renderbuffer. The tdfx colour spans now lock that renderbuffer,
+matching their existing pitch selection; `tdfxDDReadBuffer` records the
+resolved selection and the draw callback no longer overwrites it. This
+fixes the empty-callback gap recorded above without replacing the driver.
+
+A Glide front export absent from the selected board's original library
+cannot return a fabricated success value. The generated missing-export
+thunk raises the noncontinuable missing-entry exception; an absent board
+library raises the missing-library exception. Available exports still
+forward to the original library. Sources: Microsoft's
+[NTSTATUS values](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-erref/596a1078-e883-4972-9bbc-49e60bebca55)
+and [RaiseException](https://learn.microsoft.com/en-us/windows/win32/api/errhandlingapi/nf-errhandlingapi-raiseexception).
+This changes process error reporting, not kernel panic or device policy.
+
+## fx-tdfxops continuation 7: paired rendering and presentation
+
+The production Mesa/Glide provider now uses two/four VSA-100 dies for
+split-scanline rendering, rather than stopping at the transport/readback
+dependencies. The original complete `initSlave`, `_grEnableSliCtrl`,
+`hwcReadRegion*` and format packers are connected through private owned
+apertures, verified streams, per-die packed attachments and both fullscreen
+and clipped-window presentation. Glide receives the board's physical
+identity through a private topology query while retaining its logical DRI
+screen. The complete client fixture reports Voodoo5 and exercises both chips.
+
+The source/version/decision and restoration contract is
+[tdfx-ddx-port.md, continuation 7](tdfx-ddx-port.md#fx-tdfxops-continuation-7-operational-split-scanline-mesa-provider).
+It supersedes earlier master-only and missing-production-SLI statements for
+this path. Host evidence covers actual per-die fastfill, geometry delivery,
+replicated textures, colour/depth LFB round trips, Y-origin reversal at odd
+heights, swap and resolved output, retained slave writers and fresh-service
+recovery primitives. It makes no physical timing/raster or image claim.
+
+The lane is still incomplete: multisample visuals/production FSAA are
+unwired, and Voodoo1/2's whole-source init, custom INI DAC configuration,
+exact lock-pointer write tracking and LFB fog model gaps remain. Host H1,
+i386 runtime and default LeakSanitizer gates require the lead's external
+rerun; they are not owner decisions or evidence waivers. No diary edit,
+image, QEMU, systemd scope or git commit is part of this continuation.
+
+## fx-tdfxops continuation 8: LFB fog source audit
+
+The manufacturer specifications resolve the model's alpha/W uncertainty:
+[SST-1 revision 1.61, sections 5.17 and 5.20](https://device.report/m/e3306908ac4da148a70fcc27f6847fce6ee2fe7b959953a463dd53c424c2bdbf)
+and [Voodoo2 revision 1.16, sections 5.18 and 5.21](https://dosdays.co.uk/media/3dfx/voodoo2.pdf).
+LFB formats provide their own alpha or select zaColor. The model uses that
+pipeline input for alpha fog; this follows the documented pipeline routing.
+Voodoo2 integer-W fog is zero for LFB writes because only fractional W bits
+are populated. WSELECT changes that fractional value, not its integer part.
+The existing table-fog path remains separate. SST-1's reserved W-fog mode
+still counts as unmodelled. Exact-format tests distinguish these sources
+from stale triangle alpha, zaColor overrides and zero-alpha substitution.
+
+This closes a diagnostic model gap, not the unimplemented whole-source init,
+custom INI DAC integration or exact lock-pointer store tracking. FSAA's
+source-backed configuration and independent-aperture gather are recorded in
+[tdfx-ddx-port.md](tdfx-ddx-port.md); production FSAA remains unwired.
+
+## fx-tdfxops continuation 9: live forced FSAA
+
+Continuation 9 connects the already ported original AA-plan/gather routines to
+production Mesa/Glide and WGL on one/two/four VSA-100 dies. Private pre-submit
+negotiation reserves secondary attachments and supplies the texture budget;
+physical AA controls, sample-preserving swaps/transfers and original resolve
+serve both presentation paths under the existing reversible all-die owner.
+The [design/validation account](tdfx-ddx-port.md#fx-tdfxops-continuation-9-live-offscreen-fsaa-transaction)
+and `build/codex/tdfxops-report.md` distinguish forced `FX_GLIDE_AA_SAMPLE`
+operation from explicit multisample GL/WGL visuals, which remain unfinished.
+Original Voodoo1/2 init/INI and exact returned-pointer store tracking also remain
+unfinished; the earlier sentinel mechanism is not made exact by this change.
+No new owner decision or evidence waiver is required.
+
+## fx-tdfxops continuation 10: complete jitter transport and legacy-AA correction
+
+All 28 original per-offset jitter settings now cross the private copied
+configuration boundary and remain with the physical owner's immutable AA
+layout. The complete original table/control capture consumes them at each
+Y-origin change and during resolve. Nonfinite/out-of-range client conversion
+and malformed copied masks/values refuse before configuration or device writes.
+
+The generated original four-chip `forceOldAA` branch now consistently uses
+four SLI groups, two samples per chip and the existing per-chip two-sample
+jitter tables. This is a listed upstream bug fix; original sources retain
+their hashes. The source comparison and adaptations are recorded in
+[tdfx-ddx-port.md](tdfx-ddx-port.md#fx-tdfxops-continuation-10-copied-jitter-overrides)
+and Glide's `ciuki/PATCHES.md`/`UPSTREAM.json`.
+
+The lane is incomplete: explicit multisample GL/WGL visuals and sample-state
+semantics, whole-source Voodoo1/2 init and custom INI integration, exact
+returned-pointer LFB store events, and inherited active SLI/AA adoption remain.
+No image, QEMU, physical or default-policy sandbox-excluded evidence is claimed.
+
+## fx-tdfxfin: final integration and original DAC detection
+
+The family's reset retirement now composes with the integration's returned
+resident heaps, shared DRM lifetime exclusion and system-GL capability
+hooks. An idle parked service retires without accessing returned mappings;
+an active service still needs the restored baseline, fence and independent
+2D proof. Old contexts stay lost, and fresh qualification uses new handles.
+See [the integration contract](tdfx-ddx-port.md#fx-tdfxfin-integration-with-returned-heaps-and-reset-retirement).
+
+The saved custom-INI hardware continuation has real copied QUERY_INI and
+OPEN_INI callers, per-session ownership and shutdown/failed-open cleanup.
+The default detection path now also executes the complete original Glide
+DAC detection functions for both Voodoo Graphics and Voodoo2, replacing
+those detection transcriptions. Source identities, platform adaptations
+and the remaining method gaps are in
+[tdfx-ddx-port.md](tdfx-ddx-port.md#fx-tdfxfin-original-default-dac-detection)
+and Glide's `ciuki/PATCHES.md`/`UPSTREAM.json`. Exact final-round commands
+and the inherited numbered obligation audit are retained in the Codex
+reports. No implementation tier or physical qualification is promoted.
+
+## fx-tdfxfin Part 2: built-in programming and custom-only-DAC selection
+
+The seven complete original per-chip built-in indexed DAC/PLL/video-mode
+functions now replace their `voodoo_hw.c` transcriptions. Their generated
+source view retains pinned bytes, original notices and checked accesses;
+its indexed save state belongs to one transaction and restores valid zero
+register values too. The clock search remains the original host-verified
+integer table, and original settling reads stay bounded. Full source and
+adaptation account:
+[tdfx-ddx-port.md](tdfx-ddx-port.md#fx-tdfxfin-part-2-original-built-in-programming-and-configured-selection).
+
+Front attach and OpenGL adapter preselection now identify the PCI chip
+without running a default DAC search. OpenGL obtains memory through the
+loaded original chip client's configured query; no success or fabricated
+memory result substitutes for custom detection. Temporary resources are
+retired and a live context keeps its binding. The native fixture proves
+the path with an identity the default detection rejects.
+
+This closes custom-only-DAC preselection in the implementation and the
+built-in DAC-programming portion of whole initialization. Explicit GL/WGL
+multisample semantics, other original init units, exact arbitrary LFB
+pointer access events and inherited active SLI/AA adoption remain open.
+Current commands/results and external default-policy/i386/H1 reruns are in
+`build/codex/tdfxfin-report.md`; no lane-completeness or hardware claim.
+
+## fx-tdfxfin Part 7: paired initialization dependencies and live buffer selector
+
+The generated original init views now retain 106 complete functions. Six
+were added from the same pinned Glide source: both chip variants' SLI
+setup/shutdown, SST-1 PCI-owner selection and its triple-buffer flag.
+Private initializer APIs execute the complete paired routines on two
+caller-owned domains. Register target resolution preserves the separate
+original current-board/configuration selection; checked callbacks bound
+BAR relocation and snooping to the pair's reserved bases. Either board's
+fault closes both access domains. The source and adaptation account is
+[tdfx-ddx-port.md, Part 7](tdfx-ddx-port.md#fx-tdfxfin-part-7-original-paired-initialization)
+and Glide ciuki/PATCHES.md; original bytes/hashes/notices are retained.
+
+CVG Glide2x/Glide3x AllocBuffers now reaches its complete original kernel
+selector through a private copied request. It selects among the original
+four layouts within InitVideoBuffers' already allocated storage, with no
+FIFO relocation or register-shadow reset. Foreign, malformed or unowned
+storage requests refuse before hardware access; client attachment caches
+are invalidated after successful selection. A lost session retains its
+resources and returns the monitor through the existing fault exit.
+
+The add-in binding still owns one PCI function: live paired discovery,
+claims/mappings, shared SST-1 decode, render/read/storage layout and full
+handback remain unfinished. The new two-domain initializer fixtures are
+not a paired rasterizer or a claim that the second card serves production
+sessions. SST-1 triple-buffer storage and the complete optional caller
+account also remain unfinished. Exact returned-pointer LFB access events,
+explicit GL/WGL multisampling and inherited active VSA SLI/AA remain open.
+Current verification and the lead's default-policy/i386/H1 commands are in
+the Part 7 report; implementation tiers and physical evidence are retained.
+
+## fx-tdfxfin Part 8: production Voodoo1/2 paired ownership
+
+The production add-in binding now reserves and maps two independent 16 MiB
+same-chip PCI domains before either original initializer executes. Original
+strap/setting detection decides whether they form an SLI pair; an inventory
+peer alone is insufficient. Independent original parser/DAC state receives
+the same validated copied video settings. The complete original video,
+SLI, command-FIFO and shutdown routines run under that authority. CVG keeps
+separate decodes and command snooping; SST-1 shares only the two reserved
+BAR bases and restores the peer decode before successful handback. The
+source comparison and decision are in
+[tdfx-ddx-port.md, Part 8](tdfx-ddx-port.md#fx-tdfxfin-part-8-binding-the-original-paired-initialization).
+
+The owner captures the original programmed packed spacing and validates
+each physical card's storage before exposing it. Completion checks both
+FIFO readers, textures follow the original broadcast route, and readback
+selects each physical line owner. Client discovery carries the original
+settings before detection; CVG's second original video caller consumes its
+actual result from the atomic paired OPEN transaction only for identical
+input, the same owner and an all-die idle proof. There is no successful
+stand-in for an unexecuted initializer. The generated setting-name inventory
+now covers all seven original init units per chip (164 names); original
+source bytes and the 106-function inventory remain unchanged.
+
+Native fixtures exercise production claims/mappings and routing, original
+two-card discovery/video/SLI/shutdown, actual packed fills and readback,
+texture replication, clean close/reopen, DOS and process-exit handback.
+Second-domain reservation failures unwind without device initialization.
+An unconnected peer stays out of SLI. A hung peer retains both claims and
+mappings and refuses reopen; repeated terminal callbacks must preserve that
+retention. The allocator keeps its pre-existing aggregate 16 MiB parser
+arena limit; the client adds virtual board identity space without committing
+additional peer RAM. No memory cap is raised and no admission tier changes.
+
+This closes the missing production paired binding and base two-colour/one-
+aux storage path. It does not close the whole initialization obligation:
+optional physical monitor/master routing and SST-1 triple-buffer storage
+and live callers remain incomplete. Exact arbitrary returned-pointer LFB
+access events, explicit GL/WGL multisample semantics and inherited active
+VSA SLI/AA adoption remain incomplete. Full i386 Glide/fxMesa execution and
+the repository's forced LeakSanitizer gates require the lead's normal host
+environment. Current exact results and rerun commands are in the Part 8
+report. No OS image, physical timing or hardware qualification is claimed.
+
+## fx-tdfxfin Part 9: physical monitor selection and SST-1 triple storage
+
+The original CVG detectors now select the connected physical master before
+the private logical screen is published. Both complete hardware objects and
+their reserved/parser authority move together, including the explicitly
+SLI-disabled physical-pair case. Successful original shutdown restores the
+enumeration order; a selected-peer fault retains both domains. Original
+monitor overrides remain authoritative. No monitor result is invented.
+
+Actual SST-1 buffer counts reach its complete original pre-video triple
+selector. Three colors occupy its three physical slots and have no separate
+depth/alpha attachment. The listed generated view reserves all live slots
+before the FIFO, checks actual mapper spacing and clears color 2 using the
+original synchronized swaps/back clear. Copied region/raw reads handle the
+original third-color tile defect. All four original client views retain the
+actual counts; CVG also starts its physical-buffer bookkeeping at the actual
+completed display selector. A separate bounded pending-swap proof prevents
+engine idle from publishing an unfinished triple display swap. The primary
+sources and detailed adaptation are in
+[tdfx-ddx-port.md, Part 9](tdfx-ddx-port.md#fx-tdfxfin-part-9-monitor-routing-and-sst-1-storage).
+
+Native fixtures cover both bindings, monitor combinations, disabled SLI and
+overrides, selected-peer retention, all three physical colors, paired line
+owners, third-color readback, FIFO separation, pending swaps and clean
+reopen. The complete original Glide 2/3 triple fixtures compile/link for all
+four clients; execution is an external i386 gate. Original vendor bytes,
+the 106-function inventory, public SDK/ABI and admission tiers are unchanged.
+Exact returned-pointer access events, explicit GL/WGL multisample semantics
+and inherited active VSA SLI/AA adoption remain incomplete. The Part 9 report
+records exact evidence, sanitizer limitations and lead reruns.
+
+## fx-tdfxfin Part 10: copied individual LFB accesses
+
+Research checked the pinned [CVG glfb.c:1160–1230](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/cvg/glide3/src/glfb.c#L1160-L1230):
+region reads issue individual GET/GET16 accesses; the pointer returned by
+Lock also permits applications to access memory without these macros.
+The original [Linux v6.2 tdfx module](https://github.com/torvalds/linux/blob/v6.2/drivers/gpu/drm/tdfx/tdfx_drv.c#L35-L93)
+supplies legacy mapping and registration, without an instruction/access
+interceptor. A final-value comparison cannot reconstruct those accesses.
+
+The private copied LFB access request retains individual admitted 16/32-bit
+transactions, including identical-value and overlapping stores. Stores use
+the existing verifier and original LFB lock/unlock; reads use the current
+hardware read selector and origin, without changing the LFB state. Ring and
+engine completion precede reads. Both paired chip domains remain owned and
+the original SST-1 PCI-owner selector is restored after a slave read. The
+binding serializes the whole request under the existing board mutex. This
+is a transport boundary, not a CPU instruction interceptor: arbitrary
+application pointer dereferences still use the existing window mechanism.
+The chip-model read oracle follows the vendor [SST-1 specification,
+section 5.20](https://vgamuseum.info/images/doc/3dfx/voodoo_graphics.pdf#page=46):
+LFB bit 13 also selects the read origin; read word swap and byte swizzle
+are bits 15 and 16. The previous model omitted these three read controls.
+The runtime preserves those controls and lets the hardware perform them.
+The paired fixture exposed a distinct original origin: [CVG sli.c:351–352](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/cvg/init/sli.c#L351-L352)
+programs the full video height, whereas video.c:319–320 uses height minus
+one. OPEN must retain the protected register's actual value. Validate
+physical rows after the original ten-bit subtraction in both the copied
+access path and the existing record/packet verifier; do not assume that a
+logical row inside the screen still reaches a visible physical row.
+Original [SST-1 sli.c:106–107](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/sst1/init/initvg/sli.c#L106-L107)
+uses height minus one for the slave and height for the master (:249–250).
+Keep both readbacks. Broadcast stores must fit every participating die's
+owned physical rows. The coherent copied read view uses the master's
+origin and translates a selected slave's address to that same physical row;
+it must not assume matching origin controls or alter those controls.
+
+The [ARB_multisample specification](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_multisample.txt)
+requires coverage/alpha controls and individual color/depth/stencil samples.
+The pinned [Mesa 7.11.2 source](https://archive.mesa3d.org/older-versions/7.x/7.11.2/)
+still supplies zero samples in tdfx_screen.c:378, no sample-coverage driver
+callback in tdfx_state.c, and no multisample extension in tdfx_context.c.
+Forced Glide FSAA is not proof of those semantics.
+
+The pinned [mapSlavePhysical](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/lin_mode.c#L265-L345)
+changes PCI decode and BARs; it does not save inherited sample storage.
+Active-state adoption therefore also needs storage capture before that
+relocation and before DDX writes, plus a verified complete restore.
+Neither the active-state admission gate nor zero-sample visual enumeration
+can be removed as an implementation substitute. The owner's read-only
+Resource Kit wrkc24_3.htm, Display Driver Overview, confirms the display
+minidriver/DIB split; it supplies none of these missing mechanisms.
+
+## fx-tdfxfin Part 11
+
+Part 11 closes the three obligations Part 10 left, in this order.
+
+### 1. Returned-pointer LFB access interception
+
+Sources: Intel 64 and IA-32 Architectures Software Developer's Manual
+(<https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html>):
+Vol. 2 instruction entries for every form executed; Vol. 1 4.1.1
+(alignment), 8.1.8 (x87 FIP/FCS/FOP/FDP/FDS), 8.5/8.6 (x87 exceptions,
+masked responses and deferred #MF), 10.5.1 (FXSAVE layout), 9.6 (MMX
+transition: TOP 0, tags valid); Vol. 3A 6.15 (#PF priority, the faulting
+instruction restarts), 9.1.1 (a misaligned or crossing operand is split
+into the processor's own bus cycles) and 18.3.1.4 (single step: #DB after
+the instruction). 3dfx SST-1 specification (Voodoo Graphics), sections 5.20
+and 7.2 (<https://vgamuseum.info/images/doc/3dfx/voodoo_graphics.pdf>):
+the LFB read path is independent of the write format; the board decides
+what a byte-lane subset does. Glide 3.0 Reference Manual, `grLfbLock` and
+`grLfbUnlock`: the pointer is valid between lock and unlock. Original Glide
+at the pin: CVG `glfb.c`
+[raw third-buffer read refusal](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/cvg/glide3/src/glfb.c#L262-L288)
+and [grLfbReadRegion `swapP` correction](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/cvg/glide3/src/glfb.c#L1010-L1070).
+CiukiOS maps no device page into the process.
+
+Decision. The application's `grLfbLock` pointer is Glide's own `lfb_ptr`,
+the board window's LFB range `[board + 4 MiB, board + 8 MiB)`. The module
+reserves it without access (`CM_VOODOO_GLIDE_RAM_END` is now 4 MiB) and the
+session registers it with the kernel (`CM_VOODOO_LFB_TRAP`, a copied
+`struct cm_voodoo_lfb_trap`, page aligned, exactly 4 MiB, inside the
+caller's user space; CLOSE and the session's end remove it). Every access
+there page-faults; `arch/trap.c` asks the display add-ins
+(`display_addin.user_fault`) before delivering it; the Voodoo module
+resolves the window for the session's process and calls the core executor
+`user_trap_execute` (`src/kernel/vm/user_trap.c`, `ciuki/user_trap.h`) with
+`voodoo_owner_lfb_operand` as the operand callback. Each operand inside the
+window reaches the owner as one access of the instruction's own width (1,
+2 or 4 bytes at any byte offset) or, for a wider operand, as the
+processor's ascending dword pieces; the owner admits it through the same
+verifier as the RECORDS of its dwords and issues it with `voodoo_io.lfb`,
+one volatile access of that width at that address, so the processor
+repeats the application's own bus cycles and byte enables. Loads fence
+the engine first and keep the client's read selector, origin and swizzle;
+an operand crossing into a row of the other SLI die is repeated on each
+die for its bytes. Memory outside the window is the process's own, with
+its user permissions (`ua_user_read`/`ua_user_write`), accessed before the
+window part. The executor runs a bounded burst (64 instructions, ending
+after 8 without a window operand, at single step or at the first
+instruction no executor implements; REP strings retire at most 1024
+elements per call and otherwise resume as an interrupted REP).
+
+Executors. The integer instructions the memory-operand emulator
+(`vm/vga_x86.c`, now with an exact `operand` bus hook) implements run
+there. `user_trap.c` implements the rest from the SDM entries: LOCK-prefixed
+read-modify-writes (lockable forms only, else #UD), CMOVcc, BT/BTS/BTR/BTC
+(register offsets address beyond the operand), SHLD/SHRD, CMPXCHG (always
+writes), CMPXCHG8B, XADD, BSF/BSR, POPCNT/LZCNT/TZCNT (by CPUID), MOVNTI,
+PUSH/POP/CALL/JMP through memory, BOUND, LDS/LES/LFS/LGS/LSS and MOV Sreg
+(descriptor checks), SGDT/SIDT/SLDT/STR/SMSW (UMIP honoured), every x87
+memory form and the MMX/SSE/SSE2/SSE3 data transfers, MASKMOVQ/MASKMOVDQU,
+FXSAVE/FXRSTOR, LDMXCSR/STMXCSR and CLFLUSH. No code is generated at run
+time (the kernel's FPU audit): x87 forms run in the isolated evaluators
+`arch/x87_store.asm` (existing) and `arch/x87_load.asm` (new, 44 labelled
+operations admitted one mnemonic each in `scripts/build_kernel.py`) on the
+thread's FNSAVE image, with FIP/FCS/FOP/FDP/FDS as the processor sets them;
+a pending unmasked exception raises #MF, an unmasked IE/OE/UE suppresses
+the store. MMX/SSE moves act on the thread's FXSAVE image (MMX transition,
+alignment #GP, CR4.OSFXSR #UD). An exception the instruction raises is
+returned in `tf->vector` (0, 1, 5, 6, 13, 16, 19) and delivered as the
+processor would.
+
+Not executed (the original page fault is delivered; the program sees the
+same access violation it would see without the executor): MMX/SSE/3DNow!
+arithmetic with its memory operand in the window (for example `paddb m64`,
+`addps m128`), the 0F 0F (3DNow!), 0F 38 and 0F 3A (SSSE3 and later) maps,
+far CALL/JMP through memory (FF /3, /5), VERR/VERW/LAR/LSL and XSAVE. Data
+breakpoints (DR0-DR3) and alignment checking (#AC) inside the window are not
+emulated. These are the remaining instruction-coverage gaps of the
+mechanism, recorded in the report.
+
+Ordering. A lock sends everything Glide produced; while an application lock
+is held every Glide store goes out at once, so Glide's stores and the
+application's trapped accesses reach the board in program order. Glide's
+own seam accesses are exact (a store is an LFB RECORD of its width or one
+`CM_VOODOO_LFB_ACCESS`; a load is one `CM_VOODOO_LFB_ACCESS` after the
+stream). A pointer used after `grLfbUnlock` is outside Glide's contract; it
+still executes in instruction order but is not ordered against Glide stores
+buffered after the unlock.
+
+Upstream behaviour restored: the client patches 0010/0011 are removed, so
+Glide3 CVG refuses an application's raw read lock of the third colour
+buffer and its region reader corrects the tile swap itself; Glide2 grants
+the lock. The host model emulates the hardware erratum on CPU reads of
+physical buffer 2 (`vm_lfb_load`).
+
+Evidence (host): `tests/host/user_trap_test.c` runs 92 instruction forms
+natively and through the executor on a PROT_NONE window and compares
+registers, defined flags, the FXSAVE image, both memory areas, the raised
+vector and the operand widths (90 executed identically, 2 documented
+not-executed forms deliver the fault). The Glide3/Glide2 sst1/cvg sessions,
+the Glide game-DLL window sessions and the Mesa 6.2.1 fxMesa sessions run
+in i386 processes whose LFB range is PROT_NONE; the SIGSEGV harness
+`tests/host/user_trap_host.c` builds the kernel's trap frame and runs the
+same executor and owner path (`tests/host/user_trap_build.py`). The model's
+`vm_lfb` takes one operand and issues one bus cycle per covering dword with
+its byte lanes (MAME `voodoo` `lfb_w` byte-lane semantics for a partial
+store).
+
+### 2. GL/WGL multisample semantics (Voodoo4/5)
+
+Sources (pinned, local): Mesa 7.11.2
+([archive](https://archive.mesa3d.org/older-versions/7.x/7.11.2/))
+`src/mesa/drivers/dri/tdfx/tdfx_screen.c:361-388` (the driver's visual list:
+`msaa_samples_array[0] = 0`, one zero-sample entry), `tdfx_context.c:472`
+(Glide is opened with `grSstWinOpen`, no explicit AA pixel format),
+`src/mesa/main/extensions.c:346-350` (`GL_ARB_multisample` is a default
+extension), `enable.c:679-706` and `get.c:472` (core multisample state and
+`GL_SAMPLE_BUFFERS` from the visual), `state.c:398-408` (the derived enable
+needs `Visual.sampleBuffers`). Mesa 6.2.1 and 6.5.3 Glide driver
+`fxapi.c:385-520`: FSAA is selected from the Glide environment
+`SSTH3_SLI_AA_CONFIGURATION` and turns into a `GR_PIXFMT_AA_n_*` window
+format; `fxdd.c`/`fxwgl.c` contain no multisample visual or enable. Glide3
+h5 `gpci.c` (`FX_GLIDE_AA_SAMPLE`, jitter tables) and `distate.c`
+(`GR_AA_MULTI_SAMPLE`) are Glide API, below GL. The
+[ARB_multisample specification](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_multisample.txt):
+with `SAMPLE_BUFFERS` zero, multisample rasterization is not performed and
+`MULTISAMPLE` is retained state. The only explicit multisample API for
+VSA-100 was 3dfx's own ICD extension `GL_3DFX_multisample`/
+`WGL_3DFX_multisample` (OpenGL registry extension 207; tokens in the
+vendored `include/GL/glext.h:3289-3293` and `wglext.h:274-276`), which Mesa
+7.11.2 lists only in its enum tables (`gl_API.xml:10926`) and never
+implements; its driver was closed and is not a source this port can take.
+
+Decision. The upstream contract is the GL/WGL contract: zero-sample
+visuals, core `GL_ARB_multisample` state with `SAMPLE_BUFFERS` = `SAMPLES` = 0,
+and Glide's forced FSAA as a driver override below GL (the CiukiOS port
+carries `FX_GLIDE_AA_SAMPLE`, `FX_GLIDE_FORCE_OLD_AA` and the jitter
+variables through `CM_TDFX_CONFIGURE_AA`, Continuations 8-10). The CiukiOS
+WGL layer offers no `WGL_ARB_pixel_format`, `WGL_ARB_multisample` or
+`WGL_3DFX_multisample` for any family, and a `PIXELFORMATDESCRIPTOR` has no
+sample field, so no explicit sample format can be requested. Advertising
+sample buffers would need a GL driver feature that no upstream source for
+this hardware implements; under the directive's rules (whole upstream
+ports, CiukiOS code only as platform glue) it is not a port obligation. If
+the owner wants explicit multisample visuals, that is a new feature that
+needs its own directive (WGL attribute formats for every family plus a
+3DFX_multisample-style bridge to `GR_AA_MULTI_SAMPLE`); the report lists it
+under decisions.
+
+Evidence (host): `tests/host/mesa_tdfx_wgl_test.c` `multisample_contract`
+checks, in every WGL session (Banshee, Voodoo3, Velocity, VSA-100,
+Voodoo5 SLI with two and four dies, and all 32 forced-FSAA sessions with
+1/2/4 dies and 2/4/8 samples), `GL_SAMPLE_BUFFERS` = `GL_SAMPLES` = 0,
+`GL_MULTISAMPLE` initially enabled and retained across disable/enable,
+no `GL_3DFX_multisample`, and WGL extension strings without multisample or
+pixel-format extensions. The frame loop alternates `GL_MULTISAMPLE` while
+the FSAA sessions check that every die keeps the original `aaCtrl` value
+(the forced AA is independent of the GL enable, as upstream).
+
+### 3. Inherited active VSA SLI/AA adoption
+
+Sources (pinned, local): Glide3x h5
+([sezero/glide 2f226f0f](https://github.com/sezero/glide/tree/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5))
+`minihwc/minihwc.c` `hwcInitVideo` 5283-5297 (a multichip window open
+calls `hwcSetSLIAAMode` with the session's SLI/AA; with neither it runs the
+disable branch), `hwcRestoreVideo` 5628-5643 (every multichip release calls
+it with SLI and AA off) and 5645-5680 (the single-chip release clears
+`cfgSliLfbCtrl`, `cfgAALfbCtrl`, `cfgAADepthBufferAperture` and
+`cfgVideoCtrl0-2`, with 3dfx's note that the ROM should clear the AA/SLI
+configuration after any mode change or exclusive-mode release);
+`minihwc/lin_mode.c:1514-1549` (the disable branch: snoop, swap and quick
+sampling bits off in `cfgInitEnable`; SLI/AA LFB, misc, video controls and
+AA depth aperture zero; slave sync outputs tristated, slave DACs to DPMS
+off and slave video processors disabled) and `mapSlavePhysical`
+`lin_mode.c:265-358`. xf86-video-tdfx 1.5.0 `tdfx_sli.c:17-75`
+(`TDFXDisableSLI`: the same controls for every chip; its callers are
+compiled out in 1.5.0, `tdfx_dri.c:405-431`, `tdfx_driver.c:2258-2264`).
+Register offsets: `h3regs.h:486-509`, bits `h3defs.h:1905-1922, 2010-2011`.
+
+Decision. Inherited SLI/AA is state an exclusive SLI/AA client left behind;
+upstream never preserves it: Glide clears it when it opens a non-AA window
+and again when it releases the board. Probing stays read-only; a die of
+this board that snoops or takes part in SLI/AA video or LFB routing
+(`cfgInitEnable` snoop bits, enhanced video, SLI or AA LFB enables) is
+now adopted instead of refused (another VSA-100 adapter in an SLI/AA chain
+is still refused, and so are unknown topologies and a multifunction master
+without dies). `start` (driver.c `board_adopt`) binds the board before the
+DDX reads the master: it captures every die's configuration, relocates the
+slaves through the original `mapSlavePhysical`, then runs the original
+disable branch inside the original capture/rollback transaction
+(`tdfx_port_napalm_begin`: configuration, 25 registers and VGA state of every
+die, restored and verified on failure). A failed adoption, a refused DDX
+start or a missing primitive restores the inherited board exactly
+(`tdfx_port_napalm_end`, then the decode rollback) and the firmware path
+keeps the display. Once the desktop owns the board (`board_commit`), the
+handback baseline is the original disable branch applied to the captured
+configuration, computed without device access (`baseline_io`): stop
+restores the firmware decodes and leaves the controls as Glide's release
+leaves them. Restoring the leftover routing would scan the desktop's
+single-die frame as interleaved die bands. The inherited picture is not
+carried over: the master's memory holds only its own SLI bands, so until
+the desktop draws, the kept firmware scanout shows those rows. Upstream
+programs a new mode in the same situation and keeps no picture either.
+
+Evidence (host): `tests/host/tdfx_test.c` `test_inherited` on the chip
+model (`inherited_1`, `_2`, `_4`, `_write`, `_ddx`): adoption log, every die
+normalized before the DDX (slave DAC/video off), 2D on the master, firmware
+display restored at stop, firmware decodes plus normalized controls after
+handback; a failed `cfgSliLfbCtrl` write inside the original branch and a
+refused DDX start each restore the complete inherited configuration and
+slave registers. `test_topology` and `test_identity` cover the read-only
+probe of every inherited case. The chip model gained the VSA-100 3D
+registers the original state transaction reads (`sliCtrl`, `aaCtrl`,
+`chipMask`).
+
+## fx-tdfxfin Part 12: the remaining trapped-window instruction forms
+
+Part 11 left the instruction forms no executor implemented: their original
+page fault was delivered. Part 12 executes every one of them exactly.
+
+Sources: Intel 64 and IA-32 Architectures Software Developer's Manual
+(<https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html>):
+Vol. 2 instruction entries (the operand sizes of every 0F, 0F 38, 0F 3A and
+VEX GPR form; CALL far: "Push(CS) (padded with 16 high-order bits); Push(EIP)"
+for a 32-bit operand size; ARPL writes its destination only with ZF set;
+LAR/LSL/VERR/VERW access 16 bits and raise #AC(0) unaligned at CPL 3; XSAVE,
+XRSTOR, XSAVEOPT, XSAVEC, XSAVES, XRSTORS: "#UD if CR4.OSXSAVE[bit 18] = 0"),
+read through <https://www.felixcloutier.com/x86/> (CALL, ARPL, LAR, LSL,
+VERR/VERW, XSAVE, XSAVEC, XSAVES, XRSTORS, ANDN, MULX, MOVUPS); Vol. 3A 6.5
+(a fault leaves no state, the faulting instruction restarts), 6.9 (priority:
+#DB traps before the next instruction), 6.15 (#AC: CR0.AM, EFLAGS.AC, CPL 3;
+#DB), 4.3 (32-bit paging has no execute-disable bit); Vol. 3B, debug
+chapter: DR6 (sticky B0-B3, BS), DR7 (L/G enables, R/W 01 write and 11
+read/write, LEN 00/01/10/11 = 1/2/8/4 bytes), the data-breakpoint trap after the instruction or
+string iteration, the single-step trap after the instruction (at the target
+of a far transfer), RF. AMD 3DNow! Technology Manual (publication 21928:
+`0F 0F /r ib`, the opcode suffix after the operand); AMD64 APM Vol. 4
+(MOVNTSS/MOVNTSD). Measured on the host (AMD Zen 4): a misaligned operand on a
+PROT_NONE page with EFLAGS.AC raises #AC, not #PF (MOV, MOVUPS, PADDB, MOVQ,
+LDDQU, PMOVZXBW, LSL), so the alignment check precedes the page walk; LLDT,
+LTR, LGDT, LIDT, LMSW and XSAVES/XRSTORS raise #GP at CPL 3 before their
+memory access; a segment base plus offset wraps at 4 GiB.
+
+Decision: the processor executes a copy. On the window fault of a form no
+other executor implements (`vm/user_trap.c` `step_arm`), the operand bytes
+(read through the window callback, or the ordinary memory around it) go to
+the thread's scratch at the operand's own page offset; a copy of the
+instruction runs once in ring 3 with EFLAGS.TF set. The copy keeps every
+prefix but the segment overrides and 67h, every opcode byte (VEX included)
+and the original bytes after the displacement (immediate, 3DNow! suffix);
+its ModRM is mod 00 r/m 101 with the scratch address as disp32, in a flat
+data segment (DS, else ES or SS by override). This is the lead's proposal
+with one change: instead of rebasing the base and index registers, the copy
+addresses the operand without them, so a register that is both the address
+base and a data operand (`cvttss2si 0x10(%esi), %esi`, `andn 0x10(%esi),
+%ebx, %esi`), ESP-based or segment-relative operands (`%gs:`, wrapping at
+4 GiB) stay exact. The single-step #DB (`arch/trap.c`) calls
+`user_trap_step_finish` through the board's `user_step` add-in hook: a
+store goes back through the window callback (ARPL only with ZF set), EIP
+becomes the original instruction's end (head + the processor's own tail
+length), a far CALL's pushed return offset becomes the original's (the far
+transfer traps at its target), TF is the program's again. DR6 is reset when
+the copy is armed. A page fault the address space resolves (the stack a far
+CALL pushes, a scratch page) resumes the copy; any other exception of the
+copy is delivered at the original instruction with its registers. The
+completion itself runs under the board's lock (Part 15, review r3 finding
+1): a page it needs and finds not resident there (the scratch data page or
+the far CALL's stack reclaimed before it runs, the ordinary head or tail of
+a store straddling the window) undoes the copy, is resolved like the
+executor's own (`user_trap_result.resolve`, `arch/trap.c` `ua_fault`) and
+the instruction runs again; no window byte is stored before that undo. The
+return path to ring 3 (`proc/signal.c`) shows the original EIP and EFLAGS
+to signals, APCs, suspensions and context reads, and drops the copy when
+they change the frame (the instruction then faults again and is re-armed).
+
+Scratch: three pages (code, the operand's page, the page an operand may
+continue into), private memory of the process owned by the thread
+(`proc/thread.c` `arch_user_step`): an anonymous mapping, or in a Win32
+space (which takes no POSIX mapping) a locked allocation like the TEB
+(64 KiB reservation, the program cannot free it). It is revalidated before
+each use (the same address space, base, size, owner and extent
+generation), so a range the program unmapped or replaced, or an exec, is
+never written; a layout that is not one extent is released at once.
+Without PAE the read/write pages are executable.
+
+Forms: MMX, SSE, SSE2, SSE3, SSSE3, SSE4.1, SSE4.2, SSE4a, AES, PCLMULQDQ,
+SHA and GFNI arithmetic, comparisons and conversions (including UNPCK*,
+PINSR*/PEXTR*/EXTRACTPS stores, PMOVSX/ZX widths, MOVNTDQA, the PCMP?STR?
+forms), MOVBE, CRC32, ADCX/ADOX, MOVDIRI, the VEX BMI1/BMI2 forms (ANDN,
+BEXTR, BLSI/BLSR/BLSMSK, BZHI, MULX, PDEP/PEXT, RORX, SARX/SHLX/SHRX: their
+exception class has no CR4.OSXSAVE condition), 3DNow! (`0F 0F`), far
+CALL/JMP m16:16 and m16:32, VERR/VERW/LAR/LSL, ARPL and the privileged
+system loads (which raise #GP at CPL 3). The XSAVE family raises #UD while
+CR4.OSXSAVE is clear; CiukiOS never sets it (`arch/entry.asm`, `core/fpu.c`
+and `arch/vme_install.inc` write CR4 without bit 18; `arch_user_simd` bit
+2), and AVX/EVEX vector forms raise #UD at decode for the same reason, so
+neither reaches a window on CiukiOS. CLWB and CLFLUSHOPT are executed as
+CLFLUSH is.
+
+#AC and data breakpoints as on the bare page: the faulting access passed
+the processor's alignment check; the executors check every further access
+of the same instruction (the other operand of MOVS/CMPS, the stack of
+PUSH/POP/CALL m), the copy repeats the original's alignment, and a burst is
+one instruction while EFLAGS.AC or a data breakpoint is active. Each
+window access (and each executor access of ordinary memory) is compared
+with the thread's enabled DR0-DR3 (`arch_user_breakpoints`: the watchpoints
+of a VM worker; native and Win32 threads have none); a hit raises #DB after
+the instruction or the string element with DR6's B bits, the program's own
+TF adds BS.
+
+Refused (the original page fault is delivered): a copy that cannot be
+formed (ten or more bytes of kept prefixes and opcode before the operand,
+only with redundant prefixes; no flat DS/ES/SS; no scratch); LOCK on these forms
+(#UD while decoding anyway); the XSAVE family while CR4.OSXSAVE is set (never
+on CiukiOS); MOVDIR64B and ENQCMD(S) (two memory operands); an instruction
+whose implicit stack is itself inside the window.
+
+Evidence (host): `tests/host/test_user_trap.py`: 267 i386 differential
+cases (139 through the copy) against the processor, with data breakpoints
+(a perf_event hardware breakpoint natively, the emulation trapped: count,
+EIP, registers, TF, state), the program's TF, #AC, the return-path
+hide/show, a non-flat LDT DS, the copy's own #GP and #XM; unit checks of the
+3DNow! and MOVDIRI copies (the host has neither); the production
+`arch_user_step` against an address-space double. Eleven executor mutants
+and five allocator mutants are each detected. Not established on this
+host: a differential run of 3DNow! (needs an AMD K6-2/Athlon class
+processor) and of MOVDIRI.
+
+## fx-tdfxfin Part 13: review r1 findings
+
+Part 13 closes every finding of the lane's review r1
+(`build/codex/evidence/tdfxfin-review-r1.md`) with the lead decisions of
+`docs/directives/fx-tdfxfin.md` Part 13.
+
+Sources: Intel 64 and IA-32 Architectures Software Developer's Manual
+(<https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html>):
+Vol. 3A 4.7 (page-fault error code: P is 0 for a non-present page and 1
+for a protection violation, W/R the access, U/S the privilege; CR2 the
+linear address of the access that faulted), Vol. 3A 5.7 (a data-segment
+load needs max(CPL, RPL) <= DPL), Vol. 2 MOV and LDS/LES/LFS/LGS/LSS
+(<https://www.felixcloutier.com/x86/mov>, <https://www.felixcloutier.com/x86/lds:les:lfs:lgs:lss>:
+SS needs RPL = CPL and a writable data segment, a null SS is #GP(0), the
+type and privilege checks come before presence, a descriptor that is not
+present is #SS(selector) for SS and #NP(selector) otherwise), Vol. 2 REP
+(an interrupted REP string reports its progress in ECX/ESI/EDI), Vol. 3A
+6.5 (a fault leaves no state). POSIX `read`/`write`
+(<https://pubs.opengroup.org/onlinepubs/9799919799/functions/read.html>,
+<https://pubs.opengroup.org/onlinepubs/9799919799/functions/write.html>):
+a partial transfer returns the bytes transferred. Glide 3.0 Reference
+Manual, `grLfbLock`/`grLfbUnlock` (the pointer is valid until the unlock).
+Pinned upstream code: CVG Glide3 `glfb.c:788,927,1024,1211`
+(`fifoLfbP` brackets Glide's own region locks), SST-1 Glide3 `glfb.c:613-760`
+(`grLfbWriteRegion` locks internally and stores through `GR_SET`), SST-1
+`initvg/sst1init.c:674-760` (`sst1InitShutdown`), h5 `minihwc/lin_mode.c:1514-1549`
+(the disable branch of `hwcSetSLIAAMode`).
+
+Decisions and their implementation:
+
+- **DOS native mode on an inherited board (finding 1).** `mode_adapter`,
+  `single_adapter` and `enter` require a normalized board: an inherited
+  SLI/AA board the desktop has not adopted keeps the firmware VBE path for
+  DOS; after a committed adoption the board reads back normalized and DOS
+  native mode is admitted again.
+- **Rollback failure (finding 2).** A failed decode rollback after a
+  refused DDX mode keeps claims and mappings, blocks the driver, keeps CPU
+  access off (`engine.touched`, `cpu_safe` false) and records
+  `board_rollback_failed`; nothing is swallowed.
+- **One operand budget per fault (finding 3).** `user_trap_execute` makes
+  at most `USER_TRAP_ELEMENTS` (15) window operands per call over the whole
+  burst; a later instruction whose operands do not fit is not executed, a
+  REP string retires the elements that fit and resumes as an interrupted
+  REP. The bound comes from the PCI cycles of one window operand: 66 on a
+  Voodoo2 SLI pair (`ciuki/user_trap.h` gives the arithmetic; the binding
+  host test counts every configuration, register and LFB transaction:
+  CVG SLI store 58 measured + 8 for the paths not taken, load 10 + 6; SST-1
+  SLI store 17 (34 crossing a doubleword), load 35 + 1), so 15 x 66 =
+  990 us at 1 us per uncached PCI read. Only the fault's own instruction
+  may exceed the budget (an extended-executor form is indivisible:
+  FXSAVE/FXRSTOR 72 operands, 4,752 us; FNSAVE/FRSTOR 27-29; corrected
+  and asserted in Part 14). No preemption point is taken with the Voodoo
+  mutex held.
+- **Ordinary memory beside the window (finding 6).** A later instruction of
+  a burst never stores to ordinary memory: the burst ends there and the
+  processor executes that instruction natively (so XCHG and other
+  read-modify-write forms on ordinary memory stay the processor's). The
+  fault's own instruction transfers each ordinary operand piece whole
+  (`transfer()` checks the whole range first), and a store straddling the
+  window checks its ordinary part (`ua_range`, read and write) before the
+  window part: no byte is written before a page fault the processor would
+  raise first.
+- **Windows 98 retirement rule (finding 4).** On Windows 98 the LFB is
+  plain memory and the program keeps running. An operand the owner refuses
+  (-EINVAL: policy or layout, for example a store past the screen's
+  width), cannot reach (-EOPNOTSUPP) or whose session is lost (-EPIPE)
+  retires: a store is dropped, a load reads 0, `stats.lfb_retired` counts
+  it, and the first error is kept for the session. The fault is delivered
+  only for -ENODEV and -EACCES (no board, not this session's window). The
+  Glide glue asks `CM_VOODOO_LFB_CHECK` (0x65) at `grLfbUnlock`, so the
+  session reports the retired operand at the unlock. The kernel logs
+  `[voodoo] lfb trap` and `[voodoo] lfb retired` once per session.
+- **Kernel copies through the trapped range (finding 5).** The session's
+  trapped range is registered on the address space (`ua_trap_set`);
+  `copy_from_user`/`copy_to_user` and `ua_pin` route its non-accessible
+  pages through the display add-in's `user_access` hook, which executes
+  aligned doubleword operands (byte or word at the edges) under the driver
+  lock, at most `USER_TRAP_ELEMENTS` per hold with a preemption point
+  between holds, refuses re-entry from the trap path (-EDEADLK), and
+  applies the finding 4 rule. `read(2)`/`write(2)` return a short count
+  only when the window goes (-ENODEV/-EACCES) after some bytes moved.
+  Remaining difference: Win32 `ReadFile`/`WriteFile` through
+  `proc/files.c` use the same routing but copy all or nothing, so a window
+  lost mid-copy is an error rather than a short count.
+- **Exact fault reports (findings 7, 8).** A fault the executor raises on
+  ordinary memory reports that access's CR2 and error code (P from
+  residency, as the processor does), also for a later REP element and for
+  the other operand of MOVS. Segment loads follow the SDM order: RPL is not
+  checked for data segments (only SS needs RPL 3), and a descriptor that
+  is not present raises #NP/#SS with its selector
+  (`arch_user_segment` answers -2). A thread that enters a system call
+  inside an armed single-step copy drops the step state first.
+- **Other low findings.** The tdfx findings 9-11 are recorded in
+  [tdfx-ddx-port.md](tdfx-ddx-port.md#fx-tdfxfin-part-13-review-r1-board-findings).
+  SST-1 `lfb_store` reserves one PCI FIFO entry per doubleword the store
+  covers (finding 12). The add-in dispatch reads `user_fault`/`user_step`
+  after `kmod_enter` (finding 13). `generate_pack.py` raises instead of
+  asserting (finding 16). Each H1 SLI session compares its own replicated
+  textures (finding 17). The trap log flags are per session, and the
+  operand contract lists -EOPNOTSUPP (finding 18).
+- **SST-1 write region (finding 18).** `grLfbWriteRegion`'s own lock is
+  marked as CVG's `fifoLfbP` marks its region paths (patches 0003/0007):
+  its stores stay buffered as records in program order instead of one
+  RECORDS call per store (about 150k for a full-screen region before),
+  and go out once at the region's end while an application lock is held.
+- **Original bodies (finding 15).** The host-computed PLL table is a test
+  fixture (`tests/host/voodoo_clocks.inc`, `voodoo_clocks.h`); the kernel
+  runs the original searches at run time. The SST-1 video close runs the
+  original `sst1InitShutdown` (Voodoo Graphics has no video-only
+  shutdown). The Part 9 SST-1 third-colour clear and three-slot memOffset
+  stay as recorded CiukiOS glue (lead decision, `ciuki/PATCHES.md` Part 9).
+
+Evidence (host, Part 13 report): the reverted-fix check makes the focused
+test fail for each of findings 1-5; `test_user_trap.py` (279 i386 cases,
+the budget rows at 15 operands per call), `files_test` (a 565 image
+through `write(2)`/`read(2)` into and out of the window, straddling
+buffers, short counts), `voodoo_binding_test` (operand cycles, user_access
+holds, retirement and `CM_VOODOO_LFB_CHECK`), `voodoo_glide_test` (a store
+past the width retires and reports at unlock; the write region's single
+flush), `tdfx_test` (inherited release/primitive, slave ring refusal) and
+`mesa_tdfx_wgl_test --sli` (each H1 session compares its own replicated
+textures).
+
+## fx-tdfxfin Part 14: review r2 findings
+
+Part 14 closes findings 1-4 of the lane's review r2
+(`build/codex/evidence/tdfxfin-review-r2.md`) with the lead decisions of
+`docs/directives/fx-tdfxfin.md` Part 14.
+
+Sources: Intel 64 and IA-32 Architectures Software Developer's Manual
+(<https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html>):
+Vol. 3A 4.7 (page-fault error code and CR2: the linear address of the
+access that faulted; a fault leaves the instruction to be restarted once
+the handler has made the page present, Vol. 3A 6.5), Vol. 1 10.5.1 and
+Vol. 2A FXSAVE (<https://www.felixcloutier.com/x86/fxsave>, Table 3-53:
+outside 64-bit mode the image's used bytes are 0-287, the header,
+ST0-ST7/MM0-MM7 and XMM0-XMM7; bytes 288-511 are reserved and not
+written; without CR4.OSFXSR the XMM registers are not saved), Vol. 1 8.1.10
+and Vol. 2A FNSAVE (<https://www.felixcloutier.com/x86/fsave:fnsave>: the
+32-bit protected-mode image is 108 bytes) and FSTENV (28 bytes). CiukiOS
+contracts: `docs/design/execution-abi.md:266-269` (ring 0 is voluntarily
+scheduled; `kpreempt_point()` does nothing under an automatic-preemption
+hold; kernel loops target one point per 1 ms with a 5 ms limit),
+`core/task.c` `kpreempt_hold` (taken by `fs_lock_take`, the VFS namespace
+lock, and by the Voodoo kmutex), `proc/uaddr.c` `resolve_page` (demand
+paging, copy-on-write and swap-in are refused with -EBUSY under a hold;
+`ua_fault` resolves them with no hold). POSIX `read`/`write`
+(<https://pubs.opengroup.org/onlinepubs/9799919799/functions/read.html>):
+a partial transfer returns the bytes transferred.
+
+Decisions and their implementation:
+
+- **No lock held while the board copies (finding 1).** The add-in serves
+  a trapped buffer an operand at a time with a preemption point after each
+  bounded run of `USER_TRAP_ELEMENTS` operands; under a lock those points
+  do nothing, so a copy of a whole frame inside the namespace lock held
+  the processor for its whole length. `read(2)` now copies out after
+  `vfs_unlock` (the write's copy-in already ran before the lock); a failed
+  copy-out retakes the lock only to rewind the descriptor's position (to
+  the bytes that reached a window before it went away, or to where the
+  read started), and leaves a position another call moved meanwhile. Win32
+  `ReadFile` into a trapped buffer skips the cached path (which copies
+  under the lock) and takes the complete path, which releases the
+  namespace lock around each relay chunk's copy in either direction; the
+  file position stays under the lock (`file_io_locked`) and the relay turn
+  keeps a file's synchronous calls serialized. Any other caller that still
+  holds a preemption hold gets at most `USER_TRAP_ELEMENTS` operands (one
+  bounded run, at most 990 us); a longer copy fails with -EFAULT and the
+  add-in layer logs `[display] addin user_access refused` once. The
+  `user_access` contract (`ciuki/display_addin.h`) states it is called with
+  no lock held, with that one exception.
+- **Ordinary operands not resident (finding 2).** The executor runs under
+  the Voodoo mutex, a preemption hold, so an ordinary operand on a page not
+  yet paged in, copy-on-write or swapped out was refused and, in Part 13,
+  delivered as a fatal page fault. The ordinary transfer now names the
+  exact byte that failed (`ua_user_read_at`/`ua_user_write_at`: the
+  operand's first byte, or the first byte of the later page); the
+  executor returns it with the error code in `user_trap_result.resolve`,
+  the add-in passes it out of `user_fault`, and `arch/trap.c`, after the
+  board's lock is released, resolves it with `ua_fault` (the kernel's own
+  resolver for a fault on that page) and resumes the thread at the same
+  instruction; REP elements already retired stay retired. A page the
+  resolver cannot make accessible falls through to the page fault the
+  processor would raise. The add-in's once-per-session `[voodoo] lfb
+  trap` line stays for a fault the program takes: a page sent for
+  resolution does not use it. Retry loop: the review's loop came from Part 13's
+  guess at `user_trap.c:158`, which named the next page whenever the
+  first page's extent allowed the access, even when that first page was
+  the one not resident, so the wrong page was resolved on every retry. The
+  address now comes from the transfer itself, so each retry makes the
+  failing page resident; a page reclaimed again before the retry repeats
+  the fault exactly as a native access would under the same pressure.
+  Same class, found while auditing: the single-step scratch (Part 12) is
+  ordinary demand-paged memory written under the same lock; its first use
+  in a process failed the same way. `step_arm` now writes the copy and,
+  for loads, pre-writes the data page before the window operands are
+  read, and reports a scratch page it could not write for the same
+  resolution.
+- **Indivisible forms (finding 3, accepted exception).** FXSAVE/FXRSTOR
+  move bytes 0-287: 72 doubleword operands (38 without CR4.OSFXSR),
+  72 x 66 = 4,752 us of PCI cycles; FNSAVE/FRSTOR 27 aligned, at most 29
+  misaligned (1,914 us); FSTENV/FLDENV 7-9. They stay indivisible within
+  the 5 ms kernel limit: `USER_TRAP_INDIVISIBLE` (72) with
+  `_Static_assert(USER_TRAP_INDIVISIBLE * USER_TRAP_OPERAND_CYCLES <=
+  5000u)`; the 1 ms assertion now covers "a call's budgeted operands".
+  Part 13's "72-128" was wrong: 128 operands would be the whole 512-byte
+  image, of which 224 bytes are reserved outside 64-bit mode. The host
+  differential fails any call above 72 operands and reports the largest
+  (72, the FXSAVE/FXRSTOR rows).
+- **All-or-nothing copies (finding 4).** `transfer()` and the copies of
+  `copy_*_user_part` check every ordinary run of the range before any run
+  moves (`runs_accessible`; a supervisor transfer still needs only a
+  non-guard extent): an inaccessible ordinary page fails the copy with
+  -EFAULT, nothing moved and the add-in not called, as before Part 13.
+  `copy_from_user`, `copy_to_user`, `ua_read`, `ua_write`, `ua_user_read`
+  and `ua_user_write` map the window's errors (-ENODEV, -EACCES, and
+  -EDEADLK from the trap path's own thread) to -EFAULT; the `_part` copies keep the window's own errno with a short
+  count only for -ENODEV/-EACCES (`read(2)`/`write(2)` short counts,
+  Part 13 finding 5). Errors of ordinary memory keep their values
+  (`ua_pin`'s -EBUSY/-EINTR/-ENOMEM; the f0-44 peer-walk case expects
+  -EBUSY from `copy_to_user`), as `ciuki/uaddr.h` documents.
+
+Evidence (host, Part 14 report): the reverted-fix check makes the focused
+test fail for findings 1, 2 and 4; `test_user_trap.py` (286 i386 cases;
+not-present, copy-on-write and straddling ordinary operands resolved once
+per page at the exact address; the scratch paged out; largest call 72
+operands), `files_test` (no filesystem lock held at any `user_access`
+entry; 16 operands under a hold refused once; -EFAULT with nothing moved
+past the window; the production `resolve_page`/`ua_fault` pair under a
+hold for a not-present and a copy-on-write page), `kernel32_files`
+(`WriteFile`/`ReadFile`, cached-size and positioned, through a trapped
+window with no lock held) and `voodoo_binding_test` (the resolve record
+out of `user_fault`).
+
+## fx-tdfxfin Part 15: review r3 findings
+
+Part 15 closes findings 1 and 2 of the lane's review r3
+(`build/codex/evidence/tdfxfin-review-r3.md`) with the review's exact fixes
+and the lead decisions of `docs/directives/fx-tdfxfin.md` Part 15 (lead
+decision 4 of Part 14 stands: undo and re-execute; decision 2: no retry
+limit).
+
+Sources: Intel 64 and IA-32 Architectures Software Developer's Manual
+(<https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html>):
+Vol. 3A 6.5 (a fault is reported with the machine state before the
+faulting instruction, so the handler can make the page present and restart
+it; the faulting instruction leaves no partial store), Vol. 3A 4.7
+(page-fault error code and CR2), Vol. 2A ARPL (the destination is written
+only when ZF is set), MASKMOVDQU/MASKMOVQ (the selected bytes of one
+instruction), FXSAVE (Table 3-53: without CR4.OSFXSR, MXCSR and XMM0-7 are
+not saved, so the image is stored in two parts, bytes 0-23 and 32-159).
+CiukiOS contracts: `proc/uaddr.c` `resolve_page` (no frame, swap-in or
+section fault under a preemption hold: -EBUSY; a swapped slot is paged in
+as a private writable frame, a never-touched page read in maps the shared
+zero frame copy-on-write), `ua_fault`, the reclaim eligibility of
+`frame_slot` (a Win32 scratch is `w32_locked` and never reclaimed; a native
+scratch and any stack page can be).
+
+Decisions and their implementation:
+
+- **Undo and retry at the completion (finding 1).** `user_trap_step_finish`
+  runs under the board's kmutex. Its accesses of process memory are the
+  scratch data read (stores and ARPL), the store's ordinary head or tail
+  beside the window part, and a far CALL's return fix-up on the stack. Each
+  can find a page not resident there: the scratch or the stack reclaimed
+  while the #DB slept on the board's lock, or a store's ordinary part that
+  the native step never touched (it wrote only the scratch copy), first
+  touch, copy-on-write or swapped out. Part 14 turned these into a page
+  fault the program saw. `step_retry` now restores the original frame
+  (EIP at the instruction, the program's TF, the registers before the
+  copy) and returns the page in `user_trap_result.resolve` with its access's
+  error code; `voodoo_user_step` passes it out of the `user_step` add-in
+  hook (new `struct user_trap_page *resolve` parameter of
+  `display_addin_user_step`), and `arch/trap.c` resolves it with `ua_fault`
+  after the board's lock is released and resumes the thread: the
+  instruction faults on the window again and is executed anew. Restoring
+  the frame undoes the copy completely, because nothing has reached the
+  window when the undo runs (the readiness check below refuses the store
+  before its window part) and every stepped form that stores changes only
+  the scratch and the registers of the saved frame (ARPL's ZF is in
+  EFLAGS; a far CALL's pushes lie below the restored ESP). A page that
+  cannot be resolved is delivered as the processor would: at the ordinary
+  page (the store's head or tail, the stack) with that access's error code,
+  or, for the scratch the program does not know about, as the original
+  window fault. The window gone (no board) still unwinds as before.
+  Repeated window loads on a retry are reads; a store reaches the board
+  once.
+- **Stores ready before the window part (finding 2).** New
+  `ua_user_write_ready` (`proc/uaddr.c`, `ciuki/uaddr.h`): the
+  `transfer_plain` prologue (bounds, the pin transaction, the whole range's
+  read/write rights, naming the first denied byte) and then `resolve_page`
+  on every page in ascending order, copying nothing. `ua_user_write_at`
+  runs it before it copies, so the executor's store is all or nothing on
+  resident pages too: a page-split store whose later page is refused under
+  the hold leaves the earlier page unwritten (the review's `files_test.c`
+  case). In `vm/user_trap.c`, `store_ready` checks the ordinary head and
+  tail of a store straddling the window (lowest page first) before the
+  window part is made; it replaces Part 13's rights-only `ua_range` checks,
+  so a store whose ordinary page must first be resolved makes no window
+  access before the retry (probe B1 of the review: two LFB stores for one
+  `mov [win-2], eax`, now one). The same class, audited in the executors:
+  the instructions that make more than one store, FXSAVE without
+  CR4.OSFXSR (two parts) and MASKMOVQ/MASKMOVDQU (one store per run of
+  selected bytes), check every part's ordinary bytes before the first part
+  reaches the window, and run only as the fault's own instruction: as a
+  later burst instruction they end the burst (X_REFUSE) and the processor
+  faults on them again, so the burst budget can never stop them between two
+  stores (review r4 finding 1, lead fix of 2026-12-22; host rows "burst:
+  maskmovdqu after a store" and "burst: fxsave (no OSFXSR) after a store",
+  one window store each, nine and seven with the refusal reverted). Every
+  other executor form makes at most one store, after its loads; a retry
+  repeats only loads.
+
+Evidence (host, Part 15 report `build/codex/tdfxfin-report.md`):
+`test_user_trap.py` (295 i386 cases, ASan/UBSan/LSan) adds the review's
+rows: PEXTRD and ARPL (ZF set) with the scratch data page reclaimed at the
+#DB, a far CALL m16:32 with its stack page reclaimed at the #DB (probe A1),
+PEXTRD and ARPL straddling the window's first byte with the head page not
+present or copy-on-write (probe A3), `mov [win-2], eax` with the head page
+not present (probe B1), MASKMOVDQU across the window's last byte with the
+tail page not present, and FXSAVE without OSFXSR with its second part
+ending in a tail page not present; each completes with the native result,
+one resolution per page and each window store once.
+`files_test` (production `uaddr.c`): under a hold, `ua_user_write_at` and
+`ua_user_write_ready` across a boundary whose second page is not present
+return -EBUSY naming that page and leave the first page unwritten.
+`voodoo_binding_test`: the resolve record out of `user_step`. The
+reverted-fix check makes a focused test fail for each fix.

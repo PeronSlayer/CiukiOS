@@ -20795,9 +20795,9 @@
        ]}
     ],
     "config/hardware-support.json": [
+      {"action": "reference", "folders": ["SYSTEM"], "reason": "Reviewed Part 9 implementation-basis prose; the Windows SYSTEM payload path is historical compatibility evidence, not a native folder consumer. No path, capability or evidence tier changes.", "hits": [["5592b63c99625a0310a2e320e8fccc999496b123b2cdb88631ae0b27f8c284ff", [3468]]]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["59828c3f8fbeb2d4c05c03cafc5a074fc6b3f7a59043c3cccd8e08ad7202030e", [3141]],
          ["a57b35e078679b1d3028f16f079c5c3ac54c7e94f7ef5d065024eb6a882cd722", [4160]],
          ["3f8d48e96f2965a6d74a24f932d50d0e5f2f289ec2d860d3f35def2f45daa2a9", [2468]]
        ]},
@@ -23001,9 +23001,6 @@
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES", "SYSTEM", "UPDATE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["f55988ad09a651430bc97915a2f6a1b3fb528110e98749eaa4265e248866f5d9", [599]]
-       ]},
-      {"action": "move", "folders": ["DOS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
        ]},
       {"action": "move", "folders": ["SYSTEM"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
@@ -25982,9 +25979,6 @@
        ]}
     ],
     "sdk/netsurf/build.py": [
-      {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-       ]},
       {"action": "move", "folders": ["FONTS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["fe998a01bccd40c082ddaf63feb04685325cc3b555589d989c2521f60a50b47b", [705]]
@@ -31315,9 +31309,6 @@
          ["33645e484ca252493b08a63d436407a9c57e3e3a2c07e2236c6edf7ca42bec9b", [1986]],
          ["5510737bf155109491bf308795e720aae4fde6bc75c0631375fb1ee91461eb36", [1987]],
          ["9f48302ce4d72df28f1b847dfd87387855e4a9d0d5fbac3c719d546ff9771465", [867]]
-       ]},
-      {"action": "reference", "folders": ["SYSTEM"],
-       "reason": "fx-upd13d Round 3: reviewed exact line; desktop/PCI command/startup API, UI copy, diagnostic text or explanatory settings comment; no installed-path operation.", "hits": [
        ]}
     ],
     "src/kernel/core/entropy.c": [
@@ -33862,19 +33853,30 @@
     "src/kernel/drivers/video/tdfx/ddx.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
-         ["00982d13fb3cc0e62c0b4761bb346ad166dd3c1faf50266cddc36f73de975222", [89]],
-         ["48b1d0c07edc567b2dd555b00bf84544a92519ee2319b6f357fd3146175352fb", [139]]
+         ["3c03a3e2c51b69d60088aba69a41461bcb90d340d8dc0517e918a9cf476c7d5a", [292]],
+         ["35ad39417b19d4da3c63525ddd9c32527086a33935b229df7f9723e1f058b206", [313]],
+         ["00982d13fb3cc0e62c0b4761bb346ad166dd3c1faf50266cddc36f73de975222", [68]],
+         ["48b1d0c07edc567b2dd555b00bf84544a92519ee2319b6f357fd3146175352fb", [118]]
        ]}
     ],
     "src/kernel/drivers/video/tdfx/ddx.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
-         ["01b175fd53a1658fa67130d062b8de48005cf4c50aba8c8bd2febbefeaf95f8b", [76]]
+         ["d84ea44d51adfc659f6c3057b88db02f8c4fa66e4781de3d635817b49616e221", [56]],
+         ["01b175fd53a1658fa67130d062b8de48005cf4c50aba8c8bd2febbefeaf95f8b", [69]]
        ]}
     ],
     "src/kernel/drivers/video/tdfx/driver.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["ba1003c1816e747ffc0906b1056136ec9e245d280c15bb38095cf8c8ac456bac", [896]],
+         ["a302ca5afeb79212ef76e5529785197b78bacd9423a18b0c913943ac686cbc90", [816]],
+         ["d5d6a6a54e86be82bc8987025fdd32ddc5c2ca24fc73302e881495d565a17f9b", [745]],
+         ["a221fcd8fa03bdb0171a5ce0cac4c545504ae2b6f52a780cc2ee2d8ae1303a4d", [741]],
+         ["b91f1a3afb172bfa687c6d7477c36444c9a8bddfbf91bcdb8d06f20ad7c59cc9", [658]],
+         ["acf2823bea8702529b5ed2fdcd8976adb43385be8b96b2403d2973a69075a83a", [656]],
+         ["9155a6d174debfcb6b4e387f3c018597c107aef1b91eb1af8809173f057344a0", [627]],
+         ["788d1b174c27d957f04e5a6339f0f005fc4e7718e17d26e14accde55a8a3e7e0", [109]],
          ["3c384db545f42e53de2b491a9cc4417e54d3d57bbf8deecd9c83f80f12d3d911", [444]],
          ["ef96a8baad99aeb51ddf04696c4e53785e9e7bf288044a4178ab9bcfc0f1470f", [812]]
        ]},
@@ -33884,7 +33886,8 @@
          ["89442cd8178590b9d786fd3e5bfbce80cc6a10fb228f17b4c3a99586942d0b43", [221]],
          ["aa506e64ffdbbc761dd8e1eb43f2ca13d52037cb3b2b4b9e1bca8af6df0df148", [186]],
          ["bad356a6f2d973d1b634e8559df9c737b8488a13e1c8d9929b82b7e2d65aeda9", [14]]
-       ]}
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"], "reason": "GPU command/desktop ownership code and explanatory comments; no installed-folder or filesystem namespace operation.", "hits": [["2fcfa8c2dae22fd0f0a5dca4c74eec44722fbf90014ac469eb460634da3e0ea3", [19]], ["1baec3c552366dd90ab62ede7340b7d26c7f7a73af1430256b5b9b5c06363e78", [596]], ["4a7ade4c6c77b510934754b0491d8287d1b959b5be0c23401b2503c77dde8eee", [634]]]}
     ],
     "src/kernel/drivers/video/tdfx/engine.h": [
       {"action": "reference", "folders": ["SYSTEM"],
@@ -33892,7 +33895,8 @@
          ["33f1c0738d901233f34c615a5bb19af5f498d27edcf4b863b648169d3a6edb6a", [10]],
          ["4da9b47968015d71d169dc9a4c558f6ff1d0e01c9c113b6a47c83b47fded839a", [35]],
          ["710075b0060393ae188466b285f763f0fa1c90d82373ad72d6f3d73006fa05fa", [27]]
-       ]}
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"], "reason": "GPU command/desktop ownership code and explanatory comments; no installed-folder or filesystem namespace operation.", "hits": [["b210cbab506d747e83c96a9e9d208aec6beaab3c4a9fa36b177bbe669f9ef88a", [45]]]}
     ],
     "src/kernel/drivers/video/tdfx/mesa_drm.c": [
       {"action": "reference", "folders": ["SYSTEM"],
@@ -33955,7 +33959,8 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["c1c3b75f1ba3e9ee81e36661d908a5fcffd6662e4ce11dd5fb63381e4c57e9ef", [2]]
-       ]}
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"], "reason": "GPU command/desktop ownership code and explanatory comments; no installed-folder or filesystem namespace operation.", "hits": [["a705fab294ddc3f82ca22ddc79d9fa90da6520aa86d137378512f511f84cffb9", [206]], ["dc32ab7f24e6b7235bfed0017a24ef495f72adeeee023725107c37fd63e306b6", [215]]]}
     ],
     "src/kernel/drivers/video/tdfx/mesa_transport.h": [
       {"action": "reference", "folders": ["SYSTEM"],
@@ -41886,7 +41891,10 @@
     "src/kernel/drivers/video/voodoo/driver.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["224dfda046238baa23fd94348c6201de4d62d6eae47f34ccb7a679f48de96655", [377]],
+         ["e41ef556510d55798b39d338b09c620c88d31e9e702e5b1e229c32c46f0d67da", [667]],
+         ["24b04793a8c0bf33c9a398999ea6a1d7c46476d2b4a1d0796d0673548acb6532", [665]],
+         ["95b58a4fcf51d0f1b88c53070bc1a3a6d990d1219188523322b99402e0ea1b9a", [644]],
+         ["cbcc6fd30387a8c2638c982e1ffb99930af4f9daf19c896694ba08c867c5705c", [637]],
          ["36bb4ac6ec5252a8c21788f805b1063ed2063ffa1eac05c33dd80d718e149011", [368]],
          ["e2068847c0c5d84d12a73169d06092241278cd980c192334daea12327e06d076", [349]],
          ["b923b0b75827a9ecb6a5857b4c9498921c567e2c351afd6eb29f0ee24337a951", [25]],
@@ -41896,21 +41904,36 @@
          ["85efd4038014847ffc8923822d5228f2afd5b4b9950743f7430507d2c34f2800", [332]],
          ["852c55bbbcc88f875dbbed124a3bc53397935a547c10f551bc4465ad8b9b54ad", [334]],
          ["60f39412476a86295d9b9fea9ca8af6d60487ff770b23ac9e70523cb8e09b3f7", [360]],
-         ["2a37f636939a1bb3bc6d49db245292b7f6ebaf5955393f35a1abeb12dea0109e", [362]],
          ["0344ba7cf3e908725938b8f061b25f4f19e1ee1ffda1ac578f4638f69b540134", [364]],
          ["0f43c8b6779273fcf559e78b3f58046e14a8ef55f35343a0cd64e02e2fb3ea0e", [365]],
-         ["9ed86ad7b7f9fded5fd554344c2ab68284c6a781af20e47da7cfe69c26056f08", [378]],
          ["2884877df0162daaa944eff00c32d80721083c3f5c944d407d462d9c33e876a9", [39]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Private Voodoo command/program names and typed kernel/client dispatch; no installed-folder or filesystem operation.", "hits": [
+         ["51652fd6faa8bcc875021407ff0981b220936130398f3c5114ee9527cfcda400", [425]],
+         ["d20b4ec4939d76a6a57a030d162dc3dcefdc9035c361f4834d36fa2dd56fae7a", [427]],
+         ["80a87da47d9322756a5ad183af62638e586b002ce22cb006e5991f67b27ffd92", [476]],
+         ["67543481a3346740ca38114a2632d6081c5a651995ac7798ba3d104986b6b8ca", [478]],
+         ["31ba5bd18c21fa6575245b80c7e962c68b1b2ccf6a7a9dc9de996f37c3e31bcd", [480]],
+         ["ad2c6ca0947da31e0e872e8cc13d416daac6cec4327c70c195715c7fe73fdd62", [481]],
+         ["d0d1998a053040e36fecf40667ce5200188945ef8ea412318f783a4f05bbb68e", [435]]
        ]}
     ],
     "src/kernel/drivers/video/voodoo/voodoo_hw.c": [
       {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Command FIFO storage boundary in private GPU buffer selection; no installed-folder or filesystem operation.", "hits": [
+         ["f2f8c56874794acc74ef7d1ef1313c4bb33ff3b8faf4cd4c9bfd3f8b3e4dfc9e", [543]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["0576588fc3f9cf3f66df2663db5a6859a03989cc727f064735c75799ffd5d368", [102]],
          ["129cc838c33a91dfbad91df8dfd52da9fe55b45b2eb33b1ca22dbdde77e82ea3", [998]]
        ]}
     ],
     "src/kernel/drivers/video/voodoo/voodoo_hw.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Private GPU slot capacity before the command FIFO; no installed-folder or filesystem operation.", "hits": [
+         ["933d3c40016ca0cf538c4f3bff4479be369ba65424b10d6f88bcaba546bb2a98", [125]]
+       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["d9fb8b00b9bac53f5118b2d70e129e273a3a205baef5313666f13dd3bd87d36f", [7]],
@@ -41922,6 +41945,7 @@
        ]}
     ],
     "src/kernel/drivers/video/voodoo/voodoo_owner.c": [
+      {"action": "reference", "folders": ["SYSTEM"], "reason": "Reviewed original monitor-routing comment: desktop describes presenter ownership, not an installed path or folder lookup.", "hits": [["0954cfbc3e71a57f34b57f967efa43fb2241eeff180e7ef5a1fcf6dd6fe0d60e", [409]]]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["9ade071c044507769cc7d907ddb05f872301d96799aedb33c6379b100ac549f8", [8]],
@@ -41930,6 +41954,14 @@
          ["fca7b5849b5c9fd86deee633017428145520274c5b448fa694b16ca23a6266aa", [422]],
          ["bb264f9858b4292c058207fe319fcc93420bf11eb28c5476db6cd61659ab9d14", [425]],
          ["959c8be938385dd7b3436d881e76da4c0e5e03008526de6e140300aea8455a23", [446]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Private Voodoo command/program names and typed kernel/client dispatch; no installed-folder or filesystem operation.", "hits": [
+         ["e69b567d2b5cb0e103ab652c0953e263906bf9f9938904629ba7ae4c7b2c52ef", [481]],
+         ["009acf66066ee100942f627322188734cae1ebd866cafef8733e615b75561ab9", [485]],
+         ["bee2bca19707ce36fdf858699295a4afa5b870fac6e61c4156b97152d7964c35", [491]],
+         ["d622e48aa3a3e74c98532fbdef514874d346abcb5a076e64db60b8b1b7a9da5d", [499]],
+         ["32ff87c4e608abe404a330e80325a99ce4b1a814df68c32f07be5f4e11755bbd", [503]]
        ]}
     ],
     "src/kernel/drivers/video/voodoo/voodoo_owner.h": [
@@ -41942,6 +41974,10 @@
          ["1ae956e9fa0282013a74c481c68aa493470089a7cb6274980772273f8f69f141", [110]],
          ["3a04fb57a6840e1c3c684afc272aac9cb10d9f77f06e747a92a80c81544b70aa", [115]],
          ["423f756b2a470df7d55ba3b6a75dad83b7ef01b21d65420930b3c951a6762a78", [93]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Private Voodoo command/program names and typed kernel/client dispatch; no installed-folder or filesystem operation.", "hits": [
+         ["56d29a1e9e462f353a42f4d05796dce9aa60953109994aadadffcb4876d71494", [117]]
        ]}
     ],
     "src/kernel/drivers/video/voodoo/voodoo_regs.h": [
@@ -41989,19 +42025,14 @@
        ]}
     ],
     "sdk/voodoo/glide/PATCHES.md": [
+      {"action": "reference", "folders": ["SYSTEM"], "reason": "Reviewed private GPU command/relay documentation vocabulary; no installed pathname or native folder consumer.", "hits": [["3b9545e3a395c80e34109aee5ef856c39c410cee8a1798ee8f3c984dec44d993", [32]]]},
+      {"action": "reference", "folders": ["SYSTEM"], "reason": "Reviewed private GPU command/relay documentation vocabulary; no installed pathname or native folder consumer.", "hits": [["5642c86948445bacecee9e604f8750176459b700af6af01bb62162a3d860571a", [21]]]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["31eb72fb054ef041b58246767cc993d6993fd727efca66dc6ccb01426766d557", [223]],
          ["a546c143cd9105456b94dc322c19674735f131db828b6bc99e072d5e3bbf7cce", [31]],
-         ["9383560c93bfb8564016c582a146b5cc1819b235fb4973a1b1a2f522dbc73147", [33]],
          ["1d8b746212a6b1f01a28a2e01d05d554c282f0ada2aa8445d54bac3d352b133d", [55]],
          ["ae5bbba449736b51556d3f61384daa3ec0859408b2c923d00660b73686f06ac5", [108]]
-       ]}
-    ],
-    "sdk/voodoo/glide/ciuki_glide_seam.h": [
-      {"action": "reference", "folders": ["SYSTEM"],
-       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["46e0d1ea3ac91f6f2b7cc93e40cf9626aec44acf322c0e60fd83d4c4a6016b56", [37]],
-         ["53fa7f0c35fe6fd93e96815d5ebe17db8190fd68b12a4456e293de6ed7e82ac4", [50]]
        ]}
     ],
     "sdk/voodoo/glide/dll.c": [
@@ -42031,15 +42062,26 @@
          ["c01e875b5c79a7b8d04111a35fb9aa2ae2998c00f2ad57df01b453b33a70d9ac", [21]],
          ["287ec49de19b79aedb68f5b5abf519c0b0b842c141a4250391f34a341c954a04", [114]],
          ["d08bc895afff8ddffed38d1f47bcd107524b767f8a69ef72c3e855d2f7590a3d", [117]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Private Voodoo command/program names and typed kernel/client dispatch; no installed-folder or filesystem operation.", "hits": [
+         ["f85907aa8c7115d265ed3d1da5c14fea90694017809470dcb0972d11635580cb", [878]],
+         ["f074233192259d30a4002aabeaab0b16e3b71984c7d8040c1168d89a9008dc25", [882]],
+         ["4930cc80cf4c2e8320b8826b02a32d2d5afcfa8be423a44200092efb973a4412", [887]],
+         ["c7b8cd2e58dc6072042cd4c0469aec1a8e44e6c1fe1c8c340adeb985966c4500", [890]],
+         ["36c1bfd4d9672dd2e9f8d6c83189e2dcd55d1cf6fe7e9d2f9f3e9579f779b680", [967]],
+         ["53ff1471bc37ca5cbe27b4958459bdecee34aa42444870c1b8abc6ca583dd23c", [998]],
+         ["570a1053be45e9b1a3a99d937d858109db513cd536feb17b3e60f81c4d401e34", [1000]]
        ]}
     ],
     "sdk/voodoo/glide/glue.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["ebc15ff9a33753014b670ebab20a2024029173e6599af814de999e24ef4f3120", [23]],
+         ["21e052d74ff241dae104e43a593957261eac97a90410a8ae5b269a62cd4b8aff", [22]],
          ["c40523eb5b62d367e7ab0d1735db5d7921b4101eafa81c65542fe239cbd206a7", [8]],
          ["2e0a47186d064b8f60717ed780b2ee427f28d896f78956d3d4dd817a9368dee5", [11]],
          ["c109c94da269fd5f424746e29a9a77905a8fd86c587e9f7698e3f1ff4124eb1b", [18]],
-         ["39598238e597343fe378d3280e8cf914b0f2a7f3166a25f0f7f5a38825bec956", [22]],
          ["be57f0ab68c95234f0c58475ad303b88821d4495ef339cd8baaecf347ba3acb6", [41]],
          ["641f0083d7b142c53d5450b778e7025564b4c1513174ff2b1c030bcfceb7fe68", [62]],
          ["b4f9c5a8b50360d2b21c04ce393d188fb700449addfb278be86a77b272e8a654", [119]],
@@ -42052,6 +42094,7 @@
        ]}
     ],
     "sdk/voodoo/glide/init_cvg.c": [
+      {"action": "reference", "folders": ["SYSTEM"], "reason": "Reviewed private monitor-result adapter comment: command denotes a GPU request, not an installed pathname or native folder lookup.", "hits": [["20bafe92b90815e5f3e47d3ca87ed78c4cde216845ad2016d1d1dc3c9342edd1", [113]]]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["9b2325e0b28c3a364c49ba3771e66731f941433316dba49cfdc729497c0ccd22", [45]],
@@ -42061,13 +42104,7 @@
     "sdk/voodoo/glide/patches/0004-cvg-lfb-window.patch": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
-         ["2cdc2980d9237cc31f4bb32df20fe54973eb41ca4b15464fc2b5defad09f831c", [6]]
-       ]}
-    ],
-    "sdk/voodoo/glide/patches/0008-g2-cvg-lfb-window.patch": [
-      {"action": "reference", "folders": ["SYSTEM"],
-       "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
-         ["f07ba86d4c522dc42bb2ca88fd7eb468440ffabe2add7797b6df47df1b295f32", [5]]
+         ["700fd947cb2bf5e29fc461755c18a0d8af4c0b09191e25fa46557fb718d4cb89", [4]]
        ]}
     ],
     "sdk/voodoo/glide/recipe.py": [
@@ -44951,6 +44988,13 @@
          ["30180d9317ac51d691802d53c9a10e14bd9982fbc94154f1720fd82f58c55e5e", [64]],
          ["badb3c1528e65ef6defdf7cc8cd768bc42ef80d92f168602b284077d5541e6b3", [66]],
          ["750cfb224369599ffe6265e7ed50e4eb5a4532fc3df1deccd469db2aa5ca947c", [67]]
+       ]}
+    ],
+    "src/kernel/include/ciuki/user_trap.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text naming a component (desktop, system, command), not a CiukiOS location; preserve semantics.", "hits": [
+         ["975a2fe7f5d42f54439650e1c34bf8a577aa9e6cc99703264089884b6679afaf", [228]],
+         ["fe79f18aab0718d81560444a5ccd775ce1c73f1d7973f5012b423337faa29798", [209]]
        ]}
     ]
   }

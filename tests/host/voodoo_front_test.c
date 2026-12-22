@@ -15,9 +15,11 @@
  *     loader's DLL_PROCESS_DETACH after the refusal frees nothing;
  *   Voodoo Graphics / Voodoo2: the DLL attaches without loading anything
  *     (not inside DllMain), the first export call loads the board's build
- *     once and forwards, a name that build lacks answers 0, detach frees it;
- *   a board whose build is missing: every export answers 0 (kept). */
+ *     once and forwards, a missing name raises a loader error, detach frees it;
+ *   a board whose build is missing: STATUS_DLL_NOT_FOUND on each call. */
 #include <stdint.h>
+#include <setjmp.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <ciuki/abi.h>
@@ -32,9 +34,10 @@ const unsigned cg_front_count = 3u;
 const char *const cg_front_names[] = {"_grGlideInit@0", "_grSstQueryBoards@4", "_grSstScreenWidth@0"};
 void *cg_front_slots[3];
 static int fallback_calls;
-static int fallback0(void) { fallback_calls++; return 0; }
-static int fallback1(void) { fallback_calls++; return 0; }
-static int fallback2(void) { fallback_calls++; return 0; }
+void cg_front_unavailable(unsigned);
+static int fallback0(void) { fallback_calls++; cg_front_unavailable(0); return -1; }
+static int fallback1(void) { fallback_calls++; cg_front_unavailable(1); return -1; }
+static int fallback2(void) { fallback_calls++; cg_front_unavailable(2); return -1; }
 void *const cg_front_fallbacks[] = {(void *)fallback0, (void *)fallback1, (void *)fallback2};
 typedef int (*export_fn)(void);
 static int resolve0(void) { return ((export_fn)cg_front_resolve(0))(); }
@@ -53,7 +56,7 @@ uint32_t cg_front_gate(uint32_t call, uint32_t a, uint32_t b, uint32_t c)
     queries++;
     if (call != CIUKI_SYS_W32 || b != sizeof(*r) || c || r->header.operation != W32_RENDER3D ||
         r->action != CIUKI_R3D_DRM || r->kind != CIUKI_DRM_CONTROL || r->token != CIUKI_DRM_VOODOO_TOKEN ||
-        r->resource != CM_VOODOO_QUERY || r->bytes != sizeof(struct cm_voodoo_info) || !r->address)
+        r->resource != CM_VOODOO_IDENTITY || r->bytes != sizeof(struct cm_voodoo_info) || !r->address)
         return (uint32_t)-22;
     if (kernel_fails) return (uint32_t)-5;
     if (!kernel_device) { r->error = 19u; r->result = 0; return 0; }   /* ENODEV without a board */
@@ -85,6 +88,21 @@ void *__attribute__((stdcall)) GetProcAddress(void *module, const char *name)
 }
 int __attribute__((stdcall)) FreeLibrary(void *module) { frees += module == &chip_handle; return 1; }
 
+static jmp_buf exception;
+static uint32_t exception_code;
+void __attribute__((stdcall)) RaiseException(uint32_t code, uint32_t flags, uint32_t count, const uintptr_t *details)
+{
+    if (flags != 1 || count != (code == 0xc0000139u ? 2u : 1u) || !details || !details[0]) abort();
+    exception_code = code;
+    longjmp(exception, 1);
+}
+void __attribute__((stdcall)) ExitProcess(uint32_t code) { (void)code; abort(); }
+static int unavailable(unsigned index, uint32_t code)
+{
+    exception_code = 0;
+    if (!setjmp(exception)) { (void)call_export(index); return 0; }
+    return exception_code == code;
+}
 static void reset(uint32_t device, int fails, int missing)
 {
     kernel_device = device; kernel_fails = fails; chip_missing = missing;
@@ -112,7 +130,7 @@ static int with_board(uint32_t device, const char *build)
     CHECK(call_export(1) == 7 && loads == 1 && !strcmp(loaded, build) && chip_calls == 1);
     CHECK(call_export(0) == 1 && call_export(1) == 7 && loads == 1 && chip_calls == 3);
     CHECK(cg_front_slots[0] == (void *)chip_init && cg_front_slots[1] == (void *)chip_boards);
-    CHECK(call_export(2) == 0 && fallback_calls == 1);   /* a name the build lacks */
+    CHECK(unavailable(2, 0xc0000139u) && fallback_calls == 1);   /* no fabricated result for a missing API */
     CHECK(queries == 1);                              /* the board named at attach */
     CHECK(CgGlideFrontMain(0, 0, 0) == 1 && frees == 1);
     for (unsigned i = 0; i < cg_front_count; i++) CHECK(cg_front_slots[i] == cg_front_fallbacks[i]);
@@ -129,11 +147,11 @@ int main(void)
     if (no_board(3, 0, "an unknown device")) return 1;
     if (with_board(1, CG_FRONT_API "-voodoo1.dll")) return 1;
     if (with_board(2, CG_FRONT_API "-voodoo2.dll")) return 1;
-    /* The board is there, its build is not: stubs, as before. */
+    /* The board is there, its build is not: a loader failure on each call. */
     reset(2, 0, 1);
     CHECK(CgGlideFrontMain(0, 1, 0) == 1);
-    CHECK(call_export(1) == 0 && call_export(0) == 0 && loads == 1 && fallback_calls == 2 && chip_calls == 0);
+    CHECK(unavailable(1, 0xc0000135u) && unavailable(0, 0xc0000135u) && loads == 1 && fallback_calls == 2 && chip_calls == 0);
     CHECK(CgGlideFrontMain(0, 0, 0) == 1 && frees == 0);
-    printf("PASS front %s: a board whose build is missing answers 0 from every export\n", CG_FRONT_API);
+    printf("PASS front %s: a missing board library raises STATUS_DLL_NOT_FOUND\n", CG_FRONT_API);
     return 0;
 }

@@ -67,9 +67,23 @@ for c in linux['sources']():
 # only when their command signature changes.
 lib = mesa.build(ROOT / 'build/host' / ('mesa-savage-ubsan' if ubsan else 'mesa-savage-sanitize'), sanitize=san)
 binary = out / 'mesa_tdfx_test'
+extra = []
+if '--sli' in sys.argv:
+    binary = out / 'mesa_tdfx_sli_test'
+    flags += ['-DTDFX_MESA_SLI', '-DTDFX_MODEL_SLI_RASTER']
+    np = ROOT / 'third_party/glide3x/ciuki'
+    extra = [np / s for s in ('napalm.c', 'gen/napalm_upstream.c', 'napalm_pack.c', 'gen/napalm_pack_upstream.c')]
+    flags += ['-Wno-unused-parameter', '-Wno-unused-variable', '-Wno-unused-but-set-variable', '-Wno-uninitialized']
 subprocess.run(['clang', *flags, str(ROOT / 'tests/host/mesa_tdfx_test.c'),
                 *[str(ROOT / 'src/kernel' / u) for u in PORT + ['drivers/video/drm/drm.c']],
-                *map(str, linux_objs), str(lib), '-lm', '-pthread', '-o', str(binary)], check=True)
+                *map(str, linux_objs), *map(str, extra), str(lib), '-lm', '-pthread', '-o', str(binary)], check=True)
 subprocess.run([str(binary)], check=True, cwd=ROOT)
+if '--sli' in sys.argv:
+    platform_binary = out / 'tdfx_sli_platform_test'
+    subprocess.run(['clang', *flags, '-I', str(ROOT / 'src/kernel/include'),
+                    str(ROOT / 'tests/host/tdfx_sli_platform_test.c'),
+                    *[str(ROOT / 'src/kernel' / u) for u in PORT + [TDFX + 'mesa_platform.c', 'drivers/video/drm/drm.c']],
+                    *map(str, extra), str(lib), '-lm', '-pthread', '-o', str(platform_binary)], check=True)
+    subprocess.run([str(platform_binary)], check=True, cwd=ROOT)
 if '--no-kernel' not in sys.argv:
     target_compile()

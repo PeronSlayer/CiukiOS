@@ -28,13 +28,14 @@ import json
 import re
 import runpy
 import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 VOODOO = ROOT / 'src/kernel/drivers/video/voodoo'
 SOURCES = ('voodoo_hw', 'voodoo_verify', 'voodoo_owner')
-SCENARIOS = ('init', 'relay', 'triangle_cvg', 'triangle_sst1', 'fault', 'pick', 'wire', 'query', 'modes', 'lifecycle')
+SCENARIOS = ('init', 'relay', 'triangle_cvg', 'triangle_sst1', 'fault', 'pick', 'wire', 'query', 'modes', 'lifecycle', 'lfb_access')
 
 
 def run(argv, **kw):
@@ -51,7 +52,7 @@ def run(argv, **kw):
 # x87 arithmetic (as the 1998 x86 builds) and once with SSE single precision;
 # both must agree, and the result must equal voodoo_clocks.inc.
 GLIDE = ROOT / 'third_party/glide3x'
-CLOCKS_INC = VOODOO / 'voodoo_clocks.inc'
+CLOCKS_INC = ROOT / 'tests/host/voodoo_clocks.inc'  # test fixture (fx-tdfxfin Part 13)
 
 
 def glide_sums():
@@ -192,7 +193,9 @@ def clocks_inc_text(table):
            ' * PLL parameters of the 3dfx Glide3x init library for every clock the',
            ' * owner programs (fx-voodoo12 round 2): the integers that Glide\'s',
            ' * floating-point searches compute, as facts with their citation (f7-28',
-           ' * rule); no Glide code is in the kernel. Generated and re-checked by',
+           ' * rule). A host test fixture (fx-tdfxfin Part 13): the kernel runs the',
+           ' * original searches at run time; the host tests compare its results with',
+           ' * this table (tests/host/voodoo_clocks.h). Generated and re-checked by',
            ' * tests/host/test_voodoo.py (--write-clocks), which compiles the routines',
            ' * verbatim from the vendored, hash-checked files with x87 arithmetic, as',
            ' * every shipped x86 Glide build (an SSE single-precision run differs only',
@@ -235,6 +238,65 @@ class VoodooOwner(unittest.TestCase):
                 self.assertEqual(done.returncode, 0, done.stderr[-3000:])
                 self.assertIn(f'voodoo {name}: PASS', done.stderr)
 
+    def test_original_gamma_client_native(self):
+        """Real init adapters and copied transport on both chips/Glide APIs.
+
+        The fixture calls no pointer-sized x86 upstream rendering adapter;
+        native sanitizers exercise the client and original kernel bodies.
+        """
+        self._original_client_native('gamma')
+
+    def test_original_video_client_native(self):
+        """Complete original timing/settings callers, including CFG-only INI."""
+        self._original_client_native('video')
+
+    def _original_client_native(self, kind):
+        recipe = runpy.run_path(str(ROOT / 'sdk/voodoo/glide/recipe.py'))
+        # Audit the raw definitions before executable linking/GC can hide
+        # an accidental duplicate from the kernel's included original .c.
+        namespace_object = Path(self.temp.name) / 'kernel-original-namespace.o'
+        if not namespace_object.exists():
+            run(['clang', '-std=gnu17', '-D_DEFAULT_SOURCE', '-O1', '-g',
+                 '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                 '-I', ROOT, '-I', ROOT / 'src/kernel/include', '-c', VOODOO / 'voodoo_hw.c',
+                 '-o', namespace_object])
+        def strong_definitions(obj):
+            lines = subprocess.check_output(['nm', '-g', '--defined-only', obj], text=True).splitlines()
+            return {line.split()[-1] for line in lines if len(line.split()) >= 3 and line.split()[-2] in 'TDBRS'}
+        kernel_definitions = strong_definitions(namespace_object)
+        self.assertTrue(kernel_definitions)
+        for chip in ('sst1', 'cvg', 'g2-sst1', 'g2-cvg'):
+            with self.subTest(chip=chip):
+                base = ['clang', '-std=gnu17', '-D_DEFAULT_SOURCE', '-O1', '-g',
+                        '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-fno-omit-frame-pointer', '-ffunction-sections', '-fdata-sections']
+                objects = []
+                for name in ('glue.c', 'ini.c', 'init_sst1.c' if 'sst1' in chip else 'init_cvg.c'):
+                    source = ROOT / 'sdk/voodoo/glide' / name
+                    obj = Path(self.temp.name) / (chip + '-' + name + '.o')
+                    run([*base, *recipe['flags'](ROOT, chip, source), '-Wno-pointer-to-int-cast',
+                         '-Wno-int-to-pointer-cast', '-c', source, '-o', obj])
+                    objects.append(obj)
+                context = ROOT / ('tests/host/voodoo_' + kind + '_context.c')
+                obj = Path(self.temp.name) / (chip + '-context.o')
+                run([*base, *recipe['flags'](ROOT, chip, context), '-c', context, '-o', obj])
+                objects.append(obj)
+                client_definitions = set().union(*(strong_definitions(obj) for obj in objects))
+                self.assertFalse(kernel_definitions & client_definitions,
+                                 'original-source kernel/client libraries must not duplicate external definitions')
+                binary = Path(self.temp.name) / (kind + '-' + chip)
+                run([*base, '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-unused-function',
+                     *recipe['defines'](chip), '-I', ROOT, '-I', ROOT / 'src/kernel/include', '-I', VOODOO,
+                     ROOT / ('tests/host/voodoo_' + kind + '_test.c'),
+                     *[VOODOO / (s + '.c') for s in SOURCES], *objects, '-Wl,--gc-sections', '-lm', '-o', binary])
+                run([binary])
+                names = [line.split()[-1] for line in subprocess.check_output(
+                    ['nm', '-g', '--defined-only', binary], text=True).splitlines() if line.split()]
+                private = [n for n in names if n.startswith(('cg_ini_', 'voodoo_ini_'))]
+                self.assertEqual(len(private), len(set(private)))
+                print(chip + ': nm kernel/client INI namespaces have no duplicate external definition PASS', flush=True)
+                print(chip + ': nm raw kernel/client library strong definitions are disjoint PASS', flush=True)
+
     def test_kernel_objects(self):
         spec = importlib.util.spec_from_file_location('kernel_flags', ROOT / 'scripts/build_kernel.py')
         module = importlib.util.module_from_spec(spec)
@@ -244,7 +306,16 @@ class VoodooOwner(unittest.TestCase):
         for source in SOURCES + ('driver',):
             obj = out / ('kernel_' + source + '.o')
             run(['clang', *module.CFLAGS, '-I', ROOT / 'src/kernel/include', '-c', VOODOO / (source + '.c'), '-o', obj])
-            objects.append(obj)
+            if source != 'voodoo_hw':
+                objects.append(obj)
+        # The hardware closure includes private soft-float/newlib objects,
+        # localized before it joins the add-in module. No X server import.
+        library = module.module_port_object('drivers/video/voodoo/build.py', out / 'init', run)
+        objects.append(library)
+        external = subprocess.check_output(['nm', '-g', '--defined-only', library], text=True)
+        self.assertTrue(all(line.split()[-1].startswith('voodoo_') for line in external.splitlines()))
+        undefined = subprocess.check_output(['nm', '-u', library], text=True)
+        self.assertNotRegex(undefined, r'\b(?:__\w*(?:sf|df)\w*|pow|scalbn|sqrt)\b')
         run(['ld.lld', '-m', 'elf_i386', '-r', *objects, '-o', out / 'voodoo.o'])
         listing = subprocess.run(['llvm-objdump', '-d', '--no-show-raw-insn', str(out / 'voodoo.o')],
                                  capture_output=True, text=True, check=True).stdout
@@ -256,7 +327,62 @@ class VoodooOwner(unittest.TestCase):
         spec = next(m for m in modules if m['name'] == 'VOODOO.CKM')
         self.assertEqual(spec['class'], 'addin')
         self.assertEqual(set(spec['sources']), {f'drivers/video/voodoo/{s}.c'
-                         for s in ('driver', 'module') + SOURCES})
+                         for s in ('driver', 'module', 'voodoo_verify', 'voodoo_owner')})
+        self.assertEqual(spec['private_recipes'], ['drivers/video/voodoo/build.py'])
+        self.assertNotIn('drivers/video/voodoo/build.py', module.MODULE_RECIPES)
+
+    def test_original_initialization(self):
+        run([sys.executable, '-B', GLIDE / 'ciuki/generate_init.py', '--check'])
+        run([sys.executable, '-B', ROOT / 'third_party/newlib-xddx-math/ciuki/generate.py', '--check'])
+        binary = Path(self.temp.name) / 'original-init'
+        run(['clang', '-std=gnu17', '-D_DEFAULT_SOURCE', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+             '-Wno-unused-parameter', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+             '-I', ROOT, '-I', ROOT / 'src/kernel/include',
+             ROOT / 'tests/host/voodoo_init_test.c', '-lm', '-o', binary])
+        run([binary, GLIDE / 'glide3x/cvg/init/voodoo2.ini'])
+        names = subprocess.check_output(['nm', '-g', '--defined-only', binary], text=True)
+        self.assertNotRegex(names, r'\b(?:vinit_|sst1Init)')
+        print('original init: nm original functions have internal linkage PASS', flush=True)
+
+    def test_original_paired_initialization(self):
+        run([sys.executable, '-B', GLIDE / 'ciuki/generate_init.py', '--check'])
+        binary = Path(self.temp.name) / 'original-sli-init'
+        run(['clang', '-std=gnu17', '-D_DEFAULT_SOURCE', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+             '-Wno-unused-parameter', '-Wno-unused-function', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+             '-I', ROOT, '-I', ROOT / 'src/kernel/include',
+             ROOT / 'tests/host/voodoo_sli_init_test.c', '-lm', '-o', binary])
+        run([binary])
+        names = subprocess.check_output(['nm', '-g', '--defined-only', binary], text=True)
+        self.assertNotRegex(names, r'\b(?:vinit_|sst1Init)')
+
+    def test_private_initialization_math(self):
+        run([sys.executable, '-B', ROOT / 'third_party/newlib-xddx-math/ciuki/generate.py', '--check'])
+        recipe = runpy.run_path(str(VOODOO / 'build.py'))
+        objects = []
+        for i, source in enumerate(recipe['sources']()[1:]):
+            obj = Path(self.temp.name) / f'math-{i}.o'
+            run(['clang', '-std=gnu17', '-O1', '-g', '-fsanitize=address,undefined',
+                 '-fno-sanitize-recover=all', *(['-Dpow=voodoo_private_pow'] if source.name == 'pow.c' else []), '-Wno-everything',
+                 *recipe['includes'](False), '-c', source, '-o', obj])
+            objects.append(obj)
+        # Rename library definitions/references, leaving ASan's ELF/COMDAT
+        # metadata untouched. Production localization is audited separately
+        # in test_kernel_objects on the real non-instrumented i686 bundle.
+        names = set()
+        for obj in objects:
+            listing = subprocess.check_output(['nm', '-g', '--defined-only', obj], text=True)
+            names.update(line.split()[-1] for line in listing.splitlines()
+                         if 'asan' not in line.split()[-1] and line.split()[-1] != 'voodoo_private_pow')
+        mapping = Path(self.temp.name) / 'private-math-names.txt'
+        mapping.write_text(''.join(f'{name} voodoo_math_{name}\n' for name in sorted(names)))
+        for obj in objects:
+            run(['llvm-objcopy', '--redefine-syms='+str(mapping), obj])
+        binary = Path(self.temp.name) / 'private-init'
+        run(['clang', '-std=gnu17', '-D_DEFAULT_SOURCE', '-DVOODOO_PRIVATE_LIBM', '-O1', '-g',
+             '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-fsanitize=address,undefined',
+             '-fno-sanitize-recover=all', '-I', ROOT, '-I', ROOT / 'src/kernel/include',
+             ROOT / 'tests/host/voodoo_init_test.c', *objects, '-lm', '-o', binary])
+        run([binary, GLIDE / 'glide3x/cvg/init/voodoo2.ini'])
 
     @unittest.skipIf(os.environ.get("CIUKI_SKIP_I386") == "1", "i386 runtime: lead reruns outside sandbox")
     def test_binding(self):
@@ -276,12 +402,15 @@ class VoodooOwner(unittest.TestCase):
              ROOT / 'tests/host/voodoo_binding_test.c', *[VOODOO / (s + '.c') for s in ('driver',) + SOURCES],
              VOODOO.parent / 'addin.c', VOODOO / 'module.c',
              '-lm', '-o', binary])
-        done = subprocess.run([str(binary)], capture_output=True, text=True, timeout=600)
+        done = subprocess.run([str(binary), str(GLIDE / 'glide3x/cvg/init/voodoo2.ini')],
+                              capture_output=True, text=True, timeout=600)
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])
         self.assertIn('voodoo binding: PASS', done.stderr)
         # Round 3: a CPU without PAT WC asks for Glide's MTRR pairs before
         # mapping the board (accepted and refused).
-        for mode in ('nopat', 'nopat-refused'):
+        for mode in ('nopat', 'nopat-refused', 'pair-cvg', 'pair-sst1', 'pair-claim', 'pair-map',
+                     'pair-cvg-hang', 'pair-sst1-hang', 'pair-cvg-unconnected', 'pair-sst1-unconnected',
+                     'pair-cvg-unconnected-close-hang', 'pair-cvg-monitor-peer', 'pair-cvg-monitor-peer-hang'):
             done = subprocess.run([str(binary), mode], capture_output=True, text=True, timeout=600)
             self.assertEqual(done.returncode, 0, done.stderr[-3000:])
             self.assertIn(f'voodoo binding {mode}: PASS', done.stderr)
@@ -300,7 +429,8 @@ class VoodooOwner(unittest.TestCase):
         for field in ('.token = CIUKI_DRM_VOODOO_TOKEN', '.bind = voodoo_bind', '.query = voodoo_query',
                       '.stop = voodoo_stop', '.call = voodoo_render3d_call',
                       '.process_exit = voodoo_process_exit', '.display_event = voodoo_display_event',
-                      '.power_down = voodoo_power_down'):
+                      '.power_down = voodoo_power_down', '.user_fault = voodoo_user_fault',
+                      '.user_step = voodoo_user_step', '.user_access = voodoo_user_access'):
             self.assertIn(field, descriptor)
         table = (kernel / 'drivers/video/addin.c').read_text()
         self.assertIn('{.stub_id="voodoo", .token=CIUKI_DRM_VOODOO_TOKEN, .binding=KMOD_BINDING_NONE},', table)
@@ -329,6 +459,12 @@ class VoodooOwner(unittest.TestCase):
         self.assertIn('#define CIUKI_DRM_VOODOO_TOKEN 0x3DF00012u', abi)
         allowed = set(re.findall(r'offset == (VD_PCI_\w+)', driver))
         written = set(re.findall(r'cfg\(b, (VD_PCI_\w+)', (VOODOO / 'voodoo_hw.c').read_text()))
+        # Original compilation views now issue some config accesses through
+        # the checked platform adapter instead of transcribed cfg() calls.
+        for chip in ('sst1', 'cvg'):
+            original = (GLIDE / f'ciuki/gen/init_{chip}_upstream.h').read_text()
+            written.update(('VD_PCI_' + name).replace('BUS_SNOOP_', 'BUS_SNOOP') for name in
+                           re.findall(r'vinit_config_write\(u, SST1_PCI_(\w+)', original))
         self.assertEqual(allowed, written)
         self.assertEqual(allowed, {'VD_PCI_INIT_ENABLE', 'VD_PCI_BUS_SNOOP0', 'VD_PCI_BUS_SNOOP1', 'VD_PCI_SIPROCESS',
                                    'VD_PCI_VCLK_ENABLE', 'VD_PCI_VCLK_DISABLE'})

@@ -16,14 +16,15 @@
  *     read/write memory and the rest is reserved without access. Glide
  *     computes its register, LFB and texture pointers from the base as from
  *     the board's BAR0 (16 MiB: registers, cvg command FIFO window at
- *     2 MiB, LFB at 4 MiB, texture space at 8 MiB). Every register and
- *     texture access goes through the store seam (ciuki_glide_seam.h), so
- *     those pages are never touched; a stray access faults. The memory part
- *     holds the cvg command ring (2-4 MiB, the CPU window of the command
- *     FIFO) and the LFB window of grLfbLock (4-8 MiB: up to 1024 rows of
- *     2048 bytes for the 16-bit formats, of 4096 bytes for the 32-bit ones,
- *     fx-voodoo12 round 3; Glide's own LFB space is 4 MiB, sst1/cvg
- *     glfb.c strideInBytes fbStride * 4);
+ *     2 MiB, LFB at 4 MiB, texture space at 8 MiB). Every register, LFB and
+ *     texture access Glide makes goes through the store seam
+ *     (ciuki_glide_seam.h), so those pages are never touched by Glide; the
+ *     memory part holds the cvg command ring (2-4 MiB, the CPU window of the
+ *     command FIFO). fx-tdfxfin Part 11: the LFB part (4-8 MiB, Glide's
+ *     lfb_ptr, sst1/cvg glfb.c) stays reserved without access; the session
+ *     registers it with the kernel (CM_VOODOO_LFB_TRAP), which executes on
+ *     the board every instruction of the application that faults there
+ *     (ciuki/user_trap.h); a stray access elsewhere faults;
  *   - the session flags of the OPEN that grSstWinOpen sends
  *     (CM_VOODOO_OPEN_FULLSCREEN: the board takes the monitor through the
  *     pass-through relay; 0: windowed, the module copies the front buffer
@@ -33,9 +34,12 @@
 #include <stdint.h>
 #include "voodoo_wire.h"
 
-#define CM_VOODOO_GLIDE_WINDOW_BYTES 0x1000000u
+#define CM_VOODOO_GLIDE_BOARD_BYTES 0x1000000u
+/* Two reserved virtual board identities. Only the master's ring subrange is
+ * committed; the peer is accessed through the checked seam. */
+#define CM_VOODOO_GLIDE_WINDOW_BYTES (2u * CM_VOODOO_GLIDE_BOARD_BYTES)
 #define CM_VOODOO_GLIDE_RAM_FIRST 0x200000u
-#define CM_VOODOO_GLIDE_RAM_END 0x800000u
+#define CM_VOODOO_GLIDE_RAM_END 0x400000u
 
 struct cm_voodoo_glide_io {
     int (*call)(unsigned command, void *record, uint32_t bytes);
@@ -83,7 +87,9 @@ int cm_voodoo_glide_relay_state(void);
  * Voodoo2\Glide", then "Software\3Dfx Interactive\Voodoo2" (the Voodoo2
  * control panel's keys, through io.registry). The returned text lives in
  * one static buffer until the next call, as upstream's regKeyBuf. The
- * voodoo2.ini [CFG] fallback that follows upstream is not read. */
+ * original non-Linux INI fallback follows (VOODOO2_FILE/PATH, voodoo2.ini
+ * [VOODOO2]). SST-1 uses the process environment then VOODOO_FILE/PATH,
+ * voodoo.ini [CFG], without Voodoo2 registry settings. */
 const char *cm_voodoo_glide_getenv(const char *name);
 /* fx-voodoo12 round 5 (point 4), Voodoo Graphics builds only (init_sst1.c):
  * the SET lines of %WINDIR%\GLIDEENV.BAT, the file of the board's Display
@@ -101,14 +107,12 @@ int cm_voodoo_glide_read(uint32_t buffer, uint32_t x, uint32_t y, uint32_t width
 struct cm_voodoo_glide_stats {
     uint64_t record_submissions, record_words, packet_submissions, packet_words, wraps;
     uint64_t register_stores, register_loads, unknown_loads, texture_stores, lfb_seam_stores, ring_stores;
-    uint64_t lfb_locks, lfb_refused, lfb_fills, lfb_fill_cached, lfb_flushes, lfb_records;
+    /* fx-tdfxfin Part 11: application locks (Glide's own region-path locks
+     * are not counted) and the locks Glide refused; Glide's own LFB loads
+     * (one CM_VOODOO_LFB_ACCESS each); stream flushes after a store made
+     * while a lock is held */
+    uint64_t lfb_locks, lfb_refused, lfb_seam_loads, lfb_sync_flushes;
     uint64_t direct_cvg_registers, direct_cvg_swaps, float_lvalues, stray, probe_opens, reads;
-    /* round 3: write locks with a baseline other than the image (formats
-     * other than raw 565/ZA16), of them pixel-pipeline locks with sentinels
-     * and those keyed by the chroma key, and baseline units without an
-     * exact raw preimage (555/1555 green); probe_opens stays 0 (QUERY
-     * detects, no probe OPEN) */
-    uint64_t lfb_converted_locks, lfb_sentinel_locks, lfb_keyed_locks, lfb_near_baselines;
     uint32_t direct_cvg_last;      /* chip << 8 | register of the last direct cvg store (diagnostics) */
 };
 extern struct cm_voodoo_glide_stats cm_voodoo_glide_stats;

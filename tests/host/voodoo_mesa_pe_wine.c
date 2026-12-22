@@ -14,6 +14,7 @@
  * fxMesa's GR_ORIGIN_LOWER_LEFT selects, so GL window row y is screen row
  * 479 - y; tests/host/voodoo_mesa_test.c checks every pixel exactly).
  * Output: one line per check, exit code 0 when all pass. */
+#include "voodoo_transport.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -57,9 +58,9 @@ static int transport(void *opaque, unsigned command, void *record, size_t bytes)
         k = malloc(bytes);
         memcpy(k, record, bytes);
     }
-    if (command == CM_VOODOO_OPEN) m.check = 0;
-    int e = voodoo_owner_control(&owner, 93u, command, k, (uint32_t)bytes);
-    if (command == CM_VOODOO_OPEN && !e) m.check = 1;
+    if ((command == CM_VOODOO_OPEN || command == CM_VOODOO_OPEN_VIDEO || command == CM_VOODOO_OPEN_INI)) m.check = 0;
+    int e = voodoo_host_control(&owner, 93u, command, k, (uint32_t)bytes);
+    if ((command == CM_VOODOO_OPEN || command == CM_VOODOO_OPEN_VIDEO || command == CM_VOODOO_OPEN_INI) && !e) m.check = 1;
     if (bytes) {
         memcpy(record, k, bytes);
         free(k);
@@ -84,7 +85,7 @@ static void run(void)
 {
     if (CHIP_CVG) vm_init(&m, 1, DAC_ICS, 4, 2, 4, 4);
     else vm_init(&m, 0, DAC_ATT, 2, 1, 2, 0);
-    struct voodoo_io io = {&m, vm_cfg_read, vm_cfg_write, vm_read, vm_write, vm_write16, vm_now, vm_delay};
+    struct voodoo_io io = {&m, vm_cfg_read, vm_cfg_write, vm_read, vm_write, vm_write16, vm_now, vm_delay, vm_lfb};
     struct voodoo_display desk = {0, desk_acquire, desk_release};
     check(voodoo_owner_claim(&owner, &io, CHIP_CVG ? 0x0002 : 0x0001, 2, &desk) == 0, "owner claim");
     void *dll = LoadLibraryA(DLL);

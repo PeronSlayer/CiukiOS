@@ -106,3 +106,27 @@ third_party/xorg-server-headers/ciuki/fbmi). Its IEEE core is reached through
 `atan2` are), without the errno wrapper w_hypot.c. No algorithm, constant or
 rounding policy changes. tests/host/xddx_libm_test.c compares it with the
 host libm.
+
+## Voodoo add-in initialization (fx-tdfxfin Part 5)
+
+`voodoo/build.py` also consumes complete private views of existing
+`e_pow.c`/`e_sqrt.c`, and pristine `s_scalbn.c`, with the existing IEEE pow entry and integer-only soft-float
+runtime. These are privately combined with the complete original Glide
+video/gamma/PLL functions in VOODOO.CKM; no generic math/runtime name escapes.
+Original upstream bytes and hashes remain unchanged. The native sanitized
+register oracle namespaces only library definitions/references, preserving
+instrumentation metadata and comparing results with the independent host
+libm. Canonical target objects retain the no-FPU/frame/symbol audits.
+
+The new sanitized consumer exposed signed negative exponent shifts in
+original `e_pow.c:315` and `e_sqrt.c:190`. C11 6.5.7 does not define those
+signed shifts. `ciuki/generate.py` verifies both pristine inputs against
+SHA256SUMS and retains their COMPLETE original bodies/notices in
+`ciuki/gen/{e_pow,e_sqrt}.c`, changing only the exponent operand to uint32_t
+before its 20-bit shift. This preserves the IEEE exponent-field bits with
+defined unsigned arithmetic; no new approximation or math algorithm.
+Generated views also normalize trailing whitespace, retaining all notices.
+Only `voodoo/build.py` consumes these views. Shared X server sources remain
+unchanged. The native production-fdlibm register oracle, including gamma 2.0
+to execute sqrt, runs with the existing address/undefined sanitizer checks;
+no sanitizer category is disabled.

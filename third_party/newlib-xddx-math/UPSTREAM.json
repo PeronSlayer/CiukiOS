@@ -43,5 +43,6 @@
     "transport": "src/kernel/drivers/video/xddx/numeric.c",
     "adaptations": "All listed in PATCHES.md; only includes, namespace/reentrancy/C-locale transport, and explicit existing soft-float int64 conversion. Full original parsing/digit/rounding algorithms unchanged.",
     "evidence": "tests/host/test_intel_bufmgr.py"
-  }
+  },
+  "voodoo_consumer": "fx-tdfxfin Part 5: voodoo/build.py privately combines complete generated views of existing pristine e_pow.c/e_sqrt.c, pristine s_scalbn.c, the existing IEEE pow entry and integer-only soft-float runtime for original Glide initialization. ciuki/generate.py verifies SHA256SUMS and changes only (n<<20) / (m <<20) to unsigned uint32_t exponent-field shifts, preserving bits without original signed-negative-shift UB. Shared X server selection and upstream bytes/hashes unchanged; no generic math/runtime exports or additional import. See PATCHES.md."
 }

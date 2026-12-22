@@ -11,6 +11,7 @@
 #include <ciuki/biosvm.h>
 #include <ciuki/cpustat.h>
 #include <ciuki/registry.h>
+#include <ciuki/user_trap.h>
 extern bool dosvm_trap(struct trap_frame *) __attribute__((weak));
 extern bool dosvm_trap_fast(struct trap_frame *) __attribute__((weak));
 extern void dosvm_vme_enter(struct trap_frame *) __attribute__((weak));
@@ -137,6 +138,10 @@ static bool try_expected(struct trap_frame *tf)
     return true;
 }
 
+bool display_addin_user_fault(struct proc_thread *, struct trap_frame *, uint32_t *, struct user_trap_page *)
+    __attribute__((weak)); /* ciuki/display_addin.h */
+int display_addin_user_step(struct proc_thread *, struct trap_frame *, uint32_t *, struct user_trap_page *)
+    __attribute__((weak));
 void trap_dispatch(struct trap_frame *tf)
 {
     /* Recover before the pinned-context assertion/fatal exception path.
@@ -251,6 +256,10 @@ native:
         if (from_user) user_return(tf);
         return;
     } else if (tf->vector == 0x80) {
+        /* fx-tdfxfin Part 13 (review r1 finding 7): a system call from an
+         * armed single-step copy (its code was rewritten) drops the step
+         * and gives the program its own EFLAGS.TF back. */
+        if (user_trap_step_window()) user_trap_step_drop(tf);
         sti();                          /* frame saved: interrupts may resume */
         if (!proc_signal_syscall(tf))
             syscall_dispatch(tf);
@@ -269,7 +278,49 @@ native:
             struct proc_thread *thread=proc_thread_for(g_current);
             bool saved_syscall=thread->in_syscall;
             thread->in_syscall=true; /* a sleeping pager must unwind on exit */
-            int page=tf->vector==14?ua_fault(thread->process->memory,cr2,tf->err):-EFAULT;
+            int page=-EFAULT;
+            bool addin=true;
+            if (user_trap_step_window()) {
+                /* fx-tdfxfin Part 12: the thread runs the copy of a trapped
+                 * window's instruction (vm/user_trap.c). Its single step
+                 * completes it (the add-in's window takes the stores); a
+                 * page fault the address space resolves (the stack a far
+                 * CALL pushes, a scratch page) resumes the copy; any other
+                 * exception is the original instruction's, at its own EIP. */
+                addin=false;
+                if (tf->vector==1) {
+                    /* Part 15 (review r3 finding 1): a page the completion
+                     * needed and found not resident under the board's lock
+                     * (the copy undone, tf the original instruction) is
+                     * resolved here with the lock released, and the thread
+                     * runs the instruction again; one that cannot be
+                     * resolved is delivered at cr2 below */
+                    struct user_trap_page resolve={0,0};
+                    int done=display_addin_user_step?display_addin_user_step(thread,tf,&cr2,&resolve):0;
+                    if (!done) done=user_trap_step_finish(thread->process->memory,tf,0,0,&cr2)?1:2;
+                    if (done==1) page=0;
+                    else if (tf->vector==14 && resolve.address &&
+                             !ua_fault(thread->process->memory,resolve.address,resolve.err)) page=0;
+                } else {
+                    if (tf->vector==14) page=ua_fault(thread->process->memory,cr2,tf->err);
+                    if (page) user_trap_step_cancel(tf,&cr2);
+                }
+            } else if (tf->vector==14) page=ua_fault(thread->process->memory,cr2,tf->err);
+            /* fx-tdfxfin Part 11: a 3D add-in board's trapped window
+             * (ciuki/user_trap.h) executes the instruction instead. Part 14
+             * (review r2 finding 2): a page the instruction needs that was
+             * not resident under the board's lock is resolved here, with
+             * the lock released, as this fault path resolves its own
+             * (ua_fault, then w32_fault below for a Win32 view page, at the
+             * cr2 an ordinary operand names); the thread then resumes from
+             * the frame and runs the instruction again (each retry is a new
+             * ring-3 fault, so the kernel stays preemptible). */
+            if (addin && page && tf->vector==14 && display_addin_user_fault) {
+                struct user_trap_page resolve={0,0};
+                if (display_addin_user_fault(thread,tf,&cr2,&resolve)) page=0;
+                else if (tf->vector==14 && resolve.address &&
+                         !ua_fault(thread->process->memory,resolve.address,resolve.err)) page=0;
+            }
             thread->in_syscall=saved_syscall;
             if (thread->process->state==PROC_STOPPING) task_exit(thread->process->raw_exit);
             if (page && (!w32_fault || !w32_fault(tf, cr2))) proc_signal_fault(tf, cr2);

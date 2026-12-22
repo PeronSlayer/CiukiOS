@@ -3,10 +3,10 @@
 
 upstream/ is the release archive byte for byte (SHA256SUMS). The kernel
 compiles every upstream source of src/Makefile.am as it is except
-tdfx_driver.c, whose view gen/tdfx_driver.c is the upstream file with the
-exact-match insertions listed in PATCHES below (each documented in
-../PATCHES.md). Every insertion only adds a branch around, or a call after,
-upstream code; no upstream line is removed or edited. Never edits upstream/.
+tdfx_driver.c and tdfx_priv.c. The driver view only inserts the platform
+branches listed below; the private FIFO view exposes the original reset
+and replaces its two clock-only delay loops with bounded platform waits.
+Every adaptation is documented in ../PATCHES.md. Never edits upstream/.
 --check verifies the release inventory and that the view is current; it
 never writes.
 """
@@ -18,6 +18,36 @@ ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / 'upstream/src'
 # (file, old, new, PATCHES.md item): each old string must occur exactly once.
 PATCHES = [
+    # Item 12: expose the complete original ResetFifo to the owner. Its
+    # two clock-only waits use a bounded platform delay (the hardware
+    # reset bits, order and InstallFifo are unchanged).
+    ('tdfx_priv.c',
+     '  gettimeofday(&start, NULL);\n'
+     '  do {\n'
+     '    gettimeofday(&stop, NULL);\n'
+     '  } while (stop.tv_sec - start.tv_sec < 2);\n'
+     '  TDFXWriteLongMMIO(pTDFX, MISCINIT0, oldValue);',
+     '  { extern int ciuki_tdfx_reset_wait(void);\n'
+     '    if (ciuki_tdfx_reset_wait()) return; }\n'
+     '  TDFXWriteLongMMIO(pTDFX, MISCINIT0, oldValue);',
+     12),
+    ('tdfx_priv.c',
+     '  gettimeofday(&start, NULL);\n'
+     '  do {\n'
+     '    gettimeofday(&stop, NULL);\n'
+     '  } while (stop.tv_sec - start.tv_sec < 2);\n'
+     '  TDFXWriteLongMMIO(pTDFX, MISCINIT1, oldValue);',
+     '  { extern int ciuki_tdfx_reset_wait(void);\n'
+     '    if (ciuki_tdfx_reset_wait()) return; }\n'
+     '  TDFXWriteLongMMIO(pTDFX, MISCINIT1, oldValue);',
+     12),
+    ('tdfx_priv.c',
+     '  InstallFifo(pScrn);\n}\n\n/*\n  There are two steps',
+     '  InstallFifo(pScrn);\n}\n'
+     '\n/* CiukiOS authority adapter: retain the original reset routine. */\n'
+     'void ciuki_tdfx_reset_fifo(ScrnInfoPtr pScrn) { TDFXResetFifo(pScrn); }\n'
+     '\n/*\n  There are two steps',
+     12),
     # Item 4: the CiukiOS video memory layout. The frame stays where the
     # firmware and the CiukiOS presenter have it (offset 0); the hardware
     # cursor image and the command FIFO move to the top of video memory;

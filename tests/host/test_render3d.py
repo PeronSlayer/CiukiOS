@@ -107,6 +107,16 @@ class RenderTests(unittest.TestCase):
             'src/kernel/drivers/video/render3d.c', 'src/kernel/drivers/video/render3d_scalar.c',
             'src/kernel/drivers/video/s3savage/savage3d.c'])
 
+    def test_reset_retirement(self):
+        self.build_run('reset-retirement', ['tests/host/render3d_reset_retire_test.c',
+            'src/kernel/drivers/video/render3d.c', 'src/kernel/drivers/video/render3d_scalar.c'])
+
+    def test_reset_request_epoch(self):
+        self.build_run('reset-request-epoch', ['tests/host/render3d_completion_test.c',
+            'src/kernel/drivers/video/drm/drm.c',
+            'src/kernel/drivers/video/render3d.c', 'src/kernel/drivers/video/render3d_scalar.c',
+            'src/kernel/drivers/video/render3d_transport.c'])
+
     def test_worker(self):
         self.build_run('worker', ['tests/host/render3d_worker_test.c',
             'tests/host/render3d_no_drm_lease.c','src/kernel/drivers/video/drm/drm.c',
@@ -683,7 +693,8 @@ PARTS = (
     ('test_fullsize@0-0', 'test_fullsize@3-9', 'test_t23_img34_unmipped_level@0-1'),
     ('test_fullsize@10-', 'test_t23_img30_edge_and_fence@0-0',
      'test_qualification_deadlines', 'test_probe_cost_model', 'test_q3fps_fifo_bulk',
-     'test_probe_cost_record_bounds', 'test_submission_cost_model', 'test_service', 'test_worker',
+     'test_probe_cost_record_bounds', 'test_submission_cost_model', 'test_service',
+     'test_reset_retirement', 'test_reset_request_epoch', 'test_worker',
      'test_admission_atomic_context', 'test_worker_scheduling', 'test_abi_uv_shape',
      'test_encoder_capabilities', 'test_scalar_recovery', 'test_sampled_scalar', 'test_shared_transport',
      'test_backend', 'test_u13anim_recovery_timing', 'test_q3_savage', 'test_connected_fault_recovery',

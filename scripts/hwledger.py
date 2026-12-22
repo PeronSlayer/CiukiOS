@@ -434,7 +434,8 @@ FAMILIES = [
       gpu("implemented", "whole xf86-video-tdfx 1.5.0 DDX (docs/validation/fx-gap61-tdfxddx.md)",
           "implemented", "complete Mesa 7.11.2 tdfx + Glide3x h5 + Linux tdfx module through the tdfx 3D owner lifecycle (fx-tdfxold): "
           "0003 Banshee as a one-TMU H3 chip (no TMU1 page), 0004 as Glide's two-TMU SST_DEVICE_ID_H4 with identity-only "
-          "Glide/Mesa hunks (docs/validation/fx-tdfxold.md)",
+          "Glide/Mesa hunks (docs/validation/fx-tdfxold.md); presenter-serialized OPEN and finite FIFO waits with retained "
+          "ownership on timeout/dead MMIO (docs/validation/fx-tdfxops.md)",
           "partial", D3D_SHARED),
       source=TDFX, ids=[I("121a", "0003", "Voodoo Banshee"), I("121a", "0004", "Velocity 100/200")],
       upstream="M7 tdfx/, Glide3x h5, Linux v6.2 drivers/gpu/drm/tdfx",
@@ -451,7 +452,29 @@ FAMILIES = [
           "colours on the host model, the Display page's settings for OpenGL too, the two modules and glide2x/glide3x.dll (with a "
           "window copy without the relay) in C:\\WINDOWS\\SYSTEM of the image; round 5: the board shut down into pass-through "
           "after each program as Glide and the 3dfx Windows 9x driver do (nothing at APM standby), the Voodoo Graphics page "
-          "through GLIDEENV.BAT as 3DFXPS.DLL, fog/trilinear/LFB pipeline; admission uses live Glide bring-up and fault containment, board reports diagnostic",
+          "through GLIDEENV.BAT as 3DFXPS.DLL, fog/trilinear/LFB pipeline; admission uses live Glide bring-up and fault containment, board reports diagnostic; "
+          "fx-tdfxops continuation 11: complete original non-Linux INI parser helpers and six-operation DAC interpreter/search, "
+          "actual four-client file/CFG fallback, native callback/fault/allocation/concurrency tests and PE link/nm evidence; "
+          "continuation 12 connects original custom DAC detection/clock/video transactions through copied per-session requests; "
+          "fx-tdfxfin also uses complete original built-in ICS/ATT/TI detection on both chips, with callback-fault and restoration tests; "
+          "Part 2 ports original built-in indexed DAC/PLL/video-mode programming and selects custom-only DAC clients before detection; "
+          "Part 3 ports 40 complete original per-chip rendering/idle/reset/resolution/gamma-table/relay and CVG FIFO/LFB/silicon/delay/monitor functions, "
+          "with bounded checked accesses, native register-model fault sweeps and canonical no-FPU target checks; "
+          "Part 4 ports 43 further complete original register/information/sizing/clock/buffer/shutdown and SLI-detection functions, "
+          "preserving per-chip probes, retry/revision policy, optional INI shutdown entries and checked settling intervals; "
+          "Part 5 retains 17 further complete original video/timing/gamma/runtime-PLL/Canopus functions (100 total), "
+          "with private integer-only math, mutable timing isolation, nonlinear gamma and original-video access-failure fixtures; "
+          "its continuation connects actual Glide2x/Glide3x scalar/RGB gamma callers to those original kernel bodies through copied values/settings; "
+          "Part 6 connects raw original video callers, complete alternate timings and all 75 copied video settings, including CFG-only files, "
+          "with native four-client and binding/lifetime fixtures; "
+          "Part 7 retains six further original paired setup/shutdown, SST-1 PCI-owner/triple-flag functions (106 total), "
+          "private owned initializer APIs and two-domain register/fault fixtures; actual CVG AllocBuffers callers now reach "
+          "the original selector with copied ownership, retained verifier state and the original OPEN storage/FIFO boundary; "
+          "Part 8 connects production two-board claims/mappings, original paired discovery/video/setup/shutdown, packed storage/readback and client peer-result transport; native fixtures cover clean handback, unconnected cards, second-domain reservation failures and retained slave hangs; complete i386 Glide/fxMesa sessions, alternate monitor-master selection and SST-1 triple-buffer storage remain incomplete; "
+          "Part 9 connects actual paired monitor/master routing and SST-1 three-color/no-aux storage through the original selector and live init callers, "
+          "including three-slot clearing, FIFO separation, original third-color read correction, actual client buffer bookkeeping and bounded display-swap completion; "
+          "native original-client/register/binding fixtures cover selected-peer lifecycle, all three colors, pending swaps and retained failure; "
+          "complete i386 sessions and exact arbitrary LFB store events remain incomplete",
           "partial", "fx-voodoo12 round 3: WineD3D over the board's Mesa 6.2.1 fxMesa as Direct3D's second adapter (DirectDraw "
           "non-display device, D3D8/9 adapter 1), feature level 6 (Voodoo2) / 5 (Voodoo Graphics) from the measured GL strings, "
           "legacy texture environment, backbuffer offscreen, full screen only; round 4: the 3dfx kits' DirectDraw driver GUIDs and "
@@ -462,12 +485,32 @@ FAMILIES = [
       upstream="Mesa 6.2.1 src/mesa/drivers/glide, Glide3x/Glide2x sst1/cvg, Linux v6.1 sstfb.c (fx-voodoo12)"),
     F("display.3dfx.voodoo3", "display", "3dfx Voodoo3", "tdfx",
       gpu("implemented", "whole xf86-video-tdfx 1.5.0 DDX",
-          "implemented", "complete Mesa 7.11.2 tdfx + Glide3x h5 + Linux tdfx module with the copied CMDFIFO verifier (docs/validation/fx-mesatdfx.md)",
+          "implemented", "complete Mesa 7.11.2 tdfx + Glide3x h5 + Linux tdfx module with the copied CMDFIFO verifier "
+          "(docs/validation/fx-mesatdfx.md); presenter-serialized OPEN and finite FIFO waits with retained ownership on "
+          "timeout/dead MMIO (docs/validation/fx-tdfxops.md)",
           "partial", D3D_SHARED),
       source=TDFX, ids=[I("121a", "0005", "Voodoo3")], upstream="M7 tdfx/, Glide3x h5, Linux v6.2 drivers/gpu/drm/tdfx"),
     F("display.3dfx.vsa100", "display", "3dfx Voodoo4 / Voodoo5 (VSA-100)", "tdfx",
       gpu("implemented", "whole xf86-video-tdfx 1.5.0 DDX; slave dies hidden from the display selector",
-          "partial", "Voodoo4 0007 admitted (fx-tdfxall); multichip Voodoo5 driven master-die-only as Glide3x h5/the DDX do, boards left in SLI/AA refuse to VESA (docs/validation/fx-tdfxall.md)",
+          "partial", "Voodoo4 0007 admitted (fx-tdfxall); production Mesa tdfx/Glide split-scanline SLI on two/four dies, "
+          "original Glide slave initialization and render masks, independent claimed apertures/FIFOs, replicated textures, "
+          "packed colour/depth and both fullscreen/clipped-window presentation through original gather/pack routines; "
+          "host register-model and full Mesa/Glide/DRM evidence (fx-tdfxops continuation 7); "
+          "boards inherited in SLI/AA still refuse to VESA; presenter-serialized OPEN and finite FIFO "
+          "waits with retained ownership on timeout/dead MMIO; production per-slave decode ownership and PCI assignment rollback "
+          "through original Glide mapSlavePhysical; automatic 2D reset recovery invalidates old 3D users, retires their queues/handles "
+          "after a proved baseline restore and runs fresh same-mode 3D admission; original individual-chip SLI/AA readback "
+          "is host-tested; production FIFO lend/reclaim and PCI assignment handback prove every discovered die and both FIFOs idle; "
+          "the one/two/four-die transport coordinates independent verified streams and retains failed writers, with host fixtures; "
+          "old contexts are retired, never resumed; original whole FSAA topology/jitter/control capture and independent primary/secondary "
+          "sample gathering have 120 exact host cases (fx-tdfxops continuation 8); continuation 9 connects forced FSAA on one/two/four dies, "
+          "owned secondary attachments, sample-preserving swap/transfers and original resolve to complete Mesa/WGL sessions; "
+          "continuation 10 carries all 28 original jitter overrides through the copied configuration and corrects four-chip legacy AA "
+          "to four SLI groups with two samples per chip; host original-source, actual-owner and complete Mesa/WGL fixtures cover it; "
+          "explicit multisample visuals remain incomplete; "
+          "verifier uses original Glide "
+          "linear/tiled/compressed/multibase layout routines "
+          "(docs/validation/fx-tdfxops.md)",
           "partial", D3D_SHARED),
       source=TDFX, ids=[I("121a", "0007", "Voodoo4 (VSA-100)"), I("121a", "0009", "Voodoo5 (VSA-100)")],
       upstream="M7 tdfx/, Glide3x h5, Linux v6.2 drivers/gpu/drm/tdfx"),

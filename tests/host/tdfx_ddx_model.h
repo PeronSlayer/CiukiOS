@@ -75,6 +75,9 @@ struct chip {
     uint32_t io[64];             /* I/O registers 00h-FFh as dwords (B0h-DFh: VGA) */
     uint32_t fifo[64];           /* command FIFO / AGP registers at 80000h */
     uint32_t r2d[128];           /* 2D registers at 100000h (launch area 80h, pattern 100h) */
+    /* fx-tdfxfin Part 11: VSA-100 3D registers at 200000h that the original
+     * SLI/AA state transaction reads back (sliCtrl, aaCtrl, chipMask) */
+    uint32_t r3d[256];
     uint32_t dac[512];
     uint32_t config[64];
     /* fx-tdfxall: slave dies (die_config[1..3]; function 0 is config[]),
@@ -101,7 +104,7 @@ struct chip {
     /* host data of the current host-to-screen command */
     struct chip_host { bool active; int x, y, w, h, row, skip; unsigned words, word; } host;
     /* behaviour switches */
-    bool hang_engine, rom_present, config_absent;
+    bool hang_engine, rom_present, config_absent, recover_on_reset, dead_misc;
     uint8_t rom[0x10000];
     /* picture evidence: writes that change or interrupt the scanout */
     unsigned pll_writes, dacmode_changes, vidcfg_changes, geometry_changes, vgainit_changes, palette_writes,
@@ -374,6 +377,7 @@ static void chip_vga_out(struct chip *c, uint16_t port, uint8_t v)
 /* ---- I/O registers (BAR2 ports and BAR0 + 0..FFh) ---- */
 static uint32_t chip_io_read(struct chip *c, uint32_t off)
 {
+    if (c->dead_misc && off == R_MISCINIT0) return UINT32_MAX;
     unsigned dw = off >> 2;
     if (off == R_STATUS) {
         chip_fifo_run(c);
@@ -389,6 +393,12 @@ static void chip_io_write(struct chip *c, uint32_t off, uint32_t v)
     uint32_t old = c->io[dw];
     switch (off) {
     case R_STATUS: return; /* read-only */
+    case R_MISCINIT0:
+        if (c->recover_on_reset && (v & 0x23u) == 0x23u) {
+            c->hang_engine = false;
+            memset(c->r2d, 0, sizeof(c->r2d));
+        }
+        break;
     case R_PLLCTRL0: c->pll_writes++; break;
     case R_DACMODE: if (old != v) c->dacmode_changes++; break;
     case R_VIDPROCCFG: if ((old ^ v) & ~CURSOR_EN) c->vidcfg_changes++; break;
@@ -460,6 +470,7 @@ static uint32_t sv_reg_read(void *ctx, uint32_t offset, unsigned width)
         chip_fifo_run(c);
         v = (offset - 0x80000) == F_RDPTRL0 ? c->rdptr : (offset - 0x80000) == F_DEPTH0 ? 0 : c->fifo[(offset - 0x80000) >> 2];
     } else if (offset >= 0x100000 && offset < 0x100200) v = c->r2d[(offset - 0x100000) >> 2];
+    else if (offset >= 0x200000 && offset < 0x200400) v = c->r3d[(offset - 0x200000) >> 2];
     else CHIP_BAD(c, "mmio read 0x%x", offset);
     chip_trace(c, T_MMIO_R, (uint8_t)width, offset, v);
     return v;
@@ -484,6 +495,7 @@ static void sv_reg_write(void *ctx, uint32_t offset, unsigned width, uint32_t v)
             else c->out_of_bounds = true;
         }
     } else if (offset >= 0x100000 && offset < 0x100200) chip_2d_write(c, (offset - 0x100000) >> 2, v);
+    else if (offset >= 0x200000 && offset < 0x200400) c->r3d[(offset - 0x200000) >> 2] = v;
     else CHIP_BAD(c, "mmio write 0x%x", offset);
 }
 static int sv_map(void *ctx, enum xddx_map_kind kind, uint64_t physical, uint32_t bytes, void **out)

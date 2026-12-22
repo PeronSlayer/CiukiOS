@@ -53,20 +53,27 @@ struct vm_pll { uint32_t m, n, p, l, ib, set; };
 struct vm_svert { float x, y, r, g, b, a, z, wb, w0, s0, t0, w1, s1, t1; };
 struct vm {
     int cvg, dac, tmus, fb_mb, tmu_mb[2], revision, hang;
+    int sli_cable;
     uint32_t cfg[64];
     uint32_t vclk_enable_writes, vclk_disable_writes, init_enable_writes;
-    uint32_t enable_log[64]; unsigned enable_log_n;
+    uint32_t enable_log[256]; unsigned enable_log_n;
     uint32_t fbi[256], tmu[3][256];
     uint32_t fbi_init6;
     /* DAC */
     uint8_t dac_regs[256], dac_cr0, dac_idx; int dac_rmr; uint32_t dac_latch;
-    uint8_t ics_pll[16][2], ics_cmd; int ics_rd, ics_rdb, ics_wr, ics_wrb;
+    uint8_t ics_pll[16][2], ics_cmd, dac_mir_override; int ics_rd, ics_rdb, ics_wr, ics_wrb;
     struct vm_pll vid, grx;
     /* memories */
     uint8_t *fb; uint8_t *tex[2];
     /* status */
     int busy; uint32_t vretrace, displayed;
+    uint32_t swap_delay, swap_reads, swap_front;
+    bool swap_stuck, freeze_clock;
     uint64_t clock;
+    /* fx-tdfxfin Part 11: CPU operands through voodoo_io.lfb (one per
+     * operand) and the bus cycles they became (one per covering dword). */
+    uint64_t lfb_operands, lfb_cycles;
+    uint32_t last_lfb_at, last_lfb_bytes;
     /* setup unit (round 4: every parameter, voodoo_2.cpp setup_vertex) */
     struct vm_svert svert[3]; int sverts;
     /* round 4: S/T/W widened to 32.32 per TMU (S, T, W x start, d/dx,
@@ -81,8 +88,7 @@ struct vm {
         /* round 4: pixels the pipeline dropped (depth, alpha test or mask,
          * stipple), culled setup triangles, and pixels that needed a feature
          * the model does not evaluate (round 5: the reserved colour select,
-         * LOD_ZEROFRAC, Voodoo Graphics W fog, an LFB store's iterated
-         * alpha/W fog, a negative fog blend) */
+         * LOD_ZEROFRAC, Voodoo Graphics W fog, a negative fog blend) */
         zfail, afail, stipple_fail, culled, unmodelled;
     int check;          /* count outside/fifo hits (set after a session opens) */
     uint32_t tmu_config_word, tmu_rev_word;
@@ -112,7 +118,10 @@ static void vm_cfg_write(void *c, uint32_t at, uint32_t v)
     }
     if (at == VD_PCI_VCLK_ENABLE) { m->vclk_enable_writes++; return; }
     if (at == VD_PCI_VCLK_DISABLE) { m->vclk_disable_writes++; return; }
-    if (at == VD_PCI_INIT_ENABLE) { m->init_enable_writes++; if (m->enable_log_n < 64) m->enable_log[m->enable_log_n++] = v; }
+    if (at == VD_PCI_INIT_ENABLE) {
+        m->init_enable_writes++;
+        if (m->enable_log_n < sizeof(m->enable_log)/sizeof(m->enable_log[0])) m->enable_log[m->enable_log_n++] = v;
+    }
     m->cfg[(at >> 2) & 63] = v;
 }
 static uint32_t vm_enable(const struct vm *m) { return m->cfg[VD_PCI_INIT_ENABLE >> 2]; }
@@ -144,7 +153,9 @@ static uint32_t vm_dac_access(struct vm *m, uint32_t reg, uint32_t value, int wr
         default: return 0;
         }
     }
+    if (m->dac != DAC_ATT && m->dac != DAC_TI) return 0xff; /* absent/unknown DAC */
     uint8_t mir = m->dac == DAC_ATT ? VD_MIR_ATT : VD_MIR_TI, dir = m->dac == DAC_ATT ? VD_DIR_ATT : VD_DIR_TI;
+    if (m->dac_mir_override) mir = m->dac_mir_override;
     bool indexed = m->dac_cr0 & VD_CR0_EN_INDEXED;
     if (reg == VD_DACREG_WMA) {
         if (write) { m->dac_rmr = 0; m->dac_idx = (uint8_t)value; }
@@ -196,7 +207,7 @@ static uint32_t vm_tiles(const struct vm *m)
 static uint32_t vm_pages(const struct vm *m) { return (m->fbi[VR_FBIINIT2] >> 11) & 0x1ffu; }
 static uint32_t vm_ncol(const struct vm *m)
 {
-    if (!m->cvg) return 2;
+    if (!m->cvg) return m->fbi[VR_FBIINIT2] & VD_EN_TRIPLE_BUFFERING ? 3u : 2u;
     uint32_t a = (m->fbi[VR_FBIINIT5] >> 9) & 3u;
     return a == 1u || a == 2u ? 3u : 2u;
 }
@@ -204,9 +215,17 @@ static uint32_t vm_width(const struct vm *m) { return (m->fbi[VR_VIDEODIMENSIONS
 static uint32_t vm_height(const struct vm *m) { return (m->fbi[VR_VIDEODIMENSIONS] >> 16) & 0x3ffu; }
 static int vm_phys(const struct vm *m, int buffer /* 0 front 1 back 2 aux */, uint32_t x, uint32_t y, uint32_t *out)
 {
-    uint32_t idx = buffer == 2 ? vm_ncol(m) : buffer == 0 ? m->displayed : m->displayed ^ 1u;
+    uint32_t idx = buffer == 2 ? (m->cvg ? vm_ncol(m) : 2u) :
+        buffer == 0 ? m->displayed : (m->displayed + 1u) % vm_ncol(m);
+    if (buffer == 2 && !m->cvg && vm_ncol(m) == 3u) return 0;
+    if (m->fbi[VR_FBIINIT1] & (1u << 23)) y >>= 1;
     *out = idx * vm_pages(m) * 4096u + y * vm_tiles(m) * 64u + x * 2u;
     return *out + 1u < (uint32_t)m->fb_mb << 20;
+}
+static int vm_owns_row(const struct vm *m, uint32_t y)
+{
+    return !(m->fbi[VR_FBIINIT1] & (1u << 23)) ||
+        (y & 1u) == ((vm_enable(m) >> 11) & 1u);
 }
 static uint32_t vm_fifo_start(const struct vm *m) { return (m->fbi[VR_CMDFIFOBASE] & 0x3ffu) << 12; }
 static uint32_t vm_fifo_end(const struct vm *m) { return (((m->fbi[VR_CMDFIFOBASE] >> 16) & 0x3ffu) + 1u) << 12; }
@@ -223,6 +242,8 @@ static uint32_t vm_fb_load16(struct vm *m, uint32_t at)
 }
 static void vm_pixel(struct vm *m, int buffer, uint32_t x, uint32_t y, uint32_t v)
 {
+    if (buffer == 2 && !m->cvg && vm_ncol(m) == 3u) return; /* no auxiliary in triple mode */
+    if (!vm_owns_row(m, y)) return;
     uint32_t at;
     if (m->check && (x >= vm_width(m) || y >= vm_height(m))) m->outside++;
     if (!vm_phys(m, buffer, x, y, &at)) { m->beyond++; return; }
@@ -307,8 +328,10 @@ static uint32_t vm_tex_load16(struct vm *m, int t, uint32_t at)
  *     the raster row there); a depth-only format writes no colour (MAME's
  *     colour is unset); fog uses the store's depth, or zaColor's with
  *     lfbMode WSELECT (cvgdefs.h:300), as the table's W, and Z = depth;
- *     the iterated alpha/W fog sources of an LFB store are counted in
- *     m->unmodelled (MAME and 86Box disagree). */
+ *     alpha fog uses the format-selected pipeline alpha. Voodoo2 integer-W
+ *     fog is zero: lfbMode populates only fractional W bits (3dfx Voodoo2
+ *     specification r1.16 sections 5.18/5.21; SST-1 r1.61 5.17/5.20).
+ *     SST-1 has no integer-W fog source. */
 static const uint8_t vm_dither4[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
 static const uint8_t vm_dither2[16] = {8, 10, 8, 10, 11, 9, 11, 9, 8, 10, 8, 10, 11, 9, 11, 9};
 /* fbzMode -> 0 truncation, 1 4x4 dither, 2 2x2 dither */
@@ -775,6 +798,7 @@ static void vm_shade(struct vm *m, const struct vm_tri *q, int32_t x, int32_t y,
     uint32_t fbz = m->fbi[VR_FBZMODE], cp = m->fbi[VR_FBZCOLORPATH], am = m->fbi[VR_ALPHAMODE];
     uint32_t yorigin = (m->fbi[VR_FBIINIT3] >> VD_YORIGIN_SHIFT) & 0x3ffu;
     int32_t scry = (fbz & (1u << 17)) ? (int32_t)yorigin - y : y;
+    if (!vm_owns_row(m, (uint32_t)scry)) return;
     if (fbz & VD_ENRECTCLIP) {
         uint32_t lr = m->fbi[VR_CLIPLEFTRIGHT], bt = m->fbi[VR_CLIPBOTTOMTOP];
         if (scry < (int32_t)((bt >> 16) & 0x3ffu) || scry >= (int32_t)(bt & 0x3ffu) ||
@@ -1038,6 +1062,12 @@ static void vm_reg(struct vm *m, uint32_t chip, uint32_t i, uint32_t v, int from
     if (i == VR_FBIINIT7) v = (v & ~0xfcu) | (m->fbi[VR_FBIINIT7] & 0xfcu);   /* bits 2-7: reset straps, read only */
     m->fbi[i] = v;
     switch (i) {
+    case VR_FBIINIT2:
+    case VR_FBIINIT5:
+        /* Disabling color 2 returns an out-of-range scanout selector to
+         * color 0 (MAME recompute_video_memory_common). */
+        if (m->displayed >= vm_ncol(m)) m->displayed=0;
+        break;
     case VR_DACDATA:
         if (v & VD_DAC_READ_CMD) m->dac_latch = vm_dac_access(m, (v >> 8) & 7u, 0, 0) & 0xffu;
         else vm_dac_access(m, (v >> 8) & 7u, v & 0xffu, 1);
@@ -1045,7 +1075,10 @@ static void vm_reg(struct vm *m, uint32_t chip, uint32_t i, uint32_t v, int from
     case VR_TRIANGLECMD:
     case VR_FTRIANGLECMD: vm_triangle(m); break;
     case VR_FASTFILLCMD: vm_fastfill(m); break;
-    case VR_SWAPBUFFERCMD: m->displayed ^= 1u; m->swaps++; break;
+    case VR_SWAPBUFFERCMD:
+        if (m->swap_delay) { m->swap_front=(m->displayed+1u)%vm_ncol(m); m->swap_reads=m->swap_delay; }
+        else m->displayed=(m->displayed+1u)%vm_ncol(m);
+        m->swaps++; break;
     case VR_NOPCMD: m->busy = 2; if (v & 1u) m->chroma_fail = 0; break;
     case VR_CLUTDATA: if ((v >> 24) <= 32u) m->clut[v >> 24] = v & 0xffffffu; break;
     case VR_BLTCOMMAND: vm_blit(m, v); break;
@@ -1123,6 +1156,7 @@ static void vm_lfb_pixel(struct vm *m, uint32_t x, uint32_t y, uint32_t rgb, uin
      * 2148-2215): the store's colour enters after the colour combine unit. */
     m->lfb_pipeline++;
     uint32_t sy = (fbz & (1u << 17)) ? (yorigin - y) & 0x3ffu : y, at;
+    if (!vm_owns_row(m, sy)) return;
     uint32_t lr = m->fbi[VR_CLIPLEFTRIGHT], bt = m->fbi[VR_CLIPBOTTOMTOP];
     if ((fbz & VD_ENRECTCLIP) && (x < ((lr >> 16) & 0x3ffu) || x >= (lr & 0x3ffu) || sy < ((bt >> 16) & 0x3ffu) ||
                                   sy >= (bt & 0x3ffu))) return;
@@ -1145,24 +1179,26 @@ static void vm_lfb_pixel(struct vm *m, uint32_t x, uint32_t y, uint32_t rgb, uin
     if ((am & 1u) && !vm_alpha_pass(am, c.a)) { m->afail++; return; }
     vm_argb prefog = c;
     if (fm & 1u) {
-        /* W: the store's depth, or zaColor's with lfbMode WSELECT; Z: the
-         * depth; iterated alpha/W: no agreed source (unmodelled) */
+        /* Table W: the store's depth or zaColor's with WSELECT. The
+         * specification zeros all integer W bits for LFB writes, so the
+         * Voodoo2 integer-W fog input is zero, independent of WSELECT.
+         * Alpha is the format-selected pipeline input, not startA. */
         uint32_t w = (mode & (1u << 14)) ? (m->fbi[VR_ZACOLOR] & 0xffffu) : depth;
-        uint32_t src = (fm >> 3) & 3u;
-        if (!(fm & (1u << 5)) && (src == 1u || src == 3u)) m->unmodelled++;
-        vm_fog(m, &c, x, sy, (int32_t)w, (int32_t)(depth >> 8), 0, 0);
+        vm_fog(m, &c, x, sy, (int32_t)w, (int32_t)(depth >> 8), 0, c.a);
     }
     if (am & (1u << 4)) vm_blend(m, &c, fbz, am, x, sy, buffer, prefog);
     if ((fbz & VD_RGBWRMASK) && has_rgb)
         vm_pixel(m, buffer, x, sy, vm_565(((uint32_t)c.r << 16) | ((uint32_t)c.g << 8) | (uint32_t)c.b, vm_dmode(fbz), x, sy));
     if (fbz & VD_ZAWRMASK) vm_pixel(m, 2, x, sy, planes ? (uint32_t)c.a : depth);
 }
-static void vm_lfb_store(struct vm *m, uint32_t rel, uint32_t v, int bytes)
+/* One LFB store bus cycle: the dword at rel with byte-lane mask. A pixel
+ * half is written when any byte of its halfword is enabled (MAME voodoo
+ * lfb_w ACCESSING_BITS_0_15/16_31); the disabled lanes carry zero. */
+static void vm_lfb_store_lanes(struct vm *m, uint32_t rel, uint32_t data, uint32_t mask)
 {
     uint32_t mode = m->fbi[VR_LFBMODE], format = mode & 15u, lanes = (mode >> 9) & 3u;
-    uint32_t data = v, mask = 0xffffffffu;
     m->lfb_writes++;                          /* one per store (the round-2 count) */
-    if (bytes == 2) { mask = (rel & 2u) ? 0xffff0000u : 0xffffu; data = (rel & 2u) ? v << 16 : v & 0xffffu; }
+    data &= mask;
     rel &= ~3u;
     if (mode & (1u << 12)) { data = vm_bswap(data); mask = vm_bswap(mask); }          /* WRITE_BYTESWAP */
     if (mode & (1u << 11)) { data = (data << 16) | (data >> 16); mask = (mask << 16) | (mask >> 16); }   /* SWAP16 */
@@ -1195,13 +1231,28 @@ static void vm_lfb_store(struct vm *m, uint32_t rel, uint32_t v, int bytes)
     }
     m->unknown_packets++;                     /* reserved formats */
 }
+static void vm_lfb_store(struct vm *m, uint32_t rel, uint32_t v, int bytes)
+{
+    if (bytes == 2) vm_lfb_store_lanes(m, rel, (rel & 2u) ? v << 16 : v & 0xffffu, (rel & 2u) ? 0xffff0000u : 0xffffu);
+    else vm_lfb_store_lanes(m, rel, v, 0xffffffffu);
+}
 static uint32_t vm_lfb_load(struct vm *m, uint32_t rel)
 {
     uint32_t mode = m->fbi[VR_LFBMODE], x = (rel >> 1) & 0x3ffu, y = (rel >> 11) & 0x3ffu, a0, a1;
     int buffer = (int)((mode >> VD_LFB_READBUF_SHIFT) & 3u);
+    /* SST-1 specification 5.20: the read origin is independent of the
+     * write pixel pipeline. Word swap precedes read byte swizzling. */
+    if (mode & VD_LFB_YORIGIN) y = (((m->fbi[VR_FBIINIT3] >> VD_YORIGIN_SHIFT) & 1023u)-y) & 1023u;
+    /* Physical third-color read erratum, original Glide cvg glfb.c. It
+     * changes CPU reads only, never drawing, LFB stores or scanout. */
+    if (vm_ncol(m)==3u && buffer<2 &&
+        (buffer==0 ? m->displayed : (m->displayed+1u)%3u)==2u) x^=32u;
     uint32_t lo = vm_phys(m, buffer, x, y, &a0) ? vm_fb_load16(m, a0) : 0xffffu;
     uint32_t hi = vm_phys(m, buffer, x + 1u, y, &a1) ? vm_fb_load16(m, a1) : 0xffffu;
-    return lo | (hi << 16);
+    uint32_t value = lo | (hi << 16);
+    if (mode & (1u << 15)) value = (value << 16) | (value >> 16);
+    if (mode & (1u << 16)) value = vm_bswap(value);
+    return value;
 }
 /* Texture space (internal_texture_w, voodoo.cpp:1882-1940): tdata swizzle/
  * swap, the LOD from address bits 17-20 (none above 8), t from bits 9-16, s
@@ -1330,14 +1381,22 @@ static uint32_t vm_read(void *c, uint32_t at)
     if (at >= 0x200000u) return 0;
     uint32_t i = (at >> 2) & 0xffu, chip = (at >> 10) & 0xfu;
     if (i == VR_STATUS) {
-        m->clock += 1;
+        if (!m->freeze_clock) m->clock += 1;
+        if (m->swap_reads && !m->swap_stuck && !--m->swap_reads) m->displayed=m->swap_front;
         m->vretrace = (m->vretrace + 7u) % 700u;
         uint32_t s = VD_FIFOLEVEL | (m->vretrace < 200u ? VD_VRETRACE : 0u) | (m->displayed << 10);
+        if (m->swap_reads) s|=1u<<28;
         if (m->hang || m->busy > 0) s |= VD_FBI_BUSY | VD_TMU_BUSY | VD_BUSY;
         if (!m->hang && m->busy > 0) m->busy--;
         return s;
     }
     if (i == VR_VRETRACE) return m->vretrace;
+    /* Read-only ribbon/memory straps consumed by the original MapBoard/
+     * information code. Programming defaults cannot erase board straps. */
+    if (m->sli_cable && m->cvg && i == VR_FBIINIT5) return m->fbi[i] | (1u << 14);
+    if (m->sli_cable && !m->cvg && i == VR_FBIINIT1) return m->fbi[i] | (1u << 2);
+    if (m->sli_cable && !m->cvg && i == VR_FBIINIT3 && !(vm_enable(m) & VD_FBIINIT23_REMAP))
+        return m->fbi[i] | (6u << 8);
     if (i == VD_STAT_CHROMA_FAIL && chip == 0) return m->chroma_fail;
     if (i == VR_FBIINIT6 && m->cvg) return (m->fbi_init6 & ~VD_GPIO_3) | (m->monitor ? VD_GPIO_3 : 0u);
     if (i == VR_HVRETRACE) {                             /* a beam somewhere in the frame */
@@ -1381,7 +1440,36 @@ static void vm_write16(void *c, uint32_t at, uint32_t v)
     vm_cpu_store_check(m);
     if (at >= VD_LFB_ADDR && at < VD_TEX_ADDR) vm_lfb_store(m, at - VD_LFB_ADDR, v, 2);
 }
-static uint64_t vm_now(void *c) { struct vm *m = c; return m->clock += 2; }
+/* fx-tdfxfin Part 11, struct voodoo_io.lfb: one CPU operand of 1, 2 or 4
+ * bytes at any BAR offset in the LFB aperture. The processor issues one
+ * bus cycle per dword the operand touches, with the operand's byte enables
+ * (Intel SDM Vol. 3A 9.1.1; PCI 2.1 3.2.2): a store reaches the pixel
+ * pipeline once per cycle with its lanes, a load returns the lanes of each
+ * dword the hardware answers (read swizzle, origin and third-color erratum
+ * included, vm_lfb_load). */
+static inline uint32_t vm_lfb(void *c, uint32_t at, uint32_t bytes, uint32_t store, uint32_t value)
+{
+    struct vm *m = c;
+    uint32_t result = 0;
+    m->lfb_operands++; m->last_lfb_at = at; m->last_lfb_bytes = bytes;
+    if (store) vm_cpu_store_check(m);
+    for (uint32_t d = at & ~3u; d < at + bytes; d += 4u) {
+        uint32_t lanes = 0, data = 0;
+        for (uint32_t b = 0; b < 4u; b++) if (d + b >= at && d + b < at + bytes) {
+            lanes |= 0xffu << (8u * b);
+            data |= ((value >> (8u * (d + b - at))) & 0xffu) << (8u * b);
+        }
+        bool inside = d >= VD_LFB_ADDR && d < VD_TEX_ADDR;
+        m->lfb_cycles++;
+        if (store) { if (inside) vm_lfb_store_lanes(m, d - VD_LFB_ADDR, data, lanes); continue; }
+        m->reads++;
+        uint32_t v = inside ? vm_lfb_load(m, d - VD_LFB_ADDR) : 0xffffffffu;   /* master abort */
+        for (uint32_t b = 0; b < 4u; b++) if (lanes & (0xffu << (8u * b)))
+            result |= ((v >> (8u * b)) & 0xffu) << (8u * (d + b - at));
+    }
+    return store ? 0 : result;
+}
+static uint64_t vm_now(void *c) { struct vm *m = c; return m->freeze_clock ? m->clock : (m->clock += 2); }
 static void vm_delay(void *c, uint32_t us) { struct vm *m = c; m->clock += us; }
 
 static void vm_init(struct vm *m, int cvg, int dac, int fb_mb, int tmus, int tmu0_mb, int tmu1_mb)
@@ -1402,4 +1490,72 @@ static void vm_init(struct vm *m, int cvg, int dac, int fb_mb, int tmus, int tmu
     m->nand_osc = 6000u; m->nor_osc = 6400u; m->monitor = 1u; m->tf_limit[0] = m->tf_limit[1] = 11u;
 }
 static void vm_free(struct vm *m) { free(m->fb); free(m->tex[0]); free(m->tex[1]); free(m->valid); }
+/* Independent PCI endpoints for fixtures using the real paired owner.
+ * Address routing follows original CVG snoop/SST-1 shared-BAR controls. */
+struct vm_pair_endpoint { struct vm *master, *slave; unsigned index; };
+static inline uint32_t vm_pair_cfg_read(void *ctx,uint32_t at)
+{
+    struct vm_pair_endpoint *p=ctx;
+    return vm_cfg_read(p->index ? p->slave : p->master,at);
+}
+static inline void vm_pair_cfg_write(void *ctx,uint32_t at,uint32_t value)
+{
+    struct vm_pair_endpoint *p=ctx;
+    vm_cfg_write(p->index ? p->slave : p->master,at,value);
+}
+static inline uint32_t vm_pair_read(void *ctx,uint32_t at)
+{
+    struct vm_pair_endpoint *p=ctx;
+    unsigned index=p->index;
+    if (!p->master->cvg && p->slave->cfg[4]==p->master->cfg[4]) index=(vm_enable(p->master)>>10)&1u;
+    return vm_read(index ? p->slave : p->master,at);
+}
+/* The dies a store at `at` reaches (bit 0 master, bit 1 slave). */
+static inline unsigned vm_pair_targets(const struct vm_pair_endpoint *p,uint32_t at)
+{
+    unsigned mask=1u<<p->index, out=0;
+    bool shared=!p->master->cvg && p->slave->cfg[4]==p->master->cfg[4];
+    if (shared) mask=3u;
+    struct vm *source=p->index ? p->slave : p->master;
+    struct vm *other=p->index ? p->master : p->slave;
+    bool snooped=p->master->cvg &&
+        (vm_enable(other)&0xff800000u)==(source->cfg[4] | (1u<<23));
+    if (snooped && (at>=VD_CMDFIFO_ADDR || !vm_direct_reg((at>>2)&255u))) mask=3u;
+    for (unsigned i=0;i<2;i++) if (mask & (1u<<i)) {
+        struct vm *m=i ? p->slave : p->master;
+        if (shared && at<VD_CMDFIFO_ADDR) {
+            uint32_t bit=vm_direct_reg((at>>2)&255u) ? VD_INITWR_EN : VD_PCI_FIFOWR_EN;
+            if (!(vm_enable(m)&bit)) continue;
+        }
+        out|=1u<<i;
+    }
+    return out;
+}
+static inline void vm_pair_store(void *ctx,uint32_t at,uint32_t value,int half)
+{
+    struct vm_pair_endpoint *p=ctx;
+    unsigned targets=vm_pair_targets(p,at);
+    for (unsigned i=0;i<2;i++) if (targets & (1u<<i)) {
+        struct vm *m=i ? p->slave : p->master;
+        if (half) vm_write16(m,at,value); else vm_write(m,at,value);
+    }
+}
+/* voodoo_io.lfb of one endpoint: loads from the die vm_pair_read selects,
+ * stores to every die vm_pair_store reaches. */
+static inline uint32_t vm_pair_lfb(void *ctx,uint32_t at,uint32_t bytes,uint32_t store,uint32_t value)
+{
+    struct vm_pair_endpoint *p=ctx;
+    if (!store) {
+        unsigned index=p->index;
+        if (!p->master->cvg && p->slave->cfg[4]==p->master->cfg[4]) index=(vm_enable(p->master)>>10)&1u;
+        return vm_lfb(index ? p->slave : p->master,at,bytes,0u,0u);
+    }
+    unsigned targets=vm_pair_targets(p,at);
+    for (unsigned i=0;i<2;i++) if (targets & (1u<<i)) vm_lfb(i ? p->slave : p->master,at,bytes,1u,value);
+    return 0;
+}
+static inline void vm_pair_write(void *ctx,uint32_t at,uint32_t value) { vm_pair_store(ctx,at,value,0); }
+static inline void vm_pair_write16(void *ctx,uint32_t at,uint32_t value) { vm_pair_store(ctx,at,value,1); }
+static inline uint64_t vm_pair_now(void *ctx) { return vm_now(((struct vm_pair_endpoint *)ctx)->master); }
+static inline void vm_pair_delay(void *ctx,uint32_t us) { vm_delay(((struct vm_pair_endpoint *)ctx)->master,us); }
 #endif

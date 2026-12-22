@@ -34,6 +34,7 @@
  *               path has no registry reader (only cvg/init/parse.c calls
  *               RegQueryValueEx), so the reader is never called; 60 Hz and
  *               the equal-channel gamma of grSstWinOpen (sst1 gsst.c:953) */
+#include "voodoo_transport.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,6 +44,7 @@
 #include "glue.h"
 #include "voodoo_model.h"
 #include "../../src/kernel/drivers/video/voodoo/voodoo_owner.h"
+#include "user_trap_host.h"
 
 #if CIUKI_VOODOO_CHIP_DEVICE == 2
 #define CHIP_CVG 1
@@ -75,9 +77,9 @@ static int transport(void *opaque, unsigned command, void *record, size_t bytes)
         k = malloc(bytes);
         memcpy(k, record, bytes);
     }
-    if (command == CM_VOODOO_OPEN) m.check = 0;      /* the kernel's own bring-up renders anywhere */
-    int e = voodoo_owner_control(&owner, PID, command, k, (uint32_t)bytes);
-    if (command == CM_VOODOO_OPEN && !e) m.check = 1;
+    if ((command == CM_VOODOO_OPEN || command == CM_VOODOO_OPEN_VIDEO || command == CM_VOODOO_OPEN_INI)) m.check = 0;      /* the kernel's own bring-up renders anywhere */
+    int e = voodoo_host_control(&owner, PID, command, k, (uint32_t)bytes);
+    if ((command == CM_VOODOO_OPEN || command == CM_VOODOO_OPEN_VIDEO || command == CM_VOODOO_OPEN_INI) && !e) m.check = 1;
     if (bytes) {
         memcpy(record, k, bytes);
         free(k);
@@ -144,7 +146,18 @@ static struct cm_context *open_context(int with_reader)
                             .color_bits = 32, .depth_bits = 16, .double_buffer = 1, .color_pitch = W * 4u,
                             .framebuffer = (unsigned char *)ram, .framebuffer_bytes = W * H * 4u,
                             .ioctl = transport, .page_flip = 1, .registry = with_reader ? reader : NULL};
-    return cm_create(&d, NULL);
+    struct cm_context *c = cm_create(&d, NULL);
+    if (c) {
+        /* Adapter enumeration during a live fxMesa session must not rebind
+         * its original Glide client or shut down its board/parser. */
+        int (*query)(const struct cm_display *, struct cm_voodoo_info *, size_t) = cm_get_proc("glCiukiVoodooQuery");
+        uint64_t reads = m.reads, writes = m.writes;
+        struct cm_voodoo_info info = {0};
+        CHECK(query);
+        if (query) CHECK(!query(&d, &info, sizeof(info)) && info.device == CIUKI_VOODOO_CHIP_DEVICE);
+        CHECK(m.reads == reads && m.writes == writes && owner.state == VOODOO_SESSION);
+    }
+    return c;
 }
 
 /* One frame and its swap with the interval opengl32 applies before each
@@ -173,9 +186,10 @@ int main(int argc, char **argv)
     setenv("FX_GLIDE_NO_SPLASH", "1", 1);
     if (CHIP_CVG) vm_init(&m, 1, DAC_ICS, 4, 2, 4, 4);       /* Voodoo2 12 MiB */
     else vm_init(&m, 0, DAC_ATT, 2, 1, 2, 0);                 /* Voodoo Graphics 4 MiB */
-    struct voodoo_io io = {&m, vm_cfg_read, vm_cfg_write, vm_read, vm_write, vm_write16, vm_now, vm_delay};
+    struct voodoo_io io = {&m, vm_cfg_read, vm_cfg_write, vm_read, vm_write, vm_write16, vm_now, vm_delay, vm_lfb};
     struct voodoo_display disp = {&desk, desk_acquire, desk_release};
     CHECK(voodoo_owner_claim(&owner, &io, CHIP_CVG ? 0x0002 : 0x0001, 2, &disp) == 0);
+    user_trap_host_voodoo(&owner, PID);
     int with_reader = 1;
     uint32_t want_hz = 60u, want_swap = 1u;          /* interval 1: vSync, (1 - 1) << 1 */
     double gr = scaled(1.3), gg = gr, gb = gr;

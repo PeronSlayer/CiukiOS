@@ -49,6 +49,7 @@ static _Atomic int lent;
 static atomic_uint unlocked, overlaps, accesses, lends, returns;
 static pthread_mutex_t presenter = PTHREAD_MUTEX_INITIALIZER;
 static int refuse, fail_release;
+static bool refuse_linear;
 static struct tdfx_engine engine;
 static struct pci_func pci = {.vendor = 0x121a, .device = 0x0005, .class_code = 3};
 static struct tdfx3d_experiment device3d;
@@ -60,7 +61,7 @@ const struct pci_func *display_driver_owner(void) { return &pci; }
 volatile uint8_t *tdfx3d_owner_linear(const void *ctx, uint32_t generation, uint32_t *first, uint32_t *bytes,
                                       struct tdfx_engine **e)
 {
-    if (ctx != &device3d || generation != GEN) return 0;
+    if (refuse_linear || ctx != &device3d || generation != GEN) return 0;
     *first = FIRST; *bytes = BYTES; *e = &engine;
     return vram;
 }
@@ -107,6 +108,13 @@ static uint32_t read_pointer(void)
 static uint32_t chip_read(void *ctx, uint32_t r)
 {
     (void)ctx;
+    if (r == VIDEO_DESKTOP_START_ADDR) {
+        /* OPEN owns the presenter but does not borrow the command FIFO. */
+        accesses++;
+        if (holder != me) unlocked++;
+        if (section || lent) overlaps++;
+        return regs[r / 4];
+    }
     access_check();
     assert(r < TDFX_MMIO_BYTES && !(r & 3u));
     if (r == STATUS) return 0x1fu;                  /* free PCI FIFO entries, idle */
@@ -220,12 +228,9 @@ static void setup(void)
     device3d.generation = GEN;
     device3d.claimed = true;
     me = 9;
-    section = me; /* the owner record is read once at open, as the DRM dispatcher does */
-    holder = me;
     owner = tdfx3d_mesa_owner(&device3d);
-    holder = 0;
-    section = 0;
     assert(owner && owner->ready && owner->generation == GEN && owner->submit && owner->memory);
+    assert(!unlocked && !overlaps && !holder && !section && !lent);
     /* mesa_owner.c tdfx_mesa_layout's order: ring, front, textures. */
     config = (struct tdfx_mesa_config){.device = 0x0005, .width = 64, .height = 64, .color_bits = 16,
                                        .depth_bits = 16, .fifo = FIRST, .color_pitch = 128};
@@ -260,10 +265,21 @@ static void refused(void)
     uint8_t data[16] = {0};
     blit(w);
     refuse = 1;
+    assert(!tdfx3d_mesa_owner(&device3d));
     assert(owner->submit(owner->ctx, &config, w, 15) == -EBUSY);
     assert(owner->memory(owner->ctx, config.texture, data, sizeof(data), 1) == -EBUSY);
     assert(!accesses && !lends && !quarantines && owner->ready && !engine.quarantined && presenter_free());
     refuse = 0;
+    struct tdfx3d_experiment stale = device3d;
+    stale.generation++;
+    assert(!tdfx3d_mesa_owner(&stale) && !accesses && presenter_free());
+    refuse_linear = true;
+    assert(!tdfx3d_mesa_owner(&device3d) && !accesses && presenter_free());
+    refuse_linear = false;
+    regs[VIDEO_DESKTOP_START_ADDR / 4] = UINT32_MAX;
+    assert(!tdfx3d_mesa_owner(&device3d) && presenter_free());
+    assert(owner->scanout == 0 && owner->scanout_pitch == 2048 && owner->ready);
+    regs[VIDEO_DESKTOP_START_ADDR / 4] = 0;
     assert(!owner->submit(owner->ctx, &config, w, 15));
     assert(lends == 1 && returns == 1 && !unlocked && !overlaps && presenter_free());
 }
@@ -286,6 +302,24 @@ static void transport(void)
     assert(owner->submit(owner->ctx, &bad, w, 15) == -EINVAL);
     assert(quarantines == 1 && !owner->ready && presenter_free() && !unlocked);
 }
+static void reset_epoch(void)
+{
+    uint32_t w[16]; uint8_t data[16] = {0}; blit(w);
+    engine.reset_epoch++; /* a desktop or another borrower reset the chip */
+    assert(owner->submit(owner->ctx, &config, w, 15) == -EACCES);
+    assert(owner->memory(owner->ctx, config.texture, data, sizeof(data), 1) == -EINVAL);
+    assert(!accesses && !lends && !quarantines && presenter_free());
+    /* A repeated loss notification from mesa_owner's old client must not
+     * charge the newly recovered desktop or issue another reset. */
+    owner->lost(owner->ctx); owner->lost(owner->ctx);
+    assert(!owner->ready && !quarantines && engine.cpu_safe && engine.active);
+    /* A freshly qualified owner at the same mode/engine but new reset
+     * epoch creates new platform state, never inherits the loss latch. */
+    owner=tdfx3d_mesa_owner(&device3d);
+    assert(owner && owner->ready);
+    assert(!owner->submit(owner->ctx, &config, w, 15));
+    assert(!quarantines && engine.cpu_safe && presenter_free());
+}
 
 int main(int argc, char **argv)
 {
@@ -295,6 +329,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "refused")) refused();
     else if (!strcmp(argv[1], "fault")) fault();
     else if (!strcmp(argv[1], "transport")) transport();
+    else if (!strcmp(argv[1], "reset_epoch")) reset_epoch();
     else return 2;
     free(vram);
     fprintf(stderr, "tdfx mesa platform %s: PASS\n", argv[1]);

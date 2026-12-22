@@ -12,6 +12,7 @@
 #include <ciuki/commit.h>
 #include <ciuki/kpages.h>
 #include "../core/lease_perf.h"
+#include <ciuki/user_trap.h>
 
 /* Recognise only the built-in, nonblocking zero-fault adapter. Keep the
  * ua_shared layout used by existing device/module adapters unchanged. */
@@ -1244,6 +1245,96 @@ bool ua_range(const struct uaddr *u, uint32_t va, uint32_t bytes, uint32_t prot)
     return true;
 }
 
+/* fx-tdfxfin Part 13 (review r1 finding 5): the trapped window of a display
+ * add-in (ua_trap_set). A page of it the access needs and the process
+ * cannot make (no extent rights) is the add-in's: its user_access hook
+ * moves the bytes (0, or -errno with *done the bytes moved). */
+int display_addin_user_access(struct uaddr *u, uint32_t va, void *buffer, uint32_t bytes, bool write, uint32_t *done)
+    __attribute__((weak));
+void display_addin_user_access_refused(uint32_t va, uint32_t bytes, uint32_t operands, uint32_t holds)
+    __attribute__((weak));
+int ua_trap_set(struct uaddr *u, uint32_t base, uint32_t bytes)
+{
+    if (!u) return -EINVAL;
+    if (bytes && ((base | bytes) & (PAGE_SIZE - 1) || base < (u->win32 ? CIUKI_W32_LOW : CIUKI_IMAGE_BASE) ||
+                  base >= CIUKI_MAIN_STACK_LIMIT || bytes > CIUKI_MAIN_STACK_LIMIT - base)) return -EINVAL;
+    u->trap_base = bytes ? base : 0;
+    u->trap_bytes = bytes;
+    return 0;
+}
+bool ua_trap_overlap(const struct uaddr *u, uint32_t va, uint32_t bytes)
+{
+    uint64_t end = (uint64_t)va + bytes, low = u ? u->trap_base : 0, high = u ? low + u->trap_bytes : 0;
+    return u && u->trap_bytes && bytes && va < high && end > low;
+}
+static bool trap_page(const struct uaddr *u, uint32_t va, uint32_t prot)
+{
+    return u->trap_bytes && va - u->trap_base < u->trap_bytes &&
+           !ua_range(u, va & ~(PAGE_SIZE - 1), PAGE_SIZE, prot);
+}
+/* The run of [va, va + bytes) from va whose pages are all trapped or all
+ * not (whole pages; the window is page aligned). */
+static uint32_t trap_run(const struct uaddr *u, uint32_t va, uint32_t bytes, uint32_t prot, bool *trapped)
+{
+    uint32_t n = 0;
+    *trapped = trap_page(u, va, prot);
+    while (n < bytes) {
+        uint32_t at = va + n, k = PAGE_SIZE - (at & (PAGE_SIZE - 1));
+        if (n && trap_page(u, at, prot) != *trapped) break;
+        n += k < bytes - n ? k : bytes - n;
+    }
+    return n;
+}
+/* Part 14 (review r2 finding 1): the add-in polls the board for every
+ * operand and takes its preemption points between bounded runs, which do
+ * nothing under a preemption hold (core/task.c kpreempt_point). A caller
+ * that holds one (a filesystem or other kernel lock) gets at most one such
+ * run, USER_TRAP_ELEMENTS operands (about 1 ms, ciuki/user_trap.h); a
+ * longer copy fails visibly instead of stalling the system: -EFAULT,
+ * logged once by the add-in layer. */
+static int trap_access(const struct uaddr *u, uint32_t va, void *buffer, uint32_t bytes, bool write, uint32_t *done)
+{
+    uint32_t moved = 0;
+    int e = -EFAULT;
+    uint32_t operands = user_trap_pieces(va, bytes);
+    if (g_current && g_current->preempt_holds && operands > USER_TRAP_ELEMENTS) {
+        if (display_addin_user_access_refused)
+            display_addin_user_access_refused(va, bytes, operands, g_current->preempt_holds);
+    } else if (display_addin_user_access)
+        e = display_addin_user_access((struct uaddr *)u, va, buffer, bytes, write, &moved);
+    if (done) *done += e ? (moved < bytes ? moved : bytes) : bytes;
+    return e && !moved ? -EFAULT : e;            /* nothing arrived: the buffer is not accessible */
+}
+/* Part 14 (review r2 finding 4): the runs of [va, va + bytes) outside the
+ * trapped window, checked whole before any run moves (the pre-Part-13
+ * contract: an inaccessible ordinary page fails the copy with nothing
+ * moved). check: the rights required (0 for a supervisor transfer: any
+ * extent that is not a guard). *at: the first byte that fails. */
+static uint32_t first_denied(const struct uaddr *u, uint32_t va, uint32_t bytes, uint32_t prot)
+{
+    for (uint32_t at = va; at - va < bytes;) {
+        uint32_t n = PAGE_SIZE - (at & (PAGE_SIZE - 1));
+        if (n > bytes - (at - va)) n = bytes - (at - va);
+        if (!ua_range(u, at, n, prot)) return at;
+        at += n;
+    }
+    return va;
+}
+static bool runs_accessible(const struct uaddr *u, uint32_t va, uint32_t bytes, uint32_t prot, uint32_t check,
+                            uint32_t *at)
+{
+    while (bytes) {
+        bool trapped;
+        uint32_t n = trap_run(u, va, bytes, prot, &trapped);
+        if (!trapped && !ua_range(u, va, n, check)) {
+            if (at) *at = first_denied(u, va, n, check);
+            return false;
+        }
+        va += n; bytes -= n;
+    }
+    return true;
+}
+
 /* All callers retain a range pin before a possible service/sleep. UP object
  * ownership coalesces even faults through different address-space aliases. */
 #define FRAME_WAIT_TRIES 500u /* 10 ms each: 5 s for reclaim to make progress */
@@ -1627,7 +1718,18 @@ int32_t ua_alias(struct uaddr *dst,struct uaddr *src,uint32_t base,uint32_t byte
 
 int ua_pin(struct uaddr *u, struct ua_pin *pin, uint32_t base, uint32_t bytes, bool write)
 {
-    if (!ua_range(u, base, bytes, PROT_READ | (write ? PROT_WRITE : 0)))
+    uint32_t prot = PROT_READ | (write ? PROT_WRITE : 0);
+    /* fx-tdfxfin Part 13: the trapped window's pages are the add-in's
+     * (copy_from_user/copy_to_user route them); only the rest is checked
+     * and prepared. The pin still covers the whole range. */
+    if (ua_trap_overlap(u, base, bytes) && base < CIUKI_MAIN_STACK_LIMIT && bytes <= CIUKI_MAIN_STACK_LIMIT - base) {
+        for (uint32_t at = base, left = bytes; left;) {
+            bool trapped;
+            uint32_t n = trap_run(u, at, left, prot, &trapped);
+            if (!trapped && !ua_range(u, at, n, prot)) return -EFAULT;
+            at += n; left -= n;
+        }
+    } else if (!ua_range(u, base, bytes, prot))
         return -EFAULT;
     int wait = wait_metadata(u, base, base + bytes);
     if (wait) return wait;
@@ -1635,6 +1737,7 @@ int ua_pin(struct uaddr *u, struct ua_pin *pin, uint32_t base, uint32_t bytes, b
         .write = write, .task = g_current, .next = u->pins };
     u->pins = pin;
     for (uint32_t va=PAGE_ALIGN_DOWN(base); bytes && va<(uint64_t)base+bytes; va+=PAGE_SIZE) {
+        if (trap_page(u, va, prot)) { pin->prepared_end=va+PAGE_SIZE; continue; }
         /* fx-gpuplat round 4: a device area is never pinned (its pages may
          * be revoked at any time): get_user_pages' VM_IO|VM_PFNMAP refusal. */
         struct ua_extent *device=ua_find(u,va);
@@ -1955,8 +2058,36 @@ int ua_user_pin(struct uaddr *u, uint32_t base, uint32_t pages, bool write, uint
     return 0;
 }
 
-static int transfer(const struct uaddr *u, uint32_t va, void *buffer, uint32_t bytes, bool write, bool supervisor)
+static int transfer_plain(const struct uaddr *u, uint32_t va, void *buffer, uint32_t bytes, bool write, bool supervisor,
+                          uint32_t *at);
+/* Part 14 (review r2 findings 2 and 4): all or nothing (the ordinary runs
+ * are checked whole first, a window error is -EFAULT), and *at names the
+ * first byte that failed (ua_user_read_at). */
+static int transfer(const struct uaddr *u, uint32_t va, void *buffer, uint32_t bytes, bool write, bool supervisor,
+                    uint32_t *at)
 {
+    if (!ua_trap_overlap(u, va, bytes) || va >= CIUKI_MAIN_STACK_LIMIT || bytes > CIUKI_MAIN_STACK_LIMIT - va)
+        return transfer_plain(u, va, buffer, bytes, write, supervisor, at);
+    uint8_t *b = buffer;
+    uint32_t prot = PROT_READ | (write ? PROT_WRITE : 0);
+    if (!runs_accessible(u, va, bytes, prot, supervisor ? 0u : prot, at)) return -EFAULT;
+    while (bytes) {
+        bool trapped;
+        uint32_t n = trap_run(u, va, bytes, prot, &trapped);
+        int e = trapped ? trap_access(u, va, b, n, write, 0) : transfer_plain(u, va, b, n, write, supervisor, at);
+        if (e && trapped) {
+            if (at) *at = va;
+            e = -EFAULT;                         /* the window's own errno stays with the _part copies */
+        }
+        if (e) return e;
+        va += n; b += n; bytes -= n;
+    }
+    return 0;
+}
+static int transfer_plain(const struct uaddr *u, uint32_t va, void *buffer, uint32_t bytes, bool write, bool supervisor,
+                          uint32_t *at)
+{
+    if (at) *at = va;
     if (va < (u->win32 ? CIUKI_W32_LOW : CIUKI_IMAGE_BASE) || va >= CIUKI_MAIN_STACK_LIMIT ||
         bytes > CIUKI_MAIN_STACK_LIMIT - va)
         return -EFAULT;
@@ -1967,11 +2098,13 @@ static int transfer(const struct uaddr *u, uint32_t va, void *buffer, uint32_t b
     /* Check the complete range after reserving it: a concurrent protection
      * change cannot invalidate permission checks while resolution sleeps. */
     if (!supervisor && !ua_range(u,va,bytes,PROT_READ | (write ? PROT_WRITE : 0))) {
+        if (at) *at = first_denied(u, va, bytes, PROT_READ | (write ? PROT_WRITE : 0));
         ua_unpin(owner,&transaction);
         return -EFAULT;
     }
     uint8_t *b = buffer;
     while (bytes) {
+        if (at) *at = va;                        /* Part 14: the page being resolved */
         result=resolve_page(owner,va,write,supervisor); if(result)break;
         uint32_t *p = pte((struct uaddr *)u, va, false);
         if (!p || !(*p & PTE_OWN)) { result=-EFAULT; break; }
@@ -1994,16 +2127,59 @@ static int transfer(const struct uaddr *u, uint32_t va, void *buffer, uint32_t b
 
 int ua_read(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes)
 {
-    return transfer(u, src, dst, bytes, false, true);
+    return transfer(u, src, dst, bytes, false, true, 0);
 }
 
 int ua_write(const struct uaddr *u, uint32_t dst, const void *src, uint32_t bytes)
 {
-    return transfer(u, dst, (void *)src, bytes, true, true);
+    return transfer(u, dst, (void *)src, bytes, true, true, 0);
 }
 
 int ua_user_read(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes)
-{ return transfer(u,src,dst,bytes,false,false); }
+{ return transfer(u,src,dst,bytes,false,false,0); }
+int ua_user_read_at(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes, uint32_t *at)
+{ return transfer(u,src,dst,bytes,false,false,at); }
+/* fx-tdfxfin Part 15 (review r3 finding 2): transfer_plain's prologue
+ * (bounds, the pin transaction, the whole range's user read/write rights)
+ * and then its resolution of every page in ascending order, without
+ * copying. Under a preemption hold (a trapped window's executor runs under
+ * the board's lock) resolve_page refuses a page that would need a frame,
+ * a swap-in or a section fault (-EBUSY), and nothing else can change a
+ * page between this check and the copy; so a store that passes it writes
+ * every byte, and one that fails it has written none, as the processor's
+ * store leaves no state on a page fault (Intel SDM Vol. 3A 6.5). */
+int ua_user_write_ready(const struct uaddr *u, uint32_t va, uint32_t bytes, uint32_t *at)
+{
+    if (at) *at = va;
+    if (!u || va < (u->win32 ? CIUKI_W32_LOW : CIUKI_IMAGE_BASE) || va >= CIUKI_MAIN_STACK_LIMIT ||
+        bytes > CIUKI_MAIN_STACK_LIMIT - va)
+        return -EFAULT;
+    struct uaddr *owner=(struct uaddr *)u;
+    struct ua_pin transaction={.base=va,.end=va+bytes,.mutation=true,.task=g_current,.next=owner->pins};
+    owner->pins=&transaction;
+    unsigned pages=0; int result=0;
+    if (!ua_range(u,va,bytes,PROT_READ | PROT_WRITE)) {
+        if (at) *at = first_denied(u, va, bytes, PROT_READ | PROT_WRITE);
+        result=-EFAULT;
+    }
+    for (uint32_t p=va; !result && p-va<bytes; p=(p|(PAGE_SIZE-1))+1u) {
+        if (at) *at = p;                         /* the page being resolved, as transfer_plain names it */
+        result=resolve_page(owner,p,true,false); if (result) break;
+        uint32_t *entry = pte(owner, p, false);
+        if (!entry || !(*entry & PTE_OWN)) { result=-EFAULT; break; }
+        if (!(++pages & 15u)) kpreempt_point();
+    }
+    ua_unpin(owner,&transaction);
+    return result;
+}
+/* Part 15 (review r3 finding 2): all or nothing, as the processor's store:
+ * every page is made ready first (a page-split store whose later page is
+ * refused leaves the earlier one unwritten), then the bytes move. */
+int ua_user_write_at(const struct uaddr *u, uint32_t dst, const void *src, uint32_t bytes, uint32_t *at)
+{
+    int e = ua_user_write_ready(u, dst, bytes, at);
+    return e ? e : transfer(u,dst,(void *)src,bytes,true,false,at);
+}
 
 static uint32_t sample_page(struct uaddr *u, uint32_t va, uint32_t restore, bool exports)
 {
@@ -2075,7 +2251,7 @@ int ua_user_read_resident(const struct uaddr *u, void *dst, uint32_t src, uint32
 }
 
 int ua_user_write(const struct uaddr *u, uint32_t dst, const void *src, uint32_t bytes)
-{ return transfer(u,dst,(void *)src,bytes,true,false); }
+{ return transfer(u,dst,(void *)src,bytes,true,false,0); }
 
 static int zero_range(struct uaddr *u, uint32_t base, uint32_t end)
 {
@@ -2195,7 +2371,55 @@ static bool own_pin_covers(const struct uaddr *u, uint32_t base, uint32_t bytes,
 }
 
 extern int copy_user(void *dst, const void *src, uint32_t bytes);
+static int copy_from_plain(void *dst, uint32_t src, uint32_t bytes);
+static int copy_to_plain(uint32_t dst, const void *src, uint32_t bytes);
+/* fx-tdfxfin Part 13: the runs of a user range, ordinary memory through
+ * `plain`, the trapped window's pages through the add-in. Part 14 (review
+ * r2 finding 4): the ordinary runs are checked whole before any run moves
+ * (an inaccessible page: -EFAULT, nothing moved), and without `done` (the
+ * plain copy_*_user) a window error is -EFAULT. */
+static int copy_part(uint32_t user, uint8_t *kernel, uint32_t bytes, bool to_user, uint32_t *done)
+{
+    struct process *p = proc_current();
+    if (done) *done = 0;
+    if (!p || !ua_trap_overlap(p->memory, user, bytes) || user >= CIUKI_MAIN_STACK_LIMIT ||
+        bytes > CIUKI_MAIN_STACK_LIMIT - user)
+        return to_user ? copy_to_plain(user, kernel, bytes) : copy_from_plain(kernel, user, bytes);
+    uint32_t prot = PROT_READ | (to_user ? PROT_WRITE : 0);
+    if (!runs_accessible(p->memory, user, bytes, prot, prot, 0)) return -EFAULT;
+    while (bytes) {
+        bool trapped;
+        uint32_t n = trap_run(p->memory, user, bytes, prot, &trapped);
+        int e;
+        if (trapped) {
+            e = trap_access(p->memory, user, kernel, n, to_user, done);
+            if (e && !done) e = -EFAULT;
+        } else {
+            e = to_user ? copy_to_plain(user, kernel, n) : copy_from_plain(kernel, user, n);
+            if (!e && done) *done += n;
+        }
+        if (e) return e;
+        user += n; kernel += n; bytes -= n;
+    }
+    return 0;
+}
+int copy_from_user_part(void *dst, uint32_t src, uint32_t bytes, uint32_t *done)
+{
+    return copy_part(src, dst, bytes, false, done);
+}
+int copy_to_user_part(uint32_t dst, const void *src, uint32_t bytes, uint32_t *done)
+{
+    return copy_part(dst, (uint8_t *)(uintptr_t)src, bytes, true, done);
+}
 int copy_from_user(void *dst, uint32_t src, uint32_t bytes)
+{
+    return copy_part(src, dst, bytes, false, 0);
+}
+int copy_to_user(uint32_t dst, const void *src, uint32_t bytes)
+{
+    return copy_part(dst, (uint8_t *)(uintptr_t)src, bytes, true, 0);
+}
+static int copy_from_plain(void *dst, uint32_t src, uint32_t bytes)
 {
     struct process *p = proc_current();
     if (!p || !ua_range(p->memory, src, bytes, PROT_READ))
@@ -2209,7 +2433,7 @@ int copy_from_user(void *dst, uint32_t src, uint32_t bytes)
     ua_unpin(p->memory,&pin); return err;
 }
 
-int copy_to_user(uint32_t dst, const void *src, uint32_t bytes)
+static int copy_to_plain(uint32_t dst, const void *src, uint32_t bytes)
 {
     struct process *p = proc_current();
     if (!p || !ua_range(p->memory, dst, bytes, PROT_READ | PROT_WRITE))

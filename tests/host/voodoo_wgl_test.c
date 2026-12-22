@@ -145,7 +145,8 @@ int32_t gl_host_display_frame(struct ciuki_w32_display_args *a, const void *p)
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a, void *data)
 {
     if (a->token == CIUKI_DRM_VOODOO_TOKEN) {
-        assert(a->action == CIUKI_R3D_DRM && a->kind == CIUKI_DRM_CONTROL && a->resource == CM_VOODOO_QUERY &&
+        assert(a->action == CIUKI_R3D_DRM && a->kind == CIUKI_DRM_CONTROL &&
+               (a->resource == CM_VOODOO_QUERY || a->resource == CM_VOODOO_IDENTITY) &&
                a->bytes == sizeof(struct cm_voodoo_info) && data);
         t.queries++;
         if (!t.board) return -19;
@@ -232,8 +233,14 @@ static int v_finish(struct cm_context *c) { assert(c == &board_context); t.finis
 static int v_swap_control(struct cm_context *c) { (void)c; return !t.copy; }
 static int v_set_swap_interval(struct cm_context *c, int i) { (void)c; (void)i; return 0; }
 static int v_wait_swap(struct cm_context *c) { (void)c; return -95; }
+static int v_configured_query(const struct cm_display *d, struct cm_voodoo_info *out, size_t bytes)
+{
+    assert(d->driver == CM_VOODOO_FAMILY && d->chipset == t.board && d->registry && bytes == sizeof(*out));
+    return d->ioctl(d->opaque, CM_VOODOO_QUERY, out, bytes);
+}
 static void *v_get_proc(const char *n)
 {
+    if (!strcmp(n, "glCiukiVoodooQuery")) return (void *)v_configured_query;
     static const struct { const char *name; void *f; } procs[] = {
         {"glClear", (void *)v_glClear}, {"glClearColor", (void *)v_glClearColor}, {"glViewport", (void *)v_glViewport},
         {"glFlush", (void *)v_glFlushFinish}, {"glFinish", (void *)v_glFlushFinish}, {"glGetError", (void *)v_glGetError},
@@ -302,7 +309,11 @@ int cm_swap_control(struct cm_context *c) { (void)c; return 0; }
 int cm_set_swap_interval(struct cm_context *c, int i) { (void)c; (void)i; return -95; }
 int cm_wait_swap(struct cm_context *c) { (void)c; return -95; }
 int cm_flipped(struct cm_context *c) { (void)c; return 0; }
-int cm_resize(struct cm_context *c, unsigned w, unsigned h) { (void)c; (void)w; (void)h; return -95; }
+int cm_resize(struct cm_context *c, unsigned w, unsigned h)
+{
+    (void)c; (void)w; (void)h;
+    return -95; /* This fixture's primary provider has no drawable storage. */
+}
 int cm_get_texture_stats(struct cm_context *c, struct cm_texture_stats *o) { (void)c; memset(o, 0, sizeof(*o)); return 0; }
 static void p_glClear(GLbitfield m) { (void)m; t.primary_clears++; }
 static const GLubyte *p_glGetString(unsigned int n) { return (const GLubyte *)(n == GL_VERSION ? "1.3 Mesa 7.11.2" : ""); }
@@ -380,7 +391,7 @@ static void expect_board(const char *dll, int fullscreen)
     /* fx-voodoo12 round 3: the board's module has its own slot; the
      * primary adapter's stays unselected (no primary context). */
     assert(gl_module_voodoo_loaded() && !strcmp(gl_module_voodoo_name(), dll) && !gl_module_selected());
-    assert(t.creates == 1 && t.destroys == 1 && !t.unloads && t.queries == 1 && !t.drm_opens);
+    assert(t.creates == 1 && t.destroys == 1 && !t.unloads && t.queries == 2 && !t.drm_opens);
     assert(t.display.driver == 22u && t.display.chipset == t.board && t.display.width == 640 && t.display.height == 480);
     assert(t.display.color_bits == 32 && t.display.color_pitch == 640 * 4 && t.display.framebuffer &&
            t.display.framebuffer_bytes == 640 * 480 * 4 && t.display.ioctl && t.display.double_buffer == 1);
@@ -505,7 +516,7 @@ int main(int argc, char **argv)
          * adapter (WineD3D, patched wined3d_init: gl_board_query, then the
          * adapter's probe on gl_caps_context_board). */
         DWORD q[4] = {0};
-        assert(w32_gl_board_query(q) && q[0] == 2 && t.queries == 1 && !t.loads);
+        assert(w32_gl_board_query(q) && q[0] == 2 && t.queries == 2 && t.loads == 1);
         int board_format = surface(16);
         HGLRC board_caps = w32_gl_caps_context_board(t.dc);
         assert(board_caps && wglMakeCurrent(t.dc, board_caps));
@@ -539,7 +550,7 @@ int main(int argc, char **argv)
     } else if (!strcmp(s, "adapter2-query")) {
         DWORD q[4] = {0};
         assert(w32_gl_board_query(q) && q[0] == 2 && q[1] == 2 && q[2] == 4u << 20 && q[3] == 4u << 20);
-        assert(t.queries == 1 && !t.loads && !gl_module_voodoo_loaded());
+        assert(t.queries == 2 && t.loads == 1 && gl_module_voodoo_loaded());
     } else if (!strcmp(s, "adapter2-noboard") || !strcmp(s, "adapter2-disable")) {
         if (!strcmp(s, "adapter2-noboard")) t.board = 0; else t.env = "disable";
         DWORD q[4] = {0};

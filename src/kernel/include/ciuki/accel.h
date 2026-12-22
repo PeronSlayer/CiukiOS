@@ -112,13 +112,19 @@ struct accel_ops {
      * the same mode: the 2D state the engine programs at activation again,
      * the cursor hidden for the desktop to set again, then the module's
      * resume. -EBUSY when the client cannot be kept (the classic stop path
-     * then decides). Last member. */
+     * then decides). */
     int (*power)(void *, bool resume);
     /* Private presenter handoff: release resident 2D rows before a 3D
      * owner allocates its heap. Called with no other drawing operation,
      * after idle proof; success returns scanout home and revokes aliases.
      * Failure retains ownership and prevents the 3D preparation. */
     int (*resident_release)(void *);
+    /* Optional, presenter held after a failed batch: acknowledge a completed
+     * in-place engine reset. The failed fence retains its error and partial
+     * damage; nothing is replayed. 0 proves CPU safety and a usable engine
+     * for subsequent work, with every affected 3D context invalidated.
+     * Any other result follows the existing stop/quarantine path. */
+    int (*recover_engine)(void *);
 };
 struct vfs;
 /* -EOPNOTSUPP guarantees no submission and no modified pixels. Legacy

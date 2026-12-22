@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include <ciuki/abi.h>
+#include <ciuki/arch.h>
 #include <ciuki/display_addin.h>
 #include <ciuki/kmod.h>
 
@@ -161,6 +162,58 @@ void display_addin_display_event(uint32_t pid, const char *reason)
         if (entries[i].ops->display_event) entries[i].ops->display_event(pid,reason);
         kmod_leave(b);
     }
+}
+bool display_addin_user_fault(struct proc_thread *t, struct trap_frame *tf, uint32_t *address,
+                              struct user_trap_page *resolve)
+{
+    bool done=false;
+    /* An add-in that claimed the fault may instead name the exception the
+     * instruction raised (tf->vector, ciuki/user_trap.h); none is asked after.
+     * Part 13 (review r1 finding 13): the method is read only inside the
+     * binding (kmod_enter), never from an entry being unloaded. */
+    for (unsigned i=0;i<ARRAY_SIZE(entries) && !done && tf->vector==14;i++) {
+        struct kmod_binding b=entries[i].binding;
+        if (!entries[i].ops || !kmod_enter(b)) continue;
+        if (entries[i].ops->user_fault) done=entries[i].ops->user_fault(t,tf,address,resolve);
+        kmod_leave(b);
+    }
+    return done;
+}
+int display_addin_user_step(struct proc_thread *t, struct trap_frame *tf, uint32_t *cr2, struct user_trap_page *resolve)
+{
+    int done=0;
+    /* fx-tdfxfin Part 12: the board whose window armed the copy completes it */
+    for (unsigned i=0;i<ARRAY_SIZE(entries) && !done && tf->vector==1;i++) {
+        struct kmod_binding b=entries[i].binding;
+        if (!entries[i].ops || !kmod_enter(b)) continue;
+        if (entries[i].ops->user_step) done=entries[i].ops->user_step(t,tf,cr2,resolve);
+        kmod_leave(b);
+    }
+    return done;
+}
+int display_addin_user_access(struct uaddr *u, uint32_t va, void *buffer, uint32_t bytes, bool write, uint32_t *done)
+{
+    int result=-EFAULT;
+    /* fx-tdfxfin Part 13 (review r1 finding 5): the board whose trapped
+     * window holds [va, va + bytes) moves a syscall buffer's bytes */
+    for (unsigned i=0;i<ARRAY_SIZE(entries) && result==-EFAULT;i++) {
+        struct kmod_binding b=entries[i].binding;
+        if (!entries[i].ops || !kmod_enter(b)) continue;
+        if (entries[i].ops->user_access) result=entries[i].ops->user_access(u,va,buffer,bytes,write,done);
+        kmod_leave(b);
+    }
+    return result;
+}
+/* fx-tdfxfin Part 14 (review r2 finding 1): a kernel copy of more than
+ * USER_TRAP_ELEMENTS window operands from a caller under a preemption hold
+ * (proc/uaddr.c trap_access) was refused: named once, so the caller that
+ * holds a lock across a copy into a trapped window is found. */
+void display_addin_user_access_refused(uint32_t va, uint32_t bytes, uint32_t operands, uint32_t holds)
+{
+    static bool logged;
+    if (logged) return;
+    logged=true;
+    klog("[display] addin user_access refused va=%08x bytes=%u operands=%u holds=%u",va,bytes,operands,holds);
 }
 void display_addin_power_down(void)
 {
