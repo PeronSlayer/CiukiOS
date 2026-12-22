@@ -1188,3 +1188,36 @@ Source provenance and native adaptation inventory are in UPSTREAM.json
 Native stop treats completed EnterVT followed by a failed postcondition as a live ordinary stop, since ENTER_COMMIT reopened clients. The retained snapshot is discarded on successful stop. Earlier lane JSON bytes restored to 431094a7f; Part 4 and Part 5 remain independent appended records. No pristine source or device sequence changed.
 
 Primary source and host evidence: `docs/validation/fx-chromerec.md`.
+
+
+## fx-chromerec Part 6 — 2026-12-21 (review r3)
+
+Native chrome_port.c/.h expose common return begin/commit/abort and server
+recovery-lock admission. The unchanged original EnterVT runs behind a
+retained server lock; native postconditions precede provider COMMIT and
+client resumption. Transient refusal preserves live GL clients and BOs;
+definitive abandon uses original via_dma_cleanup via existing recovery
+BEGIN/ABORT, observes current engine idle, then permits lost-client close.
+Native ddx.c/ddx_session.inc and driver.c/engine.h keep render admission
+closed on refused stop and restore it only after successful return. Plain
+DRI lock contention is retryable; failed engine idle still quarantines.
+No pristine source or generated device sequence is modified.
+
+Native driver.c sets the common service's retryable drm_paused state before
+closing admission on a retained stop. ddx_session.inc restores admission and
+clears that pause only after entered postconditions pass. Definitive stop
+errors and unichrome3d_owner.c's lost-owner stop clear the temporary pause so
+clients receive terminal loss instead. The WGL regression uses the actual
+stop_adapter and copied common DRM path with a live file in both windowed
+and full-screen returns, then draws with the same application after resume.
+
+Continuation (Claude, 2026-12-22): native ddx.c runs the provider ABORT of
+a deferred return once (ddx_session.inc re-arms it whenever a later return
+re-opens the transaction). A display that cannot commit its frame retries
+the abandon without another return; that retry resumes the ordinary
+lifetime stop instead of aborting a finished transaction (-EINVAL, counted
+as definitive). Native driver.c stop_adapter no longer gates an away engine
+on sync(), which answers -EAGAIN for every away engine after LeaveVT; the
+retained-lifetime stop proves idle itself and refuses -EIO without it.
+Before this, an away engine whose idle proof failed once after ABORT looped
+on -EAGAIN forever. No pristine source or generated device sequence changed.

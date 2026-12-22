@@ -51,7 +51,8 @@ enum xddx_dri1_vt_event {
     XDDX_DRI1_RECOVER_START,
     XDDX_DRI1_RECOVER_VERIFY,
     XDDX_DRI1_RECOVER_COMMIT,
-    XDDX_DRI1_RECOVER_ABORT
+    XDDX_DRI1_RECOVER_ABORT,
+    XDDX_DRI1_ENTER_VERIFY
 };
 struct xddx_services {
     void *ctx;

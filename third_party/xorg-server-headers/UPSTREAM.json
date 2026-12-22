@@ -398,4 +398,12 @@
     ],
     "evidence": "docs/validation/fx-chromerec.md"
   }
+,
+  "fx_chromerec_part6_2026_12_21": {
+    "sources": [
+      "https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/hw/xfree86/dri/dri.c#L2192-L2240"
+    ],
+    "adaptations": "Common native DRI return exclusion extends original LeaveVT/EnterVT through owner postconditions using original DRILock/DRIUnlock references; provider COMMIT is deferred until the native owner finishes. Recovery admission takes the server lock before the common render recovery gate. Native LOCK contention consumes one provider budget and records busy without server fault or quarantine. Pre-COMMIT unlock preflight validates dri_native_authorized as well as references/context/holder. A nonzero post-COMMIT unlock result keeps the device certificate and records xddx_recover_unlock_failed. ABORT still releases the verified server holder. Native xddx_services.h ENTER_VERIFY preserves post-EnterVT device checks while COMMIT is deferred. return_lock inspects SAREA only after ENTER_PREPARE restores its trusted kernel snapshot. Whole generated X.Org bodies unchanged. Continuation 2026-12-22: server.c xddx_leave takes the ordinary DRI wakeup reference after provider authorization and before LEAVE_PREPARE (no-op when already resumed or without a DRI screen private).",
+    "evidence": "docs/validation/fx-chromerec.md"
+  }
 }

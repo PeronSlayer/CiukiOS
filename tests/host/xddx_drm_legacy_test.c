@@ -128,7 +128,14 @@ int main(void)
     CHECK(DRM_IOCTL_AGP_INFO,drmAgpBase(fd),0);
     CHECK(DRM_IOCTL_LOCK,drmGetLock(fd,8,lock_flags),-38);assert(!server.fault);
     refusal=-11;expected=DRM_IOCTL_LOCK;old=calls;frozen=true;
-    assert(drmGetLock(fd,8,lock_flags)==-110 && calls==old+4096 && server.fault);
+    assert(drmGetLock(fd,8,lock_flags)==-11 && calls==old+1 && !server.fault);
+    refusal=-16;old=calls;
+    assert(drmGetLock(fd,8,lock_flags)==-16 && calls==old+1 && !server.fault);
+    refusal=-4;old=calls;
+    assert(drmGetLock(fd,8,lock_flags)==-4 && calls==old+1 && !server.fault);
+    /* Other ioctls retain the bounded generic retry/fault contract. */
+    refusal=-11;expected=DRM_IOCTL_ADD_CTX;old=calls;
+    assert(drmCreateContext(fd,&context)==-110 && calls==old+4096 && server.fault);
     refusal=0;server.fault=NULL;assert(!drmClose(fd) && closes==1);
     old=calls;assert(drmGetLock(fd,8,lock_flags)==-9 && calls==old);
     xddx_free_all();assert(!live);xddx_current=NULL;

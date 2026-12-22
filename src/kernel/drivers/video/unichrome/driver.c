@@ -302,16 +302,33 @@ static int access_session(struct uc_engine *e,bool resume)
 }
 static int stop_adapter(void *ctx)
 {
-    if (!registers && engine.cpu_safe && !engine.session_away) return 0;
-    int idle=engine.session_away && engine.cpu_safe ? 0 : engine.ops.sync(ctx);
+    struct uc_engine *s=ctx;
+    /* Stop admission before sync/entered stop can yield or refuse. Keep the
+     * service and its clients alive until the ordinary stop can finish. */
+    if (s->session_away && s->render && s->render->consumer) {
+        if (!s->session_admission_held) {
+            s->session_admission=s->render->consumer->admission;
+            s->session_admission_held=true;
+        }
+        s->render->consumer->drm_paused=!s->quarantined;
+        s->render->consumer->admission=false;
+    }
+    if (!registers && s->cpu_safe && !s->session_away) return 0;
+    /* sync() answers -EAGAIN for every away engine (no register authority
+     * after LeaveVT). The retained lifetime's stop proves idle itself and
+     * refuses -EIO without it, so an unproven away engine still reaches it. */
+    int idle=s->session_away ? 0 : s->ops.sync(ctx);
     if (idle) return idle; /* sync's fault path hides independently */
-    if (engine.session_away) {
+    if (s->session_away) {
         /* The ordinary engine stop marks permanent loss before the 3D
          * close, so its paused files can take the CPU-only device-loss path. */
         int parked=engine_stop(ctx);
-        if (parked && (parked!=-EIO || !engine.cpu_safe)) return parked;
+        bool transient=parked==-EBUSY || parked==-EAGAIN || parked==-EINTR;
+        if (s->render && s->render->consumer && (!parked || !transient || s->quarantined))
+            s->render->consumer->drm_paused=false;
+        if (parked && (parked!=-EIO || !s->cpu_safe)) return parked;
     }
-    int render_stop=uc3d_owner_stop(&engine);
+    int render_stop=uc3d_owner_stop(s);
     if (render_stop) return render_stop;
     /* The DDX returns its borrowed DRM descriptors before the one master
      * can stop. Its stop hook owns that reverse-order transaction. */
@@ -319,7 +336,7 @@ static int stop_adapter(void *ctx)
     if (!err) {
         err=release_resources();
         /* A subsequent mode may activate again; same-boot quarantine stays. */
-        engine.fb=0; engine.scratch=0;
+        s->fb=0; s->scratch=0;
     }
     return err;
 }

@@ -449,6 +449,7 @@ int uc_via_master_ddx_vt(void *transport, unsigned event)
         if (e) return e;
         t->vt_state=VT_RETURNING;
         return 0;
+    case XDDX_DRI1_ENTER_VERIFY:
     case XDDX_DRI1_ENTER_COMMIT:
         if (t->vt_state!=VT_RETURNING) return -16;
         uc_via_poll(m->device);
@@ -457,6 +458,9 @@ int uc_via_master_ddx_vt(void *transport, unsigned event)
          * enable a ring that was absent before the VT; a previously live
          * ring must be restored before its clients are readmitted. */
         if (s.lost || (t->vt_ring && !s.ring_up) || s.pinned_pages || s.staging_buffers) return -5;
+        /* Verify EnterVT now, but keep the native return's clients paused
+         * until its scanout/lease postconditions authorize COMMIT. */
+        if (event==XDDX_DRI1_ENTER_VERIFY) return 0;
         e=uc_via_session_commit(m->file);
         if (e) return e;
         m->c.platform.free(m->c.platform.ctx,t->vt_sarea); t->vt_sarea=NULL;

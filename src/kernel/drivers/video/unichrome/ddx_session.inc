@@ -17,7 +17,8 @@ static struct {
     struct session_chunk *data;
     void *alias;
     const volatile void *aliases[RESOURCES];
-    bool copied, preparing, platform_rebound, rebound, entered;
+    bool copied, preparing, platform_rebound, rebound, entered, return_aborted;
+    int return_error;
     bool park_started, left, park_complete, render_parked, access_parked, native_parked;
     bool teardown_storage, teardown_access;
     bool access_held[RESOURCES];
@@ -326,6 +327,14 @@ static int session_teardown_access(struct uc_engine *s)
     if (!e) retained.teardown_access=true;
     return e;
 }
+/* A successful begin opens (or keeps) the deferred server-lock return
+ * transaction; a later definitive stop must abort that transaction. */
+static int session_return_begin(void)
+{
+    int e=chrome_port_return_begin(port);
+    if (!e) retained.return_aborted=false;
+    return e;
+}
 static int session_owned(void *ctx,const struct fb_device *next)
 {
     struct uc_engine *s=ctx;
@@ -398,7 +407,8 @@ static int session_owned(void *ctx,const struct fb_device *next)
     s->fb=next;s->generation=next->generation;
     session_reopening=true;
     bool retry_recovery=retained.platform_rebound && retained.rebound && chrome_port_fault(port);
-    int e=retry_recovery ? recover_owned(s,true) : session_storage_resume();
+    int e=retry_recovery ? session_return_begin() : 0;
+    if (!e) e=retry_recovery ? recover_owned(s,true) : session_storage_resume();
     if (retry_recovery && !e) retained.entered=true;
     if (!e && s->access_session) e=s->access_session(s,true);
     if (!e) e=session_access(true);
@@ -420,6 +430,7 @@ static int session_owned(void *ctx,const struct fb_device *next)
         if (!e) retained.rebound=true;
     }
     if (!e && s->render_session) e=s->render_session(s,true);
+    if (!e && !retained.entered) e=session_return_begin();
     if (!e && !retained.entered) {
         session_copy(true);
         s->io.drain(s->io.ctx);
@@ -432,8 +443,14 @@ static int session_owned(void *ctx,const struct fb_device *next)
     if (!e && s->resident_end) e=chrome_port_resident_rows(port,s->resident_end);
     if (!e) e=quiesce(s);
     if (!e) e=chrome_port_sync(port);
+    if (!e) e=chrome_port_return_commit(port);
     if (!e) {
         if (s->render) s->render->generation=s->generation;
+        if (s->session_admission_held && s->render && s->render->consumer) {
+            s->render->consumer->drm_paused=false;
+            s->render->consumer->admission=s->session_admission;
+        }
+        s->session_admission_held=false;
         s->cpu_safe=true;
         __atomic_store_n(&s->session_away,false,__ATOMIC_RELEASE);
         session_discard();
@@ -444,5 +461,7 @@ static int session_owned(void *ctx,const struct fb_device *next)
 static int display_session(void *ctx,const struct fb_device *next)
 {
     if (!transition_begin()) return -EBUSY;
-    int e=session_owned(ctx,next);transition_end();return e;
+    int e=session_owned(ctx,next);
+    if (next && retained.data) retained.return_error=e;
+    transition_end();return e;
 }

@@ -187,10 +187,51 @@ See UPSTREAM.json `fx_chromerec_part4_2026_12_21` and Part 4 evidence.
 
 ## fx-chromerec Part 5 — 2026-12-21 (review r2)
 
-Native file context query and lock/unlock accept authenticated client files as well as master through original fixed-width DRM ADD_CTX/LOCK/UNLOCK records over the existing copied transport. Context ownership is checked; contended locks never overwritten. After ABORT, lost paused clients receive terminal EIO on direct, wire and vblank entry, while active recovery remains EAGAIN. Unlock and CPU-only close remain available for the dying owner. SDK UniChrome uses the assigned file context and the kernel slow lock service, yielding while contended and terminating on a terminal lock failure because upstream viaGetLock ignores return values. No VIA upstream body changed.
+Native file context query and lock/unlock accept authenticated client files as well as master through original fixed-width DRM ADD_CTX/LOCK/UNLOCK records over the existing copied transport. Context ownership is checked; contended locks never overwritten. After ABORT, lost paused clients receive terminal EIO on direct, wire and vblank entry, while active recovery remains EAGAIN. CPU-only close remains available for the dying owner and releases its own lock. Ordinary client UNLOCK stays refused while paused or while common recovery is pending. SDK UniChrome uses the assigned file context and the kernel slow lock service, yielding while contended and terminating on a terminal lock failure because upstream viaGetLock ignores return values. No VIA upstream body changed.
 
 Primary source and host evidence: `docs/validation/fx-chromerec.md`.
 
 The production UniChrome wire encoder carries ADD_CTX/LOCK/UNLOCK as the original two-word records in both inline host and copied i686 controls. Transient EAGAIN/EBUSY is not cached in the SDK, so a subsequent failed attempt reaches terminal EIO in the original Mesa submission loop.
 
 Logical GL contexts may share a file identity. The native loader marks all emitted state dirty on a logical context switch, preserving the original lost-context protocol without inventing another hardware-context namespace.
+
+
+## fx-chromerec Part 6 — 2026-12-21 (review r3)
+
+Native module master lock uses CONT and provider sleep, with no engine lock
+held across the sleep, as Linux v6.1.100 drm_lock.c drm_lock_take and
+drm_legacy_lock do. The existing UC_VIA_RING_BUDGET_US bounds the server
+wait; exhaustion returns transient EAGAIN, never a hardware fault. Native
+unlock retries a racing CONT publication, as drm_legacy_lock_free does. The
+client slow lock still yields through the SDK; file close releases only its
+own holder. Common drm.c admits explicit CLOSE after ABORT even when render
+admission, backend qualification and the display lease are gone; identity
+and lifetime exclusion remain mandatory. No upstream body or SDK changed.
+
+The Part 5 wording above is corrected: close releases the dying client's
+lock; paused clients cannot issue an ordinary UNLOCK. See the separate
+Part 6 UPSTREAM key and docs/validation/fx-chromerec.md.
+
+The native VIA DDX transport splits ENTER_VERIFY from ENTER_COMMIT: keep
+the original ring/lost/pin/staging checks immediately after EnterVT, while
+client resumption waits for the owner's final native postconditions. This
+preserves failed-ring recovery rather than silently accepting EnterVT's
+void ring initializer. No upstream body changes.
+
+The common drm.c kept-generation helper authenticates the original tuple
+for CLOSE after a finished failed attempt without render admission or a
+backend lease-epoch certificate. The file/owner/token/context and original
+or current generation must still match. Other requests keep ordinary
+qualification, and active recovery still blocks the close. This allows the
+production kept-route transport to deliver the original file's CPU close
+after a DOS generation change followed by ABORT.
+
+The private render3d_service.drm_paused state distinguishes a temporary
+retained owner from terminal loss when stop_adapter closes admission before
+it can refuse. Common DRM controls, presentation, vblank/ages and clip entry
+return EAGAIN while healthy and paused; kept file identity remains valid
+through the closed admission. Drain does no device work while paused. Failed
+recovery keeps its terminal error, and failed CLOSE remains CPU-only. The
+vblank early-error path always invokes the caller's unlock callback once,
+including pending/failed recovery, so it cannot retain the common service
+reservation. No public SDK/ABI record or upstream body is changed.

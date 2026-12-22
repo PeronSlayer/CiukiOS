@@ -42,6 +42,7 @@ struct ciuki_boot_info g_boot;
 static unsigned claim_calls,fail_claim;
 #else
 static struct resource claims[64];
+static char claim_names[64][64]; /* registry_claim owns its bounded name */
 static unsigned claim_count,claim_epoch=100,claim_calls,fail_claim;
 #endif
 static uint8_t *pixels;
@@ -89,7 +90,9 @@ int registry_claim(enum res_type type,uint32_t first,uint32_t end,const char *na
         claims[i].type==type && first<claims[i].end && claims[i].start<end)return -EBUSY;
     unsigned n=0;while(n<claim_count && claims[n].state!=RS_RELEASED)n++;
     assert(n<ARRAY_SIZE(claims));if(n==claim_count)claim_count++;
-    claims[n]=(struct resource){.type=type,.start=first,.end=end,.owner=name,
+    assert(strlen(name)<sizeof(claim_names[n]));
+    memmove(claim_names[n],name,strlen(name)+1);
+    claims[n]=(struct resource){.type=type,.start=first,.end=end,.owner=claim_names[n],
         .shareable=share,.generation=++claim_epoch,.state=RS_CLAIMED};return n;
 #endif
 }

@@ -1,5 +1,88 @@
 # VIA recovery and retained-client handback
 
+## Part 6 research contract (review r3)
+
+Rechecked the primary sources online before changing code:
+[Linux v6.1.100 drm_lock.c, drm_lock_take / drm_legacy_lock](https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/drm_lock.c)
+sets CONT without stealing HELD and schedules the waiter until unlock. The
+native master will use the provider sleep within UC_VIA_RING_BUDGET_US,
+without retaining the engine exclusion while sleeping. Budget exhaustion is
+ordinary contention, not a hardware fault.
+[OpenChrome 0.6.0 via_driver.c](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_driver.c#L303-L380)
+holds the server lock from LeaveVT through EnterVT. Native DOS return must
+extend that exclusion through its own postconditions before admitting clients.
+[X.Org 1.7.7 DRI lock/unlock](https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/hw/xfree86/dri/dri.c#L2192-L2240)
+uses reference counts: retain an extra server reference across original
+EnterVT and defer the provider commit until the native transaction finishes.
+While away, clients can overwrite SAREA aliases: ENTER_PREPARE must restore
+the retained kernel lock before the deferred return inspects that word.
+ENTER_VERIFY preserves the existing ring/lost/pin/staging checks after
+EnterVT; only client admission COMMIT waits for native postconditions.
+Transient refusals retain this transaction and keep retrying; definitive
+abandon uses original via_dma_cleanup and the existing lost-client close.
+
+The read-only Resource Kit wrkc24_3.htm:202–212 and wrkc26_5.htm:12–30
+was rechecked for CPU DIB/VGA presentation. Non-transient unsafe abandon
+remains bounded and recorded, with explicit recovery retry; transient
+refusals never latch the automatic-retry cap. CLOSE after ABORT is CPU
+teardown, not renewed render admission. Its original/current file tuple
+remains authentic after a DOS generation carry even when render admission
+and the backend epoch certificate are withdrawn. No new device reset is introduced.
+
+The common render service must also represent temporary DRM suspension
+independently of admission. Closing admission before an entered stop refuses
+must keep existing file identity available and return EAGAIN through copied
+controls, present, vblank/ages and clip entry, until native postconditions
+resume it. Linux's retained DRI lock blocks existing clients without revoking
+their files. Definitive loss and failed recovery retain terminal errors;
+temporary pause cannot be translated to EACCES before reaching the provider.
+The vblank early error must also release its caller reservation exactly
+once; an EAGAIN/EIO response cannot leave the common service lock held.
+
+## Part 6 continuation and final verification (Claude, 2026-12-22)
+
+Clock read with date before this entry: `2026-12-22T01:52:05+01:00`. The Codex Part 6 run was
+stopped with its implementation uncommitted; it was audited against review
+r3 and finished without redoing it. Two native-glue defects were fixed:
+
+- `uc_ddx_stop` aborted the deferred server-lock return on every stop of an
+  entered owner. A display that cannot commit its frame retries the abandon
+  without another return; the second abort found no transaction and returned
+  `-EINVAL`, counted as definitive. The provider ABORT now runs once per
+  deferred return (re-armed when a later return re-opens it).
+- `stop_adapter` gated an away engine with an unproven idle state on
+  `sync()`, which answers `-EAGAIN` for every away engine after LeaveVT. One
+  failed idle proof after ABORT therefore looped on a transient refusal with
+  the DOS frame on screen. An away engine now goes straight to the
+  retained-lifetime stop, which proves idle itself and refuses `-EIO`
+  without it.
+
+The canonical Mesa/DDX/module fixture defeats the first idle proof with a
+pinned page and requires the next frame-less abandon to finish the
+lost-session stop; each fix has a reverted-fix control. The shared
+`xddx_leave` wakeup-lock reference was confirmed VIA-only (no other family
+supplies `dri1_authorize`/`dri1_vt` or a DRI screen private) and recorded.
+Linux v6.1.100 `drivers/gpu/drm/drm_lock.c` was rechecked: `drm_lock_take`
+ORs CONT into a held word, `drm_legacy_lock` schedules until it can take the
+lock, `drm_legacy_lock_free` retries its cmpxchg writing only the context;
+the native master wait is bounded by `UC_VIA_RING_BUDGET_US` per the lead
+decision.
+
+Host evidence, serial, `nice -n 19`, `timeout 900`, LeakSanitizer on, native
+i386 and H1 executed: 36 of 36 matrix commands pass (whole OpenChrome suite,
+28 tests; VIA DRM with the i686 family link; Mesa/WGL; xddx, Render, linuxdrm,
+render3d, DRM framework and render node; presenter core and unichrome
+lifecycle; DOS VM/VGA and fullscreen; Mach64; kmod groups with H1; kernel-flag
+compiles; ABI, API reference, log schema, views, hwledger, hwreport, import
+audit, SDK client compile, diff check). The schema generator added the two new
+fault-reason literals to `apps/hwreport/log_schema.inc`. All 22 reverted-fix
+controls fail at their expected assertion and restore the source bytes.
+Source fingerprints (SHA-256 of `git diff --binary -- src tests sdk scripts
+third_party apps config` plus the new `tests/host/openchrome_stop_adapter.c`):
+before the schema regeneration `c63f1aaa2be4f36ddb7db7dfbebd4c1f5fc22a04078d1f659411ff5a82515e46`, final `8e084b9dc196e0da2436b63ee59c392a5c6b9c99edbd9490e53d6e826bd648a3`. Exact commands, logs
+and the control table: `build/codex/chromerec-report.md`, Part 6. No QEMU,
+image build, systemd scope, Git write or diary change.
+
 ## Part 5 research contract (review r2)
 
 Checked the pinned primary sources online before implementation:

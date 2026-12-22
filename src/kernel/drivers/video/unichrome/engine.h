@@ -47,6 +47,7 @@ struct uc_engine {
     uint32_t lease_epoch;
     uint32_t session_generation;
     bool session_away;
+    bool session_admission_held, session_admission;
     bool recovering, retiring;
     int (*access_session)(struct uc_engine *, bool resume);
     int (*render_session)(struct uc_engine *, bool resume);

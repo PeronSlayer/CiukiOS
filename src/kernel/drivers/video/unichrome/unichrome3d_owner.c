@@ -700,7 +700,7 @@ int uc3d_owner_stop(struct uc_engine *engine)
     /* The idle-proven 2D stop does not collect a quarantined 3D service.
      * Its retained claims/marker and lost generation remain unchanged. */
     if (device->lost) {
-        if (device->consumer) device->consumer->admission=false;
+        if (device->consumer) { device->consumer->drm_paused=false; device->consumer->admission=false; }
         stopping=false; return_pending=false; layout_key.valid=false;
         if (!engine->cpu_safe) return -EIO;
         /* Recovery exclusion lasts for an attempt, not for the lifetime of

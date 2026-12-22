@@ -286,6 +286,16 @@ int chrome_port_leave(struct chrome_port *p)
     if (p->server->state==XDDX_AWAY) return xddx_leave(p->server);
     e=work_begin(p);return e?e:work_end(p,xddx_leave(p->server));
 }
+int chrome_port_return_begin(struct chrome_port *p)
+{ int e=live(p);return e?e:xddx_dri1_return_begin(p->server); }
+int chrome_port_return_commit(struct chrome_port *p)
+{ int e=live(p);return e?e:xddx_dri1_return_commit(p->server); }
+int chrome_port_return_abort(struct chrome_port *p)
+{ return p ? xddx_dri1_return_abort(p->server) : -22; }
+int chrome_port_recover_lock(struct chrome_port *p)
+{ int e=live(p);return e?e:xddx_dri1_recover_lock(p->server); }
+int chrome_port_recover_unlock(struct chrome_port *p)
+{ return p ? xddx_dri1_recover_unlock(p->server) : -22; }
 int chrome_port_recover(struct chrome_port *p,bool verified_vt_return)
 {
     int e=live(p);

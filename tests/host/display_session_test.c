@@ -94,7 +94,7 @@ static void quiesce_before_park(void)
     puts("r1 finding 4: busy console refuses before park; the front and presentation remain live and retry succeeds PASS");
 }
 static int refused_stop(void *ctx)
-{ assert(ctx==&accel_ports_owned);accel_stops++;return -EBUSY; }
+{ assert(ctx==&accel_ports_owned);accel_stops++;return -EIO; }
 static void bounded_abandon(void)
 {
     session_fixture();struct accel_ops unsafe=session_ops;unsafe.stop=refused_stop;
@@ -105,13 +105,36 @@ static void bounded_abandon(void)
     for(unsigned i=0;i<200;i++) { g_ticks+=5000;display_watchdog_poll(); }
     assert(fullscreen_display && fbdev_session_retained() && changing && suspended);
     assert(accel_stops==FULLSCREEN_ABANDON_ATTEMPTS && abandon_records==records+1 && log_requests>logs);
-    assert(recovery.state==CIUKI_DISPLAY_RECOVERY_BLOCKED && recovery.error==-EBUSY);
+    assert(recovery.state==CIUKI_DISPLAY_RECOVERY_BLOCKED && recovery.error==-EIO);
     unsigned returns=session_returns;
     for(unsigned i=0;i<200;i++) { g_ticks+=5000;display_watchdog_poll(); }
     assert(accel_stops==FULLSCREEN_ABANDON_ATTEMPTS && session_returns==returns && abandon_records==records+1);
     accel_safe=true;session_return_error=0;
-    assert(!display_fullscreen_end() && !fullscreen_display && !fbdev_session_retained());
+    dos_owner=true;assert(recover_mode(device.mode_id,false)==-EBUSY && fullscreen_display);
+    dos_owner=false;
+    assert(!display_return_orphaned(device.mode_id) && !fullscreen_display && !fbdev_session_retained());
     puts("r2 finding 4: abandon refusals capped, durable BLOCKED quarantine record, explicit retry succeeds PASS");
+}
+static int transient_stop_error;
+static int transient_stop(void *ctx)
+{ return transient_stop_error ? (accel_stops++,transient_stop_error) : retained_stop(ctx); }
+static void transient_abandon(void)
+{
+    const int errors[]={-EBUSY,-EAGAIN,-EINTR};
+    for(unsigned k=0;k<ARRAY_SIZE(errors);k++) {
+        session_fixture();struct accel_ops ops=session_ops;ops.stop=transient_stop;acceleration=&ops;
+        assert(!display_fullscreen_begin(0x13));session_return_error=-EIO;transient_stop_error=errors[k];
+        unsigned records=abandon_records;
+        assert(display_fullscreen_end()==-EIO);
+        for(unsigned i=0;i<200;i++) {g_ticks+=5000;display_watchdog_poll();}
+        assert(fullscreen_display && changing && suspended && fbdev_session_retained());
+        assert(accel_stops>100 && !fullscreen_abandon_failures && abandon_records==records);
+        unsigned before=accel_stops;transient_stop_error=0;
+        for(unsigned i=0;i<200 && fullscreen_display;i++) {g_ticks+=5000;display_watchdog_poll();}
+        assert(accel_stops==before+1 && !fullscreen_display && !changing && !suspended && !fbdev_session_retained());
+        assert(fbdev_console_begin());fbdev_console_end();
+    }
+    puts("r3 probe A: transient abandon keeps capped-backoff retries beyond 200 polls; later stop succeeds and desktop draws PASS");
 }
 static int failed_live(void *ctx) { assert(ctx==&accel_ports_owned);return -EIO; }
 static void failed_recovery_cpu(void)
@@ -142,10 +165,11 @@ int main(int argc,char **argv)
         else if(!strcmp(argv[1],"quiesce"))quiesce_before_park();
         else if(!strcmp(argv[1],"cpu"))failed_recovery_cpu();
         else if(!strcmp(argv[1],"bounded"))bounded_abandon();
+        else if(!strcmp(argv[1],"transient"))transient_abandon();
         else assert(0);
         free(aperture);free(window);free(firmware_window);return 0;
     }
-    bounded_abandon();
+    bounded_abandon();transient_abandon();
     session_fixture();session_leave_error=-ENOMEM;
     assert(display_fullscreen_begin(0x13)!=0 && !changing && !fullscreen_display && !suspended);
     assert(session_leaves==1 && !session_returns && !accel_stops && accel_ports_owned && !switches);

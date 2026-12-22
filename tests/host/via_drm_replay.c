@@ -176,6 +176,7 @@ void *uc_replay_native_alloc(size_t bytes) { return p_alloc(&H,bytes); }
 void uc_replay_native_free(void *p) { p_free(&H,p); }
 void *uc_replay_native_vram(void) { return H.vram; }
 uint64_t uc_replay_native_now(void) { return H.now_us; }
+void uc_replay_sleep_hook(void (*hook)(void)) { provider_sleep_hook=hook; }
 void uc_replay_native_drain(void)
 {
     for(unsigned i=0;i<4;i++){tick(5000);uc_via_poll(replay.d);}

@@ -201,16 +201,24 @@ int uc_via_native_lock(struct uc_via_file *f, uint32_t context, unsigned flags)
     struct uc_via_device *d=f->d;
     if (!f->f.is_master && d->lost && !d->recovering) return -EIO;
     if (!f->f.is_master && d->clients_paused) return -EAGAIN;
-    if (__atomic_load_n(&d->master.lock.hw_lock->lock,__ATOMIC_ACQUIRE)&_DRM_LOCK_HELD)
-        return -EAGAIN;
+    volatile unsigned *word=&d->master.lock.hw_lock->lock;
+    uint64_t start=d->p.now_us(d->p.ctx);
+    unsigned steps=0;
+    /* Linux v6.1.100 drm_lock.c: drm_lock_take sets CONT; drm_legacy_lock
+     * schedules without the device mutex. The native provider supplies that
+     * sleep, bounded for the server by the existing ring wait budget. */
+    while (__atomic_load_n(word,__ATOMIC_ACQUIRE)&_DRM_LOCK_HELD) {
+        __atomic_fetch_or(word,_DRM_LOCK_CONT,__ATOMIC_ACQ_REL);
+        if (!f->f.is_master || d->p.now_us(d->p.ctx)-start>=UC_VIA_RING_BUDGET_US ||
+            steps++>=UC_VIA_RING_BUDGET_US/1000u+16u) return -EAGAIN;
+        d->p.sleep_us(d->p.ctx,1000);
+    }
     /* drmGetLock owns the shared lock, not the command engine. In
      * particular the server must acquire it before recovering a hung ring. */
     int e=(flags&0x02u) ? uc_via_engine_claim(d) : acquire(d,UC_VIA_RING_BUDGET_US); /* _DRM_LOCK_QUIESCENT */
     if (e) return e;
-    volatile unsigned *word=&d->master.lock.hw_lock->lock;
     unsigned old=__atomic_load_n(word,__ATOMIC_ACQUIRE);
-    /* drm_lock_take: contention cannot steal another context's lock. The
-     * shared bounded libdrm retry supplies the native wait budget. */
+    /* drm_lock_take: contention cannot steal another context's lock. */
     if ((old & _DRM_LOCK_HELD) || !__atomic_compare_exchange_n(word,&old,
         _DRM_LOCK_HELD|context,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) e=-EAGAIN;
     uc_via_engine_release(d);
@@ -221,8 +229,13 @@ int uc_via_native_unlock(struct uc_via_file *f, uint32_t context)
     if (!f || context!=(uint32_t)f->ctx.handle || !maps_ready(f->d)) return -EINVAL;
     volatile unsigned *word=&f->d->master.lock.hw_lock->lock;
     unsigned old=__atomic_load_n(word,__ATOMIC_ACQUIRE);
-    if ((old & ~_DRM_LOCK_CONT)!=(_DRM_LOCK_HELD|context)) return -EINVAL;
-    return __atomic_compare_exchange_n(word,&old,context,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE) ? 0 : -EAGAIN;
+    /* drm_legacy_lock_free retries a racing CONT publication. A legitimate
+     * waiter can add that bit once; it must not strand the dying holder. */
+    for (unsigned attempt=0;attempt<2;attempt++) {
+        if ((old & ~_DRM_LOCK_CONT)!=(_DRM_LOCK_HELD|context)) return -EINVAL;
+        if (__atomic_compare_exchange_n(word,&old,context,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) return 0;
+    }
+    return -EAGAIN;
 }
 static bool stopped_for_close(struct uc_via_device *d)
 {

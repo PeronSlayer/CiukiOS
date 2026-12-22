@@ -820,4 +820,12 @@
     ],
     "evidence": "docs/validation/fx-chromerec.md"
   }
+,
+  "fx_chromerec_part6_2026_12_21": {
+    "sources": [
+      "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_driver.c#L303-L380"
+    ],
+    "adaptations": "Native chrome_port return begin/commit/abort wraps the common server DRI transaction. Retain the same server lock and paused clients through entered native postconditions; transient return refusal preserves GL files/BOs for retry, definitive abandon uses existing recovery BEGIN/ABORT and original via_dma_cleanup before lost-client close. stop_adapter closes render admission before any refusal, restores saved admission only on successful return. DRI lock contention is transient, independent engine-idle failure remains a fault. driver.c publishes common retryable DRM pause before closing admission; native return clears it only after postconditions, while definitive loss and unichrome3d_owner.c stop clear temporary pause for terminal teardown. No pristine upstream or generated device sequence changed. Continuation 2026-12-22: ddx.c runs the provider ABORT of a deferred return once (re-armed by ddx_session.inc when a later return re-opens it), so a frame-less abandon retry resumes the ordinary lifetime stop; driver.c stop_adapter no longer gates an away engine on sync() (-EAGAIN for every away engine), the retained-lifetime stop proves idle itself.",
+    "evidence": "docs/validation/fx-chromerec.md"
+  }
 }

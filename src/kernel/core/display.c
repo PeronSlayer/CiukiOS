@@ -1781,6 +1781,11 @@ static int recover_ladder(uint16_t mode,bool orphan,bool reset_tried,unsigned *s
 }
 static int recover_mode(uint16_t mode,bool orphan)
 {
+    if (fullscreen_display && fbdev_session_retained() && !switching &&
+        (!dosvm_fullscreen_owner_active || !dosvm_fullscreen_owner_active())) {
+        fullscreen_abandon_failures=0;
+        return display_fullscreen_end();
+    }
     if (switching || fullscreen_display || check_display || grants_display_busy()) return -EBUSY;
     switching=true;
     if (!orphan && !present_provider && fbdev_get()->present && fbdev_get()->mode_id==mode) {
@@ -3091,11 +3096,12 @@ int display_fullscreen_end(void)
     if (!e && !fullscreen_rollback && !fbdev_session_committed()) e=frame_commit(&next);
     if (!e) e=fbdev_session_resume();
     if (e && fbdev_session_retained()) {
-        fullscreen_return_failures++;
+        if (fullscreen_return_failures<4) fullscreen_return_failures++;
         if (fullscreen_return_failures<FULLSCREEN_RETURN_ATTEMPTS) { switching=false; return e; }
         int abandoned=fbdev_session_abandon();
         if (abandoned) {
-            if (fullscreen_abandon_failures<FULLSCREEN_ABANDON_ATTEMPTS &&
+            bool transient=abandoned==-EBUSY || abandoned==-EAGAIN || abandoned==-EINTR;
+            if (!transient && fullscreen_abandon_failures<FULLSCREEN_ABANDON_ATTEMPTS &&
                 ++fullscreen_abandon_failures==FULLSCREEN_ABANDON_ATTEMPTS) {
                 /* Unknown writers retain their authority and backing. Stop
                  * automatic retries, record the terminal policy durably, and

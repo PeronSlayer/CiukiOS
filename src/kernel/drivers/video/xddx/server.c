@@ -589,6 +589,10 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
         /* xf86VTSwitch, entering. */
         int prepared=dri1_vt(p,XDDX_DRI1_ENTER_PREPARE);
         if (prepared) return prepared;
+        if (p->dri1_return_deferred) {
+            int lock=xddx_dri1_return_lock(p);
+            if (lock) return lock;
+        }
         scrn->currentMode = m;
         scrn->frameX0 = scrn->frameY0 = 0;
         scrn->frameX1 = m->HDisplay - 1; scrn->frameY1 = m->VDisplay - 1;
@@ -603,7 +607,8 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
             load_palette(p, s); /* CMapEnterVT */
             s->screen.SaveScreen(&s->screen, SCREEN_SAVER_FORCER); /* xf86VTSwitch */
         }
-        int restored=p->fault ? result(p) : dri1_vt(p,XDDX_DRI1_ENTER_COMMIT);
+        int restored=p->fault ? result(p) :
+            dri1_vt(p,p->dri1_return_deferred ? XDDX_DRI1_ENTER_VERIFY : XDDX_DRI1_ENTER_COMMIT);
         if (restored) {
             (void)dri1_vt(p,XDDX_DRI1_ENTER_ABORT);
             if (s->dri1_vt_retained && !p->fault) p->fault="dri1_vt_commit_failed";
@@ -639,6 +644,10 @@ int xddx_leave(struct xddx *p)
     struct xddx_screen *s = p->current;
     if (xddx_exa_access_active(&s->screen)) return -EBUSY_;
     if ((p->sv->physical_read || p->sv->drm) && p->fault) return result(p);
+    int authority=p->sv->dri1_authorize ? p->sv->dri1_authorize(p->sv->ctx) : 0;
+    if (authority) return authority;
+    int lock=xddx_dri1_resume(p);
+    if (lock) return lock;
     int prepared=dri1_vt(p,XDDX_DRI1_LEAVE_PREPARE);
     if (prepared) return prepared;
     if (!p->sv->drm) p->fault = NULL;
@@ -748,7 +757,8 @@ int xddx_recover(struct xddx *p,bool verified_vt_return)
     if (!e && !p->fault) e=XDDX_HOOK(recover_commit)(s->scrn);
     if (p->fault && !e) e=result(p);
     if (!e) e=xddx_dri1_recover_unlock_ready(p);
-    if (!e && p->sv->dri1_vt) e=p->sv->dri1_vt(p->sv->drm_ctx,XDDX_DRI1_RECOVER_COMMIT);
+    if (!e && p->sv->dri1_vt && !p->dri1_return_deferred)
+        e=p->sv->dri1_vt(p->sv->drm_ctx,XDDX_DRI1_RECOVER_COMMIT);
     if (e) {
         if (p->sv->dri1_vt) (void)p->sv->dri1_vt(p->sv->drm_ctx,XDDX_DRI1_RECOVER_ABORT);
         /* Admission is closed by the provider's lost/paused state. The
@@ -764,10 +774,11 @@ int xddx_recover(struct xddx *p,bool verified_vt_return)
      * obligations all passed. Native publication below never yields. */
     /* No callback or yield lies between the preflight, COMMIT and unlock.
      * The original void DRIUnlock consumes the already checked references. */
-    (void)xddx_dri1_recover_unlock(p);
+    int unlocked=p->dri1_return_deferred ? 0 : xddx_dri1_recover_unlock(p);
+    if (p->dri1_return_deferred) p->dri1_return_recovery=true;
     s->exa_sync_failed=false;
-    s->dri1_vt_retained=false;
-    p->fault=NULL;
+    s->dri1_vt_retained=p->dri1_return_deferred;
+    p->fault=unlocked ? "xddx_recover_unlock_failed" : NULL;
     p->fault_hold=NULL;
     p->recovery_fault=NULL;
     p->recovery_failed=false;

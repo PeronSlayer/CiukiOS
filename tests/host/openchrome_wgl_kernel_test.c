@@ -61,8 +61,6 @@ static int heap_session(struct uc_engine *e,bool resume)
 }
 static bool retired_idle(int h,gen_t generation)
 { (void)h;(void)generation;return !wgl_service && !wgl_entered && !wgl_mapped; }
-static bool exited_client(uint32_t pid,uint32_t token,uint32_t generation)
-{ (void)token;(void)generation;assert(pid==10);return false; }
 static bool closed_heap_idle(int handle,gen_t generation)
 {
     return handle==retained_heap && generation==retained_heap_generation &&
@@ -169,7 +167,14 @@ static int media_call(void *ctx,struct ciuki_drm_xvmc *r,void *data,unsigned byt
         assert(!begun && chrome_bios_leases());
         memset(pixels,0xd3,8u<<20);
         memset(uc_via_sarea(bound_engine->drm),0xa5,8192);
-        assert(!chrome_display_end(wgl_frame) && wgl_frame->generation!=old);
+        int returned=chrome_display_end(wgl_frame);
+        if (returned) {
+            struct uc_via_stats stats;uc_via_stats_get(bound_engine->drm,&stats);
+            fprintf(stderr,"r3 media DOS return=%d fault=%s away=%u paused=%u lost=%u state=%u defer=%u recovery=%u\n",
+                returned,xddx_fault(xddx_current),bound_engine->session_away,stats.clients_paused,stats.lost,
+                xddx_current->state,xddx_current->dri1_return_deferred,xddx_current->dri1_return_recovery);
+        }
+        assert(!returned && wgl_frame->generation!=old);
         assert(epoch==wgl_service->backend->lease_epoch(wgl_service->device));
         assert(contexts==via->xvmc.nContexts && surfaces==via->xvmc.nSurfaces);
         assert(drm_carry(wgl_service,wgl_frame->generation)==DRM_CARRY_MOVED);
@@ -285,8 +290,15 @@ static void paused_client_checks(bool window)
 #endif
     struct ciuki_w32_render3d_args a=wgl_active_file;
     uint32_t carried=drm_kept_generation(wgl_service,10,&a);
+    if (wgl_service->drm_paused) assert(carried && !wgl_service->admission);
     if(carried)a.generation=carried;
     a.kind=CIUKI_DRM_CONTROL;a.resource=DRM_VIA_FLUSH;a.bytes=0;a.format=0;
+    if (wgl_service->drm_paused) {
+        assert(chrome_wgl_exchange(&a,NULL)==-EAGAIN);
+        assert(drm_wait_vblank(wgl_service,10,&a,&(struct ciuki_drm_wait_vblank){0},NULL,NULL)==-EAGAIN);
+        assert(drm_ages(wgl_service,10,&a,&(struct ciuki_drm_ages){0})==-EAGAIN);
+        assert(drm_window_clip(wgl_service,10,&a,&(struct render3d_window){0})==-EAGAIN);
+    }
     assert(drm_dispatch_lease(wgl_service,10,&a,NULL,0,wgl_frame)==-EAGAIN);
     if(window) {
         struct render3d_window w={.count=1,.box={{0,0,320,240}}};
@@ -297,7 +309,7 @@ static void paused_client_checks(bool window)
         assert(drm_dispatch_lease(wgl_service,10,&a,NULL,0,wgl_frame)==-EAGAIN);
     }
     a.kind=CIUKI_DRM_CLOSE;a.resource=0;
-    assert(drm_dispatch_lease(wgl_service,10,&a,NULL,0,wgl_frame)==-EBUSY);
+    assert(drm_dispatch_lease(wgl_service,10,&a,NULL,0,wgl_frame)==(wgl_service->drm_paused ? -EAGAIN : -EBUSY));
     assert(wgl_service->drm && !wgl_service->quarantined && !xddx_current->fault);
 }
 int main(int argc,char **argv)
@@ -442,7 +454,17 @@ int main(int argc,char **argv)
                 assert(chrome_bios_calls()==returned_calls && wgl_service->drm==original_file);
                 uc_replay_recovery_hang(true);
             }
+            if (cycle==1) {
+                unsigned rows=e.resident_end;
+                native_row_error=-EBUSY;e.resident_end=fb.height;
+                assert(chrome_display_end(&fb)==-EBUSY && e.session_away && !e.quarantined);
+                assert(chrome_adapter_stop(&e)==-EBUSY && !wgl_service->admission && wgl_service->drm_paused);
+                paused_client_checks(window!=0);
+                assert(wgl_service->drm==original_file);
+                native_row_error=0;e.resident_end=rows;
+            }
             assert(!chrome_display_end(&fb));
+            assert(!wgl_service->drm_paused && wgl_service->admission && wgl_service->drm==original_file);
             xvmc_storage_model=false;
             assert(chrome_bios_calls()==returned_calls);
             page_run_limit=0;
@@ -488,7 +510,7 @@ int main(int argc,char **argv)
                 assert(!registry_release(retained_heap,retained_heap_generation));
                 retained_heap=-1;e.render_session=NULL;
             }
-            /* A process dies after a failed certificate. Its original
+            /* Explicit CLOSE after a failed certificate. Its original
              * kernel Mesa file has no userspace mapping in this case. */
             struct ciuki_w32_render3d_args dead={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,
                 .token=11,.generation=e.generation,.width=640,.height=480,.format=bpp,.levels=bpp==16?16:24,
@@ -510,7 +532,16 @@ int main(int argc,char **argv)
                 assert(uc_ddx_recover(&e)<0 && e.cpu_safe && e.quarantined);
             }
             assert(!render3d_recovery_end(wgl_service,false) && wgl_service->recovery_pending);
-            drm_reap(wgl_service,exited_client);
+            dead.kind=CIUKI_DRM_CLOSE;dead.bytes=0;
+            /* direct_control/kept_route carries the authenticated original
+             * file tuple after a brokered DOS generation change. */
+            uint32_t carried=drm_kept_generation(wgl_service,10,&dead);
+            if (carried) dead.generation=carried;
+            int closed=drm_dispatch(wgl_service,10,&dead,NULL,0,&fb,false);
+            if (closed) fprintf(stderr,"r3 explicit close=%d pending=%u failed=%u attempting=%u args_gen=%u service_gen=%u context=%u token=%u\n",
+                closed,wgl_service->recovery_pending,wgl_service->recovery_failed,wgl_service->recovery_attempting,
+                dead.generation,wgl_service->generation,dead.context,dead.token);
+            assert(!closed);
             assert(!wgl_service->drm);
             int stopped_error=uc_ddx_stop(&e);
             if(stopped_error)fprintf(stderr,"failed-lifetime stop=%d fault=%s binding=%u module=%u\n",

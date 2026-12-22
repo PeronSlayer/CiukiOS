@@ -25,6 +25,47 @@ static struct cm_display client_display;
 static pthread_t lock_thread;
 static unsigned lock_attempts,lock_acquired;
 static struct via_context *waiting_context;
+static unsigned holder_release,holder_done,holder_sleeps;
+static void *lock_holder(void *arg)
+{
+    struct via_context *v=arg;
+    LOCK_HARDWARE(v);
+    __atomic_store_n(&lock_acquired,1,__ATOMIC_RELEASE);
+    while(!__atomic_load_n(&holder_release,__ATOMIC_ACQUIRE)) {
+        struct timespec delay={.tv_nsec=1000000};nanosleep(&delay,NULL);
+    }
+    UNLOCK_HARDWARE(v);
+    __atomic_store_n(&holder_done,1,__ATOMIC_RELEASE);
+    return NULL;
+}
+void chrome_mesa_holder_start(void)
+{
+    assert(!waiting_context);
+    waiting_context=VIA_CONTEXT(_mesa_get_current_context());assert(waiting_context);
+    lock_acquired=holder_release=holder_done=holder_sleeps=0;
+    assert(!pthread_create(&lock_thread,NULL,lock_holder,waiting_context));
+    for(unsigned i=0;i<1000 && !__atomic_load_n(&lock_acquired,__ATOMIC_ACQUIRE);i++) {
+        struct timespec delay={.tv_nsec=1000000};nanosleep(&delay,NULL);
+    }
+    assert(lock_acquired);
+}
+void chrome_mesa_holder_yield(void)
+{
+    assert(waiting_context);
+    if (!(__atomic_load_n(&waiting_context->driHwLock->lock,__ATOMIC_ACQUIRE)&DRM_LOCK_CONT)) return;
+    uc_replay_sleep_hook(NULL);
+    holder_sleeps++;
+    __atomic_store_n(&holder_release,1,__ATOMIC_RELEASE);
+    for(unsigned i=0;i<1000 && !__atomic_load_n(&holder_done,__ATOMIC_ACQUIRE);i++) {
+        struct timespec delay={.tv_nsec=1000000};nanosleep(&delay,NULL);
+    }
+    assert(holder_done);
+}
+void chrome_mesa_holder_finish(void)
+{
+    __atomic_store_n(&holder_release,1,__ATOMIC_RELEASE);
+    assert(!pthread_join(lock_thread,NULL));waiting_context=NULL;
+}
 static int command(void *ctx,unsigned op,void *data,size_t bytes)
 {
     (void)ctx;
@@ -100,5 +141,15 @@ void chrome_mesa_end(void)
     assert(!drmGetLock(fd,kernel.handle,0) && (*word&DRM_LOCK_HELD));
     uc_replay_client_close();cm_dri_close(fd);
     assert(!(*word&DRM_LOCK_HELD));
+    free(shadow);free(aperture);shadow=aperture=NULL;
+}
+void chrome_mesa_prepare_loss(void)
+{
+    assert(context);cm_destroy(context);context=NULL;
+}
+void chrome_mesa_lost_end(void)
+{
+    assert(!context); /* original DRM file survives logical-context teardown */
+    uc_replay_client_close();
     free(shadow);free(aperture);shadow=aperture=NULL;
 }

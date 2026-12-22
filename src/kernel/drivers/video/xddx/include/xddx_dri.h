@@ -20,4 +20,8 @@ int xddx_dri1_recover_lock(struct xddx *);
 int xddx_dri1_recover_unlock_ready(struct xddx *);
 int xddx_dri1_recover_unlock(struct xddx *);
 void xddx_dri1_recover_abort_unlock(struct xddx *);
+int xddx_dri1_return_begin(struct xddx *);
+int xddx_dri1_return_lock(struct xddx *);
+int xddx_dri1_return_commit(struct xddx *);
+int xddx_dri1_return_abort(struct xddx *);
 #endif

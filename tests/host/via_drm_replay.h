@@ -21,6 +21,7 @@ void *uc_replay_native_alloc(size_t);
 void uc_replay_native_free(void *);
 void *uc_replay_native_vram(void);
 uint64_t uc_replay_native_now(void);
+void uc_replay_sleep_hook(void (*hook)(void));
 void uc_replay_native_drain(void);
 int uc_replay_native_ring_ready(void);
 struct uc_via_device *uc_replay_display_start(uint16_t device,uint32_t fb_bus,

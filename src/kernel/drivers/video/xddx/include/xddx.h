@@ -296,6 +296,9 @@ bool xddx_3d_supported(void);
 int xddx_resume_2d(ScrnInfoPtr);
 int xddx_idle_2d(ScrnInfoPtr);
 struct xddx {
+    bool dri1_lock_busy;
+    bool dri1_return_deferred;
+    bool dri1_return_recovery;
     bool recovering, recovery_failed, retiring_failed;
     const char *recovery_fault;
     void *recovery_private; /* borrowed only during the owner's recovery */

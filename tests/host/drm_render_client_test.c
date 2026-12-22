@@ -312,10 +312,13 @@ static void beside_the_lease(void)
     dead_pid = 0;
     CHECK(drm_render_count(s) == 1 && render_ioctl_as(s, 20, r1) == 1001 && render_ioctl_as(s, 30, r2) == -EACCES);
     CHECK(m.unreserves == 0);
-    /* The last close releases the device once. */
-    dead_pid = 20;
-    drm_reap(s, reap_live);
-    dead_pid = 0;
+    /* A failed-attempt CLOSE is CPU teardown even without render admission
+     * or a display lease. Wrong file identity still cannot close it. */
+    s->recovery_pending=s->recovery_failed=true;s->admission=false;s->quarantined=true;
+    a=render_args(CIUKI_DRM_CLOSE,r1);
+    CHECK(drm_dispatch(s,30,&a,NULL,0,NULL,false)==-EACCES && drm_render_count(s)==1);
+    CHECK(!drm_dispatch(s,20,&a,NULL,0,NULL,false));
+    s->recovery_pending=s->recovery_failed=s->quarantined=false;s->admission=true;
     CHECK(!drm_clients_open(s) && m.unreserves == 1 && !m.live);
     /* A failed poll with render clients only quarantines as the primary's. */
     CHECK(!render_open_as(s, 20, &r1));

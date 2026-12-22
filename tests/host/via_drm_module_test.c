@@ -426,8 +426,10 @@ static void *p_ioremap(void *c, uint32_t bus, uint32_t bytes)
 }
 static void p_iounmap(void *c, void *v, uint32_t bytes) { (void)c; (void)v; (void)bytes; H.iounmaps++; }
 static uint64_t p_now(void *c) { (void)c; return H.now_us; }
+static void (*provider_sleep_hook)(void);
 static void p_sleep(void *c, uint32_t us) {
     (void)c;tick(us);
+    if (provider_sleep_hook) provider_sleep_hook();
     if(H.wait_peer) {
         struct uc_via_device *d=H.wait_peer;H.wait_peer=NULL;
         assert(!uc_via_engine_claim(d));uc_via_engine_release(d);H.peer_claims++;
@@ -1349,7 +1351,7 @@ static void test_client_lock_wire(void)
     assert(!uc_via_native_lock(r.master,master,0));
     unsigned held=r.d->master.lock.hw_lock->lock;
     assert(uc_via_wire(r.client,CORE_LOCK,lock,8,0,0,NULL)==-EAGAIN);
-    assert(r.d->master.lock.hw_lock->lock==held);
+    assert((r.d->master.lock.hw_lock->lock&~_DRM_LOCK_CONT)==held);
     assert(uc_via_wire(r.client,CORE_UNLOCK,(uint32_t[2]){master,0},8,0,0,NULL)==-EINVAL);
     assert(!uc_via_native_unlock(r.master,master));
     assert(!uc_via_wire(r.client,CORE_LOCK,lock,8,0,0,NULL));

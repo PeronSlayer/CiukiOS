@@ -123,4 +123,12 @@
     ],
     "evidence": "docs/validation/fx-chromerec.md"
   }
+,
+  "fx_chromerec_part6_2026_12_21": {
+    "sources": [
+      "https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/drm_lock.c"
+    ],
+    "adaptations": "Native master DRM lock follows Linux v6.1.100 drm_lock.c drm_lock_take/drm_legacy_lock: CONT and provider sleep without engine exclusion, bounded by UC_VIA_RING_BUDGET_US. Native unlock retries a racing CONT publication as drm_legacy_lock_free does. Native file-close still releases its own lock; common failed-recovery CLOSE bypasses render/lease admission for CPU-only destruction with file identity and lifetime exclusion. Common failed-close generation lookup accepts only the existing file original/current identity after ABORT, without render admission or backend epoch qualification, so the production kept-route transport can deliver CLOSE. VIA DDX transport adds native ENTER_VERIFY: preserve the existing ring/lost/pin/staging checks after original EnterVT while admission COMMIT waits for native postconditions. Private render3d_service.drm_paused preserves retryable common DRM entry and kept-file identity when retained stop closes admission; presentation/vblank/ages/clip share the gate, drain skips device work, and vblank early errors always release the caller reservation. Failed recovery remains terminal and failed close stays CPU-only. No upstream module body, SDK or UAPI change.",
+    "evidence": "docs/validation/fx-chromerec.md"
+  }
 }

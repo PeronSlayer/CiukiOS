@@ -26,6 +26,11 @@ int chrome_port_info(struct chrome_port *, struct chrome_info *);
 int chrome_port_open(const struct xddx_pci *, const struct chrome_platform *,
                      const struct xddx_option *, unsigned, struct chrome_port **);
 int chrome_port_enter(struct chrome_port *, const struct xddx_layout *, const struct xddx_mode *);
+int chrome_port_return_begin(struct chrome_port *);
+int chrome_port_return_commit(struct chrome_port *);
+int chrome_port_return_abort(struct chrome_port *);
+int chrome_port_recover_lock(struct chrome_port *);
+int chrome_port_recover_unlock(struct chrome_port *);
 int chrome_port_leave(struct chrome_port *);
 int chrome_port_recover(struct chrome_port *, bool verified_vt_return);
 bool chrome_port_cpu_idle(struct chrome_port *);

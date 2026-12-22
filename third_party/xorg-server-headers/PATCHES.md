@@ -1753,3 +1753,35 @@ Native recovery invokes original DRIUnlock after provider ABORT with hardware ad
 Primary source and host evidence: `docs/validation/fx-chromerec.md`.
 
 If the preflight itself fails on nesting, ABORT normalizes the verified server holder to one reference and calls original DRIUnlock. It never unlocks a foreign holder. Host tests inject excess references through original DRILock, require no provider COMMIT, and check the actual shared lock is released after ABORT.
+
+
+## fx-chromerec Part 6 — 2026-12-21 (review r3)
+
+Native dri.c/xddx_dri.h and xddx.h retain the ordinary server lock and
+provider admission through native DOS return postconditions; server.c
+defers ENTER_COMMIT (or recovery COMMIT) until that transaction completes.
+Definitive abort runs original DMA cleanup through the existing provider
+and original DRIUnlock with clients lost/paused. Native drm.c accepts the
+provider's budgeted LOCK contention without the generic retry-timeout fault;
+dri.c reports busy so 2D and LeaveVT can retry before hardware work. Recovery
+lock contention also precedes common render recovery admission.
+
+Before COMMIT, recover_unlock_ready checks dri_native_authorized as well as
+reference count/context/holder. After COMMIT, a nonzero unlock result keeps
+the certificate and records xddx_recover_unlock_failed. Generated whole
+X.Org 1.7.7 functions remain unchanged. See the Part 6 UPSTREAM key and
+docs/validation/fx-chromerec.md for primary sources and tests.
+
+Private xddx_services.h adds ENTER_VERIFY without changing existing event
+values. Native return_lock runs after provider ENTER_PREPARE restores the
+trusted SAREA snapshot, since away userspace can overwrite its alias.
+server.c keeps provider ring/lost/pin/staging verification immediately after
+EnterVT; only admission COMMIT is deferred.
+
+Native server.c xddx_leave takes the ordinary DRI wakeup reference
+(xddx_dri1_resume, original DRIDoWakeupHandler/DRILock) after provider
+authorization and before LEAVE_PREPARE, so original LeaveVT runs with the
+server lock held as in X.Org's dispatch loop and waits for a client holder
+through the provider budget. It is a no-op when the port already resumed
+(chrome_port work_begin) and for families without a DRI screen private
+(only VIA supplies dri1_authorize/dri1_vt).

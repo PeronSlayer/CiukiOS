@@ -416,6 +416,16 @@ class OpenChromeDdxTests(unittest.TestCase):
                 run(['clang','-std=c17','-O1','-g',*SANITIZE,
                     '-I',ROOT/'src/kernel/include','-c',VIDEO/'unichrome/mesa_drm.c','-o',obj])
                 objects.append(obj)
+                obj=Path(tmp)/'stop-adapter-whole.o'
+                run(['clang','-std=c17','-O1','-g','-ffunction-sections','-fdata-sections',*SANITIZE,
+                     '-DUC_HOST_TEST',
+                     '-I',ROOT,'-I',ROOT/'src/kernel/include',
+                     '-c',ROOT/'tests/host/openchrome_stop_adapter.c','-o',obj])
+                private=Path(tmp)/'stop-adapter.o'
+                run(['ld.lld','-r','--gc-sections','-z','start-stop-gc','-u','chrome_adapter_stop',obj,'-o',private])
+                run(['llvm-objcopy','--wildcard','--keep-global-symbol=chrome_adapter_stop',
+                     '--keep-global-symbol=___asan_globals_registered',private])
+                objects.append(private)
                 if wgl:
                     for source in [VIDEO/'unichrome'/f'{n}.c' for n in ('mesa_owner','unichrome3d','unichrome3d_state')]+[
                             ROOT/'tests/host/openchrome_wgl_backend.c',VIDEO/'drm/drm.c',
@@ -452,6 +462,7 @@ class OpenChromeDdxTests(unittest.TestCase):
                     if len(p:=row.split())==3 and p[1] in 'TDBRSC' and p[-1]!='___asan_globals_registered'}
                 self.assertFalse(seen&names,sorted(seen&names))
             run(['clang',*SANITIZE,main_object,*objects,*libraries,
+                 *(['-Wl,--wrap=chrome_port_resident_rows'] if dri else []),
                  *(['-Wl,--wrap=uc_ddx_xvmc_close','-Wl,--wrap=chrome_port_application_retire'] if wgl else []),
                  '-Wl,--gc-sections','-lm','-pthread','-o',binary])
             run([binary], timeout=30)

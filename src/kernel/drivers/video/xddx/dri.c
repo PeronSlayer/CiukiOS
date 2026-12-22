@@ -25,6 +25,10 @@ static Bool noXFree86DRIExtension;
 static void dri_native_fault(const char *reason)
 {
     if (!xddx_current) return;
+    if (!strcmp(reason,"dri1_lock_failed") &&
+        (xddx_current->libc_errno==11 || xddx_current->libc_errno==16 || xddx_current->libc_errno==4)) {
+        xddx_current->dri1_lock_busy=true;return;
+    }
     if (!xddx_current->fault) xddx_current->fault = reason;
     if (xddx_current->current && !strncmp(reason,"dri1_close_",11) &&
         strcmp(reason,"dri1_close_authority")) xddx_current->current->dri1_quarantined=true;
@@ -63,13 +67,14 @@ int xddx_dri1_resume(struct xddx *server)
     /* A client request must wait before attempting the server lock. Retrying
      * that lock against a parked device would turn suspension into a timeout
      * and poison the retained screen. The owner returns through xddx_enter. */
-    if (server->current->dri1_vt_retained && !server->recovering) return -11;
+    if (server->current->dri1_vt_retained && !server->recovering && !server->dri1_return_deferred) return -11;
     ScreenPtr screen=&server->current->screen;
     DRIScreenPrivPtr dri=DRI_SCREEN_PRIV(screen);
     if (!dri) return 0;
     if (!dri_native_authorized(screen) || server->fault) return -5;
+    server->dri1_lock_busy=false;
     if (!*dri->pLockRefCount) DRIDoWakeupHandler(screen->myNum,NULL,0,NULL);
-    return server->fault ? -5 : 0;
+    return server->fault ? -5 : server->dri1_lock_busy ? -11 : 0;
 }
 int xddx_dri1_pause(struct xddx *server)
 {
@@ -81,7 +86,7 @@ int xddx_dri1_pause(struct xddx *server)
     if (!dri_native_authorized(screen) || server->fault) return -5;
     /* LeaveVT deliberately retains the server lock until EnterVT restores
      * the screen. A native request return must not undo that exclusion. */
-    if (server->current->scrn->vtSema && *dri->pLockRefCount)
+    if (server->current->scrn->vtSema && *dri->pLockRefCount && !server->dri1_return_deferred)
         DRIDoBlockHandler(screen->myNum,NULL,NULL,NULL);
     return server->fault ? -5 : 0;
 }
@@ -94,6 +99,7 @@ int xddx_dri1_recover_lock(struct xddx *server)
     if (!dri_native_authorized(screen) || !dri->pLockRefCount || *dri->pLockRefCount<0 || *dri->pLockRefCount>2) return -5;
     const char *fault=server->fault;
     server->fault=NULL;
+    server->dri1_lock_busy=false;
     int before=*dri->pLockRefCount;
     if (!*dri->pLockRefCount) DRILock(screen,0);
     bool held=!server->fault && *dri->pLockRefCount &&
@@ -113,7 +119,7 @@ int xddx_dri1_recover_unlock_ready(struct xddx *server)
     ScreenPtr screen=&server->current->screen;
     DRIScreenPrivPtr dri=DRI_SCREEN_PRIV(screen);
     if (!dri) return 0;
-    if (!dri->pLockRefCount || *dri->pLockRefCount<1 || *dri->pLockRefCount>2) return -5;
+    if (!dri_native_authorized(screen) || !dri->pLockRefCount || *dri->pLockRefCount<1 || *dri->pLockRefCount>2) return -5;
     if (!dri->pLockingContext || (drm_context_t)*dri->pLockingContext!=dri->myContext || !dri->pLSAREA ||
         (__atomic_load_n(&dri->pLSAREA->lock.lock,__ATOMIC_ACQUIRE)&~_DRM_LOCK_CONT)!=(_DRM_LOCK_HELD|dri->myContext)) return -5;
     return 0;
@@ -144,6 +150,62 @@ void xddx_dri1_recover_abort_unlock(struct xddx *server)
      * release only the verified server holder through original DRIUnlock. */
     *dri->pLockRefCount=1;
     DRIUnlock(screen);
+}
+
+/* Extend the ordinary VT exclusion through the native owner's lease and
+ * scanout postconditions. These calls run under its session transaction. */
+int xddx_dri1_return_lock(struct xddx *server)
+{
+    if (!server || server!=xddx_current || !server->current) return -22;
+    int e=xddx_dri1_recover_lock(server);
+    if (e) return e;
+    ScreenPtr screen=&server->current->screen;
+    DRIScreenPrivPtr dri=DRI_SCREEN_PRIV(screen);
+    if (dri && *dri->pLockRefCount==1) DRILock(screen,0);
+    return 0;
+}
+int xddx_dri1_return_begin(struct xddx *server)
+{
+    if (!server || server!=xddx_current || !server->current) return -22;
+    if (server->dri1_return_deferred) return 0;
+    /* Away clients can still write their SAREA alias. ENTER_PREPARE restores
+     * the trusted retained lock before return_lock may inspect it. */
+    if (server->state!=XDDX_AWAY) {
+        int e=xddx_dri1_return_lock(server);
+        if (e) return e;
+    }
+    server->dri1_return_deferred=true;
+    return 0;
+}
+int xddx_dri1_return_commit(struct xddx *server)
+{
+    if (!server || server!=xddx_current || !server->current || !server->dri1_return_deferred) return -22;
+    int e=xddx_dri1_recover_unlock_ready(server);
+    if (e) return e;
+    unsigned event=server->dri1_return_recovery ? XDDX_DRI1_RECOVER_COMMIT : XDDX_DRI1_ENTER_COMMIT;
+    if (server->sv->dri1_vt) e=server->sv->dri1_vt(server->sv->drm_ctx,event);
+    if (e) return e;
+    e=xddx_dri1_recover_unlock(server);
+    server->dri1_return_deferred=server->dri1_return_recovery=false;
+    server->current->dri1_vt_retained=false;
+    if (e) server->fault="xddx_recover_unlock_failed";
+    return e;
+}
+int xddx_dri1_return_abort(struct xddx *server)
+{
+    if (!server || server!=xddx_current || !server->current || !server->dri1_return_deferred) return -22;
+    int e=0;
+    if (server->sv->dri1_vt) {
+        if (!server->dri1_return_recovery)
+            e=server->sv->dri1_vt(server->sv->drm_ctx,XDDX_DRI1_RECOVER_PREPARE);
+        if (!e) e=server->sv->dri1_vt(server->sv->drm_ctx,XDDX_DRI1_RECOVER_ABORT);
+    }
+    if (e) return e;
+    xddx_dri1_recover_abort_unlock(server);
+    server->dri1_return_deferred=server->dri1_return_recovery=false;
+    server->recovery_failed=true;
+    server->fault="dri1_vt_return_failed";
+    return 0;
 }
 
 Bool DRIOpenDRMMaster(ScrnInfoPtr scrn, unsigned long size, const char *bus, const char *name)

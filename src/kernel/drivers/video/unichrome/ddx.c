@@ -288,6 +288,7 @@ static int pci_read(void *ctx,uint8_t bus,uint8_t dev,uint8_t fn,unsigned off,ui
 }
 static int result(struct uc_engine *s,int error)
 {
+    if(error==-EAGAIN || error==-EINTR)return error;
     if(error==-EOPNOTSUPP || error==-EINVAL)return error;
     if(error){s->cpu_safe=false;uc_engine_quarantine(s,"openchrome_fault");}
     else s->cpu_safe=true;
@@ -487,15 +488,29 @@ static int recover_owned(struct uc_engine *,bool);
 int uc_ddx_stop(struct uc_engine *s)
 {
     if (!transition_begin()) return -EBUSY;
-    /* ENTER_COMMIT reopened the clients. A failed native postcondition is
-     * now an ordinary live stop, not the paused parked-lifetime destructor. */
+    /* A transient native postcondition keeps clients and BOs paused for the
+     * next return. Only definitive abandon takes the lost-client protocol. */
     bool entered=s==owner && s->session_away && retained.entered && !s->quarantined;
-    if (entered) s->session_away=false;
-    int e=stop_owned(s);
     if (entered) {
-        if (e) s->session_away=true;
-        else session_discard();
+        int refusal=retained.return_error;
+        if (refusal==-EBUSY || refusal==-EAGAIN || refusal==-EINTR) {
+            transition_end();return refusal;
+        }
+        /* The provider ABORT runs once per deferred return. A later stop
+         * retry (the display could not commit a frame, so no return ran in
+         * between; idle not yet proven; lost-session refusal) resumes the
+         * ordinary lifetime stop instead of aborting a transaction that no
+         * longer exists (-EINVAL would count as a definitive refusal). */
+        if (!retained.return_aborted) {
+            session_reopening=true;
+            int failed=chrome_port_return_abort(port);
+            session_reopening=false;
+            if (failed) {transition_end();return failed;}
+            retained.return_aborted=true;
+            s->cpu_safe=false; /* EnterVT ran: observe current engines after STOP. */
+        }
     }
+    int e=stop_owned(s);
     transition_end();return e;
 }
 
@@ -507,9 +522,12 @@ static int stopped_lifetime(struct uc_engine *s)
     extern bool uc_via_cpu_idle(struct uc_via_device *) __attribute__((weak));
     extern int uc_via_session_lost(struct uc_via_device *) __attribute__((weak));
     if (!s->cpu_safe && port) {
+        bool reopening=session_reopening;
+        if (s->session_away && retained.entered) session_reopening=true;
         s->recovering=true;
         s->cpu_safe=(!s->drm || (uc_via_cpu_idle && uc_via_cpu_idle(s->drm))) && chrome_port_cpu_idle(port);
         s->recovering=false;
+        session_reopening=reopening;
     }
     if (!s->cpu_safe) return -EIO;
     bool away=s->session_away;
@@ -557,8 +575,12 @@ static int recover_owned(struct uc_engine *s,bool returning)
 {
     if (s!=owner || !port || !lease(s,s->generation)) return -ESTALE;
     if ((s->session_away && !(returning && session_reopening)) || s->recovering) return -EBUSY;
-    int e=s->render_recover ? s->render_recover(s,0) : 0;
+    /* Contention precedes common recovery admission: a busy client lock
+     * cannot turn a healthy owner into a failed recovery. */
+    int e=chrome_port_recover_lock(port);
     if (e) return e;
+    e=s->render_recover ? s->render_recover(s,0) : 0;
+    if (e) { (void)chrome_port_recover_unlock(port);return e; }
     s->recovering=true;
     e=chrome_port_recover(port,returning);
     if (!e && s->render_recover) e=s->render_recover(s,3);

@@ -423,6 +423,7 @@ struct render3d_service {
      * service remains quarantined; transport replaces it with a fresh one. */
     bool hardware_retired;
     bool recovery_pending, recovery_admission, recovery_attempting, recovery_failed;
+    bool drm_paused; /* retained owner: retry existing files while render admission is closed */
     unsigned head, queued;
     /* fx-glperf2 trial evidence: COPY jobs completed without device access,
      * deferred copies executed on demand, and scanout read-backs. */

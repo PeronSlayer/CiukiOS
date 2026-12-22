@@ -119,6 +119,9 @@ int drmIoctl(int fd, unsigned long command, void *arg)
     for (unsigned n = 0; n < 4096; n++) {
         int e = ops()->ioctl(p->sv->drm_ctx, f->file, command, arg, bytes);
         if (!e) return 0;
+        /* Native LOCK already slept through its provider budget. Ordinary
+         * contention must neither multiply that budget nor poison the GPU. */
+        if (command==DRM_IOCTL_LOCK && (e==-11 || e==-16 || e==-4)) return fail(e);
         if (e != -4 && e != -11) return fail(e);
         if (p->sv->now_us && p->sv->now_us(p->sv->ctx) - start >= XDDX_ENGINE_BUDGET_US) {
             if (!p->fault) p->fault = "xddx_drm_retry_timeout";
