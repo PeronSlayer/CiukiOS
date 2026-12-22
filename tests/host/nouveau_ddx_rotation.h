@@ -4,6 +4,7 @@
 #include "xf86Crtc.h"
 #include "xddx_render.h"
 #include "xddx_events.h"
+#include "xddx_drm.h"
 #include <xf86drmMode.h>
 static int nouveau_rotation_test(struct xddx *port)
 {
@@ -14,7 +15,11 @@ static int nouveau_rotation_test(struct xddx *port)
     int index=0;
     for (;index<cfg->num_crtc;index++) if (cfg->crtc[index]->enabled) { crtc=cfg->crtc[index];break; }
     CHECK(crtc && xddx_picture_screen(screen));
-    int fd=DRIMasterFD(scrn);
+    /* The DDX's own master: NVPreInitDRM's DRIOpenDRMMaster/DRIMasterFD are
+     * the server's KMS master (native_driver.c, PATCHES.md N-DRIMASTER). The
+     * 1.7.7 DRI1 DRIMasterFD reads an entity private that only its own
+     * DRIOpenDRMMaster creates, which never runs for a nouveau screen. */
+    int fd=xddx_kms_master_fd(scrn);
     drmModeResPtr resources=drmModeGetResources(fd);
     CHECK(resources && index<resources->count_crtcs);
     uint32_t id=resources->crtcs[index];drmModeFreeResources(resources);

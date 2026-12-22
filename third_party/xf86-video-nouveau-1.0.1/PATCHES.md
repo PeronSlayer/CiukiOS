@@ -186,3 +186,16 @@ retained-mapping list. Legacy void callers remain supported.
     `xddx/drm.c`: drmOpen by name and bus id, then `drmSetMaster`, the
     master this DDX had before round 5) around the include; the macros are
     undefined after it and no line of the original unit changes.
+    Consequence (fx-nvfslife, 2026-12-22): a nouveau screen never runs the
+    1.7.7 `DRIOpenDRMMaster`, so its DRI1 entity private (`DRI_ENT_PRIV`,
+    created at dri.c 279-289) does not exist, and dri.c's `DRIMasterFD`,
+    `DRIMasterSareaPointer` and `DRIMasterSareaHandle` (dri.c 130-146, no
+    check, as upstream) must not be called for it. Code outside the DDX that
+    needs the screen's master calls `xddx_kms_master_fd`, as the DDX does.
+    The fx-intelops merge left two host-fixture calls to the DRI1
+    `DRIMasterFD` (`tests/host/nouveau_ddx_rotation.h`,
+    `nouveau_ddx_vieux_client.c`); they now call `xddx_kms_master_fd`, and
+    `nv2d/ddx/build.py` `dri1_master_references` makes every nouveau
+    composition (the production runtime in `test_nouveau_ddx.py`, both host
+    model builders) refuse an object other than dri.c's that references
+    one of the four DRI1 master names. No upstream line changes.

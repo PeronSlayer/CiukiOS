@@ -159,7 +159,8 @@ int nouveau_ddx_vieux_model_run(struct nv_mesa *nv, uint16_t device,
     CHECK(!nv_mesa_display_open(nv, 0, &primary));
     struct drm_auth auth = {0};
     CHECK(!nv_mesa_display_ioctl(primary, DRM_IOCTL_GET_MAGIC, &auth, sizeof(auth)));
-    CHECK(!drmAuthMagic(DRIMasterFD(port->current->scrn), auth.magic));
+    /* The DDX's master (N-DRIMASTER), as nv30_ddx_client.c since fx-intelops. */
+    CHECK(!drmAuthMagic(xddx_kms_master_fd(port->current->scrn), auth.magic));
     struct drm_gem_open imported = {.name = buffers[1]->name};
     CHECK(!nv_mesa_display_ioctl(primary, DRM_IOCTL_GEM_OPEN, &imported, sizeof(imported)));
     CHECK(imported.handle && imported.size >= 32 * 16 * 4);
