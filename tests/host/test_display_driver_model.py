@@ -361,6 +361,7 @@ class DisplayDriverTests(unittest.TestCase):
             'drivers/video/i740/driver.c',
             'drivers/video/i810/driver.c',
             'drivers/video/i810/memory.c',
+            'drivers/video/i810/gtt_region.c',
             'drivers/video/intel2d/driver.c',
             'drivers/video/intel2d/engine.c',
             'drivers/video/mach64/driver.c',

@@ -26,7 +26,8 @@ class IntelLegacyTests(unittest.TestCase):
         folder=ROOT/'build/host'
         folder.mkdir(parents=True,exist_ok=True)
         sources=['tests/host/intel_legacy_video_test.c','src/kernel/drivers/video/native.c',
-                 'src/kernel/drivers/video/i810/driver.c','src/kernel/drivers/video/i740/driver.c',
+                 'src/kernel/drivers/video/i810/driver.c','src/kernel/drivers/video/i810/gtt_region.c',
+                 'src/kernel/drivers/video/i740/driver.c',
                  'src/kernel/drivers/video/registry.c','src/kernel/drivers/video/swdib.c']
         with tempfile.TemporaryDirectory(prefix='intel-legacy-',dir=folder) as tmp:
             binary=Path(tmp)/'test'

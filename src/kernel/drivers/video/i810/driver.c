@@ -599,34 +599,8 @@ int i810_engine_prepare(struct i810_engine *e)
     s->ready=true; s->cpu_safe=true; return 0;
 }
 
-/* Existing system-memory GTT pages only. A valid PTE is not an ownership
- * proof: reserved E820 backing, no table/status/kernel alias and uniqueness
- * throughout the complete 64-KiB GTT are required as well. */
-bool i810_gtt_region(struct i810_engine *e, uint32_t offset, uint32_t bytes, uint32_t *physical)
-{
-    struct video_native *s=&e->native;
-    if (!bytes || (offset&4095) || (bytes&4095) || (uint64_t)offset+bytes>GTT_ENTRIES*4096u) return false;
-    uint32_t root=video_read(s,32,PGTBL_CTL), first=0;
-    if (root==UINT32_MAX || !(root&1) || !video_reserved(root&~4095u,65536)) return false;
-    for (unsigned n=0;n<bytes/4096;n++) {
-        uint32_t entry=video_read(s,32,GTT+(offset/4096+n)*4), p=entry&~4095u;
-        if ((entry&0xfff)!=1 || !video_reserved(p,4096) ||
-            !video_disjoint(p,4096,root&~4095u,65536) ||
-            !video_disjoint(p,4096,video_read(s,32,HWS_PGA)&~4095u,4096) ||
-            !video_disjoint(p,4096,s->fb.phys,s->fb.size)) return false;
-        if (!n) first=p;
-        else if (p!=(uint64_t)first+n*4096) return false;
-    }
-    /* Contiguous backing makes the complete-table alias proof linear. This
-     * covers aliases within the run as well as outside it without one full
-     * 16K-entry scan per page of a full-size 3D reservation. */
-    for (unsigned i=0;i<GTT_ENTRIES;i++) {
-        uint32_t other=video_read(s,32,GTT+i*4),p=other&~4095u;
-        if ((other&1u) && p>=first && (uint64_t)p<(uint64_t)first+bytes &&
-            i!=offset/4096+(p-first)/4096) return false;
-    }
-    *physical=first; return true;
-}
+/* i810_gtt_region lives in gtt_region.c: VMM.ELF exports it to INTEL.CKM
+ * (driver.h CKM_EXPORT), and this retired native driver is no longer built. */
 static const struct display_match matches[]={{0x8086,0x7121,3,255},{0x8086,0x7123,3,255},
     {0x8086,0x7125,3,255},{0x8086,0x1132,3,255}};
 static bool probe(const struct pci_func *p)

@@ -1602,7 +1602,7 @@ def main(argv: list[str] | None = None) -> int:
                         "tdfx/tdfx3d_experiment.c", "tdfx/tdfx3d_backend.c", "tdfx/tdfx3d_owner.c", "tdfx/tdfx3d_probe.c",
                         "tdfx/mesa_drm.c", "tdfx/mesa_owner.c", "tdfx/mesa_transport.c", "tdfx/mesa_platform.c", "s3legacy/engine.c",
                         "s3legacy/driver.c", "s3legacy/platform.c", "s3trio64/engine.c", "s3virge/driver.c", "s3virge/ddx.c",
-                        "i810/memory.c")] +
+                        "i810/memory.c", "i810/gtt_region.c")] +
                     # fx-voodoo12 round 2: the Voodoo Graphics/Voodoo2 owner and its binding
                     # (VOODOO.CKM). voodoo_hw.c is built only by the module's private recipe
                     # (drivers/video/voodoo/build.py, fx-tdfxfin part 5), never into VMM.ELF.
