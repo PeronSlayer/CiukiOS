@@ -54,12 +54,14 @@ static bool unused_span_idle(int handle,gen_t generation)
 #endif
 static int heap_session_error;        /* fx-chromerec Part 7 (review r4 finding 4) */
 static unsigned heap_session_resumes,heap_teardown_resumes;
+static bool heap_session_unsafe;     /* fx-chromerec Part 9: the refusal withdraws the certificate */
 static int heap_session(struct uc_engine *e,bool resume)
 {
     assert(e->session_away && e->render && retained_heap>=0);
     if (!resume) return 0;
     heap_session_resumes++;
     if (e->retiring) heap_teardown_resumes++;   /* stopped_lifetime's session_teardown_storage */
+    if (heap_session_unsafe) e->cpu_safe=false;
     if (heap_session_error) return heap_session_error;
     return uc_ddx_session_lookup(e,"unichrome-3d",e->render->heap.first,e->render->heap.bytes,
         &retained_heap,&retained_heap_generation);
@@ -116,38 +118,149 @@ static void stale_teardown_abandon(struct uc_engine *e,struct fb_device *fb)
  * has no register lease to re-prove it), so every abandon is refused and the
  * terminal policy latches after three.
  *
- * held_text_ports: the heap authority refuses (-ESTALE) after the owner took
- * its VGA ports back (session_access before render_session). A video BIOS
- * call would meet unichrome-ddx and quarantine the BIOS video family for the
- * boot (claim_video), so the common layer's guard refuses the text step and
- * the switch: BLOCKED, nothing withdrawn, the family usable, and F5 returns
- * the owner on the same lease once the cause clears. */
+ * held_text_ports, inverted by fx-chromerec Part 9 (review r6 finding 3):
+ * the heap authority refuses (-ESTALE) after the owner took its VGA leases
+ * back (session_access before render_session). The failed return is parked
+ * again (session_return_unwind gives back COLOUR, MONO and the A0000h
+ * window), so the common layer's check passes: the text step runs through
+ * the production broker without quarantining the BIOS video family, and
+ * F5 returns the owner on the same lease once the cause clears. */
 static void held_text_ports(struct uc_engine *e,struct fb_device *fb)
 {
     assert(!chrome_display_begin() && e->session_away && !e->quarantined);
-    heap_session_error=-ESTALE;
-    unsigned texts=chrome_display_text_calls();
-    assert(chrome_display_end(fb)==-ESTALE && chrome_display_held());
+    /* Model: the engine cannot be proven idle; its certificate is withdrawn
+     * when the heap refuses, after the legacy leases came back. They are
+     * CPU-only and still release (legacy_idle, not the engine proof). */
+    heap_session_error=-ESTALE;heap_session_unsafe=true;
+    unsigned texts=chrome_display_text_calls(),contracts=chrome_display_contract_records();
+    assert(chrome_display_end(fb)==-ESTALE && chrome_display_held() && !e->cpu_safe);
     const struct fb_device *front=chrome_display_front();
     assert(front->present && e->generation==front->generation);
     gen_t lease=front->generation;int lease_handle=front->handle;
-    assert(!chrome_bios_vga_free());
+    assert(chrome_bios_vga_free() && chrome_display_session_parked() && chrome_display_contract_records()==contracts);
+    unsigned calls=chrome_bios_calls();
+    int error=0;
+    assert(chrome_display_watchdog(200,&error)==CIUKI_DISPLAY_RECOVERY_TEXT && error==-EIO);
+    assert(chrome_display_text_calls()==texts+1 && chrome_bios_calls()>calls && !chrome_bios_video_quarantined());
+    assert(chrome_display_held() && chrome_display_suspended() && chrome_display_abandon_failures()==3 && !e->cpu_safe);
+    assert(!front->present && claims[lease_handle].state==RS_QUIESCING && claims[lease_handle].generation==lease);
+    calls=chrome_bios_calls();
+    assert(chrome_display_retry(fb)==-EIO && chrome_display_held() && chrome_display_text_calls()==texts+2);
+    assert(chrome_bios_calls()>calls && !chrome_bios_video_quarantined() && chrome_bios_vga_free());
+    assert(chrome_display_watchdog(0,&error)==CIUKI_DISPLAY_RECOVERY_TEXT);
+    assert(chrome_display_contract_records()==contracts);
+    heap_session_error=0;heap_session_unsafe=false;
+    assert(!chrome_display_retry(fb) && !chrome_display_held());
+    assert(chrome_display_watchdog(0,&error)==CIUKI_DISPLAY_RECOVERY_NORMAL && !error);
+    assert(fb->generation==lease && e->generation==lease && !e->session_away && e->cpu_safe && !e->quarantined);
+    assert(claims[lease_handle].state==RS_ACTIVE && chrome_display_text_calls()==texts+2);
+    chrome_display_repaint();
+    puts("chromerec r6 finding 3: VIA held session refused after its VGA leases came back is parked again (COLOUR, MONO, A0000h window released): the text step through the production broker, the BIOS video family usable, a refused F5 shows it again, F5 returns on the same lease, NORMAL PASS");
+}
+/* fx-chromerec Part 9 (review r6 finding 3): EnterVT refused after
+ * xf86SetDesiredModes programmed the CRTC (viaRestoreVideo finds no valid
+ * video save), and the same attempt's recovery fails (its copy test). The
+ * failed return runs VIALeaveVT's register-only tail (chrome_port_vt_unwind):
+ * the sequencer and CRTC register file equal the values captured just before
+ * EnterVT, the legacy leases are released, and the latch shows the text step.
+ * Once the causes clear, F5 returns through the owner's recovery on the same
+ * lease. */
+static uint8_t entry_seq[256],entry_crtc[256],mode_seq[256],mode_crtc[256];
+static unsigned entry_captures;
+static int capture_session(struct uc_engine *e,bool resume)
+{
+    if (resume) { memcpy(entry_seq,seq,sizeof(seq));memcpy(entry_crtc,crtc,sizeof(crtc));entry_captures++; }
+    return heap_session(e,resume);
+}
+static void held_text_enter(struct uc_engine *e,struct fb_device *fb)
+{
+    int (*render_session)(struct uc_engine *,bool)=e->render_session;
+    assert(render_session==heap_session);
+    e->render_session=capture_session;
+    assert(!chrome_display_begin() && e->session_away && !e->quarantined);
+    ScrnInfoPtr scrn=xddx_current->current->scrn;
+    VIAPTR(scrn)->video_regs_valid=FALSE;   /* EnterVT's viaRestoreVideo refuses */
+    uc_replay_recovery_hang(true);recovery_skip_copy=true;   /* its recovery fails */
+    unsigned texts=chrome_display_text_calls(),contracts=chrome_display_contract_records(),captures=entry_captures;
+    unsigned records=recovery_records;
+    int ended=chrome_display_end(fb);
+    assert(ended<0 && chrome_display_held() && entry_captures==captures+1);
+    /* The failed recovery was logged with the mode EnterVT programmed. */
+    assert(recovery_records>records);
+    assert(memcmp(logged_seq,entry_seq,sizeof(seq)) || memcmp(logged_crtc,entry_crtc,sizeof(crtc)));
+    memcpy(mode_seq,logged_seq,sizeof(seq));memcpy(mode_crtc,logged_crtc,sizeof(crtc));
+    assert(!memcmp(seq,entry_seq,sizeof(seq)) && !memcmp(crtc,entry_crtc,sizeof(crtc)));
+    assert(!xddx_current->enter_vt_called && !VIAPTR(scrn)->native_vt_saved);
+    assert(xddx_current->state==XDDX_AWAY && xddx_current->fault && !xddx_current->recovering && !xddx_current->fault_hold);
+    const struct fb_device *front=chrome_display_front();
+    assert(front->present && e->generation==front->generation);
+    gen_t lease=front->generation;int lease_handle=front->handle;
+    assert(chrome_bios_vga_free() && chrome_display_session_parked() && chrome_display_contract_records()==contracts);
+    e->cpu_safe=false;   /* model: the engine cannot be proven idle */
+    unsigned calls=chrome_bios_calls();
+    int error=0;
+    assert(chrome_display_watchdog(200,&error)==CIUKI_DISPLAY_RECOVERY_TEXT);
+    assert(chrome_display_text_calls()==texts+1 && chrome_bios_calls()>calls && !chrome_bios_video_quarantined());
+    assert(chrome_display_held() && chrome_display_suspended() && !front->present);
+    assert(claims[lease_handle].state==RS_QUIESCING && claims[lease_handle].generation==lease);
+    /* A refused F5 (the recovery still fails) unwinds again: text step. */
+    calls=chrome_bios_calls();
+    assert(chrome_display_retry(fb)<0 && chrome_display_held() && chrome_display_text_calls()==texts+2);
+    assert(chrome_bios_calls()>calls && !chrome_bios_video_quarantined() && chrome_bios_vga_free());
+    assert(chrome_display_contract_records()==contracts);
+    /* The recovery's copy test passes and its decoder storage reads idle
+     * (the model the other canonical recoveries use). */
+    recovery_skip_copy=false;xvmc_storage_model=true;xvmc_mpeg_status=0x204;xvmc_hqv_status=0;
+    int retried=chrome_display_retry(fb);
+    if (retried || chrome_display_held())
+        fprintf(stderr,"r6f3 enter retry=%d held=%u fault=%s state=%u quarantined=%u\n",retried,chrome_display_held(),
+            xddx_current && xddx_current->fault ? xddx_current->fault : "none",xddx_current ? xddx_current->state : 99u,e->quarantined);
+    assert(!retried && !chrome_display_held());
+    xvmc_storage_model=false;
+    assert(chrome_display_watchdog(0,&error)==CIUKI_DISPLAY_RECOVERY_NORMAL && !error);
+    assert(fb->generation==lease && e->generation==lease && !e->session_away && e->cpu_safe && !e->quarantined);
+    assert(claims[lease_handle].state==RS_ACTIVE && !xddx_current->fault && xddx_current->state==XDDX_ACTIVE);
+    /* The recovery-certified return programmed the mode again
+     * (chrome_port_vt_reenter): the register file is the one the refused
+     * EnterVT programmed, and the next LeaveVT restores the entry state. */
+    assert(!memcmp(seq,mode_seq,sizeof(seq)) && !memcmp(crtc,mode_crtc,sizeof(crtc)));
+    assert(VIAPTR(scrn)->native_vt_saved && !VIAPTR(scrn)->native_vt_failed);
+    e->render_session=render_session;
+    chrome_display_repaint();
+    puts("chromerec r6 finding 3: VIA EnterVT refused after xf86SetDesiredModes with a failing recovery: VIALeaveVT's register-only tail restores the sequencer/CRTC file captured before EnterVT, the leases are released, the text step runs, a refused F5 shows it again, and F5 returns through recovery on the same lease with the mode programmed again (EnterVT's register head), NORMAL PASS");
+}
+/* fx-chromerec Part 9 (review r6 finding 5): the unwind released the ports
+ * but the A0000h window's release is refused. The video BIOS would meet
+ * unichrome-ddx's window lease (claim_video claims A0000h-BFFFFh too) and
+ * quarantine the BIOS video family, so the common layer's check refuses the
+ * text step: a session_contract record per failed return, BLOCKED, the frame
+ * kept and the family usable; F5 returns on the same lease once the causes
+ * clear. */
+static void held_text_window(struct uc_engine *e,struct fb_device *fb)
+{
+    assert(!chrome_display_begin() && e->session_away && !e->quarantined);
+    heap_session_error=-ESTALE;window_release_refusal=true;
+    unsigned texts=chrome_display_text_calls(),contracts=chrome_display_contract_records(),refusals=window_release_refusals;
+    assert(chrome_display_end(fb)==-ESTALE && chrome_display_held() && window_release_refusals==refusals+1);
+    assert(!chrome_bios_vga_free() && !chrome_display_session_parked() && chrome_display_contract_records()==contracts+1);
+    const struct fb_device *front=chrome_display_front();
+    assert(front->present && e->generation==front->generation);
+    gen_t lease=front->generation;int lease_handle=front->handle;
     e->cpu_safe=false;   /* model: the engine cannot be proven idle */
     unsigned calls=chrome_bios_calls();
     int error=0;
     assert(chrome_display_watchdog(200,&error)==CIUKI_DISPLAY_RECOVERY_BLOCKED && error==-EIO);
     assert(chrome_display_text_calls()==texts && chrome_bios_calls()==calls && !chrome_bios_video_quarantined());
-    assert(chrome_display_held() && chrome_display_suspended() && chrome_display_abandon_failures()==3 && !e->cpu_safe);
+    assert(chrome_display_held() && chrome_display_suspended() && chrome_display_abandon_failures()==3);
     assert(front->present && front->generation==lease && claims[lease_handle].state==RS_ACTIVE);
-    assert(chrome_display_retry(fb)==-EIO && chrome_display_held() && chrome_display_text_calls()==texts);
-    assert(chrome_display_watchdog(0,&error)==CIUKI_DISPLAY_RECOVERY_BLOCKED && error==-EIO);
-    assert(chrome_bios_calls()==calls && !chrome_bios_video_quarantined());
-    heap_session_error=0;
+    assert(chrome_display_contract_records()-contracts==window_release_refusals-refusals);
+    heap_session_error=0;window_release_refusal=false;
     assert(!chrome_display_retry(fb) && !chrome_display_held());
     assert(chrome_display_watchdog(0,&error)==CIUKI_DISPLAY_RECOVERY_NORMAL && !error);
     assert(fb->generation==lease && e->generation==lease && !e->session_away && e->cpu_safe && !e->quarantined);
+    assert(chrome_bios_calls()==calls && !chrome_bios_video_quarantined());
     chrome_display_repaint();
-    puts("chromerec r5 finding 2: VIA held session whose owner took its VGA ports back: no video BIOS call (the family stays usable), BLOCKED, F5 refused; the cause clears and F5 returns on the same lease, NORMAL PASS");
+    puts("chromerec r6 finding 5: VIA return whose A0000h window lease cannot be released: the window check refuses the video BIOS (a session_contract record per failed return, BLOCKED, frame kept, BIOS video family usable), F5 returns on the same lease, NORMAL PASS");
 }
 /* held_text_parked: the owner's native access refuses (-ESTALE) before it
  * takes its VGA ports back. The terminal policy shows the text step through
@@ -690,7 +803,10 @@ int main(int argc,char **argv)
             }
 #ifdef CHROME_DOS_BROKER
             bool stale_teardown=getenv("CHROME_TEARDOWN_STALE")!=NULL;
-            if (getenv("CHROME_HELD_TEXT")) { held_text_ports(&e,&fb);held_text_parked(&e,&fb); }   /* fx-chromerec Part 8 */
+            if (getenv("CHROME_HELD_TEXT")) {   /* fx-chromerec Parts 8 and 9 */
+                held_text_ports(&e,&fb);held_text_parked(&e,&fb);
+                held_text_enter(&e,&fb);held_text_window(&e,&fb);
+            }
             if (stale_teardown) stale_teardown_abandon(&e,&fb);
             else
 #endif

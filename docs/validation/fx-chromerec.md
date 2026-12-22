@@ -1,5 +1,170 @@
 # VIA recovery and retained-client handback
 
+## Part 9 research contract and verification (review r6)
+
+Clock read before this entry: `2026-12-22T09:25:58+01:00`.
+Review r6 (`build/codex/evidence/chromerec-review-r6.md`): 1 High, 3 Medium,
+1 Low. Lead decisions 2026-12-22 08:37 (directive Part 9): the review's
+exact fixes; the session lifecycle stays in the common layer and families
+implement only the driver interface; owner rule: no frozen screen in any
+failure case.
+
+Primary sources checked:
+
+- X.Org 1.7.7, `hw/xfree86/common` (release tarball; the same files at
+  [freedesktop-unofficial-mirror/xorg__xserver@xorg-server-1.7.7](https://github.com/freedesktop-unofficial-mirror/xorg__xserver/tree/xorg-server-1.7.7/hw/xfree86/common)).
+  `xf86Events.c:546-549`: `xf86VTSwitch` sets `vtSema=TRUE` before
+  `EnterVT`, so the `FatalError` of a refused EnterVT reaches `AbortDDX`.
+  `xf86Init.c:1227-1261` (`AbortDDX`): for every screen with `vtSema` it
+  runs `LeaveVT` under `xf86VGAarbiterLock`/`Unlock` (:1248-1250), then
+  `xf86AccessLeave()` (:1254) and `ddxGiveUp` (:1260). `xf86Bus.c:417-432`:
+  `xf86AccessLeave` calls every entity's leave function, and
+  `xf86AccessLeaveState`, called from `ddxGiveUp`, is the step that gets
+  "called to restore the access to the VGA IO resources when switching VT
+  or on server exit". A refused EnterVT is therefore unwound by LeaveVT and
+  the legacy access is given back.
+- OpenChrome 0.6.0, the pristine copy in
+  `third_party/xf86-video-openchrome-0.6.0/upstream/src/via_driver.c`
+  (identical to
+  [X11Libre/xf86-video-openchrome@5e158c76](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_driver.c#L302-L397)).
+  `VIAEnterVT_internal` (:302-343) saves every CRTC (:311-316) and output
+  (:318-322), calls `xf86SetDesiredModes` (:324-325), restores video unless
+  `IsSecondary` (:328-330) and runs its DRI block (:332-339). `VIALeaveVT`
+  (:352-397) runs its DRI block (DRILock, `viaAccelSync`, ring cleanup,
+  offscreen save, VQ off; :362-377), then a register-only tail:
+  `viaSaveVideo` unless `IsSecondary` (:379-381), every
+  `output->funcs->restore` (:383-388), every `crtc->funcs->restore`
+  (:390-395).
+- Linux v6.1 `drivers/pci/vgaarb.c` and `include/linux/vgaarb.h`
+  ([torvalds/linux@v6.1](https://github.com/torvalds/linux/blob/v6.1/drivers/pci/vgaarb.c)).
+  The legacy resources are I/O 3B0h-3BBh/3C0h-3DFh and memory
+  A0000h-BFFFFh (`vga_is_boot_device`: "legacy resources ([mem
+  0xa0000-0xbffff], [io 0x3b0-0x3bb], etc)"; `VGA_RSRC_LEGACY_IO` 0x01,
+  `VGA_RSRC_LEGACY_MEM` 0x02). `vga_arb_release` returns every lock its
+  user still holds (`while (uc->io_cnt--) vga_put(..., VGA_RSRC_LEGACY_IO);
+  while (uc->mem_cnt--) vga_put(..., VGA_RSRC_LEGACY_MEM);`). `vga_put` and
+  `__vga_put` only drop counts and wake waiters: no device-idle condition.
+  Checked function by function (fetched 2026-12-22); no line numbers cited.
+- CiukiOS: `biosvm.c` `claim_video` claims MONO, COLOUR, A0000h-BFFFFh and,
+  when `dispi_present()` (PCI 1234:1111 class 3 under QEMU SMBIOS), Bochs
+  DISPI 1CEh-1D1h, and quarantines the BIOS video family on any conflict.
+  `console.c` `repaint`/`console_service` draw nothing while
+  `display_owned` (set by the desktop's grant, `grants.c`); `draw_cell`
+  writes B8000h directly in CON_TEXT, so `console_init_text`'s
+  `clear_screen` was the only picture of a held text step.
+
+Implementation (by finding):
+
+1. High. `registry_probe.c` renames `registry_quiesce_cancel` (Part 4's
+   export) with the other registry entry points and undefines it after the
+   include, as it does for every name. `kernel_sync_test`/
+   `test_resource_join` failed at `a3b2588ea` because of this (a Part 4
+   regression, not a pre-existing failure); it passes again. The new
+   `registry_range_free` (finding 5) is renamed the same way.
+2. Medium. `display.c` `recovery_text_notice` keeps the history copy
+   (`console_write`) and draws the notice with `console_text_neutral`,
+   which writes every cell and reads it back independent of
+   `display_owned`; the result is logged (`recovery step=neutral-proof`).
+   Both the held session's text step and the ladder's non-orphan text step
+   use it.
+3. Medium. The driver-interface contract is written above
+   `fbdev_session_resume` (`video/display_session.h`) and summarised at
+   `accel_ops.session` (`ciuki/accel.h`): a failed `session(ctx,next)`
+   leaves the device as `session(ctx,NULL)` left it (legacy VGA released
+   with no CPU alias; EnterVT's registers back at its entry state; storage,
+   heap, BOs and client authority retained). The common layer verifies the
+   legacy half after every failed return (`fbdev.c`: `session_parked` is
+   set from `biosvm_video_vga_free`; a violation logs
+   `[display] session_contract step=return-unwind legacy=held` and stays
+   BLOCKED); `fbdev_firmware_ready` no longer admits firmware for a
+   withdrawn frame that was not re-parked. VIA implements it:
+   `ddx.c` `legacy_idle` releases the VGA, MONO and COLOUR leases on the
+   owner transition with the window alias revoked, not on the engine
+   certificate (vgaarb's `vga_put` has no idle condition);
+   `ddx_session.inc` `session_return_unwind` runs after a return refused
+   before EnterVT completed: `chrome_port_vt_unwind` (VIALeaveVT's
+   register-only tail through the upstream callbacks, only when this
+   attempt called EnterVT: `xddx` `enter_vt_called`), then revokes the
+   window alias and releases COLOUR, MONO and the window in reverse order.
+   A recovery-certified retry of an unwound return programs the mode again
+   with EnterVT's register head (`chrome_port_vt_reenter`), because
+   `xddx_recover` publishes the screen without EnterVT.
+4. Medium. A stalled transient abandon (three transient refusals in a row)
+   shows the text step. While the text is on screen the watchdog only
+   retries the abandon (`held_session_abandon_retry`): no firmware switch
+   and no return attempt, so the screen never alternates. The screen goes
+   back to graphics only after a successful return: an explicit F5 (the
+   retained return) or a successful stop (a contained desktop with one
+   firmware switch and a newly committed frame). NORMAL is recorded for a
+   return that follows a text step.
+5. Low. `biosvm_video_vga_free` checks every range `claim_video` claims:
+   the ports, A0000h-BFFFFh and, under QEMU, DISPI 1CEh-1D1h
+   (`registry_range_free`, the port query generalised to a resource type).
+
+Deviations from the review's text, with reasons:
+
+- `chrome_port_vt_unwind` sets an earlier fault aside (as
+  `chrome_port_cpu_idle` does) instead of holding it in `fault_hold` as
+  `xddx_leave` does. OpenChrome's `driver_halt_on_fault` hook makes the
+  server suppress every register access while `fault` or `fault_hold` is
+  set (`xserver.c` port and MMIO accessors), and a refused EnterVT always
+  has a fault, so under `fault_hold` the tail would write nothing. The
+  first fault stays the reported one; a fault of the tail fails the unwind
+  and keeps the leases (BLOCKED with a contract record).
+- `chrome_port_vt_reenter` is an addition. Without it the unwind would turn
+  the existing recovery-only retry (`retry_recovery` in `session_owned`)
+  into a return whose CRTC still holds the firmware state while the driver
+  believes its mode is programmed.
+- `fbdev.h` in the review is `ciuki/accel.h` here (`accel_ops` is declared
+  there); the change is a comment.
+
+VRAM note (review r6, "Note, not a finding"): "the CPU never writes the
+frame" holds for fbdev's mapping. BIOS mode 3 and the text cells do write
+the first 256 KB of VRAM through the legacy window (the planar text and
+font area). That area is the front frame at offset 0; `bo_claim` lets only
+the front borrow offsets below `fb->size` (`ddx.c`), every desktop
+`fb->size` is at least 600 KB, so no retained span is touched and the
+desktop repaints the front after a return. The firmware desktop switch
+keeps display memory (`biosvm_video_switch_timing`, D15). The fixtures'
+"every byte unchanged" checks cover the CPU mapping only.
+
+### Part 9 host verification (2026-12-22T11:22:21+01:00)
+
+- Source states, each the SHA-256 of `git diff --binary -- src tests sdk
+  scripts third_party apps config`:
+  - A `bf7258ac51aa98692009cc29ed1f4c953271ae6dfb7bbb9ab46d39544bedc30c`:
+    the 63-row matrix and 21 reverted-fix controls.
+  - B `d7b31eaa1c8874cb3f15b3f4ad334185af6df6033ee53ec66898e839600c5083`
+    (final): A plus the `accellost_owner_test.c` alignment below, with the
+    rows and controls it affects run again.
+- Matrix on A: 60 of 63 rows exit 0. The other three:
+  - `modeseam` failed in the runner only: it ran the module as a script, so
+    `tests` could not be imported. Its nine tests pass on B, one row each.
+    The whole module no longer fits the 900 s cap now that
+    `test_resource_join` compiles and runs.
+  - `accellost` found a second Part 4 regression (below). It passes on B.
+  - `vesa-ddx`: 7 of 8 pass. The failing
+    `test_pristine_upstream_and_generated_views` is the known failure in
+    fx-chromeops' `xddx/gen` views; Part 9 leaves those files unchanged.
+- Finding 1: `test_resource_join` passes. The 105 kernel objects of
+  `src/kernel/core` and `src/kernel/probes` link together with `ld.lld -r`,
+  with both `registry_*` and `fixture_registry_*` present.
+- Second Part 4 regression: `accellost_owner_test.c` (fx-q3exit round 2)
+  aborted on `render3d_close`, which Part 4 (review r1 finding 6) added to
+  the UniChrome lost stop. The fixture's UNICHROME variant now asserts the
+  Part 4 order: a close only after the 2D idle proof, and `hardware_retired`
+  only after the heap lease came back. `render3d.c` frees a quarantined
+  service's hardware resources only with that flag. The other families keep
+  the fx-q3exit contract. Which contract applies is left to the lead (report,
+  Part 9 decision 6).
+- Reverted-fix controls: 24 of 24 fail with their fix withheld. After each
+  control the fingerprint matched its state again.
+- The host models prove control flow, lease lifetime and broker interaction.
+  They do not prove physical pixels.
+
+Host evidence and the control table: `build/codex/chromerec-report.md`,
+Part 9.
+
 ## Part 8 research contract and verification (review r5)
 
 Review r5 (`build/codex/evidence/chromerec-review-r5.md`): DO NOT SHIP, 1

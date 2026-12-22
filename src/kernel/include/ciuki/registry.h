@@ -43,6 +43,9 @@ uint32_t registry_generation(void);
 /* fx-e500vid round 2: whether no live port reservation overlaps
  * [start, end) other than those of `except` (NULL: none excepted). Quiet. */
 bool registry_port_free(uint32_t start, uint32_t end, const char *except);
+/* fx-chromerec Part 9: the same query for any resource type (the VGA
+ * A0000h-BFFFFh window is RES_MMIO). registry_port_free is RES_PORT. */
+bool registry_range_free(enum res_type type, uint32_t start, uint32_t end, const char *except);
 void registry_init(void);
 CKM_EXPORT int registry_claim(enum res_type type, uint32_t start, uint32_t end, const char *owner, bool share);
 /* CLAIMED rollback asserts no hardware access/work and no surviving mappings.

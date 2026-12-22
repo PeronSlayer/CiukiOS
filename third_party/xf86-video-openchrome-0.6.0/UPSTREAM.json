@@ -857,5 +857,28 @@
       "src/kernel/drivers/video/unichrome/ddx.c"
     ],
     "evidence": "docs/validation/fx-chromerec.md"
+  },
+  "fx_chromerec_part9_2026_12_22": {
+    "sources": [
+      "https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/hw/xfree86/common/xf86Init.c",
+      "https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/hw/xfree86/common/xf86Events.c",
+      "https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/hw/xfree86/common/xf86Bus.c",
+      "https://github.com/torvalds/linux/blob/v6.1/drivers/pci/vgaarb.c",
+      "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_driver.c#L302-L397"
+    ],
+    "review": "build/codex/evidence/chromerec-review-r6.md",
+    "amends": "fx_chromerec_part8_2026_12_22 (a failed retained return is parked again: legacy VGA leases released, EnterVT's registers restored)",
+    "adaptations": "New native glue chrome_port_vt_unwind: VIALeaveVT's register-only tail (viaSaveVideo unless IsSecondary, output and CRTC restore, upstream via_driver.c:379-395) through the upstream callbacks, after a refused EnterVT of the same attempt, without DRILock or engine wait; an earlier fault is set aside during the tail because driver_halt_on_fault suppresses register access under fault_hold. chrome_port_vt_reenter: EnterVT's register head (saves, xf86SetDesiredModes, video and mono cursor restore, :311-330) after a recovery-certified retry of an unwound return. Native unichrome: legacy VGA leases release on the owner transition (legacy_idle), not on the engine certificate, as Linux vga_arb_release/vga_put. xddx server: enter_vt_called. No pristine source or generated device sequence changed.",
+    "native_files": [
+      "third_party/xf86-video-openchrome-0.6.0/ciuki/chrome_port.c",
+      "third_party/xf86-video-openchrome-0.6.0/ciuki/chrome_port.h",
+      "src/kernel/drivers/video/unichrome/ddx.c",
+      "src/kernel/drivers/video/unichrome/ddx_session.inc",
+      "src/kernel/drivers/video/xddx/server.c",
+      "src/kernel/drivers/video/xddx/include/xddx.h",
+      "src/kernel/drivers/video/display_session.h",
+      "src/kernel/drivers/fbdev.c"
+    ],
+    "evidence": "docs/validation/fx-chromerec.md"
   }
 }

@@ -20,6 +20,7 @@ static struct {
     bool copied, preparing, platform_rebound, rebound, entered, return_aborted;
     int return_error;
     bool park_started, left, park_complete, render_parked, access_parked, native_parked;
+    bool vt_unwound;   /* fx-chromerec Part 9: EnterVT's registers were restored */
     bool teardown_storage, teardown_access;
     bool access_held[RESOURCES];
     int cpu_claim;
@@ -146,26 +147,33 @@ static int session_snapshot(void *ctx)
     retained.copied=true;
     return 0;
 }
+/* A retained park is retryable. The ordinary xddx_release quarantines a
+ * failed retirement, so perform the same native alias/registry handoff
+ * without converting contention into a permanent fault. A completed quiesce
+ * can retry its release. fx-chromerec Part 9: the legacy VGA slots release
+ * on legacy_idle, the register window (BLT) on the engine certificate. */
+static int session_release_slot(unsigned i)
+{
+    struct xddx_resource *a=&access[i];
+    if (a->mapped) {vmm_revoke_mmio((void *)a->mapped,a->bytes);a->mapped=NULL;}
+    if (a->handle<0) return 0;
+    const struct resource *r=registry_get(a->handle);
+    if (!r || r->generation!=a->generation) return -ESTALE;
+    if (r->state==RS_RELEASED) {a->handle=-1;return 0;}
+    int e=r->state==RS_ACTIVE ? registry_quiesce(a->handle,a->generation,i==BLT ? idle_proof : legacy_idle) :
+        r->state==RS_QUIESCING ? 0 : -EACCES;
+    if (!e) e=registry_release(a->handle,a->generation);
+    if (e) return e;
+    a->handle=-1;
+    return 0;
+}
 static int session_access(bool resume)
 {
     for (unsigned i=BLT;i<RESOURCES;i++) {
         if (!resume) {
             if (access[i].handle>=0) retained.access_held[i]=true;
-            /* A retained park is retryable. The ordinary xddx_release
-             * quarantines a failed retirement, so perform the same native
-             * alias/registry handoff without converting contention into a
-             * permanent fault. A completed quiesce can retry its release. */
-            struct xddx_resource *a=&access[i];
-            if (a->mapped) {vmm_revoke_mmio((void *)a->mapped,a->bytes);a->mapped=NULL;}
-            if (a->handle<0) continue;
-            const struct resource *r=registry_get(a->handle);
-            if (!r || r->generation!=a->generation) return -ESTALE;
-            if (r->state==RS_RELEASED) {a->handle=-1;continue;}
-            int e=r->state==RS_ACTIVE ? registry_quiesce(a->handle,a->generation,idle_proof) :
-                r->state==RS_QUIESCING ? 0 : -EACCES;
-            if (!e) e=registry_release(a->handle,a->generation);
+            int e=session_release_slot(i);
             if (e) return e;
-            a->handle=-1;
         } else if (retained.access_held[i]) {
             if (!xddx_resource_valid(&access[i])) {
                 int e=acquire(i,(i==BLT || i==VGA)?RES_MMIO:RES_PORT,access[i].physical,access[i].bytes);
@@ -327,6 +335,33 @@ static int session_teardown_access(struct uc_engine *s)
     if (!e) retained.teardown_access=true;
     return e;
 }
+/* fx-chromerec Part 9 (review r6 finding 3): a failed return before
+ * EnterVT completed leaves the device as the park left it (the contract in
+ * video/display_session.h). If EnterVT was called in this attempt, its
+ * registers are restored first with VIALeaveVT's register-only tail
+ * (chrome_port_vt_unwind: no DRI lock, no engine wait); then the window's
+ * alias is revoked and COLOUR, MONO and the window are released in reverse
+ * acquisition order, on legacy_idle, as X.Org's AbortDDX runs LeaveVT and
+ * then xf86AccessLeave (xf86Init.c, 1.7.7) and as Linux vga_arb_release
+ * returns every legacy lock its user holds (vgaarb.c, v6.1). The register
+ * window (BLT), the native register claim, storage, heap, BOs and client
+ * authority stay retained; the next return re-acquires the leases. A tail
+ * that fails keeps the leases: the device is not parked, and the common
+ * layer keeps the session away from firmware (fbdev_session_resume). */
+static int session_return_unwind(bool enter_called)
+{
+    int e=enter_called ? chrome_port_vt_unwind(port) : 0;
+    if (e<0) return e;
+    if (e>0) retained.vt_unwound=true;
+    if (access[VGA].mapped) {
+        vmm_revoke_mmio((void *)access[VGA].mapped,access[VGA].bytes);access[VGA].mapped=NULL;
+    }
+    const unsigned legacy[]={COLOUR,MONO,VGA};
+    for (unsigned i=0;i<ARRAY_SIZE(legacy);i++)
+        if ((e=session_release_slot(legacy[i]))) return e;
+    retained.access_parked=true;
+    return 0;
+}
 /* A successful begin opens (or keeps) the deferred server-lock return
  * transaction; a later definitive stop must abort that transaction. */
 static int session_return_begin(void)
@@ -407,11 +442,25 @@ static int session_owned(void *ctx,const struct fb_device *next)
     s->fb=next;s->generation=next->generation;
     session_reopening=true;
     bool retry_recovery=retained.platform_rebound && retained.rebound && chrome_port_fault(port);
+    bool enter_attempted=false;
     int e=retry_recovery ? session_return_begin() : 0;
+    /* fx-chromerec Part 9: the previous failed attempt gave the legacy
+     * leases back (session_return_unwind); the recovery's original
+     * callbacks may program VGA registers, so take them first. */
+    if (!e && retry_recovery) e=session_access(true);
     if (!e) e=retry_recovery ? recover_owned(s,true) : session_storage_resume();
     if (retry_recovery && !e) retained.entered=true;
+    /* fx-chromerec Part 9: the recovery publishes the screen without
+     * EnterVT; after an unwound attempt the mode is programmed again
+     * (chrome_port_vt_reenter). Its failure is an entered device's. */
+    if (!e && retained.entered && retained.vt_unwound) {
+        e=chrome_port_vt_reenter(port);
+        if (!e) retained.vt_unwound=false;
+    }
     if (!e && s->access_session) e=s->access_session(s,true);
     if (!e) e=session_access(true);
+    /* fx-chromerec Part 9: the flag describes the hardware again. */
+    if (!e) retained.access_parked=false;
     if (!e && !access[BLT].mapped) e=xddx_map(&access[BLT],false);
     if (!e && access[BLT].mapped!=retained.aliases[BLT]) e=-ESTALE;
     if (!e && !fb_alias) {
@@ -436,9 +485,11 @@ static int session_owned(void *ctx,const struct fb_device *next)
         s->io.drain(s->io.ctx);
         struct xddx_layout layout={next->bpp,next->bpp==32?24:next->green_size==5?15:16,next->pitch/(next->bpp/8)};
         struct xddx_mode mode={next->width,next->height,0};
+        enter_attempted=true;
         e=chrome_port_enter(port,&layout,&mode);
         if (e && chrome_port_fault(port)) e=recover_owned(s,true);
         if (!e) retained.entered=true;
+        if (!e) retained.vt_unwound=false;   /* EnterVT programmed the mode */
     }
     if (!e && s->resident_end) e=chrome_port_resident_rows(port,s->resident_end);
     if (!e) e=quiesce(s);
@@ -455,6 +506,12 @@ static int session_owned(void *ctx,const struct fb_device *next)
         __atomic_store_n(&s->session_away,false,__ATOMIC_RELEASE);
         session_discard();
     }
+    /* fx-chromerec Part 9 (review r6 finding 3): a return refused before
+     * EnterVT completed is parked again; the original error is returned.
+     * After a completed EnterVT (retained.entered) the device is entered:
+     * the forward retry and the abandon keep it (a decision recorded in
+     * the lane report). */
+    if (e && !retained.entered) (void)session_return_unwind(enter_attempted);
     session_reopening=false;
     return e;
 }

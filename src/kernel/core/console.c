@@ -752,7 +752,14 @@ void console_init_text(void)
 /* fx-sessionr3: the kernel's neutral text screen after an orphaned
  * full-screen lease (display.c display_return_orphaned): every cell is
  * written (grey on black) and read back, so a release of the lease follows
- * a picture the kernel has proven, not one it assumes. */
+ * a picture the kernel has proven, not one it assumes.
+ * fx-chromerec Part 9 (review r6 finding 2): also the text notice of every
+ * kernel recovery screen (the ladder's VGA text step and the held DOS
+ * session's), still writing and reading back every cell and independent of
+ * display_owned: those steps run while the desktop holds its grant, when
+ * repaint() draws nothing. The desktop cannot draw in TEXT and its grant is
+ * suspended for a held session, so these are the kernel's own recovery
+ * cells, as clear_screen already writes them. */
 int console_text_neutral(const char *notice)
 {
     if (con_kind != CON_TEXT || !cols || !rows) return -EIO;

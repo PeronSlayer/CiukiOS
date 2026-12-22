@@ -126,7 +126,12 @@ struct accel_ops {
      * retains backing and closes admission; EOPNOTSUPP must precede changes.
      * EINPROGRESS means LeaveVT began: withdraw the front and retain this
      * owner for retry/rollback, even though its park failed.
-     * Ordinary mode changes/unbind still use stop. Kernel interface only. */
+     * Ordinary mode changes/unbind still use stop. Kernel interface only.
+     * fx-chromerec Part 9: a failed session(ctx,next) leaves the device as
+     * session(ctx,NULL) left it (legacy VGA I/O and A0000h-BFFFFh released
+     * with no CPU alias, EnterVT's registers restored to its entry state,
+     * storage and authority retained), whatever the engine certificate;
+     * the contract and its sources are in video/display_session.h. */
     int (*session)(void *, const struct fb_device *next);
     /* Return the positive authorized byte count, up to the requested extent,
      * of the retained session's measured exclusive CPU aperture, or errno.

@@ -2348,6 +2348,11 @@ extern int biosvm_video_prepare(void) __attribute__((weak));
 extern int biosvm_video_switch(uint16_t mode, uint8_t info[256]) __attribute__((weak));
 #pragma weak biosvm_video_text
 extern int biosvm_video_text(void);
+/* fx-chromerec Part 9: the broker's legacy VGA range query (biosvm.c), the
+ * common verification of the parked-again contract. Hosts without the
+ * broker treat the ranges as free. */
+#pragma weak biosvm_video_vga_free
+extern bool biosvm_video_vga_free(void);
 extern int biosvm_video_window_sync(const void *surface, uint32_t bytes, uint32_t *written) __attribute__((weak));
 /* drivers/fbdev_window.c: zeroed kernel RAM for the shadow, with its physical address. */
 extern uint8_t *fbdev_window_alloc(uint32_t bytes, uint32_t *phys, uint32_t *capacity) __attribute__((weak));
@@ -2862,6 +2867,16 @@ int fbdev_session_resume(void)
         registry_valid(device.handle,device.generation) && r && r->state==RS_ACTIVE && !drawing && !accel_inflight) {
         session_parked=false;
         e=session_acceleration->session(session_acceleration->ctx,&device);
+        if (e) {
+            /* fx-chromerec Part 9 (review r6 finding 3): a failed return
+             * leaves the device parked again (display_session.h). The
+             * common layer verifies the legacy VGA half with the broker's
+             * own range query; only then is firmware admitted again. A
+             * violation is a driver defect: the session stays BLOCKED. */
+            bool legacy=!biosvm_video_vga_free || biosvm_video_vga_free();
+            session_parked=legacy;
+            if (!legacy) klog("[display] session_contract step=return-unwind legacy=held error=%d",e);
+        }
         if (!e) {
             acceleration=session_acceleration;
             session_acceleration=NULL;
@@ -2901,9 +2916,10 @@ int fbdev_session_abandon(void)
  * leaves it; the lease keeps its record and generation for the retained
  * owner, which was rebound to it. The retained owner, its BOs, heap and
  * authority, the change and the grant suspension are untouched, and the CPU
- * never writes the frame. Firmware is admitted on the withdrawn frame
- * (fbdev_firmware_ready) although a refused EnterVT cleared session_parked:
- * without it the held session keeps a frozen picture. */
+ * never writes the frame. fx-chromerec Part 9 (review r6 finding 3):
+ * firmware is admitted on the withdrawn frame only when the owner is parked
+ * (again, after a failed return whose contract fbdev_session_resume
+ * verified); session_withdrawn keeps its bookkeeping role only. */
 int fbdev_session_withdraw(void)
 {
     if (!session_acceleration) return -EOPNOTSUPP;
@@ -3608,8 +3624,12 @@ bool fbdev_flip_firmware_ready(void)
  * (fbdev_accel_scanout). */
 bool fbdev_firmware_ready(void)
 {
+    /* fx-chromerec Part 9 (review r6 finding 3): a held session admits
+     * firmware only parked, including again after a failed return whose
+     * owner honoured the parked-again contract (fbdev_session_resume); a
+     * withdrawn frame alone (Part 8) no longer does. */
     if (session_acceleration) return changing && !session_committed && !device.present &&
-        ((session_parked && !session_partial) || session_withdrawn);   /* fx-chromerec Part 8 */
+        session_parked && !session_partial;
     if (aperture_phase != APERTURE_NONE) {
         const struct resource *r = registry_get((unsigned)aperture_lease.handle);
         return aperture_phase == APERTURE_STOPPED && changing && r &&

@@ -8,9 +8,14 @@
 #include "../../src/kernel/drivers/video/unichrome/ddx.h"
 #include "../../src/kernel/drivers/video/unichrome/regs.h"
 #include "../../src/kernel/drivers/video/resident_heap.h"
+/* The register file when a recovery result is logged (held_text_enter: after
+ * the refused EnterVT programmed the mode, before the unwind). */
+static uint8_t logged_seq[256],logged_crtc[256];
+static unsigned recovery_records;
 void klog(const char *format,...)
 {
     if (strstr(format,"recovery=")) {
+        memcpy(logged_seq,seq,sizeof(seq));memcpy(logged_crtc,crtc,sizeof(crtc));recovery_records++;
         va_list ap;va_start(ap,format);vfprintf(stderr,format,ap);va_end(ap);fputc('\n',stderr);
     }
 }
@@ -109,10 +114,18 @@ bool registry_valid(int h,gen_t g)
 { return chrome_bios_registry_valid(h,g); }
 int registry_activate(int h,gen_t g) { return chrome_bios_registry_activate(h,g); }
 static bool session_release_refusal;
+/* fx-chromerec Part 9 (review r6 finding 5): the owner's A0000h-BFFFFh
+ * window lease cannot be released while this is set (its ports can). */
+static bool window_release_refusal;
+static unsigned window_release_refusals;
 int registry_quiesce(int h,gen_t g,registry_idle_proof_fn proof)
 {
     if (session_release_refusal && claims[h].owner && !strcmp(claims[h].owner,"unichrome-ddx")) {
         session_release_refusal=false;return -EBUSY;
+    }
+    if (window_release_refusal && claims[h].owner && !strcmp(claims[h].owner,"unichrome-ddx") &&
+        claims[h].type==RES_MMIO && claims[h].start==0xa0000) {
+        window_release_refusals++;return -EBUSY;
     }
     return chrome_bios_registry_quiesce(h,g,proof);
 }

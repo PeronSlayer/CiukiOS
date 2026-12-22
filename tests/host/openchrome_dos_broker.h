@@ -45,6 +45,8 @@ bool chrome_display_held(void);
 int chrome_display_retry(struct fb_device *);
 /* fx-chromerec Part 8 (review r5 findings 1-2). */
 unsigned chrome_display_text_calls(void);
+unsigned chrome_display_contract_records(void);
+bool chrome_display_session_parked(void);
 const struct fb_device *chrome_display_front(void);
 bool chrome_display_suspended(void);
 bool chrome_display_console(void);

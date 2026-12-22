@@ -108,6 +108,10 @@ bool chrome_display_held(void) { return fullscreen_display && fbdev_session_reta
 /* fx-chromerec Part 8 (review r5 findings 1-2): the text step, the grant
  * suspension and the kernel console as the production display sees them. */
 unsigned chrome_display_text_calls(void) { return text_calls; }
+unsigned chrome_display_contract_records(void) { return contract_records; }   /* fx-chromerec Part 9 */
+/* fx-chromerec Part 9 (review r6 finding 3): the common layer's verdict on a
+ * failed return (fbdev_session_resume: parked again or not). */
+bool chrome_display_session_parked(void) { return session_parked; }
 const struct fb_device *chrome_display_front(void) { return fbdev_get(); }
 bool chrome_display_suspended(void) { return suspended; }
 bool chrome_display_console(void)

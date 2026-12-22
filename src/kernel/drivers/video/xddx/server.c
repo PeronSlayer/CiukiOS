@@ -466,6 +466,7 @@ static int dri1_vt(struct xddx *p, unsigned event)
 int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mode *want)
 {
     if (!p || p != xddx_current || !l || !want) return -EINVAL_;
+    p->enter_vt_called = false;   /* fx-chromerec Part 9 */
     if (p->event_dispatch || p->framebuffer_owner || p->mapping_callbacks || p->vt_switch_disabled) return -EBUSY_;
     if (p->current && xddx_xvmc_transition_busy &&
         xddx_xvmc_transition_busy(&p->current->screen)) return -EBUSY_;
@@ -596,6 +597,7 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
         scrn->currentMode = m;
         scrn->frameX0 = scrn->frameY0 = 0;
         scrn->frameX1 = m->HDisplay - 1; scrn->frameY1 = m->VDisplay - 1;
+        p->enter_vt_called = true;   /* fx-chromerec Part 9: registers may change from here */
         if (!scrn->EnterVT(index, 0)) {
             (void)dri1_vt(p,XDDX_DRI1_ENTER_ABORT);
             if (s->dri1_vt_retained && !p->fault) p->fault="dri1_vt_restore_failed";

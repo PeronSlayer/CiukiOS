@@ -1855,14 +1855,21 @@ static int claim_video_bars(void)
  * other devices' BAR and chipset I/O stays denied (fx-e500vid: the
  * adapter's own I/O BARs are leased, claim_video_bars).
  * QEMU std VGA uses Bochs DISPI index/data words at 1CEh/1CFh. */
-static int claim_video(void)
+/* fx-chromerec Part 9 (review r6 finding 5): the DISPI test claim_video
+ * uses, split out so the VGA guard checks the same ranges it claims. */
+static bool dispi_present(void)
 {
-    if (video_claimed) return 0;
     for (unsigned i = 0; i < pci_count(); i++) {
         const struct pci_func *p = pci_get(i);
         if (p && p->class_code == 3 && p->vendor == 0x1234 && p->device == 0x1111 &&
-            (g_boot.flags & CBI_F_SMBIOS_QEMU)) video_dispi = true;
+            (g_boot.flags & CBI_F_SMBIOS_QEMU)) return true;
     }
+    return false;
+}
+static int claim_video(void)
+{
+    if (video_claimed) return 0;
+    if (dispi_present()) video_dispi = true;
     /* VGA I/O as two ranges (Windows assignment): 3BCh-3BFh is a parallel port. */
     const enum res_type types[] = {RES_PORT, RES_PORT, RES_MMIO, RES_PORT};
     const uint32_t start[] = {CIUKI_VGA_MONO_FIRST, CIUKI_VGA_COLOR_FIRST, 0xA0000, 0x1CE};
@@ -3230,8 +3237,15 @@ static bool undo_owner_clear(void)
 /* fx-chromerec Part 8 (review r5 finding 2): claim_video quarantines the
  * video family for the boot when another owner still holds a VGA range.
  * A caller that may run beside such an owner (the held DOS session's text
- * step and its firmware return) asks first and keeps the family usable. */
-bool biosvm_video_vga_free(void) { return undo_owner_clear(); }
+ * step and its firmware return) asks first and keeps the family usable.
+ * Part 9 (review r6 finding 5): every range claim_video claims, so also the
+ * A0000h-BFFFFh window and, under QEMU, the Bochs DISPI ports 1CEh-1D1h.
+ * undo_owner_clear (the ports only) stays the mode-in-force rule. */
+bool biosvm_video_vga_free(void)
+{
+    return undo_owner_clear() && registry_range_free(RES_MMIO,0xA0000,0xC0000,"firmware-video") &&
+           (!dispi_present() || registry_range_free(RES_PORT,0x1CE,0x1D2,"firmware-video"));
+}
 int biosvm_video_fullscreen_reapply(void)
 {
     /* Combined round (review VID-1): the same bound as the DOS return

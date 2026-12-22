@@ -259,15 +259,24 @@ static unsigned text_calls;
 void console_init_text(void) { assert(!fbdev_get()->present && !accel_ports_owned); }
 static unsigned console_writes __attribute__((unused)); /* fx-chromerec Part 8: the recovery notice was written (read by display_session_test.c) */
 void console_write(const char *s,size_t n) { assert(n && strstr(s,"session is still running")); console_writes++; }
-/* fx-sessionr3: the orphaned lease's neutral text screen (console.c). */
+/* fx-sessionr3: the orphaned lease's neutral text screen (console.c).
+ * fx-chromerec Part 9 (review r6 finding 2): also the notice of the
+ * ladder's non-orphan text step and of the held DOS session's text step,
+ * written and read back while the desktop holds its grant; the last notice
+ * is kept for the rows. */
 static int text_neutral_error;
 unsigned text_neutral_calls; /* read by display_present_modes_test.c */
+static char text_neutral_last[512] __attribute__((unused)); /* read by display_session_test.c */
 int console_text_neutral(const char *s)
 {
-    /* fx-sessionr3 H: English and Italian together, Latin-1 e grave. */
-    assert(!fbdev_get()->present && strstr(s,"The session has ended") && strstr(s,"La sessione \xe8 terminata") &&
-           strstr(s,"power or reset button") && !strstr(s,"still running"));
+    assert(!fbdev_get()->present);
+    if (strstr(s,"still running"))
+        assert(strstr(s,"Graphics could not be restored") && strstr(s,"Press F5 to retry graphics"));
+    else /* fx-sessionr3 H: English and Italian together, Latin-1 e grave. */
+        assert(strstr(s,"The session has ended") && strstr(s,"La sessione \xe8 terminata") &&
+               strstr(s,"power or reset button"));
     for (const char *l=s,*n;*l;l=*n ? n+1 : n) { n=strchr(l,'\n'); if (!n) n=l+strlen(l); assert(n-l<=80); }
+    snprintf(text_neutral_last,sizeof(text_neutral_last),"%s",s);
     text_neutral_calls++; return text_neutral_error;
 }
 /* fx-sessionr3: VRAM keeps the last frame across a mode set; a fresh
@@ -364,8 +373,10 @@ static char native_leave_record[256], native_dpms_record[256];   /* fx-m64true r
  * display_monitor_power_native reaches (it answers -EBUSY while a change or a 2D operation is in flight). */
 static int native_dpms_result, native_dpms_calls, native_dpms_mode;
 static unsigned abandon_records __attribute__((unused));   /* read by display_session_test.c */
+static unsigned contract_records __attribute__((unused));   /* fx-chromerec Part 9: read by display_session_test.c and openchrome_dos_display.c */
 void klog(const char *fmt, ...) {
     if(strstr(fmt,"fullscreen_abandon policy=")) abandon_records++;
+    if(strstr(fmt,"session_contract step=return-unwind")) contract_records++;
     if (!strncmp(fmt,"[kmod] ",7)) {
         va_list ap;va_start(ap,fmt);
         vsnprintf(kmod_records[kmod_record_count++%8],sizeof(kmod_records[0]),fmt,ap);va_end(ap);
@@ -2009,6 +2020,9 @@ static void panel_boot_sync_round2_tests(void)
     display_panel_boot_sync();
     assert(!panel_power_successes && panel_commit_line[0] && strstr(panel_recovery_line,"result=0"));
     assert(text_calls==1 && recovery.state==CIUKI_DISPLAY_RECOVERY_TEXT && !switching && !changing && !fbdev_get()->present);
+    /* fx-chromerec Part 9 (review r6 finding 2): the ladder's notice is
+     * written and read back, not only committed to the console history. */
+    assert(text_neutral_calls==1 && strstr(text_neutral_last,"Press F5 to retry graphics"));
     fail_desktop_only=fail_safe_only=false;
     /* ... and if even the text console fails, the recovery is recorded as
      * blocked (the desktop's F5 retry path) and still no success record. */

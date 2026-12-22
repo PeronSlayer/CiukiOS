@@ -33,6 +33,15 @@ int chrome_port_recover_lock(struct chrome_port *);
 int chrome_port_lock_depth(struct chrome_port *);
 int chrome_port_recover_rollback(struct chrome_port *, int depth);
 int chrome_port_leave(struct chrome_port *);
+/* fx-chromerec Part 9: after a refused EnterVT of the last chrome_port_enter
+ * (server still away), restore what it programmed with VIALeaveVT's
+ * register-only tail. 1 when registers were restored, 0 when EnterVT wrote
+ * nothing, a negative error otherwise. Owner-private. */
+int chrome_port_vt_unwind(struct chrome_port *);
+/* fx-chromerec Part 9: EnterVT's register head (saves, xf86SetDesiredModes,
+ * cursor and video restore) after a recovery-certified retry of an unwound
+ * return; 0 or a negative error (the server keeps its fault). */
+int chrome_port_vt_reenter(struct chrome_port *);
 int chrome_port_recover(struct chrome_port *, bool verified_vt_return);
 bool chrome_port_cpu_idle(struct chrome_port *);
 int chrome_port_rebind(struct chrome_port *, uint64_t old_generation, uint64_t new_generation);

@@ -76,19 +76,27 @@ static bool matches(int h, gen_t generation)
     return h >= 0 && (unsigned)h < nres && gen_matches(res[h].generation, generation);
 }
 
+/* fx-chromerec Part 9 (review r6 finding 5): the same quiet query for any
+ * resource type, so the video BIOS's guard also covers the A0000h-BFFFFh
+ * window (RES_MMIO) that claim_video claims beside the VGA ports. Defined
+ * first: registry_probe.c includes this file again with renamed exports. */
+bool registry_range_free(enum res_type t, uint32_t start, uint32_t end, const char *except)
+{
+    if (!res || end <= start) return false;
+    uint32_t f = irq_save();
+    bool free = true;
+    for (unsigned i = 0; i < nres && free; i++)
+        if (overlaps(&res[i], t, start, end) && !(except && same_owner(except, res[i].owner))) free = false;
+    irq_restore(f);
+    return free;
+}
 /* fx-e500vid round 2: no live reservation (any state but released: the
  * boot-time firmware and discovered ones included) overlaps the I/O range,
  * except those of `except` when it is not NULL. A quiet query, for the
  * video BIOS's unclaimed-port rule: claim() logs every conflict. */
 bool registry_port_free(uint32_t start, uint32_t end, const char *except)
 {
-    if (!res || end <= start) return false;
-    uint32_t f = irq_save();
-    bool free = true;
-    for (unsigned i = 0; i < nres && free; i++)
-        if (overlaps(&res[i], RES_PORT, start, end) && !(except && same_owner(except, res[i].owner))) free = false;
-    irq_restore(f);
-    return free;
+    return registry_range_free(RES_PORT, start, end, except);
 }
 
 bool registry_valid(int h, gen_t generation)

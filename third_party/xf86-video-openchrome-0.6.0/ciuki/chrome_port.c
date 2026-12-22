@@ -10,6 +10,7 @@
 #include "via_driver.h"
 #include "via_screen.h"
 #include "via_accel.h"
+#include "via_cursor.h"
 #include "chrome_port.h"
 #include "xddx_dri.h"
 #include <limits.h>
@@ -285,6 +286,122 @@ int chrome_port_leave(struct chrome_port *p)
      * client hardware lock on a device whose original LeaveVT completed. */
     if (p->server->state==XDDX_AWAY) return xddx_leave(p->server);
     e=work_begin(p);return e?e:work_end(p,xddx_leave(p->server));
+}
+/* fx-chromerec Part 9 (review r6 finding 3): the register half of the
+ * retaining owner's "failed return = parked again" contract. X.Org 1.7.7
+ * sets vtSema before EnterVT (xf86Events.c:546-549), so the FatalError of a
+ * refused EnterVT reaches AbortDDX, which runs LeaveVT for that screen
+ * (xf86Init.c:1227-1261). OpenChrome 0.6.0 VIAEnterVT_internal saves every
+ * CRTC and output first (upstream/src/via_driver.c:311-322) and then
+ * programs the mode (xf86SetDesiredModes, :324-325); VIALeaveVT ends,
+ * after its DRI block (:362-377: DRILock, viaAccelSync, ring cleanup), with
+ * a tail of register writes only: viaSaveVideo unless IsSecondary
+ * (:379-381), every output->funcs->restore (:383-388), every
+ * crtc->funcs->restore (:390-395).
+ * That tail runs here through the upstream callbacks, unchanged, in the
+ * generated view's order (its 0.2.903 mono cursor store after the video
+ * save, only when the refused EnterVT's viaMonoCursorRestore consumed the
+ * park's image). No DRI lock and no engine wait, so it is safe beside an
+ * unproven engine (the Part 7 panic-home rule). Only a refused EnterVT is
+ * unwound (the server stayed AWAY); one that completed is an entered
+ * device. EnterVT stopped while saving (native_vt_saved false) programmed
+ * nothing. An earlier fault is set aside as chrome_port_cpu_idle does, not
+ * held in fault_hold: OpenChrome's driver_halt_on_fault hook makes the
+ * server suppress every register access while fault_hold is set
+ * (xserver.c xddx_inb/outb, xddx_mmio_write). The first fault stays the
+ * reported one; a fault of the tail itself fails the unwind. Returns 1 when
+ * registers were restored (the next return must program the mode again,
+ * chrome_port_vt_reenter), 0 when EnterVT wrote nothing, <0 on failure. */
+int chrome_port_vt_unwind(struct chrome_port *p)
+{
+    if (!p) return -22;
+    struct xddx *server = p->server;
+    if (!server->enter_vt_called) return 0;
+    struct xddx_screen *screen = server->current;
+    if (server != xddx_current || !screen || !screen->scrn || !screen->scrn->driverPrivate ||
+        server->state != XDDX_AWAY || server->recovering || server->fault_hold ||
+        server->event_dispatch || server->framebuffer_owner || server->mapping_callbacks) return -16;
+    ScrnInfoPtr scrn = screen->scrn;
+    VIAPtr via = VIAPTR(scrn);
+    if (!via->native_vt_saved) { server->enter_vt_called = false; return 0; }
+    xf86CrtcConfigPtr config = XF86_CRTC_CONFIG_PTR(scrn);
+    const char *earlier = server->fault;
+    server->fault = NULL; server->recovering = true; via->native_vt_entering = TRUE;
+    xddx_wait_begin();
+    if (!via->IsSecondary)
+        viaSaveVideo(scrn);
+    if (!server->fault && via->native_mono && !via->native_mono->CursorImage)
+        viaMonoCursorStore(scrn);
+    for (int i = 0; i < config->num_output && !server->fault; i++) {
+        xf86OutputPtr output = config->output[i];
+        if (output->funcs->restore)
+            output->funcs->restore(output);
+    }
+    for (int i = 0; i < config->num_crtc && !server->fault; i++) {
+        xf86CrtcPtr crtc = config->crtc[i];
+        if (crtc->funcs->restore)
+            crtc->funcs->restore(crtc);
+    }
+    const char *own = server->fault;
+    via->native_vt_entering = FALSE; server->recovering = false;
+    server->fault = earlier ? earlier : own;
+    if (own) return -5;
+    via->native_vt_saved = FALSE;   /* as VIALeaveVT after its tail */
+    server->enter_vt_called = false;
+    return 1;
+}
+/* fx-chromerec Part 9: the register head of EnterVT for a return whose
+ * previous attempt was unwound (chrome_port_vt_unwind) and whose retry was
+ * certified by the owner's recovery. xddx_recover publishes the screen
+ * ACTIVE without EnterVT (a verified VT return), which was enough while a
+ * refused EnterVT left its mode programmed; after the unwind the registers
+ * hold the state EnterVT saved on entry. This runs OpenChrome 0.6.0
+ * VIAEnterVT_internal's register part through the upstream callbacks,
+ * unchanged: every crtc->funcs->save and output->funcs->save
+ * (upstream/src/via_driver.c:311-322), xf86SetDesiredModes (:324-325) and
+ * viaRestoreVideo unless IsSecondary (:328-330), with the generated view's
+ * 0.2.903 mono cursor restore before the video restore. Its DRI block
+ * (:332-339: ring init, offscreen restore, DRIUnlock) is not repeated: the
+ * recovery re-initialised the engines and the return transaction owns the
+ * DRI lock (chrome_port_return_commit). A snapshot an earlier refused head
+ * already took is kept, so the next LeaveVT restores the state at the
+ * first entry. A failure leaves the server ACTIVE with its fault: an
+ * entered device (the lane report's residual), retried by the next
+ * recovery. */
+int chrome_port_vt_reenter(struct chrome_port *p)
+{
+    if (!p) return -22;
+    struct xddx *server = p->server;
+    struct xddx_screen *screen = server->current;
+    if (server != xddx_current || !screen || !screen->scrn || !screen->scrn->driverPrivate ||
+        server->state != XDDX_ACTIVE || server->recovering || server->fault || server->fault_hold ||
+        server->event_dispatch || server->framebuffer_owner || server->mapping_callbacks) return -16;
+    ScrnInfoPtr scrn = screen->scrn;
+    VIAPtr via = VIAPTR(scrn);
+    xf86CrtcConfigPtr config = XF86_CRTC_CONFIG_PTR(scrn);
+    xddx_wait_begin();
+    if (!via->native_vt_saved) {
+        for (int i = 0; i < config->num_crtc && !server->fault; i++) {
+            xf86CrtcPtr crtc = config->crtc[i];
+            if (crtc->funcs->save)
+                crtc->funcs->save(crtc);
+        }
+        for (int i = 0; i < config->num_output && !server->fault; i++) {
+            xf86OutputPtr output = config->output[i];
+            if (output->funcs->save)
+                output->funcs->save(output);
+        }
+        if (!server->fault) via->native_vt_saved = TRUE;
+    }
+    if (!server->fault && !xf86SetDesiredModes(scrn) && !server->fault)
+        server->fault = "openchrome_vt_reenter_mode";
+    if (!server->fault && via->native_mono)
+        viaMonoCursorRestore(scrn);
+    if (!server->fault && !via->IsSecondary)
+        viaRestoreVideo(scrn);
+    if (!server->fault) return 0;
+    via->native_vt_failed = TRUE;   /* as VIAEnterVT_internal on a refusal */
+    return -5;
 }
 int chrome_port_return_begin(struct chrome_port *p)
 { int e=live(p);return e?e:xddx_dri1_return_begin(p->server); }

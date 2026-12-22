@@ -60,6 +60,18 @@ static bool idle_proof(int h,gen_t g)
     (void)h;(void)g;
     return owner && owner->cpu_safe;
 }
+/* fx-chromerec Part 9 (review r6 finding 3): the legacy VGA leases (the
+ * A0000h window, MONO 3B0h-3BBh, COLOUR 3C0h-3DFh) are CPU-only resources:
+ * the engine decodes no legacy I/O and the window is a CPU aperture. The
+ * owner transition excludes every native callback (the CPU is their only
+ * user) and the window's alias must already be revoked, so their release
+ * never depends on the engine certificate, as Linux vga_arb_release and
+ * vga_put (drivers/pci/vgaarb.c, v6.1) have no device-idle condition. */
+static bool legacy_idle(int h,gen_t g)
+{
+    (void)h;(void)g;
+    return owner && __atomic_load_n(&owner_transition,__ATOMIC_ACQUIRE) && !access[VGA].mapped;
+}
 static int acquire(unsigned slot,enum res_type type,uint32_t base,uint32_t bytes)
 { return xddx_claim(&access[slot],type,base,bytes,"unichrome-ddx"); }
 static int bo_claim(void *ctx,uint32_t offset,uint32_t bytes)

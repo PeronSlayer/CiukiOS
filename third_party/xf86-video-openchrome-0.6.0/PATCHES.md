@@ -1270,3 +1270,41 @@ or generated device sequence changed.
 
 Primary sources and host evidence: `docs/validation/fx-chromerec.md`
 (Part 8).
+
+## fx-chromerec Part 9 — 2026-12-22 (review r6)
+
+Amends Part 8. A retained DOS return that fails before EnterVT completed
+leaves the device parked again, the driver-interface contract written in
+`src/kernel/drivers/video/display_session.h` (legacy VGA I/O and the
+A0000h-BFFFFh window released with no CPU alias, EnterVT's registers back
+at its entry state, storage and client authority retained).
+
+New native glue, `ciuki/chrome_port.c`/`.h`:
+`chrome_port_vt_unwind` runs VIALeaveVT's register-only tail through the
+upstream callbacks unchanged (upstream/src/via_driver.c:379-395:
+`viaSaveVideo` unless `IsSecondary`, every `output->funcs->restore`, every
+`crtc->funcs->restore`; the generated view's 0.2.903 mono cursor store
+after the video save, only when the refused EnterVT's
+`viaMonoCursorRestore` consumed the park's image). It takes no DRI lock and
+waits for no engine (the DRI block :362-377 is not run), so it is safe
+beside an unproven engine. It runs only after a refused EnterVT of the same
+attempt (the xddx server's `enter_vt_called`; the server is still away) and
+only when EnterVT completed its saves (`native_vt_saved`). An earlier fault
+is set aside during the tail as `chrome_port_cpu_idle` does, not held in
+`fault_hold`: the `driver_halt_on_fault` hook would suppress every register
+access. `chrome_port_vt_reenter` is EnterVT's register head (saves
+:311-322, `xf86SetDesiredModes` :324-325, video restore :328-330, the mono
+cursor restore before it) for a recovery-certified retry of an unwound
+return: `xddx_recover` publishes the screen without EnterVT. Its DRI block
+(:332-339) is not repeated; the recovery re-initialised the engines and the
+return transaction owns the DRI lock.
+
+Upstream behaviour followed: X.Org 1.7.7 sets `vtSema` before EnterVT
+(`xf86Events.c:546-549`), so a refused EnterVT reaches `AbortDDX`, which
+runs LeaveVT and then gives the VGA access back (`xf86Init.c:1227-1261`,
+`xf86Bus.c:417-432`); Linux v6.1 `vga_arb_release` returns every legacy
+lock its user holds, with no device-idle condition (`drivers/pci/vgaarb.c`).
+No pristine source or generated device sequence changed.
+
+Primary sources and host evidence: `docs/validation/fx-chromerec.md`
+(Part 9).

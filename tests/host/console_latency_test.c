@@ -157,6 +157,37 @@ int main(void)
         deny_claim=claim_held=false;
     }
     flags=0x200;allow_irq_off=false;
+    /* fx-chromerec Part 9 (review r6 finding 2): a kernel recovery text step
+     * runs while the desktop holds its grant (display_owned). console_write
+     * only commits history then and repaint draws nothing, so the notice
+     * never reaches the VGA text cells; console_text_neutral writes every
+     * cell and reads it back regardless of the grant. */
+    {
+        static const char notice[]="CiukiOS display recovery\n\nGraphics could not be restored. Your session is still running.\n"
+                                   "Press F5 to retry graphics. Keyboard input and SSH remain active.\n";
+        console_display_owned(true);
+        console_init_text();
+        CHECK(con_kind==CON_TEXT && cols==80 && rows==25 && display_owned);
+        console_write(notice,sizeof(notice)-1);
+        for (unsigned i=0;i<200;i++) { g_ticks+=10;console_service(); }
+        CHECK(text_cells[2*80]==(0x1f00|' ') && text_cells[3*80]==(0x1f00|' '));
+        CHECK(!console_text_neutral(notice) && display_owned);
+        const char *line=notice;
+        for (unsigned r=0;r<rows;r++) {
+            const char *end=strchr(line,'\n');
+            if (!end) end=line+strlen(line);
+            for (unsigned c=0;c<cols;c++)
+                CHECK(text_cells[r*cols+c]==(line+c<end ? (uint16_t)(text_character((uint8_t)line[c])|0x0700) : 0x0720));
+            line=*end ? end+1 : end;
+        }
+        CHECK(text_cells[2*80]==(0x0700|'G') && text_cells[3*80]==(0x0700|'P'));
+        static uint16_t shown[80*25];
+        memcpy(shown,text_cells,sizeof(shown));
+        for (unsigned i=0;i<200;i++) { console_write("background log\n",15);g_ticks+=10;console_service(); }
+        CHECK(!memcmp(shown,text_cells,sizeof(shown)) && flags==0x200);
+        console_display_owned(false);
+    }
+    puts("PASS recovery notice: console_text_neutral writes and reads back every text cell while the desktop holds its grant; console_write alone leaves the rows blank");
     puts("PASS windowed console: 8/16/24/32-bit RAM rendering, no RAM unmap, IF-clear panic to bank zero without claim/yield/BIOS, guarded aperture and unavailable-bank refusal");
     puts("console latency: <=8 cells/one scanline per call, IF enabled, claim released before yield, scroll, busy/grant retry, pinned-page silence and panic PASS");
     return 0;
