@@ -7,6 +7,7 @@
 #include "t23_q3audio_return_test.c"
 #include "../../src/kernel/drivers/video/s3savage/savage3d.h"
 #include "../../src/kernel/drivers/video/s3savage/mesa_drm.h"
+#include "../../src/kernel/drivers/video/s3savage/texture_stage.h"   /* fx-hllight: the client's ring */
 
 static struct kmutex presenter;
 static bool initializing, probing;

@@ -2343,6 +2343,7 @@ void savage3d_boot_diagnostic(struct savage2d *engine,const struct fb_device *fb
 /* Complete Mesa driver device-control adapter. The framework supplies the
  * existing qualified owner and authenticates a live display lease per call. */
 #include "mesa_drm.h"
+#include "texture_stage.h"
 #include "../xddx/include/dri1.h"
 #include "../drm/drm.h"
 #include "../drm/frame_perf.h"
@@ -2385,6 +2386,14 @@ struct savage_mesa_client {
     /* Per-second ordered texture uploads, both card and AGP heaps. */
     uint64_t upload_waits,upload_tail_waits,upload_wait_us;
     uint64_t texture_upload_bytes,texture_uploads;
+    /* fx-hllight (owner decision 2026-12-22, texture_stage.h): the client's
+     * staging ring in card memory (after its card texture heap's guard
+     * page; none for the CIUKI_DRM_DESKTOP_TOKEN client) and, per second,
+     * the uploads it took as GPU-ordered copies (no wait), their bytes,
+     * and the uploads with a reader in flight that found no room and
+     * waited as before. */
+    struct savage_stage stage;
+    uint64_t upload_staged,upload_staged_bytes,upload_stage_full;
     uint64_t submit_base,transfer_base,present_base,poll_base,fifo_base,stall_base;
     /* fx-savage16: control_us split (event waits inside controls, number of
      * controls) and the engine's GPU busy bases for the [3d] gpu record. */
@@ -2579,6 +2588,12 @@ static void mesa_perf_emit(struct savage_mesa_client *m)
     /* A separate bounded continuation of [3d] driver (254-byte records). */
     klog_periodic("[3d] driver-upload pid=%u upload_waits=%llu upload_tail_waits=%llu upload_wait_us=%llu texture_upload_bytes=%llu texture_uploads=%llu",
         pid,m->upload_waits,m->upload_tail_waits,m->upload_wait_us,m->texture_upload_bytes,m->texture_uploads);
+    /* fx-hllight: the GPU-ordered part of those uploads (a second bounded
+     * continuation): staged copies queued without a wait, their bytes, the
+     * uploads with a reader in flight that found the ring full and waited
+     * (counted in upload_waits too), the ring's size and live slots. */
+    klog_periodic("[3d] driver-stage pid=%u staged=%llu staged_bytes=%llu stage_full=%llu ring_bytes=%u ring_live=%u",
+        pid,m->upload_staged,m->upload_staged_bytes,m->upload_stage_full,m->stage.bytes,m->stage.count);
     if(w32_render3d_drm_report) w32_render3d_drm_report(pid);
     uint64_t own=m->control_submit_us+m->event_wait_us;
     klog_periodic("[3d] control pid=%u controls=%llu control_us=%llu submit_us=%llu event_wait_us=%llu verify_us=%llu",
@@ -2750,6 +2765,7 @@ static void mesa_perf_emit(struct savage_mesa_client *m)
     m->control_us=m->upload_bytes=m->read_bytes=0;
     m->upload_waits=m->upload_tail_waits=m->upload_wait_us=0;
     m->texture_upload_bytes=m->texture_uploads=0;
+    m->upload_staged=m->upload_staged_bytes=m->upload_stage_full=0;
     m->agp_upload_base=m->agp_upload_bytes;
     m->controls=m->control_submit_us=m->event_wait_us=0;
     m->submit_base=m->submit_us; m->transfer_base=m->transfer_us; m->present_base=m->present_us;
@@ -2855,6 +2871,19 @@ static int lazy_use(struct savage_mesa_client *m,uint32_t at,uint32_t bytes,bool
     if(at<c->texture || end>heap_end) return -EINVAL;
     if(!m->stale_pages[3]) return 0;
     return lazy_range(m,at,end,covered ? at : 0,covered ? end : 0);
+}
+/* fx-hllight: no page of [at, at + bytes) of the card texture heap waits
+ * for its first use, so lazy_use would write nothing. A GPU-ordered upload
+ * needs that: a stale page with a reader in flight (only after a failed
+ * upload, lazy_stale) must be retired before the CPU zeroes it. */
+static bool lazy_clean(const struct savage_mesa_client *m,uint32_t at,uint32_t bytes)
+{
+    const struct mesa_drm_config *c=&m->config;
+    if(!m->lazy || !bytes || !m->stale_pages[3]) return true;
+    if(at<c->texture || (uint64_t)at+bytes>(uint64_t)c->texture+c->texture_bytes) return false;
+    for(uint32_t page=(at-c->heap_first)/4096u;(uint64_t)c->heap_first+(uint64_t)page*4096u<(uint64_t)at+bytes;page++)
+        if(m->stale[page/32u]&(1u<<(page%32u))) return false;
+    return true;
 }
 /* An upload that failed after lazy_use: its pages are stale again (the
  * covered part was never written); a later use zeroes them whole. */
@@ -3684,6 +3713,18 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
     if(!c->texture_bytes || c->texture_bytes<SAVAGE3D_TEXTURE_MIN) {
         s->host.free(s->host.ctx,m); return -ENOMEM;
     }
+    /* fx-hllight (owner decision 2026-12-22, texture_stage.h): an
+     * application client's staging ring for GPU-ordered texture uploads is
+     * the end of what its planes leave: [texture heap][guard page][ring]
+     * [the heap's last page]. The ring is never in the client's heaps (the
+     * verifier bounds every texture footprint and upload to [texture,
+     * texture + texture_bytes)), so only the owner's copies read it. An
+     * eighth of the card heap, at most 512 KiB, only while the heap keeps
+     * SAVAGE3D_TEXTURE_MIN; the animation client (CIUKI_DRM_DESKTOP_TOKEN)
+     * keeps its whole heap (it uploads only at window changes). */
+    uint32_t stage_bytes=a->token==CIUKI_DRM_DESKTOP_TOKEN ? 0 : savage_stage_size(c->texture_bytes,SAVAGE3D_TEXTURE_MIN);
+    if(stage_bytes) c->texture_bytes-=stage_bytes+4096u;
+    savage_stage_init(&m->stage,c->texture+c->texture_bytes+4096u,stage_bytes);
     *info=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=1,.chipset=c->chipset,.generation=s->generation,
         .width=c->width,.height=c->height,.color_bits=c->color_bits,.depth_bits=c->depth_bits,
         .heap_first=c->heap_first,.heap_bytes=c->heap_bytes,.front=c->front,.back=c->back,.depth=c->depth,
@@ -3842,9 +3883,9 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
         m->lazy ? 1u : 0u,c->texture_bytes,m->lazy ? 1u : 0u);
     /* fx-agpport: the texture heaps Mesa gets at this mode (savage_xmesa.c
      * textureSize[SAVAGE_CARD_HEAP] and [SAVAGE_AGP_HEAP]). */
-    klog("[3d] mesa heaps width=%u height=%u color=%u depth=%u card_bytes=%u agp_bytes=%u agp_texture=%08x agp=%s agp_switch=%u present_overlap=%u",
+    klog("[3d] mesa heaps width=%u height=%u color=%u depth=%u card_bytes=%u agp_bytes=%u agp_texture=%08x agp=%s agp_switch=%u present_overlap=%u stage_bytes=%u",
         c->width,c->height,c->color_bits,c->depth_bits,c->texture_bytes,c->agp_texture_bytes,c->agp_texture,
-        m->agp_reason ? m->agp_reason : "off",system_agp_switch() ? 1u : 0u,d->present_overlap ? 1u : 0u);
+        m->agp_reason ? m->agp_reason : "off",system_agp_switch() ? 1u : 0u,d->present_overlap ? 1u : 0u,m->stage.bytes);
     /* fx-q3scanout: whether this client's front buffer may be the scanout
      * (it becomes so at its first swap of the whole drawable). */
     klog("[3d] mesa scanout-front state=open admitted=%u route=%u width=%u height=%u color=%u",
@@ -3883,6 +3924,10 @@ static void mesa_totals(const struct savage_mesa_client *m,const char *state,int
     klog("[3d] mesa texture wc_bytes=%llu uc_bytes=%llu lazy_zeroed_bytes=%llu lazy=%u plane_zeroed_bytes=%llu vertex_bytes=%llu vertex_skipped=%llu",
         m->device->texture_wc_bytes-m->wc_at_open,m->device->texture_uc_bytes-m->uc_at_open,m->lazy_zeroed,m->lazy ? 1u : 0u,
         m->plane_zeroed,t.vertex_bytes,t.vertex_skipped);
+    /* fx-hllight: the client's GPU-ordered uploads (texture_stage.h): copies
+     * queued, their bytes, records the ring could not take, slots retired. */
+    klog("[3d] mesa stage state=%s ring_bytes=%u staged=%llu staged_bytes=%llu full=%llu retired=%llu",
+        state,m->stage.bytes,m->stage.staged,m->stage.staged_bytes,m->stage.full,m->stage.retired);
 }
 static int mesa_close(void *ctx)
 {
@@ -4075,6 +4120,26 @@ static int mesa_transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_
         uint64_t ticket=0;
         e=texture && (at>m->config.texture_bytes || bytes>m->config.texture_bytes-at || ((at|bytes)&3u)) ? -EINVAL :
             texture && write ? mesa_drm_texture_ticket(m->drm,false,at,bytes,&ticket) : 0;
+        /* fx-hllight (owner decision 2026-12-22, texture_stage.h): a reader
+         * of these pages is still in flight. Instead of waiting for it, the
+         * bytes go to the staging ring and a 2D copy into the texture is
+         * queued behind it; the pages then age to the copy's ticket, so a
+         * later CPU write of them waits for the copy. Only pages already in
+         * use (none stale: nothing for lazy_use to zero). No room, no
+         * retained claim or no ring: the reader-ticket wait below. */
+        if(!e && texture && write && m->stage.bytes && ticket>m->device->engine->drm_done &&
+           lazy_clean(m,m->config.texture+at,bytes)) {
+            uint64_t copy=0;
+            int staged=savage3d_mesa_stage_upload(m->device,&m->config,&m->stage,at,data,bytes,&copy);
+            if(!staged) staged=mesa_drm_texture_written(m->drm,false,at,bytes,copy);
+            if(!staged) {
+                m->upload_staged++; m->upload_staged_bytes+=bytes;
+                m->upload_bytes+=bytes; m->texture_upload_bytes+=bytes; m->texture_uploads++;
+                m->transfer_us+=mesa_clock(m)-start; return 0;
+            }
+            if(staged!=-EAGAIN) { m->transfer_us+=mesa_clock(m)-start; return staged; }
+            m->upload_stage_full++;
+        }
         /* Retire the whole touched page before lazy_use can zero its
          * unwritten bytes, including retry after a failed partial upload. */
         if(!e && texture && write) e=mesa_upload_wait(m,ticket);

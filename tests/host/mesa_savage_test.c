@@ -591,6 +591,7 @@ static void lost_context_state(struct mock *m,struct cm_context *ctx,unsigned s3
 #include "mesa_savage_frames.inc"
 #include "mesa_savage_family.inc"
 #include "mesa_hlslow.inc"
+#include "mesa_hllight.inc"   /* fx-hllight */
 #include "mesa_texture_age.inc"
 #include "mesa_q3cin.inc"
 /* fx-savage16: the complete Mesa 7.11.2 Savage driver on a 16 bpp screen
@@ -789,6 +790,16 @@ static void agp_heap_frame(void) {
     assert(s->savageScreen->texVirtual[SAVAGE_AGP_HEAP]==agp && s->textureHeaps[SAVAGE_AGP_HEAP]);
     glViewport(0,0,640,480); glEnable(GL_DEPTH_TEST);
     glClearColor(0,0,0,1); glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+    /* fx-hllight (trial fact 4): after the first lock on the zeroed SAREA
+     * (texmem.c driAgeTextures resets the LRU with driTexturesGone over the
+     * whole heap) each heap is one evictable placeholder; the trial's
+     * "used=16777216 largest=0" was that placeholder. It is not texture
+     * memory in use. */
+    glFinish();
+    struct cm_texture_stats heaps;
+    assert(cm_get_texture_stats(ctx,&heaps) && heaps.heap[1].size==16u<<20);
+    printf("AGP heap before: used=%u largest=%u placeholder=%u\n",heaps.heap[1].used,heaps.heap[1].largest,heaps.heap[1].placeholder);
+    assert(!heaps.heap[1].used && heaps.heap[1].placeholder==16u<<20 && !heaps.heap[1].largest);
     GLuint texture; glGenTextures(1,&texture);
     uint32_t *pixels=malloc(512*512*4); assert(pixels);
     for(unsigned p=0;p<512*512;p++) pixels[p]=0xff000000u|(p*2654435761u>>8);
@@ -810,6 +821,12 @@ static void agp_heap_frame(void) {
         const struct mesa_drm_tex_kind *k=tex_kind(&tx,0);
         assert(tx.unit[0]>=1 && !tx.unit[1] && !tx.refused && k && k->heap==1 && k->wlog==9 && k->hlog==9 && k->format==3);
     }
+    /* The allocation evicted the placeholder (driAllocateTexture's
+     * duty-sorted pass), as upstream: the heap now holds the texture. */
+    assert(cm_get_texture_stats(ctx,&heaps));
+    printf("AGP heap after: used=%u largest=%u placeholder=%u\n",heaps.heap[1].used,heaps.heap[1].largest,heaps.heap[1].placeholder);
+    assert(!heaps.heap[1].placeholder && heaps.heap[1].used>=1u<<20 && heaps.heap[1].used+heaps.heap[1].largest==16u<<20);
+    puts("fx-hllight AGP heap: the reset placeholder is reported apart from used, and the first AGP texture evicts it PASS");
     /* The image Mesa tiled is in the AGP map's RAM image. */
     unsigned nonzero=0; for(uint32_t at=(addr&~7u)-c.agp_texture,k=0;k<4096;k++) nonzero+=agp[at+k]!=0;
     assert(nonzero);
@@ -926,6 +943,12 @@ int main(int argc,char **argv) {
         if(!*row || !strcmp(row,"double")) light_eviction(chip,3);
         if(!*row || !strcmp(row,"unresident0")) light_unresident(chip,0);
         if(chip==7 && (!*row || !strcmp(row,"unresident1"))) light_unresident(chip,1);
+        return 0;
+    }
+    if((argc==2 || argc==3) && !strcmp(argv[1],"hllight")) {
+        /* fx-hllight model alone: hllight [chip]; every family by default. */
+        if(argc==3) hl_light((unsigned)strtoul(argv[2],NULL,10),true);
+        else for(unsigned chip=1;chip<=7;chip++) hl_light(chip,chip==2 || chip==7);
         return 0;
     }
     if(argc==2 && !strcmp(argv[1],"scissor")) { initial_scissor(); return 0; }

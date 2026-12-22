@@ -105,7 +105,13 @@ void cm_get_cost(struct cm_context *,struct cm_cost *);
  * never in cm_get_cost (also called from the dispatch path). */
 struct cm_texture_stats {
     uint32_t textured,untextured,lru,mru,nonalloc,parameters;
-    struct { uint32_t size,used,largest; } heap[2];
+    /* used: bytes held by texture objects and reserved regions; largest:
+     * the largest free block. fx-hllight: placeholder, the bytes held by
+     * evictable placeholders (texmem.c driTexturesGone with in_use 0: no
+     * texture, not reserved; the whole heap after driAgeTextures resets an
+     * uninitialized SAREA LRU), which driAllocateTexture frees without an
+     * upload. */
+    struct { uint32_t size,used,largest,placeholder; } heap[2];
 };
 int cm_get_texture_stats(struct cm_context *,struct cm_texture_stats *);
 #endif

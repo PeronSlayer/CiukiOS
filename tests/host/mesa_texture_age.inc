@@ -70,7 +70,23 @@ static void texture_tickets(void)
         assert(!mesa_drm_texture_ticket(m.drm,false,0x20000+20480,4,&ticket) && ticket==m.submits);
         /* A byte range crossing a page boundary considers both ages. */
         assert(!mesa_drm_texture_ticket(m.drm,false,0x1ffff,2,&ticket) && ticket==m.submits);
+        /* fx-hllight: a GPU-ordered copy queued into a range ages exactly
+         * its pages to the copy's ticket, so a later CPU write of them waits
+         * for the copy; an older ticket never lowers an age. */
+        uint64_t next=0,copy=m.submits+3;
+        assert(!mesa_drm_texture_ticket(m.drm,agp,0x4000,4,&next));
+        assert(!mesa_drm_texture_written(m.drm,agp,0x2000,8192,copy));
+        assert(!mesa_drm_texture_ticket(m.drm,agp,0x2000,4,&ticket) && ticket==copy);
+        assert(!mesa_drm_texture_ticket(m.drm,agp,0x3ffc,4,&ticket) && ticket==copy);
+        assert(!mesa_drm_texture_ticket(m.drm,agp,0x4000,4,&ticket) && ticket==next && next<copy);
+        assert(!mesa_drm_texture_ticket(m.drm,agp,0x1ffc,8,&ticket) && ticket==copy);
+        assert(!mesa_drm_texture_written(m.drm,agp,0x2000,4,1));
+        assert(!mesa_drm_texture_ticket(m.drm,agp,0x2000,4,&ticket) && ticket==copy);
+        assert(mesa_drm_texture_written(m.drm,agp,0x2000,0,copy)==-22);
+        assert(mesa_drm_texture_written(m.drm,agp,0x2000,4,0)==-22);
+        assert(mesa_drm_texture_written(m.drm,agp,UINT32_MAX,4,copy)==-22);
+        assert(mesa_drm_texture_written(NULL,agp,0x2000,4,copy)==-22);
         mesa_drm_destroy(m.drm);
     }
-    puts("fx-hlslow texture reader tickets: S3D/S4, both heaps/units, mip tails, untouched storage, unrelated later work, inherited state, rejected prefixes and crossing ranges PASS");
+    puts("fx-hlslow texture reader tickets: S3D/S4, both heaps/units, mip tails, untouched storage, unrelated later work, inherited state, rejected prefixes and crossing ranges; fx-hllight copy ages PASS");
 }

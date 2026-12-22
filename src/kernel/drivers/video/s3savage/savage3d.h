@@ -49,6 +49,15 @@ int savage3d_mesa_transfer(struct savage3d_device *,const struct mesa_drm_config
 /* Texture write after the verifier's last overlapping reader ticket only;
  * preserves the retained claim and its unrelated in-flight commands. */
 int savage3d_mesa_upload(struct savage3d_device *,const struct mesa_drm_config *,uint32_t,void *,uint32_t,uint64_t);
+/* fx-hllight (owner decision 2026-12-22, texture_stage.h): the same texture
+ * write while its last reader is still in flight, as a 2D copy from the
+ * client's staging ring queued behind that reader on the retained ring (no
+ * wait). 0 with the copy's batch ticket, -EAGAIN when it cannot be staged
+ * (nothing written; the caller waits for the reader as before), or the
+ * engine's error. */
+struct savage_stage;
+int savage3d_mesa_stage_upload(struct savage3d_device *,const struct mesa_drm_config *,struct savage_stage *,
+                               uint32_t,const void *,uint32_t,uint64_t *);
 int savage3d_mesa_present(struct savage3d_device *,const struct mesa_drm_config *,const struct fb_device *);
 /* CIUKI_DRM_PRESENT_PLANE: the same copy from the named drawable plane
  * (CIUKI_DRM_FRONT or CIUKI_DRM_BACK); neither plane is written. */
@@ -403,6 +412,8 @@ struct savage3d_device {
     /* fx-anim3d round 2: Mesa texture bytes written through the
      * write-combined heap alias (savage3d_device.write_block), and word by word. */
     uint64_t texture_wc_bytes, texture_uc_bytes;
+    /* fx-hllight: GPU-ordered texture copies queued (texture_stage.h). */
+    uint64_t staged_copies;
     uint64_t slice_started, readback_until;
     /* fx-savprobe: completed qualification CPU windows (at most 128 reads
      * or writes) whose wall time reached 1 ms, and the longest of them;

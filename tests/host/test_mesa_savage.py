@@ -48,6 +48,9 @@ for mode,diagnostic in [('command','cmdbuf ioctl returned -13'),('allocation','O
     assert result.returncode==1 and diagnostic in result.stderr and 'ERROR:' not in result.stderr,(mode,result)
     print('Mesa upstream fatal '+mode+' handling PASS',flush=True)
 subprocess.run([str(binary)],check=True)
+# fx-hllight: the GPU-ordered lightmap upload model (tests/host/mesa_hllight.inc),
+# every Savage family through the real driver, verifier and ordering oracle.
+subprocess.run([str(binary),'hllight'],check=True)
 # fx-anim3d: the desktop's window-animation stream (sdk/mesa/compositor.c)
 # through the real Mesa driver, drm.c and the pinned verifier.
 anim3d=out/'mesa_anim3d_test'

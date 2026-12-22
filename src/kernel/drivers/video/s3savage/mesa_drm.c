@@ -409,6 +409,22 @@ int mesa_drm_texture_ticket(struct mesa_drm *m,bool agp,uint32_t at,uint32_t byt
     }
     return 0;
 }
+/* fx-hllight (mesa_drm.h): the engine writes this range at `ticket`. */
+int mesa_drm_texture_written(struct mesa_drm *m,bool agp,uint32_t at,uint32_t bytes,uint64_t ticket) {
+    if(!m || !bytes || !ticket) return -EINVAL;
+    uint32_t size=agp ? m->config.agp_texture_bytes : m->config.texture_bytes;
+    if(at>size || bytes>size-at) return -EINVAL;
+    if(m->failed) return -EIO;
+    if(!m->texture_age) return -EINVAL; /* a synchronous host has no queued writer */
+    unsigned bias=agp ? m->card_pages : 0;
+    for(unsigned p=bias+at/4096u;p<=bias+(at+bytes-1u)/4096u;p++) {
+        uint64_t *age=&m->texture_age[p];
+        /* A page of a buffer under verification takes that buffer's final
+         * ticket, newer than this one, which orders it as well. */
+        if(*age!=UINT64_MAX && *age<ticket) *age=ticket;
+    }
+    return 0;
+}
 /* fx-savagefam: the Savage3D/MX/IX texture unit (Mesa 7.11.2 savage_3d_reg.h
  * savageRegTexDescr_s3d / savageRegTexCtrl_s3d, savagetex.c
  * savageUpdateTexState_s3d 1580-1720). One unit: TexCtrl (0x1c) texEn bit 16

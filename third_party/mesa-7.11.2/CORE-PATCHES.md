@@ -237,6 +237,37 @@ See [validation](../../docs/validation/fx-hlslow.md) for sources, evidence and
 hardware limits. Tests: `tests/host/test_mesa_savage.py` and the Mesa transfer,
 async and owner cases in `tests/host/test_render3d.py`.
 
+## fx-hllight: GPU-ordered Savage texture uploads (driver behaviour; no Mesa unit changed)
+
+Owner decision 2026-12-22. Upstream Mesa 7.11.2 savage waits before every dirty
+texture upload: `savagetex.c savageUploadTexImages` 1039-1049 waits for the heap
+timestamp event (DRM 2.3) or flushes and waits for an idle engine
+(`WAIT_IDLE_EMPTY_LOCKED`). Patch 0021 replaced that with the verified reader
+ticket of the uploaded pages (fx-hlslow); the CiukiOS owner then still waited for
+that reader, the batch just submitted, before the CPU store.
+
+Since fx-hllight the owner (`src/kernel/drivers/video/s3savage/texture_stage.h`,
+`savage3d.c savage3d_mesa_stage_upload`, `savage3d_owner.c mesa_transfer`) does
+not wait when the pages still have a reader in flight: it writes the bytes Mesa
+already tiled into a staging ring in card memory carved from the end of the
+client's card texture heap (the heap Mesa receives is smaller by the ring and a
+guard page), and queues the X.Org EXA copy (`xf86-video-savage 2.3.9
+savage_exa.c SavagePrepareCopy`/`SavageCopy`, linear `SavageSetBD`
+descriptors) into the texture behind the readers, as Mesa 7.11.2 i915 does for a
+busy texture (`intel_tex_subimage.c` `drm_intel_bo_busy` -> temporary buffer ->
+`intelEmitCopyBlit`). Rationale: trial upd14m (Half-Life, T23) blocked the game
+170-340 ms per second in these waits. Mesa's own code path is unchanged: it calls
+`cm_texture_update` where 0021 does, and re-emits the texture address after the
+upload (`savagestate.c` 1355-1386), which flushes the texture cache. The ring
+full, an AGP destination, lazily zeroed pages or no retained claim keep the
+reader-ticket wait. See [validation](../../docs/validation/fx-hllight.md).
+
+CiukiOS glue only, also fx-hllight: `sdk/mesa/drivers/savage/savage.c
+texture_stats` reports the bytes of evictable placeholders (`texmem.c
+driTexturesGone` objects with no texture and not reserved, left over the whole
+heap by `driAgeTextures`' reset of a zeroed SAREA) as `placeholder`, apart from
+`used`; the allocator is unchanged.
+
 ## fx-intelops Round 8: i810 native frontend (platform glue only)
 
 No pristine Mesa source changed. `sdk/mesa/drivers/i810/i810.c` and

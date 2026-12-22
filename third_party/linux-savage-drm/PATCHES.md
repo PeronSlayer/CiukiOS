@@ -46,3 +46,11 @@ item 6; items 1-5 list the earlier lanes' changes, verified against the original
    changes. `DRM_ERROR` (defined by the port header `mesa_drm_port.h`, not by these files) now records
    upstream's text, function and line in the port's refusal record (`mesa_drm.h mesa_drm_refusal`),
    which the owner writes to the log as `[3d] mesa refusal` where Linux writes the kernel log.
+8. **No change for GPU-ordered texture uploads** (fx-hllight, 2026-12-22). These files are
+   unchanged. Linux's savage DRM has no texture upload ioctl (a DRI1 client writes the mapped
+   framebuffer itself), so the staged copy has no upstream counterpart here: the CiukiOS owner
+   (`texture_stage.h`, `savage3d.c savage3d_mesa_stage_upload`) emits the X.Org EXA copy words
+   as its own fenced batch, checked by the owner (source in the client's staging ring,
+   destination in its card texture heap) and by `owner.c savage2d_drm_validate_chip`, and ends
+   it with the same wait-2D-and-3D and event tag as every batch (`savage_bci_emit_event` 179-215
+   waits for the engines before the event in the same way).

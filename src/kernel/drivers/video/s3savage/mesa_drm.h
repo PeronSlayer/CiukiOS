@@ -127,6 +127,13 @@ void mesa_drm_destroy(struct mesa_drm *);
  * heap (4 KiB conservative granularity). Zero means no outstanding proof
  * is needed. A failed transport or an unfinished verifier refuses it. */
 int mesa_drm_texture_ticket(struct mesa_drm *,bool,uint32_t,uint32_t,uint64_t *);
+/* fx-hllight: the owner queued a 2D copy that writes this byte range of a
+ * texture heap when the engine passes `ticket` (a GPU-ordered upload,
+ * texture_stage.h). The range's pages age to at least that ticket, so a
+ * later upload or CPU write of them is ordered after the copy, as after a
+ * verified reader. 0, -EINVAL (bad range, no ticket, synchronous host) or
+ * -EIO (failed transport). */
+int mesa_drm_texture_written(struct mesa_drm *,bool,uint32_t,uint32_t,uint64_t);
 /* fx-q3scanout: the front plane SAVAGE_CMD_SWAP and SAVAGE_CMD_CLEAR write
  * (drm_savage_private_t front_offset/front_bd, which upstream takes from the
  * DDX: savage_bci.c savage_do_init_bci). bd != 0: the scanout at `offset`

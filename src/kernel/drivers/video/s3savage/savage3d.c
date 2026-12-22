@@ -8,6 +8,7 @@
 #include "savage3d.h"
 #include "savage_family.h"
 #include "mesa_drm.h"
+#include "texture_stage.h"
 #include "../drm/drm.h"
 uint32_t savage3d_fixed_ieee(uint32_t value, unsigned fractional)
 {
@@ -3077,6 +3078,25 @@ int savage3d_mesa_drain(struct savage3d_device *d)
 /* fx-q3cpu round 4: fence=false continues the control's stream without a
  * fence (savage2d_drm_queue_more); the control's last flush is fenced. */
 extern int savage2d_drm_validate_chip(const struct savage2d *,const uint32_t *,unsigned) __attribute__((weak));
+/* The words into the retained ring, the claim already entered or resumed;
+ * a failure releases the claim (mesa_release), success leaves it resumed. */
+static int mesa_feed(struct savage3d_device *d,const uint32_t *p,unsigned n,bool fence,bool setup)
+{
+    int e=0;
+    unsigned at=0;
+    while (!e && at<n) {
+        unsigned done=0;
+        d->dirty|=SAVAGE3D_DIRTY_BCI;
+        e=fence ? savage2d_drm_queue(d->engine,p+at,n-at,&done,setup && !at) :
+            savage2d_drm_queue_more(d->engine,p+at,n-at,&done,setup && !at);
+        if (!e && !done) e=-EIO;
+        at+=done;
+        if (!e && at<n && d->job_yield) d->job_yield(d->memory.ctx);
+    }
+    if (e) return mesa_release(d,e);
+    d->mesa_queued_us=now_us(d);
+    return 0;
+}
 static int mesa_queue(struct savage3d_device *d,const struct mesa_drm_config *c,const uint32_t *p,unsigned n,bool fence)
 {
     if (!d || !mesa_qualified(d,d->generation) || !c || !p || !n) return -ENODEV;
@@ -3101,18 +3121,9 @@ static int mesa_queue(struct savage3d_device *d,const struct mesa_drm_config *c,
         d->engine->render3d_first=c->heap_first; d->engine->render3d_end=c->heap_first+c->heap_bytes;
         e=power_on(d,&d->mesa_saved);
     }
-    unsigned at=0;
-    while (!e && at<n) {
-        unsigned done=0;
-        d->dirty|=SAVAGE3D_DIRTY_BCI;
-        e=fence ? savage2d_drm_queue(d->engine,p+at,n-at,&done,setup && !at) :
-            savage2d_drm_queue_more(d->engine,p+at,n-at,&done,setup && !at);
-        if (!e && !done) e=-EIO;
-        at+=done;
-        if (!e && at<n && d->job_yield) d->job_yield(d->memory.ctx);
-    }
-    if (e) return mesa_release(d,e);
-    d->mesa_queued_us=now_us(d);
+    if (e) return mesa_release(d,e);   /* power_on failed, as before */
+    e=mesa_feed(d,p,n,fence,setup);
+    if (e) return e;
     mesa_park(d); return 0;
 }
 int savage3d_mesa_queue(struct savage3d_device *d,const struct mesa_drm_config *c,const uint32_t *p,unsigned n)
@@ -3246,6 +3257,70 @@ int savage3d_mesa_transfer(struct savage3d_device *d,const struct mesa_drm_confi
 int savage3d_mesa_upload(struct savage3d_device *d,const struct mesa_drm_config *c,
     uint32_t first,void *data,uint32_t bytes,uint64_t ticket)
 { return mesa_transfer(d,c,CIUKI_DRM_TEXTURE,first,data,bytes,true,true,ticket); }
+/* fx-hllight (texture_stage.h; owner decision 2026-12-22): a texture upload
+ * whose pages still have a reader in flight, without waiting for it. The
+ * bytes go through the heap's write-combined alias (or the uncached word
+ * stores) into a free part of the client's staging ring, which no batch
+ * reads any more (its slots retire with their copies' tickets), and a 2D
+ * copy of them into the texture is queued as its own fenced batch on the
+ * retained ring, behind the batches that read the old texels. *ticket is
+ * that batch's ticket. -EAGAIN: nothing written or queued (no ring, no
+ * retained claim, no room, or a record the ring does not take); the caller
+ * keeps the reader-ticket wait. */
+int savage3d_mesa_stage_upload(struct savage3d_device *d,const struct mesa_drm_config *c,struct savage_stage *stage,
+    uint32_t first,const void *data,uint32_t bytes,uint64_t *ticket)
+{
+    if(!d || !c || !stage || !data || !ticket || !bytes) return -EINVAL;
+    *ticket=0;
+    if(!mesa_qualified(d,d->generation)) return -EINVAL;
+    if(first>c->texture_bytes || bytes>c->texture_bytes-first || ((first|bytes)&3u)) return -EINVAL;
+    if(!stage->bytes || !d->mesa_active || !d->mesa_parked || !d->mesa_park || !d->mesa_resume || d->lost ||
+       d->engine->quarantined) return -EAGAIN;
+    savage_stage_retire(stage,d->engine->drm_done,d->engine->drm_tail);
+    uint32_t src=0,words[SAVAGE_STAGE_WORDS];
+    if(savage_stage_reserve(stage,bytes,&src)) { stage->full++; return -EAGAIN; }
+    unsigned n=savage_stage_words(words,stage,c->texture,c->texture_bytes,c->color_bits,src,c->texture+first,bytes);
+    if(!n) { stage->full++; return -EAGAIN; }
+    /* The owner's framing check (as mesa_queue), before any device access. */
+    int e=savage2d_drm_validate_chip ? savage2d_drm_validate_chip(d->engine,words,n) : savage2d_drm_validate(words,n);
+    if(e) return e;
+    e=mesa_resume(d); if(e) return e;
+    /* Device liveness, as every card texture transfer (mesa_transfer). */
+    if(mmio_read(d,0x48c40)==UINT32_MAX) { mesa_park(d); return -EIO; }
+    const unsigned char *ram=data;
+    unsigned done=0;
+    bool stores=!d->write_block;
+    if(d->write_block) {
+        while(!e && done<bytes) {
+            uint32_t part=bytes-done>65536u ? 65536u : bytes-done;
+            e=d->write_block(d->memory.ctx,src+done,ram+done,part);
+            if(e==-EOPNOTSUPP && !done) break;
+            if(!e) done+=part;
+            if(!e && done<bytes && d->job_yield) d->job_yield(d->memory.ctx);
+        }
+        if(!e) d->texture_wc_bytes+=bytes;
+        if(e==-EOPNOTSUPP && !done) { e=0; stores=true; }
+    }
+    if(stores) {
+        for(unsigned i=0;i<bytes;i+=4) {
+            uint32_t word;
+            __builtin_memcpy(&word,ram+i,4);
+            memory_write(d,false,src+i,word,4);
+            if(i && !(i&4095u) && d->job_yield) d->job_yield(d->memory.ctx);
+        }
+        d->texture_uc_bytes+=bytes;
+    }
+    if(e) { mesa_park(d); return e; }
+    /* fx-hllight Part B: the copy is queued under the same resumed claim
+     * as the stores (one resume/park, not two). */
+    e=mesa_feed(d,words,n,true,false);
+    if(e) return e;
+    mesa_park(d);
+    *ticket=d->engine->drm_tail;
+    savage_stage_commit(stage,src,bytes,*ticket);
+    d->staged_copies++;
+    return 0;
+}
 static int mesa_guards(struct savage3d_device *,const struct mesa_drm_config *,bool,bool,unsigned);
 /* fx-agpport Part B: the per-frame guard sample at the moment the previous
  * presentation is proven complete, with later work possibly still in the

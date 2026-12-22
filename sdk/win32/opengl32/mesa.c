@@ -1197,6 +1197,7 @@ int gl_mesa_present(struct gl_context *c,int front) {
                 number(line,&at," size=",t.heap[i].size);
                 number(line,&at," used=",t.heap[i].used);
                 number(line,&at," largest=",t.heap[i].largest);
+                number(line,&at," placeholder=",t.heap[i].placeholder);   /* fx-hllight */
                 text(line,&at,"\n"); line[at]=0; gl_debug_write(line,at);
             }
             *old=t;

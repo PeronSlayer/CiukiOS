@@ -374,6 +374,14 @@ static void texture_stats(void *p,struct cm_texture_stats *out) {
             out->heap[i].used-=b->size;
             if(b->size>out->heap[i].largest) out->heap[i].largest=b->size;
         }
+        /* fx-hllight: an evictable placeholder (no texture, not reserved)
+         * is not texture memory in use: upstream's first contended lock on
+         * a zeroed SAREA leaves one over the whole heap (texmem.c
+         * driAgeTextures -> driTexturesGone(heap, 0, size, 0)), which the
+         * AGP heap keeps until the card heap is full. */
+        for(const driTextureObject *t=h->texture_objects.next;t!=&h->texture_objects;t=t->next)
+            if(!t->tObj && !t->reserved && t->memBlock) out->heap[i].placeholder+=t->memBlock->size;
+        out->heap[i].used-=out->heap[i].placeholder;
     }
 }
 static int share(void *a,void *b) {

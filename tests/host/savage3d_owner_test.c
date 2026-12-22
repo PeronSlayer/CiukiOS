@@ -19,6 +19,7 @@ static struct bootstat_record family_boot3;
 void bootstat_update_get(struct bootstat_record *out) { *out=family_boot3; }
 #include "../../src/kernel/drivers/video/s3savage/savage3d.h"
 #include "../../src/kernel/drivers/video/s3savage/mesa_drm.h"
+#include "../../src/kernel/drivers/video/s3savage/texture_stage.h"
 #include "../../src/kernel/drivers/video/drm/drm.h"
 #include <ciuki/agp.h>
 #include <ciuki/system_settings.h>
@@ -421,6 +422,7 @@ void klog(const char *fmt,...)
         strstr(line,"[3d] mesa open ") || strstr(line,"[3d] mesa close ") || strstr(line,"[3d] mesa close_refused ") ||
         strstr(line,"[3d] mesa close_quarantined ") || strstr(line,"[3d] engine_hang_reset3d ") ||
         strstr(line,"[3d] mesa zero ") || strstr(line,"[3d] texture-wc ") || strstr(line,"[3d] mesa texture ") ||
+        strstr(line,"[3d] mesa stage ") ||           /* fx-hllight */
         strstr(line,"[3d] mesa cost ") || strstr(line,"[3d] diagnostic ") || strstr(line,"[3d] mesa frame=") ||
         strstr(line,"[3d] mesa heaps ") || strstr(line,"[3d] mesa agp ") || strstr(line,"[agp] switch ") ||
         strstr(line,"[agp] attempt ") || strstr(line,"[agp] fallback ") || strstr(line,"[agp] fault ") ||
@@ -2304,8 +2306,15 @@ static void mesa_mode73(struct render3d_service *client)
     assert(info.front==info.heap_first+4096 && info.back==info.front+color+8192 && info.depth==info.back+color+8192);
     /* xf86-video-savage 2.3.9 SavageInitAccel: textures take the rest. */
     assert(info.texture==info.depth+depth+8192);
-    assert(info.texture_bytes==((info.heap_first+info.heap_bytes-4096u-info.texture)&~4095u));
-    assert(info.texture_bytes>observed3->texture_bytes || cpp==4);
+    /* fx-hllight (texture_stage.h): less the client's staging ring (an
+     * eighth of the rest, at most 512 KiB) and the guard page before it. */
+    uint32_t rest=(info.heap_first+info.heap_bytes-4096u-info.texture)&~4095u;
+    uint32_t ring=savage_stage_size(rest,SAVAGE3D_TEXTURE_MIN);
+    assert(ring && info.texture_bytes==rest-ring-4096u);
+    /* fx-savage16: a 16 bpp client's texture memory (Mesa's card heap and,
+     * since fx-hllight, its upload staging ring) exceeds the owner encoder's
+     * 32 bpp budget. */
+    assert(info.texture_bytes+ring+4096u>observed3->texture_bytes || cpp==4);
     char expect[64]; snprintf(expect,sizeof(expect)," cpp=%u zpp=%u heap_bytes=%u",cpp,zpp,info.heap_bytes);
     assert(strstr(mesa_open73,expect));
     /* fx-anim3d round 2: a game's client filled its whole heap at open.
@@ -2329,6 +2338,7 @@ static void mesa_mode73(struct render3d_service *client)
     else assert(shadow_screens3==(variant3==78 || both3() ? 0u : 1u));
     char heaps[160]; snprintf(heaps,sizeof(heaps)," card_bytes=%u agp_bytes=%u",info.texture_bytes,variant3==74 ? 16u<<20 : 0u);
     assert(strstr(mesa_heaps74,heaps));
+    snprintf(heaps,sizeof(heaps)," stage_bytes=%u",ring); assert(strstr(mesa_heaps74,heaps));
     if (variant3==74) {
         /* fx-agpport: SAVAGEDRIAgpInit once per boot (bring-up, savage
          * pci_set_master, drmAgpAcquire, drmAgpGetMode, drmAgpEnable at 1x),
