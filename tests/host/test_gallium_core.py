@@ -4,8 +4,11 @@
 1. Vendored inputs: every file of third_party/mesa-21.3.9 and
    third_party/python-mako matches its UPSTREAM.json SHA-256; the manifest's
    units, includes and generator inputs all resolve inside the vendored tree.
-2. Build (sdk/gallium/build.py): generators, the 826 upstream units and the
-   glue, ASan/UBSan by default (--no-sanitize for the plain tier).
+2. Build (sdk/gallium/build.py): generators, the 827 upstream units (826 of
+   the meson oracle and derive_manifest.py's recorded deviation
+   nir_to_tgsi_info.c, fx-chromeh6 part 7) and the glue, ASan/UBSan by
+   default (--no-sanitize for the plain tier); the listed header patch 0009
+   reaches every unit that includes the header (check_header_patches).
 3. The module exports exactly the private cm_* boundary.
 4. tests/host/gallium_core_test.c renders through that boundary.
 Optional: --oracle DIR compares every generated file with a meson build of
@@ -84,6 +87,65 @@ def check_oracle(oracle, gen):
     print(f'PASS oracle: {same} generated files identical to the meson build (source-root spelling aside)')
 
 
+def check_header_patches(out, sanitize):
+    """fx-chromeh6 part 7 (review r2 finding 2, core patch 0009): every unit
+    the recipe compiles (the manifest's, libdrm's and libchrome9's) that
+    includes a listed header (build.py HEADER_PATCHES) has the patched copy
+    forced in first, and no other unit has; nir_to_tgsi_info.c is a
+    libgallium unit (derive_manifest.py DEVIATIONS) whose object defines
+    nir_tgsi_scan_shader, the objects of the header's includers call it (no
+    empty inline left), and every upstream header its dependency file names
+    is in the manifest's vendor list."""
+    m = gallium.manifest()
+    jobs = gallium.unit_commands(out, sanitize=sanitize, m=m)
+
+    def ref(path):
+        # build/external/mesa-21.3.9-ciuki may be a link to a shared checkout's
+        # copy: compare against both the bases and their resolved targets.
+        p = Path(path).resolve()
+        for base in (gallium.MESA, gallium.PATCHED, gallium.MESA.resolve(), gallium.PATCHED.resolve()):
+            try:
+                return 'src:' + str(p.relative_to(base))
+            except ValueError:
+                pass
+        return str(p)
+
+    for header, listed in gallium.HEADER_PATCHES.items():
+        name = Path(header).name
+        forced = str(gallium.patched(header))
+        include = re.compile(r'^[ \t]*#[ \t]*include[ \t]*["<]([^">]*/)?' + re.escape(name) + r'[">]', re.M)
+        includers, forcing = set(), set()
+        for lib, obj, cmd, path in jobs:
+            if include.search(Path(path).read_text(errors='replace')):
+                includers.add(ref(path))
+            if any(a == '-include' and b == forced for a, b in zip(cmd, cmd[1:])):
+                forcing.add(ref(path))
+        assert includers == forcing == set(listed), \
+            f'{name}: included by {sorted(includers)}, forced into {sorted(forcing)}, listed {sorted(listed)}'
+        print(f'PASS header patch: {name} (sdk/gallium/patches/{gallium.PATCHES[header][0]}) is forced into '
+              f'exactly the {len(listed)} of {len(jobs)} units that include it', flush=True)
+    rel = 'src/gallium/auxiliary/nir/nir_to_tgsi_info.c'
+    assert any('src:' + rel in g['sources'] for g in m['units']['libgallium']), 'nir_to_tgsi_info.c not in libgallium'
+    objdir = out / 'obj/libgallium'
+
+    def nm(obj, *args):
+        out_ = subprocess.run(['nm', *args, str(objdir / obj)], check=True, capture_output=True, text=True).stdout
+        return {line.split()[-1] for line in out_.splitlines() if line.strip()}
+
+    assert 'nir_tgsi_scan_shader' in nm('src_gallium_auxiliary_nir_nir_to_tgsi_info.c.o', '--defined-only')
+    callers = ('draw_fs', 'draw_gs', 'draw_tess')
+    for unit in callers:
+        assert 'nir_tgsi_scan_shader' in nm(f'src_gallium_auxiliary_draw_{unit}.c.o', '-u'), unit
+    dep = (objdir / 'src_gallium_auxiliary_nir_nir_to_tgsi_info.c.d').read_text().replace('\\\n', ' ')
+    vendored = set(m['vendor'])
+    upstream = [ref(d) for d in dep.split(':', 1)[1].split() if ref(d).startswith('src:')]
+    missing = [d for d in upstream if d[4:] not in vendored and not Path(gallium.PATCHED / d[4:]).is_file()]
+    assert not missing, f'nir_to_tgsi_info.c reads headers outside the vendor list: {missing}'
+    print(f'PASS draw scan: libgallium defines nir_tgsi_scan_shader (nir_to_tgsi_info.c, a recorded deviation), '
+          f'{", ".join(c + ".c" for c in callers)} call it; its {len(upstream)} upstream inputs are vendored',
+          flush=True)
+
+
 def control_0007(out, flags):
     """fx-chromeh6 part 6 (review r1 finding 12, lead decision 5): 0007's
     level-0 depth branch is the Chrome9 family's TestProxyTexImage only.
@@ -146,6 +208,7 @@ def main():
     check_vendored()
     out = ROOT / 'build/host' / ('gallium-core-sanitize' if sanitize else 'gallium-core')
     module = gallium.build(out, sanitize=sanitize, jobs=int(os.environ.get('GALLIUM_JOBS', '4')))
+    check_header_patches(out, sanitize)
     if '--oracle' in sys.argv:
         check_oracle(Path(sys.argv[sys.argv.index('--oracle') + 1]).resolve(), out / 'gen')
     exported = set(subprocess.run(['nm', '-D', '--defined-only', '--format=just-symbols', str(module)],

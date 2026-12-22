@@ -876,3 +876,103 @@ tracked). Exact commands, exit codes and times are in the lane report.
 | `test_glmodules_image.py` (jobs 2) | 9 of 10 (`test_2_cached` passes); the radeon family regex fails before this lane |
 | `test_credits.py`, `test_release_beta.py` | fail only on `third_party/videoproto-2.3.2` (pre-existing, fx-chromeops); `mesa-26.2.2-nir` is now classified |
 | `test_riva_module.py`, `test_i740_3d.py`, `test_voodoo_mesa.py` | the same `cm_resize` link error as in Part 4; the opengl32 sources and these tests are unchanged from HEAD (pre-existing) |
+
+## Part 7 — the draw scan in the shared core, 0005 on the GLSL path, the varying packer (2026-12-22)
+
+Review r2 (`build/codex/evidence/chromeh6-review-r2.md`) found two Medium
+and four Low defects in Part 6 (whose record is the lane report and the
+two `PATCHES.md` files). Lead decisions (directive Part 7, 2026-12-22
+06:09): 1. add the `sincos-glsl` scenario and keep 0005; 2. fix the draw
+scan in the shared core, not in a Chrome9 wrapper (owner rule: common-layer
+fixes, audited across the whole class); 3. the review's fixes for the Lows;
+4. depth textures without LLVM unchanged (the owner has been asked).
+
+### Sources read for this part
+
+- Mesa 21.3.9 (archive SHA-256 `91fe6f20…`, `third_party/mesa-21.3.9`):
+  - `src/gallium/auxiliary/meson.build:343` (`if draw_with_llvm`) and
+    `:422` (`nir/nir_to_tgsi_info.c` in that list only);
+  - `nir/nir_to_tgsi_info.h:31-40` (the empty inline without
+    `DRAW_LLVM_AVAILABLE`), `nir/nir_to_tgsi_info.c`;
+  - `draw/draw_fs.c:43-58`, `draw/draw_pipe_wide_point.c:233-262`, and
+    the readers of the fragment info: `draw_pipe_clip.c:787`,
+    `draw_pipe_flatshade.c:201`, `draw_pipe_unfilled.c:260`,
+    `draw_prim_assembler.c:60`;
+  - every `draw_create_fragment_shader` caller: `i915_state.c:546` (NIR),
+    `sp_state_shader.c:145-149` (softpipe converts NIR to TGSI first),
+    `svga_pipe_fs.c:65` (TGSI); `i915_context.c:218-222,241` (render
+    stage, point sprites);
+  - `st_glsl_to_nir.cpp:286-301` (`st_nir_opts`), `ast_to_hir.cpp:1909-1943`
+    (`?:` as an `if`), `nir_opt_if.c:1185,1494`
+    (`opt_if_evaluate_condition_use`);
+  - `st_extensions.c:1534-1541` (varying packing off for at most 8 texture
+    indirections without transform feedback).
+- Mesa 26.2.2 (archive SHA-256 `eeb29ca7…`): `src/gallium/auxiliary/
+  meson.build:294,378` (the scan still only with draw LLVM);
+  `nir_opt_if.c` 838, 1001-1044, 1150, 1265, 1445-1600 (the transforms
+  the Chrome9 copy does and does not carry).
+- libdrm 2.4.110 `intel/intel_decode.c` (the decoded text the i915 test
+  reads: inline `3DPRIMITIVE` vertices, `S2`/`S4` of
+  `3DSTATE_LOAD_STATE_IMMEDIATE_1`).
+- Upstream driver at the pin: `chrome9_context.c:9038-9250`
+  (`chrome9_fs_pack_varyings`), `:9267`; `chrome9_screen.c:437`
+  (`lower_sincos`), `:557` (one texture indirection).
+
+### Decisions and results
+
+- **Core patch 0009** (`sdk/gallium/patches/0009-gallium-nir-tgsi-scan-without-draw-llvm.patch`):
+  `nir_tgsi_scan_shader` is declared for every build, and
+  `nir_to_tgsi_info.c` (the archive member) is compiled into libgallium, a
+  recorded deviation (`derive_manifest.py` `DEVIATIONS`, manifest 1101
+  units). The patched header is forced (`build.py` `HEADER_PATCHES`) into
+  exactly the four units that include it; `test_gallium_core.py` checks
+  that census and that libgallium defines the scan its three callers
+  reference. The Chrome9 wrapper, its binding, its `nir21` copy and patch
+  are removed: one scan, the core's. Core patch 0004 is live for every
+  driver.
+- **i915 evidence:** `gallium_i915_test.c` `sprite` (a size-4 point sprite
+  with coordinate replace on the 915G) reads the decoded batch: before
+  0009 the six inline vertices carried no generated coordinate (vertex 1
+  read the 0xbe fill, -0.372549); after it, s and t are 0/1 at the corners
+  of the exact 4x4 square, and the end-to-end tier (the i915 module port)
+  presents the 16 texels. `test_gallium_i915.py --control-0009` relinks the
+  module with `draw_fs.c` on the vendored empty scan and requires the
+  scene to fail.
+- **0005 reachable:** e2e `sincos-glsl` (`sin(b ? 0.5 : 0.75)` under
+  `if (b)`, `u = 1.0`) needs a constant lane bit-equal to `sinf(0.5)` and
+  every pixel within 1; control `0005-sincos` (the generator run on the
+  reverted rules) fails it at that check.
+- **Varying packer:** e2e `pack` samples an 8x8 texture at
+  `vec2(a.x, b.x)` from two `vec2` varyings: the decoded program is a TEX
+  of `VARYING 0 .xy` as its first instruction, moved to the colour, every
+  pixel the texel exactly. Control `pack-off` (`CHROME9_PACK_VARYINGS=0`)
+  fails at the shape check: without the packer the program builds the
+  coordinate with two MOVs (`v0.x`, `v1.x`). `flow-pack` is retired.
+- **Wording:** the `nir_opt_if` scope (the 21.3.9 implementations of the
+  transforms 26.2.2's pass keeps; `opt_if_phi_src_unused` and
+  `either_branch` not back-ported), the inert-controls docstring
+  (`flow-peel` is the one inert control left) and the report's hash label.
+- **Depth textures without LLVM:** unchanged (decision 4).
+
+### Verification (Part 7; host only, no QEMU, no image build)
+
+Every gate Part 6 ran was rerun, `test_gallium_i915.py` with
+`--control-0009`. Each command ran alone under
+`nice -n 19 chrt --idle 0 ionice -c3 timeout 900` (the e2e controls 2400),
+with at most 2 build jobs, the default LeakSanitizer and the native-i386/H1
+paths. The run went from 2026-12-22 06:41 to 07:11. Logs are in
+`build/codex/chromeh6-p7-*.log` (not tracked); exact commands, exit codes
+and times are in the lane report.
+
+| Gate | Result |
+| --- | --- |
+| `tests/host/test_gallium_i915.py --control-0009` | PASS: the `sprite` scene (2 inline primitives, 6 vertices, s/t 0/1 at the corners of the 4x4 square); the control fails it at vertex 1 (no generated coordinate). Before 0009 the same scene failed (exit 1, `chromeh6-p7-before-i915.log`) |
+| `tests/host/test_gallium_i915_e2e.py` | PASS, `sprite` with 64 pixels checked (16 texels, the clear around them); before 0009 exit -6 at the same vertex (`chromeh6-p7-before-i915_e2e.log`) |
+| `tests/host/test_gallium_chrome9_e2e.py` | PASS, 15 scenarios (new: `sincos-glsl`, `pack`) |
+| `tests/host/test_gallium_chrome9_e2e.py --controls` | PASS, 13 controls: 11 fail their scenario as required (`0005-sincos` at the bit-exact check of `sincos-glsl`, `scan-skipped`/`scan-texcoord` at the `sprite` pixels, `pack-off` at the `pack` shape check, `0006-clip` at its ASan report), `none` and the inert `flow-peel` pass |
+| `tests/host/test_gallium_core.py --control-0007`, `--no-sanitize` | PASS; the header census (the patched `nir_to_tgsi_info.h` forced into exactly the 4 of 1135 units that include it) and the scan symbols |
+| `tests/host/test_chrome9_nir26.py`, `--controls` | PASS, 27 cases, 15 controls; one 21.3.9 copy (`nir_opt_if.c`), no second scan in libchrome9, the driver calls the core `draw_create_fragment_shader` |
+| owner (four variants), port and DDX (three each), radeon_ddx, chrome9, svga, svga_e2e, nv30, r300, module selection, PE `ciukigl-chrome9.dll` under Wine (845 core units, the new one included) | PASS |
+| display_driver_names, display_driver_model, kmod_build, kmod_exports, kmod_unbind_links, source_closure, hwledger, hwreport, via_drm, unichrome, sis315, voodoo_image, ABI section, `gen_api_reference.py --check` | PASS |
+| libchrome9 `-fsyntax-only` (host, ciuki-i686, pe) | 23 units each (the removed copy gone), rc 0, the upstream diagnostics of Part 6; the touched SDK units (`chrome9_compat.c`, `nir_opt_if.c`, `nir_to_tgsi_info.c`, `draw_fs.c`, `draw_gs.c`, `draw_tess.c`) compile to i386 objects under `-Werror=frame-larger-than` (4 KiB) |
+| `test_credits.py`, `test_release_beta.py`, `test_riva_module.py`, `test_i740_3d.py`, `test_voodoo_mesa.py`, `test_glmodules_image.py` | the pre-existing failures of Part 6, same signatures (`videoproto-2.3.2`; the `cm_resize` link; the radeon regex) |

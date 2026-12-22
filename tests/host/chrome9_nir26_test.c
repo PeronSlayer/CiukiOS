@@ -1206,10 +1206,13 @@ clone_do_while(void)
    test_end(&t);
 }
 
-/* Finding 11: the driver's nir_opt_if(nir, 0) runs 26.2.2's transforms and
- * not 21.3.9's loop terminator and last-continue rewrites (26.2.2 moved
- * them to nir_opt_loop, which the driver's TCL pipeline does not run);
- * 21.3.9's pass, which the core keeps, rewrites both shapes. */
+/* Finding 11: the driver's nir_opt_if(nir, 0) runs the 21.3.9
+ * implementations of the transforms 26.2.2's nir_opt_if keeps (part 7,
+ * review r2 finding 3: 26.2.2's opt_if_phi_src_unused and either_branch
+ * evaluation are not back-ported) and not 21.3.9's loop terminator and
+ * last-continue rewrites (26.2.2 moved them to nir_opt_loop, which the
+ * driver's TCL pipeline does not run); 21.3.9's pass, which the core keeps,
+ * rewrites both shapes. */
 static unsigned
 block_instr_count(nir_block *block)
 {

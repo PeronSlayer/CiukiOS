@@ -35,6 +35,11 @@ gpu-platform-complete.md 7.3-7.4; docs/design/f7-family-intel-gen2-gen3.md,
    libdrm 2.4.110 intel_decode.c and intel_chipset.c (drm_intel_decode reads
    every batch): the family through cm_create on the four chips, refusals,
    the scene, both present paths, no leak.
+   fx-chromeh6 part 7 (review r2 finding 2): the sprite scene, a point
+   sprite drawn through the draw module's wide point stage, whose generated
+   texture coordinates need the fragment shader scan core patch 0009 gives
+   every driver; --control-0009 relinks the module with draw_fs.c on the
+   vendored empty scan and requires that scene to fail.
 Both tiers: ASan/UBSan by default, --no-sanitize for the plain build.
 """
 from pathlib import Path
@@ -179,7 +184,7 @@ def check_objects(out):
           f'{len(core_test.DEVICE)} cm_device_* functions')
 
 
-def family_test(out, sanitize):
+def scene_flags(sanitize):
     flags = ['-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-D_GNU_SOURCE', '-D_FILE_OFFSET_BITS=64',
              '-I', str(ROOT / 'sdk/gallium'), '-I', str(ROOT / 'sdk/mesa'), '-isystem', str(gallium.MESA / 'include'),
              # The UAPI of the kernel tree as scripts/headers_install.sh installs it
@@ -191,13 +196,23 @@ def family_test(out, sanitize):
              '-D__user=', '-D__packed=__attribute__((__packed__))', '-isystem', str(LINUX / 'include/uapi/drm'), '-isystem', str(LINUX / 'include/uapi')]
     if sanitize:
         flags += gallium.SANITIZE
+    return flags
+
+
+def compile_test(out, sanitize, folder):
+    """gallium_i915_test linked with the module in folder (out itself, or a
+    control's copy) and the recipe's intel_decode/intel_chipset objects."""
     decode = [out / 'obj/libdrm_intel' / f'intel_{n}.c.o' for n in ('intel_decode', 'intel_chipset')]
     for o in decode:
         assert o.is_file(), o
-    binary = out / 'gallium_i915_test'
-    subprocess.run(['clang', *flags, str(ROOT / 'tests/host/gallium_i915_test.c'),
-                    str(ROOT / 'tests/host/gallium_i915_stub.c'), *map(str, decode), str(out / 'libciuki-gallium.so'),
-                    '-pthread', '-Wl,-rpath,' + str(out), '-o', str(binary)], check=True)
+    binary = folder / 'gallium_i915_test'
+    subprocess.run(['clang', *scene_flags(sanitize), str(ROOT / 'tests/host/gallium_i915_test.c'),
+                    str(ROOT / 'tests/host/gallium_i915_stub.c'), *map(str, decode), str(folder / 'libciuki-gallium.so'),
+                    '-pthread', '-Wl,-rpath,' + str(folder), '-o', str(binary)], check=True, timeout=900)
+    return binary
+
+
+def scene_env(out, sanitize):
     env = dict(os.environ)
     env.pop('GALLIUM_DRIVER', None)
     for key in ('I915_NO_HW', 'I915_NO_TILING', 'I915_DUMP_CMD', 'I915_LOSE_CONTEXT', 'GALLIUM_I915_DUMP',
@@ -229,7 +244,63 @@ def family_test(out, sanitize):
         supp.write_text('leak:i915_create_fs_state\nleak:i915_create_vs_state\n'
                         'leak:i915_buffer_transfer_map\nleak:i915_texture_transfer_map\n')
         env['LSAN_OPTIONS'] = 'suppressions=' + str(supp) + ':print_suppressions=1'
-    subprocess.run([str(binary)], check=True, env=env)
+    return env
+
+
+def family_test(out, sanitize):
+    subprocess.run([str(compile_test(out, sanitize, out))], check=True, env=scene_env(out, sanitize))
+
+
+def control_0009(out, sanitize):
+    """fx-chromeh6 part 7 (review r2 finding 2): core patch 0009 gives every
+    driver the draw module's fragment shader scan. Control: draw_fs.c
+    compiled again from its recorded command without the forced patched
+    nir_to_tgsi_info.h (build.py HEADER_PATCHES), so the vendored header's
+    empty inline (upstream's non-LLVM build) is back; the object goes into a
+    copy of libgallium, the module is linked into <out>/control-0009
+    (build.link_module on the same archives) and gallium_i915_test relinked
+    against it; its sprite scene must then fail at the vertex without a
+    generated sprite coordinate. Output bounded: the run's last 64 KiB in
+    control-0009/run.log."""
+    import shutil
+    folder = out / 'control-0009'
+    if folder.exists():
+        shutil.rmtree(folder)
+    folder.mkdir(parents=True)
+    header = 'src:src/gallium/auxiliary/nir/nir_to_tgsi_info.h'
+    forced = str(gallium.patched(header))
+    cmd = json.loads((out / 'obj/libgallium/src_gallium_auxiliary_draw_draw_fs.c.cmd').read_text())
+    pairs = [i for i, (a, b) in enumerate(zip(cmd, cmd[1:])) if a == '-include' and b == forced]
+    assert len(pairs) == 1, f'control-0009: draw_fs.c command forces the patched header {len(pairs)} times'
+    del cmd[pairs[0]:pairs[0] + 2]
+    obj = folder / Path(cmd[cmd.index('-o') + 1]).name
+    cmd[cmd.index('-o') + 1] = str(obj)
+    cmd[cmd.index('-MF') + 1] = str(obj.with_suffix('.d'))
+    subprocess.run(cmd, check=True, timeout=900)
+    undefined = subprocess.run(['nm', '-u', str(obj)], check=True, capture_output=True, text=True).stdout
+    assert 'nir_tgsi_scan_shader' not in undefined, 'control-0009: draw_fs.c still calls the scan'
+    libraries = []
+    for archive in gallium.archives(out):
+        if archive.stem == 'libgallium':
+            copy = folder / archive.name
+            shutil.copyfile(archive, copy)
+            subprocess.run(['ar', 'r', str(copy), str(obj)], check=True, timeout=300)
+            archive = copy
+        libraries.append(archive)
+    gallium.link_module(folder, sanitize=sanitize, libraries=libraries)
+    binary = compile_test(out, sanitize, folder)
+    env = scene_env(out, sanitize)
+    env['ASAN_OPTIONS'] = 'detect_leaks=0'
+    log = folder / 'run.log'
+    with open(log, 'wb') as f:
+        code = subprocess.run([str(binary), 'sprite'], stdout=f, stderr=f, env=env, timeout=600).returncode
+    tail = log.read_bytes()[-65536:].decode(errors='replace')
+    failed = next((line for line in tail.splitlines() if 'no generated sprite coordinate' in line), '')
+    if code == 0 or not failed or 'PASS gallium_i915_test sprite' in tail:
+        raise SystemExit(f'control-0009: exit {code}, the sprite scene did not fail without the scan\n{tail[-4000:]}')
+    print(f'PASS control-0009: with draw_fs.c on the vendored empty scan, the i915 sprite scene fails '
+          f'({failed.strip()[:160]})', flush=True)
+    shutil.rmtree(folder)
 
 
 def main():
@@ -240,6 +311,8 @@ def main():
     gallium.build(out, sanitize=sanitize, jobs=int(os.environ.get('GALLIUM_JOBS', '4')))
     check_objects(out)
     family_test(out, sanitize)
+    if '--control-0009' in sys.argv:
+        control_0009(out, sanitize)
     print('PASS test_gallium_i915' + (' (ASan/UBSan)' if sanitize else ''))
 
 

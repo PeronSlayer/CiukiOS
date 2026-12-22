@@ -36,7 +36,12 @@
  *  - a swap is one CG_DRM_IOCTL_PRESENT naming the colour object of the
  *    frame (a GTT map of it shows the frame), or, on a kernel without that
  *    request, a copy of the frame into the display plane;
- *  - no GEM handle, descriptor or allocation is left after cm_destroy.
+ *  - no GEM handle, descriptor or allocation is left after cm_destroy;
+ *  - fx-chromeh6 part 7 (review r2 finding 2): a point sprite with
+ *    GL_COORD_REPLACE gets its generated texture coordinates from draw's
+ *    scan of the NIR fragment shader (sdk/gallium/patches/0009): the
+ *    vertices the batch names carry 0 and 1 at the corners (both tiers)
+ *    and, with a rendering kernel, the 4x4 pixels show 16 texels.
  * With a rendering kernel (seam renders = 1) it also checks the pixels.
  * With the stub nothing is rendered: pixel values are not evidence.
  *
@@ -57,6 +62,7 @@
 #include <assert.h>
 #include <dirent.h>
 #include <errno.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -91,6 +97,15 @@ struct recorder {
     int render;
     unsigned render_refused;
     unsigned last_refused;
+    /* fx-chromeh6 part 7 (review r2 finding 2), the sprite scene: with
+     * vertex_watch set, the inline primitives' vertices as the batch
+     * carries them (watch_vertices: X, Y, Z, W, T0.XYZW) and the S2/S4
+     * last loaded. */
+    int vertex_watch;
+    unsigned watched_prims, watched_indirect, watched_overflow, watched_vertices;
+    uint32_t watched_s2, watched_s4;
+    float vertex[16][8];
+    unsigned vertex_mask[16];
 };
 
 static unsigned count_of(const char *text, const char *needle) {
@@ -98,6 +113,58 @@ static unsigned count_of(const char *text, const char *needle) {
     for (const char *p = strstr(text, needle); p; p = strstr(p + 1, needle))
         n++;
     return n;
+}
+
+/* fx-chromeh6 part 7 (the sprite scene): the vertices of each inline
+ * 3DPRIMITIVE of a batch, as libdrm 2.4.110's decoder lays them out from the
+ * S2/S4 in force (intel_decode.c decode_3d_primitive, VERTEX_OUT: "Vn.X",
+ * "Vn.Y", "Vn.Z", "Vn.W", "Vn.T0.X" ...), each value the dword itself
+ * (instr_out prints "0x%08x: %s 0x%08x: ", the batch offset, HEAD/TAIL or
+ * blank, the dword). The i915 driver emits draw's primitives inline
+ * (i915_context.c:218-222: the render stage unless I915_DEBUG=vbuf); an
+ * indirect primitive while watching is counted and fails the scene. */
+static void watch_vertices(struct recorder *r, const char *text) {
+    static const char *const names[8] = {"X", "Y", "Z", "W", "T0.X", "T0.Y", "T0.Z", "T0.W"};
+    int base = -1; /* the slot of vertex 0 of the current inline primitive */
+    for (const char *line = text; line && *line;) {
+        const char *end = strchr(line, '\n');
+        const size_t len = end ? (size_t)(end - line) : strlen(line);
+        if (len > 29 && line[0] == '0' && line[1] == 'x') {
+            const uint32_t data = (uint32_t)strtoul(line + 17, NULL, 16);
+            char body[160], attr[16];
+            unsigned n;
+            snprintf(body, sizeof(body), "%.*s", (int)(len - 29), line + 29);
+            /* LOAD_STATE_IMMEDIATE_1's "   S2: " and "   S4: " (not the
+             * samplers' "SS4: " or the maps' "TM0S2: ") */
+            if (!strncmp(body, "   S2: texcoord formats:", 24))
+                r->watched_s2 = data;
+            else if (!strncmp(body, "   S4: ", 7))
+                r->watched_s4 = data;
+            else if (strstr(body, "3DPRIMITIVE inline")) {
+                r->watched_prims++;
+                base = (int)r->watched_vertices;
+            } else if (strstr(body, "3DPRIMITIVE")) {
+                r->watched_indirect++;
+                base = -1;
+            } else if (base >= 0 && sscanf(body, " V%u.%15[^ =] =", &n, attr) == 2) {
+                const unsigned slot = (unsigned)base + n;
+                if (slot >= 16) {
+                    r->watched_overflow++;
+                } else {
+                    for (unsigned k = 0; k < 8; k++)
+                        if (!strcmp(attr, names[k])) {
+                            memcpy(&r->vertex[slot][k], &data, 4);
+                            r->vertex_mask[slot] |= 1u << k;
+                        }
+                    if (slot + 1 > r->watched_vertices)
+                        r->watched_vertices = slot + 1;
+                }
+            } else {
+                base = -1;
+            }
+        }
+        line = end ? end + 1 : NULL;
+    }
 }
 
 /* The batch object's contents as the kernel holds them, decoded. */
@@ -143,6 +210,8 @@ static void decode_batch(struct recorder *r, const struct drm_i915_gem_execbuffe
      * ", tiled" / ", tile walk" (intel_decode.c). */
     r->tiled_state += count_of(text, "tiling = X") + count_of(text, "tiling = Y") +
                       count_of(text, "tiling = fenced") + count_of(text, "tiled");
+    if (r->vertex_watch)
+        watch_vertices(r, text);
     if (r->text)
         fprintf(r->text, "==== batch %u: %u bytes, %u objects\n%s", r->exec, eb->batch_len, eb->buffer_count, text);
     if (r->raw) {
@@ -308,7 +377,7 @@ TYPE(glColor3f); TYPE(glVertex2f); TYPE(glTexCoord2f); TYPE(glGenTextures); TYPE
 TYPE(glTexImage2D); TYPE(glTexParameteri); TYPE(glEnable); TYPE(glDisable); TYPE(glReadPixels);
 TYPE(glDeleteTextures); TYPE(glGetIntegerv);
 TYPE(glDepthFunc); TYPE(glBlendFunc); TYPE(glColor4f); TYPE(glVertex3f); TYPE(glTexCoord3f); TYPE(glTexImage3D);
-TYPE(glClearDepth);
+TYPE(glClearDepth); TYPE(glPointSize); TYPE(glTexEnvi);
 
 static void *proc(const char *name) {
     void *p = cm_get_proc(name);
@@ -805,7 +874,188 @@ static void scene_3d(uint32_t pci, unsigned flags) {
     recorder_close(&r);
 }
 
-int main(void) {
+/* fx-chromeh6 part 7 (review r2 finding 2): a point sprite on i915, which
+ * hands the draw module its NIR fragment shader (i915_state.c:546) and lets
+ * draw make the sprite (i915_context.c:241 draw_enable_point_sprites):
+ * size 4 at window (20, 16), GL_COORD_REPLACE on unit 0, an 8x8 NEAREST
+ * texture of distinct texels, REPLACE. Draw's wide point stage generates
+ * the coordinate only for a fragment input its scan of the shader lists
+ * (draw_pipe_wide_point.c:252-262, draw_fs.c nir_tgsi_scan_shader); Mesa
+ * 21.3.9 compiles that scan only with draw LLVM (auxiliary/meson.build:422)
+ * and declares an empty inline otherwise, which sdk/gallium/patches/0009
+ * replaces. Both tiers: the sprite's vertices, inline in the batch, carry
+ * s and t of 0 and 1 at its corners (s = 1 on its right edge, t constant
+ * along each horizontal edge). With a
+ * rendering kernel: its 4x4 pixels show 16 distinct texels, column
+ * 2(x-18) or 2(x-18)+1 and row 2(17-y) or 2(17-y)+1 (GL 2.0 3.3.1, origin
+ * UPPER_LEFT; the pair allows draw's 1/8 pixel bias, draw_pipe_wide_point.c
+ * xbias/ybias, outside its GL mode), and the ring around them the clear.
+ * Without the scan no coordinate is generated: the corners carry whatever
+ * the vertex slot held (zeroes and uninitialised bytes on the host). */
+static uint32_t sprite_texel(unsigned i, unsigned j) {
+    return (uint32_t)(16 + 32 * i) << 16 | (uint32_t)(16 + 32 * j) << 8 | (4 * (8 * i + j));
+}
+static void sprite(uint32_t pci, unsigned flags) {
+    struct recorder r;
+    recorder_open(&r, pci, flags);
+    unsigned char *plane = calloc(WIDTH * HEIGHT, 4);
+    unsigned char *image = malloc(WIDTH * HEIGHT * 4);
+    assert(plane && image);
+    struct cm_display d = display(&r, plane);
+    unsigned fds = open_fds();
+    struct cm_context *c = cm_create(&d, NULL);
+    assert(c);
+    glGetError_t *GetError = proc("glGetError");
+    glClearColor_t *ClearColor = proc("glClearColor");
+    glClear_t *Clear = proc("glClear");
+    glBegin_t *Begin = proc("glBegin");
+    glEnd_t *End = proc("glEnd");
+    glVertex2f_t *Vertex2f = proc("glVertex2f");
+    glTexCoord2f_t *TexCoord2f = proc("glTexCoord2f");
+    glGenTextures_t *GenTextures = proc("glGenTextures");
+    glBindTexture_t *BindTexture = proc("glBindTexture");
+    glTexImage2D_t *TexImage2D = proc("glTexImage2D");
+    glTexParameteri_t *TexParameteri = proc("glTexParameteri");
+    glTexEnvi_t *TexEnvi = proc("glTexEnvi");
+    glPointSize_t *PointSize = proc("glPointSize");
+    glEnable_t *Enable = proc("glEnable");
+    glDisable_t *Disable = proc("glDisable");
+    glReadPixels_t *ReadPixels = proc("glReadPixels");
+    glDeleteTextures_t *DeleteTextures = proc("glDeleteTextures");
+
+    ClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+    Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    static unsigned char texels[8 * 8 * 4];
+    for (unsigned j = 0; j < 8; j++)
+        for (unsigned i = 0; i < 8; i++) {
+            const uint32_t t = sprite_texel(i, j);
+            unsigned char *p = texels + (j * 8 + i) * 4;
+            p[0] = (unsigned char)(t >> 16);
+            p[1] = (unsigned char)(t >> 8);
+            p[2] = (unsigned char)t;
+            p[3] = 255;
+        }
+    GLuint texture = 0;
+    GenTextures(1, &texture);
+    BindTexture(GL_TEXTURE_2D, texture);
+    TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 8, 8, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+    TexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    Enable(GL_TEXTURE_2D);
+    Enable(GL_POINT_SPRITE);
+    TexEnvi(GL_POINT_SPRITE, GL_COORD_REPLACE, GL_TRUE);
+    PointSize(4.0f);
+    r.vertex_watch = 1;
+    Begin(GL_POINTS);
+    TexCoord2f(0.0f, 0.0f);
+    Vertex2f(20.0f / (WIDTH / 2) - 1.0f, 16.0f / (HEIGHT / 2) - 1.0f); /* window (20, 16): a pixel corner */
+    End();
+    Disable(GL_POINT_SPRITE);
+    Disable(GL_TEXTURE_2D);
+    ReadPixels(0, 0, WIDTH, HEIGHT, GL_BGRA, GL_UNSIGNED_BYTE, image);
+    assert(GetError() == GL_NO_ERROR);
+    r.vertex_watch = 0;
+
+    /* The vertices: XYZW (a texture coordinate is read, i915_state_derived.c
+     * needW) and coordinate set 0 as 4D, no other set (S2, i915_reg.h:
+     * 326-333); draw's two triangles of the square, inline, every vertex
+     * with its X, Y and T0 dwords. */
+    if (r.watched_indirect || r.watched_overflow || !r.watched_prims || r.watched_vertices != 6) {
+        fprintf(stderr, "sprite %04x: %u inline and %u indirect primitives, %u vertices (%u beyond 16)\n", pci,
+                r.watched_prims, r.watched_indirect, r.watched_vertices, r.watched_overflow);
+        abort();
+    }
+    const uint32_t s4 = r.watched_s4, s2 = r.watched_s2;
+    assert((s4 & (7u << 6)) == (2u << 6));                    /* S4_VFMT_XYZW */
+    assert((s2 & 0xfu) == 0x2u && (s2 >> 4) == 0x0fffffffu);  /* TEXCOORDFMT_4D, the rest NOT_PRESENT */
+    for (unsigned v = 0; v < 6; v++)
+        assert(r.vertex_mask[v] == 0xffu);
+    float xmin = r.vertex[0][0], xmax = xmin, ymin = r.vertex[0][1], ymax = ymin;
+    for (unsigned v = 1; v < 6; v++) {
+        xmin = r.vertex[v][0] < xmin ? r.vertex[v][0] : xmin;
+        xmax = r.vertex[v][0] > xmax ? r.vertex[v][0] : xmax;
+        ymin = r.vertex[v][1] < ymin ? r.vertex[v][1] : ymin;
+        ymax = r.vertex[v][1] > ymax ? r.vertex[v][1] : ymax;
+    }
+    assert(xmax - xmin == 4.0f && ymax - ymin == 4.0f);       /* the size-4 square */
+    unsigned corners = 0;
+    int t_at_ymin = -1;
+    for (unsigned v = 0; v < 6; v++) {
+        const float *q = r.vertex[v], s = q[4], t = q[5];
+        assert(q[0] == xmin || q[0] == xmax);
+        assert(q[1] == ymin || q[1] == ymax);
+        if (!((s == 0.0f || s == 1.0f) && (t == 0.0f || t == 1.0f) && (s == 1.0f) == (q[0] == xmax))) {
+            fprintf(stderr, "sprite %04x: vertex %u at (%g, %g) has texture coordinate (%g, %g): no generated "
+                    "sprite coordinate\n", pci, v, q[0], q[1], s, t);
+            abort();
+        }
+        if (q[1] == ymin) {
+            assert(t_at_ymin < 0 || t_at_ymin == (int)t);
+            t_at_ymin = (int)t;
+        } else {
+            assert(t_at_ymin < 0 || t_at_ymin != (int)t);
+        }
+        corners |= 1u << ((unsigned)s * 2 + (unsigned)t);
+    }
+    assert(corners == 0xf);
+    unsigned checked = 0;
+    if (r.kernel.renders) {
+        unsigned seen[64] = {0};
+        for (unsigned y = 12; y < 20; y++)
+            for (unsigned x = 16; x < 24; x++, checked++) {
+                const uint32_t have = pixel(image, x, y);
+                const bool in = x >= 18 && x <= 21 && y >= 14 && y <= 17;
+                bool ok = !in && have == 0x0000ff;
+                for (unsigned di = 0; in && di < 2 && !ok; di++)
+                    for (unsigned dj = 0; dj < 2 && !ok; dj++) {
+                        const unsigned i = 2 * (x - 18) + di, j = 2 * (17 - y) + dj;
+                        if (have == sprite_texel(i, j)) {
+                            ok = true;
+                            seen[j * 8 + i]++;
+                        }
+                    }
+                if (!ok) {
+                    fprintf(stderr, "sprite %04x: pixel (%u, %u) %06x: not %s\n", pci, x, y, have,
+                            in ? "its texel" : "the clear colour");
+                    abort();
+                }
+            }
+        unsigned distinct = 0;
+        for (unsigned k = 0; k < 64; k++)
+            distinct += seen[k] == 1;
+        assert(distinct == 16);
+    }
+    DeleteTextures(1, &texture);
+    int e = cm_swap(c);
+    assert(e == 0 && GetError() == GL_NO_ERROR);
+    cm_destroy(c);
+    client_rules(&r);
+    tiling_rules(&r);
+    assert(r.create == r.close);
+    assert(!r.kernel.live_objects || r.kernel.live_objects(r.kernel.ctx) == 0);
+    assert(open_fds() == fds);
+    printf("  sprite %04x: %u inline primitives of %u vertices in the batch (XYZW, T0 4D): s and t 0/1 at the "
+           "four corners of the size-4 square, s = 1 on its right edge; %u pixels checked%s\n", pci,
+           r.watched_prims, r.watched_vertices, checked,
+           r.kernel.renders ? " (16 distinct texels in the square, the clear around it)" : " (none: the stub "
+           "renders nothing)");
+    free(plane);
+    free(image);
+    recorder_close(&r);
+}
+
+int main(int argc, char **argv) {
+    if (argc > 1) {   /* fx-chromeh6 part 7: one scene (test_gallium_i915.py --control-0009) */
+        if (strcmp(argv[1], "sprite")) {
+            fprintf(stderr, "usage: %s [sprite]\n", argv[0]);
+            return 2;
+        }
+        sprite(0x2582, 0);
+        cm_platform_shutdown();
+        printf("PASS gallium_i915_test sprite\n");
+        return 0;
+    }
     printf("gallium i915 (Mesa 21.3.9 i915 + i915/drm winsys + libdrm_intel 2.4.110 through cm_*):\n");
     for (unsigned i = 0; i < sizeof(chips) / sizeof(chips[0]); i++)
         chip_case(&chips[i]);
@@ -818,6 +1068,7 @@ int main(void) {
     scene(0x2772, 0);                              /* 945G: the i945 texture layout */
     scene(0x2582, GALLIUM_I915_KERNEL_NO_PRESENT); /* CPU read-back present */
     scene_3d(0x2582, 0);                           /* round 5: the i915 cube/volume layouts */
+    sprite(0x2582, 0);                             /* fx-chromeh6 part 7: draw's NIR fragment scan */
     /* Round 5: the production gen3 platform (intel2d/i915_platform.c) on
      * the end-to-end kernel: the 945GME with the i945 layouts, the 945G
      * with the frame present into the scanout. */

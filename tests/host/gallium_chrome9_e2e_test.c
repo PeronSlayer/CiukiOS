@@ -55,8 +55,12 @@
  * and "proxy" (part 6, review r1 finding 4) the core patches 0002-0007 the
  * Chrome9 driver relies on, each by the stream or answer its patch changes
  * (test_gallium_chrome9_e2e.py --controls reverts each and must see the
- * check fail). Every presented pixel also equals the client's colour
- * object, read under the driver's CPU access rule. */
+ * check fail); (part 7, review r2 findings 1 and 5) "sincos-glsl" the GLSL
+ * path that hands 0005's lower_sincos rule a constant argument, and "pack"
+ * a texture coordinate built from lanes of two varyings, which the driver's
+ * varying packer (chrome9_fs_pack_varyings) must regroup into one. Every
+ * presented pixel also equals the client's colour object, read under the
+ * driver's CPU access rule. */
 #define CHROME9_OWNER_TEST_NO_MAIN
 #include "chrome9_owner_test.c"
 #include "ciuki_gallium.h"
@@ -489,6 +493,7 @@ static void (*glGetProgramInfoLog_)(unsigned, int, int *, char *);
 static void (*glUseProgram_)(unsigned);
 static int (*glGetUniformLocation_)(unsigned, const char *);
 static void (*glUniform1i_)(int, int);
+static void (*glUniform1f_)(int, float);
 static void (*glUniform4f_)(int, float, float, float, float);
 static void (*glVertexAttribPointer_)(unsigned, int, GLenum_, unsigned char, int, const void *);
 static void (*glEnableVertexAttribArray_)(unsigned);
@@ -524,7 +529,7 @@ static void load_gl(void)
     L(glBindAttribLocation_, "glBindAttribLocation"); L(glLinkProgram_, "glLinkProgram");
     L(glGetProgramiv_, "glGetProgramiv"); L(glGetProgramInfoLog_, "glGetProgramInfoLog");
     L(glUseProgram_, "glUseProgram"); L(glGetUniformLocation_, "glGetUniformLocation"); L(glUniform1i_, "glUniform1i");
-    L(glUniform4f_, "glUniform4f");
+    L(glUniform1f_, "glUniform1f"); L(glUniform4f_, "glUniform4f");
     L(glVertexAttribPointer_, "glVertexAttribPointer"); L(glEnableVertexAttribArray_, "glEnableVertexAttribArray");
     L(glDrawArrays_, "glDrawArrays"); L(glDeleteShader_, "glDeleteShader"); L(glDeleteProgram_, "glDeleteProgram");
     L(glPointSize_, "glPointSize"); L(glLineWidth_, "glLineWidth"); L(glMatrixMode_, "glMatrixMode");
@@ -670,13 +675,76 @@ static unsigned e2e_shader(GLenum_ kind, const char *source)
     return sh;
 }
 
+static unsigned e2e_program(const char *vs_source, const char *fs_source)
+{
+    unsigned vs = e2e_shader(GL_VERTEX_SHADER, vs_source), fs = e2e_shader(GL_FRAGMENT_SHADER, fs_source);
+    int ok = 0;
+    char log[512] = "";
+    unsigned program = glCreateProgram_();
+    CHECK(program);
+    glAttachShader_(program, vs);
+    glAttachShader_(program, fs);
+    glBindAttribLocation_(program, 0, "position");
+    glBindAttribLocation_(program, 1, "texcoord");
+    glLinkProgram_(program);
+    glGetProgramiv_(program, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        glGetProgramInfoLog_(program, (int)sizeof(log), NULL, log);
+        fprintf(stderr, "program: %s\n", log);
+    }
+    CHECK(ok);
+    glDeleteShader_(vs);
+    glDeleteShader_(fs);
+    return program;
+}
+
+/* fx-chromeh6 part 7 (review r2 finding 1): core patch 0005 on the GLSL
+ * path. GLSL IR keeps the non-constant ?: as an if around a conditional
+ * temporary (21.3.9 ast_to_hir.cpp:1909-1943) inside the if on the same
+ * condition; in st_nir_opts (st_glsl_to_nir.cpp:286-301) nir_opt_if's
+ * condition-use evaluation rewrites the inner condition to true and
+ * nir_opt_dead_cf removes the other branch, so fsin of the constant 0.5
+ * reaches the first nir_opt_algebraic, where lower_sincos (Chrome9 sets
+ * it, chrome9_screen.c:437) would replace it with its polynomial unless
+ * 0005 restricts the rule to non-constant arguments. */
+static const char e2e_sincos_vs[] =
+    "void main() { gl_Position = gl_Vertex; }\n";
+static const char e2e_sincos_fs[] =
+    "uniform float u;\n"
+    "void main() {\n"
+    "  bool b = u > 0.0;\n"
+    "  float a = 0.25;\n"
+    "  if (b) a = sin(b ? 0.5 : 0.75);\n"
+    "  gl_FragColor = vec4(a, 0.0, 0.0, 1.0);\n"
+    "}\n";
+/* fx-chromeh6 part 7 (review r2 finding 5): the varying packer. This
+ * driver disables the linker's varying packing (1 texture indirection,
+ * chrome9_screen.c:557, and no stream output, so no transform feedback:
+ * 21.3.9 st_extensions.c:1534-1541), so a and b each take a varying; the sample
+ * coordinate vec2(a.x, b.x) straddles both, and chrome9_fs_pack_varyings
+ * (upstream chrome9_context.c:9038-9250) regroups its two lanes from lane X
+ * of one empty varying, so the TEX reads that varying's .xy as is. */
+static const char e2e_pack_vs[] =
+    "varying vec2 a, b;\n"
+    "void main() {\n"
+    "  gl_Position = gl_Vertex;\n"
+    "  a = gl_MultiTexCoord0.xy;\n"
+    "  b = gl_MultiTexCoord0.yx;\n"
+    "}\n";
+static const char e2e_pack_fs[] =
+    "uniform sampler2D s;\n"
+    "varying vec2 a, b;\n"
+    "void main() { gl_FragColor = texture2D(s, vec2(a.x, b.x)); }\n";
+
 /* ---- scenarios ---------------------------------------------------------------------- */
 enum { EW = 64, EH = 48, PLANE_PITCH = EW * 4 + 64, PLANE_FRONT = 4096 };
 static uint32_t texel(unsigned x, unsigned y) { return 0xff000000u | (pattern(x, y, 7) & 0xffffffu); }
 
 enum e2e_mode { E2E_CLEAR, E2E_TEXTURE, E2E_TEXTURE_FF, E2E_FLOW, E2E_UNIFORM,
                 /* fx-chromeh6 part 6 (finding 4): the shared core patches 0002-0007 */
-                E2E_POINT, E2E_SPRITE, E2E_LINE, E2E_CLIP, E2E_SINCOS, E2E_PROXY };
+                E2E_POINT, E2E_SPRITE, E2E_LINE, E2E_CLIP, E2E_SINCOS, E2E_PROXY,
+                /* fx-chromeh6 part 7 (review r2 findings 1 and 5) */
+                E2E_SINCOS_GLSL, E2E_PACK };
 #define E2E_GRAY 0x404040u   /* the core scenarios' clear colour 0.25 (63.75 rounds to 64) */
 
 /* fx-chromeh6 part 6 (finding 2): the colour the GL rules give for the
@@ -769,6 +837,17 @@ static bool e2e_expected(enum e2e_mode mode, unsigned x, unsigned y, uint32_t *w
         *want = E2E_GRAY;
         *tolerance = 1;
         return true;
+    case E2E_SINCOS_GLSL:
+        /* e2e_sincos_fs with u = 1.0: a = sin(0.5) over the window */
+        *want = e2e_rgb(sinf(0.5f), 0.0, 0.0);
+        *tolerance = 1;
+        return true;
+    case E2E_PACK:
+        /* e2e_pack_fs samples at vec2(a.x, b.x) = the texture coordinate:
+         * the quad's (s, t) at the pixel centre into the 8x8 NEAREST
+         * texture, texel (floor(8 s), floor(8 t)) = (x / 8, gy / 6) */
+        *want = texel(x / 8, gy / 6) & 0xffffffu;
+        return true;
     default:
         return false;
     }
@@ -779,7 +858,7 @@ static bool e2e_expected(enum e2e_mode mode, unsigned x, unsigned y, uint32_t *w
  * PATCHES.md), each drawn so the patched and the unpatched core give
  * different pixels or answers. */
 struct e2e_core {
-    unsigned tex, program;
+    unsigned tex, program, glsl;   /* program: the ARB program; glsl: a GLSL program object */
     /* E2E_PROXY: GL_TEXTURE_WIDTH of the proxy queries and the errors */
     int proxy_2d, proxy_2d24, proxy_big, proxy_color;
     unsigned real_error;
@@ -911,6 +990,48 @@ static void e2e_core_draw(enum e2e_mode mode, struct e2e_core *core)
         core->real_error = glGetError_();
         fprintf(stderr, "proxy: 2D Z16 64 %d, 2D Z24 64 %d, 2D Z16 2048 %d, colour %d; real 2D Z16 error %#x\n",
                 core->proxy_2d, core->proxy_2d24, core->proxy_big, core->proxy_color, core->real_error);
+        break;
+    }
+    case E2E_SINCOS_GLSL: {
+        int u;
+        glMatrixMode_(GL_PROJECTION);
+        glLoadIdentity_();
+        glMatrixMode_(GL_MODELVIEW);
+        core->glsl = e2e_program(e2e_sincos_vs, e2e_sincos_fs);
+        glUseProgram_(core->glsl);
+        u = glGetUniformLocation_(core->glsl, "u");
+        CHECK(u >= 0);
+        glUniform1f_(u, 1.0f);
+        e2e_quad(1, 1, 1);
+        glUseProgram_(0);
+        break;
+    }
+    case E2E_PACK: {
+        /* the sprite scenario's 8x8 NEAREST texture over the window */
+        uint32_t texels[64];
+        int sampler;
+        for (unsigned y = 0; y < 8; y++)
+            for (unsigned x = 0; x < 8; x++) texels[y * 8 + x] = texel(x, y);
+        glGenTextures_(1, &core->tex);
+        glBindTexture_(GL_TEXTURE_2D, core->tex);
+        glTexImage2D_(GL_TEXTURE_2D, 0, (int)GL_RGBA8, 8, 8, 0, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, texels);
+        glTexParameteri_(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (int)GL_NEAREST);
+        glTexParameteri_(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (int)GL_NEAREST);
+        glMatrixMode_(GL_PROJECTION);
+        glLoadIdentity_();
+        glMatrixMode_(GL_MODELVIEW);
+        core->glsl = e2e_program(e2e_pack_vs, e2e_pack_fs);
+        glUseProgram_(core->glsl);
+        sampler = glGetUniformLocation_(core->glsl, "s");
+        CHECK(sampler >= 0);
+        glUniform1i_(sampler, 0);
+        glBegin_(GL_QUADS);
+        glTexCoord2f_(0, 0); glVertex2f_(-1, -1);
+        glTexCoord2f_(1, 0); glVertex2f_(1, -1);
+        glTexCoord2f_(1, 1); glVertex2f_(1, 1);
+        glTexCoord2f_(0, 1); glVertex2f_(-1, 1);
+        glEnd_();
+        glUseProgram_(0);
         break;
     }
     default:
@@ -1087,6 +1208,8 @@ static unsigned e2e_flow_mutants(unsigned *tried)
     return refused;
 }
 
+static unsigned e2e_pack_varying;   /* E2E_PACK: the varying the packed coordinate lies in */
+
 /* The fractional 16.16 part of a vertex coordinate. */
 static unsigned e2e_frac(int32_t v) { return (unsigned)v & 0xffffu; }
 
@@ -1164,6 +1287,58 @@ static void e2e_core_check(enum e2e_mode mode, const struct e2e_core *core)
                 cos_seen |= !memcmp(&d->constants[c][l], &cv, 4);
             }
         CHECK(sin_seen && cos_seen);
+        break;
+    }
+    case E2E_SINCOS_GLSL: {
+        /* 0005 on the GLSL path: fsin of the constant 0.5 folded exactly,
+         * a constant lane bit-equal to sinf(0.5) (unpatched, lower_sincos
+         * replaces it with its polynomial, whose folded value differs) */
+        const float sv = sinf(0.5f);
+        bool sin_seen = false;
+        for (unsigned c = 0; c < d->f.constant_count; c++)
+            for (unsigned l = 0; l < 4; l++) sin_seen |= !memcmp(&d->constants[c][l], &sv, 4);
+        if (!sin_seen) {
+            fprintf(stderr, "sincos-glsl: no constant lane holds sinf(0.5) = %.9g bit for bit\n", sv);
+            e2e_dump_program(d->code, d->f.instruction_count, (const uint32_t (*)[4])d->constants,
+                             d->f.constant_count);
+        }
+        CHECK(sin_seen);
+        break;
+    }
+    case E2E_PACK: {
+        /* the packer: the coordinate's two lanes regrouped into one
+         * varying, read by the TEX as is (the program's first
+         * instruction: nothing builds the coordinate), its sample moved to
+         * the colour; the vertices carry (s, t) in that varying's .xy */
+        const struct drm_chrome9_fragment_instruction *c = d->code;
+        const bool shape = d->f.instruction_count == 2 && c[0].op == DRM_CHROME9_FRAGMENT_OP_TEX && !c[0].sampler &&
+                           !c[0].flags && c[0].src[0].file == DRM_CHROME9_FRAGMENT_FILE_VARYING &&
+                           !c[0].src[0].modifier && c[0].src[0].index < DRM_CHROME9_FRAGMENT_MAX_VARYINGS &&
+                           c[0].src[0].swizzle[0] == DRM_CHROME9_FRAGMENT_SWIZZLE_X &&
+                           c[0].src[0].swizzle[1] == DRM_CHROME9_FRAGMENT_SWIZZLE_Y &&
+                           c[0].dst.file == DRM_CHROME9_FRAGMENT_DEST_TEMP &&
+                           c[1].op == DRM_CHROME9_FRAGMENT_OP_MOV && c[1].dst.file == DRM_CHROME9_FRAGMENT_DEST_COLOR &&
+                           c[1].dst.writemask == 0xf && e2e_is_temp(&c[1].src[0], c[0].dst.index, true);
+        if (!shape) {
+            fprintf(stderr, "pack: the TEX coordinate is not one VARYING .xy read by the first instruction\n");
+            e2e_dump_program(d->code, d->f.instruction_count, (const uint32_t (*)[4])d->constants,
+                             d->f.constant_count);
+        }
+        CHECK(shape);
+        CHECK_EQ(d->f.texture_count, 1);
+        e2e_pack_varying = c[0].src[0].index;
+        for (unsigned v = 0; v < d->f.triangle_count * 3; v++) {
+            const double x = d->vertices[v].x_16_16 / 65536.0, y = d->vertices[v].y_16_16 / 65536.0;
+            float s, t;
+            memcpy(&s, &d->vertices[v].varying[e2e_pack_varying][0], 4);
+            memcpy(&t, &d->vertices[v].varying[e2e_pack_varying][1], 4);
+            /* corners at the window's edges (the driver's half-pixel
+             * shift: -0.5), s from the left, t from the bottom row */
+            CHECK((s == 0.0f || s == 1.0f) && (t == 0.0f || t == 1.0f));
+            CHECK_EQ(s == 1.0f, x > EW / 2.0);
+            CHECK_EQ(t == 1.0f, y < EH / 2.0);
+        }
+        CHECK_EQ(e2e_drawn[e2e_eval_draws - 1].pixels, EW * EH);
         break;
     }
     case E2E_PROXY:
@@ -1279,25 +1454,8 @@ static void e2e_scenario(const char *name, enum e2e_mode mode, bool kernel_prese
              * program), two triangles */
             static const float quad[6][4] = { { -1, -1, 0, 0 }, { 1, -1, 1, 0 }, { 1, 1, 1, 1 },
                                               { -1, -1, 0, 0 }, { 1, 1, 1, 1 }, { -1, 1, 0, 1 } };
-            unsigned vs = e2e_shader(GL_VERTEX_SHADER, flow || uniform ? e2e_flow_vs : e2e_vs),
-                     fs = e2e_shader(GL_FRAGMENT_SHADER, uniform ? e2e_uniform_fs : flow ? e2e_flow_fs : e2e_fs);
-            int ok = 0;
-            char log[512] = "";
-            program = glCreateProgram_();
-            CHECK(program);
-            glAttachShader_(program, vs);
-            glAttachShader_(program, fs);
-            glBindAttribLocation_(program, 0, "position");
-            glBindAttribLocation_(program, 1, "texcoord");
-            glLinkProgram_(program);
-            glGetProgramiv_(program, GL_LINK_STATUS, &ok);
-            if (!ok) {
-                glGetProgramInfoLog_(program, (int)sizeof(log), NULL, log);
-                fprintf(stderr, "program: %s\n", log);
-            }
-            CHECK(ok);
-            glDeleteShader_(vs);
-            glDeleteShader_(fs);
+            program = e2e_program(flow || uniform ? e2e_flow_vs : e2e_vs,
+                                  uniform ? e2e_uniform_fs : flow ? e2e_flow_fs : e2e_fs);
             glUseProgram_(program);
             glUniform1i_(glGetUniformLocation_(program, "sampler"), 0);
             if (flow || uniform) {
@@ -1573,6 +1731,7 @@ static void e2e_scenario(const char *name, enum e2e_mode mode, bool kernel_prese
     if (tex) glDeleteTextures_(1, &tex);
     if (core.tex) glDeleteTextures_(1, &core.tex);
     if (core.program) glDeleteProgramsARB_(1, &core.program);
+    if (core.glsl) glDeleteProgram_(core.glsl);
     free(texels);
     cm_destroy(ctx);
     cm_platform_shutdown();
@@ -1626,6 +1785,14 @@ static void e2e_scenario(const char *name, enum e2e_mode mode, bool kernel_prese
         snprintf(claim, sizeof(claim), "SIN/COS of literal constants folded exactly: the program only moves "
                  "constants holding sinf(0.5) and cosf(1.25) bit for bit (the 21.3.9 state tracker folds them "
                  "before its NIR lowering, with or without 0005)");
+    else if (mode == E2E_SINCOS_GLSL)
+        snprintf(claim, sizeof(claim), "0005 on the GLSL path: sin(b ? 0.5 : 0.75) under if (b), the inner "
+                 "condition evaluated by nir_opt_if and the dead branch removed before the first "
+                 "nir_opt_algebraic, folded exactly (a constant lane holds sinf(0.5) bit for bit)");
+    else if (mode == E2E_PACK)
+        snprintf(claim, sizeof(claim), "the varying packer: vec2(a.x, b.x) from two varyings regrouped into "
+                 "VARYING %u .xy, read by the first instruction, a TEX moved to the colour, with (s, t) at the "
+                 "quad's corners", e2e_pack_varying);
     else
         snprintf(claim, sizeof(claim), "proxy answers 2D Z16 64x64 %d, 2D Z24 64x64 %d, 2D Z16 2048x2048 %d, "
                  "colour 64x64 %d, and the real Z16 TexImage error %#x (GL_OUT_OF_MEMORY): without the llvmpipe "
@@ -1645,6 +1812,8 @@ static void e2e_scenario(const char *name, enum e2e_mode mode, bool kernel_prese
              : mode == E2E_CLIP    ? "the red, green and blue quadrants the two planes leave"
              : mode == E2E_SINCOS  ? "(sin 0.5, cos 1.25, 0), within 1"
              : mode == E2E_PROXY   ? "the clear"
+             : mode == E2E_SINCOS_GLSL ? "(sin 0.5, 0, 0), within 1"
+             : mode == E2E_PACK    ? "the texels (x / 8, gy / 6) of the 8x8 texture, exactly"
                                    : "the texels, exactly");
     printf("PASS e2e-%s: Mesa 26.2.2 Chrome9 driver on the CiukiOS Gallium 21.3.9 core (%s) and the Chrome9 module "
            "bound by the display owner: %u kernel requests to create the screen and context, %u for the frame "
@@ -1663,7 +1832,7 @@ int main(int argc, char **argv)
 {
     if (argc < 2) {
         fprintf(stderr, "usage: %s clear|texture|texture-readback|texture-ff|window|flow|uniform-zw|point|sprite|"
-                "line|clip|sincos|proxy\n", argv[0]);
+                "line|clip|sincos|proxy|sincos-glsl|pack\n", argv[0]);
         return 2;
     }
     verbose = getenv("E2E_VERBOSE") != NULL;
@@ -1682,6 +1851,8 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "clip")) e2e_scenario("clip", E2E_CLIP, true, false);
     else if (!strcmp(argv[1], "sincos")) e2e_scenario("sincos", E2E_SINCOS, true, false);
     else if (!strcmp(argv[1], "proxy")) e2e_scenario("proxy", E2E_PROXY, true, false);
+    else if (!strcmp(argv[1], "sincos-glsl")) e2e_scenario("sincos-glsl", E2E_SINCOS_GLSL, true, false);
+    else if (!strcmp(argv[1], "pack")) e2e_scenario("pack", E2E_PACK, true, false);
     else { fprintf(stderr, "unknown scenario %s\n", argv[1]); return 2; }
     CHECK_EQ(M.shadow_live, 0);
     free(M.shadow);

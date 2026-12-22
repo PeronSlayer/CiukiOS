@@ -1003,26 +1003,6 @@ const struct pipe_caps *chrome9_screen_caps(struct pipe_screen *screen);
  * draw_pipe_wide_point.c and leaves the vendored header unchanged. */
 struct draw_context;
 void draw_wide_point_gl(struct draw_context *draw, bool gl);
-/* Upstream builds the draw module with LLVM (via-chrome9 README.md:63-64,
- * -Dllvm=enabled), where draw_create_fragment_shader scans a NIR fragment
- * shader with nir_tgsi_scan_shader (draw_fs.c; upstream
- * patches/mesa-draw-fs-texcoord.patch passes the screen's tgsi_texcoord cap,
- * as sdk/gallium/patches/0004 does). Upstream compiles that scan only with
- * draw LLVM (21.3.9 and 26.2.2 nir_to_tgsi_info.h: an empty inline
- * otherwise), and this build has none, so the wide point, clip, flat shade
- * and unfilled stages would see a fragment shader without inputs: no sprite
- * coordinate is generated (fx-chromeh6 part 6, sprite scenario). The
- * driver's call binds to chrome9_draw_create_fragment_shader
- * (chrome9_compat.c), which adds the scan with 21.3.9's nir_to_tgsi_info.c
- * compiled into libchrome9 as chrome9_nir_tgsi_scan_shader
- * (sdk/gallium/chrome9/patches/nir21/nir_to_tgsi_info.c.patch). */
-#include "draw/draw_context.h"
-struct tgsi_shader_info;
-void chrome9_nir_tgsi_scan_shader(const struct nir_shader *nir, struct tgsi_shader_info *info,
-                                  bool need_texcoord);
-struct draw_fragment_shader *chrome9_draw_create_fragment_shader(struct draw_context *draw,
-                                                                 const struct pipe_shader_state *shader);
-#define draw_create_fragment_shader(draw, shader) chrome9_draw_create_fragment_shader((draw), (shader))
 
 /* 26.2.2 util/u_upload_mgr.c:331-345 u_upload_data_ref: 21.3.9's
  * u_upload_data already returns a referenced buffer (u_upload_mgr.c

@@ -239,8 +239,35 @@ PATCHES = {'src:src/mesa/state_tracker/st_glsl_to_tgsi.cpp': ('0001-st-glsl-to-t
            # cg_family.proxy_depth_level0); st_TestProxyTexImage unchanged
            'src:src/mesa/state_tracker/st_cb_texture.c': ('0007-st-proxy-depth-teximage-level-zero.patch',),
            # the 26.2.2 varying slots for a finalize_nir driver (Chrome9)
-           'src:src/mesa/state_tracker/st_glsl_to_nir.cpp': ('0008-st-finalize-nir-unshifted-varying-slots.patch',)}
+           'src:src/mesa/state_tracker/st_glsl_to_nir.cpp': ('0008-st-finalize-nir-unshifted-varying-slots.patch',),
+           # fx-chromeh6 part 7 (review r2 finding 2): a header, see HEADER_PATCHES
+           'src:src/gallium/auxiliary/nir/nir_to_tgsi_info.h': ('0009-gallium-nir-tgsi-scan-without-draw-llvm.patch',)}
 PATCHED = ROOT / 'build/external/mesa-21.3.9-ciuki'
+
+# fx-chromeh6 part 7 (review r2 finding 2, core patch 0009): a listed change
+# to an upstream header. patched() materializes it in PATCHED as it does a
+# unit; every manifest unit that includes the header (HEADER_PATCHES: the
+# header and its includers, checked against every unit's #include lines by
+# tests/host/test_gallium_core.py check_header_patches) is compiled with
+# -include of the patched copy first, in every profile and tier, so the
+# header's include guard keeps the vendored copy out whichever directory the
+# unit includes it from (nir_to_tgsi_info.c includes it from its own
+# directory, which the compiler searches before any -I or -iquote). 0009
+# makes nir_tgsi_scan_shader a real declaration, and its definition,
+# nir_to_tgsi_info.c, is a libgallium unit (derive_manifest.py DEVIATIONS).
+HEADER_PATCHES = {'src:src/gallium/auxiliary/nir/nir_to_tgsi_info.h': (
+    'src:src/gallium/auxiliary/draw/draw_fs.c', 'src:src/gallium/auxiliary/draw/draw_gs.c',
+    'src:src/gallium/auxiliary/draw/draw_tess.c', 'src:src/gallium/auxiliary/nir/nir_to_tgsi_info.c')}
+
+
+def header_forced(src):
+    """-include of the patched copy of every listed header the unit `src`
+    includes (HEADER_PATCHES)."""
+    out = []
+    for header, units in HEADER_PATCHES.items():
+        if src in units:
+            out += ['-include', str(patched(header))]
+    return out
 
 
 def manifest():
@@ -450,8 +477,8 @@ def _source(ref, gen):
 
 
 def patched(ref):
-    """The patched copy of a vendored unit (PATCHES), rebuilt when the vendored
-    file or a patch changes."""
+    """The patched copy of a vendored unit or header (PATCHES), rebuilt when
+    the vendored file or a patch changes."""
     rel = ref.split(':', 1)[1]
     src = MESA / rel
     patches = [HERE / 'patches' / n for n in PATCHES[ref]]
@@ -519,8 +546,8 @@ def unit_commands(folder, profile='host', sanitize=False, m=None, family='softpi
                     path = patched(src)
                 obj = folder / 'obj' / lib / (src.split(':', 1)[1].replace('/', '_') + '.o')
                 unit = UNIT_SANITIZE.get(src, []) + LIBRARY_SANITIZE.get(lib, []) if sanitize else []
-                cmd = [_toolchain(g['lang']), *flags, *unit, *config, *g['defines'], *extra, *quote, *includes,
-                       '-MMD', '-MF', str(obj.with_suffix('.d')), '-c', str(path), '-o', str(obj)]
+                cmd = [_toolchain(g['lang']), *flags, *unit, *config, *g['defines'], *extra, *header_forced(src),
+                       *quote, *includes, '-MMD', '-MF', str(obj.with_suffix('.d')), '-c', str(path), '-o', str(obj)]
                 out.append((lib, obj, cmd, path))
     # libdrm_radeon (LIBDRM_RADEON) is a host-module input: the profile
     # modules leave the r300 family out until its lane adds its module
@@ -678,14 +705,11 @@ def libdrm_nouveau_commands(folder, sanitize=False, profile='host', m=None):
 # driver's nir_opt_if(nir, 0) binds (mesa26.h) to chrome9_nir_opt_if, a second
 # copy of 21.3.9's nir_opt_if.c (CHROME9_NIR21, patched by patches/nir21/ into
 # build/external/mesa-21.3.9-nir-chrome9) without the loop terminator and
-# last-continue rewrites, as 26.2.2's pass. Part 6 (sprite scenario): the
-# driver's draw_create_fragment_shader binds (mesa26.h) to a wrapper that also
-# scans the NIR fragment shader with chrome9_nir_tgsi_scan_shader, 21.3.9's
-# nir_to_tgsi_info.c renamed. Upstream builds that file only with draw LLVM
-# (src/gallium/auxiliary/meson.build:422 in 21.3.9, the via-chrome9 README
-# builds -Dllvm=enabled); without it nir_to_tgsi_info.h makes the scan an empty
-# inline and the draw module never learns the fragment inputs. The 21.3.9
-# units are compiled without the forced 26.2.2 headers.
+# last-continue rewrites, as 26.2.2's pass; the 21.3.9 unit is compiled
+# without the forced 26.2.2 headers. (Part 6's Chrome9-only draw scan wrapper
+# and its nir_to_tgsi_info.c copy are gone since part 7, review r2 finding 2:
+# the shared core scans every driver's NIR fragment shader, core patch 0009
+# and HEADER_PATCHES above.)
 CHROME9_UPSTREAM = ROOT / 'third_party/via-chrome9-f27a5925'
 CHROME9_DRIVER = CHROME9_UPSTREAM / 'mesa/src/gallium/drivers/chrome9'
 CHROME9_SDK = HERE / 'chrome9'
@@ -699,7 +723,7 @@ CHROME9_UNITS = ('chrome9_context.c', 'chrome9_draw.c', 'chrome9_drm.c', 'chrome
                  'chrome9_tcl.c', 'chrome9_tex_lower.c', 'chrome9_vs_texture.c')
 CHROME9_NIR26 = ('src/compiler/nir/nir_opt_loop.c', 'src/compiler/nir/nir_opt_peephole_select.c',
                  'src/compiler/nir/nir_lower_tex_shadow.c', 'src/compiler/nir/nir_opt_shrink_vectors.c')
-CHROME9_NIR21 = ('src/compiler/nir/nir_opt_if.c', 'src/gallium/auxiliary/nir/nir_to_tgsi_info.c')
+CHROME9_NIR21 = ('src/compiler/nir/nir_opt_if.c',)
 CHROME9_COMPAT = ('chrome9_compat.c', 'chrome9_nir26.c')
 CHROME9_INCLUDES = ('gen:include', 'src:include', 'gen:src', 'src:src', 'src:src/gallium/include',
                     'gen:src/gallium/auxiliary', 'src:src/gallium/auxiliary', 'src:src/gallium/drivers',
@@ -761,9 +785,9 @@ def chrome9_nir21_tree():
 
 def chrome9_commands(folder, sanitize=False, profile='host', m=None):
     """[(library, object, argv, source)] for libchrome9: the back-ported
-    driver units, the four 26.2.2 NIR passes, the 21.3.9 nir_opt_if and
-    nir_to_tgsi_info copies (part 6) and the compatibility units, as one
-    library (upstream's libchrome9 plus what it needs of 26.2.2)."""
+    driver units, the four 26.2.2 NIR passes, the 21.3.9 nir_opt_if copy
+    (part 6) and the compatibility units, as one library (upstream's
+    libchrome9 plus what it needs of 26.2.2)."""
     m = m or manifest()
     folder = Path(folder).resolve()
     gen = folder / 'gen'

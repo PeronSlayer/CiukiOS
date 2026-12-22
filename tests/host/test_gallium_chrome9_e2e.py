@@ -32,7 +32,10 @@ and varyings checked, and one-step mutants of it refused by the same check), (pa
 constant read checked by value, and (part 6, review r1 finding 4) a wide
 point, a point sprite, a width-1 line, a user clip plane changed between
 draws, sin/cos of constants and depth proxy queries, the streams and answers
-of core patches 0002-0007.
+of core patches 0002-0007; (part 7, review r2 findings 1 and 5) sin of a
+constant the GLSL path hands 0005's rule ("sincos-glsl") and a texture
+coordinate built from two varyings, regrouped by the driver's varying packer
+("pack").
 --controls (part 6, review r1 findings 3 and 4): each check fails with its
 core patch hunk reverted or its pass skipped (CONTROLS below).
 ASan/UBSan/LSan on every part, the Gallium module included. Host evidence
@@ -48,7 +51,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 SCENARIOS = ('clear', 'texture', 'texture-readback', 'texture-ff', 'window', 'flow', 'uniform-zw',
-             'point', 'sprite', 'line', 'clip', 'sincos', 'proxy')
+             'point', 'sprite', 'line', 'clip', 'sincos', 'proxy', 'sincos-glsl', 'pack')
 GOUT = ROOT / 'build/host/gallium-core-sanitize'
 OUT = ROOT / 'build/host/chrome9-gallium-e2e'
 CORE = ROOT / 'build/external/mesa-21.3.9-ciuki'
@@ -66,10 +69,12 @@ CORE = ROOT / 'build/external/mesa-21.3.9-ciuki'
 # link command, test_chrome9_owner.host_build). A control holds when its
 # scenario stops at a CHECK with no sanitizer report, unless EXPECT names
 # another outcome: 'pass' ('none' relinks without a change; the inert
-# controls record a hunk or pass this core never reaches, and fail as soon
-# as one becomes reachable, so that its scenario gets a real control) or the
-# sanitizer report the reverted hunk produces (and a frame of its stacks). Each run is bounded (300 s,
-# its output to control/<slug>/run.log, at most 64 KiB kept).
+# controls record a hunk or pass that leaves its scenario's result unchanged
+# in this core; the control run fails as soon as it changes that result, and
+# the scenario then needs a real control (part 7, review r2 finding 4)) or
+# the sanitizer report the reverted hunk produces (and a frame of its
+# stacks). Each run is bounded (300 s, its output to control/<slug>/run.log,
+# at most 64 KiB kept).
 WIDE = 'src/gallium/auxiliary/draw/draw_pipe_wide_point.c'
 SNAP = """   if (wide->gl && !sprite) {
       const float w = MAX2(1.0f, floorf(2.0f * half_size + 0.5f));
@@ -94,20 +99,28 @@ CONTROLS = (
                                      '   wide_lines = (rast->line_width != 1.0f ||\n'
                                      '                 !draw->pipeline.wide_line_threshold) &&\n',
                                      '   wide_lines = rast->line_width != 1.0f &&\n')),
-    ('0005-sincos', 'sincos', 'generate', ("   (('fsin', 'a(is_not_const)'), lowered_sincos(0.5), 'options->lower_sincos'),\n"
+    # 0005 on the GLSL path (part 7, review r2 finding 1): the ARB "sincos"
+    # program folds before NIR, "sincos-glsl" hands lower_sincos a constant.
+    ('0005-sincos', 'sincos-glsl', 'generate', ("   (('fsin', 'a(is_not_const)'), lowered_sincos(0.5), 'options->lower_sincos'),\n"
                                           "   (('fcos', 'a(is_not_const)'), lowered_sincos(0.75), 'options->lower_sincos'),\n",
                                           "   (('fsin', a), lowered_sincos(0.5), 'options->lower_sincos'),\n"
                                           "   (('fcos', a), lowered_sincos(0.75), 'options->lower_sincos'),\n")),
     ('0006-clip', 'clip', 'revert', ('libmesa_gallium', 'src/mesa/state_tracker/st_context.c',
                                      '      f->NewClipPlaneEnable |= ST_NEW_VS_CONSTANTS | ST_NEW_GS_CONSTANTS;\n', '')),
-    # The draw module's fragment scan (mesa26.h): skipped, as upstream
-    # without draw LLVM; with nir_to_tgsi_info's TEXCOORD names (upstream
-    # draw_fs.c before patches/mesa-draw-fs-texcoord.patch, 0004).
-    ('scan-skipped', 'sprite', 'wrap', ['chrome9_nir_tgsi_scan_shader']),
-    ('scan-texcoord', 'sprite', 'chrome9', ('compat_chrome9_compat.c.o',
-                                            '                                   draw->pipe->screen->get_param(draw->pipe->screen,\n'
-                                            '                                                                 PIPE_CAP_TGSI_TEXCOORD));\n',
-                                            '                                   true);\n')),
+    # The draw module's fragment scan, in the core since part 7 (review r2
+    # finding 2, core patch 0009): skipped, as upstream's build without
+    # draw LLVM (the vendored header's empty inline); and draw_fs.c with
+    # 0004 reverted (nir_to_tgsi_info's TEXCOORD names, upstream draw_fs.c
+    # before patches/mesa-draw-fs-texcoord.patch).
+    ('scan-skipped', 'sprite', 'wrap', ['nir_tgsi_scan_shader']),
+    ('scan-texcoord', 'sprite', 'revert', ('libgallium', 'src/gallium/auxiliary/draw/draw_fs.c',
+                                           '         /* Name the inputs as nir_to_tgsi names the VS outputs, so the\n'
+                                           '          * sprite stage matches sprite_coord_enable (GENERIC n for TEXn\n'
+                                           '          * without tgsi_texcoord) and finds the coordinate slot. */\n'
+                                           '         nir_tgsi_scan_shader(shader->ir.nir, &dfs->info,\n'
+                                           '                              draw->pipe->screen->get_param(draw->pipe->screen,\n'
+                                           '                                                            PIPE_CAP_TGSI_TEXCOORD));\n',
+                                           '         nir_tgsi_scan_shader(shader->ir.nir, &dfs->info, true);\n')),
     # The flow program's decode (review r1 finding 3). Without the select or
     # the unroll the backend cannot compile the shader (straight-line only,
     # upstream chrome9_context.c 6563-6569 and 791), so the scenario stops at
@@ -116,7 +129,10 @@ CONTROLS = (
     ('flow-select', 'flow', 'wrap', ['chrome9_nir_opt_peephole_select']),
     ('flow-peel', 'flow', 'wrap', ['chrome9_nir_opt_loop']),
     ('flow-unroll', 'flow', 'wrap', ['nir_opt_loop_unroll']),
-    ('flow-pack', 'flow', 'env', {'CHROME9_PACK_VARYINGS': '0'}),
+    # The varying packer (part 7, review r2 finding 5; flow-pack retired:
+    # the flow shader has no straddling operand): without it the "pack"
+    # coordinate is built from two varyings, or the backend refuses it.
+    ('pack-off', 'pack', 'env', {'CHROME9_PACK_VARYINGS': '0'}),
 )
 EXPECT = {
     'none': 'pass',
@@ -124,16 +140,10 @@ EXPECT = {
     # lowered VS on the constant storage lower_ucp reallocated while adding
     # the plane parameters (st_program.c:742, prog_parameter.c:227).
     '0006-clip': ('heap-use-after-free', 'in lower_ucp'),
-    # The 21.3.9 state tracker folds an ARB program's constants before its
-    # NIR optimisations (st_program.c:389-390) and GLSL IR folds sin/cos of a
-    # constant itself, so fsin/fcos of a constant never reaches the
-    # lower_sincos rules 0005 restricts.
-    '0005-sincos': 'pass',
     # The flow program is the same without the 26.2.2 initial-break peel
-    # (21.3.9's unroll handles the loop) and without packing (nothing to
-    # pack); chrome9_nir26_test.c covers nir_opt_loop.
+    # (21.3.9's unroll handles the loop); chrome9_nir26_test.c covers
+    # nir_opt_loop.
     'flow-peel': 'pass',
-    'flow-pack': 'pass',
 }
 
 
@@ -274,7 +284,8 @@ def control(gallium, slug, scenario, kind, arg, env):
     else:
         # the scenario's own diagnosis before the CHECK (the evaluator's refusal or the flow shape)
         why = next((line.strip() for line in tail.splitlines()
-                    if line.startswith(('evaluator: ', 'flow program: ', 'uniform-zw: '))), '')
+                    if line.startswith(('evaluator: ', 'flow program: ', 'uniform-zw: ', 'sincos-glsl: ',
+                                        'pack: '))), '')
         print(f'PASS control {slug} ({kind}): {scenario} fails at {checks[0].strip()[:200]}'
               + (f' ({why[:160]})' if why else ''), flush=True)
     shutil.rmtree(folder)

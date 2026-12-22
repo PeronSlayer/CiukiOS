@@ -27,8 +27,6 @@
 #include "pipe/p_context.h"
 #include "pipe/p_screen.h"
 #include "pipe/p_state.h"
-#include "draw/draw_fs.h"
-#include "draw/draw_private.h"
 #include "tgsi/tgsi_exec.h"
 #include "util/format/u_format.h"
 #include "util/u_debug.h"
@@ -1084,25 +1082,4 @@ chrome9_hash_table_u64_create(void *mem_ctx)
    *owner = ht;
    ralloc_set_destructor(owner, chrome9_hash_table_u64_release);
    return ht;
-}
-
-/* fx-chromeh6 part 6 (sprite scenario): 21.3.9 draw_create_fragment_shader
- * (draw_fs.c:44-64) followed by the scan the LLVM-less build leaves empty,
- * with the arguments of draw_fs.c as sdk/gallium/patches/0004 (upstream
- * patches/mesa-draw-fs-texcoord.patch) has it: the inputs named as
- * nir_to_tgsi names the VS outputs, GENERIC n for TEXn without
- * tgsi_texcoord, so the wide point stage matches sprite_coord_enable. The
- * scan runs on the shader the driver received, before its own lowering, as
- * upstream's does inside draw_create_fragment_shader. See mesa26.h. */
-struct draw_fragment_shader *
-chrome9_draw_create_fragment_shader(struct draw_context *draw,
-                                    const struct pipe_shader_state *shader)
-{
-   struct draw_fragment_shader *dfs = (draw_create_fragment_shader)(draw, shader);
-
-   if (dfs && shader->type == PIPE_SHADER_IR_NIR)
-      chrome9_nir_tgsi_scan_shader(shader->ir.nir, &dfs->info,
-                                   draw->pipe->screen->get_param(draw->pipe->screen,
-                                                                 PIPE_CAP_TGSI_TEXCOORD));
-   return dfs;
 }

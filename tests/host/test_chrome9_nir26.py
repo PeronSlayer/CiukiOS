@@ -24,10 +24,13 @@ fourth libchrome9 NIR unit.
 
 fx-chromeh6 part 6 (review r1 findings 1, 4, 7-11, 15; lead decision 3):
 the binary now carries all four ported units, the 21.3.9 nir_opt_if copy
-the driver's nir_opt_if(nir, 0) binds to (CHROME9_NIR21, with the
-nir_to_tgsi_info.c copy the draw scan wrapper calls, checked by source and
-binding only), and the cases of part three of chrome9_nir26_test.c. The binding check covers every
-renamed entry point. With --controls the suite also builds one binary per
+the driver's nir_opt_if(nir, 0) binds to (CHROME9_NIR21), and the cases of
+part three of chrome9_nir26_test.c. The binding check covers every renamed
+entry point. fx-chromeh6 part 7 (review r2 finding 2): the draw scan
+wrapper and its nir_to_tgsi_info.c copy are gone (the shared core scans
+every driver's NIR fragment shader, sdk/gallium/patches/0009); the binding
+check requires that no libchrome9 object defines or references their names
+or the core scan nir_tgsi_scan_shader (one scan, the core's). With --controls the suite also builds one binary per
 control, each with one hunk of a patch (or of a part 6 change) reverted,
 and requires the case named for it to fail (or, for a rename hunk, the
 unit to stop compiling); each control's output goes to a file under
@@ -47,9 +50,6 @@ UNIT = 'src/compiler/nir/nir_opt_shrink_vectors.c'
 UNITS = ('src/compiler/nir/nir_opt_loop.c', 'src/compiler/nir/nir_opt_peephole_select.c',
          'src/compiler/nir/nir_lower_tex_shadow.c', UNIT)
 NIR21 = 'src/compiler/nir/nir_opt_if.c'
-# The draw module's fragment scan (part 6, sprite scenario): compiled into
-# libchrome9 only, bound through the driver's draw_create_fragment_shader.
-SCAN21 = 'src/gallium/auxiliary/nir/nir_to_tgsi_info.c'
 OUTPUT_KEEP = 4000
 CONTROL_TIMEOUT = 300
 
@@ -79,7 +79,7 @@ def retarget(cmd, source, obj):
 def check_sources():
     record = json.loads((ROOT / 'third_party/mesa-26.2.2-nir/UPSTREAM.json').read_text())
     gallium = load('gallium_build', ROOT / 'sdk/gallium/build.py')
-    if tuple(gallium.CHROME9_NIR26) != UNITS or tuple(gallium.CHROME9_NIR21) != (NIR21, SCAN21):
+    if tuple(gallium.CHROME9_NIR26) != UNITS or tuple(gallium.CHROME9_NIR21) != (NIR21,):
         raise SystemExit(f'libchrome9 NIR units {gallium.CHROME9_NIR26} + {gallium.CHROME9_NIR21}')
     for unit in UNITS:
         pristine = ROOT / 'third_party/mesa-26.2.2-nir' / unit
@@ -88,7 +88,7 @@ def check_sources():
             raise SystemExit(f'{unit}: SHA-256 {digest} is not the UPSTREAM.json record {record["files"].get(unit)}')
         print(f'PASS sources: {unit} is the Mesa 26.2.2 archive member (SHA-256 {digest[:16]}...)', flush=True)
     core = json.loads((ROOT / 'third_party/mesa-21.3.9/UPSTREAM.json').read_text())
-    for unit in (NIR21, SCAN21):
+    for unit in (NIR21,):
         digest = hashlib.sha256((ROOT / 'third_party/mesa-21.3.9' / unit).read_bytes()).hexdigest()
         recorded = core['files'].get(unit)
         if recorded != digest:
@@ -114,16 +114,18 @@ BINDINGS = {
     'chrome9_nir_cf_node_cf_tree_prev': ('compat_chrome9_nir26.c.o', ['nir26_nir_opt_loop.c.o']),
     'chrome9_nir_remove_single_src_phis_block': ('compat_chrome9_nir26.c.o', ['nir26_nir_opt_loop.c.o']),
     'chrome9_nir_add_io_offset': ('compat_chrome9_nir26.c.o', ['nir26_nir_opt_shrink_vectors.c.o']),
-    # Part 6 sprite scenario: the draw module's fragment shader scan.
-    'chrome9_nir_tgsi_scan_shader': ('nir21_nir_to_tgsi_info.c.o', ['compat_chrome9_compat.c.o']),
-    'chrome9_draw_create_fragment_shader': ('compat_chrome9_compat.c.o', ['chrome9_chrome9_context.c.o']),
 }
 UNPREFIXED = ('nir_opt_shrink_vectors', 'nir_opt_loop', 'nir_opt_peephole_select', 'nir_lower_tex_shadow',
               'nir_opt_if', 'nir_block_contains_work', 'nir_cf_node_cf_tree_prev',
               'nir_remove_single_src_phis_block', 'nir_add_io_offset', 'nir_tgsi_scan_shader')
+# Part 7 (review r2 finding 2): the removed draw scan wrapper and scanner.
+REMOVED = ('chrome9_nir_tgsi_scan_shader', 'chrome9_draw_create_fragment_shader')
 # Core entry points only a wrapper may call: {name: [(member, nm kind)]}.
-WRAPPED = {'nir_shader_clone': [('compat_chrome9_nir26.c.o', 'U')],
-           'draw_create_fragment_shader': [('compat_chrome9_compat.c.o', 'U')]}
+WRAPPED = {'nir_shader_clone': [('compat_chrome9_nir26.c.o', 'U')]}
+# Core entry points the driver calls directly: {name: [(member, nm kind)]}
+# (part 7: draw_create_fragment_shader, whose core definition scans a NIR
+# fragment shader, upstream chrome9_context.c chrome9_create_fs_state).
+DIRECT = {'draw_create_fragment_shader': [('chrome9_chrome9_context.c.o', 'U')]}
 
 
 def check_binding(gout):
@@ -141,18 +143,19 @@ def check_binding(gout):
         users = sorted(m for m, kind in refs.get(name, []) if kind == 'U')
         if defs != [definer] or not users or (callers is not None and users != callers):
             problems.append(f'{name}: defined in {defs}, called from {users}')
-    for name in UNPREFIXED:
+    for name in UNPREFIXED + REMOVED:
         if refs.get(name):
             problems.append(f'{name}: {refs[name]}')
-    for name, want in WRAPPED.items():
+    for name, want in {**WRAPPED, **DIRECT}.items():
         if refs.get(name, []) != want:
             problems.append(f'{name}: {refs.get(name, [])}')
     if problems:
         raise SystemExit('binding: ' + '; '.join(problems))
     print(f'PASS binding: {len(BINDINGS)} chrome9_ entry points defined once and called by the driver or the '
           'ported passes; no libchrome9 object references a 21.3.9 pass of the same name or defines a '
-          'Mesa-namespace name; only the wrappers call the core nir_shader_clone and '
-          'draw_create_fragment_shader', flush=True)
+          'Mesa-namespace name; only the wrapper calls the core nir_shader_clone; the driver calls the core '
+          'draw_create_fragment_shader directly, and no libchrome9 object defines or references a second '
+          'fragment scan (nir_tgsi_scan_shader, the removed part 6 wrapper and scanner)', flush=True)
 
 
 # --controls: one hunk reverted at a time. (slug, unit, text in the patched

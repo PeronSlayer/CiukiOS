@@ -599,7 +599,12 @@ compiled without the forced 26.2.2 headers. The core keeps its own copy of
 each for every other caller.
 
 - `nir_opt_if.c` as `chrome9_nir_opt_if` (finding 11, lead decision 4):
-  upstream `chrome9_tcl.c` 491 calls `nir_opt_if(nir, 0)`, and on 21.3.9
+  the 21.3.9 implementations of the transforms 26.2.2's `nir_opt_if` keeps
+  (safe list, merge, simplification, bcsel of phi, initial-if peel), without
+  the loop rewrites 26.2.2 moved to `nir_opt_loop`; 26.2.2's
+  `opt_if_phi_src_unused` and its `either_branch` evaluation are not
+  back-ported (wording corrected in part 7, review r2 finding 3).
+  Upstream `chrome9_tcl.c` 491 calls `nir_opt_if(nir, 0)`, and on 21.3.9
   that pass also rewrites loop terminators and last continues
   (`nir_opt_if.c:774`, `:955`, `:1422-1433`), which 26.2.2 moved to
   `nir_opt_loop` (`nir_opt_loop.c:122`, `:209`). Hunk 1419 drops the
@@ -610,7 +615,8 @@ each for every other caller.
   `opt_if_phi_is_condition` nor the 64-bit phi restriction); hunk 27
   declares it. `mesa26.h` defines the options enum and binds the name.
   `chrome9_nir26_test.c` `if-scope` fails with either rewrite back.
-- `src/gallium/auxiliary/nir/nir_to_tgsi_info.c` as
+- Removed in part 7 (review r2 finding 2; the core compiles the scan, see
+  "fx-chromeh6 part 7" below): `src/gallium/auxiliary/nir/nir_to_tgsi_info.c` as
   `chrome9_nir_tgsi_scan_shader` (the sprite scenario of finding 4): hunk
   27 drops the include of `nir_to_tgsi_info.h` (which, without draw LLVM,
   declares `nir_tgsi_scan_shader` an empty inline) and declares the renamed
@@ -619,6 +625,10 @@ each for every other caller.
   `ab487d19…`); the core does not compile it.
 
 ### The draw module's fragment shader scan
+
+Superseded in part 7 (review r2 finding 2): the scan is in the shared core
+(core patch 0009) and the Chrome9 wrapper below is removed; see
+"fx-chromeh6 part 7". The part 6 text:
 
 Upstream builds Mesa with LLVM (`README.md` 63-64, `-Dllvm=enabled`), and
 both 21.3.9 and 26.2.2 compile `nir_to_tgsi_info.c` only with draw LLVM
@@ -687,14 +697,16 @@ The e2e scenarios and their controls (`test_gallium_chrome9_e2e.py
 - 0002: `point` fails with the snap hunk reverted, and `point` and
   `sprite` fail with the 1/8-pixel bias back.
 - 0003: `line` fails with the validate hunk reverted.
-- 0004: no effect without draw LLVM (above); the chrome9 scan wrapper
-  carries its argument.
-- 0005: unreachable. The 21.3.9 state tracker folds an ARB program's
-  constants before its NIR optimisations (`st_program.c:389-390`), and
-  GLSL IR folds `sin`/`cos` of a constant itself, so `fsin`/`fcos` of a
-  constant never reaches the `lower_sincos` rules. The `sincos` scenario
-  passes with the hunk reverted (control `0005-sincos`, kept as an inert
-  control).
+- 0004 (corrected in part 7): live for every driver since core patch 0009
+  compiles the scan; `sprite` fails with its call reverted in `draw_fs.c`
+  (control `scan-texcoord`).
+- 0005 (corrected in part 7, review r2 finding 1): reachable through GLSL
+  when `nir_opt_if`'s condition-use evaluation and `dead_cf` leave a
+  constant argument before the first `nir_opt_algebraic`; covered by
+  `sincos-glsl` and control `0005-sincos`. Keep 0005. (An ARB program's
+  constants are folded before its NIR optimisations,
+  `st_program.c:389-390`, so the ARB `sincos` scenario does not reach the
+  rules.)
 - 0006: `clip` stops with the hunk reverted, at an AddressSanitizer
   heap-use-after-free: the lowered vertex shader reads the constant storage
   that `lower_ucp` reallocated while adding the plane parameters
@@ -707,3 +719,73 @@ The e2e scenarios and their controls (`test_gallium_chrome9_e2e.py
   `CHROME9_EXPERIMENTAL_X8Z24`. The `proxy` scenario records the answers
   (depth proxies 0, a colour proxy 64), and the real
   `glTexImage2D(GL_DEPTH_COMPONENT16)` fails with GL_OUT_OF_MEMORY.
+
+## 2026-12-22 — fx-chromeh6 part 7
+
+The fix round of review r2 (`build/codex/evidence/chromeh6-review-r2.md`)
+under the lead decisions of 2026-12-22 06:09. Corrections to the part 6
+text are made in place above and marked "part 7".
+
+### The draw module's fragment shader scan moves into the shared core
+
+Finding 2: i915 hands the draw module its NIR fragment shader too
+(`i915_state.c:546`) and had the same empty scan, so its point sprites got
+no generated coordinate. Following the owner's rule for common-layer
+defects, the fix is in the core, audited across every family: core patch
+0009 (`sdk/gallium/patches/0009-gallium-nir-tgsi-scan-without-draw-llvm.patch`,
+`third_party/mesa-21.3.9/PATCHES.md`) declares `nir_tgsi_scan_shader` for
+every build and `sdk/gallium/derive_manifest.py` `DEVIATIONS` compiles
+`nir_to_tgsi_info.c` into libgallium (upstream compiles it only under
+`draw_with_llvm`). In the same change the Chrome9-only copy goes, so the
+shader is scanned once:
+
+- `chrome9_draw_create_fragment_shader` (`chrome9_compat.c`), its
+  declarations and the `draw_create_fragment_shader` binding in
+  `mesa26.h` are removed; `chrome9_context.c:9267` calls the core
+  function, whose scan now runs, with core patch 0004's argument.
+- `sdk/gallium/chrome9/patches/nir21/nir_to_tgsi_info.c.patch` and its
+  `build.py` `CHROME9_NIR21` entry are removed; `nir_opt_if.c` is the only
+  21.3.9 unit compiled again into libchrome9.
+- `test_chrome9_nir26.py` checks that no libchrome9 object defines or
+  references the removed names or `nir_tgsi_scan_shader`, and that
+  `chrome9_context.c` references `draw_create_fragment_shader` directly.
+- Controls (`test_gallium_chrome9_e2e.py --controls`): `scan-skipped`
+  wraps the core `nir_tgsi_scan_shader` with a hook that does nothing (the
+  empty scan of upstream's build without LLVM) and `scan-texcoord`
+  compiles `draw_fs.c` with 0004's call reverted; both fail `sprite`. The
+  i915 tier has the same proof: `gallium_i915_test.c` `sprite` failed
+  before and passes, and `test_gallium_i915.py --control-0009` fails it
+  with `draw_fs.c` on the vendored empty scan.
+
+### Core patch 0005 is reachable (finding 1)
+
+The e2e scenario `sincos-glsl` draws
+`uniform float u; ... if (b) a = sin(b ? 0.5 : 0.75);` with `u = 1.0` and
+requires a constant lane bit-equal to `sinf(0.5)` and every pixel within 1
+of `sin(0.5)`. Control `0005-sincos` (the generator run on the reverted
+rules) now targets it and fails at that check; its `'pass'` expectation is
+removed.
+
+### The varying packer has a test (finding 5)
+
+The e2e scenario `pack` samples an 8x8 texture at `vec2(a.x, b.x)`, where
+`a` and `b` are two `vec2` varyings (the linker's varying packing is off
+for a driver with at most 8 texture indirections and no transform
+feedback, 21.3.9 `st_extensions.c:1534-1541`; Chrome9 reports 1,
+`chrome9_screen.c:557`, and no stream output buffer), so each takes its own
+varying and the coordinate straddles both). Upstream
+`chrome9_fs_pack_varyings` (`chrome9_context.c:9038-9250`) regroups the two
+lanes from lane X of one empty varying: the decoded program is a TEX of
+`VARYING n .xy` as its first instruction, moved to the colour, and every
+pixel is the texel, exactly. Control `pack-off` (`CHROME9_PACK_VARYINGS=0`)
+fails at the shape check (the unpacked program builds the coordinate with
+two MOVs). `flow-pack` is retired: the flow shader has no straddling
+operand.
+
+### Wording (findings 3 and 4)
+
+The `nir_opt_if` scope is restated in the patch header, its added comment,
+`chrome9_nir26_test.c` and the part 6 text above; the controls docstring of
+`test_gallium_chrome9_e2e.py` now says that an inert control records a
+hunk or pass that leaves its scenario's result unchanged, and fails as
+soon as it changes that result. `flow-peel` is the one inert control left.
