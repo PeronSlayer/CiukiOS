@@ -700,3 +700,179 @@ and times are in the lane report.
 | `test_glmodules_image.py` | 9 of 10 (eleven DLLs, `test_2_cached` cached); the radeon family regex fails before this lane |
 | `test_credits.py`, `test_release_beta.py` | the four trees of this lane pass; `third_party/videoproto-2.3.2` (fx-chromeops, tracked at 8bae0ef5c) has no credits row and no inventory entry (pre-existing); `mesa-26.2.2-nir` is matched once committed |
 | `test_riva_module.py`, `test_i740_3d.py`, `test_voodoo_mesa.py` | one test each fails to link (`undefined reference to cm_resize`, opengl32 `module.c`); identical with `module.c`/`module.h` at HEAD (pre-existing) |
+
+## Part 5 — the 26.2.2 `nir_opt_shrink_vectors` as the fourth NIR unit; depth and cursor decisions (2026-12-21)
+
+Lead decisions (directive Part 5):
+
+1. F3: port the Mesa 26.2.2 `nir_opt_shrink_vectors` as a fourth
+   back-ported NIR unit, with no recorded deviation from upstream.
+2. Depth: Z16 for a 24-bit request stays (upstream behaviour, recorded
+   below).
+3. Cursor: `cursor_sf=1` with the one-time fallback is accepted for the
+   beta.
+
+### Sources read for this part
+
+- Mesa 26.2.2 (archive `build/downloads/chromeh6-mesa/mesa-26.2.2.tar.xz`,
+  SHA-256 checked; gitlab.freedesktop.org/mesa/mesa at tag `mesa-26.2.2`):
+  - `src/compiler/nir/nir_opt_shrink_vectors.c` (the whole file);
+  - `src/compiler/nir/tests/opt_shrink_vectors_tests.cpp`;
+  - `nir.h`: 129-133 `nir_round_up_components`, 141-146
+    `nir_component_mask`, 1711-1715 `nir_alu_instr_channel_used`,
+    3317-3320 `nir_scalar_resolved`, 7031 the prototype;
+  - `nir.c`: 651-668 `nir_alu_has_trivial_src`, 1838-1871
+    `nir_src_components_read`/`nir_def_components_read`, 3152-3168
+    `nir_scalar_chase_movs`, 3265-3275 `nir_alu_instr_src_read_mask`;
+  - `nir_lower_io.c`: 104-205 `nir_add_io_offset`, 1000-1144
+    `nir_get_io_offset_src`;
+  - `nir_builder.h`: 41 `constant_fold_alu`, 1055-1065 `nir_iadd_imm`;
+  - `nir_intrinsics.py` (`OFFSET_SHIFT`).
+- Mesa 21.3.9 (`third_party/mesa-21.3.9`):
+  - `src/compiler/nir/nir_opt_shrink_vectors.c` (the pass of the same
+    name);
+  - `nir.h`: 1467-1487, 2815-2819, 4136-4142, 5596;
+  - `nir.c`: 426-436, 1734-1770, 2772-2810;
+  - `nir_validate.c:349`;
+  - `nir_lower_io.c:2442-2516`;
+  - `nir_builder.h:496, 823-833`;
+  - the generated `nir_intrinsics.h`;
+  - `src/gallium/auxiliary/nir/nir_to_tgsi.c:3056-3200`;
+  - `draw/draw_vs_exec.c:229`, `draw/draw_fs.c:54`;
+  - `src/mesa/state_tracker/st_glsl_to_nir.cpp`: 331, 1020-1022.
+- Upstream driver at the pin:
+  - `chrome9_context.c`: 730-736, 3509-3542 (`chrome9_ps_ubo_load`),
+    7020-7052, 7714-7717, 8149-8160;
+  - `chrome9_fs_split.c`: 645 and 719-725;
+  - `chrome9_resource.c` 366-380;
+  - `chrome9_screen.c`: 438 and 448.
+
+### The fourth NIR unit
+
+What was added:
+- `third_party/mesa-26.2.2-nir/src/compiler/nir/nir_opt_shrink_vectors.c`
+  is the archive member, unchanged. Its SHA-256 is in that tree's
+  `UPSTREAM.json`, its notice in `NOTICE.txt`.
+- The ten adapted hunks are in
+  `sdk/gallium/chrome9/patches/nir26/nir_opt_shrink_vectors.c.patch`. It
+  applies with `--fuzz=0`.
+- The unit is compiled into libchrome9 only. It is renamed
+  `chrome9_nir_opt_shrink_vectors` by `mesa26.h`, which also restates the
+  26.2.2 interfaces it needs.
+
+Every hunk, every restatement and the class audit are in
+`third_party/via-chrome9-f27a5925/PATCHES.md` ("fx-chromeh6 part 5"). The
+Part 4 mapping onto 21.3.9's pass of the same name (`false`) is removed, so
+no deviation from upstream is recorded.
+
+The 21.3.9 pass with the same name is a different pass:
+- its second argument is `shrink_image_store`;
+- it trims stores to their write mask;
+- it neither shrinks phis, sparse results or a load's leading components
+  nor splits vectors.
+
+It stays in the core for the core's own callers. `test_chrome9_nir26.py`
+checks with `nm` that no libchrome9 object references it.
+
+One hunk is more than a member path. 21.3.9 keeps an ALU write mask, which
+must equal the destination's components: `nir_alu_instr_channel_used` reads
+it, and `nir_validate` rejects a wider mask. After shrinking an ALU
+destination, the port therefore sets `write_mask = BITFIELD_MASK(rounded)`.
+Dropping that line in a scratch build makes the translated upstream test
+`simple` fail `nir_validate` (`nir_validate.c:349`).
+
+### Compile results with the ported pass
+
+- `tests/host/test_chrome9_nir26.py` (new, registered in
+  `host_kernel_tests.sh`) compiles the patched unit, `chrome9_nir26.c` and
+  21.3.9 `nir_validate.c` without `NDEBUG`, so validation and asserts are
+  on. It runs ASan, UBSan and LSan against the sanitized core. Its 18 cases
+  are:
+  - Seven cases translated from the upstream unit test. All pass on the
+    21.3.9 core.
+  - Eleven of the port's own cases, each also run on 21.3.9's pass:
+    - leading components by COMPONENT, by byte offset (`load_ubo`, with
+      `align_offset`), by `load_ubo_vec4` and by the 26.2.2 offset table
+      (`load_constant`);
+    - vector splitting;
+    - sparse texture and image results;
+    - undef;
+    - an intrinsic use that keeps a vector;
+    - a store, which 26.2.2 leaves and 21.3.9 trims;
+    - the driver's own fixpoint (shrink, copy propagation, DCE). It settles
+      with a vec1 loop phi under the 26.2.2 pass and a vec4 phi under the
+      21.3.9 pass.
+- In the driver (`test_gallium_chrome9_e2e.py`), the six Part 4 scenarios
+  produce byte-identical shader output under `CHROME9_DEBUG_SHADERS=1` and
+  `CHROME9_DUMP_SEMANTIC_FS=1`, before and after the port (pointers
+  stripped).
+- A scratch A/B instrumented the driver's two call sites. Each call ran the
+  ported pass on the shader and 21.3.9's pass on a clone, and logged both.
+  Results:
+  - On clear, texture, texture-ff, flow and a partly read vec4, neither
+    pass makes progress at the driver's call sites.
+  - On a loop-carried vec4, both shrink the same ALU chain. The loop is
+    already unrolled there (`st_glsl_to_nir.cpp:331`,
+    `chrome9_specialise.c` 457), so no phi reaches the pass.
+  - On a uniform vec4 read as `.zw`, only the ported pass makes progress.
+    The `load_ubo_vec4` becomes two lanes at `component=2`. Chrome9 has no
+    native integers, so the state tracker emits `load_ubo_vec4`
+    (`st_glsl_to_nir.cpp:1020-1022`). The driver reads the component
+    (`chrome9_ps_ubo_load`).
+  - The final semantic programs are identical with either pass.
+- That last case is now the e2e scenario `uniform-zw`. The test checks
+  that the textured fragment program has a constant source whose first two
+  lanes are `u.z`/`u.w` (0.75 and 1.0, against 0.25 and 0.5 for `.xy`). A
+  scratch negative control built the driver with
+  `chrome9_ps_ubo_load` ignoring the component:
+  - with the ported pass, the scenario fails (the program reads constant 1
+    `.xy`);
+  - with 21.3.9's pass, it passes (the load stays at component 0).
+
+  So the scenario passes only through the 26.2.2-only path and the
+  driver's handling of it.
+- Upstream behaviour (no deviation): a `load_ubo` (byte offsets) trimmed at
+  the start gets an `iadd` offset. 26.2.2's builder does not fold it either
+  (`nir_builder_at` leaves `constant_fold_alu` false), so the driver's
+  constant-offset UBO read would refuse it on both releases. Chrome9's
+  loads are `load_ubo_vec4`, which take the COMPONENT path.
+
+### Depth and cursor (lead decisions 2 and 3)
+
+- A 24-bit depth request is granted Z16. Upstream answers
+  `PIPE_FORMAT_X8Z24_UNORM` and `PIPE_FORMAT_S8_UINT_Z24_UNORM` only under
+  `debug_get_bool_option("CHROME9_EXPERIMENTAL_X8Z24", false)`
+  (`chrome9_resource.c` 366-380, "Enable only for guarded validation until
+  the complete Gallium FBO/draw/clear/rebind path passes on silicon").
+  CiukiOS keeps upstream's gate and does not set the switch. The e2e
+  scenarios check the Z16 grant (`e2e_lease.depth_bits == 16` for the clear
+  scenario's 24-bit request).
+- The owner binds with `cursor_sf=1`. If the module cannot initialise the
+  IGA1 cursor, the owner rebinds once with `cursor_sf=0` (Part 4). This is
+  accepted for the beta. The tester's logs confirm it on hardware.
+
+### Verification (Part 5; host only, no QEMU, no image build)
+
+Every suite Part 4 ran was rerun, plus the new one. Each command ran alone
+under `nice -n 19 chrt --idle 0 ionice -c3 timeout 900`, with at most 2
+build jobs (`GALLIUM_JOBS=2`), the default LeakSanitizer and the
+native-i386/H1 paths (`env -u ASAN_OPTIONS -u CIUKI_SKIP_H1 -u
+CIUKI_SKIP_I386 CIUKI_DISPLAY_ASAN=1`). The run went from 2026-12-21 23:58
+to 2026-12-22 00:32. Logs are in `build/codex/chromeh6-p5-*.log` (not
+tracked). Exact commands, exit codes and times are in the lane report.
+
+| Gate | Result |
+| --- | --- |
+| `tests/host/test_chrome9_nir26.py` (new) | PASS, 18 cases: 7 translated from upstream and 11 of the port's own, each against 21.3.9's pass too; `nir_validate` on; ASan+UBSan+LSan |
+| `tests/host/test_gallium_chrome9_e2e.py` | PASS, 7 scenarios (new: `uniform-zw`) |
+| `tests/host/test_chrome9_owner.py` (ASan+UBSan+LSan; `--ubsan`; `--m32`; `--module-stage`) | PASS, 16 scenarios each; module stage links UNICHROM.CKM (638 imports) |
+| `tests/host/test_chrome9_port.py` (three variants) | PASS, 22 scenarios each |
+| `tests/host/test_chrome9_ddx.py` (three variants) | PASS, 3 scenarios each |
+| `tests/host/test_chrome9.py` | PASS |
+| `tests/host/test_gallium_profiles.py --pe-family chrome9` | PASS. The 22 libchrome9 units were rebuilt for PE, the new unit included; `ciukigl-chrome9.dll` was loaded by name under Wine 10.0 and drew the softpipe frame correctly |
+| gallium_core (sanitized and plain), svga, svga_e2e, i915, i915_e2e, nv30, r300, module selection (13 scenarios) | PASS |
+| display_driver_names, display_driver_model, kmod_build, kmod_exports, kmod_unbind_links, source_closure, hwledger, hwreport, via_drm, unichrome, sis315, voodoo_image, ABI section, `gen_api_reference.py --check` | PASS |
+| libchrome9 units `-fsyntax-only`, host, ciuki-i686 and pe profiles | 22 units each, rc 0, the same upstream diagnostics as Part 4; the two Part 5 units also compile to i386 objects under `-Werror=frame-larger-than` (4 KiB) |
+| `test_glmodules_image.py` (jobs 2) | 9 of 10 (`test_2_cached` passes); the radeon family regex fails before this lane |
+| `test_credits.py`, `test_release_beta.py` | fail only on `third_party/videoproto-2.3.2` (pre-existing, fx-chromeops); `mesa-26.2.2-nir` is now classified |
+| `test_riva_module.py`, `test_i740_3d.py`, `test_voodoo_mesa.py` | the same `cm_resize` link error as in Part 4; the opengl32 sources and these tests are unchanged from HEAD (pre-existing) |

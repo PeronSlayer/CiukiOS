@@ -30,7 +30,7 @@ by scripts/build_image.py (win32_payloads) from its manifest, never built from t
                          (sdk/mesa-historical/sis315_module.py build_pe), family 17 (fx-sis315 round 3; its own
                          recipe scripts/win32/sis315.py was folded into this one by fx-gpumerge round 5, as the i740's).
   CIUKIGL-CHROME9.DLL    softpipe + the VIA Chrome9 Gallium driver (rxrbln/via-chrome9 f27a5925, written for Mesa 26.2.2)
-                         back-ported onto the Mesa 21.3.9 core with three Mesa 26.2.2 NIR passes, family 24 (VX900
+                         back-ported onto the Mesa 21.3.9 core with four Mesa 26.2.2 NIR passes, family 24 (VX900
                          Chrome9 HD; fx-chromeh6 part 4, owner decision D1; sdk/gallium/chrome9/).
 
 All go to C:\\WINDOWS\\SYSTEM beside the 3dfx modules (scripts/win32/voodoo.py), where LoadLibrary finds

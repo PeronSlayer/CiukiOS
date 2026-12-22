@@ -39,8 +39,11 @@
  * chrome9_use_generic_fragment_program; its textured batch and COPY_RECT
  * serve kernels without that capability), whose object must hold every
  * texel; "texture-ff" the same quad with fixed-function REPLACE (a projected
- * sample). Every presented pixel equals the client's colour object, read
- * under the driver's CPU access rule. */
+ * sample); "uniform-zw" (fx-chromeh6 part 5) a uniform vec4 read only as
+ * .zw, whose load the ported 26.2.2 nir_opt_shrink_vectors trims to its
+ * leading components, the constant the program reads checked by value.
+ * Every presented pixel equals the client's colour object, read under the
+ * driver's CPU access rule. */
 #define CHROME9_OWNER_TEST_NO_MAIN
 #include "chrome9_owner_test.c"
 #include "ciuki_gallium.h"
@@ -104,6 +107,9 @@ static unsigned e2e_fp_textures, e2e_fp_triangles;
 static struct drm_chrome9_fragment_texture_state e2e_fp_texture;
 static struct drm_chrome9_fragment_instruction e2e_fp_code[DRM_CHROME9_FRAGMENT_MAX_INSTRUCTIONS];
 static unsigned e2e_fp_code_count;
+/* the last textured program's constants (IEEE single, four lanes each) */
+static uint32_t e2e_fp_constants[DRM_CHROME9_FRAGMENT_MAX_CONSTANTS][4];
+static unsigned e2e_fp_constant_count;
 static uint32_t e2e_clear_constant[4];
 static bool e2e_clear_seen;
 static unsigned e2e_nr_count[256];
@@ -176,6 +182,12 @@ static int e2e_channel(void *opaque, unsigned request, void *argument, size_t by
             memcpy(e2e_fp_code, (const void *)(uintptr_t)f->instructions_ptr,
                    f->instruction_count * sizeof(e2e_fp_code[0]));
             e2e_fp_code_count = f->instruction_count;
+            e2e_fp_constant_count = 0;
+            if (f->constants_ptr && f->constant_count <= DRM_CHROME9_FRAGMENT_MAX_CONSTANTS) {
+                memcpy(e2e_fp_constants, (const void *)(uintptr_t)f->constants_ptr,
+                       f->constant_count * sizeof(e2e_fp_constants[0]));
+                e2e_fp_constant_count = f->constant_count;
+            }
         }
         if (f->constant_count >= 1 && f->constants_ptr && !e2e_clear_seen) {
             memcpy(e2e_clear_constant, (const void *)(uintptr_t)f->constants_ptr, sizeof(e2e_clear_constant));
@@ -244,6 +256,7 @@ static void (*glGetProgramInfoLog_)(unsigned, int, int *, char *);
 static void (*glUseProgram_)(unsigned);
 static int (*glGetUniformLocation_)(unsigned, const char *);
 static void (*glUniform1i_)(int, int);
+static void (*glUniform4f_)(int, float, float, float, float);
 static void (*glVertexAttribPointer_)(unsigned, int, GLenum_, unsigned char, int, const void *);
 static void (*glEnableVertexAttribArray_)(unsigned);
 static void (*glDrawArrays_)(GLenum_, int, int);
@@ -264,6 +277,7 @@ static void load_gl(void)
     L(glBindAttribLocation_, "glBindAttribLocation"); L(glLinkProgram_, "glLinkProgram");
     L(glGetProgramiv_, "glGetProgramiv"); L(glGetProgramInfoLog_, "glGetProgramInfoLog");
     L(glUseProgram_, "glUseProgram"); L(glGetUniformLocation_, "glGetUniformLocation"); L(glUniform1i_, "glUniform1i");
+    L(glUniform4f_, "glUniform4f");
     L(glVertexAttribPointer_, "glVertexAttribPointer"); L(glEnableVertexAttribArray_, "glEnableVertexAttribArray");
     L(glDrawArrays_, "glDrawArrays"); L(glDeleteShader_, "glDeleteShader"); L(glDeleteProgram_, "glDeleteProgram");
 #undef L
@@ -345,6 +359,26 @@ static const char e2e_flow_fs[] =
     "  gl_FragColor = acc;\n"
     "}\n";
 
+/* fx-chromeh6 part 5 (lead decision F3): a uniform vec4 of which only .zw
+ * is read. With lower_uniforms_to_ubo and no native integers the state
+ * tracker loads it with load_ubo_vec4 (component 0, four lanes); the
+ * driver's fixpoint (chrome9_context.c chrome9_fs_prepare_semantic_nir,
+ * nir_opt_shrink_vectors(nir, true)) runs the ported 26.2.2 pass, which
+ * trims the load to two lanes from component 2 and reswizzles its uses
+ * (26.2.2 nir_opt_shrink_vectors.c:81-155; 21.3.9's pass of the same name
+ * leaves it whole). The driver reads the component index
+ * (chrome9_ps_ubo_load), so the program must read u's .z and .w. */
+static const char e2e_uniform_fs[] =
+    "uniform sampler2D sampler;\n"
+    "uniform int count;\n"
+    "uniform vec4 u;\n"
+    "varying vec3 tint;\n"
+    "varying vec2 nudge;\n"
+    "void main() {\n"
+    "  vec4 c = texture2D(sampler, gl_TexCoord[0].xy + nudge);\n"
+    "  gl_FragColor = vec4(u.zw, c.x, tint.x) * float(count);\n"
+    "}\n";
+
 static unsigned e2e_shader(GLenum_ kind, const char *source)
 {
     unsigned sh = glCreateShader_(kind);
@@ -366,11 +400,12 @@ static unsigned e2e_shader(GLenum_ kind, const char *source)
 enum { EW = 64, EH = 48, PLANE_PITCH = EW * 4 + 64, PLANE_FRONT = 4096 };
 static uint32_t texel(unsigned x, unsigned y) { return 0xff000000u | (pattern(x, y, 7) & 0xffffffu); }
 
-enum e2e_mode { E2E_CLEAR, E2E_TEXTURE, E2E_TEXTURE_FF, E2E_FLOW };
+enum e2e_mode { E2E_CLEAR, E2E_TEXTURE, E2E_TEXTURE_FF, E2E_FLOW, E2E_UNIFORM };
 
 static void e2e_scenario(const char *name, enum e2e_mode mode, bool kernel_present, bool window)
 {
-    const bool texture = mode != E2E_CLEAR, glamor = mode == E2E_TEXTURE, flow = mode == E2E_FLOW;
+    const bool texture = mode != E2E_CLEAR, glamor = mode == E2E_TEXTURE, flow = mode == E2E_FLOW,
+               uniform = mode == E2E_UNIFORM;
     e2e_kernel_present = kernel_present;
     setup();
     const struct accel_ops *ops = owner_start();
@@ -447,13 +482,13 @@ static void e2e_scenario(const char *name, enum e2e_mode mode, bool kernel_prese
         glTexImage2D_(GL_TEXTURE_2D, 0, (int)GL_RGBA8, EW, EH, 0, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, texels);
         glTexParameteri_(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (int)GL_NEAREST);
         glTexParameteri_(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (int)GL_NEAREST);
-        if (glamor || flow) {
-            /* glamor's copy program (or the control-flow program), two
-             * triangles */
+        if (glamor || flow || uniform) {
+            /* glamor's copy program (or the control-flow or uniform
+             * program), two triangles */
             static const float quad[6][4] = { { -1, -1, 0, 0 }, { 1, -1, 1, 0 }, { 1, 1, 1, 1 },
                                               { -1, -1, 0, 0 }, { 1, 1, 1, 1 }, { -1, 1, 0, 1 } };
-            unsigned vs = e2e_shader(GL_VERTEX_SHADER, flow ? e2e_flow_vs : e2e_vs),
-                     fs = e2e_shader(GL_FRAGMENT_SHADER, flow ? e2e_flow_fs : e2e_fs);
+            unsigned vs = e2e_shader(GL_VERTEX_SHADER, flow || uniform ? e2e_flow_vs : e2e_vs),
+                     fs = e2e_shader(GL_FRAGMENT_SHADER, uniform ? e2e_uniform_fs : flow ? e2e_flow_fs : e2e_fs);
             int ok = 0;
             char log[512] = "";
             program = glCreateProgram_();
@@ -473,10 +508,15 @@ static void e2e_scenario(const char *name, enum e2e_mode mode, bool kernel_prese
             glDeleteShader_(fs);
             glUseProgram_(program);
             glUniform1i_(glGetUniformLocation_(program, "sampler"), 0);
-            if (flow) {
+            if (flow || uniform) {
                 int count = glGetUniformLocation_(program, "count");
                 CHECK(count >= 0);
                 glUniform1i_(count, 3);
+            }
+            if (uniform) {
+                int u = glGetUniformLocation_(program, "u");
+                CHECK(u >= 0);
+                glUniform4f_(u, 0.25f, 0.5f, 0.75f, 1.0f);
             }
             glVertexAttribPointer_(0, 2, GL_FLOAT, 0, sizeof(quad[0]), &quad[0][0]);
             glVertexAttribPointer_(1, 2, GL_FLOAT, 0, sizeof(quad[0]), &quad[0][2]);
@@ -561,6 +601,33 @@ static void e2e_scenario(const char *name, enum e2e_mode mode, bool kernel_prese
             tex_op |= !glamor || (in->src[0].file == DRM_CHROME9_FRAGMENT_FILE_VARYING && !in->src[0].index &&
                                   in->src[0].swizzle[0] == DRM_CHROME9_FRAGMENT_SWIZZLE_X &&
                                   in->src[0].swizzle[1] == DRM_CHROME9_FRAGMENT_SWIZZLE_Y);
+        }
+        /* uniform-zw: a constant source whose first two lanes are u.z and
+         * u.w (0.75 and 1.0; u.x and u.y are 0.25 and 0.5) */
+        bool zw = !uniform;
+        for (unsigned i = 0; i < e2e_fp_code_count && !zw; i++)
+            for (unsigned s = 0; s < 3 && !zw; s++) {
+                const struct drm_chrome9_fragment_source *src = &e2e_fp_code[i].src[s];
+                if (src->file != DRM_CHROME9_FRAGMENT_FILE_CONSTANT || src->index >= e2e_fp_constant_count ||
+                    src->swizzle[0] > DRM_CHROME9_FRAGMENT_SWIZZLE_W ||
+                    src->swizzle[1] > DRM_CHROME9_FRAGMENT_SWIZZLE_W)
+                    continue;
+                float lane[2];
+                memcpy(&lane[0], &e2e_fp_constants[src->index][src->swizzle[0]], 4);
+                memcpy(&lane[1], &e2e_fp_constants[src->index][src->swizzle[1]], 4);
+                zw = lane[0] == 0.75f && lane[1] == 1.0f;
+            }
+        if (!zw) {
+            fprintf(stderr, "uniform-zw: no constant source reads u.zw (%u instructions, %u constants)\n",
+                    e2e_fp_code_count, e2e_fp_constant_count);
+            for (unsigned i = 0; i < e2e_fp_code_count; i++)
+                for (unsigned s = 0; s < 3; s++)
+                    if (e2e_fp_code[i].src[s].file == DRM_CHROME9_FRAGMENT_FILE_CONSTANT)
+                        fprintf(stderr, "  %u.%u op %u constant %u swizzle %u%u%u%u\n", i, s, e2e_fp_code[i].op,
+                                e2e_fp_code[i].src[s].index, e2e_fp_code[i].src[s].swizzle[0],
+                                e2e_fp_code[i].src[s].swizzle[1], e2e_fp_code[i].src[s].swizzle[2],
+                                e2e_fp_code[i].src[s].swizzle[3]);
+            CHECK(0);
         }
         const struct drm_chrome9_fragment_texture_state *t = &e2e_fp_texture;
         if (!(e2e_fragment_programs >= 1 && e2e_fp_textures >= 1 && e2e_fp_triangles >= 2 && !e2e_copy_rects &&
@@ -676,6 +743,9 @@ static void e2e_scenario(const char *name, enum e2e_mode mode, bool kernel_prese
                       "uniform-bounded loop (inlined bound 3, initial-break peel), TEX0 and VAR0 read together and "
                       "a vec3 beside a vec2, compiled to one fragment program with TEX of the 64x48 BGRA8888 "
                       "nearest texture, whose object holds every texel"
+           : uniform ? "a uniform vec4 read as .zw (its load_ubo_vec4 trimmed to component 2 by the ported 26.2.2 "
+                       "nir_opt_shrink_vectors) compiled to one fragment program reading u.zw = 0.75/1.0 from its "
+                       "constants, with TEX of the 64x48 BGRA8888 nearest texture, whose object holds every texel"
                     : "the fixed-function REPLACE program (projected sample) with the 64x48 BGRA8888 nearest "
                       "texture, whose object holds every texel",
            window_boxes);
@@ -684,7 +754,7 @@ static void e2e_scenario(const char *name, enum e2e_mode mode, bool kernel_prese
 int main(int argc, char **argv)
 {
     if (argc < 2) {
-        fprintf(stderr, "usage: %s clear|texture|texture-readback|texture-ff|window|flow\n", argv[0]);
+        fprintf(stderr, "usage: %s clear|texture|texture-readback|texture-ff|window|flow|uniform-zw\n", argv[0]);
         return 2;
     }
     verbose = getenv("E2E_VERBOSE") != NULL;
@@ -696,6 +766,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "texture-ff")) e2e_scenario("texture-ff", E2E_TEXTURE_FF, true, false);
     else if (!strcmp(argv[1], "window")) e2e_scenario("window", E2E_TEXTURE, true, true);
     else if (!strcmp(argv[1], "flow")) e2e_scenario("flow", E2E_FLOW, true, false);
+    else if (!strcmp(argv[1], "uniform-zw")) e2e_scenario("uniform-zw", E2E_UNIFORM, true, false);
     else { fprintf(stderr, "unknown scenario %s\n", argv[1]); return 2; }
     CHECK_EQ(M.shadow_live, 0);
     free(M.shadow);

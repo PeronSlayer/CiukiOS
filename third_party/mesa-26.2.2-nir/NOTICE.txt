@@ -1,5 +1,5 @@
-Mesa 26.2.2 copyright and license notices (fx-chromeh6 part 4 import). Per-file
-terms govern; the whole subset is MIT.
+Mesa 26.2.2 copyright and license notices (fx-chromeh6 parts 4 and 5 import).
+Per-file terms govern; the whole subset is MIT.
 
 - src/compiler/nir/nir_opt_loop.c: Copyright 2023 Valve Corporation,
   SPDX-License-Identifier: MIT.
@@ -7,6 +7,8 @@ terms govern; the whole subset is MIT.
   Corporation, MIT (full text in the file header).
 - src/compiler/nir/nir_lower_tex_shadow.c: Copyright © Microsoft
   Corporation, MIT (full text in the file header).
+- src/compiler/nir/nir_opt_shrink_vectors.c (part 5): Copyright © 2020
+  Google LLC, MIT (full text in the file header).
 - docs/license.rst: Mesa's licence overview (the core is MIT), vendored
   byte-identical.
 - VERSION: no licence header (covered by docs/license.rst).

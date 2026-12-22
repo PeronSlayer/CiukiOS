@@ -24,6 +24,7 @@
 
 /* ---- src/util ---------------------------------------------------------------- */
 #include "util/u_dynarray.h"
+#include "util/u_math.h"
 /* 26.2.2 src/util/u_dynarray.h:218-243: the element type is the value's
  * (21.3.9 u_dynarray.h:171 names it as the second argument). */
 #define util_dynarray_append_typed(buf, type, v)                                   \
@@ -149,14 +150,6 @@ struct hash_table_u64;
 struct hash_table_u64 *chrome9_hash_table_u64_create(void *mem_ctx);
 #define _mesa_hash_table_u64_create(mem_ctx) chrome9_hash_table_u64_create(mem_ctx)
 
-/* 26.2.2 nir_opt_shrink_vectors(shader, shrink_start) (nir.h; its second
- * argument also trims a load's leading components); 21.3.9's second
- * argument is shrink_image_store (nir.h), which this driver, without
- * shader images, never needs. The 21.3.9 pass runs (ALU and vecN
- * destinations with their uses reswizzled, loads, load_const, undef);
- * 26.2.2 also shrinks phis and tex and splits vectors
- * (nir_opt_shrink_vectors.c:244-634), fewer temporaries only. */
-#define nir_opt_shrink_vectors(shader, shrink_start) nir_opt_shrink_vectors((shader), false)
 #define nir_opt_copy_prop nir_copy_prop
 #define nir_instr_def nir_instr_ssa_def
 #define nir_scalar_is_const nir_ssa_scalar_is_const
@@ -654,6 +647,85 @@ bool chrome9_nir_lower_tex_shadow(nir_shader *s, unsigned n_states,
                                   nir_lower_tex_shadow_swizzle *tex_swizzles,
                                   bool is_fixed_point_format);
 #define nir_lower_tex_shadow chrome9_nir_lower_tex_shadow
+/* 26.2.2 nir.h:7031 nir_opt_shrink_vectors(shader, shrink_start) (ported,
+ * as above, fx-chromeh6 part 5, lead decision F3). 21.3.9's pass of the same
+ * name (nir.h, second argument shrink_image_store) is another pass: it
+ * neither shrinks phis, sparse tex results or a load's leading components
+ * nor splits vectors (26.2.2 nir_opt_shrink_vectors.c:81-155, 191-287,
+ * 409-426, 492-582), and it trims stores by their write mask, which 26.2.2
+ * does not; the 21.3.9 core keeps it for its own callers. */
+bool chrome9_nir_opt_shrink_vectors(nir_shader *shader, bool shrink_start);
+#define nir_opt_shrink_vectors chrome9_nir_opt_shrink_vectors
+/* 26.2.2 nir.h:129-133 nir_round_up_components and 141-146
+ * nir_component_mask (absent from 21.3.9; nir_num_components_valid is the
+ * same in both, 26.2.2 nir_defines.h:270-276, 21.3.9 nir.h:73-79). */
+static inline unsigned
+nir_round_up_components(unsigned n)
+{
+   return (n > 5) ? util_next_power_of_two(n) : n;
+}
+static inline nir_component_mask_t
+nir_component_mask(unsigned num_components)
+{
+   assert(nir_num_components_valid(num_components));
+   return (1u << num_components) - 1;
+}
+/* 26.2.2 nir.c:651-668 nir_alu_has_trivial_src: the source reads its value
+ * whole, in order. 21.3.9's nearest, nir_alu_src_is_trivial_ssa(alu, srcn)
+ * (nir.c:426-436), also requires an SSA source without abs/negate
+ * modifiers, which 26.2.2 does not have; restated without them. */
+static inline bool
+nir_alu_has_trivial_src(const nir_alu_instr *alu, unsigned srcn)
+{
+   static const uint8_t trivial_swizzle[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
+   const nir_alu_src *src = &alu->src[srcn];
+   unsigned num_components = nir_ssa_alu_instr_src_components(alu, srcn);
+
+   return src->src.ssa->num_components == num_components &&
+          memcmp(src->swizzle, trivial_swizzle, num_components) == 0;
+}
+/* 26.2.2 nir_lower_io.c:1000-1144 nir_get_io_offset_src: the offset source
+ * of a load or store. For seventeen intrinsics both releases define, with
+ * the offset at the same source position (load/store_buffer_amd: 21.3.9
+ * names it the base address), 21.3.9's table (nir_lower_io.c:2442-2516)
+ * has no entry where 26.2.2 names one (load_constant 0, load_push_constant
+ * 0, load_ubo_vec4 1, the AMD, Intel block and ir3 forms below); every
+ * other intrinsic both releases define has the same entry (checked against
+ * the generated 21.3.9 nir_intrinsics.h), and the 21.3.9-only ones (the
+ * per-operation atomics 26.2.2 merged) keep 21.3.9's. */
+static inline nir_src *
+chrome9_nir_get_io_offset_src26(nir_intrinsic_instr *instr)
+{
+   switch (instr->intrinsic) {
+   case nir_intrinsic_load_constant:
+   case nir_intrinsic_load_push_constant:
+   case nir_intrinsic_load_global_block_intel:
+   case nir_intrinsic_load_shared_block_intel:
+   case nir_intrinsic_load_shared_ir3:
+      return &instr->src[0];
+   case nir_intrinsic_load_ubo_vec4:
+   case nir_intrinsic_load_buffer_amd:
+   case nir_intrinsic_load_global_constant_bounded:
+   case nir_intrinsic_load_global_constant_offset:
+   case nir_intrinsic_load_ssbo_block_intel:
+   case nir_intrinsic_store_global_block_intel:
+   case nir_intrinsic_store_shared_block_intel:
+   case nir_intrinsic_store_shared_ir3:
+      return &instr->src[1];
+   case nir_intrinsic_load_ssbo_ir3:
+   case nir_intrinsic_store_buffer_amd:
+   case nir_intrinsic_store_ssbo_block_intel:
+      return &instr->src[2];
+   case nir_intrinsic_store_ssbo_ir3:
+      return &instr->src[3];
+   default:
+      return nir_get_io_offset_src(instr);
+   }
+}
+#define nir_get_io_offset_src(instr) chrome9_nir_get_io_offset_src26(instr)
+/* 26.2.2 nir_lower_io.c:104-205 nir_add_io_offset (with nir_io_offset_iadd
+ * and nir_set_io_offset): chrome9_nir26.c. */
+void nir_add_io_offset(nir_builder *b, nir_intrinsic_instr *intr, int offset_diff_bytes);
 
 /* 26.2.2 nir_range_analysis.h:44-76 fp classes, answered from 21.3.9
  * nir_analyze_range by chrome9_nir26.c (a superset of the classes). */

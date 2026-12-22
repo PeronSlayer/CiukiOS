@@ -8,7 +8,9 @@
  * nir_deref.c:782-848 nir_rematerialize_deref_in_use_blocks;
  * nir_search_helpers.h:594 is_only_used_by_fadd; nir_range_analysis.h:44-76
  * fp_class (answered from 21.3.9 nir_analyze_range); nir.h nir_loop.do_while
- * (kept in a side table).  Compiled with mesa26.h like the driver. */
+ * (kept in a side table); nir_lower_io.c:104-205 nir_add_io_offset (fx-chromeh6
+ * part 5, for the ported nir_opt_shrink_vectors).  Compiled with mesa26.h
+ * like the driver. */
 #include <assert.h>
 #include <stdalign.h>
 #include <string.h>
@@ -420,4 +422,37 @@ chrome9_nir_lower_tex_1d(nir_shader *shader)
    return nir_shader_tex_pass(shader, chrome9_lower_1d,
                               nir_metadata_block_index |
                               nir_metadata_dominance, NULL);
+}
+
+/* 26.2.2 nir_lower_io.c:104-205: nir_add_io_offset = nir_set_io_offset(intr,
+ * nir_io_offset_iadd(b, intr, offset_diff_bytes)).  No 21.3.9 intrinsic has
+ * the OFFSET_SHIFT index (26.2.2 nir_intrinsics.py: ssbo loads, stores and
+ * atomics, the *_offset global forms; absent from 21.3.9 nir_intrinsics.py),
+ * so nir_intrinsic_has_offset_shift is false for every 21.3.9 intrinsic and
+ * both functions take their offset_shift-0 branches: the difference is
+ * added in bytes (nir_iadd_imm of nir_ishl_imm(base, 0), which is the base
+ * itself, 26.2.2 nir_builder.h:1249-1257) and the offset source is
+ * rewritten to the sum.  The offset source is 26.2.2's
+ * (nir_get_io_offset_src, mesa26.h). */
+void
+nir_add_io_offset(nir_builder *b, nir_intrinsic_instr *intr,
+                  int offset_diff_bytes)
+{
+   unsigned offset_diff = offset_diff_bytes;
+   nir_src *base_offset_src = nir_get_io_offset_src(intr);
+   assert(base_offset_src);
+
+   nir_def *base_offset = base_offset_src->ssa;
+   nir_def *offset = nir_iadd_imm(b, base_offset, offset_diff);
+
+   /* nir_set_io_offset (a 21.3.9 SSA source has is_ssa set with its
+    * value; an unset source is neither, as 26.2.2's NULL ssa). */
+   nir_src *offset_src = nir_get_io_offset_src(intr);
+   assert(offset_src);
+
+   if (offset_src->is_ssa && offset_src->ssa) {
+      nir_src_rewrite(offset_src, offset);
+   } else {
+      *offset_src = nir_src_for_ssa(offset);
+   }
 }

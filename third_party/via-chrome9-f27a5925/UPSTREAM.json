@@ -793,5 +793,16 @@
     "not_compiled": "mesa/src/gallium/drivers/chrome9/chrome9_swfb.c (upstream builds it only if with_any_llvmpipe; CiukiOS has no llvmpipe)",
     "adapted_hunks": "PATCHES.md, section 'fx-chromeh6 part 4'",
     "validation": "docs/validation/fx-chromeh6.md (Part 4)"
+  },
+  "chromeh6_part5_2026_12_21": {
+    "status": "lead decision F3: the Mesa 26.2.2 NIR pass nir_opt_shrink_vectors (the driver's call nir_opt_shrink_vectors(nir, true), chrome9_context.c 8150-8160, chrome9_fs_split.c 721-725) back-ported as the fourth 26.2.2 NIR unit of libchrome9 under the renamed entry point chrome9_nir_opt_shrink_vectors; the Part 4 mapping onto 21.3.9's pass of the same name (shrink_image_store = false) is removed",
+    "nir26_files": [
+      "third_party/mesa-26.2.2-nir/src/compiler/nir/nir_opt_shrink_vectors.c (pristine, mesa-26.2.2)"
+    ],
+    "nir26_patches": "sdk/gallium/chrome9/patches/nir26/nir_opt_shrink_vectors.c.patch (10 hunks, --fuzz=0)",
+    "interface_restatements": "sdk/gallium/chrome9/mesa26.h (nir_round_up_components, nir_component_mask, nir_alu_has_trivial_src, the 26.2.2 nir_get_io_offset_src table) and chrome9_nir26.c (nir_add_io_offset)",
+    "decisions_recorded": "depth: a 24-bit request gets Z16 while upstream keeps X8Z24/S8Z24 behind CHROME9_EXPERIMENTAL_X8Z24 (mesa/src/gallium/drivers/chrome9/chrome9_resource.c 366-380); cursor: cursor_sf=1 with the one-time cursor_sf=0 rebind, accepted for the beta",
+    "adapted_hunks": "PATCHES.md, section 'fx-chromeh6 part 5'",
+    "validation": "docs/validation/fx-chromeh6.md (Part 5)"
   }
 }

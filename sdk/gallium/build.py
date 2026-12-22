@@ -659,9 +659,9 @@ def libdrm_nouveau_commands(folder, sanitize=False, profile='host', m=None):
 # third_party/via-chrome9-f27a5925/PATCHES.md "fx-chromeh6 part 4". The 26.2.2
 # interfaces 21.3.9 lacks are answered by the forced header
 # sdk/gallium/chrome9/mesa26.h, the units chrome9_compat.c and chrome9_nir26.c
-# beside it, and three Mesa 26.2.2 NIR passes (third_party/mesa-26.2.2-nir,
+# beside it, and four Mesa 26.2.2 NIR passes (third_party/mesa-26.2.2-nir,
 # pristine, with their own patches in patches/nir26/) compiled under renamed
-# entry points. Units: libchrome9 of drivers/chrome9/meson.build without
+# entry points (nir_opt_shrink_vectors added in part 5, lead decision F3). Units: libchrome9 of drivers/chrome9/meson.build without
 # chrome9_swfb.c, which upstream compiles only with_any_llvmpipe (CiukiOS
 # builds no llvmpipe: the driver's non-llvmpipe path, as upstream's own build
 # without llvmpipe). Flags and include directories: libi915's (a 21.3.9
@@ -683,7 +683,7 @@ CHROME9_UNITS = ('chrome9_context.c', 'chrome9_draw.c', 'chrome9_drm.c', 'chrome
                  'chrome9_ps_schedule.c', 'chrome9_query.c', 'chrome9_shader_offline.c', 'chrome9_specialise.c',
                  'chrome9_tcl.c', 'chrome9_tex_lower.c', 'chrome9_vs_texture.c')
 CHROME9_NIR26 = ('src/compiler/nir/nir_opt_loop.c', 'src/compiler/nir/nir_opt_peephole_select.c',
-                 'src/compiler/nir/nir_lower_tex_shadow.c')
+                 'src/compiler/nir/nir_lower_tex_shadow.c', 'src/compiler/nir/nir_opt_shrink_vectors.c')
 CHROME9_COMPAT = ('chrome9_compat.c', 'chrome9_nir26.c')
 CHROME9_INCLUDES = ('gen:include', 'src:include', 'gen:src', 'src:src', 'src:src/gallium/include',
                     'gen:src/gallium/auxiliary', 'src:src/gallium/auxiliary', 'src:src/gallium/drivers',
@@ -729,7 +729,7 @@ def chrome9_tree():
 
 def chrome9_commands(folder, sanitize=False, profile='host', m=None):
     """[(library, object, argv, source)] for libchrome9: the back-ported
-    driver units, the three 26.2.2 NIR passes and the compatibility units,
+    driver units, the four 26.2.2 NIR passes and the compatibility units,
     as one library (upstream's libchrome9 plus what it needs of 26.2.2)."""
     m = m or manifest()
     folder = Path(folder).resolve()

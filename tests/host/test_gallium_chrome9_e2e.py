@@ -22,7 +22,10 @@ fixed-function REPLACE (its projected sample as a compiled fragment program
 with the texture bound), the window present of the held object, and
 control flow (a varying-selected texture sample under an `if` and a
 uniform-bounded loop with a constant loop-carried value: the 26.2.2
-peephole select, loop peel and varying packer on the 21.3.9 core).
+peephole select, loop peel and varying packer on the 21.3.9 core), and
+(fx-chromeh6 part 5) a uniform vec4 read as .zw, whose load the ported 26.2.2
+nir_opt_shrink_vectors trims to component 2, the program's constant read
+checked by value.
 ASan/UBSan/LSan on every part, the Gallium module included. Host evidence
 only (no VX900)."""
 from pathlib import Path
@@ -32,7 +35,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-SCENARIOS = ('clear', 'texture', 'texture-readback', 'texture-ff', 'window', 'flow')
+SCENARIOS = ('clear', 'texture', 'texture-readback', 'texture-ff', 'window', 'flow', 'uniform-zw')
 
 
 def load(name, path):

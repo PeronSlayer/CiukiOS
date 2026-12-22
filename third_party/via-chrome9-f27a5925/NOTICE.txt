@@ -15,7 +15,7 @@ f27a5925a27d3420b7ffac73e6ec3d6c28ba1543) copyright and license notices
 - mesa/src/gallium/drivers/chrome9/: the Mesa Gallium driver,
   SPDX-License-Identifier: MIT, Copyright 2026 René Rebe. Compiled into
   CIUKIGL-CHROME9.DLL with the Mesa 21.3.9 core
-  (third_party/mesa-21.3.9/NOTICE.txt) and three Mesa 26.2.2 NIR passes
+  (third_party/mesa-21.3.9/NOTICE.txt) and four Mesa 26.2.2 NIR passes
   (third_party/mesa-26.2.2-nir/NOTICE.txt).
 - patches/: upstream's changes to Linux and Mesa outside the driver
   directories (Signed-off-by: René Rebe); each is under the licence of the

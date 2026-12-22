@@ -440,3 +440,129 @@ varying slots (above); `third_party/mesa-21.3.9/PATCHES.md`
 lists each and why `mesa-build`, `mesa-dri-backbuffer`,
 `mesa-gallivm-legacy-booleans` and `mesa-ntt-vertex-lod` have no 21.3.9
 port (no meson, no DRI frontend, no gallivm, already 21.3.9's behaviour).
+
+## 2026-12-21 — fx-chromeh6 part 5
+
+Lead decision F3: the driver's `nir_opt_shrink_vectors(nir, true)`
+(`chrome9_context.c` 8157, `chrome9_fs_split.c` 723, each in a fixpoint loop
+with copy propagation and DCE) now runs the Mesa 26.2.2 pass, back-ported
+as the fourth 26.2.2 NIR unit. It is vendored pristine as
+`third_party/mesa-26.2.2-nir/src/compiler/nir/nir_opt_shrink_vectors.c`
+(SHA-256 in that tree's `UPSTREAM.json`), compiled into libchrome9 only,
+and renamed to `chrome9_nir_opt_shrink_vectors` (`mesa26.h`), as the other
+three units are. This supersedes the Part 4 bullet on
+`nir_opt_shrink_vectors`, which mapped the call onto 21.3.9's pass of the
+same name with `false`. That mapping is removed. The 21.3.9 pass stays in
+the core for the core's own callers.
+
+The two passes differ in meaning, not just strength. 21.3.9's second
+argument is `shrink_image_store` (`nir.h:5596`). Its pass also trims
+`store_output`, `store_ssbo`, `store_shared`, `store_global` and
+`store_scratch` sources by their write mask
+(`nir_opt_shrink_vectors.c:211-246`), and it shrinks `load_uniform`
+(`:197`). It does not shrink phis, sparse texture or image results, or the
+leading components of a load, and it does not split vectors. 26.2.2 does
+all of those (`nir_opt_shrink_vectors.c:81-155, 157-189, 191-287, 409-426,
+492-582`), leaves stores alone, and drops `load_uniform`: a driver with
+`lower_uniforms_to_ubo`, as Chrome9 is, sees only `load_ubo`/`load_ubo_vec4`.
+
+### Adapted hunks (`sdk/gallium/chrome9/patches/nir26/nir_opt_shrink_vectors.c.patch`)
+
+Line numbers are the upstream file's (`@@ -N`). The patch applies with
+`--fuzz=0` to the copy in `build/external/mesa-26.2.2-nir-ciuki/`.
+
+| Upstream line | 26.2.2 interface | 21.3.9 interface |
+| --- | --- | --- |
+| 157 (`shrink_intrinsic_to_non_sparse`), 412 (`opt_shrink_vectors_tex`), 195 (`create_smaller_vec`) and 248 (`opt_shrink_or_split_vector`), 289 (`opt_shrink_vectors_alu`), 492 and 514 (`opt_shrink_vectors_phi`), 371 (`opt_shrink_vectors_intrinsic`) | SSA destination as `instr->def`, `vec->def`, `tex->def`, `alu->def` | `intr->dest.ssa`, `alu->dest.dest.ssa`, `tex->dest.ssa`, `phi->dest.ssa` (member path only) |
+| 358 (`opt_shrink_vectors_alu`, after `def->num_components = rounded`) | an ALU instruction has no write mask; a source's channels are its def's components (`nir.h:1711-1715`) | `instr->dest.write_mask = BITFIELD_MASK(rounded)`: 21.3.9 `nir_alu_instr_channel_used` reads the write mask (`nir.h:1467-1474`), and `nir_validate` rejects a mask wider than the destination (`nir_validate.c:349`). Dropping this line makes the translated upstream test `simple` fail validation (negative control in the lane report) |
+| 178, 371 (two case lists) | `image_heap_sparse_load`, `load_per_primitive_input`, `load_ssbo_intel`, `load_push_data_intel`, `load_attribute_pan` | absent from 21.3.9 `nir_intrinsics.py`: cases dropped. Every other case keeps 26.2.2's list |
+
+### Interfaces the pass needs, restated in `mesa26.h` and `chrome9_nir26.c`
+
+- `nir_round_up_components` (26.2.2 `nir.h:129-133`) and
+  `nir_component_mask` (`:141-146`): absent from 21.3.9.
+  `nir_num_components_valid` is the same in both releases, and 21.3.9 has
+  vec5.
+- `nir_alu_has_trivial_src` (26.2.2 `nir.c:651-668`): 21.3.9's nearest,
+  `nir_alu_src_is_trivial_ssa` (`nir.c:426-436`), also requires an SSA
+  source without abs/negate modifiers. 26.2.2 has no source modifiers, so
+  the function is restated without them.
+- `nir_get_io_offset_src` (26.2.2 `nir_lower_io.c:1000-1144`): seventeen
+  intrinsics both releases define have an offset source in 26.2.2 but no
+  entry in 21.3.9's table (`nir_lower_io.c:2442-2516`):
+  - `load_constant`, `load_push_constant`, `load_global_block_intel`,
+    `load_shared_block_intel` and `load_shared_ir3` (source 0);
+  - `load_ubo_vec4`, `load_buffer_amd`, `load_global_constant_bounded`,
+    `load_global_constant_offset`, `load_ssbo_block_intel`,
+    `store_global_block_intel`, `store_shared_block_intel` and
+    `store_shared_ir3` (source 1);
+  - `load_ssbo_ir3`, `store_buffer_amd` and `store_ssbo_block_intel`
+    (source 2);
+  - `store_ssbo_ir3` (source 3).
+
+  The offset sits at the same source position in both releases. Every
+  other intrinsic both releases define has the same entry; this was checked
+  against the generated 21.3.9 `nir_intrinsics.h`. The 21.3.9-only
+  per-operation atomics keep 21.3.9's answer. Before the change, neither
+  the driver nor the other three units called the function.
+- `nir_add_io_offset` (26.2.2 `nir_lower_io.c:104-205`, with
+  `nir_io_offset_iadd` and `nir_set_io_offset`) is in `chrome9_nir26.c`.
+  No 21.3.9 intrinsic has the `OFFSET_SHIFT` index, so the function takes
+  26.2.2's shift-0 branch: it adds the difference in bytes and rewrites the
+  offset source.
+- `util/u_math.h` is now included by `mesa26.h`, for
+  `util_next_power_of_two`.
+
+The remaining 26.2.2 names the pass uses are the Part 4 renames, and each
+has the same meaning in both releases:
+- `nir_def`, `nir_scalar`, `nir_undef_instr`;
+- `nir_def_components_read` (21.3.9 `nir.c:1756`);
+- `nir_def_instr`, `nir_foreach_use_including_if`, `nir_src_is_if`,
+  `nir_src_use_instr`;
+- `nir_scalar_equal`, `nir_vec_scalars`;
+- `nir_builder_create`, `nir_builder_at`, `nir_progress`,
+  `nir_metadata_control_flow`;
+- `nir_op_is_vec` (26.2.2 meaning).
+
+### Class audit (same-named interfaces the pass reaches)
+
+- `nir_scalar_resolved` maps to 21.3.9 `nir_ssa_scalar_resolved`
+  (`nir.h:2815-2819`), which calls `nir_ssa_scalar_chase_movs`
+  (`nir.c:2792-2810`). Unlike 26.2.2 (`nir.c:3152-3168`), the 21.3.9 version
+  stops at a `mov` or `vecN` that carries a saturate or abs/negate modifier
+  (`nir_alu_instr_is_copy`, `nir.c:2772-2789`). On modifier-free IR the two
+  are the same. The IR the pass sees here has no modifiers. In the 21.3.9
+  tree only `nir_to_tgsi` creates them (`nir_lower_to_source_mods`,
+  `nir_to_tgsi.c:3134`), and it does so on the shader it consumes and frees
+  (`:3200`). In the Chrome9 driver, `nir_to_tgsi` is reached only for the
+  vertex shader handed to draw (`draw_vs_exec.c:229`), after the driver has
+  cloned that shader (`chrome9_context.c` 730-735). The two shrink calls
+  run on clones of the fragment shader (`chrome9_context.c` 7714 and 7717,
+  `chrome9_fs_split.c` 645). draw only scans the fragment shader
+  (`draw_fs.c:54`).
+- `nir_alu_instr_src_read_mask` (21.3.9 `nir.h:1477-1487`, 26.2.2
+  `nir.c:3265-3275`) gives the same answer once the write mask equals the
+  destination's components. The hunk at upstream line 358 keeps that
+  invariant on every ALU destination the pass shrinks. New ALU instructions
+  come from the builder, which sets the mask.
+- `nir_get_io_offset_src`: restated (above). Without the restatement,
+  `load_constant`, `load_push_constant` and the other entries would never
+  have their leading components trimmed.
+- `nir_after_instr_and_phis`, `nir_num_components_valid`,
+  `nir_def_components_read` and `nir_src_components_read` are the same in
+  both releases. In 21.3.9, if-uses are on their own list, and
+  `nir_ssa_def_components_read` visits that list as 26.2.2 does.
+
+### Decisions recorded with this part
+
+- Depth (lead decision 2): a 24-bit depth request gets Z16. This is
+  upstream behaviour: `chrome9_is_format_supported` answers
+  `PIPE_FORMAT_X8Z24_UNORM` and `PIPE_FORMAT_S8_UINT_Z24_UNORM` only under
+  `debug_get_bool_option("CHROME9_EXPERIMENTAL_X8Z24", false)`
+  (`mesa/src/gallium/drivers/chrome9/chrome9_resource.c` 366-380, "Enable
+  only for guarded validation until the complete Gallium
+  FBO/draw/clear/rebind path passes on silicon"). The switch is upstream's,
+  and CiukiOS neither sets it nor changes it.
+- Cursor (lead decision 3): `cursor_sf=1` with the one-time `cursor_sf=0`
+  rebind (Part 4) is accepted for the beta. The tester logs confirm it on
+  hardware.
