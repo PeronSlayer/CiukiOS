@@ -59,7 +59,7 @@ static void revoke_fixture(struct accel_ops *ops)
     device = d; device.handle = 0; device.generation = 7; device.present = true; initialized = true;
     device.windowed = true; windowed_fixture = true;   /* the fixture's registry quiesce; no device window */
     reservation = (struct resource){.state = RS_ACTIVE, .generation = 7};
-    acceleration = ops; changing = false; drawing = 0;
+    acceleration = ops; changing = power_stopped = false; drawing = 0;   /* new boot: no terminal latch */
     rb_sleeps = rb_job_end_at = rb_close_end_at = rb_stops = rb_stop_pending = rb_job_pending = 0;
     rb_close_refused = rb_close_pin_refused = rb_close_pending = rb_close_samples = rb_lock_errors = 0;
     inflight_log[0] = close_log[0] = revoke_log[0] = 0; revoke_logs = 0;
@@ -171,6 +171,7 @@ void task_set_base(struct task *t, enum task_prio prio, unsigned level)
 static int raise_stop_op(void *ctx)
 {
     (void)ctx; raise_stops++;
+    CHECK(fbdev_stop_task());
     raise_seen_level = g_current->configured_priority; raise_seen_prio = g_current->prio;
     return raise_stop_result;
 }
@@ -205,7 +206,13 @@ static void stop_raise_tests(void)
     /* 5. The restart's terminal stop (fbdev_power_stop) uses the same path. */
     g_current = &worker; revoke_fixture(&ops); base_sets = raise_stops = 0; raise_seen_level = 0;
     CHECK(!fbdev_power_stop(100) && raise_stops == 1 && raise_seen_level == SCHED_BOOST_CAP && !worker.configured_priority && base_sets == 2);
+    CHECK(!fbdev_stop_task() && !fbdev_change_stopping());
     render3d_shutdown = false;
+    /* Recovery admission keeps the narrow ordinary-mode flag false, but
+     * still identifies its own presenter-held accelerator stop. */
+    g_current=&worker;revoke_fixture(&ops);base_sets=raise_stops=0;
+    CHECK(!fbdev_change_recover_begin() && raise_stops==1 && !mode_stop && !fbdev_stop_task());
+    fbdev_change_end();
     g_current = saved;
     acceleration = 0; initialized = changing = false; drawing = 0; windowed_fixture = false;
     memset(&device, 0, sizeof(device)); memset(&reservation, 0, sizeof(reservation));

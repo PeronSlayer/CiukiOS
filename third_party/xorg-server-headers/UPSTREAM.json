@@ -193,7 +193,11 @@
     "include/dristruct.h": "hw/xfree86/dri/dristruct.h",
     "src/drimodule.c": "hw/xfree86/dri/drimodule.c",
     "src/xf86dri.c": "hw/xfree86/dri/xf86dri.c",
-    "src/mibank.c": "mi/mibank.c"
+    "src/mibank.c": "mi/mibank.c",
+    "src/Monitor.c": "hw/xfree86/parser/Monitor.c",
+    "include/xf86xvpriv.h": "hw/xfree86/common/xf86xvpriv.h",
+    "src/xvmc.c": "Xext/xvmc.c",
+    "reference/xvdix.h": "Xext/xvdix.h"
   },
   "users": [
     "third_party/xf86-video-vesa-2.3.0 (fx-vesaddx)",
@@ -400,10 +404,75 @@
     "include/dristruct.h": "62d5a452c8a74a88e2f3ea3b52e6bd92f965576f0624b47b0ba69b18c1ca9440",
     "src/drimodule.c": "eb9a8ff9bca4d563c824a46606cc2c7ab996c5944a3cc10c5a89fbc9d51eed78",
     "src/xf86dri.c": "3b47e2798e8fb3bc71b09bbaefc43766a339531cc469a552cdc1c2054b08f978",
-    "src/mibank.c": "a4a286d6ca6486dfc113766c6b0657c33681a8b6acf1bf1a61b5324722e20c73"
+    "src/mibank.c": "a4a286d6ca6486dfc113766c6b0657c33681a8b6acf1bf1a61b5324722e20c73",
+    "src/Monitor.c": "ba4e8a6643fe053d028d557f7dc4194857dfe040d5a039e62038febc7ef2b203",
+    "include/xf86xvpriv.h": "49035e77baae5b8b474d267ad292769642be5056a3eed63a404b13b812fca8b3",
+    "src/xvmc.c": "3cb2c89a24aef522a98e0fbc04b3fe2e04b1ddd30e119cc0cf66ad8e22311514",
+    "reference/xvdix.h": "0aca9518c748a469795421f13c60abdccbe3949b6aadc4d3feb2bbdb9fd71209"
   },
   "archive": "xorg-server-1.7.7.tar.bz2",
   "intelops_round7": "Pristine pins unchanged. generate.py L8/L9 check NULL drmGetEntry in the whole DRI module; L10-L12 unwind failed context allocation and context/drawable resource registration through the normal destructors, preserving reserved handles. Native glx_dri.c adapts glx/glxdri.c context/drawable lifetime hooks (219-327, 613-740) to authenticated native clients and mandatory provider callbacks, with retained refusal-on-busy destruction; it is not the socket GLX dispatcher or an in-kernel renderer, and the real native Mesa frontend binding remains incomplete. Native SIGIO overwrites by fd, retains the explicitly different 16-entry table; mode validation implements line-pitch selection only, with every deviation listed in docs/design/xddx.md and PATCHES.md R7. The native GLX provider roots (all callbacks, context and objects) remain visible to the common module-unload scanner through refused destruction; the scanner compares addresses without dereferencing provider objects.",
   "intelops_round8": "Native glx_remote.c connects the real process Mesa provider to the original DRI module via private copied prepare/commit/lifecycle requests, full Mesa configuration registration, authenticated DIX windows, connection epochs and close/unload lifetime guards. No pristine or generated upstream file changed; see PATCHES.md Round 8.",
-  "intelops_round9": "Round 9: L10/L12 refuse failed registration without invoking a second destructor; AddResource already consumes it. Native DIX consumes duplicate/dead-client registrations, server window lookup checks the owning generation, and GLX connections limit objects and refuse wrong-screen EXIT without releasing resources. Native visual setup is an explicit platform deviation: preserve root bitsPerRGBValue/ColormapEntries, assign server XIDs, copy provider masks, restore original visuals on close. i810 configuration set belongs to its descriptor. See PATCHES.md."
+  "intelops_round9": "Round 9: L10/L12 refuse failed registration without invoking a second destructor; AddResource already consumes it. Native DIX consumes duplicate/dead-client registrations, server window lookup checks the owning generation, and GLX connections limit objects and refuse wrong-screen EXIT without releasing resources. Native visual setup is an explicit platform deviation: preserve root bitsPerRGBValue/ColormapEntries, assign server XIDs, copy provider masks, restore original visuals on close. i810 configuration set belongs to its descriptor. See PATCHES.md.",
+  "chromeops_native_paths": {
+    "source_version": "xorg-server 1.7.7",
+    "sources": [
+      "hw/xfree86/modes/xf86Crtc.c: xf86PrepareOutputs, xf86PrepareCrtcs, xf86SetDesiredModes",
+      "hw/xfree86/i2c/xf86i2c.c: complete protocol provider",
+      "hw/xfree86/modes/xf86Crtc.c: whole xf86ProbeOutputModes, sorting, preferred-mode and range helpers",
+      "hw/xfree86/modes/xf86Modes.c: whole Flags/Size/Clocks/ReducedBlanking validators and configuration-mode construction",
+      "hw/xfree86/parser/Monitor.c: whole xf86findModes",
+      "hw/xfree86/common/xf86xvpriv.h: complete 1.7.7 XVideo private records for whole conditional VIA XvMC compilation"
+    ],
+    "adaptations": "xddx/generate.py C6-C11 (desired-mode restore and complete output probe), I7-I8 (platform fault and delay checks); PATCHES.md",
+    "tests": [
+      "tests/host/xddx_desired_modes_test.c",
+      "tests/host/openchrome_i2c_test.c",
+      "tests/host/xddx_output_modes_test.c",
+      "tests/host/openchrome_port_test.c",
+      "tests/host/xddx_exa_test.c"
+    ],
+    "protocol_constants": {
+      "source": "videoproto 2.3.2 XvMC.h",
+      "url": "https://github.com/freedesktop-unofficial-mirror/xorg__proto__videoproto/blob/videoproto-2.3.2/XvMC.h",
+      "sha256": "aa0c708ce394aedb18f72f6382ff7bd08734e25eace1a52f778cec5cf6aa5420",
+      "constants": [
+        "XVMC_MPEG_1 = 1",
+        "XVMC_OVERLAID_SURFACE = 1"
+      ],
+      "scope": "Existing internal compatibility header vocabulary, no public SDK or client service"
+    }
+  },
+  "native_xvmc": {
+    "sources": [
+      "src/xf86xvmc.c",
+      "src/xvmc.c",
+      "reference/xvdix.h"
+    ],
+    "views": "complete units via xddx/generate.py and xvmc_generate.py, MC1-MC4 in PATCHES.md",
+    "platform": "Owner-bound native DIX resources and copied extension dispatcher; actual VIA callbacks on the canonical existing-master DRI1/Mesa host binding; complete secure decoder frontend remains unconnected",
+    "protocol": "third_party/videoproto-2.3.2/UPSTREAM.json",
+    "retirement": "Original driver destructors run in the native pre-unlink resource guard; preallocated staged completion retains client identity/IDs/references on refusal, prevents duplicate child/final-context destruction and freezes retiring records. No decoder frontend or device recovery is provided.",
+    "storage": "Private kernel access (no generated patch ID): actual active client typed child on expected screen, captured authority and idle proof, mutation/reentry exclusion during trusted native copy, post client/generation/fault checks. No decoder frontend or public ABI.",
+    "surface_references": "Kernel-only atomic lookup of up to three owned surfaces on one screen and original parent, native retirement proof and mutation/reentry guard through trusted callback, post generation/client/fault check; no new generated patch ID or SDK ABI.",
+    "context_access": "Kernel-only typed context lookup under the same active-client/screen/VT/owner/retirement guard, mutation and reentry exclusion, post client/generation/fault checks. Used for actual VIA native attributes. No generated patch ID, public record, hardware map or device algorithm.",
+    "cpu_updates": "Private typed context/surface/mixed-child staging with final client/generation/fault/active-VT checks before an infallible CPU-only metadata commit; resource exclusion spans commit. Single-child read access also rechecks active VT after final owner authorization. PATCHES native Parts 5 and 6, no generated patch ID, new source bytes, public ABI or device algorithm."
+  },
+  "native_dri1": {
+    "sources": [
+      "src/dri.c",
+      "include/dristruct.h"
+    ],
+    "version": "1.7.7",
+    "view": "xddx/dri_generate.py: DRI-N1, complete screen/context/drawable/tree functions",
+    "platform": "Explicit owner authority, borrowed existing primary context/maps, checked locks/quarantine and native request passes through complete upstream DRIDoBlockHandler/DRIDoWakeupHandler. Native null/index/output preconditions precede upstream private macros; optional absent-private close/lock remains a no-op, active-private authority unchanged. No DRI1 protocol or decoder admission.",
+    "vialand": "fx-vialand: the DRI-N1 view is retired (xddx/dri_generate.py, gen/dri_native.c.inc); its adaptations are xddx/generate.py L13-L26 on fx-intelops round 5's whole dri.c view (gen/dri.c.inc), the one DRI1 module of the lent VIA master (services->dri1_authorize) and of the X server's own masters (i810). Lent-only: DRI_KERNEL_SWAP, unzeroed SAREA, ioctl lock/unlock with faults, close/lock authority faults and quarantine, drawable-lock fault instead of steal, no select-loop block/wakeup registration. All screens: screen-index bounds, absent-record refusals, uintptr_t casts, drmFD -1, xcalloc, allocation-failure master release, SAREA extent recorded, 500 ms drawable-lock budget. The dri module (XFree86-DRI) loads with any DRM provider, VIA included (xddx_dri_module_load)."
+  },
+  "chromeops_shared_mode_wrapper": {
+    "source": "libdrm 2.4.110 xf86drmMode.c:318-321",
+    "url": "https://dri.freedesktop.org/libdrm/libdrm-2.4.110.tar.xz",
+    "wrapper": "drmModeRmFB",
+    "native_errno": "existing xddx libdrm core",
+    "scope": "actual ioctl wrapper, legacy providers refuse missing KMS"
+  }
 }

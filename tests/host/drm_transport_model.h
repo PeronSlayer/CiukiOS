@@ -39,12 +39,19 @@ static struct {
     uint64_t copied, replied, data_read, data_written;
     void (*before_vblank)(void);   /* fx-gpunv A9: runs as a WAIT_VBLANK reaches drm.c */
     void (*after_vblank)(void);    /* fx-gpunv review r1: runs as drm.c answers the WAIT_VBLANK */
+    /* fx-chromefin part 9 (review r1 finding 6): direct_control's routing
+     * of a request that is not the lease's (a windowed client's goes through
+     * display_drawable_drm_control); NULL: drm_dispatch as before. */
+    int (*route)(struct render3d_service *, uint32_t, struct ciuki_w32_render3d_args *, void *, uint32_t,
+                 const struct fb_device *);
+    /* ua_read / ua_write failing on the data range (-EFAULT). */
+    bool fault_read, fault_write;
 } drm_model;
 static int drm_model_read(void *ctx, void *dst, uint32_t address, uint32_t bytes)
 {
     (void)ctx;
     if (!bytes) return 0;
-    if (!address) return -14;
+    if (!address || drm_model.fault_read) return -14;
     memcpy(dst, (const void *)(uintptr_t)address, bytes);
     drm_model.data_read += bytes;
     return 0;
@@ -53,7 +60,7 @@ static int drm_model_write(void *ctx, uint32_t address, const void *src, uint32_
 {
     (void)ctx;
     if (!bytes) return 0;
-    if (!address) return -14;
+    if (!address || drm_model.fault_write) return -14;
     memcpy((void *)(uintptr_t)address, src, bytes);
     drm_model.data_written += bytes;
     return 0;
@@ -80,7 +87,7 @@ static int drm_model_dispatch(struct render3d_service *s, uint32_t pid, struct c
         void *k = malloc(a->bytes);
         assert(k);
         memcpy(k, data, a->bytes);
-        int e = drm_dispatch(s, pid, a, k, a->bytes, fb, lease);
+        int e = drm_model.route ? drm_model.route(s, pid, a, k, a->bytes, fb) : drm_dispatch(s, pid, a, k, a->bytes, fb, lease);
         uint32_t out = drm_model_no_reply() ? 0 : drm_control_out(s, a->resource, k, a->bytes);
         if (out) { memcpy(data, k, out); drm_model.replies++; drm_model.replied += out; }
         drm_model.controls++; drm_model.copied += a->bytes;
@@ -107,7 +114,7 @@ static int drm_model_dispatch(struct render3d_service *s, uint32_t pid, struct c
             }
             drm_model.ioctl_refs++;
         } else if (a->bytes) return -22;
-        int e = drm_dispatch(s, pid, a, &r, a->bytes, fb, lease);
+        int e = drm_model.route ? drm_model.route(s, pid, a, &r, a->bytes, fb) : drm_dispatch(s, pid, a, &r, a->bytes, fb, lease);
         uint32_t out = drm_model_no_reply() ? 0 : drm_control_out(s, a->resource, k, r.argument_bytes);
         if (out) { memcpy((void *)(uintptr_t)at, k, out); drm_model.replies++; drm_model.replied += out; }
         drm_model.refs++;
@@ -134,6 +141,7 @@ static int drm_model_dispatch(struct render3d_service *s, uint32_t pid, struct c
         drm_model.ages++;
         return e;
     }
+    if (drm_model.route) return drm_model.route(s, pid, a, data, a->bytes, fb);
     return lease ? drm_dispatch_lease(s, pid, a, data, a->bytes, fb) : drm_dispatch(s, pid, a, data, a->bytes, fb, false);
 }
 #endif

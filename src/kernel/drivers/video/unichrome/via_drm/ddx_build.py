@@ -14,14 +14,17 @@ def sources():
     return [HERE / 'ddx.c']
 def includes(freestanding=True):
     return XDDX['includes']([ROOT / 'third_party/libdrm-2.4.110', ROOT / 'third_party/libdrm-2.4.110/include/drm',
-        DDX / 'ciuki', DDX / 'upstream/src', ROOT / 'third_party/mesa-7.11.2/include'], freestanding)
+        DDX / 'ciuki', DDX / 'ciuki/gen', DDX / 'upstream/src', ROOT / 'third_party/mesa-7.11.2/include'], freestanding)
 def flags():
     return XDDX['flags'](4096) + ['-DHAVE_DRI', '-DNDEBUG', '-DCIUKI_NO_FPU', '-ffunction-sections', '-fdata-sections',
                                  '-Werror=implicit-function-declaration']
 def combine(run, objects, output, linker=('ld.lld', '-m', 'elf_i386'), objcopy='llvm-objcopy'):
     whole = output.with_suffix('.whole.o')
     run([*linker, '-r', '--gc-sections', '-u', 'uc_via_master_start', '-u', 'uc_via_master_stop',
-         '-u', 'uc_via_master_device', '-u', 'uc_via_master_sarea_offset', '-o', str(whole), *map(str, objects)])
+         '-u', 'uc_via_master_device', '-u', 'uc_via_master_sarea_offset',
+         '-u', 'uc_via_master_transport_bind', '-u', 'uc_via_master_transport_unbind',
+         '-u', 'uc_via_master_drm_ops', '-u', 'uc_via_master_ddx_attach',
+         '-u', 'uc_via_master_ddx_retire', '-o', str(whole), *map(str, objects)])
     run([objcopy, '--wildcard', '--keep-global-symbol=uc_via_master_*', str(whole), str(output)])
     whole.unlink()
     return output

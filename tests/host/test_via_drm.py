@@ -51,11 +51,19 @@ def kernel_objects():
     module=next(m for m in build['MODULES'] if m['name']=='UNICHROM.CKM')
     assert module['prebuilt']==['via_drm','via_ddx']
     all_objects=[combined,ddx_obj]
+    # Exercise the canonical module importer, not a second private X server.
+    # The master includes the whole upstream via_dri.c; audit its external
+    # namespace against the operational DDX and every family object.
+    for recipe_path in module.get('recipes', ()):
+        all_objects.append(build['module_port_object'](recipe_path,out,
+            lambda cmd:subprocess.run(cmd,check=True)))
     for rel in module['sources']:
         obj=out/rel.replace('/','_').replace('.c','.o')
         subprocess.run(['clang',*flags,'-fstack-usage','-I',str(ROOT/'src/kernel/include'),'-c',str(ROOT/'src/kernel'/rel),'-o',str(obj)],check=True)
         all_objects.append(obj)
     subprocess.run(['ld.lld','-m','elf_i386','-r','-o',str(out/'unichrome-family.o'),*map(str,all_objects)],check=True)
+    disassembly=subprocess.check_output(['llvm-objdump','-d','--no-show-raw-insn',str(out/'unichrome-family.o')],text=True)
+    assert build['audit_disassembly'](disassembly,{})==[], 'unexpected FPU/SIMD in full VIA family'
     exports=set()
     for obj in all_objects:
         syms={p[-1] for row in subprocess.check_output(['nm','-g','--defined-only',str(obj)],text=True).splitlines()

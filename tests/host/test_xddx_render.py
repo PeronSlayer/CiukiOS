@@ -100,6 +100,8 @@ class RenderTests(unittest.TestCase):
         binary = OUT / 'xddx_render_test'
         subprocess.run(['clang', '-m32', *SAN, *map(str, objects), '-Wl,--gc-sections', '-lm', '-o', str(binary)],
                        check=True)
+        if os.environ.get('CIUKI_SKIP_I386') == '1':
+            self.skipTest('i386 Render runtime: compiled and linked; lead reruns outside sandbox')
         log = OUT / 'xddx_render_test.log'
         env = dict(os.environ, ASAN_OPTIONS='detect_leaks=1:abort_on_error=0',
                    UBSAN_OPTIONS='print_stacktrace=1:halt_on_error=1')

@@ -176,6 +176,9 @@ carry no fb window private); `assert.h` keeps C's `NDEBUG` contract
 process-fatal path (`xddx_libdrm_abort`), as libdrm-intel's. `libdrm_mode.c`
 is libdrm 2.4.110 `xf86drmMode.c` included whole, as nouveau's, with its
 sysfs check and event reader renamed out of the way of the server's.
+fx-vialand: `drmModeRmFB` too, since fx-chromefin's shared core defines the
+same whole wrapper (`xddx/drm.c`, `xf86drmMode.c` 318-321); the DDX's calls
+bind the server's, as nouveau's do (nouveau PATCHES.md).
 
 Link state (host gate `tests/host/test_intel_uxa.py`): the 24 driver units,
 the mode wrapper and the five libdrm-intel units compile at the kernel

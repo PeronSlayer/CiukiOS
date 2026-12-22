@@ -30,11 +30,23 @@ Bool exaDriverInit(ScreenPtr pScreen, ExaDriverPtr info)
 {
     struct xddx_screen *s = screen(pScreen);
     struct xddx *p = xddx_current;
+    uint64_t mapped_bytes=0;
+    if (p && info) {
+        if (info->memoryBase==p->fb_map) mapped_bytes=p->fb_bytes;
+        bool found=false;
+        if (p->sv->physical_read) for (unsigned i=0;i<32;i++)
+            if (p->maps[i].address && p->maps[i].kind==XDDX_MAP_FRAMEBUFFER &&
+                info->memoryBase==p->maps[i].address) {
+                if (found) return FALSE;
+                found=true;
+                mapped_bytes=p->maps[i].bytes;
+            }
+    }
     if (!s || p->framebuffer_owner || !info || s->exa || s->xaa || info->exa_major != EXA_VERSION_MAJOR ||
         info->exa_minor > EXA_VERSION_MINOR || info->exa_minor < 0 ||
         (!(info->flags & EXA_HANDLES_PIXMAPS) &&
-         (!info->memoryBase || info->memoryBase != p->fb_map || !info->memorySize ||
-          info->memorySize > p->fb_bytes || info->offScreenBase > info->memorySize)) ||
+         (!info->memoryBase || !mapped_bytes || !info->memorySize ||
+          info->memorySize > mapped_bytes || info->offScreenBase > info->memorySize)) ||
         info->pixmapOffsetAlign <= 0 || info->pixmapPitchAlign <= 0 ||
         info->maxX <= 0 || info->maxY <= 0 || !info->PrepareSolid || !info->Solid ||
         !info->DoneSolid || !info->PrepareCopy || !info->Copy || !info->DoneCopy ||

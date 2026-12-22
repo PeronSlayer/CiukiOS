@@ -103,6 +103,8 @@ static int undo(bool *owed)
     }
     return 0;
 }
+static int power_attach = 1;
+static const struct accel_ops *power_accel;
 static int handover(void *ctx, const struct fb_device *firmware, bool *owed)
 {
     assert(ctx == &lease && changing && !fbdev_get()->present && switching && owed && !*owed);
@@ -119,6 +121,16 @@ static int handover(void *ctx, const struct fb_device *firmware, bool *owed)
     e = fbdev_native_publish(&lease, &front, front_access, &front, &publication);
     if (e) { undo(owed); return e; }
     published = true;
+    /* fail_step 4 (fx-chromefin part 14, review r6 finding 3): the terminal
+     * power stop (shutdown/restart) runs inside this native change, between
+     * publication and attach; nothing re-arms the display after it. */
+    if (fail_step == 4) {
+        assert(!fbdev_power_stop(0) && power_stopped && changing && !acceleration);
+        power_attach = fbdev_native_attach(&lease, publication, 0, &kms_ops);
+        power_accel = acceleration;
+        if (!power_attach) return 0;   /* the defect: an accelerator installed after the stop */
+        undo(owed); return power_attach;
+    }
     e = fbdev_native_attach(&lease, publication, 0, &kms_ops);
     if (e) { undo(owed); return e; }
     step('A');
@@ -297,6 +309,19 @@ int main(void)
     assert(!recover_mode(0x118, false) && !strcmp(steps, "R") && !kms_returned && !changing);
     assert(fbdev_get()->present && fbdev_get()->mode_id == 0x118 && fbdev_get()->phys == 0xE0000000u);
     puts("PASS P2 attach refusal undone, failed firmware restore continued by the next transaction");
+
+    /* fx-chromefin part 14 (review r6 finding 3): fbdev_native_attach is the
+     * common attach of every native (KMS) scanout; after a terminal power
+     * stop inside the change it refuses with -EBUSY, so no accelerator is
+     * installed and the latch stays (changing, power_stopped). */
+    kms_fixture(); fail_step = 4; power_attach = 1; power_accel = NULL;
+    assert(!display_kms_register(&provider)); display_watchdog_poll();
+    assert(handovers_run == 1 && power_attach == -EBUSY && !power_accel && !acceleration);
+    assert(!fbdev_native_attached() && !display_kms_attached() && aperture_phase != APERTURE_SCANOUT);
+    assert(power_stopped && changing && !published);
+    /* The terminal latch is reset only by this new-boot fixture. */
+    power_stopped = false; render3d_shutdown = false; changing = false; fail_step = 0;
+    puts("PASS chromefin P14 native attach refused after the terminal power stop: -EBUSY, no accelerator, latch kept");
 
     /* ---- Continuation 20, item 1: the DOS full screen while attached ----
      * The entry hands the scanout back inside the full-screen transaction

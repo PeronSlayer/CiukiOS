@@ -71,8 +71,9 @@ def legacy_drm_view():
         elif name == 'drmGetReservedContextList':
             replacements = [('    memclear(res);',
                 '    if (!count) return NULL;\n    *count = 0;\n    memclear(res);'),
+                # fx-chromefin LD1 (merged by fx-vialand): at most 4096 reserved contexts.
                 ('    if (!res.count)',
-                 '    if (res.count <= 0 || (unsigned)res.count > INT_MAX / sizeof(*list) ||\n'
+                 '    if (res.count <= 0 || res.count > 4096 || (unsigned)res.count > INT_MAX / sizeof(*list) ||\n'
                  '        (unsigned)res.count > INT_MAX / sizeof(*retval))'),
                 ('    if (drmIoctl(fd, DRM_IOCTL_RES_CTX, &res))\n        goto err_free_context;',
                  '    int capacity = res.count;\n'
@@ -120,8 +121,17 @@ def legacy_drm_view():
         elif name == 'drmGetContextTag':
             replacements = [('    drmHashEntry  *entry = drmGetEntry(fd);\n',
                              '    drmHashEntry  *entry = drmGetEntry(fd);\n    if (!entry) return NULL;\n')]
-        elif name in ('drmAgpAlloc', 'drmScatterGatherAlloc'):
-            replacements = [('    memclear(', '    if (!handle) return -EINVAL;\n    memclear(')]
+        elif name in ('drmAgpAlloc', 'drmScatterGatherAlloc', 'drmCreateContext', 'drmGetContextFlags'):
+            # fx-chromefin LD1 (merged by fx-vialand): the context output
+            # pointers are checked as the AGP/SG handles are.
+            arg = 'flags' if name == 'drmGetContextFlags' else 'handle'
+            replacements = [('    memclear(', '    if (!' + arg + ') return -EINVAL;\n    memclear(')]
+        elif name == 'drmUnmap':
+            # fx-chromefin LD1 (merged by fx-vialand): drmMap maps the native
+            # page rounding of the size; munmap releases that same extent.
+            replacements = [('    return drm_munmap(address, size);',
+                             '    if (!size || size > (drmSize)-1 - 4095UL) return -EINVAL;\n'
+                             '    return drm_munmap(address, (size + 4095UL) & ~4095UL); /* native munmap page rounding */')]
         for old, new in replacements:
             if body.count(old) != 1:
                 raise ValueError('legacy libdrm adaptation changed: ' + name + ': ' + old)

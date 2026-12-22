@@ -3951,6 +3951,135 @@ as D25/D26 were.
 
 The integration uses one native server service for each upstream layer:
 
+- The fx-chromeops continuation adds the complete pinned X.Org 1.7.7
+  XvMC bridge/extension on the same native DIX resources and copied request
+  dispatcher. Owner binding checks display generation and retirement;
+  borrowed XVideo ports and original context/child references retain their
+  lifetimes through failed screen/reply/cleanup operations. This is common
+  service evidence. The fx-chromeops DRI1 screen/VT fixture also binds the
+  actual VIA DDX to the existing master and whole module; it exercises
+  original IGA2 saves and real DMA snapshots. The canonical DDX now borrows
+  that master before PreInit, with the exact visible-front lease and a
+  separately bound actual Mesa client across live-client VT/close. Actual
+  VIA XvMC context/surface/subpicture resource callbacks also run through
+  the shared copied protocol in an explicit host-only binding. The secure
+  decoder frontend remains unconnected. Shared XvMC retirement now executes
+  original device destructors inside the native pre-unlink guard, retaining
+  DIX/client/reference state on refusal and remembering completed stages.
+  Actual VIA compose failure retains the closing client across generic fault
+  clear. Canonical full 640x480 Mesa draw/swap and live-client VT pass at
+  16/32 bpp. A further canonical WGL fixture binds the actual frontend,
+  copied DRM dispatcher, module and kernel Mesa presenter to that same
+  owner at both depths, with fullscreen/window pixels, native 2D and live
+  VT. Its qualification/authority inputs are modeled; real DOS broker
+  handback/restore remains outside that composition.
+  No extra DRM master or raw client MMIO mapping is created.
+
+  The subsequent fx-chromeops host composition links the actual display and
+  framebuffer change transaction to the BIOS broker/VESA callbacks, with
+  one real registry for both firmware and OpenChrome. A live WGL client
+  refuses DOS entry before firmware. The closed-client path returns VGA
+  exclusively to DOS mode 13h, refuses native restart during that lease,
+  then verifies firmware mode readback and publishes a fresh framebuffer
+  generation for the next DDX/WGL iteration at 16/32 bpp. BIOS execution
+  and hardware remain modeled. It does not preserve a live context through
+  DOS, qualify a board or complete the secure decoder/rotation/recovery
+  obligations. The H6 module audit now also proves that the pinned Linux
+  VIA PCI table refuses the actual H6 IDs before hardware/allocation;
+  emitting a corrected marker is not H6 AGP/IRQ evidence.
+
+  The next XvMC storage prerequisite resolves an active client's typed child
+  on its actual bound screen and holds the shared resource reentry guard
+  during a trusted native copy callback. The VIA callback uses the original
+  logical BO extent and complete pinned client MPEG/normal/Pro HQV waits
+  before copying. Foreign/retiring resources, page padding, stale authority,
+  absent maps, device errors, timeout and a frozen clock refuse without
+  retiring backing; private quarantine survives clearing the generic fault.
+  This kernel-only seam provides no raw device map or decoder submission,
+  and complete frontend/rotation/recovery/H6 admission remains open.
+
+  The subsequent private native MPEG frame call resolves target/past/future
+  surfaces together and binds complete original client begin/slice/flush/sync
+  functions and normal/Pro packet encoders to the same master. K8M800 PCI and
+  actual-ID PM800 Pro AGP host models exercise it at both desktop depths,
+  with copied submissions, original fences/waits, exact register/packet
+  oracles and retained failure state. IRQ-by-BDF matches the bound master's
+  identity, and retirement runs the existing completion work before checking
+  DMA pins. This supplies native packet/status/lifetime evidence; the full
+  application frontend, decoded pixels, H6, rotation and whole hang recovery
+  remain separate obligations.
+
+  The fx-chromefin Part 3 private binding also runs the complete original
+  palette, Blend/Blend2 and status functions. Mixed typed child access uses
+  this same shared guard and requires one original parent. Deferred
+  associations are DIX names cleared only after successful child retirement;
+  they cannot retain temporary pointers or follow a reused name. Canonical
+  K8M800/PM800 fixtures check original palette registers, YV12/NV12 plane
+  copies, IA44/AI44, actual SAREA status and failed-release/submission
+  retention. This does not complete application/Xlib/PutSurface dispatch,
+  rotation/recovery/H6 or live-context DOS handback. No public ABI changes.
+
+  The fx-chromefin Part 4 native presentation/attribute binding uses the
+  same original master and shared XVideo service. Whole original PutSurface,
+  hide and context attribute functions, normal/Pro flip encoders and Pro
+  shadow helpers run under typed context/child guards, checked BO/clip bounds,
+  real waits and generation/client/fault postchecks. Context state retains
+  scalar values only; copied query/get outputs publish after authority holds.
+  Canonical K8M800/PM800 models at both depths check original plane/control
+  words, SAREA, attribute persistence and retained submission failure. HQV
+  completion status is modeled; overlay raster, decoded MPEG and complete
+  application/Xlib/DRI/drawable dispatch remain unqualified. Rotation,
+  recovery, positive H6 and live-context DOS obligations are unchanged.
+  Whole original descriptor setup/release uses the registered adaptor and
+  per-request owned names with OOM rollback; whole original matrix loading
+  preserves all four selectors and loaded flags in each packet encoder.
+
+  The fx-chromefin Part 5 native contexts retain those original quantizer
+  tables across temporary encoders, pictures and VT. Whole original
+  defaults/load functions initialize/update the owned context. Shared typed
+  context/surface staging now has a distinct infallible CPU metadata commit
+  after final authority/client/active-VT checks, under the resource guard.
+  Actual K8M800/PM800 module fixtures cover context switches, held parents,
+  name reuse and retained state after late authority or transport refusal.
+  This supplies persistent native state, not the missing process/application
+  frontend, MPEG decoded pixels or the rotation/recovery/H6/live-context DOS
+  implementations. No shared DRM ABI or device algorithm changes.
+
+  Part 6 applies the same final guarded CPU commit to native palette,
+  blend association, attribute and last-display/region metadata. Mixed
+  typed children retain their original common parent and resource exclusion
+  through the final client/VT/owner/fault check and infallible copy. The
+  single-child access path also rechecks active VT after owner authorization.
+  Whole original frontend/packet bodies and source pins are unchanged;
+  actual K8M800/PM800 host fixtures retain CPU state after completed
+  module/overlay work is refused by the final authority check, then retry.
+  This does not roll back hardware/SAREA effects or close application
+  transport, MPEG pixels, rotation, recovery, H6 or live-context DOS gaps.
+
+  Part 7 adds the copied application/logical-file bridge to those same
+  native XvMC resources and complete original functions. A transient
+  media_open hint during DRM OPEN lets VIA avoid an unneeded Mesa heap;
+  normal clients keep their reservation. File-owned DIX identities/names
+  persist through failed retirement, and live sessions block display stop
+  before resident/VGA changes. Per-request window clips come from the actual
+  shared drawable lock. Public records have ABI oracles and libciuki supplies
+  the native channel. Original Xlib/DRI client connection and remaining
+  low-level libraries, decoded pixels and independent rotation/recovery/H6/
+  live-context DOS obligations remain open. OpenChrome PATCHES 45 records
+  source pins, alignment/overlay-cache lifetime corrections and evidence.
+
+  Part 8 of fx-chromefin additionally compiles the complete original
+  normal/Pro application, DRI protocol/drawable and low-level libraries.
+  Their constructors/destructors borrow the same actual master and serve
+  the copied application channel; private original drawable hashes consume
+  held native clips. No client device map or second owner is created.
+  Original DIX references retain context/child libraries through refused
+  retirement. Signed-short XVideo destinations use original DDX clipping
+  for partially offscreen windows under the actual screen clip. Exact
+  sources/limitations are OpenChrome PATCHES 46 and its Part 8 design.
+  Rotation closes by the directive's upstream-source finding, without
+  claiming runtime support; H6/recovery/live-DOS stay with parallel lanes.
+
 - `xddx/gc_copy.c` serves every port's `GetScratchGC`/`ValidateGC`/`CopyArea`.
   The pixmap subset follows X.Org 1.7.7 `mi/micopy.c` (`miDoCopy`,
   `miCopyRegion`) and `exa/exa_accel.c` (`exaCopyNtoN`, including the two

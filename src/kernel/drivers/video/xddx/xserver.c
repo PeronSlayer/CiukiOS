@@ -40,8 +40,16 @@ extern void xddx_resources_release(unsigned long) __attribute__((weak));
 extern void xddx_resources_reset(void) __attribute__((weak));
 extern Bool xddx_resources_busy(void) __attribute__((weak));
 extern Bool xddx_resources_pending(unsigned long) __attribute__((weak));
+extern void xddx_xvmc_reset(void) __attribute__((weak));
 extern void xddx_legacy_release(unsigned long) __attribute__((weak));
 extern void xddx_legacy_reset(void) __attribute__((weak));
+extern void xddx_dri1_reset(void) __attribute__((weak));
+extern int xddx_dri1_available(void) __attribute__((weak));
+/* The DRM provider (drm.c), weak as in dri.c: units that compile the DRI
+ * module without drm.c (xddx_dri_composition_test.c) link no provider. */
+extern int xddx_drm_available(void) __attribute__((weak));
+static int xserver_drm_provider(void) { return xddx_drm_available && xddx_drm_available(); }
+extern int xddx_dri1_busy(void) __attribute__((weak));
 extern Bool xddx_legacy_busy(void) __attribute__((weak));
 extern Bool xddx_client_active(ClientPtr) __attribute__((weak));
 extern WindowPtr xddx_legacy_lookup(XID, ClientPtr) __attribute__((weak));
@@ -84,10 +92,12 @@ void xddx_forget_screen(int index)
 }
 void xddx_reset_server(void)
 {
+    if (xddx_dri1_busy && xddx_dri1_busy()) return;
     if (P && (P->framebuffer_owner || P->mapping_callbacks)) return;
     /* The next server generation never walks an old I2C bus list. */
     xddx_i2c_forget(-1);
     entity_private_count = 0;
+    if (xddx_dri1_reset) xddx_dri1_reset();
     /* fx-kmod K2: the screen table of the ended run goes too (it named
      * records of the port's arena), so nothing of a destroyed run survives
      * in the kernel-resident server (xddx_references below). */
@@ -132,12 +142,15 @@ void xddx_free(void *p)
 }
 void xddx_free_all(void)
 {
+    if (xddx_dri1_busy && xddx_dri1_busy()) { P->fault="cleanup_during_dri1"; return; }
     if (P && P->event_dispatch) { P->fault = "cleanup_during_event"; return; }
     if (P && (P->historical_dri_backend || P->framebuffer_owner || P->mapping_callbacks)) return; /* original CloseScreen + detach first */
     if (xddx_extensions_busy()) { if (P) P->fault = "cleanup_during_extension"; return; }
     if (xddx_legacy_busy && xddx_legacy_busy()) { if (P) P->fault = "cleanup_during_legacy"; return; }
     if (xddx_resources_busy && xddx_resources_busy()) { if (P) P->fault = "cleanup_during_resource"; return; }
     if (P && P->damage_dispatch) { P->fault = "cleanup_during_damage"; return; }
+    if (xddx_xvmc_reset) xddx_xvmc_reset();
+    if (P && P->xvmc) return; /* borrowed XvMC owner must close/unbind first */
     if (xddx_resources_reset) xddx_resources_reset();
     if (P && P->resource_db) return; /* a native GPU guard retained resources */
     xddx_extensions_close();
@@ -189,6 +202,7 @@ void xddx_free_owner(unsigned long owner)
     if (xddx_legacy_busy && xddx_legacy_busy()) { if (P) P->fault = "cleanup_during_legacy"; return; }
     if (xddx_resources_busy && xddx_resources_busy()) { if (P) P->fault = "cleanup_during_resource"; return; }
     if (P && P->damage_dispatch) { P->fault = "cleanup_during_damage"; return; }
+    if (P && owner && owner <= XDDX_MAX_SCREENS && P->screens[owner - 1].xvmc) return;
     if (xddx_resources_release) xddx_resources_release(owner);
     if (xddx_resources_pending && xddx_resources_pending(owner)) return;
     if (xddx_glx_release) xddx_glx_release(owner);
@@ -609,6 +623,8 @@ __attribute__((weak)) unsigned xddx_driver_vram_kb(void)
 { unsigned (*h)(void) = XDDX_HOOK(driver_vram_kb); return h ? h() : 0; }
 __attribute__((weak)) void xddx_screen_dispose(ScrnInfoPtr s)
 { if (P && (P->framebuffer_owner || P->mapping_callbacks)) return;
+  if (P) for (unsigned i = 0; i < XDDX_MAX_SCREENS; i++)
+      if (P->screens[i].scrn == s && P->screens[i].xvmc) return;
   void (*h)(ScrnInfoPtr) = XDDX_HOOK(screen_dispose); if (h) h(s); }
 __attribute__((weak)) uint32_t xddx_wait_answer(const struct xddx_wait *w)
 { uint32_t (*h)(const struct xddx_wait *) = XDDX_HOOK(wait_answer); return h ? h(w) : w->done; }
@@ -1934,7 +1950,16 @@ void xf86AddDriver(DriverPtr driver, pointer module, int flags) {}
  * loader; the built-in server modules' entry points a driver asks for are. */
 Bool xf86LoaderCheckSymbol(const char *name)
 {
-    if (name && !xf86NameCmp(name, "drmGetLibVersion") && xddx_drm_available()) return TRUE;
+    /* fx-vialand: a lent DRI1 screen (services->dri1_authorize, the VIA
+     * platform's existing master) has the DRI module by the platform's
+     * authority, as DRIScreenInit admits it (dri.c), whether or not this
+     * server's start loaded the dri module: its record utilities
+     * (DRIQueryVersion, DRICreatePCIBusID) resolve with it, as in
+     * fx-chromefin, where they were always built in. */
+    if (name && xddx_dri1_available && xddx_dri1_available() &&
+        (!xf86NameCmp(name,"GlxSetVisualConfigs") || !xf86NameCmp(name,"drmAvailable") ||
+         !xf86NameCmp(name,"DRIQueryVersion") || !xf86NameCmp(name,"DRICreatePCIBusID"))) return TRUE;
+    if (name && !xf86NameCmp(name, "drmGetLibVersion") && xserver_drm_provider()) return TRUE;
     /* fx-intelops round 6: drmAvailable is libdrm's, which the dri module
      * brings into the server's namespace (hw/xfree86/dri links libdrm;
      * loader.c LoaderSymbol 250-253 finds it once the module is loaded):
@@ -1943,7 +1968,7 @@ Bool xf86LoaderCheckSymbol(const char *name)
      * GLX module's GlxSetVisualConfigs stays unresolvable: the server has
      * no GLX extension module (decision R5-4 keeps Radeon UMS DRI1 gated). */
     if (name && xddx_current && xddx_current->dri_module_loaded &&
-        ((!xf86NameCmp(name, "drmAvailable") && xddx_drm_available()) ||
+        ((!xf86NameCmp(name, "drmAvailable") && xserver_drm_provider()) ||
          !xf86NameCmp(name, "DRIQueryVersion") || !xf86NameCmp(name, "DRICreatePCIBusID"))) return TRUE;
     /* fx-intelops round 4: DRI2Version, the entry of the dri2 module that
      * 1.7.7 loads by default (xf86Config.c 116-118 ModuleDefaults) and that

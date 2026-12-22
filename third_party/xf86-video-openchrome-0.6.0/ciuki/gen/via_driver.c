@@ -44,6 +44,8 @@
 #include "via_driver.h"
 #include "via_cursor.h"
 #include "via_screen.h"
+#include "xddx.h"
+#include <limits.h>
 #include "drm_fourcc.h"
 
 #if GET_ABI_MAJOR(ABI_VIDEODRV_VERSION) < 6
@@ -301,8 +303,23 @@ VIAAdjustFrame(ADJUST_FRAME_ARGS_DECL)
     }
 }
 
+static Bool viaNativeVTDRIReady(ScrnInfoPtr scrn)
+{
+#ifdef HAVE_DRI
+    VIAPtr via = VIAPTR(scrn);
+    if (via->directRenderingType == DRI_1 &&
+        (!via->pDRIInfo || !via->pDRIInfo->devPrivate ||
+         !DRIGetSAREAPrivate(scrn->pScreen) || !DRIGetContext(scrn->pScreen))) {
+        via->native_vt_failed = TRUE;
+        if (!xddx_current->fault) xddx_current->fault = "openchrome_dri_screen_missing";
+        return FALSE;
+    }
+#endif
+    return TRUE;
+}
+
 static Bool
-VIAEnterVT_internal(ScrnInfoPtr pScrn, int flags)
+VIAEnterVT_core(ScrnInfoPtr pScrn, int flags)
 {
     xf86CrtcConfigPtr xf86_config = XF86_CRTC_CONFIG_PTR(pScrn);
     VIAPtr pVia = VIAPTR(pScrn);
@@ -315,6 +332,7 @@ VIAEnterVT_internal(ScrnInfoPtr pScrn, int flags)
 
         if (crtc->funcs->save)
             crtc->funcs->save(crtc);
+        if (!viaNativeScreenReady(pScrn)) return FALSE;
     }
 
     for (i = 0; i < xf86_config->num_output; i++) {
@@ -322,26 +340,51 @@ VIAEnterVT_internal(ScrnInfoPtr pScrn, int flags)
 
         if (output->funcs->save)
             output->funcs->save(output);
+        if (!viaNativeScreenReady(pScrn)) return FALSE;
     }
 
+    pVia->native_vt_saved = TRUE; /* complete upstream snapshot */
     if (!xf86SetDesiredModes(pScrn))
         return FALSE;
 
     if (!flags) {
+        /* 0.2.903 ordering: cursor before video restore. */
+        if (pVia->native_mono) {
+            viaMonoCursorRestore(pScrn);
+            if (!viaNativeScreenReady(pScrn)) return FALSE;
+        }
         /* Restore video status. */
         if (!pVia->IsSecondary)
             viaRestoreVideo(pScrn);
+        if (!viaNativeScreenReady(pScrn)) return FALSE;
 
 #ifdef HAVE_DRI
         if (pVia->directRenderingType == DRI_1) {
             kickVblank(pScrn);
             VIADRIRingBufferInit(pScrn);
+            if (!viaNativeScreenReady(pScrn)) return FALSE;
             viaDRIOffscreenRestore(pScrn);
+            if (!viaNativeScreenReady(pScrn)) return FALSE;
             DRIUnlock(xf86ScrnToScreen(pScrn));
         }
 #endif
     }
     return TRUE;
+}
+
+static Bool
+VIAEnterVT_internal(ScrnInfoPtr pScrn, int flags)
+{
+    VIAPtr via = pScrn ? VIAPTR(pScrn) : NULL;
+    if (!via || !xddx_current || xddx_current->fault || via->native_vt_entering ||
+        xddx_current->state == XDDX_BORROWED_3D) return FALSE;
+    /* The server publishes ACTIVE only after EnterVT returns. Permit the
+     * original video/engine callbacks during this one owned AWAY call. */
+    via->native_vt_entering = TRUE;
+    Bool ok = viaNativeScreenReady(pScrn) && viaNativeVTDRIReady(pScrn) && VIAEnterVT_core(pScrn, flags);
+    via->native_vt_entering = FALSE;
+    if (!ok || xddx_current->fault) via->native_vt_failed = TRUE;
+    return ok && !xddx_current->fault;
 }
 
 static Bool
@@ -352,7 +395,7 @@ VIAEnterVT(VT_FUNC_ARGS_DECL)
 }
 
 static void
-VIALeaveVT(VT_FUNC_ARGS_DECL)
+VIALeaveVT_core(VT_FUNC_ARGS_DECL)
 {
     SCRN_INFO_PTR(arg);
     xf86CrtcConfigPtr xf86_config = XF86_CRTC_CONFIG_PTR(pScrn);
@@ -360,18 +403,28 @@ VIALeaveVT(VT_FUNC_ARGS_DECL)
     int i;
 
     DEBUG(xf86DrvMsg(pScrn->scrnIndex, X_INFO, "VIALeaveVT\n"));
+    if (!viaNativeScreenReady(pScrn)) return;
 
 #ifdef HAVE_DRI
     if (pVia->directRenderingType == DRI_1) {
         volatile drm_via_sarea_t *saPriv = (drm_via_sarea_t *) DRIGetSAREAPrivate(pScrn->pScreen);
 
         DRILock(xf86ScrnToScreen(pScrn), 0);
+        if (!viaNativeScreenReady(pScrn)) return;
+        if (!saPriv) {
+            pVia->native_vt_failed = TRUE;
+            xddx_current->fault = "openchrome_dri_sarea_missing";
+            return;
+        }
         saPriv->ctxOwner = ~0;
 
         viaAccelSync(pScrn);
+        if (!viaNativeScreenReady(pScrn)) return;
 
         VIADRIRingBufferCleanup(pScrn);
+        if (!viaNativeScreenReady(pScrn)) return;
         viaDRIOffscreenSave(pScrn);
+        if (!viaNativeScreenReady(pScrn)) return;
 
         if (pVia->VQEnable)
             viaDisableVQ(pScrn);
@@ -381,12 +434,19 @@ VIALeaveVT(VT_FUNC_ARGS_DECL)
     /* Save video status and turn off all video activities. */
     if (!pVia->IsSecondary)
         viaSaveVideo(pScrn);
+        if (!viaNativeScreenReady(pScrn)) return;
 
+    /* 0.2.903 ordering: cursor after video save. */
+    if (pVia->native_mono) {
+        viaMonoCursorStore(pScrn);
+        if (!viaNativeScreenReady(pScrn)) return;
+    }
     for (i = 0; i < xf86_config->num_output; i++) {
         xf86OutputPtr output = xf86_config->output[i];
 
         if (output->funcs->restore)
             output->funcs->restore(output);
+        if (!viaNativeScreenReady(pScrn)) return;
     }
 
     for (i = 0; i < xf86_config->num_crtc; i++) {
@@ -394,8 +454,20 @@ VIALeaveVT(VT_FUNC_ARGS_DECL)
 
         if (crtc->funcs->restore)
             crtc->funcs->restore(crtc);
+        if (!viaNativeScreenReady(pScrn)) return;
     }
     pScrn->vtSema = FALSE;
+}
+
+static void
+VIALeaveVT(VT_FUNC_ARGS_DECL)
+{
+    SCRN_INFO_PTR(arg);
+    VIAPtr via = pScrn ? VIAPTR(pScrn) : NULL;
+    if (!via || !viaNativeScreenReady(pScrn) || !viaNativeVTDRIReady(pScrn)) return;
+    VIALeaveVT_core(VT_FUNC_ARGS(0));
+    if (xddx_current->fault) via->native_vt_failed = TRUE;
+    else via->native_vt_saved = FALSE;
 }
 
 static void
@@ -1638,6 +1710,16 @@ LoadPalette(ScrnInfoPtr pScrn, int numColors, int *indices,
     }
 }
 
+static Bool
+viaShadowAccess(ScreenPtr screen)
+{
+    ScrnInfoPtr scrn = xf86ScreenToScrn(screen);
+    VIAPtr via = scrn ? VIAPTR(scrn) : NULL;
+    return via && via->NoAccel && scrn->vtSema &&
+        viaNativeScreenReady(scrn);
+}
+static void viaShadowAccessEnd(ScreenPtr screen) { (void)screen; }
+
 static void *
 viaShadowWindow(ScreenPtr pScreen, CARD32 row, CARD32 offset, int mode,
 				CARD32 *size, void *closure)
@@ -1646,9 +1728,20 @@ viaShadowWindow(ScreenPtr pScreen, CARD32 row, CARD32 offset, int mode,
     VIAPtr pVia = VIAPTR(pScrn);
     int stride;
 
-    stride = (pScrn->displayWidth * pScrn->bitsPerPixel) / 8;
-    *size = stride;
-    return ((uint8_t *) drm_bo_map(pScrn, pVia->drmmode.front_bo) + row * stride + offset);
+    if (!size) return NULL;
+    *size = 0;
+    if (!viaNativeScreenReady(pScrn) || !pScrn->vtSema ||
+        !pVia->shadowFB || !pVia->ShadowPtr || !pVia->drmmode.front_bo)
+        return NULL;
+    stride = pVia->drmmode.front_bo->pitch;
+    if (stride <= 0 || row >= (unsigned)pScrn->virtualY ||
+        offset >= (unsigned)stride ||
+        (uint64_t)row * stride + stride > pVia->drmmode.front_bo->size)
+        return NULL;
+    uint8_t *base = drm_bo_map(pScrn, pVia->drmmode.front_bo);
+    if (!base) return NULL;
+    *size = stride - offset;
+    return base + row * stride + offset;
 }
 
 static Bool
@@ -1700,6 +1793,11 @@ VIACreateScreenResources(ScreenPtr pScreen)
             *rootPixmap = saved_root;
             return FALSE;
         }
+        if (!xddx_shadow_set_access(pScreen, viaShadowAccess, viaShadowAccessEnd)) {
+            shadowRemove(pScreen, rootPixmap);
+            *rootPixmap = saved_root;
+            return FALSE;
+        }
     }
     return TRUE;
 }
@@ -1713,37 +1811,39 @@ VIACloseScreen(CLOSE_SCREEN_ARGS_DECL)
     int i;
 
     DEBUG(xf86DrvMsg(pScrn->scrnIndex, X_INFO, "VIACloseScreen\n"));
-#ifndef HAVE_DRI
-    if (!viaNativeScreenReady(pScrn)) return FALSE;
+    if (!viaNativeScreenReady(pScrn) || !viaNativeVTDRIReady(pScrn)) return FALSE;
+    if (!viaNativeDRIRetireReady(pScrn)) return FALSE;
+#ifdef HAVE_DRI
+    /* LeaveVT uses the live sync/VQ/offscreen storage. Stop/save before
+     * retiring any of it; the later original vtSema test then skips it. */
+    if (pVia->directRenderingType == DRI_1 && pScrn->vtSema) {
+        VIALeaveVT(VT_FUNC_ARGS(0));
+        if (!viaNativeScreenReady(pScrn)) return FALSE;
+    }
 #endif
 
     if (pVia->directRenderingType != DRI_2)
         viaExitVideo(pScrn);
 
-#ifndef HAVE_DRI
     if (!viaNativeScreenReady(pScrn)) return FALSE;
-#endif
     viaExitAccel(pScreen);
-#ifndef HAVE_DRI
     if (!viaNativeScreenReady(pScrn)) return FALSE;
-#endif
 
+    /* Keep shadow storage live until VT restore succeeds. */
+
+    /* Is the display currently visible? */
+    if (pScrn->vtSema)
+        VIALeaveVT(VT_FUNC_ARGS(0));
+    if (!viaNativeScreenReady(pScrn)) return FALSE;
+
+#ifdef HAVE_DRI
+    drmmode_uevent_fini(pScrn, &pVia->drmmode);
+#endif
     if (pVia->ShadowPtr) {
         shadowRemove(pScreen, pScreen->GetScreenPixmap(pScreen));
         free(pVia->ShadowPtr);
         pVia->ShadowPtr = NULL;
     }
-
-    /* Is the display currently visible? */
-    if (pScrn->vtSema)
-        VIALeaveVT(VT_FUNC_ARGS(0));
-#ifndef HAVE_DRI
-    if (!viaNativeScreenReady(pScrn)) return FALSE;
-#endif
-
-#ifdef HAVE_DRI
-    drmmode_uevent_fini(pScrn, &pVia->drmmode);
-#endif
     viaCursorExit(pScrn);
 
     if (pVia->drmmode.front_bo) {
@@ -1760,6 +1860,7 @@ VIACloseScreen(CLOSE_SCREEN_ARGS_DECL)
 #ifdef HAVE_DRI
     if (pVia->directRenderingType == DRI_1)
         VIADRICloseScreen(pScreen);
+    if (!viaNativeScreenReady(pScrn)) return FALSE;
 
     if (pVia->KMS) {
         drmmode_uevent_fini(pScrn, &pVia->drmmode);
@@ -1773,6 +1874,8 @@ VIACloseScreen(CLOSE_SCREEN_ARGS_DECL)
 
     pScrn->vtSema = FALSE;
     pScreen->CloseScreen = pVia->CloseScreen;
+    /* A failed start before fbScreenInit has no lower screen to close. */
+    if (pVia->native_aborting && !pScreen->CloseScreen) return TRUE;
     return (*pScreen->CloseScreen) (CLOSE_SCREEN_ARGS);
 }
 
@@ -1784,8 +1887,9 @@ VIAScreenInit(SCREEN_INIT_ARGS_DECL)
     int format;
 
 #ifndef HAVE_DRI
-    /* The shared native server has no Shadow/Damage update provider. */
-    if (!viaNativeScreenReady(pScrn) || pVia->shadowFB || pVia->ShadowPtr ||
+    /* Shadow/Damage is provided by the single native server. */
+    if (!viaNativeScreenReady(pScrn) || pVia->ShadowPtr ||
+        (pVia->shadowFB && !pVia->NoAccel) ||
         pVia->directRenderingType != DRI_NONE || pVia->KMS ||
         pScrn->virtualX <= 0 || pScrn->virtualY <= 0 ||
         pScrn->virtualX > 32767 || pScrn->virtualY > 32767 ||
@@ -1853,13 +1957,17 @@ VIAScreenInit(SCREEN_INIT_ARGS_DECL)
     DEBUG(xf86DrvMsg(pScrn->scrnIndex, X_INFO, "- Visuals set up\n"));
 
     if (pVia->shadowFB) {
-        int pitch = BitmapBytePad(pScrn->bitsPerPixel * pScrn->virtualX);
-
-        pVia->shadowFB = FALSE;
-        pVia->ShadowPtr = malloc(pitch * pScrn->virtualY);
-        if (pVia->ShadowPtr) {
-            if (shadowSetup(pScreen))
-                pVia->shadowFB = TRUE;
+        /* The root header uses the BO pitch, including complete RGB888
+         * pixels. The shadow must cover exactly that same extent. */
+        unsigned pitch = pVia->drmmode.front_bo->pitch;
+        if (!pVia->NoAccel || !pitch || pitch > INT_MAX / pScrn->virtualY)
+            return FALSE;
+        pVia->ShadowPtr = calloc(pScrn->virtualY, pitch);
+        if (!pVia->ShadowPtr) return FALSE;
+        if (!shadowSetup(pScreen)) {
+            free(pVia->ShadowPtr);
+            pVia->ShadowPtr = NULL;
+            return FALSE;
         }
     }
 
@@ -1971,4 +2079,23 @@ VIAScreenInit(SCREEN_INIT_ARGS_DECL)
 
     DEBUG(xf86DrvMsg(pScrn->scrnIndex, X_INFO, "- Done\n"));
     return TRUE;
+}
+
+/* Abort only after the existing owner proves all engines stopped. Keep the
+ * release CloseScreen body, including every resource and checked VT step.
+ * vtSema is not evidence that ScreenInit reached its firmware snapshot. */
+int viaNativeAbortStart(ScrnInfoPtr scrn)
+{
+    VIAPtr via = scrn ? VIAPTR(scrn) : NULL;
+    ScreenPtr screen = scrn ? scrn->pScreen : NULL;
+    if (!via || !screen || !viaNativeScreenReady(scrn) ||
+        !xddx_current->sv->gpu_quiesce ||
+        xddx_current->sv->gpu_quiesce(xddx_current->sv->ctx)) return -16;
+    if (screen->CloseScreen != VIACloseScreen)
+        via->CloseScreen = screen->CloseScreen;
+    scrn->vtSema = via->native_vt_saved;
+    via->native_aborting = TRUE;
+    Bool ok = VIACloseScreen(scrn->scrnIndex, screen);
+    via->native_aborting = FALSE;
+    return ok && !xddx_current->fault ? 0 : -5;
 }

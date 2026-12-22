@@ -20,6 +20,7 @@ from pathlib import Path
 import hashlib
 import json
 import re
+import runpy
 import sys
 
 HERE = Path(__file__).resolve().parent
@@ -261,6 +262,74 @@ PATCHES = [
      '    if (b->HoldTime < 2) b->HoldTime = 5;\n',
      '    if (b->HoldTime < 2) b->HoldTime = 5;\n'
      '    if (b->RiseFallTime <= 0) b->RiseFallTime = RISEFALLTIME; /* CiukiOS I3 */\n'),
+    ('I7', 'xf86i2c.c',
+     '    int i, scl;\n',
+     '    if (!xddx_i2c_ready()) return FALSE;\n    int i, scl;\n'),
+    ('I7', 'xf86i2c.c',
+     '\tb->I2CGetBits(b, &scl, &sda);\n\tif (scl) break;',
+     '\tb->I2CGetBits(b, &scl, &sda);\n'
+     '\tif (!xddx_i2c_ready()) return FALSE;\n\tif (scl) break;'),
+    ('I7', 'xf86i2c.c',
+     '    int r;\n    I2CDevRec d;\n',
+     '    if (!xddx_i2c_ready() || !b || !b->I2CAddress || !b->I2CStop) return FALSE;\n'
+     '    int r;\n    I2CDevRec d;\n'),
+    ('I7', 'xf86i2c.c',
+     '    if (r) b->I2CStop(&d);\n\n    return r;',
+     '    if (r) b->I2CStop(&d);\n\n    return r && xddx_i2c_ready();'),
+    ('I7', 'xf86i2c.c',
+     '    Bool r = TRUE;\n    I2CBusPtr b = d->pI2CBus;',
+     '    if (!xddx_i2c_ready() || !d || !d->pI2CBus || nWrite < 0 || nRead < 0 ||\n'
+     '        (nWrite && !WriteBuffer) || (nRead && !ReadBuffer)) return FALSE;\n'
+     '    Bool r = TRUE;\n    I2CBusPtr b = d->pI2CBus;'),
+    ('I7', 'xf86i2c.c', 'r = b->I2CAddress(d, d->SlaveAddr & ~1);',
+     'r = b->I2CAddress(d, d->SlaveAddr & ~1) && xddx_i2c_ready();', 2),
+    ('I7', 'xf86i2c.c', 'r = b->I2CAddress(d, d->SlaveAddr | 1);',
+     'r = b->I2CAddress(d, d->SlaveAddr | 1) && xddx_i2c_ready();'),
+    ('I7', 'xf86i2c.c', 'if (!(r = b->I2CPutByte(d, *WriteBuffer))) \n',
+     'if (!(r = b->I2CPutByte(d, *WriteBuffer) && xddx_i2c_ready()))\n', 2),
+    ('I7', 'xf86i2c.c', 'if (!(r = b->I2CGetByte(d, ReadBuffer, nRead == 1))) \n',
+     'if (!(r = b->I2CGetByte(d, ReadBuffer, nRead == 1) && xddx_i2c_ready()))\n'),
+    ('I7', 'xf86i2c.c', '    if (s) b->I2CStop(d);\n\n    return r;',
+     '    if (s) b->I2CStop(d);\n\n    return r && xddx_i2c_ready();'),
+    ('I7', 'xf86i2c.c',
+     '    I2CBusPtr b = d->pI2CBus;\n    return b->I2CWriteRead(d,WriteBuffer,nWrite,ReadBuffer,nRead);',
+     '    if (!d || !d->pI2CBus || !d->pI2CBus->I2CWriteRead || nWrite < 0 || nRead < 0 ||\n'
+     '        (nWrite && !WriteBuffer) || (nRead && !ReadBuffer)) return FALSE;\n'
+     '    I2CBusPtr b = d->pI2CBus;\n    return b->I2CWriteRead(d,WriteBuffer,nWrite,ReadBuffer,nRead);'),
+    ('I7', 'xf86i2c.c',
+     '    return b->I2CWriteRead(d,WriteBuffer,nWrite,ReadBuffer,nRead);',
+     '    return xddx_i2c_ready() &&\n'
+     '        b->I2CWriteRead(d,WriteBuffer,nWrite,ReadBuffer,nRead) && xddx_i2c_ready();'),
+    ('I7', 'xf86i2c.c',
+     'xf86I2CWriteBytes(I2CDevPtr d, I2CByte subaddr, \n'
+     '\t\t  I2CByte *WriteBuffer, int nWrite)\n{\n',
+     'xf86I2CWriteBytes(I2CDevPtr d, I2CByte subaddr, \n'
+     '\t\t  I2CByte *WriteBuffer, int nWrite)\n{\n'
+     '    if (!xddx_i2c_ready() || !d || !d->pI2CBus || nWrite < 0 ||\n'
+     '        (nWrite && !WriteBuffer)) return FALSE;\n'),
+    ('I7', 'xf86i2c.c', 'if ((r = b->I2CPutByte(d, subaddr)))',
+     'if ((r = b->I2CPutByte(d, subaddr) && xddx_i2c_ready()))'),
+    ('I7', 'xf86i2c.c',
+     '    return r;\n}\n\n/* Write a word (high byte, then low byte)',
+     '    return r && xddx_i2c_ready();\n}\n\n/* Write a word (high byte, then low byte)'),
+    ('I7', 'xf86i2c.c', 'xf86I2CWriteVec(I2CDevPtr d, I2CByte *vec, int nValues)\n{\n',
+     'xf86I2CWriteVec(I2CDevPtr d, I2CByte *vec, int nValues)\n{\n'
+     '    if (!xddx_i2c_ready() || !d || !d->pI2CBus || nValues < 0 ||\n'
+     '        (nValues && !vec)) return FALSE;\n'),
+    ('I7', 'xf86i2c.c', 'if (!(r = b->I2CAddress(d, d->SlaveAddr & ~1)))',
+     'if (!(r = b->I2CAddress(d, d->SlaveAddr & ~1) && xddx_i2c_ready()))'),
+    ('I7', 'xf86i2c.c', 'if (!(r = b->I2CPutByte(d, vec[0])))',
+     'if (!(r = b->I2CPutByte(d, vec[0]) && xddx_i2c_ready()))'),
+    ('I7', 'xf86i2c.c', 'if (!(r = b->I2CPutByte(d, vec[1]))) \n',
+     'if (!(r = b->I2CPutByte(d, vec[1]) && xddx_i2c_ready()))\n'),
+    ('I7', 'xf86i2c.c',
+     '    return r;\n}\n\n/* Administrative functions.',
+     '    return r && xddx_i2c_ready();\n}\n\n/* Administrative functions.'),
+    ('I8', 'xf86i2c.c',
+     '    if (!xddx_driver_i2c() || !b) return FALSE; /* CiukiOS I5 */\n',
+     '    if (!xddx_driver_i2c() || !b) return FALSE; /* CiukiOS I5 */\n'
+     '    if (!xddx_i2c_ready() || (!b->I2CUDelay &&\n'
+     '        (!xddx_current->sv || !xddx_current->sv->delay_us))) return FALSE; /* I8 */\n'),
     ('I4', 'xf86i2c.c',
      '        *pppI2CBus = xnfrealloc(*pppI2CBus, n * sizeof(I2CBusPtr));\n'
      '\t(*pppI2CBus)[n - 1] = pI2CBus;\n',
@@ -474,7 +543,7 @@ PATCHES += [('O7',
  # call is in the fullscreen branch, which 1.7.7 never enters (nothing
  # sets pDRIPriv->fullscreen since XF86DRIOpenFullScreen was removed).
  ('L7', 'dri.c', '\tpScreen->SetCursorPosition(inputInfo.pointer, pScreen, px, py, TRUE);',
-  '\tpScreen->SetCursorPosition(pScreen, px, py, TRUE); /* CiukiOS L7 */'),
+  '\tif (pScreen->SetCursorPosition) pScreen->SetCursorPosition(pScreen, px, py, TRUE); /* CiukiOS L7 */'),
  ('L8', 'dri.c', '    entry     = drmGetEntry(fd);\n    entry->f  = f;',
   '    entry     = drmGetEntry(fd);\n    if (!entry) return 0; /* CiukiOS L8: allocation failure */\n    entry->f  = f;'),
  ('L9', 'dri.c', '    drmHashEntry     *entry = drmGetEntry(fd);\n\n    entry->f = NULL;',
@@ -490,7 +559,202 @@ PATCHES += [('O7',
  ('L12', 'dri.c', '\tAddResource(FakeClientID(client->index), DRIDrawablePrivResType,\n\t\t    (pointer)pDrawable->id);',
   '\tif (!AddResource(FakeClientID(client->index), DRIDrawablePrivResType,\n'
   '\t\t    (pointer)pDrawable->id)) {\n'
-  '            return FALSE; /* CiukiOS L12: AddResource consumed the value */\n        }')]
+  '            return FALSE; /* CiukiOS L12: AddResource consumed the value */\n        }'),
+ # fx-vialand: the DRI-N1 adaptations of fx-chromeops/fx-chromefin
+ # (formerly xddx/dri_generate.py and a second view, gen/dri_native.c.inc)
+ # on this one view. dri.c's dri_lent() is the VIA platform's lent master
+ # (services->dri1_authorize: its existing file, context and SAREA);
+ # dri_native_authorized() is a valid screen index, and on a lent master
+ # also the platform's authority over the server's own screen record.
+ # Behaviour of the X server's own master (Intel i810) changes only where
+ # upstream dereferences an absent record or can wait without bound.
+ ('L13', 'dri.c', '    if (noXFree86DRIExtension) {',
+  '    if (!dri_native_authorized(pScreen) ||\n'
+  '        (dri_lent() && pDRIInfo->driverSwapMethod != DRI_KERNEL_SWAP)) return FALSE; /* CiukiOS L13 */\n'
+  '    if (DRI_SCREEN_PRIV(pScreen)) return FALSE;\n'
+  '    if (noXFree86DRIExtension) {'),
+ # Both native compile profiles share the server's real Xinerama flag
+ # (xserver.c noPanoramiXExtension, TRUE).
+ ('L14', 'dri.c', '#ifdef PANORAMIX', '/* CiukiOS L14: both native compile profiles share the real Xinerama enable flag. */'),
+ ('L14', 'dri.c', '#endif\n\n    if (!DRIOpenDRMMaster', '\n    if (!DRIOpenDRMMaster'),
+ # The lent master's existing SAREA carries live client data: not zeroed.
+ ('L15', 'dri.c', '    memset(tmp.pLSAREA, 0, sAreaSize);',
+  '    if (!dri_lent()) memset(tmp.pLSAREA, 0, sAreaSize);\n'
+  '    /* CiukiOS L15: a lent master owns and initialized this live SAREA. */\n'
+  '    tmp.sAreaSize = sAreaSize;'),
+ # A closed master is -1 (DRIOpenDRMMaster's test), not descriptor 0;
+ # allocation fails without exiting the server.
+ ('L16', 'dri.c', '\tpDRIEntPriv->drmFD = 0;', '\tpDRIEntPriv->drmFD = -1; /* CiukiOS L16 */'),
+ ('L16', 'dri.c', '    if (!pDRIEntPriv)\n\tpDRIEntPriv = xnfcalloc(sizeof(*pDRIEntPriv), 1);',
+  '    if (!pDRIEntPriv)\n\tpDRIEntPriv = xcalloc(sizeof(*pDRIEntPriv), 1); /* CiukiOS L16 */'),
+ # A failed screen private allocation or registration releases the master.
+ ('L17', 'dri.c', '    if (!pDRIPriv) {\n\tdixSetPrivate(&pScreen->devPrivates, DRIScreenPrivKey, NULL);\n        return FALSE;',
+  '    if (!pDRIPriv) {\n        DRIOpenDRMCleanup(pDRIEntPriv); /* CiukiOS L17 */\n        return FALSE;'),
+ ('L17', 'dri.c', '    dixSetPrivate(&pScreen->devPrivates, DRIScreenPrivKey, pDRIPriv);',
+  '    dixSetPrivate(&pScreen->devPrivates, DRIScreenPrivKey, pDRIPriv);\n'
+  '    if (DRI_SCREEN_PRIV(pScreen) != pDRIPriv) { xfree(pDRIPriv); DRIOpenDRMCleanup(pDRIEntPriv); return FALSE; } /* L17 */'),
+ # XIDs and DRM handles are 32-bit on both native profiles; host pointers
+ # are 64-bit: the original value goes through uintptr_t.
+ ('L18', 'dri.c', '(drm_handle_t)pDRIPriv->pDriverInfo->frameBufferPhysicalAddress',
+  '(drm_handle_t)(uintptr_t)pDRIPriv->pDriverInfo->frameBufferPhysicalAddress'),
+ ('L18', 'dri.c', '(pointer)pDrawable->id', '(pointer)(uintptr_t)pDrawable->id', 2),
+ ('L18', 'dri.c', '(XID)pResource', '(XID)(uintptr_t)pResource'),
+ ('L18', 'dri.c', '*pDRIPriv->pLockingContext != pDRIPriv->myContext',
+  '(drm_context_t)*pDRIPriv->pLockingContext != pDRIPriv->myContext'),
+ ('L18', 'dri.c', 'pDRIPriv->myContext != *pDRIPriv->pLockingContext',
+  'pDRIPriv->myContext != (drm_context_t)*pDRIPriv->pLockingContext'),
+ # A lent master's refused lock fails the initialization (L24).
+ ('L19', 'dri.c', '    DRILock(pScreen, 0);\n    pDRIPriv->grabbedDRILock = TRUE;',
+  '    DRILock(pScreen, 0);\n    if (dri_lent() && xddx_current->fault) return FALSE; /* CiukiOS L19 */\n'
+  '    pDRIPriv->grabbedDRILock = TRUE;'),
+ # Upstream dereferences an absent screen record; a bounded refusal.
+ ('L20', 'dri.c', '    DRIScreenPrivPtr  pDRIPriv = DRI_SCREEN_PRIV(pScreen);\n    DRIInfoPtr        pDRIInfo = pDRIPriv->pDriverInfo;',
+  '    DRIScreenPrivPtr  pDRIPriv = DRI_SCREEN_PRIV(pScreen);\n'
+  '    if (!pDRIPriv || !dri_native_authorized(pScreen)) { dri_native_fault("dri1_screen_absent"); return FALSE; } /* L20 */\n'
+  '    DRIInfoPtr        pDRIInfo = pDRIPriv->pDriverInfo;'),
+ ('L20', 'dri.c', 'DRIFinishScreenInit(ScreenPtr pScreen)\n{',
+  'DRIFinishScreenInit(ScreenPtr pScreen)\n{\n'
+  '    if (!pScreen || pScreen->myNum < 0 || pScreen->myNum >= (int)XDDX_MAX_SCREENS) {\n'
+  '        dri_native_fault("dri1_screen_absent"); return FALSE; /* CiukiOS L20 */\n    }'),
+ ('L20', 'dri.c', '                 void** pDevPrivate)\n{\n    DRIScreenPrivPtr pDRIPriv = DRI_SCREEN_PRIV(pScreen);',
+  '                 void** pDevPrivate)\n{\n'
+  '    if (!pScreen || pScreen->myNum < 0 || pScreen->myNum >= (int)XDDX_MAX_SCREENS) {\n'
+  '        dri_native_fault("dri1_screen_absent"); return FALSE; /* CiukiOS L20 */\n    }\n'
+  '    DRIScreenPrivPtr pDRIPriv = DRI_SCREEN_PRIV(pScreen);\n'
+  '    if (!pDRIPriv || !dri_native_authorized(pScreen) || !pDRIPriv->pDriverInfo ||\n'
+  '        !hFrameBuffer || !fbOrigin || !fbSize || !fbStride || !devPrivateSize || !pDevPrivate) {\n'
+  '        dri_native_fault("dri1_screen_absent"); return FALSE;\n    }'),
+ # DRICloseScreen: a screen outside the tables or without a record is a
+ # no-op; a lent master without authority, or one whose earlier close
+ # failed part-way (quarantined), keeps everything. DestroyWindow is
+ # restored even when the wrapped one was NULL. On a lent master a failed
+ # unlock, context destroy, unmap or close stops the close (retained, not
+ # freed); the X server's own master keeps upstream's best effort.
+ ('L21', 'dri.c', 'DRICloseScreen(ScreenPtr pScreen)\n{\n    DRIScreenPrivPtr pDRIPriv = DRI_SCREEN_PRIV(pScreen);',
+  'DRICloseScreen(ScreenPtr pScreen)\n{\n'
+  '    if (!pScreen || pScreen->myNum < 0 || pScreen->myNum >= (int)XDDX_MAX_SCREENS) return; /* CiukiOS L21 */\n'
+  '    DRIScreenPrivPtr pDRIPriv = DRI_SCREEN_PRIV(pScreen);\n'
+  '    if (!pDRIPriv) return;\n'
+  '    if (!dri_native_authorized(pScreen) || !xf86Screens[pScreen->myNum] ||\n'
+  '        !xddx_screen(xf86Screens[pScreen->myNum])) { dri_native_fault("dri1_close_authority"); return; }'),
+ ('L21', 'dri.c', '    if (pDRIPriv) {\n\n        pDRIInfo = pDRIPriv->pDriverInfo;',
+  '    if (pDRIPriv) {\n'
+  '        if (!dri_native_authorized(pScreen) || xddx_screen(xf86Screens[pScreen->myNum])->dri1_quarantined) {\n'
+  '            dri_native_fault("dri1_close_authority"); return;\n        }\n'
+  '        pDRIInfo = pDRIPriv->pDriverInfo;'),
+ ('L21', 'dri.c', '\t    if (pDRIPriv->DestroyWindow) {', '\t    { /* CiukiOS L21 */'),
+ ('L21', 'dri.c', '\t\t      "failed to destroy server context\\n");\n\t}',
+  '\t\t      "failed to destroy server context\\n");\n'
+  '            if (dri_lent()) { dri_native_fault("dri1_close_context"); return; } /* L21 */\n\t}'),
+ ('L21', 'dri.c', '\tdrmUnlock(pDRIPriv->drmFD, pDRIPriv->myContext);',
+  '\tif (!dri_lent()) drmUnlock(pDRIPriv->drmFD, pDRIPriv->myContext);\n'
+  '\telse { /* CiukiOS L21 */\n'
+  '            if (*pDRIPriv->pLockRefCount > 0 && drmUnlock(pDRIPriv->drmFD, pDRIPriv->myContext)) {\n'
+  '                dri_native_fault("dri1_close_unlock"); return;\n            }\n'
+  '            *pDRIPriv->pLockRefCount = 0;\n        }'),
+ ('L21', 'dri.c', '\t\t  pDRIPriv->pSAREA);\n\t    }\n\t} else {',
+  '\t\t  pDRIPriv->pSAREA);\n'
+  '                if (dri_lent()) { dri_native_fault("dri1_close_unmap"); return; } /* L21 */\n'
+  '\t    }\n\t} else {'),
+ ('L21', 'dri.c', '\t    drmClose(pDRIPriv->drmFD);\n\t    if (pDRIEntPriv->drmFD',
+  '\t    if (drmClose(pDRIPriv->drmFD) && dri_lent()) { dri_native_fault("dri1_close_file"); return; } /* L21 */\n'
+  '\t    if (pDRIEntPriv->drmFD'),
+ ('L21', 'dri.c', '\txfree(pDRIPriv);\n\tdixSetPrivate(&pScreen->devPrivates, DRIScreenPrivKey, NULL);',
+  '\txfree(pDRIPriv);\n\tdixSetPrivate(&pScreen->devPrivates, DRIScreenPrivKey, NULL);\n'
+  '        xddx_current->screens[pScreen->myNum].dri1_live=false; /* CiukiOS L21 */'),
+ # Context records: a lent master's authority; a bounded record size; a
+ # refused tag releases the record and, as L11, a non-reserved context.
+ ('L22', 'dri.c', '    if (drmCreateContext(pDRIPriv->drmFD, pHWContext)) {',
+  '    if (!dri_native_authorized(pScreen)) return NULL; /* CiukiOS L22 */\n'
+  '    if (drmCreateContext(pDRIPriv->drmFD, pHWContext)) {'),
+ ('L22', 'dri.c', '    contextPrivSize = sizeof(DRIContextPrivRec) +',
+  '    if (pDRIPriv->pDriverInfo->contextSize < 0 ||\n'
+  '        pDRIPriv->pDriverInfo->contextSize > (long)(INT_MAX - sizeof(DRIContextPrivRec))) {\n'
+  '        if (!(flags & DRI_CONTEXT_RESERVED))\n'
+  '            drmDestroyContext(pDRIPriv->drmFD, hHWContext); /* CiukiOS L22 */\n'
+  '        return NULL;\n    }\n'
+  '    contextPrivSize = sizeof(DRIContextPrivRec) +'),
+ ('L22', 'dri.c', '    drmAddContextTag(pDRIPriv->drmFD, hHWContext, pDRIContextPriv);',
+  '    if (drmAddContextTag(pDRIPriv->drmFD, hHWContext, pDRIContextPriv)) {\n'
+  '        xfree(pDRIContextPriv);\n'
+  '        if (!(flags & DRI_CONTEXT_RESERVED))\n'
+  '            drmDestroyContext(pDRIPriv->drmFD, hHWContext); /* CiukiOS L22 */\n'
+  '        return NULL;\n    }'),
+ # The drawable lock keeps upstream's clock budget, shortened from 10 s to
+ # the server's engine bound (XDDX_ENGINE_BUDGET_US). The attempt count
+ # only detects a frozen clock: it restarts whenever the millisecond clock
+ # advances (fx-chromefin part 9, as the XvMC waits), so it never ends a
+ # running budget early. A lent master faults instead of stealing the
+ # lock; the X server's own master takes it as upstream does.
+ ('L23', 'dri.c', '    long prev  = 0;', '    long prev  = 0;\n    long last = 0;\n    unsigned attempts = 0; /* CiukiOS L23 */'),
+ ('L23', 'dri.c', '\tif (msecs - prev < 250) count *= 2; /* Not more than 0.5S */',
+  '        if (msecs != last) { last = msecs; attempts = 0; }\n'
+  '        if (++attempts >= 256 || msecs >= (long)(XDDX_ENGINE_BUDGET_US / 1000u)) break; /* CiukiOS L23 */\n'
+  '        if (msecs - prev < 250 && count < (1 << 20)) count *= 2;'),
+ ('L23', 'dri.c', '} while (msecs < timeout);', '} while (msecs >= 0 && (unsigned long)msecs < timeout);'),
+ ('L23', 'dri.c', '    DRM_SPINLOCK_TAKE(lock, val);',
+  '    if (dri_lent()) { dri_native_fault("dri1_drawable_lock_timeout"); return; } /* CiukiOS L23 */\n'
+  '    DRM_SPINLOCK_TAKE(lock, val);'),
+ ('L23', 'dri.c', '    DRISpinLockTimeout(&pDRIPriv->pSAREA->drawable_lock, 1, 10000); /*10 secs*/',
+  '    DRISpinLockTimeout(&pDRIPriv->pSAREA->drawable_lock, 1, 10000);\n'
+  '    if (dri_lent() && xddx_current->fault) return; /* CiukiOS L23 */'),
+ ('L23', 'dri.c', '            DRILockTree(pScreen);',
+  '            DRILockTree(pScreen);\n            if (dri_lent() && xddx_current->fault) return; /* CiukiOS L23 */'),
+ # DRILock/DRIUnlock: a screen outside the tables is a no-op. A lent
+ # master locks through the kernel's DRM_IOCTL_LOCK/UNLOCK (drmGetLock,
+ # drmUnlock), without the client-side compare-and-swap, and faults on a
+ # refusal (a refused unlock keeps the count); the X server's own master
+ # keeps DRM_LOCK/DRM_UNLOCK.
+ ('L24', 'dri.c', 'DRILock(ScreenPtr pScreen, int flags)\n{',
+  'DRILock(ScreenPtr pScreen, int flags)\n{\n'
+  '    if (!pScreen || pScreen->myNum < 0 || pScreen->myNum >= (int)XDDX_MAX_SCREENS) return; /* CiukiOS L24 */'),
+ ('L24', 'dri.c', 'DRIUnlock(ScreenPtr pScreen)\n{',
+  'DRIUnlock(ScreenPtr pScreen)\n{\n'
+  '    if (!pScreen || pScreen->myNum < 0 || pScreen->myNum >= (int)XDDX_MAX_SCREENS) return; /* CiukiOS L24 */'),
+ ('L24', 'dri.c', '    if (!*pDRIPriv->pLockRefCount) {\n        DRM_LOCK(pDRIPriv->drmFD, pDRIPriv->pLSAREA, pDRIPriv->myContext, flags);',
+  '    if (!dri_native_authorized(pScreen)) { dri_native_fault("dri1_lock_authority"); return; } /* CiukiOS L24 */\n'
+  '    if (!*pDRIPriv->pLockRefCount) {\n'
+  '        if (!dri_lent()) {\n'
+  '            DRM_LOCK(pDRIPriv->drmFD, pDRIPriv->pLSAREA, pDRIPriv->myContext, flags);\n'
+  '        } else if (drmGetLock(pDRIPriv->drmFD, pDRIPriv->myContext, flags)) {\n'
+  '            dri_native_fault("dri1_lock_failed"); return;\n        }'),
+ ('L24', 'dri.c', '    if (*pDRIPriv->pLockRefCount > 0) {',
+  '    if (!dri_native_authorized(pScreen)) { dri_native_fault("dri1_unlock_authority"); return; } /* CiukiOS L24 */\n'
+  '    if (*pDRIPriv->pLockRefCount > 0) {'),
+ ('L24', 'dri.c', '    if (! *pDRIPriv->pLockRefCount)\n        DRM_UNLOCK(pDRIPriv->drmFD, pDRIPriv->pLSAREA, pDRIPriv->myContext);',
+  '    if (! *pDRIPriv->pLockRefCount) {\n'
+  '        if (!dri_lent()) {\n'
+  '            DRM_UNLOCK(pDRIPriv->drmFD, pDRIPriv->pLSAREA, pDRIPriv->myContext);\n'
+  '        } else if (drmUnlock(pDRIPriv->drmFD, pDRIPriv->myContext)) {\n'
+  '            ++*pDRIPriv->pLockRefCount; dri_native_fault("dri1_unlock_failed"); /* CiukiOS L24 */\n'
+  '        }\n    }'),
+ # Accessors: a screen outside the tables (or a lent master without
+ # authority) has no SAREA private and no context.
+ ('L25', 'dri.c', 'DRIGetSAREAPrivate(ScreenPtr pScreen)\n{',
+  'DRIGetSAREAPrivate(ScreenPtr pScreen)\n{\n    if (!pScreen || !dri_native_authorized(pScreen)) return NULL; /* CiukiOS L25 */'),
+ ('L25', 'dri.c', 'DRIGetContext(ScreenPtr pScreen)\n{',
+  'DRIGetContext(ScreenPtr pScreen)\n{\n    if (!pScreen || !dri_native_authorized(pScreen)) return 0; /* CiukiOS L25 */'),
+ # A lent master's owner brackets its own requests (xddx_dri1_lent_resume/
+ # pause): the select loop's unlock/lock pass is not registered for it.
+ ('L26', 'dri.c', '    RegisterBlockAndWakeupHandlers(DRIBlockHandler, DRIWakeupHandler, NULL);',
+  '    if (!dri_lent()) /* CiukiOS L26 */\n'
+  '        RegisterBlockAndWakeupHandlers(DRIBlockHandler, DRIWakeupHandler, NULL);'),
+ # DRIScreenInit's failure paths after the server context exists destroy it
+ # and free the context stores but leave their pointers in the record; the
+ # native wrapper (xddx/dri.c) closes a failed screen's record, whose
+ # DRICloseScreen destroys pDRIPriv->myContextPriv again (fx-vialand).
+ ('L27', 'dri.c', '"failed to allocate hidden context\\n");\n\t    DRIDestroyContextPriv(pDRIContextPriv);\n',
+  '"failed to allocate hidden context\\n");\n\t    DRIDestroyContextPriv(pDRIContextPriv);\n'
+  '\t    pDRIPriv->myContextPriv = NULL; /* CiukiOS L27 */\n'),
+ ('L27', 'dri.c', '\t    xfree(pDRIPriv->hiddenContextStore);\n\t    DRIDestroyContextPriv(pDRIContextPriv);\n',
+  '\t    xfree(pDRIPriv->hiddenContextStore);\n\t    DRIDestroyContextPriv(pDRIContextPriv);\n'
+  '\t    pDRIPriv->hiddenContextStore = NULL; /* CiukiOS L27 */\n'
+  '\t    pDRIPriv->myContextPriv = NULL;\n'),
+ ('L27', 'dri.c', '\t\txfree(pDRIPriv->partial3DContextStore);\n\t    DRIDestroyContextPriv(pDRIContextPriv);\n',
+  '\t\txfree(pDRIPriv->partial3DContextStore);\n\t    DRIDestroyContextPriv(pDRIContextPriv);\n'
+  '\t    pDRIPriv->hiddenContextStore = NULL; /* CiukiOS L27 */\n'
+  '\t    pDRIPriv->partial3DContextStore = NULL;\n'
+  '\t    pDRIPriv->myContextPriv = NULL;\n')]
 
 SOURCES['xf86Cursors.c'] = (HEADERS / 'src' / 'xf86Cursors.c', 'xorg-server-1.7.7/hw/xfree86/modes/xf86Cursors.c')
 # fx-r300 continuation 20 (f7-family-radeon-r300.md 21.31): the Render
@@ -782,13 +1046,49 @@ SOURCES['xf86RandR12.c'] = (HEADERS / 'src' / 'xf86RandR12.c', 'xorg-server-1.7.
 SELECT['xf86RandR12.c'] = ('static Bool\nxf86RandR12CrtcSetGamma',)
 SOURCES['xf86Crtc.c'] = (HEADERS / 'src/xf86Crtc.c', 'xorg-server-1.7.7/hw/xfree86/modes/xf86Crtc.c')
 SELECT['xf86Crtc.c'] = ('void\nxf86CrtcSetScreenSubpixelOrder',
+                      # fx-intelops round 5: dri.c's dri_crtc_notify chain.
+                      'xf86_crtc_notify_proc_ptr\nxf86_wrap_crtc_notify',
+                      'void\nxf86_unwrap_crtc_notify', 'void\nxf86_crtc_notify',
+                      'static Rotation\nxf86OutputInitialRotation',
+                      'static int\nxf86ModeCompare', 'static DisplayModePtr\nxf86SortModes',
+                      'static char *\npreferredMode', 'static void\nGuessRangeFromModes',
+                      'void\nxf86ProbeOutputModes',
+                      'static void\nxf86PrepareOutputs', 'static void\nxf86PrepareCrtcs',
+                      'Bool\nxf86SetDesiredModes',
                       'DisplayModePtr\nxf86OutputFindClosestMode',
                       'static void\nx86_crtc_box_intersect', 'static void\nx86_crtc_box',
                       'static int\nxf86_crtc_box_area', 'static xf86CrtcPtr\nxf86_covering_crtc',
-                      'Bool\nxf86_crtc_clip_video_helper',
-                      # fx-intelops round 5: dri.c's dri_crtc_notify chain.
-                      'xf86_crtc_notify_proc_ptr\nxf86_wrap_crtc_notify',
-                      'void\nxf86_unwrap_crtc_notify', 'void\nxf86_crtc_notify')
+                      'Bool\nxf86_crtc_clip_video_helper')
+SOURCES['Monitor.c'] = (HEADERS / 'src/Monitor.c', 'xorg-server-1.7.7/hw/xfree86/parser/Monitor.c')
+SELECT['Monitor.c'] = ('XF86ConfModesPtr\nxf86findModes',)
+PATCHES += [
+    ('DN1', 'xf86Crtc.c', '    if (config->xf86_crtc_notify)',
+     '    if (config && config->xf86_crtc_notify)')]
+PATCHES += [('C11', 'Monitor.c', 'xf86nameCompare', 'xf86NameCmp'),
+            ('C12', 'xf86Crtc.c',
+             'i < sizeof (edid_monitor->det_mon) / sizeof (edid_monitor->det_mon[0])',
+             '(unsigned)i < sizeof (edid_monitor->det_mon) / sizeof (edid_monitor->det_mon[0])'),
+            ('C9', 'xf86Crtc.c', 'xf86nameCompare (direction[i]', 'xf86NameCmp (direction[i]'),
+            ('C10', 'xf86Crtc.c', '    /* Probe the list of modes for each output. */',
+             '''    if (!scrn || !config_for(scrn) || !scrn->display) return;
+    /* Probe the list of modes for each output. */'''),
+            ('C10', 'xf86Crtc.c', '\toutput->status = (*output->funcs->detect)(output);',
+             '''        if (!output->funcs || !output->funcs->detect || !output->funcs->get_modes ||
+            !output->funcs->mode_valid) {
+            xddx_current->fault = "output_probe_callbacks_missing";
+            return;
+        }
+\toutput->status = (*output->funcs->detect)(output);
+        if (xddx_current->fault) return;'''),
+            ('C10', 'xf86Crtc.c', '\toutput_modes = (*output->funcs->get_modes) (output);',
+             '\toutput_modes = (*output->funcs->get_modes) (output);\n        if (xddx_current->fault) { xddx_edid_modes_free(config_modes); xddx_edid_modes_free(output_modes); return; }'),
+            ('C10', 'xf86Crtc.c', '\t\tmode->status = (*output->funcs->mode_valid)(output, mode);',
+             '''            {
+\t\tmode->status = (*output->funcs->mode_valid)(output, mode);
+                if (xddx_current->fault) return;
+            }'''),
+            ('C10', 'xf86Crtc.c', 'void\nxf86ProbeOutputModes (ScrnInfoPtr scrn, int maxX, int maxY)',
+             'static void\nxddx_ProbeOutputModes_core (ScrnInfoPtr scrn, int maxX, int maxY)')]
 PATCHES += [('C1', 'xf86Crtc.c', '    for (scan = output->probed_modes;',
              '    if (!output || !desired || !config_for(output->scrn)) return NULL;\n    for (scan = output->probed_modes;'),
             ('C2', 'xf86Crtc.c', '    Bool\tret;\n    RegionRec',
@@ -803,6 +1103,34 @@ PATCHES += [('C1', 'xf86Crtc.c', '    for (scan = output->probed_modes;',
              '        &xddx_current->screens[pScreen->myNum].screen != pScreen ||\n'
              '        !config_for(xf86Screens[pScreen->myNum])) return;\n'
              '    int\t\t\tsubpixel_order = SubPixelUnknown;')]
+PATCHES += [
+    ('C6', 'xf86Crtc.c', 'Bool\nxf86SetDesiredModes (ScrnInfoPtr scrn)',
+     'static Bool\nxddx_SetDesiredModes_core (ScrnInfoPtr scrn)'),
+    ('C6', 'xf86Crtc.c',
+     '\tif (xf86CompatOutput(scrn) && xf86CompatCrtc(scrn) == crtc)',
+     '\tif (config->compat_output >= 0 && config->compat_output < config->num_output &&\n'
+     '\t    xf86CompatOutput(scrn) && xf86CompatCrtc(scrn) == crtc)'),
+    ('C7', 'xf86Crtc.c',
+     '\txf86PrepareOutputs(scrn);\n\txf86PrepareCrtcs(scrn);',
+     '\txf86PrepareOutputs(scrn);\n\tif (!healthy()) return FALSE;\n'
+     '\txf86PrepareCrtcs(scrn);\n\tif (!healthy()) return FALSE;'),
+    ('C7', 'xf86Crtc.c',
+     '\t    (*output->funcs->dpms)(output, DPMSModeOff);\n',
+     '\t    (*output->funcs->dpms)(output, DPMSModeOff);\n'
+     '\tif (!healthy()) return; /* stop after checked transport failure */\n'),
+    ('C7', 'xf86Crtc.c',
+     '\t(*crtc->funcs->dpms)(crtc, DPMSModeOff);\n#endif\n',
+     '\t(*crtc->funcs->dpms)(crtc, DPMSModeOff);\n#endif\n'
+     '\tif (!healthy()) return;\n'),
+    ('C7', 'xf86Crtc.c',
+     '    xf86DisableUnusedFunctions(scrn);\n    return TRUE;\n',
+     '    xf86DisableUnusedFunctions(scrn);\n    return healthy();\n'),
+    ('C8', 'xf86Crtc.c',
+     '    for (c = 0; c < config->num_crtc; c++) {\n#if RANDR_GET_CRTC_INTERFACE\n\txf86CrtcPtr\tcrtc = config->crtc[c];',
+     '    for (c = 0; c < config->num_crtc; c++) {\n'
+     '\txf86CrtcPtr\tcrtc = config->crtc[c];\n#if RANDR_GET_CRTC_INTERFACE'),
+    ('C8', 'xf86Crtc.c', '(1<<o)', '(1u<<o)', 2),
+]
 PATCHES += [('Q21',
   'randr.c',
   '    rrScrPriv(pScreen);',
@@ -1150,6 +1478,11 @@ def render(sources, patches):
         text, includes = INCLUDE.subn(lambda m: '/* CiukiOS I1: ' + m.group(1).strip() + ' */', text)
         if includes:
             applied.insert(0, 'I1(%d)' % includes)
+        if name in ('xvmc.c', 'xf86xvmc.c', 'xvdix.h'):
+            # MC views preserve pristine inventory bytes separately. Normalize
+            # whitespace only; tabs in mixed indentation use their C columns.
+            text = '\n'.join(re.sub(r'^[ \t]+', lambda m: m.group().expandtabs(8), line).rstrip()
+                             for line in text.splitlines()).rstrip() + '\n'
         if name in ('xf86Crtc.c', 'rrtransform.c'):
             text = '\n'.join(line.rstrip() for line in text.splitlines()).rstrip() + '\n'
             if name == 'rrtransform.c':
@@ -1172,8 +1505,11 @@ def render(sources, patches):
 
 MODE_HELPERS = ('xf86ModeHSync', 'xf86ModeVRefresh', 'xf86DuplicateMode',
                 'xf86ModesEqual', 'xf86ModeIsReduced', 'xf86ModesAdd',
-                'xf86PruneDuplicateModes', 'xf86ValidateModesSync', 'xf86ValidateModesSize',
-                'xf86ModeWidth', 'xf86ModeHeight', 'xf86ModeBandwidth')
+                'xf86PruneDuplicateModes', 'xf86ValidateModesSync',
+                'xf86ModeWidth', 'xf86ModeHeight', 'xf86ModeBandwidth',
+                'xf86ValidateModesFlags', 'xf86ValidateModesSize',
+                'xf86ValidateModesClocks', 'xf86ValidateModesReducedBlanking',
+                'xf86GetConfigModes', 'xf86GetMonitorModes')
 
 
 def mode_helpers():
@@ -1186,7 +1522,7 @@ def mode_helpers():
         parts.append('/* Generated helper selection E1 from %s sha256 %s. See PATCHES.md. */\n' % (label, digest(path)))
         parts.append(text[:text.index('*/') + 2] + '\n')
         for name in names:
-            matches = list(re.finditer(r'(?m)^(?:DisplayModePtr|Bool|double|void|int|unsigned int|const char \*)\n' + name + r' ?\(.*?^}', text, re.S))
+            matches = list(re.finditer(r'(?m)^(?:static )?(?:DisplayModePtr|Bool|double|void|int|unsigned int|const char \*)\n' + name + r' ?\(.*?^}', text, re.S))
             if len(matches) != 1:
                 raise ValueError('helper selection does not match once: ' + name)
             match = matches[0]
@@ -1206,6 +1542,7 @@ def mode_helpers():
                 if body.count(old) != 1:
                     raise ValueError('helper E6 does not match exactly once')
                 body = body.replace(old, '    xddx_free_tracked(mode->name); /* CiukiOS E6 */\n    xddx_free_tracked(mode);')
+            body='\n'.join(line.rstrip() for line in body.split('\n'))
             parts.append('#line %d "%s"\n%s\n' % (text.count('\n', 0, match.start()) + 1, label, body))
     return ''.join(parts).encode('latin-1')
 
@@ -1359,6 +1696,10 @@ def native_views(check):
     text = patch(text, 'N5', '    if (!vgaHWAllocRegs(dst))\n\treturn FALSE;',
                  '    if (!vgaHWAllocRegs(dst)) {\n        memset(dst, 0, sizeof(*dst)); /* CiukiOS N5 */\n        return FALSE;\n    }')
     emit(text, 'N1/N4/N5', 'xorg-server-1.7.7/hw/xfree86/vgahw/vgaHW.c', XSERVER / 'ciuki/gen/vgaHW.c')
+
+
+# Whole pinned XvMC bridge/extension; native lifetime adaptations only.
+runpy.run_path(str(HERE / 'xvmc_generate.py'))['configure'](SOURCES, SELECT, PATCHES, HEADERS)
 
 
 def main():

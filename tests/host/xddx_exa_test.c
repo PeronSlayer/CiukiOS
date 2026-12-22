@@ -22,6 +22,8 @@ static void *allocate(void *c,size_t n) { (void)c; if(alloc_fail)return NULL; li
 static void release(void *c,void *p,size_t n) { (void)c;(void)n; assert(live); live--; free(p); }
 static uint64_t now(void *c) { (void)c;return 0; }
 static struct xddx_services services={.alloc=allocate,.free=release,.now_us=now};
+static int no_physical_read(void *ctx,uint64_t at,unsigned width,uint32_t *value)
+{ (void)ctx;(void)at;(void)width;(void)value;assert(0);return -5; }
 static int last_row(ScrnInfoPtr p) { (void)p;return 479; }
 static const struct xddx_driver driver={.last_row=last_row};
 static Bool prepare_solid(PixmapPtr pix,int alu,Pixel mask,Pixel fg)
@@ -261,6 +263,24 @@ int main(void)
     exa->memorySize++;assert(!exaDriverInit(&s->screen,exa));exa->memorySize--;
     exa->offScreenBase++;assert(!exaDriverInit(&s->screen,exa));exa->offScreenBase--;
     exa->flags=EXA_HANDLES_PIXMAPS;assert(!exaDriverInit(&s->screen,exa));exa->flags=0;
+    /* A real multi-aperture mapping proves storage before a root pixmap
+     * exists; register/foreign/ambiguous mappings prove no FB extent. */
+    services.physical_read=no_physical_read;port.fb_map=NULL;port.fb_bytes=0;
+    port.pci.bar0=0xe0000000;
+    port.maps[0].address=framebuffer;port.maps[0].bytes=sizeof(framebuffer);
+    port.maps[0].physical=port.pci.bar0;port.maps[0].kind=XDDX_MAP_REGISTERS;
+    assert(!exaDriverInit(&s->screen,exa) && !xf86InitFBManagerLinear(&s->screen,0,4096));
+    port.maps[0].kind=XDDX_MAP_FRAMEBUFFER;port.maps[0].physical++;
+    assert(!xf86InitFBManagerLinear(&s->screen,0,4096));
+    port.maps[0].physical=port.pci.bar0;
+    assert(!xf86InitFBManagerLinear(&s->screen,0,(int)sizeof(framebuffer)));
+    port.maps[1]=port.maps[0];
+    assert(!exaDriverInit(&s->screen,exa) && !xf86InitFBManagerLinear(&s->screen,0,4096));
+    memset(&port.maps[1],0,sizeof(port.maps[1]));
+    assert(exaDriverInit(&s->screen,exa));exaDriverFini(&s->screen);
+    assert(xf86InitFBManagerLinear(&s->screen,0,4096));xddx_fbman_fini(s);
+    memset(port.maps,0,sizeof(port.maps));services.physical_read=NULL;
+    port.fb_map=framebuffer;port.fb_bytes=sizeof(framebuffer);
     assert(exaDriverInit(&s->screen,exa) && !exaDriverInit(&s->screen,exa));
     assert(exaGetPixmapOffset(pix)==0 && exaGetPixmapPitch(pix)==2560);
     assert(xddx_fill(&port,2,3,10,5,0x123456)==0);ordered();

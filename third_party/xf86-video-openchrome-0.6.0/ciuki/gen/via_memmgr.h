@@ -38,6 +38,9 @@ struct buffer_object {
     unsigned long   size;
     void            *ptr;
     int             domain;
+    Bool native_front;
+    Bool native_claimed;
+    Bool native_allocator_released;
 };
 
 /* In via_memory.c */

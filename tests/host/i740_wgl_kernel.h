@@ -15,6 +15,7 @@ struct i740_wgl_counters {
     unsigned presents, plane_presents, window_presents, window_boxes;
     unsigned batches, batch_errors, violations, screen_writes, quarantines;
     unsigned family;          /* the family a QUERY reply named last */
+    unsigned pauses, ages;    /* fx-chromefin part 16: requests answered EAGAIN, AGES asked */
 };
 /* A fresh kernel: the service attached to the real frontend, the desktop filled with 0xa5a5. */
 void i740_wgl_reset(void);
@@ -27,5 +28,13 @@ uint16_t i740_wgl_screen(unsigned x, unsigned y);
 uint16_t i740_wgl_plane(unsigned plane, unsigned x, unsigned y);
 void i740_wgl_fill_screen(uint16_t value);
 int i740_wgl_session(void);          /* 1 lease, 2 window, 0 none */
+/* fx-chromefin part 15: an accelerator recovery stop (drm.c drm_close_service: every client closed, the lease stays);
+ * the AGP texture memory and the screen are wiped with 0xa5, as the desktop's reuse would. drm_close_service's result. */
+int i740_wgl_recovery_stop(void);
+/* fx-chromefin part 16: the lease's next request of this kind (CIUKI_DRM_*) answers EAGAIN, as the presentation
+ * fence while the display composes (the device pauses and keeps its session). */
+void i740_wgl_pause(unsigned kind);
+uint8_t *i740_wgl_agp(void);         /* the AGP texture memory, as the desktop's reuse would write it */
+unsigned i740_wgl_agp_bytes(void);
 const struct i740_wgl_counters *i740_wgl_counters(void);
 #endif

@@ -79,6 +79,8 @@ FORBID(__wrap_DRILock); FORBID(__wrap_DRIUnlock);
  * legacy calls and 1.7.7 drmSIGIOHandler reference drmIoctl, wrapped since
  * fx-gpumerge round 3, so its wrapper is trapped too: refusal reaches none
  * of them. */
+/* fx-chromefin: whole legacy wrappers now belong to that same shared core.
+ * Linker wraps retain every refusal trap without duplicate definitions. */
 FORBID(__wrap_drmAddBufs); FORBID(__wrap_drmAddMap); FORBID(__wrap_drmAgpAcquire);
 FORBID(__wrap_drmAgpAlloc); FORBID(__wrap_drmAgpBase); FORBID(__wrap_drmAgpBind);
 FORBID(__wrap_drmAgpDeviceId); FORBID(__wrap_drmAgpEnable); FORBID(__wrap_drmAgpFree);
@@ -89,6 +91,7 @@ FORBID(__wrap_drmCtlUninstHandler); FORBID(__wrap_drmFreeVersion); FORBID(__wrap
 FORBID(__wrap_drmGetLibVersion); FORBID(__wrap_drmGetVersion); FORBID(__wrap_drmIoctl); FORBID(__wrap_drmMap);
 FORBID(__wrap_drmMapBufs); FORBID(__wrap_drmOpen); FORBID(__wrap_drmScatterGatherAlloc);
 FORBID(__wrap_drmScatterGatherFree); FORBID(__wrap_drmUnmap); FORBID(__wrap_drmUnmapBufs);
+FORBID(__wrap_drmDMA);
 FORBID(RADEONEngineInit); FORBID(RADEONCPGetBuffer); FORBID(RADEONCPFlushIndirect);
 FORBID(RADEONCPStop); FORBID(RADEONCPStart); FORBID(RADEONSelectBuffer);
 FORBID(RADEONEnableBackBuffer); FORBID(RADEONDisableBackBuffer);
@@ -118,7 +121,15 @@ static void record_tests(void)
     int major = 0, minor = 0, patch = -1;
     DRIQueryVersion(&major, &minor, &patch);
     assert(major == 5 && minor == 4 && patch == 0);
+    /* fx-intelops round 7 (c41133163): the dri module's record utilities
+     * resolve once the server loaded the module (xddx_dri_module_load sets
+     * dri_module_loaded, server.c xddx_open). */
+    assert(!instance.dri_module_loaded);
+    assert(!xf86LoaderCheckSymbol("DRIQueryVersion") && !xf86LoaderCheckSymbol("DRICreatePCIBusID"));
+    instance.dri_module_loaded = true;
     assert(xf86LoaderCheckSymbol("DRIQueryVersion") && xf86LoaderCheckSymbol("DRICreatePCIBusID"));
+    assert(!xf86LoaderCheckSymbol("GlxSetVisualConfigs") && !xf86LoaderCheckSymbol("drmAvailable"));
+    instance.dri_module_loaded = false;
     assert(!xf86LoaderCheckSymbol("GlxSetVisualConfigs") && !xf86LoaderCheckSymbol("drmAvailable"));
     for (unsigned n = 1; n <= 2; n++) {
         attempts = 0; refuse = n;
@@ -132,6 +143,9 @@ static void record_tests(void)
                    info->wrap.WindowExposures == DRIWindowExposures && info->wrap.CopyWindow == DRICopyWindow &&
                    info->wrap.ValidateTree == DRIValidateTree && info->wrap.PostValidateTree == DRIPostValidateTree &&
                    info->wrap.ClipNotify == DRIClipNotify && info->wrap.AdjustFrame == DRIAdjustFrame);
+            /* The shared server now uses the complete 1.7.7 constructor,
+             * whose original defaults are real wrappers, not zero stubs. */
+            assert(!info->TransitionTo2d && !info->TransitionTo3d && !info->SetDrawableIndex);
             info->busIdString = DRICreatePCIBusID(&instance.dev); assert(!info->busIdString);
             DRIDestroyInfoRec(info); assert(!live);
         }
@@ -261,10 +275,10 @@ static void no_screen_tests(void)
     unsigned calls = visual_calls, before = live;
     for (int round = 0; round < 3; round++) {
         assert(__real_DRIGetContext(&screen) == 0);
-        /* fx-intelops round 6: 1.7.7 dix/privates.c 173-178 allocates the
-         * screen's private array on its first lookup (DRI_SCREEN_PRIV); that
-         * array, released with the server, is the only allocation. */
-        if (!round) { assert(live == before + 1); before = live; }
+        /* fx-vialand (decision 7): the DRI view reads privates through
+         * xddx_lookup_private, which allocates nothing for a screen without a
+         * private array (1.7.7 dix/privates.c 158-167 would allocate it). */
+        assert(live == before);
         assert(!__real_DRIGetSAREAPrivate(&screen));
         __real_DRILock(&screen, 0); __real_DRILock(&screen, 1); __real_DRIUnlock(&screen);
         __real_DRIUnlock(&screen); __real_DRICloseScreen(&screen);
@@ -275,8 +289,42 @@ static void no_screen_tests(void)
         assert(live == before); assert(visual_calls == calls);
         assert(screen.CloseScreen == close_screen);
     }
+    for (int index = -1; index <= (int)XDDX_MAX_SCREENS; index += (int)XDDX_MAX_SCREENS + 1) {
+        ScreenRec invalid = {.myNum = index};
+        __real_DRICloseScreen(&invalid);
+        __real_DRILock(&invalid, 0); __real_DRIUnlock(&invalid);
+        assert(!__real_DRIGetContext(&invalid) && !__real_DRIGetSAREAPrivate(&invalid));
+        assert(!instance.fault && live == before && screen.CloseScreen == close_screen);
+    }
+    __real_DRILock(NULL, 0); __real_DRIUnlock(NULL);
+    assert(!instance.fault && live == before);
     /* GLX remains absent to the DDX's version gate (RADEONDRIGetVersion). */
-    assert(!xf86LoaderCheckSymbol("GlxSetVisualConfigs"));
+    /* GLX and the DRM library remain absent to the DDX's version gate. */
+    assert(!xf86LoaderCheckSymbol("GlxSetVisualConfigs") && !xf86LoaderCheckSymbol("drmAvailable"));
+    /* Unchecked upstream dereferences become a bounded refusal. */
+    drm_handle_t handle = 0x1234; int origin = 5, size = 6, stride = 7, private_size = 8;
+    void *private_record = &handle;
+    assert(!__real_DRIGetDeviceInfo(&screen, &handle, &origin, &size, &stride, &private_size, &private_record));
+    assert(instance.fault && !strcmp(instance.fault, "dri1_screen_absent"));
+    assert(handle == 0x1234 && origin == 5 && size == 6 && stride == 7 && private_size == 8 &&
+           private_record == &handle);
+    instance.fault = "earlier";
+    assert(!__real_DRIFinishScreenInit(&screen) && !strcmp(instance.fault, "earlier"));
+    instance.fault = NULL;
+    assert(!__real_DRIFinishScreenInit(&screen) && instance.fault && !strcmp(instance.fault, "dri1_screen_absent"));
+    assert(screen.CloseScreen == close_screen && live == before);
+    instance.fault = NULL;
+    assert(!__real_DRIGetDeviceInfo(NULL, &handle, &origin, &size, &stride, &private_size, &private_record));
+    assert(instance.fault && handle == 0x1234 && origin == 5 && size == 6 && stride == 7 &&
+           private_size == 8 && private_record == &handle);
+    instance.fault = NULL;
+    assert(!__real_DRIFinishScreenInit(NULL) && instance.fault);
+    instance.fault = NULL;
+    xddx_current = NULL;                  /* no bound server: still no write */
+    assert(!__real_DRIFinishScreenInit(&screen));
+    assert(!__real_DRIGetDeviceInfo(&screen, &handle, &origin, &size, &stride, &private_size, &private_record));
+    assert(handle == 0x1234 && private_record == &handle);
+    xddx_current = &instance;
     assert(!instance.fault);
 }
 int main(void)

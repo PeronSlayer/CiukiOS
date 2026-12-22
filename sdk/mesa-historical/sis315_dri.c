@@ -343,8 +343,10 @@ static int share(void *a, void *b)
     if (d->gl->Shared == s->gl->Shared) return 1;
     return _mesa_share_state(d->gl, s->gl) == GL_TRUE;
 }
-/* Reopened on the program's next lease (sdk/mesa/device.c cm_device_follow): the texture heap
- * was written again from the RAM image; every submission carries its whole state. */
+/* Admitted again (sdk/mesa/device.c): a paused lease resumed on the client it kept, or reopened on the
+ * program's next lease (cm_device_follow): the texture heap was written again from the RAM image; every
+ * submission carries its whole state. fx-chromefin part 16 (review r7 finding 1): the error resets hold for a
+ * resume as for a reopen; nothing belongs to a new client only (no reopened). */
 static void rebound(void *device)
 {
     for (unsigned i = 0; i < SIS315_LOADER_SLOTS; ++i) {

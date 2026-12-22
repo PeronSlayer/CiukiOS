@@ -13254,6 +13254,117 @@ _IOW('C', 2, struct ciuki_drm_unmap)
 
 _IOW('C', 3, struct ciuki_drm_present)
 
+Authenticated VIA XvMC application transport. CONTROL_REF names this
+record and a separate copied payload. OPEN with resource=the XVMC ioctl
+and levels=0 opens a media-only file, without reserving Mesa's VRAM heap.
+It serves only XVMC requests and CLOSE, and reports no Mesa buffers.
+Object names are local to the open
+DRM file, never DIX IDs, addresses, DRM maps or BO offsets. No payload
+pointer survives a call. bytes must equal data_bytes; reserved is zero.
+DECODE: mpeg control, count slice records, then their byte ranges. Slice
+offsets are relative to that payload and exclude its record prefix.
+MATRIX uses the original four load flags and four 64-byte tables.
+QUERY_ATTRIBUTES returns count attribute records, bounded by bytes.
+COPY reads/writes a logical child interval (offset=flags, direction=format).
+PRESENT uses the authenticated file's display authority; no user clip is
+accepted. A failed operation retains its object names and backing.
+
+```c
+struct ciuki_drm_xvmc {
+    uint32_t version;
+    uint32_t operation;
+    uint32_t object;
+    uint32_t context;
+    uint32_t past;
+    uint32_t future;
+    uint32_t format;
+    uint32_t width;
+    uint32_t height;
+    uint32_t flags;
+    int32_t src_x;
+    int32_t src_y;
+    uint32_t src_width;
+    uint32_t src_height;
+    int32_t dst_x;
+    int32_t dst_y;
+    uint32_t dst_width;
+    uint32_t dst_height;
+    uint32_t bytes;
+    uint32_t count;
+    int32_t result;
+    uint32_t reserved;
+};
+struct ciuki_xvmc_mpeg {
+    uint32_t backward_vertical;
+    uint32_t backward_horizontal;
+    uint32_t forward_vertical;
+    uint32_t forward_horizontal;
+    uint32_t picture_structure;
+    uint32_t intra_dc_precision;
+    uint32_t picture_coding_type;
+    uint32_t mpeg_coding;
+    uint32_t flags;
+};
+struct ciuki_xvmc_matrix {
+    int32_t load_intra;
+    int32_t load_non_intra;
+    int32_t load_chroma_intra;
+    int32_t load_chroma_non_intra;
+    uint8_t intra[64];
+    uint8_t non_intra[64];
+    uint8_t chroma_intra[64];
+    uint8_t chroma_non_intra[64];
+};
+struct ciuki_xvmc_slice {
+    uint32_t offset;
+    uint32_t bytes;
+    uint32_t code;
+```
+
+0: included start code; 1..256: PutSlice2(code-1).
+
+```c
+};
+struct ciuki_xvmc_attribute {
+    uint32_t atom;
+    int32_t flags;
+    int32_t minimum;
+    int32_t maximum;
+    char name[64];
+};
+#define CIUKI_DRM_IOCTL_XVMC 0xC0584304u
+#define CIUKI_XVMC_VERSION 1u
+#define CIUKI_XVMC_CREATE_CONTEXT 1u
+#define CIUKI_XVMC_DESTROY_CONTEXT 2u
+#define CIUKI_XVMC_CREATE_SURFACE 3u
+#define CIUKI_XVMC_DESTROY_SURFACE 4u
+#define CIUKI_XVMC_CREATE_SUBPICTURE 5u
+#define CIUKI_XVMC_DESTROY_SUBPICTURE 6u
+#define CIUKI_XVMC_DECODE 7u
+#define CIUKI_XVMC_MATRIX 8u
+#define CIUKI_XVMC_CLEAR 9u
+#define CIUKI_XVMC_COMPOSITE 10u
+#define CIUKI_XVMC_PALETTE 11u
+#define CIUKI_XVMC_BLEND 12u
+#define CIUKI_XVMC_PRESENT 13u
+#define CIUKI_XVMC_HIDE 14u
+#define CIUKI_XVMC_STATUS 15u
+#define CIUKI_XVMC_ATTRIBUTES 16u
+#define CIUKI_XVMC_SET_ATTRIBUTE 17u
+#define CIUKI_XVMC_GET_ATTRIBUTE 18u
+#define CIUKI_XVMC_COPY 19u
+```
+
+Discovery returns the complete, padded videoproto 2.3.2 XvMC reply in
+payload (no private DDX creation replies). src_x/src_y select adaptor/port
+for discovery and CREATE_CONTEXT. List replies also set count.
+
+```c
+#define CIUKI_XVMC_QUERY_VERSION 20u
+#define CIUKI_XVMC_LIST_SURFACES 21u
+#define CIUKI_XVMC_LIST_SUBPICTURES 22u
+```
+
 fx-legacydrm: DRM_IOCTL_WAIT_VBLANK of the Linux DRM core (v6.1.100
 drm_vblank.c drm_wait_vblank_ioctl, a DRM_UNLOCKED ioctl) for a client
 whose DRI1 family installed its module's interrupt (docs/design/
@@ -19325,6 +19436,57 @@ struct ciuki_w32_fault {
 
 
 
+#endif
+```
+
+## `ciuki/xvmc.h`
+
+Source: `sdk/sysroot-overlay/include/ciuki/xvmc.h`.
+
+Authenticated copied XvMC application channel. SPDX-License-Identifier: MIT
+
+```c
+#ifndef CIUKI_SDK_XVMC_H
+#define CIUKI_SDK_XVMC_H
+#include <ciuki/abi.h>
+```
+
+fd is /dev/dri/card0; channel supplies the live display token/generation,
+drawable dimensions and colour format. No raw device map is returned.
+A refused close leaves channel intact for retry. close ends the logical
+channel; the caller retains ownership of fd. Native errno convention.
+
+Request field roles (all object names belong to this logical channel):
+CREATE_CONTEXT: format=surface type, width/height, flags=original flags,
+  src_x/src_y=adaptor/port. object must be zero and receives the new name.
+CREATE_SURFACE/SUBPICTURE: context=parent, object zero/out; subpictures
+  also supply format and width/height. DESTROY selects object by type.
+DECODE: object=target, past/future=reference surfaces, count=slice count;
+  payload is ciuki_xvmc_mpeg, count ciuki_xvmc_slice records, then data.
+MATRIX: context and one ciuki_xvmc_matrix payload.
+CLEAR: object=subpicture, destination rectangle, flags=fill colour.
+COMPOSITE: object=subpicture; payload=image bytes; format, width/height
+  describe that image, flags=byte pitch, source rectangle/destination x/y.
+PALETTE: object=subpicture, payload=16 three-byte YUV palette entries.
+BLEND: object=destination surface, past=subpicture (zero removes it),
+  future=optional source surface; source rectangle is the subpicture's,
+  destination rectangle is the surface's. Source zero uses Blend1.
+PRESENT/HIDE: object=surface, past=associated subpicture or zero;
+  PRESENT supplies source/destination rectangles and original field flags.
+STATUS: object=child, format=0 surface/1 subpicture; result=status bits.
+ATTRIBUTES: context, payload capacity for six ciuki_xvmc_attribute records;
+  count receives the number copied. SET/GET_ATTRIBUTE: context, flags=atom,
+  result=value in/out. COPY: object=child, count=0 surface/1 subpicture,
+  flags=logical byte offset, format=0 read/1 write, payload=bytes.
+Discovery returns complete padded videoproto 2.3.2 replies, selecting the
+  adaptor/port with src_x/src_y; LIST_SUBPICTURES also supplies format.
+bytes always equals payload extent. No payload address is retained.
+
+```c
+int ciuki_xvmc_open(int fd, struct ciuki_w32_render3d_args *channel, struct ciuki_drm_info *);
+int ciuki_xvmc_call(int fd, const struct ciuki_w32_render3d_args *channel,
+                    struct ciuki_drm_xvmc *, void *payload);
+int ciuki_xvmc_close(int fd, struct ciuki_w32_render3d_args *channel);
 #endif
 ```
 

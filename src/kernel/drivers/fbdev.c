@@ -203,10 +203,14 @@ static bool close_stuck;
  * on that task (inside its own yield) is refused at once, never waited for. */
 static struct task *inflight_owner;
 /* fx-modeset round 3 (N1): the accelerator stop of a mode change's own
- * admission (change_admit, presenter held) and its task. Every other stop
- * (fbdev_power_stop, recoveries, diagnostics) runs with it clear. */
+ * admission (change_admit, presenter held). Other stops keep mode_stop
+ * clear; mode_stop_task also identifies recovery, power and batch stops
+ * that hold the presenter and may retire media clients. */
 static bool mode_stop;
 static struct task *mode_stop_task;
+/* Terminal power stop must survive a recovery stop's scheduler yield. */
+static bool power_stopped;
+static void changing_release(void) { changing=power_stopped; }
 /* fx-gtad3d round 3 (item 3): every accelerator stop runs at the transaction
  * level. A stop busy-waits its hardware delays in steps with a kernel safe
  * point after each (hw_delay.h, f0-42 R1), so a stop on a task below a busy
@@ -2505,7 +2509,8 @@ void fbdev_kms_end(bool drawable, bool firmware)
     if (drawable && device.present) console_framebuffer_changed(&device);
     framebuffer_write_drain();
     if (kms_drawing) __atomic_store_n(&drawing, 0, __ATOMIC_RELEASE);
-    kms_changing = changing = false;
+    kms_changing = false;
+    changing_release();
     if (kms_locked) presenter_unlock();
     kms_locked = kms_drawing = false;
 }
@@ -2601,6 +2606,10 @@ static int native_return_run(void)
     if (!e) runtime_retire_schedule();
     return e;
 }
+bool fbdev_stop_task(void)
+{
+    return mode_stop_task && mode_stop_task==g_current;
+}
 static int change_begin(bool recovery, bool reset)
 {
     if (native_front.busy) return -EBUSY;
@@ -2693,8 +2702,9 @@ static int change_admit(bool recovery, bool reset)
     changing = true; /* stop submissions before waiting for the last presenter */
     render3d_mode_waiting=false;
     kmutex_lock(&presenter);
-    if ((accel_initializing && !native_activation_self()) || accel_inflight || render3d_preparing || (reset && drawing)) {
-        changing = false; presenter_unlock(); return -EBUSY;
+    if (power_stopped || (accel_initializing && !native_activation_self()) || accel_inflight || render3d_preparing ||
+        (reset && drawing)) {
+        changing_release(); presenter_unlock(); return -EBUSY;
     }
     if (reset) {
         int e=adapter && adapter->display_reset ? adapter->display_reset(&device) : -EOPNOTSUPP;
@@ -2703,7 +2713,7 @@ static int change_admit(bool recovery, bool reset)
                 const struct accel_ops *guard=adapter->fallback();
                 if (guard && !guard->cpu_ready(guard->ctx)) acceleration=guard;
             }
-            changing=false; presenter_unlock(); return e;
+            changing_release(); presenter_unlock(); return e;
         }
         acceleration=0;
         accel_blocked=quarantine_block=false;
@@ -2740,7 +2750,7 @@ static int change_admit(bool recovery, bool reset)
             else if (unsafe) evidence.stop_unsafe++;
             else evidence.stop_abandoned++;
         }
-        if (transient || unsafe) { changing = false; presenter_unlock(); return e; }
+        if (transient || unsafe) { changing_release(); presenter_unlock(); return e; }
         /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 4): this
          * attempt settled the stop (clean, or abandoned and counted on its
          * own): the transient refusals before it were retried, not final
@@ -2760,7 +2770,7 @@ static int change_admit(bool recovery, bool reset)
     if (!change_window && !device.windowed) { /* a windowed frame needs no device window */
         change_capacity = change_inventory_capacity(device.size);
         change_window = vmm_reserve_mmio(change_capacity);
-        if (!change_window) { changing = false; presenter_unlock(); return -ENOMEM; }
+        if (!change_window) { changing_release(); presenter_unlock(); return -ENOMEM; }
     }
     /* P1: an attached native scanout keeps its aperture lease (the hand-back
      * quiesces it with the provider's DMA proof). Only the CPU mapping and
@@ -2769,7 +2779,7 @@ static int change_admit(bool recovery, bool reset)
         int e = scanout_revoke();
         int (*handback)(void *) = native_front.handback;
         void *ctx = native_front.ctx;
-        if (e) changing = false;
+        if (e) changing_release();
         else if (handback) { native_return.fn = handback; native_return.ctx = ctx; }
         presenter_unlock();
         if (!e && handback) return native_return_run();
@@ -2783,7 +2793,7 @@ static int change_admit(bool recovery, bool reset)
         e,device.handle,device.generation,drawing);
     presenter_unlock();
     if (!e) runtime_retire_schedule();
-    if (e) { changing = false; device.present = false; }
+    if (e) { changing_release(); device.present = false; }
     return e;
 }
 
@@ -3261,8 +3271,13 @@ int fbdev_native_attach(const struct fbdev_aperture_lease *lease, gen_t publicat
     if (!aperture_matches(lease) || native_front.state != NATIVE_LIVE || native_front.publication != publication)
         goto done;
     e = -EBUSY;
-    if (aperture_phase != APERTURE_HELD || !changing || device.present || device.mapped || acceleration ||
-        (accel_initializing && !native_activation_self()) || accel_inflight || render3d_preparing || batch_owner || drawing) goto done;
+    /* fx-chromefin part 14 (review r6 finding 3): the terminal power stop
+     * (fbdev_power_stop) is never followed by an attach; nothing re-arms the
+     * display until the reset, for every family's native scanout. */
+    if (power_stopped || aperture_phase != APERTURE_HELD || !changing || device.present || device.mapped ||
+        acceleration || (accel_initializing && !native_activation_self()) || accel_inflight || render3d_preparing ||
+        batch_owner || drawing)
+        goto done;
     d = native_front.frame;
     e = -EINVAL;
     if (!change_window || (uint64_t)d.size + (d.phys & (PAGE_SIZE - 1u)) > change_capacity) goto done;
@@ -3302,7 +3317,7 @@ int fbdev_native_attach(const struct fbdev_aperture_lease *lease, gen_t publicat
     acceleration = accel;
     batch_cursor_shape = false;
     aperture_phase = APERTURE_SCANOUT;
-    changing = false;
+    changing_release();
     e = 0;
 done:
     presenter_unlock();
@@ -3389,8 +3404,10 @@ int fbdev_accel_recover(const char *trigger)
          * in fbdev_change_begin, nothing may enter render3d or submit while
          * it runs (a 3D consumer close must not wait for this presenter). */
         changing = true;
+        mode_stop_task = g_current;
         e = accel_stop(acceleration);
-        changing = false;
+        mode_stop_task = 0;
+        changing_release();
         if (e) why = "stop_refused";
         else {
             acceleration = 0; batch_cursor_shape = false;
@@ -3510,7 +3527,7 @@ int fbdev_power_accel(bool resume)
 void fbdev_power_end(void)
 {
     kmutex_lock(&presenter);
-    if (powering) { changing=false; powering=false; power_parked=false; }
+    if (powering) { changing_release(); powering=false; power_parked=false; }
     presenter_unlock();
 }
 
@@ -3639,7 +3656,7 @@ static int linear_boot_start(void)
                 g_boot.flags &= ~CBI_F_TEXT_MODE;
             }
             kmutex_lock(&presenter);
-            changing=false;
+            changing_release();
             presenter_unlock();
             if (!last) return 0;
             /* A quarantined mapping cannot be reclaimed by another try. */
@@ -3649,7 +3666,7 @@ restore_text:
     if (attempted && &biosvm_video_text) {
         kmutex_lock(&presenter); changing=true; presenter_unlock();
         int text=biosvm_video_text();
-        kmutex_lock(&presenter); changing=false; presenter_unlock();
+        kmutex_lock(&presenter); changing_release(); presenter_unlock();
         if (text) klog("[display] linear_boot_text result=%d",text);
     }
     return last;
@@ -3707,7 +3724,7 @@ int fbdev_windowed_start(void)
         next.pitch != best->pitch)) e = -EINVAL;
     if (!e) e = fbdev_change_commit(&next);
     kmutex_lock(&presenter);
-    changing = false;
+    changing_release();
     presenter_unlock();
     klog("[display] windowed_start mode=%u %ux%ux%u pitch=%u shadow=%u result=%d",
         best->id, best->width, best->height, best->bpp, best->pitch, window_bytes, e);
@@ -3724,7 +3741,8 @@ void fbdev_change_end(void)
     kmutex_lock(&presenter);
     if (aperture_phase != APERTURE_NONE) { presenter_unlock(); return; }
     if (!native_return.busy) { native_return.fn = NULL; native_return.ctx = NULL; }
-    changing = false;
+    changing_release();
+    if (power_stopped) { presenter_unlock(); return; }
     /* KM10.6 step 9: a module's hand-back leaves 2D blocked (module_unloaded)
      * until a new binding; nothing of the old driver is asked or restarted. */
     if (unbind_blocked) {
@@ -3839,7 +3857,13 @@ void fbdev_attempts_settle(bool shutdown, uint32_t bound_ms)
             /* End ownership before the last storage flush, not merely an
              * idle instant followed by new commands without a marker. A
              * refused shutdown reactivates through the normal BEGIN worker. */
-            int e=acceleration ? accel_stop(acceleration) : 0;
+            int e=0;
+            if (acceleration) {
+                bool was_changing=changing;
+                changing=true; mode_stop_task=g_current;
+                e=accel_stop(acceleration);
+                mode_stop_task=0; changing=was_changing || power_stopped;
+            }
             if (!e) {
                 if (acceleration) runtime_restart=true;
                 acceleration=0; batch_cursor_shape=false;
@@ -3882,11 +3906,13 @@ int fbdev_power_stop(uint32_t bound_ms)
     uint32_t left=spent<bound_ms ? (uint32_t)(bound_ms-spent) : 0;
     if (kmutex_lock_until) { if (!kmutex_lock_until(&presenter,deadline_after_ms(left))) return -ETIMEDOUT; }
     else kmutex_lock(&presenter);
-    changing=true;
+    changing=true; power_stopped=true;
     int e=0;
     if (render3d_preparing || accel_initializing || accel_inflight || batch_owner) e=-EBUSY;
     else if (acceleration) {
+        mode_stop_task=g_current;
         e=accel_stop(acceleration);
+        mode_stop_task=0;
         if (!e) acceleration=0;
     }
     presenter_unlock();
@@ -4128,7 +4154,10 @@ static bool batch_recovery(void *arg)
         /* stop is also the authoritative cursor disable. Quarantine by itself
          * never authorizes CPU pixels or the desktop software cursor. */
         if (acceleration) {
+            bool was_changing=changing;
+            changing=true; mode_stop_task=g_current;
             e=accel_stop(acceleration);
+            mode_stop_task=0; changing=was_changing || power_stopped;
             if (!e && acceleration->cpu_ready(acceleration->ctx)) acceleration=0;
             else if (!e) e=-EIO;
         }

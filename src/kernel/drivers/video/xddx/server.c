@@ -9,6 +9,9 @@
 #include "xddx.h"
 #include "xddx_drm.h"
 #include "dri2.h"
+#include "xddx_xvmc.h"
+extern bool xddx_xvmc_busy(ScreenPtr) __attribute__((weak));
+extern int xddx_xvmc_unbind(ScreenPtr) __attribute__((weak));
 #include "xddx_events.h"
 #include "xf86Crtc.h"
 #include "shadowfb.h"
@@ -314,6 +317,7 @@ static int close_screen(struct xddx *p, struct xddx_screen *s)
     if (xddx_glx_screen_busy && xddx_glx_screen_busy(&s->screen)) return -16;
     if (p->event_dispatch) return -EBUSY_;
     if (xddx_exa_access_active(&s->screen)) return -EBUSY_;
+    if (xddx_xvmc_busy && xddx_xvmc_busy(&s->screen)) return -EBUSY_;
     if (!s->open && !s->failed_start) return 0;
     if (xddx_dri2_busy(&s->screen)) return -EBUSY_;
     if (p->historical_dri_backend && (!p->historical_dri_drain ||
@@ -358,6 +362,7 @@ static int close_screen(struct xddx *p, struct xddx_screen *s)
     }
     if (p->historical_dri_backend && (!p->historical_dri_detach ||
         p->historical_dri_detach(p->historical_dri_backend))) return -EBUSY_;
+    if (xddx_xvmc_unbind && xddx_xvmc_unbind(&s->screen)) return -EBUSY_;
     release_maps(p);
     generation_end(p, s, s->failed_start);
     s->xaa = NULL; s->exa = NULL; s->dpms = NULL; s->load_palette = NULL; s->dga = NULL; s->dga_modes = NULL; s->dga_count = 0;
@@ -427,6 +432,8 @@ int xddx_destroy(struct xddx *p)
      * outstanding resources for a retry (fx-ddxriva checked profile,
      * fx-ddxintel release proof). */
     if (p->current) return e ? e : -EBUSY_;
+    for (unsigned i = 0; i < XDDX_MAX_SCREENS; i++)
+        if (p->screens[i].xvmc) return -EBUSY_;
     if (p->historical_dri_backend && (!p->historical_dri_detach ||
         p->historical_dri_detach(p->historical_dri_backend))) return -EBUSY_;
     if (e && checked_profile(p)) return e;

@@ -70,7 +70,8 @@ class VesaDdxTests(unittest.TestCase):
                 applied |= {token.split('(')[0] for token in head.split('Patches applied: ')[1].split('.')[0].split()}
         documented = set()
         for name in ('xf86-video-vesa-2.3.0', 'xorg-server-headers'):
-            documented |= set(re.findall(r'^\| ([A-Z]\d+) \|', (ROOT / 'third_party' / name / 'PATCHES.md').read_text(), re.M))
+            # fx-vialand: fx-chromefin's two-letter rows (MC1-MC4 XvMC, DN1 CRTC notify) count too.
+            documented |= set(re.findall(r'^\| ([A-Z]{1,2}\d+) \|', (ROOT / 'third_party' / name / 'PATCHES.md').read_text(), re.M))
         # fx-intelops round 3: the fb/mi GC layer's rows (G1-G12) are applied
         # by ciuki/fbmi_generate.py (its DEVIATIONS), not by a view header;
         # test_intel_uxa.test_fbmi_views_current checks them.
@@ -96,7 +97,15 @@ class VesaDdxTests(unittest.TestCase):
                           'R5', 'X8',
                           # fx-intelops round 5: dri.c compiled whole (L1 retired), its SIGIO/NEW_CTX
                           # reads (L3-L5), drimodule.c's extern (L6), the ScreenRec cursor type (L7)
-                          'L3', 'L4', 'L5', 'L6', 'L7', 'L8', 'L9', 'L10', 'L11', 'L12'})
+                          'L3', 'L4', 'L5', 'L6', 'L7', 'L8', 'L9', 'L10', 'L11', 'L12',
+                          # fx-vialand: fx-chromefin's DRI-N1 adaptations on the one dri.c view
+                          'L13', 'L14', 'L15', 'L16', 'L17', 'L18', 'L19', 'L20', 'L21', 'L22', 'L23',
+                          'L24', 'L25', 'L26',
+                          # fx-vialand: the failure paths' destroyed server context (wrapper close)
+                          'L27',
+                          # fx-chromefin: the XvMC views (xvdix.h, xf86xvmc.c, xvmc.c), the CRTC notify wrappers,
+                          # the xf86Crtc.c/Monitor.c output and monitor rows and the xf86i2c.c transport rows
+                          'MC1', 'MC2', 'MC3', 'MC4', 'DN1', 'C6', 'C7', 'C8', 'C9', 'C10', 'C11', 'C12', 'I7', 'I8'})
 
     def test_driver_model(self):
         with self.folder() as temp:

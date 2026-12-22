@@ -182,6 +182,10 @@ static bool memory_valid(void *ctx)
 static int enter(void *ctx,uint32_t generation)
 { return memory_valid(ctx) ? fbdev_render3d_enter(generation) : -ENODEV; }
 static void leave(void *ctx) { (void)ctx; fbdev_render3d_leave(); }
+/* Media owns DDX BOs, with no mapped Mesa heap. fbdev still supplies the
+ * same generation-checked presenter exclusion for every copied request. */
+int uc3d_media_enter(uint32_t generation) { return fbdev_render3d_enter(generation); }
+void uc3d_media_leave(void) { fbdev_render3d_leave(); }
 static void job_yield(void *ctx) { (void)ctx; fbdev_render3d_yield(); }
 /* Qualification scratch is page-backed and charged, with its staging, to
  * the shared render3d RAM ceiling; the small kernel heap refuses it. */

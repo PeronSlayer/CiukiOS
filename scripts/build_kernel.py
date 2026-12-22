@@ -840,7 +840,8 @@ MODULES = [
      "sources": ["drivers/video/sis/engine.c", "drivers/video/sis/cursor.c", "drivers/video/sis/ddx.c", "drivers/video/sis/register.c", "drivers/video/sis/mesa_drm.c", "drivers/video/sis/mesa_owner.c", "drivers/video/sis/sis3d.c", "drivers/video/sis/sis3d_owner.c", "drivers/video/sis/sis315_3d_verify.c", "drivers/video/sis/sis315_3d_exec.c", "drivers/video/sis/sis315_3d_owner.c", "drivers/video/sis/sis315_3d_gl.c", "drivers/video/sis/module.c"],
      "recipes": ["drivers/video/sis/build.py"]},
     {"name": "UNICHROM.CKM", "class": "display",
-     "sources": ["drivers/video/unichrome/engine.c", "drivers/video/unichrome/driver.c", "drivers/video/unichrome/unichrome3d.c", "drivers/video/unichrome/unichrome3d_state.c", "drivers/video/unichrome/unichrome3d_backend.c", "drivers/video/unichrome/unichrome3d_probe.c", "drivers/video/unichrome/unichrome3d_owner.c", "drivers/video/unichrome/mesa_drm.c", "drivers/video/unichrome/mesa_owner.c", "drivers/video/unichrome/via_platform.c", "drivers/video/unichrome/module.c"],
+     "sources": ["drivers/video/unichrome/engine.c", "drivers/video/unichrome/driver.c", "drivers/video/unichrome/ddx.c", "drivers/video/unichrome/unichrome3d.c", "drivers/video/unichrome/unichrome3d_state.c", "drivers/video/unichrome/unichrome3d_backend.c", "drivers/video/unichrome/unichrome3d_probe.c", "drivers/video/unichrome/unichrome3d_owner.c", "drivers/video/unichrome/mesa_drm.c", "drivers/video/unichrome/mesa_owner.c", "drivers/video/unichrome/via_platform.c", "drivers/video/unichrome/module.c"],
+     "recipes": ["drivers/video/unichrome/build.py"],
      "prebuilt": ["via_drm", "via_ddx"]},
     {"name": "TDFX.CKM", "class": "display",
      "sources": ["drivers/video/tdfx/driver.c", "drivers/video/tdfx/ddx.c", "drivers/video/tdfx/tdfx3d.c", "drivers/video/tdfx/tdfx3d_experiment.c", "drivers/video/tdfx/tdfx3d_backend.c", "drivers/video/tdfx/tdfx3d_owner.c", "drivers/video/tdfx/tdfx3d_probe.c", "drivers/video/tdfx/mesa_drm.c", "drivers/video/tdfx/mesa_owner.c", "drivers/video/tdfx/mesa_transport.c", "drivers/video/tdfx/mesa_platform.c", "drivers/video/tdfx/module.c"],
@@ -1018,6 +1019,60 @@ def check_weak_resolved(elf: Path, objects, partial_globals: set[str] = frozense
     if missing:
         raise SystemExit("weak references of built-in code left unresolved although a kernel object defines them "
                          f"(localized or dropped by a partial link): {missing[:12]}")
+
+
+# fx-vialand (review r1 finding 6): the names the kernel's objects and the X
+# server's objects may both define. link_server keeps the kernel object's
+# global and localizes the server's copy, so kernel references (and module
+# imports through the export table) bind to the kernel's definition while the
+# server's own references bind to its copy. Only these libc names, whose two
+# copies have the same semantics, are reviewed; any other name would bind two
+# definitions (xddx_dri1_resume did: UNICHROM.CKM imported the Savage owner's
+# function; third_party/xorg-server-headers/PATCHES.md, fx-vialand section).
+SERVER_KERNEL_SHARED = frozenset({"strcmp", "strncmp"})
+# The DRI view's provider check (xddx/dri.c, xserver.c) references
+# xddx_drm_available weakly; ld -r resolves it inside xddx_server.o, where
+# check_weak_resolved cannot see it, so its definer is checked here.
+SERVER_DRM_PROVIDER = ("xddx_drm_available", "xddxsrv_xddx_drm.o")
+
+
+def check_server_link_names(kernel_defined: set[str], server_defined: set[str], server_objects,
+                            chunk: int = 200) -> None:
+    """fx-vialand: fail when the kernel and the X server both define a name
+    outside SERVER_KERNEL_SHARED, or when the weak DRM provider check would
+    not bind to xddx/drm.c (exactly one server object, drm.c's, defines it)."""
+    both = (set(kernel_defined) & set(server_defined)) - SERVER_KERNEL_SHARED
+    if both:
+        raise SystemExit(f"names defined by both the kernel and the X server (two definitions of one name): "
+                         f"{sorted(both)[:12]}")
+    name, owner = SERVER_DRM_PROVIDER
+    definers = set()
+    objects = [str(o) for o in server_objects]
+    for i in range(0, len(objects), chunk):
+        out = subprocess.check_output(["llvm-nm", "-A", "--defined-only", "-g", *objects[i:i + chunk]], text=True)
+        for line in out.splitlines():
+            f = line.split()
+            if len(f) == 4 and f[3] == name:
+                definers.add(Path(f[0].rstrip(":")).name)
+    if definers != {owner}:
+        raise SystemExit(f"{name} must be defined by the X server's {owner} only, found {sorted(definers)}: "
+                         "DRI's weak provider check would bind elsewhere or stay 0")
+
+
+def check_server_provider_linked(server_obj: Path) -> None:
+    """fx-vialand: after link_server, xddx_server.o defines the DRM provider
+    (global or localized) and leaves no reference to it unresolved."""
+    name = SERVER_DRM_PROVIDER[0]
+    defined = undefined = False
+    for line in subprocess.check_output(["llvm-nm", str(server_obj)], text=True).splitlines():
+        f = line.split()
+        if f and f[-1] == name:
+            if len(f) == 3 and f[1] in "Tt":
+                defined = True
+            elif len(f) == 2:
+                undefined = True
+    if not defined or undefined:
+        raise SystemExit(f"{server_obj.name}: {name} not defined in the linked X server (weak provider check would be 0)")
 
 
 def kernel_defined_symbols(objects, chunk: int = 200) -> set[str]:
@@ -1633,14 +1688,20 @@ def main(argv: list[str] | None = None) -> int:
     # weak in fbdev.c) would otherwise be localized and dropped, and the weak
     # caller would silently skip it.
     # (A name another kernel object defines, such as the libc's strcmp, stays
-    # the kernel's: the server's copy is localized.)
+    # the kernel's: the server's copy is localized. fx-vialand: only the
+    # reviewed SERVER_KERNEL_SHARED names may be defined twice.)
     server_objects = xddx_server_objects(OBJ)
+    server_defined = xddx_recipe["server_globals"](server_objects)
+    kernel_defined = kernel_defined_symbols(objs)
+    # fx-vialand (review r1 finding 6): one definition per name across the two.
+    check_server_link_names(kernel_defined, server_defined, server_objects)
     server_keep = set(kmod["libraries"].get("xserver", [])) | \
-        ((kernel_undefined(objs) - kernel_defined_symbols(objs)) & xddx_recipe["server_globals"](server_objects))
+        ((kernel_undefined(objs) - kernel_defined) & server_defined)
     if server_keep:
         server_obj = xddx_recipe["link_server"](run, server_objects, sorted(server_keep), OBJ / "xddx_server.o",
             allowed=xddx_recipe["ALLOWED_UNDEFINED"] | {"dri1_queue_seen", "dri1_queue_sleep",
                                                       "linuxdrm_kernel_platform"})
+        check_server_provider_linked(server_obj)
         objs.append(server_obj)
         print(f"[build-kernel] xddx: one X server, {len(kmod['libraries'].get('xserver', []))} names exported to the "
               f"modules, {len(server_keep)} kept global, text/data/bss "

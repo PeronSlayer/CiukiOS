@@ -46,6 +46,8 @@ Bool xddx_resource_cancel(pointer ticket);
 pointer LookupIDByType(XID, RESTYPE);
 /* dix/resource.c 1.7.7 697-724 (fx-intelops round 5: hw/xfree86/dri/dri.c
  * DRIDestroyDrawable). */
+/* dix/resource.c 1.7.7 query; the callback may remove the current entry. */
+/* (fx-chromefin's declaration, merged into this one by fx-vialand.) */
 typedef Bool (*FindComplexResType)(pointer, XID, pointer);
 pointer LookupClientResourceComplex(ClientPtr, RESTYPE, FindComplexResType, pointer);
 void FreeResourceByType(XID, RESTYPE, Bool);

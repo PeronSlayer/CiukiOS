@@ -23,6 +23,11 @@
 
 /* ---- module init, device ---------------------------------------------------- */
 static bool module_loaded;
+void uc_via_version_get(struct uc_via_version *v)
+{
+    if (v) *v = (struct uc_via_version){driver.major, driver.minor, driver.patchlevel,
+        driver.name, driver.date, driver.desc};
+}
 /* viadrv_PCI_IDS (include/drm/drm_pciids.h): the family is driver_data. */
 static int family_of(uint16_t device)
 {
@@ -167,6 +172,32 @@ static struct uc_via_file *file_open(struct uc_via_device *d, bool master, struc
 }
 struct uc_via_file *uc_via_open_master(struct uc_via_device *d) { return file_open(d, true, NULL); }
 struct uc_via_file *uc_via_open(struct uc_via_device *d, struct uc_mesa_drm *pio) { return pio ? file_open(d, false, pio) : NULL; }
+uint32_t uc_via_native_context(struct uc_via_file *f)
+{ return f && f->f.is_master ? f->ctx.handle : 0; }
+int uc_via_native_lock(struct uc_via_file *f, uint32_t context, unsigned flags)
+{
+    if (!f || !f->f.is_master || context != (uint32_t)f->ctx.handle ||
+        (flags & ~0x3fu) || !maps_ready(f->d)) return -EINVAL;
+    struct uc_via_device *d=f->d;
+    int e=uc_via_engine_claim(d);
+    if (e) return e;
+    volatile unsigned *word=&d->master.lock.hw_lock->lock;
+    unsigned old=__atomic_load_n(word,__ATOMIC_ACQUIRE);
+    /* drm_lock_take: contention cannot steal another context's lock. The
+     * shared bounded libdrm retry supplies the native wait budget. */
+    if ((old & _DRM_LOCK_HELD) || !__atomic_compare_exchange_n(word,&old,
+        _DRM_LOCK_HELD|context,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) e=-EAGAIN;
+    uc_via_engine_release(d);
+    return e;
+}
+int uc_via_native_unlock(struct uc_via_file *f, uint32_t context)
+{
+    if (!f || !f->f.is_master || context!=(uint32_t)f->ctx.handle || !maps_ready(f->d)) return -EINVAL;
+    volatile unsigned *word=&f->d->master.lock.hw_lock->lock;
+    unsigned old=__atomic_load_n(word,__ATOMIC_ACQUIRE);
+    if ((old & ~_DRM_LOCK_CONT)!=(_DRM_LOCK_HELD|context)) return -EINVAL;
+    return __atomic_compare_exchange_n(word,&old,context,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE) ? 0 : -EAGAIN;
+}
 int uc_via_close(struct uc_via_file *f)
 {
     if (!f) return 0;
@@ -177,11 +208,18 @@ int uc_via_close(struct uc_via_file *f)
     ciuki_via_enter(d);
     ciuki_via_request_begin(d, f, UC_VIA_WAIT_BUDGET_US);
     driver.preclose(&d->dev, &f->f);                 /* via_reclaim_buffers_locked */
-    /* drm_legacy_ctxbitmap_flush: context_dtor before the context leaves the
-     * list, so the last context (the master's) runs via_final_context's
-     * IRQ uninstall and map cleanup, as on X server exit. */
-    (void)driver.context_dtor(&d->dev, f->ctx.handle);
-    list_del(&f->ctx.head);
+    /* drm_legacy_ctxbitmap_flush (Linux v6.1.100 drm_context.c 135-157):
+     * every context tagged to the file, in dev->ctxlist order, context_dtor
+     * before it leaves the list, so the last context (the master's) runs
+     * via_final_context's IRQ uninstall and map cleanup, as on X server
+     * exit. Further contexts (uc_via_context_add) are freed here. */
+    struct uc_via_ctx *pos, *next;
+    list_for_each_entry_safe(pos, next, &d->dev.ctxlist, head) {
+        if (pos->file != f) continue;
+        (void)driver.context_dtor(&d->dev, pos->handle);
+        list_del(&pos->head);
+        if (pos != &f->ctx) d->p.free(d->p.ctx, pos);
+    }
     driver.postclose(&d->dev, &f->f);
     if (f->f.is_master) d->master_file = NULL;
     if (--d->open_files == 0) {                      /* drm_lastclose */
@@ -195,13 +233,66 @@ int uc_via_close(struct uc_via_file *f)
     return 0;
 }
 
-/* ---- ioctls (drm_ioctl.c drm_ioctl, drm_ioctl_permit) ----------------------------- */
-static int permit(enum drm_ioctl_flags flags, struct uc_via_file *f)
+/* drm_legacy_addctx (Linux v6.1.100 drm_context.c 366-401): a further
+ * context tagged to the master file, added at the head of dev->ctxlist.
+ * Its name continues the module's monotonic context names (file_open
+ * above); -ENOSPC is idr_alloc's exhaustion. */
+int uc_via_context_add(struct uc_via_file *f, uint32_t *handle)
 {
-    if ((flags & DRM_ROOT_ONLY) && !f->f.is_master) return -EACCES;
-    if ((flags & DRM_AUTH) && !f->f.authenticated) return -EACCES;
-    if ((flags & DRM_MASTER) && !f->f.is_master) return -EACCES;
+    if (handle) *handle = 0;
+    if (!f || !handle || !f->f.is_master) return -EACCES;
+    struct uc_via_device *d = f->d;
+    if (d->next_context == INT32_MAX) return -ENOSPC;
+    struct uc_via_ctx *c = d->p.alloc(d->p.ctx, sizeof(*c));
+    if (!c) return -ENOMEM;
+    if (acquire(d, UC_VIA_WAIT_BUDGET_US)) { d->p.free(d->p.ctx, c); return -EBUSY; }
+    c->handle = ++d->next_context; c->file = f;
+    list_add(&c->head, &d->dev.ctxlist);
+    release(d);
+    *handle = (uint32_t)c->handle;
     return 0;
+}
+/* drm_legacy_rmctx (drm_context.c 493-519): context_dtor (via_final_context
+ * releases the XvMC decoder futexes held by this context; the master's own
+ * context is still listed, so this is never the last-context cleanup), then
+ * the entry leaves dev->ctxlist. Only a further context of this file: the
+ * file's own context leaves with uc_via_close. */
+int uc_via_context_remove(struct uc_via_file *f, uint32_t handle)
+{
+    if (!f || !f->f.is_master || !handle || handle == (uint32_t)f->ctx.handle) return -EINVAL;
+    struct uc_via_device *d = f->d;
+    struct uc_via_ctx *c = NULL, *pos;
+    list_for_each_entry(pos, &d->dev.ctxlist, head)
+        if (pos->file == f && pos != &f->ctx && (uint32_t)pos->handle == handle) { c = pos; break; }
+    if (!c) return -EINVAL;
+    if (acquire(d, UC_VIA_WAIT_BUDGET_US)) return -EBUSY;
+    ciuki_via_enter(d);
+    ciuki_via_request_begin(d, f, UC_VIA_WAIT_BUDGET_US);
+    (void)driver.context_dtor(&d->dev, c->handle);
+    list_del(&c->head);
+    ciuki_via_request_end(d);
+    ciuki_via_leave(d);
+    release(d);
+    d->p.free(d->p.ctx, c);
+    return 0;
+}
+
+/* ---- ioctls (drm_ioctl.c drm_ioctl, drm_ioctl_permit) ----------------------------- */
+static int permit_state(enum drm_ioctl_flags flags, bool authenticated, bool master)
+{
+    if ((flags & DRM_ROOT_ONLY) && !master) return -EACCES;
+    if ((flags & DRM_AUTH) && !authenticated) return -EACCES;
+    if ((flags & DRM_MASTER) && !master) return -EACCES;
+    return 0;
+}
+static int permit(enum drm_ioctl_flags flags, struct uc_via_file *f)
+{ return permit_state(flags, f->f.authenticated, f->f.is_master); }
+int uc_via_ioctl_permit(uint32_t encoded, bool authenticated, bool master)
+{
+    unsigned nr = DRM_IOCTL_NR(encoded);
+    if (nr < DRM_COMMAND_BASE || nr - DRM_COMMAND_BASE >= (unsigned)driver.num_ioctls ||
+        !via_ioctls[nr - DRM_COMMAND_BASE].func) return -EINVAL;
+    return permit_state(via_ioctls[nr - DRM_COMMAND_BASE].flags, authenticated, master);
 }
 /* Preconditions where Linux would dereference state the master has not set
  * up yet (an oops there, a refusal here; docs/design/via-drm-complete.md 3). */
@@ -292,6 +383,23 @@ int uc_via_ioctl(struct uc_via_file *f, unsigned command, void *data)
 {
     if (!f || (!data && command != DRM_VIA_FLUSH)) return -EINVAL;
     return call(f, command, data);
+}
+int uc_via_native_ioctl(struct uc_via_file *f, uint32_t encoded, void *data, uint32_t bytes)
+{
+    unsigned nr = DRM_IOCTL_NR(encoded);
+    if (!f || !f->f.is_master || nr < DRM_COMMAND_BASE) return -EACCES;
+    nr -= DRM_COMMAND_BASE;
+    if (nr >= (unsigned)driver.num_ioctls || !via_ioctls[nr].func) return -EINVAL;
+    unsigned expected = via_ioctls[nr].cmd;
+    /* OpenChrome uses CommandWrite for IOWR initializers and WriteRead for
+     * the IOW DMA_BLIT (its native caller needs the returned sync handle).
+     * Preserve those upstream calls, but never let a missing input direction,
+     * wrong type/size or another ioctl number reach a handler. */
+    if ((encoded & 0x3fffffffu) != (expected & 0x3fffffffu) ||
+        bytes != ((expected >> _IOC_SIZESHIFT) & 0x3fffu) ||
+        ((_IOC_DIR(expected) & _IOC_WRITE) && !(_IOC_DIR(encoded) & _IOC_WRITE)) ||
+        (!_IOC_DIR(expected) && _IOC_DIR(encoded)) || (bytes && !data)) return -EINVAL;
+    return uc_via_ioctl(f, nr, data);
 }
 int uc_via_irq_install(struct uc_via_file *f, int irq)
 {
@@ -388,6 +496,9 @@ void uc_via_stats_get(const struct uc_via_device *d, struct uc_via_stats *s)
 {
     *s = d->stats;
     s->open_files = d->open_files;
+    s->contexts = 0;
+    const struct uc_via_ctx *c;
+    list_for_each_entry(c, &d->dev.ctxlist, head) s->contexts++;
     s->lost = d->lost; s->ring_up = uc_via_ring_ready(d);
     s->irq_installed = d->dev.irq_enabled; s->irq_line = d->irq_line;
     const drm_via_private_t *v = d->dev.dev_private;

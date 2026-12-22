@@ -153,7 +153,7 @@ viaAccelMarkSync_H2(ScreenPtr pScreen)
         OUT_RING_H1(VIA_REG_DSTPOS, 0);
         OUT_RING_H1(VIA_REG_DIMENSION, 0);
         OUT_RING_H1(VIA_REG_FGCOLOR, pVia->curMarker);
-        OUT_RING_H1(VIA_REG_GECMD, (0xF0 << 24) | VIA_GEC_BLT | VIA_GEC_FIXCOLOR_PAT);
+        OUT_RING_H1(VIA_REG_GECMD, ((CARD32)0xF0 << 24) | VIA_GEC_BLT | VIA_GEC_FIXCOLOR_PAT);
 
         ADVANCE_RING;
     }

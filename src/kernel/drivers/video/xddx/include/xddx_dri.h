@@ -67,4 +67,16 @@ Bool LocalClient(ClientPtr client);
 /* hw/xfree86/dri/drimodule.c: the module's data, which the native loader
  * hands to the module's setup (xddx/dri_ext.c xddx_dri_module_load). */
 extern XF86ModuleData driModuleData;
+int xddx_dri1_available(void);
+void xddx_dri1_reset(void);
+int xddx_dri1_busy(void);
+/* DRIExtensionInit once per server generation (xf86dri.c XFree86DRIExtensionInit). */
+Bool xddx_dri1_extension_init(void);
+/* An XF86DRI context resource of this name is still listed. */
+Bool xddx_dri1_context_listed(XID id);
+/* Native synchronous request passes use the whole upstream block/wakeup
+ * callbacks to lend/reacquire the server hardware lock between requests. */
+/* fx-vialand: not xddx_dri1_resume, which is the kernel's dri1.h entry. */
+int xddx_dri1_lent_resume(struct xddx *);
+int xddx_dri1_lent_pause(struct xddx *);
 #endif

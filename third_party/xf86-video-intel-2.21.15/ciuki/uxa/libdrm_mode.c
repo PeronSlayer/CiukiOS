@@ -11,4 +11,8 @@
 #undef __linux__
 #define drmCheckModesettingSupported intel_uxa_unused_sysfs_check
 #define drmHandleEvent intel_uxa_unused_handle_event
+/* fx-vialand: the shared core also owns drmModeRmFB since fx-chromefin
+ * (xddx/drm.c, the whole xf86drmMode.c 318-321 wrapper); the DDX's calls
+ * bind that one, as nouveau's ciuki/libdrm_mode.c does (PATCHES.md). */
+#define drmModeRmFB intel_uxa_unused_rmfb
 #include "../../../libdrm-2.4.110/xf86drmMode.c"

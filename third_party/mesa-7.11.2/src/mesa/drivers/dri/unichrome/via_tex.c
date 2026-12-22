@@ -385,6 +385,7 @@ GLboolean viaSwapOutWork( struct via_context *vmesa )
 	 if (s->lastUsed < vmesa->lastSwap[1]) {
 	    struct via_texture_object *viaObj = 
 	       (struct via_texture_object *) s->image->image.TexObject;
+	    GLuint moved = s->size; /* CiukiOS: the move frees s (via_free_texture) */
 
 	    if (VIA_DEBUG & DEBUG_TEXTURE)
 	       fprintf(stderr, 
@@ -393,7 +394,7 @@ GLboolean viaSwapOutWork( struct via_context *vmesa )
 
 	    if (viaMoveTexBuffers( vmesa, &s, 1, VIA_MEM_SYSTEM )) {
 	       viaObj->memType = VIA_MEM_MIXED;
-	       done += s->size;
+	       done += moved;
 	    }
 	    else {
 	       if (VIA_DEBUG & DEBUG_TEXTURE)

@@ -25,6 +25,7 @@ struct uc_engine {
     uint8_t *scratch;
     uint32_t scratch_offset, status, saved[17], generation;
     uint32_t resident_first,resident_end;
+    uint32_t resident_max_rows;
     bool early_cle266;
     uint64_t operations, timeouts;
     bool active, quarantined, cpu_safe, saved_valid, touched, verified_write;
@@ -46,6 +47,7 @@ int uc_engine_init(struct uc_engine *, const struct fb_device *, const struct uc
                    uint8_t *, uint32_t);
 void uc_engine_quarantine(struct uc_engine *, const char *);
 int uc_engine_probe(void *);
+int uc_engine_quiesce(struct uc_engine *);
 bool uc_pci_supported(const struct pci_func *);
 extern const struct display_driver unichrome_driver;
 #endif

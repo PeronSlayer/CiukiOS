@@ -96,3 +96,14 @@ for retry. A frontend must retain its ClientRec/windows/clips while
 client from `xddx_extension_client`; only the kernel transport can translate
 it to process/file authority. Allocation scopes are restored after dispatch.
 These services do not install a family provider or grant a hardware lease.
+
+`xvmc.c` compiles the complete 1.7.7 XvMC DDX bridge and extension on that
+same DIX resource database and copied dispatcher. Its explicit native owner
+binding checks the display generation and retirement proof. Registered XVideo
+ports borrow existing DDX data. Context/surface/subpicture resources retain
+the original child reference counts, with native reservations before GPU
+allocation and checked reply/CloseScreen rollback. A bound screen prevents
+allocator/configuration disposal until it closes and unbinds. This common
+service has independent host evidence; the VIA DRI1/decoder frontend is still
+unconnected and no raw client MMIO mapping is enabled. See shared PATCHES
+MC1-MC3 and the OpenChrome design.

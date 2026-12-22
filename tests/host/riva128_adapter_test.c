@@ -907,7 +907,7 @@ static int client_window_exchange(void *ctx,struct ciuki_w32_render3d_args *a,vo
         if(!e){a->levels=win_desktop.count;a->ordinal_lo=win_stamp;a->width=320;a->height=240;}
         return e;
     }
-    if((a->kind==CIUKI_DRM_CONTROL || a->kind==CIUKI_DRM_CONTROL_REF) && drm_window_clip_wanted(&svc)) {
+    if((a->kind==CIUKI_DRM_CONTROL || a->kind==CIUKI_DRM_CONTROL_REF) && drm_window_clip_wanted(&svc,a)) {
         e=drm_window_clip(&svc,50,a,&win_desktop);
         if(e) return e;
     }

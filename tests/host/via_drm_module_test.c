@@ -51,6 +51,7 @@ static struct model {
     int irq_disabled, in_irq, deferred;
     struct uc_via_device *dev;
     unsigned irq_deliveries, set_master, ioremaps, iounmaps, logs;
+    unsigned fail_allocation;           /* independent owner-allocation cuts */
     uint8_t crtc_index, crtc[256];
     bool vblank_on;
     uint64_t next_vblank_us;
@@ -62,6 +63,7 @@ static struct model {
     bool precr;                         /* ring decoder inside a PreCR block */
     bool pend_pad;
     uint32_t pend[2];
+    unsigned video_kind, video_words, video_padding, video_register, video_header;
     uint32_t *exec;
     size_t exec_n, exec_cap;
     unsigned jumps, stops, pauses_pci, overflow, dummy_blits;
@@ -85,6 +87,8 @@ static struct model {
     long allocations, pages, pins;
     /* PIO owner */
     unsigned pio_submits, pio_words;
+    bool execute_2d;
+    uint32_t twod[0x60/4];
     /* another task holding the device lock until a model time */
     struct uc_via_device *unlock_dev;
     uint64_t unlock_at;
@@ -171,6 +175,34 @@ static void precr_word(uint32_t w)
     default: break;
     }
 }
+/* One physical H2 write, shared by actual PCI writes and executed AGP
+ * packets. Eight-bit mode is used by the original subpicture clear. */
+static void execute_2d_write(unsigned offset, uint32_t b)
+{
+    if (!H.execute_2d) return;
+    if(offset>=0xc00 && offset<=0xcfc)memcpy(H.mmio+offset,&b,4);
+    if(offset<sizeof(H.twod))H.twod[offset/4]=b;
+    if(!offset && ((b&0xff000001u)==0xf0000001u || (b&0xff000001u)==0xcc000001u)) {
+        unsigned cpp=(H.twod[1]&0x300)==0x300?4:(H.twod[1]&0x300)==0x100?2:1;
+        unsigned pitch=(H.twod[0x38/4]>>16&0x7fff)*8;
+        unsigned x=H.twod[0x0c/4]&0xffff,y=H.twod[0x0c/4]>>16;
+        unsigned width=(H.twod[0x10/4]&0xffff)+1,height=(H.twod[0x10/4]>>16)+1;
+        int step_x=b&0x8000?-1:1,step_y=b&0x4000?-1:1;
+        for(unsigned row=0;row<height;row++)for(unsigned col=0;col<width;col++) {
+            int64_t dst=((uint64_t)H.twod[0x34/4]<<3)+
+                ((int64_t)y+(int64_t)row*step_y)*pitch+((int64_t)x+(int64_t)col*step_x)*cpp;
+            assert(dst>=0 && dst+cpp<=VRAM_BYTES);
+            if(b>>24==0xcc) {
+                unsigned sp=(H.twod[0x38/4]&0x7fff)*8;
+                unsigned sx=H.twod[0x08/4]&0xffff,sy=H.twod[0x08/4]>>16;
+                int64_t src=((uint64_t)H.twod[0x30/4]<<3)+
+                    ((int64_t)sy+(int64_t)row*step_y)*sp+((int64_t)sx+(int64_t)col*step_x)*cpp;
+                assert(src>=0 && src+cpp<=VRAM_BYTES);
+                memmove(H.vram+dst,H.vram+src,cpp);
+            } else memcpy(H.vram+dst,&H.twod[0x18/4],cpp);
+        }
+    }
+}
 /* One executed quadword of the ring: PreCR blocks program the regulator,
  * HC_DUMMY and the pad blocks of via_pad_cache are dropped, everything else
  * is the executed command stream compared with the submitted payloads. */
@@ -180,6 +212,33 @@ static void decode_qw(uint32_t a, uint32_t b)
         H.pend_pad = false;
         if (a != HC_DUMMY) { exec_push(H.pend[0]); exec_push(H.pend[1]); }
     }
+    if(H.execute_2d && (H.video_header || H.video_words || H.video_padding ||
+       (a&0xffff0000u)==0xfe040000u || a==0xfe050000u)) {
+        /* Literal H5/H6 framing and MPEG register transport, independent
+         * of the encoder and verifier. No MPEG rasterization is modeled. */
+        if(H.video_header) {
+            assert(a==(H.video_kind==5?0x00f50000u:0x00f60000u) && !b);H.video_header=0;
+        } else if(H.video_words || H.video_padding) {
+            uint32_t pair[2]={a,b};
+            if(H.video_kind==6 && H.video_words) {
+            assert(H.video_words>=2 && !(a&3) && ((a>=0xc00 && a<=0xcfc) ||
+                (a>=0x13c0 && a<=0x13fc)));
+                memcpy(H.mmio+a,&b,4);H.video_words-=2;
+            } else for(unsigned i=0;i<2;i++) {
+                if(H.video_words) {memcpy(H.mmio+H.video_register,&pair[i],4);H.video_words--;}
+                else {assert(H.video_padding && !pair[i]);H.video_padding--;}
+            }
+        } else {
+            H.precr=false;
+            H.video_kind=a==0xfe050000u?6:5;
+            H.video_register=a&65535u;
+            if(H.video_kind==5)assert(H.video_register==0xca0);
+            H.video_words=H.video_kind==6?b*2:b;
+            assert(H.video_words<=8192);
+            H.video_padding=(0u-H.video_words)&3;H.video_header=1;
+        }
+        exec_push(a);exec_push(b);return;
+    }
     if (a == HC_HEADER2 && b == (HC_ParaType_PreCR << 16)) { H.precr = true; return; }
     if (H.precr) {
         if ((a >> 24) >= 0x60 && (a >> 24) <= 0x64) { precr_word(a); precr_word(b); return; }
@@ -187,6 +246,7 @@ static void decode_qw(uint32_t a, uint32_t b)
         H.precr = false;
     }
     if (a == HC_HEADER2 && b == (HC_ParaType_NotTex << 16)) { H.pend_pad = true; H.pend[0] = a; H.pend[1] = b; return; }
+    if ((a&0xfffffc00u)==0xf0000000u) execute_2d_write((a&0x3ffu)*4,b);
     if (a != HC_DUMMY) exec_push(a);
     if (b != HC_DUMMY) exec_push(b);
 }
@@ -294,6 +354,7 @@ static void model_write(uint32_t reg, uint32_t v)
     default: break;
     }
     if (reg >= VIA_REG_TRANSPACE && reg < VIA_REG_TRANSPACE + 64) { regulator_mmio(v); return; }
+    if (reg < sizeof(H.twod)) execute_2d_write(reg,v);
     memcpy(H.mmio + reg, &v, 4);
 }
 static void tick(uint64_t us)
@@ -331,6 +392,7 @@ static void p_write8(void *c, uint32_t reg, uint8_t v)
 static void *p_alloc(void *c, size_t n)
 {
     (void)c;
+    if (H.fail_allocation && !--H.fail_allocation) return NULL;
     size_t whole = n >= 4096 ? (n + 4095u) & ~(size_t)4095u : n;
     uint8_t *p = n >= 4096 ? aligned_alloc(4096, whole) : calloc(1, n);
     assert(p); memset(p, 0, whole); region_add(p, whole); H.allocations++; return p;
@@ -524,9 +586,19 @@ static void test_create(void)
         assert(!uc_via_destroy(d));
     }
     assert(!create(0x1234) && !create(0x8400));
+    /* OpenChrome 0.6.0 selects H6 only for these VX800/855/900 IDs.
+     * The pinned Linux VIA module has no matching PCI entries. Refusal
+     * before allocations/pci_set_master is evidence of that boundary,
+     * never qualification from running H6 packets on a K8M800 identity. */
+    static const uint16_t h6[]={0x1122,0x5122,0x7122};
+    for(unsigned i=0;i<ARRAY_SIZE(h6);i++) {
+        unsigned writes=H.set_master;
+        assert(!create(h6[i]) && H.set_master==writes && !H.allocations && !H.nregions);
+    }
     assert(H.set_master == ARRAY_SIZE(t) && !H.allocations && !H.nregions);
     assert(driver.num_ioctls == 16);
     puts("VIA DRM module: via_init + driver.load per viadrv_PCI_IDS family (3122/7205/3108 other, 3118/3157 Pro group A, 3230 DX9), pci_set_master, drm_vblank_init, foreign IDs refused PASS");
+    puts("VIA H6 qualification boundary: actual VX800/855/900 PCI IDs absent from pinned module, no hardware or allocation on refusal PASS (not H6 AGP/IRQ qualification)");
 }
 static void test_master_sequence(void)
 {
@@ -546,6 +618,18 @@ static void test_master_sequence(void)
     /* Master VRAM manager (device heap) vs the client's private manager. */
     drm_via_mem_t mem = { .type = VIA_MEM_VIDEO, .size = 4096 };
     assert(!uc_via_ioctl(r.master, DRM_VIA_ALLOCMEM, &mem) && mem.index == 1 && mem.offset == 0x00f00000u);
+    /* fx-chromefin part 16 (review r7 finding 2): via_mem_free frees only a
+     * block on the caller's own owner list (via_mem_alloc's list_add to the
+     * file's obj_list). Another file's FREEMEM of the master's index answers
+     * EINVAL and the block stays; the master frees it; idr_alloc gives the
+     * lowest free id again, so a stale index names the next block. */
+    drm_via_mem_t stale = { .type = VIA_MEM_VIDEO, .index = mem.index };
+    assert(uc_via_ioctl(r.client, DRM_VIA_FREEMEM, &stale) == -EINVAL);
+    assert(!uc_via_ioctl(r.master, DRM_VIA_FREEMEM, &mem));
+    assert(uc_via_ioctl(r.master, DRM_VIA_FREEMEM, &mem) == -EINVAL);   /* freed once */
+    mem = (drm_via_mem_t){ .type = VIA_MEM_VIDEO, .size = 4096 };
+    assert(!uc_via_ioctl(r.master, DRM_VIA_ALLOCMEM, &mem) && mem.index == stale.index && mem.offset == 0x00f00000u);
+    assert(uc_via_ioctl(r.client, DRM_VIA_FREEMEM, &stale) == -EINVAL);   /* the reused id is still the master's */
     uint32_t cmem[4] = { VIA_MEM_VIDEO, 4096, 0, 0 };
     assert(!wire(&r, DRM_VIA_ALLOCMEM, cmem, 16) && cmem[3] >= layout().texture);
     assert(!wire(&r, DRM_VIA_FREEMEM, cmem, 16));
@@ -556,7 +640,7 @@ static void test_master_sequence(void)
            uc_via_reply_bytes(DRM_VIA_BLIT_SYNC, 8) == 0 && uc_via_reply_bytes(0x3a, 16) == 16 &&
            uc_via_reply_bytes(DRM_VIA_FLUSH, 0) == 0 && uc_via_reply_bytes(DRM_VIA_DMA_INIT, 16) == 16);
     tear_down(&r);   /* master close: lastclose, the master's block reclaimed by preclose */
-    puts("VIA DRM module: master sequence AGP_INIT/FB_INIT/maps/SAREA/MAP_INIT (futex + dmablit init), DRM_MASTER and CAP_SYS_ADMIN refusals, device vs client VRAM managers, no client AGP, Linux out_size table, clean teardown PASS");
+    puts("VIA DRM module: master sequence AGP_INIT/FB_INIT/maps/SAREA/MAP_INIT (futex + dmablit init), DRM_MASTER and CAP_SYS_ADMIN refusals, device vs client VRAM managers, FREEMEM of another file's block refused (fx-chromefin part 16), no client AGP, Linux out_size table, clean teardown PASS");
 }
 /* Expected executed stream after n submissions: the payloads in order. */
 static uint32_t *expected; static size_t expected_n, expected_cap;
@@ -747,6 +831,7 @@ static void test_irq_registers(uint16_t id)
     assert(H.irq_enable == want && !H.irq_pending && (H.crtc[0x11] & 0x30) == 0x30);
     assert(dpriv(&r)->num_irqs == (id == 0x3118 ? 4u : 2u));
     assert(uc_via_irq_install(r.master, 11) == -EBUSY && uc_via_irq_install(r.client, 11) == -EACCES);
+    assert(uc_via_irq_install(r.master, -1) == -EINVAL && uc_via_irq_install(r.master, 0) == -EINVAL);
     /* A shared line that is not ours: IRQ_NONE. */
     assert(uc_via_irq_handler(r.d) == IRQ_NONE);
     assert(!uc_via_irq_uninstall(r.master) && !(H.irq_enable & ~0x80000000u) && !(H.crtc[0x11] & 0x30));
@@ -926,6 +1011,27 @@ static void test_dma(bool line, enum dma_mode mode)
     printf("VIA DRM module: PCI DMA blit (%s, %s completion): client staging up/down incl. negative fb stride and collapsed lines, reverse descriptor chain, refusals before the engine, master async + BLIT_SYNC, work item unpin/free PASS\n",
            line ? "IRQ line" : "poll timer", mode == DMA_IMMEDIATE ? "immediate" : "delayed");
 }
+static void test_dma_descriptor_boundaries(void)
+{
+    model_reset();H.dma_mode=DMA_IMMEDIATE;
+    struct rig r;bring_up(&r,0x3108,true);
+    const unsigned counts[]={255,256,257,511,512,513};
+    for(unsigned i=0;i<ARRAY_SIZE(counts);i++) {
+        unsigned bytes=counts[i]*4096;
+        uint8_t *memory=p_alloc(&H,bytes);assert(memory);
+        for(unsigned j=0;j<bytes;j++)memory[j]=(j*7u+i)&255;
+        memset(H.vram+0x100000,0x6a,bytes);
+        drm_via_dmablit_t b={.num_lines=1,.line_length=bytes,.fb_addr=0x100000,
+            .fb_stride=bytes,.mem_addr=memory,.mem_stride=bytes,.to_fb=1};
+        assert(!uc_via_ioctl(r.master,DRM_VIA_DMA_BLIT,&b));
+        assert(!uc_via_ioctl(r.master,DRM_VIA_BLIT_SYNC,&b.sync));
+        for(unsigned j=0;j<4;j++){tick(5000);uc_via_poll(r.d);}
+        assert(!memcmp(memory,H.vram+0x100000,bytes) && !H.pins && !H.pages);
+        p_free(&H,memory);
+    }
+    tear_down(&r);
+    puts("VIA DMA descriptors: 255/256/257 and 511/512/513 complete page boundaries, exact native blit bytes, balanced pages/pins PASS");
+}
 static void test_dma_abort(void)
 {
     model_reset();
@@ -1082,6 +1188,7 @@ int main(void)
     test_wait_irq();
     test_dma(true, DMA_IMMEDIATE);
     test_dma(false, DMA_DELAYED);
+    test_dma_descriptor_boundaries();
     test_dma_abort();
     test_dma_slots_and_wrap();
     test_futex();

@@ -11,21 +11,35 @@
 #include "via_drm/master.h"
 #include "../drm/dri1_irq_kernel.h"
 #include "../drm/shared_map.h"
+#include "../xddx/include/xddx_services.h"
 
-struct block { uint32_t phys, pages; struct mm_pin pin; struct block *next; };
+struct block {
+    uint32_t phys, pages;
+    struct mm_pin pin;
+    struct block *next;
+    size_t bytes;
+    bool ddx;
+};
 static struct {
     struct uc_engine *engine;
     const struct pci_func *pci;
     volatile uint8_t *mmio;
     uint32_t vram_bytes;
     struct uc_via_master *master;
+    struct uc_via_master_transport *transport;
     struct dri1_device irq;
     bool irq_claimed;
     struct block *blocks;
     void *ring_window, *heap_window;
     uint32_t ring_bytes, agp_base;
     bool agp_up;
+    gen_t generation;
 } kp;
+extern bool fbdev_stop_task(void) __attribute__((weak));
+/* Only the presenter's stop, after its own sync, may retire a quarantined
+ * engine, including the original LeaveVT's temporary DMA snapshot. */
+static bool stop_idle(void)
+{ return fbdev_stop_task && fbdev_stop_task() && kp.engine && kp.engine->cpu_safe; }
 #if __STDC_HOSTED__
 extern void *uc_via_test_p2v(uint32_t);
 #define VIA_P2V(p) uc_via_test_p2v(p)
@@ -33,7 +47,12 @@ extern void *uc_via_test_p2v(uint32_t);
 #define VIA_P2V(p) P2V(p)
 #endif
 static bool valid(void)
-{ return kp.engine && kp.engine->fb && kp.mmio && kp.engine->io.valid(kp.engine->io.ctx); }
+{
+    return kp.engine && kp.engine->fb && kp.mmio && kp.generation && kp.engine->io.valid &&
+        kp.engine->generation == kp.generation &&
+        kp.engine->fb->generation == kp.generation &&
+        kp.engine->io.valid(kp.engine->io.ctx);
+}
 static uint32_t read32(void *ctx, uint32_t reg)
 {
     (void)ctx;
@@ -62,7 +81,7 @@ static void *allocate(void *ctx, size_t bytes)
     mm_claim(phys,pages,MM_DMA);
     struct block *b = VIA_P2V(phys);
     memset(b, 0, pages * PAGE_SIZE);
-    b->phys = phys; b->pages = pages;
+    b->phys = phys; b->pages = pages; b->bytes = bytes;
     b->pin = (struct mm_pin){ .generation = kp.engine->generation, .first_pfn = phys / PAGE_SIZE, .pages = pages, .address_mask = UINT32_MAX,
                              .alignment = PAGE_SIZE, .direction = MM_PIN_BIDIRECTIONAL };
     if (mm_pin(&b->pin)) {
@@ -73,18 +92,55 @@ static void *allocate(void *ctx, size_t bytes)
     b->next = kp.blocks; kp.blocks = b;
     return (uint8_t *)b + PAGE_SIZE;
 }
-static void deallocate(void *ctx, void *ptr)
+static int release_block(void *ptr, bool ddx)
 {
-    (void)ctx; if (!ptr) return;
+    if (!ptr) return 0;
     struct block **at = &kp.blocks;
     while (*at && (uint8_t *)*at + PAGE_SIZE != ptr) at = &(*at)->next;
-    if (!*at) { klog("[via-drm] unknown allocation retained"); return; }
+    if (!*at) return -EINVAL;
     struct block *b = *at;
+    if (b->ddx != ddx) return -EINVAL;
     uint32_t phys = b->phys, pages = b->pages;
-    if (mm_unpin(&b->pin, b->pin.generation)) { klog("[via-drm] refused unpin retained"); return; }
+    int err = mm_unpin(&b->pin, b->pin.generation);
+    if (err) return err;
     *at = b->next;
     mm_release(phys,pages,MM_DMA);
     for (uint32_t i = 0; i < pages; i++) pmm_free(phys + i * PAGE_SIZE);
+    return 0;
+}
+static void deallocate(void *ctx, void *ptr)
+{
+    (void)ctx;
+    int err = release_block(ptr, false);
+    if (err == -EINVAL) klog("[via-drm] unknown allocation retained");
+    else if (err) klog("[via-drm] refused unpin retained");
+}
+
+/* A DDX snapshot borrows the same pinned-run resolver as the real master,
+ * never a guessed physical address for an ordinary kpages allocation. */
+void *uc_via_kernel_dma_alloc(struct uc_engine *e, gen_t generation, size_t bytes)
+{
+    if (e != kp.engine || generation != kp.generation || !valid() ||
+        !kp.master || !e->drm || (e->quarantined && !stop_idle())) return NULL;
+    struct uc_via_stats stats;
+    uc_via_stats_get(e->drm, &stats);
+    if (stats.lost) return NULL;
+    void *p = allocate(NULL, bytes);
+    if (p) kp.blocks->ddx = true;
+    return p;
+}
+int uc_via_kernel_dma_free(struct uc_engine *e, gen_t generation, void *ptr, size_t bytes)
+{
+    if (e != kp.engine || generation != kp.generation || !valid()) return -ESTALE;
+    struct block *b = kp.blocks;
+    while (b && (uint8_t *)b + PAGE_SIZE != ptr) b = b->next;
+    if (!b || !b->ddx || b->bytes != bytes) return -EINVAL;
+    if (!kp.master || !e->drm) return -ENODEV;
+    struct uc_via_stats stats;
+    uc_via_stats_get(e->drm, &stats);
+    if (stats.lost || (e->quarantined && !stop_idle())) return -EIO;
+    if (stats.pinned_pages || stats.staging_buffers) return -EBUSY;
+    return release_block(ptr, true);
 }
 static void *page_alloc(void *ctx) { return allocate(ctx, PAGE_SIZE); }
 static uint32_t bus(void *ctx, const void *ptr)
@@ -221,18 +277,21 @@ static int agp_free(void *ctx, uint32_t handle) { (void)ctx; return ciuki_agp_dr
 static void log_line(void *ctx, const char *line) { (void)ctx; klog("[via-drm] %s", line); }
 static int quiesce(struct uc_engine *e)
 {
+    if (e != kp.engine || !valid()) return -ESTALE;
     if (!e->drm) return 0;
     int err = uc_via_engine_claim(e->drm);
     if (!err) uc_via_engine_release(e->drm);
     else { e->cpu_safe=false;uc_engine_quarantine(e,"via_drm_quiesce_failed"); }
     return err;
 }
-static int start(struct uc_engine *e, uint32_t first, uint32_t bytes)
+static int start_mode(struct uc_engine *e, uint32_t first, uint32_t bytes, bool defer_engine)
 {
+    if (e != kp.engine) return -EINVAL;
     if (kp.master) return e->drm ? 0 : -EBUSY;
     if (kp.blocks || kp.irq_claimed) return -EBUSY;
     if (!valid()) return -ENODEV;
     struct uc_via_master_config c = { .device = kp.pci->device, .heap_first = first, .heap_bytes = bytes,
+        .defer_engine=defer_engine,
         .irq = kp.pci->irq_line > 0 && kp.pci->irq_line < 16 ? kp.pci->irq_line : 0,
         .platform = { .mmio = kp.mmio, .mmio_bus = kp.pci->bar[1] & ~15u, .mmio_bytes = UC_MMIO_BYTES,
             .read32 = read32, .write32 = write32, .read8 = read8, .write8 = write8,
@@ -255,8 +314,16 @@ static int start(struct uc_engine *e, uint32_t first, uint32_t bytes)
      * next client runs the full install sequence again. */
     return 0;
 }
+static int start(struct uc_engine *e,uint32_t first,uint32_t bytes)
+{ return start_mode(e,first,bytes,false); }
 static int stop(struct uc_engine *e)
 {
+    if (e != kp.engine) return -EINVAL;
+    /* A last-client close returns its resources but the DDX still owns
+     * the screen, SAREA and descriptors. Display retirement unbinds first. */
+    if (kp.transport) return valid() ? 0 : -ESTALE;
+    for (struct block *b = kp.blocks; b; b = b->next)
+        if (b->ddx) return -EBUSY;
     int err = kp.master ? uc_via_master_stop(kp.master) : 0;
     if (err) return err;
     kp.master = NULL; e->drm = NULL;
@@ -274,6 +341,41 @@ void uc_via_kernel_bind(struct uc_engine *e, const struct pci_func *pci, volatil
 {
     if (kp.master || kp.irq_claimed || kp.blocks) return;
     kp.engine = e; kp.pci = pci; kp.mmio = mmio; kp.vram_bytes = vram_bytes;
+    kp.generation = e->generation;
     e->drm_start = start; e->drm_stop = stop; e->drm_quiesce = quiesce;
     e->drm_map_create = shared_create; e->drm_map_control = shared_control; e->drm_map_close = shared_close;
+}
+static bool ddx_generation(void *ctx,uint64_t generation)
+{
+    if (ctx!=kp.engine || generation!=kp.generation || !valid()) return false;
+    return !kp.engine->quarantined || stop_idle();
+}
+static int ddx_authorize(void *ctx)
+{ return ddx_generation(ctx,kp.generation) ? 0 : -ESTALE; }
+int uc_via_kernel_ddx_bind(struct uc_engine *e,struct xddx_services *services)
+{
+    if (e!=kp.engine || !services || !valid()) return -ESTALE;
+    if (kp.transport) return -EBUSY;
+    uint32_t first=(e->fb->size+4095u)&~4095u;
+    if (first<e->fb->size || first>=kp.vram_bytes) return -EINVAL;
+    int error=start_mode(e,first,kp.vram_bytes-first,true);
+    if (error || !kp.master) return error ? error : -ENODEV;
+    char bus[64];
+    ksnprintf(bus,sizeof(bus),"pci:%04x:%02x:%02x.%u",0,kp.pci->bus,kp.pci->dev,kp.pci->fn);
+    error=uc_via_master_transport_bind(kp.master,e,kp.generation,ddx_generation,bus,&kp.transport);
+    if (error) return error;
+    services->drm=&uc_via_master_drm_ops;
+    services->drm_ctx=kp.transport;
+    services->dri1_authorize=ddx_authorize;
+    services->dri1_attach=uc_via_master_ddx_attach;
+    services->dri1_retire=uc_via_master_ddx_retire;
+    return 0;
+}
+int uc_via_kernel_ddx_unbind(struct uc_engine *e)
+{
+    if (e!=kp.engine || !valid()) return -ESTALE;
+    int error=kp.transport ? uc_via_master_transport_unbind(kp.transport) : 0;
+    if (error) return error;
+    kp.transport=NULL;
+    return stop(e);
 }

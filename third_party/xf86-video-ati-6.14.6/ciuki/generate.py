@@ -568,6 +568,9 @@ THEATRE_EXPORTS = ('InitTheatre', 'RT_SetTint', 'RT_SetSaturation', 'RT_SetBrigh
 LEGACY_DRM = runpy.run_path(str(ROOT.parents[1] / 'src/kernel/drivers/video/xddx/drm_legacy_generate.py'))['LEGACY_DRM']
 
 
+# Legacy wrappers are generated once by the shared xddx core.
+
+
 def render():
     views = {}
     for name in sorted({p[0] for p in PATCHES}):
@@ -589,7 +592,7 @@ def render():
     # Keep all original mode ioctl bodies. Device lookup and event reads
     # use the native primary-file transport instead of POSIX/sysfs.
     text = (ROOT.parent / 'libdrm-2.4.110/xf86drmMode.c').read_text()
-    for name in ('drmCheckModesettingSupported', 'drmHandleEvent'):
+    for name in ('drmCheckModesettingSupported', 'drmHandleEvent', 'drmModeRmFB'):
         begin = text.index('drm_public int ' + name + '(')
         end = text.index('\ndrm_public ', begin + 1)
         text = text[:begin] + text[end:]

@@ -1,9 +1,7 @@
-"""OpenChrome 0.6.0 UMS source compilation on the shared xddx profile.
+"""OpenChrome 0.6.0 operational 2D port on the single native X server.
 
-Not admitted to scripts/build_kernel.py: complete DRI and the platform
-ownership boundary are still required. combine() enforces the normal undefined-symbol bound
-before an object can be handed to a kernel builder. No unresolved X server
-service is added to ALLOWED_UNDEFINED.
+DRI1/XvMC, rotation and recovery have separate qualification obligations.
+No unresolved X server service is added to ALLOWED_UNDEFINED.
 """
 from pathlib import Path
 import runpy
@@ -20,16 +18,33 @@ UPSTREAM = ('via_3d.c', 'via_analog.c', 'via_exa.c', 'via_exa_h2.c', 'via_exa_h6
 # The release Makefile excludes via_kms without DRI, but UMS overlay code
 # needs its common CRTC selection function. The generated view guards only
 # the DRM-dependent part and explicitly refuses KMS in this profile.
-COMMON = ('via_kms.c',)
-ADMITTED = False
+COMMON = ('via_kms.c', 'via_cursor_mono.c')
+DRI = ('via_dri.c', 'via_xvmc.c')
+ADMITTED = True
+EXPORTS = 'chrome_port_*'
 ALLOWED_UNDEFINED = XDDX['ALLOWED_UNDEFINED']
-def sources():
-    return XDDX['sources']([*[DDX / 'ciuki/gen' / n for n in (*UPSTREAM, *COMMON)],
-                            DDX / 'ciuki/via_cursor.c', DDX / 'ciuki/via_screen.c'], XDDX['server_sources']())
+def sources(dri=True):
+    # Linux's pinned VIA module is DRI1/UMS, with no KMS ioctl provider.
+    # The release's shared CRTC selector remains in this unit; its KMS
+    # functions are compiled separately by the conditional-source audit.
+    common = [DDX / 'ciuki/via_kms_ums.c' if dri and n=='via_kms.c' else DDX / 'ciuki/gen' / n for n in COMMON]
+    return XDDX['sources']([*[DDX / 'ciuki/gen' / n for n in (*UPSTREAM, *(DRI if dri else ()))], *common,
+                            DDX / 'ciuki/via_cursor.c', DDX / 'ciuki/via_screen.c',
+                            DDX / 'ciuki/via_xvmc_packets.c',
+                            DDX / 'ciuki/via_xvmc_drawable.c',
+                            DDX / 'ciuki/via_xvmc_client_normal.c',
+                            DDX / 'ciuki/via_xvmc_client_pro.c',
+                            DDX / 'ciuki/chrome_port.c'], XDDX['server_sources']())
 def includes(freestanding=True):
-    return XDDX['includes']([DDX / 'ciuki', DDX / 'ciuki/gen', DDX / 'upstream/src', ROOT / 'third_party/mesa-7.11.2/include'], freestanding)
+    return XDDX['includes']([ROOT / 'third_party/libdrm-2.4.110',
+        ROOT / 'third_party/libdrm-2.4.110/include/drm',
+        DDX / 'ciuki', DDX / 'ciuki/gen', DDX / 'upstream/src', ROOT / 'third_party/mesa-7.11.2/include',
+        ROOT / 'src/kernel/include'], freestanding)
 def flags(frame_limit):
-    return XDDX['flags'](frame_limit) + ['-DNDEBUG', '-DCIUKI_NO_FPU', '-Werror=implicit-function-declaration']
+    # return-mismatch: a generated view can never turn an original int
+    # return into a bare return (review r1 finding 5).
+    return XDDX['flags'](frame_limit) + ['-DHAVE_DRI', '-DNDEBUG', '-DCIUKI_NO_FPU', '-Werror=implicit-function-declaration',
+                                         '-Werror=return-mismatch']
 def combine(run, objects, output):
     import subprocess
     whole = output.with_suffix('.audit.o')

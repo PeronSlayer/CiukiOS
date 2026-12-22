@@ -102,13 +102,21 @@ unsigned long xddx_drm_key(int fd)
 }
 /* libdrm 2.4.110 drmClose 1688-1700: the context-tag entry of the device
  * the descriptor names goes with it (it is keyed by the device, so every
- * descriptor of the device shares it, as upstream). */
+ * descriptor of the device shares it, as upstream). fx-vialand (review r1
+ * finding 4): only the descriptor that created the entry (entry->fd, set
+ * by drmGetEntry 643-661) drops it. Upstream another libdrm user, such as
+ * the XvMC client (openchrome 0.6.0 viaXvMC.c 414 drmOpen, 229 drmClose),
+ * is a separate process with its own table; here VIA's XvMC client runs in
+ * the server's libdrm (via_xvmc_client_impl.h CX_drmOpen/CX_drmClose), and
+ * its close must not destroy the X server's tags (DRICloseScreen's
+ * drmGetContextTag). */
 static void drop_tag_entry(int fd)
 {
     void *table = xddx_current ? xddx_current->drm_hash_table : NULL, *value;
     unsigned long key = xddx_drm_key(fd);
     if (!table || drmHashLookup(table, key, &value)) return;
     drmHashEntry *entry = value;
+    if (entry->fd != fd) return;   /* another libdrm user's descriptor (VIA in-kernel XvMC) */
     if (entry->tagTable) drmHashDestroy(entry->tagTable);
     drmHashDelete(table, key);
     drmFree(entry);
@@ -291,6 +299,13 @@ int drmPrimeHandleToFD(int fd, uint32_t handle, uint32_t flags, int *prime)
     int e = drmIoctl(fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, &p); if (!e && prime) *prime = p.fd; return e;
 }
 int drmWaitVBlank(int fd, drmVBlankPtr v) { return drmIoctl(fd, DRM_IOCTL_WAIT_VBLANK, v); }
+/* Complete libdrm 2.4.110 xf86drmMode.c:318-321 wrapper. A legacy provider
+ * refuses this real ioctl; a successful missing-KMS callback is never used. */
+int drmModeRmFB(int fd, uint32_t bufferId)
+{
+    int ret=drmIoctl(fd,DRM_IOCTL_MODE_RMFB,&bufferId);
+    return ret<0 ? -*xddx_errno_location() : ret;
+}
 int drmCheckModesettingSupported(const char *busid)
 {
     int fd = drmOpen(NULL, busid);

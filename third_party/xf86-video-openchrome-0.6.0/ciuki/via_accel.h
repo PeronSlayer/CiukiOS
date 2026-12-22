@@ -15,9 +15,10 @@ static Bool viaNativeAccelReady(VIAPtr via)
 {
     if (!via || !xddx_current || xddx_current->fault)
         return viaNativeAccelFail(via, "openchrome_accel_fault");
-    if (via->accel_quarantined || via->resize_retained_bo || via->xv_surface_quarantined)
+    if (via->accel_quarantined || via->resize_retained_bo || via->xv_surface_quarantined || via->native_vt_failed)
         return viaNativeAccelFail(via, "openchrome_accel_quarantined");
-    if (xddx_current->state == XDDX_AWAY || xddx_current->state == XDDX_BORROWED_3D)
+    if ((xddx_current->state == XDDX_AWAY && !via->native_vt_entering) ||
+        xddx_current->state == XDDX_BORROWED_3D)
         return FALSE;
     if (!via->MapBase || !xddx_current->driver || !xddx_current->sv || !xddx_current->sv->now_us ||
         !xddx_current->sv->physical_read || !xddx_current->sv->physical_write)

@@ -662,3 +662,36 @@ R300/R4xx identities in the connected source fixtures. PCI capability and
 BIOS fixture inputs are explicit; NEW_MEMMAP does not imply ATOM. Exact
 sources, host results and remaining output-class/OEM gaps are recorded in
 `docs/design/f7-family-radeon-r300.md` and the continuation report.
+
+# fx-chromeops shared legacy libdrm integration
+
+The legacy wrapper view is now generated and compiled only by xddx, from
+the same pristine libdrm 2.4.110 source. Its existing allocation, DMA retry
+and retained-unmap adaptations are preserved in that shared generator.
+`ddx_build.py` and the real KMS fixture no longer compile the ATI copy;
+the existing legacy-wrapper fixture calls the shared functions. The
+uncollected-object symbol audit enforces this boundary. ATI device logic,
+native DRM transport and source pins are unchanged.
+
+The fx-chromeops canonical DRI continuation adds the complete libdrm 2.4.110
+`drmModeRmFB` ioctl wrapper to the one shared core. Remove only that complete
+wrapper definition from ATI's generated mode library, alongside its already
+shared mode-support/event wrappers. ATI's callers now use the same original
+wrapper in the shared core; no Radeon device algorithm changes. The shared
+server's unchanged pre-collection collision oracle caught the duplicate.
+
+The isolated KMS-present fixture also named its deliberately forbidden DMA
+entry `drmDMA`, colliding with the now-complete shared legacy core. It now
+uses the same linker-wrap mechanism as the fixture's other modeled libdrm
+entries. DMA still aborts if reached; no missing feature returns success.
+
+Final integration updates the isolated DRI1 refusal fixture by the same rule:
+its legacy libdrm traps use linker wrappers instead of second definitions.
+The source-stage import oracle removes only the exact legacy inventory now
+implemented by xddx; unexpected missing or additional imports still fail
+the unchanged equality check. This changes fixture composition only, with
+no Radeon algorithm, production allowlist or successful refusal stub.
+Its record oracle now checks the original X.Org 1.7.7 constructor's eight
+default wrapper pointers instead of the superseded zero-record stub. The
+same refusal fixture exposes and tests the common server's corrected native
+null/index/output guards, preserving active-private ownership checks.

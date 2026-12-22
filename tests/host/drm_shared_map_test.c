@@ -39,6 +39,14 @@ int ua_munmap(struct uaddr *u,uint32_t base,uint32_t bytes)
     assert(u==&space && base==0x10000000 && bytes==8192 && refs);
     backing.release(backing.object);refs--;unmaps++;return 0;
 }
+/* fx-chromefin part 14: the revocation of the intact view (uaddr.c clears its
+ * present PTEs; a later access faults through ua_shared.fault). */
+static unsigned revokes;
+int ua_revoke_shared(struct uaddr *u,uint32_t base,uint32_t bytes,const void *object)
+{
+    assert(u==&space && base==0x10000000 && bytes==8192 && object==extent.shared.object && refs);
+    revokes++;return 2;
+}
 int main(void)
 {
     process.pid=19;process.memory=&space;
@@ -81,6 +89,47 @@ int main(void)
     assert(drm_shared_map_close(m)==-EBUSY && unmaps==before);
     backing.release(backing.object);refs--;assert(!drm_shared_map_close(m) && unmaps==before);
     assert(!allocations && !refs);
-    puts("VIA SAREA shared VM: authentication, exact allocation only, no execute/MMIO/ring, failed map, unmap/remap, inherited aliases, partial/reused VA, exit before close and module lifetime PASS");
+    /* fx-chromefin part 14: the client is retired while its process lives
+     * (a recovery stop, a mode change, a lease revoke). Its intact view is
+     * not unmapped under the user library: revoked, it faults private zero
+     * pages, never the module's SAREA, and close completes (the master may
+     * free the backing). The record lives until the view's last reference. */
+    m=drm_shared_map_create((void *)0xc1000000,8192);assert(m);
+    assert(!drm_shared_map_control(m,19,CIUKI_DRM_IOCTL_MAP,&r,sizeof(r)) && refs==1);
+    struct ua_shared view=backing;uint32_t frame;
+    before=unmaps;
+    assert(!drm_shared_map_close(m) && unmaps==before && revokes==1 && refs==1);
+    uint32_t dummy=view.page(view.object,0);
+    assert(dummy && dummy!=0x01000000 && view.page(view.object,1)==dummy+4096 && !view.page(view.object,2));
+    assert(!view.fault(view.object,1,&frame) && frame==dummy+4096 && view.fault(view.object,2,&frame)==-EFAULT);
+    /* The same process's UNMAP through the reopened client's record removes
+     * exactly that dead view (the orphan is freed by its last reference); a
+     * wrong size or address is refused, as for a live record. */
+    struct drm_shared_map *next=drm_shared_map_create((void *)0xc1004000,8192);assert(next);
+    u=(struct ciuki_drm_unmap){.address=r.address,.bytes=4096};
+    assert(drm_shared_map_control(next,19,CIUKI_DRM_IOCTL_UNMAP,&u,sizeof(u))==-EINVAL && refs==1);
+    u=(struct ciuki_drm_unmap){.address=r.address+4096,.bytes=8192};
+    assert(drm_shared_map_control(next,19,CIUKI_DRM_IOCTL_UNMAP,&u,sizeof(u))==-EINVAL && refs==1);
+    u=(struct ciuki_drm_unmap){.address=r.address,.bytes=8192};
+    assert(drm_shared_map_control(next,20,CIUKI_DRM_IOCTL_UNMAP,&u,sizeof(u))==-EACCES && refs==1);
+    assert(!drm_shared_map_control(next,19,CIUKI_DRM_IOCTL_UNMAP,&u,sizeof(u)) && !refs && unmaps==before+1);
+    assert(allocations==1 && !drm_shared_map_close(next) && !allocations);
+    /* A live record's view is not another record's to remove. */
+    m=drm_shared_map_create((void *)0xc1000000,8192);assert(m);
+    assert(!drm_shared_map_control(m,19,CIUKI_DRM_IOCTL_MAP,&r,sizeof(r)));
+    next=drm_shared_map_create((void *)0xc1004000,8192);assert(next);
+    assert(drm_shared_map_control(next,19,CIUKI_DRM_IOCTL_UNMAP,&u,sizeof(u))==-EINVAL && refs==1);
+    assert(!drm_shared_map_close(next));
+    /* The process's exit ends a revoked view: the orphan goes with it. */
+    assert(!drm_shared_map_close(m) && revokes==2 && refs==1 && allocations==1);
+    backing.release(backing.object);refs--;assert(!allocations);
+    /* An alias beside the view keeps the old rule: busy, nothing revoked. */
+    m=drm_shared_map_create((void *)0xc1000000,8192);assert(m);
+    assert(!drm_shared_map_control(m,19,CIUKI_DRM_IOCTL_MAP,&r,sizeof(r)));
+    backing.retain(backing.object);refs++;before=unmaps;
+    assert(drm_shared_map_close(m)==-EBUSY && revokes==2 && unmaps==before+1 && refs==1);
+    assert(backing.page(backing.object,0)==0x01000000);
+    backing.release(backing.object);refs--;assert(!drm_shared_map_close(m) && !allocations && !refs);
+    puts("VIA SAREA shared VM: authentication, exact allocation only, no execute/MMIO/ring, failed map, unmap/remap, inherited aliases, partial/reused VA, exit before close, module lifetime, a live client's view revoked to zero pages at close and removed by its own UNMAP or exit PASS");
     return 0;
 }

@@ -120,6 +120,7 @@
   },
   "xddx_legacy": {
     "source": "xf86drm.c (libdrm 2.4.110), unchanged; SHA256SUMS",
+    "sha256": "8d670706f4387b54604e6dc9902f5320b1c7ed563b6f013a071f63a90be48bd4",
     "generator": "src/kernel/drivers/video/xddx/drm_legacy_generate.py",
     "view": "src/kernel/drivers/video/xddx/gen/libdrm_legacy.c.inc",
     "routines": [
@@ -181,8 +182,38 @@
       "native lock refusal propagates bounded ioctl error; no unbounded retry of a failed native operation",
       "DMA null check/record initialization and native ioctl transport; AGP/SG required handle validation",
       "buffer unmap failure retains lists and remaining addresses for retry; cleared successful addresses prevent duplicate release",
-      "validate watermark fractions and buffer counts before double-to-int conversion"
+      "validate watermark fractions and buffer counts before double-to-int conversion",
+      "fx-chromefin LD1 (merged by fx-vialand): drmUnmap releases the page-rounded extent drmMap mapped; drmCreateContext/drmGetContextFlags reject NULL outputs; at most 4096 reserved contexts"
     ],
-    "ownership": "one shared native server definition; ATI no longer compiles a private legacy view; no DRI1 screen admission"
+    "ownership": "one shared native server definition; ATI no longer compiles a private legacy view; no DRI1 screen admission",
+    "tests": [
+      "tests/host/xddx_drm_legacy_test.c",
+      "tests/host/xddx_drm_legacy_core_test.c",
+      "tests/host/test_openchrome_ddx.py OpenChromeDdxTests.test_shared_legacy_drm",
+      "tests/host/test_radeon_ddx.py RadeonDdxTests.test_native_legacy_drm"
+    ],
+    "retired_chromefin_view": {
+      "source": "xf86drm.c",
+      "view": "src/kernel/drivers/video/xddx/gen/drm_legacy.c.inc",
+      "generator": "src/kernel/drivers/video/xddx/generate.py: legacy_drm_view",
+      "selection": "30 complete map, DMA-buffer, AGP, scatter/gather, IRQ, context and hardware-lock ioctl wrappers on the single shared native DRM core; includes the six additional wrappers formerly compiled by ATI",
+      "adaptations": "Native mmap/munmap and errno; page rounding and overflow/null guards; drmGetLock uses the existing bounded drmIoctl instead of restarting it forever. No successful missing ioctl or DRI screen provider. PATCHES.md",
+      "vialand": "Retired by fx-vialand: its 36 wrappers are a subset of this view's routines and its LD1 adaptations are ported to drm_legacy_generate.py; tests/host/xddx_drm_legacy_test.c of fx-chromefin is tests/host/xddx_drm_legacy_core_test.c."
+    }
+  },
+  "openchrome_drawable_hash": {
+    "sources": [
+      "xf86drmHash.c",
+      "xf86drmHash.h",
+      "xf86drmRandom.c",
+      "xf86drmRandom.h"
+    ],
+    "use": "Complete original hash and scatter PRNG for OpenChrome drawable caches; private namespaced generated views, allocation-failure propagation and HashFirst bucket-zero duplicate-visit correction.",
+    "files": {
+      "xf86drmHash.c": "76c46073e7745ca474e077558b612390eac6850171f8a9889e7279d113209d6d",
+      "xf86drmHash.h": "eb1a84cf55b56e7772fb67da456f6404f1450a7083296c357f04c0b01cd1334f",
+      "xf86drmRandom.c": "f9c811c486704b2435d756c87a82dd1b747aba7657c71fc7a9590db7b1e697fe",
+      "xf86drmRandom.h": "65ae85c0e392ec2e24585df684e278d565299598c689bac73a63ebbec894da89"
+    }
   }
 }

@@ -6,7 +6,8 @@ applied exactly (`patch --fuzz=0`) by `sdk/mesa/build.py` (`CORE_PATCHES`,
 `core_patched`) to a copy in `build/external/mesa-7.11.2-core-ciuki/`, which
 every classic driver, profile (host, ciuki-i686, PE) and test tier compiles in
 place of the vendored file. Driver-specific changes are listed beside their
-driver (`I915-PATCHES.md`).
+driver (`I915-PATCHES.md`; the unichrome driver's fixes of upstream memory
+safety in `UNICHROME-PATCHES.md`).
 
 | File | Patch | Change | Origin |
 | --- | --- | --- | --- |

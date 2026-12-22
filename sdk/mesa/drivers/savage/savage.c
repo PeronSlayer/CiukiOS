@@ -394,21 +394,32 @@ static int share(void *a,void *b) {
     return _mesa_share_state(dst,src);
 }
 extern int cm_savage_wire_control(void *,cm_exchange,unsigned,void *,size_t);
-/* q3vid: the device was reopened on the program's next lease
- * (sdk/mesa/device.c cm_device_follow). The new kernel DRM numbers its
- * events from its own counter: savageSwapBuffers would wait for the last
- * swap event of the old device (savageWaitEvent: count beyond the issued
- * ones, EINVAL, exit(1)), so it starts again from "no swap pending", as
- * after savageCreateContext. The engine's register state belongs to the new
- * client: the next LOCK_HARDWARE is contended and re-emits all of it
- * (savageGetLock, ctxOwner != me). */
+/* q3vid: the device is admitted again (sdk/mesa/device.c): resumed on the
+ * client it kept after a paused lease, or reopened on a new client
+ * (cm_device_follow, after reopened below). Another user may have driven
+ * the engine meanwhile: the next LOCK_HARDWARE is contended and re-emits all
+ * of the register state (savageGetLock, ctxOwner != me). */
 static void rebound(void *device) {
     for(unsigned i=0;i<16;i++) {
         struct savage_loader_context *c=slots[i];
         if(!c || c->display.opaque!=device || c->display.read_only) continue;
         c->cost.error=0;
-        if(c->context_live) ((savageContextPtr)c->context.driverPrivate)->lastSwap=0;
         c->area->driver.ctxOwner=0; c->area->common.lock.lock=0;
+    }
+}
+/* fx-chromefin part 16 (review r7 finding 1): reopened on a new kernel
+ * client (cm_device_follow). The new kernel DRM numbers its events from its
+ * own counter (s3savage/mesa_drm.c event_counter, per client):
+ * savageSwapBuffers would wait for the last swap event of the old client
+ * (savageWaitEvent: count beyond the issued ones, EINVAL, exit(1)), so it
+ * starts again from "no swap pending", as after savageCreateContext. On a
+ * resume of the same client that event stays valid and the swap throttle
+ * (savageioctl.c savageSwapBuffers) keeps it. */
+static void reopened(void *device) {
+    for(unsigned i=0;i<16;i++) {
+        struct savage_loader_context *c=slots[i];
+        if(!c || c->display.opaque!=device || c->display.read_only || !c->context_live) continue;
+        ((savageContextPtr)c->context.driverPrivate)->lastSwap=0;
     }
 }
 /* fx-d3dsav round 2: lease_gamma=1. xf86-video-savage 2.3.9 enables the
@@ -425,4 +436,5 @@ static void rebound(void *device) {
  * Linux drivers/gpu/drm/savage/savage_state.c; no other family's kernel
  * driver has a present_window. */
 const struct cm_driver cm_savage_driver={1,create,destroy,make_current,swap,finish,cost,cm_savage_wire_control,share,262144,rebound,1,1,
-    .texture_stats=texture_stats};
+    .texture_stats=texture_stats,
+    .reopened=reopened /* fx-chromefin part 16 */};

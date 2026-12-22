@@ -104,7 +104,8 @@ drm_public int drmMap(int fd, drm_handle_t handle, drmSize size,
 #line 1749 "libdrm-2.4.110/xf86drm.c"
 drm_public int drmUnmap(drmAddress address, drmSize size)
 {
-    return drm_munmap(address, size);
+    if (!size || size > (drmSize)-1 - 4095UL) return -EINVAL;
+    return drm_munmap(address, (size + 4095UL) & ~4095UL); /* native munmap page rounding */
 }
 
 #line 1809 "libdrm-2.4.110/xf86drm.c"
@@ -566,7 +567,7 @@ drm_public drm_context_t *drmGetReservedContextList(int fd, int *count)
     if (drmIoctl(fd, DRM_IOCTL_RES_CTX, &res))
         return NULL;
 
-    if (res.count <= 0 || (unsigned)res.count > INT_MAX / sizeof(*list) ||
+    if (res.count <= 0 || res.count > 4096 || (unsigned)res.count > INT_MAX / sizeof(*list) ||
         (unsigned)res.count > INT_MAX / sizeof(*retval))
         return NULL;
 
@@ -605,6 +606,7 @@ drm_public int drmCreateContext(int fd, drm_context_t *handle)
 {
     drm_ctx_t ctx;
 
+    if (!handle) return -EINVAL;
     memclear(ctx);
     if (drmIoctl(fd, DRM_IOCTL_ADD_CTX, &ctx))
         return -errno;
@@ -653,6 +655,7 @@ drm_public int drmGetContextFlags(int fd, drm_context_t context,
 {
     drm_ctx_t ctx;
 
+    if (!flags) return -EINVAL;
     memclear(ctx);
     ctx.handle = context;
     if (drmIoctl(fd, DRM_IOCTL_GET_CTX, &ctx))

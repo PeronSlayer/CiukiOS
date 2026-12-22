@@ -161,6 +161,17 @@ PV4.0 Windows 98 driver for interoperability; no vendor code or tables).
     with it (`third_party/wine9-d3d/README.md`, fx-d3d89 W1); `tests/host/win32/d3d9` `blend_sweep89`
     draws each of them on the module with no GL error or fallback.
 
+## fx-chromefin Part 16 (CiukiOS addition, no upstream file changed)
+
+23. `i740_context.c` / `.h` and `i740_dri.c`: item 7's `i740_context_lost` is split. It keeps the part
+    that holds whenever the device is admitted again (`hw_known` and `buffers_sent` cleared, so every
+    register and buffer record goes with the next stream; the stream error cleared) and runs from
+    `cm_driver.rebound`: a paused lease resumed on the session it kept, or after a reopen.
+    `i740_session_lost` (the pending stream dropped: `emit.n` and `overflow` 0) runs from the new
+    `cm_driver.reopened` only, on a new kernel session (`sdk/mesa/device.c` `cm_device_follow`). On a
+    resume the stream the program built before it (a frame's clear and draws) still goes;
+    `tests/host/i740_wgl_test.c` scenario `pause` shows that frame pixel for pixel.
+
 ## Not done
 
 Hardware qualification (the ledger's exact-chip items). WineD3D over this module runs on the

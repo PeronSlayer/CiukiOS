@@ -1,5 +1,22 @@
 # xorg-server 1.7.7 files vendored for the DDX ports: changes to upstream
 
+## OpenChrome operational dependency audit
+
+The native server selects the whole `xf86PrepareOutputs`, `xf86PrepareCrtcs`
+and `xf86SetDesiredModes` functions from the already pinned 1.7.7
+`hw/xfree86/modes/xf86Crtc.c`. C6–C8 describe the checked view adaptations.
+The old desired-mode placeholder lost per-CRTC modes and origins on EnterVT.
+The native transform bridge deep-copies through the pinned `RRTransformCopy`
+and retains the old allocation until the checked mode transaction succeeds.
+
+The whole pinned `hw/xfree86/i2c/xf86i2c.c` remains the protocol provider.
+I7 adds platform-fault and 3D-borrow refusal around its original pin/byte
+transactions, including custom OpenChrome GPIO callbacks; I8 requires a
+default delay provider before registration. No register or wire protocol
+algorithm is replaced. `tests/host/openchrome_i2c_test.c` exercises the
+release's real DDX callbacks and `xddx_desired_modes_test.c` exercises the
+shared restore path. These changes do not admit the OpenChrome owner.
+
 ## MGA continuation on the unified server
 
 No pristine server file changes. The one native vocabulary adds
@@ -160,6 +177,8 @@ pristine `xf86i2c.h` already in this inventory. No upstream file is modified.
 | I4 | `xf86I2CGetScreenBuses` | Recoverable `xrealloc`, using a temporary pointer. On failure free the partial output and return -1 with NULL output. The kernel cannot use X's fatal allocation semantics or dereference a failed allocation. |
 | I5 | `xf86I2CBusInit` | Reject NULL buses; require the private link-time `xddx_driver_i2c()` capability. Default false preserves existing reviewed ports; a new port enables it after qualifying pin resources and newly reachable probes. Mach64 registration success otherwise enables TV-addon probing and changes reviewed register sequences. The protocol fixture explicitly enables the capability. |
 | I6 | `xf86I2CBusInit` | Revalidate callbacks if `I2CWriteRead` is the generic implementation, too. Upstream sets it before validation, so a retry after failed initialization could otherwise register a bus with missing callbacks. |
+| I7 | `xf86i2c.c` | Reject a 3D borrow and checked/held transport faults at probe, clock-stretch and byte-transaction boundaries. Preserve the owned EnterVT callback, which server.c invokes while still AWAY; the pin provider owns lease authority. Validate generic transaction extents and inspect the fault after custom byte callbacks and STOP. Synthetic pin data cannot establish ACK or successful completion. Keep the upstream protocol and cleanup order. |
+| I8 | `xf86I2CBusInit` | Refuse registration without the platform delay service when the driver has no custom delay. An absent provider must not become a NULL callback on the first transaction. |
 
 The wrapper's `xddx_i2c_forget` unlinks bus/device records through
 upstream destruction with `unalloc = FALSE` before screen/server arena
@@ -756,12 +775,27 @@ once; CRTC, regions, DDC, EXA and pixmap implementations are not duplicated.
 | L4 | dri.c | fx-intelops round 5: `drmSIGIOHandler` reads its libdrm descriptor through `xddx_drm_read` (`xddx/drm.c`: the DRM file's read, Linux `drm_read`); the server has no other descriptors. Round 6: the platform has no SIGIO, so `xddx/events.c` keeps os-support/shared/sigio.c's handler table (`xf86InstallSIGIOHandler`/`xf86RemoveSIGIOHandler`) and the native dispatch calls each handler whose DRM file has an event to read (`xddx_drm_ready`), where the kernel would raise SIGIO. |
 | L5 | dri.c | fx-intelops round 5: `drmSIGIOHandler`'s `DRM_IOCTL_NEW_CTX` goes through libdrm's `drmIoctl` on the same descriptor (ioctl(2) with libdrm's EINTR/EAGAIN restart). |
 | L6 | drimodule.c | fx-intelops round 5: `drmServerInfo DRIDRMServerInfo;` becomes `extern`. `dri.c` carries the same tentative definition; upstream links both into one `libdri.so` with the `-fcommon` of its compilers, while the kernel build uses `-fno-common`. The object is `dri.c`'s. |
-| L7 | dri.c | fx-intelops round 5: `DRIAdjustFrame` calls the shared ScreenRec's `SetCursorPosition(pScreen, x, y, generateEvent)` (`xddx_dix.h`, the type the historical 2003 DRI server calls), without 1.7.7's leading pointer device. The call is in the fullscreen branch, which 1.7.7 never enters: nothing sets `pDRIPriv->fullscreen` since `XF86DRIOpenFullScreen` was removed. |
+| L7 | dri.c | fx-intelops round 5: `DRIAdjustFrame` calls the shared ScreenRec's `SetCursorPosition(pScreen, x, y, generateEvent)` (`xddx_dix.h`, the type the historical 2003 DRI server calls), without 1.7.7's leading pointer device. The call is in the fullscreen branch, which 1.7.7 never enters: nothing sets `pDRIPriv->fullscreen` since `XF86DRIOpenFullScreen` was removed. fx-vialand (fx-chromefin DRI-N1): the call is skipped when the screen has no `SetCursorPosition`. |
 | L8 | dri.c | Round 7: `drmInstallSIGIOHandler` returns failure when `drmGetEntry` cannot allocate its entry; no handler is installed and no NULL pointer is dereferenced. |
 | L9 | dri.c | Round 7: the same NULL-entry check for `drmRemoveSIGIOHandler`, before clearing the callback. |
 | L10 | dri.c | Round 7, corrected in round 9: refuses context creation; AddResource has already run the DDX/DRM destructor. No second destructor is called. |
 | L11 | dri.c | Round 7: failure to allocate a context-private record returns its newly owned, non-reserved DRM context; reserved handles remain kernel-owned. |
 | L12 | dri.c | Round 7, corrected in round 9: refuses drawable creation; AddResource has already run the drawable destructor and released the window reference. No second destructor is called. |
+| L13 | dri.c | fx-vialand (DRI-N1): `DRIScreenInit` refuses a screen index outside the server's tables, a lent master (VIA, `services->dri1_authorize`) without the platform's authority over the server's own screen record or with a swap method other than `DRI_KERNEL_SWAP`, and a screen that already has a DRI record. The native wrapper in `xddx/dri.c` adds the record preconditions (lock SAREA of `SAREA_MAX`, bounded context size and drawable table, no second SAREA, no kept-open master, one live DRI1 screen per record) and, for the X server's own master, the loaded dri module with a DRM provider. |
+| L14 | dri.c | fx-vialand (DRI-N1): the Xinerama gate is compiled in both native profiles (the `#ifdef PANORAMIX` pair removed); `noPanoramiXExtension` is the server's real flag (TRUE). |
+| L15 | dri.c | fx-vialand (DRI-N1): `DRIOpenDRMMaster` does not zero a lent master's live SAREA, and records the SAREA's extent in the entity (`tmp.sAreaSize`; upstream never sets it, so `DRIOpenDRMCleanup` unmapped 0 bytes). |
+| L16 | dri.c | fx-vialand (DRI-N1): `DRIOpenDRMCleanup` leaves a closed master as -1 (`DRIOpenDRMMaster`'s own test), not descriptor 0; the entity record is `xcalloc`ed (a failure is the function's existing error path, not a server exit). |
+| L17 | dri.c | fx-vialand (DRI-N1): a failed screen-private allocation, or a `dixSetPrivate` that did not record it, releases the master `DRIOpenDRMMaster` opened (`DRIOpenDRMCleanup`) and frees the record. |
+| L18 | dri.c | fx-vialand (DRI-N1): the 32-bit XID and DRM handle pointer tokens go through `uintptr_t` (host pointers are 64-bit), context handles compare in their unsigned DRM type. |
+| L19 | dri.c | fx-vialand (DRI-N1): a lent master's refused initial `DRILock` (L24 fault) fails `DRIScreenInit`. |
+| L20 | dri.c | fx-vialand (DRI-N1): `DRIFinishScreenInit` and `DRIGetDeviceInfo` refuse a screen outside the tables, an absent record (upstream dereferences it) and, for device information, any NULL output before writing one; fault `dri1_screen_absent`. |
+| L21 | dri.c | fx-vialand (DRI-N1): `DRICloseScreen` ignores a screen outside the tables or without a record; a record without screen/authority, or quarantined by an earlier partial close, faults `dri1_close_authority` and keeps everything; the lower `DestroyWindow` is restored even when NULL. On a lent master a refused context destroy, unlock, SAREA unmap or file close faults (`dri1_close_*`, quarantine) and stops the close; the X server's own master keeps upstream's best effort. The screen's `dri1_live` flag ends with the record. |
+| L22 | dri.c | fx-vialand (DRI-N1): context creation needs a lent master's authority; the context record's size is bounded by the allocation's integer limit; a refused `drmAddContextTag` frees the record and, as L11, destroys a newly created non-reserved context (one destroy: `DRICreateContextPriv` adds none). |
+| L23 | dri.c | fx-vialand (fx-chromefin Part 9): `DRISpinLockTimeout` ends after 500 ms (`XDDX_ENGINE_BUDGET_US`) or 256 attempts without clock progress, with bounded spin growth and a nonnegative elapsed-time check. A lent master faults `dri1_drawable_lock_timeout` without stealing the lock and `DRILockTree`/`DRIClipNotify` stop; the X server's own master then takes the lock (`DRM_SPINLOCK_TAKE`), as upstream does when its 10 s budget ends; the budget is 500 ms on every screen. |
+| L24 | dri.c | fx-vialand (DRI-N1): `DRILock`/`DRIUnlock` ignore a screen outside the tables. A lent master needs the platform's authority (`dri1_lock_authority`, `dri1_unlock_authority`) and locks through the kernel's ioctls (`drmGetLock`/`drmUnlock`); a refusal faults (`dri1_lock_failed`, `dri1_unlock_failed`, which keeps the count). The X server's own master keeps `DRM_LOCK`/`DRM_UNLOCK`. |
+| L25 | dri.c | fx-vialand (DRI-N1): `DRIGetSAREAPrivate`/`DRIGetContext` answer NULL/0 for a screen outside the tables or a lent master without authority. |
+| L26 | dri.c | fx-vialand (fx-chromefin Part 10): `DRIExtensionInit` registers the select loop's block/wakeup pass only for the X server's own master; a lent master's owner brackets its requests (`xddx_dri1_lent_resume`/`lent_pause`). |
+| L27 | dri.c | fx-vialand: the `DRIScreenInit` failure paths after the server context exists (hidden or partial 3D context store allocation, `drmInstallSIGIOHandler`) clear `myContextPriv` and the context-store pointers they freed, so the native wrapper's close of a failed screen (`xddx/dri.c`, DRI-N1) does not destroy the server context a second time. |
 
 Round 7 clarifies R6-1: this follows 1.7.7's **line-pitch selection**,
 not the complete `xf86ValidateModes`. The native caller supplies a virtual
@@ -1200,6 +1234,32 @@ Native xorgGetVersion returns the pinned server version.
 | C3 | xf86Crtc.c | A failed REGION_INTERSECT (allocation failure) releases the local CRTC region and refuses the clip instead of using a broken region. |
 | C4 | xf86Crtc.c | xf86CrtcSetScreenSubpixelOrder acts only on the current server's registered native screen with a CRTC configuration. |
 | C5 | xf86Crtc.c, rrtransform.c | Remove trailing whitespace from the generated view only (a whole-file pass recorded in each view's header). No semantic change. |
+| C6 | xf86Crtc.c | Select the complete 1.7.7 xf86PrepareOutputs, xf86PrepareCrtcs and xf86SetDesiredModes definitions. Name the latter's body xddx_SetDesiredModes_core behind native record/callback checks; guard the optional compatibility-output index. The transform call uses the common checked native mode transaction and pinned RRTransformCopy. |
+| C7 | xf86Crtc.c | Stop preparatory DPMS callbacks at the first platform fault and check the fault after unused-output shutdown; a void callback cannot prove a successful restore. |
+| C8 | xf86Crtc.c | Declare the CRTC outside RANDR_GET_CRTC_INTERFACE so the release's non-interface branch compiles; use unsigned output masks so output 31 has defined C shift semantics. |
+| C9 | xf86Crtc.c | Use the existing native xf86NameCmp at the initial-rotation boundary. Retain the output probe, sort, preferred-mode and range inference bodies whole from 1.7.7. |
+| C10 | xf86Crtc.c | Name the whole output-probe body xddx_ProbeOutputModes_core behind checked screen/configuration/range validation. Stop after checked detect/get_modes/mode_valid faults; retain mode-list ownership. OpenChrome opts in through its descriptor; previously qualified ports retain their mode policy. |
+| C11 | Monitor.c | Import the complete pinned parser file and select its whole xf86findModes lookup. Use the existing native xf86NameCmp at that parser boundary. |
+| C12 | xf86Crtc.c | Compare the nonnegative detailed-monitor loop index as unsigned against its fixed array extent. Preserve the original bound and body; compile strict host compositions without suppressing sign-compare warnings. |
+
+Output probing continuation: E1's helper selection now also includes the
+complete Flags/Size/Clocks/ReducedBlanking validators and
+xf86GetConfigModes/xf86GetMonitorModes. These supersede the earlier E1 note
+that those paths were unimported. Native configuration has no text-file Modes
+section registry; explicit monitor records can carry already resolved links.
+The E1 compilation view strips trailing whitespace, retaining line locations.
+Mode duplication remains fallible, and the qualified initial-configuration
+caller rejects any allocation failure observed by the mode allocator.
+The upstream OutputOpts enumeration and direction table are retained in the
+shared CRTC module. No protocol parser or new device algorithm is introduced.
+
+Two checked platform services also use the existing multiple-aperture mapping
+ledger: EXA validates its exact framebuffer base/extent there; the linear BO
+manager validates the bound framebuffer BAR before the root pixmap exists.
+Register, unrelated, short or ambiguous mappings cannot prove BO storage.
+The cursor service permits registration before EnterVT, as upstream does;
+its dispatch functions still require vtSema. The whole OpenChrome fixture
+now exercises all these services with real active CRTC callbacks.
 
 The server role's ARGB cursor dispatch now stops before ShowCursor when an
 upload latches a new recoverable fault, as the mono upload already does.
@@ -1605,3 +1665,279 @@ server XIDs; bitsPerRGBValue and ColormapEntries come from the root visual.
 Original screen visuals are retained and restored at close. The pinned i810
 eight-format validation is now the Intel descriptor's hook, rather than a
 family table embedded in the common server. No pristine source changed.
+
+## fx-chromeops: conditional XVideo compilation vocabulary
+
+Import the complete unmodified 1.7.7
+`hw/xfree86/common/xf86xvpriv.h` (SHA-256
+`49035e77baae5b8b474d267ad292769642be5056a3eed63a404b13b812fca8b3`)
+from the retained authenticated server archive. Native privates.h selects
+the existing single DIX implementation; DestroyWindowProcPtr and NameForAtom
+use the existing server signatures. XvMC's MPEG-1 and overlaid-surface
+protocol flags are both 1, as in the upstream XvMC.h. This is vocabulary for
+compiling the whole conditional VIA unit, not an XvMC resource service.
+The protocol constants are checked against upstream videoproto 2.3.2
+`XvMC.h`, SHA-256
+`aa0c708ce394aedb18f72f6382ff7bd08734e25eace1a52f778cec5cf6aa5420`
+([pinned file](https://github.com/freedesktop-unofficial-mirror/xorg__proto__videoproto/blob/videoproto-2.3.2/XvMC.h)).
+
+## fx-chromeops: complete native XvMC server services
+
+The generator now compiles all of pinned 1.7.7 `xf86xvmc.c`, and the entire
+`Xext/xvmc.c`, including every protocol handler and resource destructor.
+`reference/xvdix.h` supplies the original complete DIX records. These new
+pristine files are extracted from the retained authenticated 1.7.7 archive;
+UPSTREAM.json and SHA256SUMS record their bytes. Whole protocol headers live
+in the shared videoproto 2.3.2 import, with their own provenance/hashes.
+Only generated MC views normalize indentation and trailing whitespace;
+pristine imported bytes remain unchanged.
+
+| ID | File | Native adaptation |
+| --- | --- | --- |
+| MC1 | xvdix.h | Name two anonymous records for the existing native forward declarations; reuse its identical existing XvRationalRec and the three already declared native pointer typedefs, without C11-only repeated typedef declarations. No record fields/layout are changed. |
+| MC2 | xf86xvmc.c | Whole DDX bridge: bind the actual XvMCScreenInit service; check private allocation, roll back the CloseScreen chain and both records on every failure, clear private pointers on close and retain all backing while children/owner prevent retirement. The public entry validates records and requires the native owner's explicit binding before invoking the whole core. |
+| MC3 | xvmc.c | Whole extension: resource numbers and event/error bases belong to each native server; reserve DIX resource storage before DDX creation, commit before replying, preserve child reference counts on failed reply registration, reject foreign/duplicate IDs, zero protocol padding, validate geometry/refcount/reply bounds, and propagate refused destruction. Screen/private/extension failures roll back; CloseScreen refuses live children or denied owner retirement. Reuse type/extension registrations across failed ScreenInit retries. Express the original implicit CARD32 ID/count conversions explicitly for strict host sign-compare checking, retaining high-bit IDs. No decoder or device register logic is replaced. |
+| MC4 | xvmc.c | Invoke the original void DDX destructors from the native resource guard before unlinking DIX names. Reserve retirement records before GPU allocation; cancel them on creation refusal. Keep original reference-count/free bodies, releasing bookkeeping with the final upstream record. Failed child/context destruction retains IDs, client identity and references; a completed child or device callback is never repeated after subsequent context/authority refusal. Retiring records permit cleanup only. The existing per-port release proof prevents clearing a transport fault from bypassing private quarantine. No device algorithm changes. |
+
+Native storage glue (no generated patch ID): `xddx/xvmc.c` adds kernel-only
+access to the actual active client's typed surface/subpicture on the expected
+screen. Check generation/VT and owner idle, refuse retiring resources,
+exclude same-screen resource mutation/reentry around a trusted callback,
+and recheck client/authority/faults afterwards. No upstream protocol/resource
+body or public ABI changes; no decoder, client pointer or raw device mapping
+is supplied.
+
+The small `xddx/xvmc.c` adapter borrows real registered XVideo port data and
+uses the one native DIX resource database and copied extension dispatcher.
+An explicit generation-bound owner callback authorizes every operation and
+retirement; initialization alone is no GPU authority. No socket, raw client
+MMIO mapping or successful DRI1 provider is introduced. VIA's whole DRI
+screen/client lifecycle and secure libchromeXvMC frontend remain unconnected.
+
+## fx-chromeops: native DRI1 entity and screen transaction (DRI-N1)
+
+Import complete, pristine `hw/xfree86/dri/dristruct.h` from the same retained
+1.7.7 archive. `xddx/dri_generate.py` selects all complete screen/entity,
+context, drawable, tree, VT lock and record functions of `dri.c`. The Linux
+SIGIO transport and Linux module/configuration callbacks are platform
+boundaries. Native initialization requires an explicit owner and the
+upstream kernel-swap personality: VIA's existing native ioctl path already
+preserves each client image and restores the 2D baseline synchronously.
+Other swap personalities refuse initialization; no successful SIGIO service
+is substituted. The DRI2 master entry points retain their previous native
+implementation when no DRI1 authority is installed.
+
+DRI-N1 borrows the existing lock SAREA without zeroing its live client data,
+records its actual extent, uses nonallocating private reads on absent
+screens, bounds context sizes, checks private/tag allocation, rolls back
+failed context creation and checks lock/unlock results before changing
+nested lock counts. Close failures latch a private quarantine and retain
+subsequent backing; a generic fault clear cannot retry a partially completed
+close. A live-screen flag prevents arena cleanup without dereferencing
+private storage after that arena has been freed. Restore the lower
+DestroyWindow callback even when it is NULL. The drawable lock retains the
+upstream compare/exchange loop, with a time/attempt bound and bounded growth;
+an expired lock faults instead of stealing the lock. No new panic path.
+
+Final integration audits optional native entry calls before upstream private
+macros/indexing: null/out-of-range close, finish and device-info refuse
+before dereference; device-info validates all outputs before writing any.
+Close/lock/unlock retain the original no-private no-op; an existing private
+still requires the active owner and original lock/quarantine checks. The
+Radeon refusal fixture compares the complete constructor's eight upstream
+default wrappers and exercises absent screens, invalid indices and unchanged
+output sentinels. Canonical VIA DRI/master lifecycle and target/nm gates
+regress these shared platform guards. Pristine source bytes stay unchanged.
+
+Compile the complete original CRTC notification wrappers in the shared CRTC
+view (guard a NULL configuration for notification). Extend the existing
+native resource database's single-bucket query with the original
+`LookupClientResourceComplex` next/value-before-callback rule. Context tags
+belong to each shared libdrm descriptor and prevent premature close.
+Complete libdrm 2.4.110 reserved-context, bus-ID and drawable wrappers join
+LD1; validate counts and fix its reversed reserved-list error cleanup.
+These are native storage/ownership adaptations, not VIA device algorithms.
+No DRI1 client protocol, XvMC decoder frontend or runtime VIA admission is
+claimed from the screen fixture alone.
+
+| ID | File | Native adaptation |
+| --- | --- | --- |
+| DN1 | xf86Crtc.c | Compile the whole CRTC notification wrappers for DRI1. Notification checks an absent configuration before calling its registered observer; no mode or register sequence changes. |
+
+DRI-N1 applies the original Xinerama gate in both native compile profiles,
+using their common real enable flag. This keeps DRI instruction streams
+configuration independent without changing the layout-safety oracle or
+adding DRI functions to its exceptions. New owner hooks are appended to
+the native service record. Context-size validation uses the allocation
+record's integer-overflow bound, with no arbitrary context-size ceiling.
+The host compilation view converts the original 32-bit XID/DRM handle
+pointer tokens through `uintptr_t`, compares context handles in their
+unsigned DRM type, and checks a nonnegative elapsed time before comparing
+the unsigned timeout. Strict family builds retain their warning policy;
+these conversions do not change the i386 protocol or device algorithms.
+
+The private services record additionally carries a DRI1 retirement preflight
+for external client references. The port checks it before any teardown;
+busy preserves a usable screen for retry. The shared libdrm core supplies
+the complete 2.4.110 `xf86drmMode.c:318–321` drmModeRmFB wrapper, using its
+existing native errno service for the upstream DRM_IOCTL helper. A provider
+without KMS returns the real ioctl error. The source remains authenticated
+by the existing libdrm inventory; no successful KMS placeholder is added.
+
+Native synchronous DRI1 request passes call the complete upstream
+`DRIDoWakeupHandler`/`DRIDoBlockHandler`, checking the actual lock reference
+count and preserving LeaveVT's retained lock while away. OpenChrome uses
+these shared helpers around its native operations and after initial screen
+entry; closing with live clients refuses before acquiring/changing state.
+This supplies the ordinary X request/wait lock boundary on the native
+presenter. It neither steals a client lock nor reimplements context swaps.
+
+Native XvMC reference access additionally resolves target/past/future surfaces
+atomically: all IDs belong to the active client, expected screen and the same
+original context. A trusted callback borrows all records under the existing
+resource mutation/reentry guard and captured retirement authority. Generation,
+client and fault postconditions apply after it returns. This is native
+transport/lifetime glue, with no new generated patch ID or upstream-source
+change. Generic and actual VIA module fixtures cover the boundary.
+
+Native context access uses that same typed DIX lookup and exclusion for
+the original XvMC context (fx-chromefin Part 4). Validate active client,
+screen, VT, original owner retirement proof and nonretiring context before
+the trusted callback; reject mutation/reentry while it runs, and check
+client/generation/fault after return. Generic tests cover null/foreign IDs,
+VT/owner refusal, nested access, callback failure, late fault/generation
+loss and retained destruction. This is native platform glue, with no
+new generated patch ID, upstream record, SDK ABI or device algorithm.
+
+The shared native XVideo dispatcher optionally returns the actual DDX
+PutImage reply in addition to its original native error. Validation before
+the callback leaves that output unchanged, and the original entry's error
+and synchronization semantics are unchanged. This preserves VIA XvMC's
+defined deferred-attribute reply 1 without concealing a missing callback or
+fault. Shared fixtures cover unchanged sentinels, success, actual refusals
+and a late callback fault. The native VIA fixture covers two contending
+contexts and restoration of the deferred attributes on the next display.
+
+Native XvMC CPU updates (fx-chromefin Part 5, no generated patch ID) extend
+the existing typed context/surface access with a distinct stage and commit.
+The trusted stage can fail; client, fault, active VT and generation are
+rechecked before the commit. The commit only copies CPU metadata and cannot
+allocate, invoke device/owner services, reenter the server or retain borrowed
+records. The resource/reentry guard remains held through that final copy.
+Original screen/protocol/destructor functions and source pins are unchanged.
+Generic fixtures reject staging errors, late faults/generation/VT loss and
+reentry; canonical VIA fixtures retain matrices on late authority refusal,
+including after the actual module has completed the submitted frame.
+
+Native XvMC mixed-child CPU updates (fx-chromefin Part 6, no generated patch
+ID) extend that same transaction to typed surface/subpicture sets under one
+original parent. Trusted commits copy only inline CPU metadata, keeping the
+resource/reentry guard held. The single-child access postcheck now also
+requires active state/vtSema after the final owner callback, matching the
+context and multi-child transactions. Original 1.7.7 extension/bridge bodies
+and hashes are unchanged. Generic fixtures cover wrong types, foreign clients,
+distinct parents, staged failure, late fault/generation/VT loss and attempted
+retirement/nested access during commit. VIA's whole original frontend
+functions use this existing shared service for native metadata publication.
+
+## fx-chromefin Part 9: DRI1 context name and drawable lock (dri_generate.py)
+
+Two corrections of the DRI-N1 view (`xddx/dri_generate.py`, generated
+`xddx/gen/dri_native.c.inc`), with no new patch ID:
+
+- `DRICreateContext`: 1.7.7 ignores the result of
+  `AddResource(context, DRIContextPrivResType, ...)`, although a refused
+  `AddResource` has already run the delete function and freed the private.
+  The earlier view freed it a second time. The view now reserves the name
+  first (`xddx_resource_reserve`), commits the private
+  (`xddx_resource_commit`), and on refusal cancels the reservation and runs
+  `DRIContextPrivDelete` exactly once (driver `DestroyContext`, then
+  `drmDestroyContext`), returning FALSE.
+- `DRISpinLockTimeout`: upstream spins with growing counts (doubling while
+  under 250 ms) for its timeout (10,000 ms from `DRILockTree`) and then
+  steals the drawable lock (`DRM_SPINLOCK_TAKE`). The native view keeps the
+  compare/exchange loop and the doubling, bounded at 2^20 spins per attempt
+  (no `int` overflow). It ends the wait after 500 ms
+  (`XDDX_ENGINE_BUDGET_US / 1000`), or after 256 attempts without any
+  progress of the millisecond clock, and then faults
+  `dri1_drawable_lock_timeout` without stealing the lock. The attempt count
+  restarts whenever the clock advances, so it never ends a running wait
+  before the 500 ms budget. `tests/host/test_xddx.py`
+  (`test_dri1_drawable_lock_budget`) runs the generated function on a
+  controlled clock: running clock 500 attempts, frozen clock 256, a clock
+  that stops after 3 ms 258; the lock is never stolen. The same test fails
+  on the previous view (plain cap of 256 attempts).
+  A frozen clock permits at most 256 attempts of up to 2^20 spins each
+  (268,435,456 spins; roughly 0.3–1 s on an i686, an estimate rather than
+  measured board evidence). This path is not reached on the unified server:
+  no native X window reaches `DRIClipNotify`/`DRILockTree`. Part 10 keeps
+  this rule by the lead's decision; expiration faults instead of stealing.
+
+Part 10 also removes the DRI block/wakeup handler registration immediately
+after a successful lazy `DRIExtensionInit` in `xddx/dri.c`. The original
+constructor remains compiled whole; native `xddx_dri1_resume`/`pause` own
+the lock points instead of the X server select loop (OpenChrome PATCHES 46a).
+
+## fx-vialand: one DRI1 module (DRI-N1 on the whole dri.c view)
+
+fx-intelops round 5 compiled `dri.c` whole (`gen/dri.c.inc`, L2-L12) for the
+i810 DRI1 screen; fx-chromeops/fx-chromefin compiled a second view of the
+same pristine file for VIA (`xddx/dri_generate.py`, `gen/dri_native.c.inc`,
+DRI-N1, sections above). Both views defined the same module symbols in the
+one shared server. fx-vialand keeps one: the whole-file view, with the DRI-N1
+adaptations as patches L13-L26 (table above) and the DRI-N1 entry points
+(`xddx_dri1_lent_resume`/`lent_pause`/`busy`/`reset`/`extension_init`/
+`context_listed`/`available`) in `xddx/dri.c` beside fx-intelops' request
+boundary (`xddx_request_begin`/`end`). `dri_generate.py` and
+`gen/dri_native.c.inc` are retired. Where DRI-N1 changed behaviour it applies
+to a lent master only (VIA: `services->dri1_authorize` set); bounds, absent
+record refusals, casts, cleanup and the drawable-lock budget apply to every
+screen. Differences from the sections above:
+
+- Part 9's context-name reservation (`xddx_resource_reserve`/`commit`) is
+  not applied: L10 (fx-intelops round 7/9) already refuses the context after
+  the refused `AddResource` ran `DRIContextPrivDelete` once, with no second
+  free.
+- Context tags are libdrm's hash table (`drmAddContextTag`, fx-intelops round
+  5), and `drmClose` follows close(2) (fx-intelops round 4): a closed file
+  with live maps is released at its last unmap, its tags dropped at close
+  (since review r1, only by the descriptor that created the device's tag
+  entry: libdrm PATCHES.md, fx-vialand).
+  DRI-N1's per-descriptor tag list that refused a close is retired.
+- The Linux SIGIO entry points are 1.7.7's (`drmInstallSIGIOHandler` in the
+  view, `xf86InstallSIGIOHandler` in `xddx/events.c`); a lent master is
+  `DRI_KERNEL_SWAP` and installs none. DRI-N1's refusing stubs are retired.
+- `DRIOpenDRMMaster`/`DRIMasterFD` are 1.7.7's; the KMS DDX's master is
+  `xddx_kms_open_master`/`xddx_kms_master_fd` (`xddx/drm.c`; nouveau routes
+  its calls there, `ciuki/native_driver.c`), so DRI-N1's dispatch wrappers
+  are retired.
+- `WindowTable` is the server's (`xserver.c`, every root NULL); DRI-N1's
+  private table is retired. `xf86VGAarbiterAllowDRI` keeps the
+  no-arbiter answer (TRUE); a lent master's authority is L13's first check.
+- With a DRM provider the dri module loads (`xddx_dri_module_load`) on every
+  server, VIA included, and registers the XFree86-DRI extension.
+- DRI-N1's `xddx_dri1_resume`/`pause(struct xddx *)` are named
+  `xddx_dri1_lent_resume`/`xddx_dri1_lent_pause`. The kernel's `xddx/dri1.c`
+  exports `xddx_dri1_resume(struct xddx_dri1 *, uint32_t)` (`dri1.h`, the
+  Savage owner); `scripts/build_kernel.py` keeps a kernel object's global
+  and localizes the server's copy of the same name, so UNICHROM.CKM's
+  import of the old name bound to the Savage function in the whole-kernel
+  link (the same on fx-chromefin alone). An audit of every name both the
+  server objects and the kernel objects define found only that one besides
+  `strcmp`/`strncmp`.
+- `xddx/dri.c` compiles the view with `#define dixLookupPrivate
+  xddx_lookup_private` (native_privates.c, DRI-N1): on every screen a
+  `DRI_SCREEN_PRIV`/`DRI_SCREEN_PRIV_FROM_INDEX`/`DRI_DRAWABLE_PRIV_FROM_*`
+  read (dristruct.h 41-44, 64-69) of a record without a private array
+  answers NULL without 1.7.7's first-lookup allocation (dix/privates.c
+  158-167); `dixSetPrivate` still allocates. `DRI_ENT_PRIV` reads the entity
+  private (`xf86GetEntityPrivate`) and is unchanged. fx-chromefin applied it
+  to the VIA view only; since fx-vialand it applies to i810, Radeon and SiS
+  too (`radeon_dri1_test.c` no_screen_tests pins it).
+- A lent DRI1 server (`xddx_dri1_available`, the VIA platform's existing
+  master) answers `xf86LoaderCheckSymbol` for `DRIQueryVersion`,
+  `DRICreatePCIBusID`, `drmAvailable` and `GlxSetVisualConfigs` without the
+  start-time dri module load (`xserver.c` `xf86LoaderCheckSymbol`), as
+  fx-chromefin, where they were always built in; a server with its own
+  master keeps R6-4 and fx-intelops round 7's rule (only after
+  `xddx_dri_module_load`, never `GlxSetVisualConfigs`).

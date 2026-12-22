@@ -23,6 +23,8 @@ DDX = ROOT / 'third_party/xf86-video-ati-6.14.6'
 RECIPE = runpy.run_path(str(VIDEO / 'radeon2d/ddx_build.py'))
 SHA256 = 'aa5286b3e4f0187d7df14785c06dd800255d9405205dbf061da5d77df86bec36'
 SANITIZE = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer']
+# The one legacy libdrm view of the shared server (xddx/drm_legacy_generate.py).
+SHARED_LEGACY_DRM = set(runpy.run_path(str(VIDEO / 'xddx/drm_legacy_generate.py'))['LEGACY_DRM'])
 
 
 def run(argv, **kwargs):
@@ -408,7 +410,12 @@ class RadeonDdxTests(unittest.TestCase):
                  # xf86drm.c view (xddx/drm_legacy.c) defines; trapped the same way.
                  'drmAddBufs', 'drmAddMap', 'drmAgpAcquire', 'drmAgpAlloc', 'drmAgpBase', 'drmAgpBind', 'drmAgpDeviceId', 'drmAgpEnable',
                  'drmAgpFree', 'drmAgpGetMode', 'drmAgpRelease', 'drmAgpUnbind', 'drmAgpVendorId', 'drmCtlInstHandler', 'drmCtlUninstHandler',
-                 'drmGetInterruptFromBusID', 'drmMap', 'drmMapBufs', 'drmScatterGatherAlloc', 'drmScatterGatherFree', 'drmUnmap', 'drmUnmapBufs')
+                 'drmGetInterruptFromBusID', 'drmMap', 'drmMapBufs', 'drmScatterGatherAlloc', 'drmScatterGatherFree', 'drmUnmap', 'drmUnmapBufs',
+                 'drmDMA')  # fx-chromefin: RADEONCPGetBuffer's DMA request, trapped too (fx-vialand)
+        # Complete legacy wrappers now live in that same core. Keep every
+        # forbidden DDX reference trapped without defining its real symbol.
+        # (fx-vialand: the explicit list above, the DDX's references, never the
+        # server's own; fx-chromefin's ATI LEGACY_DRM tuple is retired.)
         self._fixture('dri1-refusal', 'radeon_dri1_test.c', dri1=True,
                       link=['-Wl,' + ','.join('--wrap=' + name for name in wraps)])
 
@@ -526,12 +533,14 @@ class RadeonDdxTests(unittest.TestCase):
             drmCtlUninstHandler drmDMA drmFreeVersion drmGetInterruptFromBusID drmGetLibVersion
             drmGetVersion drmIoctl drmMap drmMapBufs drmOpen drmScatterGatherAlloc
             drmScatterGatherFree drmUnmap drmUnmapBufs xf86ForceHWCursor""".split())
-        conditional -= set(runpy.run_path(str(VIDEO / 'xddx/drm_legacy_generate.py'))['LEGACY_DRM'])
         conditional.discard('xf86ForceHWCursor')  # design 21.22: the shared ramdac service
         # fx-gpumerge round 3: resolved by the shared server's libdrm personality (xddx/drm.c,
-        # fx-ddxnouveau) over the provider's DRM transport; the other DRI1 entries stay missing.
+        # fx-ddxnouveau) over the provider's DRM transport.
         conditional -= set('drmClose drmCommandNone drmCommandWrite drmCommandWriteRead drmFreeVersion '
                            'drmGetLibVersion drmGetVersion drmIoctl drmOpen'.split())
+        # fx-chromefin: the exact whole-wrapper inventory is provided by
+        # xddx too. Unexpected missing or extra imports still fail equality.
+        conditional -= SHARED_LEGACY_DRM
         if exa:
             conditional -= {'R600CopyToVRAM', 'R600DisplayTexturedVideo', 'R600LoadShaders'}
             conditional |= set("""ExaOffscreenMarkUsed PictureTransformPoint

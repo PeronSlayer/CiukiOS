@@ -752,7 +752,7 @@ int rk_ddx_libdrm(void)
     REQUIRE(small && small->size == 64 && !radeon_bo_map(small, 1) && small->ptr);
     ((unsigned char *)small->ptr)[63] = 0x6d;
     REQUIRE(radeon_kms_ddx_unmap(small->ptr, 4096) == -22);
-    REQUIRE(drmClose(fd) == -1 && *xddx_errno_location() == 16);
+    REQUIRE(instance.drm_maps && ((unsigned char *)small->ptr)[63] == 0x6d); /* drmClose is close(2) (fx-intelops round 4): no refusal to probe while fd stays in use */
     REQUIRE(!radeon_bo_unmap(small) && !small->ptr);
     REQUIRE(!radeon_bo_map(small, 0) && ((unsigned char *)small->ptr)[63] == 0x6d);
     REQUIRE(!radeon_bo_unmap(small)); radeon_bo_unref(small);
@@ -802,20 +802,28 @@ int rk_ddx_libdrm(void)
     REQUIRE(!radeon_bo_map(bo, 1) && ((unsigned int *)bo->ptr)[0] == 0x31415926);
     REQUIRE(!radeon_bo_unmap(bo));
     REQUIRE(!radeon_bo_map(bo, 1));
-    REQUIRE(drmClose(fd) == -1 && *xddx_errno_location() == 16);
+    REQUIRE(instance.drm_maps);
     struct radeon_bo_manager *peer_manager;
+    /* fx-vialand (review r1 finding 3): drmOpen links each file record at
+     * the head of the server's list, so the head names peer_fd's record
+     * until close(2)'s deferred release unlinks it at the last unmap. */
+    struct xddx_drm_file *server_head = instance.drm_files;
     int peer_fd = drmOpen("radeon", "pci:0000:00:00.0"); REQUIRE(peer_fd > 0 && peer_fd != fd);
+    struct xddx_drm_file *peer_record = instance.drm_files;
+    REQUIRE(peer_record && peer_record != server_head);
     drm_magic_t peer_magic = 0;
     REQUIRE(!drmGetMagic(peer_fd, &peer_magic) && !drmAuthMagic(fd, peer_magic));
     peer_manager = radeon_bo_manager_gem_ctor(peer_fd); REQUIRE(peer_manager);
     struct radeon_bo *peer = radeon_bo_open(peer_manager, name, 8192, 4096, RADEON_GEM_DOMAIN_VRAM, 0);
     REQUIRE(peer && !radeon_bo_map(peer, 1) && peer->ptr);
     REQUIRE(((unsigned int *)peer->ptr)[0] == 0x31415926);
-    REQUIRE(drmClose(peer_fd) == -1 && *xddx_errno_location() == 16);
+    REQUIRE(!drmClose(peer_fd) && drmClose(peer_fd) == -1 && *xddx_errno_location() == 9 && !xddx_drm_file_of(peer_fd));
+    REQUIRE(instance.drm_files == peer_record); /* still mapped: the closed file's release is deferred */
     REQUIRE(!radeon_bo_unmap(bo));
     REQUIRE(peer->ptr && ((unsigned int *)peer->ptr)[0] == 0x31415926);
     radeon_bo_unref(peer); /* final destruction of a still-mapped BO balances its lease */
-    radeon_bo_manager_gem_dtor(peer_manager); REQUIRE(!drmClose(peer_fd));
+    REQUIRE(instance.drm_files == server_head); /* the last unmap released the closed file */
+    radeon_bo_manager_gem_dtor(peer_manager);
     /* Both handles retain the same GEM storage independently. */
     radeon_bo_unref(imported);
     radeon_bo_unref(bo);
