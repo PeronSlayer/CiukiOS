@@ -425,13 +425,18 @@ def host_build(san, out, ddx=False, ddx_lp64=False):
         ddx_recipe=load('nouveau_ddx_recipe',ROOT/'src/kernel/drivers/video/nv2d/ddx/build.py')
         render=load('nv30_ddx_render',ROOT/'tests/host/xddx_render_host.py')
         ddx_objects=[]
-        for i,source in enumerate([*ddx_recipe.sources(), ROOT/'tests/host/nv30_ddx_client.c']):
+        ddx_sources=[*ddx_recipe.sources(), ROOT/'tests/host/nv30_ddx_client.c']
+        for i,source in enumerate(ddx_sources):
             obj=out/f'ddx_{i}.o';ddx_objects.append(obj)
             subprocess.run(['clang',*common,'-ffp-contract=off',*lfs,
                             '-fno-sanitize=function,shift,pointer-overflow,nonnull-attribute',
                             *ddx_recipe.flags(32768),*ddx_recipe.includes(False),
                             '-I',str(PORT),'-I',str(LAYER),'-I',str(ROOT/'tests/host'),
                             '-c',str(source),'-o',str(obj)],check=True)
+        # fx-nvfslife: the screen's master is the server's KMS master
+        # (N-DRIMASTER); only dri.c may reference the DRI1 master accessors.
+        stray=ddx_recipe.dri1_master_references(ddx_objects)
+        assert not stray, {str(ddx_sources[ddx_objects.index(Path(o))]):n for o,n in stray.items()}
         ddx_objects.extend(render.objects([*common,*lfs],out/'pixman'))
         render.unique(ddx_objects)
         # Link every definition before localization, then keep only the

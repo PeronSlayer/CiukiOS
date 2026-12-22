@@ -120,14 +120,18 @@ def ddx_object(common, out):
     recipe = load('nv_vieux_ddx', ROOT / 'src/kernel/drivers/video/nv2d/ddx/build.py')
     render = load('nv_vieux_render', ROOT / 'tests/host/xddx_render_host.py')
     objects = []
-    for i, source in enumerate([s for s in recipe.sources() if s.name != 'drm_linux.c'] +
-                                [ROOT / 'tests/host/nouveau_ddx_vieux_client.c']):
+    sources = [s for s in recipe.sources() if s.name != 'drm_linux.c'] + [ROOT / 'tests/host/nouveau_ddx_vieux_client.c']
+    for i, source in enumerate(sources):
         obj = out / f'vieux-ddx-{i}.o'
         subprocess.run(['clang', *common, '-ffp-contract=off',
                         '-fno-sanitize=function,shift,pointer-overflow,nonnull-attribute',
                         *recipe.flags(32768), *recipe.includes(False), '-I', str(ROOT),
                         '-c', str(source), '-o', str(obj)], check=True)
         objects.append(obj)
+    # fx-nvfslife: the screen's master is the server's KMS master
+    # (N-DRIMASTER); only dri.c may reference the DRI1 master accessors.
+    stray = recipe.dri1_master_references(objects)
+    assert not stray, {str(sources[objects.index(Path(o))]): n for o, n in stray.items()}
     objects.extend(render.objects(common, out / 'pixman'))
     render.unique(objects)
     result = out / 'nouveau_ddx_vieux.o'

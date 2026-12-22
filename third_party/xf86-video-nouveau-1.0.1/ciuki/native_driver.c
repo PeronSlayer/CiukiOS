@@ -8,7 +8,7 @@ void nouveau_ddx_kms_dispose(ScrnInfoPtr);
  * destructor to release the client/DRM utility records it otherwise omits.
  * Probe's temporary device has no matching screen and passes through. */
 #define nouveau_device_del native_device_del
-/* NVOpenDRMMaster's DRIOpenDRMMaster/DRIMasterFD: the server's KMS master
+/* NVPreInitDRM's DRIOpenDRMMaster/DRIMasterFD: the server's KMS master
  * (xddx/drm.c xddx_kms_open_master), which is the 1.7.7 DRI1 module's
  * without the lock SAREA that this kernel's DRM layer has no legacy map
  * for (CONFIG_DRM_LEGACY off). PATCHES.md N-DRIMASTER. */
