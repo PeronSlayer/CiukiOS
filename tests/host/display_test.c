@@ -308,6 +308,19 @@ int biosvm_video_text(void)
     if (!fbdev_firmware_ready()) { text_refusals++; return -EBUSY; }
     assert(text_calls<TEXT_CALL_CAP); text_calls++; return text_error;
 }
+/* fx-chromerec Part 11 (review r8 finding 3): the counting stub keeps Low 8
+ * (a reverted fix fails at its own row), and the global invariant "no
+ * firmware text call while firmware is not admitted" is checked again at
+ * exit, for the last row of every includer and for compositions that never
+ * call fixture() (the VIA one). A row that expects a refusal resets the
+ * count itself; today none does. */
+static void text_refusal_exit_check(void)
+{
+    if (!text_refusals) return;
+    fprintf(stderr,"display_test: %u firmware text call(s) refused while firmware was not admitted\n",text_refusals);
+    abort();
+}
+__attribute__((constructor)) static void text_refusal_exit_guard(void) { atexit(text_refusal_exit_check); }
 /* fx-chromerec Part 8: a foreign owner still holds a VGA port range (a
  * retained owner whose return failed after it took its ports back). */
 static bool vga_ports_held;
@@ -405,9 +418,11 @@ static char native_leave_record[256], native_dpms_record[256];   /* fx-m64true r
 static int native_dpms_result, native_dpms_calls, native_dpms_mode;
 static unsigned abandon_records __attribute__((unused));   /* read by display_session_test.c */
 static unsigned contract_records __attribute__((unused));   /* fx-chromerec Part 9: read by display_session_test.c and openchrome_dos_display.c */
+static unsigned held_text_records __attribute__((unused));   /* fx-chromerec Part 11: read by display_session_test.c */
 void klog(const char *fmt, ...) {
     if(strstr(fmt,"fullscreen_abandon policy=")) abandon_records++;
     if(strstr(fmt,"session_contract step=return-unwind")) contract_records++;
+    if(strstr(fmt,"fullscreen_restore step=held-text legacy=held")) held_text_records++;
     if (!strncmp(fmt,"[kmod] ",7)) {
         va_list ap;va_start(ap,fmt);
         vsnprintf(kmod_records[kmod_record_count++%8],sizeof(kmod_records[0]),fmt,ap);va_end(ap);

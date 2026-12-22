@@ -232,6 +232,23 @@ Rules:
 - Program and product names stay as they are (CiukiOS, CiukNote, DOS Box,
   NetSurf); the tagline stays English.
 - Kernel, boot, serial and log messages are not marked.
+  - One exception has no catalog either: the display recovery screens (the
+    VGA text step, the frame notice drawn into a held session's frame, and
+    the bilingual orphan notice) are translated in
+    `src/kernel/core/recovery_text.h`. A recovery never reads the disk and
+    the kernel has no catalog or domain, so the English and Italian texts are
+    compiled in there; `scripts/l10n.py` does not see them. Rules: Latin-1
+    bytes only (never UTF-8), CP437-safe (section 9: lower-case accented
+    vowels only, no À È Ì Ò Ù), at most 80 columns a line. The kernel picks
+    the language from the desktop's `CIUKI_DISPLAY_LANGUAGE` report (the
+    desktop sends `ciuki_intl_language()` at start and on change), else a held
+    DOS session's own language (`CIUKI_DOSVM_BOOT_ITALIAN`), else English.
+    `tests/host/console_latency_test.c` locks every VGA cell of the three
+    texts. Their Italian terms follow the glossary (section 7) and the desktop
+    catalog's "Display recovery" = "Ripristino dello schermo"
+    (`apps/desktop/po/it.po`); change both together. A new language adds its
+    text beside the others in that header, a `CIUKI_DISPLAY_LANGUAGE_*` value
+    and its rows in that test.
 - Not user text (a protocol keyword, a file name, a font face): leave it
   unmarked and, when the lint flags it, add `/* l10n-ignore */` on the line.
 - Errors: show `ciuki_strerror(errno)` (Italian table when the UI language is

@@ -166,6 +166,7 @@ static void held_text_ports(struct uc_engine *e,struct fb_device *fb)
     assert(fb->generation==lease && e->generation==lease && !e->session_away && e->cpu_safe && !e->quarantined);
     assert(claims[lease_handle].state==RS_ACTIVE && chrome_display_text_calls()==texts+2);
     chrome_display_repaint();
+    assert(!chrome_display_text_refusals());
     puts("chromerec r6 finding 3: VIA held session refused after its VGA leases came back is parked again (COLOUR, MONO, A0000h window released): the text step through the production broker, the BIOS video family usable, a refused F5 shows it again, F5 returns on the same lease, NORMAL PASS");
 }
 /* fx-chromerec Part 9 (review r6 finding 3): EnterVT refused after
@@ -244,6 +245,7 @@ static void held_text_enter(struct uc_engine *e,struct fb_device *fb)
     assert(VIAPTR(scrn)->native_vt_saved && !VIAPTR(scrn)->native_vt_failed);
     e->render_session=render_session;
     chrome_display_repaint();
+    assert(!chrome_display_text_refusals());
     puts("chromerec r6 finding 3: VIA EnterVT refused after xf86SetDesiredModes with a failing recovery: VIALeaveVT's register-only tail restores the sequencer/CRTC file captured before EnterVT, the leases are released, the text step runs, a refused F5 shows it again, and F5 returns through recovery on the same lease with the mode programmed again (EnterVT's register head), NORMAL PASS");
 }
 /* fx-chromerec Part 9 (review r6 finding 5): the unwind released the ports
@@ -264,9 +266,12 @@ static void held_text_window(struct uc_engine *e,struct fb_device *fb)
     assert(front->present && e->generation==front->generation);
     gen_t lease=front->generation;int lease_handle=front->handle;
     e->cpu_safe=false;   /* model: the engine cannot be proven idle */
-    unsigned calls=chrome_bios_calls();
+    unsigned calls=chrome_bios_calls(),notices=chrome_display_frame_notices();
     int error=0;
     assert(chrome_display_watchdog(200,&error)==CIUKI_DISPLAY_RECOVERY_BLOCKED && error==-EIO);
+    /* fx-chromerec Part 11 (review r8 finding 3): the latch draws the frame
+     * notice (Part 10), never a refused text call. */
+    assert(chrome_display_frame_notices()==notices+1 && !chrome_display_text_refusals());
     assert(chrome_display_text_calls()==texts && chrome_bios_calls()==calls && !chrome_bios_video_quarantined());
     assert(chrome_display_held() && chrome_display_suspended() && chrome_display_abandon_failures()==3);
     assert(front->present && front->generation==lease && claims[lease_handle].state==RS_ACTIVE);
@@ -277,6 +282,7 @@ static void held_text_window(struct uc_engine *e,struct fb_device *fb)
     assert(fb->generation==lease && e->generation==lease && !e->session_away && e->cpu_safe && !e->quarantined);
     assert(chrome_bios_calls()==calls && !chrome_bios_video_quarantined());
     chrome_display_repaint();
+    assert(!chrome_display_text_refusals());
     puts("chromerec r6 finding 5: VIA return whose A0000h window lease cannot be released: the window check refuses the video BIOS (a session_contract record per failed return, BLOCKED, frame kept, BIOS video family usable), F5 returns on the same lease, NORMAL PASS");
 }
 /* held_text_parked: the owner's native access refuses (-ESTALE) before it
@@ -322,6 +328,7 @@ static void held_text_parked(struct uc_engine *e,struct fb_device *fb)
     assert(claims[lease_handle].state==RS_ACTIVE && chrome_display_text_calls()==texts+2);
     e->access_session=access_session;
     chrome_display_repaint();
+    assert(!chrome_display_text_refusals());
     puts("chromerec r5 finding 2: VIA held session with parked VGA ports and an unprovable engine shows the text step through the production broker, a refused F5 shows it again after the ordinary firmware switch, and the return restores the same lease generation, NORMAL PASS");
 }
 /* fx-chromerec Part 10 (review r7 finding 1, probe P1b on the VIA owner):
@@ -354,6 +361,7 @@ static void held_text_partial(struct uc_engine *e,struct fb_device *fb)
     assert(chrome_display_watchdog(0,&error)==CIUKI_DISPLAY_RECOVERY_NORMAL && !error);
     assert(fb->generation==lease && e->generation==lease && !e->session_away && e->cpu_safe && !e->quarantined);
     chrome_display_repaint();
+    assert(!chrome_display_text_refusals());
     puts("chromerec r7 finding 1: VIA park refused once in session_storage_park (partial), completed by fbdev before the return, the return refused and parked again: TEXT at the latch through the production broker, no contract record, no refused BIOS call, F5 NORMAL PASS");
 }
 /* fx-chromerec Part 10 (review r7 finding 2, Decision 1 adopted): the VIA
@@ -405,6 +413,7 @@ static void held_notice_entered(struct uc_engine *e,struct fb_device *fb)
     assert(fb->generation==lease && e->generation==lease && !e->session_away && e->cpu_safe && !e->quarantined);
     assert(chrome_bios_calls()==calls && !chrome_bios_video_quarantined());
     chrome_display_repaint();
+    assert(!chrome_display_text_refusals());
     puts("chromerec r7 finding 2: VIA return failed after EnterVT with an unprovable engine: -EALREADY (no contract record), the recovery notice drawn into the committed frame at the latch (BLOCKED, no BIOS call), a refused F5 draws it again, F5 returns once the cause clears, NORMAL PASS");
 }
 /* fx-chromerec Part 10 (review r7 finding 5): an earlier attempt's unwind
@@ -441,6 +450,7 @@ static void held_unwind_fault(struct uc_engine *e,struct fb_device *fb)
     assert(VIAPTR(scrn)->native_vt_saved && !VIAPTR(scrn)->native_vt_failed);
     e->render_session=render_session;
     chrome_display_repaint();
+    assert(!chrome_display_text_refusals());
     puts("chromerec r7 finding 5: a faulted unwind tail followed by a retry refused before EnterVT restores the sequencer/CRTC file captured before the first EnterVT, then releases the leases (unwind keyed by AWAY + the owed snapshot); F5 returns once the recovery passes PASS");
 }
 /* fx-chromerec Part 10 (review r7 finding 6): EnterVT stops while saving
@@ -470,7 +480,79 @@ static void held_enter_reenter(struct uc_engine *e,struct fb_device *fb)
     assert(VIAPTR(scrn)->native_vt_saved && !VIAPTR(scrn)->native_vt_failed && dac_writes>dacs);
     assert(!e->session_away && e->cpu_safe && !e->quarantined && xddx_current->state==XDDX_ACTIVE);
     chrome_display_repaint();
+    assert(!chrome_display_text_refusals());
     puts("chromerec r7 finding 6: EnterVT stopped while saving with a passing in-attempt recovery: the return programs the mode with EnterVT's register head (the register file of an ordinary return) and loads the colormap (CMapEnterVT through xddx_vt_colormap) PASS");
+}
+/* fx-chromerec Part 11 (review r8 finding 1): EnterVT completes (vtSema,
+ * ACTIVE) and xddx_enter's DRI1 ENTER_VERIFY then fails: a pinned page left
+ * by a hang that outlived the DOS session (via_drm/ddx.c ENTER_VERIFY -5).
+ * The same attempt's recovery fails too (hung engine: its copy test), and
+ * xddx_recover restores the ACTIVE state. The device is entered, not parked:
+ * -EALREADY, the legacy leases stay held (the video BIOS never meets the
+ * registers EnterVT programmed), no session_contract record, and the unwind
+ * owes nothing it may run here (its backstop refuses an entered server).
+ * The engine cannot be proven idle (the pin defeats uc_via_cpu_idle), so
+ * every abandon is refused and the latch draws the recovery notice into the
+ * committed frame: BLOCKED, one notice, no BIOS call. Once the pin and the
+ * engine are healed, F5 returns through the owner's recovery, NORMAL. */
+static void held_entered_verify(struct uc_engine *e,struct fb_device *fb)
+{
+    assert(!chrome_display_begin() && e->session_away && !e->quarantined);
+    ScrnInfoPtr scrn=xddx_current->current->scrn;
+    enter_verify_obstruction=true;
+    uc_replay_recovery_hang(true);recovery_skip_copy=true;   /* its recovery fails */
+    unsigned texts=chrome_display_text_calls(),contracts=chrome_display_contract_records();
+    unsigned refusals=chrome_display_text_refusals(),notices=chrome_display_frame_notices();
+    unsigned records=recovery_records;
+    int ended=chrome_display_end(fb);
+    if (ended!=-EALREADY) {
+        /* Diagnostic only (the reverted control): what the latch does with
+         * the device this failed return left behind. */
+        fprintf(stderr,"r8f1 end=%d vga_free=%u parked=%u state=%u saved=%u contracts=+%u fault=%s\n",ended,
+            chrome_bios_vga_free(),chrome_display_session_parked(),xddx_current->state,VIAPTR(scrn)->native_vt_saved,
+            chrome_display_contract_records()-contracts,xddx_current->fault ? xddx_current->fault : "none");
+        unsigned before=chrome_bios_calls(),shown=chrome_display_text_calls();
+        e->cpu_safe=false;int error=0;
+        unsigned state=chrome_display_watchdog(200,&error);
+        fprintf(stderr,"r8f1 latch state=%u error=%d bios_calls=+%u text_calls=+%u notices=+%u\n",state,error,
+            chrome_bios_calls()-before,chrome_display_text_calls()-shown,chrome_display_frame_notices()-notices);
+    }
+    assert(ended==-EALREADY && !enter_verify_obstruction && chrome_display_held() && recovery_records>records);
+    assert(xddx_current->state==XDDX_ACTIVE && VIAPTR(scrn)->native_vt_saved && xddx_current->fault);
+    assert(!chrome_bios_vga_free() && !chrome_display_session_parked() && chrome_display_contract_records()==contracts);
+    /* The backstop: an ACTIVE server owes no register-only unwind. */
+    assert(resident_port && chrome_port_vt_unwind(resident_port)==-16 && VIAPTR(scrn)->native_vt_saved);
+    const struct fb_device *front=chrome_display_front();
+    assert(front->present && e->generation==front->generation);
+    gen_t lease=front->generation;
+    e->cpu_safe=false;   /* model: the engine cannot be proven idle */
+    unsigned calls=chrome_bios_calls();
+    int error=0;
+    unsigned state=chrome_display_watchdog(200,&error);
+    if (state!=CIUKI_DISPLAY_RECOVERY_BLOCKED || chrome_display_frame_notices()!=notices+1 || chrome_bios_calls()!=calls)
+        fprintf(stderr,"r8f1 latch state=%u error=%d notices=%u bios=%u texts=%u failures=%u cpu_safe=%u\n",state,error,
+            chrome_display_frame_notices()-notices,chrome_bios_calls()-calls,chrome_display_text_calls()-texts,
+            chrome_display_abandon_failures(),e->cpu_safe);
+    assert(state==CIUKI_DISPLAY_RECOVERY_BLOCKED && chrome_display_frame_notices()==notices+1);
+    assert(chrome_bios_calls()==calls && !chrome_bios_video_quarantined() && chrome_display_text_calls()==texts);
+    assert(chrome_display_text_refusals()==refusals && chrome_display_contract_records()==contracts);
+    assert(chrome_display_held() && front->present && front->generation==lease && !chrome_bios_vga_free());
+    /* Healed: the pin is gone and the recovery's copy test passes (its
+     * decoder storage reads idle, as the other canonical recoveries). */
+    uc_replay_park_obstruction(0);recovery_skip_copy=false;
+    xvmc_storage_model=true;xvmc_mpeg_status=0x204;xvmc_hqv_status=0;
+    int retried=chrome_display_retry(fb);
+    xvmc_storage_model=false;
+    if (retried || chrome_display_held() || e->quarantined)
+        fprintf(stderr,"r8f1 heal retry=%d held=%u fault=%s cpu_safe=%u quarantined=%u\n",retried,chrome_display_held(),
+            xddx_current && xddx_current->fault ? xddx_current->fault : "none",e->cpu_safe,e->quarantined);
+    assert(!retried && !chrome_display_held());
+    assert(chrome_display_watchdog(0,&error)==CIUKI_DISPLAY_RECOVERY_NORMAL && !error);
+    assert(fb->generation==lease && e->generation==lease && !e->session_away && e->cpu_safe && !e->quarantined);
+    assert(chrome_bios_calls()==calls && !chrome_bios_video_quarantined() && xddx_current->state==XDDX_ACTIVE);
+    chrome_display_repaint();
+    assert(!chrome_display_text_refusals());
+    puts("chromerec r8 finding 1: VIA EnterVT completed and its DRI1 ENTER_VERIFY failed (pinned page) with a failing recovery: entered (-EALREADY), leases held, no contract record, the unwind's backstop refuses the ACTIVE server, the frame notice at the latch (BLOCKED, no BIOS call), F5 NORMAL once healed PASS");
 }
 #endif
 static bool retired_idle(int h,gen_t generation)
@@ -976,6 +1058,7 @@ int main(int argc,char **argv)
             if (getenv("CHROME_HELD_P10")) {   /* fx-chromerec Part 10 */
                 held_text_partial(&e,&fb);held_notice_entered(&e,&fb);
                 held_unwind_fault(&e,&fb);held_enter_reenter(&e,&fb);
+                held_entered_verify(&e,&fb);   /* fx-chromerec Part 11 */
             }
             if (stale_teardown) stale_teardown_abandon(&e,&fb);
             else
@@ -1011,6 +1094,20 @@ int main(int argc,char **argv)
             if (stale_teardown) {
                 destroy_error=-EIO;
                 unsigned destroys=destroy_refusals;
+                /* fx-chromerec Part 11 (review r8 finding 4): while the
+                 * A0000h window's release keeps being refused, every
+                 * retried stop fails the same way; the refused release is
+                 * logged once, when its result changes. */
+                window_release_refusal=true;
+                unsigned releases=teardown_release_records,windows=window_release_refusals;
+                for (unsigned i=0;i<3;i++) {
+                    int kept=uc_ddx_stop(&e);
+                    assert(kept==-EIO && e.session_away && e.quarantined && e.cpu_safe && !chrome_bios_vga_free());
+                }
+                assert(destroy_refusals==destroys+3 && window_release_refusals==windows+3);
+                assert(teardown_release_records==releases+1);
+                window_release_refusal=false;destroys=destroy_refusals;
+                puts("chromerec r8 finding 4: a refused legacy release of the contained VIA lifetime's failed teardown is logged once across three retried stops PASS");
                 int failed=uc_ddx_stop(&e);
                 assert(failed==-EIO && destroy_refusals==destroys+1 && e.session_away && e.quarantined && e.cpu_safe);
                 assert(chrome_bios_vga_free() && binding && e.drm && xddx_current);
@@ -1073,6 +1170,9 @@ int main(int argc,char **argv)
     assert(!registry_release(fb.handle,fb.generation));
     assert(active_claims()==baseline);
 #ifdef CHROME_DOS_BROKER
+    /* fx-chromerec Part 11 (review r8 finding 3): no firmware text call was
+     * refused anywhere in this run (display_test.c also checks it at exit). */
+    assert(!chrome_display_text_refusals());
     chrome_bios_finish();
     chrome_display_finish();
     assert(paused_unlocks);

@@ -12,8 +12,12 @@
  * the refused EnterVT programmed the mode, before the unwind). */
 static uint8_t logged_seq[256],logged_crtc[256];
 static unsigned recovery_records;
+/* fx-chromerec Part 11 (review r8 finding 4): refused legacy releases of a
+ * failed away teardown, logged only when the result changes. */
+static unsigned teardown_release_records;
 void klog(const char *format,...)
 {
+    if (strstr(format,"teardown_legacy_release error=")) teardown_release_records++;
     if (strstr(format,"recovery=")) {
         memcpy(logged_seq,seq,sizeof(seq));memcpy(logged_crtc,crtc,sizeof(crtc));recovery_records++;
         va_list ap;va_start(ap,format);vfprintf(stderr,format,ap);va_end(ap);fputc('\n',stderr);

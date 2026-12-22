@@ -37,12 +37,17 @@ bool fbdev_session_committed(void);
  *   the committed frame (fbdev_session_notice). Every other error is a
  *   pre-entry failure under the parked-again contract above.
  * - Finding 7: after a failed return the firmware gate requires the legacy
- *   half only. The display registers are restored by the register-only
- *   unwind; the engine may still be unproven (Part 8 lead decision 2), so
- *   the text step can run beside an engine whose in-attempt recovery failed.
- *   This departs from the letter of the fx-q3vbe rule (biosvm.c: the BIOS
- *   finds the chip as its stop left it) only for the engine; the registers
- *   the video BIOS polls are the ones the unwind restored. */
+ *   half only. The register-only unwind restores the display registers of
+ *   a server that is still AWAY (its EnterVT refused, or never ran). A
+ *   server that EnterVT left ACTIVE is entered even when a later step of the
+ *   return failed (DRI1 verify, colormap): the driver reports -EALREADY and
+ *   never unwinds it (fx-chromerec Part 11, review r8 finding 1), so the
+ *   video BIOS never runs beside registers EnterVT programmed. The engine
+ *   may still be unproven (Part 8 lead decision 2), so the text step can
+ *   run beside an engine whose in-attempt recovery failed. This departs
+ *   from the letter of the fx-q3vbe rule (biosvm.c: the BIOS finds the chip
+ *   as its stop left it) only for the engine; the registers the video BIOS
+ *   polls are the ones the unwind restored. */
 int fbdev_session_resume(void);
 /* Ordinary owner stop of a retained lifetime, followed by CPU publication.
  * Unsafe or transient stop failures retain the transaction for retry. */

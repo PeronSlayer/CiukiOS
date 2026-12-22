@@ -326,9 +326,13 @@ int chrome_port_vt_unwind(struct chrome_port *p)
     if (server != xddx_current || !screen || !screen->scrn || !screen->scrn->driverPrivate) return -16;
     ScrnInfoPtr scrn = screen->scrn;
     VIAPtr via = VIAPTR(scrn);
-    if (server->state != XDDX_AWAY || !via->native_vt_saved) return 0;   /* nothing owed */
-    if (server->recovering || server->fault_hold || server->event_dispatch ||
-        server->framebuffer_owner || server->mapping_callbacks) return -16;
+    /* fx-chromerec Part 11 (review r8 finding 1): "nothing owed" only when
+     * no snapshot is owed. A server that is not AWAY (EnterVT completed and
+     * left it ACTIVE) keeps Part 9's refusal: its registers are an entered
+     * device's, and the full VIALeaveVT is not register-only. */
+    if (!via->native_vt_saved) return 0;   /* nothing owed */
+    if (server->state != XDDX_AWAY || server->recovering || server->fault_hold ||
+        server->event_dispatch || server->framebuffer_owner || server->mapping_callbacks) return -16;
     xf86CrtcConfigPtr config = XF86_CRTC_CONFIG_PTR(scrn);
     const char *earlier = server->fault;
     server->fault = NULL; server->recovering = true; via->native_vt_entering = TRUE;

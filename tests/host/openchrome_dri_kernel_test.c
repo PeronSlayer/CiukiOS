@@ -44,8 +44,16 @@ void chrome_mesa_lost_end(void);
 void chrome_mesa_prepare_loss(void);
 #endif
 static unsigned park_obstruction;
+/* fx-chromerec Part 11 (review r8 finding 1): one DRI1 ENTER_VERIFY after a
+ * completed EnterVT meets a pinned page (via_drm/ddx.c: -5), as a hang that
+ * outlived the DOS session leaves it. The pin stays until the row clears it
+ * (uc_replay_park_obstruction(0)); it also defeats uc_via_cpu_idle. */
+static bool enter_verify_obstruction;
 static int checked_vt(void *ctx,unsigned event)
 {
+    if (event==XDDX_DRI1_ENTER_VERIFY && enter_verify_obstruction) {
+        enter_verify_obstruction=false;uc_replay_park_obstruction(1);
+    }
     unsigned obstruction=event==XDDX_DRI1_LEAVE_COMMIT ? park_obstruction : 0;
     if (obstruction) {park_obstruction=0;uc_replay_park_obstruction(obstruction);}
     int error=uc_via_master_ddx_vt(ctx,event);
@@ -124,9 +132,12 @@ static int module_start(struct uc_engine *e,uint32_t first,uint32_t bytes)
 static int module_stop(struct uc_engine *e)
 { return e==bound_engine && binding?0:-EBUSY; }
 static int native_row_error;
+/* fx-chromerec Part 11: the owner's port, for a direct call of the unwind's
+ * backstop (chrome_port_vt_unwind on an entered server). */
+static struct chrome_port *resident_port;
 int __real_chrome_port_resident_rows(struct chrome_port *,unsigned);
 int __wrap_chrome_port_resident_rows(struct chrome_port *p,unsigned rows)
-{ return native_row_error ? native_row_error : __real_chrome_port_resident_rows(p,rows); }
+{ resident_port=p;return native_row_error ? native_row_error : __real_chrome_port_resident_rows(p,rows); }
 static void retained_vt_leave(void)
 {
     struct xddx *server=xddx_current;

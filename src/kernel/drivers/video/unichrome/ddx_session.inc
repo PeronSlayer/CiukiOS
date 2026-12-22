@@ -23,6 +23,7 @@ static struct {
     bool vt_unwound;   /* fx-chromerec Part 9: EnterVT's registers were restored */
     bool teardown_storage, teardown_access;
     bool teardown_legacy_free; /* fx-chromerec Part 10: legacy leases given back after teardown */
+    int teardown_release_logged; /* fx-chromerec Part 11: last logged release result */
     bool access_held[RESOURCES];
     int cpu_claim;
     gen_t cpu_generation;
@@ -396,7 +397,12 @@ static int session_teardown_release(void)
     /* Also after a refused release: the leases it did give back are taken
      * again by the next teardown (session_access is idempotent). */
     if (retained.teardown_access) retained.teardown_legacy_free=true;
-    if (e) klog("[display] driver=unichrome teardown_legacy_release error=%d",e);
+    /* fx-chromerec Part 11 (review r8 finding 4): the watchdog retries the
+     * contained stop every 0.8-1.6 s; log a refused release only when its
+     * result changes. */
+    if (e && e!=retained.teardown_release_logged)
+        klog("[display] driver=unichrome teardown_legacy_release error=%d",e);
+    retained.teardown_release_logged=e;
     return e;
 }
 static int session_return_unwind(void)
@@ -554,6 +560,21 @@ static int session_return(struct uc_engine *s,const struct fb_device *next)
         e=chrome_port_enter(port,&layout,&mode);
         bool enter_completed=!e;
         if (e && chrome_port_fault(port)) e=recover_owned(s,true);
+        /* fx-chromerec Part 11 (review r8 finding 1): EnterVT ran (vtSema,
+         * ACTIVE) and a later xddx_enter step failed: its DRI1 ENTER_VERIFY
+         * (a hang that outlived the DOS session: lost, ring down, pinned
+         * pages, staging buffers) or the colormap step. A failed recovery
+         * restores that ACTIVE state (xddx_recover's previous_state). The
+         * device is entered, not refused before EnterVT: X.Org 1.7.7 marks
+         * the screen vtSema before EnterVT (xf86Events.c:546-549) and its
+         * abort path then runs the full LeaveVT (xf86Init.c:1238-1251),
+         * whose DRI block waits on the engine (viaAccelSync, upstream
+         * via_driver.c:362-377). So the leases stay, display_session
+         * reports -EALREADY and the latch draws the frame notice on the
+         * display mode EnterVT programmed; no register-only unwind, no
+         * firmware beside native registers and an unproven engine. */
+        struct chrome_info vt;
+        if (e && !chrome_port_info(port,&vt) && vt.state==XDDX_ACTIVE) retained.entered=true;
         if (!e) retained.entered=true;
         /* fx-chromerec Part 10 (review r7 finding 6): a refused EnterVT may
          * have stopped while saving or inside xf86SetDesiredModes, so the

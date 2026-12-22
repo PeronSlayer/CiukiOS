@@ -1,5 +1,147 @@
 # VIA recovery and retained-client handback
 
+## Part 11 research contract and verification (review r8)
+
+Clock read before this entry: `2026-12-22T18:33:28+01:00`.
+Review r8 (`build/codex/evidence/chromerec-review-r8.md`) accepted the five
+Part 10 decisions and the Italian screen, and found one Medium regression,
+one Medium that is not a Part 10 defect, and three Lows. Directive Part 11
+(lead, 2026-12-22 18:10): apply the review's exact fixes; no code change for
+the `test_vesa_ddx` failure in this lane.
+
+Primary sources checked:
+
+- X.Org 1.7.7, the release tarball pinned in
+  `third_party/xorg-server-headers/xorg-server-1.7.7.tar.bz2`.
+  `hw/xfree86/common/xf86Events.c:546-549` `xf86VTSwitch` sets
+  `vtSema = TRUE` before it calls `EnterVT`. `hw/xfree86/common/xf86Init.c:1238-1251`
+  `AbortDDX` runs `LeaveVT` for every screen whose `vtSema` is set. A screen
+  whose EnterVT has run is therefore treated as entered, and its way out is
+  the full LeaveVT, not a register-only restore.
+- OpenChrome 0.6.0, the pristine copy in
+  `third_party/xf86-video-openchrome-0.6.0/upstream/src/via_driver.c`.
+  `VIAEnterVT_internal` (`:302-343`) saves every CRTC and output, then
+  programs the mode. `VIALeaveVT` (`:352-397`) starts with its DRI block
+  (`:362-377`: `DRILock`, `ctxOwner = ~0`, `viaAccelSync`, ring cleanup,
+  offscreen save, VQ disable), which waits on the engine. Only its tail
+  (`:379-395`: video save, output and CRTC restore) is register-only. That
+  tail is what `chrome_port_vt_unwind` runs (Part 9), and it is correct only
+  for a server whose EnterVT was refused (still AWAY).
+- CiukiOS: `xddx_enter` (`server.c`) sets `vtSema` and `XDDX_ACTIVE` after
+  EnterVT returns TRUE, loads the colormap, then runs DRI1 `ENTER_VERIFY`
+  for a deferred DOS return. That step fails with -5 on a lost device, a
+  dead ring, pinned pages or staging buffers (`via_drm/ddx.c`). The server
+  stays ACTIVE with `dri1_vt_commit_failed`. A failed in-attempt recovery
+  restores that ACTIVE state (`xddx_recover`, `previous_state`).
+  `fbdev_firmware_ready` has no VIA state guard, and `biosvm.c`
+  `claim_video` quarantines the BIOS video family on a BIOS poll timeout
+  (fx-q3vbe).
+- `test_vesa_ddx.py:50-68` (`test_pristine_upstream_and_generated_views`):
+  every `xddx/gen` view's second line must carry `Patches applied:`, and
+  documented ids match `[A-Z]\d+` only. `git ls-tree` shows that
+  `xddx/gen/dri_native.c.inc` and `xddx/gen/drm_legacy.c.inc` are absent at
+  the branch base `1c6761f7e` and present from `b5757d24c` (the merge of
+  wt/chromeops) on.
+
+Implementation (by finding):
+
+1. Medium 1 (all four items).
+   - `ddx_session.inc` `session_return`, after the in-attempt recovery: a
+     server that EnterVT left `XDDX_ACTIVE` (`chrome_port_info`) is entered
+     (`retained.entered`) even when a later `xddx_enter` step failed.
+     `display_session` then reports -EALREADY. The legacy leases stay, no
+     `session_contract` record is written, and the latch draws the frame
+     notice on the mode EnterVT programmed. No register-only unwind and no
+     BIOS call happen beside native registers and an unproven engine.
+   - `chrome_port.c` `chrome_port_vt_unwind`, as a backstop: it returns
+     "nothing owed" only when no snapshot is owed (`!native_vt_saved`). A
+     server that is not AWAY gets Part 9's -16 again.
+   - The Low 7 sentence is corrected in `display_session.h` and in item 7
+     of the Part 10 entry below.
+   - New row `held_entered_verify` in `CHROME_HELD_P10`
+     (`openchrome_wgl_kernel_test.c`). A one-shot `ENTER_VERIFY` obstruction
+     in the DRI fixture's `checked_vt` adds a pinned page
+     (`uc_replay_park_obstruction(1)`). The hang model
+     (`uc_replay_recovery_hang(true)`, the recovery's copy test skipped) and
+     `e->cpu_safe=false` complete the setup. The row asserts:
+     - `chrome_display_end` returns -EALREADY, the in-attempt recovery ran,
+       and the server is ACTIVE with `native_vt_saved` and its fault;
+     - the leases are held (`!chrome_bios_vga_free()`), the session is not
+       parked, and no contract record was written;
+     - the backstop refuses the ACTIVE server
+       (`chrome_port_vt_unwind(...)==-16`);
+     - at the latch: BLOCKED, one frame notice, no BIOS call, no text call
+       and no refusal;
+     - once the pin and the engine are healed, F5 gives NORMAL on the same
+       lease with no BIOS call.
+2. Medium 2 (`test_vesa_ddx`). No code change in this lane (lead
+   decision). The failure is not pre-existing at the branch base: it is
+   introduced on this lineage by `b5757d24c` and resolved by the fx-vialand
+   landing, which retires both views and updates `test_vesa_ddx.py`. The
+   wording in this document (Parts 9 and 10) and in the report is
+   corrected. The xddx generators and `test_vesa_ddx.py` are untouched.
+3. Low 3. The `display_test.c` firmware stub keeps counting refusals
+   (Low 8). A constructor registers an `atexit` check that fails the binary
+   when any text call was refused (`display_test: N firmware text call(s)
+   refused while firmware was not admitted`). This covers the last row of
+   every includer and the VIA composition, which never calls `fixture()`.
+   The VIA test asserts `!chrome_display_text_refusals()` at the end of every
+   `held_*` row and of `main`, and `held_text_window`'s latch assertion now
+   includes `chrome_display_frame_notices()==notices+1`.
+4. Low 4. The `display.c` held-text guard logs
+   `fullscreen_restore step=held-text legacy=held` only when its result
+   changes. The last logged result is `held_legacy_logged`, and 0 means the
+   guard did not stop the return. VIA logs `teardown_legacy_release` only
+   when a refused release's result changes (`teardown_release_logged`, kept
+   with the retained session). Both klog format strings are unchanged, so
+   the log schema does not change.
+5. Low 5. `docs/design/localization.md` gets one item under "Kernel, boot,
+   serial and log messages are not marked". It says the recovery screens
+   are translated in `src/kernel/core/recovery_text.h`, and why (no kernel
+   catalog or domain, no disk access during a recovery). It gives the
+   Latin-1/CP437 rules, the language selection, the test that locks the
+   cells and the glossary/catalog term.
+
+### Part 11 host verification (2026-12-22T19:20:31+01:00)
+
+- Source state B: the SHA-256 of `git diff --binary -- src tests sdk
+  scripts third_party apps config` is
+  `c18be5d5f17fe82018e711314b0417765adfe530a65374b308135315b766ca39`.
+  Every row and every control ran on B.
+- Scope (directive speed rule): the rows that compile or run what Part 11
+  touched. These are:
+  - the OpenChrome module, `test_accellost`;
+  - every row that compiles `display_test.c` or `display.c`: the presenter
+    rows, `display-modes`, eight `test_modeseam` rows, `kmod`, `nv2d`,
+    `edid`, `vesa-ddx`, `display-fallback`, `sis-ddx`, `render-common`,
+    `render-recovery`;
+  - the kernel-flag compiles;
+  - the schema, view and l10n checks;
+  - the record audit and `git diff --check`.
+
+  28 of 29 rows exit 0. The other row is `vesa-ddx` (7 of 8 pass), the
+  lineage failure of review r8 finding 2, left to the fx-vialand landing.
+- The new row `held_entered_verify` passes in the OpenChrome module, and the
+  two Low 4 rows pass in the OpenChrome and session suites.
+- Controls, 8 of 8 as expected, no compiler error, fingerprint B after
+  each:
+  - `f1-entered`, the review's control (Part 10 unwind key plus no ACTIVE
+    classification), fails in the new row. Its diagnostic shows the hazard:
+    the leases are released while `native_vt_saved` is set, and the latch
+    makes 2 BIOS calls and 1 text call (TEXT).
+  - `f1-classify` fails at -EALREADY. With the backstop alone the leases are
+    held and the latch gives BLOCKED with the frame notice, but it writes a
+    false `session_contract` record.
+  - `f1-backstop` fails at the direct backstop assertion.
+  - The Low 3 regression probe fails at `held_text_window`'s new assertion.
+  - The exit probe fails the binary at exit. Without the exit check, the
+    same probe passes: that was the gap.
+  - Both Low 4 controls fail at their record counts.
+- Native-layout gate: 93 unclassified lines and 2 stale entries, none on a
+  line Part 11 added. The one Part 11 comment that tripped it was reworded.
+- The host models do not prove a real engine hang, physical pixels or the
+  VIA BIOS's behaviour.
+
 ## Part 10 research contract and verification (review r7)
 
 Clock read before this entry: `2026-12-22T13:15:21+01:00`.
@@ -108,7 +250,10 @@ Implementation (by finding):
    screen-saver step `xddx_enter` runs after EnterVT (CMapEnterVT,
    xf86VTSwitch); it is a no-op for a kept screen.
 7. Low (record, no code). After a failed return the firmware gate requires
-   the legacy half only; the display registers are restored by the unwind;
+   the legacy half only; the unwind restores the display registers of a
+   server that is still AWAY (its EnterVT refused or never ran); a server
+   that EnterVT left ACTIVE is entered and never unwound (corrected by Part
+   11, review r8 finding 1: Part 10's key unwound it as "nothing owed");
    the engine may still be unproven (Part 8 decision 2). This departs from
    the letter of the fx-q3vbe rule (`biosvm.c`); it is written in
    `display_session.h`.
@@ -173,8 +318,13 @@ Recovery language (owner decision 2026-12-22):
     checked only with the real fonts (the pixel comparison runs in both);
     it passes on B.
   - `vesa-ddx`: 7 of 8 pass; `test_pristine_upstream_and_generated_views`
-    is the known failure in fx-chromeops' `xddx/gen` views (Part 9 entry).
-    Part 10 leaves those files unchanged.
+    fails. Corrected by Part 11 (review r8 finding 2): this is not a
+    pre-existing failure at the branch base `1c6761f7e`, where the test
+    passes. It is introduced on this lineage by `b5757d24c` (the merge of
+    wt/chromeops), which adds `xddx/gen/dri_native.c.inc` and
+    `xddx/gen/drm_legacy.c.inc` without a namespace header line and the
+    DN1/MC1-MC4 ids the test does not match; it is resolved by the
+    fx-vialand landing. Part 10 leaves those files unchanged.
 - Found by the matrix and fixed before A (development runs): the second SDK
   copy `src/sdk/include/ciuki/display.h` must equal the sysroot one
   (`test_sdk_header_locations_agree`), and `display_test.c` built alone
@@ -345,8 +495,11 @@ keeps display memory (`biosvm_video_switch_timing`, D15). The fixtures'
     `test_resource_join` compiles and runs.
   - `accellost` found a second Part 4 regression (below). It passes on B.
   - `vesa-ddx`: 7 of 8 pass. The failing
-    `test_pristine_upstream_and_generated_views` is the known failure in
-    fx-chromeops' `xddx/gen` views; Part 9 leaves those files unchanged.
+    `test_pristine_upstream_and_generated_views` is not pre-existing at the
+    branch base `1c6761f7e` (corrected by Part 11, review r8 finding 2): it
+    is introduced on this lineage by `b5757d24c` (the wt/chromeops merge and
+    its `xddx/gen` views) and resolved by the fx-vialand landing; Part 9
+    leaves those files unchanged.
 - Finding 1: `test_resource_join` passes. The 105 kernel objects of
   `src/kernel/core` and `src/kernel/probes` link together with `ld.lld -r`,
   with both `registry_*` and `fixture_registry_*` present.

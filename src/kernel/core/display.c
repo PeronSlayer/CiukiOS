@@ -121,6 +121,11 @@ static bool held_text_ran, held_withdrawn, held_text_shown;
  * already showed its step does not show it twice (held_session_retry). */
 static bool held_notice_shown;
 static unsigned held_steps;
+/* fx-chromerec Part 11 (review r8 finding 4): the last result the held-text
+ * guard of display_fullscreen_end logged (0: the guard did not stop the
+ * return). The watchdog retries every 0.8-1.6 s while a legacy lease stays
+ * held, so the record is written only when its result changes. */
+static int held_legacy_logged;
 static int held_session_abandon_retry(void);   /* fx-chromerec Part 9: the watchdog's abandon-only retry */
 static uint64_t fullscreen_return_tick;
 /* T23 a79f840c: 156307 us registers, 1180 ms complete return with durable
@@ -3369,9 +3374,11 @@ int display_fullscreen_end(void)
      * step stays on screen and the watchdog retries (display_watchdog_poll);
      * the desktop returns once the leases are free. */
     if (e && held && !held_firmware_free()) {
-        klog("[display] fullscreen_restore step=held-text legacy=held result=%d",e);
+        if (e!=held_legacy_logged) klog("[display] fullscreen_restore step=held-text legacy=held result=%d",e);
+        held_legacy_logged=e;
         switching=false; return e;
     }
+    held_legacy_logged=0;
     /* Native end revokes its aliases/releases CPU access leases even after
      * readback failure. Never bypass a quarantined firmware/registry owner:
      * the mediated switch must acquire its own leases and validate the mode. */

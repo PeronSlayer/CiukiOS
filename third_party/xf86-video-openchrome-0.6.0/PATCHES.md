@@ -1345,3 +1345,28 @@ session record. A re-entered park sets `session_reopening` itself.
 
 No pristine source or generated device sequence changed. Primary sources
 and host evidence: `docs/validation/fx-chromerec.md` (Part 10).
+
+## fx-chromerec Part 11 — 2026-12-22 (review r8)
+
+Amends Part 10's unwind key. Native glue, `ciuki/chrome_port.c`:
+`chrome_port_vt_unwind` returns "nothing owed" only when no EnterVT
+snapshot is owed (`!native_vt_saved`); a server that is not `XDDX_AWAY`
+keeps Part 9's refusal (-16). Part 10 had returned "nothing owed" for a
+server EnterVT left ACTIVE, so the legacy leases were released and the
+video BIOS could run beside the registers EnterVT programmed.
+
+Native unichrome (`ddx_session.inc` `session_return`): after the in-attempt
+recovery, a server that EnterVT left `XDDX_ACTIVE` (`chrome_port_info`) is
+entered even when a later `xddx_enter` step failed (DRI1 `ENTER_VERIFY` on
+a lost device, a dead ring, pinned pages or staging buffers; the colormap
+step). `display_session` reports it as -EALREADY; no register-only unwind
+runs. Sources: X.Org 1.7.7 `xf86Events.c:546-549` (vtSema set before
+EnterVT) and `xf86Init.c:1238-1251` (`AbortDDX` runs the full LeaveVT for a
+screen with vtSema); OpenChrome 0.6.0 `upstream/src/via_driver.c:362-377`
+(VIALeaveVT's DRI block: DRILock, viaAccelSync, ring cleanup, which waits
+on the engine, unlike its register-only tail at :379-395). A refused
+legacy release of a failed away teardown is logged only when its result
+changes (`teardown_release_logged`).
+
+No pristine source or generated device sequence changed. Primary sources
+and host evidence: `docs/validation/fx-chromerec.md` (Part 11).

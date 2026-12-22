@@ -904,5 +904,20 @@
       "src/kernel/drivers/fbdev.c"
     ],
     "evidence": "docs/validation/fx-chromerec.md"
+  },
+  "fx_chromerec_part11_2026_12_22": {
+    "sources": [
+      "third_party/xorg-server-headers/xorg-server-1.7.7.tar.bz2 (hw/xfree86/common/xf86Events.c:546-549 xf86VTSwitch sets vtSema before EnterVT; hw/xfree86/common/xf86Init.c:1238-1251 AbortDDX runs LeaveVT for every screen with vtSema)",
+      "third_party/xf86-video-openchrome-0.6.0/upstream/src/via_driver.c (VIAEnterVT_internal :302-342; VIALeaveVT DRI block :362-377, register-only tail :379-395)"
+    ],
+    "review": "build/codex/evidence/chromerec-review-r8.md",
+    "amends": "fx_chromerec_part10_2026_12_22 (unwind key: nothing owed only without an owed snapshot; an ACTIVE server is entered)",
+    "adaptations": "chrome_port_vt_unwind returns 0 only when native_vt_saved is false and keeps Part 9's -16 for a server that is not XDDX_AWAY. Native unichrome session_return: after the in-attempt recovery, a server EnterVT left XDDX_ACTIVE (chrome_port_info) is entered although a later xddx_enter step (DRI1 ENTER_VERIFY, colormap) failed, so display_session reports -EALREADY and no register-only unwind or legacy release runs; a refused legacy release of a failed away teardown is logged only when its result changes. No pristine source or generated device sequence changed.",
+    "native_files": [
+      "third_party/xf86-video-openchrome-0.6.0/ciuki/chrome_port.c",
+      "src/kernel/drivers/video/unichrome/ddx_session.inc",
+      "src/kernel/drivers/video/display_session.h"
+    ],
+    "evidence": "docs/validation/fx-chromerec.md"
   }
 }

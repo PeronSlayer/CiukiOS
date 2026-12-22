@@ -72,6 +72,7 @@ static void session_fixture(void)
     session_takes_vga=session_unwinds_vga=false;
     session_leave_once=session_left=false;dos_italian=false;
     recovery_language=-1;   /* no desktop report (display.c) */
+    held_legacy_logged=0;   /* fx-chromerec Part 11: no held-text record logged yet */
 }
 static void watchdog_return(void)
 {
@@ -585,10 +586,15 @@ static void contained_legacy(void)
     unsigned firmware_switches=switches;
     unsigned texts=text_calls;
     teardown_keeps_vga=true;accel_safe=true;
+    unsigned records=held_text_records,kept_stops=accel_stops;
     for(unsigned i=0;i<20;i++) { g_ticks+=5000;display_watchdog_poll(); }
     assert(!fbdev_session_retained() && contained_acceleration==&unsafe && vga_ports_held);
     assert(fullscreen_display && recovery.state==CIUKI_DISPLAY_RECOVERY_TEXT && held_text_shown);
     assert(switches==firmware_switches && text_calls==texts && !text_refusals && !device.present);
+    /* fx-chromerec Part 11 (review r8 finding 4): the guard stopped every
+     * retry (each one retried the contained stop first), and its record was
+     * logged once, when its result changed. */
+    assert(accel_stops>=kept_stops+3 && held_text_records==records+1);
     /* The watchdog retries the contained lifetime's stop while its lease is
      * held (fbdev_contained_stop); the teardown then gives the leases back
      * and the next retry returns the desktop once. Nothing else frees them. */
@@ -601,6 +607,7 @@ static void contained_legacy(void)
     delegated_test=false;
     assert(fbdev_console_begin());fbdev_console_end();
     puts("chromerec r7 finding 4: a contained abandon whose teardown kept the legacy leases keeps the text step with no firmware call (no switch, no restore() fallback); the watchdog retries the contained stop, whose teardown gives the leases back, and the desktop returns with one switch, NORMAL PASS");
+    puts("chromerec r8 finding 4: the held-text guard's record is logged once while every watchdog retry meets the held lease PASS");
 }
 /* fx-chromerec Part 10 (owner decision 2026-12-22): the recovery text in
  * the system's UI language. The desktop reports ciuki_intl_language() with
