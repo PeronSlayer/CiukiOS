@@ -495,6 +495,21 @@ Windows 95 DDK's `PageFile_Grow_File` grows by the pages its caller asks for.
   cache of 8 MiB or more, 4 KiB clusters, no other ordered data) are stated
   in `pager.h`, and on a 2 MiB cache reservations of 2 (the cap its live
   budget would give) took 21 flushes against 12 for one reservation of 7.
+- **fx-hllows (2026-12-21).** A trim that fails, whether the idle shrink of
+  the last extent or the release after a growth that ended early, retires
+  the map but may keep part of the tail in the file (`pf_shrink` releases
+  1 MiB steps). The manager retries the trim at the published extents at
+  most once per `GROW_RETRY_MS`, measured from the failed call's
+  completion. It retries in the idle step, under the shrink's idle,
+  no-I/O and no-writeback gate, even at the minimum size, and before a
+  growth's space sample. The growth admission counts every extent as new
+  clusters, but `pf_grow` adopts a kept tail, so without the retry a
+  regrowth on a nearly full disk was refused while the file held the space.
+  A growth clears the retry only when its published extents reach the most
+  the file can hold after the failed call; one that adopts part of a longer
+  tail leaves it armed (review r1 finding 1).
+  Host evidence: `idle_trim_retry`, `release_trim_retry` and
+  `demand_trim_retry` in `pager_test.c` (`docs/validation/fx-hllows.md`).
 - **Host evidence.** `pager_test.c` `hl_load_growth` (a 192 MiB load,
   1 MiB every 50 ms plus VirtualAllocs of 48 and 40 MiB, 128 MiB of it
   beyond the low-water mark; T23 cost model per extent and per barrier): 2
@@ -578,7 +593,7 @@ since fx-hlperf3 also `added=` (extents published by this growth) and
 `result=`, and a refused growth names the extents it asked for (`count=`);
 since review r1 both carry `release=` (the trim of what a growth that ended
 early did not publish: 0 when nothing was held or the trim succeeded, an
-error when the tail stays until the next open).
+error when the tail stays until the fx-hllows retry or the next open).
 `[pager] commit-wait task=… pages= ms= extents=a->b want= result=` names each
 wait of at least 20 ms (at most 8 per 2 s). A second statistics line,
 `[pager] stats growth=total/ahead/failed grow_ms=max/last wait_ms=max unneeded=

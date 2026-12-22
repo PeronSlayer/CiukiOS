@@ -102,8 +102,11 @@ struct pager_io {
  * barrier first); review r1: an active store then calls shrink with its
  * published extents. Shrink leaves published extents alone. Even on
  * failure it may have released part of the tail, so discard retired maps
- * and call grow again before reusing those slots. With reserve NULL each
- * growth takes one extent behind its own barrier. */
+ * and call grow again before reusing those slots. fx-hllows: after a
+ * failed shrink or release an idle active store calls shrink again with
+ * the same extents, at most once per GROW_RETRY_MS, until it succeeds; a
+ * shrink to the length the file already has succeeds and changes nothing.
+ * With reserve NULL each growth takes one extent behind its own barrier. */
 struct pager_backend {
     int (*open)(void *ctx, uint32_t *existing_extents);
     int (*grow)(void *ctx, uint32_t extent, struct pager_map *out);

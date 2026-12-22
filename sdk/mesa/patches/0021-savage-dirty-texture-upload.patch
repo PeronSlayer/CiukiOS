@@ -59,7 +59,7 @@
  /* Upload a texture's images to one of the texture heaps. May have to
   * eject our own and/or other client's texture objects to make room
   * for the upload.
-@@ -1031,6 +1065,7 @@
+@@ -1031,9 +1065,15 @@
  {
     const GLint numLevels = t->base.lastLevel - t->base.firstLevel + 1;
     GLuint i;
@@ -67,7 +67,15 @@
 
     assert(t);
 
-@@ -1042,6 +1077,7 @@
++   /* fx-hllows: residency, ordering and upload in one critical section.
++    * savageFlushVertices may submit a full buffer through savageFlushCmdBuf,
++    * which takes the lock itself, so it runs first. Another context can
++    * then age out this block only before the allocation below, not after. */
++   savageFlushVertices(imesa);
+    LOCK_HARDWARE(imesa);
+    
+    /* Do we need to eject LRU texture objects?
+@@ -1042,6 +1082,7 @@
        GLint heap;
        GLuint ofs;
 
@@ -75,7 +83,7 @@
        heap = driAllocateTextureOrdered(imesa->textureHeaps, imesa->lastTexHeap,
                                         &t->base, savageHeapThrashing(imesa));
        if (heap == -1) {
-@@ -1056,6 +1092,8 @@
+@@ -1056,32 +1097,36 @@
        imesa->dirty |= SAVAGE_UPLOAD_GLOBAL; /* FIXME: really needed? */
     }
 
@@ -84,7 +92,9 @@
     /* Let the world know we've used this memory recently.
      */
     driUpdateTextureLRU( &t->base );
-@@ -1065,23 +1103,32 @@
+-   UNLOCK_HARDWARE(imesa);
+
+    if (t->base.dirty_images[0] || t->dirtySubImages) {
        if (SAVAGE_DEBUG & DEBUG_VERBOSE_TEX)
  	 fprintf(stderr, "Texture upload: |");
 
@@ -106,12 +116,6 @@
 +       * path does. No extra event or full-engine drain per upload. A new
 +       * allocation may overlap any evicted object, so flush it unconditionally. */
 +      { extern int cm_savage_pending_texture(savageContextPtr, uint32_t);
-+        savageFlushVertices(imesa);
-+        LOCK_HARDWARE(imesa);
-+        if (!t->base.memBlock) {
-+           UNLOCK_HARDWARE(imesa);
-+           return; /* Swap-out kept dirty_images set for the next validation. */
-+        }
 +        if (fresh || cm_savage_pending_texture(imesa, t->setup.physAddr))
 +           savageFlushCmdBufLocked(imesa, GL_FALSE);
 +      }
@@ -130,7 +134,7 @@
  	    savageMarkAllTiles(t, j);
  	    if (SAVAGE_DEBUG & DEBUG_VERBOSE_TEX)
  		fprintf (stderr, "*");
-@@ -1091,12 +1138,19 @@
+@@ -1091,19 +1136,26 @@
  	    else
  	       fprintf (stderr, " ");
  	 }
@@ -148,7 +152,54 @@
 
        { extern void cm_texture_update(int,uint32_t,uint32_t);
 -        cm_texture_update(imesa->driFd,t->setup.physAddr,t->base.totalSize); }
+-      UNLOCK_HARDWARE(imesa);
 +        if (full) cm_texture_update(imesa->driFd,t->setup.physAddr,t->base.totalSize); }
-       UNLOCK_HARDWARE(imesa);
        t->base.dirty_images[0] = 0;
        t->dirtySubImages = 0;
+
+       if (SAVAGE_DEBUG & DEBUG_VERBOSE_TEX)
+ 	 fprintf(stderr, "|\n");
+    }
++   UNLOCK_HARDWARE(imesa);
+ }
+
+
+@@ -1220,6 +1272,14 @@
+        savageSetTexImages(imesa, tObj);
+        savageUploadTexImages(imesa, t); 
+    }
++   /* fx-hllows: after a failed allocation (heap == -1) the object has no
++    * heap or block; upstream still read heap->heapId below. Texture in
++    * software, as r128/mga/i810 do for a non-resident object;
++    * savageUpdateTextureState clears the fallback at the next validation. */
++   if (!t->base.memBlock || !t->base.heap) {
++      FALLBACK (ctx, SAVAGE_FALLBACK_TEXTURE, GL_TRUE);
++      return;
++   }
+    
+    t->age = cm_savage_texture_frame(imesa->driFd);
+    driUpdateTextureLRU( &t->base );
+@@ -1474,6 +1534,11 @@
+        savageSetTexImages(imesa, tObj);
+        savageUploadTexImages(imesa, t);
+    }
++   /* fx-hllows: as unit 0. */
++   if (!t->base.memBlock || !t->base.heap) {
++      FALLBACK (ctx, SAVAGE_FALLBACK_TEXTURE, GL_TRUE);
++      return;
++   }
+    
+    t->age = cm_savage_texture_frame(imesa->driFd);
+    driUpdateTextureLRU( &t->base );
+@@ -1649,6 +1714,11 @@
+ 	savageSetTexImages(imesa, tObj);
+ 	savageUploadTexImages(imesa, t);
+     }
++    /* fx-hllows: as savageUpdateTex0State_s4. */
++    if (!t->base.memBlock || !t->base.heap) {
++	FALLBACK (ctx, SAVAGE_FALLBACK_TEXTURE, GL_TRUE);
++	return;
++    }
+
+     t->age = cm_savage_texture_frame(imesa->driFd);
+     driUpdateTextureLRU( &t->base );

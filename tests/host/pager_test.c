@@ -63,6 +63,10 @@ static struct {
      * = reserve + 1 MiB). map_fail: the map_fail-th map from now fails. */
     uint32_t reserve_keep, map_fail, max_reserve;
     bool reserve_fill;
+    /* review r1 finding 1: shrink_keep fails a shrink before its first
+     * step (tail unchanged); reserve_eagain makes reserve_keep's failure
+     * -PAGER_EAGAIN instead of -PAGER_ENOSPC */
+    bool shrink_keep, reserve_eagain;
     unsigned shrink_calls, releases;
     /* fx-pagergrow round 2: runs inside a growth of a new extent (what other
      * tasks do while the manager waits for the disk); a refused growth then
@@ -98,7 +102,6 @@ static int d_grow(void *ctx, uint32_t extent, struct pager_map *map)
     if (extent >= disk.extents && disk.grow_hook) disk.grow_hook();
     if (!d_transaction()) return -PAGER_ENOMEM;
     if (disk.grow_error) { if (extent >= disk.extents) g_ticks += disk.grow_ms; return disk.grow_error; }
-    if (disk.map_fail && !--disk.map_fail) return -PAGER_EIO;
     if (disk.released_tail && extent + 1 == disk.extents) {
         CHECK(disk.free_bytes >= disk.released_tail);
         disk.free_bytes -= disk.released_tail;
@@ -109,6 +112,9 @@ static int d_grow(void *ctx, uint32_t extent, struct pager_map *map)
         disk.free_bytes -= PAGER_EXTENT_BYTES; disk.extents++;
         g_ticks += disk.grow_ms + disk.extent_ms;
     }
+    /* pagefile.c pf_grow extends the file durably before it walks the
+     * chain, so a map failure of a new extent leaves it in the file. */
+    if (disk.map_fail && !--disk.map_fail) return -PAGER_EIO;
     memset(map, 0, sizeof(*map));
     if (!disk.fragment) { map->runs = 1; map->run[0] = (struct pager_run){ 0, PAGER_EXTENT_SLOTS, disk_lba(extent, 0) }; }
     else for (uint32_t r = 0; r < 4; r++)
@@ -140,7 +146,7 @@ static int d_reserve(void *ctx, uint32_t extents)
         g_ticks += reserve_ms(keep);
         disk.free_bytes -= (uint64_t)keep * PAGER_EXTENT_BYTES; disk.extents += keep;
         if (disk.reserve_fill) disk.free_bytes = disk_reserve(disk.capacity) + (1u << 20);
-        return -PAGER_ENOSPC;
+        return disk.reserve_eagain ? -PAGER_EAGAIN : -PAGER_ENOSPC;
     }
     uint64_t bytes = (uint64_t)(extents - disk.extents) * PAGER_EXTENT_BYTES;
     CHECK(extents <= PAGER_MAX_EXTENTS && disk.free_bytes >= bytes);
@@ -154,10 +160,13 @@ static int d_shrink(void *ctx, uint32_t extents)
     disk.shrink_calls++;
     if (disk.shrink_hook) disk.shrink_hook();
     if (!d_transaction()) return -PAGER_ENOMEM;
+    if (disk.shrink_keep) return -PAGER_EIO;
     if (disk.shrink_error) {
-        CHECK(extents + 1 == disk.extents && !disk.released_tail);
-        disk.released_tail = PAGER_SHRINK_STEP;
-        disk.free_bytes += disk.released_tail;
+        CHECK(extents + 1 == disk.extents);
+        if (!disk.released_tail) {
+            disk.released_tail = PAGER_SHRINK_STEP;
+            disk.free_bytes += disk.released_tail;
+        }
         return disk.shrink_error;
     }
     /* fx-hlperf3 review r1: the release after a failed growth asks for the
@@ -165,7 +174,8 @@ static int d_shrink(void *ctx, uint32_t extents)
     CHECK(extents <= disk.extents);
     if (extents == disk.extents) return 0;
     disk.releases++;
-    disk.free_bytes += (uint64_t)(disk.extents - extents) * PAGER_EXTENT_BYTES; disk.extents = extents;
+    disk.free_bytes += (uint64_t)(disk.extents - extents) * PAGER_EXTENT_BYTES - disk.released_tail;
+    disk.extents = extents; disk.released_tail = 0;
     return 0;
 }
 static int d_space(void *ctx, uint64_t *free, uint64_t *capacity)
@@ -570,7 +580,7 @@ static void io_failures(void)
     disk.shrink_error = 0;
     fill_slots(); manager(); empty_slots();
     CHECK(disk.grow_calls == grow_calls + 1 && disk.last_grow == retired && !disk.released_tail);
-    CHECK(pager.extents == extents && pager.capacity == extents * PAGER_EXTENT_SLOTS);
+    CHECK(pager.extents == extents && pager.capacity == extents * PAGER_EXTENT_SLOTS && !pager.trim_pending);
     puts("PASS fx-hlperf4 P2 failed shrink, released 1 MiB, no stale slots, fresh grow before publication");
     CHECK(!ua_map_at(&w, CIUKI_MMAP_BASE, 64 * PAGE_SIZE, 3, 3, UA_ANON, 0));
     swap_out(&w, 64);
@@ -1772,6 +1782,151 @@ static void idle_shrink_admission(void)
     puts("PASS fx-hlperf4 idle shrink: headroom + 4096 admitted immediately, inexact count and partial maximum bounded");
 }
 
+static void trim_retry_wait(void)
+{
+    CHECK(pager.shrinking && pager.extents == pager_min_extents());
+    g_ticks += 37; /* backend completion, not entry, starts the next backoff */
+}
+static void idle_trim_retry(void)
+{
+    start(128, 4096, 2048, false);
+    uint64_t free = disk.free_bytes;
+    fill_slots(); manager(); empty_slots();
+    CHECK(pager.extents == 2 && disk.free_bytes == free - PAGER_EXTENT_BYTES);
+    unsigned calls = disk.grow_calls, shrinks = disk.shrink_calls;
+    disk.shrink_error = -PAGER_EIO;
+    g_ticks += PAGER_SHRINK_IDLE_MS + 1; manager();
+    CHECK(pager.extents == pager_min_extents() && disk.extents == 2);
+    CHECK(disk.shrink_calls == shrinks + 1 && disk.released_tail == PAGER_SHRINK_STEP);
+    uint64_t after = g_ticks + GROW_RETRY_MS;
+    for (unsigned i = 1; i < GROW_RETRY_MS; i++) {
+        g_ticks++; manager();
+        CHECK(disk.shrink_calls == shrinks + 1);
+    }
+    disk.shrink_hook = trim_retry_wait;
+    g_ticks = after; manager(); /* another failure rearms from completion */
+    CHECK(disk.shrink_calls == shrinks + 2 && pager.trim_pending && !pager.shrinking);
+    CHECK(pager.trim_after == g_ticks + GROW_RETRY_MS && pager.space_at == g_ticks);
+    disk.shrink_error = 0;
+    after = pager.trim_after;
+    g_ticks = after - 1; manager(); CHECK(disk.shrink_calls == shrinks + 2);
+    g_ticks = after;
+    pager.inflight = 1; manager(); CHECK(disk.shrink_calls == shrinks + 2);
+    pager.inflight = 0;
+    pager.idle_since = g_ticks; manager(); CHECK(disk.shrink_calls == shrinks + 2);
+    g_ticks += PAGER_SHRINK_IDLE_MS; manager();
+    CHECK(disk.shrink_calls == shrinks + 3 && disk.extents == pager.extents);
+    CHECK(disk.free_bytes == free && !disk.released_tail && disk.grow_calls == calls);
+    CHECK(!pager.trim_pending && !pager.shrinking && pager.space_at == g_ticks && pager.space_known);
+    disk.shrink_hook = NULL;
+    g_ticks += GROW_RETRY_MS; manager(); CHECK(disk.shrink_calls == shrinks + 3);
+    fill_slots(); manager(); empty_slots();
+    CHECK(disk.grow_calls == calls + 1 && disk.extents == 2 && pager.extents == 2);
+    CHECK(disk.free_bytes == free - PAGER_EXTENT_BYTES && ledger_reconcile());
+    puts("PASS fx-hllows failed trim at minimum: bounded completion-based retries, idle/no-I/O gate, tail released and space sampled before growth");
+}
+
+/* fx-hllows: the same tail after a growth whose release failed. The map of
+ * the new extent fails after pf_grow extended the file, the release trim
+ * fails too, and the store is at its minimum, so shrink_one cannot trim
+ * it. The idle retry releases it before the next growth is admitted. */
+static void release_trim_retry(void)
+{
+    start(128, 4096, 2048, false);
+    CHECK(pager.extents == pager_min_extents() && disk.extents == pager.extents && !pager.trim_pending);
+    uint64_t free = disk.free_bytes, failures = pager.stats.grow_failures;
+    unsigned calls = disk.grow_calls, shrinks = disk.shrink_calls;
+    disk.map_fail = 1; disk.shrink_error = -PAGER_EIO;
+    fill_slots(); manager();
+    CHECK(!disk.map_fail && disk.grow_calls == calls + 1 && disk.shrink_calls == shrinks + 1);
+    CHECK(pager.extents == pager_min_extents() && disk.extents == pager.extents + 1);
+    CHECK(disk.released_tail == PAGER_SHRINK_STEP && disk.free_bytes == free - PAGER_EXTENT_BYTES + PAGER_SHRINK_STEP);
+    CHECK(pager.grow_blocked && pager.stats.grow_failures == failures + 1);
+    uint64_t after = g_ticks + GROW_RETRY_MS; /* from the failed release's completion */
+    empty_slots(); disk.shrink_error = 0;
+    /* No growth is due: the retry is the only path that can release it. */
+    for (uint64_t t = g_ticks + 1000; t < after; t += 1000) {
+        g_ticks = t; manager();
+        CHECK(disk.shrink_calls == shrinks + 1 && disk.grow_calls == calls + 1);
+    }
+    g_ticks = after; manager();
+    printf("TRACE fx-hllows release retry at +%u ms: shrink calls=%u file extents=%u published=%u tail_mib=%llu\n",
+           GROW_RETRY_MS, disk.shrink_calls - shrinks, disk.extents, pager.extents,
+           (unsigned long long)((free - disk.free_bytes) >> 20));
+    CHECK(disk.shrink_calls == shrinks + 2 && disk.grow_calls == calls + 1);
+    CHECK(disk.extents == pager.extents && disk.free_bytes == free && !disk.released_tail);
+    CHECK(!pager.trim_pending && !pager.shrinking && pager.space_at == g_ticks);
+    g_ticks += GROW_RETRY_MS; manager(); CHECK(disk.shrink_calls == shrinks + 2);
+    fill_slots(); manager(); empty_slots();
+    CHECK(disk.grow_calls == calls + 2 && pager.extents == pager_min_extents() + 1 && disk.extents == pager.extents);
+    CHECK(disk.free_bytes == free - PAGER_EXTENT_BYTES && !pager.trim_pending && ledger_reconcile());
+    puts("PASS fx-hllows failed release after a failed growth at the minimum: retried after GROW_RETRY_MS, tail "
+         "released before the next growth");
+}
+
+/* fx-hllows: demand comes back before the idle retry on a nearly full
+ * volume. The admission charges a whole extent although the growth would
+ * adopt the kept tail; without a retry before it every growth is refused
+ * and the idle retry never runs while demand lasts. */
+/* review r1 finding 1 (lead, 2026-12-22): a failed multi-extent reservation
+ * and a failed release leave three held extents; an urgent growth adopts
+ * one of them and must keep the retry armed, so the rest is trimmed or
+ * adopted later instead of staying held until the next boot */
+static void partial_release_retry(void)
+{
+    start(512, 61440, 59187, false);
+    uint32_t charged = (uint32_t)(ledger_commit_headroom() + 5 * PAGER_EXTENT_SLOTS - 100);
+    CHECK(ledger_commit(MM_USER_SHARED, charged)); first_extent();
+    disk.free_bytes = disk_reserve(disk.capacity) + 8ull * PAGER_EXTENT_BYTES;
+    uint32_t extents = pager.extents;
+    disk.reserve_keep = 3; disk.reserve_eagain = disk.shrink_keep = true;
+    g_ticks += 1000; manager();
+    CHECK(pager.extents == extents && disk.extents == extents + 3 && pager.trim_pending);
+    disk.reserve_eagain = disk.shrink_keep = false;
+    ledger_promise(MM_USER_SHARED, 0, -(int32_t)charged);
+    fill_slots(); g_ticks += 1000; manager();
+    CHECK(pager.extents == extents + 1 && disk.extents == extents + 3 && pager.trim_pending);
+    disk.free_bytes = disk_reserve(disk.capacity) + 2ull * PAGER_SHRINK_STEP; /* another writer fills the volume */
+    unsigned shrinks = disk.shrink_calls; pager.space_at = 0;
+    for (unsigned i = 0; i < 4 * GROW_RETRY_MS / 1000; i++) { fill_slots(); g_ticks += 1000; manager(); }
+    CHECK(disk.shrink_calls == shrinks + 1 && pager.extents == extents + 3 && disk.extents == pager.extents);
+    CHECK(!pager.trim_pending);
+    empty_slots(); CHECK(ledger_reconcile());
+}
+static void demand_trim_retry(void)
+{
+    start(128, 4096, 2048, false);
+    fill_slots(); manager(); empty_slots();
+    CHECK(pager.extents == 2);
+    disk.shrink_error = -PAGER_EIO;
+    g_ticks += PAGER_SHRINK_IDLE_MS + 1; manager();
+    CHECK(pager.extents == pager_min_extents() && disk.extents == 2 && disk.released_tail == PAGER_SHRINK_STEP);
+    uint64_t failed = g_ticks;
+    disk.shrink_error = 0;
+    disk.free_bytes = disk_reserve(disk.capacity) + 2ull * PAGER_SHRINK_STEP; /* adoption needs one step */
+    unsigned grows = disk.grow_calls, shrinks = disk.shrink_calls;
+    uint64_t refusals = pager.stats.grow_failures, released = 0, grown = 0;
+    g_ticks = failed + 1000; fill_slots();
+    for (uint64_t t = failed + 1000; t <= failed + 4 * (uint64_t)GROW_RETRY_MS; t += 1000) {
+        g_ticks = t; manager();
+        if (!released && disk.extents == pager.extents) released = t - failed;
+        if (!grown && pager.extents == 2) grown = t - failed;
+    }
+    printf("TRACE fx-hllows demand before the idle retry: refusals=%llu tail released at +%llu ms, grown at +%llu ms, "
+           "trim calls=%u grow calls=%u\n", (unsigned long long)(pager.stats.grow_failures - refusals),
+           (unsigned long long)released, (unsigned long long)grown, disk.shrink_calls - shrinks, disk.grow_calls - grows);
+    /* One refusal inside the backoff, then the first growth after it
+     * releases the tail and is admitted on the space it freed. */
+    CHECK(released && grown == released && released <= GROW_RETRY_MS + 1000);
+    CHECK(pager.stats.grow_failures == refusals + 1 && disk.shrink_calls == shrinks + 1);
+    CHECK(disk.grow_calls == grows + 1 && disk.extents == 2 && !disk.released_tail && !pager.trim_pending);
+    CHECK(disk.free_bytes == disk_reserve(disk.capacity) + 2ull * PAGER_SHRINK_STEP + PAGER_EXTENT_BYTES -
+                             PAGER_SHRINK_STEP - PAGER_EXTENT_BYTES);
+    empty_slots(); CHECK(ledger_reconcile());
+    puts("PASS fx-hllows failed trim at minimum, demand before the idle retry: one refusal inside the backoff, then the "
+         "tail is released before the growth's admission");
+}
+
 int main(void)
 {
     setvbuf(stdout, 0, _IOLBF, 0);
@@ -1782,7 +1937,7 @@ int main(void)
     keep_maxima(); commit_batch(); boot187_shape(); commit_ceiling(); commit_growable(); commit_growable_counting();
     hl_load_growth(); multi_extent_rules(); partial_reservation(); bound_sample_one_extent();
     large_deficit(); exhausted_zones(); reservation_race(); backend_retry(); committed_fault_wait();
-    idle_prewrite_margin(); idle_shrink_admission();
+    idle_prewrite_margin(); idle_shrink_admission(); idle_trim_retry(); release_trim_retry(); demand_trim_retry(); partial_release_retry();
     shutdown_during_growth();
     CHECK(worst_out_us < 1000 && worst_in_us < 1000 && worst_slice_us < 1000);
     printf("PASS M4 pager checks=%u max_out_step_us=%u max_in_us=%u max_prewrite_slice_us=%u (host ASan CPU, I/O wait excluded)\n",
