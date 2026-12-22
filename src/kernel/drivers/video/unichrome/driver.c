@@ -295,19 +295,19 @@ static int stop_adapter(void *ctx)
     }
     return err;
 }
-static const struct accel_ops *start(const struct fb_device *fb, struct vfs *vfs)
+/* Activation after eligibility, the boot attempt marker and the UMA size:
+ * the register BAR claim and map, the complete DDX, the pixel probe and the
+ * resident heap. fx-chromefin part 14: a separate function so that the
+ * end-to-end host test (8 MiB VRAM model; uma_size decodes 16-64 MiB) runs
+ * this production activation, resident heap and stop_adapter unchanged. */
+static const struct accel_ops *activate(const struct fb_device *fb, const struct pci_func *p, uint32_t size)
 {
-    (void)vfs; /* Marker I/O is exclusively in the worker hooks. */
-    if (!eligible(fb) || !marker_persisted || marker_retained || registers) return 0;
-    const struct pci_func *p=owner_of(fb);
-    if (!p) return 0;
     uint32_t base=p->bar[1]&~15u;
     register_claim=claim(base,UC_MMIO_BYTES,"unichrome",&register_gen);
     if (register_claim<0) { decision="register_claim_failed"; return 0; }
     if (!register_window) register_window=vmm_reserve_mmio(UC_MMIO_BYTES);
     registers=register_window ? vmm_replace_mmio(register_window,UC_MMIO_BYTES,base,UC_MMIO_BYTES) : 0;
     if (!registers) { release_resources(); decision="register_map_failed"; return 0; }
-    uint32_t size=uma_size(p);
     measured_vram=size;
     int err=uc_ddx_start(&engine,p,fb,&native_io,registers,size);
     engine_stop=engine.ops.stop;
@@ -332,6 +332,16 @@ static const struct accel_ops *start(const struct fb_device *fb, struct vfs *vfs
     engine.ops.resident_release=resident_release;
     decision="none";
     return &engine.ops;
+}
+static const struct accel_ops *start(const struct fb_device *fb, struct vfs *vfs)
+{
+    (void)vfs; /* Marker I/O is exclusively in the worker hooks. */
+    if (!eligible(fb) || !marker_persisted || marker_retained || registers) return 0;
+    const struct pci_func *p=owner_of(fb);
+    if (!p) return 0;
+    /* A configuration-space read only; the order against the register
+     * claim is not observable (an unknown size refuses in uc_ddx_start). */
+    return activate(fb,p,uma_size(p));
 }
 static const struct accel_ops *fallback(void)
 {

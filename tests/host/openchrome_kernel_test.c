@@ -103,7 +103,16 @@ int registry_quarantine(int h,gen_t g)
 void *vmm_reserve_mmio(uint32_t n){reserved_windows++;return malloc(n);}
 void vmm_release_mmio(void *p,uint32_t n){(void)n;assert(reserved_windows);reserved_windows--;free(p);}
 void *vmm_replace_mmio(void *p,uint32_t capacity,uint32_t at,uint32_t n)
-{ (void)at;assert(p && n<=capacity);if(++map_calls==fail_mapping)return NULL;live_aliases++;return p; }
+{
+    (void)at;assert(p && n<=capacity);if(++map_calls==fail_mapping)return NULL;live_aliases++;
+#ifdef CHROME_REAL_PLATFORM
+    /* fx-chromefin part 14: unichrome/driver.c maps its register BAR; the
+     * window is the device model's register file (UC_HOST_TEST native_io
+     * and ddx.c physical access already reach the same model). */
+    if(at==0xd0000000u && n==UC_MMIO_BYTES)return (void *)registers;
+#endif
+    return p;
+}
 void *vmm_replace_framebuffer(void *p,uint32_t capacity,uint32_t at,uint32_t n)
 { assert(p && capacity>=n && at==0xe0000000 && n==8u*1024*1024);if(++map_calls==fail_mapping)return NULL;live_aliases++;return pixels; }
 void vmm_revoke_mmio(void *p,uint32_t n){(void)p;(void)n;assert(live_aliases);live_aliases--;}

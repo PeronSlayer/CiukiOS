@@ -2259,14 +2259,111 @@ original CloseScreen and LeaveVT with its DMA snapshot); the test's stop
 callback runs the `stop_adapter` order (sync, 3D owner stop, DDX stop). For
 a live Mesa client and an open XvMC session, at 16 and 32 bpp, another
 task's close and a stop without idle proof are refused, the stop
-completes, the fence leaves RECOVERING for STOPPED/CPU_SAFE, a software
-fill succeeds and every lifetime baseline returns. The Mesa client is the
-kernel client of the WGL loader's DRM OPEN: upstream UniChrome Mesa has no
-lost-device path, so an application whose client the stop retired ends
-at its next flush (`fire_buffer` aborts). The host composition uses the
+completes, the fence leaves RECOVERING for STOPPED/CPU_SAFE and a software
+fill succeeds. The baselines checked after the stop are the measured list
+of Part 14 below (review r6 corrected "every lifetime baseline": Part 13
+did not link `driver.c`, so the resident claim was not observed). The Mesa
+client is the kernel client of the WGL loader's DRM OPEN; since Part 14 the
+application whose client a stop retired loses and reopens its device
+(below) instead of ending at its next flush. The host composition uses the
 PCI/polled transport; `openchrome_platform_test.c` covers the authority,
 transport, snapshot and unbind refusals and admissions with AGP up.
 `display_commands_test.c` p3 and p3b cover the terminal latch; fixtures
 that model a new boot after a power stop (`fbdev_revokebusy_test.c`,
 `savage2d_test.c`) reset the latch with `changing`. Each gate above has
 a reverted check recorded in the Part 13 report.
+
+## Part 14: resident release, attach latch and the lost-device path
+
+Research checked 2026-12-22. Sources: Linux v6.1.100
+[drm_vm.c drm_vm_shm_fault and drm_vm_shm_close, 199-283](https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/drm_vm.c#L199-L283)
+(SHA-256 2d47b769f28b63a0fda526c6988aecc715c54d45fe6a9a84fdd4da69b8f9529b)
+keep a `_DRM_SHM` map's pages while a vma maps them and free the map after
+the last vma; [ttm_bo_vm.c ttm_bo_vm_dummy_page and ttm_bo_vm_fault,
+289-338](https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/ttm/ttm_bo_vm.c#L289-L338)
+(SHA-256 5e5e6e5dd95664533689ef3bd86be30464eb21767e857b9e9ecf078508b09566)
+map a zeroed page into a buffer object's vma once the device is unplugged
+(`drm_dev_enter` fails), so the process does not fault. The vendored Mesa
+7.11.2 UniChrome driver evicts textures with `viaMoveTexBuffers` to
+`VIA_MEM_SYSTEM` (`via_tex.c:215-283`, the object `VIA_MEM_MIXED` in
+`viaSwapOutWork`, `:352-421`) and swaps them back with a new allocation
+(`viaSwapInTexObject`, `:308-321`; `via_fb.c:115-178`); the vendored Linux
+VIA DRM allocates texture memory per file (`via_dri1.c:2725-2820`) and frees
+it at the file's close (`via_reclaim_buffers_locked`, `:2821`).
+
+Resident release (review r6 finding 1). `ddx.c` `stop_home` is the
+stop-task predicate of `uc_ddx_xvmc_close` and `via_platform.c` `stop_idle`:
+the owner engine, quarantined, `fbdev_stop_task()` and its own fresh
+`cpu_safe`. On a quarantined engine it admits only the home-only part of
+`driver.c` `resident_release`: `flip(0)` with its retrace wait and
+`uc_ddx_resident_rows(0,0)`; `uc_ddx_stop` calls `resident_release` for
+`s->active || stop_home(s)`. A flip into the band, new resident rows and
+every other task stay refused. `driver.c` `start` is split: `activate` holds
+the register claim, the DDX start, the pixel probe, the resident heap and the
+ops, unchanged, after the eligibility, marker and UMA checks.
+
+The end-to-end test links `driver.c` (`openchrome_recovery_driver.c`):
+`ops.offscreen`, `ops.resident_release` and `ops.stop` (`stop_adapter`:
+sync, 3D owner stop, `uc_ddx_stop`, `release_resources`) are the production
+ones. At 32 bpp the presenter's band is claimed in all six cases (the Mesa
+cases before the 3D heap, the XvMC cases after their surface BOs, which
+then scan out from the band). At 16 bpp the production heap finds no
+interval: the DDX's EXA row limit (`resident_max_rows` 2047, so 2047 x 1280
+= 0x27fb00) lies inside the DDX's 2 MiB BO at 0xde070-0x2de070, and the
+test asserts that measured refusal. Measured baselines after the stop: the
+VIA DRM client and file and the XvMC session or Mesa client retired, no WGL
+host block, the fbdev window neither entered, mapped nor held, no DMA
+snapshot page or pin, no DIX client, the "unichrome-resident" claim
+released with its mapping, scanout at row 0; after the module exit the
+active claims are the pre-start baseline plus the fbdev frame, with no MMIO
+alias and no reserved window, and the 800x600, 1024x768 and 1280x1024 frame
+claims are admitted. Seams: a foreign task and the stop task without
+`cpu_safe` get `-EOPNOTSUPP` for `flip(0)`, `uc_ddx_resident_rows(0,0)` and
+`wait_vblank`; the idle-proven stop task gets it for a non-zero row.
+
+Attach after a terminal power stop (review r6 finding 3). `fbdev.c`
+`fbdev_native_attach` refuses with `-EBUSY` once `power_stopped` is set, for
+every family that attaches a native scanout there (today the Radeon KMS
+worker): nothing re-arms the display until the reset.
+`display_kms_scanout_test.c` runs the power stop inside the hand-over,
+between publication and attach.
+
+Lost-device path (lead decision on the Part 13 report; owner beta gate
+2026-12-03). The common layer already used by Savage and i810: opengl32
+`mesa.c` follow and `sdk/mesa/device.c` `cm_device_follow`. A refused
+request (EACCES) marks a device with a `rebound` hook lost, its operations
+are discarded, and the next present follows the lease. Two changes:
+
+- `cm_device_follow` reopens a lost device on its own lease: the kernel
+  retired its client while the lease stayed (an accelerator recovery stop
+  closes every client, `drm_close_excluded`). It closes the old handle
+  (EACCES when already gone), opens the lease again, replays and calls
+  `rebound`. This applies to every family with `rebound`: before, such a
+  device stayed lost until the lease changed.
+- UniChrome gets `rebound` (`sdk/mesa/drivers/unichrome/unichrome.c`).
+  The new kernel client's allocator knows none of the old client's
+  ALLOCMEM ranges. So every card buffer becomes a system copy of the texels
+  Mesa wrote (upstream's eviction, object `VIA_MEM_MIXED`), without a
+  FREEMEM to the new client; buffers waiting for a breadcrumb are dropped;
+  the loader's allocation records go. The next use swaps each texture in
+  through a new ALLOCMEM, and the loader uploads it.
+
+Kernel: `drm/shared_map.c`. A client retired while its process lives keeps
+its SAREA view: close revokes the intact view (`ua_revoke_shared`) and the
+view faults zeroed pages allocated at MAP. TTM maps one page over the whole
+vma; here each SAREA page has its own, so the lock word and the driver area
+do not alias. The record is freed by the view's last reference. The
+process's UNMAP through a later record of the same service removes exactly
+that dead view. An alias still keeps close busy, as before. The lock path
+needs no kernel: `drmGetLock` writes the local word (`dri_platform.c`), and
+the kernel takes its own lock for each call (`via_drm/module.c` `lock_hw`).
+
+Tests: `mesa_unichrome_wgl_test.c` `lost_device` runs a recovery stop, a
+mode change (a new generation of the same layout) and a lease revoke under
+a running full-screen context. The kernel's texture memory is wiped for
+each. The program does not exit and reopens within two presents. A kept
+texture and one created after the reopen are then sampled from disjoint
+allocations holding their own texels, and deleting them is refused by
+nothing. `drm_shared_map_test.c` covers the revocation, the dead view's
+UNMAP and exit, and an alias that keeps close busy. Each removed piece fails
+its test (reverted checks in the Part 14 report).

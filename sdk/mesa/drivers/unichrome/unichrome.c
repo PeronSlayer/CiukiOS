@@ -15,6 +15,7 @@
 #include "ciuki_platform.h"
 #include <sys/time.h>
 #include "via_dri.h"
+#include "via_fb.h"
 #include "glapi/glapi.h"
 #include "main/context.h"
 #include "main/renderbuffer.h"
@@ -362,7 +363,61 @@ static int share(void *a,void *b) {
     return _mesa_share_state(dst,src);
 }
 extern int cm_unichrome_wire_control(void *,cm_exchange,unsigned,void *,size_t);
-/* q3vid: no rebound (sdk/mesa/device.c cm_device_follow): Unichrome texture memory is allocated by the kernel DRM (DRM_VIA_ALLOCMEM): its allocator state does not move to a new lease; a context keeps its lease, as before. */
+/* fx-chromefin part 14: the lost-device path (sdk/mesa/device.c
+ * cm_device_follow; the common layer the other families use). The device was
+ * reopened on a new kernel client: on its own lease after the kernel retired
+ * the old client (an accelerator recovery stop, a mode change), or on the
+ * next lease after a revoke. UniChrome texture memory is allocated by the
+ * kernel DRM per client (DRM_VIA_ALLOCMEM, Linux via_mm.c on the client's
+ * file); the old client's allocations ended with it (via_reclaim_buffers_
+ * locked) and the new client's allocator knows none of them. So, as upstream
+ * Mesa 7.11.2 via_tex.c viaSwapOutWork evicts a texture (viaMoveTexBuffers
+ * to VIA_MEM_SYSTEM, the object VIA_MEM_MIXED), every card/AGP buffer of
+ * the device's contexts becomes a system copy of the texels Mesa wrote (its
+ * bufAddr is the device's RAM image), without a FREEMEM to the new client
+ * for an index it never gave; the next use swaps it in through a new
+ * ALLOCMEM (viaSwapInTexObject), which the loader uploads. Buffers waiting
+ * for a breadcrumb (freed_tex_buffers) belonged to the old client: dropped
+ * without FREEMEM. The old allocation records go. A context whose copy
+ * cannot be allocated records -ENOMEM (its next command fails, as an
+ * upload's). Hardware state is re-emitted by every command already
+ * (unichrome_command clears ctxOwner), and the SAREA view stays this
+ * process's (after a retirement the kernel's revoked view, a private zero
+ * page: drm/shared_map.c). */
+static void unichrome_rebound(void *device) {
+    struct cm_sarea *area=NULL;
+    for(unsigned i=0;i<16;i++) {
+        struct unichrome_loader_context *c=slots[i];
+        if(!c || c->display.opaque!=device) continue;
+        area=c->area;
+        if(!c->context_live) continue;
+        struct via_context *v=c->context.driverPrivate;
+        for(unsigned heap=0;heap<VIA_MEM_SYSTEM;heap++) {
+            struct via_tex_buffer *t,*next;
+            foreach_s(t,next,&v->tex_image_list[heap]) {
+                struct via_tex_buffer *copy=t->image ? via_alloc_texture(v,t->size,VIA_MEM_SYSTEM) : NULL;
+                if(t->image && !copy) { c->cost.error=-12; continue; }
+                if(copy) {
+                    memcpy(copy->bufAddr,t->bufAddr,t->size);
+                    copy->image=t->image; copy->image->texMem=copy;
+                    copy->image->image.Data=copy->bufAddr; copy->lastUsed=t->lastUsed;
+                    ((struct via_texture_object *)copy->image->image.TexObject)->memType=VIA_MEM_MIXED;
+                }
+                remove_from_list(t); v->total_alloc[heap]-=t->size; free(t);
+            }
+        }
+        struct via_tex_buffer *t,*next;
+        foreach_s(t,next,&v->freed_tex_buffers) {
+            remove_from_list(t);
+            if(t->memType==VIA_MEM_SYSTEM) free(t->bufAddr);
+            v->total_alloc[t->memType]-=t->size; free(t);
+        }
+    }
+    while(area && area->textures) {
+        struct cm_uc_texture *t=area->textures;area->textures=t->next;
+        free(t->copy);free(t);
+    }
+}
 static int swap_interval(void *p,int interval) {
     struct unichrome_loader_context *c=p;
     if(!c || !c->screen_live) return -EINVAL;
@@ -372,6 +427,7 @@ static int wait_swap(void *p) {
     struct unichrome_loader_context *c=p;
     return cm_dri_wait_swap(&c->platform,&c->drawable);
 }
-const struct cm_driver cm_unichrome_driver={5,create,destroy,make_current,swap,finish,cost,cm_unichrome_wire_control,share,65536,0,
+const struct cm_driver cm_unichrome_driver={5,create,destroy,make_current,swap,finish,cost,cm_unichrome_wire_control,share,65536,
+    unichrome_rebound, /* fx-chromefin part 14 */
     .swap_interval=swap_interval,.wait_swap=wait_swap,
     .window_present=1 /* fx-gpuhist round 24: the kernel's unichrome/mesa_owner.c present_window */};

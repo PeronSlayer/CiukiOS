@@ -284,6 +284,14 @@ static int sync(void *ctx)
     if(!e)e=chrome_port_sync(port);
     return result(s,e);
 }
+/* fx-chromefin part 14 (review r6 finding 1): the home-only part of the
+ * resident release on a quarantined engine, for the presenter's stop task
+ * after its own sync proved the engine idle (the predicate of
+ * uc_ddx_xvmc_close and via_platform.c stop_idle). It returns scanout to row
+ * 0, waits for retrace and drops the resident rows; a flip into the band,
+ * new resident rows and every other task stay refused. */
+static bool stop_home(const struct uc_engine *s)
+{ return s==owner && s->quarantined && fbdev_stop_task && fbdev_stop_task() && s->cpu_safe; }
 static bool band(const struct uc_engine *s,int32_t x,int32_t y,int32_t width,int32_t height)
 {
     if(x<0 || y<0 || width<=0 || height<=0 ||
@@ -293,7 +301,7 @@ static bool band(const struct uc_engine *s,int32_t x,int32_t y,int32_t width,int
 }
 int uc_ddx_resident_rows(struct uc_engine *s,uint32_t first,uint32_t end)
 {
-    if(s!=owner || !port || !s->active || s->quarantined)return -EOPNOTSUPP;
+    if(s!=owner || !port || ((!s->active || s->quarantined) && !(stop_home(s) && !first && !end)))return -EOPNOTSUPP;
     if((!end && first) || (end && (first<s->fb->height || first>=end)))return -EINVAL;
     int e=chrome_port_resident_rows(port,end);
     if(!e){s->resident_first=first;s->resident_end=end;}
@@ -302,14 +310,14 @@ int uc_ddx_resident_rows(struct uc_engine *s,uint32_t first,uint32_t end)
 static int wait_vblank(void *ctx)
 {
     struct uc_engine *s=ctx;
-    if(s!=owner || !port || !s->active || s->quarantined)return -EOPNOTSUPP;
+    if(s!=owner || !port || ((!s->active || s->quarantined) && !stop_home(s)))return -EOPNOTSUPP;
     int e=chrome_port_wait_vblank(port);
     return e && e!=-EOPNOTSUPP ? result(s,e) : e;
 }
 static int flip(void *ctx,uint32_t row,bool wait)
 {
     struct uc_engine *s=ctx;
-    if(s!=owner || !port || !s->active || s->quarantined)return -EOPNOTSUPP;
+    if(s!=owner || !port || ((!s->active || s->quarantined) && !(stop_home(s) && !row)))return -EOPNOTSUPP;
     uint64_t base=(uint64_t)row*s->fb->pitch;
     if((base&1u) || base>=(s->early_cle266 ? 0x2000000ull : 0x40000000ull) ||
        (row && (!s->resident_end || row<s->resident_first ||
@@ -435,8 +443,11 @@ int uc_ddx_stop(struct uc_engine *s)
     }
     /* A live DRM client refuses above before any resident scanout or lease
      * changes. The display owner's callback returns home through this DDX
-     * and proves retrace before it releases the independent resident claim. */
-    if(port && s->active && s->ops.resident_release) {
+     * and proves retrace before it releases the independent resident claim.
+     * On a quarantined engine only the idle-proven stop task runs it
+     * (stop_home), so the "unichrome-resident" claim never outlives the
+     * stop (review r6 finding 1). */
+    if(port && (s->active || stop_home(s)) && s->ops.resident_release) {
         int e=s->ops.resident_release(s);if(e)return e;
     }
     if(port) {

@@ -14,6 +14,13 @@
 #include "src/kernel/drivers/video/render3d.h"
 #include <ciuki/fbdev.h>
 #include "tests/host/drm_transport_model.h" 
+/* fx-chromefin part 14: the lost-device records (opengl32 mesa.c follow). */
+static unsigned lost_records,rebound_records;
+static void lost_diag(const char *line) {
+    if(!strncmp(line,"[gl] mesa phase=lost ",21)) lost_records++;
+    if(!strncmp(line,"[gl] mesa phase=rebound ",24)) rebound_records++;
+}
+#define WINDOW_MODEL_DIAG_HOOK lost_diag
 #include "mesa_window_refusal.h" /* fx-d3dsav round 5 */
 static struct {
     struct uc_mock gpu;
@@ -128,6 +135,114 @@ static void triangle(void) {
     w32_glMultiTexCoord2fARB(GL_TEXTURE0_ARB,1,0);w32_glMultiTexCoord2fARB(GL_TEXTURE1_ARB,1,0);w32_glVertex3f(.5f,-.5f,0);
     w32_glMultiTexCoord2fARB(GL_TEXTURE0_ARB,0,1);w32_glMultiTexCoord2fARB(GL_TEXTURE1_ARB,0,1);w32_glVertex3f(-.5f,.5f,0);
     w32_glEnd();
+}
+/* fx-chromefin part 14: the lost-device path. A live full-screen UniChrome GL
+ * client survives the kernel retiring its DRM client and draws again: an
+ * accelerator recovery stop (the lease stays; the stop closes every client,
+ * drm_close_excluded), a mode change (the stop, then a new display
+ * generation of the same layout) and a lease revoke (no lease for a while,
+ * then a new grant; drm_reap). The device follows the lease (sdk/mesa/
+ * device.c cm_device_follow: its own lease reopened, or the new one) and the
+ * family's rebound (sdk/mesa/drivers/unichrome/unichrome.c) gives back every
+ * texture the old client's ALLOCMEM held. Each transition wipes the kernel's
+ * texture memory (0xa5), as the desktop's reuse would. Afterwards the texture
+ * the program kept and one it creates are sampled from disjoint allocations
+ * of the new client holding their own texels; deleting both is refused by
+ * nothing. Without the rebound Mesa's next flush ends the program (via_ioctl.c
+ * viaCheckIdle aborts on the refused control); without the swap-out the new
+ * texture's allocation lands on the old one; without the same-lease reopen a
+ * recovery stop never draws again. */
+#define LOST_SIDE 128u
+#define LOST_BYTES (LOST_SIDE*LOST_SIDE*4u)
+static GLuint lost_texture(unsigned char byte) {
+    static unsigned char texels[LOST_BYTES]; memset(texels,byte,sizeof(texels));
+    GLuint t=0;w32_glGenTextures(1,&t);w32_glBindTexture(GL_TEXTURE_2D,t);
+    w32_glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+    w32_glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    w32_glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,LOST_SIDE,LOST_SIDE,0,GL_RGBA,GL_UNSIGNED_BYTE,texels);
+    assert(w32_glGetError()==GL_NO_ERROR);
+    return t;
+}
+/* One frame sampling t on unit 0; the swap's result. */
+static BOOL lost_frame(GLuint t) {
+    w32_glViewport(0,0,640,480);w32_glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+    w32_glEnable(GL_TEXTURE_2D);w32_glBindTexture(GL_TEXTURE_2D,t);
+    w32_glBegin(GL_TRIANGLES);w32_glColor4f(1,1,1,1);
+    w32_glTexCoord2f(0,0);w32_glVertex3f(-.5f,-.5f,0);w32_glTexCoord2f(1,0);w32_glVertex3f(.5f,-.5f,0);
+    w32_glTexCoord2f(0,1);w32_glVertex3f(-.5f,.5f,0);w32_glEnd();
+    assert(w32_glGetError()==GL_NO_ERROR);
+    return w32_gl_swap(model.dc);
+}
+/* HC_SubA_HTXnL0BasL of unit 0 (the mock's bank 1): the level-0 texture base. */
+static uint32_t lost_base(void) { return model.gpu.state[1][0]; }
+static int lost_texels(uint32_t base,unsigned char byte) {
+    struct uc_mesa_config c=uc_layout();
+    if(base<c.texture || base-c.texture>c.texture_bytes-LOST_BYTES) return 0;
+    for(unsigned i=0;i<LOST_BYTES;i++) if(model.texture[base-c.texture+i]!=byte) return 0;
+    return 1;
+}
+static bool lost_live(uint32_t pid,uint32_t token,uint32_t generation)
+{ (void)pid; return !model.no_lease && token==model.token && generation==model.generation; }
+enum lost_transition { LOST_RECOVERY, LOST_MODE, LOST_REVOKE };
+static void lost_case(enum lost_transition how) {
+    static const char *const names[]={"recovery stop","mode change","lease revoke"};
+    unsigned opens=model.opens,closes=model.closes,rejected=model.gpu.rejected;
+    unsigned lost=lost_records,rebound=rebound_records;
+    HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc) && gl_current()->mesa_private);
+    GLuint kept=lost_texture(0x5a);
+    for(unsigned f=0;f<2;f++) assert(lost_frame(kept));
+    uint32_t old_base=lost_base();unsigned presents=model.presents,triangles=model.gpu.triangles;
+    if(!lost_texels(old_base,0x5a) || model.opens!=opens+1)
+        fprintf(stderr,"lost %s: base %#x opens %u/%u\n",names[how],old_base,model.opens,opens);
+    assert(lost_texels(old_base,0x5a) && model.opens==opens+1);
+    if(how==LOST_REVOKE) {
+        model.no_lease=1;model.token++;model.generation++;model.service->generation=model.generation;
+        drm_reap(model.service,lost_live);
+    } else {
+        assert(!drm_close_service(model.service));   /* the accelerator stop retires every client */
+        if(how==LOST_MODE) { model.generation++;model.service->generation=model.generation; }
+    }
+    assert(!model.service->drm && model.closes==closes+1);
+    memset(model.texture,0xa5,uc_layout().texture_bytes);
+    if(how==LOST_REVOKE) {
+        /* The program keeps rendering while it has no lease: nothing reaches
+         * the kernel, nothing ends it, no frame is shown. */
+        for(unsigned f=0;f<3;f++) assert(!lost_frame(kept));
+        assert(model.presents==presents && lost_records==lost+1);
+        model.no_lease=0;model.token++;model.generation++;model.service->generation=model.generation;
+    }
+    /* Within two presents the device is lost and reopened on the lease. */
+    for(unsigned f=0;f<2 && rebound_records==rebound;f++) (void)lost_frame(kept);
+    assert(rebound_records==rebound+1 && lost_records==lost+1 && model.opens==opens+2);
+    struct cm_cost cost;cm_get_cost(gl_mesa_context(gl_current()),&cost);assert(!cost.error);
+    /* It draws again: the kept texture and a new one, each from its own
+     * allocation of the new client, with its own texels. */
+    GLuint fresh=lost_texture(0xc3);
+    unsigned shown=model.presents;
+    assert(lost_frame(kept));uint32_t kept_base=lost_base();
+    assert(lost_frame(fresh));uint32_t fresh_base=lost_base();
+    assert(model.presents==shown+2 && model.gpu.triangles>triangles);
+    if(!lost_texels(kept_base,0x5a) || !lost_texels(fresh_base,0xc3) ||
+       (kept_base<fresh_base+LOST_BYTES && fresh_base<kept_base+LOST_BYTES))
+        fprintf(stderr,"lost %s: kept base %#x fresh base %#x\n",names[how],kept_base,fresh_base);
+    assert(lost_texels(kept_base,0x5a) && lost_texels(fresh_base,0xc3));
+    assert(kept_base>=fresh_base+LOST_BYTES || fresh_base>=kept_base+LOST_BYTES);
+    w32_glDeleteTextures(1,&kept);w32_glDeleteTextures(1,&fresh);
+    assert(lost_frame(0) && model.gpu.rejected==rejected);
+    cm_get_cost(gl_mesa_context(gl_current()),&cost);assert(!cost.error && !cost.software_spans);
+    assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && model.closes==closes+2 && !model.service->drm);
+    printf("lost device %s: no exit, reopened (lost %u, rebound %u), kept texture %#x->%#x, new texture %#x, frames shown PASS\n",
+           names[how],lost_records-lost,rebound_records-rebound,old_base,kept_base,fresh_base);
+}
+static void lost_device(void) {
+    static uint32_t pixels[640*480]; struct w32_dib dib=test_dib(pixels,640,480,32,0,1);
+    assert(DeleteDC(model.dc));
+    model.dc=w32_gdi_surface_dc(&dib,(POINT){0},0,0);assert(model.dc);
+    PIXELFORMATDESCRIPTOR pfd={.nSize=40,.nVersion=1,.dwFlags=PFD_DRAW_TO_WINDOW|PFD_SUPPORT_OPENGL|PFD_DOUBLEBUFFER,
+        .iPixelType=PFD_TYPE_RGBA,.cColorBits=32,.cDepthBits=24,.cStencilBits=8};
+    int format=ChoosePixelFormat(model.dc,&pfd); assert(format && SetPixelFormat(model.dc,format,&pfd));
+    model.qualified=1;model.no_lease=0;
+    lost_case(LOST_RECOVERY);lost_case(LOST_MODE);lost_case(LOST_REVOKE);
 }
 /* fx-gpuhist round 25 (lead decision 3): the Unichrome on an R5G6B5 16 bpp desktop. Mesa 7.11.2 via_screen.c
  * viaFillInModes builds 5:6:5 visuals at 16 bits, so the windowed context (opengl32 gl_module_window16 names family 5
@@ -283,6 +398,7 @@ int main(int argc,char **argv) {
         (unsigned long long)drm_model.data_read,sizeof(void *)==4 ? "32-bit" : "64-bit");
     assert(drm_model.replies>=2 && (sizeof(void *)==4 ? drm_model.refs && !drm_model.controls : drm_model.controls && !drm_model.refs));
     caps_extent_case(model.bpp==16?"Unichrome (16 bpp desktop)":"Unichrome",model.bpp,model.service); /* fx-gtad3d */
+    lost_device(); /* fx-chromefin part 14 */
     assert(DeleteDC(model.dc));test_reset();free(model.texture);free(model.service);
     puts("WGL -> shared Mesa -> copied DRM verifier: Q3 states, 10 GPU frames, zero software spans, initial texture upload only, shared contexts, single/front flush with no back copy, permanent fallback provider/state across leases and rebinds PASS");
 }

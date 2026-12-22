@@ -3210,8 +3210,12 @@ int fbdev_native_attach(const struct fbdev_aperture_lease *lease, gen_t publicat
     if (!aperture_matches(lease) || native_front.state != NATIVE_LIVE || native_front.publication != publication)
         goto done;
     e = -EBUSY;
-    if (aperture_phase != APERTURE_HELD || !changing || device.present || device.mapped || acceleration ||
-        accel_initializing || accel_inflight || render3d_preparing || batch_owner || drawing) goto done;
+    /* fx-chromefin part 14 (review r6 finding 3): the terminal power stop
+     * (fbdev_power_stop) is never followed by an attach; nothing re-arms the
+     * display until the reset, for every family's native scanout. */
+    if (power_stopped || aperture_phase != APERTURE_HELD || !changing || device.present || device.mapped ||
+        acceleration || accel_initializing || accel_inflight || render3d_preparing || batch_owner || drawing)
+        goto done;
     d = native_front.frame;
     e = -EINVAL;
     if (!change_window || (uint64_t)d.size + (d.phys & (PAGE_SIZE - 1u)) > change_capacity) goto done;

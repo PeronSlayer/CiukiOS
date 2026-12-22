@@ -17,4 +17,10 @@ void chrome_recovery_stop_probe(int (*)(void *),void *);
 void chrome_recovery_quarantine(void);
 void chrome_recovery_mode(void);
 void chrome_owner_device(struct uc3d_device *,void *,int,gen_t);
+/* openchrome_recovery_driver.c: the production unichrome/driver.c. */
+struct pci_func;
+struct uc_engine *chrome_driver_engine(void);
+struct uc_engine *chrome_driver_activate(const struct fb_device *,const struct pci_func *,uint32_t);
+void chrome_driver_exit(void);
+bool chrome_driver_resident_live(void);
 #endif

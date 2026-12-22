@@ -1340,3 +1340,41 @@ UPSTREAM `chromefin_part13_review` lists the production-composition test
 (real fbdev recovery and mode change, production `via_platform.c`, VIA
 master/transport, 3D/Mesa/XvMC owners and `uc_ddx_stop`), the platform seam
 cases and the reverted-gate checks.
+
+Review r6 qualifies that record: `uc_ddx_stop` skipped the resident-heap
+release on a quarantined engine, and the end-to-end test did not link
+`driver.c`, so its "lifetime baselines" claim did not cover the
+"unichrome-resident" claim. Part 14 below closes that.
+
+## Part 14 resident release on the quarantined stop, attach latch, lost device (review r6)
+
+No upstream compilation view changes. CiukiOS glue only:
+
+- `ddx.c` `stop_home`: the owner engine, quarantined, `fbdev_stop_task()`
+  and its own `cpu_safe`, the predicate of `uc_ddx_xvmc_close` and
+  `via_platform.c` `stop_idle`. It admits `flip(0)`, `wait_vblank` and
+  `uc_ddx_resident_rows(0,0)`, the home-only part of `driver.c`
+  `resident_release`. `uc_ddx_stop` calls `resident_release` for
+  `s->active || stop_home(s)`. A flip into the band, new resident rows and
+  every other task stay refused (`-EOPNOTSUPP`).
+- `driver.c` `start` is split into `activate` (register claim, DDX start,
+  pixel probe, resident heap, ops), unchanged, so that the host test can
+  start the production adapter.
+- `fbdev.c` `fbdev_native_attach` refuses with `-EBUSY` once the terminal
+  `power_stopped` latch is set (pre-existing, Radeon KMS hand-over).
+- The lost-device path (lead decision on the Part 13 report): the common
+  layer `sdk/mesa/device.c` `cm_device_follow` reopens a lost device on its
+  own lease after the kernel retired its client. UniChrome gets
+  `cm_driver.rebound` (`sdk/mesa/drivers/unichrome/unichrome.c`): card
+  texture buffers become system copies, as upstream's eviction
+  (`via_tex.c` `viaMoveTexBuffers`/`viaSwapOutWork`) does, and the next use
+  allocates them again from the new client. The kernel's
+  `drm/shared_map.c` revokes a retired client's SAREA view to zeroed pages
+  (Linux v6.1.100 `ttm_bo_vm_dummy_page`) and frees the record at the
+  view's last reference (`drm_vm_shm_close`).
+
+No vendored Mesa, OpenChrome, X server or Linux source line changes. Linux
+v6.1.100 `via_reclaim_buffers_locked` has no fault-state gate on release,
+and `drm_vm.c`/`ttm_bo_vm.c` keep a mapping valid after the map or the
+device goes away. UPSTREAM `chromefin_part14_review` lists the sources and
+tests.

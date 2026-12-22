@@ -641,12 +641,26 @@ int cm_device_follow(struct cm_device *d,const struct ciuki_w32_render3d_args *a
        d->request.levels!=a->levels) return -1;
     if(d->request.token==a->token && d->request.generation==a->generation) {
         int e=resume(d); if(e) { d->last_follow_error=e; return 0; }
-        return d->lost?0:1;
+        if(!d->lost) return 1;
+        /* fx-chromefin part 14: the kernel retired this device's client on
+         * the lease it still holds (an accelerator recovery or mode stop
+         * closes every DRM client, drm_close_excluded; the next request
+         * answers EACCES). The lease is the program's: open it again, as
+         * another lease of the same layout below. The old handle is closed
+         * first (gone: EACCES; a client the kernel kept, for example on a
+         * quarantined service, ends here); a transient refusal keeps the
+         * device lost and the next present asks again. */
+        struct ciuki_w32_render3d_args c=d->request;
+        c.header=(struct ciuki_w32_header){1,sizeof(c),W32_RENDER3D,0};
+        c.action=CIUKI_R3D_DRM; c.kind=CIUKI_DRM_CLOSE; c.bytes=0;
+        e=d->exchange(d->opaque,&c,NULL);
+        if(e==-11 || e==-16) { d->last_follow_error=e; return 0; }
     }
-    if(d->refused_token==a->token && d->refused_generation==a->generation) return -1;
-    /* Another lease of the same layout: open it (DRM_OPEN on the new
-     * tuple). Until that succeeds the device keeps its own lease; an
-     * operation the kernel refuses for it marks it lost (exchange). */
+    else if(d->refused_token==a->token && d->refused_generation==a->generation) return -1;
+    /* Another lease of the same layout (or the device's own, above): open
+     * it (DRM_OPEN on the tuple). Until that succeeds the device keeps its
+     * own lease; an operation the kernel refuses for it marks it lost
+     * (exchange). */
     struct ciuki_drm_info info={0};
     struct ciuki_w32_render3d_args o=*a;
     o.header=(struct ciuki_w32_header){1,sizeof(o),W32_RENDER3D,0};

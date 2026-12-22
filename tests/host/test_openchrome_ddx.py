@@ -321,9 +321,14 @@ class OpenChromeDdxTests(unittest.TestCase):
                 self.assertEqual(source.count(signature),1)
                 command_fixture=Path(tmp)/'command-fixture.c'
                 command_fixture.write_text(source.replace(signature,'int chrome_command_regression_main(void)'))
+                # fx-chromefin part 14 (review r6 finding 1): the production
+                # driver.c adapter (resident heap, resident_release,
+                # stop_adapter, module exit) and the owner's module-exit hooks.
                 for name,kept in (
                     ('fbdev',['chrome_recovery_*']),
-                    ('owner',['chrome_owner_*','uc3d_owner_stop','uc3d_media_enter','uc3d_media_leave'])):
+                    ('owner',['chrome_owner_*','uc3d_owner_stop','uc3d_media_enter','uc3d_media_leave',
+                              'uc3d_probe_join','unichrome3d_module_release']),
+                    ('driver',['chrome_driver_*'])):
                     obj=Path(tmp)/f'recovery-{name}.o';private=Path(tmp)/f'recovery-{name}-private.o'
                     run(['clang','-std=c17','-O1','-g','-ffunction-sections','-fdata-sections',*SANITIZE,
                          '-mllvm','-asan-globals-live-support=0',

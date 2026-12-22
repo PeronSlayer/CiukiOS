@@ -7,28 +7,54 @@
 #include <ciuki/cpu.h>
 #include <ciuki/process.h>
 #include <ciuki/uaddr.h>
+#include <ciuki/kpages.h>
 #include "shared_map.h"
+/* fx-chromefin part 14 (the lost-device path): a client the kernel retires
+ * while its process lives (an accelerator recovery or mode stop, a lease
+ * revoke: mesa_owner.c close_device) keeps its view. Linux keeps a _DRM_SHM
+ * map's pages while a vma maps them (drm_vm.c drm_vm_shm_fault and
+ * drm_vm_shm_close free the map only after the last vma); here the backing is
+ * the display module's SAREA and is freed with its master, so the view is
+ * revoked instead (ua_revoke_shared) and faults in private zero pages, as
+ * TTM maps a dummy page into a buffer object's vma after drm_dev_unplug
+ * (ttm_bo_vm.c ttm_bo_vm_dummy_page). The user library reads its lost
+ * device's SAREA without a fault (sdk/mesa/drivers/unichrome/unichrome.c
+ * rebound); the record lives until that view's last reference. */
 struct drm_shared_map {
     uint32_t physical, bytes, refs, callbacks, base;
     struct uaddr *space;
     uint32_t pid;
+    void *dummy;            /* zeroed pages of `bytes`, allocated by MAP */
+    uint32_t revoked;       /* page/fault answer the dummy pages */
+    uint32_t orphan;        /* closed with the revoked view mapped: its last release frees */
 };
 static void retain(void *object)
 { struct drm_shared_map *m = object; __atomic_add_fetch(&m->refs, 1, __ATOMIC_ACQ_REL); }
+static void destroy(struct drm_shared_map *m)
+{
+    if (m->dummy) kpages_free(m->dummy, m->bytes);
+    kfree(m);
+}
 static void release(void *object)
 {
     struct drm_shared_map *m = object;
     /* The last extent/fault reference can end in another task. Publish
      * callback completion after its metadata stores, so close cannot free
-     * the record between the final decrement and those stores. */
+     * the record between the final decrement and those stores. An orphan
+     * is freed by its last reference only (close no longer holds it). */
     __atomic_add_fetch(&m->callbacks, 1, __ATOMIC_SEQ_CST);
-    if (!__atomic_sub_fetch(&m->refs, 1, __ATOMIC_SEQ_CST)) { m->base = 0; m->space = NULL; }
+    bool last = !__atomic_sub_fetch(&m->refs, 1, __ATOMIC_SEQ_CST);
+    if (last) { m->base = 0; m->space = NULL; }
+    bool free_now = last && __atomic_load_n(&m->orphan, __ATOMIC_SEQ_CST);
     __atomic_sub_fetch(&m->callbacks, 1, __ATOMIC_SEQ_CST);
+    if (free_now) destroy(m);
 }
 static uint32_t page(void *object, uint32_t index)
 {
     const struct drm_shared_map *m = object;
-    return index < m->bytes / PAGE_SIZE ? m->physical + index * PAGE_SIZE : 0;
+    if (index >= m->bytes / PAGE_SIZE) return 0;
+    if (__atomic_load_n(&m->revoked, __ATOMIC_SEQ_CST)) return V2P(m->dummy) + index * PAGE_SIZE;
+    return m->physical + index * PAGE_SIZE;
 }
 static int fault(void *object, uint32_t index, uint32_t *frame)
 { *frame = page(object, index); return *frame ? 0 : -EFAULT; }
@@ -58,6 +84,9 @@ int drm_shared_map_control(struct drm_shared_map *m, uint32_t pid, uint32_t comm
             (r->prot != PROT_READ && r->prot != (PROT_READ | PROT_WRITE))) return -EINVAL;
         if (__atomic_load_n(&m->refs, __ATOMIC_SEQ_CST) ||
             __atomic_load_n(&m->callbacks, __ATOMIC_SEQ_CST)) return -EBUSY;
+        /* The revocation's pages exist before the view does, so close never
+         * needs an allocation (it runs in an accelerator stop). */
+        if (!m->dummy && !(m->dummy = kpages_alloc(m->bytes))) return -ENOMEM;
         const struct ua_shared shared = { m, retain, release, page, fault };
         int32_t base = ua_map_shared(p->memory, m->bytes, r->prot, r->prot, &shared);
         if (base < 0) return base;
@@ -67,8 +96,17 @@ int drm_shared_map_control(struct drm_shared_map *m, uint32_t pid, uint32_t comm
     if (command == CIUKI_DRM_IOCTL_UNMAP) {
         if (bytes != sizeof(struct ciuki_drm_unmap)) return -EINVAL;
         struct ciuki_drm_unmap *r = record;
-        if (!m->refs || m->space != p->memory || r->address != m->base || r->bytes != m->bytes) return -EINVAL;
-        return ua_munmap(m->space, m->base, m->bytes);
+        if (m->refs && m->space == p->memory && r->address == m->base && r->bytes == m->bytes)
+            return ua_munmap(m->space, m->base, m->bytes);
+        /* fx-chromefin part 14: the caller's own revoked view of an earlier,
+         * closed record (its device was reopened on this client) goes the
+         * same way: exactly that intact area, nothing at a reused address. */
+        const struct ua_extent *at = ua_find(p->memory, r->address);
+        const struct drm_shared_map *old = at && at->shared.retain == retain ? at->shared.object : NULL;
+        if (!old || old == m || !__atomic_load_n(&old->orphan, __ATOMIC_SEQ_CST) || old->space != p->memory ||
+            at->base != r->address || at->base != old->base || r->bytes != old->bytes ||
+            at->end != old->base + old->bytes) return -EINVAL;
+        return ua_munmap(p->memory, r->address, r->bytes);
     }
     return -ENOTTY;
 }
@@ -84,6 +122,20 @@ int drm_shared_map_close(struct drm_shared_map *m)
          * end; never remove another allocation at a recycled address. */
         const struct ua_extent *at = ua_find(m->space, m->base);
         if (at && at->base == m->base && at->end == m->base + m->bytes && at->shared.object == m) {
+            /* fx-chromefin part 14: the client's process lives on (its user
+             * library still reads the view: a lost device). The view, and
+             * only it, holds the record: its pages are revoked to the dummy
+             * pages and the record becomes the view's. A record with other
+             * references (an inherited alias, a fault in flight) keeps the
+             * old rule below: busy until they end. */
+            if (m->dummy && __atomic_load_n(&m->refs, __ATOMIC_SEQ_CST) == 1) {
+                retain(m);  /* close's own reference across the revocation */
+                __atomic_store_n(&m->revoked, 1, __ATOMIC_SEQ_CST);
+                (void)ua_revoke_shared(m->space, m->base, m->bytes, m);
+                __atomic_store_n(&m->orphan, 1, __ATOMIC_SEQ_CST);
+                release(m); /* frees it if the view went meanwhile */
+                return 0;
+            }
             int e = ua_munmap(m->space, m->base, m->bytes);
             if (e) return e;
             m->base = 0; m->space = NULL;
@@ -91,5 +143,5 @@ int drm_shared_map_close(struct drm_shared_map *m)
     }
     if (__atomic_load_n(&m->refs, __ATOMIC_SEQ_CST) ||
         __atomic_load_n(&m->callbacks, __ATOMIC_SEQ_CST)) return -EBUSY;
-    kfree(m); return 0;
+    destroy(m); return 0;
 }
