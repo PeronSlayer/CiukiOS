@@ -1251,3 +1251,22 @@ display counts toward BLOCKED. No pristine source or generated device
 sequence changed.
 
 Primary sources and host evidence: `docs/validation/fx-chromerec.md`.
+
+## fx-chromerec Part 8 — 2026-12-22 (review r5)
+
+Supersedes the third paragraph of Part 7 for a non-transient teardown error.
+Native stopped_lifetime still treats only -EBUSY, -EAGAIN and -EINTR from
+the retained-lifetime storage teardown as transient (-EAGAIN). Every other
+error clears recovering/retiring and returns -EIO with the `cpu_safe`
+certificate kept, as the dri1_retire branch after it does:
+session_teardown_storage re-adopts CPU-side storage and heap metadata only
+and touches no engine, and the idle certificate was proven at the top of
+stopped_lifetime. fbdev_session_abandon then takes its existing containment
+branch (the ops are kept as contained, nothing is destroyed, no heap is
+adopted) and the desktop draws on the CPU, unaccelerated. A later stop of
+the contained ops runs the teardown again once the registry error clears.
+The display no longer counts this error toward BLOCKED. No pristine source
+or generated device sequence changed.
+
+Primary sources and host evidence: `docs/validation/fx-chromerec.md`
+(Part 8).

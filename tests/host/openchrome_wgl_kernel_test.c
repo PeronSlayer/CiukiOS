@@ -65,42 +65,134 @@ static int heap_session(struct uc_engine *e,bool resume)
         &retained_heap,&retained_heap_generation);
 }
 #ifdef CHROME_DOS_BROKER
-/* fx-chromerec Part 7 (review r4 finding 4): the original heap authority
- * cannot be adopted back (-ESTALE, a permanent registry error) while the
- * held DOS session is torn down. Through the production watchdog the first
- * abandon's ordinary stop reaches session_teardown_storage and refuses
- * non-transiently (-EIO, CPU not proven), so no heap is adopted; later
- * abandons cannot re-prove CPU idle for the parked owner and refuse -EIO
- * too. Three abandons record BLOCKED and the automatic retries stop. The
- * desktop's F5 tries again and is refused while the error stays. */
+/* fx-chromerec Part 7 (review r4 finding 4), amended by Part 8 (review r5
+ * finding 1): the original heap authority cannot be adopted back (-ESTALE,
+ * a permanent registry error) while the held DOS session is torn down.
+ * Through the production watchdog the first abandon's ordinary stop
+ * reaches session_teardown_storage and refuses non-transiently (-EIO), so
+ * no heap is adopted and nothing is destroyed; the idle certificate proven
+ * at the park stays (the error is CPU-only metadata), so the common
+ * containment branch of fbdev_session_abandon returns a drawable desktop:
+ * the held session ends, the grant suspension lifts and the console and the
+ * CPU present work, unaccelerated. Once the error clears, the stop of the
+ * contained lifetime finishes the teardown (the final stop below). */
+static unsigned stale_teardown_cleared;
 static void stale_teardown_abandon(struct uc_engine *e,struct fb_device *fb)
 {
     assert(!chrome_display_begin() && e->session_away && !e->quarantined);
     heap_session_error=-ESTALE;
-    unsigned teardowns=heap_teardown_resumes;
+    unsigned teardowns=heap_teardown_resumes,texts=chrome_display_text_calls();
     assert(chrome_display_end(fb)==-ESTALE && e->session_away && chrome_display_held());
     int error=0;
-    unsigned state=chrome_display_watchdog(200,&error);
-    if (state!=CIUKI_DISPLAY_RECOVERY_BLOCKED)
-        fprintf(stderr,"r4f4 state=%u error=%d failures=%u teardowns=%u quarantined=%u cpu_safe=%u\n",state,error,
-            chrome_display_abandon_failures(),heap_teardown_resumes-teardowns,e->quarantined,e->cpu_safe);
-    assert(state==CIUKI_DISPLAY_RECOVERY_BLOCKED && error==-EIO && chrome_display_abandon_failures()==3);
-    assert(chrome_display_held() && e->session_away && e->quarantined && !e->cpu_safe);
-    assert(heap_teardown_resumes>teardowns && !e->recovering && !e->retiring);
-    unsigned blocked=heap_session_resumes;
-    assert(chrome_display_watchdog(200,&error)==CIUKI_DISPLAY_RECOVERY_BLOCKED && heap_session_resumes==blocked);
-    assert(chrome_display_retry(fb)==-EIO && chrome_display_held() && chrome_display_abandon_failures()==1);
-    assert(chrome_display_watchdog(0,&error)==CIUKI_DISPLAY_RECOVERY_BLOCKED && !e->cpu_safe);
-    puts("chromerec r4 finding 4: a permanent teardown-storage error (-ESTALE) is non-transient; three watchdog abandons record BLOCKED, retries stop, F5 is refused while it stays PASS");
-    /* Fixture disposal, not a production path: the error is withdrawn and
-     * the CPU idle certificate restored by the fixture, so the desktop's F5
-     * abandons with the contained lifetime and the composition can finish
-     * its ordinary teardown below. */
-    heap_session_error=0;e->cpu_safe=true;
+    unsigned state=CIUKI_DISPLAY_RECOVERY_NORMAL;
+    for (unsigned i=0;i<200 && chrome_display_held();i++) state=chrome_display_watchdog(1,&error);
+    bool drawable=!chrome_display_held() && chrome_display_console() && !chrome_display_suspended();
+    if (!drawable)
+        fprintf(stderr,"r5f1 state=%u error=%d failures=%u teardowns=%u quarantined=%u cpu_safe=%u held=%u\n",state,error,
+            chrome_display_abandon_failures(),heap_teardown_resumes-teardowns,e->quarantined,e->cpu_safe,chrome_display_held());
+    assert(drawable);
+    *fb=*chrome_display_front();   /* the watchdog's return committed the desktop's frame */
+    assert(state==CIUKI_DISPLAY_RECOVERY_NORMAL && !error && !chrome_display_abandon_failures());
+    assert(chrome_display_text_calls()==texts);
+    assert(e->session_away && e->quarantined && e->cpu_safe && !e->recovering && !e->retiring);
+    /* One teardown-storage attempt, refused: no heap adopted (the 3D heap
+     * claim is still the one the failed return re-acquired). */
+    assert(heap_teardown_resumes==teardowns+1);
+    unsigned heap_claims=0;
+    for (unsigned i=0;i<claim_count;i++)
+        if (claims[i].state==RS_ACTIVE && claims[i].owner && !strcmp(claims[i].owner,"unichrome-3d") &&
+            claims[i].start==fb->phys+e->render->heap.first && claims[i].end-claims[i].start==e->render->heap.bytes) heap_claims++;
+    assert(heap_claims==1);
+    chrome_display_repaint();   /* the desktop's first frame after the return */
+    chrome_display_cpu_present();
+    assert(chrome_display_watchdog(200,&error)==CIUKI_DISPLAY_RECOVERY_NORMAL && heap_teardown_resumes==teardowns+1);
+    puts("chromerec r5 finding 1: a permanent teardown-storage error (-ESTALE) keeps the idle certificate; the first abandon contains the lifetime (no heap adopted, nothing destroyed) and the desktop draws on the CPU, console and grant back PASS");
+    heap_session_error=0;stale_teardown_cleared=heap_teardown_resumes;
+    assert(!render3d_recovery_begin(wgl_service));
+}
+/* fx-chromerec Part 8 (review r5 finding 2) with the real VIA owner and the
+ * production BIOS broker. The held session's return refuses, and its engine
+ * cannot be proven idle (the parked certificate is withdrawn; the away owner
+ * has no register lease to re-prove it), so every abandon is refused and the
+ * terminal policy latches after three.
+ *
+ * held_text_ports: the heap authority refuses (-ESTALE) after the owner took
+ * its VGA ports back (session_access before render_session). A video BIOS
+ * call would meet unichrome-ddx and quarantine the BIOS video family for the
+ * boot (claim_video), so the common layer's guard refuses the text step and
+ * the switch: BLOCKED, nothing withdrawn, the family usable, and F5 returns
+ * the owner on the same lease once the cause clears. */
+static void held_text_ports(struct uc_engine *e,struct fb_device *fb)
+{
+    assert(!chrome_display_begin() && e->session_away && !e->quarantined);
+    heap_session_error=-ESTALE;
+    unsigned texts=chrome_display_text_calls();
+    assert(chrome_display_end(fb)==-ESTALE && chrome_display_held());
+    const struct fb_device *front=chrome_display_front();
+    assert(front->present && e->generation==front->generation);
+    gen_t lease=front->generation;int lease_handle=front->handle;
+    assert(!chrome_bios_vga_free());
+    e->cpu_safe=false;   /* model: the engine cannot be proven idle */
+    unsigned calls=chrome_bios_calls();
+    int error=0;
+    assert(chrome_display_watchdog(200,&error)==CIUKI_DISPLAY_RECOVERY_BLOCKED && error==-EIO);
+    assert(chrome_display_text_calls()==texts && chrome_bios_calls()==calls && !chrome_bios_video_quarantined());
+    assert(chrome_display_held() && chrome_display_suspended() && chrome_display_abandon_failures()==3 && !e->cpu_safe);
+    assert(front->present && front->generation==lease && claims[lease_handle].state==RS_ACTIVE);
+    assert(chrome_display_retry(fb)==-EIO && chrome_display_held() && chrome_display_text_calls()==texts);
+    assert(chrome_display_watchdog(0,&error)==CIUKI_DISPLAY_RECOVERY_BLOCKED && error==-EIO);
+    assert(chrome_bios_calls()==calls && !chrome_bios_video_quarantined());
+    heap_session_error=0;
     assert(!chrome_display_retry(fb) && !chrome_display_held());
     assert(chrome_display_watchdog(0,&error)==CIUKI_DISPLAY_RECOVERY_NORMAL && !error);
-    chrome_display_cpu_present();
-    assert(!render3d_recovery_begin(wgl_service));
+    assert(fb->generation==lease && e->generation==lease && !e->session_away && e->cpu_safe && !e->quarantined);
+    chrome_display_repaint();
+    puts("chromerec r5 finding 2: VIA held session whose owner took its VGA ports back: no video BIOS call (the family stays usable), BLOCKED, F5 refused; the cause clears and F5 returns on the same lease, NORMAL PASS");
+}
+/* held_text_parked: the owner's native access refuses (-ESTALE) before it
+ * takes its VGA ports back. The terminal policy shows the text step through
+ * the production broker; a refused F5 sets the desktop mode with the
+ * ordinary firmware switch (the broker refuses a second
+ * biosvm_video_fullscreen_end), restores the withdrawn lease and shows the
+ * text step again; when the cause clears, F5 returns the retained owner on
+ * the lease generation it was rebound to (NORMAL). */
+static int access_session_error;
+static int access_session_refuse(struct uc_engine *s,bool resume)
+{ (void)s;return resume ? access_session_error : 0; }
+static void held_text_parked(struct uc_engine *e,struct fb_device *fb)
+{
+    int (*access_session)(struct uc_engine *,bool)=e->access_session;
+    assert(!access_session);
+    e->access_session=access_session_refuse;
+    assert(!chrome_display_begin() && e->session_away && !e->quarantined);
+    access_session_error=-ESTALE;
+    unsigned texts=chrome_display_text_calls();
+    assert(chrome_display_end(fb)==-ESTALE && chrome_display_held());
+    const struct fb_device *front=chrome_display_front();
+    assert(front->present && e->generation==front->generation);
+    gen_t lease=front->generation;int lease_handle=front->handle;
+    assert(chrome_bios_vga_free());
+    e->cpu_safe=false;   /* model: the engine cannot be proven idle */
+    unsigned calls=chrome_bios_calls();
+    int error=0;
+    assert(chrome_display_watchdog(200,&error)==CIUKI_DISPLAY_RECOVERY_TEXT && error==-EIO);
+    assert(chrome_display_text_calls()==texts+1 && chrome_bios_calls()>calls && !chrome_bios_video_quarantined());
+    assert(chrome_display_held() && chrome_display_suspended() && !chrome_display_console());
+    assert(chrome_display_abandon_failures()==3 && e->session_away && !e->cpu_safe);
+    assert(!front->present && claims[lease_handle].state==RS_QUIESCING && claims[lease_handle].generation==lease);
+    calls=chrome_bios_calls();
+    assert(chrome_display_retry(fb)==-EIO && chrome_display_held() && chrome_display_text_calls()==texts+2);
+    assert(chrome_bios_calls()>calls && !chrome_bios_video_quarantined());
+    assert(!front->present && front->generation==lease && e->generation==lease);
+    assert(chrome_display_watchdog(0,&error)==CIUKI_DISPLAY_RECOVERY_TEXT);
+    access_session_error=0;
+    assert(!chrome_display_retry(fb) && !chrome_display_held());
+    assert(chrome_display_watchdog(0,&error)==CIUKI_DISPLAY_RECOVERY_NORMAL && !error);
+    assert(fb->generation==lease && e->generation==lease && !e->session_away && e->cpu_safe && !e->quarantined);
+    assert(claims[lease_handle].state==RS_ACTIVE && chrome_display_text_calls()==texts+2);
+    e->access_session=access_session;
+    chrome_display_repaint();
+    puts("chromerec r5 finding 2: VIA held session with parked VGA ports and an unprovable engine shows the text step through the production broker, a refused F5 shows it again after the ordinary firmware switch, and the return restores the same lease generation, NORMAL PASS");
 }
 #endif
 static bool retired_idle(int h,gen_t generation)
@@ -598,6 +690,7 @@ int main(int argc,char **argv)
             }
 #ifdef CHROME_DOS_BROKER
             bool stale_teardown=getenv("CHROME_TEARDOWN_STALE")!=NULL;
+            if (getenv("CHROME_HELD_TEXT")) { held_text_ports(&e,&fb);held_text_parked(&e,&fb); }   /* fx-chromerec Part 8 */
             if (stale_teardown) stale_teardown_abandon(&e,&fb);
             else
 #endif
@@ -626,6 +719,11 @@ int main(int argc,char **argv)
             if(stopped_error)fprintf(stderr,"failed-lifetime stop=%d fault=%s binding=%u module=%u\n",
                 stopped_error,xddx_current && xddx_current->fault ? xddx_current->fault : "none",binding!=NULL,e.drm!=NULL);
             assert(!stopped_error && !binding && !e.drm && !xddx_current);
+#ifdef CHROME_DOS_BROKER
+            /* fx-chromerec Part 8 (review r5 finding 1): the contained
+             * lifetime's stop adopted the heap once the error cleared. */
+            if (stale_teardown) assert(heap_teardown_resumes==stale_teardown_cleared+1);
+#endif
             assert(!uc_ddx_stop(&e)); /* completed stop never revisits the freed transport */
             if (bpp==16) {
                 assert(retirement_exclusions);

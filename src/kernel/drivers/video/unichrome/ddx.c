@@ -570,9 +570,16 @@ static int stopped_lifetime(struct uc_engine *s)
         if (e==-EBUSY || e==-EAGAIN || e==-EINTR) return -EAGAIN;
         /* fx-chromerec Part 7 (review r4 finding 4): a permanent storage
          * error (-ESTALE, -EACCES, a registry conflict) is not relabelled
-         * transient. The abandon is refused as non-transient (cpu_ready
-         * false), counts toward BLOCKED and adopts no heap. */
-        s->cpu_safe=false;return -EIO;
+         * transient and adopts no heap. fx-chromerec Part 8 (review r5
+         * finding 1, superseding Part 7's cpu_safe=false): the error is
+         * CPU-only metadata (session_teardown_storage touches no engine), so
+         * the idle certificate proven above stays, as in the dri1_retire
+         * branch below. fbdev_session_abandon then contains this lifetime
+         * and the desktop draws on the CPU, unaccelerated; nothing is
+         * destroyed, and a later stop of the contained ops (retiring again,
+         * so lease/io_valid admit it) finishes the teardown once the
+         * registry error clears. */
+        return -EIO;
     }
     if (!e && drm_bound && platform.services.dri1_retire) e=platform.services.dri1_retire(platform.services.drm_ctx);
     if (e) {

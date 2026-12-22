@@ -319,6 +319,11 @@ class OpenChromeDdxTests(unittest.TestCase):
                          ' return chrome_bios_'+name+'('+args+'); ')
                 body('biosvm_video_prepare',' return chrome_bios_prepare(); ')
                 body('biosvm_video_switch',' return chrome_bios_switch(id,m); ')
+                # fx-chromerec Part 8: the text step and its VGA guard run
+                # the production broker (an injected text_error still wins).
+                body('biosvm_video_text',
+                     ' assert(fbdev_firmware_ready() && text_calls<16); text_calls++; return text_error ? text_error : chrome_bios_text(); ')
+                body('biosvm_video_vga_free',' return chrome_bios_vga_free(); ')
                 body('biosvm_video_fullscreen_begin',
                      ' return chrome_bios_begin_info(!fbdev_firmware_ready(),mode,info); ')
                 body('biosvm_video_fullscreen_end',' return chrome_bios_end_info(mode,info); ')
@@ -475,6 +480,9 @@ class OpenChromeDdxTests(unittest.TestCase):
                         # fx-chromerec Part 7 (review r4 finding 4).
                         run([binary], timeout=30,
                             env={**os.environ, 'CHROME_TEARDOWN_STALE': '1'})
+                        # fx-chromerec Part 8 (review r5 finding 2).
+                        run([binary], timeout=30,
+                            env={**os.environ, 'CHROME_HELD_TEXT': '1'})
                     run([binary, 'desktop16'], timeout=30,
                         env={**os.environ, 'CHROME_PARKED_TEARDOWN': '1'})
                 if not wgl:

@@ -25,6 +25,10 @@ int chrome_bios_prepare(void);
 int chrome_bios_begin_info(bool, uint16_t, uint8_t [256]);
 int chrome_bios_end_info(uint16_t, uint8_t [256]);
 int chrome_bios_switch(uint16_t, uint8_t [256]);
+/* fx-chromerec Part 8 (review r5 finding 2). */
+int chrome_bios_text(void);
+bool chrome_bios_vga_free(void);
+bool chrome_bios_video_quarantined(void);
 void chrome_display_bind(const struct fb_device *, const struct accel_ops *);
 int chrome_display_begin(void);
 int chrome_display_begin_vbe(void);
@@ -39,4 +43,9 @@ unsigned chrome_display_watchdog(unsigned polls, int *error);
 unsigned chrome_display_abandon_failures(void);
 bool chrome_display_held(void);
 int chrome_display_retry(struct fb_device *);
+/* fx-chromerec Part 8 (review r5 findings 1-2). */
+unsigned chrome_display_text_calls(void);
+const struct fb_device *chrome_display_front(void);
+bool chrome_display_suspended(void);
+bool chrome_display_console(void);
 #endif

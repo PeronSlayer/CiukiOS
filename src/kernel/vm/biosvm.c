@@ -3227,6 +3227,11 @@ static bool undo_owner_clear(void)
     return registry_port_free(CIUKI_VGA_MONO_FIRST,CIUKI_VGA_MONO_END,"firmware-video") &&
            registry_port_free(CIUKI_VGA_COLOR_FIRST,CIUKI_VGA_COLOR_END,"firmware-video");
 }
+/* fx-chromerec Part 8 (review r5 finding 2): claim_video quarantines the
+ * video family for the boot when another owner still holds a VGA range.
+ * A caller that may run beside such an owner (the held DOS session's text
+ * step and its firmware return) asks first and keeps the family usable. */
+bool biosvm_video_vga_free(void) { return undo_owner_clear(); }
 int biosvm_video_fullscreen_reapply(void)
 {
     /* Combined round (review VID-1): the same bound as the DOS return

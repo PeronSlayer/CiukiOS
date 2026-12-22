@@ -754,6 +754,11 @@ static bool powering, power_parked;
 /* A DOS session keeps the original module/client lifetime while the common
  * framebuffer transaction returns and reacquires its scanout lease. */
 static bool session_requested, session_parked, session_committed, session_partial;
+/* fx-chromerec Part 8 (review r5 finding 2): the held session's committed
+ * frame was withdrawn for the recovery text step (fbdev_session_withdraw).
+ * Its lease keeps its record and generation; firmware owns the screen until
+ * fbdev_session_resume restores that lease or the session ends. */
+static bool session_withdrawn;
 static const struct accel_ops *session_acceleration;
 /* A failed but idle-proven owner has no presentation authority. Keep its
  * lifetime solely for retry/ordinary stop before a later firmware change. */
@@ -2724,7 +2729,7 @@ static int change_admit(bool recovery, bool reset)
         if (retain && (!e || e==-EINPROGRESS)) {
             session_acceleration=acceleration;
             session_parked=true;
-            session_committed=false;
+            session_committed=session_withdrawn=false;
             session_partial=e==-EINPROGRESS;
             park_error=e;
         }
@@ -2836,7 +2841,10 @@ int fbdev_session_resume(void)
     kmutex_lock(&presenter);
     int e=-EBUSY;
     /* A failed entry never called firmware. Restore the unchanged lease
-     * and let the retained owner finish park/EnterVT on that generation. */
+     * and let the retained owner finish park/EnterVT on that generation.
+     * fx-chromerec Part 8: also a lease withdrawn for the text step, after
+     * the display set and verified the desktop mode again (display.c): the
+     * owner was rebound to that generation by its first return. */
     if (changing && !session_committed && !device.present && !drawing && !accel_inflight) {
         const struct resource *old=registry_get(device.handle);
         e=old && old->generation==device.generation && old->state==RS_ACTIVE ? 0 :
@@ -2857,7 +2865,7 @@ int fbdev_session_resume(void)
         if (!e) {
             acceleration=session_acceleration;
             session_acceleration=NULL;
-            session_committed=false;
+            session_committed=session_withdrawn=false;
             session_partial=session_parked=false;
             if (video_cache_epoch<INT32_MAX) video_cache_epoch++;
             console_framebuffer_changed(&device);
@@ -2880,11 +2888,35 @@ int fbdev_session_abandon(void)
     acceleration=NULL;
     contained_acceleration=e ? ops : NULL;
     session_acceleration=NULL;
-    session_parked=session_committed=session_partial=false;
+    session_parked=session_committed=session_partial=session_withdrawn=false;
     accel_block();
     if (device.present) console_framebuffer_changed(&device);
     presenter_unlock();
     return 0;
+}
+/* fx-chromerec Part 8 (review r5 finding 2, lead decision 2026-12-22): a
+ * held DOS session whose return and abandon were refused (BLOCKED) leaves
+ * the recovery text step a screen to show. The committed frame is
+ * unpublished and its record quiesces exactly as fbdev_change_withdraw
+ * leaves it; the lease keeps its record and generation for the retained
+ * owner, which was rebound to it. The retained owner, its BOs, heap and
+ * authority, the change and the grant suspension are untouched, and the CPU
+ * never writes the frame. Firmware is admitted on the withdrawn frame
+ * (fbdev_firmware_ready) although a refused EnterVT cleared session_parked:
+ * without it the held session keeps a frozen picture. */
+int fbdev_session_withdraw(void)
+{
+    if (!session_acceleration) return -EOPNOTSUPP;
+    if (aperture_phase != APERTURE_NONE) return -EBUSY;
+    if (!changing) return -EINVAL;
+    kmutex_lock(&presenter);
+    int e = drawing || accel_inflight ? -EBUSY : 0;
+    if (!e && device.present) e = registry_quiesce(device.handle, device.generation, change_idle);
+    if (e) klog("[display] revoke_failed step=framebuffer-withdraw error=%d handle=%d generation=%u",
+                e, device.handle, device.generation);
+    else { session_committed=false; session_withdrawn=true; }
+    presenter_unlock();
+    return e;
 }
 int fbdev_change_recover_begin(void) { return change_begin(true,false); }
 const char *fbdev_display_reset_access(void)
@@ -3576,7 +3608,8 @@ bool fbdev_flip_firmware_ready(void)
  * (fbdev_accel_scanout). */
 bool fbdev_firmware_ready(void)
 {
-    if (session_acceleration) return changing && session_parked && !session_partial && !session_committed && !device.present;
+    if (session_acceleration) return changing && !session_committed && !device.present &&
+        ((session_parked && !session_partial) || session_withdrawn);   /* fx-chromerec Part 8 */
     if (aperture_phase != APERTURE_NONE) {
         const struct resource *r = registry_get((unsigned)aperture_lease.handle);
         return aperture_phase == APERTURE_STOPPED && changing && r &&

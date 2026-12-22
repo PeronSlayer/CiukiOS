@@ -85,7 +85,9 @@ static unsigned delegated_revokes;
 #ifndef DISPLAY_PRESENT_MODE_TEST
 bool display_present_active(void){return delegated_test;}
 void display_present_poll(void){}
+static int revoke_kernel_error; /* fx-chromerec Part 8 (review r5 finding 3) */
 int display_present_revoke_kernel(void){
+    if(revoke_kernel_error)return revoke_kernel_error;
     if(!delegated_test)return 0;
     delegated_test=false;delegated_revokes++;display_present_returned();return 1;
 }
@@ -255,7 +257,8 @@ static void mode_info(uint16_t id, uint8_t m[256])
 static int text_error;
 static unsigned text_calls;
 void console_init_text(void) { assert(!fbdev_get()->present && !accel_ports_owned); }
-void console_write(const char *s,size_t n) { assert(n && strstr(s,"session is still running")); }
+static unsigned console_writes __attribute__((unused)); /* fx-chromerec Part 8: the recovery notice was written (read by display_session_test.c) */
+void console_write(const char *s,size_t n) { assert(n && strstr(s,"session is still running")); console_writes++; }
 /* fx-sessionr3: the orphaned lease's neutral text screen (console.c). */
 static int text_neutral_error;
 unsigned text_neutral_calls; /* read by display_present_modes_test.c */
@@ -271,6 +274,10 @@ int console_text_neutral(const char *s)
  * aperture starts with this byte instead of zero when set. */
 static uint8_t aperture_fill;
 int biosvm_video_text(void) { assert(fbdev_firmware_ready() && text_calls<16); text_calls++; return text_error; }
+/* fx-chromerec Part 8: a foreign owner still holds a VGA port range (a
+ * retained owner whose return failed after it took its ports back). */
+static bool vga_ports_held;
+bool biosvm_video_vga_free(void) { return !vga_ports_held; }
 static int dpms_error;
 static int dpms_off_error;
 static unsigned dpms_state, dpms_calls;
@@ -356,7 +363,7 @@ static char native_leave_record[256], native_dpms_record[256];   /* fx-m64true r
 /* fx-followups8 (m64true review R4): the driver's own monitor power-off, an accelerator's dpms hook that fbdev.c's
  * display_monitor_power_native reaches (it answers -EBUSY while a change or a 2D operation is in flight). */
 static int native_dpms_result, native_dpms_calls, native_dpms_mode;
-static unsigned abandon_records;
+static unsigned abandon_records __attribute__((unused));   /* read by display_session_test.c */
 void klog(const char *fmt, ...) {
     if(strstr(fmt,"fullscreen_abandon policy=")) abandon_records++;
     if (!strncmp(fmt,"[kmod] ",7)) {
@@ -760,7 +767,7 @@ static void fixture(void)
     dpms_error=dpms_off_error=0;
     delegated_saved=false;delegated_mode=0;delegated_refresh=0;
     recovery=(struct ciuki_display_recovery){.version=CIUKI_DISPLAY_RECOVERY_VERSION,.size=sizeof(recovery)};
-    text_error=0;text_calls=0;fail_selected_mode=0;
+    text_error=0;text_calls=0;fail_selected_mode=0;console_writes=0;vga_ports_held=false;
     text_neutral_error=0;text_neutral_calls=0;aperture_fill=0;
     recovery_retry_pending=recovery_retry_running=false;recovery_retry_after=0;
     initialized = changing = switching = awaiting_frame = check_display = check_boot = check_sweeping = false;

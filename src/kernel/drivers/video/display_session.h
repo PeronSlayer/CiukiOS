@@ -12,6 +12,9 @@ int fbdev_session_resume(void);
 /* Ordinary owner stop of a retained lifetime, followed by CPU publication.
  * Unsafe or transient stop failures retain the transaction for retry. */
 int fbdev_session_abandon(void);
+/* Unpublish a held session's committed frame for the firmware text step,
+ * keeping its lease, owner and authority (fx-chromerec Part 8). */
+int fbdev_session_withdraw(void);
 int fbdev_session_aperture(uint32_t start, uint32_t bytes);
 /* Optional common presentation lease: begin returns 0 (none), 1 (the
  * application's desktop grant is already suspended), or 2 (composition

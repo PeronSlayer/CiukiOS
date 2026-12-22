@@ -102,7 +102,15 @@ static unsigned fullscreen_abandon_failures;
 static uint64_t fullscreen_return_retry;
 #define FULLSCREEN_RETURN_ATTEMPTS 3u
 #define FULLSCREEN_ABANDON_ATTEMPTS 3u
-static void retained_return_recorded(int e);   /* fx-chromerec Part 7 */
+/* fx-chromerec Part 8 (review r5 finding 2): the held session's recovery
+ * text step. held_text_ran: it ran, so the BIOS's full-screen transaction
+ * is over (biosvm_video_text refuses while it is open) and the next return
+ * sets the desktop mode with the ordinary firmware switch, as the recovery
+ * ladder does after its text step. held_withdrawn: the committed frame was
+ * withdrawn; that return restores the same lease (record and generation)
+ * the retained owner was rebound to. held_text_shown: the text is on screen
+ * now (cleared when a return programs the desktop mode). */
+static bool held_text_ran, held_withdrawn, held_text_shown;
 static uint64_t fullscreen_return_tick;
 /* T23 a79f840c: 156307 us registers, 1180 ms complete return with durable
  * checkpoints/capture. See the f3-36 amendment; recovery must never abort. */
@@ -991,7 +999,7 @@ void display_watchdog_poll(void)
         (fullscreen_return_failures || fullscreen_rollback) &&
         fullscreen_abandon_failures<FULLSCREEN_ABANDON_ATTEMPTS &&
         (!dosvm_fullscreen_owner_active || !dosvm_fullscreen_owner_active()) &&
-        deadline_passed(fullscreen_return_retry)) retained_return_recorded(display_fullscreen_end());
+        deadline_passed(fullscreen_return_retry)) (void)display_fullscreen_end();
     if (display_present_active && display_present_active()) return;
     if (fullscreen_display) return;
     recovery_poll();
@@ -1611,18 +1619,69 @@ static void recovery_record(unsigned state,uint16_t mode,int error)
     klog("[display] recovery state=%u desktop_mode=%u current_mode=%u result=%d serial=%u",
         state,mode,recovery.current_mode,error,recovery.serial);
 }
-/* fx-chromerec Part 7 (review r4 finding 3): a held DOS session's retained
- * return that completes (the desktop's F5, the watchdog or recover_mode)
- * ends the BLOCKED record the abandon policy wrote. */
-static void retained_return_recorded(int e)
-{
-    if (!e && !fullscreen_display && recovery.state!=CIUKI_DISPLAY_RECOVERY_NORMAL)
-        recovery_record(CIUKI_DISPLAY_RECOVERY_NORMAL,fbdev_get()->mode_id,0);
-}
 static bool retained_session_held(void)
 {
     return fullscreen_display && fbdev_session_retained() && !switching &&
         (!dosvm_fullscreen_owner_active || !dosvm_fullscreen_owner_active());
+}
+/* The recovery ladder's VGA text notice (recover_ladder), also the held
+ * DOS session's (held_session_text). */
+static const char recovery_text_message[]="CiukiOS display recovery\n\nGraphics could not be restored. Your session is still running.\nPress F5 to retry graphics. Keyboard input and SSH remain active.\n";
+/* fx-chromerec Part 8: a retained owner whose return failed after it took
+ * its VGA ports back (unichrome reacquires its register leases before
+ * EnterVT) still holds them; a video BIOS call would meet that owner and
+ * quarantine the BIOS video family for the boot (biosvm.c claim_video). The
+ * held session's text step and firmware return then do not run. */
+#pragma weak biosvm_video_vga_free
+static bool held_firmware_free(void)
+{ return !biosvm_video_vga_free || biosvm_video_vga_free(); }
+/* fx-chromerec Part 8 (review r5 finding 2, lead decision 2026-12-22): a
+ * held DOS session whose engine cannot be proven idle no longer ends on a
+ * frozen picture. Inside the switching transaction, the committed frame is
+ * withdrawn (fbdev_session_withdraw), the firmware sets VGA text and the
+ * ladder's notice is written; the record is TEXT with the abandon error.
+ * fullscreen_display, the retained owner, its BOs, heap and authority, the
+ * open change and the grant suspension stay untouched; the CPU never writes
+ * the frame. The desktop stops drawing in TEXT and its F5 reaches the held
+ * session's retry (display_syscall). A failed step keeps the caller's record
+ * (BLOCKED at the latch), and replaces a TEXT record the screen no longer
+ * shows with BLOCKED. */
+static int held_session_text(int error)
+{
+    bool committed=fbdev_session_committed();
+    int e=held_firmware_free() ? fbdev_session_withdraw() : -EBUSY;
+    if (!e && committed) held_withdrawn=true;
+    if (!e) e=biosvm_video_text();
+    klog("[display] recovery step=vga-text result=%d",e);
+    if (e) {
+        /* An attempt since the last text step set another mode: its TEXT
+         * record no longer describes the screen. */
+        if (recovery.state==CIUKI_DISPLAY_RECOVERY_TEXT && !held_text_shown)
+            recovery_record(CIUKI_DISPLAY_RECOVERY_BLOCKED,previous.mode_id,error);
+        return e;
+    }
+    held_text_ran=held_withdrawn=held_text_shown=true;
+    /* The text mode replaced the desktop mode a rolled-back entry kept. */
+    fullscreen_rollback=false;
+    console_init_text();
+    console_write(recovery_text_message,sizeof(recovery_text_message)-1);
+    recovery_record(CIUKI_DISPLAY_RECOVERY_TEXT,previous.mode_id,error);
+    return 0;
+}
+/* The explicit retry of a held DOS session (the desktop's F5, recover_mode).
+ * One refused while the record is BLOCKED or TEXT shows the text step again
+ * when its attempt left another picture. */
+static int held_session_retry(void)
+{
+    bool blocked=recovery.state==CIUKI_DISPLAY_RECOVERY_BLOCKED || recovery.state==CIUKI_DISPLAY_RECOVERY_TEXT;
+    fullscreen_abandon_failures=0;
+    int e=display_fullscreen_end();
+    if (e && blocked && !held_text_shown && retained_session_held()) {
+        switching=true;
+        (void)held_session_text(e);
+        switching=false;
+    }
+    return e;
 }
 int display_recovery_query(struct ciuki_display_recovery *q)
 {
@@ -1781,8 +1840,7 @@ static int recover_ladder(uint16_t mode,bool orphan,bool reset_tried,unsigned *s
                 e=console_text_neutral ? console_text_neutral(notice) : -EIO;
                 klog("[display] recovery step=neutral-proof mode=3 state=%u result=%d",state,e);
             } else {
-                static const char message[]="CiukiOS display recovery\n\nGraphics could not be restored. Your session is still running.\nPress F5 to retry graphics. Keyboard input and SSH remain active.\n";
-                console_write(message,sizeof(message)-1);
+                console_write(recovery_text_message,sizeof(recovery_text_message)-1);
             }
         }
     }
@@ -1795,12 +1853,7 @@ static int recover_ladder(uint16_t mode,bool orphan,bool reset_tried,unsigned *s
 }
 static int recover_mode(uint16_t mode,bool orphan)
 {
-    if (retained_session_held()) {
-        fullscreen_abandon_failures=0;
-        int e=display_fullscreen_end();
-        retained_return_recorded(e);
-        return e;
-    }
+    if (retained_session_held()) return held_session_retry();
     if (switching || fullscreen_display || check_display || grants_display_busy()) return -EBUSY;
     switching=true;
     if (!orphan && !present_provider && fbdev_get()->present && fbdev_get()->mode_id==mode) {
@@ -2501,9 +2554,9 @@ int32_t display_syscall(struct trap_frame *tf)
              * ordinary retry below (-EBUSY), so the explicit retry the
              * abandon policy promises could never run. */
             if (retained_session_held()) {
-                fullscreen_abandon_failures=0;
-                e=display_fullscreen_end();
-                retained_return_recorded(e);
+                /* fx-chromerec Part 8: a refused retry while BLOCKED/TEXT
+                 * shows the text step again (held_session_retry). */
+                e=held_session_retry();
                 if (e) return e;
                 q=recovery;
                 return copy_to_user(tf->ecx,&q,sizeof(q));
@@ -3037,6 +3090,7 @@ int display_fullscreen_end(void)
     if (!fullscreen_display) return 0;
     if (switching) return -EBUSY;
     switching=true;
+    bool retained_return=fbdev_session_retained();   /* fx-chromerec Part 8 (review r5 finding 3) */
     fullscreen_return_retry=deadline_after_ms(100u << (fullscreen_return_failures<4 ? fullscreen_return_failures : 4));
     fullscreen_banked=false;
     display_fullscreen_return_request();
@@ -3060,6 +3114,7 @@ int display_fullscreen_end(void)
         int result=kms_firmware_guarded(false,!broker);
         kms_fullscreen=false;
         fullscreen_display=false;
+        held_text_ran=held_withdrawn=held_text_shown=false;
         fullscreen_native=false;
         fullscreen_provider=0;
         grants_display_suspend(false);
@@ -3084,6 +3139,21 @@ int display_fullscreen_end(void)
         /* Firmware already returned and the new lease was committed. A
          * refused native remap retries that retained transaction only. */
         next=previous; e=0;
+    } else if (held_text_ran || held_withdrawn) {
+        /* fx-chromerec Part 8 (review r5 finding 2): the held session's text
+         * step replaced the desktop mode, and the BIOS's full-screen
+         * transaction ended with the first return (biosvm.c clears it; a
+         * second biosvm_video_fullscreen_end is refused). The desktop mode is
+         * set again with the ordinary firmware switch, as the ladder's apply()
+         * does after its text step, and verified below. A withdrawn lease is
+         * then restored unchanged by fbdev_session_resume (no new commit). */
+        uint16_t firmware_id=native_former(previous.mode_id) ? native_base : previous.mode_id;
+        if (!held_firmware_free()) e=-EBUSY;
+        else {
+            held_text_shown=false;
+            e=biosvm_video_switch(firmware_id,info);
+            if (!e) e=fbdev_mode_decode(firmware_id,info,&next);
+        }
     } else if (fullscreen_native) {
         e=native_result=fullscreen_provider->end();
         next=previous; /* only remap the saved layout after native proof */
@@ -3122,7 +3192,7 @@ int display_fullscreen_end(void)
     const struct fb_device *expected=kms_returned ? &kms_firmware_frame : &previous;
     if (!e && (next.width!=expected->width || next.height!=expected->height ||
                next.pitch!=expected->pitch || next.bpp!=expected->bpp || next.phys!=expected->phys)) e=-EIO;
-    if (!e && !fullscreen_rollback && !fbdev_session_committed()) e=frame_commit(&next);
+    if (!e && !fullscreen_rollback && !fbdev_session_committed() && !held_withdrawn) e=frame_commit(&next);
     if (!e) e=fbdev_session_resume();
     if (e && fbdev_session_retained()) {
         if (fullscreen_return_failures<4) fullscreen_return_failures++;
@@ -3130,12 +3200,18 @@ int display_fullscreen_end(void)
         int abandoned=fbdev_session_abandon();
         if (abandoned) {
             bool transient=abandoned==-EBUSY || abandoned==-EAGAIN || abandoned==-EINTR;
-            if (!transient && fullscreen_abandon_failures<FULLSCREEN_ABANDON_ATTEMPTS &&
-                ++fullscreen_abandon_failures==FULLSCREEN_ABANDON_ATTEMPTS) {
+            bool latched=!transient && fullscreen_abandon_failures<FULLSCREEN_ABANDON_ATTEMPTS &&
+                ++fullscreen_abandon_failures==FULLSCREEN_ABANDON_ATTEMPTS;
+            /* fx-chromerec Part 8 (review r5 finding 2): the terminal policy
+             * and every later failed attempt of a session already in its
+             * text step show the recovery text console instead of a frozen
+             * picture; BLOCKED is recorded only when that step fails. */
+            int text=latched || held_text_ran ? held_session_text(abandoned) : 0;
+            if (latched) {
                 /* Unknown writers retain their authority and backing. Stop
                  * automatic retries, record the terminal policy durably, and
                  * permit an explicit return/recovery request to try again. */
-                recovery_record(CIUKI_DISPLAY_RECOVERY_BLOCKED,previous.mode_id,abandoned);
+                if (text) recovery_record(CIUKI_DISPLAY_RECOVERY_BLOCKED,previous.mode_id,abandoned);
                 klog("[display] fullscreen_abandon policy=blocked-quarantine attempts=%u error=%d",
                      fullscreen_abandon_failures,abandoned);
                 (void)bootlog_try_sync();
@@ -3185,6 +3261,14 @@ int display_fullscreen_end(void)
     }
     bool native=fullscreen_native;
     fullscreen_display=false;
+    held_text_ran=held_withdrawn=held_text_shown=false;
+    /* fx-chromerec Part 8 (review r5 finding 3): a completed retained
+     * return ends the BLOCKED/TEXT record from its own result, before the
+     * trailing lease revoke below can return an error (the desktop mirrors
+     * the record and refuses mode changes while it is BLOCKED). */
+    if (!e && !unverified && recovery.state!=CIUKI_DISPLAY_RECOVERY_NORMAL &&
+        (retained_return || recovery.state==CIUKI_DISPLAY_RECOVERY_BLOCKED))
+        recovery_record(CIUKI_DISPLAY_RECOVERY_NORMAL,previous.mode_id,0);
     fullscreen_rollback=false;fullscreen_return_failures=fullscreen_abandon_failures=0;fullscreen_return_retry=0;
     screen_inhibition_changed();   /* fx-idlework2 */
     fullscreen_native=false;

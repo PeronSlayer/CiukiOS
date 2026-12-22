@@ -19,6 +19,10 @@ void chrome_bios_init(unsigned bpp)
     registry_init();
     g_boot.input_policy=CBI_INPUT_NATIVE;
     g_boot.flags &= ~(CBI_F_INPUT_FORCED|CBI_F_INPUT_DETECTED|CBI_F_SAFE_MODE);
+    /* fx-chromerec Part 8: the same VGA-compatible VBE controller record
+     * the display side boots with (chrome_display_bind), so the last-resort
+     * text console (biosvm_video_text) runs as on the hardware. */
+    g_boot.flags |= CBI_F_VBE_CTRL_VALID;
     g_boot.vbe_mode=bpp==16?0x111:0x112;
     video_current_mode=g_boot.vbe_mode;
     boot_resource_count=registry_count();
@@ -65,6 +69,11 @@ int chrome_bios_end(void)
 { uint8_t info[256];return chrome_bios_end_info(g_boot.vbe_mode,info); }
 int chrome_bios_switch(uint16_t mode,uint8_t info[256])
 { fake_accel_live=false;return biosvm_video_switch(mode,info); }
+/* fx-chromerec Part 8: the held session's text step and its VGA guard
+ * reach the production broker, and its BIOS video family state is read. */
+int chrome_bios_text(void) { fake_accel_live=false;return biosvm_video_text(); }
+bool chrome_bios_vga_free(void) { return biosvm_video_vga_free(); }
+bool chrome_bios_video_quarantined(void) { return family_disabled(BIOS_VIDEO); }
 void chrome_bios_finish(void)
 {
     assert(!fullscreen_video && !video_claimed && !video_lease_count);

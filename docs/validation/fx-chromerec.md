@@ -1,5 +1,110 @@
 # VIA recovery and retained-client handback
 
+## Part 8 research contract and verification (review r5)
+
+Review r5 (`build/codex/evidence/chromerec-review-r5.md`): DO NOT SHIP, 1
+High, 1 Medium, 1 Low. Lead decisions 2026-12-22 05:39 (directive Part 8):
+the review's exact fixes; the text step lives in the common layer
+(display.c/fbdev.c); owner rule: no frozen screen in any failure case.
+
+Primary sources checked:
+
+- [X.Org 1.7.7 xf86Events.c](https://raw.githubusercontent.com/freedesktop-unofficial-mirror/xorg__xserver/xorg-server-1.7.7/hw/xfree86/common/xf86Events.c),
+  `xf86VTSwitch` (fetched 2026-12-22; line numbers counted from the raw
+  file). When a screen's EnterVT returns FALSE, both the re-entry branch
+  (about line 547) and the branch that re-enters after a failed switch away
+  (about line 490) call `FatalError("EnterVT failed for screen %d\n", i)`.
+  Upstream has no in-place recovery for a refused EnterVT: the server exits
+  and the VT's text console is what remains. The held session's text step
+  is CiukiOS policy, not an OpenChrome adaptation.
+- [Linux VGA arbiter](https://docs.kernel.org/gpu/vgaarbiter.html) (Linux
+  7.4.0 documentation, fetched 2026-12-22). Legacy VGA devices keep their
+  hard-decoded ISA addresses, so clients must arbitrate them. `vga_get`
+  "will block if some conflicting card is already locking one of the
+  required resources", and the user-space trylock "returns EBUSY if
+  unsuccessful". CiukiOS's registry is the arbiter here. biosvm.c
+  `claim_video` (:1858-1881) claims the VGA port ranges and the A0000 window
+  for firmware-video. On a conflict it does not wait: it quarantines the
+  BIOS video family for the boot (`quarantine_family(BIOS_VIDEO,
+  "video_lease_claim")`).
+- CiukiOS broker: `biosvm_video_fullscreen_end` (:3546) clears
+  `fullscreen_video` after the first return (:3559, :3584), so a second call
+  is refused. `biosvm_video_text` (:2808-2843) refuses while
+  `fullscreen_video` is set and needs a VGA-compatible VBE controller
+  record. `biosvm_video_switch_timing` (:2767) sets the desktop mode through
+  the VESA DDX with display memory kept (0x77FF).
+- CiukiOS VIA owner: `ddx_session.inc` `session_owned` re-acquires its
+  native access (:413) and its VGA/register leases (`session_access(true)`,
+  :414) before the heap re-adoption (:432) and EnterVT (:439). A return
+  refused at or after those steps leaves `unichrome-ddx` holding VGA ports
+  3B0h-3BBh. The park (`session_access(false)`) quiesces them only with the
+  owner's idle proof (`cpu_safe`).
+- Windows 98 Resource Kit (read-only `build/rskt`), wrkc24_3.htm:202-212 and
+  wrkc26_5.htm:12-30, as in Part 7: the user stays able to reach the system
+  through the generic VGA path when a display driver fails.
+
+Implementation:
+
+1. High 1. In `stopped_lifetime`, a non-transient `session_teardown_storage`
+   error clears recovering/retiring and returns -EIO with `cpu_safe` kept,
+   as the dri1_retire branch does. `fbdev_session_abandon` takes its
+   containment branch, and the desktop returns on the CPU. Records:
+   `third_party/xf86-video-openchrome-0.6.0/PATCHES.md` and `UPSTREAM.json`
+   (`fx_chromerec_part8_2026_12_22`), superseding the Part 7 paragraph.
+2. Medium 2, in the common layer only.
+   - fbdev.c `fbdev_session_withdraw()`, under the presenter, quiesces the
+     committed frame with `change_idle`, as `fbdev_change_withdraw` does,
+     and clears `session_committed`. The lease keeps its record and
+     generation.
+   - `fbdev_firmware_ready()` admits firmware on the withdrawn frame
+     (`session_withdrawn`).
+   - display.c `held_session_text()` withdraws, runs `biosvm_video_text()`,
+     `console_init_text()` and `console_write()` with the ladder's
+     unchanged message, and records TEXT with the abandon error. It runs at
+     the terminal abandon latch, on every later failed attempt after a text
+     step, and on every F5 refused while BLOCKED or TEXT that left another
+     picture (`held_session_retry`, used by display_syscall
+     RECOVERY_RETRY and recover_mode).
+   - `fullscreen_display`, the retained owner, its BOs, heap and authority,
+     the change and the grant suspension stay untouched. The CPU never
+     writes the frame (the fixture fills it and checks every byte).
+3. Low 3. `display_fullscreen_end` records NORMAL from the restore's own
+   result after `fullscreen_display=false` and before the trailing lease
+   revoke. That covers a completed retained return, or one that clears
+   BLOCKED; an unverified mode-in-force return records nothing.
+   `retained_return_recorded` is removed.
+
+Deviations from the review's literal text, each forced by the code above:
+
+- (a) Return after the text step. The review expected the next return to
+  call `biosvm_video_fullscreen_end` again, but the broker refuses a second
+  call. The return sets the desktop mode with `biosvm_video_switch`, as the
+  ladder's `apply()` does after its text step, and verifies it with
+  `fbdev_mode_decode`.
+- (b) Firmware gate. The review expected `session_parked` to stay set, but
+  `fbdev_session_resume` clears it before the refused EnterVT, so
+  `fbdev_firmware_ready` alone would refuse the text step.
+  `session_withdrawn` admits firmware on the withdrawn frame, partial parks
+  included. Risk carried from fx-q3vbe: the BIOS may then run after a
+  partial native EnterVT.
+- (c) Same lease. VIA latches its rebind to the generation of the first
+  return, so a new `frame_commit` would strand it. The withdraw keeps the
+  lease (quiesce), and the return restores it through
+  `fbdev_session_resume`'s first branch (`registry_quiesce_cancel`), with no
+  new commit.
+- (d) VGA guard, an addition. When another owner holds a VGA port range
+  (`biosvm_video_vga_free()`, the broker's own `undo_owner_clear`), the text
+  step and the switch do not run. A BIOS call there would quarantine BIOS
+  video for the boot (verified with the production broker: "firmware-video
+  wants 0:3b0-3bc held by unichrome-ddx", then
+  `family_quarantine family=video reason=video_lease_claim`). After that,
+  no DOS full-screen session, ladder or later return could use the BIOS.
+  The record is then BLOCKED with the frame kept, as before Part 8. A TEXT
+  record that a later attempt took off the screen becomes BLOCKED.
+
+Host evidence and the control table: `build/codex/chromerec-report.md`,
+Part 8.
+
 ## Part 7 research contract and verification (review r4)
 
 Primary sources rechecked before the change (Linux file fetched at the tag,
@@ -36,9 +141,13 @@ the others from the vendored copies):
   LeaveVT exclusion when recovery preparation fails.
 - Windows 98 Resource Kit (read-only `build/rskt`), wrkc24_3.htm:202-212 and
   wrkc26_5.htm:12-30, rechecked: Windows 98 keeps the user able to reach the
-  system through the generic VGA/DIB path when a display driver fails. Here
-  a BLOCKED record stays on the CPU-presented desktop, and the desktop's F5
-  reaches the retained return again.
+  system through the generic VGA/DIB path when a display driver fails.
+  Corrected in Part 8 (review r5): a BLOCKED record of a held session was
+  not on a CPU-presented desktop. The frame stayed committed but
+  unpresented, the console stayed gated and the desktop did not draw, so the
+  DOS program's last picture stayed on screen. Part 8 shows the recovery
+  text step there instead, and a permanent teardown error is contained with
+  a CPU-drawn desktop (see "Part 8 research contract and verification").
 
 Decisions (lead, Part 7): items 1, 2, 4 and 5 of finding 1; CONT is still
 published by every waiter. CiukiOS has no kernel wait queue (non-master
@@ -77,14 +186,14 @@ Implementation:
    and, when common render recovery refuses, rolls back only the reference
    it added.
 
-Consequence recorded for the owner: after finding 4, a permanent teardown
-storage error ends in BLOCKED with `cpu_safe` false. While the owner is away
-and quarantined, the CPU-idle state cannot be proved again (`io_valid`
-requires `cpu_safe` for a retiring away owner), so each explicit F5 reaches
-the retained return again and is refused with -EIO; the held session and the
-BLOCKED record stay until a restart. Unknown writers keep their authority and
-backing, as the Part 5 abandon policy requires. The WGL test asserts the
-refusal and then disposes of the fixture explicitly (not a production path).
+Consequence recorded for the owner (Part 7), superseded by Part 8: with
+`cpu_safe` false, a permanent teardown storage error ended in BLOCKED on the
+DOS program's last picture, and every explicit F5 was refused until a
+restart. Part 8 (lead decision 1, review r5 finding 1) keeps the idle
+certificate for that error: the first abandon contains the lifetime and the
+desktop returns on the CPU, unaccelerated, with nothing destroyed and no heap
+adopted. A later stop of the contained ops finishes the teardown once the
+registry error clears. The WGL test now asserts the CPU-drawn desktop.
 
 Host evidence (serial, `nice -n 19`, `timeout 900`, LeakSanitizer on, native
 i386 and H1 executed): every review row has a test, and each of the ten

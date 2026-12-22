@@ -105,6 +105,16 @@ unsigned chrome_display_watchdog(unsigned polls,int *error)
 }
 unsigned chrome_display_abandon_failures(void) { return fullscreen_abandon_failures; }
 bool chrome_display_held(void) { return fullscreen_display && fbdev_session_retained(); }
+/* fx-chromerec Part 8 (review r5 findings 1-2): the text step, the grant
+ * suspension and the kernel console as the production display sees them. */
+unsigned chrome_display_text_calls(void) { return text_calls; }
+const struct fb_device *chrome_display_front(void) { return fbdev_get(); }
+bool chrome_display_suspended(void) { return suspended; }
+bool chrome_display_console(void)
+{
+    if (!fbdev_console_begin()) return false;
+    fbdev_console_end();return true;
+}
 int chrome_display_retry(struct fb_device *fb)
 {
     struct ciuki_display_recovery q={.version=CIUKI_DISPLAY_RECOVERY_VERSION,.size=sizeof(q)};

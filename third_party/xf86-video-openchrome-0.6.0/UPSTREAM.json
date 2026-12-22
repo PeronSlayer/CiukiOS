@@ -845,5 +845,17 @@
       "third_party/xf86-video-openchrome-0.6.0/ciuki/chrome_port.h"
     ],
     "evidence": "docs/validation/fx-chromerec.md"
+  },
+  "fx_chromerec_part8_2026_12_22": {
+    "sources": [
+      "https://raw.githubusercontent.com/freedesktop-unofficial-mirror/xorg__xserver/xorg-server-1.7.7/hw/xfree86/common/xf86Events.c"
+    ],
+    "review": "build/codex/evidence/chromerec-review-r5.md",
+    "supersedes": "fx_chromerec_part7_2026_12_22 (stopped_lifetime: non-transient teardown errors set cpu_safe false toward BLOCKED)",
+    "adaptations": "Native stopped_lifetime: only EBUSY/EAGAIN/EINTR teardown errors are transient; others clear recovering/retiring and return EIO with the cpu_safe certificate kept (session_teardown_storage is CPU-only metadata, as the dri1_retire branch), so fbdev_session_abandon contains the lifetime and the desktop draws on the CPU; nothing destroyed, no heap adopted, the teardown reruns on a later stop of the contained ops. X.Org xf86VTSwitch has no recovery for a failed EnterVT (FatalError), so the held-session text step is CiukiOS policy in the common display layer, not an OpenChrome adaptation. No pristine source or generated device sequence changed.",
+    "native_files": [
+      "src/kernel/drivers/video/unichrome/ddx.c"
+    ],
+    "evidence": "docs/validation/fx-chromerec.md"
   }
 }
