@@ -75,11 +75,19 @@ static HRESULT WINAPI authored_clipper(DWORD f, IDirectDrawClipper **out, IUnkno
  * apart from the other records, bounded (snprintf truncates). */
 static char query_records[32768];
 static unsigned query_count[2]; /* fx-gtad3d round 3: records sent by d3d8.dll and d3d9.dll */
+/* fx-gtatexenv: wined3d's legacy texture-environment rejections (at most 32
+ * per process, legacy_rejection), kept for the scene's checks; bounded. */
+static char texenv_records[32*140];
+const char *d3d_native_texenv_records(void) { return texenv_records; }
 static int query_diag(const char *event, const char *module, const char *detail)
 {
     if (!strcmp(event,"d3d-texenv") || !strcmp(event,"d3d-created")) {
         assert(!strcmp(module,"wined3d.dll"));
         printf("%s %s\n",event,detail);
+        if (!strcmp(event,"d3d-texenv")) {
+            size_t n=strlen(texenv_records);
+            snprintf(texenv_records+n,sizeof(texenv_records)-n,"%s;",detail);
+        }
         return 1;
     }
     if (strcmp(event, "d3d-query")) return 0;

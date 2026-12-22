@@ -397,7 +397,7 @@ class TesterLogs(unittest.TestCase):
             "[win32] cpu-window pid=62 start_ms=1000 end_ms=2000 call=DeviceControl.2147483648.69 count=1 us=25",
             "[prof-hot] pid=62 rank=1 caller=00412345 samples=24 memmove=20 memcpy=2 memcmp=2 module=hl.exe rva=00012345",
             "[win32] texenv pid=62 class=warn stage=0 color=4:2:1 alpha=2:2:1 d3dformat=31545844 "
-            "has_alpha=1 key=0 blend=0 test=1 rt_alpha=0 hr=8876081e",
+            "has_alpha=1 key=0 blend=0 test=1 rt_alpha=0 hr=8876081e applied=2100",
             "[win32] texture-created pid=62 ms=1000 d3dformat=00000015 count=16 bytes=22369600",
             "[3d] textures ms=1000 textured=384 untextured=0 lru=9 mru=99 nonalloc=6 parameters=6",
             "[3d] texture-heap heap=0 size=13037568 used=12589056 largest=448512",

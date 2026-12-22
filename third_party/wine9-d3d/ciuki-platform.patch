@@ -6642,10 +6642,10 @@
 +{
 +    static void *cached;
 +    void (__cdecl *diag)(const char *, const char *, const char *);
-+    char detail[14 * 9], *p = detail;
++    char detail[15 * 9], *p = detail;
 +    unsigned int i, j;
 +
-+    if (!count || count > 14) return;
++    if (!count || count > 15) return;
 +    if (!(diag = InterlockedCompareExchangePointer(&cached, NULL, NULL)))
 +    {
 +        if (!(diag = (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "w32_diag"))) return;
@@ -7426,7 +7426,7 @@
          const struct hlsl_type *dst_type, const struct hlsl_ir_constant *src)
 --- a/dlls/wined3d/state.c
 +++ b/dlls/wined3d/state.c
-@@ -2005,6 +2005,249 @@
+@@ -2005,6 +2005,318 @@
      }
  }
 
@@ -7603,16 +7603,83 @@
 +    return legacy_texenv_mode(gl_info, tss, texture, stage, color_key, alpha_blend, FALSE, mode);
 +}
 +
++/* The texture-use rule of context_update_fixed_function_usage_map
++ * (context_gl.c): an equation reads the texture through an argument its
++ * operation consumes, modifiers aside. */
++static BOOL legacy_reads_texture(DWORD op, DWORD arg1, DWORD arg2, DWORD arg0)
++{
++    return op != WINED3D_TOP_DISABLE
++            && (((arg1 & WINED3DTA_SELECTMASK) == WINED3DTA_TEXTURE && op != WINED3D_TOP_SELECT_ARG2)
++            || ((arg2 & WINED3DTA_SELECTMASK) == WINED3DTA_TEXTURE && op != WINED3D_TOP_SELECT_ARG1)
++            || ((arg0 & WINED3DTA_SELECTMASK) == WINED3DTA_TEXTURE
++                    && (op == WINED3D_TOP_MULTIPLY_ADD || op == WINED3D_TOP_LERP)));
++}
++
++/* CiukiOS (fx-gtatexenv): the environment the draw applies. ValidateDevice
++ * keeps reporting a pair no legacy environment expresses exactly, but the
++ * draw never drops a texture an equation reads: upstream WineD3D on a GL
++ * without texture_env_combine keeps the texture enabled (tex_colorop) and
++ * GL's default GL_MODULATE (its combine calls fail). The nearest legacy
++ * environment follows the colour equation, GL_MODULATE where none matches.
++ * For MODULATE colour with the texture's alpha alone (Direct3D 5
++ * D3DTBLEND_MODULATE, RenderWare's alpha sprites) GL_MODULATE is exact
++ * whenever the diffuse alpha is 1. Returns 0 only when neither equation
++ * reads the texture, or none is bound (a pass-through stage). */
++static GLenum legacy_nearest_mode(const struct wined3d_gl_info *gl_info,
++        const uint32_t *tss, const struct wined3d_texture *texture)
++{
++    DWORD color = tss[WINED3D_TSS_COLOR_OP];
++    const struct wined3d_format *format;
++
++    if (!texture)
++        return 0;
++    if (!legacy_reads_texture(color, tss[WINED3D_TSS_COLOR_ARG1], tss[WINED3D_TSS_COLOR_ARG2],
++            tss[WINED3D_TSS_COLOR_ARG0]))
++        return legacy_reads_texture(tss[WINED3D_TSS_ALPHA_OP], tss[WINED3D_TSS_ALPHA_ARG1],
++                tss[WINED3D_TSS_ALPHA_ARG2], tss[WINED3D_TSS_ALPHA_ARG0]) ? GL_MODULATE : 0;
++    format = texture->resource.format;
++    switch (color)
++    {
++        case WINED3D_TOP_SELECT_ARG1:
++        case WINED3D_TOP_SELECT_ARG2:
++            return GL_REPLACE;
++        case WINED3D_TOP_ADD:
++            return gl_info->supported[ARB_TEXTURE_ENV_ADD] ? GL_ADD : GL_MODULATE;
++        case WINED3D_TOP_BLEND_TEXTURE_ALPHA:
++            /* GL 1.x defines DECAL for RGB and RGBA textures only. */
++            if (legacy_s3tc(format) || (format->red_size && format->green_size && format->blue_size))
++                return GL_DECAL;
++            return GL_MODULATE;
++        default:
++            return GL_MODULATE;
++    }
++}
++
++/* The draw's environment for STAGE in *MODE (0: texture disabled) and the
++ * validation result of the pair; a failed pair draws legacy_nearest_mode. */
++HRESULT wined3d_ffp_legacy_texenv_draw(const struct wined3d_gl_info *gl_info,
++        const uint32_t *tss, const struct wined3d_texture *texture, unsigned int stage,
++        BOOL color_key, BOOL alpha_blend, BOOL unused_alpha, GLenum *mode)
++{
++    HRESULT hr = legacy_texenv_mode(gl_info, tss, texture, stage, color_key, alpha_blend, unused_alpha, mode);
++
++    if (FAILED(hr))
++        *mode = legacy_nearest_mode(gl_info, tss, texture);
++    return hr;
++}
++
 +/* The general Wine warning sink filters text and folds numeric variants.
 + * Mirror only the tuple below through ntdll's bounded numeric channel. */
 +static void legacy_rejection(const uint32_t *tss, const struct wined3d_texture *texture,
-+        unsigned int stage, BOOL key, BOOL blend, BOOL test, BOOL rt_alpha, HRESULT hr)
++        unsigned int stage, BOOL key, BOOL blend, BOOL test, BOOL rt_alpha, HRESULT hr, GLenum applied)
 +{
 +    const struct wined3d_format *f = texture ? texture->resource.format : NULL;
++    /* fx-gtatexenv: the last word is the GL environment the draw applied
++     * (0: texture disabled). */
 +    const uint32_t v[] = {stage, tss[WINED3D_TSS_COLOR_OP], tss[WINED3D_TSS_COLOR_ARG1],
 +            tss[WINED3D_TSS_COLOR_ARG2], tss[WINED3D_TSS_ALPHA_OP], tss[WINED3D_TSS_ALPHA_ARG1],
 +            tss[WINED3D_TSS_ALPHA_ARG2], f ? ciuki_d3dformat(f->id) : 0,
-+            f && (f->alpha_size || legacy_s3tc(f)), !!key, !!blend, !!test, !!rt_alpha, hr};
++            f && (f->alpha_size || legacy_s3tc(f)), !!key, !!blend, !!test, !!rt_alpha, hr, applied};
 +    static uint32_t seen[32][ARRAY_SIZE(v)];
 +    static LONG reserved, ready[ARRAY_SIZE(seen)];
 +    unsigned int i, j, n;
@@ -7632,8 +7699,8 @@
 +    memcpy(seen[n], v, sizeof(v));
 +    InterlockedExchange(&ready[n], 1);
 +    WARN("Legacy texenv stage=%u color=%x:%x:%x alpha=%x:%x:%x d3dformat=%x has_alpha=%u "
-+            "key=%u blend=%u test=%u rt_alpha=%u hr=%08x.\n",
-+            v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13]);
++            "key=%u blend=%u test=%u rt_alpha=%u hr=%08x applied=%x.\n",
++            v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14]);
 +    ciuki_texture_diag("d3d-texenv", v, ARRAY_SIZE(v));
 +}
 +
@@ -7657,13 +7724,15 @@
 +            && state->texture_states[1][WINED3D_TSS_COLOR_OP] == WINED3D_TOP_DISABLE
 +            && rt && !rt->format->alpha_size;
 +
-+    HRESULT hr = legacy_texenv_mode(gl_info, state->texture_states[stage], texture, stage,
++    /* fx-gtatexenv: a rejected pair draws the nearest environment with its
++     * texture; only a stage whose equations read no texture disables it. */
++    HRESULT hr = wined3d_ffp_legacy_texenv_draw(gl_info, state->texture_states[stage], texture, stage,
 +            key, blend, unused_alpha, &mode);
-+    if (FAILED(hr) || !mode)
++    if (FAILED(hr))
++        legacy_rejection(state->texture_states[stage], texture, stage, key, blend,
++                state->render_states[WINED3D_RS_ALPHATESTENABLE], rt && rt->format->alpha_size, hr, mode);
++    if (!mode)
 +    {
-+        if (FAILED(hr))
-+            legacy_rejection(state->texture_states[stage], texture, stage, key, blend,
-+                    state->render_states[WINED3D_RS_ALPHATESTENABLE], rt && rt->format->alpha_size, hr);
 +        gl_info->gl_ops.gl.p_glDisable(GL_TEXTURE_2D);
 +        checkGLcall("disable legacy texture environment");
 +        return;
@@ -7676,7 +7745,7 @@
  /* Setup the texture operations texture stage states */
  static void set_tex_op(const struct wined3d_gl_info *gl_info, const struct wined3d_state *state,
          BOOL isAlpha, int Stage, enum wined3d_texture_op op, uint32_t arg1, uint32_t arg2, uint32_t arg3)
-@@ -2018,6 +2261,12 @@
+@@ -2018,6 +2330,12 @@
      GLenum opr=0, invopr, src3_target, opr3_target;
      BOOL Handled = FALSE;
 
@@ -7689,7 +7758,7 @@
      TRACE("Alpha?(%d), Stage:%d Op(%s), a1(%d), a2(%d), a3(%d)\n", isAlpha, Stage, debug_d3dtop(op), arg1, arg2, arg3);
 
      /* Operations usually involve two args, src0 and src1 and are operations
-@@ -3072,6 +3321,8 @@
+@@ -3072,6 +3390,8 @@
 
      if (stage != mapped_stage) WARN("Using non 1:1 mapping: %d -> %d!\n", stage, mapped_stage);
 
@@ -7698,7 +7767,7 @@
      if (mapped_stage != WINED3D_UNMAPPED_STAGE)
      {
          if (tex_used && mapped_stage >= gl_info->limits.ffp_textures)
-@@ -3109,7 +3360,7 @@
+@@ -3109,7 +3429,7 @@
 
      /* The sampler will also activate the correct texture dimensions, so no
       * need to do it here if the sampler for this stage is dirty. */
@@ -7707,7 +7776,7 @@
          texture_activate_dimensions(wined3d_state_get_ffp_texture(state, stage), gl_info);
 
      set_tex_op(gl_info, state, FALSE, stage,
-@@ -3130,6 +3381,9 @@
+@@ -3130,6 +3450,9 @@
      DWORD op, arg1, arg2, arg0;
 
      TRACE("Setting alpha op for stage %d\n", stage);
@@ -7717,7 +7786,7 @@
      /* Do not care for enabled / disabled stages, just assign the settings. colorop disables / enables required stuff */
      if (mapped_stage != WINED3D_UNMAPPED_STAGE)
      {
-@@ -3639,6 +3893,8 @@
+@@ -3639,6 +3962,8 @@
      const struct wined3d_gl_info *gl_info = wined3d_context_gl(context)->gl_info;
      struct wined3d_matrix projection;
 
@@ -7726,7 +7795,7 @@
      gl_info->gl_ops.gl.p_glMatrixMode(GL_PROJECTION);
      checkGLcall("glMatrixMode(GL_PROJECTION)");
 
-@@ -3669,6 +3925,8 @@
+@@ -3669,6 +3994,8 @@
      BOOL wasrhw = context->last_was_rhw;
      unsigned int i;
 
@@ -7735,7 +7804,7 @@
      transformed = context->stream_info.position_transformed;
      if (transformed != context->last_was_rhw && !useVertexShaderFunction)
          updateFog = TRUE;
-@@ -3685,25 +3943,12 @@
+@@ -3685,25 +4012,12 @@
       * make sure they're properly set. */
      if (!useVertexShaderFunction)
      {
@@ -7764,7 +7833,7 @@
              transform_world(context, state, STATE_TRANSFORM(WINED3D_TS_WORLD_MATRIX(0)));
          if (!isStateDirty(context, STATE_RENDER(WINED3D_RS_COLORVERTEX)))
              context_apply_state(context, state, STATE_RENDER(WINED3D_RS_COLORVERTEX));
-@@ -3941,8 +4186,9 @@
+@@ -3941,8 +4255,9 @@
 
  static void viewport_vertexpart(struct wined3d_context *context, const struct wined3d_state *state, DWORD state_id)
  {
@@ -7776,7 +7845,7 @@
      if (!isStateDirty(context, STATE_RENDER(WINED3D_RS_POINTSCALEENABLE))
              && state->render_states[WINED3D_RS_POINTSCALEENABLE])
          state_pscale(context, state, STATE_RENDER(WINED3D_RS_POINTSCALEENABLE));
-@@ -5004,6 +5250,17 @@
+@@ -5004,6 +5319,17 @@
 
      memset(caps, 0, sizeof(*caps));
      caps->PrimitiveMiscCaps = 0;
@@ -7825,7 +7894,7 @@
      unsigned int selected_gl_version;
      unsigned int glsl_version;
      struct wined3d_gl_limits limits;
-@@ -366,6 +374,13 @@
+@@ -366,6 +374,16 @@
 
  void install_gl_compat_wrapper(struct wined3d_gl_info *gl_info, enum wined3d_gl_extension ext);
  void print_glsl_info_log(const struct wined3d_gl_info *gl_info, GLuint id, BOOL program);
@@ -7835,11 +7904,14 @@
 +HRESULT wined3d_ffp_legacy_texenv_mode(const struct wined3d_gl_info *gl_info,
 +        const uint32_t *tss, const struct wined3d_texture *texture, unsigned int stage,
 +        BOOL color_key, BOOL alpha_blend, GLenum *mode);
++HRESULT wined3d_ffp_legacy_texenv_draw(const struct wined3d_gl_info *gl_info,
++        const uint32_t *tss, const struct wined3d_texture *texture, unsigned int stage,
++        BOOL color_key, BOOL alpha_blend, BOOL unused_alpha, GLenum *mode);
 +
  void set_tex_op_nvrc(const struct wined3d_gl_info *gl_info, const struct wined3d_state *state,
          BOOL is_alpha, int stage, enum wined3d_texture_op op, uint32_t arg1, uint32_t arg2, uint32_t arg3,
          int texture_idx, DWORD dst);
-@@ -832,6 +847,7 @@
+@@ -832,6 +850,7 @@
  }
 
  BOOL wined3d_adapter_gl_init_format_info(struct wined3d_adapter *adapter, struct wined3d_caps_gl_ctx *ctx);
@@ -7847,7 +7919,7 @@
 
  struct wined3d_allocator_chunk_gl
  {
-@@ -883,6 +899,9 @@
+@@ -883,6 +902,9 @@
 
      HWND backup_wnd;
      HDC backup_dc;

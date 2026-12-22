@@ -2125,3 +2125,45 @@ size, including mip levels and alignment. The conversion follows Wine 9's
 `dlls/d3d9/device.c` format mapping, including FourCCs. These counters do
 not measure transfers or residency. The new wined3d.dll SHA-256 is
 `f124675c27c11be5bd50ceb01ed78b5088421c013eed0d108aab0eac9adc46b8`.
+
+### fx-gtatexenv — rejected legacy pairs keep their texture
+
+On GL drivers without texture_env_combine (Savage, SiS 300, Rage 128,
+Intel740) `wined3d_apply_legacy_texenv` disabled `GL_TEXTURE_2D` for a stage
+whose colour/alpha pair no legacy environment expresses exactly. GTA III's
+alpha sprites use MODULATE (TEXTURE, DIFFUSE) colour and SELECTARG1 (TEXTURE)
+alpha, the Direct3D 5 D3DTBLEND_MODULATE pair (Wine 9 `ddraw/device.c`
+`fixup_texture_alpha_op`). They were drawn in their diffuse colour, as white
+rectangles. Upstream on such a GL keeps every stage whose equations read the
+texture enabled with GL's default GL_MODULATE (`context_gl.c`
+`context_update_fixed_function_usage_map`, `state.c` `tex_colorop`; the
+combine calls fail). This supersedes, for rejected pairs whose equations
+read the texture, the fx-d3dcaps and fx-d3dsav round 3 statement that such a
+stage is disabled; a stage whose equations read no texture is still
+disabled. The usage rule is upstream's except that an equation whose
+operation is DISABLE reads nothing (upstream marks such a stage used through
+its default ALPHAARG1 = TEXTURE).
+
+* `wined3d/state.c`: `wined3d_ffp_legacy_texenv_draw` gives the draw's
+  environment. An accepted pair draws the validator's mode. A rejected pair
+  keeps its texture whenever its colour or alpha equation reads it, with the
+  environment nearest the colour equation: GL_REPLACE for SELECTARGn
+  (TEXTURE), GL_MODULATE for MODULATE, GL_ADD for ADD with texture_env_add,
+  GL_DECAL for BLENDTEXTUREALPHA on RGB/RGBA/S3TC textures, and GL_MODULATE
+  otherwise (and for an alpha-only read). It is disabled only when neither
+  equation reads the texture or none is bound. The choice uses the
+  application's stage states; a stage-0 colour-keyed RGB texture whose colour
+  does not read the texture and whose own alpha does not either draws
+  untextured, as before (the key cut-out is not applied). For the GTA III pair
+  GL_MODULATE is exact whenever the diffuse alpha is 1. ValidateDevice and
+  the caps are unchanged (`wined3d_ffp_legacy_texenv_mode`).
+* `wined3d/state.c` `legacy_rejection`: the deduplicated record gains the
+  applied environment as its 15th word (`applied=` in the kernel's
+  `[win32] texenv` line). `wined3d/texture.c` `ciuki_texture_diag` accepts
+  15 words. `wined3d/wined3d_gl.h` declares the helper.
+
+Two Wine 9 graphics builds reproduce the four PE hashes in
+`config/wine9-d3d.json`. Only wined3d.dll changes:
+`ad1a7acb561a089a826a9166ef37b9cb5141e93ea585a3e1b49ba0bea4073e27`.
+Sources and the decision are in `docs/validation/fx-gtatexenv.md`.
+Runtime qualification remains open.

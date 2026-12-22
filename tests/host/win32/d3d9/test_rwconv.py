@@ -63,17 +63,20 @@ class RenderWareConversionTests(unittest.TestCase):
         seen = set()
         for warning in warnings:
             fields = [int(x, 16) for x in warning.split(':')]
-            self.assertEqual(len(fields), 14)
+            self.assertEqual(len(fields), 15)
             self.assertEqual(fields[:7], [0, 4, 2, 1, 2, 2, 1])
             self.assertIn(fields[9:13], ([0, 1, 0, 0], [0, 0, 1, 0]))
             seen.add((fields[7], fields[10]))
             self.assertEqual(fields[13], 0x8876081b)
+            # fx-gtatexenv: the draw kept the texture with GL_MODULATE.
+            self.assertEqual(fields[14], 0x2100)
         self.assertEqual(seen, {(fmt, blend) for fmt in formats for blend in (0, 1)})
         # A8R8G8B8 and DXT1 include the small mip levels and row padding.
         self.assertIn('d3d-created 000003e8:00000015:00000008:000aab00:00000000', out)
         self.assertIn('d3d-created 000003e8:31545844:00000008:00015600:00000000', out)
         self.assertIn('d3d-created 000003e8:00000000:00000000:00000000:00000000', out)
-        self.assertIn('untextured=21 lru=0 mru=0 nonalloc=6 parameters=6', out)
+        # fx-gtatexenv: the 21 rejected-pair quads (three passes, seven formats) are textured now.
+        self.assertIn('textured=830 untextured=0 lru=0 mru=0 nonalloc=6 parameters=6', out)
         self.assertRegex(out, r'textured=384 untextured=0 lru=[1-9]\d* mru=[1-9]\d*')
         self.assertIn('[3d] texture-heap heap=0 size=12582912 used=11190272 largest=1392640', out)
         for variant in range(4):
