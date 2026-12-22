@@ -352,11 +352,24 @@ static void wine_text_records(void){
     struct ciuki_w32_diagnostic a={.kind=1};
     /* This path is independent of the adapter text budget. A format or
      * operation change must survive numeric folding in the generic sink. */
+    /* fx-gtatexenv: the last word is the GL environment the draw applied
+     * (wined3d_ffp_legacy_texenv_draw): only 0, GL_ADD, GL_REPLACE,
+     * GL_MODULATE or GL_DECAL; the 14-word form before it is refused. */
+    const char *old_shape="d3d-texenv check=00000000:00000004:00000002:00000001:00000002:00000002:00000001:"
+                          "31545844:00000001:00000000:00000000:00000001:00000000:8876081e module=wined3d.dll";
+    diagnostic_log[0]=0;
+    strcpy((char *)a.payload,old_shape);
+    w32_diagnostic_record(t,&a);
+    const char *bad_mode="d3d-texenv check=00000000:00000004:00000002:00000001:00000002:00000002:00000001:"
+                         "31545844:00000001:00000000:00000000:00000001:00000000:8876081e:00008570 module=wined3d.dll";
+    strcpy((char *)a.payload,bad_mode);
+    w32_diagnostic_record(t,&a);
+    CHECK(!log_count("class=warn"));
     const char *rejected="d3d-texenv check=00000000:00000004:00000002:00000001:00000002:00000002:00000001:"
-                         "31545844:00000001:00000000:00000000:00000001:00000000:8876081e module=wined3d.dll";
+                         "31545844:00000001:00000000:00000000:00000001:00000000:8876081e:00002100 module=wined3d.dll";
     strcpy((char *)a.payload,rejected);
     for(unsigned i=0;i<34;i++) w32_diagnostic_record(t,&a);
-    CHECK(log_count("class=warn stage=0 color=4:2:1 alpha=2:2:1 format=31545844 has_alpha=1 key=0 blend=0 test=1 rt_alpha=0 hr=8876081e")==32);
+    CHECK(log_count("class=warn stage=0 color=4:2:1 alpha=2:2:1 d3dformat=31545844 has_alpha=1 key=0 blend=0 test=1 rt_alpha=0 hr=8876081e applied=2100")==32);
     diagnostic_log[0]=0;
     const char *created="d3d-created check=000003e8:00000015:00000010:00000004:00000001 module=wined3d.dll";
     strcpy((char *)a.payload,created);

@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <string.h>
 typedef int LONG, BOOL, HRESULT;
+typedef unsigned GLenum;
 struct wined3d_format { unsigned id, alpha_size; };
 struct wined3d_texture { struct {const struct wined3d_format *format;} resource; };
 enum { WINED3D_TSS_COLOR_OP, WINED3D_TSS_COLOR_ARG1, WINED3D_TSS_COLOR_ARG2,
@@ -16,7 +17,7 @@ enum { WINED3D_TSS_COLOR_OP, WINED3D_TSS_COLOR_ARG1, WINED3D_TSS_COLOR_ARG2,
 static unsigned records, order[32];
 static void ciuki_texture_diag(const char *event, const uint32_t *v, unsigned n)
 {
-    assert(!strcmp(event,"d3d-texenv") && n==14 && records<32);
+    assert(!strcmp(event,"d3d-texenv") && n==15 && records<32); /* fx-gtatexenv: + applied */
     order[records++]=v[1];
 }
 static void produce(unsigned color);
@@ -40,7 +41,7 @@ static void InterlockedExchange(LONG *p,LONG value) { *p=value; }
 static void produce(unsigned color)
 {
     uint32_t tss[6]={color};
-    legacy_rejection(tss,NULL,0,0,0,0,0,-1);
+    legacy_rejection(tss,NULL,0,0,0,0,0,-1,0);
 }
 int main(void)
 {

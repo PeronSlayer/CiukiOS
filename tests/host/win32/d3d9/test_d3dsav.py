@@ -431,11 +431,12 @@ class WindowTargetTests(unittest.TestCase):
         # The windowed scene up to its routes summary (round 11's retarget7
         # follows it with its own device: RetargetTests).
         full, out = out, out.split('D3D7 windowed routes:', 1)[0]
-        # Seven steady frames: one GPU swap and one front-plane window
+        # Eight steady frames (fx-gtatexenv added the legacy scene's frame 8,
+        # the alpha-sprite stage): one GPU swap and one front-plane window
         # present each, nothing read back.
         steady = re.findall(r'hardware window present readback bytes=0 spans=0 swaps=1 window_presents=1 '
                             r'plane=front swap=(\w+)->(\w+)', out)
-        self.assertEqual(len(steady), 7)
+        self.assertEqual(len(steady), 8)
         self.assertEqual(len(set(steady)), 1)
         # Frame 5 renders a texture between its draw and its Blt: the Blt is
         # still the swap, after the texture's upstream read.
@@ -444,8 +445,8 @@ class WindowTargetTests(unittest.TestCase):
         # Two render-target switches and the device release read the window
         # target out of GL_BACK; afterwards the upstream route presents it.
         self.assertEqual(len(re.findall(r'render-target switch readback bytes=[1-9]', out)), 3)
-        self.assertIn('Blt 9: upstream route render-target readback bytes=0 spans=0 window_presents=1 swaps=0', out)
-        self.assertIn('hardware_presents=8 upstream_blts=1', full)
+        self.assertIn('Blt 10: upstream route render-target readback bytes=0 spans=0 window_presents=1 swaps=0', out)
+        self.assertIn('hardware_presents=9 upstream_blts=1', full)
         self.assertIn("PASS Wine 9 D3D7 windowed render target bound to the window drawable's back buffer", full)
 
     def test_family_without_window_present(self):
@@ -454,7 +455,7 @@ class WindowTargetTests(unittest.TestCase):
         self.assertNotIn('direct3d:window-present;', out)
         self.assertNotIn('hardware window present', out)
         self.assertEqual(len(re.findall(r'upstream route render-target readback bytes=[1-9]\d* spans=\d+ '
-                                        r'window_presents=1 swaps=0', out)), 9)
+                                        r'window_presents=1 swaps=0', out)), 10)
         self.assertIn('PASS Wine 9 D3D7 windowed render target without a window present', out)
 
     def test_windowed_swapchains_and_full_screen_unchanged(self):

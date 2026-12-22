@@ -4,6 +4,7 @@
 #include <time.h>
 #include "rwframe.h"
 extern unsigned d3d_native_unit0_level(unsigned,unsigned char *,unsigned,unsigned *,unsigned *);
+extern const char *d3d_native_texenv_records(void); /* fx-gtatexenv */
 
 static void check_compressed_chain(unsigned tag) {
     BYTE rgba[64*32*4];
@@ -39,12 +40,17 @@ static void frame_textures(IDirect3DDevice8 *device) {
         {D3DFMT_X8R8G8B8,3},{D3DFMT_A8R8G8B8,3},{D3DFMT_R5G6B5,6},
         {D3DFMT_A1R5G5B5,4},{D3DFMT_DXT1,0},{D3DFMT_DXT3,8},{D3DFMT_DXT5,9}};
     /* Rejected alpha -> supported alpha with no rebind. Then change
-     * only an alpha consumer while the default pair stays selected. */
-    static const struct { DWORD alpha; BOOL test,blend,enabled; } passes[]={
-        {D3DTOP_SELECTARG1,TRUE,FALSE,FALSE}, {D3DTOP_MODULATE,TRUE,FALSE,TRUE},
-        {D3DTOP_MODULATE,FALSE,FALSE,TRUE}, {D3DTOP_SELECTARG1,FALSE,FALSE,TRUE},
-        {D3DTOP_SELECTARG1,TRUE,FALSE,FALSE}, {D3DTOP_SELECTARG1,FALSE,FALSE,TRUE},
-        {D3DTOP_SELECTARG1,FALSE,TRUE,FALSE}, {D3DTOP_MODULATE,FALSE,TRUE,TRUE}};
+     * only an alpha consumer while the default pair stays selected.
+     * fx-gtatexenv: the rejected pair (MODULATE colour, SELECTARG1 alpha
+     * with an alpha consumer: RenderWare's alpha sprites) keeps its texture
+     * with GL_MODULATE (Savage ModulateAlpha), as every other pass does;
+     * before, it drew the diffuse colour alone (GTA III's white menu
+     * rectangles, trial upd14m). */
+    static const struct { DWORD alpha; BOOL test,blend,rejected; } passes[]={
+        {D3DTOP_SELECTARG1,TRUE,FALSE,TRUE}, {D3DTOP_MODULATE,TRUE,FALSE,FALSE},
+        {D3DTOP_MODULATE,FALSE,FALSE,FALSE}, {D3DTOP_SELECTARG1,FALSE,FALSE,FALSE},
+        {D3DTOP_SELECTARG1,TRUE,FALSE,TRUE}, {D3DTOP_SELECTARG1,FALSE,FALSE,FALSE},
+        {D3DTOP_SELECTARG1,FALSE,TRUE,TRUE}, {D3DTOP_MODULATE,FALSE,TRUE,FALSE}};
     CHECK(IDirect3DDevice8_SetTextureStageState(device,0,D3DTSS_MIPFILTER,D3DTEXF_LINEAR));
     CHECK(IDirect3DDevice8_BeginScene(device));
     for(unsigned i=0;i<sizeof(formats)/sizeof(*formats);i++) {
@@ -61,13 +67,19 @@ static void frame_textures(IDirect3DDevice8 *device) {
             rw_measure(&before);
             quad(device,80,40,360,144,0xffcb8040);
             rw_measure(&after);
-            assert(after.packets==before.packets+1 && after.textured==before.textured+passes[pass].enabled);
-            assert(after.enabled==before.enabled+passes[pass].enabled);
-            assert(after.disabled==before.disabled+!passes[pass].enabled);
-            if(!passes[pass].enabled) continue;
+            assert(after.packets==before.packets+1 && after.textured==before.textured+1);
+            assert(after.enabled==before.enabled+1 && after.disabled==before.disabled);
+            if(passes[pass].rejected) {
+                /* wined3d's rejection record (once per tuple) names the
+                 * environment drawn: GL_MODULATE (0x2100), not 0. */
+                char head[96];
+                snprintf(head,sizeof(head),"00000000:00000004:00000002:00000001:00000002:00000002:00000001:%08x:",(unsigned)f);
+                const char *record=strstr(d3d_native_texenv_records(),head);
+                assert(record && !strncmp(record+14*9,"00002100;",9));
+            }
             assert((after.desc&0xfff)==(formats[i].savage<<8|0x56)); /* log2 64x32 */
             assert((after.control&0xf004)==0x6004 && after.blend==0x00110011); /* mip 6, ModulateAlpha */
-            if(pass==1) {
+            if(!pass) {
                 assert(after.uploaded>before.uploaded);
                 if(tag>=RW_DXT5_ALPHA) check_compressed_chain(tag);
             } else assert(after.uploaded==before.uploaded);

@@ -63,6 +63,7 @@ extern unsigned long long d3d_native_rt_switch(int);
 extern int d3d_native_onscreen(int xyz);
 extern void d3d_native_window_routes(unsigned long long *,unsigned long long *,unsigned long long *);
 extern const char *d3d_native_diag_records(void);
+extern const char *d3d_native_texenv_records(void); /* fx-gtatexenv: wined3d's d3d-texenv words */
 extern int d3d_no_window_present;
 extern int d3d_native_s3tc(void);
 extern void d3d_native_application_readback(int);
@@ -121,6 +122,21 @@ static void vertex_state(SceneDevice *device) {
 }
 #include "formats.inc"
 #include "limited_caps.inc"
+/* fx-gtatexenv: frame 8's draw sent wined3d's deduplicated rejection record
+ * (legacy_rejection: stage, colour op/args, alpha op/args, D3DFORMAT,
+ * has_alpha, key, blend, test, rt_alpha, hr) with the GL environment the
+ * draw applied: GL_MODULATE (0x2100), not 0 (texture disabled). */
+static void check_texenv_record(unsigned frame) {
+    if(frame!=8)return;
+    const char *records=d3d_native_texenv_records();
+    char head[128];
+    snprintf(head,sizeof(head),"00000000:00000004:00000002:00000000:00000002:00000002:00000000:%08x:%08x:00000000:00000001:00000001:",
+        d3d_texture_format,(unsigned)alpha_texture());
+    printf("D3D%d texenv records=%s\n",D3D_VERSION,records);
+    const char *at=strstr(records,head);
+    assert(at && !strncmp(at+strlen(head)+9,"8876081b:00002100;",18));
+    printf("PASS D3D%d alpha-sprite stage drawn textured with GL_MODULATE, rejection recorded with applied=2100\n",D3D_VERSION);
+}
 
 #if D3D_VERSION == 7
 static void application_readback(IDirectDrawSurface7 *target) {
@@ -1840,7 +1856,7 @@ void scene(void) {
     }
     limited_validation(device);
     unsigned flip_count=0;
-    for(unsigned frame=0;frame<(limited_texenv()?8u:3u);frame++) {
+    for(unsigned frame=0;frame<(limited_texenv()?9u:3u);frame++) {
         if(d3d_selected_scene>=0 && frame!=(unsigned)d3d_selected_scene)continue;
         if(frame==4 && !d3d_native_texenv_add())continue; /* Mesa SiS and the i740 have no ADD. */
         if(single_unit() && (frame==1 || frame==6)) {
@@ -1886,9 +1902,20 @@ void scene(void) {
         } else if(frame==7) {
             CHECK(CALL(SetTextureStageState,0,D3DTSS_COLOROP,D3DTOP_SELECTARG2));
             CHECK(CALL(SetTextureStageState,0,D3DTSS_ALPHAOP,D3DTOP_SELECTARG2));
+        } else if(frame==8) {
+            /* fx-gtatexenv: RenderWare's stage for alpha sprites (GTA III's menu
+             * art; trial upd14m boot 206: color=4:2:0 alpha=2:2:0 with blending
+             * and alpha test): MODULATE(TEXTURE, DIFFUSE) colour, SELECTARG1
+             * (TEXTURE) alpha. No legacy environment has the texture's alpha
+             * alone: ValidateDevice reports the pair, and the draw keeps the
+             * texture with GL_MODULATE (exact for an opaque diffuse) instead of
+             * drawing the diffuse colour alone (the white rectangles). */
+            CHECK(CALL(SetTextureStageState,0,D3DTSS_ALPHAOP,D3DTOP_SELECTARG1));
         }
-        CHECK(CALL(SetRenderState,STATE(ALPHABLENDENABLE),frame==2));
-        DWORD passes;CHECK(CALL(ValidateDevice,&passes));assert(passes==1);
+        CHECK(CALL(SetRenderState,STATE(ALPHABLENDENABLE),frame==2 || frame==8));
+        CHECK(CALL(SetRenderState,STATE(ALPHATESTENABLE),frame==8));
+        if(frame==8) expect_validation(device,D3DERR_UNSUPPORTEDALPHAOPERATION);
+        else { DWORD passes;CHECK(CALL(ValidateDevice,&passes));assert(passes==1); }
 #if D3D_VERSION == 7
         /* fx-d3dsav round 4, render-target switch A: a texture rendered
          * before the frame. Its draw must first read the window target out
@@ -1910,7 +1937,7 @@ void scene(void) {
 #if D3D_VERSION == 7
         if(switched) d3d_native_rt_switch(0);
         d3d_scene_cost();
-        d3d_native_check_legacy(frame);
+        d3d_native_check_legacy(frame);check_texenv_record(frame);
         if(!frame && compressed_texture())d3d_native_check_compressed();
         if(d3d_windowed) {
             /* fx-d3dsav round 4: the bound window target renders onscreen
@@ -1953,7 +1980,7 @@ void scene(void) {
             d3d_native_check_flip(before,!(flip_count++&1));
         }
 #else
-        d3d_scene_cost();d3d_native_check_legacy(frame);
+        d3d_scene_cost();d3d_native_check_legacy(frame);check_texenv_record(frame);
         if(!frame && compressed_texture())d3d_native_check_compressed();
         CHECK(CALL(Present,NULL,NULL,NULL,NULL));
         assert(d3d_native_presents()>presented);
@@ -1995,6 +2022,8 @@ void scene(void) {
         CHECK(CALL(SetTextureStageState,0,D3DTSS_COLOROP,D3DTOP_MODULATE));
         CHECK(CALL(SetTextureStageState,0,D3DTSS_ALPHAOP,D3DTOP_MODULATE));
         CHECK(CALL(SetTextureStageState,0,D3DTSS_ALPHAARG1,D3DTA_TEXTURE));
+        CHECK(CALL(SetRenderState,STATE(ALPHABLENDENABLE),FALSE));
+        CHECK(CALL(SetRenderState,STATE(ALPHATESTENABLE),FALSE)); /* fx-gtatexenv: frame 8 */
     }
 #if D3D_VERSION == 7
     if(d3d_windowed) {

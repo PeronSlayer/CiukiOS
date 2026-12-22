@@ -26,15 +26,15 @@
     "wined3d.dll": {
       "base": 1962934272,
       "license": "LGPL-2.1-or-later",
-      "sha256": "ed6594983a7f085a59fe51f1b82aff12d33f2ef5191f8f81da3da271f3a63ee5",
+      "sha256": "ad1a7acb561a089a826a9166ef37b9cb5141e93ea585a3e1b49ba0bea4073e27",
       "size_of_image": 2310144,
       "staged_name": "wined3d.dll"
     }
   },
   "image_staged": true,
   "ldflags": "--no-default-config -Wl,-timestamp:0",
-  "platform_patch_sha256": "003cc19d264ebe5070b6abe2dbb7b9ea1d473b75ee86c2097c64521ce471fef6",
-  "recipe_sha256": "67120e913417cbdea324020dde1210fe9601ee735d4bd4fa452e4e698fb7626a",
+  "platform_patch_sha256": "2d7c05d8fa2504de91d60b53f3e2a330eeffc9214e2579662210b787999aaedc",
+  "recipe_sha256": "22cac658c283d223c6260689743e9fe34fdc8938a6fa04e0cec1027e71529b65",
   "runtime_qualified": false,
   "schema": 1,
   "selection": "The authored ddraw.dll keeps public DirectDraw/Direct3D identities, surfaces, palettes, clippers and display ownership. Supported root QI is static; operations lazily use per-root private Wine views through ciuki_ddraw_provider (fx-d3dquery). Later primary-display factories remain authored. d3d8.dll and d3d9.dll are Wine's; ddraw-wined3d@1 (SHIMS.INI or the AppCompat override) keeps its explicit Wine entry policy. Without a GL adapter, Direct3D root interfaces remain available, with no HAL devices; Direct3D 8/9 use the NO3D adapter (device creation D3DERR_NOTAVAILABLE). With a 3dfx Voodoo Graphics or Voodoo2 add-in board (opengl32 gl_board_query, fx-voodoo12): a second adapter whose GL is the board's module, DirectDraw's non-display device, also beside a primary adapter without 3D",

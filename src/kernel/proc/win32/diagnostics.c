@@ -1758,9 +1758,15 @@ static void paint_drain(struct proc_thread *t,struct w32_diagnostic_state *s) {
 }
 /* Wine's generic message collector deliberately folds numbers. These two
  * bounded records need the exact tuple. Never forward a user string. */
+/* fx-gtatexenv: the GL texture environments wined3d's legacy draw path can
+ * apply (wined3d_ffp_legacy_texenv_draw): 0 (texture disabled), GL_ADD,
+ * GL_REPLACE, GL_MODULATE, GL_DECAL. */
+static bool texenv_applied(uint32_t mode) {
+    return !mode || mode==0x0104u || mode==0x1e01u || mode==0x2100u || mode==0x2101u;
+}
 static void texture_record(struct proc_thread *t,struct w32_diagnostic_state *s,const char *p,bool reject) {
-    uint32_t v[14];
-    unsigned n=reject ? 14 : 5;
+    uint32_t v[15];
+    unsigned n=reject ? 15 : 5;
     for(unsigned i=0;i<n;i++) {
         if(i && *p++!=':') return;
         uint32_t word=0;
@@ -1774,10 +1780,10 @@ static void texture_record(struct proc_thread *t,struct w32_diagnostic_state *s,
     if(*p) return;
     if(reject) {
         if(v[0]>=8 || v[8]>1 || v[9]>1 || v[10]>1 || v[11]>1 || v[12]>1 ||
-           !(v[13]&0x80000000u) || s->texenv>=32) return;
+           !(v[13]&0x80000000u) || !texenv_applied(v[14]) || s->texenv>=32) return;
         s->texenv++;
-        klog("[win32] texenv pid=%u class=warn stage=%u color=%x:%x:%x alpha=%x:%x:%x d3dformat=%x has_alpha=%u key=%u blend=%u test=%u rt_alpha=%u hr=%08x",
-             t->process->pid,v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7],v[8],v[9],v[10],v[11],v[12],v[13]);
+        klog("[win32] texenv pid=%u class=warn stage=%u color=%x:%x:%x alpha=%x:%x:%x d3dformat=%x has_alpha=%u key=%u blend=%u test=%u rt_alpha=%u hr=%08x applied=%x",
+             t->process->pid,v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7],v[8],v[9],v[10],v[11],v[12],v[13],v[14]);
     } else {
         if(v[0]<1000) return;
         if(g_ticks-s->texture_start>=1000) {s->texture_start=g_ticks;s->texture_bins=0;}
