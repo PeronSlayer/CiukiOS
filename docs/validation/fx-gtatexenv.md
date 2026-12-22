@@ -23,8 +23,9 @@ the stage. The sprite was drawn in its diffuse colour, which is white.
 ValidateDevice reporting the pair is correct. Dropping the texture on the
 draw path was the defect.
 
-The host fixture reproduces the trial tuple exactly
-(`d3d-texenv 0:4:2:0:2:2:0:15:1:0:1:1:0:8876081b`, `GL_TEXTURE_2D=0`).
+The host fixture reproduces the trial tuple (with fx-gtaload's D3DFORMAT
+field, `15`, in place of the trial build's wined3d format id `75`:
+`d3d-texenv 0:4:2:0:2:2:0:15:1:0:1:1:0:8876081b`, `GL_TEXTURE_2D=0`).
 It does so on the Savage, SiS 300, Rage 128 and Intel740 boundaries, through
 Direct3D 7, 8 and 9 (`tests/host/win32/d3d9/scene.c` frame 8).
 
@@ -73,7 +74,10 @@ Direct3D 7, 8 and 9 (`tests/host/win32/d3d9/scene.c` frame 8).
   `wined3d_ffp_legacy_texenv_mode` still reports every inexact pair.
 * The draw path uses `wined3d_ffp_legacy_texenv_draw`. An accepted pair
   draws the validator's environment. A rejected pair keeps its texture
-  whenever its colour or alpha equation reads it (upstream's usage rule).
+  whenever its colour or alpha equation reads it (upstream's usage rule,
+  context_gl.c `context_update_fixed_function_usage_map`, except that an
+  equation whose operation is DISABLE reads nothing; upstream marks such a
+  stage used through its default ALPHAARG1 = TEXTURE).
   It uses the environment nearest the colour equation: GL_REPLACE for
   SELECTARGn (TEXTURE), GL_MODULATE for MODULATE, GL_ADD for ADD with
   texture_env_add (GL_MODULATE without it), GL_DECAL for BLENDTEXTUREALPHA
@@ -81,7 +85,10 @@ Direct3D 7, 8 and 9 (`tests/host/win32/d3d9/scene.c` frame 8).
   leaves DECAL undefined), and GL_MODULATE for every other colour operation.
   A pair whose alpha equation alone reads the texture draws GL_MODULATE.
   The texture is disabled only when neither equation reads it, or when none
-  is bound.
+  is bound. The choice uses the application's stage states; a stage-0
+  colour-keyed RGB texture whose colour does not read the texture and whose
+  own alpha does not either draws untextured, as before (the key cut-out is
+  not applied).
 * For the trial pair GL_MODULATE is exact whenever the diffuse alpha is 1.
   With a fading vertex alpha it multiplies the texture alpha by it, where
   Direct3D would ignore it.

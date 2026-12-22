@@ -3,8 +3,11 @@
  * SPDX-License-Identifier: MIT */
 /* fx-gtatexenv: the environment the draw applies (wined3d_ffp_legacy_texenv_draw).
  * ValidateDevice is unchanged; a rejected pair keeps its texture whenever an
- * equation reads it (upstream's fixed-function usage rule, context_gl.c),
- * with the legacy environment nearest the colour equation. */
+ * equation reads it (upstream's usage rule, context_gl.c
+ * context_update_fixed_function_usage_map, except that an equation whose
+ * operation is DISABLE reads nothing: upstream marks such a stage used
+ * through its default ALPHAARG1 = TEXTURE), with the legacy environment
+ * nearest the colour equation. */
 static int legacy_reads(DWORD op,DWORD a1,DWORD a2,DWORD a0) {
     a1&=WINED3DTA_SELECTMASK;a2&=WINED3DTA_SELECTMASK;a0&=WINED3DTA_SELECTMASK;
     return op!=WINED3D_TOP_DISABLE && ((a1==WINED3DTA_TEXTURE && op!=WINED3D_TOP_SELECT_ARG2)
@@ -113,6 +116,16 @@ static void legacy_draw_checks(void) {
         counts[!mode?0:mode==GL_REPLACE?1:mode==GL_MODULATE?2:mode==GL_DECAL?3:4]++;
     }
     info->supported[ARB_TEXTURE_ENV_ADD]=FALSE;
+    /* Review r1 Low 2: the choice uses the application's stage states. A
+     * stage-0 colour-keyed RGB texture that neither its colour nor its own
+     * alpha reads draws untextured, as before the fix (no key cut-out). */
+    struct wined3d_texture t_key=t_rgb;
+    t_key.async.color_key_flags=WINED3D_CKEY_SRC_BLT;
+    tss[WINED3D_TSS_COLOR_OP]=WINED3D_TOP_SELECT_ARG1;
+    tss[WINED3D_TSS_COLOR_ARG1]=WINED3DTA_DIFFUSE;tss[WINED3D_TSS_COLOR_ARG2]=WINED3DTA_CURRENT;
+    tss[WINED3D_TSS_ALPHA_OP]=WINED3D_TOP_DISABLE;
+    tss[WINED3D_TSS_ALPHA_ARG1]=WINED3DTA_TEXTURE;tss[WINED3D_TSS_ALPHA_ARG2]=WINED3DTA_CURRENT;
+    assert(legacy_draw(info,tss,&t_key,0,TRUE,TRUE,&mode)==WINED3DERR_UNSUPPORTEDALPHAOPERATION && !mode);
     printf("PASS legacy draw environments: rejected=%u none=%u replace=%u modulate=%u decal=%u add=%u\n",
         rejected,counts[0],counts[1],counts[2],counts[3],counts[4]);
 }

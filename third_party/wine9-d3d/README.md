@@ -2137,8 +2137,12 @@ alpha, the Direct3D 5 D3DTBLEND_MODULATE pair (Wine 9 `ddraw/device.c`
 rectangles. Upstream on such a GL keeps every stage whose equations read the
 texture enabled with GL's default GL_MODULATE (`context_gl.c`
 `context_update_fixed_function_usage_map`, `state.c` `tex_colorop`; the
-combine calls fail). This supersedes the fx-d3dcaps and fx-d3dsav round 3
-statement that a stage whose mode ignores its texture is disabled.
+combine calls fail). This supersedes, for rejected pairs whose equations
+read the texture, the fx-d3dcaps and fx-d3dsav round 3 statement that such a
+stage is disabled; a stage whose equations read no texture is still
+disabled. The usage rule is upstream's except that an equation whose
+operation is DISABLE reads nothing (upstream marks such a stage used through
+its default ALPHAARG1 = TEXTURE).
 
 * `wined3d/state.c`: `wined3d_ffp_legacy_texenv_draw` gives the draw's
   environment. An accepted pair draws the validator's mode. A rejected pair
@@ -2147,7 +2151,10 @@ statement that a stage whose mode ignores its texture is disabled.
   (TEXTURE), GL_MODULATE for MODULATE, GL_ADD for ADD with texture_env_add,
   GL_DECAL for BLENDTEXTUREALPHA on RGB/RGBA/S3TC textures, and GL_MODULATE
   otherwise (and for an alpha-only read). It is disabled only when neither
-  equation reads the texture or none is bound. For the GTA III pair
+  equation reads the texture or none is bound. The choice uses the
+  application's stage states; a stage-0 colour-keyed RGB texture whose colour
+  does not read the texture and whose own alpha does not either draws
+  untextured, as before (the key cut-out is not applied). For the GTA III pair
   GL_MODULATE is exact whenever the diffuse alpha is 1. ValidateDevice and
   the caps are unchanged (`wined3d_ffp_legacy_texenv_mode`).
 * `wined3d/state.c` `legacy_rejection`: the deduplicated record gains the
