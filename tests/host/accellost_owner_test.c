@@ -83,36 +83,12 @@ static char accellost_record[256];
 #define OWNER_NAME "vmwaresvga-3d"
 #define FAMILY_NAME "vmwaresvga"
 #endif
-#ifdef LOST_UNICHROME
-/* fx-chromerec Part 4 (review r1 finding 6, "clients and the owner stay
- * destroyable after a failure"): the UniChrome lost stop closes the
- * service's original files once the 2D owner proved the engine idle, takes
- * its heap lease back as above, then sets hardware_retired and closes again,
- * and drops the service. render3d.c frees a quarantined service's hardware
- * resources only with hardware_retired ("an unproven writer is never
- * freed"), so this model returns the production close results and fails a
- * close without the idle proof, or a hardware retirement before the lease
- * came back. */
-static unsigned accellost_closes;
-int render3d_close(struct render3d_service *s)
-{
-    assert(s && DEV.engine && DEV.engine->cpu_safe && !s->busy && !s->queued);
-    if (s->hardware_retired) assert(accellost_releases==1 && heap_claim<0);
-    else assert(!accellost_releases && heap_claim>=0);
-    accellost_closes++;
-    s->admission=false;
-    return s->quarantined && !s->hardware_retired ? -EIO : 0;
-}
-bool render3d_close_retained(const struct render3d_service *s,int error)
-{
-    return s && error==-EIO && s->quarantined && !s->busy && !s->queued && !s->drm_exclusive && !s->drm_users;
-}
-/* The ordinary stop's re-qualification never belongs to a lost stop. */
-bool render3d_close_refused_only(const struct render3d_service *s,int error) { (void)s; (void)error; abort(); }
-int render3d_close_requalified(struct render3d_service *s) { (void)s; abort(); }
-#else
+/* fx-chromerec Part 10 (review r7 finding 3, lead decision 2026-12-22
+ * item 3): one lost-stop contract for every family (render3d.h, beside
+ * render3d_device_lost). The lost stop never closes, retires or drops the
+ * service: any close aborts this model, UniChrome included (the Part 4
+ * close/retire/drop and the Part 9 model that admitted it are reverted). */
 int render3d_close(struct render3d_service *s) { (void)s; abort(); }
-#endif
 int registry_quiesce(int h,gen_t g,registry_idle_proof_fn proof)
 { (void)h; (void)g; (void)proof; abort(); }
 const struct resource *registry_get(unsigned h)
@@ -232,9 +208,6 @@ int main(void)
     assert(OWNER_STOP(&two)==-EIO);
     assert(DEV.consumer==&retained && retained.ram_bytes==1234);
     assert(!accellost_offers && !accellost_takeovers && !accellost_releases && !accellost_quarantines);
-#ifdef LOST_UNICHROME
-    assert(!accellost_closes);
-#endif
     two.cpu_safe=true;
 #ifdef LOST_VMWARE
     two.pending=true;
@@ -262,13 +235,8 @@ int main(void)
     assert(!OWNER_STOP(&two));
     assert(accellost_offers==held && accellost_releases==held);
     assert(DEV.lost && !DEV.contained && two.quarantined);
-#ifdef LOST_UNICHROME
-    /* Part 4: closed after the proof, retired after the lease, dropped once. */
-    assert(!DEV.consumer && accellost_closes==2 && retained.hardware_retired && retained.quarantined &&
-        !retained.admission && retained.ram_bytes==1234);
-#else
     assert(DEV.consumer==&retained && retained.quarantined && !retained.admission && retained.ram_bytes==1234);
-#endif
+    assert(!retained.hardware_retired);   /* fx-chromerec Part 10: never retired by a lost stop */
 #ifdef LOST_TDFX
     assert(!tdfx3d_owner_retire_marker(0) && runtime_marker && !runtime_marker_retire);
     two.fb.generation++; /* restored desktop has a new generation, old 3D stays lost */
@@ -283,12 +251,7 @@ int main(void)
     assert(accellost_resources[1].state==RS_RELEASED && accellost_resources[2].state==RS_RELEASED);
 #endif
     assert(!accellost_wakes);   /* fx-kmod K2: no worker queued, no exit request woke one */
-#ifdef LOST_UNICHROME
-    puts("PASS charged lost owner (unichrome): unsafe EIO with no close, idle stop closes the files after the proof, "
-         "takes the heap lease back, retires the hardware and drops the service once (fx-chromerec Part 4)");
-#else
     puts("PASS charged lost owner: unsafe EIO (claims kept quarantined), idle stop 0 takes its quarantined claims back "
          "through the registry's takeover and releases them (fx-q3exit round 2), service and its memory retained");
-#endif
     return 0;
 }

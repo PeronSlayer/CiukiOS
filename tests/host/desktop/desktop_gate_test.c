@@ -1068,6 +1068,7 @@ int main(int argc,char **argv)
 int ciuki_display_query(struct ciuki_display_info *i) { (void)i; return -ENOSYS; }
 int ciuki_display_recovery_query(struct ciuki_display_recovery *r) { (void)r; return -ENOSYS; }
 int ciuki_display_recovery_retry(struct ciuki_display_recovery *r) { (void)r; return -ENOSYS; }
+int ciuki_display_language(unsigned language) { (void)language; return -ENOSYS; }   /* fx-chromerec Part 10 */
 int ciuki_display_set_refresh(uint16_t id,uint32_t rate) { (void)rate;return ciuki_display_set(id); }
 int ciuki_display_set(uint16_t id) { (void)id; return -EPERM; }
 int ciuki_display_accel(int fd,const struct ciuki_accel_request *q) { (void)fd;(void)q;return -ENOSYS; }

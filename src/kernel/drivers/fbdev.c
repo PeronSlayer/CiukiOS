@@ -2865,9 +2865,33 @@ int fbdev_session_resume(void)
     const struct resource *r=registry_get(device.handle);
     if (changing && session_committed && initialized && device.present &&
         registry_valid(device.handle,device.generation) && r && r->state==RS_ACTIVE && !drawing && !accel_inflight) {
+        /* fx-chromerec Part 10 (review r7 finding 1): the common layer
+         * calls session(ctx,next) only after a complete park
+         * (display_session.h). A park that returned -EINPROGRESS in
+         * change_admit is completed here through the driver interface
+         * itself, as change_admit runs it; only a successful park clears
+         * session_partial, so the flag describes the device and the
+         * parked-again check below keys on a complete park. A park that is
+         * still partial keeps firmware shut and is retried by the next
+         * return. */
+        if (session_partial) {
+            mode_stop=true; mode_stop_task=g_current;
+            int parked=session_acceleration->session(session_acceleration->ctx,NULL);
+            mode_stop=false; mode_stop_task=0;
+            if (parked) { presenter_unlock(); return parked; }
+            session_partial=false;
+        }
         session_parked=false;
         e=session_acceleration->session(session_acceleration->ctx,&device);
-        if (e) {
+        if (e==-EALREADY) {
+            /* fx-chromerec Part 10 (review r7 finding 2): the return entered
+             * the device (EnterVT completed) and could not finish. The
+             * device is entered, not parked: its legacy leases are held on
+             * purpose and the frame stays committed, so this is no contract
+             * defect; firmware stays shut and the recovery notice is drawn
+             * into the committed frame (fbdev_session_notice). */
+            klog("[display] session_entered step=return-failed parked=0");
+        } else if (e) {
             /* fx-chromerec Part 9 (review r6 finding 3): a failed return
              * leaves the device parked again (display_session.h). The
              * common layer verifies the legacy VGA half with the broker's
@@ -2934,6 +2958,60 @@ int fbdev_session_withdraw(void)
     presenter_unlock();
     return e;
 }
+/* fx-chromerec Part 10 (review r7 finding 2): the held session's owner
+ * cannot be parked again (its return entered the device, -EALREADY, or it
+ * kept its legacy leases) and its engine may not be proven idle, so neither
+ * the firmware text step nor a CPU desktop is admitted. The recovery notice
+ * is drawn by the CPU into the committed frame that is on screen, under the
+ * presenter with the drawing claim: static CPU writes only, no firmware, no
+ * register, no engine wait. Lead decision 2026-12-22 (owner rule: no frozen
+ * screen in any failure case) relaxes fx-accellost's rejecting guard (no CPU
+ * pixels beside an unproven writer, change_admit) for this one notice, as
+ * the panic screen already draws beside any engine state
+ * (fbdev_panic_scanout_home). The owner, its BOs, heap and authority, the
+ * change and the grant suspension stay untouched. */
+#pragma weak console_frame_neutral
+int fbdev_session_notice(const char *notice)
+{
+    if (!session_acceleration) return -EOPNOTSUPP;
+    kmutex_lock(&presenter);
+    unsigned idle=0;
+    int e=!changing || !session_committed || !device.present || !device.mapped || device.windowed ||
+        accel_inflight || !geometry_valid(&device) ? -EBUSY : 0;
+    if (!e && !__atomic_compare_exchange_n(&drawing,&idle,CONSOLE_BUSY,false,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED)) e=-EBUSY;
+    if (!e) {
+        e=console_frame_neutral ? console_frame_neutral(&device,notice) : -EOPNOTSUPP;
+        framebuffer_write_drain();
+        __atomic_store_n(&drawing,0,__ATOMIC_RELEASE);
+    }
+    presenter_unlock();
+    return e;
+}
+/* fx-chromerec Part 10 (review r7 finding 4): a contained lifetime (an
+ * abandon whose stop failed with the engine idle) whose teardown could not
+ * give its legacy VGA leases back keeps the held session's text step on
+ * screen (display.c refuses every video BIOS call while a lease is held).
+ * Its stop is retried here, as change_admit retries a contained stop at the
+ * next change: a VIA teardown that fails again gives the leases back
+ * (session_teardown_release), one that completes releases everything. Only
+ * inside the open change, with nothing retained, under the presenter. */
+int fbdev_contained_stop(void)
+{
+    if (session_acceleration || !contained_acceleration || !changing) return -EINVAL;
+    kmutex_lock(&presenter);
+    if (drawing || accel_inflight) { presenter_unlock(); return -EBUSY; }
+    const struct accel_ops *ops=contained_acceleration;
+    mode_stop=true;mode_stop_task=g_current;
+    int e=accel_stop(ops);
+    mode_stop=false;mode_stop_task=NULL;
+    if (!e) contained_acceleration=NULL;
+    presenter_unlock();
+    return e;
+}
+/* fx-chromerec Part 10 (review r7 finding 2): a held session whose owner is
+ * completely parked (initially, or again after a failed return whose
+ * contract fbdev_session_resume verified) admits the firmware text step. */
+bool fbdev_firmware_admissible(void) { return session_parked && !session_partial; }
 int fbdev_change_recover_begin(void) { return change_begin(true,false); }
 const char *fbdev_display_reset_access(void)
 { return adapter && adapter->display_reset ? adapter->reset_access : 0; }

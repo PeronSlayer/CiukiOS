@@ -236,6 +236,23 @@ static void load_palette(struct xddx *p, struct xddx_screen *s)
 /* The firmware's scanout is kept (xddx_driver.scanout_kept): its DAC and
  * blanking state belong to the firmware, not to the server's colormap. */
 static bool kept(const struct xddx *p) { return p->driver->scanout_kept && p->driver->scanout_kept(); }
+/* fx-chromerec Part 10 (review r7 finding 6b): the step xddx_enter runs
+ * after a successful EnterVT, for a retaining owner that published the
+ * screen through a verified-return recovery and programmed the mode again
+ * with EnterVT's register head (chrome_port_vt_reenter): CMapEnterVT's
+ * colormap (xf86cmap.c) and xf86VTSwitch's SaveScreen, skipped when the
+ * scanout was kept, as in xddx_enter. */
+int xddx_vt_colormap(struct xddx *p)
+{
+    if (!p || p != xddx_current || !p->current || !p->current->open) return -EINVAL_;
+    struct xddx_screen *s = p->current;
+    if (p->state != XDDX_ACTIVE || p->recovering || p->fault || p->fault_hold || p->event_dispatch ||
+        p->framebuffer_owner || p->mapping_callbacks) return -EBUSY_;
+    if (kept(p)) return 0;
+    load_palette(p, s); /* CMapEnterVT */
+    s->screen.SaveScreen(&s->screen, SCREEN_SAVER_FORCER); /* xf86VTSwitch */
+    return result(p);
+}
 /* fx-ddxintel: after an engine timeout, a port that releases only on its
  * kernel owner's stop proof (xddx_release_ready) never synchronizes the
  * timed-out engine again. Other ports keep re-checking it (their checked
@@ -466,7 +483,6 @@ static int dri1_vt(struct xddx *p, unsigned event)
 int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mode *want)
 {
     if (!p || p != xddx_current || !l || !want) return -EINVAL_;
-    p->enter_vt_called = false;   /* fx-chromerec Part 9 */
     if (p->event_dispatch || p->framebuffer_owner || p->mapping_callbacks || p->vt_switch_disabled) return -EBUSY_;
     if (p->current && xddx_xvmc_transition_busy &&
         xddx_xvmc_transition_busy(&p->current->screen)) return -EBUSY_;
@@ -597,7 +613,6 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
         scrn->currentMode = m;
         scrn->frameX0 = scrn->frameY0 = 0;
         scrn->frameX1 = m->HDisplay - 1; scrn->frameY1 = m->VDisplay - 1;
-        p->enter_vt_called = true;   /* fx-chromerec Part 9: registers may change from here */
         if (!scrn->EnterVT(index, 0)) {
             (void)dri1_vt(p,XDDX_DRI1_ENTER_ABORT);
             if (s->dri1_vt_retained && !p->fault) p->fault="dri1_vt_restore_failed";

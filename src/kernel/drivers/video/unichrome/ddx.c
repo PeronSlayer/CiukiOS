@@ -615,6 +615,9 @@ static int stopped_lifetime(struct uc_engine *s)
         s->session_away=false;s->active=false;s->touched=false;stopped=true;
         session_discard();
     }
+    /* fx-chromerec Part 10 (review r7 finding 4): a failed teardown of an
+     * away lifetime keeps no legacy lease (session_teardown_release). */
+    if (e && away) (void)session_teardown_release();
     s->recovering=s->retiring=false;session_reopening=false;
     return e;
 }
@@ -688,6 +691,9 @@ static int xvmc_close_owned(struct uc_engine *s, struct chrome_application *sess
         s->recovering=s->retiring=true;session_reopening=true;
         int e=s->session_away ? session_teardown_access(s) : 0;
         if (!e) e=chrome_port_application_retire(port,session,pid);
+        /* fx-chromerec Part 10: the away lifetime keeps no legacy lease
+         * after the CPU-only retirement either (session_teardown_release). */
+        if (s->session_away) { int r=session_teardown_release(); if (!e) e=r; }
         s->recovering=s->retiring=false;session_reopening=false;
         return e;
     }

@@ -600,6 +600,17 @@ static inline void render3d_vram_returned(uint32_t generation)
 {
     if (!fbdev_render3d_prepare(generation)) fbdev_render3d_prepared();
 }
+/* The lost-stop contract, one for every family (fx-chromerec Part 10,
+ * review r7 finding 3; fx-q3exit lead decision 2026-11-23 11:16 item 1):
+ * the stop of a 2D owner whose 3D device is lost (render3d_device_lost, a
+ * faulted service) keeps the service, its client files and its memory, and
+ * takes only its heap lease back through render3d_lease_retire with the 2D
+ * owner's idle proof. It never sets hardware_retired, never closes the
+ * service and never drops the consumer: only an owner reset (a fault
+ * cleanup after a new activation reset the engine, as Savage's) or an
+ * explicit recovery certificate does. The clients' files close through
+ * their own exits (render3d_close/drm_reap while no recovery attempt runs).
+ * accellost_owner_test.c proves it for every family it covers. */
 CKM_EXPORT void render3d_device_lost(struct render3d_service *);
 /* Private software slice; returns 1 when complete, 0 for another slice. */
 CKM_EXPORT int render3d_scalar_slice(const struct render3d_request *, struct render3d_resource *const [R3D_REFS],

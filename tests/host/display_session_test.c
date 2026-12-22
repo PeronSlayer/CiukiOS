@@ -15,7 +15,15 @@ static bool dos_owner;
  * session_unwinds_vga, the owner honours the parked-again contract and its
  * failing return gives them back; without it the owner violates it. */
 static bool session_takes_vga,session_unwinds_vga;
+/* fx-chromerec Part 10 (review r7 finding 1): a park that returns
+ * -EINPROGRESS once (LeaveVT done, a later park step refused) and completes
+ * when it is asked again; session_left keeps the LeaveVT already done. */
+static bool session_leave_once,session_left;
 bool dosvm_fullscreen_owner_active(void) { return dos_owner; }
+/* fx-chromerec Part 10: the held DOS session's own boot language, the
+ * fallback while the desktop reported none (dosvm_fullscreen.c). */
+static bool dos_italian;
+bool dosvm_fullscreen_italian(void) { return dos_italian; }
 static int retained_stop(void *ctx)
 {
     assert(ctx==&accel_ports_owned && changing && presenter.owner);
@@ -29,9 +37,16 @@ static int retained_accel(void *ctx,const struct fb_device *next)
         session_leaves++;
         if (session_leave_error && session_leave_error!=-EINPROGRESS) return session_leave_error;
         if (session_takes_vga) vga_ports_held=false;
-        assert(accel_ports_owned);accel_ports_owned=false;
-        if (session_leave_error) return session_leave_error;
+        assert(accel_ports_owned || session_left);accel_ports_owned=false;session_left=true;
+        if (session_leave_error) {
+            int e=session_leave_error;
+            if (session_leave_once) session_leave_error=0;
+            return e;
+        }
     } else {
+        /* fx-chromerec Part 10: the common layer asks for the return only
+         * after a complete park (display_session.h). */
+        assert(!session_leave_error && session_left && !fbdev_firmware_ready());
         session_returns++;
         assert(next==fbdev_get() && next->present && next->mapped &&
                registry_valid(next->handle,next->generation) && !accel_ports_owned);
@@ -41,7 +56,7 @@ static int retained_accel(void *ctx,const struct fb_device *next)
             if (session_unwinds_vga) vga_ports_held=false;
             return session_return_error;
         }
-        accel_ports_owned=true;
+        accel_ports_owned=true;session_left=false;
     }
     return 0;
 }
@@ -55,6 +70,8 @@ static void session_fixture(void)
     acceleration=&session_ops;accel_ports_owned=true;
     session_leaves=session_returns=0;session_leave_error=session_return_error=0;
     session_takes_vga=session_unwinds_vga=false;
+    session_leave_once=session_left=false;dos_italian=false;
+    recovery_language=-1;   /* no desktop report (display.c) */
 }
 static void watchdog_return(void)
 {
@@ -88,12 +105,26 @@ static void watchdog_return(void)
 }
 static void partial_park(void)
 {
+    /* fx-chromerec Part 10 (review r7 finding 1): the rollback completes the
+     * partial park through session(ctx,NULL) before it asks for EnterVT. */
     session_fixture();gen_t old=device.generation;
-    session_leave_error=-EINPROGRESS;
+    session_leave_error=-EINPROGRESS;session_leave_once=true;
     assert(display_fullscreen_begin(0x13)!=0);
     assert(!changing && !fullscreen_display && !suspended && !fbdev_session_retained());
     assert(acceleration==&session_ops && accel_ports_owned && session_returns==1 && device.generation==old && !switches);
-    puts("r1 finding 2: partial LeaveVT is recorded, front withdrawn, EnterVT rolls back the unchanged generation without firmware PASS");
+    assert(session_leaves==2 && !session_partial);
+    /* A park still refused keeps the session: no return is asked, and the
+     * rollback is retried by the watchdog until the park completes. */
+    session_fixture();old=device.generation;
+    session_leave_error=-EINPROGRESS;
+    assert(display_fullscreen_begin(0x13)!=0);
+    assert(fullscreen_display && fbdev_session_retained() && session_partial && !session_returns && !switches);
+    assert(fbdev_session_committed() && device.present && device.generation==old && !fbdev_firmware_ready());
+    session_leave_error=0;
+    for(unsigned i=0;i<4 && fullscreen_display;i++) { g_ticks+=5000;display_watchdog_poll(); }
+    assert(!fullscreen_display && !changing && !suspended && !fbdev_session_retained() && !session_partial);
+    assert(acceleration==&session_ops && accel_ports_owned && session_returns==1 && device.generation==old && !switches);
+    puts("r1 finding 2 / chromerec r7 finding 1: partial LeaveVT is recorded, front withdrawn, the park is completed before EnterVT rolls back the unchanged generation without firmware; a park still refused asks no return PASS");
 }
 static void quiesce_before_park(void)
 {
@@ -345,10 +376,12 @@ static void held_text_step(void)
  * text step. An owner that violates it keeps them: the common layer records
  * one session_contract defect per failed return and keeps firmware away
  * (session_parked false, BLOCKED, the frame committed; a video BIOS call
- * would quarantine the BIOS video family, biosvm.c claim_video). Once the
- * ports are free a refused F5 shows the text step; an attempt whose owner
- * takes them again after the switch records BLOCKED (the screen is no longer
- * the text step's); the return then completes on the same lease. */
+ * would quarantine the BIOS video family, biosvm.c claim_video). Part 10
+ * (review r7 finding 2): the latch draws the recovery notice into that
+ * committed frame instead of leaving it frozen. Once the ports are free a
+ * refused F5 shows the text step; an attempt whose owner takes them again
+ * after the switch records BLOCKED with the frame notice (the screen is no
+ * longer the text step's); the return then completes on the same lease. */
 static void held_text_vga_owner(void)
 {
     /* Honoured: TEXT at the latch. */
@@ -380,12 +413,13 @@ static void held_text_vga_owner(void)
     assert(recovery.state==CIUKI_DISPLAY_RECOVERY_BLOCKED && recovery.error==-EIO);
     assert(fullscreen_abandon_failures==FULLSCREEN_ABANDON_ATTEMPTS && fullscreen_display && fbdev_session_retained());
     assert(!text_calls && console_writes==writes && switches==firmware_switches && !session_parked);
+    assert(frame_notice_calls==1 && device.mapped[0]==FRAME_NOTICE_MARK && !text_refusals);
     assert(contract_records==contracts+(session_returns-returns));
     assert(fbdev_session_committed() && device.present && device.generation==lease);
     assert(resources[device.handle].state==RS_ACTIVE);
     delegated_test=true;
     assert(f5_retry(NULL)==-EIO && recovery.state==CIUKI_DISPLAY_RECOVERY_BLOCKED);
-    assert(!text_calls && switches==firmware_switches && device.present);
+    assert(!text_calls && switches==firmware_switches && device.present && frame_notice_calls==2);
     /* The ports are free (the owner gives them back): the next refused F5
      * shows the text step. */
     vga_ports_held=false;session_unwinds_vga=true;
@@ -398,6 +432,7 @@ static void held_text_vga_owner(void)
     session_unwinds_vga=false;
     assert(f5_retry(NULL)==-EIO && recovery.state==CIUKI_DISPLAY_RECOVERY_BLOCKED && vga_ports_held);
     assert(text_calls==1 && switches==firmware_switches+1 && device.present && fbdev_session_committed());
+    assert(frame_notice_calls==3 && !text_refusals);
     assert(device.generation==lease && resources[device.handle].state==RS_ACTIVE);
     assert(contract_records==contracts+1 && !session_parked);
     /* The cause clears: the committed lease returns without firmware. */
@@ -408,7 +443,7 @@ static void held_text_vga_owner(void)
     assert(switches==firmware_switches+1 && text_calls==1 && !changing && !suspended);
     delegated_test=false;session_takes_vga=vga_ports_held=false;
     assert(fbdev_console_begin());fbdev_console_end();
-    puts("chromerec r6 finding 3: an owner honouring the parked-again contract reaches the text step at the latch; a violating owner gets one session_contract record per failed return, no video BIOS call (BLOCKED, frame kept); free ports show the text step; ports kept after the switch record BLOCKED; the return completes on the same lease PASS");
+    puts("chromerec r6 finding 3 / r7 finding 2: an owner honouring the parked-again contract reaches the text step at the latch; a violating owner gets one session_contract record per failed return, no video BIOS call (BLOCKED, the recovery notice drawn into the committed frame); free ports show the text step; ports kept after the switch record BLOCKED with the frame notice; the return completes on the same lease PASS");
 }
 /* fx-chromerec Part 8 (review r5 finding 3): the session end reports a
  * retired lease holder and the trailing kernel revoke returns -EAGAIN after
@@ -435,6 +470,194 @@ static void stale_blocked_record(void)
     assert(fbdev_console_begin());fbdev_console_end();
     puts("chromerec r5 finding 3: a completed retained return records NORMAL before a failing trailing revoke PASS");
 }
+/* fx-chromerec Part 10 (review r7 finding 1, probe P1b): a park that
+ * returned -EINPROGRESS (change_admit keeps it, display_fullscreen_begin
+ * rolls back) is completed by fbdev_session_resume through session(ctx,NULL)
+ * before the return; the return then fails with the parked-again contract
+ * honoured. session_partial describes the device again, so the latch
+ * reaches the text step (TEXT), no session_contract record, no refused
+ * firmware call. */
+static void partial_park_text(void)
+{
+    session_fixture();struct accel_ops unsafe=session_ops;unsafe.stop=refused_stop;
+    acceleration=&unsafe;session_takes_vga=session_unwinds_vga=true;
+    session_leave_error=-EINPROGRESS;session_leave_once=true;
+    session_return_error=-EIO;accel_safe=false;
+    unsigned contracts=contract_records;
+    assert(display_fullscreen_begin(0x13)==-EIO);
+    assert(fullscreen_display && fbdev_session_retained() && session_leaves==2 && session_returns==1);
+    assert(!session_partial && session_parked && !vga_ports_held && fbdev_session_committed());
+    for(unsigned i=0;i<200;i++) { g_ticks+=5000;display_watchdog_poll(); }
+    assert(recovery.state==CIUKI_DISPLAY_RECOVERY_TEXT && text_calls==1 && !text_refusals);
+    assert(contract_records==contracts && !frame_notice_calls && !device.present && fbdev_firmware_ready());
+    accel_safe=true;session_return_error=0;session_takes_vga=session_unwinds_vga=false;
+    delegated_test=true;
+    struct ciuki_display_recovery q;
+    assert(!f5_retry(&q) && !fullscreen_display && q.state==CIUKI_DISPLAY_RECOVERY_NORMAL);
+    delegated_test=false;
+    assert(fbdev_console_begin());fbdev_console_end();
+    puts("chromerec r7 finding 1 (probe P1b): a partial park completed before the return, a failed return honouring the parked-again contract reaches the text step at the latch (TEXT, no contract record, no refused firmware call), F5 NORMAL PASS");
+}
+/* fx-chromerec Part 10 (review r7 finding 2, lead decision 2026-12-22): a
+ * return that failed after the owner entered the device (-EALREADY, VIA's
+ * completed EnterVT) with the engine not proven idle. The owner keeps its
+ * legacy leases on purpose: no session_contract record; neither firmware
+ * nor a CPU desktop is admitted. The latch draws the recovery notice with
+ * the CPU into the committed frame (read back from the fixture front),
+ * records BLOCKED, and calls no BIOS (no switch, no text call, no refusal).
+ * A refused F5 draws it again; F5 with the owner healed returns on the same
+ * lease without firmware, NORMAL. The same holds for an entered owner that
+ * holds no legacy lease (the firmware gate needs a parked owner). */
+static int entered_error;
+static int entered_accel(void *ctx,const struct fb_device *next)
+{
+    int e=retained_accel(ctx,next);
+    return next && e ? entered_error : e;
+}
+static void entered_notice(void)
+{
+    for (unsigned holds=0;holds<2;holds++) {
+        session_fixture();struct accel_ops unsafe=session_ops;unsafe.stop=refused_stop;unsafe.session=entered_accel;
+        acceleration=&unsafe;session_takes_vga=holds!=0;entered_error=-EALREADY;
+        assert(!display_fullscreen_begin(0x13) && !vga_ports_held);
+        session_return_error=-EIO;accel_safe=false;
+        unsigned contracts=contract_records,firmware_switches=switches,writes=console_writes;
+        assert(display_fullscreen_end()==-EALREADY && fbdev_session_committed() && device.present);
+        assert(vga_ports_held==(holds!=0) && !session_parked && contract_records==contracts);
+        gen_t lease=device.generation;
+        size_t frame=(size_t)device.pitch*device.height;
+        memset(device.mapped,0x5a,frame);
+        for(unsigned i=0;i<200;i++) { g_ticks+=5000;display_watchdog_poll(); }
+        assert(fullscreen_abandon_failures==FULLSCREEN_ABANDON_ATTEMPTS && fullscreen_display && fbdev_session_retained());
+        assert(recovery.state==CIUKI_DISPLAY_RECOVERY_BLOCKED && recovery.error==-EIO);
+        assert(frame_notice_calls==1 && strstr(frame_notice_last,"Press F5 to retry graphics"));
+        for (uint32_t i=0;i<device.pitch;i++) assert(device.mapped[i]==FRAME_NOTICE_MARK);
+        for (size_t i=device.pitch;i<frame;i++) assert(device.mapped[i]==0x5a);
+        assert(!text_calls && !text_refusals && switches==firmware_switches && console_writes==writes);
+        assert(contract_records==contracts && device.present && fbdev_session_committed() && device.generation==lease);
+        assert(resources[device.handle].state==RS_ACTIVE && !fbdev_console_begin());
+        /* The refused F5 draws the notice again; no firmware either. */
+        delegated_test=true;
+        memset(device.mapped,0x5a,device.pitch);
+        assert(f5_retry(NULL)==-EIO && recovery.state==CIUKI_DISPLAY_RECOVERY_BLOCKED);   /* the abandon's error */
+        assert(frame_notice_calls==2 && device.mapped[0]==FRAME_NOTICE_MARK && !text_calls && !text_refusals);
+        assert(switches==firmware_switches && contract_records==contracts);
+        /* The owner heals: the committed lease returns, NORMAL. */
+        accel_safe=true;session_return_error=0;session_takes_vga=false;vga_ports_held=false;
+        struct ciuki_display_recovery q;
+        assert(!f5_retry(&q) && !fullscreen_display && !fbdev_session_retained());
+        assert(q.state==CIUKI_DISPLAY_RECOVERY_NORMAL && device.present && device.generation==lease);
+        assert(switches==firmware_switches && !text_calls && !changing && !suspended);
+        delegated_test=false;
+        assert(fbdev_console_begin());fbdev_console_end();
+    }
+    puts("chromerec r7 finding 2 (Decision 1 adopted): an entered owner whose return failed with the engine not proven idle gets the recovery notice drawn by the CPU into the committed frame (BLOCKED, no BIOS call, no contract record), a refused F5 draws it again, F5 healed returns on the same lease without firmware, NORMAL PASS");
+}
+/* fx-chromerec Part 10 (review r7 finding 4): after the text step, the
+ * abandon-only retry contains the session (stop -EIO with the engine idle),
+ * but the owner's teardown kept the legacy leases it re-acquired. Every
+ * video BIOS call would meet them (claim_video quarantines the BIOS video
+ * family), so display_fullscreen_end never falls back to restore(): the
+ * text step stays, no switch, and the watchdog retries; once the leases are
+ * free the desktop returns with one firmware switch, NORMAL. */
+static bool teardown_keeps_vga;
+static int teardown_stop(void *ctx)
+{
+    assert(ctx==&accel_ports_owned);accel_stops++;
+    /* A teardown that fails again gives the legacy leases back (VIA
+     * session_teardown_release) unless the row keeps them. */
+    vga_ports_held=teardown_keeps_vga;
+    return -EIO;
+}
+static void contained_legacy(void)
+{
+    session_fixture();struct accel_ops unsafe=session_ops;unsafe.stop=teardown_stop;
+    acceleration=&unsafe;teardown_keeps_vga=false;
+    assert(!display_fullscreen_begin(0x13));session_return_error=-EIO;accel_safe=false;
+    assert(display_fullscreen_end()==-EIO);
+    for(unsigned i=0;i<200;i++) { g_ticks+=5000;display_watchdog_poll(); }
+    assert(recovery.state==CIUKI_DISPLAY_RECOVERY_TEXT && text_calls==1 && held_text_shown);
+    /* A refused F5 shows the text step again and re-arms the retries; the
+     * stop then fails with the engine idle, so the abandon contains the
+     * session, and the teardown keeps the leases it re-acquired. */
+    delegated_test=true;
+    assert(f5_retry(NULL)==-EIO && recovery.state==CIUKI_DISPLAY_RECOVERY_TEXT && text_calls==2);
+    unsigned firmware_switches=switches;
+    unsigned texts=text_calls;
+    teardown_keeps_vga=true;accel_safe=true;
+    for(unsigned i=0;i<20;i++) { g_ticks+=5000;display_watchdog_poll(); }
+    assert(!fbdev_session_retained() && contained_acceleration==&unsafe && vga_ports_held);
+    assert(fullscreen_display && recovery.state==CIUKI_DISPLAY_RECOVERY_TEXT && held_text_shown);
+    assert(switches==firmware_switches && text_calls==texts && !text_refusals && !device.present);
+    /* The watchdog retries the contained lifetime's stop while its lease is
+     * held (fbdev_contained_stop); the teardown then gives the leases back
+     * and the next retry returns the desktop once. Nothing else frees them. */
+    unsigned stops=accel_stops;
+    teardown_keeps_vga=false;
+    for(unsigned i=0;i<20 && fullscreen_display;i++) { g_ticks+=5000;display_watchdog_poll(); }
+    assert(accel_stops>stops && !vga_ports_held && contained_acceleration==&unsafe);
+    assert(!fullscreen_display && switches==firmware_switches+1 && recovery.state==CIUKI_DISPLAY_RECOVERY_NORMAL);
+    assert(device.present && !changing && !suspended && !acceleration);
+    delegated_test=false;
+    assert(fbdev_console_begin());fbdev_console_end();
+    puts("chromerec r7 finding 4: a contained abandon whose teardown kept the legacy leases keeps the text step with no firmware call (no switch, no restore() fallback); the watchdog retries the contained stop, whose teardown gives the leases back, and the desktop returns with one switch, NORMAL PASS");
+}
+/* fx-chromerec Part 10 (owner decision 2026-12-22): the recovery text in
+ * the system's UI language. The desktop reports ciuki_intl_language() with
+ * CIUKI_DISPLAY_LANGUAGE (display_syscall); only the desktop may, with a
+ * known value. Without a report the held DOS session's own language is the
+ * fallback (CIUKI_DOSVM_BOOT_ITALIAN); the default is English. The text
+ * step and the frame notice use the same text. */
+static int language_call(struct process *p,uint32_t value)
+{
+    current=p;
+    struct trap_frame t={.ebx=CIUKI_DISPLAY_LANGUAGE,.ecx=value};
+    int e=display_syscall(&t);
+    current=&desktop;
+    return e;
+}
+static void recovery_language_rows(void)
+{
+    static const char *const expected[]={"Press F5 to retry graphics","Premere F5 per riprovare"};
+    for (unsigned path=0;path<4;path++) {
+        /* 0: desktop reports Italian; 1: desktop reports English with an
+         * Italian DOS session; 2: no report, Italian DOS session;
+         * 3: no report, English DOS session. */
+        session_fixture();struct accel_ops unsafe=session_ops;unsafe.stop=refused_stop;
+        acceleration=&unsafe;
+        if (path==0) {
+            assert(language_call(&other,CIUKI_DISPLAY_LANGUAGE_ITALIAN)==-EPERM && recovery_language==-1);
+            assert(language_call(&desktop,2)==-EINVAL && recovery_language==-1);
+            assert(!language_call(&desktop,CIUKI_DISPLAY_LANGUAGE_ITALIAN));
+        }
+        if (path==1) { assert(!language_call(&desktop,CIUKI_DISPLAY_LANGUAGE_ENGLISH)); dos_italian=true; }
+        if (path==2) dos_italian=true;
+        bool italian=path==0 || path==2;
+        assert(!display_fullscreen_begin(0x13));session_return_error=-EIO;accel_safe=false;
+        assert(display_fullscreen_end()==-EIO);
+        for(unsigned i=0;i<200;i++) { g_ticks+=5000;display_watchdog_poll(); }
+        assert(recovery.state==CIUKI_DISPLAY_RECOVERY_TEXT && text_calls==1 && text_neutral_calls==1);
+        assert(strstr(text_neutral_last,expected[italian]) && !strstr(text_neutral_last,expected[!italian]));
+        accel_safe=true;session_return_error=0;
+        delegated_test=true;
+        assert(!f5_retry(NULL) && !fullscreen_display);
+        delegated_test=false;
+    }
+    /* The frame notice of an entered owner in Italian. */
+    session_fixture();struct accel_ops unsafe=session_ops;unsafe.stop=refused_stop;unsafe.session=entered_accel;
+    acceleration=&unsafe;session_takes_vga=true;entered_error=-EALREADY;
+    assert(!language_call(&desktop,CIUKI_DISPLAY_LANGUAGE_ITALIAN));
+    assert(!display_fullscreen_begin(0x13));session_return_error=-EIO;accel_safe=false;
+    assert(display_fullscreen_end()==-EALREADY);
+    for(unsigned i=0;i<200;i++) { g_ticks+=5000;display_watchdog_poll(); }
+    assert(recovery.state==CIUKI_DISPLAY_RECOVERY_BLOCKED && frame_notice_calls==1);
+    assert(strstr(frame_notice_last,"Premere F5 per riprovare") && strstr(frame_notice_last,"La sessione \xe8 ancora"));
+    accel_safe=true;session_return_error=0;session_takes_vga=false;vga_ports_held=false;
+    delegated_test=true;
+    assert(!f5_retry(NULL) && !fullscreen_display);
+    delegated_test=false;recovery_language=-1;
+    puts("chromerec Part 10 (owner decision 2026-12-22): the recovery text step and the frame notice follow the desktop's reported UI language (CIUKI_DISPLAY_LANGUAGE, desktop only, known values only), the held DOS session's language without a report, English by default PASS");
+}
 int main(int argc,char **argv)
 {
     assert(!fbdev_buffers_reserve());
@@ -450,11 +673,16 @@ int main(int argc,char **argv)
         else if(!strcmp(argv[1],"held-vga"))held_text_vga_owner();
         else if(!strcmp(argv[1],"held-transient"))held_text_transient();
         else if(!strcmp(argv[1],"stale-record"))stale_blocked_record();
+        else if(!strcmp(argv[1],"partial-text"))partial_park_text();
+        else if(!strcmp(argv[1],"entered"))entered_notice();
+        else if(!strcmp(argv[1],"contained-legacy"))contained_legacy();
+        else if(!strcmp(argv[1],"language"))recovery_language_rows();
         else assert(0);
         free(aperture);free(window);free(firmware_window);return 0;
     }
     bounded_abandon();transient_abandon();explicit_retry_watchdog();held_text_step();held_text_vga_owner();held_text_transient();
     stale_blocked_record();
+    partial_park_text();entered_notice();contained_legacy();recovery_language_rows();
     session_fixture();session_leave_error=-ENOMEM;
     assert(display_fullscreen_begin(0x13)!=0 && !changing && !fullscreen_display && !suspended);
     assert(session_leaves==1 && !session_returns && !accel_stops && accel_ports_owned && !switches);

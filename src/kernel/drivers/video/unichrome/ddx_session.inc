@@ -22,6 +22,7 @@ static struct {
     bool park_started, left, park_complete, render_parked, access_parked, native_parked;
     bool vt_unwound;   /* fx-chromerec Part 9: EnterVT's registers were restored */
     bool teardown_storage, teardown_access;
+    bool teardown_legacy_free; /* fx-chromerec Part 10: legacy leases given back after teardown */
     bool access_held[RESOURCES];
     int cpu_claim;
     gen_t cpu_generation;
@@ -319,8 +320,15 @@ static int session_teardown_storage(struct uc_engine *s)
 }
 static int session_teardown_access(struct uc_engine *s)
 {
-    if (!retained.data || retained.teardown_access) return 0;
+    if (!retained.data || (retained.teardown_access && !retained.teardown_legacy_free)) return 0;
     if (!s->retiring || !s->quarantined || !s->cpu_safe || !s->session_away) return -EACCES;
+    /* fx-chromerec Part 10: a failed teardown gave the legacy leases back
+     * (session_teardown_release); the next one takes them again. */
+    if (retained.teardown_access) {
+        int e=session_access(true);
+        if (!e) retained.teardown_legacy_free=false;
+        return e;
+    }
     /* Permanent loss never re-enters VT or admits clients. Reacquire only
      * the original storage/aliases so its resource destructors can run.
      * Once a destructor returns a BO, do not attempt to adopt it again. */
@@ -337,8 +345,9 @@ static int session_teardown_access(struct uc_engine *s)
 }
 /* fx-chromerec Part 9 (review r6 finding 3): a failed return before
  * EnterVT completed leaves the device as the park left it (the contract in
- * video/display_session.h). If EnterVT was called in this attempt, its
- * registers are restored first with VIALeaveVT's register-only tail
+ * video/display_session.h). If EnterVT's saves are owed (Part 10: whatever
+ * attempt took them), its registers are restored first with VIALeaveVT's
+ * register-only tail
  * (chrome_port_vt_unwind: no DRI lock, no engine wait); then the window's
  * alias is revoked and COLOUR, MONO and the window are released in reverse
  * acquisition order, on legacy_idle, as X.Org's AbortDDX runs LeaveVT and
@@ -348,17 +357,54 @@ static int session_teardown_access(struct uc_engine *s)
  * authority stay retained; the next return re-acquires the leases. A tail
  * that fails keeps the leases: the device is not parked, and the common
  * layer keeps the session away from firmware (fbdev_session_resume). */
-static int session_return_unwind(bool enter_called)
+/* fx-chromerec Part 10 (review r7 finding 4): the legacy half of the
+ * unwind alone: the window's alias is revoked and COLOUR, MONO and the
+ * window are released in reverse acquisition order on legacy_idle (CPU-only
+ * leases, X.Org xf86AccessLeave, Linux vga_arb_release). Also used by an
+ * away lifetime's ordinary stop that failed after session_teardown_access
+ * re-acquired them (stopped_lifetime), so a contained session never keeps a
+ * lease the video BIOS's claim_video would meet. */
+static int session_release_legacy(void)
 {
-    int e=enter_called ? chrome_port_vt_unwind(port) : 0;
-    if (e<0) return e;
-    if (e>0) retained.vt_unwound=true;
     if (access[VGA].mapped) {
         vmm_revoke_mmio((void *)access[VGA].mapped,access[VGA].bytes);access[VGA].mapped=NULL;
     }
     const unsigned legacy[]={COLOUR,MONO,VGA};
-    for (unsigned i=0;i<ARRAY_SIZE(legacy);i++)
-        if ((e=session_release_slot(legacy[i]))) return e;
+    for (unsigned i=0;i<ARRAY_SIZE(legacy);i++) {
+        int e=session_release_slot(legacy[i]);
+        if (e) return e;
+    }
+    return 0;
+}
+/* fx-chromerec Part 10 (review r7 finding 5): the register unwind is keyed
+ * by the durable state (chrome_port_vt_unwind: a server still AWAY whose
+ * EnterVT saves are owed, native_vt_saved), not by a per-attempt flag, and
+ * runs on every pre-entry failure: an earlier attempt whose tail faulted
+ * left the registers dirty, and a later attempt that refuses before EnterVT
+ * (a dri1 fault in xddx_enter, a failed retry recovery) still owes them. */
+/* fx-chromerec Part 10 (review r7 finding 4): an away lifetime's teardown
+ * that fails after session_teardown_access re-acquired the legacy leases
+ * (chrome_port_destroy, the DRM unbind, a held BO, release_access, an XvMC
+ * retirement) gives COLOUR, MONO and the window back before it returns, so
+ * the contained session the common layer keeps never holds a lease the
+ * video BIOS's claim_video would meet. The next teardown takes them again
+ * (session_teardown_access). */
+static int session_teardown_release(void)
+{
+    if (!retained.data) return 0;
+    int e=session_release_legacy();
+    /* Also after a refused release: the leases it did give back are taken
+     * again by the next teardown (session_access is idempotent). */
+    if (retained.teardown_access) retained.teardown_legacy_free=true;
+    if (e) klog("[display] driver=unichrome teardown_legacy_release error=%d",e);
+    return e;
+}
+static int session_return_unwind(void)
+{
+    int e=chrome_port_vt_unwind(port);
+    if (e<0) return e;
+    if (e>0) retained.vt_unwound=true;
+    if ((e=session_release_legacy())) return e;
     retained.access_parked=true;
     return 0;
 }
@@ -370,68 +416,89 @@ static int session_return_begin(void)
     if (!e) retained.return_aborted=false;
     return e;
 }
+static int session_park(struct uc_engine *s);
+static int session_return(struct uc_engine *s,const struct fb_device *next);
 static int session_owned(void *ctx,const struct fb_device *next)
 {
     struct uc_engine *s=ctx;
     if (s!=owner || !port || !s->drm || !uc_via_kernel_session_rebind || !uc_via_stats_get) return -EOPNOTSUPP;
     if (!next) {
-        if ((!retained.park_started && s->session_away) || s->quarantined ||
-            (!s->session_away && !lease(s,s->generation))) return -EBUSY;
-        struct uc3d_device *d=s->render;
-        if (!retained.park_started && d && (d->lost || d->locked || d->probing || d->mesa_transaction ||
-            (d->consumer && (d->consumer->busy || d->consumer->queued || d->consumer->quarantined ||
-                            d->consumer->drm_users || d->consumer->drm_exclusive)))) return -EBUSY;
-        int e=retained.data ? 0 : session_reserve(s);
-        if (e) return e;
-        e=retained.left ? 0 : chrome_port_leave(port);
-        retained.preparing=false;
-        if (e) {
-            struct chrome_info info;
-            bool away=!chrome_port_info(port,&info) && info.state==XDDX_AWAY;
-            if (retained.park_started || away || retained.copied) {
-                retained.park_started=true;
-                s->session_generation=s->generation;s->fb=&retained.frame;
-                __atomic_store_n(&s->session_away,true,__ATOMIC_RELEASE);
-                return -EINPROGRESS;
-            }
-            if (!chrome_port_fault(port)) session_discard();
-            return e;
-        }
-        retained.left=true;
-        retained.park_started=true;
-        struct uc_via_stats stats;uc_via_stats_get(s->drm,&stats);
-        if (!retained.copied || !stats.parked || !stats.clients_paused || stats.lost || stats.ring_up ||
-            stats.irq_installed || stats.pinned_pages || stats.staging_buffers) return -EINPROGRESS;
-        s->cpu_safe=true;s->session_generation=s->generation;
-        __atomic_store_n(&s->session_away,true,__ATOMIC_RELEASE);
-        /* fbdev withdraws its mutable record next; retain our own old tuple. */
-        s->fb=&retained.frame;
-        if (!retained.render_parked) {
-            if (s->render_session && (e=s->render_session(s,false))) return -EINPROGRESS;
-            retained.render_parked=true;
-        }
-        if (!retained.access_parked) {
-            if ((e=session_access(false))) return -EINPROGRESS;
-            retained.access_parked=true;
-        }
-        if (fb_alias) {vmm_revoke_mmio(fb_alias,fb_capacity);fb_alias=NULL;}
-        if (access[BLT].mapped) {
-            vmm_revoke_mmio((void *)access[BLT].mapped,access[BLT].bytes);access[BLT].mapped=NULL;
-        }
-        if (!retained.native_parked) {
-            if (s->access_session && (e=s->access_session(s,false))) return -EINPROGRESS;
-            retained.native_parked=true;
-        }
-        if ((e=session_storage_park())) return -EINPROGRESS;
-        retained.park_complete=true;
-        return 0;
+        /* fx-chromerec Part 10 (review r7 finding 1): fbdev completes a
+         * partial park through session(ctx,NULL) before it asks for the
+         * return; a re-entered park therefore opens the reopening window
+         * itself, as the in-return completion below always did. */
+        bool reentered=retained.park_started;
+        bool reopening=session_reopening;
+        if (reentered) session_reopening=true;
+        int e=session_park(s);
+        if (reentered) session_reopening=reopening;
+        return e;
     }
+    /* Defensive: fbdev calls session(ctx,next) only after a complete park
+     * (display_session.h), so park_complete is already true here. */
     if (retained.park_started && !retained.park_complete) {
         session_reopening=true;
-        int parked=session_owned(ctx,NULL);
+        int parked=session_park(s);
         session_reopening=false;
         if (parked) return parked;
     }
+    return session_return(s,next);
+}
+static int session_park(struct uc_engine *s)
+{
+    if ((!retained.park_started && s->session_away) || s->quarantined ||
+        (!s->session_away && !lease(s,s->generation))) return -EBUSY;
+    struct uc3d_device *d=s->render;
+    if (!retained.park_started && d && (d->lost || d->locked || d->probing || d->mesa_transaction ||
+        (d->consumer && (d->consumer->busy || d->consumer->queued || d->consumer->quarantined ||
+                        d->consumer->drm_users || d->consumer->drm_exclusive)))) return -EBUSY;
+    int e=retained.data ? 0 : session_reserve(s);
+    if (e) return e;
+    e=retained.left ? 0 : chrome_port_leave(port);
+    retained.preparing=false;
+    if (e) {
+        struct chrome_info info;
+        bool away=!chrome_port_info(port,&info) && info.state==XDDX_AWAY;
+        if (retained.park_started || away || retained.copied) {
+            retained.park_started=true;
+            s->session_generation=s->generation;s->fb=&retained.frame;
+            __atomic_store_n(&s->session_away,true,__ATOMIC_RELEASE);
+            return -EINPROGRESS;
+        }
+        if (!chrome_port_fault(port)) session_discard();
+        return e;
+    }
+    retained.left=true;
+    retained.park_started=true;
+    struct uc_via_stats stats;uc_via_stats_get(s->drm,&stats);
+    if (!retained.copied || !stats.parked || !stats.clients_paused || stats.lost || stats.ring_up ||
+        stats.irq_installed || stats.pinned_pages || stats.staging_buffers) return -EINPROGRESS;
+    s->cpu_safe=true;s->session_generation=s->generation;
+    __atomic_store_n(&s->session_away,true,__ATOMIC_RELEASE);
+    /* fbdev withdraws its mutable record next; retain our own old tuple. */
+    s->fb=&retained.frame;
+    if (!retained.render_parked) {
+        if (s->render_session && (e=s->render_session(s,false))) return -EINPROGRESS;
+        retained.render_parked=true;
+    }
+    if (!retained.access_parked) {
+        if ((e=session_access(false))) return -EINPROGRESS;
+        retained.access_parked=true;
+    }
+    if (fb_alias) {vmm_revoke_mmio(fb_alias,fb_capacity);fb_alias=NULL;}
+    if (access[BLT].mapped) {
+        vmm_revoke_mmio((void *)access[BLT].mapped,access[BLT].bytes);access[BLT].mapped=NULL;
+    }
+    if (!retained.native_parked) {
+        if (s->access_session && (e=s->access_session(s,false))) return -EINPROGRESS;
+        retained.native_parked=true;
+    }
+    if ((e=session_storage_park())) return -EINPROGRESS;
+    retained.park_complete=true;
+    return 0;
+}
+static int session_return(struct uc_engine *s,const struct fb_device *next)
+{
     if (!s->session_away || !retained.data || !retained.copied ||
         (s->quarantined && !(retained.platform_rebound && retained.rebound && chrome_port_fault(port))) ||
         !session_layout(next,&retained.frame) || !next->present || !registry_valid(next->handle,next->generation)) return -ESTALE;
@@ -442,7 +509,6 @@ static int session_owned(void *ctx,const struct fb_device *next)
     s->fb=next;s->generation=next->generation;
     session_reopening=true;
     bool retry_recovery=retained.platform_rebound && retained.rebound && chrome_port_fault(port);
-    bool enter_attempted=false;
     int e=retry_recovery ? session_return_begin() : 0;
     /* fx-chromerec Part 9: the previous failed attempt gave the legacy
      * leases back (session_return_unwind); the recovery's original
@@ -485,11 +551,19 @@ static int session_owned(void *ctx,const struct fb_device *next)
         s->io.drain(s->io.ctx);
         struct xddx_layout layout={next->bpp,next->bpp==32?24:next->green_size==5?15:16,next->pitch/(next->bpp/8)};
         struct xddx_mode mode={next->width,next->height,0};
-        enter_attempted=true;
         e=chrome_port_enter(port,&layout,&mode);
+        bool enter_completed=!e;
         if (e && chrome_port_fault(port)) e=recover_owned(s,true);
         if (!e) retained.entered=true;
-        if (!e) retained.vt_unwound=false;   /* EnterVT programmed the mode */
+        /* fx-chromerec Part 10 (review r7 finding 6): a refused EnterVT may
+         * have stopped while saving or inside xf86SetDesiredModes, so the
+         * CRTCs can still hold the state it found. The recovery publishes
+         * the screen without EnterVT (xddx_recover); the mode is programmed
+         * again with EnterVT's register head and the colormap/screen-saver
+         * step xddx_enter runs after EnterVT (chrome_port_vt_reenter), as
+         * after an unwound attempt. Its failure is an entered device's. */
+        if (!e && !enter_completed) e=chrome_port_vt_reenter(port);
+        if (!e) retained.vt_unwound=false;   /* the mode is programmed */
     }
     if (!e && s->resident_end) e=chrome_port_resident_rows(port,s->resident_end);
     if (!e) e=quiesce(s);
@@ -509,9 +583,9 @@ static int session_owned(void *ctx,const struct fb_device *next)
     /* fx-chromerec Part 9 (review r6 finding 3): a return refused before
      * EnterVT completed is parked again; the original error is returned.
      * After a completed EnterVT (retained.entered) the device is entered:
-     * the forward retry and the abandon keep it (a decision recorded in
-     * the lane report). */
-    if (e && !retained.entered) (void)session_return_unwind(enter_attempted);
+     * the forward retry and the abandon keep it, and display_session
+     * reports it to the common layer as -EALREADY (Part 10). */
+    if (e && !retained.entered) (void)session_return_unwind();
     session_reopening=false;
     return e;
 }
@@ -520,5 +594,15 @@ static int display_session(void *ctx,const struct fb_device *next)
     if (!transition_begin()) return -EBUSY;
     int e=session_owned(ctx,next);
     if (next && retained.data) retained.return_error=e;
+    /* fx-chromerec Part 10 (review r7 finding 2): a return that failed after
+     * EnterVT completed leaves an entered device (legacy leases held, frame
+     * committed): the common layer gets -EALREADY (display_session.h), so it
+     * logs no session_contract defect and draws the recovery notice into the
+     * frame when the engine cannot be proven idle. The original error stays
+     * in return_error (uc_ddx_stop's transient test) and in this record. */
+    if (next && e && retained.data && retained.entered) {
+        klog("[display] driver=unichrome session_return entered=1 error=%d",e);
+        e=-EALREADY;
+    }
     transition_end();return e;
 }

@@ -134,6 +134,22 @@ int chrome_display_retry(struct fb_device *fb)
     }
     return error;
 }
+/* fx-chromerec Part 10 (review r7 finding 1): an entry whose park was
+ * partial and whose rollback return failed keeps the session held. */
+int chrome_display_begin_held(void)
+{
+    int error=display_fullscreen_begin(0x13);
+    assert(!switching);
+    if (error) fprintf(stderr,"DOS display entry error=%d (held rollback expected)\n",error);
+    return error;
+}
+/* fx-chromerec Part 10 (review r7 finding 2): the CPU notice drawn into the
+ * committed frame (display_test.c's console_frame_neutral model), and the
+ * text calls the broker refused (review r7 finding 8). */
+unsigned chrome_display_frame_notices(void) { return frame_notice_calls; }
+const char *chrome_display_frame_notice(void) { return frame_notice_last; }
+unsigned chrome_display_text_refusals(void) { return text_refusals; }
+bool chrome_display_partial(void) { return session_partial; }
 void chrome_display_finish(void)
 {
     assert(!fullscreen_display && !switching && !changing);

@@ -321,8 +321,12 @@ class OpenChromeDdxTests(unittest.TestCase):
                 body('biosvm_video_switch',' return chrome_bios_switch(id,m); ')
                 # fx-chromerec Part 8: the text step and its VGA guard run
                 # the production broker (an injected text_error still wins).
+                # fx-chromerec Part 10 (review r7 finding 8): a refusal is
+                # counted (the broker's video_owner answer), never asserted
+                # here, so a reverted fix fails at its own row.
                 body('biosvm_video_text',
-                     ' assert(fbdev_firmware_ready() && text_calls<16); text_calls++; return text_error ? text_error : chrome_bios_text(); ')
+                     ' if (!fbdev_firmware_ready()) { text_refusals++; return -EBUSY; } '
+                     'assert(text_calls<TEXT_CALL_CAP); text_calls++; return text_error ? text_error : chrome_bios_text(); ')
                 body('biosvm_video_vga_free',' return chrome_bios_vga_free(); ')
                 body('biosvm_video_fullscreen_begin',
                      ' return chrome_bios_begin_info(!fbdev_firmware_ready(),mode,info); ')
@@ -468,7 +472,8 @@ class OpenChromeDdxTests(unittest.TestCase):
                 self.assertFalse(seen&names,sorted(seen&names))
             run(['clang',*SANITIZE,main_object,*objects,*libraries,
                  *(['-Wl,--wrap=chrome_port_resident_rows'] if dri else []),
-                 *(['-Wl,--wrap=uc_ddx_xvmc_close','-Wl,--wrap=chrome_port_application_retire'] if wgl else []),
+                 *(['-Wl,--wrap=uc_ddx_xvmc_close','-Wl,--wrap=chrome_port_application_retire',
+                    '-Wl,--wrap=chrome_port_destroy'] if wgl else []),
                  '-Wl,--gc-sections','-lm','-pthread','-o',binary])
             run([binary], timeout=30)
             if dri:
@@ -477,12 +482,17 @@ class OpenChromeDdxTests(unittest.TestCase):
                     run([binary], timeout=30,
                         env={**os.environ, 'CHROME_PARKED_TEARDOWN': '1'})
                     if dos:
-                        # fx-chromerec Part 7 (review r4 finding 4).
+                        # fx-chromerec Part 7 (review r4 finding 4); Part 10
+                        # (review r7 finding 4) at its contained stop.
                         run([binary], timeout=30,
                             env={**os.environ, 'CHROME_TEARDOWN_STALE': '1'})
                         # fx-chromerec Part 8 (review r5 finding 2).
                         run([binary], timeout=30,
                             env={**os.environ, 'CHROME_HELD_TEXT': '1'})
+                        # fx-chromerec Part 10 (review r7 findings 1, 2, 5, 6).
+                        run([binary], timeout=30,
+                            env={**os.environ, 'CHROME_HELD_P10': '1'})
+
                     run([binary, 'desktop16'], timeout=30,
                         env={**os.environ, 'CHROME_PARKED_TEARDOWN': '1'})
                 if not wgl:

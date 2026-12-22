@@ -880,5 +880,29 @@
       "src/kernel/drivers/fbdev.c"
     ],
     "evidence": "docs/validation/fx-chromerec.md"
+  },
+  "fx_chromerec_part10_2026_12_22": {
+    "sources": [
+      "https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/hw/xfree86/common/xf86cmap.c",
+      "https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/hw/xfree86/common/xf86Events.c",
+      "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_driver.c#L302-L343",
+      "third_party/xf86-video-openchrome-0.6.0/upstream/src/via_display.c (iga1_crtc_gamma_set :3858-3914, viaIGA1SetPaletteLUTResolution :213-231)"
+    ],
+    "review": "build/codex/evidence/chromerec-review-r7.md",
+    "amends": "fx_chromerec_part9_2026_12_22 (unwind keyed by AWAY + native_vt_saved; re-entry after an in-attempt recovery; colormap step); supersedes fx_chromerec_part4_2026_12_21's UniChrome lost stop (close, hardware retirement and drop of the 3D service)",
+    "adaptations": "chrome_port_vt_unwind keyed on the durable state (XDDX_AWAY and native_vt_saved) instead of the server's per-attempt enter_vt_called (removed). chrome_port_vt_reenter also runs after an in-attempt recovery whose EnterVT did not complete, and ends with the new xddx_vt_colormap: xddx_enter's post-EnterVT colormap reinstall (X.Org 1.7.7 CMapEnterVT, xf86cmap.c:457-469) and SCREEN_SAVER_FORCER (xf86Events.c:548-558), skipped for a kept screen; the palette load runs the upstream iga1_crtc_gamma_set unchanged (it also sets the 8-bit LUT, SR15 bit 7). Native unichrome: a failed teardown of an away lifetime gives back the legacy VGA leases it re-acquired (session_teardown_release); a return that failed after EnterVT completed is reported as -EALREADY; a re-entered park sets session_reopening. One lost-stop contract in render3d.h: the UniChrome lost stop retains the 3D service (Part 4 close, hardware_retired and drop reverted). No pristine source or generated device sequence changed.",
+    "native_files": [
+      "third_party/xf86-video-openchrome-0.6.0/ciuki/chrome_port.c",
+      "src/kernel/drivers/video/xddx/server.c",
+      "src/kernel/drivers/video/xddx/include/xddx.h",
+      "src/kernel/drivers/video/xddx/include/xddx_port.h",
+      "src/kernel/drivers/video/unichrome/ddx.c",
+      "src/kernel/drivers/video/unichrome/ddx_session.inc",
+      "src/kernel/drivers/video/unichrome/unichrome3d_owner.c",
+      "src/kernel/drivers/video/render3d.h",
+      "src/kernel/drivers/video/display_session.h",
+      "src/kernel/drivers/fbdev.c"
+    ],
+    "evidence": "docs/validation/fx-chromerec.md"
   }
 }

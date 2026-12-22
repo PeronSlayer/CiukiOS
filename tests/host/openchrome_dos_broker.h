@@ -50,4 +50,10 @@ bool chrome_display_session_parked(void);
 const struct fb_device *chrome_display_front(void);
 bool chrome_display_suspended(void);
 bool chrome_display_console(void);
+/* fx-chromerec Part 10 (review r7 findings 1-2, 4). */
+int chrome_display_begin_held(void);
+unsigned chrome_display_frame_notices(void);
+const char *chrome_display_frame_notice(void);
+unsigned chrome_display_text_refusals(void);
+bool chrome_display_partial(void);
 #endif

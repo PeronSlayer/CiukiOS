@@ -1308,3 +1308,40 @@ No pristine source or generated device sequence changed.
 
 Primary sources and host evidence: `docs/validation/fx-chromerec.md`
 (Part 9).
+
+## fx-chromerec Part 10 — 2026-12-22 (review r7)
+
+Amends Part 9 and supersedes Part 4's lost stop of the native UniChrome 3D
+owner. One lost-stop contract for every family, written in
+`src/kernel/drivers/video/render3d.h` beside `render3d_device_lost`: a lost
+stop retains the 3D service (no `render3d_close`, no `hardware_retired`, no
+drop of the consumer) and takes its heap lease back only
+(`render3d_lease_retire`), as the fx-q3exit lead decision requires. Part 4's
+close, hardware retirement and drop in `unichrome3d_owner.c` are reverted;
+the clients' own files still close through their process exits.
+
+Native glue, `ciuki/chrome_port.c`:
+`chrome_port_vt_unwind` is keyed on the durable state (`XDDX_AWAY` and
+`native_vt_saved`, EnterVT's snapshot still owed) instead of the server's
+per-attempt `enter_vt_called`, which is removed, so a pre-EnterVT refusal
+after a faulted unwind tail still restores the registers before the legacy
+leases go back. `chrome_port_vt_reenter` also runs after an in-attempt
+recovery whose EnterVT did not complete (it stopped while saving or inside
+`xf86SetDesiredModes`, upstream/src/via_driver.c:311-325), and ends with
+the xddx server's new `xddx_vt_colormap`: the colormap and screen-saver
+step `xddx_enter` runs after EnterVT (X.Org 1.7.7 `xf86cmap.c:457-469`
+`CMapEnterVT` reinstalls the installed map; `xf86Events.c:548-558`
+`xf86VTSwitch` forces the screen saver off). The palette load goes through
+the upstream `iga1_crtc_gamma_set` unchanged, which also sets the 8-bit LUT
+(upstream/src/via_display.c:3875, SR15 bit 7).
+
+Native unichrome (`ddx.c`, `ddx_session.inc`): a failed teardown of an away
+lifetime gives back the legacy VGA leases it re-acquired
+(`session_teardown_release`, the legacy half of the unwind), and the next
+teardown takes them again first. A return that failed after EnterVT
+completed is reported to the common layer as -EALREADY (an entered device,
+not a parked-again contract defect); the original error stays in the
+session record. A re-entered park sets `session_reopening` itself.
+
+No pristine source or generated device sequence changed. Primary sources
+and host evidence: `docs/validation/fx-chromerec.md` (Part 10).

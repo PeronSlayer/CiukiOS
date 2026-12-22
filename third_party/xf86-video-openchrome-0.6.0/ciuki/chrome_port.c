@@ -311,19 +311,24 @@ int chrome_port_leave(struct chrome_port *p)
  * (xserver.c xddx_inb/outb, xddx_mmio_write). The first fault stays the
  * reported one; a fault of the tail itself fails the unwind. Returns 1 when
  * registers were restored (the next return must program the mode again,
- * chrome_port_vt_reenter), 0 when EnterVT wrote nothing, <0 on failure. */
+ * chrome_port_vt_reenter), 0 when EnterVT wrote nothing, <0 on failure.
+ * fx-chromerec Part 10 (review r7 finding 5): keyed by the durable state,
+ * not by the attempt: a server still AWAY whose EnterVT snapshot is complete
+ * (native_vt_saved, set by VIAEnterVT_core after its saves and cleared only
+ * by a LeaveVT tail that ran without a fault) still owes the restore, even
+ * when this attempt refused before EnterVT (a dri1 fault in xddx_enter, a
+ * failed retry recovery) and the earlier attempt's tail faulted. */
 int chrome_port_vt_unwind(struct chrome_port *p)
 {
     if (!p) return -22;
     struct xddx *server = p->server;
-    if (!server->enter_vt_called) return 0;
     struct xddx_screen *screen = server->current;
-    if (server != xddx_current || !screen || !screen->scrn || !screen->scrn->driverPrivate ||
-        server->state != XDDX_AWAY || server->recovering || server->fault_hold ||
-        server->event_dispatch || server->framebuffer_owner || server->mapping_callbacks) return -16;
+    if (server != xddx_current || !screen || !screen->scrn || !screen->scrn->driverPrivate) return -16;
     ScrnInfoPtr scrn = screen->scrn;
     VIAPtr via = VIAPTR(scrn);
-    if (!via->native_vt_saved) { server->enter_vt_called = false; return 0; }
+    if (server->state != XDDX_AWAY || !via->native_vt_saved) return 0;   /* nothing owed */
+    if (server->recovering || server->fault_hold || server->event_dispatch ||
+        server->framebuffer_owner || server->mapping_callbacks) return -16;
     xf86CrtcConfigPtr config = XF86_CRTC_CONFIG_PTR(scrn);
     const char *earlier = server->fault;
     server->fault = NULL; server->recovering = true; via->native_vt_entering = TRUE;
@@ -347,7 +352,6 @@ int chrome_port_vt_unwind(struct chrome_port *p)
     server->fault = earlier ? earlier : own;
     if (own) return -5;
     via->native_vt_saved = FALSE;   /* as VIALeaveVT after its tail */
-    server->enter_vt_called = false;
     return 1;
 }
 /* fx-chromerec Part 9: the register head of EnterVT for a return whose
@@ -367,7 +371,11 @@ int chrome_port_vt_unwind(struct chrome_port *p)
  * already took is kept, so the next LeaveVT restores the state at the
  * first entry. A failure leaves the server ACTIVE with its fault: an
  * entered device (the lane report's residual), retried by the next
- * recovery. */
+ * recovery. fx-chromerec Part 10 (review r7 finding 6): also after an
+ * in-attempt recovery whose EnterVT did not complete, and followed by the
+ * step xddx_enter runs after a successful EnterVT (xddx_vt_colormap:
+ * CMapEnterVT's palette and xf86VTSwitch's SaveScreen, skipped when the
+ * scanout was kept), so an 8-bit visual gets its colormap back. */
 int chrome_port_vt_reenter(struct chrome_port *p)
 {
     if (!p) return -22;
@@ -399,9 +407,10 @@ int chrome_port_vt_reenter(struct chrome_port *p)
         viaMonoCursorRestore(scrn);
     if (!server->fault && !via->IsSecondary)
         viaRestoreVideo(scrn);
-    if (!server->fault) return 0;
+    int e = server->fault ? -5 : xddx_vt_colormap(server);
+    if (!e) return 0;
     via->native_vt_failed = TRUE;   /* as VIAEnterVT_internal on a refusal */
-    return -5;
+    return e;
 }
 int chrome_port_return_begin(struct chrome_port *p)
 { int e=live(p);return e?e:xddx_dri1_return_begin(p->server); }

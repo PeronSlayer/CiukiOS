@@ -356,11 +356,6 @@ struct xddx {
      * exclusion (engine waits, halt-on-fault accesses, mappings) honours
      * both; the reported fault stays the first. NULL outside LeaveVT. */
     const char *fault_hold;
-    /* fx-chromerec Part 9: the last xddx_enter called the driver's EnterVT
-     * (set just before the call, cleared at entry). A refused EnterVT may
-     * have programmed registers; a retaining owner's return unwind restores
-     * them (chrome_port_vt_unwind) and clears this. */
-    bool enter_vt_called;
     unsigned bios_bytes; /* video BIOS image given to the driver (xddx_video_bios) */
     unsigned config_writes; /* PCI configuration writes refused (fx-gap61 tdfxddx) */
     uint32_t primary_init_done; /* bounded entity bitmap, owned by this server run */

@@ -115,6 +115,12 @@ static uint64_t fullscreen_return_retry;
  * the retained owner was rebound to. held_text_shown: the text is on screen
  * now (cleared when a return programs the desktop mode). */
 static bool held_text_ran, held_withdrawn, held_text_shown;
+/* fx-chromerec Part 10 (review r7 finding 2): the recovery notice is drawn
+ * in the committed frame (held_session_text's frame-notice branch).
+ * held_steps counts held_session_text runs, so an explicit retry that
+ * already showed its step does not show it twice (held_session_retry). */
+static bool held_notice_shown;
+static unsigned held_steps;
 static int held_session_abandon_retry(void);   /* fx-chromerec Part 9: the watchdog's abandon-only retry */
 static uint64_t fullscreen_return_tick;
 /* T23 a79f840c: 156307 us registers, 1180 ms complete return with durable
@@ -1000,7 +1006,11 @@ void display_watchdog_poll(void)
     if (dosvm_fullscreen_poll) dosvm_fullscreen_poll();
     /* A VM relinquishes its owner after its first return attempt. The
      * worker must finish that retained transaction without another VM call. */
-    if (fullscreen_display && fbdev_session_retained() && !switching &&
+    /* fx-chromerec Part 10 (review r7 finding 4): also a contained session
+     * whose text step stays on screen because a legacy lease is still held
+     * (display_fullscreen_end refuses restore() then): the retry returns the
+     * desktop once the lease is free. */
+    if (fullscreen_display && (fbdev_session_retained() || held_text_shown) && !switching &&
         (fullscreen_return_failures || fullscreen_rollback) &&
         fullscreen_abandon_failures<FULLSCREEN_ABANDON_ATTEMPTS &&
         (!dosvm_fullscreen_owner_active || !dosvm_fullscreen_owner_active()) &&
@@ -1635,8 +1645,34 @@ static bool retained_session_held(void)
         (!dosvm_fullscreen_owner_active || !dosvm_fullscreen_owner_active());
 }
 /* The recovery ladder's VGA text notice (recover_ladder), also the held
- * DOS session's (held_session_text). */
-static const char recovery_text_message[]="CiukiOS display recovery\n\nGraphics could not be restored. Your session is still running.\nPress F5 to retry graphics. Keyboard input and SSH remain active.\n";
+ * DOS session's (held_session_text), in English and Italian, and the orphan
+ * notice: recovery_text.h. */
+#include "recovery_text.h"
+/* fx-chromerec Part 10 (owner decision 2026-12-22): the language of the
+ * recovery screen follows the system's UI language. The kernel holds no UI
+ * language and no desktop-to-kernel settings path carries one (the desktop
+ * reads desktop.cfg ui_language itself, sdk/libciuki/intl_runtime.h), so
+ * the desktop reports ciuki_intl_language() with CIUKI_DISPLAY_LANGUAGE
+ * (syscall 74) at start and on change: -1 until it does. Without a report a
+ * held DOS session falls back to its own boot language
+ * (CIUKI_DOSVM_BOOT_ITALIAN, dosvm_fullscreen_italian); otherwise English. */
+static int recovery_language=-1;
+extern bool dosvm_fullscreen_italian(void) __attribute__((weak));
+static const char *recovery_text(bool dos_session)
+{
+    int language=__atomic_load_n(&recovery_language,__ATOMIC_ACQUIRE);
+    if (language<0 && dos_session && dosvm_fullscreen_italian)
+        language=dosvm_fullscreen_italian() ? (int)CIUKI_DISPLAY_LANGUAGE_ITALIAN : (int)CIUKI_DISPLAY_LANGUAGE_ENGLISH;
+    return language==(int)CIUKI_DISPLAY_LANGUAGE_ITALIAN ? recovery_text_italian : recovery_text_english;
+}
+static int display_language_set(struct process *p,uint32_t language)
+{
+    if (!p || p->pid!=supervisor_desktop_pid()) return -EPERM;
+    if (language!=CIUKI_DISPLAY_LANGUAGE_ENGLISH && language!=CIUKI_DISPLAY_LANGUAGE_ITALIAN) return -EINVAL;
+    int old=__atomic_exchange_n(&recovery_language,(int)language,__ATOMIC_ACQ_REL);
+    if (old!=(int)language) klog("[display] recovery_language language=%u",language);
+    return 0;
+}
 /* fx-sessionr3: host display harnesses link neither the console nor every
  * presenter; the orphan proof then fails closed. */
 #pragma weak console_text_neutral
@@ -1650,8 +1686,9 @@ static const char recovery_text_message[]="CiukiOS display recovery\n\nGraphics 
  * record stays TEXT. */
 static int recovery_text_notice(unsigned state)
 {
-    console_write(recovery_text_message,sizeof(recovery_text_message)-1);
-    int shown=console_text_neutral ? console_text_neutral(recovery_text_message) : -EIO;
+    const char *notice=recovery_text(fullscreen_display);
+    console_write(notice,strlen(notice));
+    int shown=console_text_neutral ? console_text_neutral(notice) : -EIO;
     klog("[display] recovery step=neutral-proof mode=3 state=%u result=%d",state,shown);
     return shown;
 }
@@ -1677,6 +1714,28 @@ static bool held_firmware_free(void)
 static int held_session_text(int error)
 {
     bool committed=fbdev_session_committed();
+    held_steps++;
+    /* fx-chromerec Part 10 (review r7 finding 2, lead decision 2026-12-22):
+     * an owner that is not parked (its return entered the device, or it
+     * kept its legacy leases) admits no firmware, and with its engine not
+     * proven idle no CPU desktop either. Instead of a frozen picture the
+     * recovery notice is drawn by the CPU into the committed frame on screen
+     * (fbdev_session_notice: no BIOS, no register, no engine wait), the
+     * record is BLOCKED so the desktop's F5 still reaches
+     * held_session_retry, and the frame stays committed: no firmware switch
+     * runs, so the screen never alternates. A successful return redraws the
+     * desktop and records NORMAL. */
+    if (committed && (!held_firmware_free() || !fbdev_firmware_admissible())) {
+        int e=fbdev_session_notice(recovery_text(true));
+        klog("[display] recovery step=frame-notice result=%d",e);
+        bool fresh=e ? recovery.state==CIUKI_DISPLAY_RECOVERY_TEXT && !held_text_shown :
+            !held_notice_shown || recovery.state!=CIUKI_DISPLAY_RECOVERY_BLOCKED;
+        if (!e) held_notice_shown=true;
+        /* A failed notice keeps the caller's record, and replaces a TEXT
+         * record the screen no longer shows, as the text step does. */
+        if (fresh) recovery_record(CIUKI_DISPLAY_RECOVERY_BLOCKED,previous.mode_id,error);
+        return e;
+    }
     int e=held_firmware_free() ? fbdev_session_withdraw() : -EBUSY;
     if (!e && committed) held_withdrawn=true;
     if (!e) e=biosvm_video_text();
@@ -1689,6 +1748,7 @@ static int held_session_text(int error)
         return e;
     }
     held_text_ran=held_withdrawn=held_text_shown=true;
+    held_notice_shown=false;   /* fx-chromerec Part 10: the text mode replaced the frame notice */
     /* The text mode replaced the desktop mode a rolled-back entry kept. */
     fullscreen_rollback=false;
     console_init_text();
@@ -1703,8 +1763,10 @@ static int held_session_retry(void)
 {
     bool blocked=recovery.state==CIUKI_DISPLAY_RECOVERY_BLOCKED || recovery.state==CIUKI_DISPLAY_RECOVERY_TEXT;
     fullscreen_abandon_failures=fullscreen_abandon_transients=0;
+    unsigned steps=held_steps;
     int e=display_fullscreen_end();
-    if (e && blocked && !held_text_shown && retained_session_held()) {
+    /* fx-chromerec Part 10: unless the attempt already showed its step. */
+    if (e && blocked && !held_text_shown && held_steps==steps && retained_session_held()) {
         switching=true;
         (void)held_session_text(e);
         switching=false;
@@ -1736,6 +1798,16 @@ static int held_session_abandon_retry(void)
         }
         switching=false;
         return abandoned;
+    }
+    /* fx-chromerec Part 10 (review r7 finding 4): nothing is retained, but
+     * the contained lifetime still holds a legacy VGA lease its teardown
+     * could not give back: retry its stop before the firmware return, which
+     * refuses while the lease is held. Logged when the result changes. */
+    if (!fbdev_session_retained() && !held_firmware_free()) {
+        static int contained_logged=1;
+        int stopped=fbdev_contained_stop();
+        if (stopped!=contained_logged) klog("[display] fullscreen_restore step=contained-stop result=%d",stopped);
+        contained_logged=stopped;
     }
     switching=false;
     return display_fullscreen_end();
@@ -1885,13 +1957,9 @@ static int recover_ladder(uint16_t mode,bool orphan,bool reset_tried,unsigned *s
                  * ended, its profile is closed) and must not read the
                  * machine settings from disk inside this transaction;
                  * the two supported UI languages fit on one screen.
-                 * Latin-1 bytes (\xe8 = e grave), cp437 in text mode. */
-                static const char notice[]="CiukiOS display recovery - Ripristino dello schermo\n\n"
-                    "The session has ended and graphics could not be restored.\n"
-                    "Restart the computer with its power or reset button.\n\n"
-                    "La sessione \xe8 terminata e non \xe8 stato possibile ripristinare la grafica.\n"
-                    "Riavviare il computer con il pulsante di accensione o di reset.\n";
-                e=console_text_neutral ? console_text_neutral(notice) : -EIO;
+                 * Latin-1 bytes (\xe8 = e grave), cp437 in text mode
+                 * (recovery_text.h, fx-chromerec Part 10). */
+                e=console_text_neutral ? console_text_neutral(recovery_text_orphan) : -EIO;
                 klog("[display] recovery step=neutral-proof mode=3 state=%u result=%d",state,e);
             } else {
                 (void)recovery_text_notice(state);
@@ -2623,6 +2691,9 @@ int32_t display_syscall(struct trap_frame *tf)
         }
         return e ? e : copy_to_user(tf->ecx,&q,sizeof(q));
     }
+    /* fx-chromerec Part 10: the desktop's UI language for the recovery
+     * screen (ECX: CIUKI_DISPLAY_LANGUAGE_*); the desktop process only. */
+    if (tf->ebx==CIUKI_DISPLAY_LANGUAGE) return display_language_set(proc_current(),tf->ecx);
     if(tf->ebx==CIUKI_DISPLAY_MONITOR) {
         struct ciuki_monitor_info q;
         int e=copy_from_user(&q,tf->ecx,8);
@@ -3172,7 +3243,7 @@ int display_fullscreen_end(void)
         int result=kms_firmware_guarded(false,!broker);
         kms_fullscreen=false;
         fullscreen_display=false;
-        held_text_ran=held_withdrawn=held_text_shown=false;
+        held_text_ran=held_withdrawn=held_text_shown=held_notice_shown=false;
         fullscreen_native=false;
         fullscreen_provider=0;
         grants_display_suspend(false);
@@ -3290,6 +3361,17 @@ int display_fullscreen_end(void)
          * firmware/layout failures instead take the ordinary restore ladder. */
         if (fbdev_get()->present) e=0;
     }
+    /* fx-chromerec Part 10 (review r7 finding 4): after the held session's
+     * text step, a legacy VGA lease still held (a contained abandon whose
+     * teardown kept the leases it re-acquired) refuses every video BIOS
+     * call: restore()'s mode switch would meet it in claim_video and
+     * quarantine the BIOS video family for the boot (biosvm.c). The text
+     * step stays on screen and the watchdog retries (display_watchdog_poll);
+     * the desktop returns once the leases are free. */
+    if (e && held && !held_firmware_free()) {
+        klog("[display] fullscreen_restore step=held-text legacy=held result=%d",e);
+        switching=false; return e;
+    }
     /* Native end revokes its aliases/releases CPU access leases even after
      * readback failure. Never bypass a quarantined firmware/registry owner:
      * the mediated switch must acquire its own leases and validate the mode. */
@@ -3329,7 +3411,7 @@ int display_fullscreen_end(void)
     }
     bool native=fullscreen_native;
     fullscreen_display=false;
-    held_text_ran=held_withdrawn=held_text_shown=false;
+    held_text_ran=held_withdrawn=held_text_shown=held_notice_shown=false;
     /* fx-chromerec Part 8 (review r5 finding 3): a completed retained
      * return ends the BLOCKED/TEXT record from its own result, before the
      * trailing lease revoke below can return an error (the desktop mirrors

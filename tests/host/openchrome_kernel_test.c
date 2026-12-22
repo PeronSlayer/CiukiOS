@@ -84,10 +84,16 @@ uint32_t pci_bar_bytes(const struct pci_func *p,unsigned bar)
 { return p==&functions[3]?(bar==0?8u*1024*1024:bar==1?4u*1024*1024:0):0; }
 uint32_t uc_test_cfg(const struct pci_func *p,unsigned offset)
 { uint32_t v=0;assert(!pci_read(NULL,p->bus,p->dev,p->fn,offset,&v));return v; }
+#ifdef CHROME_DOS_BROKER
+/* fx-chromerec Part 10 (review r7 finding 1): the DOS session's CPU span
+ * claim is refused once (session_storage_park: the park stays partial). */
+static bool dos_session_claim_refusal;
+#endif
 int registry_claim(enum res_type type,uint32_t first,uint32_t end,const char *name,bool share)
 {
     if(++claim_calls==fail_claim)return -ENOMEM;
 #ifdef CHROME_DOS_BROKER
+    if (dos_session_claim_refusal && !strcmp(name,"unichrome-dos-session")) { dos_session_claim_refusal=false;return -EBUSY; }
     return chrome_bios_registry_claim(type,first,end,name,share);
 #else
     assert(first<end);

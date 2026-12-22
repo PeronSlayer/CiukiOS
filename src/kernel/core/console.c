@@ -784,6 +784,86 @@ int console_text_neutral(const char *notice)
     return e;
 }
 
+/* fx-chromerec Part 10 (review r7 finding 2, lead decision 2026-12-22): the
+ * held DOS session's recovery notice when its owner's return failed after
+ * EnterVT completed and the engine is not proven idle. The frame stays the
+ * committed desktop frame (no firmware, no register, no engine wait), so the
+ * notice is drawn by the CPU into it, as the panic screen draws beside any
+ * engine state: the frame is cleared to black, the notice is drawn at the
+ * text step's place (cell 0,0, 8x16 cells of the console font, Latin-1 bytes
+ * 160-255 from font_cfn_latin1 as draw_cell does) in the text step's grey,
+ * and every glyph row of every notice cell is read back. Independent of
+ * con_kind and display_owned: the desktop's grant is suspended while the
+ * session is held and the console never draws into this frame itself. */
+static uint32_t frame_pixel(const struct fb_device *d, uint32_t rgb)
+{
+    uint32_t r = (rgb >> 16) & 0xFF, g = (rgb >> 8) & 0xFF, b = rgb & 0xFF;
+    if (d->bpp == 8 && !d->red_size) return rgb ? 7u : 0u;   /* no index layout: VGA grey/black */
+    return ((r >> (8 - d->red_size)) << d->red_pos) | ((g >> (8 - d->green_size)) << d->green_pos) |
+           ((b >> (8 - d->blue_size)) << d->blue_pos);
+}
+static void frame_store(uint8_t *p, unsigned bytes, uint32_t c)
+{
+    switch (bytes) {
+    case 1: *(volatile uint8_t *)p = (uint8_t)c; break;
+    case 2: *(volatile uint16_t *)p = (uint16_t)c; break;
+    case 3: ((volatile uint8_t *)p)[0] = (uint8_t)c; ((volatile uint8_t *)p)[1] = (uint8_t)(c >> 8);
+            ((volatile uint8_t *)p)[2] = (uint8_t)(c >> 16); break;
+    default: *(volatile uint32_t *)p = c; break;
+    }
+}
+static uint32_t frame_load(const uint8_t *p, unsigned bytes)
+{
+    switch (bytes) {
+    case 1: return *(const volatile uint8_t *)p;
+    case 2: return *(const volatile uint16_t *)p;
+    case 3: return ((const volatile uint8_t *)p)[0] | (uint32_t)((const volatile uint8_t *)p)[1] << 8 |
+                   (uint32_t)((const volatile uint8_t *)p)[2] << 16;
+    default: return *(const volatile uint32_t *)p;
+    }
+}
+static uint16_t frame_glyph_row(uint8_t c, unsigned y)
+{
+    const uint8_t *rowsp = font_cfn_regular + 95;
+    unsigned idx = (c >= 32 && c <= 126) ? c - 32u : (unsigned)('?' - 32);
+    if (c >= 160) { rowsp = font_cfn_latin1 + 96; idx = c - 160u; }
+    const uint8_t *r = rowsp + (idx * CELL_H + y) * 2;
+    return (uint16_t)(r[0] | (r[1] << 8));
+}
+int console_frame_neutral(const struct fb_device *d, const char *notice)
+{
+    if (!d || !d->mapped || !notice || (d->bpp != 8 && d->bpp != 15 && d->bpp != 16 && d->bpp != 24 && d->bpp != 32))
+        return -EINVAL;
+    unsigned bytes = (d->bpp + 7u) / 8u, columns = d->width / CELL_W, lines = d->height / CELL_H, count = 0;
+    if ((uint64_t)d->width * bytes > d->pitch || (uint64_t)d->pitch * d->height > d->size) return -EINVAL;
+    for (const char *l = notice, *n; *l; l = *n ? n + 1 : n) {
+        n = l; while (*n && *n != '\n') n++;
+        if ((unsigned)(n - l) > columns || ++count > lines) return -EINVAL;
+    }
+    uint32_t ink = frame_pixel(d, 0xAAAAAA), paper = frame_pixel(d, 0);
+    for (uint32_t y = 0; y < d->height; y++)
+        for (uint32_t x = 0; x < d->width; x++) frame_store(d->mapped + y * d->pitch + x * bytes, bytes, paper);
+    int e = 0;
+    for (unsigned pass = 0; pass < 2 && !e; pass++) {
+        if (pass) __sync_synchronize();   /* a locked operation empties the write-combining buffers */
+        unsigned row = 0;
+        for (const char *l = notice, *n; *l && !e; l = *n ? n + 1 : n, row++) {
+            n = l; while (*n && *n != '\n') n++;
+            for (unsigned col = 0; l + col < n && !e; col++)
+                for (unsigned y = 0; y < CELL_H && !e; y++) {
+                    uint16_t bits = frame_glyph_row((uint8_t)l[col], y);
+                    uint8_t *p = d->mapped + (row * CELL_H + y) * d->pitch + col * CELL_W * bytes;
+                    for (unsigned x = 0; x < CELL_W; x++, p += bytes) {
+                        uint32_t c = (bits & (0x8000u >> x)) ? ink : paper;
+                        if (!pass) frame_store(p, bytes, c);
+                        else if (frame_load(p, bytes) != (bytes == 4 ? c : c & ((1u << (8 * bytes)) - 1u))) { e = -EIO; break; }
+                    }
+                }
+        }
+    }
+    return e;
+}
+
 bool console_init_lfb(void)
 {
     const struct ciuki_boot_info *bi = &g_boot;

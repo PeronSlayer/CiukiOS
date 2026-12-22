@@ -1465,7 +1465,10 @@ int main(int argc,char **argv)
         assert(!e.ops.session(&e,NULL));
         memset(uc_via_sarea(e.drm),0xa5,8192); /* userspace away alias */
         native_row_error=-EBUSY;e.resident_end=fb.height;
-        assert(e.ops.session(&e,&fb)==-EBUSY && e.session_away);
+        /* fx-chromerec Part 10 (review r7 finding 2): a return that failed
+         * after EnterVT completed reports -EALREADY (display_session.h); the
+         * stop still classifies the original error (return_error). */
+        assert(e.ops.session(&e,&fb)==-EALREADY && e.session_away);
         struct uc_via_stats paused;uc_via_stats_get(e.drm,&paused);
         assert(paused.clients_paused && !paused.parked && !paused.lost);
         assert(((XF86DRISAREAPtr)uc_via_sarea(e.drm))->lock.lock&_DRM_LOCK_HELD);
@@ -1481,7 +1484,7 @@ int main(int argc,char **argv)
         if (park) fprintf(stderr,"r3 definitive park=%d reason=%s fault=%s away=%u claims=%u\n",park,e.reason,
             xddx_fault(xddx_current),e.session_away,active_claims());
         assert(!park);e.resident_end=~0u;
-        assert(e.ops.session(&e,&fb)==-EOPNOTSUPP && e.session_away);
+        assert(e.ops.session(&e,&fb)==-EALREADY && e.session_away);   /* entered: Part 10 */
         /* The display could not commit its frame, so it retries the abandon
          * without another return. A pinned page defeats the first idle proof
          * after the provider ABORT; the retry must resume the ordinary stop,
@@ -1503,7 +1506,7 @@ int main(int argc,char **argv)
          * Its clients are already resumed, so this must use ordinary stop. */
         assert(!e.ops.session(&e,NULL) && e.session_away);
         e.resident_end=~0u;
-        assert(e.ops.session(&e,&fb)==-EOPNOTSUPP && e.session_away && !e.quarantined);
+        assert(e.ops.session(&e,&fb)==-EALREADY && e.session_away && !e.quarantined);   /* entered: Part 10 */
         struct uc_via_stats resumed;uc_via_stats_get(e.drm,&resumed);
         assert(resumed.clients_paused && !resumed.parked);
         e.resident_end=0;

@@ -698,17 +698,18 @@ int uc3d_owner_stop(struct uc_engine *engine)
     device->qualified=device->fullsize_qualified=device->perspective_qualified=false;
     if (engine->session_away && engine->quarantined && engine->cpu_safe) device->lost=true;
     /* The idle-proven 2D stop does not collect a quarantined 3D service.
-     * Its retained claims/marker and lost generation remain unchanged. */
+     * Its retained claims/marker and lost generation remain unchanged.
+     * fx-chromerec Part 10 (review r7 finding 3, lead decision 2026-12-22
+     * item 3): one lost-stop contract for every family (render3d.h, beside
+     * render3d_device_lost): the stop neither closes nor retires nor drops
+     * the service; it takes the heap lease back only. The Part 4 close,
+     * hardware retirement and drop are reverted. The clients' own files
+     * still close through their process exits (render3d_close/drm_reap
+     * while no recovery attempt runs, review r1 finding 6). */
     if (device->lost) {
         if (device->consumer) { device->consumer->drm_paused=false; device->consumer->admission=false; }
         stopping=false; return_pending=false; layout_key.valid=false;
         if (!engine->cpu_safe) return -EIO;
-        /* Recovery exclusion lasts for an attempt, not for the lifetime of
-         * a permanent fault. Stop/reap must still close its original files. */
-        if (device->consumer) {
-            int closed=render3d_close(device->consumer);
-            if (closed && !render3d_close_retained(device->consumer,closed)) return closed;
-        }
         /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 1): with
          * the 2D owner's idle proof the owner takes its own quarantined heap
          * lease back (registry_offer_takeover, exact range, fresh
@@ -719,13 +720,6 @@ int uc3d_owner_stop(struct uc_engine *engine)
         if (heap_claim>=0) {
             int err=render3d_lease_retire(&heap_claim,&claim_generation,"unichrome-3d",lost_proof);
             klog("[3d] stop driver=unichrome state=%s claim=%d error=%d",err ? "lost-retained" : "lost-released",heap_claim,err);
-            if (err) return err;
-        }
-        if (device->consumer) {
-            device->consumer->hardware_retired=true;
-            int closed=render3d_close(device->consumer);
-            if (closed) return closed;
-            device->consumer=NULL;
         }
         return 0;
     }

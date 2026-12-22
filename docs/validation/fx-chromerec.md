@@ -1,5 +1,206 @@
 # VIA recovery and retained-client handback
 
+## Part 10 research contract and verification (review r7)
+
+Clock read before this entry: `2026-12-22T13:15:21+01:00`.
+Review r7 (`build/codex/evidence/chromerec-review-r7.md`): 3 Medium, 5 Low.
+Lead decisions 2026-12-22 12:07 (directive Part 10): the review's exact
+fixes; Decision 1 adopted; one lost-stop contract (retain the 3D service);
+Decisions 2-5 accepted as the review states; owner decision of the same day:
+an Italian recovery screen chosen by the system language. Owner rule: no
+frozen screen in any failure case.
+
+Primary sources checked:
+
+- X.Org 1.7.7 (release tarball, `hw/xfree86/common`). `xf86cmap.c:457-469`
+  `CMapEnterVT`: after the driver's EnterVT succeeds it reinstalls the
+  installed colormap (`CMapReinstallMap`). `xf86Events.c:548-558`
+  `xf86VTSwitch`: after every screen's EnterVT it runs
+  `dixSaveScreens(serverClient, SCREEN_SAVER_FORCER, ScreenSaverReset)`.
+  `xddx_enter` (`server.c`) runs both after EnterVT unless the screen is
+  kept.
+- OpenChrome 0.6.0, the pristine copy in
+  `third_party/xf86-video-openchrome-0.6.0/upstream/src`.
+  `via_driver.c:302-343` `VIAEnterVT_internal` saves every CRTC and output,
+  then calls `xf86SetDesiredModes`, so a refusal can stop while saving or
+  inside the mode set. `via_display.c:3858-3914` `iga1_crtc_gamma_set` (the
+  palette load) sets the 8-bit LUT (`:3875`,
+  `viaIGA1SetPaletteLUTResolution`, `:213-231`: `ViaSeqMask(hwp, 0x15,
+  paletteLUT << 7, 0x80)`), so the colormap step changes SR15 bit 7 as well
+  as the DAC.
+- Linux v6.1 `drivers/pci/vgaarb.c` (Part 9 entry): `vga_put` has no
+  device-idle condition, so giving back legacy leases after a failed
+  teardown needs no engine certificate.
+- CiukiOS: `biosvm.c` `claim_video` quarantines the BIOS video family on any
+  legacy lease conflict, so `restore()`'s firmware mode switch beside a held
+  lease costs every later text step and mode set of the boot.
+  `fbdev.c` `change_admit` (fx-accellost, `:2752-2758`): a writer the driver
+  could not prove idle refuses the change ("no CPU or firmware pixels
+  beside it"). `fbdev_panic_scanout_home` (`:5187`) and the fatal screen
+  draw with the CPU beside any engine state.
+- Localization: `docs/design/localization.md` (Kernel, boot, serial and log
+  messages are not marked: no kernel catalog exists; section 9: CP437 has
+  no capital accented vowels), the Windows 98 SE Italian glossary
+  `docs/design/localization-win98it-glossary.md` (Display = Schermo,
+  Restore = Ripristina, Retry = Riprova; instructions in the infinitive,
+  impersonal errors). `console.c:142` `text_character` maps Latin-1 to CP437
+  (è E8h -> 8Ah).
+
+Implementation (by finding):
+
+1. Medium (probe P1b). `fbdev_session_resume` completes a partial park
+   through `session(ctx,NULL)` under `mode_stop` before the return (the
+   review's code). Only a successful park clears `session_partial`; a park
+   still partial returns its error with firmware shut and is retried by the
+   next return. `display_session.h`: the common layer calls
+   `session(ctx,next)` only after a complete park. VIA's re-entered park
+   sets `session_reopening` itself (`ddx_session.inc` `session_park`).
+2. Medium (Decision 1, ADOPTED by the lead). `console_frame_neutral`
+   (`console.c`) clears the frame black and draws the notice with the
+   console font (grey 0xAAAAAA, `font_cfn_latin1` for bytes >= A0h) at the
+   frame's depth (8/15/16/24/32 bpp), then reads every glyph row back
+   (-EIO on a mismatch; -EINVAL for a frame or notice that does not fit).
+   `fbdev_session_notice` calls it under the presenter with the drawing
+   claim, only inside the open change with the frame committed, mapped and
+   no accelerated operation in flight: static CPU writes, no firmware, no
+   register, no engine wait. `display.c` `held_session_text` decides before
+   the withdraw: a committed frame whose owner is not completely parked
+   (`fbdev_firmware_admissible`) or holds a legacy lease gets the notice
+   (`[display] recovery step=frame-notice result=%d`), the record is
+   BLOCKED so F5 reaches `held_session_retry`, and the frame stays
+   committed, so no firmware switch runs. A refused F5 draws it again; a
+   successful return redraws the desktop and records NORMAL.
+   Entered failures: VIA's `display_session` returns -EALREADY for a return
+   that failed after EnterVT completed (the original error stays in
+   `return_error` and in `[display] driver=unichrome session_return
+   entered=1 error=%d`); fbdev logs `session_entered step=return-failed
+   parked=0` and no `session_contract` record for it.
+   **Decision and reason.** This deliberately relaxes fx-accellost's
+   rejecting guard (no CPU pixels beside an unproven writer) for this one
+   static notice. Reason: the owner rule, no frozen screen in any failure
+   case; the panic screen is the precedent. Rejected: a frozen BLOCKED
+   picture (violates the owner rule); unwinding and running BIOS text beside
+   a hung engine (the fx-q3vbe BIOS-poll risk: a timeout quarantines the
+   BIOS video family for the boot).
+3. Medium (Decision 6). One lost-stop contract for every family, written in
+   `render3d.h` beside `render3d_device_lost`: a lost stop retains the 3D
+   service (no `render3d_close`, no `hardware_retired`, no drop) and takes
+   its heap lease back only. UniChrome's Part 4 close, retirement and drop
+   are reverted (`unichrome3d_owner.c`); the clients' own files still close
+   through their process exits. `accellost_owner_test.c` is back to its
+   fx-q3exit assertion (`render3d_close` aborts for every family) plus
+   `!retained.hardware_retired`.
+4. Low (Decision 5's missing control). VIA: a failed teardown of an away
+   lifetime gives the legacy leases back (`session_teardown_release`, the
+   legacy half of the unwind) in `stopped_lifetime` and the XvMC close, and
+   the next teardown takes them again first. `display.c`: with a held text
+   step and a legacy lease held, `display_fullscreen_end` never falls back
+   to `restore()` (`fullscreen_restore step=held-text legacy=held`); the
+   abandon-only retry retries the contained lifetime's stop
+   (`fbdev_contained_stop`, as `change_admit` does at the next change).
+5. Low. `chrome_port_vt_unwind` is keyed on the durable state
+   (`state==XDDX_AWAY && native_vt_saved`: EnterVT's snapshot is still
+   owed) and runs on every pre-entered failure; `xddx.enter_vt_called` is
+   removed.
+6. Low (Decision 2 gaps). (a) After an in-attempt recovery whose EnterVT did
+   not complete, the return runs `chrome_port_vt_reenter`. (b)
+   `chrome_port_vt_reenter` ends with `xddx_vt_colormap`, the colormap and
+   screen-saver step `xddx_enter` runs after EnterVT (CMapEnterVT,
+   xf86VTSwitch); it is a no-op for a kept screen.
+7. Low (record, no code). After a failed return the firmware gate requires
+   the legacy half only; the display registers are restored by the unwind;
+   the engine may still be unproven (Part 8 decision 2). This departs from
+   the letter of the fx-q3vbe rule (`biosvm.c`); it is written in
+   `display_session.h`.
+8. Low. The `display_test.c` firmware stubs no longer pre-empt a row: the
+   text stub counts a call refused by `fbdev_firmware_ready`
+   (`text_refusals`, -EBUSY as the broker answers) and every fixture
+   asserts none; the switch stub keeps the first 64 modes and counts every
+   switch; both caps are 1024 calls (runaway bound only; every poll loop is
+   at most 200 polls). The rows assert their own text and switch counts, so
+   the two Part 9 controls fail at their rows: `f3-no-reparked` (rerun as
+   `f8-no-reparked`) at `bounded_abandon`'s `state==TEXT && text_calls==1`,
+   `f4-forward-retry` (`f8-forward-retry`) at `transient_abandon`'s
+   `switches==firmware_switches && session_returns==returns &&
+   text_calls==1`. The review said to lower the cap; with the counts the
+   cap no longer pre-empts a row, so it was raised instead.
+
+Recovery language (owner decision 2026-12-22):
+
+- No desktop-to-kernel settings path carries the UI language (review r7:
+  `tz_default_settings` reads the country, only while no time zone is
+  stored, and the recovery must not read the disk). New syscall-74
+  operation `CIUKI_DISPLAY_LANGUAGE 11u` (main's highest display operation
+  is `CIUKI_DISPLAY_REGISTRY_QUERY 10u`), values
+  `CIUKI_DISPLAY_LANGUAGE_ENGLISH 0u` and `CIUKI_DISPLAY_LANGUAGE_ITALIAN 1u`,
+  SDK `ciuki_display_language()`. Only the desktop process may call it
+  (-EPERM; -EINVAL for another value). The desktop sends
+  `ciuki_intl_language()` at start and whenever it changes
+  (`desk_display_recovery_poll`).
+- Without a report a held DOS session's own language is the fallback
+  (`CIUKI_DOSVM_BOOT_ITALIAN`, country 39 in `dosvm_fullscreen.c`);
+  otherwise English. The orphan notice stays bilingual.
+- Strings: `src/kernel/core/recovery_text.h` holds the English and Italian
+  recovery texts and the bilingual orphan notice. The kernel has no message
+  catalog (`localization.md`: kernel messages are not marked), so the
+  kernel's localized strings live together in that header;
+  `scripts/l10n.py check` stays complete. Latin-1 bytes (`\xe8`), converted
+  to CP437 by `console.c`; no capital accented letter. Italian text:
+  "CiukiOS - Ripristino dello schermo" / "Impossibile ripristinare la
+  grafica. La sessione è ancora in esecuzione." / "Premere F5 per
+  riprovare. La tastiera e le connessioni SSH restano attive."
+
+### Part 10 host verification (2026-12-22T17:34:40+01:00)
+
+- Source states, each the SHA-256 of `git diff --binary -- src tests sdk
+  scripts third_party apps config` (tracked files; the new untracked
+  `src/kernel/core/recovery_text.h`, SHA-256
+  `9204e6f0e012cc826011fa2cf164ee20a9266c82852be66c428ba195c8d8d59f`, is
+  the same in both):
+  - A `5867bae9181f6b4935f7726e4fc52a07b5f1a0ec9fab61f7714d087057544e0b`:
+    the 78-row matrix.
+  - B `19b41ffc95d6b9ba9a2bc07c2ac616d451b772e506fba133e537c3939ac16d68`
+    (final): A plus two test-only changes (below); the 24 rows that compile
+    the changed files and the 19 reverted-fix controls ran on B.
+- Matrix on A: 73 of 78 rows exit 0. The other five:
+  - `modeseam-round3-chain`, `-round3-rejects-round2`,
+    `-round2-rejects-round1`: the comparison builds put earlier
+    `display.c`/`fbdev.c` revisions under the current `display_test.c`, where
+    the new frame-notice model's `session_committed` is undeclared. The
+    model now names only what every revision has; the three rows pass on B.
+  - `bootmap2`: `bootmap2_logs_test.c` builds `console_latency_test.c` with
+    stub fonts, so the frame-notice row's ink count failed. The count is now
+    checked only with the real fonts (the pixel comparison runs in both);
+    it passes on B.
+  - `vesa-ddx`: 7 of 8 pass; `test_pristine_upstream_and_generated_views`
+    is the known failure in fx-chromeops' `xddx/gen` views (Part 9 entry).
+    Part 10 leaves those files unchanged.
+- Found by the matrix and fixed before A (development runs): the second SDK
+  copy `src/sdk/include/ciuki/display.h` must equal the sysroot one
+  (`test_sdk_header_locations_agree`), and `display_test.c` built alone
+  needs the frame-notice counters marked unused (`-Werror`).
+- The Part 9 `latency` row ran nothing: `test_kernel_latency.py` has no
+  `__main__`, so the script form defines the tests and exits 0. The new
+  `latency-unittest` row (`python3 -B -m unittest
+  tests.host.test_kernel_latency`) runs its 18 tests and passes on A and B.
+- New rows: `l10n` (`scripts/l10n.py check`), the desktop units that link
+  `desktop.c`/`client.c` (`desktop-v3`, `desktop-shell-launcher`,
+  `desktop-app-replay`, `desktop-gate`, `desktop-footprint`), and
+  `display-fallback`/`sis-ddx` (they compile `display_test.c` and were
+  missing from the Part 9 matrix). All pass.
+- `test_copy_frames` (`presenter-core`) failed once in a development run on
+  a wall-clock retrace bound under host load (`flip timing case 1: retrace
+  17519 us`); it passed alone and in `presenter-core` on A and B.
+- Reverted-fix controls on B: 19 of 19 fail with their fix withheld, each on
+  its own row's assertion (no compiler error); the fingerprint matched B
+  after every control.
+- The host models prove control flow, lease lifetime, the register files
+  the unwind and the re-entry leave, the exact VGA cells and frame pixels
+  of the notices, and the broker interaction. They do not prove physical
+  pixels or a real engine hang.
+
+Host evidence and the tables: `build/codex/chromerec-report.md`, Part 10.
+
 ## Part 9 research contract and verification (review r6)
 
 Clock read before this entry: `2026-12-22T09:25:58+01:00`.
