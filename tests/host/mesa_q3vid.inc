@@ -159,3 +159,71 @@ static void q3vid(void)
     free(saved);
     puts("q3vid: lease revoked under a running game and during wglMakeCurrent, granted again (five vid_restart rounds): no exit, no GL error, the device follows the new lease with its textures written again, a different layout refused once PASS");
 }
+/* fx-chromefin part 15 (lead decision 1 on the Part 14 report): the same-lease
+ * reopen of sdk/mesa/device.c cm_device_follow on the Savage's own model. An
+ * accelerator recovery stop closes every DRM client of the device
+ * (drm.c drm_close_service -> drm_close_excluded) while the program keeps its
+ * lease: the same token and generation. The next request of the old client
+ * answers EACCES (drm_client_request: no client), the device is lost, and the
+ * next present opens the same lease again, writes the touched texture
+ * granules back and tells the family (savage.c rebound: no swap event
+ * pending, the context's register state re-emitted). The stop wipes the
+ * kernel's texture memory (0xa5), as the desktop's reuse would. Afterwards
+ * the program draws again: frames reach the screen, its kept texture is
+ * sampled from intact texels and a texture it creates now is uploaded to the
+ * new client. Without the same-lease reopen the device stays lost on its own
+ * lease and no frame is shown again (the swap answers TRUE for frames that go
+ * nowhere). */
+static int q3vid_draw_intact(const unsigned char *saved)
+{
+    struct mesa_drm_config c=layout();
+    if(!(q3.descr&(1u<<25))) return 0;
+    uint32_t at=(q3.addr&~7u)-c.texture;
+    unsigned w=1u<<(q3.descr&15),h=1u<<((q3.descr>>4)&15),fmt=(q3.descr>>8)&15;
+    unsigned bytes=w*h*(fmt==3?4:fmt>=12?1:2);
+    if(at>c.texture_bytes || bytes>c.texture_bytes-at) return 0;
+    return !memcmp(model.texture+at,saved+at,bytes);
+}
+static void q3vid_recovery(void)
+{
+    struct mesa_drm_config cfg=layout();
+    unsigned char *saved=malloc(cfg.texture_bytes);assert(saved);
+    memset(model.texture,0,cfg.texture_bytes);
+    unsigned opens=model.opens,closes=model.closes,rejected=model.gpu.rejected;
+    unsigned lost=q3vid_lost_records,rebound=q3vid_rebound_records;
+    HGLRC rc=q3vid_init();assert(model.opens==opens+1);
+    model.gpu.on_draw=q3_draw;q3.empty=0;
+    GLuint wall=q3_image(256,256,GL_RGBA,1,0xff4080a0u);
+    for(unsigned f=0;f<2;f++) { q3vid_frame(wall);assert(w32_gl_swap(model.dc)); }
+    memcpy(saved,model.texture,cfg.texture_bytes);
+    uint32_t wall_addr=q3.addr,token=model.token,generation=model.generation;
+    assert(q3vid_draw_intact(saved));
+    /* The recovery stop: every client closed, the lease stays. */
+    assert(!drm_close_service(model.service) && !model.service->drm && model.closes==closes+1);
+    memset(model.texture,0xa5,cfg.texture_bytes);
+    unsigned presents=model.presents,draws=model.gpu.draws;
+    /* Within two presents the device is lost and reopened on its own lease. */
+    for(unsigned f=0;f<2 && q3vid_rebound_records==rebound;f++) { q3vid_frame(wall);(void)w32_gl_swap(model.dc); }
+    if(q3vid_rebound_records!=rebound+1 || model.opens!=opens+2)
+        fprintf(stderr,"part 15 savage recovery: lost %u rebound %u opens %u/%u presents %u/%u\n",
+                q3vid_lost_records-lost,q3vid_rebound_records-rebound,model.opens,opens,model.presents,presents);
+    assert(q3vid_lost_records==lost+1 && q3vid_rebound_records==rebound+1 && model.opens==opens+2);
+    assert(model.token==token && model.generation==generation && model.service->drm);
+    assert(q3vid_texture_intact(saved,cfg.texture_bytes));   /* the touched granules written again */
+    /* It draws again: the kept texture from intact texels, then a new one. */
+    unsigned shown=model.presents;
+    q3vid_frame(wall);assert(w32_gl_swap(model.dc));
+    assert(model.presents==shown+1 && model.gpu.draws>draws && q3.addr==wall_addr && q3vid_draw_intact(saved));
+    unsigned uploaded=model.uploaded;
+    GLuint late=q3_image(64,64,GL_RGBA,0,0xff00ff00u);
+    q3vid_frame(late);assert(w32_gl_swap(model.dc));
+    assert(model.presents==shown+2 && model.uploaded>uploaded && q3.addr!=wall_addr && !q3.empty);
+    struct cm_cost cost;cm_get_cost(gl_mesa_context(gl_current()),&cost);assert(!cost.error && !cost.software_spans);
+    assert(w32_glGetError()==GL_NO_ERROR && model.gpu.rejected==rejected);
+    w32_glDeleteTextures(1,&wall);w32_glDeleteTextures(1,&late);
+    model.gpu.on_draw=0;
+    q3vid_shutdown(rc);assert(model.closes==closes+2 && !model.service->drm);
+    free(saved);
+    printf("chromefin P15 savage recovery stop: same lease reopened (lost %u, rebound %u, opens %u), kept texture %#x intact, new texture %#x, frames shown PASS\n",
+           q3vid_lost_records-lost,q3vid_rebound_records-rebound,model.opens-opens,wall_addr,q3.addr);
+}

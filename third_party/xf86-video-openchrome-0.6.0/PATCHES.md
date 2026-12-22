@@ -1378,3 +1378,19 @@ v6.1.100 `via_reclaim_buffers_locked` has no fault-state gate on release,
 and `drm_vm.c`/`ttm_bo_vm.c` keep a mapping valid after the map or the
 device goes away. UPSTREAM `chromefin_part14_review` lists the sources and
 tests.
+
+## Part 15 lead decisions on the Part 14 report
+
+No upstream compilation view changes and no production code change. The
+same-lease reopen of `sdk/mesa/device.c` `cm_device_follow` (Part 14) is
+accepted as the common path for every family with `cm_driver.rebound`, and
+each such family now has a host test of it on its own model: Savage
+(`mesa_q3vid.inc` `q3vid_recovery`), i810 (`mesa_i810_wgl_test.c`
+`recovery_case`), SiS 315 (`sis315_wgl_test.c` `run_recovery`) and i740
+(`i740_wgl_test.c` scenario `recovery`). The i740 WGL host test links again
+(its classic stubs gain `cm_resize`, which opengl32 `module.c`'s classic
+table names since fx-radeonops round 2). The SAREA views of retired clients
+stay mapped to zeroed pages (8 KiB per map) until unmap or exit, as Linux
+v6.1.100 `ttm_bo_vm_dummy_page` and `drm_vm_shm_close` do; recorded in
+`docs/design/openchrome-ddx-port.md` and `docs/design/via-drm-complete.md`.
+UPSTREAM `chromefin_part15_decisions` lists the tests.

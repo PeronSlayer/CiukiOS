@@ -15,6 +15,13 @@
 #include "mesa_i810_mock.h"
 #define GL_TEXTURE1_ARB (GL_TEXTURE0_ARB+1)
 #define WINDOW_MODEL_CAPS 1 /* fx-d3dsav round 6: the model answers the read-only QUERY */
+/* fx-chromefin part 15: the lost-device records (opengl32 mesa.c follow). */
+static unsigned lost_records,rebound_records;
+static void lost_diag(const char *line) {
+    if(!strncmp(line,"[gl] mesa phase=lost ",21)) lost_records++;
+    if(!strncmp(line,"[gl] mesa phase=rebound ",24)) rebound_records++;
+}
+#define WINDOW_MODEL_DIAG_HOOK lost_diag
 #include "mesa_window_refusal.h" /* fx-d3dsav round 5 */
 static struct {
     struct mock gpu;
@@ -110,6 +117,88 @@ static void ownership(void) {
     model.retire_error=0;assert(!gl_mesa_host_exchange(&a,NULL) && !model.service->drm);
     puts("Production family module: read-only QUERY, process/token/generation/handle/lease rejection, failed retirement retains client PASS");
 }
+/* fx-chromefin part 15 (lead decision 1 on the Part 14 report): the same-lease
+ * reopen of sdk/mesa/device.c cm_device_follow on the i810's own model (the
+ * production family module i810/mesa_drm.c behind the real drm.c and the
+ * transport's copies). An accelerator recovery stop closes every DRM client
+ * (drm.c drm_close_service -> drm_close_excluded) while the program keeps its
+ * lease: the same token and generation. The old client's next request answers
+ * EACCES, the device is lost, and the next present opens the same lease again
+ * (a new i8103d_mesa_initialize), writes the touched texture granules back
+ * (cm_i810_texture reaches the device through display.upload) and tells the
+ * family (i810.c rebound: the next submission's contended lock re-emits the
+ * state). The stop wipes the kernel's texture memory (0xa5). Afterwards the
+ * program draws again: frames reach the screen, its kept texture is mapped at
+ * its address with intact texels and a texture it creates now is uploaded to
+ * the new client. Without the same-lease reopen no frame is shown again. */
+#define RECOVERY_SIDE 64u
+#define RECOVERY_BYTES (RECOVERY_SIDE*RECOVERY_SIDE*2u) /* the i810's 16-bit texel formats */
+static GLuint recovery_texture(unsigned char byte) {
+    static unsigned char texels[RECOVERY_SIDE*RECOVERY_SIDE*4]; memset(texels,byte,sizeof(texels));
+    GLuint t=0;w32_glGenTextures(1,&t);w32_glBindTexture(GL_TEXTURE_2D,t);
+    w32_glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);w32_glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    w32_glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,RECOVERY_SIDE,RECOVERY_SIDE,0,GL_RGBA,GL_UNSIGNED_BYTE,texels);
+    assert(w32_glGetError()==GL_NO_ERROR);
+    return t;
+}
+static BOOL recovery_frame(GLuint t) {
+    w32_glViewport(0,0,640,480);w32_glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+    w32_glActiveTextureARB(GL_TEXTURE0_ARB);w32_glEnable(GL_TEXTURE_2D);w32_glBindTexture(GL_TEXTURE_2D,t);
+    w32_glBegin(GL_TRIANGLES);w32_glColor4f(1,1,1,1);
+    w32_glTexCoord2f(0,0);w32_glVertex3f(-.5f,-.5f,0);w32_glTexCoord2f(1,0);w32_glVertex3f(.5f,-.5f,0);
+    w32_glTexCoord2f(0,1);w32_glVertex3f(-.5f,.5f,0);w32_glEnd();
+    assert(w32_glGetError()==GL_NO_ERROR);
+    return w32_gl_swap(model.dc);
+}
+static uint32_t recovery_offset(uint32_t address) {
+    assert(address>=model.gpu.config.texture && address-model.gpu.config.texture<=model.gpu.config.texture_bytes-RECOVERY_BYTES);
+    return address-model.gpu.config.texture;
+}
+static void recovery_case(void) {
+    static uint16_t pixels[640*480];struct w32_dib dib=test_dib(pixels,640,480,16,0,1);
+    assert(DeleteDC(model.dc));model.dc=w32_gdi_surface_dc(&dib,(POINT){0},0,0);assert(model.dc);
+    PIXELFORMATDESCRIPTOR pfd={.nSize=40,.nVersion=1,.dwFlags=PFD_DRAW_TO_WINDOW|PFD_SUPPORT_OPENGL|PFD_DOUBLEBUFFER,
+        .iPixelType=PFD_TYPE_RGBA,.cColorBits=16,.cDepthBits=16};
+    int format=ChoosePixelFormat(model.dc,&pfd);assert(format && SetPixelFormat(model.dc,format,&pfd));
+    unsigned opens=model.initializes,lost=lost_records,rebound=rebound_records;
+    HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc) && gl_current()->mesa_private);
+    assert(model.initializes==opens+1 && model.service->drm);
+    GLuint kept=recovery_texture(0x5a);
+    for(unsigned f=0;f<2;f++) assert(recovery_frame(kept));
+    uint32_t kept_address=model.gpu.tex_address[0],at=recovery_offset(kept_address);
+    static unsigned char saved[RECOVERY_BYTES];memcpy(saved,model.texture+at,RECOVERY_BYTES);
+    for(unsigned i=0;i<RECOVERY_BYTES;i++) assert(saved[i]!=0xa5);
+    uint32_t token=model.token,generation=model.generation;
+    /* The recovery stop: every client closed, the lease stays. */
+    assert(!drm_close_service(model.service) && !model.service->drm);
+    memset(model.texture,0xa5,model.gpu.config.texture_bytes);
+    unsigned presents=model.presents,draws=model.gpu.draws;
+    /* Within two presents the device is lost and reopened on its own lease. */
+    for(unsigned f=0;f<2 && rebound_records==rebound;f++) (void)recovery_frame(kept);
+    if(rebound_records!=rebound+1 || model.initializes!=opens+2)
+        fprintf(stderr,"part 15 i810 recovery: lost %u rebound %u opens %u/%u presents %u/%u\n",lost_records-lost,
+                rebound_records-rebound,model.initializes,opens,model.presents,presents);
+    assert(lost_records==lost+1 && rebound_records==rebound+1 && model.initializes==opens+2);
+    assert(model.token==token && model.generation==generation && model.service->drm);
+    assert(!memcmp(model.texture+at,saved,RECOVERY_BYTES));   /* the touched granules written again */
+    /* It draws again: the kept texture at its address, then a new one. */
+    unsigned shown=model.presents;
+    assert(recovery_frame(kept));
+    assert(model.presents==shown+1 && model.gpu.draws>draws && model.gpu.tex_address[0]==kept_address);
+    assert(!memcmp(model.texture+at,saved,RECOVERY_BYTES));
+    unsigned uploads=model.gpu.uploads;
+    GLuint fresh=recovery_texture(0xc3);
+    assert(recovery_frame(fresh));
+    uint32_t fresh_address=model.gpu.tex_address[0],fresh_at=recovery_offset(fresh_address);
+    assert(model.presents==shown+2 && model.gpu.uploads>uploads);
+    assert(fresh_at>=at+RECOVERY_BYTES || at>=fresh_at+RECOVERY_BYTES);
+    for(unsigned i=0;i<RECOVERY_BYTES;i++) assert(model.texture[fresh_at+i]!=0xa5);
+    struct cm_cost cost;cm_get_cost(gl_mesa_context(gl_current()),&cost);assert(!cost.error && !cost.software_spans);
+    w32_glDeleteTextures(1,&kept);w32_glDeleteTextures(1,&fresh);
+    assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && !model.service->drm);
+    printf("chromefin P15 i810 recovery stop: same lease reopened (lost %u, rebound %u, opens %u), kept texture %#x intact, new texture %#x, frames shown PASS\n",
+           lost_records-lost,rebound_records-rebound,model.initializes-opens,kept_address,fresh_address);
+}
 int main(void) {
     setbuf(stdout,NULL);model.token=11;model.generation=12;
     model.device=(struct i8103d_device){.qualified=true,.generation=12,.width=640,.height=480,
@@ -178,6 +267,7 @@ int main(void) {
     model.no_lease=1;rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc) && !gl_current()->mesa_private);
     model.no_lease=0;assert(wglMakeCurrent(0,0) && wglMakeCurrent(model.dc,rc) && !gl_current()->mesa_private);
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));
+    recovery_case(); /* fx-chromefin part 15 */
     caps_extent_case("i810",16,model.service); /* fx-gtad3d */
     assert(DeleteDC(model.dc));test_reset();free(model.texture);free(model.service);
     /* fx-q3cpu round 5: the SAREA ages (last_enqueue/dispatch/quiescent)

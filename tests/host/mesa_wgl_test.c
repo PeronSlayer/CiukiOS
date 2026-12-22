@@ -867,6 +867,7 @@ int main(int argc,char **argv) {
     }
     savage_window16(); /* fx-gpuhist round 22: a window context on a 16 bpp desktop */
     q3vid(); /* q3vid: vid_restart with the lease revoked and granted again */
+    q3vid_recovery(); /* fx-chromefin part 15: the same-lease reopen after a recovery stop */
     {   /* fx-gtad3d: both of the Savage's depths (the T23 trial's GTA III ran at 32 bpp, Half-Life's mode was 16) */
         unsigned bpp=display_bpp;
         display_bpp=32;caps_extent_case_flags("Savage",32,model.service,CAPS_EXTENT_RACE); /* round 2: the mode-change race */

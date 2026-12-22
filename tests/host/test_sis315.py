@@ -183,6 +183,8 @@ class SiS315(unittest.TestCase):
         self.assertEqual(result.count('24/8 context'), 2)
         # fx-sis315win: a window drawable's device per class, presented through CIUKI_DRM_PRESENT_WINDOW
         self.assertEqual(result.count("a window drawable's device (front == back, the scanout excluded)"), 2)
+        # fx-chromefin part 15: the same-lease reopen after a recovery stop, per class
+        self.assertEqual(result.count('chromefin P15 recovery stop: same lease reopened (rebinds 1, opens 2'), 2)
 
     def test_window_present(self):
         """fx-sis315win: the SiS 315/330 window present (tests/host/sis315_window_present_test.c, the session unit on

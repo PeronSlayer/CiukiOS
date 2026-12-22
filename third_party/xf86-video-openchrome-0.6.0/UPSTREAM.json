@@ -875,5 +875,21 @@
       "tests/host/drm_shared_map_test.c: revocation at close to zeroed pages, the dead view's UNMAP through a later record and at exit, an alias keeping close busy",
       "Part 14 report: reverted checks for every change (build/codex/p14/mutants-*.jsonl)"
     ]
+  },
+  "chromefin_part15_decisions": {
+    "decisions": "directive fx-chromefin Part 15 (lead decisions on the Part 14 report)",
+    "pin": "OpenChrome 0.6.0, X.Org 1.7.7, Mesa 7.11.2 and Linux v6.1.100 unchanged; no vendored source or production code changes",
+    "sources": [
+      "https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/ttm/ttm_bo_vm.c#L289-L338 (SHA-256 5e5e6e5dd95664533689ef3bd86be30464eb21767e857b9e9ecf078508b09566): ttm_bo_vm_dummy_page, the zeroed page a vma keeps once the device is gone",
+      "https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/drm_vm.c#L199-L283 (SHA-256 2d47b769f28b63a0fda526c6988aecc715c54d45fe6a9a84fdd4da69b8f9529b): drm_vm_shm_close frees a _DRM_SHM map after its last vma"
+    ],
+    "changes": "Records only: the shared same-lease reopen (sdk/mesa/device.c cm_device_follow) accepted for every family with cm_driver.rebound; the SAREA views of retired clients kept on zeroed pages (8 KiB per map) until unmap or exit, recorded in docs/design/openchrome-ddx-port.md Part 15 and docs/design/via-drm-complete.md; the i740 WGL host test's classic stubs gain cm_resize so it links.",
+    "tests": [
+      "tests/host/mesa_q3vid.inc q3vid_recovery (test_mesa_wgl.py): Savage recovery stop, same lease reopened, kept texture sampled from intact texels, new texture uploaded, frames shown",
+      "tests/host/mesa_i810_wgl_test.c recovery_case (test_mesa_i810_wgl.py): the same on the i810 module behind drm.c",
+      "tests/host/sis315_wgl_test.c run_recovery, classes 0x400 and 0x800 (test_sis315.py test_wgl_module_path): the same on ciukigl-sis315.dll's units, kept and new textures on the screen",
+      "tests/host/i740_wgl_test.c scenario recovery (test_i740_3d.py I740WindowWgl.test_recovery): the same on ciukigl-i740.dll over drm.c and i740_3d_drm.c, the frame after the reopen equal to the frame before the stop",
+      "Part 15 report: each test fails with the reopen reverted (build/codex/p15/mutants.jsonl)"
+    ]
   }
 }

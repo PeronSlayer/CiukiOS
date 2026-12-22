@@ -341,6 +341,12 @@ void i740_wgl_fill_screen(uint16_t value)
     for (unsigned i = 0; i < W * H; ++i) memcpy(g.local + i * 2u, &value, 2);
 }
 int i740_wgl_session(void) { return g.owner.state != I740_3D_OPEN ? 0 : g.owner.layout.windowed ? 2 : 1; }
+int i740_wgl_recovery_stop(void)
+{
+    int e = drm_close_service(&g.svc);
+    if (!e) { memset(g.agp, 0xa5, AGP_BYTES); i740_wgl_fill_screen(0xa5a5u); }
+    return e;
+}
 const struct i740_wgl_counters *i740_wgl_counters(void)
 {
     g.n.violations = g.chip.violations; g.n.screen_writes = g.chip.screen_writes;

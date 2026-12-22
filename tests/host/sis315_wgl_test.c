@@ -42,6 +42,10 @@ static unsigned cls, generation, opens, controls, idles, uploads, reads, writes,
 #define WINY 30
 static int windowed;
 static unsigned window_presents, window_rects;
+/* fx-chromefin part 15: an accelerator recovery stop retired the client (drm.c drm_close_excluded); until the next OPEN
+ * every request of the old client answers EACCES, as drm.c drm_client_request and CLOSE answer when no client is open. */
+static int retired;
+static unsigned stops, refused_after_stop;
 
 /* The queue is a word stream: records may straddle the executor's chunks, so the model runs on
  * what was queued when the idle proof is asked for. */
@@ -96,6 +100,7 @@ static void k_quarantine(void *ctx, const char *why)
 static int wire(void *opaque, struct ciuki_w32_render3d_args *a, void *data)
 {
     (void)opaque;
+    if (retired && a->kind != CIUKI_DRM_QUERY && a->kind != CIUKI_DRM_OPEN) { refused_after_stop++; return -EACCES; }
     switch (a->kind) {
     case CIUKI_DRM_QUERY: case CIUKI_DRM_OPEN: {
         struct ciuki_drm_info *i = data;
@@ -121,6 +126,7 @@ static int wire(void *opaque, struct ciuki_w32_render3d_args *a, void *data)
             CHECK(!sis315_3d_owner_selftest(&owner)); /* the session's first-use functional test */
             a->context = 77;
             opens++;
+            retired = 0;
         }
         return 0;
     }
@@ -393,12 +399,129 @@ static void run_window(unsigned c)
     windowed = 0;
 }
 
+/* fx-chromefin part 15 (lead decision 1 on the Part 14 report): the same-lease reopen of sdk/mesa/device.c
+ * cm_device_follow on the SiS 315's own model. A live full-screen context (a textured quad) loses its kernel client to an
+ * accelerator recovery stop (the kernel owner's revoke, 2D restore and close, as drm.c drm_close_excluded closes every
+ * client through sis315_3d_gl.c) while the program keeps its lease: the same token and generation. The stop wipes the
+ * texture heap (0xa5) and the front plane. The program's presents run as opengl32 mesa.c's swap runs them: follow, swap,
+ * present. The old client's next request answers EACCES, the device is lost; the next follow opens the same lease again,
+ * writes the touched texture granules back and tells the family (sis315_dri.c rebound: every submission carries its
+ * whole state). Afterwards the program draws again: its kept texture's texels are back in the heap and on the screen,
+ * and a texture it creates now is uploaded to the new session and shown. Without the same-lease reopen the device stays
+ * lost on its own lease and no frame is shown again. */
+static void recovery_texture(GLuint *t, const GLubyte *texels)
+{
+    glGenTextures(1, t);
+    glBindTexture(GL_TEXTURE_2D, *t);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 8, 8, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+}
+static void recovery_quad(GLuint t)
+{
+    glViewport(0, 0, W, H);
+    glClearColor(0, 0, 0.5f, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glBegin(GL_QUADS);
+    glTexCoord2f(0, 0); glVertex2f(-1, -1); glTexCoord2f(1, 0); glVertex2f(1, -1);
+    glTexCoord2f(1, 1); glVertex2f(1, 1); glTexCoord2f(0, 1); glVertex2f(-1, 1);
+    glEnd();
+    glDisable(GL_TEXTURE_2D);
+}
+/* opengl32 mesa.c's SwapBuffers on a full-screen lease: follow, then the swap, then PRESENT (none while lost). */
+static int recovery_present(struct cm_device *dev, struct cm_context *gl, const struct ciuki_w32_render3d_args *req)
+{
+    int f = cm_device_follow(dev, req);
+    CHECK(f >= 0);
+    CHECK(cm_swap(gl) == 0);
+    if (f) CHECK(cm_device_present(dev) == 0);
+    return f;
+}
+static void run_recovery(unsigned c)
+{
+    struct ciuki_w32_render3d_args req = {.token = 1, .generation = 1, .width = W, .height = H, .format = 32, .levels = 16};
+    static GLubyte checker[8 * 8 * 4], blue[8 * 8 * 4];
+    struct cm_device_status st;
+    struct cm_cost cost;
+    GLuint kept, fresh;
+    int reopened = 0;
+    cls = c;
+    memset(vram, 0, sizeof vram);
+    sis315_model_init(&model, vram, VRAM, 0, cls);
+    opens = controls = idles = uploads = reads = writes = presents = closes = refusals = stops = refused_after_stop = 0;
+    for (unsigned i = 0; i < 64; ++i) {
+        checker[4 * i] = (GLubyte)(((i ^ (i >> 3)) & 1) ? 255 : 0);
+        checker[4 * i + 1] = (GLubyte)(((i ^ (i >> 3)) & 1) ? 0 : 255);
+        checker[4 * i + 2] = 0; checker[4 * i + 3] = 255;
+        blue[4 * i] = 0; blue[4 * i + 1] = 0; blue[4 * i + 2] = 255; blue[4 * i + 3] = 255;
+    }
+    struct cm_device *dev = cm_device_open(wire, 0, &req);
+    CHECK(dev && opens == 1 && cm_device_can_follow(dev));
+    struct cm_context *gl = cm_device_context(dev, NULL, 1, 8, 0);
+    CHECK(gl && cm_make_current(gl) == 1);
+    recovery_texture(&kept, checker);
+    for (unsigned f = 0; f < 2; ++f) { recovery_quad(kept); CHECK(recovery_present(dev, gl, &req) == 1); }
+    CHECK(presents == 2 && front_px(5, 5) == 0xff00ff00u && front_px(25, 5) == 0xffff0000u && !refusals && uploads);
+    static uint8_t saved[1u << 20];
+    unsigned heap = layout.texture_bytes < sizeof saved ? layout.texture_bytes : (unsigned)sizeof saved;
+    memcpy(saved, vram + layout.texture, heap);
+    /* The recovery stop: the kernel closes the client, the lease stays. */
+    CHECK(!sis315_3d_owner_revoke(&owner) && !sis315_3d_owner_restore2d(&owner) && !sis315_3d_owner_close(&owner));
+    retired = 1; stops++;
+    memset(vram + layout.texture, 0xa5, layout.texture_bytes);
+    memset(vram + layout.front, 0, layout.pitch * H);
+    /* Within two presents the device is lost and reopened on its own lease. */
+    for (unsigned f = 0; f < 2 && !reopened; ++f) { recovery_quad(kept); reopened = recovery_present(dev, gl, &req) == 2; }
+    cm_device_state(dev, &st);
+    if (!reopened || opens != 2)
+        fprintf(stderr, "part 15 sis315 recovery: reopened %d opens %u lost %d rebinds %u refused %u\n", reopened, opens,
+                st.lost, st.rebinds, refused_after_stop);
+    CHECK(reopened && opens == 2 && !retired && !st.lost && st.rebinds == 1 && refused_after_stop >= 2);
+    CHECK(st.token == req.token && st.generation == req.generation);
+    {   /* every 64 KiB granule the client wrote (non-zero before the stop) is back; the stop wiped them with 0xa5 */
+        unsigned written = 0;
+        for (unsigned at = 0; at < heap; at += 65536u) {
+            unsigned n = heap - at < 65536u ? heap - at : 65536u, used = 0;
+            for (unsigned i = 0; i < n && !used; ++i) used = saved[at + i] != 0;
+            if (!used) continue;
+            written++;
+            CHECK(!memcmp(vram + layout.texture + at, saved + at, n));
+        }
+        CHECK(written > 0);
+    }
+    /* It draws again: the kept texture's texels on the screen, then a new texture. */
+    CHECK(presents == 3 && front_px(5, 5) == 0xff00ff00u && front_px(25, 5) == 0xffff0000u && !refusals);
+    unsigned up = uploads;
+    recovery_texture(&fresh, blue);
+    recovery_quad(fresh);
+    CHECK(recovery_present(dev, gl, &req) == 1 && presents == 4 && uploads > up);
+    CHECK(front_px(5, 5) == 0xff0000ffu && front_px(150, 110) == 0xff0000ffu && !refusals);
+    recovery_quad(kept);
+    CHECK(recovery_present(dev, gl, &req) == 1 && front_px(5, 5) == 0xff00ff00u && front_px(25, 5) == 0xffff0000u);
+    cm_get_cost(gl, &cost);
+    CHECK(!cost.error && !refusals);
+    glDeleteTextures(1, &kept);
+    glDeleteTextures(1, &fresh);
+    cm_make_current(NULL);
+    cm_destroy(gl);
+    cm_device_close(dev);
+    CHECK(closes == 1 && opens == 2);   /* the second session's CLOSE; the first was the stop's */
+    printf("sis315 wgl class 0x%x: chromefin P15 recovery stop: same lease reopened (rebinds %u, opens %u, %u requests "
+           "refused EACCES after the stop), kept texture written back and shown, new texture shown PASS\n",
+           cls, st.rebinds, opens, refused_after_stop);
+}
+
 int main(void)
 {
     run_class(0x400);
     run_class(0x800);
     run_window(0x400);
     run_window(0x800);
+    run_recovery(0x400); /* fx-chromefin part 15 */
+    run_recovery(0x800);
     printf("sis315 wgl: all checks PASS\n");
     return 0;
 }

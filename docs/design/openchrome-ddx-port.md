@@ -2367,3 +2367,51 @@ allocations holding their own texels, and deleting them is refused by
 nothing. `drm_shared_map_test.c` covers the revocation, the dead view's
 UNMAP and exit, and an alias that keeps close busy. Each removed piece fails
 its test (reverted checks in the Part 14 report).
+
+## Part 15: lead decisions on the Part 14 report (2026-12-22)
+
+Shared reopen (decision 1, accepted). The same-lease reopen of
+`sdk/mesa/device.c` `cm_device_follow` is the common path for every family
+with `cm_driver.rebound`, as the owner's beta-gate directive puts
+session-lifecycle fixes in the common layer. Each family proves it on its own
+host model: a live full-screen context with a kept texture, an accelerator
+recovery stop that closes every DRM client while the program keeps its lease
+(the same token and generation), the kernel's texture memory wiped, the
+device lost on the next refused request (EACCES) and reopened within two
+presents (the old handle closed, the same lease opened, the touched granules
+written back, the family's `rebound`), then frames shown again with the kept
+texture's texels and a texture created after the reopen:
+
+| Family | Test | Model |
+| --- | --- | --- |
+| Savage | `tests/host/mesa_q3vid.inc` `q3vid_recovery` (`test_mesa_wgl.py`) | production opengl32 and Mesa 7.11.2 `savage` over the real `drm.c` and `s3savage/mesa_drm.c` |
+| i810 | `tests/host/mesa_i810_wgl_test.c` `recovery_case` (`test_mesa_i810_wgl.py`) | production opengl32 and Mesa 7.11.2 `i810` over the real `drm.c`, `i810/mesa_drm.c` and the transport's copies |
+| SiS 315 | `tests/host/sis315_wgl_test.c` `run_recovery`, classes 0x400 and 0x800 (`test_sis315.py` `test_wgl_module_path`) | `ciukigl-sis315.dll`'s units (`sis315_dri.c`, `sis315_module.c`, `device.c`) over the fake kernel of the real owner, verifier, executor and chip model; the follow, swap and present in opengl32 `mesa.c`'s order; a retired client answers EACCES as `drm.c` does |
+| i740 | `tests/host/i740_wgl_test.c` scenario `recovery` (`test_i740_3d.py` `I740WindowWgl.test_recovery`) | production opengl32 and `ciukigl-i740.dll` over the real `drm.c`, `render3d.c`, `i740_3d_drm.c` and session core; the frame after the reopen equals the frame before the stop pixel for pixel |
+
+Each test fails with the reopen reverted (`cm_device_follow` back to
+`return d->lost?0:1` for the device's own tuple). The i740 WGL harness did
+not link since fx-radeonops round 2 added `cm_resize` to opengl32
+`module.c`'s classic table: its classic stubs (written on the parallel
+fx-i740win branch) lacked that name. The test now stubs it (never called: no
+classic context is created there).
+
+SAREA views of retired clients (decision 2, accepted). When the kernel
+retires a client whose process lives (a recovery or mode stop,
+`drm_close_excluded`), `drm/shared_map.c` keeps the process's SAREA view
+mapped to zeroed pages allocated at MAP: one page per SAREA page, 8 KiB per
+map. The record and its pages live until the view's last reference: the
+process's UNMAP through a later record of the same service, or its exit. A
+process whose device stays lost (no later lease) keeps those 8 KiB until it
+exits. This is what Linux v6.1.100 does: `ttm_bo_vm_dummy_page` answers a
+vma with a zeroed page once the device is gone (`ttm_bo_vm.c:289-338`), and
+`drm_vm_shm_close` frees a `_DRM_SHM` map only after its last vma
+(`drm_vm.c:230-283`).
+
+Test placement (decision 3, accepted): the attach-after-power-stop test stays
+in `display_kms_scanout_test.c` with the native-attach fixtures.
+
+Open items outside this lane (decisions 4 and 5): the 16 bpp resident band
+and XvMC `CREATE_SURFACE` after a band claim are pre-existing behaviours of
+the resident heap; their causes are recorded in the Part 15 report, and
+nothing changes here.

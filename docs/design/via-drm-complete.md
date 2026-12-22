@@ -387,6 +387,17 @@ Mesa contexts on one device share this mapping and unmap it once at the
 last context's destruction. Legacy PIO providers can still refuse mapping;
 a real mapping/allocation failure ends context creation.
 
+Since fx-chromefin Part 14 (accepted by the lead in Part 15, 2026-12-22), a
+client the kernel retires while its process lives (a recovery or mode stop,
+`drm_close_excluded`) no longer loses its original area: close revokes the
+intact view to zeroed pages allocated at MAP (one per SAREA page, 8 KiB per
+map), so the live process does not fault on the lock word or the driver
+area. The record and its pages live until the view's last reference (the
+process's UNMAP through a later record of the same service, or its exit), as
+Linux v6.1.100 `ttm_bo_vm_dummy_page` (`ttm_bo_vm.c:289-338`) and
+`drm_vm_shm_close` (`drm_vm.c:230-283`) do. Aliases still keep close busy.
+Details: `openchrome-ddx-port.md`, Parts 14 and 15.
+
 The mapped DRI hardware-lock word spans several Mesa ioctls. The copied
 ioctl entry saves and restores that word while enforcing its own file and
 device exclusion; clearing it after a call breaks Mesa's next batch. Decoder

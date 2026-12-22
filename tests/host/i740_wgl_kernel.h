@@ -27,5 +27,8 @@ uint16_t i740_wgl_screen(unsigned x, unsigned y);
 uint16_t i740_wgl_plane(unsigned plane, unsigned x, unsigned y);
 void i740_wgl_fill_screen(uint16_t value);
 int i740_wgl_session(void);          /* 1 lease, 2 window, 0 none */
+/* fx-chromefin part 15: an accelerator recovery stop (drm.c drm_close_service: every client closed, the lease stays);
+ * the AGP texture memory and the screen are wiped with 0xa5, as the desktop's reuse would. drm_close_service's result. */
+int i740_wgl_recovery_stop(void);
 const struct i740_wgl_counters *i740_wgl_counters(void);
 #endif
