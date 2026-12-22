@@ -217,4 +217,5 @@ const struct cg_family cg_chrome9_family = {
     .name = "chrome9",
     .screen_create = screen_create,
     .present = present,
+    .proxy_depth_level0 = 1,
 };

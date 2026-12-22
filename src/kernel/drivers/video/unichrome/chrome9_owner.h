@@ -76,6 +76,11 @@ struct chrome9_owner_stats {
     bool active, lost, blocked, registered, engine_ready, marker_persisted, marker_retained;
     const char *decision, *reason;
     int last_error, create_error;
+    /* fx-chromeh6 part 6: the first chrome9_port_create's answer of the
+     * last start (create_error is the final one, after a cursor rebind) and
+     * the cursor refusal the module reported in that probe (0: none; only
+     * then the owner binds again with cursor_sf=0) */
+    int first_create_error, cursor_refusal;
     uint32_t starts, stops, creates, create_failures, destroys, retained;
     /* fx-chromeh6 part 4: binds repeated with cursor_sf=0 after the
      * cursor's refusal; the cursor_sf of the bound module */

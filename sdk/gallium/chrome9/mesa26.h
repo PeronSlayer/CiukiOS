@@ -365,7 +365,10 @@ nir_after_impl(nir_function_impl *impl)
 {
    return nir_after_cf_list(&impl->body);
 }
-/* 26.2.2 nir.h nir_foreach_function_impl / _with_impl. */
+/* 26.2.2 nir.h nir_foreach_function_impl / _with_impl: one loop over the
+ * functions that have an implementation (fx-chromeh6 part 6, review r1
+ * finding 15: a single for, so a break in the body leaves the walk as
+ * 26.2.2's does). */
 static inline nir_function *
 chrome9_function_with_impl(const struct exec_node *node)
 {
@@ -376,12 +379,17 @@ chrome9_function_with_impl(const struct exec_node *node)
    }
    return NULL;
 }
+static inline nir_function_impl *
+chrome9_function_impl_with_impl(const struct exec_node *node)
+{
+   nir_function *function = chrome9_function_with_impl(node);
+   return function ? function->impl : NULL;
+}
 #define nir_foreach_function_impl(impl, shader)                                           \
-   for (nir_function *chrome9_fn_##impl =                                                 \
-           chrome9_function_with_impl(exec_list_get_head_const(&(shader)->functions));    \
-        chrome9_fn_##impl != NULL;                                                        \
-        chrome9_fn_##impl = chrome9_function_with_impl(chrome9_fn_##impl->node.next))     \
-      for (nir_function_impl *impl = chrome9_fn_##impl->impl; impl != NULL; impl = NULL)
+   for (nir_function_impl *impl =                                                         \
+           chrome9_function_impl_with_impl(exec_list_get_head_const(&(shader)->functions)); \
+        impl != NULL;                                                                     \
+        impl = chrome9_function_impl_with_impl(impl->function->node.next))
 
 /* 26.2.2 nir.h:2854-2888, nir_builder.h:2187-2193: texture sources. */
 static inline nir_ssa_def *
@@ -611,10 +619,15 @@ nir_no_progress(nir_function_impl *impl)
    nir_metadata_preserve(impl, nir_metadata_all);
    return false;
 }
-/* 26.2.2 ports in sdk/gallium/chrome9/chrome9_nir26.c. */
-bool nir_block_contains_work(nir_block *block);
-nir_block *nir_cf_node_cf_tree_prev(nir_cf_node *node);
-bool nir_remove_single_src_phis_block(nir_block *block);
+/* 26.2.2 ports in sdk/gallium/chrome9/chrome9_nir26.c, defined under
+ * chrome9_ names so that no libchrome9 symbol takes a name of Mesa's
+ * (fx-chromeh6 part 6, review r1 finding 14). */
+bool chrome9_nir_block_contains_work(nir_block *block);
+#define nir_block_contains_work chrome9_nir_block_contains_work
+nir_block *chrome9_nir_cf_node_cf_tree_prev(nir_cf_node *node);
+#define nir_cf_node_cf_tree_prev chrome9_nir_cf_node_cf_tree_prev
+bool chrome9_nir_remove_single_src_phis_block(nir_block *block);
+#define nir_remove_single_src_phis_block chrome9_nir_remove_single_src_phis_block
 bool chrome9_nir_rematerialize_deref_in_use_blocks(nir_deref_instr *instr);
 #define nir_rematerialize_deref_in_use_blocks \
    chrome9_nir_rematerialize_deref_in_use_blocks
@@ -634,6 +647,19 @@ bool chrome9_nir_opt_peephole_select(nir_shader *shader,
 /* 26.2.2 nir.h:6909 nir_opt_loop (ported, as above). */
 bool chrome9_nir_opt_loop(nir_shader *shader);
 #define nir_opt_loop chrome9_nir_opt_loop
+/* 26.2.2 nir.h:6892-6896 nir_opt_if(shader, nir_opt_if_options).  21.3.9's
+ * nir_opt_if(shader, aggressive_last_continue) also rewrites loop
+ * terminators and last continues, which 26.2.2 moved to nir_opt_loop
+ * (fx-chromeh6 part 6, review r1 finding 11): the driver's call binds to
+ * chrome9_nir_opt_if, 21.3.9's pass without those two rewrites
+ * (sdk/gallium/chrome9/patches/nir21/nir_opt_if.c.patch), which refuses the
+ * two 26.2.2 options 21.3.9 has no transform for (the driver passes 0). */
+typedef enum {
+   nir_opt_if_optimize_phi_true_false = (1 << 0),
+   nir_opt_if_avoid_64bit_phis = (1 << 1),
+} nir_opt_if_options;
+bool chrome9_nir_opt_if(nir_shader *shader, unsigned options);
+#define nir_opt_if chrome9_nir_opt_if
 /* 26.2.2 nir.h:6430-6442 nir_lower_tex_shadow (ported, as above; 21.3.9 has
  * no such pass). */
 typedef struct nir_lower_tex_shadow_swizzle {
@@ -673,7 +699,9 @@ nir_component_mask(unsigned num_components)
 /* 26.2.2 nir.c:651-668 nir_alu_has_trivial_src: the source reads its value
  * whole, in order. 21.3.9's nearest, nir_alu_src_is_trivial_ssa(alu, srcn)
  * (nir.c:426-436), also requires an SSA source without abs/negate
- * modifiers, which 26.2.2 does not have; restated without them. */
+ * modifiers, which 26.2.2 does not have; restated without them.  A 21.3.9
+ * source may be a register (26.2.2 sources are always SSA), which is not
+ * trivial (fx-chromeh6 part 6, review r1 finding 8). */
 static inline bool
 nir_alu_has_trivial_src(const nir_alu_instr *alu, unsigned srcn)
 {
@@ -681,7 +709,7 @@ nir_alu_has_trivial_src(const nir_alu_instr *alu, unsigned srcn)
    const nir_alu_src *src = &alu->src[srcn];
    unsigned num_components = nir_ssa_alu_instr_src_components(alu, srcn);
 
-   return src->src.ssa->num_components == num_components &&
+   return src->src.is_ssa && src->src.ssa->num_components == num_components &&
           memcmp(src->swizzle, trivial_swizzle, num_components) == 0;
 }
 /* 26.2.2 nir_lower_io.c:1000-1144 nir_get_io_offset_src: the offset source
@@ -725,7 +753,8 @@ chrome9_nir_get_io_offset_src26(nir_intrinsic_instr *instr)
 #define nir_get_io_offset_src(instr) chrome9_nir_get_io_offset_src26(instr)
 /* 26.2.2 nir_lower_io.c:104-205 nir_add_io_offset (with nir_io_offset_iadd
  * and nir_set_io_offset): chrome9_nir26.c. */
-void nir_add_io_offset(nir_builder *b, nir_intrinsic_instr *intr, int offset_diff_bytes);
+void chrome9_nir_add_io_offset(nir_builder *b, nir_intrinsic_instr *intr, int offset_diff_bytes);
+#define nir_add_io_offset chrome9_nir_add_io_offset
 
 /* 26.2.2 nir_range_analysis.h:44-76 fp classes, answered from 21.3.9
  * nir_analyze_range by chrome9_nir26.c (a superset of the classes). */
@@ -791,6 +820,11 @@ bool chrome9_is_only_used_by_fadd(const nir_alu_instr *instr);
 /* 26.2.2 nir.h nir_loop.do_while (chrome9_nir26.c side table). */
 bool chrome9_nir_loop_do_while(const nir_loop *loop);
 void chrome9_nir_loop_set_do_while(nir_loop *loop);
+/* 26.2.2 nir_clone.c:619 clone_loop copies nir_loop.do_while; the driver's
+ * nir_shader_clone copies the side table's marks onto the clone's loops
+ * (chrome9_nir26.c; fx-chromeh6 part 6, review r1 finding 10). */
+nir_shader *chrome9_nir_shader_clone(void *mem_ctx, const nir_shader *s);
+#define nir_shader_clone(mem_ctx, s) chrome9_nir_shader_clone((mem_ctx), (s))
 /* 26.2.2 nir.h nir_foreach_phi_safe: the successor is taken before the
  * body may remove the current phi. */
 #define nir_foreach_phi_safe(phi, block)                                         \
@@ -799,13 +833,16 @@ void chrome9_nir_loop_set_do_while(nir_loop *loop);
         phi != NULL;                                                             \
         phi = phi##_next,                                                        \
         phi##_next = phi ? chrome9_phi_at(nir_instr_next(&phi->instr)) : NULL)
-/* 26.2.2 nir.h nir_src_get_block: the block of a use (an if condition is
- * used at the end of the block before the if). */
+/* 26.2.2 nir.c:1654-1662 nir_src_get_block: the block of a use (an if
+ * condition is used at the end of the block before the if, a phi source at
+ * the end of its predecessor; fx-chromeh6 part 6, review r1 finding 7). */
 static inline nir_block *
 nir_src_get_block(nir_src *src)
 {
    if (nir_src_is_if(src))
       return nir_cf_node_as_block(nir_cf_node_prev(&nir_src_use_if(src)->cf_node));
+   if (nir_src_use_instr(src)->type == nir_instr_type_phi)
+      return exec_node_data(nir_phi_src, src, src)->pred;
    return nir_src_use_instr(src)->block;
 }
 /* 26.2.2 nir_builder.h nir_before_src(src): 21.3.9 asks whether the use is
@@ -827,7 +864,11 @@ nir_src_get_block(nir_src *src)
  * (the factored products of chrome9_context.c) ride on that operation's
  * no_signed_wrap (preserve_inf) and no_unsigned_wrap (preserve_nan) flags,
  * which 21.3.9 defines only for integer arithmetic (nir.h:1438-1448) and
- * which clone, serialize and CSE carry. */
+ * which clone, serialize and CSE carry.  An operation is a float one when its
+ * result or any of its sources is a float (fx-chromeh6 part 6, review r1
+ * finding 13).  21.3.9's nir_opt_algebraic and constant folding honour only
+ * exact (nir_search.c, nir_alu_instr.exact); the other bits are read by the
+ * driver's own passes alone. */
 enum {
    nir_fp_preserve_signed_zero = 1u << 0,
    nir_fp_preserve_inf = 1u << 1,
@@ -839,16 +880,25 @@ enum {
    nir_fp_preserve_sz_inf_nan = (1u << 0) | (1u << 1) | (1u << 2),
    nir_fp_fast_math = 0,
 };
+static inline bool
+chrome9_alu_is_float(const nir_alu_instr *alu)
+{
+   const nir_op_info *info = &nir_op_infos[alu->op];
+
+   if (nir_alu_type_get_base_type(info->output_type) == nir_type_float)
+      return true;
+   for (unsigned i = 0; i < info->num_inputs; i++) {
+      if (nir_alu_type_get_base_type(info->input_types[i]) == nir_type_float)
+         return true;
+   }
+   return false;
+}
 static inline unsigned
 chrome9_fp_math_ctrl(const nir_alu_instr *alu)
 {
    unsigned ctrl = 0;
 
-   if (nir_alu_type_get_base_type(nir_op_infos[alu->op].output_type) !=
-          nir_type_float &&
-       !(nir_op_infos[alu->op].num_inputs &&
-         nir_alu_type_get_base_type(nir_op_infos[alu->op].input_types[0]) ==
-            nir_type_float))
+   if (!chrome9_alu_is_float(alu))
       return 0;
    if (alu->exact)
       ctrl |= nir_fp_exact | nir_fp_preserve_nan | nir_fp_preserve_inf;
@@ -953,6 +1003,26 @@ const struct pipe_caps *chrome9_screen_caps(struct pipe_screen *screen);
  * draw_pipe_wide_point.c and leaves the vendored header unchanged. */
 struct draw_context;
 void draw_wide_point_gl(struct draw_context *draw, bool gl);
+/* Upstream builds the draw module with LLVM (via-chrome9 README.md:63-64,
+ * -Dllvm=enabled), where draw_create_fragment_shader scans a NIR fragment
+ * shader with nir_tgsi_scan_shader (draw_fs.c; upstream
+ * patches/mesa-draw-fs-texcoord.patch passes the screen's tgsi_texcoord cap,
+ * as sdk/gallium/patches/0004 does). Upstream compiles that scan only with
+ * draw LLVM (21.3.9 and 26.2.2 nir_to_tgsi_info.h: an empty inline
+ * otherwise), and this build has none, so the wide point, clip, flat shade
+ * and unfilled stages would see a fragment shader without inputs: no sprite
+ * coordinate is generated (fx-chromeh6 part 6, sprite scenario). The
+ * driver's call binds to chrome9_draw_create_fragment_shader
+ * (chrome9_compat.c), which adds the scan with 21.3.9's nir_to_tgsi_info.c
+ * compiled into libchrome9 as chrome9_nir_tgsi_scan_shader
+ * (sdk/gallium/chrome9/patches/nir21/nir_to_tgsi_info.c.patch). */
+#include "draw/draw_context.h"
+struct tgsi_shader_info;
+void chrome9_nir_tgsi_scan_shader(const struct nir_shader *nir, struct tgsi_shader_info *info,
+                                  bool need_texcoord);
+struct draw_fragment_shader *chrome9_draw_create_fragment_shader(struct draw_context *draw,
+                                                                 const struct pipe_shader_state *shader);
+#define draw_create_fragment_shader(draw, shader) chrome9_draw_create_fragment_shader((draw), (shader))
 
 /* 26.2.2 util/u_upload_mgr.c:331-345 u_upload_data_ref: 21.3.9's
  * u_upload_data already returns a referenced buffer (u_upload_mgr.c

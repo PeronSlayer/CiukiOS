@@ -262,6 +262,14 @@ static bool fb_flush_front(struct st_context_iface *st, struct st_framebuffer_if
     return true;
 }
 
+/* Mesa 21.3.9 core patch 0007 (sdk/gallium/patches): the VIA Chrome9 proxy
+ * answer for a mutable depth TexImage at level 0, for families with
+ * cg_family.proxy_depth_level0; it has dd_function_table's
+ * TestProxyTexImage type. */
+GLboolean st_TestProxyTexImage_depth_level0(struct gl_context *ctx, GLenum target, GLuint numLevels,
+                                            GLint level, mesa_format format, GLuint numSamples,
+                                            GLint width, GLint height, GLint depth);
+
 static bool bind(struct cm_context *c) {
     if (stapi->get_current(stapi) == c->st)
         return true;
@@ -314,6 +322,13 @@ struct cm_context *cm_create(const struct cm_display *d, struct cm_context *shar
     if (!bind(c)) {
         cm_destroy(c);
         return NULL;
+    }
+    /* bind made c->st's gl_context current; st_init_driver_functions
+     * installed the upstream st_TestProxyTexImage in it. */
+    if (family->proxy_depth_level0) {
+        struct gl_context *ctx = _mesa_get_current_context();
+        if (ctx)
+            ctx->Driver.TestProxyTexImage = st_TestProxyTexImage_depth_level0;
     }
     return c;
 }

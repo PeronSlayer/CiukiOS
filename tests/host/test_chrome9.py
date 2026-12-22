@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Pinned VX900 source and shader qualification, with default leak detection.
 
-These gates do not qualify the unported full kernel/Gallium device path.
+These gates cover the pinned sources, the UAPI and the upstream shader tests
+(fx-chromeh6 part 1). The ported kernel module, owner, DDX and Gallium driver
+(parts 2-6) are qualified by test_chrome9_port.py, test_chrome9_owner.py,
+test_chrome9_ddx.py, test_gallium_chrome9_e2e.py and test_chrome9_nir26.py.
 """
 import re
 import sys

@@ -383,6 +383,46 @@ static void test_capability(void) {
     puts("PASS capability: read-only context answers GL queries, presents nothing");
 }
 
+/* fx-chromeh6 part 6 (review r1 finding 12): softpipe answers a proxy
+ * depth TexImage as upstream Mesa (21.3.9 and 26.2.2 st_TestProxyTexImage:
+ * only a LINEAR/NEAREST min filter makes it test one level), not with the
+ * VIA Chrome9 level-0 answer that core patch 0007 gives that family alone.
+ * GL_DEPTH_COMPONENT24 is 4 bytes per texel on softpipe; a 16384x16384
+ * level is exactly SP_MAX_TEXTURE_SIZE (1 GiB, refused only when larger:
+ * sp_texture.c softpipe_resource_layout) and a full chain is 4/3 of it.
+ * The proxy object's default min filter is GL_NEAREST_MIPMAP_LINEAR, so
+ * upstream asks about the full chain and refuses; the level-0 answer
+ * would accept. The immutable one-level query shows the single level
+ * fits, so the refusal comes from the full-chain assumption alone. */
+TYPE(glGetTexLevelParameteriv); TYPE(glTexStorage2D);
+static void test_proxy_depth(void) {
+    struct surface s = surface(16, 16, 32, 24, 1, &s);
+    struct cm_context *c = cm_create(&s.display, NULL);
+    assert(c);
+    glGetTexLevelParameteriv_t *level_parameter = (glGetTexLevelParameteriv_t *)proc("glGetTexLevelParameteriv");
+    glTexStorage2D_t *storage = (glTexStorage2D_t *)proc("glTexStorage2D");
+    GLint width = -1;
+    gl.TexImage2D(GL_PROXY_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, 16384, 16384, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT,
+                  NULL);
+    level_parameter(GL_PROXY_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &width);
+    assert(width == 0);
+    width = -1;
+    gl.TexImage2D(GL_PROXY_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, 8192, 8192, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT,
+                  NULL);
+    level_parameter(GL_PROXY_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &width);
+    assert(width == 8192);
+    width = -1;
+    storage(GL_PROXY_TEXTURE_2D, 1, GL_DEPTH_COMPONENT24, 16384, 16384);
+    level_parameter(GL_PROXY_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &width);
+    assert(width == 16384);
+    assert(gl.GetError() == GL_NO_ERROR);
+    cm_destroy(c);
+    assert(cm_make_current(NULL));
+    free(s.memory);
+    puts("PASS proxy depth: softpipe refuses a 16384x16384 GL_DEPTH_COMPONENT24 TexImage proxy as upstream "
+         "(full chain over 1 GiB), accepts 8192x8192 and the one-level TexStorage proxy");
+}
+
 int main(void) {
     test_refusals();
     test_raster();
@@ -390,6 +430,7 @@ int main(void) {
     test_glsl();
     test_single_buffered_565();
     test_capability();
+    test_proxy_depth();
     cm_platform_shutdown();
     puts("PASS gallium core: all cases");
     return 0;

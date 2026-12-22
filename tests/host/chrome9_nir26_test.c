@@ -31,6 +31,18 @@
  * driver's fixpoint (chrome9_context.c 8155-8159, chrome9_fs_split.c
  * 721-725: shrink, copy propagation, dead code to no progress).
  *
+ * Part three (fx-chromeh6 part 6, review r1 findings 1, 4, 7, 9, 10, 11):
+ * the other ported units and compatibility pieces, nir_opt_loop
+ * (loop-register_chase, loop-peel_exit_phi), the do-while mark across the
+ * driver's nir_shader_clone (clone-do_while), the driver's nir_opt_if on
+ * 26.2.2's scope (if-scope), nir_opt_peephole_select
+ * (select-expensive_alu_tex, select-discard_fddx), nir_lower_tex_shadow
+ * (shadow-compare) and nir_rematerialize_deref_in_use_blocks
+ * (deref-phi_src); the cases whose shader computes a value are also run
+ * through the reference evaluator chrome9_nir_eval.h before and after the
+ * pass. Findings 8 and 15: the restated nir_alu_has_trivial_src and
+ * nir_foreach_function_impl (restated-helpers).
+ *
  * Every shader is validated by 21.3.9 nir_validate.c, which
  * tests/host/test_chrome9_nir26.py compiles without NDEBUG into this binary
  * together with the patched pass and chrome9_nir26.c (the module's own
@@ -938,9 +950,660 @@ ciuki_driver_fixpoint(bool ported)
    test_end(&t);
 }
 
+/* ---- fx-chromeh6 part 6: the other ported units (review r1 findings 1, 4,
+ * 7, 9, 10, 11) ---------------------------------------------------------------
+ *
+ * Each case builds a shader, runs the libchrome9 pass (the 26.2.2 name,
+ * bound by mesa26.h), validates it and, where the shader computes a value,
+ * checks the value through the reference evaluator (chrome9_nir_eval.h)
+ * before and after the pass. tests/host/test_chrome9_nir26.py --controls
+ * builds the same binary with one hunk reverted at a time and requires the
+ * case named for that hunk to fail. */
+#include "chrome9_nir_eval.h"
+
+/* 21.3.9's own nir_opt_if (nir.h; the core's callers keep it), beside the
+ * libchrome9 pass the driver's nir_opt_if(nir, 0) binds to. */
+#pragma push_macro("nir_opt_if")
+#undef nir_opt_if
+static bool
+core_21_3_9_opt_if(nir_shader *shader)
+{
+   return nir_opt_if(shader, false);
+}
+#pragma pop_macro("nir_opt_if")
+
+/* The input values every evaluated case runs with (in.x; in.y is 0.25). */
+static const float eval_inputs[] = { 0.2f, 0.5f, 0.9f, 1.5f, 2.0f, 4.0f };
+#define EVAL_RUNS ARRAY_SIZE(eval_inputs)
+
+static float
+eval_out(nir_shader *shader, float x, const float *texel)
+{
+   const float in[4] = { x, 0.25f, 0.0f, 0.0f };
+   return eval_f(eval_shader(shader, in, texel, "out", fail).c[0]);
+}
+
+static void
+eval_all(nir_shader *shader, const float *texel, float out[EVAL_RUNS])
+{
+   for (unsigned i = 0; i < EVAL_RUNS; i++)
+      out[i] = eval_out(shader, eval_inputs[i], texel);
+}
+
+static void
+check_same_results(nir_shader *shader, const float *texel, const float before[EVAL_RUNS],
+                   const char *what)
+{
+   float after[EVAL_RUNS];
+   eval_all(shader, texel, after);
+   for (unsigned i = 0; i < EVAL_RUNS; i++) {
+      if (after[i] != before[i]) {
+         char msg[160];
+         snprintf(msg, sizeof(msg), "%s: in.x %g gives %g, %g before the pass", what,
+                  eval_inputs[i], after[i], before[i]);
+         fail(__LINE__, msg);
+      }
+   }
+}
+
+/* A loop-header phi: created after nir_push_loop, its pre-loop source
+ * `init` (defined in the block before the loop); finished with the
+ * back-edge source `back`, defined in the loop's last block, and inserted
+ * at the top of the header (as build_phi_loop_simple above). */
+static nir_phi_instr *
+loop_phi_begin(nir_builder *b, nir_def *init)
+{
+   nir_phi_instr *phi = nir_phi_instr_create(b->shader);
+   nir_def_init(&phi->instr, &phi->dest.ssa, init->num_components, init->bit_size);
+   nir_phi_instr_add_src(phi, nir_def_block(init), init);
+   return phi;
+}
+
+static void
+loop_phi_end(nir_builder *b, nir_loop *loop, nir_phi_instr *phi, nir_block *pred, nir_def *back)
+{
+   nir_phi_instr_add_src(phi, pred, back);
+   nir_cursor saved = b->cursor;
+   b->cursor = nir_before_block(nir_loop_first_block(loop));
+   nir_builder_instr_insert(b, &phi->instr);
+   b->cursor = saved;
+}
+
+static void
+push_break_if(nir_builder *b, nir_def *cond)
+{
+   nir_if *nif = nir_push_if(b, cond);
+   nir_jump(b, nir_jump_break);
+   nir_pop_if(b, nif);
+}
+
+/* loop { p = phi(pre: init, back: 1.0); [q = p * 2.0;] if (p >= 0.5) break; }
+ * The constant loop-carried value makes nir_opt_loop peel the initial break
+ * (26.2.2 nir_opt_loop.c should_peel_initial_break, has_phi_with_constant_src). */
+static nir_loop *
+build_const_phi_loop(nir_builder *b, nir_def *init, nir_phi_instr **phi_out, nir_def **q_out)
+{
+   nir_loop *loop = nir_push_loop(b);
+   nir_phi_instr *phi = loop_phi_begin(b, init);
+   if (q_out)
+      *q_out = nir_fmul(b, &phi->dest.ssa, nir_imm_float(b, 2.0));
+   push_break_if(b, nir_fge(b, &phi->dest.ssa, nir_imm_float(b, 0.5)));
+   nir_def *one = nir_imm_float(b, 1.0);
+   loop_phi_end(b, loop, phi, nir_def_block(one), one);
+   nir_pop_loop(b, loop);
+   *phi_out = phi;
+   return loop;
+}
+
+/* Finding 1: loop A is peeled (constant loop-carried value); loop B is not
+ * a do-while, has work after its if, and its exit condition reads A's exit
+ * value, which after A's peel is a mov from the 21.3.9 register the lowered
+ * LCSSA phi became.  The pass must decline B (its condition cannot be
+ * constant-folded) instead of chasing the register source as SSA (21.3.9
+ * nir.h:2790 asserts; a release build reads the register pointer as a
+ * def).  B must be reached in the same run, before the registers are
+ * turned back into SSA: nir_opt_loop walks a list with
+ * foreach_list_typed_safe, and a peel of a loop that is followed by a block
+ * in the same list stitches that block away (nir_cf_extract), which ends
+ * the walk of that list.  So A sits in the then branch of an if whose else
+ * ends in continue, inside an outer loop: the walk of the outer body goes
+ * on after the if, and A's value reaches B without a phi (the block after
+ * the if has the then branch as its only predecessor).
+ *
+ *    loop {                                        (outer, runs once)
+ *       if (in.x >= 0.0) {
+ *          loop { a = phi(in.x, 1.0); if (a >= 0.5) break; }       (A)
+ *       } else {
+ *          continue;
+ *       }
+ *       loop { b = phi(0.0, b + 1.0); if (a < b) break; b + 1.0 } (B)
+ *       break;
+ *    }
+ *    out = b
+ */
+static void
+loop_register_chase(void)
+{
+   struct nir_test t;
+   upstream_begin(&t, "loop-register_chase");
+   nir_builder *b = t.b;
+   nir_def *x = nir_channel(b, t.in_def, 0);
+   nir_loop *outer = nir_push_loop(b);
+   nir_if *nif = nir_push_if(b, nir_fge(b, x, nir_imm_float(b, 0.0)));
+   nir_def *init = nir_mov(b, x);
+   nir_phi_instr *pa;
+   nir_loop *la = build_const_phi_loop(b, init, &pa, NULL);
+   nir_push_else(b, nif);
+   nir_jump(b, nir_jump_continue);
+   nir_pop_if(b, nif);
+
+   nir_def *zero = nir_imm_float(b, 0.0);
+   nir_loop *lb = nir_push_loop(b);
+   nir_phi_instr *pb = loop_phi_begin(b, zero);
+   push_break_if(b, nir_flt(b, &pa->dest.ssa, &pb->dest.ssa));
+   nir_def *next = nir_fadd(b, &pb->dest.ssa, nir_imm_float(b, 1.0));
+   loop_phi_end(b, lb, pb, nir_def_block(next), next);
+   nir_pop_loop(b, lb);
+   nir_jump(b, nir_jump_break);
+   nir_pop_loop(b, outer);
+   nir_store_var(b, t.out_var, &pb->dest.ssa, 1);
+   nir_validate_shader(b->shader, "loop-register_chase input");
+
+   float before[EVAL_RUNS];
+   eval_all(b->shader, NULL, before);
+   /* B counts to the first integer above A's exit value (in.x when it is
+    * at least 0.5, else 1.0). */
+   for (unsigned i = 0; i < EVAL_RUNS; i++) {
+      float a = eval_inputs[i] >= 0.5f ? eval_inputs[i] : 1.0f;
+      ASSERT_TRUE(before[i] == floorf(a) + 1.0f);
+   }
+
+   ASSERT_TRUE(nir_opt_loop(b->shader));
+   nir_validate_shader(b->shader, "after nir_opt_loop");
+   ASSERT_TRUE(chrome9_nir_loop_do_while(la));
+   ASSERT_FALSE(chrome9_nir_loop_do_while(lb));
+   check_same_results(b->shader, NULL, before, "loop-register_chase");
+   printf("  loop A peeled (do-while), loop B declined; %u inputs evaluate as before\n",
+          (unsigned)EVAL_RUNS);
+   test_end(&t);
+}
+
+/* Finding 4: the initial-break peel of a loop whose header values are read
+ * after the loop through LCSSA phis in the exit block (the reordered hunk of
+ * patches/nir26/nir_opt_loop.c.patch: the exit block's phis are lowered to
+ * registers before the header's defs, whose uses those phis are). */
+static void
+loop_peel_exit_phi(void)
+{
+   struct nir_test t;
+   upstream_begin(&t, "loop-peel_exit_phi");
+   nir_builder *b = t.b;
+   nir_phi_instr *p;
+   nir_def *q;
+   nir_loop *loop = build_const_phi_loop(b, nir_channel(b, t.in_def, 0), &p, &q);
+   nir_store_var(b, t.out_var, nir_fadd(b, q, &p->dest.ssa), 1);
+   nir_validate_shader(b->shader, "loop-peel_exit_phi input");
+
+   float before[EVAL_RUNS];
+   eval_all(b->shader, NULL, before);
+   for (unsigned i = 0; i < EVAL_RUNS; i++) {
+      float a = eval_inputs[i] >= 0.5f ? eval_inputs[i] : 1.0f;
+      ASSERT_TRUE(before[i] == a * 2.0f + a);
+   }
+
+   ASSERT_TRUE(nir_opt_loop(b->shader));
+   nir_validate_shader(b->shader, "after nir_opt_loop");
+   ASSERT_TRUE(chrome9_nir_loop_do_while(loop));
+   /* The peeled header is before the loop: the loop now sits in the else of
+    * the peeled break. */
+   ASSERT_TRUE(loop->cf_node.parent->type == nir_cf_node_if);
+   check_same_results(b->shader, NULL, before, "loop-peel_exit_phi");
+   printf("  peeled with two exit values; %u inputs evaluate as before\n", (unsigned)EVAL_RUNS);
+   test_end(&t);
+}
+
+/* Finding 10: the do-while mark survives the driver's nir_shader_clone
+ * (mesa26.h binds the name to chrome9_nir_shader_clone).  A marked loop is
+ * not peeled again; the core's clone, called under its own name, drops the
+ * mark, and the same loop in that copy is peeled. */
+static nir_loop *
+first_loop(nir_shader *shader)
+{
+   nir_function_impl *impl = nir_shader_get_entrypoint(shader);
+   foreach_list_typed(nir_cf_node, node, node, &impl->body) {
+      if (node->type == nir_cf_node_loop)
+         return nir_cf_node_as_loop(node);
+   }
+   return NULL;
+}
+
+static void
+clone_do_while(void)
+{
+   struct nir_test t;
+   upstream_begin(&t, "clone-do_while");
+   nir_builder *b = t.b;
+   nir_phi_instr *p;
+   nir_loop *loop = build_const_phi_loop(b, nir_channel(b, t.in_def, 0), &p, NULL);
+   nir_store_var(b, t.out_var, &p->dest.ssa, 1);
+   chrome9_nir_loop_set_do_while(loop);
+   ASSERT_FALSE(nir_opt_loop(b->shader));
+
+   nir_shader *copy = nir_shader_clone(NULL, b->shader);
+   nir_loop *copy_loop = first_loop(copy);
+   ASSERT_TRUE(copy_loop && copy_loop != loop);
+   ASSERT_TRUE(chrome9_nir_loop_do_while(copy_loop));
+   ASSERT_FALSE(nir_opt_loop(copy));
+   ralloc_free(copy);
+
+   nir_shader *core_copy = (nir_shader_clone)(NULL, b->shader);
+   nir_loop *core_loop = first_loop(core_copy);
+   ASSERT_TRUE(core_loop && !chrome9_nir_loop_do_while(core_loop));
+   ASSERT_TRUE(nir_opt_loop(core_copy));
+   nir_validate_shader(core_copy, "core clone after nir_opt_loop");
+   ralloc_free(core_copy);
+   printf("  marked loop kept by the driver's clone (no peel); the core clone drops it (peeled)\n");
+   test_end(&t);
+}
+
+/* Finding 11: the driver's nir_opt_if(nir, 0) runs 26.2.2's transforms and
+ * not 21.3.9's loop terminator and last-continue rewrites (26.2.2 moved
+ * them to nir_opt_loop, which the driver's TCL pipeline does not run);
+ * 21.3.9's pass, which the core keeps, rewrites both shapes. */
+static unsigned
+block_instr_count(nir_block *block)
+{
+   return exec_list_length(&block->instr_list);
+}
+
+/* loop { p = phi(pre: in.x, back: w); if (p >= 3.0) { break; } else { w = p + 1.0; } } */
+static nir_if *
+build_terminator_loop(struct nir_test *t)
+{
+   nir_builder *b = t->b;
+   nir_def *x = nir_channel(b, t->in_def, 0);
+   nir_loop *loop = nir_push_loop(b);
+   nir_phi_instr *p = loop_phi_begin(b, x);
+   nir_if *nif = nir_push_if(b, nir_fge(b, &p->dest.ssa, nir_imm_float(b, 3.0)));
+   nir_jump(b, nir_jump_break);
+   nir_push_else(b, nif);
+   nir_def *w = nir_fadd(b, &p->dest.ssa, nir_imm_float(b, 1.0));
+   nir_pop_if(b, nif);
+   loop_phi_end(b, loop, p, nir_loop_last_block(loop), w);
+   nir_pop_loop(b, loop);
+   nir_store_var(b, t->out_var, &p->dest.ssa, 1);
+   nir_validate_shader(b->shader, "terminator loop input");
+   return nif;
+}
+
+/* loop { p = phi(pre: in.x, continue: q, back: w); if (p >= 3.0) break;
+ *        q = p + 2.0; if (p < 1.0) { continue; } w = p + 1.0; } */
+static nir_if *
+build_last_continue_loop(struct nir_test *t)
+{
+   nir_builder *b = t->b;
+   nir_def *x = nir_channel(b, t->in_def, 0);
+   nir_loop *loop = nir_push_loop(b);
+   nir_phi_instr *p = loop_phi_begin(b, x);
+   push_break_if(b, nir_fge(b, &p->dest.ssa, nir_imm_float(b, 3.0)));
+   nir_def *q = nir_fadd(b, &p->dest.ssa, nir_imm_float(b, 2.0));
+   nir_if *nif = nir_push_if(b, nir_flt(b, &p->dest.ssa, nir_imm_float(b, 1.0)));
+   nir_jump(b, nir_jump_continue);
+   nir_pop_if(b, nif);
+   nir_def *w = nir_fadd(b, &p->dest.ssa, nir_imm_float(b, 1.0));
+   nir_phi_instr_add_src(p, nir_if_last_then_block(nif), q);
+   loop_phi_end(b, loop, p, nir_loop_last_block(loop), w);
+   nir_pop_loop(b, loop);
+   nir_store_var(b, t->out_var, &p->dest.ssa, 1);
+   nir_validate_shader(b->shader, "last-continue loop input");
+   return nif;
+}
+
+static void
+if_scope(void)
+{
+   for (unsigned shape = 0; shape < 2; shape++) {
+      for (unsigned core = 0; core < 2; core++) {
+         struct nir_test t;
+         upstream_begin(&t, shape ? "if-scope (last continue)" : "if-scope (loop terminator)");
+         nir_if *nif = shape ? build_last_continue_loop(&t) : build_terminator_loop(&t);
+         nir_block *after = nir_cf_node_as_block(nir_cf_node_next(&nif->cf_node));
+         unsigned else_before = block_instr_count(nir_if_first_else_block(nif));
+         unsigned after_before = block_instr_count(after);
+         float before[EVAL_RUNS];
+         eval_all(t.b->shader, NULL, before);
+
+         bool progress = core ? core_21_3_9_opt_if(t.b->shader) : nir_opt_if(t.b->shader, 0);
+         nir_validate_shader(t.b->shader, core ? "after 21.3.9 nir_opt_if" : "after chrome9_nir_opt_if");
+         if (core) {
+            /* 21.3.9 moves the else's work after the if (terminator) or the
+             * work after the if into the else (last continue). */
+            ASSERT_TRUE(progress);
+         } else {
+            ASSERT_FALSE(progress);
+            ASSERT_TRUE(block_instr_count(nir_if_first_else_block(nif)) == else_before);
+            ASSERT_TRUE(block_instr_count(nir_cf_node_as_block(nir_cf_node_next(&nif->cf_node))) ==
+                        after_before);
+         }
+         check_same_results(t.b->shader, NULL, before, "if-scope");
+         printf("  %s: %s pass %s\n", shape ? "last continue" : "loop terminator",
+                core ? "21.3.9" : "libchrome9", progress ? "rewrote it" : "left it");
+         test_end(&t);
+      }
+   }
+
+   /* 26.2.2's scope is kept: if (c) {} else { work } is inverted
+    * (opt_if_simplification, nir_opt_if.c:741 in 26.2.2). */
+   struct nir_test t;
+   upstream_begin(&t, "if-scope (simplification kept)");
+   nir_builder *b = t.b;
+   nir_def *x = nir_channel(b, t.in_def, 0);
+   nir_if *nif = nir_push_if(b, nir_flt(b, x, nir_imm_float(b, 0.5)));
+   nir_push_else(b, nif);
+   nir_def *y = nir_fadd(b, x, nir_imm_float(b, 1.0));
+   nir_pop_if(b, nif);
+   nir_store_var(b, t.out_var, nir_if_phi(b, x, y), 1);
+   float before[EVAL_RUNS];
+   eval_all(b->shader, NULL, before);
+   ASSERT_TRUE(nir_opt_if(b->shader, 0));
+   nir_validate_shader(b->shader, "after chrome9_nir_opt_if");
+   ASSERT_TRUE(block_instr_count(nir_if_first_then_block(nif)) == 2);
+   ASSERT_TRUE(block_instr_count(nir_if_first_else_block(nif)) == 0);
+   check_same_results(b->shader, NULL, before, "if-scope simplification");
+   printf("  if simplification: libchrome9 pass inverted the empty then\n");
+   test_end(&t);
+}
+
+/* Findings 4 and 9: nir_opt_peephole_select.  An if around an expensive
+ * ALU operation is flattened only with expensive_alu_ok; one around a
+ * texture fetch only by the flatten-all limit (26.2.2
+ * nir_opt_peephole_select.c:59-100, 247-288). */
+static nir_def *
+build_select(struct nir_test *t, bool texture)
+{
+   nir_builder *b = t->b;
+   nir_def *x = nir_channel(b, t->in_def, 0);
+   nir_if *nif = nir_push_if(b, nir_flt(b, x, nir_imm_float(b, 1.0)));
+   nir_def *v;
+   if (texture) {
+      nir_tex_instr *tex = nir_tex_instr_create(b->shader, 2);
+      tex->op = nir_texop_txl;
+      tex->sampler_dim = GLSL_SAMPLER_DIM_2D;
+      tex->dest_type = nir_type_float32;
+      tex->coord_components = 2;
+      tex->src[0].src_type = nir_tex_src_coord;
+      tex->src[0].src = nir_src_for_ssa(t->in_def);
+      tex->src[1].src_type = nir_tex_src_lod;
+      tex->src[1].src = nir_src_for_ssa(nir_imm_float(b, 0.0));
+      nir_def_init(&tex->instr, &tex->dest.ssa, 4, 32);
+      nir_builder_instr_insert(b, &tex->instr);
+      v = nir_channel(b, &tex->dest.ssa, 0);
+   } else {
+      v = nir_frcp(b, x);
+   }
+   nir_pop_if(b, nif);
+   nir_def *phi = nir_if_phi(b, v, x);
+   nir_store_var(b, t->out_var, phi, 1);
+   nir_validate_shader(b->shader, "select input");
+   return phi;
+}
+
+static bool
+has_if(nir_shader *shader)
+{
+   foreach_list_typed(nir_cf_node, node, node, &nir_shader_get_entrypoint(shader)->body) {
+      if (node->type == nir_cf_node_if)
+         return true;
+   }
+   return false;
+}
+
+static void
+select_expensive_alu_tex(void)
+{
+   static const float texel[4] = { 0.75f, 0.5f, 0.25f, 1.0f };
+   for (unsigned texture = 0; texture < 2; texture++) {
+      for (unsigned allow = 0; allow < 2; allow++) {
+         struct nir_test t;
+         upstream_begin(&t, texture ? "select-texture" : "select-expensive_alu");
+         build_select(&t, texture);
+         float before[EVAL_RUNS];
+         eval_all(t.b->shader, texel, before);
+         nir_opt_peephole_select_options opts = {
+            .limit = texture && allow ? ~0u : 8, .indirect_load_ok = false,
+            .expensive_alu_ok = !texture && allow, .discard_ok = false,
+         };
+         bool progress = nir_opt_peephole_select(t.b->shader, &opts);
+         nir_validate_shader(t.b->shader, "after nir_opt_peephole_select");
+         ASSERT_TRUE(progress == !!allow);
+         ASSERT_TRUE(has_if(t.b->shader) == !allow);
+         check_same_results(t.b->shader, texel, before, "select");
+         printf("  %s, %s: %s\n", texture ? "texture fetch" : "frcp",
+                texture ? (allow ? "flatten-all limit" : "limit 8")
+                        : (allow ? "expensive_alu_ok" : "not expensive_alu_ok"),
+                progress ? "flattened to a bcsel" : "branch kept");
+         test_end(&t);
+      }
+   }
+}
+
+/* Finding 9: with the flatten-all limit (the driver's chrome9_flatten), an
+ * if holding a discard and a derivative stays a branch (26.2.2 refuses the
+ * ddx intrinsics, which are not CAN_REORDER); the same if without the
+ * derivative is flattened. */
+static void
+select_discard_fddx(void)
+{
+   for (unsigned derivative = 0; derivative < 2; derivative++) {
+      struct nir_test t;
+      test_begin(&t, derivative ? "select-discard_fddx" : "select-discard_fddx (no derivative)",
+                 MESA_SHADER_FRAGMENT);
+      nir_builder *b = t.b;
+      nir_variable *in = nir_variable_create(b->shader, nir_var_shader_in, glsl_vec_type(2), "in");
+      in->data.location = VARYING_SLOT_VAR0;
+      nir_variable *out = nir_variable_create(b->shader, nir_var_shader_out, glsl_float_type(), "out");
+      out->data.location = FRAG_RESULT_DATA0;
+      nir_def *x = nir_channel(b, nir_load_var(b, in), 0);
+      nir_if *nif = nir_push_if(b, nir_flt(b, x, nir_imm_float(b, 0.5)));
+      nir_discard(b);
+      nir_def *v = derivative ? nir_fddx(b, x) : nir_fadd(b, x, x);
+      nir_pop_if(b, nif);
+      nir_store_var(b, out, nir_if_phi(b, v, x), 1);
+      nir_validate_shader(b->shader, "discard input");
+      nir_opt_peephole_select_options opts = {
+         .limit = ~0u, .indirect_load_ok = true, .expensive_alu_ok = true, .discard_ok = true,
+      };
+      bool progress = nir_opt_peephole_select(b->shader, &opts);
+      nir_validate_shader(b->shader, "after nir_opt_peephole_select");
+      ASSERT_TRUE(progress == !derivative);
+      ASSERT_TRUE(has_if(b->shader) == !!derivative);
+      printf("  discard %s: %s\n", derivative ? "and fddx" : "and fadd",
+             progress ? "flattened" : "branch kept");
+      test_end(&t);
+   }
+}
+
+/* Finding 4: nir_lower_tex_shadow.  A new-style shadow fetch becomes a
+ * plain fetch, a comparison of the reference with the texel's red channel
+ * by the sampler's compare function, b2f32 and the swizzle (26.2.2
+ * nir_lower_tex_shadow.c:76-150). */
+static void
+shadow_compare(void)
+{
+   static const struct {
+      enum compare_func func;
+      unsigned swizzle; /* swizzle_r: 0 the result, 5 one */
+      float expect_low, expect_high; /* reference 0.25 and 0.75 against a texel red of 0.5 */
+   } runs[] = {
+      { COMPARE_FUNC_LESS, 0, 1.0f, 0.0f },
+      { COMPARE_FUNC_GEQUAL, 0, 0.0f, 1.0f },
+      { COMPARE_FUNC_LESS, 5, 1.0f, 1.0f },
+   };
+   for (unsigned r = 0; r < ARRAY_SIZE(runs); r++) {
+      struct nir_test t;
+      test_begin(&t, "shadow-compare", MESA_SHADER_FRAGMENT);
+      nir_builder *b = t.b;
+      nir_variable *in = nir_variable_create(b->shader, nir_var_shader_in, glsl_vec_type(2), "in");
+      in->data.location = VARYING_SLOT_VAR0;
+      nir_variable *out = nir_variable_create(b->shader, nir_var_shader_out, glsl_float_type(), "out");
+      out->data.location = FRAG_RESULT_DATA0;
+      nir_def *coord = nir_load_var(b, in);
+      nir_tex_instr *tex = nir_tex_instr_create(b->shader, 2);
+      tex->op = nir_texop_tex;
+      tex->sampler_dim = GLSL_SAMPLER_DIM_2D;
+      tex->dest_type = nir_type_float32;
+      tex->is_shadow = true;
+      tex->is_new_style_shadow = true;
+      tex->coord_components = 2;
+      tex->src[0].src_type = nir_tex_src_coord;
+      tex->src[0].src = nir_src_for_ssa(coord);
+      tex->src[1].src_type = nir_tex_src_comparator;
+      tex->src[1].src = nir_src_for_ssa(nir_channel(b, coord, 0));
+      nir_def_init(&tex->instr, &tex->dest.ssa, 1, 32);
+      nir_builder_instr_insert(b, &tex->instr);
+      nir_store_var(b, out, &tex->dest.ssa, 1);
+      nir_validate_shader(b->shader, "shadow input");
+
+      enum compare_func func = runs[r].func;
+      nir_lower_tex_shadow_swizzle swizzle = { runs[r].swizzle, 1, 2, 3 };
+      ASSERT_TRUE(nir_lower_tex_shadow(b->shader, 1, &func, &swizzle, false));
+      nir_validate_shader(b->shader, "after nir_lower_tex_shadow");
+      ASSERT_FALSE(tex->is_shadow);
+      ASSERT_TRUE(nir_tex_instr_src_index(tex, nir_tex_src_comparator) < 0);
+      ASSERT_TRUE(tex->dest.ssa.num_components == 4);
+      static const float texel[4] = { 0.5f, 0.0f, 0.0f, 0.0f };
+      const float low = eval_out(b->shader, 0.25f, texel), high = eval_out(b->shader, 0.75f, texel);
+      ASSERT_TRUE(low == runs[r].expect_low && high == runs[r].expect_high);
+      printf("  compare func %u, swizzle_r %u: reference 0.25 -> %g, 0.75 -> %g (texel red 0.5)\n",
+             (unsigned)func, runs[r].swizzle, low, high);
+      test_end(&t);
+   }
+}
+
+/* Finding 7: nir_rematerialize_deref_in_use_blocks (26.2.2 nir_deref.c:
+ * 782-848, restated in chrome9_nir26.c) places a copy of a deref in the
+ * block of each use, and a phi source is used at the end of its
+ * predecessor (26.2.2 nir.c:1654-1662 nir_src_get_block).  A deref in a loop
+ * header read by the header phi through the back edge is copied into the
+ * loop's last block; a deref in a branch read by the phi after the if
+ * already is in its use block and is left alone. */
+static unsigned
+deref_count(nir_shader *shader)
+{
+   unsigned n = 0;
+   nir_foreach_block(block, nir_shader_get_entrypoint(shader)) {
+      nir_foreach_instr(instr, block)
+         n += instr->type == nir_instr_type_deref;
+   }
+   return n;
+}
+
+static void
+deref_phi_src(void)
+{
+   struct nir_test t;
+   upstream_begin(&t, "deref-phi_src");
+   nir_builder *b = t.b;
+   nir_function_impl *impl = nir_shader_get_entrypoint(b->shader);
+   nir_variable *va = nir_local_variable_create(impl, glsl_float_type(), "a");
+   nir_variable *vb = nir_local_variable_create(impl, glsl_float_type(), "b");
+   nir_def *x = nir_channel(b, t.in_def, 0);
+
+   /* The back edge. */
+   nir_deref_instr *d0 = nir_build_deref_var(b, va);
+   nir_loop *loop = nir_push_loop(b);
+   nir_phi_instr *p = loop_phi_begin(b, &d0->dest.ssa);
+   nir_deref_instr *d1 = nir_build_deref_var(b, vb);
+   push_break_if(b, nir_fge(b, x, nir_imm_float(b, 0.5)));
+   loop_phi_end(b, loop, p, nir_loop_last_block(loop), &d1->dest.ssa);
+   nir_pop_loop(b, loop);
+
+   /* A branch. */
+   nir_if *nif = nir_push_if(b, nir_flt(b, x, nir_imm_float(b, 0.5)));
+   nir_deref_instr *d2 = nir_build_deref_var(b, vb);
+   nir_push_else(b, nif);
+   nir_deref_instr *d3 = nir_build_deref_var(b, va);
+   nir_pop_if(b, nif);
+   nir_def *merged = nir_if_phi(b, &d2->dest.ssa, &d3->dest.ssa);
+   (void)merged;
+   nir_store_var(b, t.out_var, x, 1);
+   nir_validate_shader(b->shader, "deref-phi_src input");
+
+   unsigned count = deref_count(b->shader);
+   ASSERT_FALSE(nir_rematerialize_deref_in_use_blocks(d2));
+   ASSERT_TRUE(deref_count(b->shader) == count);
+
+   ASSERT_TRUE(nir_rematerialize_deref_in_use_blocks(d1));
+   nir_validate_shader(b->shader, "after rematerializing the header deref");
+   /* The copy replaces the header deref, which has no use left and is
+    * removed (26.2.2 nir_deref.c:813-826 rematerialize_deref_src,
+    * nir_deref_instr_remove_if_unused). */
+   ASSERT_TRUE(deref_count(b->shader) == count);
+   nir_phi_src *back = nir_phi_get_src_from_block(p, nir_loop_last_block(loop));
+   ASSERT_TRUE(back->src.ssa != &d1->dest.ssa);
+   ASSERT_TRUE(back->src.ssa->parent_instr->type == nir_instr_type_deref);
+   ASSERT_TRUE(back->src.ssa->parent_instr->block == nir_loop_last_block(loop));
+   printf("  back-edge use copied into the loop's last block; branch use left in place\n");
+   test_end(&t);
+}
+
+/* Review r1 findings 8 and 15: two helpers mesa26.h restates, with the
+ * input each finding names. No ported pass case reaches them with it.
+ * Finding 13 (chrome9_alu_is_float over every source) has no case: no
+ * 21.3.9 opcode has a non-float result and first source but a later float
+ * source (nir_opcodes.py), so the first-source and every-source definitions
+ * agree on the whole 21.3.9 table. */
+static void
+restated_helpers(void)
+{
+   struct nir_test t;
+   upstream_begin(&t, "restated-helpers");
+   nir_builder *b = t.b;
+
+   /* Finding 15: a break in the body of nir_foreach_function_impl leaves
+    * the walk, as 26.2.2's single for does; a function without an
+    * implementation is skipped. */
+   nir_function_create(b->shader, "declared");
+   nir_function_impl_create(nir_function_create(b->shader, "second"));
+   unsigned walked = 0, before_break = 0;
+   nir_foreach_function_impl(impl, b->shader)
+      walked++;
+   nir_foreach_function_impl(impl, b->shader) {
+      before_break++;
+      break;
+   }
+   ASSERT_TRUE(walked == 2);
+   ASSERT_TRUE(before_break == 1);
+
+   /* Finding 8: an SSA source in order is trivial; a register source is
+    * not, and is never read as SSA. The register stands in an 8-byte
+    * block, so reading the source's union as a nir_ssa_def (num_components
+    * past byte 8) is an AddressSanitizer report. */
+   nir_def *x = nir_channel(b, t.in_def, 0);
+   nir_alu_instr *add = nir_instr_as_alu(nir_fadd(b, x, x)->parent_instr);
+   ASSERT_TRUE(nir_alu_has_trivial_src(add, 0));
+   nir_alu_instr *reg_add = nir_alu_instr_create(b->shader, nir_op_fadd);
+   nir_ssa_dest_init(&reg_add->instr, &reg_add->dest.dest, 1, 32, NULL);
+   reg_add->dest.write_mask = 1;
+   void *reg = calloc(1, 8);
+   ASSERT_TRUE(reg != NULL);
+   for (unsigned s = 0; s < 2; s++) {
+      reg_add->src[s].src = (nir_src){ .is_ssa = false, .reg = { .reg = (nir_register *)reg } };
+      reg_add->src[s].swizzle[0] = 0;
+   }
+   ASSERT_FALSE(nir_alu_has_trivial_src(reg_add, 0));
+   free(reg);
+   printf("  break leaves the impl walk after 1 of 2; register source not trivial, not read as SSA\n");
+   test_end(&t);
+}
+
+/* Each case is either one function that builds, checks and ends its own
+ * shaders (`whole`: Mesa 26.2.2's translated cases and the part 6 cases)
+ * or a ciuki-* body run twice, through the ported pass and through 21.3.9's
+ * (`ciuki`). */
 static const struct {
    const char *name;
-   void (*upstream)(void);
+   void (*whole)(void);
    case_fn ciuki;
 } cases[] = {
    { "upstream-load_const_trailing_component_only", upstream_load_const_trailing_component_only, NULL },
@@ -961,6 +1624,15 @@ static const struct {
    { "ciuki-undef", NULL, ciuki_undef },
    { "ciuki-store_kept", NULL, ciuki_store_kept },
    { "ciuki-driver_fixpoint", NULL, ciuki_driver_fixpoint },
+   { "loop-register_chase", loop_register_chase, NULL },
+   { "loop-peel_exit_phi", loop_peel_exit_phi, NULL },
+   { "clone-do_while", clone_do_while, NULL },
+   { "if-scope", if_scope, NULL },
+   { "select-expensive_alu_tex", select_expensive_alu_tex, NULL },
+   { "select-discard_fddx", select_discard_fddx, NULL },
+   { "shadow-compare", shadow_compare, NULL },
+   { "deref-phi_src", deref_phi_src, NULL },
+   { "restated-helpers", restated_helpers, NULL },
 };
 
 int
@@ -973,8 +1645,8 @@ main(int argc, char **argv)
          selected |= !strcmp(argv[a], cases[i].name);
       if (!selected)
          continue;
-      if (cases[i].upstream)
-         cases[i].upstream();
+      if (cases[i].whole)
+         cases[i].whole();
       else
          run_case(cases[i].name, cases[i].ciuki);
       ran++;
@@ -983,6 +1655,6 @@ main(int argc, char **argv)
       fprintf(stderr, "no such case\n");
       return 2;
    }
-   printf("PASS chrome9 nir26 shrink_vectors: %u cases\n", ran);
+   printf("PASS chrome9 nir26: %u cases\n", ran);
    return 0;
 }

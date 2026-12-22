@@ -25,6 +25,7 @@ the module's imports resolved against the export table, sequentially.
 Host evidence only: no QEMU, no VX900."""
 from pathlib import Path
 import importlib.util
+import json
 import os
 import re
 import runpy
@@ -36,7 +37,9 @@ OWNER = ROOT / 'src/kernel/drivers/video/unichrome/chrome9_owner.c'
 SCENARIOS = ('bind', 'fe33', 'pool', 'nopool', 'ddxlog', 'dos', 'lease', 'fbgen', 'wbinvd', 'polled', 'hang', 'refusals', 'module',
              'noedid', 'refused',
              # fx-chromeh6 part 4: the Chrome9 Gallium client's lease, PRESENT and window present
-             'client')
+             'client',
+             # fx-chromeh6 part 6 (review r1 finding 6): a non-cursor probe error does not rebind
+             'probeerr')
 
 
 def load(name, path):
@@ -222,7 +225,12 @@ def host_build(san, out, m32, harness=ROOT / 'tests/host/chrome9_owner_test.c', 
         objects.append(obj)
     binary = out / name
     link = [f for f in common if f not in ('-mllvm', '-asan-globals-live-support=0')]
-    run(['clang', *link, *objects, composition, module, lib, *libraries, '-pthread', '-ldl', '-lm', '-o', binary])
+    argv = ['clang', *link, *objects, composition, module, lib, *libraries, '-pthread', '-ldl', '-lm', '-o', binary]
+    run(argv)
+    # fx-chromeh6 part 6: the link command beside the binary, so
+    # test_gallium_chrome9_e2e.py --controls relinks it against a control
+    # copy of the Gallium module without compiling anything again.
+    (out / (name + '.link.json')).write_text(json.dumps([str(a) for a in argv]) + '\n')
     return binary
 
 

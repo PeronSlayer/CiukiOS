@@ -288,7 +288,10 @@ done
 # ---- END lane k2-families ----
 
 # fx-chromeh6: source integrity, matching UAPI and complete upstream shader
-# tests. This gate does not assert runtime admission of the unported H6 stack.
+# tests (test_chrome9.py). The ported H6 stack has its own suites: the module
+# (test_chrome9_port.py), the owner and DDX (test_chrome9_owner.py,
+# test_chrome9_ddx.py) and the Gallium driver (test_gallium_chrome9_e2e.py,
+# test_chrome9_nir26.py), registered in host_kernel_tests.sh.
 k2_unichrome_chrome9_sources() { nice -n 19 python3 -B "$root/tests/host/test_chrome9.py"; }
 host_run_group k2-families-unichrome-chrome9-source k2_unichrome_chrome9_sources
 

@@ -4,7 +4,22 @@ third_party/via-chrome9-f27a5925/PATCHES.md "fx-chromeh6 part 4".
 
 --- a/src/compiler/nir/nir_opt_loop.c
 +++ b/src/compiler/nir/nir_opt_loop.c
-@@ -364,7 +364,7 @@
+@@ -306,6 +306,14 @@
+ 
+    if (nir_scalar_is_alu(scalar)) {
+       for (unsigned i = 0; i < nir_op_infos[nir_scalar_alu_op(scalar)].num_inputs; i++) {
++         /* CiukiOS (21.3.9 core): an earlier peel in this run leaves
++          * nir_register sources (a lowered LCSSA phi reads its register
++          * through a mov) until nir_lower_regs_to_ssa_impl at the end of
++          * the pass; 21.3.9's nir_ssa_scalar_chase_alu_src requires an SSA
++          * source (nir.h:2790).  In 26.2.2 the same value is a load_reg
++          * intrinsic, which this function answers false. */
++         if (!nir_def_as_alu(scalar.def)->src[i].src.is_ssa)
++            return false;
+          if (nir_op_infos[nir_scalar_alu_op(scalar)].input_sizes[i] > 1 ||
+              !can_constant_fold(nir_scalar_chase_alu_src(scalar, i), loop_header))
+             return false;
+@@ -364,7 +372,7 @@
        return can_constant_fold(nir_get_scalar(nif->condition.ssa, 0), header_block);
  
     /* This loop is already in do-while form. */
@@ -13,7 +28,7 @@ third_party/via-chrome9-f27a5925/PATCHES.md "fx-chromeh6 part 4".
        return false;
  
     /* If there is a phi with a constant loop-carried value, we can remove
-@@ -462,10 +462,16 @@
+@@ -462,10 +470,16 @@
           nir_rematerialize_deref_in_use_blocks(nir_instr_as_deref(instr));
     }
  
@@ -32,7 +47,7 @@ third_party/via-chrome9-f27a5925/PATCHES.md "fx-chromeh6 part 4".
  
     /* Extract the loop header including the first break. */
     nir_cf_list tmp;
-@@ -489,7 +495,7 @@
+@@ -489,7 +503,7 @@
     nir_cf_reinsert(&tmp, nir_after_block(nir_if_first_else_block(nif)));
  
     /* This loop is now in do-while form. */
@@ -41,7 +56,7 @@ third_party/via-chrome9-f27a5925/PATCHES.md "fx-chromeh6 part 4".
  
     return true;
  }
-@@ -520,7 +526,7 @@
+@@ -520,7 +534,7 @@
            (!nir_src_is_if(src) && nir_src_use_instr(src)->block != nir_def_block(def))) {
           if (!phi_created) {
              phi_instr = nir_phi_instr_create(m_state->shader);
@@ -50,7 +65,7 @@ third_party/via-chrome9-f27a5925/PATCHES.md "fx-chromeh6 part 4".
                           def->bit_size);
              nir_instr_insert(nir_after_block(m_state->after_src_if.block),
                               &phi_instr->instr);
-@@ -543,7 +549,7 @@
+@@ -543,7 +557,7 @@
              phi_created = true;
           }
           assert(phi_instr);
@@ -59,7 +74,7 @@ third_party/via-chrome9-f27a5925/PATCHES.md "fx-chromeh6 part 4".
        }
     }
  
-@@ -583,7 +589,7 @@
+@@ -583,7 +597,7 @@
        if (instr->type == nir_instr_type_deref)
           nir_rematerialize_deref_in_use_blocks(nir_instr_as_deref(instr));
        else

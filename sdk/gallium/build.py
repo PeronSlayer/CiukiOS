@@ -234,6 +234,9 @@ PATCHES = {'src:src/mesa/state_tracker/st_glsl_to_tgsi.cpp': ('0001-st-glsl-to-t
            # a generator script: generate() runs the patched copy
            'src:src/compiler/nir/nir_opt_algebraic.py': ('0005-nir-algebraic-sincos-constant-args.patch',),
            'src:src/mesa/state_tracker/st_context.c': ('0006-st-lowered-clip-planes-dirty-constants.patch',),
+           # fx-chromeh6 part 6 (lead decision 5): a second entry point,
+           # installed for the Chrome9 family only (frontend.c cm_create,
+           # cg_family.proxy_depth_level0); st_TestProxyTexImage unchanged
            'src:src/mesa/state_tracker/st_cb_texture.c': ('0007-st-proxy-depth-teximage-level-zero.patch',),
            # the 26.2.2 varying slots for a finalize_nir driver (Chrome9)
            'src:src/mesa/state_tracker/st_glsl_to_nir.cpp': ('0008-st-finalize-nir-unshifted-varying-slots.patch',)}
@@ -671,19 +674,32 @@ def libdrm_nouveau_commands(folder, sanitize=False, profile='host', m=None):
 # 2.4.110 for xf86drm.h, and chrome9/chrome9_platform.h, which binds the
 # driver's mmap/munmap (drm_platform.h) and raw ioctl(2) (drm_platform_ioctl.h)
 # on its DRM descriptor to the personality (libdrm.c), as for the other
-# families' winsys units.
+# families' winsys units. Part 6 (review r1 finding 11, lead decision 4): the
+# driver's nir_opt_if(nir, 0) binds (mesa26.h) to chrome9_nir_opt_if, a second
+# copy of 21.3.9's nir_opt_if.c (CHROME9_NIR21, patched by patches/nir21/ into
+# build/external/mesa-21.3.9-nir-chrome9) without the loop terminator and
+# last-continue rewrites, as 26.2.2's pass. Part 6 (sprite scenario): the
+# driver's draw_create_fragment_shader binds (mesa26.h) to a wrapper that also
+# scans the NIR fragment shader with chrome9_nir_tgsi_scan_shader, 21.3.9's
+# nir_to_tgsi_info.c renamed. Upstream builds that file only with draw LLVM
+# (src/gallium/auxiliary/meson.build:422 in 21.3.9, the via-chrome9 README
+# builds -Dllvm=enabled); without it nir_to_tgsi_info.h makes the scan an empty
+# inline and the draw module never learns the fragment inputs. The 21.3.9
+# units are compiled without the forced 26.2.2 headers.
 CHROME9_UPSTREAM = ROOT / 'third_party/via-chrome9-f27a5925'
 CHROME9_DRIVER = CHROME9_UPSTREAM / 'mesa/src/gallium/drivers/chrome9'
 CHROME9_SDK = HERE / 'chrome9'
 CHROME9_PATCHED = ROOT / 'build/external/via-chrome9-f27a5925-ciuki/mesa/src/gallium/drivers/chrome9'
 MESA26_NIR = ROOT / 'third_party/mesa-26.2.2-nir'
 MESA26_PATCHED = ROOT / 'build/external/mesa-26.2.2-nir-ciuki'
+MESA21_CHROME9 = ROOT / 'build/external/mesa-21.3.9-nir-chrome9'
 CHROME9_UNITS = ('chrome9_context.c', 'chrome9_draw.c', 'chrome9_drm.c', 'chrome9_format.c', 'chrome9_fragment.c',
                  'chrome9_fs_split.c', 'chrome9_blit.c', 'chrome9_resource.c', 'chrome9_screen.c',
                  'chrome9_ps_schedule.c', 'chrome9_query.c', 'chrome9_shader_offline.c', 'chrome9_specialise.c',
                  'chrome9_tcl.c', 'chrome9_tex_lower.c', 'chrome9_vs_texture.c')
 CHROME9_NIR26 = ('src/compiler/nir/nir_opt_loop.c', 'src/compiler/nir/nir_opt_peephole_select.c',
                  'src/compiler/nir/nir_lower_tex_shadow.c', 'src/compiler/nir/nir_opt_shrink_vectors.c')
+CHROME9_NIR21 = ('src/compiler/nir/nir_opt_if.c', 'src/gallium/auxiliary/nir/nir_to_tgsi_info.c')
 CHROME9_COMPAT = ('chrome9_compat.c', 'chrome9_nir26.c')
 CHROME9_INCLUDES = ('gen:include', 'src:include', 'gen:src', 'src:src', 'src:src/gallium/include',
                     'gen:src/gallium/auxiliary', 'src:src/gallium/auxiliary', 'src:src/gallium/drivers',
@@ -691,14 +707,14 @@ CHROME9_INCLUDES = ('gen:include', 'src:include', 'gen:src', 'src:src', 'src:src
                     'gen:src/util', 'src:src/util')
 
 
-def _materialize(pristine, patches, out):
-    """Copy every file of `pristine` (a flat directory) into `out`, applying
-    each file's patch (`patches`/<name>.patch, --fuzz=0) where one exists;
-    regenerated when a pristine file or a patch changes. Every file is
-    written through a staging name and renamed, so concurrent builders of
-    the same tree only ever see whole files."""
-    files = sorted(p for p in pristine.iterdir() if p.is_file())
-    diffs = sorted(patches.glob('*.patch'))
+def _materialize(pristine, patches, out, names=None):
+    """Copy every file of `pristine` (a flat directory; only `names` when
+    given) into `out`, applying each file's patch (`patches`/<name>.patch,
+    --fuzz=0) where one exists; regenerated when a pristine file or a patch
+    changes. Every file is written through a staging name and renamed, so
+    concurrent builders of the same tree only ever see whole files."""
+    files = sorted(p for p in pristine.iterdir() if p.is_file() and (names is None or p.name in names))
+    diffs = sorted(d for d in patches.glob('*.patch') if names is None or d.name[:-len('.patch')] in names)
     unknown = [d.name for d in diffs if not (pristine / d.name[:-len('.patch')]).is_file()]
     if unknown:
         raise ValueError('patch for a file the upstream tree does not have: ' + ', '.join(unknown))
@@ -727,14 +743,32 @@ def chrome9_tree():
     return driver, nir
 
 
+def chrome9_nir21_tree():
+    """{unit: patched copy} of the 21.3.9 units libchrome9 compiles again
+    (CHROME9_NIR21), one materialized directory per upstream directory."""
+    patches = CHROME9_SDK / 'patches/nir21'
+    names = [Path(u).name for u in CHROME9_NIR21]
+    unknown = sorted(d.name for d in patches.glob('*.patch') if d.name[:-len('.patch')] not in names)
+    if unknown:
+        raise ValueError('patch for a file CHROME9_NIR21 does not list: ' + ', '.join(unknown))
+    out = {}
+    for folder in sorted({str(Path(u).parent) for u in CHROME9_NIR21}):
+        units = [u for u in CHROME9_NIR21 if str(Path(u).parent) == folder]
+        tree = _materialize(MESA / folder, patches, MESA21_CHROME9 / folder, names={Path(u).name for u in units})
+        out.update({u: tree / Path(u).name for u in units})
+    return out
+
+
 def chrome9_commands(folder, sanitize=False, profile='host', m=None):
     """[(library, object, argv, source)] for libchrome9: the back-ported
-    driver units, the four 26.2.2 NIR passes and the compatibility units,
-    as one library (upstream's libchrome9 plus what it needs of 26.2.2)."""
+    driver units, the four 26.2.2 NIR passes, the 21.3.9 nir_opt_if and
+    nir_to_tgsi_info copies (part 6) and the compatibility units, as one
+    library (upstream's libchrome9 plus what it needs of 26.2.2)."""
     m = m or manifest()
     folder = Path(folder).resolve()
     gen = folder / 'gen'
     driver, nir = chrome9_tree()
+    nir21 = chrome9_nir21_tree()
     g = m['units']['libi915'][0]
     flags = list(g['flags'])
     if profile != 'host':
@@ -754,11 +788,14 @@ def chrome9_commands(folder, sanitize=False, profile='host', m=None):
     includes += ['-I', str(CHROME9_UPSTREAM / 'mesa/include'), '-I', str(LIBDRM / 'include/drm'), '-I', str(LIBDRM)]
     units = ([(driver / u, 'chrome9/' + u) for u in CHROME9_UNITS] +
              [(nir / Path(u).name, 'nir26/' + Path(u).name) for u in CHROME9_NIR26] +
+             [(nir21[u], 'nir21/' + Path(u).name) for u in CHROME9_NIR21] +
              [(CHROME9_SDK / u, 'compat/' + u) for u in CHROME9_COMPAT])
     out = []
     for path, name in units:
         obj = folder / 'obj' / 'libchrome9' / (name.replace('/', '_') + '.o')
-        cmd = ['clang', *flags, *config, *extra, *forced, '-iquote', str(path.parent), *includes,
+        # A 21.3.9 unit (nir21/) is compiled without the 26.2.2 names.
+        unit_forced = [] if name.startswith('nir21/') else forced
+        cmd = ['clang', *flags, *config, *extra, *unit_forced, '-iquote', str(path.parent), *includes,
                '-MMD', '-MF', str(obj.with_suffix('.d')), '-c', str(path), '-o', str(obj)]
         out.append(('libchrome9', obj, cmd, path))
     return out
@@ -865,12 +902,16 @@ def archives(folder):
     return [libdir / 'libciuki-gallium-glue.a'] + [libdir / (lib + '.a') for lib in LANE_LINK + LINK_ORDER]
 
 
-def link_module(folder, sanitize=False):
+def link_module(folder, sanitize=False, libraries=None, extra=()):
     """Host shared object exporting only the cm_* boundary: the host twin of
     the separate module (DLL) the design document specifies, so the Mesa
     21.3.9 core never shares a symbol namespace with Mesa 7.11.2 or the
-    front end (both define gl* entry points, _mesa_* and _glapi_*)."""
+    front end (both define gl* entry points, _mesa_* and _glapi_*).
+    libraries (default archives(folder)) and extra (link arguments) let
+    tests/host/test_gallium_chrome9_e2e.py --controls link a copy of the
+    module into its own folder (fx-chromeh6 part 6)."""
     folder = Path(folder).resolve()
+    libraries = [Path(a) for a in (libraries or archives(folder))]
     exports = folder / 'exports.map'
     # The cm_* boundary of ciuki_mesa.h and the device adapter of
     # sdk/mesa/device.h (opengl32 opens devices through it); the module's
@@ -881,9 +922,9 @@ def link_module(folder, sanitize=False):
     staging = folder / 'libciuki-gallium.so.new'
     cmd = ['clang++', '-shared', '-o', str(staging), '-Wl,--version-script=' + str(exports),
            '-Wl,--no-undefined', '-Wl,--gc-sections', '-Wl,--whole-archive',
-           str(archives(folder)[0]), '-Wl,--no-whole-archive',
-           '-Wl,--start-group', *map(str, archives(folder)[1:]), '-Wl,--end-group',
-           '-lm', '-pthread', '-ldl']
+           str(libraries[0]), '-Wl,--no-whole-archive',
+           '-Wl,--start-group', *map(str, libraries[1:]), '-Wl,--end-group',
+           '-lm', '-pthread', '-ldl', *map(str, extra)]
     if sanitize:
         # The test executable links the static sanitizer runtimes and exports
         # their interface; the module leaves those symbols to it.

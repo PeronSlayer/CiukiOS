@@ -367,6 +367,7 @@ to copies in `build/external/via-chrome9-f27a5925-ciuki/`.
 
 | 26.2.2 interface | 21.3.9 interface | Hunks |
 | --- | --- | --- |
+| interfaces 26.2.2 headers declare and 21.3.9's do not | `#include "chrome9_compat.h"` (`chrome9_create_surface`, `chrome9_surface_destroy`, `chrome9_u_default_clear_texture`, installed at 11139) and `#include "tgsi/tgsi_from_mesa.h"` (`tgsi_processor_to_shader_stage`, with which the `enum pipe_shader_type` wrappers below convert to `gl_shader_stage`) (part 6, review r1 finding 5) | `chrome9_context.c` 12 |
 | SSA destination as `alu->def`, `intr->def`, `tex->def`, `phi->def` | `alu->dest.dest.ssa`, `intr->dest.ssa`, `tex->dest.ssa`, `phi->dest.ssa` (member path only) | `chrome9_context.c` 2289 2324 2509 2553 2715 3151 3342 3379 3517 3538 3711 4576 4595 4752 5631 6142 6172 6400 6697 6713 6728 6741 6778 6819 6851 6859 6918 6950 7010 9094; `chrome9_fs_split.c` 216 261 629; `chrome9_specialise.c` 50 59 74 95 291 355 386 403 416 491 517 583; `chrome9_tcl.c` 415 1038 1074 1086 1094 1157 1177 1211 1221 1309 1327 1340 1949 1962 1978 2007 2025 2053 2073 2083 2398 2466 2552 2586 2635 2701 2773 2826 2837 |
 | `nir_alu_instr.fp_math_ctrl` | `chrome9_fp_math_ctrl()` / `chrome9_set_fp_math_ctrl()` (above) | `chrome9_context.c` 2528 3711 4007 4214 4383 6142 6881 6890 6918 6964 7010 |
 | `pipe_screen.get_screen_fd` | `chrome9_screen_fd()` (made non-static, `chrome9_screen.c` 233) | `chrome9_context.c` 208 251 10076 10390 10778 10915; `chrome9_draw.c` 2554 3082 4295 4908 5087; `chrome9_resource.c` 594 685 770 1005 1166 1611 1721 1865; `chrome9_query.c` 49 |
@@ -377,7 +378,7 @@ to copies in `build/external/via-chrome9-f27a5925-ciuki/`.
 | `set_vertex_buffers(pipe, count, buffers)`; `pipe_vertex_element.src_stride` | 21.3.9 slot range, trailing unbind and `take_ownership` (`util_set_vertex_buffers_count`, `draw_set_vertex_buffers`); `pipe_vertex_buffer.stride` | `chrome9_context.c` 9430 10886; `chrome9_tcl.c` 3732 3741 |
 | `clear(..., color/stencil masks)` | 21.3.9 `clear` without masks: the wrapper calls the 26.2.2 body with full masks (21.3.9's state tracker clears masked buffers with a quad, `st_cb_clear.c`) | `chrome9_context.c` 10327 |
 | `set_stream_output_targets(..., output_prim)` | no `output_prim` | `chrome9_context.c` 10803 |
-| `sampler_view_release`, `set_debug_callback`, `resource_release` defaults | absent in 21.3.9 (the frontend drops view references itself; no `pipe_context.debug`); the context installs `create_surface`/`surface_destroy` | `chrome9_context.c` 11113 11139 |
+| `sampler_view_release`, `set_debug_callback`, `resource_release` defaults; `clear_texture` fallback | absent in 21.3.9 (the frontend drops view references itself; no `pipe_context.debug`); the context installs `create_surface`/`surface_destroy`, and `clear_texture` = `chrome9_u_default_clear_texture` because 26.2.2's state tracker falls back to `u_default_clear_texture` when a driver has no hook (`st_cb_texture.c:3793-3797`) while 21.3.9's calls the hook directly (part 6, review r1 finding 16) | `chrome9_context.c` 11113 11139 |
 | `pipe_sampler_state.unnormalized_coords` | `normalized_coords` (negated) | `chrome9_context.c` 610; `chrome9_vs_texture.c` 313 |
 | `pipe_blit_info.swizzle_enable` | none (a 21.3.9 blit is the identity swizzle) | `chrome9_blit.c` 171 |
 | `pipe_blend_state.blend_coherent` | none (no 21.3.9 frontend asks for coherent advanced blending) | `chrome9_draw.c` 975 |
@@ -389,7 +390,7 @@ to copies in `build/external/via-chrome9-f27a5925-ciuki/`.
 | `nir_eval_const_opcode(..., &poison, ...)` | no poison argument | `chrome9_context.c` 8122 8132 |
 | derivatives as `ddx`/`ddy` intrinsics | `fddx`/`fddy` ALU opcodes (what 21.3.9 `glsl_to_nir` emits) | `chrome9_tex_lower.c` 8 |
 | `nir_lower_tex` `.lower_1d` | `chrome9_nir_lower_tex_1d` (26.2.2 `lower_1d`, `chrome9_nir26.c`) | `chrome9_tex_lower.c` 102 |
-| `nir_shader_compiler_options` `.io_options`, `.no_integers`, `float_mul_add32`, `has_fcsel_ne` | 21.3.9 `lower_ffma32`/`fuse_ffma32` and `nir_lower_bool_to_float` (fcsel always); `io_options` stops a varying optimizer 21.3.9 does not have; `no_integers` gates a lowering every Chrome9 option set enables, so it always runs | `chrome9_screen.c` 442 637; `chrome9_specialise.c` 291; `chrome9_tcl.c` 2950 2980 |
+| `nir_shader_compiler_options` `.io_options`, `.no_integers`, `float_mul_add32`, `has_fcsel_ne` | 21.3.9 `lower_ffma32`/`fuse_ffma32` and `nir_lower_bool_to_float` (fcsel always); `io_options` stops a varying optimizer 21.3.9 does not have; `no_integers` gates a lowering every Chrome9 option set enables, so it always runs. Not the same fusion (part 6, review r1 finding 16): 26.2.2's `has_fmad | fuse` fuses every `fmul`+`fadd` into `fmad`, exact pairs included (`nir_opt_algebraic.py:3800-3815`: `fadd` without `(contract)` for `fmad`), while 21.3.9's `fuse_ffma32` fuses only inexact pairs (`~fadd`, `nir_opt_algebraic.py:2467`), so a `precise`/`invariant` multiply-add stays two instructions (MUL and ADD) where 26.2.2 emits one MAD; the values are the same, the backend's MAD being unfused | `chrome9_screen.c` 442 637; `chrome9_specialise.c` 291; `chrome9_tcl.c` 2950 2980 |
 | `nir_opt_vectorize` callback returning a width; `nir_lower_alu_width` | 21.3.9 bool filter (vectorizes up to 4: width 4 = true, width 1 = false); `nir_lower_alu_to_scalar` with the same filter | `chrome9_tcl.c` 394 495 2980 |
 | `finalize_nir(screen, nir)` returning `void` | 21.3.9 returns `char *` (an error message; the driver returns NULL) | `chrome9_screen.c` 442 |
 | `type_size` callbacks returning `unsigned` | `int` (21.3.9 `nir_lower_io`/`nir_lower_vars_to_explicit_types` callback type) | `chrome9_tcl.c` 186 |
@@ -413,10 +414,21 @@ to copies in `build/external/via-chrome9-f27a5925-ciuki/`.
   in 21.3.9's `nir_opt_if` (`nir_opt_if.c:1529-1549`): the walk visits a
   loop's body before its peel and not after it, LCSSA keeps the lowered
   defs' uses inside the loop and its exit phis (whose loads are SSA
-  `mov`s), `merge_terminators` reads only the conditions of siblings not
-  yet walked, and the one chase through a 21.3.9 register `mov`
-  (`can_constant_fold`) runs only for a loop marked
-  `nir_loop_control_unroll`, which 21.3.9 sets from SPIR-V only.
+  `mov`s), and `merge_terminators` reads only the conditions of siblings
+  not yet walked. `can_constant_fold` (`nir_opt_loop.c:302-317`) does chase
+  through them: it recurses with `nir_scalar_chase_alu_src`, 21.3.9's
+  `nir_ssa_scalar_chase_alu_src`, which requires an SSA source
+  (`nir.h:2790`), and it has two callers, `should_peel_initial_break` at
+  364 (a loop marked `nir_loop_control_unroll`) and at 377 (every loop that
+  is not a do-while and whose block after the header's `if` contains work),
+  so a loop whose exit condition reads a value an earlier peel of the same
+  run left in a register reaches a register source without any unroll
+  mark (part 6, review r1 finding 1; the part 4 text said only the first
+  caller could). Hunk 306 (part 6) answers false for an ALU source that is
+  not SSA, before the recursion: in 26.2.2 the same value is a `load_reg`
+  intrinsic, which the function already answers false.
+  `chrome9_nir26_test.c` `loop-register_chase` builds that two-loop shape
+  and fails with the hunk reverted.
 - `nir_opt_peephole_select.c` 93: `nir_instr_type_cmat_call` (absent) →
   `nir_instr_type_parallel_copy` in the same `return false` group, as
   21.3.9's own pass (`nir_opt_peephole_select.c:88`); 113 142 153 195: cases
@@ -424,9 +436,15 @@ to copies in `build/external/via-chrome9-f27a5925-ciuki/`.
   (`nir_var_image`, `load_constant_agx`, `load_preamble`, the AMD argument
   loads, `load_pixel_coord`, `load_frag_coord_xy/z/w/w_rcp`,
   `load_sample_pos_or_center`, `ballot_relaxed`, `load_push_data_intel`,
-  `load_const_ir3`); 21.3.9's derivatives are ALU opcodes, which the pass's
-  ALU case gates on `alu_ok` exactly as 26.2.2 gates the `ddx`/`ddy`
-  intrinsics; `masked_swizzle_amd`/`quad_swizzle_amd` without 21.3.9's
+  `load_const_ir3`); 21.3.9's derivatives are ALU opcodes: the limited
+  branch gates them on `alu_ok` as 26.2.2 gates the `ddx`/`ddy`
+  intrinsics, and hunk 67 (part 6, review r1 finding 9) refuses
+  `fddx`/`fddy` and their `_fine`/`_coarse` variants in the flatten-all
+  branch (`limit == ~0`, `nir_opt_peephole_select.c:66-100`), which accepts
+  only `CAN_REORDER` intrinsics and so refuses 26.2.2's derivative
+  intrinsics ("cannot be moved across discards", `nir_intrinsics.py:510-515`);
+  `chrome9_nir26_test.c` `select-discard_fddx` fails with the hunk reverted;
+  `masked_swizzle_amd`/`quad_swizzle_amd` without 21.3.9's
   absent `FETCH_INACTIVE` index read it as unset (`return false`); 306 447
   472 586: `->def` member paths.
 
@@ -566,3 +584,126 @@ has the same meaning in both releases:
 - Cursor (lead decision 3): `cursor_sf=1` with the one-time `cursor_sf=0`
   rebind (Part 4) is accepted for the beta. The tester logs confirm it on
   hardware.
+
+## 2026-12-22 — fx-chromeh6 part 6
+
+The fix round of review r1 (`build/codex/evidence/chromeh6-review-r1.md`)
+under the lead decisions of 2026-12-22. Corrections to the part 4 text
+are made in place above (findings 1, 5, 9 and 16) and marked "part 6".
+
+### 21.3.9 units compiled again into libchrome9 (`sdk/gallium/chrome9/patches/nir21/`)
+
+Patched copies of vendored 21.3.9 files, materialized in
+`build/external/mesa-21.3.9-nir-chrome9` (`build.py` `CHROME9_NIR21`) and
+compiled without the forced 26.2.2 headers. The core keeps its own copy of
+each for every other caller.
+
+- `nir_opt_if.c` as `chrome9_nir_opt_if` (finding 11, lead decision 4):
+  upstream `chrome9_tcl.c` 491 calls `nir_opt_if(nir, 0)`, and on 21.3.9
+  that pass also rewrites loop terminators and last continues
+  (`nir_opt_if.c:774`, `:955`, `:1422-1433`), which 26.2.2 moved to
+  `nir_opt_loop` (`nir_opt_loop.c:122`, `:209`). Hunk 1419 drops the
+  terminator rewrite and hunk 1430 the last-continue rewrite from the walk;
+  hunks 720, 770 and 951 mark the helpers only those rewrites called
+  `UNUSED`; hunk 1513 renames the entry point, takes 26.2.2's
+  `nir_opt_if_options` and asserts 0 (21.3.9 has neither
+  `opt_if_phi_is_condition` nor the 64-bit phi restriction); hunk 27
+  declares it. `mesa26.h` defines the options enum and binds the name.
+  `chrome9_nir26_test.c` `if-scope` fails with either rewrite back.
+- `src/gallium/auxiliary/nir/nir_to_tgsi_info.c` as
+  `chrome9_nir_tgsi_scan_shader` (the sprite scenario of finding 4): hunk
+  27 drops the include of `nir_to_tgsi_info.h` (which, without draw LLVM,
+  declares `nir_tgsi_scan_shader` an empty inline) and declares the renamed
+  function; hunk 408 renames it. The file is vendored for this part from
+  the 21.3.9 archive (`third_party/mesa-21.3.9/UPSTREAM.json`, SHA-256
+  `ab487d19…`); the core does not compile it.
+
+### The draw module's fragment shader scan
+
+Upstream builds Mesa with LLVM (`README.md` 63-64, `-Dllvm=enabled`), and
+both 21.3.9 and 26.2.2 compile `nir_to_tgsi_info.c` only with draw LLVM
+(21.3.9 `src/gallium/auxiliary/meson.build:422`). Without it,
+`draw_create_fragment_shader` leaves a NIR fragment shader's
+`tgsi_shader_info` empty, so the wide point stage generates no sprite
+coordinate, and the clip, flat shade and unfilled stages see no inputs.
+Upstream's `mesa-draw-fs-texcoord.patch` (here core patch 0004) therefore
+has no effect in this build. The driver's calls bind (`mesa26.h`) to
+`chrome9_draw_create_fragment_shader` (`chrome9_compat.c`), which calls the
+core function and then scans the shader with
+`chrome9_nir_tgsi_scan_shader`, with the arguments 0004 gives
+(`PIPE_CAP_TGSI_TEXCOORD`: GENERIC n for TEXn). Like upstream's scan, it
+runs on the shader the driver received, before the driver lowers it. The
+other drivers of the core (i915 also hands draw a NIR shader) keep the
+empty scan, as upstream builds without LLVM do. Evidence: the e2e `sprite`
+scenario (16 pixels, the texels (2i+1, 2j+1) of an 8x8 texture) fails with
+the scan skipped (control `scan-skipped`) and with TEXCOORD names
+(`scan-texcoord`, upstream `draw_fs.c` before the patch).
+
+### Restated interfaces corrected (`mesa26.h`, `chrome9_nir26.c`)
+
+- Finding 7: `nir_src_get_block` answers a phi source with its
+  predecessor block (26.2.2 `nir.c:1654-1662`); test `deref-phi_src`.
+- Finding 8: `nir_alu_has_trivial_src` answers false for a register
+  source (21.3.9 sources may be registers, 26.2.2's are always SSA)
+  without reading it as SSA; test `restated-helpers`, which fails under
+  AddressSanitizer with the check removed (control `f8-register-source`).
+- Finding 10: `nir_shader_clone` in libchrome9 binds to
+  `chrome9_nir_shader_clone`, which calls the core clone and copies the
+  do-while marks (the side table that stands for `nir_loop.do_while`) onto
+  the clone's loops, as 26.2.2 `clone_loop` (`nir_clone.c:619`) copies the
+  field; test `clone-do_while`. Constraint: a clone made inside the core
+  (not through `mesa26.h`) does not copy the marks. In this pipeline the
+  core never clones a shader the driver has peeled: the state tracker
+  hands each variant its own shader (the first takes the program's, later
+  ones deserialize the copy serialized before any driver pass,
+  `st_program.c:700-716`), and every clone the driver makes
+  (`chrome9_context.c` 748, 7727, 8689, 8786, 8930, 9205, 9287) goes
+  through the wrapper.
+- Finding 13: `chrome9_alu_is_float` classifies an operation as float
+  when its result or any source is float (it read only the first source).
+  21.3.9's `nir_opt_algebraic` and constant folding honour only `exact` of
+  the 26.2.2 float controls the driver sets
+  (`chrome9_fp_math_ctrl`/`chrome9_set_fp_math_ctrl`); the other bits are
+  read by the driver's own passes alone. No 21.3.9 opcode has a
+  non-float result and first source but a later float source
+  (`nir_opcodes.py`), so the two definitions agree on the whole 21.3.9
+  table and no case can tell them apart; the change keeps the
+  classification right for any such opcode.
+- Finding 14: the four 26.2.2 functions `chrome9_nir26.c` defines are
+  exported as `chrome9_nir_block_contains_work`,
+  `chrome9_nir_cf_node_cf_tree_prev`,
+  `chrome9_nir_remove_single_src_phis_block` and `chrome9_nir_add_io_offset`,
+  bound to the upstream names in `mesa26.h`. `test_chrome9_nir26.py`
+  checks that no libchrome9 object defines or references the bare names.
+- Finding 15: `nir_foreach_function_impl` is a single `for`, so a
+  `break` in its body leaves the walk, as in 26.2.2; test
+  `restated-helpers` (control `f15-single-loop`, the nested `for` back).
+
+### Core patches 0002–0007 in this build
+
+The e2e scenarios and their controls (`test_gallium_chrome9_e2e.py
+--controls`, `test_gallium_core.py --control-0007`) give:
+
+- 0002: `point` fails with the snap hunk reverted, and `point` and
+  `sprite` fail with the 1/8-pixel bias back.
+- 0003: `line` fails with the validate hunk reverted.
+- 0004: no effect without draw LLVM (above); the chrome9 scan wrapper
+  carries its argument.
+- 0005: unreachable. The 21.3.9 state tracker folds an ARB program's
+  constants before its NIR optimisations (`st_program.c:389-390`), and
+  GLSL IR folds `sin`/`cos` of a constant itself, so `fsin`/`fcos` of a
+  constant never reaches the `lower_sincos` rules. The `sincos` scenario
+  passes with the hunk reverted (control `0005-sincos`, kept as an inert
+  control).
+- 0006: `clip` stops with the hunk reverted, at an AddressSanitizer
+  heap-use-after-free: the lowered vertex shader reads the constant storage
+  that `lower_ucp` reallocated while adding the plane parameters
+  (`st_program.c:742`, `prog_parameter.c:227`).
+- 0007: Chrome9 only (lead decision 5; `third_party/mesa-21.3.9/PATCHES.md`).
+  In this build the driver refuses every depth texture without a depth
+  binding before the level-0 branch is reached: it accepts Z16 with
+  `bindings` 0 only with its llvmpipe fallback
+  (`chrome9_resource.c` 386-389, `chrome9_sw_enabled()`), and Z24 only under
+  `CHROME9_EXPERIMENTAL_X8Z24`. The `proxy` scenario records the answers
+  (depth proxies 0, a colour proxy 64), and the real
+  `glTexImage2D(GL_DEPTH_COMPONENT16)` fails with GL_OUT_OF_MEMORY.

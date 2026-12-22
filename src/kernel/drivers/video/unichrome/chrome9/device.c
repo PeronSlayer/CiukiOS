@@ -57,6 +57,9 @@ CHROME9_PARAMS(DECLARE_PARAM)
 static const struct ciuki_chrome9_param *(*const params[])(void) = { CHROME9_PARAMS(PARAM_ENTRY) };
 
 static struct chrome9_port the_port;
+/* fx-chromeh6 part 6: the cursor's refusal in the last create's probe
+ * (chrome9_port_cursor_refusal); cleared when a create begins. */
+static int create_cursor_refusal;
 
 static const struct ciuki_chrome9_param *find_param(const char *name)
 {
@@ -267,6 +270,7 @@ static const struct linuxdrm_module chrome9_module = {
 int chrome9_port_create(const struct chrome9_port_io *io, const struct chrome9_port_config *cfg,
                         struct chrome9_port **out)
 {
+    create_cursor_refusal = 0;
     if (!out) return -EINVAL;
     *out = NULL;
     if (!io || !cfg || !io->mmio_read || !io->mmio_write || !io->pci_read || !io->port_read || !io->port_write)
@@ -332,6 +336,18 @@ int chrome9_port_create(const struct chrome9_port_io *io, const struct chrome9_p
     }
     *out = port;
     return 0;
+}
+
+/* Kernel patch 0007 (chrome9_kms.c chrome9_kms_init): chrome9_cursor_init
+ * failed under cursor_sf=1 in the probe that chrome9_port_create runs. */
+void chrome9_port_cursor_refused(int error)
+{
+    create_cursor_refusal = error ? error : -EINVAL;
+}
+
+int chrome9_port_cursor_refusal(void)
+{
+    return create_cursor_refusal;
 }
 
 int chrome9_port_destroy(struct chrome9_port *port)

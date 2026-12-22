@@ -53,7 +53,10 @@ def kernel_objects():
     # library (stage_chrome9) is the third prebuilt object; tests/host/test_chrome9_owner.py
     # --module-stage links the whole UNICHROM.CKM with it. Its owner (module sources) and the
     # modesetting DDX port (msddx/build.py, a module recipe) are compiled and audited below.
-    assert module['prebuilt']==['via_drm','via_ddx',*(['chrome9'] if build['CHROME9_LINK'] else [])]
+    # fx-chromeh6 part 6 (review r1 finding 18): the link is on (part 3), so the Chrome9 module is
+    # always the third prebuilt object; turning CHROME9_LINK off fails here instead of passing.
+    assert build['CHROME9_LINK'] is True, 'CHROME9_LINK must be on (fx-chromeh6 part 3)'
+    assert module['prebuilt']==['via_drm','via_ddx','chrome9'], module['prebuilt']
     all_objects=[combined,ddx_obj]
     # Exercise the canonical module importer, not a second private X server.
     # The master includes the whole upstream via_dri.c; audit its external
@@ -67,9 +70,13 @@ def kernel_objects():
         all_objects.append(obj)
     subprocess.run(['ld.lld','-m','elf_i386','-r','-o',str(out/'unichrome-family.o'),*map(str,all_objects)],check=True)
     disassembly=subprocess.check_output(['llvm-objdump','-d','--no-show-raw-insn',str(out/'unichrome-family.o')],text=True)
-    # Only the kernel's reviewed per-function allowances (fx-chromeh6 part 3: the Chrome9
-    # owner's chrome9_clflush_range, CLFLUSH for the module's clflush_cache_range).
-    assert build['audit_disassembly'](disassembly,build['FPU_ALLOWED_PER_FUNCTION'])==[], \
+    # Only the family's own reviewed allowance (fx-chromeh6 part 3: the Chrome9 owner's
+    # chrome9_clflush_range, CLFLUSH for the module's clflush_cache_range). fx-chromeh6 part 6
+    # (review r1 finding 17): the exact Chrome9 subset of the kernel table, not the whole table,
+    # so an allowance added elsewhere cannot cover this family.
+    chrome9_fpu={'chrome9_clflush_range':{'clflush'}}
+    assert {f:a for f,a in build['FPU_ALLOWED_PER_FUNCTION'].items() if f.startswith('chrome9_')}==chrome9_fpu
+    assert build['audit_disassembly'](disassembly,chrome9_fpu)==[], \
         'unexpected FPU/SIMD in full VIA family'
     exports=set()
     for obj in all_objects:

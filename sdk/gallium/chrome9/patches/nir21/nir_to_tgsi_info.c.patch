@@ -1,0 +1,48 @@
+fx-chromeh6 part 6 (sprite scenario): the Mesa 21.3.9 nir_to_tgsi_info.c
+compiled into libchrome9 only, as chrome9_nir_tgsi_scan_shader, for the
+draw module's fragment shader scan that upstream builds only with draw
+LLVM. Every hunk is listed in third_party/via-chrome9-f27a5925/PATCHES.md
+"fx-chromeh6 part 6".
+
+--- a/src/gallium/auxiliary/nir/nir_to_tgsi_info.c
++++ b/src/gallium/auxiliary/nir/nir_to_tgsi_info.c
+@@ -27,13 +27,25 @@
+  * make a lot this go away.
+  */
+ 
+-#include "nir_to_tgsi_info.h"
+ #include "util/u_math.h"
+ #include "nir.h"
+ #include "nir_deref.h"
+ #include "tgsi/tgsi_scan.h"
+ #include "tgsi/tgsi_from_mesa.h"
+ 
++/* CiukiOS fx-chromeh6 part 6 (sprite scenario): this copy of 21.3.9's
++ * nir_to_tgsi_info.c is compiled into libchrome9 only (sdk/gallium/build.py
++ * CHROME9_NIR21) as chrome9_nir_tgsi_scan_shader, which the Chrome9 driver's
++ * draw_create_fragment_shader wrapper (sdk/gallium/chrome9/chrome9_compat.c)
++ * runs on the fragment shader it hands to the draw module.  Upstream compiles
++ * this file only with draw LLVM (src/gallium/auxiliary/meson.build:422); the
++ * via-chrome9 build has it (README: -Dllvm=enabled), while this build has no
++ * LLVM, where nir_to_tgsi_info.h declares nir_tgsi_scan_shader as an empty
++ * inline.  The header is therefore not included and the function renamed. */
++void chrome9_nir_tgsi_scan_shader(const struct nir_shader *nir,
++                                  struct tgsi_shader_info *info,
++                                  bool need_texcoord);
++
+ static nir_variable* tex_get_texture_var(nir_tex_instr *instr)
+ {
+    for (unsigned i = 0; i < instr->num_srcs; i++) {
+@@ -408,9 +420,9 @@
+    }
+ }
+ 
+-void nir_tgsi_scan_shader(const struct nir_shader *nir,
+-                          struct tgsi_shader_info *info,
+-                          bool need_texcoord)
++void chrome9_nir_tgsi_scan_shader(const struct nir_shader *nir,
++                                  struct tgsi_shader_info *info,
++                                  bool need_texcoord)
+ {
+    nir_function *func;
+    unsigned i;

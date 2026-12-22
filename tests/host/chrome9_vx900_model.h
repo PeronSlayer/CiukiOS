@@ -196,6 +196,11 @@ struct c9_model {
     struct c9m_dma dma[C9M_DMA];
     unsigned ndma;
     struct c9m_display disp;      /* fx-chromeh6 part 3: the display side */
+    /* fx-chromeh6 part 6: called when the reader reaches its target (every
+     * command before it has executed, before the platform sees the pause
+     * or stop): the e2e harness's reference evaluator does the 3D work of
+     * the draws submitted up to there, which the model does not rasterize. */
+    void (*reached_target)(struct c9_model *m);
 };
 
 static void c9m_violation(struct c9_model *m, const char *what, uint32_t a, uint32_t b)
@@ -583,6 +588,7 @@ static void c9m_run(struct c9_model *m, unsigned units)
 {
     while (units-- && m->reader == C9M_RUN && !m->hang) {
         if (m->pos == m->target + 16) {
+            if (m->reached_target) m->reached_target(m);
             if (m->pid == 0) {
                 m->reader = C9M_PAUSED;
                 m->pauses++;

@@ -58,7 +58,7 @@ static struct {
     bool clflush, clflush_known;
     unsigned clflush_line;
     const char *decision, *reason;
-    int last_error, create_error;
+    int last_error, create_error, first_create_error, cursor_refusal;
     struct accel_ops ops;
     /* Part 3 obligation 4c (decision D2): the X.Org modesetting DDX 0.9.0
      * on the module's KMS (msddx/), its front published as fbdev's view. */
@@ -1002,16 +1002,20 @@ static const struct accel_ops *start(const struct fb_device *fb, struct vfs *vfs
     struct chrome9_port *port = NULL;
     c9.st.cursor_sf = true;
     e = chrome9_port_create(&port_io, &cfg, &port);
-    if (e && e != -EIO) {
+    c9.first_create_error = e;
+    c9.cursor_refusal = e ? chrome9_port_cursor_refusal() : 0;
+    if (e && e != -EIO && c9.cursor_refusal) {
         /* With cursor_sf=1 the probe fails when the icon cannot be set up
          * (chrome9_kms.c chrome9_cursor_init: no local pool, as when the
          * platform refuses its pages, or no engine; "cannot initialize
-         * opt-in IGA1 cursor"). Bind again with upstream's default 0, whose
-         * path continues without them: the software cursor. */
+         * opt-in IGA1 cursor"), which the module reports to the port
+         * (kernel patch 0007). Bind again with upstream's default 0, whose
+         * path continues without them: the software cursor. Any other
+         * probe error is the bind's answer: no second probe. */
         c9.st.cursor_rebinds++;
         c9.st.cursor_sf = false;
-        int p = unichrome_c9_param("cursor_sf", "0");
-        e = p ? p : chrome9_port_create(&port_io, &cfg, &port);
+        int perr = unichrome_c9_param("cursor_sf", "0");
+        e = perr ? perr : chrome9_port_create(&port_io, &cfg, &port);
     }
     c9.create_error = e;
     if (e) {
@@ -1168,6 +1172,8 @@ void chrome9_owner_get_stats(struct chrome9_owner_stats *out)
     out->reason = c9.reason;
     out->last_error = c9.last_error;
     out->create_error = c9.create_error;
+    out->first_create_error = c9.first_create_error;
+    out->cursor_refusal = c9.cursor_refusal;
     struct chrome9_port_stats ps = {0};
     if (c9.port) chrome9_port_get_stats(c9.port, &ps);
     out->engine_ready = ps.engine_ready;

@@ -532,8 +532,10 @@ class RenderTests(unittest.TestCase):
                 self.assertIn('intel2d_gen3_driver={ADAPTER(gen3_matches,2,gen3_family)}',source)
             elif folder=='unichrome':
                 # fx-chromeh6 part 3: the Chrome9 HD owner (chrome9_owner.c, 1106:7122, UNICHROM.CKM
-                # provider 1) registers the family's second descriptor, unqualified; its backend admits
-                # no client layout until the Chrome9 Gallium port (obligation 3) exists.
+                # provider 1) registers the family's second descriptor, unqualified until this boot's
+                # hardware probe passed. Part 4 ported the Chrome9 Gallium driver (obligation 3): the
+                # owner's layout leases the Gallium client (family 24) through linuxdrm_ciuki_register,
+                # tests/host/test_gallium_chrome9_e2e.py; the native render3d contexts stay software.
                 self.assertRegex(source,r'render3d *= *&render_family')
                 c9=(VIDEO/'unichrome/chrome9_owner.c').read_text()
                 self.assertRegex(c9,r'chrome9_family\s*=\s*\{\s*\.status\s*=\s*R3D_UNQUALIFIED,[^}]*\.backend\s*=\s*backend\s*\}')

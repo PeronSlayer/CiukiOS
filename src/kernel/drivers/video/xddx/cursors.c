@@ -15,13 +15,20 @@ struct xddx_native_cursor {
     unsigned hot_x, hot_y;
     CARD8 mono[1024];
     CARD32 *argb; /* allocated only when registering ARGB uploads */
-    /* xf86_config->cursor (fx-chromeh6 part 3): 1.7.7's xf86_use_hw_cursor
-     * and xf86_use_hw_cursor_argb store the cursor X last offered there,
-     * which a CRTC show_cursor may read (xf86-video-modesetting 0.9.0
+    /* xf86_config->cursor (fx-chromeh6 part 3): a CRTC show_cursor may read
+     * the cursor X last offered there (xf86-video-modesetting 0.9.0
      * drmmode_show_cursor: its hotspot for drmModeSetCursor2). The native
      * server has no X cursor resource to reference, so the offered size and
      * hotspot are copied into this record, owned by the registration and
-     * unlinked from the configuration before it is freed. */
+     * unlinked from the configuration before it is freed.
+     * fx-chromeh6 part 6 (review r1 finding 21): the order is CiukiOS's, not
+     * upstream's. xserver 1.7.7 xf86_use_hw_cursor (xf86Cursors.c:464-471)
+     * stores every offer, takes a reference and only then checks the size;
+     * xddx_crtc_use_cursor/_argb check the size and the hotspot first and
+     * store an accepted offer only, so the copy never holds a size or a
+     * hotspot the CRTC cannot represent. The CRTC reads the field only for
+     * an accepted offer (a refused one is the software cursor and hides the
+     * hardware one), so modesetting sees the same values either way. */
     CursorRec offered;
     CursorBits offered_bits;
 };

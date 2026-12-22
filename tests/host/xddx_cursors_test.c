@@ -69,7 +69,9 @@ int main(void)
     assert(xf86_cursors_init(&screen, 64, 64, flags));
     xf86CursorInfoPtr info = cfg->cursor_info;
     assert(info && instance.screens[0].cursor == info && info->UseHWCursor && info->UseHWCursorARGB);
-    XddxCursorBits probe_bits = {.width=64,.height=64};
+    /* fx-chromeh6 part 6 (review r1 finding 20): a hotspot off the origin and
+     * unequal on the two axes, so swapped or ignored fields fail */
+    XddxCursorBits probe_bits = {.width=64,.height=64,.xhot=3,.yhot=5};
     struct _CursorStub probe = {.bits=&probe_bits};
     assert(info->UseHWCursor(&screen,&probe) && info->UseHWCursorARGB(&screen,&probe));
     /* fx-chromeh6 part 3: an accepted offer stores the registration's copy
@@ -78,7 +80,8 @@ int main(void)
      * hotspot); the native preflight still retains no X cursor resource. */
     CursorPtr offered = cfg->cursor;
     assert(offered && offered != &probe && offered->bits && offered->bits != &probe_bits &&
-           offered->bits->width == 64 && offered->bits->height == 64 && !offered->bits->xhot && !offered->bits->yhot);
+           offered->bits->width == 64 && offered->bits->height == 64 && offered->bits->xhot == 3 &&
+           offered->bits->yhot == 5);
     probe_bits.width=65;
     assert(!info->UseHWCursor(&screen,&probe) && !info->UseHWCursorARGB(&screen,&probe));
     assert(cfg->cursor == offered && offered->bits->width == 64); /* a refused offer changes nothing */

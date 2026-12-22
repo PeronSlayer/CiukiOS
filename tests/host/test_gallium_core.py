@@ -84,6 +84,63 @@ def check_oracle(oracle, gen):
     print(f'PASS oracle: {same} generated files identical to the meson build (source-root spelling aside)')
 
 
+def control_0007(out, flags):
+    """fx-chromeh6 part 6 (review r1 finding 12, lead decision 5): 0007's
+    level-0 depth branch is the Chrome9 family's TestProxyTexImage only.
+    Control: st_cb_texture.c compiled again with st_TestProxyTexImage (every
+    driver's) taking the branch, as the shared patch of part 4 did, linked
+    into a copy of the module in <out>/control-0007 (build.link_module on
+    the same archives) with gallium_core_test relinked against it; softpipe's
+    16384x16384 GL_DEPTH_COMPONENT24 TexImage proxy then fits (level 0 is
+    exactly SP_MAX_TEXTURE_SIZE, 1 GiB) and test_proxy_depth must fail.
+    Output bounded: the run's last 64 KiB in control-0007/run.log."""
+    import shutil
+    folder = out / 'control-0007'
+    if folder.exists():
+        shutil.rmtree(folder)
+    folder.mkdir(parents=True)
+    rel = 'src/mesa/state_tracker/st_cb_texture.c'
+    shared = gallium.patched('src:' + rel).read_text()
+    old = ('   return test_proxy_teximage(ctx, target, numLevels, level, format,\n'
+           '                              numSamples, width, height, depth, false);\n')
+    assert shared.count(old) == 1, 'control-0007: st_TestProxyTexImage text not found once'
+    source = folder / 'st_cb_texture.c'
+    source.write_text(shared.replace(old, old.replace('false);', 'true);')))
+    cmd = json.loads((out / 'obj/libmesa_gallium/src_mesa_state_tracker_st_cb_texture.c.cmd').read_text())
+    original = Path(cmd[cmd.index('-c') + 1])
+    obj = folder / Path(cmd[cmd.index('-o') + 1]).name
+    cmd[cmd.index('-c') + 1], cmd[cmd.index('-o') + 1] = str(source), str(obj)
+    cmd[cmd.index('-MF') + 1] = str(obj.with_suffix('.d'))
+    cmd[1:1] = ['-iquote', str(original.parent)]
+    subprocess.run(cmd, check=True, timeout=900)
+    libraries = []
+    for archive in gallium.archives(out):
+        if archive.stem == 'libmesa_gallium':
+            copy = folder / archive.name
+            shutil.copyfile(archive, copy)
+            subprocess.run(['ar', 'r', str(copy), str(obj)], check=True, timeout=300)
+            archive = copy
+        libraries.append(archive)
+    module = gallium.link_module(folder, sanitize=True, libraries=libraries)
+    binary = folder / 'gallium_core_test'
+    subprocess.run(['clang', *flags, str(ROOT / 'tests/host/gallium_core_test.c'), str(module),
+                    '-Wl,-rpath,' + str(folder), '-o', str(binary)], check=True, timeout=900)
+    env = dict(os.environ, ASAN_OPTIONS='detect_leaks=0')
+    env.pop('GALLIUM_DRIVER', None)
+    log = folder / 'run.log'
+    with open(log, 'wb') as f:
+        code = subprocess.run([str(binary)], stdout=f, stderr=f, env=env, timeout=600).returncode
+    tail = log.read_bytes()[-65536:].decode(errors='replace')
+    failed = next((line for line in tail.splitlines() if 'test_proxy_depth' in line and 'Assertion' in line), '')
+    if code == 0 or 'width == 0' not in failed or 'PASS proxy depth' in tail:
+        raise SystemExit(f'control-0007: exit {code}, the shared branch did not fail the softpipe check\n'
+                         f'{tail[-4000:]}')
+    print(f'PASS control-0007: with the branch in every driver\'s st_TestProxyTexImage, softpipe fails '
+          f'test_proxy_depth at gallium_core_test.c:{failed.split(".c:", 1)[1].split(":", 1)[0]} '
+          f'({failed[failed.index("Assertion"):][:80]})', flush=True)
+    shutil.rmtree(folder)
+
+
 def main():
     sanitize = '--no-sanitize' not in sys.argv
     check_vendored()
@@ -109,6 +166,10 @@ def main():
     env['ASAN_OPTIONS'] = env.get('ASAN_OPTIONS', 'detect_leaks=1')
     subprocess.run([str(binary)], check=True, env=env)
     print('PASS test_gallium_core' + (' (ASan/UBSan)' if sanitize else ''))
+    if '--control-0007' in sys.argv:
+        if not sanitize:
+            raise SystemExit('--control-0007 needs the sanitizer tier')
+        control_0007(out, flags)
 
 
 if __name__ == '__main__':

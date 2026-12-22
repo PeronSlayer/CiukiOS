@@ -671,6 +671,10 @@ static void owner_nopool(void)
     struct chrome9_owner_stats os;
     owner_stats(&os);
     CHECK(os.active && os.engine_ready && !os.lost && os.cursor_rebinds == 1 && !os.cursor_sf && os.creates == 1);
+    /* fx-chromeh6 part 6: the rebind followed the module's own report of
+     * the cursor's refusal (kernel patch 0007): chrome9_cursor_init's
+     * -EOPNOTSUPP without a pool, which was also the first create's answer */
+    CHECK(os.cursor_refusal == -EOPNOTSUPP && os.first_create_error == -EOPNOTSUPP && !os.create_error);
     CHECK(ioremap_refused >= 2);
     struct accel_cursor cur = { .exact_rgb = true, .foreground_rgb = 0xffffff };
     CHECK_EQ(ops->cursor_set(ops->ctx, &cur), -EOPNOTSUPP);
@@ -685,6 +689,41 @@ static void owner_nopool(void)
     printf("nopool: the platform maps no pool page; the module took upstream's no-pool path, the cursor_sf=1 probe "
            "failed and the owner bound again with cursor_sf=0 (software cursor, local objects refused); draws and "
            "stop as in bind PASS\n");
+}
+
+/* fx-chromeh6 part 6 (review r1 finding 6): a probe error that is not the
+ * cursor's. The platform maps no page of the GART table and the query/PPC
+ * pages at the top of BAR2, so the engine does not come up and upstream's
+ * direct-SF probe stops before the cursor ("direct IGA1 requires a ready SF
+ * engine", chrome9_kms.c chrome9_kms_init). The owner keeps that answer:
+ * one probe, no cursor_sf=0 rebind, no cursor refusal recorded, the claims
+ * released and the owner off for the boot. */
+static const char *refusal(void);
+static void owner_probeerr(void)
+{
+    setup();
+    ioremap_refuse_first = VRAM_BYTES - CHROME9_OWNER_TAIL_RESERVED;
+    ioremap_refuse_end = VRAM_BYTES;
+    CHECK(!owner_start());
+    struct chrome9_owner_stats os;
+    owner_stats(&os);
+    if (verbose) fprintf(stderr, "probeerr: first %d final %d cursor %d decision %s\n", os.first_create_error,
+                         os.create_error, os.cursor_refusal, os.decision);
+    CHECK(!strcmp(os.decision, "create_refused") && os.blocked && !os.active && !os.lost);
+    CHECK(os.first_create_error && os.first_create_error != -EIO && os.create_error == os.first_create_error);
+    CHECK(!os.cursor_refusal && !os.cursor_rebinds && os.cursor_sf);
+    CHECK(os.create_failures == 1 && !os.creates);
+    CHECK(!log_find("cannot initialize opt-in IGA1 cursor"));
+    CHECK(ioremap_refused >= 1);
+    CHECK(!chrome9_owner_port());
+    port = NULL;
+    CHECK_EQ(owned_claims(RS_ACTIVE) + owned_claims(RS_QUARANTINED), 0);
+    no_leaks();
+    CHECK_EQ(ioremap_live, 0);
+    CHECK(!strcmp(refusal(), "session_quarantined"));
+    printf("probeerr: the GART pages unmapped -> the probe's own error %d (not the cursor's): one probe, no "
+           "cursor_sf=0 rebind, no cursor refusal, claims released, the owner off for the boot PASS\n",
+           os.first_create_error);
 }
 
 /* The X server's log (fx-chromeh6 part 4 item 3): the bound DDX's log
@@ -1289,6 +1328,7 @@ int main(int argc, char **argv)
     else if (!strcmp(s, "noedid")) owner_noedid();
     else if (!strcmp(s, "refused")) owner_refused();
     else if (!strcmp(s, "client")) owner_client();
+    else if (!strcmp(s, "probeerr")) owner_probeerr();
     else { fprintf(stderr, "unknown scenario %s\n", s); return 2; }
     CHECK_EQ(M.shadow_live, 0);
     free(M.shadow);

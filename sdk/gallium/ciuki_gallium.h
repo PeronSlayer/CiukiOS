@@ -56,6 +56,12 @@ struct cg_family {
      * schedules each swap as the DRI2 server and the family's DDX do
      * (frontend.c swap_wait). 0: no swap control from this module. */
     int vblank;
+    /* fx-chromeh6 part 6: 1 for VIA Chrome9, whose upstream tree answers a
+     * mutable depth TexImage proxy at level 0 for that level only
+     * (mesa-st-depth-preflight.patch): the frontend installs
+     * st_TestProxyTexImage_depth_level0 (Mesa 21.3.9 core patch 0007) in
+     * each new context. 0: st_TestProxyTexImage as upstream Mesa. */
+    int proxy_depth_level0;
 };
 
 extern const struct cg_family *const cg_families[];

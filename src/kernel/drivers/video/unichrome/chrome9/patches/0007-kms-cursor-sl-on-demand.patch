@@ -38,3 +38,29 @@
  		iosys_map_memset(&kms->cursor_map[i], 0, 0,
  				 CHROME9_CURSOR_BYTES);
  	}
+@@ -1516,6 +1527,10 @@
+ 	return 0;
+ }
+ 
++/* CiukiOS: the port's record of the opt-in cursor's refusal in this
++ * probe (src/kernel/drivers/video/unichrome/chrome9/device.c). */
++void chrome9_port_cursor_refused(int error);
++
+ int chrome9_kms_init(struct chrome9_device *cdev,
+ 		     unsigned long scanout_offset,
+ 		     unsigned long scanout_size, bool fixed_iga1,
+@@ -1588,9 +1603,13 @@
+ 	if (ret)
+ 		return ret;
+ 	ret = chrome9_cursor_init(cdev);
+-	if (ret)
++	if (ret) {
++		/* CiukiOS: the owner binds again with cursor_sf=0 only after
++		 * this refusal (chrome9_port.h chrome9_port_cursor_refusal). */
++		chrome9_port_cursor_refused(ret);
+ 		return dev_err_probe(&cdev->pdev->dev, ret,
+ 				     "cannot initialize opt-in IGA1 cursor\n");
++	}
+ 	if (fixed_iga1) {
+ 		ret = chrome9_hdmi_init(cdev, &cdev->display_pipe.crtc,
+ 					&cdev->display_pipe.encoder);

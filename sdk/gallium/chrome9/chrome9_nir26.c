@@ -8,9 +8,11 @@
  * nir_deref.c:782-848 nir_rematerialize_deref_in_use_blocks;
  * nir_search_helpers.h:594 is_only_used_by_fadd; nir_range_analysis.h:44-76
  * fp_class (answered from 21.3.9 nir_analyze_range); nir.h nir_loop.do_while
- * (kept in a side table); nir_lower_io.c:104-205 nir_add_io_offset (fx-chromeh6
- * part 5, for the ported nir_opt_shrink_vectors).  Compiled with mesa26.h
- * like the driver. */
+ * (kept in a side table, copied by the driver's nir_shader_clone as
+ * nir_clone.c:619 copies the field, part 6); nir_lower_io.c:104-205
+ * nir_add_io_offset (fx-chromeh6 part 5, for the ported
+ * nir_opt_shrink_vectors).  Compiled with mesa26.h like the driver; the
+ * definitions carry chrome9_ names (part 6, review r1 finding 14). */
 #include <assert.h>
 #include <stdalign.h>
 #include <string.h>
@@ -24,7 +26,7 @@
 #include "util/simple_mtx.h"
 
 nir_block *
-nir_cf_node_cf_tree_prev(nir_cf_node *node)
+chrome9_nir_cf_node_cf_tree_prev(nir_cf_node *node)
 {
    if (node->type == nir_cf_node_block)
       return nir_block_cf_tree_prev(nir_cf_node_as_block(node));
@@ -35,7 +37,7 @@ nir_cf_node_cf_tree_prev(nir_cf_node *node)
 }
 
 bool
-nir_block_contains_work(nir_block *block)
+chrome9_nir_block_contains_work(nir_block *block)
 {
    if (!nir_cf_node_is_last(&block->cf_node))
       return true;
@@ -95,7 +97,7 @@ chrome9_nir_instr_can_speculate(nir_instr *instr)
 }
 
 bool
-nir_remove_single_src_phis_block(nir_block *block)
+chrome9_nir_remove_single_src_phis_block(nir_block *block)
 {
    assert(nir_block_num_preds(block) <= 1);
    bool progress = false;
@@ -252,6 +254,58 @@ chrome9_nir_loop_set_do_while(nir_loop *loop)
       ralloc_set_destructor(loop, chrome9_do_while_release);
    }
    simple_mtx_unlock(&chrome9_do_while_lock);
+}
+
+/* 26.2.2 nir_clone.c:619 clone_loop: "nloop->do_while = loop->do_while".
+ * The clone has the source's control-flow tree node for node
+ * (nir_clone.c clone_cf_list), so the marks are copied by walking both
+ * trees together (fx-chromeh6 part 6, review r1 finding 10).  The 21.3.9
+ * core's own clones (nir_opt_loop_unroll's copies of a loop body holding a
+ * nested loop, nir_inline_functions) do not pass through here: a nested
+ * loop copied there loses its mark, and nir_opt_loop may peel the copy
+ * once more, which is a valid rotation that marks the copy again. */
+static void
+chrome9_copy_do_while_cf_list(const struct exec_list *src, struct exec_list *dst)
+{
+   struct exec_node *copy_node = exec_list_get_head(dst);
+
+   foreach_list_typed(nir_cf_node, node, node, src) {
+      nir_cf_node *copy = exec_node_data(nir_cf_node, copy_node, node);
+      assert(!exec_node_is_tail_sentinel(copy_node) && copy->type == node->type);
+      switch (node->type) {
+      case nir_cf_node_if:
+         chrome9_copy_do_while_cf_list(&nir_cf_node_as_if(node)->then_list,
+                                       &nir_cf_node_as_if(copy)->then_list);
+         chrome9_copy_do_while_cf_list(&nir_cf_node_as_if(node)->else_list,
+                                       &nir_cf_node_as_if(copy)->else_list);
+         break;
+      case nir_cf_node_loop:
+         if (chrome9_nir_loop_do_while(nir_cf_node_as_loop(node)))
+            chrome9_nir_loop_set_do_while(nir_cf_node_as_loop(copy));
+         chrome9_copy_do_while_cf_list(&nir_cf_node_as_loop(node)->body,
+                                       &nir_cf_node_as_loop(copy)->body);
+         break;
+      default:
+         break;
+      }
+      copy_node = copy_node->next;
+   }
+}
+
+nir_shader *
+chrome9_nir_shader_clone(void *mem_ctx, const nir_shader *s)
+{
+   nir_shader *clone = (nir_shader_clone)(mem_ctx, s);
+   const struct exec_node *copy_node = exec_list_get_head_const(&clone->functions);
+
+   foreach_list_typed(nir_function, function, node, &s->functions) {
+      const nir_function *copy = exec_node_data(nir_function, copy_node, node);
+      assert(!exec_node_is_tail_sentinel(copy_node) && !function->impl == !copy->impl);
+      if (function->impl)
+         chrome9_copy_do_while_cf_list(&function->impl->body, &copy->impl->body);
+      copy_node = copy_node->next;
+   }
+   return clone;
 }
 
 /* 26.2.2 nir_range_analysis fp classes, answered from 21.3.9
@@ -435,7 +489,7 @@ chrome9_nir_lower_tex_1d(nir_shader *shader)
  * rewritten to the sum.  The offset source is 26.2.2's
  * (nir_get_io_offset_src, mesa26.h). */
 void
-nir_add_io_offset(nir_builder *b, nir_intrinsic_instr *intr,
+chrome9_nir_add_io_offset(nir_builder *b, nir_intrinsic_instr *intr,
                   int offset_diff_bytes)
 {
    unsigned offset_diff = offset_diff_bytes;

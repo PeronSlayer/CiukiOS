@@ -523,6 +523,7 @@
   "src/gallium/auxiliary/nir/nir_draw_helpers.h": "7d178ee0c33a7295003bf8f235960c0a1ca287be65acc517f827b29c62fe5d10",
   "src/gallium/auxiliary/nir/nir_to_tgsi.c": "5d5f7423f0db4626564a94c3ac5e789d9677310595860e0e9ead0a22cf4f8a7d",
   "src/gallium/auxiliary/nir/nir_to_tgsi.h": "56c5dcbc915de15cc29698c2569ecca3454710bd0921532b6724d8e6b1d258d0",
+  "src/gallium/auxiliary/nir/nir_to_tgsi_info.c": "ab487d19beb0ff60551bcebd2baa55e997a48549539521213eb0d8a31a28de08",
   "src/gallium/auxiliary/nir/nir_to_tgsi_info.h": "ed70c0472085bed1d529a55d7419c0fa6d51fbbe5589cffdc9d62599615e222b",
   "src/gallium/auxiliary/nir/tgsi_to_nir.c": "f517542eb6cb5e0cfa064e461546a047b48f3587abe9b6512ac325f47dd76815",
   "src/gallium/auxiliary/nir/tgsi_to_nir.h": "6d4ffcebaacdd16d2c8487c7df77262583bd1762e3e5920a0995509da1998adc",

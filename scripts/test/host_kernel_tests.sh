@@ -492,6 +492,10 @@ host_h1 python3 -B "$root/tests/host/test_chrome9_port.py" --m32
 python3 -B "$root/tests/host/test_chrome9_ddx.py"
 host_h1 python3 -B "$root/tests/host/test_chrome9_ddx.py" --m32
 python3 -B "$root/tests/host/test_chrome9_owner.py"
+# fx-chromeh6 part 6 (review r1 finding 19): the owner under UBSan alone and the UNICHROM.CKM module stage
+# (every import of the staged module in the kernel's export table), as the validation record cites them.
+python3 -B "$root/tests/host/test_chrome9_owner.py" --ubsan
+python3 -B "$root/tests/host/test_chrome9_owner.py" --module-stage
 host_h1 python3 -B "$root/tests/host/test_chrome9_owner.py" --m32
 # fx-chromeh6 part 4: the Mesa 26.2.2 Chrome9 Gallium driver back-ported onto the 21.3.9 core -> the WGL
 # bridge -> the owner's render3d layout/validate/execute -> the Chrome9 module -> VX900 model, all sanitized

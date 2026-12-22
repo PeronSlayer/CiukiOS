@@ -1,0 +1,92 @@
+fx-chromeh6 part 6 (review r1 finding 11, lead decision 4): the Mesa 21.3.9
+nir_opt_if.c compiled a second time, into libchrome9 only, as
+chrome9_nir_opt_if: the transforms of Mesa 26.2.2's nir_opt_if, without the
+loop terminator and last-continue rewrites 26.2.2 moved to nir_opt_loop.
+Every hunk is listed in third_party/via-chrome9-f27a5925/PATCHES.md
+"fx-chromeh6 part 6".
+
+--- a/src/compiler/nir/nir_opt_if.c
++++ b/src/compiler/nir/nir_opt_if.c
+@@ -27,6 +27,19 @@
+ #include "nir_control_flow.h"
+ #include "nir_loop_analyze.h"
+ 
++/* CiukiOS fx-chromeh6 part 6 (review r1 finding 11): this copy of 21.3.9's
++ * nir_opt_if is compiled into libchrome9 only (sdk/gallium/build.py
++ * CHROME9_NIR21) as chrome9_nir_opt_if, the pass the Chrome9 driver's
++ * nir_opt_if(nir, 0) (chrome9_tcl.c tcl_optimize) names through
++ * sdk/gallium/chrome9/mesa26.h.  It runs the transforms of Mesa 26.2.2's
++ * nir_opt_if (src/compiler/nir/nir_opt_if.c:1445-1600: the safe list, if
++ * merge and simplification, bcsel of phi, the initial-if peel) and not the
++ * loop terminator and last-continue rewrites, which 26.2.2 moved to
++ * nir_opt_loop (nir_opt_loop.c:122 opt_loop_terminator, :209
++ * opt_loop_last_block) and the driver's TCL pipeline does not run.  The 21.3.9
++ * core keeps its own nir_opt_if for every other caller. */
++bool chrome9_nir_opt_if(nir_shader *shader, unsigned options);
++
+ static nir_ssa_def *clone_alu_and_replace_src_defs(nir_builder *b,
+                                                    const nir_alu_instr *alu,
+                                                    nir_ssa_def **src_defs);
+@@ -720,7 +733,7 @@
+           exec_list_is_empty(&block->instr_list);
+ }
+ 
+-static bool
++static UNUSED bool
+ nir_block_ends_in_continue(nir_block *block)
+ {
+    if (exec_list_is_empty(&block->instr_list))
+@@ -770,7 +783,7 @@
+  * is ever enabled we should consider removing the aggressive_last_continue
+  * param.
+  */
+-static bool
++static UNUSED bool
+ opt_if_loop_last_continue(nir_loop *loop, bool aggressive_last_continue)
+ {
+    nir_if *nif = NULL;
+@@ -951,7 +964,7 @@
+  *     }
+  *     ... then block instructions ...
+  */
+-static bool
++static UNUSED bool
+ opt_if_loop_terminator(nir_if *nif)
+ {
+    nir_block *break_blk = NULL;
+@@ -1419,7 +1432,7 @@
+                                     aggressive_last_continue);
+          progress |= opt_if_cf_list(b, &nif->else_list,
+                                     aggressive_last_continue);
+-         progress |= opt_if_loop_terminator(nif);
++         /* CiukiOS: 26.2.2's list has no loop terminator rewrite. */
+          progress |= opt_if_merge(nif);
+          progress |= opt_if_simplification(b, nif);
+          break;
+@@ -1430,8 +1443,7 @@
+          progress |= opt_if_cf_list(b, &loop->body,
+                                     aggressive_last_continue);
+          progress |= opt_simplify_bcsel_of_phi(b, loop);
+-         progress |= opt_if_loop_last_continue(loop,
+-                                               aggressive_last_continue);
++         /* CiukiOS: 26.2.2's list has no last-continue rewrite. */
+          break;
+       }
+ 
+@@ -1513,8 +1525,15 @@
+ }
+ 
+ bool
+-nir_opt_if(nir_shader *shader, bool aggressive_last_continue)
++chrome9_nir_opt_if(nir_shader *shader, unsigned options)
+ {
++   /* CiukiOS: 26.2.2's options select opt_if_phi_is_condition
++    * (nir_opt_if_optimize_phi_true_false) and keep 64-bit phis out of
++    * opt_split_alu_of_phi (nir_opt_if_avoid_64bit_phis); 21.3.9 has neither
++    * and the driver passes 0. */
++   assert(options == 0);
++   (void)options;
++   const bool aggressive_last_continue = false;
+    bool progress = false;
+ 
+    nir_foreach_function(function, shader) {

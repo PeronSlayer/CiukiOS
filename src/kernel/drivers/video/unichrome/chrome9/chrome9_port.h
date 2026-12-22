@@ -124,6 +124,14 @@ int chrome9_port_param_get(const char *name, char *buffer, size_t bytes);
  * -EBUSY: another module bound; the probe's own error otherwise (-EIO: the
  * probe was unwound by a BUG or hung wait; the device stays quarantined). */
 int chrome9_port_create(const struct chrome9_port_io *, const struct chrome9_port_config *, struct chrome9_port **);
+/* fx-chromeh6 part 6 (review r1 finding 6): the error chrome9_cursor_init
+ * returned in the probe of the last chrome9_port_create (kernel patch 0007:
+ * chrome9_kms_init reports it through chrome9_port_cursor_refused before its
+ * "cannot initialize opt-in IGA1 cursor"); 0 when that probe did not refuse
+ * the cursor (another error, no probe, or a bound module). The owner binds
+ * again with cursor_sf=0 for this refusal only. */
+int chrome9_port_cursor_refusal(void);
+void chrome9_port_cursor_refused(int error);
 /* 0: unbound and unloaded. -EBUSY: a client is open. -EIO: the module is
  * retained (quarantined device, or upstream's reboot-scoped hold). */
 int chrome9_port_destroy(struct chrome9_port *);
