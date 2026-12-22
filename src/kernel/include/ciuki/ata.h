@@ -142,6 +142,12 @@ struct ata_device {
     uint8_t last_sense_bytes;
     uint32_t passthrough_refused[8];
     uint32_t passthrough_admin[8];
+    /* fx-gtaload review r3: a process disabled media change notification
+     * on this unit (IOCTL_STORAGE_MCN_CONTROL, media_cd.c, written under
+     * cd_removal_mutex). The optical poll then skips the slot, so a mount
+     * check probes the unit again (TEST UNIT READY) instead of trusting the
+     * published state, as NT CDFS CdVerifyVcb does on every create. */
+    volatile bool mcn_off;
 };
 
 /* Pinned until reboot/quiescence; no allocation or work in the IRQ handler.

@@ -1716,10 +1716,16 @@ int atapi_start(struct ata_device *d)
 }
 /* The optical service and command sense publish changes. Checking an
  * existing mount (including both sides of a cache hit) must never issue
- * TUR or wait for the channel. Explicit readiness still probes the unit. */
+ * TUR or wait for the channel. Explicit readiness still probes the unit.
+ * Exception: while a process disables media change notification the poll
+ * skips the slot, so the check is the base's TEST UNIT READY (NT CDFS
+ * CdVerifyVcb, filesys/cdfs/verfysup.c, pings removable media on every
+ * create); a swapped disc then fails the next check instead of serving
+ * the old disc's cached data. */
 static int atapi_check_block(struct blkdev *b)
 {
     struct ata_device *d=b->ctx;
+    if (d->mcn_off) return atapi_ready(d);
     return !b->quarantined && b->capacity && d->media==ATAPI_READY ? 0 : -FS_EIO;
 }
 /* IDENTIFY PACKET DEVICE (A1h) data in, nIEN polled (discovery and the

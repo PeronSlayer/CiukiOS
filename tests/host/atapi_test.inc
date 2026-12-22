@@ -1060,6 +1060,43 @@ static void test_optical_headers(void)
         CHECK(f.data_blocks==before+blocks[i]);
     }
     for (unsigned i=0;i<5;i++) CHECK(!vfs_close(&optical_handles,streams[i]));
+    /* fx-gtaload review r3 Low 1: while a program disables media change
+     * notification (IOCTL_STORAGE_MCN_CONTROL) the poll skips the slot and
+     * issues nothing, so the mount check is the base's TEST UNIT READY: a
+     * disc swapped behind the drive fails the next cached read and advances
+     * the generation instead of serving the old disc's data (NT CDFS
+     * CdVerifyVcb). Re-enabled notification restores passive warm hits.
+     * Without the check (published state only) the read returns the old
+     * disc's bytes and the generation stays. */
+    CHECK(media_cd_file_devctl && media_cd_description_close);
+    if (media_cd_file_devctl && media_cd_description_close) {
+        struct file_description mcn={0};
+        struct ciuki_media_cd_tray r={.version=1,.size=sizeof(r),.slot=1,.action=1};
+        h=vfs_open(&optical_handles,"D:/F00.WAV",VFS_READ,VFS_DENY_NONE,0);
+        CHECK(h>=0 && !vfs_read(&optical_handles,h,sector,4,&done) && done==4 && packet_be32(sector)==32);
+        memcpy(cd_user+256,&r,sizeof(r));
+        CHECK(!media_cd_file_devctl(&mcn,&optical_store,MEDIA_CD_MCN,CD_USER_BASE+256,sizeof(r)) && d->mcn_off);
+        uint32_t generation=d->block.media_generation;
+        f.attentions=1; issued=f.packets;
+        optical_service(&optical_store,10000); optical_service(&optical_store,20000);
+        CHECK(f.packets==issued && f.attentions==1);
+        int e=vfs_read(&optical_handles,h,sector,4,&done); /* bytes 4-7: a cache hit */
+        printf("optical mcn swap: read=%d generation=%u->%u packets=%u\n",
+               e,generation,d->block.media_generation,f.packets-issued);
+        CHECK(e==-FS_EIO && d->block.media_generation!=generation && !f.attentions);
+        vfs_close(&optical_handles,h);
+        media_cd_description_close(&mcn); CHECK(!d->mcn_off);
+        /* The next poll publishes the new disc; its warm hits issue no TUR. */
+        optical_service(&optical_store,30000); optical_service(&optical_store,40000);
+        CHECK(optical_store.optical[1].mounted);
+        h=vfs_open(&optical_handles,"D:/F01.WAV",VFS_READ,VFS_DENY_NONE,0);
+        CHECK(h>=0 && !vfs_read(&optical_handles,h,sector,4,&done) && done==4 && packet_be32(sector)==80);
+        unsigned tur=tur_checked; issued=f.packets;
+        CHECK(!vfs_seek(&optical_handles,h,0,VFS_SEEK_SET,&pos));
+        CHECK(!vfs_read(&optical_handles,h,sector,4,&done) && done==4 && packet_be32(sector)==80);
+        CHECK(f.packets==issued && tur_checked==tur);
+        CHECK(!vfs_close(&optical_handles,h));
+    }
     vfs_table_destroy(&optical_handles); storage_destroy(&optical_store);
     /* A fresh binding on this channel inherits no overdue poll. */
     CHECK(!storage_setup(&optical_store,2u<<20));

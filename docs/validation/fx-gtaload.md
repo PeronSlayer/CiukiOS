@@ -26,7 +26,12 @@ binding has no deadline yet. Its first readiness check can take the same
 path at late boot but must leave `poll_forced` unchanged. Completion
 still depends on the channel and device. Cached bytes can reflect the last
 observed medium until a change is detected. There is no periodic GET EVENT
-STATUS NOTIFICATION.
+STATUS NOTIFICATION. While a process disables media change notification
+(`IOCTL_STORAGE_MCN_CONTROL`) the poll skips the slot, so the mount check
+is the base's TUR again (`ata_device.mcn_off`), as NT CDFS
+[`CdVerifyVcb`](https://github.com/microsoft/Windows-driver-samples/blob/main/filesys/cdfs/verfysup.c)
+checks removable media on every create; a swapped disc fails the next VFS
+operation instead of serving the old disc's cached data.
 The [CD-ROM speed ioctl](https://github.com/torvalds/linux/blob/v6.12/drivers/cdrom/cdrom.c)
 is explicit. No speed or spindle policy change is needed. Ciuki admits
 caller-supplied SET CD SPEED and restores requested streaming settings
@@ -57,7 +62,12 @@ each fetch 2, 0 and 8 new sectors on consecutive 2 KiB reads. A fifth
 reader evicts the least recently used prediction. With the channel queue
 continuously occupied, the polls at 1,000 and 1,900 ms defer and the turn
 at 2,000 ms issues one TUR. A new binding serviced first at 5,000 ms
-issues one TUR without increasing the channel's forced count.
+issues one TUR without increasing the channel's forced count. With media
+change notification disabled and a disc swapped behind the drive, the
+poll issues no packet and the next cached read returns EIO and advances
+the generation (without the check it returns the old disc's bytes); once
+notification is re-enabled, the next poll mounts the new disc and its warm
+hits issue no TUR.
 
 The same fixture measures READ(10) on three separate 1 MiB extents.
 Counts below are commands / 2 KiB blocks.
