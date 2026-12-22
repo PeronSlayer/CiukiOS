@@ -78,6 +78,12 @@ struct cm_display {
      * as upstream creates one on a render node. 0: no device requests at
      * all (every ioctl answers EACCES). */
     uint32_t render;
+    /* fx-chromefin part 16 (review r7 finding 4), optional (NULL: never),
+     * last as registry: nonzero while the device discards its lease-bound
+     * requests (sdk/mesa/device.c: the kernel retired its client, or the
+     * lease is paused). A request answered 0 while this is nonzero did not
+     * reach the kernel; the family asks after the request. */
+    int (*lost)(void *opaque);
 };
 void cm_platform_initialize(void);
 void cm_platform_shutdown(void);

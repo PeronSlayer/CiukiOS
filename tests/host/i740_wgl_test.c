@@ -18,7 +18,8 @@
  *                  single-buffered window context presents its front plane on SwapBuffers
  *   window-first   the same for a process whose FIRST context is the window (the QUERY of the window's size names 19)
  *   recovery       fx-chromefin part 15: the lease's client retired by a recovery stop, the same lease reopened, the
- *                  kept texture's frame drawn again pixel for pixel and a new texture shown */
+ *                  kept texture's frame drawn again pixel for pixel and a new texture shown
+ *   pause          fx-chromefin part 16: a paused lease resumed on its own session with a stream pending, three times */
 #include "sdk/win32/opengl32/internal.h"
 #include "sdk/win32/opengl32/mesa.h"
 #undef NDEBUG
@@ -394,6 +395,106 @@ static void recovery_scenario(void)
            n->opens - opens + 1);
 }
 
+/* fx-chromefin part 16 (review r7 finding 1): a paused lease resumes on the session it kept. The display composes over
+ * the lease: the kernel answers EAGAIN to one PRESENT (display_present.c admission), the device pauses
+ * (sdk/mesa/device.c exchange) and the desktop reuses the AGP texture memory (0xa5). The next frame clears to another
+ * colour and draws the kept texture's quad, both pending in the program's stream, then a texture created now: its
+ * upload is the next lease-bound request and resumes the device (AGES, the replay of the touched granules, the
+ * family's rebound only: i740_context_lost, registers and buffers sent again). The pending clear and quad still go
+ * with the stream: the resumed frame equals the same frame drawn again afterwards pixel for pixel, the kept texture
+ * stays resident (nothing uploaded again), the session is the same (no OPEN, no rebound record). With the split
+ * reverted (i740_dri.c reopened's i740_session_lost run on a resume) the resume drops the pending stream: the
+ * resumed frame shows the previous frame's clear colour. */
+static void pause_frame(HDC dc, float level, GLuint left, GLuint right)
+{
+    w32_glViewport(0, 0, SCREEN_W, SCREEN_H);
+    w32_glClearColor(0.5f * level, 0.0f, 0.5f * level, 0);   /* purple: none of the textures' red, green, blue */
+    w32_glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    w32_glDisable(GL_DEPTH_TEST);
+    w32_glMatrixMode(GL_PROJECTION);
+    w32_glLoadIdentity();
+    w32_glOrtho(0.0, SCREEN_W, 0.0, SCREEN_H, -1.0, 1.0);
+    w32_glMatrixMode(GL_MODELVIEW);
+    w32_glLoadIdentity();
+    w32_glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    w32_glEnable(GL_TEXTURE_2D);
+    for (unsigned q = 0; q < 2; ++q) {
+        float x0 = q ? 320.0f : 64.0f, x1 = q ? 576.0f : 320.0f;
+        w32_glBindTexture(GL_TEXTURE_2D, q ? right : left);
+        w32_glBegin(GL_QUADS);
+        w32_glTexCoord2f(0, 0); w32_glVertex3f(x0, 48, 0);
+        w32_glTexCoord2f(1, 0); w32_glVertex3f(x1, 48, 0);
+        w32_glTexCoord2f(1, 1); w32_glVertex3f(x1, 432, 0);
+        w32_glTexCoord2f(0, 1); w32_glVertex3f(x0, 432, 0);
+        w32_glEnd();
+    }
+    w32_glDisable(GL_TEXTURE_2D);
+    assert(w32_glGetError() == GL_NO_ERROR);
+    (void)w32_gl_swap(dc);
+}
+static void pause_scenario(void)
+{
+    static uint16_t resumed[SCREEN_W * SCREEN_H];
+    HDC dc = make_dc(pixels, SCREEN_W, SCREEN_H, 1);
+    HGLRC rc = wglCreateContext(dc);
+    assert(rc && wglMakeCurrent(dc, rc) && gl_current()->mesa_private && !gl_current()->mesa_window);
+    expect_module();
+    const struct i740_wgl_counters *n = i740_wgl_counters();
+    assert(i740_wgl_session() == 1 && n->opens == 1);
+    GLuint kept = recovery_texture(1);
+    for (unsigned f = 0; f < 2; ++f) pause_frame(dc, 0.25f, kept, kept);
+    expect_clean();
+    unsigned opens = n->opens, closes = n->closes, lost = lost_records, rebound = rebound_records;
+    for (unsigned cycle = 0; cycle < 3; ++cycle) {
+        float before = 0.25f + 0.25f * (float)cycle, after = before + 0.25f;
+        pause_frame(dc, before, kept, kept);
+        uint16_t old_clear = i740_wgl_screen(4, 4);
+        /* The display composes: one PRESENT answered EAGAIN, the covered AGP memory reused. */
+        unsigned pauses = n->pauses, ages = n->ages, presents = n->presents;
+        i740_wgl_pause(CIUKI_DRM_PRESENT);
+        pause_frame(dc, before, kept, kept);
+        assert(n->pauses == pauses + 1 && n->presents == presents && n->ages == ages);
+        memset(i740_wgl_agp(), 0xa5, i740_wgl_agp_bytes());
+        i740_wgl_fill_screen(0xa5a5u);
+        /* The clear and the kept quad wait in the stream; the new texture's upload resumes the device. */
+        GLuint fresh = recovery_texture(0);
+        pause_frame(dc, after, kept, fresh);
+        expect_clean();
+        assert(n->ages == ages + 1 && n->presents == presents + 1 && n->opens == opens && n->closes == closes);
+        for (unsigned y = 0; y < SCREEN_H; ++y)
+            for (unsigned x = 0; x < SCREEN_W; ++x) resumed[y * SCREEN_W + x] = i740_wgl_screen(x, y);
+        /* The same frame again, nothing composing: equal pixel for pixel, nothing uploaded. */
+        unsigned transfers = n->transfers;
+        i740_wgl_fill_screen(0xa5a5u);
+        pause_frame(dc, after, kept, fresh);
+        expect_clean();
+        assert(n->presents == presents + 2 && n->transfers == transfers);
+        unsigned differ = 0;
+        for (unsigned y = 0; y < SCREEN_H; ++y)
+            for (unsigned x = 0; x < SCREEN_W; ++x)
+                if (i740_wgl_screen(x, y) != resumed[y * SCREEN_W + x] && !differ++)
+                    fprintf(stderr, "part 16 i740 pause cycle %u: screen %u,%u = %04x, resumed frame %04x\n", cycle, x, y,
+                            i740_wgl_screen(x, y), resumed[y * SCREEN_W + x]);
+        assert(!differ);
+        uint16_t clear = resumed[4 * SCREEN_W + 4], a = resumed[60 * SCREEN_W + 70], b = resumed[60 * SCREEN_W + 70 + 32];
+        uint16_t blue = resumed[60 * SCREEN_W + 400];
+        if (clear == old_clear || a == clear || b == clear || a == b || blue == a || blue == b || blue == clear)
+            fprintf(stderr, "part 16 i740 pause cycle %u: clear %04x (before the pause %04x) checker %04x/%04x new %04x\n",
+                    cycle, clear, old_clear, a, b, blue);
+        assert(clear != old_clear && clear != 0xa5a5u && a != clear && b != clear && a != b && blue != a && blue != b &&
+               blue != clear && a != 0xa5a5u && b != 0xa5a5u && blue != 0xa5a5u);
+        w32_glDeleteTextures(1, &fresh);
+    }
+    assert(n->opens == opens && n->closes == closes && lost_records == lost && rebound_records == rebound);
+    assert(i740_wgl_session() == 1);
+    w32_glDeleteTextures(1, &kept);
+    assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc) && !i740_wgl_session() && n->closes == closes + 1 && DeleteDC(dc));
+    counters("the pause case");
+    printf("wgl: i740 pause: resumed three times on the session it kept (no OPEN, no rebound record), the clear and the "
+           "kept quad pending in the stream at the resume shown, each resumed frame equal to the same frame drawn again, "
+           "nothing uploaded again\n");
+}
+
 int main(int argc, char **argv)
 {
     setbuf(stdout, NULL);
@@ -431,6 +532,8 @@ int main(int argc, char **argv)
         window_scenario(!strcmp(s, "window-first"));
     } else if (!strcmp(s, "recovery")) {
         recovery_scenario();   /* fx-chromefin part 15 */
+    } else if (!strcmp(s, "pause")) {
+        pause_scenario();   /* fx-chromefin part 16 */
     } else {
         fprintf(stderr, "unknown scenario %s\n", s);
         return 2;

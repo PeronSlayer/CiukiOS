@@ -1394,3 +1394,16 @@ stay mapped to zeroed pages (8 KiB per map) until unmap or exit, as Linux
 v6.1.100 `ttm_bo_vm_dummy_page` and `drm_vm_shm_close` do; recorded in
 `docs/design/openchrome-ddx-port.md` and `docs/design/via-drm-complete.md`.
 UPSTREAM `chromefin_part15_decisions` lists the tests.
+
+## Part 16 review r7: two hooks, the replay, the refused tuple, queued UNMAPs
+
+No upstream compilation view changes. The lost-device layer outside the DDX
+changes (`docs/design/openchrome-ddx-port.md` Part 16):
+`cm_driver.reopened` runs only on a new kernel client, `rebound` on a resume
+and after `reopened` (UniChrome's eviction, Savage's swap event and i740's
+pending stream moved to `reopened`); a replay the kernel refuses after a
+reopen leaves the device lost; a tuple whose reopen answered another layout
+is refused without requests; the UniChrome loader queues the SAREA UNMAP of
+a context destroyed while lost; `via_mem_free` frees only the caller's own
+blocks (`third_party/linux-dri1-drm/via/PATCHES.md`). UPSTREAM
+`chromefin_part16_review` lists the sources and tests.

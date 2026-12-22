@@ -2288,8 +2288,8 @@ map a zeroed page into a buffer object's vma once the device is unplugged
 `VIA_MEM_SYSTEM` (`via_tex.c:215-283`, the object `VIA_MEM_MIXED` in
 `viaSwapOutWork`, `:352-421`) and swaps them back with a new allocation
 (`viaSwapInTexObject`, `:308-321`; `via_fb.c:115-178`); the vendored Linux
-VIA DRM allocates texture memory per file (`via_dri1.c:2725-2820`) and frees
-it at the file's close (`via_reclaim_buffers_locked`, `:2821`).
+VIA DRM allocates texture memory per file (`via_dri1.c:2725-2843`) and frees
+it at the file's close (`via_reclaim_buffers_locked`, `:2844`; `:2821` before the Part 16 hunk).
 
 Resident release (review r6 finding 1). `ddx.c` `stop_home` is the
 stop-task predicate of `uc_ddx_xvmc_close` and `via_platform.c` `stop_idle`:
@@ -2415,3 +2415,71 @@ Open items outside this lane (decisions 4 and 5): the 16 bpp resident band
 and XvMC `CREATE_SURFACE` after a band claim are pre-existing behaviours of
 the resident heap; their causes are recorded in the Part 15 report, and
 nothing changes here.
+
+## Part 16: review r7 (2026-12-22)
+
+Two hooks (finding 1). `cm_driver.rebound` used to run both when a paused
+lease resumed on the client it kept (`sdk/mesa/device.c` `resume`) and after
+a reopen on a new kernel client (`cm_device_follow`). The UniChrome eviction
+belongs only to the second: on a resume the client's ALLOCMEM ranges stay
+valid, and evicting them leaked each block (no FREEMEM) and allocated it
+again at the next validation. `cm_driver.reopened` (last field, optional) now
+runs only after a reopen, before `rebound`; `rebound` runs on both. Audit:
+
+| Family | `reopened` (a new kernel client) | `rebound` (resume and reopen) |
+| --- | --- | --- |
+| UniChrome | the eviction (card textures to system copies as upstream `viaSwapOutWork`), then the queued SAREA UNMAPs | nothing to drop; non-NULL is the capability flag |
+| Savage | `lastSwap=0`: the new client's event counter restarts (`s3savage/mesa_drm.c`), Mesa 7.11.2 `savageSwapBuffers` would wait for an event the new client never issued | `cost.error=0`, `ctxOwner=0`, lock word 0 (the state goes again) |
+| i740 | `i740_session_lost`: the old session's pending stream is dropped | `i740_context_lost`: registers and buffers go again with the next stream |
+| i810, SiS 315 | none: everything `rebound` does holds on a resume as on a reopen | unchanged |
+
+Each family's test gains a pause case: the kernel answers EAGAIN to one
+lease-bound request (the display composing), the covered texture memory is
+wiped, and the device resumes on its own client three times with no OPEN and
+no rebound record, its kept texture written back by the replay and not
+allocated or uploaded again. UniChrome draws a frame with no texture before
+the kept one, so the texture is validated again: with the eviction it swaps
+in through a new ALLOCMEM. Savage asserts that the swap after the resume
+waits for the event emitted before the pause. i740 resumes inside a frame
+whose clear and first quad are pending in the stream: the resumed frame
+equals the same frame drawn again. i810 and SiS 315 have no `reopened`, so
+their pause cases guard the resume path but cannot fail with the split
+reverted.
+
+A replay after a reopen (finding 2). `cm_device_follow` counts `rebinds` and
+calls the hooks only after the replay. A replay the kernel refuses (its CPU
+transfer deadline, an engine fault, a dropped qualification) or that finds
+the client retired again leaves the device lost. Nothing reaches the
+half-restored client, and the next present closes it, opens again and calls
+the hooks once (UniChrome and i810 tests, each of the three errors).
+Kernel side: `via_mem_free` frees only a block on the caller's own owner list
+(`third_party/linux-dri1-drm/via/PATCHES.md`). Linux records the owner but
+never checks it (v6.1.100 `via_dri1.c`, v5.19 and v2.6.39 `via_mm.c`). The
+check is a CiukiOS fix: through the whole module, a file's FREEMEM of another
+file's block answers EINVAL (`via_drm_module_test.c`). The PIO port's
+`uc_mesa_destroy` now passes its own file. Client ALLOCMEM/FREEMEM go to each
+client's private manager (`mesa_drm.c`, through `via_drm/module.c`
+`pio_wire`), so a client's stale index after a reopen could only name its
+own new blocks, not the DDX's: review r7's shared-id premise does not hold
+for production. The device's manager, which holds the DDX's BOs, is reached
+only through the master file (`via_drm/ddx.c`, `uc_via_native_ioctl`); the
+check guards that boundary for any other file.
+
+A refused layout on the device's own tuple (finding 3). After the reopen
+answered another layout once, the tuple is recorded as refused and every
+later present answers -1 with no kernel request, as for another lease.
+
+The SAREA view of a context destroyed while lost (finding 4). Its UNMAP
+cannot travel while the device discards requests. The loader keeps it in a
+process-wide queue. The queue is flushed through the next device's client
+(the next context's creation, since opengl32 closes the device with its last
+context), a reopen, or a device's final close while its client lives
+(`cm_driver.retire`); the dead-view branch of `drm_shared_map_control`
+accepts it. The UniChrome test now runs the production `drm/shared_map.c`
+(`tests/host/drm_shared_map_host.c` maps memfd pages at 32-bit host
+addresses) through the lost-device cycle: the lock word through the view,
+the revocation to zero pages, the lost and reopened loader's writes kept off
+the module's SAREA, the queued UNMAP, and records and views back to baseline
+(a record's zero pages are freed with it; LeakSanitizer is on). A view whose
+device stays lost and whose process never opens another client is freed at
+exit, as before.

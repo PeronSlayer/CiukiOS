@@ -88,10 +88,12 @@ balanced backing. The original source remains visible in each `#else`.
 | 1268–1270 | `#ifdef CIUKI_VIA_FIXES` | `via_check_header1`: refuse a header1 pair truncated after its register word. |
 | 1289–1292 | `#ifdef CIUKI_VIA_FIXES` | `via_parse_header1`: same bound in the parser. |
 | 1372 | none | `via_check_vheader6`: bound the count before multiplying (`data > (buf_end - buf) / 2`), no wrapped `data << 1`. |
-| 1558, 2646–2647 | `#ifndef CIUKI_VIA_DRM_PORT` | DMA blit, IRQ, futex, AGP init excluded from the PIO port only. |
-| 2666, 2702–2703 | `#ifndef CIUKI_VIA_DRM_PORT` | `via_final_context`, `via_lastclose` excluded from the PIO port only. |
-| 2800, 3206–3207 | `#ifndef CIUKI_VIA_DRM_PORT` | Reclaim, map init, driver load, AGP ring excluded from the PIO port only. |
-| 3231, 3696–3697 | `#ifndef CIUKI_VIA_DRM_PORT` | PCI ioctl wrapper, ioctl table, `drm_driver`, PCI registration excluded from the PIO port only. |
+| 1558, 2666–2667 | `#ifndef CIUKI_VIA_DRM_PORT` | DMA blit, IRQ, futex, AGP init excluded from the PIO port only. |
+| 1568–1573, 1576, 1589–1593, 1595, 1655–1660, 1662 | `#ifdef CIUKI_VIA_FIXES` / `#else` | fx-chromeops: the DMA blit descriptor-page bounds described above (`via_unmap_blit_from_device`, `via_map_blit_for_device`). |
+| 2686, 2723–2724 | `#ifndef CIUKI_VIA_DRM_PORT` | `via_final_context`, `via_lastclose` excluded from the PIO port only. |
+| 2807–2829 | `#ifdef CIUKI_VIA_FIXES` | fx-chromefin part 16: `via_mem_free` frees only a block on the caller's own owner list (`via_mem_alloc` puts it on `file_priv->driver_priv`'s `obj_list`); another file's index answers `-EINVAL`, as an unknown index. Upstream v6.1.100 (and `via_mm.c` up to its removal) records the owner but frees any index; `idr_alloc` hands out the lowest free id again, so a stale index names the next block. Both builds: the whole module (in production only the DDX's master file reaches `via_ioctls[]`; client ALLOCMEM/FREEMEM go to the PIO port through `pio_wire`) and the PIO port, whose `uc_mesa_destroy` now passes its own file instead of NULL. |
+| 2843, 3249–3250 | `#ifndef CIUKI_VIA_DRM_PORT` | Reclaim, map init, driver load, AGP ring excluded from the PIO port only. |
+| 3274, 3739–3740 | `#ifndef CIUKI_VIA_DRM_PORT` | PCI ioctl wrapper, ioctl table, `drm_driver`, PCI registration excluded from the PIO port only. |
 
 The `CIUKI_VIA_FIXES` hunks were `CIUKI_VIA_DRM_PORT` hunks in
 fx-mesaunichrome; fx-viadrm only renamed their guard so the whole module
@@ -125,6 +127,17 @@ behaviour, reproduced faithfully and recorded in
   Only the master can do it; the owner runs it once per device.
 - `via_free_sg_info` unpins all `num_pages` entries after a partial pin (the
   never-pinned entries are NULL and skipped by the service header).
+- fx-chromefin part 16 (recorded, not changed): `via_reclaim_buffers_locked`
+  frees a closing file's blocks (`list_del`, `drm_mm_remove_node`, `kfree`)
+  without `idr_remove`, so `object_idr` keeps pointers to freed blocks until
+  `via_lastclose` destroys the idr. Upstream, a later `FREEMEM` of such an
+  index finds the freed block (`idr_find`) and writes it (`list_del`). With
+  the part 16 owner check the stale pointer is only compared with the
+  caller's live entries (no read of the freed block) and the request answers
+  `-EINVAL`, unless the allocator gave the same memory to a new block on the
+  caller's own list. Those ids are never reused (`idr_alloc` sees them in
+  use). Removing them in the reclaim (`idr_remove`) deviates from upstream: a
+  decision for the lead.
 
 ## fx-chromeops native IRQ and completed-DMA boundary
 

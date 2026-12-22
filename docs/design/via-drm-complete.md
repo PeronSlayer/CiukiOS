@@ -396,7 +396,13 @@ area. The record and its pages live until the view's last reference (the
 process's UNMAP through a later record of the same service, or its exit), as
 Linux v6.1.100 `ttm_bo_vm_dummy_page` (`ttm_bo_vm.c:289-338`) and
 `drm_vm_shm_close` (`drm_vm.c:230-283`) do. Aliases still keep close busy.
-Details: `openchrome-ddx-port.md`, Parts 14 and 15.
+Since Part 16 the UNMAP of a context destroyed while its device was lost is
+queued by the loader and sent through the process's next live client (the
+next context's device, a reopen, or a device's final close while its client
+lives); a process that opens no other client keeps those views (8 KiB each,
+one per such destroy) until it exits. `via_mem_free` (both builds) frees
+only a block on the caller's own owner list; Linux records that list but
+never checks it. Details: `openchrome-ddx-port.md`, Parts 14 to 16.
 
 The mapped DRI hardware-lock word spans several Mesa ioctls. The copied
 ioctl entry saves and restores that word while enforcing its own file and

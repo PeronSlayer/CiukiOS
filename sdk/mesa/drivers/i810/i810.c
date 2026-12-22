@@ -230,11 +230,14 @@ static int share(void *a,void *b) {
     return 1;
 }
 extern int cm_i810_wire_control(void *,cm_exchange,unsigned,void *,size_t);
-/* q3vid: reopened on the program's next lease (sdk/mesa/device.c
- * cm_device_follow). Textures reach the device through display.upload
+/* q3vid: admitted again (sdk/mesa/device.c): a paused lease resumed on the
+ * client it kept, or reopened on the program's next lease
+ * (cm_device_follow). Textures reach the device through display.upload
  * (cm_i810_texture) and were written again from the RAM image; the SAREA
  * dispatch ages are copied from each kernel answer, so they follow the new
- * device. The next submission's contended lock re-emits the state. */
+ * device. The next submission's contended lock re-emits the state.
+ * fx-chromefin part 16 (review r7 finding 1): all of it holds for a resume
+ * as for a reopen; nothing belongs to a new client only (no reopened). */
 static void rebound(void *device) {
     for(unsigned i=0;i<16;i++) {
         struct loader *c=slots[i];

@@ -31,6 +31,9 @@ static struct {
     unsigned token,generation,initializes,presents,reads,selected_plane;
     int no_lease,retire_error;
     unsigned char *texture;
+    unsigned pause_controls,replay_errors; /* fx-chromefin part 16 */
+    unsigned client_closes; /* fx-chromefin part 16: kernel client closes (i810/mesa_drm.c close calls the guards once) */
+    int arm_replay_error,transfer_error;
 } model;
 static const struct ciuki_w32_compat empty_compat;
 const struct ciuki_w32_compat *w32_shim_current(void) {return &empty_compat;}
@@ -52,10 +55,14 @@ int32_t gl_host_display_frame(struct ciuki_w32_display_args *a,const void *p) {(
 static bool qualified(void *ctx,uint32_t generation) {return ((struct i8103d_device *)ctx)->qualified && generation==model.generation;}
 int i8103d_mesa_submit(struct i8103d_device *d,const uint32_t *p,unsigned n) {assert(d==&model.device);return submit(&model.gpu,p,n);}
 int i8103d_mesa_initialize(struct i8103d_device *d,const struct i810_mesa_config *c) {
-    assert(d==&model.device);model.gpu.config=*c;model.initializes++;return 0;
+    assert(d==&model.device);model.gpu.config=*c;model.initializes++;
+    model.transfer_error=model.arm_replay_error;model.arm_replay_error=0;   /* fx-chromefin part 16: the replay's first UPLOAD */
+    return 0;
 }
 int i8103d_mesa_guards(struct i8103d_device *d,const struct i810_mesa_config *c,bool init) {
-    assert(d==&model.device && c->front==model.gpu.config.front && !init);return model.retire_error;
+    assert(d==&model.device && c->front==model.gpu.config.front && !init);
+    if(!model.retire_error) model.client_closes++;
+    return model.retire_error;
 }
 int i8103d_mesa_present(struct i8103d_device *d,const struct i810_mesa_config *c,const struct fb_device *fb) {
     assert(d==&model.device && c->front==model.gpu.config.front && fb->generation==model.generation);model.presents++;return 0;
@@ -82,6 +89,7 @@ int i8103d_mesa_present_rects(struct i8103d_device *d,const struct i810_mesa_con
 int i8103d_mesa_transfer(struct i8103d_device *d,const struct i810_mesa_config *c,uint32_t plane,uint32_t at,void *data,uint32_t bytes,bool write) {
     assert(d==&model.device && plane==CIUKI_DRM_TEXTURE && write);
     assert(at<=c->texture_bytes && bytes<=c->texture_bytes-at);
+    if(model.transfer_error) { int e=model.transfer_error;model.transfer_error=0;model.replay_errors++;return e; }
     memcpy(model.texture+at,data,bytes);model.gpu.uploads++;return 0;
 }
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
@@ -89,6 +97,9 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
     struct fb_device fb={.width=640,.height=480,.bpp=16,.pitch=1280,.size=640*480*2,.generation=model.generation};
     int window_result; /* fx-d3dsav round 5; fx-gpuhist round 24: the window drawable's side */
     if (window_model_request(a,&fb,&window_result)) return window_result;
+    /* fx-chromefin part 16: the lease composes (display_present.c admission answers EAGAIN to a CONTROL). */
+    if(model.pause_controls && a->token==model.token && a->generation==model.generation &&
+       (a->kind==CIUKI_DRM_CONTROL || a->kind==CIUKI_DRM_CONTROL_REF)) { model.pause_controls--;return -11; }
     /* fx-q3cpu round 5: through the production transport's copies. */
     return drm_model_dispatch(model.service,10,a,data,&fb,
                               (a->token==model.token && a->generation==model.generation) || window_model_lease(a));
@@ -199,6 +210,93 @@ static void recovery_case(void) {
     printf("chromefin P15 i810 recovery stop: same lease reopened (lost %u, rebound %u, opens %u), kept texture %#x intact, new texture %#x, frames shown PASS\n",
            lost_records-lost,rebound_records-rebound,model.initializes-opens,kept_address,fresh_address);
 }
+static void recovery_dc(void) {
+    static uint16_t pixels[640*480];struct w32_dib dib=test_dib(pixels,640,480,16,0,1);
+    assert(DeleteDC(model.dc));model.dc=w32_gdi_surface_dc(&dib,(POINT){0},0,0);assert(model.dc);
+    PIXELFORMATDESCRIPTOR pfd={.nSize=40,.nVersion=1,.dwFlags=PFD_DRAW_TO_WINDOW|PFD_SUPPORT_OPENGL|PFD_DOUBLEBUFFER,
+        .iPixelType=PFD_TYPE_RGBA,.cColorBits=16,.cDepthBits=16};
+    int format=ChoosePixelFormat(model.dc,&pfd);assert(format && SetPixelFormat(model.dc,format,&pfd));
+}
+/* fx-chromefin part 16 (review r7 finding 1): a paused lease resumes on the
+ * client it kept (sdk/mesa/device.c exchange: EAGAIN on a CONTROL while the
+ * display composes; resume: AGES, the replay of the touched granules, the
+ * family's rebound only). The desktop reused the covered texture memory
+ * (0xa5): the replay writes the kept texture back, and afterwards it is
+ * mapped at the same address, nothing is uploaded again, no OPEN, no rebound
+ * record, frames are shown, nothing errs. i810 textures live in Mesa's own
+ * heap (driTexHeap), so nothing is freed in the kernel. The i810 has no
+ * reopened hook (i810.c: its rebound's work holds on a resume as on a
+ * reopen), so this case cannot tell a reverted split from the split: it
+ * guards the resume path itself. */
+static void pause_case(void) {
+    recovery_dc();
+    unsigned opens=model.initializes,lost=lost_records,rebound=rebound_records;
+    HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc) && gl_current()->mesa_private);
+    GLuint kept=recovery_texture(0x5a);
+    for(unsigned f=0;f<2;f++) assert(recovery_frame(kept));
+    uint32_t kept_address=model.gpu.tex_address[0],at=recovery_offset(kept_address);
+    static unsigned char saved[RECOVERY_BYTES];memcpy(saved,model.texture+at,RECOVERY_BYTES);
+    for(unsigned cycle=0;cycle<3;cycle++) {
+        unsigned uploads=model.gpu.uploads,shown=model.presents;
+        model.pause_controls=1;memset(model.texture,0xa5,model.gpu.config.texture_bytes);
+        (void)recovery_frame(kept);   /* its CONTROL set aside; the next request resumes */
+        assert(!model.pause_controls && model.gpu.uploads>uploads && !memcmp(model.texture+at,saved,RECOVERY_BYTES));
+        uploads=model.gpu.uploads;
+        for(unsigned f=0;f<2;f++) assert(recovery_frame(kept));
+        if(model.gpu.tex_address[0]!=kept_address || model.gpu.uploads!=uploads)
+            fprintf(stderr,"part 16 i810 pause cycle %u: texture %#x/%#x uploads %u/%u\n",cycle,model.gpu.tex_address[0],
+                    kept_address,model.gpu.uploads,uploads);
+        assert(model.gpu.tex_address[0]==kept_address && model.gpu.uploads==uploads && model.presents>=shown+2);
+        assert(!memcmp(model.texture+at,saved,RECOVERY_BYTES));
+        struct cm_cost cost;cm_get_cost(gl_mesa_context(gl_current()),&cost);assert(!cost.error && !cost.software_spans);
+    }
+    assert(model.initializes==opens+1 && lost_records==lost && rebound_records==rebound && model.service->drm);
+    w32_glDeleteTextures(1,&kept);
+    assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && !model.service->drm);
+    printf("chromefin P16 i810 pause: resumed three times on its own client (no OPEN, no rebound record), kept texture %#x "
+           "written back by the replay and mapped at its address, nothing uploaded again PASS\n",kept_address);
+}
+/* fx-chromefin part 16 (review r7 finding 2): after a recovery stop the
+ * reopen's OPEN (i8103d_mesa_initialize) succeeds and the replay's first
+ * UPLOAD is refused: the kernel's CPU transfer deadline (ETIMEDOUT), an
+ * engine fault (EIO), a dropped qualification (EINVAL). The device stays
+ * lost: no rebound record, nothing reaches the half-restored client. The
+ * next present closes it, opens again, replays and tells the family once.
+ * With the old line (rebinds counted and the device live before the replay)
+ * the failing present writes the rebound record and later presents reuse the
+ * half-restored client, whose texture memory is still 0xa5. */
+static void replay_error_case(int error,const char *name) {
+    recovery_dc();
+    unsigned opens=model.initializes,lost=lost_records,rebound=rebound_records,failed=model.replay_errors;
+    HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc) && gl_current()->mesa_private);
+    GLuint kept=recovery_texture(0x5a);
+    for(unsigned f=0;f<2;f++) assert(recovery_frame(kept));
+    uint32_t kept_address=model.gpu.tex_address[0],at=recovery_offset(kept_address);
+    static unsigned char saved[RECOVERY_BYTES];memcpy(saved,model.texture+at,RECOVERY_BYTES);
+    assert(!drm_close_service(model.service) && !model.service->drm);   /* the recovery stop */
+    memset(model.texture,0xa5,model.gpu.config.texture_bytes);
+    model.arm_replay_error=error;
+    unsigned client_closes=model.client_closes;
+    unsigned presents=model.presents;
+    mesa_presented.activating=1;   /* mesa.c: follow() 0, the frame goes nowhere */
+    assert(recovery_frame(kept) && !mesa_presented.activating);   /* lost, reopened, the replay refused */
+    if(model.initializes!=opens+2 || model.replay_errors!=failed+1 || rebound_records!=rebound)
+        fprintf(stderr,"part 16 i810 replay %s: opens %u/%u errors %u rebound %u\n",name,model.initializes,opens,
+                model.replay_errors-failed,rebound_records-rebound);
+    assert(model.initializes==opens+2 && model.replay_errors==failed+1 && !model.transfer_error);
+    assert(rebound_records==rebound && lost_records==lost+1 && model.presents==presents && model.service->drm);
+    assert(model.client_closes==client_closes);   /* the old handle's CLOSE found no client (EACCES) */
+    (void)recovery_frame(kept);   /* closes the half-restored client, reopens, replays, tells the family once */
+    assert(model.initializes==opens+3 && rebound_records==rebound+1 && !memcmp(model.texture+at,saved,RECOVERY_BYTES));
+    assert(model.client_closes==client_closes+1);   /* the half-restored client closed once */
+    unsigned shown=model.presents;
+    assert(recovery_frame(kept) && model.presents==shown+1 && model.gpu.tex_address[0]==kept_address);
+    struct cm_cost cost;cm_get_cost(gl_mesa_context(gl_current()),&cost);assert(!cost.error && !cost.software_spans);
+    w32_glDeleteTextures(1,&kept);
+    assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && !model.service->drm);
+    printf("chromefin P16 i810 replay refused (%s, %d): device stays lost, no rebound, the next present closes the half-restored "
+           "client and reopens once (opens %u), kept texture intact PASS\n",name,error,model.initializes-opens);
+}
 int main(void) {
     setbuf(stdout,NULL);model.token=11;model.generation=12;
     model.device=(struct i8103d_device){.qualified=true,.generation=12,.width=640,.height=480,
@@ -268,6 +366,9 @@ int main(void) {
     model.no_lease=0;assert(wglMakeCurrent(0,0) && wglMakeCurrent(model.dc,rc) && !gl_current()->mesa_private);
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));
     recovery_case(); /* fx-chromefin part 15 */
+    pause_case(); /* fx-chromefin part 16 */
+    replay_error_case(-110,"CPU transfer deadline");replay_error_case(-5,"engine fault");
+    replay_error_case(-22,"dropped qualification");
     caps_extent_case("i810",16,model.service); /* fx-gtad3d */
     assert(DeleteDC(model.dc));test_reset();free(model.texture);free(model.service);
     /* fx-q3cpu round 5: the SAREA ages (last_enqueue/dispatch/quiescent)

@@ -46,6 +46,11 @@ static unsigned window_presents, window_rects;
  * every request of the old client answers EACCES, as drm.c drm_client_request and CLOSE answer when no client is open. */
 static int retired;
 static unsigned stops, refused_after_stop;
+/* fx-chromefin part 16 (review r7 finding 5): drm.c's client rules. Every OPEN gives a fresh handle (drm.c handles never
+ * repeat); a request other than QUERY/OPEN whose handle, token or generation is not the open client's answers EACCES
+ * (drm_client_request, drm.c:547-550; CLOSE: drm.c:516-517), as with no client. wrong_handles counts those while a client
+ * is open. pause_controls: the lease composes (display_present.c admission answers EAGAIN to a CONTROL). */
+static unsigned next_handle = 76, live_handle, client_token, client_generation, wrong_handles, pause_controls, ages;
 
 /* The queue is a word stream: records may straddle the executor's chunks, so the model runs on
  * what was queued when the idle proof is asked for. */
@@ -101,7 +106,16 @@ static int wire(void *opaque, struct ciuki_w32_render3d_args *a, void *data)
 {
     (void)opaque;
     if (retired && a->kind != CIUKI_DRM_QUERY && a->kind != CIUKI_DRM_OPEN) { refused_after_stop++; return -EACCES; }
+    if (a->kind != CIUKI_DRM_QUERY && a->kind != CIUKI_DRM_OPEN &&
+        (!live_handle || a->context != live_handle || a->token != client_token || a->generation != client_generation)) {
+        if (live_handle) wrong_handles++;
+        return -EACCES;
+    }
+    if (pause_controls && a->kind == CIUKI_DRM_CONTROL) { pause_controls--; return -EAGAIN; }
     switch (a->kind) {
+    case CIUKI_DRM_AGES:   /* drm.c drm_ages: sis315_3d_gl.c's driver has no ages */
+        ages++;
+        return -EOPNOTSUPP;
     case CIUKI_DRM_QUERY: case CIUKI_DRM_OPEN: {
         struct ciuki_drm_info *i = data;
         unsigned depth = a->levels, ww = windowed ? WINW : W, wh = windowed ? WINH : H;
@@ -124,7 +138,8 @@ static int wire(void *opaque, struct ciuki_w32_render3d_args *a, void *data)
             memset(&owner, 0, sizeof owner);
             CHECK(!sis315_3d_owner_open(&owner, &layout, &ops, 9, &generation));
             CHECK(!sis315_3d_owner_selftest(&owner)); /* the session's first-use functional test */
-            a->context = 77;
+            a->context = live_handle = ++next_handle;   /* fx-chromefin part 16: never repeated */
+            client_token = a->token; client_generation = a->generation;
             opens++;
             retired = 0;
         }
@@ -133,6 +148,7 @@ static int wire(void *opaque, struct ciuki_w32_render3d_args *a, void *data)
     case CIUKI_DRM_CLOSE:
         closes++;
         CHECK(!sis315_3d_owner_revoke(&owner) && !sis315_3d_owner_restore2d(&owner) && !sis315_3d_owner_close(&owner));
+        live_handle = 0;
         return 0;
     case CIUKI_DRM_CONTROL:
         if (a->resource == CM_SIS315_CMD_IDLE) { idles++; return a->bytes ? -EINVAL : 0; }
@@ -440,6 +456,20 @@ static int recovery_present(struct cm_device *dev, struct cm_context *gl, const 
     if (f) CHECK(cm_device_present(dev) == 0);
     return f;
 }
+/* Every 64 KiB granule the client wrote (non-zero before the stop or the pause) is back; the wipe filled them with
+ * 0xa5. The number of such granules (0: none written, or one differs). */
+static unsigned heap_written_back(const uint8_t *saved, unsigned heap)
+{
+    unsigned written = 0;
+    for (unsigned at = 0; at < heap; at += 65536u) {
+        unsigned n = heap - at < 65536u ? heap - at : 65536u, used = 0;
+        for (unsigned i = 0; i < n && !used; ++i) used = saved[at + i] != 0;
+        if (!used) continue;
+        if (memcmp(vram + layout.texture + at, saved + at, n)) return 0;
+        written++;
+    }
+    return written;
+}
 static void run_recovery(unsigned c)
 {
     struct ciuki_w32_render3d_args req = {.token = 1, .generation = 1, .width = W, .height = H, .format = 32, .levels = 16};
@@ -452,6 +482,7 @@ static void run_recovery(unsigned c)
     memset(vram, 0, sizeof vram);
     sis315_model_init(&model, vram, VRAM, 0, cls);
     opens = controls = idles = uploads = reads = writes = presents = closes = refusals = stops = refused_after_stop = 0;
+    wrong_handles = 0;
     for (unsigned i = 0; i < 64; ++i) {
         checker[4 * i] = (GLubyte)(((i ^ (i >> 3)) & 1) ? 255 : 0);
         checker[4 * i + 1] = (GLubyte)(((i ^ (i >> 3)) & 1) ? 0 : 255);
@@ -471,6 +502,8 @@ static void run_recovery(unsigned c)
     /* The recovery stop: the kernel closes the client, the lease stays. */
     CHECK(!sis315_3d_owner_revoke(&owner) && !sis315_3d_owner_restore2d(&owner) && !sis315_3d_owner_close(&owner));
     retired = 1; stops++;
+    unsigned old_handle = live_handle;
+    live_handle = 0;   /* drm.c drm_close_excluded: no client */
     memset(vram + layout.texture, 0xa5, layout.texture_bytes);
     memset(vram + layout.front, 0, layout.pitch * H);
     /* Within two presents the device is lost and reopened on its own lease. */
@@ -480,18 +513,9 @@ static void run_recovery(unsigned c)
         fprintf(stderr, "part 15 sis315 recovery: reopened %d opens %u lost %d rebinds %u refused %u\n", reopened, opens,
                 st.lost, st.rebinds, refused_after_stop);
     CHECK(reopened && opens == 2 && !retired && !st.lost && st.rebinds == 1 && refused_after_stop >= 2);
+    CHECK(live_handle && live_handle != old_handle && !wrong_handles);   /* part 16: the new client's own handle */
     CHECK(st.token == req.token && st.generation == req.generation);
-    {   /* every 64 KiB granule the client wrote (non-zero before the stop) is back; the stop wiped them with 0xa5 */
-        unsigned written = 0;
-        for (unsigned at = 0; at < heap; at += 65536u) {
-            unsigned n = heap - at < 65536u ? heap - at : 65536u, used = 0;
-            for (unsigned i = 0; i < n && !used; ++i) used = saved[at + i] != 0;
-            if (!used) continue;
-            written++;
-            CHECK(!memcmp(vram + layout.texture + at, saved + at, n));
-        }
-        CHECK(written > 0);
-    }
+    CHECK(heap_written_back(saved, heap));
     /* It draws again: the kept texture's texels on the screen, then a new texture. */
     CHECK(presents == 3 && front_px(5, 5) == 0xff00ff00u && front_px(25, 5) == 0xffff0000u && !refusals);
     unsigned up = uploads;
@@ -508,10 +532,72 @@ static void run_recovery(unsigned c)
     cm_make_current(NULL);
     cm_destroy(gl);
     cm_device_close(dev);
-    CHECK(closes == 1 && opens == 2);   /* the second session's CLOSE; the first was the stop's */
+    CHECK(closes == 1 && opens == 2 && !wrong_handles);   /* the second session's CLOSE; the first was the stop's */
     printf("sis315 wgl class 0x%x: chromefin P15 recovery stop: same lease reopened (rebinds %u, opens %u, %u requests "
            "refused EACCES after the stop), kept texture written back and shown, new texture shown PASS\n",
            cls, st.rebinds, opens, refused_after_stop);
+}
+
+/* fx-chromefin part 16 (review r7 finding 1): a paused lease resumes on the client it kept (sdk/mesa/device.c exchange:
+ * EAGAIN on a CONTROL while the display composes; resume: AGES, answered EOPNOTSUPP as drm.c drm_ages answers for a
+ * driver without ages, the replay of the touched granules, the family's rebound only). The desktop reused the covered
+ * texture heap (0xa5): the replay writes it back, the kept texture is shown again from it, nothing is uploaded again, the
+ * client and its handle stay (no OPEN, no CLOSE, rebinds unchanged). The SiS 315 has no reopened hook (sis315_dri.c: its
+ * rebound's work holds on a resume as on a reopen), so this case cannot tell a reverted split from the split: it guards
+ * the resume path itself. */
+static void run_pause(unsigned c)
+{
+    struct ciuki_w32_render3d_args req = {.token = 1, .generation = 1, .width = W, .height = H, .format = 32, .levels = 16};
+    static GLubyte checker[8 * 8 * 4];
+    static uint8_t saved[1u << 20];
+    struct cm_device_status st;
+    struct cm_cost cost;
+    GLuint kept;
+    cls = c;
+    memset(vram, 0, sizeof vram);
+    sis315_model_init(&model, vram, VRAM, 0, cls);
+    opens = controls = idles = uploads = reads = writes = presents = closes = refusals = 0;
+    wrong_handles = ages = 0;
+    for (unsigned i = 0; i < 64; ++i) {
+        checker[4 * i] = (GLubyte)(((i ^ (i >> 3)) & 1) ? 255 : 0);
+        checker[4 * i + 1] = (GLubyte)(((i ^ (i >> 3)) & 1) ? 0 : 255);
+        checker[4 * i + 2] = 0; checker[4 * i + 3] = 255;
+    }
+    struct cm_device *dev = cm_device_open(wire, 0, &req);
+    CHECK(dev && opens == 1 && cm_device_can_follow(dev));
+    unsigned handle = live_handle;
+    struct cm_context *gl = cm_device_context(dev, NULL, 1, 8, 0);
+    CHECK(gl && cm_make_current(gl) == 1);
+    recovery_texture(&kept, checker);
+    for (unsigned f = 0; f < 2; ++f) { recovery_quad(kept); CHECK(recovery_present(dev, gl, &req) == 1); }
+    CHECK(front_px(5, 5) == 0xff00ff00u && front_px(25, 5) == 0xffff0000u && !refusals && uploads);
+    unsigned heap = layout.texture_bytes < sizeof saved ? layout.texture_bytes : (unsigned)sizeof saved;
+    memcpy(saved, vram + layout.texture, heap);
+    for (unsigned cycle = 0; cycle < 3; ++cycle) {
+        unsigned up = uploads, asked = ages, shown = presents;
+        pause_controls = 1;
+        memset(vram + layout.texture, 0xa5, layout.texture_bytes);
+        recovery_quad(kept);
+        (void)recovery_present(dev, gl, &req);   /* the swap's SUBMIT set aside; its PRESENT resumes */
+        cm_device_state(dev, &st);
+        CHECK(!pause_controls && ages == asked + 1 && uploads > up && !st.lost && !st.rebinds && opens == 1 && !closes);
+        CHECK(heap_written_back(saved, heap));   /* the touched granules written back */
+        up = uploads;
+        recovery_quad(kept);
+        CHECK(recovery_present(dev, gl, &req) == 1 && presents >= shown + 2);
+        CHECK(front_px(5, 5) == 0xff00ff00u && front_px(25, 5) == 0xffff0000u && uploads == up && !refusals);
+    }
+    CHECK(live_handle == handle && !wrong_handles);
+    cm_get_cost(gl, &cost);
+    CHECK(!cost.error && !refusals);
+    glDeleteTextures(1, &kept);
+    cm_make_current(NULL);
+    cm_destroy(gl);
+    cm_device_close(dev);
+    CHECK(closes == 1 && opens == 1 && !live_handle);
+    printf("sis315 wgl class 0x%x: chromefin P16 pause: resumed three times on its own client (handle %u kept, no OPEN, "
+           "rebinds 0), texture heap written back by the replay, kept texture shown, nothing uploaded again PASS\n",
+           cls, handle);
 }
 
 int main(void)
@@ -522,6 +608,8 @@ int main(void)
     run_window(0x800);
     run_recovery(0x400); /* fx-chromefin part 15 */
     run_recovery(0x800);
+    run_pause(0x400); /* fx-chromefin part 16 */
+    run_pause(0x800);
     printf("sis315 wgl: all checks PASS\n");
     return 0;
 }

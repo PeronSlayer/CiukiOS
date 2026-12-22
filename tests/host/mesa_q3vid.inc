@@ -227,3 +227,56 @@ static void q3vid_recovery(void)
     printf("chromefin P15 savage recovery stop: same lease reopened (lost %u, rebound %u, opens %u), kept texture %#x intact, new texture %#x, frames shown PASS\n",
            q3vid_lost_records-lost,q3vid_rebound_records-rebound,model.opens-opens,wall_addr,q3.addr);
 }
+/* fx-chromefin part 16 (review r7 finding 1): a paused lease resumes on the
+ * client it kept (sdk/mesa/device.c exchange: EAGAIN on a lease-bound
+ * request, the display composing; resume: AGES, the replay of the touched
+ * granules, the family's rebound only). The client is the same, so its
+ * event counter goes on (s3savage/mesa_drm.c event_counter): the swap after
+ * the resume still waits for the swap event emitted before the pause, as
+ * Mesa 7.11.2 savageSwapBuffers limits the lag to one frame
+ * (savageioctl.c:460-473, lastSwap). The kept texture stays where it was,
+ * the replay is the only upload, nothing errs. With the split reverted
+ * (savage.c reopened's lastSwap=0 done on a resume) the swap after the
+ * resume sends no EVENT_WAIT. */
+static void q3vid_pause(void)
+{
+    struct mesa_drm_config cfg=layout();
+    unsigned char *saved=malloc(cfg.texture_bytes);assert(saved);
+    memset(model.texture,0,cfg.texture_bytes);
+    unsigned opens=model.opens,closes=model.closes,rejected=model.gpu.rejected;
+    unsigned lost=q3vid_lost_records,rebound=q3vid_rebound_records;
+    HGLRC rc=q3vid_init();assert(model.opens==opens+1);
+    model.gpu.on_draw=q3_draw;q3.empty=0;
+    GLuint wall=q3_image(256,256,GL_RGBA,1,0xff4080a0u);
+    for(unsigned f=0;f<2;f++) { q3vid_frame(wall);assert(w32_gl_swap(model.dc)); }
+    memcpy(saved,model.texture,cfg.texture_bytes);
+    uint32_t wall_addr=q3.addr;
+    assert(q3vid_draw_intact(saved));
+    for(unsigned cycle=0;cycle<3;cycle++) {
+        unsigned emitted=model.last_emit,waits=model.event_waits,uploaded=model.uploaded,shown=model.presents;
+        assert(emitted);   /* the last swap's event (sync_frames off: emitted after the swap) */
+        /* The lease composes: one request answered EAGAIN, the desktop
+         * reuses the covered memory. */
+        model.eagain=1;memset(model.texture,0xa5,cfg.texture_bytes);
+        q3vid_frame(wall);   /* a later flush resumes: AGES, the replay, rebound */
+        assert(!model.eagain && model.uploaded>uploaded && q3vid_texture_intact(saved,cfg.texture_bytes));
+        uploaded=model.uploaded;
+        assert(w32_gl_swap(model.dc));   /* waits for the swap event emitted before the pause */
+        if(model.event_waits!=waits+1 || model.last_wait!=emitted)
+            fprintf(stderr,"part 16 savage pause cycle %u: %u waits, last wait %u, emitted before the pause %u\n",cycle,
+                    model.event_waits-waits,model.last_wait,emitted);
+        assert(model.event_waits==waits+1 && model.last_wait==emitted);
+        q3vid_frame(wall);assert(w32_gl_swap(model.dc));
+        assert(model.presents==shown+2 && q3.addr==wall_addr && q3vid_draw_intact(saved));
+        assert(model.uploaded==uploaded);   /* after the replay nothing is uploaded again */
+    }
+    struct cm_cost cost;cm_get_cost(gl_mesa_context(gl_current()),&cost);assert(!cost.error && !cost.software_spans);
+    assert(w32_glGetError()==GL_NO_ERROR && model.gpu.rejected==rejected);
+    assert(model.opens==opens+1 && model.closes==closes && q3vid_lost_records==lost && q3vid_rebound_records==rebound);
+    w32_glDeleteTextures(1,&wall);
+    model.gpu.on_draw=0;
+    q3vid_shutdown(rc);assert(model.closes==closes+1 && !model.service->drm);
+    free(saved);
+    printf("chromefin P16 savage pause: resumed three times on its own client (no reopen, no rebound record), each next swap waits for the event emitted before the pause, kept texture %#x intact, nothing uploaded after the replay PASS\n",
+           wall_addr);
+}

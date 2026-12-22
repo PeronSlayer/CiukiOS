@@ -325,7 +325,7 @@ class I740WindowWgl(unittest.TestCase):
     tests/host/win32/d3d9/module_family.py) over tests/host/i740_wgl_kernel.c: the REAL frontend i740_3d_drm.c,
     drm.c, render3d.c and the real session core on the 3D chip model. One process per scenario (tests/host/
     i740_wgl_test.c). The sanitized host module is cached in build/host/i740-wgl-sanitize (rebuilt when its inputs change)."""
-    SCENARIOS = ('lease', 'capability', 'window', 'window-first', 'recovery')
+    SCENARIOS = ('lease', 'capability', 'window', 'window-first', 'recovery', 'pause')
 
     @classmethod
     def setUpClass(cls):
@@ -372,6 +372,8 @@ class I740WindowWgl(unittest.TestCase):
     def test_window_first(self): self.run_scenario('window-first')
     # fx-chromefin part 15: the same-lease reopen after a recovery stop (sdk/mesa/device.c cm_device_follow)
     def test_recovery(self): self.run_scenario('recovery')
+    # fx-chromefin part 16: a paused lease resumed on its own session (rebound only, the pending stream kept)
+    def test_pause(self): self.run_scenario('pause')
 
 
 if __name__ == '__main__':

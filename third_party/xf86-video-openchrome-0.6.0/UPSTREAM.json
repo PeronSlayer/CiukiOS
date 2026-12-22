@@ -891,5 +891,26 @@
       "tests/host/i740_wgl_test.c scenario recovery (test_i740_3d.py I740WindowWgl.test_recovery): the same on ciukigl-i740.dll over drm.c and i740_3d_drm.c, the frame after the reopen equal to the frame before the stop",
       "Part 15 report: each test fails with the reopen reverted (build/codex/p15/mutants.jsonl)"
     ]
+  },
+  "chromefin_part16_review": {
+    "review": "build/codex/evidence/chromefin-review-r7.md; directive fx-chromefin Part 16",
+    "pin": "OpenChrome 0.6.0, X.Org 1.7.7 and Mesa 7.11.2 unchanged; Linux v6.1.100 via_dri1.c gains one CIUKI_VIA_FIXES hunk (third_party/linux-dri1-drm/UPSTREAM.json fx-chromefin-part16-mem-free-owner)",
+    "sources": [
+      "Mesa 7.11.2 src/mesa/drivers/dri/savage/savageioctl.c:440-474 savageSwapBuffers (lastSwap: savageWaitEvent before the swap, savageEmitEvent after it when sync_frames is off)",
+      "Mesa 7.11.2 src/mesa/drivers/dri/unichrome/via_tex.c:308-336 viaSwapInTexObject and viaIsTexMemLow (the 512 KiB probe ALLOCMEM/FREEMEM), :352 viaSwapOutWork; via_ioctl.c:431-442 viaWaitBreadcrumb",
+      "https://raw.githubusercontent.com/gregkh/linux/v6.1.100/drivers/gpu/drm/via/via_dri1.c (SHA-256 a771a2993492494c09bf611a286711efd4df5111d9b1d1096202f4f7f78271c1): via_mem_alloc 2644/2690, via_mem_free 2714-2736, via_reclaim_buffers_locked 2739-2771",
+      "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/gpu/drm/via/via_mm.c?h=v5.19 (SHA-256 f772ba72e321634963a5fadd3d4de30e52a5748d6176e733cb039e26f7adb12c) and https://raw.githubusercontent.com/torvalds/linux/v2.6.39/drivers/gpu/drm/via/via_mm.c (SHA-256 d63742c48ac5e38db45516ce9b96a9d9060c6139c13d289cb400b2c8fe8c68f3): via_mem_free without an owner check"
+    ],
+    "changes": "sdk/mesa/driver.h cm_driver.reopened (last field); sdk/mesa/ciuki_mesa.h cm_display.lost; sdk/mesa/device.c (reopened after a reopen only, rebinds after the replay, the replay error leaves the device lost, the own tuple's refused guard, device_lost); UniChrome, Savage and i740 hooks split; i810 and SiS 315 audited (no reopened); unichrome.c queued SAREA UNMAPs (flushed at the next client's context creation, reopened, retire); via_dri1.c via_mem_free owner check; unichrome/mesa_drm.c uc_mesa_destroy passes its file.",
+    "tests": [
+      "tests/host/mesa_unichrome_wgl_test.c (test_mesa_unichrome_wgl.py): pause_case, replay_error_case (ETIMEDOUT, EIO, EINVAL), mismatch_case, shared_map_case A and B over the production drm/shared_map.c (tests/host/drm_shared_map_host.c, drm_shared_map_host_mem.c)",
+      "tests/host/mesa_q3vid.inc q3vid_pause (test_mesa_wgl.py): the swap after a resume waits for the event emitted before the pause",
+      "tests/host/i740_wgl_test.c scenario pause (test_i740_3d.py I740WindowWgl.test_pause): the clear and quad pending at the resume are shown",
+      "tests/host/mesa_i810_wgl_test.c pause_case and replay_error_case (test_mesa_i810_wgl.py)",
+      "tests/host/sis315_wgl_test.c run_pause, fresh handles checked as drm.c (test_sis315.py test_wgl_module_path)",
+      "tests/host/via_drm_module_test.c test_master_sequence (test_via_drm.py): another file's FREEMEM refused",
+      "Part 16 report: reverted checks (build/codex/p16/mutations-round1.jsonl, mutations-round2.jsonl)"
+    ],
+    "tree": "third_party/linux-dri1-drm/via/via_dri1.c is now SHA-256 49d93295ae2f5386e5c7668ced53754342b4ccc0676bf2bb7ddea51137452c5e. The earlier pin above (5f56fd2965943cd05d07dfe6b294a4099e18ab7ca32a5f8ee6736a8e5fb5fefa) and chromefin_part14_review's line 2821 predate the Part 16 hunk: via_dmablit 2207-2247, via_mem_alloc 2725 and via_mem_free 2795 are unchanged; via_reclaim_buffers_locked is now at 2844."
   }
 }

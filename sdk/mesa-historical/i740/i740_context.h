@@ -37,10 +37,16 @@ struct __GLcontextRec *i740_create_context(const struct __GLcontextModesRec *vis
 void i740_destroy_context(struct __GLcontextRec *);
 /* Copies the back buffer to the front (the swap) and submits. */
 int i740_swap_buffers(struct __GLcontextRec *);
-/* The kernel session was reopened (a new lease: sdk/mesa/device.c follow):
- * every register, buffer record and texture binding is sent again before the
- * next primitive. Texture memory is restored by the device's replay. */
+/* The kernel session is admitted again (sdk/mesa/device.c: a paused lease
+ * resumed on the session it kept, or a reopened session): another user may
+ * have driven the engine, so every register, buffer record and texture
+ * binding is sent again before the next primitive. Texture memory is
+ * restored by the device's replay. */
 void i740_context_lost(struct __GLcontextRec *);
+/* fx-chromefin part 16: the kernel session was reopened (a new client,
+ * cm_device_follow): nothing of the old session's pending stream is
+ * submitted to the new one. A resumed session keeps its stream. */
+void i740_session_lost(struct __GLcontextRec *);
 /* Software fallback reasons now active (0: the hardware path). */
 unsigned i740_fallback_reasons(struct __GLcontextRec *);
 /* Diagnostics for probes: streams submitted, dwords, fallbacks entered, last error. */

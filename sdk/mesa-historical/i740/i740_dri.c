@@ -341,9 +341,11 @@ static int share(void *a, void *b)
     if (d->gl->Shared == s->gl->Shared) return 1;
     return _mesa_share_state(d->gl, s->gl) == GL_TRUE;
 }
-/* q3vid: reopened on the program's next lease (sdk/mesa/device.c
- * cm_device_follow): the AGP texture granules were written again from the RAM
- * image; every register and buffer record goes again with the next stream. */
+/* q3vid: admitted again (sdk/mesa/device.c): a paused lease resumed on the
+ * session it kept, or reopened on the program's next lease (cm_device_follow,
+ * after reopened below): the AGP texture granules were written again from the
+ * RAM image; every register and buffer record goes again with the next
+ * stream. */
 static void rebound(void *device)
 {
     for (unsigned i = 0; i < I740_LOADER_SLOTS; ++i) {
@@ -351,6 +353,17 @@ static void rebound(void *device)
         if (!c || c->display.opaque != device || c->display.read_only) continue;
         i740_context_lost(c->gl);
         c->cost.error = 0; c->span_error = 0;
+    }
+}
+/* fx-chromefin part 16 (review r7 finding 1): a new kernel session only. The
+ * old session's pending stream is dropped; on a resume of the same session
+ * the stream the program built (a frame's draws before its swap) still goes. */
+static void reopened(void *device)
+{
+    for (unsigned i = 0; i < I740_LOADER_SLOTS; ++i) {
+        struct i740_loader *c = slots[i];
+        if (!c || c->display.opaque != device || c->display.read_only) continue;
+        i740_session_lost(c->gl);
     }
 }
 /* fx-i740win: window_present. The kernel's DRM driver presents a window drawable's client
@@ -363,4 +376,5 @@ static void rebound(void *device)
  * target as for a lease. */
 const struct cm_driver i740_cm_driver = {.id = CM_I740_DRIVER_ID, .create = create, .destroy = destroy,
     .make_current = make_current, .swap = swap, .finish = finish, .cost = cost, .wire_control = wire_control,
-    .share = share, .transfer_bytes = 65536, .rebound = rebound, .window_present = 1, .agp_sparse = 1};
+    .share = share, .transfer_bytes = 65536, .rebound = rebound, .window_present = 1, .agp_sparse = 1,
+    .reopened = reopened /* fx-chromefin part 16 */};

@@ -618,6 +618,18 @@ static void test_master_sequence(void)
     /* Master VRAM manager (device heap) vs the client's private manager. */
     drm_via_mem_t mem = { .type = VIA_MEM_VIDEO, .size = 4096 };
     assert(!uc_via_ioctl(r.master, DRM_VIA_ALLOCMEM, &mem) && mem.index == 1 && mem.offset == 0x00f00000u);
+    /* fx-chromefin part 16 (review r7 finding 2): via_mem_free frees only a
+     * block on the caller's own owner list (via_mem_alloc's list_add to the
+     * file's obj_list). Another file's FREEMEM of the master's index answers
+     * EINVAL and the block stays; the master frees it; idr_alloc gives the
+     * lowest free id again, so a stale index names the next block. */
+    drm_via_mem_t stale = { .type = VIA_MEM_VIDEO, .index = mem.index };
+    assert(uc_via_ioctl(r.client, DRM_VIA_FREEMEM, &stale) == -EINVAL);
+    assert(!uc_via_ioctl(r.master, DRM_VIA_FREEMEM, &mem));
+    assert(uc_via_ioctl(r.master, DRM_VIA_FREEMEM, &mem) == -EINVAL);   /* freed once */
+    mem = (drm_via_mem_t){ .type = VIA_MEM_VIDEO, .size = 4096 };
+    assert(!uc_via_ioctl(r.master, DRM_VIA_ALLOCMEM, &mem) && mem.index == stale.index && mem.offset == 0x00f00000u);
+    assert(uc_via_ioctl(r.client, DRM_VIA_FREEMEM, &stale) == -EINVAL);   /* the reused id is still the master's */
     uint32_t cmem[4] = { VIA_MEM_VIDEO, 4096, 0, 0 };
     assert(!wire(&r, DRM_VIA_ALLOCMEM, cmem, 16) && cmem[3] >= layout().texture);
     assert(!wire(&r, DRM_VIA_FREEMEM, cmem, 16));
@@ -628,7 +640,7 @@ static void test_master_sequence(void)
            uc_via_reply_bytes(DRM_VIA_BLIT_SYNC, 8) == 0 && uc_via_reply_bytes(0x3a, 16) == 16 &&
            uc_via_reply_bytes(DRM_VIA_FLUSH, 0) == 0 && uc_via_reply_bytes(DRM_VIA_DMA_INIT, 16) == 16);
     tear_down(&r);   /* master close: lastclose, the master's block reclaimed by preclose */
-    puts("VIA DRM module: master sequence AGP_INIT/FB_INIT/maps/SAREA/MAP_INIT (futex + dmablit init), DRM_MASTER and CAP_SYS_ADMIN refusals, device vs client VRAM managers, no client AGP, Linux out_size table, clean teardown PASS");
+    puts("VIA DRM module: master sequence AGP_INIT/FB_INIT/maps/SAREA/MAP_INIT (futex + dmablit init), DRM_MASTER and CAP_SYS_ADMIN refusals, device vs client VRAM managers, FREEMEM of another file's block refused (fx-chromefin part 16), no client AGP, Linux out_size table, clean teardown PASS");
 }
 /* Expected executed stream after n submissions: the payloads in order. */
 static uint32_t *expected; static size_t expected_n, expected_cap;

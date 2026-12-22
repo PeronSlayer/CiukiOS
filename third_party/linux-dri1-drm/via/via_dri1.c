@@ -2804,6 +2804,29 @@ static int via_mem_free(struct drm_device *dev, void *data, struct drm_file *fil
 		mutex_unlock(&dev->struct_mutex);
 		return -EINVAL;
 	}
+#ifdef CIUKI_VIA_FIXES
+	/* fx-chromefin part 16: only a block on the caller's own owner list
+	 * (via_mem_alloc's list_add to file->driver_priv obj_list) is freed;
+	 * another file's index answers as an unknown one. Upstream frees any
+	 * index (idr_alloc hands out the lowest free id again), so a stale
+	 * index could free another client's block. */
+	{
+		struct via_file_private *owner = file_priv ? file_priv->driver_priv : NULL;
+		struct list_head *pos;
+		int owned = 0;
+
+		if (owner)
+			for (pos = owner->obj_list.next; pos != &owner->obj_list; pos = pos->next)
+				if (pos == &obj->owner_list) {
+					owned = 1;
+					break;
+				}
+		if (!owned) {
+			mutex_unlock(&dev->struct_mutex);
+			return -EINVAL;
+		}
+	}
+#endif
 
 	idr_remove(&dev_priv->object_idr, mem->index);
 	list_del(&obj->owner_list);

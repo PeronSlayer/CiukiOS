@@ -14,6 +14,9 @@
 #include "src/kernel/drivers/video/render3d.h"
 #include <ciuki/fbdev.h>
 #include "tests/host/drm_transport_model.h" 
+#include "src/kernel/drivers/video/drm/shared_map.h"
+#include "tests/host/drm_shared_map_host.h"
+#include "drm_sarea.h" /* fx-chromefin part 16: the loader's SAREA layout */
 /* fx-chromefin part 14: the lost-device records (opengl32 mesa.c follow). */
 static unsigned lost_records,rebound_records;
 static void lost_diag(const char *line) {
@@ -31,7 +34,44 @@ static struct {
     unsigned bpp,queries;   /* fx-gpuhist round 25: the desktop depth (32, or 16 in the desktop16 run) */
     HDC dc;
     unsigned char *texture;
+    /* fx-chromefin part 16: the pause (EAGAIN answers to this many CONTROL
+     * requests, as display_present_drm_control's admission while the lease
+     * composes), the error the first UPLOAD after the next OPEN answers (the
+     * reopen's replay), the texture offset the next OPEN answers in excess
+     * (another layout on the same tuple), the requests that reached the
+     * kernel, and the copied module's live ALLOCMEM blocks. */
+    unsigned pause_controls,requests,allocmems;
+    int arm_replay_error,transfer_error;unsigned replay_errors;
+    uint32_t open_texture_shift;
+    struct { uint32_t index,size; } blocks[64];
+    unsigned live_blocks;uint64_t live_bytes;
+    /* The production SAREA path (drm/shared_map.c): MAP/UNMAP answered by
+     * the current client's record, as unichrome/mesa_owner.c client_wire. */
+    int shared_map;
+    struct drm_shared_map *sarea_map;
 } model;
+static void track_blocks(unsigned command,const uint32_t *w) {
+    if(command==DRM_VIA_ALLOCMEM) {
+        assert(model.live_blocks<64);
+        model.blocks[model.live_blocks].index=w[2];model.blocks[model.live_blocks].size=w[1];
+        model.live_blocks++;model.live_bytes+=w[1];
+        if(w[1]!=512u*1024u) model.allocmems++;   /* not via_tex.c viaIsTexMemLow's probe (allocated, freed at once) */
+    } else if(command==DRM_VIA_FREEMEM) {
+        for(unsigned i=0;i<model.live_blocks;i++) if(model.blocks[i].index==w[2]) {
+            model.live_bytes-=model.blocks[i].size;model.blocks[i]=model.blocks[--model.live_blocks];return;
+        }
+        assert(!"FREEMEM of an index the client does not hold");
+    }
+}
+static int map_control(unsigned command,void *record,uint32_t bytes) {
+    if(!model.sarea_map) model.sarea_map=drm_shared_map_create(SHM_HOST_SAREA,8192);
+    if(!model.sarea_map) return -ENOMEM;
+    return drm_shared_map_control(model.sarea_map,drm_client_pid(model.service),command,record,bytes);
+}
+static uint32_t control_out(uint32_t command,const void *record,uint32_t bytes) {
+    if(command==CIUKI_DRM_IOCTL_MAP) return bytes==sizeof(struct ciuki_drm_map) ? bytes : 0;   /* as mesa_owner.c */
+    return uc_mesa_reply_bytes(command,record,bytes);
+}
 static const struct ciuki_w32_compat empty_compat;
 const struct ciuki_w32_compat *w32_shim_current(void) { return &empty_compat; }
 int w32_strcmp(const char *a,const char *b) { return strcmp(a,b); }
@@ -77,25 +117,46 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     *i=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=5,.chipset=c.chipset,.generation=model.generation,
         .width=640,.height=480,.color_bits=c.color_bits,.depth_bits=c.depth_bits,.heap_first=c.heap_first,.heap_bytes=c.heap_bytes,
         .front=c.front,.back=c.back,.depth=c.depth,.color_pitch=c.color_pitch,.depth_pitch=c.depth_pitch,
-        .texture=c.texture,.texture_bytes=c.texture_bytes,.aperture_pitch=8192};
+        .texture=c.texture+model.open_texture_shift,.texture_bytes=c.texture_bytes,.aperture_pitch=8192};
+    if(model.arm_replay_error) { model.transfer_error=model.arm_replay_error;model.arm_replay_error=0; }
+    model.live_blocks=0;model.live_bytes=0;   /* a new client: its own allocator */
     model.opens++; *p=&model.gpu;return 0;
 }
-static int close_device(void *p) { struct uc_mock *m=p;uc_mesa_destroy(m->drm);m->drm=0;model.closes++;return 0; }
+static int close_device(void *p) {
+    struct uc_mock *m=p;
+    /* As unichrome/mesa_owner.c close_device: the client's SAREA record
+     * first (a view its live process holds alone is revoked to zero pages). */
+    if(model.sarea_map) { int e=drm_shared_map_close(model.sarea_map);if(e) return e;model.sarea_map=NULL; }
+    uc_mesa_destroy(m->drm);m->drm=0;model.closes++;model.live_blocks=0;model.live_bytes=0;return 0;
+}
 static int command(void *p,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes) {
-    struct uc_mock *m=p;return uc_mesa_wire(m->drm,a->resource,data,bytes);
+    struct uc_mock *m=p;
+    if(model.shared_map && (a->resource==CIUKI_DRM_IOCTL_MAP || a->resource==CIUKI_DRM_IOCTL_UNMAP))
+        return map_control(a->resource,data,bytes);
+    int e=uc_mesa_wire(m->drm,a->resource,data,bytes);
+    if(!e && bytes==16 && data) track_blocks(a->resource,data);
+    return e;
 }
 /* fx-q3cpu round 5: as unichrome/mesa_owner.c control_ref. */
 static int command_ref(void *p,struct ciuki_w32_render3d_args *a,const struct drm_control_ref *r) {
     struct uc_mock *m=p;
     if(a->bytes && a->bytes!=sizeof(r->ioctl)) return -EINVAL;
+    if(model.shared_map && (a->resource==CIUKI_DRM_IOCTL_MAP || a->resource==CIUKI_DRM_IOCTL_UNMAP))
+        return map_control(a->resource,a->bytes ? r->argument : NULL,a->bytes ? r->argument_bytes : 0);
     struct uc_mesa_user user={r->user->ctx,r->user->read,r->user->write};
-    return uc_mesa_wire_ref(m->drm,a->resource,a->bytes ? r->argument : NULL,a->bytes ? r->argument_bytes : 0,
-                            a->bytes ? r->ioctl.data_address : 0,a->bytes ? r->ioctl.data_bytes : 0,&user);
+    int e=uc_mesa_wire_ref(m->drm,a->resource,a->bytes ? r->argument : NULL,a->bytes ? r->argument_bytes : 0,
+                           a->bytes ? r->ioctl.data_address : 0,a->bytes ? r->ioctl.data_bytes : 0,&user);
+    if(!e && a->bytes && r->argument_bytes==16 && r->argument) track_blocks(a->resource,r->argument);
+    return e;
 }
 static int transfer(void *p,uint32_t region,uint32_t at,void *data,uint32_t bytes,bool write) {
     (void)p;
     assert(region==CIUKI_DRM_TEXTURE && write); /* Captured Q3 frames never use CPU spans. */
     struct uc_mesa_config c=uc_layout(); assert(at<=c.texture_bytes && bytes<=c.texture_bytes-at);
+    /* fx-chromefin part 16: the reopen's replay refused by the kernel
+     * (uc3d_mesa_transfer's CPU deadline ETIMEDOUT, an engine fault EIO
+     * from drain_checked, a dropped qualification EINVAL). */
+    if(model.transfer_error) { int e=model.transfer_error;model.transfer_error=0;model.replay_errors++;return e; }
     memcpy(model.texture+at,data,bytes); model.uploads++;model.uploaded+=bytes;return 0;
 }
 static int present(void *p,const struct fb_device *fb) { (void)p;assert(fb->generation==model.generation);model.presents++;return 0; }
@@ -127,6 +188,11 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
     int window_result; /* fx-d3dsav round 5; fx-gpuhist round 24: the window drawable's side */
     if (window_model_request(a,&fb,&window_result)) return window_result;
     int lease=(a->token==model.token && a->generation==model.generation) || window_model_lease(a);
+    if(lease) model.requests++;
+    /* fx-chromefin part 16: the lease composing (display_present.c admission). */
+    if(lease && model.pause_controls && (a->kind==CIUKI_DRM_CONTROL || a->kind==CIUKI_DRM_CONTROL_REF)) {
+        model.pause_controls--;return -EAGAIN;
+    }
     return drm_model_dispatch(model.service,10,a,data,&fb,lease);
 }
 static void triangle(void) {
@@ -234,6 +300,214 @@ static void lost_case(enum lost_transition how) {
     printf("lost device %s: no exit, reopened (lost %u, rebound %u), kept texture %#x->%#x, new texture %#x, frames shown PASS\n",
            names[how],lost_records-lost,rebound_records-rebound,old_base,kept_base,fresh_base);
 }
+/* fx-chromefin part 16 (review r7 finding 1): a paused lease resumes on the
+ * client it kept. The lease composes (display_present.c admission answers
+ * EAGAIN to one CONTROL; the desktop may reuse the covered texture memory,
+ * 0xa5 here), the device pauses (sdk/mesa/device.c exchange) and the next
+ * request resumes it: AGES (no ages on UniChrome: EOPNOTSUPP, admitted), the
+ * replay of the touched granules and the family's rebound only. The client's
+ * ALLOCMEM ranges stay valid: over three cycles, each drawing a frame
+ * without the texture and then with it (its state validated again), the kept
+ * texture keeps its base, the copied module's live blocks (the same indices)
+ * and bytes do not change, no texture ALLOCMEM is sent (only Mesa's
+ * viaIsTexMemLow probe, via_tex.c:331, allocated and freed at once while
+ * viaWaitBreadcrumb waits, via_ioctl.c:439), no index is freed twice
+ * (track_blocks), frames are shown, nothing errs or falls back to spans. With
+ * the eviction in rebound (reverted split) each resume drops the texture's
+ * card buffer without FREEMEM and its next validation allocates another one
+ * (viaSwapInTexObject). */
+static void pause_case(void) {
+    unsigned opens=model.opens,closes=model.closes,lost=lost_records,rebound=rebound_records;
+    HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc) && gl_current()->mesa_private);
+    GLuint kept=lost_texture(0x5a);
+    for(unsigned f=0;f<2;f++) assert(lost_frame(kept));
+    uint32_t base=lost_base();unsigned blocks=model.live_blocks,allocmems=model.allocmems;uint64_t bytes=model.live_bytes;
+    struct { uint32_t index,size; } held[64];memcpy(held,model.blocks,sizeof(held));
+    assert(blocks>=1 && lost_texels(base,0x5a));
+    for(unsigned cycle=0;cycle<3;cycle++) {
+        unsigned shown=model.presents,uploads=model.uploads;
+        model.pause_controls=1;memset(model.texture,0xa5,uc_layout().texture_bytes);
+        (void)lost_frame(kept);   /* its CONTROL is set aside; the next request resumes */
+        assert(!model.pause_controls && model.uploads>uploads);   /* the resume's replay */
+        /* A frame without the texture, then with it: its state is validated
+         * again (via_tex.c viaSwapInTexObject for a texture not resident). */
+        assert(lost_frame(0));
+        for(unsigned f=0;f<2;f++) assert(lost_frame(kept));
+        if(lost_base()!=base || model.live_blocks!=blocks || model.live_bytes!=bytes || model.allocmems!=allocmems)
+            fprintf(stderr,"pause cycle %u: base %#x/%#x blocks %u/%u bytes %llu/%llu allocmems %u/%u\n",cycle,lost_base(),base,
+                    model.live_blocks,blocks,(unsigned long long)model.live_bytes,(unsigned long long)bytes,model.allocmems,allocmems);
+        assert(lost_base()==base && lost_texels(base,0x5a));
+        assert(model.live_blocks==blocks && model.live_bytes==bytes && model.allocmems==allocmems);
+        for(unsigned i=0;i<blocks;i++) {   /* the same indices: none dropped and allocated again */
+            unsigned j=0;while(j<blocks && (model.blocks[j].index!=held[i].index || model.blocks[j].size!=held[i].size)) j++;
+            assert(j<blocks);
+        }
+        assert(model.presents>=shown+3);
+        struct cm_cost cost;cm_get_cost(gl_mesa_context(gl_current()),&cost);assert(!cost.error && !cost.software_spans);
+    }
+    assert(model.opens==opens+1 && model.closes==closes && lost_records==lost && rebound_records==rebound);
+    w32_glDeleteTextures(1,&kept);
+    assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && model.closes==closes+1 && !model.service->drm);
+    printf("paused lease resumed on its client three times: kept texture %#x, %u live blocks (%llu bytes, same indices), no texture ALLOCMEM, "
+           "frames shown PASS\n",base,blocks,(unsigned long long)bytes);
+}
+/* fx-chromefin part 16 (review r7 finding 2): after a recovery stop the
+ * reopen's OPEN succeeds and the replay's first UPLOAD is refused (the
+ * kernel's CPU transfer deadline, an engine fault, a dropped qualification).
+ * The device stays lost: no phase=rebound record (rebinds unchanged, the
+ * family's reopened/rebound not called), nothing reaches the half-restored
+ * client. The next present closes that client, opens again, replays and
+ * tells the family once; the program then draws with the kept texture and a
+ * new one. With the old line (rebinds counted and the device live before the
+ * replay) the failing present writes the rebound record and the next present
+ * reuses the half-restored client. */
+static void replay_error_case(int error,const char *name) {
+    unsigned opens=model.opens,closes=model.closes,lost=lost_records,rebound=rebound_records,failed=model.replay_errors;
+    HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc) && gl_current()->mesa_private);
+    GLuint kept=lost_texture(0x5a);
+    for(unsigned f=0;f<2;f++) assert(lost_frame(kept));
+    assert(!drm_close_service(model.service) && model.closes==closes+1);   /* the recovery stop */
+    memset(model.texture,0xa5,uc_layout().texture_bytes);
+    model.arm_replay_error=error;
+    mesa_presented.activating=1;   /* the failing present: follow() 0, the frame went nowhere (mesa.c) */
+    assert(lost_frame(kept) && !mesa_presented.activating);
+    if(model.opens!=opens+2 || rebound_records!=rebound || model.replay_errors!=failed+1)
+        fprintf(stderr,"replay %s: opens %u/%u closes %u/%u rebound %u errors %u\n",name,model.opens,opens,model.closes,closes,
+                rebound_records-rebound,model.replay_errors-failed);
+    assert(model.opens==opens+2 && model.replay_errors==failed+1 && !model.transfer_error);
+    assert(rebound_records==rebound && lost_records==lost+1 && model.closes==closes+1 && model.service->drm);
+    unsigned requests=model.requests;
+    (void)lost_frame(kept);   /* closes the half-restored client, reopens, replays, tells the family once */
+    if(rebound_records!=rebound+1 || model.opens!=opens+3 || model.closes!=closes+2)
+        fprintf(stderr,"replay %s retry: opens %u/%u closes %u/%u rebound %u\n",name,model.opens,opens,model.closes,closes,
+                rebound_records-rebound);
+    assert(rebound_records==rebound+1 && model.opens==opens+3 && model.closes==closes+2 && model.requests>requests);
+    struct cm_cost cost;cm_get_cost(gl_mesa_context(gl_current()),&cost);assert(!cost.error);
+    GLuint fresh=lost_texture(0xc3);
+    unsigned shown=model.presents;
+    assert(lost_frame(kept));uint32_t kept_base=lost_base();
+    assert(lost_frame(fresh));uint32_t fresh_base=lost_base();
+    assert(model.presents==shown+2 && lost_texels(kept_base,0x5a) && lost_texels(fresh_base,0xc3));
+    assert(kept_base>=fresh_base+LOST_BYTES || fresh_base>=kept_base+LOST_BYTES);
+    w32_glDeleteTextures(1,&kept);w32_glDeleteTextures(1,&fresh);
+    assert(lost_frame(0));
+    cm_get_cost(gl_mesa_context(gl_current()),&cost);assert(!cost.error && !cost.software_spans);
+    assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && model.closes==closes+3 && !model.service->drm);
+    printf("lost device, replay refused (%s, %d): device stays lost, no rebound, the next present closes the half-restored "
+           "client and reopens once (opens %u, closes %u), kept %#x new %#x PASS\n",name,error,model.opens-opens,
+           model.closes-closes,kept_base,fresh_base);
+}
+/* fx-chromefin part 16 (review r7 finding 3): the reopen of the device's own
+ * tuple answers another layout (here another texture offset). The device
+ * closes that client once, records the tuple as refused and answers -1 on
+ * every later present with no kernel request (its requests are discarded
+ * while lost). A new lease of the old layout is followed as before. Without
+ * the guard every present sends CLOSE and OPEN again. */
+static void mismatch_case(void) {
+    unsigned opens=model.opens,closes=model.closes,rebound=rebound_records;
+    HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc) && gl_current()->mesa_private);
+    GLuint kept=lost_texture(0x5a);
+    for(unsigned f=0;f<2;f++) assert(lost_frame(kept));
+    assert(!drm_close_service(model.service) && model.closes==closes+1);
+    model.open_texture_shift=65536;
+    for(unsigned f=0;f<2 && model.opens==opens+1;f++) (void)lost_frame(kept);
+    assert(model.opens==opens+2 && model.closes==closes+2 && rebound_records==rebound);   /* one OPEN/CLOSE pair */
+    unsigned requests=model.requests;
+    for(unsigned f=0;f<4;f++) (void)lost_frame(kept);
+    if(model.requests!=requests || model.opens!=opens+2)
+        fprintf(stderr,"mismatch: %u requests, opens %u/%u closes %u/%u after the refusal\n",model.requests-requests,
+                model.opens,opens,model.closes,closes);
+    assert(model.requests==requests && model.opens==opens+2 && model.closes==closes+2 && !model.service->drm);
+    /* The next lease of the device's layout is followed. */
+    model.open_texture_shift=0;model.token++;model.generation++;model.service->generation=model.generation;
+    for(unsigned f=0;f<2 && rebound_records==rebound;f++) (void)lost_frame(kept);
+    assert(rebound_records==rebound+1 && model.opens==opens+3);
+    unsigned shown=model.presents;assert(lost_frame(kept) && model.presents==shown+1);
+    w32_glDeleteTextures(1,&kept);
+    assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && model.closes==closes+3 && !model.service->drm);
+    printf("own tuple reopened on another layout: one OPEN/CLOSE pair, then refused with no kernel request over 4 presents, "
+           "the next lease followed PASS\n");
+}
+/* fx-chromefin part 16 (review r7 finding 4): the production mapped SAREA
+ * through the lost-device cycle. MAP and UNMAP are answered by the client's
+ * drm/shared_map.c record (as unichrome/mesa_owner.c client_wire and
+ * close_device) over drm_shared_map_host.c, where the loader's view is real
+ * memory mapping the record's frames.
+ *  A. The loader's lock word reaches the module's SAREA through its view.
+ *     The recovery stop revokes the view (the frames page() answers become
+ *     the record's zero pages); while lost and after the reopen the loader's
+ *     lock and ctxOwner writes land there, never in the module's SAREA. The
+ *     context destroyed after the reopen unmaps the dead view through the new
+ *     client's record; records and views return to the baseline.
+ *  B. A context destroyed while its device is lost: its UNMAP does not reach
+ *     the kernel and is kept (unichrome.c pending_unmaps); the device closes;
+ *     the next context's device maps its own view and sends the kept UNMAP
+ *     through its client: the dead view goes. Without the queue it stays
+ *     until exit. */
+static uint32_t *sarea_word(unsigned char *page,size_t at) { return (uint32_t *)(void *)(page+at); }
+static void shared_map_case(void) {
+    shm_host_init(10);model.shared_map=1;
+    const size_t owner=sizeof(drm_sarea_t)+offsetof(drm_via_sarea_t,ctxOwner);
+    assert(owner+4<=4096);
+    int records=shm_host.records;unsigned views=shm_host.views,unmaps=shm_host.unmaps,revokes=shm_host.revokes;
+    unsigned rebound=rebound_records,closes=model.closes;
+    unsigned char *module=shm_host_frame(SHM_HOST_SAREA_FRAME);
+    /* A */
+    HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc) && gl_current()->mesa_private);
+    assert(shm_host.views==views+1 && model.sarea_map);
+    uint32_t view=shm_host.last_base,frame=0;
+    assert(!shm_host_view_frame(view,0,&frame) && frame==SHM_HOST_SAREA_FRAME);
+    GLuint kept=lost_texture(0x5a);
+    for(unsigned f=0;f<2;f++) assert(lost_frame(kept));
+    uint32_t lock=*sarea_word(module,0);
+    assert(lock && *sarea_word((unsigned char *)(uintptr_t)view,0)==lock);   /* drmGetLock/DRM_CAS through the view */
+    assert(!drm_close_service(model.service) && model.closes==closes+1);
+    assert(shm_host.revokes==revokes+1 && shm_host.views==views+1 && shm_host.records==records+1);   /* the orphan */
+    uint32_t dummy=0;assert(!shm_host_view_frame(view,0,&dummy) && dummy && dummy!=SHM_HOST_SAREA_FRAME);
+    unsigned char *zero=shm_host_frame(dummy);
+    for(unsigned i=0;i<4096;i++) assert(!zero[i]);   /* the revoked view reads zero pages */
+    memset(model.texture,0xa5,uc_layout().texture_bytes);
+    /* The module's SAREA is the master's again (another value), and the
+     * zero page's ctxOwner a value the loader never writes. */
+    *sarea_word(module,0)=0xdeadbeefu;*sarea_word(module,owner)=0xdeadbeefu;*sarea_word(zero,owner)=0x7777u;
+    for(unsigned f=0;f<2 && rebound_records==rebound;f++) (void)lost_frame(kept);
+    assert(rebound_records==rebound+1);
+    assert(lost_frame(kept));
+    if(*sarea_word(module,0)!=0xdeadbeefu || *sarea_word(module,owner)!=0xdeadbeefu || !*sarea_word(zero,0) ||
+       *sarea_word(zero,owner)==0x7777u)
+        fprintf(stderr,"shared map A: module lock %#x owner %#x, zero page lock %#x owner %#x\n",*sarea_word(module,0),
+                *sarea_word(module,owner),*sarea_word(zero,0),*sarea_word(zero,owner));
+    assert(*sarea_word(module,0)==0xdeadbeefu && *sarea_word(module,owner)==0xdeadbeefu);
+    assert(*sarea_word(zero,0)==lock && *sarea_word(zero,owner)!=0x7777u);   /* the loader's writes landed here */
+    w32_glDeleteTextures(1,&kept);
+    assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && !model.service->drm);
+    assert(shm_host.views==views && shm_host.unmaps==unmaps+1 && shm_host.records==records);
+    puts("production SAREA map (drm/shared_map.c): lock word through the view, revoked at the recovery stop, the lost and "
+         "reopened loader's writes kept off the module's SAREA, the dead view unmapped through the new client's record, "
+         "records back to baseline PASS");
+    /* B */
+    unsigned opens=model.opens;closes=model.closes;revokes=shm_host.revokes;unmaps=shm_host.unmaps;
+    rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc) && gl_current()->mesa_private);
+    kept=lost_texture(0x5a);
+    for(unsigned f=0;f<2;f++) assert(lost_frame(kept));
+    assert(shm_host.views==views+1);
+    assert(!drm_close_service(model.service) && shm_host.revokes==revokes+1);
+    w32_glDeleteTextures(1,&kept);
+    assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));   /* destroyed while lost: the UNMAP is kept */
+    if(shm_host.views!=views+1 || shm_host.unmaps!=unmaps)
+        fprintf(stderr,"shared map B: views %u/%u unmaps %u/%u after the lost destroy\n",shm_host.views,views,shm_host.unmaps,unmaps);
+    assert(shm_host.views==views+1 && shm_host.unmaps==unmaps && model.opens==opens+1 && !model.service->drm);
+    rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc) && gl_current()->mesa_private);
+    if(shm_host.views!=views+1 || shm_host.unmaps!=unmaps+1)
+        fprintf(stderr,"shared map B: views %u/%u unmaps %u/%u after the next context\n",shm_host.views,views,shm_host.unmaps,unmaps);
+    assert(model.opens==opens+2 && shm_host.views==views+1 && shm_host.unmaps==unmaps+1);   /* the kept UNMAP went */
+    assert(lost_frame(0));
+    assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && !model.service->drm);
+    assert(shm_host.views==views && shm_host.unmaps==unmaps+2 && shm_host.records==records);
+    model.shared_map=0;
+    puts("production SAREA map: a context destroyed while lost keeps its UNMAP, the next device's client removes the dead "
+         "view, records and views back to baseline PASS");
+}
 static void lost_device(void) {
     static uint32_t pixels[640*480]; struct w32_dib dib=test_dib(pixels,640,480,32,0,1);
     assert(DeleteDC(model.dc));
@@ -243,6 +517,11 @@ static void lost_device(void) {
     int format=ChoosePixelFormat(model.dc,&pfd); assert(format && SetPixelFormat(model.dc,format,&pfd));
     model.qualified=1;model.no_lease=0;
     lost_case(LOST_RECOVERY);lost_case(LOST_MODE);lost_case(LOST_REVOKE);
+    pause_case();   /* fx-chromefin part 16 */
+    replay_error_case(-ETIMEDOUT,"CPU transfer deadline");replay_error_case(-EIO,"engine fault");
+    replay_error_case(-EINVAL,"dropped qualification");
+    mismatch_case();
+    shared_map_case();
 }
 /* fx-gpuhist round 25 (lead decision 3): the Unichrome on an R5G6B5 16 bpp desktop. Mesa 7.11.2 via_screen.c
  * viaFillInModes builds 5:6:5 visuals at 16 bits, so the windowed context (opengl32 gl_module_window16 names family 5
@@ -251,7 +530,7 @@ static int desktop16(void) {
     model.token=11;model.generation=12;model.qualified=1;model.bpp=16;
     const struct drm_driver driver={.id = 5, .open = open_device, .close = close_device, .control = command,
         .transfer = transfer, .present = present, .present_window = present_window, .control_ref = command_ref,
-        .control_out = uc_mesa_reply_bytes};
+        .control_out = control_out};
     const struct render3d_backend backend={.drm=&driver,.qualified=qualified};
     model.service=calloc(1,sizeof(*model.service));assert(model.service);
     model.service->backend=&backend;model.service->admission=true;model.service->generation=12;
@@ -299,7 +578,7 @@ int main(int argc,char **argv) {
     model.token=11;model.generation=12;model.qualified=1;
     const struct drm_driver driver={.id = 5, .open = open_device, .close = close_device, .control = command,
         .transfer = transfer, .present = present, .present_window = present_window, .control_ref = command_ref,
-        .control_out = uc_mesa_reply_bytes};
+        .control_out = control_out};
     const struct render3d_backend backend={.drm=&driver,.qualified=qualified};
     model.service=calloc(1,sizeof(*model.service));assert(model.service);
     model.service->backend=&backend;model.service->admission=true;model.service->generation=12;

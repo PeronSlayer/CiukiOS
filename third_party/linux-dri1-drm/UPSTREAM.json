@@ -90,5 +90,31 @@
       "tests/host/openchrome_master_transport_test.c",
       "tests/host/openchrome_platform_test.c"
     ]
+  },
+  "fx-chromefin-part16-mem-free-owner": {
+    "upstream": "Linux stable v6.1.100 drivers/gpu/drm/via/via_dri1.c via_mem_alloc/via_mem_free/via_reclaim_buffers_locked",
+    "sources": [
+      {
+        "file": "drivers/gpu/drm/via/via_dri1.c (v6.1.100)",
+        "url": "https://raw.githubusercontent.com/gregkh/linux/v6.1.100/drivers/gpu/drm/via/via_dri1.c",
+        "sha256": "a771a2993492494c09bf611a286711efd4df5111d9b1d1096202f4f7f78271c1",
+        "use": "via_mem_alloc (list_add of the block to file_priv->driver_priv obj_list), via_mem_free lines 2714-2736 (idr_find, idr_remove, list_del, drm_mm_remove_node, kfree: no owner check), via_reclaim_buffers_locked 2739-2771 (no idr_remove); via_mem_alloc 2644, its list_add 2690"
+      },
+      {
+        "file": "drivers/gpu/drm/via/via_mm.c (v5.19)",
+        "url": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/gpu/drm/via/via_mm.c?h=v5.19",
+        "sha256": "f772ba72e321634963a5fadd3d4de30e52a5748d6176e733cb039e26f7adb12c",
+        "use": "via_mem_free lines 184-206: the same code, no owner check"
+      },
+      {
+        "file": "drivers/gpu/drm/via/via_mm.c (v2.6.39, drm_sman era)",
+        "url": "https://raw.githubusercontent.com/torvalds/linux/v2.6.39/drivers/gpu/drm/via/via_mm.c",
+        "sha256": "d63742c48ac5e38db45516ce9b96a9d9060c6139c13d289cb400b2c8fe8c68f3",
+        "use": "via_mem_free calls drm_sman_free_key(&dev_priv->sman, mem->index): keyed by index only"
+      }
+    ],
+    "source_changes": "One CIUKI_VIA_FIXES hunk in via_mem_free (new lines 2807-2829): a block not on the caller's own obj_list answers -EINVAL, as an unknown index. The directive cited a file check in Linux via_mm.c; none of the three releases above has one (they record the owner, never check it), so this is a CiukiOS fix, not an upstream copy. src/kernel/drivers/video/unichrome/mesa_drm.c uc_mesa_destroy passes its own drm_file instead of NULL. See via/PATCHES.md.",
+    "test": "tests/host/via_drm_module_test.c test_master_sequence (a client file's FREEMEM of the master's index refused, the master's own free, the reused id); tests/host/test_mesa_unichrome.py (uc_mesa_destroy frees through the owner)",
+    "scope": "No change to via_reclaim_buffers_locked (recorded in via/PATCHES.md as a decision for the lead)"
   }
 }

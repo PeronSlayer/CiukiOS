@@ -15,10 +15,16 @@ struct cm_driver {
     /* Largest CIUKI_DRM_UPLOAD/READ record this family's kernel transfer
      * accepts (render3d_wire_valid allows at most 262144). */
     uint32_t transfer_bytes;
-    /* q3vid: the device (the display.opaque of its contexts) was reopened on
-     * a new lease (cm_device_follow): drop any fence or sequence numbers of
-     * the old kernel device and make the next submission reload the
-     * complete hardware state. Null when the family keeps none. */
+    /* q3vid: the device (the display.opaque of its contexts) is admitted
+     * again after its kernel client could not take requests: resumed on the
+     * client it kept (a paused, composed lease: sdk/mesa/device.c resume) or
+     * reopened on a new client (cm_device_follow, after `reopened` below).
+     * Make the next submission reload the complete hardware state (another
+     * user may have driven the engine meanwhile). The client's allocations
+     * and event numbers stay valid on a resume: work that belongs to a new
+     * kernel client goes in `reopened`. Non-NULL is also the capability
+     * flag of the lost-device path (exchange, cm_device_follow); NULL when
+     * the family cannot restore its device memory. */
     void (*rebound)(void *device);
     /* fx-d3dsav round 2: this family's kernel display provider loads the
      * device gamma ramp of a full-screen lease into the hardware colormap
@@ -78,6 +84,14 @@ struct cm_driver {
     int (*retire)(void *device);
     /* Private DRI loader: replace drawable storage, keep the GL context. */
     int (*resize)(void *context, unsigned width, unsigned height);
+    /* fx-chromefin part 16 (review r7 finding 1), optional, last so that the
+     * positional initializers above keep their meaning:
+     * cm_device_follow opened a new kernel client for the device and its
+     * replay succeeded. Everything the old client held is gone: its
+     * allocations (UniChrome's DRM_VIA_ALLOCMEM ranges), its event and
+     * fence numbers, its pending command stream. Called once per reopen,
+     * before `rebound`; never on a resume of the same client. */
+    void (*reopened)(void *device);
 };
 extern const struct cm_driver *const cm_drivers[];
 int cm_option_set(void *,const char *,int);
