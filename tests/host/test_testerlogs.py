@@ -424,11 +424,14 @@ class TesterLogs(unittest.TestCase):
         self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
 
     def test_hllight_stage_records_survive_the_filter(self):
-        """fx-hllight: the GPU-ordered upload records (per second and at close), the client's staging ring
-        in the heaps record, and the AGP heap's evictable placeholder apart from used."""
+        """fx-hllight: the GPU-ordered upload records (per second and at close; Part 2: the fold's
+        folded/flushed/dropped and the waits by cause), the client's staging ring in the heaps record, and
+        the AGP heap's evictable placeholder apart from used."""
         lines = [
-            "[3d] driver-stage pid=77 staged=31 staged_bytes=158720 stage_full=0 ring_bytes=524288 ring_live=3",
-            "[3d] mesa stage state=close ring_bytes=524288 staged=9120 staged_bytes=46694400 full=2 retired=9117",
+            "[3d] driver-stage pid=77 staged=31 staged_bytes=158720 folded=30 flushed=1 ring_bytes=524288 ring_live=3",
+            "[3d] driver-stage-wait pid=77 stage_full=0 stage_skip=1 stage_unaligned=0",
+            "[3d] mesa stage state=close ring_bytes=524288 staged=9120 staged_bytes=46694400 full=2 skip=3 unaligned=0",
+            "[3d] mesa stage-fold state=close folded=9101 flushed=19 dropped=0 retired=9117",
             "[3d] mesa heaps width=1024 height=768 color=16 depth=16 card_bytes=7340032 agp_bytes=16777216 "
             "agp_texture=e0000000 agp=on agp_switch=1 present_overlap=1 stage_bytes=524288",
             "[3d] texture-heap heap=1 size=16777216 used=0 largest=0 placeholder=16777216",

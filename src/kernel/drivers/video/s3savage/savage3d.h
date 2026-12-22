@@ -50,14 +50,26 @@ int savage3d_mesa_transfer(struct savage3d_device *,const struct mesa_drm_config
  * preserves the retained claim and its unrelated in-flight commands. */
 int savage3d_mesa_upload(struct savage3d_device *,const struct mesa_drm_config *,uint32_t,void *,uint32_t,uint64_t);
 /* fx-hllight (owner decision 2026-12-22, texture_stage.h): the same texture
- * write while its last reader is still in flight, as a 2D copy from the
- * client's staging ring queued behind that reader on the retained ring (no
- * wait). 0 with the copy's batch ticket, -EAGAIN when it cannot be staged
- * (nothing written; the caller waits for the reader as before), or the
+ * write while its last reader is still in flight, without a wait: the bytes
+ * into the client's staging ring, and (Part 2, the fold) the 2D copy's words
+ * into its pending prefix, which the owner feeds in front of its next
+ * control's words (savage3d_mesa_queue_prefixed) or as a batch of their own.
+ * 0, -EAGAIN when it cannot be staged (nothing written; the caller waits for
+ * the reader as before), -ENOSPC when the prefix or the ring is full
+ * (nothing written; the owner sends the prefix and retries once), or the
  * engine's error. */
 struct savage_stage;
 int savage3d_mesa_stage_upload(struct savage3d_device *,const struct mesa_drm_config *,struct savage_stage *,
-                               uint32_t,const void *,uint32_t,uint64_t *);
+                               uint32_t,const void *,uint32_t);
+/* fx-hllight Part 2: savage3d_mesa_queue (fence) or _queue_more (no fence)
+ * with `np` words queued right in front of the words under the same claim,
+ * unfenced (np may be 0); *ticket (optional): the tail once the words are
+ * taken, read before the claim is parked. */
+int savage3d_mesa_queue_prefixed(struct savage3d_device *,const struct mesa_drm_config *,const uint32_t *,unsigned,
+                                 const uint32_t *,unsigned,bool fence,uint64_t *ticket);
+/* savage3d_mesa_poll; `keep` (the caller has words of its own to queue
+ * first): at the hold's expiry nothing is released and 1 is returned. */
+int savage3d_mesa_poll_held(struct savage3d_device *,bool keep);
 int savage3d_mesa_present(struct savage3d_device *,const struct mesa_drm_config *,const struct fb_device *);
 /* CIUKI_DRM_PRESENT_PLANE: the same copy from the named drawable plane
  * (CIUKI_DRM_FRONT or CIUKI_DRM_BACK); neither plane is written. */
@@ -81,6 +93,10 @@ int savage3d_mesa_scanout_front(struct savage3d_device *,const struct mesa_drm_c
  * (savage2d.h drm_visible: hang range, the desktop's CPU presents) and, once
  * fenced, the presentation ticket. */
 int savage3d_mesa_queue_scanout(struct savage3d_device *,const struct mesa_drm_config *,const uint32_t *,unsigned,bool fence);
+/* fx-hllight Part 2: the same with the client's pending staged copies in
+ * front (savage3d_mesa_queue_prefixed). */
+int savage3d_mesa_queue_scanout_prefixed(struct savage3d_device *,const struct mesa_drm_config *,const uint32_t *,unsigned,
+                                         const uint32_t *,unsigned,bool fence);
 /* The lease's presentation of such a client: the ordering, the wait for the
  * swap before the last one and the guard samples of savage3d_mesa_present
  * (with present_overlap off on the SuperSavage: its barrier, as before),

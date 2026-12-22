@@ -3041,7 +3041,7 @@ int savage3d_mesa_wait(struct savage3d_device *d,uint64_t ticket)
     if (e) return mesa_release(d,e);
     mesa_park(d); return 0;
 }
-int savage3d_mesa_poll(struct savage3d_device *d)
+int savage3d_mesa_poll_held(struct savage3d_device *d,bool keep)
 {
     if (!d || !d->mesa_active) return 0;
     int e=mesa_resume(d); if (e) return e;
@@ -3056,11 +3056,16 @@ int savage3d_mesa_poll(struct savage3d_device *d)
      * submitted nothing for SAVAGE3D_MESA_HOLD_US. Presentation, CPU
      * transfers, close and lease loss synchronize and release as before. */
     if (!d->engine->drm_count && now_us(d)-d->mesa_queued_us>=SAVAGE3D_MESA_HOLD_US) {
+        /* fx-hllight Part 2 (review r1 section 6 step 6e): the caller still
+         * has words of its own for the ring (a client's pending staged
+         * copies); it queues them first, which starts a new hold. */
+        if (keep) { mesa_park(d); return 1; }
         e=savage2d_drm_finish(d->engine);
         return mesa_release(d,e);
     }
     mesa_park(d); return 0;
 }
+int savage3d_mesa_poll(struct savage3d_device *d) { return savage3d_mesa_poll_held(d,false); }
 /* fx-q3submit: the deferred words that fit the engine now, between the
  * client's requests (the display worker, drm.h drm_driver drain). As
  * savage3d_mesa_poll without the idle release: resume the parked claim,
@@ -3097,13 +3102,20 @@ static int mesa_feed(struct savage3d_device *d,const uint32_t *p,unsigned n,bool
     d->mesa_queued_us=now_us(d);
     return 0;
 }
-static int mesa_queue(struct savage3d_device *d,const struct mesa_drm_config *c,const uint32_t *p,unsigned n,bool fence)
+/* fx-hllight Part 2 (review r1 section 6 step 4): `pre` (np words, may be
+ * none) goes on the ring right in front of the words, without a fence of its
+ * own and under the same resumed claim, so nothing else is written between
+ * them; *ticket (optional) is the tail right after the words were taken,
+ * read before the claim is parked (review r1 finding 6). */
+static int mesa_queue(struct savage3d_device *d,const struct mesa_drm_config *c,const uint32_t *pre,unsigned np,
+                      const uint32_t *p,unsigned n,bool fence,uint64_t *ticket)
 {
-    if (!d || !mesa_qualified(d,d->generation) || !c || !p || !n) return -ENODEV;
+    if (!d || !mesa_qualified(d,d->generation) || !c || !p || !n || (np && !pre)) return -ENODEV;
     if (!d->mesa_park || !d->mesa_resume) return -EOPNOTSUPP;
     /* fx-savagefam: the owner's register-set framing (weak, as the other
      * owner hooks: backend fixtures without owner.c frame as the Savage4 set). */
     int valid=savage2d_drm_validate_chip ? savage2d_drm_validate_chip(d->engine,p,n) : savage2d_drm_validate(p,n);
+    if (!valid && np) valid=savage2d_drm_validate_chip ? savage2d_drm_validate_chip(d->engine,pre,np) : savage2d_drm_validate(pre,np);
     if (valid) return valid;
     bool setup=!d->mesa_active;
     int e=setup ? enter(d) : mesa_resume(d); if (e) return e;
@@ -3122,14 +3134,19 @@ static int mesa_queue(struct savage3d_device *d,const struct mesa_drm_config *c,
         e=power_on(d,&d->mesa_saved);
     }
     if (e) return mesa_release(d,e);   /* power_on failed, as before */
-    e=mesa_feed(d,p,n,fence,setup);
+    if (np) { e=mesa_feed(d,pre,np,false,setup); if (e) return e; }
+    e=mesa_feed(d,p,n,fence,setup && !np);
     if (e) return e;
+    if (ticket) *ticket=d->engine->drm_tail;
     mesa_park(d); return 0;
 }
 int savage3d_mesa_queue(struct savage3d_device *d,const struct mesa_drm_config *c,const uint32_t *p,unsigned n)
-{ return mesa_queue(d,c,p,n,true); }
+{ return mesa_queue(d,c,0,0,p,n,true,0); }
 int savage3d_mesa_queue_more(struct savage3d_device *d,const struct mesa_drm_config *c,const uint32_t *p,unsigned n)
-{ return mesa_queue(d,c,p,n,false); }
+{ return mesa_queue(d,c,0,0,p,n,false,0); }
+int savage3d_mesa_queue_prefixed(struct savage3d_device *d,const struct mesa_drm_config *c,const uint32_t *pre,unsigned np,
+                                 const uint32_t *p,unsigned n,bool fence,uint64_t *ticket)
+{ return mesa_queue(d,c,pre,np,p,n,fence,ticket); }
 int savage3d_mesa_submit(struct savage3d_device *d,const struct mesa_drm_config *c,const uint32_t *p,unsigned n)
 {
     if(!d || !mesa_qualified(d,d->generation) || !c || !p || !n) return -ENODEV;
@@ -3261,26 +3278,47 @@ int savage3d_mesa_upload(struct savage3d_device *d,const struct mesa_drm_config 
  * whose pages still have a reader in flight, without waiting for it. The
  * bytes go through the heap's write-combined alias (or the uncached word
  * stores) into a free part of the client's staging ring, which no batch
- * reads any more (its slots retire with their copies' tickets), and a 2D
- * copy of them into the texture is queued as its own fenced batch on the
- * retained ring, behind the batches that read the old texels. *ticket is
- * that batch's ticket. -EAGAIN: nothing written or queued (no ring, no
- * retained claim, no room, or a record the ring does not take); the caller
- * keeps the reader-ticket wait. */
+ * reads any more (its slots retire with their copies' tickets). Part 2
+ * (review r1 section 6 step 2, the fold): nothing is queued here; the 2D
+ * copy's words join the client's pending prefix (savage_stage_prefix_add)
+ * and its slot is committed unemitted (ticket 0). The owner feeds the prefix
+ * in front of the client's next control's words, or as its own fenced batch
+ * when something needs the copy first, and gives the slots their ticket then
+ * (savage_stage_emit).
+ * 0: stored. -EAGAIN, nothing written (the caller keeps the reader-ticket
+ * wait): no ring, no retained claim, a lost or quarantined engine
+ * (stage->skip), a range the copy cannot take (stage->unaligned).
+ * -ENOSPC, nothing written or counted: the prefix holds
+ * SAVAGE_STAGE_PREFIX_COPIES copies, or the ring has no room or slot after
+ * one poll of the engine and retirement (review r1 finding 4); the owner
+ * sends the prefix, retries once and counts stage->full. Otherwise the
+ * engine's error. */
 int savage3d_mesa_stage_upload(struct savage3d_device *d,const struct mesa_drm_config *c,struct savage_stage *stage,
-    uint32_t first,const void *data,uint32_t bytes,uint64_t *ticket)
+    uint32_t first,const void *data,uint32_t bytes)
 {
-    if(!d || !c || !stage || !data || !ticket || !bytes) return -EINVAL;
-    *ticket=0;
+    if(!d || !c || !stage || !data || !bytes) return -EINVAL;
     if(!mesa_qualified(d,d->generation)) return -EINVAL;
     if(first>c->texture_bytes || bytes>c->texture_bytes-first || ((first|bytes)&3u)) return -EINVAL;
-    if(!stage->bytes || !d->mesa_active || !d->mesa_parked || !d->mesa_park || !d->mesa_resume || d->lost ||
-       d->engine->quarantined) return -EAGAIN;
+    if(!stage->bytes) return -EAGAIN;
+    if(!d->mesa_active || !d->mesa_parked || !d->mesa_park || !d->mesa_resume || d->lost || d->engine->quarantined) {
+        stage->skip++; return -EAGAIN;
+    }
+    if(!savage_stage_shape(stage,c->texture+first,bytes)) { stage->unaligned++; return -EAGAIN; }
+    if(stage->pending>=SAVAGE_STAGE_PREFIX_COPIES) return -ENOSPC;
     savage_stage_retire(stage,d->engine->drm_done,d->engine->drm_tail);
     uint32_t src=0,words[SAVAGE_STAGE_WORDS];
-    if(savage_stage_reserve(stage,bytes,&src)) { stage->full++; return -EAGAIN; }
+    if(savage_stage_reserve(stage,bytes,&src)) {
+        /* The engine may have passed older copies since drm_done was last
+         * read: one poll (it never waits), then one more try. */
+        int e=mesa_resume(d); if(e) return e;
+        e=savage2d_drm_poll(d->engine);
+        if(e) return mesa_release(d,e);
+        mesa_park(d);
+        savage_stage_retire(stage,d->engine->drm_done,d->engine->drm_tail);
+        if(savage_stage_reserve(stage,bytes,&src)) return -ENOSPC;
+    }
     unsigned n=savage_stage_words(words,stage,c->texture,c->texture_bytes,c->color_bits,src,c->texture+first,bytes);
-    if(!n) { stage->full++; return -EAGAIN; }
+    if(!n) { stage->unaligned++; return -EAGAIN; }
     /* The owner's framing check (as mesa_queue), before any device access. */
     int e=savage2d_drm_validate_chip ? savage2d_drm_validate_chip(d->engine,words,n) : savage2d_drm_validate(words,n);
     if(e) return e;
@@ -3310,14 +3348,13 @@ int savage3d_mesa_stage_upload(struct savage3d_device *d,const struct mesa_drm_c
         }
         d->texture_uc_bytes+=bytes;
     }
-    if(e) { mesa_park(d); return e; }
-    /* fx-hllight Part B: the copy is queued under the same resumed claim
-     * as the stores (one resume/park, not two). */
-    e=mesa_feed(d,words,n,true,false);
-    if(e) return e;
+    /* (memory_write_block drains the write-combined alias itself.) */
     mesa_park(d);
-    *ticket=d->engine->drm_tail;
-    savage_stage_commit(stage,src,bytes,*ticket);
+    if(e) return e;
+    /* Room for the words was proven before the stores (pending below the
+     * cap, at most SAVAGE_STAGE_WORDS a copy). */
+    if(savage_stage_prefix_add(stage,words,n,first,bytes)) return -EIO;
+    savage_stage_commit(stage,src,bytes,0);
     d->staged_copies++;
     return 0;
 }
@@ -3617,6 +3654,11 @@ int savage3d_mesa_scanout_front(struct savage3d_device *d,const struct mesa_drm_
     return 0;
 }
 int savage3d_mesa_queue_scanout(struct savage3d_device *d,const struct mesa_drm_config *c,const uint32_t *p,unsigned n,bool fence)
+{ return savage3d_mesa_queue_scanout_prefixed(d,c,0,0,p,n,fence); }
+/* fx-hllight Part 2: with the client's pending staged copies in front
+ * (savage3d_mesa_queue_prefixed); they become part of the visible batch. */
+int savage3d_mesa_queue_scanout_prefixed(struct savage3d_device *d,const struct mesa_drm_config *c,const uint32_t *pre,
+                                         unsigned np,const uint32_t *p,unsigned n,bool fence)
 {
     if (!d || !mesa_qualified(d,d->generation) || !c || !p || !n) return -ENODEV;
     struct savage2d *s=d->engine;
@@ -3628,7 +3670,7 @@ int savage3d_mesa_queue_scanout(struct savage3d_device *d,const struct mesa_drm_
      * lease's pointer be drawn, until this batch is proven complete; the
      * owner's park (inside the claim mesa_queue takes) tells the pointer. */
     d->scanout_written=true;
-    int e=mesa_queue(d,c,p,n,fence);
+    int e=mesa_queue(d,c,pre,np,p,n,fence,0);
     if(e) {
         if(!s->quarantined) s->drm_visible=visible;
         return e;

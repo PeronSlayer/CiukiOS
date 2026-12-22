@@ -251,16 +251,39 @@ Since fx-hllight the owner (`src/kernel/drivers/video/s3savage/texture_stage.h`,
 not wait when the pages still have a reader in flight: it writes the bytes Mesa
 already tiled into a staging ring in card memory carved from the end of the
 client's card texture heap (the heap Mesa receives is smaller by the ring and a
-guard page), and queues the X.Org EXA copy (`xf86-video-savage 2.3.9
-savage_exa.c SavagePrepareCopy`/`SavageCopy`, linear `SavageSetBD`
-descriptors) into the texture behind the readers, as Mesa 7.11.2 i915 does for a
-busy texture (`intel_tex_subimage.c` `drm_intel_bo_busy` -> temporary buffer ->
-`intelEmitCopyBlit`). Rationale: trial upd14m (Half-Life, T23) blocked the game
-170-340 ms per second in these waits. Mesa's own code path is unchanged: it calls
+guard page), and the 2D engine copies them into the texture with the X.Org EXA
+copy (`xf86-video-savage 2.3.9 savage_exa.c SavagePrepareCopy`/`SavageCopy`
+352-428, linear `SavageSetBD` descriptors) inside the command stream, after the
+readers. Rationale: trial upd14m (Half-Life, T23) blocked the game 170-340 ms per
+second in these waits. Mesa's own code path is unchanged: it calls
 `cm_texture_update` where 0021 does, and re-emits the texture address after the
 upload (`savagestate.c` 1355-1386), which flushes the texture cache. The ring
-full, an AGP destination, lazily zeroed pages or no retained claim keep the
-reader-ticket wait. See [validation](../../docs/validation/fx-hllight.md).
+full after one poll and one flush, an AGP destination, a range the copy cannot
+take, pages that wait for their first use (lazily zeroed) or no retained claim
+keep the reader-ticket wait. See [validation](../../docs/validation/fx-hllight.md).
+
+Part 2 (review r1 finding 2 and section 6, the fold): the copy is placed as Mesa
+7.11.2 i915 places a busy texture's blit, not as a batch of its own.
+`intelTexSubImage` first submits the current batch (`intel_tex_subimage.c` 66,
+`intel_flush`, `intel_context.c` 516), finds the destination busy (91,
+`drm_intel_bo_busy`), writes the texels into a temporary buffer and emits the
+blit into the next batch (176, `intelEmitCopyBlit`; `intel_blit.c` 140
+`intel_batchbuffer_require_space`, 192-205 `BEGIN_BATCH_BLT ... ADVANCE_BATCH`,
+207 `intel_batchbuffer_emit_mi_flush`) with no exec, fence or event of its own.
+Patch 0021's submission of Mesa's buffered readers before the upload is the
+`intel_flush` and stays. The owner keeps each stored copy as a pending prefix of
+the client and feeds it in front of the words of the client's next control's
+first submission, framed `BCI_CMD_WAIT|WAIT_2D|WAIT_3D`, planemask, the copies,
+`BCI_CMD_WAIT|WAIT_2D|WAIT_3D` (the `MI_FLUSH` counterpart; Linux v6.1.100
+`savage_state.c` 54/80/277 waits mid-stream the same way). The copies' pages and
+ring slots take that control's final ticket, the value 0021's reader ages get.
+What needs a copy before a next control does (an upload over its pages that the
+copy cannot take, a READ, a plane or AGP transfer, a full prefix or ring, the
+claim's hold expiry, a presentation, close) sends the prefix first as a fenced
+batch of its own; a lost or quarantined engine, a generation change (the claim's
+resume refused) or a refused submission drops it. No Mesa unit changes. Tests:
+`tests/host/savage3d_async.inc hllight_staged3d`, `savage3d_owner_test.c` variant
+100, the `fold` policy of `tests/host/mesa_hllight.inc` (validation, section 2).
 
 CiukiOS glue only, also fx-hllight: `sdk/mesa/drivers/savage/savage.c
 texture_stats` reports the bytes of evictable placeholders (`texmem.c

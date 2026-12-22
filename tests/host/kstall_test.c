@@ -74,6 +74,9 @@ static int close_idle(void *d) { CHECK(((struct savage3d_device *)d)->engine->cp
 int savage3d_mesa_sync(struct savage3d_device *d)
 { CHECK(!d->mesa_active && d->engine->cpu_safe && !d->engine->event_pending);return 0; }
 static void capture_discard(struct savage_mesa_client *m) { CHECK(!m->capture_data); }
+/* fx-hllight Part 2: the close's flush of pending staged copies; this
+ * client staged none. */
+static void mesa_stage_close(struct savage_mesa_client *m) { CHECK(!m->stage.pending); }
 static void mesa_totals(const struct savage_mesa_client *m,const char *state,int e)
 { CHECK(m && !strcmp(state,"close") && !e); }
 static int close_dri(struct xddx_dri1 *d) { (void)d;return 0; }

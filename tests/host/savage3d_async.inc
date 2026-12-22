@@ -698,11 +698,13 @@ static void scanout_front3d(void)
     puts("fx-q3scanout front = scanout: guard violation of the frame in flight quarantines at the next presentation; a hung swap's range includes the scanout PASS");
 }
 /* fx-hllight (texture_stage.h): GPU-ordered texture uploads through the
- * production savage3d_mesa_stage_upload on the timed serial GPU. The copy
- * is queued behind the reader's fenced batch without any wait, its words
- * are the EXA copy (planemask, E2-E5 linear descriptors, RECT), the
- * interpreter executes them into the texture, slots retire with their
- * tickets, and every case the ring cannot take falls back untouched. */
+ * production savage3d_mesa_stage_upload on the timed serial GPU. Part 2
+ * (review r1 section 6, the fold): the bytes go to the ring without any
+ * wait and the copy stays pending; the next control's first submission
+ * (savage3d_mesa_queue_prefixed) carries it in front of its own words, the
+ * interpreter executes them into the texture, slots retire with the
+ * control's ticket, and every case the ring cannot take falls back
+ * untouched. */
 static unsigned block_calls3d;
 static int block_result3d;
 static int block_write3d(void *ctx,uint32_t offset,const void *src,uint32_t bytes)
@@ -711,6 +713,19 @@ static int block_write3d(void *ctx,uint32_t offset,const void *src,uint32_t byte
     if (block_result3d) return block_result3d;
     for (uint32_t i=0;i<bytes;i++) store3d(offset+i,((const unsigned char *)src)[i],1);
     memory3d++; return 0;
+}
+/* One prefix in front of the reader's words, as the owner feeds it in front
+ * of a control's first submission (savage_stage_prefix closed). */
+static uint64_t hllight_fold3d(struct savage_stage *st,const struct mesa_drm_config *t,const uint32_t *reader,unsigned n)
+{
+    unsigned np=savage_stage_prefix(st,true);
+    CHECK(np && st->prefix[np-1]==SAVAGE_STAGE_WAIT && st->prefix[0]==SAVAGE_STAGE_WAIT);
+    uint64_t ticket=0;
+    CHECK(!savage3d_mesa_queue_prefixed(&gpu3d,t,st->prefix,np,reader,n,true,&ticket));
+    CHECK(ticket==test_engine.drm_tail);
+    unsigned pending=st->pending;
+    CHECK(savage_stage_emit(st,ticket)==pending && !st->pending && !st->prefix_words);
+    return ticket;
 }
 static void hllight_staged3d(void)
 {
@@ -724,82 +739,162 @@ static void hllight_staged3d(void)
         if (bpp==32) gpu3d.write_block=block_write3d;
         struct mesa_drm_config t=async_config3d();
         t.color_bits=bpp;t.color_pitch=bpp==16 ? 128u : 256u;t.texture_bytes=0x10000;
-        struct savage_stage st;
+        static struct savage_stage st;
         savage_stage_init(&st,t.texture+t.texture_bytes+4096u,0x10000);
         const uint32_t reader[]={0x4bcc8c00,t.front,0x11200040,0xffabcdef,0,0x00020002};
         CHECK(!savage3d_mesa_queue(&gpu3d,&t,reader,ARRAY_SIZE(reader)));
         CHECK(test_engine.drm_tail==1 && !test_engine.drm_done && gpu3d.mesa_active && gpu3d.mesa_parked);
         unsigned logged=async_logged3d,copies=copy3d,reads=m.event_reads;
-        uint64_t ticket=0;
-        /* 2 rows of 2048 bytes and one 1024-byte row: two EXA copies. */
-        CHECK(!savage3d_mesa_stage_upload(&gpu3d,&t,&st,0x2000,bytes,5120,&ticket));
-        CHECK(ticket==2 && test_engine.drm_tail==2 && !test_engine.drm_done && m.event_reads==reads);
-        CHECK(copy3d==copies+2 && st.count==1 && st.staged==1 && st.staged_bytes==5120 && gpu3d.staged_copies);
+        /* 1. 2 rows of 2048 bytes and one 1024-byte row: the bytes are in the
+         * ring, the copy is pending (no batch, no word, no event read, no
+         * ticket), the texture still holds the old texels. */
+        CHECK(!savage3d_mesa_stage_upload(&gpu3d,&t,&st,0x2000,bytes,5120));
+        CHECK(test_engine.drm_tail==1 && !test_engine.drm_done && m.event_reads==reads);
+        CHECK(async_logged3d==logged && copy3d==copies && gpu3d.staged_copies==1);
+        CHECK(st.count==1 && st.pending==1 && !st.slot[st.first].ticket && st.staged==1 && st.staged_bytes==5120);
+        CHECK(st.prefix_words==21 && st.range[0].at==0x2000 && st.range[0].bytes==5120);
         CHECK(gpu3d.mesa_active && gpu3d.mesa_parked && !gpu3d.locked && !locks);
         CHECK(bpp==32 ? block_calls3d==1 && gpu3d.texture_wc_bytes==5120 && !gpu3d.texture_uc_bytes :
               !block_calls3d && gpu3d.texture_uc_bytes==5120 && !gpu3d.texture_wc_bytes);
         const uint32_t bd=0x10000000u|(bpp<<16)|(2048u/(bpp/8u)),src=st.base,dst=t.texture+0x2000;
-        const uint32_t expect[]={0x960100d7u,0xffffffffu,
+        for (unsigned i=0;i<5120;i++) CHECK(load3d(src+i,1)==bytes[i] && load3d(dst+i,1)==0x71);
+        /* An unemitted slot never retires, whatever the engine has done. */
+        savage_stage_retire(&st,UINT64_MAX-1,UINT64_MAX-1);
+        CHECK(st.count==1 && !st.retired);
+        /* 2. The next control: wait, planemask, the copies, wait, then its
+         * own words under its fence; the copy executes before the reader. */
+        uint64_t ticket=hllight_fold3d(&st,&t,reader,ARRAY_SIZE(reader));
+        CHECK(ticket==2 && st.slot[st.first].ticket==2);
+        const uint32_t expect[]={0xc0030000u,0x960100d7u,0xffffffffu,
             0x960400e2u,dst,bd,src,bd,0x4bcc0900u,0,0,(2u<<16)|(2048u/(bpp/8u)),
             0x960400e2u,dst+4096u,bd,src+4096u,bd,0x4bcc0900u,0,0,(1u<<16)|(1024u/(bpp/8u)),
             0xc0030000u};
-        CHECK(async_logged3d-logged==ARRAY_SIZE(expect)+1 && !memcmp(async_log3d+logged,expect,sizeof(expect)));
-        CHECK((async_log3d[logged+ARRAY_SIZE(expect)]&0xffff0000u)==0x98000000u);
-        for (unsigned i=0;i<5120;i++) CHECK(load3d(dst+i,1)==bytes[i] && load3d(src+i,1)==bytes[i]);
+        CHECK(async_logged3d-logged==ARRAY_SIZE(expect)+ARRAY_SIZE(reader)+2);
+        CHECK(!memcmp(async_log3d+logged,expect,sizeof(expect)));
+        CHECK(!memcmp(async_log3d+logged+ARRAY_SIZE(expect),reader,sizeof(reader)));
+        CHECK(async_log3d[logged+ARRAY_SIZE(expect)+ARRAY_SIZE(reader)]==0xc0030000u);
+        CHECK((async_log3d[logged+ARRAY_SIZE(expect)+ARRAY_SIZE(reader)+1]&0xffff0000u)==0x98000000u);
+        CHECK(copy3d==copies+2);
+        for (unsigned i=0;i<5120;i++) CHECK(load3d(dst+i,1)==bytes[i]);
         CHECK(load3d(dst-4,4)==0x71717171u && load3d(dst+5120,4)==0x71717171u);
-        /* Fill the ring: 16 KiB records (half of it at most), until no room. */
-        unsigned staged=1;
-        for (;;) {
-            unsigned before=memory3d,emitted=writes3d;
-            int e=savage3d_mesa_stage_upload(&gpu3d,&t,&st,0x4000,bytes,16384,&ticket);
-            if (e) { CHECK(e==-EAGAIN && memory3d==before && writes3d==emitted && st.full==1);break; }
-            staged++;CHECK(ticket==test_engine.drm_tail && staged<=8);
+        /* 3. Fill and wrap. B (16 KiB) goes with the next control; C and D
+         * stay pending; E finds no room (the poll sees nothing passed):
+         * -ENOSPC, nothing stored, nothing counted (the owner sends the
+         * prefix, retries once and counts full). */
+        CHECK(!savage3d_mesa_stage_upload(&gpu3d,&t,&st,0x4000,bytes,16384));
+        CHECK(hllight_fold3d(&st,&t,reader,ARRAY_SIZE(reader))==3);
+        CHECK(!savage3d_mesa_stage_upload(&gpu3d,&t,&st,0x8000,bytes+16,16384));
+        CHECK(!savage3d_mesa_stage_upload(&gpu3d,&t,&st,0xc000,bytes+32,16384));
+        CHECK(st.count==4 && st.pending==2 && st.prefix_words==3+9+9);
+        unsigned before=memory3d;logged=async_logged3d;
+        CHECK(savage3d_mesa_stage_upload(&gpu3d,&t,&st,0x8000,bytes+48,16384)==-ENOSPC);
+        CHECK(memory3d==before && async_logged3d==logged && !st.full && st.count==4 && st.pending==2);
+        CHECK(gpu3d.mesa_active && gpu3d.mesa_parked && !locks);
+        /* The engine passes the first three batches, unseen until the store's
+         * own poll (review r1 finding 4: one poll, retire, retry): A and B
+         * come back (C and D have no ticket and stay), and E wraps to the
+         * ring's start. */
+        m.us+=3000;CHECK(test_engine.drm_done==0);
+        CHECK(!savage3d_mesa_stage_upload(&gpu3d,&t,&st,0x8000,bytes+48,16384) && st.retired==2);
+        CHECK(test_engine.drm_done==3);
+        CHECK(st.count==3 && st.pending==3 && st.slot[(st.first+st.count-1)%SAVAGE_STAGE_SLOTS].at==st.base);
+        /* C and E write the same pages: the prefix keeps their order. */
+        CHECK(hllight_fold3d(&st,&t,reader,ARRAY_SIZE(reader))==4);
+        for (unsigned i=0;i<16384;i+=257) {
+            CHECK(load3d(t.texture+0x4000+i,1)==bytes[i]);
+            CHECK(load3d(t.texture+0x8000+i,1)==bytes[48+i]);
+            CHECK(load3d(t.texture+0xc000+i,1)==bytes[32+i]);
         }
-        CHECK(staged==4 && st.count==4 && !test_engine.drm_done);
-        /* Records the ring never takes, and rejected arguments: nothing written. */
-        unsigned before=memory3d,emitted=writes3d;
-        CHECK(savage3d_mesa_stage_upload(&gpu3d,&t,&st,0x2000,bytes,0x8004,&ticket)==-EAGAIN);
-        CHECK(savage3d_mesa_stage_upload(&gpu3d,&t,&st,0x2004,bytes,64,&ticket)==-EAGAIN);
-        CHECK(savage3d_mesa_stage_upload(&gpu3d,&t,&st,0xfff0,bytes,32,&ticket)==-EINVAL);
-        CHECK(savage3d_mesa_stage_upload(&gpu3d,&t,&st,0x2002,bytes,64,&ticket)==-EINVAL);
-        CHECK(memory3d==before && writes3d==emitted);
-        /* The engine passes the reader and the first two copies: their
-         * slots come back, and the next record wraps to the ring's start. */
-        m.us+=3000;CHECK(!savage3d_mesa_poll(&gpu3d) && test_engine.drm_done==3);
-        CHECK(!savage3d_mesa_stage_upload(&gpu3d,&t,&st,0x8000,bytes,16384,&ticket) && st.retired==2);
-        CHECK(st.slot[(st.first+st.count-1)%SAVAGE_STAGE_SLOTS].at==st.base);
-        for (unsigned i=0;i<16384;i+=511) CHECK(load3d(t.texture+0x8000+i,1)==bytes[i]);
+        /* 4. Ranges the copy never takes (a record larger than half the ring,
+         * an unaligned destination): -EAGAIN, counted; rejected arguments:
+         * -EINVAL. Nothing written. */
+        before=memory3d;logged=async_logged3d;unsigned count=st.count;
+        CHECK(savage3d_mesa_stage_upload(&gpu3d,&t,&st,0x2000,bytes,0x8004)==-EAGAIN);
+        CHECK(savage3d_mesa_stage_upload(&gpu3d,&t,&st,0x2004,bytes,64)==-EAGAIN);
+        CHECK(st.unaligned==2 && !st.skip && !st.full);
+        CHECK(savage3d_mesa_stage_upload(&gpu3d,&t,&st,0xfff0,bytes,32)==-EINVAL);
+        CHECK(savage3d_mesa_stage_upload(&gpu3d,&t,&st,0x2002,bytes,64)==-EINVAL);
+        CHECK(memory3d==before && async_logged3d==logged && st.count==count && !st.pending);
         if (bpp==32) {
             /* An alias that refuses the first window: the word stores instead. */
             block_result3d=-EOPNOTSUPP;uint64_t uc=gpu3d.texture_uc_bytes;
             m.us+=100000;CHECK(!savage3d_mesa_poll(&gpu3d));
             CHECK(!savage3d_mesa_queue(&gpu3d,&t,reader,ARRAY_SIZE(reader)));
-            CHECK(!savage3d_mesa_stage_upload(&gpu3d,&t,&st,0xc000,bytes+64,256,&ticket));
+            CHECK(!savage3d_mesa_stage_upload(&gpu3d,&t,&st,0xc000,bytes+64,256));
             CHECK(gpu3d.texture_uc_bytes==uc+256);
+            ticket=hllight_fold3d(&st,&t,reader,ARRAY_SIZE(reader));
             m.us+=100000;CHECK(!savage3d_mesa_poll(&gpu3d) && test_engine.drm_done==ticket);
             for (unsigned i=0;i<256;i++) CHECK(load3d(t.texture+0xc000+i,1)==bytes[64+i]);
-            /* A failing window is reported; nothing is queued. */
+            /* A failing window is reported; nothing is appended or queued. */
             CHECK(!savage3d_mesa_queue(&gpu3d,&t,reader,ARRAY_SIZE(reader)));
-            block_result3d=-EIO;unsigned tail=test_engine.drm_tail;
-            CHECK(savage3d_mesa_stage_upload(&gpu3d,&t,&st,0xc000,bytes,256,&ticket)==-EIO);
-            CHECK(test_engine.drm_tail==tail && !ticket && gpu3d.mesa_parked && !locks);
+            block_result3d=-EIO;uint64_t tail=test_engine.drm_tail;count=st.count;
+            CHECK(savage3d_mesa_stage_upload(&gpu3d,&t,&st,0xc000,bytes,256)==-EIO);
+            CHECK(test_engine.drm_tail==tail && !st.pending && st.count<=count && gpu3d.mesa_parked && !locks);
             block_result3d=0;
         }
-        /* Device liveness: all-ones -> -EIO, no byte, the claim parked. */
+        /* 5. Device liveness: all-ones -> -EIO, no byte, nothing appended,
+         * the claim parked. */
         m.us+=100000;CHECK(!savage3d_mesa_poll(&gpu3d));
         CHECK(!savage3d_mesa_queue(&gpu3d,&t,reader,ARRAY_SIZE(reader)));
         uint32_t saved=m.reg[0x48c40/4];m.reg[0x48c40/4]=UINT32_MAX;
-        before=memory3d;emitted=writes3d;
-        CHECK(savage3d_mesa_stage_upload(&gpu3d,&t,&st,0,bytes,64,&ticket)==-EIO && memory3d==before && writes3d==emitted);
+        before=memory3d;logged=async_logged3d;uint64_t staged=st.staged;
+        CHECK(savage3d_mesa_stage_upload(&gpu3d,&t,&st,0,bytes,64)==-EIO);
+        CHECK(memory3d==before && async_logged3d==logged && st.staged==staged && !st.pending);
         CHECK(gpu3d.mesa_active && gpu3d.mesa_parked && !locks);
         m.reg[0x48c40/4]=saved;
-        /* No retained claim (the full barrier gave it back): -EAGAIN. */
+        /* 6. No retained claim (the full barrier gave it back): -EAGAIN,
+         * counted as skip. */
         CHECK(!savage3d_mesa_sync(&gpu3d) && !gpu3d.mesa_active);
         before=memory3d;
-        CHECK(savage3d_mesa_stage_upload(&gpu3d,&t,&st,0,bytes,64,&ticket)==-EAGAIN && memory3d==before);
-        gpu3d.write_block=0;finish();
+        CHECK(savage3d_mesa_stage_upload(&gpu3d,&t,&st,0,bytes,64)==-EAGAIN && memory3d==before && st.skip==1);
+        /* 7. The prefix holds 16 copies; the 17th is -ENOSPC, uncounted (the
+         * owner sends the prefix first). Dropped copies never reach the
+         * engine and give their slots back. */
+        CHECK(!savage3d_mesa_queue(&gpu3d,&t,reader,ARRAY_SIZE(reader)));
+        logged=async_logged3d;copies=copy3d;
+        for (unsigned i=0;i<SAVAGE_STAGE_PREFIX_COPIES;i++)
+            CHECK(!savage3d_mesa_stage_upload(&gpu3d,&t,&st,0x100u*i,bytes+4u*i,64));
+        CHECK(st.pending==16 && st.count==16 && st.prefix_words==SAVAGE_STAGE_HEAD+16u*9u);
+        before=memory3d;
+        CHECK(savage3d_mesa_stage_upload(&gpu3d,&t,&st,0x2000,bytes,64)==-ENOSPC);
+        CHECK(memory3d==before && !st.full && st.unaligned==2 && st.count==16);
+        uint64_t dropped=st.dropped;
+        CHECK(savage_stage_drop(&st)==16 && st.dropped==dropped+16 && !st.count && !st.head && !st.pending && !st.prefix_words);
+        CHECK(async_logged3d==logged && copy3d==copies);
+        /* A drop behind an emitted slot returns the head behind it. */
+        CHECK(!savage3d_mesa_stage_upload(&gpu3d,&t,&st,0x3000,bytes,64));
+        ticket=hllight_fold3d(&st,&t,reader,ARRAY_SIZE(reader));
+        CHECK(!savage3d_mesa_stage_upload(&gpu3d,&t,&st,0x3100,bytes,64));
+        CHECK(!savage3d_mesa_stage_upload(&gpu3d,&t,&st,0x3200,bytes,64));
+        CHECK(savage_stage_drop(&st)==2 && st.count==1 && st.head==SAVAGE_STAGE_ALIGN);
+        CHECK(!savage3d_mesa_stage_upload(&gpu3d,&t,&st,0x3100,bytes,64));
+        CHECK(st.slot[(st.first+st.count-1)%SAVAGE_STAGE_SLOTS].at==st.base+SAVAGE_STAGE_ALIGN);
+        savage_stage_drop(&st);
+        gpu3d.write_block=0;CHECK(!savage3d_mesa_sync(&gpu3d));finish();
     }
-    puts("fx-hllight GPU-ordered uploads: staged EXA copy queued behind the reader without a wait (16/32 bpp, row + rest), write-combined block and word stores, exact words and texels, ring fill/full/retire, unaligned/oversized/invalid untouched, liveness -EIO, no retained claim falls back PASS");
+    /* 8. Bookkeeping: 256 slots (review r1 finding 4), page-granular
+     * overlap, the copy's shape. */
+    static struct savage_stage big;
+    savage_stage_init(&big,0x100000,1u<<20);
+    uint32_t at=0;
+    for (unsigned i=0;i<SAVAGE_STAGE_SLOTS;i++) {
+        CHECK(!savage_stage_reserve(&big,2048,&at) && at==0x100000+2048u*i);
+        savage_stage_commit(&big,at,2048,i+1u);
+    }
+    CHECK(savage_stage_reserve(&big,2048,&at)==-1 && big.count==SAVAGE_STAGE_SLOTS);
+    savage_stage_retire(&big,1,SAVAGE_STAGE_SLOTS);
+    CHECK(big.retired==1 && !savage_stage_reserve(&big,2048,&at));
+    savage_stage_init(&big,0x100000,0x10000);
+    uint32_t w[SAVAGE_STAGE_WORDS];
+    unsigned n=savage_stage_words(w,&big,0x200000,0x10000,16,0x100000,0x201000,64);
+    CHECK(n==12 && w[0]==SAVAGE_STAGE_WAIT && !savage_stage_prefix_add(&big,w,n,0x1000,64));
+    CHECK(savage_stage_overlaps(&big,0x1ff0,4) && savage_stage_overlaps(&big,0,0x1001));
+    CHECK(!savage_stage_overlaps(&big,0x2000,4) && !savage_stage_overlaps(&big,0,0x1000) && !savage_stage_overlaps(&big,0x1000,0));
+    CHECK(savage_stage_shape(&big,0x201000,64) && !savage_stage_shape(&big,0x201008,64) &&
+          !savage_stage_shape(&big,0x201000,62) && !savage_stage_shape(&big,0x201000,0) &&
+          !savage_stage_shape(&big,0x201000,0x8004));
+    CHECK(savage_stage_prefix_add(&big,w,SAVAGE_STAGE_HEAD,0,64)==-1 && big.pending==1);
+    puts("fx-hllight GPU-ordered uploads (fold): stored copy pending until the next control, then wait/planemask/copies/wait in front of its words (16/32 bpp, row + rest), copies in order, unemitted slots never retire, ring fill/-ENOSPC/retire/wrap, unaligned/oversized counted, invalid untouched, liveness -EIO, no claim = skip, 16-copy prefix cap, drop restores the head, 256 slots, page overlap PASS");
 }
 static void mesa_async3d(void)
 {
