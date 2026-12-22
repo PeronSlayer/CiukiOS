@@ -190,7 +190,15 @@ static uint32_t io_read(void *ctx,unsigned r)
 static void io_write(void *ctx,unsigned r,uint32_t v)
 { (void)ctx;assert(!physical_write(NULL,0xd0000000+r,32,v)); }
 static uint8_t indexed(void *ctx,bool sr,uint8_t i){(void)ctx;return sr?seq[i]:crtc[i];}
-static void indexed_write(void *ctx,bool sr,uint8_t i,uint8_t v){(void)ctx;if(sr)seq[i]=v;else crtc[i]=v;}
+/* fx-chromerec Part 7 (review r4 finding 2): the order of CRTC writes. */
+static uint8_t crtc_order[32];
+static unsigned crtc_writes;
+static void indexed_write(void *ctx,bool sr,uint8_t i,uint8_t v)
+{
+    (void)ctx;
+    if(sr)seq[i]=v;
+    else { crtc[i]=v; if(crtc_writes<sizeof(crtc_order))crtc_order[crtc_writes]=i; crtc_writes++; }
+}
 static bool valid(void *ctx){(void)ctx;return !stale;}
 static void drain(void *ctx){(void)ctx;}
 static unsigned active_claims(void)
@@ -260,6 +268,11 @@ int main(void)
         assert(!e.ops.flip(&e,first,true) && retrace_reads>=2);
         uint32_t origin=crtc[0x0d]|(uint32_t)crtc[0x0c]<<8|(uint32_t)crtc[0x34]<<16|(uint32_t)(crtc[0x48]&31)<<24;
         assert(origin==first*fb.pitch/2);
+        /* fx-chromerec Part 7 (review r4 finding 2): VIAAdjustFrame sets the
+         * origin of both CRTCs; IGA2 in 8-byte units (via_display.c:2731),
+         * which panic_home homes with the same register writes. */
+        uint32_t origin2=(uint32_t)(crtc[0x62]>>1)|(uint32_t)crtc[0x63]<<7|(uint32_t)crtc[0x64]<<15|(uint32_t)(crtc[0xa3]&7)<<23;
+        assert(origin2==first*fb.pitch/8);
         /* A refused resident return must stop display retirement before
          * CloseScreen/firmware restore, without releasing any BO or alias.
          * This callback models only the platform's refusal, never a

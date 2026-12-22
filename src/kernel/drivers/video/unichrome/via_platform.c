@@ -179,6 +179,19 @@ static void unmap_ring(void *ctx, void *ptr, uint32_t bytes)
 static uint64_t now(void *ctx) { (void)ctx; return kp.engine->io.now(kp.engine->io.ctx); }
 static void sleep_us(void *ctx, uint32_t us)
 { (void)ctx; task_sleep_ms((us + 999u) / 1000u); }
+/* fx-chromerec Part 7 (review r4 finding 2): sync.c thread_context's rule
+ * for a blocking operation (interrupts on, a running task). The panic path
+ * runs with interrupts off (panic's irq_save). Module code reads the task
+ * through task_current (fx-kmod K2); EFLAGS.IF is read on the i686 kernel. */
+static bool may_sleep(void *ctx)
+{
+    (void)ctx;
+    const struct task *t = task_current();
+#if defined(__i386__)
+    if (!(read_eflags() & 0x200u)) return false;
+#endif
+    return t && t->state == T_RUNNING;
+}
 static unsigned long save_irq(void *ctx)
 { (void)ctx; return dri1_kernel_platform.lock(dri1_kernel_platform.ctx); }
 static void restore_irq(void *ctx, unsigned long flags)
@@ -311,7 +324,7 @@ static int start_mode(struct uc_engine *e, uint32_t first, uint32_t bytes, bool 
             .fb_bus = e->fb->phys, .fb_bytes = kp.vram_bytes, .alloc = allocate, .free = deallocate,
             .page_alloc = page_alloc, .page_free = deallocate, .virt_to_bus = bus, .pin = pin, .unpin = unpin,
             .ioremap = map_ring, .iounmap = unmap_ring, .now_us = now, .sleep_us = sleep_us,
-            .request_irq = request_irq, .free_irq = free_irq, .irq_detached = irq_detached,
+            .request_irq = request_irq, .free_irq = free_irq, .irq_detached = irq_detached, .may_sleep = may_sleep,
             .irq_save = save_irq, .irq_restore = restore_irq,
             .set_master = set_master, .vformat = kvsnprintf, .log = log_line },
         .agp = { .acquire = agp_acquire, .release = agp_release, .info = agp_info, .enable = agp_enable,

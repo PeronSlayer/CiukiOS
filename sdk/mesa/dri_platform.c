@@ -30,23 +30,29 @@ int drmCommandWrite(int fd,unsigned long command,void *data,unsigned long size) 
 int drmCommandWriteRead(int fd,unsigned long command,void *data,unsigned long size) {
     return drmCommandWrite(fd,command,data,size);
 }
+/* CiukiOS has no kernel lock wait queue: a contended or transiently refused
+ * lock request yields here for 1 ms and asks again (fx-chromerec Part 7). */
+static int lock_ioctl(struct cm_dri_device *d,unsigned command,drm_lock_t *request) {
+    int e;
+    do {
+        e=d->display->ioctl(d->display->opaque,command,request,sizeof(*request));
+        if(e==-EAGAIN || e==-EBUSY) {
+#ifdef _MSVCR_VER
+            (void)sched_yield();
+#else
+            struct timespec pause={.tv_nsec=1000000};
+            (void)nanosleep(&pause,NULL);
+#endif
+        }
+    } while(e==-EAGAIN || e==-EBUSY);
+    return e;
+}
 int drmGetLock(int fd,drm_context_t context,drmLockFlags flags) {
     struct cm_dri_device *d=lookup(fd);
     if(!d || !d->lock) return -ENODEV;
     if(d->kernel_lock) {
         drm_lock_t request={.context=(int)context,.flags=(drm_lock_flags_t)flags};
-        int e;
-        do {
-            e=d->display->ioctl(d->display->opaque,DRM_IOCTL_LOCK,&request,sizeof(request));
-            if(e==-EAGAIN || e==-EBUSY) {
-#ifdef _MSVCR_VER
-                (void)sched_yield();
-#else
-                struct timespec pause={.tv_nsec=1000000};
-                (void)nanosleep(&pause,NULL);
-#endif
-            }
-        } while(e==-EAGAIN || e==-EBUSY);
+        int e=lock_ioctl(d,DRM_IOCTL_LOCK,&request);
         /* Classic viaGetLock ignores the return value. Match fire_buffer's
          * terminal-error policy rather than execute with somebody else's lock. */
         if(e) abort();
@@ -59,7 +65,11 @@ int drmUnlock(int fd,drm_context_t context) {
     if(!d || !d->lock) return -ENODEV;
     if(d->kernel_lock) {
         drm_lock_t request={.context=(int)context};
-        return d->display->ioctl(d->display->opaque,DRM_IOCTL_UNLOCK,&request,sizeof(request));
+        /* fx-chromerec Part 7: a transient kernel refusal of the holder's
+         * own release is retried like a contended acquire; the release itself
+         * is admitted by identity, so this loop ends with the holder's
+         * session (Linux drm_legacy_unlock, DRM_AUTH only). */
+        return lock_ioctl(d,DRM_IOCTL_UNLOCK,&request);
     }
     *d->lock=0;return 0;
 }

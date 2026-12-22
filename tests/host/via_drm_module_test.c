@@ -427,8 +427,9 @@ static void *p_ioremap(void *c, uint32_t bus, uint32_t bytes)
 static void p_iounmap(void *c, void *v, uint32_t bytes) { (void)c; (void)v; (void)bytes; H.iounmaps++; }
 static uint64_t p_now(void *c) { (void)c; return H.now_us; }
 static void (*provider_sleep_hook)(void);
+static unsigned provider_sleeps;   /* fx-chromerec Part 7 (r4 finding 2) */
 static void p_sleep(void *c, uint32_t us) {
-    (void)c;tick(us);
+    (void)c;provider_sleeps++;tick(us);
     if (provider_sleep_hook) provider_sleep_hook();
     if(H.wait_peer) {
         struct uc_via_device *d=H.wait_peer;H.wait_peer=NULL;
@@ -455,6 +456,9 @@ static int p_set_master(void *c) { (void)c; H.set_master++; return 0; }
 static int p_vformat(char *b, size_t n, const char *f, va_list ap) { return vsnprintf(b, n, f, ap); }
 static void p_log(void *c, const char *line) { (void)c; H.logs++; if (getenv("VIADRM_VERBOSE")) fprintf(stderr, "%s\n", line); }
 static bool p_ending(void *c) { (void)c; return H.ending; }
+/* fx-chromerec Part 7 (review r4 finding 2): the panic path's context. */
+static bool panic_context;
+static bool p_may_sleep(void *c) { (void)c; return !panic_context; }
 static const struct uc_via_platform platform_template = {
     .read32 = p_read32, .write32 = p_write32, .read8 = p_read8, .write8 = p_write8,
     .alloc = p_alloc, .free = p_free, .page_alloc = p_page_alloc, .page_free = p_page_free,
@@ -462,7 +466,7 @@ static const struct uc_via_platform platform_template = {
     .now_us = p_now, .sleep_us = p_sleep, .request_irq = p_request_irq, .free_irq = p_free_irq,
     .irq_detached = p_irq_detached,
     .irq_save = p_irq_save, .irq_restore = p_irq_restore, .set_master = p_set_master,
-    .vformat = p_vformat, .log = p_log, .caller_ending = p_ending,
+    .vformat = p_vformat, .log = p_log, .caller_ending = p_ending, .may_sleep = p_may_sleep,
 };
 
 /* ---- user memory and the PIO owner -------------------------------------------------- */
@@ -1361,6 +1365,40 @@ static void test_client_lock_wire(void)
     tear_down(&r);
     puts("r2 finding 3: copied DRM context identity, authenticated slow lock, contention cannot steal server lock, close releases client holder PASS");
 }
+/* fx-chromerec Part 7 (review r4 finding 2): a lock request from a context
+ * that cannot sleep (the panic path: interrupts off, sync.c thread_context)
+ * is refused at once while a client holds the lock or the device is busy:
+ * no sleep, no time spent, no _DRM_LOCK_CONT published. */
+static void test_native_lock_cannot_sleep(void)
+{
+    model_reset();struct rig r;bring_up(&r,0x3118,true);
+    uint32_t query[2]={0};
+    assert(!uc_via_wire(r.client,CORE_ADD_CTX,query,8,0,0,NULL));
+    uint32_t lock[2]={query[0],0};
+    unsigned master=uc_via_native_context(r.master);
+    assert(!uc_via_wire(r.client,CORE_LOCK,lock,8,0,0,NULL));
+    unsigned held=r.d->master.lock.hw_lock->lock;
+    assert(held==(_DRM_LOCK_HELD|query[0]));
+    panic_context=true;
+    unsigned sleeps=provider_sleeps; uint64_t now=H.now_us;
+    assert(uc_via_native_lock(r.master,master,0)==-EAGAIN);
+    assert(provider_sleeps==sleeps && H.now_us==now);
+    assert(r.d->master.lock.hw_lock->lock==held);
+    assert(!uc_via_wire(r.client,CORE_UNLOCK,lock,8,0,0,NULL));
+    assert(!(r.d->master.lock.hw_lock->lock&_DRM_LOCK_HELD));
+    /* The device lock held by another entry: also refused, nothing waits. */
+    r.d->lock_depth=1;
+    assert(uc_via_native_lock(r.master,master,0)==-EAGAIN);
+    assert(provider_sleeps==sleeps && H.now_us==now && !(r.d->master.lock.hw_lock->lock&_DRM_LOCK_HELD));
+    r.d->lock_depth=0;
+    /* A free lock is still taken without waiting. */
+    assert(!uc_via_native_lock(r.master,master,0) && provider_sleeps==sleeps);
+    assert(!uc_via_native_unlock(r.master,master));
+    panic_context=false;
+    assert(!uc_via_close(r.client));r.client=NULL;
+    tear_down(&r);
+    puts("chromerec r4 finding 2: a lock request that cannot sleep is refused EAGAIN at once (client holder or busy device), no sleep, no CONT PASS");
+}
 static void test_native_lock_policy(void)
 {
     model_reset();struct rig r;bring_up(&r,0x3118,true);
@@ -1410,6 +1448,7 @@ int main(void)
     test_failed_recovery_close();
     test_parked_master_retirement();
     test_native_lock_policy();
+    test_native_lock_cannot_sleep();
     test_client_lock_wire();
     free(expected); free(H.exec);
     puts("VIA DRM module: all host tests PASS");

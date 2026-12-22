@@ -471,6 +471,10 @@ class OpenChromeDdxTests(unittest.TestCase):
                 if wgl:
                     run([binary], timeout=30,
                         env={**os.environ, 'CHROME_PARKED_TEARDOWN': '1'})
+                    if dos:
+                        # fx-chromerec Part 7 (review r4 finding 4).
+                        run([binary], timeout=30,
+                            env={**os.environ, 'CHROME_TEARDOWN_STALE': '1'})
                     run([binary, 'desktop16'], timeout=30,
                         env={**os.environ, 'CHROME_PARKED_TEARDOWN': '1'})
                 if not wgl:

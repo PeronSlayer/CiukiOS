@@ -64,6 +64,12 @@ struct uc_via_platform {
      * The void Linux callback alone cannot report a refused native detach.
      * NULL is sufficient only when no physical interrupt was attached. */
     int (*irq_detached)(void *);
+    /* fx-chromerec Part 7 (review r4 finding 2), optional: false when the
+     * caller cannot sleep (interrupts off, no running task: the panic path,
+     * src/kernel/core/sync.c thread_context). A DRI lock that would have to
+     * wait is then refused -EAGAIN without publishing _DRM_LOCK_CONT or
+     * sleeping. NULL: every caller may sleep (host models). */
+    bool (*may_sleep)(void *);
 };
 
 struct uc_via_stats {
@@ -102,6 +108,9 @@ int uc_via_close(struct uc_via_file *);
 uint32_t uc_via_native_context(struct uc_via_file *);
 int uc_via_native_lock(struct uc_via_file *, uint32_t context, unsigned flags);
 int uc_via_native_unlock(struct uc_via_file *, uint32_t context);
+/* libdrm 2.4.110 drm.h DRM_IOCTL_UNLOCK, DRM_IOW(0x2b, struct drm_lock):
+ * the client wire's command (sdk/mesa/drivers/unichrome/unichrome_wire.c). */
+#define UC_VIA_CORE_UNLOCK 0x4008642bu
 
 /* Kernel map registration (drm_legacy_addmap for the master): returns the
  * token the master passes in drm_via_init_t. */

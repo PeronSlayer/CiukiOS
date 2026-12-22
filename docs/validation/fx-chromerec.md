@@ -1,5 +1,107 @@
 # VIA recovery and retained-client handback
 
+## Part 7 research contract and verification (review r4)
+
+Primary sources rechecked before the change (Linux file fetched at the tag,
+the others from the vendored copies):
+
+- [Linux v6.1.100 drm_lock.c](https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/drm_lock.c):
+  drm_lock_take ORs `_DRM_LOCK_CONT` into a held word for every waiter
+  (line 69); drm_legacy_lock parks the caller on `master->lock.lock_queue`
+  and schedules (lines 164-220); drm_legacy_lock_free retries its cmpxchg to
+  the bare context and wakes the queue (lines 123-150); drm_legacy_unlock
+  refuses only the kernel context and frees the lock whatever the device is
+  doing (lines 257-277).
+- Linux v6.1.100 `drivers/gpu/drm/drm_ioctl.c:611`
+  (`third_party/linux-drm-6.1.100`):
+  `DRM_LEGACY_IOCTL_DEF(DRM_IOCTL_UNLOCK, drm_legacy_unlock, DRM_AUTH)`.
+  No lease, pause or generation state refuses the holder's release.
+- libdrm 2.4.110 `xf86drm.h:545-549` DRM_UNLOCK: fast CAS `HELD|ctx -> ctx`,
+  else `drmUnlock`, whose result is discarded. Mesa 7.11.2
+  `drivers/dri/unichrome/via_context.h:354-367` LOCK_HARDWARE/UNLOCK_HARDWARE
+  use it unchanged. With CONT set, the holder's release depends on the
+  kernel UNLOCK.
+- OpenChrome 0.6.0 [VIAAdjustFrame](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_driver.c#L287-L300)
+  sets the origin of every CRTC; [viaIGA1SetFBStartingAddress](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_display.c#L1339)
+  (Base>>1 into CR0D, CR0C, CR48 bits 4:0 except CLE266 AX, CR34 last) and
+  [viaIGA2SetFBStartingAddress](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_display.c#L2731)
+  (Base>>3 into CR62 keeping bit 0, CR63, CR64, CRA3 bits 2:0);
+  via_ums.c:997 and :1014 create IGA1 and IGA2.
+- CiukiOS `src/kernel/drivers/fbdev.c:5047-5062` (panic path: interrupts
+  off, no lock, no firmware, no engine wait, register writes only) and
+  `src/kernel/core/sync.c:615-617` thread_context (a sleep with interrupts
+  off or without a running task panics).
+- [X.Org 1.7.7 DRILock/DRIUnlock](https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/hw/xfree86/dri/dri.c#L2192-L2240)
+  reference counts, and CiukiOS `xddx/server.c:733`, which keeps a retained
+  LeaveVT exclusion when recovery preparation fails.
+- Windows 98 Resource Kit (read-only `build/rskt`), wrkc24_3.htm:202-212 and
+  wrkc26_5.htm:12-30, rechecked: Windows 98 keeps the user able to reach the
+  system through the generic VGA/DIB path when a display driver fails. Here
+  a BLOCKED record stays on the CPU-presented desktop, and the desktop's F5
+  reaches the retained return again.
+
+Decisions (lead, Part 7): items 1, 2, 4 and 5 of finding 1; CONT is still
+published by every waiter. CiukiOS has no kernel wait queue (non-master
+waiters yield 1 ms in user space; the master sleeps within
+UC_VIA_RING_BUDGET_US), and with the holder's UNLOCK always admitted the
+cost of CONT is one kernel unlock per contended release. Recorded in
+`third_party/linux-dri1-drm/via/PATCHES.md`, Part 7.
+
+Implementation:
+
+1. The holder's own UNLOCK is admitted by identity only. Common `drm.c`
+   `drm_holder_unlock` (new optional `drm_driver.unlock_command`/`unlock`,
+   appended) finds the client by pid, token, handle and original or current
+   generation and calls the family, ahead of `service_current`, the kept
+   route, the present lease (transfer, composing, blacked, frame_running),
+   the drawable, `drm_paused`/recovery and the admission and qualification
+   gates. `w32_render3d_call` exempts that request from the lease entry
+   check. The VIA family (`mesa_owner.c`) binds CORE_UNLOCK to
+   `uc_via_native_unlock`, which still requires the holder's context. The
+   master side admits its own DRM_IOCTL_UNLOCK in `via_drm/ddx.c` ahead of
+   the transport generation and lost gates; the generated DRIUnlock and
+   `xddx_dri1_pause` check the screen's holder identity instead of the
+   display authorization. SDK `drmUnlock` retries -EAGAIN/-EBUSY with the
+   drmGetLock 1 ms yield.
+2. The VIA panic home writes the VIAAdjustFrame registers for both IGAs with
+   base 0 and nothing else. `uc_via_native_lock` refuses (-EAGAIN) without
+   sleeping when the platform's new `may_sleep` says the caller cannot
+   schedule.
+3. The desktop's F5 (display_syscall RECOVERY_RETRY) first handles a held
+   DOS session whose VM no longer owns the display; a successful retained
+   return (F5, watchdog or recover_mode) records NORMAL.
+4. `stopped_lifetime` relabels only -EBUSY, -EAGAIN and -EINTR as transient;
+   any other teardown error clears the lifetime flags, sets `cpu_safe` false
+   and returns -EIO, which the abandon policy counts toward BLOCKED.
+5. `recover_owned` records the server lock depth before the recovery lock
+   and, when common render recovery refuses, rolls back only the reference
+   it added.
+
+Consequence recorded for the owner: after finding 4, a permanent teardown
+storage error ends in BLOCKED with `cpu_safe` false. While the owner is away
+and quarantined, the CPU-idle state cannot be proved again (`io_valid`
+requires `cpu_safe` for a retiring away owner), so each explicit F5 reaches
+the retained return again and is refused with -EIO; the held session and the
+BLOCKED record stay until a restart. Unknown writers keep their authority and
+backing, as the Part 5 abandon policy requires. The WGL test asserts the
+refusal and then disposes of the fixture explicitly (not a production path).
+
+Host evidence (serial, `nice -n 19`, `timeout 900`, LeakSanitizer on, native
+i386 and H1 executed): every review row has a test, and each of the ten
+reverted-fix controls (`build/codex/evidence/chromerec-p7-reverted.py`)
+fails at its own assertion and restores the source bytes. The 36-command
+Part 6 matrix, with the new `chromerec-holder-unlock` kmod group, ran on
+source state A (`f9e25b1f44f26927ab297738edc8850432b6dd9f6d4233d1857173d1e7668e5e`):
+35 passed. The `window` fixture failed to link because `mesa_owner.c` now
+references `uc_via_native_unlock`. Its PIO harness got an aborting stub
+(the module is never reached there), and `window`, the record audit and
+`git diff --check` passed on the final state B
+(`d51b1d9e6e1ebdba7a844c3ea9925720c434271b6c869c52b9ee3b6a9ca617f0`). That
+stub is the only difference between A and B, and no other row compiles that
+file. Commands, logs and the control table are in
+`build/codex/chromerec-report.md`, Part 7. No QEMU, image build, systemd
+scope, Git write or diary change.
+
 ## Part 6 research contract (review r3)
 
 Rechecked the primary sources online before changing code:

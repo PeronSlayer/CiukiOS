@@ -3,6 +3,7 @@
 #include <ciuki/mm.h>
 #include <ciuki/cpu.h>
 #include <ciuki/agp.h>
+#include <ciuki/task.h>
 #include "../../src/kernel/drivers/video/unichrome/via_platform.h"
 #include "../../src/kernel/drivers/video/unichrome/via_drm/master.h"
 #include "../../src/kernel/drivers/video/drm/dri1_irq_kernel.h"
@@ -62,6 +63,7 @@ int uc_via_master_ddx_attach(void *t,void *r,size_t n) { (void)t;(void)r;(void)n
 int uc_via_master_ddx_retire(void *t) { assert(t==(void *)4);return device_stats.open_files>1?-EBUSY:0; }
 int uc_via_master_ddx_vt(void *t,unsigned event) { assert(t==(void *)4);(void)event;return -ENODEV; }
 void task_sleep_ms(uint32_t ms) { assert(ms); }
+struct task *g_current;   /* fx-chromerec Part 7: may_sleep reads the running task */
 void *vmm_reserve_mmio(uint32_t bytes) { windows++;return bytes==2u<<20 ? (void *)0xa0000000 : (void *)0xa1000000; }
 void *vmm_replace_mmio(void *window,uint32_t capacity,uint32_t physical,uint32_t bytes)
 { assert(capacity==bytes && physical>=0xe0000000);return window; }
@@ -119,6 +121,13 @@ int main(void)
     const struct uc_via_platform *p=&config.platform;
     assert(!p->set_master(p->ctx));p->write32(NULL,4,0x12345678);assert(p->read32(NULL,4)==0x12345678);
     p->write8(NULL,9,0x12);assert(p->read8(NULL,9)==0x12);
+    /* fx-chromerec Part 7 (review r4 finding 2): sync.c thread_context's
+     * rule; without a running task (or, on i686, with interrupts off) the
+     * module's DRI lock never waits. */
+    struct task running={0};
+    assert(p->may_sleep && !p->may_sleep(p->ctx));
+    running.state=T_RUNNING;g_current=&running;assert(p->may_sleep(p->ctx));
+    running.state=T_BLOCKED;assert(!p->may_sleep(p->ctx));g_current=NULL;
     lease_valid=false;p->write32(NULL,4,0);assert(p->read32(NULL,4)==UINT32_MAX && rd(NULL,4)==0x12345678);lease_valid=true;
     pin_error=-ENOMEM;assert(!p->alloc(NULL,9000) && !pins && !pages_live);pin_error=0;
     void *allocation=p->alloc(NULL,9000);assert(allocation && !((uintptr_t)allocation&4095) && pins==pages_live);

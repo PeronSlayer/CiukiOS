@@ -34,4 +34,9 @@ int chrome_display_recover(void);
 void chrome_display_repaint(void);
 void chrome_display_cpu_present(void);
 void chrome_display_finish(void);
+/* fx-chromerec Part 7 (review r4 finding 4). */
+unsigned chrome_display_watchdog(unsigned polls, int *error);
+unsigned chrome_display_abandon_failures(void);
+bool chrome_display_held(void);
+int chrome_display_retry(struct fb_device *);
 #endif

@@ -302,7 +302,23 @@ static int present_window(void *ctx,const struct fb_device *fb,uint32_t plane,co
     return uc3d_mesa_present_rects(m->device,&m->config,fb,plane==CIUKI_DRM_BACK?m->config.back:m->config.front,
                                    rect,drm_window_rects(w,rect));
 }
+/* fx-chromerec Part 7 (review r4 finding 1; drm.h drm_driver unlock): the
+ * Mesa client's DRM_IOCTL_UNLOCK of its own SAREA lock. Linux v6.1.100
+ * drm_legacy_unlock (DRM_AUTH only) frees the lock whatever the device is
+ * doing, so neither the owner's session pause nor the module's client
+ * admission applies; the module refuses any context but the holder's
+ * (uc_via_native_unlock, drm_legacy_lock_free's check). An XvMC media file
+ * and a PIO client without a module file hold no kernel lock. */
+static int unlock(void *ctx,const void *record,uint32_t bytes)
+{
+    struct uc_client *m=ctx;
+    if(!m || m->media || !m->file) return -EOPNOTSUPP;
+    if(!record || bytes!=8) return -EINVAL;
+    uint32_t w[2];memcpy(w,record,sizeof(w));
+    return w[1] ? -EINVAL : uc_via_native_unlock(m->file,w[0]);
+}
 const struct drm_driver unichrome_mesa_drm_driver={.id = 5, .open = open_device, .close = close_device,
     .control = control, .transfer = transfer, .present = present, .present_plane = present_plane, .poll = poll,
     .present_window = present_window /* fx-glwindow; fx-gpuhist round 24 */, .control_ref = control_ref,
-    .control_out = control_out, .wait_vblank = wait_vblank, .ages = NULL /* fx-legacydrm round 5 ages */};
+    .control_out = control_out, .wait_vblank = wait_vblank, .ages = NULL /* fx-legacydrm round 5 ages */,
+    .unlock_command = UC_VIA_CORE_UNLOCK, .unlock = unlock};

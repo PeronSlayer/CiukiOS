@@ -14,6 +14,9 @@
  *    family's wait) and the copy back after every answer (_IOWR).
  *  - CIUKI_DRM_AGES (round 5): direct_ages's drm_ages on a kernel record,
  *    copied out after every answer (_IOR).
+ *  - fx-chromerec Part 7: a CONTROL or CONTROL_REF naming the family's
+ *    holder UNLOCK (drm_driver unlock_command) goes to drm_holder_unlock
+ *    before any lease, pause or generation gate, as direct_control sends it.
  *  - the rest (OPEN, CLOSE, PRESENT, transfers): a lease's request goes
  *    through drm_dispatch_lease, as display_present_drm_control's does
  *    (round 5: an OPEN of the leased mode may be laid out for a page flip).
@@ -80,7 +83,8 @@ static int drm_model_dispatch(struct render3d_service *s, uint32_t pid, struct c
         void *k = malloc(a->bytes);
         assert(k);
         memcpy(k, data, a->bytes);
-        int e = drm_dispatch(s, pid, a, k, a->bytes, fb, lease);
+        int e = drm_holder_unlock(s, pid, a, k, a->bytes);
+        if (e == DRM_HOLDER_UNLOCK_NONE) e = drm_dispatch(s, pid, a, k, a->bytes, fb, lease);
         uint32_t out = drm_model_no_reply() ? 0 : drm_control_out(s, a->resource, k, a->bytes);
         if (out) { memcpy(data, k, out); drm_model.replies++; drm_model.replied += out; }
         drm_model.controls++; drm_model.copied += a->bytes;
@@ -107,7 +111,8 @@ static int drm_model_dispatch(struct render3d_service *s, uint32_t pid, struct c
             }
             drm_model.ioctl_refs++;
         } else if (a->bytes) return -22;
-        int e = drm_dispatch(s, pid, a, &r, a->bytes, fb, lease);
+        int e = drm_holder_unlock(s, pid, a, &r, a->bytes);
+        if (e == DRM_HOLDER_UNLOCK_NONE) e = drm_dispatch(s, pid, a, &r, a->bytes, fb, lease);
         uint32_t out = drm_model_no_reply() ? 0 : drm_control_out(s, a->resource, k, r.argument_bytes);
         if (out) { memcpy((void *)(uintptr_t)at, k, out); drm_model.replies++; drm_model.replied += out; }
         drm_model.refs++;

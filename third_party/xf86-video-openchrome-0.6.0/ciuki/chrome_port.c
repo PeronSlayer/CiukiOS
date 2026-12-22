@@ -294,8 +294,12 @@ int chrome_port_return_abort(struct chrome_port *p)
 { return p ? xddx_dri1_return_abort(p->server) : -22; }
 int chrome_port_recover_lock(struct chrome_port *p)
 { int e=live(p);return e?e:xddx_dri1_recover_lock(p->server); }
-int chrome_port_recover_unlock(struct chrome_port *p)
-{ return p ? xddx_dri1_recover_unlock(p->server) : -22; }
+/* fx-chromerec Part 7 (review r4 finding 5): a refused recovery admission
+ * releases only the reference chrome_port_recover_lock added. */
+int chrome_port_lock_depth(struct chrome_port *p)
+{ return p ? xddx_dri1_lock_depth(p->server) : -22; }
+int chrome_port_recover_rollback(struct chrome_port *p,int depth)
+{ return p ? xddx_dri1_recover_rollback(p->server,depth) : -22; }
 int chrome_port_recover(struct chrome_port *p,bool verified_vt_return)
 {
     int e=live(p);

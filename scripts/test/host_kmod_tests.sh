@@ -314,6 +314,15 @@ k2u_lease_epoch() {
         "$out/k2-unbind/lease_epoch_test")
 }
 host_run_group c23-lease-epoch k2u_lease_epoch
+# fx-chromerec Part 7 (review r4 finding 1): the DRI1 lock holder's own UNLOCK through the real transport
+# and drm.c, admitted by file identity ahead of every lease, pause, generation and qualification gate.
+k2u_holder_unlock() {
+    (cd "$root" && "${CC[@]}" -ffunction-sections -fdata-sections -Wl,--gc-sections -I tests/host -I . \
+        tests/host/render3d_unlock_test.c "$SRC_VIDEO/render3d.c" \
+        "$SRC_VIDEO/render3d_scalar.c" "$SRC_VIDEO/render3d_transport.c" -lm -o "$out/k2-unbind/holder_unlock_test" &&
+        "$out/k2-unbind/holder_unlock_test")
+}
+host_run_group chromerec-holder-unlock k2u_holder_unlock
 # The probe worker's exit request (stop path), withdrawal by the next frame, bounded join (render3d_probe_worker.h).
 k2u_probe_worker() {
     "${CC[@]}" "$root/tests/host/kmod_probe_worker_test.c" -o "$out/k2-unbind/probe_worker_test"

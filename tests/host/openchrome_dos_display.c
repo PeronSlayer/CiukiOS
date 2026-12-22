@@ -94,6 +94,32 @@ int chrome_display_end(struct fb_device *fb)
     }
     return error;
 }
+/* fx-chromerec Part 7 (review r4 finding 4): the production watchdog and
+ * the desktop's F5 (CIUKI_DISPLAY_RECOVERY_RETRY through display_syscall)
+ * drive a held retained DOS session; the recovery record is read back. */
+unsigned chrome_display_watchdog(unsigned polls,int *error)
+{
+    for (unsigned i=0;i<polls;i++) { g_ticks+=5000; display_watchdog_poll(); }
+    if (error) *error=recovery.error;
+    return recovery.state;
+}
+unsigned chrome_display_abandon_failures(void) { return fullscreen_abandon_failures; }
+bool chrome_display_held(void) { return fullscreen_display && fbdev_session_retained(); }
+int chrome_display_retry(struct fb_device *fb)
+{
+    struct ciuki_display_recovery q={.version=CIUKI_DISPLAY_RECOVERY_VERSION,.size=sizeof(q)};
+    memcpy(user+16,&q,8);
+    current=&desktop;
+    struct trap_frame t={.ebx=CIUKI_DISPLAY_RECOVERY_RETRY,.ecx=16};
+    int error=display_syscall(&t);
+    assert(!switching);
+    if (!error) {
+        assert(!fullscreen_display && !suspended && fbdev_get()->present);
+        *fb=*fbdev_get();
+        display_frame_complete(fb->generation,true);
+    }
+    return error;
+}
 void chrome_display_finish(void)
 {
     assert(!fullscreen_display && !switching && !changing);

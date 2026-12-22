@@ -192,7 +192,119 @@ static void server_client_contention(struct uc_engine *e)
     }
     puts("r3 server lock: real Mesa holder survives 2D, LeaveVT and recover_lock provider sleeps; busy budgets never fault/quarantine PASS");
 }
+/* fx-chromerec Part 7 (review r4 finding 2): fbdev_panic_scanout_home runs
+ * with interrupts off and may interrupt a live Mesa client that holds the
+ * DRI lock. panic_home writes the OpenChrome VIAAdjustFrame origin of both
+ * IGAs only: no sync, no DRI lock, no provider sleep, no time spent. */
+static unsigned panic_sleeps;
+static void panic_sleep(void) { panic_sleeps++; }
+static unsigned crtc_position(uint8_t index)
+{
+    for(unsigned i=0;i<crtc_writes && i<sizeof(crtc_order);i++) if(crtc_order[i]==index) return i;
+    assert(!"CRTC register not written"); return 0;
+}
+static void panic_home_client_lock(struct uc_engine *e)
+{
+    assert(!xddx_dri1_pause(xddx_current) && !e->early_cle266);
+    chrome_mesa_holder_start();
+    volatile unsigned *word=&((XF86DRISAREAPtr)uc_via_sarea(e->drm))->lock.lock;
+    unsigned held=__atomic_load_n(word,__ATOMIC_ACQUIRE);
+    assert(held&_DRM_LOCK_HELD);
+    /* A flip interrupted by the panic: another origin on both IGAs. */
+    crtc[0x0d]=0x12;crtc[0x0c]=0x34;crtc[0x34]=0x05;crtc[0x48]=0xe3;
+    crtc[0x62]=0xff;crtc[0x63]=0x56;crtc[0x64]=0x78;crtc[0xa3]=0x07;
+    crtc_writes=0;panic_sleeps=0;uc_replay_sleep_hook(panic_sleep);
+    uint64_t now=uc_replay_native_now();
+    e->ops.panic_home(e);
+    uc_replay_sleep_hook(NULL);
+    assert(!panic_sleeps && uc_replay_native_now()==now);
+    assert(__atomic_load_n(word,__ATOMIC_ACQUIRE)==held && !xddx_current->fault && !e->quarantined);
+    assert(!crtc[0x0d] && !crtc[0x0c] && !crtc[0x34] && crtc[0x48]==0xe0);
+    assert(crtc[0x62]==0x01 && !crtc[0x63] && !crtc[0x64] && !crtc[0xa3]);
+    unsigned fire=crtc_position(0x34);
+    assert(fire>crtc_position(0x0c) && fire>crtc_position(0x0d) && fire>crtc_position(0x48));
+    (void)crtc_position(0x62);(void)crtc_position(0x63);(void)crtc_position(0x64);(void)crtc_position(0xa3);
+    chrome_mesa_holder_finish();
+    chrome_mesa_draw();
+    assert(!xddx_dri1_pause(xddx_current));
+    puts("chromerec r4 finding 2: panic_home with a Mesa client holding the DRI lock writes both IGA origins (CR34 last), no sleep, no lock, no sync PASS");
+}
+/* fx-chromerec Part 7 (review r4 finding 1, master): the server's own
+ * release is admitted by identity. Linux v6.1.100 registers DRM_IOCTL_UNLOCK
+ * as DRM_AUTH only (drm_ioctl.c:611); a display generation that moved while
+ * the server held the lock (the transport answers -ESTALE to every other
+ * request) must not strand the SAREA word. Original DRIUnlock -> xddx
+ * drmUnlock -> production via_drm/ddx.c transport -> uc_via_native_unlock. */
+static void master_unlock_stale(struct uc_engine *e)
+{
+    struct xddx *server=xddx_current;
+    assert(!xddx_dri1_pause(server) && !server->fault && xddx_dri1_lock_depth(server)==0);
+    volatile unsigned *word=&((XF86DRISAREAPtr)uc_via_sarea(e->drm))->lock.lock;
+    ScreenPtr screen=server->current->scrn->pScreen;
+    DRILock(screen,0);
+    unsigned held=__atomic_load_n(word,__ATOMIC_ACQUIRE);
+    assert((held&_DRM_LOCK_HELD) && xddx_dri1_lock_depth(server)==1);
+    /* A client waiter published CONT: the release cannot take a fast CAS. */
+    __atomic_or_fetch(word,_DRM_LOCK_CONT,__ATOMIC_ACQ_REL);
+    stale=true;
+    DRIUnlock(screen);
+    stale=false;
+    unsigned after=__atomic_load_n(word,__ATOMIC_ACQUIRE);
+    if (after&_DRM_LOCK_HELD || server->fault)
+        fprintf(stderr,"master stale unlock word=%#x fault=%s depth=%d\n",after,
+            server->fault?server->fault:"none",xddx_dri1_lock_depth(server));
+    assert(!(after&_DRM_LOCK_HELD) && after==(held&~(_DRM_LOCK_HELD|_DRM_LOCK_CONT)));
+    assert(!server->fault && xddx_dri1_lock_depth(server)==0);
+    chrome_mesa_draw();
+    assert(!xddx_dri1_pause(server));
+    puts("chromerec r4 finding 1: server DRIUnlock with CONT published and a stale display generation releases by identity (word back to the server's context, no fault) PASS");
+}
 #endif
+/* fx-chromerec Part 7 (review r4 finding 5): a refused common recovery
+ * admission (render_recover phase 0) rolls back only the DRI reference the
+ * recovery lock added. A retained exclusion (an interrupted LeaveVT, the
+ * retained return's reference) stays held, as xddx_recover keeps it. */
+static unsigned render_recover_refusals;
+static int refuse_render_recover(struct uc_engine *e,unsigned phase)
+{ (void)e; assert(!phase); render_recover_refusals++; return -EBUSY; }
+static void recover_refusal(struct uc_engine *e,int depth)
+{
+    struct xddx *server=xddx_current;
+    volatile unsigned *word=&((XF86DRISAREAPtr)uc_via_sarea(e->drm))->lock.lock;
+    unsigned before=__atomic_load_n(word,__ATOMIC_ACQUIRE)&~_DRM_LOCK_CONT;
+    assert(xddx_dri1_lock_depth(server)==depth);
+    int (*saved)(struct uc_engine *,unsigned)=e->render_recover;
+    e->render_recover=refuse_render_recover;
+    unsigned refusals=render_recover_refusals;
+    const char *fault=server->fault;   /* a failed LeaveVT has latched its own */
+    assert(uc_ddx_recover(e)==-EBUSY && render_recover_refusals==refusals+1 && !e->recovering);
+    e->render_recover=saved;
+    assert(xddx_dri1_lock_depth(server)==depth && server->fault==fault);
+    unsigned after=__atomic_load_n(word,__ATOMIC_ACQUIRE)&~_DRM_LOCK_CONT;
+    /* Depth 0: the recovery's own reference was taken and given back. */
+    if (depth) assert(after==before); else assert(!(after&_DRM_LOCK_HELD));
+}
+static void recover_refusal_keeps_retained(struct uc_engine *e)
+{
+    struct xddx *server=xddx_current;
+    assert(server->current->dri1_vt_retained && xddx_dri1_lock_depth(server)==1);
+    assert(((XF86DRISAREAPtr)uc_via_sarea(e->drm))->lock.lock&_DRM_LOCK_HELD);
+    recover_refusal(e,1);
+    assert(server->current->dri1_vt_retained);
+    puts("chromerec r4 finding 5: refused recovery admission keeps the retained LeaveVT DRI exclusion (SAREA word still the server's) PASS");
+}
+static void recover_refusal_depths(struct uc_engine *e)
+{
+    struct xddx *server=xddx_current;
+    assert(!xddx_dri1_pause(server));
+    recover_refusal(e,0);
+    assert(!(((XF86DRISAREAPtr)uc_via_sarea(e->drm))->lock.lock&_DRM_LOCK_HELD));
+    assert(!xddx_dri1_resume(server));
+    recover_refusal(e,1);
+    assert(((XF86DRISAREAPtr)uc_via_sarea(e->drm))->lock.lock&_DRM_LOCK_HELD);
+    assert(!xddx_dri1_pause(server) && !xddx_dri1_lock_depth(server));
+    puts("chromerec r4 finding 5: refused recovery admission releases only the reference the recovery lock added (depth 0 released, depth 1 kept) PASS");
+}
 static void recovery_live(struct uc_engine *e,bool during_handback)
 {
     struct xddx *server=xddx_current;
@@ -206,6 +318,7 @@ static void recovery_live(struct uc_engine *e,bool during_handback)
     if (during_handback) {
         assert(xddx_leave(server)<0 && scrn->vtSema && server->state==XDDX_ACTIVE);
         assert(server->current->dri1_vt_retained);
+        recover_refusal_keeps_retained(e);
     } else assert(e->ops.sync(e)<0 && e->quarantined);
     /* A corrupt read-back and a missing actual command-DMA marker each
      * retain the same files/BOs/snapshots. No generic fault clear repairs it. */
@@ -305,6 +418,7 @@ int uc_via_kernel_dma_free(struct uc_engine *e,gen_t epoch,void *p,size_t bytes)
 void chrome_mesa_begin(struct uc_via_device *,const struct uc_mesa_config *);
 void chrome_mesa_draw(void);
 void chrome_mesa_end(void);
+void chrome_mesa_unlock_retry(void);
 /* Resource callbacks use the real screen/master. This deliberately does not
  * model a successful decoder transport or grant any client hardware map. */
 static unsigned xvmc_authority_checks, xvmc_authority_refuse_at;
@@ -1322,7 +1436,11 @@ int main(int argc,char **argv)
         chrome_mesa_begin(e.drm,&client);chrome_mesa_draw();
 #ifndef CHROME_WGL_CLIENT
         server_client_contention(&e);
+        panic_home_client_lock(&e);
+        chrome_mesa_unlock_retry();
+        master_unlock_stale(&e);
 #endif
+        recover_refusal_depths(&e);
         recovery_live(&e,cycle==1);
         chrome_mesa_draw();
         unsigned retained=active_claims(),aliases=live_aliases;

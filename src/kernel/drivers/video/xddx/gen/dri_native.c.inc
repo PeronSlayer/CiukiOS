@@ -2184,7 +2184,7 @@ DRIUnlock(ScreenPtr pScreen)
 
     if(!pDRIPriv || !pDRIPriv->pLockRefCount) return;
 
-    if (!dri_native_authorized(pScreen)) { dri_native_fault("dri1_unlock_authority"); return; }
+    if (!dri_native_holder(pScreen)) { dri_native_fault("dri1_unlock_authority"); return; }
     if (*pDRIPriv->pLockRefCount > 0) {
 	if (pDRIPriv->myContext != (drm_context_t)*pDRIPriv->pLockingContext) {
 	    DRIDrvMsg(pScreen->myNum, X_ERROR,

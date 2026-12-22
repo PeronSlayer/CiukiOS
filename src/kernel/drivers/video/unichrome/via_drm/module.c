@@ -202,6 +202,12 @@ int uc_via_native_lock(struct uc_via_file *f, uint32_t context, unsigned flags)
     if (!f->f.is_master && d->lost && !d->recovering) return -EIO;
     if (!f->f.is_master && d->clients_paused) return -EAGAIN;
     volatile unsigned *word=&d->master.lock.hw_lock->lock;
+    /* fx-chromerec Part 7 (review r4 finding 2): a caller that cannot sleep
+     * (panic, interrupts off) never waits for the lock or the device: it is
+     * refused before CONT is published (no release depends on it). */
+    bool sleepable=!d->p.may_sleep || d->p.may_sleep(d->p.ctx);
+    if (!sleepable && ((__atomic_load_n(word,__ATOMIC_ACQUIRE)&_DRM_LOCK_HELD) || d->lock_depth))
+        return -EAGAIN;
     uint64_t start=d->p.now_us(d->p.ctx);
     unsigned steps=0;
     /* Linux v6.1.100 drm_lock.c: drm_lock_take sets CONT; drm_legacy_lock
@@ -844,7 +850,7 @@ static int client_blit(struct uc_via_file *f, uint32_t *w, const struct uc_mesa_
  * One context is allocated at file open; ADD_CTX returns that same identity. */
 #define CORE_ADD_CTX 0xc0086420u
 #define CORE_LOCK 0x4008642au
-#define CORE_UNLOCK 0x4008642bu
+#define CORE_UNLOCK UC_VIA_CORE_UNLOCK
 uint32_t uc_via_reply_bytes(unsigned command, uint32_t bytes)
 {
     switch (command) {   /* descriptors with IOC_OUT in via_drm.h / drm.h */

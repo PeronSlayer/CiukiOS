@@ -44,6 +44,17 @@ static Bool dri_native_authorized(ScreenPtr screen)
         screen->myNum < (int)XDDX_MAX_SCREENS &&
         screen == &xddx_current->screens[screen->myNum].screen;
 }
+/* fx-chromerec Part 7 (review r4 finding 1): the lock holder's identity.
+ * Linux v6.1.100 drm_legacy_unlock is DRM_AUTH only: releasing the lock this
+ * server holds needs its own screen and primary file, not the current
+ * display generation (dri1_authorize) that taking it needs. */
+static Bool dri_native_holder(ScreenPtr screen)
+{
+    const struct xddx_services *s=xddx_current ? xddx_current->sv : NULL;
+    return s && s->dri1_authorize && xddx_drm_available() && screen && screen->myNum >= 0 &&
+        screen->myNum < (int)XDDX_MAX_SCREENS &&
+        screen == &xddx_current->screens[screen->myNum].screen;
+}
 static Bool xf86VGAarbiterAllowDRI(ScreenPtr screen)
 { return dri_native_authorized(screen); }
 /* Direct kernel renderer context swaps are synchronous; Linux SIGIO is not
@@ -83,12 +94,14 @@ int xddx_dri1_pause(struct xddx *server)
     ScreenPtr screen=&server->current->screen;
     DRIScreenPrivPtr dri=DRI_SCREEN_PRIV(screen);
     if (!dri) return 0;
-    if (!dri_native_authorized(screen) || server->fault) return -5;
+    /* fx-chromerec Part 7: the release needs the holder's identity only; a
+     * display generation that moved under the request is still reported. */
+    if (!dri_native_holder(screen) || server->fault) return -5;
     /* LeaveVT deliberately retains the server lock until EnterVT restores
      * the screen. A native request return must not undo that exclusion. */
     if (server->current->scrn->vtSema && *dri->pLockRefCount && !server->dri1_return_deferred)
         DRIDoBlockHandler(screen->myNum,NULL,NULL,NULL);
-    return server->fault ? -5 : 0;
+    return server->fault || !dri_native_authorized(screen) ? -5 : 0;
 }
 int xddx_dri1_recover_lock(struct xddx *server)
 {
@@ -136,6 +149,32 @@ int xddx_dri1_recover_unlock(struct xddx *server)
     DRIUnlock(screen);
     if (*dri->pLockRefCount) DRIDoBlockHandler(screen->myNum,NULL,NULL,NULL);
     return *dri->pLockRefCount ? -5 : 0;
+}
+/* fx-chromerec Part 7 (review r4 finding 5): the server's DRI lock nesting
+ * (pLockRefCount) before a recovery takes the lock; 0 without a DRI screen. */
+int xddx_dri1_lock_depth(struct xddx *server)
+{
+    if (!server || server!=xddx_current || !server->current) return -22;
+    DRIScreenPrivPtr dri=DRI_SCREEN_PRIV(&server->current->screen);
+    return dri && dri->pLockRefCount ? *dri->pLockRefCount : 0;
+}
+/* The rollback of a recover_lock that no recovery used releases only the
+ * reference that lock added: original DRIUnlock while the nesting is above
+ * the depth recorded before it. LeaveVT's retained exclusion (refcount 1 on
+ * a retained return, which recover_lock does not add to) stays held, as
+ * xddx_recover's own PREPARE refusal keeps it for dri1_vt_retained. */
+int xddx_dri1_recover_rollback(struct xddx *server,int depth)
+{
+    if (!server || server!=xddx_current || !server->current || depth<0) return -22;
+    ScreenPtr screen=&server->current->screen;
+    DRIScreenPrivPtr dri=DRI_SCREEN_PRIV(screen);
+    if (!dri || !dri->pLockRefCount) return 0;
+    for (unsigned i=0;i<2 && *dri->pLockRefCount>depth;i++) {
+        int was=*dri->pLockRefCount;
+        DRIUnlock(screen);
+        if (*dri->pLockRefCount>=was) break;   /* refused: the fault is latched */
+    }
+    return *dri->pLockRefCount>depth ? -5 : 0;
 }
 void xddx_dri1_recover_abort_unlock(struct xddx *server)
 {

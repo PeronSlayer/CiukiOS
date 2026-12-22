@@ -544,6 +544,15 @@ static int transport_ioctl(void *ctx, void *file, uint32_t command, void *argume
 {
     struct uc_via_master_transport *t = ctx;
     int e = transport_file(t, file);
+    /* fx-chromerec Part 7 (review r4 finding 1): Linux v6.1.100 registers
+     * DRM_IOCTL_DEF(DRM_IOCTL_UNLOCK, drm_legacy_unlock, DRM_AUTH). The
+     * holder's release is admitted by this file's identity alone, ahead of
+     * the transport generation (-ESTALE) and lost-device (-EIO) gates; the
+     * context check below and uc_via_native_unlock name the holder. */
+    if (e && command==DRM_IOCTL_UNLOCK) {
+        struct master_fd *native=file;
+        if (native && t && native->transport==t && t->master && t->master->file) e=0;
+    }
     if (e==-5 && (command==DRM_IOCTL_LOCK || command==DRM_IOCTL_UNLOCK || command==DRM_IOCTL_RM_CTX)) {
         struct master_fd *native=file;
         if (native && native->transport==t && t->valid(t->ctx,t->generation)) e=0;

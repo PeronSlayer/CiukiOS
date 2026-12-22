@@ -344,7 +344,30 @@ static int flip(void *ctx,uint32_t row,bool wait)
     if(!e && wait)e=wait_vblank(s);
     return e && e!=-EOPNOTSUPP ? result(s,e) : e;
 }
-static void home(void *ctx) { (void)flip(ctx,0,false); }
+/* fx-chromerec Part 7 (review r4 finding 2): accel_ops.panic_home runs in
+ * the panic path (fbdev.c fbdev_panic_scanout_home: interrupts off, no lock,
+ * no engine wait, never schedules), so it cannot take flip()'s sync, the
+ * port's DRI lock or drm_quiesce: a client holding the lock is ignored.
+ * OpenChrome 0.6.0 VIAAdjustFrame (via_driver.c:287-300) sets the origin of
+ * every CRTC (via_ums.c:997/1014 create IGA1 and IGA2):
+ * viaIGA1SetFBStartingAddress (via_display.c:1339, 2-byte units, CR48 bits
+ * 4:0 not on CLE266 AX, CR34 fire bits last) and viaIGA2SetFBStartingAddress
+ * (via_display.c:2731, 8-byte units, CR62 bit 0 kept). Row 0 with front_bo
+ * at offset 0 (uc_ddx_start refuses another) is Base 0: register writes only. */
+static void home(void *ctx)
+{
+    struct uc_engine *s=ctx;
+    if(!s || !s->active || !s->io.indexed_write || !s->io.indexed)return;
+    s->io.indexed_write(s->io.ctx,false,0x0d,0);
+    s->io.indexed_write(s->io.ctx,false,0x0c,0);
+    if(!s->early_cle266)
+        s->io.indexed_write(s->io.ctx,false,0x48,(uint8_t)(s->io.indexed(s->io.ctx,false,0x48)&0xe0u));
+    s->io.indexed_write(s->io.ctx,false,0x34,0);
+    s->io.indexed_write(s->io.ctx,false,0x62,(uint8_t)(s->io.indexed(s->io.ctx,false,0x62)&0x01u));
+    s->io.indexed_write(s->io.ctx,false,0x63,0);
+    s->io.indexed_write(s->io.ctx,false,0x64,0);
+    s->io.indexed_write(s->io.ctx,false,0xa3,0);
+}
 static int fill(void *ctx,const struct fb_rect *r,uint32_t colour)
 {
     struct uc_engine *s=ctx;
@@ -543,7 +566,13 @@ static int stopped_lifetime(struct uc_engine *s)
     if (e) {
         /* Do not let the outer owner destroy a heap whose current
          * authority has not yet been adopted. Retry this CPU-only step. */
-        s->recovering=s->retiring=false;session_reopening=false;return -EAGAIN;
+        s->recovering=s->retiring=false;session_reopening=false;
+        if (e==-EBUSY || e==-EAGAIN || e==-EINTR) return -EAGAIN;
+        /* fx-chromerec Part 7 (review r4 finding 4): a permanent storage
+         * error (-ESTALE, -EACCES, a registry conflict) is not relabelled
+         * transient. The abandon is refused as non-transient (cpu_ready
+         * false), counts toward BLOCKED and adopts no heap. */
+        s->cpu_safe=false;return -EIO;
     }
     if (!e && drm_bound && platform.services.dri1_retire) e=platform.services.dri1_retire(platform.services.drm_ctx);
     if (e) {
@@ -577,10 +606,15 @@ static int recover_owned(struct uc_engine *s,bool returning)
     if ((s->session_away && !(returning && session_reopening)) || s->recovering) return -EBUSY;
     /* Contention precedes common recovery admission: a busy client lock
      * cannot turn a healthy owner into a failed recovery. */
+    int depth=chrome_port_lock_depth(port);
+    if (depth<0) return depth;
     int e=chrome_port_recover_lock(port);
     if (e) return e;
     e=s->render_recover ? s->render_recover(s,0) : 0;
-    if (e) { (void)chrome_port_recover_unlock(port);return e; }
+    /* fx-chromerec Part 7 (review r4 finding 5): only the reference the
+     * recovery lock added is rolled back; a retained return keeps LeaveVT's
+     * exclusion (xddx_recover's rule for dri1_vt_retained). */
+    if (e) { (void)chrome_port_recover_rollback(port,depth);return e; }
     s->recovering=true;
     e=chrome_port_recover(port,returning);
     if (!e && s->render_recover) e=s->render_recover(s,3);

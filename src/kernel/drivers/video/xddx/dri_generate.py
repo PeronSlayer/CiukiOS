@@ -54,8 +54,12 @@ def view():
           '    if (! *pDRIPriv->pLockRefCount && drmUnlock(pDRIPriv->drmFD, pDRIPriv->myContext)) {\n'
           '        ++*pDRIPriv->pLockRefCount; dri_native_fault("dri1_unlock_failed");\n'
           '    }')
+    # fx-chromerec Part 7 (review r4 finding 1): Linux v6.1.100 registers
+    # DRM_IOCTL_UNLOCK as DRM_AUTH only (drm_legacy_unlock). The server's own
+    # release needs the screen's identity, never the display generation
+    # (dri1_authorize) that taking the lock needs.
     patch('    if (*pDRIPriv->pLockRefCount > 0) {',
-          '    if (!dri_native_authorized(pScreen)) { dri_native_fault("dri1_unlock_authority"); return; }\n'
+          '    if (!dri_native_holder(pScreen)) { dri_native_fault("dri1_unlock_authority"); return; }\n'
           '    if (*pDRIPriv->pLockRefCount > 0) {')
     patch('pScreen->SetCursorPosition(inputInfo.pointer, pScreen, px, py, TRUE);',
           '    if (pScreen->SetCursorPosition) pScreen->SetCursorPosition(pScreen, px, py, TRUE);')

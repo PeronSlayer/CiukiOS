@@ -52,13 +52,57 @@ static bool unused_span_idle(int handle,gen_t generation)
         !strcmp(claims[handle].owner,"foreign-dos-test"); /* never mapped or submitted */
 }
 #endif
+static int heap_session_error;        /* fx-chromerec Part 7 (review r4 finding 4) */
+static unsigned heap_session_resumes,heap_teardown_resumes;
 static int heap_session(struct uc_engine *e,bool resume)
 {
     assert(e->session_away && e->render && retained_heap>=0);
     if (!resume) return 0;
+    heap_session_resumes++;
+    if (e->retiring) heap_teardown_resumes++;   /* stopped_lifetime's session_teardown_storage */
+    if (heap_session_error) return heap_session_error;
     return uc_ddx_session_lookup(e,"unichrome-3d",e->render->heap.first,e->render->heap.bytes,
         &retained_heap,&retained_heap_generation);
 }
+#ifdef CHROME_DOS_BROKER
+/* fx-chromerec Part 7 (review r4 finding 4): the original heap authority
+ * cannot be adopted back (-ESTALE, a permanent registry error) while the
+ * held DOS session is torn down. Through the production watchdog the first
+ * abandon's ordinary stop reaches session_teardown_storage and refuses
+ * non-transiently (-EIO, CPU not proven), so no heap is adopted; later
+ * abandons cannot re-prove CPU idle for the parked owner and refuse -EIO
+ * too. Three abandons record BLOCKED and the automatic retries stop. The
+ * desktop's F5 tries again and is refused while the error stays. */
+static void stale_teardown_abandon(struct uc_engine *e,struct fb_device *fb)
+{
+    assert(!chrome_display_begin() && e->session_away && !e->quarantined);
+    heap_session_error=-ESTALE;
+    unsigned teardowns=heap_teardown_resumes;
+    assert(chrome_display_end(fb)==-ESTALE && e->session_away && chrome_display_held());
+    int error=0;
+    unsigned state=chrome_display_watchdog(200,&error);
+    if (state!=CIUKI_DISPLAY_RECOVERY_BLOCKED)
+        fprintf(stderr,"r4f4 state=%u error=%d failures=%u teardowns=%u quarantined=%u cpu_safe=%u\n",state,error,
+            chrome_display_abandon_failures(),heap_teardown_resumes-teardowns,e->quarantined,e->cpu_safe);
+    assert(state==CIUKI_DISPLAY_RECOVERY_BLOCKED && error==-EIO && chrome_display_abandon_failures()==3);
+    assert(chrome_display_held() && e->session_away && e->quarantined && !e->cpu_safe);
+    assert(heap_teardown_resumes>teardowns && !e->recovering && !e->retiring);
+    unsigned blocked=heap_session_resumes;
+    assert(chrome_display_watchdog(200,&error)==CIUKI_DISPLAY_RECOVERY_BLOCKED && heap_session_resumes==blocked);
+    assert(chrome_display_retry(fb)==-EIO && chrome_display_held() && chrome_display_abandon_failures()==1);
+    assert(chrome_display_watchdog(0,&error)==CIUKI_DISPLAY_RECOVERY_BLOCKED && !e->cpu_safe);
+    puts("chromerec r4 finding 4: a permanent teardown-storage error (-ESTALE) is non-transient; three watchdog abandons record BLOCKED, retries stop, F5 is refused while it stays PASS");
+    /* Fixture disposal, not a production path: the error is withdrawn and
+     * the CPU idle certificate restored by the fixture, so the desktop's F5
+     * abandons with the contained lifetime and the composition can finish
+     * its ordinary teardown below. */
+    heap_session_error=0;e->cpu_safe=true;
+    assert(!chrome_display_retry(fb) && !chrome_display_held());
+    assert(chrome_display_watchdog(0,&error)==CIUKI_DISPLAY_RECOVERY_NORMAL && !error);
+    chrome_display_cpu_present();
+    assert(!render3d_recovery_begin(wgl_service));
+}
+#endif
 static bool retired_idle(int h,gen_t generation)
 { (void)h;(void)generation;return !wgl_service && !wgl_entered && !wgl_mapped; }
 static bool closed_heap_idle(int handle,gen_t generation)
@@ -283,6 +327,34 @@ int chrome_wgl_exchange(struct ciuki_w32_render3d_args *a,void *data)
     if(!e && presenting){check_pixels(false);full_presents++;}
     return e;
 }
+/* fx-chromerec Part 7 (review r4 finding 1): the client's DRI lock context
+ * (CORE_ADD_CTX names the file's existing context), and its own kernel UNLOCK
+ * while every ordinary request is refused: a waiter published CONT on the
+ * held word, so the release depends on this UNLOCK (Linux v6.1.100
+ * drm_legacy_unlock is DRM_AUTH only). */
+static uint32_t wgl_lock_context;
+static unsigned paused_unlocks;
+static void wgl_lock_context_query(void)
+{
+    struct ciuki_w32_render3d_args q=wgl_active_file;
+    q.kind=CIUKI_DRM_CONTROL;q.resource=0xc0086420u;q.bytes=8;q.format=0;
+    uint32_t record[2]={0};
+    assert(!chrome_wgl_exchange(&q,record) && record[0]);
+    wgl_lock_context=record[0];
+}
+static void holder_unlock(struct ciuki_w32_render3d_args a)
+{
+    volatile unsigned *word=&((XF86DRISAREAPtr)uc_via_sarea(bound_engine->drm))->lock.lock;
+    unsigned saved=*word;
+    *word=_DRM_LOCK_HELD|_DRM_LOCK_CONT|wgl_lock_context;
+    uint32_t record[2]={wgl_lock_context,0};
+    a.kind=CIUKI_DRM_CONTROL;a.resource=UC_VIA_CORE_UNLOCK;a.bytes=sizeof(record);a.format=0;
+    int e=chrome_wgl_exchange(&a,record);
+    if (e || *word!=wgl_lock_context) fprintf(stderr,"r4f1 paused=%u unlock=%d word=%#x\n",wgl_service->drm_paused,e,*word);
+    assert(!e && *word==wgl_lock_context);
+    if (wgl_service->drm_paused) paused_unlocks++;
+    *word=saved;
+}
 static void paused_client_checks(bool window)
 {
 #ifdef CHROME_DOS_BROKER
@@ -293,6 +365,7 @@ static void paused_client_checks(bool window)
     if (wgl_service->drm_paused) assert(carried && !wgl_service->admission);
     if(carried)a.generation=carried;
     a.kind=CIUKI_DRM_CONTROL;a.resource=DRM_VIA_FLUSH;a.bytes=0;a.format=0;
+    holder_unlock(a);
     if (wgl_service->drm_paused) {
         assert(chrome_wgl_exchange(&a,NULL)==-EAGAIN);
         assert(drm_wait_vblank(wgl_service,10,&a,&(struct ciuki_drm_wait_vblank){0},NULL,NULL)==-EAGAIN);
@@ -367,6 +440,7 @@ int main(int argc,char **argv)
         retained_heap=heap;retained_heap_generation=claims[heap].generation;e.render_session=heap_session;
         for(unsigned window=0;window<2;window++) {
             chrome_wgl_begin(bpp,e.generation,window);chrome_wgl_draw();
+            wgl_lock_context_query();
             void *original_file=wgl_service->drm;
             recovery_live(&e,false);
             assert(wgl_service->drm==original_file && !d.lost && !wgl_service->quarantined);
@@ -522,6 +596,11 @@ int main(int argc,char **argv)
                 xvmc_storage_model=true;xvmc_mpeg_status=0x204;xvmc_hqv_status=0;
                 application_exercise(media_call,&dying);
             }
+#ifdef CHROME_DOS_BROKER
+            bool stale_teardown=getenv("CHROME_TEARDOWN_STALE")!=NULL;
+            if (stale_teardown) stale_teardown_abandon(&e,&fb);
+            else
+#endif
             if (getenv("CHROME_PARKED_TEARDOWN")) {
                 assert(!e.ops.session(&e,NULL) && e.session_away);
                 assert(uc_ddx_stop(&e)==-EIO && e.session_away && e.cpu_safe && e.quarantined);
@@ -595,6 +674,8 @@ int main(int argc,char **argv)
 #ifdef CHROME_DOS_BROKER
     chrome_bios_finish();
     chrome_display_finish();
+    assert(paused_unlocks);
+    printf("chromerec r4 finding 1: the real VIA module's holder UNLOCK through the transport model admitted while the service is paused (%u cases), word back to ctx PASS\n",paused_unlocks);
     puts("Canonical OpenChrome WGL/DOS: actual display/fbdev/BIOS broker/VESA/one registry, retained decoder/WGL files, VRAM/SAREA overwrite, allocation cuts, mapping retry, exclusive VGA and fresh-generation return PASS");
 #endif
     printf("Canonical OpenChrome WGL %u bpp: real frontend/Mesa/copied DRM/module/presenter, full/window pixels, HC/2D restore, native Copy, live-client VT, busy close and three generations PASS\n",bpp);

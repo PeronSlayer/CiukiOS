@@ -12,6 +12,7 @@
 #include "main/context.h"
 #include <pthread.h>
 #include <time.h>
+#include <errno.h>
 #include <ciuki/abi.h>
 #include "via_drm_replay.h"
 #undef NDEBUG
@@ -26,6 +27,9 @@ static pthread_t lock_thread;
 static unsigned lock_attempts,lock_acquired;
 static struct via_context *waiting_context;
 static unsigned holder_release,holder_done,holder_sleeps;
+/* fx-chromerec Part 7: transient refusals injected into the holder's own
+ * DRM_IOCTL_UNLOCK; the SDK must retry them like a contended acquire. */
+static unsigned unlock_refusals,unlock_attempts;
 static void *lock_holder(void *arg)
 {
     struct via_context *v=arg;
@@ -70,6 +74,10 @@ static int command(void *ctx,unsigned op,void *data,size_t bytes)
 {
     (void)ctx;
     if(op==DRM_IOCTL_LOCK) __atomic_add_fetch(&lock_attempts,1,__ATOMIC_RELEASE);
+    if(op==DRM_IOCTL_UNLOCK) {
+        unlock_attempts++;
+        if(unlock_refusals) return unlock_refusals--&1?-EAGAIN:-EBUSY;
+    }
     return uc_replay_command(op,data,bytes);
 }
 static void *lock_waiter(void *arg)
@@ -102,6 +110,25 @@ void chrome_mesa_lock_finish(void)
     assert(waiting_context && !pthread_join(lock_thread,NULL));waiting_context=NULL;
     assert(lock_acquired);
     puts("r2 SDK LOCK_HARDWARE acquired only after recovery unlock PASS");
+}
+/* fx-chromerec Part 7, r4 finding 1: the live Mesa context takes the lock
+ * on the userspace fast path, a waiter publishes CONT, and the original
+ * UNLOCK_HARDWARE (libdrm DRM_UNLOCK, whose drmUnlock result Mesa ignores)
+ * falls to the kernel. Two transient refusals of that release (-EAGAIN,
+ * -EBUSY) must be retried by SDK drmUnlock until the word is the holder's
+ * context again; a single attempt would leave the lock held for ever. */
+void chrome_mesa_unlock_retry(void)
+{
+    struct via_context *v=VIA_CONTEXT(_mesa_get_current_context());assert(v && context);
+    volatile unsigned *word=&v->driHwLock->lock;
+    LOCK_HARDWARE(v);
+    assert(*word==(DRM_LOCK_HELD|v->hHWContext));
+    __atomic_or_fetch(word,DRM_LOCK_CONT,__ATOMIC_ACQ_REL);
+    unlock_refusals=2;unlock_attempts=0;
+    UNLOCK_HARDWARE(v);
+    assert(!unlock_refusals && unlock_attempts==3 && *word==v->hHWContext);
+    unlock_attempts=0;
+    puts("chromerec r4 finding 1: Mesa UNLOCK_HARDWARE with CONT published; SDK drmUnlock retried -EAGAIN and -EBUSY, word back to the holder's context PASS");
 }
 void chrome_mesa_begin(struct uc_via_device *device,const struct uc_mesa_config *c)
 {

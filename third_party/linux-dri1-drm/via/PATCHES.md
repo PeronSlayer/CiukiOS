@@ -235,3 +235,54 @@ recovery keeps its terminal error, and failed CLOSE remains CPU-only. The
 vblank early-error path always invokes the caller's unlock callback once,
 including pending/failed recovery, so it cannot retain the common service
 reservation. No public SDK/ABI record or upstream body is changed.
+
+
+## fx-chromerec Part 7 — 2026-12-22 (review r4)
+
+CiukiOS has no kernel wait queue for the DRM lock. Linux v6.1.100
+drm_lock.c drm_legacy_lock (lines 164-220) parks a contended caller on
+`master->lock.lock_queue` and schedules; drm_legacy_lock_free (lines
+123-150) wakes it. Here a contended non-master LOCK returns -EAGAIN at once
+and the caller yields 1 ms in user space before asking again
+(`sdk/mesa/dri_platform.c` lock_ioctl); the master waits on a provider
+sleep bounded by UC_VIA_RING_BUDGET_US, as Part 6 records.
+
+Every waiter still publishes `_DRM_LOCK_CONT`, as drm_lock_take (line 69)
+does for every Linux waiter. CONT is the only part of the shared SAREA
+word protocol that tells a holder about contention: with it set, the
+holder's libdrm DRM_UNLOCK fast CAS (libdrm 2.4.110 xf86drm.h:545-549)
+fails and the release runs drm_legacy_lock_free in the kernel. Keeping the
+original word protocol keeps Mesa, the X server and the module reading the
+same states. The cost is one kernel unlock per contended release, because
+the holder's own UNLOCK can no longer be refused (next paragraph).
+
+The holder's own UNLOCK is admitted by identity only, ahead of every lease,
+drawable, pause, generation and qualification gate, as Linux registers
+`DRM_LEGACY_IOCTL_DEF(DRM_IOCTL_UNLOCK, drm_legacy_unlock, DRM_AUTH)`
+(drm_ioctl.c:611) and drm_legacy_unlock (drm_lock.c:257-277) checks only
+the kernel context. For a client, common drm.c `drm_holder_unlock` takes the
+family's `unlock_command` (VIA: the original fixed-width CORE_UNLOCK,
+0x4008642b) when the caller's pid, token, handle and original or current
+generation name an open file, and `render3d_transport.c` runs it before the
+present-lease, drawable and service-pause gates. For the master,
+`via_drm/ddx.c` transport_ioctl admits DRM_IOCTL_UNLOCK of its own master
+file ahead of the transport generation and lost-device gates.
+uc_via_native_unlock still requires `context == locking context` and frees
+only `HELD|ctx` (with or without CONT), as drm_legacy_lock_free does.
+SDK drmUnlock retries -EAGAIN/-EBUSY with the drmGetLock 1 ms yield, so a
+release cannot be lost even though Mesa's DRM_UNLOCK discards its result.
+
+Superseded: Part 5's "Ordinary client UNLOCK stays refused while paused or
+while common recovery is pending" and Part 6's "paused clients cannot issue
+an ordinary UNLOCK". Every other client control keeps those gates.
+
+The native master lock does not sleep in a context that cannot schedule.
+`struct uc_via_platform` gains an appended `may_sleep` hook; `via_platform.c`
+answers false with interrupts disabled or without a running task (the
+`sync.c` thread_context rule that panics on a sleep there).
+uc_via_native_lock then returns -EAGAIN at once for a held lock instead of
+taking the provider sleep. The panic screen reset no longer reaches this
+path at all (see xf86-video-openchrome PATCHES, Part 7). No upstream module
+body, SDK ABI or UAPI changed.
+
+Primary sources and host evidence: `docs/validation/fx-chromerec.md`.

@@ -95,6 +95,17 @@ static void quiesce_before_park(void)
 }
 static int refused_stop(void *ctx)
 { assert(ctx==&accel_ports_owned);accel_stops++;return -EIO; }
+/* The desktop's F5 (apps/desktop/input.c) as the kernel receives it. */
+static int f5_retry(struct ciuki_display_recovery *out)
+{
+    struct ciuki_display_recovery q={.version=CIUKI_DISPLAY_RECOVERY_VERSION,.size=sizeof(q)};
+    memcpy(user+16,&q,8);
+    current=&desktop;
+    struct trap_frame t={.ebx=CIUKI_DISPLAY_RECOVERY_RETRY,.ecx=16};
+    int e=display_syscall(&t);
+    if (!e && out) memcpy(out,user+16,sizeof(*out));
+    return e;
+}
 static void bounded_abandon(void)
 {
     session_fixture();struct accel_ops unsafe=session_ops;unsafe.stop=refused_stop;
@@ -111,9 +122,43 @@ static void bounded_abandon(void)
     assert(accel_stops==FULLSCREEN_ABANDON_ATTEMPTS && session_returns==returns && abandon_records==records+1);
     accel_safe=true;session_return_error=0;
     dos_owner=true;assert(recover_mode(device.mode_id,false)==-EBUSY && fullscreen_display);
+    /* fx-chromerec Part 7 (review r4 finding 3): the production request,
+     * the desktop's F5 (CIUKI_DISPLAY_RECOVERY_RETRY), while the DOS
+     * session's present lease is active. The VM still owning the display
+     * keeps the ordinary refusal; once it does not, F5 returns and the
+     * record is NORMAL again. */
+    delegated_test=true;
+    assert(f5_retry(NULL)==-EBUSY && fullscreen_display && recovery.state==CIUKI_DISPLAY_RECOVERY_BLOCKED);
     dos_owner=false;
-    assert(!display_return_orphaned(device.mode_id) && !fullscreen_display && !fbdev_session_retained());
+    struct ciuki_display_recovery q;
+    assert(!f5_retry(&q) && !fullscreen_display && !fbdev_session_retained());
+    assert(q.state==CIUKI_DISPLAY_RECOVERY_NORMAL && !q.error && recovery.state==CIUKI_DISPLAY_RECOVERY_NORMAL);
+    delegated_test=false;
+    assert(fbdev_console_begin());fbdev_console_end();
     puts("r2 finding 4: abandon refusals capped, durable BLOCKED quarantine record, explicit retry succeeds PASS");
+    puts("chromerec r4 finding 3: the desktop's F5 through display_syscall returns the held DOS session and records NORMAL PASS");
+}
+/* fx-chromerec Part 7 (review r4 finding 3): an F5 that fails again re-arms
+ * the bounded automatic retries; the watchdog's later successful retained
+ * return records NORMAL. */
+static void explicit_retry_watchdog(void)
+{
+    session_fixture();struct accel_ops unsafe=session_ops;unsafe.stop=refused_stop;
+    acceleration=&unsafe;
+    assert(!display_fullscreen_begin(0x13));session_return_error=-EIO;accel_safe=false;
+    assert(display_fullscreen_end()==-EIO);
+    for(unsigned i=0;i<200;i++) { g_ticks+=5000;display_watchdog_poll(); }
+    assert(recovery.state==CIUKI_DISPLAY_RECOVERY_BLOCKED && fullscreen_display);
+    delegated_test=true;
+    unsigned stops=accel_stops;
+    assert(f5_retry(NULL)==-EIO && fullscreen_display && accel_stops==stops+1);
+    assert(recovery.state==CIUKI_DISPLAY_RECOVERY_BLOCKED && fullscreen_abandon_failures==1);
+    accel_safe=true;session_return_error=0;
+    for(unsigned i=0;i<20 && fullscreen_display;i++) { g_ticks+=5000;display_watchdog_poll(); }
+    assert(!fullscreen_display && !fbdev_session_retained() && recovery.state==CIUKI_DISPLAY_RECOVERY_NORMAL);
+    delegated_test=false;
+    assert(fbdev_console_begin());fbdev_console_end();
+    puts("chromerec r4 finding 3: a failed F5 re-arms the watchdog; its successful retained return records NORMAL PASS");
 }
 static int transient_stop_error;
 static int transient_stop(void *ctx)
@@ -166,10 +211,11 @@ int main(int argc,char **argv)
         else if(!strcmp(argv[1],"cpu"))failed_recovery_cpu();
         else if(!strcmp(argv[1],"bounded"))bounded_abandon();
         else if(!strcmp(argv[1],"transient"))transient_abandon();
+        else if(!strcmp(argv[1],"explicit"))explicit_retry_watchdog();
         else assert(0);
         free(aperture);free(window);free(firmware_window);return 0;
     }
-    bounded_abandon();transient_abandon();
+    bounded_abandon();transient_abandon();explicit_retry_watchdog();
     session_fixture();session_leave_error=-ENOMEM;
     assert(display_fullscreen_begin(0x13)!=0 && !changing && !fullscreen_display && !suspended);
     assert(session_leaves==1 && !session_returns && !accel_stops && accel_ports_owned && !switches);

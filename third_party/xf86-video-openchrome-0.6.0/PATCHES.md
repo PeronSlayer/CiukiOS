@@ -1221,3 +1221,33 @@ on sync(), which answers -EAGAIN for every away engine after LeaveVT; the
 retained-lifetime stop proves idle itself and refuses -EIO without it.
 Before this, an away engine whose idle proof failed once after ABORT looped
 on -EAGAIN forever. No pristine source or generated device sequence changed.
+
+
+## fx-chromerec Part 7 — 2026-12-22 (review r4)
+
+Native ddx.c `home` (the fbdev panic scanout reset, `fbdev.c` panic
+contract) writes registers only: no DRI lock, no engine wait, no sleep, no
+schedule. It is the register sequence of original VIAAdjustFrame
+(via_driver.c:287-300) with base 0 for both IGAs created by via_ums.c
+(:997 IGA1, :1014 IGA2): viaIGA1SetFBStartingAddress (via_display.c:1339:
+CR0D, CR0C, CR48 bits 0-4 except on CLE266 revision AX, CR34 written last to
+latch the address) and viaIGA2SetFBStartingAddress (via_display.c:2731:
+CR62 keeping bit 0, CR63, CR64, CRA3 bits 0-2). The visible front buffer
+starts at offset 0 (checked at uc_ddx_start), so base 0 is the front. A Mesa
+client that holds the DRI lock is ignored by the panic path.
+
+Native recover_owned records the server DRI lock depth before
+`chrome_port_recover_lock`; when common render recovery admission refuses,
+`chrome_port_recover_rollback` releases only the reference the recovery
+lock added (as xddx server.c:733 keeps a retained LeaveVT exclusion), so a
+retained DOS-return exclusion keeps the SAREA word. chrome_port.c/.h drop
+`chrome_port_recover_unlock` (its only caller) for `chrome_port_lock_depth`
+and `chrome_port_recover_rollback`.
+
+Native stopped_lifetime treats only -EBUSY, -EAGAIN and -EINTR from the
+retained-lifetime teardown as transient (-EAGAIN). Every other error clears
+recovering/retiring, sets cpu_safe false and returns -EIO, which the
+display counts toward BLOCKED. No pristine source or generated device
+sequence changed.
+
+Primary sources and host evidence: `docs/validation/fx-chromerec.md`.

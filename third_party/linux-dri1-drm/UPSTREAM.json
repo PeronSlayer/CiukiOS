@@ -131,4 +131,26 @@
     "adaptations": "Native master DRM lock follows Linux v6.1.100 drm_lock.c drm_lock_take/drm_legacy_lock: CONT and provider sleep without engine exclusion, bounded by UC_VIA_RING_BUDGET_US. Native unlock retries a racing CONT publication as drm_legacy_lock_free does. Native file-close still releases its own lock; common failed-recovery CLOSE bypasses render/lease admission for CPU-only destruction with file identity and lifetime exclusion. Common failed-close generation lookup accepts only the existing file original/current identity after ABORT, without render admission or backend epoch qualification, so the production kept-route transport can deliver CLOSE. VIA DDX transport adds native ENTER_VERIFY: preserve the existing ring/lost/pin/staging checks after original EnterVT while admission COMMIT waits for native postconditions. Private render3d_service.drm_paused preserves retryable common DRM entry and kept-file identity when retained stop closes admission; presentation/vblank/ages/clip share the gate, drain skips device work, and vblank early errors always release the caller reservation. Failed recovery remains terminal and failed close stays CPU-only. No upstream module body, SDK or UAPI change.",
     "evidence": "docs/validation/fx-chromerec.md"
   }
+,
+  "fx_chromerec_part7_2026_12_22": {
+    "sources": [
+      "https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/drm_lock.c",
+      "https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/drm_ioctl.c#L611",
+      "https://gitlab.freedesktop.org/mesa/drm/-/blob/libdrm-2.4.110/xf86drm.h#L545-549"
+    ],
+    "review": "build/codex/evidence/chromerec-review-r4.md",
+    "adaptations": "CiukiOS has no kernel DRM lock wait queue: a contended non-master LOCK returns EAGAIN and the SDK yields 1 ms in user space; the master waits on a provider sleep bounded by UC_VIA_RING_BUDGET_US. Every waiter still publishes _DRM_LOCK_CONT as drm_lock_take does, keeping the original SAREA word protocol; the holder's own UNLOCK is admitted by identity only (Linux drm_ioctl.c DRM_IOCTL_UNLOCK is DRM_AUTH only, drm_legacy_unlock checks only the kernel context), so CONT costs one kernel unlock per contended release. Common drm.c drm_holder_unlock and drm_driver.unlock_command/unlock (VIA mesa_owner.c: CORE_UNLOCK) run in render3d_transport.c ahead of present-lease, drawable and service-pause gates; via_drm/ddx.c admits the master's own DRM_IOCTL_UNLOCK ahead of generation and lost gates. SDK drmUnlock retries EAGAIN/EBUSY with the drmGetLock yield. Supersedes the Part 5/6 statements that a paused client's UNLOCK is refused. uc_via_platform.may_sleep (appended) makes uc_via_native_lock return EAGAIN without sleeping when interrupts are disabled or no task runs. No upstream module body, SDK ABI or UAPI changed.",
+    "native_files": [
+      "src/kernel/drivers/video/drm/drm.c",
+      "src/kernel/drivers/video/drm/drm.h",
+      "src/kernel/core/render3d_transport.c",
+      "src/kernel/drivers/video/unichrome/mesa_owner.c",
+      "src/kernel/drivers/video/unichrome/via_drm/ddx.c",
+      "src/kernel/drivers/video/unichrome/via_drm/module.c",
+      "src/kernel/drivers/video/unichrome/via_drm/uc_via_drm.h",
+      "src/kernel/drivers/video/unichrome/via_platform.c",
+      "sdk/mesa/dri_platform.c"
+    ],
+    "evidence": "docs/validation/fx-chromerec.md"
+  }
 }

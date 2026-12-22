@@ -102,6 +102,7 @@ static unsigned fullscreen_abandon_failures;
 static uint64_t fullscreen_return_retry;
 #define FULLSCREEN_RETURN_ATTEMPTS 3u
 #define FULLSCREEN_ABANDON_ATTEMPTS 3u
+static void retained_return_recorded(int e);   /* fx-chromerec Part 7 */
 static uint64_t fullscreen_return_tick;
 /* T23 a79f840c: 156307 us registers, 1180 ms complete return with durable
  * checkpoints/capture. See the f3-36 amendment; recovery must never abort. */
@@ -990,7 +991,7 @@ void display_watchdog_poll(void)
         (fullscreen_return_failures || fullscreen_rollback) &&
         fullscreen_abandon_failures<FULLSCREEN_ABANDON_ATTEMPTS &&
         (!dosvm_fullscreen_owner_active || !dosvm_fullscreen_owner_active()) &&
-        deadline_passed(fullscreen_return_retry)) (void)display_fullscreen_end();
+        deadline_passed(fullscreen_return_retry)) retained_return_recorded(display_fullscreen_end());
     if (display_present_active && display_present_active()) return;
     if (fullscreen_display) return;
     recovery_poll();
@@ -1610,6 +1611,19 @@ static void recovery_record(unsigned state,uint16_t mode,int error)
     klog("[display] recovery state=%u desktop_mode=%u current_mode=%u result=%d serial=%u",
         state,mode,recovery.current_mode,error,recovery.serial);
 }
+/* fx-chromerec Part 7 (review r4 finding 3): a held DOS session's retained
+ * return that completes (the desktop's F5, the watchdog or recover_mode)
+ * ends the BLOCKED record the abandon policy wrote. */
+static void retained_return_recorded(int e)
+{
+    if (!e && !fullscreen_display && recovery.state!=CIUKI_DISPLAY_RECOVERY_NORMAL)
+        recovery_record(CIUKI_DISPLAY_RECOVERY_NORMAL,fbdev_get()->mode_id,0);
+}
+static bool retained_session_held(void)
+{
+    return fullscreen_display && fbdev_session_retained() && !switching &&
+        (!dosvm_fullscreen_owner_active || !dosvm_fullscreen_owner_active());
+}
 int display_recovery_query(struct ciuki_display_recovery *q)
 {
     if (q->version!=CIUKI_DISPLAY_RECOVERY_VERSION || q->size!=sizeof(*q)) return -EINVAL;
@@ -1781,10 +1795,11 @@ static int recover_ladder(uint16_t mode,bool orphan,bool reset_tried,unsigned *s
 }
 static int recover_mode(uint16_t mode,bool orphan)
 {
-    if (fullscreen_display && fbdev_session_retained() && !switching &&
-        (!dosvm_fullscreen_owner_active || !dosvm_fullscreen_owner_active())) {
+    if (retained_session_held()) {
         fullscreen_abandon_failures=0;
-        return display_fullscreen_end();
+        int e=display_fullscreen_end();
+        retained_return_recorded(e);
+        return e;
     }
     if (switching || fullscreen_display || check_display || grants_display_busy()) return -EBUSY;
     switching=true;
@@ -2479,6 +2494,20 @@ int32_t display_syscall(struct trap_frame *tf)
         if (!e && tf->ebx==CIUKI_DISPLAY_RECOVERY_RETRY) {
             struct process *p=proc_current();
             if (!p || p->pid!=supervisor_desktop_pid() || !grants_display_owner(p)) return -EPERM;
+            /* fx-chromerec Part 7 (review r4 finding 3): the desktop's F5 in
+             * the TEXT/BLOCKED state (apps/desktop/input.c) first handles a
+             * held DOS session whose VM no longer owns the display: its
+             * present lease and the fullscreen suspension would refuse the
+             * ordinary retry below (-EBUSY), so the explicit retry the
+             * abandon policy promises could never run. */
+            if (retained_session_held()) {
+                fullscreen_abandon_failures=0;
+                e=display_fullscreen_end();
+                retained_return_recorded(e);
+                if (e) return e;
+                q=recovery;
+                return copy_to_user(tf->ecx,&q,sizeof(q));
+            }
             if (display_present_active && display_present_active()) return -EBUSY;
             if (q.state!=CIUKI_DISPLAY_RECOVERY_NORMAL) {
                 e=recovery_retry(p);

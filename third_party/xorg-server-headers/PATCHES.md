@@ -1785,3 +1785,25 @@ server lock held as in X.Org's dispatch loop and waits for a client holder
 through the provider budget. It is a no-op when the port already resumed
 (chrome_port work_begin) and for families without a DRI screen private
 (only VIA supplies dri1_authorize/dri1_vt).
+
+
+## fx-chromerec Part 7 — 2026-12-22 (review r4)
+
+The generated DRIUnlock (dri_generate.py, regenerated
+gen/dri_native.c.inc) checks `dri_native_holder`, the screen's own DRI1
+identity, instead of `dri_native_authorized`, which also requires the
+current display generation. Linux v6.1.100 registers DRM_IOCTL_UNLOCK as
+DRM_AUTH only (drm_ioctl.c:611), so the server's own release never depends
+on a pause or generation gate; taking the lock (DRILock) keeps the full
+authorization. Native xddx_dri1_pause uses the same holder identity before
+releasing and still reports -EIO when the authorization is gone afterwards.
+
+Native dri.c adds `xddx_dri1_lock_depth` and `xddx_dri1_recover_rollback`,
+which call original DRIUnlock at most twice, only while the reference count
+is above the recorded depth, and stop if a call does not decrement it. This
+is the rollback the openchrome recover_owned uses when common render
+recovery admission refuses; a retained LeaveVT reference survives it as
+server.c:733 keeps it. Whole generated X.Org 1.7.7 function bodies are
+unchanged apart from the recorded authority check.
+
+Primary sources and host evidence: `docs/validation/fx-chromerec.md`.
