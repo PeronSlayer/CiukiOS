@@ -239,9 +239,16 @@ class Session(acc.Session):
                                 SETUP + r'(?:status=stopped|refused|page=(?:failed|stop|status))',
                                 PREFIX + r'\[logon\] automatic logon requested$',
                                 FIRSTBOOT + r'.*result=failed',
-                                FIRSTBOOT + r'(?:state=unreadable|credential=)']}
+                                FIRSTBOOT + r'(?:state=unreadable|credential=)',
+                                # A write the target disk refused: the volume gets the
+                                # hard-error bit and the next start runs ScanDisk
+                                # (VirtualBox 7.2 IDLE E3h abort, 2026-12-23).
+                                r'^\[storage\] write fault ']}
         if case.get('_install_phase') == 'persisted':
-            generated['forbid'] += [FIRSTBOOT + r'(?:step=|summary=ready|state=done)']
+            # This boot follows the first boot's clean guest shutdown: a
+            # ScanDisk at start means a volume bit was left set wrongly.
+            generated['forbid'] += [FIRSTBOOT + r'(?:step=|summary=ready|state=done)',
+                                    r'^\[scandisk\] start ']
         if case['variant'] == 'sata-cd':
             generated['forbid'] += [r'^\[setup\] media bound ',
                                     r'^\[supervisor\] bootstrap: spawning /Programs/setup$',

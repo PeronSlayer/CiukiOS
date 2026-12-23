@@ -1459,7 +1459,9 @@ key codes.
   the CD detached, then two cold boots of the disk alone, each through the
   typed logon to the installed desktop (uid 1000, group 544) and `shutdown /s
   /t 0` to a guest power off. Screenshots: `welcome`, `summary`, `completion`,
-  `installed-boot1`, `installed-boot2`.
+  `installed-boot1`, `installed-boot2`. A `[storage] write fault` line in any
+  boot, or a `[scandisk] start` line in the second cold boot (it follows the
+  first one's clean shutdown), is a forbidden line.
 
 Every wait has the step's timeout from `steps()` and the gate's bound; a
 timeout, a forbidden line, a second loader start in one power-on, an

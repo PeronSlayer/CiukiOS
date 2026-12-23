@@ -150,13 +150,24 @@ class SessionTests(unittest.TestCase):
                      '[console] [firstboot] step=entropy result=failed ms=5000',
                      '[console] [firstboot] step=games result=failed ms=5000',
                      '[user 5] [logon] automatic logon requested', 'CIUKI_TEST event=END status=PASS',
-                     'Ciuki VMM panic fixture'):
+                     'Ciuki VMM panic fixture',
+                     '[storage] write fault drive=C disk=0 faults=1 lost=0 hard_error=recorded scope=sector '
+                     'fallback=retry resident=0'):
             s = install.Session(case(phase='firstboot'), '12345678', Path('.'), ROOT)
             s.parser.feed((text + '\n').encode())
             with self.subTest(text=text), self.assertRaises(runner.EvidenceError): s.parser.check()
         s = install.Session(case(phase='persisted'), '12345678', Path('.'), ROOT)
         s.parser.feed(b'[console] [firstboot] summary=ready\n')
         with self.assertRaises(runner.EvidenceError): s.parser.check()
+        # After the first boot's clean shutdown no ScanDisk may start; the
+        # first boot itself (after Setup's drained power off) is not judged.
+        line = b'[scandisk] start drive=C reasons=0x9 scheduled=1 thorough=1\n'
+        s = install.Session(case(phase='persisted'), '12345678', Path('.'), ROOT)
+        s.parser.feed(line)
+        with self.assertRaises(runner.EvidenceError): s.parser.check()
+        s = install.Session(case(phase='firstboot'), '12345678', Path('.'), ROOT)
+        s.parser.feed(line)
+        s.parser.check()
 
     def test_busy_game_registration_can_be_deferred(self):
         s = install.Session(case(phase='firstboot'), '12345678', Path('.'), ROOT)
