@@ -70,22 +70,22 @@ your board, so please report what you try.
 
 ## Downloads — 1.0.0-beta.1
 
-The first beta ISO is planned for **25 December 2026**. It targets generic
-hardware of the period and the common virtual machines; 3D acceleration for
-graphics families that are not qualified by then can arrive in later updates.
-The release image is published only after it passes automated acceptance and
-the unattended self-test. Its three releases share version **1.0.0-beta.1**:
+The first beta ISO came out on **25 December 2026**. It targets ordinary BIOS
+PCs of the period and the common virtual machines; graphics cards use
+hardware OpenGL when their driver starts at boot and software OpenGL
+otherwise. Its three releases share version **1.0.0-beta.1**:
 
 | Download | Contents |
 | --- | --- |
-| [Base](https://github.com/PeronSlayer/CiukiOS/releases) | Ready disk image and Setup CD ISO, desktop applications and the bundled demos/shareware |
-| [Games edition](https://github.com/PeronSlayer/CiukiOS/releases) | Base plus twenty installed DOS shareware/demo titles |
-| [VM](https://github.com/PeronSlayer/CiukiOS/releases) | Base packaged for QEMU, VMware and VirtualBox, plus OVA; install the VM software separately |
+| [Base](https://github.com/PeronSlayer/CiukiOS/releases/tag/v1.0.0-beta.1) | Setup CD ISO and ready disk image, desktop applications and the bundled demos/shareware |
+| [Games edition](https://github.com/PeronSlayer/CiukiOS/releases/tag/v1.0.0-beta.1-games) | Base plus twenty installed DOS shareware/demo titles |
+| [VM](https://github.com/PeronSlayer/CiukiOS/releases/tag/v1.0.0-beta.1-vm) | Base packaged for QEMU, VMware and VirtualBox, plus OVA; install the VM software separately |
 
 Read the [release notes](docs/release-notes-1.0-beta.md) for the game list,
 installation instructions and known limits, and the
 [tester guide](docs/beta-testers.md) for how to install, collect logs and
-report a problem. Verify the download checksums.
+report a problem. Verify the signed checksums first: the release key and its
+fingerprint are in [`docs/keys`](docs/keys/README.md).
 **Writing a disk image erases the selected destination disk.**
 
 ## Build and run

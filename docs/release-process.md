@@ -4,9 +4,10 @@ Stable releases are separate from the suspended push prereleases. Only the lead
 runs `scripts/release_stable.py`, after the owner approves the Base and Games disk SHA-256 values.
 The pre-push hook and `main: suspended` policy remain in force.
 
-The first beta ISO is planned for 25 December 2026. Its scope is one Setup
-ISO for ordinary BIOS PCs of 1998–2004 and the three VM hosts below, with
-VESA and software OpenGL where family acceleration is not qualified.
+The first beta ISO, 1.0.0-beta.1, came out on 25 December 2026. Its scope
+is one Setup ISO for ordinary BIOS PCs of 1998–2004 and the three VM hosts
+below, with VESA and software OpenGL where no family driver starts on the
+card.
 
 Publication also requires the hash-bound evidence in
 [`config/release-gates.json`](../config/release-gates.json). See

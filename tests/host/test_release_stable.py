@@ -668,7 +668,7 @@ class StableReleaseTests(unittest.TestCase):
         with zipfile.ZipFile(destination / (stem + "-base-notices.zip")) as archive:
             self.assertEqual(len(archive.namelist()), 3)
         notes = (destination / "RELEASE-NOTES.md").read_text()
-        for value in (COMMIT, disk_hash, "Fixture release.", "not a hybrid USB", "runtime qualification"):
+        for value in (COMMIT, disk_hash, "Fixture release.", "not a hybrid USB", "Include the hypervisor, its version"):
             self.assertIn(value, notes)
         self.assertNotIn("Old.", notes)
         self.assertEqual(len(self.network), 4)

@@ -2,16 +2,24 @@
 
 Thank you for testing CiukiOS, the classic-PC operating system dedicated to
 Ciuki. *Classic computing, one woof at a time.* This guide says which file to
-download, how to install it on your computer or in a virtual machine, and how
-to collect and send the logs when something goes wrong. It ships as
-`TESTERS.md` in every beta download group.
+download, how to install it on your computer or in a virtual machine, what to
+test, and how to collect and send the logs when something goes wrong. It
+ships as `TESTERS.md` in every beta download group.
 
-The beta is a prerelease. Install it on a computer or a disk whose contents
-you can lose, and keep a backup of anything important.
+CiukiOS 1.0.0-beta.1, the first beta, came out on 25 December 2026 as three
+GitHub prereleases:
 
-The first beta ISO is planned for 25 December 2026. It targets BIOS PCs of
-roughly 1998–2004 and virtual machines. Check the hardware support list for
-each device; hardware qualification continues after the ISO.
+- [`v1.0.0-beta.1`](https://github.com/PeronSlayer/CiukiOS/releases/tag/v1.0.0-beta.1):
+  the Setup CD and the Base ready disk image;
+- [`v1.0.0-beta.1-games`](https://github.com/PeronSlayer/CiukiOS/releases/tag/v1.0.0-beta.1-games):
+  the Games edition ready disk image;
+- [`v1.0.0-beta.1-vm`](https://github.com/PeronSlayer/CiukiOS/releases/tag/v1.0.0-beta.1-vm):
+  QEMU, VirtualBox, VMware and OVA packages of Base.
+
+It targets BIOS PCs of roughly 1998–2004 and virtual machines. The beta is a
+prerelease: install it on a computer or a disk whose contents you can lose,
+and keep a backup of anything important. Check the hardware support list for
+each device; hardware qualification continues during the beta.
 
 ## Minimum hardware
 
@@ -25,52 +33,20 @@ detected at startup.
 | Memory | 128 MB RAM (Setup refuses less) | 256 MB or more |
 | Firmware | PC BIOS with an E820 memory map and INT 13h extensions; UEFI-only systems are not supported | |
 | Display | VBE 2.0 video BIOS with a linear framebuffer, 640×480 or better | 800×600 or 1024×768 |
-| Disk | Parallel ATA (IDE), legacy IDE-mode SATA, or a selected native SATA/AHCI controller in the [per-ID support list](https://github.com/PeronSlayer/CiukiOS/blob/main/config/hardware-support.json); the BIOS must be able to boot the system disk | 2 GB or more for a Setup installation |
+| Disk | 1 GB (Setup refuses smaller disks) on parallel ATA (IDE), legacy IDE-mode SATA, or a selected native SATA/AHCI controller in the [per-ID support list](https://github.com/PeronSlayer/CiukiOS/blob/main/config/hardware-support.json); the BIOS must be able to boot the system disk | 2 GB or more |
 | Input | PS/2 keyboard and mouse (or USB with working BIOS legacy emulation) | |
 | CD-ROM | IDE CD-ROM drive that the BIOS can boot from (for the Setup CD) | |
 
-Pentium/Pentium MMX and AMD K6 processors lack CMOV and are not supported.
+Pentium/Pentium MMX, AMD K6 and VIA C3 processors before Nehemiah lack CMOV
+and are not supported.
 Sound, network and 3D hardware are optional; unsupported devices are simply
 not used. Supported does not mean qualified: please report every machine you
 try, including the ones that work.
 
 ## Which file to download
 
-Every beta download group carries its own `SHA256SUMS`. Check the file you
-downloaded before you use it, for example `sha256sum -c SHA256SUMS` on Linux
-or `certutil -hashfile <file> SHA256` on Windows.
-
-Public releases also carry `SHA256SUMS.asc`, an OpenPGP detached signature.
-Download both files from the same edition. Obtain the owner's public release
-key and compare its full fingerprint with the fingerprint published through
-a trusted CiukiOS channel before importing it.
-
-The configured release-key fingerprint is
-`3ED811E6B0F7A9A8629F05F95228562F1CA9E303`; confirm it through that trusted
-channel when obtaining the public key.
-
-On Linux, with GnuPG installed:
-
-```bash
-gpg --import ciukios-release-key.asc
-gpg --fingerprint 3ED811E6B0F7A9A8629F05F95228562F1CA9E303
-gpg --verify SHA256SUMS.asc SHA256SUMS
-sha256sum --ignore-missing -c SHA256SUMS
-```
-
-Require a good signature from that fingerprint, then an `OK` checksum for
-every downloaded file. Missing downloads can be ignored; failed checks cannot.
-On Windows, install [Gpg4win](https://www.gpg4win.org/), open PowerShell in
-the download folder and run the same three `gpg` commands. Then run
-`Get-FileHash .\ciukios-1.0.0-beta.1-base-setup.iso -Algorithm SHA256`
-(substitute your downloaded filename) and compare the complete hash with
-that file's line in the verified `SHA256SUMS`.
-
-For checksum-only verification, use the `sha256sum` command above on Linux
-or `certutil -hashfile <downloaded-file> SHA256` on Windows and compare the
-result with `SHA256SUMS`. A matching checksum detects changed bytes; it
-does not authenticate the publisher without a trusted signature. Candidate
-dry runs have no real signature and are not public releases.
+Every file name starts with `ciukios-1.0.0-beta.1`; the edition and the file
+type follow, for example `ciukios-1.0.0-beta.1-base-setup.iso`.
 
 | File (name ends with) | What it is | Use it for |
 | --- | --- | --- |
@@ -86,6 +62,39 @@ dry runs have no real signature and are not public releases.
 The Games edition contains only shareware and demo versions with their
 original distribution terms. It contains no commercial game data.
 
+## Verify the download
+
+Each release has a `ciukios-1.0.0-beta.1-<edition>-SHA256SUMS` file and its
+OpenPGP signature `ciukios-1.0.0-beta.1-<edition>-SHA256SUMS.asc`, where
+`<edition>` is `base`, `games` or `vm`. Check the signature, then the sums,
+before you burn the CD or write an image.
+
+1. Download the CiukiOS public key, `ciukios-release-key.asc`, from the
+   Download page of [ciukios.com](https://ciukios.com) or from
+   [`docs/keys`](https://github.com/PeronSlayer/CiukiOS/tree/main/docs/keys)
+   in the repository. Its fingerprint is
+   `3ED8 11E6 B0F7 A9A8 629F 05F9 5228 562F 1CA9 E303` (RSA 4096, expires
+   13 December 2029). Compare the fingerprint from both places before you
+   import the key.
+2. Verify the signature and the files. On Linux, for the Base edition:
+
+   ```bash
+   gpg --show-keys --with-fingerprint ciukios-release-key.asc
+   gpg --import ciukios-release-key.asc
+   gpg --verify ciukios-1.0.0-beta.1-base-SHA256SUMS.asc
+   sha256sum --ignore-missing -c ciukios-1.0.0-beta.1-base-SHA256SUMS
+   ```
+
+   For the other editions, replace `base` with `games` or `vm`. GnuPG must
+   report a good signature from that fingerprint, and every file you
+   downloaded must report `OK`. Missing downloads can be ignored; failed
+   checks cannot.
+3. On Windows, install [Gpg4win](https://www.gpg4win.org/) and run the same
+   `gpg` commands in a Command Prompt. `certutil -hashfile
+   ciukios-1.0.0-beta.1-base-setup.iso SHA256` computes the SHA-256 sum of a
+   file; compare it with that file's line in the verified `SHA256SUMS` file.
+   certutil alone tells you that the file arrived whole, not who published it.
+
 ## Install from the Setup CD
 
 1. Burn the `-base-setup.iso` file to a CD-R as a disc image (not as a data
@@ -94,9 +103,9 @@ original distribution terms. It contains no commercial game data.
 2. Set the BIOS to start from the CD-ROM drive, insert the CD and restart.
 3. Setup checks the hardware first. A red item means the computer does not
    meet the minimum; a yellow one is a warning you can accept.
-4. Choose the destination disk. Setup erases that whole disk after you
-   confirm installation on the summary page; it writes no destination data
-   before that confirmation.
+4. Choose the destination disk. Setup refuses a disk smaller than 1 GB. It
+   erases the whole disk you choose after you confirm installation on the
+   summary page; it writes no destination data before that confirmation.
 5. Choose the components, create your administrator account and set the
    CiukiAdministrator recovery password. Review the summary, then choose
    Install to authorize the disk erase and installation.
@@ -157,6 +166,28 @@ titles are under Programs > Games, with the shortcuts labelled
 "Games edition". Inclusion of a title is not a compatibility guarantee:
 please report how each one behaves on your hardware.
 
+## What to test
+
+Start with what you would do with the computer anyway. These areas need the
+most reports:
+
+- **Setup** on your disk controller and CD-ROM drive, and the first start
+  from the installed disk.
+- **3D.** CiukiOS checks the card's 3D driver at every start and uses software
+  OpenGL when the driver does not start. Run an OpenGL game or a Direct3D
+  program, name it in your report and collect the logs: they record whether
+  the 3D driver started.
+- **Sound and network**: a DOS game with sound, the NetSurf browser, a
+  network drive, or an IPX or TCP/IP LAN game between two computers. Network
+  cards without a CiukiOS driver can use their Windows NDIS 5 driver,
+  installed with Have Disk; name the card and the driver file.
+- **DOS games** in the Games edition, and **Windows programs** and their
+  installers. Name the program and its version.
+- **NTFS** volumes written by Windows. Back them up before CiukiOS writes to
+  them.
+
+Report every machine, including the ones where everything works.
+
 ## Run the self-test
 
 Press **T** at the loader menu to run the self-test and save its report in
@@ -167,10 +198,10 @@ self-test continues on the desktop.
 
 When something goes wrong, collect the logs before you restart if you can.
 
-1. Open **Start > Programs > Accessories > System Tools > Collect logs for
-   CiukiOS**. The same window opens from Hardware Report, from the Help menu
-   of CiukiOS Help, and from the **Collect logs...** button of a program error
-   or of a failed shut down.
+1. Open **Start > Programs > Accessories > System Tools > Hardware Report**
+   and click **Collect logs for CiukiOS...**. The same window opens from the
+   Help menu of CiukiOS Help, and from the **Collect logs...** button of a
+   program error or of a failed shut down.
 2. Choose where to save (a USB stick, a floppy disk, another disk, or
    Documents). **Send to ciukios.com when connected** is checked by default;
    clear it to save only. You can enter an optional problem description in

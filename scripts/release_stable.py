@@ -3195,10 +3195,12 @@ On Linux, after unmounting the destination partitions:
   sudo dd if=ciukios.img of=/dev/sdX bs=4M conv=fsync status=progress
 Replace /dev/sdX with the intended whole disk, never a partition or host disk.
 
-Targets: late-1990s and early-2000s desktops and laptops (1998-2004 BIOS PCs)
-with an i686 CMOV CPU, E820, VBE 2.0+ linear framebuffer, PS/2 input, legacy parallel ATA
-and FAT32. Current reference memory is at least 128 MiB; VM packages use 512.
-Pentium MMX/K6, UEFI-only and AHCI-only systems are outside this baseline.
+Targets: BIOS PCs of roughly 1998-2004 with an i686 CPU with CMOV, an E820
+memory map, VBE 2.0+ linear framebuffer video and PS/2 input (or USB with BIOS
+legacy emulation), on IDE, legacy IDE-mode SATA or a native SATA/AHCI
+controller in config/hardware-support.json. Memory: 128 MB minimum; the VM
+packages use 512 MB. Pentium, Pentium MMX, AMD K6, VIA C3 before Nehemiah and
+UEFI-only systems are not supported.
 See docs/design/hardware-baseline.md at the release source commit for scope
 and the qualification status of each hardware class. Owner approval applies to the named disk hash;
 it does not establish qualification of every machine or emulator.
@@ -3208,16 +3210,15 @@ VM_README = """CiukiOS virtual machines
 
 Each ZIP package holds the installed Base disk and selects the devices of
 the virtual machines used for the CD qualification: BIOS, one CPU, 512 MB,
-IDE disk on the primary
-master and an optical drive on the secondary master, PS/2 input, NAT
-networking, sound and a local-time clock. No emulator is bundled.
+IDE disk on the primary master and an optical drive on the secondary
+master, PS/2 input, NAT networking, sound and a local-time clock. No emulator is bundled.
 
 QEMU: install QEMU with the pc-i440fx-9.2 machine and pentium3 CPU model;
 extract the ZIP and run ./run-qemu.sh or run-qemu.cmd. QEMU may be set to
 the executable path. The launchers prefer KVM (Linux), WHPX (Windows), or
 HVF (Intel macOS) and retry with TCG when acceleration cannot start.
 Apple Silicon uses x86 TCG. i440FX with PIIX3 IDE, one Pentium III CPU,
-512 MiB, standard VGA (VESA), ICH AC97, E1000 (82540EM) user NAT and the
+512 MB, standard VGA (VESA), ICH AC97, E1000 (82540EM) user NAT and the
 local RTC; COM1 uses QEMU's default backend (add -serial file:serial.log).
 
 VirtualBox 7.1 or later: extract the VirtualBox ZIP (VDI disk) and run
@@ -3228,7 +3229,7 @@ VMware: extract the VMware ZIP and open ciukios.vmx. Virtual hardware 10
 with the 440BX layout, IDE, ES1371 sound, E1000 NAT, VMware SVGA with 32 MB
 and 3D, and COM1 to serial.log. The runnable VMDK is monolithicSparse; the
 OVA's streamOptimized VMDK is an import transport.
-OVA: generic OVF hardware (one CPU, 512 MiB, PIIX4 IDE disk and CD, E1000,
+OVA: generic OVF hardware (one CPU, 512 MB, PIIX4 IDE disk and CD, E1000,
 sound card, display). VirtualBox imports it with VBoxVGA and 4 MB, the
 Intel PRO/1000 MT Server (82545EM), AC97/STAC9700 with audio output off,
 and no optical drive or serial port: set VMSVGA with 32 MB and 3D, the
@@ -3236,8 +3237,9 @@ PRO/1000 MT Desktop (82540EM) and audio output on, or use the VirtualBox
 ZIP. The OVF cannot pin VMware's display memory, 3D, 440BX layout, serial
 file or boot order; ciukios.vmx in the VMware ZIP pins them.
 
-These packages have host conversion/integrity checks. Windows/macOS launch
-and VirtualBox/VMware runtime qualification must be recorded separately.
+The VM disks are converted from the Base disk and compared with it sector
+by sector. Include the hypervisor, its version and the VM settings in a
+report.
 """
 
 
