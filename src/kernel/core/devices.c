@@ -905,6 +905,9 @@ void devices_snapshot(struct ciuki_devices_info *out)
                         disk->mwdma ? "MWDMA" : "UDMA", disk->udma_mode, chip, revision, disk->channel->native_irq ? "PCI native" : "compatibility ports");
                 else ksnprintf(d->reason, sizeof(d->reason), "PIO; %s rev %02x: %s", chip, revision,
                     disk->dma_quarantined ? "DMA quarantined" : sata ? "controller PIO" : !disk->channel->dma.ops ? "bus master unavailable" :
+                    /* fx-piixmwdma round 2: the unit's own Linux NODMA quirk,
+                     * not the channel's last negotiation reason. */
+                    disk->quirks & ATA_QUIRK_NODMA ? "nodma_quirk" :
                     disk->channel->chipset.reason ? disk->channel->chipset.reason : "firmware PIO");
                 /* f9-01: Setup's zero-write evidence leads the chipset line. */
                 if (setup) {

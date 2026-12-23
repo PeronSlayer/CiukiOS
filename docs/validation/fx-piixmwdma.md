@@ -69,9 +69,55 @@ The selected mode and reason appear in the existing records:
 `apps/hwreport/log_schema.inc` was regenerated. Before this change the base
 tree passed `--check`.
 
+## Round 2 (review rv-piixmwdma)
+
+Host evidence from 2026-12-23 23:30 to 2026-12-24 00:06 CET (`date` checked) on
+`wt/piixmwdma` at `f02e63703` with the uncommitted round-2 diff. Rules and
+the class audit: [peripheral-driver-coverage.md, "Device
+quirks"](../design/peripheral-driver-coverage.md#device-quirks-fx-piixmwdma-round-2).
+
+| Case | Result |
+| --- | --- |
+| `lib/glob.c` semantics, 43 vectors: the `[02]`, `[34]`, `[HJN]`, `[5-9]` and `[!a]` classes, `*` (trailing, backtracking, `*aaaaa`), `?`, `\` escapes, a malformed `[`, the whole string | PASS: `ata_glob_match` gives the expected result and agrees with POSIX `fnmatch(pat, str, 0)` on every vector; the oracle's Python transcription of `glob_match` agrees as well |
+| The table through IDENTIFY words 27-46/23-26, 38 cases | PASS: exact rows (WDC AC22100H), firmware rows (WDC AC32100H `24.09P07` matches, `24.09P08` does not), pattern rows (CRD-8480B/8482B yes, 8481B no; HITACHI CDR-8335/8435 yes, 8535 no; VRFDFC22048UCHC-TE*), `CRD-84` matches only itself, Linux's kept leading space of " 2GB ATA Flash Disk", the IVB rows by firmware; QEMU HARDDISK/DVD-ROM have no quirk |
+| Planner, every family (PIIX/ICH, VIA, SiS, ALi, NVIDIA, AMD), UDMA5 + MWDMA2 drive | PASS: WDC AC22100H refused with `reason=nodma_quirk` and no register write; WDC AC22000H negotiated |
+| WDC AC22100H (MWDMA0-2) on PIIX4 8086:7111 and on PIIX3 8086:7010 | PASS: PIO4 (SET FEATURES 0Ch), `[ata0] unit=0 kind=ata mode=pio4 reason=nodma_quirk`, chipset `mode=pio reason=nodma_quirk`, no `dma mode=` record, EH masks empty, PIO reads/writes, no bus-master start; the same drive named WDC AC22000H runs MWDMA2 (22h) |
+| WDC AC32100H firmware 24.09P07 on ICH2 (UDMA5 drive) | PASS: PIO, `nodma_quirk`; firmware 24.09P08 runs UDMA5 (45h) |
+| Firmware-restore path (no chipset plan), firmware UDMA5 selected | PASS: WDC AC22100H stays PIO with `reason=nodma_quirk`; WDC AC22000H restores UDMA |
+| ATAPI on PIIX3: CRD-8400B; SAMSUNG CD-ROM SN-124 firmware N001 and N002 | PASS: CRD-8400B and SN-124/N001 keep PIO3 (`kind=atapi type=5 packet_bytes=12 mode=pio3 reason=nodma_quirk`), READ(10) by PIO; SN-124/N002 runs MWDMA2 |
+| `ATA_QUIRK_IVB`: QUANTUM FIREBALLlct10 05 / A03.0900, word 93 = 2000h, on ICH2 | PASS: UDMA5 with `cable80=1` (verification passes too); firmware A03.0901, a host 40-conductor report, or word 93 = 4000h give UDMA2 with `cable80=0` |
+| Speed-down records of an MWDMA unit | PASS: `eh unit=0 mode=mwdma1 was=mwdma2 reason=speed_down`, then `mode=pio was=mwdma1` |
+| PIIX3 with word 49 bit 8 clear | PASS: `identify_no_dma` (other ports keep `identify_no_udma`) |
+| Device Manager (`devices_test`) | PASS: `MWDMA2; PIIX/ICH rev 02; PCI native`; `PIO; PIIX/ICH rev 02: nodma_quirk` for the unit's own NODMA quirk, even when the channel's last reason is another one |
+| Self-test (`selftest_checks_test`) | PASS: `disk0_udma=5 disk0_mwdma=-1`, then `disk0_udma=-1 disk0_mwdma=2` and detail `udma=-1 mwdma=2 nodma_quirk=0`; a NODMA disk and CD-ROM report `nodma_quirk=1` |
+| Donor oracle (`ata_piix_sources_test.py`, 61 checks over 5 pinned files) | PASS: the 32 ported rows equal the pinned v6.12 `__ata_dev_quirks` rows with `ATA_QUIRK_NODMA`/`ATA_QUIRK_IVB` (lines 3949-3978, 4064, 4066), in order; the 36 unported rows between the two groups cannot shadow a ported one; the cited line numbers; `ata_dev_quirks`' first-match loop and `ata_id_c_string`; the bit numbers; the NODMA clause of `ata_dev_xfermask`; `ata_is_40wire` and `ata_drive_40wire(_relaxed)`; the planner's order; `libata-pata-timings.c` read from the `linux-pata-amd` pin, the `linux-sata` duplicate gone |
+
+The ATA families (`tests/host/ata_chipset_run.sh`), `pccard`, the SATA suite
+(30 pins again), `devices_test`, `test_selftest.py`, `test_hwreport.py`,
+`test_testerlogs.py`, `test_acceptance.py`, `test_area_selftest.py`,
+`test_credits.py`, the layout gate (`unclassified=0; stale=0`) and
+`gen_log_schema.py --check` pass. Every touched kernel unit compiles with the
+`scripts/build_kernel.py` CFLAGS; `scrub.c` and `shell.c` compile with
+`ciuki-cc`.
+
+Mutants, each restored afterwards, are all detected: no NODMA refusal in the
+planner; the firmware-restore path ignoring NODMA; the glob class inversion
+flipped; the firmware revision ignored; IVB not relaxed in `ata_is_40wire`;
+the verification ignoring IVB; a trailing `*` that needs one character;
+PIIX3 back to `identify_no_udma`; an EH `was=` class wrong; a C table row
+changed and a row dropped (the oracle); Device Manager without the quirk
+(`devices_test`); the self-test field stuck at 0 (`selftest_checks_test`).
+
+`apps/hwreport/log_schema.inc` was regenerated. The readable listing now
+has `was= mwdma{dec} | udma{dec}` (it had a `{text}` slot), the EH templates
+`mode=mwdma{dec} was=mwdma{dec}`, `mode=pio was=mwdma{dec}` and the two UDMA
+ones as before, and the self-test key `nodma_quirk=`.
+
 ## Not established
 
 - QEMU evidence, the expected records being MWDMA2 for the disk and MWDMA1
   for the CD-ROM.
-- Physical PIIX3/PIIX4 qualification.
-- SWDMA, MWDMA0, other PATA families and SATA.
+- Physical PIIX3/PIIX4 qualification, and any physical drive from the
+  quirk table.
+- SWDMA, MWDMA0, MWDMA on other PATA families, and SATA; the quirks on the
+  PATA ports of SATA controllers and on native SATA.

@@ -10,6 +10,7 @@
 /* piix_set_timings(ap, adev, pio) as Linux writes it: adev->pio_mode is
  * pio_mode, ata_pio_need_iordy is (pio_mode > PIO2 || ata_id_has_iordy),
  * ap->udma_mask is udma_port. */
+#include <fnmatch.h>
 static void linux_piix_set_timings(uint8_t *cfg, unsigned port_no, unsigned devno, unsigned pio,
                                    unsigned pio_mode, bool ata, bool has_iordy, bool udma_port)
 {
@@ -181,7 +182,7 @@ static void test_mwdma_plan(void)
         /* Word 49 bit 8 clear: no DMA of either kind. */
         fs_wr16(id + 49 * 2, 0x0a00);
         CHECK(ata_chipset_plan(&f.channel.chipset, 0, id, &plan) < 0 && !plan.mwdma &&
-              !strcmp(f.channel.chipset.reason, "identify_no_udma"));
+              !strcmp(f.channel.chipset.reason, devices[di] == 0x7010 ? "identify_no_dma" : "identify_no_udma"));
     }
     registry_init();
     printf("%s fx-piixmwdma plan: %u PIIX3/PIIX4/ICH0/ICH2/ICH7 cases program the Linux piix_set_timings values (DTE %u), word 63/65 selection, UDMA preferred\n",
@@ -361,7 +362,11 @@ static void test_mwdma_speed_down(void)
     f.bad_lba = 0x60; f.bad_read = true; f.bad_dma_only = true; f.bad_error = 0x84;
     f.bad_times = 4;
     memset(buf, 0, 8 * 512);
+    /* Round 2: the speed-down records spell each class as a literal word. */
+    capture_logs = true; captured_logs[0] = 0;
     CHECK(b->read(b, 0x60, 8, buf) == 0 && ataerr_sectors(buf, 0x60, 8));
+    capture_logs = false;
+    CHECK(strstr(captured_logs, "[ata0] eh unit=0 mode=mwdma1 was=mwdma2 reason=speed_down"));
     CHECK(d->dma_enabled && d->mwdma && d->udma_mode == 1 && f.bad_hits == 4 && f.xfer_mode[0] == 0x21);
     CHECK((f.identify[0][63] >> 8) == 2 && (chip_model.regs[0][0x41] & 0x33) == 0x21);
     CHECK(d->eh.xfer.mwdma_mask == 0x02 && d->eh.xfer.spdn_cnt == 1);
@@ -371,7 +376,10 @@ static void test_mwdma_speed_down(void)
     f.bad_times = 2;
     CHECK(b->read(b, 0x60, 8, buf) == 0 && d->dma_enabled && d->udma_mode == 1 && f.bad_hits == 10);
     f.bad_times = 1;
+    capture_logs = true; captured_logs[0] = 0;
     CHECK(b->read(b, 0x60, 8, buf) == 0 && ataerr_sectors(buf, 0x60, 8));
+    capture_logs = false;
+    CHECK(strstr(captured_logs, "[ata0] eh unit=0 mode=pio was=mwdma1 reason=speed_down"));
     CHECK(!d->dma_enabled && f.bad_hits == 11 && f.command == 0x20 && f.xfer_mode[0] == 0x0c);
     CHECK(d->eh.speed_downs == 2 && !d->eh.xfer.mwdma_mask && !d->eh.xfer.udma_mask);
     uint8_t model[256]; memcpy(model, chip_model.regs[0], sizeof(model));
@@ -384,6 +392,203 @@ static void test_mwdma_speed_down(void)
     printf("%s fx-piixmwdma speed-down: MWDMA2 -> MWDMA1 -> PIO with chipset reprogramming and SET FEATURES, never MWDMA0, data intact\n",
            ataerr_verdict(before));
 }
+/* fx-piixmwdma round 2: Linux v6.12 libata device quirks (ata_quirks.c).
+ * IDENTIFY words 27-46 (model) and 23-26 (firmware revision): two ASCII
+ * characters per word, the first in bits 15:8, padded with spaces. */
+static void quirk_words(uint16_t *w, const char *model, const char *rev)
+{
+    char m[40], r[8];
+    memset(m, ' ', sizeof(m)); memset(r, ' ', sizeof(r));
+    memcpy(m, model, strlen(model)); memcpy(r, rev, strlen(rev));
+    for (unsigned i = 0; i < 20; i++) w[27 + i] = (uint16_t)((uint8_t)m[2 * i] << 8 | (uint8_t)m[2 * i + 1]);
+    for (unsigned i = 0; i < 4; i++) w[23 + i] = (uint16_t)((uint8_t)r[2 * i] << 8 | (uint8_t)r[2 * i + 1]);
+}
+static unsigned quirks_of(const char *model, const char *rev)
+{
+    uint16_t w[256] = {0}; uint8_t id[512];
+    quirk_words(w, model, rev);
+    for (unsigned i = 0; i < 256; i++) fs_wr16(id + 2 * i, w[i]);
+    return ata_id_quirks(id);
+}
+/* lib/glob.c glob_match(): the whole string, ?, *, [..] with ranges and a
+ * leading !, \ escapes, a malformed [ matched literally. Each vector is
+ * also checked against POSIX fnmatch(pat, str, 0), which glob.c names as
+ * its equivalent. */
+static void test_mwdma_glob(void)
+{
+    unsigned before = failures;
+    static const struct { const char *pat, *str; bool match; } v[] = {
+        {"CRD-848[02]B", "CRD-8480B", true}, {"CRD-848[02]B", "CRD-8482B", true},
+        {"CRD-848[02]B", "CRD-8481B", false}, {"CRD-848[02]B", "CRD-848B", false},
+        {"HITACHI CDR-8[34]35", "HITACHI CDR-8335", true}, {"HITACHI CDR-8[34]35", "HITACHI CDR-8435", true},
+        {"HITACHI CDR-8[34]35", "HITACHI CDR-8535", false}, {"HITACHI CDR-8", "HITACHI CDR-8435", false},
+        {"VRFDFC22048UCHC-TE*", "VRFDFC22048UCHC-TE", true}, {"VRFDFC22048UCHC-TE*", "VRFDFC22048UCHC-TE12", true},
+        {"VRFDFC22048UCHC-TE*", "VRFDFC22048UCHC-T", false}, {"CRD-84", "CRD-84", true},
+        {"CRD-84", "CRD-8400B", false}, {"CRD-84", "CRD-8", false}, {"SD1[5-9]", "SD15", true},
+        {"SD1[5-9]", "SD19", true}, {"SD1[5-9]", "SD14", false}, {"SD1[5-9]", "SD1A", false},
+        {"[!a]x", "bx", true}, {"[!a]x", "ax", false}, {"a?c", "abc", true}, {"a?c", "ac", false},
+        {"?", "", false}, {"*", "", true}, {"", "", true}, {"", "a", false}, {"[a]", "", false},
+        {"*aaaaa", "aaaaaaaaaa", true}, {"*aaaaa", "aaaa", false}, {"a*b*c", "axxbyyc", true},
+        {"a*b*c", "axxbyy", false}, {"Maxtor *", "Maxtor 6Y080L0", true}, {"Maxtor *", "Maxtor", false},
+        {"\\*", "*", true}, {"\\*", "x", false}, {"[", "[", true}, {"[a", "[a", true},
+        {"[]]", "]", true}, {"[a-]", "-", true}, {"[a-]", "b", false}, {"ST[1248][0248]0[FH]*", "ST100FM0002", true},
+        {"ST[1248][0248]0[FH]*", "ST300FM0002", false}, {"TSSTcorp CDDVDW SH-S202[HJN]", "TSSTcorp CDDVDW SH-S202J", true},
+    };
+    for (unsigned i = 0; i < ARRAY_SIZE(v); i++) {
+        bool got = ata_glob_match(v[i].pat, v[i].str);
+        if (got != v[i].match) fprintf(stderr, "glob %u: '%s' '%s' -> %d\n", i, v[i].pat, v[i].str, got);
+        CHECK(got == v[i].match && got == !fnmatch(v[i].pat, v[i].str, 0));
+    }
+    /* The table, through IDENTIFY words: exact rows, firmware rows, pattern
+     * rows, Linux's untrimmed leading space, the IVB rows, unlisted models. */
+    static const struct { const char *model, *rev; unsigned quirks; } t[] = {
+        {"WDC AC22100H", "", ATA_QUIRK_NODMA}, {"WDC AC22100H", "anything", ATA_QUIRK_NODMA},
+        {"WDC AC11000H", "1.0", ATA_QUIRK_NODMA}, {"WDC AC22100HX", "", 0}, {"WDC AC2210", "", 0},
+        {"WDC AC32100H", "24.09P07", ATA_QUIRK_NODMA}, {"WDC AC32100H", "24.09P08", 0},
+        {"WDC AC23200L", "21.10N21", ATA_QUIRK_NODMA}, {"WDC AC23200L", "", 0},
+        {"CRD-8400B", "1.00", ATA_QUIRK_NODMA}, {"CRD-8480B", "", ATA_QUIRK_NODMA},
+        {"CRD-8482B", "", ATA_QUIRK_NODMA}, {"CRD-8481B", "", 0}, {"CRD-84", "", ATA_QUIRK_NODMA},
+        {"CRD-8401B", "", 0}, {"HITACHI CDR-8335", "", ATA_QUIRK_NODMA},
+        {"HITACHI CDR-8435", "", ATA_QUIRK_NODMA}, {"HITACHI CDR-8", "", ATA_QUIRK_NODMA},
+        {"HITACHI CDR-8535", "", 0}, {"SAMSUNG CD-ROM SN-124", "N001", ATA_QUIRK_NODMA},
+        {"SAMSUNG CD-ROM SN-124", "N002", 0}, {"SAMSUNG CD-ROM SC", "", ATA_QUIRK_NODMA},
+        {"CD-ROM Drive/F5A", "", ATA_QUIRK_NODMA}, {"_NEC DV5800A", "", ATA_QUIRK_NODMA},
+        {" 2GB ATA Flash Disk", "ADMA428M", ATA_QUIRK_NODMA}, {"2GB ATA Flash Disk", "ADMA428M", 0},
+        {" 2GB ATA Flash Disk", "ADMA428", 0}, {"VRFDFC22048UCHC-TE", "", ATA_QUIRK_NODMA},
+        {"VRFDFC22048UCHC-TE0123456789", "", ATA_QUIRK_NODMA},
+        {"QUANTUM FIREBALLlct10 05", "A03.0900", ATA_QUIRK_IVB}, {"QUANTUM FIREBALLlct10 05", "A03.0A00", 0},
+        {"TSSTcorp CDDVDW SH-S202N", "SB00", ATA_QUIRK_IVB}, {"TSSTcorp CDDVDW SH-S202H", "SB01", ATA_QUIRK_IVB},
+        {"TSSTcorp CDDVDW SH-S202N", "SB02", 0}, {"TSSTcorp CDDVDW SH-S202M", "SB00", 0},
+        {"QEMU HARDDISK", "2.5+", 0}, {"QEMU DVD-ROM", "2.5+", 0}, {"", "", 0},
+    };
+    for (unsigned i = 0; i < ARRAY_SIZE(t); i++) {
+        unsigned got = quirks_of(t[i].model, t[i].rev);
+        if (got != t[i].quirks) fprintf(stderr, "quirk %u: '%s' '%s' -> %#x\n", i, t[i].model, t[i].rev, got);
+        CHECK(got == t[i].quirks);
+    }
+    CHECK(!ata_id_quirks(0));
+    registry_init();
+    printf("%s fx-piixmwdma quirks: lib/glob.c semantics (%u vectors, fnmatch agrees), __ata_dev_quirks NODMA/IVB rows by model and firmware through IDENTIFY (%u cases)\n",
+           ataerr_verdict(before), (unsigned)ARRAY_SIZE(v), (unsigned)ARRAY_SIZE(t));
+}
+/* ata_dev_xfermask's NODMA clause on every port and path: a listed device
+ * gets neither MWDMA nor UDMA (reason nodma_quirk, no register or SET
+ * FEATURES DMA write), an unlisted one keeps its mode; ATA_QUIRK_IVB
+ * decodes word 93 by bit 13 alone (ata_drive_40wire_relaxed). */
+static void test_mwdma_nodma(void)
+{
+    unsigned before = failures;
+    uint8_t *buf = malloc(8 * 512); CHECK(buf);
+    /* 1. The planner, every family: a UDMA5 (and MWDMA2) drive. */
+    for (unsigned family = ATA_CHIP_PIIX; family <= ATA_CHIP_AMD; family++)
+    for (unsigned listed = 0; listed < 2; listed++) {
+        struct fake f; chip_fixture(&f, (enum ata_family)family, 0);
+        uint16_t w[256] = {0}; uint8_t id[512];
+        w[0] = 0x0040; w[49] = 0x0b00; w[53] = 7; w[63] = 7; w[64] = 3; w[65] = w[66] = w[67] = w[68] = 120;
+        w[80] = 0x007e; w[88] = 0x003f; w[93] = 0x6000;
+        quirk_words(w, listed ? "WDC AC22100H" : "WDC AC22000H", "");
+        for (unsigned i = 0; i < 256; i++) fs_wr16(id + 2 * i, w[i]);
+        struct ata_timing_plan plan;
+        int mode = ata_chipset_plan(&f.channel.chipset, 0, id, &plan);
+        if (listed) CHECK(mode < 0 && !plan.mwdma && !strcmp(f.channel.chipset.reason, "nodma_quirk"));
+        else CHECK(mode >= 0 && !strcmp(f.channel.chipset.reason, "negotiated"));
+        CHECK(!chip_model.writes);
+    }
+    /* 2. WDC AC22100H (MWDMA0-2, no UDMA) on PIIX4 and on PIIX3: PIO4. */
+    for (unsigned port = 0; port < 2; port++) {
+        struct fake f; piix_port(&f, 0, port ? 0x7010 : 0x7111);
+        mwdma_drive(&f, 0, 0x0007, 120, false);
+        quirk_words(f.identify[0], "WDC AC22100H", "");
+        capture_logs = true; captured_logs[0] = 0;
+        CHECK(ata_channel_discover(&f.channel) == 1);
+        capture_logs = false;
+        struct ata_device *d = &f.channel.devices[0];
+        CHECK(d->quirks == ATA_QUIRK_NODMA && !d->dma_enabled && !d->mwdma && d->pio_mode == 4);
+        CHECK(f.xfer_mode[0] == 0x0c && !strcmp(f.channel.chipset.reason, "nodma_quirk"));
+        CHECK(strstr(captured_logs, "[ata0] unit=0 kind=ata mode=pio4 reason=nodma_quirk"));
+        CHECK(strstr(captured_logs, port ? "pci=8086:7010 revision=00 native=0 unit=0 mode=pio reason=nodma_quirk" :
+                                           "pci=8086:7111 revision=00 native=0 unit=0 mode=pio reason=nodma_quirk"));
+        CHECK(!strstr(captured_logs, " dma mode=") && !d->eh.xfer.dma && !d->eh.xfer.mwdma_mask && !d->eh.xfer.udma_mask);
+        CHECK(!d->power_timing.mwdma);
+        memset(buf, 0, 8 * 512);
+        CHECK(!d->block.read(&d->block, 7, 8, buf) && ataerr_sectors(buf, 7, 8) && !f.dma_starts);
+        fill(buf, 0x30, 8); CHECK(!d->block.write(&d->block, 0x30, 8, buf) && !f.dma_starts);
+        /* The same drive with an unlisted model: MWDMA2. */
+        struct fake g; piix_port(&g, 0, port ? 0x7010 : 0x7111);
+        mwdma_drive(&g, 0, 0x0007, 120, false);
+        quirk_words(g.identify[0], "WDC AC22000H", "");
+        CHECK(ata_channel_discover(&g.channel) == 1);
+        CHECK(!g.channel.devices[0].quirks && g.channel.devices[0].dma_enabled && g.channel.devices[0].mwdma &&
+              g.channel.devices[0].udma_mode == 2 && g.xfer_mode[0] == 0x22);
+    }
+    /* 3. A firmware-version row on an ICH UDMA port: UDMA cleared too. */
+    for (unsigned listed = 0; listed < 2; listed++) {
+        struct fake f; piix_port(&f, 0, 0x244b);
+        mwdma_drive(&f, 0, 0x0007, 120, true);
+        quirk_words(f.identify[0], "WDC AC32100H", listed ? "24.09P07" : "24.09P08");
+        CHECK(ata_channel_discover(&f.channel) == 1);
+        struct ata_device *d = &f.channel.devices[0];
+        if (listed) CHECK(!d->dma_enabled && f.xfer_mode[0] == 0x0c && !strcmp(f.channel.chipset.reason, "nodma_quirk"));
+        else CHECK(d->dma_enabled && !d->mwdma && d->udma_mode == 5 && f.xfer_mode[0] == 0x45);
+    }
+    /* 4. Without a chipset plan the firmware's UDMA mode is not restored. */
+    for (unsigned listed = 0; listed < 2; listed++) {
+        struct fake f; dma_fresh(&f, false);
+        quirk_words(f.identify[0], listed ? "WDC AC22100H" : "WDC AC22000H", "");
+        capture_logs = true; captured_logs[0] = 0;
+        CHECK(ata_channel_discover(&f.channel) == 1);
+        capture_logs = false;
+        CHECK(f.channel.devices[0].dma_enabled == !listed);
+        if (listed) CHECK(strstr(captured_logs, "unit=0 mode=pio reason=nodma_quirk"));
+        else CHECK(strstr(captured_logs, "unit=0 mode=udma reason=firmware_restore"));
+    }
+    /* 5. ATAPI: CRD-8400B on PIIX3 keeps PIO3; SN-124 by firmware. */
+    for (unsigned c = 0; c < 3; c++) {
+        struct packet_fake f; struct ata_device *d; static uint8_t data[4096]; uint32_t done;
+        d = pdma_fresh(&f, false); pdma_identity(&f, 0, 0);
+        f.packet_id[0] = 0x85c0; f.packet_id[49] = 0x0300; f.packet_id[53] = 0x0003; f.packet_id[63] = 7;
+        f.packet_id[64] = 3; f.packet_id[65] = f.packet_id[66] = 120; f.packet_id[67] = 0x12c; f.packet_id[68] = 0xb4;
+        quirk_words(f.packet_id, c == 0 ? "CRD-8400B" : "SAMSUNG CD-ROM SN-124", c == 2 ? "N002" : "N001");
+        pdma_device = 0x7010;
+        capture_logs = true; captured_logs[0] = 0;
+        CHECK(!pdma_identify(&f, ATA_CHIP_PIIX, true));
+        capture_logs = false;
+        pdma_device = 0x244a;
+        CHECK(d->identified && d->pio_mode == 3 && d->quirks == (c < 2 ? ATA_QUIRK_NODMA : 0u));
+        if (c < 2) {
+            CHECK(!d->dma_enabled && f.set_xfer == 0x0b && !strcmp(d->packet_dma_reason, "nodma_quirk"));
+            CHECK(strstr(captured_logs, "kind=atapi type=5 packet_bytes=12 mode=pio3 reason=nodma_quirk"));
+            uint8_t p[12] = {0x28,0,0,0,0,7,0,0,2};
+            CHECK(!atapi_packet(d, p, sizeof(p), data, 4096, &done) && done == 4096 && !f.dma_starts);
+        } else CHECK(d->dma_enabled && d->mwdma && d->udma_mode == 2 && f.set_xfer == 0x22);
+    }
+    /* 6. ATA_QUIRK_IVB: word 93 = 2000h (80-conductor bit, validity bit 14
+     * clear) on an ICH2 port that reports an 80-conductor cable. */
+    for (unsigned c = 0; c < 4; c++) {
+        struct fake f; piix_port(&f, 0, 0x244b);
+        mwdma_drive(&f, 0, 0x0007, 120, true);
+        f.identify[0][93] = 0x2000;
+        quirk_words(f.identify[0], "QUANTUM FIREBALLlct10 05", c == 1 ? "A03.0901" : "A03.0900");
+        if (c == 2) {                                   /* host: 40-conductor */
+            chip_model.regs[0][0x54] = 0; ata_chipset_init(&f.channel.chipset, &pci[0], 0, &chip_ops, 0);
+            CHECK(!f.channel.chipset.cable80);
+        }
+        if (c == 3) f.identify[0][93] = 0x4000;         /* valid, 40-conductor */
+        capture_logs = true; captured_logs[0] = 0;
+        CHECK(ata_channel_discover(&f.channel) == 1);
+        capture_logs = false;
+        struct ata_device *d = &f.channel.devices[0];
+        CHECK(d->dma_enabled && !d->mwdma && d->quirks == (c == 1 ? 0u : ATA_QUIRK_IVB));
+        CHECK(d->udma_mode == (c == 0 ? 5 : 2));
+        CHECK(strstr(captured_logs, c == 0 ? "[ata0] dma mode=udma5 unit=0 bm=c000 cable80=1" :
+                                    c == 1 ? "[ata0] dma mode=udma2 unit=0 bm=c000 cable80=0" :
+                                             "[ata0] dma mode=udma2 unit=0 bm=c000 cable80=0"));
+    }
+    free(buf);
+    registry_init();
+    printf("%s fx-piixmwdma NODMA/IVB: listed devices run PIO on every family, port and path (PIIX3/PIIX4 disk, ICH firmware row, firmware restore, CRD-8400B/SN-124 ATAPI) with reason nodma_quirk; unlisted models keep MWDMA/UDMA; IVB relaxes word 93\n",
+           ataerr_verdict(before));
+}
 static void test_piix_mwdma(void)
 {
     test_mwdma_detect();
@@ -391,4 +596,6 @@ static void test_piix_mwdma(void)
     test_mwdma_transactions();
     test_mwdma_atapi();
     test_mwdma_speed_down();
+    test_mwdma_glob();
+    test_mwdma_nodma();
 }

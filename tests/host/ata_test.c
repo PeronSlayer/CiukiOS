@@ -248,6 +248,7 @@ static uint64_t read_tsc_serialized(void) { return ktime_cycles(); }
 static bool ata_test_route;
 bool pci_irq_routed(const struct pci_func *p) { (void)p; return ata_test_route; }
 #include "../../src/kernel/drivers/ata_chipset.c"
+#include "../../src/kernel/drivers/ata_quirks.c"
 #include "../../src/kernel/drivers/ata_piix.c"
 #include "../../src/kernel/drivers/ata_via.c"
 #include "../../src/kernel/drivers/ata_sis.c"

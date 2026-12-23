@@ -129,7 +129,15 @@ static int chipset_plan(struct ata_chipset *s, unsigned unit, const uint8_t id[5
     bool mwdma = s->family == ATA_CHIP_PIIX && s->mwdma_mask;
     if ((s->maximum < 0 && !mwdma) || s->maximum > 6) return -1;
     if (packet && s->family != ATA_CHIP_PIIX) { s->reason = "atapi_dma_unqualified"; return -1; }
-    s->reason = "identify_no_udma";
+    /* fx-piixmwdma round 2: Linux v6.12 libata-core.c ata_dev_xfermask
+     * (line 4361) clears MWDMA and UDMA for a device ata_dev_nodma() names,
+     * on every port: an ATA_QUIRK_NODMA row of __ata_dev_quirks (ata_quirks.c).
+     * Its other clause (ATA_FLAG_PIO_POLLING with a CDB-interrupt ATAPI unit)
+     * needs a port flag no ported family sets. */
+    unsigned quirks = ata_id_quirks(id);
+    if (quirks & ATA_QUIRK_NODMA) { s->reason = "nodma_quirk"; return -1; }
+    /* A port without Ultra DMA (PIIX3) refuses DMA of either kind here. */
+    s->reason = s->maximum < 0 ? "identify_no_dma" : "identify_no_udma";
     /* Word 0: ATA devices clear bit 15; PACKET devices report 10b in bits
      * 15:14 (ATA/ATAPI-6 8.15 IDENTIFY DEVICE, 8.16 IDENTIFY PACKET
      * DEVICE); words 49/53/63/65/88/93 have the same meaning in both blocks. */
@@ -138,11 +146,10 @@ static int chipset_plan(struct ata_chipset *s, unsigned unit, const uint8_t id[5
     if (!(fs_rd16(id + 98) & 0x100) || (!udma && !mwdma) || !kind) return -1;
     unsigned supported = udma ? fs_rd16(id + 176) & 0x7f : 0;
     int mode = s->maximum;
-    unsigned cable = fs_rd16(id + 186);
     /* NVIDIA's host and drive cable reports are unreliable (nv_mode_filter).
-     * Its per-drive cached BIOS ceiling below is the evidence instead. */
-    if (s->family != ATA_CHIP_NV && (!s->cable80 ||
-        (!ata_identify_is_sata(id) && (cable & 0xe000) != 0x6000))) {
+     * Its per-drive cached BIOS ceiling below is the evidence instead.
+     * The drive side is libata's ata_is_40wire (ATA_QUIRK_IVB relaxed). */
+    if (s->family != ATA_CHIP_NV && (!s->cable80 || ata_is_40wire(id, quirks))) {
         if (mode > 2) mode = 2;
     }
     if (s->family == ATA_CHIP_NV) {

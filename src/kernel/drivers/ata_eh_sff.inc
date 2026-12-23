@@ -161,8 +161,7 @@ static int eh_verify_mode(struct ata_device *x, int mode)
     int e = eh_identify(x, data);
     if (e) return e;
     if (!eh_same_device(x, data)) return ATA_EH_DEV_ENODEV;
-    if (c->chipset.pci && (x->mwdma ? ata_dma_mwdma_mode(data) : x->atapi ? ata_dma_mode(data) :
-                           ata_dma_mode_cable(data, c->chipset.family != ATA_CHIP_NV)) != mode)
+    if (c->chipset.pci && selected_dma_mode(x, data, x->atapi || c->chipset.family != ATA_CHIP_NV) != mode)
         return ATA_EH_DEV_EIO;
     return 0;
 }
@@ -208,16 +207,20 @@ static int eh_set_mode(struct ata_device *x, bool did_reset, const uint8_t *id)
     if (target > x->udma_mode) target = x->udma_mode;
     if (x->dma_enabled && (target < 0 || !c->dma.ops)) {
         x->dma_enabled = false;
-        klog("[ata%u] eh unit=%u mode=pio was=%s%u reason=speed_down", c->index, x->unit, x->mwdma ? "mwdma" : "udma", was);
+        /* Literal classes keep each field a word for scripts/gen_log_schema.py. */
+        if (x->mwdma) klog("[ata%u] eh unit=%u mode=pio was=mwdma%u reason=speed_down", c->index, x->unit, was);
+        else klog("[ata%u] eh unit=%u mode=pio was=udma%u reason=speed_down", c->index, x->unit, was);
     }
     if (x->pio_timing.count) e = ata_chipset_program_pio(c, &x->pio_timing) ? ATA_EH_DEV_EIO : 0;
     if (!e && x->dma_enabled) {
         /* PIO setup cleared UDMACTL, even if the selected mode is unchanged. */
         if (target != x->udma_mode || x->pio_timing.count) {
             e = eh_program_mode(x, target, id);
-            if (!e && target != was)
-                klog("[ata%u] eh unit=%u mode=%s%u was=%s%u reason=speed_down", c->index, x->unit,
-                     x->mwdma ? "mwdma" : "udma", target, x->mwdma ? "mwdma" : "udma", was);
+            /* A unit steps down within its own class (ata_down_xfermask_limit). */
+            if (!e && target != was && x->mwdma)
+                klog("[ata%u] eh unit=%u mode=mwdma%u was=mwdma%u reason=speed_down", c->index, x->unit, target, was);
+            else if (!e && target != was)
+                klog("[ata%u] eh unit=%u mode=udma%u was=udma%u reason=speed_down", c->index, x->unit, target, was);
         }
         /* As identify(): the unit's mode is recorded before SET FEATURES. */
         if (!e) { x->udma_mode = (uint8_t)target; e = eh_nodata(x, 0xef, 3, ata_dma_xfer(x)); }

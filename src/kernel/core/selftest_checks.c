@@ -994,8 +994,10 @@ CHECK(check_ata)
              * in multiword DMA reports it as mwdma= (-1 otherwise). */
             int udma = d->dma_enabled && !d->mwdma ? (int)d->udma_mode : -1;
             int mwdma = d->dma_enabled && d->mwdma ? (int)d->udma_mode : -1;
-            selftest_detail(c->id, "channel=%u unit=%u atapi=%u lba48=%u dma=%u udma=%d mwdma=%d firmware_udma=%d dma_quarantined=%u quarantined=%u multiple=%u commands=%llu dma_errors=%llu dma_retries=%u early_irqs=%u %s",
-                            ch, unit, d->atapi, d->lba48, d->dma_enabled, udma, mwdma,
+            /* fx-piixmwdma round 2: nodma_quirk=1 names a Linux ATA_QUIRK_NODMA
+             * unit, which runs PIO on every controller. */
+            selftest_detail(c->id, "channel=%u unit=%u atapi=%u lba48=%u dma=%u udma=%d mwdma=%d nodma_quirk=%u firmware_udma=%d dma_quarantined=%u quarantined=%u multiple=%u commands=%llu dma_errors=%llu dma_retries=%u early_irqs=%u %s",
+                            ch, unit, d->atapi, d->lba48, d->dma_enabled, udma, mwdma, !!(d->quirks & ATA_QUIRK_NODMA),
                             d->firmware_udma, d->dma_quarantined, d->block.quarantined, d->multiple_sectors,
                             (unsigned long long)d->commands, (unsigned long long)d->dma_errors, d->dma_retries,
                             d->early_irqs, tokens);

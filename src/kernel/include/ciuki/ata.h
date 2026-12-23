@@ -77,6 +77,9 @@ struct ata_device {
     uint8_t standby_count;
     char model[41];                 /* printable, whitespace replaced by '_' */
     char serial[21], firmware[9];   /* f9-02: IDENTIFY words 10-19 and 23-26, trimmed */
+    /* fx-piixmwdma round 2: Linux v6.12 ATA_QUIRK_* bits of the unit's
+     * IDENTIFY (ata_id_quirks: ATA_QUIRK_NODMA, ATA_QUIRK_IVB). */
+    unsigned quirks;
     gen_t generation;              /* last issued command, retained for evidence */
     uint64_t commands, elapsed_ms;
     uint8_t status, error, command;

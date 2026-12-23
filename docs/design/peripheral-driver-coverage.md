@@ -687,7 +687,8 @@ fx-piixmwdma, 2026-12-23. QEMU pc-i440fx's PIIX3 (8086:7010) ran PIO
 (`reason=piix3_no_udma`). This section supersedes, for PIIX/ICH only, the
 f1-108 statements that PIIX3 stays PIO and that no MWDMA is introduced.
 
-Donors, pinned in `third_party/linux-sata/UPSTREAM.json` (Linux **v6.12**):
+Donors, pinned in `third_party/linux-sata/UPSTREAM.json` (Linux **v6.12**;
+`libata-pata-timings.c` is the copy pinned in `third_party/linux-pata-amd`):
 [`ata_piix.c`](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/ata_piix.c)
 `piix_port_info[].mwdma_mask` (PIIX3 `piix_pata_mwdma` and every PATA
 PIIX4/ICH entry `ATA_MWDMA12_ONLY`; ICH7 27DFh/269Eh
@@ -747,6 +748,84 @@ Rules, each sequence cited beside its code in `ata_piix.c`/`ata_chipset.c`:
 
 Not covered: SWDMA, MWDMA0, other PATA families, SATA, physical PIIX3/PIIX4
 qualification. Host evidence: [fx-piixmwdma](../validation/fx-piixmwdma.md).
+
+#### Device quirks (fx-piixmwdma round 2)
+
+Review rv-piixmwdma (2026-12-23) found that the MWDMA path skipped a step of
+libata's mode selection: `ata_dev_xfermask` (pinned
+[`libata-core.c`](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/libata-core.c)
+line 4361) clears MWDMA and UDMA when `ata_dev_nodma()` is true, that is for
+a device with `ATA_QUIRK_NODMA` from the `__ata_dev_quirks` table (lines
+3947-4218). The rows are mostly 1996-1999 MWDMA-only disks and CD-ROMs that
+PIIX/ICH had run in PIO before fx-piixmwdma. The UDMA path had the same gap.
+
+Sources: the pinned `libata-core.c` v6.12 (`__ata_dev_quirks`;
+`ata_dev_quirks()` lines 4220-4242: the first matching row wins, its model
+and optional firmware revision glob-matched against `ata_id_c_string()` of
+IDENTIFY words 27-46 and 23-26, lines 1108-1119: trailing spaces removed,
+leading ones kept; `ata_dev_configure` line 2821; `ata_dev_nodma` line 4244;
+`ata_is_40wire` line 4265); `include/linux/libata.h` (`__ATA_QUIRK_NODMA` = 1,
+`__ATA_QUIRK_IVB` = 7); `include/linux/ata.h` `ata_drive_40wire` and
+`ata_drive_40wire_relaxed`; and
+[`lib/glob.c`](https://github.com/torvalds/linux/blob/v6.12/lib/glob.c)
+`glob_match()` (v6.12, sha256 `eca9323d...fa73cfe0`, "Dual MIT/GPL"; fetched
+for this port, not pinned).
+
+Rules (`src/kernel/drivers/ata_quirks.c`, `ata_chipset.c`, `ata.c`):
+
+- `ata_glob_match` is `glob_match` transcribed whole (`?`, `*`, classes with
+  ranges and a leading `!`, `\` escapes, a malformed `[` literal; the whole
+  string must match). `ata_id_quirks` decodes words 27-46 and 23-26 as
+  `ata_id_c_string` does and returns the quirks of the first matching row.
+- Ported rows, in Linux order and spelling: the 30 `ATA_QUIRK_NODMA` rows
+  (lines 3949-3978) and the 2 `ATA_QUIRK_IVB` rows (lines 4064 and 4066).
+  First-match equivalence holds because no unported row before a ported one
+  can match the same device (the donor oracle checks the 36 rows between the
+  two groups).
+- `chipset_plan` refuses DMA for an `ATA_QUIRK_NODMA` device on every
+  family and port, after the host-side refusals and before UDMA and MWDMA
+  (`reason=nodma_quirk`). The firmware-restore path (no chipset plan) does
+  not restore the firmware's UDMA mode for it either. ATAPI units use the
+  same planner. The unit runs the best PIO mode as before.
+- `ATA_QUIRK_IVB`: the drive-side word 93 check of the planner, of the
+  IDENTIFY verification after SET FEATURES (disk, packet and EH) and of the
+  `cable80=` record follows libata's `ata_is_40wire`, which decodes an IVB
+  device's word 93 by bit 13 alone. Linux consults the drive side only when
+  the host cable report is unknown; CiukiOS always requires both, so IVB
+  matters here whenever the host reports an 80-conductor cable.
+- `ata_dev_nodma`'s other clause (`ATA_FLAG_PIO_POLLING` with a CDB-interrupt
+  ATAPI unit) needs a port flag that none of the ported families sets.
+  CiukiOS's ATAPI DMA is PIIX/ICH only.
+- Records: chipset `mode=pio reason=nodma_quirk`, `[ataN] unit=U kind=ata
+  mode=pioN reason=nodma_quirk` and the ATAPI record with the same reason;
+  self-test detail `nodma_quirk=1`; Device Manager `PIO; <chip> rev NN:
+  nodma_quirk`, from the unit's own quirks rather than the channel's last
+  negotiation reason. On PIIX3 a drive without IDENTIFY word 49 bit 8 now
+  records `identify_no_dma`.
+
+Class audit of the other v6.12 rows. Each one is left out, for the reason
+given:
+
+| Quirk (rows) | Effect in Linux | Why it is left out |
+| --- | --- | --- |
+| `ATA_QUIRK_DISABLE` ("Config  Disk", "ASMT109x- Config") | the device is disabled | SATA port-multiplier pseudo-devices; never on a PATA port |
+| `ATA_QUIRK_MAX_SEC_128` (TORiSAN DVD-ROM DRD-N216) | at most 128 sectors (64 KiB) per command | already satisfied: every CiukiOS ATAPI transfer is at most `ATAPI_MAX_BYTES` = 64 KiB (`atapi_read` takes at most 32 blocks; pass-through is capped) |
+| `ATA_QUIRK_ATAPI_MOD16_DMA` (QUANTUM DAT DAT72-000) | exempts the device from `atapi_check_dma`'s multiple-of-16 rule | a tape drive: CiukiOS drives packet type 5 only, and `packet_uses_dma` keeps the 16-byte rule for every device |
+| `ATA_QUIRK_MAX_SEC_LBA48` (Slimtype DVD A DS8A8SH/DS8A9SH) | raises the limit to 65535 sectors | no per-device limit in CiukiOS; it raises a limit and does not select a mode; SATA drives |
+| `ATA_QUIRK_MAX_SEC_1024` (ST380013AS, LITEON CX1/EP1) | at most 1024 sectors per command | already satisfied: an ATA DMA command moves at most `ATA_DMA_BYTES` = 128 KiB (256 sectors); SATA devices |
+| `ATA_QUIRK_NONCQ`, `BROKEN_FPDMA_AA`, `NO_NCQ_TRIM`, `NO_NCQ_ON_ATI`, `FIRMWARE_WARN` | NCQ limits and a warning | PATA has no NCQ; native SATA is out of this directive's scope |
+| `ATA_QUIRK_BROKEN_HPA`, `HPA_SIZE` | Host Protected Area handling | CiukiOS issues no READ NATIVE MAX or SET MAX |
+| `ATA_QUIRK_BRIDGE_OK` | exempts the device from `ata_dev_knobble` (UDMA5/200-sector limits) | `ata_dev_knobble` applies only on a SATA port (`ATA_CBL_SATA`) |
+| `ATA_QUIRK_NOSETXFER` (Pioneer DVD-RW) | skips SET FEATURES XFER | only with a SATA port and a SATA device (`ata_dev_set_mode`); on PATA Linux still sends it |
+| `ATA_QUIRK_1_5_GBPS`, `NOLPM`, `WD_BROKEN_LPM` | SATA link speed and power management | SATA links only |
+| `ATA_QUIRK_ZERO_AFTER_TRIM`, `NOTRIM`, `MAX_TRIM_128M`; the `0` row "INTEL*SSDSC2MH*" | TRIM behaviour | CiukiOS issues no DATA SET MANAGEMENT; the `0` row only shadows TRIM rows |
+| `ATA_QUIRK_NO_DMA_LOG`, `NO_ID_DEV_LOG`, `NO_LOG_DIR` | how log pages are read | CiukiOS reads no general-purpose log |
+| `ATA_QUIRK_NO_FUA` | no FUA writes | CiukiOS issues no FUA write |
+
+The table also has no `ATA_QUIRK_DIAGNOSTIC`, `STUCK_ERR`, `ATAPI_DMADIR` or
+`DUMP_ID` rows in v6.12. The SATA controllers' PATA ports
+(`sata_controller.c`) and native SATA (`sata_native.c`) do not apply the
+quirks yet; they are outside this directive.
 
 ### PIIX/ICH emulation timing readback (fx-vmdma)
 

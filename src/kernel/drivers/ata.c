@@ -1857,6 +1857,16 @@ static int piix_pio_enable(struct ata_device *d, const uint8_t id[512])
          d->atapi && d->packet_dma_reason ? d->packet_dma_reason : c->chipset.reason);
     return 0;
 }
+/* fx-piixmwdma: the DMA mode an IDENTIFY block reports as selected, checked
+ * with the planner's drive-side cable rule (cable: when it applies). Round 2:
+ * an ATA_QUIRK_IVB unit's word 93 is decoded as libata's ata_is_40wire does. */
+static int selected_dma_mode(const struct ata_device *d, const uint8_t data[512], bool cable)
+{
+    if (d->mwdma) return ata_dma_mwdma_mode(data);
+    if (!(d->quirks & ATA_QUIRK_IVB)) return ata_dma_mode_cable(data, cable);
+    int mode = ata_dma_mode_cable(data, false);
+    return cable && mode > 2 && ata_is_40wire(data, d->quirks) ? -1 : mode;
+}
 /* fx-dosvideo: UDMA for a packet unit, negotiated like an ATA disk on the
  * same controller (ata_chipset_plan_packet: PIIX/ICH only), then SET
  * FEATURES 03h (mandatory for PACKET devices, ATA-6 8.46) and a second
@@ -1912,7 +1922,7 @@ __attribute__((noinline)) static int packet_dma_enable(struct ata_device *d, con
     uint8_t after[512];
     e = packet_identify_data(d, after);
     if (e) return e;
-    if ((d->mwdma ? ata_dma_mwdma_mode(after) : ata_dma_mode(after)) != mode ||
+    if (selected_dma_mode(d, after, true) != mode ||
         memcmp(after + 54, data + 54, 40)) {
         /* PIO timing is independent of the DMA fields: stay PIO. */
         d->packet_dma_reason = "mode_verify";
@@ -1936,6 +1946,7 @@ static int identify_packet(struct ata_device *d)
     d->packet_bytes = (config & 3) ? 16 : 12;
     if (d->packet_type != 5) return -FS_EOPNOTSUPP;
     model_text(d->model, data, false);
+    d->quirks = ata_id_quirks(data);
     d->identified = true; d->block.request_read = atapi_read; d->block.read = blkdev_read; d->block.write = 0; d->block.flush = 0;
     d->block.sector_size = 2048; d->block.media_generation = 1; d->block.media_check = atapi_check_block;
     e = packet_dma_enable(d, data);
@@ -1969,7 +1980,7 @@ __attribute__((noinline)) static int verify_udma(struct ata_device *d, int mode,
     if (!e) e = poll_status(d, start, deadline, 0, ATA_DRQ);
     disarm(c);
     if (e) return e;
-    if ((d->mwdma ? ata_dma_mwdma_mode(data) : ata_dma_mode_cable(data, c->chipset.family != ATA_CHIP_NV)) != mode ||
+    if (selected_dma_mode(d, data, c->chipset.family != ATA_CHIP_NV) != mode ||
         memcmp(data + 20, before + 20, 20) ||
         memcmp(data + 46, before + 46, 48) || memcmp(data + 120, before + 120, 4) ||
         memcmp(data + 200, before + 200, 8)) {
@@ -2045,6 +2056,8 @@ static int identify(struct ata_device *d)
      * per word, the first in bits 15:8). Trim the padding; data only, no I/O. */
     identity_text(d->serial, data + 20, 20);
     identity_text(d->firmware, data + 46, 8);
+    /* fx-piixmwdma round 2: libata-core.c ata_dev_configure (line 2821). */
+    d->quirks = ata_id_quirks(data);
     enum blkdev_cache_state cache = BLKDEV_CACHE_UNKNOWN;
     /* 8.15.42/43: honour validity bits before interpreting words 82/85. */
     if (supported_valid && !(w82 & (1u << 5)))
@@ -2088,8 +2101,10 @@ static int identify(struct ata_device *d)
     struct ata_timing_plan plan;
     bool negotiated = c->chipset.pci != 0;
     int mode = -1;
+    /* An ATA_QUIRK_NODMA unit gets no DMA on either path (ata_dev_xfermask):
+     * chipset_plan refuses it, and the firmware's mode is not restored. */
     if (c->dma.ops) mode = negotiated ? ata_chipset_plan(&c->chipset, d->unit, data, &plan) :
-                                       ata_dma_restore_mode(d->firmware_udma, data);
+                           (d->quirks & ATA_QUIRK_NODMA) ? -1 : ata_dma_restore_mode(d->firmware_udma, data);
     if (mode >= 0 && d->lba48 && c->chipset.no_lba48_dma) {
         /* This transport always uses EXT commands on LBA48 disks. ALi C2-C4
          * cannot DMA those commands, even for low addresses. */
@@ -2135,7 +2150,8 @@ static int identify(struct ata_device *d)
         d->dma_enabled = !e;
         if (!e) klog("[ata%u] dma mode=%s%u unit=%u bm=%04x cable80=%u buffer_bytes=%u",
                       c->index, d->mwdma ? "mwdma" : "udma", d->udma_mode, d->unit, c->dma.base,
-                      (!negotiated || c->chipset.cable80) && (fs_rd16(data + 93 * 2) & 0xe000) == 0x6000, ATA_DMA_BYTES);
+                      (!negotiated || c->chipset.cable80) && !ata_identify_is_sata(data) &&
+                      !ata_is_40wire(data, d->quirks), ATA_DMA_BYTES);
     }
     if (!d->dma_enabled) {
         e = piix_pio_enable(d, data);
@@ -2145,7 +2161,8 @@ static int identify(struct ata_device *d)
          c->index, c->chipset.family, c->pci ? c->pci->vendor : 0, c->pci ? c->pci->device : 0,
          c->pci ? c->pci->revision : 0, c->native_irq, d->unit,
          d->dma_enabled ? (d->mwdma ? "mwdma" : "udma") : "pio", d->dma_enabled ? (negotiated ? "negotiated" : "firmware_restore") :
-         !c->dma.ops ? "bm_unavailable" : negotiated ? c->chipset.reason : "firmware_mode_unavailable",
+         !c->dma.ops ? "bm_unavailable" : negotiated ? c->chipset.reason :
+         (d->quirks & ATA_QUIRK_NODMA) ? "nodma_quirk" : "firmware_mode_unavailable",
          c->chipset.clock_mhz,c->chipset.cable80);
     eh_init_device(d, data);
     d->elapsed_ms = now(c) - start;

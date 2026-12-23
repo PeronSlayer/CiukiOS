@@ -710,6 +710,17 @@ int main(void)
     channel.chipset.family=ATA_CHIP_PIIX; channel.native_irq=true;
     devices_snapshot(&snapshot);
     assert(strstr(device(0x40100)->reason,"UDMA5; PIIX/ICH rev 02; PCI native"));
+    /* fx-piixmwdma: a multiword DMA unit; round 2: a Linux ATA_QUIRK_NODMA
+     * unit names its own reason, not the channel's last negotiation. */
+    disk.mwdma = true; disk.udma_mode = 2; devices_snapshot(&snapshot);
+    assert(!strcmp(device(0x40100)->reason,"MWDMA2; PIIX/ICH rev 02; PCI native"));
+    static const struct ata_dma_ops bm_ops = {0};
+    disk.mwdma = false; disk.dma_enabled = false; disk.quirks = ATA_QUIRK_NODMA;
+    channel.dma.ops = &bm_ops; channel.chipset.reason = "identify_no_dma"; devices_snapshot(&snapshot);
+    assert(!strcmp(device(0x40100)->reason,"PIO; PIIX/ICH rev 02: nodma_quirk"));
+    disk.quirks = 0; devices_snapshot(&snapshot);
+    assert(!strcmp(device(0x40100)->reason,"PIO; PIIX/ICH rev 02: identify_no_dma"));
+    channel.dma.ops = 0; channel.chipset.reason = 0; disk.udma_mode = 5;
     disk.dma_enabled=false; disk.dma_quarantined=true; devices_snapshot(&snapshot);
     assert(strstr(device(0x40100)->reason,"PIO;")&&strstr(device(0x40100)->reason,"DMA quarantined"));
     assert(!writes && snapshot.version==CIUKI_DEVICES_VERSION && snapshot.size==sizeof(snapshot));

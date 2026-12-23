@@ -1,31 +1,42 @@
 #!/usr/bin/env python3
 """fx-piixmwdma: the PIIX/ICH multiword DMA path (src/kernel/drivers/ata_piix.c,
 ata_eh.c and the host test tables in tests/host/ata_piix_mwdma_test.inc)
-against the pinned Linux v6.12 donors (third_party/linux-sata/upstream,
-sha256 in UPSTREAM.json): piix_port_info MWDMA/UDMA masks per PCI ID,
+against the pinned Linux v6.12 donors (third_party/linux-sata/upstream and,
+for libata-pata-timings.c, third_party/linux-pata-amd/upstream; sha256 in
+each UPSTREAM.json): piix_port_info MWDMA/UDMA masks per PCI ID,
 piix_set_timings (control bits, register masks, ISP/RTC table, UDMACTL),
 do_pata_set_dmamode's needed_pio[], ata_id_xfermask word 63,
-ata_down_xfermask_limit's MWDMA branch, ata_verify_xfer and the
-libata-pata-timings.c cycle table and word 65 rule."""
+ata_down_xfermask_limit's MWDMA branch, ata_verify_xfer, the
+libata-pata-timings.c cycle table and word 65 rule and (round 2) the
+__ata_dev_quirks rows ported to src/kernel/drivers/ata_quirks.c."""
 import hashlib
 import json
 from pathlib import Path
 import re
 
 ROOT = Path(__file__).resolve().parents[2]
-PIN = ROOT / "third_party/linux-sata"
-UP = PIN / "upstream"
-meta = json.loads((PIN / "UPSTREAM.json").read_text())
-assert meta["ref"] == "v6.12"
-DONORS = ("drivers/ata/ata_piix.c", "drivers/ata/libata-core.c", "drivers/ata/libata-pata-timings.c",
-          "include/linux/ata.h")
-for name in DONORS:
-    assert hashlib.sha256((UP / name).read_bytes()).hexdigest() == meta["files"][name], name
+PINS = {name: ROOT / "third_party" / name for name in ("linux-sata", "linux-pata-amd")}
+DONORS = (("linux-sata", "drivers/ata/ata_piix.c"), ("linux-sata", "drivers/ata/libata-core.c"),
+          ("linux-pata-amd", "drivers/ata/libata-pata-timings.c"), ("linux-sata", "include/linux/ata.h"),
+          ("linux-sata", "include/linux/libata.h"))
+for pin, name in DONORS:
+    meta = json.loads((PINS[pin] / "UPSTREAM.json").read_text())
+    assert meta["ref"] == "v6.12", pin
+    assert hashlib.sha256((PINS[pin] / "upstream" / name).read_bytes()).hexdigest() == meta["files"][name], name
+# Round 2: one copy of libata-pata-timings.c, the linux-pata-amd pin.
+assert "drivers/ata/libata-pata-timings.c" not in json.loads((PINS["linux-sata"] / "UPSTREAM.json").read_text())["files"]
+assert not (PINS["linux-sata"] / "upstream/drivers/ata/libata-pata-timings.c").exists()
 
-piix = (UP / "drivers/ata/ata_piix.c").read_text()
-core = (UP / "drivers/ata/libata-core.c").read_text()
-timings = (UP / "drivers/ata/libata-pata-timings.c").read_text()
-ata_h = (UP / "include/linux/ata.h").read_text()
+
+def donor(pin, name):
+    return (PINS[pin] / "upstream" / name).read_text()
+
+
+piix = donor("linux-sata", "drivers/ata/ata_piix.c")
+core = donor("linux-sata", "drivers/ata/libata-core.c")
+timings = donor("linux-pata-amd", "drivers/ata/libata-pata-timings.c")
+ata_h = donor("linux-sata", "include/linux/ata.h")
+libata_h = donor("linux-sata", "include/linux/libata.h")
 ours = (ROOT / "src/kernel/drivers/ata_piix.c").read_text()
 ours_eh = (ROOT / "src/kernel/drivers/ata_eh.c").read_text()
 test = (ROOT / "tests/host/ata_piix_mwdma_test.inc").read_text()
@@ -158,4 +169,204 @@ assert "case ATA_DNXFER_FORCE_PIO:\n        mwdma = 0;\n        udma = 0;" in ou
 assert "if ((dev->mwdma_mask || dev->udma_mask) && ata_is_pio(qc->tf.protocol))" in core
 assert "if (!dma_command && (dev->xfer.mwdma_mask || dev->xfer.udma_mask)) return;" in ours_eh
 checks += 5
-print(f"PASS fx-piixmwdma Linux v6.12 ata_piix/libata donor oracle: {len(DONORS)} pins, {checks} table/sequence checks")
+
+# ---- round 2: __ata_dev_quirks (libata-core.c) and ata_quirks.c ----------
+quirks_c = (ROOT / "src/kernel/drivers/ata_quirks.c").read_text()
+chipset_c = (ROOT / "src/kernel/drivers/ata_chipset.c").read_text()
+chipset_h = (ROOT / "src/kernel/include/ciuki/ata_chipset.h").read_text()
+core_lines = core.splitlines()
+
+
+def c_string(text):
+    return None if text == "NULL" or text == "0" else json.loads(text)
+
+
+# The pinned table, row by row with its line number, in order.
+start = core_lines.index("static const struct ata_dev_quirks_entry __ata_dev_quirks[] = {") + 1
+end = core_lines.index("};", start) + 1
+assert (start, end) == (3947, 4218), (start, end)
+row_re = re.compile(r'\{\s*("(?:[^"\\]|\\.)*")\s*,\s*("(?:[^"\\]|\\.)*"|NULL|0)\s*,\s*([^}]*?)\s*,?\s*\}')
+table_text = "\n".join(core_lines[start:end - 1])
+linux_rows = []
+for m in row_re.finditer(table_text):
+    line = start + 1 + table_text.count("\n", 0, m.start())
+    flags = {f.strip() for f in m.group(3).split("|") if f.strip()}
+    linux_rows.append((line, c_string(m.group(1)), c_string(m.group(2)), flags))
+assert len(linux_rows) == sum(1 for text in core_lines[start:end - 1] if re.match(r'\t\{ "', text)) == 127, len(linux_rows)
+assert all(f <= {"0"} or all(x.startswith("ATA_QUIRK_") for x in f) for _, _, _, f in linux_rows)
+PORTED = {"ATA_QUIRK_NODMA", "ATA_QUIRK_IVB"}
+expected = [(line, model, rev, flags) for line, model, rev, flags in linux_rows if flags & PORTED]
+# Every ported row carries only the ported quirks (no mixed row is split).
+assert all(flags <= PORTED for _, _, _, flags in expected)
+assert [line for line, *_ in expected] == list(range(3949, 3979)) + [4064, 4066], [line for line, *_ in expected]
+# Our rows, in order.
+body = re.search(r"ata_quirk_rows\[\] = \{(.*?)\n\};", quirks_c, re.S).group(1)
+ours_rows = [(c_string(m.group(1)), c_string(m.group(2)), {f.strip() for f in m.group(3).split("|")})
+             for m in row_re.finditer(body)]
+assert ours_rows == [(model, rev, flags) for _, model, rev, flags in expected], (ours_rows, expected)
+checks += 1
+# The cited lines and comments are the pinned ones.
+for number, text in ((3947, "static const struct ata_dev_quirks_entry __ata_dev_quirks[] = {"),
+                     (3948, "\t/* Devices with DMA related problems under Linux */"),
+                     (4063, "\t/* Devices which get the IVB wrong */"),
+                     (4065, "\t/* Maybe we should just add all TSSTcorp devices... */"),
+                     (4220, "static unsigned int ata_dev_quirks(const struct ata_device *dev)"),
+                     (4242, "}"), (4244, "static bool ata_dev_nodma(const struct ata_device *dev)"),
+                     (4265, "static int ata_is_40wire(struct ata_device *dev)"),
+                     (4361, "\tif (ata_dev_nodma(dev)) {"), (2821, "\tdev->quirks |= ata_dev_quirks(dev);"),
+                     (1108, "void ata_id_c_string(const u16 *id, unsigned char *s,")):
+    assert core_lines[number - 1] == text, (number, core_lines[number - 1])
+for cited in ("lines 3947-4218", "lines 3948-3978", "lines 4063-4066", "lines 4220-4242", "lines 1108-1119"):
+    assert cited in quirks_c, cited
+assert "/* Devices with DMA related problems under Linux */" in body and "/* Devices which get the IVB wrong */" in body
+checks += 1
+# ata_dev_quirks: the first matching row wins; model and optional revision
+# through glob_match against ata_id_c_string of words 27 (40) and 23 (8).
+assert ("\twhile (ad->model_num) {\n\t\tif (glob_match(ad->model_num, model_num) &&\n"
+        "\t\t    (!ad->model_rev || glob_match(ad->model_rev, model_rev))) {") in core
+assert "\t\t\treturn ad->quirks;\n\t\t}\n\t\tad++;\n\t}\n\treturn 0;\n}" in core
+assert "ata_id_c_string(dev->id, model_num, ATA_ID_PROD, sizeof(model_num));" in core
+assert "ata_id_c_string(dev->id, model_rev, ATA_ID_FW_REV, sizeof(model_rev));" in core
+assert "unsigned char model_num[ATA_ID_PROD_LEN + 1];" in core and "unsigned char model_rev[ATA_ID_FW_REV_LEN + 1];" in core
+assert [ata_enum(n) for n in ("ATA_ID_PROD", "ATA_ID_PROD_LEN", "ATA_ID_FW_REV", "ATA_ID_FW_REV_LEN")] == [27, 40, 23, 8]
+assert "char model[41], rev[9];" in quirks_c
+assert "ata_identity_decode(model, id, 27, 40);" in quirks_c and "ata_identity_decode(rev, id, 23, 8);" in quirks_c
+assert ("if (ata_glob_match(q->model, model) && (!q->rev || ata_glob_match(q->rev, rev)))\n"
+        "            return q->quirks;") in quirks_c
+# ata_id_c_string: len - 1 characters, then trailing spaces removed.
+assert ("\tata_id_string(id, s, ofs, len - 1);\n\n\tp = s + strnlen(s, len - 1);\n"
+        "\twhile (p > s && p[-1] == ' ')\n\t\tp--;\n\t*p = '\\0';") in core
+shared = (ROOT / "src/shared/ata_identity.h").read_text()
+assert "while (n < width && out[n]) n++;" in shared and "while (n && out[n - 1] == ' ') n--;" in shared
+checks += 1
+# Linux's first-match rule over the whole table equals ours over the ported
+# rows only if no earlier unported row can match a device a later ported row
+# matches. Two globs whose literal prefixes (before the first metacharacter)
+# diverge match no common string; a literal model is tested directly.
+
+
+def glob_match(pat, s):
+    """lib/glob.c v6.12 glob_match, transcribed."""
+    p = i = 0
+    back_p = back_i = None
+    while True:
+        c = s[i] if i < len(s) else ""
+        i += 1
+        d = pat[p] if p < len(pat) else ""
+        p += 1
+        literal = False
+        if d == "?":
+            if c == "":
+                return False
+            continue
+        if d == "*":
+            if p >= len(pat):
+                return True
+            back_p, back_i = p, i - 1
+            i -= 1
+            continue
+        if d == "[":
+            if c == "":
+                return False
+            inverted = p < len(pat) and pat[p] == "!"
+            k = p + inverted
+            a = pat[k] if k < len(pat) else ""
+            k += 1
+            match = False
+            while True:
+                b = a
+                if a == "":
+                    literal = True
+                    break
+                if pat[k:k + 1] == "-" and pat[k + 1:k + 2] not in ("]", ""):
+                    b = pat[k + 1]
+                    k += 2
+                elif pat[k:k + 1] == "-" and pat[k + 1:k + 2] == "":
+                    literal = True
+                    break
+                match |= a <= c <= b
+                a = pat[k] if k < len(pat) else ""
+                k += 1
+                if a == "]":
+                    break
+            if not literal:
+                if match != inverted:
+                    p = k
+                    continue
+                if c == "" or back_p is None:
+                    return False
+                p, i = back_p, back_i + 1
+                back_i += 1
+                continue
+        if d == "\\" and not literal:
+            d = pat[p] if p < len(pat) else ""
+            p += 1
+        if c == d:
+            if d == "":
+                return True
+            continue
+        if c == "" or back_p is None:
+            return False
+        p, i = back_p, back_i + 1
+        back_i += 1
+
+
+def literal_prefix(pat):
+    return re.split(r"[*?\[\\]", pat, maxsplit=1)[0]
+
+
+def disjoint(a, b):
+    """True when no string matches both globs (a sufficient test)."""
+    if a is None or b is None:
+        return False
+    plain_a, plain_b = literal_prefix(a) == a, literal_prefix(b) == b
+    if plain_a:
+        return not glob_match(b, a)
+    if plain_b:
+        return not glob_match(a, b)
+    pa, pb = literal_prefix(a), literal_prefix(b)
+    return not (pa.startswith(pb) or pb.startswith(pa))
+
+
+ported_lines = {line for line, *_ in expected}
+shadow = 0
+for line, model, rev, flags in expected:
+    for other_line, other_model, other_rev, other_flags in linux_rows:
+        if other_line >= line:
+            break
+        if other_line in ported_lines:
+            continue
+        assert disjoint(model, other_model) or disjoint(rev, other_rev), (line, other_line)
+        shadow += 1
+between = [row for row in linux_rows if 3978 < row[0] < 4064]   # after the NODMA block, before the IVB rows
+assert len(between) == 36 and shadow == 2 * len(between), (len(between), shadow)
+checks += 1
+# The transcription agrees with the C test's glob vectors.
+vectors = re.findall(r'\{"((?:[^"\\]|\\.)*)", "((?:[^"\\]|\\.)*)", (true|false)\}',
+                     re.search(r"static void test_mwdma_glob\(void\)(.*?)\n\}\n", test, re.S).group(1))
+assert len(vectors) == 43, len(vectors)
+for pat, s, match in vectors:
+    pat, s = json.loads('"' + pat + '"'), json.loads('"' + s + '"')
+    assert glob_match(pat, s) == (match == "true"), (pat, s)
+for _, model, rev, _ in expected:
+    assert glob_match(model, model.replace("[02]", "0").replace("[34]", "3").replace("[HJN]", "H").replace("*", ""))
+checks += 1
+# libata.h bit numbers; ata_dev_xfermask's NODMA clause; ata_is_40wire.
+names = re.findall(r"^\t(__ATA_QUIRK_\w+),", libata_h, re.M)
+assert names.index("__ATA_QUIRK_NODMA") == 1 and names.index("__ATA_QUIRK_IVB") == 7
+assert "#define ATA_QUIRK_NODMA (1u << 1)" in chipset_h and "#define ATA_QUIRK_IVB   (1u << 7)" in chipset_h
+assert "\tif (ata_dev_nodma(dev)) {\n\t\txfer_mask &= ~(ATA_MASK_MWDMA | ATA_MASK_UDMA);" in core
+assert "\treturn dev->quirks & ATA_QUIRK_NODMA;\n}" in core
+assert "\tif (dev->quirks & ATA_QUIRK_IVB)\n\t\treturn ata_drive_40wire_relaxed(dev->id);\n\treturn ata_drive_40wire(dev->id);" in core
+assert ("\tif (ata_id_is_sata(dev_id))\n\t\treturn false;\t/* SATA */\n\tif ((dev_id[ATA_ID_HW_CONFIG] & 0xE000) == 0x6000)"
+        "\n\t\treturn false;\t/* 80 wire */\n\treturn true;") in ata_h
+assert "\tif ((dev_id[ATA_ID_HW_CONFIG] & 0x2000) == 0x2000)\n\t\treturn false;\t/* 80 wire */\n\treturn true;" in ata_h
+assert ata_enum("ATA_ID_HW_CONFIG") == 93
+assert ("    if (quirks & ATA_QUIRK_IVB) return (hw & 0x2000) != 0x2000;\n    if (ata_identify_is_sata(id)) return false;\n"
+        "    return (hw & 0xe000) != 0x6000;") in chipset_h and "unsigned hw = id[186] | (unsigned)id[187] << 8;" in chipset_h
+nodma = chipset_c.index('if (quirks & ATA_QUIRK_NODMA) { s->reason = "nodma_quirk"; return -1; }')
+assert nodma < chipset_c.index("bool udma = s->maximum >= 0") < chipset_c.index("if (mode < 0 && mwdma) {")
+assert "(!s->cable80 || ata_is_40wire(id, quirks))" in chipset_c
+checks += 1
+print(f"PASS fx-piixmwdma Linux v6.12 ata_piix/libata donor oracle: {len(DONORS)} pins, {checks} table/sequence checks, "
+      f"{len(expected)} __ata_dev_quirks rows ported of {len(linux_rows)}")

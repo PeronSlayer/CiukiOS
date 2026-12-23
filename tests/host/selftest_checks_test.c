@@ -1259,6 +1259,33 @@ static void test_nic_ids(void)
     puts("fx-gap61 network.adapters: PCI vendor/device/subsystem/revision and driver of each network controller");
 }
 
+/* fx-piixmwdma rounds 1-2: storage.ata names a multiword DMA unit (mwdma=,
+ * disk0_mwdma=; udma= stays -1) and a Linux ATA_QUIRK_NODMA unit, which runs
+ * PIO (nodma_quirk=1). */
+static void test_ata_modes(void)
+{
+    const struct ata_device saved = disk;
+    machine(true);
+    EXPECT("storage.ata", SELFTEST_PASS, 0);
+    CHECK(strstr(log_text, "PASS storage.ata ms=0 disk0_dma=1 disk0_udma=5 disk0_mwdma=-1 disk0_errors=0 disks=1 atapi=1 dma_devices=1 faulted=0"));
+    CHECK(strstr(details, "storage.ata channel=0 unit=0 atapi=0 lba48=1 dma=1 udma=5 mwdma=-1 nodma_quirk=0 firmware_udma=5 "));
+    CHECK(strstr(details, "storage.ata channel=1 unit=0 atapi=1 lba48=0 dma=0 udma=-1 mwdma=-1 nodma_quirk=0 firmware_udma=0 "));
+    disk.mwdma = true; disk.udma_mode = 2;
+    machine(true);
+    EXPECT("storage.ata", SELFTEST_PASS, 0);
+    CHECK(strstr(log_text, "PASS storage.ata ms=0 disk0_dma=1 disk0_udma=-1 disk0_mwdma=2 disk0_errors=0 disks=1 atapi=1 dma_devices=1 faulted=0"));
+    CHECK(strstr(details, "storage.ata channel=0 unit=0 atapi=0 lba48=1 dma=1 udma=-1 mwdma=2 nodma_quirk=0 firmware_udma=5 "));
+    disk.dma_enabled = false; disk.mwdma = false; disk.quirks = ATA_QUIRK_NODMA;
+    cd.quirks = ATA_QUIRK_NODMA;
+    machine(true);
+    EXPECT("storage.ata", SELFTEST_PASS, 0);
+    CHECK(strstr(log_text, "PASS storage.ata ms=0 disk0_dma=0 disk0_udma=-1 disk0_mwdma=-1 disk0_errors=0 disks=1 atapi=1 dma_devices=0 faulted=0"));
+    CHECK(strstr(details, "storage.ata channel=0 unit=0 atapi=0 lba48=1 dma=0 udma=-1 mwdma=-1 nodma_quirk=1 firmware_udma=5 "));
+    CHECK(strstr(details, "storage.ata channel=1 unit=0 atapi=1 lba48=0 dma=0 udma=-1 mwdma=-1 nodma_quirk=1 firmware_udma=0 "));
+    disk = saved; cd.quirks = 0;
+    puts("fx-piixmwdma storage.ata: udma=/mwdma=/disk0_mwdma= per DMA class, nodma_quirk=1 for a Linux NODMA unit");
+}
+
 /* fx-kmod K2 (KM10.3, KM10.7.1 "Convert"): the 3D check reads the report
  * through the bound provider's operation, inside one binding entry; a
  * refused entry (the binding is stopping) reads as no 3D backend and calls
@@ -1290,6 +1317,7 @@ int main(int argc, char **argv)
     test_kdf_timing();
     test_dos_mode();
     test_nic_ids();
+    test_ata_modes();
     test_basics();
     run(false, false, argc > 1 ? argv[1] : 0);
     run(true, true, 0);
