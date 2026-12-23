@@ -633,3 +633,24 @@ Host evidence: `tests/host/linuxdrm/round3_driver.c` `ciuki_r3_shmem`
 that only a clean, unreferenced page leaves the cache, that a dirty page
 and the held pages stay, that an empty range or a NULL mapping drops
 nothing, and that the dropped index reads back as a fresh zero page.
+
+fx-h6vma: `tests/host/i915_port_test.c` scenario `native-mmap` (helper
+`tests/host/i915_port_linux.c`) checks the mapped half on live GEM_MMAP
+aliases of the shmem file: with pages 1-2 clean and unpinned, the call over
+[1,2] answers 0 while an alias covers both, and 1 (page 1 kept) when only a
+page-1 alias is left; with `ldrm_file_range_mapped` forced false the
+scenario fails.
+
+Known limit (dirty bit at unmap). Linux's `zap_pte_range`
+(`mm/memory.c` v6.1.100 lines 1444-1447) marks a file page dirty from a
+dirty PTE at unmap. The layer's `linuxdrm_unmap` (`map.c`) does not redirty,
+and `resident_fault` dirties only at fault time (`shmem.c`). A page cleaned
+while a writable alias maps it, written through the alias, then unmapped,
+would be clean in the layer and `invalidate_mapping_pages` would drop it,
+where Linux keeps it. No caller can reach this today: the only path that
+cleans shmem pages is i915 `__shmem_writeback`, which redirties through
+`resident_writepage`, and the only caller of `invalidate_mapping_pages`,
+`drm_gem_shmem_purge_locked`, runs after `shmem_truncate_range`. Revisit it
+if a caller cleans shmem pages without `writepage` or invalidates without
+truncating; the fix is to redirty a writable alias's covered pages in
+`linuxdrm_unmap`, as `zap_pte_range` does.

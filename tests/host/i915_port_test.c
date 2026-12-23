@@ -14,6 +14,7 @@
  * as it stays bound for the boot. */
 #include "i915_gpu_model.h"
 #include <drm/i915_drm.h>   /* Linux v6.1.100 include/uapi (the libdrm 2.4.33 subset) */
+#include "i915_port_linux.h"   /* fx-h6vma: the Linux-side helper's record */
 
 /* ---- the client: libdrm_intel 2.4.33's ioctl sequences --------------------- */
 /* The caller's memory is this process's (the kernel's user copies). */
@@ -3583,6 +3584,20 @@ static struct native_alias *native_alias_at(unsigned long address)
         if (native_aliases[i].mapping && (unsigned long)native_aliases[i].address == address) return &native_aliases[i];
     CHECK(false); return NULL;
 }
+/* fx-h6vma: the Linux-side helper (i915_port_linux.c) runs the layer's
+ * invalidate_mapping_pages on the shmem file behind a live alias, as one
+ * layer operation. Only test_i915_port.py links it; the harnesses that
+ * include this file (i915_native_vm_test.c, i915_native_bufmgr_test.c,
+ * i915_owner_test.c) never run native-mmap, so the reference is weak and
+ * native-mmap fails if the helper is missing. */
+int i915t_shmem_invalidate_op(void *arg) __attribute__((weak));
+static void shmem_invalidate(struct i915t_shmem_invalidate *t)
+{
+    CHECK(i915t_shmem_invalidate_op != NULL);
+    int e = linuxdrm_call(i915t_shmem_invalidate_op, t);
+    if (e) fprintf(stderr, "i915t_shmem_invalidate_op: %d at i915_port_linux.c:%d\n", e, t->line);
+    CHECK(!e && !t->line);
+}
 static int native_fault_alias(struct native_alias *v, int expected_caching)
 {
     for (unsigned i = 0; i < v->pages; i++) {
@@ -3649,10 +3664,37 @@ static void scenario_native_mmap(void)
     CHECK(linuxdrm_close(f) == -EBUSY);
     native_release_error = 0;
     CHECK(!linuxdrm_unmap_address(f, (unsigned long)other.addr_ptr, 4096));
+    /* fx-h6vma: a second alias, of page 1 alone, outlives the alias of
+     * pages 1-2 below. */
+    struct drm_i915_gem_mmap page1 = {.handle = h, .offset = 4096, .size = 4096};
+    CHECK(!linuxdrm_ioctl_mapped(f, DRM_IOCTL_I915_GEM_MMAP, &page1, sizeof(page1),
+          (uintptr_t)&page1, &USER, &NATIVE_MAPPER));
+    struct native_alias *c = native_alias_at((unsigned long)page1.addr_ptr);
+    CHECK(c != a && c->space == a->space && c->pages == 1 && !native_fault_alias(c, LINUXDRM_CACHING_CACHED));
     bo_close(f, h); /* the real shmem file reference belongs to the VMA */
     CHECK(!native_fault_alias(a, LINUXDRM_CACHING_CACHED) && pixels[0] == 0x83 && pixels[8191] == 0x19);
+    /* fx-h6vma (fx-h6land review r1, finding Low 1): mm/truncate.c
+     * invalidate_mapping_pages (v6.1.100 563-568 via mapping_evict_folio
+     * 269-282) drops only clean, unused, unmapped pages. Pages 1-2 are now
+     * cached, unpinned by the closed object and, once cleaned, clean; the
+     * alias of pages 1-2 (with the page-1 alias) still maps both, every
+     * PTE faulted in, so Linux's refcount test (273-276) keeps both and so
+     * must the layer's map.c ldrm_file_range_mapped. */
+    struct i915t_shmem_invalidate inv = {.space = a->space, .first = 1, .last = 2};
+    shmem_invalidate(&inv);
+    CHECK(inv.evicted == 0);
+    CHECK(inv.kept == 3u && inv.same == 3u && inv.mapped == 3u);
+    CHECK(pixels[0] == 0x83 && pixels[8191] == 0x19 && *(unsigned char *)c->address == 0x83);
     CHECK(!linuxdrm_unmap_address(f, (unsigned long)mm.addr_ptr, 8192));
     CHECK(linuxdrm_unmap_address(f, (unsigned long)mm.addr_ptr, 8192) == -EINVAL);
+    /* Only the page-1 alias is left: clean pages 1 and 2 over [1,2] give 1,
+     * page 2 (cached, no VMA) leaves and page 1 (mapped) stays. */
+    inv = (struct i915t_shmem_invalidate){.space = c->space, .first = 1, .last = 2};
+    shmem_invalidate(&inv);
+    CHECK(inv.evicted == 1);
+    CHECK(inv.kept == 1u && inv.same == 1u && inv.mapped == 1u);
+    CHECK(*(unsigned char *)c->address == 0x83 && ((unsigned char *)c->address)[17] == 0x62);
+    CHECK(!linuxdrm_unmap_address(f, (unsigned long)page1.addr_ptr, 4096));   /* the shmem file's last reference */
     h = bo_create(f, 4096);
     other = (struct drm_i915_gem_mmap){.handle = h, .size = 4096};
     CHECK(!linuxdrm_ioctl_mapped(f, DRM_IOCTL_I915_GEM_MMAP, &other, sizeof(other),
@@ -3693,7 +3735,7 @@ static void scenario_native_mmap(void)
     bo_close(f, h);
     CHECK(!linuxdrm_close(f) && !i915_port_destroy(p));
     CHECK(!M.error && !M.run_pages && !M.runs_live && M.allocs == M.frees);
-    puts("PASS original GEM_MMAP: real shmem VMA, subrange and distinct shared aliases, bidirectional bytes, callback/argument failure, WB/WC/no-PAT, hold/revoke/refault, MADVISE truncation, refused release retry, handle-close lifetime and balanced cleanup");
+    puts("PASS original GEM_MMAP: real shmem VMA, subrange and distinct shared aliases, bidirectional bytes, callback/argument failure, WB/WC/no-PAT, hold/revoke/refault, MADVISE truncation, refused release retry, handle-close lifetime, invalidate_mapping_pages keeping mapped clean pages and dropping the unmapped one, and balanced cleanup");
 }
 
 static void scenario_shmem_failure(void)
