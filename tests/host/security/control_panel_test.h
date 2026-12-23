@@ -45,6 +45,8 @@ const struct cpa_view *cpt_view(void);      /* the page's adopted view */
 const char *cpt_note(void);                 /* the page's note (both lines) */
 const char *cpt_text(int id);               /* a widget's text; NULL when absent */
 int cpt_disabled(int id);                   /* -1 when absent */
+int cpt_dialog_disabled(int id);            /* fx-uipolish: a control of the open dialog; -1 when absent */
+void cpt_dialog_close(void);                /* fx-uipolish: closes the open dialog (Properties), if any */
 unsigned cpt_rows(void);                    /* account list rows */
 const char *cpt_row(unsigned index);
 int cpt_task(void);                         /* open task form: 0 none, 1 + CPT_* */

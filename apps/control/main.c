@@ -279,8 +279,19 @@ static int self_admin(void *ctx)
     for (unsigned i=0;i<n;i++) if (groups[i]==CPA_GROUP_ADMINS && uid) return 1;
     return 0;
 }
+/* fx-uipolish: this start's Safe Mode bit (any live process may read the
+ * recovery status, syscall 99 STATUS); User Accounts greys Turn off for the
+ * CiukiAdministrator that Safe Mode keeps on. */
+static int accounts_safe_mode(void *ctx)
+{
+    (void)ctx; struct ciuki_recovery_status status;
+    return ciuki_recovery_status(&status) ? -1 : !!(status.boot_flags&CIUKI_BOOT_SAFE_MODE);
+}
 static void accounts_attach(struct cp_host *h)
-{ h->accounts_begin=accounts_begin; h->accounts_poll=accounts_poll_io; h->self_admin=self_admin; h->accounts_trace=accounts_trace_io; }
+{
+    h->accounts_begin=accounts_begin; h->accounts_poll=accounts_poll_io; h->self_admin=self_admin; h->accounts_trace=accounts_trace_io;
+    h->safe_mode=accounts_safe_mode;
+}
 /* fx-bc-pwst: sleep capabilities through libciuki, like read_power_status;
  * the host builds of this file install the hook unconditionally. */
 static int power_capabilities(void *ctx) { (void)ctx;return ciuki_power(CIUKI_POWER_QUERY); }

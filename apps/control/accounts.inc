@@ -36,6 +36,26 @@ static void accounts_wipe(struct cp_app *a)
     cpa_wipe(a->account_request.confirm,sizeof(a->account_request.confirm));
 }
 static const struct cpa_record *accounts_target(const struct cp_app *a) { return cpa_find(&a->accounts,a->account_uid); }
+/* fx-uipolish: in a Safe Mode boot the CiukiAdministrator shown on is on
+ * because of the boot (M-Q1; Microsoft Learn "Local accounts": "Even when the
+ * Administrator account is disabled, you can still use it to gain access to a
+ * computer if you start it in safe mode"). Turning it off would change
+ * nothing this boot shows (the review's misleading "turned on or off"). */
+static int accounts_safe_recovery(const struct cp_app *a, const struct cpa_record *t)
+{ return a->account_safe && t && t->uid==CPA_UID_RECOVERY && (t->flags&CPA_ENABLED); }
+/* fx-uipolish: whether task k (account_actions) is offered for t. The
+ * caller's role (cpa_allowed; the service decides again), Remove Password
+ * only for an account that has a password (Windows XP's "Remove the
+ * password"), and no Turn off for CiukiAdministrator in Safe Mode. One rule
+ * for the buttons, their activation and the form's OK. */
+static int accounts_task_allowed(const struct cp_app *a, unsigned k, const struct cpa_record *t)
+{
+    if (k>=UA_TASKS) return 0;
+    unsigned action=account_actions[k];
+    if (!cpa_allowed(&a->accounts,action,action==CPA_CREATE ? NULL : t)) return 0;
+    if (k==UA_TASK_REMOVE) return cpa_has_password(t);
+    return !(action==CPA_ENABLE && accounts_safe_recovery(a,t));
+}
 static const char *account_type(const struct cpa_record *r)
 { return r->groups==4u || r->uid==CPA_UID_GUEST ? _("Guest") : (r->flags&CPA_ADMIN) ? _("Computer administrator") : _("Standard user"); }
 static const char *account_list_type(const struct cpa_record *r)
@@ -274,7 +294,7 @@ static void accounts_build(struct cp_app *a)
     for(unsigned i=0;i<3;i++) {
         int bw=accounts_button_width(labels[i]);
         w=add(a,DU_BUTTON,ids[i],x,y,bw,24,labels[i]);
-        w->disabled=busy || (i==2 ? !t : !cpa_allowed(v,i ? CPA_DELETE : CPA_CREATE,i ? t : NULL));
+        w->disabled=busy || (i==2 ? !t : !accounts_task_allowed(a,i ? 6u : 0u,t));
         x+=bw+4;
     }
     y+=24+8;
@@ -286,15 +306,17 @@ static void accounts_build(struct cp_app *a)
     /* fx-accounts2: whether the account has a password, and Remove. */
     add(a,DU_LABEL,UA_PASSWORD_STATE,16,y+line+4,width-24,2*line,!t ? "" : (t->flags&CPA_BLANK) ?
         _("This account has no password: it logs on at this computer by pressing Enter, not over the network.") :
+        /* fx-uipolish: no password at all (ready image's CiukiAdministrator and Guest). */
+        (t->flags&CPA_NO_PASSWORD) ? _("This account has no password yet. Click Set Password to create one.") :
         _("Set or change the selected account's password."));
     const char *password_label=C_("dialog:accounts main","Set &Password...");
     int px=16, pw=accounts_button_width(password_label);
     w=add(a,DU_BUTTON,UA_TASK0+2,px,y+3*line+12,pw,24,password_label);
-    w->disabled=busy || !cpa_allowed(v,CPA_PASSWORD,t);
+    w->disabled=busy || !accounts_task_allowed(a,2,t);
     const char *remove_label=C_("dialog:accounts main","Re&move Password...");
     px+=pw+4;
     w=add(a,DU_BUTTON,UA_TASK0+UA_TASK_REMOVE,px,y+3*line+12,accounts_button_width(remove_label),24,remove_label);
-    w->disabled=busy || !t || (t->flags&CPA_BLANK) || !cpa_allowed(v,CPA_PASSWORD,t);
+    w->disabled=busy || !accounts_task_allowed(a,UA_TASK_REMOVE,t);
     y+=group_h+8; x=8;
     if(a->host.provider_begin) { int bw=accounts_button_width(_("Other Passwords..."));
         add(a,DU_BUTTON,CP_PROVIDER_OPEN,x,y,bw,24,_("Other Passwords..."))->disabled=busy;x+=bw+4; }
@@ -307,7 +329,10 @@ static void accounts_build(struct cp_app *a)
         const char *why=!v->self_admin ? _("Only a computer administrator can add, remove or change other accounts. To do it, log off and log on as an administrator.") :
             t && t->uid==v->self_uid ? _("You cannot delete, change the type of or turn off the account you are using.") :
             t && (t->uid==CPA_UID_RECOVERY || t->uid==CPA_UID_GUEST) ? _("The built-in CiukiAdministrator and Guest accounts keep their name and type.") : "";
-        snprintf(a->account_note,sizeof(a->account_note),"%s",why);
+        /* fx-uipolish: why Turn off is grey for CiukiAdministrator in Safe Mode. */
+        const char *safe=v->self_admin && t && t->uid!=v->self_uid && accounts_safe_recovery(a,t) ?
+            _("In Safe Mode CiukiAdministrator is always on. To turn it off, restart CiukiOS normally.") : "";
+        snprintf(a->account_note,sizeof(a->account_note),"%s%s%s",why,why[0] && safe[0] ? " " : "",safe);
     }
     /* Keep the full four-line service notice above the common breadcrumb. */
     add(a,DU_LABEL,UA_NOTE,8,y,width,4*line,a->account_note);
@@ -373,7 +398,7 @@ static int accounts_accept(struct du_ui *u, int button, void *ctx)
             snprintf(a->account_picture,sizeof(a->account_picture),"%s",name ? name : "");
         }
         const struct cpa_record *t=accounts_target(a);
-        if(!a->account_busy && cpa_allowed(&a->accounts,action,action==CPA_CREATE ? NULL : t)) {
+        if(!a->account_busy && accounts_task_allowed(a,(unsigned)a->account_task-1,t)) {
             accounts_trace(a,"submit",action,1);accounts_submit(a,action);
         }
     } else if(a->account_task) accounts_trace(a,"cancel",account_actions[a->account_task-1],1);
@@ -463,7 +488,7 @@ static void accounts_properties_change(struct du_ui *u, const struct du_event *e
     struct cp_app *a=ctx;
     if(e->type!=DU_EV_ACTIVATE || e->id<UA_TASK0 || e->id>=UA_TASK0+UA_TASKS)return;
     unsigned k=(unsigned)(e->id-UA_TASK0);const struct cpa_record *t=accounts_target(a);
-    if(!cpa_allowed(&a->accounts,account_actions[k],t))return;
+    if(!accounts_task_allowed(a,k,t))return;
     accounts_trace(a,"open",account_actions[k],1);
     du_dialog_close(u);accounts_open_task(a,k);
 }
@@ -486,7 +511,8 @@ static void accounts_properties(struct cp_app *a)
     du_form_dialog(a->ui,UA_PROPERTIES,_("Properties"),"",CP_WIDTH-16,DESK_FRAME_TITLE+6*(24+8)+rows+40,buttons,1,0);
     struct du_dialog *d=&a->ui->dialog;d->changed=accounts_properties_change;d->sheet_ctx=a;d->paint=accounts_properties_paint;
     int text_x=DESK_FRAME_BORDER+8+UA_PROPERTIES_PICTURE+8, text_w=d->box.w-DESK_FRAME_BORDER-8-text_x;
-    const char *lines[3]={t->name,account_type(t),t->flags&CPA_ENABLED ? _("The account is on.") : _("The account is off.")};
+    const char *lines[3]={t->name,account_type(t),accounts_safe_recovery(a,t) ? _("The account is on while CiukiOS runs in Safe Mode.") :
+        t->flags&CPA_ENABLED ? _("The account is on.") : _("The account is off.")};
     for(unsigned i=0;i<3;i++) du_property_control(a->ui,slot++,DU_LABEL,UA_LINE0+(int)i,(struct du_rect){text_x,y+(int)i*(line+4),text_w,line},lines[i]);
     y+=rows;
     const unsigned tasks[]={1,4,3,5,6};
@@ -494,7 +520,7 @@ static void accounts_properties(struct cp_app *a)
         C_("dialog:accounts properties","Change the p&icture"),t->flags&CPA_ENABLED ? C_("dialog:accounts properties","Turn o&ff the account") :
         C_("dialog:accounts properties","Turn &on the account"),C_("dialog:accounts properties","&Delete the account")};
     for(unsigned i=0;i<5;i++) {
-        unsigned k=tasks[i];accounts_control(a,&slot,DU_BUTTON,UA_TASK0+(int)k,y,24,labels[i])->disabled=!cpa_allowed(&a->accounts,account_actions[k],t);y+=24+8;
+        unsigned k=tasks[i];accounts_control(a,&slot,DU_BUTTON,UA_TASK0+(int)k,y,24,labels[i])->disabled=!accounts_task_allowed(a,k,t);y+=24+8;
     }
 }
 static int accounts_event(struct cp_app *a, const struct du_event *e)
@@ -509,7 +535,7 @@ static int accounts_event(struct cp_app *a, const struct du_event *e)
     if(e->id==UA_PROPERTIES){if(!a->account_busy && accounts_target(a))accounts_properties(a);return 1;}
     if(e->id>=UA_TASK0 && e->id<UA_TASK0+UA_TASKS) {
         unsigned k=(unsigned)(e->id-UA_TASK0);const struct cpa_record *t=accounts_target(a);
-        int ok=!a->account_busy && cpa_allowed(&a->accounts,account_actions[k],account_actions[k]==CPA_CREATE ? NULL : t);
+        int ok=!a->account_busy && accounts_task_allowed(a,k,t);
         accounts_trace(a,ok ? "open" : "refused",account_actions[k],ok);
         if(ok)accounts_open_task(a,k);return 1;
     }
@@ -530,7 +556,11 @@ static void accounts_poll(struct cp_app *a)
     struct cpa_view v; int e=0;
     if (!a->host.accounts_poll(a->host.ctx,&v,&e)) return;
     a->account_busy=0;
-    if (v.valid) { a->accounts=v; a->account_loaded=1; }
+    if (v.valid) {
+        a->accounts=v; a->account_loaded=1;
+        /* fx-uipolish: Safe Mode (CIUKI_BOOT_SAFE_MODE); unknown counts as a normal boot. */
+        a->account_safe=a->host.safe_mode && a->host.safe_mode(a->host.ctx)>0;
+    }
     if (e==-EPERM && !a->accounts.valid) e=-EIO;
     if (a->account_action==CPA_READ) {
         /* fx-uaccounts: a finished READ, failed or not, is not re-submitted

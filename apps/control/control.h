@@ -225,6 +225,9 @@ struct cp_host {
     int (*self_admin)(void *);
     /* fx-accguest: one short serial line ([control] accounts ...) per User Accounts step; NULL on host tests. */
     void (*accounts_trace)(void *,const char *);
+    /* fx-uipolish: 1 in a Safe Mode boot (CIUKI_BOOT_SAFE_MODE of the recovery
+     * status), 0 otherwise, negative when unknown; NULL: a normal boot. */
+    int (*safe_mode)(void *);
     /* --- end sec-user-04 --- */
     /* --- sec-k08 (lead decision U4-6): the machine's power buttons in a
      * LOGON session (apps/desktop/power_policy.h PP_MACHINE_FILE). load
@@ -572,6 +575,7 @@ struct cp_app {
     char account_labels[CPA_MAX][64], account_note[384];   /* fx-accounts2: room for the Italian reasons */
     int account_busy, account_notice_pending, account_loaded, account_task, password_tab, machine_locked;   /* fx-areafix-life2: Passwords Properties tab */
     int account_remove;                      /* fx-accounts2: the password task removes the password */
+    int account_safe;                        /* fx-uipolish: Safe Mode boot (host.safe_mode at the last adopted view) */
     unsigned account_action, account_count;
     uint32_t account_uid, account_submitted_uid, account_shown[CPA_MAX];
     /* fx-acctpics: the Change Picture grid (DU_THUMBS, 64 px previews owned by

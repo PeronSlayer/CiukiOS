@@ -159,6 +159,14 @@ void welcome_attach(struct welcome_app *a, struct du_ui *u, const struct welcome
     w = du_add(u, DU_BUTTON, WELCOME_CLOSE, (struct du_rect){ 500, 352, 80, 28 }, _("Close")); w->def = 1;
     u->event = welcome_event; u->user = a; u->paint = welcome_paint;
     show(a);
-    du_focus(u, WELCOME_ITEM_BASE);
+    /* fx-uipolish: the keyboard starts on Close, the default button. Enter
+     * presses the focused push button (any button becomes the default when it
+     * has the focus), so focus on Connect to the Internet opened Internet
+     * Properties on Enter. The first item's description stays shown; Tab
+     * reaches the items. Win32 makes Enter invoke the default button, a
+     * button that takes the focus becomes the default, and the safest
+     * choice should be the default (Microsoft Learn, Win32 guidelines for
+     * buttons; quoted in docs/validation/fx-uipolish.md). */
+    du_focus(u, WELCOME_CLOSE);
     du_timer_start(u, 1, 250000000ull, 1);
 }

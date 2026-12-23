@@ -117,7 +117,11 @@ class ControlPanelAccountsTests(unittest.TestCase):
             'uint32_t ciuki_syscall(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t);\n')
         for source in PANEL:
             obj = OUT / (source.replace('/', '_') + '.o')
-            subprocess.run(['clang', *WARN, '-D_POSIX_C_SOURCE=200809L', *SANITIZE,
+            # fx-uipolish: vfs.c's host branch calls realpath (fx-isofollow, 418b7d720), which glibc declares only
+            # under _DEFAULT_SOURCE; the file defines it, but replay_base.h, force-included first, has already
+            # read <stdlib.h> with POSIX only. The suite failed to build since 418b7d720.
+            feature = ['-D_DEFAULT_SOURCE'] if source == 'apps/files/vfs.c' else []
+            subprocess.run(['clang', *WARN, '-D_POSIX_C_SOURCE=200809L', *feature, *SANITIZE,
                             '-include', str(ROOT / 'tests/host/desktop/replay_base.h'),
                             f'-DDOSBOX_SETTINGS_DIR="{OUT / "settings"}"', *icons.defines(),
                             '-I', str(include), '-I', str(ROOT / 'src/kernel/include'), *CONTROL_INCLUDES,
@@ -155,6 +159,22 @@ class ControlPanelAccountsTests(unittest.TestCase):
         self.assertIn('H10 logon service control-panel-accounts2: PASS', result.stdout)
         for marker in ('H12 Control Panel fx-accounts2 administrator:', 'H12 Control Panel fx-accounts2 Standard user:'):
             self.assertIn(marker, result.stdout)
+
+    def test_remove_password_needs_a_password(self):   # fx-uipolish item 1
+        result = subprocess.run([str(self.program), 'control-panel-nopassword'], capture_output=True, text=True,
+                                env=self.env, timeout=900)
+        print(result.stdout, end='')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('H12 Control Panel fx-uipolish no password:', result.stdout)
+        self.assertIn('H10 logon service control-panel-nopassword: PASS', result.stdout)
+
+    def test_safe_mode_administrator_turn_off_unavailable(self):   # fx-uipolish item 3
+        result = subprocess.run([str(self.program), 'control-panel-safe'], capture_output=True, text=True,
+                                env=self.env, timeout=900)
+        print(result.stdout, end='')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('H12 Control Panel fx-uipolish Safe Mode:', result.stdout)
+        self.assertIn('H10 logon service control-panel-safe: PASS', result.stdout)
 
     def test_first_password_completion_reaches_logon(self):
         for case in ('close', 'selection', 'other', 'modal', 'capture', 'queue', 'accept'):

@@ -193,6 +193,14 @@ static struct du_widget *cpt_widget(int id)
 }
 const char *cpt_text(int id) { struct du_widget *w=cpt_widget(id);return w ? w->text : NULL; }
 int cpt_disabled(int id) { struct du_widget *w = du_get(&panel->ui, id); return w ? w->disabled : -1; }
+/* fx-uipolish: a control of the open dialog (Properties' task buttons). */
+int cpt_dialog_disabled(int id)
+{
+    for(unsigned i=0;panel->ui.dialog.kind && i<panel->ui.dialog.count;i++)
+        if(panel->ui.dialog.items[i].id==id)return panel->ui.dialog.items[i].disabled;
+    return -1;
+}
+void cpt_dialog_close(void) { if (panel->ui.dialog.kind) du_dialog_close(&panel->ui); }
 unsigned cpt_rows(void) { struct du_widget *w = du_get(&panel->ui, CPT_LIST); return w ? w->count : 0; }
 const char *cpt_row(unsigned index)
 {
@@ -309,8 +317,17 @@ int ciuki_power_events(struct ciuki_power_events *record)
 { (void)record; errno=ENOSYS; return -1; }
 int ciuki_power_status(struct ciuki_power_status *record)
 { (void)record; errno=ENOSYS; return -1; }
+/* fx-uipolish: the harness boot's flags (Safe Mode: logon_service_test.c
+ * boot_flags_value, as the kernel's STATUS reports them); no boot counter. */
+int acct_sys_boot_flags(uint32_t *flags);
 int ciuki_recovery_status(struct ciuki_recovery_status *record)
-{ (void)record; errno=ENOSYS; return -1; }
+{
+    uint32_t flags=0;
+    if (acct_sys_boot_flags(&flags)) { errno=ENOSYS; return -1; }
+    memset(record,0,sizeof(*record));
+    record->version=CIUKI_RECOVERY_VERSION; record->size=sizeof(*record); record->boot_flags=flags;
+    return 0;
+}
 int ciuki_net_control(unsigned op,struct ciuki_net_control *record)
 { (void)op; (void)record; errno=ENOSYS; return -1; }
 
