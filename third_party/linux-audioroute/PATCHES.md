@@ -105,7 +105,9 @@ unfinished. No preserved upstream input, archive or firmware byte was changed.
   v6.12 `snd_intel8x0_chip_init` (CR=0, then ICH_RESETREGS, on the
   `bdbars[]` engines; RR polled clear within 100 ms) and then proves RPBM/RR
   clear and DCH set. ALi is not reset there (its admission keeps the full
-  idle proof).
+  idle proof). Engines that already read halted get no write (review
+  rv-vmac97: upstream resets only after the AC-link reset); a running
+  engine is refused before any write.
 - `native.c`: runs it after the PCI command write that keeps BME off and
   before `audioroute_probe`; logs `[audio] audioroute channel_reset ...` and,
   on any failure, `[audio] audioroute probe failed ... step=... detail=...`.

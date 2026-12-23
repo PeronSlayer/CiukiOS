@@ -568,7 +568,11 @@ static void probe_record(struct audioroute_native *n,const char *step,const char
 {
     struct audio_dma_device *d=n->owner;struct audioroute_context *c=&n->context;
     const char *text=c->failure?c->failure:"";
-    int length=0;while(length<48 && text[length] && text[length]!='\n')length++;
+    /* audioroute_error keeps only the dev_err format: cut it before its first
+     * conversion so no literal "%x" reaches the serial. */
+    int length=0;while(length<48 && text[length] && text[length]!='\n' && text[length]!='%')length++;
+    while(length && (text[length-1]==' ' || text[length-1]=='[' || text[length-1]=='(' || text[length-1]=='=' ||
+                     text[length-1]==':'))length--;
     char state[96]="";
     if(c->regions_owned && n->via) {
         ksnprintf(state,sizeof(state)," sgd=%02x,%02x,%02x",audio_hw_read(d,0,1)&255,
@@ -640,8 +644,7 @@ static int prepare(struct audio_dma_device *d)
     if(!e && !n->via) {
         struct audioroute_reset reset;
         step="channel_reset";audioroute_active=c;e=audioroute_intel_reset(c,&reset);audioroute_active=0;
-        if(!reset.channels)klog("[audio] audioroute channel_reset controller=%04x:%04x channels=0 result=skipped",
-            d->pci.vendor,d->pci.device);
+        if(!reset.unhalted && !e) {} /* nothing written: no record */
         else if(!e)klog("[audio] audioroute channel_reset controller=%04x:%04x channels=%u unhalted=%02x result=halted",
             d->pci.vendor,d->pci.device,reset.channels,reset.unhalted);
         else klog("[audio] audioroute channel_reset controller=%04x:%04x channels=%u unhalted=%02x result=failed error=%d port=%02x cr=%02x sr=%04x",

@@ -139,8 +139,16 @@ int audioroute_intel_reset(struct audioroute_context *c,struct audioroute_reset 
         if(status==65535 || control==255 || status==UINT32_MAX || control==UINT32_MAX) {
             r->port=ports[i];r->cr=control;r->sr=status;return -EIO;
         }
-        if(!(status&ICH_DCH))r->unhalted|=1u<<i;
+        /* A running engine is never reset here: admission refuses RPBM, but
+         * it skips the engine check when I/O decode was off (review rv-vmac97). */
+        if(control&ICH_STARTBM) {r->port=ports[i];r->cr=control;r->sr=status;return -EBUSY;}
+        if(!(status&ICH_DCH) || (control&ICH_RESETREGS))r->unhalted|=1u<<i;
     }
+    /* Engines already halted (the x_SR default 0001h on real ICH hardware and
+     * QEMU) get no write: Linux, FreeBSD ich_init and the legacy ac97.c issue
+     * RR only after the AC-link reset, which on resume follows S3's Cold
+     * Reset#. Only engines not proven halted (VirtualBox) are reset here. */
+    if(!r->unhalted)return c->error?c->error:0;
     for(unsigned i=0;i<count;i++)audioroute_iowrite((void *)(base+ports[i]+ICH_REG_OFF_CR),0,1);
     for(unsigned i=0;i<count;i++)audioroute_iowrite((void *)(base+ports[i]+ICH_REG_OFF_CR),ICH_RESETREGS,1);
     for(unsigned retry=0;;retry++) {

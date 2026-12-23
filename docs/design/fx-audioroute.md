@@ -373,10 +373,22 @@ Diagnostics: one record before the `[audio]` summary names the failing step:
 plus GLOB_CNT/GLOB_STA and three engines' CR/SR (ALi SCR/ISR; VIA SGD status).
 The probe milestone follows `__snd_intel8x0_probe`/`__snd_via82xx_probe`:
 bind, card, pci_enable, controller (init, up to request_irq), codec, pcm,
-register. Each Intel-layout probe also logs
-`[audio] audioroute channel_reset controller=... channels=N unhalted=MM result=halted|failed|skipped`,
-where `unhalted` is the mask of engines without DCH before the reset
-(VirtualBox power-on: `07`).
+register. The upstream text is cut before its first `%` conversion
+(`audioroute_error` keeps only the dev_err format). An Intel-layout probe that
+reset an engine, or failed the reset, also logs
+`[audio] audioroute channel_reset controller=... channels=N unhalted=MM result=halted|failed`,
+where `unhalted` is the mask of engines without DCH (or with RR set) before the
+reset (VirtualBox power-on: `07`).
+
+Review rv-vmac97 (2026-12-23): engines that already read halted (DCH set,
+RPBM and RR clear: the 82801AA x_SR default 0001h on real ICH hardware, and
+QEMU) get no write and no record. Linux `snd_intel8x0_chip_init`, FreeBSD
+`ich_init` and the legacy `ac97.c` (`ac97_controller_reset` before
+`channel_reset`) issue RR only after the AC-link reset; on resume the ICH has
+left S3 with Cold Reset# asserted (datasheet 290655-003 13.2.8), so no RR is
+sent before the link is up unless an engine is unhalted. A running engine
+(RPBM set) is refused with `-EBUSY` before any write, also when the admission
+skipped its engine check because I/O decode was off.
 
 Host tests: `tests/host/audio/audioroute_backend_test.inc`
 `test_audioroute_vbox_ac97` with the DevIchAc97 register semantics in
