@@ -70,9 +70,12 @@ until the command finishes; an early-ending program may leave a Finished window 
 can be read. Game inclusion does not guarantee every sound, gameplay or LAN
 path. Win32/OpenGL, NetSurf and hardware compatibility remain incomplete.
 
-**Collect logs for CiukiOS** (Programs > Accessories > System Tools; also the
-Hardware Report window, Help's Help menu and the Collect logs button of a
-program error or a failed shut down) saves one file, `CIUKILOG.ZIP`, for a
+**Collect logs for CiukiOS** (Start > Programs > Accessories > System Tools >
+Collect logs for CiukiOS; in Italian Start > Programmi > Accessori > Utilità di
+sistema > Raccogli i registri per CiukiOS; the **Collect logs for CiukiOS...**
+button of the Hardware Report window opens the same collector, as do Help's
+Help menu and the Collect logs button of a program error or a failed shut
+down) saves one file, `CIUKILOG.ZIP`, for a
 problem report: the hardware report, the build identity, the boot logs of
 this boot, the previous one and the last one that did not end normally, the
 black box, crash, hang and startup records, the last self-test report and the

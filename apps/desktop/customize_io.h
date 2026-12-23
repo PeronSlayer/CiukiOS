@@ -291,6 +291,7 @@ static inline void sh_item_icon(struct sh_folder_item *e,int is_dir,size_t len)
                 char tool[24];
                 if (!strcmp(program,"dosbox") && r->arguments[0]) sh_object_set(e->icon,"menu:","game");   /* a bundled DOS game */
                 else if (native && !strcmp(program,"files") && du_icon_disk_tool(r->arguments,tool,sizeof(tool))) strcpy(e->icon,tool);   /* fx-iconaudit */
+                else if (native && du_icon_collect_logs(t,r->arguments)) strcpy(e->icon,du_icon_collect_logs(t,r->arguments));   /* fx-startcollect */
                 else if (k) sh_object_set(e->icon,"program:",program);
             } else sh_object_ext(e->icon,base);
         }

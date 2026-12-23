@@ -533,6 +533,9 @@ static unsigned areatest_spawns __attribute__((unused));   /* read only by the n
 static int areatest_argc __attribute__((unused));
 static char areatest_argv[8][256];
 static const char *icon_spawn_path;
+/* fx-startcollect: the argv of the last /Programs/hwreport spawn, as execve receives it. */
+static unsigned hwreport_spawns __attribute__((unused));
+static char hwreport_argv[4][64] __attribute__((unused));
 ciuki_pid_t ciuki_spawn_cwd(const char *path,char *const argv[],char *const env[],
                           const struct ciuki_spawn_fd *maps,uint32_t count,uint32_t flags,const char *cwd);
 ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],
@@ -634,6 +637,12 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],
     }
     else if (!strcmp(path,"/Programs/diskmgmt")) {
         assert(!strcmp(argv[0],"diskmgmt") && !strcmp(argv[1],"--channel-fd=3") && !argv[2] && count==1);
+    }
+    else if (!strcmp(path,"/Programs/hwreport")) {   /* fx-startcollect: Hardware Report or Collect logs for CiukiOS */
+        assert(!strcmp(argv[0],"hwreport") && !strcmp(argv[1],"--channel-fd=3") && count==1);
+        memset(hwreport_argv,0,sizeof(hwreport_argv));
+        for (unsigned i=0;argv[i];i++) { assert(i<4 && strlen(argv[i])<sizeof(hwreport_argv[i])); strcpy(hwreport_argv[i],argv[i]); }
+        hwreport_spawns++;
     }
     else if (!strcmp(path,"/Programs/areatest") || !strcmp(path,"/Programs/terminal")) {
         /* atfix: record the child's argv exactly as execve would receive it
@@ -1598,8 +1607,56 @@ static void test_hwreport_menu(void)
     assert(collect==row+1 && d.sh.menus[0].items[collect].action==SH_ACT_COLLECT_LOGS);
     desk_menu_close(&d); desk_menu_open(&d,SH_MENU_DEVELOPER,0,0);
     assert(item_at(&d.sh.menus[0],"Hardware Report")<0);
-    desk_menu_close(&d); desk_render_release(&d); fake_reset();
+    desk_menu_close(&d);
+    /* fx-startcollect: the built-in row starts /Programs/hwreport --collect ... */
+    d.launch=launch_program; d.terminate=fake_terminate; d.authority_fd=-1;
+    desk_menu_open(&d,SH_MENU_SYSTEM_TOOLS,0,0);
+    for (unsigned n=0;d.sh.menus[0].hot!=collect && n<64;n++) key(&d,DU_KEY_DOWN);
+    assert(d.sh.menus[0].hot==collect);
+    unsigned spawns=hwreport_spawns; key(&d,DU_KEY_ENTER);
+    assert(hwreport_spawns==spawns+1 && !d.sh.levels);
+    char builtin_argv[4][64]; memcpy(builtin_argv,hwreport_argv,sizeof(builtin_argv));
+    assert(!strcmp(builtin_argv[2],"--collect") && !builtin_argv[3][0]);
+    drop_all(&d);
+    /* ... and so does the shortcut the first logon seeds for it in the folder-based Start menu (native_seeded:
+     * the All Users Programs folder, start_layout.h sh_layout_seed): its System Tools row, read and opened by the
+     * shell's own record path (desk_shell_open_record), starts the same program with the same argv. */
+    char root[CFG_PATH_MAX],start[CFG_PATH_MAX],programs[CFG_PATH_MAX];
+    const char *tmp=getenv("TMPDIR"); assert(tmp && strlen(tmp)+32<sizeof(root));
+    snprintf(root,sizeof(root),"%s/startcollect-XXXXXX",tmp); assert(mkdtemp(root));
+    assert(!sh_join(start,sizeof(start),root,"Start Menu") && !sh_join(programs,sizeof(programs),start,"Programs"));
+    assert(d.program_count==1 && !strcmp(d.programs[0].path,"/Programs/hwreport"));
+    assert(!sh_layout_seed(programs,d.programs,d.program_count));
+    struct sh_folder_snapshot *s=calloc(1,sizeof(*s)); assert(s);
+    s->native_seeded=1; s->folders_count=SH_ROOTS;
+    strcpy(s->folders[SH_ROOT_START],start); strcpy(s->folders[SH_ROOT_PROGRAMS],programs);
+    for (unsigned k=0;k<s->folders_count;k++) sh_folder_scan(s,k);
+    assert(!s->truncated); d.sh.custom=s;
+    const char *const path_labels[]={"Accessories","System Tools"};
+    int kind=SH_MENU_PROGRAMS;
+    for (unsigned k=0;k<2;k++) {
+        desk_menu_open(&d,kind,0,0);
+        row=item_at(&d.sh.menus[0],path_labels[k]);
+        assert(row>=0 && d.sh.menus[0].items[row].action==SH_ACT_SUBMENU);
+        kind=d.sh.menus[0].items[row].arg; desk_menu_close(&d);
+    }
+    desk_menu_open(&d,kind,0,0);
+    assert(item_at(&d.sh.menus[0],"Hardware Report")>=0);
+    collect=item_at(&d.sh.menus[0],"Collect logs for CiukiOS");
+    assert(collect>=0 && d.sh.menus[0].items[collect].action==SH_ACT_SHELL_ITEM);
+    assert(!strcmp(d.sh.menus[0].items[collect].icon,"document-save-as"));   /* its own picture, not Hardware Report's */
+    int entry=d.sh.menus[0].items[collect].arg; desk_menu_close(&d);
+    assert(entry>=0 && (unsigned)entry<s->count);
+    struct desk_launch_record *link=calloc(1,sizeof(*link)); assert(link);
+    assert(!sh_shortcut_read(s->entries[entry].path,link));
+    assert(!strcmp(link->target,"/Programs/hwreport") && !strcmp(link->arguments,"--collect") && !link->directory[0]);
+    spawns=hwreport_spawns;
+    assert(desk_shell_open_record(&d,link,0)>0 && hwreport_spawns==spawns+1);
+    assert(!memcmp(builtin_argv,hwreport_argv,sizeof(builtin_argv)));
+    free(link); d.sh.custom=NULL; free(s);
+    drop_all(&d); desk_render_release(&d); fake_reset();
     puts("PASS Hardware Report: Programs > System Tools, graphical grant, identity icon and file exclusion; Collect logs for CiukiOS beside it");
+    puts("PASS fx-startcollect seeded Start menu: System Tools > Collect logs for CiukiOS starts hwreport --collect, the built-in row's argv");
 }
 __attribute__((noinline)) static void test_netsurf_record(void)
 {

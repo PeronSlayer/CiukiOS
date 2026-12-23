@@ -163,6 +163,12 @@ enum sh_action { SH_ACT_NONE, SH_ACT_SUBMENU, SH_ACT_LAUNCH, SH_ACT_ABOUT, SH_AC
                  SH_ACT_COLLECT_LOGS /* fx-testerlogs: System Tools > Collect logs for CiukiOS */,
                  SH_ACT_PCCARD_STOP /* fx-cardbus: Stop the card in socket arg */, SH_ACT_ACTIONS_END };
 _Static_assert(SH_ACT_ACTIONS_END <= 256, "sh_item.action is a byte");
+/* fx-startcollect: what SH_ACT_COLLECT_LOGS starts (fx-testerlogs), and the shortcut the Start menu seed writes
+ * for it beside Hardware Report (start_layout.h sh_layout_collect): stored under the English label, shown
+ * translated by the Start menu (shell.c seeded_label) as the other seeded shortcuts. */
+#define SH_COLLECT_LOGS_LABEL N_("Collect logs for CiukiOS")
+#define SH_COLLECT_LOGS_PROGRAM "hwreport"
+#define SH_COLLECT_LOGS_ARGUMENT "--collect"
 #define SH_ITEM_SEPARATOR 1u
 #define SH_ITEM_DISABLED 2u
 #define SH_ITEM_DEFAULT 4u

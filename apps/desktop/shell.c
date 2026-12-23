@@ -853,6 +853,7 @@ static const char *seeded_label(const char *label)
         if (programs[k].group && !strcmp(label,programs[k].label)) return _(programs[k].label);
     for (unsigned k=0;k<FM_DISK_TOOL_COUNT;k++)
         if (!strcmp(label,fm_disk_tools[k].label)) return D_("files",fm_disk_tools[k].label);
+    if (!strcmp(label,SH_COLLECT_LOGS_LABEL)) return _(SH_COLLECT_LOGS_LABEL);   /* fx-startcollect */
     return label;
 }
 static void custom_folder_items(struct desktop *d,struct sh_menu *m,int folder)

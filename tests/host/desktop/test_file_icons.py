@@ -436,6 +436,7 @@ class FileIconTests(unittest.TestCase):
             'Q3Ademo/noicon.exe': fx.pe([]),
             'GAMES/DOOM/DOOM.COM': b'\xb4\x4c\xcd\x21',
             'Programs/calc': b'\x7fELF native calc fixture',
+            'Programs/hwreport': b'\x7fELF native hwreport fixture',
             'Programs/unknown-native': b'\x7fELF native fixture without a Start menu mapping',
             'Q3Ademo/readme.txt': b'readme',
             'Windows/Start Menu/Programs/Quake 3 Arena Demo/quake3.lnk': fx.ciuki_link('Quake III', 'C:\\Q3Ademo\\quake3.exe'),
@@ -445,6 +446,12 @@ class FileIconTests(unittest.TestCase):
             'Documents/Desktop/Games.lnk': fx.ciuki_link('Games', '/Games'),
             'Documents/Desktop/Calculator.lnk': fx.ciuki_link('Calculator', '/Programs/calc'),
             'Documents/Desktop/Doom.lnk': fx.ciuki_link('Doom', '/Programs/dosbox', arguments='doom'),
+            # fx-startcollect: the seeded System Tools shortcut, a plain Hardware Report one and another argument.
+            'Windows/Start Menu/Programs/Accessories/System Tools/Collect logs for CiukiOS.lnk':
+                fx.ciuki_link('Collect logs for CiukiOS', '/Programs/hwreport', arguments='--collect'),
+            'Windows/Start Menu/Programs/Accessories/System Tools/Hardware Report.lnk':
+                fx.ciuki_link('Hardware Report', '/Programs/hwreport'),
+            'Documents/Desktop/Rescue report.lnk': fx.ciuki_link('Rescue report', '/Programs/hwreport', arguments='--rescue'),
             'Documents/Desktop/chain.lnk': fx.ciuki_link('Chain', 'C:\\Documents\\Desktop\\Half-Life.lnk'),
             'SIERRA/Half-Life/hl.exe': fx.pe([(101, other)]),
             'GAMES/DOOM/DOOM.EXE': fx.dos_exe(),
@@ -497,6 +504,10 @@ class FileIconTests(unittest.TestCase):
             check('/Documents/Desktop/Games.lnk', 0, 'type:folder')
             check('/Documents/Desktop/Calculator.lnk', 0, 'program:calc')
             check('/Documents/Desktop/Doom.lnk', 0, 'menu:game')
+            tools = '/Windows/Start Menu/Programs/Accessories/System Tools/'
+            check(tools + 'Collect logs for CiukiOS.lnk', 0, 'tool:collect-logs')    # fx-startcollect
+            check(tools + 'Hardware Report.lnk', 0, 'program:hwreport')
+            check('/Documents/Desktop/Rescue report.lnk', 0, 'program:hwreport')
             check('/GAMES/DOOM/doom.pif', 1, 'type:executable', red32, '/GAMES/DOOM/DOOM.ICO')
             check('/GAMES/DOOM/plain.pif', 1, 'type:executable', file='/GAMES/DOOM/DOOM.EXE')   # DOS: no icon
             r = parse(self.run_tool('resolve', '/GAMES/DOOM/plain.pif', -1, 32, env=env))

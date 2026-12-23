@@ -38,6 +38,11 @@ static inline int desk_welcome_argument(const char *program, const char *argumen
 {
     return program && argument && ((!strcmp(program, "schedtask") && !strcmp(argument, "--maintenance")) ||
                                    /* fx-updatedist: the Automatic Updates notification's Install and Download */
-                                   (!strcmp(program, "update") && !strcmp(argument, "--page=install")));
+                                   (!strcmp(program, "update") && !strcmp(argument, "--page=install")) ||
+                                   /* fx-startcollect: Collect logs for CiukiOS (fx-testerlogs): System Tools, the
+                                    * program-fault and shut-down dialogs, Help and the Hardware Report button
+                                    * (client.c collect_logs) start hwreport with it; without this the Hardware
+                                    * Report window opened instead (the seeded shortcut's argv was forwarded). */
+                                   (!strcmp(program, "hwreport") && !strcmp(argument, "--collect")));
 }
 #endif
