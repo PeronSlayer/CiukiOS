@@ -87,7 +87,7 @@
         "iso_sha256"
       ],
       "required": true,
-      "description": "Every case passes, or is a non-blocking pending case whose named host tests passed in the host-sweep record of the same source commit and whose other named gates (t23-standby-resume, h06-fork) have PASS records (fx-secusers2)."
+      "description": "Every case passes, or is a non-blocking pending case whose named host tests passed in the host-sweep record of the same source commit and whose other named gates (h06-fork) have PASS records (fx-secusers2)."
     },
     {
       "id": "t23-standby-resume",
@@ -97,8 +97,8 @@
         "disk_sha256",
         "iso_sha256"
       ],
-      "required": true,
-      "description": "sec-users su-10-resume counts only with this record: qemu-t23 has no qualified standby provider (contract SU-10). Run the canonical Setup ISO installation or the canonical disk; note the machine identity and the serial/boot-log lines of the suspend, the resume and the lock."
+      "required": false,
+      "description": "Optional for 1.0.0-beta.1 (owner decision 2026-12-23). The SU-10 standby/resume record on physical hardware: qemu-t23 has no qualified standby provider (contract SU-10), so sec-users su-10-resume counts through its host tests. Run the canonical Setup ISO installation or the canonical disk; note the machine identity and the serial/boot-log lines of the suspend, the resume and the lock."
     },
     {
       "id": "h06-fork",
@@ -405,8 +405,8 @@
         "disk_sha256",
         "iso_sha256"
       ],
-      "required": true,
-      "description": "Record machine/BIOS identity, serial/disk logs, unattended self-test and installed cold boots; use different early and late PCs."
+      "required": false,
+      "description": "Optional for 1.0.0-beta.1 (owner decision 2026-12-23); physical-machine evidence also comes from the beta testers' reports. Record machine/BIOS identity, serial/disk logs, unattended self-test and installed cold boots; use different early and late PCs."
     },
     {
       "id": "physical-late-bios",
@@ -416,8 +416,8 @@
         "disk_sha256",
         "iso_sha256"
       ],
-      "required": true,
-      "description": "Record machine/BIOS identity, serial/disk logs, unattended self-test and installed cold boots; use different early and late PCs."
+      "required": false,
+      "description": "Optional for 1.0.0-beta.1 (owner decision 2026-12-23); physical-machine evidence also comes from the beta testers' reports. Record machine/BIOS identity, serial/disk logs, unattended self-test and installed cold boots; use different early and late PCs."
     }
   ]
 }

@@ -2123,7 +2123,7 @@ and matches every awaited pattern to the record its source writes; no QEMU resul
 | su-03-refusal | SU-03, A2-1 generic refusal | wired |
 | su-04-roles | SU-04..08, R1 SU-05/08 installer store and DLL, A1-9 machine libreg | wired; 256 roots, second volume, USB, HKCU/GetUserName and installer runs as a Standard user stay host (H02, H07, H11, H08) |
 | su-09-lock | SU-09, A2-2 | wired; DOS/Win32 full-screen dismissal stays host (H09) |
-| su-10-resume | SU-10 | pending: no qualified virtual standby provider (H12; release gate also needs the `t23-standby-resume` record) |
+| su-10-resume | SU-10 | pending: no qualified virtual standby provider (H12; the physical standby/resume record `t23-standby-resume` is an optional release gate for 1.0.0-beta.1, owner decision 2026-12-23) |
 | su-11-logoff | SU-11 | wired; Win32/DOS teardown stays host (H09/H10) |
 | su-12-recovery | SU-12, M-Q1/M-Q2 | wired; Setup CD repair stays host (H08) |
 | su-13-crash | SU-13 (power cut during a creation) | wired; service kill, stale v1 lock and per-stage cuts stay host (H02/H03/H08) |
