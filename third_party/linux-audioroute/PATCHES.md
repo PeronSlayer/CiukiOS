@@ -98,3 +98,20 @@ integration work; the host model is not a replacement for those services.
 
 Round 4 supersedes the preceding phase's statement that native selection was
 unfinished. No preserved upstream input, archive or firmware byte was changed.
+
+## VirtualBox engine reset (fx-vmac97)
+
+- `intel8x0.c` wrapper: `audioroute_intel_reset` copies the channel part of
+  v6.12 `snd_intel8x0_chip_init` (CR=0, then ICH_RESETREGS, on the
+  `bdbars[]` engines; RR polled clear within 100 ms) and then proves RPBM/RR
+  clear and DCH set. ALi is not reset there (its admission keeps the full
+  idle proof).
+- `native.c`: runs it after the PCI command write that keeps BME off and
+  before `audioroute_probe`; logs `[audio] audioroute channel_reset ...` and,
+  on any failure, `[audio] audioroute probe failed ... step=... detail=...`.
+- `ac97.c`: the admission refuses RPBM set instead of requiring DCH on
+  Intel-layout engines; each refusal names its check.
+
+Preserved/generated upstream source bytes and the six substitutions are
+unchanged; upstream chip_init still performs its own CR=0/RR after BME.
+See `docs/design/fx-audioroute.md` for the sources.

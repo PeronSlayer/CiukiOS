@@ -545,6 +545,46 @@ int audioroute_native_release(struct audio_dma_device *d)
     }
     return e;
 }
+/* fx-vmac97: how far the whole-source probe got, from the state the compat
+ * services keep (Linux v6.12 __snd_intel8x0_probe/__snd_via82xx_probe order:
+ * card, snd_intel8x0_init/snd_via82xx_create (PCI enable, regions, BME,
+ * chip_init, request_irq), mixer, pcm, snd_card_register). */
+static const char *probe_milestone(struct audioroute_native *n)
+{
+    struct audioroute_context *c=&n->context;
+    if(!c->pci.dev.context)return "bind";
+    if(!c->card.private_data)return "card";
+    if(!c->enabled)return "pci_enable";
+    if(!c->interrupt)return "controller";
+    if(!(n->via ? audioroute_via_codec(c) : audioroute_intel_codec(c)))return "codec";
+    if(!c->pcm[0])return "pcm";
+    return c->registered ? "after_register" : "register";
+}
+/* One record before the [audio] summary, whose reason stays
+ * audioroute_probe_failed: the failing step, its detail, the first upstream
+ * dev_err text and the controller state read through the owned window.
+ * Bounded by klog's 256-byte line. */
+static void probe_record(struct audioroute_native *n,const char *step,const char *detail,int e)
+{
+    struct audio_dma_device *d=n->owner;struct audioroute_context *c=&n->context;
+    const char *text=c->failure?c->failure:"";
+    int length=0;while(length<48 && text[length] && text[length]!='\n')length++;
+    char state[96]="";
+    if(c->regions_owned && n->via) {
+        ksnprintf(state,sizeof(state)," sgd=%02x,%02x,%02x",audio_hw_read(d,0,1)&255,
+            audio_hw_read(d,0x10,1)&255,audio_hw_read(d,0x20,1)&255);
+    } else if(c->regions_owned) {
+        bool ali=d->pci.vendor==0x10b9;
+        unsigned first=ali?0x40:0,sr=ali?6:d->pci.vendor==0x1039?8:6,width=ali?1:2,mask=ali?255:65535;
+        ksnprintf(state,sizeof(state)," %s=%08x %s=%08x cr=%02x,%02x,%02x sr=%04x,%04x,%04x",
+            ali?"scr":"cnt",audio_hw_read(d,ali?0:0x2c,4),ali?"isr":"sta",audio_hw_read(d,ali?0x18:0x30,4),
+            audio_hw_read(d,first+11,1)&255,audio_hw_read(d,first+0x1b,1)&255,audio_hw_read(d,first+0x2b,1)&255,
+            audio_hw_read(d,first+sr,width)&mask,audio_hw_read(d,first+0x10+sr,width)&mask,
+            audio_hw_read(d,first+0x20+sr,width)&mask);
+    }
+    klog("[audio] audioroute probe failed controller=%04x:%04x step=%s detail=%s error=%d upstream=\"%.*s\"%s",
+        d->pci.vendor,d->pci.device,step,detail&&detail[0]?detail:"-",e,length,text,state);
+}
 /* Production primary/auxiliary selection calls this only after the backend
  * has claimed its BARs, IRQ and payload, and pinned the payload lease. */
 static int prepare(struct audio_dma_device *d)
@@ -572,26 +612,47 @@ static int prepare(struct audio_dma_device *d)
         .dma_alloc=alloc_dma,.dma_free=free_dma,.quiesce=quiesce,.restore=restore,.codec_save=save_codec,.tune=tune};
     d->voice_restore=audioroute_native_release;
     enter(n);audioroute_active=0;
+    const char *step="enable",*detail=0;
     int e=enable(n);
-    if(!e)c->regions_owned=true;
+    if(!e) {c->regions_owned=true;step="admit";}
     if(!e && n->via) {
-        if(!audio_pci_routed(&d->io,&d->pci))e=-ENODEV;
+        if(!audio_pci_routed(&d->io,&d->pci)) {e=-ENODEV;detail="admit_route";}
         for(unsigned i=0;!e && i<pci_count();i++) {
             const struct pci_func *peer=pci_get(i);
-            if(peer->vendor==d->pci.vendor && peer->class_code==7 && peer->subclass==3 && (peer->command&5))e=-EBUSY;
+            if(peer->vendor==d->pci.vendor && peer->class_code==7 && peer->subclass==3 && (peer->command&5)) {
+                e=-EBUSY;detail="admit_mc97_peer";
+            }
         }
-        if(!(d->command&1))e=-ENODEV;
+        if(!(d->command&1)) {e=-ENODEV;detail="admit_decode_off";}
         unsigned count=d->kind==AUDIO_VIA686?3:8;
         for(unsigned i=0;!e && i<count;i++)if(i!=5) {
             u32 status=audio_hw_read(d,i*16,1);
-            if(status==255 || (status&0x80))e=-EBUSY;
+            if(status==255 || (status&0x80)) {e=-EBUSY;detail=status==255?"admit_engine_unreadable":"admit_engine_active";}
         }
-    } else if(!e)e=ac97_platform_admit(d);
-    if(!e)e=config_write(n,&c->pci,4,(d->command|1u)&~4u,2);
-    if(!e && d->pci.vendor==0x8086 && d->pci.device==0x7195) {
-        e=vmm_dma_uncached(d->phys,d->dma_pages,true);if(!e)n->payload_uncached=true;
+    } else if(!e) {
+        const char *previous=d->reason;
+        d->reason=0;e=ac97_platform_admit(d);if(e)detail=d->reason;
+        d->reason=previous;
     }
-    if(!e)e=audioroute_probe(c,n->via);
+    if(!e) {step="pci_command";e=config_write(n,&c->pci,4,(d->command|1u)&~4u,2);}
+    /* fx-vmac97: Linux v6.12 snd_intel8x0_chip_init's CR=0/RR channel reset,
+     * with BME still off, then the halted proof, before the probe sets BME. */
+    if(!e && !n->via) {
+        struct audioroute_reset reset;
+        step="channel_reset";audioroute_active=c;e=audioroute_intel_reset(c,&reset);audioroute_active=0;
+        if(!reset.channels)klog("[audio] audioroute channel_reset controller=%04x:%04x channels=0 result=skipped",
+            d->pci.vendor,d->pci.device);
+        else if(!e)klog("[audio] audioroute channel_reset controller=%04x:%04x channels=%u unhalted=%02x result=halted",
+            d->pci.vendor,d->pci.device,reset.channels,reset.unhalted);
+        else klog("[audio] audioroute channel_reset controller=%04x:%04x channels=%u unhalted=%02x result=failed error=%d port=%02x cr=%02x sr=%04x",
+            d->pci.vendor,d->pci.device,reset.channels,reset.unhalted,e,reset.port,reset.cr&255,reset.sr&65535);
+        if(e)detail=e==-EBUSY?"engine_not_halted":e==-ETIMEDOUT?"reset_pending":e==-EIO?"engine_unreadable":"reset_access";
+    }
+    if(!e && d->pci.vendor==0x8086 && d->pci.device==0x7195) {
+        step="uncached";e=vmm_dma_uncached(d->phys,d->dma_pages,true);if(!e)n->payload_uncached=true;
+    }
+    if(!e) {step="probe";e=audioroute_probe(c,n->via);if(e)detail=probe_milestone(n);}
+    if(e)probe_record(n,step,detail,e);
     leave();
     if(e) {d->reason="audioroute_probe_failed";return e;}
     d->voice_codec_read=codec_read;d->voice_codec_write=codec_write;

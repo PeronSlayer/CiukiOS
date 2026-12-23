@@ -65,6 +65,14 @@ int audioroute_intel_stopped(struct audioroute_context *,unsigned);
 int audioroute_via_stopped(struct audioroute_context *,unsigned);
 int audioroute_intel_quiesce(struct audioroute_context *);
 int audioroute_via_quiesce(struct audioroute_context *);
+/* fx-vmac97: Linux snd_intel8x0_chip_init's CR=0/RR channel sequence, run by
+ * the native owner with BME off before the probe, then the halted proof.
+ * The report keeps the pre-reset DCH-clear mask and the failing engine. */
+struct audioroute_reset {
+    unsigned channels,unhalted,port;
+    u32 cr,sr;
+};
+int audioroute_intel_reset(struct audioroute_context *,struct audioroute_reset *);
 void audioroute_intel_inhibit(struct audioroute_context *);
 void audioroute_via_inhibit(struct audioroute_context *);
 extern const struct audio_dma_ops audioroute_native_ops;

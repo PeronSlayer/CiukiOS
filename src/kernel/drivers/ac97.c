@@ -884,20 +884,51 @@ int ac97_platform_resources(struct audio_dma_device *native)
     native->audioroute_nam=d.nam;native->audioroute_nam_bytes=d.nam_bytes;
     return 0;
 }
+/* fx-vmac97: the engine condition of the whole-source admission. A set RPBM
+ * is a running engine: never taken over (unchanged). An Intel-layout engine
+ * with RPBM clear is admitted with or without DCH, because the owner's next
+ * step (audioroute_intel_reset, before audioroute_probe) is the Linux v6.12
+ * snd_intel8x0_chip_init channel sequence, CR=0 then RR, done with PCI bus
+ * mastering still off, and it must leave every engine halted (RPBM and RR
+ * clear, DCH set) before BME is ever set. So the halted proof moves after
+ * the reset instead of being dropped. RR needs only RPBM clear (82801AA
+ * datasheet 290655-003, 12.2.7); the PRM's "DCH before RR" (298028-001,
+ * 2.2.4) guards a transfer in flight, which cannot exist with BME off.
+ * VirtualBox 7.2 DevIchAc97 reports x_SR=0000h from power-on until the first
+ * RR (its reset never sets DCH; Intel's default is 0001h, 12.2.4). ALi keeps
+ * the complete idle proof: that reset does not cover its engines. */
+static const char *engine_refusal(struct ac97_device *d)
+{
+    if (d->ali) return controller_idle(d) ? 0 : "admit_engine_active";
+    unsigned offsets[11], count=controller_channels(d,offsets);
+    for (unsigned pass=0;pass<2;pass++) for (unsigned i=0;i<count;i++) {
+        unsigned cr=raw_rd(d,offsets[i]+11,1);
+        unsigned sr=raw_rd(d,offsets[i]+(d->sis ? 8 : 6),2);
+        if (cr==255 || sr==65535u) return "admit_engine_unreadable";
+        if (cr & 1) return "admit_engine_running";
+    }
+    return 0;
+}
+/* Each refusal names its check in native->reason; the owner's probe record
+ * prints it before overwriting the reason (fx-vmac97). */
 int ac97_platform_admit(struct audio_dma_device *native)
 {
     struct ac97_device d={.io=native->io,.pci=native->pci};
     const struct pci_func *p=&d.pci;
-    if(!supported(p) || !controller_layout(&d,g_boot.flags))return -ENODEV;
-    if(native->base!=d.nabm || native->bytes!=d.nabm_bytes)return -EINVAL;
-    if(!(p->command&1) && (p->command&4))return -EBUSY;
-    if(!(chipset_routes(p) && routed_io(&d.io,p,false)) && !audio_pci_routed(&d.io,p))return -ENODEV;
+    if(!supported(p) || !controller_layout(&d,g_boot.flags)) {native->reason="admit_layout";return -ENODEV;}
+    if(native->base!=d.nabm || native->bytes!=d.nabm_bytes) {native->reason="admit_window";return -EINVAL;}
+    if(!(p->command&1) && (p->command&4)) {native->reason="admit_bme_without_decode";return -EBUSY;}
+    if(!(chipset_routes(p) && routed_io(&d.io,p,false)) && !audio_pci_routed(&d.io,p)) {native->reason="admit_route";return -ENODEV;}
     for(unsigned i=0;i<pci_count();i++) {
         const struct pci_func *peer=pci_get(i);
         if(peer->vendor==p->vendor && peer->class_code==7 && peer->subclass==3 &&
-           ((peer->bus==p->bus && peer->dev==p->dev && peer->fn==p->fn+1u) ? !modem_idle(&d,peer) : !!(peer->command&5)))return -EBUSY;
+           ((peer->bus==p->bus && peer->dev==p->dev && peer->fn==p->fn+1u) ? !modem_idle(&d,peer) : !!(peer->command&5))) {
+            native->reason="admit_aclink_peer";return -EBUSY;
+        }
     }
-    return (p->command&1) && !controller_idle(&d) ? -EBUSY : 0;
+    const char *engine=(p->command&1) ? engine_refusal(&d) : 0;
+    if(engine) {native->reason=engine;return -EBUSY;}
+    return 0;
 }
 static bool failed_codec_stop(struct ac97_device *d)
 {

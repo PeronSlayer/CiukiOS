@@ -96,6 +96,8 @@ static unsigned backend_failure_logs;
 static char backend_failure_record[256];
 static unsigned analog_warning_logs, response_warning_logs;
 static unsigned cold_reset_logs, qemu_reset_logs;
+/* fx-vmac97: the whole-source owner's probe-step and channel-reset records. */
+static char audioroute_probe_record[256], audioroute_reset_record[256];
 static bool slow_playback_log;
 static bool serial_is_buffered;
 void klog(const char *fmt, ...)
@@ -117,6 +119,8 @@ void klog(const char *fmt, ...)
     if(strstr(audio_log,"result=analog_warning_accepted"))response_warning_logs++;
     if(strstr(audio_log,"reset=cold "))cold_reset_logs++;
     if(strstr(audio_log,"reset=qemu_model "))qemu_reset_logs++;
+    if(!strncmp(audio_log,"[audio] audioroute probe ",25))strcpy(audioroute_probe_record,audio_log);
+    if(!strncmp(audio_log,"[audio] audioroute channel_reset ",33))strcpy(audioroute_reset_record,audio_log);
 }
 void klog_periodic(const char *fmt, ...)
 {
@@ -2162,7 +2166,7 @@ int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
     setvbuf(stdout,NULL,_IOLBF,0);
     CHECK(argc==3);ram=aligned_alloc(16384,HOST_PAGES*PAGE_SIZE);CHECK(ram);memset(ram,0,HOST_PAGES*PAGE_SIZE);
     controller.state=T_RUNNING;g_current=&controller;proc_init();
-    if(getenv("CIUKI_AUDIOROUTE_ONLY")) {test_audioroute_backend();test_audioroute_ich_backend();test_audioroute_ich_irq();printf("Audioroute backend: %u checks PASS\n",checks);free(ram);return 0;}
+    if(getenv("CIUKI_AUDIOROUTE_ONLY")) {test_audioroute_backend();test_audioroute_ich_backend();test_audioroute_ich_irq();test_audioroute_vbox_ac97();printf("Audioroute backend: %u checks PASS\n",checks);free(ram);return 0;}
     if(getenv("CIUKI_AC97_ONLY")) { test_ac97_qualification(); printf("AC97 qualification: %u checks PASS\n",checks); free(ram);return 0; }
     if(getenv("CIUKI_AUDIO_COST")) { test_service_budget();test_cost_breakdown();test_cubic_cost();free(ram);return 0; }
     CHECK(!fake_open(&disk[0],argv[1])&&!fake_open(&disk[1],argv[2]));
@@ -2203,7 +2207,7 @@ int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
     test_iso_silent_failures();
     test_producer_lead();
     test_ac97_qualification();
-    test_audioroute_backend();test_audioroute_ich_backend();test_audioroute_ich_irq();test_iso_native_silent_failures();
+    test_audioroute_backend();test_audioroute_ich_backend();test_audioroute_ich_irq();test_audioroute_vbox_ac97();test_iso_native_silent_failures();
     emu10k1_model_test();
     test_multiple_audio_devices();
     crystal_model_test();
