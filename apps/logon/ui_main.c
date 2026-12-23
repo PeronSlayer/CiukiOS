@@ -263,6 +263,7 @@ static struct {
     uint64_t first_us;   /* trigger to the first frame of the change on the screen */
     uint64_t phase_us;   /* the first completed frame: subsequent display periods */
     uint64_t cost_hint_us; /* recent dissolve cost; first full-screen frame is different */
+    uint32_t target;     /* screen_key() of the open change */
     char shown[32], from[32], to[32];   /* shown: the last presented screen */
     struct lui_motion_stats st;
 } motion;
@@ -303,10 +304,15 @@ static void motion_request(void)
     int direction=ui.motion_dir ? ui.motion_dir : 1;
     ui.motion_dir=0;
     if (!kind) return;
+    /* fx-vmshake: the same change, still without a frame on the screen (a
+     * refused present: the display stops at Shut Down), continues; only a
+     * new screen interrupts it. VMware logged the restart 50 times a second
+     * for 10 minutes after a refused power off. */
+    if (motion.open && key==motion.target && kind==motion.kind) return;
     if (motion.open) motion_record(1);   /* a new screen restarts the dissolve from the shown image */
     snprintf(motion.from,sizeof(motion.from),"%s",kind==LUI_MOTION_SHOW ? "console" : motion.shown);
     screen_name(motion.to,sizeof(motion.to));
-    motion.kind=kind; motion.started=frame.tr_started; motion.first_us=0;
+    motion.kind=kind; motion.target=key; motion.started=frame.tr_started; motion.first_us=0;
     lui_motion_begin(&motion.st,motion_us());
     motion.open=1;
     lui_frame_transition(&frame,kind,direction);
