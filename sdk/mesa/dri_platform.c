@@ -7,9 +7,6 @@
 #include "vblank.h"
 #include <stdlib.h>
 #include <time.h>
-#ifdef _MSVCR_VER
-#include <sched.h>
-#endif
 static struct cm_dri_device *devices[16];
 static struct cm_dri_device *lookup(int fd) {
     unsigned i=(unsigned)fd-0x4300u;return i<16?devices[i]:NULL;
@@ -30,16 +27,23 @@ int drmCommandWrite(int fd,unsigned long command,void *data,unsigned long size) 
 int drmCommandWriteRead(int fd,unsigned long command,void *data,unsigned long size) {
     return drmCommandWrite(fd,command,data,size);
 }
+/* A real 1 ms wait on both personalities: Linux's DRM_IOCTL_LOCK sleeps
+ * until the holder frees the word (v6.1.100 drm_lock.c:209 schedule()), it
+ * never spins. PE: pe_runtime.c usleep is kernel32 Sleep(1). */
 static void lock_pause(void) {
 #ifdef _MSVCR_VER
-    (void)sched_yield();
+    (void)usleep(1000);
 #else
     struct timespec pause={.tv_nsec=1000000};
     (void)nanosleep(&pause,NULL);
 #endif
 }
 /* CiukiOS has no kernel lock wait queue: a contended or transiently refused
- * lock request yields here for 1 ms and asks again (fx-chromerec Part 7). */
+ * lock request waits here for 1 ms and asks again (fx-chromerec Part 7).
+ * fx-recland Part 2 (review r1 finding 2): a UniChrome device that follows
+ * its lease returns the module's contention answer to a LOCK as it is
+ * (sdk/mesa/device.c exchange, lock_wait), so this loop, not a lease pause,
+ * handles contention, as Linux's blocking DRM_IOCTL_LOCK does. */
 static int lock_ioctl(struct cm_dri_device *d,unsigned command,drm_lock_t *request) {
     int e;
     do {
@@ -52,27 +56,61 @@ static int lock_ioctl(struct cm_dri_device *d,unsigned command,drm_lock_t *reque
  * 14-17): a UniChrome device that can follow its lease (cm_driver.rebound)
  * answers 0 for a request it set aside or discarded (sdk/mesa/device.c
  * exchange: paused, lost, or the kernel's EAGAIN/EBUSY/EACCES of a
- * lease-bound request, which includes a contended LOCK). Such a 0 is not the
- * kernel's grant, and Mesa checks the word (via_ioctl.c viaFlushDmaLocked
- * aborts unless it reads DRM_LOCK_HELD|context). The word this context's view
- * shows is the evidence: the kernel's grant leaves DRM_LOCK_HELD|context in
- * the module's SAREA (uc_via_native_lock). Without it the context takes the
- * word itself by the DRI1 rule the kernel applies (Linux v6.1.100
- * drm_lock.c drm_lock_take: only a word nobody holds, compare-and-swap; the
- * fast path of Mesa's LOCK_HARDWARE, DRM_CAS, does the same). Through a
- * live view that is the module's word, and another holder is waited for;
- * through a view the recovery stop revoked (fx-chromefin part 16: zero
- * pages) the write lands there, never in the module's SAREA. No hardware
- * work reaches the chip while the device sets requests aside. */
-static int lock_word_take(struct cm_dri_device *d,drm_context_t context) {
-    unsigned old=*d->lock;
-    if((old&~DRM_LOCK_CONT)==(DRM_LOCK_HELD|context)) return 1;
-    return !(old&DRM_LOCK_HELD) && __sync_bool_compare_and_swap(d->lock,old,DRM_LOCK_HELD|context);
+ * lease-bound request; display.lost then reads nonzero, ciuki_mesa.h). Such
+ * a 0 is not the kernel's grant, and Mesa checks the word (via_ioctl.c
+ * viaFlushDmaLocked aborts unless it reads DRM_LOCK_HELD|context). Part 2
+ * (review r1 findings 3 and 6):
+ *  - granted (the LOCK reached the kernel and was answered 0): the kernel's
+ *    grant leaves DRM_LOCK_HELD|context in the module's SAREA, read through
+ *    this context's view (uc_via_native_lock);
+ *  - set aside: the context takes the word itself by the DRI1 rule the
+ *    kernel applies (Linux v6.1.100 drm_lock.c:66-76 drm_lock_take: only a
+ *    word nobody holds, compare-and-swap). A held word is never taken, also
+ *    when it shows this context's own number: the contexts of one area share
+ *    the kernel context, so that is another loader context's hold (Mesa's
+ *    LOCK_HARDWARE never nests: it calls drmGetLock only when its DRM_CAS
+ *    failed). The fast path of Mesa's LOCK_HARDWARE, DRM_CAS
+ *    (via_context.h:352-359), takes only its own unheld word; the kernel
+ *    rule above is wider.
+ * Through a live view that is the module's word, and another holder is
+ * waited for; through a view the recovery stop revoked (fx-chromefin part
+ * 16: zero pages) the write lands there, never in the module's SAREA. No
+ * hardware work reaches the chip while the device sets requests aside. */
+static unsigned lock_value(const struct cm_dri_device *d) { return __atomic_load_n(d->lock,__ATOMIC_ACQUIRE); }
+static int lock_set_aside(const struct cm_dri_device *d)
+{ return d->display->lost && d->display->lost(d->display->opaque); }
+/* The area's holder record (dri_platform.h): 1 this context, -1 another
+ * loader context of the area, 0 none. It counts only while the word shows
+ * the shared context held: a hold Mesa released on its DRM_UNLOCK fast path
+ * leaves a stale record, which then names a context that holds nothing. */
+static int lock_recorded(const struct cm_dri_device *d,drm_context_t context) {
+    if(!d->holder) return 0;
+    struct cm_dri_device *h=__atomic_load_n(&d->holder->holder,__ATOMIC_ACQUIRE);
+    if(!h || (lock_value(d)&~DRM_LOCK_CONT)!=(DRM_LOCK_HELD|context)) return 0;
+    return h==d ? 1 : -1;
 }
-/* drm_legacy_lock_free: the holder's word back to its context, CONT cleared. */
-static void lock_word_free(struct cm_dri_device *d,drm_context_t context) {
-    for(unsigned old=*d->lock;(old&~DRM_LOCK_CONT)==(DRM_LOCK_HELD|context);old=*d->lock)
-        if(__sync_bool_compare_and_swap(d->lock,old,context)) return;
+static int lock_word_take(struct cm_dri_device *d,drm_context_t context,int granted) {
+    unsigned old=lock_value(d);
+    int mine;
+    if(granted) mine=(old&~DRM_LOCK_CONT)==(DRM_LOCK_HELD|context);
+    else mine=lock_recorded(d,context)>=0 && !(old&DRM_LOCK_HELD) &&
+              __sync_bool_compare_and_swap(d->lock,old,DRM_LOCK_HELD|context);
+    if(mine && d->holder) __atomic_store_n(&d->holder->holder,d,__ATOMIC_RELEASE);
+    return mine;
+}
+/* The holder's release. free_word: the UNLOCK was set aside, so the word goes
+ * back to its context, CONT cleared, as the kernel's release does
+ * (uc_via_native_unlock, Linux drm_legacy_lock_free:138-142); only a word
+ * held with this context's number is written. A delivered UNLOCK was freed
+ * by the kernel. The record is cleared only when it names this context. */
+static void lock_word_free(struct cm_dri_device *d,drm_context_t context,int free_word) {
+    if(free_word)
+        for(unsigned old=lock_value(d);(old&~DRM_LOCK_CONT)==(DRM_LOCK_HELD|context);old=lock_value(d))
+            if(__sync_bool_compare_and_swap(d->lock,old,context)) break;
+    if(d->holder) {
+        struct cm_dri_device *mine=d;
+        (void)__atomic_compare_exchange_n(&d->holder->holder,&mine,NULL,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+    }
 }
 int drmGetLock(int fd,drm_context_t context,drmLockFlags flags) {
     struct cm_dri_device *d=lookup(fd);
@@ -80,11 +118,15 @@ int drmGetLock(int fd,drm_context_t context,drmLockFlags flags) {
     if(d->kernel_lock) {
         drm_lock_t request={.context=(int)context,.flags=(drm_lock_flags_t)flags};
         for(;;) {
+            /* fx-recland Part 2: another loader context of this area holds
+             * the word (the kernel would refuse: the word is held). Waited
+             * for here, without a request. */
+            if(lock_recorded(d,context)<0) { lock_pause(); continue; }
             int e=lock_ioctl(d,DRM_IOCTL_LOCK,&request);
             /* Classic viaGetLock ignores the return value. Match fire_buffer's
              * terminal-error policy rather than execute with somebody else's lock. */
             if(e) abort();
-            if(lock_word_take(d,context)) return 0;   /* fx-recland: granted, or taken as above */
+            if(lock_word_take(d,context,!lock_set_aside(d))) return 0;   /* fx-recland: granted, or taken as above */
             lock_pause();
         }
     }
@@ -100,7 +142,7 @@ int drmUnlock(int fd,drm_context_t context) {
          * is admitted by identity, so this loop ends with the holder's
          * session (Linux drm_legacy_unlock, DRM_AUTH only). */
         int e=lock_ioctl(d,DRM_IOCTL_UNLOCK,&request);
-        if(!e) lock_word_free(d,context);   /* fx-recland: a release set aside (above) */
+        if(!e) lock_word_free(d,context,lock_set_aside(d));   /* fx-recland: a release set aside (above) */
         return e;
     }
     *d->lock=0;return 0;

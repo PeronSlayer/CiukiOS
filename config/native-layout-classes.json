@@ -25626,7 +25626,8 @@
          ["0c0dbbfcc9d67016458d1129b68e304cd7a5cd8c5bf76e076f3655382cd30c9d", [292]],
          ["5f87f28d6e25f01fee29617d6436cf3171923c8e326d25c1a069b636c8755f9c", [527]],
          ["cdf898a42fc19474fe118eda44491e14286bb80f6ec6ff51ad5af2b6f2b03304", [320]],
-         ["d185b34af2a2e7df6e76bf91920c503b02d3486426d33031b4fefe04f47d0df4", [323]],
+         ["f7981f368786b178a602746dfb9bd9bd565098dc80ea2f26964e366cac832742", [410]],
+         ["7024d5afbc94e61d0ec62a743dfd970fbd5818aa5057083bb1b5ceb99238453b", [411]],
          ["9535b2d8083294c7a62159a08a8e88ba3789a2cca7c13f2988122e9d40a977af", [498]]
        ]}
     ],
@@ -25936,7 +25937,9 @@
       {"action": "reference", "folders": ["DRIVERS"],
        "reason": "Reviewed DRM ioctl command identifiers, command streams and desktop activation vocabulary; no installed-path operation.", "hits": [
          ["9145e40d74f1e4ac6b1d9d6d036449fb02ae284a510458550b8ac40b72059f8c", [70]],
-         ["53ee9978a64ba8bfb3a6836f04c2c7133b37bf17951f35eea3884b68c2513283", [76]],
+         ["4d814f67bbfc805e639bdae417e67f4748549fab104660d3a8780747ee79744d", [182]],
+         ["2f49e489a21bf020dee05919775d4ba5c55696767ad3b4964a156a8d9f67cd1e", [183]],
+         ["7b36864b2c4580ab9480f913adec62c7be9c456ce32e3ca2cfe0bf9740bb6048", [193]],
          ["d2bc839bb3ec5f8945ca5212a261aa54684b3cd28c8389f515b86e1f7a75004f", [77]],
          ["7efa23f87e4d93fff063978e25842454801c9dd198dae5e1975279f7372ab46a", [91]]
        ]}

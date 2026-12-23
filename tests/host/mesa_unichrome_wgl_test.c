@@ -16,6 +16,8 @@
 #include "tests/host/drm_transport_model.h" 
 #include "src/kernel/drivers/video/drm/shared_map.h"
 #include "tests/host/drm_shared_map_host.h"
+#include <pthread.h>
+#include <time.h>
 #include "drm_sarea.h" /* fx-chromefin part 16: the loader's SAREA layout */
 /* fx-chromefin part 14: the lost-device records (opengl32 mesa.c follow). */
 static unsigned lost_records,rebound_records;
@@ -67,6 +69,11 @@ static struct {
      * it frees it, and the LOCKs answered EAGAIN for another holder. */
     unsigned kernel_contexts,kernel_locks,kernel_unlocks;
     uint32_t master_context;unsigned master_holds,lock_contended;
+    /* fx-recland Part 2: the last ADD_CTX answer and granted LOCK's context,
+     * the resume's AGES requests (sdk/mesa/device.c resume), and open_busy:
+     * every OPEN answers EBUSY (a lease still activating: the device stays
+     * lost, cm_device_follow returns 0). */
+    uint32_t add_ctx_answer,lock_context;unsigned ages;int open_busy;
 } model;
 static void track_blocks(unsigned command,const uint32_t *w) {
     if(command==DRM_VIA_ALLOCMEM) {
@@ -104,25 +111,44 @@ static int module_core(unsigned command,void *record,uint32_t bytes) {
     uint32_t context=model.opens;   /* one context per file open */
     if(command==DRM_IOCTL_ADD_CTX) {
         if(w[1]) return -EINVAL;
-        w[0]=context;memcpy(record,w,sizeof(w));model.kernel_contexts++;return 0;
+        w[0]=context;memcpy(record,w,sizeof(w));model.kernel_contexts++;model.add_ctx_answer=context;return 0;
     }
     if(w[0]!=context) return -EINVAL;
-    uint32_t holder=*lock&~0xc0000000u;
     if(command==DRM_IOCTL_LOCK) {
-        if((*lock&0x80000000u) && holder!=context) {
-            /* A non-master caller never sleeps in the module: EAGAIN while
-             * another context holds the word (uc_via_native_lock). The
-             * master frees it after master_holds such answers. */
-            if(!model.master_context || holder!=model.master_context || model.master_holds) {
+        /* fx-recland Part 2: the word's updates are atomic, as the module's
+         * (a holder of another thread frees it meanwhile). A non-master
+         * caller never sleeps in the module: while any context holds the
+         * word (its own identity too) it publishes _DRM_LOCK_CONT and
+         * answers EAGAIN (uc_via_native_lock). CONT goes only on a held
+         * word, compare-and-swap, as Linux v6.1.100 drm_lock.c:66-76
+         * drm_lock_take. The master frees it after master_holds such
+         * answers (drm_legacy_lock_free: its context stays, unheld). */
+        for(;;) {
+            uint32_t old=__atomic_load_n(lock,__ATOMIC_ACQUIRE);
+            if(old&0x80000000u) {
+                if(model.master_context && (old&~0xc0000000u)==model.master_context && !model.master_holds) {
+                    (void)__atomic_compare_exchange_n(lock,&old,model.master_context,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+                    continue;
+                }
+                if(!__atomic_compare_exchange_n(lock,&old,old|0x40000000u,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) continue;
                 if(model.master_holds) model.master_holds--;
-                model.lock_contended++;assert(model.lock_contended<1000);return -EAGAIN;
+                model.lock_contended++;assert(model.lock_contended<100000);return -EAGAIN;
             }
-            *lock=model.master_context;   /* drm_legacy_lock_free */
+            if(__atomic_compare_exchange_n(lock,&old,0x80000000u|context,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) break;
         }
-        *lock=0x80000000u|context;model.kernel_locks++;return 0;
+        model.kernel_locks++;model.lock_context=w[0];return 0;
     }
-    if(w[1] || holder!=context) return -EINVAL;
-    *lock=context;model.kernel_unlocks++;return 0;   /* uc_via_native_unlock: the context stays, unheld */
+    /* uc_via_native_unlock: only the holder's word (CONT ignored), back to
+     * its context, unheld; a racing CONT publication retried once. */
+    if(w[1]) return -EINVAL;
+    for(unsigned attempt=0;attempt<2;attempt++) {
+        uint32_t old=__atomic_load_n(lock,__ATOMIC_ACQUIRE);
+        if((old&~0x40000000u)!=(0x80000000u|context)) return -EINVAL;
+        if(__atomic_compare_exchange_n(lock,&old,context,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) {
+            model.kernel_unlocks++;return 0;
+        }
+    }
+    return -EAGAIN;
 }
 static int is_core(unsigned command) {
     return command==DRM_IOCTL_ADD_CTX || command==DRM_IOCTL_LOCK || command==DRM_IOCTL_UNLOCK;
@@ -266,15 +292,22 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
     if (window_model_request(a,&fb,&window_result)) return window_result;
     int lease=(a->token==model.token && a->generation==model.generation) || window_model_lease(a);
     if(lease) model.requests++;
+    if(lease && a->kind==CIUKI_DRM_AGES) model.ages++;   /* fx-recland Part 2: a resume's probe */
+    if(lease && model.open_busy && a->kind==CIUKI_DRM_OPEN) return -EBUSY;   /* fx-recland Part 2 */
+    int control=a->kind==CIUKI_DRM_CONTROL || a->kind==CIUKI_DRM_CONTROL_REF;
+    /* fx-recland Part 2: the lock holder's DRM core UNLOCK is admitted by the
+     * file's identity ahead of the lease (render3d_transport.c:1056
+     * drm_holder_unlock; Linux drm_legacy_unlock is DRM_AUTH only), so a
+     * composing lease never refuses it. */
+    int holder_unlock=model.shared_map && control && a->resource==DRM_IOCTL_UNLOCK;
     /* fx-chromefin part 16: the lease composing (display_present.c admission). */
-    if(lease && model.pause_controls && (a->kind==CIUKI_DRM_CONTROL || a->kind==CIUKI_DRM_CONTROL_REF)) {
+    if(lease && model.pause_controls && control && !holder_unlock) {
         model.pause_controls--;return -EAGAIN;
     }
-    int control=a->kind==CIUKI_DRM_CONTROL || a->kind==CIUKI_DRM_CONTROL_REF;
     /* fx-chromefin part 17: a composed period refuses every lease-bound
      * request before the dispatch; the device sees CONTROLs, then only its
      * resume's AGES (sdk/mesa/device.c resume). */
-    if(lease && model.composing && (control || a->kind==CIUKI_DRM_AGES)) { model.composed_refusals++;return -EAGAIN; }
+    if(lease && model.composing && ((control && !holder_unlock) || a->kind==CIUKI_DRM_AGES)) { model.composed_refusals++;return -EAGAIN; }
     if(lease && model.pause_freemem && control && a->resource==DRM_VIA_FREEMEM &&
        (!model.watch_index || wire_index(a,data)==model.watch_index)) {
         model.pause_freemem--;model.freemem_pauses++;return -EAGAIN;
@@ -842,20 +875,29 @@ static void shared_map_case(void) {
     /* D */
     unmaps=shm_host.unmaps;
     rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc) && gl_current()->mesa_private);
-    assert(lost_frame(0));
+    kept=lost_texture(0x5a);   /* D': uploaded, so a replay (sdk/mesa/device.c resume) would write it again */
+    assert(lost_frame(kept));
     uint32_t mine=*sarea_word(module,0);
     assert(mine && !(mine&0xc0000000u));   /* this client's context, released */
-    unsigned locks=model.kernel_locks,contended=model.lock_contended;
+    unsigned locks=model.kernel_locks,contended=model.lock_contended,ages=model.ages,uploads=model.uploads;
+    unsigned resumed=rebound_records;
     model.master_context=mine+1;model.master_holds=3;*sarea_word(module,0)=0x80000000u|model.master_context;
     shown=model.presents;
-    assert(lost_frame(0) && model.presents==shown+1);
-    if(model.lock_contended!=contended+3 || model.kernel_locks!=locks+1 || *sarea_word(module,0)!=mine)
-        fprintf(stderr,"shared map D: contended %u/%u kernel locks %u/%u module lock %#x/%#x\n",model.lock_contended,
-                contended+3,model.kernel_locks,locks+1,*sarea_word(module,0),mine);
+    assert(lost_frame(kept) && model.presents==shown+1);
+    if(model.lock_contended!=contended+3 || model.kernel_locks!=locks+1 || *sarea_word(module,0)!=mine ||
+       model.ages!=ages || model.uploads!=uploads)
+        fprintf(stderr,"shared map D: contended %u/%u kernel locks %u/%u module lock %#x/%#x AGES %u/%u uploads %u/%u\n",
+                model.lock_contended,contended+3,model.kernel_locks,locks+1,*sarea_word(module,0),mine,model.ages,ages,
+                model.uploads,uploads);
     assert(model.lock_contended==contended+3 && !model.master_holds);
     assert(model.kernel_locks==locks+1 && *sarea_word(module,0)==mine);   /* granted by the kernel after the master's release */
-    puts("production SAREA map: the kernel lock contended by the master, EAGAIN taken as a pause by the device, the loader "
-         "waits for the kernel's grant (3 refusals, then one LOCK granted), the frame shown, the word released PASS");
+    /* D' (fx-recland Part 2, review r1 finding 2): the module's contention
+     * answer (the word held and contended after it) is not a lease pause:
+     * no AGES probe, no replay of the uploaded texture, no rebound. */
+    assert(model.ages==ages && model.uploads==uploads && rebound_records==resumed);
+    puts("production SAREA map: the kernel lock contended by the master (CONT published, EAGAIN), the device leaves the "
+         "answer to the loader's wait (3 refusals, then one LOCK granted; D': zero AGES probes, zero replayed uploads), "
+         "the frame shown, the word released PASS");
     /* E */
     *sarea_word(module,0)=model.master_context;   /* the master held it last */
     locks=model.kernel_locks;unsigned refusals=model.composed_refusals;
@@ -868,12 +910,345 @@ static void shared_map_case(void) {
     assert(model.composed_refusals>refusals && model.kernel_locks==locks && *sarea_word(module,0)==mine);
     shown=model.presents;
     assert(lost_frame(0) && model.presents==shown+1);
+    w32_glDeleteTextures(1,&kept);
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && !model.service->drm);
     assert(shm_host.views==views && shm_host.unmaps==unmaps+1 && shm_host.records==records);
     model.master_context=0;model.shared_map=0;
     puts("production SAREA map: a covered lease with the word last held by another context: the loader takes the unheld "
          "word through its live view (no kernel LOCK), the work set aside, the next frame shown, views back to "
          "baseline PASS");
+}
+/* fx-recland Part 2: libdrm's lock entries (sdk/mesa/dri_platform.c) and the
+ * loader descriptors (cm_dri_open gives the lowest free one). */
+extern int drmGetLock(int fd,unsigned int context,int flags);
+extern int drmUnlock(int fd,unsigned int context);
+const struct cm_display *cm_dri_display(int);
+static unsigned dri_fds(void) { unsigned n=0;for(int fd=0x4300;fd<0x4310;fd++) n+=cm_dri_display(fd)!=NULL;return n; }
+static int dri_fd(unsigned nth) {
+    for(int fd=0x4300;fd<0x4310;fd++) if(cm_dri_display(fd) && !nth--) return fd;
+    return -1;
+}
+static uint32_t word_now(volatile uint32_t *w) { return __atomic_load_n(w,__ATOMIC_ACQUIRE); }
+static void word_set(volatile uint32_t *w,uint32_t v) { __atomic_store_n(w,v,__ATOMIC_RELEASE); }
+#define LOCK_HELD 0x80000000u
+#define LOCK_CONT 0x40000000u
+/* The current context's swap control (loader.c cm_swap_control: the
+ * family's swap_interval(-1)): 0 without an interrupt (dri_platform.c
+ * cm_dri_swap_interval: irq 0 is -ENOTSUP), 1 with one. */
+static int interval_answer(void) { return cm_swap_control(gl_mesa_context(gl_current()))?1:0; }
+/* F (fx-recland Part 2, review r1 finding 1, steps 1-5): a second GL context
+ * of the process while its one shared device (opengl32 mesa.c:69,
+ * :878-908) serves no request.
+ *  1. Context 1 on a live device: one ADD_CTX reaches the module.
+ *  2. paused: the lease composes (display_present.c admission answers
+ *     EAGAIN), context 1's next request pauses the device; lost: the
+ *     accelerator stop retires the client (EACCES), and the reopen's OPEN
+ *     answers EBUSY (the lease still activating), so the device stays lost.
+ *  3. Context 2 is created on the same device: it succeeds, takes the area's
+ *     cached kernel context (no second ADD_CTX: the device would set it
+ *     aside and answer 0), and its interrupt answer is context 1's (a
+ *     WAIT_VBLANK set aside answers 0, not the kernel's answer).
+ *  4. paused: after the cover, context 2's drmGetLock/drmUnlock reach the
+ *     kernel (the word goes HELD|ctx, then ctx), and its own frame sends its
+ *     hHWContext to the kernel's LOCK: context 1's identity (module_core
+ *     refuses another, -EINVAL, and the loader aborts). lost: after the
+ *     reopen both contexts lock through the retired view, no kernel LOCK
+ *     names the retired identity; then item 4 (review r1 finding 5): a
+ *     context created after the reopen maps the live SAREA and asks the new
+ *     client's ADD_CTX, and its frame takes the kernel's LOCK; a share peer
+ *     of a retired-area context stays on that area (texture lists are per
+ *     area, unichrome.c), and wglShareLists across areas is refused.
+ * Without the cache (unichrome.c kernel_context) step 3 fails. */
+/* A frame while the device's OPEN answers EBUSY: its swap's follow() is 0
+ * and the frame goes nowhere (mesa.c), so USER gets no report. */
+static BOOL activating_frame(GLuint t) {
+    mesa_presented.activating=1;BOOL shown=lost_frame(t);mesa_presented.activating=0;return shown;
+}
+static void second_context_case(int lost) {
+    const char *how=lost?"lost (EACCES)":"paused (EAGAIN)";
+    model.shared_map=1;
+    volatile uint32_t *word=(volatile uint32_t *)(void *)shm_host_frame(SHM_HOST_SAREA_FRAME);
+    unsigned views=shm_host.views;int records=shm_host.records;
+    unsigned adds=model.kernel_contexts,opens=model.opens,closes=model.closes,lost_seen=lost_records;
+    assert(!dri_fds());
+    /* 1 */
+    word_set(word,0);
+    HGLRC rc1=wglCreateContext(model.dc);assert(rc1 && wglMakeCurrent(model.dc,rc1) && gl_current()->mesa_private);
+    assert(lost_frame(0) && model.opens==opens+1 && model.kernel_contexts==adds+1);
+    uint32_t ctx=model.add_ctx_answer;
+    assert(ctx==model.opens && model.lock_context==ctx && word_now(word)==ctx);
+    int irq1=interval_answer();
+    /* 2 */
+    if(!lost) {
+        unsigned refusals=model.composed_refusals;
+        model.composing=1;(void)lost_frame(0);
+        assert(model.composed_refusals>refusals);
+    } else {
+        model.open_busy=1;
+        assert(!drm_close_service(model.service) && model.closes==closes+1);
+        for(unsigned f=0;f<2;f++) (void)activating_frame(0);
+        assert(lost_records==lost_seen+1 && model.opens==opens+1);
+    }
+    /* 3 */
+    HGLRC rc2=wglCreateContext(model.dc);assert(rc2);
+    BOOL bound=wglMakeCurrent(model.dc,rc2);
+    int created=bound && gl_current()->mesa_private;
+    if(!created || model.kernel_contexts!=adds+1 || dri_fds()!=2)
+        fprintf(stderr,"second context %s: bound %d created %d ADD_CTX %u/%u descriptors %u\n",how,bound,created,
+                model.kernel_contexts,adds+1,dri_fds());
+    assert(created && model.kernel_contexts==adds+1 && dri_fds()==2);
+    int fd2=dri_fd(1);assert(fd2==0x4301);
+    int irq2=interval_answer();
+    if(irq2!=irq1) fprintf(stderr,"second context %s: interval answer %d, context 1 %d\n",how,irq2,irq1);
+    assert(irq2==irq1);
+    (void)(lost ? activating_frame(0) : lost_frame(0));   /* set aside */
+    unsigned locks=model.kernel_locks,unlocks=model.kernel_unlocks;
+    if(!lost) {
+        /* 4 */
+        model.composing=0;
+        assert(!drmGetLock(fd2,ctx,0));
+        assert(model.kernel_locks==locks+1 && model.lock_context==ctx && word_now(word)==(LOCK_HELD|ctx));
+        assert(!drmUnlock(fd2,ctx));
+        assert(model.kernel_unlocks==unlocks+1 && word_now(word)==ctx);
+        word_set(word,ctx+7);   /* another context held it last: Mesa's DRM_CAS fails, drmGetLock runs */
+        locks=model.kernel_locks;unsigned shown=model.presents;
+        assert(lost_frame(0) && model.presents==shown+1);
+        if(model.kernel_locks!=locks+1 || model.lock_context!=ctx || word_now(word)!=ctx)
+            fprintf(stderr,"second context %s: kernel locks %u/%u LOCK context %u/%u word %#x\n",how,model.kernel_locks,
+                    locks+1,model.lock_context,ctx,word_now(word));
+        assert(model.kernel_locks==locks+1 && model.lock_context==ctx && word_now(word)==ctx);
+        assert(wglMakeCurrent(model.dc,rc1) && lost_frame(0));
+        assert(wglMakeCurrent(0,0) && wglDeleteContext(rc2) && wglDeleteContext(rc1) && !model.service->drm);
+        assert(shm_host.views==views && shm_host.records==records && !dri_fds());
+        printf("second GL context %s: created on the cached kernel context %u (one ADD_CTX), interrupt answer %d as "
+               "context 1's, after the cover its LOCK/UNLOCK reach the kernel (word HELD|ctx, then ctx) and its frame "
+               "locks with context 1's identity PASS\n",how,ctx,irq2);
+        model.shared_map=0;return;
+    }
+    /* 4, lost: the reopen */
+    model.open_busy=0;
+    unsigned rebound=rebound_records;
+    for(unsigned f=0;f<2 && rebound_records==rebound;f++) (void)lost_frame(0);
+    assert(rebound_records==rebound+1 && model.opens==opens+2);
+    locks=model.kernel_locks;
+    assert(lost_frame(0));
+    assert(wglMakeCurrent(model.dc,rc1) && lost_frame(0));
+    assert(model.kernel_locks==locks);   /* both on the retired view */
+    /* item 4: a context created after the reopen */
+    assert(wglMakeCurrent(model.dc,rc2));
+    GLuint shared_texture=lost_texture(0x3c);
+    assert(lost_frame(shared_texture));
+    assert(wglMakeCurrent(0,0));
+    unsigned views_now=shm_host.views;
+    word_set(word,0);
+    HGLRC rc3=wglCreateContext(model.dc);assert(rc3 && wglMakeCurrent(model.dc,rc3) && gl_current()->mesa_private);
+    uint32_t ctx3=model.add_ctx_answer;
+    if(model.kernel_contexts!=adds+2 || shm_host.views!=views_now+1 || ctx3!=model.opens)
+        fprintf(stderr,"post-reopen context: ADD_CTX %u/%u views %u/%u context %u/%u\n",model.kernel_contexts,adds+2,
+                shm_host.views,views_now+1,ctx3,model.opens);
+    assert(model.kernel_contexts==adds+2 && shm_host.views==views_now+1 && ctx3==model.opens && ctx3!=ctx);
+    locks=model.kernel_locks;
+    assert(lost_frame(0));
+    if(model.kernel_locks!=locks+1 || model.lock_context!=ctx3 || word_now(word)!=ctx3)
+        fprintf(stderr,"post-reopen context: kernel locks %u/%u LOCK context %u/%u word %#x\n",model.kernel_locks,locks+1,
+                model.lock_context,ctx3,word_now(word));
+    assert(model.kernel_locks==locks+1 && model.lock_context==ctx3 && word_now(word)==ctx3);
+    assert(wglMakeCurrent(0,0));
+    assert(!wglShareLists(rc2,rc3));   /* two areas: the share would split a texture list */
+    HGLRC rc4=wglCreateContext(model.dc);assert(rc4 && wglShareLists(rc2,rc4));
+    adds=model.kernel_contexts;views_now=shm_host.views;locks=model.kernel_locks;
+    assert(wglMakeCurrent(model.dc,rc4) && gl_current()->mesa_private && w32_glIsTexture(shared_texture));
+    assert(lost_frame(shared_texture));
+    if(model.kernel_contexts!=adds || shm_host.views!=views_now || model.kernel_locks!=locks)
+        fprintf(stderr,"share peer after the reopen: ADD_CTX %u/%u views %u/%u kernel locks %u/%u\n",model.kernel_contexts,
+                adds,shm_host.views,views_now,model.kernel_locks,locks);
+    assert(model.kernel_contexts==adds && shm_host.views==views_now && model.kernel_locks==locks);
+    /* The share group's texture list is the area's: a texture created by the
+     * peer (its ALLOCMEM recorded on the peer's area) is uploaded by the
+     * other context's commands only when both are on one area. */
+    GLuint peer_texture=lost_texture(0x77);
+    assert(wglMakeCurrent(model.dc,rc2) && lost_frame(peer_texture));
+    uint32_t peer_base=lost_base();
+    if(!lost_texels(peer_base,0x77)) fprintf(stderr,"share peer after the reopen: texture %#x not uploaded\n",peer_base);
+    assert(lost_texels(peer_base,0x77));
+    w32_glDeleteTextures(1,&peer_texture);
+    w32_glDeleteTextures(1,&shared_texture);
+    /* A second stop and reopen with two areas, the retired one and rc3's
+     * live one: every area goes with the old client (unichrome.c
+     * unichrome_reopened), so a context created then maps the live SAREA
+     * and asks the new client's ADD_CTX instead of naming rc3's dead
+     * identity (the new client's LOCK would answer -EINVAL). */
+    assert(wglMakeCurrent(model.dc,rc3));
+    rebound=rebound_records;
+    assert(!drm_close_service(model.service));
+    for(unsigned f=0;f<3 && rebound_records==rebound;f++) (void)lost_frame(0);
+    assert(rebound_records==rebound+1 && model.opens==opens+3);
+    locks=model.kernel_locks;
+    assert(lost_frame(0) && model.kernel_locks==locks);   /* rc3 on its retired view now */
+    assert(wglMakeCurrent(0,0));
+    adds=model.kernel_contexts;views_now=shm_host.views;
+    word_set(word,0);
+    HGLRC rc5=wglCreateContext(model.dc);assert(rc5 && wglMakeCurrent(model.dc,rc5) && gl_current()->mesa_private);
+    uint32_t ctx5=model.add_ctx_answer;
+    if(model.kernel_contexts!=adds+1 || shm_host.views!=views_now+1 || ctx5!=model.opens)
+        fprintf(stderr,"context after the second reopen: ADD_CTX %u/%u views %u/%u context %u/%u\n",model.kernel_contexts,
+                adds+1,shm_host.views,views_now+1,ctx5,model.opens);
+    assert(model.kernel_contexts==adds+1 && shm_host.views==views_now+1 && ctx5==model.opens);
+    locks=model.kernel_locks;
+    assert(lost_frame(0) && model.kernel_locks==locks+1 && model.lock_context==ctx5 && word_now(word)==ctx5);
+    assert(wglMakeCurrent(0,0) && wglDeleteContext(rc5) && wglDeleteContext(rc4) && wglDeleteContext(rc3) &&
+           wglDeleteContext(rc2) && wglDeleteContext(rc1) && !model.service->drm);
+    assert(shm_host.views==views && shm_host.records==records && !dri_fds());
+    printf("second GL context %s: created on the cached kernel context %u (one ADD_CTX), interrupt answer %d as context "
+           "1's; after the reopen both lock through the retired view (no kernel LOCK); a context created then maps the "
+           "live SAREA, asks ADD_CTX (%u) and takes the kernel's LOCK; a share peer of a retired-area context stays on "
+           "it, wglShareLists across areas refused; after a second reopen both areas are retired and a new context "
+           "asks ADD_CTX (%u) PASS\n",how,ctx,irq2,ctx3,ctx5);
+    model.shared_map=0;
+}
+/* G (fx-recland Part 2, review r1 finding 3): two loader contexts of one
+ * device share the kernel context (one per file, via_drm/module.c:913), so
+ * the word cannot tell them apart. B's drmGetLock runs on a thread while A
+ * holds the word; after 100 ms B must still wait and the word be A's, then
+ * A releases (the word stored back, as Mesa's DRM_CAS release or the
+ * kernel's free; only A's thread is idle meanwhile, so the device is never
+ * entered by two threads: opengl32's process lock keeps it so) and B gets
+ * the word. Cases: live with A recorded (B waits without a request); live
+ * with A's hold taken by Mesa's DRM_CAS fast path (the review's probe: B's
+ * LOCK meets HELD, the module publishes CONT and refuses, the device leaves
+ * the answer to the loader's wait, no AGES, no replay); covered with A's
+ * fast-path hold (B's LOCK set aside: the held word is never taken; before
+ * Part 2: BOTH HOLD); covered with A recorded and released by its own
+ * drmUnlock. Then the frees (the review's two probes), Mesa's repeated
+ * lock sequences on one context (no self-wait, with stale records), and
+ * frames alternating on both contexts, live and covered. A watchdog ends
+ * the run if anything waits for ever. */
+static int g_fd,g_done,g_result,g_stop;static uint32_t g_ctx;
+static void g_sleep_ms(unsigned ms) { struct timespec t={ms/1000u,(long)(ms%1000u)*1000000L};(void)nanosleep(&t,NULL); }
+static void *g_lock(void *p) { (void)p;g_result=drmGetLock(g_fd,g_ctx,0);__atomic_store_n(&g_done,1,__ATOMIC_RELEASE);return NULL; }
+static void *g_watchdog(void *p) {
+    (void)p;
+    for(unsigned tick=0;tick<1200;tick++) { if(__atomic_load_n(&g_stop,__ATOMIC_ACQUIRE)) return NULL; g_sleep_ms(100); }
+    fputs("holder case: a lock wait did not end within 120 s (self-wait or lost release)\n",stderr);abort();
+}
+static void g_contend(const char *name,volatile uint32_t *word,int fd,uint32_t ctx,uint32_t held,int unlock_fd) {
+    pthread_t t;g_fd=fd;g_ctx=ctx;g_result=-1;__atomic_store_n(&g_done,0,__ATOMIC_RELEASE);
+    assert(!pthread_create(&t,NULL,g_lock,NULL));
+    g_sleep_ms(100);
+    int early=__atomic_load_n(&g_done,__ATOMIC_ACQUIRE);uint32_t seen=word_now(word);
+    if(early || seen!=held)
+        fprintf(stderr,"holder %s: B returned %d (result %d), word %#x, A's %#x -> %s\n",name,early,g_result,seen,held,
+                early?"BOTH HOLD":"word changed");
+    assert(!early && seen==held);
+    if(unlock_fd<0) word_set(word,ctx);
+    else assert(!drmUnlock(unlock_fd,ctx));
+    for(unsigned i=0;i<10000 && !__atomic_load_n(&g_done,__ATOMIC_ACQUIRE);i++) g_sleep_ms(1);
+    if(!__atomic_load_n(&g_done,__ATOMIC_ACQUIRE)) { fprintf(stderr,"holder %s: B never took the word (%#x)\n",name,word_now(word));abort(); }
+    assert(!pthread_join(t,NULL) && !g_result);
+    assert(word_now(word)==(LOCK_HELD|ctx));
+}
+static void holder_case(void) {
+    model.shared_map=1;
+    volatile uint32_t *word=(volatile uint32_t *)(void *)shm_host_frame(SHM_HOST_SAREA_FRAME);
+    unsigned views=shm_host.views;int records=shm_host.records;unsigned adds=model.kernel_contexts;
+    pthread_t watchdog;g_stop=0;assert(!pthread_create(&watchdog,NULL,g_watchdog,NULL));
+    assert(!dri_fds());
+    word_set(word,0);
+    HGLRC rc1=wglCreateContext(model.dc);assert(rc1 && wglMakeCurrent(model.dc,rc1) && gl_current()->mesa_private);
+    GLuint texture=lost_texture(0x69);
+    assert(lost_frame(texture));
+    HGLRC rc2=wglCreateContext(model.dc);assert(rc2 && wglMakeCurrent(model.dc,rc2) && gl_current()->mesa_private);
+    assert(lost_frame(0));
+    assert(model.kernel_contexts==adds+1 && dri_fds()==2);   /* one ADD_CTX: one identity for both */
+    int a=dri_fd(0),b=dri_fd(1);uint32_t ctx=model.add_ctx_answer;
+    assert(a==0x4300 && b==0x4301 && word_now(word)==ctx);
+    /* G1: live, A recorded */
+    unsigned locks=model.kernel_locks,ages=model.ages,uploads=model.uploads,contended=model.lock_contended;
+    assert(!drmGetLock(a,ctx,0) && word_now(word)==(LOCK_HELD|ctx) && model.kernel_locks==locks+1);
+    g_contend("live, A recorded",word,b,ctx,LOCK_HELD|ctx,-1);
+    assert(model.kernel_locks==locks+2 && model.lock_contended==contended);   /* B waited without a request */
+    assert(!drmUnlock(b,ctx) && word_now(word)==ctx);
+    puts("lock holder: live, A recorded: B waits without a request, then the kernel grants it PASS");
+    /* G2: live, A's hold by Mesa's DRM_CAS (no record): the review's probe */
+    locks=model.kernel_locks;contended=model.lock_contended;
+    word_set(word,LOCK_HELD|ctx);
+    g_contend("live, A unrecorded (review probe)",word,b,ctx,LOCK_HELD|LOCK_CONT|ctx,-1);
+    if(model.kernel_locks!=locks+1 || model.lock_contended==contended || model.ages!=ages || model.uploads!=uploads)
+        fprintf(stderr,"holder probe live: kernel locks %u/%u contended %u/%u AGES %u/%u uploads %u/%u\n",model.kernel_locks,
+                locks+1,model.lock_contended,contended,model.ages,ages,model.uploads,uploads);
+    assert(model.kernel_locks==locks+1 && model.lock_contended>contended && model.ages==ages && model.uploads==uploads);
+    assert(!drmUnlock(b,ctx) && word_now(word)==ctx);
+    puts("lock holder: live, A's DRM_CAS hold (review probe): B's LOCK refused with CONT, B waits (no pause, no AGES, no "
+         "replay), then the kernel grants it: exclusive PASS");
+    /* G2b: a covered lease admits the holder's UNLOCK by identity
+     * (drm_holder_unlock): it reaches the module, the device stays live */
+    unsigned unlocks=model.kernel_unlocks;ages=model.ages;
+    assert(!drmGetLock(a,ctx,0) && word_now(word)==(LOCK_HELD|ctx));
+    model.composing=1;
+    assert(!drmUnlock(a,ctx) && word_now(word)==ctx && model.kernel_unlocks==unlocks+1);
+    model.composing=0;
+    assert(!drmGetLock(a,ctx,0) && !drmUnlock(a,ctx) && model.ages==ages);   /* no resume: never paused */
+    puts("lock holder: a covered lease admits the holder's UNLOCK by identity: it reaches the module, no pause PASS");
+    /* G3: covered, A's DRM_CAS hold: B's LOCK set aside */
+    model.composing=1;locks=model.kernel_locks;
+    word_set(word,LOCK_HELD|ctx);
+    g_contend("covered, A unrecorded (review probe, set aside)",word,b,ctx,LOCK_HELD|ctx,-1);
+    assert(model.kernel_locks==locks);
+    assert(!drmUnlock(b,ctx) && word_now(word)==ctx);   /* set aside: freed through the view */
+    puts("lock holder: covered, A's DRM_CAS hold (review probe set aside): the held word is never taken, B takes it "
+         "after A's release: exclusive PASS");
+    /* G4: covered, A recorded, released by its drmUnlock */
+    assert(!drmGetLock(a,ctx,0) && word_now(word)==(LOCK_HELD|ctx));
+    g_contend("covered, A recorded",word,b,ctx,LOCK_HELD|ctx,a);
+    assert(model.kernel_locks==locks);
+    assert(!drmUnlock(b,ctx) && word_now(word)==ctx);
+    puts("lock holder: covered, A recorded: B waits, A's drmUnlock frees the word and the record, B takes it PASS");
+    /* G5: frees (the review's probes) */
+    word_set(word,LOCK_HELD|(ctx+1));
+    assert(!drmUnlock(a,ctx) && word_now(word)==(LOCK_HELD|(ctx+1)));   /* set aside: another context's word stays */
+    word_set(word,LOCK_HELD|LOCK_CONT|ctx);
+    assert(!drmUnlock(a,ctx) && word_now(word)==ctx);
+    model.composing=0;
+    word_set(word,LOCK_HELD|(ctx+1));
+    assert(drmUnlock(a,ctx)==-EINVAL && word_now(word)==(LOCK_HELD|(ctx+1)));   /* the module: uc_via_native_unlock */
+    word_set(word,ctx);
+    puts("lock holder: frees: HELD|ctx+1 kept (set aside and by the kernel), HELD|CONT|ctx back to ctx PASS");
+    /* G6: one context's repeated sequences, live then covered (no self-wait) */
+    for(unsigned covered=0;covered<2;covered++) {
+        model.composing=covered;
+        for(unsigned i=0;i<20;i++) {
+            /* each entry's pair, and via_ioctl.c:913-915 (UNLOCK, yield, LOCK inside a held section) */
+            assert(!drmGetLock(a,ctx,0) && word_now(word)==(LOCK_HELD|ctx));
+            assert(!drmUnlock(a,ctx) && word_now(word)==ctx);
+            assert(!drmGetLock(a,ctx,0) && !drmUnlock(a,ctx) && word_now(word)==ctx);
+        }
+        assert(!drmGetLock(a,ctx,0));word_set(word,ctx);   /* Mesa's DRM_CAS release: A's record stale */
+        assert(!drmGetLock(a,ctx,0) && word_now(word)==(LOCK_HELD|ctx));word_set(word,ctx);   /* its own: no wait */
+        assert(!drmGetLock(b,ctx,0) && word_now(word)==(LOCK_HELD|ctx));   /* a stale record never blocks the other */
+        assert(!drmUnlock(b,ctx) && word_now(word)==ctx);
+    }
+    model.composing=0;
+    puts("lock holder: repeated LOCK/UNLOCK sequences on one context, stale records of its own and of the other, live "
+         "and covered: no self-wait PASS");
+    /* G7: Mesa's own paths, both contexts alternating, live, covered, live */
+    unsigned shown=model.presents;
+    for(unsigned phase=0;phase<3;phase++) {
+        model.composing=phase==1;
+        for(unsigned i=0;i<6;i++) {
+            assert(wglMakeCurrent(model.dc,i&1?rc2:rc1));
+            BOOL swapped=lost_frame(i&1?0:texture);w32_glFinish();
+            assert(phase==1 || swapped);
+            assert(!(word_now(word)&LOCK_HELD));
+        }
+    }
+    assert(model.presents>=shown+12);
+    w32_glDeleteTextures(1,&texture);
+    assert(wglMakeCurrent(0,0) && wglDeleteContext(rc2) && wglDeleteContext(rc1) && !model.service->drm);
+    assert(shm_host.views==views && shm_host.records==records && !dri_fds());
+    __atomic_store_n(&g_stop,1,__ATOMIC_RELEASE);assert(!pthread_join(watchdog,NULL));
+    puts("lock holder: frames alternating on two contexts of one device, live, covered and live again: every frame "
+         "ends with the word unheld PASS");
+    model.shared_map=0;
 }
 static void lost_device(void) {
     static uint32_t pixels[640*480]; struct w32_dib dib=test_dib(pixels,640,480,32,0,1);
@@ -891,6 +1266,8 @@ static void lost_device(void) {
     replay_error_case(-EINVAL,"dropped qualification");
     mismatch_case();
     shared_map_case();
+    second_context_case(0);second_context_case(1);   /* fx-recland Part 2 */
+    holder_case();   /* fx-recland Part 2 */
 }
 /* fx-gpuhist round 25 (lead decision 3): the Unichrome on an R5G6B5 16 bpp desktop. Mesa 7.11.2 via_screen.c
  * viaFillInModes builds 5:6:5 visuals at 16 bits, so the windowed context (opengl32 gl_module_window16 names family 5

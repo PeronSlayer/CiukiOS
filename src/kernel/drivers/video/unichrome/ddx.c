@@ -545,10 +545,12 @@ static int stop_owned(struct uc_engine *s)
     /* A live DRM client refuses above before any resident scanout or lease
      * changes. The display owner's callback returns home through this DDX
      * and proves retrace before it releases the independent resident claim.
-     * On a quarantined engine only the idle-proven stop task runs it
-     * (stop_home), so the "unichrome-resident" claim never outlives the
-     * stop (review r6 finding 1). */
-    if(port && (s->active || stop_home(s)) && s->ops.resident_release) {
+     * fx-recland Part 2 (review r1 nit): a quarantined or away lifetime
+     * never gets here (stopped_lifetime above); its release is the
+     * idle-proven stop task's (stop_home) in stopped_lifetime, so the
+     * "unichrome-resident" claim never outlives the stop (review r6
+     * finding 1). Here the engine is active or already inactive. */
+    if(port && s->active && s->ops.resident_release) {
         int e=s->ops.resident_release(s);if(e)return e;
     }
     if(port) {
