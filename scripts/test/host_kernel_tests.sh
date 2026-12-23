@@ -4,6 +4,14 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 out="$root/build/host"
 mkdir -p "$out"
+# fx-hostpar: `make test-host` (scripts/test/host_sweep.py) runs the modules of
+# tests/host/suite_groups.json itself, each once, as their groups; with this flag
+# (first argument) this script leaves those modules to it. Without it, as before.
+suite_groups_external=0
+if [[ ${1:-} == --without-suite-groups ]]; then
+    suite_groups_external=1
+    shift
+fi
 if [[ ${1:-} == --storage-transitions ]]; then
     python3 -B "$root/tests/host/fs/storage_transitions.py" "${@:2}"
     exit 0
@@ -534,14 +542,29 @@ nice -n 19 python3 -B -m unittest discover -s "$root/tests/host/ndis" -p test_re
 nice -n 19 python3 -B -m unittest discover -s "$root/tests/host/ndis" -p test_ansi.py
 # fx-followups9: as a module from the repo root, so its in-test imports (tests.host.*) resolve as they do for a
 # direct `python3 -m unittest tests.host.test_presenter_display`; run as a script, sys.path[0] is tests/host.
-(cd "$root" && python3 -B -m unittest tests.host.test_presenter_display \
-  tests.host.test_modeseam.ModeseamTests.test_boot162_sequences_and_parent \
-  tests.host.test_modeseam.ModeseamTests.test_desktop_sequences \
-  tests.host.test_modeseam.ModeseamTests.test_resource_join \
-  tests.host.test_modeseam.ModeseamTests.test_round3_rejects_round2 \
-  tests.host.test_modeseam.ModeseamTests.test_round3_chain \
-  tests.host.test_modeseam.ModeseamTests.test_round3_records \
+presenter_tests=(tests.host.test_presenter_display
+  tests.host.test_modeseam.ModeseamTests.test_boot162_sequences_and_parent
+  tests.host.test_modeseam.ModeseamTests.test_desktop_sequences
+  tests.host.test_modeseam.ModeseamTests.test_resource_join
+  tests.host.test_modeseam.ModeseamTests.test_round3_rejects_round2
+  tests.host.test_modeseam.ModeseamTests.test_round3_chain
+  tests.host.test_modeseam.ModeseamTests.test_round3_records
   tests.host.test_hlmenu5 tests.host.test_hlmenu6 tests.host.test_hlmenu7)
+if ((suite_groups_external)); then
+    # fx-hostpar: drop the modules the sweep runs as their groups (test_presenter_display, test_hlmenu6).
+    grouped_modules=$(python3 -B "$root/tests/host/suite_groups.py" list | awk '{print $1}' | sort -u)
+    test -n "$grouped_modules"
+    kept_tests=()
+    for name in "${presenter_tests[@]}"; do
+        grouped=0
+        for module in $grouped_modules; do
+            if [[ $name == "$module" || $name == "$module".* ]]; then grouped=1; fi
+        done
+        if ((!grouped)); then kept_tests+=("$name"); fi
+    done
+    presenter_tests=("${kept_tests[@]}")
+fi
+(cd "$root" && python3 -B -m unittest "${presenter_tests[@]}")
 python3 -B "$root/tests/host/test_display_fallback.py"
 python3 -B "$root/tests/host/test_display_modes.py" DisplayTests.test_kernel_switch
 python3 -B "$root/tests/host/test_edid.py"
@@ -1800,13 +1823,16 @@ python3 -B -m unittest discover -s "$root/tests/host" -p test_pollherd_latency.p
 # fx-hostred2: about 1030 s whole, so it runs in the groups of
 # tests/host/suite_groups.json (check: every test in exactly one group), one
 # after another: they share one build folder.
+# fx-hostpar: under --without-suite-groups the sweep runs these groups itself.
 python3 -B "$root/tests/host/suite_groups.py" check
-kernel_loader_groups=$(python3 -B "$root/tests/host/suite_groups.py" list |
-    awk '$1 == "tests.host.win32.test_kernel_loader" {print $2}')
-test -n "$kernel_loader_groups"
-for group in $kernel_loader_groups; do
-    python3 -B "$root/tests/host/suite_groups.py" run tests.host.win32.test_kernel_loader "$group"
-done
+if ((!suite_groups_external)); then
+    kernel_loader_groups=$(python3 -B "$root/tests/host/suite_groups.py" list |
+        awk '$1 == "tests.host.win32.test_kernel_loader" {print $2}')
+    test -n "$kernel_loader_groups"
+    for group in $kernel_loader_groups; do
+        python3 -B "$root/tests/host/suite_groups.py" run tests.host.win32.test_kernel_loader "$group"
+    done
+fi
 
 # f5-06 kernel32 production VFS endpoints and direct-file INI parity.
 python3 -B -m unittest discover -s "$root/tests/host/win32" -p test_kernel32.py

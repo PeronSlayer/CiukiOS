@@ -75,7 +75,7 @@ user scope, sequentially with QEMU jobs.
 ```bash
 systemd-run --user --scope -p MemoryMax=3G -p MemorySwapMax=1G -- make build-full # kernel (build/f0/VMM.ELF), driver modules, apps, Wine DLLs, disk image and Setup CD with manifests
 make upper             # only the reused Wine DLLs (cached; needs make apps first)
-make test-host         # T0: kernel library, loader statics, runner, fixtures, loader model
+make test-host         # T0: every host test as bounded parallel units (scripts/test/host_sweep.py)
 python3 scripts/loader_budget.py   # loader bytes per section and free bytes in its fixed 48-sector extent
 make qemu-test-full    # T2: f0-smoke through scripts/test/run.py
 make qemu-acceptance   # before every hardware image: the owner's trial list (acc-t23), build/test-runs/acc-t23/summary.txt
@@ -83,6 +83,16 @@ python3 scripts/test/run.py f0-core    # T3: ten-boot matrix and the nine non-fa
 python3 scripts/test/run.py f0-panic   # T3: destructive panic cases
 make qemu-run-full     # interactive boot (scripts/run_f0.sh "f0:boot run=00000001" to pass a request)
 ```
+
+`make test-host` runs `host_kernel_tests.sh`, the loader statics, every module
+of `unittest discover -s tests/host` (the long ones as the groups of
+`tests/host/suite_groups.json`) and the font discovery as separate units,
+`CIUKI_HOST_JOBS` at a time (default `min(12, nproc - 2)`), each bounded by
+`CIUKI_HOST_TIMEOUT` seconds (default 900). It prints one line per unit and a
+summary, keeps each unit's output under `build/host/sweep/<UTC stamp>/`, and
+exits 0 only when every unit passed. `python3 scripts/test/host_sweep.py
+--list` shows the units and their chains (units that must not run at the same
+time); rules: [test architecture](design/test-architecture.md#parallel-host-sweep-fx-hostpar-2026-12-23).
 
 `scripts/test/run.py` takes the first free runner slot (`.qemu.slot0`/`.slot1`;
 `CIUKI_RUNNER_SLOTS`, default 2, max 4), refuses

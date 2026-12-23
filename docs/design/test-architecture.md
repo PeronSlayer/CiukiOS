@@ -820,3 +820,142 @@ the runner owns that child through `runner_lifetime.run` as before.
 Host coverage: `tests/host/test_runner.py` (`RunnerTests.test_host_*`,
 `HostSweepCleanCheckoutTests`) and `tests/host/test_release_gates.py`
 (`GateTests.test_host_sweep_record_*`).
+
+## Parallel host sweep (fx-hostpar, 2026-12-23)
+
+`make test-host` (the release gate `host-sweep`, `nice -n 19 make test-host`)
+used to run four commands one after another: `host_kernel_tests.sh`,
+`tests/loader_stub/test_static.py`, `python3 -m unittest discover -s tests/host`
+(about 775 modules in one process) and the font discovery. Single modules take
+450 to 840 s and the serial target ran far longer than the release chain
+allows. `scripts/test/host_sweep.py` now runs the same tests as bounded units in
+parallel and fails exactly when one of them fails, errors or hangs.
+
+**Units.** `python3 scripts/test/host_sweep.py --list` prints them (unit,
+chains, estimate):
+
+- `script:host_kernel_tests.sh`, run as `host_kernel_tests.sh
+  --without-suite-groups`: the sweep runs the modules of
+  `tests/host/suite_groups.json` itself, so the script leaves out the
+  kernel_loader groups and drops `test_presenter_display` and `test_hlmenu6`
+  from its `unittest` call (it still runs `suite_groups.py check`). Without the
+  flag the script is unchanged. The script stays one unit: its sections share
+  `build/host` products (pools, fixtures, the H57 qualification) and run under
+  `set -e`, so a split would need each section's inputs proven first; its bound
+  and run time are below;
+- `script:loader_stub` (`python3 tests/loader_stub/test_static.py`);
+- `module:<name>`, one per module that `unittest discover -s tests/host`
+  collects, named as discovery names it (`desktop.test_desktop`,
+  `win32.user32.test_user32`). The list is read from the directory tree by the
+  rules of `unittest/loader.py` (`TestLoader.discover`, `_find_tests`,
+  `_find_test_path`, `VALID_MODULE_NAME` of the host's Python 3.14): files whose
+  name is a valid identifier matching `test*.py` (`fnmatch`, case sensitive on
+  POSIX), directories only when they are packages (`__init__.py`), a package
+  with `load_tests` loaded through it and not entered, a package `__init__`
+  holding more than a docstring loaded for its own TestCases. No test module is
+  imported to list them (their imports build things). Each unit runs
+  `host_sweep.py --run-module <name>`, which loads the module as discovery
+  does: `sys.path` = `[tests/host, <repository root>, ...]`, `sys.argv` of
+  `python3 -m unittest discover -s tests/host`, the module imported by its
+  discovery name (an import failure, `SystemExit` included, is a failed test;
+  `SkipTest` a skip), a package marked as loading so that its `load_tests` may
+  call `loader.discover`, `loadTestsFromModule(module, pattern='test*.py')`
+  (so `tests/host/desktop/test_desktop.py`'s `load_tests` sees the discovery
+  pattern), and unittest.main's runner settings (verbosity 1, warnings
+  `default`). A module without tests passes, as it adds nothing to a whole
+  discovery;
+- `group:<module>/<group>`, the groups of `tests/host/suite_groups.json`
+  (`suite_groups.py run`); the modules listed there run only as their groups,
+  each exactly once in the sweep;
+- `discover:font` (`python3 -B -m unittest discover -s tests/host/font`;
+  `tests/host/font` is not a package, so the main discovery never enters it).
+
+`--check-coverage` compares the module units (and grouped modules) with the
+modules that unittest's own discovery loads, recorded in a child process that
+imports everything, and fails on any difference.
+
+**Workers and bounds.** `CIUKI_HOST_JOBS` workers (default
+`min(12, nproc - 2)`, at least 1) and `CIUKI_HOST_TIMEOUT` seconds per unit
+(default 900, the 15-minute command rule; every group of `suite_groups.json`
+was measured below it). Each unit runs in its own session (`setsid` through
+`subprocess.Popen(start_new_session=True)`); a unit over its bound is killed
+with SIGKILL to its process group, every process of its session and every
+descendant found through `/proc/<pid>/stat` (ppid, pgrp, session), and counts
+as `TIMEOUT`. Processes a unit leaves running after it exits are killed the same
+way and noted in its log. The sweep is also a child subreaper
+(`prctl(PR_SET_CHILD_SUBREAPER)`): a helper that leaves its unit's session and
+outlives its parent is re-parented to the sweep instead of the user's systemd,
+and every such orphan still alive when the sweep ends is killed and named in
+the summary (the run below found two `sleeper helper` processes of
+`test_runner_interrupt` that had escaped this way). `tests/host/host_sweep.json`
+`bounds` gives `script:host_kernel_tests.sh` its own bound, 10,800 s (it took
+6,391 s). The environment passes through unchanged; stdin is `/dev/null`.
+
+**Chains.** Units that write the same fixed `build/host` paths must not run at
+the same time. A chain in `tests/host/host_sweep.json` is a set of units of
+which at most one runs at once (a unit may be in several chains); each chain
+states its reason. The groups of one module form one chain (they share the
+module's build directory, see "Running groups side by side" above). A chain
+with a `hub` is weaker: the hub never runs beside another member, the other
+members wait until the hub has run (a waiting hub is not starved) and then
+run in parallel with each other. The chain `host-kernel-script` has the script
+unit as its hub and as members every discovery module that the script (or a
+shell script it names) also runs by `tests/host/<path>.py`,
+`unittest discover -s tests/host... -p <file>` or `tests.host.<name>`: today's
+`make test-host` runs those modules twice, once inside the script and once in
+discovery, so the two copies would write the same paths at the same time, while
+two different members do not conflict through the script. The member list is
+derived from the script text at each run (`modules_run_by`), so it follows the
+script. The other chains come from the fixed `build/host` paths
+that more than one module writes (a grep of every module for `build/host/...`
+constants, then a reading of each shared directory: modules that only make a
+parent directory, use `tempfile` inside it or a private subdirectory, as the
+security modules' `fat-<module>` sets, are not chained), and from the run
+below: `group:...test_kernel_loader/kernel-loader-imports` failed with
+`ValueError: builtin SHA256` while `win32.audio.test_audio` and
+`win32.media.test_media` were running `scripts/win32/builtins.py build()` too,
+and passed alone (274 s), so the `builtins.build` callers form the chain
+`win32-builtins`. A free worker takes
+the runnable unit with the most remaining work (its own estimate, or the
+remaining estimate of its longest chain): estimates are the previous run's
+times (`build/host/sweep/timings.json`, not checked in), the `measured_seconds`
+table of `tests/host/host_sweep.json` and the groups' `measured_seconds`.
+
+**Output.** The path of the run's log directory
+(`build/host/sweep/<UTC stamp>/`) first, then one line per finished unit
+(`PASS|FAIL|TIMEOUT|ERROR <unit> <seconds>s`; `ERROR` is a unit killed by a
+signal or one that could not start), then a summary: units by status, tests
+run, failures, errors and skips (the sum of every `Ran N tests` / `OK|FAILED
+(...)` block in the unit logs; the C programs of the script print none), wall
+time, the ten slowest units and, for each failing unit, the last 40 lines of its
+log. Each unit's whole output is in its own log; `summary.txt` and
+`results.tsv` are written beside them. The exit status is 0 only when every unit
+exited 0. `host_sweep.py --only FILE` runs only the units a file names (one unit
+name or `fnmatch` pattern per line), with the same chains, for example the
+failing units of a previous run; an interrupted sweep (SIGINT, SIGTERM,
+SIGHUP) kills its running units, prints the summary and keeps the times of the
+units that finished.
+
+**Measured (2026-12-23, this design, 8 workers, `nice -n 19`, a 6 GiB memory
+scope).** 791 units; the sum of their run times is 69,633 s, so 8 workers need
+at least 8,704 s. The script unit took 6,391 s and is the critical path: the
+other units ran beside it, and the about 260 modules it also runs follow it.
+With the hub chain, a whole run takes about 9,050 s (2.5 h). Modules that pass
+alone just under 900 s time out under this load (`desktop.test_window_model`:
+841 s alone, TIMEOUT with 8 workers); like the modules that are longer than the
+bound even alone, they need groups in `suite_groups.json`.
+
+Sources: [unittest test discovery](https://docs.python.org/3/library/unittest.html#test-discovery)
+and [load_tests protocol](https://docs.python.org/3/library/unittest.html#load-tests-protocol);
+`Lib/unittest/loader.py` and `Lib/unittest/main.py` of the host's CPython 3.14
+(`/usr/lib/python3.14/unittest/`); [subprocess.Popen](https://docs.python.org/3/library/subprocess.html#subprocess.Popen)
+(`start_new_session` runs `setsid()` in the child);
+[setsid(2)](https://man7.org/linux/man-pages/man2/setsid.2.html),
+[killpg(3)](https://man7.org/linux/man-pages/man3/killpg.3.html) and
+[proc_pid_stat(5)](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html)
+(fields 3 state, 4 ppid, 5 pgrp, 6 session);
+[PR_SET_CHILD_SUBREAPER(2const)](https://man7.org/linux/man-pages/man2/PR_SET_CHILD_SUBREAPER.2const.html)
+(value 36 in `<linux/prctl.h>`; orphans go to the nearest living subreaper; not
+inherited by children).
+
+Host coverage: `tests/host/test_host_sweep.py`.

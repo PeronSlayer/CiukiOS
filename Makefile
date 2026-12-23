@@ -96,11 +96,12 @@ image:
 cd:
 	@$(CAP) python3 scripts/build_cd.py --image $(IMAGE)
 
+# fx-hostpar: the same tests as the former serial recipe (host_kernel_tests.sh,
+# loader_stub/test_static.py, `unittest discover -s tests/host`, the font
+# discovery), run as bounded units in parallel: CIUKI_HOST_JOBS workers
+# (default min(12, nproc - 2)), CIUKI_HOST_TIMEOUT seconds per unit (default 900).
 test-host:
-	@bash scripts/test/host_kernel_tests.sh
-	@python3 tests/loader_stub/test_static.py
-	@python3 -m unittest discover -s tests/host
-	@python3 -B -m unittest discover -s tests/host/font
+	@python3 scripts/test/host_sweep.py
 
 qemu-test-full:
 	@python3 scripts/test/run.py f0-smoke --image $(IMAGE)
