@@ -1329,6 +1329,238 @@ nice -n 19 python3 -m unittest discover -s tests/host -p 'test_release_beta.py' 
 nice -n 19 python3 -m unittest discover -s tests/host -p 'test_image_*.py' -v
 ```
 
+### CD gates on VirtualBox, VMware and QEMU
+
+The six gates `qemu-cd-boot`, `qemu-cd-install`, `virtualbox-cd-boot`,
+`virtualbox-cd-install`, `vmware-cd-boot` and `vmware-cd-install` are recorded
+with `scripts/vm/qualify_cd.py` on the final Setup ISO, one run at a time,
+after the QEMU suites have finished. The tool refuses to start (exit 2, with
+nothing created in `--out` or `build/vm-gates/.work/`) while any
+`qemu-system`, `scripts/test/run.py`, VirtualBox or VMware VM process runs,
+while the runner's common lock or any runner slot lock is held (it holds them
+all for the whole run, so no runner can start beside it), while a full build
+runs, with less than 2 GiB `MemAvailable`, when no VNC port in 5901–5999 is
+free (VMware), or when a QEMU path contains a comma. It also refuses media
+that do not match the build manifests beside the ISO
+(`build/f0/build-manifest.json` and `build/f0/cd-manifest.json`):
+
+- the ISO SHA-256 must be `cd-manifest.json` `iso.sha256` (and
+  `build-manifest.json` `cd.iso_sha256` when present);
+- `--disk-sha256` must be `build-manifest.json` `image_sha256` and
+  `cd-manifest.json` `build.disk_image_sha256`;
+- both manifests must name the same `git_revision`, and that revision is the
+  `--source-commit` the tool prints for the record;
+- the checkout running the tool must be at that revision. Run it in the tree
+  that built the media. If that tree has moved on (for example after a merge
+  or a recorded gate was committed), pass `--source-commit <git_revision>`:
+  it must equal the manifests' revision, and the report keeps both commits;
+- in both cases the files that define the run must be unchanged from that
+  revision in the working tree (`git diff --name-only <revision> --`):
+  `scripts/test/setup_install.py`, `acceptance.py`, `setup_cd.py`,
+  `quiesce.py`, `tests/suites/f9-setup-install.json`,
+  `tests/suites/f9-setup-real.json`, `tests/suites/fixtures/setup-welcome.json`,
+  the three published VM configuration files in `scripts/vm/` and
+  `scripts/release_stable.py`. The tool itself may be newer.
+
+Media built from a tree with uncommitted changes (`git_dirty`) are accepted,
+logged and named in the note. Run each command and read its result before the
+next:
+
+```bash
+D=$(python3 -c 'import json; print(json.load(open("build/f0/build-manifest.json"))["image_sha256"])')
+python3 scripts/vm/qualify_cd.py --hypervisor qemu --gate cd-boot \
+  --iso build/f0/ciukios-setup.iso --disk-sha256 $D --out build/vm-gates/qemu-cd-boot
+# then qemu cd-install, virtualbox cd-boot, virtualbox cd-install,
+# vmware cd-boot, vmware cd-install (--out build/vm-gates/<hypervisor>-<gate>)
+# From a checkout at another commit: add --source-commit <manifests' git_revision>.
+```
+
+`--out` must be new or empty. It keeps only `serial.log` (COM1, with the
+fixture passwords replaced by `<private>`), PNG screenshots, `report.json`
+and `qualify.log`. The VM lives in `build/vm-gates/.work/` and is always
+powered off and deleted (VirtualBox `unregistervm --delete` after the CD is
+detached; VMware `vmrun stop hard` and its folder; QEMU `quit` and its
+folder). VMware is always sent `vmrun stop hard` during cleanup, whatever
+`vmrun list` says. A VirtualBox VM in any state but powered off (aborted
+or `gurumeditation` included) is sent `controlvm poweroff`. If the tool
+cannot see the VM powered off, or a VirtualBox VM still registered, it keeps
+the work folder, names it in `report.json` (`cleanup.work_kept`) and fails
+the run: inspect and remove it by hand. SIGINT, SIGTERM and SIGHUP are
+ignored while the cleanup and the report run (`signals_ignored_during_cleanup`
+lists any that arrived), so an interrupt cannot leave a VM registered or
+running. A cleanup that hangs stops only with Ctrl-\\ (SIGQUIT) or
+`kill -9`; then check `VBoxManage list runningvms`, `vmrun list` and
+`build/vm-gates/.work/` by hand. A VMX copy without an
+`ide1:0.startConnected` line (a missing key means connected) gets the line
+`ide1:0.startConnected = "FALSE"` when the CD is detached. The ISO's
+`cd-manifest.json` must say `source_matches_build: true`.
+The tool prints the `scripts/release_gates.py record` command with
+the hypervisor version, configuration hash, memory, media hashes, host-side
+controls and observations in `--note` and `--output` pointing at
+`qualify.log`. It never records a gate: the lead checks `report.json` and
+the screenshots, then runs the printed command. Exit status 0 is PASS, 1
+FAIL (with the last 40 serial lines and `failure.png` in the report).
+
+Configuration and host-side controls (not guest devices; each is listed in
+the note):
+
+- VirtualBox: `scripts/vm/ciukios-virtualbox.sh` creates the VM (512 MB,
+  PS/2, COM1 to `serial.log`). The tool starts it `--type headless`, types
+  with `controlvm keyboardputscancode`, takes `controlvm screenshotpng` and
+  detaches the CD with `storageattach --medium emptydrive`. Only `VMState`
+  `poweroff` or `saved` counts as a power off (`aborted`, `aborted-saved` and
+  `gurumeditation` as a crash); a failed `showvminfo` call counts as still
+  running. After a power off the tool waits until `showvminfo` no longer
+  prints `SessionName` (the session is unlocked), and it retries
+  `storageattach` and `startvm` for 30 s (`unregistervm` 15 times), because
+  VBoxHeadless can hold the session lock for a moment after `VMState` is
+  already `poweroff`.
+- VMware: `scripts/vm/ciukios-vmware.py` renders the VMX (512 MB, COM1 to
+  `serial.log`). The tool appends `RemoteDisplay.vnc.enabled = "TRUE"`,
+  `.port`, `.ip = "127.0.0.1"`, `.keyMap = "us"` and `msg.autoAnswer =
+  "TRUE"` (a `nogui` VM answers its own dialogs with the default answer
+  instead of waiting for a host prompt) to its own copy (no VNC password),
+  starts it with `vmrun -T ws start <vmx> nogui` (retried for 30 s), types X
+  keysyms and takes screenshots over RFB 3.8. The VNC server has no password,
+  so after each connection the tool reads `/proc/net/tcp` and
+  `/proc/net/tcp6`: a listener on the port that is not loopback (for example
+  `0.0.0.0` or `::`) is a FAIL unless `--allow-nonlocal-vnc` accepts it on a
+  trusted network, and the note then says so. The VM counts as on while
+  `vmrun list` names its VMX (the same file, however spelt) or the lock
+  directory `ciukios.vmx.lck` exists. After the installation the tool waits
+  until both are gone, sets `ide1:0.startConnected = "FALSE"` in its copy
+  (matched without regard to case), reads it back, and checks it again
+  before each installed boot.
+- QEMU: the package launcher `release_stable.qemu_launchers()[0]` runs in its
+  own folder with the blank disk `ciukios.qcow2` (4 GiB, `compat=1.1`) under
+  `systemd-run --user --scope -p MemoryMax=1500M -p MemorySwapMax=0`. The tool
+  adds `-display none -no-shutdown -serial file:serial.log -qmp unix:...`,
+  and `-cdrom <ISO> -boot d` on the Setup boot only; the installed boots use
+  the launcher's own `-boot c` and empty CD drive. Keys go through QMP
+  `input-send-event`, as the runner sends them.
+
+Input is the runner's page sequence, imported from
+`scripts/test/setup_install.py` `steps()` (default variant, the `install`,
+`firstboot` and `persisted` phases), with the runner's forbidden lines and
+the fixture account `isotester`. Every key is the same physical key on the
+three hypervisors: PS/2 set-1 make and break codes, X keysyms that VMware's
+`us` keymap (`/usr/lib/vmware/vnckeymap/us`) maps to those codes, or QEMU
+key codes.
+
+- `cd-boot` (15-minute bound): `SELECT_READY`, `N`, the kernel banner, every
+  `serial_contains` line of `tests/suites/f9-setup-real.json` and none of its
+  `serial_absent` lines (judged by the runner's `setup_cd.Parser`), the
+  `welcome.png` screenshot, a hard power off, and `qemu-img map` proving that
+  every extent of the blank VDI, VMDK or qcow2 still reads as zero (the
+  method of `setup_cd.verify_disk`).
+- `cd-install` (120-minute bound): the same Setup checks at the Welcome page,
+  every Setup page to `status=complete`, the write-behind drained
+  (`quiesce.Drain`, as the runner waits before its quit), a hard power off,
+  the CD detached, then two cold boots of the disk alone, each through the
+  typed logon to the installed desktop (uid 1000, group 544) and `shutdown /s
+  /t 0` to a guest power off. Screenshots: `welcome`, `summary`, `completion`,
+  `installed-boot1`, `installed-boot2`.
+
+Every wait has the step's timeout from `steps()` and the gate's bound; a
+timeout, a forbidden line, a second loader start in one power-on, an
+unexpected power off or a fixture password on the serial line is a FAIL. The
+Welcome text mask of `tests/suites/fixtures/setup-welcome.json` is computed
+on `welcome.png` and reported as an observation only (the gate criterion is
+the screenshot); a mismatch is flagged `REVIEW welcome.png` in the note.
+`report.json` also records the order in which the Setup lines arrived: the
+runner's oracle does not require the suite's listing order, and the real
+Setup prints them in another order.
+
+Sources:
+
+- RFB: [RFC 6143](https://www.rfc-editor.org/rfc/rfc6143) sections 7.1.1–7.1.3
+  (version 3.8, security types, SecurityResult also after None, 7.2.1), 7.3
+  (ClientInit, ServerInit), 7.5.1–7.5.4 (SetPixelFormat, SetEncodings,
+  FramebufferUpdateRequest, KeyEvent with X keysyms), 7.6 (FramebufferUpdate,
+  SetColorMapEntries, Bell, ServerCutText), 7.7.1 (Raw) and the DesktopSize
+  pseudo-encoding (-223).
+- VirtualBox 7.2: [VBoxManage controlvm](https://www.virtualbox.org/manual/topics/vboxmanage.html#vboxmanage-controlvm)
+  (`keyboardputscancode` refers to Brouwer's scancode table; `screenshotpng`;
+  `poweroff` "has the same effect ... as pulling the power cable"), and the
+  manual sources at tag v7.2.4:
+  [startvm](https://raw.githubusercontent.com/VirtualBox/virtualbox/v7.2.4/doc/manual/en_US/man_VBoxManage-startvm.xml)
+  (headless: "Starts a VM for remote display only"),
+  [unregistervm](https://raw.githubusercontent.com/VirtualBox/virtualbox/v7.2.4/doc/manual/en_US/man_VBoxManage-unregistervm.xml)
+  (`--delete` removes hard disks, saved states, settings and logs; DVD images
+  only with `--delete-all` and only inside the VM folder),
+  [storageattach](https://raw.githubusercontent.com/VirtualBox/virtualbox/v7.2.4/doc/manual/en_US/man_VBoxManage-storageattach.xml)
+  (`emptydrive`: a removable drive with no medium) and
+  [showvminfo](https://raw.githubusercontent.com/VirtualBox/virtualbox/v7.2.4/doc/manual/en_US/man_VBoxManage-showvminfo.xml)
+  (`--machinereadable`; the `VMState` values are not documented there).
+  The source at the same tag gives them:
+  [VBoxManageInfo.cpp](https://raw.githubusercontent.com/VirtualBox/virtualbox/v7.2.4/src/VBox/Frontends/VBoxManage/VBoxManageInfo.cpp)
+  `machineStateToName()` (short names `poweroff`, `saved`, `aborted`,
+  `aborted-saved`; `MachineState_Stuck` is `gurumeditation`; there is no
+  `stuck`) and `showVMInfo()`, which prints `SessionName` only while
+  `SessionState != SessionState_Unlocked`;
+  [MachineImpl.cpp](https://raw.githubusercontent.com/VirtualBox/virtualbox/v7.2.4/src/VBox/Main/src-server/MachineImpl.cpp)
+  `Machine::lockMachine()` refuses a locked or unlocking session with
+  `VBOX_E_INVALID_OBJECT_STATE` "The machine '%s' is already locked for a
+  session (or being unlocked)".
+- Scancodes: A. Brouwer, [Keyboard scancodes](https://aeb.win.tue.nl/linux/kbd/scancodes-1.html),
+  section 1 (translated set 2, i.e. set-1 codes; break = make + 0x80; the e0
+  keys; Windows keys e0 5b/e0 5c, Menu e0 5d; PrtSc and Pause sequences).
+- VMware Workstation Pro 17: [Specify a Language Keyboard Map for VNC Clients](https://techdocs.broadcom.com/us/en/vmware-cis/desktop-hypervisors/workstation-pro/17-0/using-vmware-workstation-pro/configuring-and-managing-virtual-machines/configure-a-virtual-machine-as-a-vnc-server/specify-a-language-keyboard-map-for-vnc-clients.html)
+  (`RemoteDisplay.vnc.enabled`, `.port`, `.keyMap`; the US101 map by
+  default; key maps in `/usr/lib/vmware/vnckeymap`),
+  [Configure a Virtual Machine as a VNC Server](https://techdocs.broadcom.com/us/en/vmware-cis/desktop-hypervisors/workstation-pro/17-0/using-vmware-workstation-pro/configuring-and-managing-virtual-machines/configure-a-virtual-machine-as-a-vnc-server.html)
+  (the password is optional) and
+  [Syntax of vmrun Commands](https://techdocs.broadcom.com/us/en/vmware-cis/desktop-hypervisors/workstation-pro/17-0/using-vmware-workstation-pro/using-the-vmrun-command-to-control-virtual-machines/running-vmrun-commands/syntax-of-vmrun-commands.html)
+  (`start ... nogui`, `stop ... hard`, `list`; `captureScreen` needs a guest
+  login, so screenshots use RFB). `RemoteDisplay.vnc.ip` is not on those
+  pages; it is one of the `RemoteDisplay.vnc.*` keys in the installed
+  `vmware-vmx` binary, so the tool checks the address the listener actually
+  bound. `msg.autoAnswer = TRUE`: Fusion Pro 13
+  [Deactivate Dialog Boxes](https://techdocs.broadcom.com/us/en/vmware-cis/desktop-hypervisors/fusion-pro/13-0/using-vmware-fusion/using-the-vmrun-command-to-control-virtual-machines/running-vmrun-commands/disabling-dialog-boxes.html)
+  ("vmrun ... might time out and fail ... on a virtual machine that requires
+  user input through a dialog box") and Broadcom KB
+  [313891](https://knowledge.broadcom.com/external/article/313891/linux-virtual-machine-including-vcenter.html);
+  the Workstation 6 manual adds that the default answer is chosen. Lock
+  files: Workstation Pro 17, "Using Lock Files to Prevent Consistency
+  Problems on Virtual Hard Disks"
+  ([docs.vmware.com GUID-82154846](https://docs.vmware.com/en/VMware-Workstation-Pro/17/com.vmware.ws.using.doc/GUID-82154846-411F-4BA9-A18A-23B61BD4F9A2.html),
+  now only in the Internet Archive: "A locking subdirectory and lock file are
+  created for .vmdk files, .vmx files, and .vmem files"; "When a virtual
+  machine powers off, it removes the locking subdirectories and the lock
+  files"), Broadcom KB
+  [340620](https://knowledge.broadcom.com/external/article/340620/investigating-hosted-virtual-machine-loc.html)
+  ("The existence of a lock file indicates ... the associated virtual machine
+  is powered on") and KB [345489](https://knowledge.broadcom.com/external/article/345489)
+  ("The virtual machine actively writes to its .vmx file. Never edit this
+  file while its virtual machine is running"). No VMware source says whether
+  `.vmx` key names are case-insensitive, so the tool writes the documented
+  spelling and only matches without regard to case.
+- Listeners: Linux `net/ipv4/tcp_ipv4.c` `get_tcp4_sock()` and
+  [`net/ipv6/tcp_ipv6.c`](https://github.com/torvalds/linux/blob/master/net/ipv6/tcp_ipv6.c)
+  `get_tcp6_sock()` print each 32-bit address word with `%08X` in host byte
+  order and the state as `%02X` (`0A` is `TCP_LISTEN`).
+- Signals: [POSIX.1-2024 Signal Concepts](https://pubs.opengroup.org/onlinepubs/9799919799/functions/V2_chap02.html)
+  ("Setting a signal action to SIG_IGN for a signal that is pending shall
+  cause the pending signal to be discarded, whether or not it is blocked");
+  [Python `signal`](https://docs.python.org/3/library/signal.html) (handlers
+  run in the main thread between bytecode instructions). The tool blocks the
+  three signals first, so the VBoxManage, vmrun and QEMU calls of the cleanup
+  inherit the mask, then sets them to `SIG_IGN`.
+- QEMU: [invocation](https://www.qemu.org/docs/master/system/invocation.html)
+  (`-boot order=/once=`, `-no-shutdown`, `-serial file:`, `-qmp`);
+  in [`system/vl.c`](https://gitlab.com/qemu-project/qemu/-/blob/master/system/vl.c)
+  `-boot` goes through `machine_parse_property_opt()`: `keyval_parse()`, then
+  `machine_merge_property()`, which merges it into the machine options with
+  `keyval_merge()`. In [`util/keyval.c`](https://gitlab.com/qemu-project/qemu/-/blob/master/util/keyval.c),
+  "for scalar values, @merged wins", so the appended `-boot d` replaces the
+  launcher's `-boot c` for the Setup boot; [QMP reference](https://www.qemu.org/docs/master/interop/qemu-qmp-ref.html)
+  (`input-send-event`, `screendump`, `query-status`, `quit`, `SHUTDOWN`).
+- The blank-disk method was checked with qemu-img 11.1.4 on host-made VDI,
+  monolithicSparse VMDK and qcow2 files: one zero extent when blank, a data
+  extent after a 64 KiB write.
+
+Host tests (fakes only, no VM): `nice -n 19 python3 -m unittest tests.host.test_vm_qualify -v`.
+
 ## Semantic version identity
 
 [SemVer 2.0.0](https://semver.org/spec/v2.0.0.html) sections 9–11 define
