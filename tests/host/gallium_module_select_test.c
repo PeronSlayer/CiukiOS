@@ -199,6 +199,9 @@ static void scenario_gallium(void) {
     /* fx-sis315 round 3 (fx-gpumerge round 5): the SiS 315/330 Mesa 6.5.3 module (DRM family 17); 18 has none */
     assert(!strcmp(gl_module_dll(GL_MODULE_FAMILY_SIS315), "ciukigl-sis315.dll") && GL_MODULE_FAMILY_SIS315 == 17u &&
            !gl_module_dll(18));
+    /* fx-chromeh6 part 4: family 24, the VIA Chrome9 Gallium module; 23 (Radeon KMS) stays the classic core's */
+    assert(GL_MODULE_FAMILY_CHROME9 == 24u && !strcmp(gl_module_dll(GL_MODULE_FAMILY_CHROME9), "ciukigl-chrome9.dll") &&
+           !gl_module_dll(GL_MODULE_FAMILY_RADEON_KMS) && !gl_module_dll(25));
     assert(gl_module_select(11) == 1);
     assert(loads == 1 && gallium_initialized == 1 && !strcmp(gl_module_name(), "ciukigl-r300.dll"));
     unsigned before = classic_calls;

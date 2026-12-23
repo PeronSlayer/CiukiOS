@@ -1,0 +1,91 @@
+CiukiOS listed change to Mesa 21.3.9 (third_party/mesa-21.3.9/PATCHES.md), fx-chromeh6
+part 4, restricted to VIA Chrome9 contexts in part 6 (review r1 finding 12, lead
+decision 5): the VIA Chrome9 upstream core patch mesa-st-depth-preflight.patch
+(third_party/via-chrome9-f27a5925/patches, Signed-off-by: René Rebe) ported onto
+21.3.9's identical st_TestProxyTexImage (st_cb_texture.c:3418-3423). A mutable
+depth/stencil TexImage at level 0 allocates only that level (allocate_full_mipmap,
+st_cb_texture.c:866-870: "depth/stencil textures are seldom mipmapped"), so the
+Chrome9 proxy test asks the driver's can_create_resource about that level instead
+of a full chain the proxy's default sampler state suggests.
+
+Upstream Mesa 26.2.2 does not answer proxy queries this way for other Gallium
+drivers: its st_TestProxyTexImage (src/mesa/state_tracker/st_cb_texture.c:3596-3649
+of the mesa-26.2.2 release tarball) keeps the MinFilter-only single-level case,
+and the depth case exists only in the via-chrome9 tree's patch. So the shared
+st_TestProxyTexImage stays upstream (the body moves to test_proxy_teximage with
+depth_level0 false), and st_TestProxyTexImage_depth_level0 is the Chrome9 answer,
+which sdk/gallium/frontend.c installs as ctx->Driver.TestProxyTexImage only for a
+family whose cg_family.proxy_depth_level0 is set (chrome9.c). softpipe, svga,
+r300, i915 and nv30 answer as upstream (tests/host/gallium_core_test.c checks
+softpipe's answer).
+
+--- a/src/mesa/state_tracker/st_cb_texture.c
++++ b/src/mesa/state_tracker/st_cb_texture.c
+@@ -3381,10 +3381,11 @@
+ 
+ 
+ static GLboolean
+-st_TestProxyTexImage(struct gl_context *ctx, GLenum target,
+-                     GLuint numLevels, GLint level,
+-                     mesa_format format, GLuint numSamples,
+-                     GLint width, GLint height, GLint depth)
++test_proxy_teximage(struct gl_context *ctx, GLenum target,
++                    GLuint numLevels, GLint level,
++                    mesa_format format, GLuint numSamples,
++                    GLint width, GLint height, GLint depth,
++                    bool depth_level0)
+ {
+    struct st_context *st = st_context(ctx);
+ 
+@@ -3422,6 +3423,15 @@
+          /* assume just one mipmap level */
+          pt.last_level = 0;
+       }
++      else if (depth_level0 && level == 0 &&
++               util_format_has_depth(util_format_description(pt.format))) {
++         /* Mutable depth/stencil TexImage allocates only its defined level
++          * unless the application explicitly requests further levels.
++          * This proxy object does not carry the bound texture's sampler
++          * state, so its default mipmap filter is not evidence that a full
++          * chain will be allocated. */
++         pt.last_level = 0;
++      }
+       else {
+          /* assume a full set of mipmaps */
+          pt.last_level = util_logbase2(MAX4(width, height, depth, 0));
+@@ -3437,6 +3447,35 @@
+ }
+ 
+ static GLboolean
++st_TestProxyTexImage(struct gl_context *ctx, GLenum target,
++                     GLuint numLevels, GLint level,
++                     mesa_format format, GLuint numSamples,
++                     GLint width, GLint height, GLint depth)
++{
++   return test_proxy_teximage(ctx, target, numLevels, level, format,
++                              numSamples, width, height, depth, false);
++}
++
++/* CiukiOS: the VIA Chrome9 answer (mesa-st-depth-preflight.patch); the
++ * CiukiOS Gallium frontend installs it as ctx->Driver.TestProxyTexImage
++ * for that family's contexts only (sdk/gallium/frontend.c). */
++GLboolean
++st_TestProxyTexImage_depth_level0(struct gl_context *ctx, GLenum target,
++                                  GLuint numLevels, GLint level,
++                                  mesa_format format, GLuint numSamples,
++                                  GLint width, GLint height, GLint depth);
++
++GLboolean
++st_TestProxyTexImage_depth_level0(struct gl_context *ctx, GLenum target,
++                                  GLuint numLevels, GLint level,
++                                  mesa_format format, GLuint numSamples,
++                                  GLint width, GLint height, GLint depth)
++{
++   return test_proxy_teximage(ctx, target, numLevels, level, format,
++                              numSamples, width, height, depth, true);
++}
++
++static GLboolean
+ st_TextureView(struct gl_context *ctx,
+                struct gl_texture_object *texObj,
+                struct gl_texture_object *origTexObj)

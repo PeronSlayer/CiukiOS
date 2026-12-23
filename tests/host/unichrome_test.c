@@ -503,7 +503,10 @@ static void test_unqualified_fallback(void)
     CHECK(!render3d_close(&service) && !service.ram_bytes && writes==before);
     puts("unichrome: actual family nomination, zero hardware caps, AUTO scalar completion, required-hardware refusal/no MMIO PASS");
 }
-static const struct kfam_meta metas[]={KFAM_META(unichrome_driver)};
+/* fx-chromeh6 part 3: UNICHROM.CKM also declares the Chrome9 provider
+ * (index 1, PCI 1106:7122); its records are compared with the real
+ * chrome9_driver by tests/host/chrome9_owner_test.c (scenario module). */
+static const struct kfam_meta metas[]={KFAM_META(unichrome_driver),KFAM_META(chrome9_driver)};
 static void test_module_declarations(void)
 {
     kfam_declarations(&ckm_module,0,&metas[0]);
@@ -547,7 +550,7 @@ static void test_resident_flip(void)
 int main(void)
 {
     test_resident_flip();
-    kfam_load(&ckm_module,metas,1,NULL,0);
+    kfam_load(&ckm_module,metas,2,NULL,0);
     CHECK(unichrome_driver.render3d->status==R3D_UNQUALIFIED);
     CHECK(unichrome_driver.render3d->backend==uc3d_backend);
     test_unqualified_fallback();

@@ -1,0 +1,21 @@
+--- a/linux/drivers/gpu/drm/chrome9/chrome9_kms.c
++++ b/linux/drivers/gpu/drm/chrome9/chrome9_kms.c
+@@ -1461,8 +1461,17 @@
+ 		-EINVAL;
+ }
+ 
++static struct drm_framebuffer *
++chrome9_gem_fb_create_linux61(struct drm_device *drm, struct drm_file *file,
++			      const struct drm_mode_fb_cmd2 *mode_cmd)
++{
++	return chrome9_gem_fb_create(drm, file,
++				     drm_get_format_info(drm, mode_cmd),
++				     mode_cmd);
++}
++
+ static const struct drm_mode_config_funcs chrome9_mode_config_funcs = {
+-	.fb_create = chrome9_gem_fb_create,
++	.fb_create = chrome9_gem_fb_create_linux61,
+ 	.atomic_check = chrome9_atomic_check,
+ 	.atomic_commit = drm_atomic_helper_commit,
+ };

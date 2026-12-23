@@ -287,6 +287,14 @@ for suite in test_chipshiqv test_neomagic test_riva128 test_trident_ddx test_s3l
 done
 # ---- END lane k2-families ----
 
+# fx-chromeh6: source integrity, matching UAPI and complete upstream shader
+# tests (test_chrome9.py). The ported H6 stack has its own suites: the module
+# (test_chrome9_port.py), the owner and DDX (test_chrome9_owner.py,
+# test_chrome9_ddx.py) and the Gallium driver (test_gallium_chrome9_e2e.py,
+# test_chrome9_nir26.py), registered in host_kernel_tests.sh.
+k2_unichrome_chrome9_sources() { nice -n 19 python3 -B "$root/tests/host/test_chrome9.py"; }
+host_run_group k2-families-unichrome-chrome9-source k2_unichrome_chrome9_sources
+
 # ---- BEGIN lane k2-unbind (3D service, probe workers, shared layers, report3d, reporter, links) ----
 # KM10.4/KM10.7/KM10.7.1 at a display module's unbind (docs/validation/fx-kmod-k2-unbind.md).
 mkdir -p "$out/k2-unbind"

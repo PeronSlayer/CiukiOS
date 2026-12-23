@@ -100,6 +100,10 @@ int linuxdrm_init(const struct linuxdrm_platform *platform)
 }
 
 /* ---- bind / unbind -------------------------------------------------------- */
+/* drivers/pci/pci-driver.c pci_bus_type: the bus type dev_is_pci compares
+ * (fx-chromeh6 part 3, ciuki_linuxdrm.h). Read-only: no driver core here. */
+const struct bus_type pci_bus_type = { .name = "pci" };
+
 static int generic_probe(struct linuxdrm_device *dev, const struct linuxdrm_owner *owner)
 {
     (void)owner;

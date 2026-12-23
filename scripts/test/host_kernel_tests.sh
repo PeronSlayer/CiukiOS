@@ -495,6 +495,29 @@ host_h1 python3 -B "$root/tests/host/test_vmwaresvga3d_h1.py"
 # execbuf verifier, clients through vmw_ioctls[]) against the SVGA II model.
 python3 -B "$root/tests/host/test_vmwgfx_port.py"
 host_h1 python3 -B "$root/tests/host/test_vmwgfx_port.py" --m32
+# fx-chromeh6 part 2: the whole VIA Chrome9 module (rxrbln/via-chrome9 f27a5925) on the Linux 6.1.100
+# layer against the VX900 model: sources, parameters, patches, i686 objects, ring/marker/IRQ scenarios.
+python3 -B "$root/tests/host/test_chrome9_port.py"
+host_h1 python3 -B "$root/tests/host/test_chrome9_port.py" --m32
+# fx-chromeh6 part 3: the kernel owner of 1106:7122 (unichrome/chrome9_owner.c, UNICHROM.CKM provider 1)
+# binding that module: claims, windows, accessors, lease, render3d/adapter, stop and hand-back, i686 imports;
+# xf86-video-modesetting 0.9.0 on xddx driving the module's fixed_iga1 KMS (DVI, clone, cursor), i686 exports.
+python3 -B "$root/tests/host/test_chrome9_ddx.py"
+host_h1 python3 -B "$root/tests/host/test_chrome9_ddx.py" --m32
+python3 -B "$root/tests/host/test_chrome9_owner.py"
+# fx-chromeh6 part 6 (review r1 finding 19): the owner under UBSan alone and the UNICHROM.CKM module stage
+# (every import of the staged module in the kernel's export table), as the validation record cites them.
+python3 -B "$root/tests/host/test_chrome9_owner.py" --ubsan
+python3 -B "$root/tests/host/test_chrome9_owner.py" --module-stage
+host_h1 python3 -B "$root/tests/host/test_chrome9_owner.py" --m32
+# fx-chromeh6 part 4: the Mesa 26.2.2 Chrome9 Gallium driver back-ported onto the 21.3.9 core -> the WGL
+# bridge -> the owner's render3d layout/validate/execute -> the Chrome9 module -> VX900 model, all sanitized
+# (clear, texture, readback, fixed-function, window present, control flow).
+python3 -B "$root/tests/host/test_gallium_chrome9_e2e.py"
+# fx-chromeh6 part 5: the Mesa 26.2.2 nir_opt_shrink_vectors back-ported as the fourth 26.2.2 NIR unit:
+# the upstream unit tests translated onto the 21.3.9 core plus the back-port's own cases (leading components,
+# offsets, sparse, phis, the driver's fixpoint), each against the 21.3.9 pass, nir_validate on, sanitized.
+python3 -B "$root/tests/host/test_chrome9_nir26.py"
 # fx-svga round 2: xf86-video-vmware 13.4.0 legacy path on xddx against the SVGA II 2D model;
 # round 3: the 2D owner glue (vmwaresvga/ddx.c) on it and the owner measurement (test_owner_glue).
 nice -n 19 python3 -B "$root/tests/host/test_vmware_ddx.py"

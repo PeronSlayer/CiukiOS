@@ -322,8 +322,10 @@ unsigned drm_client_references(const struct render3d_service *,uint32_t lo,uint3
 /* fx-anim3d: the client is the desktop's animation client; close it so
  * another client or a hardware context can have the device (0: none left;
  * fx-q3exit round 3: -EBUSY while another holder has the exclusion). */
-/* fx-vialand: exported; fx-chromefin's mesa_owner.c (UNICHROM.CKM) asks it
- * before a lease, and the module link refused the unexported import. */
+/* Exported for UNICHROM.CKM: unichrome/mesa_owner.c (fx-chromefin part 7)
+ * asks it before a lease or a direct present, as drm_client_pid; without
+ * the marker the module stage refused the import (fx-vialand, and
+ * fx-chromeh6 part 3 independently). */
 CKM_EXPORT bool drm_client_desktop(struct render3d_service *);
 int drm_yield_desktop(struct render3d_service *,const char *why);
 /* The yields so far and the last one (the transport writes the record). */

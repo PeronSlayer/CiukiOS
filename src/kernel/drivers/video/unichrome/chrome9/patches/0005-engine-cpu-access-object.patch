@@ -1,0 +1,92 @@
+--- a/linux/drivers/gpu/drm/chrome9/chrome9_engine.c
++++ b/linux/drivers/gpu/drm/chrome9/chrome9_engine.c
+@@ -7182,42 +7182,31 @@
+ 	return 0;
+ }
+ 
+-int chrome9_gem_cpu_access_ioctl(struct drm_device *drm, void *data,
+-				 struct drm_file *file)
++/*
++ * CiukiOS (fx-chromeh6 part 4): the ioctl's work after the handle lookup, on
++ * an object the caller holds a reference to, with flags the ioctl admitted.
++ * The kernel owner's window present reads the object the adapter holds this
++ * way (unichrome/chrome9/device.c chrome9_port_cpu_read_object).
++ */
++int chrome9_gem_cpu_access_object(struct drm_device *drm,
++				  struct drm_gem_object *obj,
++				  struct drm_chrome9_gem_cpu_access *args)
+ {
+-	struct drm_chrome9_gem_cpu_access *args = data;
+ 	const u32 prepare = DRM_CHROME9_GEM_CPU_PREPARE_READ |
+ 			    DRM_CHROME9_GEM_CPU_PREPARE_WRITE;
+-	struct drm_gem_object *obj;
+ 	struct chrome9_bo *bo;
+ 	u64 size;
+ 	long wait;
+ 	int ret;
+ 
+-	if (!args->flags ||
+-	    args->flags & ~(prepare | DRM_CHROME9_GEM_CPU_EXPLICIT |
+-			    DRM_CHROME9_GEM_CPU_IMPLICIT |
+-			    DRM_CHROME9_GEM_CPU_WAIT |
+-			    DRM_CHROME9_GEM_CPU_NOWAIT) ||
+-	    (args->flags & DRM_CHROME9_GEM_CPU_NOWAIT &&
+-	     args->flags != (DRM_CHROME9_GEM_CPU_NOWAIT |
+-			     DRM_CHROME9_GEM_CPU_PREPARE_WRITE)) ||
+-	    (args->flags & DRM_CHROME9_GEM_CPU_EXPLICIT &&
+-	     args->flags & DRM_CHROME9_GEM_CPU_IMPLICIT))
+-		return CHROME9_EINVAL;
+-	obj = drm_gem_object_lookup(file, args->handle);
+-	if (!obj)
+-		return -ENOENT;
+ 	if (obj->dev != drm || drm_gem_is_imported(obj) ||
+-	    args->offset > obj->size || args->size > obj->size - args->offset) {
+-		ret = -EINVAL;
+-		goto out_put;
+-	}
++	    args->offset > obj->size || args->size > obj->size - args->offset)
++		return -EINVAL;
+ 	size = args->size ? args->size : obj->size - args->offset;
+ 	bo = to_chrome9_bo(obj);
+ 	ret = dma_resv_lock_interruptible(obj->resv, NULL);
+ 	if (ret)
+-		goto out_put;
++		return ret;
+ 	/* An unsynchronized write only needs its range flushed before the
+ 	 * next job that uses the object. */
+ 	if (args->flags & DRM_CHROME9_GEM_CPU_NOWAIT) {
+@@ -7257,7 +7246,33 @@
+ 	}
+ out_unlock:
+ 	dma_resv_unlock(obj->resv);
+-out_put:
++	return ret;
++}
++
++int chrome9_gem_cpu_access_ioctl(struct drm_device *drm, void *data,
++				 struct drm_file *file)
++{
++	struct drm_chrome9_gem_cpu_access *args = data;
++	const u32 prepare = DRM_CHROME9_GEM_CPU_PREPARE_READ |
++			    DRM_CHROME9_GEM_CPU_PREPARE_WRITE;
++	struct drm_gem_object *obj;
++	int ret;
++
++	if (!args->flags ||
++	    args->flags & ~(prepare | DRM_CHROME9_GEM_CPU_EXPLICIT |
++			    DRM_CHROME9_GEM_CPU_IMPLICIT |
++			    DRM_CHROME9_GEM_CPU_WAIT |
++			    DRM_CHROME9_GEM_CPU_NOWAIT) ||
++	    (args->flags & DRM_CHROME9_GEM_CPU_NOWAIT &&
++	     args->flags != (DRM_CHROME9_GEM_CPU_NOWAIT |
++			     DRM_CHROME9_GEM_CPU_PREPARE_WRITE)) ||
++	    (args->flags & DRM_CHROME9_GEM_CPU_EXPLICIT &&
++	     args->flags & DRM_CHROME9_GEM_CPU_IMPLICIT))
++		return CHROME9_EINVAL;
++	obj = drm_gem_object_lookup(file, args->handle);
++	if (!obj)
++		return -ENOENT;
++	ret = chrome9_gem_cpu_access_object(drm, obj, args);
+ 	drm_gem_object_put(obj);
+ 	return ret;
+ }

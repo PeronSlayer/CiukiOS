@@ -918,10 +918,12 @@ size_t ldrm_ksize(const void *);
 #define kvfree(p) kfree(p)
 #define kvfree_sensitive(p, l) kfree(p)
 #define kvrealloc(p, o, n, f) krealloc(p, n, f)
-#define vmalloc(s) kmalloc(s, GFP_KERNEL)
-#define vzalloc(s) kzalloc(s, GFP_KERNEL)
-#define vmalloc_array(n, s) kmalloc_array(n, s, GFP_KERNEL)
-#define vcalloc(n, s) kcalloc(n, s, GFP_KERNEL)
+/* vmalloc family: page-aligned (port.c ldrm_vmalloc; fx-chromeh6). */
+void *ldrm_vmalloc(size_t, gfp_t);
+#define vmalloc(s) ldrm_vmalloc((s), GFP_KERNEL)
+#define vzalloc(s) ldrm_vmalloc((s), GFP_KERNEL | __GFP_ZERO)
+#define vmalloc_array(n, s) vmalloc(size_mul((n), (s)))
+#define vcalloc(n, s) vzalloc(size_mul((n), (s)))
 #define vfree(p) kfree(p)
 #define is_vmalloc_addr(p) false
 #define kmemleak_update_trace(p) do { } while (0)
@@ -1505,7 +1507,10 @@ struct device { const char *init_name; void *driver_data; struct device *parent;
                  * dev_pm_info.is_suspended, which i915's display power code
                  * reads (no system suspend: always false) */
                 struct { bool is_suspended; } power;
-                void *platform_data; };
+                void *platform_data;
+                /* fx-chromeh6 part 3: include/linux/device.h's bus type
+                 * (dev_is_pci); NULL unless a glue sets &pci_bus_type */
+                const struct bus_type *bus; };
 /* drivers/base/core.c reference counting: device_initialize takes the
  * first reference; the last put_device calls release. */
 void ldrm_device_initialize(struct device *);
@@ -1645,7 +1650,23 @@ static inline void dev_set_drvdata(struct device *d, void *p) { d->driver_data =
 static inline const char *dev_name(const struct device *d) { return d && d->init_name ? d->init_name : "linuxdrm"; }
 #define get_device(d) ldrm_get_device(d)
 #define put_device(d) ldrm_put_device(d)
-#define dev_is_pci(d) false
+/* include/linux/pci.h (v6.1.100): dev_is_pci(d) ((d)->bus == &pci_bus_type).
+ * fx-chromeh6 part 3 (listed layer change): a module glue that presents its
+ * owner's function as the PCI core does (drivers/pci/probe.c
+ * pci_setup_device: dev->dev.bus = &pci_bus_type) makes drm_set_busid
+ * answer with drm_pci_set_busid (drm_pci.c), "pci:DDDD:BB:SS.F", as Linux;
+ * any other device keeps dev->unique. Defined once by the layer (device.c). */
+struct bus_type { const char *name; };
+extern const struct bus_type pci_bus_type;
+#define dev_is_pci(d) ((d)->bus == &pci_bus_type)
+#ifdef CIUKI_LDRM_PCI_UNIT
+/* include/uapi/linux/pci.h and arch/x86/include/asm/pci.h
+ * (CONFIG_PCI_DOMAINS: the root bus's segment, 0 on every CiukiOS target),
+ * for drm_pci.c only: each module port defines its own copies. */
+#define PCI_SLOT(devfn) (((devfn) >> 3) & 0x1f)
+#define PCI_FUNC(devfn) ((devfn) & 0x07)
+static inline int pci_domain_nr(struct pci_bus *bus) { (void)bus; return 0; }
+#endif
 #define compat_ptr(x) ((void __user *)(uintptr_t)(x))
 #define in_compat_syscall() false
 
@@ -1673,9 +1694,11 @@ enum dma_data_direction { DMA_BIDIRECTIONAL = 0, DMA_TO_DEVICE = 1, DMA_FROM_DEV
  * Declarations the GEM core compiles against. fx-nv30 round 4 (amendment 14
  * of gpu-platform-complete.md): shmem_file_setup gives drm_gem_object_init's
  * backing file to TTM modules that create their GEM objects with it
- * (nouveau); the file never holds a page (shmem_read_mapping_page refuses,
- * drm_gem_get_pages is no TTM module's path), so the page helpers below are
- * never reached with a page. */
+ * (nouveau). The file is the resident page cache of linuxdrm/shmem.c
+ * (fx-intelops round 3), which also serves a shmem-helper module's objects
+ * (fx-chromeh6: drm_gem_get_pages -> shmem_read_mapping_page): pages from
+ * the page service, held until shmem_truncate_range or the file's last
+ * fput; put_page/pagevec_release drop a reader's reference. */
 #define VM_NONE 0x00000000UL
 #define VM_READ 0x00000001UL
 #define VM_WRITE 0x00000002UL
@@ -1785,6 +1808,10 @@ static inline struct file *shmem_file_setup_with_mnt(struct vfsmount *mnt, const
 #define shmem_read_mapping_page_gfp(m, i, g) ldrm_shmem_read_mapping_page_gfp((m), (i), (g))
 #define find_lock_page(m, i) ldrm_find_lock_page((m), (i))
 #define shmem_truncate_range(n, s, e) ldrm_shmem_truncate_range((n), (s), (e))
+/* mm/truncate.c invalidate_mapping_pages (shmem.c; fx-chromeh6: the GEM
+ * shmem helper's drm_gem_shmem_purge_locked calls it after truncation). */
+unsigned long ldrm_invalidate_mapping_pages(struct address_space *, pgoff_t start, pgoff_t end);
+#define invalidate_mapping_pages(m, s, e) ldrm_invalidate_mapping_pages((m), (s), (e))
 #define WB_SYNC_NONE 0
 #define SWAP_CLUSTER_MAX 32
 #define AOP_WRITEPAGE_ACTIVATE 0x80000

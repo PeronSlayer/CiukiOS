@@ -203,6 +203,7 @@ uint32_t ldrm_mem_converted(void);
 void ldrm_mem_unbind_check(void);
 int ldrm_revoke_mappings(struct linuxdrm_device *);
 void ldrm_revoke_file_mappings(struct address_space *, u64 offset, u64 bytes);
+bool ldrm_file_range_mapped(const struct address_space *, u64 offset, u64 bytes);
 int ldrm_agp_aperture(u64 address, size_t bytes);
 /* irq.c, firmware.c: statistics. */
 void ldrm_irq_stats(const struct linuxdrm_device *, struct linuxdrm_stats *);

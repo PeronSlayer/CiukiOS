@@ -575,3 +575,61 @@ without ACPI brightness control the NATIVE device replaces the ThinkPad
 NVRAM level, and a ThinkPad registration is refused while NATIVE is
 registered, so call 73 (the Control Panel slider) drives `intel_backlight` on
 855GM ThinkPads. Host evidence: `tests/host/backlight_test.c` `test_native`.
+## fx-chromeh6 part 3: PCI bus ID (2026-12-21)
+
+`drivers/gpu/drm/drm_pci.c` is added byte-identical (`UPSTREAM.json`
+`chromeh6_pci_busid`; streamed from the archive, whose SHA-256 equals
+`archive_sha256`) and compiled as Linux's `drm-$(CONFIG_PCI) += drm_pci.o`
+(Makefile line 30); the configuration already set `CONFIG_PCI`.
+`CONFIG_DRM_LEGACY` stays off, so only `drm_get_pci_domain` and
+`drm_pci_set_busid` are built. Glue only, no upstream byte changed:
+
+1. `ciuki_linuxdrm.h`: `dev_is_pci(d)` was the constant `false`; it is now
+   Linux's `((d)->bus == &pci_bus_type)` (`include/linux/pci.h`), with a
+   one-member `struct bus_type` and a trailing `bus` member in the glue's
+   `struct device`. For `drm_pci.c` alone (`-DCIUKI_LDRM_PCI_UNIT`) it adds
+   `PCI_SLOT`, `PCI_FUNC` and `pci_domain_nr` (x86 `CONFIG_PCI_DOMAINS`
+   answers the root bus's segment, 0 on every CiukiOS target).
+2. `device.c` defines `pci_bus_type` (`drivers/pci/pci-driver.c`).
+3. A module glue that presents its owner's function the way the PCI core
+   does (`drivers/pci/probe.c` `pci_setup_device`:
+   `dev->dev.bus = &pci_bus_type`) gets `drm_set_busid`'s
+   `drm_pci_set_busid` answer `pci:DDDD:BB:SS.F` for `DRM_IOCTL_GET_UNIQUE`
+   after `DRM_IOCTL_SET_VERSION` 1.1 or later (domain 0 below interface
+   1.4), as on Linux. The Chrome9 glue does this (libdrm `drmOpenByBusid`
+   and xf86-video-modesetting's `probe_hw_pci` read that answer). Every
+   other module leaves `dev.bus` NULL and keeps its `dev->unique` answer,
+   which is its previous behavior.
+
+## fx-h6land (2026-12-22): one resident shmem service for every module
+
+No upstream file of this tree changes. fx-chromeh6 part 2 and fx-intelops
+round 3 each gave the shmem backing files a page cache (chromeh6 in
+`port.c`, for the GEM shmem helper of the Chrome9 module; intelops in
+`linuxdrm/shmem.c`, for i915). The integration keeps one: `shmem.c`, which
+already serves `drm_gem_get_pages` (`shmem_read_mapping_page` with the
+cache's reference plus the reader's, `put_page`/`pagevec_release`),
+`shmem_truncate_range` (PTEs revoked first, partial pages zeroed) and the
+last `fput`. chromeh6's copy, whose page flags would have overlapped
+`LDRM_PAGE_DIRTY`/`LDRM_PAGE_ACCESSED`, is not kept. What only chromeh6 had
+moves into `shmem.c`:
+
+- `invalidate_mapping_pages` (`mm/truncate.c`, v6.1.100 lines 563-568, via
+  `invalidate_mapping_pagevec` 501-547 and `mapping_evict_folio` 269-282):
+  a cached page leaves the cache only when it is clean (no
+  `LDRM_PAGE_DIRTY`), unused (the cache's reference only) and unmapped.
+  The layer keeps no per-page mapcount, so "unmapped" means no VMA of the
+  file covers the page (`map.c` `ldrm_file_range_mapped`); a covering VMA
+  keeps the page whether or not its PTE was faulted in. The one caller,
+  the 6.1.100 GEM shmem helper's `drm_gem_shmem_purge_locked`
+  (`drm_gem_shmem_helper.c` 483-485), calls it after emptying the file
+  with `shmem_truncate_range`, so it finds nothing and answers 0, as the
+  chromeh6 version did. chromeh6's version answered 0 for every call
+  ("a shmem page is never clean"), which the shared service's pages,
+  clean until something dirties them, do not satisfy.
+
+Host evidence: `tests/host/linuxdrm/round3_driver.c` `ciuki_r3_shmem`
+(`test_linuxdrm.py`, with its allocation-failure sweep) now also checks
+that only a clean, unreferenced page leaves the cache, that a dirty page
+and the held pages stay, that an empty range or a NULL mapping drops
+nothing, and that the dropped index reads back as a fresh zero page.

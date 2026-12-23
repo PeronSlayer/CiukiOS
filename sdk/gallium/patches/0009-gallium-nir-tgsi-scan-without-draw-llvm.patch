@@ -1,0 +1,40 @@
+CiukiOS listed change to Mesa 21.3.9 (third_party/mesa-21.3.9/PATCHES.md), fx-chromeh6
+part 7 (review r2 finding 2): nir_tgsi_scan_shader is declared for every build, not only
+under DRAW_LLVM_AVAILABLE, and sdk/gallium/build.py compiles its definition,
+src/gallium/auxiliary/nir/nir_to_tgsi_info.c, into libgallium (a recorded deviation of
+sdk/gallium/derive_manifest.py: meson lists the file only under draw_with_llvm,
+src/gallium/auxiliary/meson.build:343 and :422; Mesa 26.2.2 the same at :294 and :378).
+Without draw LLVM the header made the scan an empty inline, so draw_create_fragment_shader
+(draw_fs.c:43-58) left a NIR fragment shader's tgsi_shader_info empty: the wide point stage
+generated no sprite coordinate (draw_pipe_wide_point.c:233-262), and the clip, flat shade,
+unfilled and primitive assembler stages saw no inputs (draw_pipe_clip.c:787,
+draw_pipe_flatshade.c:201, draw_pipe_unfilled.c:260, draw_prim_assembler.c:60). Every
+distribution's LLVM build of Mesa compiles the scan, so this is the upstream draw
+behaviour. It reaches every driver that hands draw a NIR fragment shader: i915
+(i915_state.c:546) and Chrome9 (chrome9_context.c 9256-9300); softpipe, svga, nv30 and
+r300 hand draw TGSI, and no driver hands it a NIR geometry or tessellation shader. Core
+patch 0004 (draw_fs.c) is live with it. The units that include this header are compiled
+with the patched copy forced first (build.py HEADER_PATCHES), whose include guard keeps the
+vendored copy out.
+
+--- a/src/gallium/auxiliary/nir/nir_to_tgsi_info.h
++++ b/src/gallium/auxiliary/nir/nir_to_tgsi_info.h
+@@ -28,15 +28,11 @@
+ struct nir_shader;
+ struct tgsi_shader_info;
+ 
+-/* only llvmpipe uses this path, so handle draw not using llvm */
+-#ifdef DRAW_LLVM_AVAILABLE
++/* The draw module fills a NIR shader's info with this scan (draw_fs.c,
++ * draw_gs.c, draw_tess.c); its wide point, clip, flat shade, unfilled and
++ * primitive assembler stages read it. Compiled without draw LLVM too. */
+ void nir_tgsi_scan_shader(const struct nir_shader *nir,
+                           struct tgsi_shader_info *info,
+                           bool need_texcoord);
+-#else
+-static inline void nir_tgsi_scan_shader(const struct nir_shader *nir,
+-                                        struct tgsi_shader_info *info,
+-                                        bool need_texcoord) {}
+-#endif
+ 
+ #endif

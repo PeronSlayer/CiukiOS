@@ -63,7 +63,9 @@ def raw(family,gate,fixture,setup,memory,close,mode,fill,width,height,pitch=None
         count=2 if family.startswith('s3') else 1
         setup=f'memcpy(&module_copy,&ckm_module,sizeof(module_copy));kfam_load(&module_copy,metas,{count},0,0);'+setup
     elif family in ('neomagic','unichrome','vmwaresvga'):
-        setup='kfam_load(&ckm_module,metas,1,NULL,0);'+setup
+        # Every provider the module declares, as each fixture's own main loads it (fx-h6land: UNICHROM.CKM
+        # also carries chrome9_driver since fx-chromeh6 part 3, so a fixed 1 failed kfam_load's count check).
+        setup='kfam_load(&ckm_module,metas,sizeof(metas)/sizeof(metas[0]),NULL,0);'+setup
     MODELS[family]=(gate,fixture,setup,memory,close,mode,fill,width,height)
     EXTRA[family]=extra
     PITCH[family]=pitch or str(width)+'*2'

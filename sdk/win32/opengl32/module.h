@@ -148,6 +148,14 @@ int gl_module_software_softpipe(void);
  * (fx-i740 round 6: preselect() asks the family with one QUERY before the first OPEN; reselect()
  * remains for a refused QUERY). */
 #define GL_MODULE_FAMILY_SIS315 17u
+/* fx-chromeh6 part 4: the VIA Chrome9 HD of the VX900 (1106:7122), DRM family 24 (CG_FAMILY_CHROME9,
+ * sdk/gallium/ciuki_gallium.h; the next free number after RADEON_KMS's 23). Its kernel owner
+ * (src/kernel/drivers/video/unichrome/chrome9_owner.c layout) reports it as the QUERY/OPEN reply's
+ * driver. Its module is ciukigl-chrome9.dll: the 21.3.9 Gallium core with the Mesa 26.2.2 chrome9
+ * driver back-ported onto it (sdk/gallium/chrome9, third_party/via-chrome9-f27a5925/PATCHES.md),
+ * staged by scripts/win32/glmodules.py and selected like the other Gallium families. 32-bit
+ * colour only (the owner refuses other depths), so it is not a window16 family. */
+#define GL_MODULE_FAMILY_CHROME9 24u
 const char *gl_module_voodoo_dll(uint32_t device);
 /* fx-voodoo12 round 3 (docs/design/f7-family-3dfx-voodoo.md, "Direct3D:
  * the board as a secondary adapter"): one module per adapter. The board's

@@ -1,0 +1,35 @@
+CiukiOS listed change to Mesa 21.3.9 (third_party/mesa-21.3.9/PATCHES.md), fx-chromeh6
+part 4: the varying-slot shift of st_nir_fixup_varying_slots (VARn to VAR(n+9),
+TEXn to VARn, PNTC to VAR8 for a driver without PIPE_CAP_TGSI_TEXCOORD) is skipped
+for a driver with pipe_screen::finalize_nir. 21.3.9 asserts that no such driver
+reaches the shift (st_glsl_to_nir.cpp:74: st_finalize_nir runs at link time and
+again per variant, st_glsl_to_nir.cpp:577 and st_program.c:393/832, so the shift
+would apply twice); Mesa 25.0 removed it for every driver (commit 000679b9, MR
+33146), so Mesa 26.2.2 hands drivers the linker's slots, which the back-ported VIA
+Chrome9 driver (finalize_nir, no TGSI_TEXCOORD) reads: VARYING_SLOT_VAR0 + n and
+TEX0 + n as coordinate set n, PNTC as the point coordinate (chrome9_context.c
+chrome9_fs_is_texcoord, chrome9_draw.c, chrome9_specialise.c). In this core the
+only other driver with finalize_nir, i915, reports TGSI_TEXCOORD and returns
+earlier; svga, nv30, r300 and softpipe have no finalize_nir: unchanged. (The
+GALLIUM_NOOP wrapper, noop_pipe.c, sets finalize_nir for any screen, but its
+contexts create no shader in the wrapped driver.)
+
+--- a/src/mesa/state_tracker/st_glsl_to_nir.cpp
++++ b/src/mesa/state_tracker/st_glsl_to_nir.cpp
+@@ -70,6 +70,16 @@
+    if (st->needs_texcoord_semantic)
+       return;
+ 
++   /* A driver with pipe_screen::finalize_nir takes the linker's slots
++    * unshifted: finalize runs at link time and again per variant, so the
++    * shift would apply twice (the assert below).  Mesa 25.0 removed the
++    * shift for every driver (000679b9 "st/mesa: remove dead/no-op code due
++    * to IO being always lowered"); the VIA Chrome9 driver, back-ported from
++    * Mesa 26.2.2, finalizes NIR without PIPE_CAP_TGSI_TEXCOORD and reads
++    * TEXn, VARn and PNTC as the linker assigned them. */
++   if (st->allow_st_finalize_nir_twice)
++      return;
++
+    /* This is called from finalize, but we don't want to do this adjustment twice. */
+    assert(!st->allow_st_finalize_nir_twice);
+ 

@@ -20696,7 +20696,7 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-upd13d: union of stock Win32 launchers and consolidated CIUKIGL DLL ownership patterns; source/licence audit inventory, with payload placement still resolved by the staging planners.", "hits": [
-         ["b1b5fcd75e9ac34b7cf5c6b3fc69fe1c0cd780f7353fb11dbb7618d22bcf0c4f", [103]]
+         ["f53d4fb00f7cf11b03d2251f4528bc90b6e04b330a3c00f9acc494bf9f13bd1e", [236]]
        ]},
       {"action": "retain", "folders": ["SYSTEM"],
        "reason": "Format, bootstrap or identity spelling remains valid; physical backing may use the listed native folder ID.", "hits": [
@@ -24917,6 +24917,9 @@
     "sdk/gallium/build.py": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["2ccf91e76695b2367fb67fe5dd8b77edcf82ea55534de2d93c54ab992e471535", [800]],
+         ["7f34950a5d3e3fb055fee7ce899c900f26bc0d7a56a420aa41c2e079ce5b7ba6", [799]],
+         ["b5af877a1c4b9ed0139a78fdd8d6f9b6e34f707c7f305a4352b106ddc62876ca", [571]],
          ["7d91bd8d51ffbb3489560c69de170c15f040685a9d11b6cba6898f1433abf866", [753]],
          ["9bd2e185a920932613542818a80f86ba8f41c07c397203636003bd9ace654bd1", [756]],
          ["d1b453a4bfcbfae429153e363d53a96d611584ead3732bc26ed7c99fc5fc7633", [761]],
@@ -42927,6 +42930,10 @@
          ["77ab09043a2735fa4221a6a32218d9b8361d4b196062bedda63c18858774ed85", [91]],
          ["23433e2aa97f8cac4b6d6463cccf0fa40ca04f6e8bc69a07b6154344baa34289", [92]],
          ["33b2ac08f8b222d43f8daa83d6a266c5996ba453c1493dce717887f4ead4240c", [93]],
+         ["2b554d717b4880138c3e57fd17b213fb0e487880aaf455d7db53bc075fa27b36", [99]],
+         ["5951de4463109f39db58758beedc4f5715768d6e189f69e9179ac9cfa2d02c96", [100]],
+         ["35ce1a232ace210a5f9056c0eeea5d7c3687537a0c1d410741e37c11d85416f4", [101]],
+         ["daf64478847e288aa954bffe90d1ded39b1f7befd0dc744f5ca9db89480a99e5", [102]],
          ["cd227f5253b19dd25fbc480204e0398e91a4ff42bc4ef130c40766930e64c32f", [242]]
        ]}
     ],
@@ -45064,6 +45071,63 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Comment or documentation text naming a component (desktop, system, command), not a CiukiOS location; preserve semantics.", "hits": [
          ["c314cab266911865a2bbe72ded5fc837c2be9c83c60705084fc0b4166f52f944", [93]]
+       ]}
+    ],
+    "src/kernel/drivers/video/linuxdrm/port.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text naming a component (desktop, system, command), not a CiukiOS location; preserve semantics.", "hits": [
+         ["860016ae73ec7d413427447b7aa37051ffaa64f42d4dcbff153a7b9c371e2670", [536]]
+       ]}
+    ],
+    "src/kernel/drivers/video/unichrome/chrome9/chrome9_port.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text naming a component (desktop, system, command), not a CiukiOS location; preserve semantics.", "hits": [
+         ["48b2c52c2776a7b6625138df7a7b16b075346dbda217b224c8b9867bdf021496", [115]],
+         ["70154687136fbc01468391cfbeabb90e67693c45c2fe5a30ae80e4fff9f13d63", [29]]
+       ]}
+    ],
+    "src/kernel/drivers/video/unichrome/chrome9/device.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text naming a component (desktop, system, command), not a CiukiOS location; preserve semantics.", "hits": [
+         ["b7e26470df47f76364c59dc64fd582122b4016eae464ba16c687b6f9babbdb6b", [109]]
+       ]}
+    ],
+    "src/kernel/drivers/video/unichrome/chrome9/glue.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text naming a component (desktop, system, command), not a CiukiOS location; preserve semantics.", "hits": [
+         ["ad04db8a656a4b24726f3c09d821e87904973d6e78a5e38a7258ee2dc2fd7be1", [315]]
+       ]}
+    ],
+    "src/kernel/drivers/video/unichrome/chrome9/include/ciuki_chrome9_overlay.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text naming a component (desktop, system, command), not a CiukiOS location; preserve semantics.", "hits": [
+         ["0cffd9aa754e3450f1d3d91ec128fb0ac4e00241d776d1ab94df09b3708a1665", [234]]
+       ]}
+    ],
+    "src/kernel/drivers/video/unichrome/chrome9/port.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text naming a component (desktop, system, command), not a CiukiOS location; preserve semantics.", "hits": [
+         ["dee8783147def96fa780155e71a77096dcfcb6fbc50419280c4b13b2185020d1", [14]]
+       ]}
+    ],
+    "src/kernel/drivers/video/unichrome/chrome9_owner.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text naming a component (desktop, system, command), not a CiukiOS location; preserve semantics.", "hits": [
+         ["1b5f19d6ccc677f0f4a95bcdf9f6c4f48a90dd5b5941c922d75d17fdc10d1abb", [969]],
+         ["672b80b269089242d7345dcb6e1d18c87182d35ad390be5a2b8ee7452f08a863", [496]],
+         ["8d645b064367fae056891aba2db2bb6dfcfdfd3c78fc34db14702606a495df3d", [325]]
+       ]}
+    ],
+    "src/kernel/drivers/video/unichrome/chrome9_owner.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text naming a component (desktop, system, command), not a CiukiOS location; preserve semantics.", "hits": [
+         ["64887889e9d74e387de2906492dcd2b00aaa34e20b731ce99c57a91af32e669f", [52]]
+       ]}
+    ],
+    "sdk/gallium/chrome9/include/util/streaming-load-memcpy.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text naming a component (desktop, system, command), not a CiukiOS location; preserve semantics.", "hits": [
+         ["b81941f62bcc74592696161e1b1f553db0b798fab148bd649c22f2003c17a51f", [7]]
        ]}
     ]
   }

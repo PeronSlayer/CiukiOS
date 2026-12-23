@@ -1,0 +1,992 @@
+fx-chromeh6 part 4 (owner decision D1): The VIA Chrome9 Gallium driver file chrome9_context.c back-ported onto the CiukiOS Mesa 21.3.9
+core. Every hunk is listed, with the Mesa 26.2.2 interface it replaces, in
+third_party/via-chrome9-f27a5925/PATCHES.md "fx-chromeh6 part 4".
+
+--- a/src/gallium/drivers/chrome9/chrome9_context.c
++++ b/src/gallium/drivers/chrome9/chrome9_context.c
+@@ -12,6 +12,8 @@
+ #include "chrome9_public.h"
+ #include "chrome9_format.h"
+ #include "chrome9_fragment.h"
++#include "chrome9_compat.h"
++#include "tgsi/tgsi_from_mesa.h"
+ #include "chrome9_fs_split.h"
+ #include "chrome9_ps_schedule.h"
+ #include "chrome9_resource.h"
+@@ -96,10 +98,10 @@
+ }
+ 
+ /* The bound colour image when it renders through a shadow. */
+-static const struct pipe_surface *
++static const struct chrome9_surface *
+ chrome9_external_surface(struct chrome9_context *ctx)
+ {
+-   const struct pipe_surface *surface = ctx->framebuffer.nr_cbufs ?
++   const struct chrome9_surface *surface = ctx->framebuffer.nr_cbufs ?
+                                         &ctx->framebuffer.cbufs[0] : NULL;
+ 
+    return surface && surface->texture && ctx->render_target &&
+@@ -111,7 +113,7 @@
+ /* Record that the shadow and the drawable hold the same pixels. */
+ static void
+ chrome9_shadow_synced(struct chrome9_context *ctx,
+-                      const struct pipe_surface *surface)
++                      const struct chrome9_surface *surface)
+ {
+    struct pipe_resource *color = surface->texture;
+    struct chrome9_shadow *shadow =
+@@ -208,7 +210,7 @@
+ {
+    struct chrome9_resource *dst = chrome9_resource(destination);
+    struct chrome9_resource *src = chrome9_resource(source);
+-   const int fd = ctx->base.screen->get_screen_fd(ctx->base.screen);
++   const int fd = chrome9_screen_fd(ctx->base.screen);
+    struct drm_chrome9_copy_rect copy = { 0 };
+ 
+    if (!ctx->copy_rect || !ctx->copy_rect_unguarded_destination ||
+@@ -251,7 +253,7 @@
+ {
+    struct chrome9_resource *res = chrome9_resource(pres);
+    struct pipe_screen *screen = ctx->base.screen;
+-   const int fd = screen->get_screen_fd(screen);
++   const int fd = chrome9_screen_fd(screen);
+    struct chrome9_bo bo;
+ 
+    if (!res->local || res->shared || res->parent || res->views)
+@@ -275,7 +277,7 @@
+ static void
+ chrome9_flush_render_target(struct chrome9_context *ctx)
+ {
+-   const struct pipe_surface *surface = chrome9_external_surface(ctx);
++   const struct chrome9_surface *surface = chrome9_external_surface(ctx);
+ 
+    if (!ctx->render_target_dirty)
+       return;
+@@ -372,7 +374,7 @@
+ void
+ chrome9_context_prepare_render_target(struct chrome9_context *ctx)
+ {
+-   const struct pipe_surface *surface = chrome9_external_surface(ctx);
++   const struct chrome9_surface *surface = chrome9_external_surface(ctx);
+ 
+    if (!ctx->render_target_stale)
+       return;
+@@ -610,7 +612,7 @@
+       sampler->border_color = chrome9_border_argb(&state->border_color);
+    }
+    /* The comparison runs in the fragment shader (chrome9_nir_lower_shadow). */
+-   if (state->unnormalized_coords || !isfinite(state->lod_bias) ||
++   if (!state->normalized_coords || !isfinite(state->lod_bias) ||
+        state->lod_bias < -16.0f || state->lod_bias > 511.0f / 32.0f ||
+        !chrome9_lod_level(state->min_lod, state->min_mip_filter,
+                           &sampler->min_level) ||
+@@ -626,7 +628,7 @@
+ }
+ 
+ static void
+-chrome9_bind_sampler_states(struct pipe_context *pipe,
++chrome9_bind_sampler_states26(struct pipe_context *pipe,
+                             mesa_shader_stage shader, unsigned start,
+                             unsigned count, void **states)
+ {
+@@ -648,7 +650,7 @@
+             num_states = i + 1;
+       /* draw_set_samplers flushes pending work before copying state.  The
+        * interpreter callback must see the old state during that flush. */
+-      draw_set_samplers(ctx->draw, MESA_SHADER_VERTEX,
++      draw_set_samplers(ctx->draw, PIPE_SHADER_VERTEX,
+                         new_states, num_states);
+       memcpy(ctx->vs_sampler_states, new_states, sizeof(new_states));
+       ctx->num_vs_sampler_states = num_states;
+@@ -665,6 +667,17 @@
+          ctx->num_sampler_states = i + 1;
+ }
+ 
++/* 21.3.9 bind_sampler_states names the stage as enum pipe_shader_type
++ * (PIPE_SHADER_FRAGMENT 1), 26.2.2 as mesa_shader_stage (FRAGMENT 4). */
++static void
++chrome9_bind_sampler_states(struct pipe_context *pipe,
++                            enum pipe_shader_type shader, unsigned start,
++                            unsigned count, void **states)
++{
++   chrome9_bind_sampler_states26(pipe, tgsi_processor_to_shader_stage(shader),
++                                 start, count, states);
++}
++
+ static void
+ chrome9_delete_sampler_state(struct pipe_context *pipe, void *state)
+ {
+@@ -691,7 +704,7 @@
+       for (unsigned i = 0; i < CHROME9_VS_MAX_SAMPLERS; i++)
+          if (new_states[i])
+             num_states = i + 1;
+-      draw_set_samplers(ctx->draw, MESA_SHADER_VERTEX,
++      draw_set_samplers(ctx->draw, PIPE_SHADER_VERTEX,
+                         new_states, num_states);
+       memcpy(ctx->vs_sampler_states, new_states, sizeof(new_states));
+       ctx->num_vs_sampler_states = num_states;
+@@ -788,7 +801,7 @@
+        !exec_list_is_singular(&nir->functions))
+       return false;
+    impl = nir_shader_get_entrypoint(nir);
+-   if (!impl || impl->preamble || !exec_list_is_singular(&impl->body))
++   if (!impl || !exec_list_is_singular(&impl->body))
+       return false;
+    node = exec_node_data(nir_cf_node, exec_list_get_head(&impl->body), node);
+    if (node->type != nir_cf_node_block)
+@@ -816,7 +829,7 @@
+           var->data.location == location && !var->data.index &&
+           !var->data.location_frac && !var->data.centroid &&
+           !var->data.sample && !var->data.patch && !var->data.compact &&
+-          !var->data.per_primitive && !var->data.per_vertex &&
++          !var->data.per_primitive &&
+           chrome9_fs_interpolated_mode(var->data.interpolation);
+ }
+ 
+@@ -827,7 +840,7 @@
+           var->data.location == VARYING_SLOT_COL0 && !var->data.index &&
+           !var->data.location_frac && !var->data.centroid &&
+           !var->data.sample && !var->data.patch && !var->data.compact &&
+-          !var->data.per_primitive && !var->data.per_vertex &&
++          !var->data.per_primitive &&
+           var->data.interpolation == INTERP_MODE_FLAT;
+ }
+ 
+@@ -1275,7 +1288,7 @@
+           var->data.location == VARYING_SLOT_VAR0 && !var->data.index &&
+           !var->data.location_frac && !var->data.centroid &&
+           !var->data.sample && !var->data.patch && !var->data.compact &&
+-          !var->data.per_primitive && !var->data.per_vertex &&
++          !var->data.per_primitive &&
+           var->data.interpolation == INTERP_MODE_FLAT;
+ }
+ 
+@@ -2289,7 +2302,7 @@
+                break;
+             }
+             case nir_instr_type_tex:
+-               if (!chrome9_fs_is_texture(&nir_instr_as_tex(instr)->def, 0))
++               if (!chrome9_fs_is_texture(&nir_instr_as_tex(instr)->dest.ssa, 0))
+                   return false;
+                textures++;
+                break;
+@@ -2324,7 +2337,7 @@
+                } else if (intr->intrinsic == nir_intrinsic_load_uniform) {
+                   if (!nir_src_is_const(intr->src[0]) ||
+                       nir_src_as_uint(intr->src[0]) ||
+-                      nir_intrinsic_base(intr) || intr->def.num_components != 1)
++                      nir_intrinsic_base(intr) || intr->dest.ssa.num_components != 1)
+                      return false;
+                   uniforms++;
+                } else if (intr->intrinsic == nir_intrinsic_terminate_if) {
+@@ -2509,7 +2522,7 @@
+                nir_tex_instr *tex = nir_instr_as_tex(instr);
+ 
+                if (tex->texture_index > 1 ||
+-                   !chrome9_fs_is_ioquake3_packed_texture(&tex->def,
++                   !chrome9_fs_is_ioquake3_packed_texture(&tex->dest.ssa,
+                                                           tex->texture_index))
+                   return false;
+                texture_mask |= 1u << tex->texture_index;
+@@ -2528,7 +2541,7 @@
+                   vec4++;
+                else if (op == nir_op_fmul) {
+                   fmul++;
+-                  fmul_ctrl |= alu->fp_math_ctrl;
++                  fmul_ctrl |= chrome9_fp_math_ctrl(alu);
+                   fmul_no_reassoc += nir_alu_instr_no_reassoc(alu);
+                }
+                else if (op == nir_op_ieq)
+@@ -2553,7 +2566,7 @@
+                } else if (intr->intrinsic == nir_intrinsic_load_uniform) {
+                   if (!nir_src_is_const(intr->src[0]) ||
+                       nir_src_as_uint(intr->src[0]) ||
+-                      nir_intrinsic_base(intr) || intr->def.num_components != 1)
++                      nir_intrinsic_base(intr) || intr->dest.ssa.num_components != 1)
+                      return false;
+                   uniforms++;
+                } else if (intr->intrinsic == nir_intrinsic_terminate_if) {
+@@ -2715,10 +2728,10 @@
+                nir_def *packed_base = NULL;
+ 
+                texture_count++;
+-               if ((!chrome9_fs_is_texture(&tex->def, tex->texture_index) &&
+-                    !chrome9_fs_is_projected_texture(&tex->def,
++               if ((!chrome9_fs_is_texture(&tex->dest.ssa, tex->texture_index) &&
++                    !chrome9_fs_is_projected_texture(&tex->dest.ssa,
+                                                      tex->texture_index) &&
+-                    !chrome9_fs_is_packed_texture(&tex->def,
++                    !chrome9_fs_is_packed_texture(&tex->dest.ssa,
+                                                   &packed_base)) ||
+                    tex->texture_index > 1)
+                   valid = false;
+@@ -3151,7 +3164,7 @@
+          for (unsigned c = 0; c < components; c++) {
+             unsigned component = nir_source->swizzle[c];
+ 
+-            if (component >= alu->def.num_components)
++            if (component >= alu->dest.dest.ssa.num_components)
+                return false;
+             folded.swizzle[c] = alu->src[0].swizzle[component];
+          }
+@@ -3342,10 +3355,10 @@
+    if (instr->type != nir_instr_type_alu)
+       return false;
+    inner = nir_instr_as_alu(instr);
+-   if (!list_is_singular(&inner->def.uses) || inner->def.bit_size != 32)
++   if (!list_is_singular(&inner->dest.dest.ssa.uses) || inner->dest.dest.ssa.bit_size != 32)
+       return false;
+    for (unsigned v = 0; v < builder->value_count; v++)
+-      if (builder->value[v].def == &inner->def)
++      if (builder->value[v].def == &inner->dest.dest.ssa)
+          return false;
+    switch (inner->op) {
+    case nir_op_fmul:
+@@ -3379,7 +3392,7 @@
+       for (unsigned c = 0; c < components; c++) {
+          unsigned lane = negation->src[0].swizzle[c];
+ 
+-         if (lane >= inner->def.num_components)
++         if (lane >= inner->dest.dest.ssa.num_components)
+             return false;
+          folded[s].swizzle[c] = inner->src[s].swizzle[lane];
+       }
+@@ -3517,8 +3530,8 @@
+        !nir_src_is_const(load->src[0]) ||
+        nir_src_as_uint(load->src[0]) ||
+        !nir_src_is_const(load->src[1]) ||
+-       load->def.bit_size != 32 || !load->def.num_components ||
+-       load->def.num_components > 4)
++       load->dest.ssa.bit_size != 32 || !load->dest.ssa.num_components ||
++       load->dest.ssa.num_components > 4)
+       return false;
+    if (load->intrinsic == nir_intrinsic_load_ubo) {
+       unsigned offset = nir_src_as_uint(load->src[1]);
+@@ -3538,7 +3551,7 @@
+    }
+    *id = word / 4;
+    *component = word % 4;
+-   return *id < 32 && *component + load->def.num_components <= 4;
++   return *id < 32 && *component + load->dest.ssa.num_components <= 4;
+ }
+ 
+ static bool
+@@ -3711,9 +3724,9 @@
+       return false;
+    alu = nir_instr_as_alu(nir_def_instr(scalar.def));
+    if (alu->op == nir_op_ffract)
+-      return !alu->fp_math_ctrl;
+-   if (alu->op != nir_op_bcsel || alu->fp_math_ctrl ||
+-       scalar.comp >= alu->def.num_components)
++      return !chrome9_fp_math_ctrl(alu);
++   if (alu->op != nir_op_bcsel || chrome9_fp_math_ctrl(alu) ||
++       scalar.comp >= alu->dest.dest.ssa.num_components)
+       return false;
+    for (unsigned arm = 1; arm <= 2; arm++) {
+       nir_alu_src *input = &alu->src[arm];
+@@ -4007,7 +4020,7 @@
+     * inputs, so their preserve request is vacuous.  Flagged arithmetic of
+     * finite operands can reach infinity only by overflow, which GLSL leaves
+     * undefined, so the operands decide. */
+-   if (alu->fp_math_ctrl & nir_fp_preserve_sz_inf_nan) {
++   if (chrome9_fp_math_ctrl(alu) & nir_fp_preserve_sz_inf_nan) {
+       switch (alu->op) {
+       case nir_op_mov:
+       case nir_op_fneg:
+@@ -4214,7 +4227,7 @@
+    if (instr->type != nir_instr_type_alu)
+       return false;
+    alu = nir_instr_as_alu(instr);
+-   if ((alu->fp_math_ctrl & nir_fp_preserve_sz_inf_nan) &&
++   if ((chrome9_fp_math_ctrl(alu) & nir_fp_preserve_sz_inf_nan) &&
+        alu->op != nir_op_fmax)
+       return false;
+    switch (alu->op) {
+@@ -4383,7 +4396,7 @@
+       return false;
+    compare = nir_instr_as_alu(nir_def_instr(predicate.def));
+    if (compare->op != nir_op_fge ||
+-       (compare->fp_math_ctrl & ~nir_fp_preserve_inf) ||
++       (chrome9_fp_math_ctrl(compare) & ~nir_fp_preserve_inf) ||
+        !compare->src[0].src.ssa || !compare->src[1].src.ssa ||
+        compare->src[0].src.ssa->bit_size != 32 ||
+        compare->src[1].src.ssa->bit_size != 32 ||
+@@ -4576,9 +4589,9 @@
+          return false;
+       for (unsigned c = 0; c < count; c++) {
+          nir_scalar scalar = nir_scalar_chase_alu_src(
+-            (nir_scalar) { &alu->def, lanes[c] }, s);
++            (nir_scalar) { &alu->dest.dest.ssa, lanes[c] }, s);
+ 
+-         if (lanes[c] >= alu->def.num_components ||
++         if (lanes[c] >= alu->dest.dest.ssa.num_components ||
+              (convert ? !chrome9_ps_canonical_bool(scalar) :
+               !boolean && !chrome9_ps_default_finite(scalar,
+                                                      &builder->proof)))
+@@ -4595,7 +4608,7 @@
+ 
+          for (unsigned c = 0; c < count; c++)
+             zero &= chrome9_ps_scalar_is_zero(nir_scalar_chase_alu_src(
+-               (nir_scalar) { &alu->def, lanes[c] }, s));
++               (nir_scalar) { &alu->dest.dest.ssa, lanes[c] }, s));
+          if (zero)
+             zero_side = s;
+       }
+@@ -4752,7 +4765,7 @@
+       }
+    }
+    alu = nir_instr_as_alu(nir_def_instr(predicate.def));
+-   if (predicate.comp >= alu->def.num_components)
++   if (predicate.comp >= alu->dest.dest.ssa.num_components)
+       return false;
+    switch (alu->op) {
+    case nir_op_fge:
+@@ -5631,7 +5644,7 @@
+       return false;
+    alu = nir_instr_as_alu(instr);
+    alu_sources = alu->src;
+-   components = alu->def.num_components;
++   components = alu->dest.dest.ssa.num_components;
+    if (alu->op == nir_op_fsat && alu->src[0].src.ssa &&
+        list_is_singular(&alu->src[0].src.ssa->uses) &&
+        !nir_def_used_by_if(alu->src[0].src.ssa) &&
+@@ -6142,8 +6155,8 @@
+       if (nir_def_instr(alpha.def)->type != nir_instr_type_alu)
+          return false;
+       multiply = nir_instr_as_alu(nir_def_instr(alpha.def));
+-      if (multiply->op != nir_op_fmul || multiply->fp_math_ctrl ||
+-          alpha.comp >= multiply->def.num_components)
++      if (multiply->op != nir_op_fmul || chrome9_fp_math_ctrl(multiply) ||
++          alpha.comp >= multiply->dest.dest.ssa.num_components)
+          return false;
+       for (unsigned sampler_source = 0; sampler_source < 2;
+            sampler_source++) {
+@@ -6172,7 +6185,7 @@
+        texture->sampler_dim != GLSL_SAMPLER_DIM_2D ||
+        texture->texture_index != 0 || texture->sampler_index != 0 ||
+        texture->is_array || texture->is_shadow ||
+-       texture->def.num_components != 4 || texture->def.bit_size != 32 ||
++       texture->dest.ssa.num_components != 4 || texture->dest.ssa.bit_size != 32 ||
+        alpha.def->bit_size != 32 ||
+        builder->next_temp >= CHROME9_PS_MAX_VIRTUAL_TEMPS ||
+        !chrome9_ps_lower_def(builder, alpha.def, &sampled) ||
+@@ -6400,8 +6413,8 @@
+          unsigned id;
+ 
+          if (!nir_src_is_const(intr->src[0]) || nir_intrinsic_base(intr) ||
+-             intr->def.bit_size != 32 || !intr->def.num_components ||
+-             intr->def.num_components > 4)
++             intr->dest.ssa.bit_size != 32 || !intr->dest.ssa.num_components ||
++             intr->dest.ssa.num_components > 4)
+             return false;
+          id = nir_src_as_uint(intr->src[0]);
+          if (id >= 32)
+@@ -6697,14 +6710,14 @@
+    nir_alu_instr *outer = nir_instr_as_alu(instr);
+    if (outer->op != nir_op_fsat ||
+        !chrome9_nir_identity_source(&outer->src[0],
+-                                     outer->def.num_components) ||
++                                     outer->dest.dest.ssa.num_components) ||
+        nir_def_instr(outer->src[0].src.ssa)->type != nir_instr_type_alu)
+       return false;
+    nir_alu_instr *maximum = nir_instr_as_alu(
+       nir_def_instr(outer->src[0].src.ssa));
+    if (maximum->op != nir_op_fmax ||
+-       !list_is_singular(&maximum->def.uses) ||
+-       nir_def_used_by_if(&maximum->def))
++       !list_is_singular(&maximum->dest.dest.ssa.uses) ||
++       nir_def_used_by_if(&maximum->dest.dest.ssa))
+       return false;
+    for (unsigned raw_source = 0; raw_source < 2; raw_source++) {
+       unsigned constant_source = 1 - raw_source;
+@@ -6713,9 +6726,9 @@
+       unsigned uses = 0;
+ 
+       if (!chrome9_nir_identity_source(&maximum->src[raw_source],
+-                                        maximum->def.num_components) ||
++                                        maximum->dest.dest.ssa.num_components) ||
+           !chrome9_nir_source_is_quarter(&maximum->src[constant_source],
+-                                          maximum->def.num_components) ||
++                                          maximum->dest.dest.ssa.num_components) ||
+           nir_def_used_by_if(raw))
+          continue;
+       nir_foreach_use(use, raw) {
+@@ -6728,7 +6741,7 @@
+          nir_alu_instr *candidate = nir_instr_as_alu(user);
+          if (candidate->op == nir_op_fsat &&
+              use == &candidate->src[0].src &&
+-             candidate->def.num_components == raw->num_components &&
++             candidate->dest.dest.ssa.num_components == raw->num_components &&
+              chrome9_nir_identity_source(&candidate->src[0],
+                                           raw->num_components))
+             inner = inner ? NULL : candidate;
+@@ -6741,7 +6754,7 @@
+       /* sat(max(x, .25)) == sat(max(sat(x), .25)).  Redirecting the
+        * shared MAX input makes x single-use, so both SATs can fuse into
+        * their producers without changing the finite or exceptional result. */
+-      nir_src_rewrite(&maximum->src[raw_source].src, &inner->def);
++      nir_src_rewrite(&maximum->src[raw_source].src, &inner->dest.dest.ssa);
+       return true;
+    }
+    return false;
+@@ -6778,7 +6791,7 @@
+ static bool
+ chrome9_nir_form_fsat(nir_builder *b, nir_alu_instr *alu, void *data)
+ {
+-   const unsigned count = alu->def.num_components;
++   const unsigned count = alu->dest.dest.ssa.num_components;
+    nir_op inner_op;
+    float outer_value, inner_value;
+ 
+@@ -6819,7 +6832,7 @@
+             swizzle[c] =
+                inner->src[!i].swizzle[alu->src[!o].swizzle[c]];
+          b->cursor = nir_before_instr(&alu->instr);
+-         nir_def_replace(&alu->def,
++         nir_def_replace(&alu->dest.dest.ssa,
+             nir_fsat(b, nir_swizzle(b, inner->src[!i].src.ssa, swizzle,
+                                     count)));
+          return true;
+@@ -6851,7 +6864,7 @@
+ static bool
+ chrome9_nir_vec_of_products(nir_builder *b, nir_alu_instr *vec, void *data)
+ {
+-   const unsigned count = vec->def.num_components;
++   const unsigned count = vec->dest.dest.ssa.num_components;
+    nir_scalar factor[2][NIR_MAX_VEC_COMPONENTS] = { 0 };
+    nir_def *lanes[2][NIR_MAX_VEC_COMPONENTS];
+    bool neg[NIR_MAX_VEC_COMPONENTS] = { 0 };
+@@ -6859,10 +6872,10 @@
+    nir_instr *user;
+ 
+    (void)data;
+-   if (!nir_op_is_vec(vec->op) || vec->def.bit_size != 32 || count < 2 ||
+-       !list_is_singular(&vec->def.uses))
++   if (!nir_op_is_vec(vec->op) || vec->dest.dest.ssa.bit_size != 32 || count < 2 ||
++       !list_is_singular(&vec->dest.dest.ssa.uses))
+       return false;
+-   user = nir_src_use_instr(list_first_entry(&vec->def.uses, nir_src,
++   user = nir_src_use_instr(list_first_entry(&vec->dest.dest.ssa.uses, nir_src,
+                                               use_link));
+    if (user->type != nir_instr_type_alu ||
+        nir_instr_as_alu(user)->op != nir_op_fadd)
+@@ -6881,7 +6894,7 @@
+          return false;
+       alu = nir_def_as_alu(lane.def);
+       if (alu->op == nir_op_fneg) {
+-         ctrl |= alu->fp_math_ctrl;
++         ctrl |= chrome9_fp_math_ctrl(alu);
+          lane = nir_scalar_chase_alu_src(lane, 0);
+          if (!nir_scalar_is_alu(lane))
+             return false;
+@@ -6890,7 +6903,7 @@
+       }
+       if (alu->op != nir_op_fmul)
+          return false;
+-      ctrl |= alu->fp_math_ctrl;
++      ctrl |= chrome9_fp_math_ctrl(alu);
+       factor[0][c] = nir_scalar_chase_alu_src(lane, 0);
+       factor[1][c] = nir_scalar_chase_alu_src(lane, 1);
+       /* Keep the constant factor first. */
+@@ -6918,8 +6931,8 @@
+    }
+    nir_def *product = nir_fmul(b, nir_vec(b, lanes[0], count),
+                                nir_vec(b, lanes[1], count));
+-   nir_def_as_alu(product)->fp_math_ctrl = ctrl;
+-   nir_def_replace(&vec->def, product);
++   chrome9_set_fp_math_ctrl(nir_def_as_alu(product), ctrl);
++   nir_def_replace(&vec->dest.dest.ssa, product);
+    return true;
+ }
+ 
+@@ -6950,13 +6963,13 @@
+ chrome9_nir_vec_product_passthrough(nir_builder *b, nir_alu_instr *vec,
+                                     void *data)
+ {
+-   const unsigned count = vec->def.num_components;
++   const unsigned count = vec->dest.dest.ssa.num_components;
+    nir_scalar factor[2][NIR_MAX_VEC_COMPONENTS];
+    nir_def *lanes[2][NIR_MAX_VEC_COMPONENTS];
+    unsigned products = 0, ctrl = 0;
+ 
+    (void)data;
+-   if (!nir_op_is_vec(vec->op) || vec->def.bit_size != 32 || count < 2)
++   if (!nir_op_is_vec(vec->op) || vec->dest.dest.ssa.bit_size != 32 || count < 2)
+       return false;
+    for (unsigned c = 0; c < count; c++) {
+       nir_scalar lane = nir_scalar_resolved(vec->src[c].src.ssa,
+@@ -6964,7 +6977,7 @@
+ 
+       if (nir_scalar_is_alu(lane) &&
+           nir_def_as_alu(lane.def)->op == nir_op_fmul) {
+-         ctrl |= nir_def_as_alu(lane.def)->fp_math_ctrl;
++         ctrl |= chrome9_fp_math_ctrl(nir_def_as_alu(lane.def));
+          factor[0][c] = nir_scalar_chase_alu_src(lane, 0);
+          factor[1][c] = nir_scalar_chase_alu_src(lane, 1);
+          products++;
+@@ -7010,8 +7023,8 @@
+    }
+    nir_def *product = nir_fmul(b, nir_vec(b, lanes[0], count),
+                                nir_vec(b, lanes[1], count));
+-   nir_def_as_alu(product)->fp_math_ctrl = ctrl;
+-   nir_def_replace(&vec->def, product);
++   chrome9_set_fp_math_ctrl(nir_def_as_alu(product), ctrl);
++   nir_def_replace(&vec->dest.dest.ssa, product);
+    return true;
+ }
+ 
+@@ -8054,10 +8067,10 @@
+          lanes[reg] += width;
+          util_dynarray_append(&roots, root);
+          builder = nir_builder_at(nir_before_impl(impl));
++         /* 21.3.9 load_ubo_vec4 has no BASE: the register is the offset. */
+          nir_def_rewrite_uses(*d, nir_load_ubo_vec4(&builder, width, 32,
+                                                     nir_imm_int(&builder, 0),
+-                                                    nir_imm_int(&builder, 0),
+-                                                    .base = reg,
++                                                    nir_imm_int(&builder, reg),
+                                                     .component = root.lane));
+       }
+    }
+@@ -8122,7 +8135,6 @@
+          const nir_op_info *info = &nir_op_infos[node->op];
+          nir_const_value source[3][4];
+          nir_const_value *sources[3];
+-         uint16_t poison = 0;
+ 
+          for (unsigned i = 0; i < info->num_inputs; i++) {
+             const unsigned count = info->input_sizes[i] ?
+@@ -8132,7 +8144,7 @@
+                source[i][c] = value[node->src[i]][node->swizzle[i][c]];
+             sources[i] = source[i];
+          }
+-         nir_eval_const_opcode(node->op, value[n], &poison, node->components,
++         nir_eval_const_opcode(node->op, value[n], node->components,
+                                node->bit_size, sources, 0);
+       }
+    }
+@@ -9094,12 +9106,12 @@
+          if (instr->type == nir_instr_type_alu) {
+             nir_alu_instr *alu = nir_instr_as_alu(instr);
+ 
+-            if (!nir_op_is_vec(alu->op) || alu->def.num_components > 4)
++            if (!nir_op_is_vec(alu->op) || alu->dest.dest.ssa.num_components > 4)
+                continue;
+-            count = alu->def.num_components;
++            count = alu->dest.dest.ssa.num_components;
+             for (unsigned c = 0; c < count; c++)
+                vector[c] = nir_scalar_chase_alu_src(
+-                  nir_get_scalar(&alu->def, c), c);
++                  nir_get_scalar(&alu->dest.dest.ssa, c), c);
+          } else if (instr->type == nir_instr_type_tex) {
+             nir_tex_instr *tex = nir_instr_as_tex(instr);
+             int coord = nir_tex_instr_src_index(tex, nir_tex_src_coord);
+@@ -9300,7 +9312,8 @@
+          }
+       }
+       chrome9_dump_semantic_fs(shader);
+-      if (!state->ir.nir->info.num_inlinable_uniforms && !shader->supported &&
++      if (!((nir_shader *)state->ir.nir)->info.num_inlinable_uniforms &&
++          !shader->supported &&
+           debug_get_bool_option("CHROME9_DUMP_UNSUPPORTED_NIR", false)) {
+          fprintf(stderr, "chrome9: unsupported FS %p\n", (void *)shader);
+          nir_print_shader(state->ir.nir, stderr);
+@@ -9415,8 +9428,12 @@
+    struct chrome9_vertex_elements *elements = state;
+ 
+    ctx->vertex_elements = elements;
++   /* CiukiOS: an unbind (cso_unbind_context) passes no element array;
++    * draw_set_vertex_elements copies count elements with memcpy, which
++    * must not be given a null source even for zero bytes (C11 7.24.1p2). */
++   static const struct pipe_vertex_element no_elements[1];
+    draw_set_vertex_elements(ctx->draw, elements ? elements->count : 0,
+-                            elements ? elements->elements : NULL);
++                            elements ? elements->elements : no_elements);
+ }
+ 
+ static void
+@@ -9430,19 +9447,29 @@
+    FREE(state);
+ }
+ 
+-static void
+-chrome9_set_vertex_buffers(struct pipe_context *pipe, unsigned count,
++/* 26.2.2 set_vertex_buffers(pipe, count, buffers) binds slots 0..count-1
++ * and unbinds the rest; 21.3.9 binds a slot range, may unbind trailing slots
++ * and may hand over the frontend's references (p_context.h of 21.3.9).  The
++ * same two helpers take the 21.3.9 range. */
++static void
++chrome9_set_vertex_buffers(struct pipe_context *pipe, unsigned start_slot,
++                           unsigned count, unsigned unbind_trailing,
++                           bool take_ownership,
+                            const struct pipe_vertex_buffer *buffers)
+ {
+    struct chrome9_context *ctx = chrome9_context(pipe);
+ 
+    util_set_vertex_buffers_count(ctx->vertex_buffers,
+-                                 &ctx->num_vertex_buffers, buffers, count);
+-   draw_set_vertex_buffers(ctx->draw, count, buffers);
++                                 &ctx->num_vertex_buffers, buffers,
++                                 start_slot, count, unbind_trailing,
++                                 take_ownership);
++   draw_set_vertex_buffers(ctx->draw, start_slot, count, unbind_trailing,
++                           buffers);
+ }
+ 
++
+ static void
+-chrome9_set_constant_buffer(struct pipe_context *pipe,
++chrome9_set_constant_buffer26(struct pipe_context *pipe,
+                             mesa_shader_stage shader, unsigned index,
+                             const struct pipe_constant_buffer *buffer)
+ {
+@@ -9451,13 +9478,30 @@
+    if (index >= PIPE_MAX_CONSTANT_BUFFERS)
+       return;
+    if (shader == MESA_SHADER_VERTEX)
+-      util_copy_constant_buffer(&ctx->vs_constants[index], buffer);
++      util_copy_constant_buffer(&ctx->vs_constants[index], buffer, false);
+    else if (shader == MESA_SHADER_FRAGMENT)
+-      util_copy_constant_buffer(&ctx->fs_constants[index], buffer);
++      util_copy_constant_buffer(&ctx->fs_constants[index], buffer, false);
+ }
+ 
++/* 21.3.9 set_constant_buffer: pipe_shader_type stage and take_ownership
++ * (the frontend's buffer reference passes to the driver). */
+ static void
+-chrome9_set_inlinable_constants(struct pipe_context *pipe,
++chrome9_set_constant_buffer(struct pipe_context *pipe,
++                            enum pipe_shader_type shader, unsigned index,
++                            bool take_ownership,
++                            const struct pipe_constant_buffer *buffer)
++{
++   chrome9_set_constant_buffer26(pipe, tgsi_processor_to_shader_stage(shader),
++                                 index, buffer);
++   if (take_ownership && buffer && buffer->buffer) {
++      struct pipe_resource *resource = buffer->buffer;
++
++      pipe_resource_reference(&resource, NULL);
++   }
++}
++
++static void
++chrome9_set_inlinable_constants26(struct pipe_context *pipe,
+                                 mesa_shader_stage shader,
+                                 unsigned num_values, uint32_t *values)
+ {
+@@ -9472,6 +9516,16 @@
+    }
+ }
+ 
++static void
++chrome9_set_inlinable_constants(struct pipe_context *pipe,
++                                enum pipe_shader_type shader,
++                                unsigned num_values, uint32_t *values)
++{
++   chrome9_set_inlinable_constants26(pipe,
++                                     tgsi_processor_to_shader_stage(shader),
++                                     num_values, values);
++}
++
+ static struct pipe_sampler_view *
+ chrome9_create_sampler_view(struct pipe_context *pipe,
+                             struct pipe_resource *texture,
+@@ -9607,7 +9661,7 @@
+ }
+ 
+ static void
+-chrome9_set_sampler_views(struct pipe_context *pipe, mesa_shader_stage shader,
++chrome9_set_sampler_views26(struct pipe_context *pipe, mesa_shader_stage shader,
+                           unsigned start, unsigned count,
+                           unsigned unbind_trailing,
+                           struct pipe_sampler_view **views)
+@@ -9635,7 +9689,7 @@
+             num_views = i + 1;
+       /* draw_set_sampler_views flushes old draw state.  Keep old views alive
+        * until after that flush before replacing our references. */
+-      draw_set_sampler_views(ctx->draw, MESA_SHADER_VERTEX,
++      draw_set_sampler_views(ctx->draw, PIPE_SHADER_VERTEX,
+                              new_views, num_views);
+       for (unsigned i = 0; i < CHROME9_VS_MAX_SAMPLERS; i++) {
+          if (new_views[i] != ctx->vs_sampler_views[i])
+@@ -9678,6 +9732,25 @@
+    }
+ }
+ 
++/* 21.3.9 set_sampler_views: pipe_shader_type stage and take_ownership. */
++static void
++chrome9_set_sampler_views(struct pipe_context *pipe,
++                          enum pipe_shader_type shader,
++                          unsigned start, unsigned count,
++                          unsigned unbind_trailing, bool take_ownership,
++                          struct pipe_sampler_view **views)
++{
++   chrome9_set_sampler_views26(pipe, tgsi_processor_to_shader_stage(shader),
++                               start, count, unbind_trailing, views);
++   if (take_ownership && views) {
++      for (unsigned i = 0; i < count; i++) {
++         struct pipe_sampler_view *view = views[i];
++
++         pipe_sampler_view_reference(&view, NULL);
++      }
++   }
++}
++
+ static void
+ chrome9_shadow_list_free(struct chrome9_shadow *shadow)
+ {
+@@ -9762,11 +9835,15 @@
+ 
+ static void
+ chrome9_set_framebuffer_state(struct pipe_context *pipe,
+-                              const struct pipe_framebuffer_state *framebuffer)
++                              const struct pipe_framebuffer_state *pipe_fb)
+ {
++   /* 21.3.9 binds surfaces by pointer: take the 26.2.2 view. */
++   struct chrome9_framebuffer_state fb26;
++   const struct chrome9_framebuffer_state *framebuffer =
++      chrome9_framebuffer_from_pipe(&fb26, pipe_fb);
+    struct chrome9_context *ctx = chrome9_context(pipe);
+    /* Colour buffers 1..3 are colour targets of the same draw. */
+-   const struct pipe_surface *surface = framebuffer->nr_cbufs ?
++   const struct chrome9_surface *surface = framebuffer->nr_cbufs ?
+                                         &framebuffer->cbufs[0] : NULL;
+    struct pipe_resource *color = surface ? surface->texture : NULL;
+    bool shadow_attempted = false;
+@@ -9776,7 +9853,7 @@
+    ctx->render_target_dirty = false;
+    ctx->render_target_stale = false;
+    pipe_resource_reference(&ctx->render_target, NULL);
+-   util_copy_framebuffer_state(&ctx->framebuffer, framebuffer);
++   chrome9_copy_framebuffer_state(&ctx->framebuffer, framebuffer);
+    if (color && surface->format == color->format &&
+        surface->first_layer == surface->last_layer) {
+       struct chrome9_resource *resource = chrome9_resource(color);
+@@ -10076,8 +10153,8 @@
+                   const union pipe_color_union *color, double depth,
+                   unsigned stencil)
+ {
+-   const struct pipe_framebuffer_state *fb = &ctx->framebuffer;
+-   const int fd = ctx->base.screen->get_screen_fd(ctx->base.screen);
++   const struct chrome9_framebuffer_state *fb = &ctx->framebuffer;
++   const int fd = chrome9_screen_fd(ctx->base.screen);
+    const bool clear_color = buffers & PIPE_CLEAR_COLOR0;
+    const bool clear_depth = buffers & PIPE_CLEAR_DEPTH;
+    const bool clear_stencil = buffers & PIPE_CLEAR_STENCIL;
+@@ -10231,7 +10308,7 @@
+ }
+ 
+ static void
+-chrome9_clear(struct pipe_context *pipe, unsigned buffers,
++chrome9_clear26(struct pipe_context *pipe, unsigned buffers,
+               uint32_t color_mask, uint8_t stencil_mask,
+               const struct pipe_scissor_state *scissor,
+               const union pipe_color_union *color, double depth,
+@@ -10247,7 +10324,7 @@
+    /* Further color buffers (GL_FRONT_AND_BACK) are cleared through their
+     * mappings; the pixel engine writes one target. */
+    for (unsigned i = 1; i < ctx->framebuffer.nr_cbufs; i++) {
+-      struct pipe_surface *cbuf = &ctx->framebuffer.cbufs[i];
++      struct chrome9_surface *cbuf = &ctx->framebuffer.cbufs[i];
+       unsigned cx = 0, cy = 0;
+       unsigned cw = ctx->framebuffer.width, ch = ctx->framebuffer.height;
+ 
+@@ -10260,7 +10337,7 @@
+          ch = MIN2(scissor->maxy, ch) - cy;
+       }
+       if (((color_mask >> (4 * i)) & 0xf) == 0xf)
+-         util_clear_render_target(pipe, cbuf, color, cx, cy, cw, ch);
++         util_clear_render_target(pipe, cbuf->pipe, color, cx, cy, cw, ch);
+       else
+          chrome9_clear_surface_masked(pipe, cbuf, color,
+                                       (color_mask >> (4 * i)) & 0xf,
+@@ -10270,7 +10347,7 @@
+    if (!buffers)
+       return;
+    if (debug_get_bool_option("CHROME9_GPU_CLEAR", true)) {
+-      struct pipe_surface *cbuf = ctx->framebuffer.nr_cbufs ?
++      struct chrome9_surface *cbuf = ctx->framebuffer.nr_cbufs ?
+                                   &ctx->framebuffer.cbufs[0] : NULL;
+       /* A kept fallback copy of the target is cleared alike. */
+       const bool kept = (buffers & PIPE_CLEAR_COLOR0) && cbuf &&
+@@ -10327,6 +10404,19 @@
+                               x, y, width, height);
+ }
+ 
++/* 21.3.9 clear() has no colour or stencil write masks: its state tracker
++ * clears masked buffers with a quad (st_cb_clear.c), so every clear it
++ * sends is unmasked. */
++static void
++chrome9_clear(struct pipe_context *pipe, unsigned buffers,
++              const struct pipe_scissor_state *scissor,
++              const union pipe_color_union *color, double depth,
++              unsigned stencil)
++{
++   chrome9_clear26(pipe, buffers, UINT32_MAX, 0xff, scissor, color, depth,
++                   stencil);
++}
++
+ static void
+ chrome9_clear_depth_stencil(struct pipe_context *pipe,
+                             struct pipe_surface *surface,
+@@ -10390,7 +10480,7 @@
+    uint64_t write_seq = 0;
+    bool known = chrome9_screen_has_capability2(screen,
+                                                DRM_CHROME9_CAP2_WRITE_SEQ) &&
+-                chrome9_bo_write_seq(screen->get_screen_fd(screen),
++                chrome9_bo_write_seq(chrome9_screen_fd(screen),
+                                      &texture->bo, &write_seq);
+ 
+    if (known && cview->pot_cube_valid &&
+@@ -10462,7 +10552,7 @@
+             effective = *view;
+             effective.texture = image;
+             if (chrome9_vs_texture_mapping(&effective, mapping)) {
+-               draw_set_mapped_texture(ctx->draw, MESA_SHADER_VERTEX, i,
++               draw_set_mapped_texture(ctx->draw, PIPE_SHADER_VERTEX, i,
+                                        mapping->width, mapping->height, 1,
+                                        0, 0, 0, 0, mapping->base,
+                                        mapping->row_stride,
+@@ -10492,13 +10582,13 @@
+       if (view)
+          chrome9_resource_cpu_access(chrome9_resource(view->texture), false);
+       if (chrome9_vs_texture_mapping(view, mapping)) {
+-         draw_set_mapped_texture(ctx->draw, MESA_SHADER_VERTEX, i,
++         draw_set_mapped_texture(ctx->draw, PIPE_SHADER_VERTEX, i,
+                                  mapping->width, mapping->height, 1,
+                                  mapping->first_level, mapping->last_level,
+                                  0, 0, mapping->base, mapping->row_stride,
+                                  mapping->img_stride, mapping->mip_offset);
+       } else {
+-         draw_set_mapped_texture(ctx->draw, MESA_SHADER_VERTEX, i,
++         draw_set_mapped_texture(ctx->draw, PIPE_SHADER_VERTEX, i,
+                                  1, 1, 1, 0, 0, 0, 0, zero_texel,
+                                  zero_stride, zero_stride, zero_stride);
+       }
+@@ -10506,7 +10596,7 @@
+ }
+ 
+ static unsigned
+-chrome9_framebuffer_color_count(const struct pipe_framebuffer_state *fb)
++chrome9_framebuffer_color_count(const struct chrome9_framebuffer_state *fb)
+ {
+    unsigned count = 0;
+ 
+@@ -10714,7 +10804,7 @@
+ 
+       if (!map && cb->buffer)
+          map = chrome9_resource(cb->buffer)->bo.map;
+-      draw_set_mapped_constant_buffer(ctx->draw, MESA_SHADER_VERTEX, i,
++      draw_set_mapped_constant_buffer(ctx->draw, PIPE_SHADER_VERTEX, i,
+                                       map ? map + cb->buffer_offset : NULL,
+                                       map ? cb->buffer_size : 0);
+    }
+@@ -10744,7 +10834,7 @@
+    if (info->index_size)
+       draw_set_indexes(ctx->draw, NULL, 0, 0);
+    for (unsigned i = 0; i < PIPE_MAX_CONSTANT_BUFFERS; i++)
+-      draw_set_mapped_constant_buffer(ctx->draw, MESA_SHADER_VERTEX, i,
++      draw_set_mapped_constant_buffer(ctx->draw, PIPE_SHADER_VERTEX, i,
+                                       NULL, 0);
+ }
+ 
+@@ -10778,7 +10868,7 @@
+          if (chrome9_screen_has_capability2(pipe->screen,
+                                             DRM_CHROME9_CAP2_FENCE_SEQNO))
+             f->has_seqno = chrome9_fence_last(
+-               pipe->screen->get_screen_fd(pipe->screen), &f->seqno);
++               chrome9_screen_fd(pipe->screen), &f->seqno);
+          if (!f->has_seqno)
+             pipe_resource_reference(&f->resource, ctx->last_target);
+          *fence = (struct pipe_fence_handle *)f;
+@@ -10803,14 +10893,13 @@
+ static void
+ chrome9_set_stream_output_targets(struct pipe_context *pipe, unsigned count,
+                                   struct pipe_stream_output_target **targets,
+-                                  const unsigned *offsets,
+-                                  enum mesa_prim output_prim)
++                                  const unsigned *offsets)
+ {
++   /* 26.2.2 adds enum mesa_prim output_prim, which 21.3.9 lacks. */
+    (void)pipe;
+    (void)count;
+    (void)targets;
+    (void)offsets;
+-   (void)output_prim;
+ }
+ 
+ static void
+@@ -10872,7 +10961,7 @@
+       draw_destroy(ctx->draw);
+    if (pipe->stream_uploader)
+       u_upload_destroy(pipe->stream_uploader);
+-   util_unreference_framebuffer_state(&ctx->framebuffer);
++   chrome9_unreference_framebuffer_state(&ctx->framebuffer);
+    pipe_resource_reference(&ctx->render_target, NULL);
+    pipe_resource_reference(&ctx->depth_only_scratch, NULL);
+    pipe_resource_reference(&ctx->last_target, NULL);
+@@ -10886,10 +10975,11 @@
+       _mesa_hash_table_destroy(ctx->shadows, NULL);
+    }
+    util_set_vertex_buffers_count(ctx->vertex_buffers,
+-                                 &ctx->num_vertex_buffers, NULL, 0);
++                                 &ctx->num_vertex_buffers, NULL, 0, 0,
++                                 ctx->num_vertex_buffers, false);
+    for (unsigned i = 0; i < PIPE_MAX_CONSTANT_BUFFERS; i++) {
+-      util_copy_constant_buffer(&ctx->vs_constants[i], NULL);
+-      util_copy_constant_buffer(&ctx->fs_constants[i], NULL);
++      util_copy_constant_buffer(&ctx->vs_constants[i], NULL, false);
++      util_copy_constant_buffer(&ctx->fs_constants[i], NULL, false);
+    }
+    for (unsigned i = 0; i < PIPE_MAX_SHADER_SAMPLER_VIEWS; i++)
+       pipe_sampler_view_reference(&ctx->sampler_views[i], NULL);
+@@ -10915,7 +11005,7 @@
+    /* The failure path's destroy needs the screen. */
+    ctx->base.screen = screen;
+    ctx->base.priv = priv;
+-   if (!chrome9_get_param(screen->get_screen_fd(screen),
++   if (!chrome9_get_param(chrome9_screen_fd(screen),
+                           DRM_CHROME9_PARAM_CAPABILITIES, &capabilities) ||
+        !(capabilities & DRM_CHROME9_CAP_DRAW_TRIANGLE))
+       goto fail;
+@@ -11113,7 +11203,9 @@
+    ctx->base.delete_sampler_state = chrome9_delete_sampler_state;
+    ctx->base.create_sampler_view = chrome9_create_sampler_view;
+    ctx->base.sampler_view_destroy = chrome9_sampler_view_destroy;
+-   ctx->base.sampler_view_release = u_default_sampler_view_release;
++   /* 26.2.2 sampler_view_release = u_default_sampler_view_release
++    * (u_inlines.h:279): 21.3.9 has no such hook and drops the reference
++    * itself (pipe_sampler_view_reference), which is all the default does. */
+    ctx->base.set_sampler_views = chrome9_set_sampler_views;
+    ctx->base.create_vs_state = chrome9_create_vs_state;
+    ctx->base.bind_vs_state = chrome9_bind_vs_state;
+@@ -11139,8 +11231,18 @@
+    ctx->base.set_polygon_stipple = chrome9_set_polygon_stipple;
+    chrome9_init_query_functions(ctx);
+    ctx->base.set_stream_output_targets = chrome9_set_stream_output_targets;
+-   ctx->base.set_debug_callback = u_default_set_debug_callback;
+-   ctx->base.resource_release = u_default_resource_release;
++   /* 26.2.2 set_debug_callback = u_default_set_debug_callback
++    * (u_debug_cb.h:35) stores the callback in pipe_context.debug, which this
++    * driver never reads and 21.3.9 lacks; 21.3.9's state tracker skips a
++    * NULL hook (st_debug.c:130).  26.2.2 resource_release =
++    * u_default_resource_release (u_inlines.h:213): 21.3.9 has no such hook
++    * and drops the reference itself, which is all the default does. */
++   /* 21.3.9 frontends bind surfaces made here (chrome9_framebuffer26.h). */
++   ctx->base.create_surface = chrome9_create_surface;
++   ctx->base.surface_destroy = chrome9_surface_destroy;
++   /* 26.2.2 st_cb_texture.c:3793-3797 falls back to u_default_clear_texture
++    * when the driver has no clear_texture; 21.3.9 calls the hook directly. */
++   ctx->base.clear_texture = chrome9_u_default_clear_texture;
+    chrome9_init_context_resource_functions(&ctx->base);
+ 
+    /* LLVM vertex shaders sample the levels chrome9_refresh_vs_textures
+@@ -11154,7 +11256,7 @@
+    ctx->vs_tgsi_sampler = chrome9_vs_texture_sampler_create(ctx);
+    if (!ctx->vs_tgsi_sampler)
+       goto fail;
+-   draw_texture_sampler(ctx->draw, MESA_SHADER_VERTEX,
++   draw_texture_sampler(ctx->draw, PIPE_SHADER_VERTEX,
+                         ctx->vs_tgsi_sampler);
+    draw_set_constant_buffer_stride(ctx->draw, sizeof(float));
+    /* The kernel draws triangles only: let draw turn every point and line

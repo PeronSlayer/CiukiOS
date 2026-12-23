@@ -69,8 +69,12 @@ bool xddx_default_mode(const struct xddx_mode *m, int min_clock, int max_clock, 
 static Bool driver_probe(struct xddx *p, int flags)
 {
     DriverPtr d = p->driver->driver;
-    if (d->Probe) return d->Probe(d, flags);
-    if (!d->supported_devices || !d->PciProbe) return FALSE;
+    /* common/xf86Init.c 509-530 xf86CallDriverProbe (1.7.7): a driver with
+     * PciProbe is probed through its id table first; its legacy Probe runs
+     * only when it has no PciProbe or that found no screen (fx-chromeh6
+     * part 3: xf86-video-modesetting 0.9.0 has both, and its Probe refuses
+     * PROBE_DETECT). Drivers with only one of them are unchanged. */
+    if (!d->supported_devices || !d->PciProbe) return d->Probe ? d->Probe(d, flags) : FALSE;
     for (const struct pci_id_match *m = d->supported_devices; m->vendor_id || m->device_id; m++) {
         if ((m->vendor_id != PCI_MATCH_ANY && m->vendor_id != p->dev.vendor_id) ||
             (m->device_id != PCI_MATCH_ANY && m->device_id != p->dev.device_id) ||
@@ -80,9 +84,10 @@ static Bool driver_probe(struct xddx *p, int flags)
             (m->subdevice_id != PCI_MATCH_ANY && (!p->subsystem_valid || m->subdevice_id != p->dev.subdevice_id)) ||
             ((p->dev.device_class ^ m->device_class) & m->device_class_mask)) continue;
         if (flags & PROBE_DETECT) return TRUE;
-        return d->PciProbe(d, 0, &p->dev, m->match_data);
+        if (d->PciProbe(d, 0, &p->dev, m->match_data)) return TRUE;
+        break;
     }
-    return FALSE;
+    return d->Probe ? d->Probe(d, flags) : FALSE;
 }
 static int result(struct xddx *p)
 {
