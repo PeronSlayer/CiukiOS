@@ -152,7 +152,8 @@ int vmware_port_palette(struct xddx *, unsigned first, unsigned count, const uin
  * and then, only with the drain proved (SVGA_REG_BUSY 0 within the budget and
  * SVGA_FIFO_NEXT_CMD == SVGA_FIFO_STOP), VMWAREStopFIFO (SVGA_REG_CONFIG_DONE
  * 0, the FIFO unmapped). A BUSY 0 with the FIFO not yet empty runs the legacy
- * sync again until it is, within the xddx engine budget (PATCHES.md item 12;
+ * sync again until it is, within the xddx engine budget (at most about 2x
+ * XDDX_ENGINE_BUDGET_US: the budget is checked after each sync; PATCHES.md item 12;
  * struct vmware_drain records it). The mode registers, SVGA_REG_ENABLE and the cursor
  * registers are left as they are: the next user saves and restores
  * SVGA_REG_ENABLE/CONFIG_DONE/TRACES itself. reclaim: VMWAREEnterVT's FIFO

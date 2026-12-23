@@ -508,8 +508,8 @@ static void fault_record(void)
     record();
     CHECK(strstr(log_all,"[accel] driver=vmwaresvga owner=ddx ready=0 quarantined=1 cpu_ready=0 reason=ddx_fault windows=0 "
                          "window_failures=1 cursor_images=0"));
-    CHECK(strstr(log_all,"[vmwaresvga] ddx fault op=fifo_release error=-5 fault=fifo_not_drained failures=1 drain_syncs=9001 "
-                         "drain_us=500050 drain_result=-5 fifo_min=1164 fifo_max=262144 next_cmd=18092 stop=1164 pending=00000013"));
+    CHECK(strstr(log_all,"[vmwaresvga] ddx fault op=fifo_release error=-5 fault=fifo_not_drained failures=1 pending=00000013 "
+                         "drain_syncs=9001 drain_us=500050 drain_result=-5 fifo_min=1164 fifo_max=262144 next_cmd=18092 stop=1164"));
     record(); /* once per quarantine change */
     CHECK(log_count("[vmwaresvga] ddx fault")==1 && log_count("[accel] driver=vmwaresvga owner=ddx")==1);
     fd.stop_error=0; fd.set_error=0; fd.fail_record=false; ddx.fifo=VMSVGA_DDX_FIFO_PRESENTER;

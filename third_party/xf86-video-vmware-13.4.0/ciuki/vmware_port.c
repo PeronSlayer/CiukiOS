@@ -273,16 +273,16 @@ int vmware_port_palette(struct xddx *p, unsigned first, unsigned count, const ui
 { return fifo_lent ? -EBUSY_ : xddx_palette(p, first, count, rgb); }
 
 /* ---- FIFO hand-over ---- */
-/* PATCHES.md item 12. svga_reg.h (FIFO Synchronization Registers): a write to
- * SVGA_REG_SYNC wakes the device asynchronously, "SYNC was never guaranteed
- * to process the entire FIFO", and "Old guests will still loop on the BUSY
- * register until the FIFO is empty"; the devkit's svga_interface.txt defines
- * empty as SVGA_FIFO_NEXT_CMD == SVGA_FIFO_STOP. Upstream never stops its
- * FIFO, so a sync that returns early is harmless there; the hand-over stops it
- * (SVGA_REG_CONFIG_DONE 0 ends the device's reads), so it runs the driver's
- * own legacy sync again until the FIFO is empty, within the xddx engine
- * budget (and at most budget/pause syncs, as poll_supervise also bounds its
- * polls by count). */
+/* PATCHES.md item 12. Upstream, Linux vmwgfx and the devkit all treat BUSY 0
+ * after one sync as drained (svga_reg.h:633-634, :679-681) and never sync
+ * again; the devkit's svga_interface.txt defines empty as
+ * SVGA_FIFO_NEXT_CMD == SVGA_FIFO_STOP. Neither upstream nor Linux stops the
+ * FIFO after each use; the hand-over does (SVGA_REG_CONFIG_DONE 0 ends the
+ * device's reads), so as a CiukiOS safeguard, inferred from the VMware
+ * counters and not proven on VMware, it runs the driver's own legacy sync
+ * again until the FIFO is empty, within the xddx engine budget (checked after
+ * each sync: at most about 2x the budget) and at most budget/pause syncs, as
+ * poll_supervise also bounds its polls by count. */
 #define DRAIN_PAUSE_US 50u
 static struct vmware_drain drain;         /* the last release's, kept like releases */
 static uint64_t drains_resynced, resyncs;
@@ -300,12 +300,12 @@ int vmware_port_fifo_release(struct xddx *p)
     struct xddx_screen *s = active(p);
     if (!s) return -EINVAL_;
     if (fifo_lent) return 0;
+    drain = (struct vmware_drain){0}; /* a latched fault must not leave the previous release's record */
     if (p->fault) return outcome(p);
     VMWAREPtr v = VMWAREPTR(s->scrn);
     if (!ciuki_vmware_fifo_mapped(s->scrn)) return -EIO_;
     volatile CARD32 *fifo = v->vmwareFIFO;
     uint64_t start = p->sv->now_us(p->sv->ctx), elapsed = 0;
-    drain = (struct vmware_drain){0};
     /* VMWARERestore's FIFO steps: drain... */
     for (;;) {
         xddx_wait_begin();

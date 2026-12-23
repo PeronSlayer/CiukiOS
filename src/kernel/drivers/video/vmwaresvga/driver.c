@@ -388,10 +388,11 @@ static void log_failure(void)
 {
     const struct vmsvga_ddx_failure *f=&ddx.failure;
     if (!f->op) return;
-    klog("[vmwaresvga] ddx fault op=%s error=%d fault=%s failures=%u drain_syncs=%u drain_us=%u drain_result=%d "
-         "fifo_min=%u fifo_max=%u next_cmd=%u stop=%u pending=%08x",
-         f->op,f->error,f->fault ? f->fault : "none",f->count,f->drain.syncs,f->drain.elapsed_us,f->drain.result,
-         f->drain.min,f->drain.max,f->drain.next_cmd,f->drain.stop,f->drain.pending_word);
+    /* pending first among the FIFO fields: the worst case exceeds klog's line */
+    klog("[vmwaresvga] ddx fault op=%s error=%d fault=%s failures=%u pending=%08x drain_syncs=%u drain_us=%u "
+         "drain_result=%d fifo_min=%u fifo_max=%u next_cmd=%u stop=%u",
+         f->op,f->error,f->fault ? f->fault : "none",f->count,f->drain.pending_word,f->drain.syncs,
+         f->drain.elapsed_us,f->drain.result,f->drain.min,f->drain.max,f->drain.next_cmd,f->drain.stop);
 }
 /* A release whose FIFO the first sync left not empty: the first four, then
  * at every power of two. */
