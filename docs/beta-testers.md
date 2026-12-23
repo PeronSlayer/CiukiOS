@@ -130,11 +130,18 @@ settings: one processor, 512 MB of memory, IDE disk, BIOS (not EFI) firmware.
 - **QEMU**: extract `-vm-qemu.zip` and run `run-qemu.sh` (Linux, macOS) or
   `run-qemu.cmd` (Windows). Set the `QEMU` variable to the emulator path if it
   is not on the path.
-- **VirtualBox**: extract `-vm-virtualbox.zip` and run `create-vm.sh` or
-  `create-vm.cmd`, or follow its `README.txt`. Do not enable 3D acceleration
-  or EFI. Alternatively import `-vm-appliance.ova` and check the imported
-  settings against the README.
+- **VirtualBox** (7.1 or later): extract `-vm-virtualbox.zip` and run
+  `create-vm.sh` or `create-vm.cmd`, or follow its `README.txt`. It selects
+  the VMSVGA display with 3D acceleration, Intel PRO/1000 MT Desktop
+  (82540EM) networking and AC97 sound; do not enable EFI. Alternatively
+  import `-vm-appliance.ova`, then change the imported settings to those
+  listed in the release notes: VirtualBox imports it with VBoxVGA, a different network adapter
+  and audio output off.
 - **VMware**: extract `-vm-vmware.zip` and open `ciukios.vmx`.
+
+The VirtualBox and VMware ZIPs write the VM's serial port (COM1) to
+`serial.log` in their folder; attach that file to a report when the VM fails
+before the desktop.
 
 To test installation in a VM, attach `-base-setup.iso` as its IDE CD-ROM and
 give Setup a separate blank 4 GB virtual disk. Keep the BIOS,

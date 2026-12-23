@@ -23002,6 +23002,13 @@
        ]}
     ],
     "scripts/release_stable.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "VM package README text (fx-vmpack): the VirtualBox adapter name Intel PRO/1000 MT Desktop and the guest serial.log/Safe mode advice; not an installed namespace operation.", "hits": [
+         ["f722f5b3235fc6d903afca528cc6571cd6fe9d3917fb1b1aaee56c08464b0bca", [3154]],
+         ["9f60a162a80ea161bd6e899d482bdd87fc7eec2b4950fb538ac2f76401aafb8e", [3157]],
+         ["75acfd92672f186f0ac4be296a8fc9fb6c59277eee58e0432a762e88e83f19b9", [3226]],
+         ["e05c69f84d0b86cc4bd0d9238940d1051349feed0eaae813983f622576df7c13", [3235]]
+       ]},
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES", "SYSTEM", "UPDATE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["f55988ad09a651430bc97915a2f6a1b3fb528110e98749eaa4265e248866f5d9", [599]]

@@ -2952,10 +2952,20 @@ def convert_disks(image: Path, directory: Path, root: Path) -> None:
         command("qemu-img", "compare", "-f", "raw", "-F", fmt, str(image), str(target), root=root)
 
 
+# fx-vmpack: every VM package declares the devices of the qualified virtual
+# machines in docs/validation/iso-vm-configurations.md ("Exact hardware" and
+# "Release VM packages"); tests/host/test_release_stable.py compares them cell
+# by cell. QEMU 9.2.0: "AC97" is the ICH 82801AA (8086:2415) with a STAC9700
+# codec ID (hw/audio/ac97.c, 0x8384/0x7600), "e1000" is the 82540EM
+# (8086:100e, hw/net/e1000.c), i440FX IDE is PIIX3 (8086:7010), and an empty
+# default CD-ROM sits on IDE index 2, the secondary master (system/vl.c).
+QEMU_OPTIONS = ('-machine pc-i440fx-9.2 -cpu pentium3 -m 512 -smp 1 -vga std '
+                '-drive file=ciukios.qcow2,format=qcow2,if=ide,index=0 '
+                '-device AC97 -nic user,model=e1000 -rtc base=localtime -boot c')
+
+
 def qemu_launchers() -> tuple[str, str]:
-    options = ('-machine pc-i440fx-9.2 -cpu pentium3 -m 512 -smp 1 -vga std '
-               '-drive file=ciukios.qcow2,format=qcow2,if=ide,index=0 '
-               '-device AC97 -nic user,model=e1000 -rtc base=localtime -boot c')
+    options = QEMU_OPTIONS
     shell = ('#!/bin/sh\nset -eu\ncd -- "$(dirname -- "$0")"\n'
              'QEMU=${QEMU:-qemu-system-x86_64}\naccel=tcg\n'
              'available=$("$QEMU" -accel help)\n'
@@ -3006,72 +3016,149 @@ def ovf_descriptor(disk: Path, capacity: int, version: str) -> bytes:
     os_section = child(system, "OperatingSystemSection", id=1)
     child(os_section, "Info", "Other operating system")
     hardware = child(system, "VirtualHardwareSection")
-    child(hardware, "Info", "512 MiB, one CPU, IDE PIIX4, ES1371 (VirtualBox AC97), E1000, VGA")
+    child(hardware, "Info", "512 MiB, one CPU, PIIX4 IDE disk (primary master) and CD (secondary master), "
+          "E1000 on NAT, sound card, SVGA display")
     spec = child(hardware, "System")
+    # DSP0243 1.0.0 8.1: vmx-10 is VMware virtual hardware 10, the qualified
+    # VMX (VirtualBox reads the type only to recognise its own exports).
     for name, text in (("ElementName", "Virtual Hardware Family"), ("InstanceID", "0"),
-                       ("VirtualSystemIdentifier", "CiukiOS"), ("VirtualSystemType", "vmx-07")):
+                       ("VirtualSystemIdentifier", "CiukiOS"), ("VirtualSystemType", "vmx-10")):
         ET.SubElement(spec, f"{{{VSSD}}}{name}").text = text
-    def item(**values):
-        node = child(hardware, "Item")
+    def item(required=True, **values):
+        # DSP0243 1.0.0 8.2: ovf:required defaults to TRUE and an importer
+        # fails an Item it does not know; "false" lets it ignore the Item.
+        node = child(hardware, "Item") if required else child(hardware, "Item", required="false")
         for name, text in sorted(values.items()):
             ET.SubElement(node, f"{{{RASD}}}{name}").text = str(text)
     item(ElementName="1 virtual CPU", InstanceID=1, ResourceType=3, VirtualQuantity=1)
     item(AllocationUnits="byte * 2^20", ElementName="512 MiB RAM", InstanceID=2, ResourceType=4, VirtualQuantity=512)
-    item(Address=0, ElementName="IDE controller", InstanceID=3, ResourceSubType="PIIX4", ResourceType=5)
-    item(AddressOnParent=0, ElementName="System disk", HostResource="ovf:/disk/disk1", InstanceID=4, Parent=3, ResourceType=17)
-    item(AutomaticAllocation="true", Connection="NAT", ElementName="E1000 network", InstanceID=5, ResourceSubType="E1000", ResourceType=10)
-    item(AutomaticAllocation="true", ElementName="ES1371 audio (VirtualBox AC97)", InstanceID=6, ResourceSubType="ensoniq.es1371", ResourceType=35)
-    # VirtualBox maps a simple OVF sound request to AC97 (ApplianceImplImport).
-    # The VMware VMX below explicitly chooses ES1371.
-    item(ElementName="VGA display", InstanceID=7, ResourceType=24)
+    # One OVF IDE controller per channel, as VMware writes them; VirtualBox
+    # folds Address 0/1 into its single PIIX4 controller (ApplianceImplImport,
+    # i_importMachineGeneric and i_convertDiskAttachmentValues).
+    item(Address=0, ElementName="IDE primary channel", InstanceID=3, ResourceSubType="PIIX4", ResourceType=5)
+    item(Address=1, ElementName="IDE secondary channel", InstanceID=4, ResourceSubType="PIIX4", ResourceType=5)
+    item(AddressOnParent=0, ElementName="System disk", HostResource="ovf:/disk/disk1", InstanceID=5, Parent=3, ResourceType=17)
+    item(False, AddressOnParent=0, AutomaticAllocation="false", ElementName="CD-ROM drive (empty)", InstanceID=6,
+         Parent=4, ResourceType=15)
+    # VirtualBox 7.1 maps E1000 to the 82545EM unless VirtualSystemType names
+    # "virtualbox" (ApplianceImplImport.cpp, Appliance::interpret).
+    item(AutomaticAllocation="true", Connection="NAT", ElementName="E1000 network", InstanceID=7, ResourceSubType="E1000", ResourceType=10)
+    # "ensoniq1371" is what OVFTool writes and VMware supports (VirtualBox
+    # ApplianceImplExport.cpp); VirtualBox imports any sound card as AC97.
+    item(False, AutomaticAllocation="true", ElementName="Sound card", InstanceID=8, ResourceSubType="ensoniq1371", ResourceType=35)
+    # VirtualBox's OVF reader has no case for ResourceType 24: a required
+    # display Item would fail the whole import (ovfreader.cpp).
+    item(False, ElementName="SVGA display", InstanceID=9, ResourceType=24)
     ET.indent(envelope)
     return ET.tostring(envelope, encoding="utf-8", xml_declaration=True)
 
 
+VMWARE_TEMPLATE = ROOT / "scripts/vm/ciukios-vmware.vmx.in"
+# The package is the qualified VMware machine of the ISO gate (this fx-isovm
+# template) in its documented installed state: the packaged VMDK is the
+# system disk, the IDE secondary master stays an optical drive but starts
+# disconnected (no ISO ships in the ZIP; libvirt vmx.c's "auto detect" form),
+# BIOS boots the hard disk, and relative file names resolve in the VMX folder.
+VMX_PACKAGE = {"displayName": "CiukiOS", "bios.bootOrder": "hdd", "ide0:0.fileName": "ciukios.vmdk",
+               "ide1:0.deviceType": "atapi-cdrom", "ide1:0.fileName": "auto detect",
+               "ide1:0.autodetect": "TRUE", "ide1:0.startConnected": "FALSE", "serial0.fileName": "serial.log"}
+VMX_LINE = re.compile(r'([.\w:]+) = "([^"\r\n]*)"')
+
+
+def vmx_settings(text: str) -> dict[str, str]:
+    """Ordered VMX keys of one rendered or template text; rejects duplicates."""
+    keys = {}
+    for line in text.splitlines():
+        if not line or line.startswith("#"):
+            continue
+        match = VMX_LINE.fullmatch(line)
+        require(match is not None and match[1] not in keys, f"malformed or duplicate VMX line: {line}")
+        keys[match[1]] = match[2]
+    return keys
+
+
 def vmx() -> str:
-    return ('config.version = "8"\nvirtualHW.version = "7"\n'
-            'displayName = "CiukiOS"\nguestOS = "other"\nfirmware = "bios"\n'
-            'memsize = "512"\nnumvcpus = "1"\n'
-            'ide0:0.present = "TRUE"\nide0:0.fileName = "ciukios.vmdk"\n'
-            'ethernet0.present = "TRUE"\nethernet0.virtualDev = "e1000"\n'
-            'ethernet0.connectionType = "nat"\nethernet0.addressType = "generated"\n'
-            'sound.present = "TRUE"\nsound.virtualDev = "es1371"\n'
-            'svga.present = "TRUE"\nrtc.diffFromUTC = "0"\n')
+    keys = vmx_settings(VMWARE_TEMPLATE.read_text(encoding="utf-8"))
+    require(set(VMX_PACKAGE) - set(keys) == {"ide1:0.autodetect"}, "VMX package overrides lost their template keys")
+    text = ""
+    for key, value in keys.items():
+        text += f'{key} = "{VMX_PACKAGE.get(key, value)}"\n'
+        if key == "ide1:0.fileName":
+            text += f'ide1:0.autodetect = "{VMX_PACKAGE["ide1:0.autodetect"]}"\n'
+    require("@" not in text, "unresolved VMX template placeholder")
+    return text
 
 
+VBOX_MODIFY = ("--chipset piix3 --firmware bios --cpus 1 --memory 512 --acpi on --ioapic off --rtc-use-utc off "
+               "--boot1 disk --boot2 none --boot3 none --boot4 none "
+               "--graphicscontroller vmsvga --vram 32 --accelerate-3d on --keyboard ps2 --mouse ps2 "
+               "--nic1 nat --nic-type1 82540EM --cable-connected1 on "
+               "--audio-enabled on --audio-driver default --audio-controller ac97 --audio-codec stac9700 "
+               "--audio-out on --audio-in off "
+               "--uart1 0x3f8 4 --uart-type1 16550A --uart-mode1 file @SERIAL@")
+# The qualified VirtualBox machine (scripts/vm/ciukios-virtualbox.sh) in its
+# installed state: VBoxManage 7.1 option names, the VDI as primary master and
+# an empty optical drive as secondary master, boot from disk only. VBoxManage
+# makes medium paths absolute (openMedium) but not the serial file path, so
+# the scripts pass an absolute serial.log in their own folder.
 VBOX_CREATE = [
     'VBoxManage createvm --name CiukiOS --ostype Other --register',
-    'VBoxManage modifyvm CiukiOS --memory 512 --vram 16 --cpus 1 --ioapic off --firmware bios '
-    '--graphicscontroller vboxvga --nic1 nat --nictype1 Am79C973 --audiocontroller ac97 --audiocodec ad1980 '
-    '--rtcuseutc off --boot1 disk --boot2 none --boot3 none --boot4 none',
-    'VBoxManage storagectl CiukiOS --name IDE --add ide --controller PIIX4',
+    'VBoxManage modifyvm CiukiOS ' + VBOX_MODIFY,
+    'VBoxManage storagectl CiukiOS --name IDE --add ide --controller PIIX4 --bootable on',
     'VBoxManage storageattach CiukiOS --storagectl IDE --port 0 --device 0 --type hdd --medium ciukios.vdi',
+    'VBoxManage storageattach CiukiOS --storagectl IDE --port 1 --device 0 --type dvddrive --medium emptydrive',
 ]
 
 
 def vbox_scripts() -> tuple[str, str]:
-    return ("#!/bin/sh\n# Creates the CiukiOS VM in VirtualBox from ciukios.vdi next to this script.\n"
-            'set -e\ncd "$(dirname "$0")"\n' + "\n".join(VBOX_CREATE) + "\n",
+    shell = "\n".join(VBOX_CREATE).replace("@SERIAL@", '"$PWD/serial.log"')
+    cmd = "".join(line.replace("VBoxManage", "%VBM%", 1).replace("@SERIAL@", '"%~dp0serial.log"')
+                  + "\r\nif errorlevel 1 (pause & exit /b 1)\r\n" for line in VBOX_CREATE)
+    # Refuse before createvm --register (as scripts/vm/ciukios-virtualbox.sh):
+    # an existing CiukiOS VM, or VirtualBox older than 7.1, whose modifyvm
+    # lacks --audio-enabled/--audio-driver and would leave an empty VM behind.
+    shell_check = ('if VBoxManage showvminfo CiukiOS >/dev/null 2>&1; then\n'
+                   '  echo "A VirtualBox VM named CiukiOS already exists: remove or rename it first." >&2; exit 1\nfi\n'
+                   'version=$(VBoxManage --version)\n'
+                   'case "$version" in\n'
+                   '  [0-6].*|7.0.*) echo "VirtualBox 7.1 or later is needed (found $version)." >&2; exit 1;;\n'
+                   'esac\n')
+    cmd_check = ("%VBM% showvminfo CiukiOS >nul 2>&1\r\n"
+                 "if not errorlevel 1 (echo A VirtualBox VM named CiukiOS already exists: remove or rename it first."
+                 " & pause & exit /b 1)\r\n"
+                 "set VBV=0\r\n"
+                 "for /f \"tokens=1,2 delims=.\" %%a in ('%VBM% --version') do set /a VBV=%%a*100+%%b\r\n"
+                 "if %VBV% LSS 701 (echo VirtualBox 7.1 or later is needed. & pause & exit /b 1)\r\n")
+    return ("#!/bin/sh\n# Creates the CiukiOS VM in VirtualBox 7.1 or later from ciukios.vdi next to this script.\n"
+            'set -e\ncd "$(dirname "$0")"\n' + shell_check + shell + "\n",
             "@echo off\r\ncd /d \"%~dp0\"\r\nif defined VBOX_MSI_INSTALL_PATH (set VBM=\"%VBOX_MSI_INSTALL_PATH%VBoxManage.exe\") "
-            "else set VBM=VBoxManage\r\n"
-            + "".join(line.replace("VBoxManage", "%VBM%", 1) + "\r\n" for line in VBOX_CREATE))
+            "else set VBM=VBoxManage\r\n" + cmd_check + cmd)
 
 
 VBOX_README = """CiukiOS for VirtualBox (VDI disk)
 
-Fastest: run create-vm.sh (Linux, macOS) or create-vm.cmd (Windows) in this
-folder. It needs VBoxManage and creates a VM named CiukiOS using ciukios.vdi.
-Then enable audio for your host in Settings > Audio (the host driver name
-differs between VirtualBox versions) and start the VM.
+Needs VirtualBox 7.1 or later. Fastest: run create-vm.sh (Linux, macOS) or
+create-vm.cmd (Windows) in this folder. It needs VBoxManage, creates and
+registers a VM named CiukiOS that uses ciukios.vdi in this folder, and
+writes COM1 to serial.log here. Then start the VM.
 
-By hand, create a VM of type Other/Other, then set:
-  System: 512 MB, one CPU, I/O APIC off, EFI off
-  Display: VBoxVGA graphics controller, 16 MB video memory
-  Storage: IDE controller PIIX4, ciukios.vdi attached as the primary master
-  Audio: Intel AC97 controller (codec AD1980)
-  Network: NAT, adapter type PCnet-FAST III (Am79C973)
-  System clock: local time (do not set hardware clock to UTC)
-Do not enable 3D acceleration. Alternatively import ciukios-<ver>-vm.ova.
+The script selects this configuration; to create it by hand, choose type
+Other/Other and set:
+  System: chipset PIIX3, 512 MB, one CPU, I/O APIC off, EFI off,
+          hardware clock in local time (not UTC), boot from hard disk only
+  Display: VMSVGA graphics controller, 32 MB video memory, 3D acceleration on
+  Storage: IDE controller PIIX4, ciukios.vdi as the primary master and an
+          empty optical drive as the secondary master
+  Audio: enabled, host default driver, Intel ICH AC97 with codec STAC9700,
+         output on
+  Network: NAT, Intel PRO/1000 MT Desktop (82540EM), cable connected
+  Input: PS/2 keyboard and PS/2 mouse
+  Serial: COM1 (0x3F8, IRQ 4, 16550A) to the file serial.log
+If the desktop does not start, keep serial.log and try Safe mode; a VBoxVGA
+run with 3D off is only a VESA fallback, not this configuration.
+The ciukios-<ver>-vm-appliance.ova is an alternative import route, but
+VirtualBox maps its generic hardware differently: after importing it, apply
+the settings above (the release notes list the differences).
 """
 
 
@@ -3119,22 +3206,35 @@ it does not establish qualification of every machine or emulator.
 
 VM_README = """CiukiOS virtual machines
 
+Each ZIP package holds the installed Base disk and selects the devices of
+the virtual machines used for the CD qualification: BIOS, one CPU, 512 MB,
+IDE disk on the primary
+master and an optical drive on the secondary master, PS/2 input, NAT
+networking, sound and a local-time clock. No emulator is bundled.
+
 QEMU: install QEMU with the pc-i440fx-9.2 machine and pentium3 CPU model;
 extract the ZIP and run ./run-qemu.sh or run-qemu.cmd. QEMU may be set to
 the executable path. The launchers prefer KVM (Linux), WHPX (Windows), or
 HVF (Intel macOS) and retry with TCG when acceleration cannot start.
-Apple Silicon uses x86 TCG. AC97, E1000 NAT, local RTC, IDE, standard VGA,
-512 MiB and one CPU follow the reference virtual profile. No emulator is bundled.
+Apple Silicon uses x86 TCG. i440FX with PIIX3 IDE, one Pentium III CPU,
+512 MiB, standard VGA (VESA), ICH AC97, E1000 (82540EM) user NAT and the
+local RTC; COM1 uses QEMU's default backend (add -serial file:serial.log).
 
-VirtualBox (OVA route): import the OVA, select NAT, PIIX4 IDE, ICH AC97 and standard VGA
-(VBoxVGA), disable EFI, and retain 512 MiB and one CPU. OVF importers may
-map device hints differently; inspect the imported settings before starting.
-VirtualBox: extract the VirtualBox ZIP (VDI disk) and run create-vm.sh or
-create-vm.cmd, or follow its README. IDE PIIX4, ICH AC97, PCnet-FAST III,
-VBoxVGA, 512 MiB, I/O APIC off. The OVA is an alternative import route.
-VMware: extract the VMware ZIP and open ciukios.vmx. It explicitly selects
-IDE, ES1371 sound, E1000 NAT and VMware SVGA. The runnable VMDK is
-monolithicSparse; the OVA's streamOptimized VMDK is an import transport.
+VirtualBox 7.1 or later: extract the VirtualBox ZIP (VDI disk) and run
+create-vm.sh or create-vm.cmd, or follow its README. PIIX3, I/O APIC off,
+PIIX4 IDE, VMSVGA with 32 MB and 3D, ICH AC97 with the STAC9700 codec,
+Intel PRO/1000 MT Desktop (82540EM) on NAT and COM1 to serial.log.
+VMware: extract the VMware ZIP and open ciukios.vmx. Virtual hardware 10
+with the 440BX layout, IDE, ES1371 sound, E1000 NAT, VMware SVGA with 32 MB
+and 3D, and COM1 to serial.log. The runnable VMDK is monolithicSparse; the
+OVA's streamOptimized VMDK is an import transport.
+OVA: generic OVF hardware (one CPU, 512 MiB, PIIX4 IDE disk and CD, E1000,
+sound card, display). VirtualBox imports it with VBoxVGA and 4 MB, the
+Intel PRO/1000 MT Server (82545EM), AC97/STAC9700 with audio output off,
+and no optical drive or serial port: set VMSVGA with 32 MB and 3D, the
+PRO/1000 MT Desktop (82540EM) and audio output on, or use the VirtualBox
+ZIP. The OVF cannot pin VMware's display memory, 3D, 440BX layout, serial
+file or boot order; ciukios.vmx in the VMware ZIP pins them.
 
 These packages have host conversion/integrity checks. Windows/macOS launch
 and VirtualBox/VMware runtime qualification must be recorded separately.
