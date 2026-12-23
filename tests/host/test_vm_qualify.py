@@ -19,6 +19,7 @@ import struct
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 import zlib
@@ -281,6 +282,32 @@ class Harness(unittest.TestCase):
             data = path.read_bytes()
             for value in SECRETS:
                 self.assertNotIn(value, data, path.name)
+
+
+class ToolCalls(unittest.TestCase):
+    def test_a_child_holding_the_output_does_not_hold_the_call(self):
+        """vmrun start ... nogui exits while vmware-vmx keeps its stdout and
+        stderr open (shakedown 2026-12-23): the call returns at the exit."""
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            script = folder / 'starter'
+            script.write_text('#!/bin/sh\nsleep 20 &\necho $! > "%s"\necho started\necho note >&2\n'
+                              % (folder / 'child.pid'))
+            script.chmod(0o755)
+            log = q.Log(folder / 'x.log')
+            self.addCleanup(log.close)
+            began = time.monotonic()
+            try:
+                result = q.Tools(log).run([str(script)], timeout=10)
+            finally:
+                pid = (folder / 'child.pid').read_text().strip() if (folder / 'child.pid').exists() else ''
+                if pid:
+                    try:
+                        os.kill(int(pid), signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+            self.assertLess(time.monotonic() - began, 5)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b'started\n', b'note\n'))
 
 
 class KeyMapping(unittest.TestCase):

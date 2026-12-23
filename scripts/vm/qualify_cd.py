@@ -40,6 +40,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import zlib
 
@@ -435,13 +436,21 @@ class Tools:
         shown = (argv[0] + ' ' + ' '.join(argv[1:3]) + ' <private input>') if private else shlex.join(argv)
         if not quiet and not private:
             self.log.write('run: ' + shown)
-        try:
-            result = subprocess.run(argv, capture_output=True, timeout=timeout, env=self.env, cwd=cwd,
-                                    stdin=subprocess.DEVNULL)
-        except subprocess.TimeoutExpired:
-            raise ToolError('%s: no answer within %d s' % (shown, timeout)) from None
-        except OSError as error:
-            raise ToolError('%s: %s' % (shown, error.strerror or error)) from None
+        # Output goes to files, not pipes: `vmrun start ... nogui` exits at once
+        # but vmware-vmx inherits its stdout/stderr and keeps them open while the
+        # VM runs, so a pipe never reached EOF and the call hung until its
+        # timeout (shakedown 2026-12-23 on Workstation, vmrun 1.17.0).
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            try:
+                done = subprocess.run(argv, stdout=out, stderr=err, timeout=timeout, env=self.env, cwd=cwd,
+                                      stdin=subprocess.DEVNULL)
+            except subprocess.TimeoutExpired:
+                raise ToolError('%s: no answer within %d s' % (shown, timeout)) from None
+            except OSError as error:
+                raise ToolError('%s: %s' % (shown, error.strerror or error)) from None
+            out.seek(0)
+            err.seek(0)
+            result = subprocess.CompletedProcess(argv, done.returncode, out.read(), err.read())
         if check and result.returncode:
             detail = '' if private else ': ' + tail(result.stderr or result.stdout)
             raise ToolError('%s: exit status %d%s' % (shown, result.returncode, detail))
