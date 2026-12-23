@@ -914,6 +914,17 @@ Home shows its Administrator in User Accounts only in Safe Mode (KB 290109:
 computer is in Safe mode"). Outside Safe Mode management shows the stored
 state. The stored flag never changes, the enable/disable rules are unchanged,
 and SSH PROFILE still requires the stored enabled bit, so SSH refuses uid 500.
+Amendment fx-uipolish (2026-12-23, `docs/validation/fx-uipolish.md`): flag bit 4
+(`ACCT_PUBLIC_NO_PASSWORD`) marks an account whose record has password_set
+clear: it has no password at all, not even the empty one (the ready image's
+CiukiAdministrator and Guest, or an account turned off while it was the ready
+blank exception). It is set in every LIST/LOOKUP reply; since an enabled
+account always has a password, only management replies carry it in practice
+(the Safe Mode uid 500 rule requires a password, so it never does). User
+Accounts greys Remove Password for it, as for bit 2, because Windows XP's User
+Accounts offers "Remove the password" only for an account that has one. It is
+a hint, never a logon or authorization input: AUTH refuses an account without
+a password. Bits 2 and 4 are never set together.
 Successful management mutations return one u64 new database generation.
 
 #### Complete authentication exchange (A2-1)

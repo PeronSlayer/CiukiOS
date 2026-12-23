@@ -43,7 +43,29 @@ int main(int argc, char **argv)
     assert(WELCOME_ITEMS == 3 && WELCOME_ITEM_INTERNET == 0 && app.item == WELCOME_ITEM_INTERNET);
     assert(du_get(&ui, WELCOME_ITEM_BASE + WELCOME_ITEMS) == NULL || WELCOME_ITEM_BASE + WELCOME_ITEMS == WELCOME_TEXT);
     assert(du_get(&ui, WELCOME_TEXT) && strstr(du_get(&ui, WELCOME_TEXT)->text, "Internet Properties") && !du_get(&ui, WELCOME_TEXT)->hidden);
-    assert(ui.focus >= 0 && ui.widgets[ui.focus].id == WELCOME_ITEM_BASE);
+    /* fx-uipolish (fx-noregister review r1): the keyboard starts on Close, the default button; Enter on the opened
+     * window must not run a side action (it opened Internet Properties when the focus was on Connect). */
+    {
+        static struct du_ui fresh; static struct welcome_app opened; static uint32_t fresh_pixels[WELCOME_W * WELCOME_H];
+        du_init(&fresh, fresh_pixels, WELCOME_W, WELCOME_H); welcome_attach(&opened, &fresh, &host);
+        at_tap(&fresh, DU_KEY_ENTER);
+        if (launches || !opened.closing)
+            fprintf(stderr, "Enter on the opened Welcome window: launches=%u (%s %s) closing=%d\n", launches, launched[0], launched[1], opened.closing);
+        assert(!launches && opened.closing && opened.page == WELCOME_HOME);
+        /* Space on the focused Close closes too; nothing was launched. */
+        du_init(&fresh, fresh_pixels, WELCOME_W, WELCOME_H); welcome_attach(&opened, &fresh, &host);
+        at_tap(&fresh, DU_KEY_SPACE); assert(!launches && opened.closing);
+        /* Tab (geometric order: Close sits 2 px above the check box) passes the check box and reaches the first
+         * item; Enter on it is then the user's choice. */
+        du_init(&fresh, fresh_pixels, WELCOME_W, WELCOME_H); welcome_attach(&opened, &fresh, &host);
+        at_tap(&fresh, DU_KEY_TAB); assert(fresh.focus >= 0 && fresh.widgets[fresh.focus].id == WELCOME_SHOW);
+        at_tap(&fresh, DU_KEY_TAB);
+        assert(fresh.focus >= 0 && fresh.widgets[fresh.focus].id == WELCOME_ITEM_BASE + WELCOME_ITEM_INTERNET && !opened.closing);
+        at_tap(&fresh, DU_KEY_ENTER);
+        assert(launches == 1 && !strcmp(launched[0], "control") && !strcmp(launched[1], "--panel=internet") && !opened.closing);
+        launches = 0; launched[0][0] = launched[1][0] = 0;
+    }
+    assert(ui.focus >= 0 && ui.widgets[ui.focus].id == WELCOME_CLOSE && du_get(&ui, WELCOME_CLOSE)->def);
     for (int i = 0; i < WELCOME_ITEMS; i++) {
         struct du_widget *b = du_get(&ui, WELCOME_ITEM_BASE + i);
         assert(b && !b->hidden && b->box.x == 20 && b->box.w == 200 && b->box.h == 36 && b->box.y == 80 + i * 46);
@@ -69,6 +91,8 @@ int main(int argc, char **argv)
     }
     du_render(&ui); at_save(folder, "welcome-home", &ui);
     /* Moving the focus describes the item, as the pointer does in Windows 98. */
+    welcome_event(&ui, &(struct du_event){ .type = DU_EV_TICK, .id = 1 }, &app); assert(app.item == WELCOME_ITEM_INTERNET);
+    at_tap(&ui, DU_KEY_TAB); at_tap(&ui, DU_KEY_TAB);
     welcome_event(&ui, &(struct du_event){ .type = DU_EV_TICK, .id = 1 }, &app); assert(app.item == WELCOME_ITEM_INTERNET);
     at_tap(&ui, DU_KEY_TAB); welcome_event(&ui, &(struct du_event){ .type = DU_EV_TICK, .id = 1 }, &app); assert(app.item == WELCOME_ITEM_TOUR && strstr(du_get(&ui, WELCOME_TEXT)->text, "Take a tour"));
     /* Connect to the Internet and Maintain Your Computer launch the desktop-admitted programs. */
@@ -99,6 +123,30 @@ int main(int argc, char **argv)
         at_tap(&ui2,DU_KEY_ESC);assert(!ui2.dialog.kind&&!second.closing);
         at_tap(&ui2,DU_KEY_ESC);assert(second.closing);
     }
+    /* fx-uipolish item 4: every item description and tour page fits its text box (8 px margins, as welcome_paint
+     * draws it) in both languages; a page that does not fit would be clipped at the box's bottom edge. */
+    for (unsigned it = 0; it < 2; it++) {
+        assert(ciuki_intl_set_language(it ? "it" : "en") >= 0);
+        static struct du_ui fit; static struct welcome_app fitted; static uint32_t fit_pixels[WELCOME_W * WELCOME_H];
+        du_init(&fit, fit_pixels, WELCOME_W, WELCOME_H); welcome_attach(&fitted, &fit, &host);
+        int pitch = desk_font_line(desk_theme->font_ui) + 1; unsigned checked = 0;
+        for (int page = 0; page < WELCOME_ITEMS + WELCOME_TOUR_PAGES; page++) {
+            if (page < WELCOME_ITEMS) {
+                du_focus(&fit, WELCOME_ITEM_BASE + page);
+                welcome_event(&fit, &(struct du_event){ .type = DU_EV_TICK, .id = 1 }, &fitted);
+                assert(fitted.item == page);
+            } else if (page == WELCOME_ITEMS) at_click_widget(&fit, WELCOME_ITEM_BASE + WELCOME_ITEM_TOUR);
+            else at_click_widget(&fit, WELCOME_NEXT);
+            const struct du_widget *t = du_get(&fit, WELCOME_TEXT);
+            int lines = du_text_wrap(NULL, (struct du_rect){ 0, 0, t->box.w - 16, t->box.h - 16 }, t->text, 0);
+            if (lines * pitch > t->box.h - 16)
+                fprintf(stderr, "Welcome %s page %d: %d lines of %d px in a %d px box\n", it ? "it" : "en", page, lines, pitch, t->box.h - 16);
+            assert(t->text[0] && lines * pitch <= t->box.h - 16);
+            checked++;
+        }
+        assert(checked == WELCOME_ITEMS + WELCOME_TOUR_PAGES && fitted.page == WELCOME_TOUR && fitted.tour == WELCOME_TOUR_PAGES - 1);
+    }
+    assert(ciuki_intl_set_language("en") >= 0);
     const unsigned modes[][2]={{640,480},{800,600},{1024,768}};
     for(unsigned it=0;it<2;it++)for(unsigned mode=0;mode<3;mode++){
         assert(ciuki_intl_set_language(it?"it":"en")>=0);
@@ -115,6 +163,6 @@ int main(int argc, char **argv)
         free(screen);at_tap(&ui2,DU_KEY_ESC);assert(second.closing);
     }
     assert(ciuki_intl_set_language("en")>=0);
-    puts("PASS welcome: three items, focus descriptions, Internet and Maintenance launches admitted by the desktop policy, three items (no registration), six-page tour, Show at startup");
+    puts("PASS welcome: Close focused at opening (Enter launches nothing), three items, focus descriptions, Internet and Maintenance launches admitted by the desktop policy, three items (no registration), six-page tour, Show at startup");
     return 0;
 }

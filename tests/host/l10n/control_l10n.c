@@ -69,7 +69,9 @@ static uint32_t portrait[256 * 256], pixels[1024 * 768];
 static struct cp_app a; static struct du_ui u;
 static int account_read;
 static int account_capacity;
+static int account_nopassword, account_safe_boot;   /* fx-uipolish frames */
 static struct cpa_request submitted;
+static int safe_mode(void *ctx) { (void)ctx; return account_safe_boot; }
 static int accounts_begin(void *ctx, const struct cpa_request *q)
 { (void)ctx; submitted=*q; account_read=1; return 0; }
 static int accounts_poll(void *ctx, struct cpa_view *v, int *error)
@@ -81,6 +83,7 @@ static int accounts_poll(void *ctx, struct cpa_view *v, int *error)
                   {.uid=501,.groups=4,.name="Guest"},
                   {.uid=1002,.flags=CPA_ENABLED,.name="Amministrazione_Ufficio2"},
                   {.uid=1003,.flags=CPA_ADMIN|CPA_ENABLED,.name="AdministratorTwo"}}};
+    if(account_nopassword) v->records[2].flags=CPA_NO_PASSWORD;   /* fx-uipolish: Guest without any password */
     if(account_capacity) {
         v->count=CPA_MAX;
         for(unsigned i=5;i<CPA_MAX;i++) {
@@ -349,7 +352,7 @@ int main(int argc, char **argv)
     }
     memset(&a,0,sizeof(a));memset(&u,0,sizeof(u));saved_n=0;
     a.host=(struct cp_host){.load=load,.save=save,.accounts_begin=accounts_begin,.accounts_poll=accounts_poll,
-        .provider_begin=provider_begin,.np_begin=network_begin};
+        .provider_begin=provider_begin,.np_begin=network_begin,.safe_mode=safe_mode};
     du_init(&u,pixels,CP_WIDTH,CP_HEIGHT);u.focused_window=1;
     assert(!cp_attach(&a,&u,CP_USERS));cp_jobs_poll(&a);
     assert(submitted.action==CPA_READ);
@@ -394,6 +397,15 @@ int main(int argc, char **argv)
     du_post(&u,DU_EV_ACTIVATE,CP_PROVIDER_OPEN,0);frame(folder,"accounts-other-passwords");
     cp_open(&a,CP_USERS);cp_jobs_poll(&a);
     du_post(&u,DU_EV_ACTIVATE,CP_NP_PASSWORDS,0);frame(folder,"accounts-network-password");
+    /* fx-uipolish: Guest with no password at all (Remove Password grey, "no password yet"); CiukiAdministrator in a
+     * Safe Mode boot (the note and Properties' grey Turn off with its state line). */
+    account_nopassword=1;cp_open(&a,CP_USERS);cp_jobs_poll(&a);
+    du_post(&u,DU_EV_SELECT,1620,2);assert(du_get(&u,1630+7)->disabled);frame(folder,"accounts-nopassword");
+    account_nopassword=0;account_safe_boot=1;cp_open(&a,CP_USERS);cp_jobs_poll(&a);
+    du_post(&u,DU_EV_SELECT,1620,0);assert(a.account_safe && a.account_uid==500);frame(folder,"accounts-safe");
+    du_post(&u,DU_EV_ACTIVATE,1655,0);assert(u.dialog.kind);
+    for(unsigned i=4;i<u.dialog.count;i++) if(u.dialog.items[i].id==1635) assert(u.dialog.items[i].disabled);
+    frame(folder,"accounts-safe-properties");key(DU_KEY_ESC);account_safe_boot=0;
 #else
     du_post(&u,DU_EV_ACTIVATE,1630,0);frame(folder,"accounts-create");
     cp_open(&a,CP_USERS);cp_jobs_poll(&a);

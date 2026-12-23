@@ -943,6 +943,10 @@ msgid "This account has no password: it logs on at this computer by pressing Ent
 msgstr "Questo account non ha una password: accede a questo computer premendo Invio, non dalla rete."
 
 #: apps/control/accounts.inc
+msgid "This account has no password yet. Click Set Password to create one."
+msgstr "Questo account non ha ancora una password. Fare clic su Imposta password per crearne una."
+
+#: apps/control/accounts.inc
 msgid "Set or change the selected account's password."
 msgstr "Imposta o cambia la password dell’account selezionato."
 
@@ -975,6 +979,10 @@ msgstr "Impossibile eliminare, cambiare tipo o disattivare l'account in uso."
 #: apps/control/accounts.inc
 msgid "The built-in CiukiAdministrator and Guest accounts keep their name and type."
 msgstr "Gli account predefiniti CiukiAdministrator e Guest mantengono nome e tipo."
+
+#: apps/control/accounts.inc
+msgid "CiukiAdministrator stays on in Safe Mode. To turn it off, restart CiukiOS normally."
+msgstr "In modalità provvisoria CiukiAdministrator resta attivo. Per disattivarlo, riavviare CiukiOS normalmente."
 
 #: apps/control/accounts.inc
 msgid "Create a new account"
@@ -1075,6 +1083,10 @@ msgstr "Chiudi"
 #: apps/control/accounts.inc apps/control/codecs_ui.inc apps/control/driver_pack_ui.c apps/control/network.inc apps/control/network_admin.inc
 msgid "Properties"
 msgstr "Proprietà"
+
+#: apps/control/accounts.inc
+msgid "The account is on and stays on in Safe Mode."
+msgstr "L'account è attivo e resta attivo in modalità provvisoria."
 
 #: apps/control/accounts.inc
 msgid "The account is on."

@@ -30,6 +30,14 @@
  * LOGON originates AUTOLOGON only for it; ACCOUNT still validates the whole
  * section 4.2 tuple (acct_autologon_eligible). */
 #define ACCT_PUBLIC_AUTOLOGON 8u
+/* fx-uipolish: the account has no password at all (PASSWORD_SET clear: the
+ * ready image's CiukiAdministrator and Guest, or an account turned off
+ * before it had one), in every LIST/LOOKUP reply. User Accounts greys
+ * Remove Password for it, as Windows XP offers "Remove the password" only
+ * for an account that has one. Not a logon hint: AUTH refuses such an
+ * account, and only management lists it (an enabled account always has a
+ * password, possibly the empty one). */
+#define ACCT_PUBLIC_NO_PASSWORD 16u
 #define ACCT_READY_BLANK 8u
 #define ACCT_CHANGE_REQUIRED 16u
 /* fx-accounts2: the verifier is the empty password's (a blank password set

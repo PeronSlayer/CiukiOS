@@ -278,6 +278,9 @@ static void snapshot(const struct acct_db *d, const struct acct_subject *subject
          * screen (log on with Enter), User Accounts (Remove Password) and
          * the network services (console logon only). */
         if (acct_blank(r)) p->flags |= ACCT_PUBLIC_BLANK_LOGON;
+        /* fx-uipolish: no password at all (User Accounts greys Remove
+         * Password; acct_blank needs a stored empty verifier). */
+        if (!(r->flags & ACCT_PASSWORD_SET)) p->flags |= ACCT_PUBLIC_NO_PASSWORD;
         /* fx-secusers: LOGON's automatic-logon candidacy from the store's
          * own state. A password set and later removed leaves the account
          * blank (ACCT_BLANK) but the exception retired for good (contract

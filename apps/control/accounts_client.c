@@ -98,7 +98,7 @@ static int list(const struct cpa_transport *t, struct cpa_view *v)
     v->generation=rd64(reply+8); v->count=rd32(reply+4);
     for (unsigned i=0;i<v->count;i++) {
         const uint8_t *b=reply+16+144*i; struct cpa_record *r=&v->records[i];
-        r->uid=rd32(b); r->groups=rd32(b+4); r->flags=rd32(b+8)&(CPA_ENABLED|CPA_ADMIN|CPA_BLANK);
+        r->uid=rd32(b); r->groups=rd32(b+4); r->flags=rd32(b+8)&(CPA_ENABLED|CPA_ADMIN|CPA_BLANK|CPA_NO_PASSWORD);
         memcpy(r->name,b+16,CPA_NAME); r->name[CPA_NAME-1]=0;
         memcpy(r->picture,b+48,CPA_PICTURE_MAX); r->picture[CPA_PICTURE_MAX-1]=0;
     }

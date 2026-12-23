@@ -287,3 +287,94 @@ static void scenario_control_completion(const char *mode)
     control_stop();
     printf("H12 Control Panel completion %s: real desktop notification and LOGON state PASS\n",mode);
 }
+
+/* fx-uipolish item 1 (fx-secfix remaining gap): the ready image's
+ * CiukiAdministrator and Guest have no password at all (PASSWORD_SET clear,
+ * the service's ACCT_PUBLIC_NO_PASSWORD), so Remove Password is grey for
+ * them as for the blank CiukiUser, and their state says to create one; the
+ * page refuses Remove even when it is activated. A password set through the
+ * page makes Remove available; removing it leaves the empty password
+ * (CPA_BLANK), never "no password". Windows XP's User Accounts offers
+ * "Remove the password" only for an account that has one. */
+static void scenario_control_nopassword(void)
+{
+    boot(1); active(); CHECK(logon.session.blank);
+    control_start("users"); control_settle();
+    static const char *const builtin[] = {"CiukiAdministrator", "Guest"};
+    for (unsigned i = 0; i < 2; i++) {
+        int row = cpt_find(builtin[i]); CHECK(row >= 0);
+        cpt_select_row((unsigned)row);
+        const struct cpa_record *r = cpa_find(cpt_view(), i ? CPA_UID_GUEST : CPA_UID_RECOVERY);
+        CHECK(r && (r->flags & CPA_NO_PASSWORD) && !(r->flags & (CPA_BLANK | CPA_ENABLED)));
+        if (cpt_disabled(CPT_TASK0 + CPT_REMOVE) != 1) printf("  %s: Remove Password is offered without a password\n", builtin[i]);
+        CHECK(cpt_disabled(CPT_TASK0 + CPT_REMOVE) == 1 && !cpt_disabled(CPT_TASK0 + CPT_PASSWORD));
+        CHECK(!strcmp(cpt_text(CPT_PASSWORD_STATE), "This account has no password yet. Click Set Password to create one."));
+        cpt_activate(CPT_TASK0 + CPT_REMOVE); CHECK(cpt_task() == 0 && !cpt_busy());
+        /* A normal boot: the state line and Turn on as stored. */
+        cpt_activate(CPT_PROPERTIES);
+        CHECK(!strcmp(cpt_text(CPT_LINE0 + 2), "The account is off.") && cpt_dialog_disabled(CPT_TASK0 + CPT_ENABLE) == 0);
+        cpt_dialog_close();
+    }
+    /* CiukiUser has the empty password (blank), not "no password". */
+    cpt_select_row((unsigned)cpt_find("CiukiUser"));
+    const struct cpa_record *owner = cpa_find(cpt_view(), 1000);
+    CHECK(owner && (owner->flags & CPA_BLANK) && !(owner->flags & CPA_NO_PASSWORD));
+    CHECK(cpt_disabled(CPT_TASK0 + CPT_REMOVE) == 1 && strstr(cpt_text(CPT_PASSWORD_STATE), "pressing Enter"));
+    /* Guest gets a password through the page: Remove becomes available. */
+    cpt_select_row((unsigned)cpt_find("Guest"));
+    cpt_activate(CPT_TASK0 + CPT_PASSWORD); CHECK(cpt_task() == 1 + CPT_PASSWORD && !cpt_text(CPT_OLD));
+    control_password(NULL, "guestpass1");
+    CHECK(note_is("The password was changed."));
+    const struct cpa_record *guest = cpa_find(cpt_view(), CPA_UID_GUEST);
+    CHECK(guest && !(guest->flags & (CPA_NO_PASSWORD | CPA_BLANK)));
+    CHECK(!cpt_disabled(CPT_TASK0 + CPT_REMOVE) && !strcmp(cpt_text(CPT_PASSWORD_STATE), "Set or change the selected account's password."));
+    cpt_activate(CPT_TASK0 + CPT_REMOVE); CHECK(cpt_task() == 1 + CPT_REMOVE);
+    cpt_activate(CPT_GO); CHECK(cpt_busy()); control_settle();
+    CHECK(note_is("The password was removed. The account now logs on at this computer without a password."));
+    guest = cpa_find(cpt_view(), CPA_UID_GUEST);
+    CHECK(guest && (guest->flags & CPA_BLANK) && !(guest->flags & CPA_NO_PASSWORD) && cpt_disabled(CPT_TASK0 + CPT_REMOVE) == 1);
+    /* CiukiAdministrator is still without a password. */
+    CHECK(cpa_find(cpt_view(), CPA_UID_RECOVERY) && (cpa_find(cpt_view(), CPA_UID_RECOVERY)->flags & CPA_NO_PASSWORD));
+    control_stop();
+    puts("H12 Control Panel fx-uipolish no password: the ready image's CiukiAdministrator and Guest have Remove Password "
+         "grey and refused, \"no password yet\"; a password set through the page makes Remove available and removing it "
+         "leaves the empty password PASS");
+}
+
+/* fx-uipolish item 3 (fx-secusers2 review r1): in a Safe Mode boot User
+ * Accounts shows the passworded CiukiAdministrator on, because the boot keeps
+ * it on (M-Q1; lead decision 4). Turning it off would change nothing this
+ * boot shows and the page used to answer "The account was turned on or
+ * off.": its Turn off is now grey, the page says why and refuses the task.
+ * Guest's Turn on is still offered. */
+static void scenario_control_safe(void)
+{
+    boot_flags_value = CIUKI_BOOT_SAFE_MODE; g_boot.flags |= CBI_F_SAFE_MODE;
+    boot(0);
+    logon_as("Alice", "password");
+    control_start("users"); control_settle();
+    const struct cpa_record *admin = cpa_find(cpt_view(), CPA_UID_RECOVERY);
+    CHECK(admin && (admin->flags & CPA_ENABLED) && !(admin->flags & CPA_NO_PASSWORD) && cpt_view()->self_uid == 1000);
+    cpt_select_row((unsigned)cpt_find("CiukiAdministrator"));
+    CHECK(note_is("The built-in CiukiAdministrator and Guest accounts keep their name and type. "
+                  "CiukiAdministrator stays on in Safe Mode. To turn it off, restart CiukiOS normally."));
+    cpt_activate(CPT_PROPERTIES);
+    if (cpt_dialog_disabled(CPT_TASK0 + CPT_ENABLE) != 1 || !strstr(cpt_text(CPT_LINE0 + 2), "Safe Mode"))
+        printf("  Safe Mode Properties: Turn off disabled=%d, \"%s\"\n", cpt_dialog_disabled(CPT_TASK0 + CPT_ENABLE), cpt_text(CPT_LINE0 + 2));
+    CHECK(cpt_dialog_disabled(CPT_TASK0 + CPT_ENABLE) == 1 &&
+          !strcmp(cpt_text(CPT_TASK0 + CPT_ENABLE), "Turn o&ff the account") &&
+          !strcmp(cpt_text(CPT_LINE0 + 2), "The account is on and stays on in Safe Mode."));
+    cpt_dialog_close();
+    uint64_t generation = cpt_view()->generation;
+    cpt_activate(CPT_TASK0 + CPT_ENABLE);   /* Properties' Turn off pressed anyway */
+    CHECK(cpt_task() == 0 && !cpt_busy() && cpt_view()->generation == generation);
+    cpt_dialog_close();
+    /* Guest (stored off, no password) keeps Turn on. */
+    cpt_select_row((unsigned)cpt_find("Guest"));
+    cpt_activate(CPT_PROPERTIES);
+    CHECK(cpt_dialog_disabled(CPT_TASK0 + CPT_ENABLE) == 0 && !strcmp(cpt_text(CPT_LINE0 + 2), "The account is off."));
+    cpt_dialog_close();
+    control_stop();
+    puts("H12 Control Panel fx-uipolish Safe Mode: CiukiAdministrator shown on, Turn off grey with the reason and refused "
+         "by the page, Guest's Turn on still offered PASS");
+}
