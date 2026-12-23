@@ -29,8 +29,12 @@ int uc_via_wait_vblank(struct uc_via_file *f, uint32_t wire[4]) { (void)f; (void
 int uc_via_wire(struct uc_via_file *f, unsigned command, void *record, uint32_t bytes, uint32_t data_address,
                 uint32_t data_bytes, const struct uc_mesa_user *user)
 { (void)f; (void)command; (void)record; (void)bytes; (void)data_address; (void)data_bytes; (void)user; abort(); }
+/* fx-chromerec Part 7: mesa_owner.c's holder UNLOCK (drm_driver.unlock) needs a module file, which a PIO client lacks. */
+int uc_via_native_unlock(struct uc_via_file *f, uint32_t context) { (void)f; (void)context; abort(); }
 uint32_t uc_via_reply_bytes(unsigned command, uint32_t bytes) { return uc_mesa_reply_bytes(command, NULL, bytes); }
 void uc_via_poll(struct uc_via_device *d) { (void)d; abort(); }
+void uc_via_stats_get(const struct uc_via_device *d, struct uc_via_stats *s)
+{ (void)d; (void)s; abort(); } /* No complete-module device exists in this PIO fixture. */
 
 #define SCREEN_W 256u
 #define SCREEN_H 192u

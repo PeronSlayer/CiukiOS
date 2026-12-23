@@ -528,8 +528,7 @@ Directive `docs/directives/sec-user-06.md`; binding cases in
   - the newest `host-sweep` record for the report's source commit (and the
     current host-sweep definition) is PASS;
   - every gate in `evidence_gates` has a PASS record for the report's identity
-    (`t23-standby-resume`: the SU-10 standby/resume on the T23;
-    `h06-fork`: the H06 INT 25h/26h/7305h cell on the CiukiDOS fork, which
+    (`h06-fork`: the H06 INT 25h/26h/7305h cell on the CiukiDOS fork, which
     `make test-host` skips unless `CIUKI_H06_FORK=1`).
 
   Missing, failed, incomplete or stale (other commit, other media, changed

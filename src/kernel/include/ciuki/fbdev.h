@@ -183,6 +183,9 @@ int fbdev_change_withdraw(void);
  * and run the production activation again. Outside every display lock;
  * -EBUSY: the display is owned (mode change, activation, 3D pin), retry. */
 CKM_EXPORT int fbdev_accel_recover(const char *trigger);
+/* Kernel display service: retained-client recovery only. EOPNOTSUPP means
+ * this owner has no source-qualified no-mode-change transaction. */
+int fbdev_accel_recover_live(const char *trigger);
 /* fx-selftest2: the accelerator's session evidence for the self-test, under
  * the presenter. Counters are cumulative since boot (the caller keeps its
  * own baseline); the driver part comes from display_driver.evidence, whose

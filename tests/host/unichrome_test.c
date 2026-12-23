@@ -3,12 +3,19 @@
  * Actual operational DDX ownership is in openchrome_kernel_test.c.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <stdio.h>
+#include <assert.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ciuki/kernel.h>
 #include <ciuki/swdib.h>
 #define UC_HOST_TEST
 #include "../../src/kernel/drivers/video/unichrome/driver.c"
+int uc_ddx_session_lookup(struct uc_engine *e,const char *name,uint32_t offset,uint32_t bytes,int *handle,gen_t *generation)
+{
+    (void)e;(void)name;(void)offset;(void)bytes;(void)handle;(void)generation;
+    assert(!"isolated UMS register fixture must not run a retained DDX session");
+    return -EOPNOTSUPP;
+}
 #include "../../src/kernel/drivers/video/registry.c"
 #include "../../src/kernel/drivers/video/unichrome/module.c"
 #include "kmod_family_fixture.h"
@@ -547,6 +554,16 @@ static void test_resident_flip(void)
     retrace_stuck=true;time_step=1000;CHECK(engine.ops.wait_vblank(&engine)==-ETIMEDOUT);
     uc_engine_quarantine(&engine,"test");CHECK(!engine.resident_end);
 }
+static unsigned parked_stops;
+static int parked_stop(void *ctx)
+{ CHECK(ctx==&engine);parked_stops++;return -EIO; }
+static void test_parked_stop(void)
+{
+    reset(32);engine.session_away=engine.cpu_safe=true;
+    engine_stop=parked_stop;parked_stops=0;
+    CHECK(stop_adapter(&engine)==-EIO && parked_stops==2 && engine.session_away);
+    puts("r1 findings 1/6: released parked register alias cannot skip ordinary retained-lifetime stop PASS");
+}
 int main(void)
 {
     test_resident_flip();
@@ -556,6 +573,7 @@ int main(void)
     test_unqualified_fallback();
     test_commands(); test_faults(); test_refusal_and_registry(); test_markers(); test_missing_ddx();
     test_module_declarations();
+    test_parked_stop();
     puts("unichrome: register traces, software goldens, ownership, markers, quarantine PASS");
     return 0;
 }

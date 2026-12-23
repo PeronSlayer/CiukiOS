@@ -253,7 +253,7 @@ in Safe Mode as XP does (decision 4). Round 1 review (SHIP, seven Lows):
   | Case | Host tests (all in `make test-host`) | Further record |
   | --- | --- | --- |
   | su-02-setup | H08 `test_provisioning.py` | none (the CD install itself is the separate `f9-setup-install` gate) |
-  | su-10-resume | H12 `test_account_controls.py` | `t23-standby-resume` (physical machine) |
+  | su-10-resume | H12 `test_account_controls.py` | none since 2026-12-23 (owner decision: the physical-machine gate `t23-standby-resume` is optional for 1.0.0-beta.1; it was the further record before) |
   | su-r2-status | H01 `test_credentials.py`, H02 `test_owner_policy.py`, H03 `test_accounts.py` | none |
   | su-r2-profile | H03 `test_accounts.py`, H11 `test_identity_facades.py`, `test_runtime_protocol.py` | none |
   | su-r1-dos | H06 `test_dos_identity.py`: identity views and stores, title stores, VM lifecycle and INT 13h | `h06-fork` (host suite, `CIUKI_H06_FORK=1`) |

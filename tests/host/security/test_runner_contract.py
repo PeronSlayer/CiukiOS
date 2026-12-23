@@ -218,7 +218,9 @@ class SuiteWiring(unittest.TestCase):
                     session.precheck()
                 self.assertTrue(str(raised.exception).startswith('pending '))   # release_gates.pending_row
         named = {c['id']: c['pending'].get('evidence_gates', []) for c in pending}
-        self.assertEqual(named.pop('su-10-resume'), ['t23-standby-resume'])   # SU-10: a T23 standby/resume record
+        # Owner decision 2026-12-23: t23-standby-resume is optional for 1.0.0-beta.1, so SU-10 counts
+        # through its host tests only (an evidence gate must be required).
+        self.assertEqual(named.pop('su-10-resume'), [])
         self.assertEqual(named.pop('su-r1-dos'), ['h06-fork'])   # INT 25h/26h/7305h on the fork, outside make test-host
         self.assertEqual(set(map(tuple, named.values())), {()})
         self.assertEqual(inventory['t23-standby-resume']['kind'], 'physical machine')

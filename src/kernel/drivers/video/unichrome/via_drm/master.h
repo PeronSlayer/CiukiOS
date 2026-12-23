@@ -38,4 +38,7 @@ int uc_via_master_transport_unbind(struct uc_via_master_transport *);
 extern const struct xddx_drm_ops uc_via_master_drm_ops;
 int uc_via_master_ddx_attach(void *transport, void *driver_private, size_t bytes);
 int uc_via_master_ddx_retire(void *transport);
+int uc_via_master_ddx_vt(void *transport, unsigned event);
+int uc_via_master_transport_rebind(struct uc_via_master_transport *, uint64_t old_generation,
+                                  uint64_t new_generation);
 #endif

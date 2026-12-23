@@ -37,19 +37,19 @@ The first public beta, released on 25 December 2026 as three GitHub prereleases 
 
 #### Graphics and 3D
 
-- The ports of the upstream graphics drivers are complete for Intel i810/i815 (Mesa 7.11.2 i810), i830–i865 (Mesa 7.11.2 classic i915) and i915/i945 (Mesa 21.3.9 Gallium i915) with Linux 6.1.100 i915 and X.Org intel 2.21.15; ATI Radeon R100/R200 and the RS100–RS300 IGPs (Mesa 7.11.2) and R300/R400 (Mesa 21.3.9 Gallium r300) with Linux 6.1.100 radeon KMS and X.Org ati 6.14.6; NVIDIA NV04–NV2x (Mesa 7.11.2 nouveau_vieux, Linux 3.3 nouveau) and NV3x/NV4x/G7x (Mesa 21.3.9 Gallium nv30, Linux 6.1.100 nouveau, X.Org nouveau 1.0.1); 3dfx Banshee, Voodoo3 and Voodoo4/5 (Mesa 7.11.2 tdfx, Glide3x, X.Org tdfx 1.5.0) and the Voodoo Graphics/Voodoo2 add-in boards (Mesa 6.2.1 fxMesa); S3 Savage; VIA UniChrome (Mesa 7.11.2 unichrome, Linux 6.1.100 via, OpenChrome 0.6.0).
+- The ports of the upstream graphics drivers landed for Intel i810/i815 (Mesa 7.11.2 i810), i830–i865 (Mesa 7.11.2 classic i915) and i915/i945 (Mesa 21.3.9 Gallium i915) with Linux 6.1.100 i915 and X.Org intel 2.21.15; ATI Radeon R100/R200 and the RS100–RS300 IGPs (Mesa 7.11.2) and R300/R400 (Mesa 21.3.9 Gallium r300) with Linux 6.1.100 radeon KMS and X.Org ati 6.14.6; NVIDIA NV04–NV2x (Mesa 7.11.2 nouveau_vieux, Linux 3.3 nouveau) and NV3x/NV4x/G7x (Mesa 21.3.9 Gallium nv30, Linux 6.1.100 nouveau, X.Org nouveau 1.0.1); 3dfx Banshee, Voodoo3 and Voodoo4/5 (Mesa 7.11.2 tdfx, Glide3x, X.Org tdfx 1.5.0) and the Voodoo Graphics/Voodoo2 add-in boards (Mesa 6.2.1 fxMesa); S3 Savage; VIA UniChrome (Mesa 7.11.2 unichrome, Linux 6.1.100 via, OpenChrome 0.6.0). Most of these families are `partial` in the support list.
 - VIA Chrome9 HD (VX900, PCI 1106:7122): a community Linux and Mesa 26.2.2 Gallium driver, back-ported onto Mesa 21.3.9 and linked into the kernel on 23 December.
 - Hardware 3D follows functional bring-up: when a driver completes its start-up work on the detected card, OpenGL uses the card; a failure, hang or fault turns that path off for the boot and OpenGL runs in software.
-- NVIDIA: vblank and page-flip pacing, standby and resume, and the shared stolen-memory rule for the nForce integrated chips. Radeon: power management and the RS100–RS300 IGPs with ati-agp.
-- Savage texture uploads are ordered by the frames that read them instead of a full engine drain per upload; texture allocation, command flush and upload share one critical section, and a NULL texture heap falls back to software as on r128, mga and i810.
+- NVIDIA: vblank-paced buffer swaps, standby and resume, and the shared stolen-memory rule for the nForce integrated chips. Radeon: power management and the RS100–RS300 IGPs with ati-agp.
+- Savage texture uploads into a texture still in use are ordered on the card after the frames that read it, instead of a full engine drain per upload; texture allocation, command flush and upload share one critical section, and a NULL texture heap falls back to software as on r128, mga and i810.
 - If a graphics driver is missing, refuses the card or fails, the desktop starts on VESA with software rendering; a failed driver is remembered and Safe mode shows a notice.
 - opengl32 uses a private heap and keeps its CPU present buffer; Wine debug text is formatted only for enabled channels.
 
 #### Direct3D
 
 - Direct3D 1/2/3/7 (through DirectDraw), 8 and 9 run on Wine 9.0's WineD3D over the card's OpenGL driver, with the capabilities of the running driver.
-- vs_1_1 vertex shaders on the Matrox G400 and the ATI Radeon R200 (Wine 9 patch W13 and a Mesa 7.11.2 core change); Alt+Tab and display mode changes on every family with a 3D driver; one OpenGL capability probe per process and display change.
-- Without 3D hardware, Direct3D 7 falls back to software once per display.
+- vs_1_1 vertex shaders on the Matrox G400 and the ATI Radeon R200 (a Wine 9 patch and a Mesa 7.11.2 core change); Alt+Tab and display mode changes for Direct3D programs on the classic Mesa families; a present refused during the switch still ends the program on Intel i830–i865 and stops its rendering on NVIDIA NV04–NV2x; one OpenGL capability probe per process and display change.
+- Without 3D hardware, DirectDraw remembers per display that Direct3D has no device, and a Direct3D 7 program takes its own fallback; CiukiOS has no software Direct3D renderer.
 
 #### Windows programs
 
@@ -73,7 +73,7 @@ The first public beta, released on 25 December 2026 as three GitHub prereleases 
 
 #### Storage
 
-- NTFS: `$LogFile` replay ported from Linux 6.12 ntfs3 runs before a read-write mount when a volume needs it; a failed replay keeps the volume read-only. Junctions and symbolic links are followed as Windows follows them. Delete, rename and volume labels complete on NTFS volumes.
+- NTFS: `$LogFile` replay ported from Linux 6.12 ntfs3 runs before a read-write mount when a volume needs it; if the replay fails, the volume stays read-only, or is not mounted when its folders cannot be read without the replay. Junctions and symbolic links are followed as Windows follows them. Delete, rename and volume labels complete on NTFS volumes.
 - FAT: Windows 98 short names, also when a file replaces another; no long name entry for an exact upper-case 8.3 name; journaled multi-sector renames; readers wait for the writer's turn.
 - AHCI: IDENTIFY completion, port start order, hard reset with error-handling deadlines and device classification follow Linux libahci, which fixes a disk lost at first boot.
 - IDE: PIIX/ICH timing readback is diagnostic only, as in Linux `ata_piix`, with the best PIO mode as fallback and DMA demotion after an unlatched plan.
@@ -86,7 +86,7 @@ The first public beta, released on 25 December 2026 as three GitHub prereleases 
 - Welcome to CiukiOS has no Register Now.
 - CiukiOS Update: online updates from `https://ciukios.com/updates` (channel `beta`) with Automatic Updates (Windows Me's three choices), signed `.cup` packages for computers without a connection, a per-channel anti-rollback floor and Update History with Restore.
 - Collect logs for CiukiOS sends `CIUKILOG.ZIP` to the ciukios.com report form over verified HTTPS when the send box is checked and the computer is online; collection and upload can be cancelled.
-- Release packaging: complete corresponding sources on the 80-minute CD, OpenPGP-signed checksum files, the Games edition inputs, a source audit across archive formats and 38 hash-bound release gates. The release signing key is in `docs/keys`.
+- Release packaging: complete corresponding sources on the 80-minute CD, OpenPGP-signed checksum files, the Games edition inputs, a source audit across archive formats and 38 hash-bound release gates (34 required). The release signing key is in `docs/keys`.
 - Test programs are no longer visible in the installed system.
 
 #### Virtual machines
@@ -102,10 +102,10 @@ The first public beta, released on 25 December 2026 as three GitHub prereleases 
 
 #### Known issues
 
-- Most of the 3D paths above are tested against host models of the chips; `config/hardware-support.json` gives each card's tier and evidence. The VIA Chrome9 driver covers only the VX900 and is not yet in that list.
+- Most of the 3D paths above are tested against host models of the chips; `config/hardware-support.json` gives each card's support tier and the basis for it. The VIA Chrome9 driver covers only the VX900 and is not yet in that list.
 - Grand Theft Auto III is not yet confirmed playable.
 - NDIS 5: original drivers still need validation with real cards.
-- NTFS volumes marked dirty, hibernated volumes and volumes whose journal replay fails stay read-only; CiukiOS has no NTFS check tool.
+- NTFS volumes marked dirty, hibernated volumes and volumes whose journal replay fails stay read-only (a failed replay leaves the volume unmounted when its folders cannot be read without it); CiukiOS has no NTFS check tool.
 
 ### Beta line, changes from 2026-11-28 to 2026-12-14
 
@@ -310,7 +310,7 @@ Changes since 1.0.0-alpha.2. CiukiOS remains dedicated to Ciuki: *Classic comput
 
 - Setup provisions the first administrator and recovery password, installs machine registry hives and includes the account services. Radeon firmware is supplied with its MIT notice.
 - Optical reads use bounded 64 KiB read-ahead and block transfers, with invalidation and error coverage for InstallShield payloads.
-- Three releases share version `1.0.0-beta.1`: Base (disk and Setup ISO), Games edition (larger disk with twenty installed DOS titles), and VM (Base for QEMU, VirtualBox, VMware and OVA). Each carries matching notes, corresponding sources, notices and checksums; VM software is installed separately.
+- Three releases share version `1.0.0-beta.1`: Base (disk and Setup ISO), Games edition (larger disk with twenty installed DOS titles), and VM (Base for QEMU, VirtualBox, VMware and OVA). Each carries matching notes, corresponding sources, notices and checksums; VM software is installed separately. The VM packages select the devices of the virtual machines used for the CD qualification: VirtualBox (7.1 or later) VMSVGA with 3D, Intel PRO/1000 MT Desktop and AC'97 with the STAC9700 codec; VMware virtual hardware 10 with the 440BX layout, SVGA with 32 MB and 3D, and a local-time clock; both write COM1 to `serial.log`. The OVA marks its CD, sound and display items optional so that VirtualBox can import it; VirtualBox then needs the display, network and audio settings listed in the release notes.
 
 ### Known issues
 

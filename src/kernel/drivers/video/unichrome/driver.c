@@ -196,7 +196,8 @@ static bool io_valid(void *ctx)
     (void)ctx;
     return registers && registry_valid(register_claim,register_gen) &&
         (!scratch_mapping || registry_valid(scratch_claim,scratch_gen)) && engine.fb &&
-        registry_valid(engine.fb->handle,engine.generation);
+        ((engine.retiring && engine.session_away && engine.quarantined && engine.cpu_safe) ||
+         registry_valid(engine.fb->handle,engine.generation));
 }
 static uint8_t input_status(void *ctx)
 {
@@ -226,7 +227,8 @@ static int release_claim(int *handle, gen_t generation)
     if (!err && r->state==RS_ACTIVE) err=registry_quiesce(*handle,generation,release_idle);
     if (!err) err=registry_release(*handle,generation);
     if (!err) *handle=-1;
-    else registry_quarantine(*handle,generation);
+    else if (!engine.session_away || (err!=-EBUSY && err!=-EAGAIN && err!=-EINTR))
+        registry_quarantine(*handle,generation);
     return err;
 }
 /* Called only before hardware was touched or by the authoritative successful
@@ -278,12 +280,55 @@ static int resident_release(void *ctx)
     e->resident_first=e->resident_end=0;
     return resident_heap_release(&resident,e->cpu_safe);
 }
+static int access_session(struct uc_engine *e,bool resume)
+{
+    if (e!=&engine || !e->session_away || !e->cpu_safe) return -EBUSY;
+    if (!resume) {
+        if (resident.mapping) {vmm_revoke_mmio(resident.mapping,resident.bytes);resident.mapping=NULL;}
+        return release_resources();
+    }
+    if (resident.initialized && resident.claim>=0) {
+        int error=uc_ddx_session_lookup(e,resident.owner,resident.first*resident.pitch,resident.bytes,
+            &resident.claim,&resident.generation);
+        if (error) return error;
+    }
+    const struct pci_func *pci=owner_of(e->fb);
+    if (!pci) return -ENODEV;
+    uint32_t base=pci->bar[1]&~15u;
+    if (register_claim<0) register_claim=claim(base,UC_MMIO_BYTES,"unichrome",&register_gen);
+    if (register_claim<0) return register_claim;
+    if (!registers) registers=vmm_replace_mmio(register_window,UC_MMIO_BYTES,base,UC_MMIO_BYTES);
+    return registers==(volatile uint8_t *)register_window ? 0 : -ENOMEM;
+}
 static int stop_adapter(void *ctx)
 {
-    if (!registers && engine.cpu_safe) return 0;
-    int idle=engine.ops.sync(ctx);
+    struct uc_engine *s=ctx;
+    /* Stop admission before sync/entered stop can yield or refuse. Keep the
+     * service and its clients alive until the ordinary stop can finish. */
+    if (s->session_away && s->render && s->render->consumer) {
+        if (!s->session_admission_held) {
+            s->session_admission=s->render->consumer->admission;
+            s->session_admission_held=true;
+        }
+        s->render->consumer->drm_paused=!s->quarantined;
+        s->render->consumer->admission=false;
+    }
+    if (!registers && s->cpu_safe && !s->session_away) return 0;
+    /* sync() answers -EAGAIN for every away engine (no register authority
+     * after LeaveVT). The retained lifetime's stop proves idle itself and
+     * refuses -EIO without it, so an unproven away engine still reaches it. */
+    int idle=s->session_away ? 0 : s->ops.sync(ctx);
     if (idle) return idle; /* sync's fault path hides independently */
-    int render_stop=uc3d_owner_stop(&engine);
+    if (s->session_away) {
+        /* The ordinary engine stop marks permanent loss before the 3D
+         * close, so its paused files can take the CPU-only device-loss path. */
+        int parked=engine_stop(ctx);
+        bool transient=parked==-EBUSY || parked==-EAGAIN || parked==-EINTR;
+        if (s->render && s->render->consumer && (!parked || !transient || s->quarantined))
+            s->render->consumer->drm_paused=false;
+        if (parked && (parked!=-EIO || !s->cpu_safe)) return parked;
+    }
+    int render_stop=uc3d_owner_stop(s);
     if (render_stop) return render_stop;
     /* The DDX returns its borrowed DRM descriptors before the one master
      * can stop. Its stop hook owns that reverse-order transaction. */
@@ -291,7 +336,7 @@ static int stop_adapter(void *ctx)
     if (!err) {
         err=release_resources();
         /* A subsequent mode may activate again; same-boot quarantine stays. */
-        engine.fb=0; engine.scratch=0;
+        s->fb=0; s->scratch=0;
     }
     return err;
 }
@@ -310,6 +355,7 @@ static const struct accel_ops *activate(const struct fb_device *fb, const struct
     if (!registers) { release_resources(); decision="register_map_failed"; return 0; }
     measured_vram=size;
     int err=uc_ddx_start(&engine,p,fb,&native_io,registers,size);
+    engine.access_session=access_session;
     engine_stop=engine.ops.stop;
     if (engine_stop) engine.ops.stop=stop_adapter;
     if (!err) err=fbdev_accel_probe(fb,uc_ddx_probe,&engine);
@@ -347,7 +393,7 @@ static const struct accel_ops *fallback(void)
 {
     if (!registers || !engine.ops.sync) return 0;
     (void)engine.ops.sync(&engine);
-    return &engine.ops;
+    return engine.quarantined && engine.cpu_safe ? NULL : &engine.ops;
 }
 static void quarantine(const char *why)
 {

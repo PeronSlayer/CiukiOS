@@ -59,6 +59,7 @@ static struct model {
     /* command regulator */
     uint32_t selector, start, end, bp, bp_id, pc, reader_bias, reader_reg, starts_cmd;
     bool running, stalled, stopped, dead, resume_skip;
+    bool recover_on_start, drop_marker;
     unsigned speed;                     /* QWs per trigger, 0 = until stalled */
     bool precr;                         /* ring decoder inside a PreCR block */
     bool pend_pad;
@@ -168,7 +169,10 @@ static void precr_word(uint32_t w)
     case HC_SubA_HAGPCMNT:
         H.start = (H.start & 0xffffffu) | (w & 0xffu) << 24;
         H.end = (H.end & 0xffffffu) | ((w >> 8) & 0xffu) << 24;
-        if (w & HC_HAGPCMNT_MASK) { H.pc = H.start; H.running = true; H.stalled = H.stopped = false; H.starts_cmd++; H.precr = false; }
+        if (w & HC_HAGPCMNT_MASK) {
+            if (H.recover_on_start) H.dead=false;
+            H.pc = H.start; H.running = true; H.stalled = H.stopped = false; H.starts_cmd++; H.precr = false;
+        }
         break;
     case HC_SubA_HAGPBpH: H.bp = (H.bp & 0xffffffu) | (w & 0xffu) << 24; break;
     case HC_SubA_HAGPBpL: H.bp = (H.bp & 0xff000000u) | (w & HC_HAGPBpL_MASK); H.bp_id = w & HC_HAGPBpID_MASK; break;
@@ -183,6 +187,7 @@ static void execute_2d_write(unsigned offset, uint32_t b)
     if(offset>=0xc00 && offset<=0xcfc)memcpy(H.mmio+offset,&b,4);
     if(offset<sizeof(H.twod))H.twod[offset/4]=b;
     if(!offset && ((b&0xff000001u)==0xf0000001u || (b&0xff000001u)==0xcc000001u)) {
+        if (H.drop_marker && b>>24==0xf0 && !H.twod[0x10/4]) return;
         unsigned cpp=(H.twod[1]&0x300)==0x300?4:(H.twod[1]&0x300)==0x100?2:1;
         unsigned pitch=(H.twod[0x38/4]>>16&0x7fff)*8;
         unsigned x=H.twod[0x0c/4]&0xffff,y=H.twod[0x0c/4]>>16;
@@ -389,9 +394,17 @@ static void p_write8(void *c, uint32_t reg, uint8_t v)
 }
 /* Like the kernel's page runs, allocations of a page or more are whole
  * pages, so the page-aligned extent upstream pins is translatable. */
+static struct uc_via_file *freeze_at_allocation;
+static unsigned freeze_allocation_refusals;
 static void *p_alloc(void *c, size_t n)
 {
     (void)c;
+    if (freeze_at_allocation) {
+        struct uc_via_file *master=freeze_at_allocation;freeze_at_allocation=NULL;
+        assert(!master->d->lock_depth && uc_via_session_begin(master)==-EBUSY);
+        assert(uc_via_close(master)==-EBUSY);
+        freeze_allocation_refusals++;
+    }
     if (H.fail_allocation && !--H.fail_allocation) return NULL;
     size_t whole = n >= 4096 ? (n + 4095u) & ~(size_t)4095u : n;
     uint8_t *p = n >= 4096 ? aligned_alloc(4096, whole) : calloc(1, n);
@@ -413,8 +426,11 @@ static void *p_ioremap(void *c, uint32_t bus, uint32_t bytes)
 }
 static void p_iounmap(void *c, void *v, uint32_t bytes) { (void)c; (void)v; (void)bytes; H.iounmaps++; }
 static uint64_t p_now(void *c) { (void)c; return H.now_us; }
+static void (*provider_sleep_hook)(void);
+static unsigned provider_sleeps;   /* fx-chromerec Part 7 (r4 finding 2) */
 static void p_sleep(void *c, uint32_t us) {
-    (void)c;tick(us);
+    (void)c;provider_sleeps++;tick(us);
+    if (provider_sleep_hook) provider_sleep_hook();
     if(H.wait_peer) {
         struct uc_via_device *d=H.wait_peer;H.wait_peer=NULL;
         assert(!uc_via_engine_claim(d));uc_via_engine_release(d);H.peer_claims++;
@@ -428,6 +444,8 @@ static int p_request_irq(void *c, struct uc_via_device *d, int irq)
     H.line_attached = true; H.dev = d; return 0;
 }
 static void p_free_irq(void *c, int irq) { (void)c; (void)irq; H.line_attached = false; }
+static int detach_refusal;
+static int p_irq_detached(void *c) { (void)c; return detach_refusal ? detach_refusal : H.line_attached ? -EBUSY : 0; }
 static unsigned long p_irq_save(void *c) { (void)c; H.irq_disabled++; return 0; }
 static void p_irq_restore(void *c, unsigned long f)
 {
@@ -438,19 +456,31 @@ static int p_set_master(void *c) { (void)c; H.set_master++; return 0; }
 static int p_vformat(char *b, size_t n, const char *f, va_list ap) { return vsnprintf(b, n, f, ap); }
 static void p_log(void *c, const char *line) { (void)c; H.logs++; if (getenv("VIADRM_VERBOSE")) fprintf(stderr, "%s\n", line); }
 static bool p_ending(void *c) { (void)c; return H.ending; }
+/* fx-chromerec Part 7 (review r4 finding 2): the panic path's context. */
+static bool panic_context;
+static bool p_may_sleep(void *c) { (void)c; return !panic_context; }
 static const struct uc_via_platform platform_template = {
     .read32 = p_read32, .write32 = p_write32, .read8 = p_read8, .write8 = p_write8,
     .alloc = p_alloc, .free = p_free, .page_alloc = p_page_alloc, .page_free = p_page_free,
     .virt_to_bus = p_virt_to_bus, .pin = p_pin, .unpin = p_unpin, .ioremap = p_ioremap, .iounmap = p_iounmap,
     .now_us = p_now, .sleep_us = p_sleep, .request_irq = p_request_irq, .free_irq = p_free_irq,
+    .irq_detached = p_irq_detached,
     .irq_save = p_irq_save, .irq_restore = p_irq_restore, .set_master = p_set_master,
-    .vformat = p_vformat, .log = p_log, .caller_ending = p_ending,
+    .vformat = p_vformat, .log = p_log, .caller_ending = p_ending, .may_sleep = p_may_sleep,
 };
 
 /* ---- user memory and the PIO owner -------------------------------------------------- */
+static struct uc_via_file *freeze_at_copy;
+static unsigned freeze_copy_refusals;
 static int u_read(void *c, void *dst, uint32_t at, uint32_t n)
 {
     (void)c;
+    if (freeze_at_copy) {
+        struct uc_via_file *master=freeze_at_copy;freeze_at_copy=NULL;
+        assert(!master->d->lock_depth && uc_via_session_begin(master)==-EBUSY);
+        assert(uc_via_close(master)==-EBUSY);
+        freeze_copy_refusals++;
+    }
     if (at < USER_BASE || at - USER_BASE + (uint64_t)n > USER_BYTES) return -EFAULT;
     memcpy(dst, H.user + (at - USER_BASE), n); return 0;
 }
@@ -810,6 +840,8 @@ static void test_flush_busy(void)
     assert(wire(&r, DRM_VIA_FLUSH, NULL, 0) == -EBUSY);
     struct uc_via_stats st; uc_via_stats_get(r.d, &st);
     assert(st.lost && H.now_us - t0 < 1000000u);
+    assert(uc_via_session_begin(r.master)==-EIO && uc_via_session_commit(r.master)==-EIO);
+    assert(r.d->lost && !r.d->clients_paused); /* no loss/quarantine clearing */
     H.dead = false; H.stalled = true;
     tear_down(&r);
     puts("VIA DRM module: FLUSH on a regulator that never idles is bounded and marks the device lost PASS");
@@ -1146,6 +1178,120 @@ static void test_lifecycle(void)
     assert(!H.allocations && !H.pages && !H.pins && !H.nregions);
     puts("VIA DRM module: lifecycle: one master, client closes keep IRQ/ring, the master's last context runs via_final_context (IRQ uninstall, ring STOP), lastclose, unload, no leaks PASS");
 }
+static void test_retained_session(unsigned irq_mode)
+{
+    model_reset();
+    struct rig r; bring_up(&r,0x3118,true);
+    if (irq_mode) install_irq(&r,irq_mode==2);
+    assert(!ring_init(&r,1u<<20,0x418));
+    uint32_t words[64];unsigned count=stream(words,7,layout().front);
+    memcpy(H.user,words,count*4);freeze_at_copy=r.master;
+    unsigned refused=freeze_copy_refusals;
+    assert(!uc_via_wire(r.client,DRM_VIA_PCICMD,NULL,0,USER_BASE,count*4,&user));
+    assert(freeze_copy_refusals==refused+1 && !r.d->clients_paused);
+    /* OPEN can allocate before it publishes a context. Its whole lifetime,
+     * including an allocation failure, excludes VT and master retirement. */
+    for (unsigned fail=0;fail<3;fail++) {
+        freeze_at_allocation=r.master;H.fail_allocation=fail;
+        unsigned allocations=freeze_allocation_refusals,files=r.d->open_files;
+        struct uc_via_file *extra=uc_via_open(r.d,r.pio);
+        assert(freeze_allocation_refusals==allocations+1 && !r.d->client_entries && !r.d->clients_paused);
+        if (fail) assert(!extra && r.d->open_files==files);
+        else { assert(extra && r.d->open_files==files+1);assert(!uc_via_close(extra)); }
+    }
+    assert(uc_via_session_begin(r.client)==-EACCES);
+    r.client->waiters=1;
+    assert(uc_via_session_begin(r.master)==-EBUSY && !r.d->clients_paused);
+    r.client->waiters=0;
+    r.d->client_entries=1;
+    assert(uc_via_session_begin(r.master)==-EBUSY && !r.d->clients_paused);
+    r.d->client_entries=0;
+    assert(!uc_via_session_begin(r.master));
+    assert(uc_via_session_begin(r.master)==-EBUSY);
+    assert(!uc_via_session_abort(r.master) && !r.d->clients_paused);
+    uint32_t mem[4]={VIA_MEM_VIDEO,4096,0,0};
+    assert(!wire(&r,DRM_VIA_ALLOCMEM,mem,sizeof(mem)));
+    uint32_t saved_mem[4];memcpy(saved_mem,mem,sizeof(mem));
+    for (unsigned cycle=0;cycle<3;cycle++) {
+        assert(!uc_via_session_begin(r.master));
+        assert(uc_via_session_park(r.master)==-EBUSY); /* ring is still live */
+        assert(!uc_via_open(r.d,r.pio) && uc_via_close(r.client)==-EBUSY);
+        assert(uc_via_close(r.master)==-EBUSY && uc_via_destroy(r.d)==-EBUSY);
+        assert(wire(&r,DRM_VIA_FREEMEM,mem,sizeof(mem))==-EAGAIN && !memcmp(mem,saved_mem,sizeof(mem)));
+        assert(uc_via_ioctl(r.client,DRM_VIA_FLUSH,NULL)==-EAGAIN);
+        uint32_t vblank[4]={1,1,0,0},before[4];memcpy(before,vblank,sizeof(before));
+        assert(uc_via_wait_vblank(r.client,vblank)==-EAGAIN && !memcmp(before,vblank,sizeof(before)));
+        drm_via_dma_init_t stop={.func=VIA_CLEANUP_DMA};
+        assert(!uc_via_ioctl(r.master,DRM_VIA_DMA_INIT,&stop));
+        if (irq_mode==2 && !cycle) {
+            int (*query)(void *)=r.d->p.irq_detached;r.d->p.irq_detached=NULL;
+            assert(uc_via_session_park(r.master)==-EOPNOTSUPP && r.d->dev.irq_enabled);
+            r.d->p.irq_detached=query;
+            detach_refusal=-EBUSY;
+            assert(uc_via_session_park(r.master)==-EBUSY && !r.d->dev.irq_enabled && !r.d->parked);
+            assert(r.d->clients_paused);
+            detach_refusal=0;
+        }
+        assert(!uc_via_session_park(r.master) && !uc_via_session_park(r.master));
+        assert(r.d->parked && !r.d->dev.irq_enabled && !H.line_attached);
+        uint64_t clock=H.now_us;
+        struct uc_via_stats before_poll,after_poll;uc_via_stats_get(r.d,&before_poll);
+        uc_via_poll(r.d);assert(uc_via_irq_handler(r.d)==IRQ_NONE);
+        uc_via_stats_get(r.d,&after_poll);
+        assert(H.now_us==clock && before_poll.polls==after_poll.polls && before_poll.irqs==after_poll.irqs);
+        assert(uc_via_engine_claim(r.d)==-EAGAIN);
+        assert(uc_via_ioctl(r.master,DRM_VIA_FLUSH,NULL)==-EAGAIN);
+        assert(uc_via_irq_install(r.master,11)==-EAGAIN && uc_via_irq_uninstall(r.master)==-EAGAIN);
+        assert(uc_via_session_abort(r.master)==-EBUSY && uc_via_session_commit(r.master)==-EBUSY);
+        assert(!uc_via_session_return(r.master) && r.d->dev.irq_enabled==(irq_mode!=0));
+        assert(r.d->clients_paused && !r.d->parked);
+        assert(!ring_init(&r,1u<<20,0x418));
+        assert(!uc_via_session_commit(r.master) && !r.d->clients_paused);
+        assert(uc_via_session_commit(r.master)==-EBUSY);
+        assert(!wire(&r,DRM_VIA_FLUSH,NULL,0));
+    }
+    assert(!wire(&r,DRM_VIA_FREEMEM,mem,sizeof(mem)));
+    tear_down(&r);
+    puts("VIA retained session: live files/BOs, whole-entry and waiter exclusion, original ring cleanup/restart, IRQ detach proof/retry, no away hardware access, repeated return and admission commit PASS");
+}
+static void test_recovery(void)
+{
+    model_reset();struct rig r;bring_up(&r,0x3118,true);install_irq(&r,true);
+    assert(!ring_init(&r,1u<<20,0x418));
+    drm_via_private_t *v=priv(r.d);
+    r.client->waiters=1;
+    assert(uc_via_recovery(r.master,UC_VIA_RECOVERY_BEGIN)==-EBUSY);
+    r.client->waiters=0;
+    assert(uc_via_recovery(r.client,UC_VIA_RECOVERY_BEGIN)==-EACCES);
+    for (unsigned cycle=0;cycle<3;cycle++) {
+        H.dead=true;H.running=true;H.stalled=false;H.recover_on_start=true;
+        assert(wire(&r,DRM_VIA_FLUSH,NULL,0)==-EBUSY && r.d->lost);
+        assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_BEGIN));
+        assert(uc_via_recovery(r.master,UC_VIA_RECOVERY_COMMIT)==-EINVAL);
+        assert(wire(&r,DRM_VIA_FLUSH,NULL,0)==-EAGAIN && uc_via_close(r.client)==-EBUSY);
+        assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_STOP) && !v->ring.virtual_start);
+        assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_START) && v->ring.virtual_start && r.d->lost);
+        assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_VERIFY));
+        assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_COMMIT) && !r.d->lost && !r.d->clients_paused);
+        assert(v->sarea_priv->ctxOwner==-1 && r.d->open_files==2);
+    }
+    H.dma_mode=DMA_DEAD;fill_user(USER_BASE,4096,9);
+    assert(client_dma(&r,1,4096,layout().texture,4096,USER_BASE,4096,true)<0);
+    unsigned pins=H.pins;assert(pins && r.d->staging && r.d->lost);
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_BEGIN));
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_STOP));
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_START));
+    assert(uc_via_recovery(r.master,UC_VIA_RECOVERY_VERIFY)<0 && H.pins==pins && r.d->staging);
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_ABORT) && r.d->lost && r.d->clients_paused);
+    H.dma_mode=DMA_STUCK; /* original abort now receives a real DE-clear response */
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_BEGIN));
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_STOP));
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_START));
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_VERIFY) && !H.pins && !r.d->staging);
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_COMMIT));
+    tear_down(&r);
+    puts("VIA recovery lifecycle: original quiescent/STOP/restart, live files, strict phase order, repeated hangs, DMA-dead pin retention and original abort/workqueue completion PASS");
+}
 static void test_lock_contention(void)
 {
     model_reset();
@@ -1170,6 +1316,119 @@ static void test_lock_contention(void)
     tear_down(&r);
     puts("VIA DRM module: device lock: a contender waits for a sleeping holder within its budget, a stuck holder gives a bounded -EBUSY with no ring write, refused claims hold nothing PASS");
 }
+static void test_failed_recovery_close(void)
+{
+    model_reset();struct rig r;bring_up(&r,0x3118,true);install_irq(&r,true);
+    assert(!ring_init(&r,1u<<20,0x418));
+    H.dead=true;H.running=true;H.stalled=false;H.recover_on_start=true;
+    assert(wire(&r,DRM_VIA_FLUSH,NULL,0)<0 && r.d->lost);
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_BEGIN));
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_STOP));
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_START));
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_ABORT));
+    assert(r.d->lost && r.d->clients_paused && !r.d->recovering && !priv(r.d)->ring.virtual_start);
+    assert(uc_via_ioctl(r.client,DRM_VIA_CMDBUFFER,&(drm_via_cmdbuffer_t){0})==-EIO);
+    assert(wire(&r,DRM_VIA_CMDBUFFER,NULL,0)==-EIO);
+    assert(uc_via_wait_vblank(r.client,(uint32_t[4]){0})==-EIO);
+    unsigned context=r.client->ctx.handle;
+    r.d->master.lock.hw_lock->lock=_DRM_LOCK_HELD|context; /* dying userspace CAS owner */
+    assert(!uc_via_close(r.client));r.client=NULL;
+    assert(!(r.d->master.lock.hw_lock->lock&_DRM_LOCK_HELD) && r.d->open_files==1);
+    assert(!uc_via_abandon(r.master) && r.d->lost && !r.d->clients_paused);
+    tear_down(&r);
+    puts("r1 finding 6: failed certificate keeps loss; stopped dying client closes and releases its CAS lock, then ordinary master/module teardown frees all backing PASS");
+}
+static void test_parked_master_retirement(void)
+{
+    model_reset();struct rig r;bring_up(&r,0x3118,true);
+    drm_via_mem_t mem={.type=VIA_MEM_VIDEO,.size=4096};
+    assert(!uc_via_native_ioctl(r.master,DRM_IOCTL_VIA_ALLOCMEM,&mem,sizeof(mem)));
+    assert(!uc_via_session_begin(r.master) && !uc_via_session_park(r.master));
+    assert(!uc_via_session_lost(r.d) && r.d->lost && r.d->parked);
+    assert(!uc_via_native_ioctl(r.master,DRM_IOCTL_VIA_FREEMEM,&mem,sizeof(mem)));
+    mem=(drm_via_mem_t){.type=VIA_MEM_VIDEO,.size=4096};
+    assert(uc_via_native_ioctl(r.master,DRM_IOCTL_VIA_ALLOCMEM,&mem,sizeof(mem))==-EAGAIN);
+    assert(uc_via_ioctl(r.client,DRM_VIA_FLUSH,NULL)==-EIO);
+    assert(!uc_via_close(r.client));r.client=NULL;
+    assert(!uc_via_abandon(r.master) && r.d->lost);
+    tear_down(&r);
+    puts("r1 finding 6: permanent parked master's original CPU FREEMEM runs, allocation/commands remain paused, ordinary close/unbind completes PASS");
+}
+static void test_client_lock_wire(void)
+{
+    model_reset();struct rig r;bring_up(&r,0x3118,true);
+    uint32_t query[2]={0};
+    assert(!uc_via_wire(r.client,CORE_ADD_CTX,query,8,0,0,NULL));
+    assert(query[0]==(uint32_t)r.client->ctx.handle && query[0]!=(uint32_t)r.master->ctx.handle);
+    assert(uc_via_reply_bytes(CORE_ADD_CTX,8)==8);
+    assert(uc_via_wire(r.client,CORE_ADD_CTX,query,4,0,0,NULL)==-EINVAL);
+    uint32_t lock[2]={query[0],0};
+    unsigned master=uc_via_native_context(r.master);
+    assert(!uc_via_native_lock(r.master,master,0));
+    unsigned held=r.d->master.lock.hw_lock->lock;
+    assert(uc_via_wire(r.client,CORE_LOCK,lock,8,0,0,NULL)==-EAGAIN);
+    assert((r.d->master.lock.hw_lock->lock&~_DRM_LOCK_CONT)==held);
+    assert(uc_via_wire(r.client,CORE_UNLOCK,(uint32_t[2]){master,0},8,0,0,NULL)==-EINVAL);
+    assert(!uc_via_native_unlock(r.master,master));
+    assert(!uc_via_wire(r.client,CORE_LOCK,lock,8,0,0,NULL));
+    assert(!uc_via_close(r.client));r.client=NULL;
+    assert(!(r.d->master.lock.hw_lock->lock&_DRM_LOCK_HELD));
+    assert(!uc_via_native_lock(r.master,master,0) && !uc_via_native_unlock(r.master,master));
+    tear_down(&r);
+    puts("r2 finding 3: copied DRM context identity, authenticated slow lock, contention cannot steal server lock, close releases client holder PASS");
+}
+/* fx-chromerec Part 7 (review r4 finding 2): a lock request from a context
+ * that cannot sleep (the panic path: interrupts off, sync.c thread_context)
+ * is refused at once while a client holds the lock or the device is busy:
+ * no sleep, no time spent, no _DRM_LOCK_CONT published. */
+static void test_native_lock_cannot_sleep(void)
+{
+    model_reset();struct rig r;bring_up(&r,0x3118,true);
+    uint32_t query[2]={0};
+    assert(!uc_via_wire(r.client,CORE_ADD_CTX,query,8,0,0,NULL));
+    uint32_t lock[2]={query[0],0};
+    unsigned master=uc_via_native_context(r.master);
+    assert(!uc_via_wire(r.client,CORE_LOCK,lock,8,0,0,NULL));
+    unsigned held=r.d->master.lock.hw_lock->lock;
+    assert(held==(_DRM_LOCK_HELD|query[0]));
+    panic_context=true;
+    unsigned sleeps=provider_sleeps; uint64_t now=H.now_us;
+    assert(uc_via_native_lock(r.master,master,0)==-EAGAIN);
+    assert(provider_sleeps==sleeps && H.now_us==now);
+    assert(r.d->master.lock.hw_lock->lock==held);
+    assert(!uc_via_wire(r.client,CORE_UNLOCK,lock,8,0,0,NULL));
+    assert(!(r.d->master.lock.hw_lock->lock&_DRM_LOCK_HELD));
+    /* The device lock held by another entry: also refused, nothing waits. */
+    r.d->lock_depth=1;
+    assert(uc_via_native_lock(r.master,master,0)==-EAGAIN);
+    assert(provider_sleeps==sleeps && H.now_us==now && !(r.d->master.lock.hw_lock->lock&_DRM_LOCK_HELD));
+    r.d->lock_depth=0;
+    /* A free lock is still taken without waiting. */
+    assert(!uc_via_native_lock(r.master,master,0) && provider_sleeps==sleeps);
+    assert(!uc_via_native_unlock(r.master,master));
+    panic_context=false;
+    assert(!uc_via_close(r.client));r.client=NULL;
+    tear_down(&r);
+    puts("chromerec r4 finding 2: a lock request that cannot sleep is refused EAGAIN at once (client holder or busy device), no sleep, no CONT PASS");
+}
+static void test_native_lock_policy(void)
+{
+    model_reset();struct rig r;bring_up(&r,0x3118,true);
+    assert(!ring_init(&r,1u<<20,0x418));
+    H.dead=H.running=H.recover_on_start=true;H.stalled=false;
+    uint32_t context=uc_via_native_context(r.master);
+    assert(!uc_via_native_lock(r.master,context,0) && !r.d->lost);
+    assert(!uc_via_native_unlock(r.master,context));
+    assert(uc_via_native_lock(r.master,context,0x02)==-EBUSY && r.d->lost);
+    assert(!(r.d->master.lock.hw_lock->lock&_DRM_LOCK_HELD));
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_BEGIN));
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_STOP));
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_START));
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_VERIFY));
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_COMMIT));
+    tear_down(&r);
+    puts("r1 finding 5: ordinary DRILock acquires before engine recovery; explicit DRM_LOCK_QUIESCENT still performs the original bounded quiescent wait PASS");
+}
 int main(void)
 {
     setbuf(stdout, NULL);
@@ -1193,7 +1452,16 @@ int main(void)
     test_dma_slots_and_wrap();
     test_futex();
     test_lifecycle();
+    test_retained_session(0);
+    test_retained_session(1);
+    test_retained_session(2);
     test_lock_contention();
+    test_recovery();
+    test_failed_recovery_close();
+    test_parked_master_retirement();
+    test_native_lock_policy();
+    test_native_lock_cannot_sleep();
+    test_client_lock_wire();
     free(expected); free(H.exec);
     puts("VIA DRM module: all host tests PASS");
     return 0;

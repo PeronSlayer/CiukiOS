@@ -437,8 +437,10 @@ class InventoryTests(unittest.TestCase):
                 self.assertIn(path.stem, suites)
         self.assertTrue({"f0-smoke", "f9-setup-install", "sec-users", "lan-t23", "f5-installers"} <= suites)
         # Owner decision 2026-12-19 (eb9fce4c7, docs/validation/fx-scstart.md "D1 superseded"): the StarCraft
-        # CD install is not a 1.0 Beta gate. Every other gate stays required.
-        self.assertEqual({g["id"] for g in inventory if not g["required"]}, {"acc-starcraft"})
+        # CD install is not a 1.0 Beta gate. Owner decision 2026-12-23: 1.0.0-beta.1 is published on
+        # 25 December 2026 with the physical-machine gates optional. Every other gate stays required.
+        self.assertEqual({g["id"] for g in inventory if not g["required"]},
+                         {"acc-starcraft", "t23-standby-resume", "physical-early-bios", "physical-late-bios"})
         for item in inventory:
             gates.definition(ROOT, item)
         cases, _ = gates.suite_definition(ROOT, "acc-t23")

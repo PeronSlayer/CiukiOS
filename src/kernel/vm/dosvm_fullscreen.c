@@ -16,6 +16,17 @@
 #include "../arch/vga_io.h"
 #include <ciuki/audio.h>
 static struct dosvm *fullscreen_owner;
+static bool fullscreen_busy;
+bool dosvm_fullscreen_owner_active(void)
+{ return __atomic_load_n(&fullscreen_busy,__ATOMIC_ACQUIRE) ||
+    __atomic_load_n(&fullscreen_owner,__ATOMIC_ACQUIRE)!=NULL; }
+/* fx-chromerec Part 10 (owner decision 2026-12-22): the language of the DOS
+ * session that last took the full screen (its CIUKI_DOSVM_BOOT_ITALIAN boot
+ * flag, country 39), kept after it relinquishes the owner: display.c's
+ * recovery screen of a held session falls back to it until the desktop has
+ * reported its UI language (CIUKI_DISPLAY_LANGUAGE). */
+static bool fullscreen_italian;
+bool dosvm_fullscreen_italian(void) { return __atomic_load_n(&fullscreen_italian,__ATOMIC_ACQUIRE); }
 /* fx-t30-dosvga (T23 img30 18cc885e, Duke Nukem 3D: 125096 vga_io exits
  * and 971 ms per 5 s window in a VGA full screen, 3C4h 117176 of them):
  * the owner of a VGA full screen behind the firmware provider holds the
@@ -69,7 +80,7 @@ static bool fs_sr_armed;
 /* Register-only firmware calls retain the guard's recovery snapshot. */
 static bool fs_sr_firmware;
 static uint8_t fs_sr_guest_lock, fs_sr_guest_index;
-static bool fullscreen_busy, fullscreen_return;
+static bool fullscreen_return;
 /* Power owns this inhibition until reversible rollback/resume completes;
  * a terminal quiesce retains it for the rest of the boot. */
 static bool fullscreen_power;
@@ -1691,6 +1702,7 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
     uint32_t input_flags=irq_save();
     dosvm_input_release(v,DOSVM_RELEASE_FULLSCREEN);
     fullscreen_owner=v; v->fullscreen=true;
+    __atomic_store_n(&fullscreen_italian,v->country==39,__ATOMIC_RELEASE);   /* fx-chromerec Part 10 */
     dosvm_input_shift_sync(v);
     irq_restore(input_flags);
     v->vbe_set_refused=false; /* fx-vbefull: the adapter takes this VM again */

@@ -452,8 +452,29 @@ static int render_dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_
     drm_unuse(s);
     return e;
 }
+static int service_pause_error(const struct render3d_service *s)
+{
+    if (s && s->recovery_pending) return s->recovery_failed && !s->recovery_attempting ? -EIO : -EAGAIN;
+    if (s && s->drm_paused && !s->quarantined) return -EAGAIN;
+    return 0;
+}
 static int dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render3d_args *a,
                     void *data,uint32_t bytes,const struct fb_device *fb,bool lease_verified,bool lease) {
+    /* A completed failed attempt admits CPU-only destruction without a
+     * live framebuffer, lease or backend certificate. File identity and
+     * lifetime exclusion still apply, including render-node files. */
+    if (s && s->recovery_pending && s->recovery_failed && !s->recovery_attempting && a->kind==CIUKI_DRM_CLOSE) {
+        if (!pid || !a->token || a->generation!=s->generation) return -EACCES;
+        if (bytes || a->bytes) return -EINVAL;
+        if (a->token==CIUKI_DRM_RENDER_TOKEN) return render_dispatch(s,pid,a,data,bytes,fb);
+        if (!transaction_begin(s)) return -EBUSY;
+        struct drm_client *c=s->drm;
+        int e=!c || c->pid!=pid || c->token!=a->token || c->generation!=a->generation || c->handle!=a->context ? -EACCES :
+            primary_close_excluded(s);
+        transaction_end(s);return e;
+    }
+    int paused=service_pause_error(s);
+    if (paused) return paused;
     /* QUERY is metadata only. The nominated owner's QUERY branch plans a
      * layout without opening a client or reserving/clearing its heap. It is
      * valid while another process owns the display and grants no authority. */
@@ -612,6 +633,8 @@ static int client_request(struct render3d_service *s,struct drm_client *c,struct
 int drm_wait_vblank(struct render3d_service *s,uint32_t pid,const struct ciuki_w32_render3d_args *a,
                     struct ciuki_drm_wait_vblank *w,void (*unlocked)(void *),void *ctx)
 {
+    int paused=service_pause_error(s);
+    if (paused) { if (unlocked) unlocked(ctx); return paused; }
     int e=0;
     bool used=false;
     const struct drm_driver *d=0;
@@ -637,6 +660,8 @@ int drm_wait_vblank(struct render3d_service *s,uint32_t pid,const struct ciuki_w
  * writeback read, never a wait. */
 int drm_ages(struct render3d_service *s,uint32_t pid,const struct ciuki_w32_render3d_args *a,struct ciuki_drm_ages *g)
 {
+    int paused=service_pause_error(s);
+    if (paused) return paused;
     if(!g) return -EINVAL;
     *g=(struct ciuki_drm_ages){0};
     if(!s || !a || !pid || !a->token || a->token==CIUKI_DRM_DESKTOP_TOKEN || !s->backend || !s->backend->drm ||
@@ -663,9 +688,53 @@ uint32_t drm_control_out(const struct render3d_service *s,uint32_t command,const
     return n<bytes ? n : bytes;
 }
 
+/* fx-chromerec Part 7 (review r4 finding 1; drm.h drm_holder_unlock).
+ * Linux v6.1.100 drivers/gpu/drm/drm_ioctl.c registers
+ * DRM_IOCTL_DEF(DRM_IOCTL_UNLOCK, drm_legacy_unlock, DRM_AUTH), and
+ * drm_lock.c drm_legacy_unlock frees the lock through drm_legacy_lock_free
+ * whatever the device is doing. Every waiter publishes _DRM_LOCK_CONT
+ * (drm_lock_take), so the holder's libdrm DRM_UNLOCK fast CAS fails and its
+ * release depends on this kernel UNLOCK: a lease, pause, recovery or
+ * generation gate that refused it would strand the lock. The file is found
+ * by identity only; the family checks the context is the lock's holder. */
+static struct drm_client *holder_find(struct render3d_service *s,uint32_t pid,const struct ciuki_w32_render3d_args *a)
+{
+    for(unsigned i=0;i<=CIUKI_DRM_RENDER_CLIENTS;i++) {
+        struct drm_client *c=i<CIUKI_DRM_RENDER_CLIENTS ? render_slot(s,i) : s->drm;
+        if(c && c->pid==pid && c->token==a->token && c->handle==a->context &&
+           (a->generation==c->origin || a->generation==c->generation)) return c;
+    }
+    return 0;
+}
+int drm_holder_unlock(struct render3d_service *s,uint32_t pid,const struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes)
+{
+    const struct drm_driver *d=s && s->backend ? s->backend->drm : 0;
+    if(!a || !d || !d->unlock || !d->unlock_command || a->resource!=d->unlock_command ||
+       (a->kind!=CIUKI_DRM_CONTROL && a->kind!=CIUKI_DRM_CONTROL_REF)) return DRM_HOLDER_UNLOCK_NONE;
+    const void *record=data;
+    uint32_t n=bytes;
+    if(a->kind==CIUKI_DRM_CONTROL_REF) {
+        /* The transport's copy: a ciuki_drm_ioctl_ref naming the argument only. */
+        const struct drm_control_ref *r=data;
+        if(bytes!=sizeof(struct ciuki_drm_ioctl_ref) || !r || r->record_bytes!=bytes || r->ioctl.data_bytes ||
+           r->ioctl.data_address || r->argument_bytes!=r->ioctl.argument_bytes || !r->argument) return -EINVAL;
+        record=r->argument; n=r->argument_bytes;
+    }
+    if(a->format || (a->kind==CIUKI_DRM_CONTROL && n!=a->bytes)) return -EINVAL;
+    if(!pid || !a->token) return -EACCES;
+    if(!record || !n) return -EINVAL;
+    if(!drm_use(s)) return -EBUSY;
+    struct drm_client *c=holder_find(s,pid,a);
+    int e=!c ? -EACCES : c->driver!=d ? -EINVAL : d->unlock(c->private,record,n);
+    drm_unuse(s);
+    return e;
+}
+
 int drm_present_window(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render3d_args *a,
                        const struct fb_device *fb,const struct render3d_window *w)
 {
+    int paused=service_pause_error(s);
+    if (paused) return paused;
     if(!fb || !w || !pid || !a->token || !s || !s->backend || !s->backend->drm ||
         a->generation!=s->generation || !s->admission || s->quarantined ||
         !drm_backend_qualified(s)) return -EACCES;
@@ -794,6 +863,8 @@ bool drm_window_clip_wanted(const struct render3d_service *s,const struct ciuki_
 int drm_window_clip(struct render3d_service *s,uint32_t pid,const struct ciuki_w32_render3d_args *a,
                     const struct render3d_window *w)
 {
+    int paused=service_pause_error(s);
+    if (paused) return paused;
     if(!w || !a || !pid || !a->token || a->token==CIUKI_DRM_DESKTOP_TOKEN || !s || !s->backend || !s->backend->drm ||
         a->generation!=s->generation || !s->admission || s->quarantined || !drm_backend_qualified(s)) return -EACCES;
     if(!drm_use(s)) return -EACCES;
@@ -827,6 +898,7 @@ int drm_window_clip(struct render3d_service *s,uint32_t pid,const struct ciuki_w
  * quarantines the service. */
 static void render_reap(struct render3d_service *s,bool (*lease_live)(uint32_t,uint32_t,uint32_t))
 {
+    if (s->recovery_attempting) return;
     for(unsigned i=0;i<CIUKI_DRM_RENDER_CLIENTS;i++) {
         if(!drm_use(s)) return;
         const struct drm_client *c=render_slot(s,i);
@@ -844,6 +916,7 @@ static void render_reap(struct render3d_service *s,bool (*lease_live)(uint32_t,u
 }
 void drm_reap(struct render3d_service *s,bool (*lease_live)(uint32_t,uint32_t,uint32_t))
 {
+    if (s->recovery_attempting) return;
     render_reap(s,lease_live);   /* fx-drmrender */
     if(!drm_use(s)) return;   /* a close, an OPEN or a teardown at work */
     struct drm_client *c=s->drm;
@@ -890,7 +963,7 @@ bool drm_drains(const struct render3d_service *s)
 }
 int drm_drain(struct render3d_service *s)
 {
-    if(!s || !drm_use(s)) return 0;
+    if(!s || s->drm_paused || !drm_use(s)) return 0;
     struct drm_client *c=s->drm;
     int e=c && c->driver->drain && !s->quarantined ? c->driver->drain(c->private) : 0;
     drm_unuse(s);
@@ -909,7 +982,8 @@ int drm_drain(struct render3d_service *s)
  * it is carried to the new generation instead of being closed. */
 static bool kept_client(const struct render3d_service *s,const struct drm_client *c)
 {
-    return c && !c->desktop && c->epoch && s->backend && s->backend->lease_epoch && s->admission &&
+    return c && !c->desktop && c->epoch && s->backend && s->backend->lease_epoch &&
+        (s->admission || s->drm_paused) &&
         !s->quarantined && s->backend->lease_epoch(s->device)==c->epoch;
 }
 bool drm_client_kept(struct render3d_service *s)
@@ -954,7 +1028,13 @@ int drm_carry(struct render3d_service *s,uint32_t generation)
 static uint32_t kept_generation(const struct render3d_service *s,const struct drm_client *c,uint32_t pid,
                                 const struct ciuki_w32_render3d_args *a)
 {
-    return kept_client(s,c) && c->pid==pid && c->token==a->token && c->handle==a->context &&
+    /* A lost file still authenticates its original CLOSE tuple. Render
+     * admission/lease-epoch qualification cannot prevent CPU destruction
+     * after the retained file moved across a DOS display generation. */
+    bool failed_close=a->kind==CIUKI_DRM_CLOSE && s->recovery_pending &&
+        s->recovery_failed && !s->recovery_attempting;
+    return c && !c->desktop && (failed_close || kept_client(s,c)) &&
+        c->pid==pid && c->token==a->token && c->handle==a->context &&
         (a->generation==c->origin || a->generation==c->generation) ? c->generation : 0;
 }
 uint32_t drm_kept_generation(struct render3d_service *s,uint32_t pid,const struct ciuki_w32_render3d_args *a)

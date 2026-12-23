@@ -48,6 +48,8 @@ int uc_replay_command(unsigned command,void *data,size_t bytes)
     uint32_t wire_record[4]={0};void *record=wire_record;uint32_t n=0,address=0,data_n=0;
     uint32_t prologue[2048];int pn=0;
     switch(command) {
+    case 0xc0086420u: case 0x4008642au: case 0x4008642bu:
+        return uc_via_wire(replay.client,command,data,(uint32_t)bytes,0,0,NULL);
     case CIUKI_DRM_IOCTL_MAP: {
         assert(bytes==sizeof(struct ciuki_drm_map) && !mapped);
         struct ciuki_drm_map *m=data;assert(!m->offset && m->bytes==8192 && m->prot==3);
@@ -152,10 +154,29 @@ int uc_replay_native_command(unsigned command,void *data)
 { return uc_via_ioctl(replay.d->master_file,command,data); }
 struct uc_via_master *uc_replay_native_master(void) { return owner; }
 void uc_replay_native_fail_allocation(unsigned countdown) { H.fail_allocation=countdown; }
+void uc_replay_recovery_hang(bool recover_on_start)
+{ H.dead=true;H.running=true;H.stalled=false;H.recover_on_start=recover_on_start; }
+void uc_replay_recovery_drop_marker(bool drop) { H.drop_marker=drop; }
+static bool park_pin_obstruction;
+void uc_replay_park_obstruction(unsigned kind)
+{
+    assert(kind<=2);
+    if (kind==1) {assert(!park_pin_obstruction);replay.d->stats.pinned_pages++;park_pin_obstruction=true;}
+    else if (!kind && park_pin_obstruction) {
+        assert(replay.d->stats.pinned_pages);replay.d->stats.pinned_pages--;park_pin_obstruction=false;
+    }
+    detach_refusal=kind==2 ? -EBUSY : 0;
+}
+void uc_replay_ensure_irq(void)
+{
+    if (!replay.d->dev.irq_enabled) assert(!uc_via_irq_install(replay.d->master_file,11));
+    assert(replay.d->dev.irq_enabled && replay.d->irq_line && H.line_attached);
+}
 void *uc_replay_native_alloc(size_t bytes) { return p_alloc(&H,bytes); }
 void uc_replay_native_free(void *p) { p_free(&H,p); }
 void *uc_replay_native_vram(void) { return H.vram; }
 uint64_t uc_replay_native_now(void) { return H.now_us; }
+void uc_replay_sleep_hook(void (*hook)(void)) { provider_sleep_hook=hook; }
 void uc_replay_native_drain(void)
 {
     for(unsigned i=0;i<4;i++){tick(5000);uc_via_poll(replay.d);}

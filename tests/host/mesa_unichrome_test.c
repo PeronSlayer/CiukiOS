@@ -11,7 +11,15 @@
 #undef NDEBUG
 #include <assert.h>
 static int fail_idle;
+static unsigned failed_submissions;
+static int fail_recovery;
 static int control(void *ctx,unsigned command,void *data,size_t bytes) {
+    if(fail_recovery && (command==DRM_VIA_CMDBUF_SIZE || command==DRM_VIA_CMDBUFFER)) {
+        failed_submissions++;
+        if(failed_submissions==1)return -11; /* active attempt */
+        fprintf(stderr,"recovery terminal EIO after %u SDK callbacks\n",failed_submissions);
+        return -5; /* uncertified completion */
+    }
     return fail_idle && command==DRM_VIA_FLUSH?-13:uc_control(ctx,command,data,bytes);
 }
 static void triangle(void) {
@@ -150,6 +158,11 @@ int main(int argc,char **argv) {
     struct cm_context *ctx=cm_create(&d,NULL);assert(ctx);
     if(argc>3) {
         struct via_context *v=VIA_CONTEXT(_mesa_get_current_context());
+        if(!strcmp(argv[3],"recovery-abort")) {
+            fail_recovery=1;v->useAgp=1;
+            glViewport(0,0,640,480);glClear(GL_COLOR_BUFFER_BIT);triangle();glFlush();
+            fputs("ERROR: failed recovery returned\n",stderr);abort();
+        }
         v->lastDma=0;v->lastBreadcrumbWrite=2;v->lastBreadcrumbRead=1;fail_idle=1;
         viaWaitIdle(v,GL_FALSE);fputs("ERROR: failed idle returned\n",stderr);abort();
     }

@@ -4,8 +4,8 @@ This page describes the two code lines, the development steps, the
 1.0.0-beta.1 implementation and earlier screenshots. The first beta ISO came
 out on 25 December 2026.
 The ISO targets ordinary BIOS PCs of 1998–2004 and QEMU, VirtualBox and VMware.
-It uses the VESA framebuffer and software OpenGL where a family driver is
-not qualified. The [Changelog](../CHANGELOG.md) records the integrated changes.
+It uses the VESA framebuffer and software OpenGL where no family driver starts
+on the card. The [Changelog](../CHANGELOG.md) records the integrated changes.
 
 ## What CiukiOS wants to be
 
@@ -45,7 +45,7 @@ There are two lines of code:
 | Line | Branch | What it is | State |
 | --- | --- | --- | --- |
 | **0.8** | [`legacy-0.8`](https://github.com/PeronSlayer/CiukiOS/tree/legacy-0.8) | The DOS-based system in the screenshots below: CiukiDOS kernel, graphical desktop, DOS games in windows, CiukWeb browser. | Frozen. Last release: prerelease **0.8.3 build 849** with a [Windows portable bundle](windows-portable-release.md). |
-| **Ciuki VMM** | `main` | **1.0.0-beta.1.** Protected-mode kernel, Windows 98-class resource management, native desktop, unified CiukiDOS, Win32 and Win16 compatibility, TCP/IP, NetSurf, OpenGL and Direct3D. Kernel-enforced accounts and private profiles apply across native, DOS and Windows programs. | First beta ISO published on 25 December 2026 as three GitHub prereleases. Base supplies disk/Setup media, Games edition adds twenty DOS titles, and VM packages derive from Base. Physical and VM-host qualification remain incomplete. See the [release notes](release-notes-1.0-beta.md). |
+| **Ciuki VMM** | `main` | **1.0.0-beta.1.** Protected-mode kernel, Windows 98-class resource management, native desktop, unified CiukiDOS, Win32 and Win16 compatibility, TCP/IP, NetSurf, OpenGL and Direct3D. Kernel-enforced accounts and private profiles apply across native, DOS and Windows programs. | First beta ISO published on 25 December 2026 as three GitHub prereleases. Base supplies disk/Setup media, Games edition adds twenty DOS titles, and VM packages derive from Base. Hardware qualification continues during the beta. See the [release notes](release-notes-1.0-beta.md). |
 
 **Regressions of 20 October 2026, fixed.** The first QEMU boot of the
 integrated image found three regressions (application windows, wallpaper, DOS

@@ -2163,13 +2163,10 @@
    "timeout": 3600,
    "title": "SU-10 password on resume",
    "pending": {
-    "directive": "sec-user-04 (H12) and sec-k08 (U4-3 kernel resume hook); hardware confirmation",
+    "directive": "sec-user-04 (H12) and sec-k08 (U4-3 kernel resume hook); hardware confirmation in the optional gate t23-standby-resume",
     "reason": "qemu-t23 offers no qualified standby provider (no ACPI S3, no APM standby in SeaBIOS); an unsupported provider is not run and never counted as a pass (contract SU-10)",
     "host_tests": [
      "tests/host/security/test_account_controls.py"
-    ],
-    "evidence_gates": [
-     "t23-standby-resume"
     ]
    },
    "steps": []

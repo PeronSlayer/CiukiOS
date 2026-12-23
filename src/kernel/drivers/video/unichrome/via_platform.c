@@ -121,10 +121,10 @@ static void deallocate(void *ctx, void *ptr)
 void *uc_via_kernel_dma_alloc(struct uc_engine *e, gen_t generation, size_t bytes)
 {
     if (e != kp.engine || generation != kp.generation || !valid() ||
-        !kp.master || !e->drm || (e->quarantined && !stop_idle())) return NULL;
+        !kp.master || !e->drm || (e->quarantined && !e->recovering && !stop_idle())) return NULL;
     struct uc_via_stats stats;
     uc_via_stats_get(e->drm, &stats);
-    if (stats.lost) return NULL;
+    if (stats.lost && !stats.recovering) return NULL;
     void *p = allocate(NULL, bytes);
     if (p) kp.blocks->ddx = true;
     return p;
@@ -138,7 +138,7 @@ int uc_via_kernel_dma_free(struct uc_engine *e, gen_t generation, void *ptr, siz
     if (!kp.master || !e->drm) return -ENODEV;
     struct uc_via_stats stats;
     uc_via_stats_get(e->drm, &stats);
-    if (stats.lost || (e->quarantined && !stop_idle())) return -EIO;
+    if ((stats.lost && !stats.recovering) || (e->quarantined && !e->recovering && !stop_idle())) return -EIO;
     if (stats.pinned_pages || stats.staging_buffers) return -EBUSY;
     return release_block(ptr, true);
 }
@@ -184,6 +184,19 @@ static void unmap_ring(void *ctx, void *ptr, uint32_t bytes)
 static uint64_t now(void *ctx) { (void)ctx; return kp.engine->io.now(kp.engine->io.ctx); }
 static void sleep_us(void *ctx, uint32_t us)
 { (void)ctx; task_sleep_ms((us + 999u) / 1000u); }
+/* fx-chromerec Part 7 (review r4 finding 2): sync.c thread_context's rule
+ * for a blocking operation (interrupts on, a running task). The panic path
+ * runs with interrupts off (panic's irq_save). Module code reads the task
+ * through task_current (fx-kmod K2); EFLAGS.IF is read on the i686 kernel. */
+static bool may_sleep(void *ctx)
+{
+    (void)ctx;
+    const struct task *t = task_current();
+#if defined(__i386__)
+    if (!(read_eflags() & 0x200u)) return false;
+#endif
+    return t && t->state == T_RUNNING;
+}
 static unsigned long save_irq(void *ctx)
 { (void)ctx; return dri1_kernel_platform.lock(dri1_kernel_platform.ctx); }
 static void restore_irq(void *ctx, unsigned long flags)
@@ -228,6 +241,22 @@ static void free_irq(void *ctx, int irq)
     /* Even a refused detach masks further calls into the VIA module. The
      * platform object stays alive until release below succeeds. */
     (void)dri1_irq_uninstall(&kp.irq);
+}
+static int irq_detached(void *ctx)
+{
+    (void)ctx;
+    /* A refused chain removal stays masked and retained. Retry only its
+     * existing detach transaction, before lending the device to firmware. */
+    if (kp.irq.irq_enabled) return -EBUSY;
+    int e=kp.irq.irq ? dri1_irq_detach(&kp.irq) : 0;
+    if (!e && kp.irq_claimed) {
+        e=dri1_kernel_release(DRI1_DISPLAY_SLOT);
+        if (!e) {
+            (void)dri1_kernel_bind(DRI1_DISPLAY_SLOT,NULL);
+            kp.irq_claimed=false;
+        }
+    }
+    return e;
 }
 static struct ciuki_agp_pci pci_requester(void)
 {
@@ -279,6 +308,8 @@ static int quiesce(struct uc_engine *e)
 {
     if (e != kp.engine || !valid()) return -ESTALE;
     if (!e->drm) return 0;
+    struct uc_via_stats stats;uc_via_stats_get(e->drm,&stats);
+    if (stats.parked) return -EAGAIN;
     int err = uc_via_engine_claim(e->drm);
     if (!err) uc_via_engine_release(e->drm);
     else { e->cpu_safe=false;uc_engine_quarantine(e,"via_drm_quiesce_failed"); }
@@ -298,7 +329,8 @@ static int start_mode(struct uc_engine *e, uint32_t first, uint32_t bytes, bool 
             .fb_bus = e->fb->phys, .fb_bytes = kp.vram_bytes, .alloc = allocate, .free = deallocate,
             .page_alloc = page_alloc, .page_free = deallocate, .virt_to_bus = bus, .pin = pin, .unpin = unpin,
             .ioremap = map_ring, .iounmap = unmap_ring, .now_us = now, .sleep_us = sleep_us,
-            .request_irq = request_irq, .free_irq = free_irq, .irq_save = save_irq, .irq_restore = restore_irq,
+            .request_irq = request_irq, .free_irq = free_irq, .irq_detached = irq_detached, .may_sleep = may_sleep,
+            .irq_save = save_irq, .irq_restore = restore_irq,
             .set_master = set_master, .vformat = kvsnprintf, .log = log_line },
         .agp = { .acquire = agp_acquire, .release = agp_release, .info = agp_info, .enable = agp_enable,
             .alloc = agp_alloc, .bind = agp_bind, .unbind = agp_unbind, .free = agp_free } };
@@ -310,8 +342,8 @@ static int start_mode(struct uc_engine *e, uint32_t first, uint32_t bytes, bool 
          s.irq_line ? "line" : "polled", s.maps_ready, s.lost);
     if (s.lost) { e->cpu_safe=false;uc_engine_quarantine(e, "via_drm_fault"); return -EIO; }
     /* via_driver_irq_postinstall supplied the upstream CRTC vblank kick.
-     * A mode/DOS change destroys this master before restoring VGA; the
-     * next client runs the full install sequence again. */
+     * Ordinary mode changes retire the master. Retained DOS sessions park
+     * this same master and reinstall through the original VT transaction. */
     return 0;
 }
 static int start(struct uc_engine *e,uint32_t first,uint32_t bytes)
@@ -347,8 +379,10 @@ void uc_via_kernel_bind(struct uc_engine *e, const struct pci_func *pci, volatil
 }
 static bool ddx_generation(void *ctx,uint64_t generation)
 {
+    /* A quarantined engine admits its own recovery/retirement scope
+     * (fx-chromerec) and the presenter's idle-proven stop (fx-chromefin). */
     if (ctx!=kp.engine || generation!=kp.generation || !valid()) return false;
-    return !kp.engine->quarantined || stop_idle();
+    return !kp.engine->quarantined || kp.engine->recovering || stop_idle();
 }
 static int ddx_authorize(void *ctx)
 { return ddx_generation(ctx,kp.generation) ? 0 : -ESTALE; }
@@ -369,6 +403,7 @@ int uc_via_kernel_ddx_bind(struct uc_engine *e,struct xddx_services *services)
     services->dri1_authorize=ddx_authorize;
     services->dri1_attach=uc_via_master_ddx_attach;
     services->dri1_retire=uc_via_master_ddx_retire;
+    services->dri1_vt=uc_via_master_ddx_vt;
     return 0;
 }
 int uc_via_kernel_ddx_unbind(struct uc_engine *e)
@@ -378,4 +413,16 @@ int uc_via_kernel_ddx_unbind(struct uc_engine *e)
     if (error) return error;
     kp.transport=NULL;
     return stop(e);
+}
+int uc_via_kernel_session_rebind(struct uc_engine *e,gen_t old)
+{
+    if (e!=kp.engine || !kp.transport || old!=kp.generation || !e->session_away ||
+        !e->fb || !e->fb->present || !registry_valid(e->fb->handle,e->generation) ||
+        e->generation!=e->fb->generation || !e->io.valid(e->io.ctx)) return -ESTALE;
+    kp.generation=e->generation;
+    int error=uc_via_master_transport_rebind(kp.transport,old,kp.generation);
+    if (error) kp.generation=old;
+    /* Pinned RAM retains its original mm_pin identity until mm_unpin. Its
+     * allocation does not become a new physical pin on a display change. */
+    return error;
 }

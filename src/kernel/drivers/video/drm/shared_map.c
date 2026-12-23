@@ -89,7 +89,10 @@ int drm_shared_map_control(struct drm_shared_map *m, uint32_t pid, uint32_t comm
         if (!m->dummy && !(m->dummy = kpages_alloc(m->bytes))) return -ENOMEM;
         const struct ua_shared shared = { m, retain, release, page, fault };
         int32_t base = ua_map_shared(p->memory, m->bytes, r->prot, r->prot, &shared);
-        if (base < 0) return base;
+        /* A user address at or above 0x80000000 is a success: errors are the
+         * top CIUKI_SYSCALL_ERROR_MAX values (abi.h), as every other
+         * ua_map_shared caller tests (fx-recland review r2 finding 1). */
+        if ((uint32_t)base >= (uint32_t)-CIUKI_SYSCALL_ERROR_MAX) return base;
         m->space = p->memory; m->pid = pid; m->base = base; r->address = (uint32_t)base;
         return 0;
     }

@@ -331,8 +331,27 @@ def kernel_side(san, out, m32=False):
     return module, lib, common, link
 
 
+def linux_helper(common, out, lib):
+    """fx-h6vma: the harness's Linux-side helper (tests/host/
+    i915_port_linux.c), compiled against the layer's service headers as a
+    whole module is and linked as its own module object (combine_module
+    against the layer library: its layer references take the namespace,
+    only i915t_* stays global), as test_linuxdrm.py links round3_driver.c."""
+    layer = load('linuxdrm_recipe', LAYER / 'build.py')
+    combine = load('linuxdrm_combine', ROOT / 'scripts/linuxdrm_combine.py')
+    source = ROOT / 'tests/host/i915_port_linux.c'
+    obj = out / 'i915_port_linux.o'
+    run(['clang', *common, '-ffreestanding', '-fno-builtin', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
+         *layer.flags(), '-DCIUKI_LDRM_UNIT=i915_port_linux', *layer.includes(), '-c', source, '-o', obj])
+    helper = combine.combine_module(lambda cmd: run(cmd), [obj], out / 'i915t.o', ('i915t_*',),
+                                    combine.library_symbols(lib), ('ld.lld', '-m', 'elf_x86_64'))
+    obj.unlink()
+    return helper
+
+
 def host_build(san, out):
     module, lib, common, link = kernel_side(san, out)
+    helper = linux_helper(common, out, lib)
     binary = out / 'i915_port_test'
     # The hand-over scenario runs the real 2D owner (intel2d/engine.c) on the
     # same model, as the kernel's intel2d driver leases the engine.
@@ -343,7 +362,7 @@ def host_build(san, out):
         run(['clang', *common, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
              '-D__user=', '-I', ROOT / 'src/kernel/include', '-I', LINUX / 'include/uapi', '-c', src, '-o', o])
         harness.append(o)
-    run(['clang', *link, *harness, module, lib, '-pthread', '-o', binary])
+    run(['clang', *link, *harness, module, helper, lib, '-pthread', '-o', binary])
     return module, lib, common, link, binary
 
 

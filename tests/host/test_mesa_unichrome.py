@@ -32,14 +32,17 @@ if '--owner-only' not in sys.argv and '--owner-ring-only' not in sys.argv:
     mesa=importlib.util.module_from_spec(spec);spec.loader.exec_module(mesa)
     lib=mesa.build(out,sanitize=san)
     binary=out/'mesa_unichrome_test'
-    subprocess.run(['clang','-std=c17','-D_GNU_SOURCE','-D__user=','-O1','-g','-Wall','-Wextra','-Werror',
-        '-fsanitize='+san,'-fno-sanitize-recover=undefined',
-        *[a for p in [str(ROOT),str(ROOT/'sdk/mesa'),str(ROOT/'src/kernel/include'),*mesa.includes()] for a in ('-I',p)],
+    cc,client_flags,client_env=mesa.compile_flags(sanitize=san)
+    subprocess.run([cc,*client_flags,'-std=c17','-Wall','-Wextra','-Werror',
+        '-I',str(ROOT),'-I',str(ROOT/'src/kernel/include'),
         str(ROOT/'tests/host/mesa_unichrome_test.c'),str(ROOT/'src/kernel/drivers/video/unichrome/mesa_drm.c'),
-        str(lib),'-lm','-pthread','-o',str(binary)],check=True)
+        str(lib),'-lm','-pthread','-o',str(binary)],check=True,env=client_env)
     failed=subprocess.run([str(binary),'0x3122','16','idle-failure'],capture_output=True,text=True,timeout=5)
     assert failed.returncode==-signal.SIGABRT and 'ERROR:' not in failed.stderr and 'runtime error:' not in failed.stderr,failed
     print('Mesa VIA copied idle failure aborts client instead of polling a dead lease PASS',flush=True)
+    failed=subprocess.run([str(binary),'0x3122','16','recovery-abort'],capture_output=True,text=True,timeout=5)
+    assert failed.returncode==-signal.SIGABRT and 'recovery terminal EIO after 2 SDK callbacks' in failed.stderr and 'ERROR:' not in failed.stderr and 'runtime error:' not in failed.stderr,failed
+    print('Mesa VIA active EAGAIN is not cached; terminal EIO ends upstream fire_buffer after two SDK callbacks PASS',flush=True)
     for chipset in ('0x3122','0x7205','0x3108','0x3118'):
         for depth in ([],['16']):
             subprocess.run([str(binary),chipset,*depth],check=True,timeout=120)

@@ -3,8 +3,8 @@
 **Current line: Ciuki VMM on `main`. The first beta, 1.0.0-beta.1, came out
 on 25 December 2026.** Its scope is generic hardware: one Setup ISO that
 boots, installs and runs on the ordinary PCs of 1998–2004 and on QEMU,
-VirtualBox and VMware, with the VESA framebuffer and software OpenGL wherever
-a family driver is not qualified.
+VirtualBox and VMware, with the VESA framebuffer and software OpenGL where no
+family driver starts on the card.
 Foundations, native applications,
 DOS, media, Win32, networking and OpenGL have implemented paths and test
 evidence. Compatibility and hardware qualification remain open; implementation

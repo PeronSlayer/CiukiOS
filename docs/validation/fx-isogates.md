@@ -181,6 +181,11 @@ The recorder change:
 - The inventory gains two required gates: `t23-standby-resume` (physical
   machine; sec-users su-10-resume) and `h06-fork` (host suite; sec-users
   su-r1-dos, the INT 25h/26h/7305h cell that `make test-host` skips).
+- Amended 2026-12-23 (owner decision, 1.0.0-beta.1 published on 25 December
+  2026): the physical-machine gates `t23-standby-resume`,
+  `physical-early-bios` and `physical-late-bios` are optional; sec-users
+  su-10-resume counts through its host tests. 34 of the 38 gates are
+  required.
 
 Record them like any other host or manual gate, after reviewing the run:
 

@@ -239,6 +239,11 @@ int registry_quiesce(int h, gen_t g, registry_idle_proof_fn proof)
     reservation.state = RS_QUIESCING;
     return proof(h, g) ? 0 : -EBUSY;
 }
+int registry_quiesce_cancel(int h, gen_t g)
+{
+    if (!windowed_fixture || h!=0 || g!=reservation.generation || reservation.state!=RS_QUIESCING) return -EINVAL;
+    reservation.state=RS_ACTIVE;return 0;
+}
 int registry_release(int h, uint32_t g)
 {
     if (!windowed_fixture) return -EINVAL;

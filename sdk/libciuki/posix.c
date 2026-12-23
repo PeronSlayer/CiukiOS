@@ -285,6 +285,7 @@ int ciuki_ndis_device(struct ciuki_ndis_device *i) { return RET(CU_CALL(NDIS_DEV
 int ciuki_pccard(struct ciuki_pccard_control *i) { return RET(CU_CALL(PCCARD,CU_PTR(i),sizeof(*i),0,0,0,0)); }   /* fx-cardbus: call 107 */
 int ciuki_display_recovery_query(struct ciuki_display_recovery *i) { return (int32_t)CU_CALL(DISPLAY,CIUKI_DISPLAY_RECOVERY_QUERY,CU_PTR(i),0,0,0,0); }
 int ciuki_display_recovery_retry(struct ciuki_display_recovery *i) { return (int32_t)CU_CALL(DISPLAY,CIUKI_DISPLAY_RECOVERY_RETRY,CU_PTR(i),0,0,0,0); }
+int ciuki_display_language(unsigned language) { return (int32_t)CU_CALL(DISPLAY,CIUKI_DISPLAY_LANGUAGE,language,0,0,0,0); }   /* fx-chromerec Part 10 */
 int ciuki_display_query(struct ciuki_display_info *i) { return (int32_t)CU_CALL(DISPLAY,CIUKI_DISPLAY_QUERY,CU_PTR(i),0,0,0,0); }
 int ciuki_display_monitor(struct ciuki_monitor_info *i) { return (int32_t)CU_CALL(DISPLAY,CIUKI_DISPLAY_MONITOR,CU_PTR(i),0,0,0,0); }
 int ciuki_display_refresh(struct ciuki_display_refresh *i) { return (int32_t)CU_CALL(DISPLAY,CIUKI_DISPLAY_REFRESH,CU_PTR(i),0,0,0,0); }

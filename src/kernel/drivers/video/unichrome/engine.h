@@ -25,6 +25,7 @@ struct uc_engine {
     uint8_t *scratch;
     uint32_t scratch_offset, status, saved[17], generation;
     uint32_t resident_first,resident_end;
+    uint32_t recovery_resident_first,recovery_resident_end;
     uint32_t resident_max_rows;
     bool early_cle266;
     uint64_t operations, timeouts;
@@ -42,12 +43,24 @@ struct uc_engine {
     void *(*drm_map_create)(void *);
     int (*drm_map_control)(void *, uint32_t, uint32_t, void *, uint32_t);
     int (*drm_map_close)(void *);
+    struct uc3d_device *render;
+    uint32_t lease_epoch;
+    uint32_t session_generation;
+    bool session_away;
+    bool session_admission_held, session_admission;
+    bool recovering, retiring;
+    int (*access_session)(struct uc_engine *, bool resume);
+    int (*render_session)(struct uc_engine *, bool resume);
+    int (*render_recover)(struct uc_engine *, unsigned phase);
 };
 int uc_engine_init(struct uc_engine *, const struct fb_device *, const struct uc_io *,
                    uint8_t *, uint32_t);
 void uc_engine_quarantine(struct uc_engine *, const char *);
 int uc_engine_probe(void *);
 int uc_engine_quiesce(struct uc_engine *);
+/* The leading edge of vertical retrace on Input Status 1 bit 3 (io.input_status):
+ * 0, -EIO for a lost device (255) or -ETIMEDOUT after 80 ms of io.now. */
+int uc_engine_retrace(const struct uc_io *);
 bool uc_pci_supported(const struct pci_func *);
 extern const struct display_driver unichrome_driver;
 #endif

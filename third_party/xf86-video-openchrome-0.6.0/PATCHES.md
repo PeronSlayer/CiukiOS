@@ -1411,3 +1411,322 @@ is refused without requests; the UniChrome loader queues the SAREA UNMAP of
 a context destroyed while lost; `via_mem_free` frees only the caller's own
 blocks (`third_party/linux-dri1-drm/via/PATCHES.md`). UPSTREAM
 `chromefin_part16_review` lists the sources and tests.
+
+## 2026-12-21 — fx-chromerec retained-client VT transaction
+
+The immutable 0.6.0 sources and all whole generated VT/offscreen callbacks
+remain unchanged. The native chrome_port VT-ready hook additionally
+calls viaNativeXvMCQuiesce for live decoder contexts. That exported native
+adapter reuses the already ported complete normal/Pro MPEG and HQV wait
+functions from viaLowLevel.c/viaLowLevelPro.c; it adds no device algorithm
+or register sequence. Its generator and generated header change together.
+
+The shared native DRI1 server surrounds the original callbacks with a
+retained-client transaction on the existing VIA master. Reserve private
+SAREA storage before changing admission; reject active client calls and
+waiters; keep files, names, contexts and BOs. After the whole original
+LeaveVT stops the ring and saves offscreen/video, require completed DMA
+cleanup and positive IRQ detach evidence. Parked IRQ/poll/deferred entries
+touch no hardware. Restore the private SAREA copy and original IRQ service
+before original EnterVT; verify original ring restoration and completed
+DMA cleanup before reopening clients. The master's new entry is an explicit
+root in its relocatable build. Failed hardware transitions retain snapshots,
+closed admission and the screen across generic fault clearing/close.
+
+This is native lifetime glue, not a local hang-reset sequence or completed
+firmware-exclusive live-context DOS/generation transaction. Full recovery
+and safe quarantine release remain mandatory. UPSTREAM's dated section
+records exact versions, source hashes and URLs. Host evidence belongs in
+docs/validation/fx-chromerec.md and build/codex/chromerec-report.md.
+
+## 2026-12-21 — fx-chromerec Part 2: retained DOS display lifetime
+
+Native chrome_port/application retained-lifetime rebinding and explicit application list; original whole 0.6.0 VT/offscreen/video callbacks unchanged. Kernel DDX captures exact active owned VRAM spans at the shared post-idle/pre-LeaveVT storage hook; returns VGA/aliases and rebinds the existing platform, master and application authority to a verified same-layout active framebuffer. Common DOS display/fbdev lifecycle selects this transaction. No local register/reset sequence or new upstream source import.
+
+Source/version/immutable URLs are in UPSTREAM.json, section
+`fx_chromerec_part2_2026_12_21`. No pristine source bytes change.
+No failed restore, later idle answer or retained-session success certifies
+recovery of a hung GPU or release of its quarantine. Exact host evidence
+and remaining obligations are in `docs/validation/fx-chromerec.md` and
+`build/codex/chromerec-report.md`.
+
+Private storage leases are evicted only after original healthy parking and alias withdrawal, then covered by one active CPU/DOS tail lease. Verified return reacquires every exact BO/resident/3D extent with fresh authority before rebinding native handles. Common Win32 fullscreen lease suspension retains its token/holder, blocks transfer/watchdogs, and resumes only after the common framebuffer transaction. No public SDK ABI change.
+
+Keep suspended-generation authentication stable while renderer metadata is pending; publish the completed native session with release/acquire ordering. No original device function changes.
+
+Return sparse BLT MMIO as well as VGA leases, retaining their virtual reservations. Require an ACTIVE returned prefix and use the measured CPU aperture extent when the firmware estimate is larger.
+
+## 2026-12-21 — fx-chromerec Part 3: certified retained recovery
+
+Native wrappers call the complete original via_ums.c 2D/VQ/3D initializers,
+via_3d.c state initializer, via_xv.c video reset/restore and normal/Pro XvMC
+packet reset and MPEG/HQV waits. The generated view exposes those static
+functions without changing their algorithms. Scoped recovery admits the
+retained owner past old quarantine flags; every new access or wait failure
+still stops the transaction. Existing original offscreen restoration and
+DRI lock/unlock restore retained storage and force Mesa's lost-context path.
+
+The native certificate uses original EXA PCI copy with CPU read-back and
+original command-DMA MarkSync/WaitMarker with a poisoned sync BO. Saved probe
+pixels survive failed attempts. Only successful hardware and DMA proofs
+publish storage authority and clear quarantine; failed DOS return retries
+retain the same screen, BOs, clients and verified display generation.
+Source versions, immutable links and hashes are recorded in UPSTREAM.json
+`fx_chromerec_part3_2026_12_21`; no pristine bytes, PCI IDs or UAPI change.
+
+Part 4 provenance correction: the engine step is `umsAccelInit`'s
+ScreenInit sequence (`via_ums.c:653–657`), without its BO allocations;
+`viaInit3DState` comes from `viaInitExa`. EnterVT contributes
+`viaRestoreVideo`, `viaDRIOffscreenRestore` and `DRIUnlock`. Its
+`kickVblank` is omitted in live recovery because that transaction never
+uninstalls the IRQ. The Part 3 directive incorrectly attributed these
+engine initializers to EnterVT; this correction is reported to the lead.
+
+## 2026-12-21 — fx-chromerec Part 4: failed lifetime containment
+
+No pristine or generated original algorithm changes. Native port glue
+observes the original bounded 2D idle predicate after a failed certificate,
+keeps the original server DRI lock across the entire recovery transaction,
+and permits original CloseScreen/resource destruction of a permanently
+failed lifetime only after independent idle and client-close proofs.
+Quarantine is never cleared by that destruction. Kernel DDX glue makes
+post-LeaveVT park steps idempotent and reports partial ownership explicitly;
+its ordinary stop also owns the retained failed/away lifetime. All original
+engine, video, VT, offscreen and resource callbacks remain whole.
+Permanent parked application retirement restores only native lease/alias
+authority for the original destructors, with a separate idle-proven private
+scope; it never enters VT or resumes clients. Released aliases cannot skip
+ordinary stop, and already destroyed BOs are not adopted on its retry.
+The native 3D owner adopts the parked heap's new authority before its
+ordinary retirement, without remapping or qualification; the VGA/register
+leases remain parked while clients still prevent owner destruction.
+A native try gate serializes failed application retirement with owner
+stop/recovery/VT transitions; it never waits in the reverse presenter/DRM
+order. Canonical coverage attempts owner stop inside original application
+retirement and requires a non-destructive EBUSY.
+Completed stop is idempotent; a retry after transport unbind skips the
+detached provider context, including a partial final access retirement.
+Source provenance and native adaptation inventory are in UPSTREAM.json
+`fx_chromerec_part4_2026_12_21`; evidence is in
+`docs/validation/fx-chromerec.md` and the Part 4 implementer report.
+
+
+## fx-chromerec Part 5 — 2026-12-21 (review r2)
+
+Native stop treats completed EnterVT followed by a failed postcondition as a live ordinary stop, since ENTER_COMMIT reopened clients. The retained snapshot is discarded on successful stop. Earlier lane JSON bytes restored to 431094a7f; Part 4 and Part 5 remain independent appended records. No pristine source or device sequence changed.
+
+Primary source and host evidence: `docs/validation/fx-chromerec.md`.
+
+
+## fx-chromerec Part 6 — 2026-12-21 (review r3)
+
+Native chrome_port.c/.h expose common return begin/commit/abort and server
+recovery-lock admission. The unchanged original EnterVT runs behind a
+retained server lock; native postconditions precede provider COMMIT and
+client resumption. Transient refusal preserves live GL clients and BOs;
+definitive abandon uses original via_dma_cleanup via existing recovery
+BEGIN/ABORT, observes current engine idle, then permits lost-client close.
+Native ddx.c/ddx_session.inc and driver.c/engine.h keep render admission
+closed on refused stop and restore it only after successful return. Plain
+DRI lock contention is retryable; failed engine idle still quarantines.
+No pristine source or generated device sequence is modified.
+
+Native driver.c sets the common service's retryable drm_paused state before
+closing admission on a retained stop. ddx_session.inc restores admission and
+clears that pause only after entered postconditions pass. Definitive stop
+errors and unichrome3d_owner.c's lost-owner stop clear the temporary pause so
+clients receive terminal loss instead. The WGL regression uses the actual
+stop_adapter and copied common DRM path with a live file in both windowed
+and full-screen returns, then draws with the same application after resume.
+
+Continuation (Claude, 2026-12-22): native ddx.c runs the provider ABORT of
+a deferred return once (ddx_session.inc re-arms it whenever a later return
+re-opens the transaction). A display that cannot commit its frame retries
+the abandon without another return; that retry resumes the ordinary
+lifetime stop instead of aborting a finished transaction (-EINVAL, counted
+as definitive). Native driver.c stop_adapter no longer gates an away engine
+on sync(), which answers -EAGAIN for every away engine after LeaveVT; the
+retained-lifetime stop proves idle itself and refuses -EIO without it.
+Before this, an away engine whose idle proof failed once after ABORT looped
+on -EAGAIN forever. No pristine source or generated device sequence changed.
+
+
+## fx-chromerec Part 7 — 2026-12-22 (review r4)
+
+Native ddx.c `home` (the fbdev panic scanout reset, `fbdev.c` panic
+contract) writes registers only: no DRI lock, no engine wait, no sleep, no
+schedule. It is the register sequence of original VIAAdjustFrame
+(via_driver.c:287-300) with base 0 for both IGAs created by via_ums.c
+(:997 IGA1, :1014 IGA2): viaIGA1SetFBStartingAddress (via_display.c:1339:
+CR0D, CR0C, CR48 bits 0-4 except on CLE266 revision AX, CR34 written last to
+latch the address) and viaIGA2SetFBStartingAddress (via_display.c:2731:
+CR62 keeping bit 0, CR63, CR64, CRA3 bits 0-2). The visible front buffer
+starts at offset 0 (checked at uc_ddx_start), so base 0 is the front. A Mesa
+client that holds the DRI lock is ignored by the panic path.
+
+Native recover_owned records the server DRI lock depth before
+`chrome_port_recover_lock`; when common render recovery admission refuses,
+`chrome_port_recover_rollback` releases only the reference the recovery
+lock added (as xddx server.c:733 keeps a retained LeaveVT exclusion), so a
+retained DOS-return exclusion keeps the SAREA word. chrome_port.c/.h drop
+`chrome_port_recover_unlock` (its only caller) for `chrome_port_lock_depth`
+and `chrome_port_recover_rollback`.
+
+Native stopped_lifetime treats only -EBUSY, -EAGAIN and -EINTR from the
+retained-lifetime teardown as transient (-EAGAIN). Every other error clears
+recovering/retiring, sets cpu_safe false and returns -EIO, which the
+display counts toward BLOCKED. No pristine source or generated device
+sequence changed.
+
+Primary sources and host evidence: `docs/validation/fx-chromerec.md`.
+
+## fx-chromerec Part 8 — 2026-12-22 (review r5)
+
+Supersedes the third paragraph of Part 7 for a non-transient teardown error.
+Native stopped_lifetime still treats only -EBUSY, -EAGAIN and -EINTR from
+the retained-lifetime storage teardown as transient (-EAGAIN). Every other
+error clears recovering/retiring and returns -EIO with the `cpu_safe`
+certificate kept, as the dri1_retire branch after it does:
+session_teardown_storage re-adopts CPU-side storage and heap metadata only
+and touches no engine, and the idle certificate was proven at the top of
+stopped_lifetime. fbdev_session_abandon then takes its existing containment
+branch (the ops are kept as contained, nothing is destroyed, no heap is
+adopted) and the desktop draws on the CPU, unaccelerated. A later stop of
+the contained ops runs the teardown again once the registry error clears.
+The display no longer counts this error toward BLOCKED. No pristine source
+or generated device sequence changed.
+
+Primary sources and host evidence: `docs/validation/fx-chromerec.md`
+(Part 8).
+
+## fx-chromerec Part 9 — 2026-12-22 (review r6)
+
+Amends Part 8. A retained DOS return that fails before EnterVT completed
+leaves the device parked again, the driver-interface contract written in
+`src/kernel/drivers/video/display_session.h` (legacy VGA I/O and the
+A0000h-BFFFFh window released with no CPU alias, EnterVT's registers back
+at its entry state, storage and client authority retained).
+
+New native glue, `ciuki/chrome_port.c`/`.h`:
+`chrome_port_vt_unwind` runs VIALeaveVT's register-only tail through the
+upstream callbacks unchanged (upstream/src/via_driver.c:379-395:
+`viaSaveVideo` unless `IsSecondary`, every `output->funcs->restore`, every
+`crtc->funcs->restore`; the generated view's 0.2.903 mono cursor store
+after the video save, only when the refused EnterVT's
+`viaMonoCursorRestore` consumed the park's image). It takes no DRI lock and
+waits for no engine (the DRI block :362-377 is not run), so it is safe
+beside an unproven engine. It runs only after a refused EnterVT of the same
+attempt (the xddx server's `enter_vt_called`; the server is still away) and
+only when EnterVT completed its saves (`native_vt_saved`). An earlier fault
+is set aside during the tail as `chrome_port_cpu_idle` does, not held in
+`fault_hold`: the `driver_halt_on_fault` hook would suppress every register
+access. `chrome_port_vt_reenter` is EnterVT's register head (saves
+:311-322, `xf86SetDesiredModes` :324-325, video restore :328-330, the mono
+cursor restore before it) for a recovery-certified retry of an unwound
+return: `xddx_recover` publishes the screen without EnterVT. Its DRI block
+(:332-339) is not repeated; the recovery re-initialised the engines and the
+return transaction owns the DRI lock.
+
+Upstream behaviour followed: X.Org 1.7.7 sets `vtSema` before EnterVT
+(`xf86Events.c:546-549`), so a refused EnterVT reaches `AbortDDX`, which
+runs LeaveVT and then gives the VGA access back (`xf86Init.c:1227-1261`,
+`xf86Bus.c:417-432`); Linux v6.1 `vga_arb_release` returns every legacy
+lock its user holds, with no device-idle condition (`drivers/pci/vgaarb.c`).
+No pristine source or generated device sequence changed.
+
+Primary sources and host evidence: `docs/validation/fx-chromerec.md`
+(Part 9).
+
+## fx-chromerec Part 10 — 2026-12-22 (review r7)
+
+Amends Part 9 and supersedes Part 4's lost stop of the native UniChrome 3D
+owner. One lost-stop contract for every family, written in
+`src/kernel/drivers/video/render3d.h` beside `render3d_device_lost`: a lost
+stop retains the 3D service (no `render3d_close`, no `hardware_retired`, no
+drop of the consumer) and takes its heap lease back only
+(`render3d_lease_retire`), as the fx-q3exit lead decision requires. Part 4's
+close, hardware retirement and drop in `unichrome3d_owner.c` are reverted;
+the clients' own files still close through their process exits.
+
+Native glue, `ciuki/chrome_port.c`:
+`chrome_port_vt_unwind` is keyed on the durable state (`XDDX_AWAY` and
+`native_vt_saved`, EnterVT's snapshot still owed) instead of the server's
+per-attempt `enter_vt_called`, which is removed, so a pre-EnterVT refusal
+after a faulted unwind tail still restores the registers before the legacy
+leases go back. `chrome_port_vt_reenter` also runs after an in-attempt
+recovery whose EnterVT did not complete (it stopped while saving or inside
+`xf86SetDesiredModes`, upstream/src/via_driver.c:311-325), and ends with
+the xddx server's new `xddx_vt_colormap`: the colormap and screen-saver
+step `xddx_enter` runs after EnterVT (X.Org 1.7.7 `xf86cmap.c:457-469`
+`CMapEnterVT` reinstalls the installed map; `xf86Events.c:548-558`
+`xf86VTSwitch` forces the screen saver off). The palette load goes through
+the upstream `iga1_crtc_gamma_set` unchanged, which also sets the 8-bit LUT
+(upstream/src/via_display.c:3875, SR15 bit 7).
+
+Native unichrome (`ddx.c`, `ddx_session.inc`): a failed teardown of an away
+lifetime gives back the legacy VGA leases it re-acquired
+(`session_teardown_release`, the legacy half of the unwind), and the next
+teardown takes them again first. A return that failed after EnterVT
+completed is reported to the common layer as -EALREADY (an entered device,
+not a parked-again contract defect); the original error stays in the
+session record. A re-entered park sets `session_reopening` itself.
+
+No pristine source or generated device sequence changed. Primary sources
+and host evidence: `docs/validation/fx-chromerec.md` (Part 10).
+
+## fx-chromerec Part 11 — 2026-12-22 (review r8)
+
+Amends Part 10's unwind key. Native glue, `ciuki/chrome_port.c`:
+`chrome_port_vt_unwind` returns "nothing owed" only when no EnterVT
+snapshot is owed (`!native_vt_saved`); a server that is not `XDDX_AWAY`
+keeps Part 9's refusal (-16). Part 10 had returned "nothing owed" for a
+server EnterVT left ACTIVE, so the legacy leases were released and the
+video BIOS could run beside the registers EnterVT programmed.
+
+Native unichrome (`ddx_session.inc` `session_return`): after the in-attempt
+recovery, a server that EnterVT left `XDDX_ACTIVE` (`chrome_port_info`) is
+entered even when a later `xddx_enter` step failed (DRI1 `ENTER_VERIFY` on
+a lost device, a dead ring, pinned pages or staging buffers; the colormap
+step). `display_session` reports it as -EALREADY; no register-only unwind
+runs. Sources: X.Org 1.7.7 `xf86Events.c:546-549` (vtSema set before
+EnterVT) and `xf86Init.c:1238-1251` (`AbortDDX` runs the full LeaveVT for a
+screen with vtSema); OpenChrome 0.6.0 `upstream/src/via_driver.c:362-377`
+(VIALeaveVT's DRI block: DRILock, viaAccelSync, ring cleanup, which waits
+on the engine, unlike its register-only tail at :379-395). A refused
+legacy release of a failed away teardown is logged only when its result
+changes (`teardown_release_logged`).
+
+No pristine source or generated device sequence changed. Primary sources
+and host evidence: `docs/validation/fx-chromerec.md` (Part 11).
+
+## fx-recland — 2026-12-22: fx-chromerec on fx-chromefin Parts 8-17 and fx-vialand
+
+fx-chromerec branched from fx-chromefin at Part 7; its sections above apply
+to the integration tree with these merge adaptations (no pristine source byte
+changes):
+
+- `generate.py`, `viaDRIOffscreenSave`: the native DMA failure branch keeps
+  the original CPU fallback for both a refused submission
+  (`VIA_DRI_BLIT_REFUSED`, Part 9 review r1 finding 10) and the retirement of a
+  failed server (`retiring_failed`, fx-chromerec); every other DMA failure
+  faults `openchrome_dri_offscreen_dma` and retains the storage.
+- `generate.py`, `ViaXvMCDestroySurface`: the native client-child destroy
+  (Part 8) runs first; the following early return uses fx-chromerec's
+  condition (a failed VT transition does not stop the retirement of a failed
+  server).
+- `chrome_application.h`: a retirement scope (`p->retiring`, fx-chromerec)
+  takes no `work_begin`, so the orphan endpoint loop (review r1 finding 9b)
+  returns -EBUSY without `work_end` there; `struct chrome_application`
+  carries both sides' members (`orphans`, `orphans_pro`, `dri_released`,
+  `next_session`). `application_client_ready` (the Part 8 client endpoint's
+  readiness) also admits a call inside a retirement scope: there the server is
+  recovering, so `live()` refuses, and the endpoint's own retirement takes
+  `application_authorize`'s retirement path (port retiring, server
+  recovering, lease valid) with its `gpu_quiesce` proof. Outside that scope
+  the rule is unchanged.
+- `chrome_port.c`: fx-chromerec's failed-server destroy takes the DRI wakeup
+  reference through `xddx_dri1_lent_resume` (fx-vialand's name).
+- The shared server: `xddx/server.c` `xddx_leave` takes that reference only
+  on a lent master (`services->dri1_authorize`); fx-chromerec's DRIUnlock
+  holder check is patch L28 of the one DRI1 module
+  (`third_party/xorg-server-headers/PATCHES.md`).

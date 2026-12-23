@@ -2868,6 +2868,7 @@ static void display_start(struct desktop *d)
     d->display_set = display_apply;
     d->display_recovery=ciuki_display_recovery_query;
     d->display_retry=ciuki_display_recovery_retry;
+    d->display_language=ciuki_display_language;   /* fx-chromerec Part 10 */
     struct ciuki_display_info info = {.version = CIUKI_DISPLAY_VERSION, .size = sizeof(info)};
     if (ciuki_display_query(&info)) return;
     for (unsigned i = 0; i < info.mode_count && i < CIUKI_DISPLAY_MAX_MODES; i++) if (info.modes[i].current) d->display_mode = info.modes[i].id;

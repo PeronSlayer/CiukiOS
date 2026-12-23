@@ -106,6 +106,19 @@ struct drm_driver {
      * NULL: the family has no render node (DRI1 and module families); the
      * OPEN answers EOPNOTSUPP. */
     int (*open_render)(struct render3d_service *,const struct ciuki_w32_render3d_args *,struct ciuki_drm_info *,void **);
+    /* fx-chromerec Part 7 (review r4 finding 1), optional, appended so the
+     * positional driver tables stay valid: the family whose clients hold the
+     * DRI1 SAREA lock through the kernel (Linux v6.1.100 drm_lock.c) names
+     * the CONTROL/CONTROL_REF command of its client's DRM_IOCTL_UNLOCK and
+     * releases that lock for the client's private state. Linux registers
+     * DRM_IOCTL_DEF(DRM_IOCTL_UNLOCK, drm_legacy_unlock, DRM_AUTH): no device
+     * state refuses the holder's release. drm_holder_unlock calls it with the
+     * family's 8-byte drm_lock record after the file identity, ahead of every
+     * lease, drawable, pause, generation and qualification gate; the family
+     * checks the record and that the context is the lock's holder. 0/NULL:
+     * the family's clients do not take a kernel DRI lock. */
+    uint32_t unlock_command;
+    int (*unlock)(void *,const void *record,uint32_t bytes);
 };
 /* fx-drmrender: the client table (render3d_service drm and drm_render).
  * Linux v6.1.100 keeps one struct drm_file per open of a minor
@@ -263,6 +276,20 @@ int drm_ages(struct render3d_service *,uint32_t pid,const struct ciuki_w32_rende
 /* fx-q3cpu round 5: the bytes of a CONTROL record (or CONTROL_REF
  * argument) to copy back to the caller after the control (control_out). */
 uint32_t drm_control_out(const struct render3d_service *,uint32_t,const void *,uint32_t);
+/* fx-chromerec Part 7 (review r4 finding 1): the holder's own DRI1 lock
+ * release. The transport calls it first for every CONTROL/CONTROL_REF, with
+ * the reservation held and the same data/bytes it would give drm_dispatch.
+ * DRM_HOLDER_UNLOCK_NONE: not the bound family's unlock_command (the caller
+ * routes the request as before). Otherwise the answer of the release, which
+ * needs only the file's identity (pid, token, handle and its original or
+ * current generation, as drm_kept_generation and CLOSE after ABORT) and a
+ * user reference: -EBUSY while a close/OPEN/teardown holds the lifetime
+ * exclusion (the file's close releases its own lock, drm_legacy_lock_release),
+ * -EACCES for no such file, else the family's unlock. No lease, drawable,
+ * pause (drm_paused, recovery), admission, generation or qualification gate
+ * applies: releasing the lock grants no authority. */
+#define DRM_HOLDER_UNLOCK_NONE 1
+int drm_holder_unlock(struct render3d_service *,uint32_t pid,const struct ciuki_w32_render3d_args *,void *,uint32_t);
 /* The display worker's reap: the primary client is polled while its lease
  * (lease_live(pid, token, generation)) is live and closed once it is not;
  * fx-drmrender: each render client is closed once lease_live(pid,

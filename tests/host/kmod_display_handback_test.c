@@ -129,6 +129,7 @@ static void safe_then_text_test(void)
     fail_desktop_only = fail_safe_only = true;
     CHECK(!hand_back(0));
     CHECK(text_calls == 1 && recovery.state == CIUKI_DISPLAY_RECOVERY_TEXT && !fbdev_get()->present && !fbdev_get()->mapped);
+    CHECK(text_neutral_calls == 1 && strstr(text_neutral_last, "Press F5 to retry graphics"));   /* fx-chromerec Part 9 */
     CHECK(strstr(last_record(), "state=text") && settled_clear() && unbind_calls == 1 && accel_blocked);
     CHECK(!switching && !changing && !adapter);
     /* The desktop does not resume: a mode change still finds 2D blocked and no adapter. */

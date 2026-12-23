@@ -1,5 +1,32 @@
 # xorg-server 1.7.7 files vendored for the DDX ports: changes to upstream
 
+## 2026-12-21 — fx-chromerec shared native DRI1 VT lifetime
+
+No pristine upstream file or generated upstream function changes. The common
+native server adds optional dri1_vt prepare/commit/abort events around the
+original driver LeaveVT/EnterVT callbacks, following the retained 1.7.7 DRI
+lock/block/wakeup lifetime. Client admission closes before device callbacks
+and reopens only after mode/video/BO restoration and shared postconditions.
+The provider owns file/SAREA/BO retention and positive progress-detach proof;
+these events grant no VGA or framebuffer authority.
+
+A screen with a retained transition cannot close or change its layout. A
+pre-callback refusal can abort; an actual failed hardware callback keeps its
+snapshot and exclusion. Return/commit failure remains latched across generic
+fault clearing, so a partially restored ACTIVE state never reports a
+successful retry. Missing callbacks leave other families' established paths
+unchanged. UPSTREAM's dated section pins the original DRI source and records
+this platform adaptation. Common lifecycle fixtures and the real VIA/Mesa/
+WGL composition test it; this is not complete live-context DOS handback.
+
+Native request resume refuses a retained VT before attempting its hardware
+lock. Shared XvMC transition preflight rejects active resource visits and
+commits, without rejecting their idle live children. The surrounding native
+fbdev owner entry preserves the suspended driver's `EAGAIN` after a sleeping
+presenter acquisition and unwinds the drawing pin; it grants no CPU/device
+access on refusal. These are native lifetime/error boundaries, with no
+change to an original X.Org function or device sequence.
+
 ## OpenChrome operational dependency audit
 
 The native server selects the whole `xf86PrepareOutputs`, `xf86PrepareCrtcs`
@@ -796,6 +823,7 @@ once; CRTC, regions, DDC, EXA and pixmap implementations are not duplicated.
 | L25 | dri.c | fx-vialand (DRI-N1): `DRIGetSAREAPrivate`/`DRIGetContext` answer NULL/0 for a screen outside the tables or a lent master without authority. |
 | L26 | dri.c | fx-vialand (fx-chromefin Part 10): `DRIExtensionInit` registers the select loop's block/wakeup pass only for the X server's own master; a lent master's owner brackets its requests (`xddx_dri1_lent_resume`/`lent_pause`). |
 | L27 | dri.c | fx-vialand: the `DRIScreenInit` failure paths after the server context exists (hidden or partial 3D context store allocation, `drmInstallSIGIOHandler`) clear `myContextPriv` and the context-store pointers they freed, so the native wrapper's close of a failed screen (`xddx/dri.c`, DRI-N1) does not destroy the server context a second time. |
+| L28 | dri.c | fx-recland (fx-chromerec Part 7, review r4 finding 1): `DRIUnlock` checks `dri_native_holder` instead of `dri_native_authorized` (over L24's line). Linux v6.1.100 registers `DRM_IOCTL_UNLOCK` as `DRM_AUTH` only (`drm_legacy_unlock`), so a lent master's release of the lock it holds needs its screen record and the DRM provider, not the current display generation (`dri1_authorize`) that `DRILock` needs; the X server's own master keeps L24's screen-index rule. |
 
 Round 7 clarifies R6-1: this follows 1.7.7's **line-pitch selection**,
 not the complete `xf86ValidateModes`. The native caller supplies a virtual
@@ -1941,3 +1969,125 @@ screen. Differences from the sections above:
   fx-chromefin, where they were always built in; a server with its own
   master keeps R6-4 and fx-intelops round 7's rule (only after
   `xddx_dri_module_load`, never `GlxSetVisualConfigs`).
+
+## 2026-12-21 — fx-chromerec Part 2: retained DOS display lifetime
+
+Shared optional native vt_snapshot storage hook after DRI/client exclusion and the original engine/decoder waits, before original LeaveVT. Snapshot refusal aborts native preparation before hardware changes. Explicit XvMC generation rebind requires the original away/retained screen, no fault, no VT and no active resource callback. Original whole X.Org 1.7.7 DRI/XvMC definitions and generated views unchanged.
+
+Source/version/immutable URLs are in UPSTREAM.json, section
+`fx_chromerec_part2_2026_12_21`. No pristine source bytes change.
+No failed restore, later idle answer or retained-session success certifies
+recovery of a hung GPU or release of its quarantine. Exact host evidence
+and remaining obligations are in `docs/validation/fx-chromerec.md` and
+`build/codex/chromerec-report.md`.
+
+The storage callback checks the complete active owned inventory and refuses foreign overlapping owners before LeaveVT. Common CPU/DOS aperture authority and native private VRAM authority never coexist; original DIX IDs and client records survive the physical storage transfer.
+
+## 2026-12-21 — fx-chromerec Part 3: common retained recovery scope
+
+Optional native recovery hooks and shared DRI provider phases exclude new
+clients while retaining original X.Org records. The native scope composes
+whole device callbacks, verifies device work, publishes retained storage,
+and only then restores admission. A failed attempt preserves its fault and
+quarantine. The same scope handles a verified return from DOS without a
+second mode change or generation change.
+
+Original X.Org 1.7.7 DRILock/DRIUnlock normalize the retained server lock so
+the next Mesa lock takes the ctxOwner lost-context path. No pristine source
+or generated original view changes. Source identity and protocol research
+are in UPSTREAM.json `fx_chromerec_part3_2026_12_21`.
+
+## 2026-12-21 — fx-chromerec Part 4: original DRI lock across recovery
+
+Whole original X.Org 1.7.7 DRI lock/unlock/block/wakeup functions and their
+generated views remain unchanged. The native server acquires DRILock
+before provider PREPARE closes admission, verifies its actual shared lock
+ownership, and keeps it through STOP/init/START/device tests/publication.
+Original DRIUnlock and, for a retained native VT request, its original block
+handler release the corresponding references only after the certificate.
+A bounded lock refusal restores the earlier fault and performs no hardware
+step. Provider-preparation failure releases a newly acquired ordinary
+server lock; a retained VT keeps its existing lock. No whole userspace
+SAREA restore is part of recovery. Source identity, native adaptation and
+regression evidence are in UPSTREAM.json `fx_chromerec_part4_2026_12_21`.
+
+
+## fx-chromerec Part 5 — 2026-12-21 (review r2)
+
+Native recovery invokes original DRIUnlock after provider ABORT with hardware admission closed by lost and clients_paused. The lock is not retained on a failed recovery. Unlock count (1..2), locking context and actual SAREA holder are checked before COMMIT. COMMIT failure takes ABORT/unlock too; the checked successful commit and unlock have no intervening yield or callbacks. No original function or generated body is modified.
+
+Primary source and host evidence: `docs/validation/fx-chromerec.md`.
+
+If the preflight itself fails on nesting, ABORT normalizes the verified server holder to one reference and calls original DRIUnlock. It never unlocks a foreign holder. Host tests inject excess references through original DRILock, require no provider COMMIT, and check the actual shared lock is released after ABORT.
+
+
+## fx-chromerec Part 6 — 2026-12-21 (review r3)
+
+Native dri.c/xddx_dri.h and xddx.h retain the ordinary server lock and
+provider admission through native DOS return postconditions; server.c
+defers ENTER_COMMIT (or recovery COMMIT) until that transaction completes.
+Definitive abort runs original DMA cleanup through the existing provider
+and original DRIUnlock with clients lost/paused. Native drm.c accepts the
+provider's budgeted LOCK contention without the generic retry-timeout fault;
+dri.c reports busy so 2D and LeaveVT can retry before hardware work. Recovery
+lock contention also precedes common render recovery admission.
+
+Before COMMIT, recover_unlock_ready checks dri_native_authorized as well as
+reference count/context/holder. After COMMIT, a nonzero unlock result keeps
+the certificate and records xddx_recover_unlock_failed. Generated whole
+X.Org 1.7.7 functions remain unchanged. See the Part 6 UPSTREAM key and
+docs/validation/fx-chromerec.md for primary sources and tests.
+
+Private xddx_services.h adds ENTER_VERIFY without changing existing event
+values. Native return_lock runs after provider ENTER_PREPARE restores the
+trusted SAREA snapshot, since away userspace can overwrite its alias.
+server.c keeps provider ring/lost/pin/staging verification immediately after
+EnterVT; only admission COMMIT is deferred.
+
+Native server.c xddx_leave takes the ordinary DRI wakeup reference
+(xddx_dri1_resume, original DRIDoWakeupHandler/DRILock) after provider
+authorization and before LEAVE_PREPARE, so original LeaveVT runs with the
+server lock held as in X.Org's dispatch loop and waits for a client holder
+through the provider budget. It is a no-op when the port already resumed
+(chrome_port work_begin) and for families without a DRI screen private
+(only VIA supplies dri1_authorize/dri1_vt).
+
+
+## fx-chromerec Part 7 — 2026-12-22 (review r4)
+
+The generated DRIUnlock (dri_generate.py, regenerated
+gen/dri_native.c.inc) checks `dri_native_holder`, the screen's own DRI1
+identity, instead of `dri_native_authorized`, which also requires the
+current display generation. Linux v6.1.100 registers DRM_IOCTL_UNLOCK as
+DRM_AUTH only (drm_ioctl.c:611), so the server's own release never depends
+on a pause or generation gate; taking the lock (DRILock) keeps the full
+authorization. Native xddx_dri1_pause uses the same holder identity before
+releasing and still reports -EIO when the authorization is gone afterwards.
+
+Native dri.c adds `xddx_dri1_lock_depth` and `xddx_dri1_recover_rollback`,
+which call original DRIUnlock at most twice, only while the reference count
+is above the recorded depth, and stop if a call does not decrement it. This
+is the rollback the openchrome recover_owned uses when common render
+recovery admission refuses; a retained LeaveVT reference survives it as
+server.c:733 keeps it. Whole generated X.Org 1.7.7 function bodies are
+unchanged apart from the recorded authority check.
+
+Primary sources and host evidence: `docs/validation/fx-chromerec.md`.
+
+## fx-recland: fx-chromerec on the one DRI1 module
+
+fx-chromerec branched from fx-chromefin at Part 7 and changed the retired
+second view (`xddx/dri_generate.py`, `gen/dri_native.c.inc`, its Part 7
+section above). fx-recland lands it on the whole-file view: the Part 7
+`DRIUnlock` authority check is patch **L28** (table above), applied over
+L24's line; `dri_native_holder` is defined in `xddx/dri.c` beside
+`dri_native_authorized`. On a lent master (VIA) it is chromerec's rule: the
+DRM provider and the server's own screen record, without the current
+display generation. The X server's own master keeps L24's screen-index rule,
+so i810, Radeon and SiS are unchanged. chromerec's native entry points
+(`xddx_dri1_recover_*`, `xddx_dri1_return_*`, `xddx_dri1_lock_depth`) are in
+`xddx/dri.c`, and its `xddx_dri1_resume`/`pause` changes are on
+`xddx_dri1_lent_resume`/`lent_pause` (the fx-vialand names). Where the
+chromerec sections above name `xddx_dri1_resume`/`pause`, `dri_generate.py` or
+`gen/dri_native.c.inc`, read `xddx_dri1_lent_resume`/`lent_pause`, `generate.py`
+and `gen/dri.c.inc`. No pristine source byte changes.

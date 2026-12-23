@@ -10,7 +10,12 @@ void uc_replay_platform_finish(void);
  * native_io reaches the device model through the UC_HOST_TEST register
  * hooks, as unichrome_test.c does; its clock is the model's clock, whose
  * every read advances the replayed engine, as io.now did before. */
-uint32_t uc_test_read(unsigned r) { return io_read(NULL,r); }
+/* fx-recland: driver.c input_status reads Input Status 1 through the VGA
+ * mirror at MMIO 0x8000 (OpenChrome via_ums.c:267 vgaHWSetMmioFuncs(hwp,
+ * MapBase,0x8000); xorg-server vgaHW.c mmioReadST01: IOBase + 0x0A), so it
+ * sees the same retrace model as the DDX's port 0x3DA reads. */
+uint32_t uc_test_read(unsigned r)
+{ return r==0x83da && resident_retrace ? uc_test_port_in(0x3da) : io_read(NULL,r); }
 void uc_test_write(unsigned r,uint32_t v) { engine_write(NULL,r,v); }
 uint8_t uc_test_indexed(bool sr,uint8_t i) { return indexed(NULL,sr,i); }
 void uc_test_indexed_write(bool sr,uint8_t i,uint8_t v) { indexed_write(NULL,sr,i,v); }
@@ -121,7 +126,7 @@ int main(int argc,char **argv)
     user_arena_map();wgl_frame=&fb;pixels=fb.mapped;
     /* A fresh DDX for each client and stop entry, with all lifetime
      * baselines checked after teardown. No post-fault engine reset. */
-    for(unsigned entry=0;entry<3;entry++)for(unsigned media=0;media<2;media++) {
+    for(unsigned entry=0;entry<4;entry++)for(unsigned media=0;media<2;media++) {
         uc_replay_platform_init();
         uc_replay_platform_memory(recovery_pool,sizeof(recovery_pool),RECOVERY_POOL_BASE);
         /* The production adapter: register BAR claim and map, the DDX
@@ -201,7 +206,40 @@ int main(int argc,char **argv)
         assert(e->cpu_safe && e->quarantined && !e->active);
         assert(wgl_service->drm && d.consumer==wgl_service && !d.lost);
         if(entry==0)chrome_recovery_finish();
-        else if(entry==1)chrome_recovery_quarantine();
+        else if(entry==1) {
+            /* fx-recland: on the integration fbdev_accel_recover first runs
+             * fx-chromerec's certified live recovery (recover_live) of the
+             * production VIA owner. This quarantine has no hardware fault, so
+             * the certificate passes: the client, its device and the 3D
+             * service are kept and the engine is active again. The lifetime
+             * then ends through the quarantined stop of entry 2. */
+            chrome_recovery_quarantine();
+            assert(wgl_service->drm && d.consumer==wgl_service && !d.lost);
+            assert(e->drm && e->active && !e->quarantined && e->cpu_safe);
+            uc_engine_quarantine(e,"batch completion failure");
+            assert(!uc_engine_quiesce(e) && e->cpu_safe);
+            chrome_recovery_mode();
+            printf("production %s: certified VIA recovery keeps the live client, quarantined stop afterwards PASS\n",
+                media?"XvMC":"Mesa");
+        }
+        else if(entry==3) {
+            /* fx-recland: the same live recovery with a failed certificate
+             * (no recovery copy: fault openchrome_recovery_pixels latched,
+             * fx-chromerec Part 4). fbdev contains the CPU-safe owner and
+             * runs the ordinary stop (fx-chromerec: a failed certificate
+             * never bypasses it). The stop task's sync answers the recorded
+             * idle proof and its home-only resident release takes the
+             * register-only path (ddx.c stop_failed_home): the faulted
+             * server refuses AdjustFrame, and a refused sync used to clear
+             * cpu_safe, failing the stop and leaving the CPU desktop unable
+             * to draw. */
+            recovery_skip_copy=true;
+            chrome_recovery_quarantine();
+            recovery_skip_copy=false;
+            chrome_recovery_cpu_present();
+            printf("production %s: failed VIA certificate, contained CPU owner, ordinary stop completes, CPU presents PASS\n",
+                media?"XvMC":"Mesa");
+        }
         else chrome_recovery_mode();
         assert(!wgl_service->drm && !d.consumer && !d.lost && !host_blocks);
         assert(!wgl_entered && !wgl_mapped && !fb_held && fb_enters==fb_leaves);
@@ -220,9 +258,10 @@ int main(int argc,char **argv)
         assert(active_claims()==baseline+1);
         uc_replay_platform_finish();
         printf("production %s %s: foreign/unsafe close refused; full client/DDX/transport and resident stop; larger modes admitted; lifetime baseline PASS\n",
-            entry==0?"batch recovery":entry==1?"quarantine recovery":"quarantined mode change",media?"XvMC":"Mesa");
+            entry==0?"batch recovery":entry==1?"quarantine recovery":entry==3?"failed certificate":
+            "quarantined mode change",media?"XvMC":"Mesa");
     }
-    assert(production_stops==6);
+    assert(production_stops==8);
     assert(!registry_quiesce(fb.handle,fb.generation,retired_idle));
     assert(!registry_release(fb.handle,fb.generation) && active_claims()==baseline);
     assert(!munmap(user_arena,USER_ARENA));user_arena=NULL;

@@ -87,6 +87,13 @@ int registry_claim(enum res_type type,uint32_t start,uint32_t end,const char *ow
     held=true; claims++; return 5;
 }
 const struct resource *registry_get(unsigned h) { assert(h==5); return &resource; }
+int uc_ddx_session_lookup(struct uc_engine *e,const char *name,uint32_t offset,uint32_t bytes,int *h,gen_t *g)
+{
+    assert(e==&uc_engine && e->session_away && e->retiring && e->quarantined && e->cpu_safe);
+    assert(!strcmp(name,"unichrome-3d") && resource.state==RS_ACTIVE && held &&
+        resource.start==e->fb->phys+offset && resource.end-resource.start==bytes);
+    *h=5;*g=resource.generation;return 0;
+}
 bool registry_valid(int h,gen_t generation)
 { return h==5 && held && generation==resource.generation && resource.state==RS_ACTIVE; }
 int registry_activate(int h,gen_t generation)
@@ -198,6 +205,7 @@ static void reset(void)
     stopping=probe_active=revalidation_pending=return_pending=false;
     admission_refused_generation=0; activation_sleeps=0; activating=false;   /* fx-glqual */
     layout_key.valid=false; raster_precision=false; memset(targets,0,sizeof(targets));
+    recovery_saved=recovery_excluded=false;
     probe_task=0; probe_finished=desktop_ready=false; desktop_generation=0; scheduled_generation=0;
     held=false; resource=(struct resource){0};
     claims=releases=quarantines=maps=revokes=begins=clears=pins=unpins=yields=sleeps=0;
@@ -249,6 +257,37 @@ static void frame(struct render3d_service *s,uint32_t generation,unsigned w,unsi
     /* The last hardware context returns the heap (f7-15 unreserve). */
     assert(!held && releases==released+1 && !mapping);
     (void)generation;
+}
+static void recovery_lifecycle(void)
+{
+    reset();boot();
+    struct render3d_service *s=malloc(sizeof(*s));assert(s);
+    assert(!uc3d_owner_attach(s,&host,42));
+    uint32_t context,color;
+    assert(!render3d_create_context(s,7,R3D_HARDWARE_REQUIRED,&context) && held);
+    assert(!render3d_create_resource(s,7,context,R3D_COLOR,16,16,NULL,0,&color));
+    struct render3d_resource *r=&s->contexts[0].resources[0];
+    uint32_t offset=r->offset;void *shadow=r->shadow;
+    gen_t original=claim_generation;
+    uc_engine_quarantine(&uc_engine,"render3d_fault");
+    assert(!render_recover(&uc_engine,0) && device->lost && s->recovery_pending && resource.state==RS_QUARANTINED);
+    assert(render_recover(&uc_engine,1)==-EACCES && resource.generation==original);
+    assert(!render_recover(&uc_engine,2) && s->quarantined && !s->admission && mapping);
+    assert(!render_recover(&uc_engine,0));
+    uc_engine.recovering=uc_engine.cpu_safe=true; /* supplied only by the common hardware certificate */
+    mapping_error=true;
+    assert(render_recover(&uc_engine,1)==-ENOMEM && !mapping && resource.generation!=original);
+    assert(!render_recover(&uc_engine,2) && resource.state==RS_QUARANTINED);
+    mapping_error=false;
+    assert(!render_recover(&uc_engine,0) && !render_recover(&uc_engine,1));
+    assert(!render_recover(&uc_engine,3));
+    uc_engine.recovering=uc_engine.quarantined=false;uc_engine.active=true;
+    assert(!device->lost && device->qualified && device->fullsize_qualified && device->perspective_qualified);
+    assert(!s->quarantined && s->admission && !s->recovery_pending && resource.state==RS_ACTIVE && mapping);
+    assert(r->offset==offset && r->shadow==shadow && s->contexts[0].handle==context && layout_key.valid && raster_precision);
+    assert(!render3d_destroy_context(s,7,context));
+    assert(!uc3d_owner_stop(&uc_engine));free(s);uc_finish();
+    puts("native VIA recovery: retained common clients/BOs, no pre-certificate takeover, fresh exact heap lease, map-failure quarantine and successful restoration PASS");
 }
 static void lifecycle(void)
 {
@@ -426,6 +465,23 @@ static void amendment_regressions(void)
     uc_finish();
     puts("PASS amendment: guard corruption during download retains quarantine/marker/claims; 1024x768->640x480->1024x768 admission; desktop presents during paced slow transfers; phase/recheck deadlines; seven busy probe entries retried");
 }
+static void test_parked_heap_retire(void)
+{
+    reset();device->engine=&uc_engine;uc_engine.render=device;
+    device->heap=(struct render3d_extent){uc_framebuffer.size+4096,4096};
+    device->lost=true;heap_claim=5;claim_generation=23;held=true;
+    resource=(struct resource){.type=RES_MMIO,.start=uc_framebuffer.phys+device->heap.first,
+        .end=uc_framebuffer.phys+device->heap.first+device->heap.bytes,.generation=123,.state=RS_ACTIVE};
+    uc_engine.session_away=uc_engine.quarantined=uc_engine.cpu_safe=true;
+    unsigned mapped=maps;
+    assert(render_session(&uc_engine,true)==-EBUSY);
+    uc_engine.retiring=true;
+    assert(!render_session(&uc_engine,true) && claim_generation==123 && !mapping && maps==mapped && device->lost);
+    uc_engine.retiring=false;
+    assert(!uc3d_owner_stop(&uc_engine) && heap_claim<0 && !held);
+    uc_finish();
+    puts("r1 finding 6: permanent parked heap adopts its fresh lease without a CPU alias or qualification, then ordinary lost-owner stop releases it PASS");
+}
 int main(void)
 {
     uc3d_precision_gate=true; /* fx-trust-hw: the cases test the oracle */
@@ -476,6 +532,7 @@ int main(void)
         uc_finish();
     }
     lifecycle();
+    recovery_lifecycle();
     slow_lease_size();
     amendment_regressions();
     /* fx-kmod K2 (KM10.5): UNICHROM.CKM's exit. While the heap is held (a claim or a mapping) it keeps
@@ -495,6 +552,7 @@ int main(void)
     uc_finish();
     puts("PASS UNICHROM.CKM exit: heap window and device record kept while held, given back once after the stop");
     puts("PASS VIA production owner: token and measured reservation gates, durable/retained markers, claim/map failures, clean budget restoration, quarantine retention, shared attachment, generation revocation and orderly stop");
+    test_parked_heap_retire();
     assert(takeovers==offers);   /* fx-q3exit round 2: every takeover offer consumed by the owner's exact claim */
     return 0;
 }

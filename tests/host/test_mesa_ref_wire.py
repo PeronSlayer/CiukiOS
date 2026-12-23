@@ -89,7 +89,9 @@ class RefWireTests(unittest.TestCase):
 
     def test_unichrome(self):
         self.build_and_run('unichrome', 'tests/host/mesa_unichrome_wgl_test.c',
-                           [ROOT / 'src/kernel/drivers/video/drm/drm.c', ROOT / 'src/kernel/drivers/video/unichrome/mesa_drm.c'],
+                           [ROOT / 'src/kernel/drivers/video/drm/drm.c', ROOT / 'src/kernel/drivers/video/unichrome/mesa_drm.c',
+                            ROOT / 'src/kernel/drivers/video/drm/shared_map.c', ROOT / 'tests/host/drm_shared_map_host.c',
+                            ROOT / 'tests/host/drm_shared_map_host_mem.c'],  # as test_mesa_unichrome_wgl since chromefin part 16
                            [ROOT / 'third_party/linux-dri1-drm/via', ROOT / 'third_party/libdrm-headers'])
 
     def test_rage128(self):

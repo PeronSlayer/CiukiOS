@@ -80,8 +80,8 @@ editions. They appear under Programs > Games with shortcuts labelled
 Sound, network and 3D hardware are optional. CiukiOS detects the hardware at
 every start and does not use devices it has no driver for. The per-ID support
 list gives the support tier of every device by function (`implemented`,
-`partial`, `fallback`, `absent`, `not-applicable`) and the evidence behind it;
-a device that is not in the list is reported as unknown.
+`partial`, `fallback`, `runtime`, `absent`, `not-applicable`) and the basis
+for it; a device that is not in the list is reported as unknown.
 
 ### Not supported
 
@@ -89,7 +89,7 @@ a device that is not in the list is reported as unknown.
 - Installing next to another operating system: Setup erases the whole disk you choose.
 - Booting the Setup ISO from a USB stick. The ISO is not a hybrid image; write the raw disk image to the stick instead.
 - A CD or DVD drive on a native SATA controller as the Setup drive.
-- Hardware 3D on cards whose support-list row says `absent` or `not-applicable`. OpenGL runs in software there, and Direct3D uses the software renderer.
+- Hardware 3D on cards whose support-list row says `absent` or `not-applicable`. OpenGL runs in software there. Direct3D has no device there, because CiukiOS has no software Direct3D renderer.
 - Windows 98 VxD network drivers (NDIS 3.1). Windows NDIS 5 miniport drivers are a separate path (see *Network*).
 - TLS in WinINet (NetSurf has its own TLS 1.2), and scheduled Web subscriptions in Internet Options.
 - Writing to NTFS volumes that are hibernated or need a check (see *Known limitations*).
@@ -101,13 +101,14 @@ landed between then and the release.
 
 ### Graphics and 3D
 
-The ports of the upstream graphics drivers were completed for the families
-below. At every boot the driver for the detected card brings the card up and
-runs its start-up work. If that succeeds, OpenGL uses the card; if it fails,
+The ports of the upstream graphics drivers landed for the families below;
+the support list marks most of them `partial`. At every boot the driver for
+the detected card brings the card up and runs its start-up work. If that
+succeeds, OpenGL uses the card; if it fails,
 hangs or faults, CiukiOS turns that path off for the rest of the boot and
 renders OpenGL in software. Cards without a hardware path always use software
 OpenGL. Most of these paths are tested against host models of the chips; the
-per-ID support list gives the tier and the evidence for every card.
+per-ID support list gives each card's support tier and the basis for it.
 
 | Family | Ported drivers |
 | --- | --- |
@@ -124,12 +125,12 @@ per-ID support list gives the tier and the evidence for every card.
 | VIA UniChrome, UniChrome Pro | Mesa 7.11.2 unichrome, Linux 6.1.100 via, OpenChrome 0.6.0 |
 | VIA Chrome9 HD (VX900, PCI 1106:7122) | A community Linux and Mesa 26.2.2 Gallium driver, back-ported onto Mesa 21.3.9; added on 23 December and not yet in the support list |
 
-NVIDIA cards also gain vblank-paced page flips, standby and resume, and the
+NVIDIA cards also gain vblank-paced buffer swaps, standby and resume, and the
 shared-memory rule of the nForce integrated chips; Radeon cards gain power
-management. Savage texture uploads wait only for the frames that read the
-texture instead of draining the whole engine. If a graphics driver is
-missing, refuses the card or fails, the desktop starts on VESA with software
-rendering; a failed driver is remembered, and Safe mode says so.
+management. Savage texture uploads into a texture still in use are ordered on
+the card after the frames that read it, instead of draining the whole engine.
+If a graphics driver is missing, refuses the card or fails, the desktop starts
+on VESA with software rendering; a failed driver is remembered, and Safe mode says so.
 
 ### Direct3D
 
@@ -139,11 +140,12 @@ sees the capabilities of the OpenGL driver that is running. New since
 14 December:
 
 - vertex shaders (vs_1_1) on the Matrox G400 and the ATI Radeon R200;
-- Alt+Tab and display mode changes for Direct3D programs on every family with a 3D driver;
+- Alt+Tab and display mode changes for Direct3D programs on the classic Mesa families; a present refused during the switch still ends the program on Intel i830–i865 and stops its rendering on NVIDIA NV04–NV2x;
 - one OpenGL capability probe per program and display change.
 
-On cards without a hardware OpenGL driver, Direct3D uses the software
-renderer.
+On cards without a hardware OpenGL driver, Direct3D has no device: CiukiOS
+has no software Direct3D renderer, so a program uses its own software mode if
+it has one, or stops with its own message.
 
 ### Windows programs
 
@@ -195,7 +197,8 @@ are included with CiukiOS.
 - **NTFS.** When Windows left a volume with a journal (`$LogFile`) that needs
   replay, CiukiOS replays it before mounting the volume for writing, with
   code ported from Linux 6.12 ntfs3; if the replay fails, the volume stays
-  read-only. Junctions and symbolic links are followed as Windows follows
+  read-only, or is not mounted when its folders cannot be read without the
+  replay. Junctions and symbolic links are followed as Windows follows
   them, and delete, rename and volume labels work on NTFS volumes.
 - **FAT.** Short names are generated as Windows 98 generates them, also when
   a file replaces another; a name that is already upper-case 8.3 gets no long
@@ -219,8 +222,8 @@ are included with CiukiOS.
   downloads in the background and asks before installing. Computers without
   a connection install the same signed `.cup` packages from the Updates page
   of ciukios.com with Install from File. A feed older than the one already
-  seen is refused. Updates change system files only, never your files,
-  settings or registry; some need a restart.
+  seen is refused. Updates change system files only; your documents,
+  profiles, registry and settings folders are excluded. Some need a restart.
 - **Collect logs for CiukiOS** sends `CIUKILOG.ZIP` to ciukios.com over
   verified HTTPS when the send box is checked (the default) and the computer
   is online. The file is saved in every case.
@@ -264,7 +267,7 @@ When an application cancels or times out a storage request on a USB drive, the r
 
 ### OpenGL and graphics
 
-Graphics drivers load as one kernel module per family for the hardware found at boot, and Device Manager offers Disable per device, as Windows 98 does. Hardware OpenGL comes from ported Mesa and Linux drivers: the families listed in *What is new since 14 December*, plus ATI Rage Pro and Rage 128, Matrox G200 and G400–G550, SiS 300 and VMware SVGA (on a host with SVGA3D). Every other card, and every card whose driver fails its start-up work, renders OpenGL in software. Native SDK OpenGL and Win32 OpenGL share the same engine.
+Graphics drivers load as one kernel module per family for the hardware found at boot, and Device Manager offers Disable per device, as Windows 98 does. Hardware OpenGL comes from ported Mesa and Linux drivers: the families listed in *What is new since 14 December*, plus ATI Rage Pro and Rage 128, Matrox G200 and G400–G550, Intel i740, SiS 300 and SiS 315/330, and VMware SVGA (on a host with SVGA3D). Every other card, and every card whose driver fails its start-up work, renders OpenGL in software. Native SDK OpenGL and Win32 OpenGL share the same engine.
 
 Software rendering uses SSE and MMX span routines on CPUs that have them, with a scalar fallback that produces the same images. CPU SIMD support says nothing about the graphics card: the first-boot hardware acceleration message reports the display driver's state for that boot, and OpenGL uses the hardware path admitted for the current card and mode or falls back to software. BIOS VBE mode setting and palette and state restoration cover full-screen transitions. Matrox cards cannot accelerate every texture and mipmap state.
 
@@ -286,7 +289,7 @@ DOS virtual-8086 extensions are on by default on CPUs that report VME. For a pro
 
 Administrators can use Disk Management to create FAT32 data partitions in unallocated space, format or delete eligible data partitions, and resize or move FAT16 and FAT32 partitions within the limits it shows; C: keeps its starting sector and is resized at the next boot. It protects system and active partitions from deletion, refuses to format system, active or mounted volumes, and honors the 28-bit LBA limit. Terminal `FDISK` follows the same rules, and `FORMAT d:` formats an eligible unmounted fixed FAT data partition. Back up your data before changing partitions.
 
-The Base edition includes the shareware or demo distributions of DOOM, Quake, Wolfenstein 3-D, Warcraft II and Duke Nukem 3D. The Games edition adds all twenty DOS catalogue installations with their original sound settings, Games menu entries and Add/Remove Programs entries; their licence and distribution terms come with its image and notices archive. Sound setup uses the VM's BLASTER configuration, `A220 I5 D1 H5 T6` (see *Upgrading: DOS Sound Blaster on IRQ 5*).
+The Base edition includes the shareware or demo distributions of DOOM, Quake, Wolfenstein 3D, Warcraft II and Duke Nukem 3D. The Games edition adds all twenty DOS catalogue installations with their original sound settings, Games menu entries and Add/Remove Programs entries; their licence and distribution terms come with its image and notices archive. Sound setup uses the VM's BLASTER configuration, `A220 I5 D1 H5 T6` (see *Upgrading: DOS Sound Blaster on IRQ 5*).
 
 The desktop includes Files, Control Panel, WordPad, Paint, Music, Classic Games, Clock, Task Manager, CiukIDE and System Information. Tango is the official icon family and the approved Ciuki portrait is the system identity. **Commercial game data is not included.**
 
@@ -350,10 +353,19 @@ The ready image uses the CiukiUser account described above. One image serves des
 
 ### Virtual machines
 
-- **QEMU:** extract `ciukios-1.0.0-beta.1-vm-qemu.zip` and run `run-qemu.sh` or `run-qemu.cmd`. Install QEMU separately. The launchers prefer host acceleration and retry with TCG when needed; Apple Silicon uses x86 TCG.
-- **VirtualBox:** install VirtualBox, extract `ciukios-1.0.0-beta.1-vm-virtualbox.zip`, run `create-vm.sh` or `create-vm.cmd`, then start the CiukiOS VM in VirtualBox Manager. The package uses a VDI, BIOS, IDE PIIX4, ICH AC97, PCnet-FAST III, VBoxVGA, 512 MB and one CPU. Do not turn on 3D acceleration or EFI.
-- **VMware:** extract `ciukios-1.0.0-beta.1-vm-vmware.zip`, open `ciukios.vmx` in VMware and power on the VM. It uses an IDE VMDK, ES1371 sound, E1000 NAT and VMware SVGA.
-- **OVA:** as an alternative, use VirtualBox File > Import Appliance to import `ciukios-1.0.0-beta.1-vm-appliance.ova`. Check the imported configuration (BIOS, IDE, supported audio and video, NAT, 512 MB, one CPU): importers can map device hints differently.
+Each ZIP VM package holds the installed Base disk and selects the devices of the
+virtual machines used for the CD qualification: BIOS, one CPU, 512 MB, IDE
+disk with an optical drive on the secondary master, PS/2 input, NAT
+networking, sound and a local-time clock.
+
+- **QEMU:** extract `ciukios-1.0.0-beta.1-vm-qemu.zip` and run `run-qemu.sh` or `run-qemu.cmd`. Install QEMU separately. The launchers prefer host acceleration and retry with TCG when needed; Apple Silicon uses x86 TCG. The launcher selects the i440FX machine with PIIX3 IDE, a Pentium III CPU, standard VGA (VESA), ICH AC97 and an E1000 (82540EM) on user-mode NAT.
+- **VirtualBox:** install VirtualBox 7.1 or later, extract `ciukios-1.0.0-beta.1-vm-virtualbox.zip`, run `create-vm.sh` or `create-vm.cmd`, then start the CiukiOS VM in VirtualBox Manager. The script selects BIOS, PIIX3 with the I/O APIC off, IDE PIIX4 with the VDI and an empty optical drive, VMSVGA with 32 MB and 3D acceleration, ICH AC97 with the STAC9700 codec, Intel PRO/1000 MT Desktop (82540EM) on NAT, PS/2 input and COM1 to `serial.log`, with 512 MB and one CPU. Do not turn on EFI.
+- **VMware:** extract `ciukios-1.0.0-beta.1-vm-vmware.zip`, open `ciukios.vmx` in VMware and power on the VM. It selects virtual hardware 10 with the 440BX layout, BIOS, an IDE VMDK with a disconnected optical drive, ES1371 sound, E1000 NAT, VMware SVGA with 32 MB and 3D, PS/2 input and COM1 to `serial.log`.
+- **OVA:** `ciukios-1.0.0-beta.1-vm-appliance.ova` is an alternative import route with generic hardware (one CPU, 512 MB, PIIX4 IDE disk and CD, E1000, sound card, display). VirtualBox's File > Import Appliance creates it with VBoxVGA (4 MB), the Intel PRO/1000 MT Server (82545EM), AC97 with audio output off and no optical drive or serial port: before starting it, select VMSVGA with 32 MB and 3D acceleration, the Intel PRO/1000 MT Desktop (82540EM) and Enable Audio Output, or use the VirtualBox ZIP instead. In VMware, the OVA cannot set the display memory, 3D, layout, serial file or boot order that `ciukios.vmx` sets.
+
+The VirtualBox and VMware packages write the VM's serial port (COM1) to
+`serial.log` in their folder; attach that file to a report when the VM fails
+before the desktop.
 
 To try Setup in a virtual machine, attach the Setup ISO as its IDE CD-ROM and give Setup a separate blank virtual disk of 4 GB.
 
@@ -394,10 +406,10 @@ before you burn the CD or write an image.
 This beta is for testers: when something goes wrong on your computer, send
 its logs. One action collects everything needed in one file.
 
-1. Open **Start > Programs > Accessories > System Tools > Collect logs for
-   CiukiOS**. The same window opens from Hardware Report, from the **Help**
-   menu of CiukiOS Help, and from the **Collect logs...** button of a program
-   error or of a failed shut down.
+1. Open **Start > Programs > Accessories > System Tools > Hardware Report**
+   and click **Collect logs for CiukiOS...**. The same window opens from the
+   **Help** menu of CiukiOS Help, and from the **Collect logs...** button of a
+   program error or of a failed shut down.
 2. Read the summary, write a short description if you like, choose where to
    save (a USB stick, a floppy disk, another disk or a mapped network drive,
    or Documents) and click **Save**. The window shows the expected size and
@@ -478,8 +490,10 @@ for CiukiOS includes it.
   current websites do not display well.
 - **NTFS.** A volume marked dirty, which Windows would check at boot, stays
   read-only because CiukiOS has no NTFS check tool; so does a volume whose
-  journal replay fails.
-  Hibernated volumes, and volumes Windows left with fast startup, are
+  journal replay fails, unless its folders cannot be read without the replay,
+  in which case it is not mounted. A volume CiukiOS was writing to when the
+  computer stopped stays marked dirty, and read-only in CiukiOS, until Windows
+  checks it. Hibernated volumes, and volumes Windows left with fast startup, are
   neither replayed nor written. Links to UNC paths are not followed, and
   junctions by volume GUID fail for GPT or removable targets. The USN journal
   and quotas are not maintained. Back up an NTFS volume before you write to it
@@ -494,8 +508,8 @@ for CiukiOS includes it.
   not complete; run Setup again from the CD. With two network adapters, a
   manual address can be saved to an adapter that failed.
 - **Virtual machines.** The VM disks are converted from the Base disk and
-  compared with it sector by sector. The Windows and macOS launchers and the
-  VirtualBox and VMware runtimes are not qualified.
+  compared with it sector by sector. Include the hypervisor, its version and
+  the VM settings in a report.
 
 ## Licences and corresponding source
 

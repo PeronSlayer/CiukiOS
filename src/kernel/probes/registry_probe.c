@@ -216,6 +216,7 @@ static struct irq_elapsed fixture_elapsed(struct irq_stamp start)
 #define registry_quarantine fixture_registry_quarantine
 #define registry_offer_takeover fixture_registry_offer_takeover
 #define registry_quiesce fixture_registry_quiesce
+#define registry_quiesce_cancel fixture_registry_quiesce_cancel   /* fx-chromerec Part 4 export */
 #define release_failure fixture_release_failure
 #define quiesce_failure fixture_quiesce_failure
 #define registry_check_leaks fixture_registry_check_leaks
@@ -227,6 +228,7 @@ static struct irq_elapsed fixture_elapsed(struct irq_stamp start)
 #define registry_count fixture_registry_count
 #define registry_get fixture_registry_get
 #define registry_port_free fixture_registry_port_free   /* fx-e500vid round 2 export */
+#define registry_range_free fixture_registry_range_free   /* fx-chromerec Part 9 export */
 #define pci_count fixture_pci_count
 #define pci_get fixture_pci_get
 #define pci_inventory_complete fixture_pci_inventory_complete
@@ -363,6 +365,7 @@ int registry_fixture_buffers_reserve(void) { return fixture_buffers_reserve(); }
 #undef registry_quarantine
 #undef registry_offer_takeover
 #undef registry_quiesce
+#undef registry_quiesce_cancel
 #undef release_failure
 #undef quiesce_failure
 #undef registry_check_leaks
@@ -374,6 +377,7 @@ int registry_fixture_buffers_reserve(void) { return fixture_buffers_reserve(); }
 #undef registry_count
 #undef registry_get
 #undef registry_port_free
+#undef registry_range_free
 #undef pci_count
 #undef pci_get
 #undef pci_inventory_complete
