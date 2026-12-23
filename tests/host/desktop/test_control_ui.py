@@ -40,6 +40,13 @@ POINTPRINT = runpy.run_path(str(ROOT / 'tests/host/pointprint_sources.py'))['POI
 # fx-u13integ2 lead notes / c28a97835: 78 pre-existing stale pins now include
 # the wizard command rows/disabled Back, CiukiOS wording and fitting captions.
 # These are pixel-identical to the lead's pre-integration-fix renderings.
+# fx-hostred2 (2026-12-23): 64 control_l10n frames re-pinned, all the Device Manager page (control-devices*, and the
+# system/drivers/performance tab1 and multimedia action222 frames that open it), every scheme and language. First
+# changed by the wt/ndisfin merge 75e33e1ad (its parent f8027fe9e reproduces the old pins): fx-ndis round 32
+# (c5ba58a3d) "View devices by type/connection" radios above a shorter scrolling tree, round 9 continuations
+# (30ec44b79) "Remove package..." and "Driver files..."; designed in docs/design/ndis-driver-pack-install.md and
+# docs/design/ndis-pack-inventory.md. Before/after
+# viewed in both languages and schemes: no clipped label, overlap or missing control; zero model findings.
 FIXTURES = ('control_l10n', 'control_dialogs_l10n', 'printers_review')
 
 

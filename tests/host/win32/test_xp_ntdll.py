@@ -8,6 +8,7 @@ from pathlib import Path
 
 from scripts.win32.builtins import build_ntdll
 from scripts.win32.census import PE
+from scripts.win32 import symtab
 
 
 class XpNtdll(unittest.TestCase):
@@ -52,9 +53,29 @@ class XpNtdll(unittest.TestCase):
         self.assertEqual((base, count, named), (1, 1361, len(self.exports)))
         self.assertEqual(pe.words(table, 1), (0,))
         self.assertEqual((pe.sa, pe.fa), (4096, 512))
+        # fx-hostred2: since fx-hlfps (6bda55e9d) build_ntdll appends the
+        # profiler's function table (scripts/win32/symtab.py, read by the
+        # kernel's src/kernel/proc/win32/csym.h) as a fifth, last section:
+        # read-only initialized data (IMAGE_SCN_CNT_INITIALIZED_DATA |
+        # IMAGE_SCN_MEM_READ), placed after .reloc so nothing else moves.
         self.assertEqual([(s['name'], s['flags']) for s in pe.sections],
                          [('.text', 0x60000020), ('.data', 0xc0000040),
-                          ('.rsrc', 0x40000040), ('.reloc', 0x42000040)])
+                          ('.rsrc', 0x40000040), ('.reloc', 0x42000040),
+                          ('.csym', 0x40000040)])
+        reloc, csym = pe.sections[-2:]
+        self.assertEqual(csym['rva'], -(-(reloc['rva'] + reloc['span']) // 4096) * 4096)
+        self.assertEqual(pe.size, -(-(csym['rva'] + csym['virtual_size']) // 4096) * 4096)
+        self.assertEqual(csym['raw_size'] % 512, 0)
+        self.assertGreaterEqual(csym['raw_size'], csym['virtual_size'])
+        magic, version, count, names = struct.unpack('<4sIII', pe.read(csym['rva'], 16))
+        self.assertEqual((magic, version, names), (b'CSYM', 1, 16 + 8 * count))
+        self.assertTrue(0 < count <= 32768)
+        rvas = pe.words(csym['rva'] + 16, 2 * count)[0::2]
+        self.assertEqual(list(rvas), sorted(set(rvas)))
+        text = pe.sections[0]
+        self.assertTrue(all(0 <= rva - text['rva'] < text['span'] for rva in rvas))
+        self.assertEqual(symtab.lookup(pe.data, self.exports['KiFastSystemCall'][1]),
+                         ('KiFastSystemCall', 0))
         self.assertEqual(pe.dirs[0][0] % 4096, 0)
         self.assertEqual(list(self.exports), sorted(self.exports))
         self.assertEqual(len(self.exports), len(pe.exports()))

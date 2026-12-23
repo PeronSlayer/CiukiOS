@@ -133,6 +133,12 @@ static int raw_protect(const char *path) {
     CHECK(host.services.protect(&host, m->pe.image + 4096, m->pe.size - 4096, W32_PROT_READ | W32_PROT_EXEC));
     CHECK(m->pe.image[4096] == 0x5a);
     w32_kernel_model_check_raw_image(m->pe.base, m->pe.size, 1);
+    /* fx-hostred2: NOACCESS clears, and RX restores, the Present bit of every
+     * section entry: the same walk, with real PTE changes to slice. */
+    CHECK(host.services.protect(&host, m->pe.image + 4096, m->pe.size - 4096, 0));
+    CHECK(host.services.protect(&host, m->pe.image + 4096, m->pe.size - 4096, W32_PROT_READ | W32_PROT_EXEC));
+    CHECK(m->pe.image[4096] == 0x5a);
+    w32_kernel_model_check_raw_image(m->pe.base, m->pe.size, 2);
     w32_ldr_shutdown(&loader);
     puts("PASS fully raw image permissions COW isolation and bounded PTE work");
     return 0;

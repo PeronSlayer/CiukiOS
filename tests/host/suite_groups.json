@@ -144,6 +144,46 @@
     "hlmenu6-user-b": 521,
     "hlmenu6-user-c": 569
    }
+  },
+  "tests.host.win32.test_kernel_loader": {
+   "groups": {
+    "kernel-loader-core": [
+     "KernelLoaderTests.test_builtin_image_payload_rules_without_image_build",
+     "KernelLoaderTests.test_commit_refusal_is_not_enough_memory",
+     "KernelLoaderTests.test_core_observer_result_pages_are_free_after_actual_imports",
+     "KernelLoaderTests.test_corpus_through_image_cache",
+     "KernelLoaderTests.test_dialogs_fixture_startup_on_kernel_model",
+     "KernelLoaderTests.test_entire_corpus_on_kernel_personality_model",
+     "KernelLoaderTests.test_fixed_address_virtualalloc_on_kernel_model",
+     "KernelLoaderTests.test_fully_raw_image_protection_bounds_pte_work",
+     "KernelLoaderTests.test_kernel32_non_ascii_module_paths",
+     "KernelLoaderTests.test_kernel32_wrappers_on_kernel_model",
+     "KernelLoaderTests.test_module_headers_through_kernel_mapping",
+     "KernelLoaderTests.test_play_demand_actual_loader_named_ordinal_missing_and_deduplicated",
+     "KernelLoaderTests.test_play_demand_overflow_is_explicit_and_storage_is_released",
+     "KernelLoaderTests.test_play_stub_overflow_and_unrepresentable_symbols_cannot_hide_demand",
+     "KernelLoaderTests.test_runtime_services_on_kernel_model",
+     "KernelLoaderTests.test_stub_records_have_process_budget_and_keep_fatal_load_diagnostics"
+    ],
+    "kernel-loader-imports": [
+     "KernelLoaderTests.test_gl_result_page_is_free_after_actual_imports",
+     "KernelLoaderTests.test_shipped_programs_and_builtins_import_closure",
+     "KernelLoaderTests.test_upper_and_kernel32_result_pages_are_free_after_actual_imports",
+     "KernelLoaderTests.test_upper_directsetup_store_measurements"
+    ],
+    "kernel-loader-processes": [
+     "KernelLoaderTests.test_kernel32_create_process_transaction",
+     "KernelLoaderTests.test_kernel32_search_and_spawn_exit_races",
+     "KernelLoaderTests.test_production_builtin_store_through_kernel_loader",
+     "KernelLoaderTests.test_restart_fixture_startup_and_result_page_on_kernel_model",
+     "KernelLoaderTests.test_win16_host_starts_on_kernel_spawn_and_takes_is5_fallback"
+    ]
+   },
+   "measured_seconds": {
+    "kernel-loader-core": 196,
+    "kernel-loader-imports": 273,
+    "kernel-loader-processes": 442
+   }
   }
  }
 }

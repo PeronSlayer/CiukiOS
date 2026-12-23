@@ -117,7 +117,9 @@ void kmutex_lock(struct kmutex *m){thread_context();CHECK(!m->owner);m->owner=g_
 void kmutex_unlock(struct kmutex *m){thread_context();CHECK(m->owner==g_current);m->owner=0;CHECK(fixture_kmutexes);fixture_kmutexes--;}
 int file_clock_now(uint32_t clock,const struct process *p,struct ciuki_timespec *out){(void)clock;(void)p;*out=(struct ciuki_timespec){.tv_sec=1700000000+(int64_t)(g_ticks/1000),.tv_nsec=(int32_t)(g_ticks%1000)*1000000};return 0;}
 static int32_t promises[MM_OWNERS][2], mapping_count, shared_mapping_count;
-/* set_pte reports every update here, including unchanged Present bits. */
+/* set_pte reports every published entry here, including unchanged Present
+ * bits; since fx-hlperf4 (e251197f8) an entry whose bits do not change is not
+ * published and not reported (fx-hostred2). */
 #ifdef W32_KERNEL_BRIDGE
 static unsigned pte_updates;
 #endif

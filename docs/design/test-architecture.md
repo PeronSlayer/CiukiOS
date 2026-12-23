@@ -716,6 +716,18 @@ subsets and `check` requires them to be disjoint and to equal
 | `hlmenu6-user-a` | `test_user`, `test_round2_user`, `test_round3_user`, `test_round4_user` | 546 |
 | `hlmenu6-user-b` | `test_round5_user` | 521 |
 | `hlmenu6-user-c` | `test_round6_user`, `test_round7_user`, `test_round8_user`, `test_round9_user`, `test_round11_user` | 569 |
+| `kernel-loader-core` | the 16 corpus, mapping, demand, protection and kernel32-wrapper tests of `tests.host.win32.test_kernel_loader`, including `test_core_observer_result_pages_are_free_after_actual_imports` (160 s) and the dialogs startup (82 s) | 196 |
+| `kernel-loader-imports` | `test_gl_result_page_is_free_after_actual_imports`, `test_shipped_programs_and_builtins_import_closure`, `test_upper_and_kernel32_result_pages_are_free_after_actual_imports`, `test_upper_directsetup_store_measurements` (157 s) | 273 |
+| `kernel-loader-processes` | `test_kernel32_create_process_transaction`, `test_kernel32_search_and_spawn_exit_races`, `test_production_builtin_store_through_kernel_loader`, `test_restart_fixture_startup_and_result_page_on_kernel_model`, `test_win16_host_starts_on_kernel_spawn_and_takes_is5_fallback` (81 to 88 s each) | 442 |
+
+fx-hostred2 (2026-12-23) added `tests.host.win32.test_kernel_loader` (25 tests):
+measured in two batches at idle priority it took 1031 s, over the bound, because
+ten tests each build the builtin DLL store (about 80 s per build). Its groups were
+measured with `suite_groups.py run` in the `wt/hostred2` worktree; there
+`test_builtin_image_payload_rules_without_image_build` (core) and
+`test_gl_result_page_is_free_after_actual_imports` (imports) skip without the
+cached upper build, so those two groups were placed with the most headroom.
+`scripts/test/host_kernel_tests.sh` runs the module as its groups.
 
 The longest group is 569 s, about 37 % below the bound, which leaves room for a
 loaded host; group times are recorded in `measured_seconds` of the manifest and
