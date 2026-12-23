@@ -93,8 +93,19 @@ def build(out=OUT):
     record, program, data = out / 'build.json', out / 'makensis', out / 'data/nsis-3.11'
     if record.is_file() and program.is_file():
         old = json.loads(record.read_text())
-        if old['inputs'] == key and old['makensis_sha256'] == sha(program) and data.is_dir() and \
-                data_manifest(data) == old['data_manifest']:
+        if old['inputs'] == key and old['makensis_sha256'] == sha(program):
+            # As build_nsis.py: a tool directory copied from another tree keeps
+            # the old absolute NSISDIR, which the fixtures pass to makensis.
+            try:
+                valid = (old.get('data') == str(data) and bool(old.get('data_manifest')) and
+                         data_manifest(data) == old['data_manifest'])
+            except (OSError, ValueError):
+                valid = False
+            if not valid:
+                data = extract_data(files['binary'], out / 'data')
+                old['data_manifest'] = data_manifest(data)
+                old['data'] = str(data)
+                record.write_text(json.dumps(old, indent=2) + '\n')
             return program
     for name in ('scons', 'src'):
         if (out / name).exists():
