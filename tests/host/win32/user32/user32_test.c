@@ -9248,6 +9248,108 @@ static void test_raw_association_dde(void) {
   CHECK(fm2_raw_executes==6 && fm2_raw_closes==2);
   puts("PASS FM-25 raw DDE: original WNDPROC INITIATE/EXECUTE/ACK/TERMINATE, copied cross-process payloads, server-local ANSI/Unicode HGLOBAL, refusal and timeout cleanup");
 }
+/* fx-w32user (win16beta review r1 F7): DDE lParam pairs. Wine 10.0
+ * dlls/user32/dde_misc.c packs only ACK/ADVISE/DATA/POKE (a GMEM_DDESHARE
+ * block whose every access the global heap serializes), EXECUTE as its
+ * HGLOBAL and every other message as two words; ReuseDDElParam keeps a pair
+ * reused for a pair message. A freed pair fails to unpack (Wine: GlobalLock
+ * of a freed block) and its lParam never names a later pair. Then four real
+ * host threads, each with its own USER thread id, pack, unpack, hand pairs
+ * to the next thread as a posted message's receiver would (it unpacks and
+ * frees) and check every value they read. */
+extern LPARAM W32API ReuseDDElParam(LPARAM,UINT,UINT,uintptr_t,uintptr_t);
+#define DDEP_THREADS 4u
+#define DDEP_ROUNDS 20000u
+static _Thread_local DWORD ddep_host_tid;
+static DWORD ddep_tid(void) { return ddep_host_tid ? ddep_host_tid : ui_kernel_tid(); }
+static void ddep_pause(DWORD n) { (void)n; sched_yield(); }
+static LPARAM ddep_box[DDEP_THREADS];      /* thread k's outbox, read by thread k+1; 0: empty */
+/* Per thread: [0] a live pair unpacked wrong or not at all, [1] a freed ACK
+ * pair unpacked (read as two atoms), [2] a freed ADVISE/DATA/POKE pair
+ * unpacked (its lParam names a later pair: ABA), [3] a failed unpack left its
+ * outputs. */
+#define DDEP_KINDS 4u
+static unsigned ddep_bad[DDEP_THREADS][DDEP_KINDS],ddep_handed[DDEP_THREADS];
+static void ddep_freed(UINT m,LPARAM lp,unsigned bad[DDEP_KINDS]) {
+  uintptr_t lo=1,hi=1;
+  if(UnpackDDElParam(m,lp,&lo,&hi))bad[m==0x3e4u?1:2]++;
+  else if(lo || hi)bad[3]++;   /* Wine: both outputs 0 */
+}
+static void ddep_take(LPARAM lp,unsigned sender,unsigned bad[DDEP_KINDS]) {
+  uintptr_t lo=1,hi=1;
+  if(!UnpackDDElParam(0x3e5u,lp,&lo,&hi) || lo>>24!=sender || hi!=(~lo&0xffffffffu)){bad[0]++;return;}
+  CHECK(FreeDDElParam(0x3e5u,lp));ddep_freed(0x3e5u,lp,bad);
+}
+static void *ddep_worker(void *arg) {
+  unsigned k=(unsigned)(uintptr_t)arg,from=(k+DDEP_THREADS-1)%DDEP_THREADS,bad[DDEP_KINDS]={0,0,0,0},handed=0;
+  static const UINT kinds[4]={0x3e2u,0x3e4u,0x3e5u,0x3e7u};
+  ddep_host_tid=0x7fff0100u+k;
+  for(unsigned i=0;i<DDEP_ROUNDS;i++) {
+    UINT m=kinds[i&3];uintptr_t value=((uintptr_t)k<<24)|i,lo=0,hi=0;
+    LPARAM lp=PackDDElParam(m,value,~value&0xffffffffu);
+    if(!lp || !UnpackDDElParam(m,lp,&lo,&hi) || lo!=value || hi!=(~value&0xffffffffu)){bad[0]++;if(lp)FreeDDElParam(m,lp);continue;}
+    LPARAM empty=0;
+    if((i&1) && __atomic_compare_exchange_n(&ddep_box[k],&empty,lp,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))handed++;
+    else {CHECK(FreeDDElParam(m,lp));ddep_freed(m,lp,bad);}
+    LPARAM got=__atomic_exchange_n(&ddep_box[from],0,__ATOMIC_ACQ_REL);
+    if(got)ddep_take(got,from,bad);
+  }
+  for(unsigned j=0;j<DDEP_KINDS;j++)ddep_bad[k][j]=bad[j];
+  ddep_handed[k]=handed;
+  return 0;
+}
+static void test_dde_pairs(void) {
+  /* Four threads with their own USER thread ids, first. */
+  DWORD (*saved_tid)(void)=u32_backend.tid;void (*saved_pause)(DWORD)=u32_backend.pause;
+  u32_backend.tid=ddep_tid;u32_backend.pause=ddep_pause;
+  pthread_t threads[DDEP_THREADS];
+  for(unsigned k=0;k<DDEP_THREADS;k++){ddep_box[k]=0;CHECK(!pthread_create(&threads[k],0,ddep_worker,(void *)(uintptr_t)k));}
+  for(unsigned k=0;k<DDEP_THREADS;k++)CHECK(!pthread_join(threads[k],0));
+  u32_backend.tid=saved_tid;u32_backend.pause=saved_pause;
+  unsigned bad[DDEP_KINDS]={0,0,0,0},handed=0;
+  for(unsigned k=0;k<DDEP_THREADS;k++) {
+    for(unsigned j=0;j<DDEP_KINDS;j++)bad[j]+=ddep_bad[k][j];
+    handed+=ddep_handed[k];
+    if(ddep_box[k]){ddep_take(ddep_box[k],k,bad);ddep_box[k]=0;}
+  }
+  printf("TRACE fx-w32user DDE pairs threads=%u rounds=%u handed=%u live_wrong=%u freed_ack_unpacked=%u freed_pair_unpacked=%u outputs_left=%u\n",
+         DDEP_THREADS,DDEP_ROUNDS,handed,bad[0],bad[1],bad[2],bad[3]);
+  CHECK(!bad[0] && !bad[1] && !bad[2] && !bad[3] && handed);
+  uintptr_t lo=0,hi=0;
+  /* Packing per message (Wine PackDDElParam/UnpackDDElParam). */
+  CHECK(PackDDElParam(0x3e8u,5,0x1234)==0x1234 && UnpackDDElParam(0x3e8u,0x1234,&lo,&hi) && !lo && hi==0x1234);
+  static const UINT words[]={0x3e0u,0x3e1u,0x3e3u,0x3e6u};
+  for(unsigned i=0;i<sizeof(words)/sizeof(words[0]);i++) {
+    LPARAM lp=PackDDElParam(words[i],1,0xc123);lo=hi=0;
+    CHECK(lp==(LPARAM)0xc1230001u && UnpackDDElParam(words[i],(LPARAM)0xc1230001u,&lo,&hi) && lo==1 && hi==0xc123);
+    CHECK(FreeDDElParam(words[i],lp) && UnpackDDElParam(words[i],lp,&lo,&hi) && lo==1 && hi==0xc123);
+  }
+  CHECK(!PackDDElParam(0x3e3u,0,0));   /* UNADVISE (0,0): every link of the conversation */
+  /* The ACK answering WM_DDE_INITIATE carries two atoms, never packed. */
+  CHECK(UnpackDDElParam(0x3e4u,(LPARAM)0xc002c001u,&lo,&hi) && lo==0xc001 && hi==0xc002);
+  /* A pair: full-width values, optional outputs, reuse in place. */
+  LPARAM pair=PackDDElParam(0x3e5u,0x89abcdefu,0x40000000u);
+  CHECK(pair && UnpackDDElParam(0x3e5u,pair,&lo,&hi) && lo==0x89abcdefu && hi==0x40000000u && UnpackDDElParam(0x3e5u,pair,0,0));
+  CHECK(ReuseDDElParam(pair,0x3e5u,0x3e4u,0x8000u,0xc777u)==pair && UnpackDDElParam(0x3e4u,pair,&lo,&hi) && lo==0x8000u && hi==0xc777u);
+  CHECK(ReuseDDElParam(pair,0x3e4u,0x3e8u,0,0x5555u)==0x5555);
+  lo=hi=1;CHECK(!UnpackDDElParam(0x3e4u,pair,&lo,&hi) && !lo && !hi && GetLastError()==87);
+  /* A freed ACK pair fails as Wine's GlobalLock of a freed block does; its
+   * words are no atoms to read. */
+  LPARAM ack=PackDDElParam(0x3e4u,0x8000u,0xc010u);CHECK(ack && FreeDDElParam(0x3e4u,ack));
+  lo=hi=1;CHECK(!UnpackDDElParam(0x3e4u,ack,&lo,&hi) && !lo && !hi);
+  /* No ABA: the slot of a freed pair is reused, its lParam never again. */
+  LPARAM stale=PackDDElParam(0x3e5u,1,2);CHECK(stale && FreeDDElParam(0x3e5u,stale));
+  for(unsigned i=0;i<4096;i++) {
+    LPARAM lp=PackDDElParam(0x3e5u,i,i);CHECK(lp && lp!=stale);
+    CHECK(!UnpackDDElParam(0x3e5u,stale,&lo,&hi));CHECK(FreeDDElParam(0x3e5u,lp));
+  }
+  /* Every slot came back: 64 pairs fit, the 65th fails with error 8. */
+  LPARAM all[64];
+  for(unsigned i=0;i<64;i++){all[i]=PackDDElParam(0x3e7u,i,i);CHECK(all[i]);}
+  CHECK(!PackDDElParam(0x3e7u,64,64) && GetLastError()==8);
+  for(unsigned i=0;i<64;i++)CHECK(FreeDDElParam(0x3e7u,all[i]));
+  puts("PASS fx-w32user DDE pairs: Wine packing per message, reuse in place, freed pairs fail without ABA, four threads pack/hand off/unpack/free under the USER lock");
+}
 
 #ifndef U32_TEST_EXTERNAL_MODULES
 extern void app16_shell_fs(struct ws_fs *) __attribute__((weak));
@@ -9771,6 +9873,7 @@ static void run(void) {
 #endif
   test_association_dde();
   test_raw_association_dde();
+  test_dde_pairs();   /* fx-w32user */
   test_hidden_create();
   test_tooltip_fade_style();
   test_window_icons();

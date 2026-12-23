@@ -1314,9 +1314,73 @@ static void test_xp_process_information(struct proc_thread *t){
     scratch.flags=W32_MEM_RELEASE;scratch.bytes=0;CHECK(!w32_vm_free(t->process->memory,&scratch));
     puts("PASS R14 kernel XP queries: measured handles/times, access/length/pointer checks, ThreadHideFromDebugger and PEB fields");
 }
+/* fx-w32user: W32_S_HANDLES, the handle tables of NtQuerySystemInformation
+ * classes 16 and 64 (Wine 10.0 server/handle.c get_system_handles). */
+static void test_system_handles(struct proc_thread *t){
+    struct ciuki_w32_vm scratch=request(0,8192,W32_MEM_RESERVE|W32_MEM_COMMIT,W32_PAGE_READWRITE);
+    CHECK(!w32_vm_alloc(t->process->memory,&scratch));
+    struct ciuki_w32_system_args a={.header={1,sizeof(a),W32_SYSTEM,0},.action=W32_S_HANDLES};
+    CHECK(!w32_record_validate(&a,sizeof(a),true));
+    CHECK(!w32_system_call(t,&a)&&!a.error&&!a.value);
+    uint32_t before=a.result;
+    CHECK(before>=t->process->w32->handles);
+    uint32_t inheritable,plain;
+    CHECK(!w32_handle_install(t->process,t->process->w32->identity,0x1f0fff,true,&inheritable));
+    CHECK(!w32_handle_install(t->process,t->w32->identity,0x40,false,&plain));
+    a.result=0;CHECK(!w32_system_call(t,&a)&&!a.error&&!a.value&&a.result==before+2);
+    const uint32_t cap=8192/sizeof(struct ciuki_w32_handle_entry);
+    CHECK(before+2<=cap);
+    a=(struct ciuki_w32_system_args){.header={1,sizeof(a),W32_SYSTEM,0},.action=W32_S_HANDLES,
+        .low=scratch.address,.extra=cap};
+    CHECK(!w32_record_validate(&a,sizeof(a),true));
+    CHECK(!w32_system_call(t,&a)&&!a.error&&a.value==before+2&&a.result==before+2);
+    static struct ciuki_w32_handle_entry rows[8192/sizeof(struct ciuki_w32_handle_entry)];
+    CHECK(!ua_read(t->process->memory,rows,scratch.address,a.value*sizeof(rows[0])));
+    bool seen_inheritable=false,seen_plain=false;uint32_t own=0;
+    for(uint32_t i=0;i<a.value;i++){
+        CHECK(rows[i].handle&&!(rows[i].handle&3)&&rows[i].handle<=0x4000&&proc_find(rows[i].pid));
+        if(i)CHECK(rows[i].pid!=rows[i-1].pid||rows[i].handle>rows[i-1].handle);
+        if(rows[i].pid!=t->process->pid)continue;
+        own++;
+        if(rows[i].handle==inheritable){
+            CHECK(rows[i].type==W32_OBJ_PROCESS&&rows[i].access==0x1f0fff&&rows[i].attributes==2);seen_inheritable=true;
+        }
+        if(rows[i].handle==plain){
+            CHECK(rows[i].type==W32_OBJ_THREAD&&rows[i].access==0x40&&rows[i].attributes==0);seen_plain=true;
+        }
+    }
+    CHECK(seen_inheritable&&seen_plain&&own==t->process->w32->handles);
+    /* A short array: the rows that fit, the full count. */
+    a.value=a.result=0;a.extra=1;
+    memset(rows,0xa5,sizeof(rows));
+    CHECK(!ua_write(t->process->memory,scratch.address,rows,sizeof(rows)));
+    CHECK(!w32_system_call(t,&a)&&!a.error&&a.value==1&&a.result==before+2);
+    struct ciuki_w32_handle_entry second;
+    CHECK(!ua_read(t->process->memory,&second,scratch.address+sizeof(second),sizeof(second)));
+    CHECK(second.pid==0xa5a5a5a5u);
+    /* A closed handle is gone; a bad array is 998; malformed records are refused. */
+    CHECK(!w32_handle_close(t->process,plain));
+    a.value=a.result=0;a.extra=cap;
+    CHECK(!w32_system_call(t,&a)&&!a.error&&a.value==before+1&&a.result==before+1);
+    CHECK(!ua_read(t->process->memory,rows,scratch.address,a.value*sizeof(rows[0])));
+    for(uint32_t i=0;i<a.value;i++)CHECK(rows[i].pid!=t->process->pid||rows[i].handle!=plain);
+    a.value=a.result=0;a.low=0xfffff000u;CHECK(!w32_system_call(t,&a)&&a.error==998);
+    a.error=0;a.low=scratch.address;
+    a.value=1;CHECK(w32_record_validate(&a,sizeof(a),true)==-EINVAL);a.value=0;
+    a.extra=0;CHECK(w32_record_validate(&a,sizeof(a),true)==-EINVAL);
+    a.low=0;a.extra=1;CHECK(w32_record_validate(&a,sizeof(a),true)==-EINVAL);
+    a.low=scratch.address;a.extra=W32_HANDLES_MAX+1;CHECK(w32_record_validate(&a,sizeof(a),true)==-EINVAL);
+    a.extra=W32_HANDLES_MAX;CHECK(!w32_record_validate(&a,sizeof(a),true));
+    a.handle=4;CHECK(w32_record_validate(&a,sizeof(a),true)==-EINVAL);a.handle=0;
+    a.high=1;CHECK(w32_record_validate(&a,sizeof(a),true)==-EINVAL);a.high=0;
+    CHECK(!w32_handle_close(t->process,inheritable));
+    scratch.flags=W32_MEM_RELEASE;scratch.bytes=0;CHECK(!w32_vm_free(t->process->memory,&scratch));
+    puts("PASS fx-w32user W32_S_HANDLES: every published process's handles with owner, value, type, access and OBJ_INHERIT; count-only, short array, closed handle, 998 and record bounds");
+}
 static void test_advpack_process_flags(struct proc_thread *parent)
 {
     test_xp_process_information(parent);
+    test_system_handles(parent);
     /* fx-scperf round 2: W32_S_YIELD's value picks the yield. */
     {
         struct ciuki_w32_system_args y={.header={1,sizeof(y),W32_SYSTEM,0},.action=W32_S_YIELD};

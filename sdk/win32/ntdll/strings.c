@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later
  * Copyright 2026 CiukiOS contributors. */
 #include <w32/ntdll.h>
+/* fx-w32user: the Windows XP uppercase table the registry already uses
+ * (fx-regcase), for every UTF-16 unit. */
+#include "../../libreg/upcase.h"
 static ULONG wlen(const WCHAR *s) {
     ULONG n = 0;
     if (s)
@@ -103,14 +106,16 @@ void W32API RtlFreeAnsiString(ANSI_STRING *s) {
 void W32API RtlFreeUnicodeString(UNICODE_STRING *s) {
     RtlFreeAnsiString((ANSI_STRING *)s);
 }
+/* RtlUpcaseUnicodeChar of Windows XP (fx-w32user): Wine 10.0
+ * dlls/ntdll/locale.c maps every unit through the NLS uppercase table
+ * (casemap(nls_info.UpperCaseTable)), and RtlUpcaseUnicodeString,
+ * RtlCompareUnicodeStrings, RtlPrefixUnicodeString and RtlHashUnicodeString
+ * use the same table. CiukiOS's table is XP's (sdk/libreg/upcase.h, the
+ * registry's since fx-regcase): 636 BMP mappings, no unit at or above U+0080
+ * maps below it, surrogates map to themselves. Everything here that upcases
+ * Unicode goes through this function. */
 WCHAR W32API RtlUpcaseUnicodeChar(WCHAR c) {
-    if ((c >= 'a' && c <= 'z') || (c >= 0xe0 && c <= 0xfe && c != 0xf7))
-        return c - 32;
-    if (c == 0xff)
-        return 0x178;
-    if (c == 0x153 || c == 0x161 || c == 0x17e)
-        return c - 1;
-    return c;
+    return (WCHAR)ciuki_reg_upcase(c);
 }
 LONG W32API RtlCompareUnicodeString(const UNICODE_STRING *a, const UNICODE_STRING *b,
                                     BOOLEAN ignore) {
@@ -150,7 +155,7 @@ NTSTATUS W32API RtlUpcaseUnicodeString(UNICODE_STRING *d, const UNICODE_STRING *
         d->MaximumLength = s->Length ? s->Length : 2;
     }
     if (d->MaximumLength < s->Length)
-        return STATUS_BUFFER_TOO_SMALL;
+        return (NTSTATUS)0x80000005; /* STATUS_BUFFER_OVERFLOW (Wine 10.0 dlls/ntdll/locale.c) */
     for (ULONG i = 0; i < s->Length / 2; i++)
         d->Buffer[i] = RtlUpcaseUnicodeChar(s->Buffer[i]);
     d->Length = s->Length;

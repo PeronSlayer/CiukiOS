@@ -168,6 +168,48 @@ static int nt_store(struct uaddr *u, const struct ua_pin *own_pin, uint32_t own,
   return 0;
 }
 
+/* fx-w32user: W32_S_HANDLES (w32_core.h). Wine 10.0 server/handle.c
+ * enum_handles reports, per handle, the owner, the handle value, the type,
+ * the access and OBJ_INHERIT; the kernel object address stays out, as
+ * Wine leaves Object 0. Rows are gathered with interrupts off, at most a
+ * batch at a time, and copied out with them on: a table that changes
+ * between batches gives the rows of the moment each batch was read. A
+ * process being torn down (closing) has no table to report. */
+#define W32_HANDLE_BATCH 16u
+static void handles_call(struct proc_thread *t, struct ciuki_w32_system_args *a) {
+  struct ciuki_w32_handle_entry batch[W32_HANDLE_BATCH];
+  uint32_t total = 0, written = 0;
+  if (!security_process_live(t->process)) { a->error = 5; return; }
+  for (unsigned i = 0; i < CIUKI_PROCESS_MAX; i++) {
+    unsigned slot = 0;
+    while (slot < 64u * 64u) {
+      unsigned n = 0;
+      uint32_t irq = irq_save();
+      struct process *p = proc_at_slot(i);
+      struct w32_process *w = p ? p->w32 : 0;
+      if (!w || w->closing) slot = 64u * 64u;
+      for (; slot < 64u * 64u && n < W32_HANDLE_BATCH; slot++) {
+        const struct w32_handle_entry *chunk = w->chunks[slot / 64u];
+        if (!chunk) { slot |= 63u; continue; }
+        const struct w32_handle_entry *e = &chunk[slot % 64u];
+        if (!e->object) continue;
+        if (written + n < a->extra)   /* handle value: objects.c handle_value */
+          batch[n++] = (struct ciuki_w32_handle_entry){.pid = p->pid, .handle = (slot + 1u) << 2,
+              .type = e->object->type, .access = e->access, .attributes = e->inherit ? 2u : 0u};
+        total++;
+      }
+      irq_restore(irq);
+      if (n && copy_to_user(a->low + written * (uint32_t)sizeof(batch[0]), batch, n * sizeof(batch[0]))) {
+        a->error = 998;
+        return;
+      }
+      written += n;
+    }
+  }
+  a->value = written;
+  a->result = total;
+}
+
 uint32_t w32_system_call(struct proc_thread *t,
                          struct ciuki_w32_system_args *a) {
   if (a->action == W32_S_PROCESS_BASIC) {
@@ -498,7 +540,9 @@ uint32_t w32_system_call(struct proc_thread *t,
           priority_apply(v);
       }
     }
-  } else
+  } else if (a->action == W32_S_HANDLES)
+    handles_call(t, a);
+  else
     a->error = 120;
   return 0;
 }

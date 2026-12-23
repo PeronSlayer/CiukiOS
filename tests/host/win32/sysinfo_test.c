@@ -95,6 +95,54 @@ int32_t w32_nt_host_gate(uint32_t op, uintptr_t buffer, uintptr_t bytes, uintptr
         .free_pages = 40000, .processes = 3, .disk_read_kib = 2048, .disk_write_kib = 512};
     return (int32_t)n;
 }
+/* fx-w32user: the system time-zone record (syscall-97 record, W32_S_TIME_ZONE). */
+static int zone_down, zone_flags = CIUKI_TIME_AUTO_DST;
+static unsigned zone_calls;
+static int32_t zone_call(struct ciuki_w32_system_args *a) {
+    struct ciuki_time_zone *z = (void *)(uintptr_t)a->low;
+    CHECK(a->low && a->extra == sizeof(*z) && !a->handle && !a->value && !a->high);
+    CHECK(z->version == CIUKI_TIME_VERSION && z->size == sizeof(*z) && z->operation == CIUKI_TIME_GET);
+    zone_calls++;
+    if (zone_down) { a->error = 1314; return 0; }
+    strcpy(z->zone, "Europe/Rome");
+    strcpy(z->rule, "CET-1CEST,M3.5.0,M10.5.0/3");
+    strcpy(z->standard_name, "CET");
+    strcpy(z->daylight_name, "CEST");
+    z->standard_minutes = 60;
+    z->daylight_minutes = 120;
+    z->offset_minutes = 60;
+    z->flags = (uint32_t)zone_flags;
+    return 0;
+}
+/* fx-w32user: the kernel's handle rows (W32_S_HANDLES): eight fixed rows,
+ * then EVENT rows of PID 28; `handle_growth` rows appear after a count. */
+static const struct ciuki_w32_handle_entry fixture_handles[] = {
+    {1, 4, W32_OBJ_PROCESS, 0x1f0fff, 0},  {12, 4, W32_OBJ_EVENT, 0x1f0003, 2},
+    {12, 8, W32_OBJ_FILE, 0x120089, 0},    {28, 4, W32_OBJ_THREAD, 0x1f03ff, 0},
+    {28, 0x10, W32_OBJ_SNAPSHOT, 0, 2},    {28, 0x14, W32_OBJ_TOKEN, 8, 0},
+    {28, 0x18, W32_OBJ_FIND, 1, 0},        {28, 0x4000, W32_OBJ_MUTEX, 0x1f0001, 0},
+};
+static const uint8_t fixture_handle_types[] = {5, 8, 17, 6, 18, 3, 17, 9};  /* Wine 10.0 server types[] */
+static uint32_t handle_rows = 8, handle_growth;
+static unsigned handle_calls;
+static struct ciuki_w32_handle_entry handle_row(uint32_t i) {
+    if (i < 8) return fixture_handles[i];
+    return (struct ciuki_w32_handle_entry){28, 0x100 + 4 * i, W32_OBJ_EVENT, 0x1f0003, 0};
+}
+static int32_t handles_call(struct ciuki_w32_system_args *a) {
+    CHECK(!a->handle && !a->value && !a->high && !a->result && !a->error);
+    CHECK(!a->low == !a->extra && a->extra <= W32_HANDLES_MAX);
+    handle_calls++;
+    uint32_t n = 0;
+    for (; n < handle_rows && n < a->extra; n++) {
+        struct ciuki_w32_handle_entry r = handle_row(n);
+        memcpy((uint8_t *)(uintptr_t)a->low + n * sizeof(r), &r, sizeof(r));
+    }
+    a->value = n;
+    a->result = handle_rows;
+    if (!a->extra && handle_growth) { handle_rows += handle_growth; handle_growth = 0; }
+    return 0;
+}
 int32_t w32_ciuki_call(void *record, uint32_t size) {
     struct ciuki_w32_header *h = record;
     if (h->operation == W32_SYSTEM) {
@@ -103,6 +151,17 @@ int32_t w32_ciuki_call(void *record, uint32_t size) {
         if (a->action == W32_S_MEMORY) { memory_calls++; a->low = 65536; a->high = 40000; a->extra = 1000; return 0; }
         if (a->action == W32_S_TIME) { a->low = (uint32_t)NOW; a->high = (uint32_t)((uint64_t)NOW >> 32); return 0; }
         if (a->action == W32_S_YIELD) return 0;
+        if (a->action == W32_S_TIME_ZONE) return zone_call(a);
+        if (a->action == W32_S_HANDLES) return handles_call(a);
+        if (a->action == W32_S_PROCESS_BASIC) {
+            /* NtQueryInformationProcess: 0x40 is explorer (PID 12), 0x41 a
+             * PID call 70 does not list, 0x99 invalid, 0x88 denied. */
+            CHECK(!a->value && !a->low && !a->high && !a->extra);
+            a->error = a->handle == 0x99 ? 6 : a->handle == 0x88 ? 5 : 0;
+            a->value = a->handle == 0x41 ? 77 : 12;
+            a->low = 1; a->high = 0x7ffdf000; a->extra = 259; a->result = 8;
+            return 0;
+        }
         abort();
     }
     if (h->operation == W32_SNAPSHOT) {
@@ -177,6 +236,8 @@ static const struct probe_class probe_classes[] = {
     {0, 0x2c, 0}, {1, 0x0c, 0}, {2, 0x138, 0}, {3, 0x30, 0}, {5, 0, 1}, {8, 0x30, 0},
     {11, 0, 0}, {21, 0x24, 0}, {23, 0x18, 0}, {28, 0x0c, 0}, {35, 2, 0}, {37, 0x0c, 0},
     {57, 0, 1}, {58, 4, 0}, {62, 0x2c, 0}, {63, 0x0c, 0},
+    /* fx-w32user: the handle lists grow from one entry; the zone record's size is answered. */
+    {16, 0x14, 1}, {44, 0xac, 0}, {64, 0x24, 1},
 };
 static unsigned probe_then_allocate(void) {
     unsigned failed = 0;
@@ -419,7 +480,7 @@ static void statuses(void) {
     }
     length = STALE;
     CHECK(NtQuerySystemInformation(6, b, sizeof(b), &length) == (NTSTATUS)0xc00000bb && length == 0);
-    const ULONG unknown[] = {16, 44, 64, 73, 76, 77, 88, 99, 105, 149, 1000, 0xffffffffu};
+    const ULONG unknown[] = {73, 76, 77, 88, 99, 105, 149, 1000, 0xffffffffu};  /* 16 44 64: fx-w32user */
     for (unsigned i = 0; i < sizeof(unknown) / sizeof(unknown[0]); i++) {
         length = STALE;
         memset(b, 0xa5, sizeof(b));
@@ -452,6 +513,138 @@ static void records(void) {
     CHECK(NtCurrentTeb()->LastErrorValue == 0x4321);
     puts("PASS fx-gtasysinfo protect records: one numeric record per call (site, class, status), last error kept");
 }
+/* ---- fx-w32user ---- */
+/* 16 / 64: Wine 10.0 dlls/ntdll/unix/system.c (SystemHandleInformation,
+ * SystemExtendedHandleInformation) over server/handle.c get_system_handles;
+ * dlls/ntdll/tests/info.c test_query_handle(_ex). */
+static void handles(ULONG kind) {
+    const ULONG header = kind == 16 ? 4 : 8, entry = kind == 16 ? 16 : 28;
+    uint8_t b[0x800] __attribute__((aligned(8)));
+    ULONG length, needed = header + 8 * entry;
+    unsigned before = vm_allocs;
+    /* Below the header and one entry: a mismatch with ReturnLength 0. */
+    length = STALE;
+    CHECK(NtQuerySystemInformation(kind, 0, 0, &length) == MISMATCH && length == 0);
+    memset(b, 0xa5, sizeof(b));
+    length = STALE;
+    CHECK(NtQuerySystemInformation(kind, b, header + entry - 1, &length) == MISMATCH && length == 0 && b[0] == 0xa5);
+    /* "A SystemInformationLength greater than one struct sets ReturnLength":
+     * the size the list needs, nothing written. */
+    length = STALE;
+    CHECK(NtQuerySystemInformation(kind, b, header + entry, &length) == MISMATCH && length == needed && b[0] == 0xa5);
+    length = STALE;
+    CHECK(NtQuerySystemInformation(kind, b, needed - 1, &length) == MISMATCH && length == needed && b[0] == 0xa5);
+    CHECK(NtQuerySystemInformation(kind, 0, needed, &length) == (NTSTATUS)0xc0000005);
+    /* The list: count, then one entry per kernel row; Object stays 0. */
+    memset(b, 0xa5, sizeof(b));
+    length = STALE;
+    CHECK(!NtQuerySystemInformation(kind, b, needed + 20, &length) && length == needed && b[needed] == 0xa5);
+    CHECK(u32(b, 0) == 8 && (kind == 16 || u32(b, 4) == 0));
+    for (unsigned i = 0; i < 8; i++) {
+        const uint8_t *e = b + header + i * entry;
+        const struct ciuki_w32_handle_entry *f = &fixture_handles[i];
+        if (kind == 16)
+            CHECK(u32(e, 0) == f->pid && e[4] == fixture_handle_types[i] && e[5] == f->attributes &&
+                  u16(e, 6) == f->handle && u32(e, 8) == 0 && u32(e, 12) == f->access);
+        else
+            CHECK(u32(e, 0) == 0 && u32(e, 4) == f->pid && u32(e, 8) == f->handle && u32(e, 12) == f->access &&
+                  u16(e, 16) == 0 && u16(e, 18) == fixture_handle_types[i] && u32(e, 20) == f->attributes &&
+                  u32(e, 24) == 0);
+    }
+    /* Handles opened between the count and the rows: read again. */
+    handle_growth = 20;
+    unsigned calls = handle_calls;
+    ULONG grown = header + 28 * entry;
+    memset(b, 0xa5, sizeof(b));
+    length = STALE;
+    CHECK(!NtQuerySystemInformation(kind, b, grown, &length) && length == grown && u32(b, 0) == 28 && b[grown] == 0xa5);
+    CHECK(handle_calls == calls + 3);
+    const uint8_t *last = b + header + 27 * entry;
+    CHECK(kind == 16 ? u32(last, 0) == 28 && u16(last, 6) == 0x100 + 4 * 27 && last[4] == 8
+                     : u32(last, 4) == 28 && u32(last, 8) == 0x100 + 4 * 27 && u16(last, 18) == 8);
+    /* ... and past the caller's buffer: the size it needs, nothing written. */
+    handle_rows = 8;
+    handle_growth = 20;
+    memset(b, 0xa5, sizeof(b));
+    length = STALE;
+    CHECK(NtQuerySystemInformation(kind, b, needed, &length) == MISMATCH && length == grown && b[0] == 0xa5);
+    handle_rows = 8;
+    CHECK(vm_allocs > before && vm_allocs == vm_frees && !vm_live);
+    printf("PASS fx-w32user class %u %s: Wine's sizes and ReturnLength, owner/value/type/access/attributes per kernel row, Object 0, a table that grows\n",
+           (unsigned)kind, kind == 16 ? "SystemHandleInformation" : "SystemExtendedHandleInformation");
+}
+/* 44: Wine 10.0 SystemCurrentTimeZoneInformation, RTL_TIME_ZONE_INFORMATION
+ * (172 bytes) from the zone record, as kernel32 GetTimeZoneInformation. */
+static int wide_is(const uint8_t *at, const char *text) {
+    for (unsigned i = 0;; i++) {
+        if (u16(at, 2 * i) != (uint8_t)text[i]) return 0;
+        if (!text[i]) return 1;
+    }
+}
+static void time_zone(void) {
+    uint8_t b[0x100] __attribute__((aligned(8)));
+    ULONG length = STALE;
+    CHECK(NtQuerySystemInformation(44, 0, 0, &length) == MISMATCH && length == 172);
+    memset(b, 0xa5, sizeof(b));
+    length = STALE;
+    CHECK(NtQuerySystemInformation(44, b, 171, &length) == MISMATCH && length == 172 && b[0] == 0xa5);
+    unsigned calls = zone_calls;
+    length = STALE;
+    CHECK(!NtQuerySystemInformation(44, b, 200, &length) && length == 172 && b[172] == 0xa5 && zone_calls == calls + 1);
+    /* Bias, StandardName, StandardDate, StandardBias, DaylightName, DaylightDate, DaylightBias */
+    CHECK((int32_t)u32(b, 0) == -60 && wide_is(b + 4, "W. Europe Standard Time") && wide_is(b + 88, "W. Europe Daylight Time"));
+    const uint16_t standard[8] = {0, 10, 0, 5, 3, 0, 0, 0}, daylight[8] = {0, 3, 0, 5, 2, 0, 0, 0};
+    for (unsigned i = 0; i < 8; i++) CHECK(u16(b, 68 + 2 * i) == standard[i] && u16(b, 152 + 2 * i) == daylight[i]);
+    CHECK(u32(b, 84) == 0 && (int32_t)u32(b, 168) == -60);
+    /* Daylight saving switched off: no transition dates. */
+    zone_flags = 0;
+    CHECK(!NtQuerySystemInformation(44, b, 172, &length) && (int32_t)u32(b, 0) == -60 && !u32(b, 168));
+    for (unsigned i = 0; i < 8; i++) CHECK(!u16(b, 68 + 2 * i) && !u16(b, 152 + 2 * i));
+    zone_flags = CIUKI_TIME_AUTO_DST;
+    /* Without the service: UTC. */
+    zone_down = 1;
+    memset(b, 0xa5, sizeof(b));
+    CHECK(!NtQuerySystemInformation(44, b, 172, &length) && length == 172 && !u32(b, 0) &&
+          wide_is(b + 4, "Coordinated Universal Time") && !u16(b, 88) && !u32(b, 168) && b[172] == 0xa5);
+    zone_down = 0;
+    puts("PASS fx-w32user class 44 SystemCurrentTimeZoneInformation: 172 bytes, ReturnLength 172, bias/names/dates as GetTimeZoneInformation, UTC without the service");
+}
+/* NtQueryInformationProcess(ProcessVmCounters, 3): Wine 10.0
+ * dlls/ntdll/unix/process.c accepts VM_COUNTERS or VM_COUNTERS_EX; the
+ * figures are call 70's resident set (as the class 5 records). */
+extern NTSTATUS W32API NtQueryInformationProcess(void *, ULONG, void *, ULONG, ULONG *);
+static uintptr_t word(const uint8_t *b, unsigned index) { uintptr_t v; memcpy(&v, b + index * sizeof(v), sizeof(v)); return v; }
+static void vm_counters(void) {
+    const ULONG w = sizeof(void *), plain = 11 * w, ex = 12 * w;
+    uint8_t b[0x80] __attribute__((aligned(8)));
+    ULONG length;
+    const ULONG wrong[] = {0, 1, 24, plain - 1, plain + 1, ex - 1, ex + 1, 2 * ex};
+    for (unsigned i = 0; i < sizeof(wrong) / sizeof(wrong[0]); i++) {
+        memset(b, 0xa5, sizeof(b));
+        length = STALE;
+        CHECK(NtQueryInformationProcess((void *)0x40, 3, b, wrong[i], &length) == MISMATCH && length == STALE && b[0] == 0xa5);
+    }
+    length = STALE;
+    CHECK(NtQueryInformationProcess((void *)0x40, 3, 0, ex, &length) == (NTSTATUS)0xc0000005 && length == STALE);
+    CHECK(NtQueryInformationProcess((void *)0x99, 3, b, ex, &length) == (NTSTATUS)0xc0000008 && length == STALE);
+    CHECK(NtQueryInformationProcess((void *)0x88, 3, b, ex, &length) == (NTSTATUS)0xc0000022 && length == STALE);
+    CHECK(NtQueryInformationProcess((void *)0x40, 3, b + 2, plain, &length) == (NTSTATUS)0x80000002 && length == STALE);
+    const uintptr_t set = 300u * 4096u;  /* explorer.exe's resident pages in call 70 */
+    for (int extended = 0; extended < 2; extended++) {
+        ULONG size = extended ? ex : plain;
+        memset(b, 0xa5, sizeof(b));
+        length = STALE;
+        CHECK(!NtQueryInformationProcess((void *)0x40, 3, b, size, &length) && length == size && b[size] == 0xa5);
+        /* Peak/Virtual, PageFaultCount, Peak/WorkingSet, four quotas, Pagefile/Peak, PrivateUsage */
+        CHECK(word(b, 0) == set && word(b, 1) == set && u32(b, 2 * w) == 0 && word(b, 3) == set && word(b, 4) == set);
+        CHECK(!word(b, 5) && !word(b, 6) && !word(b, 7) && !word(b, 8) && word(b, 9) == set && word(b, 10) == set);
+        if (extended) CHECK(word(b, 11) == set);
+    }
+    CHECK(!NtQueryInformationProcess((void *)0x41, 3, b, ex, &length) && length == ex);
+    for (unsigned i = 0; i < 12; i++) CHECK(!word(b, i) || i == 2);
+    CHECK(!u32(b, 2 * w));
+    puts("PASS fx-w32user NtQueryInformationProcess class 3 VmCounters: 44/48 bytes only, statuses and ReturnLength as the other classes, call 70 resident set");
+}
 static int probe_only;
 static void *run(void *arg) {
     (void)arg;
@@ -470,6 +663,10 @@ static void *run(void *arg) {
     modules();
     processes(5);
     processes(57);
+    handles(16);
+    handles(64);
+    time_zone();
+    vm_counters();
     statuses();
     records();
     CHECK(!probe_then_allocate());

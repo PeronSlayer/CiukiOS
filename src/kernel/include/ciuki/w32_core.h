@@ -211,8 +211,28 @@ enum w32_system_action {
   W32_S_THREAD_HIDE,
   /* Internal USER worker, current thread only. It remains in live_threads
    * for teardown but cannot keep a process with no application threads alive. */
-  W32_S_THREAD_BACKGROUND
+  W32_S_THREAD_BACKGROUND,
+  /* fx-w32user: the handle tables NtQuerySystemInformation classes 16 and
+   * 64 report, enumerated as Wine 10.0 server/handle.c get_system_handles
+   * does: every handle of every published Win32 process (the processes
+   * Toolhelp lists), in process slot then handle order. low = array of
+   * struct ciuki_w32_handle_entry, extra = its capacity in entries, at most
+   * W32_HANDLES_MAX; low 0 with extra 0 counts only. Outputs: value =
+   * entries written, result = handles found (above value when the array is
+   * short). No kernel address is reported. */
+  W32_S_HANDLES
 };
+#define W32_HANDLES_MAX (CIUKI_PROCESS_MAX * 64u * 64u)
+/* fx-w32user: one W32_S_HANDLES row. type is enum w32_object_type;
+ * attributes is OBJ_INHERIT (2) for an inheritable handle. */
+struct ciuki_w32_handle_entry {
+  uint32_t pid;
+  uint32_t handle;
+  uint32_t type;
+  uint32_t access;
+  uint32_t attributes;
+};
+_Static_assert(sizeof(struct ciuki_w32_handle_entry) == 20, "handle entry wire");
 #define W32_ERROR_MODE_BITS 0x8007u
 #define W32_EXIT_THREADS_MS 250u
 /* fx-scperf round 2: the value of a W32_S_YIELD from USER's PeekMessage on

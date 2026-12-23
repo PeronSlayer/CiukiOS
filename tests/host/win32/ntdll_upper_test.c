@@ -25,6 +25,8 @@ typedef uint32_t DWORD;
     }                                                                          \
   } while (0)
 static unsigned checks;
+/* fx-w32user: the process the PROCESS_BASIC/QUERY_PRIORITY fixture answers. */
+static uint32_t basic_priority=8,priority_win32=0x20,priority_error;
 static struct w32_teb teb;
 static struct w32_peb peb;
 static char process_note[96];
@@ -153,7 +155,12 @@ int32_t w32_ciuki_call(void *record, uint32_t n) {
     if (a->action == W32_S_PROCESS_BASIC) {
       CHECK(n==sizeof(*a) && !a->value && !a->low && !a->high && !a->extra);
       a->error=a->handle==0x99?6:a->handle==0x88?5:0;
-      a->value=35;a->low=34;a->high=0x7ffdf000;a->extra=259;a->result=8;
+      a->value=35;a->low=34;a->high=0x7ffdf000;a->extra=259;a->result=basic_priority;
+      return 0;
+    }
+    if (a->action == W32_S_QUERY_PRIORITY) {   /* GetPriorityClass's call */
+      CHECK(n==sizeof(*a) && a->handle==0x40 && a->value==2 && !a->low && !a->high && !a->extra);
+      a->error=priority_error;a->result=priority_win32;
       return 0;
     }
     if (a->action == W32_S_PROCESS_INFO) {
@@ -594,6 +601,51 @@ static void native(void) {
     if(kind==4)CHECK(result.time[0]==0x01dc000012345678ULL && !result.time[1] && result.time[2]==70000 && result.time[3]==90000);
     for(unsigned n=length;n<sizeof(result);n++)CHECK(result.raw[n]==0xa5);
   }
+  /* fx-w32user (Wine 10.0 dlls/ntdll/unix/process.c): IoCounters 2,
+   * PriorityClass 18, SessionInformation 24, Wow64Information 26. Exact
+   * sizes, the same statuses and untouched ReturnLength as above; 18 is
+   * CHAR aligned. */
+  const ULONG added[]={2,18,24,26};
+  uint8_t record[64] __attribute__((aligned(8)));
+  for(unsigned k=0;k<sizeof(added)/sizeof(added[0]);k++) {
+    ULONG kind=added[k],length=kind==2?48:kind==18?2:kind==24?4:sizeof(uintptr_t);
+    for(int delta=-1;delta<=1;delta+=2) {
+      returned=0xfeed;memset(record,0xa5,sizeof(record));
+      CHECK(NtQueryInformationProcess((void *)0x40,kind,record,length+delta,&returned)==(NTSTATUS)0xc0000004);
+      CHECK(returned==0xfeed && record[0]==0xa5);
+    }
+    returned=0xfeed;
+    CHECK(NtQueryInformationProcess((void *)0x99,kind,record,length,&returned)==(NTSTATUS)0xc0000008 && returned==0xfeed);
+    CHECK(NtQueryInformationProcess((void *)0x88,kind,record,length,&returned)==(NTSTATUS)0xc0000022 && returned==0xfeed);
+    CHECK(NtQueryInformationProcess((void *)0x40,kind,0,length,&returned)==(NTSTATUS)0xc0000005 && returned==0xfeed);
+    CHECK(NtQueryInformationProcess((void *)0x40,kind,(void *)0x10000,length,&returned)==(NTSTATUS)0xc0000005);
+    memset(record,0xa5,sizeof(record));
+    if(kind==18) CHECK(!NtQueryInformationProcess((void *)0x40,kind,record+1,length,&returned) && returned==2 &&
+                       record[1]==0 && record[2]==2 && record[0]==0xa5 && record[3]==0xa5);
+    else CHECK(NtQueryInformationProcess((void *)0x40,kind,record+1,length,&returned)==(NTSTATUS)0x80000002);
+    memset(record,0xa5,sizeof(record));returned=0xfeed;
+    CHECK(!NtQueryInformationProcess((void *)0x40,kind,record,length,&returned) && returned==length);
+    for(unsigned n=0;n<length;n++)CHECK(record[n]==(kind==18&&n==1?2:0));
+    for(unsigned n=length;n<sizeof(record);n++)CHECK(record[n]==0xa5);
+  }
+  /* PriorityClass: PROCESS_PRIOCLASS_* of GetPriorityClass's class; of the
+   * base priority once the process has ended; refusals pass through. */
+  const uint32_t win32[]={0x40,0x20,0x80,0x100,0x4000,0x8000},prioclass[]={1,2,3,4,5,6};
+  for(unsigned i=0;i<6;i++) {
+    priority_win32=win32[i];memset(record,0xa5,4);
+    CHECK(!NtQueryInformationProcess((void *)0x40,18,record,2,&returned) && !record[0] && record[1]==prioclass[i] && record[2]==0xa5);
+  }
+  priority_win32=0x20;priority_error=6;
+  const uint32_t bases[]={4,6,8,10,13,24},from_base[]={1,5,2,6,3,4};
+  for(unsigned i=0;i<6;i++) {
+    basic_priority=bases[i];
+    CHECK(!NtQueryInformationProcess((void *)0x40,18,record,2,&returned) && !record[0] && record[1]==from_base[i]);
+  }
+  basic_priority=8;priority_error=5;returned=0xfeed;memset(record,0xa5,4);
+  CHECK(NtQueryInformationProcess((void *)0x40,18,record,2,&returned)==(NTSTATUS)0xc0000022 && returned==0xfeed && record[0]==0xa5);
+  priority_error=0;
+  CHECK(teb.LastErrorValue==0x1234);
+  puts("PASS fx-w32user NtQueryInformationProcess classes 2 18 24 26: exact sizes, statuses, untouched ReturnLength, PROCESS_PRIOCLASS, zero I/O, session 0, no WOW64");
   uint8_t image[640];returned=0;
   CHECK(NtQueryInformationProcess((void *)0x40,27,0,0,&returned)==(NTSTATUS)0xc0000004);
   ULONG needed=returned;CHECK(needed>sizeof(UNICODE_STRING)&&needed<sizeof(image));
@@ -886,6 +938,72 @@ static void strings(void) {
   CHECK(!RtlIsTextUnicode(hello, 1, &flags) && !flags && !RtlIsTextUnicode(0, 4, 0));
   puts("PASS ntdll upper ACP strings multibyte sizes GUID parsing text detection");
 }
+/* fx-w32user (fx-regcase review r1): ntdll upcases every UTF-16 unit with
+ * Windows XP's table (sdk/libreg/upcase.h, the registry's), not Latin-1
+ * only. Expected values are XP's, independently of upcase.h: the scripts
+ * the Latin-1 code left alone, and the units XP keeps (no expansion, no
+ * U+017F or U+0131 to ASCII, titlecase and surrogates unchanged). The
+ * whole table is dumped for test_kernel32.py, which checks the MD5 ntfs-3g
+ * records for XP's $UpCase. */
+extern BOOLEAN W32API RtlPrefixUnicodeString(const UNICODE_STRING *, const UNICODE_STRING *, BOOLEAN);
+extern NTSTATUS W32API RtlHashUnicodeString(const UNICODE_STRING *, BOOLEAN, ULONG, ULONG *);
+static UNICODE_STRING wide(WCHAR *text) {
+  uint16_t n = 0;
+  while (text[n]) n++;
+  return (UNICODE_STRING){(uint16_t)(2 * n), (uint16_t)(2 * n + 2), text};
+}
+static void upcase(void) {
+  static const WCHAR rows[][2] = {
+    {'a','A'}, {'z','Z'}, {0xe0,0xc0}, {0xfe,0xde}, {0xff,0x178}, {0x153,0x152}, {0x17e,0x17d},
+    {0x101,0x100}, {0x192,0x191}, {0x1c6,0x1c4}, {0x3b1,0x391}, {0x3c2,0x3a3}, {0x3c3,0x3a3},
+    {0x430,0x410}, {0x44f,0x42f}, {0x451,0x401}, {0x561,0x531}, {0x1e01,0x1e00}, {0x1f00,0x1f08},
+    {0x2170,0x2160}, {0x24d0,0x24b6}, {0xff41,0xff21}, {0xff5a,0xff3a},
+  };
+  static const WCHAR kept[] = {'A', '@', '[', 0xb5, 0xdf, 0xf7, 0x131, 0x149, 0x17f, 0x1c5, 0x10d0,
+                               0x2d00, 0xa641, 0xd800, 0xdbff, 0xdc00, 0xdfff, 0xffff, 0};
+  for (unsigned i = 0; i < sizeof(rows) / sizeof(rows[0]); i++)
+    CHECK(RtlUpcaseUnicodeChar(rows[i][0]) == rows[i][1] && RtlUpcaseUnicodeChar(rows[i][1]) == rows[i][1]);
+  for (unsigned i = 0; i < sizeof(kept) / sizeof(kept[0]); i++) CHECK(RtlUpcaseUnicodeChar(kept[i]) == kept[i]);
+  unsigned changed = 0;
+  const char *dump = getenv("CIUKI_UPCASE_DUMP");
+  FILE *f = dump ? fopen(dump, "wb") : 0;
+  CHECK(!dump || f);
+  for (unsigned c = 0; c < 65536; c++) {
+    WCHAR u = RtlUpcaseUnicodeChar((WCHAR)c);
+    if (u != c) changed++;
+    CHECK(c < 0x80 ? u == (c >= 'a' && c <= 'z' ? c - 32 : c) : u >= 0x80);
+    uint8_t le[2] = {(uint8_t)u, (uint8_t)(u >> 8)};
+    if (f) CHECK(fwrite(le, 1, 2, f) == 2);
+  }
+  if (f) CHECK(!fclose(f));
+  CHECK(changed == 636);
+  /* RtlUpcaseUnicodeString; a short destination is STATUS_BUFFER_OVERFLOW
+   * (Wine 10.0 dlls/ntdll/locale.c) and nothing is written. */
+  WCHAR greek[] = {0x3b1, 0x3b2, 0x3b3, 0x3c2, 'x', 0x430, 0x451, 0xff41, 0xdf, 0}, out[10];
+  WCHAR upper[] = {0x391, 0x392, 0x393, 0x3a3, 'X', 0x410, 0x401, 0xff21, 0xdf, 0};
+  UNICODE_STRING g = wide(greek), ug = wide(upper), d = {0, sizeof(out), out};
+  CHECK(!RtlUpcaseUnicodeString(&d, &g, 0) && d.Length == g.Length && !memcmp(out, upper, g.Length));
+  memset(out, 0xa5, sizeof(out));
+  d = (UNICODE_STRING){0, (uint16_t)(g.Length - 2), out};
+  CHECK(RtlUpcaseUnicodeString(&d, &g, 0) == (NTSTATUS)0x80000005 && !d.Length && out[0] == 0xa5a5);
+  /* Compare, Equal, Prefix and Hash fold through the same table. */
+  WCHAR cyr[] = {0x43f, 0x440, 0x438, 0x432, 0x435, 0x442, 0}, CYR[] = {0x41f, 0x420, 0x418, 0x412, 0x415, 0x422, 0};
+  UNICODE_STRING c1 = wide(cyr), c2 = wide(CYR);
+  CHECK(!RtlCompareUnicodeString(&c1, &c2, 1) && RtlCompareUnicodeString(&c1, &c2, 0) > 0);
+  CHECK(RtlEqualUnicodeString(&c1, &c2, 1) && !RtlEqualUnicodeString(&c1, &c2, 0));
+  CHECK(RtlEqualUnicodeString(&g, &ug, 1) && !RtlEqualUnicodeString(&g, &ug, 0));
+  UNICODE_STRING head = {6, 6, cyr};
+  CHECK(RtlPrefixUnicodeString(&head, &c2, 1) && !RtlPrefixUnicodeString(&head, &c2, 0));
+  ULONG h1, h2;
+  CHECK(!RtlHashUnicodeString(&c1, 1, 0, &h1) && !RtlHashUnicodeString(&c2, 1, 0, &h2) && h1 == h2);
+  CHECK(!RtlHashUnicodeString(&c1, 0, 0, &h1) && h1 != h2);
+  /* No expansion and no Turkish/long-s folding: ß, ı, ſ stay apart from SS, I, S. */
+  WCHAR sharp[] = {0xdf, 0}, ss[] = {'S', 'S', 0}, dotless[] = {0x131, 0}, I[] = {'I', 0}, longs[] = {0x17f, 0}, S[] = {'S', 0};
+  UNICODE_STRING a1 = wide(sharp), a2 = wide(ss), b1 = wide(dotless), b2 = wide(I), e1 = wide(longs), e2 = wide(S);
+  CHECK(!RtlEqualUnicodeString(&a1, &a2, 1) && !RtlEqualUnicodeString(&b1, &b2, 1) && !RtlEqualUnicodeString(&e1, &e2, 1));
+  CHECK(RtlCompareUnicodeString(&e1, &e2, 1) > 0);
+  puts("PASS fx-w32user ntdll upcase: XP's table for every UTF-16 unit (636 mappings), RtlUpcaseUnicodeString with STATUS_BUFFER_OVERFLOW, Compare/Equal/Prefix/Hash fold through it");
+}
 static void *run(void *unused) {
   (void)unused;
   w32_model_teb = &teb;
@@ -896,6 +1014,7 @@ static void *run(void *unused) {
   registry();
   native();
   strings();
+  upcase();
   return 0;
 }
 int main(void) {

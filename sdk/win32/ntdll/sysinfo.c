@@ -29,6 +29,7 @@ NTSTATUS W32API NT_SERVICE(NtAllocateVirtualMemory)(void *process, void **base, 
                                                     ULONG *size, ULONG type, ULONG protect);
 NTSTATUS W32API NT_SERVICE(NtFreeVirtualMemory)(void *process, void **base, ULONG *size, ULONG type);
 NTSTATUS W32API NT_SERVICE(NtQuerySystemTime)(int64_t *);
+void w32_nt_time_zone(void *record);    /* timezone.c: 172 bytes (fx-w32user) */
 
 /* The XP x86 layouts. Pointer members are 32-bit fields, so the host models
  * (64-bit) check the same offsets as the i386 DLL. */
@@ -412,19 +413,26 @@ struct sys_scratch {
     struct sys_process processes[SYS_PROCESSES];
     struct { uint32_t tid, owner; } threads[SYS_THREADS];
 };
-static NTSTATUS scratch_alloc(struct sys_scratch **out) {
+/* Per-call scratch pages, released before the call returns. */
+static NTSTATUS pages_alloc(ULONG size, void **out) {
     void *base = 0;
-    ULONG size = sizeof(struct sys_scratch);
     NTSTATUS s = NT_SERVICE(NtAllocateVirtualMemory)((void *)(intptr_t)-1, &base, 0, &size,
                                                      W32_MEM_COMMIT | W32_MEM_RESERVE, W32_PAGE_READWRITE);
     *out = s ? 0 : base;
     return s;
 }
-static void scratch_free(struct sys_scratch *s) {
-    void *base = s;
+static void pages_free(void *pages) {
+    void *base = pages;
     ULONG size = 0;
     (void)NT_SERVICE(NtFreeVirtualMemory)((void *)(intptr_t)-1, &base, &size, W32_MEM_RELEASE);
 }
+static NTSTATUS scratch_alloc(struct sys_scratch **out) {
+    void *base;
+    NTSTATUS s = pages_alloc(sizeof(struct sys_scratch), &base);
+    *out = base;
+    return s;
+}
+static void scratch_free(struct sys_scratch *s) { pages_free(s); }
 static NTSTATUS snapshot_call(struct ciuki_w32_snapshot_args *a) {
     a->header = (struct ciuki_w32_header){1, sizeof(*a), W32_SNAPSHOT, 0};
     NTSTATUS s = transport(w32_ciuki_call(a, sizeof(*a)));
@@ -565,6 +573,119 @@ static NTSTATUS process_info(ULONG kind, uint8_t *out, ULONG bytes, ULONG *lengt
     return 0;
 }
 
+/* NtQueryInformationProcess(ProcessVmCounters) (native.c, fx-w32user): the
+ * process's resident pages from call 70, the figure the class 5 records
+ * above report; 0 when the kernel does not list the PID. */
+uint32_t w32_nt_resident_pages(uint32_t pid) {
+    struct sys_scratch *x;
+    uint32_t pages = 0;
+    if (scratch_alloc(&x)) return 0;
+    w32_fill(&x->list, 0, sizeof(x->list));
+    if (native_call(CIUKI_SYS_PROC_LIST, (uintptr_t)&x->list, sizeof(x->list), 0) >= 0 &&
+        x->list.system.version == CIUKI_PROC_VERSION) {
+        const struct ciuki_proc_record *t = times_of(x, pid);
+        if (t) pages = t->resident_pages;
+    }
+    scratch_free(x);
+    return pages;
+}
+
+/* ---- SystemHandleInformation (16), SystemExtendedHandleInformation (64) ---- */
+/* Wine 10.0 dlls/ntdll/unix/system.c: a buffer below the header and one
+ * entry is a mismatch with ReturnLength 0; a list that does not fit is a
+ * mismatch with the size it needs and nothing written; otherwise the count
+ * and the entries, ReturnLength = FIELD_OFFSET(..., Handle[count]). The
+ * rows come from the kernel's W32_S_HANDLES (server/handle.c
+ * get_system_handles); Object stays 0 as in Wine. */
+#pragma pack(push, 4)
+struct xp_handle {                      /* SYSTEM_HANDLE_ENTRY (Wine winternl.h) */
+    uint32_t pid;
+    uint8_t type, attributes;
+    uint16_t handle;
+    uint32_t object, access;
+};
+struct xp_handle_ex {                   /* SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX */
+    uint32_t object, pid, handle, access;
+    uint16_t backtrace, type;
+    uint32_t attributes, reserved;
+};
+#pragma pack(pop)
+_Static_assert(sizeof(struct xp_handle) == 16 && offsetof(struct xp_handle, handle) == 6 &&
+               offsetof(struct xp_handle, access) == 12, "handle entry");
+_Static_assert(sizeof(struct xp_handle_ex) == 28 && offsetof(struct xp_handle_ex, type) == 18 &&
+               offsetof(struct xp_handle_ex, attributes) == 20, "extended handle entry");
+/* The object type index Wine 10.0 reports for each kind: the position of
+ * its type in server/directory.c types[] (Token 3, Process 5, Thread 6,
+ * Event 8, Mutant 9, Semaphore 10, Timer 11, WindowStation 13, File 17,
+ * Section 18). A find or change-notification handle is a directory File
+ * there (NtOpenFile), a Toolhelp snapshot a Section (kernel32 toolhelp.c
+ * maps one); the internal kinds never sit in a handle table. */
+static uint8_t handle_type(uint32_t kind) {
+    switch (kind) {
+    case W32_OBJ_TOKEN: return 3;
+    case W32_OBJ_PROCESS: return 5;
+    case W32_OBJ_THREAD: return 6;
+    case W32_OBJ_EVENT: return 8;
+    case W32_OBJ_MUTEX: return 9;
+    case W32_OBJ_SEMAPHORE: return 10;
+    case W32_OBJ_TIMER: return 11;
+    case W32_OBJ_WINSTATION: return 13;
+    case W32_OBJ_SECTION: case W32_OBJ_VIEW: case W32_OBJ_SNAPSHOT: return 18;
+    default: return 17;                 /* FILE, FIND, CHANGE */
+    }
+}
+static NTSTATUS handles_query(struct ciuki_w32_system_args *a) {
+    a->header = (struct ciuki_w32_header){1, sizeof(*a), W32_SYSTEM, 0};
+    a->action = W32_S_HANDLES;
+    NTSTATUS s = transport(w32_ciuki_call(a, sizeof(*a)));
+    return s ? s : a->error ? w32_status_from_error(a->error) : 0;
+}
+static NTSTATUS handle_info(ULONG kind, uint8_t *out, ULONG bytes, ULONG *length) {
+    const ULONG header = kind == 16 ? 4 : 8;
+    const ULONG entry = kind == 16 ? sizeof(struct xp_handle) : sizeof(struct xp_handle_ex);
+    if (bytes < header + entry) return STATUS_INFO_LENGTH_MISMATCH;
+    const ULONG room = (bytes - header) / entry;
+    struct ciuki_w32_system_args a = {0};
+    NTSTATUS status = handles_query(&a);
+    if (status) return status;
+    uint32_t count = a.result;
+    /* Rows for the count plus handles opened meanwhile; a table that grew
+     * past them is read again. */
+    for (unsigned tries = 0; tries < 4 && count <= room; tries++) {
+        uint32_t capacity = count + 16 < W32_HANDLES_MAX ? count + 16 : W32_HANDLES_MAX;
+        struct ciuki_w32_handle_entry *rows;
+        status = pages_alloc(capacity * (ULONG)sizeof(*rows), (void **)&rows);
+        if (status) return status;
+        a = (struct ciuki_w32_system_args){.low = W32_PTR(rows), .extra = capacity};
+        status = handles_query(&a);
+        count = a.result;
+        if (status || count > a.value || count > room) {
+            pages_free(rows);
+            if (status) return status;
+            continue;
+        }
+        uint32_t head[2] = {count, 0};      /* Count, or NumberOfHandles and Reserved */
+        status = w32_nt_copy(out, head, header);
+        for (uint32_t i = 0; !status && i < count; i++) {
+            const struct ciuki_w32_handle_entry *r = &rows[i];
+            if (kind == 16) {
+                struct xp_handle h = {.pid = r->pid, .type = handle_type(r->type),
+                    .attributes = (uint8_t)r->attributes, .handle = (uint16_t)r->handle, .access = r->access};
+                status = w32_nt_copy(out + header + i * entry, &h, sizeof(h));
+            } else {
+                struct xp_handle_ex h = {.pid = r->pid, .handle = r->handle, .access = r->access,
+                    .type = handle_type(r->type), .attributes = r->attributes};
+                status = w32_nt_copy(out + header + i * entry, &h, sizeof(h));
+            }
+        }
+        pages_free(rows);
+        if (!status) *length = header + count * entry;
+        return status;
+    }
+    *length = header + count * entry;
+    return STATUS_INFO_LENGTH_MISMATCH;
+}
+
 /* ---- The service ---- */
 /* Copy a fixed record: `exact` classes need the exact size, the others at
  * least the record. */
@@ -609,6 +730,8 @@ static NTSTATUS query(ULONG kind, uint8_t *out, ULONG bytes, ULONG *length) {
     }
     case 11:                            /* Module */
         return module_info(out, bytes, length);
+    case 16: case 64:                   /* Handle, ExtendedHandle (fx-w32user) */
+        return handle_info(kind, out, bytes, length);
     case 21: {                          /* FileCache: 0x24, at least 0x0C on x86 */
         struct xp_file_cache f;
         w32_fill(&f, 0, sizeof(f));
@@ -633,6 +756,11 @@ static NTSTATUS query(ULONG kind, uint8_t *out, ULONG bytes, ULONG *length) {
     case 37: {                          /* RegistryQuota: Wine's 32 MB answer */
         struct xp_registry_quota q = {0x2000000u, 0x200000u, 0x200000u};
         return fixed(out, bytes, &q, sizeof(q), 0, length);
+    }
+    case 44: {                          /* CurrentTimeZone: at least 172 (Wine), fx-w32user */
+        uint32_t zone[43];              /* RTL_TIME_ZONE_INFORMATION */
+        w32_nt_time_zone(zone);
+        return fixed(out, bytes, zone, sizeof(zone), 0, length);
     }
     case 58: {                          /* RecommendedSharedDataAlignment */
         uint32_t line = 64;

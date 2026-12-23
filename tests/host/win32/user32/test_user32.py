@@ -225,6 +225,9 @@ class User32Tests(unittest.TestCase):
         out=ROOT/'build/host/win32/user32'
         code,output=run_fixture(out,build_fixture(out))
         self.assertEqual(code,0,output)
+        # fx-w32user: DDE lParam pairs under the USER lock, freed pairs fail without ABA, four threads.
+        self.assertIn('PASS fx-w32user DDE pairs:',output)
+        self.assertRegex(output,r'TRACE fx-w32user DDE pairs threads=4 rounds=20000 handed=[1-9]\d* live_wrong=0 freed_ack_unpacked=0 freed_pair_unpacked=0 outputs_left=0')
         self.assertIn('PASS fx-fslife GL startup:',output)
         self.assertIn('PASS fx-glerror USER:',output)
         self.assertIn('PASS fx-hlblack USER resident present:',output)
