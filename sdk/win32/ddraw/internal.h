@@ -74,6 +74,12 @@ struct dd_surface {
   struct dd_device *device;
   DD *parent; /* DD4/DD7 creating interface; legacy surfaces use a storage pin. */
   DWORD count, implicit, caps, lost, locked, lock_flags, busy, uniqueness;
+  /* fx-d3dsav2d: busy is a normal-level present's (surface.c dd_present:
+   * USER/GDI read the primary with the DirectDraw lock released). busy_tid:
+   * the presenting thread; busy_waiters: callers that asked to wait for it
+   * (dd_surface_idle), woken when it ends. */
+  DWORD busy_tid;
+  volatile uint32_t busy_waiters;
   /* fx-wormsrun: an implicit surface whose complex root was destroyed while
    * the application still held a reference (GetAttachedSurface): storage
    * returned, unlinked from the device, lost until its last Release. */
@@ -360,6 +366,59 @@ void dd_surface_destroy(struct dd_surface *);
 void dd_surface_detach_private(struct dd_surface *);
 DDRESULT dd_description(DD *, DDDESC *, BOOL);
 DDRESULT dd_surface_ready(struct dd_surface *, DWORD, DWORD);
+/* fx-d3dsav2d: S is not lost, locked, in a DC or in a provider call, and no
+ * normal-level present reads it (busy, dd_present: USER's GetDC, GDI's
+ * StretchDIBits and ReleaseDC with the DirectDraw lock released, on the
+ * pacing worker or another program thread). That present is DirectDraw's
+ * own work on the surface, the busy bitbltter of Microsoft's
+ * IDirectDrawSurface7::Blt: DDBLT_WAIT "Postpones the DDERR_WASSTILLDRAWING
+ * return value if the bitbltter is busy, and returns as soon as the bitblt
+ * can be set up or another error occurs", DDBLT_DONOTWAIT "returns
+ * DDERR_WASSTILLDRAWING if the bitbltter is busy"; IDirectDrawSurface7::Lock
+ * with DDLOCK_WAIT (its default) "retries until a lock is obtained or another
+ * error occurs, such as DDERR_SURFACEBUSY". A caller with WAIT_FLAG in FLAGS
+ * therefore waits for the present's end and looks again; without it,
+ * DDERR_WASSTILLDRAWING. It answered DDERR_SURFACEBUSY to a waiting caller
+ * (f5-11, dbe7b8dd6): release suite acc-d3dsav-d3d7-2d on chain20
+ * (a4446a3dd), "RESULT fail stage=normal2d-primary-blt hr=887601ae", a
+ * DDBLT_WAIT Blt of the program thread while the worker's present was held
+ * by the window manager's open animation. Wine 10.0 has no such refusal: its
+ * front-buffer update (dlls/ddraw/surface.c
+ * ddraw_surface_update_frontbuffer) runs under the wined3d mutex the next
+ * Blt takes, and wined3d_texture_blt answers WINEDDERR_SURFACEBUSY only for
+ * a mapped sub-resource (Lock, GetDC), as here. Two callers never wait:
+ * the presenting thread itself (its USER/GDI calls may enter DirectDraw
+ * again: it would wait for itself) and ExitProcess's thread after the
+ * other threads were terminated (a present left busy never ends;
+ * dd_present_settle's rule); both keep DDERR_SURFACEBUSY. The caller holds
+ * the DirectDraw lock (GUARD). dd_surface_ready (surface.c) adds the
+ * provider read; provider.c calls this directly. Inline: the fixtures that
+ * link a historical surface.c with today's provider.c (test_hlreturn) need
+ * no stub. */
+static inline DDRESULT dd_surface_idle(struct dd_surface *s, DWORD flags, DWORD wait_flag) {
+  const struct w32_services *svc = w32_get_services();
+  for (;;) {
+    dd_sync(s->device);
+    if (s->lost)
+      return DDERR_SURFACELOST;
+    if (s->locked || s->dc || s->base.provider_busy || s->device->provider_busy)
+      return DDERR_SURFACEBUSY;
+    if (!__atomic_load_n(&s->busy, __ATOMIC_SEQ_CST))
+      return 0;
+    if (!(flags & wait_flag))
+      return DDERR_WASSTILLDRAWING;
+    if (s->busy_tid == svc->thread_id(svc->opaque) || w32_exit_takeover())
+      return DDERR_SURFACEBUSY;
+    dd_add(&s->base.interfaces[0]); /* the storage outlives the wait */
+    __atomic_add_fetch(&s->busy_waiters, 1, __ATOMIC_SEQ_CST);
+    DWORD depth = dd_suspend();
+    if (__atomic_load_n(&s->busy, __ATOMIC_SEQ_CST))
+      svc->wait_word(svc->opaque, (volatile uint32_t *)&s->busy, 1);
+    dd_resume(depth);
+    __atomic_sub_fetch(&s->busy_waiters, 1, __ATOMIC_SEQ_CST);
+    dd_release(&s->base.interfaces[0]);
+  }
+}
 BOOL dd_rect_valid(RECT, const struct w32_dib *);
 DDRESULT dd_clip_rects(struct dd_clipper *, RECT *, DWORD *);
 void dd_set_format(struct w32_dib *, DWORD);

@@ -391,17 +391,10 @@ DDRESULT dd_description(DD *c, DDDESC *out, BOOL lock) {
   return 0;
 }
 DDRESULT dd_surface_ready(struct dd_surface *s, DWORD flags, DWORD wait_flag) {
-  dd_sync(s->device);
-  if (s->lost)
-    return DDERR_SURFACELOST;
-  if (s->locked || s->dc || s->base.provider_busy || s->device->provider_busy)
-    return DDERR_SURFACEBUSY;
-  if (s->busy) {
-    if (!(flags & wait_flag))
-      return DDERR_WASSTILLDRAWING;
-    return DDERR_SURFACEBUSY;
-  }
-  DDRESULT r=dd_provider_read(s);
+  DDRESULT r = dd_surface_idle(s, flags, wait_flag);
+  if (r)
+    return r;
+  r=dd_provider_read(s);
   if (!r) (void)dd_resident_ensure(s);
   return r;
 }
@@ -831,7 +824,11 @@ DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
     struct w32_dib snapshot = s->dib;
     dd_add(&s->base.interfaces[0]);
     retained = 1;
-    s->busy = 1;
+    /* fx-d3dsav2d: a Blt, Lock or GetDC with its wait flag waits for this
+     * present (dd_surface_idle); this thread's own reentrant calls do not. */
+    const struct w32_services *svc = w32_get_services();
+    s->busy_tid = svc->thread_id(svc->opaque);
+    __atomic_store_n(&s->busy, 1, __ATOMIC_SEQ_CST);
     DWORD depth = dd_suspend();
     r = dd_backend->clip ? dd_backend->clip(hwnd, rects, &n) : DDERR_NOCLIPLIST;
     if (!r)
@@ -839,7 +836,10 @@ DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
                              : DDERR_UNSUPPORTED;
     dd_resume(depth);
     dd_free(rects);
-    s->busy = 0;
+    s->busy_tid = 0;
+    __atomic_store_n(&s->busy, 0, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&s->busy_waiters, __ATOMIC_SEQ_CST))
+      svc->wake_word(svc->opaque, (volatile uint32_t *)&s->busy);
     if (s->lost)
       r = DDERR_SURFACELOST;
   }

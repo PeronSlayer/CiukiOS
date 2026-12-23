@@ -394,12 +394,12 @@ DDRESULT dd_provider_drawable(struct dd_surface *target) {
    * decline the GPU shortcut and keep the authored CPU implementation. */
   return r < 0 ? r : 0;
 }
-static DDRESULT ready(struct dd_surface *s) {
-  dd_sync(s->device);
-  if (s->lost) return DDERR_SURFACELOST;
-  if (s->locked || s->dc || s->busy || s->base.provider_busy || s->device->provider_busy)
-    return DDERR_SURFACEBUSY;
-  return 0;
+/* fx-d3dsav2d: a normal-level present of the primary (busy) is waited for
+ * with the call's wait flag, DDERR_WASSTILLDRAWING without it, as the
+ * authored path's dd_surface_ready (internal.h dd_surface_idle). It answered
+ * DDERR_SURFACEBUSY whatever the flags. */
+static DDRESULT ready(struct dd_surface *s, DWORD flags, DWORD wait_flag) {
+  return dd_surface_idle(s, flags, wait_flag);
 }
 DDRESULT dd_provider_flip(struct dd_surface *front, DD *target, DWORD flags, DWORD interval) {
   struct dd_device *d = front->device;
@@ -412,14 +412,14 @@ DDRESULT dd_provider_flip(struct dd_surface *front, DD *target, DWORD flags, DWO
       front->dib.bpp != back->dib.bpp || front->dib.masks[0] != back->dib.masks[0] ||
       front->dib.masks[1] != back->dib.masks[1] || front->dib.masks[2] != back->dib.masks[2])
     return DDERR_INVALIDCAPS;
-  DDRESULT r = ready(front);
-  if (r < 0 || (r = ready(back)) < 0) return r;
+  DDRESULT r = ready(front, flags, DDFLIP_WAIT);
+  if (r < 0 || (r = ready(back, flags, DDFLIP_WAIT)) < 0) return r;
   uint64_t now = dd_backend->clock_ns();
   BOOL wait = !!(flags & DDFLIP_WAIT);
   if (!(flags & DDFLIP_NOVSYNC) && now < d->next_frame) {
     if (!wait) return DDERR_WASSTILLDRAWING;
     dd_backend->wait_ns(d->next_frame);
-    if ((r = ready(front)) < 0 || (r = ready(back)) < 0) return r;
+    if ((r = ready(front, flags, DDFLIP_WAIT)) < 0 || (r = ready(back, flags, DDFLIP_WAIT)) < 0) return r;
   }
   if ((r = dd_provider_open(d)) < 0 || (r = dd_provider_drawable(back)) < 0) return r;
   struct dd_provider_view *f = find(d,&front->base), *b = find(d,&back->base);
@@ -457,8 +457,8 @@ DDRESULT dd_provider_window(struct dd_surface *dest, const RECT *dr, struct dd_s
       (flags & ~(DDBLT_WAIT | DDBLT_DONOTWAIT))) return 1;
   struct dd_provider_view *view = find(d,&source->base);
   if (!view) return 1;
-  DDRESULT r = ready(dest);
-  if (r < 0 || (r = ready(source)) < 0) return r;
+  DDRESULT r = ready(dest, flags, DDBLT_WAIT);
+  if (r < 0 || (r = ready(source, flags, DDBLT_WAIT)) < 0) return r;
   if ((r = dd_provider_open(d)) < 0) return r;
   void *private = 0;
   if ((r = dd_provider_view(d,&source->base.interfaces[0],&private)) < 0) return r;

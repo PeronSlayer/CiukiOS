@@ -255,6 +255,14 @@ class DirectDrawTests(unittest.TestCase):
         out=self.execute('worker')
         self.assertIn('PASS fx-wormsmatch pacing worker:',out)
         self.assertIn('TRACE fx-wormsmatch pacing worker, nothing to present for 10 s:',out)
+    def test_waiting_calls_wait_for_the_workers_windowed_present(self):
+        # fx-d3dsav2d: acc-d3dsav-d3d7-2d (chain20) got DDERR_SURFACEBUSY from a DDBLT_WAIT Blt
+        # of the windowed primary while the pacing worker presented it; Microsoft's Blt/Lock
+        # documentation: WAIT waits for a busy bitbltter, DONOTWAIT answers DDERR_WASSTILLDRAWING.
+        out=self.execute('busy-wait')
+        self.assertIn('PASS fx-d3dsav2d windowed primary during the worker',out)
+        self.assertIn('source Blt DDBLT_WAIT during the worker\'s present: hr=00000000 waited=1',out)
+        self.assertIn('reentrant Blt DDBLT_WAIT from the presenting thread: hr=887601ae',out)
     def test_process_exit_detach_never_calls_application_iunknown(self):self.execute('exit-private')
     def test_process_termination_detach_touches_no_state(self):self.execute('exit-terminate')
     def test_windowed_and_555_shims(self):self.execute('shims')

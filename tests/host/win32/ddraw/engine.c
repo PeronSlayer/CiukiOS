@@ -3781,6 +3781,214 @@ static void direct3d_records(void) {
        "the first open (refused on QEMU, accepted on the trial machine), each later change up to 8 lines, "
        "no provider, transient failures retried");
 }
+/* fx-d3dsav2d: the program's Blt, Lock and GetDC on a windowed primary
+ * while the pacing worker presents it. The normal-level present (surface.c
+ * dd_present) marks the primary busy and releases the DirectDraw lock for
+ * USER's GetDC, GDI's StretchDIBits and ReleaseDC (here busy_window, a
+ * present held until the program has made its call or 300 ms pass). The
+ * release suite acc-d3dsav-d3d7-2d (chain20, a4446a3dd) failed there:
+ * "RESULT fail stage=normal2d-primary-blt hr=887601ae" (DDERR_SURFACEBUSY)
+ * from a Blt with DDBLT_WAIT, the desktop's open animation holding the
+ * worker's present. Microsoft, IDirectDrawSurface7::Blt: DDBLT_WAIT
+ * "Postpones the DDERR_WASSTILLDRAWING return value if the bitbltter is
+ * busy, and returns as soon as the bitblt can be set up or another error
+ * occurs"; DDBLT_DONOTWAIT "returns DDERR_WASSTILLDRAWING if the bitbltter
+ * is busy". IDirectDrawSurface7::Lock: DDLOCK_WAIT "retries until a lock is
+ * obtained", the IDirectDrawSurface7 default. Wine 10.0 has no such state:
+ * its front-buffer update runs under the wined3d mutex the next Blt waits
+ * for, and wined3d_texture_blt answers WINEDDERR_SURFACEBUSY only for a
+ * mapped (locked or GetDC) sub-resource. */
+static volatile int busy_presenting, busy_release, busy_done;
+static DD *busy_reenter;
+static DDRESULT busy_reenter_result;
+static uint64_t busy_ms(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u;
+}
+static DDRESULT busy_window(uintptr_t hwnd, const struct w32_dib *d, const RECT *rects, DWORD count) {
+  assert(hwnd == 1 && count == 2 && rects && d);
+  window_count++;
+  if (busy_reenter) {
+    /* The presenting thread's own USER/GDI call enters DirectDraw again
+     * (callback_lifetime's case): never a wait for itself. */
+    DDFX fill = {.size = sizeof(fill), .fill = 0x112233};
+    busy_reenter_result = BLT(busy_reenter, 0, 0, 0, DDBLT_COLORFILL | DDBLT_WAIT, &fill);
+  }
+  __atomic_store_n(&busy_presenting, 1, __ATOMIC_SEQ_CST);
+  uint64_t start = busy_ms();
+  while (!__atomic_load_n(&busy_release, __ATOMIC_SEQ_CST) && busy_ms() - start < 300) {
+    struct timespec pause = {0, 1000000};
+    nanosleep(&pause, 0);
+  }
+  __atomic_store_n(&busy_done, 1, __ATOMIC_SEQ_CST);
+  return 0;
+}
+static const struct dd_backend busywait_backend = {display, lease,    revoke,    lease_poll,
+                                                   frame,   palette,  gamma,     clip,
+                                                   busy_window, clock_ns, wait_ns, 0};
+static void *busy_tick(void *unused) {
+  (void)unused;
+  w32_ddraw_tick(); /* native.c pacing_worker's pass */
+  return 0;
+}
+/* The worker's present of the dirty primary, held in busy_window. */
+static pthread_t busy_begin(struct dd_device *dev) {
+  __atomic_store_n(&busy_presenting, 0, __ATOMIC_SEQ_CST);
+  __atomic_store_n(&busy_release, 0, __ATOMIC_SEQ_CST);
+  __atomic_store_n(&busy_done, 0, __ATOMIC_SEQ_CST);
+  dev->dirty = 1;
+  if (now < dev->next_frame)
+    now = dev->next_frame;
+  pthread_t t;
+  assert(!pthread_create(&t, 0, busy_tick, 0));
+  uint64_t start = busy_ms();
+  while (!__atomic_load_n(&busy_presenting, __ATOMIC_SEQ_CST)) {
+    assert(busy_ms() - start < 5000);
+    sched_yield();
+  }
+  return t;
+}
+static void busy_end(pthread_t t) {
+  __atomic_store_n(&busy_release, 1, __ATOMIC_SEQ_CST);
+  assert(!pthread_join(t, 0));
+}
+static void *busy_watchdog(void *unused) {
+  (void)unused;
+  struct timespec limit = {20, 0};
+  nanosleep(&limit, 0);
+  fputs("FAIL fx-d3dsav2d: a call still waits after 20 s (deadlock)\n", stderr);
+  _Exit(3);
+}
+static void busy_wait(void) {
+  pthread_t watchdog;
+  assert(!pthread_create(&watchdog, 0, busy_watchdog, 0) && !pthread_detach(watchdog));
+  DD *d = device();
+  assert(COOP(d, 1, DDSCL_NORMAL) == 0);
+  DD *p = primary(d, 0), *clipper = 0;
+  assert(DirectDrawCreateClipper(0, &clipper, 0) == 0);
+  assert(METHOD(clipper, 8, DDRESULT (*)(DD *, DWORD, uintptr_t))(clipper, 0, 1) == 0);
+  assert(METHOD(p, 28, DDRESULT (*)(DD *, DD *))(p, clipper) == 0);
+  RELEASE(clipper);
+  /* d3dsav.c normal2d: a 64x64 offscreen pattern in the desktop format. */
+  DD *s = surface(d, 64, 64, 32, DDSCAPS_OFFSCREENPLAIN);
+  DDFX pattern = {.size = sizeof(pattern), .fill = 0x00ff00};
+  assert(BLT(s, 0, 0, 0, DDBLT_COLORFILL | DDBLT_WAIT, &pattern) == 0);
+  DDFX fill = {.size = sizeof(fill), .fill = 0x345678};
+  assert(BLT(p, 0, 0, 0, DDBLT_COLORFILL | DDBLT_WAIT, &fill) == 0); /* presented at once */
+  struct dd_device *dev = dd_devices;
+  struct dd_surface *front = p->owner;
+  RECT target = {2, 1, 8, 6};
+  /* 1. The fixture's frame: the pattern Blt and the colour fill, both with
+   * DDBLT_WAIT, while the worker presents: each waits for the present. */
+  pthread_t t = busy_begin(dev);
+  DDRESULT hr = BLT(p, &target, s, 0, DDBLT_WAIT, 0);
+  int waited = __atomic_load_n(&busy_done, __ATOMIC_SEQ_CST);
+  printf("TRACE fx-d3dsav2d source Blt DDBLT_WAIT during the worker's present: hr=%08x waited=%d\n",
+         (unsigned)hr, waited);
+  busy_end(t);
+  assert(hr == 0 && waited);
+  assert(w32_dib_raw(&front->dib, 3, 2) == 0x00ff00);
+  t = busy_begin(dev);
+  hr = BLT(p, 0, 0, 0, DDBLT_COLORFILL | DDBLT_WAIT, &fill);
+  waited = __atomic_load_n(&busy_done, __ATOMIC_SEQ_CST);
+  printf("TRACE fx-d3dsav2d colour fill DDBLT_WAIT during the worker's present: hr=%08x waited=%d\n",
+         (unsigned)hr, waited);
+  busy_end(t);
+  assert(hr == 0 && waited && w32_dib_raw(&front->dib, 3, 2) == 0x345678);
+  /* 2. Without DDBLT_WAIT, or with DDBLT_DONOTWAIT: DDERR_WASSTILLDRAWING
+   * at once, the primary untouched. */
+  DDFX other = {.size = sizeof(other), .fill = 0x0000ff};
+  t = busy_begin(dev);
+  hr = BLT(p, 0, 0, 0, DDBLT_COLORFILL | DDBLT_DONOTWAIT, &other);
+  waited = __atomic_load_n(&busy_done, __ATOMIC_SEQ_CST);
+  DDRESULT plain = BLT(p, 0, 0, 0, DDBLT_COLORFILL, &other);
+  int plain_waited = __atomic_load_n(&busy_done, __ATOMIC_SEQ_CST);
+  busy_end(t);
+  assert(hr == DDERR_WASSTILLDRAWING && !waited && plain == DDERR_WASSTILLDRAWING && !plain_waited);
+  assert(w32_dib_raw(&front->dib, 3, 2) == 0x345678);
+  /* 3. Lock: DDLOCK_WAIT and the IDirectDrawSurface7 default wait;
+   * DDLOCK_DONOTWAIT answers DDERR_WASSTILLDRAWING. */
+  DWORD lock_flags[3] = {DDLOCK_WAIT, 0, DDLOCK_DONOTWAIT};
+  for (unsigned i = 0; i < 3; i++) {
+    DDDESC2 desc = {0};
+    desc.old.size = sizeof(desc);
+    t = busy_begin(dev);
+    hr = LOCK(p, 0, &desc.old, lock_flags[i]);
+    waited = __atomic_load_n(&busy_done, __ATOMIC_SEQ_CST);
+    printf("TRACE fx-d3dsav2d Lock flags=%08x during the worker's present: hr=%08x waited=%d\n",
+           (unsigned)lock_flags[i], (unsigned)hr, waited);
+    if (!hr)
+      assert(UNLOCK(p, 0) == 0);
+    busy_end(t);
+    assert(i < 2 ? !hr && waited : hr == DDERR_WASSTILLDRAWING && !waited);
+  }
+  /* 4. GetDC waits too (an internal Lock). */
+  HDC dc = 0;
+  t = busy_begin(dev);
+  hr = METHOD(p, 17, DDRESULT (*)(DD *, HDC *))(p, &dc);
+  waited = __atomic_load_n(&busy_done, __ATOMIC_SEQ_CST);
+  busy_end(t);
+  printf("TRACE fx-d3dsav2d GetDC during the worker's present: hr=%08x waited=%d\n", (unsigned)hr, waited);
+  assert(!hr && waited && dc);
+  assert(METHOD(p, 26, DDRESULT (*)(DD *, HDC))(p, dc) == 0);
+  /* 5. The presenting thread's own reentrant call answers at once, as
+   * before (DDERR_SURFACEBUSY), never a wait for itself. */
+  busy_reenter = p;
+  t = busy_begin(dev);
+  busy_end(t);
+  busy_reenter = 0;
+  printf("TRACE fx-d3dsav2d reentrant Blt DDBLT_WAIT from the presenting thread: hr=%08x\n",
+         (unsigned)busy_reenter_result);
+  assert(busy_reenter_result == DDERR_SURFACEBUSY);
+  /* 6. ExitProcess's thread (the other threads terminated, a present
+   * possibly left busy): no wait (dd_present_settle's rule). */
+  t = busy_begin(dev);
+  host_process_exiting = 1;
+  hr = BLT(p, 0, 0, 0, DDBLT_COLORFILL | DDBLT_WAIT, &fill);
+  waited = __atomic_load_n(&busy_done, __ATOMIC_SEQ_CST);
+  host_process_exiting = 0;
+  busy_end(t);
+  assert(hr == DDERR_SURFACEBUSY && !waited);
+  /* 7. A locked primary keeps DDERR_SURFACEBUSY for a Blt (Microsoft,
+   * Lock remarks; Wine wined3d_texture_blt): unchanged. */
+  DDDESC2 locked = {0};
+  locked.old.size = sizeof(locked);
+  assert(LOCK(p, 0, &locked.old, DDLOCK_WAIT) == 0);
+  assert(BLT(p, 0, 0, 0, DDBLT_COLORFILL | DDBLT_WAIT, &fill) == DDERR_SURFACEBUSY);
+  assert(UNLOCK(p, 0) == 0);
+  /* 8. The trial machine's path (the GL provider accepted): a source with
+   * a provider view goes through provider.c dd_provider_window first, whose
+   * ready() refused the busy primary whatever the flags. */
+  void *(*saved_proc)(const char *) = dd_wine_proc;
+  pv_setup();
+  DD *viewed = surface(d, 13, 9, 32, DDSCAPS_SYSTEMMEMORY | DDSCAPS_OFFSCREENPLAIN);
+  void *view = 0;
+  assert(pv_view(d, viewed, &view) == 0 && view && dev->provider_root);
+  t = busy_begin(dev);
+  hr = BLT(p, &target, viewed, 0, DDBLT_DONOTWAIT, 0);
+  waited = __atomic_load_n(&busy_done, __ATOMIC_SEQ_CST);
+  busy_end(t);
+  printf("TRACE fx-d3dsav2d provider-view source Blt DDBLT_DONOTWAIT during the worker's present: hr=%08x "
+         "waited=%d\n", (unsigned)hr, waited);
+  assert(hr == DDERR_WASSTILLDRAWING && !waited);
+  t = busy_begin(dev);
+  hr = BLT(p, &target, viewed, 0, DDBLT_WAIT, 0);
+  waited = __atomic_load_n(&busy_done, __ATOMIC_SEQ_CST);
+  busy_end(t);
+  printf("TRACE fx-d3dsav2d provider-view source Blt DDBLT_WAIT during the worker's present: hr=%08x waited=%d\n",
+         (unsigned)hr, waited);
+  assert(hr == 0 && waited);
+  RELEASE(viewed);
+  RELEASE(s);
+  RELEASE(p);
+  clean(d);
+  assert(!pv_live);
+  dd_wine_proc = saved_proc;
+  puts("PASS fx-d3dsav2d windowed primary during the worker's present: Blt/Lock/GetDC with WAIT wait for it, "
+       "DONOTWAIT and no flag answer DDERR_WASSTILLDRAWING, the presenting thread and the exit thread never wait, "
+       "a locked primary stays DDERR_SURFACEBUSY, the provider-view path the same");
+}
 int main(int argc, char **argv) {
   assert(argc >= 2);
   if (!strcmp(argv[1],"resident")) { resident_ddraw_test(); return 0; }
@@ -3802,6 +4010,11 @@ int main(int argc, char **argv) {
   if (!strcmp(argv[1], "worker")) { /* fx-wormsmatch round 2 */
     w32_ddraw_set_backend(&worker_backend);
     worker();
+    return 0;
+  }
+  if (!strcmp(argv[1], "busy-wait")) { /* fx-d3dsav2d */
+    w32_ddraw_set_backend(&busywait_backend);
+    busy_wait();
     return 0;
   }
   w32_ddraw_set_backend(&backend);
