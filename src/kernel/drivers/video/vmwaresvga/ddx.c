@@ -98,6 +98,22 @@ bool vmsvga_ddx_describe(const struct fb_device *f, uint32_t vram_bytes, struct 
     return true;
 }
 
+/* ---- failure record (fx-vmsvga) ---- */
+/* Keeps the first port failure that reached the device; e passes through. */
+static int failed(struct vmsvga_ddx *d, const char *op, int e)
+{
+    if (!e || e == -EOPNOTSUPP || e == -EINVAL || e == -EBUSY || !d->port) return e;
+    if (!d->failure.count++) {
+        struct vmware_info info;
+        vmware_port_info(d->port, &info);
+        d->failure.op = op;
+        d->failure.error = e;
+        d->failure.fault = vmware_port_fault(d->port);
+        d->failure.drain = info.drain;
+    }
+    return e;
+}
+
 /* ---- FIFO windows ---- */
 static int returned(struct vmsvga_ddx *d)
 {
@@ -116,19 +132,23 @@ static int window_open(struct vmsvga_ddx *d)
          * CPU safety until a stop proves the device idle. */
         d->fifo = VMSVGA_DDX_FIFO_DRIVER;
         d->cost.window_failures++;
-        return e;
+        return failed(d, "fifo_reclaim", e);
     }
     d->fifo = VMSVGA_DDX_FIFO_DRIVER;
     d->cost.windows++;
     return 0;
 }
-/* Back to the presenter: vmwareWaitForFB, NEXT_CMD == STOP, VMWAREStopFIFO.
- * A failed drain keeps the FIFO the driver's (no CPU safety). */
+/* Back to the presenter: vmwareWaitForFB until NEXT_CMD == STOP (PATCHES.md
+ * item 12), VMWAREStopFIFO. A failed drain keeps the FIFO the driver's (no
+ * CPU safety). */
 static int window_close(struct vmsvga_ddx *d, int e)
 {
     if (d->fifo != VMSVGA_DDX_FIFO_DRIVER) return e;
     int r = vmware_port_fifo_release(d->port);
-    if (r) { d->cost.window_failures++; return e ? e : r; }
+    struct vmware_info info;
+    vmware_port_info(d->port, &info);
+    if (info.drain.syncs > 1) { d->cost.resynced++; d->resync = info.drain; }
+    if (r) { d->cost.window_failures++; (void)failed(d, "fifo_release", r); return e ? e : r; }
     d->fifo = VMSVGA_DDX_FIFO_PRESENTER;
     r = returned(d);
     return e ? e : r;
@@ -152,11 +172,12 @@ int vmsvga_ddx_start(struct vmsvga_ddx *d, const struct xddx_pci *pci, const str
     if (!d || !pci || !d->services || !vmsvga_ddx_device(pci->vendor, pci->device)) return -ENODEV;
     if (d->fifo == VMSVGA_DDX_FIFO_3D) { d->reason = "fifo_lent_3d"; return -EBUSY; }
     if (!vmsvga_ddx_describe(f, vram_bytes, &l, &m)) { d->reason = "mode_unsupported"; return -EOPNOTSUPP; }
+    d->failure = (struct vmsvga_ddx_failure){0};
     int e = opened(d, pci);
     if (e) { d->reason = "probe_refused"; return e; }
     /* PreInit + ScreenInit at the firmware's size with its frame kept, or
      * EnterVT of the screen the last stop left (VMWAREInitFIFO, ModeInit). */
-    e = vmware_port_attach(d->port, &l, &m);
+    e = failed(d, "attach", vmware_port_attach(d->port, &l, &m));
     d->fifo = VMSVGA_DDX_FIFO_DRIVER;
     if (e) { d->reason = e == -ETIMEDOUT ? "engine_timeout" : "mode_refused"; return e; }
     struct vmware_info info;
@@ -189,7 +210,7 @@ int vmsvga_ddx_stop(struct vmsvga_ddx *d)
     /* LeaveVT needs the driver's FIFO: VMWARERestore waits for it and stops
      * it again because the firmware had it disabled. */
     int e = window_open(d);
-    if (!e) e = vmware_port_leave(d->port);
+    if (!e) e = failed(d, "leave", vmware_port_leave(d->port));
     d->screen = d->shape = d->visible = false;
     if (e) { d->reason = e == -ETIMEDOUT ? "engine_timeout" : "leave_failed"; return e; }
     d->fifo = VMSVGA_DDX_FIFO_DRIVER; /* AWAY: SavedReg's FIFO state (disabled) is on the device */
@@ -233,8 +254,8 @@ static int define(struct vmsvga_ddx *d)
 {
     int e = window_open(d);
     if (e) return e; /* a failed reclaim leaves the FIFO the driver's (no CPU safety) */
-    e = vmware_port_cursor_colors(d->port, d->bg, d->fg);
-    if (!e) e = vmware_port_cursor_image(d->port, d->source, d->mask, 0, 0);
+    e = failed(d, "cursor_colors", vmware_port_cursor_colors(d->port, d->bg, d->fg));
+    if (!e) e = failed(d, "cursor_image", vmware_port_cursor_image(d->port, d->source, d->mask, 0, 0));
     if (!e) d->cost.cursor_images++;
     return window_close(d, e);
 }
@@ -276,7 +297,7 @@ int vmsvga_ddx_cursor_move(struct vmsvga_ddx *d, int32_t x, int32_t y)
      * remembers its position until it is shown. */
     if (!d->visible) return 0;
     d->cost.moves++;
-    return vmware_port_cursor_move(d->port, x, y);
+    return failed(d, "cursor_move", vmware_port_cursor_move(d->port, x, y));
 }
 int vmsvga_ddx_cursor_show(struct vmsvga_ddx *d, bool show)
 {
@@ -285,7 +306,8 @@ int vmsvga_ddx_cursor_show(struct vmsvga_ddx *d, bool show)
     if (!cursor_ready(d)) return show ? -EOPNOTSUPP : 0;
     if (show && !d->shape) return -EOPNOTSUPP;
     d->cost.shows++;
-    int e = show ? vmware_port_cursor_move(d->port, d->x, d->y) : vmware_port_cursor_show(d->port, false);
+    int e = show ? failed(d, "cursor_move", vmware_port_cursor_move(d->port, d->x, d->y))
+                 : failed(d, "cursor_show", vmware_port_cursor_show(d->port, false));
     if (!e) d->visible = show;
     return e;
 }
@@ -305,8 +327,9 @@ int vmsvga_ddx_update(struct vmsvga_ddx *d, const struct fb_rect *r)
               (uint64_t)(uint32_t)r->y + (uint32_t)r->height > d->fb.height)) return -EINVAL;
     int e = window_open(d);
     if (e) return e;
-    if (r) e = vmware_port_damage_begin(d->port, r->x, r->y, r->width, r->height);
-    if (!e) e = r ? vmware_port_damage_end(d->port, r->x, r->y, r->width, r->height) : vmware_port_update_all(d->port);
+    if (r) e = failed(d, "damage", vmware_port_damage_begin(d->port, r->x, r->y, r->width, r->height));
+    if (!e) e = r ? failed(d, "damage", vmware_port_damage_end(d->port, r->x, r->y, r->width, r->height))
+                  : failed(d, "update_all", vmware_port_update_all(d->port));
     if (!e) d->cost.updates++;
     return window_close(d, e);
 }
@@ -321,7 +344,7 @@ int vmsvga_ddx_lend(struct vmsvga_ddx *d)
      * (vmw_device_init/fini); the cursor is hidden first, as the hand-over
      * contract asks. */
     if (d->visible) {
-        int e = vmware_port_cursor_show(d->port, false);
+        int e = failed(d, "cursor_show", vmware_port_cursor_show(d->port, false));
         if (e) return e;
     }
     d->fifo = VMSVGA_DDX_FIFO_3D;
@@ -340,11 +363,11 @@ int vmsvga_ddx_reclaim(struct vmsvga_ddx *d)
     int e = window_open(d);
     if (e) return e;
     if (d->shape) {
-        e = vmware_port_cursor_colors(d->port, d->bg, d->fg);
-        if (!e) e = vmware_port_cursor_image(d->port, d->source, d->mask, 0, 0);
+        e = failed(d, "cursor_colors", vmware_port_cursor_colors(d->port, d->bg, d->fg));
+        if (!e) e = failed(d, "cursor_image", vmware_port_cursor_image(d->port, d->source, d->mask, 0, 0));
     }
-    if (!e) e = vmware_port_update_all(d->port);
+    if (!e) e = failed(d, "update_all", vmware_port_update_all(d->port));
     e = window_close(d, e);
-    if (!e && d->visible) e = vmware_port_cursor_move(d->port, d->x, d->y);
+    if (!e && d->visible) e = failed(d, "cursor_move", vmware_port_cursor_move(d->port, d->x, d->y));
     return e;
 }

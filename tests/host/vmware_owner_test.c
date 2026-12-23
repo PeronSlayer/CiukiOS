@@ -24,6 +24,13 @@
  *   refusals  a 640x480 frame (no device access), a 16-bit frame on a
  *             32-bit host, the VGA window refused (the kernel's services),
  *             a wedged device (bounded, no CPU safety);
+ *   vmware    fx-vmsvga: the VMware Workstation 26.0.1 capability word; the
+ *             ninth window of the beta.1 install, its SYNCs answered BUSY 0
+ *             before the FIFO is empty (PATCHES.md item 12: the release
+ *             syncs again until NEXT_CMD == STOP); a FIFO that never empties
+ *             (bounded by the budget, or by count with a clock that stands
+ *             still; the failure record names the operation and the word
+ *             not consumed);
  *   measure   device work of each owner operation (--measure prints it). */
 #include <errno.h>
 #include "vmware_ddx_model.h"
@@ -47,6 +54,9 @@ static struct xddx_pci pci;
 static unsigned returned_calls, vga_refusals, live;
 static bool print_measure;
 
+static uint64_t frozen_at;
+static uint64_t frozen_now(void *ctx) { (void)ctx; return frozen_at; }
+static void no_delay(void *ctx, unsigned us) { (void)ctx; (void)us; }
 static int returned(void *ctx) { CHECK(ctx == &d); CHECK_EQ(dev.config_done, 0); returned_calls++; return 0; }
 static void *arena_alloc(void *ctx, size_t bytes)
 { (void)ctx; void *p = vmsvga_ddx_arena_alloc(&arena, bytes); if (p) live++; return p; }
@@ -387,11 +397,151 @@ static void test_refusals(void)
     finish();
 }
 
+/* fx-vmsvga: the 1.0.0-beta.1 install on VMware Workstation 26.0.1 (image
+ * 3d1e65c7, build/codex/vmware-cd-install-serial.txt) lost the 2D owner at
+ * its ninth FIFO window: "windows=9 window_failures=1 cursor_images=9
+ * reason=ddx_fault". Eight windows (the activation's empty cursor and the
+ * desktop's shapes) worked; the ninth definition was sent and SVGA_REG_BUSY
+ * read 0 while SVGA_FIFO_STOP had not reached SVGA_FIFO_NEXT_CMD. */
+static void test_vmware_busy_before_drained(void)
+{
+    scenario = "vmware ws: BUSY 0 before the FIFO is empty";
+    setup(SVGA_VMWARE_WS, 1024, 768);
+    firmware_frame();
+    CHECK_EQ(vmsvga_ddx_start(&d, &pci, &fb, dev.vram_bytes), 0);
+    CHECK_EQ(vmsvga_ddx_capabilities(&d), 2u);
+    CHECK_EQ(dev.config_done, 0);
+    struct accel_cursor c = {0};
+    CHECK_EQ(vmsvga_ddx_cursor_set(&d, &c), 0); /* driver.c activation_probe: the empty cursor */
+    for (unsigned i = 1; i < 8; i++) { c = arrow(20 + i); CHECK_EQ(vmsvga_ddx_cursor_set(&d, &c), 0); }
+    CHECK_EQ(d.cost.windows, 8); CHECK_EQ(d.cost.cursor_images, 8); CHECK_EQ(d.cost.window_failures, 0);
+    /* Window 9: VMWAREInitFIFO's sync (FIFO still disabled), RedefineCursor's
+     * sync and the release's first sync are answered BUSY 0 with the
+     * definition still in the FIFO (the same colours: SetCursorColors does
+     * not redefine). */
+    unsigned defs = dev.cursor_defs, syncs = dev.syncs;
+    struct vmware_info info;
+    vmware_port_info(d.port, &info);
+    uint64_t resynced = info.drains_resynced, resyncs = info.resyncs;
+    CHECK_EQ(d.cost.resynced, 0); CHECK_EQ(info.drain.syncs, 1); CHECK_EQ(info.drain.result, 0);
+    c = arrow(40);
+    dev.stale_syncs = 3;
+    CHECK_EQ(vmsvga_ddx_cursor_set(&d, &c), 0);
+    CHECK_EQ(dev.stale_answers, 3); CHECK_EQ(dev.stale_syncs, 0);
+    CHECK_EQ(d.cost.windows, 9); CHECK_EQ(d.cost.cursor_images, 9); CHECK_EQ(d.cost.window_failures, 0);
+    CHECK(vmsvga_ddx_cpu_ready(&d)); CHECK_EQ(d.fifo, VMSVGA_DDX_FIFO_PRESENTER);
+    CHECK_EQ(dev.config_done, 0);
+    CHECK_EQ(dev.fifo[SVGA_FIFO_NEXT_CMD], dev.fifo[SVGA_FIFO_STOP]); /* consumed before VMWAREStopFIFO */
+    CHECK_EQ(dev.cursor_defs, defs + 1); check_cursor(&c);
+    CHECK(dev.syncs - syncs >= 4); /* the legacy sync again until the FIFO is empty */
+    CHECK(!vmware_port_fault(d.port));
+    CHECK_EQ(vmsvga_ddx_capabilities(&d), 2u);
+    /* the record of the drain (PATCHES.md item 12) */
+    vmware_port_info(d.port, &info);
+    CHECK_EQ(info.drain.syncs, 2); CHECK_EQ(info.drain.result, 0);
+    CHECK_EQ(info.drain.next_cmd, info.drain.stop); CHECK_EQ(info.drain.pending_word, 0);
+    CHECK_EQ(info.drain.min, MODEL_FIFO_NUM_REGS * 4); CHECK_EQ(info.drain.max, dev.fifo_bytes);
+    CHECK(info.drain.elapsed_us >= 50); /* one pause between the syncs */
+    CHECK_EQ(info.drains_resynced - resynced, 1); CHECK_EQ(info.resyncs - resyncs, 1);
+    CHECK_EQ(d.cost.resynced, 1); CHECK_EQ(d.resync.syncs, 2); CHECK_EQ(d.resync.result, 0);
+    CHECK(!d.failure.op); CHECK_EQ(d.failure.count, 0);
+    /* the owner goes on: position, visibility, further windows */
+    CHECK_EQ(vmsvga_ddx_cursor_move(&d, 40, 50), 0);
+    CHECK_EQ(vmsvga_ddx_cursor_show(&d, true), 0);
+    CHECK_EQ(dev.cursor_on, SVGA_CURSOR_ON_SHOW);
+    c = arrow(41);
+    CHECK_EQ(vmsvga_ddx_cursor_set(&d, &c), 0); check_cursor(&c);
+    CHECK_EQ(d.cost.windows, 10); CHECK_EQ(d.cost.window_failures, 0); CHECK_EQ(d.cost.resynced, 1);
+    CHECK_EQ(vmsvga_ddx_stop(&d), 0);
+    CHECK_EQ(dev.config_done, 0);
+    CHECK(!d.failure.op);
+    finish();
+}
+
+/* fx-vmsvga: a FIFO that never empties (every sync answered BUSY 0, nothing
+ * consumed). The release still refuses to stop it, past the engine budget
+ * and not before, and the owner's record names the operation, the port's
+ * fault and the first word the device did not consume. */
+static void test_vmware_never_drained(void)
+{
+    scenario = "vmware ws: the FIFO never empties";
+    setup(SVGA_VMWARE_WS, 1024, 768);
+    firmware_frame();
+    CHECK_EQ(vmsvga_ddx_start(&d, &pci, &fb, dev.vram_bytes), 0);
+    struct accel_cursor c = arrow(7);
+    CHECK_EQ(vmsvga_ddx_cursor_set(&d, &c), 0);
+    CHECK(!d.failure.op);
+    c = arrow(8);
+    dev.stale_syncs = 1u << 30;
+    uint64_t t0 = dev.now_us;
+    int e = vmsvga_ddx_cursor_set(&d, &c);
+    uint64_t spent = dev.now_us - t0;
+    CHECK_EQ(e, -EIO); /* driver.c outcome(): ddx_fault */
+    CHECK(spent >= ENGINE_BUDGET_US && spent < 4 * ENGINE_BUDGET_US);
+    CHECK_EQ(d.cost.window_failures, 1); CHECK_EQ(d.cost.windows, 2); CHECK_EQ(d.cost.cursor_images, 2);
+    CHECK(!vmsvga_ddx_cpu_ready(&d)); CHECK_EQ(d.fifo, VMSVGA_DDX_FIFO_DRIVER);
+    CHECK_EQ(dev.config_done, 1); /* not stopped with commands in it */
+    CHECK(dev.fifo[SVGA_FIFO_NEXT_CMD] != dev.fifo[SVGA_FIFO_STOP]);
+    CHECK(vmware_port_fault(d.port) && !strcmp(vmware_port_fault(d.port), "fifo_not_drained"));
+    CHECK_EQ(vmsvga_ddx_capabilities(&d), 0);
+    CHECK(d.failure.op && !strcmp(d.failure.op, "fifo_release"));
+    CHECK(d.failure.fault && !strcmp(d.failure.fault, "fifo_not_drained"));
+    CHECK_EQ(d.failure.error, -EIO); CHECK_EQ(d.failure.count, 1);
+    CHECK(d.failure.drain.syncs > 2); CHECK_EQ(d.failure.drain.result, -EIO);
+    CHECK(d.failure.drain.elapsed_us > ENGINE_BUDGET_US && d.failure.drain.elapsed_us < 4 * ENGINE_BUDGET_US);
+    CHECK_EQ(d.failure.drain.min, MODEL_FIFO_NUM_REGS * 4); CHECK_EQ(d.failure.drain.max, dev.fifo_bytes);
+    CHECK_EQ(d.failure.drain.next_cmd, dev.fifo[SVGA_FIFO_NEXT_CMD]);
+    CHECK_EQ(d.failure.drain.stop, dev.fifo[SVGA_FIFO_STOP]);
+    CHECK_EQ(d.failure.drain.pending_word, SVGA_CMD_DEFINE_CURSOR); /* the definition, not consumed */
+    CHECK_EQ(d.cost.resynced, 1); CHECK_EQ(d.resync.syncs, d.failure.drain.syncs);
+    /* the owner refuses further FIFO work without spending another budget */
+    t0 = dev.now_us;
+    c = arrow(9);
+    CHECK_EQ(vmsvga_ddx_cursor_set(&d, &c), -EOPNOTSUPP);
+    CHECK_EQ(d.failure.count, 1);
+    /* The stop is upstream's LeaveVT (VMWARERestore: vmwareWaitForFB, then
+     * VMWAREStopFIFO as the firmware had it). xddx_leave clears a non-DRM
+     * port's generic fault for it (server.c), BUSY reads 0 and the stop
+     * completes, as upstream's VT switch would; the owner stays quarantined
+     * (driver.c) and the next EnterVT re-initialises the FIFO. */
+    CHECK_EQ(vmsvga_ddx_stop(&d), 0);
+    CHECK_EQ(dev.config_done, 0);
+    CHECK(dev.now_us - t0 < 4 * ENGINE_BUDGET_US);
+    CHECK(d.failure.op && !strcmp(d.failure.op, "fifo_release")); /* the first failure stays */
+    dev.stale_syncs = 0;
+    finish();
+
+    /* The same with a clock that stands still and a pause that does not
+     * wait: the drain still ends, after budget/pause syncs (vmware_port.c
+     * DRAIN_PAUSE_US 50). */
+    scenario = "vmware ws: the FIFO never empties, the clock stands still";
+    setup(SVGA_VMWARE_WS, 1024, 768);
+    firmware_frame();
+    CHECK_EQ(vmsvga_ddx_start(&d, &pci, &fb, dev.vram_bytes), 0);
+    frozen_at = dev.now_us;
+    services.now_us = frozen_now; services.delay_us = no_delay;
+    dev.stale_syncs = 1u << 30;
+    c = arrow(10);
+    CHECK_EQ(vmsvga_ddx_cursor_set(&d, &c), -EIO);
+    CHECK(d.failure.op && !strcmp(d.failure.op, "fifo_release"));
+    CHECK(d.failure.fault && !strcmp(d.failure.fault, "fifo_not_drained"));
+    CHECK_EQ(d.failure.drain.syncs, ENGINE_BUDGET_US / 50u + 1u);
+    CHECK_EQ(d.failure.drain.elapsed_us, 0);
+    CHECK_EQ(d.failure.drain.pending_word, SVGA_CMD_DEFINE_CURSOR);
+    services.now_us = dev_services_template.now_us; services.delay_us = dev_services_template.delay_us;
+    dev.stale_syncs = 0;
+    CHECK_EQ(vmsvga_ddx_stop(&d), 0);
+    finish();
+}
+
 int main(int argc, char **argv)
 {
     for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--measure")) print_measure = true;
     test_owner(SVGA_VBOX, "vbox owner");
     test_owner(SVGA_QEMU_V11, "qemu v11 owner");
+    test_owner(SVGA_VMWARE_WS, "vmware ws owner");
+    test_vmware_busy_before_drained();
+    test_vmware_never_drained();
     test_refusals();
     printf("vmware owner glue: %u checks, %u failures\n", checks, failures);
     return failures ? 1 : 0;

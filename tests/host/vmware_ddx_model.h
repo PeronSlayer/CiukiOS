@@ -32,7 +32,23 @@
  *   SVGA_VARIANT   a protocol variant (not a claim about a product) that
  *                  reaches the driver's other paths: 8-bit emulation (guest
  *                  chosen bits per pixel), legacy multi-monitor topology,
- *                  pitch lock, alpha cursor.
+ *                  pitch lock, alpha cursor;
+ *   SVGA_VMWARE_WS fx-vmsvga: the capability word VMware Workstation 26.0.1
+ *                  reported to the 1.0.0-beta.1 install (published profile
+ *                  scripts/vm/ciukios-vmware.vmx.in, 32 MiB VRAM; serial
+ *                  "vmwgfx preflight ... caps=01ffc3e2"), with the header
+ *                  semantics above. Its FIFO size and register count are not
+ *                  in the record (assumption: 256 KiB, 291 registers). The
+ *                  asynchronous SYNC of current VMware products ("makes a
+ *                  channel call which asynchronously wakes up the MKS
+ *                  thread", svga_reg.h:620-690) is reached through
+ *                  stale_syncs below.
+ * stale_syncs (any profile): the next stale_syncs SYNC writes are answered
+ *   BUSY 0 at their first BUSY read with nothing consumed, as a completion
+ *   signalled for an earlier wake-up would be. Assumption reproducing the
+ *   counters of the VMware record (windows=9 cursor_images=9
+ *   window_failures=1 reason=ddx_fault: a definition sent, BUSY read 0, the
+ *   FIFO not empty); not a claim about the product's internals.
  * Model choices not stated by a header are marked "assumption". It is a
  * test double, never evidence about a hypervisor. */
 #ifndef VMWARE_DDX_MODEL_H
@@ -105,6 +121,7 @@
 #define SVGA_CAP_CURSOR_BYPASS_2 0x00000080u  /* svga_reg.h:434 SVGA_CAP_CURSOR_BYPASS_2 */
 #define SVGA_CAP_8BIT_EMULATION 0x00000100u   /* svga_reg.h:435 SVGA_CAP_8BIT_EMULATION */
 #define SVGA_CAP_ALPHA_CURSOR 0x00000200u     /* svga_reg.h:436 SVGA_CAP_ALPHA_CURSOR */
+#define SVGA_CAP_3D 0x00004000u               /* svga_reg.h:437 SVGA_CAP_3D */
 #define SVGA_CAP_EXTENDED_FIFO 0x00008000u    /* svga_reg.h:438 SVGA_CAP_EXTENDED_FIFO */
 #define SVGA_CAP_MULTIMON 0x00010000u         /* svga_reg.h:439 SVGA_CAP_MULTIMON */
 #define SVGA_CAP_PITCHLOCK 0x00020000u        /* svga_reg.h:440 SVGA_CAP_PITCHLOCK */
@@ -136,6 +153,13 @@
  * (tests/host/vmwgfx_svga_model.h); a legacy driver only places SVGA_FIFO_MIN
  * there. Assumption for the VirtualBox and variant profiles. */
 #define MODEL_FIFO_NUM_REGS 291u
+/* SVGA_REG_CAPABILITIES of the VMware Workstation 26.0.1 record
+ * (build/codex/vmware-cd-install-serial.txt, "caps=01ffc3e2"): every
+ * capability the driver's header names (svga_reg.h:431-446, RECT_COPY to
+ * SCREEN_OBJECT_2) plus bit 24, which that header does not name (Linux 6.1
+ * device_include/svga_reg.h: SVGA_CAP_COMMAND_BUFFERS). */
+#define MODEL_VMWARE_WS_CAPS 0x01ffc3e2u
+#define MODEL_CAP_BIT24 0x01000000u
 
 #define DEV_IO 0xD000u           /* PCI BAR0, 16 I/O ports */
 #define DEV_FB 0xE0000000u       /* PCI BAR1, video memory */
@@ -143,7 +167,7 @@
 #define DEV_GUARD 4096u
 #define CURSOR_WORDS (64u * 64u) /* largest definition kept */
 
-enum svga_profile { SVGA_VBOX, SVGA_QEMU_V11, SVGA_VARIANT };
+enum svga_profile { SVGA_VBOX, SVGA_QEMU_V11, SVGA_VARIANT, SVGA_VMWARE_WS };
 enum { T_IDX = 1, T_VAL_W, T_VAL_R, T_VGA_W, T_VGA_R, T_CMD };
 struct dev_event { uint8_t kind; uint32_t reg, value; };
 struct svga {
@@ -158,6 +182,8 @@ struct svga {
     /* FIFO processing */
     bool busy, wedged;
     unsigned burst;                    /* commands per BUSY read (header: "no guarantee") */
+    unsigned stale_syncs, stale_answers; /* SYNCs answered BUSY 0 with nothing consumed (assumption) */
+    bool stale;                        /* the current SYNC is one of them */
     /* memories */
     uint8_t *vram, *screen, vga[0x10000];
     uint32_t *fifo;
@@ -402,6 +428,7 @@ static uint32_t dev_value_read(struct svga *d)
     case SVGA_REG_BUSY:
         d->busy_reads++;
         if (d->wedged) return 1;
+        if (d->stale && d->busy) { d->stale = false; d->busy = false; d->stale_answers++; return 0; }
         if (!qemu && d->busy) {
             fifo_run(d, d->burst);
             if (!fifo_pending(d) || !d->config_done) d->busy = false;
@@ -474,6 +501,8 @@ static void dev_value_write(struct svga *d, uint32_t v)
     case SVGA_REG_SYNC:
         d->syncs++;
         d->busy = true;
+        d->stale = d->stale_syncs != 0;
+        if (d->stale) d->stale_syncs--;
         if (qemu && !d->wedged) { fifo_run(d, 0); d->busy = false; } /* vmware_vga.c:1052-1055, :796 */
         return;
     case SVGA_REG_GUEST_ID: d->guest_id = v; return;
@@ -707,6 +736,15 @@ static void dev_init(struct svga *d, enum svga_profile p, unsigned fw_w, unsigne
                   SVGA_CAP_8BIT_EMULATION | SVGA_CAP_EXTENDED_FIFO | SVGA_CAP_MULTIMON | SVGA_CAP_PITCHLOCK |
                   SVGA_CAP_DISPLAY_TOPOLOGY | SVGA_CAP_TRACES;
         d->fifo_caps = SVGA_FIFO_CAP_VIDEO | SVGA_FIFO_CAP_ESCAPE;
+        d->mem_regs = MODEL_FIFO_NUM_REGS;
+        break;
+    case SVGA_VMWARE_WS:
+        d->caps = SVGA_CAP_RECT_COPY | SVGA_CAP_CURSOR | SVGA_CAP_CURSOR_BYPASS | SVGA_CAP_CURSOR_BYPASS_2 |
+                  SVGA_CAP_8BIT_EMULATION | SVGA_CAP_ALPHA_CURSOR | SVGA_CAP_3D | SVGA_CAP_EXTENDED_FIFO |
+                  SVGA_CAP_MULTIMON | SVGA_CAP_PITCHLOCK | SVGA_CAP_IRQMASK | SVGA_CAP_DISPLAY_TOPOLOGY | SVGA_CAP_GMR |
+                  SVGA_CAP_TRACES | SVGA_CAP_GMR2 | SVGA_CAP_SCREEN_OBJECT_2 | MODEL_CAP_BIT24;
+        if (d->caps != MODEL_VMWARE_WS_CAPS) abort();
+        d->vram_bytes = 32u << 20; /* svga.vramSize = "33554432" */
         d->mem_regs = MODEL_FIFO_NUM_REGS;
         break;
     }

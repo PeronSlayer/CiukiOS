@@ -380,6 +380,33 @@ static bool op_cpu_ready(void *ctx) { (void)ctx; return owner_idle(); }
 static int op_fill(void *ctx,const struct fb_rect *r,uint32_t c) { (void)ctx; (void)r; (void)c; return -EOPNOTSUPP; }
 static int op_copy(void *ctx,const struct fb_rect *r,int32_t x,int32_t y)
 { (void)ctx; (void)r; (void)x; (void)y; return -EOPNOTSUPP; }
+/* fx-vmsvga: the DDX operation behind an owner fault, with the port's fault
+ * and the FIFO registers of the last release (PATCHES.md item 12), so the
+ * failure is diagnosable from the serial alone. Called from record and
+ * start only, never from a request or the activation probe. */
+static void log_failure(void)
+{
+    const struct vmsvga_ddx_failure *f=&ddx.failure;
+    if (!f->op) return;
+    /* pending first among the FIFO fields: the worst case exceeds klog's line */
+    klog("[vmwaresvga] ddx fault op=%s error=%d fault=%s failures=%u pending=%08x drain_syncs=%u drain_us=%u "
+         "drain_result=%d fifo_min=%u fifo_max=%u next_cmd=%u stop=%u",
+         f->op,f->error,f->fault ? f->fault : "none",f->count,f->drain.pending_word,f->drain.syncs,
+         f->drain.elapsed_us,f->drain.result,f->drain.min,f->drain.max,f->drain.next_cmd,f->drain.stop);
+}
+/* A release whose FIFO the first sync left not empty: the first four, then
+ * at every power of two. */
+static uint32_t logged_resynced;
+static void log_resync(void)
+{
+    uint32_t n=ddx.cost.resynced;
+    if (n==logged_resynced) return;
+    logged_resynced=n;
+    if (n>4 && (n&(n-1))) return;
+    const struct vmware_drain *r=&ddx.resync;
+    klog("[vmwaresvga] fifo release resynced=%u syncs=%u drain_us=%u result=%d fifo_min=%u fifo_max=%u next_cmd=%u "
+         "stop=%u pending=%08x",n,r->syncs,r->elapsed_us,r->result,r->min,r->max,r->next_cmd,r->stop,r->pending_word);
+}
 static int outcome(int e)
 {
     if (!e || e==-EOPNOTSUPP || e==-EINVAL || e==-EBUSY) return e; /* nothing reached the device */
@@ -607,6 +634,8 @@ static const struct accel_ops *start(const struct fb_device *fb,struct vfs *vfs)
          e,ddx.reason ? ddx.reason : "none",info.width,info.height,info.bpp,info.pitch_bytes,(unsigned)info.scanout_kept,
          info.capabilities,(unsigned)info.hw_cursor,(unsigned)info.alpha_cursor,(unsigned)ddx.fifo,(unsigned)info.fifo_owned,
          (unsigned long long)info.fifo_releases,arena.peak,own.dropped_ports);
+    if (e) log_failure();
+    log_resync();
     if (e) {
         own.reason=ddx.reason ? ddx.reason : "ddx_refused";
         if (e==-ETIMEDOUT || !vmsvga_ddx_cpu_ready(&ddx)) {
@@ -689,6 +718,7 @@ static void record(void)
     /* The f7-31 qualification only where it is the 3D owner (one per device). */
     if (engine.initialized && engine.active && !engine.quarantined && !vmsvga_gallium_selected())
         vmsvga3d_boot_diagnostic(&engine,fbdev_get());
+    log_resync();
     bool quarantined=owner_quarantined();
     if (logged && logged_quarantine==quarantined) return;
     if (!own.active && !blocked && !quarantined && !own.started) return;
@@ -697,6 +727,7 @@ static void record(void)
          "window_failures=%u cursor_images=%u transport=%s packets=%u dropped_ports=%u",
         own.active,quarantined,owner_idle(),summary_reason(),ddx.cost.windows,ddx.cost.window_failures,
         ddx.cost.cursor_images,own.engine_reason ? own.engine_reason : "none",engine.packets,own.dropped_ports);
+    if (quarantined) log_failure();
 }
 static int cursor_test(const struct accel_ops *ops,uint64_t until,bool (*cancel)(void *),void *ctx)
 {
