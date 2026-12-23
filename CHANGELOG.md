@@ -29,9 +29,83 @@ never appears in tags. Human names include `CiukiOS 1.0.0 Beta 1` and
 | 1.0.1 alpha (2026-10-25) | no | `1.0.0-alpha.2` |
 | 1.0.2/1.0.1 beta (2026-10-29) | no | `1.0.0-beta.1` |
 
-## 1.0.0-beta.1 (formerly labelled 1.0.2/1.0.1 beta) — unreleased
+## 1.0.0-beta.1 (formerly labelled 1.0.2/1.0.1 beta) — 2026-12-25
 
-The first beta ISO is planned for 25 December 2026. It ships what works on generic hardware of the period by then; 3D acceleration for further graphics families can follow in later updates.
+The first public beta, released on 25 December 2026 as three GitHub prereleases (`v1.0.0-beta.1` Base, `v1.0.0-beta.1-games` Games edition, `v1.0.0-beta.1-vm` VM) and on [ciukios.com](https://ciukios.com). One Setup CD installs CiukiOS on ordinary BIOS PCs of roughly 1998–2004; ready disk images and QEMU, VirtualBox and VMware packages carry the same system. Graphics cards use hardware OpenGL when their driver starts at boot and software OpenGL otherwise. Installation, verification and limits: [release notes](docs/release-notes-1.0-beta.md).
+
+### Beta line, changes from 2026-12-14 to 2026-12-23
+
+#### Graphics and 3D
+
+- The ports of the upstream graphics drivers are complete for Intel i810/i815 (Mesa 7.11.2 i810), i830–i865 (Mesa 7.11.2 classic i915) and i915/i945 (Mesa 21.3.9 Gallium i915) with Linux 6.1.100 i915 and X.Org intel 2.21.15; ATI Radeon R100/R200 and the RS100–RS300 IGPs (Mesa 7.11.2) and R300/R400 (Mesa 21.3.9 Gallium r300) with Linux 6.1.100 radeon KMS and X.Org ati 6.14.6; NVIDIA NV04–NV2x (Mesa 7.11.2 nouveau_vieux, Linux 3.3 nouveau) and NV3x/NV4x/G7x (Mesa 21.3.9 Gallium nv30, Linux 6.1.100 nouveau, X.Org nouveau 1.0.1); 3dfx Banshee, Voodoo3 and Voodoo4/5 (Mesa 7.11.2 tdfx, Glide3x, X.Org tdfx 1.5.0) and the Voodoo Graphics/Voodoo2 add-in boards (Mesa 6.2.1 fxMesa); S3 Savage; VIA UniChrome (Mesa 7.11.2 unichrome, Linux 6.1.100 via, OpenChrome 0.6.0).
+- VIA Chrome9 HD (VX900, PCI 1106:7122): a community Linux and Mesa 26.2.2 Gallium driver, back-ported onto Mesa 21.3.9 and linked into the kernel on 23 December.
+- Hardware 3D follows functional bring-up: when a driver completes its start-up work on the detected card, OpenGL uses the card; a failure, hang or fault turns that path off for the boot and OpenGL runs in software.
+- NVIDIA: vblank and page-flip pacing, standby and resume, and the shared stolen-memory rule for the nForce integrated chips. Radeon: power management and the RS100–RS300 IGPs with ati-agp.
+- Savage texture uploads are ordered by the frames that read them instead of a full engine drain per upload; texture allocation, command flush and upload share one critical section, and a NULL texture heap falls back to software as on r128, mga and i810.
+- If a graphics driver is missing, refuses the card or fails, the desktop starts on VESA with software rendering; a failed driver is remembered and Safe mode shows a notice.
+- opengl32 uses a private heap and keeps its CPU present buffer; Wine debug text is formatted only for enabled channels.
+
+#### Direct3D
+
+- Direct3D 1/2/3/7 (through DirectDraw), 8 and 9 run on Wine 9.0's WineD3D over the card's OpenGL driver, with the capabilities of the running driver.
+- vs_1_1 vertex shaders on the Matrox G400 and the ATI Radeon R200 (Wine 9 patch W13 and a Mesa 7.11.2 core change); Alt+Tab and display mode changes on every family with a 3D driver; one OpenGL capability probe per process and display change.
+- Without 3D hardware, Direct3D 7 falls back to software once per display.
+
+#### Windows programs
+
+- Win16: every 16-bit program started from Files, Run or a Win32 program runs in its own group; NE segments with flag 2000h load as 32-bit segments, as in Windows 98; OLE1 (OLECLI, OLESVR), COMM, installable drivers and TOOLHELP; `FormatMessage` from Wine; SHELL.400/401 open Format and ScanDisk.
+- Windows XP behaviour for DOS device names (`NUL`, `AUX`, `PRN`, `COMn`, `LPTn`, `CON`) in every Win32 path call, registry name comparison (the XP upper-case table), the XP SP2 ntdll exports and PEB/loader layouts, `NtQuerySystemInformation`, `SetVolumeLabelA/W`, and positioned reads at the end of a file.
+- DirectShow ends a clip with `EC_COMPLETE` as Windows XP does, and quartz answers sent messages while it waits (a deadlock with a movie window).
+- The swap file grows ahead of demand in one step per extent and backs off when growth fails; kernel32 waits take one kernel call; Win32 file calls cost less; USER32 window lookup takes constant time.
+- An HTML Help window with a Search tab no longer crashes, and the HTML Help topic pane and Mail's HTML view no longer stay white.
+
+#### Games
+
+- Grand Theft Auto III start-up: optical reads without a TEST UNIT READY per cache check, an indexed ISO directory view, a FAT32 cluster cache with read-ahead, and cheaper exception paths during the copy-protection phase.
+- Grand Theft Auto III textures: managed textures, an AGP texture budget, compressed mipmaps, BGRA vertex arrays, Savage texture residency and eviction; on drivers without `texture_env_combine` (Savage, SiS 300, Rage 128, Intel740) rejected texture environments keep their texture, so the menu sprites are no longer white.
+- Half-Life: the swap file grows ahead of level loads, `config.cfg` is no longer saved empty, a FAT defect that could republish a stale sector over newer data (damaging saves) is fixed, each frame makes fewer USER32 and system calls (`GetCursorPos` reads shared memory), lightmap uploads are ordered on the GPU, and a window going full screen stays off the desktop until its mode request is answered, as on Windows.
+- The StarCraft CD install is no longer a release gate for this beta.
+
+#### Network
+
+- NDIS 5 miniport drivers (`.SYS` with their INF) for network cards without a native driver install with Have Disk and run in an isolated host; native drivers keep priority. No driver files ship with CiukiOS.
+- Common audio and network drivers handle shared IRQs and a network cable unplug; PS/2 input keeps working when a USB controller refuses its reset or the BIOS does not hand over OHCI.
+
+#### Storage
+
+- NTFS: `$LogFile` replay ported from Linux 6.12 ntfs3 runs before a read-write mount when a volume needs it; a failed replay keeps the volume read-only. Junctions and symbolic links are followed as Windows follows them. Delete, rename and volume labels complete on NTFS volumes.
+- FAT: Windows 98 short names, also when a file replaces another; no long name entry for an exact upper-case 8.3 name; journaled multi-sector renames; readers wait for the writer's turn.
+- AHCI: IDENTIFY completion, port start order, hard reset with error-handling deadlines and device classification follow Linux libahci, which fixes a disk lost at first boot.
+- IDE: PIIX/ICH timing readback is diagnostic only, as in Linux `ata_piix`, with the best PIO mode as fallback and DMA demotion after an unlatched plan.
+
+#### Setup, updates and release
+
+- Setup installs on and boots from IDE and SATA (AHCI) disks, lists every disk and writes only the chosen one; Setup errors reach the serial log with their file.
+- FAT resize and move run in FATRESZ, a separate GPL-3 program with the GNU parted 3.6 code, instead of inside the kernel.
+- Setup finds the network adapter again and writes the network settings only for a ready adapter. It shows copy progress per component and cleans drive model names before it shows or logs them.
+- Welcome to CiukiOS has no Register Now.
+- CiukiOS Update: online updates from `https://ciukios.com/updates` (channel `beta`) with Automatic Updates (Windows Me's three choices), signed `.cup` packages for computers without a connection, a per-channel anti-rollback floor and Update History with Restore.
+- Collect logs for CiukiOS sends `CIUKILOG.ZIP` to the ciukios.com report form over verified HTTPS when the send box is checked and the computer is online; collection and upload can be cancelled.
+- Release packaging: complete corresponding sources on the 80-minute CD, OpenPGP-signed checksum files, the Games edition inputs, a source audit across archive formats and 38 hash-bound release gates. The release signing key is in `docs/keys`.
+- Test programs are no longer visible in the installed system.
+
+#### Virtual machines
+
+- VMware: PS/2 mouse reset with the Linux libps2 timings, and a mouse failure no longer disables the keyboard; PIIX4 IDE keeps working in PIO after a timing refusal; the bus-master `DMA_ERR` quirk is handled.
+- VirtualBox: VBE mode readback with per-field refusal diagnostics, and the linear display recovers after a text-mode handoff.
+
+#### Desktop and accounts
+
+- Safe Mode enables CiukiAdministrator only when it has a password, and setting CiukiUser's password ends the ready image's automatic logon for good, as on Windows XP.
+- Italian program names follow Windows 98 SE.
+- Files refuses to copy a link into its own resolved target. Terminal finds a bare program name in `C:\WINDOWS\COMMAND` and `C:\Programs`, as cmd.exe searches its path.
+
+#### Known issues
+
+- Most of the 3D paths above are tested against host models of the chips; `config/hardware-support.json` gives each card's tier and evidence. The VIA Chrome9 driver covers only the VX900 and is not yet in that list.
+- Grand Theft Auto III is not yet confirmed playable.
+- NDIS 5: original drivers still need validation with real cards.
+- NTFS volumes marked dirty, hibernated volumes and volumes whose journal replay fails stay read-only; CiukiOS has no NTFS check tool.
 
 ### Beta line, changes from 2026-11-28 to 2026-12-14
 
