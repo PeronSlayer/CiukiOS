@@ -12,6 +12,7 @@ import io
 import json
 import os
 from pathlib import Path
+import signal
 import socket
 import stat
 import struct
@@ -19,6 +20,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -29,6 +31,8 @@ acc = q.acc
 install = q.setup_install
 SECRETS = [v.encode() for v in install.PASSWORDS.values()]
 SHA = 'ab' * 32
+REVISION = '1' * 40
+SOURCE = {'head': REVISION, 'tracked_changes': False, 'definition_changes': []}
 VMWARE_KEYMAP = Path('/usr/lib/vmware/vnckeymap/us')
 
 BOOT = ['L:CPU signature=00000623 family=00000006 model=00000002 stepping=00000003', 'L:STAGE menu',
@@ -110,8 +114,19 @@ class Clock:
 
 
 class Result:
-    def __init__(self, stdout=b'', returncode=0):
-        self.stdout, self.stderr, self.returncode = stdout, b'', returncode
+    def __init__(self, stdout=b'', returncode=0, stderr=b''):
+        self.stdout, self.stderr, self.returncode = stdout, stderr, returncode
+
+
+class ScriptedTools:
+    """Answers hypervisor calls from a list of (exit status, stdout, stderr)."""
+    def __init__(self, answers):
+        self.answers, self.calls = list(answers), []
+
+    def run(self, argv, **kw):
+        self.calls.append(argv[1:])
+        code, out, err = self.answers.pop(0) if self.answers else (0, b'', b'')
+        return Result(out, code, err)
 
 
 class FakeTools:
@@ -143,7 +158,6 @@ class FakeBackend(q.Backend):
         self.extra = extra or {}
         self.controls = ['fake input']
         self.qemu_img = 'qemu-img'
-        self.work.mkdir(parents=True, exist_ok=True)
 
     @property
     def serial_path(self):
@@ -157,6 +171,7 @@ class FakeBackend(q.Backend):
         return {'name': 'Fake', 'version': '1.0'}
 
     def create(self):
+        self.work.mkdir(parents=True, exist_ok=True)
         return {'kind': '.vbox', 'published_script': 'scripts/vm/ciukios-virtualbox.sh', 'sha256': '0' * 64}
 
     def emit(self, lines):
@@ -204,26 +219,47 @@ class FakeBackend(q.Backend):
         return {'powered_off': True, 'unregistered': True}
 
 
+def write_media(iso, disk=SHA, revision=REVISION, **changes):
+    """A fake ISO with the two manifests a build writes beside it."""
+    iso.parent.mkdir(parents=True, exist_ok=True)
+    iso.write_bytes(b'CD001' * 100)
+    iso_sha = q.sha256_file(iso)
+    build = {'schema_version': 1, 'image_sha256': disk, 'git_revision': revision, 'git_dirty': False,
+             'cd': {'iso_sha256': iso_sha}}
+    cd = {'schema_version': 1, 'iso': {'file': iso.name, 'sha256': iso_sha},
+          'build': {'git_revision': revision, 'disk_image_sha256': disk, 'git_dirty': False}}
+    for key, value in changes.items():
+        target, name = key.split('__')
+        node = {'build': build, 'cd': cd, 'cdbuild': cd['build'], 'cdiso': cd['iso'], 'buildcd': build['cd']}[target]
+        if value is None:
+            node.pop(name, None)
+        else:
+            node[name] = value
+    (iso.parent / 'build-manifest.json').write_text(json.dumps(build))
+    (iso.parent / 'cd-manifest.json').write_text(json.dumps(cd))
+    return iso_sha
+
+
 class Harness(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix='vmgate-'))
         self.addCleanup(lambda: __import__('shutil').rmtree(self.tmp, ignore_errors=True))
         self.iso = self.tmp / 'ciukios-setup.iso'
-        self.iso.write_bytes(b'CD001' * 100)
+        write_media(self.iso)
         self.proc = self.tmp / 'proc'
         self.proc.mkdir()
         self.lock = self.tmp / 'locks/.qemu.lock'
 
-    def options(self, hypervisor='virtualbox', gate='cd-install', out='out', extra=()):
-        return q.parse(['--hypervisor', hypervisor, '--gate', gate, '--iso', str(self.iso), '--disk-sha256', SHA,
-                        '--out', str(self.tmp / out), *extra])
+    def options(self, hypervisor='virtualbox', gate='cd-install', out='out', extra=(), iso=None):
+        return q.parse(['--hypervisor', hypervisor, '--gate', gate, '--iso', str(iso or self.iso),
+                        '--disk-sha256', SHA, '--out', str(self.tmp / out), *extra])
 
     def qualify(self, options, factory, **kw):
+        kw.setdefault('source', SOURCE)
         return q.qualify(options, lock_base=self.lock, proc=self.proc, memory=8 * q.res.GIB,
-                         work_root=self.tmp / 'work', source={'commit': '1' * 40, 'tracked_changes': False},
-                         backend_factory=factory, **kw)
+                         work_root=self.tmp / 'work', backend_factory=factory, **kw)
 
-    def run_fake(self, boots, gate='cd-install', budget=None, tools=None, extra=None):
+    def run_fake(self, boots, gate='cd-install', budget=None, tools=None, extra=None, source=SOURCE, options=None):
         clock = Clock()
         holder = {}
         self.runs = getattr(self, 'runs', 0) + 1
@@ -232,8 +268,8 @@ class Harness(unittest.TestCase):
         def factory(options, work, real_tools, log, sleep, deadline, run_id):
             holder['backend'] = FakeBackend(work, boots, tools, sleep, extra=extra)
             return holder['backend']
-        status, report = self.qualify(self.options(gate=gate, out=self.out), factory, clock=clock, sleep=clock.sleep,
-                                      budget=budget)
+        status, report = self.qualify(options or self.options(gate=gate, out=self.out), factory, clock=clock,
+                                      sleep=clock.sleep, budget=budget, source=source)
         return status, report, holder['backend']
 
     def out_files(self, out='out'):
@@ -342,8 +378,9 @@ class Images(unittest.TestCase):
 class FakeRFBServer(threading.Thread):
     """RFC 6143 server side: 3.8 handshake, ServerInit, then answers each
     FramebufferUpdateRequest with a Bell and raw (optionally resized) frames."""
-    def __init__(self, width=4, height=2, security=(1,), version=b'RFB 003.008\n', resize=None):
+    def __init__(self, width=4, height=2, security=(1,), version=b'RFB 003.008\n', resize=None, name=b'fake-vmx'):
         super().__init__(daemon=True)
+        self.desktop_name = name
         self.listener = socket.socket()
         self.listener.bind(('127.0.0.1', 0))
         self.listener.listen(4)
@@ -386,8 +423,8 @@ class FakeRFBServer(threading.Thread):
         self.received['security'] = self.exact(conn, 1)[0]
         conn.sendall(struct.pack('>I', 0))
         self.received['shared'] = self.exact(conn, 1)[0]
-        name = b'fake-vmx'
-        conn.sendall(struct.pack('>HH', self.width, self.height) + bytes(16) + struct.pack('>I', len(name)) + name)
+        conn.sendall(struct.pack('>HH', self.width, self.height) + bytes(16) + struct.pack('>I', len(self.desktop_name)) +
+                     self.desktop_name)
         while True:
             kind = self.exact(conn, 1)[0]
             if kind == 0:
@@ -453,6 +490,14 @@ class RFBClient(unittest.TestCase):
         width, height, rgb = client.screenshot()
         self.assertEqual((width, height, rgb), (3, 3, server.expected_rgb()))
         self.assertEqual(server.received['requests'][1], struct.pack('>BHHHH', 0, 0, 0, 3, 3))
+
+    def test_long_desktop_name_keeps_the_stream_in_step(self):
+        # rv-vmgate 11: a ServerInit name over 4096 bytes is read to its end.
+        server = self.server(name=b'N' * 5000)
+        client = q.RFB('127.0.0.1', server.port)
+        self.addCleanup(client.close)
+        self.assertEqual(client.name, 'N' * 4096)
+        self.assertEqual(client.screenshot(), (4, 2, server.expected_rgb()))
 
     def test_refusals(self):
         with self.assertRaisesRegex(q.RFBError, 'no None security'):
@@ -604,68 +649,330 @@ class Driver(Harness):
         self.assertEqual(report['reason'], 'unexpected power off of the VM')
 
 
+def proc_net(root, tcp=(), tcp6=()):
+    """A /proc/net/tcp{,6} pair: rows of (address bytes, port, state)."""
+    net = Path(root) / 'net'
+    net.mkdir(parents=True, exist_ok=True)
+    for name, rows in (('tcp', tcp), ('tcp6', tcp6)):
+        lines = ['  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode']
+        for i, (raw, port, st) in enumerate(rows):
+            words = ''.join('%08X' % struct.unpack('=I', raw[j:j + 4])[0] for j in range(0, len(raw), 4))
+            lines.append('%4d: %s:%04X %s:0000 %s 00000000:00000000 00:00000000 00000000  1000 0 %d 1'
+                         % (i, words, port, '0' * len(words), st, 1000 + i))
+        (net / name).write_text('\n'.join(lines) + '\n')
+    return Path(root)
+
+
+class ReviewRound2(Harness):
+    """rv-vmgate findings 1, 2, 6-9, 12 at unit level; each fails on d6ea2d79c."""
+    def vbox(self, tools, clock):
+        backend = q.VirtualBox(self.tmp / 'w', self.iso, tools, q.Log(), clock.sleep, 0, 'VBoxManage', 'r2')
+        backend.clock = clock
+        return backend
+
+    def test_1_virtualbox_waits_for_the_session_unlock_and_retries(self):
+        clock = Clock()
+        locked = (0, b'name="x"\nVMState="poweroff"\nSessionName="headless"\n', b'')
+        free = (0, b'name="x"\nVMState="poweroff"\n', b'')
+        tools = ScriptedTools([locked, locked, free])
+        self.assertTrue(self.vbox(tools, clock).wait_off())
+        self.assertEqual(len(tools.calls), 3)
+        refused = (1, b'', b"VBoxManage: error: The machine 'x' is already locked for a session (or being unlocked)")
+        tools = ScriptedTools([refused, refused, (0, b'', b'')])
+        self.vbox(tools, clock).start()
+        self.assertEqual([c[0] for c in tools.calls], ['startvm'] * 3)
+        tools = ScriptedTools([refused, (0, b'', b'')])
+        self.vbox(tools, clock).detach_cd()
+        self.assertEqual([c[0] for c in tools.calls], ['storageattach'] * 2)
+        tools = ScriptedTools([refused] * 100)
+        with self.assertRaisesRegex(q.ToolError, 'already locked'):
+            self.vbox(tools, clock).detach_cd()
+        self.assertLessEqual(len(tools.calls), q.RETRY_SECONDS + 2)
+
+    def test_2_12_virtualbox_states_need_explicit_evidence(self):
+        clock = Clock()
+        self.assertEqual(self.vbox(ScriptedTools([(1, b'', b'error')]), clock).state(), 'running')
+        for value, expected in (('poweroff', 'off'), ('saved', 'off'), ('aborted', 'aborted'),
+                                ('aborted-saved', 'aborted'), ('gurumeditation', 'aborted'), ('stuck', 'running'),
+                                ('starting', 'running'), ('stopping', 'running'), ('paused', 'running')):
+            self.assertEqual(q.VirtualBox.info_state('name="x"\nVMState="%s"\n' % value), expected, value)
+        self.assertEqual(q.VirtualBox.info_state(None), 'running')
+        self.assertEqual(q.VirtualBox.info_state('name="x"\n'), 'running')
+        self.assertFalse(hasattr(q, 'CLEANUP_SECONDS'))
+        # cleanup never treats a failed call as "not registered"
+        tools = ScriptedTools([(1, b'', b'busy')] * 5)
+        backend = self.vbox(tools, clock)
+        backend.created = True
+        self.assertIsNone(backend.registered())
+
+    def test_6_signals_during_cleanup_are_ignored_and_recorded(self):
+        class Stop(Exception):
+            pass
+
+        def refuse(signum, frame):
+            raise Stop(signum)
+        main = threading.main_thread().ident
+
+        class Signalling(FakeBackend):
+            finished = False
+
+            def cleanup(self):
+                for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+                    signal.pthread_kill(main, sig)
+                result = super().cleanup()
+                Signalling.finished = True
+                return result
+        before = signal.signal(signal.SIGINT, refuse)
+        self.addCleanup(signal.signal, signal.SIGINT, before)
+        handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGHUP)}
+        clock = Clock()
+        status, report = self.qualify(self.options(gate='cd-boot'),
+                                      lambda o, w, t, log, sleep, d, r: Signalling(w, [install_stages()[:2]],
+                                                                                    sleep=sleep),
+                                      clock=clock, sleep=clock.sleep)
+        self.assertTrue(Signalling.finished)
+        self.assertEqual(status, 0, report['reason'])
+        self.assertEqual(report['signals_ignored_during_cleanup'], ['SIGHUP', 'SIGINT', 'SIGTERM'])
+        self.assertEqual(report['cleanup']['work_removed'], True)
+        self.assertTrue((self.tmp / 'out/report.json').is_file())
+        self.assertIs(signal.getsignal(signal.SIGINT), refuse)
+        self.assertEqual({sig: signal.getsignal(sig) for sig in handlers}, handlers)
+        self.assertFalse(signal.sigpending())
+
+    def test_4_work_folder_kept_when_the_power_off_is_unverified(self):
+        class Stuck(FakeBackend):
+            def cleanup(self):
+                return {'powered_off': False, 'unregistered': True}
+        clock = Clock()
+        status, report = self.qualify(self.options(gate='cd-boot'),
+                                      lambda o, w, t, log, sleep, d, r: Stuck(w, [install_stages()[:2]], sleep=sleep),
+                                      clock=clock, sleep=clock.sleep)
+        self.assertEqual(status, 1)
+        self.assertIn('cleanup incomplete', report['reason'])
+        self.assertTrue(Path(report['cleanup']['work_kept']).is_dir())
+        self.assertFalse(report['cleanup']['work_removed'])
+
+    def test_7_listeners_from_tcp_and_tcp6(self):
+        v4 = socket.inet_aton
+        v6 = lambda a: socket.inet_pton(socket.AF_INET6, a)  # noqa: E731
+        proc = proc_net(self.tmp / 'p', tcp=[(v4('127.0.0.1'), 5901, '0A'), (v4('0.0.0.0'), 5902, '0A'),
+                                             (v4('127.0.0.1'), 5903, '01'), (v4('192.168.1.7'), 5906, '0A')],
+                        tcp6=[(v6('::1'), 5904, '0A'), (v6('::'), 5901, '0A'), (v6('::ffff:127.0.0.1'), 5905, '0A')])
+        self.assertEqual(q.listener_addresses(5901, proc), ['127.0.0.1', '::'])
+        self.assertEqual(q.listener_addresses(5902, proc), ['0.0.0.0'])
+        self.assertEqual(q.listener_addresses(5903, proc), [])
+        self.assertEqual(q.listener_addresses(5904, proc), ['::1'])
+        self.assertEqual(q.listener_addresses(5905, proc), ['::ffff:127.0.0.1'])
+        self.assertEqual(q.listener_addresses(5906, proc), ['192.168.1.7'])
+        self.assertEqual([q.loopback(a) for a in ('127.0.0.1', '127.1.2.3', '::1', '::ffff:127.0.0.1', '0.0.0.0',
+                                                  '::', '192.168.1.7', '::ffff:10.0.0.1')],
+                         [True, True, True, True, False, False, False, False])
+
+    def test_8_refusals_create_nothing(self):
+        with mock.patch.object(q, 'free_port', side_effect=q.Refusal('no free VNC port in 5901-5999')), \
+                self.assertRaisesRegex(q.Refusal, 'no free VNC port'):
+            self.qualify(self.options(hypervisor='vmware', gate='cd-boot', out='vnc'), q.make_backend)
+        self.assertFalse((self.tmp / 'vnc').exists())
+        comma = self.tmp / 'a,b' / 'ciukios-setup.iso'
+        write_media(comma)
+        with self.assertRaisesRegex(q.Refusal, 'commas'):
+            self.qualify(self.options(hypervisor='qemu', gate='cd-boot', out='comma', iso=comma), q.make_backend)
+        self.assertFalse((self.tmp / 'comma').exists())
+        self.assertFalse((self.tmp / 'work').exists())
+
+    def test_9_media_must_match_the_manifests(self):
+        cases = {'cdiso__sha256': ('0' * 64, 'stale or foreign ISO'),
+                 'buildcd__iso_sha256': ('0' * 64, 'names another ISO'),
+                 'build__image_sha256': ('cd' * 32, 'is not build-manifest.json image_sha256'),
+                 'cdbuild__disk_image_sha256': ('cd' * 32, 'built for disk'),
+                 'cdbuild__git_revision': ('2' * 40, 'same full commit'),
+                 'build__git_revision': ('HEAD', 'same full commit')}
+        for number, (change, (value, message)) in enumerate(cases.items()):
+            iso = self.tmp / ('m%d' % number) / 'ciukios-setup.iso'
+            write_media(iso, **{change: value})
+            out = 'media%d' % number
+            with self.assertRaisesRegex(q.Refusal, message):
+                self.qualify(self.options(gate='cd-boot', out=out, iso=iso), lambda *a: self.fail('no backend'))
+            self.assertFalse((self.tmp / out).exists())
+        (self.tmp / 'm0' / 'cd-manifest.json').unlink()
+        with self.assertRaisesRegex(q.Refusal, 'cd-manifest.json beside the ISO is missing'):
+            q.media_identity(self.tmp / 'm0' / 'ciukios-setup.iso', 'x', SHA)
+        media = q.media_identity(self.iso, q.sha256_file(self.iso), SHA)
+        self.assertEqual((media['git_revision'], media['git_dirty']), (REVISION, False))
+
+    def test_9_source_must_be_the_media_revision(self):
+        media = {'git_revision': REVISION}
+        other = dict(SOURCE, head='2' * 40)
+        with self.assertRaisesRegex(q.Refusal, 'pass --source-commit ' + REVISION):
+            q.check_source(media, other)
+        info = q.check_source(media, other, REVISION)
+        self.assertEqual((info['commit'], info['tool_head'], info['source_commit_option']), (REVISION, '2' * 40, True))
+        with self.assertRaisesRegex(q.Refusal, 'is not the media revision'):
+            q.check_source(media, SOURCE, '3' * 40)
+        with self.assertRaisesRegex(q.Refusal, 'differ from the media revision.*setup_install.py'):
+            q.check_source(media, dict(SOURCE, definition_changes=['scripts/test/setup_install.py']))
+        with self.assertRaisesRegex(q.Refusal, 'git diff failed'):
+            q.check_source(media, dict(SOURCE, definition_changes=None))
+        with self.assertRaisesRegex(q.Refusal, 'media were built from'):
+            self.qualify(self.options(gate='cd-boot', out='head'), lambda *a: self.fail('no backend'), source=other)
+        self.assertFalse((self.tmp / 'head').exists())
+        options = self.options(gate='cd-boot', out='sc', extra=['--source-commit', REVISION])
+        status, report, _ = self.run_fake([install_stages()[:2]], gate='cd-boot', source=other, options=options)
+        self.assertEqual(status, 0, report['reason'])
+        self.assertEqual(report['source']['commit'], REVISION)
+        self.assertIn('--source-commit %s' % REVISION, report['release_gates_command'])
+        self.assertIn('tool checkout 222222222222, --source-commit', report['release_gates_command'])
+        errors = io.StringIO()
+        with self.assertRaises(SystemExit), redirect_stderr(errors):
+            self.options(extra=['--source-commit', 'abc'])
+        self.assertIn('40 lowercase hex', errors.getvalue())
+
+    def test_9_source_identity_of_this_checkout(self):
+        head = __import__('subprocess').run(['git', 'rev-parse', 'HEAD'], cwd=ROOT, capture_output=True,
+                                            text=True).stdout.strip()
+        info = q.source_identity(head)
+        self.assertEqual(info['head'], head)
+        self.assertIsInstance(info['definition_changes'], list)
+        self.assertIsNone(q.source_identity('0' * 40)['definition_changes'])
+        for name in q.DEFINITION_FILES:
+            self.assertTrue((ROOT / name).is_file(), name)
+
+    def test_9_dirty_media_named_in_the_note(self):
+        write_media(self.iso, build__git_dirty=True)
+        status, report, _ = self.run_fake([install_stages()[:2]], gate='cd-boot')
+        self.assertEqual(status, 0, report['reason'])
+        self.assertTrue(report['media']['manifests']['git_dirty'])
+        self.assertIn('manifests say git_dirty', report['release_gates_command'])
+
+    def test_5_note_keeps_the_verdict_within_its_limit(self):
+        log = q.Log()
+        vmware = q.VMware(self.tmp / 'w', self.iso, q.Tools(log), log, None, 0, vnc_port=5999)
+        self.assertIn('msg.autoAnswer = "TRUE"', vmware.controls[1])
+        report = {'hypervisor_id': 'vmware', 'gate': 'cd-install', 'result': 'PASS',
+                  'hypervisor': {'name': 'VMware Workstation', 'vmx': '17.6.4 build-25688693'},
+                  'configuration': {'published_script': 'scripts/vm/ciukios-vmware.py', 'kind': '.vmx',
+                                    'sha256': 'f' * 64, 'memory_mib': 512},
+                  'media': {'iso_sha256': 'a' * 64, 'disk_sha256': SHA, 'manifests': {'git_dirty': True}},
+                  'source': {'source_commit_option': True, 'tool_head': '2' * 40},
+                  'vnc': {'listeners': ['::'], 'allow_nonlocal_vnc': True},
+                  'host_controls': vmware.controls * 3,
+                  'outcome': {'setup_serial': {'serial_matched': [1] * 12, 'serial_required': [1] * 12}},
+                  'observations': {'welcome': {'mismatch_fraction': 0.5, 'failures': ['x']},
+                                   'cold_boots': [{}, {}]}}
+        note = q.gate_note(report)
+        self.assertLessEqual(len(note), q.NOTE_LIMIT)
+        for text in ('VNC listener :: accepted by --allow-nonlocal-vnc', 'REVIEW welcome.png',
+                     'cold boots 2/2: logon, terminal, guest shutdown', 'host controls: vmrun -T ws start nogui'):
+            self.assertIn(text, note)
+        self.assertTrue(note.endswith(' ...'))
+        report['host_controls'] = vmware.controls
+        self.assertIn('msg.autoAnswer = "TRUE"', q.gate_note(report))
+
+    def test_10_docs_name_the_qemu_boot_merge(self):
+        text = (ROOT / 'docs/release-process.md').read_text()
+        section = text[text.index('### CD gates on VirtualBox, VMware and QEMU'):]
+        section = section[:section.index('\n## ')]
+        self.assertIn('keyval_merge', section)
+        self.assertNotIn('merge_lists', section)
+
+
 FAKE_VBOX = r'''#!/usr/bin/env python3
 import json, os, shutil, sys
-D = os.environ['FAKE_VBOX_DIR']; S = os.path.join(D, 'state.json')
-state = json.load(open(S)) if os.path.exists(S) else {'vms': {}, 'stage': 0}
+D = os.environ['FAKE_VBOX_DIR']; S = os.path.join(D, 'state.json'); C = os.path.join(D, 'conf.json')
+state = json.load(open(S)) if os.path.exists(S) else {'vms': {}, 'stage': 0, 'boot': 0, 'showvminfo': 0, 'starts': []}
+conf = json.load(open(C)) if os.path.exists(C) else {}
 args = sys.argv[1:]
 with open(os.path.join(D, 'calls.log'), 'a') as f:
     f.write(json.dumps(args) + '\n')
+LOCKED = ("VBoxManage: error: The machine '%s' is already locked for a session (or being unlocked)\n"
+          "VBoxManage: error: Details: code VBOX_E_INVALID_OBJECT_STATE (0x80bb0007)\n")
 def save():
     json.dump(state, open(S, 'w'))
+def done(code=0, err=''):
+    save(); sys.stderr.write(err); sys.exit(code)
+def stopped(vm):
+    # VMState is poweroff at once; VBoxHeadless releases the session lock
+    # only some calls later (conf lock_calls).
+    vm['state'] = 'poweroff'; vm['lock'] = conf.get('lock_calls', 0)
 def emit(vm, stage):
     lines = stage['lines']
     if lines == 'POWEROFF':
-        vm['state'] = 'poweroff'; return
+        vm['pending_off'] = 2; return      # the guest needs a moment to power off
     with open(vm['uart'], 'a') as f:
         f.write(''.join(l + '\n' for l in lines))
+def stages():
+    guest = json.load(open(os.path.join(D, 'guest.json')))
+    return guest['boots'][state['boot'] - 1] if isinstance(guest, dict) else guest
+locked = {}
+for name, vm in state['vms'].items():
+    if vm.get('pending_off'):
+        vm['pending_off'] -= 1
+        if not vm['pending_off']:
+            stopped(vm)
+    locked[name] = vm['state'] == 'running' or vm.get('lock', 0) > 0
+    if vm.get('lock', 0) > 0:
+        vm['lock'] -= 1
 cmd = args[0] if args else ''
 if cmd == '--version':
-    print('7.2.22r175245'); sys.exit(0)
+    print('7.2.22r175245'); done()
+if cmd == 'list' and args[1:] == ['vms']:
+    for i, name in enumerate(state['vms']):
+        print('"%s" {00000000-0000-4000-8000-%012d}' % (name, i))
+    done()
 if cmd == 'showvminfo':
     vm = state['vms'].get(args[1])
-    if not vm: sys.exit(1)
-    print('name="%s"\nmemory=%s\nVMState="%s"' % (args[1], vm.get('memory', 0), vm['state'])); sys.exit(0)
+    if not vm: done(1, 'VBoxManage: error: Could not find a registered machine named %r\n' % args[1])
+    if state['boot']:
+        state['showvminfo'] += 1
+        if conf.get('flaky_every') and state['showvminfo'] % conf['flaky_every'] == 0:
+            done(1, 'VBoxManage: error: Failed to create the VirtualBox object (transient)\n')
+    print('name="%s"\nmemory=%s\nVMState="%s"' % (args[1], vm.get('memory', 0), vm['state']))
+    if locked[args[1]]:
+        print('SessionName="headless"')
+    done()
 if cmd == 'createvm':
     name = args[args.index('--name') + 1]; base = args[args.index('--basefolder') + 1]
     d = os.path.join(base, name); os.makedirs(d, exist_ok=True)
     open(os.path.join(d, name + '.vbox'), 'w').write('<VirtualBox/>\n')
-    state['vms'][name] = {'state': 'poweroff', 'dir': d}; save(); sys.exit(0)
+    state['vms'][name] = {'state': 'poweroff', 'dir': d}; done()
 if cmd == 'modifyvm':
     vm = state['vms'][args[1]]
     vm['memory'] = args[args.index('--memory') + 1]
-    vm['uart'] = args[args.index('--uart-mode1') + 2]; save(); sys.exit(0)
+    vm['uart'] = args[args.index('--uart-mode1') + 2]; done()
 if cmd == 'createmedium':
-    open(args[args.index('--filename') + 1], 'wb').write(b'<<< VDI >>>'); sys.exit(0)
+    open(args[args.index('--filename') + 1], 'wb').write(b'<<< VDI >>>'); done()
 if cmd == 'storageattach':
+    if locked[args[1]] and state['boot']: done(1, LOCKED % args[1])
     vm = state['vms'][args[1]]
-    vm[args[args.index('--type') + 1]] = args[args.index('--medium') + 1]; save(); sys.exit(0)
+    vm[args[args.index('--type') + 1]] = args[args.index('--medium') + 1]; done()
 if cmd == 'startvm':
-    vm = state['vms'][args[1]]; vm['state'] = 'running'
-    stages = json.load(open(os.path.join(D, 'guest.json')))
-    emit(vm, stages[0]); state['stage'] = 1; save(); sys.exit(0)
+    vm = state['vms'][args[1]]
+    if locked[args[1]]: done(1, LOCKED % args[1])
+    vm['state'] = 'running'; state['boot'] += 1; state['stage'] = 1
+    state['starts'].append({'boot': state['boot'], 'dvd': vm.get('dvddrive')})
+    emit(vm, stages()[0]); done()
 if cmd == 'controlvm':
     vm = state['vms'][args[1]]
-    if vm['state'] != 'running': sys.exit(1)
+    if vm['state'] != 'running': done(1, 'VBoxManage: error: Machine %r is not currently running\n' % args[1])
     if args[2] == 'keyboardputscancode':
-        stages = json.load(open(os.path.join(D, 'guest.json')))
-        codes = [int(x, 16) for x in args[3:]]
-        if state['stage'] < len(stages) and stages[state['stage']]['trigger'] == codes:
-            emit(vm, stages[state['stage']]); state['stage'] += 1
+        rows = stages(); codes = [int(x, 16) for x in args[3:]]
+        if state['stage'] < len(rows) and rows[state['stage']]['trigger'] == codes:
+            emit(vm, rows[state['stage']]); state['stage'] += 1
     elif args[2] == 'screenshotpng':
         shutil.copy(os.path.join(D, 'shot.png'), args[3])
     elif args[2] == 'poweroff':
-        vm['state'] = 'poweroff'
-    save(); sys.exit(0)
+        stopped(vm)
+    done()
 if cmd == 'unregistervm':
+    if locked.get(args[1]): done(1, LOCKED % args[1])
     vm = state['vms'].pop(args[1])
     if '--delete' in args:
         for name in os.listdir(vm['dir']):
             if name.endswith(('.vdi', '.vbox')): os.unlink(os.path.join(vm['dir'], name))
-    save(); sys.exit(0)
+    done()
 if cmd == 'storagectl':
-    sys.exit(0)
-sys.exit(2)
+    done()
+done(2)
 '''
 
 FAKE_QEMU_IMG = r'''#!/usr/bin/env python3
@@ -678,28 +985,57 @@ elif args[0] == 'create':
 '''
 
 FAKE_VMRUN = r'''#!/usr/bin/env python3
-import json, os, sys
-D = os.environ['FAKE_VMRUN_DIR']; S = os.path.join(D, 'state.json')
-state = json.load(open(S)) if os.path.exists(S) else {'running': []}
+import json, os, re, shutil, sys
+D = os.environ['FAKE_VMRUN_DIR']; S = os.path.join(D, 'state.json'); C = os.path.join(D, 'vmrun.json')
+state = json.load(open(S)) if os.path.exists(S) else {'running': [], 'late': [], 'starts': [], 'fail_start': 0}
+conf = json.load(open(C)) if os.path.exists(C) else {}
 args = sys.argv[1:]
 with open(os.path.join(D, 'calls.log'), 'a') as f:
     f.write(json.dumps(args) + '\n')
+def done(code=0, text=''):
+    json.dump(state, open(S, 'w')); sys.stdout.write(text); sys.exit(code)
 if not args:
-    print('\nvmrun version 1.17.0.25688693\n\nUsage: vmrun [AUTHENTICATION-FLAGS] COMMAND [PARAMETERS]'); sys.exit(255)
+    done(255, '\nvmrun version 1.17.0.25688693\n\nUsage: vmrun [AUTHENTICATION-FLAGS] COMMAND [PARAMETERS]\n')
 assert args[:2] == ['-T', 'ws']
+# A powered-off VM finishes later: the VMX process writes its own copy of
+# the configuration back, then removes the .vmx.lck directory.
+for event in state['late']:
+    event['calls'] -= 1
+for event in [e for e in state['late'] if e['calls'] <= 0]:
+    if event['text'] is not None:
+        open(event['vmx'], 'w').write(event['text'])
+    shutil.rmtree(event['vmx'] + '.lck', ignore_errors=True)
+state['late'] = [e for e in state['late'] if e['calls'] > 0]
 cmd = args[2]
 if cmd == 'start':
-    state['running'].append(args[3])
-    open(os.path.join(os.path.dirname(args[3]), 'vmware.log'), 'w').write(
+    vmx = args[3]
+    if vmx in state['running'] or os.path.exists(vmx + '.lck'):
+        done(255, 'Error: The file is already in use\n')
+    if state['fail_start'] > 0:
+        state['fail_start'] -= 1; done(255, 'Error: Cannot open VM: the virtual machine is busy\n')
+    found = re.findall(r'(?im)^ide1:0\.startconnected = "([^"]*)"$', open(vmx).read())
+    state['starts'].append({'vmx': vmx, 'cd': found})
+    state['running'].append(vmx)
+    os.makedirs(vmx + '.lck'); open(os.path.join(vmx + '.lck', 'M31337.lck'), 'w').write('lock')
+    open(os.path.join(os.path.dirname(vmx), 'vmware.log'), 'w').write(
         '2026-12-24T09:00:00.000Z In(05) vmx Log for VMware Workstation pid=42 version=17.6.4 build=build-25688693 option=Release\n')
-elif cmd == 'list':
-    print('Total running VMs: %d' % len(state['running']))
-    for vmx in state['running']: print(vmx)
-elif cmd == 'stop':
-    if args[3] not in state['running']:
-        print('Error: The virtual machine is not powered on'); sys.exit(255)
-    state['running'].remove(args[3])
-json.dump(state, open(S, 'w'))
+    done()
+if cmd == 'list':
+    out = 'Total running VMs: %d\n' % len(state['running'])
+    done(0, out + ''.join(conf.get('list_prefix', '') + vmx + '\n' for vmx in state['running']))
+if cmd == 'stop':
+    vmx = args[3]
+    if vmx not in state['running']:
+        done(255, 'Error: The virtual machine is not powered on: %s\n' % vmx)
+    state['running'].remove(vmx)
+    text = open(vmx).read()      # the configuration as the running VM holds it
+    if conf.get('late_rewrite'):
+        text = text.replace('ide1:0.startConnected', 'ide1:0.startconnected')
+    state['late'].append({'vmx': vmx, 'calls': conf.get('late_calls', 1),
+                          'text': text if conf.get('late_rewrite') else None})
+    state['fail_start'] = conf.get('fail_start_after_stop', 0)
+    done()
+done(255, 'Error: unknown command\n')
 '''
 
 FAKE_VDISK = r'''#!/usr/bin/env python3
@@ -764,17 +1100,41 @@ class FakeExecutables(Harness):
                 else:
                     os.environ[key] = value
         self.addCleanup(restore)
+        # -S (no site) keeps each fake call short; the stdlib is enough.
+        shebang = '#!%s -S' % sys.executable if ' ' not in sys.executable else '#!/usr/bin/env python3'
         for name, text in (('VBoxManage', FAKE_VBOX), ('qemu-img', FAKE_QEMU_IMG), ('vmrun', FAKE_VMRUN),
                            ('vmware-vdiskmanager', FAKE_VDISK), ('systemd-run', FAKE_SYSTEMD_RUN),
                            ('qemu-system-x86_64', FAKE_QEMU)):
             path = self.bin / name
-            path.write_text(text)
+            path.write_text(text.replace('#!/usr/bin/env python3', shebang, 1))
             path.chmod(path.stat().st_mode | stat.S_IXUSR)
         (self.state / 'shot.png').write_bytes(q.png_encode(640, 480, bytes(640 * 480 * 3)))
 
+    @staticmethod
+    def rows(stages):
+        return [{'trigger': None if t is None else q.chord_scancodes(list(t))[0], 'lines': lines} for t, lines in stages]
+
     def guest(self, stages):
-        rows = [{'trigger': None if t is None else q.chord_scancodes(list(t))[0], 'lines': lines} for t, lines in stages]
-        (self.state / 'guest.json').write_text(json.dumps(rows))
+        (self.state / 'guest.json').write_text(json.dumps(self.rows(stages)))
+
+    def guest_boots(self, boots):
+        (self.state / 'guest.json').write_text(json.dumps({'boots': [self.rows(b) for b in boots]}))
+
+    def fake_state(self):
+        return json.loads((self.state / 'state.json').read_text())
+
+    def vmware(self, server, clock, **kw):
+        log = q.Log(self.tmp / 'vmware.log')
+        self.addCleanup(log.close)
+        backend = q.VMware(self.tmp / 'w', self.iso, q.Tools(log), log, clock.sleep, 0, vnc_port=server.port, **kw)
+        backend.clock = clock
+        return backend
+
+    def rfb_server(self):
+        server = FakeRFBServer(width=640, height=480)
+        server.start()
+        self.addCleanup(server.close)
+        return server
 
     def calls(self):
         return [json.loads(line) for line in (self.state / 'calls.log').read_text().splitlines()]
@@ -841,7 +1201,8 @@ class FakeExecutables(Harness):
         self.assertEqual(conf['host_control_lines'], ['RemoteDisplay.vnc.enabled = "TRUE"',
                                                       'RemoteDisplay.vnc.port = "%d"' % server.port,
                                                       'RemoteDisplay.vnc.ip = "127.0.0.1"',
-                                                      'RemoteDisplay.vnc.keyMap = "us"'])
+                                                      'RemoteDisplay.vnc.keyMap = "us"',
+                                                      'msg.autoAnswer = "TRUE"'])
         published = q.ROOT / 'scripts/vm/ciukios-vmware.py'
         self.assertTrue(published.is_file())
         self.assertNotEqual(conf['published_sha256'], conf['sha256'])
@@ -859,11 +1220,97 @@ class FakeExecutables(Harness):
         module = __import__('importlib.util').util.module_from_spec(spec)
         spec.loader.exec_module(module)
         self.assertTrue(text.startswith(module.render(self.iso.resolve(), backend.directory.absolute())))
-        self.assertTrue(text.endswith('RemoteDisplay.vnc.keyMap = "us"\n'))
+        self.assertTrue(text.endswith('RemoteDisplay.vnc.keyMap = "us"\nmsg.autoAnswer = "TRUE"\n'))
         self.assertIn('ide1:0.startConnected = "TRUE"', text)
         backend.detach_cd()
         self.assertIn('ide1:0.startConnected = "FALSE"', backend.vmx.read_text())
         self.assertNotIn('ide1:0.startConnected = "TRUE"', backend.vmx.read_text())
+
+    def test_virtualbox_cd_install_through_session_lock_and_failed_calls(self):
+        # rv-vmgate 1 and 2: VBoxHeadless keeps the session lock for three calls
+        # after every power off, and every fifth showvminfo call fails.
+        (self.state / 'conf.json').write_text(json.dumps({'lock_calls': 3, 'flaky_every': 5}))
+        self.guest_boots([install_stages(), cold_stages(True), cold_stages(False)])
+        clock = Clock()
+        status, report = self.qualify(self.options(gate='cd-install'), q.make_backend, clock=clock, sleep=clock.sleep)
+        self.assertEqual((status, report['result']), (0, 'PASS'), report['reason'])
+        state = self.fake_state()
+        self.assertEqual([s['dvd'] for s in state['starts']], [str(self.iso.resolve()), 'emptydrive', 'emptydrive'])
+        self.assertGreaterEqual(state['showvminfo'], 20)          # so at least four calls failed
+        self.assertEqual(state['vms'], {})
+        self.assertEqual([c['boot'] for c in report['outcome']['cold_boots']], [1, 2])
+        self.assertEqual(report['cleanup'], {'powered_off': True, 'unregistered': True, 'work_removed': True})
+        self.assertEqual([b['power'] for b in report['boots']],
+                         ['host hard power off after the write-behind drained', 'guest shutdown', 'guest shutdown'])
+        self.assertEqual(self.out_files(), ['completion.png', 'installed-boot1.png', 'installed-boot2.png',
+                                            'qualify.log', 'report.json', 'serial.log', 'summary.png', 'welcome.png'])
+        self.assert_no_secret()
+
+    def test_vmware_cd_detach_waits_for_the_vmx_lock_and_start_retries(self):
+        # rv-vmgate 3: Workstation writes its copy of the VMX back (key in
+        # another case) two calls after the stop, then drops ciukios.vmx.lck;
+        # the first start after a stop fails once.
+        (self.state / 'vmrun.json').write_text(json.dumps({'late_rewrite': True, 'late_calls': 2,
+                                                           'fail_start_after_stop': 1}))
+        clock = Clock()
+        backend = self.vmware(self.rfb_server(), clock)
+        backend.create()
+        backend.start(cd=True)
+        self.assertTrue(backend.lock_dir.is_dir())
+        self.assertTrue(backend.power_off())
+        self.assertFalse(backend.lock_dir.exists())
+        self.assertTrue(backend.detach_cd())
+        backend.start(cd=False)
+        self.assertEqual([s['cd'] for s in self.fake_state()['starts']], [['TRUE'], ['FALSE']])
+        self.assertNotIn('cd_detach_reapplied', backend.configuration)
+        self.assertEqual(backend.listeners, ['127.0.0.1'])
+        self.assertEqual(backend.cleanup(), {'powered_off': True, 'unregistered': True})
+        self.assertEqual(self.fake_state()['running'], [])
+        # A rewrite that lands after the detach is caught before the next boot.
+        text, count = __import__('re').subn(r'(?im)^(ide1:0\.startConnected = )"FALSE"$', r'\1"TRUE"',
+                                            backend.vmx.read_text())
+        self.assertEqual(count, 1)
+        backend.vmx.write_text(text)
+        backend.start(cd=False)
+        self.assertEqual(self.fake_state()['starts'][-1]['cd'], ['FALSE'])
+        self.assertEqual(backend.configuration['cd_detach_reapplied'], 1)
+        backend.cleanup()
+
+    def test_vmware_cleanup_stops_a_vm_that_vmrun_list_names_differently(self):
+        # rv-vmgate 4: vmrun list spells the running VMX another way.
+        (self.state / 'vmrun.json').write_text(json.dumps({'list_prefix': '/vmfs-alias', 'late_calls': 2}))
+        server = self.rfb_server()
+        options = self.options(hypervisor='vmware', gate='cd-boot', extra=['--vnc-port', str(server.port)])
+        status, report = self.qualify(options, q.make_backend, budget=3)
+        self.assertEqual(status, 1)
+        self.assertRegex(report['reason'], r'^cd-boot exceeded its \d+-second bound in step loader')
+        vmx = self.calls()[1][3]
+        self.assertIn(['-T', 'ws', 'stop', vmx, 'hard'], self.calls())
+        self.assertEqual(self.fake_state()['running'], [])
+        self.assertFalse(Path(vmx + '.lck').exists())
+        self.assertEqual(report['cleanup'], {'powered_off': True, 'unregistered': True, 'work_removed': True})
+        self.assertIn('vmrun list names /vmfs-alias', (self.tmp / 'out/qualify.log').read_text())
+        self.assertIn('msg.autoAnswer = "TRUE"', report['host_controls'][1])
+
+    def test_vmware_refuses_a_vnc_listener_off_loopback(self):
+        # rv-vmgate 7: the passwordless server bound to :: (tcp6), not 127.0.0.1.
+        server = self.rfb_server()
+        proc = proc_net(self.tmp / 'proc6', tcp6=[(bytes(16), server.port, '0A')])
+        clock = Clock()
+        backend = self.vmware(server, clock, proc=proc)
+        backend.create()
+        with self.assertRaisesRegex(q.ToolError, r'not bound to loopback only \(::\).*--allow-nonlocal-vnc'):
+            backend.start(cd=True)
+        self.assertIsNone(backend.rfb)
+        backend.cleanup()
+        accepted = self.vmware(server, clock, proc=proc, allow_nonlocal_vnc=True)
+        accepted.directory = self.tmp / 'w2'
+        accepted.vmx = accepted.directory / 'ciukios.vmx'
+        accepted.create()
+        accepted.start(cd=True)
+        self.assertEqual(accepted.report(), {'port': server.port, 'listeners': ['::'], 'allow_nonlocal_vnc': True})
+        accepted.cleanup()
+        self.assertEqual(self.fake_state()['running'], [])
 
     def test_qemu_published_launcher_and_cleanup_on_timeout(self):
         holder = {}

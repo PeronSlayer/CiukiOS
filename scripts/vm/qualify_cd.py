@@ -15,9 +15,12 @@ the Workstation VNC server (RFB 3.8, RFC 6143) or QMP input-send-event. Serial
 lines are judged with the runner's patterns, forbid lists and Setup oracle
 (setup_cd.Parser, f9-setup-real); write-behind is drained before a hard power
 off (quiesce.Drain). Every wait is bounded (cd-boot 15 min, cd-install 120 min).
-The VM is always powered off and deleted; --out keeps serial.log, PNG
-screenshots, report.json and qualify.log. The tool prints the
-scripts/release_gates.py record invocation; it never records a gate.
+The ISO, the disk hash and this checkout must match build-manifest.json and
+cd-manifest.json beside the ISO (or --source-commit names their revision).
+The VM is always powered off and deleted (its folder is kept if the power off
+cannot be seen); --out keeps serial.log, PNG screenshots, report.json and
+qualify.log. The tool prints the scripts/release_gates.py record
+invocation; it never records a gate.
 Procedure and sources: docs/release-process.md, "CD gates on VirtualBox,
 VMware and QEMU".
 """
@@ -51,7 +54,17 @@ import setup_install  # noqa: E402
 HYPERVISORS = ('virtualbox', 'vmware', 'qemu')
 GATES = ('cd-boot', 'cd-install')
 BUDGET = {'cd-boot': 15 * 60, 'cd-install': 120 * 60}   # directive fx-vmgate "Bounds"
-CLEANUP_SECONDS = 180
+RETRY_SECONDS = 30                   # a hypervisor still releasing the VM after a power off
+OFF_SECONDS = 60                     # power off, session unlock, VMX lock release
+GUARDED_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+COMMIT = re.compile(r'[0-9a-f]{40}')
+# Files that define what a gate run does. They must match the commit the media
+# were built from (rv-vmgate finding 9); the tool itself may be newer.
+DEFINITION_FILES = ('scripts/test/setup_install.py', 'scripts/test/acceptance.py', 'scripts/test/setup_cd.py',
+                    'scripts/test/quiesce.py', 'tests/suites/f9-setup-install.json',
+                    'tests/suites/f9-setup-real.json', 'tests/suites/fixtures/setup-welcome.json',
+                    'scripts/vm/ciukios-virtualbox.sh', 'scripts/vm/ciukios-vmware.py',
+                    'scripts/vm/ciukios-vmware.vmx.in', 'scripts/release_stable.py')
 REAL_SUITE = 'tests/suites/f9-setup-real.json'
 INSTALL_SUITE = 'tests/suites/f9-setup-install.json'
 INSTALL_CASE = 'setup-install-default'
@@ -83,7 +96,7 @@ class StepFailure(RuntimeError):
 
 
 class Interrupted(RuntimeError):
-    pass
+    signal_name = 'signal'
 
 
 def utc():
@@ -302,8 +315,14 @@ class RFB:
         return struct.unpack('>I', self._exact(4))[0]
 
     def _reason(self):
+        """A U32 length and that many bytes (7.1.2, 7.1.3, 7.3.2 name): keep
+        4096 bytes, read and drop the rest so the stream stays in step."""
         length = self._u32()
-        return self._exact(min(length, 4096)).decode('latin-1', 'replace')
+        kept = self._exact(min(length, 4096))
+        remaining = length - len(kept)
+        while remaining:
+            remaining -= len(self._exact(min(remaining, READ_CHUNK)))
+        return kept.decode('latin-1', 'replace')
 
     def _handshake(self):
         version = self._exact(12)                                  # 7.1.1
@@ -430,12 +449,23 @@ class Tools:
 
 
 class Log:
-    """qualify.log: timestamped, capped, never holds private input."""
-    def __init__(self, path, private=()):
-        self.stream = open(path, 'w', encoding='utf-8')
+    """qualify.log: timestamped, capped, never holds private input. Without
+    a path it keeps its lines (capped) until open(): nothing is created in
+    --out before every refusal check has passed (rv-vmgate finding 8)."""
+    def __init__(self, path=None, private=()):
+        self.stream = None
+        self.pending = []
         self.size = 0
         self.private = [p.decode() for p in private]
         self.start = time.monotonic()
+        if path is not None:
+            self.open(path)
+
+    def open(self, path):
+        self.stream = open(path, 'w', encoding='utf-8')
+        self.stream.write(''.join(self.pending))
+        self.stream.flush()
+        self.pending = []
 
     def write(self, text):
         for value in self.private:
@@ -444,11 +474,15 @@ class Log:
         if self.size + len(line) > LOG_CAP:
             return
         self.size += len(line)
+        if self.stream is None:
+            self.pending.append(line)
+            return
         self.stream.write(line)
         self.stream.flush()
 
     def close(self):
-        self.stream.close()
+        if self.stream is not None:
+            self.stream.close()
 
 
 class SerialFollower:
@@ -496,6 +530,10 @@ class Backend:
         self.boots = 0
         self.controls = []
         self.configuration = {}
+        self.clock = time.monotonic        # qualify() sets the gate's clock
+
+    def validate(self):
+        """Refusals that need no VM, checked before anything is created."""
 
     def serial_rotate(self):
         path = self.serial_path
@@ -558,18 +596,58 @@ class VirtualBox(Backend):
     def start(self, cd=False):
         self.boots += 1
         self.serial_rotate()
-        self.manage('startvm', self.vm, '--type', 'headless', timeout=120)
+        self.persist(('startvm', self.vm, '--type', 'headless'), 'VBoxManage startvm', timeout=120)
+
+    def persist(self, args, what, timeout=60):
+        """A call retried for RETRY_SECONDS: after a power off VBoxHeadless can
+        still hold the session lock ("already locked for a session (or being
+        unlocked)", Machine::lockMachine) although VMState is already
+        poweroff (rv-vmgate finding 1)."""
+        until = self.clock() + RETRY_SECONDS
+        while True:
+            result = self.manage(*args, check=False, timeout=timeout)
+            if not result.returncode:
+                return result
+            detail = tail(result.stderr or result.stdout, 300)
+            if self.clock() >= until:
+                raise ToolError('%s: exit status %d: %s' % (what, result.returncode, detail))
+            self.log.write('%s failed (%s); retrying' % (what, detail[-160:]))
+            self.sleep(1)
+
+    def machine_info(self):
+        """showvminfo --machinereadable text, or None when the call failed."""
+        result = self.manage('showvminfo', self.vm, '--machinereadable', check=False, quiet=True)
+        return None if result.returncode else result.stdout.decode('utf-8', 'replace')
+
+    @staticmethod
+    def info_state(info):
+        """VMState short names of VBoxManageInfo.cpp machineStateToName (v7.2.4).
+        Only an explicit stopped state is a power off; a failed call or any
+        other state (starting, stopping, paused, ...) counts as on
+        (rv-vmgate finding 2). MachineState_Stuck prints "gurumeditation"."""
+        match = re.search(r'^VMState="([^"]*)"', info or '', re.M)
+        if match is None:
+            return 'running'
+        return {'poweroff': 'off', 'saved': 'off', 'aborted': 'aborted', 'aborted-saved': 'aborted',
+                'gurumeditation': 'aborted'}.get(match[1], 'running')
+
+    @staticmethod
+    def session_open(info):
+        """showVMInfo prints SessionName only while SessionState != Unlocked."""
+        return info is None or re.search(r'^SessionName=', info, re.M) is not None
 
     def state(self):
-        result = self.manage('showvminfo', self.vm, '--machinereadable', check=False, quiet=True)
-        if result.returncode:
-            return 'absent'
-        match = re.search(r'^VMState="([^"]*)"', result.stdout.decode('utf-8', 'replace'), re.M)
-        value = match[1] if match else 'unknown'
-        # VBoxManageInfo.cpp machineStateToName (short names); a Guru
-        # Meditation ("gurumeditation") is a crash like "aborted".
-        return {'poweroff': 'off', 'saved': 'off', 'aborted': 'aborted', 'aborted-saved': 'aborted',
-                'gurumeditation': 'aborted', 'stuck': 'aborted'}.get(value, 'running')
+        return self.info_state(self.machine_info())
+
+    def registered(self):
+        """True/False from a successful 'list vms'; None if it never answered."""
+        for attempt in range(5):
+            result = self.manage('list', 'vms', check=False, quiet=True)
+            if not result.returncode:
+                names = re.findall(r'^"(.*)" \{[0-9a-fA-F-]+\}$', result.stdout.decode('utf-8', 'replace'), re.M)
+                return self.vm in names
+            self.sleep(1)
+        return None
 
     def press(self, keys, hold, private):
         make, release = chord_scancodes(keys)
@@ -589,24 +667,25 @@ class VirtualBox(Backend):
             self.manage('controlvm', self.vm, 'poweroff', timeout=120, check=False)
         return self.wait_off()
 
-    def wait_off(self, seconds=60):
-        until = time.monotonic() + seconds
-        while time.monotonic() < until:
-            if self.state() != 'running':
+    def wait_off(self, seconds=OFF_SECONDS):
+        """Stopped and its session unlocked, so storageattach, startvm and
+        unregistervm can lock the machine."""
+        until = self.clock() + seconds
+        while True:
+            info = self.machine_info()
+            if info is not None and self.info_state(info) != 'running' and not self.session_open(info):
                 return True
+            if self.clock() >= until:
+                return False
             self.sleep(1)
-        return False
 
     def detach_cd(self):
-        self.manage('storageattach', self.vm, '--storagectl', 'IDE', '--port', '1', '--device', '0',
-                    '--type', 'dvddrive', '--medium', 'emptydrive')
+        self.persist(('storageattach', self.vm, '--storagectl', 'IDE', '--port', '1', '--device', '0',
+                      '--type', 'dvddrive', '--medium', 'emptydrive'), 'VBoxManage storageattach (CD detach)')
 
     def cleanup(self):
-        result = {'powered_off': True, 'unregistered': not self.created}
-        if not self.created:
-            return result
-        if self.manage('showvminfo', self.vm, '--machinereadable', check=False, quiet=True).returncode:
-            result['unregistered'] = True
+        result = {'powered_off': True, 'unregistered': True}
+        if not self.created or self.registered() is False:
             return result
         result['powered_off'] = self.power_off()
         # The canonical ISO lies outside the VM folder; --delete removes hard
@@ -615,11 +694,14 @@ class VirtualBox(Backend):
             self.detach_cd()
         except ToolError as error:
             self.log.write('cleanup: ' + str(error))
+        result['unregistered'] = False
         for _ in range(15):
             if not self.manage('unregistervm', self.vm, '--delete', check=False, timeout=120).returncode:
                 result['unregistered'] = True
                 break
             self.sleep(1)
+        if not result['unregistered'] and self.registered() is False:
+            result['unregistered'] = True
         return result
 
 
@@ -629,7 +711,7 @@ class VMware(Backend):
     CREATE = ROOT / 'scripts/vm/ciukios-vmware.py'
 
     def __init__(self, work, iso, tools, log, sleep, deadline, vmrun='vmrun', vdiskmanager='vmware-vdiskmanager',
-                 vnc_port=None, rfb_factory=RFB):
+                 vnc_port=None, rfb_factory=RFB, allow_nonlocal_vnc=False, proc=Path('/proc')):
         super().__init__(work, iso, tools, log, sleep, deadline)
         self.vmrun = shutil.which(vmrun) or vmrun
         self.vdiskmanager = shutil.which(vdiskmanager) or vdiskmanager
@@ -639,13 +721,21 @@ class VMware(Backend):
         self.rfb_factory = rfb_factory
         self.rfb = None
         self.created = False
-        self.vnc_lines = ['# fx-vmgate host-side control, not a guest device: Workstation VNC server',
-                          'RemoteDisplay.vnc.enabled = "TRUE"',
-                          'RemoteDisplay.vnc.port = "%d"' % self.port,
-                          'RemoteDisplay.vnc.ip = "127.0.0.1"',
-                          'RemoteDisplay.vnc.keyMap = "us"']
+        self.allow_nonlocal_vnc = allow_nonlocal_vnc
+        self.proc = Path(proc)
+        self.listeners = None
+        self.foreign_listed = set()
+        # msg.autoAnswer: a nogui VM answers its own dialogs with the default
+        # instead of waiting for a host prompt (rv-vmgate finding 5).
+        self.host_lines = ['# fx-vmgate host-side controls, not guest devices: Workstation VNC server, '
+                           'no host dialogs',
+                           'RemoteDisplay.vnc.enabled = "TRUE"',
+                           'RemoteDisplay.vnc.port = "%d"' % self.port,
+                           'RemoteDisplay.vnc.ip = "127.0.0.1"',
+                           'RemoteDisplay.vnc.keyMap = "us"',
+                           'msg.autoAnswer = "TRUE"']
         self.controls = ['vmrun -T ws start nogui (no GUI window)',
-                         'VMX copy + ' + '; '.join(l for l in self.vnc_lines[1:]) + ' (no VNC password)',
+                         'VMX copy + ' + '; '.join(l for l in self.host_lines[1:]) + ' (no VNC password)',
                          'RFB 3.8 KeyEvent X keysyms and FramebufferUpdateRequest screenshots',
                          'vmrun -T ws stop hard (hard power off after the install and on cleanup)',
                          'ide1:0.startConnected = "FALSE" in the VMX copy (CD removed after the install)',
@@ -690,50 +780,94 @@ class VMware(Backend):
         published = self.vmx.read_bytes()
         memory = re.search(rb'^memsize = "(\d+)"$', published, re.M)
         with open(self.vmx, 'a', encoding='utf-8') as stream:
-            stream.write('\n'.join(self.vnc_lines) + '\n')
+            stream.write('\n'.join(self.host_lines) + '\n')
         self.configuration = {'kind': '.vmx', 'published_script': 'scripts/vm/ciukios-vmware.py',
                               'template_sha256': sha256_file(ROOT / 'scripts/vm/ciukios-vmware.vmx.in'),
                               'file': self.vmx.name, 'published_sha256': sha256_bytes(published),
-                              'host_control_lines': self.vnc_lines[1:], 'sha256': sha256_file(self.vmx),
+                              'host_control_lines': self.host_lines[1:], 'sha256': sha256_file(self.vmx),
                               'memory_mib': int(memory[1]) if memory else None}
         return self.configuration
 
     def run_vm(self, *args, **kw):
         return self.tools.run([self.vmrun, '-T', 'ws', *args], **kw)
 
+    @property
+    def lock_dir(self):
+        """<vmx>.lck: Workstation's locking subdirectory for the .vmx, present
+        while the VM is powered on and removed when it powers off."""
+        return self.vmx.with_name(self.vmx.name + '.lck')
+
     def start(self, cd=False):
+        if not cd and self.detach_cd():
+            # VMware wrote its own copy of the VMX back after the detach.
+            self.log.write('the VMX copy had ide1:0 connected again; disconnected before the boot')
+            self.configuration['cd_detach_reapplied'] = self.configuration.get('cd_detach_reapplied', 0) + 1
         self.boots += 1
         self.serial_rotate()
-        self.run_vm('start', str(self.vmx), 'nogui', timeout=180)
+        until = self.clock() + RETRY_SECONDS
+        while True:
+            result = self.run_vm('start', str(self.vmx), 'nogui', timeout=180, check=False)
+            if not result.returncode:
+                break
+            detail = tail(result.stdout + result.stderr, 300)
+            if self.clock() >= until:
+                raise ToolError('vmrun start: exit status %d: %s' % (result.returncode, detail))
+            self.log.write('vmrun start failed (%s); retrying' % detail[-160:])
+            self.sleep(1)
         self.connect()
 
     def connect(self, seconds=60):
         self.close_rfb()
-        until = time.monotonic() + seconds
+        until = self.clock() + seconds
         while True:
             try:
                 self.rfb = self.rfb_factory('127.0.0.1', self.port)
                 self.log.write('rfb: connected to 127.0.0.1:%d (%dx%d)' % (self.port, self.rfb.width, self.rfb.height))
-                self.listener = listener_address(self.port)
-                if self.listener not in (None, '127.0.0.1'):
-                    self.log.write('warning: the VNC listener is bound to %s, not 127.0.0.1' % self.listener)
-                return
+                break
             except (OSError, RFBError) as error:
-                if time.monotonic() >= until:
+                if self.clock() >= until:
                     raise ToolError('VMware VNC server on 127.0.0.1:%d: %s' % (self.port, error)) from None
                 self.sleep(1)
+        # The VNC server has no password: it must listen on loopback only
+        # (rv-vmgate finding 7). /proc/net/tcp and tcp6 name every listener.
+        self.listeners = listener_addresses(self.port, self.proc)
+        exposed = [a for a in self.listeners if not loopback(a)] if self.listeners else ['unknown']
+        if exposed:
+            where = ', '.join(self.listeners) if self.listeners else 'no listener found in /proc/net/tcp{,6}'
+            if not self.allow_nonlocal_vnc:
+                self.close_rfb()
+                raise ToolError('the passwordless VNC server on port %d is not bound to loopback only (%s); '
+                                'RemoteDisplay.vnc.ip was not honoured. Rerun with --allow-nonlocal-vnc only '
+                                'on a trusted network' % (self.port, where))
+            self.log.write('warning: VNC listener %s accepted by --allow-nonlocal-vnc' % where)
 
     def close_rfb(self):
         if self.rfb is not None:
             self.rfb.close()
             self.rfb = None
 
+    def is_this_vmx(self, text):
+        path = Path(text)
+        if path == self.vmx:
+            return True
+        try:
+            return os.path.samefile(path, self.vmx)
+        except OSError:
+            return False
+
     def state(self):
+        """On while vmrun list names this VMX (the same file, however it is
+        spelt) or its lock directory exists; a failed list counts as on.
+        rv-vmgate findings 2-4: never report a power off without evidence."""
         result = self.run_vm('list', check=False, quiet=True)
         if result.returncode:
-            return 'running'   # unknown: never report a power off we did not see
-        running = [Path(l.strip()) for l in result.stdout.decode('utf-8', 'replace').splitlines()[1:] if l.strip()]
-        return 'running' if any(p == self.vmx or p.resolve() == self.vmx.resolve() for p in running) else 'off'
+            return 'running'
+        listed = [l.strip() for l in result.stdout.decode('utf-8', 'replace').splitlines()[1:] if l.strip()]
+        ours = [p for p in listed if self.is_this_vmx(p)]
+        for other in sorted(set(listed) - set(ours) - self.foreign_listed):
+            self.foreign_listed.add(other)
+            self.log.write('vmrun list names %s, not this VMX path' % other)
+        return 'running' if ours or self.lock_dir.exists() else 'off'
 
     def press(self, keys, hold, private):
         if self.rfb is None:
@@ -758,27 +892,45 @@ class VMware(Backend):
         return width, height
 
     def power_off(self):
+        """vmrun stop hard whatever vmrun list says (rv-vmgate finding 4); an
+        error from a VM that is already off is expected and ignored."""
         self.close_rfb()
-        if self.state() == 'running':
-            self.run_vm('stop', str(self.vmx), 'hard', timeout=120, check=False)
+        self.run_vm('stop', str(self.vmx), 'hard', timeout=120, check=False)
         return self.wait_off()
 
-    def wait_off(self, seconds=60):
-        until = time.monotonic() + seconds
-        while time.monotonic() < until:
-            if self.state() != 'running':
+    def wait_off(self, seconds=OFF_SECONDS):
+        """Off in vmrun list and the .vmx lock directory gone: the VMX process
+        has stopped writing its configuration."""
+        until = self.clock() + seconds
+        while True:
+            if self.state() == 'off':
                 self.close_rfb()
                 return True
+            if self.clock() >= until:
+                return False
             self.sleep(1)
-        return False
+
+    CD_LINE = re.compile(r'^[ \t]*ide1:0\.startConnected[ \t]*=[ \t]*"([^"]*)"[ \t]*$', re.I | re.M)
 
     def detach_cd(self):
+        """ide1:0.startConnected = "FALSE" in the VMX copy, written only once
+        the VM is off and its lock directory is gone (a running VM writes
+        its .vmx), matched without regard to case and read back
+        (rv-vmgate finding 3). True when the file had to be changed."""
+        if not self.wait_off():
+            raise ToolError('VMware still runs the VM or holds %s; the CD cannot be detached' % self.lock_dir.name)
         text = self.vmx.read_text(encoding='utf-8')
-        updated, count = re.subn(r'^ide1:0\.startConnected = "TRUE"$', 'ide1:0.startConnected = "FALSE"', text, flags=re.M)
-        if count != 1:
-            raise ToolError('VMX copy has no connected ide1:0 CD to disconnect')
-        self.vmx.write_text(updated, encoding='utf-8')
+        values = self.CD_LINE.findall(text)
+        if len(values) != 1 or values[0].upper() not in ('TRUE', 'FALSE'):
+            raise ToolError('VMX copy has %d ide1:0.startConnected lines (%s); expected one' % (len(values), values))
+        changed = values[0].upper() != 'FALSE'
+        if changed:
+            self.vmx.write_text(self.CD_LINE.sub('ide1:0.startConnected = "FALSE"', text), encoding='utf-8')
+        back = [v.upper() for v in self.CD_LINE.findall(self.vmx.read_text(encoding='utf-8'))]
+        if back != ['FALSE']:
+            raise ToolError('the VMX copy did not keep ide1:0.startConnected = "FALSE" (read back %s)' % back)
         self.configuration['after_install_sha256'] = sha256_file(self.vmx)
+        return changed
 
     def log_tail(self, lines=30):
         try:
@@ -794,6 +946,9 @@ class VMware(Backend):
         if self.created and self.vmx.exists():
             result['powered_off'] = self.power_off()
         return result
+
+    def report(self):
+        return {'port': self.port, 'listeners': self.listeners, 'allow_nonlocal_vnc': self.allow_nonlocal_vnc}
 
 
 class QEMU(Backend):
@@ -842,9 +997,14 @@ class QEMU(Backend):
         import release_stable
         return release_stable.qemu_launchers()[0], release_stable.QEMU_OPTIONS
 
+    def validate(self):
+        # QEMU option values separate their keys with commas (rv-vmgate finding 8:
+        # refuse, exit 2, before anything exists).
+        if ',' in str(self.iso) or ',' in str(self.directory) or ',' in str(self.socket):
+            raise Refusal('QEMU -cdrom/-serial/-qmp paths must not contain commas')
+
     def create(self):
-        if ',' in str(self.iso) or ',' in str(self.directory):
-            raise Refusal('QEMU -cdrom/-serial paths must not contain commas')
+        self.validate()
         self.directory.mkdir(parents=True, exist_ok=False)
         text, options = self.launcher()
         script = self.directory / 'run-qemu.sh'
@@ -884,13 +1044,13 @@ class QEMU(Backend):
         finally:
             output.close()
         self.qmp_log = open(self.directory / ('qmp-%d.log' % self.boots), 'wb')
-        until = time.monotonic() + 60
+        until = self.clock() + 60
         while True:
             try:
                 self.qmp = (self.qmp_factory or qmp_client)(self.socket, self.qmp_log)
                 break
             except (OSError, RuntimeError, ValueError) as error:
-                if self.process.poll() is not None or time.monotonic() >= until:
+                if self.process.poll() is not None or self.clock() >= until:
                     raise ToolError('QEMU did not open QMP: %s; output: %s' % (error, self.output_tail())) from None
                 self.sleep(0.5)
         try:
@@ -1017,19 +1177,37 @@ def free_port(low=5901, high=5999):
     raise Refusal('no free VNC port in 5901-5999')
 
 
-def listener_address(port, proc=Path('/proc')):
-    """Address the VNC listener is bound to (/proc/net/tcp, LISTEN 0A)."""
-    try:
-        rows = (proc / 'net/tcp').read_text().splitlines()[1:]
-    except OSError:
-        return None
-    for row in rows:
-        fields = row.split()
-        if len(fields) > 3 and fields[3] == '0A':
-            address, hexport = fields[1].split(':')
-            if int(hexport, 16) == port:
-                return socket.inet_ntoa(struct.pack('<I', int(address, 16)))
-    return None
+def listener_addresses(port, proc=Path('/proc')):
+    """Every address a TCP listener on port is bound to, from /proc/net/tcp
+    and /proc/net/tcp6 (state 0A is TCP_LISTEN). The kernel prints each
+    32-bit word of the address with %08X in host byte order
+    (net/ipv4/tcp_ipv4.c get_tcp4_sock, net/ipv6/tcp_ipv6.c get_tcp6_sock)."""
+    found = []
+    for name, family in (('tcp', socket.AF_INET), ('tcp6', socket.AF_INET6)):
+        try:
+            rows = (Path(proc) / 'net' / name).read_text().splitlines()[1:]
+        except OSError:
+            continue
+        for row in rows:
+            fields = row.split()
+            if len(fields) <= 3 or fields[3] != '0A' or ':' not in fields[1]:
+                continue
+            address, hexport = fields[1].rsplit(':', 1)
+            try:
+                if int(hexport, 16) != port:
+                    continue
+                raw = b''.join(struct.pack('=I', int(address[i:i + 8], 16)) for i in range(0, len(address), 8))
+                found.append(socket.inet_ntop(family, raw))
+            except (ValueError, OSError):
+                continue
+    return found
+
+
+def loopback(address):
+    """127.0.0.0/8, ::1 or an IPv4-mapped loopback address."""
+    if address.startswith('::ffff:'):
+        address = address[len('::ffff:'):]
+    return address == '::1' or address.startswith('127.')
 
 
 # ---- host preflight ----------------------------------------------------------
@@ -1496,17 +1674,31 @@ def first_line(timeline, text):
 
 
 # ---- report ------------------------------------------------------------------
+NOTE_LIMIT = 900
+
+
 def gate_note(report):
+    """One line for release_gates.py --note. The verdict and observations
+    come before the host controls, and only the controls (all listed in
+    report.json) are shortened to stay within NOTE_LIMIT characters."""
     hv = report.get('hypervisor', {})
     version = hv.get('vmx') or hv.get('version') or 'unknown'
     conf = report.get('configuration', {})
+    media = report['media']
     parts = ['%s %s' % (hv.get('name', report['hypervisor_id']), version),
              'config %s %s sha256 %s, %s MiB' % (conf.get('published_script') or conf.get('published_launcher', '?'),
                                                  conf.get('kind', '?'), str(conf.get('sha256', '?'))[:16],
                                                  conf.get('memory_mib', '?')),
-             'ISO sha256 %s' % report['media']['iso_sha256'][:16],
-             'disk sha256 %s' % report['media']['disk_sha256'][:16],
-             'host controls: ' + ', '.join(c.split(' (')[0] for c in report.get('host_controls', []))]
+             'ISO sha256 %s' % media['iso_sha256'][:16],
+             'disk sha256 %s' % media['disk_sha256'][:16]]
+    if media.get('manifests', {}).get('git_dirty'):
+        parts.append('manifests say git_dirty (media built from uncommitted changes)')
+    source = report.get('source', {})
+    if source.get('source_commit_option'):
+        parts.append('tool checkout %s, --source-commit' % str(source.get('tool_head'))[:12])
+    vnc = report.get('vnc') or {}
+    if vnc.get('listeners') is not None and not all(loopback(a) for a in vnc['listeners'] or ['?']):
+        parts.append('VNC listener %s accepted by --allow-nonlocal-vnc' % ','.join(vnc['listeners'] or ['unknown']))
     obs = report.get('observations', {})
     if report['result'] == 'PASS':
         serial = report.get('outcome', {}).get('setup_serial', {})
@@ -1525,7 +1717,12 @@ def gate_note(report):
             parts.append('cold boots %d/2: logon, terminal, guest shutdown' % len(obs.get('cold_boots', [])))
     else:
         parts.append('FAIL: ' + report.get('reason', '')[:200])
-    return '; '.join(p.replace('\n', ' ') for p in parts)[:900]
+    head = '; '.join(p.replace('\n', ' ') for p in parts)
+    controls = 'host controls: ' + ', '.join(c.split(' (')[0] for c in report.get('host_controls', []))
+    room = NOTE_LIMIT - len(head) - 2
+    if room < len(controls):
+        controls = controls[:max(room - 4, 0)].rstrip() + ' ...' if room > 20 else ''
+    return (head + ('; ' + controls if controls else ''))[:NOTE_LIMIT]
 
 
 def gate_command(report, output):
@@ -1535,11 +1732,80 @@ def gate_command(report, output):
                        '--output', str(output), '--note', gate_note(report), '--by', 'lead'])
 
 
-def source_identity(root=ROOT):
-    commit = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=root, capture_output=True, text=True, timeout=30)
-    dirty = subprocess.run(['git', 'status', '--porcelain', '--untracked-files=no'], cwd=root, capture_output=True,
-                           text=True, timeout=60)
-    return {'commit': commit.stdout.strip(), 'tracked_changes': bool(dirty.stdout.strip())}
+def source_identity(revision, root=ROOT):
+    """This checkout: HEAD, tracked changes, and which DEFINITION_FILES differ
+    (working tree against the media revision; None if git cannot compare)."""
+    def git(*args):
+        return subprocess.run(['git', *args], cwd=root, capture_output=True, text=True, timeout=60)
+    head = git('rev-parse', 'HEAD')
+    dirty = git('status', '--porcelain', '--untracked-files=no')
+    changes = None
+    if COMMIT.fullmatch(revision or ''):
+        diff = git('diff', '--name-only', revision, '--', *DEFINITION_FILES)
+        if not diff.returncode:
+            changes = sorted(diff.stdout.split())
+    return {'head': head.stdout.strip(), 'tracked_changes': bool(dirty.stdout.strip()), 'definition_changes': changes}
+
+
+def media_identity(iso, iso_sha256, disk_sha256):
+    """The media must be the ones the build recorded beside the ISO
+    (rv-vmgate finding 9): cd-manifest.json iso.sha256, build-manifest.json
+    image_sha256, and one git_revision in both manifests."""
+    directory = Path(iso).parent
+    manifests = {}
+    for name in ('build-manifest.json', 'cd-manifest.json'):
+        path = directory / name
+        try:
+            data = path.read_bytes()
+            manifests[name] = (json.loads(data), sha256_bytes(data))
+        except (OSError, ValueError) as error:
+            raise Refusal('%s beside the ISO is missing or unreadable: %s' % (name, error)) from None
+    build, build_sha = manifests['build-manifest.json']
+    cd, cd_sha = manifests['cd-manifest.json']
+    if not isinstance(build, dict) or not isinstance(cd, dict):
+        raise Refusal('the build manifests beside the ISO are not JSON objects')
+    cd_iso = cd.get('iso') if isinstance(cd.get('iso'), dict) else {}
+    cd_build = cd.get('build') if isinstance(cd.get('build'), dict) else {}
+    if iso_sha256 != cd_iso.get('sha256'):
+        raise Refusal('the ISO SHA-256 %s is not cd-manifest.json iso.sha256 %s: a stale or foreign ISO'
+                      % (iso_sha256, cd_iso.get('sha256')))
+    build_cd = build.get('cd') if isinstance(build.get('cd'), dict) else {}
+    if build_cd.get('iso_sha256') not in (None, iso_sha256):
+        raise Refusal('build-manifest.json cd.iso_sha256 %s names another ISO' % build_cd.get('iso_sha256'))
+    if disk_sha256 != build.get('image_sha256'):
+        raise Refusal('--disk-sha256 %s is not build-manifest.json image_sha256 %s'
+                      % (disk_sha256, build.get('image_sha256')))
+    if cd_build.get('disk_image_sha256') != disk_sha256:
+        raise Refusal('the ISO was built for disk %s (cd-manifest.json build.disk_image_sha256), not %s'
+                      % (cd_build.get('disk_image_sha256'), disk_sha256))
+    revision = build.get('git_revision')
+    if not isinstance(revision, str) or not COMMIT.fullmatch(revision) or cd_build.get('git_revision') != revision:
+        raise Refusal('build-manifest.json git_revision %s and cd-manifest.json build.git_revision %s must be '
+                      'the same full commit' % (revision, cd_build.get('git_revision')))
+    return {'git_revision': revision,
+            'git_dirty': bool(build.get('git_dirty')) or bool(cd_build.get('git_dirty')),
+            'build_manifest_sha256': build_sha, 'cd_manifest_sha256': cd_sha,
+            'manifest_directory': str(directory)}
+
+
+def check_source(media, source, source_commit=None):
+    """HEAD must be the media revision, or --source-commit must name it;
+    either way the files that define the run must equal that revision's."""
+    revision = media['git_revision']
+    if source_commit is not None:
+        if source_commit != revision:
+            raise Refusal('--source-commit %s is not the media revision %s' % (source_commit, revision))
+    elif source.get('head') != revision:
+        raise Refusal('this checkout is at %s but the media were built from %s: run the tool in the tree that '
+                      'built them, or pass --source-commit %s' % (source.get('head'), revision, revision))
+    changes = source.get('definition_changes')
+    if changes is None:
+        raise Refusal('cannot compare the gate definition files with %s (git diff failed)' % revision)
+    if changes:
+        raise Refusal('gate definition files differ from the media revision %s: %s' % (revision, ', '.join(changes)))
+    return {'commit': revision, 'tool_head': source.get('head'), 'tracked_changes': source.get('tracked_changes'),
+            'source_commit_option': source_commit is not None, 'definition_files': list(DEFINITION_FILES),
+            'definition_changes': []}
 
 
 def scrub_outputs(out, private):
@@ -1562,7 +1828,7 @@ def make_backend(options, work, tools, log, sleep, deadline, run_id):
         backend = VirtualBox(work, iso, tools, log, sleep, deadline, options.vboxmanage, run_id)
     elif options.hypervisor == 'vmware':
         backend = VMware(work, iso, tools, log, sleep, deadline, options.vmrun, options.vdiskmanager,
-                         options.vnc_port)
+                         options.vnc_port, allow_nonlocal_vnc=options.allow_nonlocal_vnc)
     else:
         return QEMU(work, iso, tools, log, sleep, deadline, options.qemu, options.qemu_img, run_id)
     backend.qemu_img = shutil.which(options.qemu_img) or options.qemu_img   # blank-disk map only
@@ -1581,49 +1847,101 @@ def parse(argv=None):
     parser.add_argument('--vdiskmanager', default='vmware-vdiskmanager')
     parser.add_argument('--qemu', default='qemu-system-x86_64')
     parser.add_argument('--qemu-img', default='qemu-img')
+    parser.add_argument('--source-commit', help='the commit the media were built from, when this checkout '
+                        'is at another commit (it must equal the manifests\' git_revision)')
+    parser.add_argument('--allow-nonlocal-vnc', action='store_true',
+                        help='VMware: accept a passwordless VNC listener that is not bound to loopback only')
     parser.add_argument('--vnc-port', type=int, help=argparse.SUPPRESS)
     options = parser.parse_args(argv)
     if not re.fullmatch(r'[0-9a-f]{64}', options.disk_sha256):
         parser.error('--disk-sha256 must be 64 lowercase hex digits')
+    if options.source_commit is not None and not COMMIT.fullmatch(options.source_commit):
+        parser.error('--source-commit must be 40 lowercase hex digits')
     return options
+
+
+def guard_signals():
+    """rv-vmgate finding 6: SIGINT, SIGTERM and SIGHUP cannot abort the
+    cleanup. They are blocked first (children started by the cleanup
+    inherit the mask), then set to SIG_IGN. signal.signal() first runs a
+    Python handler still pending from before the block: retry after it."""
+    signal.pthread_sigmask(signal.SIG_BLOCK, GUARDED_SIGNALS)
+    early = []
+    for sig in GUARDED_SIGNALS:
+        while True:
+            try:
+                signal.signal(sig, signal.SIG_IGN)
+                break
+            except KeyboardInterrupt:
+                early.append('SIGINT')
+            except Interrupted as error:
+                early.append(error.signal_name)
+    return early
+
+
+def release_signals(previous):
+    """Unblock (a pending signal meets SIG_IGN and is dropped), then put the
+    caller's handlers back."""
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, GUARDED_SIGNALS)
+    for sig, handler in previous.items():
+        signal.signal(sig, handler)
+
+
+def pending_signals():
+    return sorted(signal.Signals(s).name for s in signal.sigpending() if s in GUARDED_SIGNALS)
 
 
 def qualify(options, *, lock_base=None, proc=Path('/proc'), memory=None, work_root=None, budget=None,
             clock=time.monotonic, sleep=time.sleep, backend_factory=make_backend, source=None):
-    """One gate run; returns (exit status, report). Exit 0 PASS, 1 FAIL, 2 refused."""
+    """One gate run; returns (exit status, report). Exit 0 PASS, 1 FAIL; every
+    Refusal (exit 2) is raised before --out or the work folder exists."""
     out = Path(options.out).absolute()
     iso = Path(options.iso).absolute()
     if not iso.is_file():
         raise Refusal('ISO not found: %s' % iso)
     if out.exists() and (not out.is_dir() or any(out.iterdir())):
         raise Refusal('--out must be a new or empty directory: %s' % out)
+    iso_sha = sha256_file(iso)
+    media = media_identity(iso, iso_sha, options.disk_sha256)
+    source_info = check_source(media, source if source is not None else source_identity(media['git_revision']),
+                               getattr(options, 'source_commit', None))
     with ExitStack() as stack:
         host = preflight(stack, lock_base or res.common_lock(ROOT), proc, memory)
-        out.mkdir(parents=True, exist_ok=True)
         run_id = secrets.token_hex(4)
         work = Path(work_root or ROOT / 'build/vm-gates/.work') / ('%s-%s-%s' % (options.hypervisor, options.gate, run_id))
-        work.mkdir(parents=True, exist_ok=False)
         private = private_values()
-        log = Log(out / 'qualify.log', private)
+        log = Log(private=private)            # held in memory until --out exists
         tools = Tools(log)
+        deadline = clock() + (BUDGET[options.gate] if budget is None else budget)
+        backend = backend_factory(options, work, tools, log, sleep, deadline, run_id)
+        backend.clock = clock
+        backend.validate()
+        # rv-vmgate finding 8: every refusal above ran before these.
+        out.mkdir(parents=True, exist_ok=True)
+        work.mkdir(parents=True, exist_ok=False)
+        log.open(out / 'qualify.log')
         report = {'schema_version': 1, 'tool': 'scripts/vm/qualify_cd.py', 'directive': 'fx-vmgate',
                   'hypervisor_id': options.hypervisor, 'gate': options.gate,
                   'gate_id': '%s-%s' % (options.hypervisor, options.gate), 'run_id': run_id,
                   'result': 'FAIL', 'reason': 'incomplete', 'utc_start': utc(), 'host': host,
-                  'source': source or source_identity(), 'bounds_seconds': BUDGET[options.gate]}
+                  'source': source_info, 'bounds_seconds': BUDGET[options.gate]}
         log.write('fx-vmgate %s on %s, run %s' % (options.gate, options.hypervisor, run_id))
-        iso_sha = sha256_file(iso)
+        log.write('media revision %s (manifests beside the ISO), tool checkout %s%s' % (
+            media['git_revision'], source_info['tool_head'],
+            ', --source-commit' if source_info['source_commit_option'] else ''))
+        if media['git_dirty']:
+            log.write('warning: the manifests say the media were built from a tree with uncommitted changes')
         report['media'] = {'iso': str(iso), 'iso_size': iso.stat().st_size, 'iso_sha256': iso_sha,
-                           'disk_sha256': options.disk_sha256, 'blank_disk_bytes': DISK_BYTES}
-        deadline = clock() + (BUDGET[options.gate] if budget is None else budget)
-        backend = backend_factory(options, work, tools, log, sleep, deadline, run_id)
+                           'disk_sha256': options.disk_sha256, 'blank_disk_bytes': DISK_BYTES, 'manifests': media}
         report['host_controls'] = backend.controls
         gate = Gate(options.hypervisor, options.gate, backend, out, log, iso_sha, clock, sleep, budget, run_id)
-        previous = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGHUP)}
+        previous = {sig: signal.getsignal(sig) for sig in GUARDED_SIGNALS}
 
         def interrupt(signum, frame):
-            raise Interrupted('interrupted by ' + signal.Signals(signum).name)
-        for sig in previous:
+            error = Interrupted('interrupted by ' + signal.Signals(signum).name)
+            error.signal_name = signal.Signals(signum).name
+            raise error
+        for sig in (signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, interrupt)
         try:
             report['hypervisor'] = backend.version()
@@ -1643,62 +1961,77 @@ def qualify(options, *, lock_base=None, proc=Path('/proc'), memory=None, work_ro
             if isinstance(backend, VMware):
                 report['vmware_log_tail'] = backend.log_tail()
         finally:
-            cleanup = {}
+            ignored = guard_signals()
             try:
-                cleanup.update(backend.cleanup())
-            except (ToolError, OSError) as error:
-                cleanup['error'] = str(error)[:300]
-            if isinstance(backend, VMware) and backend.vmx_version():
-                report.setdefault('hypervisor', {})['vmx'] = backend.vmx_version()
-            if isinstance(backend, QEMU):
-                report['qemu'] = {'accelerator': backend.accelerator, 'argv': backend.argv}
-            if isinstance(backend, VMware):
-                report['vnc'] = {'port': backend.port, 'listener': getattr(backend, 'listener', None)}
-            for _ in range(10):   # hypervisor lock files can outlive the stop by a moment
-                shutil.rmtree(work, ignore_errors=True)
-                if not work.exists():
-                    break
-                time.sleep(1)
-            cleanup['work_removed'] = not work.exists()
-            try:
-                work.parent.rmdir()
-            except OSError:
-                pass
-            for sig, handler in previous.items():
-                signal.signal(sig, handler)
-            gate.serial.close()
-            report['cleanup'] = cleanup
-            report['boots'] = gate.boots
-            report['screenshots'] = gate.screens
-            report['observations'] = gate.observations
-            report['serial'] = {'lines': gate.serial_lines, 'bytes': gate.serial_size, 'dropped': gate.serial_dropped}
-            report['iso_sha256_after'] = sha256_file(iso) if iso.is_file() else None
-            if report['result'] == 'PASS':
-                problems = []
-                if report['iso_sha256_after'] != iso_sha:
-                    problems.append('the ISO changed or vanished during the run')
-                if not (cleanup.get('powered_off') and cleanup.get('unregistered') and cleanup['work_removed']):
-                    problems.append('cleanup incomplete: %s' % cleanup)
-                if gate.credential_leak:
-                    problems.append('a fixture credential reached the serial line')
-                if problems:
-                    report['result'], report['reason'] = 'FAIL', '; '.join(problems)
-            report['utc_end'] = utc()
-            report['duration_seconds'] = round(clock() - gate.started, 1)
-            output = out / 'qualify.log'
-            report['release_gates_command'] = gate_command(report, os.path.relpath(output, ROOT))
-            log.write('%s: %s' % (report['result'], report['reason']))
-            log.write('report: %s' % (out / 'report.json'))
-            log.close()
-            (out / 'report.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
-            leaked = scrub_outputs(out, private)
-            stray = [p.name for p in out.iterdir() if not ALLOWED_OUT.fullmatch(p.name)]
-            if leaked or stray:
-                report['result'] = 'FAIL'
-                report['reason'] = 'output check: credential in %s; unexpected files %s' % (leaked, stray)
-                report['release_gates_command'] = gate_command(report, os.path.relpath(output, ROOT))
-                (out / 'report.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+                finish(report, backend, gate, log, out, iso, iso_sha, work, private, clock, ignored)
+            finally:
+                release_signals(previous)
     return (0 if report['result'] == 'PASS' else 1), report
+
+
+def finish(report, backend, gate, log, out, iso, iso_sha, work, private, clock, ignored):
+    """Cleanup and the report, with the guarded signals ignored."""
+    cleanup = {}
+    try:
+        cleanup.update(backend.cleanup())
+    except (ToolError, OSError) as error:
+        cleanup['error'] = str(error)[:300]
+    if isinstance(backend, VMware):
+        if backend.vmx_version():
+            report.setdefault('hypervisor', {})['vmx'] = backend.vmx_version()
+        report['vnc'] = backend.report()
+    if isinstance(backend, QEMU):
+        report['qemu'] = {'accelerator': backend.accelerator, 'argv': backend.argv}
+    if cleanup.get('powered_off'):
+        for _ in range(10):   # hypervisor lock files can outlive the stop by a moment
+            shutil.rmtree(work, ignore_errors=True)
+            if not work.exists():
+                break
+            time.sleep(1)
+    else:
+        # Never delete the folder of a VM that may still run: the lead inspects it.
+        log.write('the VM was not seen powered off; its folder stays: %s' % work)
+        cleanup['work_kept'] = str(work)
+    cleanup['work_removed'] = not work.exists()
+    try:
+        work.parent.rmdir()
+    except OSError:
+        pass
+    gate.serial.close()
+    report['cleanup'] = cleanup
+    report['boots'] = gate.boots
+    report['screenshots'] = gate.screens
+    report['observations'] = gate.observations
+    report['serial'] = {'lines': gate.serial_lines, 'bytes': gate.serial_size, 'dropped': gate.serial_dropped}
+    report['iso_sha256_after'] = sha256_file(iso) if iso.is_file() else None
+    if report['result'] == 'PASS':
+        problems = []
+        if report['iso_sha256_after'] != iso_sha:
+            problems.append('the ISO changed or vanished during the run')
+        if not (cleanup.get('powered_off') and cleanup.get('unregistered') and cleanup['work_removed']):
+            problems.append('cleanup incomplete: %s' % cleanup)
+        if gate.credential_leak:
+            problems.append('a fixture credential reached the serial line')
+        if problems:
+            report['result'], report['reason'] = 'FAIL', '; '.join(problems)
+    report['utc_end'] = utc()
+    report['duration_seconds'] = round(clock() - gate.started, 1)
+    output = out / 'qualify.log'
+    report['signals_ignored_during_cleanup'] = sorted(set(ignored) | set(pending_signals()))
+    if report['signals_ignored_during_cleanup']:
+        log.write('ignored during cleanup: %s' % ', '.join(report['signals_ignored_during_cleanup']))
+    report['release_gates_command'] = gate_command(report, os.path.relpath(output, ROOT))
+    log.write('%s: %s' % (report['result'], report['reason']))
+    log.write('report: %s' % (out / 'report.json'))
+    log.close()
+    (out / 'report.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+    leaked = scrub_outputs(out, private)
+    stray = [p.name for p in out.iterdir() if not ALLOWED_OUT.fullmatch(p.name)]
+    if leaked or stray:
+        report['result'] = 'FAIL'
+        report['reason'] = 'output check: credential in %s; unexpected files %s' % (leaked, stray)
+        report['release_gates_command'] = gate_command(report, os.path.relpath(output, ROOT))
+        (out / 'report.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
 
 
 def main(argv=None):
