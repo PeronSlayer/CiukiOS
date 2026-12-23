@@ -47,6 +47,10 @@ import iso_selftest
 import fault_arm
 import fixture_lineage
 from mount_fixtures import place_marker, WriteGate, classify_crash_checker, check_crash_files, check_recovered_fixture
+# fx-hostprereq: scripts/release_gates.py selects the host-sweep record (acceptance
+# already puts scripts/ on sys.path; appended here so no sibling shadows a module).
+if str(Path(__file__).resolve().parents[1]) not in sys.path: sys.path.append(str(Path(__file__).resolve().parents[1]))
+import release_gates
 
 ROOT=Path(__file__).resolve().parents[2]
 REGRESSION_SUITES = ('f0-smoke','f0-core','f0-panic','f0-runner',
@@ -468,10 +472,47 @@ def sha(path):
 def git_identity(root):
     try:
         revision=lifetime.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()
-        dirty=bool(lifetime.check_output(['git','status','--porcelain'],cwd=root))
+        # Clean as scripts/push_release.py clean_tree defines it: no tracked change and no
+        # untracked file outside .gitignore (ignored build outputs allowed); explicit, so a
+        # status.showUntrackedFiles setting cannot hide an untracked source.
+        dirty=bool(lifetime.check_output(['git','status','--porcelain','--untracked-files=normal'],cwd=root))
         return {'revision':revision,'dirty':dirty}
     except subprocess.CalledProcessError:
         return {'revision':'unknown','dirty':'unknown'}
+
+
+HOST_DISCOVERY_TIMEOUT=2400  # host discovery: 530 tests took about 15 min alone (2026-10-14), more under load
+HOST_SWEEP_ALTERNATIVE=('alternative: on a clean checkout of this commit run `nice -n 19 make test-host` once, record it with '
+                        '`python3 scripts/release_gates.py record --gate host-sweep --result PASS ...`, then rerun the suite')
+
+
+def host_sweep_evidence(root):
+    """fx-hostprereq: host evidence from the PASS host-sweep record of a clean HEAD, or (None, reason).
+
+    The release gate host-sweep (`nice -n 19 make test-host`, bound to the
+    source commit) runs the same `unittest discover -s tests/host` and more.
+    Only a clean checkout (git_identity) of a full commit qualifies; the record
+    is the one scripts/release_gates.py report() selects for HEAD and the
+    current gate definition, so a later FAIL/INCOMPLETE, another commit, a
+    changed definition or any invalid record leaves the discovery path.
+    """
+    try:
+        identity=git_identity(root)
+    except OSError as error:
+        return None,'git unavailable: '+str(error)
+    commit=identity.get('revision')
+    if identity.get('dirty') is not False:
+        return None,'the checkout is not clean against HEAD (tracked change or untracked file)'
+    if not isinstance(commit,str) or not re.fullmatch('[0-9a-f]{40}',commit):
+        return None,'HEAD is unknown'
+    found,reason=release_gates.host_sweep_record(root,commit)
+    if found is None:
+        return None,reason
+    if found['source_commit']!=commit:
+        return None,'host-sweep record names another commit'
+    return {'outcome':'pass','source':'host-sweep record','record':found['path'],'record_sha256':found['sha256'],
+            'source_commit':commit,'recorded_at':found['recorded_at'],
+            'definition_sha256':found['definition_sha256']},None
 
 
 def dosvm_constants():
@@ -3384,16 +3425,28 @@ def main(argv=None):
                 return 0 if complete and all(r['outcome']=='pass' for r in summary) else 1
             host_evidence=None
             if suite.get('host_tests') or options.suite in ('all','f2-all') or options.suite.startswith(('f1-','f2-','f3-','f4-','f5-','f6-')):
-                started=time.monotonic()
-                checked=lifetime.run([sys.executable,'-m','unittest','discover','-s','tests/host','-v'],cwd=ROOT,capture_output=True,timeout=2400,  # host discovery: 530 tests take about 15 min alone (2026-10-14), more under load
-                                       env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1'})
-                output=checked.stdout+checked.stderr
-                if len(output)>res.LOG_CAP:raise res.Refusal('host fixture evidence exceeds log cap')
-                print(output.decode(errors='replace'),end='',flush=True)
-                host_evidence={'outcome':'pass' if checked.returncode==0 else 'fail','returncode':checked.returncode,
-                               'duration_seconds':time.monotonic()-started,'output_sha256':hashlib.sha256(output).hexdigest(),
-                               'fixture_outcomes':output.decode(errors='replace')}
-                if checked.returncode:raise res.Refusal('host runner prerequisite failed')
+                # fx-hostprereq: on a clean HEAD the PASS host-sweep record of that commit
+                # (`make test-host`, a superset of this discovery) is the host evidence.
+                host_evidence,unused=host_sweep_evidence(ROOT)
+                if host_evidence is not None:
+                    print('HOST: host-sweep record %s (sha256 %s, source commit %s, recorded %s) replaces unittest discovery'%(
+                          host_evidence['record'],host_evidence['record_sha256'],host_evidence['source_commit'],
+                          host_evidence['recorded_at']),flush=True)
+                else:
+                    print('HOST: no usable host-sweep record ('+unused+'); running unittest discovery',flush=True)
+                    started=time.monotonic()
+                    try:
+                        checked=lifetime.run([sys.executable,'-m','unittest','discover','-s','tests/host','-v'],cwd=ROOT,capture_output=True,timeout=HOST_DISCOVERY_TIMEOUT,
+                                               env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1'})
+                    except subprocess.TimeoutExpired as error:
+                        raise res.Refusal(str(error)+'\n'+HOST_SWEEP_ALTERNATIVE) from error
+                    output=checked.stdout+checked.stderr
+                    if len(output)>res.LOG_CAP:raise res.Refusal('host fixture evidence exceeds log cap')
+                    print(output.decode(errors='replace'),end='',flush=True)
+                    host_evidence={'outcome':'pass' if checked.returncode==0 else 'fail','returncode':checked.returncode,
+                                   'duration_seconds':time.monotonic()-started,'output_sha256':hashlib.sha256(output).hexdigest(),
+                                   'fixture_outcomes':output.decode(errors='replace')}
+                    if checked.returncode:raise res.Refusal('host runner prerequisite failed')
             image=(options.image or ROOT/'build/f0/ciukios.img').resolve()
             if not image.is_file():raise res.Refusal('canonical image missing; QEMU/physical runner qualification not_run')
             executable=shutil.which('qemu-system-i386')

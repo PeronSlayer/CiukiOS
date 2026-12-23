@@ -3,6 +3,7 @@
 from contextlib import redirect_stdout
 from copy import deepcopy
 import fnmatch
+import hashlib
 import importlib
 import inspect
 import io
@@ -412,6 +413,87 @@ class GateTests(unittest.TestCase):
         self.assertEqual(gates.runner_result(self.root, self.runner, summary, self.hashes,
                                              lookup=lambda name: ("PASS", "fixture"), counted=counted), ("PASS", []))
         self.assertEqual(counted, ["pend"])
+
+    # fx-hostprereq: the runner's host-test prerequisite takes the host-sweep
+    # record report() would select for the commit, and only when it is PASS.
+    def sweep_inventory(self, **changes):
+        self.sweep = gate(gates.HOST_SWEEP, **changes)
+        data = {"schema_version": 1, "gates": [self.sweep, self.manual, self.runner]}
+        save(self.root / gates.INVENTORY, data)
+        return data
+
+    def dated(self, path, when):
+        record = gates.read_json(path)
+        record["recorded_at"] = when
+        save(path, record)
+        return path
+
+    def sweep_row(self, data, hashes=None):
+        return next(r for r in self.report(data, hashes)["gates"] if r["id"] == gates.HOST_SWEEP)
+
+    def test_host_sweep_record_is_the_reports_pass_of_the_commit(self):
+        data = self.sweep_inventory()
+        commit = self.hashes["source_commit"]
+        self.assertEqual(gates.host_sweep_record(self.root, commit), (None, "no host-sweep record"))
+        path = self.dated(self.record(self.sweep), "2026-12-23T10:00:00+00:00")
+        found, reason = gates.host_sweep_record(self.root, commit)
+        self.assertIsNone(reason)
+        self.assertEqual(found, {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                                 "source_commit": commit, "recorded_at": "2026-12-23T10:00:00+00:00",
+                                 "definition_sha256": gates.definition(self.root, self.sweep)})
+        self.assertEqual(self.sweep_row(data)["record"], str(path))
+        # Any later verdict that is not PASS withdraws it, as in the report.
+        for index, result in enumerate(("FAIL", "INCOMPLETE", "NOT RUN")):
+            with self.subTest(result=result):
+                self.dated(self.record(self.sweep, result), f"2026-12-23T1{2 * index + 1}:00:00+00:00")
+                found, reason = gates.host_sweep_record(self.root, commit)
+                self.assertIsNone(found)
+                self.assertIn(f"the newest host-sweep record of this commit is {result}", reason)
+                self.assertEqual(self.sweep_row(data)["result"], result)
+                later = self.dated(self.record(self.sweep), f"2026-12-23T1{2 * index + 2}:00:00+00:00")
+                self.assertEqual(gates.host_sweep_record(self.root, commit)[0]["path"], str(later))
+                self.assertEqual(self.sweep_row(data)["result"], "PASS")
+
+    def test_host_sweep_record_refuses_other_commits_definitions_and_invalid_records(self):
+        data = self.sweep_inventory()
+        commit = self.hashes["source_commit"]
+        other = {**self.hashes, "source_commit": "d" * 40}
+        self.record(self.sweep, hashes=other)
+        found, reason = gates.host_sweep_record(self.root, commit)
+        self.assertIsNone(found)
+        self.assertEqual(reason, "no host-sweep record of this commit and gate definition")
+        self.assertIsNotNone(gates.host_sweep_record(self.root, other["source_commit"])[0])
+        # Only source_commit binds: other media hashes do not matter.
+        self.record(self.sweep, hashes={**self.hashes, "disk_sha256": "e" * 64})
+        self.assertIsNotNone(gates.host_sweep_record(self.root, commit)[0])
+        self.assertEqual(self.sweep_row(data)["result"], "PASS")
+        changed = self.sweep_inventory(command="a more thorough sweep")
+        self.assertEqual(gates.host_sweep_record(self.root, commit),
+                         (None, "no host-sweep record of this commit and gate definition"))
+        self.assertIn("stale", self.sweep_row(changed)["reason"])
+        self.record(self.sweep)
+        self.assertIsNotNone(gates.host_sweep_record(self.root, commit)[0])
+        broken = self.record(self.host)   # any invalid record blocks, as it blocks the report
+        record = gates.read_json(broken)
+        record["recorded_by"] = ""
+        save(broken, record)
+        found, reason = gates.host_sweep_record(self.root, commit)
+        self.assertIsNone(found)
+        self.assertIn("1 invalid evidence record(s): invalid evidence", reason)
+        self.assertTrue(self.report(changed)["errors"])
+        broken.unlink()
+        self.assertIsNotNone(gates.host_sweep_record(self.root, commit)[0])
+        for value in ("C" * 40, "c" * 39, None):
+            with self.subTest(commit=value):
+                self.assertEqual(gates.host_sweep_record(self.root, value),
+                                 (None, "host-sweep evidence unavailable: invalid source commit"))
+        save(self.root / gates.INVENTORY, {"schema_version": 1, "gates": [self.manual]})
+        self.assertIn("no host-sweep host suite", gates.host_sweep_record(self.root, commit)[1])
+        save(self.root / gates.INVENTORY, {"schema_version": 1, "gates": [
+            gate(gates.HOST_SWEEP, "physical machine"), self.runner]})
+        self.assertIn("no host-sweep host suite", gates.host_sweep_record(self.root, commit)[1])
+        (self.root / gates.INVENTORY).unlink()
+        self.assertIn("host-sweep evidence unavailable", gates.host_sweep_record(self.root, commit)[1])
 
     def test_cli_record_and_report(self):
         save(self.root / gates.INVENTORY, {"schema_version": 1, "gates": [self.host]})
