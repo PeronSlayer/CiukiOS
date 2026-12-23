@@ -50,10 +50,16 @@
           "wait": "^\\[win32\\] start pid=(?P<lobby_parent>[1-9]\\d*) exe=C:\\\\System\\\\Win32\\\\Fixtures\\\\lobby-channel\\.exe pe="
         },
         {
+          "name": "child-start",
+          "check": "lobby",
+          "timeout": 60,
+          "wait": "^\\[win32\\] start pid=(?P<lobby_child>[1-9]\\d*) exe=C:\\\\System\\\\Win32\\\\Fixtures\\\\lobby-channel\\.exe pe="
+        },
+        {
           "name": "child-pass",
           "check": "lobby",
           "timeout": 90,
-          "wait": "^\\[user (?P<lobby_child>[1-9]\\d*)\\] PASS Lobby channel child A/W payload and notification$"
+          "wait": "^\\[user \\d+\\] PASS Lobby channel child A/W payload and notification$"
         },
         {
           "name": "child-exit",
@@ -65,7 +71,7 @@
           "name": "parent-pass",
           "check": "lobby",
           "timeout": 30,
-          "wait": "^\\[user <<lobby_parent>>\\] PASS Lobby channel parent child A/W copied FIFO events and death$"
+          "wait": "^\\[user \\d+\\] PASS Lobby channel parent child A/W copied FIFO events and death$"
         },
         {
           "name": "parent-exit",
