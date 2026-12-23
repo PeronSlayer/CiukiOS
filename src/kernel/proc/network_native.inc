@@ -155,7 +155,9 @@ static int pn_open(struct px_namespace *s,struct px_node *cwd,const char *path,u
         } else if(flags&O_DIRECTORY) e=e ? e : -ENOTDIR;
         else if(!e || (e==-ENOENT && (flags&O_CREAT))) {
             if(source)e=np_source_open ? VFS_PROVIDER_IO(s->vfs,np_source_open(s->vfs->network,id,names+NP_PATH,&info)) : -EOPNOTSUPP;
-            else e=VFS_PROVIDER_IO(s->vfs,np_open(s->vfs->network,id,names+NP_PATH,flags|NP_OPEN_SHARE_VALID|
+            /* fx-w32files: the kernel-internal open flags never reach the
+             * provider (PX_O_ENTRY shares its value with NP_OPEN_SOURCE). */
+            else e=VFS_PROVIDER_IO(s->vfs,np_open(s->vfs->network,id,names+NP_PATH,(flags&~(PX_O_ENTRY|PX_O_META))|NP_OPEN_SHARE_VALID|
                 ((7u&~d->deny)<<NP_OPEN_SHARE_SHIFT)|d->network_open_flags,&info));
             if(e>0) { d->network_token=e; e=0; }
         }

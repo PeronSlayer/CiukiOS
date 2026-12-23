@@ -264,6 +264,7 @@ class Kernel32Files(unittest.TestCase):
             env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:detect_stack_use_after_return=0'))
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS file wrappers',result.stdout)
+        self.assertIn('PASS file wrappers fx-w32files items 1, 3 and 4',result.stdout)   # docs/directives/fx-w32files.md
 
     def test_offline_facade(self):
         # G26 replaces the former offline facade with a native socket bridge.
@@ -420,6 +421,8 @@ class Kernel32Files(unittest.TestCase):
         self.assertIn('PASS fx-cxrevcd CD identity:',result.stdout)
         self.assertIn('PASS fx-q3resp sequential Win32',result.stdout)
         self.assertIn('PASS fx-q3shortcut warm Win32 read',result.stdout)
+        for item in ('item 1 access mask','item 2 SetFilePointer before the start','item 4 \\\\?\\ names'):
+            self.assertIn('PASS fx-w32files '+item,result.stdout)   # docs/directives/fx-w32files.md
         for line in result.stdout.splitlines():
             if line.startswith(('PASS fx-q3resp ', 'PASS fx-q3shortcut ')): print(line)
     def test_f7_hardware_64bit_division_helpers(self):

@@ -143,6 +143,22 @@ struct w32_process {
     struct w16_host *w16_host;
     bool w16_attached;
     struct w32_cpu_window cpu;
+    /* fx-w32files item 5 (ntfsreparse review F8): the text of a current
+     * directory entered through a junction or symbolic link, per logical
+     * drive, as Windows keeps the current directory as text
+     * (RTL_USER_PROCESS_PARAMETERS CurrentDirectory.DosPath). A record is
+     * valid while its node (retained with cwd_retain) is still that drive's
+     * directory: p->cwd for cwd_drive, drive_cwd[d] for any other drive.
+     * Released by w32_process_cleanup. */
+    struct w32_cwd_text *cwd_text[26];
+    uint8_t cwd_drive;
+};
+/* fx-w32files item 5: text is the native form of the logical path ("/a/b"
+ * on C:, "/mnt/E/a/b" on another drive), what px_getcwd_locked gives for a
+ * folder reached without a link. */
+struct w32_cwd_text {
+    struct px_node *node;
+    char text[CIUKI_PATH_MAX];
 };
 /* f5-19b P1: one LDT per Win16 host, 16-bit descriptors only. */
 struct w16_host {
@@ -463,4 +479,73 @@ int w32_win16_host_prepare(struct process *, const char **check); /* group, host
 uint32_t w32_win16_prepare_error(int err); /* review r1 F8: 8 for exhaustion, else 31 */
 bool w32_win16_member(const struct process *);
 bool w32_win16_host(const struct process *);
+/* fx-w32files item 1: the access mask of CreateFile. Microsoft Learn "File
+ * Security and Access Rights" and "File Access Rights Constants" give the
+ * specific rights and FILE_GENERIC_READ (READ_CONTROL, FILE_READ_DATA,
+ * FILE_READ_ATTRIBUTES, FILE_READ_EA, SYNCHRONIZE), FILE_GENERIC_WRITE
+ * (READ_CONTROL, FILE_WRITE_DATA, FILE_WRITE_ATTRIBUTES, FILE_WRITE_EA,
+ * FILE_APPEND_DATA, SYNCHRONIZE) and FILE_GENERIC_EXECUTE (READ_CONTROL,
+ * FILE_READ_ATTRIBUTES, FILE_EXECUTE, SYNCHRONIZE); "Generic Access Rights":
+ * "Each type of securable object maps these bits to a set of its standard
+ * and object-specific access rights". Wine 10.0 server/file.c file_type
+ * maps GENERIC_ALL to FILE_ALL_ACCESS, and advapi32/tests/security.c
+ * test_file_security (run on Windows) shows the handles: GENERIC_ALL is
+ * FILE_ALL_ACCESS, CreateFile with 0 is FILE_READ_ATTRIBUTES | SYNCHRONIZE
+ * (kernelbase adds both) and its ReadFile fails ERROR_ACCESS_DENIED. A file
+ * handle keeps the mapped specific rights; each call checks its own. */
+#define W32_FILE_READ_DATA 0x0001u
+#define W32_FILE_WRITE_DATA 0x0002u
+#define W32_FILE_APPEND_DATA 0x0004u
+#define W32_FILE_READ_EA 0x0008u
+#define W32_FILE_WRITE_EA 0x0010u
+#define W32_FILE_EXECUTE 0x0020u
+#define W32_FILE_DELETE_CHILD 0x0040u
+#define W32_FILE_READ_ATTRIBUTES 0x0080u
+#define W32_FILE_WRITE_ATTRIBUTES 0x0100u
+#define W32_DELETE 0x00010000u
+#define W32_READ_CONTROL 0x00020000u
+#define W32_WRITE_DAC 0x00040000u
+#define W32_WRITE_OWNER 0x00080000u
+#define W32_SYNCHRONIZE 0x00100000u
+#define W32_ACCESS_SYSTEM_SECURITY 0x01000000u
+#define W32_MAXIMUM_ALLOWED 0x02000000u
+#define W32_GENERIC_ALL 0x10000000u
+#define W32_GENERIC_EXECUTE 0x20000000u
+#define W32_GENERIC_WRITE 0x40000000u
+#define W32_GENERIC_READ 0x80000000u
+#define W32_FILE_ALL_ACCESS 0x001f01ffu
+#define W32_FILE_GENERIC_READ 0x00120089u
+#define W32_FILE_GENERIC_WRITE 0x00120116u
+#define W32_FILE_GENERIC_EXECUTE 0x001200a0u
+/* Every bit a file request may carry; any other is ERROR_INVALID_PARAMETER,
+ * as before (no file right defines it). */
+#define W32_FILE_VALID_ACCESS (W32_FILE_ALL_ACCESS | W32_ACCESS_SYSTEM_SECURITY | W32_MAXIMUM_ALLOWED | \
+                               W32_GENERIC_ALL | W32_GENERIC_EXECUTE | W32_GENERIC_WRITE | W32_GENERIC_READ)
+/* The data classes the description enforces (O_ACCMODE) and the share
+ * classes (Wine 10.0 server/fd.c check_sharing: read FILE_READ_DATA |
+ * FILE_EXECUTE, write FILE_WRITE_DATA | FILE_APPEND_DATA, delete DELETE;
+ * "if access mode is 0, sharing mode is ignored"). */
+#define W32_CLASS_WRITE_DATA (W32_FILE_WRITE_DATA | W32_FILE_APPEND_DATA)
+#define W32_CLASS_SHARE_READ (W32_FILE_READ_DATA | W32_FILE_EXECUTE)
+/* Rights that change a volume: Microsoft fastfat/cdfs, cdprocs.h
+ * CdIllegalFcbAccess refuses FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA,
+ * FILE_WRITE_EA, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_APPEND_DATA,
+ * FILE_DELETE_CHILD, DELETE and WRITE_DAC with STATUS_ACCESS_DENIED on a
+ * CD. The same set meets the write-protected FAT media (19), the protected
+ * system folders and the driver refusal here. */
+#define W32_CLASS_VOLUME_WRITE (W32_CLASS_WRITE_DATA | W32_FILE_WRITE_ATTRIBUTES | W32_FILE_WRITE_EA | \
+                                W32_FILE_DELETE_CHILD | W32_DELETE | W32_WRITE_DAC)
+/* Attribute and security changes without data: the description is granted
+ * POLICY_META (PX_O_META), checked against the policy at open. */
+#define W32_CLASS_META (W32_FILE_WRITE_ATTRIBUTES | W32_FILE_WRITE_EA | W32_WRITE_DAC | W32_WRITE_OWNER)
+/* Rights that touch the data of a file: an EFS file without its key or a
+ * reparse point opened as itself has none to give (attribute-only handle). */
+#define W32_CLASS_DATA (W32_FILE_READ_DATA | W32_CLASS_WRITE_DATA | W32_FILE_EXECUTE)
+static inline uint32_t w32_file_map_access(uint32_t access) {
+  if (access & W32_GENERIC_READ) access |= W32_FILE_GENERIC_READ;
+  if (access & W32_GENERIC_WRITE) access |= W32_FILE_GENERIC_WRITE;
+  if (access & W32_GENERIC_EXECUTE) access |= W32_FILE_GENERIC_EXECUTE;
+  if (access & W32_GENERIC_ALL) access |= W32_FILE_ALL_ACCESS;
+  return access & ~(W32_GENERIC_READ | W32_GENERIC_WRITE | W32_GENERIC_EXECUTE | W32_GENERIC_ALL);
+}
 #endif

@@ -3893,6 +3893,54 @@ static void test_win32_handover(void)
     stop_collect(p);CHECK(!model_file_refs);
     puts("w32 handover source (fx-xf5 CIUKI_SECURITY_SERVICE_FILE): a file handle's description retained; event, pseudo, closed and unknown handles are none PASS");
 }
+/* fx-w32files item 1: a file handle holds specific rights. DuplicateHandle
+ * maps the requested generic rights before the subset check (Wine 10.0
+ * server/handle.c duplicate_handle: obj->ops->map_access), so GENERIC_READ
+ * duplicates a FILE_GENERIC_READ handle and GENERIC_WRITE does not; a file
+ * section needs the handle's FILE_READ_DATA, plus FILE_WRITE_DATA for
+ * PAGE_READWRITE (Wine ntdll/unix/sync.c NtCreateSection, server/mapping.c
+ * get_file_obj), whatever the description allows. */
+static void test_w32files_handle_rights(void)
+{
+    struct process *p;struct proc_thread *t=object_process(proc_supervisor(),&p);
+    g_current=t->task;t->task->state=T_RUNNING;
+    memset(&model_file,0,sizeof(model_file));memset(&model_node,0,sizeof(model_node));memset(model_data,0,sizeof(model_data));
+    model_node.kind=PX_FILE;model_node.space=&model_space;model_space.vfs=&model_vfs;model_node.entry.size=8192;
+    model_file.node=&model_node;model_file.flags=O_RDWR;
+    model_file.object=(struct proc_object){model_file_retain,model_file_release,false};model_file_refs=1;
+    p->fds[10].object=&model_file.object;
+    struct ciuki_w32_object_args a={.action=W32_OBJ_CREATE,.type=W32_OBJ_FILE,.source=10,.access=0x00120089u};
+    CHECK(!w32_object_call(t,&a)&&!a.error);uint32_t reader=a.result;
+    a=(struct ciuki_w32_object_args){.action=W32_OBJ_DUPLICATE,.source=W32_CURRENT_PROCESS,.target=W32_CURRENT_PROCESS,
+        .handle=reader,.access=0x80000000u};
+    CHECK(!w32_object_call(t,&a)&&!a.error&&a.result);uint32_t copy=a.result;
+    CHECK(w32_handle_access(t,copy,0x00120089u)&&!w32_handle_access(t,copy,0x80000000u));
+    a=(struct ciuki_w32_object_args){.action=W32_OBJ_DUPLICATE,.source=W32_CURRENT_PROCESS,.target=W32_CURRENT_PROCESS,
+        .handle=reader,.access=0x00100000u};
+    CHECK(!w32_object_call(t,&a)&&!a.error&&w32_handle_access(t,a.result,0x00100000u)&&!w32_handle_access(t,a.result,1));
+    a=(struct ciuki_w32_object_args){.action=W32_OBJ_DUPLICATE,.source=W32_CURRENT_PROCESS,.target=W32_CURRENT_PROCESS,
+        .handle=reader,.access=0x40000000u};
+    CHECK(!w32_object_call(t,&a)&&a.error==5);
+    a=(struct ciuki_w32_object_args){.action=W32_OBJ_DUPLICATE,.source=W32_CURRENT_PROCESS,.target=W32_CURRENT_PROCESS,
+        .handle=reader,.access=0x10000000u};
+    CHECK(!w32_object_call(t,&a)&&a.error==5);
+    struct ciuki_w32_section_args sec={.kind=W32_SEC_FILE,.file=reader,.bytes=8192,.protect=W32_PAGE_READONLY};
+    CHECK(!w32_section_call(t,&sec)&&!sec.error);
+    sec=(struct ciuki_w32_section_args){.kind=W32_SEC_FILE,.file=reader,.bytes=8192,.protect=W32_PAGE_READWRITE};
+    CHECK(!w32_section_call(t,&sec)&&sec.error==5);
+    a=(struct ciuki_w32_object_args){.action=W32_OBJ_CREATE,.type=W32_OBJ_FILE,.source=10,.access=0x00100080u};
+    CHECK(!w32_object_call(t,&a)&&!a.error);
+    sec=(struct ciuki_w32_section_args){.kind=W32_SEC_FILE,.file=a.result,.bytes=8192,.protect=W32_PAGE_READONLY};
+    CHECK(!w32_section_call(t,&sec)&&sec.error==5);
+    /* A wrap asked with generic rights holds their file rights. */
+    a=(struct ciuki_w32_object_args){.action=W32_OBJ_CREATE,.type=W32_OBJ_FILE,.source=10,.access=0xc0000000u};
+    CHECK(!w32_object_call(t,&a)&&!a.error);
+    CHECK(w32_handle_access(t,a.result,0x00120089u|0x00120116u)&&!w32_handle_access(t,a.result,0x80000000u));
+    sec=(struct ciuki_w32_section_args){.kind=W32_SEC_FILE,.file=a.result,.bytes=8192,.protect=W32_PAGE_READWRITE};
+    CHECK(!w32_section_call(t,&sec)&&!sec.error);
+    stop_collect(p);CHECK(!model_file_refs);
+    puts("PASS fx-w32files item 1 handle rights: DuplicateHandle and the fd wrap map generic rights (GENERIC_READ of FILE_GENERIC_READ, no escalation), file sections need FILE_READ_DATA/FILE_WRITE_DATA on the handle");
+}
 #ifdef W32_KERNEL_BRIDGE
 #define main kernel_mechanism_main
 #endif
@@ -3965,6 +4013,6 @@ int main(int argc, char **argv)
     }
 #endif
     test_context_extended_precedence();test_context_zero_fcw();
-    test_memory();test_records();test_fpu();test_fpu_hlnew();test_fpu_hlnew_round2();test_context();test_spawn_exceptions();test_objects_sections();test_safedisc_identity();test_network_sections();test_win32_handover();test_exit_threads();test_exit_threads_population();test_exit_threads_dispatch();test_stop_report();test_loader_shared_alias();test_shared_tick();test_queue_status_page();test_image_cache();test_exe_cache();test_exit_release();test_paged_image();test_commitwait();
+    test_memory();test_records();test_fpu();test_fpu_hlnew();test_fpu_hlnew_round2();test_context();test_spawn_exceptions();test_objects_sections();test_safedisc_identity();test_network_sections();test_win32_handover();test_w32files_handle_rights();test_exit_threads();test_exit_threads_population();test_exit_threads_dispatch();test_stop_report();test_loader_shared_alias();test_shared_tick();test_queue_status_page();test_image_cache();test_exe_cache();test_exit_release();test_paged_image();test_commitwait();
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);printf("w32 core: checks=%u PASS\n",checks);free(ram);return 0;
 }

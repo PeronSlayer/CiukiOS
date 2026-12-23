@@ -123,6 +123,7 @@ class KernelCoreTests(unittest.TestCase):
         self.assertIn('PASS fx-hlnew FPU: new Win32 threads start with FCW 027F and MXCSR 1F80',result.stdout)   # trial upd12o c000008f
         self.assertIn('PASS fx-scperf W32_S_YIELD: value 0 yields to any ready thread',result.stdout)   # round 2: PeekMessage
         self.assertIn('PASS fx-areafix2 copied-record bounds',result.stdout)
+        self.assertIn('PASS fx-w32files item 1 handle rights',result.stdout)   # docs/directives/fx-w32files.md
         self.assertIn('PASS fx-safedisc round 5 KUSER_SHARED_DATA.TickCount',result.stdout)
         self.assertIn('PASS fx-safedisc round 5 secdrv flag',result.stdout)
         self.assertIn('PASS fx-safedisc round 6 KUSER_SHARED_DATA XP layout',result.stdout)

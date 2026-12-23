@@ -312,6 +312,9 @@ class NtfsReparse(unittest.TestCase):
         self.assertIn("PASS fx-ntfsreparse native", p.stdout, p.stdout[-3000:])
         self.assertIn("PASS fx-ntfsreparse review L9", p.stdout, p.stdout[-3000:])
         self.assertIn("PASS fx-ntfsreparse review L10", p.stdout, p.stdout[-3000:])
+        # fx-w32files items 1 and 5 (docs/directives/fx-w32files.md).
+        self.assertIn("PASS fx-w32files item 1 NTFS", p.stdout, p.stdout[-3000:])
+        self.assertIn("PASS fx-w32files item 5", p.stdout, p.stdout[-3000:])
         self.consistent(volume)
         self.assertEqual(RW.cat(volume, "/Target/kept.txt"), RW.pattern(0, 700, 5))
         self.assertNotIn("Junction", RW.listing(volume, "/"))

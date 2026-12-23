@@ -201,6 +201,8 @@ static bool secdrv_file(const struct process *p,const char *full){
 static bool w32_device_path(const char *input, const struct ciuki_dos_device *dev,
                             char out[CIUKI_PATH_MAX], char full[FS_PATH_BYTES]) {
   memcpy(full, "\\\\.\\", 4);
+  if (dev->device_path && input[2] == '?')
+    full[2] = '?'; /* fx-w32files item 3: \\?\NAME keeps its prefix (Wine RtlGetFullPathName_U) */
   memcpy(full + 4, input + dev->offset, dev->length);
   full[4 + dev->length] = 0;
   out[0] = 0;
@@ -240,10 +242,122 @@ static uint32_t device_folder(struct process *p, struct px_namespace *s, struct 
   w32_free(buffer, FS_PATH_BYTES * 2 + CIUKI_PATH_MAX);
   return error;
 }
+/* fx-w32files item 5 (ntfsreparse review F8): Windows keeps the current
+ * directory as the text it was set to (RtlSetCurrentDirectory_U stores the
+ * full path name; GetCurrentDirectory returns it and RtlGetFullPathName_U
+ * resolves "." and ".." against it), as the legacy tables keep the logical
+ * path (vfs.c cwd_logical, chdir_link) and the DOS CDS its current path. A
+ * folder entered through a junction or symbolic link keeps that text: its
+ * drive is the logical one (cwd_drive), and drive_cwd is indexed by it. */
+static unsigned w32_cwd_drive(struct process *p) {
+  struct px_node *c = p->cwd;
+  unsigned drive = c ? c->drive : 2;
+  if (p->w32 && p->w32->cwd_drive < 26) {
+    struct w32_cwd_text *text = p->w32->cwd_text[p->w32->cwd_drive];
+    if (text && c && text->node == c)
+      drive = p->w32->cwd_drive;
+  }
+  return drive < 26 ? drive : 2;
+}
+/* The record of drive's directory: node (retained here) and its native
+ * logical text, or none (node 0). A failed allocation leaves none: the
+ * folder's own path is answered, as before. */
+static void cwd_text_set(struct process *p, unsigned drive, struct px_node *node, const char *text) {
+  struct w32_cwd_text *old = p->w32->cwd_text[drive], *record = 0;
+  size_t n = text ? strlen(text) : 0;
+  if (node && n && n < sizeof(record->text) && p->cwd_retain && p->cwd_release &&
+      (record = w32_alloc(sizeof(*record)))) {
+    p->cwd_retain(node);
+    record->node = node;
+    memcpy(record->text, text, n + 1);
+  }
+  p->w32->cwd_text[drive] = record;
+  if (old) {
+    if (p->cwd_release)
+      p->cwd_release(old->node);
+    w32_free(old, sizeof(*old));
+  }
+}
+/* fx-w32files item 4: a name after exactly \\?\ goes to the file system
+ * unparsed (Microsoft Learn "Naming Files, Paths, and Namespaces": the
+ * prefix tells the Windows APIs "to disable all string parsing and to send
+ * the string that follows it straight to the file system"; Wine 10.0
+ * ntdll/path.c RtlDosPathNameToNtPathName_U_WithStatus copies it to \??\
+ * verbatim): no '/' conversion, no trimming of trailing dots or spaces, no
+ * "." or ".." processing, no current directory. As Wine
+ * ntdll/unix/file.c lookup_unix_name, an empty component (a duplicate
+ * backslash), a "." or ".." component, a character below 32, '*', '?',
+ * '<', '>', '|', '"' or '/' is ERROR_INVALID_NAME (STATUS_OBJECT_NAME_
+ * INVALID). X:\... is that drive's path; UNC\server\share... is the UNC
+ * name \\server\share... (\??\UNC, the redirector), returned in unc for
+ * the UNC rules (W32_VERBATIM_UNC). Anything else (\\?\C: alone, a volume
+ * GUID, \\?\GLOBALROOT) names no file here: ERROR_FILE_NOT_FOUND, as before.
+ * The namespace keeps its own limit (FS_PATH_CHARS): a longer name is
+ * ERROR_FILENAME_EXCED_RANGE. */
+#define W32_VERBATIM_UNC 0xffffffffu
+static uint32_t w32_verbatim_path(const char *rest, char out[CIUKI_PATH_MAX], char full[FS_PATH_BYTES],
+                                  char unc[FS_PATH_BYTES], bool mask) {
+  bool is_unc = path_upper((uint8_t)rest[0]) == 'U' && path_upper((uint8_t)rest[1]) == 'N' &&
+                path_upper((uint8_t)rest[2]) == 'C' && rest[3] == '\\';
+  bool letter = path_upper((uint8_t)rest[0]) >= 'A' && path_upper((uint8_t)rest[0]) <= 'Z' && rest[1] == ':';
+  bool drive = letter && rest[2] == '\\';
+  if (letter && rest[2] && !drive)
+    return 123; /* \\?\C:/x: '/' is no NT separator */
+  if (!is_unc && !drive)
+    return 2;
+  const char *body = rest + (is_unc ? 4 : 3);
+  for (const char *q = body; *q;) {
+    const char *s = q;
+    bool wild = false;
+    while (*q && *q != '\\') {
+      uint8_t c = (uint8_t)*q;
+      if (c < 32 || c == '<' || c == '>' || c == '|' || c == '"' || c == '/')
+        return 123;
+      wild |= c == '*' || c == '?';
+      q++;
+    }
+    /* A wildcard is FindFirstFile's mask, which Wine 10.0 kernelbase
+     * FindFirstFileExW splits off before the directory is looked up: it is
+     * allowed in the last component of a find only (review rv-w32files
+     * finding 3); any other call keeps STATUS_OBJECT_NAME_INVALID. */
+    if (wild && (*q || !mask))
+      return 123;
+    unsigned n = (unsigned)(q - s);
+    if (!n || (n == 1 && s[0] == '.') || (n == 2 && s[0] == '.' && s[1] == '.'))
+      return 123;
+    if (*q)
+      q++;
+  }
+  size_t n = strlen(body);
+  if (is_unc) {
+    if (!n || n + 2 >= FS_PATH_BYTES)
+      return n ? 206 : 123;
+    unc[0] = unc[1] = '\\';
+    memcpy(unc + 2, body, n + 1);
+    return W32_VERBATIM_UNC;
+  }
+  unsigned d = (unsigned)(path_upper((uint8_t)rest[0]) - 'A');
+  if (n + 3 >= FS_PATH_BYTES || n + 7 >= CIUKI_PATH_MAX)
+    return 206;
+  full[0] = (char)('A' + d);
+  full[1] = ':';
+  full[2] = '\\';
+  memcpy(full + 3, body, n + 1);
+  char *native = out;
+  if (d != 2) {
+    memcpy(out, "/mnt/", 5);
+    out[5] = (char)('A' + d);
+    native = out + 6;
+  }
+  native[0] = '/';
+  for (size_t i = 0; i <= n; i++)
+    native[i + 1] = body[i] == '\\' ? '/' : body[i];
+  return 0;
+}
 /* Trim each component before lexical normalization, so ".. " is a parent.
  * UNC and device prefixes are classified before slash conversion. */
-uint32_t w32_native_path(struct process *p, const char *name,
-                         char out[CIUKI_PATH_MAX], char full[FS_PATH_BYTES]) {
+static uint32_t w32_native_path_as(struct process *p, const char *name,
+                                   char out[CIUKI_PATH_MAX], char full[FS_PATH_BYTES], bool mask) {
   const char *port=name;
   if (!strncmp(port,"\\\\.\\",4)) port+=4;
   if (path_upper((uint8_t)port[0])=='C' &&
@@ -252,6 +366,13 @@ uint32_t w32_native_path(struct process *p, const char *name,
       (!port[4] || (port[4]==':' && !port[5]))) {
     memcpy(out,"/dev/com1",10); out[8]=port[3];
     memcpy(full,"COM1",5);full[3]=port[3];return 0;
+  }
+  char clean[FS_PATH_BYTES], cwd[CIUKI_PATH_MAX], normal[FS_PATH_BYTES];
+  if (name[0] == '\\' && name[1] == '\\' && name[2] == '?' && name[3] == '\\') {
+    uint32_t verbatim = w32_verbatim_path(name + 4, out, full, clean, mask);
+    if (verbatim != W32_VERBATIM_UNC)
+      return verbatim;
+    name = clean; /* \\?\UNC\server\share: the UNC name \\server\share */
   }
   if ((name[0] == '\\' || name[0] == '/') &&
       (name[1] == '\\' || name[1] == '/'))
@@ -262,7 +383,6 @@ uint32_t w32_native_path(struct process *p, const char *name,
     for(size_t i=0;i<n;i++) if(out[i]=='\\') out[i]='/';
     return 0;
   }
-  char clean[FS_PATH_BYTES], cwd[CIUKI_PATH_MAX], normal[FS_PATH_BYTES];
   unsigned at = 0;
   for (const char *q = name; *q;) {
     if (*q == '/' || *q == '\\') {
@@ -287,9 +407,7 @@ uint32_t w32_native_path(struct process *p, const char *name,
     at += n;
   }
   clean[at] = 0;
-  unsigned drive = p->cwd ? ((struct px_node *)p->cwd)->drive : 2;
-  if (drive >= 26)
-    drive = 2;
+  unsigned drive = w32_cwd_drive(p);
   unsigned desired = drive;
   if (clean[0] && clean[1] == ':') {
     desired = (unsigned)(path_upper((uint8_t)clean[0]) - 'A');
@@ -303,7 +421,10 @@ uint32_t w32_native_path(struct process *p, const char *name,
   /* Absolute drive paths need no cwd reconstruction or volume admission.
    * Retain UNC-root handling for a process whose current directory is remote. */
   const char *tail=clean+(clean[0] && clean[1]==':' ? 2 : 0);
-  if (saved && (*tail!='/' || (saved->network && !(clean[0] && clean[1]==':')))) {
+  struct w32_cwd_text *logical = saved && p->w32 ? p->w32->cwd_text[desired] : 0;
+  if (logical && logical->node == saved && *tail != '/')
+    memcpy(cwd, logical->text, strlen(logical->text) + 1); /* fx-w32files item 5 */
+  else if (saved && (*tail!='/' || (saved->network && !(clean[0] && clean[1]==':')))) {
     vfs_lock(saved->space->vfs, 0);
     int e = px_getcwd_locked(saved, cwd);
     vfs_unlock(saved->space->vfs);
@@ -347,6 +468,10 @@ uint32_t w32_native_path(struct process *p, const char *name,
   }
   return 0;
 }
+uint32_t w32_native_path(struct process *p, const char *name,
+                         char out[CIUKI_PATH_MAX], char full[FS_PATH_BYTES]) {
+  return w32_native_path_as(p, name, out, full, false);
+}
 static bool windows_fonts(const struct px_node *n) {
   return n && n->drive==2 && n->parent && path_equal(n->entry.name,"FONTS") &&
     px_windows_directory(n->parent);
@@ -368,6 +493,18 @@ static uint32_t file_node_error(int e, const struct px_node *n) {
   return e == -EROFS && n->volume && !n->ro &&
          (n->volume->ro_reasons & FAT_RO_WRITE_PROTECTED) ? 19 : dos_error(e);
 }
+/* fx-w32files item 2: a move before the start of a disk file is
+ * ERROR_NEGATIVE_SEEK with the pointer unchanged (Microsoft Learn
+ * SetFilePointer: "If a new file pointer is a negative value, the function
+ * fails, the file pointer is not moved, and the code returned by
+ * GetLastError is ERROR_NEGATIVE_SEEK"; Wine 10.0 kernelbase
+ * SetFilePointerEx). file_seek_locked refuses it with EINVAL before it
+ * moves anything; a bad method stays ERROR_INVALID_PARAMETER. */
+static uint32_t seek_error(int e, const struct ciuki_w32_file_args *a, const struct px_node *n) {
+  if (e == -EINVAL && a->flags <= 2 && (int32_t)a->high < 0 && (n->kind == PX_FILE || n->network))
+    return 131;
+  return file_node_error(e, n);
+}
 static bool write_protected_fat_path(struct vfs *v, const char *full) {
   unsigned drive = full[0] ? (unsigned)(full[0] - 'A') : 26;
   return drive < 26 && v->volumes[drive] && v->volumes[drive]->readonly &&
@@ -376,6 +513,13 @@ static bool write_protected_fat_path(struct vfs *v, const char *full) {
 static uint32_t file_path_error(int e, struct vfs *v, const char *full, const char *full2) {
   return e == -EROFS && (write_protected_fat_path(v, full) || write_protected_fat_path(v, full2))
              ? 19 : dos_error(e);
+}
+/* fx-w32files item 1: an EFS-encrypted file (not a folder, not a link) on
+ * an NTFS volume, whose content is never opened (fx-ntfsbeta): an
+ * attribute-only handle opens its entry (posixpath.c open_inner). */
+static bool sealed_entry(const struct px_node *n) {
+  return n && n->ro && n->kind == PX_FILE && (n->entry.provider_ext & FS_RO_EXT_ENCRYPTED) &&
+         !(n->entry.provider_ext & FS_RO_EXT_REPARSE);
 }
 /* F5 W14: the builtin store C:\System\Win32 and the personality's system
  * fonts stay read-only to Win32 processes. K-Q4 (sec-k03): on a managed
@@ -664,11 +808,11 @@ static uint32_t w32_fsctl(struct px_namespace *s, struct w32_object *o, struct c
   if (a->low > W32_COMPRESSION_FORMAT_LZNT1)
     return 87;
   /* The code's required access: FILE_READ_DATA | FILE_WRITE_DATA. A folder
-   * handle can only be opened for reading here (W32_F_OPEN refuses
-   * GENERIC_WRITE on a directory), so a folder needs a read handle and the
-   * rights of call 98's path form (the writable volume, checked per step). */
+   * handle needs FILE_READ_DATA (FILE_LIST_DIRECTORY) and the rights of
+   * call 98's path form (the writable volume, checked per step), as when
+   * W32_F_OPEN refused write access on a directory (before fx-w32files). */
   bool folder = n->kind == PX_DIRECTORY;
-  uint32_t need = folder ? 0x80000000u : 0xc0000000u;
+  uint32_t need = folder ? W32_FILE_READ_DATA : W32_FILE_READ_DATA | W32_FILE_WRITE_DATA;
   if ((o->u.file.access & need) != need || system_node(n))
     return 5;
   struct ciuki_compression_step step = {.version = CIUKI_FILE_INFO_VERSION, .size = sizeof(step),
@@ -1080,7 +1224,7 @@ static __attribute__((noinline)) bool cached_handle_call(struct proc_thread *t, 
       }
     }
     if (served) {
-      *error = file_node_error(e, d->node);
+      *error = read ? file_node_error(e, d->node) : seek_error(e, a, d->node);
       load_account_locked(p, o, a, *error, load_start, load_position, load_kernel, load_blocked,
                           seek_distance, &previous, &record);
     }
@@ -1243,7 +1387,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
       w32_device_path(input, &dev, path, full);
       error = device_folder(p, s, cwd, input, &dev);
     } else
-      error = w32_native_path(p, input, path, full);
+      error = w32_native_path_as(p, input, path, full, a->action == W32_F_FIRST);
   } else
     path[0] = full[0] = 0;
   if (!error && a->path2 && !by_handle) {
@@ -1318,6 +1462,21 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
       }
       vfs_unlock(s->vfs);
     }
+    /* fx-w32files item 4: GetFullPathName keeps the \\?\ prefix of a
+     * verbatim name (Wine 10.0 ntdll/path.c get_full_path_helper: a
+     * DEVICE_PATH keeps its first four characters); \\?\UNC\ stays too. */
+    if (!error && a->action == W32_F_FULLPATH && !(a->flags & 3) && !dev.kind && input[0] == '\\' &&
+        input[1] == '\\' && input[2] == '?' && input[3] == '\\') {
+      bool unc = full[0] == '\\';
+      size_t length = strlen(full) - (unc ? 1 : 0), prefix = unc ? 7 : 4;
+      if (length + prefix >= FS_PATH_BYTES)
+        error = 206;
+      else {
+        memcpy(full2, "\\\\?\\UNC", prefix);
+        memcpy(full2 + prefix, full + (unc ? 1 : 0), length + 1);
+        memcpy(full, full2, prefix + length + 1);
+      }
+    }
     if (error)
       goto done;
     uint32_t n = (uint32_t)strlen(full) + 1;
@@ -1331,7 +1490,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
   if (a->action == W32_F_DISK) {
     struct ciuki_w32_disk_info info = {.sector_bytes = 512,
                                        .max_component = 255};
-    unsigned d = full[0] ? full[0] - 'A' : cwd->drive;
+    unsigned d = full[0] ? full[0] - 'A' : w32_cwd_drive(p); /* fx-w32files item 5 */
     struct vfs *v = s->vfs;
     vfs_lock(v, 0);
     /* GetDiskFreeSpaceEx accepts a directory, not an arbitrary lexical
@@ -1552,17 +1711,34 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
   }
   if (a->action == W32_F_CHDIR) {
     struct px_node *old = p->cwd;
+    /* Retain the old directory before the walk below may sleep on the VFS
+     * lock (review rv-w32files finding 5). */
     if (p->cwd_retain)
       p->cwd_retain(old);
+    /* fx-w32files item 5: the drives are the logical ones (the text's), and
+     * a walk that crossed a junction or symbolic link records its text. */
+    unsigned old_drive = w32_cwd_drive(p);
+    bool crossed = false;
+    if (!old->network) {
+      vfs_lock(s->vfs, 0);
+      struct px_path walked;
+      crossed = !px_resolve_as_locked(s, cwd, path, false, px_process_subject(p), &walked) && walked.reparsed;
+      vfs_unlock(s->vfs);
+    }
     error = dos_error(px_chdir(p, path));
     if (error==2) error=3;
-    if (!error && p->w32 && old->drive < 26) {
-      struct px_node *previous = p->w32->drive_cwd[old->drive];
-      unsigned current = ((struct px_node *)p->cwd)->drive;
-      p->w32->drive_cwd[old->drive] = current == old->drive ? 0 : old;
+    if (!error && p->w32 && old_drive < 26) {
+      struct px_node *previous = p->w32->drive_cwd[old_drive];
+      struct px_node *now = p->cwd;
+      unsigned current = full[1] == ':' && full[0] >= 'A' && full[0] <= 'Z' ? (unsigned)(full[0] - 'A') : now->drive;
+      if (current >= 26)
+        current = old_drive;
+      cwd_text_set(p, current, crossed && !now->network ? now : 0, path);
+      p->w32->cwd_drive = (uint8_t)current;
+      p->w32->drive_cwd[old_drive] = current == old_drive ? 0 : old;
       if (previous && p->cwd_release)
         p->cwd_release(previous);
-      if (current == old->drive) {
+      if (current == old_drive) {
         if (p->cwd_release)
           p->cwd_release(old);
       } else if (current < 26) {
@@ -1606,7 +1782,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
     bool relay_owned=false;
     /* fx-q3load: the cached path first; false leaves the call as it was. */
     if ((a->action==W32_F_SEEK || (a->action==W32_F_READ && !(a->flags&0x10000u) && a->bytes &&
-                                   a->bytes<=W32_CACHED_READ && (o->u.file.access&0x80000000u))) &&
+                                   a->bytes<=W32_CACHED_READ && (o->u.file.access&W32_FILE_READ_DATA))) &&
         d->node->kind==PX_FILE && !d->node->network && d->node->volume && !d->node->ro &&
 #ifdef FS_HOST
         !w32_cached_handle_off &&
@@ -1662,7 +1838,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
          * COM_CANCEL ERROR_CANCELLED; the epochs return in every case. */
         struct ciuki_com_transfer tr; memcpy(&tr,record,sizeof(tr));
         bool w=!!(tr.flags&CIUKI_COM_TRANSFER_WRITE);
-        if(!(o->u.file.access&(w ? 0x40000000u : 0x80000000u))) e=-EACCES;
+        if(!(o->u.file.access&(w ? W32_CLASS_WRITE_DATA : W32_FILE_READ_DATA))) e=-EACCES;
         else e=com_transfer_user ? com_transfer_user(d,&tr,w32_comm_cancelled) : -ENODEV;
         if(!e || e==-EINTR || e==-ECANCELED) {
           memcpy(record,&tr,sizeof(tr)); int c=copy_to_user(a->buffer,record,size); if(c && !e) e=c;
@@ -1687,7 +1863,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
       }
       else if(!e && a->flags>5) {
         e=com_control ? com_control(d->node->drive,d->com_generation,a->flags,record,size,
-              !!(o->u.file.access&0x40000000u)) : -ENODEV;
+              !!(o->u.file.access&W32_CLASS_WRITE_DATA)) : -ENODEV;
         if(!e && a->flags==COM_SET_MODEM) memcpy(&o->u.file.comm_outputs,record+8,4);
       }
       if(!e && (a->flags==1 || a->flags==3 || a->flags==COM_GET_LINE || a->flags==COM_GET_STATUS || a->flags==COM_CLEAR_ERRORS || a->flags==COM_GET_CHARS))
@@ -1695,7 +1871,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
       if(pinned) ua_unpin(p->memory,&pin);
       a->high=o->u.file.comm_outputs;error=dos_error(e);
     } else if (a->action == W32_F_LOCK || a->action == W32_F_UNLOCK) {
-      if (!(o->u.file.access & 0xc0000000u) || a->flags & ~3u) error=87;
+      if (!(o->u.file.access & (W32_FILE_READ_DATA | W32_CLASS_WRITE_DATA)) || a->flags & ~3u) error=87;
       else {
         struct vfs *v=d->node->space->vfs;
         struct vfs_lock_owner owner={VFS_OWNER_WIN32,p->pid};
@@ -1724,10 +1900,16 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
       bool write = a->action == W32_F_WRITE;
       bool positioned = (a->flags & 0x10000u) != 0; /* KERNEL32 io(): an OVERLAPPED offset */
       uint64_t offset = ((uint64_t)a->high << 32) | a->low;
-      if (!(o->u.file.access & (write ? 0x40000000u : 0x80000000u))) {
+      /* fx-w32files item 1: ReadFile needs FILE_READ_DATA, WriteFile
+       * FILE_WRITE_DATA or FILE_APPEND_DATA (Wine 10.0 ntdll/unix/file.c
+       * NtReadFile, NtWriteFile); an append-only handle writes at the end
+       * whatever offset it names (NtWriteFile append_write:
+       * FILE_WRITE_TO_END_OF_FILE). */
+      if (!(o->u.file.access & (write ? W32_CLASS_WRITE_DATA : W32_FILE_READ_DATA))) {
         error = 5;
         goto release;
       }
+      if (write && !(o->u.file.access & W32_FILE_WRITE_DATA)) positioned = false;
       if(d->node->kind==PX_COM) {
         int n=com_rw_user ? com_rw_user(d,a->buffer,a->bytes,write) : -ENODEV;
         if(n==-EAGAIN || n==-ETIMEDOUT) a->result=0;
@@ -1876,12 +2058,19 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
         e = -EINVAL;
         null_error = 1; /* ERROR_INVALID_FUNCTION */
       } else if (a->action == W32_F_TRUNCATE)
-        e = system_node(d->node) ? -EACCES : file_truncate_locked(d, d->position);
+        /* fx-w32files item 1: SetEndOfFile needs FILE_WRITE_DATA (Microsoft
+         * Learn SetEndOfFile: "created with the GENERIC_WRITE access right");
+         * an append-only handle cannot cut the file. */
+        e = system_node(d->node) || !(o->u.file.access & W32_FILE_WRITE_DATA) ? -EACCES
+                                                                            : file_truncate_locked(d, d->position);
       else if (a->action == W32_F_FLUSH)
         e = file_sync_locked(d);
       else if (a->action == W32_F_TIMES) {
         struct ciuki_w32_file_info f;
-        if (!(o->u.file.access & 0x40000000u) || system_node(d->node))
+        /* fx-w32files item 1: SetFileTime needs FILE_WRITE_ATTRIBUTES
+         * (Microsoft Learn SetFileTime: "created using the CreateFile function
+         * with the FILE_WRITE_ATTRIBUTES access right"), GENERIC_WRITE or alone. */
+        if (!(o->u.file.access & W32_FILE_WRITE_ATTRIBUTES) || system_node(d->node))
           e = -EACCES;
         else if (null_device) { e = -EINVAL; null_error = 1; } /* ERROR_INVALID_FUNCTION */
         else if ((e = file_description_authorize_locked(d, POLICY_META))) { } /* sec-k03 */
@@ -1980,7 +2169,8 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
         if (!e && (a->bytes != sizeof(f) || copy_to_user(a->buffer, &f, sizeof(f))))
           e = -EFAULT;
       }
-      error = null_error ? null_error : file_node_error(e, d->node);
+      error = null_error ? null_error : a->action == W32_F_SEEK ? seek_error(e, a, d->node)
+                                                                : file_node_error(e, d->node);
       vfs_unlock(s->vfs);
     }
   release:
@@ -2023,8 +2213,22 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
    * (Microsoft Learn CreateFile: success, last error ERROR_ALREADY_EXISTS);
    * only the creation of a missing file writes. C runtime opens with
    * O_RDONLY|O_CREAT and setup engines reading their CD media use it. */
+  /* fx-w32files item 1 (ntfsreparse review r1 F9): CreateFile's access
+   * mask through the file generic mapping, then by class (w32_objects.h).
+   * FILE_FLAG_DELETE_ON_CLOSE adds DELETE (Wine 10.0 kernelbase
+   * CreateFileW). MAXIMUM_ALLOWED on an object without a security
+   * descriptor is everything (Wine server/token.c check_object_access:
+   * "*access = mapping.all"); the checks below then refuse it wherever a
+   * write class is refused (fastfat FatCheckFileAccess: MAXIMUM_ALLOWED is
+   * not in a read-only file's mask). */
+  uint32_t mapped = 0;
+  if (a->action == W32_F_OPEN) {
+    mapped = w32_file_map_access(a->access);
+    if (a->flags & 0x04000000u) mapped |= W32_DELETE;
+    if (mapped & W32_MAXIMUM_ALLOWED) mapped = (mapped & ~W32_MAXIMUM_ALLOWED) | W32_FILE_ALL_ACCESS;
+  }
   bool open_always_read = a->action == W32_F_OPEN && a->disposition == 4 &&
-                          !(a->access & 0x40010000u) && !(a->flags & 0x04000000u);
+                          !(mapped & W32_CLASS_VOLUME_WRITE);
   if (open_always_read) {
     struct px_path existing;
     open_always_read = a->path && !px_resolve_as_locked(s, cwd, path, false, px_process_subject(p), &existing);
@@ -2032,8 +2236,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
   /* fx-cfgloss round 2: a device is on no volume: none of the volume
    * checks below apply (N: or L: of NUL/LPTn is no drive letter). */
   bool write = device_name ? false : a->action == W32_F_OPEN
-                   ? (a->access & 0x40010000u) || (a->flags & 0x04000000u) ||
-                         (a->disposition != 3 && !open_always_read)
+                   ? (mapped & W32_CLASS_VOLUME_WRITE) || (a->disposition != 3 && !open_always_read)
                    : a->action == W32_F_DELETE || a->action == W32_F_MOVE ||
                          a->action == W32_F_MKDIR || a->action == W32_F_RMDIR ||
                          a->action == W32_F_ATTR || a->action == W32_F_TIMES;
@@ -2057,14 +2260,34 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
   }
   int e = 0;
   if (!error && a->action == W32_F_OPEN) {
+    /* fx-w32files item 1: an access bit no file right maps is
+     * ERROR_INVALID_PARAMETER; ACCESS_SYSTEM_SECURITY needs
+     * SeSecurityPrivilege, which no process holds here:
+     * ERROR_PRIVILEGE_NOT_HELD (Wine 10.0 advapi32/tests/security.c
+     * test_file_security: "ACCESS_SYSTEM_SECURITY is also valid, but will
+     * fail with ERROR_PRIVILEGE_NOT_HELD"). TRUNCATE_EXISTING needs write
+     * data access (Microsoft Learn CreateFileW: "must open the file with
+     * the GENERIC_WRITE bit set"). */
     if (!a->path || a->disposition < 1 || a->disposition > 5 ||
-        a->share & ~7u || a->access & ~0xc0010000u ||
-        (a->disposition == 5 && !(a->access & 0x40000000u)))
+        a->share & ~7u || a->access & ~W32_FILE_VALID_ACCESS ||
+        (a->disposition == 5 && !(mapped & W32_FILE_WRITE_DATA)))
       error = 87;
+    else if (a->access & W32_ACCESS_SYSTEM_SECURITY)
+      error = 1314;
     else {
-      uint32_t flags = (a->access & 0x40000000u)
-                           ? (a->access & 0x80000000u) ? O_RDWR : O_WRONLY
+      /* The description's data access: FILE_WRITE_DATA or FILE_APPEND_DATA
+       * write (Wine server/fd.c FILE_UNIX_WRITE_ACCESS); FILE_APPEND_DATA
+       * without FILE_WRITE_DATA writes at the end only (Microsoft Learn File
+       * Access Rights Constants: "will not overwrite existing data"; Wine
+       * ntdll/unix/file.c NtWriteFile append_write). Any other handle reads
+       * at most, and a handle without FILE_READ_DATA reads nothing (the
+       * handle checks below). */
+      uint32_t flags = (mapped & W32_CLASS_WRITE_DATA)
+                           ? (mapped & W32_FILE_READ_DATA) ? O_RDWR : O_WRONLY
                            : O_RDONLY;
+      if ((mapped & W32_FILE_APPEND_DATA) && !(mapped & W32_FILE_WRITE_DATA)) flags |= O_APPEND;
+      /* Metadata without data write access (PX_O_META, kernel-internal). */
+      if ((mapped & W32_CLASS_META) && !(mapped & W32_CLASS_WRITE_DATA)) flags |= PX_O_META;
       if (a->disposition == 1)
         flags |= O_CREAT | O_EXCL;
       if (a->disposition == 2)
@@ -2087,7 +2310,25 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
       /* fx-ntfsreparse: the folder behind a link is missing (a dangling
        * junction or symbolic link, an unmounted target volume). */
       bool link_path_missing = probe == -ENOENT && !print && path[0] && r.reparsed;
-      if (link_entry && exists) flags |= PX_O_ENTRY;
+      /* fx-w32files item 1 (ntfsreparse review F9): a handle without data
+       * access (0, FILE_READ_ATTRIBUTES, SYNCHRONIZE, READ_CONTROL, the
+       * attribute writes) on an EFS-encrypted file this system has no key
+       * for opens the file itself, never its content (Microsoft Learn
+       * CreateFileW: access 0 "can query certain metadata such as file,
+       * directory, or device attributes without accessing that file"). */
+      bool attribute_only = !(mapped & W32_CLASS_DATA);
+      if (probe == -EOPNOTSUPP && attribute_only && !link_entry && !print && path[0]) {
+        struct px_path entry;
+        if (!px_resolve_entry_as_locked(s, cwd, path, false, px_process_subject(p), &entry) &&
+            sealed_entry(entry.node)) {
+          r = entry; probe = 0; exists = true;
+        }
+      }
+      /* FILE_FLAG_OPEN_REPARSE_POINT names a link itself; an EFS file only
+       * for an attribute-only handle (with data access its open stays
+       * ERROR_NOT_SUPPORTED, as before). */
+      if (exists && (link_entry ? !sealed_entry(r.node) || attribute_only : sealed_entry(r.node)))
+        flags |= PX_O_ENTRY;
       if(exists && r.node->kind==PX_COM && (a->share || a->disposition!=3)) error=87;
       /* fx-cfgloss: a DOS device name opens the device whatever the
        * disposition (the null device and a printer port take no create or
@@ -2109,12 +2350,17 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
        * ReadFile/WriteFile on the COM handles it opened as bounded COM_TRANSFER steps
        * (overlapped on such a handle, COMMTIMEOUTS on every one); W32_F_READ/W32_F_WRITE
        * remain for handles it does not know (duplicated or inherited). */
+      /* fx-w32files item 1: a folder opened with FILE_FLAG_BACKUP_SEMANTICS
+       * takes any class (Wine 10.0 advapi32/tests/security.c
+       * test_file_security, run on Windows: GENERIC_ALL and GENERIC_WRITE
+       * on a directory open). It holds no data: its description only
+       * reads, and the attribute writes travel as PX_O_META. */
       if (exists && (r.node->kind == PX_DIRECTORY)) {
-        if (!(a->flags & 0x02000000u) || a->disposition != 3 ||
-            a->access & 0x40000000u || (a->flags&0x04000000u))
+        if (!(a->flags & 0x02000000u) || a->disposition != 3 || (a->flags&0x04000000u))
           error = 5;
         else
-          flags |= O_DIRECTORY;
+          flags = (flags & ~(uint32_t)(O_ACCMODE | O_APPEND | PX_O_META)) | O_DIRECTORY |
+                  (mapped & W32_CLASS_META ? PX_O_META : 0u);
       }
       struct file_description *d = file_description_new(flags);
       if (!d)
@@ -2123,8 +2369,12 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
         d->win32=true;
 
         d->lock_owner=(struct vfs_lock_owner){VFS_OWNER_WIN32,p->pid};
-        d->share_access=(a->access&0x80000000u ? 1u : 0) |
-            (a->access&0x40000000u ? 2u : 0) | ((a->access&0x10000u) || (a->flags&0x04000000u) ? 4u : 0);
+        /* fx-w32files item 1: the sharing classes of Wine 10.0 server/fd.c
+         * check_sharing: read FILE_READ_DATA|FILE_EXECUTE, write
+         * FILE_WRITE_DATA|FILE_APPEND_DATA, delete DELETE; a handle with
+         * none of them shares with everything (access 0). */
+        d->share_access=(mapped&W32_CLASS_SHARE_READ ? 1u : 0) |
+            (mapped&W32_CLASS_WRITE_DATA ? 2u : 0) | (mapped&W32_DELETE ? 4u : 0);
         d->deny = d->share_access ? (~a->share) & 7u : 0;
         d->network_open_flags=a->flags&0x04000000u ? NP_OPEN_DELETE_ON_CLOSE : 0;
         /* fx-hlacc3 round 3 (lead decision, fastfat FatOpenExistingFcb):
@@ -2182,13 +2432,13 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
           else {
             o->u.file.description = d;
             d->object.retain(&d->object);
-            o->u.file.access = a->access;
+            o->u.file.access = mapped; /* fx-w32files item 1: specific rights only */
             o->u.file.share = a->share;
             o->u.file.overlapped = (a->flags & 0x40000000u) != 0; /* FILE_FLAG_OVERLAPPED */
             o->u.file.comm_outputs = CIUKI_COM_DTR | CIUKI_COM_RTS;
             o->u.file.comm_timeouts[0] = UINT32_MAX;
             o->signalled = true;
-            error = w32_handle_install(p, o, a->access, !!(a->flags & 0x10000u),
+            error = w32_handle_install(p, o, mapped, !!(a->flags & 0x10000u),
                                        &a->result);
             if (!error) d->delete_on_close=!!(a->flags&0x04000000u);
             /* fx-gtatexconv round 2: a file this open created or truncated. */

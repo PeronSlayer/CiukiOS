@@ -161,6 +161,130 @@ static int native_read(const char *path, uint32_t bytes, unsigned seed)
   CHECK(!file_close(client, fd));
   return 0;
 }
+/* ---- fx-w32files (docs/directives/fx-w32files.md) on NTFS ---------------
+ * Item 1 (ntfsreparse review r1 F9): an attribute-only handle on an EFS file
+ * or a link (FILE_FLAG_OPEN_REPARSE_POINT) opens the object itself, with
+ * FILE_WRITE_ATTRIBUTES its times change (Microsoft Learn CreateFileW: access
+ * 0 "can query certain metadata ... without accessing that file";
+ * SetFileTime: FILE_WRITE_ATTRIBUTES); never its content; a read-only mount
+ * refuses the attribute writes. Item 5 (review F8): the current directory
+ * entered through a junction keeps its text (Windows
+ * RTL_USER_PROCESS_PARAMETERS CurrentDirectory.DosPath; legacy vfs.c
+ * chdir_link). */
+static uint32_t w32f_ntfs_times(uint32_t h, uint16_t date)
+{
+  struct ciuki_w32_file_info t = {0};
+  t.write_date = date; t.write_time = 0x6000;
+  CHECK(!ua_write(client->memory, BUF, &t, sizeof(t)));
+  struct ciuki_w32_file_args a = {.action = W32_F_TIMES, .handle = h, .buffer = BUF, .bytes = sizeof(t), .flags = 4};
+  CHECK(!w32_file_call(client_thread, &a));
+  return a.error;
+}
+static uint32_t w32f_ntfs_read(uint32_t h)
+{
+  struct ciuki_w32_file_args a = {.action = W32_F_READ, .handle = h, .buffer = BUF, .bytes = 16};
+  CHECK(!w32_file_call(client_thread, &a));
+  return a.error;
+}
+static const char *w32f_cwd(void)
+{
+  static char text[FS_PATH_BYTES];
+  struct ciuki_w32_file_args a = {.action = W32_F_CWD, .buffer = BUF, .bytes = sizeof(text)};
+  CHECK(!w32_file_call(client_thread, &a) && !a.error && a.result <= sizeof(text));
+  CHECK(!ua_read(client->memory, text, BUF, a.result));
+  return text;
+}
+static const char *w32f_full(const char *path)
+{
+  static char text[FS_PATH_BYTES];
+  put_path(USER, path);
+  struct ciuki_w32_file_args a = {.action = W32_F_FULLPATH, .path = USER, .buffer = BUF, .bytes = sizeof(text)};
+  CHECK(!w32_file_call(client_thread, &a) && !a.error && a.result <= sizeof(text));
+  CHECK(!ua_read(client->memory, text, BUF, a.result));
+  return text;
+}
+static void w32files_entry_handles(void)
+{
+  uint32_t error;
+  /* An EFS file without its key: attribute-only, then FILE_WRITE_ATTRIBUTES. */
+  uint32_t h = w32_open_flags("E:\\Opaque\\secret.doc", 0x00100080u, 3, 0, &error); CHECK(!error && h);
+  struct ciuki_w32_file_info f = handle_info(h);
+  CHECK((f.attributes & 0x4000) && f.size_low == 30000);
+  CHECK(w32f_ntfs_read(h) == 5 && w32_write(h, "x", 1) == 5 && w32f_ntfs_times(h, 0x5021) == 5);
+  close_handle(h);
+  h = w32_open_flags("E:\\Opaque\\secret.doc", 0x00100180u, 3, 0, &error); CHECK(!error && h);
+  CHECK(!w32f_ntfs_times(h, 0x5021));
+  CHECK(w32f_ntfs_read(h) == 5 && w32_write(h, "x", 1) == 5 && w32_handle(W32_F_TRUNCATE, h) == 5);
+  close_handle(h);
+  CHECK(find_info("E:\\Opaque\\secret.doc").write_date == 0x5021);
+  CHECK((path_attributes("E:\\Opaque\\secret.doc") & 0x4000));
+  /* Its content stays closed: data access is refused (ERROR_NOT_SUPPORTED,
+   * as before), FILE_FLAG_OPEN_REPARSE_POINT or not. */
+  CHECK(!w32_open_flags("E:\\Opaque\\secret.doc", 0x80000000u | 0x00100080u, 3, 0, &error) && error == 50);
+  CHECK(!w32_open_flags("E:\\Opaque\\secret.doc", 0x80000000u | 0x00100080u, 3, 0x00200000u, &error) && error == 50);
+  CHECK(!w32_open_flags("E:\\Opaque\\secret.doc", 0x00000001u, 3, 0, &error) && error == 50);
+  CHECK(!w32_open_flags("E:\\Opaque\\secret.doc", 0x40000000u, 3, 0, &error) && error);
+  CHECK(!w32_open_flags("E:\\Opaque\\secret.doc", 0x00100180u, 2, 0, &error) && error == 5); /* no truncation */
+  /* A symbolic link itself (FILE_FLAG_OPEN_REPARSE_POINT): its times, not
+   * its target's; without the flag the target is opened. */
+  uint16_t target_date = find_info("E:\\Target\\kept*").write_date;
+  h = w32_open_flags("E:\\abs.txt", 0x00100180u, 3, 0x00200000u, &error); CHECK(!error && h);
+  CHECK((handle_info(h).attributes & 0x400) && !w32f_ntfs_times(h, 0x5022) && w32_write(h, "x", 1) == 5);
+  close_handle(h);
+  CHECK(find_info("E:\\abs.t*").write_date == 0x5022 && find_info("E:\\Target\\kept*").write_date == target_date);
+  h = w32_open_flags("E:\\abs.txt", 0x00100080u, 3, 0, &error); CHECK(!error && h);
+  CHECK(handle_info(h).size_low == 700 && w32f_ntfs_read(h) == 5); close_handle(h);
+  /* A junction (a folder: FILE_FLAG_BACKUP_SEMANTICS too) with GENERIC_WRITE:
+   * the folder write classes reach its attributes only. */
+  h = w32_open_flags("E:\\Junction", 0x40000000u | 0x00100080u, 3, 0x02200000u, &error); CHECK(!error && h);
+  CHECK((handle_info(h).attributes & 0x410) == 0x410 && !w32f_ntfs_times(h, 0x5023));
+  close_handle(h);
+  CHECK(find_info("E:\\Junc*").write_date == 0x5023 && find_info("E:\\Target").write_date != 0x5023);
+  /* No escalation: a read-only mount refuses every attribute write class
+   * (an attribute-only handle still opens); user space never names
+   * PX_O_ENTRY or PX_O_META (file_open_flags refuses unknown bits). */
+  ntfs.writable = false;
+  CHECK(!w32_open_flags("E:\\Opaque\\secret.doc", 0x00100180u, 3, 0, &error) && error == 5);
+  CHECK(!w32_open_flags("E:\\abs.txt", 0x00100180u, 3, 0x00200000u, &error) && error == 5);
+  CHECK(!w32_open_flags("E:\\Target\\kept.txt", 0x00100100u, 3, 0, &error) && error == 5);
+  h = w32_open_flags("E:\\Opaque\\secret.doc", 0x00100080u, 3, 0, &error); CHECK(!error && h); close_handle(h);
+  ntfs.writable = true;
+  CHECK(file_open(client, "/mnt/e/abs.txt", O_RDONLY | PX_O_ENTRY, 0) == -EINVAL);
+  CHECK(file_open(client, "/mnt/e/Opaque/secret.doc", O_RDONLY | PX_O_META, 0) == -EINVAL);
+  CHECK(file_open(client, "/mnt/e/Opaque/secret.doc", O_RDONLY, 0) == -EOPNOTSUPP);
+  puts("PASS fx-w32files item 1 NTFS: attribute-only and FILE_WRITE_ATTRIBUTES handles on an EFS file and on links (SetFileTime on the object itself), content refused, read-only mount refused, no user PX_O_ENTRY/PX_O_META");
+}
+static void w32files_logical_cwd(void)
+{
+  CHECK(!path_request("E:\\Junction", W32_F_CHDIR));
+  CHECK(!strcmp(w32f_cwd(), "E:\\Junction"));
+  w32_read_kept("kept.txt", 700, 5);
+  w32_read_kept("Sub\\deep.txt", 300, 6);
+  CHECK(!path_request("Sub", W32_F_CHDIR) && !strcmp(w32f_cwd(), "E:\\Junction\\Sub"));
+  CHECK(!path_request("..", W32_F_CHDIR) && !strcmp(w32f_cwd(), "E:\\Junction"));
+  /* A junction to another letter: the drive stays E:, ".." is E:\. */
+  CHECK(!path_request("E:\\ToC", W32_F_CHDIR) && !strcmp(w32f_cwd(), "E:\\ToC"));
+  w32_read_kept("far.txt", 900, 9);
+  CHECK(!strcmp(w32f_full("far.txt"), "E:\\ToC\\far.txt"));
+  CHECK(!strcmp(w32f_full("..\\x"), "E:\\x") && !strcmp(w32f_full("\\x"), "E:\\x"));
+  CHECK(!strcmp(w32f_full("C:x"), "C:\\x"));
+  /* Another drive keeps E:'s text for E:-relative names. */
+  CHECK(!path_request("C:\\Fixture dir", W32_F_CHDIR) && !strcmp(w32f_cwd(), "C:\\Fixture dir"));
+  CHECK(!strcmp(w32f_full("E:far.txt"), "E:\\ToC\\far.txt"));
+  w32_read_kept("E:far.txt", 900, 9);
+  CHECK(!path_request("E:", W32_F_CHDIR) && !strcmp(w32f_cwd(), "E:\\ToC"));
+  CHECK(!path_request("..", W32_F_CHDIR) && !strcmp(w32f_cwd(), "E:\\"));
+  /* A folder reached without a link: its own path. */
+  CHECK(!path_request("E:\\Target", W32_F_CHDIR) && !strcmp(w32f_cwd(), "E:\\Target"));
+  CHECK(!path_request("C:\\", W32_F_CHDIR) && !strcmp(w32f_cwd(), "C:\\"));
+  for (unsigned d = 0; d < 26; d++) {
+    struct w32_cwd_text *text = client->w32->cwd_text[d];
+    client->w32->cwd_text[d] = 0;
+    if (text) { px_release(text->node); w32_free(text, sizeof(*text)); }
+    if (client->w32->drive_cwd[d]) { px_release(client->w32->drive_cwd[d]); client->w32->drive_cwd[d] = 0; }
+  }
+  puts("PASS fx-w32files item 5 current directory through a junction: GetCurrentDirectory, relative names, \"..\" and drive-relative names keep the logical text");
+}
 static int reparse_phase(void)
 {
   /* The C: side of E:\ToC and E:\SysLink. */
@@ -287,6 +411,8 @@ static int reparse_phase(void)
   CHECK(!(path_attributes("E:\\Secret folder\\new.txt") & 0x4000));
   CHECK(!native_read("/mnt/e/Secret folder/plain.txt", 400, 7));
   puts("PASS fx-ntfsreparse review L10 a folder with Encrypt contents listed, entered and written");
+  w32files_entry_handles();
+  w32files_logical_cwd();
   /* MoveFile, DeleteFile and RemoveDirectory act on the link, never on its
    * target. */
   CHECK(!w32_move("E:\\rel.txt", "E:\\Moved link.txt"));

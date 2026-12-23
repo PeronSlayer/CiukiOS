@@ -480,8 +480,13 @@ static uint32_t duplicate(struct proc_thread *t, struct ciuki_w32_object_args *a
     if (src == t->process && (a->handle == W32_CURRENT_PROCESS || a->handle == W32_CURRENT_THREAD))
         o = w32_lookup(t, a->handle, 0);
     uint32_t access = e ? e->access : UINT32_MAX, error = 0;
+    /* fx-w32files item 1: a file handle holds specific rights (W32_F_OPEN
+     * maps GENERIC_*); the requested access is mapped the same way before
+     * the subset check (Wine 10.0 server/handle.c duplicate_handle:
+     * "access = obj->ops->map_access( obj, access )"). */
+    uint32_t requested = o && o->type == W32_OBJ_FILE ? w32_file_map_access(a->access) : a->access;
     if (!o) error = 6;
-    else if (!(a->flags & W32_DUP_SAME_ACCESS) && (a->access & ~access)) return 5;
+    else if (!(a->flags & W32_DUP_SAME_ACCESS) && (requested & ~access)) return 5;
     else if (o->type == W32_OBJ_TOKEN && (src != dst || a->value)) return 5;
     else {
         w32_retain(o);
@@ -489,7 +494,7 @@ static uint32_t duplicate(struct proc_thread *t, struct ciuki_w32_object_args *a
             error = a->target ? 6 : (a->flags & W32_DUP_CLOSE_SOURCE ? 0 : 6);
         else
             error = w32_handle_install(
-                dst, o, (a->flags & W32_DUP_SAME_ACCESS) ? access : a->access, !!a->value, &a->result);
+                dst, o, (a->flags & W32_DUP_SAME_ACCESS) ? access : requested, !!a->value, &a->result);
         w32_release(o);
     }
     if (a->flags & W32_DUP_CLOSE_SOURCE)
@@ -559,10 +564,14 @@ uint32_t w32_object_call(struct proc_thread *t, struct ciuki_w32_object_args *a)
                 else {
                     o->u.file.description = d;
                     d->object.retain(&d->object);
-                    o->u.file.access = a->access;
+                    /* fx-w32files item 1: a file object holds specific
+                     * rights, as W32_F_OPEN stores them (the handle checks
+                     * test FILE_READ_DATA, FILE_WRITE_DATA...). */
+                    uint32_t rights = w32_file_map_access(a->access);
+                    o->u.file.access = rights;
                     o->u.file.share = a->maximum;
                     o->signalled = true;
-                    error = w32_handle_install(t->process, o, a->access, !!a->flags, &a->result);
+                    error = w32_handle_install(t->process, o, rights, !!a->flags, &a->result);
                     w32_release(o);
                 }
             }
@@ -963,6 +972,13 @@ void w32_process_cleanup(struct process *p)
     w32_win16_process_cleanup(p); /* f5-19b P6: ledger, attached members, the LDT */
     w32_diagnostic_cleanup(p);
     for(unsigned d=0;d<26;d++)if(p->w32->drive_cwd[d]&&p->cwd_release)p->cwd_release(p->w32->drive_cwd[d]);
+    /* fx-w32files item 5: the logical current directory records. */
+    for (unsigned d = 0; d < 26; d++) {
+        struct w32_cwd_text *text = p->w32->cwd_text[d];
+        p->w32->cwd_text[d] = 0;
+        if (text && p->cwd_release) p->cwd_release(text->node);
+        if (text) w32_free(text, sizeof(*text));
+    }
     w32_services_cleanup(p);
     if (w32_image_cache_process_exit) w32_image_cache_process_exit(p); /* fx-dllcache: held headers */
     w32_views_cleanup(p);

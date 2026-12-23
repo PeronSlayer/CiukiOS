@@ -2742,6 +2742,10 @@ static unsigned open_rights(uint32_t flags, const struct file_description *d)
     unsigned rights = POLICY_READ | POLICY_EXEC | POLICY_TRAVERSE;
     if ((flags & O_ACCMODE) != O_RDONLY || (flags & O_TRUNC)) rights |= POLICY_WRITE | POLICY_META;
     if (d->win32 && (d->share_access & 4)) rights |= POLICY_REMOVE | POLICY_RENAME;
+    /* fx-w32files item 1: a Win32 handle with FILE_WRITE_ATTRIBUTES,
+     * FILE_WRITE_EA, WRITE_DAC or WRITE_OWNER and no data write access
+     * (PX_O_META, kernel-internal) changes the object's metadata only. */
+    if (flags & PX_O_META) rights |= POLICY_META;
     return rights;
 }
 static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *path,
@@ -2755,8 +2759,15 @@ static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *p
     if (flags & PX_O_ENTRY) {
         err = px_resolve_entry_as_locked(s, cwd, path, !!(flags & O_CREAT), subject, &r);
         bool link = !err && r.node && r.node->ro && (r.node->entry.provider_ext & FS_RO_EXT_REPARSE);
-        if (!err && !link) flags &= ~PX_O_ENTRY; /* an ordinary object: an ordinary open */
-        else if (link && ((flags & O_ACCMODE) != O_RDONLY || (flags & O_TRUNC))) return -EACCES;
+        /* fx-w32files item 1 (ntfsreparse review F9): the Win32 relay asks
+         * for the entry of an EFS-encrypted file only for a handle without
+         * data access (Microsoft Learn CreateFileW: access 0 "can query
+         * certain metadata ... without accessing that file"); its content is
+         * never read (ntfs_ro node_info_into answers EOPNOTSUPP for it). */
+        bool sealed = !err && r.node && r.node->ro && !directory(r.node) &&
+                      (r.node->entry.provider_ext & FS_RO_EXT_ENCRYPTED);
+        if (!err && !link && !sealed) flags &= ~PX_O_ENTRY; /* an ordinary object: an ordinary open */
+        else if ((link || sealed) && ((flags & O_ACCMODE) != O_RDONLY || (flags & O_TRUNC))) return -EACCES;
     }
     if (!(flags & PX_O_ENTRY)) err = px_resolve_as_locked(s, cwd, path, !!(flags & O_CREAT), subject, &r);
     if (err) return err;
@@ -2773,8 +2784,12 @@ static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *p
      * lookup_open, NT CDFS FILE_OPEN_IF), so a read-only open of an existing
      * file on a read-only volume succeeds; write access, O_TRUNC, O_EXCL and
      * a create of a missing name still need a writable volume. */
+    /* fx-w32files item 1: PX_O_META needs a writable volume as data writes
+     * do (Microsoft cdfs CdIllegalFcbAccess refuses FILE_WRITE_ATTRIBUTES
+     * and FILE_WRITE_EA), not a file without the read-only attribute
+     * (fastfat FatCheckFileAccess allows FILE_WRITE_ATTRIBUTES on it). */
     if (((r.node && r.node->ro) || (!r.node && r.parent && r.parent->ro)) &&
-        ((flags&O_ACCMODE)!=O_RDONLY || (flags&O_TRUNC) ||
+        ((flags&O_ACCMODE)!=O_RDONLY || (flags&O_TRUNC) || (r.node && (flags&PX_O_META)) ||
          (r.node ? (flags&(O_CREAT|O_EXCL))==(O_CREAT|O_EXCL) : (flags&O_CREAT)!=0))) {
         /* fx-bc-ntfsw: a writable NTFS volume; a read-only file refuses. */
         if ((err = ro_mutable(r.node ? r.node : r.parent))) return err;
@@ -2798,9 +2813,9 @@ static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *p
         unsigned access = (flags & O_ACCMODE) == O_RDONLY ? VFS_READ :
                           (flags & O_ACCMODE) == O_WRONLY ? VFS_WRITE : VFS_READ | VFS_WRITE;
         if ((err = px_share_locked(r.node, d->win32 ? d->share_access : access, d->deny))) return err;
-        if (access & VFS_WRITE) {
+        if ((access & VFS_WRITE) || (flags & PX_O_META)) {
             if (r.node->volume->readonly || px_write_denied(r.node)) return -EROFS;
-            if (r.node->entry.attr & FAT_ATTR_RO) return -EACCES;
+            if ((access & VFS_WRITE) && (r.node->entry.attr & FAT_ATTR_RO)) return -EACCES;
         }
     }
     if (!r.node && px_write_denied(r.parent)) return -EROFS;
@@ -2812,7 +2827,8 @@ static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *p
     int creating = 0;
     if (r.node && !px_device_node(r.node)) {
         unsigned rights = open_rights(flags, d);
-        err = px_policy_check_locked(r.node, subject, rights & (POLICY_READ | POLICY_WRITE | POLICY_REMOVE));
+        err = px_policy_check_locked(r.node, subject, rights & (POLICY_READ | POLICY_WRITE | POLICY_REMOVE |
+                                                                 (flags & PX_O_META ? POLICY_META : 0u)));
         if (!err && (rights & POLICY_REMOVE) && subject != PX_KERNEL) {
             struct policy_label root_label;
             /* Delete-on-close cannot defer an OWNER record transaction to a
