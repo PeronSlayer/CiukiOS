@@ -10,12 +10,16 @@ Bool viaNativeDRIRetireReady(ScrnInfoPtr);
 struct buffer_object *viaNativeFrontBo(ScrnInfoPtr, unsigned bytes);
 int viaNativeHandoffIdle(ScrnInfoPtr);
 int viaNativeAbortStart(ScrnInfoPtr);
+void viaNativeRecoverEngines(ScrnInfoPtr);
+void viaNativeRecoverVideo(ScrnInfoPtr);
 Bool viaNativeVideoReady(VIAPtr);
 Bool viaNativeVideoFail(VIAPtr, const char *reason);
 Bool viaNativeVideoWait(VIAPtr, CARD32 offset, CARD32 mask, CARD32 done,
                        CARD32 retry_bits, unsigned attempts, Bool delay);
 #ifdef HAVE_DRI
 #include "via_xvmc_packets.h"
+Bool viaNativeXvMCQuiesce(ScrnInfoPtr);
+Bool viaNativeXvMCRecover(ScrnInfoPtr);
 /* data is an already validated kernel transport buffer. No user pointer or
  * device mapping is accepted/returned by this private copied-storage seam. */
 int viaNativeXvMCCopy(ScrnInfoPtr, ClientPtr, XID child, Bool subpicture, size_t offset,

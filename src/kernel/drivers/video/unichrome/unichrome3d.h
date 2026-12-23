@@ -108,6 +108,7 @@ struct uc3d_device {
     uint32_t mesa_chipset;
     bool qualified, fullsize_qualified, perspective_qualified, probing, locked, lost;
     bool mesa_transaction;
+    unsigned recovery_qualified;
     /* Copied by the shared drawable service before this file's CONTROL.
      * The drawable lock/presenter reservation spans the complete request. */
     struct render3d_window xvmc_window;

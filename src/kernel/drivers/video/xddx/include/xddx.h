@@ -64,6 +64,7 @@ struct xddx_screen {
     struct xddx_dri2 *dri2;
     bool dri1_quarantined; /* partial failed close; generic fault clear is insufficient */
     bool dri1_live; /* permits cleanup checks without following arena DIX pointers */
+    bool dri1_vt_retained; /* native client suspension must return before close/layout replacement */
     struct xddx_xvmc_screen *xvmc;
     struct _PictureScreen *picture; /* render.c: the Render private (picturestr.h SetPictureScreen) */
     xf86CursorInfoPtr cursor;
@@ -191,6 +192,9 @@ struct xddx_hooks {
     bool (*writes_allowed)(void);
     int (*driver_abort_start)(ScrnInfoPtr);
     bool (*release_ready)(ScrnInfoPtr);
+    /* Optional additional complete engine waits for a VT transfer. Kept
+     * separate from resource retirement, which may precede bounds checks. */
+    bool (*vt_ready)(ScrnInfoPtr);
     bool (*supported_3d)(void);
     int (*resume_2d)(ScrnInfoPtr);
     /* Optional multi-aperture wait decoding (OpenChrome status is in BAR1).
@@ -233,6 +237,12 @@ struct xddx_hooks {
     bool (*glx_configs_valid)(const void *, unsigned);
     /* Whole pinned output probe/validation policy, qualified per port. */
     bool (*driver_probe_modes)(void);
+    /* Whole original device sequences, inside common recovery containment.
+     * test must check actual pixels, command completion and every decoder.
+     * commit runs only after positive verification; failure retains admission. */
+    int (*recover_init)(ScrnInfoPtr);
+    int (*recover_test)(ScrnInfoPtr);
+    int (*recover_commit)(ScrnInfoPtr);
 };
 /* fb/fbscreen.c fbSetupScreen 106-134: the screen functions the fb GC layer
  * serves. The kernel links one server and a module's composition keeps its
@@ -310,6 +320,13 @@ bool xddx_3d_supported(void);
 int xddx_resume_2d(ScrnInfoPtr);
 int xddx_idle_2d(ScrnInfoPtr);
 struct xddx {
+    bool dri1_lock_busy;
+    bool dri1_return_deferred;
+    bool dri1_return_recovery;
+    bool recovering, recovery_failed, retiring_failed;
+    const char *recovery_fault;
+    void *recovery_private; /* borrowed only during the owner's recovery */
+    uint64_t recovered_timeouts; /* evidence counter at the last certificate */
     struct xddx_xvmc_server *xvmc;
     struct xddx_resource_db *resource_db;
     struct xddx_legacy *legacy_dix;

@@ -393,9 +393,10 @@ void drm_legacy_ioremap(struct drm_local_map *map, struct drm_device *dev)
 void drm_legacy_ioremapfree(struct drm_local_map *map, struct drm_device *dev)
 {
     (void)dev;
-    /* A STOP wait that expired cannot release the aperture underneath a
-     * regulator which may still fetch it. The owner retains the AGP bind. */
-    if (CUR && (CUR->req.expired || CUR->lost)) return;
+    /* Ordinary failed teardown retains its mapping. The explicit recovery
+     * STOP may unmap this CPU alias exactly as Linux does: it retains the
+     * independent AGP allocation/binding that the device can still fetch. */
+    if (CUR && (CUR->req.expired || CUR->lost) && !CUR->recovering) return;
     if (map->handle && CUR && P->iounmap) P->iounmap(P->ctx, map->handle, (uint32_t)map->size);
     map->handle = NULL;
 }

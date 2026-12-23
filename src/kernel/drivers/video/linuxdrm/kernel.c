@@ -977,7 +977,9 @@ static int k_map_client(void *ctx, struct linuxdrm_ciuki_map *m, uint32_t pages,
     const struct ua_shared shared = { .object = k, .retain = k_retain, .release = k_release, .page = k_page,
                                       .fault = k_fault };
     int32_t base = ua_map_shared(p->memory, pages * PAGE_SIZE, prot, prot, &shared);
-    if (base < 0) { kfree(k); return base; }
+    /* Errors are the top CIUKI_SYSCALL_ERROR_MAX values; a mapped address at or
+     * above 0x80000000 still holds k (fx-recland review r2 finding 1). */
+    if ((uint32_t)base >= (uint32_t)-CIUKI_SYSCALL_ERROR_MAX) { kfree(k); return base; }
     k->base = (uint32_t)base;
     k->published = true;
     *address = (uint32_t)base;

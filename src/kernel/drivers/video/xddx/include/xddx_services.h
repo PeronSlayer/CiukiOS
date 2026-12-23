@@ -35,6 +35,25 @@ struct xddx_agp_info {
 };
 /* Platform services. Mappings and port access come from leases the caller
  * already owns; the port never creates a hardware owner of its own. */
+/* Native VT admission around the complete original driver callbacks. The
+ * optional provider retains client files/BOs; no event grants a VGA lease.
+ * LEAVE_ABORT is issued only before LeaveVT starts. Once a callback has
+ * failed, admission stays closed until a qualified owner recovery. */
+enum xddx_dri1_vt_event {
+    XDDX_DRI1_LEAVE_PREPARE = 1,
+    XDDX_DRI1_LEAVE_ABORT,
+    XDDX_DRI1_LEAVE_COMMIT,
+    XDDX_DRI1_ENTER_PREPARE,
+    XDDX_DRI1_ENTER_ABORT,
+    XDDX_DRI1_ENTER_COMMIT,
+    XDDX_DRI1_RECOVER_PREPARE,
+    XDDX_DRI1_RECOVER_STOP,
+    XDDX_DRI1_RECOVER_START,
+    XDDX_DRI1_RECOVER_VERIFY,
+    XDDX_DRI1_RECOVER_COMMIT,
+    XDDX_DRI1_RECOVER_ABORT,
+    XDDX_DRI1_ENTER_VERIFY
+};
 struct xddx_services {
     void *ctx;
     /* Optional native read-only files. Close relinquishes the opaque handle
@@ -210,5 +229,9 @@ struct xddx_services {
     /* Check external client references before any display teardown. Busy
      * retains a usable screen for retry, rather than a transport fault. */
     int (*dri1_retire)(void *drm_ctx);
+    int (*dri1_vt)(void *drm_ctx, unsigned event);
+    /* Optional platform storage snapshot after admission/decoder/engine
+     * exclusion, before original LeaveVT can modify firmware VRAM. */
+    int (*vt_snapshot)(void *ctx);
 };
 #endif

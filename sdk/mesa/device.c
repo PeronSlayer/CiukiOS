@@ -48,6 +48,9 @@ struct cm_device {
     unsigned char *agp_backed;
     uint64_t agp_backed_bytes;
     size_t agp_prefix;
+    /* fx-recland Part 2 (review r1 finding 2): inside control() for the
+     * family's DRM core LOCK (1) or UNLOCK (2) (cm_driver.lock_word). */
+    unsigned lock_request;
 };
 static struct cm_device *retained_devices;
 static void drain_retained(struct cm_device *except);
@@ -185,6 +188,42 @@ static int lease_bound(unsigned kind) {
     return kind!=CIUKI_DRM_OPEN && kind!=CIUKI_DRM_QUERY && kind!=CIUKI_DRM_CLOSE;
 }
 static int replay(struct cm_device *d);
+/* fx-recland Part 2 (review r1 finding 2): Linux include/uapi/drm/drm.h
+ * DRM_IOCTL_LOCK DRM_IOW(0x2a, struct drm_lock), DRM_IOCTL_UNLOCK
+ * DRM_IOW(0x2b, struct drm_lock), _DRM_LOCK_HELD, _DRM_LOCK_CONT. */
+#define CM_DRM_CORE_LOCK 0x4008642au
+#define CM_DRM_CORE_UNLOCK 0x4008642bu
+#define CM_LOCK_HELD 0x80000000u
+#define CM_LOCK_CONT 0x40000000u
+/* An EAGAIN/EBUSY answer to the family's DRM core LOCK or UNLOCK that is not
+ * the lease's (cm_driver.lock_word). The kernel uses EAGAIN both for a lease
+ * that refuses requests (display_present.c admission: transfer, composing,
+ * blacked; render3d_transport.c service and drm.c service_pause_error) and
+ * for the module's lock rule (via_drm/module.c uc_via_native_lock: a
+ * non-master never sleeps there and is refused while another context holds
+ * the word). The two are told apart by where the answer comes from:
+ *  - LOCK: the module's refusal follows drm_lock_take (Linux v6.1.100
+ *    drm_lock.c:66-76): a held word gets _DRM_LOCK_CONT before the caller
+ *    waits, and uc_via_native_lock publishes it before it refuses. The
+ *    lease layer refuses before the dispatch and never writes the word. So
+ *    a word held and contended after the answer is the module's contention:
+ *    the loader waits and asks again (dri_platform.c lock_ioctl), as
+ *    Linux's blocking DRM_IOCTL_LOCK sleeps (drm_lock.c:209), with no lease
+ *    pause, AGES probe or replay. Any other EAGAIN/EBUSY (a covered lease,
+ *    an unheld word) keeps the pause below, and EACCES the loss.
+ *  - UNLOCK: the holder's release is admitted by file identity ahead of the
+ *    lease (render3d_transport.c direct_control drm_holder_unlock, Linux
+ *    drm_legacy_unlock is DRM_AUTH only), so its EAGAIN/EBUSY (a racing
+ *    CONT publication in uc_via_native_unlock, drm.c drm_use exclusion) is
+ *    never the lease's: retried by the loader (fx-chromerec Part 7).
+ * A word the client sees only through its view: the family names it. */
+static int lock_wait(struct cm_device *d,const struct ciuki_w32_render3d_args *a) {
+    if(!d->lock_request || (a->kind!=CIUKI_DRM_CONTROL && a->kind!=CIUKI_DRM_CONTROL_REF)) return 0;
+    if(d->lock_request==2) return a->resource==CM_DRM_CORE_UNLOCK;
+    if(a->resource!=CM_DRM_CORE_LOCK) return 0;
+    const volatile unsigned *word=d->driver->lock_word(d);
+    return word && (__atomic_load_n(word,__ATOMIC_ACQUIRE)&(CM_LOCK_HELD|CM_LOCK_CONT))==(CM_LOCK_HELD|CM_LOCK_CONT);
+}
 /* A composed CDS lease keeps its DRM client and tuple. Unlike a lost lease
  * it resumes without OPEN. Probe using a read-only request before allowing
  * commands through; restore textures changed while covered and invalidate
@@ -255,6 +294,7 @@ static int exchange(struct cm_device *d,struct ciuki_w32_render3d_args *a,void *
     if(!e && (a->kind==CIUKI_DRM_PRESENT || a->kind==CIUKI_DRM_PRESENT_PLANE ||
               a->kind==CIUKI_DRM_PRESENT_WINDOW || a->kind==CIUKI_DRM_PRESENT_BOXES))
         d->presents++;
+    if((e==-11 || e==-16) && lock_wait(d,a)) return e;   /* fx-recland Part 2 */
     if((e==-11 || e==-16) && d->request.context && lease_bound(a->kind) && d->driver && d->driver->rebound) {
         d->paused=1;
         if(a->kind==CIUKI_DRM_READ && data) memset(data,0,a->bytes);
@@ -364,7 +404,13 @@ static int ages(void *opaque,struct ciuki_drm_ages *g)
 static int control(void *opaque,unsigned command,void *data,size_t bytes)
 {
     struct cm_device *d=opaque;
-    return d->driver->wire_control(d,control_exchange,command,data,bytes);
+    /* fx-recland Part 2: the family's DRM core LOCK/UNLOCK, marked for
+     * exchange (lock_wait) while its wire sends it. */
+    unsigned outer=d->lock_request;
+    d->lock_request=!d->driver->lock_word ? 0u : command==CM_DRM_CORE_LOCK ? 1u : command==CM_DRM_CORE_UNLOCK ? 2u : 0u;
+    int e=d->driver->wire_control(d,control_exchange,command,data,bytes);
+    d->lock_request=outer;
+    return e;
 }
 /* fx-r300 c24 (ciuki_mesa.h buffers, abi.h CIUKI_DRM_BUFFERS): the open
  * client's layout asked again at the drawable's current size after an

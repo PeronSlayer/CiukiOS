@@ -3,6 +3,7 @@
 #include <ciuki/mm.h>
 #include <ciuki/cpu.h>
 #include <ciuki/agp.h>
+#include <ciuki/task.h>
 #include "../../src/kernel/drivers/video/unichrome/via_platform.h"
 #include "../../src/kernel/drivers/video/unichrome/via_drm/master.h"
 #include "../../src/kernel/drivers/video/drm/dri1_irq_kernel.h"
@@ -42,15 +43,27 @@ int ksnprintf(char *s,size_t n,const char *fmt,...) { va_list ap;va_start(ap,fmt
 static unsigned borrowed;
 static bool (*borrow_valid)(void *,uint64_t);
 static void *borrow_ctx;
+static uint64_t borrow_epoch;
+static int rebind_error;
+bool registry_valid(int h,gen_t generation)
+{ return h==fb.handle && fb.present && generation==fb.generation && lease_valid; }
 const struct xddx_drm_ops uc_via_master_drm_ops={0};
 int uc_via_master_transport_bind(struct uc_via_master *m,void *ctx,uint64_t epoch,
     bool (*valid)(void *,uint64_t),const char *bus,struct uc_via_master_transport **out)
-{ assert(m==(void *)1 && epoch==42 && !borrowed && valid(ctx,epoch) && !strcmp(bus,"pci:0000:01:00.0"));borrow_valid=valid;borrow_ctx=ctx;borrowed=1;*out=(void *)4;return 0; }
+{ assert(m==(void *)1 && epoch==42 && !borrowed && valid(ctx,epoch) && !strcmp(bus,"pci:0000:01:00.0"));borrow_epoch=epoch;borrow_valid=valid;borrow_ctx=ctx;borrowed=1;*out=(void *)4;return 0; }
 int uc_via_master_transport_unbind(struct uc_via_master_transport *t)
-{ assert(t==(void *)4 && borrowed);if(!borrow_valid(borrow_ctx,42))return -ESTALE;borrowed=0;return 0; }
+{ assert(t==(void *)4 && borrowed);if(!borrow_valid(borrow_ctx,borrow_epoch))return -ESTALE;borrowed=0;return 0; }
+int uc_via_master_transport_rebind(struct uc_via_master_transport *t,uint64_t old,uint64_t next)
+{
+    assert(t==(void *)4 && borrowed && old==borrow_epoch && borrow_valid(borrow_ctx,next));
+    if (rebind_error) return rebind_error;
+    borrow_epoch=next;return 0;
+}
 int uc_via_master_ddx_attach(void *t,void *r,size_t n) { (void)t;(void)r;(void)n;return -ENODEV; }
 int uc_via_master_ddx_retire(void *t) { assert(t==(void *)4);return device_stats.open_files>1?-EBUSY:0; }
+int uc_via_master_ddx_vt(void *t,unsigned event) { assert(t==(void *)4);(void)event;return -ENODEV; }
 void task_sleep_ms(uint32_t ms) { assert(ms); }
+struct task *g_current;   /* fx-chromerec Part 7: may_sleep reads the running task */
 void *vmm_reserve_mmio(uint32_t bytes) { windows++;return bytes==2u<<20 ? (void *)0xa0000000 : (void *)0xa1000000; }
 void *vmm_replace_mmio(void *window,uint32_t capacity,uint32_t physical,uint32_t bytes)
 { assert(capacity==bytes && physical>=0xe0000000);return window; }
@@ -108,6 +121,13 @@ int main(void)
     const struct uc_via_platform *p=&config.platform;
     assert(!p->set_master(p->ctx));p->write32(NULL,4,0x12345678);assert(p->read32(NULL,4)==0x12345678);
     p->write8(NULL,9,0x12);assert(p->read8(NULL,9)==0x12);
+    /* fx-chromerec Part 7 (review r4 finding 2): sync.c thread_context's
+     * rule; without a running task (or, on i686, with interrupts off) the
+     * module's DRI lock never waits. */
+    struct task running={0};
+    assert(p->may_sleep && !p->may_sleep(p->ctx));
+    running.state=T_RUNNING;g_current=&running;assert(p->may_sleep(p->ctx));
+    running.state=T_BLOCKED;assert(!p->may_sleep(p->ctx));g_current=NULL;
     lease_valid=false;p->write32(NULL,4,0);assert(p->read32(NULL,4)==UINT32_MAX && rd(NULL,4)==0x12345678);lease_valid=true;
     pin_error=-ENOMEM;assert(!p->alloc(NULL,9000) && !pins && !pages_live);pin_error=0;
     void *allocation=p->alloc(NULL,9000);assert(allocation && !((uintptr_t)allocation&4095) && pins==pages_live);
@@ -149,20 +169,46 @@ int main(void)
     assert(!p->request_irq(NULL,engine.drm,11) && irq_claimed==1 && attached==1);
     assert(dri1_irq_dispatch(bound) && handler_calls==1);
     detach_error=-EBUSY;p->free_irq(NULL,11);assert(attached && !dri1_irq_dispatch(bound) && handler_calls==1);
+    assert(p->irq_detached(NULL)==-EBUSY && attached);
     assert(engine.drm_stop(&engine)==-EBUSY && attached);detach_error=0;
     assert(!engine.drm_stop(&engine) && !irq_claimed && !attached && released==1 && !engine.drm);
     assert(!engine.drm_start(&engine,0x100000,0xf00000));
+    for (unsigned cycle=0;cycle<3;cycle++) {
+        assert(!p->request_irq(NULL,engine.drm,11) && irq_claimed==1 && attached==1);
+        assert(p->irq_detached(NULL)==-EBUSY);
+        p->free_irq(NULL,11);
+        assert(!p->irq_detached(NULL) && !irq_claimed && !attached);
+    }
     stop_error=-EBUSY;assert(engine.drm_stop(&engine)==-EBUSY && engine.drm);stop_error=0;
+    device_stats.parked=true;engine.quarantined=false;engine.cpu_safe=true;
+    assert(engine.drm_quiesce(&engine)==-EAGAIN && !engine.quarantined && engine.cpu_safe);
+    device_stats.parked=false;
     quiesce_error=-EBUSY;assert(engine.drm_quiesce(&engine)==-EBUSY);quiesce_error=0;assert(!engine.drm_quiesce(&engine));
     assert(!engine.drm_stop(&engine));
     engine.quarantined=false;fb.size=640*480*4;
     struct xddx_services services={0};
     assert(!uc_via_kernel_ddx_bind(&engine,&services));
     assert(borrowed && services.drm==&uc_via_master_drm_ops &&
-        services.dri1_attach && services.dri1_retire && !services.dri1_authorize(&engine));
+        services.dri1_attach && services.dri1_retire && services.dri1_vt==uc_via_master_ddx_vt &&
+        !services.dri1_authorize(&engine));
     assert(config.heap_first==fb.size && config.heap_bytes==(16u<<20)-fb.size);
     stops=master_stops;
     assert(!engine.drm_stop(&engine) && engine.drm && master_stops==stops);
+    allocation=uc_via_kernel_dma_alloc(&engine,42,9000);assert(allocation && pins);
+    assert(uc_via_kernel_session_rebind(&engine,42)==-ESTALE);
+    engine.session_away=true;engine.generation=fb.generation=43;
+    assert(uc_via_kernel_session_rebind(&engine,42)==-ESTALE); /* no new active frame */
+    fb.present=true;
+    rebind_error=-EBUSY;
+    assert(uc_via_kernel_session_rebind(&engine,42)==-EBUSY && borrow_epoch==42);
+    assert(services.dri1_authorize(&engine)==-ESTALE);
+    rebind_error=0;
+    assert(!uc_via_kernel_session_rebind(&engine,42) && borrow_epoch==43 && !services.dri1_authorize(&engine));
+    assert(uc_via_kernel_dma_free(&engine,42,allocation,9000)==-ESTALE);
+    /* The display generation moved; the real physical pin is still ticket
+     * 42 and is released through mm_unpin with that original identity. */
+    assert(!uc_via_kernel_dma_free(&engine,43,allocation,9000) && !pins && !pages_live);
+    engine.session_away=false;
     lease_valid=false;
     assert(services.dri1_authorize(&engine)==-ESTALE && engine.drm_stop(&engine)==-ESTALE &&
         uc_via_kernel_ddx_unbind(&engine)==-ESTALE && borrowed);

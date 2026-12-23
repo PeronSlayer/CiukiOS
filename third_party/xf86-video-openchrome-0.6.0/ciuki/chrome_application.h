@@ -13,6 +13,7 @@ struct chrome_application {
     struct chrome_xvmc_connection *orphans;
     bool orphans_pro;
     struct chrome_dri_release *dri_released;
+    struct chrome_application *next_session;
 };
 bool chrome_port_application_busy(const struct chrome_port *p) { return p && p->applications; }
 static int live(struct chrome_port *);
@@ -22,7 +23,9 @@ static bool release_ready(ScrnInfoPtr);
 static bool application_authorize(void *ctx, uint64_t generation, bool retirement)
 {
     struct chrome_port *p = ctx;
-    if (live(p) || p->generation != generation || !p->server->current ||
+    bool retirement_scope=retirement && p && p->retiring && p->server && p->server->recovering &&
+        p->platform->lease_valid(p->platform->services.ctx,p->generation);
+    if ((!retirement_scope && live(p)) || p->generation != generation || !p->server->current ||
         p->server->state == XDDX_BORROWED_3D || p->server->fault) return false;
     ScrnInfoPtr s = p->server->current->scrn;
     /* CloseScreen has already restored the firmware and cleared vtSema
@@ -89,9 +92,16 @@ static bool application_dri_complete(struct chrome_application *a)
 static bool application_client_ready(void *ctx)
 {
     struct chrome_application *a=ctx;
-    return a && !live(a->port) && a->generation==a->port->generation &&
+    /* fx-recland: inside chrome_port_application_retire (fx-chromerec
+     * Part 4: clients destroyable after a failure) the server is
+     * recovering, so live() refuses. The fx-chromefin Part 8 endpoint's own
+     * retirement then takes application_authorize's retirement scope (the
+     * port retiring, the server recovering, the lease valid) and its
+     * gpu_quiesce proof (release_ready). Outside that scope nothing changes. */
+    bool retiring=a && a->port && a->port->retiring;
+    return a && (retiring || !live(a->port)) && a->generation==a->port->generation &&
         (xddx_client_active(&a->client) || xddx_client_closing(&a->client)) &&
-        application_authorize(a->port,a->generation,false);
+        application_authorize(a->port,a->generation,retiring);
 }
 static int application_client_child(struct chrome_application *a,ScrnInfoPtr scrn,
                                     XID id,XID parent,const struct ciuki_drm_xvmc *r)
@@ -129,6 +139,7 @@ static int application_open(struct chrome_port *p, uint32_t pid, struct chrome_a
         if (InitClientResources(&a->client)) {
             a->port = p; a->generation = p->generation; a->pid = pid; a->next = 1;
             *out = a;
+            a->next_session=p->clients;p->clients=a;
             p->applications++;
             return 0;
         }
@@ -375,18 +386,20 @@ int chrome_port_application(struct chrome_port *p, struct chrome_application **s
     else if (!e) e=-116;
     return e;
 }
-int chrome_port_application_close(struct chrome_port *p, struct chrome_application *a, uint32_t pid)
+static int application_close_core(struct chrome_port *p, struct chrome_application *a, uint32_t pid)
 {
     if (!a) return 0;
-    int e=live(p); if (e) return e;
+    int e=p && p->retiring && p->platform->lease_valid(p->platform->services.ctx,p->generation) ? 0 : live(p);
+    if (e) return e;
     if (a->port!=p || a->pid!=pid || a->generation!=p->generation || a->busy) return -13;
-    e=work_begin(p); if (e) return e;
+    e=p->retiring ? 0 : work_begin(p); if (e) return e;
     /* Unattached endpoints retire first, while the client still authorizes
      * their transport; a refused one keeps the session for a retry. */
     while(a->orphans) {
         struct chrome_xvmc_connection *c=a->orphans,
             *next=*(a->orphans_pro?chrome_xvmc_pro_link:chrome_xvmc_normal_link)(c);
-        if((a->orphans_pro?chrome_xvmc_pro_destroy:chrome_xvmc_normal_destroy)(c)) return work_end(p,-16);
+        if((a->orphans_pro?chrome_xvmc_pro_destroy:chrome_xvmc_normal_destroy)(c))
+            return p->retiring ? -16 : work_end(p,-16); /* fx-recland: a retirement scope took no work_begin */
         a->orphans=next;
     }
     FreeClientResources(&a->client);
@@ -408,7 +421,37 @@ int chrome_port_application_close(struct chrome_port *p, struct chrome_applicati
             else retained=true;
         }
     }
-    e=work_end(p,retained?-16:0);
-    if (!e) { p->applications--; xfree(a); }
+    e=p->retiring ? (retained ? -16 : 0) : work_end(p,retained?-16:0);
+    if (!e) {
+        struct chrome_application **at=&p->clients;
+        while (*at && *at!=a) at=&(*at)->next_session;
+        if (*at) *at=a->next_session;
+        p->applications--; xfree(a);
+    }
+    return e;
+}
+int chrome_port_application_close(struct chrome_port *p, struct chrome_application *a, uint32_t pid)
+{
+    if (!a) return 0;
+    if (!p || !p->server || !p->server->recovery_failed) return application_close_core(p,a,pid);
+    return chrome_port_application_retire(p,a,pid);
+}
+int chrome_port_application_retire(struct chrome_port *p, struct chrome_application *a, uint32_t pid)
+{
+    if (!a) return 0;
+    if (!p || !p->server) return -22;
+    struct xddx *server=p->server;
+    if (server->recovering || p->retiring || !server->current ||
+        !p->platform->services.gpu_quiesce || p->platform->services.gpu_quiesce(p->platform->services.ctx)) return -16;
+    int e=xddx_dri1_recover_lock(server);
+    if (e) return e;
+    const char *fault=server->fault;
+    enum xddx_state state=server->state;
+    server->fault=NULL;server->recovering=server->retiring_failed=true;
+    server->state=XDDX_ACTIVE;p->retiring=true;
+    e=application_close_core(p,a,pid);
+    p->retiring=false;server->recovering=server->retiring_failed=false;
+    server->state=state;
+    if (!server->fault) server->fault=fault;
     return e;
 }

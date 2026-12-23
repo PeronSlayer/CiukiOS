@@ -16,6 +16,8 @@ void chrome_recovery_foreign(bool);
 void chrome_recovery_stop_probe(int (*)(void *),void *);
 void chrome_recovery_quarantine(void);
 void chrome_recovery_mode(void);
+/* fx-recland: the presenter draws on the CPU (fbdev_cpu_ready, fbdev_fill). */
+void chrome_recovery_cpu_present(void);
 void chrome_owner_device(struct uc3d_device *,void *,int,gen_t);
 /* openchrome_recovery_driver.c: the production unichrome/driver.c. */
 struct pci_func;

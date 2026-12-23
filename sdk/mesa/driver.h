@@ -93,6 +93,17 @@ struct cm_driver {
      * fence numbers, its pending command stream. Called once per reopen,
      * before `rebound`; never on a resume of the same client. */
     void (*reopened)(void *device);
+    /* fx-recland Part 2 (review r1 finding 2), optional, last as `reopened`:
+     * the family's libdrm drmGetLock sends the DRM core DRM_IOCTL_LOCK and
+     * DRM_IOCTL_UNLOCK through display.ioctl to its kernel module
+     * (UniChrome: dri_platform.c kernel_lock). Returns the hardware lock word
+     * the device's client sees (the module's SAREA through the client's live
+     * view), NULL while it has none. sdk/mesa/device.c then leaves the
+     * module's contention answer to such a LOCK, and any transient answer to
+     * such an UNLOCK, unconverted (exchange, lock_wait): the loader waits as
+     * Linux's blocking DRM_IOCTL_LOCK does instead of pausing the device.
+     * NULL: every answer keeps the lease rules, as before. */
+    const volatile unsigned *(*lock_word)(void *device);
 };
 extern const struct cm_driver *const cm_drivers[];
 int cm_option_set(void *,const char *,int);

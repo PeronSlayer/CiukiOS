@@ -669,7 +669,7 @@ VIADRICloseScreen(ScreenPtr pScreen)
         drmAgpRelease(pVia->drmmode.fd);
     }
 
-    if (pVia->native_vt_failed || (xddx_current && xddx_current->fault)) return;
+    if ((pVia->native_vt_failed && (!xddx_current || !xddx_current->retiring_failed)) || (xddx_current && xddx_current->fault)) return;
     if (pVia->driOffScreenSave) {
         if (!viaNativeDRISnapshotFree(pVia)) return;
         pVia->driOffScreenSave=NULL;
@@ -683,7 +683,7 @@ VIADRICloseScreen(ScreenPtr pScreen)
     if (pVia->pDRIInfo) {
         if ((pVIADRI = (VIADRIPtr) pVia->pDRIInfo->devPrivate)) {
             VIADRIIrqExit(pScrn, pVIADRI);
-            if (pVia->native_vt_failed || (xddx_current && xddx_current->fault)) return;
+            if ((pVia->native_vt_failed && (!xddx_current || !xddx_current->retiring_failed)) || (xddx_current && xddx_current->fault)) return;
             free(pVIADRI);
             pVia->pDRIInfo->devPrivate = NULL;
         }
@@ -983,10 +983,15 @@ viaDRIOffscreenSave(ScrnInfoPtr pScrn)
                        "Retaining offscreen storage for owner recovery");
             /* A failed asynchronous operation may still own dst. Never
              * CPU-copy, free or overwrite it without a device stop proof. */
-            if (err != VIA_DRI_BLIT_REFUSED) {
+            if (err != VIA_DRI_BLIT_REFUSED &&
+                (!xddx_current || !xddx_current->retiring_failed)) {
                 viaNativeDRIFail(pVia, "openchrome_dri_offscreen_dma");
                 return;
             }
+            /* A refused submission queued nothing (review r1 finding 10).
+             * fx-chromerec: in the retirement of a failed server the lost
+             * transport refused before submission, the owner proved idle
+             * and all clients closed. Both take the original CPU fallback. */
         }
         memcpy(dst, src, srcSize);
         drm_bo_unmap(pScrn, pVia->driOffScreenMem);

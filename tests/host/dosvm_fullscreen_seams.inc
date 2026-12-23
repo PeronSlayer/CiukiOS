@@ -3,6 +3,7 @@
 #include <ciuki/display.h>
 #include <ciuki/bootlog.h>
 #include <ciuki/biosvm.h>
+bool dosvm_fullscreen_owner_active(void);
 static uint8_t fs_bitmap[8193];
 static cvga_state fs_card;
 static bool fs_ports,fs_display,fs_refuse;
@@ -111,6 +112,8 @@ int display_fullscreen_record(const char *step,int result)
 }
 int display_fullscreen_checkpoint(const char *step,int result)
 {
+    if(!strcmp(step,"vga-load") || !strcmp(step,"guest-grant"))
+        CHECK(dosvm_fullscreen_owner_active());
     (void)result; fs_checkpoints++;
     if (fs_checkpoint_wait_ms) {
         g_ticks+=fs_checkpoint_wait_ms;

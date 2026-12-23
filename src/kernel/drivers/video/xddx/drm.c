@@ -187,6 +187,13 @@ int drmIoctl(int fd, unsigned long command, void *arg)
          * DRM_I810_GETAGE/FSTATUS answer a positive value, drm_ioctl
          * 853-858 passes it through). */
         if (e > 0) { xfree(mapping); return e; }
+        /* fx-chromerec Part 6: native LOCK already slept through its provider
+         * budget. Ordinary contention must neither multiply that budget nor
+         * poison the GPU. fx-recland: the lent master's provider (VIA); the
+         * X server's own DRI1 masters (i810) keep the retry bound below. */
+        if (command==DRM_IOCTL_LOCK && p->sv->dri1_authorize && (e==-11 || e==-16 || e==-4)) {
+            xfree(mapping); return fail(e);
+        }
         if (e != -4 && e != -11) { xfree(mapping); return fail(e); }
         if (p->sv->now_us && p->sv->now_us(p->sv->ctx) - start >= XDDX_ENGINE_BUDGET_US) {
             if (!p->fault) p->fault = "xddx_drm_retry_timeout";

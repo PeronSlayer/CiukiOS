@@ -83,6 +83,11 @@ static char accellost_record[256];
 #define OWNER_NAME "vmwaresvga-3d"
 #define FAMILY_NAME "vmwaresvga"
 #endif
+/* fx-chromerec Part 10 (review r7 finding 3, lead decision 2026-12-22
+ * item 3): one lost-stop contract for every family (render3d.h, beside
+ * render3d_device_lost). The lost stop never closes, retires or drops the
+ * service: any close aborts this model, UniChrome included (the Part 4
+ * close/retire/drop and the Part 9 model that admitted it are reverted). */
 int render3d_close(struct render3d_service *s) { (void)s; abort(); }
 int registry_quiesce(int h,gen_t g,registry_idle_proof_fn proof)
 { (void)h; (void)g; (void)proof; abort(); }
@@ -231,6 +236,7 @@ int main(void)
     assert(accellost_offers==held && accellost_releases==held);
     assert(DEV.lost && !DEV.contained && two.quarantined);
     assert(DEV.consumer==&retained && retained.quarantined && !retained.admission && retained.ram_bytes==1234);
+    assert(!retained.hardware_retired);   /* fx-chromerec Part 10: never retired by a lost stop */
 #ifdef LOST_TDFX
     assert(!tdfx3d_owner_retire_marker(0) && runtime_marker && !runtime_marker_retire);
     two.fb.generation++; /* restored desktop has a new generation, old 3D stays lost */

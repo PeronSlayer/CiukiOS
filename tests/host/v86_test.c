@@ -2148,6 +2148,34 @@ static void test_video_calls(void)
     puts("PASS biosvm video through the VESA driver: ScreenInit/SwitchMode 4F02(LFB, D15), read-back, VBE error and restore, temporary aperture/leases, driver port confinement, native-input isolation, timeout quarantine");
 }
 
+/* fx-chromerec Part 9 (review r6 finding 5): the common layer's check that a
+ * retained owner's failed return left the legacy VGA decode free covers
+ * every range claim_video claims: MONO and COLOUR ports, the A0000h-BFFFFh
+ * window and, under QEMU, the Bochs DISPI ports (dispi_present). A held
+ * range refuses; DISPI counts only where the broker would claim it. */
+static void test_video_vga_free(void)
+{
+    video_fixture(); g_boot.input_policy=CBI_INPUT_NATIVE;
+    g_boot.flags|=CBI_F_SMBIOS_QEMU;
+    CHECK(dispi_present() && biosvm_video_vga_free());
+    static const struct { enum res_type type; uint32_t start,end; } held[]={
+        {RES_PORT,0x3b0,0x3bc},{RES_PORT,0x3c0,0x3e0},{RES_MMIO,0xa0000,0xb0000},
+        {RES_MMIO,0xb8000,0xc0000},{RES_PORT,0x1ce,0x1d0}};
+    for (unsigned i=0;i<ARRAY_SIZE(held);i++) {
+        int h=registry_claim(held[i].type,held[i].start,held[i].end,"native-vga",false);
+        CHECK(h>=0); gen_t gen=registry_get(h)->generation;
+        CHECK(!biosvm_video_vga_free());
+        if (held[i].type==RES_PORT && held[i].start==0x1ce) {
+            g_boot.flags&=~CBI_F_SMBIOS_QEMU;
+            CHECK(!dispi_present() && biosvm_video_vga_free());
+            g_boot.flags|=CBI_F_SMBIOS_QEMU;
+        }
+        CHECK(!registry_release(h,gen) && biosvm_video_vga_free());
+    }
+    CHECK(!video_claimed && !video_lease_count && !video_call_count);
+    puts("PASS biosvm_video_vga_free: MONO/COLOUR ports, the A0000h and B8000h window ranges and the QEMU DISPI ports each refuse while another owner holds them; DISPI only under QEMU");
+}
+
 static void test_fullscreen_calls(void)
 {
     video_fixture();
@@ -3988,6 +4016,7 @@ int main(int argc,char **argv)
     test_pm_timer();
     test_port61_refresh();
     test_dpms();
+    test_video_vga_free();
     test_display_start();
     test_video_calls();
     test_video_timing_limits();test_video_panel();test_video_panel_round2();test_fullscreen_t23_timing();test_video_vmvbe();test_video_indexed();test_video_lease_palette();test_dos_banked_granularity();

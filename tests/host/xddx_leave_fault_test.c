@@ -18,10 +18,22 @@ static void *allocate(void *ctx, size_t n) { (void)ctx; return calloc(1, n); }
 static void release(void *ctx, void *p, size_t n) { (void)ctx; (void)n; free(p); }
 static uint64_t now(void *ctx) { (void)ctx; return 0; }
 static void port_out(void *ctx, uint16_t p, uint8_t v) { (void)ctx; (void)p; (void)v; outs++; }
-static const struct xddx_services services = {.alloc = allocate, .free = release, .now_us = now, .port_out = port_out};
+static struct xddx_services services = {.alloc = allocate, .free = release, .now_us = now, .port_out = port_out};
 static bool halt_on_fault(void) { return halt; }
 static const struct xddx_hooks hooks = {.driver_halt_on_fault = halt_on_fault};
-static const struct xddx_driver driver = {.hooks = &hooks};
+static struct xddx_driver driver = {.hooks = &hooks};
+static unsigned events[16], event_count, refuse_event, enters;
+static bool return_ok=true;
+static int native_vt(void *ctx,unsigned event)
+{
+    assert(ctx==&port && event_count<16); events[event_count++]=event;
+    if (event==XDDX_DRI1_ENTER_COMMIT) assert(port.state==XDDX_ACTIVE && scrn.vtSema);
+    return event==refuse_event ? -11 : 0;
+}
+static int mode_valid(uint16_t id,const struct xddx_layout *l,const struct xddx_mode *m,unsigned ram)
+{ (void)id;(void)l;(void)m;(void)ram;return 0; }
+static Bool enter_vt(int index,int flags) { (void)index;(void)flags;enters++;return return_ok; }
+static Bool save_screen(ScreenPtr screen,int mode) { (void)screen;(void)mode;return TRUE; }
 static void sync_engine(ScrnInfoPtr p) { assert(p == &scrn); if (sync_fault && !port.fault) port.fault = sync_fault; }
 static void leave_vt(int index, int flags)
 {
@@ -70,7 +82,46 @@ int main(void)
     assert(!strcmp(port.fault, "engine_timeout") && !outs_in_leave);
     assert(!leave(NULL, NULL) && outs_in_leave == 1 && port.state == XDDX_AWAY);
     halt = false;
+    /* Common DRI1 retained-client transaction, independent of any family.
+     * Callback errors are lifecycle fixtures, not a modeled device reset. */
+    screen->dri1_live=true;screen->open=screen->preinit=true;
+    services.dri1_vt=native_vt;services.drm_ctx=&port;
+    driver.mode_valid=mode_valid;
+    screen->layout=(struct xddx_layout){32,24,640};
+    DisplayModeRec mode={.HDisplay=640,.VDisplay=480,.HTotal=800,.VTotal=525,.Clock=25200};
+    mode.next=mode.prev=&mode;scrn.modes=&mode;scrn.currentMode=&mode;
+    scrn.EnterVT=enter_vt;screen->screen.SaveScreen=save_screen;
+    const struct xddx_mode requested={640,480,60};
+    refuse_event=XDDX_DRI1_LEAVE_PREPARE;event_count=0;
+    assert(leave(NULL,NULL)==-11 && !leaves && !screen->dri1_vt_retained && event_count==1);
+    refuse_event=XDDX_DRI1_LEAVE_COMMIT;event_count=0;
+    assert(leave(NULL,NULL)==-11 && leaves==1 && screen->dri1_vt_retained && port.state==XDDX_AWAY);
+    assert(event_count==2 && events[0]==XDDX_DRI1_LEAVE_PREPARE && events[1]==XDDX_DRI1_LEAVE_COMMIT);
+    assert(xddx_close(&port)==-16); /* no resource release while suspended */
+    refuse_event=0;
+    assert(!xddx_leave(&port) && leaves==1 && events[2]==XDDX_DRI1_LEAVE_COMMIT);
+    refuse_event=XDDX_DRI1_ENTER_PREPARE;enters=0;
+    assert(xddx_enter(&port,&screen->layout,&requested)==-11 && !enters && screen->dri1_vt_retained);
+    refuse_event=0;event_count=0;
+    assert(!xddx_enter(&port,&screen->layout,&requested) && enters==1 && !screen->dri1_vt_retained);
+    assert(event_count==2 && events[0]==XDDX_DRI1_ENTER_PREPARE && events[1]==XDDX_DRI1_ENTER_COMMIT);
+    event_count=0;
+    assert(!leave(NULL,NULL) && screen->dri1_vt_retained);
+    refuse_event=XDDX_DRI1_ENTER_COMMIT;
+    assert(xddx_enter(&port,&screen->layout,&requested)==-11 && screen->dri1_vt_retained);
+    assert(port.fault && events[event_count-1]==XDDX_DRI1_ENTER_ABORT);
+    xddx_fault_clear(&port);assert(port.fault && xddx_close(&port)==-16);
+    unsigned before=enters;
+    assert(xddx_enter(&port,&screen->layout,&requested)<0 && enters==before);
+    /* The synthetic provider owns no allocation/device. Dispose only its
+     * fixture record; production retained providers require owner recovery. */
+    screen->dri1_vt_retained=false;port.fault=NULL;refuse_event=0;
+    event_count=0;assert(!leave(NULL,NULL));return_ok=false;
+    assert(xddx_enter(&port,&screen->layout,&requested)<0 && port.fault && screen->dri1_vt_retained);
+    assert(events[event_count-1]==XDDX_DRI1_ENTER_ABORT);
+    xddx_fault_clear(&port);assert(port.fault);
     xddx_current = NULL;
     puts("xddx_leave per-callback fault record: double fault keeps ownership, exclusion held PASS");
+    puts("Shared DRI1 retained VT: ordered prepare/commit/abort, no close during suspension, retry before callbacks, failed restore retains exclusion across fault clear PASS");
     return 0;
 }

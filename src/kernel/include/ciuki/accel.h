@@ -125,6 +125,28 @@ struct accel_ops {
      * for subsequent work, with every affected 3D context invalidated.
      * Any other result follows the existing stop/quarantine path. */
     int (*recover_engine)(void *);
+    /* Optional retained DOS session, presenter held. NULL next parks the
+     * existing screen/clients and returns exclusive VGA authority; non-NULL
+     * restores that same lifetime against a verified matching framebuffer's
+     * new active lease. Reserve backing before hardware changes. Failure
+     * retains backing and closes admission; EOPNOTSUPP must precede changes.
+     * EINPROGRESS means LeaveVT began: withdraw the front and retain this
+     * owner for retry/rollback, even though its park failed.
+     * Ordinary mode changes/unbind still use stop. Kernel interface only.
+     * fx-chromerec Part 9: a failed session(ctx,next) leaves the device as
+     * session(ctx,NULL) left it (legacy VGA I/O and A0000h-BFFFFh released
+     * with no CPU alias, EnterVT's registers restored to its entry state,
+     * storage and authority retained), whatever the engine certificate;
+     * the contract and its sources are in video/display_session.h. */
+    int (*session)(void *, const struct fb_device *next);
+    /* Return the positive authorized byte count, up to the requested extent,
+     * of the retained session's measured exclusive CPU aperture, or errno.
+     * The common DOS mapper withdraws its alias before session resumes. */
+    int (*session_aperture)(void *, uint32_t start, uint32_t bytes);
+    /* Private common containment transaction, presenter held. Keeps mode,
+     * generation, clients and BOs; success requires the driver's complete
+     * reinitialization and functional certificate. Failure retains them. */
+    int (*recover_live)(void *);
 };
 struct vfs;
 /* -EOPNOTSUPP guarantees no submission and no modified pixels. Legacy

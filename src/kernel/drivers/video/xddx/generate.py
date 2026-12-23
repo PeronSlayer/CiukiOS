@@ -754,7 +754,17 @@ PATCHES += [('O7',
   '\t\txfree(pDRIPriv->partial3DContextStore);\n\t    DRIDestroyContextPriv(pDRIContextPriv);\n'
   '\t    pDRIPriv->hiddenContextStore = NULL; /* CiukiOS L27 */\n'
   '\t    pDRIPriv->partial3DContextStore = NULL;\n'
-  '\t    pDRIPriv->myContextPriv = NULL;\n')]
+  '\t    pDRIPriv->myContextPriv = NULL;\n'),
+ # fx-chromerec Part 7 (review r4 finding 1), ported by fx-recland from the
+ # retired second view: Linux v6.1.100 registers DRM_IOCTL_UNLOCK as
+ # DRM_AUTH only (drm_legacy_unlock). On a lent master the server's own
+ # release of the lock it holds needs the holder's identity (its screen
+ # record and the DRM provider), never the display generation
+ # (dri1_authorize) that taking the lock needs (L24). The X server's own
+ # master keeps L24's screen-index rule (dri.c dri_native_holder).
+ ('L28', 'dri.c',
+  '    if (!dri_native_authorized(pScreen)) { dri_native_fault("dri1_unlock_authority"); return; } /* CiukiOS L24 */',
+  '    if (!dri_native_holder(pScreen)) { dri_native_fault("dri1_unlock_authority"); return; } /* CiukiOS L24 L28 */')]
 
 SOURCES['xf86Cursors.c'] = (HEADERS / 'src' / 'xf86Cursors.c', 'xorg-server-1.7.7/hw/xfree86/modes/xf86Cursors.c')
 # fx-r300 continuation 20 (f7-family-radeon-r300.md 21.31): the Render

@@ -8,7 +8,6 @@
  * grant and lock services around the module are modelled.
  * SPDX-License-Identifier: MIT */
 #include <assert.h>
-#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <ciuki/kernel.h>
@@ -41,14 +40,10 @@ void display_worker_wake(void) { worker_wakes++; }
 const struct ciuki_credential *security_credential(const struct process *p) { (void)p;return NULL; }
 bool security_process_live(const struct process *p) { return p && p->state==PROC_LIVE; }
 bool security_system(const struct process *p) { (void)p;return false; }
-/* Records are bounded: the last line and a count, never written under the
- * drawable lock (display_drawable.c drops it around every klog). */
-static char last_record[256];
-static unsigned records;
-void klog(const char *fmt,...)
-{
-    va_list ap;va_start(ap,fmt);vsnprintf(last_record,sizeof(last_record),fmt,ap);va_end(ap);records++;
-}
+/* fx-recland: klog is the one in openchrome_kernel_test.c (fx-chromerec
+ * Part 11), which every WGL composition links: it counts the recovery and
+ * teardown records the tests read and drops the rest, so display_drawable.c's
+ * records (written with the drawable lock dropped) stay bounded. */
 void kmutex_lock(struct kmutex *m) { (void)m;assert(!drawable_locked);drawable_locked=true; }
 void kmutex_unlock(struct kmutex *m) { (void)m;assert(drawable_locked);drawable_locked=false; }
 int copy_from_user(void *dst,uint32_t base,uint32_t n)

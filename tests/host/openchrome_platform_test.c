@@ -15,6 +15,7 @@
 #include <ciuki/mm.h>
 #include <ciuki/cpu.h>
 #include <ciuki/agp.h>
+#include <ciuki/task.h>
 #include "../../src/kernel/drivers/video/unichrome/via_platform.h"
 #include "../../src/kernel/drivers/video/unichrome/via_drm/master.h"
 #include "../../src/kernel/drivers/video/unichrome/via_drm/uc_via_drm.h"
@@ -43,6 +44,15 @@ static struct dri1_device *bound;
 static bool lease_valid=true;
 static bool stop_task;
 bool fbdev_stop_task(void) { return stop_task; }
+/* fx-recland: fx-chromerec's via_platform.c reads the running task
+ * (may_sleep through task_current: a running task may block, as the VIA
+ * module assumed while the service was absent) and the frame's registry
+ * record (uc_via_kernel_session_rebind). This seam is one running host
+ * task and never rebinds a retained DOS session. */
+static struct task seam_task={.state=T_RUNNING};
+struct task *g_current=&seam_task;
+bool registry_valid(int handle,gen_t generation)
+{ (void)handle;(void)generation;assert(!"the DDX seam never rebinds a retained session");return false; }
 
 /* Kernel services around via_platform.c. */
 unsigned system_agp_setting(void) { return 2; }

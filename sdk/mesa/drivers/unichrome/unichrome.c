@@ -42,6 +42,21 @@ struct cm_sarea {
     struct cm_uc_texture *textures;
     void *mapped_sarea;
     struct cm_uc_free *deferred;   /* fx-chromefin part 17: resent after the resume */
+    /* fx-recland: the view belongs to a client the kernel retired (set by
+     * unichrome_reopened). Its kernel context went with that client, so its
+     * contexts lock through the view (dri_platform.c, no kernel_lock). */
+    int view_retired;
+    /* fx-recland Part 2 (review r1 finding 1): the device client's ADD_CTX
+     * answer. The kernel gives one context per file and ADD_CTX returns
+     * that same identity (via_drm/module.c:913, :1014-1016), so every
+     * context of the area takes it: asked once, while the device serves
+     * requests, and kept while it pauses or loses its lease. 0 until
+     * granted; cleared with the view (unichrome_reopened). */
+    drm_context_t kernel_context;
+    /* fx-recland Part 2 (review r1 finding 3): the context holding the word
+     * through drmGetLock (dri_platform.h), the area's contexts sharing
+     * kernel_context. */
+    struct cm_dri_lock_holder lock;
 };
 struct unichrome_loader_context {
     struct cm_display display;
@@ -164,13 +179,25 @@ static int unichrome_command(void *ctx,unsigned command,void *data,size_t size) 
      * ring (useAgp). A kernel without the complete module, or with the ring
      * down, refuses it: Mesa then uses PCICMD, and the refusal is an answer,
      * not the context's sticky error. */
-    if(command==DRM_VIA_DMA_INIT || command==CIUKI_DRM_IOCTL_MAP || command==CIUKI_DRM_IOCTL_UNMAP) return c->display.ioctl(c->display.opaque,(unsigned)command,data,size);
+    if(command==DRM_VIA_DMA_INIT || command==CIUKI_DRM_IOCTL_MAP || command==CIUKI_DRM_IOCTL_UNMAP) {
+        int e=c->display.ioctl(c->display.opaque,(unsigned)command,data,size);
+        /* fx-recland Part 2: a VIA_DMA_INITIALIZED answered 0 while the
+         * device sets requests aside (a context created during a pause or
+         * a loss, review r1 finding 1) is not the module's answer. Mesa
+         * would take it as an initialized AGP ring (via_fb.c:88-91 useAgp)
+         * and abort at its first DRM_VIA_CMDBUF_SIZE on a client without
+         * one (via_ioctl.c:691-702; Linux via_dma.c refuses it). Answered
+         * as a refusal: Mesa uses PCICMD, which the module serves with or
+         * without the ring (via_drm/module.c pio_wire; ring_submit falls
+         * back to it). */
+        return !e && command==DRM_VIA_DMA_INIT && uc_lost(c) ? -EAGAIN : e;
+    }
     if(command==DRM_VIA_PCICMD || command==DRM_VIA_CMDBUFFER) {
         for(struct cm_uc_texture *t=c->area->textures;t;t=t->next) {
             unsigned at=t->offset,n=t->size;
             if(c->display.upload && (!t->copy || memcmp(t->copy,c->display.framebuffer+at,n))) {
                 int e=c->display.upload(c->display.opaque,at,c->display.framebuffer+at,n);
-                if(e) { c->cost.error=e;return e; }
+                if(e) { if(e!=-EAGAIN && e!=-EBUSY)c->cost.error=e;return e; }
                 if(!t->copy) t->copy=malloc(n);
                 if(!t->copy) { c->cost.error=-12;return -12; }
                 memcpy(t->copy,c->display.framebuffer+at,n);c->cost.upload_bytes+=n;
@@ -178,7 +205,7 @@ static int unichrome_command(void *ctx,unsigned command,void *data,size_t size) 
         }
     }
     int e=c->display.ioctl(c->display.opaque,(unsigned)command,data,size);
-    if (e) c->cost.error=e;
+    if (e && e!=-EAGAIN && e!=-EBUSY) c->cost.error=e;
     if(!e && (command==DRM_VIA_PCICMD || command==DRM_VIA_CMDBUFFER) && size==sizeof(drm_via_cmdbuffer_t)) {
         const drm_via_cmdbuffer_t *b=data;
         c->cost.submissions++;c->cost.command_bytes+=b->size;
@@ -187,6 +214,13 @@ static int unichrome_command(void *ctx,unsigned command,void *data,size_t size) 
     }
     ((drm_via_sarea_t *)((char *)c->screen.pSAREA+c->device.sarea_priv_offset))->ctxOwner=0;
     return e;
+}
+/* fx-recland Part 2: the interrupt answer another context of c's area had
+ * (the same device client); 0 when there is none. */
+static int uc_area_irq(const struct unichrome_loader_context *c) {
+    for(unsigned i=0;i<16;i++)
+        if(slots[i] && slots[i]!=c && slots[i]->area==c->area && slots[i]->screen_live) return slots[i]->device.irqEnabled;
+    return 0;
 }
 static struct unichrome_loader_context *unichrome_loader_create(const struct cm_display *d,struct unichrome_loader_context *share) {
     if (!d || !d->ioctl || !d->framebuffer || !d->aperture || !d->width || !d->height ||
@@ -209,7 +243,24 @@ static struct unichrome_loader_context *unichrome_loader_create(const struct cm_
     if (slot==16) return NULL;
     struct unichrome_loader_context *c=calloc(1,sizeof(*c)); if (!c) return NULL;
     c->display=*d; c->slot=slot; c->screen.fd=-1;
-    for(unsigned i=0;i<16;i++) if(slots[i] && slots[i]->display.framebuffer==d->framebuffer) { c->area=slots[i]->area; break; }
+    /* fx-recland Part 2 (review r1 finding 5): an area whose view belongs
+     * to a client the kernel retired (unichrome_reopened) is joined only
+     * - by a share peer's context: texture lists are per area (an ALLOCMEM
+     *   is recorded on the area of the context that sent it, cm_uc_memory,
+     *   and uploaded by that area's commands, unichrome_command), so the
+     *   contexts of one share group stay on one area; and
+     * - while the device serves no request (paused or lost): a fresh area
+     *   needs the kernel's MAP and ADD_CTX, which are set aside then
+     *   (fx-chromefin part 16's join, as before the landing).
+     * Otherwise the context maps the live SAREA and takes the live client's
+     * kernel context, so it arbitrates with the module's lock word. */
+    struct cm_sarea *retired=NULL;
+    if(share && share->display.framebuffer==d->framebuffer) c->area=share->area;
+    else for(unsigned i=0;i<16;i++) if(slots[i] && slots[i]->display.framebuffer==d->framebuffer) {
+        if(!slots[i]->area->view_retired) { c->area=slots[i]->area; break; }
+        if(!retired) retired=slots[i]->area;
+    }
+    if(!c->area && retired && d->lost && d->lost(d->opaque)) c->area=retired;
     if(!c->area) c->area=calloc(1,sizeof(*c->area));
     if(!c->area) { free(c); return NULL; }
     c->area->refs++; slots[slot]=c;
@@ -224,7 +275,7 @@ static struct unichrome_loader_context *unichrome_loader_create(const struct cm_
     c->screen.dri_version=(__DRIversion){4,0,0};
     c->screen.drm_version=(__DRIversion){2,11,1};
     c->platform=(struct cm_dri_device){.display=&c->display,.private=c,.command=unichrome_command,
-        .lock=&c->area->common.lock.lock,.major=2,.minor=11,.patch=1};
+        .lock=&c->area->common.lock.lock,.major=2,.minor=11,.patch=1,.holder=&c->area->lock};
     c->screen.fd=cm_dri_open(&c->platform);
     if(c->screen.fd<0) goto fail;
     c->screen.pSAREA=&c->area->common;
@@ -240,6 +291,21 @@ static struct unichrome_loader_context *unichrome_loader_create(const struct cm_
             c->screen.pSAREA=c->mapped_sarea;
             c->device.sarea_priv_offset=sizeof(drm_sarea_t);
             c->platform.lock=&((drm_sarea_t *)c->mapped_sarea)->lock.lock;
+            if(!c->area->view_retired) {
+                /* fx-recland Part 2 (review r1 finding 1): ADD_CTX once per
+                 * area (kernel_context above). A second context created
+                 * while the device pauses (a covered lease, VIA live
+                 * recovery) or is lost takes the cached identity: the
+                 * device would set its ADD_CTX aside and answer 0. */
+                if(!c->area->kernel_context) {
+                    drm_ctx_t kernel_context={0};
+                    if(d->ioctl(d->opaque,DRM_IOCTL_ADD_CTX,&kernel_context,sizeof(kernel_context)) ||
+                        !kernel_context.handle || kernel_context.handle>=DRM_LOCK_HELD) goto fail;
+                    c->area->kernel_context=kernel_context.handle;
+                }
+                c->context.hHWContext=c->area->kernel_context;
+                c->platform.kernel_lock=1;
+            }
         }
         else if(mapped!=-EOPNOTSUPP && mapped!=-ENOTTY && mapped!=-EINVAL) goto fail;
         /* fx-chromefin part 16: views kept from a lost device go through
@@ -247,7 +313,12 @@ static struct unichrome_loader_context *unichrome_loader_create(const struct cm_
         if(!mapped && d->lost && pending_unmaps) sarea_unmap_pending(d->opaque);
         if(d->wait_vblank) {
             struct ciuki_drm_wait_vblank v={.type=1};
-            c->device.irqEnabled=!d->wait_vblank(d->opaque,&v);
+            int e=d->wait_vblank(d->opaque,&v);
+            /* fx-recland Part 2: answered 0 while the device sets requests
+             * aside, not the kernel's answer (ciuki_mesa.h lost): another
+             * context of this area asked the same client; without one, no
+             * interrupt (Mesa's VBLANK_FLAG_NO_IRQ path never waits). */
+            c->device.irqEnabled=!e && d->lost && d->lost(d->opaque) ? uc_area_irq(c) : !e;
         }
     }
     c->screen.pDevPriv=&c->device; c->screen.devPrivSize=sizeof(c->device);
@@ -262,7 +333,8 @@ static struct unichrome_loader_context *unichrome_loader_create(const struct cm_
         .blueBits=d->color_bits==16?5:8,.alphaBits=d->alpha_bits,
         .rgbBits=d->color_bits,.depthBits=d->depth_bits,.stencilBits=d->stencil_bits,
         .haveDepthBuffer=GL_TRUE,.haveStencilBuffer=d->stencil_bits?GL_TRUE:GL_FALSE};
-    c->context.driScreenPriv=&c->screen; c->context.hHWContext=slot+1;
+    c->context.driScreenPriv=&c->screen;
+    if(!c->platform.kernel_lock) c->context.hHWContext=slot+1;
     if (!driDriverAPI.CreateContext(API_OPENGL,&visual,&c->context,share?share->context.driverPrivate:NULL)) goto fail;
     c->context_live=1;
     ((struct via_context *)c->context.driverPrivate)->allowPageFlip=0;
@@ -282,6 +354,10 @@ fail:
 static int unichrome_loader_make_current(struct unichrome_loader_context *c) {
     if (!c) return _mesa_make_current(NULL,NULL,NULL);
     if(_mesa_get_current_context()==((struct via_context *)c->context.driverPrivate)->glCtx) return 1;
+    /* Logical GL contexts can share a client file's hardware identity.
+     * Switching them still loses cached device state, exactly as ctxOwner
+     * loss does in viaGetLock. Keep the kernel identity for lock ownership. */
+    ((struct via_context *)c->context.driverPrivate)->newEmitState=~0u;
     c->context.driDrawablePriv=&c->drawable; c->context.driReadablePriv=&c->drawable;
     int result=driDriverAPI.MakeCurrent(&c->context,&c->drawable,&c->drawable);
     /* viaMakeCurrent attaches its embedded renderbuffers after the initial
@@ -340,6 +416,7 @@ static void unichrome_loader_destroy(struct unichrome_loader_context *c) {
     if (c->configs) { for(unsigned i=0;c->configs[i];i++) free((void *)c->configs[i]); free(c->configs); }
     cm_dri_close(c->screen.fd);
     slots[c->slot]=NULL;
+    if(c->area->lock.holder==&c->platform) c->area->lock.holder=NULL;   /* fx-recland Part 2 */
     if(!--c->area->refs) {
         if(c->area->mapped_sarea) {
             /* fx-chromefin part 16: a device that discards requests (its
@@ -468,6 +545,10 @@ static int share(void *a,void *b) {
     struct gl_context *dst=((struct via_context *)d->context.driverPrivate)->glCtx;
     struct gl_context *src=((struct via_context *)s->context.driverPrivate)->glCtx;
     if(dst->Shared==src->Shared) return 1;
+    /* fx-recland Part 2 (review r1 finding 5): texture lists are per area
+     * (unichrome_loader_create); contexts on two areas (one retired by a
+     * reopen) never share objects. */
+    if(d->area!=s->area) return 0;
     if(dst->Shared->RefCount!=1 || _mesa_HashFirstEntry(dst->Shared->TexObjects) ||
         _mesa_HashFirstEntry(dst->Shared->DisplayList)) return 0;
     return _mesa_share_state(dst,src);
@@ -498,11 +579,29 @@ extern int cm_unichrome_wire_control(void *,cm_exchange,unsigned,void *,size_t);
  * process's (after a retirement the kernel's revoked view, a private zero
  * page: drm/shared_map.c). */
 static void unichrome_reopened(void *device) {
-    struct cm_sarea *area=NULL;
     for(unsigned i=0;i<16;i++) {
         struct unichrome_loader_context *c=slots[i];
         if(!c || c->display.opaque!=device) continue;
-        area=c->area;
+        /* fx-recland Part 2 (review r1 finding 5): every area of the device
+         * goes with the old client, not only the last one seen (a context
+         * created after an earlier reopen has its own area, mapped and
+         * ADD_CTX'd on the client retired now). Idempotent per area. */
+        struct cm_sarea *area=c->area;
+        if(area->mapped_sarea) area->view_retired=1;
+        area->kernel_context=0;
+        while(area->textures) {
+            struct cm_uc_texture *t=area->textures;area->textures=t->next;
+            free(t->copy);free(t);
+        }
+        /* fx-chromefin part 17: frees set aside for the old client name its
+         * indices; its blocks went with it. */
+        uc_deferred_drop(area);
+        /* fx-recland: fx-chromefin part 16 keeps the retired client's view
+         * (zero pages) until the context goes; fx-chromerec Part 7's kernel
+         * context (ADD_CTX) went with that client, and the new client's
+         * LOCK names another one (uc_via_native_lock: -EINVAL). The
+         * context locks through its view from now on. */
+        c->platform.kernel_lock=0;
         if(!c->context_live) continue;
         struct via_context *v=c->context.driverPrivate;
         for(unsigned heap=0;heap<VIA_MEM_SYSTEM;heap++) {
@@ -526,13 +625,6 @@ static void unichrome_reopened(void *device) {
             v->total_alloc[t->memType]-=t->size; free(t);
         }
     }
-    while(area && area->textures) {
-        struct cm_uc_texture *t=area->textures;area->textures=t->next;
-        free(t->copy);free(t);
-    }
-    /* fx-chromefin part 17: frees set aside for the old client name its
-     * indices; its blocks went with it. */
-    if(area) uc_deferred_drop(area);
     sarea_unmap_pending(device);   /* fx-chromefin part 16: through the new client */
 }
 /* fx-chromefin part 16 (review r7 finding 1): the device is admitted again on
@@ -553,6 +645,16 @@ static int unichrome_retire(void *device) {
     if(pending_unmaps && cm_device_can_follow(device)) sarea_unmap_pending(device);
     return 0;
 }
+/* fx-recland Part 2 (review r1 finding 2, driver.h lock_word): the module's
+ * lock word as the device's client sees it, through a context that locks
+ * through the kernel (its area's live view of the client's SAREA). Every
+ * live area of the device maps the same client's SAREA. */
+static const volatile unsigned *unichrome_lock_word(void *device) {
+    for(unsigned i=0;i<16;i++)
+        if(slots[i] && slots[i]->display.opaque==device && slots[i]->platform.kernel_lock)
+            return slots[i]->platform.lock;
+    return NULL;
+}
 static int swap_interval(void *p,int interval) {
     struct unichrome_loader_context *c=p;
     if(!c || !c->screen_live) return -EINVAL;
@@ -566,4 +668,5 @@ const struct cm_driver cm_unichrome_driver={5,create,destroy,make_current,swap,f
     unichrome_rebound, /* fx-chromefin part 14; part 16: resume and reopen */
     .swap_interval=swap_interval,.wait_swap=wait_swap,
     .retire=unichrome_retire,.reopened=unichrome_reopened, /* fx-chromefin part 16 */
+    .lock_word=unichrome_lock_word, /* fx-recland Part 2 */
     .window_present=1 /* fx-gpuhist round 24: the kernel's unichrome/mesa_owner.c present_window */};

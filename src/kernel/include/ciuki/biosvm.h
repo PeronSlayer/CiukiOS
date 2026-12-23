@@ -99,6 +99,10 @@ int biosvm_video_handoff_finish(uint16_t firmware_mode);
 int biosvm_video_reset(const char *successor, int (*reset)(void), bool *reset_done);
 CKM_EXPORT int biosvm_video_switch(uint16_t mode, uint8_t info[256]);
 int biosvm_video_text(void); /* qualified VGA mode 3, with readback */
+/* fx-chromerec Part 8: every VGA port range is free or held by firmware
+ * video, so a video BIOS call cannot meet a foreign VGA owner (claim_video
+ * quarantines the family on that conflict). Quiet, no lock taken. */
+bool biosvm_video_vga_free(void);
 /* fx-panelbios: inside a fbdev change transaction, tell the video BIOS that
  * the Savage flat panel is on (INT 10h 4F14h 0103h/0003h, SavageSetPanelEnabled;
  * SR31 register fallback). stale: the boot lit it by register. */

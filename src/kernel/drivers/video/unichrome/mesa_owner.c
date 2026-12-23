@@ -26,10 +26,29 @@ extern int uc3d_media_enter(uint32_t) __attribute__((weak));
 extern void uc3d_media_leave(void) __attribute__((weak));
 /* drivers/fbdev.c (<ciuki/fbdev.h>): weak for compositions without fbdev. */
 extern bool fbdev_stop_task(void) __attribute__((weak));
+static bool session_paused(struct uc3d_device *d)
+{
+    if (!d || !d->engine || !d->engine->drm) return false;
+    if (__atomic_load_n(&d->engine->session_away,__ATOMIC_ACQUIRE)) return true;
+    struct uc_via_stats stats;uc_via_stats_get(d->engine->drm,&stats);
+    return stats.clients_paused;
+}
+static int paused_error(const struct uc_client *m)
+{
+    return m->service->recovery_failed && !m->service->recovery_attempting ? -EIO : -EAGAIN;
+}
 static int media_enter(struct uc_client *m)
 {
-    if(uc3d_media_enter && uc3d_media_leave)return uc3d_media_enter(m->device->generation);
-    return m->device->memory.enter(m->device->memory.ctx,m->device->generation);
+    if(session_paused(m->device))return paused_error(m);
+    bool native=uc3d_media_enter && uc3d_media_leave;
+    int e=native ? uc3d_media_enter(m->device->generation) :
+        m->device->memory.enter(m->device->memory.ctx,m->device->generation);
+    /* The presenter acquisition may have slept behind the VT transition. */
+    if(!e && session_paused(m->device)) {
+        if(native)uc3d_media_leave();else m->device->memory.leave(m->device->memory.ctx);
+        return paused_error(m);
+    }
+    return e;
 }
 static void media_leave(struct uc_client *m)
 {
@@ -47,6 +66,7 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
        !uc3d_chip_class(0x1106,d->mesa_chipset) || !a->width || !a->height ||
        a->width>d->mode_width || a->height>d->mode_height || !d->engine || !d->engine->fb || a->format!=d->engine->fb->bpp ||
        (!media && a->levels!=16 && a->levels!=24)) return -EOPNOTSUPP;
+    if(session_paused(d))return -EAGAIN;
     struct uc_client *m=s->host.alloc(s->host.ctx,sizeof(*m));if(!m) return -ENOMEM;
     memset(m,0,sizeof(*m));m->service=s;m->device=d;struct uc_mesa_config *c=&m->config;
     m->media=media;m->present_lease=s->screen_lease;
@@ -107,6 +127,11 @@ static int close_device(void *ctx) {
     if(!ctx) return 0;
     struct uc_client *m=ctx;if(m->service->busy || m->service->queued) return -EBUSY;
     struct uc_engine *engine=m->device->engine;
+    struct uc_via_stats stats={0};
+    if (engine->drm) uc_via_stats_get(engine->drm,&stats);
+    bool failed=stats.lost && !stats.recovering && !stats.ring_up &&
+        !stats.pinned_pages && !stats.staging_buffers && engine->cpu_safe;
+    if(session_paused(m->device) && !failed)return -EBUSY;
     int e=0;
     if(m->application) {
         if(!uc_ddx_xvmc_close)return -EOPNOTSUPP;
@@ -116,10 +141,11 @@ static int close_device(void *ctx) {
          * already holds the presenter with submissions stopped, retires the
          * session without it. On a quarantined engine the DDX also requires
          * the stop's cpu_safe proof (review r4); any other refusal keeps the
-         * session. */
-        int entered=media_enter(m);
-        bool held=!entered;
-        if(!held && !(entered==-EBUSY && fbdev_stop_task && fbdev_stop_task()))return entered;
+         * session. fx-chromerec: a stopped lost device (failed) has no
+         * presenter section to take; its CPU-only close runs without it. */
+        int entered=failed ? 0 : media_enter(m);
+        bool held=!failed && !entered;
+        if(!failed && !held && !(entered==-EBUSY && fbdev_stop_task && fbdev_stop_task()))return entered;
         e=uc_ddx_xvmc_close(engine,m->application,m->application_pid);
         if(held)media_leave(m);
         if(e)return e;
@@ -129,9 +155,11 @@ static int close_device(void *ctx) {
     e=m->sarea_map && engine->drm_map_close ? engine->drm_map_close(m->sarea_map) : 0;
     if(e) return e;
     m->sarea_map=NULL;
-    e=uc3d_mesa_retire(m->device,&m->config);if(e) return e;
+    /* A stopped lost device has no live command stream to retire. Its
+     * file preclose reclaims CPU allocator records; never submit guards. */
+    e=failed ? 0 : uc3d_mesa_retire(m->device,&m->config);if(e) return e;
     if(m->file) { e=uc_via_close(m->file);if(e) return e;m->file=NULL; }
-    if(engine->drm_stop) { e=engine->drm_stop(engine);if(e) return e; }
+    if(!failed && engine->drm_stop) { e=engine->drm_stop(engine);if(e) return e; }
     struct render3d_service *s=m->service;uc_mesa_destroy(m->drm);s->host.free(s->host.ctx,m);return 0;
 }
 struct via_call {
@@ -174,6 +202,7 @@ static int inline_read(void *ctx,void *out,uint32_t address,uint32_t bytes)
 static int control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,uint32_t n)
 {
     struct uc_client *m=ctx;if(a->format) return -EINVAL;
+    if(session_paused(m->device))return paused_error(m);
     if(m->media)return -EOPNOTSUPP;
     if(!m->file) return uc_mesa_wire(m->drm,a->resource,data,n);
     if(a->resource==8 || a->resource==10) {
@@ -190,6 +219,7 @@ static int control_ref(void *ctx,struct ciuki_w32_render3d_args *a,const struct 
      * request never leaves it to a later one (fx-chromefin part 9). */
     struct uc3d_device *d=m->device;
     bool clipped=d->xvmc_clip_valid;d->xvmc_clip_valid=false;
+    if(session_paused(m->device))return paused_error(m);
     if(a->format || (a->bytes && a->bytes!=sizeof(r->ioctl))) return -EINVAL;
     if(a->resource==CIUKI_DRM_IOCTL_XVMC) {
         if(!uc_ddx_xvmc)return -EOPNOTSUPP;
@@ -248,6 +278,7 @@ static uint32_t control_out(uint32_t command,const void *record,uint32_t bytes)
 static int wait_vblank(void *ctx,struct ciuki_drm_wait_vblank *w)
 {
     struct uc_client *m=ctx;if(!m->file) return -EOPNOTSUPP;
+    if(session_paused(m->device))return paused_error(m);
     uint32_t wire[4]={w->type,w->sequence,0,0};
     int e=uc_via_wait_vblank(m->file,wire);
     w->type=wire[0];w->sequence=wire[1];w->tval_sec=wire[2];w->tval_usec=wire[3];return e;
@@ -255,11 +286,16 @@ static int wait_vblank(void *ctx,struct ciuki_drm_wait_vblank *w)
 static int poll(void *ctx)
 { struct uc_client *m=ctx;if(m->file) uc_via_poll(m->device->engine->drm);return 0; }
 static int transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_t n,bool write) {
-    struct uc_client *m=ctx;return m->media?-EOPNOTSUPP:uc3d_mesa_transfer(m->device,&m->config,plane,at,data,n,write);
+    struct uc_client *m=ctx;if(session_paused(m->device))return paused_error(m);
+    return m->media?-EOPNOTSUPP:uc3d_mesa_transfer(m->device,&m->config,plane,at,data,n,write);
 }
-static int present(void *ctx,const struct fb_device *fb) { struct uc_client *m=ctx;return m->media?-EOPNOTSUPP:uc3d_mesa_present(m->device,&m->config,fb); }
+static int present(void *ctx,const struct fb_device *fb) {
+    struct uc_client *m=ctx;if(session_paused(m->device))return paused_error(m);
+    return m->media?-EOPNOTSUPP:uc3d_mesa_present(m->device,&m->config,fb);
+}
 static int present_plane(void *ctx,const struct fb_device *fb,uint32_t plane) {
-    struct uc_client *m=ctx;return m->media?-EOPNOTSUPP:uc3d_mesa_present_plane(m->device,&m->config,fb,plane);
+    struct uc_client *m=ctx;if(session_paused(m->device))return paused_error(m);
+    return m->media?-EOPNOTSUPP:uc3d_mesa_present_plane(m->device,&m->config,fb,plane);
 }
 /* fx-gpuhist round 24 (lead decision 4): PRESENT_WINDOW of a window
  * drawable's client (drm.c drm_present_window, boxes placed and clipped by
@@ -272,6 +308,7 @@ static int present_plane(void *ctx,const struct fb_device *fb,uint32_t plane) {
  * nothing; engine faults are the owner's (unichrome3d_backend.c quarantine). */
 static int present_window(void *ctx,const struct fb_device *fb,uint32_t plane,const struct render3d_window *w) {
     struct uc_client *m=ctx;
+    if(session_paused(m->device))return paused_error(m);
     if(m->media)return -EOPNOTSUPP;
     if(plane!=CIUKI_DRM_FRONT && plane!=CIUKI_DRM_BACK) return -EINVAL;
     if(!fb || drm_window_boxes_check(w,fb,m->config.width,m->config.height)) return -EINVAL;
@@ -279,7 +316,23 @@ static int present_window(void *ctx,const struct fb_device *fb,uint32_t plane,co
     return uc3d_mesa_present_rects(m->device,&m->config,fb,plane==CIUKI_DRM_BACK?m->config.back:m->config.front,
                                    rect,drm_window_rects(w,rect));
 }
+/* fx-chromerec Part 7 (review r4 finding 1; drm.h drm_driver unlock): the
+ * Mesa client's DRM_IOCTL_UNLOCK of its own SAREA lock. Linux v6.1.100
+ * drm_legacy_unlock (DRM_AUTH only) frees the lock whatever the device is
+ * doing, so neither the owner's session pause nor the module's client
+ * admission applies; the module refuses any context but the holder's
+ * (uc_via_native_unlock, drm_legacy_lock_free's check). An XvMC media file
+ * and a PIO client without a module file hold no kernel lock. */
+static int unlock(void *ctx,const void *record,uint32_t bytes)
+{
+    struct uc_client *m=ctx;
+    if(!m || m->media || !m->file) return -EOPNOTSUPP;
+    if(!record || bytes!=8) return -EINVAL;
+    uint32_t w[2];memcpy(w,record,sizeof(w));
+    return w[1] ? -EINVAL : uc_via_native_unlock(m->file,w[0]);
+}
 const struct drm_driver unichrome_mesa_drm_driver={.id = 5, .open = open_device, .close = close_device,
     .control = control, .transfer = transfer, .present = present, .present_plane = present_plane, .poll = poll,
     .present_window = present_window /* fx-glwindow; fx-gpuhist round 24 */, .control_ref = control_ref,
-    .control_out = control_out, .wait_vblank = wait_vblank, .ages = NULL /* fx-legacydrm round 5 ages */};
+    .control_out = control_out, .wait_vblank = wait_vblank, .ages = NULL /* fx-legacydrm round 5 ages */,
+    .unlock_command = UC_VIA_CORE_UNLOCK, .unlock = unlock};

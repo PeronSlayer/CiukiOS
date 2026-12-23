@@ -2293,21 +2293,57 @@ map a zeroed page into a buffer object's vma once the device is unplugged
 VIA DRM allocates texture memory per file (`via_dri1.c:2725-2843`) and frees
 it at the file's close (`via_reclaim_buffers_locked`, `:2844`; `:2821` before the Part 16 hunk).
 
-Resident release (review r6 finding 1). `ddx.c` `stop_home` is the
-stop-task predicate of `uc_ddx_xvmc_close` and `via_platform.c` `stop_idle`:
-the owner engine, quarantined, `fbdev_stop_task()` and its own fresh
-`cpu_safe`. On a quarantined engine it admits only the home-only part of
-`driver.c` `resident_release`: `flip(0)` with its retrace wait and
-`uc_ddx_resident_rows(0,0)`; `uc_ddx_stop` calls `resident_release` for
-`s->active || stop_home(s)`. A flip into the band, new resident rows and
-every other task stay refused. `driver.c` `start` is split: `activate` holds
+Resident release (review r6 finding 1; rewritten by fx-recland Part 2,
+review r1 finding 6). `ddx.c` `stop_home` is the stop-task predicate of
+`uc_ddx_xvmc_close` and `via_platform.c` `stop_idle`: the owner engine,
+quarantined, `fbdev_stop_task()` and its own fresh `cpu_safe`. On a
+quarantined engine it admits only the home-only part of `driver.c`
+`resident_release` (`driver.c:272-282`): `flip(0)` with its retrace wait and
+`uc_ddx_resident_rows(0,0)`. A flip into the band, new resident rows and
+every other task stay refused. Three facts since the landing:
+
+- Routing. `uc_ddx_stop` sends every quarantined or away engine to
+  `stopped_lifetime` (`ddx.c:539`), which runs the release under
+  `stop_home(s)` for a lifetime that is not away (`ddx.c:660`). The
+  ordinary stop below it (`ddx.c:553`) releases only for an active engine;
+  its former `stop_home(s)` arm could never be true there and is gone.
+- Failed lifetime. A quarantined engine whose server fault is latched (a
+  failed recovery certificate, fx-chromerec; `stop_failed_home`,
+  `ddx.c:355-356`) has no AdjustFrame, DDX retrace wait or resident rows:
+  the faulted server refuses them. Its home-only release takes the
+  register-only path (`failed_home`, `ddx.c:358-363`, writing
+  `home_registers`, `ddx.c:417-427`, the registers of the panic path's
+  `home`) and waits for retrace on the CPU through the native engine
+  (`engine.c:278-288` `uc_engine_retrace`, bounded by `UC_POLL_LIMIT` and
+  80 ms, -EIO on 0xff). Its `sync` answers the recorded idle proof
+  (`ddx.c:325-327`: the stop task's quiesce and DDX sync are skipped for a
+  faulted server), so a refused DDX call never clears `cpu_safe` and the
+  contained presenter keeps drawing on the CPU. Upstream: OpenChrome 0.6.0
+  `VIAAdjustFrame` (`upstream/src/via_driver.c:287-300`) programs the start
+  address through `viaIGA1SetFBStartingAddress` (`via_display.c:1339-1393`:
+  CR0D, CR0C, CR48 bits 4:0 except on CLE266 AX, CR34 with the fire bits
+  last) and `viaIGA2SetFBStartingAddress` (`via_display.c:2731-2777`: CR62
+  bit 0 kept, CR63, CR64, CRA3); `CLE266_REV_IS_AX` is `via_regs.h:86`
+  (`early_cle266`); the retrace wait reads Input Status 1 as vgaHW's
+  `mmioReadST01` (xorg-server `vgaHW.c:419-422`, `IOBase+VGA_IN_STAT_1_OFFSET`)
+  with OpenChrome's MMIO base (`via_ums.c:267`
+  `vgaHWSetMmioFuncs(hwp, MapBase, 0x8000)`: 0x8000+0x3da).
+- Cases. The end-to-end run stops eight times
+  (`openchrome_recovery_test.h:264` `production_stops==8`): the batch
+  recovery, the quarantine recovery, the quarantined mode change and the
+  failed certificate, each for Mesa and for XvMC. After the failed
+  certificate's stop `chrome_recovery_cpu_present` proves a CPU present
+  reaches the frame and aborts otherwise
+  (`openchrome_recovery_fbdev.c`, review r1 finding 4).
+
+`driver.c` `start` is split: `activate` holds
 the register claim, the DDX start, the pixel probe, the resident heap and the
 ops, unchanged, after the eligibility, marker and UMA checks.
 
 The end-to-end test links `driver.c` (`openchrome_recovery_driver.c`):
 `ops.offscreen`, `ops.resident_release` and `ops.stop` (`stop_adapter`:
 sync, 3D owner stop, `uc_ddx_stop`, `release_resources`) are the production
-ones. At 32 bpp the presenter's band is claimed in all six cases (the Mesa
+ones. At 32 bpp the presenter's band is claimed in all eight cases (the Mesa
 cases before the 3D heap, the XvMC cases after their surface BOs, which
 then scan out from the band). At 16 bpp the production heap finds no
 interval: the DDX's EXA row limit (`resident_max_rows` 2047, so 2047 x 1280
@@ -2356,9 +2392,24 @@ view faults zeroed pages allocated at MAP. TTM maps one page over the whole
 vma; here each SAREA page has its own, so the lock word and the driver area
 do not alias. The record is freed by the view's last reference. The
 process's UNMAP through a later record of the same service removes exactly
-that dead view. An alias still keeps close busy, as before. The lock path
-needs no kernel: `drmGetLock` writes the local word (`dri_platform.c`), and
-the kernel takes its own lock for each call (`via_drm/module.c` `lock_hw`).
+that dead view. An alias still keeps close busy, as before. The kernel
+takes its own lock for each call (`via_drm/module.c` `lock_hw`).
+
+Lock word (fx-recland, landing fx-chromerec Part 7 on Parts 14-17; changed
+by fx-recland Part 2, Part 18 below): a context with a mapped SAREA takes
+the hardware lock through the module's LOCK and UNLOCK (`dri_platform.c`
+`drmGetLock`, `kernel_lock`). The device answers 0 for a request it set
+aside or discarded (`device.c` `exchange`: paused or lost; since Part 2 a
+contended LOCK's EAGAIN is returned as it is). That 0 is not taken as the
+grant: the loader reads the word through its view and takes it by the rule
+`drm_lock_take` applies, only when nobody holds it (a held word is never
+taken on such an answer, also when it shows the context's own number: the
+contexts of one area share it). Through a live view that is the module's
+word, and another holder is waited for. Through a revoked view the write
+lands in the zero page. After a reopen the context's kernel context
+belonged to the retired client, so `unichrome_reopened` switches every
+context of the device to the local word for good (`kernel_lock` 0) and
+retires every area (`view_retired`, cached kernel context cleared).
 
 Tests: `mesa_unichrome_wgl_test.c` `lost_device` runs a recovery stop, a
 mode change (a new generation of the same layout) and a lease revoke under
@@ -2548,3 +2599,119 @@ Lead decisions on the Part 16 report (2026-12-22), recorded:
    decision 3); their pause cases guard the resume path.
 4. `via_reclaim_buffers_locked` keeps upstream's stale `object_idr` entries
    (kept as upstream; `via/PATCHES.md`).
+
+## Part 18: fx-recland Part 2, review r1 (2026-12-23)
+
+Sources checked 2026-12-23: Linux v6.1.100
+[drm_lock.c](https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/drm_lock.c)
+(SHA-256 b826f1a7cf4ce801e9627affc9ada2d1f38c18ad41197ac8cbe27c1ceaff9278):
+`drm_lock_take` (58-94) publishes `_DRM_LOCK_CONT` on a held word with a
+compare-and-swap loop (66-76) and takes only an unheld one; a context that
+already holds the word is not granted again (79-87), so a nested LOCK of
+the holder sleeps for ever; `drm_legacy_lock` sleeps in `schedule()` (209)
+until the word is free and never answers EAGAIN; `drm_legacy_lock_free`
+(123-151) stores the bare context (138-142). Mesa 7.11.2 UniChrome
+(`third_party/mesa-7.11.2/src/mesa/drivers/dri/unichrome`):
+`LOCK_HARDWARE` (`via_context.h:352-359`) is `DRM_CAS(word, hHWContext,
+HELD|hHWContext)` and calls `viaGetLock`/`drmGetLock` only when that fails;
+`UNLOCK_HARDWARE` (`:364-365`, libdrm `xf86drm.h:545-550` `DRM_UNLOCK`) is
+the reverse `DRM_CAS` from exactly `HELD|hHWContext`, `drmUnlock` only when
+that fails (a waiter set CONT). Every `LOCK_HARDWARE` site (`via_context.c:693`, `via_ioctl.c:267`,
+`:399`, `:456`, `:468`, `:618`, `:653`, `:915`, `:950`, `via_span.c:158`)
+pairs with an `UNLOCK_HARDWARE` in the same function; `:913-915` unlocks,
+yields and locks again inside a held section. The one textual nesting,
+`viaWaitIdleLocked` (`via_ioctl.c:476-502`) reaching `viaEmitBreadcrumb`'s
+`LOCK_HARDWARE` through `viaSwapOutWork`, is unreachable: its only caller
+(`via_ioctl.c:723`) runs it after `abort()` on the failing branch. So Mesa
+never asks for the lock while it holds it.
+
+Second context during a pause or a loss (review r1 finding 1). opengl32
+has one shared device per process (`sdk/win32/opengl32/mesa.c:69`;
+`:878-908`: every context after the first runs `cm_device_context` on it),
+and its `follow` returns 1 for a paused device and 0 for a lost one whose
+reopen is still refused, so a second `wglMakeCurrent` creates a loader
+context on a device that sets every request aside. The kernel gives one
+context per file and ADD_CTX returns it (`via_drm/module.c:913`,
+`:1014-1016`), so `struct cm_sarea` caches the area's ADD_CTX answer
+(`kernel_context`): asked once while the device serves requests, given to
+every context of the area, cleared when a reopen retires the area. Two
+other set-aside answers at creation are not taken as the kernel's: a
+`VIA_DMA_INITIALIZED` answered 0 is turned into a refusal (Mesa would
+choose the AGP ring, `via_fb.c:88-91`, and abort at its first
+`DRM_VIA_CMDBUF_SIZE` on a client without one, `via_ioctl.c:691-702`;
+PCICMD works with or without the ring), and a `WAIT_VBLANK` answered 0
+gives the interrupt answer another context of the area had (0 without
+one). A fresh area still cannot be created while the device is paused: it
+needs the kernel's MAP and ADD_CTX. opengl32 never needs one: an area lives
+while one of its contexts lives, the device while one context lives
+(`mesa.c:948` closes it with the last), so before a reopen a context
+created during a pause always finds its device's area; after a reopen,
+contexts created while the device is still paused or lost join the retired
+area (they lock through its view, as chromefin did).
+
+Lock holder (review r1 finding 3). Upstream every Mesa context has its own
+hardware context, so the word names its holder. Here the contexts of one
+area share the kernel context, so `struct cm_sarea` carries a holder
+record (`dri_platform.h` `struct cm_dri_lock_holder`): the loader context
+that took the word through `drmGetLock`. The rules (`dri_platform.c`
+beside `lock_word_take`):
+
+- the record counts only while the word shows the shared context held (a
+  hold Mesa released on its `DRM_CAS` fast path leaves it stale);
+- `drmGetLock` waits, without a request, while the record names another
+  loader context of the area;
+- a set-aside answer takes only an unheld word, a granted one is checked
+  as the kernel's `HELD|context`;
+- `drmUnlock` frees the word only on a set-aside release and only when it
+  shows `HELD|context`; it clears the record only when the record names the
+  caller. Releases are never gated by the record: Mesa calls `drmUnlock`
+  only while it holds the word, and a stale record must not strand it.
+
+A context never waits on itself: Mesa never nests (above), its own stale
+record counts as its own, and a nested `drmGetLock` would deadlock on
+Linux too (`drm_lock.c:79-87`).
+
+Contended LOCK (review r1 finding 2). The kernel answers EAGAIN both for a
+lease that refuses requests (`display_present.c` admission: transfer,
+composing, blacked; `drm.c` `service_pause_error`) and for the module's lock
+rule (`uc_via_native_lock`: a non-master never sleeps there). They are told
+apart by where the answer comes from: the module publishes
+`_DRM_LOCK_CONT` on the held word before it refuses (as `drm_lock_take`),
+while the lease layer refuses before the dispatch and never writes the
+word. The family names the word its client sees (`driver.h`
+`cm_driver.lock_word`, UniChrome only) and `device.c` `control` marks the
+DRM core LOCK/UNLOCK while the family's wire sends it; `exchange` then
+returns a LOCK's EAGAIN/EBUSY unconverted when the word is held and
+contended after it (the loader's `lock_ioctl` waits 1 ms and asks again, as
+Linux's blocking LOCK sleeps), and an UNLOCK's always (the holder's release
+is admitted by identity ahead of the lease, `render3d_transport.c:1056`
+`drm_holder_unlock`, so its EAGAIN/EBUSY is a racing CONT publication or
+`drm_use` exclusion, never the lease). Every other EAGAIN/EBUSY keeps the
+pause, EACCES the loss. A family with a NULL `lock_word` behaves as before.
+The module's own `__atomic_fetch_or` of CONT can, in a rare race with the
+holder's release, leave CONT on an unheld word (`drm_lock_take` uses a
+compare-and-swap); that answer then pauses the device once, the previous
+behaviour.
+
+Areas after a reopen (review r1 finding 5). A share peer
+(`gl_mesa_share_peer`) can name a context on any area: texture lists are per
+area (an ALLOCMEM is recorded on the area of the context that sent it and
+uploaded by that area's commands), so a share peer's context joins the
+peer's area, also a retired one, and `share` refuses contexts of two areas
+(wglShareLists answers FALSE). Any other context skips a retired area: it
+maps the live SAREA and asks the new client's ADD_CTX, so it arbitrates
+with the module's word; a retired area is joined only while the device
+serves no request. A reopen retires every area of the device, not only the
+last one seen.
+
+Tests (`mesa_unichrome_wgl_test.c`; the module model publishes CONT by
+compare-and-swap and refuses any held word, as `uc_via_native_lock`; the
+holder's UNLOCK passes a composing lease, as `drm_holder_unlock`): case D'
+(a contended LOCK: no AGES, no replayed upload, one kernel grant), case F
+paused and lost (steps 1-5 of the review, the post-reopen context's ADD_CTX
+and kernel LOCK, the share peer on the retired area, a second reopen with
+two areas), and case G (two contexts of one device on two threads: B waits
+while A holds, recorded or by `DRM_CAS`, live and covered; the review's
+probe; the holder's UNLOCK through a covered lease; the frees; repeated
+sequences with stale records; frames alternating on both contexts). Each
+fix has its revert row in the fx-recland report.

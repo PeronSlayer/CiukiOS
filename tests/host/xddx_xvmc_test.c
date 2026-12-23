@@ -432,6 +432,7 @@ static int visit_storage(ScreenPtr p, void *child, bool subpicture, void *ctx)
         ((XvMCSurfacePtr)child)->context;
     assert(parent == last_context && parent->refcnt == 3);
     visits++;
+    assert(xddx_xvmc_transition_busy(screen) && xddx_leave(&server)==-16);
     assert(xddx_xvmc_access(screen, &client, visit_id, subpicture, visit_storage, ctx) == -13);
     assert(xddx_xvmc_unbind(screen) == -16 && !screen->CloseScreen(0, screen));
     unsigned attempts = destroy_attempts[subpicture ? 2 : 1];

@@ -5817,6 +5817,15 @@ struct ciuki_surface_info {
 /* Read-only ciuki_display_info for the desktop saved beneath a temporary
  * lease, or the current desktop after a Display Properties change. */
 #define CIUKI_DISPLAY_REGISTRY_QUERY 10u
+/* fx-chromerec Part 10: the desktop reports its UI language (ECX, one of
+ * the values below) so the kernel's display recovery screens use it; only
+ * the desktop process may call it (-EPERM otherwise, -EINVAL for another
+ * value). The desktop calls it at start and whenever ciuki_intl_language()
+ * changes. Until a report, a held DOS session's screen follows that
+ * session's own language (CIUKI_DOSVM_BOOT_ITALIAN), every other English. */
+#define CIUKI_DISPLAY_LANGUAGE 11u
+#define CIUKI_DISPLAY_LANGUAGE_ENGLISH 0u
+#define CIUKI_DISPLAY_LANGUAGE_ITALIAN 1u
 #define CIUKI_DISPLAY_RECOVERY_VERSION 1u
 #define CIUKI_DISPLAY_RECOVERY_NORMAL 0u
 #define CIUKI_DISPLAY_RECOVERY_SAFE 1u

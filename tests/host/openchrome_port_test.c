@@ -46,9 +46,30 @@ static uint32_t reg_read(void *ctx,uint32_t offset,unsigned width)
 { (void)ctx;(void)offset;(void)width;assert(0);return 0; }
 static void reg_write(void *ctx,uint32_t offset,unsigned width,uint32_t v)
 { (void)ctx;(void)offset;(void)width;(void)v;assert(0); }
+/* fx-chromerec Part 10 (review r7 findings 5-6): one register access
+ * faults inside VIALeaveVT's register-only tail run by the return unwind
+ * (chrome_port_vt_unwind: AWAY, recovering, native_vt_entering), or inside
+ * a refused EnterVT's saves (AWAY, entering, not recovering). The access is
+ * dropped and the server records the fault, as a refused native access
+ * does. dac_writes counts colormap writes (CMapEnterVT's LoadPalette). */
+static bool unwind_fault_once,enter_save_fault_once;
+static unsigned dac_writes;
+static bool chrome_fault_point(bool unwind)
+{
+    if (!xddx_current || !xddx_current->current || !xddx_current->current->scrn ||
+        !xddx_current->current->scrn->driverPrivate || xddx_current->state!=XDDX_AWAY) return false;
+    VIAPtr via=VIAPTR(xddx_current->current->scrn);
+    if (!via->native_vt_entering || xddx_current->recovering!=unwind) return false;
+    bool *once=unwind ? &unwind_fault_once : &enter_save_fault_once;
+    if (!*once) return false;
+    *once=false;
+    if (!xddx_current->fault) xddx_current->fault=unwind ? "test_unwind_fault" : "test_enter_save_fault";
+    return true;
+}
 static uint8_t port_in(void *ctx,uint16_t p)
 {
     (void)ctx;
+    if(chrome_fault_point(false))return 0xff;
     if(p==0x3c5) {
         /* No DDC/TV slaves: released open-drain pins read high (NACK). */
         if(seq_index==0x26 || seq_index==0x31)
@@ -62,6 +83,8 @@ static uint8_t port_in(void *ctx,uint16_t p)
 static void port_out(void *ctx,uint16_t p,uint8_t v)
 {
     (void)ctx;
+    if(chrome_fault_point(true))return;
+    if(p==0x3c9)dac_writes++;
     if(p==0x3c4)seq_index=v;
     else if(p==0x3c5)seq[seq_index]=v;
     else if(p==0x3d4)crtc_index=v;

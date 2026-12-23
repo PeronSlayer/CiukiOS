@@ -85,7 +85,10 @@ static int unmap_file(void *ctx,void *lease)
 static long read_file(void *ctx,void *file,void *p,size_t n)
 { (void)ctx;(void)file;(void)p;(void)n;return -11; }
 static const struct xddx_drm_ops transport={open_file,close_file,command,map_file,unmap_file,read_file};
-static const struct xddx_services services={.alloc=allocate,.free=release,.now_us=now,.drm=&transport};
+/* fx-recland: dri1_authorize makes the server a lent master (VIA's
+ * platform), whose LOCK contention fx-chromerec Part 6 returns at once. */
+static int lent_authority(void *ctx) { (void)ctx; return 0; }
+static struct xddx_services services={.alloc=allocate,.free=release,.now_us=now,.drm=&transport};
 #define CHECK(op,expr,value) do { expected=(op);unsigned old=calls;assert((expr)==(value));assert(calls==old+1); } while(0)
 int main(void)
 {
@@ -131,8 +134,24 @@ int main(void)
     refusal=-38;CHECK(DRM_IOCTL_ADD_CTX,drmCreateContext(fd,&context),-38);
     CHECK(DRM_IOCTL_AGP_INFO,drmAgpBase(fd),0);
     CHECK(DRM_IOCTL_LOCK,drmGetLock(fd,8,lock_flags),-38);assert(!server.fault);
+    /* The X server's own master (no dri1_authorize: i810) keeps the bounded
+     * generic retry/fault contract for LOCK contention (fx-recland). */
     refusal=-11;expected=DRM_IOCTL_LOCK;old=calls;frozen=true;
     assert(drmGetLock(fd,8,lock_flags)==-110 && calls==old+4096 && server.fault);
+    server.fault=NULL;
+    /* fx-chromerec Part 6 on a lent master: the provider's LOCK already slept
+     * through its budget, so contention returns at once without a fault. */
+    services.dri1_authorize=lent_authority;
+    refusal=-11;old=calls;
+    assert(drmGetLock(fd,8,lock_flags)==-11 && calls==old+1 && !server.fault);
+    refusal=-16;old=calls;
+    assert(drmGetLock(fd,8,lock_flags)==-16 && calls==old+1 && !server.fault);
+    refusal=-4;old=calls;
+    assert(drmGetLock(fd,8,lock_flags)==-4 && calls==old+1 && !server.fault);
+    /* Other ioctls retain the bounded generic retry/fault contract. */
+    refusal=-11;expected=DRM_IOCTL_ADD_CTX;old=calls;
+    assert(drmCreateContext(fd,&context)==-110 && calls==old+4096 && server.fault);
+    services.dri1_authorize=NULL;
     refusal=0;server.fault=NULL;assert(!drmClose(fd) && closes==1);
     old=calls;assert(drmGetLock(fd,8,lock_flags)==-9 && calls==old);
     /* A mapped file's close: the descriptor goes at once, the file at the

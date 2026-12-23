@@ -14,6 +14,8 @@
 #include "via_xvmc.h"
 #include "via_xvpriv.h"
 #include "via_screen.h"
+#include "src/kernel/drivers/video/unichrome/unichrome3d.h"
+#include "src/kernel/drivers/video/render3d.h"
 #include <X11/extensions/XvMC.h>
 #include <X11/extensions/XvMCproto.h>
 
@@ -30,6 +32,77 @@ static int checked_close(void *ctx,void *file)
 static unsigned allocator_frees;
 static int decoder_error;
 static bool palette_after_submit_error;
+static bool probe_recovery_lock;
+static unsigned recovery_lock_checks;
+static bool probe_sdk_lock;
+static bool corrupt_unlock_count;
+static bool refuse_unlock_authority,refuse_after_commit,authority_refused;
+static unsigned recovery_commits;
+int chrome_adapter_stop(struct uc_engine *);
+#ifndef CHROME_WGL_CLIENT
+void chrome_mesa_draw(void);
+void chrome_mesa_lock_start(void);
+void chrome_mesa_lock_pending(void);
+void chrome_mesa_lock_finish(void);
+void chrome_mesa_holder_start(void);
+void chrome_mesa_holder_yield(void);
+void chrome_mesa_holder_finish(void);
+void chrome_mesa_lost_end(void);
+void chrome_mesa_prepare_loss(void);
+#endif
+static unsigned park_obstruction;
+/* fx-chromerec Part 11 (review r8 finding 1): one DRI1 ENTER_VERIFY after a
+ * completed EnterVT meets a pinned page (via_drm/ddx.c: -5), as a hang that
+ * outlived the DOS session leaves it. The pin stays until the row clears it
+ * (uc_replay_park_obstruction(0)); it also defeats uc_via_cpu_idle. */
+static bool enter_verify_obstruction;
+static int checked_vt(void *ctx,unsigned event)
+{
+    if (event==XDDX_DRI1_ENTER_VERIFY && enter_verify_obstruction) {
+        enter_verify_obstruction=false;uc_replay_park_obstruction(1);
+    }
+    unsigned obstruction=event==XDDX_DRI1_LEAVE_COMMIT ? park_obstruction : 0;
+    if (obstruction) {park_obstruction=0;uc_replay_park_obstruction(obstruction);}
+    int error=uc_via_master_ddx_vt(ctx,event);
+    if(!error && event==XDDX_DRI1_RECOVER_COMMIT) {
+        recovery_commits++;
+        assert(((drm_via_sarea_t *)((char *)uc_via_sarea(bound_engine->drm)+uc_via_master_sarea_offset()))->ctxOwner==~0u);
+        if (refuse_after_commit) authority_refused=true;
+    }
+    if(!error && event==XDDX_DRI1_RECOVER_VERIFY && corrupt_unlock_count) {
+        for(unsigned i=0;i<3;i++) DRILock(xddx_current->current->scrn->pScreen,0);
+        corrupt_unlock_count=false;
+    }
+    if(!error && event==XDDX_DRI1_RECOVER_VERIFY && refuse_unlock_authority) authority_refused=true;
+    if (obstruction) {
+        if(error!=-EBUSY)fprintf(stderr,"park obstruction=%u result=%d\n",obstruction,error);
+        assert(error==-EBUSY);uc_replay_park_obstruction(0);
+    }
+    if (!error && probe_recovery_lock &&
+        (event==XDDX_DRI1_RECOVER_PREPARE || event==XDDX_DRI1_RECOVER_START)) {
+        XF86DRISAREAPtr shared=uc_via_sarea(bound_engine->drm);
+        volatile unsigned *word=&shared->lock.lock;
+        unsigned value=__atomic_load_n(word,__ATOMIC_ACQUIRE);
+        assert(value&_DRM_LOCK_HELD);
+        unsigned expected=value&~(_DRM_LOCK_HELD|_DRM_LOCK_CONT);
+        /* Mesa's LOCK_HARDWARE fast CAS cannot acquire during either gap. */
+        assert(!__atomic_compare_exchange_n(word,&expected,expected|_DRM_LOCK_HELD,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE));
+        if (event==XDDX_DRI1_RECOVER_PREPARE) {
+#ifndef CHROME_WGL_CLIENT
+            if(probe_sdk_lock) chrome_mesa_lock_start();
+#endif
+            shared->drawableTable[0].stamp=0x5a123456;
+            ((unsigned char *)shared)[8191]=0x71;
+        } else {
+#ifndef CHROME_WGL_CLIENT
+            if(probe_sdk_lock) chrome_mesa_lock_pending();
+#endif
+            assert(shared->drawableTable[0].stamp==0x5a123456 && ((unsigned char *)shared)[8191]==0x71);
+        }
+        recovery_lock_checks++;
+    }
+    return error;
+}
 static unsigned decoder_commands;
 static unsigned decoder_pci_commands,decoder_agp_commands;
 static int checked_ioctl(void *ctx,void *file,uint32_t command,void *argument,uint32_t bytes)
@@ -54,20 +127,286 @@ static int checked_ioctl(void *ctx,void *file,uint32_t command,void *argument,ui
 }
 static bool generation_valid(void *ctx,uint64_t epoch)
 {
+    /* fx-recland: as production via_platform.c ddx_generation, a quarantined
+     * engine admits its own recovery/retirement scope (fx-chromerec) and the
+     * presenter's idle-proven stop (fx-chromefin part 14). */
     extern bool fbdev_stop_task(void) __attribute__((weak));
     return ctx==bound_engine && !stale && epoch==bound_engine->generation && epoch==bound_engine->fb->generation &&
-        (!bound_engine->quarantined || (fbdev_stop_task && fbdev_stop_task() && bound_engine->cpu_safe));
+        (!bound_engine->quarantined || bound_engine->recovering ||
+         (fbdev_stop_task && fbdev_stop_task() && bound_engine->cpu_safe));
 }
 #ifndef CHROME_REAL_PLATFORM
-static int authorize(void *ctx) { return generation_valid(ctx,bound_engine->generation)?0:-ESTALE; }
+static int authorize(void *ctx) { return !authority_refused && generation_valid(ctx,bound_engine->generation)?0:-ESTALE; }
 #endif
 static int module_quiesce(struct uc_engine *e)
-{ int error=uc_via_engine_claim(e->drm);if(!error)uc_via_engine_release(e->drm);return error; }
+{
+    /* Match the production DDX's retirement proof after containment. */
+    if (e->quarantined && e->cpu_safe) return 0;
+    int error=uc_via_engine_claim(e->drm);if(!error)uc_via_engine_release(e->drm);return error;
+}
 #ifndef CHROME_REAL_PLATFORM
 static int module_start(struct uc_engine *e,uint32_t first,uint32_t bytes)
 { (void)first;(void)bytes;return e==bound_engine && e->drm?0:-ENODEV; }
 static int module_stop(struct uc_engine *e)
 { return e==bound_engine && binding?0:-EBUSY; }
+#endif
+/* fx-recland: the fx-chromerec helpers below are compiled in the real
+ * platform composition too (its fixture renames this file's main, which
+ * calls them); only the fixture's platform functions are excluded there. */
+static int native_row_error;
+/* fx-chromerec Part 11: the owner's port, for a direct call of the unwind's
+ * backstop (chrome_port_vt_unwind on an entered server). */
+static struct chrome_port *resident_port;
+int __real_chrome_port_resident_rows(struct chrome_port *,unsigned);
+int __wrap_chrome_port_resident_rows(struct chrome_port *p,unsigned rows)
+{ resident_port=p;return native_row_error ? native_row_error : __real_chrome_port_resident_rows(p,rows); }
+static void retained_vt_leave(void)
+{
+    struct xddx *server=xddx_current;
+    uint8_t *sarea=uc_via_sarea(bound_engine->drm);
+    sarea[8191]=0x6a;
+    assert(!xddx_dri1_lent_resume(server));
+    uc_replay_native_fail_allocation(1);
+    assert(xddx_leave(server)==-ENOMEM && !server->current->dri1_vt_retained);
+    struct uc_via_stats stats;uc_via_stats_get(bound_engine->drm,&stats);
+    assert(!stats.clients_paused && !stats.parked && server->state==XDDX_ACTIVE && !server->fault);
+    stale=true;assert(xddx_leave(server)==-ESTALE && !server->current->dri1_vt_retained);stale=false;
+    assert(!xddx_leave(server));
+    uc_via_stats_get(bound_engine->drm,&stats);
+    assert(server->state==XDDX_AWAY && stats.clients_paused && stats.parked && !stats.irq_installed);
+    assert(uc_via_master_ddx_retire(binding)==-EBUSY);
+    assert(xddx_close(server)==-EBUSY);
+    /* A userspace SAREA alias can still be written while its syscalls wait.
+     * The retained kernel copy, including the original DRI lock, is restored
+     * before any original EnterVT callback observes the allocation again. */
+    memset(sarea,0xa5,8192);
+    assert(bound_engine->ops.sync(bound_engine)==-EAGAIN && bound_engine->active && !bound_engine->quarantined);
+    uint64_t before=uc_replay_native_now();
+    uc_via_poll(bound_engine->drm);uc_via_irq_handler(bound_engine->drm);
+    assert(uc_replay_native_now()==before);
+}
+static void retained_vt_enter(void)
+{
+    struct xddx *server=xddx_current;
+    struct xddx_layout layout=server->current->layout;
+    struct xddx_mode mode=server->mode;
+    assert(!xddx_enter(server,&layout,&mode));
+    assert(!xddx_dri1_lent_pause(server));
+    struct uc_via_stats stats;uc_via_stats_get(bound_engine->drm,&stats);
+    assert(!stats.clients_paused && !stats.parked && !stats.lost);
+    assert(((uint8_t *)uc_via_sarea(bound_engine->drm))[8191]==0x6a);
+}
+#ifndef CHROME_WGL_CLIENT
+static void server_client_contention(struct uc_engine *e)
+{
+    assert(!xddx_dri1_lent_pause(xddx_current));
+    const char *selected=getenv("CHROME_R3_LOCK_OPERATION");
+    if (!selected) {
+    chrome_mesa_holder_start();
+    uint64_t start=uc_replay_native_now();
+    assert(e->ops.sync(e)==-EAGAIN && !e->quarantined && !xddx_current->fault);
+    assert(uc_replay_native_now()-start>=500000u); /* production ring budget */
+    assert(uc_ddx_recover(e)==-EBUSY && !e->quarantined && !xddx_current->fault);
+    chrome_mesa_holder_finish();
+    }
+    for(unsigned op=0;op<3;op++) {
+        if (selected && (unsigned)atoi(selected)!=op) continue;
+        chrome_mesa_holder_start();uc_replay_sleep_hook(chrome_mesa_holder_yield);
+        uint64_t start=uc_replay_native_now();
+        if(!op) assert(!e->ops.copy_rect(e,&(struct fb_rect){0,0,4,4},4,4));
+        else if(op==1) assert(!xddx_leave(xddx_current));
+        else assert(!xddx_dri1_recover_lock(xddx_current));
+        assert(uc_replay_native_now()>start && !xddx_current->fault && !e->quarantined);
+        uc_replay_sleep_hook(NULL);chrome_mesa_holder_finish();
+        if(op==1) retained_vt_enter();
+        else if(op==2) assert(!xddx_dri1_recover_unlock(xddx_current));
+        chrome_mesa_draw();
+        assert(!xddx_dri1_lent_pause(xddx_current));
+    }
+    puts("r3 server lock: real Mesa holder survives 2D, LeaveVT and recover_lock provider sleeps; busy budgets never fault/quarantine PASS");
+}
+/* fx-chromerec Part 7 (review r4 finding 2): fbdev_panic_scanout_home runs
+ * with interrupts off and may interrupt a live Mesa client that holds the
+ * DRI lock. panic_home writes the OpenChrome VIAAdjustFrame origin of both
+ * IGAs only: no sync, no DRI lock, no provider sleep, no time spent. */
+static unsigned panic_sleeps;
+static void panic_sleep(void) { panic_sleeps++; }
+static unsigned crtc_position(uint8_t index)
+{
+    for(unsigned i=0;i<crtc_writes && i<sizeof(crtc_order);i++) if(crtc_order[i]==index) return i;
+    assert(!"CRTC register not written"); return 0;
+}
+static void panic_home_client_lock(struct uc_engine *e)
+{
+    assert(!xddx_dri1_lent_pause(xddx_current) && !e->early_cle266);
+    chrome_mesa_holder_start();
+    volatile unsigned *word=&((XF86DRISAREAPtr)uc_via_sarea(e->drm))->lock.lock;
+    unsigned held=__atomic_load_n(word,__ATOMIC_ACQUIRE);
+    assert(held&_DRM_LOCK_HELD);
+    /* A flip interrupted by the panic: another origin on both IGAs. */
+    crtc[0x0d]=0x12;crtc[0x0c]=0x34;crtc[0x34]=0x05;crtc[0x48]=0xe3;
+    crtc[0x62]=0xff;crtc[0x63]=0x56;crtc[0x64]=0x78;crtc[0xa3]=0x07;
+    crtc_writes=0;panic_sleeps=0;uc_replay_sleep_hook(panic_sleep);
+    uint64_t now=uc_replay_native_now();
+    e->ops.panic_home(e);
+    uc_replay_sleep_hook(NULL);
+    assert(!panic_sleeps && uc_replay_native_now()==now);
+    assert(__atomic_load_n(word,__ATOMIC_ACQUIRE)==held && !xddx_current->fault && !e->quarantined);
+    assert(!crtc[0x0d] && !crtc[0x0c] && !crtc[0x34] && crtc[0x48]==0xe0);
+    assert(crtc[0x62]==0x01 && !crtc[0x63] && !crtc[0x64] && !crtc[0xa3]);
+    unsigned fire=crtc_position(0x34);
+    assert(fire>crtc_position(0x0c) && fire>crtc_position(0x0d) && fire>crtc_position(0x48));
+    (void)crtc_position(0x62);(void)crtc_position(0x63);(void)crtc_position(0x64);(void)crtc_position(0xa3);
+    chrome_mesa_holder_finish();
+    chrome_mesa_draw();
+    assert(!xddx_dri1_lent_pause(xddx_current));
+    puts("chromerec r4 finding 2: panic_home with a Mesa client holding the DRI lock writes both IGA origins (CR34 last), no sleep, no lock, no sync PASS");
+}
+/* fx-chromerec Part 7 (review r4 finding 1, master): the server's own
+ * release is admitted by identity. Linux v6.1.100 registers DRM_IOCTL_UNLOCK
+ * as DRM_AUTH only (drm_ioctl.c:611); a display generation that moved while
+ * the server held the lock (the transport answers -ESTALE to every other
+ * request) must not strand the SAREA word. Original DRIUnlock -> xddx
+ * drmUnlock -> production via_drm/ddx.c transport -> uc_via_native_unlock. */
+static void master_unlock_stale(struct uc_engine *e)
+{
+    struct xddx *server=xddx_current;
+    assert(!xddx_dri1_lent_pause(server) && !server->fault && xddx_dri1_lock_depth(server)==0);
+    volatile unsigned *word=&((XF86DRISAREAPtr)uc_via_sarea(e->drm))->lock.lock;
+    ScreenPtr screen=server->current->scrn->pScreen;
+    DRILock(screen,0);
+    unsigned held=__atomic_load_n(word,__ATOMIC_ACQUIRE);
+    assert((held&_DRM_LOCK_HELD) && xddx_dri1_lock_depth(server)==1);
+    /* A client waiter published CONT: the release cannot take a fast CAS. */
+    __atomic_or_fetch(word,_DRM_LOCK_CONT,__ATOMIC_ACQ_REL);
+    stale=true;
+    DRIUnlock(screen);
+    stale=false;
+    unsigned after=__atomic_load_n(word,__ATOMIC_ACQUIRE);
+    if (after&_DRM_LOCK_HELD || server->fault)
+        fprintf(stderr,"master stale unlock word=%#x fault=%s depth=%d\n",after,
+            server->fault?server->fault:"none",xddx_dri1_lock_depth(server));
+    assert(!(after&_DRM_LOCK_HELD) && after==(held&~(_DRM_LOCK_HELD|_DRM_LOCK_CONT)));
+    assert(!server->fault && xddx_dri1_lock_depth(server)==0);
+    chrome_mesa_draw();
+    assert(!xddx_dri1_lent_pause(server));
+    puts("chromerec r4 finding 1: server DRIUnlock with CONT published and a stale display generation releases by identity (word back to the server's context, no fault) PASS");
+}
+#endif
+/* fx-chromerec Part 7 (review r4 finding 5): a refused common recovery
+ * admission (render_recover phase 0) rolls back only the DRI reference the
+ * recovery lock added. A retained exclusion (an interrupted LeaveVT, the
+ * retained return's reference) stays held, as xddx_recover keeps it. */
+static unsigned render_recover_refusals;
+static int refuse_render_recover(struct uc_engine *e,unsigned phase)
+{ (void)e; assert(!phase); render_recover_refusals++; return -EBUSY; }
+static void recover_refusal(struct uc_engine *e,int depth)
+{
+    struct xddx *server=xddx_current;
+    volatile unsigned *word=&((XF86DRISAREAPtr)uc_via_sarea(e->drm))->lock.lock;
+    unsigned before=__atomic_load_n(word,__ATOMIC_ACQUIRE)&~_DRM_LOCK_CONT;
+    assert(xddx_dri1_lock_depth(server)==depth);
+    int (*saved)(struct uc_engine *,unsigned)=e->render_recover;
+    e->render_recover=refuse_render_recover;
+    unsigned refusals=render_recover_refusals;
+    const char *fault=server->fault;   /* a failed LeaveVT has latched its own */
+    assert(uc_ddx_recover(e)==-EBUSY && render_recover_refusals==refusals+1 && !e->recovering);
+    e->render_recover=saved;
+    assert(xddx_dri1_lock_depth(server)==depth && server->fault==fault);
+    unsigned after=__atomic_load_n(word,__ATOMIC_ACQUIRE)&~_DRM_LOCK_CONT;
+    /* Depth 0: the recovery's own reference was taken and given back. */
+    if (depth) assert(after==before); else assert(!(after&_DRM_LOCK_HELD));
+}
+static void recover_refusal_keeps_retained(struct uc_engine *e)
+{
+    struct xddx *server=xddx_current;
+    assert(server->current->dri1_vt_retained && xddx_dri1_lock_depth(server)==1);
+    assert(((XF86DRISAREAPtr)uc_via_sarea(e->drm))->lock.lock&_DRM_LOCK_HELD);
+    recover_refusal(e,1);
+    assert(server->current->dri1_vt_retained);
+    puts("chromerec r4 finding 5: refused recovery admission keeps the retained LeaveVT DRI exclusion (SAREA word still the server's) PASS");
+}
+static void recover_refusal_depths(struct uc_engine *e)
+{
+    struct xddx *server=xddx_current;
+    assert(!xddx_dri1_lent_pause(server));
+    recover_refusal(e,0);
+    assert(!(((XF86DRISAREAPtr)uc_via_sarea(e->drm))->lock.lock&_DRM_LOCK_HELD));
+    assert(!xddx_dri1_lent_resume(server));
+    recover_refusal(e,1);
+    assert(((XF86DRISAREAPtr)uc_via_sarea(e->drm))->lock.lock&_DRM_LOCK_HELD);
+    assert(!xddx_dri1_lent_pause(server) && !xddx_dri1_lock_depth(server));
+    puts("chromerec r4 finding 5: refused recovery admission releases only the reference the recovery lock added (depth 0 released, depth 1 kept) PASS");
+}
+static void recovery_live(struct uc_engine *e,bool during_handback)
+{
+    struct xddx *server=xddx_current;
+    ScrnInfoPtr scrn=server->current->scrn;
+    VIAPtr via=VIAPTR(scrn);
+    struct buffer_object *front=via->drmmode.front_bo;
+    unsigned claims_before=active_claims();
+    struct uc_via_stats before,after;uc_via_stats_get(e->drm,&before);
+    xvmc_storage_model=true;xvmc_mpeg_status=0x204;xvmc_hqv_status=0;
+    uc_replay_recovery_hang(true);
+    if (during_handback) {
+        assert(xddx_leave(server)<0 && scrn->vtSema && server->state==XDDX_ACTIVE);
+        assert(server->current->dri1_vt_retained);
+        recover_refusal_keeps_retained(e);
+    } else assert(e->ops.sync(e)<0 && e->quarantined);
+    /* A corrupt read-back and a missing actual command-DMA marker each
+     * retain the same files/BOs/snapshots. No generic fault clear repairs it. */
+    probe_recovery_lock=true;unsigned checks=recovery_lock_checks;
+    for (unsigned failure=0;failure<4;failure++) {
+        recovery_skip_copy=!failure;
+        uc_replay_recovery_drop_marker(failure==1);
+        corrupt_unlock_count=failure==2;
+        refuse_unlock_authority=failure==3;
+        unsigned commits=recovery_commits;
+        assert(uc_ddx_recover(e)<0 && e->quarantined && !e->active);
+        assert(!corrupt_unlock_count && recovery_commits==commits);
+        if (authority_refused) {
+            authority_refused=false;
+            xddx_dri1_recover_abort_unlock(server);
+        }
+        assert(!(((XF86DRISAREAPtr)uc_via_sarea(e->drm))->lock.lock&_DRM_LOCK_HELD));
+        assert(xddx_dri1_recover_unlock_ready(server)==-EIO);
+        uc_via_stats_get(e->drm,&after);
+        assert(after.lost && after.clients_paused && !after.recovering && after.open_files==before.open_files);
+        assert(e->cpu_safe && !e->ops.sync(e));
+#ifdef CHROME_DOS_BROKER
+        chrome_display_cpu_present();
+#endif
+        assert(server->recovery_failed && active_claims()==claims_before && front==via->drmmode.front_bo);
+        xddx_fault_clear(server);assert(server->fault && server->recovery_failed);
+    }
+    refuse_unlock_authority=false;
+    recovery_skip_copy=false;uc_replay_recovery_drop_marker(false);
+#ifndef CHROME_WGL_CLIENT
+    probe_sdk_lock=true;
+#endif
+    int error=uc_ddx_recover(e);
+#ifndef CHROME_WGL_CLIENT
+    if(probe_sdk_lock) chrome_mesa_lock_finish();
+#endif
+    probe_sdk_lock=false;
+    if (error) fprintf(stderr,"recovery error=%d fault=%s\n",error,server->fault?server->fault:"none");
+    assert(!error && e->active && !e->quarantined && e->cpu_safe);
+    uc_via_stats_get(e->drm,&after);
+    assert(!after.lost && !after.clients_paused && after.ring_up && after.open_files==before.open_files);
+    assert(DRIGetSAREAPrivate(scrn->pScreen)); /* the resumed client may now own ctxOwner */
+    assert(server==xddx_current && front==via->drmmode.front_bo && active_claims()==claims_before);
+    assert(recovery_lock_checks==checks+10);probe_recovery_lock=false;
+    unsigned commits=recovery_commits;
+    refuse_after_commit=true;
+    assert(!uc_ddx_recover(e) && recovery_commits==commits+1);
+    assert(authority_refused && server->fault && !strcmp(server->fault,"xddx_recover_unlock_failed") && !server->recovery_failed);
+    authority_refused=refuse_after_commit=false;
+    xddx_dri1_recover_abort_unlock(server);
+    xddx_fault_clear(server);assert(!server->fault);
+    xvmc_storage_model=false;
+    puts("Canonical live Mesa recovery: original STOP/init, PIO blit read-back, actual DMA marker, decoder reset/idle, failed-test quarantine, unchanged mode/client/BO IDs PASS");
+}
+#ifndef CHROME_REAL_PLATFORM
 void uc_via_kernel_bind(struct uc_engine *e,const struct pci_func *p,volatile uint8_t *mmio,uint32_t bytes)
 {
     (void)mmio;assert(p==&functions[3] && bytes==(8u<<20) && !binding);
@@ -87,6 +426,7 @@ int uc_via_kernel_ddx_bind(struct uc_engine *e,struct xddx_services *services)
     services->drm=&checked;services->drm_ctx=binding;
     services->dri1_authorize=authorize;services->dri1_attach=uc_via_master_ddx_attach;
     services->dri1_retire=uc_via_master_ddx_retire;
+    services->dri1_vt=checked_vt;
     services->log=message;
     return 0;
 }
@@ -100,6 +440,11 @@ int uc_via_kernel_ddx_unbind(struct uc_engine *e)
     if(!error)e->drm=NULL;
     return error;
 }
+int uc_via_kernel_session_rebind(struct uc_engine *e,gen_t old)
+{
+    assert(e==bound_engine && e->session_away && binding);
+    return uc_via_master_transport_rebind(binding,old,e->generation);
+}
 void *uc_via_kernel_dma_alloc(struct uc_engine *e,gen_t epoch,size_t bytes)
 { return generation_valid(e,epoch)?uc_replay_native_alloc(bytes):NULL; }
 int uc_via_kernel_dma_free(struct uc_engine *e,gen_t epoch,void *p,size_t bytes)
@@ -108,6 +453,7 @@ int uc_via_kernel_dma_free(struct uc_engine *e,gen_t epoch,void *p,size_t bytes)
 void chrome_mesa_begin(struct uc_via_device *,const struct uc_mesa_config *);
 void chrome_mesa_draw(void);
 void chrome_mesa_end(void);
+void chrome_mesa_unlock_retry(void);
 /* Resource callbacks use the real screen/master. This deliberately does not
  * model a successful decoder transport or grant any client hardware map. */
 static unsigned xvmc_authority_checks, xvmc_authority_refuse_at;
@@ -256,13 +602,18 @@ static void xvmc_storage(ScrnInfoPtr scrn,ClientPtr client,ClientPtr foreign,
         xddx_current->sv=original;
         xddx_fault_clear(xddx_current);
         assert(viaNativeXvMCCopy(scrn,client,surface,FALSE,0,bytes,1,FALSE)<0 && via->native_vt_failed);
-        /* Explicit fixture disposal requires independent module quiescence
-         * and the model restoring decoder/overlay idle. No production reset
-         * or quarantine recovery is claimed. */
+        /* An unresponsive decoder retains real clients and BOs even after
+         * engine/ring reinitialization. The original waits must pass before
+         * the production recovery transaction can certify resumption. */
+        if (!failure) {
+            assert(uc_ddx_recover(bound_engine)<0 && bound_engine->quarantined);
+            struct uc_via_stats stats;uc_via_stats_get(bound_engine->drm,&stats);
+            assert(stats.lost && stats.clients_paused && private->memory_ref==bo && active_claims()==claims_before);
+            assert(bound_engine->cpu_safe && !bound_engine->ops.sync(bound_engine));
+        }
         xvmc_read_fault=false;xvmc_mpeg_status=0x204;xvmc_hqv_status=0;
-        assert(!module_quiesce(bound_engine));
-        xddx_fault_clear(xddx_current);via->native_vt_failed=FALSE;
-        xddx_current->engine_timeouts=0;
+        assert(!uc_ddx_recover(bound_engine) && !bound_engine->quarantined && !via->native_vt_failed);
+        assert(private->memory_ref==bo && via->xvmc.sPrivs[surface_index]==private);
     }
     assert(active_claims()==claims_before && live==allocations_before && !bo->ptr);
     xvmc_storage_model=false;
@@ -758,11 +1109,11 @@ static void xvmc_decode(ScrnInfoPtr scrn,ClientPtr client,ClientPtr foreign,XID 
     struct chrome_xvmc_matrices retained_matrices = context_record->native_matrices;
     uint8_t before_vt[32],after_vt[32];
     assert(!viaNativeXvMCCopy(scrn,client,surface,FALSE,6080,before_vt,sizeof(before_vt),FALSE));
-    scrn->LeaveVT(scrn->scrnIndex,0);
+    retained_vt_leave();
     assert(!scrn->vtSema && !uc_via_ring_ready(bound_engine->drm) && via->driOffScreenSave);
     unsigned away_commands=decoder_commands;
     assert(viaNativeXvMCDecode(scrn,client,surface,0,0,&control,NULL,&slice,1)<0 && decoder_commands==away_commands);
-    assert(scrn->EnterVT(scrn->scrnIndex,0));scrn->vtSema=TRUE;
+    retained_vt_enter();
     assert(uc_via_ring_ready(bound_engine->drm) && !via->driOffScreenSave);
     assert(!viaNativeXvMCCopy(scrn,client,surface,FALSE,6080,after_vt,sizeof(after_vt),FALSE));
     assert(!memcmp(before_vt,after_vt,sizeof(before_vt)));
@@ -1133,6 +1484,15 @@ int main(int argc,char **argv)
         int heap=registry_claim(RES_MMIO,fb.phys+end,fb.phys+(8u<<20),"unichrome-3d",false);
         assert(heap>=0 && !registry_activate(heap,claims[heap].generation));
         chrome_mesa_begin(e.drm,&client);chrome_mesa_draw();
+#ifndef CHROME_WGL_CLIENT
+        server_client_contention(&e);
+        panic_home_client_lock(&e);
+        chrome_mesa_unlock_retry();
+        master_unlock_stale(&e);
+#endif
+        recover_refusal_depths(&e);
+        recovery_live(&e,cycle==1);
+        chrome_mesa_draw();
         unsigned retained=active_claims(),aliases=live_aliases;
         DRIInfoPtr info=via->pDRIInfo;
         assert(uc_via_master_ddx_retire(binding)==-EBUSY);
@@ -1141,14 +1501,78 @@ int main(int argc,char **argv)
             scrn->vtSema && uc_via_ring_ready(e.drm) && !xddx_current->fault);
         /* Ordinary VT transitions preserve a live Mesa client and its SAREA.
          * This is not a GPU-hang reset. */
-        scrn->LeaveVT(scrn->scrnIndex,0);
+        retained_vt_leave();
         assert(!scrn->vtSema && !uc_via_ring_ready(e.drm) && via->driOffScreenSave);
-        assert(scrn->EnterVT(scrn->scrnIndex,0));scrn->vtSema=TRUE;
+        retained_vt_enter();
         assert(uc_via_ring_ready(e.drm) && !via->driOffScreenSave);
-        chrome_mesa_draw();chrome_mesa_end();
+        chrome_mesa_draw();
+#ifndef CHROME_WGL_CLIENT
+        /* A transient postcondition retains the live GL file and the server
+         * lock. A canonical abandon attempt through production stop_adapter
+         * closes common render admission, then the return survives/retries. */
+        struct render3d_service service={.admission=true};
+        struct uc3d_device consumer={.consumer=&service};e.render=&consumer;
+        assert(!e.ops.session(&e,NULL));
+        memset(uc_via_sarea(e.drm),0xa5,8192); /* userspace away alias */
+        native_row_error=-EBUSY;e.resident_end=fb.height;
+        /* fx-chromerec Part 10 (review r7 finding 2): a return that failed
+         * after EnterVT completed reports -EALREADY (display_session.h); the
+         * stop still classifies the original error (return_error). */
+        assert(e.ops.session(&e,&fb)==-EALREADY && e.session_away);
+        struct uc_via_stats paused;uc_via_stats_get(e.drm,&paused);
+        assert(paused.clients_paused && !paused.parked && !paused.lost);
+        assert(((XF86DRISAREAPtr)uc_via_sarea(e.drm))->lock.lock&_DRM_LOCK_HELD);
+        assert(chrome_adapter_stop(&e)==-EBUSY && !service.admission && service.drm_paused && !e.quarantined);
+        native_row_error=0;e.resident_end=0;
+        assert(!e.ops.session(&e,&fb) && !e.session_away && service.admission && !service.drm_paused);
+        chrome_mesa_draw();e.render=NULL;
+        puts("r3 entered return: live Mesa paused through failed postconditions, stop_adapter closes admission, retry resumes same GL application PASS");
+        /* A definitive refusal instead stops original DMA, loses clients,
+         * and keeps them explicitly closeable without process exit. */
+        chrome_mesa_prepare_loss();
+        int park=e.ops.session(&e,NULL);
+        if (park) fprintf(stderr,"r3 definitive park=%d reason=%s fault=%s away=%u claims=%u\n",park,e.reason,
+            xddx_fault(xddx_current),e.session_away,active_claims());
+        assert(!park);e.resident_end=~0u;
+        assert(e.ops.session(&e,&fb)==-EALREADY && e.session_away);   /* entered: Part 10 */
+        /* The display could not commit its frame, so it retries the abandon
+         * without another return. A pinned page defeats the first idle proof
+         * after the provider ABORT; the retry must resume the ordinary stop,
+         * not abort the finished transaction again (-EINVAL, definitive). */
+        uc_replay_park_obstruction(1);
+        assert(chrome_adapter_stop(&e)==-EIO && !e.cpu_safe && !e.quarantined && e.session_away);
+        uc_replay_park_obstruction(0);
+        assert(chrome_adapter_stop(&e)==-EIO && e.cpu_safe && e.quarantined);
+        uc_via_stats_get(e.drm,&paused);
+        assert(paused.clients_paused && paused.lost && !paused.ring_up);
+        chrome_mesa_lost_end();e.resident_end=0;
+        assert(!chrome_adapter_stop(&e));
+        puts("r3 canonical definitive abandon: original DMA cleanup once, idle-proof retry without a second ABORT, terminal client loss, explicit client close and owner stop PASS");
+#else
+        chrome_mesa_end();
+        assert(!xddx_dri1_recover_lock(xddx_current) && !xddx_dri1_recover_unlock(xddx_current));
         assert(!uc_via_master_ddx_retire(binding) && !e.drm_stop(&e) && e.drm);
-        claims[heap].state=RS_QUIESCING;assert(!registry_release(heap,claims[heap].generation));
+        /* EnterVT can commit before a later native postcondition refuses.
+         * Its clients are already resumed, so this must use ordinary stop. */
+        assert(!e.ops.session(&e,NULL) && e.session_away);
+        e.resident_end=~0u;
+        assert(e.ops.session(&e,&fb)==-EALREADY && e.session_away && !e.quarantined);   /* entered: Part 10 */
+        struct uc_via_stats resumed;uc_via_stats_get(e.drm,&resumed);
+        assert(resumed.clients_paused && !resumed.parked);
+        e.resident_end=0;
         error=uc_ddx_stop(&e);
+        assert(!error);
+        puts("r2 finding 4: EnterVT committed before a failed native postcondition; ordinary stop retires the resumed owner PASS");
+#endif
+        /* Physical authority gets a fresh slot/generation on each return;
+         * the direct client fixture has no render owner to adopt its heap. */
+        heap=-1;
+        for(unsigned i=0;i<claim_count;i++)if(claims[i].state==RS_ACTIVE && claims[i].type==RES_MMIO &&
+            !strcmp(claims[i].owner,"unichrome-3d") && claims[i].start==fb.phys+end && claims[i].end==fb.phys+(8u<<20)) {
+            assert(heap<0);heap=(int)i;
+        }
+        assert(heap>=0);
+        claims[heap].state=RS_QUIESCING;assert(!registry_release(heap,claims[heap].generation));
         if(error)fprintf(stderr,"canonical close error=%d reason=%s fault=%s\n",error,e.reason,
             xddx_current && xddx_current->fault?xddx_current->fault:"none");
         if(error && e.drm) {
@@ -1157,6 +1581,11 @@ int main(int argc,char **argv)
                 (void *)xddx_current,(void *)binding,stats.lost,stats.open_files,stats.pinned_pages,stats.staging_buffers,stats.ring_up,stats.irq_installed);
         }
         assert(!error);uc_ddx_module_release();
+        if (active_claims()!=1 || live_aliases || reserved_windows) {
+            fprintf(stderr,"r3 teardown claims=%u aliases=%u windows=%u\n",active_claims(),live_aliases,reserved_windows);
+            for(unsigned i=0;i<claim_count;i++)if(claims[i].state!=RS_RELEASED)
+                fprintf(stderr,"  live claim %u %s state=%u start=%x end=%x\n",i,claims[i].owner,claims[i].state,claims[i].start,claims[i].end);
+        }
         assert(active_claims()==1 && !live_aliases && !reserved_windows);
         e.quarantined=false;
     }

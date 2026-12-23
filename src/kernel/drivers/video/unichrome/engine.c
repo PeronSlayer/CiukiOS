@@ -62,6 +62,9 @@ static int cursor_off(void *ctx)
 }
 void uc_engine_quarantine(struct uc_engine *e, const char *reason)
 {
+    if (!e->quarantined) {
+        e->recovery_resident_first=e->resident_first;e->recovery_resident_end=e->resident_end;
+    }
     e->quarantined=true; e->active=false; e->verified_write=false;
     e->resident_first=e->resident_end=0;
     e->reason=reason ? reason : "engine_fault";
@@ -270,18 +273,24 @@ static void scanout(struct uc_engine *e,uint32_t row)
     e->io.indexed_write(e->io.ctx,false,0x34,(uint8_t)(base>>16));
 }
 static void scanout_home(void *ctx) { scanout(ctx,0); }
+/* fx-recland: shared with ddx.c's failed-lifetime home (stop_failed_home);
+ * one retrace wait for both callers. */
+int uc_engine_retrace(const struct uc_io *io)
+{
+    uint64_t start=io->now(io->ctx);bool outside=false;
+    for(unsigned i=0;i<UC_POLL_LIMIT;i++) {
+        uint8_t value=io->input_status(io->ctx);
+        if(value==255)return -EIO;
+        if(!(value&8u))outside=true;else if(outside)return 0;
+        if(io->now(io->ctx)-start>=80000)return -ETIMEDOUT;
+    }
+    return -ETIMEDOUT;
+}
 static int wait_vblank(void *ctx)
 {
     struct uc_engine *e=ctx;
     if(!e->active || e->quarantined || !e->io.input_status)return -EOPNOTSUPP;
-    uint64_t start=e->io.now(e->io.ctx);bool outside=false;
-    for(unsigned i=0;i<UC_POLL_LIMIT;i++) {
-        uint8_t value=e->io.input_status(e->io.ctx);
-        if(value==255)return -EIO;
-        if(!(value&8u))outside=true;else if(outside)return 0;
-        if(e->io.now(e->io.ctx)-start>=80000)return -ETIMEDOUT;
-    }
-    return -ETIMEDOUT;
+    return uc_engine_retrace(&e->io);
 }
 static int flip(void *ctx,uint32_t row,bool wait)
 {

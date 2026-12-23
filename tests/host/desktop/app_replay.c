@@ -1349,6 +1349,7 @@ int main(int argc, char **argv)
 int ciuki_display_query(struct ciuki_display_info *i) { (void)i; return -ENOSYS; }
 int ciuki_display_recovery_query(struct ciuki_display_recovery *r) { (void)r; return -ENOSYS; }
 int ciuki_display_recovery_retry(struct ciuki_display_recovery *r) { (void)r; return -ENOSYS; }
+int ciuki_display_language(unsigned language) { (void)language; return -ENOSYS; }   /* fx-chromerec Part 10 */
 /* fx-bc-nw1: the SMB redirector lives in apps/files/vfs.c, which this replay
  * replaces with fake_vfs.c; Files sees no network provider here. */
 struct files_network_request;

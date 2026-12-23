@@ -72,6 +72,20 @@ void chrome_recovery_quarantine(void)
     CHECK(!fbdev_accel_recover("fixture") && !changing && !locks);
     CHECK(!failures);
 }
+/* fx-recland (owner rule: no frozen screen in any failure case): after a
+ * failed recovery and its stop, software presents still reach the frame. */
+void chrome_recovery_cpu_present(void)
+{
+    CHECK(fbdev_cpu_ready() && !changing && !locks);
+    struct fb_rect r={0,0,1,1};
+    CHECK(!fbdev_fill(&r,0x654321));
+    /* fx-recland Part 2 (review r1 finding 4): the owner rule's proof is
+     * fatal here, not left to later unrelated asserts. */
+    if(failures) {
+        printf("FAIL %s:%d chrome_recovery_cpu_present: no CPU present after the failed recovery's stop\n",__FILE__,__LINE__);
+        fflush(stdout);abort();
+    }
+}
 void chrome_recovery_mode(void)
 {
     CHECK(!fbdev_change_begin() && changing && !locks);

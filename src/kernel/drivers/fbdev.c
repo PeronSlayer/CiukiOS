@@ -18,6 +18,7 @@ static inline uint64_t fb_read_tsc(void)
 #include <ciuki/mm.h>
 #include <ciuki/registry.h>
 #include <ciuki/fbdev.h>
+#include "video/display_session.h"
 #include <ciuki/fbdev_native.h>
 #include <ciuki/accel.h>
 #include <ciuki/display_driver.h>
@@ -519,10 +520,14 @@ bool fbdev_cpu_ready(void)
 
 bool fbdev_console_begin(void)
 {
-    if (!fbdev_cpu_ready()) return false;
+    if (__atomic_load_n(&changing,__ATOMIC_ACQUIRE) || !fbdev_cpu_ready()) return false;
     unsigned idle = 0;
-    return __atomic_compare_exchange_n(&drawing, &idle, CONSOLE_BUSY, false,
-                                       __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+    if (!__atomic_compare_exchange_n(&drawing, &idle, CONSOLE_BUSY, false,
+                                    __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return false;
+    if (__atomic_load_n(&changing,__ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&drawing,0,__ATOMIC_RELEASE);return false;
+    }
+    return true;
 }
 
 void fbdev_console_end(void)
@@ -772,6 +777,18 @@ static bool accel_borrowed;
  * engine idle, its 3D client suspended), so firmware video may run as after
  * a stop, until its power(true). */
 static bool powering, power_parked;
+/* A DOS session keeps the original module/client lifetime while the common
+ * framebuffer transaction returns and reacquires its scanout lease. */
+static bool session_requested, session_parked, session_committed, session_partial;
+/* fx-chromerec Part 8 (review r5 finding 2): the held session's committed
+ * frame was withdrawn for the recovery text step (fbdev_session_withdraw).
+ * Its lease keeps its record and generation; firmware owns the screen until
+ * fbdev_session_resume restores that lease or the session ends. */
+static bool session_withdrawn;
+static const struct accel_ops *session_acceleration;
+/* A failed but idle-proven owner has no presentation authority. Keep its
+ * lifetime solely for retry/ordinary stop before a later firmware change. */
+static const struct accel_ops *contained_acceleration;
 /* fx-nvops round A6: an accelerator whose own front is the scanout (a KMS
  * DDX: nv2d's NV30/NV40 port) withdraws it in its power(false) and
  * publishes it again in its power(true); both run inside the power
@@ -2357,6 +2374,11 @@ extern int biosvm_video_prepare(void) __attribute__((weak));
 extern int biosvm_video_switch(uint16_t mode, uint8_t info[256]) __attribute__((weak));
 #pragma weak biosvm_video_text
 extern int biosvm_video_text(void);
+/* fx-chromerec Part 9: the broker's legacy VGA range query (biosvm.c), the
+ * common verification of the parked-again contract. Hosts without the
+ * broker treat the ranges as free. */
+#pragma weak biosvm_video_vga_free
+extern bool biosvm_video_vga_free(void);
 extern int biosvm_video_window_sync(const void *surface, uint32_t bytes, uint32_t *written) __attribute__((weak));
 /* drivers/fbdev_window.c: zeroed kernel RAM for the shadow, with its physical address. */
 extern uint8_t *fbdev_window_alloc(uint32_t bytes, uint32_t *phys, uint32_t *capacity) __attribute__((weak));
@@ -2427,6 +2449,13 @@ static bool change_idle(int handle, gen_t generation)
     device.mapped = 0;
     device.present = false;
     return true;
+}
+
+/* Reserve retirement while keeping the aliases needed by LeaveVT's BO
+ * snapshot. A successful registry quiesce also excludes new view pins. */
+static bool session_front_idle(int handle, gen_t generation)
+{
+    return changing && !drawing && device.handle==handle && device.generation==generation;
 }
 
 static bool change_retired(void)
@@ -2706,6 +2735,7 @@ static int change_admit(bool recovery, bool reset)
         (reset && drawing)) {
         changing_release(); presenter_unlock(); return -EBUSY;
     }
+    if (!acceleration && contained_acceleration) acceleration=contained_acceleration;
     if (reset) {
         int e=adapter && adapter->display_reset ? adapter->display_reset(&device) : -EOPNOTSUPP;
         if (e) {
@@ -2716,8 +2746,26 @@ static int change_admit(bool recovery, bool reset)
             changing_release(); presenter_unlock(); return e;
         }
         acceleration=0;
+        contained_acceleration=NULL;
         accel_blocked=quarantine_block=false;
         accel_recovered_2d=adapter;
+    }
+    /* A retained screen cannot be destroyed to unwind a later allocation
+     * failure. Reserve the common window before asking it to park. */
+    bool retain_front=session_requested && acceleration && acceleration->session && !contained_acceleration;
+    int park_error=0;
+    if (retain_front && !change_window && !device.windowed) {
+        change_capacity=change_inventory_capacity(device.size);
+        change_window=vmm_reserve_mmio(change_capacity);
+        if (!change_window) { changing_release(); presenter_unlock(); return -ENOMEM; }
+    }
+    if (retain_front) {
+        /* Prove the common front before the driver can enter LeaveVT. No
+         * drawing may begin with changing set. Keep the mapping for its
+         * snapshot; withdraw it only after the driver's park has started. */
+        int ready=drawing ? -EBUSY : aperture_phase==APERTURE_SCANOUT ? 0 :
+            registry_quiesce(device.handle,device.generation,session_front_idle);
+        if (ready) { changing_release(); presenter_unlock(); return ready; }
     }
     if (acceleration) {
         /* fx-kmod KM10.4 step 3/4: the stop is module code that may settle, so
@@ -2730,8 +2778,27 @@ static int change_admit(bool recovery, bool reset)
             kmutex_lock(&presenter);
         }
         mode_stop=!recovery; mode_stop_task=g_current; /* fx-modeset round 3 (N1) */
-        int e=accel_stop(acceleration);
+        bool retain=session_requested && acceleration->session && !contained_acceleration;
+        int e=retain ? acceleration->session(acceleration->ctx,NULL) : accel_stop(acceleration);
+        if (retain && e==-EOPNOTSUPP) { retain=false; e=accel_stop(acceleration); }
+        if (retain && (!e || e==-EINPROGRESS)) {
+            session_acceleration=acceleration;
+            session_parked=true;
+            session_committed=session_withdrawn=false;
+            session_partial=e==-EINPROGRESS;
+            park_error=e;
+        }
         mode_stop=false; mode_stop_task=0;
+        if (retain && e && e!=-EINPROGRESS) {
+            if (retain_front && aperture_phase!=APERTURE_SCANOUT)
+                (void)registry_quiesce_cancel(device.handle,device.generation);
+            changing_release(); presenter_unlock(); return e;
+        }
+        if (retain_front && !retain && aperture_phase!=APERTURE_SCANOUT) {
+            /* The optional callback declined before changing hardware. */
+            (void)registry_quiesce_cancel(device.handle,device.generation);
+            retain_front=false;
+        }
         /* fx-accellost (T23 74f361b1: one refused stop failed every later
          * mode set for three hours). A busy owner (EBUSY/EAGAIN/EINTR) still
          * refuses this change, and so does a writer the driver could not
@@ -2739,33 +2806,38 @@ static int change_admit(bool recovery, bool reset)
          * CPU or firmware pixels beside it). A CPU-safe accelerator whose
          * stop failed otherwise is abandoned for the boot, recorded, and the
          * mode set proceeds; the driver keeps its leases quarantined. */
-        bool transient=e==-EBUSY || e==-EAGAIN || e==-EINTR;
-        bool unsafe=e && !transient && !acceleration->cpu_ready(acceleration->ctx);
-        if (e && !transient) runtime_marker.failed=true;
+        bool partial=retain && e==-EINPROGRESS;
+        bool transient=!partial && (e==-EBUSY || e==-EAGAIN || e==-EINTR);
+        bool unsafe=e && !partial && !transient && !acceleration->cpu_ready(acceleration->ctx);
+        if (e && !partial && !transient) runtime_marker.failed=true;
         if (e) klog("[display] revoke_failed step=accel-stop driver=%s error=%d continuation=%s",
-            adapter ? adapter->id : "unbound",e,transient ? "refused" : unsafe ? "refused-unsafe" : "abandon");
-        if (e) {
+            adapter ? adapter->id : "unbound",e,partial ? "retained" : transient ? "refused" : unsafe ? "refused-unsafe" : "abandon");
+        if (e && !partial) {
             evidence.stop_failures++; evidence.last_stop_error=e;
             if (transient) evidence.stop_refused++;
             else if (unsafe) evidence.stop_unsafe++;
             else evidence.stop_abandoned++;
         }
-        if (transient || unsafe) { changing_release(); presenter_unlock(); return e; }
+        if (transient || unsafe) {
+            if (contained_acceleration==acceleration && acceleration->cpu_ready(acceleration->ctx)) acceleration=NULL;
+            changing_release(); presenter_unlock(); return e;
+        }
         /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 4): this
          * attempt settled the stop (clean, or abandoned and counted on its
          * own): the transient refusals before it were retried, not final
          * failures (the reap-first order of a game's close refuses the
          * revoke's first stop with EBUSY and its retry stops cleanly). */
         evidence.stop_retried = evidence.stop_refused;
-        if (e) {
+        if (e && !partial) {
             /* The driver hides its cursor and gives up the leases it can
              * (the firmware path claims the VGA ports next). */
             if (adapter && adapter->quarantine) adapter->quarantine("stop_failed");
             accel_block();
         }
-        if (!e) runtime_marker.stopped=true;
+        if (!e && !retain) runtime_marker.stopped=true;
     }
     acceleration=0; /* successful stop may have revoked register mappings */
+    contained_acceleration=NULL;
     batch_cursor_shape=false;
     if (!change_window && !device.windowed) { /* a windowed frame needs no device window */
         change_capacity = change_inventory_capacity(device.size);
@@ -2782,22 +2854,227 @@ static int change_admit(bool recovery, bool reset)
         if (e) changing_release();
         else if (handback) { native_return.fn = handback; native_return.ctx = ctx; }
         presenter_unlock();
-        if (!e && handback) return native_return_run();
-        if (!e) runtime_retire_schedule();
-        return e;
+        if (!e && handback) {
+            /* fx-recland: a native hand-back (i915) and a retained session
+             * (VIA) are distinct owners; the session's park result stays. */
+            e = native_return_run();
+            return e ? e : park_error;
+        }
+        if (!e && !session_acceleration) runtime_retire_schedule();
+        return e ? e : park_error;
     }
     /* A yielding stop/allocation may have changed a registry record. */
     retired=recovery && change_retired();
-    int e = retired ? 0 : registry_quiesce(device.handle, device.generation, change_idle);
+    int e = retain_front ? (change_idle(device.handle,device.generation) ? 0 : -EBUSY) :
+        retired ? 0 : registry_quiesce(device.handle, device.generation, change_idle);
     if (e) klog("[display] revoke_failed step=framebuffer-quiesce error=%d handle=%d generation=%u drawing=%u",
         e,device.handle,device.generation,drawing);
     presenter_unlock();
-    if (!e) runtime_retire_schedule();
+    if (!e && !session_acceleration) runtime_retire_schedule();
     if (e) { changing_release(); device.present = false; }
-    return e;
+    return e ? e : park_error;
 }
 
 int fbdev_change_begin(void) { return change_begin(false,false); }
+bool fbdev_session_capable(void)
+{
+    kmutex_lock(&presenter);
+    bool capable=initialized && !changing && acceleration && acceleration->session;
+    presenter_unlock();return capable;
+}
+int fbdev_session_begin(void)
+{
+    if (session_requested || session_acceleration) return -EBUSY;
+    session_requested=true;
+    int e=change_begin(false,false);
+    session_requested=false;
+    return e;
+}
+bool fbdev_session_retained(void) { return session_acceleration!=NULL; }
+bool fbdev_session_committed(void) { return session_acceleration && session_committed; }
+int fbdev_session_aperture(uint32_t start,uint32_t bytes)
+{
+    if (!session_acceleration) return -EOPNOTSUPP;
+    if (!changing || !session_parked || session_partial || session_committed || device.present ||
+        !session_acceleration->session_aperture) return -EACCES;
+    return session_acceleration->session_aperture(session_acceleration->ctx,start,bytes);
+}
+int fbdev_session_resume(void)
+{
+    if (!session_acceleration) return 0;
+    kmutex_lock(&presenter);
+    /* fx-recland: the terminal power stop (fbdev_power_stop, fx-chromefin
+     * part 14 review r6 finding 3) is never followed by a re-arm; a retained
+     * session stays parked until the reset, as every native scanout does. */
+    if (power_stopped) { presenter_unlock(); return -EBUSY; }
+    int e=-EBUSY;
+    /* A failed entry never called firmware. Restore the unchanged lease
+     * and let the retained owner finish park/EnterVT on that generation.
+     * fx-chromerec Part 8: also a lease withdrawn for the text step, after
+     * the display set and verified the desktop mode again (display.c): the
+     * owner was rebound to that generation by its first return. */
+    if (changing && !session_committed && !device.present && !drawing && !accel_inflight) {
+        const struct resource *old=registry_get(device.handle);
+        e=old && old->generation==device.generation && old->state==RS_ACTIVE ? 0 :
+            registry_quiesce_cancel(device.handle,device.generation);
+        if (!e) {
+            device.mapped=device.windowed ? window_base :
+                vmm_replace_framebuffer(change_window,change_capacity,device.phys,device.size);
+            device.present=device.mapped!=NULL;
+            if (!device.present) e=-ENOMEM;
+            else session_committed=true;
+        }
+    }
+    const struct resource *r=registry_get(device.handle);
+    if (changing && session_committed && initialized && device.present &&
+        registry_valid(device.handle,device.generation) && r && r->state==RS_ACTIVE && !drawing && !accel_inflight) {
+        /* fx-chromerec Part 10 (review r7 finding 1): the common layer
+         * calls session(ctx,next) only after a complete park
+         * (display_session.h). A park that returned -EINPROGRESS in
+         * change_admit is completed here through the driver interface
+         * itself, as change_admit runs it; only a successful park clears
+         * session_partial, so the flag describes the device and the
+         * parked-again check below keys on a complete park. A park that is
+         * still partial keeps firmware shut and is retried by the next
+         * return. */
+        if (session_partial) {
+            mode_stop=true; mode_stop_task=g_current;
+            int parked=session_acceleration->session(session_acceleration->ctx,NULL);
+            mode_stop=false; mode_stop_task=0;
+            if (parked) { presenter_unlock(); return parked; }
+            session_partial=false;
+        }
+        session_parked=false;
+        e=session_acceleration->session(session_acceleration->ctx,&device);
+        if (e==-EALREADY) {
+            /* fx-chromerec Part 10 (review r7 finding 2): the return entered
+             * the device (EnterVT completed) and could not finish. The
+             * device is entered, not parked: its legacy leases are held on
+             * purpose and the frame stays committed, so this is no contract
+             * defect; firmware stays shut and the recovery notice is drawn
+             * into the committed frame (fbdev_session_notice). */
+            klog("[display] session_entered step=return-failed parked=0");
+        } else if (e) {
+            /* fx-chromerec Part 9 (review r6 finding 3): a failed return
+             * leaves the device parked again (display_session.h). The
+             * common layer verifies the legacy VGA half with the broker's
+             * own range query; only then is firmware admitted again. A
+             * violation is a driver defect: the session stays BLOCKED. */
+            bool legacy=!biosvm_video_vga_free || biosvm_video_vga_free();
+            session_parked=legacy;
+            if (!legacy) klog("[display] session_contract step=return-unwind legacy=held error=%d",e);
+        }
+        if (!e) {
+            acceleration=session_acceleration;
+            session_acceleration=NULL;
+            session_committed=session_withdrawn=false;
+            session_partial=session_parked=false;
+            if (video_cache_epoch<INT32_MAX) video_cache_epoch++;
+            console_framebuffer_changed(&device);
+        }
+    }
+    presenter_unlock();
+    return e;
+}
+int fbdev_session_abandon(void)
+{
+    if (!session_acceleration) return 0;
+    kmutex_lock(&presenter);
+    const struct accel_ops *ops=session_acceleration;
+    mode_stop=true;mode_stop_task=g_current;
+    int e=accel_stop(ops);
+    mode_stop=false;mode_stop_task=NULL;
+    bool transient=e==-EBUSY || e==-EAGAIN || e==-EINTR;
+    if (e && (transient || !ops->cpu_ready(ops->ctx))) { presenter_unlock(); return e; }
+    if (e && adapter && adapter->quarantine) adapter->quarantine("session_abandoned");
+    acceleration=NULL;
+    contained_acceleration=e ? ops : NULL;
+    session_acceleration=NULL;
+    session_parked=session_committed=session_partial=session_withdrawn=false;
+    accel_block();
+    if (device.present) console_framebuffer_changed(&device);
+    presenter_unlock();
+    return 0;
+}
+/* fx-chromerec Part 8 (review r5 finding 2, lead decision 2026-12-22): a
+ * held DOS session whose return and abandon were refused (BLOCKED) leaves
+ * the recovery text step a screen to show. The committed frame is
+ * unpublished and its record quiesces exactly as fbdev_change_withdraw
+ * leaves it; the lease keeps its record and generation for the retained
+ * owner, which was rebound to it. The retained owner, its BOs, heap and
+ * authority, the change and the grant suspension are untouched, and the CPU
+ * never writes the frame. fx-chromerec Part 9 (review r6 finding 3):
+ * firmware is admitted on the withdrawn frame only when the owner is parked
+ * (again, after a failed return whose contract fbdev_session_resume
+ * verified); session_withdrawn keeps its bookkeeping role only. */
+int fbdev_session_withdraw(void)
+{
+    if (!session_acceleration) return -EOPNOTSUPP;
+    if (aperture_phase != APERTURE_NONE) return -EBUSY;
+    if (!changing) return -EINVAL;
+    kmutex_lock(&presenter);
+    int e = drawing || accel_inflight ? -EBUSY : 0;
+    if (!e && device.present) e = registry_quiesce(device.handle, device.generation, change_idle);
+    if (e) klog("[display] revoke_failed step=framebuffer-withdraw error=%d handle=%d generation=%u",
+                e, device.handle, device.generation);
+    else { session_committed=false; session_withdrawn=true; }
+    presenter_unlock();
+    return e;
+}
+/* fx-chromerec Part 10 (review r7 finding 2): the held session's owner
+ * cannot be parked again (its return entered the device, -EALREADY, or it
+ * kept its legacy leases) and its engine may not be proven idle, so neither
+ * the firmware text step nor a CPU desktop is admitted. The recovery notice
+ * is drawn by the CPU into the committed frame that is on screen, under the
+ * presenter with the drawing claim: static CPU writes only, no firmware, no
+ * register, no engine wait. Lead decision 2026-12-22 (owner rule: no frozen
+ * screen in any failure case) relaxes fx-accellost's rejecting guard (no CPU
+ * pixels beside an unproven writer, change_admit) for this one notice, as
+ * the panic screen already draws beside any engine state
+ * (fbdev_panic_scanout_home). The owner, its BOs, heap and authority, the
+ * change and the grant suspension stay untouched. */
+#pragma weak console_frame_neutral
+int fbdev_session_notice(const char *notice)
+{
+    if (!session_acceleration) return -EOPNOTSUPP;
+    kmutex_lock(&presenter);
+    unsigned idle=0;
+    int e=!changing || !session_committed || !device.present || !device.mapped || device.windowed ||
+        accel_inflight || !geometry_valid(&device) ? -EBUSY : 0;
+    if (!e && !__atomic_compare_exchange_n(&drawing,&idle,CONSOLE_BUSY,false,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED)) e=-EBUSY;
+    if (!e) {
+        e=console_frame_neutral ? console_frame_neutral(&device,notice) : -EOPNOTSUPP;
+        framebuffer_write_drain();
+        __atomic_store_n(&drawing,0,__ATOMIC_RELEASE);
+    }
+    presenter_unlock();
+    return e;
+}
+/* fx-chromerec Part 10 (review r7 finding 4): a contained lifetime (an
+ * abandon whose stop failed with the engine idle) whose teardown could not
+ * give its legacy VGA leases back keeps the held session's text step on
+ * screen (display.c refuses every video BIOS call while a lease is held).
+ * Its stop is retried here, as change_admit retries a contained stop at the
+ * next change: a VIA teardown that fails again gives the leases back
+ * (session_teardown_release), one that completes releases everything. Only
+ * inside the open change, with nothing retained, under the presenter. */
+int fbdev_contained_stop(void)
+{
+    if (session_acceleration || !contained_acceleration || !changing) return -EINVAL;
+    kmutex_lock(&presenter);
+    if (drawing || accel_inflight) { presenter_unlock(); return -EBUSY; }
+    const struct accel_ops *ops=contained_acceleration;
+    mode_stop=true;mode_stop_task=g_current;
+    int e=accel_stop(ops);
+    mode_stop=false;mode_stop_task=NULL;
+    if (!e) contained_acceleration=NULL;
+    presenter_unlock();
+    return e;
+}
+/* fx-chromerec Part 10 (review r7 finding 2): a held session whose owner is
+ * completely parked (initially, or again after a failed return whose
+ * contract fbdev_session_resume verified) admits the firmware text step. */
+bool fbdev_firmware_admissible(void) { return session_parked && !session_partial; }
 int fbdev_change_recover_begin(void) { return change_begin(true,false); }
 const char *fbdev_display_reset_access(void)
 { return adapter && adapter->display_reset ? adapter->reset_access : 0; }
@@ -2964,7 +3241,8 @@ int fbdev_change_commit(const struct fb_device *next)
     d.present = true;
     device = d;
     kms_view=kms_blocked=kms_firmware=false;
-    console_framebuffer_changed(&device);
+    if (session_acceleration) session_committed=true;
+    else console_framebuffer_changed(&device);
     return 0;
 }
 
@@ -3374,7 +3652,7 @@ static int recover_check(const char *trigger, const char **why)
     *why = 0;
     if (!adapter || !adapter->recoverable || !adapter->recover) return -ENODEV;
     if (!adapter->recoverable(trigger, why)) return *why ? -EPERM : -ENODEV;
-    if (accel_blocked && !quarantine_block) { *why = "blocked"; return -EPERM; }
+    if (accel_blocked && !quarantine_block && !contained_acceleration) { *why = "blocked"; return -EPERM; }
     if (!accel_vfs) { *why = "no_volume"; return -EPERM; }
     return 0;
 }
@@ -3392,11 +3670,53 @@ static void recover_record(const char *trigger, const char *why, int e)
 /* Outside any display lock: a quarantined, idle-proven accelerator is
  * stopped and the production marker/start/self-test runs again. EBUSY:
  * a mode change, activation, 3D pin or batch owns the display; retry. */
+static int recover_live_locked(void)
+{
+    const struct accel_ops *ops=acceleration ? acceleration : contained_acceleration;
+    if (!ops || !ops->recover_live) return -EOPNOTSUPP;
+    if (!live() || accel_initializing || accel_inflight || render3d_preparing || batch_owner || accel_queued ||
+        unbind_blocked || (accel_blocked && !quarantine_block && !contained_acceleration)) return -EBUSY;
+    if (ops->capabilities(ops->ctx)) return -EALREADY;
+    changing=true;
+    int e=ops->recover_live(ops->ctx);
+    changing_release();
+    if (!e) {
+        acceleration=ops;contained_acceleration=NULL;
+        accel_blocked=quarantine_block=false;
+        accel_recovered_2d=adapter;
+    } else if (e!=-EBUSY && e!=-EAGAIN && e!=-EINTR && ops->cpu_ready(ops->ctx)) {
+        contained_acceleration=ops;acceleration=NULL;
+        accel_block();
+    }
+    return e;
+}
+int fbdev_accel_recover_live(const char *trigger)
+{
+    if (!initialized) return -ENODEV;
+    kmutex_lock(&presenter);
+    int e=recover_live_locked();
+    presenter_unlock();
+    if (e!=-EOPNOTSUPP && e!=-EALREADY) recover_record(trigger,"live_context",e);
+    return e;
+}
 int fbdev_accel_recover(const char *trigger)
 {
     if (!initialized) return -ENODEV;
     kmutex_lock(&presenter);
     const char *why = 0;
+    /* Source-qualified owners can recover live clients without retiring
+     * their screen or changing the mode. The same presenter/exclusion and
+     * quarantine latch apply; no stop/start is inferred on failure. */
+    if ((acceleration && acceleration->recover_live) || contained_acceleration) {
+        int recovered=recover_live_locked();
+        if (!recovered || recovered==-EBUSY || recovered==-EAGAIN || recovered==-EINTR) {
+            presenter_unlock();recover_record(trigger,"live_context",recovered);return recovered;
+        }
+        /* A failed retained certificate must not bypass the ordinary
+         * stop/recover/fallback path. A safe CPU front stays drawable even
+         * when its retained clients make that stop transiently busy. */
+        if (!acceleration) acceleration=contained_acceleration;
+    }
     int e = !live() || accel_initializing || accel_inflight || render3d_preparing || batch_owner || accel_queued ? -EBUSY :
         !acceleration ? -ENODEV : acceleration->capabilities(acceleration->ctx) ? -EALREADY : recover_check(trigger, &why);
     if (!e) {
@@ -3410,6 +3730,7 @@ int fbdev_accel_recover(const char *trigger)
         changing_release();
         if (e) why = "stop_refused";
         else {
+            contained_acceleration=NULL;
             acceleration = 0; batch_cursor_shape = false;
             e = adapter->recover(&why);
             if (e && adapter->fallback) acceleration = adapter->fallback();
@@ -3419,6 +3740,8 @@ int fbdev_accel_recover(const char *trigger)
             }
         }
     }
+    if (e && acceleration==contained_acceleration && acceleration && acceleration->cpu_ready(acceleration->ctx))
+        acceleration=NULL;
     presenter_unlock();
     recover_record(trigger, why, e);
     if (!e) fbdev_accel_schedule(accel_vfs);
@@ -3465,6 +3788,12 @@ bool fbdev_flip_firmware_ready(void)
  * (fbdev_accel_scanout). */
 bool fbdev_firmware_ready(void)
 {
+    /* fx-chromerec Part 9 (review r6 finding 3): a held session admits
+     * firmware only parked, including again after a failed return whose
+     * owner honoured the parked-again contract (fbdev_session_resume); a
+     * withdrawn frame alone (Part 8) no longer does. */
+    if (session_acceleration) return changing && !session_committed && !device.present &&
+        session_parked && !session_partial;
     if (aperture_phase != APERTURE_NONE) {
         const struct resource *r = registry_get((unsigned)aperture_lease.handle);
         return aperture_phase == APERTURE_STOPPED && changing && r &&
@@ -3739,6 +4068,7 @@ void fbdev_change_end(void)
 {
     if (native_front.busy) return;
     kmutex_lock(&presenter);
+    if (session_acceleration) { presenter_unlock(); return; }
     if (aperture_phase != APERTURE_NONE) { presenter_unlock(); return; }
     if (!native_return.busy) { native_return.fn = NULL; native_return.ctx = NULL; }
     changing_release();
@@ -3943,6 +4273,7 @@ int fbdev_render3d_cache(uint32_t generation,int (*transfer)(void *,bool),void *
 static uint32_t render3d_pin_generation;
 int fbdev_render3d_enter(uint32_t generation)
 {
+    if (session_acceleration) return -EAGAIN;
     if (!initialized || !live()) return -EBUSY;
     kmutex_lock(&presenter);
     unsigned empty=0;
@@ -3954,9 +4285,10 @@ int fbdev_render3d_enter(uint32_t generation)
     accel_inflight=true; inflight_owner=g_current;
     /* This unsliced transition retains presenter until both engines drain. */
     if (acceleration->set_pause) acceleration->set_pause(acceleration->ctx,0,0);
-    if (acceleration->sync(acceleration->ctx)) {
+    int sync_error=acceleration->sync(acceleration->ctx);
+    if (sync_error) {
         accel_inflight=false; inflight_owner=0; __atomic_store_n(&drawing,0,__ATOMIC_RELEASE);
-        presenter_unlock(); return -EIO;
+        presenter_unlock(); return sync_error==-EAGAIN ? -EAGAIN : -EIO;
     }
     scanout_home_locked();   /* fx-deskaccel round 3: 3D draws and presents row 0 */
     render3d_pin_generation=generation;

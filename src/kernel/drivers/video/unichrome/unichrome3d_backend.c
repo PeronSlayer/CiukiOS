@@ -14,7 +14,8 @@ static bool overlap(uint32_t a,uint32_t n,uint32_t b,uint32_t m)
 static bool live(const struct uc3d_device *d)
 {
     const struct uc_engine *e=d ? d->engine : 0;
-    return e && !d->lost && e->active && !e->quarantined && e->fb &&
+    return e && !d->lost && e->active && !e->quarantined &&
+        !__atomic_load_n(&e->session_away,__ATOMIC_ACQUIRE) && e->fb &&
         d->generation==e->generation && e->fb->generation==d->generation && e->io.valid(e->io.ctx);
 }
 /* Execution additionally requires the claimed, mapped owner heap. */
@@ -72,6 +73,7 @@ static void quarantine(void *owner)
 {
     struct uc3d_device *d=owner;
     if (!d || d->lost || d->refused) return;
+    d->recovery_qualified=(d->qualified?1u:0u)|(d->fullsize_qualified?2u:0u)|(d->perspective_qualified?4u:0u);
     d->qualified=d->fullsize_qualified=d->perspective_qualified=false;
     const struct uc_engine *e=d->engine;
     d->contained=render3d_contained(d->dirty,d->guard_offset!=0,e->active && !e->quarantined && e->cpu_safe);
@@ -713,6 +715,24 @@ static int mesa_window_clip(void *ctx,const struct render3d_window *w)
  * control_ref); Mesa command streams address the client's private heap. */
 static bool mesa_window_clip_wanted(const struct ciuki_w32_render3d_args *a)
 { return a && a->kind==CIUKI_DRM_CONTROL_REF && a->resource==CIUKI_DRM_IOCTL_XVMC; }
+static uint32_t lease_epoch(void *owner)
+{
+    const struct uc3d_device *d=owner;
+    const struct uc_engine *e=d?d->engine:NULL;
+    return e && e->render==d && e->drm && e->active && !e->quarantined && !d->lost ? e->lease_epoch : 0;
+}
+static bool drm_qualified(void *owner,uint32_t generation)
+{
+    const struct uc3d_device *d=owner;
+    /* A kept file's old generation still reaches its driver while away;
+     * that driver answers EAGAIN before all hardware/presenter operations.
+     * The suspended generation is independent of the renderer's pending
+     * publication; the new generation qualifies only after return commits. */
+    if (d && d->engine && __atomic_load_n(&d->engine->session_away,__ATOMIC_ACQUIRE))
+        return lease_epoch(owner) && d->engine->session_generation==generation && d->qualified &&
+            d->fullsize_qualified && d->perspective_qualified;
+    return qualified(owner,generation);
+}
 const struct render3d_backend *uc3d_backend(void)
 {
     static const struct render3d_backend backend={.drm=&unichrome_mesa_drm_driver,.features=UC3D_FEATURES,.qualified=qualified,
@@ -722,7 +742,7 @@ const struct render3d_backend *uc3d_backend(void)
         .resident_bytes=(sizeof(struct uc3d_device)+4095u)&~4095u,
         .prepare=uc3d_owner_prepare,.admission_pending=uc3d_owner_admission_pending,.reserve=reserve_context,.unreserve=unreserve_context,
         .download=download,.drm_window_clip=mesa_window_clip,
-        .drm_window_clip_wanted=mesa_window_clip_wanted};
+        .drm_window_clip_wanted=mesa_window_clip_wanted,.lease_epoch=lease_epoch,.drm_qualified=drm_qualified};
     return &backend;
 }
 

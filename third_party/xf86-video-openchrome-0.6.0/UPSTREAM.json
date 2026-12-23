@@ -912,5 +912,241 @@
       "Part 16 report: reverted checks (build/codex/p16/mutations-round1.jsonl, mutations-round2.jsonl)"
     ],
     "tree": "third_party/linux-dri1-drm/via/via_dri1.c is now SHA-256 49d93295ae2f5386e5c7668ced53754342b4ccc0676bf2bb7ddea51137452c5e. The earlier pin above (5f56fd2965943cd05d07dfe6b294a4099e18ab7ca32a5f8ee6736a8e5fb5fefa) and chromefin_part14_review's line 2821 predate the Part 16 hunk: via_dmablit 2207-2247, via_mem_alloc 2725 and via_mem_free 2795 are unchanged; via_reclaim_buffers_locked is now at 2844."
+  },
+  "fx_chromerec_2026_12_21": {
+    "sources": [
+      {
+        "version": "0.6.0",
+        "path": "upstream/src/via_driver.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_driver.c",
+        "sha256": "41c883fce4bce61d13323686bc853ef35e066d0d579f7272a27c9b766e8618a3"
+      },
+      {
+        "version": "0.6.0",
+        "path": "upstream/src/via_dri.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_dri.c",
+        "sha256": "3f3ddd0d6b698800049eea4739c99f3eeea1df567fb16be758ac6228f08eb70f"
+      },
+      {
+        "version": "0.6.0",
+        "path": "upstream/src/xvmc/viaLowLevel.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevel.c",
+        "sha256": "c10859c7d25e02aeff42d957e834c57b0b0936c7f35eda3b900bd5790e1ea3d0"
+      },
+      {
+        "version": "0.6.0",
+        "path": "upstream/src/xvmc/viaLowLevelPro.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevelPro.c",
+        "sha256": "c7b1760014dea1b78667147d630976e5c8c16ac436a7316f9c44940fa493a937"
+      }
+    ],
+    "adaptations": "PATCHES 2026-12-21 fx-chromerec: original whole VT/offscreen callbacks remain unchanged. Native VT-ready additionally runs the existing whole normal/Pro MPEG/HQV wait functions for live decoder contexts. No new device reset or register algorithm. Shared native DRI1 transaction gates files, retains SAREA and detaches/restores progress around the original callbacks.",
+    "evidence": "docs/validation/fx-chromerec.md"
+  },
+  "fx_chromerec_part2_2026_12_21": {
+    "sources": [
+      {
+        "version": "0.6.0",
+        "path": "upstream/src/via_driver.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_driver.c",
+        "sha256": "41c883fce4bce61d13323686bc853ef35e066d0d579f7272a27c9b766e8618a3"
+      },
+      {
+        "version": "0.6.0",
+        "path": "upstream/src/via_dri.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_dri.c",
+        "sha256": "3f3ddd0d6b698800049eea4739c99f3eeea1df567fb16be758ac6228f08eb70f"
+      },
+      {
+        "version": "0.6.0",
+        "path": "upstream/src/xvmc/viaLowLevel.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevel.c",
+        "sha256": "c10859c7d25e02aeff42d957e834c57b0b0936c7f35eda3b900bd5790e1ea3d0"
+      },
+      {
+        "version": "0.6.0",
+        "path": "upstream/src/xvmc/viaLowLevelPro.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevelPro.c",
+        "sha256": "c7b1760014dea1b78667147d630976e5c8c16ac436a7316f9c44940fa493a937"
+      }
+    ],
+    "adaptations": "Native chrome_port/application retained-lifetime rebinding and explicit application list; original whole 0.6.0 VT/offscreen/video callbacks unchanged. Kernel DDX captures exact active owned VRAM spans at the shared post-idle/pre-LeaveVT storage hook; returns VGA/aliases and rebinds the existing platform, master and application authority to a verified same-layout active framebuffer. Common DOS display/fbdev lifecycle selects this transaction. No local register/reset sequence or new upstream source import. Private storage leases are evicted only after original healthy parking and alias withdrawal, then covered by one active CPU/DOS tail lease. Verified return reacquires every exact BO/resident/3D extent with fresh authority before rebinding native handles. Common Win32 fullscreen lease suspension retains its token/holder, blocks transfer/watchdogs, and resumes only after the common framebuffer transaction. No public SDK ABI change. Stable suspended-generation authentication and release/acquire publication keep pending renderer metadata from admitting a client before the outer session commits. Return every DDX access lease including sparse BLT MMIO; native return requires an explicitly ACTIVE prefix, never merely a registry_valid quiescing tuple. The common DOS aperture query uses the measured physical extent when firmware estimates are larger.",
+    "evidence": "docs/validation/fx-chromerec.md",
+    "recovery_boundary": "No lost/quarantine flag is cleared. Complete no-mode-change hung-device recovery and safe quarantine release remain unimplemented."
+  },
+  "fx_chromerec_part3_2026_12_21": {
+    "version": "xf86-video-openchrome 0.6.0",
+    "commit": "5e158c76eb3a0fb0db207229697139f8da2faaae",
+    "sources": [
+      {
+        "path": "src/via_ums.c",
+        "sha256": "ff812b3ee8add1d48663d1b9530b8489623aa7b963e42ada82afdf77a913b05a",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_ums.c"
+      },
+      {
+        "path": "src/via_3d.c",
+        "sha256": "391ba3e986c031447580d7d4f70e15c02a9ecdef461f451274a04274ae59ed46",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_3d.c"
+      },
+      {
+        "path": "src/via_xv.c",
+        "sha256": "1e90f84b5897df4320e3be9bd9f3e7754d777c196909006cdbc76b936f9f586e",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_xv.c"
+      },
+      {
+        "path": "src/via_exa_h2.c",
+        "sha256": "f745704dd00c74c4336e2ac8cea80a280a45dcb41b57247bd3590cb42002e321",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_exa_h2.c"
+      },
+      {
+        "path": "src/via_dri.c",
+        "sha256": "3f3ddd0d6b698800049eea4739c99f3eeea1df567fb16be758ac6228f08eb70f",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_dri.c"
+      },
+      {
+        "path": "src/xvmc/viaLowLevel.c",
+        "sha256": "c10859c7d25e02aeff42d957e834c57b0b0936c7f35eda3b900bd5790e1ea3d0",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevel.c"
+      },
+      {
+        "path": "src/xvmc/viaLowLevelPro.c",
+        "sha256": "c7b1760014dea1b78667147d630976e5c8c16ac436a7316f9c44940fa493a937",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevelPro.c"
+      }
+    ],
+    "adaptations": "Native wrappers call complete original 2D/VQ/command-regulator and 3D initialization bodies without allocation or a mode change; original video reset/restore and normal/Pro MPEG reset encoders and HQV/MPEG waits. Readiness bypass is confined to the common retained recovery scope; new faults still abort. Keep command-DMA selection, all clients/BOs, saved probe pixels, original EXA MarkSync/WaitMarker round trip, private SAREA and failed VT snapshots. Common owner publishes restored storage only after pixel, marker, decoder and pending-DMA proofs; failure retains containment. No pristine bytes or device ID changes.",
+    "evidence": "docs/validation/fx-chromerec.md",
+    "source_names": "0.6.0 places engine initialization in via_ums.c, not via_accel.c. via_3d.c supplies original CPU command-state initialization."
+  },
+  "fx_chromerec_part4_2026_12_21": {
+    "version": "xf86-video-openchrome 0.6.0",
+    "review": "build/codex/evidence/chromerec-review-r1.md",
+    "adaptations": "Native chrome_port CPU idle observation and idle-proven failed CloseScreen scope; kernel DDX resumable post-LeaveVT park/access/storage phases and ordinary retained-lifetime stop. Original callbacks/algorithms and pristine source bytes unchanged. Failed lifetime uses the whole original viaDRIOffscreenSave CPU fallback after the lost transport refuses DMA, with CPU snapshot storage, independent idle proof and all clients closed. Original CloseScreen, video, BO, DRI and reserved-context destructors remain active; a private retiring_failed scope admits destruction past earlier native fault flags while every new fault still aborts. Actual application resource teardown uses the same retained DRI lock and original FreeClientResources/StopVideo. No device version, feature admission or PCI identity is falsified. Permanent parked-lifetime application destruction reacquires exclusive native aliases/storage for the original destructors; a private idle-proven retirement scope validates register authority after the old front withdrawal, without EnterVT or client admission. Already destroyed BOs are not adopted on stop retries; released mappings cannot skip retained ordinary stop. Before ordinary 3D-owner retirement, native glue adopts the parked heap new lease without mapping or qualification. VGA/register leases stay parked while clients prevent owner destruction; CPU metadata admission does not authorize register I/O. A native non-blocking gate serializes failed application resource retirement with owner stop/recovery/VT transitions, preserving presenter/DRM lock order; canonical host coverage attempts owner stop during original application retirement and requires EBUSY without lifetime changes. Completed owner stop is idempotent and a retry after unbind never revisits the detached provider context; canonical failed-lifetime coverage repeats stop after complete unbind.",
+    "native_files": [
+      "ciuki/chrome_port.c",
+      "ciuki/chrome_port.h",
+      "src/kernel/drivers/video/unichrome/ddx.c",
+      "src/kernel/drivers/video/unichrome/ddx_session.inc",
+      "src/kernel/drivers/video/unichrome/driver.c",
+      "src/kernel/drivers/video/unichrome/mesa_owner.c",
+      "src/kernel/drivers/video/unichrome/unichrome3d_owner.c",
+      "ciuki/chrome_application.h",
+      "ciuki/via_dri_lifetime.h",
+      "ciuki/generate.py",
+      "ciuki/gen/via_dri.c",
+      "ciuki/gen/via_xvmc.c",
+      "src/kernel/drivers/video/unichrome/engine.h"
+    ],
+    "evidence": "docs/validation/fx-chromerec.md"
+  },
+  "fx_chromerec_part5_2026_12_21": {
+    "version": "OpenChrome 0.6.0, commit 5e158c76eb3a0fb0db207229697139f8da2faaae",
+    "review": "build/codex/evidence/chromerec-review-r2.md",
+    "engine_provenance": "Whole engine initializers are called by umsAccelInit at ScreenInit (src/via_ums.c:634-661), plus viaInit3DState from EXA initialization (src/via_exa.c:912-929). EnterVT contributes video/offscreen restoration and DRIUnlock; it is not their original call site. This dated correction supersedes the earlier Part 3 wording while preserving earlier lane bytes.",
+    "adaptations": "Native stop treats completed EnterVT followed by a failed postcondition as a live ordinary stop, since ENTER_COMMIT reopened clients. The retained snapshot is discarded on successful stop. Earlier lane JSON bytes restored to 431094a7f; Part 4 and Part 5 remain independent appended records. No pristine source or device sequence changed.",
+    "native_files": [
+      "src/kernel/drivers/video/unichrome/ddx.c"
+    ],
+    "evidence": "docs/validation/fx-chromerec.md"
+  }
+,
+  "fx_chromerec_part6_2026_12_21": {
+    "sources": [
+      "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_driver.c#L303-L380"
+    ],
+    "adaptations": "Native chrome_port return begin/commit/abort wraps the common server DRI transaction. Retain the same server lock and paused clients through entered native postconditions; transient return refusal preserves GL files/BOs for retry, definitive abandon uses existing recovery BEGIN/ABORT and original via_dma_cleanup before lost-client close. stop_adapter closes render admission before any refusal, restores saved admission only on successful return. DRI lock contention is transient, independent engine-idle failure remains a fault. driver.c publishes common retryable DRM pause before closing admission; native return clears it only after postconditions, while definitive loss and unichrome3d_owner.c stop clear temporary pause for terminal teardown. No pristine upstream or generated device sequence changed. Continuation 2026-12-22: ddx.c runs the provider ABORT of a deferred return once (re-armed by ddx_session.inc when a later return re-opens it), so a frame-less abandon retry resumes the ordinary lifetime stop; driver.c stop_adapter no longer gates an away engine on sync() (-EAGAIN for every away engine), the retained-lifetime stop proves idle itself.",
+    "evidence": "docs/validation/fx-chromerec.md"
+  }
+,
+  "fx_chromerec_part7_2026_12_22": {
+    "sources": [
+      "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_driver.c#L287-L300",
+      "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_display.c#L1339",
+      "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_display.c#L2731",
+      "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_ums.c#L997",
+      "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_ums.c#L1014"
+    ],
+    "review": "build/codex/evidence/chromerec-review-r4.md",
+    "adaptations": "Native ddx.c home (fbdev panic scanout reset) is register-only: the VIAAdjustFrame sequence with base 0 for IGA1 (viaIGA1SetFBStartingAddress: CR0D, CR0C, CR48 low bits except CLE266 AX, CR34 last) and IGA2 (viaIGA2SetFBStartingAddress: CR62 keeping bit 0, CR63, CR64, CRA3), no DRI lock, engine wait or sleep. Native recover_owned records the DRI lock depth before chrome_port_recover_lock and on a refused render recovery admission rolls back only the reference recovery added (chrome_port_recover_rollback; chrome_port_recover_unlock removed). Native stopped_lifetime: only EBUSY/EAGAIN/EINTR teardown errors are transient; others clear recovering/retiring, set cpu_safe false and return EIO toward BLOCKED. No pristine source or generated device sequence changed.",
+    "native_files": [
+      "src/kernel/drivers/video/unichrome/ddx.c",
+      "third_party/xf86-video-openchrome-0.6.0/ciuki/chrome_port.c",
+      "third_party/xf86-video-openchrome-0.6.0/ciuki/chrome_port.h"
+    ],
+    "evidence": "docs/validation/fx-chromerec.md"
+  },
+  "fx_chromerec_part8_2026_12_22": {
+    "sources": [
+      "https://raw.githubusercontent.com/freedesktop-unofficial-mirror/xorg__xserver/xorg-server-1.7.7/hw/xfree86/common/xf86Events.c"
+    ],
+    "review": "build/codex/evidence/chromerec-review-r5.md",
+    "supersedes": "fx_chromerec_part7_2026_12_22 (stopped_lifetime: non-transient teardown errors set cpu_safe false toward BLOCKED)",
+    "adaptations": "Native stopped_lifetime: only EBUSY/EAGAIN/EINTR teardown errors are transient; others clear recovering/retiring and return EIO with the cpu_safe certificate kept (session_teardown_storage is CPU-only metadata, as the dri1_retire branch), so fbdev_session_abandon contains the lifetime and the desktop draws on the CPU; nothing destroyed, no heap adopted, the teardown reruns on a later stop of the contained ops. X.Org xf86VTSwitch has no recovery for a failed EnterVT (FatalError), so the held-session text step is CiukiOS policy in the common display layer, not an OpenChrome adaptation. No pristine source or generated device sequence changed.",
+    "native_files": [
+      "src/kernel/drivers/video/unichrome/ddx.c"
+    ],
+    "evidence": "docs/validation/fx-chromerec.md"
+  },
+  "fx_chromerec_part9_2026_12_22": {
+    "sources": [
+      "https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/hw/xfree86/common/xf86Init.c",
+      "https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/hw/xfree86/common/xf86Events.c",
+      "https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/hw/xfree86/common/xf86Bus.c",
+      "https://github.com/torvalds/linux/blob/v6.1/drivers/pci/vgaarb.c",
+      "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_driver.c#L302-L397"
+    ],
+    "review": "build/codex/evidence/chromerec-review-r6.md",
+    "amends": "fx_chromerec_part8_2026_12_22 (a failed retained return is parked again: legacy VGA leases released, EnterVT's registers restored)",
+    "adaptations": "New native glue chrome_port_vt_unwind: VIALeaveVT's register-only tail (viaSaveVideo unless IsSecondary, output and CRTC restore, upstream via_driver.c:379-395) through the upstream callbacks, after a refused EnterVT of the same attempt, without DRILock or engine wait; an earlier fault is set aside during the tail because driver_halt_on_fault suppresses register access under fault_hold. chrome_port_vt_reenter: EnterVT's register head (saves, xf86SetDesiredModes, video and mono cursor restore, :311-330) after a recovery-certified retry of an unwound return. Native unichrome: legacy VGA leases release on the owner transition (legacy_idle), not on the engine certificate, as Linux vga_arb_release/vga_put. xddx server: enter_vt_called. No pristine source or generated device sequence changed.",
+    "native_files": [
+      "third_party/xf86-video-openchrome-0.6.0/ciuki/chrome_port.c",
+      "third_party/xf86-video-openchrome-0.6.0/ciuki/chrome_port.h",
+      "src/kernel/drivers/video/unichrome/ddx.c",
+      "src/kernel/drivers/video/unichrome/ddx_session.inc",
+      "src/kernel/drivers/video/xddx/server.c",
+      "src/kernel/drivers/video/xddx/include/xddx.h",
+      "src/kernel/drivers/video/display_session.h",
+      "src/kernel/drivers/fbdev.c"
+    ],
+    "evidence": "docs/validation/fx-chromerec.md"
+  },
+  "fx_chromerec_part10_2026_12_22": {
+    "sources": [
+      "https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/hw/xfree86/common/xf86cmap.c",
+      "https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/hw/xfree86/common/xf86Events.c",
+      "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_driver.c#L302-L343",
+      "third_party/xf86-video-openchrome-0.6.0/upstream/src/via_display.c (iga1_crtc_gamma_set :3858-3914, viaIGA1SetPaletteLUTResolution :213-231)"
+    ],
+    "review": "build/codex/evidence/chromerec-review-r7.md",
+    "amends": "fx_chromerec_part9_2026_12_22 (unwind keyed by AWAY + native_vt_saved; re-entry after an in-attempt recovery; colormap step); supersedes fx_chromerec_part4_2026_12_21's UniChrome lost stop (close, hardware retirement and drop of the 3D service)",
+    "adaptations": "chrome_port_vt_unwind keyed on the durable state (XDDX_AWAY and native_vt_saved) instead of the server's per-attempt enter_vt_called (removed). chrome_port_vt_reenter also runs after an in-attempt recovery whose EnterVT did not complete, and ends with the new xddx_vt_colormap: xddx_enter's post-EnterVT colormap reinstall (X.Org 1.7.7 CMapEnterVT, xf86cmap.c:457-469) and SCREEN_SAVER_FORCER (xf86Events.c:548-558), skipped for a kept screen; the palette load runs the upstream iga1_crtc_gamma_set unchanged (it also sets the 8-bit LUT, SR15 bit 7). Native unichrome: a failed teardown of an away lifetime gives back the legacy VGA leases it re-acquired (session_teardown_release); a return that failed after EnterVT completed is reported as -EALREADY; a re-entered park sets session_reopening. One lost-stop contract in render3d.h: the UniChrome lost stop retains the 3D service (Part 4 close, hardware_retired and drop reverted). No pristine source or generated device sequence changed.",
+    "native_files": [
+      "third_party/xf86-video-openchrome-0.6.0/ciuki/chrome_port.c",
+      "src/kernel/drivers/video/xddx/server.c",
+      "src/kernel/drivers/video/xddx/include/xddx.h",
+      "src/kernel/drivers/video/xddx/include/xddx_port.h",
+      "src/kernel/drivers/video/unichrome/ddx.c",
+      "src/kernel/drivers/video/unichrome/ddx_session.inc",
+      "src/kernel/drivers/video/unichrome/unichrome3d_owner.c",
+      "src/kernel/drivers/video/render3d.h",
+      "src/kernel/drivers/video/display_session.h",
+      "src/kernel/drivers/fbdev.c"
+    ],
+    "evidence": "docs/validation/fx-chromerec.md"
+  },
+  "fx_chromerec_part11_2026_12_22": {
+    "sources": [
+      "third_party/xorg-server-headers/xorg-server-1.7.7.tar.bz2 (hw/xfree86/common/xf86Events.c:546-549 xf86VTSwitch sets vtSema before EnterVT; hw/xfree86/common/xf86Init.c:1238-1251 AbortDDX runs LeaveVT for every screen with vtSema)",
+      "third_party/xf86-video-openchrome-0.6.0/upstream/src/via_driver.c (VIAEnterVT_internal :302-342; VIALeaveVT DRI block :362-377, register-only tail :379-395)"
+    ],
+    "review": "build/codex/evidence/chromerec-review-r8.md",
+    "amends": "fx_chromerec_part10_2026_12_22 (unwind key: nothing owed only without an owed snapshot; an ACTIVE server is entered)",
+    "adaptations": "chrome_port_vt_unwind returns 0 only when native_vt_saved is false and keeps Part 9's -16 for a server that is not XDDX_AWAY. Native unichrome session_return: after the in-attempt recovery, a server EnterVT left XDDX_ACTIVE (chrome_port_info) is entered although a later xddx_enter step (DRI1 ENTER_VERIFY, colormap) failed, so display_session reports -EALREADY and no register-only unwind or legacy release runs; a refused legacy release of a failed away teardown is logged only when its result changes. No pristine source or generated device sequence changed.",
+    "native_files": [
+      "third_party/xf86-video-openchrome-0.6.0/ciuki/chrome_port.c",
+      "src/kernel/drivers/video/unichrome/ddx_session.inc",
+      "src/kernel/drivers/video/display_session.h"
+    ],
+    "evidence": "docs/validation/fx-chromerec.md"
   }
 }

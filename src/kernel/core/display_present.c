@@ -785,6 +785,8 @@ struct resident_surface { uint32_t id, row, width, height; };
 static struct resident_surface resident[32];
 static uint32_t resident_epoch, resident_next, resident_end;
 static bool resident_ready;
+static uint32_t lease_origin_generation;
+static bool session_leased;
 static unsigned resident_gpu_opens;
 /* No pointer into these allocations escapes the kernel. A 3D takeover,
  * composition, revoke or cache-epoch change makes old handles unusable. */
@@ -867,6 +869,50 @@ static bool valid(struct process *p, const struct ciuki_w32_display_args *a)
 static int admission(struct process *p, const struct ciuki_w32_display_args *a)
 {
     return !valid_tuple(p,a) ? -EACCES : transfer || composing || blacked ? -EAGAIN : 0;
+}
+#include "../drivers/video/display_session.h"
+int display_present_session_begin(void)
+{
+    kmutex_lock(&lease_lock);
+    int result=0;
+    if (session_leased || transfer || restore_pending || frame_running || dac_loading) result=-EBUSY;
+    else if (active) {
+        struct ciuki_w32_display_args tuple={.token=token,.generation=fb_generation};
+        if (!valid_tuple(proc_find(holder),&tuple)) result=-EACCES;
+        else {
+            session_leased=true;transfer=true;
+            if (!lease_origin_generation) lease_origin_generation=fb_generation;
+            result=composing?2:1;
+        }
+    }
+    kmutex_unlock(&lease_lock);
+    return result;
+}
+int display_present_session_end(bool restored)
+{
+    kmutex_lock(&lease_lock);
+    if (!session_leased) {kmutex_unlock(&lease_lock);return 0;}
+    if (restored) {
+        const struct fb_device *fb=fbdev_get();
+        if (!fb->present || !registry_valid(fb->handle,fb->generation)) {kmutex_unlock(&lease_lock);return -ESTALE;}
+        fb_generation=fb->generation;
+        resident_forget();
+        whole_frame=true;flip_stale=true;
+        awaiting_first_frame=true;first_frame_deadline=deadline_after_ms(10000);
+        if (blacked) black_deadline=deadline_after_ms(W32_DISPLAY_GRACE_MS+BLACK_WATCHDOG_MARGIN_MS);
+    }
+    session_leased=false;transfer=false;
+    int retired=!owner_live(holder) || !owner_live(desktop_pid);
+    kmutex_unlock(&lease_lock);
+    return retired;
+}
+bool display_present_drm_kept(unsigned pid,unsigned key)
+{
+    kmutex_lock(&lease_lock);
+    bool kept=active && holder==pid && token==key && owner_live(holder) && owner_live(desktop_pid) &&
+        grants_display_owner(proc_find(desktop_pid));
+    kmutex_unlock(&lease_lock);
+    return kept;
 }
 #include <ciuki/display_addin.h>
 #pragma weak display_addin_display_event   /* fx-integfix6 (DM12): 3D add-in boards */
@@ -1013,6 +1059,7 @@ static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_
     }
     if (!e) {
         composing=false; retired_holder=holder; holder=desktop_pid=0; restore_pending=false;
+        lease_origin_generation=0;
         orphan_since=0; orphan_attempts=0;
     } else {
         restore_retry_after=deadline_after_ms(orphan ? (attempts>=ORPHAN_ATTEMPTS ? ORPHAN_SLOW_MS : 1000u) :
@@ -1072,6 +1119,10 @@ void display_present_holder_fault(uint32_t pid)
 }
 void display_present_poll(void)
 {
+    kmutex_lock(&lease_lock);
+    bool parked=session_leased;
+    kmutex_unlock(&lease_lock);
+    if (parked) return;
     uint32_t attention_now=attention_requests;
     bool attention=attention_now!=attention_seen;
     attention_seen=attention_now;
@@ -1256,7 +1307,7 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
          * encoding describes, is on the DAC until the first load. */
         for (unsigned i=0;i<256;++i) dac_shown[i]=f->bpp==8 ? capture_masked(f,i) : 0;
         composing=blacked=false;
-        active=true;
+        active=true;lease_origin_generation=fb_generation;
         if (lease_perf_begin) lease_perf_begin(holder,desktop_pid,token,fb_generation);
         a->token=token; a->generation=fb_generation; a->scale=scale; a->surface=leased;
         /* fx-gamecursor2: the software pointer's state for this lease. */
@@ -1271,6 +1322,7 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
          * SetDisplayMode keeps the current one; or the hold expires. */
         active=true; blacked=true;
         fb_generation=f->generation;
+        lease_origin_generation=fb_generation;
         a->token=token; a->generation=fb_generation; a->mode=f->mode_id;
         a->surface=layout; a->scale=scale;
         whole_frame=true; flip_stale=false;
@@ -2667,6 +2719,10 @@ static int compose(struct process *p, const struct ciuki_w32_display_args *a)
 uint32_t w32_display_call(struct proc_thread *t, struct ciuki_w32_display_args *a)
 {
     struct process *p=t->process;
+    kmutex_lock(&lease_lock);
+    if (active && !session_leased && a->token==token && a->generation==lease_origin_generation &&
+        (p->pid==holder || (p->pid==desktop_pid && a->pid==holder))) a->generation=fb_generation;
+    kmutex_unlock(&lease_lock);
     int e=0;
     if (a->action==W32_DISPLAY_GRANT || a->action==W32_DISPLAY_REVOKE) {
         if (p->pid!=supervisor_desktop_pid() || !grants_display_owner(p)) e=-EPERM;

@@ -791,7 +791,7 @@ ViaXvMCDestroySurface(ScrnInfoPtr pScrn, XvMCSurfacePtr pSurf)
                 vXvMC->sPrivs[i]->native_client_child=NULL;
             }
             drm_bo_free(pScrn, vXvMC->sPrivs[i]->memory_ref);
-            if (pVia->native_vt_failed || (xddx_current && xddx_current->fault)) return;
+            if ((pVia->native_vt_failed && (!xddx_current || !xddx_current->retiring_failed)) || (xddx_current && xddx_current->fault)) return;
             /* Association is an owned DIX name, never an escaping pointer.
              * Clear it only after successful device/BO retirement, before
              * the name can be reused by this client. */
@@ -855,7 +855,7 @@ ViaXvMCDestroySubpicture(ScrnInfoPtr pScrn, XvMCSubpicturePtr pSubp)
                 vXvMC->sPrivs[i]->native_client_child=NULL;
             }
             drm_bo_free(pScrn, vXvMC->sPrivs[i]->memory_ref);
-            if (pVia->native_vt_failed || (xddx_current && xddx_current->fault)) return;
+            if ((pVia->native_vt_failed && (!xddx_current || !xddx_current->retiring_failed)) || (xddx_current && xddx_current->fault)) return;
             /* Association is an owned DIX name, never an escaping pointer.
              * Clear it only after successful device/BO retirement, before
              * the name can be reused by this client. */

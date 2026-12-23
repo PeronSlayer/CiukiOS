@@ -25,7 +25,8 @@ static void viaNativeDRIFail(VIAPtr via, const char *reason)
 static void *viaNativeDRISnapshotAlloc(VIAPtr via, size_t bytes)
 {
     const struct xddx_services *sv = xddx_current ? xddx_current->sv : NULL;
-    Bool dma = via->drmVerMajor == 2 && via->drmVerMinor >= 8;
+    Bool dma = via->drmVerMajor == 2 && via->drmVerMinor >= 8 &&
+        !(xddx_current && xddx_current->retiring_failed);
     if (dma && (!sv || !sv->dma_alloc || !sv->dma_free)) {
         viaNativeDRIFail(via, "openchrome_dri_dma_backing_missing");
         return NULL;

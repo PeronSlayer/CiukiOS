@@ -5038,6 +5038,7 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["b14266ee5f0aa749d55b878bc26ca7cf9160235614ebb74c680305fee5c4ba35", [7809]],
          ["2393fb393c36db19b8a1f866e34d717b90a89cef1d8647003ad4fb2305dd3160", [7941]],
          ["7b9f683e54ee940bb668467c707f830fd53a8be3a53a12924b762f03ef84016d", [4677]],
          ["5db42e5c8b1068e6bab23e87e47cadef80b3c55fbedb0e1b20da9d9fcfa33452", [4529]],
@@ -25628,13 +25629,16 @@
          ["0c0dbbfcc9d67016458d1129b68e304cd7a5cd8c5bf76e076f3655382cd30c9d", [292]],
          ["5f87f28d6e25f01fee29617d6436cf3171923c8e326d25c1a069b636c8755f9c", [527]],
          ["cdf898a42fc19474fe118eda44491e14286bb80f6ec6ff51ad5af2b6f2b03304", [320]],
-         ["d185b34af2a2e7df6e76bf91920c503b02d3486426d33031b4fefe04f47d0df4", [323]],
+         ["f7981f368786b178a602746dfb9bd9bd565098dc80ea2f26964e366cac832742", [410]],
+         ["7024d5afbc94e61d0ec62a743dfd970fbd5818aa5057083bb1b5ceb99238453b", [411]],
          ["9535b2d8083294c7a62159a08a8e88ba3789a2cca7c13f2988122e9d40a977af", [498]]
        ]}
     ],
     "sdk/mesa/dri_platform.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["6daa67f009e71998cfb55a9a044ba2f6311346c579beaebcf89965b7236363eb", [38]],
+         ["4fb2cadac545f350d1929c0a7bc3a99d2d5d6097cf52780905e515643e128936", [35]],
          ["034f4aa97b0b4128a6dcef2b946b9bea640c4d895052bd0ff74d046c6f6429cb", [19]],
          ["21d0bc5d74172d1bae9c214b014f9292edd1004d194aeae3f6ca445ef834c31f", [24]],
          ["3fef2f81cbefed7b7c190521a4e892348b5d6cd7120f119eeb8f9d55d2c4edbc", [21]],
@@ -25936,7 +25940,9 @@
       {"action": "reference", "folders": ["DRIVERS"],
        "reason": "Reviewed DRM ioctl command identifiers, command streams and desktop activation vocabulary; no installed-path operation.", "hits": [
          ["9145e40d74f1e4ac6b1d9d6d036449fb02ae284a510458550b8ac40b72059f8c", [70]],
-         ["53ee9978a64ba8bfb3a6836f04c2c7133b37bf17951f35eea3884b68c2513283", [76]],
+         ["4d814f67bbfc805e639bdae417e67f4748549fab104660d3a8780747ee79744d", [182]],
+         ["2f49e489a21bf020dee05919775d4ba5c55696767ad3b4964a156a8d9f67cd1e", [183]],
+         ["7b36864b2c4580ab9480f913adec62c7be9c456ce32e3ca2cfe0bf9740bb6048", [193]],
          ["d2bc839bb3ec5f8945ca5212a261aa54684b3cd28c8389f515b86e1f7a75004f", [77]],
          ["7efa23f87e4d93fff063978e25842454801c9dd198dae5e1975279f7372ab46a", [91]]
        ]}
@@ -25944,6 +25950,7 @@
     "sdk/mesa/drivers/unichrome/unichrome_wire.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
+         ["04e05216f4a8354893ecfe783fa2f0a78b19bea138cf7d2e7ae0c1257ebea1f4", [34]],
          ["1532c1d3ffc94264600aaf40316e418d1974cb1960275f8678bdaeca18e843cb", [33]],
          ["6a103a6a8b1023280189c408e9b646a6a4ee7923dc6d13fb946b474093735bf9", [45]],
          ["b7b9d778a6052b7a785bdf1213496e9a2298e630c9da27e5614244bcf591f22b", [31]],
@@ -31029,6 +31036,10 @@
     "src/kernel/core/console.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["fe1c690bf598dfea2c8e6b2424913900196d492659e1c470e979cdd5f5db1f5e", [796]],
+         ["7a7e582f022dbfc9aa92204241340c3d3a161dade0d7998b51a759a08b05deb7", [790]],
+         ["b5f8523051931f25615bea15cecc131c1e45a7219bd62a84dc5079adbaf95e6b", [760]],
+         ["995cb970c925ebe8781a747743b11172d445693153d39355182607cd33513b4c", [759]],
          ["171485e2ca014e2135bfbc64e0f3f47a24065aee927b5e4fced6a04ecdd09cae", [69]],
          ["25c242a6df5a7cfdc07ab86b8b1d928d3db2c037205d16731eef14935943e73a", [71]],
          ["396a7dde31016e282444a1918d65c38fa9282482a2e0f5581199a55b9512143f", [890]],
@@ -31059,6 +31070,28 @@
     "src/kernel/core/display.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["6ae6e8a8bfa1c8b83aa2dfa15f1c9df4b1acf1f0b048dfc3e570731a312cc8c7", [3424]],
+         ["63de3ec24ecd502db36db2fda0bd7de97db4ac412ca12411134f13f1045d63bb", [3375]],
+         ["3506097bb13bf49c258039ac2a9aa50ed25a0fbd19867eb7bee94eef1759d531", [3280]],
+         ["bb5b8363e1f3d18cd121997c3c137820595c3f472249978088a303047c1cfe5f", [3278]],
+         ["ebee6cc2fcf8200c7d205cc2824d739e0fdc6c7081320297e4b3ed62d6eedea0", [2700]],
+         ["40996ad89256660e0ecb629536059c7a74c1b2347c0ec4a4a358cae6b75874ec", [2699]],
+         ["b6c69aeb1084674b32dc308ec6569e4dff00aa8f461134d8b26ef3bd34e08627", [2678]],
+         ["7df41f1cefbbad648bc37d80944112e578508c754382dcb047551af650f0cee1", [2677]],
+         ["0487d11f26efbc35d255dd4d8b0f6e81adc54ff281d98a90d0b6daa9db83675d", [1787]],
+         ["e5d69a6dfe0c1fedaf1cd0c46345531a9763419c29656e0db874360b2506a36e", [1764]],
+         ["8a97859b8d77a33fb55dead270b2e22997dfaca44dc4ae91b91d98c01048b9ff", [1757]],
+         ["b964a6c4648388f2a16187305de97ebd171b2925202fbfad8918fb8fad1d9cb8", [1732]],
+         ["066222df74a2d5591a6d693e092d21c732862e0f951c20d7862cf5f73ca444b4", [1729]],
+         ["417773d90c6404dffbbe5b2eb3291d91ef8ad3d0aeb1297e54c3f28c2ae341e9", [1726]],
+         ["b1032ead782c76ac0786a9b61c3f9abb38947c411ffa92025fe71ab363ce0ce6", [1715]],
+         ["8382798cfe9b7e4bdcdbf85021e37fbee4e41c0f7c024cd3108914575d0733bb", [1685]],
+         ["8186e2fa53fb8c234a2a443d5b431095836e34226c4ab3762cb634003106510f", [1660]],
+         ["00232850d9e8c4460c993cd44f1d7020efdfaa84825569e67ef8a7dedddf54fa", [1659]],
+         ["cc52af1a6bb2a1b852a74c4e4d218e0395f05e962558ae04e8ebbfa4ea1cf047", [1658]],
+         ["817b1595c214b1892a718960d56bd8a79b59e2e8d1b5b6c8621f3e78ac103687", [1017]],
+         ["b2c07f533c8f1c550adf20dc92284d2bbce6ba418935d1834e7a28f4bb8faafb", [116]],
+         ["f99e25ce457d44c1fee9b275c946a446dd40441cf0a4952e79a16c8da9d88d0a", [112]],
          ["464e188cbbeeaada9d815edf9d8a8ba3c3e30d127cdd6cb97da68b443625cdd9", [1558]],
          ["ef73e5e632b0439f04df5a13d650ed81172981a91d89c935049ecde87122da11", [1543]],
          ["643f7f2067364b97a7fd0b2b406727376f2295da605fa59bc6515c685070a1df", [1536]],
@@ -31479,6 +31512,8 @@
     "src/kernel/core/render3d_transport.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["1712fc37c067482035f220da77c0a007364909c859a22df7e60812221accaeb5", [1052]],
+         ["fec898d2cbd48cc2f37d9988a63a8e872b9bccb06398c8d70e85ac07595aac03", [518]],
          ["93564aaf4fe7c9c05af2ce6fa587a89ab3a549d2d7293362ecf2327e891fe6a7", [73]],
          ["5e949f906fb3da45e622b9623074afc8d9a7028b04189b5077c4419cc6516159", [551]],
          ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [4]],
@@ -31972,6 +32007,8 @@
     "src/kernel/drivers/fbdev.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["e763082487f70d00a3cd49fb897cc87942631568346f113f63e8dd3549694082", [3027]],
+         ["080ee4e924f6b32ba7779dba734975c8d1811896da30821582b01672dda50ba1", [2914]],
          ["a889a8970fb510e14f05bfb68aa6b3b99a42a949287a1133979a92267d1ec241", [3436]],
          ["057366fddc6a96eb789b5b1c72d4bae2774c53b3b4d1d3866da90c54f78f84b1", [2725]],
          ["8e0087e79de2667c2ab528b76dfd110b612d3624a43ddbcbd6b9d993ea77c4e9", [4670]],
@@ -34296,6 +34333,7 @@
     "src/kernel/drivers/video/xddx/include/xddx.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["26f1c5d5b80a29d465b0199571c3b0304a956d686ac3bac8cd04073ecc704998", [241]],
          ["6e38c8b3f01298918a2023b8a2d1b73b4e48ab699e553f8faaa727727e130d39", [226]],
          ["c3d936d03976d7f331faa603872f3e4713b1c4b9266a31ab5ae5e5078c1bf7c1", [456]],
          ["530a5414b11cf0f73c0bf290c8f703385eaafb9b8612a9aadacd9fa99035032e", [356]],
@@ -36030,6 +36068,9 @@
     "src/kernel/include/ciuki/abi.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["a05ec73da3b2554199a8e3865e3217af1577828a80f72bc8cc7af5f0ac46e27b", [5823]],
+         ["815b071df9e44c5be1790dccad3bcb709ccb7eddf16b4a41a1e82626f369dcad", [5822]],
+         ["293a657fc1be40531763a96ec74f54b976c962bfbaccb27b3a4fa1384f4f8e2b", [5820]],
          ["acc328b9100a6c41c4e3c6bacaff2cf8e659a06d1e90040f680bd9ef2e0748bf", [4988]],
          ["f259b22fc964f046647b7a65273c68efaf532dddc97a76c8fceea64661ceee63", [4986]],
          ["5cfbb9d2d7b2cbcfa2a89a5b9737289250fc23bf361b9bc6c2f82c66db01808e", [5805]],
@@ -39146,6 +39187,7 @@
     "src/kernel/vm/dosvm_fullscreen.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["5434a2d748d8efc2ad87c0cc6568a0e7141ec48522998a41be2c288687d279a4", [26]],
          ["0715b42b0f1fa194d515ae973317623b41cb606c5509840de24719486ca6e5ba", [115]],
          ["090d5051c7721b8bd13cfaac45555a115786f845e83e84c770b05ffdb7b9bfd5", [1848]],
          ["4bf6cc310ef96bbdfba625426064e935722f30989209f9d56d3651d713944055", [871]],
@@ -40729,6 +40771,8 @@
     "src/kernel/drivers/video/drm/drm.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["df1a857f1dfa2a11346eb383e59ce3ffcd9d6cbdd3bb7ad8d71cb94cdf1308e2", [1036]],
+         ["7b7d90d6b59507d9b8182c3981edf9be073e0760f93dca639b9d40cd7916923a", [985]],
          ["37578f8db7d4f696e0fb67a9c1ef1ee2740e61c8deca5e425742186317263d94", [325]],
          ["2668aae4686f9e17c87332ab55c92fe199fc74adea06eec2ad594a756e8656d4", [388]],
          ["8adebc0c3d0c214a5fcb8be6a5952a0e94e1b49e8e7f51563caa59a03f25d698", [135]],
@@ -40770,13 +40814,13 @@
          ["3a69d350328194f5a3e9da708df652b1f8bcf406c01959ada0c2679b958adfaa", [337]],
          ["a1e617b07f3e50cd62848ec6277d07f2f1caf497f0a2561dde2aacdd3569d7cf", [343]],
          ["a1129eb98de559b7904b8409f8a3a344702fdeb286732ec25ecd5057ffe97883", [503]],
-         ["f8c95d0595fac8fb657e756c651aab93ce5d8c874b986781d634338f011e6b2c", [592]],
-         ["542cc634a8295c15c06319c501b5fe383dbbbbfc9bd3329eafa7f34ee2dda7a7", [653]]
+         ["f8c95d0595fac8fb657e756c651aab93ce5d8c874b986781d634338f011e6b2c", [592]]
        ]}
     ],
     "src/kernel/drivers/video/drm/drm.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["2979fdeee8ebabeb29489bcb5f8e75fb1e679e4986d9efa96dca35e3062d157c", [112]],
          ["adf13bcabe62971da23bb76dc6f9f1b8748452364261474430640cb4dae1d032", [125]],
          ["c1c9b540554dfc9d3a0f1174c8eb9b90d689226b31ba83f30151ad55599fc312", [205]],
          ["9c635819debfc4d279ebff927cf07eea4d76a3f86706e35cc31dc9da49967ab6", [156]],
@@ -42317,6 +42361,7 @@
     "src/kernel/drivers/video/xddx/drm.c": [
       {"action": "reference", "folders": ["DRIVERS"],
        "reason": "Reviewed DRM ioctl command identifiers, command streams and desktop activation vocabulary; no installed-path operation.", "hits": [
+         ["8aed7f64b59249a89182ca8926bd3711d275955739c47524a9876bf4ab97fc80", [194]],
          ["bcddd474dbf584e3cbb237d9cece207d773710bfbc5855f027f0d961c7eb0cf9", [75]],
          ["5a769f574a512c2479d2d2fc297bd34675f9ea9665d0e5f5c30f5e292be0abdb", [79]],
          ["bfe317cfdfb39c47056201f05dfe46812a072803652606c6349b549b60aba30b", [80]],
@@ -42335,6 +42380,7 @@
     "src/kernel/drivers/video/unichrome/via_drm/uc_via_drm.h": [
       {"action": "reference", "folders": ["DRIVERS"],
        "reason": "Reviewed DRM ioctl command identifiers, command streams and desktop activation vocabulary; no installed-path operation.", "hits": [
+         ["aed6c99b3b163179f1df5663d24b44a647dadb178e824dba2e03098c166a4730", [113]],
          ["30d28ad4f53c21f86b8594de2b117bb9af8e0897bcde742feed2a321feff5bba", [2]],
          ["de7d3fdae4fec68328ce4de3cdd785d7603403a2637055ce4da294b74ad1c3ed", [103]],
          ["bf6eaa7ae3f6e3f458d3e2b11b86428ed3aae98c19af640bc2aef9d522ac9319", [118]],
@@ -42345,6 +42391,12 @@
     "src/kernel/drivers/video/unichrome/via_drm/module.c": [
       {"action": "reference", "folders": ["DRIVERS"],
        "reason": "Reviewed DRM ioctl command identifiers, command streams and desktop activation vocabulary; no installed-path operation.", "hits": [
+         ["82e44d7050a5843856999105e373397e031f8531e903710380faca391916351b", [1025]],
+         ["3cd9c30faa779c0e9473c89e73e30099039d6daa28f97180b225e59f129b8bf3", [1018]],
+         ["4f7fe889413044f94bbbb48b686d2c0aec0ae4c790a58819b3f61413378c93b2", [1014]],
+         ["4b99c47af6a29014f05081fee06eb16443418639e2576654063bc154bb08a176", [1011]],
+         ["6f328644451a677c1cf35f388a77d3b2ede59d1f279d8a48c04c241b3343d677", [931]],
+         ["0ce1f99794e00175053df117af0f5d9bd3355fdae08432cdb7d920c7e36c7bff", [222]],
          ["87418a9e3732f6615e0bd6ffb41fce60d14d6e87f8ac62b05b8fd12a550940ad", [3]],
          ["b42ab0b8229f940b92c474f9b6bb69971744a7653953b86ae01a88fb0911eef3", [291]],
          ["4846e38c0fe395a02b15d890c1a8f1d0d897cd1afa380152d29df7c21327a384", [293]],
@@ -42370,6 +42422,7 @@
     "src/kernel/drivers/video/unichrome/mesa_owner.c": [
       {"action": "reference", "folders": ["DRIVERS"],
        "reason": "Reviewed DRM ioctl command identifiers, command streams and desktop activation vocabulary; no installed-path operation.", "hits": [
+         ["ca9f7126f23c0d28b037b8ccee350f4dea8d54c63f9c191342b056478f568222", [158]],
          ["a41e964595e8b00f25b3031aff3ddddf0c3658d3f81aabe11cef2059e92b4f8e", [245]],
          ["a517a4114c79a9d65b9265b3a3721222401d39885f98ebafb25ddb83e974e5b8", [84]],
          ["ae6d5768a70cdf6193f80638a4dcd49a96fa29e3cdfd0f1097a6ee6cab9fc949", [92]],
@@ -45024,6 +45077,10 @@
     "src/kernel/drivers/video/unichrome/via_drm/ddx.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Comment or documentation text naming a component (desktop, system, command), not a CiukiOS location; preserve semantics.", "hits": [
+         ["18455b414068f1c278f1fdf2314c77d6e44af52a950a0dad28877525b1ce84f4", [618]],
+         ["ccf8eab11aa6ee065e924655ec78971a1cf162967255aaa8fc9b36777d7a3f82", [617]],
+         ["0adf9caa8e93ac6926d0d219b451dcfc40e0aee4a203f723123e36fa7504cb24", [613]],
+         ["5fce1e42d0ae99ebba41998a0d628d83335f8244e169872718bc21d9f495d5fb", [609]],
          ["159e8f1ca9dc15590846cccdfe6d5f93295916c9390d5575f7395923cb1edab1", [614]],
          ["f7348e5e5e83136dc3a50118d93612f6c83931b766755cabacf42ac31fe5f4dd", [608]],
          ["0abf3dd10167efc2e2a6a53d04f259bbacc9704f6bce3334f3e8e033312258cd", [592]],
@@ -45128,6 +45185,39 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Comment or documentation text naming a component (desktop, system, command), not a CiukiOS location; preserve semantics.", "hits": [
          ["b81941f62bcc74592696161e1b1f553db0b798fab148bd649c22f2003c17a51f", [7]]
+       ]}
+    ],
+    "src/sdk/include/ciuki/display.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text naming a component (desktop, system, command), not a CiukiOS location; preserve semantics.", "hits": [
+         ["ee4b25a235a9dab5ed45cc2d9efe920df35b91875900007b86a36176d52c9456", [13]],
+         ["d9d1e4375997d8f0ea65855dd846594eb52fd529451282b5f6e267ceff5e5314", [11]]
+       ]}
+    ],
+    "src/kernel/core/recovery_text.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text naming a component (desktop, system, command), not a CiukiOS location; preserve semantics.", "hits": [
+         ["81f8d7094b541a5c5dfca46ed679ba5551bdc6fc5a8cbe6be92c94e0acd9408f", [13]],
+         ["0601be403765caa944b3f717c9a27d030599fde5dfbc1e47584561a7438ecf3e", [12]]
+       ]}
+    ],
+    "src/kernel/drivers/video/display_session.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text naming a component (desktop, system, command), not a CiukiOS location; preserve semantics.", "hits": [
+         ["d190c7c66a8ebe416bfba8f706f1eefce20ace4f8a6cdcef6a1a0ef34413b4c9", [70]]
+       ]}
+    ],
+    "src/kernel/drivers/video/unichrome/ddx.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text naming a component (desktop, system, command), not a CiukiOS location; preserve semantics.", "hits": [
+         ["ff9da1e96eab2e9a96c061df85aea513e3319af446630d01b0a311e64d177f5d", [609]]
+       ]}
+    ],
+    "sdk/sysroot-overlay/include/ciuki/display.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text naming a component (desktop, system, command), not a CiukiOS location; preserve semantics.", "hits": [
+         ["ee4b25a235a9dab5ed45cc2d9efe920df35b91875900007b86a36176d52c9456", [13]],
+         ["d9d1e4375997d8f0ea65855dd846594eb52fd529451282b5f6e267ceff5e5314", [11]]
        ]}
     ]
   }

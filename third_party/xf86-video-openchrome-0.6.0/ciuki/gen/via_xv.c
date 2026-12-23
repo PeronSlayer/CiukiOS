@@ -444,6 +444,13 @@ viaResetVideo(ScrnInfoPtr pScrn)
 }
 
 void
+viaNativeRecoverVideo(ScrnInfoPtr pScrn)
+{
+    viaResetVideo(pScrn);
+    viaRestoreVideo(pScrn);
+}
+
+void
 viaSaveVideo(ScrnInfoPtr pScrn)
 {
     VIAPtr pVia = VIAPTR(pScrn);
