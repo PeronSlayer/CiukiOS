@@ -49,23 +49,25 @@
     }
    },
    "groups": {
-    "presenter-core": [
+    "presenter-core-1": [
      "PresenterTests.test_conversion",
      "PresenterTests.test_copy_frame_cost",
      "PresenterTests.test_copy_frames",
      "PresenterTests.test_cost",
      "PresenterTests.test_flip_vbe",
-     "PresenterTests.test_fullscreen_console_startup",
      "PresenterTests.test_gpu_window_drawables",
      "PresenterTests.test_grant_handoff",
      "PresenterTests.test_hiqv_firmware_primary",
      "PresenterTests.test_lease_cursor_admission",
+     "PresenterTests.test_resident_primary_families"
+    ],
+    "presenter-core-2": [
+     "PresenterTests.test_fullscreen_console_startup",
      "PresenterTests.test_lease_cursor_core",
      "PresenterTests.test_lease_pointer_route",
      "PresenterTests.test_mode_transactions",
      "PresenterTests.test_panic_scanout_order",
      "PresenterTests.test_resident_primary",
-     "PresenterTests.test_resident_primary_families",
      "PresenterTests.test_revocation",
      "PresenterTests.test_shared_header",
      "PresenterTests.test_ssh_capture_bands",
@@ -105,11 +107,12 @@
     ]
    },
    "measured_seconds": {
-    "presenter-core": 367,
-    "presenter-fslife-1": 355,
-    "presenter-fslife-2": 392,
-    "presenter-fslife-3": 316,
-    "presenter-fslife-4": 317
+    "presenter-core-1": 269,
+    "presenter-core-2": 220,
+    "presenter-fslife-1": 424,
+    "presenter-fslife-2": 483,
+    "presenter-fslife-3": 381,
+    "presenter-fslife-4": 374
    }
   },
   "tests.host.test_hlmenu6": {

@@ -1278,6 +1278,14 @@ struct desktop {
              * (desk_hold_prefill: gpu_shown holds that part; the commit presents the
              * whole box); 2 while hold_note notes the rest */
             int prefill;
+            /* fx-hostred (lead decision D1: the click's turn is the program's own
+             * work plus at most one refresh): with a clock the prefill copies
+             * nothing in the click's turn. gpu_shown stays in todo and the
+             * playback slices copy it from the image (hold_stage: the parts not
+             * in gpu_changed, while the image is the one taken at fill_frame),
+             * composing it as any scene part once the image is gone. */
+            int fill_defer;
+            struct desk_box fill_frame;
             struct desk_damage upload; /* image rows queued for an opening hold's cache */
             uint64_t cover_style;   /* fx-animsmooth: the window's frame style key its image was drawn with */
             uint64_t began_ns, staged_px, frozen_px, commits;

@@ -186,6 +186,7 @@ static void trace_flush_wait(void);
 static void trace_arm_wait(void);
 #endif
 static unsigned u13_queued;
+static uint64_t u13_click_write_px;   /* fx-hostred: k.write_px when the open's click turn began */
 static unsigned u13_exact_queued;
 static int u13_composed, u13_browser, u13_repaint;
 static int u13_producer=-1;
@@ -2089,7 +2090,8 @@ static struct anim_result animation_run(int win, int what, int other)
         if (animhw2_diagnostic) { c->launched_ns=vnow; c->launch_frame_pending=0; c->shown_ns=c->damage_ns=0; }
         desk_damage_add(&d.damage,desk_outer(c),d.width,d.height);
         idle(animhw2_diagnostic ? diagnostic_producer_ns : 300000000ull); check("open: hidden before its first frame");
-        d.now_ns=vnow; u13_prepare_begin(); client_damage(win,(struct desk_box){0,0,(int)c->info.width,(int)c->info.height});
+        d.now_ns=vnow; u13_prepare_begin(); u13_click_write_px=k.write_px;
+        client_damage(win,(struct desk_box){0,0,(int)c->info.width,(int)c->info.height});
         if (anim_open_paints) {
             /* fx-animsmooth: the program paints again in the open's own turn
              * (a dialog's controls after its background): new pixels the image
@@ -2116,7 +2118,13 @@ static struct anim_result animation_run(int win, int what, int other)
         break;
     }
     if (u13_replay && !animhw2_diagnostic && what==ANIM_OPEN && d.animation.hold.prefill==1 && d.animation.hold.vram_slot) {
-        assert(d.animation.hold.upload.count); /* no cache upload on the first frame's preparation path */
+        /* no cache upload on the first frame's preparation path. fx-hostred
+         * (lead decision D1): with a clock the prefill leaves its image's part
+         * in todo, and the playback slices copy and transfer it with the rest
+         * of the scene (compositor.c hold_stage_part): nothing is queued, and
+         * nothing reached video memory in the click's turn. */
+        if (d.animation.hold.fill_defer) assert(!d.animation.hold.upload.count && k.write_px==u13_click_write_px);
+        else assert(d.animation.hold.upload.count);
         u13_queued++;
     }
     u13_prepare_end();

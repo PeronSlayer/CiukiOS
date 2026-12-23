@@ -178,3 +178,24 @@ initial size.
 - `[3d] ops-cpu`: `cpu_us` and `tail_us` per window against `kernel_ms`. `tail_us`
   should cover the time behind the ntdll int 0x80 return samples, and the top entries
   name the operations that hold the remaining kernel time.
+
+## fx-hostred (2026-12-23): the H0 kernel-loader model and stack handle arrays
+
+`win32.test_kernel_loader` `test_kernel32_wrappers_on_kernel_model` failed at
+`kernel32_runtime.c:200` (`WaitForSingleObject(event, 0) == 258`, error 998) since 49b263bdc.
+The x86-64 harness runs the fixture on its own stack above 4 GiB, so `K32_PTR` truncates the
+address of `wait()`'s stack array and the model kernel's `copy_from_user` refuses it. The fixture
+passed on 658c955e5 (fx-hostfix2), which predates this lane. The product is right: on the i686
+target the array is user memory.
+
+The harness now does what `hlperf2_wait_test.c` does, with one extra step.
+
+- The fixture runs on a `MAP_32BIT` stack on the same thread, so the TEB and the other
+  thread-locals stay the same (`tests/host/win32/low_stack.c`).
+- Each model call switches back to a stack above 4 GiB, as a trap moves to the kernel stack. The
+  host `copy_user` (`tests/host/proc/proc_test.c:178`) treats any address at or below 4 GiB as a
+  user address.
+- The bridge copies the wait's handle array from the low stack into the transport page after the
+  record (`kernel_loader_bridge.c`).
+- ASan's fake stack is off for this one command (`detect_stack_use_after_return=0`, as in
+  `test_kernel32.py`'s hlperf2 test), because it would move the array above 4 GiB again.

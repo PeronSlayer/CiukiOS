@@ -159,3 +159,23 @@ returned to one extent after idle shrink.
 These are host measurements. LeakSanitizer and the i386 runtime need an
 outside-sandbox run. Level-load duration, kernel CPU and the mixed 514.12
 cost still require a T23 trial.
+
+## fx-hostred (2026-12-23): the raw-image PTE bound
+
+`win32.test_kernel_loader` `test_fully_raw_image_protection_bounds_pte_work` failed at
+`kernel_loader_bridge.c:195` (`protected_ptes >= 2 * (pages - 1)`) from the fx-hlperf4 merge on.
+A first-parent bisect from eaf903213 to a4446a3dd put the first bad commit at ebd0f1dba; its
+predecessor b2cd9e9d5 passes. `set_pte` (`src/kernel/proc/uaddr.c:355-359`) now returns when the
+PTE already holds the new bits, and the bridge counts PTE updates through the ledger hook, which
+runs only on a change.
+
+| run | RAW_PROTECT pte_updates / binds | RAW_COW pte_updates / binds |
+| --- | --- | --- |
+| b2cd9e9d5 | 4104 / 2049 | 16399 / 8193 |
+| ebd0f1dba and later | 0 / 2049 | 1 / 8193 |
+
+The per-page final-state checks and the binds bound pass on both trees, so the old bound counted
+identical rewrites. The shared COW pages stay without `PTE_W` across the protection calls; the
+private copy loses `PTE_W` once (RW to R; R to RX changes no bit without PAE). The bridge now
+checks `protected_ptes == 1` for RAW_COW and `0` for RAW_PROTECT, beside the unchanged binds and
+per-slice bounds.

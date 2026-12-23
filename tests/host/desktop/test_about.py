@@ -47,17 +47,21 @@ ROOT = Path(__file__).resolve().parents[3]
 # column starts 29 px further right (31 px at 120 DPI, 45 px at 144 DPI). Old/new pixel diff: only the list's column header
 # and rows change; the 37 General, program About and focus frames keep their pins. A sweep of every list position in all
 # 32 list variants found no ellipsized row.
+# fx-hostred (2026-12-23): the four 144 DPI Credits and Licences frames (en, it) re-pinned for the nine credits.inc
+# rows added since (a6fb973b9, the Chrome9 landing 6f240df21/53bb97a3d/97ab31e1f, 0462bbc03). Old/new pixel diff: only
+# the list's scrollbar thumb (882,215)-(896,230), 159 pixels, is 1 px shorter; the other 69 frames keep their pins,
+# and with credits.inc as of 0b0e0e020 all 73 frames match the earlier pins.
 GOLDENS = {
     # fx-mail round 3: the 36 Credits and Licences frames repinned after review (one more row: RISC OS !Unicode tables)
     "en-1024x768-about-app": "43bc0683c56d2dfd8e1774e06ed433c8ff27f68fd0ef320bd130de73e84bd1a2",
     "en-1024x768-about-app-dpi144": "032fd655eeb281f14cc6ae8dc41a641e3a7a0c6b721d07152722884c985fdf2e",
     "en-1024x768-about-app-icon": "b81374d0be7b9ded2ad18b1981c52f3aa4ebee74a56ded8f3697571c9321ea33",
     "en-1024x768-about-credits": "f40b2c18f20daf3134d3aa30b69f6cf90d5964a01ed3e58a88dbf1a27e18441b",
-    "en-1024x768-about-credits-dpi144": "6d06ae1fa867bd5580703a49a01db54d7f64b4c2e5c1d19d5ece723fd6446272",
+    "en-1024x768-about-credits-dpi144": "3da665237441218b301a1bf463b06c23b5d2f80b9691b2150c42d1fb952e8825",
     "en-1024x768-about-general": "e54607b558838cd327981c69dede8a79aaa73897b65fc82b7356a551102a5566",
     "en-1024x768-about-general-dpi144": "13c39da8c3529276c7b0808fa268daefb1ef026c973ca13964671a3ee8fc6d6e",
     "en-1024x768-about-licences": "91701cd02ff2dd1ca985636561872ff548be84866bb3081dfbe5cefaa09f5b45",
-    "en-1024x768-about-licences-dpi144": "7af05ed46e0d58f76127d16a5b88b6f62c762007b1940fc14da0f2a7c2559253",
+    "en-1024x768-about-licences-dpi144": "4e0230cedc161eee3259f6cf9620017eec9ad75c0f18f634909cf71f63fede69",
     "en-640x480-about-app": "5f885c044ca36e2fef4373abd577ea8cffb6064a7b130cb4458713bf9084318d",
     "en-640x480-about-app-icon": "349e35abae4d7a13cce332dbfe50ec1725cb8227a3284b034772c59f8db4b288",
     "en-640x480-about-credits": "0aa52f6f7fed520500b0c93691ac44fb467fa518022031be8a47e7dda2672625",
@@ -94,12 +98,12 @@ GOLDENS = {
     "it-1024x768-about-app": "72fcb9a7bba467fc1294956e9e6dac95f3da22d2b02df550a9d7f6280cb23e5e",
     "it-1024x768-about-app-icon": "f22facc32696db7bfed9b62e649eda93aadaf901e916d18a1cf40afe5cefae40",
     "it-1024x768-about-credits": "d1ac5878358f0374ae305f83d1dccd7fd8d8b9e5826c0ec0f957172dda9a8e13",
-    "it-1024x768-about-credits-dpi144": "9431919a3bb9b7280787e55d0457b7659e08dd954842520fe7668d2bdb065968",
+    "it-1024x768-about-credits-dpi144": "00ae00ca4d4cd48fc4e335ffbe0f1416a0ce894e85c2b1045bb5ef265b84185c",
     "it-1024x768-about-focus": "5cb8eb317d6dbfcced3826ad0476ed93cfd6a91b584cff0a4f6b5399900fd9dc",
     "it-1024x768-about-general": "518df4f34343ed1bf8c93840ea996790b067fd21282068d73f2a5193f2dcdd5a",
     "it-1024x768-about-general-dpi144": "eeb105556182180a956c0bc9e0c9135394837ead0f0ae1db39bf2de570426518",
     "it-1024x768-about-licences": "c8803251819175cc4f9580f79183d0254fb438934b8b3ca8c6abb2ee28e20906",
-    "it-1024x768-about-licences-dpi144": "b73998a698545fc52aa1543173f9b04d98339c4e0445ae9176b27ab8c515efbd",
+    "it-1024x768-about-licences-dpi144": "b639202b0539563f5b3e1c24aac3359377b3f158865d59acdcf5bb5ed9725113",
     "it-640x480-about-app": "a6983b7c8ac5057568144d27a753a0a4a123b648e56eae73bd5f71f86ce38a06",
     "it-640x480-about-app-icon": "17b4ca05302ae68e3e4da32cd7f290f82572e14ca39a15d61f03ce6a1e67dde1",
     "it-640x480-about-credits": "e372d1e4b157c18ed73de598ddd6236f8432050b44dfd82a5456f4888e92e914",

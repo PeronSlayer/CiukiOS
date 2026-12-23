@@ -2661,7 +2661,7 @@ void desk_animation_reframe(struct desktop *d)
     int i=d->animation.client;
     struct desk_hold *h=&d->animation.hold;
     if (desk_anim3d_end) desk_anim3d_end(d);
-    desk_hold_gpu_uncover(d); h->cpu_cover=h->prefill=0;
+    desk_hold_gpu_uncover(d); h->cpu_cover=h->prefill=h->fill_defer=0;
     d->animation.to=d->clients[i].frame;
     if (!desk_sprite_take(d,i,0)) { desk_animation_imageless(d); return; }
     int gpu=desk_anim3d_prepare && desk_anim3d_prepare(d,h->box,d->animation.to,d->animation.kind,i);

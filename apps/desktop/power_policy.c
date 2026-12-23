@@ -256,7 +256,7 @@ void pp_policy_record(const struct pp_config *c, const struct pp_summary *s, str
     _Static_assert(PP_ACTION_STANDBY == CIUKI_POWER_ACTION_STANDBY && PP_ACTION_SHUTDOWN == CIUKI_POWER_ACTION_SHUTDOWN &&
                    PP_ACTION_HIBERNATE == CIUKI_POWER_ACTION_HIBERNATE && PP_LID_STANDBY == CIUKI_POWER_ACTION_STANDBY &&
                    PP_LID_SHUTDOWN == CIUKI_POWER_ACTION_SHUTDOWN && PP_LID_HIBERNATE == CIUKI_POWER_ACTION_HIBERNATE &&
-                   PP_AC == 0 && PP_BATTERY == 1, "POLICY version 2 action and source encodings");
+                   PP_AC == 0 && PP_BATTERY == 1, "POLICY version 2 action and source encodings");   /* l10n-ignore: _Static_assert message */
     memset(out, 0, sizeof(*out));
     const struct pp_scheme *k = &c->schemes[pp_active(c, s)];
     out->policy.disk_seconds = pp_timer(c, s, PP_DISKS);

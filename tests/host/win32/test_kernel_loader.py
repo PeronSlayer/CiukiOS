@@ -28,7 +28,10 @@ class KernelLoaderTests(unittest.TestCase):
             '-I'+str(ROOT/'src/kernel/include')]
         cls.bridge=cls.out/'bridge.o'
         subprocess.run([*flags,'-c',str(ROOT/'tests/host/win32/kernel_loader_bridge.c'),'-o',str(cls.bridge)],check=True)
-        sdk=ROOT/'sdk/win32';objects=[cls.bridge]
+        # fx-hostred: the kernel32 fixture's stack below 4 GiB (low_stack.c).
+        low=cls.out/'low_stack.o'
+        subprocess.run([*flags,'-c',str(ROOT/'tests/host/win32/low_stack.c'),'-o',str(low)],check=True)
+        sdk=ROOT/'sdk/win32';objects=[cls.bridge,low]
         common=[*flags,'-DW32_HOST_MODEL','-DW32_KERNEL_MODEL','-ffreestanding','-fno-builtin',
             '-I'+str(sdk/'include'),'-I'+str(ROOT/'tests/host/win32/adapter'),
             # fx-q3cpu: Wine 10.0 heap.c through its glue.
@@ -46,9 +49,9 @@ class KernelLoaderTests(unittest.TestCase):
             '-pthread','-o',str(cls.program)],check=True)
         cls._prepared = True
 
-    def command(self,mode,image,expected=0,root=None):
+    def command(self,mode,image,expected=0,root=None,env=None):
         result=subprocess.run([self.program,self.images if root is None else root,mode,'/'+image.name,'/','observe'],
-            capture_output=True,text=True,env=self.env,timeout=30)
+            capture_output=True,text=True,env=self.env if env is None else env,timeout=30)
         self.assertEqual(result.returncode,expected,result.stdout+result.stderr)
         self.assertIn('KERNEL_MODEL teardown PASS',result.stdout)
         return result.stdout
@@ -188,7 +191,13 @@ class KernelLoaderTests(unittest.TestCase):
         self.assertIn('op=end count=2 dropped=1',out)
 
     def test_kernel32_wrappers_on_kernel_model(self):
-        out=self.command("kernel32",self.images/"console.exe")
+        # fx-hostred: the fixture runs on a stack below 4 GiB (low_stack.c),
+        # since kernel32 waits pass the kernel a stack handle array
+        # (fx-hlperf2). ASan's fake stack would move that array above 4 GiB
+        # again, so it is off for this command, as in test_kernel32.py's
+        # hlperf2 wait test.
+        env=dict(self.env,ASAN_OPTIONS=self.env['ASAN_OPTIONS']+':detect_stack_use_after_return=0')
+        out=self.command("kernel32",self.images/"console.exe",env=env)
         self.assertIn("PASS kernel32 VM heap objects waits TLS codepages time environment",out)
         self.assertIn("PASS kernel32 f5-20A process queries heap compaction",out)
 

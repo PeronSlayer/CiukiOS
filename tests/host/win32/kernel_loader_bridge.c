@@ -132,7 +132,18 @@ static void sync_from_kernel(void) {
     if (w32_accounts.cow_credits > peak_cow)
         peak_cow = w32_accounts.cow_credits;
 }
-int32_t w32_kernel_model_call(void *record, uint32_t size) {
+/* fx-hostred: the stack below 4 GiB a fixture runs on (low_stack.c). A
+ * wait's handle array on it is user memory on the target (kernel32 core.c
+ * wait(), fx-hlperf2); here it is staged into the transport page after the
+ * record (records are at most 240 bytes, the page is 4096), as the kernel's
+ * copy from the user stack does on the target. */
+static uint32_t low_stack_base, low_stack_end;
+void w32_kernel_model_low_stack(uint32_t base, uint32_t bytes) {
+    low_stack_base = base;
+    low_stack_end = base + bytes;
+}
+#define LOW_STACK_STAGE 256u
+static int32_t model_call(void *record, uint32_t size) {
     if (!size) {
         fprintf(stderr, "TERMINATE %u\n", *(uint32_t *)record);
         exit(90);
@@ -143,6 +154,17 @@ int32_t w32_kernel_model_call(void *record, uint32_t size) {
     uint32_t op = ((struct ciuki_w32_header *)record)->operation;
     if (op < 0x109)
         operations[op]++;
+    uint32_t staged = 0;
+    if (op == W32_WAIT && low_stack_end && size == sizeof(struct ciuki_w32_wait_args)) {
+        const struct ciuki_w32_wait_args *w = record;
+        if (w->count && w->count <= 64 && w->handles >= low_stack_base &&
+            w->handles - low_stack_base <= low_stack_end - low_stack_base - w->count * 4) {
+            uint32_t at = record_va + LOW_STACK_STAGE;
+            staged = w->handles;
+            CHECK(!ua_write(model_process->memory, at, (const void *)(uintptr_t)staged, w->count * 4));
+            CHECK(!ua_write(model_process->memory, record_va + offsetof(struct ciuki_w32_wait_args, handles), &at, 4));
+        }
+    }
     struct trap_frame tf = {.ebx = record_va, .ecx = size};
     bool track = observe_protect && op == W32_VM_PROTECT;
     if (track) {
@@ -159,8 +181,18 @@ int32_t w32_kernel_model_call(void *record, uint32_t size) {
     }
     if (!status)
         CHECK(!ua_read(model_process->memory, record, record_va, size));
+    if (staged)
+        ((struct ciuki_w32_wait_args *)record)->handles = staged;
     sync_from_kernel();
     return status;
+}
+extern int32_t w32_model_low_stack_call(int32_t (*)(void *, uint32_t), void *, uint32_t) __attribute__((weak));
+int32_t w32_kernel_model_call(void *record, uint32_t size) {
+    /* fx-hostred: from the low stack, the call runs on the stack above
+     * 4 GiB (low_stack.c); everywhere else in place, as before. */
+    if (low_stack_end && w32_model_low_stack_call)
+        return w32_model_low_stack_call(model_call, record, size);
+    return model_call(record, size);
 }
 void w32_kernel_model_check_raw_image(uint32_t base, uint32_t bytes, uint32_t private_page) {
     struct w32_view *v = view_at(model_process->memory, base);
@@ -190,11 +222,22 @@ void w32_kernel_model_check_raw_image(uint32_t base, uint32_t bytes, uint32_t pr
     /* The syscall's output record can add one PTE update after the last
      * 16-image-page slice. Count that fixed transport cost in the bound. */
     CHECK(max_ptes <= 17 && max_binds <= 16);
+    /* fx-hostred: since fx-hlperf4 set_pte (proc/uaddr.c) leaves a PTE whose
+     * bits are already the new ones alone ("Identical bits change neither
+     * the translation nor the ledger"), and the ledger hook counts only the
+     * writes that change bits. The shared COW pages are mapped without
+     * PTE_W before and after the protection, so the rebind work (the binds
+     * bound below) rewrites none of them; only the private copy loses
+     * PTE_W. The former bound, 2 * (pages - 1) updates, counted the
+     * identical rewrites (RAW_COW 16399 before ebd0f1dba, 1 after). */
     if (private_page) {
         CHECK(w32_accounts.cow_credits == bytes / PAGE_SIZE - 2);
-        CHECK(protected_ptes >= 2 * (bytes / PAGE_SIZE - 1));
+        CHECK(protected_ptes == 1);
         CHECK(protected_binds >= bytes / PAGE_SIZE);
-    } else CHECK(!w32_accounts.cow_credits);
+    } else {
+        CHECK(!w32_accounts.cow_credits);
+        CHECK(!protected_ptes);
+    }
 }
 void w32_kernel_model_init(const char *root, uint32_t *pid, uint32_t *tid) {
     ram = calloc(HOST_PAGES, PAGE_SIZE);

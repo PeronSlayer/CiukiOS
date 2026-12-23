@@ -37,6 +37,7 @@ static LONG filter(struct w32_exception_pointers *p) {
     return p->ExceptionRecord->ExceptionCode == 0xdead ? -1 : 0;
 }
 extern int w32_kernel32_runtime(void);
+extern int w32_model_run_low_stack(int (*)(void)); /* fx-hostred: low_stack.c */
 extern int w32_kernel32_fixed_alloc(void);
 extern void w32_kernel_model_spawn_test(void);
 extern void w32_kernel_model_spawn_edges(void);
@@ -668,7 +669,7 @@ int main(int argc, char **argv) {
             w32_kernel_model_finish();return result;
         }
     }
-    int result = !w32_strcmp(argv[2], "kernel32") ? w32_kernel32_runtime()
+    int result = !w32_strcmp(argv[2], "kernel32") ? w32_model_run_low_stack(w32_kernel32_runtime)
                  : !w32_strcmp(argv[2], "module-headers") ? module_headers(argv[3])
                  : !w32_strcmp(argv[2], "raw-protect") ? raw_protect(argv[3])
                  : !w32_strcmp(argv[2], "fixed-alloc") ? w32_kernel32_fixed_alloc()

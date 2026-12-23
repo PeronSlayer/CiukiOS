@@ -92,7 +92,17 @@ class LogonFrameTests(unittest.TestCase):
         # LOGON_UI must satisfy the same strict ELF check as the app builder.
         checker = runpy.run_path(str(ROOT / 'sdk/tests/check_sdk.py'))
         checker['inspect'](out / 'logon-ui')
-        self.assertEqual(subprocess.check_output(['nm', '-u', str(out / 'logon-ui')], text=True).strip(), '')
+        # fx-hostred: a0d8ed70e (the canonical build of 09e80a3cf stopped in
+        # apps/logon) made the app builder accept the restore-frame record's
+        # two weak hooks (check_sdk.py OPTIONAL_WEAK): LOGON links the
+        # compositor without desktop.c, and both calls are guarded
+        # (compositor.c fx-restoreframe). Those two may stay undefined, weak,
+        # while the app builder allows them; any other undefined symbol, or a
+        # strong one, still fails.
+        hooks = {'desk_restore_outside_collect', 'desk_restore_outside_line'} & checker['OPTIONAL_WEAK']
+        undefined = [line.split() for line in subprocess.check_output(['nm', '-u', str(out / 'logon-ui')],
+                                                                     text=True).splitlines() if line.strip()]
+        self.assertEqual([u for u in undefined if u[0] != 'w' or u[-1] not in hooks], [])
         # Reused compositor embeds upstream region code with internal linkage.
         # Neither it nor any new toolkit definition may collide with the SDK.
         def exports(path):

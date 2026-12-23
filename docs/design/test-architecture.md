@@ -708,11 +708,12 @@ subsets and `check` requires them to be disjoint and to equal
 | `gl-core` | the 18 software, ABI, census and transport tests of `GLTests` | 200 |
 | `gl-hardware-replays` | `GLTests`: hardware Quake III replay, default-format replay, mixed fallback | 406 |
 | `gl-families` | `TdfxGLTests`, `Sis300GLTests`, `UnichromeGLTests`, `I810GLTests`, `Rage128GLTests` | 301 |
-| `presenter-core` | the 20 other `PresenterTests` (including console startup, 177 s, and `test_resident_primary_families`, 155 s) | 367 |
-| `presenter-fslife-1` | lifecycle: mach64, rage128, radeon2d, cirrus, trident, matrox | 355 |
-| `presenter-fslife-2` | lifecycle: chipshiqv, sis300, sis315, neomagic, nv2d, unichrome | 392 |
-| `presenter-fslife-3` | lifecycle: tdfx, riva128, vmwaresvga, s3savage, s3trio64 | 316 |
-| `presenter-fslife-4` | lifecycle: s3virge, i740, i810, intel2d, vesa | 317 |
+| `presenter-core-1` | 10 other `PresenterTests`, including `test_resident_primary_families` (235 s) | 269 |
+| `presenter-core-2` | the remaining 10 `PresenterTests`, including `test_fullscreen_console_startup` (197 s) | 220 |
+| `presenter-fslife-1` | lifecycle: mach64, rage128, radeon2d, cirrus, trident, matrox | 424 |
+| `presenter-fslife-2` | lifecycle: chipshiqv, sis300, sis315, neomagic, nv2d, unichrome | 483 |
+| `presenter-fslife-3` | lifecycle: tdfx, riva128, vmwaresvga, s3savage, s3trio64 | 381 |
+| `presenter-fslife-4` | lifecycle: s3virge, i740, i810, intel2d, vesa | 374 |
 | `hlmenu6-desktop` | `test_desktop`, `test_round2_desktop`, `test_round3_desktop` | 443 |
 | `hlmenu6-user-a` | `test_user`, `test_round2_user`, `test_round3_user`, `test_round4_user` | 546 |
 | `hlmenu6-user-b` | `test_round5_user` | 521 |
@@ -720,7 +721,9 @@ subsets and `check` requires them to be disjoint and to equal
 
 The longest group is 569 s, about 37 % below the bound, which leaves room for a
 loaded host; group times are recorded in `measured_seconds` of the manifest and
-should be re-measured when a group nears 750 s. Running a whole module in one
+should be re-measured when a group nears 750 s. The presenter rows were re-measured on 2026-12-23 (fx-hostred,
+`nice -n 19`, with the release QEMU suites on the same host). The former `presenter-core` had grown to 495 s,
+with its two long tests in one group, so it is split into `presenter-core-1` and `presenter-core-2`. Running a whole module in one
 command (`python3 -B -m unittest tests.host.test_hlmenu6`) still works and is
 what a slow-host sweep must not do.
 

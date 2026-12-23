@@ -5269,7 +5269,7 @@ int desk_restore_outside_line(char *line, size_t size, uint64_t begin_ns, uint64
                    (unsigned long long)(links/1000ull));
     for (unsigned k=0;k<3 && n>0 && (size_t)n<size;k++) {
         if (top[k]>=RESTORE_MARKS) break;
-        n+=snprintf(line+n,size-(size_t)n," stage%u=%s stage%u_us=%llu",k+1,restore_marks[top[k]].name,k+1,RESTORE_US(restore_marks[top[k]].cycles));
+        n+=snprintf(line+n,size-(size_t)n," stage%u=%s stage%u_us=%llu",k+1,restore_marks[top[k]].name,k+1,RESTORE_US(restore_marks[top[k]].cycles));   /* l10n-ignore: restore-frame record keys */
     }
 #undef RESTORE_US
     return n>0 && (size_t)n<size ? n : 0;

@@ -709,27 +709,35 @@ class RenderTests(unittest.TestCase):
 #   python3 tests/host/test_render3d.py --part N          run part N (1..)
 # One entry is "test_name" (the whole test) or "test_name@first-last" (only
 # those calls of its cases). Entries run in order within a part.
+# fx-hostred (2026-12-23): ten parts of at most about 10 minutes. On the
+# integration tree a4446a3dd the nine parts took 524-751 s (part 4 751 s,
+# alone, nice 19), too close to the bound under load; every entry was timed
+# alone (docs/validation/fx-followups7.md, "fx-hostred") and the entries
+# repacked by those times, the sum shown per part. Every test builds its own
+# binary (build_run), so no entry depends on another part. The largest part
+# is now 595 s; the floor is the largest single call, img30 call 1 (566 s).
 PARTS = (
-    ('test_t23_img30_edge_and_fence@2-2',),
     ('test_t23_img30_edge_and_fence@1-1', 'test_cache_epoch', 'test_savprobe_wall_time_is_not_a_fault',
-     'test_registry', 'test_target_objects'),
-    ('test_background_qualification', 'test_sampled_shaders'),
-    ('test_fullsize@2-2', 'test_t23_img30_edge_and_fence@3-', 'test_large_batch', 'test_optional_formats'),
-    ('test_fullsize@1-1', 'test_t23_img34_unmipped_level@2-2'),
-    ('test_t23_img26_admission', 'test_precision_not_gated'),
-    ('test_fullsize@0-0', 'test_fullsize@3-9', 'test_t23_img34_unmipped_level@0-1'),
-    ('test_fullsize@10-', 'test_t23_img30_edge_and_fence@0-0',
+     'test_registry', 'test_target_objects'),                                            # 591 s
+    ('test_fullsize@2-2', 'test_t23_img30_edge_and_fence@3-'),                           # 581 s
+    ('test_t23_img30_edge_and_fence@2-2', 'test_large_batch'),                           # 582 s
+    ('test_background_qualification', 'test_t23_formats'),                               # 580 s
+    ('test_t23_img26_admission', 'test_sampled_shaders'),                                # 557 s
+    ('test_fullsize@1-1', 'test_t23_img29_stream_windows'),                              # 578 s
+    ('test_t23_img34_unmipped_level@2-2', 'test_precision_not_gated'),                   # 595 s
+    ('test_fullsize@10-', 'test_fullsize@3-9',
+     'test_mesa_transfers', 'test_mesa_submission', 'test_mesa_async', 'test_glperf2'),  # 570 s
+    ('test_t23_img34_unmipped_level@0-1', 'test_t23_img34_unmipped_level@3-',
+     'test_optional_formats'),                                                           # 561 s
+    ('test_t23_img30_edge_and_fence@0-0', 'test_fullsize@0-0',
      'test_qualification_deadlines', 'test_probe_cost_model', 'test_q3fps_fifo_bulk',
      'test_probe_cost_record_bounds', 'test_submission_cost_model', 'test_service',
      'test_reset_retirement', 'test_reset_request_epoch', 'test_worker',
      'test_admission_atomic_context', 'test_worker_scheduling', 'test_abi_uv_shape',
      'test_encoder_capabilities', 'test_scalar_recovery', 'test_sampled_scalar', 'test_shared_transport',
      'test_backend', 'test_u13anim_recovery_timing', 'test_q3_savage', 'test_connected_fault_recovery',
-     'test_owner', 'test_restore_faults'),
-    ('test_t23_img29_stream_windows', 'test_t23_img34_unmipped_level@3-',
-     'test_mesa_transfers', 'test_mesa_submission',
-     'test_mesa_async', 'test_glperf2', 'test_review4', 'test_scanout', 'test_t23_formats',
-     'test_t23_state_block_power', 'test_t23_probe_command_golden', 'test_color_boundary'),
+     'test_owner', 'test_restore_faults', 'test_review4', 'test_scanout',
+     'test_t23_state_block_power', 'test_t23_probe_command_golden', 'test_color_boundary'),  # 585 s
 )
 
 def _split_entry(entry):

@@ -280,7 +280,7 @@
   },
   "private_roots": ["build/rskt", "build/downloads/win32", "build/downloads/ns-sites-2026-10-26"],
   "allowed_host_text": [
-    {"path": "/system/licenses/Mesa-21.3.9-NOTICE.txt", "sha256": "4828a209d8204620a6c94761914c8aa687988ac678df77cf1f5d7039713d412c", "size": 855351,
+    {"path": "/system/licenses/Mesa-21.3.9-NOTICE.txt", "sha256": "df6dbc750d3d1610b7426a595b32f0e054f158b51fa1e64a398758b35a354bbb", "size": 856600,
      "repository_path": "third_party/mesa-21.3.9/NOTICE.txt",
      "provenance": "Mesa 21.3.9 upstream notices shipped verbatim (fx-relaudit round 2, lead decision 5): the generated nv30/nv40 headers' upstream envytools rnndb source list names an upstream developer's home directory. Allowed only in this exact file (its copies on the disk, Games disk and CD boot volume, its \\LICENSES copy named by INDEX.TXT) and in the raw CD boot image only inside this file's extent."}
   ],
