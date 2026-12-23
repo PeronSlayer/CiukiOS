@@ -28,6 +28,12 @@ class FrameLimitTests(unittest.TestCase):
         # enum_modes() held the whole mode list (about 6 KiB) on the stack.
         self.compile('sdk/win32/ddraw/device.c')
 
+    def test_user32_progman_message(self):
+        # fx-hostred2: u32_progman_message() held the WM_DDE_EXECUTE UTF-8
+        # command (char[W32R_PATH], 4096 bytes) on the stack: 4460 bytes under
+        # ciuki-cc, 4476 with this host clang; since f5-07B (e0c814755).
+        self.compile('sdk/win32/user32/progman.c')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -304,9 +304,19 @@ static int seh(void) {
     }
     struct w32_teb *t = NtCurrentTeb();
     void *lo = t->Tib.StackLimit, *hi = t->Tib.StackBase;
-    /* Include the protected-call guards on the real host C stack. */
-    t->Tib.StackLimit = (void *)((uintptr_t)&frames - 65536);
-    t->Tib.StackBase = (void *)((uintptr_t)&frames + 65536);
+    /* Include the protected-call guards on the real host C stack.
+     * fx-hostred2: NT_TIB StackBase is the exclusive top of the thread's
+     * stack, inside the address space; the dispatcher, as Wine 10.0's
+     * is_valid_frame (dlls/ntdll/ntdll_misc.h), accepts a frame only between
+     * StackLimit and StackBase. An i386 host stack can lie within 64 KiB of
+     * 4 GiB (compat TASK_SIZE 0xffffe000; frames=0xffff78d4 seen, every run
+     * under setarch -R), where &frames + 65536 wrapped to a base below the
+     * frames and the dispatcher rightly answered STATUS_BAD_STACK. The window
+     * is clamped to the address space; on a 64-bit host it never wraps. */
+    uintptr_t at = (uintptr_t)&frames, room = 65536, top = (uintptr_t)-4096;
+    t->Tib.StackLimit = (void *)(at > room ? at - room : 0);
+    t->Tib.StackBase = (void *)(at < top - room ? at + room : top);
+    REQUIRE((uintptr_t)t->Tib.StackBase > at && (uintptr_t)t->Tib.StackBase - at >= sizeof(frames));
     t->Tib.ExceptionList = frames;
     seh_mode = 0;
     seh_calls = 0;

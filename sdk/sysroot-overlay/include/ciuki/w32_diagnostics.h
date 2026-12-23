@@ -102,8 +102,11 @@ enum w32_report_action { W32_REPORT_CRASH=1, W32_REPORT_REFUSE,
  * ciuki_w32_win16_fault of <ciuki/w32_win16.h> (CS, IP, SS, SP, DS, ES, NE
  * module, segment, last thunk, group id and generation) byte for byte. */
 /* W32_REFUSE_WIN16 (fx-autorun) is queued only by the kernel's spawn
- * admission, for a 16-bit Windows (NE) program other than an InstallShield 5
- * setup stub; user-mode W32_REPORT_REFUSE stays limited to codes 1..7. */
+ * admission, for a 16-bit Windows (NE) program whose Win16 group cannot be
+ * created (fx-win16beta: offset = 8 when the group table or the arena is
+ * exhausted, 193 when the host image is missing, 31 for any other failure
+ * to create the group: win16.c w32_win16_prepare_error, review r1 F8);
+ * user-mode W32_REPORT_REFUSE stays limited to codes 1..7. */
 enum w32_refusal { W32_REFUSE_MSI=1, W32_REFUSE_DRIVER, W32_REFUSE_RUNTIME,
     W32_REFUSE_MISSING_DLL, W32_REFUSE_EXPORT, W32_REFUSE_IMAGE, W32_REFUSE_SERVER,
     W32_REFUSE_WIN16 };

@@ -132,6 +132,33 @@ static void sync_from_kernel(void) {
     if (w32_accounts.cow_credits > peak_cow)
         peak_cow = w32_accounts.cow_credits;
 }
+/* fx-hostred2: since fx-hlperf2 (49b263bdc) kernel32's waits pass their
+ * handle array on the caller's stack (core.c wait), as ntdll's NtWaitFor*
+ * already did and as Wine 10.0's kernelbase WaitForMultipleObjectsEx does
+ * (HANDLE hloc[MAXIMUM_WAIT_OBJECTS]); on CiukiOS a thread's stack is user
+ * memory. This model runs the SDK on the host C stack, which is no modelled
+ * user memory (and above 4 GiB, so K32_PTR keeps only its low half): the
+ * kernel's copy_from_user answered EFAULT (ERROR_NOACCESS 998). The record
+ * itself is stack data too and is already carried in transport storage; a
+ * W32_WAIT array on the record's own stack frame (within 8 KiB of it) is
+ * carried the same way, after the record. Any other value, a modelled
+ * address included, reaches the kernel unchanged. Returns the caller's
+ * value to restore in its record, or 0 when nothing moved. */
+#define MODEL_WAIT_HANDLES 256u /* after the record (at most 240 bytes) */
+static uint32_t carry_wait_handles(const void *record, uint32_t size) {
+    const struct ciuki_w32_wait_args *a = record;
+    if (size < sizeof(*a) || a->header.operation != W32_WAIT || !a->count || a->count > 64 || !a->handles)
+        return 0;
+    uintptr_t frame = (uintptr_t)record, high = frame & ~(uintptr_t)UINT32_MAX;
+    uintptr_t at = high | a->handles, bytes = (uintptr_t)a->count * 4u;
+    if (!high || at + bytes < frame - 8192 || at > frame + 8192)
+        return 0;
+    uint32_t carried = record_va + MODEL_WAIT_HANDLES;
+    CHECK(!ua_write(model_process->memory, carried, (const void *)at, (uint32_t)bytes));
+    CHECK(!ua_write(model_process->memory, record_va + offsetof(struct ciuki_w32_wait_args, handles),
+                    &carried, sizeof(carried)));
+    return a->handles;
+}
 int32_t w32_kernel_model_call(void *record, uint32_t size) {
     if (!size) {
         fprintf(stderr, "TERMINATE %u\n", *(uint32_t *)record);
@@ -140,6 +167,7 @@ int32_t w32_kernel_model_call(void *record, uint32_t size) {
     sync_to_kernel();
     CHECK(size <= 240);
     CHECK(!ua_write(model_process->memory, record_va, record, size));
+    uint32_t caller_handles = carry_wait_handles(record, size);
     uint32_t op = ((struct ciuki_w32_header *)record)->operation;
     if (op < 0x109)
         operations[op]++;
@@ -157,12 +185,20 @@ int32_t w32_kernel_model_call(void *record, uint32_t size) {
         protection_safe_point();
         on_preempt_point = 0;
     }
-    if (!status)
+    if (!status) {
         CHECK(!ua_read(model_process->memory, record, record_va, size));
+        if (caller_handles)
+            ((struct ciuki_w32_wait_args *)record)->handles = caller_handles;
+    }
     sync_from_kernel();
     return status;
 }
-void w32_kernel_model_check_raw_image(uint32_t base, uint32_t bytes, uint32_t private_page) {
+/* PHASE 0: after the load; 1: after the whole-section RW, R and RX
+ * transitions with one private COW page; 2: after a further NOACCESS and RX
+ * round trip (fx-hostred2). */
+void w32_kernel_model_check_raw_image(uint32_t base, uint32_t bytes, uint32_t phase) {
+    static unsigned phase_ptes, phase_binds;
+    const bool private_page = phase != 0;
     struct w32_view *v = view_at(model_process->memory, base);
     CHECK(v && v->image && v->cow && v->base == base && v->bytes == bytes);
     struct section_data *s = v->section->u.section;
@@ -184,15 +220,33 @@ void w32_kernel_model_check_raw_image(uint32_t base, uint32_t bytes, uint32_t pr
         }
         if (i) CHECK(!*(uint8_t *)P2V(s->pages[i]));
     }
-    printf("%s pages=%u pte_updates=%u binds=%u max_ptes=%u max_binds=%u\n",
-           private_page ? "RAW_COW" : "RAW_PROTECT", bytes / PAGE_SIZE,
-           protected_ptes, protected_binds, max_ptes, max_binds);
+    const unsigned ptes = protected_ptes - phase_ptes, binds = protected_binds - phase_binds;
+    phase_ptes = protected_ptes;
+    phase_binds = protected_binds;
+    printf("%s pages=%u pte_updates=%u binds=%u max_ptes=%u max_binds=%u phase_ptes=%u phase_binds=%u\n",
+           phase == 2 ? "RAW_NOACCESS" : private_page ? "RAW_COW" : "RAW_PROTECT", bytes / PAGE_SIZE,
+           protected_ptes, protected_binds, max_ptes, max_binds, ptes, binds);
     /* The syscall's output record can add one PTE update after the last
      * 16-image-page slice. Count that fixed transport cost in the bound. */
     CHECK(max_ptes <= 17 && max_binds <= 16);
+    /* fx-hostred2: since fx-hlperf4 (e251197f8) set_pte publishes only an
+     * entry whose bits change (Intel SDM vol. 3A 4.10.4: an unchanged entry
+     * needs no invalidation); before, every protection run rewrote all 2049
+     * entries and this fixture counted 4104 and 16399 such rewrites. A shared
+     * COW entry is never writable and i686 has no execute bit, so the load's
+     * protection runs and the RW, R and RX transitions keep every shared
+     * entry bit for bit; the one publication of phase 1 is the private page
+     * losing its write permission. The NOACCESS and RX round trip changes
+     * every section entry twice: that phase carries the original lower bound,
+     * so the 17-update slice bound above is measured on real PTE work. */
+    if (phase == 0)
+        CHECK(!ptes);
+    else if (phase == 1)
+        CHECK(ptes == 1);
+    else
+        CHECK(ptes == 2 * (bytes / PAGE_SIZE - 1));
     if (private_page) {
         CHECK(w32_accounts.cow_credits == bytes / PAGE_SIZE - 2);
-        CHECK(protected_ptes >= 2 * (bytes / PAGE_SIZE - 1));
         CHECK(protected_binds >= bytes / PAGE_SIZE);
     } else CHECK(!w32_accounts.cow_credits);
 }

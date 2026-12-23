@@ -156,8 +156,12 @@ class KernelLoaderTests(unittest.TestCase):
         image.write_bytes(raw)
         out = self.command('raw-protect', image)
         self.assertIn('PASS fully raw image permissions COW isolation and bounded PTE work', out)
-        self.assertIn('protect_calls=5 ', out)  # two final runs + three COW transitions
+        # two final runs + three COW transitions + the NOACCESS/RX round trip
+        # (fx-hostred2: real PTE changes for the slice bound since fx-hlperf4)
+        self.assertIn('protect_calls=7 ', out)
         self.assertIn('RAW_PROTECT pages=2049 ', out)
+        self.assertIn('RAW_COW pages=2049 ', out)
+        self.assertIn('RAW_NOACCESS pages=2049 ', out)
         print(out, end='')
 
     def test_play_demand_actual_loader_named_ordinal_missing_and_deduplicated(self):

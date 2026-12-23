@@ -227,8 +227,14 @@ BOOL u32_progman_message(HWND h,UINT m,WPARAM wp,LPARAM lp,LRESULT *result)
     if(m==0x3e8){
         HANDLE block=(HANDLE)lp;DWORD n=GlobalSize(block);char *text=GlobalLock(block);DWORD ack=0;
         if(text && n && n<=W32R_PATH && text[n-1]==0){
-            char utf8[W32R_PATH];
-            if(u32_utf8(utf8,sizeof(utf8),text) && !u32_progman_rpc(W32R_PROGMAN_EXECUTE,raw[i].id,utf8,"",&r,0,0))ack=r.key;
+            /* fx-hostred2: W32R_PATH (4096) bytes alone reach ciuki-cc's 4 KiB
+             * frame limit, so the UTF-8 command comes from the USER heap, as
+             * DdeClientTransaction's XTYP_EXECUTE conversion does (dde.c).
+             * Without memory the command is refused (ack 0), as it already is
+             * when u32_progman_rpc cannot allocate its packets. */
+            char *utf8=u32_alloc(W32R_PATH);
+            if(utf8 && u32_utf8(utf8,W32R_PATH,text) && !u32_progman_rpc(W32R_PROGMAN_EXECUTE,raw[i].id,utf8,"",&r,0,0))ack=r.key;
+            u32_free(utf8);
         }
         if(text)GlobalUnlock(block);
         LPARAM answer=PackDDElParam(0x3e4,ack,(uintptr_t)block);

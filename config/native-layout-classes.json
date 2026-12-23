@@ -29800,7 +29800,9 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["a184eca4c7e4de2ea1571198ab0ffe85d649d1b332deae141e951ae942e56db2", [57]],
-         ["f1737ade95e57e8726a2698743d3fe11e40830f7558f0d88bfd4bd98fbd29297", [4]]
+         ["f1737ade95e57e8726a2698743d3fe11e40830f7558f0d88bfd4bd98fbd29297", [4]],
+         ["5da6742543a3f87f7d6a6e14eb5496adeabe259371ac6125a00c7a6acbd93731", [231]],
+         ["a0f69e276f6f417d1dac8f7eb8561d8749569e876349720b88b5e722489b7c6a", [233]]
        ]}
     ],
     "sdk/win32/user32/propsheet.c": [
