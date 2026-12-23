@@ -15,4 +15,8 @@ struct irq_elapsed { uint64_t us, work_us, end_tsc; bool smi_attributed; };
 struct irq_stamp irq_budget_stamp(void);
 struct irq_elapsed irq_budget_elapsed(struct irq_stamp);
 bool irq_budget_fault(struct irq_budget *, struct irq_elapsed, unsigned limit_us);
+/* A hypervisor runs this kernel (g_cpu_hypervisor). irq_budget_virtual caches
+ * it (-1 not read yet, 0 hardware, 1 hypervisor); host tests set it. */
+extern int irq_budget_virtual;
+bool irq_budget_virtualized(void);
 #endif

@@ -153,6 +153,10 @@ static inline bool cpu_tsc_available(void) { return g_cpu_tsc; }
 CKM_EXPORT bool cpu_tsc_available(void);  /* g_cpu_tsc (fx-kmod K2 accessor) */
 #endif
 extern bool g_cpu_vme;
+/* CPUID leaf 1 ECX bit 31, the hypervisor-present bit: 0 on hardware (Intel
+ * SDM vol. 2A, CPUID; AMD APM vol. 3, CPUID Fn0000_0001_ECX), set by VMware,
+ * VirtualBox, KVM and QEMU (Linux X86_FEATURE_HYPERVISOR). */
+extern bool g_cpu_hypervisor;
 extern char g_cpu_vendor[13];
 extern uint32_t g_cpu_signature;
 void cpu_detect(void);

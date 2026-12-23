@@ -5,6 +5,7 @@
 
 bool g_cpu_fxsr, g_cpu_sse, g_cpu_pse, g_cpu_pge, g_cpu_tsc;
 bool g_cpu_vme;
+bool g_cpu_hypervisor;
 char g_cpu_vendor[13];
 uint32_t g_cpu_signature;
 
@@ -25,6 +26,7 @@ void cpu_detect(void)
      * The TSS is initialized before main enables VME. DPMI enables PVI
      * only in guarded CLI/STI runs (validation/fx-t20-dospm.md). */
     g_cpu_vme = !!(d & (1u << 1));
+    g_cpu_hypervisor = !!(c & (1u << 31));
     g_cpu_tsc = d & (1u << 4);
     g_cpu_pse = d & (1u << 3);
     g_cpu_pge = d & (1u << 13);

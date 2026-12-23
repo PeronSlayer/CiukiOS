@@ -13,6 +13,8 @@
 #include <ciuki/work.h>
 #include <ciuki/timing.h>
 #include <ciuki/irq_budget.h>
+/* fx-vmshake: fixtures without core/irq_budget.c keep the hardware policy. */
+#pragma weak irq_budget_virtualized
 #include <ciuki/init.h>
 #include <ciuki/boot_buffers.h>
 #include <ciuki/kpages.h>
@@ -1417,7 +1419,17 @@ static void chain_service(unsigned irq, bool hard_irq)
         if ((read_eflags() ^ before) & 0x200)
             panic("irq: handler changed IF irq=%u owner=%s", irq, member.owner);
         struct irq_elapsed duration = irq_budget_elapsed(member_start);
-        if (hard_irq && m->handler && irq_budget_fault(&m->budget, duration, CRIT_BUDGET_US))
+        /* fx-vmshake (lead, 2026-12-23): under a hypervisor every register
+         * access of an emulated device exits to the host and that time lands
+         * here. VMware Workstation's ES1371 took 177-785 us per interrupt with
+         * no device fault; the third overrun quarantined its claim, the audio
+         * stopped for the session and its stop could not be proved at Shut
+         * Down, so the guest never powered off. Windows 98 and Linux never
+         * disable a device for interrupt latency (net.c already keeps a slow
+         * NIC since img34). The overrun is still recorded below; only
+         * hardware applies the three-strike quarantine. */
+        if (hard_irq && m->handler && irq_budget_fault(&m->budget, duration, CRIT_BUDGET_US) &&
+            !(irq_budget_virtualized && irq_budget_virtualized()))
             registry_quarantine(member.handle, member.generation);
         struct irq_elapsed elapsed = irq_budget_elapsed(start);
         if (hard_irq && elapsed.us >= CRIT_BUDGET_US) {

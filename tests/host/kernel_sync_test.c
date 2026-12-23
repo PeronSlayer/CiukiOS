@@ -1511,6 +1511,7 @@ static void test_chain_smi_budget(void)
 {
     unsigned detached_before=detached_reports;
     current(0); irq_clock_model = true; g_cpu_tsc = true; g_tsc_per_ms = 1000;
+    irq_budget_virtual = 0;   /* the three-strike policy is the hardware's */
     source_a = source_b = true;
     int a = irq_claim(4, "irq-a"), b = irq_claim(4, "irq-b");
     CHECK(!irq_chain_add(4, irq_a, "irq-a") && !irq_chain_add(4, irq_b, "irq-b"));
@@ -1569,6 +1570,31 @@ static void test_chain_smi_budget(void)
     CHECK(chains[3].stats.quarantined && masked[3]);
     irq_clock_model = false; irq_work_us = 0; g_tsc_per_ms = 1ull << 40;
     puts("shared IRQ F0-39: measured SMI defers without fault; third genuine overrun detaches only offender; stale skip and corrupt-line quarantine PASS");
+}
+
+/* fx-vmshake: under a hypervisor the overruns are recorded, the member stays. */
+static void test_chain_budget_virtualized(void)
+{
+    unsigned detached_before = detached_reports, budget_before = irq_budget_reports;
+    current(0); irq_clock_model = true; g_cpu_tsc = true; g_tsc_per_ms = 1000;
+    irq_budget_virtual = 1;
+    source_a = source_b = true;
+    int a = irq_claim(12, "irq-a"), b = irq_claim(12, "irq-b");
+    CHECK(!irq_chain_add(12, irq_a, "irq-a") && !irq_chain_add(12, irq_b, "irq-b"));
+    irq_work_us = 2100;
+    unsigned na = calls_a, nb = calls_b;
+    for (unsigned i = 0; i < 6; i++) { fake_irq(12); drain_work(); }
+    struct irq_chain_stats s;
+    CHECK(irq_chain_snapshot(12, &s) && !s.quarantined && !masked[12] && s.participants == 2);
+    CHECK(s.budget_violations >= 6 && irq_budget_reports >= budget_before + 6);
+    CHECK(chains[12].members[0].budget.count == IRQ_BUDGET_STRIKES);
+    CHECK(registry_get((unsigned)a)->state == RS_ACTIVE && registry_get((unsigned)b)->state == RS_ACTIVE);
+    CHECK(calls_a == na + 6 && calls_b == nb + 6 && detached_reports == detached_before);
+    irq_work_us = 0;
+    CHECK(!irq_chain_remove(12, irq_a, "irq-a") && !irq_chain_remove(12, irq_b, "irq-b"));
+    release_active(a); release_active(b);
+    irq_clock_model = false; g_tsc_per_ms = 1ull << 40; irq_budget_virtual = 0;
+    puts("shared IRQ fx-vmshake: under a hypervisor repeated overruns are recorded and no member is detached PASS");
 }
 
 static void test_irq_chain(void)
@@ -2726,6 +2752,7 @@ int main(void)
     test_async_irq();
     test_claimed_fatal_quarantine();
     test_chain_smi_budget();
+    test_chain_budget_virtualized();
     test_stuck_line();
     test_stuck_line_threads();
     test_registry_probe();

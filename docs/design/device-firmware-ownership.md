@@ -484,6 +484,21 @@ remaining members after masking before EOI; aggregate exhaustion alone does
 not blame the last callback for its predecessors' work. Logs run in thread
 context. Polling and retirement cadence are unchanged.
 
+Under a hypervisor (lead decision, 2026-12-23) a chain member is never
+quarantined for its overruns; each overrun is still counted and logged
+(`[irq] budget exceeded`). Every register access of an emulated device
+exits to the host and that time lands in the callback: in the VMware
+Workstation install shakedown of 2026-12-23 the ES1371 callback took
+177–785 us per interrupt with no device fault. The third overrun quarantined
+its claim, the audio stopped for the session, and at Shut Down the stop of
+the device could not be proved, so the guest never powered off. Windows 98
+and Linux never disable a device for interrupt latency; the NIC path already
+keeps a slow adapter (img34). The hypervisor is the CPUID leaf 1 ECX bit 31
+read by `cpu_detect` (`g_cpu_hypervisor`): reserved and 0 on hardware (Intel
+SDM vol. 2A, CPUID; AMD APM vol. 3, CPUID Fn0000_0001_ECX), set by VMware,
+VirtualBox, KVM and QEMU (Linux `X86_FEATURE_HYPERVISOR`,
+arch/x86/kernel/cpu/hypervisor.c). Hardware keeps the three-strike rule.
+
 ## Latency budgets
 
 **[F0]** These are initial engineering limits, not measured notebook facts:

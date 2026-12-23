@@ -30,6 +30,17 @@ struct irq_elapsed irq_budget_elapsed(struct irq_stamp start)
         (elapsed - stalls) * 1000 / g_tsc_per_ms, end.tsc, stalls != 0};
 }
 
+/* fx-vmshake (lead, 2026-12-23): cpu_detect's hypervisor-present bit
+ * (g_cpu_hypervisor), read once. Weak: host fixtures without cpu.c run as
+ * hardware unless they set irq_budget_virtual. */
+#pragma weak g_cpu_hypervisor
+int irq_budget_virtual = -1;
+bool irq_budget_virtualized(void)
+{
+    if (irq_budget_virtual < 0) irq_budget_virtual = &g_cpu_hypervisor && g_cpu_hypervisor;
+    return irq_budget_virtual > 0;
+}
+
 bool irq_budget_fault(struct irq_budget *budget, struct irq_elapsed elapsed, unsigned limit_us)
 {
     if (!g_tsc_per_ms || elapsed.work_us <= limit_us) return false;
