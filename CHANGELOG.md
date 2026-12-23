@@ -236,7 +236,7 @@ Changes since 1.0.0-alpha.2. CiukiOS remains dedicated to Ciuki: *Classic comput
 
 - Setup provisions the first administrator and recovery password, installs machine registry hives and includes the account services. Radeon firmware is supplied with its MIT notice.
 - Optical reads use bounded 64 KiB read-ahead and block transfers, with invalidation and error coverage for InstallShield payloads.
-- Three releases share version `1.0.0-beta.1`: Base (disk and Setup ISO), Games edition (larger disk with twenty installed DOS titles), and VM (Base for QEMU, VirtualBox, VMware and OVA). Each carries matching notes, corresponding sources, notices and checksums; VM software is installed separately.
+- Three releases share version `1.0.0-beta.1`: Base (disk and Setup ISO), Games edition (larger disk with twenty installed DOS titles), and VM (Base for QEMU, VirtualBox, VMware and OVA). Each carries matching notes, corresponding sources, notices and checksums; VM software is installed separately. The VM packages select the devices of the virtual machines used for the CD qualification: VirtualBox (7.1 or later) VMSVGA with 3D, Intel PRO/1000 MT Desktop and AC'97 with the STAC9700 codec; VMware virtual hardware 10 with the 440BX layout, SVGA with 32 MB and 3D, and a local-time clock; both write COM1 to `serial.log`. The OVA marks its CD, sound and display items optional so that VirtualBox can import it; VirtualBox then needs the display, network and audio settings listed in the release notes.
 
 ### Known issues
 

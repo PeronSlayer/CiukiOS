@@ -12,6 +12,7 @@ import io
 import json
 from pathlib import Path
 import re
+import shlex
 import shutil
 import stat
 import struct
@@ -272,12 +273,15 @@ def validate_ovf(test, xml, vmdk, capacity):
     spec = hardware.find("o:System", ns)
     test.assertEqual([n.tag for n in spec], ["{" + ns["v"] + "}" + n for n in (
         "ElementName", "InstanceID", "VirtualSystemIdentifier", "VirtualSystemType")])
-    test.assertEqual(spec.find("v:VirtualSystemType", ns).text, "vmx-07")
+    # fx-vmpack: VMware virtual hardware 10, the qualified VMX's version.
+    test.assertEqual(spec.find("v:VirtualSystemType", ns).text, "vmx-10")
     devices = {}
     ids = set()
     allowed = {"Address", "AddressOnParent", "AllocationUnits", "AutomaticAllocation", "Connection",
                "ElementName", "HostResource", "InstanceID", "Parent", "ResourceSubType", "ResourceType", "VirtualQuantity"}
     for item in hardware.findall("o:Item", ns):
+        # DSP0243 1.0.0 8.2: the only Item attribute used is ovf:required="false".
+        test.assertIn(dict(item.attrib), ({}, {attr("required"): "false"}))
         values = {}
         for n in item:
             test.assertTrue(n.tag.startswith("{" + ns["r"] + "}"))
@@ -296,19 +300,39 @@ def validate_ovf(test, xml, vmdk, capacity):
         if "AutomaticAllocation" in values:
             test.assertIn(values["AutomaticAllocation"], ("true", "false", "0", "1"))
         kind = int(values["ResourceType"])
-        test.assertNotIn(kind, devices)
-        devices[kind] = values
-    test.assertEqual(set(devices), {3, 4, 5, 10, 17, 24, 35})
-    test.assertEqual(devices[3]["VirtualQuantity"], "1")
-    test.assertEqual(devices[4]["VirtualQuantity"], "512")
-    test.assertEqual(devices[4]["AllocationUnits"], "byte * 2^20")
-    test.assertEqual(devices[5]["ResourceSubType"], "PIIX4")
-    test.assertEqual(devices[17]["Parent"], devices[5]["InstanceID"])
-    test.assertEqual(devices[17]["HostResource"], "ovf:/disk/" + disk.get(attr("diskId")))
+        # VirtualBox 7.1 ovfreader.cpp fails the import on a required Item of a
+        # type it has no case for (24 display among them). Of the readable
+        # types only the optional CD and sound card may be marked optional.
+        if kind not in VBOX_OVF_TYPES:
+            test.assertEqual(item.get(attr("required")), "false", f"ResourceType {kind} must be optional")
+        elif kind not in (15, 35):
+            test.assertNotIn(attr("required"), item.attrib, f"ResourceType {kind} must stay required")
+        values["required"] = item.get(attr("required"), "true")
+        devices.setdefault(kind, []).append(values)
+    test.assertEqual({k: len(v) for k, v in devices.items()}, {3: 1, 4: 1, 5: 2, 10: 1, 15: 1, 17: 1, 24: 1, 35: 1})
+    test.assertEqual(devices[3][0]["VirtualQuantity"], "1")
+    test.assertEqual(devices[4][0]["VirtualQuantity"], "512")
+    test.assertEqual(devices[4][0]["AllocationUnits"], "byte * 2^20")
+    ide = {c["Address"]: c for c in devices[5]}
+    test.assertEqual(set(ide), {"0", "1"})
+    test.assertEqual({c["ResourceSubType"] for c in devices[5]}, {"PIIX4"})
+    disk_item, cd = devices[17][0], devices[15][0]
+    test.assertEqual((disk_item["Parent"], disk_item["AddressOnParent"]), (ide["0"]["InstanceID"], "0"))
+    test.assertEqual(disk_item["HostResource"], "ovf:/disk/" + disk.get(attr("diskId")))
+    test.assertEqual((cd["Parent"], cd["AddressOnParent"], cd["required"]), (ide["1"]["InstanceID"], "0", "false"))
+    test.assertNotIn("HostResource", cd)
     network = doc.find("o:NetworkSection/o:Network", ns)
-    test.assertEqual(devices[10]["Connection"], network.get(attr("name")))
-    test.assertEqual(devices[10]["ResourceSubType"], "E1000")
-    test.assertIn(devices[35]["ResourceSubType"], ("AC97", "ensoniq.es1371"))
+    test.assertEqual(devices[10][0]["Connection"], network.get(attr("name")))
+    test.assertEqual(devices[10][0]["Connection"], "NAT")
+    test.assertEqual(devices[10][0]["ResourceSubType"], "E1000")
+    # The subtype VirtualBox's own export writes for OVFTool/VMware.
+    test.assertEqual((devices[35][0]["ResourceSubType"], devices[35][0]["required"]), ("ensoniq1371", "false"))
+    test.assertEqual(devices[24][0]["required"], "false")
+
+
+# ResourceTypes with a case in VirtualBox 7.1.18 / 7.2.4 ovfreader.cpp
+# (OVFReader::HandleVirtualSystemContent); any other required Item fails the import.
+VBOX_OVF_TYPES = {3, 4, 5, 6, 10, 14, 15, 17, 20, 23, 35, 0x8000}
 
 
 @unittest.skipUnless(all(shutil.which(t) for t in ("mkfs.fat", "mmd", "mcopy", "mdir", "xorriso", "qemu-img")),
@@ -599,16 +623,26 @@ class StableReleaseTests(unittest.TestCase):
                     elif fmt == "vdi":
                         self.assertEqual(set(archive.namelist()), {"ciukios.vdi", "create-vm.sh", "create-vm.cmd", "README.txt"})
                         self.assertTrue(archive.getinfo("create-vm.sh").external_attr >> 16 & stat.S_IXUSR)
-                        script = archive.read("create-vm.sh").decode() + archive.read("create-vm.cmd").decode() \
-                            + archive.read("README.txt").decode()
-                        for key in ("--memory 512", "--ioapic off", "--controller PIIX4", "--nictype1 Am79C973",
-                                    "--audiocontroller ac97", "--graphicscontroller vboxvga", "ciukios.vdi"):
+                        # fx-vmpack: the packaged scripts are the generators' output,
+                        # whose devices VMPackageDevices compares with the document.
+                        shell_vbox, cmd_vbox = release.vbox_scripts()
+                        self.assertEqual(archive.read("create-vm.sh").decode(), shell_vbox)
+                        self.assertEqual(archive.read("create-vm.cmd").decode(), cmd_vbox)
+                        self.assertEqual(archive.read("README.txt").decode(), release.VBOX_README)
+                        script = shell_vbox + cmd_vbox
+                        for key in ("--memory 512", "--ioapic off", "--controller PIIX4", "--nic-type1 82540EM",
+                                    "--audio-controller ac97", "--audio-codec stac9700", "--graphicscontroller vmsvga",
+                                    "--medium emptydrive", "ciukios.vdi"):
                             self.assertIn(key, script)
-                        self.assertIn("%VBM%", archive.read("create-vm.cmd").decode())
+                        self.assertIn("%VBM%", cmd_vbox)
+                        self.assertIn('"%~dp0serial.log"', cmd_vbox)
+                        self.assertIn('"$PWD/serial.log"', shell_vbox)
                     else:
                         self.assertEqual(set(archive.namelist()), {"ciukios.vmdk", "ciukios.vmx", "README.txt"})
                         vmx = archive.read("ciukios.vmx")
-                        for setting in (b'virtualDev = "es1371"', b'virtualDev = "e1000"', b'ide0:0.present = "TRUE"'):
+                        self.assertEqual(vmx.decode(), release.vmx())
+                        for setting in (b'virtualDev = "es1371"', b'virtualDev = "e1000"', b'ide0:0.present = "TRUE"',
+                                        b'svga.vramSize = "33554432"', b'chipset.motherboardLayout = "i440bx"'):
                             self.assertIn(setting, vmx)
                 info = json.loads(run("qemu-img", "info", "--output=json", "-f", fmt, temp / disk_name).stdout)
                 self.assertEqual(info["format"], fmt)
@@ -730,9 +764,23 @@ class StableReleaseTests(unittest.TestCase):
                                   (b'ovf:fileRef="file1"', b'ovf:fileRef="missing"'),
                                   (b"ovf:/disk/disk1", b"ovf:/disk/missing"),
                                   (b">512<", b">1024<"),
-                                  (b">PIIX4<", b">SATA<")):
-                with self.subTest(before=before), self.assertRaises((AssertionError, AttributeError)):
-                    validate_ovf(self, xml.replace(before, after), disk, 4096)
+                                  (b">PIIX4<", b">SATA<"),
+                                  # fx-vmpack revert rows: the former descriptor's choices.
+                                  (b">vmx-10<", b">vmx-07<"),
+                                  (b">ensoniq1371<", b">ensoniq.es1371<"),
+                                  (b'<ovf:Item ovf:required="false">\n        <rasd:ElementName>SVGA display',
+                                   b"<ovf:Item>\n        <rasd:ElementName>SVGA display"),
+                                  (b"<rasd:Parent>4</rasd:Parent>", b"<rasd:Parent>3</rasd:Parent>"),
+                                  (b"<rasd:Address>1</rasd:Address>", b"<rasd:Address>0</rasd:Address>"),
+                                  (b"<ovf:Item>\n        <rasd:AutomaticAllocation>true</rasd:AutomaticAllocation>\n"
+                                   b"        <rasd:Connection>",
+                                   b'<ovf:Item ovf:required="false">\n        <rasd:AutomaticAllocation>true'
+                                   b"</rasd:AutomaticAllocation>\n        <rasd:Connection>"),
+                                  (b">E1000<", b">PCNet32<")):
+                with self.subTest(before=before):
+                    self.assertIn(before, xml)
+                    with self.assertRaises((AssertionError, AttributeError)):
+                        validate_ovf(self, xml.replace(before, after), disk, 4096)
 
     def test_tar_links_and_special_files(self):
         with tempfile.TemporaryDirectory(dir=self.root) as temporary:
@@ -1011,6 +1059,444 @@ class SmallReleaseTests(unittest.TestCase):
         self.assertEqual(policy["main"], "suspended")
         self.assertFalse(policy["stable"]["owner_approved"])
         self.assertIsNone(policy["stable"]["approved_image_sha256"])
+
+
+# fx-vmpack: the packaged VM configurations against the qualified machines in
+# docs/validation/iso-vm-configurations.md. Cells are derived from the actual
+# generated VMX, VBoxManage command lines and QEMU options; unknown values
+# raise KeyError, so a changed device cannot fall back to descriptive text.
+VM_DOC = ROOT / "docs/validation/iso-vm-configurations.md"
+MIB = 1048576
+EXACT_ROWS = ("Chipset / virtual hardware", "CPU / RAM", "Firmware", "NIC", "Sound", "Video", "Input")
+PACKAGE_ROWS = ("Disk", "CD", "Serial", "First boot order")
+# The devices of the former packages (before fx-vmpack), kept as revert rows.
+FORMER_VBOX_MODIFY = ("VBoxManage modifyvm CiukiOS --memory 512 --vram 16 --cpus 1 --ioapic off --firmware bios "
+                      "--graphicscontroller vboxvga --nic1 nat --nictype1 Am79C973 --audiocontroller ac97 "
+                      "--audiocodec ad1980 --rtcuseutc off --boot1 disk --boot2 none --boot3 none --boot4 none")
+FORMER_VMX = ('config.version = "8"\nvirtualHW.version = "7"\ndisplayName = "CiukiOS"\nguestOS = "other"\n'
+              'firmware = "bios"\nmemsize = "512"\nnumvcpus = "1"\nide0:0.present = "TRUE"\n'
+              'ide0:0.fileName = "ciukios.vmdk"\nethernet0.present = "TRUE"\nethernet0.virtualDev = "e1000"\n'
+              'ethernet0.connectionType = "nat"\nethernet0.addressType = "generated"\nsound.present = "TRUE"\n'
+              'sound.virtualDev = "es1371"\nsvga.present = "TRUE"\nrtc.diffFromUTC = "0"\n')
+
+
+def doc_table(document, heading, column):
+    """The first Markdown table under a '## ' heading, one column, backticks dropped."""
+    section = document.split("\n## " + heading + "\n", 1)[1].split("\n## ", 1)[0]
+    lines = []
+    for line in section.splitlines():
+        if line.startswith("|"):
+            lines.append(line)
+        elif lines:
+            break
+    header = [cell.strip() for cell in lines[0].strip("|").split("|")]
+    rows = {}
+    for line in lines[2:]:
+        cells = [cell.strip().replace("`", "") for cell in line.strip("|").split("|")]
+        if len(cells) != len(header) or cells[0] in rows:
+            raise AssertionError("malformed table row: " + line)
+        rows[cells[0]] = cells[header.index(column)]
+    return rows
+
+
+def flag_values(args):
+    """VBoxManage/QEMU argv as (flag, values) pairs, in order."""
+    pairs = []
+    for arg in args:
+        if arg.startswith("-"):
+            pairs.append((arg, []))
+        else:
+            pairs[-1][1].append(arg)
+    return [(flag, tuple(values)) for flag, values in pairs]
+
+
+def one(pairs, flag):
+    found = [values for name, values in pairs if name == flag]
+    if len(found) != 1:
+        raise AssertionError(f"{flag}: {len(found)} occurrences")
+    return found[0][0] if len(found[0]) == 1 else found[0]
+
+
+def conversion(name):
+    """(format, options) of the packaging conversion that writes one disk member."""
+    for args in release.conversion_commands(Path("ciukios.img"), Path("out")):
+        if Path(args[-1]).name == name:
+            fmt = args[args.index("-O") + 1]
+            return fmt, dict(o.split("=") for o in args[args.index("-o") + 1].split(",")) if "-o" in args else {}
+    raise AssertionError("no conversion writes " + name)
+
+
+def vmware_cells(keys):
+    flag = {"TRUE": True, "FALSE": False}
+    for key in ("ethernet0.present", "ethernet0.startConnected", "sound.present", "sound.startConnected",
+                "sound.autodetect", "ide0:0.present", "ide1:0.present", "serial0.present", "serial0.startConnected"):
+        if not flag[keys[key]]:
+            raise AssertionError(key + " is not enabled")
+    if keys["chipset.motherboardLayout"] != "i440bx" or flag[keys["svga.autodetect"]] or int(keys["svga.vramSize"]) % MIB:
+        raise AssertionError("VMware layout or SVGA memory not pinned")
+    if "rtc.diffFromUTC" in keys:
+        raise AssertionError("rtc.diffFromUTC moves the local-time CMOS clock")
+    if any(flag[keys[k]] for k in ("usb.present", "ehci.present", "usb_xhci.present", "mouse.vusb.enable",
+                                   "keyboard.vusb.enable")):
+        raise AssertionError("USB input would replace PS/2")
+    fmt, options = conversion(keys["ide0:0.fileName"])
+    empty_cd = (keys["ide1:0.deviceType"] in ("atapi-cdrom", "cdrom-raw") and keys["ide1:0.fileName"] == "auto detect") \
+        or (keys["ide1:0.deviceType"] == "cdrom-image" and keys["ide1:0.fileName"] in ("", "emptyBackingString"))
+    if keys["bios.hddOrder"] != "ide0:0" or "/" in keys["serial0.fileName"] or not empty_cd:
+        raise AssertionError("VMware media keys")
+    return {
+        "Chipset / virtual hardware": "440BX-compatible legacy PC, VM hardware " + keys["virtualHW.version"],
+        "CPU / RAM": f'{keys["numvcpus"]} virtual CPU, {keys["memsize"]} MiB',
+        "Firmware": {"bios": "BIOS (not EFI)"}[keys["firmware"]],
+        "NIC": {"e1000": "e1000 (8086:100f)"}[keys["ethernet0.virtualDev"]] + ", "
+               + {"nat": "NAT"}[keys["ethernet0.connectionType"]] + ", enabled and connected",
+        "Sound": {"es1371": "ES1371 (1274:1371)"}[keys["sound.virtualDev"]] + ", enabled, host default output",
+        "Video": f'VMware SVGA (15ad:0405), {int(keys["svga.vramSize"]) // MIB} MiB VRAM, 3D '
+                 + {"TRUE": "enabled", "FALSE": "disabled"}[keys["mks.enable3d"]],
+        "Input": "PS/2 keyboard and mouse",
+        "Disk": f'Packaged {options["subformat"]} {fmt.upper()} {keys["ide0:0.fileName"]}, '
+                + {"ide": "PIIX4 IDE (8086:7111)"}[options["adapter_type"]] + " primary master ide0:0, "
+                + {"ata-hardDisk": "enabled"}[keys["ide0:0.deviceType"]],
+        "CD": "Empty, PIIX4 IDE (8086:7111) secondary master ide1:0, present, "
+              + {"FALSE": "not connected at power on", "TRUE": "connected at power on"}[keys["ide1:0.startConnected"]],
+        "Serial": {"file": "COM1 file "}[keys["serial0.fileType"]] + keys["serial0.fileName"] + " in VM directory",
+        "First boot order": {"hdd": "HDD", "cdrom,hdd": "CD, HDD"}[keys["bios.bootOrder"]],
+    }
+
+
+def vbox_calls(lines, serial):
+    return [shlex.split(line.replace("@SERIAL@", shlex.quote(str(serial))))[1:] for line in lines]
+
+
+def vbox_cells(calls, folder):
+    modify = flag_values(next(c for c in calls if c[0] == "modifyvm")[2:])
+    controller = flag_values(next(c for c in calls if c[0] == "storagectl")[2:])
+    attached = {}
+    for call in calls:
+        if call[0] == "storageattach":
+            pairs = flag_values(call[2:])
+            if one(pairs, "--storagectl") != one(controller, "--name"):
+                raise AssertionError("attachment on another controller")
+            attached[one(pairs, "--type")] = pairs
+    if set(attached) != {"hdd", "dvddrive"}:
+        raise AssertionError("expected one disk and one optical drive")
+    for key in ("--audio-enabled", "--audio-out", "--cable-connected1"):
+        if one(modify, key) != "on":
+            raise AssertionError(key + " is not on")
+    if one(modify, "--audio-driver") != "default" or one(controller, "--bootable") != "on" \
+            or one(controller, "--add") != "ide" or (one(modify, "--keyboard"), one(modify, "--mouse")) != ("ps2", "ps2"):
+        raise AssertionError("VirtualBox audio driver, controller or input")
+    if [one(modify, f"--boot{n}") for n in (2, 3, 4)] != ["none"] * 3:
+        raise AssertionError("boot order beyond the disk")
+    mode, path = one(modify, "--uart-mode1")
+    if mode != "file" or Path(path) != folder / "serial.log":
+        raise AssertionError("serial file outside the package folder")
+    storage = {"PIIX4": "PIIX4 IDE (8086:7111)"}[one(controller, "--controller")]
+    hdd, dvd = attached["hdd"], attached["dvddrive"]
+    fmt, _ = conversion(one(hdd, "--medium"))
+    return {
+        "Chipset / virtual hardware": one(modify, "--chipset").upper() + ", ACPI " + one(modify, "--acpi")
+                                      + ", IOAPIC " + one(modify, "--ioapic"),
+        "CPU / RAM": f'{one(modify, "--cpus")} virtual CPU, {one(modify, "--memory")} MiB',
+        "Firmware": {"bios": "BIOS (not EFI)"}[one(modify, "--firmware")],
+        "NIC": {"82540EM": "Intel 82540EM e1000 (8086:100e)"}[one(modify, "--nic-type1")] + ", "
+               + {"nat": "NAT"}[one(modify, "--nic1")] + ", enabled and connected",
+        "Sound": {"ac97": "ICH AC'97 (8086:2415)"}[one(modify, "--audio-controller")] + " / "
+                 + {"stac9700": "STAC9700 (83847600)"}[one(modify, "--audio-codec")] + ", enabled, host default output",
+        "Video": {"vmsvga": "VMSVGA (15ad:0405)"}[one(modify, "--graphicscontroller")] + ", "
+                 + one(modify, "--vram") + " MiB VRAM, 3D " + {"on": "enabled", "off": "disabled"}[one(modify, "--accelerate-3d")],
+        "Input": "PS/2 keyboard and mouse",
+        "Disk": f"Packaged {fmt.upper()} {one(hdd, '--medium')}, {storage} port {one(hdd, '--port')}/device "
+                f"{one(hdd, '--device')}, enabled",
+        "CD": {"emptydrive": "Empty"}[one(dvd, "--medium")] + f", {storage} port {one(dvd, '--port')}/device "
+              f"{one(dvd, '--device')}, enabled",
+        "Serial": {"16550A": "16550A"}[one(modify, "--uart-type1")] + " COM1 "
+                  + {("0x3f8", "4"): "0x3f8 IRQ4"}[one(modify, "--uart1")] + ", absolute serial.log in the package folder",
+        "First boot order": {"disk": "disk", "dvd": "DVD"}[one(modify, "--boot1")],
+    }
+
+
+def qemu_cells(options, gate=None):
+    """Cells of the QEMU column (gate=extra launcher arguments of the ISO
+    command) or of the QEMU package rows (gate=None)."""
+    base = [name for name, _ in flag_values(shlex.split(options))]
+    pairs = flag_values(shlex.split(options) + list(gate["args"] if gate else ()))
+    names = [name for name, _ in pairs]
+    if {"-bios", "-pflash", "-nodefaults", "-usb", "-serial", "-cdrom"} & set(base) or names.count("-device") != 1:
+        raise AssertionError("QEMU launcher firmware, defaults, USB, serial or extra devices")
+    drive = dict(o.split("=") for o in one(pairs, "-drive").split(","))
+    fmt, _ = conversion(drive["file"])
+    if (drive["format"], drive["if"], drive["index"]) != (fmt, "ide", "0"):
+        raise AssertionError("system disk is not the converted IDE primary master")
+    ide = {"pc-i440fx-9.2": "PIIX3 IDE (8086:7010)"}[one(pairs, "-machine")]
+    boot = [values[0] for name, values in pairs if name == "-boot"][-1]  # QEMU: the last order wins
+    cells = {
+        "Chipset / virtual hardware": {"pc-i440fx-9.2": "i440FX/PIIX3 pc-i440fx-9.2, ACPI on"}[one(pairs, "-machine")],
+        "CPU / RAM": f'{one(pairs, "-smp")} virtual CPU ({one(pairs, "-cpu")}), {one(pairs, "-m")} MiB',
+        "Firmware": "BIOS (not EFI)",
+        "NIC": {"user,model=e1000": "e1000 82540EM (8086:100e), user-mode NAT, enabled and connected"}[one(pairs, "-nic")],
+        "Sound": {"AC97": "ICH AC'97 (8086:2415) / STAC9700 (83847600), enabled, host default output"}[one(pairs, "-device")],
+        "Video": {"std": "Standard VGA (1234:1111), VBE through display.vesa, 16 MiB VRAM, no 3D"}[one(pairs, "-vga")],
+        "Input": "PS/2 keyboard and mouse",
+    }
+    if gate:
+        cells.update({
+            "Disk": f"New {gate['size']} GiB {fmt}, {ide} primary master index {drive['index']}, enabled",
+            "CD": {True: f"ISO, {ide} secondary master index 2, enabled"}["-cdrom" in names],
+            "Serial": {"file:serial.log": "16550A COM1 0x3f8 IRQ4, file serial.log in the run directory"}[one(pairs, "-serial")],
+            "First boot order": {"order=dc": "CD, HDD"}[boot],
+        })
+    else:
+        if "-cdrom" in names:
+            raise AssertionError("the package carries no ISO")
+        cells.update({
+            "Disk": f"Packaged {fmt} {drive['file']}, {ide} primary master index {drive['index']}, enabled",
+            "CD": f"Empty default CD-ROM, {ide} secondary master index 2",
+            "Serial": "16550A COM1 0x3f8 IRQ4, QEMU default backend",
+            "First boot order": {"c": "HDD"}[boot],
+        })
+    return cells
+
+
+class VMPackageDevices(unittest.TestCase):
+    """Each package selects exactly the documented qualified devices."""
+    COLUMNS = {"vmware": ("VMware Workstation BIOS", "VMware ZIP"), "vbox": ("VirtualBox 7.1 BIOS", "VirtualBox ZIP"),
+               "qemu": ("QEMU 9.2 published launcher", "QEMU ZIP")}
+
+    def setUp(self):
+        self.doc = VM_DOC.read_text()
+        self.folder = Path("/package folder with spaces")
+
+    def assert_cells(self, package, cells, document=None, rows=EXACT_ROWS + PACKAGE_ROWS):
+        document = self.doc if document is None else document
+        exact, packaged = self.COLUMNS[package]
+        expected = doc_table(document, "Exact hardware", exact)
+        expected.update(doc_table(document, "Release VM packages (fx-vmpack)", packaged))
+        for row in rows:
+            self.assertEqual(cells[row], expected[row], f"{package}: {row}")
+
+    def package_cells(self):
+        return {"vmware": vmware_cells(release.vmx_settings(release.vmx())),
+                "vbox": vbox_cells(vbox_calls(release.VBOX_CREATE, self.folder / "serial.log"), self.folder),
+                "qemu": qemu_cells(release.QEMU_OPTIONS)}
+
+    def test_each_package_declares_the_qualified_devices(self):
+        for package, cells in self.package_cells().items():
+            with self.subTest(package=package):
+                self.assert_cells(package, cells)
+
+    def test_identities_have_drivers_in_the_support_ledger(self):
+        ledger = json.loads((ROOT / "config/hardware-support.json").read_text())
+        families = {f["id"]: f for f in ledger["families"]}
+        native = {(i["vendor"], i["device"]) for f in ledger["families"] for i in f.get("ids", [])
+                  if i.get("bus") == "pci" and "vendor" in i and f.get("owner", {}).get("source")}
+        codecs = {i["codec"] for i in families["audio.ac97.codecs"]["ids"]}
+        texts = [c for cells in self.package_cells().values() for c in cells.values()]
+        found = {pair for text in texts for pair in re.findall(r"\b([0-9a-f]{4}):([0-9a-f]{4})\b", text)}
+        self.assertTrue({("8086", "100e"), ("8086", "100f"), ("15ad", "0405"), ("1274", "1371"),
+                         ("8086", "2415"), ("8086", "7111"), ("8086", "7010")} <= found)
+        for pair in found - {("1234", "1111")}:
+            self.assertIn(pair, native, f"{pair} has no native driver")
+        # QEMU's standard VGA has no native family; the class-matched VESA path owns it.
+        self.assertNotIn(("1234", "1111"), native)
+        self.assertIn({"bus": "pci", "class": "0300", "label": "VGA-compatible display controller"},
+                      families["display.vesa"]["ids"])
+        for codec in re.findall(r"\(([0-9a-f]{8})\)", " ".join(texts)):
+            self.assertIn(codec, codecs)
+        for family in ("net.intel.e1000", "audio.intel.ich-ac97", "audio.ac97.codecs", "audio.ensoniq.es1371"):
+            self.assertTrue(all(f["tier"] == "implemented" for f in families[family]["functions"].values()), family)
+
+    def test_vmware_package_is_the_qualified_template_in_its_installed_state(self):
+        template = release.vmx_settings(release.VMWARE_TEMPLATE.read_text())
+        package = release.vmx_settings(release.vmx())
+        self.assertEqual(set(release.VMX_PACKAGE), {"displayName", "bios.bootOrder", "ide0:0.fileName",
+                         "ide1:0.deviceType", "ide1:0.fileName", "ide1:0.autodetect", "ide1:0.startConnected",
+                         "serial0.fileName"})
+        self.assertEqual({k: v for k, v in package.items() if k not in release.VMX_PACKAGE},
+                         {k: v for k, v in template.items() if k not in release.VMX_PACKAGE})
+        self.assertEqual((template["bios.bootOrder"], template["ide1:0.startConnected"]), ("cdrom,hdd", "TRUE"))
+        self.assertNotIn("rtc.diffFromUTC", package)
+
+    def helper_modify(self):
+        """modifyvm argv of scripts/vm/ciukios-virtualbox.sh, run against a recording stub."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=parent, prefix="vmpack-") as temporary:
+            root = Path(temporary)
+            iso = root / "setup.iso"
+            iso.write_bytes(b"ISO")
+            log, stub = root / "argv.jsonl", root / "VBoxManage"
+            stub.write_text("#!" + sys.executable + "\nimport json, os, sys\n"
+                            "open(os.environ['VBOX_TEST_LOG'], 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                            "sys.exit(1 if sys.argv[1] == 'showvminfo' else 0)\n")
+            stub.chmod(0o755)
+            import os
+            result = subprocess.run(["bash", str(ROOT / "scripts/vm/ciukios-virtualbox.sh"), str(iso), "CiukiOS",
+                                     str(root / "vms")], capture_output=True, text=True, timeout=60,
+                                    env=dict(os.environ, VBOXMANAGE=str(stub), VBOX_TEST_LOG=str(log)))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            calls = [json.loads(line) for line in log.read_text().splitlines()]
+        return dict(flag_values(next(c for c in calls if c[0] == "modifyvm")[2:]))
+
+    def test_virtualbox_package_runs_the_qualified_helper_options(self):
+        package = dict(flag_values(vbox_calls(release.VBOX_CREATE, self.folder / "serial.log")[1][2:]))
+        helper = self.helper_modify()
+        # Installed state, host capture off and an explicit local RTC; nothing else.
+        differences = {k for k in set(package) | set(helper) if package.get(k) != helper.get(k)}
+        self.assertEqual(differences, {"--boot1", "--boot2", "--audio-in", "--uart-mode1", "--rtc-use-utc"})
+        self.assertEqual((helper["--boot1"], helper["--boot2"]), (("dvd",), ("disk",)))
+        self.assertEqual((package["--boot1"], package["--boot2"]), (("disk",), ("none",)))
+        self.assertEqual((package["--audio-in"], package["--rtc-use-utc"]), (("off",), ("off",)))
+        self.assertNotIn("--rtc-use-utc", helper)
+        shell, cmd = release.vbox_scripts()
+        shell_lines = [l for l in shell.splitlines() if l.startswith("VBoxManage ")]
+        cmd_lines = [l for l in cmd.split("\r\n") if l.startswith("%VBM% ")]
+        self.assertEqual(shell_lines, [l.replace("@SERIAL@", '"$PWD/serial.log"') for l in release.VBOX_CREATE])
+        self.assertEqual(cmd_lines, [l.replace("VBoxManage", "%VBM%", 1).replace("@SERIAL@", '"%~dp0serial.log"')
+                                     for l in release.VBOX_CREATE])
+        self.assertEqual(cmd.count("if errorlevel 1 exit /b 1"), len(release.VBOX_CREATE))
+
+    def test_generated_shell_script_runs_the_declared_commands(self):
+        # Execute only the generated glue against a recording stub, never VirtualBox.
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=parent, prefix="vmpack-") as temporary:
+            folder = Path(temporary) / "Extracted VM $(folder)"
+            folder.mkdir()
+            (folder / "ciukios.vdi").write_bytes(b"VDI")
+            script = folder / "create-vm.sh"
+            script.write_text(release.vbox_scripts()[0])
+            bin_dir = Path(temporary) / "bin"
+            bin_dir.mkdir()
+            log = Path(temporary) / "argv.jsonl"
+            stub = bin_dir / "VBoxManage"
+            stub.write_text("#!" + sys.executable + "\nimport json, os, sys\n"
+                            "open(os.environ['VBOX_TEST_LOG'], 'a').write(json.dumps([os.getcwd(), *sys.argv[1:]]) + '\\n')\n")
+            stub.chmod(0o755)
+            import os
+            result = subprocess.run(["sh", str(script)], capture_output=True, text=True, timeout=60, cwd=temporary,
+                                    env=dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"],
+                                             VBOX_TEST_LOG=str(log)))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            calls = [json.loads(line) for line in log.read_text().splitlines()]
+            self.assertEqual({call[0] for call in calls}, {str(folder)})
+            self.assertEqual([call[1:] for call in calls], vbox_calls(release.VBOX_CREATE, folder / "serial.log"))
+            self.assert_cells("vbox", vbox_cells([call[1:] for call in calls], folder))
+
+    def test_qemu_gate_command_is_the_published_launcher(self):
+        block = self.doc.split("For `qemu-cd-boot` and `qemu-cd-install`", 1)[1].split("```bash\n", 1)[1].split("```", 1)[0]
+        lines = block.splitlines()
+        self.assertIn("r.qemu_launchers()[0]", lines[1])
+        self.assertEqual(release.qemu_launchers()[0].count(release.QEMU_OPTIONS), 2)
+        size = re.fullmatch(r"qemu-img create -f qcow2 (\S+)/ciukios\.qcow2 ([0-9]+)G", lines[2])
+        launch = shlex.split(lines[3])
+        self.assertEqual(launch[:7], ["systemd-run", "--user", "--scope", "-p", "MemoryMax=1500M", "-p", "MemorySwapMax=0"])
+        script = launch.index("sh") + 1
+        self.assertEqual(Path(launch[script]).parent.as_posix(), size[1])
+        cells = qemu_cells(release.QEMU_OPTIONS, {"args": launch[script + 1:], "size": size[2]})
+        expected = doc_table(self.doc, "Exact hardware", self.COLUMNS["qemu"][0])
+        for row in EXACT_ROWS + PACKAGE_ROWS:
+            self.assertEqual(cells[row], expected[row], row)
+
+    def test_revert_rows_former_devices_are_rejected(self):
+        folder = self.folder
+        former = list(release.VBOX_CREATE)
+        former[1] = FORMER_VBOX_MODIFY
+        cases = {"vbox former package": lambda: self.assert_cells(
+                     "vbox", vbox_cells(vbox_calls(former, folder / "serial.log"), folder)),
+                 "vmware former package": lambda: self.assert_cells(
+                     "vmware", vmware_cells(release.vmx_settings(FORMER_VMX))),
+                 "vmware UTC clock": lambda: vmware_cells(
+                     release.vmx_settings(release.vmx() + 'rtc.diffFromUTC = "0"\n'))}
+        for before, after in (("vmsvga", "vboxvga"), ("82540EM", "Am79C973"), ("stac9700", "ad1980"),
+                              ("--vram 32", "--vram 16"), ("--accelerate-3d on", "--accelerate-3d off"),
+                              ("--audio-out on", "--audio-out off"), ("--chipset piix3", "--chipset ich9"),
+                              ("--medium emptydrive", "--medium ciukios-setup.iso"), ("--ioapic off", "--ioapic on")):
+            changed = [line.replace(before, after) for line in release.VBOX_CREATE]
+            self.assertNotEqual(changed, release.VBOX_CREATE, before)
+            cases["vbox " + after] = lambda changed=changed: self.assert_cells(
+                "vbox", vbox_cells(vbox_calls(changed, folder / "serial.log"), folder))
+        for before, after in (('sound.virtualDev = "es1371"', 'sound.virtualDev = "hdaudio"'),
+                              ('svga.vramSize = "33554432"', 'svga.vramSize = "16777216"'),
+                              ('mks.enable3d = "TRUE"', 'mks.enable3d = "FALSE"'),
+                              ('virtualHW.version = "10"', 'virtualHW.version = "7"'),
+                              ('ide1:0.present = "TRUE"', 'ide1:0.present = "FALSE"'),
+                              ('serial0.present = "TRUE"', 'serial0.present = "FALSE"')):
+            text = release.vmx()
+            self.assertIn(before, text)
+            cases["vmware " + after] = lambda text=text.replace(before, after): self.assert_cells(
+                "vmware", vmware_cells(release.vmx_settings(text)))
+        for before, after in (("-device AC97", "-device sb16"), ("model=e1000", "model=pcnet"),
+                              ("-vga std", "-vga cirrus"), ("-boot c", "-boot d"), ("-m 512", "-m 256")):
+            self.assertIn(before, release.QEMU_OPTIONS)
+            cases["qemu " + after] = lambda options=release.QEMU_OPTIONS.replace(before, after): self.assert_cells(
+                "qemu", qemu_cells(options))
+        for label, check in cases.items():
+            with self.subTest(case=label), self.assertRaises((AssertionError, KeyError)):
+                check()
+
+    def test_document_cells_cannot_drift_from_the_packages(self):
+        cells = self.package_cells()
+        lines = self.doc.splitlines()
+        section = lines.index("## Release VM packages (fx-vmpack)")
+        for package, index in (("vmware", 2), ("vbox", 3), ("qemu", 4)):
+            for row in PACKAGE_ROWS:
+                number = next(n for n in range(section, len(lines)) if lines[n].startswith("| " + row + " |"))
+                parts = lines[number].split("|")
+                parts[index] = " unsupported fixture "
+                changed = "\n".join(lines[:number] + ["|".join(parts)] + lines[number + 1:])
+                with self.subTest(package=package, row=row), self.assertRaises(AssertionError):
+                    self.assert_cells(package, cells[package], changed + "\n" + self.doc)
+
+
+class OVAVirtualBoxImport(unittest.TestCase):
+    """VirtualBox 7.1.18 generic OVF import of the descriptor, modelled from
+    ovfreader.cpp and ApplianceImplImport.cpp (interpret, i_importMachineGeneric)
+    and compared with the OVA table of iso-vm-configurations.md."""
+
+    @staticmethod
+    def vbox_import(xml):
+        ns = {"o": release.OVF, "r": release.RASD, "v": release.VSSD}
+        doc = ET.fromstring(xml)
+        system_type = doc.find(".//v:VirtualSystemType", ns).text
+        machine = {"graphics": "VBoxVGA", "vram": 4, "audio_out": False, "optical": False, "serial": False}
+        for item in doc.findall(".//o:Item", ns):
+            kind = int(item.find("r:ResourceType", ns).text)
+            subtype = item.find("r:ResourceSubType", ns)
+            if kind not in VBOX_OVF_TYPES:
+                if item.get("{%s}required" % release.OVF, "true") != "false":
+                    raise ValueError(f"Unknown resource type {kind} in hardware item")
+            elif kind == 10:
+                machine["nic"] = {"E1000": "I82540EM" if "virtualbox" in system_type.lower() else "I82545EM"}[subtype.text]
+            elif kind == 35:
+                machine["audio"] = ("AC97", "STAC9700")
+            elif kind == 5:
+                machine["ide"] = {"PIIX4": "PIIX4", "PIIX3": "PIIX3"}.get(subtype.text if subtype is not None else "", "PIIX4")
+        return machine
+
+    def test_descriptor_imports_with_the_documented_mapping(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / "build") as temporary:
+            disk = Path(temporary) / "ciukios-stream.vmdk"
+            disk.write_bytes(b"descriptor-only fixture")
+            xml = release.ovf_descriptor(disk, 4096, "1.0.0")
+        machine = self.vbox_import(xml)
+        self.assertEqual((machine["nic"], machine["audio"], machine["ide"], machine["graphics"], machine["vram"]),
+                         ("I82545EM", ("AC97", "STAC9700"), "PIIX4", "VBoxVGA", 4))
+        rows = doc_table(VM_DOC.read_text(), "Release VM packages (fx-vmpack)", "VMware ZIP")  # parses first table
+        self.assertIn("Disk", rows)
+        ova = VM_DOC.read_text().split("### OVA descriptor and VirtualBox's importer", 1)[1].split("\n## ", 1)[0]
+        table = {line.split("|")[1].strip(): line.split("|")[2] for line in ova.splitlines() if line.startswith("| ")}
+        self.assertIn("82545EM (8086:100f)", table["E1000, NAT"])
+        self.assertIn("output **off**", table["Sound `ensoniq1371`"])
+        self.assertIn("VBoxVGA", table["Display (ResourceType 24)"])
+        self.assertIn("4 MiB", table["Display (ResourceType 24)"])
+        # Revert row: the former descriptor's required display Item fails the import.
+        former = xml.replace(b'<ovf:Item ovf:required="false">\n        <rasd:ElementName>SVGA display',
+                             b"<ovf:Item>\n        <rasd:ElementName>SVGA display")
+        self.assertNotEqual(former, xml)
+        with self.assertRaisesRegex(ValueError, "Unknown resource type 24"):
+            self.vbox_import(former)
+        self.assertEqual(self.vbox_import(xml.replace(b">vmx-10<", b">vmx-10 virtualbox-2.2<"))["nic"], "I82540EM")
 
 
 if __name__ == "__main__":

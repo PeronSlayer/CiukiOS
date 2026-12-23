@@ -44,16 +44,34 @@ disk: every converted disk must compare equal to its original logical sectors.
   Launchers prefer the host's KVM/WHPX/HVF accelerator where available, then
   TCG. Apple Silicon needs TCG for this x86 guest. Emulators are installed
   separately; their binaries and firmware are not redistributed.
+- Every VM package selects the devices of the qualified machines in
+  [`iso-vm-configurations.md`](validation/iso-vm-configurations.md) ("Exact
+  hardware" and "Release VM packages", fx-vmpack): the VMware VMX is rendered
+  from the qualified `scripts/vm/ciukios-vmware.vmx.in` with the installed
+  media/boot keys only; the VirtualBox scripts run the options of
+  `scripts/vm/ciukios-virtualbox.sh` (VBoxManage 7.1 names: VMSVGA, 82540EM,
+  AC'97 with STAC9700); the QEMU launcher is that document's QEMU column.
+  Host tests compare the generated packages with the document's cells.
 - [DMTF DSP0243 1.0.0](https://www.dmtf.org/sites/default/files/standards/documents/DSP0243_1.0.0.pdf),
   sections 5, 7, 8 and 9, and the
   [OVF 1.0.0 schema](https://schemas.dmtf.org/ovf/envelope/1/dsp8023_1.0.0.xsd):
   an uncompressed USTAR OVA starts with the OVF descriptor, then its SHA-1
   manifest and referenced streamOptimized disk. Outer `SHA256SUMS` uses SHA-256.
-  The descriptor declares one IDE PIIX4 disk, 512 MiB, one CPU, ES1371, E1000
-  and VGA. VirtualBox's
-  [OVF importer](https://raw.githubusercontent.com/mirror/vbox/master/src/VBox/Main/src-server/ApplianceImplImport.cpp)
-  maps the simple OVF sound request to AC'97 and defaults IDE to PIIX4;
-  these are upstream source observations, with runtime qualification pending.
+  The descriptor declares `VirtualSystemType` `vmx-10`, one CPU, 512 MiB, two
+  PIIX4 IDE controllers (one per channel) with the disk on the primary master
+  and an empty CD on the secondary master, E1000 on NAT, a sound card
+  (`ensoniq1371`) and a display. Section 8.2 makes `ovf:required` default to
+  TRUE and fails unknown Items, so the CD, sound and display Items carry
+  `ovf:required="false"`. VirtualBox 7.1's
+  [OVF reader](https://github.com/VirtualBox/virtualbox/blob/v7.1.18/src/VBox/Main/xml/ovfreader.cpp)
+  has no display (ResourceType 24) case and fails such an Item when it is
+  required; its
+  [importer](https://github.com/VirtualBox/virtualbox/blob/v7.1.18/src/VBox/Main/src-server/ApplianceImplImport.cpp)
+  maps any sound card to AC'97 (codec STAC9700, audio output off), E1000 to the
+  82545EM unless the system type names VirtualBox, IDE to PIIX4, attaches no
+  optical drive in the generic path and leaves VBoxVGA with 4 MiB. These are
+  upstream source observations, with runtime qualification pending; the
+  VirtualBox ZIP, not the OVA, is the explicit VirtualBox configuration.
   Host tests check the schema rules used by this restricted descriptor
   (namespaces, required attributes/elements, order, types and references), plus
   semantic disk/controller/network links. This is not importer certification.
@@ -70,8 +88,8 @@ disk: every converted disk must compare equal to its original logical sectors.
 
 The present Setup CD is El Torito hard-disk emulation, without a hybrid USB
 boot layout (`build_cd.py`). Distribute it as a CD ISO and state this limit;
-use the raw disk for USB writing. OVF device mappings vary by importer, so a
-separate VMware VMX explicitly selects ES1371, E1000, IDE and VMware SVGA.
+use the raw disk for USB writing. OVF device mappings vary by importer, so the
+VMware VMX and the VirtualBox scripts select the qualified devices explicitly.
 VirtualBox/VMware imports and Windows/macOS launchers require lead runtime
 qualification; host conversions do not establish boot or driver compatibility.
 

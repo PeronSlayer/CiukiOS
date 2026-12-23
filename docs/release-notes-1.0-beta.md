@@ -228,10 +228,15 @@ The ready image uses the CiukiUser account described above. Device support depen
 
 ### Virtual machines
 
-- **QEMU:** extract `ciukios-1.0.0-beta.1-vm-qemu.zip` and run `run-qemu.sh` or `run-qemu.cmd`. Install QEMU separately. Launchers prefer host acceleration and retry with TCG when needed; Apple Silicon uses x86 TCG.
-- **VirtualBox:** install VirtualBox, then extract `ciukios-1.0.0-beta.1-vm-virtualbox.zip` and run `create-vm.sh` or `create-vm.cmd`, then start the created CiukiOS VM in VirtualBox Manager. The package uses a VDI, BIOS, IDE PIIX4, ICH AC97, PCnet-FAST III, VBoxVGA, 512 MiB and one CPU.
-- **VMware:** extract `ciukios-1.0.0-beta.1-vm-vmware.zip` and open `ciukios.vmx` in VMware, then power on the VM. It uses an IDE VMDK, ES1371 sound, E1000 NAT and VMware SVGA.
-- **OVA:** use VirtualBox File > Import Appliance to import `ciukios-1.0.0-beta.1-vm-appliance.ova` as an alternative. Inspect the imported configuration: BIOS, IDE, supported audio/video, NAT, 512 MiB and one CPU. Importers can map device hints differently.
+Each VM package holds the installed Base disk and selects the devices of the
+virtual machines used for the CD qualification: BIOS, one CPU, 512 MiB, IDE
+disk with an optical drive on the secondary master, PS/2 input, NAT
+networking, sound and a local-time clock.
+
+- **QEMU:** extract `ciukios-1.0.0-beta.1-vm-qemu.zip` and run `run-qemu.sh` or `run-qemu.cmd`. Install QEMU separately. Launchers prefer host acceleration and retry with TCG when needed; Apple Silicon uses x86 TCG. The launcher selects the i440FX machine with PIIX3 IDE, a Pentium III CPU, standard VGA (VESA), ICH AC97 and an E1000 (82540EM) on user-mode NAT.
+- **VirtualBox:** install VirtualBox 7.1 or later, then extract `ciukios-1.0.0-beta.1-vm-virtualbox.zip` and run `create-vm.sh` or `create-vm.cmd`, then start the created CiukiOS VM in VirtualBox Manager. The script selects BIOS, PIIX3 with the I/O APIC off, IDE PIIX4 with the VDI and an empty optical drive, VMSVGA with 32 MB and 3D acceleration, ICH AC97 with the STAC9700 codec, Intel PRO/1000 MT Desktop (82540EM) on NAT, PS/2 input and COM1 to `serial.log`.
+- **VMware:** extract `ciukios-1.0.0-beta.1-vm-vmware.zip` and open `ciukios.vmx` in VMware, then power on the VM. It selects virtual hardware 10 with the 440BX layout, BIOS, an IDE VMDK with a disconnected optical drive, ES1371 sound, E1000 NAT, VMware SVGA with 32 MB and 3D, PS/2 input and COM1 to `serial.log`.
+- **OVA:** `ciukios-1.0.0-beta.1-vm-appliance.ova` is an alternative import route with generic hardware (one CPU, 512 MiB, PIIX4 IDE disk and CD, E1000, sound card, display). VirtualBox's File > Import Appliance creates it with VBoxVGA (4 MB), the Intel PRO/1000 MT Server (82545EM), AC97 with audio output off, and no optical drive or serial port: before starting it, select VMSVGA with 32 MB and 3D acceleration, the Intel PRO/1000 MT Desktop (82540EM) and Enable Audio Output, or use the VirtualBox ZIP instead. In VMware, the OVA cannot set the display memory, 3D, layout, serial file or boot order that `ciukios.vmx` sets.
 
 Conversion and integrity tests do not establish Windows/macOS launcher or VirtualBox/VMware runtime qualification. Consult the evidence attached to the published release.
 
