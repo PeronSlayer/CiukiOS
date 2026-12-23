@@ -168,7 +168,9 @@ class RunnerTests(unittest.TestCase):
     def test_ntfs_backend_statistics_survive_guest_failure_and_verifier_errors(self):
         self.case['fixtures']=[{'generator':'mkntfs','kind':'dirty','seed':1}]
         path=self.root/'ntfs.img';path.write_bytes(b'unchanged read-only fixture')
-        fixture={'generator':'mkntfs','kind':'dirty','oracle':{},'path':str(path),'sha256':runner.sha(path)}
+        # A dirty volume mounts read-only (fx-bc-ntfsw): its oracle names the RO reason.
+        fixture={'generator':'mkntfs','kind':'dirty','oracle':{'ro_reason':'ntfs_dirty','mount_reason':3},
+                 'path':str(path),'sha256':runner.sha(path)}
         manifest={'sha256':'fixture','declared':self.case['fixtures'],'manifest':[fixture]}
         zero={k:0 for k in ('rd_bytes','rd_operations','wr_bytes','wr_operations','flush_operations')}
         changed={**zero,'wr_bytes':512,'wr_operations':1,'flush_operations':1}
