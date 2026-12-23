@@ -733,3 +733,78 @@ Under that pair `test_round5_user` took 521 s and the lifecycle group 317 s,
 the same as run alone. Keep the lane limits: at most two runner processes at once, each under the
 memory cap of the workstation scope, `nice -n 19`, 15 minutes per command (kill
 a stuck group and report it as a finding, do not retry it silently).
+
+## Host-test prerequisite and the one-sweep rule (fx-hostprereq, 2026-12-23)
+
+`scripts/test/run.py` needs host evidence before it boots a suite with
+`"host_tests": true`, `all`, `f2-all` or a name starting `f1-` to `f6-`. Until
+this amendment it always ran `python3 -m unittest discover -s tests/host -v`
+itself, serially, with a 2400 s timeout and the `res.LOG_CAP` output bound, and
+refused the suite if discovery failed, timed out or overflowed. That bound was
+set when 530 tests took about 15 minutes (2026-10-14). On 2026-12-23 single
+modules of the same discovery take 450 s (user32), 670 s (Control Panel
+accounts) and 840 s (kernel_loader), so discovery cannot finish in 2400 s even
+on an idle host: in chain 20 fx-cfgloss was refused after exactly 2400 s, and
+f6-net, f5-titles, fx-batchpause, fx-dosclose and fx-cfgloss, all required
+release gates, had not passed in chains 18 to 20. The release flow already
+has the evidence: the required gate `host-sweep` (`nice -n 19 make test-host`,
+bound to `source_commit`) runs this discovery and more.
+
+**One-sweep rule.** The final tree's host sweep is run once, on a clean
+checkout, and recorded; every host_tests suite of that commit then uses the
+record instead of running discovery again:
+
+1. `nice -n 19 make test-host` on the clean checkout of the release commit,
+   with HEAD saved before it and the tree checked clean and HEAD unchanged
+   before and after it (a record is the recorder's claim; nothing re-checks the
+   sweep later);
+2. `python3 scripts/release_gates.py record --gate host-sweep --result PASS
+   --by lead --source-commit "$H" --disk-sha256 ... --iso-sha256 ...
+   --output <sweep log>` (only `source_commit` binds this gate);
+3. the QEMU suites, from the same clean checkout.
+
+**When the runner uses a record** (`run.host_sweep_evidence`, which calls
+`release_gates.host_sweep_record`). All of these must hold, otherwise the
+runner runs discovery exactly as before (same command, timeout, log cap and
+refusal texts; a timeout refusal adds one line naming the one-sweep order):
+
+- the checkout is clean: `git status --porcelain --untracked-files=normal`
+  prints nothing, so there is no tracked change against HEAD and no untracked
+  file that git does not ignore (`.gitignore`, `.git/info/exclude` and the
+  global excludes file; ignored build outputs under `build/` are allowed). The
+  run root must be the top of its own checkout, and no tracked file may be
+  marked assume-unchanged or skip-worktree (`git ls-files -v`), since git
+  status cannot show an edit to such a file (review rv-hostprereq Low 2).
+  This is the definition `scripts/push_release.py` `clean_tree` uses, and the
+  runner's `git_identity` now passes the same explicit mode, because a
+  `status.showUntrackedFiles=no` setting otherwise hides untracked files even in
+  porcelain output ([git-status](https://git-scm.com/docs/git-status):
+  `--untracked-files`, `--porcelain`; [gitignore](https://git-scm.com/docs/gitignore));
+- HEAD is a full 40-digit commit;
+- `config/release-gates.json` has a `host-sweep` gate of kind `host suite`;
+- no record under `build/release-evidence` is invalid (an invalid record could
+  be a newer verdict, and it blocks `release_gates.py report` anyway);
+- the record that `report()` would select for this commit is PASS:
+  `latest_record` takes the newest valid record of the current host-sweep
+  definition (`definition_sha256`) and this `source_commit`, so a later FAIL,
+  INCOMPLETE or NOT RUN withdraws an earlier PASS, and a record of another
+  commit or of an edited gate definition never counts. `report()` and the
+  runner share `load_records` and `latest_record`; the validation is not
+  duplicated.
+
+The suite's results then carry `host_probe` = `{"outcome": "pass", "source":
+"host-sweep record", "record": <path>, "record_sha256": <SHA-256 of the
+validated record.json bytes>, "source_commit", "recorded_at",
+"definition_sha256"}` instead of the discovery output, and the runner prints
+one `HOST:` line naming the record (or why none was usable). A discovery
+timeout refusal now ends with one line naming this alternative. The pending
+cases' `host_tests` rule (above, fx-secusers2) is unchanged: `report()` still
+counts a pending case only through the host-sweep record of the report's
+commit.
+
+Python's `subprocess.run` kills the child and raises `TimeoutExpired` when the
+timeout expires ([subprocess](https://docs.python.org/3/library/subprocess.html#subprocess.run));
+the runner owns that child through `runner_lifetime.run` as before.
+Host coverage: `tests/host/test_runner.py` (`RunnerTests.test_host_*`,
+`HostSweepCleanCheckoutTests`) and `tests/host/test_release_gates.py`
+(`GateTests.test_host_sweep_record_*`).

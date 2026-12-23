@@ -277,6 +277,38 @@ records a verdict and one line per item in its suite directory under
 blocks the image. Rules and predicates:
 [test architecture](design/test-architecture.md#acceptance-cases-amendment-fx-accept-2026-10-27).
 
+### Release gate chain order
+
+Suites with `"host_tests": true` (and `all`, `f2-all`, `f1-*` to `f6-*`) need
+host evidence before their first boot. Run the host sweep once and record it
+before the QEMU suites, all from the same clean checkout of the release commit
+(no tracked change, no untracked file that git does not ignore):
+
+```bash
+H=$(git rev-parse HEAD)
+test -z "$(git status --porcelain --untracked-files=normal)" || exit 1   # clean before
+nice -n 19 make test-host > "$SWEEP_LOG" 2>&1; echo "exit $?"   # once for the commit
+test -z "$(git status --porcelain --untracked-files=normal)" && [ "$(git rev-parse HEAD)" = "$H" ] || exit 1
+# after exit 0 and a review of the log:
+python3 scripts/release_gates.py record --gate host-sweep --result PASS --by lead \
+  --disk-sha256 "$DISK_SHA" --iso-sha256 "$ISO_SHA" \
+  --source-commit "$H" --output "$SWEEP_LOG"
+python3 scripts/test/run.py f6-net          # then the QEMU suites, one at a time
+```
+
+Keep `$SWEEP_LOG` outside the working tree (or under an ignored path), or the
+tree is no longer clean.
+
+The runner then names that record as its host evidence (`HOST: host-sweep
+record ...`) and does not run `unittest discover` again. Without a usable
+record (dirty tree, another commit, a changed `host-sweep` definition, a later
+FAIL/INCOMPLETE/NOT RUN record, an invalid record) it runs discovery as before,
+bounded to 2400 s, which the current host tests exceed; its timeout refusal
+adds one line naming this order. A record is a claim of the recorder: the
+commands above check that the tree was clean and HEAD unchanged across the
+sweep before recording it. Rules:
+[test architecture](design/test-architecture.md#host-test-prerequisite-and-the-one-sweep-rule-fx-hostprereq-2026-12-23).
+
 ## SSH access for testing
 
 Trial images carry the SSH service (`/System/Services/sshd`, Dropbear 2026.94

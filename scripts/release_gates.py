@@ -320,27 +320,78 @@ def record_run(root, gate, hashes, recorded_by, *, result=None, note="", output=
     return target / "record.json"
 
 
-def report(root, data, hashes, reader=None):
-    identity(**hashes)
-    gates = inventory(data)
+def load_records(root):
+    """Every evidence record as (date, path, record), and one error line per invalid record."""
     records, errors = [], []
     for path in sorted((root / RECORDS).glob("*/record.json")):
         try:
             record = read_json(path)
             date = validate_record(record)
             records.append((date, path, record))
-        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
             errors.append(f"invalid evidence {path}: {error}")
+    return records, errors
+
+
+def latest_record(root, gate, records, hashes, reader=None):
+    """The newest valid record of this gate definition and identity, or None.
+
+    hashes needs only the gate's bindings (a host suite binds source_commit).
+    """
+    expected = definition(root, gate, reader)
+    matching = [(date, path, r) for date, path, r in records if r["gate_id"] == gate["id"] and
+                r["definition_sha256"] == expected and
+                all(r["hashes"][key] == hashes[key] for key in gate["bindings"])]
+    # A later FAIL/INCOMPLETE invalidates an earlier PASS for this identity.
+    return max(matching, key=lambda item: (item[0], str(item[1]))) if matching else None
+
+
+def host_sweep_record(root, source_commit):
+    """fx-hostprereq: the host-sweep record that stands for the host tests of source_commit.
+
+    Returns (evidence, None) when report() would show the host-sweep gate PASS
+    for this source commit: the record report() selects (latest_record: the
+    newest valid record of the current host-sweep definition and this commit)
+    is PASS, and no record under RECORDS is invalid (an invalid record could
+    be a newer verdict, and it blocks the report anyway). Otherwise returns
+    (None, reason). evidence names the record file, the SHA-256 of the bytes
+    that were validated, the commit, the recorded time and the definition.
+    Nothing is executed; the caller checks that the checkout is HEAD, clean.
+    """
+    try:
+        require(isinstance(source_commit, str) and re.fullmatch("[0-9a-f]{40}", source_commit),
+                "invalid source commit")
+        gate = next((g for g in inventory(read_json(root / INVENTORY)) if g["id"] == HOST_SWEEP), None)
+        require(gate is not None and gate["kind"] == "host suite", "no host-sweep host suite in " + INVENTORY)
+        records, errors = load_records(root)
+        if errors:
+            return None, f"{len(errors)} invalid evidence record(s): {errors[0]}"
+        chosen = latest_record(root, gate, records, {"source_commit": source_commit})
+        if chosen is None:
+            stale = any(r["gate_id"] == HOST_SWEEP for _, _, r in records)
+            return None, ("no host-sweep record of this commit and gate definition" if stale else
+                          "no host-sweep record")
+        _, path, record = chosen
+        if record["result"] != "PASS":
+            return None, f"the newest host-sweep record of this commit is {record['result']}: {path}"
+        require(path.stat().st_size <= 64 * 1024 * 1024, f"JSON exceeds 64 MiB: {path}")
+        data = path.read_bytes()
+        require(json.loads(data) == record, "host-sweep record changed while it was read")
+        return {"path": str(path), "sha256": hashlib.sha256(data).hexdigest(),
+                "source_commit": record["hashes"]["source_commit"], "recorded_at": record["recorded_at"],
+                "definition_sha256": record["definition_sha256"]}, None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
+        return None, "host-sweep evidence unavailable: " + str(error)
+
+
+def report(root, data, hashes, reader=None):
+    identity(**hashes)
+    gates = inventory(data)
+    records, errors = load_records(root)
     by_id = {g["id"]: g for g in gates}
 
     def latest(gate):
-        """The newest valid record of this gate definition and identity, or None."""
-        expected = definition(root, gate, reader)
-        matching = [(date, path, r) for date, path, r in records if r["gate_id"] == gate["id"] and
-                    r["definition_sha256"] == expected and
-                    all(r["hashes"][key] == hashes[key] for key in gate["bindings"])]
-        # A later FAIL/INCOMPLETE invalidates an earlier PASS for this identity.
-        return max(matching, key=lambda item: (item[0], str(item[1]))) if matching else None
+        return latest_record(root, gate, records, hashes, reader)
 
     def absent(gate_id):
         if any(r["gate_id"] == gate_id for _, _, r in records):
