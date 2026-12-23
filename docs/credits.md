@@ -92,6 +92,7 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | X.Org fontsproto (font records) | 2.1.0 | MIT/X11 | `third_party/fontsproto-2.1.0/COPYING` | image |
 | X.Org libXfont (glyphs, pattern cache) | 1.4.1 | MIT/X11 | `third_party/libXfont-1.4.1/COPYING` | image |
 | X.Org xf86driproto (DRI headers) | 2.1.0 | MIT/X11 | `third_party/xf86driproto-2.1.0/COPYING` | image |
+| X.Org videoproto (Xv and XvMC headers) | 2.3.2 | MIT/X11 | `third_party/videoproto-2.3.2/Xv.h` | image |
 | libtxc_dxtn S3TC/DXTn library | 1.0 (Mesa 21.3.9 copy) | MIT | `third_party/libtxc_dxtn/texcompress_s3tc_tmp.h` | image |
 | 3dfx Glide 3 library (glide3x h5) | sezero 2f226f0f | 3dfx Glide Source Code GPL | `third_party/glide3x/NOTICE.txt` | image |
 | 3dfx Glide 2 and 3 (Voodoo, Voodoo2) | sezero 2f226f0f | 3dfx Glide Source Code GPL | `third_party/glide3x/NOTICE.txt` | image |

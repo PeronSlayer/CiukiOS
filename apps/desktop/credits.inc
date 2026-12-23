@@ -84,6 +84,7 @@ CREDIT(0, "X.Org client headers (Utah-GLX)", "2024.1 / 1.8.12", "MIT/X11 (Open G
 CREDIT(0, "X.Org fontsproto (font records)", "2.1.0", "MIT/X11")
 CREDIT(0, "X.Org libXfont (glyphs, pattern cache)", "1.4.1", "MIT/X11")
 CREDIT(0, "X.Org xf86driproto (DRI headers)", "2.1.0", "MIT/X11")
+CREDIT(0, "X.Org videoproto (Xv and XvMC headers)", "2.3.2", "MIT/X11")
 CREDIT(0, "libtxc_dxtn S3TC/DXTn library", "1.0 (Mesa 21.3.9 copy)", "MIT")
 CREDIT(0, "3dfx Glide 3 library (glide3x h5)", "sezero 2f226f0f", "3dfx Glide Source Code GPL")
 CREDIT(0, "3dfx Glide 2 and 3 (Voodoo, Voodoo2)", "sezero 2f226f0f", "3dfx Glide Source Code GPL")

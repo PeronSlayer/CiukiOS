@@ -141,6 +141,7 @@
       "third_party/fontsproto-2.1.0/",
       "third_party/libXfont-1.4.1/",
       "third_party/xf86driproto-2.1.0/",
+      "third_party/videoproto-2.3.2/",
       "docs/release-process.md",
       "third_party/games/wolf3d-shareware/UPSTREAM.json",
       "third_party/games/wolf3d-shareware/VENDOR.DOC",

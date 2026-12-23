@@ -182,6 +182,7 @@
     "fontsproto-2.1.0": {"licence": "MIT/X11 (X.Org)", "shipped": "binary", "in": ["INTEL.CKM xorg-server 1.7.7 fb/mi GC layer (font records)"], "source": "CIUKIOS.TXZ", "notices": ["third_party/fontsproto-2.1.0/COPYING"]},
     "libXfont-1.4.1": {"licence": "MIT/X11 (X.Org)", "shipped": "binary", "in": ["INTEL.CKM xorg-server 1.7.7 fb/mi GC layer (GetGlyphs, font pattern cache)"], "source": "CIUKIOS.TXZ", "notices": ["third_party/libXfont-1.4.1/COPYING"]},
     "xf86driproto-2.1.0": {"licence": "MIT/X11 (X.Org)", "shipped": "binary", "in": ["VMM.ELF xddx DRI protocol headers"], "source": "CIUKIOS.TXZ", "notices": ["third_party/xf86driproto-2.1.0/COPYING"]},
+    "videoproto-2.3.2": {"licence": "MIT/X11 (X.Org)", "shipped": "binary", "in": ["UNICHROM.CKM OpenChrome XvMC protocol headers"], "source": "CIUKIOS.TXZ", "notices": ["third_party/videoproto-2.3.2/Xv.h", "third_party/videoproto-2.3.2/Xvproto.h"]},
     "xorg-server-headers": {"licence": "MIT/X11 (xorg-server 1.7.7)", "shipped": "binary", "in": ["VMM.ELF DDX glue", "desktop"], "source": "CIUKIOS.TXZ",
                             "notices": ["third_party/xorg-server-headers/COPYING"]},
     "yamaha": {"licence": "Yamaha DS-1 microcode notice", "shipped": "binary", "in": ["VMM.ELF ymfpci"], "source": "CIUKIOS.TXZ",
