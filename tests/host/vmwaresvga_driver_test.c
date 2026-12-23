@@ -49,6 +49,9 @@ static bool readonly_marker, stale, probe_unsafe, in_probe;
 static struct fat_volume volume;
 static struct vfs fs;
 static char last_log[512];
+static char log_all[8192]; static size_t log_len; /* every line, capped */
+static unsigned log_count(const char *needle)
+{ unsigned n=0; for (const char *p=log_all;(p=strstr(p,needle));p++) n++; return n; }
 unsigned pci_count(void) { return gpu_count; }
 const struct pci_func *pci_get(unsigned i) { return i<gpu_count ? &gpu : 0; }
 const struct resource *registry_get(unsigned i) { return i<ARRAY_SIZE(resources) ? &resources[i] : 0; }
@@ -122,6 +125,8 @@ void klog(const char *fmt,...)
 {
     CHECK(!in_probe);
     va_list ap; va_start(ap,fmt); vsnprintf(last_log,sizeof(last_log),fmt,ap); va_end(ap);
+    size_t n=strlen(last_log);
+    if (log_len+n+2<sizeof(log_all)) { memcpy(log_all+log_len,last_log,n); log_len+=n; log_all[log_len++]='\n'; log_all[log_len]=0; }
 }
 int kvsnprintf(char *buf,size_t size,const char *fmt,va_list ap) { return vsnprintf(buf,size,fmt,ap); }
 struct vmsvga_io vmsvga_port_io(struct vmsvga_ports *p)
@@ -166,7 +171,17 @@ static struct {
     unsigned starts, stops, closes, sets, moves, shows, hides, windows;
     int start_error, set_error, stop_error;
     bool hw_cursor, leave_enabled, describe_refuse;
+    bool fail_record, resync; /* fx-vmsvga: ddx.c's failure record, a release that needed a second sync */
 } fd;
+/* What ddx.c records when vmware_port_fifo_release refuses a FIFO the
+ * device did not empty (PATCHES.md item 12). */
+static void fake_failure(struct vmsvga_ddx *d,const char *op,int e)
+{
+    if (!fd.fail_record || d->failure.count++) return;
+    d->failure.op=op; d->failure.error=e; d->failure.fault="fifo_not_drained";
+    d->failure.drain=(struct vmware_drain){.syncs=9001,.elapsed_us=500050,.min=1164,.max=262144,.next_cmd=18092,
+        .stop=1164,.pending_word=19,.result=e};
+}
 bool vmsvga_ddx_describe(const struct fb_device *f,uint32_t vram,struct xddx_layout *l,struct xddx_mode *m)
 {
     (void)vram;
@@ -182,7 +197,9 @@ int vmsvga_ddx_start(struct vmsvga_ddx *d,const struct xddx_pci *pci,const struc
     CHECK(pci->bar[1]==0xe0000000 && pci->bar[2]==0xe8000000 && pci->bar_bytes[2]==sizeof(fake.fifo));
     CHECK(!fake.regs[SVGA_REG_CONFIG_DONE] && ports.fifo && claims[C_VGA]>=0 && claims[C_MONO]>=0);
     d->port=(struct xddx *)&fd;
+    d->failure=(struct vmsvga_ddx_failure){0};
     if (fd.start_error) {
+        fake_failure(d,"attach",fd.start_error);
         d->reason="mode_refused";
         if (fd.start_error==-ETIMEDOUT) { d->screen=true; d->fifo=VMSVGA_DDX_FIFO_DRIVER; fake.regs[SVGA_REG_CONFIG_DONE]=1; }
         return fd.start_error;
@@ -214,7 +231,9 @@ int vmsvga_ddx_cursor_set(struct vmsvga_ddx *d,const struct accel_cursor *c)
     fake.fifo[SVGA_FIFO_MIN]=min; fake.fifo[SVGA_FIFO_MAX]=sizeof(fake.fifo);
     fake.fifo[SVGA_FIFO_NEXT_CMD]=fake.fifo[SVGA_FIFO_STOP]=min+4u*(8u+128u+4096u)%(sizeof(fake.fifo)-min);
     fake.regs[SVGA_REG_CONFIG_DONE]=fd.leave_enabled;
-    if (fd.set_error) { d->fifo=VMSVGA_DDX_FIFO_DRIVER; return fd.set_error; }
+    if (fd.resync) { d->cost.resynced++; d->resync=(struct vmware_drain){.syncs=2,.elapsed_us=61,.min=1164,.max=262144,
+        .next_cmd=1164+4u*(8u+128u+4096u),.stop=1164+4u*(8u+128u+4096u)}; }
+    if (fd.set_error) { d->fifo=VMSVGA_DDX_FIFO_DRIVER; d->cost.window_failures++; fake_failure(d,"fifo_release",fd.set_error); return fd.set_error; }
     d->fifo=VMSVGA_DDX_FIFO_PRESENTER;
     d->shape=true;
     return d->fifo_returned(d->fifo_ctx);
@@ -302,6 +321,7 @@ static void setup(bool extended)
     own=(__typeof__(own)){.reason="pending"};
     recoveries=0; for (unsigned i=0;i<CLAIMS;i++) claims[i]=-1;
     authorized=marker_owned=blocked=logged=logged_quarantine=false;
+    logged_resynced=0; log_all[0]=0; log_len=0;
     ports=(struct vmsvga_ports){0}; fifo_window=0; fifo_capacity=fifo_bytes=fifo_phys=0;
     claim_count=claim_failure=disk_failure=disk_step=commits=marker_size=probes=0;
     stale=probe_unsafe=readonly_marker=false;
@@ -473,6 +493,46 @@ static void failures(void)
     CHECK(!owner_ops.stop(owner_ops.ctx));
     puts("PASS VMware owner failures: wedged transport guarded, foreign FIFO refused, failed DDX window unsafe, marker");
 }
+/* fx-vmsvga: the serial names the operation behind an owner fault (the
+ * VMware Workstation install lost the owner with only "reason=ddx_fault
+ * windows=9 window_failures=1"), and a release that needed the legacy sync
+ * again leaves evidence, rate-limited. */
+static void fault_record(void)
+{
+    setup(false); (void)activate();
+    fd.fail_record=true; fd.set_error=-EIO;
+    struct accel_cursor c={0};
+    CHECK(owner_ops.cursor_set(owner_ops.ctx,&c)==-EIO && owner_quarantined() && !strcmp(own.reason,"ddx_fault"));
+    CHECK(!owner_ops.cpu_ready(owner_ops.ctx));
+    CHECK(!log_count("[vmwaresvga] ddx fault")); /* nothing logged inside the request */
+    record();
+    CHECK(strstr(log_all,"[accel] driver=vmwaresvga owner=ddx ready=0 quarantined=1 cpu_ready=0 reason=ddx_fault windows=0 "
+                         "window_failures=1 cursor_images=0"));
+    CHECK(strstr(log_all,"[vmwaresvga] ddx fault op=fifo_release error=-5 fault=fifo_not_drained failures=1 drain_syncs=9001 "
+                         "drain_us=500050 drain_result=-5 fifo_min=1164 fifo_max=262144 next_cmd=18092 stop=1164 pending=00000013"));
+    record(); /* once per quarantine change */
+    CHECK(log_count("[vmwaresvga] ddx fault")==1 && log_count("[accel] driver=vmwaresvga owner=ddx")==1);
+    fd.stop_error=0; fd.set_error=0; fd.fail_record=false; ddx.fifo=VMSVGA_DDX_FIFO_PRESENTER;
+    CHECK(!owner_ops.stop(owner_ops.ctx) && live_claims()==0);
+    /* the DDX refused at start: the start record names the operation */
+    setup(false); CHECK(!attempt_begin(&fs)); fd.start_error=-EIO; fd.fail_record=true;
+    CHECK(!start(&fake.fb,0) && fd.closes==1 && live_claims()==0);
+    CHECK(strstr(log_all,"[vmwaresvga] ddx start result=-5 reason=mode_refused") &&
+          strstr(log_all,"[vmwaresvga] ddx fault op=attach error=-5 fault=fifo_not_drained failures=1"));
+    /* resynced releases: the first four, then at powers of two */
+    setup(false); (void)activate();
+    fd.resync=true;
+    for (unsigned i=0;i<9;i++) { CHECK(!owner_ops.cursor_set(owner_ops.ctx,&c)); record(); }
+    CHECK(ddx.cost.resynced==9 && !owner_quarantined());
+    CHECK(log_count("[vmwaresvga] fifo release resynced=")==5);
+    CHECK(strstr(log_all,"[vmwaresvga] fifo release resynced=1 syncs=2 drain_us=61 result=0 fifo_min=1164 fifo_max=262144 "
+                         "next_cmd=18092 stop=18092 pending=00000000"));
+    CHECK(strstr(log_all,"resynced=8 ") && !strstr(log_all,"resynced=5 ") && !strstr(log_all,"resynced=9 "));
+    CHECK(!log_count("[vmwaresvga] ddx fault"));
+    fd.resync=false;
+    CHECK(!owner_ops.stop(owner_ops.ctx) && live_claims()==0);
+    puts("PASS VMware owner fault record: operation, port fault and FIFO registers on the serial, resyncs rate-limited");
+}
 static void charged_loss(void)
 {
     setup(false); const struct accel_ops *a=activate();
@@ -594,7 +654,7 @@ int main(void)
     kfam_load(&ckm_module,metas,1,NULL,0);
     CHECK(vmwaresvga_driver.render3d->status==R3D_UNQUALIFIED && vmwaresvga_driver.render3d->backend()==vmsvga3d_backend());
     CHECK(!strcmp(vmwaresvga_driver.attempt_files[1],"accel-3d-vmwaresvga-15ad-%04x.cfg"));
-    lifecycle(); preflight_record(); refusal(); failures(); charged_loss(); gallium_owner(); module_lifecycle();
+    lifecycle(); preflight_record(); refusal(); failures(); fault_record(); charged_loss(); gallium_owner(); module_lifecycle();
     CHECK(stops3d); /* every runtime stop first stops the 3D owner */
     puts("vmwaresvga registry/lifecycle: PASS (identity, claims, markers, DDX owner, transport sharing, quarantine)");
     return 0;

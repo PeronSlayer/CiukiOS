@@ -273,6 +273,28 @@ int vmware_port_palette(struct xddx *p, unsigned first, unsigned count, const ui
 { return fifo_lent ? -EBUSY_ : xddx_palette(p, first, count, rgb); }
 
 /* ---- FIFO hand-over ---- */
+/* PATCHES.md item 12. svga_reg.h (FIFO Synchronization Registers): a write to
+ * SVGA_REG_SYNC wakes the device asynchronously, "SYNC was never guaranteed
+ * to process the entire FIFO", and "Old guests will still loop on the BUSY
+ * register until the FIFO is empty"; the devkit's svga_interface.txt defines
+ * empty as SVGA_FIFO_NEXT_CMD == SVGA_FIFO_STOP. Upstream never stops its
+ * FIFO, so a sync that returns early is harmless there; the hand-over stops it
+ * (SVGA_REG_CONFIG_DONE 0 ends the device's reads), so it runs the driver's
+ * own legacy sync again until the FIFO is empty, within the xddx engine
+ * budget (and at most budget/pause syncs, as poll_supervise also bounds its
+ * polls by count). */
+#define DRAIN_PAUSE_US 50u
+static struct vmware_drain drain;         /* the last release's, kept like releases */
+static uint64_t drains_resynced, resyncs;
+static void drain_snapshot(const struct xddx *p, volatile CARD32 *fifo)
+{
+    drain.min = fifo[SVGA_FIFO_MIN]; drain.max = fifo[SVGA_FIFO_MAX];
+    drain.next_cmd = fifo[SVGA_FIFO_NEXT_CMD]; drain.stop = fifo[SVGA_FIFO_STOP];
+    drain.pending_word = 0;
+    if (drain.next_cmd != drain.stop && !(drain.stop & 3u) && drain.stop >= drain.min && drain.stop < drain.max &&
+        drain.stop < p->reg_bytes)
+        drain.pending_word = fifo[drain.stop / 4];
+}
 int vmware_port_fifo_release(struct xddx *p)
 {
     struct xddx_screen *s = active(p);
@@ -281,15 +303,29 @@ int vmware_port_fifo_release(struct xddx *p)
     if (p->fault) return outcome(p);
     VMWAREPtr v = VMWAREPTR(s->scrn);
     if (!ciuki_vmware_fifo_mapped(s->scrn)) return -EIO_;
-    xddx_wait_begin();
-    /* VMWARERestore's FIFO steps: drain... */
-    vmwareWaitForFB(v);
-    if (p->fault) return outcome(p); /* not drained: the FIFO stays the driver's */
     volatile CARD32 *fifo = v->vmwareFIFO;
-    if (fifo[SVGA_FIFO_NEXT_CMD] != fifo[SVGA_FIFO_STOP]) {
-        p->fault = "fifo_not_drained";
-        return -EIO_;
+    uint64_t start = p->sv->now_us(p->sv->ctx), elapsed = 0;
+    drain = (struct vmware_drain){0};
+    /* VMWARERestore's FIFO steps: drain... */
+    for (;;) {
+        xddx_wait_begin();
+        vmwareWaitForFB(v);
+        drain.syncs++;
+        elapsed = p->sv->now_us(p->sv->ctx) - start;
+        if (p->fault) break; /* BUSY never read 0: engine_timeout */
+        if (fifo[SVGA_FIFO_NEXT_CMD] == fifo[SVGA_FIFO_STOP]) break;
+        /* the budget, or as many pauses as fit in it should the clock stand still */
+        if (elapsed > XDDX_ENGINE_BUDGET_US || drain.syncs > XDDX_ENGINE_BUDGET_US / DRAIN_PAUSE_US) {
+            p->fault = "fifo_not_drained";
+            break;
+        }
+        xddx_usleep(DRAIN_PAUSE_US);
     }
+    drain.elapsed_us = elapsed > 0xffffffffu ? 0xffffffffu : (uint32_t)elapsed;
+    drain_snapshot(p, fifo);
+    if (drain.syncs > 1) { drains_resynced++; resyncs += drain.syncs - 1; }
+    drain.result = outcome(p);
+    if (p->fault) return outcome(p); /* not drained: the FIFO stays the driver's */
     /* ...then VMWAREStopFIFO. */
     ciuki_vmware_stop_fifo(s->scrn);
     fifo_lent = true;
@@ -320,6 +356,9 @@ void vmware_port_info(const struct xddx *p, struct vmware_info *out)
     out->scanout_kept = keep;
     out->fifo_releases = releases;
     out->fifo_reclaims = reclaims;
+    out->drain = drain;
+    out->drains_resynced = drains_resynced;
+    out->resyncs = resyncs;
     if (!p) return;
     out->state = p->state;
     out->chipset = p->pci.device;
