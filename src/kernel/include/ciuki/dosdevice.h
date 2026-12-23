@@ -10,7 +10,9 @@
  *     \\.\CON. RtlDosPathNameToNtPathName_U passes \\.\X to \??\X, the
  *     device object itself, so \\.\NUL, \\.\PRN, \\.\COM9... open the
  *     device when the rest is exactly a device name (no extension, no ':');
- *     CiukiOS keeps \\?\ unsupported (w32_native_path answers 2);
+ *     fx-w32files item 3: \\?\X is passed verbatim to \??\X, so
+ *     \\?\CONIN$, \\?\NUL... name the same devices (any other \\?\ name is
+ *     a file system path, w32_native_path);
  *   - otherwise the last component (after the drive of C:x and C:\x), cut
  *     at its first '.' or ':', without trailing spaces, is AUX, CON, NUL,
  *     PRN, COM1-COM9, LPT1-LPT9 (not 0), CONIN$ or CONOUT$, in any case.
@@ -76,7 +78,7 @@ static inline int ciuki_dos_device_name(const char *name, struct ciuki_dos_devic
   const char *start = name;
   if (ciuki_dosdev_separator(name[0]) && ciuki_dosdev_separator(name[1])) {
     /* UNC_PATH, UNC_DOT_PATH or DEVICE_PATH (RtlDetermineDosPathNameType_U). */
-    if (name[2] != '.' || !ciuki_dosdev_separator(name[3]))
+    if ((name[2] != '.' && name[2] != '?') || !ciuki_dosdev_separator(name[3]))
       return 0;
     unsigned n = 0;
     while (name[4 + n])

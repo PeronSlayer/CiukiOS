@@ -30,7 +30,7 @@ extern BOOL W32API GetVersionExA(OSVERSIONINFOA *);
 HANDLE W32API CreateFileW(const WCHAR *p, DWORD access, DWORD share,
                           SECURITY_ATTRIBUTES *sa, DWORD creation, DWORD flags,
                           HANDLE template_file) {
-  char a[262];
+  char a[262 + 4]; /* fx-w32files item 4: room for a \\?\ prefix (k32_path) */
   if (!k32_narrow(p, a, sizeof(a), NAME_ERROR))
     return K32_INVALID;
   return CreateFileA(a, access, share, sa, creation, flags, template_file);

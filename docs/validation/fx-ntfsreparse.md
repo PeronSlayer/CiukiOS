@@ -113,11 +113,22 @@ The downloaded copies are in the worktree's ignored
 2. UNC symbolic links (`\??\UNC\server\share`) are not followed (EOPNOTSUPP),
    as before.
 3. A FILE_FLAG_OPEN_REPARSE_POINT handle is attribute-only: no
-   FSCTL_GET_REPARSE_POINT, no read of the link's data stream.
+   FSCTL_GET_REPARSE_POINT, no read of the link's data stream. Since
+   fx-w32files it may carry FILE_WRITE_ATTRIBUTES (SetFileTime on the link
+   itself); the current directory entered through a link keeps its logical
+   text (review F8, fx-w32files item 5).
 4. Win32 SetFileTime on an EFS file or a link needs a handle; the W32 open
    accepts only GENERIC_READ/GENERIC_WRITE/DELETE access, so a
    FILE_WRITE_ATTRIBUTES-only open (how Windows sets the times of an EFS file
    without its key) is not available. Call 98 SET changes those times.
+   Resolved by fx-w32files item 1 (2026-12-23): the W32 open maps the
+   generic rights and classifies the access as Windows does; an
+   attribute-only handle (0, FILE_READ_ATTRIBUTES, SYNCHRONIZE,
+   READ_CONTROL) or a FILE_WRITE_ATTRIBUTES handle on an EFS file or a link
+   opens the entry itself, and SetFileTime changes its times. Data access to
+   an EFS file stays ERROR_NOT_SUPPORTED; a read-only mount refuses
+   FILE_WRITE_ATTRIBUTES (5). Rows: `tests/host/win32/kernel32_ntfs.c`
+   `w32files_entry_handles`.
 5. Files created in an encrypted folder are not encrypted (L10); Windows
    would encrypt them with the user's EFS key.
 6. DOS reports a link loop or the 64th link as error 3 (path not found);

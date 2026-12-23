@@ -31,6 +31,7 @@ static int cwd_unc;   /* fx-scstart: the current directory is on a share */
 static DWORD network_open_error,network_auth_error,network_prompts,network_opens;
 static int network_keep_error,capture_enabled,network_drive_offline;
 static char network_path[778];
+static DWORD network_access; /* fx-w32files: the access CreateFile sent */
 static DWORD W32API network_add(HWND owner,const NETRESOURCEA *r,const char *p,const char *u,DWORD f)
 {
   CHECK(!owner&&!p&&!u&&f==CONNECT_INTERACTIVE);
@@ -205,6 +206,7 @@ int32_t w32_ciuki_call(void *record, uint32_t bytes) {
     CHECK(a->share==1);a->error=injected_error;break;
   case W32_F_OPEN:
     network_opens++;snprintf(network_path,sizeof(network_path),"%s",(char *)(uintptr_t)a->path);
+    network_access=a->access;
     if(network_open_error){a->error=network_open_error;break;}
     a->result = opened++ ? 8 : 4;
     break;
@@ -743,6 +745,52 @@ static void device_facade(void) {
   console_active=0;
   CHECK(CreateFileA("CONOUT$",0x40000000u,3,0,3,0,0)!=(HANDLE)(intptr_t)-1&&network_opens==1&&!strcmp(network_path,"CONOUT$"));
   puts("PASS file wrappers fx-cfgloss round 2 printer capture names, GetFileType, CopyFile/MoveFile/GetFullPathName on devices, console names");
+  /* fx-w32files item 3: CON, CONIN$ and CONOUT$ in any case, with \\.\ or
+   * \\?\ (\??\CONIN$ is \Device\ConDrv\CurrentIn), CON by the file rights the
+   * access maps to (Wine 10.0 server/console.c console_device_open_file:
+   * FILE_WRITE_DATA the output; GENERIC_ALL reads and writes: not found, as
+   * GENERIC_READ|GENERIC_WRITE); creation 0 is ERROR_INVALID_PARAMETER and
+   * CREATE_NEW opens (Wine kernel32/tests/console.c cf_table). */
+  HANDLE in=(HANDLE)(uintptr_t)0x7fffeff3u,out=(HANDLE)(uintptr_t)0x7fffeff7u,bad=(HANDLE)(intptr_t)-1;
+  console_active=1;network_opens=0;
+  CHECK(CreateFileA("\\\\.\\CONIN$",0x80000000u,3,0,3,0,0)==in);
+  CHECK(CreateFileA("\\\\.\\conout$",0xc0000000u,3,0,3,0,0)==out);
+  CHECK(CreateFileA("\\\\?\\CONIN$",0x80000000u,3,0,3,0,0)==in);
+  CHECK(CreateFileA("\\\\?\\cOnOuT$",0x40000000u,3,0,3,0,0)==out);
+  CHECK(CreateFileA("\\\\?\\CON",0x80000000u,3,0,3,0,0)==in);
+  CHECK(CreateFileA("\\\\?\\con",0x40000000u,3,0,3,0,0)==out);
+  CHECK(CreateFileA("CON",0x10000000u,3,0,3,0,0)==bad&&GetLastError()==2);
+  CHECK(CreateFileA("CON",0x00000003u,3,0,3,0,0)==bad&&GetLastError()==2);
+  CHECK(CreateFileA("CON",0x00000002u,3,0,3,0,0)==out);
+  CHECK(CreateFileA("CON",0x00000004u,3,0,3,0,0)==in);
+  CHECK(CreateFileA("CON",0,3,0,3,0,0)==in);
+  CHECK(CreateFileA("CONIN$",0x80000000u,3,0,0,0,0)==bad&&GetLastError()==87);
+  CHECK(CreateFileA("CONOUT$",0xc0000000u,3,0,1,0,0)==out);
+  static const WCHAR wide_conin[]={'\\','\\','?','\\','C','O','N','I','N','$',0};
+  CHECK(CreateFileW(wide_conin,0x80000000u,3,0,3,0,0)==in);
+  CHECK(!network_opens);
+  console_active=0;
+  /* fx-w32files item 1: CreateFile asks SYNCHRONIZE | FILE_READ_ATTRIBUTES
+   * besides the caller's access (Wine 10.0 kernelbase CreateFileW). */
+  CHECK(CreateFileA("C:\\dir\\a.txt",0x80000000u,3,0,3,0,0)!=bad&&network_access==0x80100080u);
+  CHECK(CreateFileA("C:\\dir\\a.txt",0,3,0,3,0,0)!=bad&&network_access==0x00100080u);
+  CHECK(CreateFileA("C:\\dir\\a.txt",0x100u,3,0,3,0,0)!=bad&&network_access==0x00100180u);
+  /* fx-w32files item 4: the \\?\ prefix does not count against the name
+   * limit (the kernel keeps its own); without it 259 characters stay the
+   * most. */
+  char longname[300]="\\\\?\\C:\\";
+  size_t at=strlen(longname);
+  while(at<262)longname[at++]='a';
+  longname[at]=0;
+  network_opens=0;
+  CHECK(CreateFileA(longname,0x80000000u,3,0,3,0,0)!=bad&&network_opens==1&&!strcmp(network_path,longname));
+  char plain[300];
+  snprintf(plain,sizeof(plain),"%saaaa",longname+4);   /* the same 262 characters without the prefix */
+  CHECK(strlen(plain)==262&&CreateFileA(plain,0x80000000u,3,0,3,0,0)==bad&&GetLastError()==206&&network_opens==1);
+  WCHAR wide_long[300];
+  for(size_t i=0;i<=at;i++)wide_long[i]=(WCHAR)(uint8_t)longname[i];
+  CHECK(CreateFileW(wide_long,0x80000000u,3,0,3,0,0)!=bad&&network_opens==2);
+  puts("PASS file wrappers fx-w32files items 1, 3 and 4: console names with \\\\.\\ and \\\\?\\ in any case, CON by mapped rights, SYNCHRONIZE|FILE_READ_ATTRIBUTES added, \\\\?\\ prefix outside the name limit");
 }
 /* fx-gtatexconv round 2: GTA III's CdStream read (re3 CdStream.cpp, read
  * for behaviour only): ReadFile(h, buffer, sectors * 2048, NULL, &ov) with

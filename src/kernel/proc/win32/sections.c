@@ -898,7 +898,13 @@ uint32_t w32_section_call(struct proc_thread *t, struct ciuki_w32_section_args *
             return 0;
         }
         uint32_t mode = file->u.file.description->flags & O_ACCMODE;
-        if (mode == O_WRONLY || (shared_write && mode != O_RDWR) ||
+        /* fx-w32files item 1: the handle's own rights too (Wine 10.0
+         * ntdll/unix/sync.c NtCreateSection: FILE_READ_DATA, plus
+         * FILE_WRITE_DATA for PAGE_READWRITE; server/mapping.c get_file_obj
+         * checks them on the handle): an attribute-only handle maps nothing. */
+        uint32_t need = W32_FILE_READ_DATA | (shared_write ? W32_FILE_WRITE_DATA : 0u);
+        if ((file->u.file.access & need) != need ||
+            mode == O_WRONLY || (shared_write && mode != O_RDWR) ||
             section_authorize(file->u.file.description, shared_write)) {
             a->error = 5;
             return 0;

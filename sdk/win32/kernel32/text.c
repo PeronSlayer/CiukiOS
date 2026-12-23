@@ -542,8 +542,12 @@ int k32_path(const char *src, char out[778]) {
     return 0;
   }
   DWORD at = 0, n = 0;
+  /* fx-w32files item 4: the \\?\ prefix is not part of the name it
+   * passes to the file system (Microsoft Learn "Naming Files, Paths, and
+   * Namespaces"); the kernel's own limit applies to what follows. */
+  DWORD limit = src[0] == '\\' && src[1] == '\\' && src[2] == '?' && src[3] == '\\' ? 263 : 259;
   for (; src[n]; n++) {
-    if (n >= 259) {
+    if (n >= limit || at > 778 - 4) {
       SetLastError(206);
       return 0;
     }

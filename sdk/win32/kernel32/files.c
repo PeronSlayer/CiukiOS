@@ -226,7 +226,22 @@ HANDLE W32API CreateFileA(const char *name, DWORD access, DWORD share,
  * fails ERROR_FILE_NOT_FOUND with both. GetFileAttributes of the name lets
  * the kernel's device classification check its folder (ERROR_PATH_NOT_FOUND,
  * Wine 10.0 RtlDosPathNameToNtPathName_U). Without a console the kernel
- * answers ERROR_INVALID_HANDLE and creates nothing. */
+ * answers ERROR_INVALID_HANDLE and creates nothing.
+ * fx-w32files item 3: CON decides by the file rights the access maps to
+ * (Wine 10.0 server/console.c console_device_open_file: the generic bits
+ * through the file mapping, FILE_WRITE_DATA the output, the output with
+ * FILE_READ_DATA refused), so GENERIC_ALL is read and write: not found, as
+ * the Microsoft table's GENERIC_READ | GENERIC_WRITE. \\.\ and \\?\ forms
+ * of the three names are the same devices (ciuki/dosdevice.h). CONOUT$
+ * opens the process's output pseudo-handle: KERNEL32 records no active
+ * screen buffer (SetConsoleActiveScreenBuffer is the console server's). */
+static DWORD console_rights(DWORD access) {
+  if (access & 0x80000000u) access |= 0x00120089u; /* GENERIC_READ: FILE_GENERIC_READ */
+  if (access & 0x40000000u) access |= 0x00120116u; /* GENERIC_WRITE: FILE_GENERIC_WRITE */
+  if (access & 0x20000000u) access |= 0x001200a0u; /* GENERIC_EXECUTE: FILE_GENERIC_EXECUTE */
+  if (access & 0x10000000u) access |= 0x001f01ffu; /* GENERIC_ALL: FILE_ALL_ACCESS */
+  return access & 0x0fffffffu;
+}
 static HANDLE console_file(const char *name, const struct ciuki_dos_device *d, DWORD access,
                            DWORD disposition) {
   if (disposition < 1 || disposition > 5) {
@@ -237,7 +252,8 @@ static HANDLE console_file(const char *name, const struct ciuki_dos_device *d, D
     return K32_INVALID;
   int output = d->kind == CIUKI_DOSDEV_CONOUT;
   if (d->kind == CIUKI_DOSDEV_CON) {
-    int read = (access & 0x80000001u) != 0, write = (access & 0x40000006u) != 0;
+    DWORD rights = console_rights(access);
+    int read = (rights & 1u) != 0, write = (rights & 2u) != 0;
     if (read && write) {
       SetLastError(2);
       return K32_INVALID;
@@ -272,9 +288,13 @@ static HANDLE create_file(const char *name, DWORD access, DWORD share, SECURITY_
   char path[778];
   if (!k32_path(name, path))
     return K32_INVALID;
+  /* fx-w32files item 1: every handle also asks SYNCHRONIZE and
+   * FILE_READ_ATTRIBUTES (Wine 10.0 kernelbase CreateFileW: "NtCreateFile(
+   * &ret, access | SYNCHRONIZE | FILE_READ_ATTRIBUTES, ..."); the kernel
+   * maps and classifies the rest. */
   struct ciuki_w32_file_args a = {.action = W32_F_OPEN,
                                   .path = K32_PTR(path),
-                                  .access = access,
+                                  .access = access | 0x00100000u | 0x00000080u,
                                   .share = share,
                                   .disposition = disposition,
                                   .flags = (flags & ~0x10000u) |

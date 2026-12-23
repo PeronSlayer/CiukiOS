@@ -291,6 +291,15 @@ int px_open_as_locked(struct px_namespace *, struct px_node *, const char *, uin
  * will not occur; CreateFile will attempt to open the reparse point"). Any
  * other object opens as without the flag. */
 #define PX_O_ENTRY 0x40000000u
+/* fx-w32files item 1: kernel-internal px_open_as_locked flag, never an O_*
+ * bit (file_open_flags refuses it from user space; network opens never pass
+ * it to the provider): the description is granted POLICY_META without write
+ * access to the data, checked against the policy and the volume's writable
+ * state at open (Win32 FILE_WRITE_ATTRIBUTES, FILE_WRITE_EA, WRITE_DAC,
+ * WRITE_OWNER without FILE_WRITE_DATA). With PX_O_ENTRY it also opens an EFS
+ * file without its key as itself (an attribute-only handle). Its value is
+ * clear of the O_* bits and of NP_OPEN_* (network_provider.h). */
+#define PX_O_META 0x08000000u
 /* fx-ntfsreparse: call 98 CIUKI_FILE_INFO_LINK (abi.h struct ciuki_file_link). */
 int px_file_link_as_locked(struct px_namespace *, struct px_node *cwd, const char *path,
                            struct ciuki_file_link *, const struct security_subject *);
