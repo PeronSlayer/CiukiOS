@@ -72,3 +72,25 @@ has nine parts (`PARTS`), measured 2026-12-07 at 538, 563, 609, 691, 629, 703,
 test method once, every call of every sharded case once, the last range of a
 sharded test open). `scripts/test/host_kernel_tests.sh` runs the parts in
 sequence. Running the file without options still runs the whole suite.
+
+### fx-hostred (2026-12-23): ten parts
+
+On the integration tree a4446a3dd every entry of the nine parts was run alone, one entry per process, under
+`nice -n 19` and `timeout -k 30 900` with the suite's default sanitizer (`-fsanitize=undefined`, no
+`CIUKI_DISPLAY_ASAN`). All 59 entries exited 0. The parts took 524, 591, 655, 751, 659, 694, 674, 616 and 616 s
+(5780 s in all). Part 4 is the 744 s an idle-priority sweep reported; under load it nears the 900 s bound.
+
+Entries of 100 s and more (seconds): img30 call 1 566, call 0 217, call 2 524, calls 3- 21; `test_fullsize` call 0
+207, call 1 333, call 2 560, calls 3-9 236, calls 10- 294; img34 calls 0-1 231, call 2 326, calls 3- 218;
+`test_background_qualification` 523, `test_t23_img26_admission` 425, `test_precision_not_gated` 269,
+`test_t23_img29_stream_windows` 245, `test_sampled_shaders` 132, `test_optional_formats` 112. The other 41 entries
+take 0-58 s each.
+
+Every test builds and runs its own binary (`build_run` compiles before each run), so an entry does not depend on
+another part's outputs. The entries were repacked by these times into ten parts of 591, 581, 582, 580, 557, 578, 595,
+570, 561 and 585 s (sums of the entries' times). One heavy entry per part, with the remaining time filled by the small
+ones. The single calls remain the floor: img30 call 1 (566 s) and `test_fullsize` call 2 (560 s) each run in one
+`fullsize3d` call and cannot be sharded further by `SAVAGE3D_SHARD`. `--check-parts` passes (every test once, every call
+of every sharded case once). `scripts/test/host_kernel_tests.sh` loops over `--list-parts`, so it runs the tenth part
+without a change. The two largest repacked parts were then run as parts, under the same conditions: part 7 took
+573 s and part 10 took 596 s. Both exited 0.

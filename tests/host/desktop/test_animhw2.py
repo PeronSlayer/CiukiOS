@@ -24,15 +24,17 @@ def frozen_parent(folder):
     """All parent desktop production sources AND headers, without a checkout or patches."""
     root = Path(folder) / 'parent'
     root.mkdir(parents=True)
-    archive = subprocess.run(['git', 'archive', PARENT, 'apps/desktop'], cwd=ROOT,
+    # fx-hostred: the parent's whole apps tree, not only apps/desktop. The
+    # desktop includes and links other apps' sources and headers (libdeskui,
+    # files, logon, w32srv, control, ...); Round 1 linked the current ones
+    # because they were unchanged then. They drift: 418b7d720 (fx-isofollow)
+    # added link_target to apps/files' struct fm_vfs, and the parent's
+    # positional initializer in desktop_union.h stopped compiling. The kernel,
+    # SDK, assets and third-party trees stay shared (append-only ABI).
+    archive = subprocess.run(['git', 'archive', PARENT, 'apps'], cwd=ROOT,
                              capture_output=True, check=True).stdout
     with tarfile.open(fileobj=io.BytesIO(archive)) as files:
         files.extractall(root, filter='data')
-    # These dependencies were unchanged by Round 1. Keep relative includes
-    # inside parent source files working without copying unrelated trees.
-    for path in (ROOT / 'apps').iterdir():
-        if path.name != 'desktop':
-            (root / 'apps' / path.name).symlink_to(path, target_is_directory=path.is_dir())
     for name in ('src', 'sdk', 'assets', 'third_party'):
         (root / name).symlink_to(ROOT / name, target_is_directory=True)
     tests = root / 'tests/host/desktop'
@@ -204,6 +206,7 @@ class AnimationHardwareTests(unittest.TestCase):
     # motion records match); the current replay's area and refresh gates are
     # a regression check. Both read one shared run (312 motion runs).
     _comparisons = None
+    _comparisons_error = None
 
     def setUp(self):
         # The shared run happens here, not in the test body: an error while
@@ -216,8 +219,17 @@ class AnimationHardwareTests(unittest.TestCase):
     def comparisons(self):
         """Record every check, including unknown workloads and parent false negatives."""
         cls = type(self)
+        # fx-hostred: a failed shared run is the error of both tests. Without
+        # this the second test rebuilt the parent into the same folder and
+        # reported FileExistsError instead of the first test's cause.
+        if cls._comparisons_error is not None:
+            raise AssertionError('the shared run failed in an earlier test') from cls._comparisons_error
         if cls._comparisons is None:
-            cls._comparisons = self.compute_comparisons()
+            try:
+                cls._comparisons = self.compute_comparisons()
+            except Exception as error:
+                cls._comparisons_error = error
+                raise
         return cls._comparisons
 
     def compute_comparisons(self):
@@ -352,6 +364,8 @@ class AnimationHardwareTests(unittest.TestCase):
         # in the click turn, so on the diagnostic profile a 760x500 open's
         # first progress gap is 17.945 ms (limit 17.667) and an 800x680
         # open's click turn is prep_us=16729 (limit one refresh, 16667).
+        # fx-hostred's deferred prefill was held back for the beta (review:
+        # same-size retake ghost), so these stay known.
         'acc.ciukide': 'area=pass, refresh=fail',
         'browser.netsurf': 'area=pass, refresh=fail',
         'browser.local_page': 'area=pass, refresh=fail',

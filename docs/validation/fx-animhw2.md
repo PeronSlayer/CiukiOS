@@ -1534,3 +1534,63 @@ scene during playback). In the diagnostic profile (`animhw2_check`: observed fir
 area: 12.3 ms at 760x500, 16.7 ms at 800x680. Both close motions and all other 75 rows pass. Closing these rows needs a
 bounded click turn for large CPU-path opens (for example the snapshot sliced over the first playback frames), which is
 compositor work outside fx-hostfix; until then the rows stay recorded here.
+
+## fx-hostred (2026-12-23): the capped open's image copied in the playback slices (not landed)
+
+This change was measured in lane commit 945a87715 and held back for the 1.0.0-beta.1 image. Review rv-hostred found
+that the deferred copy recognises the window image by its size only (`hold_fill_active`). A program that repaints its
+window and then moves it by the same size during playback makes `hold_extend` retake the image at the new frame.
+The old `fill_frame` survives, and the copy fills the strip the window left with window pixels. Three of eight
+deskopen scenarios showed a persistent ghost there; the parent tree showed none. The smallest fix
+(`fill_defer = 0` in `desk_sprite_drop`) removed the ghost in that scenario set. Both the change and the fix stay
+for a later round with a deskopen regression case. The three rows stay in `CURRENT_KNOWN`. The section below
+records the lane's design and measurements as they were.
+
+The three refresh misses recorded above (`acc.ciukide`, `browser.netsurf`, `browser.local_page`) came from the click's
+turn of a CPU-path open whose path is capped (`animation_cap`: the image is drawn at most at about half size, and the
+commit shows the whole window). After the snapshot (`desk_sprite_take`) that turn also ran `desk_hold_prefill`, which
+copied the window's image into the held scene `next` over the whole visible frame and queued its off-screen row
+transfers. In the diagnostic profile the turn's split (`prep_split_us`, snapshot/cover) was 5399/6893 us at 760x500
+and 7616/9112 and 9116/7612 us at 800x680. Lead decision D1 (2026-12-09, `apps/desktop/client.c`, fx-uiperf round 2)
+makes the click's turn the program's own work plus at most one refresh, and stages the scene in the playback frames.
+
+Change (`apps/desktop/compositor.c`, `apps/desktop/desktop.h`, `apps/desktop/client.c`):
+
+- With a clock, `desk_hold_prefill` now records only the boxes the image shows (`hold_take_image` with `defer`, into
+  `gpu_shown`). They stay in `todo`, and nothing is queued for transfer (`fill_defer`, `fill_frame`).
+- Each slice that stages part of `todo` copies the part that is in `gpu_shown` and not in `gpu_changed` from the image
+  (`hold_stage_part`, used by `hold_stage` and `stage_region`) and composes the rest. That part's off-screen
+  transfer follows it, as for any staged part. The image is the window drawn alone at its frame (the scene there, as
+  before), and nothing writes it after `desk_sprite_take`. A dropped or retaken image (`desk_animation_reframe`) leaves
+  the part to composition.
+- A copied pixel takes a quarter of a composed pixel's budget (`hold_stage_charge`). The remaining work of an at-end
+  hold is counted the same way (`hold_todo_charge`), so the copy is spread over the remaining frames. The slices'
+  deadline bounds the time as before.
+- The staging rate learnt by the hold (`hold_learn`, at the seven places that learnt it) leaves out the copied pixels,
+  their copy time and their share of the transfer time (`hold_stage_upload`). The first build left the transfer share
+  in: a first slice of 3,900 composed and 116,000 copied pixels learnt 1.4 us per pixel, and every later slice shrank
+  to a few rows. The motion then waited at its end, and the window's halved source (`sprite_half`) completed in a
+  waiting frame that did not redraw the image. The scanout oracle then composed from the halved source while the
+  screen still showed the image drawn from the full one (134,842 pixels differ, `browser.netsurf`).
+
+Results (diagnostic profile, `DESKACCEL_ONLY=animhw2-check`, 32 bpp):
+
+| check (open) | click turn before | click turn after | first progress gap before | after |
+| --- | --- | --- | --- | --- |
+| `acc.ciukide` 760x500 | 12292 us | 5399 us | 17.945 ms (fail) | 17.195 ms |
+| `browser.netsurf` 800x680 | 16729 us (fail) | 7616 us | 17.314 ms | 17.305 ms |
+| `browser.local_page` 800x680 | 16729 us (fail) | 9116 us | 17.314 ms | 17.372 ms |
+
+The close motions are unchanged (no prefill). In the lane commit `test_current_replay_gates` passed with `CURRENT_KNOWN`
+holding only `cd.filedlg`.
+
+Not covered by the checks: opens wider than the tracked rows still miss on this profile, before and after. At
+900x700, 960x700 and 1000x740 the base's click turn is 18.9, 20.1 and 21.1 ms. With the change it is 10.3, 10.9 and
+11.5 ms, and the first progress gap is 18.0, 18.5 and 19.1 ms: a frame that stages up to its deadline beside a sprite
+whose composition is underpriced. The halved source is incomplete at the end of these motions in the base too
+(155 of 353 rows at 800x680). If it completes in a frame where the waiting image is not redrawn, the composed scene
+and the screen differ until the next redraw. This hazard was seen only with the first build's mislearnt rate.
+
+`deskaccel_test.c` (u13 replay) asserted the old mechanism after an open's click turn (`hold.upload.count` non-zero:
+the transfers queued, not done). With a deferred prefill it now asserts the property directly: nothing queued and no
+pixel written to video memory in the click's turn (`k.write_px` unchanged). Without a clock the old assertion stays.
