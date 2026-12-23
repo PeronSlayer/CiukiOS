@@ -269,6 +269,9 @@ int w32_record_validate(const void *record, uint32_t bytes, bool win32)
                 a->result||a->error?-EINVAL:0;
         if (a->action==W32_S_POWER)
             return a->handle||a->value||a->low||a->high||a->extra||a->result||a->error?-EINVAL:0;
+        if (a->action==W32_S_HANDLES)   /* fx-w32user: count only, or an array of `extra` entries */
+            return a->handle||a->value||!a->low!=!a->extra||a->extra>W32_HANDLES_MAX||
+                a->high||a->result||a->error?-EINVAL:0;
         return a->result||a->error||a->low||a->high||(a->extra&&(a->action!=W32_S_TERMINATE_THREAD||a->handle))||a->action<1||a->action>W32_S_WRITE_MEMORY?-EINVAL:0;
     }
     case W32_LOADER: {

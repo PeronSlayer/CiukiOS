@@ -1391,6 +1391,13 @@ _Static_assert(W32_S_EXIT_THREADS == 17 && W32_EXIT_THREADS_MS == 250u, "fx-exit
 _Static_assert(W32_S_ERROR_MODE == 18 && W32_ERROR_MODE_BITS == 0x8007u, "fx-peimage round 2 W32_S_ERROR_MODE");
 _Static_assert(W32_S_PROCESS_INFO == 20 && W32_S_THREAD_HIDE == 21, "XP read-only process info and thread hide actions");
 _Static_assert(W32_S_THREAD_BACKGROUND == 22, "USER background worker registration");
+_Static_assert(W32_S_HANDLES == 23 && W32_HANDLES_MAX == 262144u, "fx-w32user handle rows of NtQuerySystemInformation 16/64");
+_Static_assert(sizeof(struct ciuki_w32_handle_entry) == 20 && _Alignof(struct ciuki_w32_handle_entry) == 4 &&
+               __builtin_offsetof(struct ciuki_w32_handle_entry, pid) == 0 &&
+               __builtin_offsetof(struct ciuki_w32_handle_entry, handle) == 4 &&
+               __builtin_offsetof(struct ciuki_w32_handle_entry, type) == 8 &&
+               __builtin_offsetof(struct ciuki_w32_handle_entry, access) == 12 &&
+               __builtin_offsetof(struct ciuki_w32_handle_entry, attributes) == 16, "fx-w32user W32_S_HANDLES row");
 _Static_assert(W32_S_PROCESS_BASIC == 19, "fx-safedisc round 11 process basic information");
 _Static_assert(W32_S_YIELD == 6 && W32_S_YIELD_PROCESS == 1u, "fx-scperf round 2 PeekMessage yields within its process");
 _Static_assert(sizeof(((struct ciuki_credential *)0)->groups)/sizeof(uint32_t)==8,"security groups extent");

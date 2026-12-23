@@ -105,7 +105,7 @@ BOOL u32_dde_wire_receive(HWND target,WPARAM wp,LPARAM lp,LRESULT *result) {
     }
   }
   LPARAM packed=w.message==0x3e4 && w.sync ? (LPARAM)(w.lo|(w.hi<<16)) : PackDDElParam(w.message,w.lo,w.hi);
-  if(w.message!=0x3e1 && !packed) {
+  if(w.message!=0x3e1 && w.message!=0x3e3 && !packed) {   /* UNADVISE (0,0): every link (fx-w32user) */
     if(block)GlobalFree(block);if(slot<64)w32_fill(&dw_in[slot],0,sizeof(dw_in[slot]));return 1;
   }
   if(w.sync)*result=u32_invoke(target,w.message,wp,packed);

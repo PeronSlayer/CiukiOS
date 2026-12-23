@@ -500,7 +500,8 @@ void W32API OutputDebugStringW(const WCHAR *s) {
   SetLastError(saved);
 }
 /* Ordinal comparison of UTF-16 code units; NULL sorts first. lstrcmpiW
- * folds with the NT upcase table (Latin-1 and CP1252 letters). */
+ * folds with the NT upcase table (ntdll RtlUpcaseUnicodeChar: Windows XP's,
+ * sdk/libreg/upcase.h, since fx-w32user). */
 static int compare(const WCHAR *a, const WCHAR *b, int fold) {
   if (!a || !b)
     return !a && !b ? 0 : a ? 1 : -1;

@@ -5452,3 +5452,192 @@ classes on the base tree), `tests/host/win32/test_xp_ntdll.py`
 (`test_gtasysinfo_per_class_protect_records`), and the existing
 `test_debug_queries.py` and `test_kernel32.py` ntdll-upper checks, which now
 link `sysinfo.c`.
+
+## Amendment fx-w32user (2026-12-23): handle tables, time zone, process classes, DDE pairs and the XP upcase table
+
+This amendment follows fx-gtasysinfo. It answers that amendment's "Not
+answered yet" classes 16, 44 and 64 and supersedes its decision 7 for the
+NtQueryInformationProcess classes below; the rest of fx-gtasysinfo stands.
+
+### Sources
+
+- Wine 10.0 `dlls/ntdll/unix/system.c`: NtQuerySystemInformation
+  SystemHandleInformation (16, line 3193), SystemCurrentTimeZoneInformation
+  (44, line 3342), SystemExtendedHandleInformation (64, line 3413).
+- Wine 10.0 `dlls/ntdll/unix/process.c`: NtQueryInformationProcess
+  ProcessIoCounters (line 1189), ProcessVmCounters (1214),
+  ProcessSessionInformation (1418), ProcessWow64Information (1433),
+  ProcessPriorityClass (1489).
+- Wine 10.0 `server/handle.c` (`enum_handles`, line 833;
+  `get_system_handles`, line 867) and `server/directory.c` (`types[]`,
+  line 142, the object type indices).
+- Wine 10.0 `include/winternl.h`: RTL_TIME_ZONE_INFORMATION (line 111),
+  PROCESS_PRIOCLASS_* and PROCESS_PRIORITY_CLASS (2655–2665),
+  SYSTEM_HANDLE_ENTRY and SYSTEM_HANDLE_INFORMATION (2935–2946),
+  SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX and SYSTEM_HANDLE_INFORMATION_EX
+  (2949–2965), VM_COUNTERS_EX (3060).
+- Wine 10.0 `dlls/user32/dde_misc.c`: PackDDElParam (63),
+  UnpackDDElParam (105), FreeDDElParam (147), ReuseDDElParam (171).
+- Wine 10.0 `dlls/ntdll/locale.c`: RtlUpcaseUnicodeChar (692),
+  RtlUpcaseUnicodeString (701, STATUS_BUFFER_OVERFLOW for a short
+  destination).
+- Microsoft Learn: NtQueryInformationProcess
+  (https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntqueryinformationprocess:
+  ProcessWow64Information is a ULONG_PTR, nonzero only for a WOW64
+  process; ReturnLength is optional), PackDDElParam, UnpackDDElParam
+  ("nonzero" on success), FreeDDElParam ("only for posted DDE messages")
+  and ReuseDDElParam ("allocates or frees lParam parameters as needed")
+  (https://learn.microsoft.com/en-us/windows/win32/api/dde/), and
+  RtlUpcaseUnicodeChar
+  (https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-rtlupcaseunicodechar).
+- The XP upcase table `sdk/libreg/upcase.h` (`ciuki_reg_upcase`): 636
+  mappings; its 65,536-unit little-endian image has the MD5
+  6fa3db2468275286210751e869d36373 of the Windows XP `$UpCase` file that
+  ntfs-3g records.
+
+### Decisions
+
+1. **W32_S_HANDLES (W32 system action 23).** This is the next action after
+   W32_S_THREAD_BACKGROUND (22) on the base a4446a3dd
+   (`src/kernel/include/ciuki/w32_core.h`). It lists every handle of every
+   published Win32 process (the processes Toolhelp lists; a process whose
+   `closing` is set is skipped), in process slot order and then handle
+   order. Wine's server walks every process the same way (`enum_processes`
+   with `enum_handles`), and so does XP's handle table list. One row is
+   `struct ciuki_w32_handle_entry {pid, handle, type, access, attributes}`
+   (20 bytes): `handle` is the handle value, `(slot + 1) << 2`; `type` is
+   `enum w32_object_type`; `attributes` is OBJ_INHERIT (2) for an
+   inheritable handle. CiukiOS has no OBJ_PROTECT_CLOSE. In the record,
+   `low` is the row array and `extra` is its capacity, at most
+   W32_HANDLES_MAX (CIUKI_PROCESS_MAX × 4096); `low` 0 with `extra` 0 counts
+   only. Any other field set is -EINVAL (`records.c`). The outputs are
+   `value`, the rows written, and `result`, the handles found. The kernel
+   gathers up to 16 rows at a time with interrupts disabled and copies
+   them out after re-enabling them. A copy fault is error 998; a caller
+   whose security state is not live gets error 5. No kernel address is
+   reported.
+2. **Classes 16 and 64.** SYSTEM_HANDLE_INFORMATION is a 4-byte Count
+   followed by 16-byte SYSTEM_HANDLE_ENTRY rows: OwnerPid, ObjectType
+   (BYTE), HandleFlags (BYTE), HandleValue (USHORT), ObjectPointer,
+   AccessMask. SYSTEM_HANDLE_INFORMATION_EX is NumberOfHandles and
+   Reserved (ULONG_PTR each) followed by 28-byte rows: Object,
+   UniqueProcessId, HandleValue, GrantedAccess, CreatorBackTraceIndex,
+   ObjectTypeIndex, HandleAttributes, Reserved. As in Wine:
+   - a buffer smaller than the header plus one row returns
+     STATUS_INFO_LENGTH_MISMATCH with ReturnLength 0;
+   - a list that does not fit returns STATUS_INFO_LENGTH_MISMATCH with
+     ReturnLength = header + count × row, and nothing is written;
+   - otherwise the count and the rows are written and ReturnLength is
+     header + count × row;
+   - the object pointer is 0 (Wine's FIXME) and CreatorBackTraceIndex
+     is 0.
+
+   NTDLL reads the count first. It then reads the rows into scratch pages
+   (`pages_alloc`, never the caller's heap: fx-gtasysinfo decision 6),
+   with room for the count plus 16, and reads again (at most four times)
+   while handles opened in the meantime outgrow those rows. ObjectType
+   uses Wine's server type indices (`types[]`): Token 3, Process 5,
+   Thread 6, Event 8, Mutant 9, Semaphore 10, Timer 11, WindowStation 13,
+   File 17 (also find and change-notification handles, which are
+   directory File handles under NtOpenFile), Section 18 (also views and
+   Toolhelp snapshots, which kernel32's toolhelp maps as sections).
+   Windows numbers its types per build, so a caller resolves a type by
+   name through NtQueryObject (not exported by CiukiOS's NTDLL).
+3. **Class 44.** RTL_TIME_ZONE_INFORMATION has the 172-byte layout of
+   TIME_ZONE_INFORMATION. A buffer of at least 172 bytes is accepted, and
+   ReturnLength is 172 on every path (Wine). The record is the one
+   GetTimeZoneInformation reports: `sdk/win32/kernel32/tzinfo.inc` holds
+   the builder that moved out of `kernel32/time.c` unchanged (`tzi_fill`,
+   `tzi_utc`, `tzi_when`, `tzi_wide`). `sdk/win32/ntdll/timezone.c` feeds
+   it the same W32_S_TIME_ZONE CIUKI_TIME_GET answer and the same rule
+   evaluator (`src/kernel/lib/tzrule.c`), as Wine builds both answers from
+   `get_timezone_info`. Without the service, or with a rule that does not
+   parse, the record is UTC ("Coordinated Universal Time", bias 0). NTDLL
+   now carries the evaluator and the zone table: `ntdll-timezone.obj` has
+   11,775 bytes of code and 6,830 bytes of read-only data on i686. NTDLL's
+   copy of the evaluator has NTDLL-local names (`timezone.c`), because host
+   models link NTDLL and KERNEL32 into one program, and `divide.c` gives
+   the GNU i386 targets of the host adapter (Linux and MinGW) the libgcc
+   64-bit division helpers over `w32_divmod64`; the MSVC target keeps
+   `runtime.S`'s `_alldiv` family.
+4. **NtQueryInformationProcess classes** (superseding fx-gtasysinfo
+   decision 7 for these classes; the check order stays size, null output,
+   alignment, then the W32_S_PROCESS_BASIC handle check, and an error
+   leaves ReturnLength and the output untouched):
+
+   | Class | Size (x86) | Answer |
+   | --- | --- | --- |
+   | 2 IoCounters | 48, exact | zeros: Wine's FIXME, and CiukiOS keeps no per-process I/O counters |
+   | 3 VmCounters | 44 (VM_COUNTERS) or 48 (VM_COUNTERS_EX), exact | the resident set from call 70 × 4096 in PeakVirtualSize, VirtualSize, PeakWorkingSetSize, WorkingSetSize, PagefileUsage, PeakPagefileUsage and (48 only) PrivateUsage, as the class 5 records report it (Wine: PrivateUsage = PagefileUsage); PageFaultCount and the quota fields 0; ReturnLength is the size asked for |
+   | 18 PriorityClass | 2, exact, any alignment | Foreground FALSE (Wine does not track it); PriorityClass is PROCESS_PRIOCLASS_* of the class GetPriorityClass reports (W32_S_QUERY_PRIORITY value 2: IDLE 1, NORMAL 2, HIGH 3, REALTIME 4, BELOW_NORMAL 5, ABOVE_NORMAL 6); for a process that has ended, the class of its NT base priority (4, 8, 13, 24, 6, 10); a refusal (access denied) passes through |
+   | 24 SessionInformation | 4, exact | 0, as ProcessIdToSessionId reports (Windows 98 has a single session) |
+   | 26 Wow64Information | 4 (ULONG_PTR), exact | 0: a 32-bit system has no WOW64 process |
+
+5. **DDE lParam pairs** (`sdk/win32/user32/progman.c`; win16beta review r1
+   F7).
+   - Only WM_DDE_ACK, WM_DDE_ADVISE, WM_DDE_DATA and WM_DDE_POKE pack a
+     pair. WM_DDE_EXECUTE carries its HGLOBAL as the lParam. Every other
+     message carries two words, including TERMINATE and UNADVISE, where
+     (0,0) is valid (`dde_raw.inc`, `dde_wire.inc`). This matches Wine's
+     switch.
+   - The pairs live in one 64-entry table. Pack, Unpack, Free, Reuse and
+     the cleanup each hold the USER lock around every table access, and a
+     reader copies both values out before the lock is released, so
+     nothing is read after a free.
+   - The lParam is a handle, never an address:
+     `0x40000000 | generation << 6 | slot`, with a 24-bit generation that
+     advances each time a slot is reused. Slots are handed out in
+     rotation, so a freed lParam never names a later pair (no ABA). A
+     stale or foreign lParam fails, as Wine's GlobalLock of a freed block
+     does. The handles stay below 2 GB.
+   - Unpack zeroes the outputs it is given (both are optional) and returns
+     FALSE on failure, with last error 87. A full table makes Pack return
+     0 with last error 8.
+   - Reuse keeps the pair when both messages pack one, and otherwise frees
+     or packs as Microsoft documents.
+   - One deliberate difference from Wine: an ACK whose lParam is not
+     shaped like a pair handle is split into two words. The ACK a server
+     sends in answer to WM_DDE_INITIATE carries two atoms, unpacked
+     (MAKELPARAM), and CiukiOS's cross-process DDE wire
+     (`dde_wire.inc` `u32_dde_wire_send`) and the Win16 DDE bridge
+     (`sdk/win16/ui/dde.c`) pass every DDE message, that ACK included,
+     through UnpackDDElParam. Wine returns FALSE there (GlobalLock of a
+     non-handle).
+6. **The XP upcase table in NTDLL** (`sdk/win32/ntdll/strings.c`).
+   - RtlUpcaseUnicodeChar returns `ciuki_reg_upcase` for every UTF-16
+     unit: the XP `$UpCase` table (Wine maps every unit the same way,
+     through the uppercase table of its own l_intl.nls).
+     RtlUpcaseUnicodeString, RtlCompareUnicodeString,
+     RtlEqualUnicodeString, RtlPrefixUnicodeString, RtlHashUnicodeString,
+     RtlUpcaseUnicodeToMultiByteN and the drive-letter path of
+     RtlGetFullPathName_U all fold through it.
+   - No unit at or above U+0080 maps below U+0080, so ASCII comparisons
+     are unchanged. ß, dotless ı and long ſ stay unfolded, as in the XP
+     table.
+   - RtlUpperChar (the ANSI routine) stays ASCII.
+   - RtlUpcaseUnicodeString with a destination too short returns
+     STATUS_BUFFER_OVERFLOW (0x80000005), as Wine's locale.c does.
+   - USER32's CharUpperW/CharLowerW keep their own CP1252-plus-pair
+     tables (`user32/text.c`). XP has no lowercase counterpart of
+     `$UpCase` in the tree, and the two routines are not shared.
+   - FAT short-name mapping is not changed (U+017F to S needs an owner
+     decision).
+
+### Host evidence
+
+- `tests/host/win32/sysinfo_test.c` (`test_sysinfo.py`): classes 16, 64
+  and 44, and NtQueryInformationProcess class 3. It also runs the
+  probe-then-allocate model, which now covers 18 classes.
+- `tests/host/win32/ntdll_upper_test.c` (`test_kernel32.py`
+  ntdll-upper): classes 2, 18, 24 and 26 with every size, handle,
+  alignment and null case, and the PRIOCLASS mapping. It also checks the
+  upcase table: the full 65,536-unit loop, whose dump is checked against
+  the MD5 above, and the Compare, Equal, Prefix, Hash and overflow cases.
+- `tests/host/win32/kernel_core_test.c` (`test_kernel_core.py`):
+  W32_S_HANDLES, with rows, order, count-only, a short array, a closed
+  handle, error 998 and the record bounds.
+- `tests/host/abi_layout_test.c`: W32_S_HANDLES, W32_HANDLES_MAX and the
+  row layout.
+- `tests/host/win32/user32/user32_test.c` (`test_user32.py`): the DDE
+  pair table under 4 threads × 20,000 rounds, plus `test_apps`
+  `test_data_transfers` repeated under ASan.

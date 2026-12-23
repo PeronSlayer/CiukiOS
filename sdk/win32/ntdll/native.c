@@ -37,6 +37,36 @@ struct process_basic_information {
 };
 _Static_assert(sizeof(struct process_basic_information) == (sizeof(void *) == 4 ? 24 : 48),
                "NT process basic information layout");
+/* fx-w32user: VM_COUNTERS_EX (VM_COUNTERS is the record without
+ * PrivateUsage): 48 and 44 bytes on i386, 96 and 88 on a 64-bit host. */
+struct vm_counters {
+    uintptr_t peak_virtual, virtual_size;
+    ULONG page_faults;
+    uintptr_t peak_working_set, working_set;
+    uintptr_t quota_peak_paged, quota_paged, quota_peak_nonpaged, quota_nonpaged;
+    uintptr_t pagefile, peak_pagefile, private_usage;
+};
+_Static_assert(sizeof(struct vm_counters) == (sizeof(void *) == 4 ? 48 : 96) &&
+               __builtin_offsetof(struct vm_counters, private_usage) == (sizeof(void *) == 4 ? 44 : 88),
+               "NT VM counters layout");
+uint32_t w32_nt_resident_pages(uint32_t pid);   /* sysinfo.c: call 70 */
+/* PROCESS_PRIOCLASS_* of PROCESS_PRIORITY_CLASS.PriorityClass (Wine 10.0
+ * include/winternl.h): the Win32 class GetPriorityClass reports, or, for a
+ * process that has ended, its NT base priority (IDLE 4, BELOW_NORMAL 6,
+ * NORMAL 8, ABOVE_NORMAL 10, HIGH 13, REALTIME 24). */
+static uint8_t priority_class(ULONG win32) {
+    switch (win32) {
+    case 0x40: return 1;    /* IDLE */
+    case 0x80: return 3;    /* HIGH */
+    case 0x100: return 4;   /* REALTIME */
+    case 0x4000: return 5;  /* BELOW_NORMAL */
+    case 0x8000: return 6;  /* ABOVE_NORMAL */
+    default: return 2;      /* NORMAL */
+    }
+}
+static uint8_t priority_from_base(LONG base) {
+    return base == 4 ? 1 : base == 13 ? 3 : base == 24 ? 4 : base == 6 ? 5 : base == 10 ? 6 : 2;
+}
 /* Numeric-only compatibility record; native calls never set Win32 last error.
  * Shared with sysinfo.c (fx-gtasysinfo); the kernel keeps one record per
  * distinct site, class and status (diagnostics.c protect_note). */
@@ -112,19 +142,52 @@ NTSTATUS W32API NT_SERVICE(NtQueryInformationProcess)(void *process, ULONG kind,
     ULONG length;
     switch (kind) {
     case 0: length=sizeof(struct process_basic_information); break;
+    case 2: length=48; break; /* IO_COUNTERS: six ULONGLONGs (fx-w32user) */
+    case 3: /* VM_COUNTERS or VM_COUNTERS_EX (fx-w32user) */
+        length=bytes==sizeof(struct vm_counters)?bytes:__builtin_offsetof(struct vm_counters,private_usage);
+        break;
     case 4: length=32; break; /* KERNEL_USER_TIMES: four LARGE_INTEGERs */
-    case 7: case 30: length=sizeof(uintptr_t); break;
-    case 20: case 31: length=sizeof(ULONG); break;
+    case 7: case 26: case 30: length=sizeof(uintptr_t); break; /* 26: Wow64 (fx-w32user) */
+    case 18: length=2; break; /* PROCESS_PRIORITY_CLASS, CHAR aligned (fx-w32user) */
+    case 20: case 24: case 31: length=sizeof(ULONG); break; /* 24: SessionId (fx-w32user) */
     case 27: length=0; break; /* UNICODE_STRING followed by its string */
     default: return information_note("NtQueryInformationProcess",kind,STATUS_INVALID_INFO_CLASS);
     }
-    /* Native XP fixed records have exact sizes. On errors ReturnLength and
-     * the output stay untouched (the debug-object status is the exception). */
+    /* Native XP fixed records have exact sizes (class 3 accepts both
+     * counters records). On errors ReturnLength and the output stay
+     * untouched (the debug-object status is the exception). */
     if (kind!=27 && bytes!=length) status=STATUS_INFO_LENGTH_MISMATCH;
     else if (kind!=27 && !out) status=STATUS_ACCESS_VIOLATION;
-    else if (kind!=27 && ((uintptr_t)out&3)) status=(NTSTATUS)0x80000002;
+    else if (kind!=27 && kind!=18 && ((uintptr_t)out&3)) status=(NTSTATUS)0x80000002;
     else if ((status=process_call(process,&a))==0) {
-        if (kind==0) {
+        /* fx-w32user, Wine 10.0 dlls/ntdll/unix/process.c: IoCounters are
+         * zeros (Wine's FIXME: no per-process I/O accounting here either);
+         * VmCounters are the resident set call 70 measures, reported in
+         * every size field as the class 5 records do (Wine's PrivateUsage
+         * = PagefileUsage); PriorityClass is GetPriorityClass's class with
+         * Foreground FALSE (Wine: not supported by the server); the session
+         * is 0, as ProcessIdToSessionId reports; a 32-bit system has no
+         * WOW64 process, so the Wow64 PEB is 0. */
+        if (kind==2) {
+            static const uint64_t zero[6];
+            status=w32_nt_copy(out,zero,sizeof(zero));
+        } else if (kind==3) {
+            uintptr_t set=(uintptr_t)w32_nt_resident_pages(a.value)*4096u;
+            struct vm_counters c;
+            w32_fill(&c,0,sizeof(c));
+            c.peak_virtual=c.virtual_size=c.peak_working_set=c.working_set=set;
+            c.pagefile=c.peak_pagefile=c.private_usage=set;
+            status=w32_nt_copy(out,&c,length);
+        } else if (kind==18) {
+            LONG base=(LONG)a.result;
+            a=(struct ciuki_w32_system_args){.action=W32_S_QUERY_PRIORITY,.value=2};
+            NTSTATUS live=process_call(process,&a);
+            uint8_t value[2]={0,live==STATUS_INVALID_HANDLE?priority_from_base(base):priority_class(a.result)};
+            status=live && live!=STATUS_INVALID_HANDLE?live:w32_nt_copy(out,value,2);
+        } else if (kind==24 || kind==26) {
+            uintptr_t zero=0;
+            status=w32_nt_copy(out,&zero,length);
+        } else if (kind==0) {
             struct process_basic_information info={.exit_status=(NTSTATUS)a.extra,
                 .peb=(void *)(uintptr_t)a.high,.affinity=1,.base_priority=(LONG)a.result,
                 .pid=a.value,.parent=a.low};

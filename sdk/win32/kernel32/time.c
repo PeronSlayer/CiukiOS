@@ -232,63 +232,26 @@ void W32API GetLocalTime(SYSTEMTIME *s) {
     SetLastError(last);
   FileTimeToSystemTime(&f, s);
 }
-static void k32_wide(WCHAR *out, const char *in) {
-  unsigned i = 0;
-  for (; in && in[i] && i < 31; i++)
-    out[i] = (uint8_t)in[i];
-  out[i] = 0;
-}
-/* TIME_ZONE_INFORMATION transition: wDay is the week (5 = last), wDayOfWeek
- * the weekday, local wall time of the change (Microsoft,
- * TIME_ZONE_INFORMATION). POSIX Mm.w.d maps one to one; a time past 24:00
- * (Egypt's "M10.5.4/24") is written as 23:59:59.999, as Windows does. */
-static SYSTEMTIME k32_when(const struct tzr_when *w) {
-  SYSTEMTIME s = {0, 0, 0, 0, 0, 0, 0, 0};
-  if (w->kind != TZR_DATE_M)
-    return s;
-  int32_t sec = w->seconds;
-  s.month = w->month;
-  s.weekday = w->wday;
-  s.day = w->week;
-  if (sec < 0)
-    sec = 0;
-  if (sec >= 86400) {
-    s.hour = 23; s.minute = 59; s.second = 59; s.milliseconds = 999;
-  } else {
-    s.hour = (uint16_t)(sec / 3600);
-    s.minute = (uint16_t)(sec / 60 % 60);
-    s.second = (uint16_t)(sec % 60);
-  }
-  return s;
-}
+/* fx-w32user: the record itself is built by tzinfo.inc, which ntdll's
+ * SystemCurrentTimeZoneInformation (class 44) shares. */
+#include "tzinfo.inc"
 DWORD W32API GetTimeZoneInformation(TIME_ZONE_INFORMATION *t) {
   if (!t) {
     SetLastError(87);
     return ~0u;
   }
-  w32_fill(t, 0, sizeof(*t));
   struct ciuki_time_zone z;
   struct tzr r;
   DWORD last = GetLastError();
   if (!k32_zone(&z, CIUKI_TIME_GET) || !tzr_parse(z.rule, &r)) {
     SetLastError(last);
-    k32_wide(t->standard_name, "Coordinated Universal Time");
+    tzi_utc(t);
     return 0;
   }
   static volatile ULONG once;
   if (!__atomic_exchange_n(&once, 1, __ATOMIC_RELAXED))
     w32_diag("load", "kernel32.dll", z.zone[0] ? z.zone : z.rule);
-  int index = ciuki_tz_find(z.zone);
-  const struct ciuki_tz_zone *row = index >= 0 ? &ciuki_tz_zones[index] : 0;
-  t->bias = -z.standard_minutes;
-  k32_wide(t->standard_name, row ? row->standard : z.standard_name);
-  k32_wide(t->daylight_name, row && row->daylight[0] ? row->daylight : z.daylight_name[0] ? z.daylight_name : (row ? row->standard : z.standard_name));
-  if (!r.has_dst || !(z.flags & CIUKI_TIME_AUTO_DST))
-    return 0; /* TIME_ZONE_ID_UNKNOWN: no daylight time is applied */
-  t->daylight_bias = -(r.dst_offset - r.std_offset) / 60;
-  t->daylight_date = k32_when(&r.start);
-  t->standard_date = k32_when(&r.end);
-  return (z.flags & CIUKI_TIME_DAYLIGHT) ? 2 : 1;
+  return tzi_fill(&z, &r, t);
 }
 /* Microsoft TIME_ZONE_INFORMATION: transition wall clocks use the bias of
  * the phase BEFORE the change. Work in milliseconds so even the sum of
@@ -541,7 +504,7 @@ BOOL W32API SetTimeZoneInformation(const TIME_ZONE_INFORMATION *z) {
         z->bias + z->standard_bias != -r.std_offset / 60)
       continue;
     if (has_dst) {
-      SYSTEMTIME start = k32_when(&r.start), end = k32_when(&r.end);
+      SYSTEMTIME start = tzi_when(&r.start), end = tzi_when(&r.end);
       if (!r.has_dst || z->daylight_bias + z->bias != -r.dst_offset / 60 ||
           !k32_time_equal(&z->daylight_date, &start) || !k32_time_equal(&z->standard_date, &end))
         continue;

@@ -20,7 +20,8 @@ static UINT rm_slot(BOOL data) {
 }
 static BOOL rm_post(HWND to,HWND from,UINT message,uintptr_t lo,uintptr_t hi) {
   LPARAM packed=PackDDElParam(message,lo,hi);
-  if(!packed && message!=0x3e1)return 0;
+  /* TERMINATE and UNADVISE carry two words; (0,0) is a valid lParam (fx-w32user). */
+  if(!packed && message!=0x3e1 && message!=0x3e3)return 0;
   BOOL ok=PostMessageA(to,message,(WPARAM)from,packed);
   if(!ok)FreeDDElParam(message,packed);
   return ok;

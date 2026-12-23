@@ -28449,7 +28449,8 @@
     "sdk/win32/ntdll/sysinfo.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
-         ["9cc01986cb74356d6a9e094d6bbd78af4d6e38c3cfe6eef2e6b0fc0d7d8688f0", [9]]
+         ["9cc01986cb74356d6a9e094d6bbd78af4d6e38c3cfe6eef2e6b0fc0d7d8688f0", [9]],
+         ["818fd223362f1b25454daa1f71460cbe74374ee3adc9e807820ebd0c72d3f8c8", [594]]
        ]},
       {"action": "retain", "folders": ["COMPAT_WINDOWS"],
        "reason": "Format, bootstrap or identity spelling remains valid; physical backing may use the listed native folder ID. fx-gtasysinfo: Windows XP SP2 kernel module names reported by SystemModuleInformation; no file is opened.", "hits": [
@@ -44491,6 +44492,12 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["c1c71612c1f402e41070d24efd895584304e2b666806b475f542b6c9c46acbfb", [32]]
+       ]}
+    ],
+    "sdk/win32/ntdll/timezone.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane. fx-w32user: Wine source path in a comment.", "hits": [
+         ["b9b9d30c403fd35c107fa632c0924472802a580d0901d18cc09b1a9aa9eec7e2", [6]]
        ]}
     ],
     "sdk/win32/ntdll/wine_debug.c": [

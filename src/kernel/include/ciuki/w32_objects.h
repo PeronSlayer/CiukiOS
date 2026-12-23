@@ -548,4 +548,8 @@ static inline uint32_t w32_file_map_access(uint32_t access) {
   if (access & W32_GENERIC_ALL) access |= W32_FILE_ALL_ACCESS;
   return access & ~(W32_GENERIC_READ | W32_GENERIC_WRITE | W32_GENERIC_EXECUTE | W32_GENERIC_ALL);
 }
+/* fx-w32user review: W32_S_HANDLES visibility of TARGET's rows to CALLER
+ * (system.c): SYSTEM sees all, administrators all but SYSTEM, others their
+ * own uid in their own logon session. */
+bool w32_handles_visible(const struct process *caller, const struct process *target);
 #endif

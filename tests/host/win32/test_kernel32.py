@@ -580,10 +580,20 @@ class Kernel32Files(unittest.TestCase):
 
     def test_f5_20a_ntdll_native_registry_strings(self):
         nt='sdk/win32/ntdll/'
+        dump=ROOT/'build/host/win32/f5-20a/ntdll-upcase.bin'
+        dump.unlink(missing_ok=True)
         out=self._host('ntdll-upper',['tests/host/win32/ntdll_upper_test.c',
-            *[nt+n+'.c' for n in ('native','sysinfo','registry','strings','path','divide','seh_try','exception','ldr_exports')]],'PASS ntdll upper checks=',extra=('-pthread',))
+            *[nt+n+'.c' for n in ('native','sysinfo','timezone','registry','strings','path','divide','seh_try','exception','ldr_exports')]],'PASS ntdll upper checks=',extra=('-pthread',),
+            env={'CIUKI_UPCASE_DUMP':str(dump)})
+        # fx-w32user: RtlUpcaseUnicodeChar over all 65,536 units is XP's
+        # $UpCase table, MD5 as ntfs-3g libntfs-3g/unistr.c records it.
+        import hashlib
+        self.assertIn('PASS fx-w32user ntdll upcase:',out)
+        self.assertEqual(hashlib.md5(dump.read_bytes()).hexdigest(),'6fa3db2468275286210751e869d36373')
+        dump.unlink()
         self.assertIn('PASS ntdll upper NT registry paths access rights dispositions close routing',out)
         self.assertIn('PASS XP native parameter probes before transport',out)
+        self.assertIn('PASS fx-w32user NtQueryInformationProcess classes 2 18 24 26',out)
 
     def test_fx_safedisc_r11_process_identity(self):
         k32='sdk/win32/kernel32/'
