@@ -229,6 +229,13 @@ Required: desktop reached (KVM or TCG fallback message), shut down cleanly.
 VirtualBox and VMware imports cannot run on the lead host: record them as
 tester/owner reports.
 
+> Note 2026-12-23 (fx-vmgate): the statement above is no longer true. The
+> lead host now has VirtualBox 7.2.22 and VMware Workstation (vmrun 1.17).
+> The six CD gates (`qemu`, `virtualbox` and `vmware`, each `cd-boot` and
+> `cd-install`) are run with `scripts/vm/qualify_cd.py`; see
+> [CD gates on VirtualBox, VMware and QEMU](../release-process.md#cd-gates-on-virtualbox-vmware-and-qemu).
+> The decisions in this document are unchanged.
+
 After each pass: `rm -rf "$R"`; keep only the serial excerpts, hashes and
 outcome per profile in the release record.
 

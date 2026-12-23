@@ -1329,6 +1329,140 @@ nice -n 19 python3 -m unittest discover -s tests/host -p 'test_release_beta.py' 
 nice -n 19 python3 -m unittest discover -s tests/host -p 'test_image_*.py' -v
 ```
 
+### CD gates on VirtualBox, VMware and QEMU
+
+The six gates `qemu-cd-boot`, `qemu-cd-install`, `virtualbox-cd-boot`,
+`virtualbox-cd-install`, `vmware-cd-boot` and `vmware-cd-install` are recorded
+with `scripts/vm/qualify_cd.py` on the final Setup ISO, one run at a time,
+after the QEMU suites have finished. The tool refuses to start (exit 2) while
+any `qemu-system`, `scripts/test/run.py`, VirtualBox or VMware VM process runs,
+while the runner's common lock or any runner slot lock is held (it holds them
+all for the whole run, so no runner can start beside it), while a full build
+runs, or with less than 2 GiB `MemAvailable`. Run each command and read its
+result before the next:
+
+```bash
+D=<approved Base disk SHA-256>
+python3 scripts/vm/qualify_cd.py --hypervisor qemu --gate cd-boot \
+  --iso build/f0/ciukios-setup.iso --disk-sha256 $D --out build/vm-gates/qemu-cd-boot
+# then qemu cd-install, virtualbox cd-boot, virtualbox cd-install,
+# vmware cd-boot, vmware cd-install (--out build/vm-gates/<hypervisor>-<gate>)
+```
+
+`--out` must be new or empty. It keeps only `serial.log` (COM1, with the
+fixture passwords replaced by `<private>`), PNG screenshots, `report.json`
+and `qualify.log`. The VM lives in `build/vm-gates/.work/` and is always
+powered off and deleted (VirtualBox `unregistervm --delete` after the CD is
+detached; VMware `vmrun stop hard` and its folder; QEMU `quit` and its
+folder). The tool prints the `scripts/release_gates.py record` command with
+the hypervisor version, configuration hash, memory, media hashes, host-side
+controls and observations in `--note` and `--output` pointing at
+`qualify.log`. It never records a gate: the lead checks `report.json` and
+the screenshots, then runs the printed command. Exit status 0 is PASS, 1
+FAIL (with the last 40 serial lines and `failure.png` in the report).
+
+Configuration and host-side controls (not guest devices; each is listed in
+the note):
+
+- VirtualBox: `scripts/vm/ciukios-virtualbox.sh` creates the VM (512 MB,
+  PS/2, COM1 to `serial.log`). The tool starts it `--type headless`, types
+  with `controlvm keyboardputscancode`, takes `controlvm screenshotpng` and
+  detaches the CD with `storageattach --medium emptydrive`.
+- VMware: `scripts/vm/ciukios-vmware.py` renders the VMX (512 MB, COM1 to
+  `serial.log`). The tool appends `RemoteDisplay.vnc.enabled = "TRUE"`,
+  `.port`, `.ip = "127.0.0.1"` and `.keyMap = "us"` to its own copy (no VNC
+  password), starts it with `vmrun -T ws start <vmx> nogui`, types X keysyms
+  and takes screenshots over RFB 3.8, and after the installation sets
+  `ide1:0.startConnected = "FALSE"` in that copy.
+- QEMU: the package launcher `release_stable.qemu_launchers()[0]` runs in its
+  own folder with the blank disk `ciukios.qcow2` (4 GiB, `compat=1.1`) under
+  `systemd-run --user --scope -p MemoryMax=1500M -p MemorySwapMax=0`. The tool
+  adds `-display none -no-shutdown -serial file:serial.log -qmp unix:...`,
+  and `-cdrom <ISO> -boot d` on the Setup boot only; the installed boots use
+  the launcher's own `-boot c` and empty CD drive. Keys go through QMP
+  `input-send-event`, as the runner sends them.
+
+Input is the runner's page sequence, imported from
+`scripts/test/setup_install.py` `steps()` (default variant, the `install`,
+`firstboot` and `persisted` phases), with the runner's forbidden lines and
+the fixture account `isotester`. Every key is the same physical key on the
+three hypervisors: PS/2 set-1 make and break codes, X keysyms that VMware's
+`us` keymap (`/usr/lib/vmware/vnckeymap/us`) maps to those codes, or QEMU
+key codes.
+
+- `cd-boot` (15-minute bound): `SELECT_READY`, `N`, the kernel banner, every
+  `serial_contains` line of `tests/suites/f9-setup-real.json` and none of its
+  `serial_absent` lines (judged by the runner's `setup_cd.Parser`), the
+  `welcome.png` screenshot, a hard power off, and `qemu-img map` proving that
+  every extent of the blank VDI, VMDK or qcow2 still reads as zero (the
+  method of `setup_cd.verify_disk`).
+- `cd-install` (120-minute bound): the same Setup checks at the Welcome page,
+  every Setup page to `status=complete`, the write-behind drained
+  (`quiesce.Drain`, as the runner waits before its quit), a hard power off,
+  the CD detached, then two cold boots of the disk alone, each through the
+  typed logon to the installed desktop (uid 1000, group 544) and `shutdown /s
+  /t 0` to a guest power off. Screenshots: `welcome`, `summary`, `completion`,
+  `installed-boot1`, `installed-boot2`.
+
+Every wait has the step's timeout from `steps()` and the gate's bound; a
+timeout, a forbidden line, a second loader start in one power-on, an
+unexpected power off or a fixture password on the serial line is a FAIL. The
+Welcome text mask of `tests/suites/fixtures/setup-welcome.json` is computed
+on `welcome.png` and reported as an observation only (the gate criterion is
+the screenshot); a mismatch is flagged `REVIEW welcome.png` in the note.
+`report.json` also records the order in which the Setup lines arrived: the
+runner's oracle does not require the suite's listing order, and the real
+Setup prints them in another order.
+
+Sources:
+
+- RFB: [RFC 6143](https://www.rfc-editor.org/rfc/rfc6143) sections 7.1.1–7.1.3
+  (version 3.8, security types, SecurityResult also after None, 7.2.1), 7.3
+  (ClientInit, ServerInit), 7.5.1–7.5.4 (SetPixelFormat, SetEncodings,
+  FramebufferUpdateRequest, KeyEvent with X keysyms), 7.6 (FramebufferUpdate,
+  SetColorMapEntries, Bell, ServerCutText), 7.7.1 (Raw) and the DesktopSize
+  pseudo-encoding (-223).
+- VirtualBox 7.2: [VBoxManage controlvm](https://www.virtualbox.org/manual/topics/vboxmanage.html#vboxmanage-controlvm)
+  (`keyboardputscancode` refers to Brouwer's scancode table; `screenshotpng`;
+  `poweroff` "has the same effect ... as pulling the power cable"), and the
+  manual sources at tag v7.2.4:
+  [startvm](https://raw.githubusercontent.com/VirtualBox/virtualbox/v7.2.4/doc/manual/en_US/man_VBoxManage-startvm.xml)
+  (headless: "Starts a VM for remote display only"),
+  [unregistervm](https://raw.githubusercontent.com/VirtualBox/virtualbox/v7.2.4/doc/manual/en_US/man_VBoxManage-unregistervm.xml)
+  (`--delete` removes hard disks, saved states, settings and logs; DVD images
+  only with `--delete-all` and only inside the VM folder),
+  [storageattach](https://raw.githubusercontent.com/VirtualBox/virtualbox/v7.2.4/doc/manual/en_US/man_VBoxManage-storageattach.xml)
+  (`emptydrive`: a removable drive with no medium) and
+  [showvminfo](https://raw.githubusercontent.com/VirtualBox/virtualbox/v7.2.4/doc/manual/en_US/man_VBoxManage-showvminfo.xml)
+  (`--machinereadable`; the `VMState` values are not documented there, so the
+  tool treats anything but `poweroff`/`saved` as on and `aborted` or
+  `gurumeditation` as a crash).
+- Scancodes: A. Brouwer, [Keyboard scancodes](https://aeb.win.tue.nl/linux/kbd/scancodes-1.html),
+  section 1 (translated set 2, i.e. set-1 codes; break = make + 0x80; the e0
+  keys; Windows keys e0 5b/e0 5c, Menu e0 5d; PrtSc and Pause sequences).
+- VMware Workstation Pro 17: [Specify a Language Keyboard Map for VNC Clients](https://techdocs.broadcom.com/us/en/vmware-cis/desktop-hypervisors/workstation-pro/17-0/using-vmware-workstation-pro/configuring-and-managing-virtual-machines/configure-a-virtual-machine-as-a-vnc-server/specify-a-language-keyboard-map-for-vnc-clients.html)
+  (`RemoteDisplay.vnc.enabled`, `.port`, `.keyMap`; the US101 map by
+  default; key maps in `/usr/lib/vmware/vnckeymap`),
+  [Configure a Virtual Machine as a VNC Server](https://techdocs.broadcom.com/us/en/vmware-cis/desktop-hypervisors/workstation-pro/17-0/using-vmware-workstation-pro/configuring-and-managing-virtual-machines/configure-a-virtual-machine-as-a-vnc-server.html)
+  (the password is optional) and
+  [Syntax of vmrun Commands](https://techdocs.broadcom.com/us/en/vmware-cis/desktop-hypervisors/workstation-pro/17-0/using-vmware-workstation-pro/using-the-vmrun-command-to-control-virtual-machines/running-vmrun-commands/syntax-of-vmrun-commands.html)
+  (`start ... nogui`, `stop ... hard`, `list`; `captureScreen` needs a guest
+  login, so screenshots use RFB). `RemoteDisplay.vnc.ip` is not on those
+  pages; it is one of the `RemoteDisplay.vnc.*` keys in the installed
+  `vmware-vmx` binary, and the report records the address the listener
+  actually bound (`/proc/net/tcp`).
+- QEMU: [invocation](https://www.qemu.org/docs/master/system/invocation.html)
+  (`-boot order=/once=`, `-no-shutdown`, `-serial file:`, `-qmp`);
+  `system/vl.c` declares the `-boot` options with `.merge_lists = true`, so
+  the appended `-boot d` overrides the launcher's `-boot c` for the Setup
+  boot; [QMP reference](https://www.qemu.org/docs/master/interop/qemu-qmp-ref.html)
+  (`input-send-event`, `screendump`, `query-status`, `quit`, `SHUTDOWN`).
+- The blank-disk method was checked with qemu-img 11.1.4 on host-made VDI,
+  monolithicSparse VMDK and qcow2 files: one zero extent when blank, a data
+  extent after a 64 KiB write.
+
+Host tests (fakes only, no VM): `nice -n 19 python3 -m unittest tests.host.test_vm_qualify -v`.
+
 ## Semantic version identity
 
 [SemVer 2.0.0](https://semver.org/spec/v2.0.0.html) sections 9–11 define

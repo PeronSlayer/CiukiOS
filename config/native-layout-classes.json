@@ -1001,6 +1001,12 @@
          ["691fbd0687495041a436827e91705a95cb1df1207e15d7c0ac4400d1e0ed1e5e", [293]]
        ]}
     ],
+    "scripts/vm/qualify_cd.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-vmgate: the host CD-gate tool's one QMP request helper (scripts/test/qmp.py method name); host test infrastructure, no installed-path access.", "hits": [
+         ["ca85cbd387bde571142fe62751882df148d91aad853d8fe37d302ef1725b0e4f", [919]]
+       ]}
+    ],
     "scripts/vm/ciukios-virtualbox.sh": [
       {
         "action": "reference",
