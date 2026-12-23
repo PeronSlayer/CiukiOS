@@ -423,7 +423,7 @@ def validate_files(files):
 def validate_calibration(c):
     fields = {'image_sha256', 'profile', 'reviewer', 'single', 'host', 'join'}
     provenance = {'run_id', 'when', 'steps_identity', 'captures'}
-    require(isinstance(c, dict) and set(c) in (fields, fields | provenance, fields | {'roles'}, fields | provenance | {'roles'}), 'calibration fields')
+    require(isinstance(c, dict) and set(c) - {'svga'} in (fields, fields | provenance, fields | {'roles'}, fields | provenance | {'roles'}), 'calibration fields')
     if 'run_id' in c:
         import dos_gameplay
         dos_gameplay.validate_provenance(c)
@@ -436,6 +436,20 @@ def validate_calibration(c):
         region = screen['region']
         require(isinstance(region, list) and len(region) == 4 and all(type(v) is int and 0 <= v <= 2048 for v in region) and min(region[2:]) > 0, 'nonempty gameplay region')
         require(isinstance(screen['sha256'], str) and dos_titles.SHA.fullmatch(screen['sha256']), 'gameplay hash')
+    if 'svga' in c:
+        # Lead-reviewed SVGA checkpoints (fx-dosvesa qualification, 2026-12-23): the
+        # mode 13h region of 'single' lies on the 3D view in SVGA frames, so each
+        # VESA recipe carries its own region/hash, keyed by mode, from a reviewed run.
+        modes = {'%dx%d' % m for m in SVGA_MODES}
+        require(isinstance(c['svga'], dict) and c['svga'] and set(c['svga']) <= modes, 'SVGA checkpoint modes')
+        for key, screen in c['svga'].items():
+            width, height = (int(n) for n in key.split('x'))
+            require(isinstance(screen, dict) and set(screen) == {'region', 'sha256', 'run_id'}, 'SVGA checkpoint fields')
+            region = screen['region']
+            require(isinstance(region, list) and len(region) == 4 and all(type(v) is int and v >= 0 for v in region) and min(region[2:]) > 0
+                    and region[0] + region[2] <= width and region[1] + region[3] <= height, 'SVGA checkpoint region inside ' + key)
+            require(isinstance(screen['sha256'], str) and dos_titles.SHA.fullmatch(screen['sha256']), 'SVGA checkpoint hash')
+            require(isinstance(screen['run_id'], str) and re.fullmatch(r'[0-9a-f]{8}', screen['run_id']), 'SVGA checkpoint run')
     if 'roles' in c:
         import dos_gameplay
         require(isinstance(c['roles'], dict) and c['roles'] and set(c['roles']) <= {'host', 'join'}, 'role calibrations')
@@ -483,6 +497,15 @@ def payload(title, pin, root=ROOT):
 
 
 SVGA_MODES = ((640, 480), (800, 600), (1024, 768))
+
+
+def gameplay_checkpoint(title, spec):
+    """The reviewed region/hash for a case: per SVGA mode, else per role."""
+    mode = spec.get('video_mode')
+    if mode is not None:
+        screen = title['calibration']['svga']['%dx%d' % tuple(mode)]
+        return {'region': screen['region'], 'sha256': screen['sha256']}
+    return title['calibration'][spec['role']]
 
 
 def video_mode(spec):
@@ -613,6 +636,9 @@ def precheck(spec, root=ROOT, image_sha256=None):
     c = title['calibration']
     if c is None or c[spec['role']] is None:
         raise EvidenceNotRun('gameplay_calibration_pending: ' + title['id'] + '/' + spec['role'])
+    mode = spec.get('video_mode')
+    if mode is not None and '%dx%d' % tuple(mode) not in c.get('svga', {}):
+        raise EvidenceNotRun('gameplay_calibration_pending: %s/svga-%dx%d' % (title['id'], *mode))
     # Lead decision 2026-11-08 (owner: calibrate once, not per image): a reviewed calibration is the
     # recipe plus its checkpoint; the gameplay step compares the live frame with that checkpoint on
     # every image, so the calibration is no longer bound to the image it was recorded on. Recalibrate

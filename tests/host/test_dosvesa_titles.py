@@ -40,6 +40,24 @@ class DosVesaTitles(unittest.TestCase):
             with self.assertRaises(resources.Refusal): acceptance.validate_case(changed)
         self.assertEqual(len({c['id'] for c in suite['cases']}), 3)
 
+    def test_each_mode_uses_its_reviewed_svga_checkpoint(self):
+        title, _ = dos_games.title_for('duke3d')
+        calibration = title['calibration']
+        dos_games.validate_calibration(calibration)
+        self.assertEqual(set(calibration['svga']), {'%dx%d' % m for m in dos_games.SVGA_MODES})
+        for case, mode in zip(dos_games.svga_cases(), dos_games.SVGA_MODES):
+            screen = dos_games.gameplay_checkpoint(title, case['dos_game'])
+            self.assertEqual(screen, {k: calibration['svga']['%dx%d' % mode][k] for k in ('region', 'sha256')})
+            self.assertNotEqual(screen, calibration['single'])
+            x, y, w, h = screen['region']
+            self.assertLessEqual((x + w, y + h), mode)
+        self.assertEqual(dos_games.gameplay_checkpoint(title, {'title': 'duke3d', 'role': 'single'}), calibration['single'])
+        good = calibration['svga']['640x480']
+        for svga in ({}, {'320x200': good}, {'640x480': {**good, 'region': [32, 408, 640, 64]}},
+                     {'640x480': {**good, 'extra': 1}}, {'640x480': {**good, 'run_id': 'X'}},
+                     {'640x480': {**good, 'sha256': 'ab'}}):
+            with self.assertRaises(ValueError): dos_games.validate_calibration({**calibration, 'svga': svga})
+
     def test_only_reviewed_title_modes_are_admitted(self):
         for change in ({'title': 'quake'}, {'role': 'host'}, {'video_mode': [1920, 1080]},
                        {'video_mode': [640, True]}, {'extra': 1}):

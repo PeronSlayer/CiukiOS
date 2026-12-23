@@ -1111,7 +1111,39 @@
           "sha256": "4ee9c12c9b6517116538b74a1079caa4c2d3fae18d243e0b9355c31dc07606f6"
         },
         "host": null,
-        "join": null
+        "join": null,
+        "svga": {
+          "640x480": {
+            "region": [
+              32,
+              408,
+              416,
+              64
+            ],
+            "sha256": "dbfa5f2a024a0ec5b5f1c467b46199a5a3162f89f1e4e48953c818dd9933fb17",
+            "run_id": "350abccc"
+          },
+          "800x600": {
+            "region": [
+              40,
+              510,
+              520,
+              80
+            ],
+            "sha256": "053c89c835f7b005a99491dd24bb58343c0b7c999b9db13308681be243af7bc0",
+            "run_id": "138cc176"
+          },
+          "1024x768": {
+            "region": [
+              52,
+              652,
+              666,
+              102
+            ],
+            "sha256": "f09469bbb17a60105f1d44568806c15b8e75cb8bd03bbe22a450562220de6dc6",
+            "run_id": "add03bce"
+          }
+        }
       },
       "installed": {
         "directory": "build/downloads/dos-titles/duke3d-installed",

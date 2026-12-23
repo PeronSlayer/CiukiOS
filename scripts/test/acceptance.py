@@ -1540,11 +1540,10 @@ class Session:
                 raise EvidenceNotRun('required sustained-play gate: ' + str(error)) from error
         if 'dos_game' in self.case:
             title, _, _ = dos_games.precheck(self.case['dos_game'], self.root)
-            role = self.case['dos_game']['role']
             # The placeholder screen cannot pass without a reviewed calibration.
             for step in self.steps:
                 if step['name'] == 'gameplay':
-                    step['screen'] = {'desktop': False, **title['calibration'][role]}
+                    step['screen'] = {'desktop': False, **dos_games.gameplay_checkpoint(title, self.case['dos_game'])}
         pending = self.case.get('pending')
         if pending:
             # fx-inst-acceptance: private media of the main tree count from a worktree too.

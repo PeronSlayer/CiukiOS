@@ -282,3 +282,32 @@ write the worker keeps, monitor pass-through, read-back before INT 10h
 on the previous lease at its first check). Commands and figures:
 `build/codex/fx-dosvesa-report.md`. No QEMU, image or hardware result is
 claimed.
+
+## Lead checkpoint qualification (2026-12-23)
+
+The first runtime execution of `dos-vesa` on image `3d1e65c7` (source
+`a4446a3dd`) reached gameplay in all three modes. The game frames were
+correct: E1L1 start, full status bar, `vbe_scanout` at the requested size.
+Each case still failed at `gameplay`, because the runner compared the SVGA
+frame with the mode 13h checkpoint of `calibration.single`. That region,
+`[32, 352, 416, 46]`, covers the status bar of a 640x400 mode 13h frame. In
+the SVGA frames it lands on the 3D view.
+
+Each SVGA recipe now has its own reviewed checkpoint, stored in
+`calibration.svga` in `tests/dos-titles/games20.json` and keyed by mode.
+`dos_games.gameplay_checkpoint` picks it, and a case whose mode has no
+checkpoint is not run (`gameplay_calibration_pending: duke3d/svga-WxH`).
+Every region covers the status bar at level start: health 100, armour 0,
+pistol 48/200 with the weapon list, and ammunition 48. Those values do not
+change before the first input. The lead reviewed each captured frame:
+
+| Mode | Run | Region | SHA-256 of region |
+| --- | --- | --- | --- |
+| 640x480 | `350abccc` | `[32, 408, 416, 64]` | `dbfa5f2a024a0ec5b5f1c467b46199a5a3162f89f1e4e48953c818dd9933fb17` |
+| 800x600 | `138cc176` | `[40, 510, 520, 80]` | `053c89c835f7b005a99491dd24bb58343c0b7c999b9db13308681be243af7bc0` |
+| 1024x768 | `add03bce` | `[52, 652, 666, 102]` | `f09469bbb17a60105f1d44568806c15b8e75cb8bd03bbe22a450562220de6dc6` |
+
+The hashes use the runner's `read_ppm` and `screen_hash`. The
+`delivered-audio` and `dpmi-host` checks of these runs had nothing to measure,
+because `play`, `quit` and `cleanup` never ran after the checkpoint step
+failed. They are qualified by the next complete run.
