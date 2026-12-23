@@ -287,3 +287,118 @@ VirtualBox records on the production routing layer and production
 `tests/host/audio/second_set_test.inc` (`test_audio_routes`, and
 `test_ac97_slot_route` for the VirtualBox AC'97 through `ac97_platform_admit` and
 `ac97_init`, with the routing layer's read-back confirming and disagreeing).
+
+## VirtualBox AC'97: the engine reset moves before bus mastering (fx-vmac97, 2026-12-23)
+
+Defect: VirtualBox 7.2.22 (`--audio-controller ac97 --audio-codec stac9700`,
+82801AA 8086:2415 at 00:05.0, IRQ 11 shared with the VMMDev) logged
+`[audio] controller=0000:0000 ... error=-16 reason=audioroute_probe_failed`
+on every boot (`build/codex/virtualbox-cd-install-serial.txt`); QEMU's AC97
+with the same IDs worked. The -EBUSY was the last line of
+`ac97_platform_admit`: with I/O decode on, `controller_idle` required DCH
+(x_SR bit 0) in every engine before anything was written. VirtualBox's PCI
+BIOS enables I/O decode, and its AC'97 reports x_SR=0000h from power-on.
+The summary record printed the legacy transport's zeroed state, so the step
+was not visible.
+
+Sources:
+
+- VirtualBox v7.2.22 `src/VBox/Devices/Audio/DevIchAc97.cpp`
+  ([GitHub tag](https://github.com/VirtualBox/virtualbox/blob/v7.2.22/src/VBox/Devices/Audio/DevIchAc97.cpp);
+  virtualbox.org/browser now redirects there; SHA-256
+  `0bcbe146003e4dceabb52ca4335e85b407116466db608a4c870b9db08201943b`).
+  `ichac97R3Reset` and `ichac97R3StreamReset` (line 1727) never set
+  `Regs.sr`, so x_SR is 0 from power-on. A CR write with RR (line 2824) runs
+  the stream reset and then `ichac97StreamUpdateSR(..., AC97_SR_DCH)`
+  (line 2838, "@todo Do we need to do that?"). A CR write without RR acts only
+  on an RPBM change: 1→0 sets DCH, 0→1 clears it and fetches a descriptor.
+  GLOB_CNT writes with WR or CR call empty `ichac97WarmReset`/`ichac97ColdReset`
+  (lines 790/795) and are not stored (line 2985-2989); GLOB_STA reads always
+  add S0CR (line 2711). Every effect is synchronous in the register write; no
+  bit has a delay.
+- VirtualBox v7.2.22 `src/VBox/Devices/Bus/DevPCI.cpp` `pci_bios_init_device`
+  (line 480): the BIOS sets I/O (and memory) decode for active regions, never
+  bus mastering.
+- QEMU v9.2.0 `hw/audio/ac97.c` `reset_bm_regs` (line 264) sets DCH, and
+  `ac97_on_reset` runs it at realize: this is why QEMU never hit the check.
+- Intel 82801AA/AB datasheet 290655-003
+  ([PDF](https://sunsite.icm.edu.pl/Linux/alsa/manuals/intel/29065503_801_AC97.pdf),
+  SHA-256 `e0e081f82cc3364267fcc913df513b50644245bb7ace1dfbe9235b695154cf2e`):
+  12.2.4 x_SR default 0001h (DCH set when halted); 12.2.7 x_CR, RR "must be
+  set only when the Run/Pause bit is cleared"; 12.2.8/12.2.9 GLOB_CNT cold
+  (active low) and warm reset, GLOB_STA PCR/SCR.
+- Intel 82801AA/AB AC'97 Programmer's Reference Manual 298028-001, Dec 1999
+  ([PDF](https://sunsite.icm.edu.pl/Linux/alsa/manuals/intel/29802801_801_AC97.pdf),
+  SHA-256 `f96387bbc78de7b5d9e4c732ac8d1c6091475927e739eba79bdee1728668e31b`):
+  2.2.4 clearing RPBM halts the transfer, and "Software must ensure that the
+  DMA controller halted bit is set before attempting to reset registers";
+  2.6.3.5 cold/warm reset.
+- Linux v6.12 `sound/pci/intel8x0.c` (pinned in `upstream/`, SHA-256
+  `7373fdc0...`): `snd_intel8x0_init` (line 2860) calls `pci_set_master`
+  (line 3003) and then `snd_intel8x0_chip_init(chip, 1)` (line 3028), which
+  writes CR=0 ("disable interrupts") and CR=ICH_RESETREGS ("reset channels")
+  on every engine of `bdbars_count` and polls RR clear, with no DCH check
+  before RR (lines 2490-2527); only the trigger STOP path waits for DCH before
+  RR (lines 814, 2707). Linux has no VirtualBox quirk:
+  `snd_intel8x0_inside_vm` (line 2829) knows only the KVM 1af4:1100 and
+  Parallels 1ab8 subsystems.
+
+Decision (driver method rule 2, Linux v6.12 `snd_intel8x0_chip_init`):
+
+- `ac97_platform_admit` (read-only) still refuses a running engine (RPBM set),
+  a floating register, a busy modem peer, a bad route or window, and keeps
+  the complete idle proof for ALi M5455. An Intel-layout engine with RPBM clear
+  is admitted with or without DCH. Each refusal names its check in
+  `native->reason`.
+- `audioroute_intel_reset` (`intel8x0.c` wrapper, not upstream bytes) is a
+  faithful copy of the chip_init channel sequence (CR=0 on every engine, then
+  RR on every engine, then RR polled clear, bounded to 100 ms). `native.c`
+  runs it after the PCI command write that keeps BME off and before
+  `audioroute_probe`, then proves RPBM and RR clear and DCH set on every
+  engine. Only then can the upstream probe set BME. Linux's order (BME, then
+  the reset) would enable bus mastering over engines whose halt was never
+  seen; this copy keeps the proof that `controller_idle` gave, moved after
+  the reset. The upstream chip_init still repeats the same writes.
+- The PRM's "DCH before RR" protects a transfer in flight. None can exist
+  here: RPBM was read clear and BME is off. RR is written only with RPBM clear
+  (datasheet 12.2.7).
+- Not relaxed: a running engine, ALi, the legacy `ac97_init` transport
+  (`controller_idle` unchanged), the VIA admission. An engine that does not
+  show DCH after the reset fails the probe with BME never set; the touched
+  owner then retains its leases (`audioroute_stop_unproved`), as every other
+  unproved stop does.
+
+Diagnostics: one record before the `[audio]` summary names the failing step:
+`[audio] audioroute probe failed controller=VVVV:DDDD step=<enable|admit|pci_command|channel_reset|uncached|probe> detail=<check or probe milestone> error=N upstream="<first dev_err text>"`
+plus GLOB_CNT/GLOB_STA and three engines' CR/SR (ALi SCR/ISR; VIA SGD status).
+The probe milestone follows `__snd_intel8x0_probe`/`__snd_via82xx_probe`:
+bind, card, pci_enable, controller (init, up to request_irq), codec, pcm,
+register. The upstream text is cut before its first `%` conversion
+(`audioroute_error` keeps only the dev_err format). An Intel-layout probe that
+reset an engine, or failed the reset, also logs
+`[audio] audioroute channel_reset controller=... channels=N unhalted=MM result=halted|failed`,
+where `unhalted` is the mask of engines without DCH (or with RR set) before the
+reset (VirtualBox power-on: `07`).
+
+Review rv-vmac97 (2026-12-23): engines that already read halted (DCH set,
+RPBM and RR clear: the 82801AA x_SR default 0001h on real ICH hardware, and
+QEMU) get no write and no record. Linux `snd_intel8x0_chip_init`, FreeBSD
+`ich_init` and the legacy `ac97.c` (`ac97_controller_reset` before
+`channel_reset`) issue RR only after the AC-link reset; on resume the ICH has
+left S3 with Cold Reset# asserted (datasheet 290655-003 13.2.8), so no RR is
+sent before the link is up unless an engine is unhalted. A running engine
+(RPBM set) is refused with `-EBUSY` before any write, also when the admission
+skipped its engine check because I/O decode was off.
+
+Host tests: `tests/host/audio/audioroute_backend_test.inc`
+`test_audioroute_vbox_ac97` with the DevIchAc97 register semantics in
+`ich_irq_model.inc` (`ichm_reset_vbox`): power-on SR=0000h probes, plays
+period IRQs, stops and resumes, and BME is never set while an engine is
+unhalted; a running engine is refused before any write with
+`step=admit detail=admit_engine_running`; a missing codec names
+`step=probe detail=controller upstream="codec_ready: ...`. It failed on the
+previous code with `e=-16 reason=audioroute_probe_failed`, and fails without
+the pre-probe reset (BME over unhalted engines).
+`tests/host/audio/audioroute_native_test.c` fault 12: engines that stay
+unhalted after the reset fail at `step=channel_reset`, BME never set, leases
+retained.

@@ -17,6 +17,15 @@ static unsigned allocation_cursor=16;
 static u8 memory[2*1024*1024] __attribute__((aligned(4096)));
 static bool used[sizeof(memory)/4096],pinned[sizeof(memory)/4096],uncached[sizeof(memory)/4096];
 void kmutex_lock(struct kmutex *p) {(void)p;}
+/* fx-vmac97: the owner's channel_reset and probe-step records. */
+static char klog_reset[256],klog_probe[256];
+void klog(const char *fmt,...)
+{
+    char line[512];va_list ap;va_start(ap,fmt);int n=vsnprintf(line,sizeof(line),fmt,ap);va_end(ap);
+    CHECK(n>0 && n<255); /* one kernel klog line, never truncated */
+    if(!strncmp(line,"[audio] audioroute channel_reset ",33))memcpy(klog_reset,line,(size_t)n+1);
+    if(!strncmp(line,"[audio] audioroute probe failed ",32))memcpy(klog_probe,line,(size_t)n+1);
+}
 void kmutex_unlock(struct kmutex *p) {(void)p;}
 void *kmalloc(size_t n)
 {
@@ -199,6 +208,20 @@ static void fault(unsigned which)
     if(which==10 || which==11) {
         m.config[6]|=0x10;m.config[0x34]=0x60;m.config[0x60]=1;
         if(which==10)m.config[0x64]=3;else m.config[0x61]=0x60;
+    }
+    if(which==12) {
+        /* fx-vmac97: engines that stay unhalted after the Linux CR=0/RR
+         * sequence. BME is never set; the touched owner keeps its leases. */
+        m.stop_stuck=true;klog_reset[0]=klog_probe[0]=0;
+        CHECK(device.ops->prepare(&device)==-EBUSY);CHECK(!(m.config[4]&4));CHECK(m.bm[0x0b]==0);
+        CHECK(!strcmp(device.reason,"audioroute_probe_failed"));
+        CHECK(strstr(klog_reset,"controller=8086:2415 channels=3 unhalted=07 result=failed error=-16 port=00 cr=00 sr=0000"));
+        CHECK(strstr(klog_probe,"step=channel_reset detail=engine_not_halted error=-16"));
+        CHECK(strstr(klog_probe,"cnt=") && strstr(klog_probe,"sr=0000,0000,0000"));
+        unsigned pages=page_live,objects=heap_live;
+        CHECK(audioroute_native_release(&device)<0);CHECK(device.audioroute && device.state.quarantine);
+        CHECK(page_live==pages && heap_live==objects);
+        CHECK(!strcmp(device.reason,"audioroute_stop_unproved"));return;
     }
     if(which<3 || which==8 || which==10 || which==11) {
         CHECK(device.ops->prepare(&device)<0);CHECK(m.writes==writes);

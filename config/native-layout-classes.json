@@ -31678,10 +31678,10 @@
     "src/kernel/drivers/ac97.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["331703258163abab2488a620a9a75cfa6e77c9302ebff51f7c11dbbb9d77ee05", [929]],
+         ["4a3ea7194e315f571b2a4a946be112b23b510d01675ae7efa154d72a0478d9cd", [925]],
+         ["ac81ab2b834e31f05137ed3c6f80a257a8e855d49acc15bbeb91b63aafc7cc41", [920]],
          ["a54268fa608eea648e118c3178d8c2c2303ae9b2a5fb72ad7a9f52f451240853", [1034]],
-         ["81c1311e5e7c78155f7aee7778e8b1f689b91f2cb83dc61e1a49f506ab06bd37", [895]],
-         ["c70c91e532517f5eabfa79597eaafd5e875ebf34b4b5c121407c40c267203f20", [893]],
-         ["1c2dd69bcd4540ea7bd9f52c8639b2144443d8017fea3912042b3f662733aa94", [888]],
          ["0bffbb31e0d9ade2f0bb566e0d553640bf8b57fc2c51f639d1ffa6bbc08391ff", [344]],
          ["10cc665971619df22be95c113904e43d0dffe9f929bee71d6d658018ad046820", [1029]],
          ["2b669c42f215cbd711ea83381bfdbce2d5b6ba369ed426cc185c89814b42e980", [812]],
@@ -31717,6 +31717,11 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["722d5d8131c1edce63b9932a72b0b47241707f895bf82434c55f2f78c2161ca8", [523]],
+         ["c4762ebd54aa63af6dd556f7fbfd9916b0cd82ec6875dc312839136e2752bead", [521]],
+         ["7c29c8d4043a8e1ea153f4d19f3690965946449fb5176223af298b646a09999c", [520]],
+         ["f2b7ee0791db1de0b5e6e2aed8c0b7b95a177709d88fc2db33adbe97d938dee6", [519]],
+         ["e0157e5c5b983cc60e6cbabb3e4b2b15f8b9fcb1db8a5edf204702d0771fb72d", [518]],
          ["78f4f741a8a506a25748d73da5fd298bed2b07142d0d232b2a941c6342bccd65", [1717]],
          ["0806cbeca413c04c248f4615624acc5d46efd053f5bac9c3f8df18a505b397ee", [1892]],
          ["0e2f564d09106e7997d3e2c6d297854d661637897b2fd54dded88a860b1f0cb4", [1198]],
@@ -31931,11 +31936,11 @@
     "src/kernel/drivers/audioroute/native.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["cb7ead21332f6fc1d2171dc69b660d276c9b4c3a7fe82a5e0866c5b5366b6884", [641]],
+         ["b87f22353af5425fa62a240154e73c36c5b8fbd17ef0d01cdb74c53540e5dd8a", [630]],
+         ["f1d330bb40b4129bd5b995b733858f3114743843ffd369a52c19db61babc6047", [626]],
          ["06c3ef090d3cabffc847f4c99a6fd85ce595e45f80e86e6947f600258cef9321", [275]],
          ["4a0aae2ce1090ffb19d3108b978fbe5878d1c8ef798690dd5a038308d2ea3b13", [627]],
-         ["7e01e180e6f42b830467b23762ea5bf5e7049322d59fcb4f97451a700662c0cc", [590]],
-         ["3d73b1f0a38e5a1a0af50c70796767c320248fc90ce9d048d3978850244faa1a", [583]],
-         ["ac481b4f431f016305c9410adc8ae9c051679969df9c8002118218c0fa9178e6", [581]],
          ["644d81d830dd400aac6d8ec9a33e656cdf4c6e57469492ec762af6a8f8067c59", [324]],
          ["9e3ec050b1b489cc66b6a4e3c895972da29fa9b79680a6ca120dc8d4455cab9b", [255]],
          ["351b0f1870f734dc12ce9db00ba31ca8331e961449f2734c8f3f2e41421b98d8", [150]]

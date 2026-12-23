@@ -101,6 +101,77 @@ void audioroute_intel_inhibit(struct audioroute_context *c)
     }
     if(c->pci.vendor==0x10de)audioroute_iowrite((void *)(c->bar[1].address+0x7b),0,1);
 }
+/* fx-vmac97: the engines of the device type, as Linux v6.12 intel8x0.c
+ * snd_intel8x0_init counts them (bdbars[]: 3, ICH4 6, nForce 4 with 70h). */
+static unsigned intel_channels(struct audioroute_context *c,unsigned *ports)
+{
+    static const unsigned intel[]={0,0x10,0x20,0x40,0x50,0x60};
+    bool ich4=c->pci.vendor==0x8086 && (c->pci.device==0x24c5 || c->pci.device==0x24d5 ||
+        c->pci.device==0x25a6 || c->pci.device==0x266e || c->pci.device==0x27de || c->pci.device==0x2698);
+    unsigned count=ich4?6:3;
+    for(unsigned i=0;i<count;i++)ports[i]=intel[i];
+    if(c->pci.vendor==0x10de)ports[count++]=0x70;
+    return count;
+}
+/* fx-vmac97: before audioroute_probe, with PCI BME proved off by the owner,
+ * run the channel part of Linux v6.12 snd_intel8x0_chip_init on every
+ * engine: "disable interrupts" (CR=0), "reset channels" (CR=ICH_RESETREGS),
+ * then wait until RR self-clears (upstream: 100000 reads and only a "reset of
+ * registers failed?" message; here at most 100 ms and an error). Then prove
+ * what upstream assumes when it sets BME: RPBM and RR clear and DCH set, the
+ * x_SR default 0001h (82801AA datasheet 290655-003, 12.2.4 and 12.2.7).
+ * Upstream repeats CR=0/RR in chip_init after pci_set_master; this copy
+ * exists because that order would enable bus mastering over engines whose
+ * halt was never seen. VirtualBox 7.2 DevIchAc97 sets DCH only on RR or on
+ * an RPBM 1->0 change, so its idle power-on engines read SR=0000h until here.
+ * ALi M5455 engines are not reset here; admission proved them idle. */
+int audioroute_intel_reset(struct audioroute_context *c,struct audioroute_reset *r)
+{
+    memset(r,0,sizeof(*r));
+    if(c->pci.vendor==0x10b9)return 0;
+    unsigned ports[7],count=intel_channels(c,ports);
+    unsigned sr=c->pci.vendor==0x1039?ICH_REG_OFF_PICB:ICH_REG_OFF_SR; /* SiS 7012 swaps SR/PICB */
+    uintptr_t base=c->bar[1].address;
+    r->channels=count;
+    for(unsigned i=0;i<count;i++) {
+        u32 status=audioroute_ioread((void *)(base+ports[i]+sr),2);
+        u32 control=audioroute_ioread((void *)(base+ports[i]+ICH_REG_OFF_CR),1);
+        if(status==65535 || control==255 || status==UINT32_MAX || control==UINT32_MAX) {
+            r->port=ports[i];r->cr=control;r->sr=status;return -EIO;
+        }
+        /* A running engine is never reset here: admission refuses RPBM, but
+         * it skips the engine check when I/O decode was off (review rv-vmac97). */
+        if(control&ICH_STARTBM) {r->port=ports[i];r->cr=control;r->sr=status;return -EBUSY;}
+        if(!(status&ICH_DCH) || (control&ICH_RESETREGS))r->unhalted|=1u<<i;
+    }
+    /* Engines already halted (the x_SR default 0001h on real ICH hardware and
+     * QEMU) get no write: Linux, FreeBSD ich_init and the legacy ac97.c issue
+     * RR only after the AC-link reset, which on resume follows S3's Cold
+     * Reset#. Only engines not proven halted (VirtualBox) are reset here. */
+    if(!r->unhalted)return c->error?c->error:0;
+    for(unsigned i=0;i<count;i++)audioroute_iowrite((void *)(base+ports[i]+ICH_REG_OFF_CR),0,1);
+    for(unsigned i=0;i<count;i++)audioroute_iowrite((void *)(base+ports[i]+ICH_REG_OFF_CR),ICH_RESETREGS,1);
+    for(unsigned retry=0;;retry++) {
+        unsigned pending=0;
+        for(unsigned i=0;i<count;i++) {
+            u32 control=audioroute_ioread((void *)(base+ports[i]+ICH_REG_OFF_CR),1);
+            if(control==255 || control==UINT32_MAX) {r->port=ports[i];r->cr=control;return -EIO;}
+            if(control&ICH_RESETREGS) {pending++;r->port=ports[i];r->cr=control;}
+        }
+        if(!pending)break;
+        if(retry>=100)return -ETIMEDOUT;
+        audioroute_delay(1000);
+    }
+    for(unsigned i=0;i<count;i++) {
+        u32 control=audioroute_ioread((void *)(base+ports[i]+ICH_REG_OFF_CR),1);
+        u32 status=audioroute_ioread((void *)(base+ports[i]+sr),2);
+        r->port=ports[i];r->cr=control;r->sr=status;
+        if(status==65535 || control==255 || status==UINT32_MAX || control==UINT32_MAX)return -EIO;
+        if((control&(ICH_STARTBM|ICH_RESETREGS)) || !(status&ICH_DCH))return -EBUSY;
+    }
+    r->port=0;r->cr=r->sr=0;
+    return c->error?c->error:0;
+}
 int audioroute_intel_quiesce(struct audioroute_context *c)
 {
     audioroute_intel_inhibit(c);

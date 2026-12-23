@@ -31,7 +31,8 @@ shared = {'__stack_chk_fail', '__stack_chk_guard', 'memcpy', 'memset', 'strlen',
           'audio_hw_read', 'audio_dma_codec_prepare', 'audio_dma_codec_mute',
           'pmm_alloc_dma_run', 'pmm_free', 'pmm_free_owned', 'ledger_move',
           'mm_pin', 'mm_pin_valid', 'mm_unpin', 'vmm_dma_uncached', 'pci_count',
-          'pci_get', 'audio', 'g_boot', 'via82xx_match', 'ac97_platform_resources', 'udelay', 'pmm_alloc_normal_run'}
+          'pci_get', 'audio', 'g_boot', 'via82xx_match', 'ac97_platform_resources', 'udelay', 'pmm_alloc_normal_run',
+          'klog'}
 undefined = set()
 for obj in objects:
     for line in subprocess.check_output(['nm', '-u', str(obj)], text=True).splitlines():

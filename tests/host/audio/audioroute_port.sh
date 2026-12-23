@@ -21,7 +21,7 @@ clang "${flags[@]}" -c "$root/src/kernel/drivers/audioroute/native.c" -o "$out/n
 clang "${flags[@]}" "$root/tests/host/audio/audioroute_native_test.c" "${objects[@]}" "$out/native.o" \
  "$root/src/kernel/drivers/ac97_codec.c" -o "$out/native_test"
 "$out/native_test"
-for fault in {0..11}; do "$out/native_test" "$fault"; done
+for fault in {0..12}; do "$out/native_test" "$fault"; done
 # fx-irqstall: the production shared-IRQ chain (registry.c/work.c/irq_budget.c,
 # compiled into the chain side as in kernel_sync_test.c) with the native
 # AC'97 acknowledgement as a member of a level-triggered line.
