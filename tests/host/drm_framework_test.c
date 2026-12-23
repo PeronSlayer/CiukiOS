@@ -192,6 +192,15 @@ static void wait_vblank_tests(void) {
     s->drm_exclusive=false;
     a.kind=CIUKI_DRM_CLOSE; a.bytes=0; assert(!drm_dispatch(s,10,&a,NULL,0,&fb,true) && !s->drm);
     assert(drm_wait_vblank(s,10,&v,&w,unlocked,&unlocked_calls)==-EACCES && wait_calls==1);
+    /* A short-circuited pause/recovery error still releases the caller's
+     * service reservation exactly once, without entering the driver. */
+    unsigned before=unlocked_calls;
+    s->drm_paused=true;s->admission=false;
+    assert(drm_wait_vblank(s,10,&v,&w,unlocked,&unlocked_calls)==-EAGAIN && unlocked_calls==before+1 && wait_calls==1);
+    s->drm_paused=false;s->recovery_pending=s->recovery_attempting=true;
+    assert(drm_wait_vblank(s,10,&v,&w,unlocked,&unlocked_calls)==-EAGAIN && unlocked_calls==before+2 && wait_calls==1);
+    s->recovery_attempting=false;s->recovery_failed=true;
+    assert(drm_wait_vblank(s,10,&v,&w,unlocked,&unlocked_calls)==-EIO && unlocked_calls==before+3 && wait_calls==1);
     free(s);
     puts("fx-legacydrm DRM framework: WAIT_VBLANK on the caller's own client only, the reservation released before "
          "the wait, a close refused while the client waits, EOPNOTSUPP without the family's wait PASS");
@@ -746,8 +755,20 @@ int main(void) {
     assert(seen_live==1 && seen_started==started0+5 && !drm_transactions(NULL));
     /* (4) The reap's close of a dead lease, and drm_close_service. */
     a.context=0; assert(!drm_dispatch(u,10,&a,&info,sizeof(info),&fb,true) && u->drm);
+    uc.context=a.context; /* this file, not the earlier closed handle */
     during_close=observe; seen_live=99;
-    drm_reap(u,gone); assert(!u->drm && seen_live==1 && !drm_transactions(NULL));
+    u->recovery_pending=true;
+    assert(drm_dispatch(u,10,&uc,NULL,0,&fb,true)==-EAGAIN); /* pending before attempt */
+    u->recovery_attempting=true;
+    assert(drm_dispatch(u,10,&uc,NULL,0,&fb,true)==-EAGAIN);
+    drm_reap(u,gone);assert(u->drm); /* an executing attempt owns exclusion */
+    u->recovery_attempting=false;u->recovery_failed=true;
+    assert(drm_wait_vblank(u,10,&uc,&(struct ciuki_drm_wait_vblank){0},NULL,NULL)==-EIO);
+    u->admission=false;u->quarantined=true;m.qualified=false;
+    assert(drm_dispatch(u,11,&uc,NULL,0,NULL,false)==-EACCES && u->drm);
+    assert(!drm_dispatch(u,10,&uc,NULL,0,NULL,false) && !u->drm && seen_live==1 && !drm_transactions(NULL));
+    u->admission=true;u->quarantined=false;m.qualified=true;
+    u->recovery_pending=u->recovery_failed=false;
     a.context=0; assert(!drm_dispatch(u,10,&a,&info,sizeof(info),&fb,true) && u->drm);
     during_close=observe; seen_live=99;
     assert(!drm_close_service(u) && !u->drm && seen_live==1 && !drm_transactions(NULL));

@@ -7804,6 +7804,14 @@ void desk_display_recovery_poll(struct desktop *d)
 {
     if (!d->display_recovery || d->now_ns<d->display_recovery_after) return;
     d->display_recovery_after=d->now_ns+250000000ull;
+    /* fx-chromerec Part 10 (owner decision 2026-12-22): the kernel's recovery
+     * screen (VGA text step, frame notice) speaks the UI language. The kernel
+     * holds none, so the desktop reports ciuki_intl_language() at start and
+     * whenever it changes; a refused report is retried at the next poll. */
+    if (d->display_language) {
+        unsigned language=ciuki_intl_language()==CIUKI_LANG_IT ? CIUKI_DISPLAY_LANGUAGE_ITALIAN : CIUKI_DISPLAY_LANGUAGE_ENGLISH;
+        if (d->display_language_sent!=language+1 && !d->display_language(language)) d->display_language_sent=language+1;
+    }
     struct ciuki_display_recovery q={.version=CIUKI_DISPLAY_RECOVERY_VERSION,.size=sizeof(q)};
     if (d->display_recovery(&q)) return;
     if (q.state!=CIUKI_DISPLAY_RECOVERY_BLOCKED || d->display_recovery_state!=CIUKI_DISPLAY_RECOVERY_TEXT)

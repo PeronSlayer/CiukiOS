@@ -85,7 +85,9 @@ static unsigned delegated_revokes;
 #ifndef DISPLAY_PRESENT_MODE_TEST
 bool display_present_active(void){return delegated_test;}
 void display_present_poll(void){}
+static int revoke_kernel_error; /* fx-chromerec Part 8 (review r5 finding 3) */
 int display_present_revoke_kernel(void){
+    if(revoke_kernel_error)return revoke_kernel_error;
     if(!delegated_test)return 0;
     delegated_test=false;delegated_revokes++;display_present_returned();return 1;
 }
@@ -255,22 +257,74 @@ static void mode_info(uint16_t id, uint8_t m[256])
 static int text_error;
 static unsigned text_calls;
 void console_init_text(void) { assert(!fbdev_get()->present && !accel_ports_owned); }
-void console_write(const char *s,size_t n) { assert(n && strstr(s,"session is still running")); }
-/* fx-sessionr3: the orphaned lease's neutral text screen (console.c). */
+static unsigned console_writes __attribute__((unused)); /* fx-chromerec Part 8: the recovery notice was written (read by display_session_test.c) */
+/* fx-chromerec Part 10 (owner decision 2026-12-22): the notice in the
+ * system's UI language, English or Italian (recovery_text.h). */
+void console_write(const char *s,size_t n)
+{ assert(n && (strstr(s,"session is still running") || strstr(s,"ancora in esecuzione"))); console_writes++; }
+/* The held session's notice in either language: exact texts, lines of at
+ * most 80 columns, no capital accented letter (not in code page 437). */
+static bool recovery_notice_text(const char *s)
+{
+    bool english=strstr(s,"session is still running"),italian=strstr(s,"ancora in esecuzione");
+    if (!english && !italian) return false;
+    if (english) assert(strstr(s,"Graphics could not be restored") && strstr(s,"Press F5 to retry graphics"));
+    else assert(strstr(s,"Impossibile ripristinare la grafica") && strstr(s,"Premere F5 per riprovare") &&
+                strstr(s,"La sessione \xe8 ancora"));
+    for (const char *c=s;*c;c++) assert((unsigned char)*c<0xc0 || (unsigned char)*c>=0xe0);
+    return true;
+}
+/* fx-sessionr3: the orphaned lease's neutral text screen (console.c).
+ * fx-chromerec Part 9 (review r6 finding 2): also the notice of the
+ * ladder's non-orphan text step and of the held DOS session's text step,
+ * written and read back while the desktop holds its grant; the last notice
+ * is kept for the rows. */
 static int text_neutral_error;
 unsigned text_neutral_calls; /* read by display_present_modes_test.c */
+static char text_neutral_last[512] __attribute__((unused)); /* read by display_session_test.c */
 int console_text_neutral(const char *s)
 {
-    /* fx-sessionr3 H: English and Italian together, Latin-1 e grave. */
-    assert(!fbdev_get()->present && strstr(s,"The session has ended") && strstr(s,"La sessione \xe8 terminata") &&
-           strstr(s,"power or reset button") && !strstr(s,"still running"));
+    assert(!fbdev_get()->present);
+    if (recovery_notice_text(s)) {}
+    else /* fx-sessionr3 H: English and Italian together, Latin-1 e grave. */
+        assert(strstr(s,"The session has ended") && strstr(s,"La sessione \xe8 terminata") &&
+               strstr(s,"power or reset button"));
     for (const char *l=s,*n;*l;l=*n ? n+1 : n) { n=strchr(l,'\n'); if (!n) n=l+strlen(l); assert(n-l<=80); }
+    snprintf(text_neutral_last,sizeof(text_neutral_last),"%s",s);
     text_neutral_calls++; return text_neutral_error;
 }
 /* fx-sessionr3: VRAM keeps the last frame across a mode set; a fresh
  * aperture starts with this byte instead of zero when set. */
 static uint8_t aperture_fill;
-int biosvm_video_text(void) { assert(fbdev_firmware_ready() && text_calls<16); text_calls++; return text_error; }
+/* fx-chromerec Part 10 (review r7 finding 8): the broker refuses a text
+ * call while firmware is not admitted (biosvm.c video_owner, -EBUSY); the
+ * model counts the refusal and the rows assert none, so a reverted fix fails
+ * at its own row, not here. The cap only bounds a runaway: every row's poll
+ * loop is at most 200 polls and asserts its text-step count after it. */
+#define TEXT_CALL_CAP 1024u
+static unsigned text_refusals;
+int biosvm_video_text(void)
+{
+    if (!fbdev_firmware_ready()) { text_refusals++; return -EBUSY; }
+    assert(text_calls<TEXT_CALL_CAP); text_calls++; return text_error;
+}
+/* fx-chromerec Part 11 (review r8 finding 3): the counting stub keeps Low 8
+ * (a reverted fix fails at its own row), and the global invariant "no
+ * firmware text call while firmware is not admitted" is checked again at
+ * exit, for the last row of every includer and for compositions that never
+ * call fixture() (the VIA one). A row that expects a refusal resets the
+ * count itself; today none does. */
+static void text_refusal_exit_check(void)
+{
+    if (!text_refusals) return;
+    fprintf(stderr,"display_test: %u firmware text call(s) refused while firmware was not admitted\n",text_refusals);
+    abort();
+}
+__attribute__((constructor)) static void text_refusal_exit_guard(void) { atexit(text_refusal_exit_check); }
+/* fx-chromerec Part 8: a foreign owner still holds a VGA port range (a
+ * retained owner whose return failed after it took its ports back). */
+static bool vga_ports_held;
+bool biosvm_video_vga_free(void) { return !vga_ports_held; }
 static int dpms_error;
 static int dpms_off_error;
 static unsigned dpms_state, dpms_calls;
@@ -327,7 +381,13 @@ int biosvm_video_switch(uint16_t id, uint8_t m[256])
     if (is_supersavage) assert(native_ends>=native_begins && suspended);
     event(4); assert(!fbdev_get()->present && !fbdev_get()->mapped);
     assert(resources[fbdev_get()->handle].state == RS_QUIESCING || resources[fbdev_get()->handle].state == RS_RELEASED);
-    assert(switches < ARRAY_SIZE(called)); called[switches++] = id;
+    /* fx-chromerec Part 10 (review r7 finding 8): the stub keeps the first
+     * ARRAY_SIZE(called) modes and counts every switch, so a row that
+     * asserts its switch count fails there; the cap only bounds a runaway
+     * (every poll loop is at most 200 polls). */
+    assert(switches < TEXT_CALL_CAP);
+    if (switches < ARRAY_SIZE(called)) called[switches] = id;
+    switches++;
     if (id==fail_selected_mode) return -EIO;
     if ((fail_desktop_only && id==0x118) || (fail_safe_only && id!=0x118)) return -EIO;
     if (fail_restore || fail_firmware) { fail_firmware = false; return -EIO; }
@@ -356,7 +416,13 @@ static char native_leave_record[256], native_dpms_record[256];   /* fx-m64true r
 /* fx-followups8 (m64true review R4): the driver's own monitor power-off, an accelerator's dpms hook that fbdev.c's
  * display_monitor_power_native reaches (it answers -EBUSY while a change or a 2D operation is in flight). */
 static int native_dpms_result, native_dpms_calls, native_dpms_mode;
+static unsigned abandon_records __attribute__((unused));   /* read by display_session_test.c */
+static unsigned contract_records __attribute__((unused));   /* fx-chromerec Part 9: read by display_session_test.c and openchrome_dos_display.c */
+static unsigned held_text_records __attribute__((unused));   /* fx-chromerec Part 11: read by display_session_test.c */
 void klog(const char *fmt, ...) {
+    if(strstr(fmt,"fullscreen_abandon policy=")) abandon_records++;
+    if(strstr(fmt,"session_contract step=return-unwind")) contract_records++;
+    if(strstr(fmt,"fullscreen_restore step=held-text legacy=held")) held_text_records++;
     if (!strncmp(fmt,"[kmod] ",7)) {
         va_list ap;va_start(ap,fmt);
         vsnprintf(kmod_records[kmod_record_count++%8],sizeof(kmod_records[0]),fmt,ap);va_end(ap);
@@ -407,6 +473,10 @@ int registry_quarantine(int h, gen_t g) { assert(registry_valid(h, g)); resource
 int registry_quiesce(int h, gen_t g, registry_idle_proof_fn proof) {
     assert(registry_valid(h, g) && resources[h].state == RS_ACTIVE); event(1);
     resources[h].state = RS_QUIESCING; return proof(h, g) ? 0 : -EIO;
+}
+int registry_quiesce_cancel(int h, gen_t g) {
+    assert(registry_valid(h,g) && resources[h].state==RS_QUIESCING);
+    resources[h].state=RS_ACTIVE; return 0;
 }
 int registry_release(int h, uint32_t g) { assert(registry_valid(h, g) && resources[h].state == RS_QUIESCING); event(5); resources[h].state = RS_RELEASED; return 0; }
 /* Native aperture transfer is covered with the real registry by
@@ -649,6 +719,31 @@ int copy_to_user(uint32_t dst, const void *src, uint32_t n) { copies++; if (dst 
 #include "../../src/kernel/drivers/fbdev.c"
 #include "display_driver_software_fixture.h"
 #include "../../src/kernel/core/display.c"
+/* fx-chromerec Part 10 (review r7 finding 2): the CPU notice drawn into the
+ * committed frame of a held session that cannot be parked
+ * (fbdev_session_notice). console.c's production drawing, glyphs and
+ * read-back are proven by console_latency_test.c; this model checks the
+ * caller's state (presenter and drawing claim held, frame committed and on
+ * screen, no accelerator operation in flight), keeps the notice and writes
+ * a marker into the frame's first line, the bytes the rows read back. */
+#define FRAME_NOTICE_MARK 0xa5
+static unsigned frame_notice_calls __attribute__((unused));   /* read by display_session_test.c */
+static int frame_notice_error __attribute__((unused));
+static char frame_notice_last[512] __attribute__((unused));
+int console_frame_neutral(const struct fb_device *d,const char *notice)
+{
+    assert(d==&device && presenter.owner && drawing==CONSOLE_BUSY && !accel_inflight && changing);
+    /* Only names every fbdev.c revision has: test_modeseam builds this
+     * fixture over earlier revisions (fbdev_session_notice itself checks
+     * session_committed; the rows assert fbdev_session_committed()). */
+    assert(d->present && d->mapped && !d->windowed && notice && recovery_notice_text(notice));
+    for (const char *l=notice,*n;*l;l=*n ? n+1 : n) { n=strchr(l,'\n'); if (!n) n=l+strlen(l); assert(n-l<=80); }
+    snprintf(frame_notice_last,sizeof(frame_notice_last),"%s",notice);
+    frame_notice_calls++;
+    if (frame_notice_error) return frame_notice_error;
+    memset((void *)d->mapped,FRAME_NOTICE_MARK,d->pitch);
+    return 0;
+}
 static void fixture_return_open(bool open)
 {
     assert(open!=return_is_open && switching && present_provider);
@@ -754,8 +849,12 @@ static void fixture(void)
     dpms_error=dpms_off_error=0;
     delegated_saved=false;delegated_mode=0;delegated_refresh=0;
     recovery=(struct ciuki_display_recovery){.version=CIUKI_DISPLAY_RECOVERY_VERSION,.size=sizeof(recovery)};
-    text_error=0;text_calls=0;fail_selected_mode=0;
+    text_error=0;text_calls=0;fail_selected_mode=0;console_writes=0;vga_ports_held=false;
     text_neutral_error=0;text_neutral_calls=0;aperture_fill=0;
+    /* fx-chromerec Part 10: a row that expects a refused text call resets
+     * the count itself; any other refusal fails at the next row. */
+    assert(!text_refusals);
+    frame_notice_calls=0;frame_notice_error=0;frame_notice_last[0]=0;
     recovery_retry_pending=recovery_retry_running=false;recovery_retry_after=0;
     initialized = changing = switching = awaiting_frame = check_display = check_boot = check_sweeping = false;
     check_result=0; check_deadline=0;
@@ -1996,6 +2095,9 @@ static void panel_boot_sync_round2_tests(void)
     display_panel_boot_sync();
     assert(!panel_power_successes && panel_commit_line[0] && strstr(panel_recovery_line,"result=0"));
     assert(text_calls==1 && recovery.state==CIUKI_DISPLAY_RECOVERY_TEXT && !switching && !changing && !fbdev_get()->present);
+    /* fx-chromerec Part 9 (review r6 finding 2): the ladder's notice is
+     * written and read back, not only committed to the console history. */
+    assert(text_neutral_calls==1 && strstr(text_neutral_last,"Press F5 to retry graphics"));
     fail_desktop_only=fail_safe_only=false;
     /* ... and if even the text console fails, the recovery is recorded as
      * blocked (the desktop's F5 retry path) and still no success record. */

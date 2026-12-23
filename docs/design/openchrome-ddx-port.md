@@ -2356,9 +2356,21 @@ view faults zeroed pages allocated at MAP. TTM maps one page over the whole
 vma; here each SAREA page has its own, so the lock word and the driver area
 do not alias. The record is freed by the view's last reference. The
 process's UNMAP through a later record of the same service removes exactly
-that dead view. An alias still keeps close busy, as before. The lock path
-needs no kernel: `drmGetLock` writes the local word (`dri_platform.c`), and
-the kernel takes its own lock for each call (`via_drm/module.c` `lock_hw`).
+that dead view. An alias still keeps close busy, as before. The kernel
+takes its own lock for each call (`via_drm/module.c` `lock_hw`).
+
+Lock word (fx-recland, landing fx-chromerec Part 7 on Parts 14-17): a
+context with a mapped SAREA takes the hardware lock through the module's
+LOCK and UNLOCK (`dri_platform.c` `drmGetLock`, `kernel_lock`). The device
+answers 0 for a request it set aside or discarded (`device.c` `exchange`:
+paused, lost, or a contended LOCK's EAGAIN). That 0 is not taken as the
+grant: the loader reads the word through its view. Without the grant it
+takes the word by the rule `drm_lock_take` applies, only when nobody holds
+it. Through a live view that is the module's word, and another holder is
+waited for. Through a revoked view the write lands in the zero page. After
+a reopen the context's kernel context belonged to the retired client, so
+`unichrome_reopened` switches the context to the local word for good
+(`kernel_lock` 0, `view_retired`).
 
 Tests: `mesa_unichrome_wgl_test.c` `lost_device` runs a recovery stop, a
 mode change (a new generation of the same layout) and a lease revoke under

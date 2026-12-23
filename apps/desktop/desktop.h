@@ -948,6 +948,10 @@ struct desktop {
     int (*display_retry)(struct ciuki_display_recovery *);
     uint32_t display_recovery_serial, display_recovery_state;
     uint64_t display_recovery_after;
+    /* fx-chromerec Part 10: CIUKI_DISPLAY_LANGUAGE (syscall 74). The kernel's recovery
+     * screens follow the UI language reported last (sent+1: 0 none yet). */
+    int (*display_language)(unsigned);
+    unsigned display_language_sent;
     uint64_t v3_lease_started, v3_restore_started, v3_restore_presents;
     unsigned v3_restoring, v3_restore_reported;
     unsigned v3_revoke_attempts; /* state 2: timed retry; state 3: restore refused */

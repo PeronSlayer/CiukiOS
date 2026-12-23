@@ -111,6 +111,14 @@ static Bool viaNativeXvMCIdle(VIAPtr via)
     }
     return TRUE;
 }
+Bool viaNativeXvMCQuiesce(ScrnInfoPtr scrn)
+{
+    VIAPtr via=scrn ? VIAPTR(scrn) : NULL;
+    if (!via || !viaNativeVideoReady(via)) return FALSE;
+    /* No decoder context means no decoder workload. Live contexts retain
+     * their original MPEG and normal/Pro HQV completion predicates. */
+    return !via->xvmc.nContexts || viaNativeXvMCIdle(via);
+}
 ''')
     result += ['#undef NXS_' + n for n in (*names, 'MPEGIN', 'VIDIN')]
     return '\n\n'.join(result) + '\n'

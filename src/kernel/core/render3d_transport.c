@@ -448,11 +448,15 @@ static bool drm_live(uint32_t pid,uint32_t token,uint32_t generation)
  * the region's new generation comes from the desktop) and a lease
  * presentation stays refused. display_drawable.c; weak for the fixtures. */
 extern bool display_drawable_kept(uint32_t,uint32_t) __attribute__((weak));
+extern bool display_present_drm_kept(uint32_t,uint32_t) __attribute__((weak));
 static bool region_kept(uint32_t pid,uint32_t token)
 {
-    return token!=CIUKI_DRM_DESKTOP_TOKEN && display_drawable_kept && display_drawable_kept(pid,token);
+    return token!=CIUKI_DRM_DESKTOP_TOKEN &&
+        ((display_drawable_kept && display_drawable_kept(pid,token)) ||
+         (display_present_drm_kept && display_present_drm_kept(pid,token)));
 }
-/* The reap's liveness: a kept client whose window still exists stays open. */
+/* A kept file stays open while its window or presentation lease identity
+ * survives. This check grants no screen presentation authority. */
 static bool reap_live(uint32_t pid,uint32_t token,uint32_t generation)
 {
     return drm_live(pid,token,generation) || (service && region_kept(pid,token) && drm_client_kept(service));
@@ -509,6 +513,20 @@ static bool kept_caller(uint32_t pid,const struct ciuki_w32_render3d_args *a)
     bool kept=service && drm_kept_generation(service,pid,a) && region_kept(pid,a->token);
     service_leave();
     return kept;
+}
+/* fx-chromerec Part 7 (review r4 finding 1): the bound family's holder
+ * UNLOCK command (drm.h drm_driver unlock_command). Such a request skips the
+ * lease entry check of w32_render3d_call: drm_holder_unlock in
+ * direct_control authenticates the file itself, as Linux drm_legacy_unlock
+ * needs only DRM_AUTH. Any other request keeps every check. */
+static bool holder_unlock_request(const struct ciuki_w32_render3d_args *a)
+{
+    if (a->kind!=CIUKI_DRM_CONTROL && a->kind!=CIUKI_DRM_CONTROL_REF) return false;
+    service_enter();
+    const struct drm_driver *d=service && service->backend ? service->backend->drm : 0;
+    bool unlock=d && d->unlock && d->unlock_command && a->resource==d->unlock_command;
+    service_leave();
+    return unlock;
 }
 /* fx-anim3d: one record per yield of the desktop's animation client, written
  * by display_drawable.c (weak: the worker fixtures that include this file
@@ -1027,11 +1045,26 @@ static uint32_t direct_control(struct proc_thread *t,struct ciuki_w32_render3d_a
         uint64_t t_request=submit_tsc();
         service_enter();
         uint64_t t_held=submit_tsc();
-        /* c23: a kept client's request moves with the frame (service_current)
-         * and, without a live lease, goes to its device (kept_dispatch). */
-        int st=request_current(epoch) ? service_current() : -EIO;
-        int kept=st<0 ? st : kept_route(pid,a,st);
-        if (kept<0) e=kept;
+        /* fx-chromerec Part 7 (review r4 finding 1): the holder's own DRI1
+         * UNLOCK is admitted by file identity first, ahead of the frame's
+         * generation (service_current), the kept route, the present lease
+         * (transfer/composing/blacked/frame_running), the drawable and the
+         * desktop grant: Linux v6.1.100 drm_legacy_unlock is DRM_AUTH only.
+         * fx-recland: also ahead of the request epoch (fx-tdfxops' stale-
+         * request revocation, request_current): the release needs only the
+         * file's identity (drm_holder_unlock, drm.h) and grants nothing. */
+        int unlocked=service ? drm_holder_unlock(service,pid,a,data,a->bytes) : DRM_HOLDER_UNLOCK_NONE;
+        int kept=0;
+        if (unlocked==DRM_HOLDER_UNLOCK_NONE) {
+            /* c23: a kept client's request moves with the frame (service_current)
+             * and, without a live lease, goes to its device (kept_dispatch). */
+            int st=request_current(epoch) ? service_current() : -EIO;
+            kept=st<0 ? st : kept_route(pid,a,st);
+        }
+        if (unlocked!=DRM_HOLDER_UNLOCK_NONE) {
+            e=unlocked;
+            out=drm_control_out(service,a->resource,kdata,kbytes);
+        } else if (kept<0) e=kept;
         else if (kept) {
             e=kept_dispatch(pid,a,data,a->bytes);
             out=drm_control_out(service,a->resource,kdata,kbytes);
@@ -1137,7 +1170,8 @@ uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args 
         (!a->address || (uint64_t)a->address+a->bytes>UINT32_MAX))) { a->error=EINVAL; return 0; }
     if(a->action==CIUKI_R3D_DRM) drm_steps_call(t->process->pid,a->kind);
     if(a->action==CIUKI_R3D_DRM && a->kind!=CIUKI_DRM_QUERY && !drm_live(t->process->pid,a->token,a->generation) &&
-       !kept_caller(t->process->pid,a)) {   /* c23: the kept client's lease returns with its device */
+       !kept_caller(t->process->pid,a) &&   /* c23: the kept client's lease returns with its device */
+       !holder_unlock_request(a)) {        /* fx-chromerec Part 7: identity checked in direct_control */
         a->error=EACCES;return 0;
     }
     if (a->action==CIUKI_R3D_DRM && (a->kind==CIUKI_DRM_CONTROL_REF || a->kind==CIUKI_DRM_CONTROL))

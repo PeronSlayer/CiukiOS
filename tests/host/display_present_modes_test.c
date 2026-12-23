@@ -434,6 +434,8 @@ int DISPLAY_MODE_TEST_MAIN(void)
             assert(fbdev_get()->present && fbdev_get()->width==640 && fbdev_get()->bpp==32 && !text_calls);
         } else if (failure==1) {
             assert(!held.error && q.state==CIUKI_DISPLAY_RECOVERY_TEXT && q.current_mode==3 && text_calls==1);
+            /* fx-chromerec Part 9 (review r6 finding 2): notice written and read back. */
+            assert(text_neutral_calls==1 && strstr(text_neutral_last,"Press F5 to retry graphics"));
             assert(!fbdev_get()->present && !awaiting_frame);
         } else {
             if (failure==3) {
@@ -508,7 +510,8 @@ int DISPLAY_MODE_TEST_MAIN(void)
         reset_repairs=true;
         assert(!display_recover_for_present(&desktop,0x118) && hardware_reset_calls==1);
         assert(!accel_ports_owned && !acceleration);
-        if(fault==2) assert(recovery.state==CIUKI_DISPLAY_RECOVERY_TEXT && text_calls==1 && !fbdev_get()->present);
+        if(fault==2) assert(recovery.state==CIUKI_DISPLAY_RECOVERY_TEXT && text_calls==1 && !fbdev_get()->present &&
+                            text_neutral_calls==1 && strstr(text_neutral_last,"Press F5 to retry graphics"));   /* fx-chromerec Part 9 */
         else assert(recovery.state==CIUKI_DISPLAY_RECOVERY_NORMAL && !text_calls && fbdev_get()->present && fbdev_get()->mode_id==0x118);
         if(fault==0) assert(switches==2); /* reset precedes safe modes/text */
     }

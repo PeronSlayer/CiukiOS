@@ -103,6 +103,8 @@ class VesaDdxTests(unittest.TestCase):
                           'L24', 'L25', 'L26',
                           # fx-vialand: the failure paths' destroyed server context (wrapper close)
                           'L27',
+                          # fx-recland: fx-chromerec's DRIUnlock holder identity (dri_native_holder)
+                          'L28',
                           # fx-chromefin: the XvMC views (xvdix.h, xf86xvmc.c, xvmc.c), the CRTC notify wrappers,
                           # the xf86Crtc.c/Monitor.c output and monitor rows and the xf86i2c.c transport rows
                           'MC1', 'MC2', 'MC3', 'MC4', 'DN1', 'C6', 'C7', 'C8', 'C9', 'C10', 'C11', 'C12', 'I7', 'I8'})

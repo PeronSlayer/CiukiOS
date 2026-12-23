@@ -6,6 +6,10 @@
 #include "dri_util.h"
 #include "vblank.h"
 #include <stdlib.h>
+#include <time.h>
+#ifdef _MSVCR_VER
+#include <sched.h>
+#endif
 static struct cm_dri_device *devices[16];
 static struct cm_dri_device *lookup(int fd) {
     unsigned i=(unsigned)fd-0x4300u;return i<16?devices[i]:NULL;
@@ -26,14 +30,79 @@ int drmCommandWrite(int fd,unsigned long command,void *data,unsigned long size) 
 int drmCommandWriteRead(int fd,unsigned long command,void *data,unsigned long size) {
     return drmCommandWrite(fd,command,data,size);
 }
+static void lock_pause(void) {
+#ifdef _MSVCR_VER
+    (void)sched_yield();
+#else
+    struct timespec pause={.tv_nsec=1000000};
+    (void)nanosleep(&pause,NULL);
+#endif
+}
+/* CiukiOS has no kernel lock wait queue: a contended or transiently refused
+ * lock request yields here for 1 ms and asks again (fx-chromerec Part 7). */
+static int lock_ioctl(struct cm_dri_device *d,unsigned command,drm_lock_t *request) {
+    int e;
+    do {
+        e=d->display->ioctl(d->display->opaque,command,request,sizeof(*request));
+        if(e==-EAGAIN || e==-EBUSY) lock_pause();
+    } while(e==-EAGAIN || e==-EBUSY);
+    return e;
+}
+/* fx-recland (the landing of fx-chromerec Part 7 on fx-chromefin Parts
+ * 14-17): a UniChrome device that can follow its lease (cm_driver.rebound)
+ * answers 0 for a request it set aside or discarded (sdk/mesa/device.c
+ * exchange: paused, lost, or the kernel's EAGAIN/EBUSY/EACCES of a
+ * lease-bound request, which includes a contended LOCK). Such a 0 is not the
+ * kernel's grant, and Mesa checks the word (via_ioctl.c viaFlushDmaLocked
+ * aborts unless it reads DRM_LOCK_HELD|context). The word this context's view
+ * shows is the evidence: the kernel's grant leaves DRM_LOCK_HELD|context in
+ * the module's SAREA (uc_via_native_lock). Without it the context takes the
+ * word itself by the DRI1 rule the kernel applies (Linux v6.1.100
+ * drm_lock.c drm_lock_take: only a word nobody holds, compare-and-swap; the
+ * fast path of Mesa's LOCK_HARDWARE, DRM_CAS, does the same). Through a
+ * live view that is the module's word, and another holder is waited for;
+ * through a view the recovery stop revoked (fx-chromefin part 16: zero
+ * pages) the write lands there, never in the module's SAREA. No hardware
+ * work reaches the chip while the device sets requests aside. */
+static int lock_word_take(struct cm_dri_device *d,drm_context_t context) {
+    unsigned old=*d->lock;
+    if((old&~DRM_LOCK_CONT)==(DRM_LOCK_HELD|context)) return 1;
+    return !(old&DRM_LOCK_HELD) && __sync_bool_compare_and_swap(d->lock,old,DRM_LOCK_HELD|context);
+}
+/* drm_legacy_lock_free: the holder's word back to its context, CONT cleared. */
+static void lock_word_free(struct cm_dri_device *d,drm_context_t context) {
+    for(unsigned old=*d->lock;(old&~DRM_LOCK_CONT)==(DRM_LOCK_HELD|context);old=*d->lock)
+        if(__sync_bool_compare_and_swap(d->lock,old,context)) return;
+}
 int drmGetLock(int fd,drm_context_t context,drmLockFlags flags) {
-    (void)flags;struct cm_dri_device *d=lookup(fd);
+    struct cm_dri_device *d=lookup(fd);
     if(!d || !d->lock) return -ENODEV;
+    if(d->kernel_lock) {
+        drm_lock_t request={.context=(int)context,.flags=(drm_lock_flags_t)flags};
+        for(;;) {
+            int e=lock_ioctl(d,DRM_IOCTL_LOCK,&request);
+            /* Classic viaGetLock ignores the return value. Match fire_buffer's
+             * terminal-error policy rather than execute with somebody else's lock. */
+            if(e) abort();
+            if(lock_word_take(d,context)) return 0;   /* fx-recland: granted, or taken as above */
+            lock_pause();
+        }
+    }
     *d->lock=DRM_LOCK_HELD|context;return 0;
 }
 int drmUnlock(int fd,drm_context_t context) {
-    (void)context;struct cm_dri_device *d=lookup(fd);
+    struct cm_dri_device *d=lookup(fd);
     if(!d || !d->lock) return -ENODEV;
+    if(d->kernel_lock) {
+        drm_lock_t request={.context=(int)context};
+        /* fx-chromerec Part 7: a transient kernel refusal of the holder's
+         * own release is retried like a contended acquire; the release itself
+         * is admitted by identity, so this loop ends with the holder's
+         * session (Linux drm_legacy_unlock, DRM_AUTH only). */
+        int e=lock_ioctl(d,DRM_IOCTL_UNLOCK,&request);
+        if(!e) lock_word_free(d,context);   /* fx-recland: a release set aside (above) */
+        return e;
+    }
     *d->lock=0;return 0;
 }
 int drmMap(int fd,drm_handle_t handle,drmSize size,drmAddressPtr address) {

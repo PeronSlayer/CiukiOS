@@ -95,6 +95,13 @@ void console_write(const char *s, size_t n);
 /* fx-sessionr3: VGA text only. Clears the screen, writes notice and reads
  * every cell back; 0 when the screen shows exactly that, else -EIO. */
 int console_text_neutral(const char *notice);
+/* fx-chromerec Part 10 (review r7 finding 2): the same notice drawn by the
+ * CPU into a linear frame (d->mapped, d->bpp, d->pitch) with the console
+ * font, grey on a black frame, every glyph row read back. Independent of
+ * the console kind and of the display grant. 0 when the frame shows the
+ * notice, -EINVAL for a frame it cannot hold, -EIO on a read-back mismatch. */
+struct fb_device;
+int console_frame_neutral(const struct fb_device *d, const char *notice);
 void console_worker_init(void);
 void console_service(void);               /* one bounded step of a coalesced repaint */
 void console_set_color(uint32_t fg, uint32_t bg);

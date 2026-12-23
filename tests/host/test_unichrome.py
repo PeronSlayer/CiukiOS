@@ -82,7 +82,8 @@ class UniChromeTests(unittest.TestCase):
                                           'uc3d_mesa_present_rects',  # fx-gpuhist round 24: mesa_owner.c present_window
                                           'uc3d_precision_gate',
                                           'unichrome_module_exit','unichrome3d_module_release',  # fx-kmod K2: exit
-                                          'uc3d_probe_join'})  # fx-kmod K2 (lane unbind): the probe worker's join
+                                          'uc3d_probe_join',  # fx-kmod K2 (lane unbind): the probe worker's join
+                                          'uc_engine_retrace'})  # fx-recland: one retrace wait, engine.c and ddx.c's failed-lifetime home
         builder = (ROOT / 'scripts/build_kernel.py').read_text()
         for name in ('unichrome/engine.c', 'unichrome/driver.c', 'unichrome/unichrome3d.c'):
             self.assertIn('"' + name + '"', builder)

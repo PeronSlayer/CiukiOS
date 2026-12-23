@@ -66,6 +66,8 @@
      "PresenterTests.test_panic_scanout_order",
      "PresenterTests.test_resident_primary",
      "PresenterTests.test_resident_primary_families",
+     "PresenterTests.test_retained_dos_fullscreen_lease",
+     "PresenterTests.test_retained_dos_session",
      "PresenterTests.test_revocation",
      "PresenterTests.test_shared_header",
      "PresenterTests.test_ssh_capture_bands",

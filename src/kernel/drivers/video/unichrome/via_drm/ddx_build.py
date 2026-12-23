@@ -24,7 +24,9 @@ def combine(run, objects, output, linker=('ld.lld', '-m', 'elf_i386'), objcopy='
          '-u', 'uc_via_master_device', '-u', 'uc_via_master_sarea_offset',
          '-u', 'uc_via_master_transport_bind', '-u', 'uc_via_master_transport_unbind',
          '-u', 'uc_via_master_drm_ops', '-u', 'uc_via_master_ddx_attach',
-         '-u', 'uc_via_master_ddx_retire', '-o', str(whole), *map(str, objects)])
+         '-u', 'uc_via_master_ddx_retire', '-u', 'uc_via_master_ddx_vt',
+         '-u', 'uc_via_master_transport_rebind',
+         '-o', str(whole), *map(str, objects)])
     run([objcopy, '--wildcard', '--keep-global-symbol=uc_via_master_*', str(whole), str(output)])
     whole.unlink()
     return output

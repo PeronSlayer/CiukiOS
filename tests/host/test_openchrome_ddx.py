@@ -326,8 +326,11 @@ class OpenChromeDdxTests(unittest.TestCase):
                 # fx-chromefin part 14 (review r6 finding 1): the production
                 # driver.c adapter (resident heap, resident_release,
                 # stop_adapter, module exit) and the owner's module-exit hooks.
+                # fx-recland: the fbdev unit's g_current is the composition's
+                # one running task (display_test.c); production via_platform.c
+                # may_sleep (fx-chromerec Part 7) reads it through task_current.
                 for name,kept in (
-                    ('fbdev',['chrome_recovery_*']),
+                    ('fbdev',['chrome_recovery_*','g_current']),
                     ('owner',['chrome_owner_*','uc3d_owner_stop','uc3d_media_enter','uc3d_media_leave',
                               'uc3d_probe_join','unichrome3d_module_release']),
                     ('driver',['chrome_driver_*'])):
@@ -379,6 +382,7 @@ class OpenChromeDdxTests(unittest.TestCase):
                 for name,args in {
                     'registry_count':'', 'registry_get':'i', 'registry_valid':'h,g',
                     'registry_claim_reserved':'h,g,o', 'registry_activate':'h,g',
+                    'registry_quiesce_cancel':'h,g',
                     'registry_quarantine':'h,g', 'registry_quiesce':'h,g,proof',
                     'registry_release':'h,g', 'registry_claim':'type,start,end,owner_name,share'
                 }.items():
@@ -387,6 +391,15 @@ class OpenChromeDdxTests(unittest.TestCase):
                          ' return chrome_bios_'+name+'('+args+'); ')
                 body('biosvm_video_prepare',' return chrome_bios_prepare(); ')
                 body('biosvm_video_switch',' return chrome_bios_switch(id,m); ')
+                # fx-chromerec Part 8: the text step and its VGA guard run
+                # the production broker (an injected text_error still wins).
+                # fx-chromerec Part 10 (review r7 finding 8): a refusal is
+                # counted (the broker's video_owner answer), never asserted
+                # here, so a reverted fix fails at its own row.
+                body('biosvm_video_text',
+                     ' if (!fbdev_firmware_ready()) { text_refusals++; return -EBUSY; } '
+                     'assert(text_calls<TEXT_CALL_CAP); text_calls++; return text_error ? text_error : chrome_bios_text(); ')
+                body('biosvm_video_vga_free',' return chrome_bios_vga_free(); ')
                 body('biosvm_video_fullscreen_begin',
                      ' return chrome_bios_begin_info(!fbdev_firmware_ready(),mode,info); ')
                 body('biosvm_video_fullscreen_end',' return chrome_bios_end_info(mode,info); ')
@@ -434,9 +447,11 @@ class OpenChromeDdxTests(unittest.TestCase):
                         client_objects.append(obj)
                 else:
                     obj=Path(tmp)/'mesa-client.o'
-                    run(['clang','-std=c17','-O1','-g',*SANITIZE,
-                        *[a for p in [ROOT/'sdk/mesa',ROOT/'src/kernel/include',ROOT,*mesa.includes()] for a in ('-I',p)],
-                        '-c',ROOT/'tests/host/openchrome_dri_mesa_client.c','-o',obj])
+                    # The LOCK_HARDWARE oracle reads real Mesa private records.
+                    # Use its production feature/thread defines for that layout.
+                    cc,client_flags,client_env=mesa.compile_flags(sanitize='address,undefined')
+                    run([cc,*client_flags,'-std=c17','-I',ROOT/'src/kernel/include','-I',ROOT,
+                        '-c',ROOT/'tests/host/openchrome_dri_mesa_client.c','-o',obj],env=client_env)
                     client_objects.append(obj)
                 # The native Mesa module and kernel server have independent
                 # libdrm personalities, as in production's separate images.
@@ -478,6 +493,7 @@ class OpenChromeDdxTests(unittest.TestCase):
                     obj = Path(tmp) / ('kernel-' + source + '.o')
                     run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
                          '-Wall', '-Wextra', '-Werror', '-DUC_HOST_TEST', *SANITIZE,
+                         *(['-include',ROOT/'tests/host/openchrome_kpages_model.h'] if source=='ddx.c' else []),
                          '-I', ROOT / 'src/kernel/include', '-c', VIDEO / 'unichrome' / source, '-o', obj])
                     objects.append(obj)
                 obj = Path(tmp) / 'resources.o'
@@ -489,6 +505,16 @@ class OpenChromeDdxTests(unittest.TestCase):
                 run(['clang','-std=c17','-O1','-g',*SANITIZE,
                     '-I',ROOT/'src/kernel/include','-c',VIDEO/'unichrome/mesa_drm.c','-o',obj])
                 objects.append(obj)
+                obj=Path(tmp)/'stop-adapter-whole.o'
+                run(['clang','-std=c17','-O1','-g','-ffunction-sections','-fdata-sections',*SANITIZE,
+                     '-DUC_HOST_TEST',
+                     '-I',ROOT,'-I',ROOT/'src/kernel/include',
+                     '-c',ROOT/'tests/host/openchrome_stop_adapter.c','-o',obj])
+                private=Path(tmp)/'stop-adapter.o'
+                run(['ld.lld','-r','--gc-sections','-z','start-stop-gc','-u','chrome_adapter_stop',obj,'-o',private])
+                run(['llvm-objcopy','--wildcard','--keep-global-symbol=chrome_adapter_stop',
+                     '--keep-global-symbol=___asan_globals_registered',private])
+                objects.append(private)
                 if wgl:
                     # Review r1 findings 2 and 6 (fx-chromefin part 9): the
                     # production media exclusion of unichrome3d_owner.c (its
@@ -527,7 +553,7 @@ class OpenChromeDdxTests(unittest.TestCase):
             main_object=Path(tmp)/'model-main.o'
             run(['clang', '-std=gnu99', '-O1', '-g', *SANITIZE, *RECIPE['includes'](False),
                  *(['-DHAVE_DRI','-DCHROME_DRI_KERNEL','-I',ROOT,'-I',ROOT/'sdk/mesa'] if dri else []),
-                 *(['-ffunction-sections','-fdata-sections','-I',ROOT/'tests/host',
+                 *(['-DCHROME_WGL_CLIENT','-ffunction-sections','-fdata-sections','-I',ROOT/'tests/host',
                     '-DCHROME_DRI_MODEL_SOURCE="'+str(fixture)+'"'] if wgl else []),
                  *(['-DCHROME_REAL_PLATFORM'] if platform else []),
                  *(['-DCHROME_DOS_BROKER'] if dos else []),
@@ -539,10 +565,31 @@ class OpenChromeDdxTests(unittest.TestCase):
                 names={p[-1] for row in subprocess.check_output(['nm','-g','--defined-only',str(main_object)],text=True).splitlines()
                     if len(p:=row.split())==3 and p[1] in 'TDBRSC' and p[-1]!='___asan_globals_registered'}
                 self.assertFalse(seen&names,sorted(seen&names))
-            run(['clang',*SANITIZE,main_object,*objects,*libraries,'-Wl,--gc-sections','-lm','-pthread','-o',binary])
+            run(['clang',*SANITIZE,main_object,*objects,*libraries,
+                 *(['-Wl,--wrap=chrome_port_resident_rows'] if dri else []),
+                 *(['-Wl,--wrap=uc_ddx_xvmc_close','-Wl,--wrap=chrome_port_application_retire',
+                    '-Wl,--wrap=chrome_port_destroy'] if wgl else []),
+                 '-Wl,--gc-sections','-lm','-pthread','-o',binary])
             run([binary], timeout=30)
             if dri:
                 run([binary, 'desktop16'], timeout=30)
+                if wgl:
+                    run([binary], timeout=30,
+                        env={**os.environ, 'CHROME_PARKED_TEARDOWN': '1'})
+                    if dos:
+                        # fx-chromerec Part 7 (review r4 finding 4); Part 10
+                        # (review r7 finding 4) at its contained stop.
+                        run([binary], timeout=30,
+                            env={**os.environ, 'CHROME_TEARDOWN_STALE': '1'})
+                        # fx-chromerec Part 8 (review r5 finding 2).
+                        run([binary], timeout=30,
+                            env={**os.environ, 'CHROME_HELD_TEXT': '1'})
+                        # fx-chromerec Part 10 (review r7 findings 1, 2, 5, 6).
+                        run([binary], timeout=30,
+                            env={**os.environ, 'CHROME_HELD_P10': '1'})
+
+                    run([binary, 'desktop16'], timeout=30,
+                        env={**os.environ, 'CHROME_PARKED_TEARDOWN': '1'})
                 if not wgl:
                     run([binary, 'desktop32', 'pm800'], timeout=30)
                     run([binary, 'desktop16', 'pm800'], timeout=30)

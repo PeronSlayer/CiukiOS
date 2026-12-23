@@ -9,6 +9,7 @@ struct cm_dri_device {
     void *private;
     int (*command)(void *,unsigned,void *,size_t);
     volatile unsigned *lock;
+    int kernel_lock; /* Private DRI personality: original DRM lock ioctls. */
     unsigned major,minor,patch;
     int vblank_error; /* Last swap wait error, propagated by the family. */
     /* fx-legacydrm round 5: a wait the kernel ended after its 3 s bound

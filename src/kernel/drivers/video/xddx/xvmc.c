@@ -63,6 +63,17 @@ static struct xddx_screen *native_screen(ScreenPtr screen)
     struct xddx_screen *s = &xddx_current->screens[screen->myNum];
     return &s->screen == screen && s->scrn && s->scrn->pScreen == screen ? s : NULL;
 }
+int xddx_xvmc_rebind(ScreenPtr screen,uint64_t old,uint64_t next)
+{
+    struct xddx_screen *s=native_screen(screen);
+    if (!s || !next || xddx_current->state!=XDDX_AWAY || !s->dri1_vt_retained ||
+        s->scrn->vtSema || xddx_current->fault || xddx_current->fault_hold ||
+        xddx_xvmc_transition_busy(screen)) return -16;
+    if (!s->xvmc) return 0;
+    if (s->xvmc->generation!=old) return -116;
+    s->xvmc->generation=next;
+    return 0;
+}
 static Bool native_ready(ScreenPtr screen, Bool retirement)
 {
     struct xddx_screen *s = native_screen(screen);
@@ -376,6 +387,11 @@ bool xddx_xvmc_busy(ScreenPtr screen)
 {
     struct xddx_screen *s = native_screen(screen);
     return s && s->xvmc && (s->xvmc->checking || s->xvmc->live || !native_retire_ready(screen));
+}
+bool xddx_xvmc_transition_busy(ScreenPtr screen)
+{
+    struct xddx_screen *s=native_screen(screen);
+    return xddx_resources_busy() || (s && s->xvmc && s->xvmc->checking);
 }
 int xddx_xvmc_access(ScreenPtr expected, ClientPtr client, XID id, bool subpicture,
                      xddx_xvmc_visit visit, void *ctx)

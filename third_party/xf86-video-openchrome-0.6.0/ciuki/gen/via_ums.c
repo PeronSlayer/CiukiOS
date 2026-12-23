@@ -631,6 +631,20 @@ viaInitialize3DEngine(ScrnInfoPtr pScrn)
  * Acceleration initialization function. Sets up offscreen memory disposition,
  * and initializes engines and acceleration method.
  */
+/* Native recovery composes the complete original initialization bodies.
+ * It keeps the existing VQ/sync BOs and every mode/scanout allocation. */
+void
+viaNativeRecoverEngines(ScrnInfoPtr pScrn)
+{
+    VIAPtr pVia=VIAPTR(pScrn);
+    viaInitialize2DEngine(pScrn);
+    viaInitialize3DEngine(pScrn);
+    viaInit3DState(&pVia->v3d);
+    /* A failed request has already reported loss; never replay its prefix. */
+    pVia->cb.pos=pVia->cb.mode=pVia->cb.header_start=pVia->cb.rindex=0;
+    pVia->cb.has3dState=FALSE;
+}
+
 Bool
 umsAccelInit(ScreenPtr pScreen)
 {

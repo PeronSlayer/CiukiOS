@@ -4322,17 +4322,26 @@ static int retry_display(struct ciuki_display_recovery *q)
     recovery_status.serial++;recovery_status.state=CIUKI_DISPLAY_RECOVERY_NORMAL;
     *q=recovery_status;return 0;
 }
+/* fx-chromerec Part 10 (owner decision 2026-12-22): CIUKI_DISPLAY_LANGUAGE. */
+int ciuki_intl_set_language(const char *code);   /* sdk/libciuki/intl_runtime.h, weak in every desktop unit */
+static unsigned language_reports,language_last;
+static int language_refused;
+static int report_language(unsigned language)
+{ language_reports++;language_last=language;return language_refused; }
 static void display_recovery_ui(void)
 {
     setup(); int root=peer(10,42),app=create(root,20,1,1,0,0);flush();
     d.display_recovery=query_recovery;d.display_retry=retry_display;
+    assert(!ciuki_intl_set_language("en"));
+    d.display_language=report_language;d.display_language_sent=0;language_reports=0;language_refused=0;
     recovery_queries=retry_requests=0;retry_refused=0;
     recovery_status=(struct ciuki_display_recovery){.version=1,.size=28,.serial=1,.state=CIUKI_DISPLAY_RECOVERY_SAFE};
     desk_display_recovery_poll(&d);
     assert(d.v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY && d.display_recovery_state==CIUKI_DISPLAY_RECOVERY_SAFE);
     assert(!strcmp(d.sh.message_text,"The video driver restored a safe display mode."));
+    assert(language_reports==1 && language_last==CIUKI_DISPLAY_LANGUAGE_ENGLISH);   /* at start */
     for(unsigned n=0;n<4000;n++)desk_display_recovery_poll(&d);
-    assert(recovery_queries==1 && !d.sh.notice_count);
+    assert(recovery_queries==1 && !d.sh.notice_count && language_reports==1);
     assert(!desk_redraw(&d) && fake_presents); /* notice paints through the production compositor */
     int32_t old_x=d.clients[app].frame.x;
     const uint32_t *backing=d.clients[app].pixels;
@@ -4352,8 +4361,21 @@ static void display_recovery_ui(void)
     assert(d.display_recovery_state==CIUKI_DISPLAY_RECOVERY_TEXT); /* physical text survives a failed Retry */
     retry_refused=0;key(0x3f,1);key(0x3f,0);assert(retry_requests==3);
     assert(d.display_recovery_state==CIUKI_DISPLAY_RECOVERY_NORMAL && d.clients[app].window);
+    /* The language is reported again only when it changes; a refused report
+     * is retried at the next poll. */
+    assert(language_reports==1);
+    assert(!ciuki_intl_set_language("it"));language_refused=-EIO;
+    d.display_recovery_after=0;desk_display_recovery_poll(&d);
+    assert(language_reports==2 && language_last==CIUKI_DISPLAY_LANGUAGE_ITALIAN);
+    language_refused=0;d.display_recovery_after=0;desk_display_recovery_poll(&d);
+    assert(language_reports==3 && language_last==CIUKI_DISPLAY_LANGUAGE_ITALIAN);
+    d.display_recovery_after=0;desk_display_recovery_poll(&d);assert(language_reports==3);
+    assert(!ciuki_intl_set_language("en"));
+    d.display_recovery_after=0;desk_display_recovery_poll(&d);
+    assert(language_reports==4 && language_last==CIUKI_DISPLAY_LANGUAGE_ENGLISH);
+    d.display_language=NULL;
     cleanup();
-    puts("PASS fx-displayfallback desktop: English notice and Retry, scaled retained window placement, bounded queries, text scanout exclusion, F5 failure/recovery, session retained");
+    puts("PASS fx-displayfallback desktop: English notice and Retry, scaled retained window placement, bounded queries, text scanout exclusion, F5 failure/recovery, session retained; the UI language reported to the kernel at start and on change, a refused report retried (fx-chromerec Part 10)");
 }
 /* fx-areafix2 item 1 (trial upd12j): an AutoPlay prompt raised behind the
  * foreground Win32 window, later activated when that window closed, stayed

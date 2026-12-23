@@ -72,6 +72,15 @@ void chrome_recovery_quarantine(void)
     CHECK(!fbdev_accel_recover("fixture") && !changing && !locks);
     CHECK(!failures);
 }
+/* fx-recland (owner rule: no frozen screen in any failure case): after a
+ * failed recovery and its stop, software presents still reach the frame. */
+void chrome_recovery_cpu_present(void)
+{
+    CHECK(fbdev_cpu_ready() && !changing && !locks);
+    struct fb_rect r={0,0,1,1};
+    CHECK(!fbdev_fill(&r,0x654321));
+    CHECK(!failures);
+}
 void chrome_recovery_mode(void)
 {
     CHECK(!fbdev_change_begin() && changing && !locks);

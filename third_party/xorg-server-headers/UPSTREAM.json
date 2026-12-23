@@ -474,5 +474,89 @@
     "wrapper": "drmModeRmFB",
     "native_errno": "existing xddx libdrm core",
     "scope": "actual ioctl wrapper, legacy providers refuse missing KMS"
+  },
+  "fx_chromerec_2026_12_21": {
+    "sources": [
+      {
+        "version": "1.7.7",
+        "path": "src/dri.c",
+        "url": "https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/hw/xfree86/dri/dri.c",
+        "sha256": "056cd4b3afa28638c7887588f58476ec1630b4d567c6559ffab7da514e3b66c7"
+      }
+    ],
+    "adaptations": "PATCHES 2026-12-21 fx-chromerec: optional native dri1_vt transaction surrounds original LeaveVT/EnterVT in the common server. Original DRI block/wakeup/lock and screen functions unchanged; client admission commits last. Failed hardware transitions retain backing and closed admission. No new source import.",
+    "evidence": "docs/validation/fx-chromerec.md"
+  },
+  "fx_chromerec_part2_2026_12_21": {
+    "sources": [
+      {
+        "version": "1.7.7",
+        "path": "src/dri.c",
+        "url": "https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/hw/xfree86/dri/dri.c",
+        "sha256": "056cd4b3afa28638c7887588f58476ec1630b4d567c6559ffab7da514e3b66c7"
+      }
+    ],
+    "adaptations": "Shared optional native vt_snapshot storage hook after DRI/client exclusion and the original engine/decoder waits, before original LeaveVT. Snapshot refusal aborts native preparation before hardware changes. Explicit XvMC generation rebind requires the original away/retained screen, no fault, no VT and no active resource callback. Original whole X.Org 1.7.7 DRI/XvMC definitions and generated views unchanged. The storage callback checks the complete active owned inventory and refuses foreign overlapping owners before LeaveVT. Common CPU/DOS aperture authority and native private VRAM authority never coexist; original DIX IDs and client records survive the physical storage transfer.",
+    "evidence": "docs/validation/fx-chromerec.md",
+    "recovery_boundary": "No lost/quarantine flag is cleared. Complete no-mode-change hung-device recovery and safe quarantine release remain unimplemented."
+  },
+  "fx_chromerec_part3_2026_12_21": {
+    "version": "X.Org server 1.7.7",
+    "sources": [
+      {
+        "path": "src/dri.c",
+        "url": "https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/hw/xfree86/dri/dri.c",
+        "sha256": "056cd4b3afa28638c7887588f58476ec1630b4d567c6559ffab7da514e3b66c7"
+      }
+    ],
+    "adaptations": "Whole original DRI lock/unlock/block/wakeup functions unchanged. Common native recovery closes provider admission, retains the screen, records the old fault separately during checked source callbacks, requires functional test and provider completion certificates, and commits admission last. Generic fault clear cannot release a failed recovery. Original DRI lock/unlock normalizes retained server nesting and forces the next Mesa client through ctxOwner loss; timeout evidence remains cumulative with a certified completion watermark. Verified DOS return can lend only its reacquired original aliases for recovery. No new upstream code import or public SDK ABI.",
+    "evidence": "docs/validation/fx-chromerec.md"
+  },
+  "fx_chromerec_part4_2026_12_21": {
+    "version": "X.Org server 1.7.7",
+    "review": "build/codex/evidence/chromerec-review-r1.md",
+    "adaptations": "Native recovery holds whole original DRILock/DRIUnlock across provider PREPARE, STOP/init/START, tests and commit; bounded acquisition refusal restores the original fault and leaves hardware untouched. Original block handler consumes the retained native request reference. No pristine or generated-original changes. Private retiring_failed marks only idle-proven destruction, with ordinary client hardware admission still closed; failed recovery close uses the owner proof instead of resynchronizing the failed EXA stream.",
+    "native_files": [
+      "src/kernel/drivers/video/xddx/server.c",
+      "src/kernel/drivers/video/xddx/dri.c",
+      "src/kernel/drivers/video/xddx/include/xddx_dri.h",
+      "src/kernel/drivers/video/xddx/include/xddx.h"
+    ],
+    "evidence": "docs/validation/fx-chromerec.md"
+  },
+  "fx_chromerec_part5_2026_12_21": {
+    "version": "X.Org server 1.7.7",
+    "review": "build/codex/evidence/chromerec-review-r2.md",
+    "adaptations": "Native recovery invokes original DRIUnlock after provider ABORT with hardware admission closed by lost and clients_paused. The lock is not retained on a failed recovery. Unlock count (1..2), locking context and actual SAREA holder are checked before COMMIT. COMMIT failure takes ABORT/unlock too; the checked successful commit and unlock have no intervening yield or callbacks. On ABORT a failed reference-count preflight discards only the verified server holder nesting, then invokes original DRIUnlock; a foreign lock is never released. No original function or generated body is modified.",
+    "native_files": [
+      "src/kernel/drivers/video/xddx/server.c",
+      "src/kernel/drivers/video/xddx/dri.c",
+      "src/kernel/drivers/video/xddx/include/xddx_dri.h"
+    ],
+    "evidence": "docs/validation/fx-chromerec.md"
+  }
+,
+  "fx_chromerec_part6_2026_12_21": {
+    "sources": [
+      "https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/hw/xfree86/dri/dri.c#L2192-L2240"
+    ],
+    "adaptations": "Common native DRI return exclusion extends original LeaveVT/EnterVT through owner postconditions using original DRILock/DRIUnlock references; provider COMMIT is deferred until the native owner finishes. Recovery admission takes the server lock before the common render recovery gate. Native LOCK contention consumes one provider budget and records busy without server fault or quarantine. Pre-COMMIT unlock preflight validates dri_native_authorized as well as references/context/holder. A nonzero post-COMMIT unlock result keeps the device certificate and records xddx_recover_unlock_failed. ABORT still releases the verified server holder. Native xddx_services.h ENTER_VERIFY preserves post-EnterVT device checks while COMMIT is deferred. return_lock inspects SAREA only after ENTER_PREPARE restores its trusted kernel snapshot. Whole generated X.Org bodies unchanged. Continuation 2026-12-22: server.c xddx_leave takes the ordinary DRI wakeup reference after provider authorization and before LEAVE_PREPARE (no-op when already resumed or without a DRI screen private).",
+    "evidence": "docs/validation/fx-chromerec.md"
+  }
+,
+  "fx_chromerec_part7_2026_12_22": {
+    "sources": [
+      "https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/drm_ioctl.c#L611",
+      "https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/hw/xfree86/dri/dri.c"
+    ],
+    "review": "build/codex/evidence/chromerec-review-r4.md",
+    "adaptations": "Generated DRIUnlock checks dri_native_holder (the screen's DRI1 identity) instead of dri_native_authorized, as Linux DRM_IOCTL_UNLOCK is DRM_AUTH only; DRILock keeps the full authorization. Native xddx_dri1_pause checks holder identity before the release. Native xddx_dri1_lock_depth and xddx_dri1_recover_rollback (original DRIUnlock at most twice while the count exceeds the recorded depth) let a refused recovery admission release only its own reference, keeping a retained LeaveVT exclusion as server.c does.",
+    "native_files": [
+      "src/kernel/drivers/video/xddx/dri.c",
+      "src/kernel/drivers/video/xddx/dri_generate.py",
+      "src/kernel/drivers/video/xddx/gen/dri_native.c.inc",
+      "src/kernel/drivers/video/xddx/include/xddx_dri.h"
+    ],
+    "evidence": "docs/validation/fx-chromerec.md"
   }
 }

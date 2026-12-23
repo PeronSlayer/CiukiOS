@@ -8,9 +8,11 @@
  * nothing specific to one driver: that comes through struct xddx_driver. */
 #include "xddx.h"
 #include "xddx_drm.h"
+#include "xddx_dri.h"
 #include "dri2.h"
 #include "xddx_xvmc.h"
 extern bool xddx_xvmc_busy(ScreenPtr) __attribute__((weak));
+extern bool xddx_xvmc_transition_busy(ScreenPtr) __attribute__((weak));
 extern int xddx_xvmc_unbind(ScreenPtr) __attribute__((weak));
 #include "xddx_events.h"
 #include "xf86Crtc.h"
@@ -249,6 +251,23 @@ static void load_palette(struct xddx *p, struct xddx_screen *s)
 /* The firmware's scanout is kept (xddx_driver.scanout_kept): its DAC and
  * blanking state belong to the firmware, not to the server's colormap. */
 static bool kept(const struct xddx *p) { return p->driver->scanout_kept && p->driver->scanout_kept(); }
+/* fx-chromerec Part 10 (review r7 finding 6b): the step xddx_enter runs
+ * after a successful EnterVT, for a retaining owner that published the
+ * screen through a verified-return recovery and programmed the mode again
+ * with EnterVT's register head (chrome_port_vt_reenter): CMapEnterVT's
+ * colormap (xf86cmap.c) and xf86VTSwitch's SaveScreen, skipped when the
+ * scanout was kept, as in xddx_enter. */
+int xddx_vt_colormap(struct xddx *p)
+{
+    if (!p || p != xddx_current || !p->current || !p->current->open) return -EINVAL_;
+    struct xddx_screen *s = p->current;
+    if (p->state != XDDX_ACTIVE || p->recovering || p->fault || p->fault_hold || p->event_dispatch ||
+        p->framebuffer_owner || p->mapping_callbacks) return -EBUSY_;
+    if (kept(p)) return 0;
+    load_palette(p, s); /* CMapEnterVT */
+    s->screen.SaveScreen(&s->screen, SCREEN_SAVER_FORCER); /* xf86VTSwitch */
+    return result(p);
+}
 /* fx-ddxintel: after an engine timeout, a port that releases only on its
  * kernel owner's stop proof (xddx_release_ready) never synchronizes the
  * timed-out engine again. Other ports keep re-checking it (their checked
@@ -262,7 +281,8 @@ __attribute__((weak)) bool xddx_driver_timeout_proof(void)
  * the engine itself, as without a DRM provider. */
 static bool checked_drm(const struct xddx *p) { return p->sv->drm && !p->sv->drm->legacy; }
 static bool checked_profile(const struct xddx *p) { return p->sv->physical_read || checked_drm(p); }
-static bool engine_lost(const struct xddx *p) { return p->engine_timeouts && xddx_driver_timeout_proof(); }
+static bool engine_lost(const struct xddx *p)
+{ return p->engine_timeouts>p->recovered_timeouts && xddx_driver_timeout_proof(); }
 static void quiesce(struct xddx *p, struct xddx_screen *s)
 {
     /* XAALeaveVT / XAA's SwitchMode wrapper: sync a busy engine;
@@ -316,6 +336,7 @@ static int close_screen(struct xddx *p, struct xddx_screen *s)
     extern bool xddx_glx_screen_busy(ScreenPtr) __attribute__((weak));
     if (xddx_glx_screen_busy && xddx_glx_screen_busy(&s->screen)) return -16;
     if (p->event_dispatch) return -EBUSY_;
+    if (s->dri1_vt_retained) return -EBUSY_;
     if (xddx_exa_access_active(&s->screen)) return -EBUSY_;
     if (xddx_xvmc_busy && xddx_xvmc_busy(&s->screen)) return -EBUSY_;
     if (!s->open && !s->failed_start) return 0;
@@ -341,7 +362,7 @@ static int close_screen(struct xddx *p, struct xddx_screen *s)
     } else {
         /* fx-ddxintel: a port that needs its owner's stop proof after an
          * engine timeout never synchronizes the timed-out engine again. */
-        if (p->state == XDDX_ACTIVE && !engine_lost(p)) quiesce(p, s);
+        if (p->state == XDDX_ACTIVE && !engine_lost(p) && !p->recovery_failed && !p->retiring_failed) quiesce(p, s);
         /* Checked owners must retain the old screen and its mapping ledger
          * until the engine drained. Legacy drivers may reset in CloseScreen. */
         if (checked_profile(p) && p->fault) return result(p);
@@ -478,11 +499,29 @@ int xddx_close(struct xddx *p)
     return result(p);
 }
 
+/* This is the common native DRI1 lifetime boundary, not a chip-specific
+ * replacement for EnterVT/LeaveVT. Providers must retain all client state
+ * on failure and issue no new hardware authority. */
+static int dri1_vt(struct xddx *p, unsigned event)
+{
+    if (!p->current || !p->current->dri1_live || !p->sv->dri1_vt) return 0;
+    int e=p->sv->dri1_vt(p->sv->drm_ctx,event);
+    if (!e && event==XDDX_DRI1_LEAVE_PREPARE) p->current->dri1_vt_retained=true;
+    if (!e && (event==XDDX_DRI1_LEAVE_ABORT || event==XDDX_DRI1_ENTER_COMMIT))
+        p->current->dri1_vt_retained=false;
+    return e;
+}
 int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mode *want)
 {
     if (!p || p != xddx_current || !l || !want) return -EINVAL_;
     if (p->event_dispatch || p->framebuffer_owner || p->scanout_owner || p->mapping_callbacks || p->vt_switch_disabled) return -EBUSY_;
+    if (p->current && xddx_xvmc_transition_busy &&
+        xddx_xvmc_transition_busy(&p->current->screen)) return -EBUSY_;
     if (p->state == XDDX_BORROWED_3D) return -EBUSY_;
+    if (p->current && p->current->dri1_vt_retained) {
+        if (p->fault) return result(p);
+        if (p->state!=XDDX_AWAY) return -EBUSY_;
+    }
     if (p->driver->mode_valid(p->pci.device, l, want, 0)) return -EINVAL_;
     xddx_wait_begin();
     if (!checked_drm(p)) p->fault = NULL;
@@ -601,15 +640,32 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
         }
     } else if (p->state == XDDX_AWAY) {
         /* xf86VTSwitch, entering. */
+        int prepared=dri1_vt(p,XDDX_DRI1_ENTER_PREPARE);
+        if (prepared) return prepared;
+        if (p->dri1_return_deferred) {
+            int lock=xddx_dri1_return_lock(p);
+            if (lock) return lock;
+        }
         scrn->currentMode = m;
         scrn->frameX0 = scrn->frameY0 = 0;
         scrn->frameX1 = m->HDisplay - 1; scrn->frameY1 = m->VDisplay - 1;
-        if (!scrn->EnterVT(index, 0)) return p->fault ? result(p) : -EIO_;
+        if (!scrn->EnterVT(index, 0)) {
+            (void)dri1_vt(p,XDDX_DRI1_ENTER_ABORT);
+            if (s->dri1_vt_retained && !p->fault) p->fault="dri1_vt_restore_failed";
+            return p->fault ? result(p) : -EIO_;
+        }
         scrn->vtSema = TRUE;
         p->state = XDDX_ACTIVE;
         if (!kept(p)) {
             load_palette(p, s); /* CMapEnterVT */
             s->screen.SaveScreen(&s->screen, SCREEN_SAVER_FORCER); /* xf86VTSwitch */
+        }
+        int restored=p->fault ? result(p) :
+            dri1_vt(p,p->dri1_return_deferred ? XDDX_DRI1_ENTER_VERIFY : XDDX_DRI1_ENTER_COMMIT);
+        if (restored) {
+            (void)dri1_vt(p,XDDX_DRI1_ENTER_ABORT);
+            if (s->dri1_vt_retained && !p->fault) p->fault="dri1_vt_commit_failed";
+            return restored;
         }
     } else if (m != scrn->currentMode) {
         /* xf86SwitchMode. */
@@ -633,14 +689,46 @@ int xddx_leave(struct xddx *p)
     if (!p || p != xddx_current) return -EINVAL_;
     if (p->event_dispatch) return -EBUSY_;
     if (p->vt_switch_disabled) return -EBUSY_;
+    if (p->current && xddx_xvmc_transition_busy &&
+        xddx_xvmc_transition_busy(&p->current->screen)) return -EBUSY_;
     xddx_wait_begin();
-    if (p->state != XDDX_ACTIVE || !p->current) return p->state == XDDX_AWAY ? 0 : -EINVAL_;
+    if (p->state != XDDX_ACTIVE || !p->current)
+        return p->state == XDDX_AWAY ? dri1_vt(p,XDDX_DRI1_LEAVE_COMMIT) : -EINVAL_;
     struct xddx_screen *s = p->current;
     if (xddx_exa_access_active(&s->screen)) return -EBUSY_;
+    if (checked_profile(p) && p->fault) return result(p);
+    int authority=p->sv->dri1_authorize ? p->sv->dri1_authorize(p->sv->ctx) : 0;
+    if (authority) return authority;
+    /* fx-recland: the DRI wakeup reference is the lent master's (VIA,
+     * services->dri1_authorize). Since fx-vialand the X server's own DRI1
+     * masters (i810, Radeon UMS, SiS) have a DRI screen private too; their
+     * lock stays with the request boundary (xddx_request_begin/end). */
+    int lock=p->sv->dri1_authorize ? xddx_dri1_lent_resume(p) : 0;
+    if (lock) return lock;
+    int prepared=dri1_vt(p,XDDX_DRI1_LEAVE_PREPARE);
+    if (prepared) return prepared;
     if (!checked_drm(p)) p->fault = NULL;
     if (!engine_lost(p)) quiesce(p, s);
-    if (checked_profile(p) && p->fault) return result(p);
-    if (!xddx_release_ready(s->scrn)) return -EBUSY_;
+    if (checked_profile(p) && p->fault) {
+        /* Quiesce itself failed after admission closed. Keep every client
+         * excluded; clearing the generic fault is not a stop certificate. */
+        return result(p);
+    }
+    if (!xddx_release_ready(s->scrn)) {
+        if (!p->fault) (void)dri1_vt(p,XDDX_DRI1_LEAVE_ABORT);
+        return -EBUSY_;
+    }
+    if (XDDX_HOOK(vt_ready) && !XDDX_HOOK(vt_ready)(s->scrn)) {
+        if (!p->fault) (void)dri1_vt(p,XDDX_DRI1_LEAVE_ABORT);
+        return -EBUSY_;
+    }
+    if (p->sv->vt_snapshot) {
+        int e=p->sv->vt_snapshot(p->sv->ctx);
+        if (e) {
+            if (!p->fault) (void)dri1_vt(p,XDDX_DRI1_LEAVE_ABORT);
+            return e;
+        }
+    }
     /* xf86VTSwitch, leaving. As in the X server the mappings stay: the driver
      * touches none of them until the next EnterVT. fx-r300 c22 (design
      * f7-family-radeon-r300.md 21.35): so do the DRI2 drawables and their
@@ -667,11 +755,95 @@ int xddx_leave(struct xddx *p)
     s->scrn->vtSema = FALSE;
     s->resident_rows = 0;
     p->state = XDDX_AWAY;
-    return result(p);
+    int parked=dri1_vt(p,XDDX_DRI1_LEAVE_COMMIT);
+    return parked ? parked : result(p);
 }
 
 const char *xddx_fault(const struct xddx *p) { return p ? p->fault : "closed"; }
-void xddx_fault_clear(struct xddx *p) { if (p) p->fault = NULL; }
+void xddx_fault_clear(struct xddx *p)
+{
+    /* A failed retained-client transition owns more than a generic access
+     * fault: its original device callbacks/snapshots must be restored by a
+     * qualified owner. Keep its failure across ordinary fault clearing. */
+    if (p && !p->recovering && !p->recovery_failed &&
+        (!p->current || !p->current->dri1_vt_retained)) p->fault = NULL;
+}
+
+int xddx_recover(struct xddx *p,bool verified_vt_return)
+{
+    if (!p || p!=xddx_current || !p->current || !p->current->open) return -EINVAL_;
+    struct xddx_screen *s=p->current;
+    if (p->recovering || p->framebuffer_owner || p->mapping_callbacks || p->event_dispatch ||
+        (p->state!=XDDX_ACTIVE && p->state!=XDDX_BORROWED_3D &&
+         !(verified_vt_return && p->state==XDDX_AWAY)) || (!s->scrn->vtSema && !verified_vt_return) ||
+        xddx_exa_access_active(&s->screen) ||
+        (xddx_xvmc_transition_busy && xddx_xvmc_transition_busy(&s->screen))) return -EBUSY_;
+    if (!XDDX_HOOK(recover_init) || !XDDX_HOOK(recover_test) || !XDDX_HOOK(recover_commit))
+        return -EOPNOTSUPP_;
+    /* A provider's prepare closes every client entry, including calls that
+     * can sleep before publishing a file. No hardware work before it succeeds.
+     * An interrupted LeaveVT may already own the same retained exclusion. */
+    int e=xddx_dri1_recover_lock(p);
+    if (e) return e;
+    e=p->sv->dri1_vt ? p->sv->dri1_vt(p->sv->drm_ctx,XDDX_DRI1_RECOVER_PREPARE) : 0;
+    if (e) {
+        if (!s->dri1_vt_retained) {
+            const char *fault=p->fault;p->fault=NULL;
+            (void)xddx_dri1_recover_unlock(p);p->fault=fault;
+        }
+        return e;
+    }
+    enum xddx_state previous_state=p->state;
+    Bool previous_vt=s->scrn->vtSema;
+    if (!p->recovery_fault) p->recovery_fault=p->fault;
+    p->recovering=true;
+    /* Only the common DOS broker's verified return may lend the retained
+     * VT to its own recovery calls. Admission remains closed throughout. */
+    p->state=XDDX_ACTIVE;
+    if (verified_vt_return) s->scrn->vtSema=TRUE;
+    p->recovery_failed=true;
+    p->fault=NULL;
+    xddx_wait_begin();
+    if (p->sv->dri1_vt) e=p->sv->dri1_vt(p->sv->drm_ctx,XDDX_DRI1_RECOVER_STOP);
+    if (!e && !p->fault) e=XDDX_HOOK(recover_init)(s->scrn);
+    if (!e && !p->fault && p->sv->dri1_vt)
+        e=p->sv->dri1_vt(p->sv->drm_ctx,XDDX_DRI1_RECOVER_START);
+    if (!e && !p->fault) e=XDDX_HOOK(recover_test)(s->scrn);
+    if (!e && !p->fault && p->sv->dri1_vt)
+        e=p->sv->dri1_vt(p->sv->drm_ctx,XDDX_DRI1_RECOVER_VERIFY);
+    if (!e && !p->fault) e=XDDX_HOOK(recover_commit)(s->scrn);
+    if (p->fault && !e) e=result(p);
+    if (!e) e=xddx_dri1_recover_unlock_ready(p);
+    if (!e && p->sv->dri1_vt && !p->dri1_return_deferred)
+        e=p->sv->dri1_vt(p->sv->drm_ctx,XDDX_DRI1_RECOVER_COMMIT);
+    if (e) {
+        if (p->sv->dri1_vt) (void)p->sv->dri1_vt(p->sv->drm_ctx,XDDX_DRI1_RECOVER_ABORT);
+        /* Admission is closed by the provider's lost/paused state. The
+         * server lock must not survive ABORT, including a failed DOS return. */
+        const char *fault=p->fault;p->fault=NULL;
+        xddx_dri1_recover_abort_unlock(p);p->fault=fault;
+        if (!p->fault) p->fault=p->recovery_fault ? p->recovery_fault : "xddx_recovery_failed";
+        p->recovering=false;
+        p->state=previous_state;s->scrn->vtSema=previous_vt;
+        return e;
+    }
+    /* Positive certificate: device tests and the provider's final DMA/IRQ
+     * obligations all passed. Native publication below never yields. */
+    /* No callback or yield lies between the preflight, COMMIT and unlock.
+     * The original void DRIUnlock consumes the already checked references. */
+    int unlocked=p->dri1_return_deferred ? 0 : xddx_dri1_recover_unlock(p);
+    if (p->dri1_return_deferred) p->dri1_return_recovery=true;
+    s->exa_sync_failed=false;
+    s->dri1_vt_retained=p->dri1_return_deferred;
+    p->fault=unlocked ? "xddx_recover_unlock_failed" : NULL;
+    p->fault_hold=NULL;
+    p->recovery_fault=NULL;
+    p->recovery_failed=false;
+    p->recovered_timeouts=p->engine_timeouts;
+    p->recovering=false;
+    p->state=XDDX_ACTIVE;
+    return 0;
+}
 
 /* ---- 2D ---- */
 static struct xddx_screen *engine(struct xddx *p, int x, int y, int w, int h, int *error)
@@ -720,7 +892,7 @@ int xddx_handoff_3d(struct xddx *p)
         if (!s->exa->WaitMarker || !XDDX_HOOK(idle_2d) || !XDDX_HOOK(resume_2d))
             return -EOPNOTSUPP_;
     } else if (!s->xaa || !s->xaa->Sync) return -EOPNOTSUPP_;
-    if (p->engine_timeouts) return -EIO_;
+    if (p->engine_timeouts>p->recovered_timeouts) return -EIO_;
     int e = xddx_sync(p);
     if (e) return e;
     xddx_dri2_invalidate(&s->screen);
@@ -729,7 +901,7 @@ int xddx_handoff_3d(struct xddx *p)
          * Keep ACTIVE until the port proves the full idle postcondition. */
         e = xddx_idle_2d(s->scrn);
         if (e || p->fault) return e ? e : result(p);
-        if (p->engine_timeouts || s->exa_sync_failed) return -EIO_;
+        if (p->engine_timeouts>p->recovered_timeouts || s->exa_sync_failed) return -EIO_;
     }
     s->resident_rows = 0;
     p->state = XDDX_BORROWED_3D;
@@ -745,7 +917,7 @@ int xddx_handback_2d(struct xddx *p)
      * users stopped. On refusal the exact borrowed state is retained. */
     int e = p->sv->gpu_quiesce(p->sv->ctx);
     if (e) return e;
-    if (p->engine_timeouts || p->fault) return -EIO_;
+    if (p->engine_timeouts>p->recovered_timeouts || p->fault) return -EIO_;
     xddx_wait_begin();
     e = xddx_resume_2d(p->current->scrn);
     if (e || p->fault) return e ? e : result(p);

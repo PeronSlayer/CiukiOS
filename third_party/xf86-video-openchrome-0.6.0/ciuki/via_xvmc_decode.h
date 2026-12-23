@@ -179,6 +179,27 @@ static int viaFrameRead(void *opaque, uint32_t offset, uint32_t *value)
     *value = VIAGETREG(offset);
     return viaFrameReady(f) ? 0 : f->error;
 }
+
+Bool viaNativeXvMCRecover(ScrnInfoPtr scrn)
+{
+    VIAPtr via=scrn ? VIAPTR(scrn) : NULL;
+    if (!via || !xddx_current || !xddx_current->recovering || !viaNativeVideoReady(via)) return FALSE;
+    /* Preserve the original MPEG/HQV waits and complete normal/Pro reset
+     * encoder. No fabricated register reset and no deletion of live DIX
+     * contexts, matrices, surfaces or subpictures. */
+    if (!viaNativeXvMCIdle(via)) return FALSE;
+    struct via_native_xvmc_frame f={.scrn=scrn,.agp=via->agpDMA};
+    f.start=xddx_current->sv->now_us(xddx_current->sv->ctx);
+    struct chrome_xvmc_packet_io io={&f,viaFrameAlloc,viaFrameFree,viaFrameSubmit,viaFrameIdle,viaFrameRead};
+    bool pro=via->ChipId==PCI_CHIP_VT3259 || via->ChipId==PCI_CHIP_VT3364;
+    f.packets=chrome_xvmc_packets_create(pro,&io);
+    if (!f.packets) return viaNativeVideoFail(via,"openchrome_recovery_decoder_alloc");
+    int e=chrome_xvmc_packets_reset(f.packets);
+    if (!e) e=chrome_xvmc_packets_flush(f.packets);
+    if (!e) e=viaFrameIdle(&f);
+    chrome_xvmc_packets_destroy(f.packets);
+    return !e && !f.error && viaNativeXvMCIdle(via);
+}
 /* Native per-call exclusion replaces Xlib's CPU mutex, with authority checks
  * at every original lock/unlock edge; the outer guard releases only once. */
 #define NXF_ppthread_mutex_lock(arg) do { if (!viaFrameReady(pViaXvMC->xl)) return BadAccess; } while (0)

@@ -79,4 +79,16 @@ Bool xddx_dri1_context_listed(XID id);
 /* fx-vialand: not xddx_dri1_resume, which is the kernel's dri1.h entry. */
 int xddx_dri1_lent_resume(struct xddx *);
 int xddx_dri1_lent_pause(struct xddx *);
+int xddx_dri1_recover_lock(struct xddx *);
+int xddx_dri1_recover_unlock_ready(struct xddx *);
+int xddx_dri1_recover_unlock(struct xddx *);
+/* fx-chromerec Part 7 (review r4 finding 5): the nesting before a recovery
+ * lock, and the rollback that releases only what that lock added. */
+int xddx_dri1_lock_depth(struct xddx *);
+int xddx_dri1_recover_rollback(struct xddx *, int depth);
+void xddx_dri1_recover_abort_unlock(struct xddx *);
+int xddx_dri1_return_begin(struct xddx *);
+int xddx_dri1_return_lock(struct xddx *);
+int xddx_dri1_return_commit(struct xddx *);
+int xddx_dri1_return_abort(struct xddx *);
 #endif

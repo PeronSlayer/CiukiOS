@@ -62,6 +62,11 @@ static struct {
      * the current client's record, as unichrome/mesa_owner.c client_wire. */
     int shared_map;
     struct drm_shared_map *sarea_map;
+    /* fx-recland: the module file's DRM core requests (module_core); the
+     * master's context, how many more LOCKs find it holding the word before
+     * it frees it, and the LOCKs answered EAGAIN for another holder. */
+    unsigned kernel_contexts,kernel_locks,kernel_unlocks;
+    uint32_t master_context;unsigned master_holds,lock_contended;
 } model;
 static void track_blocks(unsigned command,const uint32_t *w) {
     if(command==DRM_VIA_ALLOCMEM) {
@@ -84,7 +89,46 @@ static int map_control(unsigned command,void *record,uint32_t bytes) {
     if(!model.sarea_map) return -ENOMEM;
     return drm_shared_map_control(model.sarea_map,drm_client_pid(model.service),command,record,bytes);
 }
+/* fx-recland: a client with a mapped SAREA holds a VIA module file
+ * (unichrome/mesa_owner.c client_wire maps only for m->file), and that
+ * file's uc_via_wire answers fx-chromerec Part 7's three DRM core requests
+ * (via_drm/module.c): ADD_CTX returns the file's one context, LOCK and
+ * UNLOCK take and free the hardware lock word of the module's SAREA
+ * (uc_via_native_lock/unlock; _DRM_LOCK_HELD 0x80000000, _DRM_LOCK_CONT
+ * 0x40000000). The loader sends them on a mapped SAREA
+ * (sdk/mesa/drivers/unichrome/unichrome.c, dri_platform.c kernel_lock). */
+static int module_core(unsigned command,void *record,uint32_t bytes) {
+    if(!record || bytes!=8) return -EINVAL;
+    uint32_t w[2];memcpy(w,record,sizeof(w));
+    volatile uint32_t *lock=(volatile uint32_t *)(void *)shm_host_frame(SHM_HOST_SAREA_FRAME);
+    uint32_t context=model.opens;   /* one context per file open */
+    if(command==DRM_IOCTL_ADD_CTX) {
+        if(w[1]) return -EINVAL;
+        w[0]=context;memcpy(record,w,sizeof(w));model.kernel_contexts++;return 0;
+    }
+    if(w[0]!=context) return -EINVAL;
+    uint32_t holder=*lock&~0xc0000000u;
+    if(command==DRM_IOCTL_LOCK) {
+        if((*lock&0x80000000u) && holder!=context) {
+            /* A non-master caller never sleeps in the module: EAGAIN while
+             * another context holds the word (uc_via_native_lock). The
+             * master frees it after master_holds such answers. */
+            if(!model.master_context || holder!=model.master_context || model.master_holds) {
+                if(model.master_holds) model.master_holds--;
+                model.lock_contended++;assert(model.lock_contended<1000);return -EAGAIN;
+            }
+            *lock=model.master_context;   /* drm_legacy_lock_free */
+        }
+        *lock=0x80000000u|context;model.kernel_locks++;return 0;
+    }
+    if(w[1] || holder!=context) return -EINVAL;
+    *lock=context;model.kernel_unlocks++;return 0;   /* uc_via_native_unlock: the context stays, unheld */
+}
+static int is_core(unsigned command) {
+    return command==DRM_IOCTL_ADD_CTX || command==DRM_IOCTL_LOCK || command==DRM_IOCTL_UNLOCK;
+}
 static uint32_t control_out(uint32_t command,const void *record,uint32_t bytes) {
+    if(model.shared_map && is_core(command)) return bytes==8 ? 8u : 0u;   /* the module's copied reply */
     if(command==CIUKI_DRM_IOCTL_MAP) return bytes==sizeof(struct ciuki_drm_map) ? bytes : 0;   /* as mesa_owner.c */
     return uc_mesa_reply_bytes(command,record,bytes);
 }
@@ -149,6 +193,7 @@ static int command(void *p,struct ciuki_w32_render3d_args *a,void *data,uint32_t
     struct uc_mock *m=p;
     if(model.shared_map && (a->resource==CIUKI_DRM_IOCTL_MAP || a->resource==CIUKI_DRM_IOCTL_UNMAP))
         return map_control(a->resource,data,bytes);
+    if(model.shared_map && is_core(a->resource)) return module_core(a->resource,data,bytes);
     int e=uc_mesa_wire(m->drm,a->resource,data,bytes);
     if(!e && bytes==16 && data) track_blocks(a->resource,data);
     if(e && a->resource==DRM_VIA_FREEMEM) model.freemem_refused++;   /* part 17: an index this client does not hold */
@@ -160,6 +205,8 @@ static int command_ref(void *p,struct ciuki_w32_render3d_args *a,const struct dr
     if(a->bytes && a->bytes!=sizeof(r->ioctl)) return -EINVAL;
     if(model.shared_map && (a->resource==CIUKI_DRM_IOCTL_MAP || a->resource==CIUKI_DRM_IOCTL_UNMAP))
         return map_control(a->resource,a->bytes ? r->argument : NULL,a->bytes ? r->argument_bytes : 0);
+    if(model.shared_map && is_core(a->resource))
+        return module_core(a->resource,a->bytes ? r->argument : NULL,a->bytes ? r->argument_bytes : 0);
     struct uc_mesa_user user={r->user->ctx,r->user->read,r->user->write};
     int e=uc_mesa_wire_ref(m->drm,a->resource,a->bytes ? r->argument : NULL,a->bytes ? r->argument_bytes : 0,
                            a->bytes ? r->ioctl.data_address : 0,a->bytes ? r->ioctl.data_bytes : 0,&user);
@@ -646,10 +693,15 @@ static void mismatch_case(void) {
  * drm/shared_map.c record (as unichrome/mesa_owner.c client_wire and
  * close_device) over drm_shared_map_host.c, where the loader's view is real
  * memory mapping the record's frames.
- *  A. The loader's lock word reaches the module's SAREA through its view.
- *     The recovery stop revokes the view (the frames page() answers become
- *     the record's zero pages); while lost and after the reopen the loader's
- *     lock and ctxOwner writes land there, never in the module's SAREA. The
+ *  A. The loader's lock word reaches the module's SAREA through its view
+ *     (fx-recland: the kernel's LOCK of fx-chromerec Part 7 writes it there,
+ *     module_core). The recovery stop revokes the view (the frames page()
+ *     answers become the record's zero pages); while lost and after the
+ *     reopen the loader's lock and ctxOwner writes land there, never in the
+ *     module's SAREA: the device discards the LOCK and the loader takes the
+ *     word through its view (dri_platform.c lock_word_take); after the
+ *     reopen the context's kernel context is the retired client's and it
+ *     locks through the view alone (unichrome.c unichrome_reopened). The
  *     context destroyed after the reopen unmaps the dead view through the new
  *     client's record; records and views return to the baseline.
  *  B. A context destroyed while its device is lost: its UNMAP does not reach
@@ -667,7 +719,21 @@ static void mismatch_case(void) {
  *     without a request, the new view stays mapped (the module's SAREA) and
  *     the loader's lock reaches the module through it. Without the guard
  *     (unichrome.c sarea_mapped) the kept UNMAP removes the new view and the
- *     loader's next SAREA access faults. */
+ *     loader's next SAREA access faults.
+ *  D. fx-recland: the kernel's lock contended. The master holds the word;
+ *     the module answers the client's LOCK EAGAIN (a non-master never sleeps
+ *     there, uc_via_native_lock), which the device takes as a pause and
+ *     answers 0 (sdk/mesa/device.c exchange). That 0 is not the grant: the
+ *     loader waits and asks again until the kernel grants it after the
+ *     master frees the word. Without the check (dri_platform.c
+ *     lock_word_take) Mesa flushes without the lock and aborts
+ *     (via_ioctl.c viaFlushDmaLocked).
+ *  E. fx-recland: the lease composes after another context last held the
+ *     word, so Mesa's DRM_CAS fast path fails and drmGetLock runs; every
+ *     request is set aside. The loader takes the free word through its live
+ *     view as the kernel would (drm_lock_take: only an unheld word), no
+ *     LOCK reaches the kernel, Mesa's work is set aside, and the next frame
+ *     after the cover is shown. */
 static uint32_t *sarea_word(unsigned char *page,size_t at) { return (uint32_t *)(void *)(page+at); }
 static void shared_map_case(void) {
     shm_host_init(10);model.shared_map=1;
@@ -684,7 +750,8 @@ static void shared_map_case(void) {
     GLuint kept=lost_texture(0x5a);
     for(unsigned f=0;f<2;f++) assert(lost_frame(kept));
     uint32_t lock=*sarea_word(module,0);
-    assert(lock && *sarea_word((unsigned char *)(uintptr_t)view,0)==lock);   /* drmGetLock/DRM_CAS through the view */
+    assert(lock && *sarea_word((unsigned char *)(uintptr_t)view,0)==lock);   /* the kernel's LOCK, then DRM_CAS, through the view */
+    assert(model.kernel_contexts && model.kernel_locks);
     assert(!drm_close_service(model.service) && model.closes==closes+1);
     assert(shm_host.revokes==revokes+1 && shm_host.views==views+1 && shm_host.records==records+1);   /* the orphan */
     uint32_t dummy=0;assert(!shm_host_view_frame(view,0,&dummy) && dummy && dummy!=SHM_HOST_SAREA_FRAME);
@@ -696,7 +763,15 @@ static void shared_map_case(void) {
     *sarea_word(module,0)=0xdeadbeefu;*sarea_word(module,owner)=0xdeadbeefu;*sarea_word(zero,owner)=0x7777u;
     for(unsigned f=0;f<2 && rebound_records==rebound;f++) (void)lost_frame(kept);
     assert(rebound_records==rebound+1);
+    /* fx-recland: the dead view's word last released by another context
+     * (unichrome.c view_retired: one created on this view after the
+     * reopen), so Mesa's DRM_CAS fast path fails and drmGetLock runs. It
+     * locks through the view alone: no kernel LOCK naming the retired
+     * client's context (the new client answers -EINVAL, module_core). */
+    *sarea_word(zero,0)=lock+1;
+    unsigned reopened_locks=model.kernel_locks;
     assert(lost_frame(kept));
+    assert(model.kernel_locks==reopened_locks);
     if(*sarea_word(module,0)!=0xdeadbeefu || *sarea_word(module,owner)!=0xdeadbeefu || !*sarea_word(zero,0) ||
        *sarea_word(zero,owner)==0x7777u)
         fprintf(stderr,"shared map A: module lock %#x owner %#x, zero page lock %#x owner %#x\n",*sarea_word(module,0),
@@ -710,6 +785,10 @@ static void shared_map_case(void) {
          "reopened loader's writes kept off the module's SAREA, the dead view unmapped through the new client's record, "
          "records back to baseline PASS");
     /* B */
+    /* fx-recland: A's 0xdeadbeef carries DRM_LOCK_HELD, the master's hold;
+     * a client's kernel LOCK waits for it (uc_via_native_lock). The master
+     * frees it (drm_legacy_lock_free: its context stays, unheld). */
+    *sarea_word(module,0)=0xdeadbeefu&~0xc0000000u;
     unsigned opens=model.opens;closes=model.closes;revokes=shm_host.revokes;unmaps=shm_host.unmaps;
     rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc) && gl_current()->mesa_private);
     kept=lost_texture(0x5a);
@@ -757,10 +836,44 @@ static void shared_map_case(void) {
     assert(*sarea_word(module,0) && *sarea_word((unsigned char *)(uintptr_t)second,0)==*sarea_word(module,0));
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && !model.service->drm);
     assert(shm_host.views==views && shm_host.unmaps==unmaps+2 && model.unmap_requests==requests+2 && shm_host.records==records);
-    model.shared_map=0;
     printf("production SAREA map: an UNMAP that ran and was answered EACCES is kept, the next context's view at the same "
            "address (%#x, first fit) is not unmapped by it (no request), the lock reaches the module's SAREA, records and "
            "views back to baseline PASS\n",second);
+    /* D */
+    unmaps=shm_host.unmaps;
+    rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc) && gl_current()->mesa_private);
+    assert(lost_frame(0));
+    uint32_t mine=*sarea_word(module,0);
+    assert(mine && !(mine&0xc0000000u));   /* this client's context, released */
+    unsigned locks=model.kernel_locks,contended=model.lock_contended;
+    model.master_context=mine+1;model.master_holds=3;*sarea_word(module,0)=0x80000000u|model.master_context;
+    shown=model.presents;
+    assert(lost_frame(0) && model.presents==shown+1);
+    if(model.lock_contended!=contended+3 || model.kernel_locks!=locks+1 || *sarea_word(module,0)!=mine)
+        fprintf(stderr,"shared map D: contended %u/%u kernel locks %u/%u module lock %#x/%#x\n",model.lock_contended,
+                contended+3,model.kernel_locks,locks+1,*sarea_word(module,0),mine);
+    assert(model.lock_contended==contended+3 && !model.master_holds);
+    assert(model.kernel_locks==locks+1 && *sarea_word(module,0)==mine);   /* granted by the kernel after the master's release */
+    puts("production SAREA map: the kernel lock contended by the master, EAGAIN taken as a pause by the device, the loader "
+         "waits for the kernel's grant (3 refusals, then one LOCK granted), the frame shown, the word released PASS");
+    /* E */
+    *sarea_word(module,0)=model.master_context;   /* the master held it last */
+    locks=model.kernel_locks;unsigned refusals=model.composed_refusals;
+    model.composing=1;
+    (void)lost_frame(0);
+    model.composing=0;
+    if(model.composed_refusals==refusals || model.kernel_locks!=locks || *sarea_word(module,0)!=mine)
+        fprintf(stderr,"shared map E: refusals %u/%u kernel locks %u/%u module lock %#x/%#x\n",model.composed_refusals,
+                refusals,model.kernel_locks,locks,*sarea_word(module,0),mine);
+    assert(model.composed_refusals>refusals && model.kernel_locks==locks && *sarea_word(module,0)==mine);
+    shown=model.presents;
+    assert(lost_frame(0) && model.presents==shown+1);
+    assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && !model.service->drm);
+    assert(shm_host.views==views && shm_host.unmaps==unmaps+1 && shm_host.records==records);
+    model.master_context=0;model.shared_map=0;
+    puts("production SAREA map: a covered lease with the word last held by another context: the loader takes the unheld "
+         "word through its live view (no kernel LOCK), the work set aside, the next frame shown, views back to "
+         "baseline PASS");
 }
 static void lost_device(void) {
     static uint32_t pixels[640*480]; struct w32_dib dib=test_dib(pixels,640,480,32,0,1);

@@ -11,6 +11,9 @@ struct chrome_platform {
     struct xddx_services services;
     uint64_t generation;
     bool (*lease_valid)(void *ctx, uint64_t generation);
+    /* After all functional tests, before the module reopens client entry.
+     * Reacquire retained private storage claims under the common owner. */
+    int (*recover_publish)(void *ctx);
 };
 struct chrome_port;
 struct chrome_info {
@@ -23,7 +26,25 @@ int chrome_port_info(struct chrome_port *, struct chrome_info *);
 int chrome_port_open(const struct xddx_pci *, const struct chrome_platform *,
                      const struct xddx_option *, unsigned, struct chrome_port **);
 int chrome_port_enter(struct chrome_port *, const struct xddx_layout *, const struct xddx_mode *);
+int chrome_port_return_begin(struct chrome_port *);
+int chrome_port_return_commit(struct chrome_port *);
+int chrome_port_return_abort(struct chrome_port *);
+int chrome_port_recover_lock(struct chrome_port *);
+int chrome_port_lock_depth(struct chrome_port *);
+int chrome_port_recover_rollback(struct chrome_port *, int depth);
 int chrome_port_leave(struct chrome_port *);
+/* fx-chromerec Part 9: after a refused EnterVT of the last chrome_port_enter
+ * (server still away), restore what it programmed with VIALeaveVT's
+ * register-only tail. 1 when registers were restored, 0 when EnterVT wrote
+ * nothing, a negative error otherwise. Owner-private. */
+int chrome_port_vt_unwind(struct chrome_port *);
+/* fx-chromerec Part 9: EnterVT's register head (saves, xf86SetDesiredModes,
+ * cursor and video restore) after a recovery-certified retry of an unwound
+ * return; 0 or a negative error (the server keeps its fault). */
+int chrome_port_vt_reenter(struct chrome_port *);
+int chrome_port_recover(struct chrome_port *, bool verified_vt_return);
+bool chrome_port_cpu_idle(struct chrome_port *);
+int chrome_port_rebind(struct chrome_port *, uint64_t old_generation, uint64_t new_generation);
 int chrome_port_close(struct chrome_port *);
 int chrome_port_destroy(struct chrome_port *);
 int chrome_port_sync(struct chrome_port *);
@@ -50,5 +71,7 @@ int chrome_port_application(struct chrome_port *, struct chrome_application **,
                             uint32_t pid, struct ciuki_drm_xvmc *, void *, unsigned,
                             const struct chrome_application_clip *);
 int chrome_port_application_close(struct chrome_port *, struct chrome_application *, uint32_t pid);
+/* Independent idle proof and permanent owner loss are required by caller. */
+int chrome_port_application_retire(struct chrome_port *, struct chrome_application *, uint32_t pid);
 bool chrome_port_application_busy(const struct chrome_port *);
 #endif
