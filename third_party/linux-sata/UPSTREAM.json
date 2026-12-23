@@ -10,6 +10,7 @@
     "drivers/ata/libahci.c": "5b775a7c3658ffab31f23b1975d7444f64aae8c902d0cc0d0884c05ca56105ff",
     "drivers/ata/libata-core.c": "d54c9340c1fd26bae42b8fc1d9d011e3198faec18cbccd5d01416929af282107",
     "drivers/ata/libata-eh.c": "47813b3993a5197c01b980f85526eb52aa24fa4fcd759340557656223ff39a1f",
+    "drivers/ata/libata-pata-timings.c": "20db0667038f1e2b25b9220b3b4591a3ef3755a0136cd1c771714ff5d4096353",
     "drivers/ata/libata-sata.c": "ccf785f9e7367e48c57100b17fe40f51b9775d8d32f51760c6b4a22b4a850099",
     "drivers/ata/libata-scsi.c": "871199f03b6cec38888b975ade96d6de4d1791b6f393faa0ce861204be053913",
     "drivers/ata/libata-sff.c": "a5b67797afd9395e930a260a6050e7fe72255d2553d1cd3fa6fd7683d25ac2fc",

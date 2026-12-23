@@ -386,8 +386,8 @@ static int dma_failure(struct ata_device *d, uint64_t start, uint8_t status)
         d->dma_errors++;
         d->elapsed_ms = now(c) - start;
         if (record_due(d->dma_errors > UINT32_MAX ? UINT32_MAX : (uint32_t)d->dma_errors))
-            klog("[ata%u] dma error unit=%u mode=udma%u generation=%u command=%02x issued=%u bm=%02x status=%02x elapsed_ms=%llu cause=%s count=%llu",
-                 c->index, d->unit, d->udma_mode, d->generation, d->command, d->issued, bm, status, d->elapsed_ms, cause, d->dma_errors);
+            klog("[ata%u] dma error unit=%u mode=%s%u generation=%u command=%02x issued=%u bm=%02x status=%02x elapsed_ms=%llu cause=%s count=%llu",
+                 c->index, d->unit, d->mwdma ? "mwdma" : "udma", d->udma_mode, d->generation, d->command, d->issued, bm, status, d->elapsed_ms, cause, d->dma_errors);
         return eh_record(d, mask, status, cause);
     }
     d->dma_enabled = false; d->dma_quarantined = true; d->dma_configuring = false;
@@ -398,8 +398,8 @@ static int dma_failure(struct ata_device *d, uint64_t start, uint8_t status)
      * 5.2, see packet_raw); a packet unit is idle with BSY/DRQ/DF clear. */
     bool fallback = idle && !unstarted && !c->quiescing && (d->atapi || (ending & ATA_DRDY)) && ending != 0xff &&
                     !(ending & (ATA_BSY | ATA_DRQ | ATA_DF));
-    klog("[ata%u] dma quarantine unit=%u mode=udma%u generation=%u command=%02x issued=%u bm=%02x status=%02x error=%02x elapsed_ms=%llu fallback=%s cause=%s",
-         c->index, d->unit, d->udma_mode, d->generation, d->command, d->issued, bm,
+    klog("[ata%u] dma quarantine unit=%u mode=%s%u generation=%u command=%02x issued=%u bm=%02x status=%02x error=%02x elapsed_ms=%llu fallback=%s cause=%s",
+         c->index, d->unit, d->mwdma ? "mwdma" : "udma", d->udma_mode, d->generation, d->command, d->issued, bm,
          status, d->error, d->elapsed_ms, fallback ? "pio" : "blocked", cause);
     if (fallback) klog("[ata%u] dma fallback unit=%u generation=%u command=%02x bm=%02x status=%02x mode=pio",
          c->index, d->unit, d->generation, d->command, bm, ending);
@@ -409,7 +409,7 @@ static int dma_failure(struct ata_device *d, uint64_t start, uint8_t status)
         c->dma.started = false; /* ata_dma_stop above proved the engine idle. */
         d->power_timing = d->pio_timing;
         d->power_timing_valid = d->pio_timing.count != 0;
-        d->eh.xfer.dma = false; d->eh.xfer.udma_mask = 0;
+        d->eh.xfer.dma = false; d->eh.xfer.udma_mask = 0; d->eh.xfer.mwdma_mask = 0;
         d->packet_dma_reason = "dma_failed_after_unlatched_timing";
         klog("[ata%u] dma fallback unit=%u mode=pio%u reason=dma_failed_after_unlatched_timing cause=%s",
              c->index, d->unit, d->pio_mode, cause);
@@ -1881,6 +1881,7 @@ __attribute__((noinline)) static int packet_dma_enable(struct ata_device *d, con
     }
     piix_record_pio(d, data);
     d->udma_mode = (uint8_t)mode;
+    d->mwdma = plan.mwdma;
     uint64_t start = now(c), deadline = start + ATAPI_COMMAND_MS;
     uint32_t sequence;
     d->issued = false;
@@ -1888,7 +1889,7 @@ __attribute__((noinline)) static int packet_dma_enable(struct ata_device *d, con
     if (!e) {
         d->dma_configuring = true;
         device_control(c, c->control_shadow | ATA_NIEN);
-        reg_write(c, 1, 3); reg_write(c, 2, (uint8_t)(0x40 | mode));
+        reg_write(c, 1, 3); reg_write(c, 2, ata_dma_xfer(d));
         e = issue(d, 0xef, start, &sequence);
     }
     for (unsigned samples = 0; !e; samples++) {
@@ -1911,8 +1912,9 @@ __attribute__((noinline)) static int packet_dma_enable(struct ata_device *d, con
     uint8_t after[512];
     e = packet_identify_data(d, after);
     if (e) return e;
-    if (ata_dma_mode(after) != mode || memcmp(after + 54, data + 54, 40)) {
-        /* PIO timing is independent of the UDMA fields: stay PIO. */
+    if ((d->mwdma ? ata_dma_mwdma_mode(after) : ata_dma_mode(after)) != mode ||
+        memcmp(after + 54, data + 54, 40)) {
+        /* PIO timing is independent of the DMA fields: stay PIO. */
         d->packet_dma_reason = "mode_verify";
         return 0;
     }
@@ -1939,8 +1941,8 @@ static int identify_packet(struct ata_device *d)
     e = packet_dma_enable(d, data);
     if (!e && !d->dma_enabled) e = piix_pio_enable(d, data);
     if (d->dma_enabled)
-        klog("[ata%u] unit=%u kind=atapi type=%u packet_bytes=%u mode=udma%u bm=%04x dmadir=%u reason=%s",
-             c->index, d->unit, d->packet_type, d->packet_bytes, d->udma_mode, c->dma.base, d->packet_dmadir,
+        klog("[ata%u] unit=%u kind=atapi type=%u packet_bytes=%u mode=%s%u bm=%04x dmadir=%u reason=%s",
+             c->index, d->unit, d->packet_type, d->packet_bytes, d->mwdma ? "mwdma" : "udma", d->udma_mode, c->dma.base, d->packet_dmadir,
              d->packet_dma_reason);
     else
         klog("[ata%u] unit=%u kind=atapi type=%u packet_bytes=%u mode=pio%u reason=%s",
@@ -1967,7 +1969,8 @@ __attribute__((noinline)) static int verify_udma(struct ata_device *d, int mode,
     if (!e) e = poll_status(d, start, deadline, 0, ATA_DRQ);
     disarm(c);
     if (e) return e;
-    if (ata_dma_mode_cable(data, c->chipset.family != ATA_CHIP_NV) != mode || memcmp(data + 20, before + 20, 20) ||
+    if ((d->mwdma ? ata_dma_mwdma_mode(data) : ata_dma_mode_cable(data, c->chipset.family != ATA_CHIP_NV)) != mode ||
+        memcmp(data + 20, before + 20, 20) ||
         memcmp(data + 46, before + 46, 48) || memcmp(data + 120, before + 120, 4) ||
         memcmp(data + 200, before + 200, 8)) {
         c->fault_cause = "mode_verify";
@@ -2107,13 +2110,14 @@ static int identify(struct ata_device *d)
     }
     if (mode >= 0) {
         d->udma_mode = (uint8_t)mode;
+        d->mwdma = negotiated && plan.mwdma;
         start = now(c); deadline = start + ATA_COMMAND_MS;
         e = select_device(d, start, deadline, 0);
         if (!e) {
             d->dma_configuring = !negotiated;
             d->issued = false;
             device_control(c, c->control_shadow | ATA_NIEN);
-            reg_write(c, 1, 3); reg_write(c, 2, (uint8_t)(0x40 | mode));
+            reg_write(c, 1, 3); reg_write(c, 2, ata_dma_xfer(d));
             e = issue(d, 0xef, start, &sequence);
         }
         int classify = negotiated && c->chipset.family == ATA_CHIP_PIIX ? ATA_CLASSIFY_ABORT : 0;
@@ -2129,8 +2133,8 @@ static int identify(struct ata_device *d)
         if (!e && negotiated) e = verify_udma(d, mode, data);
         if (c->stopped) return e;
         d->dma_enabled = !e;
-        if (!e) klog("[ata%u] dma mode=udma%u unit=%u bm=%04x cable80=%u buffer_bytes=%u",
-                      c->index, d->udma_mode, d->unit, c->dma.base,
+        if (!e) klog("[ata%u] dma mode=%s%u unit=%u bm=%04x cable80=%u buffer_bytes=%u",
+                      c->index, d->mwdma ? "mwdma" : "udma", d->udma_mode, d->unit, c->dma.base,
                       (!negotiated || c->chipset.cable80) && (fs_rd16(data + 93 * 2) & 0xe000) == 0x6000, ATA_DMA_BYTES);
     }
     if (!d->dma_enabled) {
@@ -2140,7 +2144,7 @@ static int identify(struct ata_device *d)
     klog("[ata%u] chipset family=%u pci=%04x:%04x revision=%02x native=%u unit=%u mode=%s reason=%s clock_mhz=%u cable80=%u",
          c->index, c->chipset.family, c->pci ? c->pci->vendor : 0, c->pci ? c->pci->device : 0,
          c->pci ? c->pci->revision : 0, c->native_irq, d->unit,
-         d->dma_enabled ? "udma" : "pio", d->dma_enabled ? (negotiated ? "negotiated" : "firmware_restore") :
+         d->dma_enabled ? (d->mwdma ? "mwdma" : "udma") : "pio", d->dma_enabled ? (negotiated ? "negotiated" : "firmware_restore") :
          !c->dma.ops ? "bm_unavailable" : negotiated ? c->chipset.reason : "firmware_mode_unavailable",
          c->chipset.clock_mhz,c->chipset.cable80);
     eh_init_device(d, data);
@@ -2831,7 +2835,7 @@ static int ata_power_command(struct ata_device *d, uint8_t command)
         if (command == 0xef) {
             reg_write(c, 1, 3);
             reg_write(c, 2, (uint8_t)(!d->dma_enabled && d->pio_timing.count ?
-                                     0x08 | d->pio_mode : 0x40 | d->udma_mode));
+                                     0x08 | d->pio_mode : ata_dma_xfer(d)));
         }
         if(command==0xc6)reg_write(c,2,d->multiple_sectors);
         if(command==0xe3)reg_write(c,2,d->standby_count);

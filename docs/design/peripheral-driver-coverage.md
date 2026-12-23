@@ -650,7 +650,8 @@ Refuse changes with an active command, armed/started DMA, stopped/quiescing
 channel, or either PCI master active/START. Read-modify-write plans preserve
 PIO/command timings, peer fields, cable evidence and reserved bits. Thus the
 shared PIO timings and firmware PCI clock remain unchanged; only independent
-UDMA timing fields are negotiated. No MWDMA/SWDMA or ATAPI DMA is introduced.
+UDMA timing fields are negotiated. No MWDMA/SWDMA or ATAPI DMA is introduced
+(superseded for PIIX/ICH multiword DMA by fx-piixmwdma below).
 The VIA/NVIDIA encodings use the donor's 33.333 MHz PCI assumption; physical
 qualification must confirm a standard, non-overclocked clock. Unsupported
 clock/firmware setup retains PIO rather than inventing timing values.
@@ -658,8 +659,8 @@ clock/firmware setup retains PIO rather than inventing timing values.
 The selected UDMA is the intersection of valid IDENTIFY words 49/53/88,
 controller/revision ceiling, host cable evidence and valid drive word 93.
 Unknown/40-wire cable is capped at UDMA2. NVIDIA additionally limits high
-modes to the saved BIOS timing per drive (no ACPI optimism). PIIX3 stays
-PIO; PIIX4 caps at UDMA2; ICH0/ICH/ICH2+ cap at 2/4/5. Intel 450NX
+modes to the saved BIOS timing per drive (no ACPI optimism). PIIX3 has no
+UDMA (multiword DMA, fx-piixmwdma below); PIIX4 caps at UDMA2; ICH0/ICH/ICH2+ cap at 2/4/5. Intel 450NX
 errata disable DMA, and ICH3 native mode is refused. VIA uses the ISA bridge
 revision, rejects unsafe FIFO/clock setup and the 586/TS64GSSD25-M pair;
 bad-AST parts preserve address timing. SiS uses the visible host bridge's
@@ -679,6 +680,73 @@ records `mode=pio reason=...`; it leaves the safe firmware PIO timing intact.
 Existing stop/revoke/pin/quarantine rules remain binding; no BIOS retry and
 no new panic path. Record family, PCI revision, resource mode, cable/mode
 and fallback reason through existing DISK diagnostics.
+
+### PIIX/ICH multiword DMA (fx-piixmwdma)
+
+fx-piixmwdma, 2026-12-23. QEMU pc-i440fx's PIIX3 (8086:7010) ran PIO
+(`reason=piix3_no_udma`). This section supersedes, for PIIX/ICH only, the
+f1-108 statements that PIIX3 stays PIO and that no MWDMA is introduced.
+
+Donors, pinned in `third_party/linux-sata/UPSTREAM.json` (Linux **v6.12**):
+[`ata_piix.c`](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/ata_piix.c)
+`piix_port_info[].mwdma_mask` (PIIX3 `piix_pata_mwdma` and every PATA
+PIIX4/ICH entry `ATA_MWDMA12_ONLY`; ICH7 27DFh/269Eh
+`ich_pata_100_nomwdma1` `ATA_MWDMA2_ONLY`), `piix_check_450nx_errata` (clears
+MWDMA and UDMA on both ports, PIIX3 included), `piix_set_timings` and the
+MWDMA branch of `do_pata_set_dmamode` ("MWDMA is driven by the PIO timings",
+`needed_pio[] = { XFER_PIO_0, XFER_PIO_3, XFER_PIO_4 }`);
+[`libata-core.c`](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/libata-core.c)
+`ata_id_xfermask` (word 63 bits 2:0), `ata_dev_xfermask`,
+`ata_xfer_mask2mode` (UDMA above MWDMA), `ata_do_set_mode` (host PIO, host
+DMA, then SET FEATURES 03h with 20h+n), `ata_down_xfermask_limit` and
+`ata_verify_xfer`;
+[`libata-pata-timings.c`](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/libata-pata-timings.c)
+(PIO/MWDMA cycles, word 65 rule of `ata_timing_compute`). Intel
+[82371FB/SB PIIX/PIIX3 datasheet 290550-001](https://bitsavers.mirrorservice.org/components/intel/pci/290550-001_82371FB_82371SB_PCI_ISA_IDE_Xcelerator_199605.pdf)
+section 2.3.10 (IDETIM: ISP 5/4/3/2 and RTC 4/3/2/1 PCI clocks; DTE enables
+the fast timing for DMA data transfers only, PIO data stays on compatible
+timing). [T13 ATA-6 d1410r3a](https://www.read.seas.harvard.edu/~kohler/class/04f-aos/ref/hardware/ATA-d1410r3a.pdf)
+8.15 (words 49, 53, 63, 65, 88) and 8.46 (SET FEATURES 03h). The owner's
+Resource Kit `wrkc10_6.htm` (bus-master chipsets such as Intel Triton; the
+drive must report DMA in its ID data) and `wrkc26_11.htm` (the DMA check box
+needs multiword DMA; its manual test writes 22h for MWDMA2, 21h for MWDMA1
+with SET FEATURES EFh) agree.
+
+Rules, each sequence cited beside its code in `ata_piix.c`/`ata_chipset.c`:
+
+- MWDMA is used only on a PIIX/ICH port that has it, and only when no
+  usable UDMA mode results from the existing UDMA negotiation. The existing
+  IDENTIFY word 49 bit 8 requirement applies to both (Linux has no such
+  check). The 450NX erratum, channel-disabled refusal, fx-vmdma readback
+  diagnostic and its demotion, rollback and the idle proof are unchanged.
+- Mode: the highest bit of word 63 bits 2:0 and the port mask. CiukiOS
+  adaptation, the rule `piix_pio_mode` already applies to words 67/68: when
+  word 53 bit 1 validates words 64-70, a mode whose programmed cycle (the
+  `needed_pio` PIO0/3/4 timing: 600/180/120 ns) is shorter than word 65 is
+  skipped. Linux's `ata_piix` programs `needed_pio[]` regardless; QEMU's
+  CD-ROM (word 65 = 180 ns) therefore runs MWDMA1, its disk MWDMA2.
+- Programming: the unit's PIO plan, then `piix_set_timings` with the MWDMA
+  PIO timing (DTE when the drive's PIO mode is slower), as one masked plan;
+  then SET FEATURES 03h 20h+n by polling; IDENTIFY (PACKET) must report
+  exactly that mode selected in word 63 bits 10:8 and no UDMA selected in
+  word 88. Data moves through the same SFF-8038i bus master.
+- A SET FEATURES ABRT falls back to PIO (`set_features_refused`) without
+  quarantine, as for UDMA: `piix_pio_enable` keeps the PIO plan already
+  programmed with the DMA plan, so the MWDMA host timing stays until the
+  next replay of the saved PIO plan; with DTE set, PIO data cycles keep
+  compatible timing.
+- EH: `struct ata_eh_xfer` gains `mwdma_mask`. `ATA_DNXFER_DMA` lowers
+  MWDMA2 to MWDMA1 (MWDMA0 is outside every PIIX mask), `ATA_DNXFER_40C`
+  changes nothing, FALLBACK_TO_PIO clears both masks. As in Linux, a unit
+  running UDMA never steps down to MWDMA: `ATA_DNXFER_DMA` lowers UDMA while
+  any mode is left and refuses to empty it.
+- Records: `[ataN] dma mode=mwdmaN`, chipset `mode=mwdma reason=negotiated`,
+  packet `mode=mwdmaN`, EH `mode=mwdmaN was=mwdmaN`, self-test `mwdma=N` and
+  `disk0_mwdma=N`, Device Manager `MWDMAn`. A port with MWDMA whose drive
+  fits no mode records `reason=identify_no_dma`.
+
+Not covered: SWDMA, MWDMA0, other PATA families, SATA, physical PIIX3/PIIX4
+qualification. Host evidence: [fx-piixmwdma](../validation/fx-piixmwdma.md).
 
 ### PIIX/ICH emulation timing readback (fx-vmdma)
 

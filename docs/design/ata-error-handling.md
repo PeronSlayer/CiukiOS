@@ -131,6 +131,9 @@ SPEED_DOWN lowers, in order: the SATA link speed (SControl SPD, applied by the
 next hardreset), then one UDMA mode (`ATA_DNXFER_DMA`), then UDMA2
 (`ATA_DNXFER_40C`); FALLBACK_TO_PIO (after two steps) switches DMA off, except
 on a SATA disk. Each step costs a reset and the new mode's programming.
+A PIIX/ICH unit running multiword DMA (fx-piixmwdma) steps from MWDMA2 to
+MWDMA1, then (40C changes nothing) to PIO; as in Linux, a UDMA unit never
+steps down to MWDMA (`ATA_DNXFER_DMA` refuses to empty the UDMA mask).
 CiukiOS limits: the PIO speed-down mask remains fixed (PIIX/ICH restores its
 negotiated PIO mode; other families retain firmware PIO), and a
 firmware-kept UDMA mode or an add-in controller's clock-dependent timing cannot

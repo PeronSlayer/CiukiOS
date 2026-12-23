@@ -46,6 +46,20 @@ int ata_dma_mode_cable(const uint8_t data[512], bool cable_required)
 }
 int ata_dma_mode(const uint8_t data[512])
 { return ata_dma_mode_cable(data, true); }
+/* ATA/ATAPI-6 (T13 d1410r3a) 8.15 IDENTIFY DEVICE word 63: bits 10:8 the
+ * multiword DMA mode selected (only one), bits 2:0 the modes supported;
+ * word 88 bits 14:8 the Ultra DMA mode selected, valid when word 53 bit 2
+ * is set. 8.46 SET FEATURES 03h with 20h|mode selects the former and
+ * clears the latter. Word 49 bit 8 reports DMA support, as for UDMA. */
+int ata_dma_mwdma_mode(const uint8_t data[512])
+{
+    uint16_t w63 = fs_rd16(data + 63 * 2);
+    unsigned selected = (w63 >> 8) & 7u;
+    if (!selected || (selected & (selected - 1)) || !(fs_rd16(data + 49 * 2) & 0x100) ||
+        ((fs_rd16(data + 53 * 2) & 4) && (fs_rd16(data + 88 * 2) & 0x7f00))) return -1;
+    unsigned mode = selected == 1 ? 0 : selected == 2 ? 1 : 2;
+    return (w63 & (1u << mode)) ? (int)mode : -1;
+}
 
 uint16_t ata_dma_pci_base(const struct pci_func *p, unsigned channel)
 {

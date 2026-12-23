@@ -901,8 +901,8 @@ void devices_snapshot(struct ciuki_devices_info *out)
                 const char *chip = sata ? disk->channel->chipset.reason : family < ARRAY_SIZE(chips) ? chips[family] : "unknown";
                 unsigned revision = disk->channel->pci ? disk->channel->pci->revision : 0;
                 if (disk->dma_enabled)
-                    ksnprintf(d->reason, sizeof(d->reason), "UDMA%u; %s rev %02x; %s",
-                        disk->udma_mode, chip, revision, disk->channel->native_irq ? "PCI native" : "compatibility ports");
+                    ksnprintf(d->reason, sizeof(d->reason), "%s%u; %s rev %02x; %s",
+                        disk->mwdma ? "MWDMA" : "UDMA", disk->udma_mode, chip, revision, disk->channel->native_irq ? "PCI native" : "compatibility ports");
                 else ksnprintf(d->reason, sizeof(d->reason), "PIO; %s rev %02x: %s", chip, revision,
                     disk->dma_quarantined ? "DMA quarantined" : sata ? "controller PIO" : !disk->channel->dma.ops ? "bus master unavailable" :
                     disk->channel->chipset.reason ? disk->channel->chipset.reason : "firmware PIO");

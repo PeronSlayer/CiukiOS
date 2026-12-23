@@ -32,9 +32,15 @@ struct ata_chipset {
     unsigned pci_mhz;
     bool prepared;
     bool timing_unlatched; /* PIIX/ICH: diagnostic once; functional DMA decides. */
+    /* fx-piixmwdma: the port's multiword DMA modes (Linux v6.12
+     * drivers/ata/ata_piix.c piix_port_info[].mwdma_mask: ATA_MWDMA12_ONLY,
+     * ATA_MWDMA2_ONLY on ICH7); 0 for other families and refused ports. */
+    uint8_t mwdma_mask;
 };
 struct ata_timing_write { uint8_t reg, mask, value; };
-struct ata_timing_plan { struct ata_timing_write writes[ATA_TIMING_WRITES]; unsigned count; };
+/* mwdma: the plan programs the multiword DMA mode the planner returned
+ * (SET FEATURES 03h, 20h|mode), not an Ultra DMA mode (40h|mode). */
+struct ata_timing_plan { struct ata_timing_write writes[ATA_TIMING_WRITES]; unsigned count; bool mwdma; };
 struct ata_resources { uint16_t base, control, bm; unsigned irq; bool native_irq; uint32_t mmio; };
 struct ata_channel;
 struct ata_device;
@@ -95,6 +101,11 @@ void ata_nv_detect(struct ata_chipset *);
 void ata_amd_detect(struct ata_chipset *);
 bool ata_piix_plan(struct ata_chipset *, unsigned, unsigned, struct ata_timing_plan *);
 int ata_piix_pio_plan(struct ata_chipset *, unsigned, const uint8_t[512], struct ata_timing_plan *);
+/* fx-piixmwdma: the fastest multiword DMA mode the port and the IDENTIFY
+ * block allow (-1: none), and its plan: host PIO timing, then the MWDMA
+ * timing (ata_do_set_mode steps 2 and 3). The plan returns the mode. */
+int ata_piix_mwdma_mode(const struct ata_chipset *, const uint8_t[512]);
+int ata_piix_mwdma_plan(struct ata_chipset *, unsigned, const uint8_t[512], struct ata_timing_plan *);
 bool ata_via_plan(struct ata_chipset *, unsigned, unsigned, struct ata_timing_plan *);
 bool ata_sis_plan(struct ata_chipset *, unsigned, unsigned, struct ata_timing_plan *);
 bool ata_ali_plan(struct ata_chipset *, unsigned, unsigned, struct ata_timing_plan *);

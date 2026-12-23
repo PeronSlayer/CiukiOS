@@ -371,6 +371,10 @@ struct fake {
     bool dma_command, noncontiguous, early_dma_irq, early_dma_ready, reset_loses_udma, absent_ff;
     /* fx-vmdma round 2: SET FEATURES completes after BSY without INTRQ. */
     bool set_features_no_irq;
+    /* fx-piixmwdma: the last SET FEATURES 03h transfer mode per unit and
+     * how many selected a multiword DMA mode. */
+    uint8_t xfer_mode[2];
+    unsigned mwdma_sets;
     unsigned set_features_delay_ms;
     uint64_t set_features_until;
     /* Discovery model: per-unit reset publication and task files, with host
@@ -683,14 +687,20 @@ static void fake_out8(void *ctx, uint16_t port, uint8_t value)
     if (value == 0xef) {
         f->set_features_until = g_ticks + f->set_features_delay_ms;
         unsigned mode=f->registers[2][0];
-        bool pio=(mode&0xf8)==0x08;
+        bool pio=(mode&0xf8)==0x08, mw=(mode&0xf8)==0x20;
         CHECK(f->registers[1][0] == 3 && (pio ? (mode&7)<=4 :
-              mode == (0x40 | f->channel.devices[f->selected].udma_mode)));
+              mode == ata_dma_xfer(&f->channel.devices[f->selected])));
+        CHECK(!mw || (mode&7)<=2);
+        f->xfer_mode[f->selected] = (uint8_t)mode;
+        f->mwdma_sets += mw;
         if (f->fault == DMA_MODE_ERROR && !pio) f->status = 0x41;
         else if (f->channel.chipset.pci) {
+            /* One selected DMA mode: UDMA in word 88, MWDMA in word 63
+             * (QEMU hw/ide/core.c cmd_set_features 03h). */
             f->identify[f->selected][88] = (uint16_t)((f->identify[f->selected][88] & 255) |
-                (pio ? 0 : 1u << (8 + f->channel.devices[f->selected].udma_mode)));
-            f->identify[f->selected][63] &= 255;
+                (pio || mw ? 0 : 1u << (8 + (mode & 7))));
+            f->identify[f->selected][63] = (uint16_t)((f->identify[f->selected][63] & 255) |
+                (mw ? 1u << (8 + (mode & 7)) : 0));
         }
     }
     if (value==0xc6) {
@@ -1673,6 +1683,7 @@ static void test_emergency_recorder(void)
 #include "atapi_dma_test.inc"
 #include "ata_vmata_test.inc"
 #include "ata_vmdma_test.inc"
+#include "ata_piix_mwdma_test.inc"
 static void test_profile_optical_binding(void)
 {
     bool old_initialized=initialized, old_quiescing=channels[0].quiescing; initialized=true;

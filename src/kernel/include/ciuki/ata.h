@@ -86,6 +86,9 @@ struct ata_device {
     bool raid_checked, raid_member;
     const char *raid_reason;
     uint8_t udma_mode;
+    /* fx-piixmwdma: udma_mode holds a multiword DMA mode (PIIX/ICH only),
+     * selected with SET FEATURES 03h 20h|mode instead of 40h|mode. */
+    bool mwdma;
     uint8_t pio_mode;
     bool pio_iordy;
     struct ata_timing_plan pio_timing; /* Prepared independently of UDMA. */
@@ -149,6 +152,12 @@ struct ata_device {
      * published state, as NT CDFS CdVerifyVcb does on every create. */
     volatile bool mcn_off;
 };
+/* fx-piixmwdma: the unit's DMA transfer mode as SET FEATURES 03h sets it
+ * (Linux include/linux/ata.h XFER_MW_DMA_0 = 0x20, XFER_UDMA_0 = 0x40).
+ * The [ata*] records spell the class as the literal ternary
+ * mwdma ? "mwdma" : "udma", which scripts/gen_log_schema.py resolves. */
+static inline uint8_t ata_dma_xfer(const struct ata_device *d)
+{ return (uint8_t)((d->mwdma ? 0x20u : 0x40u) | d->udma_mode); }
 
 /* Pinned until reboot/quiescence; no allocation or work in the IRQ handler.
  * Synthetic channels have native=false: no PIC, registry or physical I/O.
