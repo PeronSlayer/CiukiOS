@@ -166,7 +166,9 @@ class IconAuditMenuTests(unittest.TestCase):
                                                  "CiukNote", "CiukPaint", "Clock", "Image Viewer", "WordPad"])
         self.assertEqual(labels("communications"), ["Direct Cable Connection", "Phone Dialer", "Serial Terminal", "Telnet"])
         self.assertEqual(labels("entertainment"), ["CD Player", "Media Player", "Music Player", "Sound Recorder", "Volume Control"])
-        self.assertEqual(labels("system-tools"), ["Backup", "Character Map", "CiukiOS Update", "Clipboard Viewer", "Disk Cleanup", "Disk Defragmenter",
+        # fx-startcollect: Collect logs for CiukiOS is a seeded shortcut beside Hardware Report, sorted by name as the folder's other entries.
+        self.assertEqual(labels("system-tools"), ["Backup", "Character Map", "CiukiOS Update", "Clipboard Viewer", "Collect logs for CiukiOS",
+                                                  "Disk Cleanup", "Disk Defragmenter",
                                                   "Disk Management", "Drive Converter (FAT32)", "Hardware Report", "Log Viewer",
                                                   "Registry Editor", "Resource Meter", "ScanDisk", "Scheduled Tasks",
                                                   "System Configuration", "System Information", "System Monitor", "Welcome to CiukiOS"])
@@ -188,6 +190,23 @@ class IconAuditMenuTests(unittest.TestCase):
         for name in ("Control Panel", "Printers", "Task Manager"):
             self.assertIn(name, settings)
         print("PASS layout: Programs root, Accessories > Communications/Entertainment/System Tools, Developer, no Open Folder row")
+
+    def test_fx_startcollect_collect_logs_shortcut(self):
+        """fx-startcollect: the seeded Start menu has Collect logs for CiukiOS in System Tools (fresh seed, an earlier
+        release's machine once through testerlogs-collect, never without Hardware Report, never back after a delete),
+        with the subject and icon of its own and its name in the session's language."""
+        for language, shown in (("en", "Collect logs for CiukiOS"), ("it", "Raccogli i registri per CiukiOS")):
+            out = self.census[language][0]
+            for record in ("PASS fx-startcollect fresh seed:", "PASS fx-startcollect no Hardware Report:",
+                           "PASS fx-startcollect earlier release's machine:",
+                           "PASS fx-startcollect earlier release's machine without Hardware Report:",
+                           f"PASS fx-startcollect shown name ({language}): {shown}, icon document-save-as"):
+                self.assertIn(record, out, language)
+            rows = [(label, icon, what) for label, icon, what in self.menu(language, "system-tools") if what == "tool:collect-logs"]
+            self.assertEqual(rows, [(shown, "document-save-as", "tool:collect-logs")], language)
+            self.assertNotIn("Collect logs for CiukiOS" if language == "it" else "Raccogli i registri per CiukiOS",
+                             [label for label, _, _ in self.menu(language, "system-tools")])
+        print("PASS fx-startcollect: System Tools > Collect logs for CiukiOS (EN) / Raccogli i registri per CiukiOS (IT)")
 
     def test_italian_names_and_same_icons(self):
         it = {name: [label for label, _, _ in self.menu("it", name)] for name in ("programs", "accessories", "system-tools", "entertainment")}

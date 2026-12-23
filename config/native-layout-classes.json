@@ -1770,7 +1770,7 @@
         "reason": "Translation text, source references or startup/desktop vocabulary; no installed pathname or folder allocation is introduced by this lexical hit.",
         "hits": [
           [
-            "c8f575722d7726e8f339fd427e6fe76b045356d7d64738f1891d2fc27816bc8c",
+            "2cdad44ec4ddd589dbf59309fe404bae61b0d3bbbd50b2b8b4911e766dfb55b0",
             [
               2282
             ]
@@ -11265,6 +11265,8 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["7359cbb71d5bbee21c98335264c8ecca5808f3903a1d1472d277ce936610cbbd", [168]],
+         ["d174de8de6abd057e961a71f90280f1373894907f4c938796b62c1779c98a1bc", [166]],
          ["0166b0d756962e4a67dc21b0696924dfb937e254bace52c0c01bb05365dc7515", [645]],
          ["01a443962bf4de1a109e88884eabf3f0df9839741d61de3540a295f29bd1658f", [717]],
          ["032a86aa894d5a8e43e05d90fea8c5b6d71b1b6b46df350f4d2ac72dd6244ea1", [45]],
@@ -11825,6 +11827,9 @@
     "apps/desktop/start_layout.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["ad7ffd9f137f4003887d47ed93055157485cb0188df2e90fbfdff31cf3315472", [160]],
+         ["30676aad4fac6449857e2dfbbcad1788cbbde4d11a92040ed3fd8cf404701132", [159]],
+         ["0fb0007723950eb1a0a5b11bb3d14e204075ee21be6f25bbc0f0778d7b72db0e", [157]],
          ["6716c340778c70a699b9dc340d2a881eea0bf9055265a131939f80420750c2e2", [6]],
          ["7a96b7a5aea35ae805329a431df9bc11a429bb230c9a5db3078eea7efb747054", [2]],
          ["935c6e61be817dc2f4c68f4838b4665c565fd27cd38fc4a6581977f63c0c85a7", [11]],
@@ -11835,7 +11840,7 @@
          ["79cdfd29ad2cdaabb782a413cd6f565ba2216b96a1fe34ff31a3e77aabfa033b", [192]],
          ["829a9aa4ad79927237d78c75dd41f145fafbf054b49e71d4b00a2999818820b1", [197]],
          ["8dcb64f83031d9d67caf8536023de4f59948b2e384021185862b16acc0e34517", [189]],
-         ["a5527df068253482b4eb9d0b928369a5c0669a4cedc49f893d589c0d6afe5917", [201]],
+         ["030d28b2ddd50ee279af0facdf3eff8afde4c18cdc38b2985df3b0e29c08b52f", [217]],
          ["f3292b5f288498972f31c1bd1981fffd2d6befa7a5d6c66a3021cb49e28eaa61", [248]]
        ]},
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
@@ -14752,6 +14757,7 @@
        ]},
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
+         ["862f8a0552543dd37a393b1c07191a4d9d68e3ebdfff5805fe4b2a5ae64ba3b0", [251]],
          ["8642039a7fb72fac9007e8b99b6939d1f25f67dd6be42d679782c9933c264757", [244]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
@@ -14944,6 +14950,8 @@
        ]},
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
+         ["ea7ae57ef9be7c6dc1f199703c7bb7b4c891162390eb4ecd217c43950ce6f78d", [483]],
+         ["542831891b8622112621c1043a4d6e07b419af2859859d9abd212b43edb6274b", [92]],
          ["13459dda9527d5a3aa4d437ee1d95105eab96df86fe19dd9d0e52e468281e785", [14]],
          ["7a6fec000e3b28d5d4eb7a31dbf2d40645dc2d5606e27be3c49ad5cfe9bfe95a", [85]]
        ]}

@@ -442,6 +442,11 @@ static void target_icon(const char *target, const char *arguments, const char *l
         set_fallback(out, tool);
         return;
     }
+    const char *collect = du_icon_collect_logs(native, arguments);   /* fx-startcollect: Collect logs, not Hardware Report */
+    if (collect) {
+        set_fallback(out, collect);
+        return;
+    }
     if (depth + 1 < FI_LINK_DEPTH) {
         struct du_icon_source *t_src = malloc(sizeof(*t_src));
         if (t_src) {

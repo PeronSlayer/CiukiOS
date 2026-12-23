@@ -462,6 +462,121 @@ static void seed_records(const char *seed)
     free(before);
 }
 
+/* fx-startcollect: the seeded Collect logs for CiukiOS shortcut under PROGRAMS (Hardware Report's group):
+ * 1 present, its target and argument those of the built-in System Tools row; 0 absent. */
+static int collect_shortcut(const char *programs)
+{
+    char path[CFG_PATH_MAX]; struct stat st;
+    const char *group=desk_program_start_group(SH_COLLECT_LOGS_PROGRAM);
+    assert(group && !strcmp(group,"Accessories/System Tools")); /* l10n-ignore: folder path */
+    assert(!sh_layout_path(path,programs,group,SH_COLLECT_LOGS_LABEL));
+    if (stat(path,&st)) return 0;
+    struct desk_launch_record *r=calloc(1,sizeof(*r)); assert(r);
+    assert(!sh_shortcut_read(path,r));
+    assert(!strcmp(r->target,"/Programs/hwreport") && !strcmp(r->arguments,"--collect") && !strcmp(r->label,"Collect logs for CiukiOS"));
+    assert(!strcmp(du_icon_name(du_icon_collect_logs(r->target,r->arguments)),"document-save-as"));
+    free(r); return 1;
+}
+static int record_exists(const char *machine,const char *what)
+{ char record[CFG_PATH_MAX]; struct stat st; assert(!sh_seed_record_at(record,sizeof(record),machine,what)); return !stat(record,&st); }
+/* fx-startcollect: Collect logs for CiukiOS is a seeded shortcut beside Hardware Report.
+ * - The fresh seed (main's, through sh_seed_start_menus) writes it and marks testerlogs-collect done.
+ * - Without Hardware Report there is none, and a fresh seed still marks the step done.
+ * - A machine an earlier release seeded (the g20 record and the three migrations, no such shortcut) gets
+ *   it once through the testerlogs-collect record: a Standard session leaves the step to the first
+ *   administrator session; a shortcut the user deleted stays deleted; a machine without Hardware Report
+ *   gets none and the step is done.
+ * - The Start menu shows it in the session's language, as the other seeded shortcuts (seeded_label). */
+static void collect_logs(const char *seed,const char *fresh_programs,const char *fresh_machine)
+{
+    assert(collect_shortcut(fresh_programs) && record_exists(fresh_machine,"testerlogs-collect"));
+    puts("PASS fx-startcollect fresh seed: Collect logs for CiukiOS beside Hardware Report, /Programs/hwreport --collect, record made");
+    static struct desk_program without[DESK_MENU_MAX]; unsigned count=0;
+    for (unsigned k=0;k<d.program_count;k++) if (strcmp(d.programs[k].name,"hwreport")) without[count++]=d.programs[k];
+    assert(count+1==d.program_count);
+    char base[CFG_PATH_MAX],start[CFG_PATH_MAX],programs[CFG_PATH_MAX],quick[CFG_PATH_MAX],links[CFG_PATH_MAX];
+    char machine_dir[CFG_PATH_MAX],machine[CFG_PATH_MAX],shared[CFG_PATH_MAX],path[CFG_PATH_MAX];
+    struct sh_seed_places places={0};
+    /* sets base..machine and places for one host machine under SEED/NAME */
+#define COLLECT_MACHINE(name) do { \
+        assert(!sh_join(base,sizeof(base),seed,name) && !sh_join(shared,sizeof(shared),base,"Shared") && \
+               !sh_join(start,sizeof(start),shared,"Start Menu") && !sh_join(programs,sizeof(programs),start,"Programs") && \
+               !sh_join(quick,sizeof(quick),shared,"Quick Launch") && !sh_join(links,sizeof(links),shared,"Links") && \
+               !sh_join(machine_dir,sizeof(machine_dir),base,"System/Settings") && \
+               !sh_join(machine,sizeof(machine),machine_dir,"desktop.cfg")); \
+        places=(struct sh_seed_places){.start=start,.programs=programs,.quick=quick,.links=links,.machine_settings=machine, \
+                                      .user_programs="",.user_settings="",.disk_tools=0}; \
+    } while (0)
+    /* A fresh seed without Hardware Report. */
+    COLLECT_MACHINE("collect-fresh-nohw");
+    assert(!sh_seed_start_menus(&places,without,count));
+    assert(!collect_shortcut(programs) && record_exists(machine,"testerlogs-collect") && record_exists(machine,"g20"));
+    puts("PASS fx-startcollect no Hardware Report: no Collect logs shortcut, the step marked done");
+    /* An earlier release's machine: its seed (this one without the new shortcut) and its four records. */
+    static const char *const earlier[]={"g20","iconaudit-layout","areafix1-names","areafix2-owned"};
+    COLLECT_MACHINE("collect-earlier");
+    assert(!sh_layout_seed(programs,d.programs,d.program_count) && !sh_mkdirs(quick) && !sh_mkdirs(links) && !sh_mkdirs(machine_dir));
+    assert(!sh_layout_path(path,programs,desk_program_start_group("hwreport"),SH_COLLECT_LOGS_LABEL) && !unlink(path));
+    assert(!collect_shortcut(programs));
+    for (unsigned k=0;k<4;k++) { char record[CFG_PATH_MAX]; assert(!sh_seed_record_at(record,sizeof(record),machine,earlier[k]) && !sh_seed_record_mark(record)); }
+    char *before=tree_text(programs);
+    /* A Standard session first (SETTINGS and the All Users folders read-only): no error, nothing written. */
+    tree_mode(shared,0555); tree_mode(machine_dir,0555);
+    assert(sh_seed_start_menus(&places,d.programs,d.program_count)==0);
+    assert(!collect_shortcut(programs) && !record_exists(machine,"testerlogs-collect"));
+    { char *after=tree_text(programs); assert(!strcmp(before,after)); free(after); }
+    tree_mode(shared,0755); tree_mode(machine_dir,0755);
+    /* The first administrator session adds it, and only it. */
+    assert(sh_seed_start_menus(&places,d.programs,d.program_count)==0);
+    assert(collect_shortcut(programs) && record_exists(machine,"testerlogs-collect"));
+    char *added=tree_text(programs);
+    {
+        char line[CFG_PATH_MAX+32]; struct stat st;
+        assert(!sh_layout_path(path,programs,desk_program_start_group("hwreport"),SH_COLLECT_LOGS_LABEL) && !stat(path,&st));
+        snprintf(line,sizeof(line),"%s %lld\n",path+strlen(programs),(long long)st.st_size);
+        char *at=strstr(added,line); assert(at && strlen(added)==strlen(before)+strlen(line));
+        assert(!strncmp(added,before,(size_t)(at-added)) && !strcmp(at+strlen(line),before+(at-added)));
+    }
+    assert(sh_seed_start_menus(&places,d.programs,d.program_count)==0);   /* once */
+    { char *after=tree_text(programs); assert(!strcmp(added,after)); free(after); }
+    /* The user deletes it: it stays deleted. */
+    assert(!unlink(path));
+    for (unsigned pass=0;pass<2;pass++) assert(sh_seed_start_menus(&places,d.programs,d.program_count)==0 && !collect_shortcut(programs));
+    { char *after=tree_text(programs); assert(!strcmp(before,after)); free(after); }
+    free(added); free(before);
+    puts("PASS fx-startcollect earlier release's machine: added once by testerlogs-collect, left to the administrator, a deleted shortcut stays deleted");
+    /* An earlier release's machine without Hardware Report. */
+    COLLECT_MACHINE("collect-earlier-nohw");
+    assert(!sh_layout_seed(programs,without,count) && !sh_mkdirs(machine_dir));
+    for (unsigned k=0;k<4;k++) { char record[CFG_PATH_MAX]; assert(!sh_seed_record_at(record,sizeof(record),machine,earlier[k]) && !sh_seed_record_mark(record)); }
+    assert(sh_seed_start_menus(&places,without,count)==0);
+    assert(!collect_shortcut(programs) && record_exists(machine,"testerlogs-collect"));
+    puts("PASS fx-startcollect earlier release's machine without Hardware Report: no shortcut, the step done");
+#undef COLLECT_MACHINE
+    /* Stored under the English name (one All Users tree for every user); the Start menu's System Tools
+     * folder shows the session's language (production rows, shell.c desk_shell_areatest_menu). */
+    const char *shown=!strcmp(language,"it") ? "Raccogli i registri per CiukiOS" : "Collect logs for CiukiOS";
+    static const char tools_path[]="/Accessories/System Tools"; /* l10n-ignore: folder path */
+    const struct sh_folder_snapshot *s=d.sh.custom; int tools=-1,stored=0;
+    for (unsigned k=0;k<s->count;k++) {
+        const struct sh_folder_item *e=&s->entries[k]; size_t n=strlen(e->path),t=sizeof(tools_path)-1;
+        if (e->folder>=0 && n>=t && !strcmp(e->path+n-t,tools_path)) tools=e->folder;
+        if (e->folder<0 && !strcmp(e->label,"Collect logs for CiukiOS")) { assert(!strcmp(e->icon,"tool:collect-logs")); stored++; }
+    }
+    assert(tools>=0 && stored==1);
+    char row[DESK_AT_PAYLOAD_MAX+1]; int rows=desk_shell_areatest_menu(&d,SH_MENU_FOLDER_BASE+tools,0,row,sizeof(row)),listed=0;
+    assert(rows>0);
+    for (int i=0;i<rows;i++) {
+        assert(desk_shell_areatest_menu(&d,SH_MENU_FOLDER_BASE+tools,(unsigned)i,row,sizeof(row))==rows);
+        char *tab=strchr(row,'\t'); assert(tab); *tab=0;
+        if (strcmp(row,shown)) { assert(strcmp(row,"Collect logs for CiukiOS")); continue; }   /* Italian never shows the English name */
+        char *icon=tab+1,*end=strchr(icon,'\t'); assert(end); *end=0;
+        assert(!strcmp(icon,"document-save-as")); listed++;
+    }
+    assert(listed==1);
+    printf("PASS fx-startcollect shown name (%s): %s, icon document-save-as\n",language,shown);
+}
+
 int main(int argc, char **argv)
 {
     assert(argc>=6);
@@ -523,6 +638,7 @@ int main(int argc, char **argv)
     deep_folders(argv[3]);
     owned_shortcuts(argv[3]);
     games_edition_labels();
+    collect_logs(argv[3],programs,machine);   /* fx-startcollect: before seed_records, whose updated machine would add it */
     seed_records(argv[3]);
     free(d.sh.custom); d.sh.custom=NULL; free(d.pixels);
     puts("PASS fx-iconaudit menus");

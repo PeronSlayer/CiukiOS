@@ -154,6 +154,20 @@ static inline int sh_layout_migrate_owned(const char *programs,const struct desk
     free(r);
     return error;
 }
+/* fx-startcollect: Collect logs for CiukiOS beside Hardware Report, in its Start menu group, when Hardware
+ * Report is installed: a shortcut to the program with the argument the built-in System Tools row passes
+ * (shell.c SH_ACT_COLLECT_LOGS), so the Start menu, the Programs folder in Files and Run open the same
+ * window. The folder-based Start menu is the Start Menu folder's contents (Resource Kit wrkc07_3.htm), so
+ * without this shortcut a seeded machine had no Collect logs entry. A name already taken stays as it is. */
+static inline int sh_layout_collect(const char *programs,const struct desk_program *list,unsigned count)
+{
+    for (unsigned k=0;k<count;k++) {
+        if (strcmp(list[k].name,SH_COLLECT_LOGS_PROGRAM)) continue;
+        const char *group=desk_program_start_group(list[k].name);
+        return group ? sh_layout_add(programs,group,list[k].path,SH_COLLECT_LOGS_LABEL,SH_COLLECT_LOGS_ARGUMENT) : 0;
+    }
+    return 0;
+}
 /* fx-iconaudit: the first seed of the All Users Programs folder in the Windows 98
  * layout (programs[] group; Windows 98 Resource Kit: Programs > Accessories >
  * Communications, Entertainment, System Tools), for the installed programs. */
@@ -171,6 +185,7 @@ static inline int sh_layout_seed(const char *programs,const struct desk_program 
         error=sh_layout_add(programs,group,list[k].path,desk_program_menu_label(list[k].name),NULL);
     }
     free(r);
+    if (!error) error=sh_layout_collect(programs,list,count);   /* fx-startcollect */
     /* The bundled Windows programs: CD Player (Entertainment), Phone Dialer (Communications). */
     for (unsigned k=0;k<desk_program_win32_count() && !error;k++) {
         const char *label,*group,*target=desk_program_win32(k,&label,&group);
@@ -199,27 +214,31 @@ struct sh_seed_places {
     int disk_tools;                 /* Files is installed: seed the disk-tool links */
 };
 /* One machine record start-menu-<WHAT>.seed with the dot file LEGACY_NAME an earlier release kept for
- * it in the All Users Start Menu: 1 done, 0 not yet, -errno. */
+ * it in the All Users Start Menu (NULL: a record no release kept as a dot file): 1 done, 0 not yet, -errno. */
 static inline int sh_seed_machine_done(const struct sh_seed_places *p,const char *what,const char *legacy_name,
                                        char *record,size_t cap)
 {
     char legacy[CFG_PATH_MAX];
     int e=sh_seed_record_at(record,cap,p->machine_settings,what);
-    if (!e) e=sh_join(legacy,sizeof(legacy),p->start,legacy_name);
-    return e ? e : sh_seed_record_check(record,legacy);
+    if (!e && legacy_name) e=sh_join(legacy,sizeof(legacy),p->start,legacy_name);
+    return e ? e : sh_seed_record_check(record,legacy_name ? legacy : NULL);
 }
-/* The machine-wide steps: the G20 seed in the Windows 98 layout and its three migrations. */
-static inline int sh_seed_machine_steps(const struct sh_seed_places *p,const struct desk_program *list,unsigned count)
+/* The machine-wide steps: the G20 seed in the Windows 98 layout and its four migrations. Own frame
+ * (fx-startcollect): its five record paths stay out of the seeding worker's frame (customize_runtime.inc
+ * custom_thread), within the target build's 4 KiB limit. */
+static inline __attribute__((noinline)) int sh_seed_machine_steps(const struct sh_seed_places *p,const struct desk_program *list,unsigned count)
 {
-    char marker[CFG_PATH_MAX],layout[CFG_PATH_MAX],names[CFG_PATH_MAX],owned[CFG_PATH_MAX];
+    char marker[CFG_PATH_MAX],layout[CFG_PATH_MAX],names[CFG_PATH_MAX],owned[CFG_PATH_MAX],collect[CFG_PATH_MAX];
     int previously_seeded=sh_seed_machine_done(p,"g20",".g20-seeded",marker,sizeof(marker));
     int layout_done=sh_seed_machine_done(p,"iconaudit-layout",".fx-iconaudit-layout",layout,sizeof(layout));
     int names_done=sh_seed_machine_done(p,"areafix1-names",".fx-areafix1-names",names,sizeof(names));
     int owned_done=sh_seed_machine_done(p,"areafix2-owned",".fx-areafix2-owned",owned,sizeof(owned));
+    int collect_done=sh_seed_machine_done(p,"testerlogs-collect",NULL,collect,sizeof(collect));   /* fx-startcollect */
     if (previously_seeded<0) return previously_seeded;
     if (layout_done<0) return layout_done;
     if (names_done<0) return names_done;
     if (owned_done<0) return owned_done;
+    if (collect_done<0) return collect_done;
     if (previously_seeded) {
         int r=0;
         if (!layout_done) {
@@ -234,6 +253,10 @@ static inline int sh_seed_machine_steps(const struct sh_seed_places *p,const str
             r=sh_layout_migrate_owned(p->programs,list,count);
             if (!r) r=sh_seed_record_mark(owned);
         }
+        if (!r && !collect_done) {   /* fx-startcollect: the seed before it wrote no Collect logs shortcut */
+            r=sh_layout_collect(p->programs,list,count);
+            if (!r) r=sh_seed_record_mark(collect);
+        }
         return r;
     }
     int error=sh_layout_seed(p->programs,list,count);
@@ -242,6 +265,7 @@ static inline int sh_seed_machine_steps(const struct sh_seed_places *p,const str
     if (!error) error=sh_seed_record_mark(layout);
     if (!error) error=sh_seed_record_mark(names);
     if (!error) error=sh_seed_record_mark(owned);
+    if (!error) error=sh_seed_record_mark(collect);
     if (!error) error=sh_seed_record_mark(marker);
     return error;
 }

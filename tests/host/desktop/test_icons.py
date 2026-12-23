@@ -41,6 +41,9 @@ REQUIRED = {
     "program:tasks": "tango-task-manager", "program:dosbox": "tango-dos-prompt", "program:terminal": "utilities-terminal",
     "tool:defrag": "tango-defragmenter", "tool:cleanup": "tango-disk-cleanup", "tool:convert": "tango-drive-converter",
     "tool:backup": "tango-backup",
+    # fx-startcollect: the seeded Collect logs for CiukiOS shortcut (/Programs/hwreport --collect), not Hardware Report's
+    # picture and not package-x-generic (the Drivers applet's).
+    "tool:collect-logs": "document-save-as",
     "program:demo": None, "program:hello": None, "program:lua": None, "program:libc_smoke": None,
     "menu:settings": None, "menu:run": None, "menu:help": None, "menu:about": "ciuki", "menu:shutdown": None,
     "menu:restart": None, "menu:logout": None, "menu:start": "ciuki",

@@ -247,6 +247,10 @@ const char *du_icon_file(const char *filename, int directory, int executable);
 /* fx-iconaudit: the icon object ("tool:defrag") of a /Programs/files shortcut
  * whose arguments name a disk tool (--disk-tool=<name>[:C]), else NULL. */
 const char *du_icon_disk_tool(const char *arguments, char *object, size_t size);
+/* fx-startcollect: "tool:collect-logs" for a shortcut that starts Collect logs
+ * for CiukiOS (native path /Programs/hwreport, arguments exactly --collect),
+ * else NULL. */
+const char *du_icon_collect_logs(const char *native, const char *arguments);
 const struct du_icon *du_icon_for(const char *object, unsigned size);   /* du_icon(du_icon_name(object), size) */
 
 /* fx-exeicons: the icon a file shows by itself (fileicon.c, iconx.c;
