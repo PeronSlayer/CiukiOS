@@ -1686,3 +1686,21 @@ the retained-root rule of the shared server's unload contract and Xorg
 while the server still holds its entry points. The pinned source archive
 and [X.Org DDX design](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
 supply the lifecycle context; the native scanner is platform glue.
+## xf86-video-modesetting 0.9.0 on the native server (fx-chromeh6 part 3, 2026-12-21)
+
+The VIA Chrome9 presentation path (lead decision D2) hosts the whole
+xf86-video-modesetting 0.9.0 release (`third_party/xf86-video-modesetting-0.9.0/`,
+its `PATCHES.md`) on the Chrome9 module's KMS. The shared server gained the
+1.7.7 behaviour that release reaches; every addition serves any port:
+
+| Change | 1.7.7 source | Effect on existing ports |
+| --- | --- | --- |
+| `server.c driver_probe`: a driver with `PciProbe` is probed through its id table first; its legacy `Probe` runs when it has no `PciProbe` or the PCI probe found no screen | `common/xf86Init.c` 509-530 `xf86CallDriverProbe` | a driver with only one of the two is probed as before. Of the imported releases only modesetting has both on this path (VESA 2.3.0 has both but probes through `vesa/ddx.c`, which already calls `PciProbe`; every other release has only one of them, with `XSERVER_LIBPCIACCESS` selecting `PciProbe` where both are written) |
+| `xserver.c xf86ClaimFbSlot` (-1: the bound PCI function is claimed before any probe) and `xf86ConfigFbEntity` (returns the screen unchanged: the one entity is BUS_PCI) | `common/xf86fbBus.c` 51-75, `common/xf86Helper.c` 2422-2440 | new symbols only |
+| `xserver.c xf86FindOptionValue`: the configuration's option value, `""` for an option without a value | `common/xf86Option.c` 395-399 | fx-h6land: one definition with the one fx-intelops round 4 added (parser/Flags.c 315-347 over a parsed list, xf86-video-intel's `get_accel_method`); the native holders (a `GDevRec`'s NULL `options`, a screen's `options` set by `xf86CollectOptions`) answer from the port's options and the screen's extras |
+| `drm.c drmGetBusid`/`drmFreeBusid`: two `DRM_IOCTL_GET_UNIQUE` calls (length, then string) on the server's libdrm personality; bounded where upstream is not: at most 4095 bytes, and a length that changed between the calls answers NULL (upstream would write its terminator outside the buffer) | libdrm `xf86drm.c` 1417-1451 | new symbols only |
+| `include/libc/fcntl.h O_RDWR` (02) | Linux `asm-generic/fcntl.h` | fx-h6land: one definition with the `O_RDWR 2` fx-intelops round 3 added (same value) |
+| `cursors.c`: an accepted `UseHWCursor`/`UseHWCursorARGB` offer stores a cursor record (size and hotspot) in `xf86_config->cursor`, owned by the cursor registration and unlinked before it is freed | `xf86Cursors.c` `xf86_use_hw_cursor`/`xf86_use_hw_cursor_argb` store the offered cursor there; modesetting's `drmmode_show_cursor` reads its hotspot for `drmModeSetCursor2` | the field was NULL before (the shared fixture `tests/host/xddx_cursors_test.c`, run by `test_radeon_ddx.py`, asserted that; it now checks the copy, that a refused offer keeps it, and that `xf86_cursors_fini` and a head's detach clear it); no other imported release reads it. Still no X cursor resource is retained. Deviation: 1.7.7 stores the cursor before its size check, the native server only after the offer passes validation |
+
+Regression evidence for the existing ports is in
+`docs/validation/fx-chromeh6.md` (Part 3).

@@ -88,7 +88,12 @@ LINK_ORDER = ['libosmesa_st', 'libmesa_gallium', 'libmesa_common', 'libmesa_sse4
               # reference the video-layer stubs (libgalliumvl_stub, in
               # LANE_LINK below: auxiliary/meson.build:547-556, linked by
               # upstream targets without a video front end).
-              'libnouveauwinsys', 'libnouveau', 'libdrm_nouveau']
+              'libnouveauwinsys', 'libnouveau', 'libdrm_nouveau',
+              # fx-chromeh6 part 4 (owner decision D1): the VIA Chrome9
+              # Gallium driver of Mesa 26.2.2 back-ported onto this core
+              # (chrome9_commands below; upstream links it as driver_chrome9,
+              # drivers/chrome9/meson.build).
+              'libchrome9']
 
 # Lane archives (fx-r300): the Gallium r300 driver, the radeon DRM winsys and
 # upstream's video stub (manifest libraries after the core, see
@@ -112,7 +117,9 @@ GLUE = ['frontend.c', 'winsys_sw.c', 'softpipe.c', 'families.c', 'libdrm.c', 'dr
         # fx-i915 (gen3): the Intel 915/945 family (CG_FAMILY_I915).
         'i915.c',
         # fx-nv30: the nv30 family (sdk/gallium/nouveau) on the personality.
-        'nouveau/nv30_family.c']
+        'nouveau/nv30_family.c',
+        # fx-chromeh6 part 4: the VIA Chrome9 family (CG_FAMILY_CHROME9).
+        'chrome9.c']
 
 # Forced includes per library (C units only). fx-svga round 2: the svga/drm
 # winsys maps buffer objects with os_mmap/os_munmap on its DRM descriptor
@@ -213,8 +220,54 @@ LIBRARY_SANITIZE = {'libr300': ['-fno-sanitize=nonnull-attribute']}
 # from the caller's smaller array (st_glsl_to_tgsi.cpp:6705; callers
 # st_program.c:626 VERT_ATTRIB_MAX, :1058 VARYING_SLOT_MAX): the copy takes
 # only the caller's entries. No sanitizer exemption remains for it.
-PATCHES = {'src:src/mesa/state_tracker/st_glsl_to_tgsi.cpp': ('0001-st-glsl-to-tgsi-bound-the-input-mapping-copy.patch',)}
+# fx-chromeh6 part 4: the VIA Chrome9 upstream core patches
+# (third_party/via-chrome9-f27a5925/patches/mesa-{draw-*,nir-sincos,
+# st-clip-planes,st-depth-preflight}.patch) ported onto 21.3.9, and 0008,
+# the Mesa 25.0+ unshifted varying slots the back-ported driver reads; each
+# patch names its effect on the other drivers (third_party/mesa-21.3.9/
+# PATCHES.md lists them, and why the other upstream core patches have no
+# 21.3.9 port).
+PATCHES = {'src:src/mesa/state_tracker/st_glsl_to_tgsi.cpp': ('0001-st-glsl-to-tgsi-bound-the-input-mapping-copy.patch',),
+           'src:src/gallium/auxiliary/draw/draw_pipe_wide_point.c': ('0002-draw-wide-point-gl.patch',),
+           'src:src/gallium/auxiliary/draw/draw_pipe_validate.c': ('0003-draw-zero-wide-line-threshold.patch',),
+           'src:src/gallium/auxiliary/draw/draw_fs.c': ('0004-draw-fs-scan-texcoord-cap.patch',),
+           # a generator script: generate() runs the patched copy
+           'src:src/compiler/nir/nir_opt_algebraic.py': ('0005-nir-algebraic-sincos-constant-args.patch',),
+           'src:src/mesa/state_tracker/st_context.c': ('0006-st-lowered-clip-planes-dirty-constants.patch',),
+           # fx-chromeh6 part 6 (lead decision 5): a second entry point,
+           # installed for the Chrome9 family only (frontend.c cm_create,
+           # cg_family.proxy_depth_level0); st_TestProxyTexImage unchanged
+           'src:src/mesa/state_tracker/st_cb_texture.c': ('0007-st-proxy-depth-teximage-level-zero.patch',),
+           # the 26.2.2 varying slots for a finalize_nir driver (Chrome9)
+           'src:src/mesa/state_tracker/st_glsl_to_nir.cpp': ('0008-st-finalize-nir-unshifted-varying-slots.patch',),
+           # fx-chromeh6 part 7 (review r2 finding 2): a header, see HEADER_PATCHES
+           'src:src/gallium/auxiliary/nir/nir_to_tgsi_info.h': ('0009-gallium-nir-tgsi-scan-without-draw-llvm.patch',)}
 PATCHED = ROOT / 'build/external/mesa-21.3.9-ciuki'
+
+# fx-chromeh6 part 7 (review r2 finding 2, core patch 0009): a listed change
+# to an upstream header. patched() materializes it in PATCHED as it does a
+# unit; every manifest unit that includes the header (HEADER_PATCHES: the
+# header and its includers, checked against every unit's #include lines by
+# tests/host/test_gallium_core.py check_header_patches) is compiled with
+# -include of the patched copy first, in every profile and tier, so the
+# header's include guard keeps the vendored copy out whichever directory the
+# unit includes it from (nir_to_tgsi_info.c includes it from its own
+# directory, which the compiler searches before any -I or -iquote). 0009
+# makes nir_tgsi_scan_shader a real declaration, and its definition,
+# nir_to_tgsi_info.c, is a libgallium unit (derive_manifest.py DEVIATIONS).
+HEADER_PATCHES = {'src:src/gallium/auxiliary/nir/nir_to_tgsi_info.h': (
+    'src:src/gallium/auxiliary/draw/draw_fs.c', 'src:src/gallium/auxiliary/draw/draw_gs.c',
+    'src:src/gallium/auxiliary/draw/draw_tess.c', 'src:src/gallium/auxiliary/nir/nir_to_tgsi_info.c')}
+
+
+def header_forced(src):
+    """-include of the patched copy of every listed header the unit `src`
+    includes (HEADER_PATCHES)."""
+    out = []
+    for header, units in HEADER_PATCHES.items():
+        if src in units:
+            out += ['-include', str(patched(header))]
+    return out
 
 
 def manifest():
@@ -254,8 +307,17 @@ def generate(folder, m=None):
     done = set()
 
     def path(ref):
+        if ref in PATCHES:
+            return patched(ref)
         kind, rel = ref.split(':', 1)
         return (MESA if kind == 'src' else gen) / rel
+
+    def script(token):
+        """fx-chromeh6 part 4: a generator script with a listed change
+        (PATCHES) runs from its patched copy; its sibling modules stay the
+        vendored ones (PYTHONPATH, after the script's own directory)."""
+        ref = 'src:' + token[len('${SRC}/'):] if token.startswith('${SRC}/') else None
+        return (str(patched(ref)), str(MESA / ref[4:]).rsplit('/', 1)[0]) if ref in PATCHES else (None, None)
 
     def run(g):
         key = g['outputs'][0]
@@ -271,15 +333,20 @@ def generate(folder, m=None):
         if not all(o.exists() and o.stat().st_mtime >= newest for o in outputs):
             for o in outputs:
                 o.parent.mkdir(parents=True, exist_ok=True)
-            argv = [_substitute(a, gen, relative=True) for a in g['argv']]
+            argv, run_env = [], env
+            for a in g['argv']:
+                copy, siblings = script(a)
+                argv.append(copy or _substitute(a, gen, relative=True))
+                if siblings:
+                    run_env = dict(env, PYTHONPATH=os.pathsep.join((siblings, env['PYTHONPATH'])))
             if g['capture']:
-                result = subprocess.run(argv, cwd=gen, env=env, check=True, stdout=subprocess.PIPE)
+                result = subprocess.run(argv, cwd=gen, env=run_env, check=True, stdout=subprocess.PIPE)
                 target = Path(_substitute(g['capture'], gen))
                 staging = target.with_suffix(target.suffix + '.new')
                 staging.write_bytes(result.stdout)
                 os.replace(staging, target)
             else:
-                subprocess.run(argv, cwd=gen, env=env, check=True)
+                subprocess.run(argv, cwd=gen, env=run_env, check=True)
             missing = [str(o) for o in outputs if not o.exists()]
             if missing:
                 raise RuntimeError('generator did not write ' + ', '.join(missing))
@@ -410,8 +477,8 @@ def _source(ref, gen):
 
 
 def patched(ref):
-    """The patched copy of a vendored unit (PATCHES), rebuilt when the vendored
-    file or a patch changes."""
+    """The patched copy of a vendored unit or header (PATCHES), rebuilt when
+    the vendored file or a patch changes."""
     rel = ref.split(':', 1)[1]
     src = MESA / rel
     patches = [HERE / 'patches' / n for n in PATCHES[ref]]
@@ -479,8 +546,8 @@ def unit_commands(folder, profile='host', sanitize=False, m=None, family='softpi
                     path = patched(src)
                 obj = folder / 'obj' / lib / (src.split(':', 1)[1].replace('/', '_') + '.o')
                 unit = UNIT_SANITIZE.get(src, []) + LIBRARY_SANITIZE.get(lib, []) if sanitize else []
-                cmd = [_toolchain(g['lang']), *flags, *unit, *config, *g['defines'], *extra, *quote, *includes,
-                       '-MMD', '-MF', str(obj.with_suffix('.d')), '-c', str(path), '-o', str(obj)]
+                cmd = [_toolchain(g['lang']), *flags, *unit, *config, *g['defines'], *extra, *header_forced(src),
+                       *quote, *includes, '-MMD', '-MF', str(obj.with_suffix('.d')), '-c', str(path), '-o', str(obj)]
                 out.append((lib, obj, cmd, path))
     # libdrm_radeon (LIBDRM_RADEON) is a host-module input: the profile
     # modules leave the r300 family out until its lane adds its module
@@ -493,12 +560,16 @@ def unit_commands(folder, profile='host', sanitize=False, m=None, family='softpi
         # libdrm_radeon is.
         if 'libnouveau' in m['units']:
             out += libdrm_nouveau_commands(folder, sanitize)
+        # fx-chromeh6 part 4: libchrome9 (chrome9_commands).
+        out += chrome9_commands(folder, sanitize, m=m)
         return out
     out += profile_libdrm_commands(folder, profile, family)
     if 'libdrm_nouveau' in profiles.FAMILY_LIBRARIES.get(family, ()):
         # fx-nv30 round 8: the nv30 profile module links libdrm_nouveau too
         # (ciukigl-nv30.dll; design f7-family-nvidia-nv30.md 20.5).
         out += libdrm_nouveau_commands(folder, profile=profile, m=m)
+    if 'libchrome9' in profiles.FAMILY_LIBRARIES.get(family, ()):
+        out += chrome9_commands(folder, profile=profile, m=m)
     return out
 
 
@@ -608,6 +679,152 @@ def libdrm_nouveau_commands(folder, sanitize=False, profile='host', m=None):
     return out
 
 
+# ---- fx-chromeh6 part 4: the VIA Chrome9 Gallium driver (owner decision D1) ----
+# Upstream: third_party/via-chrome9-f27a5925/mesa/src/gallium/drivers/chrome9,
+# a Mesa 26.2.2 driver (MIT, Copyright 2026 René Rebe), back-ported onto the
+# 21.3.9 core with the driver's logic whole. The adapted hunks are unified
+# diffs in sdk/gallium/chrome9/patches/driver/, applied exactly (--fuzz=0) to
+# a copy of the whole driver directory in build/external (chrome9_tree); each
+# is listed with the 26.2.2 interface it replaces in
+# third_party/via-chrome9-f27a5925/PATCHES.md "fx-chromeh6 part 4". The 26.2.2
+# interfaces 21.3.9 lacks are answered by the forced header
+# sdk/gallium/chrome9/mesa26.h, the units chrome9_compat.c and chrome9_nir26.c
+# beside it, and four Mesa 26.2.2 NIR passes (third_party/mesa-26.2.2-nir,
+# pristine, with their own patches in patches/nir26/) compiled under renamed
+# entry points (nir_opt_shrink_vectors added in part 5, lead decision F3). Units: libchrome9 of drivers/chrome9/meson.build without
+# chrome9_swfb.c, which upstream compiles only with_any_llvmpipe (CiukiOS
+# builds no llvmpipe: the driver's non-llvmpipe path, as upstream's own build
+# without llvmpipe). Flags and include directories: libi915's (a 21.3.9
+# Gallium driver on NIR, the libraries meson gives driver_chrome9: inc_include,
+# inc_src, inc_gallium, inc_gallium_aux, inc_gallium_drivers, idep_nir,
+# idep_mesautil), the uapi header directory of the upstream tree, libdrm
+# 2.4.110 for xf86drm.h, and chrome9/chrome9_platform.h, which binds the
+# driver's mmap/munmap (drm_platform.h) and raw ioctl(2) (drm_platform_ioctl.h)
+# on its DRM descriptor to the personality (libdrm.c), as for the other
+# families' winsys units. Part 6 (review r1 finding 11, lead decision 4): the
+# driver's nir_opt_if(nir, 0) binds (mesa26.h) to chrome9_nir_opt_if, a second
+# copy of 21.3.9's nir_opt_if.c (CHROME9_NIR21, patched by patches/nir21/ into
+# build/external/mesa-21.3.9-nir-chrome9) without the loop terminator and
+# last-continue rewrites, as 26.2.2's pass; the 21.3.9 unit is compiled
+# without the forced 26.2.2 headers. (Part 6's Chrome9-only draw scan wrapper
+# and its nir_to_tgsi_info.c copy are gone since part 7, review r2 finding 2:
+# the shared core scans every driver's NIR fragment shader, core patch 0009
+# and HEADER_PATCHES above.)
+CHROME9_UPSTREAM = ROOT / 'third_party/via-chrome9-f27a5925'
+CHROME9_DRIVER = CHROME9_UPSTREAM / 'mesa/src/gallium/drivers/chrome9'
+CHROME9_SDK = HERE / 'chrome9'
+CHROME9_PATCHED = ROOT / 'build/external/via-chrome9-f27a5925-ciuki/mesa/src/gallium/drivers/chrome9'
+MESA26_NIR = ROOT / 'third_party/mesa-26.2.2-nir'
+MESA26_PATCHED = ROOT / 'build/external/mesa-26.2.2-nir-ciuki'
+MESA21_CHROME9 = ROOT / 'build/external/mesa-21.3.9-nir-chrome9'
+CHROME9_UNITS = ('chrome9_context.c', 'chrome9_draw.c', 'chrome9_drm.c', 'chrome9_format.c', 'chrome9_fragment.c',
+                 'chrome9_fs_split.c', 'chrome9_blit.c', 'chrome9_resource.c', 'chrome9_screen.c',
+                 'chrome9_ps_schedule.c', 'chrome9_query.c', 'chrome9_shader_offline.c', 'chrome9_specialise.c',
+                 'chrome9_tcl.c', 'chrome9_tex_lower.c', 'chrome9_vs_texture.c')
+CHROME9_NIR26 = ('src/compiler/nir/nir_opt_loop.c', 'src/compiler/nir/nir_opt_peephole_select.c',
+                 'src/compiler/nir/nir_lower_tex_shadow.c', 'src/compiler/nir/nir_opt_shrink_vectors.c')
+CHROME9_NIR21 = ('src/compiler/nir/nir_opt_if.c',)
+CHROME9_COMPAT = ('chrome9_compat.c', 'chrome9_nir26.c')
+CHROME9_INCLUDES = ('gen:include', 'src:include', 'gen:src', 'src:src', 'src:src/gallium/include',
+                    'gen:src/gallium/auxiliary', 'src:src/gallium/auxiliary', 'src:src/gallium/drivers',
+                    'gen:src/compiler/nir', 'src:src/compiler/nir', 'gen:src/compiler', 'src:src/compiler',
+                    'gen:src/util', 'src:src/util')
+
+
+def _materialize(pristine, patches, out, names=None):
+    """Copy every file of `pristine` (a flat directory; only `names` when
+    given) into `out`, applying each file's patch (`patches`/<name>.patch,
+    --fuzz=0) where one exists; regenerated when a pristine file or a patch
+    changes. Every file is written through a staging name and renamed, so
+    concurrent builders of the same tree only ever see whole files."""
+    files = sorted(p for p in pristine.iterdir() if p.is_file() and (names is None or p.name in names))
+    diffs = sorted(d for d in patches.glob('*.patch') if names is None or d.name[:-len('.patch')] in names)
+    unknown = [d.name for d in diffs if not (pristine / d.name[:-len('.patch')]).is_file()]
+    if unknown:
+        raise ValueError('patch for a file the upstream tree does not have: ' + ', '.join(unknown))
+    key = hashlib.sha256(b''.join(p.name.encode() + p.read_bytes() for p in files + diffs)).hexdigest()
+    stamp = out / '.stamp'
+    if stamp.is_file() and json.loads(stamp.read_text()).get('key') == key:
+        return out
+    out.mkdir(parents=True, exist_ok=True)
+    for src in files:
+        staging = out / (src.name + '.new')
+        shutil.copyfile(src, staging)
+        patch = patches / (src.name + '.patch')
+        if patch.is_file():
+            subprocess.run(['patch', '--batch', '--fuzz=0', '--no-backup-if-mismatch', '-i', str(patch),
+                            str(staging)], check=True, stdout=subprocess.DEVNULL)
+        os.replace(staging, out / src.name)
+    stamp.write_text(json.dumps({'key': key}) + '\n')
+    return out
+
+
+def chrome9_tree():
+    """The back-ported driver directory and the patched 26.2.2 NIR passes."""
+    driver = _materialize(CHROME9_DRIVER, CHROME9_SDK / 'patches/driver', CHROME9_PATCHED)
+    nir = _materialize(MESA26_NIR / 'src/compiler/nir', CHROME9_SDK / 'patches/nir26',
+                       MESA26_PATCHED / 'src/compiler/nir')
+    return driver, nir
+
+
+def chrome9_nir21_tree():
+    """{unit: patched copy} of the 21.3.9 units libchrome9 compiles again
+    (CHROME9_NIR21), one materialized directory per upstream directory."""
+    patches = CHROME9_SDK / 'patches/nir21'
+    names = [Path(u).name for u in CHROME9_NIR21]
+    unknown = sorted(d.name for d in patches.glob('*.patch') if d.name[:-len('.patch')] not in names)
+    if unknown:
+        raise ValueError('patch for a file CHROME9_NIR21 does not list: ' + ', '.join(unknown))
+    out = {}
+    for folder in sorted({str(Path(u).parent) for u in CHROME9_NIR21}):
+        units = [u for u in CHROME9_NIR21 if str(Path(u).parent) == folder]
+        tree = _materialize(MESA / folder, patches, MESA21_CHROME9 / folder, names={Path(u).name for u in units})
+        out.update({u: tree / Path(u).name for u in units})
+    return out
+
+
+def chrome9_commands(folder, sanitize=False, profile='host', m=None):
+    """[(library, object, argv, source)] for libchrome9: the back-ported
+    driver units, the four 26.2.2 NIR passes, the 21.3.9 nir_opt_if copy
+    (part 6) and the compatibility units, as one library (upstream's
+    libchrome9 plus what it needs of 26.2.2)."""
+    m = m or manifest()
+    folder = Path(folder).resolve()
+    gen = folder / 'gen'
+    driver, nir = chrome9_tree()
+    nir21 = chrome9_nir21_tree()
+    g = m['units']['libi915'][0]
+    flags = list(g['flags'])
+    if profile != 'host':
+        flags = profiles.unit_flags(profile, flags) + profiles.target_flags(profile, 'c')
+        config = profiles.profile_defines(profile, m)
+        extra = []
+    else:
+        config = m['host_profile']['defines']
+        extra = list(HOST_C_EXTRA)
+        if sanitize:
+            flags = ['-O1' if f in ('-O2', '-O3') else f for f in flags] + SANITIZE + UPSTREAM_SANITIZE + ['-g']
+        else:
+            flags += ['-g']
+    forced = ['-include', str(CHROME9_SDK / 'chrome9_platform.h'), '-include', str(CHROME9_SDK / 'mesa26.h')]
+    includes = ['-I', str(driver), '-I', str(CHROME9_SDK / 'include'), '-I', str(CHROME9_SDK)]
+    includes += [a for ref in CHROME9_INCLUDES for a in ('-I', _include(ref, gen))]
+    includes += ['-I', str(CHROME9_UPSTREAM / 'mesa/include'), '-I', str(LIBDRM / 'include/drm'), '-I', str(LIBDRM)]
+    units = ([(driver / u, 'chrome9/' + u) for u in CHROME9_UNITS] +
+             [(nir / Path(u).name, 'nir26/' + Path(u).name) for u in CHROME9_NIR26] +
+             [(nir21[u], 'nir21/' + Path(u).name) for u in CHROME9_NIR21] +
+             [(CHROME9_SDK / u, 'compat/' + u) for u in CHROME9_COMPAT])
+    out = []
+    for path, name in units:
+        obj = folder / 'obj' / 'libchrome9' / (name.replace('/', '_') + '.o')
+        # A 21.3.9 unit (nir21/) is compiled without the 26.2.2 names.
+        unit_forced = [] if name.startswith('nir21/') else forced
+        cmd = ['clang', *flags, *config, *extra, *unit_forced, '-iquote', str(path.parent), *includes,
+               '-MMD', '-MF', str(obj.with_suffix('.d')), '-c', str(path), '-o', str(obj)]
+        out.append(('libchrome9', obj, cmd, path))
+    return out
+
+
 def _fresh(obj, cmd):
     stamp = obj.with_suffix('.cmd')
     dep = obj.with_suffix('.d')
@@ -709,12 +926,16 @@ def archives(folder):
     return [libdir / 'libciuki-gallium-glue.a'] + [libdir / (lib + '.a') for lib in LANE_LINK + LINK_ORDER]
 
 
-def link_module(folder, sanitize=False):
+def link_module(folder, sanitize=False, libraries=None, extra=()):
     """Host shared object exporting only the cm_* boundary: the host twin of
     the separate module (DLL) the design document specifies, so the Mesa
     21.3.9 core never shares a symbol namespace with Mesa 7.11.2 or the
-    front end (both define gl* entry points, _mesa_* and _glapi_*)."""
+    front end (both define gl* entry points, _mesa_* and _glapi_*).
+    libraries (default archives(folder)) and extra (link arguments) let
+    tests/host/test_gallium_chrome9_e2e.py --controls link a copy of the
+    module into its own folder (fx-chromeh6 part 6)."""
     folder = Path(folder).resolve()
+    libraries = [Path(a) for a in (libraries or archives(folder))]
     exports = folder / 'exports.map'
     # The cm_* boundary of ciuki_mesa.h and the device adapter of
     # sdk/mesa/device.h (opengl32 opens devices through it); the module's
@@ -725,9 +946,9 @@ def link_module(folder, sanitize=False):
     staging = folder / 'libciuki-gallium.so.new'
     cmd = ['clang++', '-shared', '-o', str(staging), '-Wl,--version-script=' + str(exports),
            '-Wl,--no-undefined', '-Wl,--gc-sections', '-Wl,--whole-archive',
-           str(archives(folder)[0]), '-Wl,--no-whole-archive',
-           '-Wl,--start-group', *map(str, archives(folder)[1:]), '-Wl,--end-group',
-           '-lm', '-pthread', '-ldl']
+           str(libraries[0]), '-Wl,--no-whole-archive',
+           '-Wl,--start-group', *map(str, libraries[1:]), '-Wl,--end-group',
+           '-lm', '-pthread', '-ldl', *map(str, extra)]
     if sanitize:
         # The test executable links the static sanitizer runtimes and exports
         # their interface; the module leaves those symbols to it.

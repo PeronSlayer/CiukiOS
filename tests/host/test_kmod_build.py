@@ -950,20 +950,26 @@ class KernelBuildWiring(unittest.TestCase):
                           "drivers/video/tdfx/build.py", "drivers/video/i740/build.py", "drivers/video/vmwaresvga/ddx/build.py",
                           "drivers/video/nv2d/ddx/build.py", "drivers/video/intelddx/build.py",
                           "drivers/video/unichrome/build.py",
-                          "drivers/video/radeon2d/build.py"})   # fx-r300 continuation 18: the ATI 6.14.6 KMS composition
+                          "drivers/video/radeon2d/build.py",    # fx-r300 continuation 18: the ATI 6.14.6 KMS composition
+                          "drivers/video/unichrome/msddx/build.py"})   # fx-chromeh6 part 3: modesetting 0.9.0 for Chrome9
         # The combined DRI1/Linux objects and the staged whole modules join their family's module.
         self.assertEqual({k for m in BK["MODULES"] for k in m.get("prebuilt", ())},
                          {"mach64_dri1", "radeon_dri1", "radeon_kms", "nouveau_drm", "nouveau61", "tdfx_linux", "i915", "vmwgfx",
                           "via_drm", "via_ddx", "historical_s3v", "historical_trident",
-                          "intel_uxa", "i810_drm"})   # fx-intelops round 4: UXA and the Linux v6.1.100 i810 DRM module
+                          "intel_uxa", "i810_drm",   # fx-intelops round 4: UXA and the Linux v6.1.100 i810 DRM module
+                          "chrome9"})                # fx-chromeh6 part 3: the staged Chrome9 module
         intel = next(m for m in BK["MODULES"] if m["name"] == "INTEL.CKM")
         self.assertEqual(intel["prebuilt"], ["i915", "intel_uxa", "i810_drm"])
         self.assertIn("drivers/video/intelddx/build.py", intel["recipes"])
         self.assertTrue({"drivers/video/intelddx/driver.c", "drivers/video/intelddx/owner.c"} <= set(intel["sources"]))
         self.assertNotIn("drivers/video/i810/driver.c", intel["sources"])
         via = next(m for m in BK["MODULES"] if m["name"] == "UNICHROM.CKM")
-        self.assertEqual(via["prebuilt"], ["via_drm", "via_ddx"])
-        self.assertEqual(via["recipes"], ["drivers/video/unichrome/build.py"])
+        # fx-chromeh6 part 3: the staged Chrome9 module with its kernel owner (CHROME9_LINK).
+        self.assertTrue(BK["CHROME9_LINK"])
+        self.assertEqual(via["prebuilt"], ["via_drm", "via_ddx", "chrome9"])
+        self.assertIn("drivers/video/unichrome/chrome9_owner.c", via["sources"])
+        # fx-chromeh6 part 3 (D2): OpenChrome's port and the Chrome9 owner's modesetting DDX.
+        self.assertEqual(via["recipes"], ["drivers/video/unichrome/build.py", "drivers/video/unichrome/msddx/build.py"])
         self.assertIn("drivers/video/unichrome/ddx.c", via["sources"])
         text = (ROOT / "scripts/build_kernel.py").read_text()
         self.assertIn("if xddx_ports:", text)                     # a native port built in fails the build

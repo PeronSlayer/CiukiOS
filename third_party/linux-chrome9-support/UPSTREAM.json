@@ -1,0 +1,146 @@
+{
+  "purpose": "Linux sources the CiukiOS port of the VIA Chrome9 module (rxrbln/via-chrome9 f27a5925) compiles beside the shared Linux 6.1.100 DRM layer: 6.1.100 helpers the layer does not carry, and the 7.2 units the module needs that 6.1.100 lacks. Pristine; never edited.",
+  "trees": {
+    "linux-6.1.100": {
+      "repository": "https://github.com/gregkh/linux",
+      "ref": "v6.1.100"
+    },
+    "linux-7.2": {
+      "repository": "https://github.com/torvalds/linux",
+      "ref": "v7.2"
+    }
+  },
+  "retrieved": "2026-12-21",
+  "verification": "git blob of every file equal to the GitHub contents API sha at the ref (2026-12-21)",
+  "consumer": "src/kernel/drivers/video/unichrome/chrome9/build.py",
+  "files": [
+    {
+      "path": "linux-6.1.100/drivers/gpu/drm/drm_gem_dma_helper.c",
+      "git_blob": "f6901ff97bbb5b55808e3da571b0744bedb18309",
+      "bytes": 18237,
+      "url": "https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/drm_gem_dma_helper.c",
+      "sha256": "be0a5e4e6ddf93259cc5cc6ac997b9eb19a2faf1c15a579eb794cc9174852184",
+      "upstream_path": "drivers/gpu/drm/drm_gem_dma_helper.c"
+    },
+    {
+      "path": "linux-6.1.100/drivers/gpu/drm/drm_gem_shmem_helper.c",
+      "git_blob": "e33f06bb66eb43787c981b61d4ce7571b4ba51b6",
+      "bytes": 21101,
+      "url": "https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/drm_gem_shmem_helper.c",
+      "sha256": "360fc8db9f252634620f4f8bb0ac58b5db93fdee3d12ecddf6aa2d35e529c571",
+      "upstream_path": "drivers/gpu/drm/drm_gem_shmem_helper.c"
+    },
+    {
+      "path": "linux-6.1.100/include/drm/drm_gem_dma_helper.h",
+      "git_blob": "8a043235dad81f45b6822c4c7db7bd6587db7f5c",
+      "bytes": 9766,
+      "url": "https://github.com/gregkh/linux/blob/v6.1.100/include/drm/drm_gem_dma_helper.h",
+      "sha256": "32eaa979f2fe3f613c53a2cf88d1c2b1d2c9d5869c8cefdf35956f04048b4ec0",
+      "upstream_path": "include/drm/drm_gem_dma_helper.h"
+    },
+    {
+      "path": "linux-6.1.100/include/drm/drm_gem_shmem_helper.h",
+      "git_blob": "a2201b2488c56ca4a4d8fae79d8d8acd0f18c7c5",
+      "bytes": 8597,
+      "url": "https://github.com/gregkh/linux/blob/v6.1.100/include/drm/drm_gem_shmem_helper.h",
+      "sha256": "85e954077bc75e1f527bce9b0a13bf8730884aa70e92968d99be3e29a2643415",
+      "upstream_path": "include/drm/drm_gem_shmem_helper.h"
+    },
+    {
+      "path": "linux-6.1.100/include/linux/align.h",
+      "git_blob": "2b4acec7b95a27b6768d48f46519abc584c94d5d",
+      "bytes": 552,
+      "url": "https://github.com/gregkh/linux/blob/v6.1.100/include/linux/align.h",
+      "sha256": "a4ccc2b6148b0b0c607f17bc108686cfcd3aa5bf16656474a4cd65e5bfd88fc7",
+      "upstream_path": "include/linux/align.h"
+    },
+    {
+      "path": "linux-6.1.100/include/linux/aperture.h",
+      "git_blob": "442f15a57cadb4ebe4f96c625606982a863984df",
+      "bytes": 1619,
+      "url": "https://github.com/gregkh/linux/blob/v6.1.100/include/linux/aperture.h",
+      "sha256": "24f8e5c78d525d366c091a392f7dfa36d94611d0e94a657d87bae915d5a57cd7",
+      "upstream_path": "include/linux/aperture.h"
+    },
+    {
+      "path": "linux-6.1.100/include/linux/iopoll.h",
+      "git_blob": "0417360a6db9b0d65a3e52f8572951daa96987f3",
+      "bytes": 7795,
+      "url": "https://github.com/gregkh/linux/blob/v6.1.100/include/linux/iopoll.h",
+      "sha256": "3cf39fe124e295c3568ddac6a171f4ee56834e080d51bdd6b8efd5c92e88d4cf",
+      "upstream_path": "include/linux/iopoll.h"
+    },
+    {
+      "path": "linux-6.1.100/include/linux/xxhash.h",
+      "git_blob": "df42511438d0e727f592e19abfd398d6d6020ecd",
+      "bytes": 8473,
+      "url": "https://github.com/gregkh/linux/blob/v6.1.100/include/linux/xxhash.h",
+      "sha256": "ea9435082f9eeb65f532b64e5252e4468974adf874f45604a5d616dfe7422e63",
+      "upstream_path": "include/linux/xxhash.h"
+    },
+    {
+      "path": "linux-6.1.100/include/video/vga.h",
+      "git_blob": "947c0abd04ef9332d6868fa97f3f16dcdb3c53b3",
+      "bytes": 14169,
+      "url": "https://github.com/gregkh/linux/blob/v6.1.100/include/video/vga.h",
+      "sha256": "ff97fcdde1239ad9461878e74876b8ff179145e6fa989102db87bba67c03e4f2",
+      "upstream_path": "include/video/vga.h"
+    },
+    {
+      "path": "linux-6.1.100/lib/xxhash.c",
+      "git_blob": "d5bb9ff106078d8e258c466dba1ff072b90543ac",
+      "bytes": 12979,
+      "url": "https://github.com/gregkh/linux/blob/v6.1.100/lib/xxhash.c",
+      "sha256": "972e2a920dc21414d385c702568b4dc8fea9049e622a5690380e72aa9e82aca7",
+      "upstream_path": "lib/xxhash.c"
+    },
+    {
+      "path": "linux-7.2/drivers/gpu/drm/drm_dumb_buffers.c",
+      "git_blob": "2156dbe601c9c4d59765524642d57c53da345cf1",
+      "bytes": 9960,
+      "url": "https://github.com/torvalds/linux/blob/v7.2/drivers/gpu/drm/drm_dumb_buffers.c",
+      "sha256": "45e2382d0991fd3ff93a34d72390a6b5cb9bbde7e9492a5ac6c2a1f101b79dcf",
+      "upstream_path": "drivers/gpu/drm/drm_dumb_buffers.c"
+    },
+    {
+      "path": "linux-7.2/drivers/gpu/drm/drm_exec.c",
+      "git_blob": "7988f5e7d56a3e1c25528d468fe77cba737728d0",
+      "bytes": 8708,
+      "url": "https://github.com/torvalds/linux/blob/v7.2/drivers/gpu/drm/drm_exec.c",
+      "sha256": "b8ddf460925cbfe037d24b6bc80d91ddde79d9ba8726362ae3a702d96a81a935",
+      "upstream_path": "drivers/gpu/drm/drm_exec.c"
+    },
+    {
+      "path": "linux-7.2/include/drm/clients/drm_client_setup.h",
+      "git_blob": "46aab3fb46be544e7a83684a24c598313cab1bf0",
+      "bytes": 776,
+      "url": "https://github.com/torvalds/linux/blob/v7.2/include/drm/clients/drm_client_setup.h",
+      "sha256": "43105064511faa076c0b3a217e886d8babb8ce45c73c198f7f498d579fcf99c8",
+      "upstream_path": "include/drm/clients/drm_client_setup.h"
+    },
+    {
+      "path": "linux-7.2/include/drm/drm_dumb_buffers.h",
+      "git_blob": "1f3a8236fb3d6daf74125d4b1ec09fd2ae8c4447",
+      "bytes": 325,
+      "url": "https://github.com/torvalds/linux/blob/v7.2/include/drm/drm_dumb_buffers.h",
+      "sha256": "0e92bb9bf6511e6ef519e1c211cd938529f0f16dbc88a418eec1a8ff73e04bda",
+      "upstream_path": "include/drm/drm_dumb_buffers.h"
+    },
+    {
+      "path": "linux-7.2/include/drm/drm_exec.h",
+      "git_blob": "cc2937185a9f769bb63b62fb84682284f85290eb",
+      "bytes": 5780,
+      "url": "https://github.com/torvalds/linux/blob/v7.2/include/drm/drm_exec.h",
+      "sha256": "1de63ec3c8c0a10081c841def1fa661b10c3fa113981749941d673cb22ba039e",
+      "upstream_path": "include/drm/drm_exec.h"
+    },
+    {
+      "path": "linux-7.2/include/drm/drm_fbdev_shmem.h",
+      "git_blob": "2fc708964d755bf65220380457ec2214b4cda87e",
+      "bytes": 475,
+      "url": "https://github.com/torvalds/linux/blob/v7.2/include/drm/drm_fbdev_shmem.h",
+      "sha256": "1f05cfb9a274be7e7208f29478b23777d00a90f18119236b4a5b40fb6418604c",
+      "upstream_path": "include/drm/drm_fbdev_shmem.h"
+    }
+  ]
+}

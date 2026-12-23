@@ -65,6 +65,9 @@ static const struct cm_driver r300 = CG_WIRE_DRIVER(CG_FAMILY_R300);
 static const struct cm_driver nv30 = CG_WIRE_DRIVER(CG_FAMILY_NV30);
 static const struct cm_driver svga = CG_WIRE_DRIVER(CG_FAMILY_SVGA);
 static const struct cm_driver i915 = CG_WIRE_DRIVER(CG_FAMILY_I915);
+/* fx-chromeh6 part 4: the pinned Chrome9 module (chrome9_drv.c driver_features: DRIVER_GEM | DRIVER_MODESET |
+ * DRIVER_ATOMIC | DRIVER_RENDER) on the shared layer. */
+static const struct cm_driver chrome9 = CG_WIRE_DRIVER(CG_FAMILY_CHROME9);
 
 int cg_drm_wait_vblank(const struct cm_display *d, uint32_t type, uint32_t sequence, uint32_t *count) {
     if (!d || !d->wait_vblank || !count)
@@ -76,4 +79,4 @@ int cg_drm_wait_vblank(const struct cm_display *d, uint32_t type, uint32_t seque
     return e;
 }
 
-const struct cm_driver *const cm_drivers[] = {&r300, &nv30, &svga, &i915, NULL};
+const struct cm_driver *const cm_drivers[] = {&r300, &nv30, &svga, &i915, &chrome9, NULL};

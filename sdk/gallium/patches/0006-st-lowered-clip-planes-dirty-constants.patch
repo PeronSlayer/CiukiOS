@@ -1,0 +1,31 @@
+CiukiOS listed change to Mesa 21.3.9 (third_party/mesa-21.3.9/PATCHES.md), fx-chromeh6
+part 4: the second hunk of the VIA Chrome9 upstream core patch mesa-st-clip-planes.patch
+(third_party/via-chrome9-f27a5925/patches, Signed-off-by: René Rebe), ported onto
+21.3.9's st_init_driver_flags (st_context.c:558-560, where the lowered stages are VS and
+GS). The lowered user-clip-plane variant adds the plane state parameters while it is
+created (st_program.c:819 lower_ucp, after the constants were last marked dirty), so the
+first draw after enabling a plane uploaded a constant buffer without them; enabling or
+disabling a plane now also marks the VS and GS constants dirty. Its first hunk (the
+plane uniform's driver_location in vec4 slots) has no 21.3.9 counterpart: 21.3.9's
+lower_ucp assigns no driver_location, and st_nir_assign_uniform_locations
+(st_glsl_to_nir.cpp:219-238) gives a state reference its parameter index, which is its
+vec4 slot because 21.3.9 registers matrix state row by row (ffvertex_prog.c:499-511) and
+unpacked uniforms one vec4 per parameter. Only drivers without PIPE_CAP_CLIP_PLANES
+(st->lower_ucp) are affected; for them it is the same fix.
+
+--- a/src/mesa/state_tracker/st_context.c
++++ b/src/mesa/state_tracker/st_context.c
+@@ -556,8 +556,12 @@
+    }
+ 
+    f->NewClipPlaneEnable = ST_NEW_RASTERIZER;
+-   if (st->lower_ucp)
++   if (st->lower_ucp) {
+       f->NewClipPlaneEnable |= ST_NEW_VS_STATE | ST_NEW_GS_STATE;
++      /* The lowered variant adds clip-plane parameters to the program, so
++       * the constant buffer must be uploaded again with them. */
++      f->NewClipPlaneEnable |= ST_NEW_VS_CONSTANTS | ST_NEW_GS_CONSTANTS;
++   }
+ 
+    f->NewLineState = ST_NEW_RASTERIZER;
+    f->NewPolygonState = ST_NEW_RASTERIZER;

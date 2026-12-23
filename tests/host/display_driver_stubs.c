@@ -63,6 +63,12 @@ const struct display_driver nv2d_driver __attribute__((weak)) = {0};
 const struct display_driver riva128_driver __attribute__((weak)) = {0};
 const struct display_driver neomagic_driver __attribute__((weak)) = {0};
 const struct display_driver unichrome_driver __attribute__((weak)) = {0};
+/* fx-chromeh6 part 3: UNICHROM.CKM's second provider (unichrome/
+ * chrome9_owner.c, PCI 1106:7122) and its exit hook, for fixtures that
+ * include unichrome/module.c without the Chrome9 owner;
+ * tests/host/chrome9_owner_test.c links the real one. */
+const struct display_driver chrome9_driver __attribute__((weak)) = {0};
+void __attribute__((weak)) chrome9_owner_module_release(void) { }
 const struct display_driver tdfx_driver __attribute__((weak)) = {0};
 const struct display_driver vmwaresvga_driver __attribute__((weak)) = {0};
 const struct display_driver s3savage_driver __attribute__((weak)) = {0};

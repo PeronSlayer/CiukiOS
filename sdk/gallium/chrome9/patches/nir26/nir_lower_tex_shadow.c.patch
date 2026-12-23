@@ -1,0 +1,18 @@
+fx-chromeh6 part 4 (owner decision D1): The Mesa 26.2.2 NIR pass nir_lower_tex_shadow.c back-ported onto the CiukiOS Mesa 21.3.9
+core. Every hunk is listed, with the Mesa 26.2.2 interface it replaces, in
+third_party/via-chrome9-f27a5925/PATCHES.md "fx-chromeh6 part 4".
+
+--- a/src/compiler/nir/nir_lower_tex_shadow.c
++++ b/src/compiler/nir/nir_lower_tex_shadow.c
+@@ -98,9 +98,9 @@
+    }
+ 
+    /* NIR expects a vec4 result from the above texture instructions */
+-   nir_def_init(&tex->instr, &tex->def, 4, 32);
++   nir_def_init(&tex->instr, &tex->dest.ssa, 4, 32);
+ 
+-   nir_def *tex_r = nir_channel(b, &tex->def, 0);
++   nir_def *tex_r = nir_channel(b, &tex->dest.ssa, 0);
+    nir_def *cmp = tex->src[comp_index].src.ssa;
+ 
+    int proj_index = nir_tex_instr_src_index(tex, nir_tex_src_projector);

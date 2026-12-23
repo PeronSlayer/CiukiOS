@@ -70,6 +70,7 @@
     "drivers/gpu/drm/drm_modes.c": "7474ac76e8294e87b8696f64fcd216fc7cd1880c064a355455b79fe425310bfa",
     "drivers/gpu/drm/drm_modeset_helper.c": "42bb13e3676007e55b491fd0684c7aafdc53609e2e63aeca89dcb33455bccaad",
     "drivers/gpu/drm/drm_modeset_lock.c": "9e75ed1025052eb33edc4e19726b582dc451083a7b94685812c18f12a7e98e67",
+    "drivers/gpu/drm/drm_pci.c": "081079c3ce2fdcc3f5c3fb72a6975b05f148d575b61140c0ee79f139a4b60775",
     "drivers/gpu/drm/drm_plane.c": "e822c552ab5d02c5f2ff47da6a5131fa2ace08d9aad15d87a76aa06e1a277231",
     "drivers/gpu/drm/drm_plane_helper.c": "d7b6ed54bc8b1bf426123a3c92eecfa678bea43f1b399d980fd07b755cbed8a7",
     "drivers/gpu/drm/drm_print.c": "bd76d2a600ac2dc771d80e4052ead220caf3f17e2878ae049a4db4b19c6579eb",
@@ -278,5 +279,15 @@
     ],
     "contract": "gpu-platform-complete.md section 23 and NVIDIA operational continuation",
     "behavior": "Explicit I2C clients and drivers bind through original callbacks, retain device references, release managed actions on refusal/detach, distinguish 7/10-bit address ownership, and retire clients before their adapter. Retained and active callbacks join the module scanner. Derived-source patch 0002 clears encoder slave fields on failed initialization; original source bytes unchanged."
+  },
+  "chromeh6_pci_busid": {
+    "added": "drivers/gpu/drm/drm_pci.c (fx-chromeh6 part 3, 2026-12-21): streamed from archive_url, the stream's SHA-256 equal to archive_sha256, the member extracted unchanged",
+    "makefile": "drivers/gpu/drm/Makefile line 30: drm-$(CONFIG_PCI) += drm_pci.o (include/generated/autoconf.h sets CONFIG_PCI; CONFIG_DRM_LEGACY off leaves drm_get_pci_domain and drm_pci_set_busid)",
+    "glue": [
+      "src/kernel/drivers/video/linuxdrm/include/ciuki_linuxdrm.h",
+      "src/kernel/drivers/video/linuxdrm/device.c",
+      "src/kernel/drivers/video/linuxdrm/build.py"
+    ],
+    "behavior": "dev_is_pci is Linux's ((d)->bus == &pci_bus_type) (include/linux/pci.h); a module glue that presents its owner's function as the PCI core does (drivers/pci/probe.c pci_setup_device: dev->dev.bus = &pci_bus_type) gets drm_set_busid's drm_pci_set_busid answer pci:DDDD:BB:SS.F for DRM_IOCTL_GET_UNIQUE after SET_VERSION 1.1+, as Linux; other devices keep dev->unique. Original source bytes unchanged."
   }
 }

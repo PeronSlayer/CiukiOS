@@ -87,6 +87,21 @@ void ldrm_revoke_file_mappings(struct address_space *space, u64 offset, u64 byte
     }
 }
 
+/* Whether a VMA of the file covers any byte of [offset, offset + bytes):
+ * the "mapped" test of shmem.c's invalidate_mapping_pages. The layer keeps
+ * no per-page mapcount, so a covering VMA counts whether or not its PTE
+ * has been faulted in (never fewer pages kept than upstream keeps). */
+bool ldrm_file_range_mapped(const struct address_space *space, u64 offset, u64 bytes)
+{
+    u64 end = !bytes || bytes > U64_MAX - offset ? U64_MAX : offset + bytes;
+    for (const struct linuxdrm_mapping *m = mappings; m; m = m->next) {
+        if (m->vma.vm_file->f_mapping != space) continue;
+        u64 first = (u64)m->vma.vm_pgoff << PAGE_SHIFT, last = first + ((u64)m->pages << PAGE_SHIFT);
+        if (max(first, offset) < min(last, end)) return true;
+    }
+    return false;
+}
+
 static void mapping_unlink(struct linuxdrm_mapping *m)
 {
     for (struct linuxdrm_mapping **at=&mappings; *at; at=&(*at)->next)

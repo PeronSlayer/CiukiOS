@@ -170,9 +170,12 @@ OMITTED_LIBRARIES = {'libmesa_sse41'}
 FAMILY_LIBRARIES = {'svga': ('libsvga', 'libsvgadrm'),
                     'r300': ('libr300', 'libradeonwinsys', 'libgalliumvl_stub', 'libdrm_radeon'),
                     'i915': ('libi915', 'libi915drm', 'libdrm_intel'),
-                    'nv30': ('libnouveau', 'libnouveauwinsys', 'libdrm_nouveau', 'libgalliumvl_stub')}
+                    'nv30': ('libnouveau', 'libnouveauwinsys', 'libdrm_nouveau', 'libgalliumvl_stub'),
+                    # fx-chromeh6 part 4: the back-ported Chrome9 driver
+                    # (build.py chrome9_commands), its glue chrome9.c.
+                    'chrome9': ('libchrome9',)}
 FAMILY_GLUE = {'svga': ('svga.c', 'svga_transfer.c'), 'r300': ('r300.c',), 'i915': ('i915.c',),
-               'nv30': ('nouveau/nv30_family.c',)}
+               'nv30': ('nouveau/nv30_family.c',), 'chrome9': ('chrome9.c',)}
 # Glue a family's profile module adds (never the host module, which carries
 # every upstream unit). fx-nv30 round 8: nouveau/nv30_module.c answers the
 # winsys' NV50+ screen entry points (FAMILY_EXCLUDED_UNITS below).
@@ -232,7 +235,10 @@ FAMILY_EXCLUDED_UNITS = {'nv30': _nv30_excluded()}
 # entry points reference) + libdrm 2.4.110 libdrm_radeon (radeon_surface.c,
 # compiled for the profile by build.py profile_libdrm_commands), its glue
 # r300.c.
-MODULE_FAMILIES = ('softpipe', 'svga', 'i915', 'nv30', 'r300')
+# fx-chromeh6 part 4: the VIA Chrome9 HD module, ciukigl-chrome9.dll
+# (opengl32's gl_module_dll for GL_MODULE_FAMILY_CHROME9, DRM family 24):
+# softpipe + the back-ported Chrome9 driver (libchrome9), its glue chrome9.c.
+MODULE_FAMILIES = ('softpipe', 'svga', 'i915', 'nv30', 'r300', 'chrome9')
 
 
 def module_name(family):

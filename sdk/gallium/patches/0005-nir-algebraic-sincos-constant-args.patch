@@ -1,0 +1,23 @@
+CiukiOS listed change to Mesa 21.3.9 (third_party/mesa-21.3.9/PATCHES.md), fx-chromeh6
+part 4: the VIA Chrome9 upstream core patch mesa-nir-sincos.patch
+(third_party/via-chrome9-f27a5925/patches, Signed-off-by: René Rebe), unchanged in
+substance on 21.3.9's rules (nir_opt_algebraic.py:1212-1213; is_not_const is
+nir_search_helpers.h:230). The lower_sincos polynomial no longer replaces fsin/fcos of
+a constant, which constant folding then evaluates exactly. Inert for the other
+21.3.9 drivers: none sets nir_shader_compiler_options.lower_sincos (i915 lowers
+sin/cos with its own pass, i915_nir.c:77; nv50_ir_from_nir.cpp:3234 sets it false).
+
+--- a/src/compiler/nir/nir_opt_algebraic.py
++++ b/src/compiler/nir/nir_opt_algebraic.py
+@@ -1209,8 +1209,9 @@
+    (('fsqrt', a), ('frcp', ('frsq', a)), 'options->lower_fsqrt'),
+    (('~frcp', ('frsq', a)), ('fsqrt', a), '!options->lower_fsqrt'),
+    # Trig
+-   (('fsin', a), lowered_sincos(0.5), 'options->lower_sincos'),
+-   (('fcos', a), lowered_sincos(0.75), 'options->lower_sincos'),
++   # Constant arguments are folded exactly instead of approximated.
++   (('fsin', 'a(is_not_const)'), lowered_sincos(0.5), 'options->lower_sincos'),
++   (('fcos', 'a(is_not_const)'), lowered_sincos(0.75), 'options->lower_sincos'),
+    # Boolean simplifications
+    (('i2b16(is_used_by_if)', a), ('ine16', a, 0)),
+    (('i2b32(is_used_by_if)', a), ('ine32', a, 0)),

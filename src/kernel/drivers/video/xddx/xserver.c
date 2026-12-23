@@ -1104,11 +1104,24 @@ int xf86nameCompare(const char *s1, const char *s2)
     }
     return c1 - c2;
 }
-/* parser/Flags.c 315-347 xf86findOption/xf86findOptionValue, which
- * common/xf86Option.c xf86FindOptionValue forwards to: an option without a
- * value answers "". */
+/* common/xf86Option.c 395-399 (xorg-server 1.7.7) xf86FindOptionValue,
+ * which forwards to parser/Flags.c 315-347 xf86findOption/
+ * xf86findOptionValue: the value of the named option of a parsed list, ""
+ * for an option without a value (fx-intelops round 4: xf86-video-intel
+ * 2.21.15 intel_module.c get_accel_method passes a Device section's
+ * dev_option_lst). The native server's own holders stand for its
+ * configuration (fx-chromeh6 part 3; one implementation since fx-h6land):
+ * a GDevRec's options (NULL: the native device section has no parsed list,
+ * its options are the port's, xddx_open) and a screen's options
+ * (xf86CollectOptions sets them to the server) answer from the port's
+ * options and the screen's extras, as xf86ProcessOptions reads them
+ * (xf86-video-modesetting 0.9.0 driver.c reads "kmsdev" from
+ * devSection->options and pEnt->device->options). */
+static const char *option_value(const char *name);
 char *xf86FindOptionValue(pointer options, const char *name)
 {
+    if (!name) return NULL;
+    if (!options || (P && options == (pointer)P)) return (char *)option_value(name);
     for (XF86OptionPtr list = options; list; list = list->list.next)
         if (xf86nameCompare(list->opt_name, name) == 0) return list->opt_val ? list->opt_val : (char *)"";
     return NULL;
@@ -1275,6 +1288,26 @@ Bool xf86CheckPciMemBase(struct pci_device *dev, memType base)
     return FALSE;
 }
 void xf86UnclaimPciSlot(struct pci_device *dev) {}
+/* common/xf86fbBus.c 51-75 (1.7.7): no frame buffer slot once a PCI slot is
+ * claimed (pciSlotClaimed). The native profile's one entity is the PCI
+ * function the platform bound (xddx_open), claimed before any probe, so a
+ * driver's legacy BUS_NONE probe finds no slot (fx-chromeh6 part 3:
+ * xf86-video-modesetting 0.9.0 Probe, reached only when its PciProbe found
+ * no screen, as xf86CallDriverProbe orders them). */
+int xf86ClaimFbSlot(DriverPtr drvp, int chipset, GDevPtr dev, Bool active)
+{
+    (void)drvp; (void)chipset; (void)dev; (void)active;
+    return -1;
+}
+/* common/xf86Helper.c 2422-2440 (1.7.7): only a BUS_NONE entity is
+ * configured. xf86GetEntityInfo(-1) is NULL and the native profile's one
+ * entity (0) is BUS_PCI, so every call returns pScrn unchanged. */
+ScrnInfoPtr xf86ConfigFbEntity(ScrnInfoPtr pScrn, int scrnFlag, int entityIndex, EntityProc init,
+                               EntityProc enter, EntityProc leave, pointer private)
+{
+    (void)scrnFlag; (void)entityIndex; (void)init; (void)enter; (void)leave; (void)private;
+    return pScrn;
+}
 pointer xf86LoadDrvSubModule(DriverPtr driver, const char *name)
 { return xf86LoadSubModule(NULL, name); }
 Bool xf86IsPrimaryPci(struct pci_device *pPci) { return P && P->pci.primary; }

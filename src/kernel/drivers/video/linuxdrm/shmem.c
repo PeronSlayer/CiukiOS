@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * Resident file/page service for whole DRM modules. Linux v6.1.100
  * mm/shmem.c: shmem_file_setup, shmem_getpage_gfp, shmem_write_begin/end,
- * shmem_undo_range and shmem_writepage's !total_swap_pages case.
+ * shmem_undo_range and shmem_writepage's !total_swap_pages case; and
+ * mm/truncate.c invalidate_mapping_pages.
  *
  * CiukiOS supplies pinned, zeroed PMM pages through the existing page
  * service, not a Linux swap filesystem. The file owns one reference per
@@ -201,6 +202,33 @@ void ldrm_shmem_truncate_range(struct inode *inode, loff_t start, loff_t end)
             set_page_dirty(p);
         }
     }
+}
+
+/* mm/truncate.c invalidate_mapping_pages (v6.1.100 lines 563-568, through
+ * invalidate_mapping_pagevec 501-547 and mapping_evict_folio 269-282):
+ * drop the clean, unused, unmapped pages of [start, end] (end inclusive)
+ * from the cache and return how many left it. Here a page is dirty with
+ * LDRM_PAGE_DIRTY, in use while anyone holds a reference besides the
+ * cache's (folio_ref_count above nr_pages + 1), and mapped while a VMA of
+ * its file covers it (map.c ldrm_file_range_mapped). There is no
+ * writeback, no private data and no shadow entry; the page lock is free
+ * (doc 4.1). fx-chromeh6: drm_gem_shmem_purge_locked (6.1.100
+ * drm_gem_shmem_helper.c:483-485) calls it after shmem_truncate_range
+ * emptied the file, so it finds nothing and answers 0. */
+unsigned long ldrm_invalidate_mapping_pages(struct address_space *m, pgoff_t start, pgoff_t end)
+{
+    struct ldrm_shmem_file *s = backing(m);
+    unsigned long index, count = 0;
+    struct page *p;
+    if (!s || start > end) return 0;
+    xa_for_each_range(&s->pages, index, p, start, end) {
+        if ((p->flags & LDRM_PAGE_DIRTY) || p->shmem_refs_ciuki != 1 ||
+            ldrm_file_range_mapped(m, (u64)index << PAGE_SHIFT, PAGE_SIZE)) continue;
+        xa_erase(&s->pages, index);
+        ldrm_put_page(p);
+        count++;
+    }
+    return count;
 }
 
 void ldrm_shmem_fput(struct file *file)

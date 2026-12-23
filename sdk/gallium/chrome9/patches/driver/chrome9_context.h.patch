@@ -1,0 +1,23 @@
+fx-chromeh6 part 4 (owner decision D1): The VIA Chrome9 Gallium driver file chrome9_context.h back-ported onto the CiukiOS Mesa 21.3.9
+core. Every hunk is listed, with the Mesa 26.2.2 interface it replaces, in
+third_party/via-chrome9-f27a5925/PATCHES.md "fx-chromeh6 part 4".
+
+--- a/src/gallium/drivers/chrome9/chrome9_context.h
++++ b/src/gallium/drivers/chrome9/chrome9_context.h
+@@ -8,6 +8,7 @@
+ #include "compiler/shader_info.h"
+ #include "util/list.h"
+ #include "util/u_dynarray.h"
++#include "chrome9_framebuffer26.h"
+ 
+ #include "chrome9_shader_offline.h"
+ #include "chrome9_tcl.h"
+@@ -277,7 +278,7 @@
+    struct draw_context *draw;
+    void *vbuf_render;
+ 
+-   struct pipe_framebuffer_state framebuffer;
++   struct chrome9_framebuffer_state framebuffer;
+    /* DRAW_TRIANGLE requires a native guarded BO.  Imported DRI3 images use
+     * this guarded shadow and are copied back on flush. */
+    struct pipe_resource *render_target;

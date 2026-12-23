@@ -104,6 +104,28 @@ int ciuki_r3_shmem(void *unused)
     memset((char *)page_address(written) + 3, 0x9c, 14);
     T(m->a_ops->write_end(file, m, 4 * PAGE_SIZE + 3, 14, 14, written, data) == 14);
     T(m->a_ops->write_begin(file, m, 4 * PAGE_SIZE + 17, 1, &written, &data) == -EINVAL);
+    /* mm/truncate.c invalidate_mapping_pages (fx-h6land): only a clean page
+     * that nobody else holds leaves the cache; a dirty page and the held
+     * pages 0 and 4 stay, and an empty or foreign range drops nothing. */
+    struct page *clean = shmem_read_mapping_page(m, 2), *kept = NULL;
+    if (IS_ERR(clean)) { ret = PTR_ERR(clean); goto out; }
+    memset(page_address(clean), 0x5a, PAGE_SIZE);
+    put_page(clean); clean = NULL;
+    kept = shmem_read_mapping_page(m, 3);
+    if (IS_ERR(kept)) { ret = PTR_ERR(kept); goto out; }
+    set_page_dirty(kept);
+    put_page(kept); kept = NULL;
+    T(!invalidate_mapping_pages(m, 3, 2) && !invalidate_mapping_pages(NULL, 0, 0));
+    T(invalidate_mapping_pages(m, 0, (pgoff_t)-1) == 1);
+    T(!find_lock_page(m, 2));
+    kept = find_lock_page(m, 3);
+    T(kept && kept->shmem_refs_ciuki == 2 && (kept->flags & LDRM_PAGE_DIRTY));
+    put_page(kept); kept = NULL;
+    T(again->shmem_refs_ciuki == 2 && last->shmem_refs_ciuki == 2);
+    clean = shmem_read_mapping_page(m, 2);
+    if (IS_ERR(clean)) { ret = PTR_ERR(clean); goto out; }
+    T(!((unsigned char *)page_address(clean))[0]);
+    put_page(clean); clean = NULL;
     get_file(file); fput(file);
     T(last->shmem_refs_ciuki == 2);
     fput(file); file = NULL;

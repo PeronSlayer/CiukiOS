@@ -1,0 +1,469 @@
+fx-chromeh6 part 4 (owner decision D1): The VIA Chrome9 Gallium driver file chrome9_tcl.c back-ported onto the CiukiOS Mesa 21.3.9
+core. Every hunk is listed, with the Mesa 26.2.2 interface it replaces, in
+third_party/via-chrome9-f27a5925/PATCHES.md "fx-chromeh6 part 4".
+
+--- a/src/gallium/drivers/chrome9/chrome9_tcl.c
++++ b/src/gallium/drivers/chrome9/chrome9_tcl.c
+@@ -186,7 +186,7 @@
+    nir_fp_analysis_state fp;
+ };
+ 
+-static unsigned
++static int
+ tcl_type_size(const struct glsl_type *type, bool bindless)
+ {
+    (void)bindless;
+@@ -394,20 +394,39 @@
+    return tcl_scalar_width(instr, NULL) ? 1 : 4;
+ }
+ 
++/* 21.3.9 nir_opt_vectorize takes a bool filter (nir.h:5606) and always
++ * vectorizes up to 4 components (nir_opt_vectorize.c:197), where 26.2.2's
++ * nir_vectorize_cb returns the width: width 4 is "vectorize", width 1 is
++ * "do not". */
++static bool
++tcl_vector_filter(const nir_instr *instr, void *data)
++{
++   return tcl_vector_width(instr, data) > 1;
++}
++
++/* 21.3.9 nir_lower_alu_to_scalar takes a bool filter (nir.h:4990) where
++ * 26.2.2 nir_lower_alu_width takes a width: tcl_scalar_width answers 1
++ * (scalarize) or 0 (keep). */
++static bool
++tcl_scalar_filter(const nir_instr *instr, const void *data)
++{
++   return tcl_scalar_width(instr, data) == 1;
++}
++
+ /* Selects whose condition lanes are constant (inlined control uniforms)
+  * become plain lane moves. */
+ static bool
+ tcl_fold_const_select(nir_builder *b, nir_alu_instr *alu, void *data)
+ {
+    nir_scalar lanes[NIR_MAX_VEC_COMPONENTS];
+-   const unsigned n = alu->def.num_components;
++   const unsigned n = alu->dest.dest.ssa.num_components;
+ 
+    (void)data;
+    if (alu->op != nir_op_bcsel && alu->op != nir_op_fcsel &&
+        alu->op != nir_op_b32csel)
+       return false;
+    for (unsigned c = 0; c < n; c++) {
+-      nir_scalar cond = nir_scalar_chase_alu_src(nir_get_scalar(&alu->def, c),
++      nir_scalar cond = nir_scalar_chase_alu_src(nir_get_scalar(&alu->dest.dest.ssa, c),
+                                                  0);
+       bool take;
+ 
+@@ -415,11 +434,11 @@
+          return false;
+       take = alu->op == nir_op_fcsel ? nir_scalar_as_float(cond) != 0.0 :
+                                        nir_scalar_as_bool(cond);
+-      lanes[c] = nir_scalar_chase_alu_src(nir_get_scalar(&alu->def, c),
++      lanes[c] = nir_scalar_chase_alu_src(nir_get_scalar(&alu->dest.dest.ssa, c),
+                                           take ? 1 : 2);
+    }
+    b->cursor = nir_before_instr(&alu->instr);
+-   nir_def_replace(&alu->def, nir_vec_scalars(b, lanes, n));
++   nir_def_replace(&alu->dest.dest.ssa, nir_vec_scalars(b, lanes, n));
+    return true;
+ }
+ 
+@@ -495,7 +514,7 @@
+       NIR_PASS(progress, nir, nir_opt_constant_folding);
+       NIR_PASS(progress, nir, nir_shader_alu_pass, tcl_fold_const_select,
+                nir_metadata_control_flow, NULL);
+-      NIR_PASS(progress, nir, nir_opt_vectorize, tcl_vector_width, NULL);
++      NIR_PASS(progress, nir, nir_opt_vectorize, tcl_vector_filter, NULL);
+    } while (progress);
+    /* Multiply-add fusion is a late rule: every record is a MAD. */
+    progress = false;
+@@ -1038,7 +1057,7 @@
+ tcl_alias(struct tcl_builder *b, nir_alu_instr *alu)
+ {
+    struct tcl_value alias = { .valid = true };
+-   const unsigned n = alu->def.num_components;
++   const unsigned n = alu->dest.dest.ssa.num_components;
+    const bool neg = alu->op == nir_op_fneg;
+    const struct tcl_value *first = NULL;
+    int one_sign = -1;
+@@ -1074,7 +1093,7 @@
+       return false;
+    for (unsigned c = n; c < 4; c++)
+       alias.sel[c] = alias.sel[0];
+-   b->values[alu->def.index] = alias;
++   b->values[alu->dest.dest.ssa.index] = alias;
+    return true;
+ }
+ 
+@@ -1086,7 +1105,7 @@
+    if (tcl_alias(b, alu) || b->failed)
+       return;
+    temp = tcl_new_temp(b);
+-   for (unsigned c = 0; c < alu->def.num_components; c++) {
++   for (unsigned c = 0; c < alu->dest.dest.ssa.num_components; c++) {
+       const unsigned s = alu->op == nir_op_mov ? 0 : c;
+       const struct tcl_value *v = tcl_value(b, alu->src[s].src.ssa);
+       struct drm_chrome9_vertex_source src =
+@@ -1094,7 +1113,7 @@
+ 
+       tcl_op(b, DRM_CHROME9_VERTEX_OP_MOV, 1u << c, temp, &src, 1);
+    }
+-   tcl_set_temp(b, &alu->def, temp);
++   tcl_set_temp(b, &alu->dest.dest.ssa, temp);
+ }
+ 
+ /* cond ? a : b as MAD(a, mask, MAD(-c, mask, c)) with a 0/1 mask; each
+@@ -1157,12 +1176,12 @@
+       { nir_op_fdph, DRM_CHROME9_VERTEX_OP_DPH, 2 },
+       { nir_op_fsat, DRM_CHROME9_VERTEX_OP_MOV, 1 },
+    };
+-   const unsigned n = alu->def.num_components;
++   const unsigned n = alu->dest.dest.ssa.num_components;
+    const uint8_t mask = BITFIELD_MASK(n);
+    struct drm_chrome9_vertex_source src[3] = { 0 };
+    unsigned temp;
+ 
+-   if (alu->def.bit_size != 32) {
++   if (alu->dest.dest.ssa.bit_size != 32) {
+       b->failed = true;
+       return;
+    }
+@@ -1177,7 +1196,7 @@
+          src[0] = tcl_alu_source(b, alu, 0);
+          src[0].modifier ^= DRM_CHROME9_FRAGMENT_MOD_NEG;
+          tcl_op(b, DRM_CHROME9_VERTEX_OP_MOV, mask, temp, src, 1);
+-         tcl_set_temp(b, &alu->def, temp);
++         tcl_set_temp(b, &alu->dest.dest.ssa, temp);
+          return;
+       }
+       if (alu->op != nir_op_fneg)
+@@ -1211,7 +1230,7 @@
+       }
+       memcpy(insn.src, src, sizeof(src));
+       tcl_emit(b, &insn, direct[i].count);
+-      tcl_set_temp(b, &alu->def, temp);
++      tcl_set_temp(b, &alu->dest.dest.ssa, temp);
+       return;
+    }
+    switch (alu->op) {
+@@ -1221,7 +1240,7 @@
+       tcl_op(b, DRM_CHROME9_VERTEX_OP_DP3, 1, temp, src, 2);
+       break;
+    case nir_op_ftrunc:
+-      tcl_set_temp(b, &alu->def, tcl_trunc(b, n, src[0]));
++      tcl_set_temp(b, &alu->dest.dest.ssa, tcl_trunc(b, n, src[0]));
+       return;
+    case nir_op_frcp:
+       tcl_scalar(b, DRM_CHROME9_VERTEX_OP_RCP, temp, n, src[0]);
+@@ -1309,14 +1328,14 @@
+          c[1] = zero;
+          tcl_op(b, DRM_CHROME9_VERTEX_OP_SGE, mask, cond, c, 2);
+       }
+-      tcl_set_temp(b, &alu->def, tcl_select(b, cond, n, src[1], src[2]));
++      tcl_set_temp(b, &alu->dest.dest.ssa, tcl_select(b, cond, n, src[1], src[2]));
+       return;
+    }
+    default:
+       b->failed = true;
+       return;
+    }
+-   tcl_set_temp(b, &alu->def, temp);
++   tcl_set_temp(b, &alu->dest.dest.ssa, temp);
+ }
+ 
+ static bool
+@@ -1327,7 +1346,7 @@
+    if ((load->intrinsic != nir_intrinsic_load_ubo &&
+         load->intrinsic != nir_intrinsic_load_ubo_vec4) ||
+        !nir_src_is_const(load->src[0]) || nir_src_as_uint(load->src[0]) ||
+-       !nir_src_is_const(load->src[1]) || load->def.bit_size != 32)
++       !nir_src_is_const(load->src[1]) || load->dest.ssa.bit_size != 32)
+       return false;
+    if (load->intrinsic == nir_intrinsic_load_ubo) {
+       if (nir_src_as_uint(load->src[1]) & 3)
+@@ -1340,7 +1359,7 @@
+    *row = word / 4;
+    *lane = word % 4;
+    return *row < DRM_CHROME9_VERTEX_MAX_CONSTANTS &&
+-          *lane + load->def.num_components <= 4;
++          *lane + load->dest.ssa.num_components <= 4;
+ }
+ 
+ static void
+@@ -1949,7 +1968,7 @@
+ static void
+ tcl_relative_load(struct tcl_builder *b, nir_intrinsic_instr *load)
+ {
+-   struct tcl_value *out = &b->values[load->def.index];
++   struct tcl_value *out = &b->values[load->dest.ssa.index];
+    const unsigned component = nir_intrinsic_component(load);
+    nir_instr *chain[TCL_ADDRESS_CHAIN];
+    nir_scalar index;
+@@ -1962,8 +1981,8 @@
+       return;
+    }
+    if (!nir_src_is_const(load->src[0]) || nir_src_as_uint(load->src[0]) ||
+-       load->def.bit_size != 32 ||
+-       component + load->def.num_components > 4 ||
++       load->dest.ssa.bit_size != 32 ||
++       component + load->dest.ssa.num_components > 4 ||
+        !tcl_address_index(b, load, &index, &base, &trunc, chain, &count) ||
+        base < 0 || base >= (int)b->p->uniform_rows) {
+       tcl_indirect_fail(b, "address form");
+@@ -1978,7 +1997,7 @@
+    out->index = base;
+    out->relative = DRM_CHROME9_VERTEX_RELATIVE_A0_X + lane;
+    for (unsigned c = 0; c < 4; c++)
+-      out->sel[c] = component + (c < load->def.num_components ? c : 0);
++      out->sel[c] = component + (c < load->dest.ssa.num_components ? c : 0);
+ }
+ 
+ /* Zero pad rows for the widest lane, reserved kernel rows, and the
+@@ -2007,15 +2026,15 @@
+ static void
+ tcl_intrinsic(struct tcl_builder *b, nir_intrinsic_instr *intr)
+ {
+-   struct tcl_value *out = &b->values[intr->def.index];
++   struct tcl_value *out = &b->values[intr->dest.ssa.index];
+    unsigned row, lane;
+ 
+    switch (intr->intrinsic) {
+    case nir_intrinsic_load_input:
+       if (!nir_src_is_const(intr->src[0]) || nir_src_as_uint(intr->src[0]) ||
+           nir_intrinsic_base(intr) >= DRM_CHROME9_VERTEX_MAX_INPUTS ||
+-          nir_intrinsic_component(intr) + intr->def.num_components > 4 ||
+-          intr->def.bit_size != 32) {
++          nir_intrinsic_component(intr) + intr->dest.ssa.num_components > 4 ||
++          intr->dest.ssa.bit_size != 32) {
+          b->failed = true;
+          return;
+       }
+@@ -2025,10 +2044,10 @@
+       out->index = nir_intrinsic_base(intr);
+       for (unsigned c = 0; c < 4; c++)
+          out->sel[c] = nir_intrinsic_component(intr) +
+-                       (c < intr->def.num_components ? c : 0);
++                       (c < intr->dest.ssa.num_components ? c : 0);
+       b->p->input_count = MAX2(b->p->input_count, out->index + 1u);
+       /* The kernel reads inputs only outside flow regions. */
+-      if (b->flow && tcl_used_in_flow(b, &intr->def)) {
++      if (b->flow && tcl_used_in_flow(b, &intr->dest.ssa)) {
+          if (b->depth) {
+             b->failed = true;
+             return;
+@@ -2053,7 +2072,7 @@
+       out->file = DRM_CHROME9_VERTEX_FILE_CONSTANT;
+       out->index = row;
+       for (unsigned c = 0; c < 4; c++)
+-         out->sel[c] = lane + (c < intr->def.num_components ? c : 0);
++         out->sel[c] = lane + (c < intr->dest.ssa.num_components ? c : 0);
+       return;
+    case nir_intrinsic_store_output:
+       tcl_store(b, intr);
+@@ -2073,7 +2092,7 @@
+ tcl_tex(struct tcl_builder *b, nir_tex_instr *tex)
+ {
+    struct chrome9_tcl_program *p = b->p;
+-   struct tcl_value *out = &b->values[tex->def.index];
++   struct tcl_value *out = &b->values[tex->dest.ssa.index];
+    const int coord = nir_tex_instr_src_index(tex, nir_tex_src_coord);
+    const int lod = nir_tex_instr_src_index(tex, nir_tex_src_lod);
+    nir_scalar st[2];
+@@ -2083,14 +2102,14 @@
+ 
+    if ((tex->op != nir_texop_tex && tex->op != nir_texop_txl) ||
+        tex->sampler_dim != GLSL_SAMPLER_DIM_2D || tex->is_array ||
+-       tex->is_shadow || tex->def.bit_size != 32 || coord < 0 ||
++       tex->is_shadow || tex->dest.ssa.bit_size != 32 || coord < 0 ||
+        tex->num_srcs != 1u + (lod >= 0) ||
+        (lod >= 0 && (!nir_src_is_const(tex->src[lod].src) ||
+                      nir_src_as_float(tex->src[lod].src) != 0.0)) ||
+        tex->src[coord].src.ssa->num_components != 2 ||
+        tex->texture_index >= CHROME9_VS_MAX_SAMPLERS ||
+        tex->sampler_index >= CHROME9_VS_MAX_SAMPLERS ||
+-       (b->flow && tcl_used_in_flow(b, &tex->def))) {
++       (b->flow && tcl_used_in_flow(b, &tex->dest.ssa))) {
+       b->failed = true;
+       return;
+    }
+@@ -2398,15 +2417,15 @@
+    if (rep->step == 0.0f || !isfinite(rep->step) || !isfinite(rep->init))
+       return false;
+    if (cond_phi ?
+-       nif->condition.ssa == &cond_phi->def &&
++       nif->condition.ssa == &cond_phi->dest.ssa &&
+        nir_phi_get_src_from_block(cond_phi, latch)->src.ssa == cond.def &&
+-       tcl_only_used_by(&counter->def, nir_def_instr(next.def), NULL, NULL) &&
++       tcl_only_used_by(&counter->dest.ssa, nir_def_instr(next.def), NULL, NULL) &&
+        tcl_only_used_by(next.def, &counter->instr, nir_def_instr(cond.def),
+                         NULL) &&
+        tcl_only_used_by(cond.def, &cond_phi->instr, NULL, NULL) &&
+-       tcl_only_used_by(&cond_phi->def, NULL, NULL, nif) :
++       tcl_only_used_by(&cond_phi->dest.ssa, NULL, NULL, nif) :
+        nif->condition.ssa == cond.def &&
+-       tcl_only_used_by(&counter->def, nir_def_instr(cond.def),
++       tcl_only_used_by(&counter->dest.ssa, nir_def_instr(cond.def),
+                         nir_def_instr(next.def), NULL) &&
+        tcl_only_used_by(next.def, &counter->instr, NULL, NULL) &&
+        tcl_only_used_by(cond.def, NULL, NULL, nif)) {
+@@ -2466,7 +2485,7 @@
+ 
+             if (!dead)
+                continue;
+-            nir_foreach_use_including_if(src, &nir_instr_as_alu(instr)->def)
++            nir_foreach_use_including_if(src, &nir_instr_as_alu(instr)->dest.dest.ssa)
+                dead &= nir_src_is_if(src) ?
+                        tcl_uniform_if(b, nir_src_use_if(src)) :
+                        nir_src_use_instr(src)->pass_flags == TCL_SKIP;
+@@ -2552,7 +2571,7 @@
+       v = tcl_value(b, src->src.ssa);
+       if (b->failed)
+          return;
+-      tcl_move(b, b->values[phi->def.index].index, v, phi->def.num_components);
++      tcl_move(b, b->values[phi->dest.ssa.index].index, v, phi->dest.ssa.num_components);
+    }
+ }
+ 
+@@ -2586,7 +2605,7 @@
+       return;
+    }
+    nir_foreach_phi(phi, after) {
+-      tcl_set_temp(b, &phi->def, tcl_new_temp(b));
++      tcl_set_temp(b, &phi->dest.ssa, tcl_new_temp(b));
+       phis = true;
+    }
+    at = b->p->instruction_count;
+@@ -2635,7 +2654,7 @@
+       break;
+    case nir_instr_type_phi:
+       /* Set up by the enclosing if or loop. */
+-      if (!b->values[nir_instr_as_phi(instr)->def.index].valid)
++      if (!b->values[nir_instr_as_phi(instr)->dest.ssa.index].valid)
+          b->failed = true;
+       break;
+    default:
+@@ -2701,8 +2720,8 @@
+ 
+       if (phi->instr.pass_flags == TCL_SKIP)
+          continue;
+-      move.temp = b->values[phi->def.index].index;
+-      move.lanes = phi->def.num_components;
++      move.temp = b->values[phi->dest.ssa.index].index;
++      move.lanes = phi->dest.ssa.num_components;
+       move.value = *tcl_value(b, nir_phi_get_src_from_block(phi, latch)->src.ssa);
+       if (b->failed)
+          break;
+@@ -2773,8 +2792,8 @@
+       temp = tcl_new_temp(b);
+       if (b->failed)
+          return;
+-      tcl_move(b, temp, v, phi->def.num_components);
+-      tcl_set_temp(b, &phi->def, temp);
++      tcl_move(b, temp, v, phi->dest.ssa.num_components);
++      tcl_set_temp(b, &phi->dest.ssa, temp);
+       BITSET_SET(carried, temp);
+    }
+    b->p->reps[b->p->rep_count] = rep;
+@@ -2826,7 +2845,7 @@
+         intr->intrinsic != nir_intrinsic_load_ubo_vec4) ||
+        !tcl_ubo_dwords(intr, &first))
+       return false;
+-   for (unsigned c = 0; c < intr->def.num_components; c++) {
++   for (unsigned c = 0; c < intr->dest.ssa.num_components; c++) {
+       unsigned k;
+ 
+       for (k = 0; k < key->count; k++)
+@@ -2837,7 +2856,7 @@
+       values[c].u32 = key->value[k];
+    }
+    b->cursor = nir_before_instr(&intr->instr);
+-   nir_def_replace(&intr->def, nir_build_imm(b, intr->def.num_components, 32,
++   nir_def_replace(&intr->dest.ssa, nir_build_imm(b, intr->dest.ssa.num_components, 32,
+                                              values));
+    return true;
+ }
+@@ -2950,12 +2969,13 @@
+    if (!options)
+       goto out;
+    *options = *nir->options;
+-   options->float_mul_add32 = nir_float_muladd_support_has_ffma |
+-                              nir_float_muladd_support_fuse;
++   /* 26.2.2 float_mul_add32 = has_ffma | fuse; 21.3.9 nir.h:3437-3440. */
++   options->lower_ffma32 = false;
++   options->fuse_ffma32 = true;
+    nir->options = options;
+    if (!nir->info.io_lowered) {
+       if (!clip_halfz)
+-         NIR_PASS(_, nir, nir_lower_clip_halfz);
++         NIR_PASS_V(nir, nir_lower_clip_halfz);
+       NIR_PASS(_, nir, nir_lower_io, nir_var_shader_in | nir_var_shader_out,
+                tcl_type_size, (nir_lower_io_options)0);
+    } else if (!clip_halfz) {
+@@ -2980,15 +3000,16 @@
+    if (key_count)
+       NIR_PASS(_, nir, nir_shader_intrinsics_pass, tcl_inline_key,
+                nir_metadata_control_flow, &key);
+-   NIR_PASS(_, nir, nir_lower_alu_width, tcl_scalar_width, NULL);
++   NIR_PASS(_, nir, nir_lower_alu_to_scalar, tcl_scalar_filter, NULL);
+    tcl_optimize(nir);
+-   /* Booleans become 0.0/1.0. */
+-   NIR_PASS(_, nir, nir_lower_bool_to_float, true);
++   /* Booleans become 0.0/1.0.  26.2.2 has_fcsel_ne = true selects fcsel,
++    * which 21.3.9 nir_lower_bool_to_float (no argument) always does. */
++   NIR_PASS(_, nir, nir_lower_bool_to_float);
+    tcl_optimize(nir);
+    if (nir_shader_alu_pass(nir, tcl_float_reduction, nir_metadata_all,
+                            NULL)) {
+-      NIR_PASS(_, nir, nir_lower_alu_width, tcl_scalar_width, NULL);
+-      NIR_PASS(_, nir, nir_lower_bool_to_float, true);
++      NIR_PASS(_, nir, nir_lower_alu_to_scalar, tcl_scalar_filter, NULL);
++      NIR_PASS(_, nir, nir_lower_bool_to_float);
+       tcl_optimize(nir);
+    }
+    {
+@@ -3461,7 +3482,7 @@
+        rs->line_stipple_enable ||
+        /* st asks for rectangular smooth lines; the hardware AA's shape. */
+        (rs->line_rectangular && !rs->line_smooth) ||
+-       rs->line_last_pixel || rs->point_line_tri_clip ||
++       rs->line_last_pixel || rs->point_tri_clip ||
+        !rs->half_pixel_center || !(rs->line_width < 1.5f))
+       return "wide, smooth or stippled lines";
+    return NULL;
+@@ -3483,7 +3504,7 @@
+    float size = rs->point_size;
+    unsigned sprite = 0, read = 0;
+ 
+-   if (rs->point_smooth || rs->point_line_tri_clip || !rs->half_pixel_center)
++   if (rs->point_smooth || rs->point_tri_clip || !rs->half_pixel_center)
+       return "smooth or clipped points";
+    if (rs->point_size_per_vertex) {
+       /* The VS size is rounded, which sprites must not be. */
+@@ -3492,7 +3513,7 @@
+           !(ctx->vs->tcl->nir->info.outputs_written & VARYING_BIT_PSIZ))
+          return "per-vertex point size";
+       r->flags |= DRM_CHROME9_RASTER_POINT_SIZE_VERTEX;
+-      size = ctx->base.screen->caps.max_point_size;
++      size = chrome9_screen_caps(ctx->base.screen)->max_point_size;
+    } else if (!rs->point_quad_rasterization) {
+       size = MAX2(1.0f, roundf(size));
+    } else if (!(size >= 1.0f) || size != roundf(size)) {
+@@ -3732,7 +3753,7 @@
+          (size_t)vb->buffer.resource->width0 >
+             (size_t)vb->buffer_offset + el->src_offset ?
+          vb->buffer.resource->width0 - vb->buffer_offset - el->src_offset : 0;
+-      streams[k].stride = el->src_stride;
++      streams[k].stride = vb->stride;
+       streams[k].format = el->src_format;
+       streams[k].bytes = desc->block.bits / 8;
+       if (!tcl_native_format(el->src_format, &streams[k])) {
+@@ -3741,7 +3762,7 @@
+       }
+       streams[k].is_default = false;
+       /* Input 0 keeps an element: a draw fetches at least one. */
+-      if (k && !el->src_stride && ctx->tcl_vertex_default &&
++      if (k && !vb->stride && ctx->tcl_vertex_default &&
+           streams[k].size >= streams[k].bytes) {
+          float value[4];
+ 

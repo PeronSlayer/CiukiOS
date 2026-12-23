@@ -1,0 +1,4 @@
+xf86-video-modesetting 0.9.0 (X.Org Foundation), imported unchanged for
+CiukiOS (fx-chromeh6 part 3). MIT/X11 licence: see COPYING (copyrights of
+Tungsten Graphics, Dave Airlie, Red Hat and the other contributors named in
+the source files). The CiukiOS files in ciuki/ are MIT licensed as well.

@@ -1,0 +1,11 @@
+--- a/linux/drivers/gpu/drm/chrome9/chrome9_hdmi.c
++++ b/linux/drivers/gpu/drm/chrome9/chrome9_hdmi.c
+@@ -380,7 +380,7 @@
+ 
+ static enum drm_mode_status
+ chrome9_hdmi_mode_valid(struct drm_connector *connector,
+-			const struct drm_display_mode *mode)
++			struct drm_display_mode *mode)
+ {
+ 	return mode->clock <= 165000 ? MODE_OK : MODE_CLOCK_HIGH;
+ }

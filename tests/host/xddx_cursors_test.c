@@ -77,12 +77,22 @@ int main(void)
     assert(xf86_cursors_init(&screen, 64, 64, flags));
     xf86CursorInfoPtr info = cfg->cursor_info;
     assert(info && instance.screens[0].cursor == info && info->UseHWCursor && info->UseHWCursorARGB);
-    XddxCursorBits probe_bits = {.width=64,.height=64};
+    /* fx-chromeh6 part 6 (review r1 finding 20): a hotspot off the origin and
+     * unequal on the two axes, so swapped or ignored fields fail */
+    XddxCursorBits probe_bits = {.width=64,.height=64,.xhot=3,.yhot=5};
     struct _CursorStub probe = {.bits=&probe_bits};
     assert(info->UseHWCursor(&screen,&probe) && info->UseHWCursorARGB(&screen,&probe));
-    assert(!cfg->cursor); /* native preflight retains no X cursor resource */
+    /* fx-chromeh6 part 3: an accepted offer stores the registration's copy
+     * of its size and hotspot in xf86_config->cursor (1.7.7
+     * xf86_use_hw_cursor; modesetting's drmmode_show_cursor reads the
+     * hotspot); the native preflight still retains no X cursor resource. */
+    CursorPtr offered = cfg->cursor;
+    assert(offered && offered != &probe && offered->bits && offered->bits != &probe_bits &&
+           offered->bits->width == 64 && offered->bits->height == 64 && offered->bits->xhot == 3 &&
+           offered->bits->yhot == 5);
     probe_bits.width=65;
     assert(!info->UseHWCursor(&screen,&probe) && !info->UseHWCursorARGB(&screen,&probe));
+    assert(cfg->cursor == offered && offered->bits->width == 64); /* a refused offer changes nothing */
     assert(!xf86_cursors_init(&screen, 64, 64, flags));
     CARD8 mono[1024] = {0x0b};
     info->SetCursorPosition(&scrn, 1, 1); info->ShowCursor(&scrn);
@@ -136,10 +146,14 @@ int main(void)
     info->LoadCursorImage(&scrn, mono); assert(calls == 1 && loaded[1] == second_loads && instance.fault);
     before = calls; xf86_reload_cursors(&screen); assert(calls == before);
     instance.fault = NULL; fail_call = 0;
-    xf86_cursors_fini(&screen); assert(live == held && !instance.crtc_cursors && !cfg->cursor_info && !instance.screens[0].cursor);
+    xf86_cursors_fini(&screen); assert(live == held && !instance.crtc_cursors && !cfg->cursor_info && !cfg->cursor && !instance.screens[0].cursor);
     xf86_cursors_fini(&screen);
-    assert(xf86_cursors_init(&screen, 64, 64, flags)); xf86CrtcDestroy(b);
-    assert(!cfg->cursor_info && !instance.crtc_cursors);
+    assert(xf86_cursors_init(&screen, 64, 64, flags));
+    /* Detaching the head drops the configuration's offered cursor with the
+     * registration that owns it. */
+    probe_bits.width = 64; assert(cfg->cursor_info->UseHWCursor(&screen,&probe) && cfg->cursor);
+    xf86CrtcDestroy(b);
+    assert(!cfg->cursor_info && !cfg->cursor && !instance.crtc_cursors);
     xf86CrtcDestroy(a); xfree(cfg->crtc); xfree(cfg); assert(!live);
     /* Teardown before raw owner heap reclamation, even after failed init. */
     privates[xf86CrtcConfigPrivateIndex].ptr = NULL; instance.alloc_owner = 7;

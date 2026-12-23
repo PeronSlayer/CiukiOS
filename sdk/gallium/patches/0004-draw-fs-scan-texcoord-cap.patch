@@ -1,0 +1,35 @@
+CiukiOS listed change to Mesa 21.3.9 (third_party/mesa-21.3.9/PATCHES.md), fx-chromeh6
+part 4: the VIA Chrome9 upstream core patch mesa-draw-fs-texcoord.patch
+(third_party/via-chrome9-f27a5925/patches, Signed-off-by: René Rebe), ported onto
+21.3.9: the 26.2.2 screen->caps.tgsi_texcoord read is get_param(PIPE_CAP_TGSI_TEXCOORD),
+as draw_pipe_wide_point.c:325 already reads it. draw_create_fragment_shader() scanned
+NIR fragment shaders with TGSI_SEMANTIC_TEXCOORD always, while the vertex outputs and the
+wide point stage follow the screen's cap. Unchanged for the other lanes: i915 (the only
+other one handing draw a NIR fragment shader) reports the cap as 1; svga, nv30, r300 and
+softpipe hand draw TGSI.
+
+--- a/src/gallium/auxiliary/draw/draw_fs.c
++++ b/src/gallium/auxiliary/draw/draw_fs.c
+@@ -25,6 +25,8 @@
+  *
+  **************************************************************************/
+ 
++#include "pipe/p_context.h"
++#include "pipe/p_screen.h"
+ #include "pipe/p_shader_tokens.h"
+ 
+ #include "util/u_math.h"
+@@ -51,7 +53,12 @@
+       if (shader->type == PIPE_SHADER_IR_TGSI)
+          tgsi_scan_shader(shader->tokens, &dfs->info);
+       else
+-         nir_tgsi_scan_shader(shader->ir.nir, &dfs->info, true);
++         /* Name the inputs as nir_to_tgsi names the VS outputs, so the
++          * sprite stage matches sprite_coord_enable (GENERIC n for TEXn
++          * without tgsi_texcoord) and finds the coordinate slot. */
++         nir_tgsi_scan_shader(shader->ir.nir, &dfs->info,
++                              draw->pipe->screen->get_param(draw->pipe->screen,
++                                                            PIPE_CAP_TGSI_TEXCOORD));
+    }
+ 
+    return dfs;

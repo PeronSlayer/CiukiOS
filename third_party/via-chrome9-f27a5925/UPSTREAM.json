@@ -1,0 +1,808 @@
+{
+  "repository": "https://github.com/rxrbln/via-chrome9",
+  "commit": "f27a5925a27d3420b7ffac73e6ec3d6c28ba1543",
+  "retrieved": "2026-12-21",
+  "target": {
+    "pci": "1106:7122",
+    "linux": "7.2",
+    "mesa": "26.2.2"
+  },
+  "scope": "Complete upstream linux/, mesa/, patches/ trees and README; six docs/research notes the host VX900 model cites (fx-chromeh6 part 2). Source import, CiukiOS kernel-module port and host qualification; Gallium/presentation integration incomplete.",
+  "files": [
+    {
+      "path": "README.md",
+      "git_blob": "63a25dbe6ae79152f457e37770d0d0f8c05372e1",
+      "bytes": 3655,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/README.md",
+      "sha256": "b8c214e809db249d5849c47f569c3ab6be2edb4f0afc8fcd7ca207fa12ebbf82"
+    },
+    {
+      "path": "docs/research/chrome9-fence-irq-re.md",
+      "git_blob": "3b3a61e999b4b277de7beec27c8a69ef7b5407db",
+      "bytes": 12501,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/docs/research/chrome9-fence-irq-re.md",
+      "sha256": "dbcf268c5e0e23c9d2e9470e184bee7f9e70b7ace0211e6ffaca71a320998c07"
+    },
+    {
+      "path": "docs/research/chrome9-gart-flush-timeout.md",
+      "git_blob": "371e47714a4e3b7782091409b5216c2152044e0f",
+      "bytes": 15062,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/docs/research/chrome9-gart-flush-timeout.md",
+      "sha256": "2e14e8a4d81f6cbb33d0cd63f2b7b0e6e14aba48b8a93d065e423e482b10bc51"
+    },
+    {
+      "path": "docs/research/chrome9-hd-hardware.md",
+      "git_blob": "b1d18ef81e9aa485448448ebdee20115f1a1e787",
+      "bytes": 12641,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/docs/research/chrome9-hd-hardware.md",
+      "sha256": "3266722bf52d4ee4c73cf495ae859ae30fcdaccdcce63df65711f216c8cd6d78"
+    },
+    {
+      "path": "docs/research/chrome9-hdmi-cursor.md",
+      "git_blob": "93ed6f8c46bf7e8f71d2535fa87f67aa20f11fdd",
+      "bytes": 3824,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/docs/research/chrome9-hdmi-cursor.md",
+      "sha256": "607673bf953fd0cc0e2173e8af7dd97200ff76ba8d0c0f558d667899f7b364ae"
+    },
+    {
+      "path": "docs/research/chrome9-kms-bringup.md",
+      "git_blob": "d6bfd22b1d2221b710004eabc39ad6e01d73917d",
+      "bytes": 10260,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/docs/research/chrome9-kms-bringup.md",
+      "sha256": "6cb9db63f26ec4a0d6fa67f3d73f814e57ccaf0c07e6b87f34399d00ec6f82aa"
+    },
+    {
+      "path": "docs/research/chrome9-local-fb-placement.md",
+      "git_blob": "c052fb97337b45c691b4a9d7e17cf76825f3ce07",
+      "bytes": 18357,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/docs/research/chrome9-local-fb-placement.md",
+      "sha256": "fca3e8747f22cb52dc24b0fe62339fd4d32b541229a01273d7385d7e5902cc73"
+    },
+    {
+      "path": "docs/research/cr-pause-stop-lifecycle.md",
+      "git_blob": "3b07120cabc2843d62f78a1acbe764d5a97cfd98",
+      "bytes": 13850,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/docs/research/cr-pause-stop-lifecycle.md",
+      "sha256": "546a4d9a8440eb3a45bcf3fae3f9c2b66cc77030abbce77b517cab93cf055b44"
+    },
+    {
+      "path": "docs/research/direct-sf-scanout-review.md",
+      "git_blob": "66ef011f80dbd36e249edb3a141fcd3f058bba62",
+      "bytes": 15407,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/docs/research/direct-sf-scanout-review.md",
+      "sha256": "e2dd8d1ed6e33e77298e03e082cfef9073474429e98484e8050ef4845a3a34b8"
+    },
+    {
+      "path": "docs/research/display-flip-vblank.md",
+      "git_blob": "1028669a36d37bb7721b45e16c54728d233e9d35",
+      "bytes": 10935,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/docs/research/display-flip-vblank.md",
+      "sha256": "00435fb4a5b316956dcf1b6098c830cdfe616cb90989304821dbc7b2068b242d"
+    },
+    {
+      "path": "docs/research/fe33-persistent-ring-production.md",
+      "git_blob": "6e9c24de1d9440ca4249c8274fb12ef3a37d3498",
+      "bytes": 15030,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/docs/research/fe33-persistent-ring-production.md",
+      "sha256": "d18afd15d3e60063f74068652881b524893a7c0d5e42ee9a6090bccf6049a227"
+    },
+    {
+      "path": "docs/research/iga1-sf-register-sequence.md",
+      "git_blob": "b551c47d4d126a6001b515546a72170eee2131f7",
+      "bytes": 17093,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/docs/research/iga1-sf-register-sequence.md",
+      "sha256": "f8bb85f76b2778295fbbbce417ac8480e94b5256dd269fbae2a84b8f30ac8dd3"
+    },
+    {
+      "path": "docs/research/monotonic-command-ring.md",
+      "git_blob": "6a8f64335f7aece3b7e163948ce56dd1bcfef5db",
+      "bytes": 23936,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/docs/research/monotonic-command-ring.md",
+      "sha256": "278669ef648a1db120251d295ff15fc390ea30957d4a3dc9f9927214a50f68d8"
+    },
+    {
+      "path": "docs/research/vx900-dvp1-dvi-kms.md",
+      "git_blob": "64ae7dc681801e88495d23c1fd50d27aa3288692",
+      "bytes": 3792,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/docs/research/vx900-dvp1-dvi-kms.md",
+      "sha256": "e1b5b924efdd248a1c117a4c56fc13ebd3c3e15dfff0edd1988463e37822e05b"
+    },
+    {
+      "path": "linux/drivers/gpu/drm/chrome9/.gitignore",
+      "git_blob": "e31255e870b90fe80566da740bfd030f76878af0",
+      "bytes": 59,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/.gitignore",
+      "sha256": "a46620944f51b9e48bc39ccd65683923905fa9a0a69a0b246395eeb292915f1e"
+    },
+    {
+      "path": "linux/drivers/gpu/drm/chrome9/Kconfig",
+      "git_blob": "dd0c73bd2d7c062d3d81153bad5b27840a0e6ac2",
+      "bytes": 794,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/Kconfig",
+      "sha256": "edff319f5eba150017dcfbf0786eb5bb7bcd79d216f5de3bb8552cd2ec900a77"
+    },
+    {
+      "path": "linux/drivers/gpu/drm/chrome9/Makefile",
+      "git_blob": "e819b243bfbcc8c9a5ca43828bd6b9c1cfc63d16",
+      "bytes": 300,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/Makefile",
+      "sha256": "9e7793e2133f2f775d6bc0b58fd155a71884ad1f36993fb1a9f222a12639d07c"
+    },
+    {
+      "path": "linux/drivers/gpu/drm/chrome9/chrome9_cbu.c",
+      "git_blob": "25a0b1a2681d6bdfa8498ba6a0c5514c08d585f6",
+      "bytes": 47114,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_cbu.c",
+      "sha256": "b55a49afc02b336758f03a7d87fb895cbfbafd658df5701a2be3cadae8cb70a7"
+    },
+    {
+      "path": "linux/drivers/gpu/drm/chrome9/chrome9_cbu.h",
+      "git_blob": "9d62d2ea8c3c91ad2462e5281fa4a045dc040dc8",
+      "bytes": 256,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_cbu.h",
+      "sha256": "9ed7d5258bb3c005490ea3e61e36954701975d2e75a0532b7c0813c04b62453f"
+    },
+    {
+      "path": "linux/drivers/gpu/drm/chrome9/chrome9_drv.c",
+      "git_blob": "5cbbf650002efd1f4d2ff16382bf94d566c863e2",
+      "bytes": 105155,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_drv.c",
+      "sha256": "087fc1222271bd679001656567948f521a13bf0553d5d80dc34e607173a256cc"
+    },
+    {
+      "path": "linux/drivers/gpu/drm/chrome9/chrome9_drv.h",
+      "git_blob": "82851bf4db6eff1a583681872341ccf6385aee25",
+      "bytes": 10524,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_drv.h",
+      "sha256": "d92d41404feef65311d0ff8df4eeb25e03706fb5509201f10cf7779a56dd6d77"
+    },
+    {
+      "path": "linux/drivers/gpu/drm/chrome9/chrome9_engine.c",
+      "git_blob": "f44e0df856076ebd2b429cdfc1d52d2fa8c3f96e",
+      "bytes": 519093,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_engine.c",
+      "sha256": "321450ef733ce844c410fdd44de675081331deaf232c4e950a1ebeb60a7fb84e"
+    },
+    {
+      "path": "linux/drivers/gpu/drm/chrome9/chrome9_engine.h",
+      "git_blob": "5dffa6b1513ea44e1856252ca566824361b2e98b",
+      "bytes": 4252,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_engine.h",
+      "sha256": "efac4ad1882ad1822863367cacf7b10a8a16d4febd10dcbbb7ba16836f8a7a54"
+    },
+    {
+      "path": "linux/drivers/gpu/drm/chrome9/chrome9_fragment.c",
+      "git_blob": "cf69309136afdc46c1bfe46980c2e57edc2edfbf",
+      "bytes": 113914,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_fragment.c",
+      "sha256": "943c9501e832fc77e71bc1e89c9d307b735f3250ee3fb8b36e6caa8da1ba7042"
+    },
+    {
+      "path": "linux/drivers/gpu/drm/chrome9/chrome9_fragment.h",
+      "git_blob": "a0656b9cf11911a904bbc464b725f65fc65e4c8b",
+      "bytes": 2553,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_fragment.h",
+      "sha256": "15391b7a8eff0bae608d604c8e2dcfdfca11e2a5fb598ac184539541053af041"
+    },
+    {
+      "path": "linux/drivers/gpu/drm/chrome9/chrome9_gem.c",
+      "git_blob": "8e86d30d239b139c99e8dee2a1482c6fa5fa5131",
+      "bytes": 21883,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_gem.c",
+      "sha256": "86a28ccd9ef4362887e9974ead371b57d25f73949a7f24337ff89033502b4b56"
+    },
+    {
+      "path": "linux/drivers/gpu/drm/chrome9/chrome9_hdmi.c",
+      "git_blob": "2d294d5427c2d2a296732bd6494ce420dc883be4",
+      "bytes": 15866,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_hdmi.c",
+      "sha256": "516abd4f8cf30040edb425bb71b737bd4347770e198c4ef2906e4c2fdc0dc54c"
+    },
+    {
+      "path": "linux/drivers/gpu/drm/chrome9/chrome9_hdmi.h",
+      "git_blob": "c18e0c6ac841877ed7cb268377354724bf282f63",
+      "bytes": 384,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_hdmi.h",
+      "sha256": "289979d8c9e34b72929497de723ba4660406e960f24371b46fb78ec02f91d57c"
+    },
+    {
+      "path": "linux/drivers/gpu/drm/chrome9/chrome9_kms.c",
+      "git_blob": "f1634c101972c935cc19eafc3ea7cdbb1bebd374",
+      "bytes": 52028,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_kms.c",
+      "sha256": "ecd2b6ae5ac580423df1a8c59ee148de54667e7590be5c6686e10fbdc58d4ef0"
+    },
+    {
+      "path": "linux/drivers/gpu/drm/chrome9/chrome9_progcache.c",
+      "git_blob": "72640a5b6546ba94ae3acefc55e1d4cb61160a1a",
+      "bytes": 9023,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_progcache.c",
+      "sha256": "2bb9150b16380249c7cd0087f6560ca4911717149c26d0403d33027cfdc9cb7c"
+    },
+    {
+      "path": "linux/drivers/gpu/drm/chrome9/chrome9_progcache.h",
+      "git_blob": "65f9437605334e3e9db741c43195d5e8262d81b7",
+      "bytes": 1476,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_progcache.h",
+      "sha256": "d4861f1eeaaf2a78eed545da2708ea7f602a0f1a7d9653a6133337ea4f00e709"
+    },
+    {
+      "path": "linux/drivers/gpu/drm/chrome9/chrome9_query.c",
+      "git_blob": "004139504ef9584f7a307c5a6f611318331ba756",
+      "bytes": 7350,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_query.c",
+      "sha256": "6c975f190b8b8b4bbee8573f680abaec4b7db052a86563447ed9fcc3d2ceb281"
+    },
+    {
+      "path": "linux/drivers/gpu/drm/chrome9/chrome9_query.h",
+      "git_blob": "93b1dfabbb7e1f2054fc5afbe352e52da1bf6598",
+      "bytes": 1079,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_query.h",
+      "sha256": "fb98feaa85ce99b81d19242710c09881589f089a44ad1250a8f6b8316a7fc639"
+    },
+    {
+      "path": "linux/drivers/gpu/drm/chrome9/chrome9_snoop.c",
+      "git_blob": "92c595920bd7fe661f78c00654c2a1cac32348c1",
+      "bytes": 25738,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_snoop.c",
+      "sha256": "ef3513b0ac83f0cc15d4bb2e0a4366368c2b5fd4a0e4bc9dea70a134dcf5b196"
+    },
+    {
+      "path": "linux/drivers/gpu/drm/chrome9/chrome9_snoop.h",
+      "git_blob": "380ec2fc4ffed55045cb679245f7a3be524ae94f",
+      "bytes": 1184,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_snoop.h",
+      "sha256": "88fb8c783bd6dcddf0d7fe86644dc0a6b63c83087b394a9b4dc55457e22b9ed9"
+    },
+    {
+      "path": "linux/drivers/gpu/drm/chrome9/chrome9_vertex.c",
+      "git_blob": "302f9809c19382461f31c359d7a9b636a2823628",
+      "bytes": 87904,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_vertex.c",
+      "sha256": "d3c5b63f07d586151a030f0d9623469766f7b64815b485cc8fe420161b6c5840"
+    },
+    {
+      "path": "linux/drivers/gpu/drm/chrome9/chrome9_vertex.h",
+      "git_blob": "b35cfaf0a1c158cb187b52e9673edcb9c7893e82",
+      "bytes": 1902,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_vertex.h",
+      "sha256": "9508bc301087d1fd0e5f54c96b040f97adbf94c0fc67ec87971c8580c732e25c"
+    },
+    {
+      "path": "linux/drivers/gpu/drm/chrome9/chrome9_vx900_display.c",
+      "git_blob": "837a5d2108ffc62aa9905d7f0de2571adad2bec3",
+      "bytes": 10828,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_vx900_display.c",
+      "sha256": "72081e12c7d9beb38a38a2ae2df1c36921bcfc53de988ff0e833eddaf5a4ed28"
+    },
+    {
+      "path": "linux/drivers/gpu/drm/chrome9/chrome9_vx900_display.h",
+      "git_blob": "87f7dc9b5073f723cb6854b583f8e04180f3ee8d",
+      "bytes": 435,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_vx900_display.h",
+      "sha256": "ab91301ac72895283606c2dde31d22ebf4543e48b63cdab7202d10f6d787f3da"
+    },
+    {
+      "path": "linux/drivers/gpu/drm/chrome9/cursor-sf.rst",
+      "git_blob": "dd0535aaaf1a078ee3b776e84f8e63dab052d185",
+      "bytes": 5163,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/cursor-sf.rst",
+      "sha256": "d39d6314339fd6483b36de352e5e468da5467bdce23627227f884b9d613883ca"
+    },
+    {
+      "path": "linux/drivers/gpu/drm/chrome9/extended-destination-uapi.rst",
+      "git_blob": "ae9f847a2ddbcdc4f1a83c5c2c2756379295e3fd",
+      "bytes": 2229,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/extended-destination-uapi.rst",
+      "sha256": "ecab1bb4ee9e965bb83fda84bb3e853e49e5588c18be06410eb6cfc744653291"
+    },
+    {
+      "path": "linux/drivers/gpu/drm/chrome9/fragment-primary-uapi.rst",
+      "git_blob": "cfe7b452bed8e13da33a2d5b61e6768bfb701d6d",
+      "bytes": 1226,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/fragment-primary-uapi.rst",
+      "sha256": "713364d3c359851a2719b638e0c64eb57e5263dae5959c6a8a7269f1f46619a6"
+    },
+    {
+      "path": "linux/drivers/gpu/drm/chrome9/fragment-program.rst",
+      "git_blob": "f99842134c4178ab43cc7f6080d0f9fd78eddd7f",
+      "bytes": 3478,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/fragment-program.rst",
+      "sha256": "24625d707d33032850332695e4b1f28a4d551e9f91b3372681bdf3782e495950"
+    },
+    {
+      "path": "linux/include/uapi/drm/chrome9_drm.h",
+      "git_blob": "f592e28f3ab621ac457fdff8f0710dcb193b6085",
+      "bytes": 69535,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/include/uapi/drm/chrome9_drm.h",
+      "sha256": "0fbaea9565bf68171aa684429605180f0bf940a5503e97286e8914ae75522ade"
+    },
+    {
+      "path": "mesa/include/drm-uapi/chrome9_drm.h",
+      "git_blob": "f592e28f3ab621ac457fdff8f0710dcb193b6085",
+      "bytes": 69535,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/include/drm-uapi/chrome9_drm.h",
+      "sha256": "0fbaea9565bf68171aa684429605180f0bf940a5503e97286e8914ae75522ade"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_blit.c",
+      "git_blob": "73507e9b4e5f4a1b43c3d478bb250b423389e62c",
+      "bytes": 12688,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_blit.c",
+      "sha256": "eeccb358b398a2f2cd527bca688d8e0d1f1567d5e6ca15b1bf486039c5c671bb"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_blit.h",
+      "git_blob": "995f7beb34581177c8d2d92b64d06ae311736e99",
+      "bytes": 648,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_blit.h",
+      "sha256": "31a433e6e772dde9641d23bd43c974eb7ebf45093f991562e9b6fc1ff1677116"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_context.c",
+      "git_blob": "f3bbfea27ad92ab60c31ef5f676da57fb96419d1",
+      "bytes": 428997,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_context.c",
+      "sha256": "1379b1ad2b98916e5be82fecbf732bd3d2b90f09cc35e00dd69481e268755226"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_context.h",
+      "git_blob": "c42f699d2da538702e9f0516310268bcb8a06dc0",
+      "bytes": 18404,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_context.h",
+      "sha256": "d85bb79274e978f51dbc87e816a238c46dd6714e35957ca6e20953a0a89ef580"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_draw.c",
+      "git_blob": "02808cce5baa95de8fb421b96729e73636c8c896",
+      "bytes": 216433,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_draw.c",
+      "sha256": "c11144a2ff3a4df619b766c3ee1c38f6f60cee5ae46767ecdfe42c685ccbe0d6"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_draw.h",
+      "git_blob": "c7964cd4739f6eabc049dfacc6f5b43f2c3557ec",
+      "bytes": 3253,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_draw.h",
+      "sha256": "518954c599188a74f7c34a0ae59d00dc33d3010ff4c81e465cff093cbe2ca8e7"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_drm.c",
+      "git_blob": "7c7a4b9e4f6973d18913e2d0975263b52ac1d3c4",
+      "bytes": 13698,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_drm.c",
+      "sha256": "1a722872d795f5d9238802be097f9efcd1f33198df5a040a0314e0242893f7c0"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_drm.h",
+      "git_blob": "471146755d526fdab8299779d19ef701baa0956d",
+      "bytes": 4004,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_drm.h",
+      "sha256": "7dfe573c030f04240781444e2764a45f58790d8c098b9a0f68f4fb710a290200"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_format.c",
+      "git_blob": "53de25f9f11be71ef0555634f9fc638aa6b05557",
+      "bytes": 6696,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_format.c",
+      "sha256": "586922e1556939ff0e6da90d4d7090760c17318da268f68a29de2e0aa03be984"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_format.h",
+      "git_blob": "a443f612669464475cc0c5c0ee260f2720cf0218",
+      "bytes": 2455,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_format.h",
+      "sha256": "080ca290d649e264415ef5cf74092711c81b26064733500ec2ec4c02faa99e55"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_format_test.c",
+      "git_blob": "dcad65f182b613a6dae91ce85ca2152afde615f1",
+      "bytes": 8262,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_format_test.c",
+      "sha256": "38d4cd6d459488b17d8fd999cde600577823b356cb2c37f0a5a23b9ad8682ddf"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_fragment.c",
+      "git_blob": "87759960a7e89814826632df79271bcff37107df",
+      "bytes": 21904,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_fragment.c",
+      "sha256": "069aefa8b36340be95724b113070f41599e7f590d50a17850567f90227355ea1"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_fragment.h",
+      "git_blob": "668df2d35939abf67499baa2127e5c90b1823865",
+      "bytes": 1895,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_fragment.h",
+      "sha256": "b55a5662a748978eec133880da9036c8b6a764cd99721d0e469c1487a3f2accd"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_fragment_test.c",
+      "git_blob": "9f517432ac7fe26b7fe530829f2daeb2d0dfc426",
+      "bytes": 20418,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_fragment_test.c",
+      "sha256": "6d820ae785934622f702aac1fd30a61fee0fed5b22a8dbb6b77645c46be6335d"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_fs_split.c",
+      "git_blob": "6c9a8b6030925ad265a5bb990e4d78b56ed8c801",
+      "bytes": 39466,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_fs_split.c",
+      "sha256": "2494cae26563b6571bee8fcc633efa4acb8aba104e29670f2682ea3ab1ea755d"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_fs_split.h",
+      "git_blob": "63db773f4a33029ba21d36f53018741b06f9af73",
+      "bytes": 1989,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_fs_split.h",
+      "sha256": "f7e0d2eb657ba42c9a6d950ec0ea04774dae3e1384230d0eac24b66137a78e1b"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_mip_target_smoke.c",
+      "git_blob": "04dc0f5ec60cdd36209cc867a6edaff876964bef",
+      "bytes": 12828,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_mip_target_smoke.c",
+      "sha256": "b8d44dd48484a56663c5097e01a1b6426bf05f6c3f0d56dd139c9f81777127e6"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_mipmap_test.c",
+      "git_blob": "cf859d91accc63a2185b3a7f5771097499936ab7",
+      "bytes": 12494,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_mipmap_test.c",
+      "sha256": "96ab8867017de81a5adb53d2b0229e2203f198bb64af888f69796000fc052edb"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_ps_schedule.c",
+      "git_blob": "d684b3785b531af733932b829bf5b02498f19abd",
+      "bytes": 15220,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_ps_schedule.c",
+      "sha256": "d2fc3bc266b997848abb454ef9e6342d71460a0c84409f1e7a995d9413bfd85f"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_ps_schedule.h",
+      "git_blob": "0a342cdb854cb7c965b89803043992ff55af7193",
+      "bytes": 1478,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_ps_schedule.h",
+      "sha256": "0b6d0ee487922dc757c609138c8c58c23f1d37f5b9bfe316ecb35f8e9ec015fa"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_ps_schedule_test.c",
+      "git_blob": "0f58837874af136a2c37e0255e43baa080109c8c",
+      "bytes": 17933,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_ps_schedule_test.c",
+      "sha256": "bcd7eea2c7febb7681d65ee37cdfc6d63a132cd652b76a7a6a1593bd018f9c49"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_public.h",
+      "git_blob": "a6b59022beecb9614a83640dfc974cf19b5e5e33",
+      "bytes": 1446,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_public.h",
+      "sha256": "340e0125deefbcde29e3b83654b7f47ee69696663fc3bc844fc16efd23f18bdc"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_query.c",
+      "git_blob": "5a561fe7c8c42761f9e78aa632ae7977b9641d9d",
+      "bytes": 12665,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_query.c",
+      "sha256": "a3b29a68d32d1b9893d7114c5ad3c9c425004997b3d943d3c35ac1d237478e27"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_query.h",
+      "git_blob": "d34b36fc17e003ad437d83b200f5faa67ccadb02",
+      "bytes": 1003,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_query.h",
+      "sha256": "f9a2ba2d5ad5c983e071375c679d4824956e4f2dfa70bd0ee1d29c2d0a95f9c2"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_resource.c",
+      "git_blob": "29024363bb2d55fe52d0bceed9f57346b285a85d",
+      "bytes": 90921,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_resource.c",
+      "sha256": "b23a3215aaaf4c34b591c4988b774f0630a44e951a7964b600f475d072e6825c"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_resource.h",
+      "git_blob": "5477d2eb50714ecf5c72a87f7982601dba05cd81",
+      "bytes": 9822,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_resource.h",
+      "sha256": "0af310305322d85d1ca7cd85741af804596dc720a6aa00fe57efa6f7be208d5d"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_screen.c",
+      "git_blob": "429051c867dc073db1124b040758413b3a443dd9",
+      "bytes": 28087,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_screen.c",
+      "sha256": "bee0921e501aba8cdc996bfa532cfe8f0908e932c1b5851eeced41c2fde2971c"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_screen_smoke.c",
+      "git_blob": "a20e26337611fd6e1d47789c6c0a376af797116d",
+      "bytes": 362978,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_screen_smoke.c",
+      "sha256": "c24d90c92135d977ed3f0b4f6e3ec3a0b026e118c7e79d0cce109936ceec7c77"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_shader_nir_test.c",
+      "git_blob": "481eb3eb541bc1288c652e3fddbf7feec541e160",
+      "bytes": 129632,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_shader_nir_test.c",
+      "sha256": "820e0fe1aa14a2b033717b2ba9f73bb1177667979856f6a0b79c6a00b211a378"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_shader_offline.c",
+      "git_blob": "53ef1c91ca941a801495d845026bedf5fc2a3dc1",
+      "bytes": 43913,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_shader_offline.c",
+      "sha256": "c42fe6243932139db05ecac3c6c5b93f607df5f7b116fbf267b522a2eb076c81"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_shader_offline.h",
+      "git_blob": "43620694fe31d94f47f5f5a959bc77488e2575dd",
+      "bytes": 9613,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_shader_offline.h",
+      "sha256": "692219697332b29a8b3ae0668b50edf73729f1931678baf59bb38cb1cc52d69c"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_shader_offline_test.c",
+      "git_blob": "a102acd581afb20c87f2790c3fb164ffecd75a80",
+      "bytes": 39315,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_shader_offline_test.c",
+      "sha256": "7397d3eeac150fd7215e42fd2c7fba99205378d65c43064a7c9af5a66f8fbda2"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_specialise.c",
+      "git_blob": "5857fce65c8ba0e48d9f6e880c65547d4d32cd71",
+      "bytes": 21327,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_specialise.c",
+      "sha256": "357888b35f4ca23e1245f44b222b9b1fa8b5e99accbdccc5381d92cfa9d68b87"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_specialise.h",
+      "git_blob": "aea4655f0c5453807363fdf25344b9017ae4a02f",
+      "bytes": 1801,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_specialise.h",
+      "sha256": "7ffeb81f9805aa03e50c919dde54ba2da7c1b9911bc082648d3f4cf39d83c9a5"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_specialise_test.c",
+      "git_blob": "8a01faa6d3c7eb7414d127bddf958a4fd80180b8",
+      "bytes": 25646,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_specialise_test.c",
+      "sha256": "af58bb498325d62225ebabe0175529ac085dc8c1d4b662b90e6c98fb7fdae023"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_swfb.c",
+      "git_blob": "8cfb2216c027c527e32a1b06263f8da0b42dd245",
+      "bytes": 48907,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_swfb.c",
+      "sha256": "68b3cdc87fee202ff66954c0f1ab727bc4de890a8b1c3a6e5fd96d0dc646cb8d"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_swfb.h",
+      "git_blob": "e52ee6db6fe71053b1f9910e002d384dd60f8f57",
+      "bytes": 3349,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_swfb.h",
+      "sha256": "a0b40c4faadb0c192995f839204f9c50233bef3545f54d90354eba983d23eaba"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_tcl.c",
+      "git_blob": "4eb9527439bd9e6ca76b9bfacf79f1f791b1e4a8",
+      "bytes": 193835,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_tcl.c",
+      "sha256": "b9c5f9ddde414e0b694e4f83e744f581e2feec71aec3cfac8442403871501749"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_tcl.h",
+      "git_blob": "24ef7300f6489bb222a736d8bdc4166e035a575b",
+      "bytes": 7299,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_tcl.h",
+      "sha256": "dc811ad907499786e45724e35933ab8451a89fed8b322ef118bc12b9fd062334"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_tcl_flow_test.c",
+      "git_blob": "ab70f563cbd4038f2b1b767e93c8f505fa96d056",
+      "bytes": 43599,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_tcl_flow_test.c",
+      "sha256": "38943c7cd42b88be1d3d033837f12eca1627590ce4cf0dd7a7eabdcd6cf71314"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_tex_lower.c",
+      "git_blob": "826f3983f6eddb106fcd16f913d4a9cc02e5efcd",
+      "bytes": 7337,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_tex_lower.c",
+      "sha256": "3becfedbdde2b597f65a1eb6bad8a8e3f6cefcb0aa20299f2bbf22e92193f7a7"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_tex_lower.h",
+      "git_blob": "b141f2fcd443aae63387ba7cbbd47041ce3d223d",
+      "bytes": 1098,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_tex_lower.h",
+      "sha256": "db9b5e49110e7f9bbd7eb4ef01278cd872aa3ae8e497a837fee72d8f16100f3a"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_vs_texture.c",
+      "git_blob": "fbb4cfd0ab74bcdebb55905439489caf859511ff",
+      "bytes": 29481,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_vs_texture.c",
+      "sha256": "63dd00114a7bc7cfa73bc727ebac99f9bad590f4490558530b272c728204bcde"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_vs_texture.h",
+      "git_blob": "8b4ce6fa3a86db569baad13509fcc4d80a143092",
+      "bytes": 1822,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_vs_texture.h",
+      "sha256": "efc55c70900100c64644b2ee624a7d13fe1070e76a7850162ba0ee5e29a62414"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/chrome9_vs_texture_test.c",
+      "git_blob": "3d18342b12bb67855da857c5b240eb5a67119bef",
+      "bytes": 27586,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/chrome9_vs_texture_test.c",
+      "sha256": "ffd42c0f85cdadbd3460185a345fd6ceb07f2f54fb47f750f845b2d9a6ef3904"
+    },
+    {
+      "path": "mesa/src/gallium/drivers/chrome9/meson.build",
+      "git_blob": "11a71e95385a31e7e16b350b845115bfb6d25af9",
+      "bytes": 5178,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/mesa/src/gallium/drivers/chrome9/meson.build",
+      "sha256": "e0d151a53e28d839478718ca2675910c8703121c8507d382f6cf073c08011a15"
+    },
+    {
+      "path": "patches/linux-build.patch",
+      "git_blob": "97fa4379b37a08156a6c5c84906ea1f937c61aa8",
+      "bytes": 1180,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/patches/linux-build.patch",
+      "sha256": "954d44c981b53d7a779d2034391cee3503ba61bae4aea1ae8a369c2b7f8eeb03"
+    },
+    {
+      "path": "patches/mesa-build.patch",
+      "git_blob": "d39e012955718425dcd17103772ba864692ac7cb",
+      "bytes": 7009,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/patches/mesa-build.patch",
+      "sha256": "c24f77487e3bc66d3cc1ac129fb680b944288f07ea6ee654bfecc40faa31d63e"
+    },
+    {
+      "path": "patches/mesa-draw-fs-texcoord.patch",
+      "git_blob": "c341426e1e01409e3dc28c58289a9704a1b5e365",
+      "bytes": 1565,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/patches/mesa-draw-fs-texcoord.patch",
+      "sha256": "ec43b9f6370053705d283f227471fabf82ac71c995aba1aa24d9c6a1d8f00eaa"
+    },
+    {
+      "path": "patches/mesa-draw-wide-lines.patch",
+      "git_blob": "c48dc31ab93c56fa0071ada4b8db215cd3ae89ea",
+      "bytes": 1036,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/patches/mesa-draw-wide-lines.patch",
+      "sha256": "6fa3f122677fbbb4839c45f01c7c367f8d7bdb34515f73cec79adaac7d1e9a12"
+    },
+    {
+      "path": "patches/mesa-draw-wide-points.patch",
+      "git_blob": "036b491884c3974b51caefcfc5c32d0bdcdedc72",
+      "bytes": 4083,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/patches/mesa-draw-wide-points.patch",
+      "sha256": "15ac2e5d0694f43e78e095ff7bdfb73315e5ed4127bea5f8a62c18d1fcd2774d"
+    },
+    {
+      "path": "patches/mesa-dri-backbuffer.patch",
+      "git_blob": "60c7e44a89933ca07769e0db481149c3ffba909e",
+      "bytes": 1622,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/patches/mesa-dri-backbuffer.patch",
+      "sha256": "32d8b8a3764a92d88fc5e4cb42beb3cbc0cec3ca9ce740d2ad4c1ce9c4c17e0f"
+    },
+    {
+      "path": "patches/mesa-gallivm-legacy-booleans.patch",
+      "git_blob": "fa3307dfa31a2d2e6bf6dd261ba03e98f433c81d",
+      "bytes": 3588,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/patches/mesa-gallivm-legacy-booleans.patch",
+      "sha256": "db276459d2780fda778210fbb48e2bf8954e7238e59a7889f605cdfacebc448d"
+    },
+    {
+      "path": "patches/mesa-nir-sincos.patch",
+      "git_blob": "ceb3ed09fa61eb02ded66b3bb765a1fe08afcd9d",
+      "bytes": 1277,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/patches/mesa-nir-sincos.patch",
+      "sha256": "b3876aa12ad66c3e9864da0bea476c4f4b16d6cd1591a4b2c1ff89fa1d1e3a9d"
+    },
+    {
+      "path": "patches/mesa-ntt-vertex-lod.patch",
+      "git_blob": "616131b6c35613735ea561bea89c9fef6aa84dee",
+      "bytes": 1099,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/patches/mesa-ntt-vertex-lod.patch",
+      "sha256": "2aae43a44fed30506cd8e35ada08c1d81c23ad07ded95ae3bfc3a6d4c723e603"
+    },
+    {
+      "path": "patches/mesa-st-clip-planes.patch",
+      "git_blob": "248d55bc14871a403cb426aa4f10cfdee16d1250",
+      "bytes": 2452,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/patches/mesa-st-clip-planes.patch",
+      "sha256": "921d66e7548e87668b3f469779f1e563774fbcc92221ca385a7b13a0b21fe690"
+    },
+    {
+      "path": "patches/mesa-st-depth-preflight.patch",
+      "git_blob": "383e7da1845d4ebf34ad61a8b0c20a3d096045c1",
+      "bytes": 1594,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/patches/mesa-st-depth-preflight.patch",
+      "sha256": "b3af47376ab11eb11cab3b23df995e9e7857c97c9716cc161e840f35cec4b831"
+    }
+  ],
+  "chromeh6_2026_12_21": {
+    "status": "Source inventory and shader qualification only; full runtime port incomplete",
+    "adaptations": [
+      {
+        "source": "linux/drivers/gpu/drm/chrome9/chrome9_fragment.c",
+        "generated_view": "build/host/chromeh6/view/chrome9_fragment.c",
+        "changes": [
+          "kzalloc_obj(*program) -> kzalloc(sizeof(*program), GFP_KERNEL)",
+          "max(width, swizzle + 1) -> max_t(unsigned int, width, swizzle + 1)"
+        ]
+      }
+    ],
+    "pristine_changes": [],
+    "helper": "tests/host/chrome9_build.py",
+    "validation": "docs/validation/fx-chromeh6.md",
+    "license_texts": "third_party/linux-drm-6.1.100/LICENSES/",
+    "additional_primary_sources": [
+      "https://github.com/torvalds/linux/blob/v7.2/include/linux/slab.h#L1113-L1157",
+      "https://github.com/gregkh/linux/blob/v6.1.100/include/linux/slab.h#L675-L700",
+      "https://github.com/gregkh/linux/blob/v6.1.100/include/drm/drm_pciids.h#L771-L781",
+      "https://github.com/rtd1250/drm-openchrome/blob/ac5e7e1ca4d4e000d8ab468816a26fc2f7480ae0/drivers/gpu/drm/via/via_drv.c#L160-L193",
+      "https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication",
+      "https://docs.kernel.org/6.1/gpu/drm-internals.html#managing-ownership-of-the-framebuffer-aperture"
+    ]
+  },
+  "chromeh6_part2_2026_12_21": {
+    "status": "Whole kernel module ported to the Linux 6.1.100 layer with CiukiOS glue; host qualification on an independent VX900 model; Gallium driver, presentation and kernel owner wiring incomplete",
+    "research_notes": [
+      "docs/research/chrome9-fence-irq-re.md",
+      "docs/research/chrome9-gart-flush-timeout.md",
+      "docs/research/chrome9-hd-hardware.md",
+      "docs/research/cr-pause-stop-lifecycle.md",
+      "docs/research/fe33-persistent-ring-production.md",
+      "docs/research/monotonic-command-ring.md"
+    ],
+    "module_recipe": "src/kernel/drivers/video/unichrome/chrome9/build.py",
+    "patches": "src/kernel/drivers/video/unichrome/chrome9/patches/0001-0004 (PATCHES.md \"fx-chromeh6 part 2\")",
+    "support_sources": "third_party/linux-chrome9-support (UPSTREAM.json there)",
+    "host_test": "tests/host/test_chrome9_port.py",
+    "validation": "docs/validation/fx-chromeh6.md"
+  },
+  "chromeh6_part3_2026_12_21": {
+    "status": "Kernel owner for 1106:7122 (UNICHROM.CKM, CHROME9_LINK on); display host model (IGA1 CRTC/PLL, SR31 DDC, IGA1 cursor, integrated HDMI) for the fixed_iga1 KMS path; presentation through xf86-video-modesetting in progress",
+    "research_notes": [
+      "docs/research/chrome9-hdmi-cursor.md",
+      "docs/research/chrome9-kms-bringup.md",
+      "docs/research/chrome9-local-fb-placement.md",
+      "docs/research/direct-sf-scanout-review.md",
+      "docs/research/display-flip-vblank.md",
+      "docs/research/iga1-sf-register-sequence.md",
+      "docs/research/vx900-dvp1-dvi-kms.md"
+    ],
+    "note_blobs_verified": "git blob of each note equal to the GitHub contents API sha at the pinned commit (gh api repos/rxrbln/via-chrome9/contents/docs/research/<name>?ref=f27a5925a27d3420b7ffac73e6ec3d6c28ba1543)",
+    "validation": "docs/validation/fx-chromeh6.md (Part 3)"
+  },
+  "chromeh6_part4_2026_12_21": {
+    "status": "Gallium driver (mesa/src/gallium/drivers/chrome9, Mesa 26.2.2) back-ported onto the CiukiOS Gallium 21.3.9 core as ciukigl-chrome9.dll (CG_FAMILY_CHROME9 24) with its libdrm/WGL bridge to the owner; local (SL) pool mapped on demand (cursor_sf=1 on the owner path); modesetting server errors and warnings to klog",
+    "kernel_patches": [
+      "src/kernel/drivers/video/unichrome/chrome9/patches/0005-engine-cpu-access-object.patch",
+      "src/kernel/drivers/video/unichrome/chrome9/patches/0006-gem-sl-pool-on-demand.patch",
+      "src/kernel/drivers/video/unichrome/chrome9/patches/0007-kms-cursor-sl-on-demand.patch",
+      "src/kernel/drivers/video/unichrome/chrome9/patches/0008-cbu-sl-on-demand.patch"
+    ],
+    "gallium_driver_patches": "sdk/gallium/chrome9/patches/driver/*.patch (applied with --fuzz=0 to copies in build/external/via-chrome9-f27a5925-ciuki/)",
+    "nir26_patches": "sdk/gallium/chrome9/patches/nir26/*.patch over third_party/mesa-26.2.2-nir (renamed entry points, libchrome9 only)",
+    "core_patches": "sdk/gallium/patches/0002-0008 (upstream patches/mesa-*.patch on 21.3.9, and the 26.2.2 varying slots)",
+    "not_compiled": "mesa/src/gallium/drivers/chrome9/chrome9_swfb.c (upstream builds it only if with_any_llvmpipe; CiukiOS has no llvmpipe)",
+    "adapted_hunks": "PATCHES.md, section 'fx-chromeh6 part 4'",
+    "validation": "docs/validation/fx-chromeh6.md (Part 4)"
+  },
+  "chromeh6_part5_2026_12_21": {
+    "status": "lead decision F3: the Mesa 26.2.2 NIR pass nir_opt_shrink_vectors (the driver's call nir_opt_shrink_vectors(nir, true), chrome9_context.c 8150-8160, chrome9_fs_split.c 721-725) back-ported as the fourth 26.2.2 NIR unit of libchrome9 under the renamed entry point chrome9_nir_opt_shrink_vectors; the Part 4 mapping onto 21.3.9's pass of the same name (shrink_image_store = false) is removed",
+    "nir26_files": [
+      "third_party/mesa-26.2.2-nir/src/compiler/nir/nir_opt_shrink_vectors.c (pristine, mesa-26.2.2)"
+    ],
+    "nir26_patches": "sdk/gallium/chrome9/patches/nir26/nir_opt_shrink_vectors.c.patch (10 hunks, --fuzz=0)",
+    "interface_restatements": "sdk/gallium/chrome9/mesa26.h (nir_round_up_components, nir_component_mask, nir_alu_has_trivial_src, the 26.2.2 nir_get_io_offset_src table) and chrome9_nir26.c (nir_add_io_offset)",
+    "decisions_recorded": "depth: a 24-bit request gets Z16 while upstream keeps X8Z24/S8Z24 behind CHROME9_EXPERIMENTAL_X8Z24 (mesa/src/gallium/drivers/chrome9/chrome9_resource.c 366-380); cursor: cursor_sf=1 with the one-time cursor_sf=0 rebind, accepted for the beta",
+    "adapted_hunks": "PATCHES.md, section 'fx-chromeh6 part 5'",
+    "validation": "docs/validation/fx-chromeh6.md (Part 5)"
+  }
+}

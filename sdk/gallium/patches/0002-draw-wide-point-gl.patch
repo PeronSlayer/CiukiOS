@@ -1,0 +1,80 @@
+CiukiOS listed change to Mesa 21.3.9 (third_party/mesa-21.3.9/PATCHES.md), fx-chromeh6
+part 4: the VIA Chrome9 upstream core patch mesa-draw-wide-points.patch
+(third_party/via-chrome9-f27a5925/patches, Signed-off-by: René Rebe), ported onto
+21.3.9. draw_wide_point_gl() makes the wide point stage emit GL-rounded point sizes at
+snapped positions without the 1/8 pixel bias, and exact squares for sprites. Off by
+default; only the Chrome9 driver enables it. Adapted: upstream keeps the flag in
+draw_context.pipeline.wide_point_gl (draw_private.h) and the function in
+draw_context.c/.h; here the flag lives in the file-private widepoint_stage and the
+function beside it, so no shared struct layout or vendored header changes.
+
+--- a/src/gallium/auxiliary/draw/draw_pipe_wide_point.c
++++ b/src/gallium/auxiliary/draw/draw_pipe_wide_point.c
+@@ -70,6 +70,10 @@
+ 
+    float xbias;
+    float ybias;
++   bool gl;
++   /* CiukiOS: draw_wide_point_gl() (upstream keeps it in
++    * draw_context.pipeline.wide_point_gl, draw_private.h). */
++   bool gl_requested;
+ 
+    /** for automatic texcoord generation/replacement */
+    uint num_texcoord_gen;
+@@ -152,6 +156,20 @@
+       half_size = wide->half_point_size;
+    }
+ 
++   /* GL 3.4.1: odd widths centre on the pixel holding the vertex, even
++    * widths on the nearest pixel corner. */
++   if (wide->gl && !sprite) {
++      const float w = MAX2(1.0f, floorf(2.0f * half_size + 0.5f));
++      const float snap = ((int)w & 1) ? 0.5f : 0.0f;
++
++      half_size = 0.5f * w;
++      for (unsigned i = 0; i < 2; i++) {
++         const float c = floorf(pos0[i] + 0.5f - snap) + snap;
++
++         pos0[i] = pos1[i] = pos2[i] = pos3[i] = c;
++      }
++   }
++
+    left_adj = -half_size + wide->xbias;
+    right_adj = half_size + wide->xbias;
+    bot_adj = half_size + wide->ybias;
+@@ -206,8 +224,9 @@
+    wide->half_point_size = 0.5f * rast->point_size;
+    wide->xbias = 0.0;
+    wide->ybias = 0.0;
++   wide->gl = wide->gl_requested && rast->half_pixel_center;
+ 
+-   if (rast->half_pixel_center) {
++   if (rast->half_pixel_center && !wide->gl) {
+       wide->xbias = 0.125;
+       wide->ybias = -0.125;
+    }
+@@ -305,6 +324,24 @@
+ }
+ 
+ 
++/* CiukiOS: upstream declares this in draw_context.h; the vendored headers
++ * stay unchanged, and sdk/gallium/chrome9/mesa26.h declares it for the
++ * Chrome9 driver, its only caller. */
++void draw_wide_point_gl(struct draw_context *draw, bool gl);
++
++/**
++ * Draw aliased points as GL does: the size rounded to an integer (at least
++ * one) and the square snapped to pixel edges; sprites as the exact square.
++ * Without this the quads keep the fractional size and a 1/8 pixel bias.
++ */
++void
++draw_wide_point_gl(struct draw_context *draw, bool gl)
++{
++   draw_do_flush(draw, DRAW_FLUSH_STATE_CHANGE);
++   widepoint_stage(draw->pipeline.wide_point)->gl_requested = gl;
++}
++
++
+ struct draw_stage *draw_wide_point_stage( struct draw_context *draw )
+ {
+    struct widepoint_stage *wide = CALLOC_STRUCT(widepoint_stage);

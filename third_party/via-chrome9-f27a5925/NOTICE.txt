@@ -1,0 +1,44 @@
+VIA Chrome9 HD drivers (https://github.com/rxrbln/via-chrome9, commit
+f27a5925a27d3420b7ffac73e6ec3d6c28ba1543) copyright and license notices
+(fx-chromeh6). The SPDX identifier of each file governs.
+
+- linux/drivers/gpu/drm/chrome9/: the DRM kernel module,
+  SPDX-License-Identifier: GPL-2.0-only, Copyright 2026 René Rebe
+  <rene@exactco.de>. chrome9_vx900_display.c adapts the register packing and
+  PLL search of the in-tree Linux viafb driver (Copyright VIA Technologies,
+  S3 Graphics and Florian Tobias Schandinat; GPL-2.0). Compiled into
+  UNICHROM.CKM, the kernel's VIA display module (GPL-2.0-only; the licence
+  text is third_party/linux-drm-6.1.100/COPYING and LICENSES/).
+- linux/include/uapi/drm/chrome9_drm.h and mesa/include/drm-uapi/chrome9_drm.h:
+  the kernel UAPI (byte-identical copies), SPDX-License-Identifier: MIT,
+  Copyright 2026 René Rebe.
+- mesa/src/gallium/drivers/chrome9/: the Mesa Gallium driver,
+  SPDX-License-Identifier: MIT, Copyright 2026 René Rebe. Compiled into
+  CIUKIGL-CHROME9.DLL with the Mesa 21.3.9 core
+  (third_party/mesa-21.3.9/NOTICE.txt) and four Mesa 26.2.2 NIR passes
+  (third_party/mesa-26.2.2-nir/NOTICE.txt).
+- patches/: upstream's changes to Linux and Mesa outside the driver
+  directories (Signed-off-by: René Rebe); each is under the licence of the
+  file it changes (Mesa MIT, Linux GPL-2.0).
+- docs/research/ and README.md: SPDX-License-Identifier: GPL-2.0-only,
+  Copyright 2026 René Rebe (documentation; not installed).
+
+The MIT licence (SPDX MIT) of the files marked MIT above:
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

@@ -1,0 +1,21 @@
+--- a/linux/drivers/gpu/drm/chrome9/chrome9_drv.c
++++ b/linux/drivers/gpu/drm/chrome9/chrome9_drv.c
+@@ -2784,6 +2784,7 @@
+ 	.gem_create_object = chrome9_gem_create_object,
+ 	.name = CHROME9_DRIVER_NAME,
+ 	.desc = CHROME9_DRIVER_DESC,
++	.date = "0",
+ 	.major = 0,
+ 	.minor = 1,
+ };
+@@ -2799,9 +2800,9 @@
+ 	.gem_prime_import = drm_gem_shmem_prime_import_no_map,
+ 	.dumb_create = chrome9_gem_dumb_create,
+ 	.gem_create_object = chrome9_gem_create_object,
+-	DRM_FBDEV_SHMEM_DRIVER_OPS,
+ 	.name = CHROME9_DRIVER_NAME,
+ 	.desc = CHROME9_DRIVER_DESC,
++	.date = "0",
+ 	.major = 0,
+ 	.minor = 1,
+ };

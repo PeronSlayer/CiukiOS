@@ -231,7 +231,9 @@ def pe_profile(family='softpipe'):
     for other, probe in (('svga', 'svga_screen_create'), ('i915', 'i915_screen_create'),
                          ('i915', 'drm_intel_bufmgr_gem_init'), ('i915', 'i915_drm_winsys_create'),
                          ('nv30', 'nv30_screen_create'), ('r300', 'r300_screen_create'),
-                         ('r300', 'radeon_drm_winsys_create'), ('r300', 'r300_create_context')):
+                         ('r300', 'radeon_drm_winsys_create'), ('r300', 'r300_create_context'),
+                         # fx-chromeh6 part 4: the Mesa 26.2.2 chrome9 driver on the 21.3.9 core
+                         ('chrome9', 'chrome9_screen_create'), ('chrome9', 'chrome9_context_create')):
         assert (probe in functions) == (other == family), (name, probe)
     if family == 'r300':
         # libdrm 2.4.110 libdrm_radeon (its own meson flags: map symbols of
@@ -501,6 +503,7 @@ def main():
     pe_profile('i915')
     pe_profile('nv30')
     pe_profile('r300')
+    pe_profile('chrome9')                    # fx-chromeh6 part 4
     record_layouts()
     wine_run()
     wine_run('i915')

@@ -1,0 +1,20 @@
+CiukiOS listed change to Mesa 21.3.9 (third_party/mesa-21.3.9/PATCHES.md), fx-chromeh6
+part 4: the VIA Chrome9 upstream core patch mesa-draw-wide-lines.patch
+(third_party/via-chrome9-f27a5925/patches, Signed-off-by: René Rebe), unchanged in
+substance. Drivers that rasterize triangles only set the threshold to 0 and need every
+line converted; the validate stage excluded width 1.0 regardless. No other 21.3.9
+driver sets a zero threshold (draw_pipe.c default 1.0, nv30/r300 1e7, svga >= 1).
+
+--- a/src/gallium/auxiliary/draw/draw_pipe_validate.c
++++ b/src/gallium/auxiliary/draw/draw_pipe_validate.c
+@@ -160,7 +160,9 @@
+    stage->next = next;
+ 
+    /* drawing wide, non-AA lines? */
+-   wide_lines = rast->line_width != 1.0f &&
++   /* A zero threshold asks for every line as triangles, width 1 included. */
++   wide_lines = (rast->line_width != 1.0f ||
++                 !draw->pipeline.wide_line_threshold) &&
+                 roundf(rast->line_width) > draw->pipeline.wide_line_threshold &&
+                 (!rast->line_smooth || rast->multisample);
+ 
