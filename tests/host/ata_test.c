@@ -1193,8 +1193,14 @@ static void test_standby_timer(void)
     f.idle_abort = true; commands = f.commands;
     CHECK(ata_standby_timer(d, 12) == -FS_EOPNOTSUPP && f.commands == commands + 1);
     CHECK(d->standby_refused && d->standby_count == 0 && !f.channel.stopped && !d->block.quarantined);
+    /* Status keeps ERR until the next command: that command's selection is
+     * not a failure, so no EH session and no retry (shakedown 2026-12-23:
+     * VirtualBox aborts E3h; the next write was recorded as a write fault). */
+    CHECK(d->eh_stale && (f.status & 1));
+    uint32_t failures = d->eh.failures; commands = f.commands;
     f.idle_abort = false;
-    CHECK(d->block.read(&d->block, 0, 1, buf) == 0 && ata_standby_timer(d, 12) == 0 && !d->standby_refused);
+    CHECK(d->block.read(&d->block, 0, 1, buf) == 0 && d->eh.failures == failures && f.commands == commands + 1);
+    CHECK(!d->eh_stale && ata_standby_timer(d, 12) == 0 && !d->standby_refused);
     /* ERR with another Error bit (IDNF) is a real failure: quarantine. */
     f.idle_abort = true; f.abort_error = 0x10;
     CHECK(ata_standby_timer(d, 12) == -FS_EIO && f.channel.stopped && d->block.quarantined);

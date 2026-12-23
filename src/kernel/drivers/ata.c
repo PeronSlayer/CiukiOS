@@ -515,6 +515,19 @@ static bool command_abort(struct ata_device *d, uint8_t s)
 {
     return (s & ATA_ERR) && !(s & (ATA_BSY | ATA_DRQ | ATA_DF)) && reg_read(d->channel, 1) == 0x04;
 }
+/* A refused (or packet-aborted) command still ended with ERR in Status,
+ * which persists until the next command is written: the next selection must
+ * wait only for BSY and DRQ, as after a failed command (libata
+ * ata_dev_select). Without this the first command after an aborted IDLE (E3h,
+ * VirtualBox 7.2) failed its selection on the old ERR, went through EH as
+ * "command=e3 device_error" and was recorded as a write fault, so FAT[1]
+ * got the hard-error bit and the next start ran ScanDisk (shakedown
+ * 2026-12-23). */
+static int refused(struct ata_device *d)
+{
+    d->eh_stale = true;
+    return 1;
+}
 
 /* Poll only bounded status transitions at reset/selection or within a
  * data phase. BSY makes every other status bit invalid (7.15). Sleep after
@@ -529,8 +542,8 @@ static int poll_status_result(struct ata_device *d, uint64_t start, uint64_t dea
         if (c->stopped || c->quiescing || expired(c, deadline))
             return failure(d, start, s);
         if (!(s & ATA_BSY)) {
-            if (classify == ATA_CLASSIFY_PACKET && packet_identify_abort(d, s)) return 1;
-            if (classify == ATA_CLASSIFY_ABORT && command_abort(d, s)) return 1;
+            if (classify == ATA_CLASSIFY_PACKET && packet_identify_abort(d, s)) return refused(d);
+            if (classify == ATA_CLASSIFY_ABORT && command_abort(d, s)) return refused(d);
             if (!s || s == 0xff || (s & (ATA_ERR | ATA_DF)))
                 return failure(d, start, s);
             if ((s & required) == required && !(s & forbidden))
@@ -579,8 +592,8 @@ static int wait_irq_until(struct ata_device *d, uint32_t *sequence, uint64_t sta
         if (c->expiry == ATA_EXPIRY_DEADLINE) c->expiry = timeout_cause;
         return failure(d, start, s);
     }
-    if (classify == ATA_CLASSIFY_PACKET && packet_identify_abort(d, s)) return 1;
-    if (classify == ATA_CLASSIFY_ABORT && !(s & ATA_BSY) && command_abort(d, s)) return 1;
+    if (classify == ATA_CLASSIFY_PACKET && packet_identify_abort(d, s)) return refused(d);
+    if (classify == ATA_CLASSIFY_ABORT && !(s & ATA_BSY) && command_abort(d, s)) return refused(d);
     if (!(s & ATA_BSY) && (s & (ATA_ERR | ATA_DF)))
         return failure(d, start, s);
     return 0;
