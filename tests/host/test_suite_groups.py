@@ -12,10 +12,11 @@ class SuiteGroupsTests(unittest.TestCase):
 
     def test_manifest_names_the_three_long_suites(self):
         # fx-hostred2: tests.host.win32.test_kernel_loader joined the three of
-        # fx-testfix (1031 s whole on 2026-12-23).
+        # fx-testfix (1031 s whole on 2026-12-23). fx-hostred2c: tests.host.desktop.test_resize
+        # (646 s alone, 811 s in the 2026-12-23 sweep, over the 600 s target).
         self.assertEqual(set(suite_groups.load()), {
             'tests.host.win32.gl.test_gl', 'tests.host.test_presenter_display', 'tests.host.test_hlmenu6',
-            'tests.host.win32.test_kernel_loader'})
+            'tests.host.win32.test_kernel_loader', 'tests.host.desktop.test_resize'})
 
     def test_every_group_has_a_measured_time_under_the_bound(self):
         for module, spec in suite_groups.load().items():

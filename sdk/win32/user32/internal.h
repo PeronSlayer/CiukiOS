@@ -350,6 +350,12 @@ struct u32_thread {
   BOOL app_active;
   HWND app_unshown; /* fx-hlreturn round 2: the hidden window that made it active, which the desktop does not know */
   HWND dormant_capture;
+  /* fx-hostred2c: the window this thread asked the window manager to
+   * activate while that request waits, and the deactivation held for that
+   * activation with its event's words (input.c u32_activate_thread). */
+  HWND transfer_target, transfer_leaving;
+  BOOL transfer_active;
+  DWORD transfer_tid;
   BOOL session_deferred;
   DWORD id;
   HANDLE imm_default;

@@ -354,6 +354,7 @@ class User32Tests(unittest.TestCase):
         self.assertIn('PASS fx-hlnew CDS with held input: lease granted, carrier foreground',output)  # trial upd12o Half-Life New Game
         self.assertIn('PASS fx-instfocus MessageBox focus and keys:',output)  # acc-installers inno2/inno3
         self.assertIn('PASS fx-hlfinish Enter presses Fine on a hidden-then-shown modeless page',output)  # acc-hl 79aafa7d
+        self.assertIn('PASS fx-hostred2c an activation the thread requests while another of its windows is active is one transfer',output)  # host-sweep test_help_deployment
         self.assertIn('PASS fx-bksp Backspace/Tab/Enter/Esc/Ctrl/keypad WM_CHAR:',output)  # owner 2026-11-23 installers
         self.assertIn('PASS fx-t23logs EndDialog: an ended modeless prompt',output)  # trial boot 58 Half-Life
         self.assertIn('PASS fx-t23logs X1 USER:',output)  # trial boot 58: no WinEvent publication without a subscriber

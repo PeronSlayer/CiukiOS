@@ -203,3 +203,47 @@ confinement preflight before mapping any PE. Guest COM activation, real HWND
 surface/input integration and whole Wine UI acceptance therefore remain
 unqualified. No QEMU, image build or hardware run is performed by this
 worktree; static staging never sets `runtime_qualified` to true.
+
+## fx-hostred2c: the context popup and the activation transfer (2026-12-24)
+
+`win32.wine.test_help_deployment` `test_whole_viewers_on_confined_runtime`
+failed `HLP has an actual visible popup` (`tests/host/win32/wine/whole_viewer.c:76`).
+The suspects were cross-process `FindWindowExA`, `GetWindowLongA(GWL_STYLE)` and
+`GetDlgItem`. A diagnostic copy of the fixture listed the top-level windows
+right after `WinHelpA(HELP_CONTEXTPOPUP)` returned TRUE. Only the main
+`MS_WINHELP` window and the viewer's own window were left, and the main window's
+style and its 0x701 child were read correctly across processes. So the popup
+had been destroyed before `WinHelpA` returned. The winhlp32 child's log shows
+the same order: CREATE, show, ACTIVATE, then CLOSE of the popup.
+
+Cause: the window manager answers the popup's activation request with two
+`DESK_V3_ACTIVATE` events before its RESULT. The first has focused 0 for the
+main window, with the same-application-thread word. The second has focused 1
+for the popup (`desk_focus` in the window manager's `input.c`; the H1 adapter's
+`activate`). USER handled them one at a time, so the main window got
+`WM_ACTIVATE(WA_INACTIVE)` with lParam 0 (`sdk/win32/user32/input.c`
+`activate_thread`, the `changed && old` pair). Wine's
+`programs/winhlp32/winhelp.c` `WINHELP_CheckPopup` treats a `WA_INACTIVE` whose
+lParam is not the main window, the popup or a window the main window owns as
+another application taking the activation. It then calls
+`WINHELP_ReleaseWindow(popup)`.
+
+Sources: Microsoft Learn,
+[WM_ACTIVATE](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-activate)
+("If the low-order word of wParam is WA_INACTIVE, lParam is the handle to the
+window being activated"). Wine 10.0 `dlls/win32u/input.c` `set_active_window`
+sends `WM_NCACTIVATE`/`WM_ACTIVATE` to the previous window naming the new one,
+then to the new window naming the previous one, and then calls
+`set_focus_window`.
+
+Decision: the thread's own activation request (`u32_set_active`, behind
+`ShowWindow`, `SetWindowPos` and `SetActiveWindow`; and `SetForegroundWindow` of
+its own window) is one activation. While the request waits, a same-thread
+deactivation of the active window is held. The activation that follows then
+moves the activation from that window in Windows order. The hold ends with the
+deactivation as it came in four cases: another deactivation, an activation that
+does not take place, a nested request, or the end of the request. The window
+manager's own activations (a click, Alt+Tab, another application) are
+unchanged. Host-model regression: `tests/host/win32/user32/helppopup_test.inc`.
+It fails on the unchanged `input.c` and the deployment test fails on the
+unchanged core store; `build/codex/hostred2c-report.md` has the commands.

@@ -101,8 +101,11 @@ CASES = {
     "briefcase": (["apps/accessories/briefcase.c", "apps/accessories/briefcase_view.c", "apps/accessories/acc.c",
                    "apps/files/model.c", "apps/files/vfs.c", "apps/files/smb_client.c", "src/kernel/lib/sha256.c",
                    "apps/libdeskui/recent.c", "apps/libdeskui/keymap.c", "tests/host/desktop/resize_briefcase_test.c"],
-                  ["apps/accessories"], ["-Wno-macro-redefined", "-include", str(ROOT / "tests/host/desktop/replay_base.h"),
-                                         "-lm", "-pthread"]),
+                  # vfs.c asks for _DEFAULT_SOURCE (realpath, fx-isofollow 418b7d720); the forced replay header includes the
+                  # host headers before it. _XOPEN_SOURCE=700 declares realpath (realpath(3)) and, unlike _DEFAULT_SOURCE on glibc
+                  # 2.44, leaves _POSIX_C_SOURCE at the 200809L that model.c and transfer.c define themselves.
+                  ["apps/accessories"], ["-D_XOPEN_SOURCE=700", "-Wno-macro-redefined",
+                                         "-include", str(ROOT / "tests/host/desktop/replay_base.h"), "-lm", "-pthread"]),
     "sysmon": (["apps/systools/sysinfo.c", "apps/systools/resmeter.c", "apps/systools/monitor.c", "apps/systools/sysinfo_view.c",
                 "apps/systools/sysmon_view.c", "apps/systools/resmeter_view.c", "tests/host/desktop/resize_sysmon_test.c"],
                ["apps/systools"]),

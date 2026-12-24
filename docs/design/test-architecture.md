@@ -749,6 +749,17 @@ the same as run alone. Keep the lane limits: at most two runner processes at onc
 memory cap of the workstation scope, `nice -n 19`, 15 minutes per command (kill
 a stuck group and report it as a finding, do not retry it silently).
 
+fx-hostred2c (2026-12-24) added `tests.host.desktop.test_resize` (24 tests, one per resizable native window, each
+building its own binary in a per-run temporary folder under `build/host`): 646 s alone and 811 s in the parallel
+sweep of 2026-12-23, over the 600 s target. Its two groups were balanced from the per-test `TIME` lines (22 to
+44 s each) and measured one after the other with `suite_groups.py run` under `nice -n 10` in the `wt/hostred2c`
+worktree:
+
+| Group | Contents | Measured (s) |
+| --- | --- | --- |
+| `resize-1` | layout, tasks, ciuknote, wordpad, paint, regedit, music, mplayer, help, logview, quickview, viewer, terminal (13) | 327 |
+| `resize-2` | briefcase, sysmon, sysinfo, control, printers, files, mail, games, serial, schedtask, ciukide (11) | 315 |
+
 ## Host-test prerequisite and the one-sweep rule (fx-hostprereq, 2026-12-23)
 
 `scripts/test/run.py` needs host evidence before it boots a suite with
