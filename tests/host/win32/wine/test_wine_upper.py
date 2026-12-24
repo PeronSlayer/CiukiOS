@@ -4,8 +4,10 @@ SPDX-License-Identifier: LGPL-2.1-or-later
 Offline: the record checks need no build; build/audit/loader checks run only
 when the local outputs exist and match the record. No PE code is executed.
 """
+from concurrent.futures import ThreadPoolExecutor
 import copy
 import json
+import os
 from pathlib import Path
 import re
 import signal
@@ -768,12 +770,18 @@ class LoadTests(unittest.TestCase):
             program, ntdll = build_h1(directory, reused)
             require_h1_sandbox(self, program)
             ntdll_sha = wu.sha(ntdll)
-            results = {}
+            runs = []
             for module, info in sorted(programs.items()):
                 exe = BUILD / 'tests-pe' / info['program']
                 self.assertEqual(wu.sha(exe), info['sha256'])
-                for unit in info['units']:
-                    results[f'{module}:{unit}'] = conformance_run(program, str(exe), unit)
+                runs += [(f'{module}:{unit}', str(exe), unit) for unit in info['units']]
+            # Every unit is its own process with its own 120 s limit, and the recorded units
+            # that never finish (7 of 44) each take that whole limit: run up to eight at a
+            # time (2026-12-24: 848 s in series, near the 900 s sweep bound). Same units,
+            # same records, same assertions.
+            with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
+                outcomes = pool.map(lambda run: conformance_run(program, run[1], run[2]), runs)
+                results = {key: outcome for (key, _, _), outcome in zip(runs, outcomes)}
         if all(r['outcome'] == 'refused' for r in results.values()):
             self.fail('no conformance program could bind: ' + repr(results))
         wu.dump(BUILD / 'conformance.json', {'pe_sha256': {n: RECORD['dlls'][n]['sha256'] for n in reused},

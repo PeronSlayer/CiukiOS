@@ -955,93 +955,167 @@
   "tests.host.win32.installers.test_census_media": {
    "groups": {
     "census-stage-1": [
-     "CensusStageTests.test_is6_mdk2",
-     "CensusStageTests.test_is_ar505",
-     "CensusStageTests.test_dx9c",
-     "CensusStageTests.test_nsis_2",
+     "CensusStageTests.test_ghost_studio",
      "CensusStageTests.test_is3_16",
-     "CensusStageTests.test_gentee"
+     "CensusStageTests.test_is5_ne_worms"
     ],
     "census-stage-2": [
-     "CensusStageTests.test_wise_32",
-     "CensusStageTests.test_msi_python24",
-     "CensusStageTests.test_ghost_studio",
-     "CensusStageTests.test_vb6_runtime",
-     "CensusStageTests.test_isx2",
-     "CensusStageTests.test_inno_4",
-     "CensusStageTests.test_blizzard_diablo"
+     "CensusStageTests.test_nsis_2",
+     "CensusStageTests.test_dx9c",
+     "CensusStageTests.test_is6_mdk2",
+     "CensusStageTests.test_is_ar505"
     ],
     "census-stage-3": [
-     "CensusStageTests.test_wise_uplink",
-     "CensusStageTests.test_vise_q3",
-     "CensusStageTests.test_is_ar40",
-     "CensusStageTests.test_dx81",
-     "CensusStageTests.test_msi_20",
+     "CensusStageTests.test_wise_32",
      "CensusStageTests.test_inno_5",
-     "CensusStageTests.test_blizzard_sc"
+     "CensusStageTests.test_inno_4",
+     "CensusStageTests.test_nsis_3"
     ],
     "census-stage-4": [
-     "CensusStageTests.test_winzipse_ut",
-     "CensusStageTests.test_setupfactory_6",
-     "CensusStageTests.test_is5_pe",
-     "CensusStageTests.test_vendor_ta",
-     "CensusStageTests.test_nsis_3",
-     "CensusStageTests.test_is_ar30_32",
-     "CensusStageTests.test_inno_3"
+     "CensusStageTests.test_setupfactory_5",
+     "CensusStageTests.test_nsis_20",
+     "CensusStageTests.test_inno_3",
+     "CensusStageTests.test_inno_2",
+     "CensusStageTests.test_vendor_jazz2",
+     "CensusStageTests.test_gentee"
     ],
     "census-stage-5": [
-     "CensusStageTests.test_winzipse_rct",
-     "CensusStageTests.test_setupfactory_5",
+     "CensusStageTests.test_blizzard_diablo",
+     "CensusStageTests.test_vendor_ta",
+     "CensusStageTests.test_wise_uplink",
+     "CensusStageTests.test_blizzard_sc",
+     "CensusStageTests.test_setupfactory_6",
+     "CensusStageTests.test_dx81",
      "CensusStageTests.test_iexpress_aoe",
-     "CensusStageTests.test_vendor_jazz2",
-     "CensusStageTests.test_nsis_20",
-     "CensusStageTests.test_is5_ne_worms",
-     "CensusStageTests.test_inno_2"
+     "CensusStageTests.test_vise_q3",
+     "CensusStageTests.test_winzipse_rct",
+     "CensusStageTests.test_winzipse_ut",
+     "CensusStageTests.test_is5_pe",
+     "CensusStageTests.test_msi_python24",
+     "CensusStageTests.test_is_ar40",
+     "CensusStageTests.test_isx2",
+     "CensusStageTests.test_is_ar30_32",
+     "CensusStageTests.test_vb6_runtime",
+     "CensusStageTests.test_msi_20"
     ],
     "census-engine-1": [
-     "EngineCompletionTests.test_blizzard_diablo_installs_and_uninstalls_from_its_start_menu_link",
-     "EngineCompletionTests.test_blizzard_starcraft_shareware_installs_and_uninstalls",
-     "EngineCompletionTests.test_gentee_installs_and_uninstalls_as_registered"
-    ],
-    "census-engine-2": [
      "EngineCompletionTests.test_ghost_installer_installs",
      "EngineCompletionTests.test_iexpress_vb6_runtime_package_exits_zero",
      "EngineCompletionTests.test_iexpress_windows_installer_20_redistributable_completes"
     ],
-    "census-engine-3": [
-     "EngineCompletionTests.test_inno_setup_4_installs_creates_shortcuts_and_uninstalls",
-     "EngineCompletionTests.test_inno_setup_5_installs_creates_shortcuts_and_uninstalls",
+    "census-engine-2": [
      "EngineCompletionTests.test_nsis_2_installs_through_its_wizard_and_uninstalls"
     ],
-    "census-engine-4": [
-     "EngineCompletionTests.test_setup_factory_5_installs_and_uninstalls",
-     "EngineCompletionTests.test_vise_installs_and_uninstalls",
-     "EngineCompletionTests.test_wise_32_installs_and_uninstalls"
+    "census-engine-3": [
+     "EngineCompletionTests.test_wise_32_installs_and_uninstalls",
+     "EngineCompletionTests.test_inno_setup_5_installs_creates_shortcuts_and_uninstalls",
+     "EngineCompletionTests.test_inno_setup_4_installs_creates_shortcuts_and_uninstalls"
     ],
-    "census-engine-5": [
+    "census-engine-4": [
+     "EngineCompletionTests.test_winzip_se_unreal_setup_installs_and_uninstalls",
+     "EngineCompletionTests.test_winzip_se_rollercoaster_setup_installs_and_uninstalls",
+     "EngineCompletionTests.test_setup_factory_5_installs_and_uninstalls",
      "EngineCompletionTests.test_vendor_installers_complete"
     ],
-    "census-engine-6": [
-     "EngineCompletionTests.test_winzip_se_rollercoaster_setup_installs_and_uninstalls",
-     "EngineCompletionTests.test_winzip_se_unreal_setup_installs_and_uninstalls"
+    "census-engine-5": [
+     "EngineCompletionTests.test_blizzard_starcraft_shareware_installs_and_uninstalls",
+     "EngineCompletionTests.test_vise_installs_and_uninstalls",
+     "EngineCompletionTests.test_gentee_installs_and_uninstalls_as_registered",
+     "EngineCompletionTests.test_blizzard_diablo_installs_and_uninstalls_from_its_start_menu_link"
     ],
     "census-surface": [
      "SystemSurfaceTests"
     ]
    },
    "measured_seconds": {
-    "census-stage-1": 300,
-    "census-stage-2": 350,
-    "census-stage-3": 350,
-    "census-stage-4": 350,
-    "census-stage-5": 350,
-    "census-engine-1": 279,
-    "census-engine-2": 279,
-    "census-engine-3": 279,
-    "census-engine-4": 279,
-    "census-engine-5": 186,
-    "census-engine-6": 186,
-    "census-surface": 150
+    "census-stage-1": 369,
+    "census-stage-2": 358,
+    "census-stage-3": 369,
+    "census-stage-4": 340,
+    "census-stage-5": 167,
+    "census-engine-1": 382,
+    "census-engine-2": 335,
+    "census-engine-3": 287,
+    "census-engine-4": 273,
+    "census-engine-5": 168,
+    "census-surface": 151
+   }
+  },
+  "tests.host.win32.dialogs.test_dialogs": {
+   "groups": {
+    "dialogs-hlmenu6-paths": [
+     "DialogTests.test_hlmenu6_harness_paths"
+    ],
+    "dialogs-rest": [
+     "DialogTests.test_bounded_ui_evidence",
+     "DialogTests.test_classic_directory_dialog_english_italian",
+     "DialogTests.test_custom_nonclient_area_and_256_top_level_windows",
+     "DialogTests.test_dialog_from_compiled_pe_through_kernel_loader",
+     "DialogTests.test_dialog_keys_with_readonly_edit_and_rich_edit_focus",
+     "DialogTests.test_dialog_units_templates_and_hostile_input",
+     "DialogTests.test_edit_caret_selection_and_undo",
+     "DialogTests.test_f5_20b_upper_gdi",
+     "DialogTests.test_f5_20b_upper_user",
+     "DialogTests.test_fixture_failure_diagnostic_preserves_error_and_source_line",
+     "DialogTests.test_font_bridge_equality_cache_budget_eviction_and_refusals",
+     "DialogTests.test_font_parser_bounds",
+     "DialogTests.test_font_selection_metrics_aliases_resources_and_budget",
+     "DialogTests.test_g15_wm_help_f1_and_whats_this",
+     "DialogTests.test_get_combo_box_info_parts_and_states",
+     "DialogTests.test_hlmenu6_round12_harness_paths",
+     "DialogTests.test_hlmenu6_round13_harness_paths",
+     "DialogTests.test_installer_license_destination_cancel_and_finish_contract",
+     "DialogTests.test_installer_style_pages",
+     "DialogTests.test_list_combo_and_scroll_bars",
+     "DialogTests.test_menus_accelerators_and_system_menu",
+     "DialogTests.test_message_boxes",
+     "DialogTests.test_modal_loop_keyboard_navigation_and_default_buttons",
+     "DialogTests.test_mpr_network_dialogs",
+     "DialogTests.test_native_printer_properties_with_production_user_and_gdi",
+     "DialogTests.test_native_property_sheet_wizard97_notifications_and_lifetime",
+     "DialogTests.test_native_rich_edit_stream_format_input_and_lifetime",
+     "DialogTests.test_orbz_installer_text",
+     "DialogTests.test_pinned_dialog_frames_through_the_bridge",
+     "DialogTests.test_pinned_frames",
+     "DialogTests.test_programmatic_text_sends_no_user_edit_notifications",
+     "DialogTests.test_rich_plain_insertion_preserves_font_and_color",
+     "DialogTests.test_rich_printing_fits_and_clips_to_format_rectangle",
+     "DialogTests.test_synthesized_input_win_events_and_menu_bar_info",
+     "DialogTests.test_syscolor_scheme_frames",
+     "DialogTests.test_userr7_review_regressions",
+     "DialogTests.test_vise_wizard_pages",
+     "DialogTests.test_w32_dialogs_fixture_dry_run_against_suite_predicates",
+     "DialogTests.test_w32_dialogs_guest_entry_readiness_and_dialog_run",
+     "DialogTests.test_window_scroll_bars_fit_and_change_only_on_new_values",
+     "DialogTests.test_windows_98_paint_model_z_order_and_captionless_popups",
+     "DialogTests.test_windows_98_system_metrics_wine_lacked_here",
+     "DialogTests.test_windows_98_window_creation_activation_and_control_rules"
+    ]
+   },
+   "measured_seconds": {
+    "dialogs-hlmenu6-paths": 563,
+    "dialogs-rest": 184
+   }
+  },
+  "tests.host.win32.d3d9.test_provider": {
+   "groups": {
+    "provider-a": [
+     "ProviderTests.test_actual_public_presentation_under_address_sanitizer",
+     "ProviderTests.test_actual_wine_resources_under_address_sanitizer",
+     "ProviderTests.test_actual_wine_resources_and_borrowed_display",
+     "ProviderTests.test_every_direct3d_slot_has_a_typed_bridge",
+     "ProviderTests.test_authored_and_wine_use_the_identical_private_protocol"
+    ],
+    "provider-b": [
+     "ProviderTests.test_actual_public_presentation_and_costs",
+     "ProviderTests.test_actual_wine_public_bridge_under_address_sanitizer",
+     "ProviderTests.test_actual_wine_public_identities_and_stateblocks",
+     "ProviderTests.test_public_no_hal_provider_falls_back_without_enumerating_devices"
+    ]
+   },
+   "measured_seconds": {
+    "provider-a": 176,
+    "provider-b": 211
    }
   }
  }

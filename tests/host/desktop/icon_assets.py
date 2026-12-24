@@ -7,6 +7,7 @@ same icons as the guest. Both files are rebuilt only when their pinned
 SHA-256 (apps/desktop/tango-store.json, convert_portrait.ARRAY_SHA256) differs.
 """
 # SPDX-License-Identifier: MIT
+import functools
 import hashlib
 import importlib.util
 from pathlib import Path
@@ -50,9 +51,18 @@ def portrait():
 
 
 def defines():
-    """Compiler flags that make icons.c use the pinned host copies."""
-    return [f'-DDU_ICON_STORE_PATH="{store()}"', f'-DDU_ICON_PORTRAIT_PATH="{portrait()}"',
-            f'-DDU_ICON_STARTUP_PATH="{startup()}"', f'-DDU_ACCOUNT_PICTURE_PATH="{account_pictures()}"']
+    """Compiler flags that make icons.c use the pinned host copies (a new list each call)."""
+    return list(_defines())
+
+
+@functools.cache
+def _defines():
+    # Once per process: harnesses call defines() for every translation unit, and startup()
+    # rebuilds the startup atlas in Python each time (2026-12-24: about 3 s a call, 490 of
+    # the 600 s class setup of security.test_control_panel_accounts). The paths and the
+    # pinned files they name do not change within a process.
+    return (f'-DDU_ICON_STORE_PATH="{store()}"', f'-DDU_ICON_PORTRAIT_PATH="{portrait()}"',
+            f'-DDU_ICON_STARTUP_PATH="{startup()}"', f'-DDU_ACCOUNT_PICTURE_PATH="{account_pictures()}"')
 
 
 def account_pictures():

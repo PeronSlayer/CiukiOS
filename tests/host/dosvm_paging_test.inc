@@ -288,22 +288,25 @@ static void test_pool_commitment(void)
     host_commit_limit = 2048; sleep_hook = vmp_manager_hook;
     CHECK(pager_growable_pages() == PAGER_EXTENT_SLOTS);
     CHECK(!dosvm_create(&c, &v) && host_commit[MM_VM_POOL] == VM_POOL_PAGES && pager.extents == 1);
-    CHECK(host_commit[MM_VM_PRIVATE] == 2048 && !pager.stats.commit_growths);
+    CHECK(host_commit[MM_VM_PRIVATE] == 2048);
     destroy(v, true);
     /* 48 MiB: RAM, the extent and the growable room cannot back it: refused,
      * nothing partially admitted or allocated, no growth attempted. */
     c.commitment = DOSVM_RESIDENT_CAP;
     v = (void *)1; CHECK(dosvm_create(&c, &v) == -ENOMEM && !v);
-    CHECK(!host_commit[MM_VM_POOL] && !host_commit[MM_VM_PRIVATE] && pager.extents == 1 && !pager.stats.commit_growths);
+    CHECK(!host_commit[MM_VM_POOL] && !host_commit[MM_VM_PRIVATE] && pager.extents == 1);
     sleep_hook = 0; host_commit_limit = -1;
-    CHECK(used_pages == base_pages); /* no extent grown, no metadata page */
+    /* No extent grown and no metadata page: a growth would also take a spare that the
+     * step refills (refill_spares), so used_pages would rise. pager.stats.commit_growths
+     * is not counted by the pager since fx-hlperf4 and proves nothing here. */
+    CHECK(used_pages == base_pages);
     /* Locked (per-game compatibility) pool: eager, resident, pinned. */
     struct dosvm_config locked = {.commitment = DOSVM_LOW_CAP + 4u * 1024 * 1024, .memory_locked = true};
     CHECK(!dosvm_create(&locked, &v) && v->memory.pool.locked && v->memory.pool.resident == 1024);
     host_pressure = true; vmp_cycle(4096); host_pressure = false;
     CHECK(v->memory.pool.resident == 1024 && !v->memory.pool.swapped);
     destroy(v, true);
-    puts("f3-46 commitment: pagefile grown before admission, refusal before partial state, locked pool never paged PASS");
+    puts("f3-46 commitment: admitted within the growable pagefile without growing it, refusal before partial state, locked pool never paged PASS");
     vmp_detach(); empty();
 }
 

@@ -58,11 +58,11 @@
   },
   {
    "name": "win32-kernel-loader",
-   "reason": "KernelLoaderTests.setUpClass (tests/host/win32/test_kernel_loader.py:18) rebuilds the fixed build/host/win32/kernel-loader (images/ from fixtures.build, bridge.o, core-N.o, the kernel-loader binary). Besides the kernel-loader groups, test_fullscreen_startup (setUpClass, then images/startup-raw.exe) and win32.dialogs.test_dialogs (test_dialog_from_compiled_pe_through_kernel_loader) call it; one unit relinking the binary or rewriting an image while another runs it gives \"text file busy\", a link error or a false refusal (rv-rcfix2 M1, 2026-12-24).",
+   "reason": "KernelLoaderTests.setUpClass (tests/host/win32/test_kernel_loader.py:18) rebuilds the fixed build/host/win32/kernel-loader (images/ from fixtures.build, bridge.o, core-N.o, the kernel-loader binary). Besides the kernel-loader groups, test_fullscreen_startup (setUpClass, then images/startup-raw.exe) and the win32.dialogs.test_dialogs groups (test_dialog_from_compiled_pe_through_kernel_loader) call it; one unit relinking the binary or rewriting an image while another runs it gives \"text file busy\", a link error or a false refusal (rv-rcfix2 M1, 2026-12-24).",
    "units": [
     "group:tests.host.win32.test_kernel_loader/*",
     "module:test_fullscreen_startup",
-    "module:win32.dialogs.test_dialogs"
+    "group:tests.host.win32.dialogs.test_dialogs/*"
    ]
   },
   {
@@ -87,14 +87,17 @@
   },
   {
    "name": "installers-root",
-   "reason": "all six build installer fixtures in build/host/win32/installers/fixtures: test_flow_fixtures (cls.fixtures = OUT / \"fixtures\", OUT = build/host/win32/installers) and test_installers directly, test_shellreboot (flow.OUT), test_titles (test_flow_fixtures.OUT), test_quake3 (test_quake3.py:79 and :273) and wine.test_filedlg (test_filedlg.py:71) through fixture.build / installer_fixture.build on the same folder; two overlapping builds can raise \"NSIS fixture is not reproducible\" or read a partial file (rv-rcfix2 L1, 2026-12-24).",
+   "reason": "these units share three fixed folders of build/host/win32/installers. (1) fixtures/: test_flow_fixtures (cls.fixtures = OUT / \"fixtures\", OUT = build/host/win32/installers), test_shellreboot (flow.OUT), test_titles (test_flow_fixtures.OUT), test_quake3 (test_quake3.py:79 and :273) and wine.test_filedlg (test_filedlg.py:71) build installer fixtures there through fixture.build / installer_fixture.build. (2) h1/: test_flow_fixtures.h1_program() (test_flow_fixtures.py:199-236) always writes the H1 sources, core/ and the adapter binary there, whatever fixtures folder it is given; test_flow_fixtures, test_shellreboot, test_quake3, test_titles, wine.test_filedlg (test_filedlg.py:74), test_is5boot (test_is5boot.py:258) and win32.test_stockapps (test_stockapps.py:361) call it. (3) services/: host_services.build_bridge() relinks installer-services.so in place for test_flow_fixtures, test_quake3, test_shellreboot, test_titles and test_host_services (its OUT). test_installers writes shell-test, the shell PE, layout.c and one folder per identity directly in build/host/win32/installers. Overlapping builds give \"NSIS fixture is not reproducible\", a link error, a truncated header or an invalid ELF at dlopen (rv-rcfix2 L1 and rv-rcfix3 finding 1, 2026-12-24).",
    "units": [
     "module:win32.installers.test_flow_fixtures",
     "module:win32.installers.test_installers",
     "module:win32.installers.test_quake3",
     "module:win32.installers.test_shellreboot",
     "module:win32.installers.test_titles",
-    "module:win32.wine.test_filedlg"
+    "module:win32.wine.test_filedlg",
+    "module:win32.installers.test_host_services",
+    "module:win32.installers.test_is5boot",
+    "module:win32.test_stockapps"
    ]
   },
   {
@@ -200,7 +203,7 @@
    "name": "win32-dialogs",
    "reason": "both build into build/host/win32/dialogs.",
    "units": [
-    "module:win32.dialogs.test_dialogs",
+    "group:tests.host.win32.dialogs.test_dialogs/*",
     "module:win32.wine.test_w32a_controls"
    ]
   },
@@ -229,7 +232,7 @@
     "module:test_mesa_core_d3dbeta",
     "module:win32.d3d.test_d3d",
     "module:win32.d3d9.test_hl_d3d6",
-    "module:win32.d3d9.test_provider",
+    "group:tests.host.win32.d3d9.test_provider/*",
     "group:tests.host.win32.d3d9.test_d3dsav/*",
     "module:win32.d3d9.test_rwconv",
     "module:win32.d3d9.test_blend_renderers",
@@ -250,7 +253,6 @@
     "group:tests.host.win32.installers.test_census_media/census-engine-3",
     "group:tests.host.win32.installers.test_census_media/census-engine-4",
     "group:tests.host.win32.installers.test_census_media/census-engine-5",
-    "group:tests.host.win32.installers.test_census_media/census-engine-6",
     "group:tests.host.win32.installers.test_census_media/census-surface",
     "module:win32.installers.test_census_shell",
     "module:win32.installers.test_census_wait",
@@ -341,8 +343,6 @@
   "module:test_voodoo_mesa": 399,
   "module:test_xddx": 265,
   "module:win32.codecs.test_codecs": 332,
-  "module:win32.d3d9.test_provider": 567,
-  "module:win32.dialogs.test_dialogs": 832,
   "module:win32.input.test_input": 244,
   "module:win32.media.test_media": 383,
   "module:win32.test_hlpaint3": 578,

@@ -731,19 +731,19 @@ split to at most two tests; "(split)" marks the old group measure divided per
 test until the next measured run.
 
 The same sweep timed out `tests.host.win32.installers.test_census_media` at
-900 s. The module runs 52 real installers unmodified on the H1 host (34 census
-families of `CensusStageTests`, 15 install-and-uninstall runs of
-`EngineCompletionTests`, three `SystemSurfaceTests`): 3,092 s alone in
-docs/validation/fx-winerecord.md, and alone on 2026-12-24 its first 32 census
-families took about 26 minutes. It now runs as twelve groups: `census-stage-1`
-to `-5` (six or seven families each, balanced by each family's census seconds;
-`test_is6_mdk2`, the longest at 600 s, in the group of six), `census-engine-1`
-to `-6` (three runs each, `test_vendor_installers_complete`, which installs two
-products, alone, the two WinZip self-extractors together) and `census-surface`
-(the class). Their measures are the module's divided per test (about 50 s per
-census family and 93 s per engine run) until the next measured run. The groups
-replace the module in the `win32-census` chain of tests/host/host_sweep.json,
-since they share build/host/win32/census.
+900 s. The module has 52 tests that run real installers unmodified on the H1
+host: 34 census families of `CensusStageTests` (`is3-16` and `is5-ne-worms` are
+recorded `not-run`), 15 install-and-uninstall runs of `EngineCompletionTests`
+and three `SystemSurfaceTests`; several installers run in more than one test.
+Alone it took 3,092 s in docs/validation/fx-winerecord.md and 3,198 s on
+2026-12-24, timed per test (`--durations 0`). The longest tests are Ghost
+Installer Studio (369 s as a family, 368 s as an engine run) and NSIS 2.46
+(334 and 335 s); the rest take 7 to 126 s. It now runs as eleven groups
+balanced on those times, at most 382 s alone each: `census-stage-1` to `-5`,
+`census-engine-1` to `-5` (each of the two longest alone, or with runs of a
+few seconds) and `census-surface` (the class). The groups replace the module
+in the `win32-census` chain of tests/host/host_sweep.json, since they share
+build/host/win32/census.
 
 The same sweep aborted two cases of `test_hlmenu6_r12` (CreateWindowExA and
 UnregisterClassA failing with error 1016, ERROR_REGISTRY_IO_FAILED) that pass
@@ -773,12 +773,16 @@ frame returned, the probe's Flip could present first under load (13 instead of
 The review of those fixes (2026-12-24) found three more fixed folders shared
 by units that were not chained:
 - `KernelLoaderTests.setUpClass` rebuilds build/host/win32/kernel-loader (its
-  images, objects and binary). `test_fullscreen_startup` and
-  `win32.dialogs.test_dialogs` call it besides the kernel-loader groups. These
-  three units now form the `win32-kernel-loader` chain.
-- `test_quake3`, `test_shellreboot`, `test_titles` and `wine.test_filedlg`
-  build installer fixtures in build/host/win32/installers/fixtures, as
-  `test_flow_fixtures` and `test_installers` do. They joined the
+  images, objects and binary). `test_fullscreen_startup` and the
+  `win32.dialogs.test_dialogs` groups call it besides the kernel-loader
+  groups. These units now form the `win32-kernel-loader` chain.
+- build/host/win32/installers has three shared subfolders. fixtures/ is
+  written by `test_quake3`, `test_shellreboot`, `test_titles` and
+  `wine.test_filedlg`, as by `test_flow_fixtures`. h1/ is always written by
+  `test_flow_fixtures.h1_program()`, whatever fixtures folder it is given;
+  `test_is5boot` and `win32.test_stockapps` call it too. services/ is relinked
+  in place by `host_services.build_bridge()`, also for `test_host_services`.
+  All of these units, with `test_installers`, are now in the
   `installers-root` chain.
 - `build_nsis.build()` and `build_nsis3.build()` (scripts/) now hold an
   exclusive `flock` on `<out>/.build.lock`. Before, several units could
@@ -786,6 +790,30 @@ by units that were not chained:
   other's data/. The lock changes the recipe hash both caches record. The lead
   therefore builds both tools once in the integration tree before the sweep, so
   that no unit's 900 s bound includes the rebuild.
+
+Five units of the same sweep finished between 823 and 890 s, against the
+900 s bound. Their tests were timed alone on 2026-12-24
+(`python3 -m unittest --durations 0`) and each was fixed where its time goes:
+- `win32.wine.test_wine_upper` took 848 s. Of the 44 Wine conformance units
+  that `test_h1_upstream_conformance_units` runs, each in its own process
+  with a 120 s limit, 7 are recorded as `timeout`. Those 7 alone take 840 s
+  in series. The units now run up to eight at a time: 127 s, with the same
+  44 outcomes as the record.
+- `l10n.test_fit` took 618 s in series. Its four lanes run the same modules
+  that the sweep already runs as parallel units, each in its own temporary
+  folder, so they now run at the same time: 374 s under load.
+- `security.test_control_panel_accounts` spent about 600 s in its class
+  setup, 490 s of it in Python. `icons.defines()`
+  (tests/host/desktop/icon_assets.py) was called for each of about 150
+  Control Panel sources, and every call rebuilt the startup icon atlas
+  (3.75 s). `defines()` now computes its flags once per process. That helps
+  every harness that calls it per translation unit. The module now takes
+  100 s.
+- `win32.dialogs.test_dialogs` (670 s alone; 479 s of it in
+  `test_hlmenu6_harness_paths`) and `win32.d3d9.test_provider` (385 s
+  alone, 823 s in the sweep) now run as two groups each:
+  `dialogs-hlmenu6-paths` 563 s and `dialogs-rest` 184 s,
+  `provider-a` 176 s and `provider-b` 211 s, measured under load.
 
 `scripts/test/host_kernel_tests.sh --without-suite-groups` was run alone on the
 merged tree (2026-12-24, 3,449 s up to its stop). It found two host models
