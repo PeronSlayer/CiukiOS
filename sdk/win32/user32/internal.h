@@ -352,7 +352,9 @@ struct u32_thread {
   HWND dormant_capture;
   /* fx-hostred2c: the window this thread asked the window manager to
    * activate while that request waits, and the deactivation held for that
-   * activation with its event's words (input.c u32_activate_thread). */
+   * activation with its event's words (input.c u32_activate_thread); round
+   * 2: also one the window manager started inside this thread, held until
+   * the end of the pump that read it (u32_activate_drained). */
   HWND transfer_target, transfer_leaving;
   BOOL transfer_active;
   DWORD transfer_tid;
@@ -908,6 +910,7 @@ void u32_app_inactive(HWND);
 void u32_activate(struct u32_window *, BOOL, BOOL);
 void u32_activate_background(struct u32_window *); /* fx-xprocwin round 3: SetActiveWindow without the foreground */
 void u32_activate_thread(struct u32_window *, BOOL, BOOL, DWORD);
+void u32_activate_drained(struct u32_thread *); /* fx-hostred2c round 2: the end of a pump's drain */
 POINT u32_origin(struct u32_window *);
 void u32_frame(DWORD, DWORD, int *, int *);
 UINT u32_style(struct u32_window *);

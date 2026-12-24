@@ -1232,7 +1232,22 @@ static HWND activate_next;
  * came: another deactivation, an activation that does not take place (a
  * hidden window, a WH_CBT refusal), the end of the request. Key events the
  * window manager routes between the two (held modifiers for the new window)
- * do not end it: the activation moves in one step, as SetActiveWindow does. */
+ * do not end it: the activation moves in one step, as SetActiveWindow does.
+ * Round 2 (review rv-hostred2c, finding 2): the same holds for a change the
+ * window manager starts itself (a click, Alt+Tab) between two top-level
+ * windows of this thread. Wine routes a foreground change inside one thread
+ * through set_active_window(hwnd) (10.0 dlls/win32u/input.c
+ * set_foreground_window, lines 2145-2146), whose WM_NCACTIVATE/WM_ACTIVATE
+ * to the previous window name the new one (lines 1933-1938); only a change
+ * to another thread passes 0 (lines 2136-2140, WM_WINE_SETACTIVEWINDOW in
+ * message.c lines 2100-2106). The window manager's deactivation names the
+ * new window's thread in its third word (the 12-byte form, desk_focus), so
+ * one that names this thread is held without a request too. That hold lasts
+ * one read of the channel at most: the end of the pump that read it settles
+ * it (u32_activate_drained), so a pair split across two reads still comes
+ * as it did, with lParam 0, and no deactivation is lost or delayed. The
+ * 8-byte form and a zero thread id (the H1 adapter, a system-modal overlay
+ * of another program) are delivered at once, as before. */
 static void transfer_settle(struct u32_thread *t) {
   HWND leaving = t ? t->transfer_leaving : 0;
   if (!leaving)
@@ -1252,17 +1267,39 @@ static HWND transfer_begin(struct u32_thread *t, HWND target) {
   t->transfer_target = target;
   return outer;
 }
+/* Round 2 (finding 3): the held deactivation runs window procedures, which
+ * may set the last error; the caller reads the request's own (5: refused by
+ * the foreground lock) after this returns. */
 static void transfer_end(struct u32_thread *t, HWND outer) {
   if (!t)
     return;
+  DWORD error = GetLastError();
   transfer_settle(t);
+  SetLastError(error);
   t->transfer_target = outer;
+}
+/* Round 2: the end of a pump, after u32_drain_channel read the channel. A
+ * hold no request of the thread waits for ends here. */
+void u32_activate_drained(struct u32_thread *t) {
+  if (t && !t->transfer_target)
+    transfer_settle(t);
+}
+/* Whether W's deactivation (focused 0, ACTIVE and OTHER_TID its words) is
+ * held for the activation that follows it: W is this thread's active
+ * top-level window, the activation stays in this application thread and
+ * nothing is held yet. During the thread's request the new window is the
+ * request's target; without one the event must name this thread. */
+static BOOL transfer_holds(struct u32_thread *t, const struct u32_window *w, BOOL active, DWORD other_tid) {
+  if (t->transfer_leaving || !active || w->tid != t->id || w->parent || t->input->active != w->handle)
+    return 0;
+  if (t->transfer_target)
+    return (!other_tid || other_tid == t->id) && w->handle != t->transfer_target && u32_window(t->transfer_target);
+  return other_tid && other_tid == t->id;
 }
 void u32_activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWORD other_tid) {
   struct u32_thread *t = u32_existing_thread(u32_tid());
-  if (t && t->transfer_target && !focused) {
-    if (!t->transfer_leaving && active && (!other_tid || other_tid == t->id) && w->tid == t->id && !w->parent &&
-        w->handle != t->transfer_target && t->input->active == w->handle && u32_window(t->transfer_target)) {
+  if (t && !focused) {
+    if (transfer_holds(t, w, active, other_tid)) {
       t->transfer_leaving = w->handle;
       t->transfer_active = active;
       t->transfer_tid = other_tid;

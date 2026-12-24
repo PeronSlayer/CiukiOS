@@ -31,6 +31,9 @@ class HlfinishTests(unittest.TestCase):
             self.assertIn('pressed=1 refused=0', line)
         self.assertIn('TRACE fx-hlfinish Alt+Enter on the finish page: keydowns=0 sys_return=1 pressed=0', output)
         self.assertIn('PASS fx-hlfinish Enter presses Fine on a hidden-then-shown modeless page', output)
+        # fx-hostred2c: the WinHelp popup cases share this fake window manager and run in the same selection.
+        self.assertIn('PASS fx-hostred2c an activation the thread requests while another of its windows is active', output)
+        self.assertIn('PASS fx-hostred2c round 2 an activation the window manager starts inside the thread', output)
 
 
 if __name__ == '__main__':

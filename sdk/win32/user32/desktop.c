@@ -1481,6 +1481,9 @@ static void pump(BOOL session) {
   struct u32_thread *t = u32_thread();
   deferred_drain(t);
   lease_input_drain(u32_drain_channel(t));
+  /* fx-hostred2c round 2: a deactivation held for the activation that
+   * follows it in the same read waits no longer (input.c). */
+  u32_activate_drained(t);
   /* q3exec2: every window of the program is gone with the connection and
    * no new one can be shown; record it once on the serial log. */
   static BOOL lost;
