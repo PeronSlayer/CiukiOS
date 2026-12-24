@@ -5,10 +5,12 @@ preflight. A fault after PE startup is a failure. Parser unit vectors are
 explicitly labelled as such and are never installer runtime evidence.
 """
 # SPDX-License-Identifier: MIT
+import atexit
 import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -212,8 +214,15 @@ def h1_program(fixtures, test=None):
     if not upper.local_build_matches():
         unavailable('reused PEs do not match the qualified f5-20D record; make CAP= upper')
     fixtures = Path(fixtures)
-    directory = OUT / 'h1'; directory.mkdir(parents=True, exist_ok=True)
     if _H1_PROGRAM is None:
+        # A private folder per process, removed at exit: many sweep units build the adapter at
+        # the same time (installers-root, the census groups, msi and the title drivers), and the
+        # shared build/host/win32/installers/h1 was relinked under programs that other units were
+        # running (rv-rcfix4, 2026-12-24). The program reads its ntdll from this folder at run
+        # time, so it stays until the process ends.
+        OUT.mkdir(parents=True, exist_ok=True)
+        directory = Path(tempfile.mkdtemp(prefix='h1-', dir=OUT))
+        atexit.register(shutil.rmtree, directory, True)
         reused = [n for n, r in upper.RECORD['dlls'].items() if r['qualified']]
         core = HERE.parents[3] / 'sdk/win32'
         # fx-inst-dxredist: LZX cabinet folders (services/cab_lzx.c over the pinned libmspack lzxd.c).

@@ -10,6 +10,8 @@ SHA-256 (apps/desktop/tango-store.json, convert_portrait.ARRAY_SHA256) differs.
 import functools
 import hashlib
 import importlib.util
+import os
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -34,9 +36,12 @@ def _fresh(path, expected, produce):
     if hashlib.sha256(data).hexdigest() != expected:
         raise ValueError(f"{path.name}: produced bytes differ from the pinned SHA-256")
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_suffix(".tmp")
-    temp.write_bytes(data)
-    temp.replace(path)
+    # A unique temporary name: several processes may refresh the same file at once.
+    handle, name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+    with os.fdopen(handle, "wb") as stream:
+        stream.write(data)
+    os.chmod(name, 0o644)
+    Path(name).replace(path)
     return path
 
 
@@ -58,7 +63,7 @@ def defines():
 @functools.cache
 def _defines():
     # Once per process: harnesses call defines() for every translation unit, and startup()
-    # rebuilds the startup atlas in Python each time (2026-12-24: about 3 s a call, 490 of
+    # rebuilds the startup atlas in Python each time (2026-12-24: 3.75 s a call, about 490 of
     # the 600 s class setup of security.test_control_panel_accounts). The paths and the
     # pinned files they name do not change within a process.
     return (f'-DDU_ICON_STORE_PATH="{store()}"', f'-DDU_ICON_PORTRAIT_PATH="{portrait()}"',

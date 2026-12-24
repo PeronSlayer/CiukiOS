@@ -87,7 +87,7 @@
   },
   {
    "name": "installers-root",
-   "reason": "these units share three fixed folders of build/host/win32/installers. (1) fixtures/: test_flow_fixtures (cls.fixtures = OUT / \"fixtures\", OUT = build/host/win32/installers), test_shellreboot (flow.OUT), test_titles (test_flow_fixtures.OUT), test_quake3 (test_quake3.py:79 and :273) and wine.test_filedlg (test_filedlg.py:71) build installer fixtures there through fixture.build / installer_fixture.build. (2) h1/: test_flow_fixtures.h1_program() (test_flow_fixtures.py:199-236) always writes the H1 sources, core/ and the adapter binary there, whatever fixtures folder it is given; test_flow_fixtures, test_shellreboot, test_quake3, test_titles, wine.test_filedlg (test_filedlg.py:74), test_is5boot (test_is5boot.py:258) and win32.test_stockapps (test_stockapps.py:361) call it. (3) services/: host_services.build_bridge() relinks installer-services.so in place for test_flow_fixtures, test_quake3, test_shellreboot, test_titles and test_host_services (its OUT). test_installers writes shell-test, the shell PE, layout.c and one folder per identity directly in build/host/win32/installers. Overlapping builds give \"NSIS fixture is not reproducible\", a link error, a truncated header or an invalid ELF at dlopen (rv-rcfix2 L1 and rv-rcfix3 finding 1, 2026-12-24).",
+   "reason": "these units share two fixed folders of build/host/win32/installers. (1) fixtures/: test_flow_fixtures (cls.fixtures = OUT / \"fixtures\", OUT = build/host/win32/installers), test_shellreboot (flow.OUT), test_titles (test_flow_fixtures.OUT), test_quake3 (test_quake3.py:79 and :273) and wine.test_filedlg (test_filedlg.py:71) build installer fixtures there through fixture.build / installer_fixture.build. (2) services/: host_services.build_bridge() relinks installer-services.so in place for test_flow_fixtures, test_quake3, test_shellreboot, test_titles and test_host_services (its OUT). test_installers writes shell-test, the shell PE, layout.c and one folder per identity directly in build/host/win32/installers. Overlapping builds give \"NSIS fixture is not reproducible\", a link error or an invalid ELF at dlopen (rv-rcfix2 L1, rv-rcfix3 finding 1, 2026-12-24). The H1 adapter of test_flow_fixtures.h1_program() is built in a private folder per process (rv-rcfix4), so its many callers (census, msi, the title drivers, test_is5boot, test_stockapps) need no chain.",
    "units": [
     "module:win32.installers.test_flow_fixtures",
     "module:win32.installers.test_installers",
@@ -95,9 +95,7 @@
     "module:win32.installers.test_shellreboot",
     "module:win32.installers.test_titles",
     "module:win32.wine.test_filedlg",
-    "module:win32.installers.test_host_services",
-    "module:win32.installers.test_is5boot",
-    "module:win32.test_stockapps"
+    "module:win32.installers.test_host_services"
    ]
   },
   {
@@ -319,8 +317,8 @@
   "module:desktop.test_low_resources": 272,
   "module:desktop.test_v3": 435,
   "module:l10n.test_apps": 422,
-  "module:l10n.test_fit": 734,
-  "module:security.test_control_panel_accounts": 738,
+  "module:l10n.test_fit": 374,
+  "module:security.test_control_panel_accounts": 100,
   "module:security.test_dos_identity": 363,
   "module:security.test_policy_coverage": 324,
   "module:security.test_resize_owner": 251,

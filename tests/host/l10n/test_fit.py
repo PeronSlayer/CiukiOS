@@ -90,7 +90,8 @@ class FitTests(unittest.TestCase):
             # The lanes build in their own temporary folders and the sweep already runs them
             # as parallel units; run them at the same time here too (2026-12-24: 618 s in
             # series alone, 858 s under the sweep, near its 900 s bound).
-            with ThreadPoolExecutor(max_workers=len(LANES)) as pool:
+            # With CIUKI_L10N_SHOTS the lanes share one keep folder and harness names: in series.
+            with ThreadPoolExecutor(max_workers=1 if shots else len(LANES)) as pool:
                 results = list(pool.map(lane, LANES))
             if shots:
                 for name, result, log in results:

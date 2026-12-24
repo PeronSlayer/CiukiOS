@@ -776,14 +776,22 @@ by units that were not chained:
   images, objects and binary). `test_fullscreen_startup` and the
   `win32.dialogs.test_dialogs` groups call it besides the kernel-loader
   groups. These units now form the `win32-kernel-loader` chain.
-- build/host/win32/installers has three shared subfolders. fixtures/ is
+- build/host/win32/installers has two shared subfolders. fixtures/ is
   written by `test_quake3`, `test_shellreboot`, `test_titles` and
-  `wine.test_filedlg`, as by `test_flow_fixtures`. h1/ is always written by
-  `test_flow_fixtures.h1_program()`, whatever fixtures folder it is given;
-  `test_is5boot` and `win32.test_stockapps` call it too. services/ is relinked
-  in place by `host_services.build_bridge()`, also for `test_host_services`.
-  All of these units, with `test_installers`, are now in the
-  `installers-root` chain.
+  `wine.test_filedlg`, as by `test_flow_fixtures`. services/ is relinked in
+  place by `host_services.build_bridge()`, also for `test_host_services`.
+  These units, with `test_installers`, are now in the `installers-root`
+  chain.
+- `test_flow_fixtures.h1_program()` built the H1 installer adapter in the
+  fixed h1/ subfolder, whatever fixtures folder it was given. It has about
+  twenty callers in several chains or none: the census groups, msi, the
+  title drivers, `test_is5boot`, `test_stockapps` and others. Each process
+  now builds it in its own `h1-*` folder (`tempfile.mkdtemp`), which is
+  removed when the process exits. The adapter reads its ntdll from that
+  folder at run time. The build was already done once per process, so this
+  costs no extra time.
+- `icon_assets._fresh()` wrote its refreshed file through the fixed name
+  `<file>.tmp`. It now uses a unique temporary name (`tempfile.mkstemp`).
 - `build_nsis.build()` and `build_nsis3.build()` (scripts/) now hold an
   exclusive `flock` on `<out>/.build.lock`. Before, several units could
   rebuild a cold or invalid build/tools/nsis or nsis3 at once and delete each
