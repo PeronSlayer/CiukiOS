@@ -730,6 +730,33 @@ there against about 114 s alone, and `hlmenu6-user-a` took 825 s. Both were
 split to at most two tests; "(split)" marks the old group measure divided per
 test until the next measured run.
 
+The same sweep timed out `tests.host.win32.installers.test_census_media` at
+900 s. The module runs 52 real installers unmodified on the H1 host (34 census
+families of `CensusStageTests`, 15 install-and-uninstall runs of
+`EngineCompletionTests`, three `SystemSurfaceTests`): 3,092 s alone in
+docs/validation/fx-winerecord.md, and alone on 2026-12-24 its first 32 census
+families took about 26 minutes. It now runs as twelve groups: `census-stage-1`
+to `-5` (six or seven families each, balanced by each family's census seconds;
+`test_is6_mdk2`, the longest at 600 s, in the group of six), `census-engine-1`
+to `-6` (three runs each, `test_vendor_installers_complete`, which installs two
+products, alone, the two WinZip self-extractors together) and `census-surface`
+(the class). Their measures are the module's divided per test (about 50 s per
+census family and 93 s per engine run) until the next measured run. The groups
+replace the module in the `win32-census` chain of tests/host/host_sweep.json,
+since they share build/host/win32/census.
+
+The same sweep aborted two cases of `test_hlmenu6_r12` (CreateWindowExA and
+UnregisterClassA failing with error 1016, ERROR_REGISTRY_IO_FAILED) that pass
+alone and eight times in parallel under load. `test_fullscreen_startup` ran
+beside it and, after each USER fixture run, removed every `state-*` directory
+that had appeared in build/host/win32/user32 during the run, including the live
+server state of the other unit. The USER fixture (`run()` in
+tests/host/win32/user32/user32_test.c) now takes its state root from
+`CIUKI_USER32_STATE_ROOT` when set (`shell_clients()` accepts an absolute
+directory), and `test_fullscreen_startup` gives each run a private root under
+its own output folder and removes only that. No other host test removes
+directories it did not create there.
+
 fx-hostred2 (2026-12-23) added `tests.host.win32.test_kernel_loader` (25 tests):
 measured in two batches at idle priority it took 1031 s, over the bound, because
 ten tests each build the builtin DLL store (about 80 s per build). Its groups were

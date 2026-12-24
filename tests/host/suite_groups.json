@@ -951,6 +951,98 @@
     "executor-rollback-3": 303,
     "executor-rollback-4": 303
    }
+  },
+  "tests.host.win32.installers.test_census_media": {
+   "groups": {
+    "census-stage-1": [
+     "CensusStageTests.test_is6_mdk2",
+     "CensusStageTests.test_is_ar505",
+     "CensusStageTests.test_dx9c",
+     "CensusStageTests.test_nsis_2",
+     "CensusStageTests.test_is3_16",
+     "CensusStageTests.test_gentee"
+    ],
+    "census-stage-2": [
+     "CensusStageTests.test_wise_32",
+     "CensusStageTests.test_msi_python24",
+     "CensusStageTests.test_ghost_studio",
+     "CensusStageTests.test_vb6_runtime",
+     "CensusStageTests.test_isx2",
+     "CensusStageTests.test_inno_4",
+     "CensusStageTests.test_blizzard_diablo"
+    ],
+    "census-stage-3": [
+     "CensusStageTests.test_wise_uplink",
+     "CensusStageTests.test_vise_q3",
+     "CensusStageTests.test_is_ar40",
+     "CensusStageTests.test_dx81",
+     "CensusStageTests.test_msi_20",
+     "CensusStageTests.test_inno_5",
+     "CensusStageTests.test_blizzard_sc"
+    ],
+    "census-stage-4": [
+     "CensusStageTests.test_winzipse_ut",
+     "CensusStageTests.test_setupfactory_6",
+     "CensusStageTests.test_is5_pe",
+     "CensusStageTests.test_vendor_ta",
+     "CensusStageTests.test_nsis_3",
+     "CensusStageTests.test_is_ar30_32",
+     "CensusStageTests.test_inno_3"
+    ],
+    "census-stage-5": [
+     "CensusStageTests.test_winzipse_rct",
+     "CensusStageTests.test_setupfactory_5",
+     "CensusStageTests.test_iexpress_aoe",
+     "CensusStageTests.test_vendor_jazz2",
+     "CensusStageTests.test_nsis_20",
+     "CensusStageTests.test_is5_ne_worms",
+     "CensusStageTests.test_inno_2"
+    ],
+    "census-engine-1": [
+     "EngineCompletionTests.test_blizzard_diablo_installs_and_uninstalls_from_its_start_menu_link",
+     "EngineCompletionTests.test_blizzard_starcraft_shareware_installs_and_uninstalls",
+     "EngineCompletionTests.test_gentee_installs_and_uninstalls_as_registered"
+    ],
+    "census-engine-2": [
+     "EngineCompletionTests.test_ghost_installer_installs",
+     "EngineCompletionTests.test_iexpress_vb6_runtime_package_exits_zero",
+     "EngineCompletionTests.test_iexpress_windows_installer_20_redistributable_completes"
+    ],
+    "census-engine-3": [
+     "EngineCompletionTests.test_inno_setup_4_installs_creates_shortcuts_and_uninstalls",
+     "EngineCompletionTests.test_inno_setup_5_installs_creates_shortcuts_and_uninstalls",
+     "EngineCompletionTests.test_nsis_2_installs_through_its_wizard_and_uninstalls"
+    ],
+    "census-engine-4": [
+     "EngineCompletionTests.test_setup_factory_5_installs_and_uninstalls",
+     "EngineCompletionTests.test_vise_installs_and_uninstalls",
+     "EngineCompletionTests.test_wise_32_installs_and_uninstalls"
+    ],
+    "census-engine-5": [
+     "EngineCompletionTests.test_vendor_installers_complete"
+    ],
+    "census-engine-6": [
+     "EngineCompletionTests.test_winzip_se_rollercoaster_setup_installs_and_uninstalls",
+     "EngineCompletionTests.test_winzip_se_unreal_setup_installs_and_uninstalls"
+    ],
+    "census-surface": [
+     "SystemSurfaceTests"
+    ]
+   },
+   "measured_seconds": {
+    "census-stage-1": 300,
+    "census-stage-2": 350,
+    "census-stage-3": 350,
+    "census-stage-4": 350,
+    "census-stage-5": 350,
+    "census-engine-1": 279,
+    "census-engine-2": 279,
+    "census-engine-3": 279,
+    "census-engine-4": 279,
+    "census-engine-5": 186,
+    "census-engine-6": 186,
+    "census-surface": 150
+   }
   }
  }
 }

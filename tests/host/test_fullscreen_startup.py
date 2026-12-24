@@ -52,17 +52,18 @@ assert p.returncode==0 and 'idle_frames=0 show_frames=1 bound=1' in p.stdout
 print('PASS fx-fslife startup workload: named+ordinal binding, 8 MiB file-backed I/O, bounded desktop composition',flush=True)
 ''')
     def run_user(self,slow=False):
-        state=ROOT/'build/host/win32/user32'
-        before=set(state.glob('state-*'))
-        env=dict(os.environ,CIUKI_FSLIFE_STARTUP_WORKER=str(self.worker))
+        # A private state root (user32_test.c run()): the cleanup below must not see the state-* directories
+        # of the USER fixtures other sweep units run at the same time in build/host/win32/user32.
+        state=self.out/'user32-state';state.mkdir(parents=True,exist_ok=True)
+        env=dict(os.environ,CIUKI_FSLIFE_STARTUP_WORKER=str(self.worker),CIUKI_USER32_STATE_ROOT=str(state))
         env['ASAN_OPTIONS']=os.environ.get('ASAN_OPTIONS','')+':detect_stack_use_after_return=0'
         if slow:env['CIUKI_FSLIFE_SLOW_STARTUP']='1'
         try:
             result=subprocess.run([self.user],capture_output=True,text=True,env=env,timeout=60)
         finally:
             # The expected failed-budget process exits before its normal
-            # server teardown. Remove only this invocation's new fixtures.
-            for path in set(state.glob('state-*'))-before:shutil.rmtree(path)
+            # server teardown. Remove this invocation's fixtures (its own root).
+            for path in state.glob('state-*'):shutil.rmtree(path)
         (self.out/('slow.log' if slow else 'normal.log')).write_text(result.stdout+result.stderr)
         return result
     def test_bounded_console_startup_and_injected_regression(self):

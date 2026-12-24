@@ -107,7 +107,9 @@ static void power_drain(unsigned expected)
 static void shell_clients(const char *directory)
 {
     char cwd[1024],path[2048],programs[2048],exe[2200];CHECK(getcwd(cwd,sizeof(cwd)));
-    snprintf(path,sizeof(path),"%s/%s",cwd,directory);snprintf(programs,sizeof(programs),"%s/Programs",path);CHECK(!mkdir(programs,0700));
+    /* directory is relative to the working directory, or absolute (CIUKI_USER32_STATE_ROOT). */
+    if(directory[0]=='/')snprintf(path,sizeof(path),"%s",directory);else snprintf(path,sizeof(path),"%s/%s",cwd,directory);
+    snprintf(programs,sizeof(programs),"%s/Programs",path);CHECK(!mkdir(programs,0700));
     snprintf(exe,sizeof(exe),"%s/tool.exe",path);FILE *f=fopen(exe,"wb");CHECK(f&&fputs("MZ",f)>=0&&!fclose(f));
     struct ws_fs fs;ws_posix_fs(&fs);struct ws_config config={programs,path};
     struct ws_shell *svc=ws_create(&fs,&config,&server);CHECK(svc);server.shell=svc;server.shell_call=ws_call;server.shell_exit=ws_exit;
