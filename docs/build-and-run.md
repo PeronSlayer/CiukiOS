@@ -90,7 +90,7 @@ of `unittest discover -s tests/host` (the long ones as the groups of
 `CIUKI_HOST_JOBS` at a time (default `min(12, nproc - 2)`), each bounded by
 `CIUKI_HOST_TIMEOUT` seconds (default 900). It prints one line per unit and a
 summary, keeps each unit's output under `build/host/sweep/<UTC stamp>/` (the
-three newest runs; the units' `TMPDIR` is `tmp/` there, removed at the end),
+three newest runs; the units' `TMPDIR` is `build/host/sweep/t`, removed at the end),
 and exits 0 only when every unit passed. The script unit runs
 `host_kernel_tests.sh --without-suite-groups`, which skips the invocations that
 only repeat a sweep unit (its `sweep_unit` lines); run alone, without the flag,

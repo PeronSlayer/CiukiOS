@@ -912,8 +912,10 @@ script. The lead measures the deduplicated script in the final integrated sweep
 and sets the bound from that measurement.
 
 The environment passes through unchanged except `TMPDIR`: every unit gets
-`TMPDIR=build/host/sweep/<stamp>/tmp`, created by the sweep at the start and
-removed at the end, so that 8 to 12 units at once do not fill the `/tmp`
+`TMPDIR=build/host/sweep/t`, emptied and created by the sweep at the start and
+removed at the end (a short fixed name: two tests bind `AF_UNIX` sockets under
+it, whose paths are limited to 107 bytes, so a per-run name broke them in the
+`~/Desktop/CiukiDEV` worktrees; one sweep per tree), so that 8 to 12 units at once do not fill the `/tmp`
 tmpfs, whose pages count against the memory scope (the script itself already
 exported `TMPDIR=build/host`). stdin is `/dev/null`.
 

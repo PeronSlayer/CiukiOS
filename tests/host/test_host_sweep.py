@@ -550,7 +550,7 @@ REVIEW_M1 = {
     'test_savage_owner', 'test_savage_shadow', 'test_savage_bciwc', 'test_gallium_r300', 'test_gallium_svga',
     'test_gallium_svga_e2e', 'test_gallium_chrome9_e2e', 'test_edid', 'test_vmwgfx_port', 'test_i915_port',
     'test_via_drm', 'test_i810_drm', 'test_nv2d_render', 'test_gpuhist_window_present', 'test_bootmap2',
-    'test_mesa_radeon_kms_wgl',
+    'test_mesa_radeon_kms_wgl', 'test_bootmap3',
 }
 _NO_TESTCASE = 'custom main() without a TestCase: its unit loads no test (review M1)'
 _ARGPARSE = 'argparse main() before unittest.main(): kept until its defaults are checked'
@@ -558,6 +558,7 @@ _ARGPARSE = 'argparse main() before unittest.main(): kept until its defaults are
 # reason it is not a sweep_unit line (a pure duplicate of its unit).
 KEPT = {
     'test_bootmap2': _NO_TESTCASE + ' (sys.argv[1:] dispatch: --core, --measure)',
+    'test_bootmap3': _NO_TESTCASE + ' (argparse __main__: reservations() and --core)',
     'test_serial_peripheral': _ARGPARSE + ' (--sanitizer)',
     'test_vesa_ddx': _ARGPARSE + ' (--sanitizer)',
     'desktop.test_game_properties': _ARGPARSE + ' (--sanitizer)',

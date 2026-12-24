@@ -937,6 +937,7 @@ class Sweep:
     def setup_tmp(self):
         if self.tmp_dir is None:
             return
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)   # left by an interrupted earlier sweep
         self.tmp_dir.mkdir(parents=True, exist_ok=True)
         self.env = dict(os.environ, TMPDIR=str(self.tmp_dir))
 
@@ -1083,10 +1084,13 @@ def main(argv):
         log_dir = SWEEP_DIR / f'{stamp}-{suffix}'
     log_dir.mkdir(parents=True)
     pruned = prune_runs()
-    sweep = Sweep(units, jobs, timeout, log_dir, reaper=become_subreaper(), tmp_dir=log_dir / 'tmp')
+    # A short fixed folder (one sweep per tree): tests bind AF_UNIX sockets under TMPDIR (test_release_signing,
+    # test_release_detector_round9), whose paths are limited to 107 bytes (review rv-hostpar-r2).
+    tmp_dir = SWEEP_DIR / 't'
+    sweep = Sweep(units, jobs, timeout, log_dir, reaper=become_subreaper(), tmp_dir=tmp_dir)
     sweep.timings = TIMINGS
     print(f'host sweep: {len(units)} units, {jobs} workers, timeout {timeout}s; '
-          f'logs in {log_dir}; temporary files in {log_dir / "tmp"}' +
+          f'logs in {log_dir}; temporary files in {tmp_dir}' +
           (f'; removed {len(pruned)} older run(s), keeping {KEEP_RUNS}' if pruned else ''), flush=True)
     return execute(sweep)
 
@@ -1111,6 +1115,8 @@ def execute(sweep):
     try:
         try:
             sweep.run()
+            save_timings(sweep)              # inside the try: a signal here still gets the interrupt summary
+            return summarize(sweep, time.monotonic() - started, out=sweep.out)
         except KeyboardInterrupt:
             interrupted.append(0)             # also a Ctrl-C delivered as KeyboardInterrupt directly
             sweep.stop()
@@ -1120,8 +1126,6 @@ def execute(sweep):
             save_timings(sweep)
             summarize(sweep, time.monotonic() - started, out=sweep.out)
             return 130
-        save_timings(sweep)
-        return summarize(sweep, time.monotonic() - started, out=sweep.out)
     finally:
         if not sweep.remove_tmp():
             sweep.emit(f'host sweep: could not remove {sweep.tmp_dir}')

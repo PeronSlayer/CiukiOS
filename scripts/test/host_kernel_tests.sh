@@ -293,6 +293,10 @@ if [[ ${1:-} == --dosvm-irq5fix ]]; then
 fi
 if [[ ${1:-} != --dosvm ]]; then
 host_run_group bootmap2 python3 -B "$root/tests/host/test_bootmap2.py"
+# review rv-hostpar-r2: checks that ran only in the --bootmap2/--bootmap3 modes
+# (bootmap2 --core; bootmap3's boot-reservation builds, reservations()).
+host_run_group bootmap2-core python3 -B "$root/tests/host/test_bootmap2.py" --core
+host_run_group bootmap3 python3 -B "$root/tests/host/test_bootmap3.py"
 host_run_group native-layout group_native_layout
 sweep_unit python3 -B "$root/tests/host/test_play_observer.py"
 sweep_unit python3 -B "$root/tests/host/test_kheap_limits.py"
