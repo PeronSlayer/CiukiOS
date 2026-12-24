@@ -28,6 +28,12 @@ static int glfast_process_exit(void *opaque) { (void)opaque; return glfast_exit_
  * also builds against the bridge of an earlier revision (--before). */
 static void glfast_exchange(const struct ciuki_w32_render3d_args *a) { (void)a; }
 static void glfast_case(const char *name,HGLRC rc) { (void)name;(void)rc; }
+/* The module hooks mesa_wgl_d3dtests.inc falls back to (fx-d3dtests,
+ * 0ae72e49e). The benchmarks offer no board module: no load succeeds, as
+ * when opengl32's weak gl_test_module_* hooks were left undefined here. */
+static void *glfast_module_load(const char *name) { (void)name; return 0; }
+static void *glfast_module_symbol(void *m,const char *name) { (void)m;(void)name; return 0; }
+static void glfast_module_free(void *m) { (void)m; }
 #else
 #include "sdk/win32/opengl32/fast.h"
 #include <time.h>

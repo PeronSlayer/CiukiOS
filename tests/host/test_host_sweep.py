@@ -476,13 +476,27 @@ class RealTreeTests(unittest.TestCase):
         text = (ROOT / 'scripts/test/host_kernel_tests.sh').read_text()
         self.assertIn('if ((!suite_groups_external)); then\n    kernel_loader_groups=', text)
         self.assertIn('    if ((!suite_groups_external)); then\n        local executor_groups group\n', text)
+        # fx-hostred2b: test_render3d's parts are its groups; the script runs them only on its own.
+        self.assertIn('if ((!suite_groups_external)); then\n    for part in $(python3 -B "$root/tests/host/'
+                      'test_render3d.py" --list-parts', text)
+        # rv-hostred2b: the radeon_kms_wgl native tier is the module's own unit under the sweep.
+        self.assertIn('if ((!suite_groups_external)); then\n    nice -n 19 python3 -B "$root/tests/host/'
+                      'test_mesa_radeon_kms_wgl.py"\nfi\n', text)
         groups = json.loads((ROOT / 'tests/host/suite_groups.json').read_text())['suites']
+        # fx-hostred2b: a group waits for the script only through an ordinary chain that also holds the
+        # script (win32.d3d9.test_d3dsav's groups through gallium-core), never as a module the script runs.
+        with_script = {c['name'] for c in hs.load_config()['chains']
+                       if c.get('hub') is None and 'script:host_kernel_tests.sh' in c.get('units', [])}
         for module, spec in groups.items():
             chain = {'groups:' + module}
             members = [u for u in units.values() if u.name.startswith(f'group:{module}/')]
             self.assertEqual(len(members), len(spec['groups']))
             self.assertTrue(all(chain <= u.chains for u in members))
-            self.assertNotIn('host-kernel-script', set().union(*(u.chains | u.shared for u in members)))
+            for unit in members:
+                with self.subTest(unit=unit.name):
+                    self.assertNotIn('host-kernel-script', unit.chains)
+                    if not unit.chains & with_script:
+                        self.assertNotIn('host-kernel-script', unit.shared)
 
     def test_sweep_unit_runs_the_command_only_without_the_flag(self):
         text = (ROOT / 'scripts/test/host_kernel_tests.sh').read_text()
@@ -511,13 +525,17 @@ class RealTreeTests(unittest.TestCase):
         members = {n for n, u in units.items() if 'host-kernel-script' in u.shared}
         # what the script still runs: custom mains and mode arguments, a module a later line needs,
         # modules of nested scripts; test_optical (explicit); the closure over ordinary chains
-        for name in ('module:test_chrome9_port', 'module:test_edid', 'module:test_render3d',
+        for name in ('module:test_chrome9_port', 'module:test_edid', 'module:test_bootmap3',
                      'module:win32.test_heap_observation', 'module:test_native_layout_contract',
                      'module:test_optical', 'module:test_native_layout_image', 'module:test_gallium_i915_e2e'):
             self.assertIn(name, members)
-        # the duplicates the script leaves to the sweep (sweep_unit lines) no longer wait for it
-        for name in ('module:test_hardware_check', 'module:desktop.test_animation_trace', 'module:test_hlmenu5',
+        # the duplicates the script leaves to the sweep (sweep_unit lines) no longer wait for it; nor do
+        # the groups of a module the script runs only without --without-suite-groups (fx-hostred2b:
+        # test_render3d's parts, test_hlmenu5 in the presenter line)
+        for name in ('module:test_hardware_check', 'module:desktop.test_animation_trace',
+                     'group:tests.host.test_hlmenu5/hlmenu5-desktop', 'group:tests.host.test_render3d/render3d-part-1',
                      'module:test_display_modes', 'module:test_mesa_wgl'):
+            self.assertIn(name, units)
             self.assertNotIn(name, members)
         for chain, name in (('host-kernel-script-paths', 'module:test_netlog_recv'),
                             ('host-kernel-script-paths', 'module:security.test_dos_identity'),
@@ -575,11 +593,13 @@ KEPT = {
     'test_savage_shadow': _NO_TESTCASE,
     'test_savage_bciwc': _NO_TESTCASE,
     'test_savage_owner': _NO_TESTCASE,
-    'test_render3d': 'mode arguments --check-parts, --list-parts, --part N (its partitioning belongs to fx-hostred2b)',
+    'test_render3d': 'mode argument --check-parts; its --list-parts/--part N loop runs only without '
+                     '--without-suite-groups (fx-hostred2b: the sweep runs the parts as its suite groups)',
     'test_via_drm': _NO_TESTCASE + ' (--platform-only/--ubsan dispatch)',
     'test_i810_drm': _NO_TESTCASE + ' (--kernel-only/--ubsan dispatch)',
-    'test_mesa_radeon_kms_wgl': 'argparse parse_args() at import: under discovery its unit is a failed import '
-                                '(review M1); mode argument --i386',
+    'test_mesa_radeon_kms_wgl': 'fx-hostred2b: main(argv) and one TestCase (its unit runs the native tier); the '
+                                'script runs main() only without --without-suite-groups (rv-hostred2b) and '
+                                'mode argument --i386 (review M1)',
     'test_radeon_kms': 'mode argument --skip-h1 (its no-argument run is a sweep_unit line)',
     'test_mesa_tdfx': 'mode argument --sli (its no-argument run is a sweep_unit line)',
     'test_mesa_tdfx_wgl': 'mode argument --sli (its no-argument run is a sweep_unit line)',
@@ -749,7 +769,9 @@ class KernelScriptDedupTests(unittest.TestCase):
                     path = _PATH_LINE.match(rest)
                     self.assertIsNotNone(path, statement)
                     module = path['path'].replace('/', '.')
-                    self.assertIn(module, self.modules, statement)
+                    # fx-hostred2b: a grouped module's line repeats its groups, which run every test
+                    # of the module exactly once (suite_groups.py check).
+                    self.assertIn(module, self.modules | self.grouped, statement)
                     named.add(module)
                     tree = ast.parse((ROOT / 'tests/host' / (path['path'] + '.py')).read_text())
                     main = _main_form(tree)

@@ -31,6 +31,10 @@ void klog(const char *fmt, ...)
 }
 uint64_t w32_now(void) { return g_ticks; }
 uint32_t channel_peer_pid(struct process *p,int32_t fd) { (void)p;(void)fd;return 0; }
+/* fx-gtaload (b69b50cd6): w32_latency_record charges the call to the process
+ * CPU window (cpu_window.inc); no CPU window here, as in the sibling latency
+ * fixtures (tests/host/win32/syscall_latency_test.c). */
+void w32_cpu_call(struct proc_thread *t,uint32_t op,uint32_t a) { (void)t;(void)op;(void)a; }
 #pragma weak w32_status_process
 #include "syscall_latency_policy.inc"
 void w32_native_call_begin(const struct trap_frame *,uint64_t *,uint64_t *) __attribute__((weak));

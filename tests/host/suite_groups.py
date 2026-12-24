@@ -20,6 +20,15 @@ universe; each group then holds {"test": ..., "env": {VAR: "a,b,c"}} and the
 subsets must be disjoint and together equal the universe. Each group is an
 independent unittest process; see docs/design/test-architecture.md for the
 resource caps and the groups the final sweep may run side by side.
+
+fx-hostred2b: a module that already divides itself into verified parts
+(tests/host/test_render3d.py: PARTS, check_parts(), run_part(n), whose
+entries shard single tests by call range) names them under "parts"
+({"list": ..., "check": ..., "run": ...}, attributes of the module) and each
+group holds {"part": n} entries. `check` then requires every part in exactly
+one group, the module's own check to report nothing, and the parts to name
+every test of the module; `run` runs the group's parts through the module's
+run function, so the parts stay the one definition of the split.
 """
 import importlib
 import json
@@ -74,11 +83,54 @@ def expand(module, names, known):
     return ids
 
 
+def _parts_module(module, spec):
+    """(module object, its parts, check function, run function) of a module that divides itself into parts."""
+    mod = importlib.import_module(module)
+    names = spec['parts']
+    return mod, getattr(mod, names['list']), getattr(mod, names['check']), getattr(mod, names['run'])
+
+
+def check_parts(module, spec, known):
+    """Problems of a module whose groups are its own parts (see the module docstring)."""
+    problems = []
+    _mod, parts, own_check, _run = _parts_module(module, spec)
+    problems += [f'{module}: {p}' for p in own_check()]
+    seen = {}
+    for group, entries in spec['groups'].items():
+        for entry in entries:
+            if not isinstance(entry, dict) or set(entry) != {'part'}:
+                problems.append(f'{module}: group {group} entry {entry!r} is not {{"part": n}}')
+                continue
+            number = entry['part']
+            if not isinstance(number, int) or not 1 <= number <= len(parts):
+                problems.append(f'{module}: group {group} names part {number!r}, the module has 1..{len(parts)}')
+            elif number in seen:
+                problems.append(f'{module}: part {number} is in groups {seen[number]} and {group}')
+            else:
+                seen[number] = group
+    for number in range(1, len(parts) + 1):
+        if number not in seen:
+            problems.append(f'{module}: part {number} is in no group')
+    # The parts name test methods (entry "name" or "name@shard"); together they must be the module's tests.
+    named = {str(entry).partition('@')[0] for part in parts for entry in part}
+    methods = {test.rpartition('.')[2] for test in known}
+    if len({test.rpartition('.')[0] for test in known}) > 1:
+        problems.append(f'{module}: parts name methods of one TestCase class; the module has several')
+    for name in sorted(methods - named):
+        problems.append(f'{module}: {name} is in no part')
+    for name in sorted(named - methods):
+        problems.append(f'{module}: part entry {name} matches no test')
+    return problems
+
+
 def check(suites=None):
     """Return a list of problems (empty when every module's tests are covered exactly once)."""
     problems = []
     for module, spec in (suites or load()).items():
         known = discovered(module)
+        if 'parts' in spec:
+            problems += check_parts(module, spec, known)
+            continue
         partitions = spec.get('partitions', {})
         seen = {}
         values = {}
@@ -154,8 +206,20 @@ def main(argv):
         print('\n'.join(problems) if problems else 'suite groups cover every test exactly once')
         return 1 if problems else 0
     module, group = argv[1:3]
-    known = discovered(module)
     entries = suites[module]['groups'][group]
+    if 'parts' in suites[module]:
+        problems = check_parts(module, suites[module], discovered(module))
+        if problems:
+            print('\n'.join(problems))
+            return 2
+        _mod, _parts, _check, run_part = _parts_module(module, suites[module])
+        codes = []
+        for entry in entries:
+            started = time.monotonic()
+            codes.append(run_part(entry['part']))
+            print(f'\nTIME {time.monotonic() - started:7.1f}s {module} part {entry["part"]}', flush=True)
+        return 0 if not any(codes) else 1
+    known = discovered(module)
     os.environ.update(group_environment(entries))
     names = expand(module, entries, known)
     result = unittest.TextTestRunner(verbosity=1, resultclass=TimedResult).run(
