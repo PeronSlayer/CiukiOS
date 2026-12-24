@@ -985,6 +985,13 @@ test defects:
   of the missing file, since an `OSError`'s repr does not name it. Inno 4 and
   5 passed 12 of 12 runs, six at a time.
 
+The next sweep (28607ebd9) failed `win32.test_wsh`: its reference-host check
+of the WSH timeout gave each `cscript //T:0` and `//T:1` run 12 s, and under
+the parallel sweep one Wine start alone took 6.6-12.9 s (even `regsvr32 /s`).
+That limit only catches a host that never ends, so it is now 60 s; the checks
+that the run ends with exit 1, the timeout message and at least 0.8 s are
+unchanged. No other test bounds a full host Wine run below 45 s.
+
 ## More suite groups: modules over the unit bound (fx-hostred2b, 2026-12-24)
 
 The parallel host sweep (fx-hostpar, `scripts/test/host_sweep.py`) gives every

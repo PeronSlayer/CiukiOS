@@ -299,10 +299,13 @@ class WSHTests(unittest.TestCase):
                     self.assertIn(f'CIUKI WSH {marker} PASS {answer}',result.stdout)
                     self.assertNotIn('CiukiOS Windows Script Host',result.stdout)
                     script=script.with_name('wsh_timeout.'+ext)
+                    # The limit only catches a host that never ends (the script loops for ever):
+                    # under the parallel host sweep one Wine start took 6.6-12.9 s before the
+                    # script's own 1 s timeout, so 12 s failed a working host (2026-12-24).
                     for setting,args in (('//T:0',[]),('//T:1',['cli'])):
                         result=run(['wine',cscript,'//nologo',setting,
                                     'Z:'+str(script).replace('/','\\'),*args],
-                                   expected_exit=1,timeout=12)
+                                   expected_exit=1,timeout=60)
                         self.assertIn(f'CIUKI WSH {marker} TIMEOUT ARMED',result.stdout)
                         self.assertIn('script execution time exceeded',result.stderr)
                         self.assertGreaterEqual(ledger[-1]['elapsed'],0.8)
