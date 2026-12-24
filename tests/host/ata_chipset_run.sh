@@ -7,6 +7,8 @@ mkdir -p build/host
 export TMPDIR="$root/build/host" PYTHONDONTWRITEBYTECODE=1
 # fx-ataerr: the libata EH policy units and the Linux v6.12 donor oracle.
 nice -n 19 python3 -B tests/host/ata_eh_sources_test.py
+# fx-piixmwdma: the PIIX/ICH MWDMA path against the Linux v6.12 ata_piix donor.
+nice -n 19 python3 -B tests/host/ata_piix_sources_test.py
 nice -n 19 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -DFS_HOST \
     -I src/kernel/include tests/host/ata_eh_unit_test.c src/kernel/drivers/ata_eh.c -o build/host/ata_eh_unit_test
 nice -n 19 build/host/ata_eh_unit_test

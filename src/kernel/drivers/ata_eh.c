@@ -144,12 +144,15 @@ void ata_eh_cmd_timed_out(struct ata_eh_device *dev, uint8_t command)
 }
 
 static int fls8(unsigned v) { int n = 0; while (v) { n++; v >>= 1; } return n; }
-/* libata-core.c ata_down_xfermask_limit on (pio, udma); MWDMA is never
- * negotiated by these transports. A transport without PIO timing control
- * (pio_fixed) has nothing to lower for ATA_DNXFER_PIO/FORCE_PIO0, one that
- * keeps the firmware's UDMA timing (udma_fixed) nothing for ATA_DNXFER_DMA
- * and 40C: -ENOENT, so no reset is spent on a limit nobody applies.
- * ATA_DNXFER_FORCE_PIO (DMA off) is always available. */
+/* libata-core.c ata_down_xfermask_limit on (pio, mwdma, udma); MWDMA is
+ * negotiated only on PIIX/ICH (fx-piixmwdma). A transport without PIO
+ * timing control (pio_fixed) has nothing to lower for ATA_DNXFER_PIO/
+ * FORCE_PIO0, one that keeps the firmware's UDMA timing (udma_fixed)
+ * nothing for ATA_DNXFER_DMA and 40C: -ENOENT, so no reset is spent on a
+ * limit nobody applies. ATA_DNXFER_FORCE_PIO (DMA off) is always available.
+ * As the donor, ATA_DNXFER_DMA never moves a UDMA unit to MWDMA: it drops
+ * the highest UDMA mode and refuses to empty udma_mask; MWDMA is lowered
+ * only when no UDMA mode is allowed. */
 static bool pio_fixed_limit(const struct ata_eh_xfer *x, unsigned sel)
 {
     return (x->pio_fixed && (sel == ATA_DNXFER_PIO || sel == ATA_DNXFER_FORCE_PIO0)) ||
@@ -157,8 +160,8 @@ static bool pio_fixed_limit(const struct ata_eh_xfer *x, unsigned sel)
 }
 int ata_eh_down_xfermask_limit(struct ata_eh_xfer *x, unsigned sel)
 {
-    unsigned pio = x->pio_mask, udma = x->udma_mask;
-    unsigned orig = pio | udma << 8;
+    unsigned pio = x->pio_mask, mwdma = x->mwdma_mask, udma = x->udma_mask;
+    unsigned orig = pio | mwdma << 8 | udma << 16;
     if (pio_fixed_limit(x, sel)) return -1;
     switch (sel) {
     case ATA_DNXFER_PIO:
@@ -168,6 +171,9 @@ int ata_eh_down_xfermask_limit(struct ata_eh_xfer *x, unsigned sel)
         if (udma) {
             udma &= ~(1u << (fls8(udma) - 1));
             if (!udma) return -1;
+        } else if (mwdma) {
+            mwdma &= ~(1u << (fls8(mwdma) - 1));
+            if (!mwdma) return -1;
         }
         break;
     case ATA_DNXFER_40C:
@@ -177,15 +183,17 @@ int ata_eh_down_xfermask_limit(struct ata_eh_xfer *x, unsigned sel)
         pio &= 1;
         /* fallthrough */
     case ATA_DNXFER_FORCE_PIO:
+        mwdma = 0;
         udma = 0;
         break;
     default:
         return -1;
     }
-    unsigned mask = orig & (pio | udma << 8);
+    unsigned mask = orig & (pio | mwdma << 8 | udma << 16);
     if (!(mask & 0xff) || mask == orig) return -1;
     x->pio_mask = (uint8_t)mask;
-    x->udma_mask = (uint8_t)(mask >> 8);
+    x->mwdma_mask = (uint8_t)(mask >> 8);
+    x->udma_mask = (uint8_t)(mask >> 16);
     return 0;
 }
 
@@ -334,7 +342,7 @@ void ata_eh_sense(uint8_t status, uint8_t error, uint8_t *sk, uint8_t *asc, uint
 /* libata-core.c ata_verify_xfer. */
 void ata_eh_verify_xfer(struct ata_eh_device *dev, bool dma_command)
 {
-    if (!dma_command && dev->xfer.udma_mask) return;
+    if (!dma_command && (dev->xfer.mwdma_mask || dev->xfer.udma_mask)) return;
     dev->dubious_xfer = false;
 }
 /* libata-eh.c ata_set_mode, around ap->ops->set_mode. */

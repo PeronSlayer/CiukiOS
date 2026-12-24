@@ -12,6 +12,24 @@ static inline bool ata_identify_is_sata(const uint8_t id[512])
     int16_t major=(int16_t)(id[160]|(unsigned)id[161]<<8);
     return hardware==0 && major>=0x20;
 }
+/* fx-piixmwdma round 2: the Linux v6.12 libata device quirks that change PATA
+ * transfer-mode selection (include/linux/libata.h __ATA_QUIRK_NODMA = 1,
+ * __ATA_QUIRK_IVB = 7), from libata-core.c __ata_dev_quirks (ata_quirks.c). */
+#define ATA_QUIRK_NODMA (1u << 1)   /* ata_dev_xfermask: no MWDMA, no UDMA */
+#define ATA_QUIRK_IVB   (1u << 7)   /* ata_is_40wire: word 93 bit 13 alone */
+/* lib/glob.c glob_match(); the quirks of the first matching row (0: none). */
+bool ata_glob_match(const char *pattern, const char *string);
+unsigned ata_id_quirks(const uint8_t id[512]);
+/* Linux v6.12 libata-core.c ata_is_40wire: the drive-side cable decoding,
+ * include/linux/ata.h ata_drive_40wire, or ata_drive_40wire_relaxed for an
+ * ATA_QUIRK_IVB device. Word 93 is bytes 186-187. */
+static inline bool ata_is_40wire(const uint8_t id[512], unsigned quirks)
+{
+    unsigned hw = id[186] | (unsigned)id[187] << 8;
+    if (quirks & ATA_QUIRK_IVB) return (hw & 0x2000) != 0x2000;
+    if (ata_identify_is_sata(id)) return false;
+    return (hw & 0xe000) != 0x6000;
+}
 enum ata_family { ATA_CHIP_NONE, ATA_CHIP_PIIX, ATA_CHIP_VIA, ATA_CHIP_SIS, ATA_CHIP_ALI, ATA_CHIP_NV, ATA_CHIP_AMD,
     ATA_CHIP_PDC_OLD, ATA_CHIP_PDC_NEW, ATA_CHIP_HPT36, ATA_CHIP_HPT37, ATA_CHIP_HPTN };
 struct ata_config_ops {
@@ -32,9 +50,15 @@ struct ata_chipset {
     unsigned pci_mhz;
     bool prepared;
     bool timing_unlatched; /* PIIX/ICH: diagnostic once; functional DMA decides. */
+    /* fx-piixmwdma: the port's multiword DMA modes (Linux v6.12
+     * drivers/ata/ata_piix.c piix_port_info[].mwdma_mask: ATA_MWDMA12_ONLY,
+     * ATA_MWDMA2_ONLY on ICH7); 0 for other families and refused ports. */
+    uint8_t mwdma_mask;
 };
 struct ata_timing_write { uint8_t reg, mask, value; };
-struct ata_timing_plan { struct ata_timing_write writes[ATA_TIMING_WRITES]; unsigned count; };
+/* mwdma: the plan programs the multiword DMA mode the planner returned
+ * (SET FEATURES 03h, 20h|mode), not an Ultra DMA mode (40h|mode). */
+struct ata_timing_plan { struct ata_timing_write writes[ATA_TIMING_WRITES]; unsigned count; bool mwdma; };
 struct ata_resources { uint16_t base, control, bm; unsigned irq; bool native_irq; uint32_t mmio; };
 struct ata_channel;
 struct ata_device;
@@ -95,6 +119,11 @@ void ata_nv_detect(struct ata_chipset *);
 void ata_amd_detect(struct ata_chipset *);
 bool ata_piix_plan(struct ata_chipset *, unsigned, unsigned, struct ata_timing_plan *);
 int ata_piix_pio_plan(struct ata_chipset *, unsigned, const uint8_t[512], struct ata_timing_plan *);
+/* fx-piixmwdma: the fastest multiword DMA mode the port and the IDENTIFY
+ * block allow (-1: none), and its plan: host PIO timing, then the MWDMA
+ * timing (ata_do_set_mode steps 2 and 3). The plan returns the mode. */
+int ata_piix_mwdma_mode(const struct ata_chipset *, const uint8_t[512]);
+int ata_piix_mwdma_plan(struct ata_chipset *, unsigned, const uint8_t[512], struct ata_timing_plan *);
 bool ata_via_plan(struct ata_chipset *, unsigned, unsigned, struct ata_timing_plan *);
 bool ata_sis_plan(struct ata_chipset *, unsigned, unsigned, struct ata_timing_plan *);
 bool ata_ali_plan(struct ata_chipset *, unsigned, unsigned, struct ata_timing_plan *);

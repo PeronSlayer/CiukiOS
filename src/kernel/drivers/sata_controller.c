@@ -1059,6 +1059,12 @@ int sata_set_mode(struct sata_port *p,unsigned unit,const uint8_t id[512])
     while(mode>=0 && !(mask&(1u<<mode)))mode--;
     if(mode<0)return -FS_EOPNOTSUPP;
     if(p->pata) {
+        /* Linux v6.12 ata_dev_xfermask clears MWDMA and UDMA for an
+         * ATA_QUIRK_NODMA device on every port, and ata_is_40wire applies
+         * ATA_QUIRK_IVB (review rv-piixmwdma-r2): a listed drive on a SATA
+         * controller's PATA port runs PIO, as on the PATA chipsets. */
+        unsigned quirks=ata_id_quirks(id);
+        if(quirks&ATA_QUIRK_NODMA)return -FS_EOPNOTSUPP;
         bool cable80=true;
         if(kind(p)==SATA_ICH) {
             if(mode>5)mode=5;
@@ -1066,8 +1072,7 @@ int sata_set_mode(struct sata_port *p,unsigned unit,const uint8_t id[512])
         } else if(kind(p)==SATA_SIS)cable80=!(rd(p->host,SATA_CONFIG,0x50+2*p->number,2)&0x8000);
         else if(kind(p)==SATA_PDC)cable80=!(pr(p,regadd(p->tf[0],0x63),1)&1);
         else if(kind(p)==SATA_VIA)cable80=!(rd(p->host,SATA_CONFIG,0xb3,1)&0x10);
-        unsigned drive=fs_rd16(id+186);
-        if(!cable80 || (!ata_identify_is_sata(id) && (drive&0xe000)!=0x6000))if(mode>2)mode=2;
+        if(!cable80 || ata_is_40wire(id,quirks))if(mode>2)mode=2;
         int e=pata_pio0(p,unit,true);if(e)return e;
         e=pata_dma_timing(p,unit,(unsigned)mode);if(e)return e;
     }

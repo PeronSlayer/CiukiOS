@@ -122,22 +122,34 @@ static int chipset_plan(struct ata_chipset *s, unsigned unit, const uint8_t id[5
                         bool packet)
 {
     if (!s || !id || !p || unit >= 2) return -1;
-    p->count = 0;
-    if (s->maximum < 0 || s->maximum > 6) return -1;
+    p->count = 0; p->mwdma = false;
+    /* fx-piixmwdma: a PIIX/ICH port also has multiword DMA (PIIX3 has
+     * nothing else); libata picks the fastest mode, so MWDMA only when no
+     * UDMA mode is usable (ata_xfer_mask2mode over the packed mask). */
+    bool mwdma = s->family == ATA_CHIP_PIIX && s->mwdma_mask;
+    if ((s->maximum < 0 && !mwdma) || s->maximum > 6) return -1;
     if (packet && s->family != ATA_CHIP_PIIX) { s->reason = "atapi_dma_unqualified"; return -1; }
-    s->reason = "identify_no_udma";
+    /* fx-piixmwdma round 2: Linux v6.12 libata-core.c ata_dev_xfermask
+     * (line 4361) clears MWDMA and UDMA for a device ata_dev_nodma() names,
+     * on every port: an ATA_QUIRK_NODMA row of __ata_dev_quirks (ata_quirks.c).
+     * Its other clause (ATA_FLAG_PIO_POLLING with a CDB-interrupt ATAPI unit)
+     * needs a port flag no ported family sets. */
+    unsigned quirks = ata_id_quirks(id);
+    if (quirks & ATA_QUIRK_NODMA) { s->reason = "nodma_quirk"; return -1; }
+    /* A port without Ultra DMA (PIIX3) refuses DMA of either kind here. */
+    s->reason = s->maximum < 0 ? "identify_no_dma" : "identify_no_udma";
     /* Word 0: ATA devices clear bit 15; PACKET devices report 10b in bits
      * 15:14 (ATA/ATAPI-6 8.15 IDENTIFY DEVICE, 8.16 IDENTIFY PACKET
-     * DEVICE); words 49/53/88/93 have the same meaning in both blocks. */
+     * DEVICE); words 49/53/63/65/88/93 have the same meaning in both blocks. */
     bool kind = packet ? (fs_rd16(id) & 0xc000) == 0x8000 : !(fs_rd16(id) & 0x8000);
-    if (!(fs_rd16(id + 98) & 0x100) || !(fs_rd16(id + 106) & 4) || !kind) return -1;
-    unsigned supported = fs_rd16(id + 176) & 0x7f;
+    bool udma = s->maximum >= 0 && (fs_rd16(id + 106) & 4);
+    if (!(fs_rd16(id + 98) & 0x100) || (!udma && !mwdma) || !kind) return -1;
+    unsigned supported = udma ? fs_rd16(id + 176) & 0x7f : 0;
     int mode = s->maximum;
-    unsigned cable = fs_rd16(id + 186);
     /* NVIDIA's host and drive cable reports are unreliable (nv_mode_filter).
-     * Its per-drive cached BIOS ceiling below is the evidence instead. */
-    if (s->family != ATA_CHIP_NV && (!s->cable80 ||
-        (!ata_identify_is_sata(id) && (cable & 0xe000) != 0x6000))) {
+     * Its per-drive cached BIOS ceiling below is the evidence instead.
+     * The drive side is libata's ata_is_40wire (ATA_QUIRK_IVB relaxed). */
+    if (s->family != ATA_CHIP_NV && (!s->cable80 || ata_is_40wire(id, quirks))) {
         if (mode > 2) mode = 2;
     }
     if (s->family == ATA_CHIP_NV) {
@@ -162,6 +174,15 @@ static int chipset_plan(struct ata_chipset *s, unsigned unit, const uint8_t id[5
     }
     while (mode >= 0 && (supported & ((1u << (mode + 1)) - 1)) != ((1u << (mode + 1)) - 1)) mode--;
     if (s->family >= ATA_CHIP_PDC_OLD) mode = ata_addin_limit(s, unit, id, mode);
+    if (mode < 0 && mwdma) {
+        /* ata_do_set_mode steps 2-3 for an MWDMA dma_mode (ata_piix.c). */
+        if (ata_piix_mwdma_mode(s, id) < 0) { s->reason = "identify_no_dma"; return -1; }
+        p->count = 0;
+        mode = ata_piix_mwdma_plan(s, unit, id, p);
+        s->reason = mode >= 0 ? "negotiated" : "timing_plan_refused";
+        if (mode < 0) p->mwdma = false;
+        return mode;
+    }
     if (mode < 0) return -1;
     bool ok = false;
     switch (s->family) {

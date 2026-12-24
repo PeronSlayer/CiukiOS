@@ -244,12 +244,15 @@ static void ataerr_flush(void)
  * UDMA5 to UDMA4 (more than 3 ATA_BUS errors, ATA_DNXFER_DMA), then to
  * UDMA2 (ATA_DNXFER_40C), then to PIO (rule 3, more than 6 errors with
  * spdn_cnt 2: ATA_DNXFER_FORCE_PIO). Each step reprograms the chipset
- * timing and SET FEATURES; data stays correct throughout. */
+ * timing and SET FEATURES; data stays correct throughout. fx-piixmwdma:
+ * the drive also reports MWDMA0-2 (word 63); Linux v6.12
+ * ata_down_xfermask_limit never moves a UDMA unit to MWDMA. */
 static void ataerr_speed_down(void)
 {
     unsigned before = failures;
     uint8_t *buf = malloc(8 * 512); CHECK(buf);
     struct fake f; chip_fixture(&f, ATA_CHIP_PIIX, 0);
+    f.identify[0][63] = 0x0007;
     CHECK(ata_channel_discover(&f.channel) == 1);
     struct ata_device *d = &f.channel.devices[0];
     struct blkdev *b = &d->block;
@@ -273,7 +276,7 @@ static void ataerr_speed_down(void)
     f.bad_times = 2;
     CHECK(b->read(b, 0x60, 8, buf) == 0 && ataerr_sectors(buf, 0x60, 8));
     CHECK(!d->dma_enabled && f.bad_hits == 15 && f.command == 0x20);
-    CHECK(!f.channel.stopped && !b->quarantined);
+    CHECK(!f.channel.stopped && !b->quarantined && !d->mwdma && !f.mwdma_sets);
 #ifdef CIUKI_ATA_EH_H
     CHECK(d->eh.speed_downs == 3 && !d->eh.xfer.udma_mask);
 #endif

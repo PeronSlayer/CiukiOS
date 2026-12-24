@@ -990,14 +990,20 @@ CHECK(check_ata)
             model[k] = 0;
             char tokens[SELFTEST_FIGURES] = "";
             selftest_token(tokens, sizeof(tokens), "model", model);
-            selftest_detail(c->id, "channel=%u unit=%u atapi=%u lba48=%u dma=%u udma=%d firmware_udma=%d dma_quarantined=%u quarantined=%u multiple=%u commands=%llu dma_errors=%llu dma_retries=%u early_irqs=%u %s",
-                            ch, unit, d->atapi, d->lba48, d->dma_enabled, d->dma_enabled ? (int)d->udma_mode : -1,
+            /* fx-piixmwdma: udma= stays the Ultra DMA mode; a PIIX/ICH unit
+             * in multiword DMA reports it as mwdma= (-1 otherwise). */
+            int udma = d->dma_enabled && !d->mwdma ? (int)d->udma_mode : -1;
+            int mwdma = d->dma_enabled && d->mwdma ? (int)d->udma_mode : -1;
+            /* fx-piixmwdma round 2: nodma_quirk=1 names a Linux ATA_QUIRK_NODMA
+             * unit, which runs PIO on every controller. */
+            selftest_detail(c->id, "channel=%u unit=%u atapi=%u lba48=%u dma=%u udma=%d mwdma=%d nodma_quirk=%u firmware_udma=%d dma_quarantined=%u quarantined=%u multiple=%u commands=%llu dma_errors=%llu dma_retries=%u early_irqs=%u %s",
+                            ch, unit, d->atapi, d->lba48, d->dma_enabled, udma, mwdma, !!(d->quirks & ATA_QUIRK_NODMA),
                             d->firmware_udma, d->dma_quarantined, d->block.quarantined, d->multiple_sectors,
                             (unsigned long long)d->commands, (unsigned long long)d->dma_errors, d->dma_retries,
                             d->early_irqs, tokens);
             if (!d->atapi && disks == 1)
-                selftest_figures(r, "disk0_dma=%u disk0_udma=%d disk0_errors=%llu", d->dma_enabled,
-                                 d->dma_enabled ? (int)d->udma_mode : -1, (unsigned long long)d->dma_errors);
+                selftest_figures(r, "disk0_dma=%u disk0_udma=%d disk0_mwdma=%d disk0_errors=%llu", d->dma_enabled,
+                                 udma, mwdma, (unsigned long long)d->dma_errors);
         }
     selftest_figures(r, "disks=%u atapi=%u dma_devices=%u faulted=%u", disks, atapi, dma, bad);
     if (!disks && !atapi) skip(r, "no_ata_device");

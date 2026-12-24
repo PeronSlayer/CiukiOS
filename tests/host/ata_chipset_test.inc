@@ -408,6 +408,7 @@ static void test_chip_transactions(void)
     puts("ATA boot transaction: live-I/O refusal, PCI readback, SET FEATURES/IDENTIFY identity, VIA selection: PASS");
 }
 #include "ata_amd_test.inc"
+static void test_piix_mwdma(void);   /* fx-piixmwdma, ata_piix_mwdma_test.inc */
 static void test_ata_chipset(const char *name)
 {
     const char *names[]={"piix","via","sis","ali","nv","amd"};
@@ -415,6 +416,7 @@ static void test_ata_chipset(const char *name)
         test_chip_matrix((enum ata_family)(i+1));test_chip_errata((enum ata_family)(i+1));
         test_chip_layouts((enum ata_family)(i+1));
         if (i+1==ATA_CHIP_AMD) test_amd_admission();
+        if (i+1==ATA_CHIP_PIIX) test_piix_mwdma();
         return;
     }
     if(!strcmp(name,"amd-timing")){test_amd_timing();test_amd_transactions();}

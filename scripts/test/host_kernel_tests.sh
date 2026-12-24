@@ -177,6 +177,8 @@ for family in piix vmata vmdma via sis ali nv amd amd-timing amd-power resources
 done
 # fx-ataerr: the libata EH policy units and the Linux v6.12 donor oracle.
 python3 -B "$root/tests/host/ata_eh_sources_test.py"
+# fx-piixmwdma: the PIIX/ICH MWDMA path against the Linux v6.12 ata_piix donor.
+python3 -B "$root/tests/host/ata_piix_sources_test.py"
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -DFS_HOST \
     -I "$root/src/kernel/include" "$root/tests/host/ata_eh_unit_test.c" "$root/src/kernel/drivers/ata_eh.c" \
     -o "$out/ata_eh_unit_test"

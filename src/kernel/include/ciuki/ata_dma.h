@@ -42,6 +42,9 @@ int ata_dma_mode(const uint8_t identify[512]); /* selected UDMA, or -1 */
  * drive cable report; selected/support/DMA-valid checks are unchanged. */
 int ata_dma_mode_cable(const uint8_t identify[512], bool cable_required);
 int ata_dma_restore_mode(int firmware_mode, const uint8_t identify[512]);
+/* fx-piixmwdma: the selected multiword DMA mode (word 63 bits 10:8, one
+ * bit, supported in bits 2:0, no UDMA selected in a valid word 88), or -1. */
+int ata_dma_mwdma_mode(const uint8_t identify[512]);
 uint16_t ata_dma_pci_base(const struct pci_func *, unsigned channel);
 int ata_dma_setup(struct ata_channel *, uint16_t base, const struct ata_dma_ops *, void *ctx,
                   struct ata_prd *, uint32_t prd_phys, void *bounce, uint32_t bounce_phys);

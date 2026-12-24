@@ -46,7 +46,12 @@ static void eh_init_device(struct ata_device *d, const uint8_t data[512])
     memset(&d->eh, 0, sizeof(d->eh));
     d->eh.xfer.pio_mask = (uint8_t)(0x07u | ((w53 & 2) ? (unsigned)(w64 & 3) << 3 : 0));
     if (d->pio_timing.count) d->eh.xfer.pio_mask = (uint8_t)((2u << d->pio_mode) - 1u);
-    d->eh.xfer.udma_mask = d->dma_enabled ? (uint8_t)((2u << d->udma_mode) - 1u) : 0;
+    d->eh.xfer.udma_mask = d->dma_enabled && !d->mwdma ? (uint8_t)((2u << d->udma_mode) - 1u) : 0;
+    /* fx-piixmwdma: libata's dev->mwdma_mask after ata_dev_xfermask (the
+     * port's and IDENTIFY word 63's modes), reduced like udma_mask to the
+     * negotiated mode and below; a UDMA unit never steps down into it. */
+    d->eh.xfer.mwdma_mask = d->dma_enabled && d->mwdma ?
+        (uint8_t)(c->chipset.mwdma_mask & fs_rd16(data + 63 * 2) & ((2u << d->udma_mode) - 1u)) : 0;
     d->eh.xfer.dma = d->dma_enabled;
     d->eh.xfer.atapi = d->atapi;
     d->eh.xfer.sata = !d->atapi && ata_identify_is_sata(data);
@@ -147,7 +152,8 @@ static int eh_revalidate(struct ata_device *x, uint8_t data[512])
     return eh_same_device(x, data) ? 0 : ATA_EH_DEV_ENODEV;
 }
 /* ata_dev_set_mode's post-SETMODE revalidation: the same device, and on a
- * negotiated channel the selected UDMA mode is the one just set (verify_udma). */
+ * negotiated channel the selected UDMA or MWDMA mode is the one just set
+ * (verify_udma). */
 static int eh_verify_mode(struct ata_device *x, int mode)
 {
     struct ata_channel *c = x->channel;
@@ -155,24 +161,26 @@ static int eh_verify_mode(struct ata_device *x, int mode)
     int e = eh_identify(x, data);
     if (e) return e;
     if (!eh_same_device(x, data)) return ATA_EH_DEV_ENODEV;
-    if (c->chipset.pci && (x->atapi ? ata_dma_mode(data) : ata_dma_mode_cable(data, c->chipset.family != ATA_CHIP_NV)) != mode)
+    if (c->chipset.pci && selected_dma_mode(x, data, x->atapi || c->chipset.family != ATA_CHIP_NV) != mode)
         return ATA_EH_DEV_EIO;
     return 0;
 }
 /* ata_do_set_mode step 3 (->set_dmamode) for a lowered limit: the chipset
  * plan of the same IDENTIFY data with the UDMA modes above the limit masked
- * out of word 88. Only when udma_fixed is clear (a negotiated chipset). */
+ * out of word 88 (the MWDMA modes out of word 63 for an MWDMA unit); the
+ * plan must name that mode of the same kind. Only when udma_fixed is clear
+ * (a negotiated chipset). */
 static int eh_program_mode(struct ata_device *x, int target, const uint8_t *id)
 {
     struct ata_channel *c = x->channel;
     uint8_t data[512];
     if (id) memcpy(data, id, sizeof(data));
     else if (eh_identify(x, data)) return ATA_EH_DEV_EIO;
-    data[88 * 2] &= (uint8_t)((2u << target) - 1u);
+    data[(x->mwdma ? 63 : 88) * 2] &= (uint8_t)((2u << target) - 1u);
     struct ata_timing_plan plan;
     int mode = x->atapi ? ata_chipset_plan_packet(&c->chipset, x->unit, data, &plan)
                         : ata_chipset_plan(&c->chipset, x->unit, data, &plan);
-    if (mode != target) return ATA_EH_DEV_EINVAL;
+    if (mode != target || plan.mwdma != x->mwdma) return ATA_EH_DEV_EINVAL;
     (void)ata_dma_stop(c);
     c->dma.started = false;
     if (ata_chipset_program(c, &plan)) return ATA_EH_DEV_EIO;
@@ -193,21 +201,29 @@ static int eh_set_mode(struct ata_device *x, bool did_reset, const uint8_t *id)
     bool was_dma = x->dma_enabled;
     uint8_t was = x->udma_mode;
     int target = -1, e = 0;
-    for (int m = 7; m >= 0; m--) if (x->eh.xfer.udma_mask & (1u << m)) { target = m; break; }
+    /* ata_xfer_mask2mode: UDMA while any is allowed, else MWDMA (fx-piixmwdma). */
+    uint8_t allowed = x->mwdma ? x->eh.xfer.mwdma_mask : x->eh.xfer.udma_mask;
+    for (int m = 7; m >= 0; m--) if (allowed & (1u << m)) { target = m; break; }
     if (target > x->udma_mode) target = x->udma_mode;
     if (x->dma_enabled && (target < 0 || !c->dma.ops)) {
         x->dma_enabled = false;
-        klog("[ata%u] eh unit=%u mode=pio was=udma%u reason=speed_down", c->index, x->unit, was);
+        /* Literal classes keep each field a word for scripts/gen_log_schema.py. */
+        if (x->mwdma) klog("[ata%u] eh unit=%u mode=pio was=mwdma%u reason=speed_down", c->index, x->unit, was);
+        else klog("[ata%u] eh unit=%u mode=pio was=udma%u reason=speed_down", c->index, x->unit, was);
     }
     if (x->pio_timing.count) e = ata_chipset_program_pio(c, &x->pio_timing) ? ATA_EH_DEV_EIO : 0;
     if (!e && x->dma_enabled) {
         /* PIO setup cleared UDMACTL, even if the selected mode is unchanged. */
         if (target != x->udma_mode || x->pio_timing.count) {
             e = eh_program_mode(x, target, id);
-            if (!e && target != was) klog("[ata%u] eh unit=%u mode=udma%u was=udma%u reason=speed_down", c->index, x->unit, target, was);
+            /* A unit steps down within its own class (ata_down_xfermask_limit). */
+            if (!e && target != was && x->mwdma)
+                klog("[ata%u] eh unit=%u mode=mwdma%u was=mwdma%u reason=speed_down", c->index, x->unit, target, was);
+            else if (!e && target != was)
+                klog("[ata%u] eh unit=%u mode=udma%u was=udma%u reason=speed_down", c->index, x->unit, target, was);
         }
         /* As identify(): the unit's mode is recorded before SET FEATURES. */
-        if (!e) { x->udma_mode = (uint8_t)target; e = eh_nodata(x, 0xef, 3, (uint8_t)(0x40 | target)); }
+        if (!e) { x->udma_mode = (uint8_t)target; e = eh_nodata(x, 0xef, 3, ata_dma_xfer(x)); }
         if (!e) e = eh_verify_mode(x, target);
     }
     if (!e && !x->dma_enabled && x->pio_timing.count) {

@@ -76,11 +76,12 @@ enum { ATA_SK_NO_SENSE = 0, ATA_SK_RECOVERED_ERROR = 1, ATA_SK_NOT_READY = 2, AT
 struct ata_ering_entry { uint64_t timestamp_ms; uint32_t eflags, err_mask; };
 struct ata_ering { unsigned cursor; struct ata_ering_entry ring[ATA_ERING_SIZE]; };
 /* The transfer masks libata keeps per device (pio/mwdma/udma) reduced to
- * what the CiukiOS transports negotiate: UDMA modes and PIO. PIO timing
- * stays at its boot setting, so pio_mask only records libata's limit. */
+ * what the CiukiOS transports negotiate: UDMA modes, multiword DMA modes
+ * (PIIX/ICH only, fx-piixmwdma) and PIO. PIO timing stays at its boot
+ * setting, so pio_mask only records libata's limit. */
 struct ata_eh_xfer {
-    uint8_t pio_mask, udma_mask;   /* modes still allowed (bit n = mode n) */
-    bool dma;                      /* current mode is UDMA (dev->xfer_shift != ATA_SHIFT_PIO) */
+    uint8_t pio_mask, mwdma_mask, udma_mask; /* modes still allowed (bit n = mode n) */
+    bool dma;                      /* current mode is DMA (dev->xfer_shift != ATA_SHIFT_PIO) */
     bool sata;                     /* link->ap->cbl == ATA_CBL_SATA */
     bool atapi;
     bool pio_fixed;                /* the transport cannot program a slower PIO timing */
@@ -131,7 +132,9 @@ void ata_ering_clear(struct ata_ering *);
 struct ata_ering_entry *ata_ering_top(struct ata_ering *);
 uint32_t ata_eh_speed_down_verdict(const struct ata_ering *, uint64_t now_ms);
 bool ata_eh_worth_retry(uint32_t err_mask, bool io);
-/* ata_down_xfermask_limit: 0 when the masks changed, -1 (-ENOENT) otherwise. */
+/* ata_down_xfermask_limit: 0 when the masks changed, -1 (-ENOENT) otherwise.
+ * ATA_DNXFER_DMA lowers UDMA while any is left, else MWDMA, and never
+ * empties either mask; only FORCE_PIO/FORCE_PIO0 clear both. */
 int ata_eh_down_xfermask_limit(struct ata_eh_xfer *, unsigned sel);
 /* ata_eh_speed_down: records the error and lowers the masks. link_down
  * applies sata_down_spd_limit (0 when the link limit changed); NULL for PATA.

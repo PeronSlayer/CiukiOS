@@ -9,7 +9,7 @@ nice -n 19 python3 -B tests/host/sata_sources_test.py
 nice -n 19 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -DFS_HOST -D_POSIX_C_SOURCE=200809L -I src/kernel/include -I tests/host/sata_linux \
     tests/host/sata_controller_test.c tests/host/sata_pdc_oracle.c src/kernel/drivers/sata_controller.c src/kernel/drivers/ata_eh.c \
-    -o build/host/sata_controller_test
+    src/kernel/drivers/ata_quirks.c -o build/host/sata_controller_test
 nice -n 19 build/host/sata_controller_test
 nice -n 19 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -DFS_HOST -D_POSIX_C_SOURCE=200809L -I src/kernel/include \

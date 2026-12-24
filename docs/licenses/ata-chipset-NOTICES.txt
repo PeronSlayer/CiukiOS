@@ -209,3 +209,21 @@ Origin: https://github.com/torvalds/linux/blob/v6.12/drivers/ata/libata-pata-tim
  *  Copyright 2003-2004 Red Hat, Inc.  All rights reserved.
  *  Copyright 2003-2004 Jeff Garzik
  */
+
+Origin: https://github.com/torvalds/linux/blob/v6.12/drivers/ata/libata-core.c
+(fx-piixmwdma round 2: __ata_dev_quirks rows and ata_dev_quirks, in
+src/kernel/drivers/ata_quirks.c)
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ *  libata-core.c - helper library for ATA
+ *
+ *  Copyright 2003-2004 Red Hat, Inc.  All rights reserved.
+ *  Copyright 2003-2004 Jeff Garzik
+ */
+
+Origin: https://github.com/torvalds/linux/blob/v6.12/lib/glob.c
+(fx-piixmwdma round 2: glob_match, in src/kernel/drivers/ata_quirks.c; the
+file carries no copyright line; sha256 of the v6.12 file
+eca9323dbd1aae38c2404f91f01dcee605a59a1c2d5a35bda348a788fa73cfe0)
+MODULE_DESCRIPTION("glob(7) matching");
+MODULE_LICENSE("Dual MIT/GPL");

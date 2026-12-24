@@ -44,7 +44,7 @@ struct packet_fake {
     /* fx-dosvideo: SFF-8038i bus master for packet DMA (atapi_dma_test.inc),
      * IDENTIFY PACKET words, SET FEATURES and a media gap between DRQ
      * phases (the drive holds BSY phase_busy_ms after each PIO phase). */
-    uint8_t features, sector_count, bm_command, bm_status, set_mode;
+    uint8_t features, sector_count, bm_command, bm_status, set_mode, set_xfer;
     uint32_t bm_table, dma_bytes, dma_direct_phys, count_register;
     uint8_t *dma_direct_buffer;
     bool dma_cmd, dma_ready, dma_live, dma_defer, dma_direct, dma_bm_error, dma_stuck_master;
@@ -127,14 +127,16 @@ static void packet_out8(void *ctx, uint16_t port, uint8_t value)
     if (r==7 && value==0xef) {
         /* SET FEATURES 03h: transfer mode in Sector Count (ATA-6 8.46). */
         f->command=value; f->set_features++; f->reason=3;
-        if (f->set_features_abort && (f->sector_count&0xf8)==0x40) f->status=0x41;
+        f->set_xfer=f->sector_count;
+        if (f->set_features_abort && (f->sector_count&0xf8)!=0x08) f->status=0x41;
         else {
-            bool pio=(f->sector_count&0xf8)==0x08;
-            CHECK(f->features==3 && ((f->sector_count&0xf8)==0x40 || (pio && (f->sector_count&7)<=4)));
+            bool pio=(f->sector_count&0xf8)==0x08, mw=(f->sector_count&0xf8)==0x20;
+            CHECK(f->features==3 && ((f->sector_count&0xf8)==0x40 || (mw && (f->sector_count&7)<=2) ||
+                                     (pio && (f->sector_count&7)<=4)));
             f->set_mode=f->sector_count&7; f->status=0x40;
             if (!f->set_features_keep_mode) {
-                f->packet_id[88]=(uint16_t)((f->packet_id[88]&0xff)|(pio ? 0 : 1u<<(8+f->set_mode)));
-                f->packet_id[63]&=0xf8ff;
+                f->packet_id[88]=(uint16_t)((f->packet_id[88]&0xff)|(pio || mw ? 0 : 1u<<(8+f->set_mode)));
+                f->packet_id[63]=(uint16_t)((f->packet_id[63]&0xf8ff)|(mw ? 1u<<(8+f->set_mode) : 0));
             }
         }
         f->busy_until = g_ticks + f->disk.set_features_delay_ms;
