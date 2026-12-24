@@ -940,7 +940,7 @@ worktree:
 | `resize-1` | layout, tasks, ciuknote, wordpad, paint, regedit, music, mplayer, help, logview, quickview, viewer, terminal (13) | 327 |
 | `resize-2` | briefcase, sysmon, sysinfo, control, printers, files, mail, games, serial, schedtask, ciukide (11) | 315 |
 
-The sweep of the integrated tree at 96ea4bd46 (2026-12-24) found four more
+The sweep of the integrated tree at 96ea4bd46 (2026-12-24) found six more
 test defects:
 - The `g6-counting` frame of `tests/host/desktop/files_properties_test.c`
   showed "calculating... free" in the Files status bar under load. A stack
@@ -969,6 +969,21 @@ test defects:
   `-B`; outside the chain environment they left a `__pycache__` there, which
   stops `host_kernel_tests.sh` at its check for bytecode in third_party. They
   now run with `sys.executable -B`, as in `test_voodoo`.
+- `win32.test_hlpaint` requires the new file-paint to be 8 times faster than
+  the old one. Each cost is the best of five timings in one run of a binary,
+  and the old and new binaries ran one after the other; in the sweep a whole
+  run fell in a busy phase (5.9x, against 8.9x alone). Both binaries now run
+  twice more, alternating, and the lowest cost of each call is kept: 10.3x
+  with 14 busy loops on the 16 CPUs. The 8x requirement is unchanged.
+- `census-surface`: `test_inno_setup_4` ended in `harness-error`
+  (`FileNotFoundError`). After a wait that ends on its deadline, a stall or
+  the cap, the installer's processes still run while `census.run_one`
+  collects the result, and the sizes of files listed a moment before (the
+  temporary files of setup.tmp) were read with `stat()`. Those reads now
+  count a vanished file as empty, a vanished shortcut is skipped, and a
+  harness error records the innermost frames (`error_at`) and the extension
+  of the missing file, since an `OSError`'s repr does not name it. Inno 4 and
+  5 passed 12 of 12 runs, six at a time.
 
 ## More suite groups: modules over the unit bound (fx-hostred2b, 2026-12-24)
 

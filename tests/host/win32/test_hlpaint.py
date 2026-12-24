@@ -98,6 +98,17 @@ class HlpaintTests(unittest.TestCase):
                 self.assertTrue(trial == expected_trial, label+' resident replay differs from '+BASE)
                 self.assertTrue(pixels == expected, label+' replay backing differs from '+BASE)
                 subprocess.run([binary, 'resident'], check=True, env=env, timeout=30)
+        # Each COST is the best of five timings inside one run of a binary, and the
+        # old and new runs come one after the other: under the parallel host sweep a
+        # whole run can fall in a busy phase (file-paint measured 5.9x there against
+        # 8.9x alone). Both binaries run twice more, alternating, and the lowest
+        # cost of each call is kept.
+        for _ in range(2):
+            for label in ('old', 'new'):
+                p = subprocess.run([out/('replay-'+label)], check=True, stdout=subprocess.PIPE, text=True,
+                                   timeout=180, env=env)
+                for n, t in re.findall(r'COST (\S+) ns=(\d+)', p.stdout):
+                    costs[label][n] = min(costs[label][n], int(t))
         print('PASS 8/16/24/32 bpp complete backings, SHA-256 '+hashlib.sha256(expected).hexdigest(),
               flush=True)
         print('PASS primary and shadowed window SHA-256 '+hashlib.sha256(expected_trial).hexdigest(),
