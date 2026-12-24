@@ -4,12 +4,34 @@
   {
    "name": "host-kernel-script",
    "hub": "script:host_kernel_tests.sh",
-   "reason": "host_kernel_tests.sh also runs these discovery modules (by tests/host/<path>.py, `unittest discover -s tests/host... -p`, or tests.host.<name>), so the same code would write the same fixed build/host paths twice at once; test_optical writes build/host/optical, which the script's ATA/optical fixtures also write (iso_fixtures.py --out build/host/optical). The script is the hub: no member runs while it runs, and the members do not exclude each other through this chain (the 2026-12-23 run held all 259 members serially behind each other as an ordinary chain).",
+   "reason": "Modules host_kernel_tests.sh still runs under --without-suite-groups (read from its default path and the shell scripts it names: tests/host/<path>.py, `unittest discover -s tests/host... -p`, tests.host.<name>; `sweep_unit` lines, comment lines and the script's own mode-argument blocks are not read): a module with a custom main, argparse or mode arguments, a module a later line depends on, a module a nested script runs. The same code would write the same fixed build/host paths twice at once. The script is the hub: no member runs while it runs, and the members do not exclude each other through this chain. build_units adds the units of every ordinary chain that holds the script or one of these modules (they must not run beside what the script runs inside itself: native-layout, gallium-core-sanitize, gallium-core, optical-fixtures). test_optical: the script's ATA fixtures also write build/host/optical (iso_fixtures.py --out build/host/optical).",
    "units": [
     "script:host_kernel_tests.sh",
     "module:test_optical"
    ],
    "modules_run_by": "scripts/test/host_kernel_tests.sh"
+  },
+  {
+   "name": "host-kernel-script-paths",
+   "hub": "script:host_kernel_tests.sh",
+   "reason": "fx-hostpar round 2 audit (fixed paths of modules no longer run by the script, against what the script still writes): test_netlog_recv compiles and runs build/host/netlog_test, the binary the script compiles to \"$out/netlog_test\"; win32.test_kernel32 writes build/host/optical (iso_fixtures.py --out build/host/optical), as host_ata_build does; security.test_dos_identity runs tests/host/dos/run_persistent_saves.sh, tests/host/vm/prepare_lifecycle.py and tests/host/vm/pool_build.py into build/host and build/host/vm, which the script's dosvm block and its nested DOS scripts also run and build.",
+   "units": [
+    "script:host_kernel_tests.sh",
+    "module:test_netlog_recv",
+    "module:win32.test_kernel32",
+    "module:security.test_dos_identity"
+   ]
+  },
+  {
+   "name": "audio-symbol-scan",
+   "hub": "script:host_kernel_tests.sh",
+   "reason": "The audio symbol checks the script runs (tests/host/audio/run.sh: audioroute_symbols.py, audiomore_symbols.py, ...) scan the whole build/host tree for objects that define the port's symbols (tests/host/audio/symbol_namespace.py foreign_roots). These modules compile production audio drivers into a temporary folder under build/host (test_play_observer and security.test_devices through tests/host/audio/run.sh --objects, test_kernel_boot_statics drivers/audiomore/pnp_port.c into build/host/boot-statics-*), which such a scan reads as a foreign definition while it exists.",
+   "units": [
+    "script:host_kernel_tests.sh",
+    "module:test_play_observer",
+    "module:security.test_devices",
+    "module:test_kernel_boot_statics"
+   ]
   },
   {
    "name": "optical-fixtures",
@@ -237,8 +259,8 @@
  ],
  "bounds": {
   "script:host_kernel_tests.sh": {
-   "seconds": 10800,
-   "reason": "one unit of about 1,850 lines (C builds, sanitizer runs, script suites and about 260 discovery modules it runs again); it took 6,391 s on 2026-12-23 (8 workers, nice 19, 6 GiB memory scope), so 10,800 s leaves a margin of 1.7; every other unit keeps CIUKI_HOST_TIMEOUT"
+   "seconds": 14400,
+   "reason": "PROVISIONAL, not measured on this script: about twice the last complete run of the whole script alone that can be cited, 7,043 s (docs/validation/fx-oplpoll.md, 2026-11-02, nice 19). Since then the script has grown, and under the sweep it runs beside other units; with --without-suite-groups it no longer runs the duplicates of sweep units (the sweep_unit lines), so it should be shorter. The 2026-12-23 run stopped it at line 386 (set -e), so that run gives no figure for the whole script. The lead measures the deduplicated script in the final integrated sweep and sets the bound from that measurement. Every other unit keeps CIUKI_HOST_TIMEOUT."
   }
  },
  "measured_seconds": {
@@ -294,7 +316,7 @@
   "module:win32.test_hlreturn": 900,
   "module:win32.test_registry": 318,
   "module:win32.user32.test_user32": 558,
-  "script:host_kernel_tests.sh": 6391
+  "script:host_kernel_tests.sh": 7043
  },
- "measured_seconds_note": "Unit times of the 2026-12-23 run (8 workers, nice 19, a 6 GiB memory scope), units of 240 s or more; 900 is a TIMEOUT. Only the start order uses them; build/host/sweep/timings.json (the previous run, not checked in) overrides them. The groups' own times are in tests/host/suite_groups.json."
+ "measured_seconds_note": "Unit times of the 2026-12-23 run (8 workers, nice 19, a 6 GiB memory scope), units of 240 s or more; 900 is a TIMEOUT, so only a lower bound. Exception: script:host_kernel_tests.sh is 7,043 s, its last complete alone run (docs/validation/fx-oplpoll.md, 2026-11-02); the 2026-12-23 run stopped it at line 386. Only the start order uses these numbers; build/host/sweep/timings.json (the previous run, not checked in) overrides them. The groups' own times are in tests/host/suite_groups.json."
 }

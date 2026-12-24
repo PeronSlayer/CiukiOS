@@ -10,9 +10,9 @@ fx-hostpar (2026-12-23). The target used to run, one after another:
 
 This sweep runs the same tests as units, CIUKI_HOST_JOBS at a time:
 
-* `script:host_kernel_tests.sh` (with --without-suite-groups: the sweep runs the
-  modules of tests/host/suite_groups.json itself, once, as their groups) and
-  `script:loader_stub`;
+* `script:host_kernel_tests.sh` (with --without-suite-groups: the script skips the
+  kernel_loader groups, which the sweep runs, and its `sweep_unit` lines, the
+  invocations that only repeat a sweep unit) and `script:loader_stub`;
 * `module:<name>` for every module (or package with `load_tests`) that
   `unittest discover -s tests/host` collects, named and imported as discovery
   imports it, in its own process; the enumeration reads the directory tree
@@ -28,7 +28,9 @@ another (they write the same fixed build paths); in a chain with a `hub`, only
 the hub excludes the others: it runs first and alone among them, and the other
 members then run in parallel with each other. The exit status is 0 only when
 every unit exited 0. Each unit's output goes to its own log under
-build/host/sweep/<UTC stamp>/; stdout gets one line per unit and a summary.
+build/host/sweep/<UTC stamp>/ (the three newest runs are kept; the units'
+temporary directory is its tmp/, removed at the end); stdout gets one line per unit and a
+summary.
 
     host_sweep.py                    run the sweep
     host_sweep.py --only FILE        run only the units FILE names (one name or fnmatch pattern per line)
@@ -43,6 +45,7 @@ import fnmatch
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -64,6 +67,8 @@ DEFAULT_ESTIMATE = 10
 TAIL_LINES = 40
 PR_SET_CHILD_SUBREAPER = 36             # prctl(2), <linux/prctl.h>
 TAIL_WIDTH = 400
+KEEP_RUNS = 3                           # run directories kept under build/host/sweep (the newest)
+RUN_DIR = re.compile(r'^\d{8}T\d{6}Z(?:-\d+)?$')   # a run directory's name (UTC stamp)
 
 
 # ---------------------------------------------------------------------------
@@ -192,9 +197,9 @@ def load_config():
     return json.loads(CONFIG.read_text()) if CONFIG.is_file() else {}
 
 
-def load_previous():
+def load_previous(path=TIMINGS):
     try:
-        data = json.loads(TIMINGS.read_text())
+        data = json.loads(Path(path).read_text())
         return {k: float(v) for k, v in data.items() if isinstance(v, (int, float))}
     except (OSError, ValueError, AttributeError):
         return {}
@@ -241,6 +246,7 @@ def build_units(root=ROOT, config=None, groups=None, previous=None, python=None)
         by_name[name].bound = int(spec['seconds'])
     module_units = {u.name[len('module:'):]: u for u in units if u.name.startswith('module:')}
     names = [chain['name'] for chain in config.get('chains', [])]
+    hubs = {}
     if len(set(names)) != len(names):
         raise SystemExit('host_sweep: chain names repeat')
     for chain in config.get('chains', []):
@@ -253,17 +259,40 @@ def build_units(root=ROOT, config=None, groups=None, previous=None, python=None)
             if not matched:
                 raise SystemExit(f'host_sweep: chain {cname}: {pattern} matches no unit')
             members += matched
+        run_by = []
         if chain.get('modules_run_by'):
-            members += [module_units[name] for name in
-                        sorted(modules_run_by(root, chain['modules_run_by'], module_units))]
+            run_by = [module_units[name] for name in
+                      sorted(modules_run_by(root, chain['modules_run_by'], module_units))]
+            members += run_by
         hub = chain.get('hub')
         if hub is not None and hub not in {u.name for u in members}:
             raise SystemExit(f'host_sweep: chain {cname}: hub {hub} is not a member')
+        if chain.get('modules_run_by') and hub is None:
+            raise SystemExit(f'host_sweep: chain {cname}: modules_run_by needs a hub')
         for unit in members:
             if hub is not None and unit.name != hub:
                 unit.shared.add(cname)
             else:
                 unit.chains.add(cname)
+        if hub is not None:
+            hubs[cname] = (by_name[hub], {by_name[hub].name} | {u.name for u in run_by})
+    for cname, (hub, inside) in hubs.items():
+        # The hub runs `inside` (itself and the modules it runs) within its own process; a unit that must
+        # not run beside one of them (a common ordinary chain) must not run beside the hub either.
+        for other in config.get('chains', []):
+            if other.get('hub') is not None:
+                continue
+            holders = [u for u in units if other['name'] in u.chains]
+            if any(u.name in inside for u in holders):
+                for unit in holders:
+                    if unit is not hub:
+                        unit.shared.add(cname)
+    for cname, (hub, _) in hubs.items():
+        if hub.shared:
+            # Its own members wait for it while it waits for the other hub: a cycle could leave
+            # every worker waiting (the scheduler would end it with NOT RUN units).
+            raise SystemExit(f'host_sweep: chain {cname}: hub {hub.name} is an ordinary member of the hub '
+                             f'chain(s) {sorted(hub.shared)}')
     return units
 
 
@@ -285,21 +314,82 @@ _PY_REF = re.compile(r'(?<![A-Za-z0-9_.-])tests/host/([A-Za-z0-9_./-]+)\.py\b')
 _DISCOVER_REF = re.compile(r'discover\s+-s\s+["\']?(?:\$root/|\$\{root\}/|\$ROOT/)?(tests/host[A-Za-z0-9_./-]*)["\']?'
                            r'\s+-p\s+["\']?([A-Za-z0-9_.*?\[\]-]+)["\']?')
 _DOTTED_REF = re.compile(r'(?<![A-Za-z0-9_])tests\.host\.([A-Za-z0-9_.]+)')
+_HEREDOC = re.compile(r'<<-?\s*([\'"]?)([A-Za-z_][A-Za-z0-9_]*)\1')
+# `sweep_unit` as the first word of a simple shell statement (host_kernel_tests.sh --without-suite-groups)
+SWEEP_UNIT_CALL = re.compile(r'(?:^\s*|[;&|({]\s*|\b(?:then|do|else)\s+)sweep_unit\s')
+# A top-level block of host_kernel_tests.sh that only runs for a mode argument (`if [[ ${1:-} == --x ]]; then`)
+_MODE_BLOCK = re.compile(r'^if \[\[ \$\{1:-\} == (--[A-Za-z0-9-]+)(?: \|\| \$\{1:-\} == --[A-Za-z0-9-]+)* \]\]; then$')
+SWEEP_FLAG = '--without-suite-groups'
+
+
+def script_statements(text):
+    """The logical lines of a shell script as (first line number, text, kind): backslash continuations
+    joined, kind 'shell'; the lines of a here-document body one by one, kind 'heredoc'."""
+    lines = text.split('\n')
+    result, index, heredoc = [], 0, None
+    while index < len(lines):
+        if heredoc is not None:
+            if lines[index].strip() == heredoc:
+                heredoc = None
+            else:
+                result.append((index + 1, lines[index], 'heredoc'))
+            index += 1
+            continue
+        start, statement = index, lines[index]
+        while statement.endswith('\\') and index + 1 < len(lines):
+            index += 1
+            statement = statement[:-1] + ' ' + lines[index].strip()
+        if not statement.lstrip().startswith('#'):
+            match = _HEREDOC.search(statement)
+            if match and '<<<' not in statement:
+                heredoc = match.group(2)
+        result.append((start + 1, statement, 'shell'))
+        index += 1
+    return result
+
+
+def is_sweep_unit_call(statement):
+    return SWEEP_UNIT_CALL.search(statement) is not None
+
+
+def default_path_statements(text, hub=True):
+    """The statements of a script that can run under the sweep: comment lines and `sweep_unit` calls
+    left out, and for the hub script (invoked with --without-suite-groups only) also its top-level
+    mode-argument blocks. Here-document bodies stay (a heredoc may run anything)."""
+    kept, skipping = [], False
+    for number, statement, kind in script_statements(text):
+        if skipping:
+            if kind == 'shell' and re.match(r'^fi\b', statement):
+                skipping = False
+            continue
+        if kind == 'shell':
+            stripped = statement.strip()
+            if not stripped or stripped.startswith('#') or is_sweep_unit_call(statement):
+                continue
+            mode = _MODE_BLOCK.match(statement) if hub else None
+            if mode and mode.group(1) != SWEEP_FLAG:
+                skipping = True
+                continue
+        kept.append((number, statement, kind))
+    return kept
 
 
 def modules_run_by(root, script, module_names):
-    """Discovery modules a shell script (and the shell scripts it names) also runs, read from its text:
-    tests/host/<path>.py, `unittest discover -s tests/host[/dir] -p <pattern>` and tests.host.<name>.
-    Names are the discovery names present in `module_names`; an over-approximation is intended."""
+    """Discovery modules a shell script (and the shell scripts it names) still runs under the sweep, read
+    from its text: tests/host/<path>.py, `unittest discover -s tests/host[/dir] -p <pattern>` and
+    tests.host.<name>. Comment lines and `sweep_unit` calls are not read, nor the hub script's own
+    mode-argument blocks (default_path_statements). Names are the discovery names present in
+    `module_names`; an over-approximation is intended."""
     root = Path(root)
-    found, seen, queue = set(), set(), [script]
+    found, seen, queue = set(), set(), [(script, True)]
     while queue:
-        rel = queue.pop()
+        rel, hub = queue.pop()
         if rel in seen or not (root / rel).is_file():
             continue
         seen.add(rel)
-        text = (root / rel).read_text(errors='replace')
-        queue += _SCRIPT_REF.findall(text)
+        text = '\n'.join(statement for _, statement, _ in
+                         default_path_statements((root / rel).read_text(errors='replace'), hub=hub))
+        queue += [(nested, False) for nested in _SCRIPT_REF.findall(text)]
         for path in _PY_REF.findall(text):
             found.add(path.replace('/', '.'))
         for directory, pattern in _DISCOVER_REF.findall(text):
@@ -397,22 +487,34 @@ def walk(suite):
         else:
             yield test
 suite = Recorder().discover(top)
-failed = sorted(t._testMethodName for t in walk(suite) if type(t).__name__ == '_FailedTest')
+tests = list(walk(suite))
+failed = sorted(t._testMethodName for t in tests if type(t).__name__ == '_FailedTest')
+# unittest.loader._make_skipped_test: a module that raises SkipTest at import becomes one skipped test,
+# class ModuleSkipped, named after the module; loadTestsFromModule never sees it.
+skipped = sorted(t._testMethodName for t in tests if type(t).__name__ == 'ModuleSkipped')
 with open(sys.argv[2], 'w') as handle:
-    json.dump({'loaded': loaded, 'failed': failed}, handle)
+    json.dump({'loaded': loaded, 'failed': failed, 'skipped': skipped}, handle)
 '''
 
 
-def discovery_modules_by_import(top, root=ROOT, timeout=None, details=None):
+def discovery_modules_by_import(top, root=ROOT, timeout=None, details=None, empty=None):
     """Module names that unittest's discovery itself loads (imports every module, in a child whose
-    output is discarded; it writes only the recorded names to a small JSON file). `details`, a dict,
-    receives for each name the file discovery loaded it from, or 'failed import'."""
+    output is discarded; it writes only the recorded names to a small JSON file): modules, packages
+    with tests or load_tests, failed imports and modules that raise SkipTest at import. `details`, a
+    dict, receives for each name the file discovery loaded it from, 'failed import' or 'skipped at
+    import'; `empty`, a set, receives the packages discovery imported that contribute no test. The
+    child's temporary directory is a scratch directory under <root>/build/host/sweep (imports may build things),
+    removed afterwards."""
     import tempfile
-    with tempfile.TemporaryDirectory(prefix='host-sweep-coverage-') as temp:
+    scratch_parent = Path(root) / 'build/host/sweep'
+    scratch_parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='coverage-', dir=scratch_parent) as temp:
         record = Path(temp) / 'loaded.json'
+        scratch = Path(temp) / 'tmp'
+        scratch.mkdir()
         proc = subprocess.Popen([sys.executable, '-c', _COVERAGE_CHILD, top, str(record)], cwd=root,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                start_new_session=True)
+                                start_new_session=True, env=dict(os.environ, TMPDIR=str(scratch)))
         try:
             proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -420,26 +522,34 @@ def discovery_modules_by_import(top, root=ROOT, timeout=None, details=None):
             proc.wait()
             raise SystemExit(f'host_sweep: the coverage discovery ran longer than {timeout}s')
         finally:
-            kill_unit(proc.pid)
+            kill_unit(proc.pid, reaped=proc.returncode is not None)
         try:
             data = json.loads(record.read_text())
         except (OSError, ValueError):
             raise SystemExit(f'host_sweep: coverage child exited {proc.returncode} without a result')
-    names = set(data['failed'])
+    names = set(data['failed']) | set(data.get('skipped', []))
     for name, info in data['loaded'].items():
         if not info['package'] or info['load_tests'] or info['tests']:
             names.add(name)
+        elif empty is not None:
+            empty.add(name)
     if details is not None:
         for name in names:
             where = data['loaded'].get(name, {}).get('file')
-            details[name] = os.path.relpath(where, root) if where and name not in data['failed'] else 'failed import'
+            if name in data['failed']:
+                details[name] = 'failed import'
+            elif name in data.get('skipped', []):
+                details[name] = 'skipped at import'
+            else:
+                details[name] = os.path.relpath(where, root) if where else '?'
     return names
 
 
 def check_coverage(units, top=TOP, root=ROOT, timeout=None):
-    """Problems between the units and discovery's own module set (empty when they agree)."""
-    details = {}
-    expected = discovery_modules_by_import(top, root, timeout, details)
+    """Problems between the units and discovery's own module set (empty when they agree). A package
+    discovery imports without any test may have a unit or not: either way it contributes nothing."""
+    details, empty = {}, set()
+    expected = discovery_modules_by_import(top, root, timeout, details, empty)
     listed = {}
     for unit in units:
         if unit.name.startswith('module:'):
@@ -451,7 +561,8 @@ def check_coverage(units, top=TOP, root=ROOT, timeout=None):
         listed.setdefault(name, set()).add(unit.name.split(':')[0])
     problems = [f'discovery loads {name} ({details.get(name, "?")}), the sweep has no unit for it'
                 for name in sorted(expected - set(listed))]
-    problems += [f'the sweep runs {name}, discovery does not load it' for name in sorted(set(listed) - expected)]
+    problems += [f'the sweep runs {name}, discovery does not load it'
+                 for name in sorted(set(listed) - expected - empty)]
     problems += [f'{name} is both a module unit and groups' for name, kinds in sorted(listed.items()) if len(kinds) > 1]
     return problems
 
@@ -563,14 +674,20 @@ def _cmdline(pid):
         return '?'
 
 
-def unit_processes(leader):
-    """Processes of a unit: its session/process group (leader = sid = pgid) and every descendant."""
+def unit_processes(leader, reaped=False):
+    """Processes of a unit: its session/process group (leader = sid = pgid) and every descendant of
+    them. While the leader is alive or a zombie its PID is held, so its children are walked too; once
+    it has been reaped (`reaped`) the walk starts only from processes still in its session or process
+    group (the kernel does not hand out a PID still used as a session or group ID), never from the
+    freed PID, whose real children were re-parented when it exited."""
     table = _proc_table(with_state=True)
     children = {}
     for pid, ppid, _, _, _ in table:
         children.setdefault(ppid, []).append(pid)
     found = {pid for pid, _, pgid, sid, _ in table if sid == leader or pgid == leader}
-    stack = [leader]
+    if not reaped and any(pid == leader for pid, _, _, _, _ in table):
+        found.add(leader)                     # also a leader that heads no group (an orphan may not)
+    stack = list(found) if reaped else [leader] + list(found)
     while stack:
         for child in children.get(stack.pop(), []):
             if child not in found:
@@ -580,11 +697,12 @@ def unit_processes(leader):
     return found - {pid for pid, _, _, _, state in table if state in 'ZX'}   # ended, not yet reaped
 
 
-def kill_unit(leader):
-    """SIGKILL a unit's process group, session and descendants; returns how many processes were signalled."""
+def kill_unit(leader, reaped=False):
+    """SIGKILL a unit's process group, session and descendants; returns how many processes were signalled.
+    `reaped`: the leader's exit status has been collected (see unit_processes)."""
     count = 0
     for _ in range(3):
-        pids = unit_processes(leader)
+        pids = unit_processes(leader, reaped)
         if not pids:
             break
         try:
@@ -601,21 +719,38 @@ def kill_unit(leader):
     return count
 
 
+def prune_runs(sweep_dir=SWEEP_DIR, keep=KEEP_RUNS):
+    """Delete all but the newest `keep` run directories (UTC-stamp names) under build/host/sweep; returns
+    the deleted names. Nothing else there is touched (timings.json, other files)."""
+    try:
+        runs = sorted(entry.name for entry in Path(sweep_dir).iterdir() if entry.is_dir() and RUN_DIR.match(entry.name))
+    except OSError:
+        return []
+    old = runs[:-keep] if keep > 0 else runs
+    for name in old:
+        shutil.rmtree(Path(sweep_dir) / name, ignore_errors=True)
+    return old
+
+
 class Sweep:
     """Runs units on `jobs_count` workers. Units that hold a chain never run at the same time as another
     member of it; the members of a hub chain (`Unit.shared`) wait until its hub has run and then run in
     parallel with each other. A free worker takes the runnable unit with the most remaining work (its
     own estimate, or the remaining estimate of its longest chain), so long units and long chains start
-    first."""
+    first. Every unit's temporary directory is `tmp_dir` (created at the start of run(), removed at its end) when one
+    is given; the rest of the environment is passed through unchanged."""
 
-    def __init__(self, units, jobs_count, timeout, log_dir, out=sys.stdout, root=ROOT, reaper=False):
+    def __init__(self, units, jobs_count, timeout, log_dir, out=sys.stdout, root=ROOT, reaper=False, tmp_dir=None):
         self.units, self.jobs_count, self.timeout, self.log_dir, self.out = units, jobs_count, timeout, log_dir, out
         self.root = root
         self.reaper = reaper                  # this process is a child subreaper (become_subreaper)
+        self.tmp_dir = Path(tmp_dir) if tmp_dir is not None else None
+        self.env = None
         self.leaders = set()                  # unit processes subprocess still has to wait for
-        self.orphans_killed = []              # (pid, command line) of orphans killed at the end
-        self.lock = threading.Lock()          # output, results, running processes
-        self.cond = threading.Condition()     # scheduling state
+        self.orphans_killed = []              # (pid, argv text) of orphans killed at the end
+        # Reentrant: kill_orphans and stop may run in the main thread while it already holds them.
+        self.lock = threading.RLock()         # output, results, running processes, `stopping`
+        self.cond = threading.Condition(threading.RLock())   # scheduling state
         self.pending = list(units)
         self.busy = set()                     # chains held alone by a running unit
         self.members = {}                     # hub chain -> running ordinary members
@@ -626,8 +761,12 @@ class Sweep:
                 self.remaining[chain] = self.remaining.get(chain, 0) + unit.estimate
                 self.holders[chain] = self.holders.get(chain, 0) + 1
         self.results = {}
-        self.running = {}
+        self.running = {}                     # unit name -> Popen
+        self.active = 0                       # units taken by a worker and not yet finished
         self.stopping = False
+        self.deadlock = []                    # units left when nothing could run (a configuration error)
+        self.threads = []
+        self.timings = None                   # where save_timings keeps the unit times (main: TIMINGS)
 
     def emit(self, line):
         with self.lock:
@@ -641,27 +780,33 @@ class Sweep:
         bound = unit.bound or self.timeout
         log = self.log_path(unit)
         started = time.monotonic()
-        status, code, leftovers, stopped = 'ERROR', None, 0, self.stopping
+        status, code, leftovers, stopped = 'ERROR', None, 0, False
         with open(log, 'wb') as handle:
             handle.write(f'# unit {unit.name}\n# argv {unit.argv}\n# timeout {bound}s\n'.encode())
+            if self.env is not None:
+                handle.write(f'# temporary directory {self.tmp_dir}\n'.encode())
             handle.flush()
+            proc = None
             try:
-                with self.lock:               # never reaped as an orphan before subprocess waits for it
+                # One section: a unit is either started and registered before stop() looks at `running`,
+                # or not started at all; and never reaped as an orphan before subprocess waits for it.
+                with self.lock:
+                    if self.stopping:
+                        handle.write(b'# not started: the sweep was stopping\n')
+                        return
                     proc = subprocess.Popen(unit.argv, cwd=self.root, stdin=subprocess.DEVNULL, stdout=handle,
-                                            stderr=subprocess.STDOUT, start_new_session=True)
+                                            stderr=subprocess.STDOUT, start_new_session=True, env=self.env)
                     self.leaders.add(proc.pid)
+                    self.running[unit.name] = proc
             except OSError as e:
                 handle.write(f'# could not start: {e}\n'.encode())
-                proc = None
             if proc is not None:
-                with self.lock:
-                    self.running[unit.name] = proc.pid
                 try:
                     code = proc.wait(timeout=bound)
                     status = 'PASS' if code == 0 else ('ERROR' if code < 0 else 'FAIL')
                 except subprocess.TimeoutExpired:
                     status = 'TIMEOUT'
-                    killed = kill_unit(proc.pid)
+                    killed = kill_unit(proc.pid)          # not reaped yet: its PID is still held
                     code = proc.wait()
                     handle.write(f'\n# TIMEOUT after {bound}s: killed {killed} process(es)\n'.encode())
                 finally:
@@ -670,7 +815,7 @@ class Sweep:
                         if proc.returncode is not None:
                             self.leaders.discard(proc.pid)
                 if status != 'TIMEOUT':
-                    leftovers = kill_unit(proc.pid)
+                    leftovers = kill_unit(proc.pid, reaped=True)
                     if leftovers:
                         handle.write(f'\n# {leftovers} process(es) of the unit were still running at its exit; '
                                      f'killed\n'.encode())
@@ -716,7 +861,7 @@ class Sweep:
                     break
                 for pid in roots:
                     self.orphans_killed.append((pid, _cmdline(pid)))
-                    kill_unit(pid)
+                    kill_unit(pid)                        # our child, not reaped: its PID is held
                 time.sleep(0.05)
         self.reap_orphans()
 
@@ -744,8 +889,17 @@ class Sweep:
                     unit = self._pick()
                     if unit is not None:
                         break
+                    if not self.active:
+                        # Nothing runs and nothing can start: only a chain configuration that build_units
+                        # should have rejected gets here. End the sweep; the units left are NOT RUN.
+                        self.deadlock = [u.name for u in self.pending]
+                        with self.lock:
+                            self.stopping = True
+                        self.cond.notify_all()
+                        return
                     self.cond.wait()
                 self.pending.remove(unit)
+                self.active += 1
                 self.busy |= unit.chains
                 for chain in unit.chains:
                     self.holders[chain] -= 1
@@ -755,6 +909,7 @@ class Sweep:
                 self.run_unit(unit)
             finally:
                 with self.cond:
+                    self.active -= 1
                     self.busy -= unit.chains
                     for chain in unit.shared:
                         self.members[chain] -= 1
@@ -763,23 +918,46 @@ class Sweep:
                     self.cond.notify_all()
 
     def stop(self, *_):
-        with self.cond:
-            self.stopping = True
-            self.cond.notify_all()
+        """Stop starting units and kill the running ones (also callable from the main thread while it
+        holds the locks)."""
         with self.lock:
-            leaders = list(self.running.values())
-        for leader in leaders:
-            kill_unit(leader)
+            self.stopping = True
+            running = list(self.running.values())
+        with self.cond:
+            self.cond.notify_all()
+        for proc in running:
+            kill_unit(proc.pid, reaped=proc.returncode is not None)
+
+    def join_workers(self, timeout=60):
+        """Wait (bounded) for the workers to record the units stop() killed."""
+        deadline = time.monotonic() + timeout
+        for thread in self.threads:
+            thread.join(max(0, deadline - time.monotonic()))
+
+    def setup_tmp(self):
+        if self.tmp_dir is None:
+            return
+        self.tmp_dir.mkdir(parents=True, exist_ok=True)
+        self.env = dict(os.environ, TMPDIR=str(self.tmp_dir))
+
+    def remove_tmp(self):
+        """Remove the units' temporary directory (every unit has ended); returns False when something is left."""
+        if self.tmp_dir is None:
+            return True
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+        return not self.tmp_dir.exists()
 
     def run(self):
-        threads = [threading.Thread(target=self.worker, daemon=True)
-                   for _ in range(max(1, min(self.jobs_count, len(self.units))))]
-        for thread in threads:
+        self.setup_tmp()
+        self.threads = [threading.Thread(target=self.worker, daemon=True)
+                        for _ in range(max(1, min(self.jobs_count, len(self.units))))]
+        for thread in self.threads:
             thread.start()
-        for thread in threads:
+        for thread in self.threads:
             while thread.is_alive():
                 thread.join(0.5)
         self.kill_orphans()
+        self.remove_tmp()                     # main() removes it after an interrupt, once the units are killed
 
 
 def default_jobs():
@@ -826,7 +1004,7 @@ def summarize(sweep, wall, out=sys.stdout):
     lines.append('slowest: ' + ', '.join(f'{name} {r["seconds"]:.0f}s' for name, r in slowest))
     if sweep.orphans_killed:
         lines.append(f'orphaned processes left by units, killed at the end: {len(sweep.orphans_killed)}')
-        lines.extend(f'    {pid} {command}' for pid, command in sweep.orphans_killed[:10])
+        lines.extend(f'    {pid} {argv}' for pid, argv in sweep.orphans_killed[:10])
     if failing or not_run:
         lines.append(f'FAILING UNITS ({len(failing)})' + (f', NOT RUN ({len(not_run)})' if not_run else ''))
         for name in failing:
@@ -834,6 +1012,9 @@ def summarize(sweep, wall, out=sys.stdout):
             lines.append(f'--- {result["status"]} {name} (exit {result["exit"]}, {result["seconds"]:.0f}s, '
                          f'log {result["log"]})')
             lines.extend('    ' + line for line in tail(result['log']))
+        if sweep.deadlock:
+            lines.append('--- the chains left no runnable unit while none was running (a chain configuration '
+                         'error): the units left were not run')
         for name in not_run:
             lines.append(f'--- NOT RUN {name}')
     ok = not failing and not not_run
@@ -849,14 +1030,16 @@ def summarize(sweep, wall, out=sys.stdout):
 
 
 def save_timings(sweep):
-    previous = load_previous()
-    for name, result in sweep.results.items():
-        if not result.get('stopped'):
-            previous[name] = round(result['seconds'], 1)
-    try:
-        TIMINGS.write_text(json.dumps(previous, indent=1, sort_keys=True) + '\n')
-    except OSError:
-        pass
+    """results.tsv beside the logs; the unit times into sweep.timings (main: build/host/sweep/timings.json)."""
+    if sweep.timings is not None:
+        previous = load_previous(sweep.timings)
+        for name, result in sweep.results.items():
+            if not result.get('stopped'):
+                previous[name] = round(result['seconds'], 1)
+        try:
+            Path(sweep.timings).write_text(json.dumps(previous, indent=1, sort_keys=True) + '\n')
+        except OSError:
+            pass
     with open(sweep.log_dir / 'results.tsv', 'w') as handle:
         for name, result in sorted(sweep.results.items()):
             counts = result['counts']
@@ -899,32 +1082,51 @@ def main(argv):
         suffix += 1
         log_dir = SWEEP_DIR / f'{stamp}-{suffix}'
     log_dir.mkdir(parents=True)
-    sweep = Sweep(units, jobs, timeout, log_dir, reaper=become_subreaper())
+    pruned = prune_runs()
+    sweep = Sweep(units, jobs, timeout, log_dir, reaper=become_subreaper(), tmp_dir=log_dir / 'tmp')
+    sweep.timings = TIMINGS
     print(f'host sweep: {len(units)} units, {jobs} workers, timeout {timeout}s; '
-          f'logs in {log_dir}', flush=True)
-    previous = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+          f'logs in {log_dir}; temporary files in {log_dir / "tmp"}' +
+          (f'; removed {len(pruned)} older run(s), keeping {KEEP_RUNS}' if pruned else ''), flush=True)
+    return execute(sweep)
 
-    def interrupted(signum, _frame):
-        sweep.stop()
+
+def execute(sweep):
+    """Run a sweep with SIGINT/SIGTERM/SIGHUP handling, save the timings and print the summary; returns
+    the exit status (130 after a signal). The units' temporary directory is removed in every case."""
+    previous = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    interrupted = []
+
+    def on_signal(signum, _frame):
+        # Only raise: the stop runs in the except block below, outside any lock the main thread may
+        # hold here. A further signal while it runs is ignored, so the cleanup is not cut short.
+        if interrupted:
+            return
+        interrupted.append(signum)
         raise KeyboardInterrupt(signum)
 
     for sig in previous:
-        signal.signal(sig, interrupted)
+        signal.signal(sig, on_signal)
     started = time.monotonic()
     try:
-        sweep.run()
-    except KeyboardInterrupt:
-        sweep.stop()
-        sweep.kill_orphans()
-        print('host sweep: interrupted; running units killed', flush=True)
+        try:
+            sweep.run()
+        except KeyboardInterrupt:
+            interrupted.append(0)             # also a Ctrl-C delivered as KeyboardInterrupt directly
+            sweep.stop()
+            sweep.join_workers()
+            sweep.kill_orphans()
+            sweep.emit('host sweep: interrupted; running units killed')
+            save_timings(sweep)
+            summarize(sweep, time.monotonic() - started, out=sweep.out)
+            return 130
         save_timings(sweep)
-        summarize(sweep, time.monotonic() - started)
-        return 130
+        return summarize(sweep, time.monotonic() - started, out=sweep.out)
     finally:
+        if not sweep.remove_tmp():
+            sweep.emit(f'host sweep: could not remove {sweep.tmp_dir}')
         for sig, handler in previous.items():
             signal.signal(sig, handler)
-    save_timings(sweep)
-    return summarize(sweep, time.monotonic() - started)
 
 
 if __name__ == '__main__':

@@ -89,8 +89,12 @@ of `unittest discover -s tests/host` (the long ones as the groups of
 `tests/host/suite_groups.json`) and the font discovery as separate units,
 `CIUKI_HOST_JOBS` at a time (default `min(12, nproc - 2)`), each bounded by
 `CIUKI_HOST_TIMEOUT` seconds (default 900). It prints one line per unit and a
-summary, keeps each unit's output under `build/host/sweep/<UTC stamp>/`, and
-exits 0 only when every unit passed. `python3 scripts/test/host_sweep.py
+summary, keeps each unit's output under `build/host/sweep/<UTC stamp>/` (the
+three newest runs; the units' `TMPDIR` is `tmp/` there, removed at the end),
+and exits 0 only when every unit passed. The script unit runs
+`host_kernel_tests.sh --without-suite-groups`, which skips the invocations that
+only repeat a sweep unit (its `sweep_unit` lines); run alone, without the flag,
+the script runs everything as before. `python3 scripts/test/host_sweep.py
 --list` shows the units and their chains (units that must not run at the same
 time); rules: [test architecture](design/test-architecture.md#parallel-host-sweep-fx-hostpar-2026-12-23).
 
