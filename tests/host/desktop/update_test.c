@@ -25,7 +25,12 @@ static int call(void *ctx, struct ciuki_update_job *j)
         struct timespec pause = {0, 1000000}; nanosleep(&pause, NULL);
     }
     pthread_mutex_lock(&kernel_lock);
-    if (fail_next) { int e = fail_next; fail_next = 0; pthread_mutex_unlock(&kernel_lock); return e; }
+    /* The injected failure is the step's (STAGE), never a STATUS read: upd_poll
+     * reads STATUS every turn and is not held, so under load it could take the
+     * failure first (lead fix 2026-12-24, 1.0.0-beta.1 sweep). */
+    if (fail_next && j->action != CIUKI_UPDATE_STATUS) {
+        int e = fail_next; fail_next = 0; pthread_mutex_unlock(&kernel_lock); return e;
+    }
     switch (j->action) {
     case CIUKI_UPDATE_STAGE:
         stages++; snprintf(staged, sizeof(staged), "%s", j->path);

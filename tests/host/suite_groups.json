@@ -162,7 +162,9 @@
     ],
     "hlmenu6-user-a": [
      "Hlmenu6Tests.test_user",
-     "Hlmenu6Tests.test_round2_user",
+     "Hlmenu6Tests.test_round2_user"
+    ],
+    "hlmenu6-user-a2": [
      "Hlmenu6Tests.test_round3_user",
      "Hlmenu6Tests.test_round4_user"
     ],
@@ -171,17 +173,24 @@
     ],
     "hlmenu6-user-c": [
      "Hlmenu6Tests.test_round6_user",
-     "Hlmenu6Tests.test_round7_user",
+     "Hlmenu6Tests.test_round7_user"
+    ],
+    "hlmenu6-user-d": [
      "Hlmenu6Tests.test_round8_user",
-     "Hlmenu6Tests.test_round9_user",
+     "Hlmenu6Tests.test_round9_user"
+    ],
+    "hlmenu6-user-e": [
      "Hlmenu6Tests.test_round11_user"
     ]
    },
    "measured_seconds": {
     "hlmenu6-desktop": 443,
-    "hlmenu6-user-a": 546,
+    "hlmenu6-user-a": 273,
+    "hlmenu6-user-a2": 273,
     "hlmenu6-user-b": 521,
-    "hlmenu6-user-c": 569
+    "hlmenu6-user-c": 228,
+    "hlmenu6-user-d": 228,
+    "hlmenu6-user-e": 114
    }
   },
   "tests.host.win32.test_kernel_loader": {

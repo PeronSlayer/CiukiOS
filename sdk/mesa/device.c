@@ -284,8 +284,15 @@ static int exchange(struct cm_device *d,struct ciuki_w32_render3d_args *a,void *
      * 407-409 and 454-456), so that one batch of primitives is dropped
      * (missing from the frame, no error). It takes four claims by other
      * processes, each between this replay and its retry; the bound keeps a
-     * process from spinning against them. */
-    for(unsigned tries=0;e==-116 && !d->replaying && tries<4;tries++) {
+     * process from spinning against them.
+     * Lead fix 2026-12-24: the replay is the classic DRI1 device's. A
+     * buffer-object family (cm_driver.buffer_objects) keeps no RAM image
+     * and nothing to replay; its -ESTALE is the DRI2 invalidation that the
+     * driver answers itself by asking for its buffers again
+     * (drivers/radeon/kms.c present, d->buffers), so it goes back
+     * unchanged. Retrying it here hid the requery (the i386 production tier
+     * of tests/host/test_mesa_radeon_kms_wgl.py). */
+    for(unsigned tries=0;e==-116 && !d->replaying && !(d->driver && d->driver->buffer_objects) && tries<4;tries++) {
         d->replaying=1;
         int r=replay(d);
         d->replaying=0;

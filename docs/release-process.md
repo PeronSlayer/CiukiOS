@@ -714,6 +714,21 @@ from the built-revision allowlist, with no source/key exceptions; its hits are
 included in that manifest field too. Editing the local allowlist does not grant
 an exception to an image whose built revision does not contain the row.
 
+A tar archive's ignored bytes (member data padding, the end blocks and what
+follows them) must be zero. The same allowlist's `tar_member_padding` rows
+(exact keys `archive_sha256`, `repository_path`, `padded_members`,
+`provenance`) excuse nonzero *member data padding* in one tracked upstream
+archive shipped byte for byte: the decoded tar must have that SHA-256, sit at
+that repository path in the nested audit path, and have exactly
+`padded_members` members with nonzero padding. The end blocks and the bytes
+after them keep the zero check, every member is still audited, and hits are
+reported in `public_test_key_hits` with `tar_member_padding: true`. The one row
+(lead decision 2026-12-24, 1.0.0-beta.1 dry run) is
+`third_party/libXfont-1.4.1/libXfont-1.4.1.tar.bz2`, the X.Org release of
+October 2009 (MD5 and SHA-1 as in its announcement), whose padding holds 44
+members' stale text from the packer; a repacked archive would no longer be the
+upstream file.
+
 Research: the [XZ LZMA-alone format specification](https://raw.githubusercontent.com/tukaani-project/xz/master/doc/lzma-file-format.txt)
 defines property, dictionary and size fields rather than fixed magic, so a
 malformed PE can incidentally fit the header. The bounded decoder remains

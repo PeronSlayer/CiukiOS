@@ -339,6 +339,18 @@ RELAUDIT_NOTICES = {
     "R128-DDX-NOTICE.txt": "xf86-video-r128-6.12.1/NOTICE.txt",
     "R128-DDX-COPYING.txt": "xf86-video-r128-6.12.1/upstream/COPYING",
     "Trident-DDX-NOTICE.txt": "xf86-video-trident-1.4.0/NOTICE.txt",
+    # Lead fix 2026-12-24 (1.0.0-beta.1 dry run): the notices of the imports
+    # integrated since round 2 (Intel UXA, Chrome9 modesetting and KMS
+    # support, ACPI backlight detection, X.Org font/Xv protocol and libXfont).
+    "Intel-DDX-NOTICE.txt": "xf86-video-intel-2.21.15/NOTICE.txt",
+    "Modesetting-DDX-NOTICE.txt": "xf86-video-modesetting-0.9.0/NOTICE.txt",
+    "Modesetting-DDX-COPYING.txt": "xf86-video-modesetting-0.9.0/COPYING",
+    "Linux-ACPI-6.1.100-NOTICE.txt": "linux-acpi-6.1.100/NOTICE.txt",
+    "Linux-Chrome9-support-README.md": "linux-chrome9-support/README.md",
+    "fontsproto-2.1.0-COPYING.txt": "fontsproto-2.1.0/COPYING",
+    "libXfont-1.4.1-COPYING.txt": "libXfont-1.4.1/COPYING",
+    "videoproto-2.3.2-Xv.h": "videoproto-2.3.2/Xv.h",
+    "videoproto-2.3.2-Xvproto.h": "videoproto-2.3.2/Xvproto.h",
 }
 
 

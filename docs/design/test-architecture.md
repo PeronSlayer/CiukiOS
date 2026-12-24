@@ -714,12 +714,21 @@ subsets and `check` requires them to be disjoint and to equal
 | `presenter-fslife-3` | lifecycle: tdfx, riva128, vmwaresvga, s3savage, s3trio64 | 381 |
 | `presenter-fslife-4` | lifecycle: s3virge, i740, i810, intel2d, vesa | 374 |
 | `hlmenu6-desktop` | `test_desktop`, `test_round2_desktop`, `test_round3_desktop` | 443 |
-| `hlmenu6-user-a` | `test_user`, `test_round2_user`, `test_round3_user`, `test_round4_user` | 546 |
+| `hlmenu6-user-a` | `test_user`, `test_round2_user` | 273 (split) |
+| `hlmenu6-user-a2` | `test_round3_user`, `test_round4_user` | 273 (split) |
 | `hlmenu6-user-b` | `test_round5_user` | 521 |
-| `hlmenu6-user-c` | `test_round6_user`, `test_round7_user`, `test_round8_user`, `test_round9_user`, `test_round11_user` | 569 |
+| `hlmenu6-user-c` | `test_round6_user`, `test_round7_user` | 228 (split) |
+| `hlmenu6-user-d` | `test_round8_user`, `test_round9_user` | 228 (split) |
+| `hlmenu6-user-e` | `test_round11_user` | 114 (split) |
 | `kernel-loader-core` | the 16 corpus, mapping, demand, protection and kernel32-wrapper tests of `tests.host.win32.test_kernel_loader`, including `test_core_observer_result_pages_are_free_after_actual_imports` (83 s in the group; 160 s alone, fixture build included) and the dialogs startup (82 s) | 196 |
 | `kernel-loader-imports` | `test_gl_result_page_is_free_after_actual_imports`, `test_shipped_programs_and_builtins_import_closure`, `test_upper_and_kernel32_result_pages_are_free_after_actual_imports`, `test_upper_directsetup_store_measurements` (82 s in the group; 157 s alone, fixture build included) | 273 |
 | `kernel-loader-processes` | `test_kernel32_create_process_transaction`, `test_kernel32_search_and_spawn_exit_races`, `test_production_builtin_store_through_kernel_loader`, `test_restart_fixture_startup_and_result_page_on_kernel_model`, `test_win16_host_starts_on_kernel_spawn_and_takes_is5_fallback` (81 to 88 s each) | 442 |
+
+The 1.0.0-beta.1 sweep (2026-12-24, twelve workers, load about 13) took
+`hlmenu6-user-c` past the 900 s bound: each round test took 187 to 199 s
+there against about 114 s alone, and `hlmenu6-user-a` took 825 s. Both were
+split to at most two tests; "(split)" marks the old group measure divided per
+test until the next measured run.
 
 fx-hostred2 (2026-12-23) added `tests.host.win32.test_kernel_loader` (25 tests):
 measured in two batches at idle priority it took 1031 s, over the bound, because
