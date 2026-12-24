@@ -940,6 +940,36 @@ worktree:
 | `resize-1` | layout, tasks, ciuknote, wordpad, paint, regedit, music, mplayer, help, logview, quickview, viewer, terminal (13) | 327 |
 | `resize-2` | briefcase, sysmon, sysinfo, control, printers, files, mail, games, serial, schedtask, ciukide (11) | 315 |
 
+The sweep of the integrated tree at 96ea4bd46 (2026-12-24) found four more
+test defects:
+- The `g6-counting` frame of `tests/host/desktop/files_properties_test.c`
+  showed "calculating... free" in the Files status bar under load. A stack
+  print in the fake `space()` showed the query came from `scan_run` (the
+  SCAN_REFRESH started by Apply on the label sheet before it), still in flight
+  when the test set the volume counting: `sheet()` waits for scans only after
+  the caller changed the state. The test now waits before the change
+  (`files_test_wait`; every scan kind sets `reading`). Before, 8 of 12
+  concurrent runs differed; after, 16 of 16 match the pin.
+- In an integration worktree the owner's driver pack under third_party/ is a
+  symbolic link, and `driver_pack_io.c` refuses linked roots by design
+  (`test_pack_windows98_selection`: `-22`). The NDIS tests (`test_package`,
+  `test_loader`, `test_vxd`, `test_isa`) resolve the pack path; links inside
+  the pack are still refused file by file, and the refusal itself is tested
+  with synthetic links (`package_test.c`, `inf_locale_test.c`).
+- `lan2-departure` with `--expect-lost`: the patched dplayx (patch 0053,
+  `DP_LoseSession`) queues DPSYS_SESSIONLOST and marks the session lost under
+  one lock, and from then on Send answers DPERR_CONNECTIONLOST
+  (0x88770168), also before the peer has read the message. The probe failed
+  on such a send (`test_host_close_ends_session`, also without load). It now
+  accepts DPERR_CONNECTIONLOST in that scenario after the player count was
+  reached, and fails if the queue is empty and DPSYS_SESSIONLOST has not come
+  within 10 s; any other failed send prints its HRESULT
+  (docs/validation/fx-winerec.md).
+- `test_tdfx_napalm` ran the third_party/glide3x/ciuki generators without
+  `-B`; outside the chain environment they left a `__pycache__` there, which
+  stops `host_kernel_tests.sh` at its check for bytecode in third_party. They
+  now run with `sys.executable -B`, as in `test_voodoo`.
+
 ## More suite groups: modules over the unit bound (fx-hostred2b, 2026-12-24)
 
 The parallel host sweep (fx-hostpar, `scripts/test/host_sweep.py`) gives every

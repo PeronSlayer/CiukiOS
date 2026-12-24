@@ -13,8 +13,9 @@
  * player whose departure is awaited: one DPSYS_DESTROYPLAYERORGROUP for it
  * (after DPSYS_DELETEPLAYERFROMGROUP with "--expect-group"), then chat from
  * the remaining peers; "--expect-kept": it ends abnormally and stays in the
- * session (no DPSESSION_KEEPALIVE); "--expect-lost": DPSYS_SESSIONLOST, then
- * sends to the session fail with DPERR_CONNECTIONLOST; "--wait-for=NAME":
+ * session (no DPSESSION_KEEPALIVE); "--expect-lost": DPSYS_SESSIONLOST, and
+ * sends to the session fail with DPERR_CONNECTIONLOST from the moment it is
+ * queued (also before this peer reads it); "--wait-for=NAME":
  * also three chats from that player. DPSYS_HOST is logged as "sys host".
  * "--timeout=S" (default 60). Same session GUID as directplay.c.
  * SPDX-License-Identifier: MIT */
@@ -135,23 +136,24 @@ int WINAPI entry(void)
              * peer is done, or every other live peer left and only a kept
              * (abnormally ended) one remains, that is no fault. */
             HRESULT sent=IDirectPlayX_Send(play,player,DPID_ALLPLAYERS,DPSEND_GUARANTEED,chat,sizeof(chat));
-            /* A session that ends ("--expect-lost": the host closed or was
-             * killed) resets the host's connection before this peer reads
-             * DPSYS_SESSIONLOST from its queue: a guaranteed send meanwhile
-             * fails with DPERR_CONNECTIONLOST (Wine 10 dlls/dpwsockx
-             * dpwsockx_main.c, a reset connection) or DPERR_UNAVAILABLE (its
-             * WSASend failing), so it is no fault if DPSYS_SESSIONLOST follows
-             * within 10 s (checked below). */
+            /* "--expect-lost" (the host closed or was killed): the patched
+             * dplayx (third_party/wine/patches/0053, DP_LoseSession) queues
+             * DPSYS_SESSIONLOST and marks the session lost under one lock;
+             * from then on Send answers DPERR_CONNECTIONLOST, also before this
+             * peer has read the message. Such a send is no fault if the
+             * message is then found in the queue (checked when it is empty). */
             if(FAILED(sent)&&!done&&!othersLeft){
-                if(lost&&trigger&&(sent==DPERR_CONNECTIONLOST||sent==DPERR_UNAVAILABLE)){
+                if(lost&&trigger&&sent==DPERR_CONNECTIONLOST){
                     if(!refusedAt){refusedAt=now;emit(hex(put(0,"send refused before DPSYS_SESSIONLOST hr="),(DWORD)sent));}
                 } else {emit(hex(put(0,"FAIL guaranteed send hr="),(DWORD)sent));ExitProcess(1);}
             }
             last=now;
         }
-        require(!refusedAt||lostAt||now-refusedAt<10000,"FAIL sends refused without DPSYS_SESSIONLOST\r\n");
         DPID from,to;DWORD n=sizeof(buffer);HRESULT hr=IDirectPlayX_Receive(play,&from,&to,DPRECEIVE_ALL,buffer,&n);
-        if(hr==DPERR_NOMESSAGES){Sleep(10);continue;}
+        if(hr==DPERR_NOMESSAGES){
+            require(!refusedAt||lostAt||now-refusedAt<10000,"FAIL sends refused without DPSYS_SESSIONLOST\r\n");
+            Sleep(10);continue;
+        }
         require(SUCCEEDED(hr),"FAIL receive\r\n");
         if(from==DPID_SYSMSG){
             DWORD type=((DPMSG_GENERIC *)buffer)->dwType;

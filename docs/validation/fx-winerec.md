@@ -135,6 +135,12 @@ host case runs `--expect-lost` (no `lan-t23` guest recipe does). Three isolated 
 exit 0 each, both stayers `sys destroy … name=host`, `sys sessionlost`, `PASS … session lost,
 sends refused`.
 
+Update 2026-12-24: the race came back in the integrated-tree sweep (stayer1 this time, and stayer2
+in an isolated run without load, `hr=88770168`, DPERR_CONNECTIONLOST). The probe now accepts a
+send refused with DPERR_CONNECTIONLOST under `--expect-lost` once the player count was reached,
+and fails only if its queue is empty and DPSYS_SESSIONLOST has not come within 10 s of that send;
+any other failed send prints its HRESULT.
+
 `scripts/win32/upper_dlls.py` without an image: `build-builtins` (dsetup.dll `b675b210…`,
 dsetup32.dll `6dd8358d…`) and `source-audit build/apps/win32` exit 0. `audit` exits 1 by design
 on a folder holding only the core (its imports and forwarders into the reused msvcrt, advcrypt
