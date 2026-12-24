@@ -41,6 +41,42 @@
     "gl-families": 301
    }
   },
+  "tests.host.desktop.test_resize": {
+   "groups": {
+    "resize-1": [
+     "ResizeTests.test_layout",
+     "ResizeTests.test_tasks",
+     "ResizeTests.test_ciuknote",
+     "ResizeTests.test_wordpad",
+     "ResizeTests.test_paint",
+     "ResizeTests.test_regedit",
+     "ResizeTests.test_music",
+     "ResizeTests.test_mplayer",
+     "ResizeTests.test_help",
+     "ResizeTests.test_logview",
+     "ResizeTests.test_quickview",
+     "ResizeTests.test_viewer",
+     "ResizeTests.test_terminal"
+    ],
+    "resize-2": [
+     "ResizeTests.test_briefcase",
+     "ResizeTests.test_sysmon",
+     "ResizeTests.test_sysinfo",
+     "ResizeTests.test_control",
+     "ResizeTests.test_printers",
+     "ResizeTests.test_files",
+     "ResizeTests.test_mail",
+     "ResizeTests.test_games",
+     "ResizeTests.test_serial",
+     "ResizeTests.test_schedtask",
+     "ResizeTests.test_ciukide"
+    ]
+   },
+   "measured_seconds": {
+    "resize-1": 327,
+    "resize-2": 315
+   }
+  },
   "tests.host.test_presenter_display": {
    "partitions": {
     "PresenterTests.test_fullscreen_lifecycle_families": {

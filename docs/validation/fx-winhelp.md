@@ -203,3 +203,126 @@ confinement preflight before mapping any PE. Guest COM activation, real HWND
 surface/input integration and whole Wine UI acceptance therefore remain
 unqualified. No QEMU, image build or hardware run is performed by this
 worktree; static staging never sets `runtime_qualified` to true.
+
+## fx-hostred2c: the context popup and the activation transfer (2026-12-24)
+
+`win32.wine.test_help_deployment` `test_whole_viewers_on_confined_runtime`
+failed `HLP has an actual visible popup` (`tests/host/win32/wine/whole_viewer.c:76`).
+The suspects were cross-process `FindWindowExA`, `GetWindowLongA(GWL_STYLE)` and
+`GetDlgItem`. A diagnostic copy of the fixture listed the top-level windows
+right after `WinHelpA(HELP_CONTEXTPOPUP)` returned TRUE. Only the main
+`MS_WINHELP` window and the viewer's own window were left, and the main window's
+style and its 0x701 child were read correctly across processes. So the popup
+had been destroyed before `WinHelpA` returned. The winhlp32 child's log shows
+the same order: CREATE, show, ACTIVATE, then CLOSE of the popup.
+
+Cause: the window manager answers the popup's activation request with two
+`DESK_V3_ACTIVATE` events before its RESULT. The first has focused 0 for the
+main window, with the same-application-thread word. The second has focused 1
+for the popup (`desk_focus` in the window manager's `input.c`; the H1 adapter's
+`activate`). USER handled them one at a time, so the main window got
+`WM_ACTIVATE(WA_INACTIVE)` with lParam 0 (`sdk/win32/user32/input.c`
+`activate_thread`, the `changed && old` pair). Wine's
+`programs/winhlp32/winhelp.c` `WINHELP_CheckPopup` treats a `WA_INACTIVE` whose
+lParam is not the main window, the popup or a window the main window owns as
+another application taking the activation. It then calls
+`WINHELP_ReleaseWindow(popup)`.
+
+Sources: Microsoft Learn,
+[WM_ACTIVATE](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-activate)
+("If the low-order word of wParam is WA_INACTIVE, lParam is the handle to the
+window being activated"). Wine 10.0 `dlls/win32u/input.c` `set_active_window`
+sends `WM_NCACTIVATE`/`WM_ACTIVATE` to the previous window naming the new one,
+then to the new window naming the previous one, and then calls
+`set_focus_window`.
+
+Decision: the thread's own activation request (`u32_set_active`, behind
+`ShowWindow`, `SetWindowPos` and `SetActiveWindow`; and `SetForegroundWindow` of
+its own window) is one activation. While the request waits, a same-thread
+deactivation of the active window is held. The activation that follows then
+moves the activation from that window in Windows order. The hold ends with the
+deactivation as it came in four cases: another deactivation, an activation that
+does not take place, a nested request, or the end of the request. The window
+manager's own activations (a click, Alt+Tab, another application) are
+unchanged. Host-model regression: `tests/host/win32/user32/helppopup_test.inc`.
+It fails on the unchanged `input.c` and the deployment test fails on the
+unchanged core store; `build/codex/hostred2c-report.md` has the commands.
+
+## fx-hostred2c round 2: activations the window manager starts inside the thread (2026-12-24)
+
+Review rv-hostred2c found the same defect class on a path round 1 left out
+(its decision D1). An activation the window manager starts itself between two
+top-level windows of one thread (Alt+Tab, or the activation that follows a click)
+still deactivated the old window with lParam 0, so the WM_ACTIVATE path of
+`WINHELP_CheckPopup` released the popup on such a change (for example Alt+Tab
+between the WinHelp windows). A button-down outside the popup still releases it
+through `WM_LBUTTONDOWN`/`WM_NCLBUTTONDOWN` (`programs/winhlp32/winhelp.c:974-985`),
+as winhlp32 does on Windows; that path is unchanged (review rv-hostred2c-r2 Nit 1).
+This section replaces round 1's sentence "The window manager's own activations ...
+are unchanged" for changes that stay inside the thread.
+
+Sources (Wine 10.0, `build/external/wine-10.0`):
+
+- `dlls/win32u/input.c:2113` `set_foreground_window`. When the new window
+  belongs to the calling thread, it calls `set_active_window(hwnd, NULL, mouse,
+  TRUE, 0)` (`:2145-2146`), whoever started the change. Only a change between
+  threads passes 0. The old window's thread gets
+  `WM_WINE_SETACTIVEWINDOW(0)` (`:2136-2138`), which
+  `dlls/win32u/message.c:2100-2106` turns into `set_active_window(0)`. When the
+  old window is this thread's and the new one another thread's, the call is
+  `set_active_window(0)` (`:2139-2140`).
+- `dlls/win32u/input.c:1915` `set_active_window`. The WH_CBT hook gets
+  `hWndActive = previous` (`:1929-1931`). The previous window's
+  `WM_NCACTIVATE(FALSE)` and `WM_ACTIVATE(WA_INACTIVE)` name the new window
+  (`:1933-1938`), and the new window's pair names the previous one
+  (`:1993-1997`). The focus moves only if the window is still active
+  (`:2002-2014`).
+- The window manager's deactivation names the new window's Win32 thread in its
+  third word (`apps/desktop/input.c:551-558` in `desk_focus`, the 12-byte form
+  for a Win32 client). One `desk_focus` call queues the focus-0 event, the
+  held-modifier keys (`:586-590`) and the focus-1 event (`:592-597`) in that
+  order, on the one send queue the process's windows share
+  (`apps/desktop/client.c:1645-1662`).
+
+Decision (`sdk/win32/user32/input.c`, `desktop.c`, `internal.h`):
+
+- `u32_activate_thread` also holds a focused-0 event when no request is
+  pending, if all of these hold (`transfer_holds`):
+  - the event's thread word is non-zero and names this thread;
+  - its second word says the activation stays in the application thread;
+  - the window is this thread's active top-level window;
+  - nothing is held yet.
+- The 8-byte form and a zero thread id are delivered at once, as before. This
+  covers the H1 adapter and a system-modal overlay of another program.
+- The hold has a bound. `pump()` calls `u32_activate_drained` after
+  `lease_input_drain(u32_drain_channel(t))`. When no request of the thread is
+  waiting, it delivers a held deactivation as it came. A pair split across two
+  reads, or across the drain's 256-packet limit, still gets lParam 0. A
+  deactivation is never lost and never waits past the pump that read it.
+- Round 1's settle points stay:
+  - another deactivation;
+  - an activation that does not take place (a hidden window, a WH_CBT
+    refusal);
+  - the thread's own request (`transfer_begin`);
+  - the end of the request (`transfer_end`).
+- `transfer_end` saves the last error before it delivers a held deactivation
+  and restores it afterwards (review finding 3). `u32_set_active` and
+  `SetForegroundWindow` therefore still read the request's own error 5.
+- `tests/host/win32/user32/test_user32.py` `LATER_ENTRIES` gives an earlier
+  `input.c` an empty `u32_activate_drained` for the old-revision comparison
+  builds.
+
+A held window stays active until the activation that follows it. A WH_CBT hook
+then sees it as `hWndActive`, as in Wine (`:1929-1931`); before, the hook saw 0.
+
+`activate_thread`'s deferral of a hidden window's activation (`focus_pending`)
+cannot be reached from a window manager event. The hidden-window return just
+before it ends such an activation first. Case d1 covers that return.
+
+Host-model regression: `tests/host/win32/user32/helppopup_test.inc` cases a-j
+(review finding 4). Its names now start with `hpop_` (review finding 1). Each
+case was run alone (`CIUKI_HELPPOPUP_CASES`) on the fixed tree, on HEAD's
+`input.c`, on HEAD's `desktop.c`, on round 1's base `input.c` (`0b3181154`),
+and on nine single-edit mutants of the new `input.c`. Every case passes on
+the fixed tree and fails under at least one variant. The failing line
+numbers are in `build/codex/hostred2c-report.md`, section "Round 2".

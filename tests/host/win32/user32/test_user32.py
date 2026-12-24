@@ -61,6 +61,10 @@ LATER_ENTRIES=(
     # holds nothing past its ShowWindow.
     ('sdk/win32/user32/display.c','void W32API w32_user_display_show_mode_end(uintptr_t h) {','(void)h;}'),
     ('sdk/win32/user32/display.c','BOOL u32_display_mode_idle(DWORD mask) {','(void)mask;return 0;}'),
+    # fx-hostred2c round 2: the end of a pump's drain settles a deactivation
+    # held for the activation that follows it (desktop.c pump). An earlier
+    # input.c holds none.
+    ('sdk/win32/user32/input.c','void u32_activate_drained(struct u32_thread *t) {','(void)t;}'),
 )
 
 def later_entries(out, substitute):
@@ -354,6 +358,8 @@ class User32Tests(unittest.TestCase):
         self.assertIn('PASS fx-hlnew CDS with held input: lease granted, carrier foreground',output)  # trial upd12o Half-Life New Game
         self.assertIn('PASS fx-instfocus MessageBox focus and keys:',output)  # acc-installers inno2/inno3
         self.assertIn('PASS fx-hlfinish Enter presses Fine on a hidden-then-shown modeless page',output)  # acc-hl 79aafa7d
+        self.assertIn('PASS fx-hostred2c an activation the thread requests while another of its windows is active is one transfer',output)  # host-sweep test_help_deployment
+        self.assertIn('PASS fx-hostred2c round 2 an activation the window manager starts inside the thread is one transfer',output)  # review rv-hostred2c
         self.assertIn('PASS fx-bksp Backspace/Tab/Enter/Esc/Ctrl/keypad WM_CHAR:',output)  # owner 2026-11-23 installers
         self.assertIn('PASS fx-t23logs EndDialog: an ended modeless prompt',output)  # trial boot 58 Half-Life
         self.assertIn('PASS fx-t23logs X1 USER:',output)  # trial boot 58: no WinEvent publication without a subscriber

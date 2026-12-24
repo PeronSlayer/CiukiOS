@@ -291,7 +291,6 @@
   "module:desktop.test_caretblink": 514,
   "module:desktop.test_certificates": 349,
   "module:desktop.test_low_resources": 272,
-  "module:desktop.test_resize": 811,
   "module:desktop.test_v3": 435,
   "module:l10n.test_apps": 422,
   "module:l10n.test_fit": 734,

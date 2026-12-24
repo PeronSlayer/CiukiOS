@@ -16,6 +16,8 @@ class SuiteGroupsTests(unittest.TestCase):
         # 900 s bound of the parallel sweep (build/codex/hostpar-report.md, 2026-12-23).
         # fx-hostred2b: the modules measured over the 900 s bound alone on 2026-12-23/24 joined them
         # (docs/validation/fx-hostred2b.md).
+        # fx-hostred2c: tests.host.desktop.test_resize (646 s alone, 811 s in the 2026-12-23 sweep,
+        # over the 600 s target).
         self.assertEqual(set(suite_groups.load()), {
             'tests.host.win32.gl.test_gl', 'tests.host.test_presenter_display', 'tests.host.test_hlmenu6',
             'tests.host.win32.test_kernel_loader', 'tests.host.desktop.test_window_model',
@@ -24,7 +26,8 @@ class SuiteGroupsTests(unittest.TestCase):
             'tests.host.test_render3d', 'tests.host.test_radeon3d', 'tests.host.test_intel_ddx',
             'tests.host.test_modeseam', 'tests.host.test_hlmenu5', 'tests.host.test_hlmenu9',
             'tests.host.win32.test_hlreturn', 'tests.host.test_ntfs_rw', 'tests.host.win16.test_inst16',
-            'tests.host.win32.d3d9.test_d3dsav'})
+            'tests.host.win32.d3d9.test_d3dsav',
+            'tests.host.desktop.test_resize'})
 
     def test_discovery_keeps_a_module_to_its_own_tests(self):
         # fx-hostred2a: test_desktop's load_tests adds three sibling modules only to a load without

@@ -8175,6 +8175,7 @@ static void test_production_gdi(void) {
 #include "instfocus_test.inc"
 #include "b4inst_test.inc" /* fx-b4inst */
 #include "hlfinish_test.inc" /* fx-hlfinish */
+#include "helppopup_test.inc" /* fx-hostred2c */
 #include "msgboxindirect_test.inc" /* fx-pointprint c33 */
 #include "bksp_test.inc" /* fx-bksp */
 #include "modkeys_test.inc"
@@ -9797,6 +9798,7 @@ static void run(void) {
   ui_kernel_switch(0);
   if(getenv("CIUKI_HLFINISH_ONLY")){   /* fx-hlfinish: the finish-page case alone */
     test_hlfinish();
+    test_helppopup(); /* fx-hostred2c: the same fake window manager */
     for(UINT i=0;i<3;i++){ui_kernel_switch(i);CHECK(DestroyWindow(windows[i]));}
     ui_kernel_switch(0);wr_destroy(&server);ui_kernel_finish();return;
   }
@@ -9975,6 +9977,7 @@ static void run(void) {
   test_modal_prompt_wire();
   test_instfocus();
   test_hlfinish(); /* fx-hlfinish */
+  test_helppopup(); /* fx-hostred2c */
   test_b4inst_show_after_create(); /* fx-b4inst */
   test_msgboxindirect(); /* fx-pointprint c33 */
   test_bksp(); /* fx-bksp */

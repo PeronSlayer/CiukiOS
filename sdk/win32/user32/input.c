@@ -851,6 +851,8 @@ HWND W32API SetFocus(HWND h) {
  * win32ss/user/ntuser/winpos.c co_WinPosSetWindowPos calls
  * co_IntSetForegroundWindow, focus.c passes bFlash TRUE), which flashes. */
 HWND W32API SetActiveWindow(HWND h) { return u32_set_active(h, 0); }
+static HWND transfer_begin(struct u32_thread *t, HWND target);
+static void transfer_end(struct u32_thread *t, HWND outer);
 HWND u32_set_active(HWND h, BOOL flash) {
   U32_GUARD;
   struct u32_thread *t = u32_thread();
@@ -909,7 +911,11 @@ HWND u32_set_active(HWND h, BOOL flash) {
     if (!(w->style & WS_VISIBLE))
       w->focus_requested = 1;
     DWORD saved = GetLastError();
-    if (!u32_wire(w, DESK_V3_ACTIVATE, b, 8, -1)) {
+    struct u32_thread *own = w->tid == t->id ? t : 0; /* fx-hostred2c: one activation */
+    HWND outer = transfer_begin(own, h);
+    BOOL sent = u32_wire(w, DESK_V3_ACTIVATE, b, 8, -1);
+    transfer_end(own, outer);
+    if (!sent) {
       w->focus_requested = 0;
       /* fx-xprocwin round 3: refused by the foreground lock (the desktop
        * answers -EACCES): "The SetActiveWindow function activates a window,
@@ -1107,7 +1113,11 @@ BOOL W32API SetForegroundWindow(HWND h) {
    * zero ("If the window was not brought to the foreground, the return value
    * is zero") and the desktop flashes the window's taskbar button. */
   DWORD saved = GetLastError();
-  if (u32_wire(w, DESK_V3_ACTIVATE, b, 8, -1))
+  struct u32_thread *t = w->tid == u32_tid() ? u32_existing_thread(w->tid) : 0;
+  HWND outer = transfer_begin(t, w->handle); /* fx-hostred2c: one activation */
+  BOOL sent = u32_wire(w, DESK_V3_ACTIVATE, b, 8, -1);
+  transfer_end(t, outer);
+  if (sent)
     return 1;
   if (GetLastError() == 5)
     SetLastError(saved);
@@ -1192,13 +1202,129 @@ void u32_app_inactive(HWND h) {
 }
 /* UNSHOWN: the thread's activation of a hidden window, without the desktop
  * (w32_user_display_activate_app). */
-static void activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWORD other_tid, BOOL unshown);
+static BOOL activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWORD other_tid, BOOL unshown);
 static void unshown_inactive(struct u32_thread *t);
 /* fx-hlreturn round 7 (review r6, finding 4): the window being activated
  * that the next deactivation of activate_thread names in its pair's lParam
  * (0: none, or another application's); read and cleared at its entry. */
 static HWND activate_next;
+/* fx-hostred2c: a thread's own activation of one of its windows while
+ * another of its windows is active is one activation on Windows: the
+ * previous window's WM_NCACTIVATE(FALSE) and WM_ACTIVATE(WA_INACTIVE) name
+ * the window being activated, the new window's WM_NCACTIVATE(TRUE) and
+ * WM_ACTIVATE(WA_ACTIVE) name the previous one, and the focus moves last
+ * (Microsoft Learn, WM_ACTIVATE: "If the low-order word of wParam is
+ * WA_INACTIVE, lParam is the handle to the window being activated"; Wine
+ * 10.0 win32u/input.c set_active_window sends both pairs with the two
+ * windows, then set_focus_window). The window manager answers the request
+ * (u32_set_active, SetForegroundWindow) with two DESK_V3_ACTIVATE events
+ * before its RESULT: focused 0 for the window that loses the focus, its
+ * second word saying that the activation stays in this application thread,
+ * then focused 1 for the new window (desk_focus in the window manager's
+ * input.c; tests/host/win32/installers/h1_game.c activate). Taken one at a
+ * time, the previous window was deactivated with lParam 0, what a program
+ * reads as another application taking the activation: Wine's WINHLP32
+ * (programs/winhlp32/winhelp.c WINHELP_CheckPopup) then destroyed the
+ * HELP_CONTEXTPOPUP window it had just shown, before WinHelp returned. While
+ * the request waits, that deactivation is held (transfer_leaving) and the
+ * activation that follows it moves the activation from the held window, as
+ * Windows does. Anything else ends the hold first with the deactivation as it
+ * came: another deactivation, an activation that does not take place (a
+ * hidden window, a WH_CBT refusal), the end of the request. Key events the
+ * window manager routes between the two (held modifiers for the new window)
+ * do not end it: the activation moves in one step, as SetActiveWindow does.
+ * Round 2 (review rv-hostred2c, finding 2): the same holds for a change the
+ * window manager starts itself (Alt+Tab, an activation it starts) between two
+ * top-level windows of this thread. Wine routes a foreground change inside one thread
+ * through set_active_window(hwnd) (10.0 dlls/win32u/input.c
+ * set_foreground_window, lines 2145-2146), whose WM_NCACTIVATE/WM_ACTIVATE
+ * to the previous window name the new one (lines 1933-1938); only a change
+ * to another thread passes 0 (lines 2136-2140, WM_WINE_SETACTIVEWINDOW in
+ * message.c lines 2100-2106). The window manager's deactivation names the
+ * new window's thread in its third word (the 12-byte form, desk_focus), so
+ * one that names this thread is held without a request too. That hold lasts
+ * one read of the channel at most: the end of the pump that read it settles
+ * it (u32_activate_drained), so a pair split across two reads still comes
+ * as it did, with lParam 0, and no deactivation is lost or delayed. The
+ * 8-byte form and a zero thread id (the H1 adapter, a system-modal overlay
+ * of another program) are delivered at once, as before. */
+static void transfer_settle(struct u32_thread *t) {
+  HWND leaving = t ? t->transfer_leaving : 0;
+  if (!leaving)
+    return;
+  t->transfer_leaving = 0;
+  struct u32_window *w = u32_window(leaving);
+  if (w && t->input->active == leaving)
+    activate_thread(w, 0, t->transfer_active, t->transfer_tid, 0);
+}
+/* A request inside a window procedure run by an earlier one keeps its own
+ * target; the outer one is restored when it ends. */
+static HWND transfer_begin(struct u32_thread *t, HWND target) {
+  if (!t)
+    return 0;
+  transfer_settle(t);
+  HWND outer = t->transfer_target;
+  t->transfer_target = target;
+  return outer;
+}
+/* Round 2 (finding 3): the held deactivation runs window procedures, which
+ * may set the last error; the caller reads the request's own (5: refused by
+ * the foreground lock) after this returns. */
+static void transfer_end(struct u32_thread *t, HWND outer) {
+  if (!t)
+    return;
+  DWORD error = GetLastError();
+  transfer_settle(t);
+  SetLastError(error);
+  t->transfer_target = outer;
+}
+/* Round 2: the end of a pump, after u32_drain_channel read the channel. A
+ * hold no request of the thread waits for ends here. */
+void u32_activate_drained(struct u32_thread *t) {
+  if (t && !t->transfer_target)
+    transfer_settle(t);
+}
+/* Whether W's deactivation (focused 0, ACTIVE and OTHER_TID its words) is
+ * held for the activation that follows it: W is this thread's active
+ * top-level window, the activation stays in this application thread and
+ * nothing is held yet. During the thread's request the new window is the
+ * request's target; without one the event must name this thread. */
+static BOOL transfer_holds(struct u32_thread *t, const struct u32_window *w, BOOL active, DWORD other_tid) {
+  if (t->transfer_leaving || !active || w->tid != t->id || w->parent || t->input->active != w->handle)
+    return 0;
+  if (t->transfer_target)
+    return (!other_tid || other_tid == t->id) && w->handle != t->transfer_target && u32_window(t->transfer_target);
+  return other_tid && other_tid == t->id;
+}
 void u32_activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWORD other_tid) {
+  struct u32_thread *t = u32_existing_thread(u32_tid());
+  if (t && !focused) {
+    if (transfer_holds(t, w, active, other_tid)) {
+      t->transfer_leaving = w->handle;
+      t->transfer_active = active;
+      t->transfer_tid = other_tid;
+      return;
+    }
+    /* review rv-hostred2c-r2 Nit 2: the settled window's procedure may destroy this event's window
+     * (WINHLP32 destroys its owned popup on lParam 0); its slot is then free. */
+    HWND h = w->handle;
+    transfer_settle(t);
+    if (u32_window(h) != w) return;
+  } else if (t && t->transfer_leaving) {
+    HWND leaving = t->transfer_leaving;
+    if (w->handle == leaving) {
+      transfer_settle(t);
+      if (u32_window(leaving) != w) return;
+    } else {
+      t->transfer_leaving = 0;
+      if (!activate_thread(w, 1, active, other_tid, 0)) {
+        /* not activated: the held deactivation as it came */
+        t->transfer_leaving = leaving;
+        transfer_settle(t);
+      }
+      return;
+    }
+  }
   activate_thread(w, focused, active, other_tid, 0);
 }
 /* fx-hlreturn: DirectDraw set the exclusive level on a hidden window while
@@ -1406,15 +1532,15 @@ void W32API w32_user_display_activate_end(uintptr_t hwnd) {
     }
   }
 }
-static void activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWORD other_tid, BOOL unshown) {
+static BOOL activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWORD other_tid, BOOL unshown) {
   HWND next = focused ? 0 : activate_next; /* round 7: only the deactivation that asked for it */
   activate_next = 0;
   /* A deferred activation can outlive a hide; it cannot show or focus it. */
-  if (focused && !unshown && (!IsWindowVisible(w->handle) || w->parent)) return;
+  if (focused && !unshown && (!IsWindowVisible(w->handle) || w->parent)) return 0;
   HWND h = w->handle;
   struct u32_thread *t = u32_thread();
   if (!t)
-    return;
+    return 0;
   /* fx-filedlg: a hidden window is not activated (no WM_ACTIVATE,
    * WM_SETFOCUS or focus moves into its controls) until ShowWindow,
    * SetWindowPos or SetActiveWindow activates it: the Open dialog's
@@ -1424,7 +1550,7 @@ static void activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWO
   if (focused && !unshown && !(w->style & WS_VISIBLE) && !w->focus_requested) {
     w->focus_other_tid = other_tid;
     w->focus_pending = active ? 2 : 1;
-    return;
+    return 0;
   }
   w->focus_pending = w->focus_requested = 0;
   /* fx-hlreturn round 6 (review r5, finding 1): the thread holds H in the
@@ -1447,7 +1573,7 @@ static void activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWO
   if (focused && active && unshown_background(t, h)) {
     unshown_inactive_for(t, h);
     if (u32_window(h) != w || (!unshown && (!IsWindowVisible(h) || w->parent)))
-      return;
+      return 0;
   }
   HWND old = t->input->active;
   /* fx-hlrun: WH_CBT HCBT_ACTIVATE before the window becomes the active
@@ -1459,7 +1585,7 @@ static void activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWO
       HWND active;
     } cbt = {0, old};
     if (u32_hooks(5, 5 /* HCBT_ACTIVATE */, (WPARAM)h, (LPARAM)&cbt) || !u32_window(h))
-      return;
+      return 0;
   }
   if (focused) {
     t->input->active = h;
@@ -1553,7 +1679,7 @@ static void activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWO
     SendMessageA(h, WM_NCACTIVATE, 1, 0);
   if (focused) {
     if (!u32_window(h) || t->input->active != h)
-      return;
+      return 1;
     if (!t->input->focus || u32_root(u32_window(t->input->focus)) != w)
       SetFocus(h);
   } else if (t->input->focus && u32_root(u32_window(t->input->focus)) == w) {
@@ -1575,6 +1701,7 @@ static void activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWO
     } else
       u32_clear_input();
   }
+  return 1;
 }
 HWND W32API GetCapture(void) {
   U32_GUARD;
