@@ -16,6 +16,12 @@ class Hlmenu6Round12Tests(unittest.TestCase):
     def setUpClass(cls):
         OUT.mkdir(parents=True, exist_ok=True)
         cls.fixed = cls.base = None
+        # The USER fixture keeps its server state under build/host/win32/user32 (mkdtemp in
+        # user32_test.c run(), relative to the working directory). Create it here, as
+        # test_user32.run_fixture and test_hlmenu6 do, so this module does not depend on
+        # discovery order; without it both revisions abort at mkdtemp and the base's
+        # rejection proves nothing.
+        (ROOT / 'build/host/win32/user32').mkdir(parents=True, exist_ok=True)
 
     @classmethod
     def fixtures(cls, baseline=True):
@@ -102,7 +108,8 @@ class Hlmenu6Round12Tests(unittest.TestCase):
         begin = source.index('void __attribute__((weak)) w32_paint_blocked(')
         end = source.index('void w32_diagnostic_record(', begin)
         # The intervening texture parser has separate state and no paint callers.
-        paint = source[begin:end].partition('static void texture_record(')[0]
+        from tests.host.test_hlmenu6_r13 import paint_functions
+        paint = paint_functions(source[begin:end])
         map_begin = source.index('struct w32_profile_modules {')
         map_end = source.index('struct w32_diagnostic_state {', map_begin)
         resolve_begin = source.index('static void profile_refresh(')

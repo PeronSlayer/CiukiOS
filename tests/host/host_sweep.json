@@ -217,7 +217,7 @@
     "module:win32.d3d.test_d3d",
     "module:win32.d3d9.test_hl_d3d6",
     "module:win32.d3d9.test_provider",
-    "module:win32.d3d9.test_d3dsav",
+    "group:tests.host.win32.d3d9.test_d3dsav/*",
     "module:win32.d3d9.test_rwconv",
     "module:win32.d3d9.test_blend_renderers",
     "module:win32.d3d9.test_module_family"
@@ -243,7 +243,7 @@
     "module:test_print_w16render",
     "module:test_source_closure",
     "module:win16.test_apps",
-    "module:win16.test_inst16",
+    "group:tests.host.win16.test_inst16/*",
     "module:win16.test_prndrv",
     "module:win32.installers.test_installer_media"
    ]
@@ -254,6 +254,28 @@
    "units": [
     "module:test_sdk_smoke",
     "module:test_sdk_files"
+   ]
+  },
+  {
+   "name": "win32-gl-fixture",
+   "reason": "GLTests.build (tests/host/win32/gl/test_gl.py:71) writes fixed names (fixture-sanitize.o, glu-fixture.o, *.inc) into build/host/win32/gl; the test_gl groups, test_radeon3d's radeon3d-h1 group (test_radeon3d.py:78) and the modules that reuse GLTests build there (rv-hostred2b).",
+   "units": [
+    "group:tests.host.win32.gl.test_gl/*",
+    "group:tests.host.test_radeon3d/radeon3d-h1",
+    "module:test_rage3d",
+    "module:test_matrox3d",
+    "module:test_unichrome3d",
+    "module:test_vmwaresvga3d_h1",
+    "module:win32.gl.test_swgl",
+    "module:win32.d3d.test_d3d"
+   ]
+  },
+  {
+   "name": "presenter-fullscreen-lifecycle",
+   "reason": "test_modeseam's modeseam-families group (test_modeseam.py:67) and test_presenter_display's presenter-fslife groups (test_presenter_display.py:344) both link and run build/host/presenter/fullscreen_lifecycle_test (rv-hostred2b).",
+   "units": [
+    "group:tests.host.test_modeseam/modeseam-families",
+    "group:tests.host.test_presenter_display/presenter-fslife-*"
    ]
   }
  ],
@@ -281,34 +303,25 @@
   "module:test_dos_calibrate": 486,
   "module:test_glmodules_image": 348,
   "module:test_gpuhist": 280,
-  "module:test_hlmenu5": 852,
   "module:test_hlmenu7": 334,
-  "module:test_hlmenu9": 823,
-  "module:test_intel_ddx": 900,
   "module:test_intel_uxa": 430,
   "module:test_libgl": 488,
   "module:test_mesa_nouveau_wgl_kernel": 319,
+  "module:test_mesa_radeon_kms_wgl": 180,
   "module:test_mesa_wgl": 250,
-  "module:test_modeseam": 900,
   "module:test_nouveau_port": 325,
-  "module:test_ntfs_rw": 900,
   "module:test_openchrome_ddx": 567,
-  "module:test_radeon3d": 900,
   "module:test_radeon_kms": 253,
-  "module:test_render3d": 900,
   "module:test_updateux": 340,
   "module:test_vmwaresvga3d": 249,
   "module:test_voodoo_mesa": 399,
   "module:test_xddx": 265,
-  "module:win16.test_inst16": 900,
   "module:win32.codecs.test_codecs": 332,
-  "module:win32.d3d9.test_d3dsav": 900,
   "module:win32.d3d9.test_provider": 567,
   "module:win32.dialogs.test_dialogs": 832,
   "module:win32.input.test_input": 244,
   "module:win32.media.test_media": 383,
   "module:win32.test_hlpaint3": 578,
-  "module:win32.test_hlreturn": 900,
   "module:win32.test_registry": 318,
   "module:win32.user32.test_user32": 558,
   "script:host_kernel_tests.sh": 7043

@@ -469,10 +469,14 @@ sweep_unit python3 -B "$root/tests/host/test_savage_reset.py"
 # fx-followups7: the 3D service suite takes about 88 minutes whole and two single
 # tests exceed 15 minutes, so it runs in the parts of tests/host/test_render3d.py
 # (--check-parts verifies that they cover every test and call exactly once).
+# fx-hostred2b: the parts are the groups of tests.host.test_render3d in
+# tests/host/suite_groups.json; under --without-suite-groups the sweep runs them.
 python3 -B "$root/tests/host/test_render3d.py" --check-parts
-for part in $(python3 -B "$root/tests/host/test_render3d.py" --list-parts | cut -d' ' -f1); do
-    python3 -B "$root/tests/host/test_render3d.py" --part "$part"
-done
+if ((!suite_groups_external)); then
+    for part in $(python3 -B "$root/tests/host/test_render3d.py" --list-parts | cut -d' ' -f1); do
+        python3 -B "$root/tests/host/test_render3d.py" --part "$part"
+    done
+fi
 sweep_unit python3 -B "$root/tests/host/test_mesa_savage.py"
 sweep_unit python3 -B "$root/tests/host/test_q3perf3.py"
 # fx-q3cpu round 5/6: the Savage DRI shadow status page on the production
@@ -504,7 +508,10 @@ sweep_unit python3 -B "$root/tests/host/test_mesa_r128_wgl.py"
 sweep_unit python3 -B "$root/tests/host/test_mesa_radeon.py"
 sweep_unit python3 -B "$root/tests/host/test_mesa_radeon_wgl.py"
 sweep_unit python3 -B "$root/tests/host/test_mesa_radeon_gem.py"
-nice -n 19 python3 -B "$root/tests/host/test_mesa_radeon_kms_wgl.py"
+# rv-hostred2b: under the parallel sweep the module's own unit runs the native tier (main(argv), one TestCase).
+if ((!suite_groups_external)); then
+    nice -n 19 python3 -B "$root/tests/host/test_mesa_radeon_kms_wgl.py"
+fi
 if [[ ${CIUKI_SKIP_I386:-0} != 1 ]]; then
     nice -n 19 python3 -B "$root/tests/host/test_mesa_radeon_kms_wgl.py" --i386
 fi

@@ -252,9 +252,16 @@ class Recipe(unittest.TestCase):
                 self.assertEqual((entry['source'], entry['family'], entry['opengl32_family']), (source, family, number))
                 # Gallium modules: msvcrt + kernel32 (threads, TLS, VirtualAlloc); the Utah module is
                 # single-threaded and imports msvcrt only.
-                self.assertEqual(entry['imports'], ['msvcrt.dll'] if family in ('riva128', 's3v', 'trident')
+                self.assertEqual(entry['imports'], ['msvcrt.dll'] if family in ('riva128', 's3v')
                                  else ['kernel32.dll', 'msvcrt.dll'])   # the i740/SiS 315 modules: the Gallium PE profile
                 functions = glm.imported_functions(self.out / 'pe' / name)
+                if family == 'trident':
+                    # Mesa 6.5.3's trident UNLOCK_HARDWARE is DRM_UNLOCK, whose slow path is drmUnlock
+                    # (trident_lock.h). Since fx-chromerec Part 7 (a3b2588ea) the shared sdk/mesa/dri_platform.c
+                    # drmUnlock waits 1 ms and asks again on a transient refusal, as Linux's blocking
+                    # DRM_IOCTL_LOCK waits; on PE that wait is pe_runtime.c usleep -> kernel32 Sleep
+                    # (recland Part 2, 50ed606da). That is its only kernel32 name (no threads, no TLS).
+                    self.assertEqual(functions['kernel32.dll'], ['Sleep'])
                 self.assertEqual([n for n in functions['msvcrt.dll'] if n not in crt], [])
                 self.assertEqual([n for n in functions.get('kernel32.dll', []) if n not in kernel32], [])
                 if family not in HISTORICAL:         # the reviewed list of the Gallium PE profile

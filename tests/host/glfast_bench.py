@@ -63,8 +63,9 @@ def build(bridge=ROOT, name='glfast-bench'):
     subprocess.run(['clang', '-std=c17', '-g', '-Wall', '-Wextra', *EXTRA, '-ffunction-sections', '-fdata-sections',
                     '-DMESA_PRESENT_FIXTURE', '-Dmain=presenter_baseline_main', '-I' + str(ROOT / 'src/kernel/include'),
                     '-c', str(ROOT / 'tests/host/display_present_test.c'), '-o', str(presenter)], check=True)
-    subprocess.run(['clang', *flags, *map(str, units), str(lib), str(small), str(presenter), '-lm', '-pthread',
-                    '-o', str(binary)], check=True)
+    # --gc-sections as in test_glfast.py (presenter.o's unused display_present.c paths; glcost_bench.py)
+    subprocess.run(['clang', *flags, *map(str, units), str(lib), str(small), str(presenter), '-Wl,--gc-sections',
+                    '-lm', '-pthread', '-o', str(binary)], check=True)
     return out, binary
 
 

@@ -14,6 +14,17 @@ def previous(name):
     return subprocess.check_output(['git', 'show', BASE + ':' + name], text=True)
 
 
+def paint_functions(paint):
+    """The paint functions of the range from w32_paint_blocked to
+    w32_diagnostic_record, cut before the texture parser that follows them:
+    it has separate state and no paint callers. fx-gtatexenv (9ee924de2) put
+    its texenv_applied helper before texture_record; cutting at
+    texture_record kept that helper without its caller (-Wunused-function
+    under -Werror). Earlier revisions have only texture_record."""
+    marks = [paint.index(m) for m in ('static bool texenv_applied(', 'static void texture_record(') if m in paint]
+    return paint[:min(marks)] if marks else paint
+
+
 def page_source(source):
     """Use exact production functions plus the diagnostic dispatch prelude."""
     def section(start, end):
@@ -28,7 +39,7 @@ def page_source(source):
     return (section('struct w32_profile_modules {', 'struct w32_diagnostic_state {') +
             helpers +
             section('static void profile_refresh(', 'static void demand_lost(') +
-            paint.partition('static void texture_record(')[0] +
+            paint_functions(paint) +
             prefix + '    (void)p;(void)diag_token;' + keep + '\n}\n')
 
 
@@ -36,6 +47,12 @@ class Hlmenu6Round13Tests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         OUT.mkdir(parents=True, exist_ok=True)
+        # The USER fixture keeps its server state under build/host/win32/user32 (mkdtemp in
+        # user32_test.c run(), relative to the working directory). Create it here, as
+        # test_user32.run_fixture and test_hlmenu6 do, so this module does not depend on
+        # discovery order; without it both revisions abort at mkdtemp and the base's
+        # rejection proves nothing.
+        (ROOT / 'build/host/win32/user32').mkdir(parents=True, exist_ok=True)
 
     def test_user(self):
         fixed = build_fixture(OUT / 'fixed')

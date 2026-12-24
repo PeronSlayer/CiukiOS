@@ -81,8 +81,11 @@ def build(bridge=ROOT, name='glcost-bench'):
                     '-I' + str(ROOT / 'src/kernel/include'), '-c', str(ROOT / 'tests/host/display_present_test.c'),
                     '-o', str(presenter)], check=True, timeout=LIMIT)
     binary = out / 'bench'
+    # --gc-sections, as test_glfast/test_mesa_wgl link the same fixture: presenter.o is built with
+    # -ffunction-sections, and its unused display_present.c paths name kernel units no bench links
+    # (display_present_session_end -> registry_valid since fx-chromerec part 2, cd5056034).
     subprocess.run(['nice', '-n', '19', 'clang', *flags, *map(str, units), str(lib), str(small), str(presenter),
-                    '-lm', '-pthread', '-o', str(binary)], check=True, timeout=LIMIT)
+                    '-Wl,--gc-sections', '-lm', '-pthread', '-o', str(binary)], check=True, timeout=LIMIT)
     return out, binary
 
 
