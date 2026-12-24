@@ -757,6 +757,19 @@ directory), and `test_fullscreen_startup` gives each run a private root under
 its own output folder and removes only that. No other host test removes
 directories it did not create there.
 
+Two tests of the same sweep mutated a shared tool cache on purpose:
+`win32.installers.test_amendment6` corrupted, deleted and replaced files of
+build/tools/nsis (and rewrote its build.json) to prove that `build_nsis.build()`
+repairs the cache, while about twenty other installer and Wine modules compile
+their fixtures with that NSISDIR; the sweep saw a half-repaired NSISDIR (an
+empty file in the data manifest). `test_nsis3_cache` did the same to
+build/tools/nsis3. Both now copy `makensis` and build.json into a private
+folder under build/host/win32/installers, let the first `build(out)` give the
+copy its own NSISDIR, and mutate only the copy. `win32.ddraw.test_ddraw`
+read `rect_calls` after a frame whose probe thread waits in Flip: once that
+frame returned, the probe's Flip could present first under load (13 instead of
+12); the probed frame now records the count itself.
+
 fx-hostred2 (2026-12-23) added `tests.host.win32.test_kernel_loader` (25 tests):
 measured in two batches at idle priority it took 1031 s, over the bound, because
 ten tests each build the builtin DLL store (about 80 s per build). Its groups were
