@@ -133,7 +133,7 @@ class VxdTests(unittest.TestCase):
             listing.write_text('\n'.join(NICS)+'\n')
             args += [str(WIN98SE), str(listing), str(OUT/(name+'-census.log'))]
         env = dict(os.environ, ASAN_OPTIONS='detect_leaks=1')
-        pack = Path(env.get('CIUKI_DRIVER_PACK', ROOT/'third_party/Ultimate Windows Driver Pack (for vista,xp,98,95,me,2000,2003)'))
+        pack = Path(env.get('CIUKI_DRIVER_PACK', ROOT/'third_party/Ultimate Windows Driver Pack (for vista,xp,98,95,me,2000,2003)')).resolve()   # a worktree's pack is a symlink
         if (pack/'Driver').is_dir():
             env['CIUKI_DRIVER_PACK'] = str(pack)
             env['CIUKI_VXD_PACK_LOG'] = str(OUT/(name+'-pack.log'))

@@ -31,7 +31,7 @@ class LoaderTests(unittest.TestCase):
     def test_original_miniports_structural_load(self):
         """Round 18: the owner's pack miniports through the production user-host loader (read-only; skipped without the pack)."""
         pack = Path(os.environ.get('CIUKI_DRIVER_PACK',
-                    ROOT / 'third_party/Ultimate Windows Driver Pack (for vista,xp,98,95,me,2000,2003)'))
+                    ROOT / 'third_party/Ultimate Windows Driver Pack (for vista,xp,98,95,me,2000,2003)')).resolve()   # a worktree's pack is a symlink; the pack reader refuses linked roots
         if not (pack / 'Driver').is_dir():
             self.skipTest('owner driver pack not present')
         out = ROOT/'build/host/ndis'; out.mkdir(parents=True, exist_ok=True)
@@ -59,7 +59,7 @@ class LoaderTests(unittest.TestCase):
         owner's pack (read in place; export drivers included) through the production mediated-store
         emulator; a refused form must have a recorded reason (skipped without the pack)."""
         pack = Path(os.environ.get('CIUKI_DRIVER_PACK',
-                    ROOT / 'third_party/Ultimate Windows Driver Pack (for vista,xp,98,95,me,2000,2003)'))
+                    ROOT / 'third_party/Ultimate Windows Driver Pack (for vista,xp,98,95,me,2000,2003)')).resolve()   # a worktree's pack is a symlink; the pack reader refuses linked roots
         if not (pack / 'Driver').is_dir():
             self.skipTest('owner driver pack not present')
         out = ROOT/'build/host/ndis'; out.mkdir(parents=True, exist_ok=True)

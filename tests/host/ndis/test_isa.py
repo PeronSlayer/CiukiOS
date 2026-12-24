@@ -16,6 +16,7 @@ WIN98SE_INF = Path(os.environ.get('CIUKI_WIN98SE_INF', '/home/peronslayer/Deskto
 def corpora():
     folders = [str(WIN98SE_INF)]
     pack = os.environ.get('CIUKI_DRIVER_PACK')
+    pack = pack and os.path.realpath(pack)   # the pack reader refuses linked roots
     if pack:
         folders += [str(Path(pack) / 'UIU'), str(Path(pack) / 'Driver/D')]
     return folders
@@ -101,6 +102,7 @@ class IsaConfigurationManagerTests(unittest.TestCase):
                         'src/kernel/lib/sha256.c', 'src/kernel/ndis/isa_cm.c', 'tests/host/ndis/isa_importer_test.c',
                         '-o', str(binary)], cwd=ROOT, check=True)
         pack = os.environ.get('CIUKI_DRIVER_PACK')
+        pack = pack and os.path.realpath(pack)
         result = subprocess.run([binary, str(WIN98SE_INF), *([pack] if pack else [])], cwd=ROOT, capture_output=True, text=True, timeout=60,
                                 env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
         self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])

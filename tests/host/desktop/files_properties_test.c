@@ -859,6 +859,10 @@ int main(int argc,char **argv)
     du_set_text(&ui.dialog.items[4],"Ciuki giochi \xc3\xa8 musica 1998"); apply();
     assert(label_sets==2 && !strcmp(label,"Ciuki giochi \xc3\xa8 musica 1998") && !strcmp(app.property_label,label)); cancel();
     label_ntfs=0; strcpy(label,"DATA");
+    /* The scan started before this point (reading set) reads the volume's space on the worker; it is
+     * merged before the volume starts counting, or under load it read the counting state and the status
+     * bar of g6-counting said "calculating... free" instead of the free space shown before. */
+    files_test_wait(&app);
     counting=1; sheet("/"); assert(strstr(app.property_rows[0],"calculating...") && strstr(app.property_rows[1],"calculating...")); dump(argv[1],"g6-counting"); cancel();
     counting=0;volume_total=76544;volume_free=0;sheet("/");
     assert(strstr(app.property_rows[2],"313524224 bytes\t299 MB") && strstr(app.property_rows[1],"0 bytes\t0 bytes"));

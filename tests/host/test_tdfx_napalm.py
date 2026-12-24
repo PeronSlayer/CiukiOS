@@ -2,6 +2,7 @@
 from pathlib import Path
 import runpy
 import subprocess
+import sys
 import tempfile
 import unittest
 import re
@@ -39,7 +40,7 @@ class Napalm(unittest.TestCase):
             subprocess.run([str(binary)], check=True, timeout=60)
 
     def test_final_packing(self):
-        subprocess.run(['python3', str(PORT / 'generate_pack.py'), '--check'], check=True)
+        subprocess.run([sys.executable, '-B', str(PORT / 'generate_pack.py'), '--check'], check=True)
         folder = ROOT / 'build/host'
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='tdfx-pack-', dir=folder) as temp:
@@ -62,9 +63,9 @@ class Napalm(unittest.TestCase):
             subprocess.run([str(binary)], check=True, timeout=30)
 
     def test_upstream_and_platform(self):
-        subprocess.run(['python3', str(PORT / 'generate_napalm.py'), '--check'], check=True)
-        subprocess.run(['python3', str(PORT / 'generate_texture.py'), '--check'], check=True)
-        subprocess.run(['python3', str(PORT / 'generate_pack.py'), '--check'], check=True)
+        subprocess.run([sys.executable, '-B', str(PORT / 'generate_napalm.py'), '--check'], check=True)
+        subprocess.run([sys.executable, '-B', str(PORT / 'generate_texture.py'), '--check'], check=True)
+        subprocess.run([sys.executable, '-B', str(PORT / 'generate_pack.py'), '--check'], check=True)
         folder = ROOT / 'build/host'
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='tdfx-napalm-', dir=folder) as temp:

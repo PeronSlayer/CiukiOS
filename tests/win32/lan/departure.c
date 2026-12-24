@@ -95,7 +95,7 @@ int WINAPI entry(void)
     require(SUCCEEDED(IDirectPlayX_CreatePlayer(play,&player,&dpname,NULL,NULL,0,0)),"FAIL player create\r\n");
     emit(put(put(put(0,"LAN2 departure "),name)," ready"));
     char chat[]="CiukiOS LAN2 departure chat",buffer[2048];
-    DWORD start=GetTickCount(),last=0,counted=0,trigger=silent ? start : 0,left=0,done=0,lostAt=0;
+    DWORD start=GetTickCount(),last=0,counted=0,trigger=silent ? start : 0,left=0,done=0,lostAt=0,refusedAt=0;
     DPID group=0,departedId=0,ungrouped=0,waitId=0;unsigned chats=0,waitChats=0;int departed=0,hosted=0,othersLeft=0;
     for(;;){
         DWORD now=GetTickCount();
@@ -135,8 +135,21 @@ int WINAPI entry(void)
              * peer is done, or every other live peer left and only a kept
              * (abnormally ended) one remains, that is no fault. */
             HRESULT sent=IDirectPlayX_Send(play,player,DPID_ALLPLAYERS,DPSEND_GUARANTEED,chat,sizeof(chat));
-            require(SUCCEEDED(sent)||done||othersLeft,"FAIL guaranteed send\r\n");last=now;
+            /* A session that ends ("--expect-lost": the host closed or was
+             * killed) resets the host's connection before this peer reads
+             * DPSYS_SESSIONLOST from its queue: a guaranteed send meanwhile
+             * fails with DPERR_CONNECTIONLOST (Wine 10 dlls/dpwsockx
+             * dpwsockx_main.c, a reset connection) or DPERR_UNAVAILABLE (its
+             * WSASend failing), so it is no fault if DPSYS_SESSIONLOST follows
+             * within 10 s (checked below). */
+            if(FAILED(sent)&&!done&&!othersLeft){
+                if(lost&&trigger&&(sent==DPERR_CONNECTIONLOST||sent==DPERR_UNAVAILABLE)){
+                    if(!refusedAt){refusedAt=now;emit(hex(put(0,"send refused before DPSYS_SESSIONLOST hr="),(DWORD)sent));}
+                } else {emit(hex(put(0,"FAIL guaranteed send hr="),(DWORD)sent));ExitProcess(1);}
+            }
+            last=now;
         }
+        require(!refusedAt||lostAt||now-refusedAt<10000,"FAIL sends refused without DPSYS_SESSIONLOST\r\n");
         DPID from,to;DWORD n=sizeof(buffer);HRESULT hr=IDirectPlayX_Receive(play,&from,&to,DPRECEIVE_ALL,buffer,&n);
         if(hr==DPERR_NOMESSAGES){Sleep(10);continue;}
         require(SUCCEEDED(hr),"FAIL receive\r\n");

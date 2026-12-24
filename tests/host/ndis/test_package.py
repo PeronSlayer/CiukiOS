@@ -89,7 +89,7 @@ class PackageTests(unittest.TestCase):
     def test_pack_bus_packages(self):
         """Round 26: the owner's pack nvnetbus.inf / nvenetfd.inf (read-only, skipped without it)."""
         pack = Path(os.environ.get('CIUKI_DRIVER_PACK',
-                    ROOT / 'third_party/Ultimate Windows Driver Pack (for vista,xp,98,95,me,2000,2003)'))
+                    ROOT / 'third_party/Ultimate Windows Driver Pack (for vista,xp,98,95,me,2000,2003)')).resolve()   # a worktree's pack is a symlink; the pack reader refuses linked roots
         if not (pack / 'UIU' / 'nvnetbus.inf').is_file():
             self.skipTest('owner driver pack not present')
         result = subprocess.run([self.bus_inf_binary(), str(pack / 'UIU')], cwd=ROOT, capture_output=True, text=True, timeout=60,
@@ -101,7 +101,7 @@ class PackageTests(unittest.TestCase):
     def test_pack_windows98_selection(self):
         """Round 17: Windows 98 install preference and NT fallback on the owner's pack INFs (read-only, skipped without it)."""
         pack = Path(os.environ.get('CIUKI_DRIVER_PACK',
-                    ROOT / 'third_party/Ultimate Windows Driver Pack (for vista,xp,98,95,me,2000,2003)'))
+                    ROOT / 'third_party/Ultimate Windows Driver Pack (for vista,xp,98,95,me,2000,2003)')).resolve()   # a worktree's pack is a symlink; the pack reader refuses linked roots
         if not (pack / 'added').is_dir():
             self.skipTest('owner driver pack not present')
         OUT.mkdir(parents=True, exist_ok=True)
