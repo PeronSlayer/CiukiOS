@@ -21,6 +21,7 @@ HERE = Path(__file__).resolve().parent
 # an extracted image under the ignored build/), never a tracked path.
 CD = Path(os.environ.get('CIUKI_HL_CD', '/run/media/peronslayer/Halflife'))
 OUT = ROOT / 'build/host/win32/is5boot'
+_WORK = {}   # cd_services(): the private build folder of this process for each OUT
 
 
 def require_cd_files(test, *names):
@@ -253,11 +254,18 @@ def cd_services(self, root, options=None, volume=None, fonts=False, profile=None
     preflight = os.environ.get('CIUKI_IS5_H1_PREFLIGHT')
     if preflight:
         upper.require_h1_sandbox(self, Path(preflight))
-    fixtures = OUT / 'fixtures'
+    # One private folder per process and per OUT (census and ikernel patch OUT): the callers
+    # (this module, msi, dlgthread, xf5hive, xprocwin, demoshield, halflife, starcraft, worms,
+    # installer media) run as parallel sweep units, and the fixture, the services library and
+    # the helper were rebuilt in place in the shared OUT (rv-rcfix5 finding 1, 2026-12-24).
+    work = _WORK.get(Path(OUT))
+    if work is None:
+        work = _WORK[Path(OUT)] = test_flow_fixtures.private_folder(OUT, 'cd')
+    fixtures = work / 'fixtures'
     installer_fixture.build(fixtures)
     program = test_flow_fixtures.h1_program(fixtures, self)
-    library, _, _ = host_services.build_bridge(OUT / 'services', fonts)
-    helper = is5boot.build(OUT / 'pe')
+    library, _, _ = host_services.build_bridge(work / 'services', fonts)
+    helper = is5boot.build(work / 'pe')
     # fx-instacc round 2 (lead decision 3): every entry of the disc, file or
     # folder, reads back with FILE_ATTRIBUTE_READONLY, as the kernel's ISO 9660
     # driver gives it (src/kernel/fs/iso9660.c FS_RO_READONLY) and Wine 10.0

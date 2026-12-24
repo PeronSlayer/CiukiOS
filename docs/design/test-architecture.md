@@ -786,10 +786,18 @@ by units that were not chained:
   fixed h1/ subfolder, whatever fixtures folder it was given. It has about
   twenty callers in several chains or none: the census groups, msi, the
   title drivers, `test_is5boot`, `test_stockapps` and others. Each process
-  now builds it in its own `h1-*` folder (`tempfile.mkdtemp`), which is
-  removed when the process exits. The adapter reads its ntdll from that
-  folder at run time. The build was already done once per process, so this
-  costs no extra time.
+  now builds it in its own `h1-<pid>-*` folder, which is removed when the
+  process exits. The adapter reads its ntdll from that folder at run time.
+  The build was already done once per process, so this costs no extra time.
+- `test_is5boot.cd_services()` rebuilt the installer fixture, the services
+  library and the helper PE in the fixed build/host/win32/is5boot for every
+  caller (`test_is5boot`, msi, dlgthread, xf5hive, xprocwin, demoshield,
+  halflife, starcraft, worms, installer media), in several chains or none.
+  It now builds them in a `cd-<pid>-*` folder per process and per `OUT`
+  (census and ikernel give their own `OUT`). Both folders come from
+  `test_flow_fixtures.private_folder()`, which first removes the folders of
+  processes that no longer run: the sweep kills a unit at its time limit
+  with SIGKILL, and the exit cleanup does not run.
 - `icon_assets._fresh()` wrote its refreshed file through the fixed name
   `<file>.tmp`. It now uses a unique temporary name (`tempfile.mkstemp`).
 - `build_nsis.build()` and `build_nsis3.build()` (scripts/) now hold an
