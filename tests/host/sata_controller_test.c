@@ -5,6 +5,7 @@
 #include <string.h>
 #include <ciuki/kernel.h>
 #include <ciuki/ata_eh.h>
+#include <ciuki/ata_chipset.h>
 #include "../../src/kernel/fs/fs_port.h"
 #include "../../src/kernel/drivers/sata_controller.h"
 
@@ -516,6 +517,19 @@ static void exercise(unsigned vendor,unsigned device,bool ahci,unsigned number,u
     int mode=sata_set_mode(&m->port,0,id);
     if(mode<0)fprintf(stderr,"mode %04x:%04x error=%d status=%x errors=%x irq=%x\n",vendor,device,mode,m->status,m->port.errors,m->port.irq_status);
     CHECK(mode>=0);
+    if(m->port.pata) {
+        /* rv-piixmwdma-r2: a Linux ATA_QUIRK_NODMA drive (libata-core.c
+         * __ata_dev_quirks "WDC AC32100H" firmware "24.09P07") gets no DMA on a
+         * SATA controller's PATA port, refused before any register write (PIO);
+         * the unlisted model above got its mode. */
+        uint8_t quirk_id[512];memcpy(quirk_id,id,512);
+        const char model[]="WDC AC32100H                            ",fw[]="24.09P07";
+        for(unsigned i=0;i<40;i++)quirk_id[54+(i^1)]=(uint8_t)model[i];
+        for(unsigned i=0;i<8;i++)quirk_id[46+(i^1)]=(uint8_t)fw[i];
+        CHECK(ata_id_quirks(quirk_id)==ATA_QUIRK_NODMA && !ata_id_quirks(id));
+        unsigned writes=m->writes;
+        CHECK(sata_set_mode(&m->port,0,quirk_id)==-FS_EOPNOTSUPP && m->writes==writes);
+    }
     if(m->port.units&2) {
         uint8_t peer_id[512];
         CHECK(!sata_identify(&m->port,1,peer_id) && m->selected==1);

@@ -792,7 +792,17 @@ Rules (`src/kernel/drivers/ata_quirks.c`, `ata_chipset.c`, `ata.c`):
   `cable80=` record follows libata's `ata_is_40wire`, which decodes an IVB
   device's word 93 by bit 13 alone. Linux consults the drive side only when
   the host cable report is unknown; CiukiOS always requires both, so IVB
-  matters here whenever the host reports an 80-conductor cable.
+  matters here whenever the host reports an 80-conductor cable. Not applied
+  on the firmware-restore path (`ata_dma_restore_mode`, no CiukiOS planner):
+  there an IVB unit keeps the strict word 93 decoding and, above UDMA2, runs
+  PIO (the safe direction).
+- SATA controllers' PATA ports (ICH5-ICH7 combined mode, Promise PDC2037x
+  PATA port, VIA VT6421 port 2, SiS combined mode; `sata_set_mode`) apply the
+  same `ATA_QUIRK_NODMA` refusal (PIO) and `ata_is_40wire` with the unit's
+  quirks (lead fix at merge, review rv-piixmwdma-r2; host case in
+  `sata_controller_test.c`). Native SATA ports do not: AHCI and the SATA
+  FIS transports have no PIO fallback in CiukiOS, and no listed model is a
+  native SATA device.
 - `ata_dev_nodma`'s other clause (`ATA_FLAG_PIO_POLLING` with a CDB-interrupt
   ATAPI unit) needs a port flag that none of the ported families sets.
   CiukiOS's ATAPI DMA is PIIX/ICH only.
