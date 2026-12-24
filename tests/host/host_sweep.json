@@ -305,8 +305,8 @@
  ],
  "bounds": {
   "script:host_kernel_tests.sh": {
-   "seconds": 14400,
-   "reason": "PROVISIONAL, not measured on this script: about twice the last complete run of the whole script alone that can be cited, 7,043 s (docs/validation/fx-oplpoll.md, 2026-11-02, nice 19). Since then the script has grown, and under the sweep it runs beside other units; with --without-suite-groups it no longer runs the duplicates of sweep units (the sweep_unit lines), so it should be shorter. The 2026-12-23 run stopped it at line 386 (set -e), so that run gives no figure for the whole script. The lead measures the deduplicated script in the final integrated sweep and sets the bound from that measurement. Every other unit keeps CIUKI_HOST_TIMEOUT."
+   "seconds": 21600,
+   "reason": "Measured on the merged 1.0.0-beta.1 tree (wt/rcmerge, 2026-12-24), the script alone with --without-suite-groups, in four runs because set -e stopped it at two test-model findings that were then fixed: lines 1-1090 3,449 s (stopped at the dosvm default group), 1560-1780 3,522 s, 1781-1859 835 s, 1860-end 3,912 s; the dosvm_test.c groups and the remaining lines up to 1560 were rerun separately. In all about 12,500 s alone. Under the sweep the script shares the CPUs with eleven other workers for the first two to three hours, so the bound is about 1.7 times the alone figure. Every other unit keeps CIUKI_HOST_TIMEOUT."
   }
  },
  "measured_seconds": {
@@ -346,7 +346,7 @@
   "module:win32.test_hlpaint3": 578,
   "module:win32.test_registry": 318,
   "module:win32.user32.test_user32": 558,
-  "script:host_kernel_tests.sh": 7043
+  "script:host_kernel_tests.sh": 12500
  },
  "measured_seconds_note": "Unit times of the 2026-12-23 run (8 workers, nice 19, a 6 GiB memory scope), units of 240 s or more; 900 is a TIMEOUT, so only a lower bound. Exception: script:host_kernel_tests.sh is 7,043 s, its last complete alone run (docs/validation/fx-oplpoll.md, 2026-11-02); the 2026-12-23 run stopped it at line 386. Only the start order uses these numbers; build/host/sweep/timings.json (the previous run, not checked in) overrides them. The groups' own times are in tests/host/suite_groups.json."
 }

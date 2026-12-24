@@ -1210,15 +1210,21 @@ the signal handler only raises (the stop runs afterwards, and a second signal
 during it is ignored).
 
 `tests/host/host_sweep.json` `bounds` gives `script:host_kernel_tests.sh` its
-own bound, 14,400 s. **This bound is provisional, not a measurement of the
-current script:** it is about twice 7,043 s, the last complete run of the whole
-script alone that can be cited (`docs/validation/fx-oplpoll.md`, 2026-11-02,
-`nice -n 19`). The margin covers the script's growth since then and the load of
-the other units beside it; the deduplicated script no longer runs the sweep
-units' duplicates and should be shorter. The 2026-12-23 run below stopped the
-script at line 386 of 1,875 (`set -e`), so it gives no figure for the whole
-script. The lead measures the deduplicated script in the final integrated sweep
-and sets the bound from that measurement.
+own bound, 21,600 s, set from a measurement on 2026-12-24. The script ran alone
+on the merged tree with `--without-suite-groups`, in four runs, because `set -e`
+stopped it at two test-model findings that were then fixed:
+
+- lines 1–1090: 3,449 s, stopped at the dosvm default group;
+- lines 1560–1780: 3,522 s;
+- lines 1781–1859: 835 s;
+- line 1860 to the end: 3,912 s.
+
+The `dosvm_test.c` groups and the remaining lines up to 1560 were rerun
+separately. In all the script takes about 12,500 s alone. Under the sweep it
+shares the CPUs with eleven other workers for the first two to three hours, so
+the bound is about 1.7 times the alone figure. The script is now the sweep's
+longest unit and sets its length. `measured_seconds` holds 12,500, so the
+sweep starts it first.
 
 The environment passes through unchanged except `TMPDIR`: every unit gets
 `TMPDIR=build/host/sweep/t`, emptied and created by the sweep at the start and
