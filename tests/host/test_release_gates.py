@@ -5,6 +5,7 @@ from copy import deepcopy
 import fnmatch
 import hashlib
 import importlib
+import importlib.util
 import inspect
 import io
 import json
@@ -534,12 +535,19 @@ class InventoryTests(unittest.TestCase):
         host-sweep record of a commit proves that every host test a pending
         case names there exists, is collected by `make test-host` (unittest
         discovery from tests/host: test*.py modules in regular packages) and
-        is not skipped (a skip still ends the run OK)."""
+        is not skipped (a skip still ends the run OK). fx-hostpar: the target
+        runs scripts/test/host_sweep.py, which runs each module of that
+        discovery as its own unit (or, for tests/host/suite_groups.json, as
+        its groups); the named module must be one of those units."""
         inventory = {g["id"]: g for g in gates.inventory(gates.read_json(ROOT / gates.INVENTORY))}
         self.assertEqual(inventory[gates.HOST_SWEEP]["kind"], "host suite")
         self.assertEqual(inventory[gates.HOST_SWEEP]["command"], "nice -n 19 make test-host")
         target = (ROOT / "Makefile").read_text().split("\ntest-host:\n", 1)[1].split("\n\n", 1)[0]
-        self.assertIn("\t@python3 -m unittest discover -s tests/host\n", target + "\n")
+        self.assertIn("\t@python3 scripts/test/host_sweep.py\n", target + "\n")
+        spec = importlib.util.spec_from_file_location("host_sweep", ROOT / "scripts/test/host_sweep.py")
+        sweep = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sweep)
+        self.sweep_units = {unit.name for unit in sweep.build_units()}
         host = ROOT / "tests/host"
         if str(host) not in sys.path:
             sys.path.insert(0, str(host))
@@ -578,6 +586,8 @@ class InventoryTests(unittest.TestCase):
             directory = directory / part
             self.assertTrue((directory / "__init__.py").is_file(), reference)
         module_name = ".".join((*relative.parts[:-1], module_path.stem))
+        self.assertTrue("module:" + module_name in self.sweep_units or
+                        any(u.startswith(f"group:tests.host.{module_name}/") for u in self.sweep_units), reference)
         module = importlib.import_module(module_name)
         self.assertFalse(hasattr(module, "load_tests"), reference)   # discovery would defer to it
         suite = unittest.defaultTestLoader.loadTestsFromName(module_name + ("." + member if member else ""))

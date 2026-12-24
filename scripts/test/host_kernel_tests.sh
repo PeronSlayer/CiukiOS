@@ -4,6 +4,22 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 out="$root/build/host"
 mkdir -p "$out"
+# fx-hostpar: `make test-host` (scripts/test/host_sweep.py) runs every module of
+# `unittest discover -s tests/host` as its own unit and the modules of
+# tests/host/suite_groups.json as their groups. With this flag (first argument)
+# this script leaves those runs to it: the kernel_loader groups are skipped and
+# every invocation that only repeats a sweep unit (a whole discovery module or a
+# test-name/-k subset of one, loaded as the unit loads it, no mode argument, no
+# environment prefix) is a `sweep_unit` call, which prints it instead of running
+# it. Without the flag nothing changes: sweep_unit runs the same invocation with the
+# same arguments and exit status. tests/host/test_host_sweep.py checks the
+# prefixed lines and the allowlist of the discovery-module lines kept here.
+suite_groups_external=0
+if [[ ${1:-} == --without-suite-groups ]]; then
+    suite_groups_external=1
+    shift
+fi
+sweep_unit() { if ((suite_groups_external)); then printf 'SWEEP UNIT %s\n' "$*"; else "$@"; fi; }
 if [[ ${1:-} == --storage-transitions ]]; then
     python3 -B "$root/tests/host/fs/storage_transitions.py" "${@:2}"
     exit 0
@@ -13,9 +29,16 @@ if [[ ${1:-} == --savage-ddx ]]; then
     exit 0
 fi
 export TMPDIR="$out" PYTHONDONTWRITEBYTECODE=1
+# Focused ATA gate (does not fall through to the complete kernel suite): the
+# native-layout class gate, then every ATA model of tests/host/ata_chipset_run.sh
+# (each ata_test family host_ata_run runs below, pccard included, the libata EH
+# units, the optical fixture, the setup UI and PC Card callers). Both parts run
+# even when the first fails; the status is 1 when either fails.
 if [[ ${1:-} == --ata ]]; then
-    bash "$root/tests/host/ata_chipset_run.sh"
-    exit 0
+    ata_status=0
+    python3 -B "$root/scripts/native_layout_inventory.py" --check-classes --summary || ata_status=1
+    bash "$root/tests/host/ata_chipset_run.sh" || ata_status=1
+    exit "$ata_status"
 fi
 
 source "$root/tests/host/runner.sh"
@@ -129,34 +152,35 @@ if [[ ${1:-} == --bootmap2 ]]; then
     exit 0
 fi
 group_native_layout() {
-    nice -n 19 python3 -B "$root/tests/host/test_native_layout_inventory.py"
-    nice -n 19 python3 -B "$root/tests/host/test_native_layout_contract.py"
+    sweep_unit nice -n 19 python3 -B "$root/tests/host/test_native_layout_inventory.py"
+    sweep_unit nice -n 19 python3 -B "$root/tests/host/test_native_layout_contract.py"
     # fx-folderids: the kernel names its machine folders by folder ID (helper on both layouts, no stray literals).
-    nice -n 19 python3 -B "$root/tests/host/test_folder_ids.py"
-    nice -n 19 python3 -B "$root/tests/host/test_native_layout_readers.py"
-    nice -n 19 python3 -B "$root/tests/host/test_native_layout_matrix_runner.py"
+    sweep_unit nice -n 19 python3 -B "$root/tests/host/test_folder_ids.py"
+    sweep_unit nice -n 19 python3 -B "$root/tests/host/test_native_layout_readers.py"
+    sweep_unit nice -n 19 python3 -B "$root/tests/host/test_native_layout_matrix_runner.py"
     # fx-layout-exec: the kernel executor on the installed-system fixture.
-    nice -n 19 python3 -B "$root/tests/host/test_native_layout_executor.py"
-    nice -n 19 python3 -B "$root/tests/host/test_native_layout_payloads.py"
+    sweep_unit nice -n 19 python3 -B "$root/tests/host/test_native_layout_executor.py"
+    sweep_unit nice -n 19 python3 -B "$root/tests/host/test_native_layout_payloads.py"
     # fx-layout round 3: installed view table, boot decision, native policy,
     # account roots, image placement and the L5 consumers.
-    nice -n 19 python3 -B "$root/tests/host/security/test_native_namespace.py"
+    sweep_unit nice -n 19 python3 -B "$root/tests/host/security/test_native_namespace.py"
     # fx-deskspin: sealed view table, the listing cost of the shortcut and Start menu scans.
-    nice -n 19 python3 -B "$root/tests/host/test_namespace_listing_cost.py"
-    nice -n 19 python3 -B "$root/tests/host/test_native_layout_image.py"
-    nice -n 19 python3 -B "$root/tests/host/test_native_layout_migrate.py"
-    (cd "$root" && nice -n 19 python3 -B -m unittest tests.host.security.test_native_accounts)
-    (cd "$root" && nice -n 19 python3 -B -m unittest tests.host.security.test_native_account_rebind)
-    (cd "$root" && nice -n 19 python3 -B -m unittest tests.host.win32.test_native_session)
-    (cd "$root" && nice -n 19 python3 -B -m unittest tests.host.desktop.test_native_folders)
-    (cd "$root" && nice -n 19 python3 -B -m unittest tests.host.desktop.test_link_fixup)
+    sweep_unit nice -n 19 python3 -B "$root/tests/host/test_namespace_listing_cost.py"
+    sweep_unit nice -n 19 python3 -B "$root/tests/host/test_native_layout_image.py"
+    sweep_unit nice -n 19 python3 -B "$root/tests/host/test_native_layout_migrate.py"
+    (cd "$root" && sweep_unit nice -n 19 python3 -B -m unittest tests.host.security.test_native_accounts)
+    (cd "$root" && sweep_unit nice -n 19 python3 -B -m unittest tests.host.security.test_native_account_rebind)
+    (cd "$root" && sweep_unit nice -n 19 python3 -B -m unittest tests.host.win32.test_native_session)
+    (cd "$root" && sweep_unit nice -n 19 python3 -B -m unittest tests.host.desktop.test_native_folders)
+    (cd "$root" && sweep_unit nice -n 19 python3 -B -m unittest tests.host.desktop.test_link_fixup)
 }
 if [[ ${1:-} == --native-layout ]]; then
     host_run_group native-layout group_native_layout
     host_summary native-layout
     exit 0
 fi
-# Focused ATA gate; --ata must not fall through to the complete kernel suite.
+# The ATA build and models of the complete suite; --ata runs the same families
+# through tests/host/ata_chipset_run.sh (tests/host/test_host_sweep.py compares them).
 host_ata_build() {
 python3 "$root/scripts/test/iso_fixtures.py" --out "$out/optical" --joliet > "$out/optical-manifest.json"
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
@@ -185,12 +209,6 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -DFS_HO
 "$out/ata_eh_unit_test"
 
 }
-if [[ ${1:-} == --ata ]]; then
-    python3 -B "$root/scripts/native_layout_inventory.py" --check-classes --summary
-    host_ata_build
-    host_ata_run
-    exit 0
-fi
 dosvm_exceptions=0  # --dosvm-exceptions: shared fixtures, focused exception checks only
 dosvm_doswinlag=0
 if [[ ${1:-} == --dosvm-doswinlag ]]; then
@@ -277,13 +295,17 @@ if [[ ${1:-} == --dosvm-irq5fix ]]; then
 fi
 if [[ ${1:-} != --dosvm ]]; then
 host_run_group bootmap2 python3 -B "$root/tests/host/test_bootmap2.py"
+# review rv-hostpar-r2: checks that ran only in the --bootmap2/--bootmap3 modes
+# (bootmap2 --core; bootmap3's boot-reservation builds, reservations()).
+host_run_group bootmap2-core python3 -B "$root/tests/host/test_bootmap2.py" --core
+host_run_group bootmap3 python3 -B "$root/tests/host/test_bootmap3.py"
 host_run_group native-layout group_native_layout
-python3 -B "$root/tests/host/test_play_observer.py"
-python3 -B "$root/tests/host/test_kheap_limits.py"
-python3 -B "$root/tests/host/test_kernel_boot_memory.py"
+sweep_unit python3 -B "$root/tests/host/test_play_observer.py"
+sweep_unit python3 -B "$root/tests/host/test_kheap_limits.py"
+sweep_unit python3 -B "$root/tests/host/test_kernel_boot_memory.py"
 
 # f1-112: real COM arbitration, serial PnP/mouse codecs and virtual UART.
-python3 -B "$root/tests/host/test_com.py"
+sweep_unit python3 -B "$root/tests/host/test_com.py"
 python3 -B "$root/tests/host/test_serial_peripheral.py"
 
 # f1-109: real ACPICA runtime and OSL, synthetic DSDT/SSDT, no guest/image.
@@ -296,143 +318,143 @@ bash "$root/tests/host/dos/run_file_api.sh"
 python3 -B "$root/tests/host/dos/test_cp850.py"
 # fx-batchpause: the CiukiDOS shell fork's pins, patch 0003 and what it announces.
 python3 -B "$root/tests/host/dos/test_unified_shell.py"
-nice -n 19 python3 -B "$root/tests/host/test_batchpause_acceptance.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/test_batchpause_acceptance.py"
 # fx-cfgloss: the candidate restart suite, its Win32 fixture and its overlay staging.
-nice -n 19 python3 -B "$root/tests/host/test_cfgloss_acceptance.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/test_cfgloss_acceptance.py"
 bash "$root/tests/host/dos/run_persistent_saves.sh"
 python3 "$root/tests/host/entropy/run.py"
 python3 "$root/tests/host/entropy/run.py" --kernel
 
 python3 "$root/tests/host/record_scope_test.py"
-python3 -B -m unittest discover -s "$root/tests/host" -p test_hardware_check.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host" -p test_hardware_check.py
 # fx-sessionr2: kernel-only worker loops keep their scheduling points.
-python3 -B -m unittest discover -s "$root/tests/host" -p test_worker_loops.py
-python3 -B -m unittest discover -s "$root/tests/host" -p test_boot_modes.py
-python3 -B -m unittest discover -s "$root/tests/host" -p test_splash_progress.py
-python3 -B -m unittest discover -s "$root/tests/host" -p test_loader_menu.py
-python3 -B -m unittest discover -s "$root/tests/host" -p test_dos_realmode.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host" -p test_worker_loops.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host" -p test_boot_modes.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host" -p test_splash_progress.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host" -p test_loader_menu.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host" -p test_dos_realmode.py
 # G14: Startup menu, Step-by-step, ScanDisk message and boot-status sector
 # (assembled loader), the kernel's boot-status/ASD module, and Registry
 # Checker, System File Checker and the ScanDisk report text.
-python3 -B -m unittest discover -s "$root/tests/host" -p test_startup_menu.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host" -p test_startup_menu.py
 # fx-selftest: model, check table (bare and T23 fakes), parser, loader entry.
-python3 -B -m unittest discover -s "$root/tests/host" -p test_selftest.py
-python3 -B -m unittest discover -s "$root/tests/host" -p test_accreg.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host" -p test_selftest.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host" -p test_accreg.py
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined \
     -DFS_HOST -D_POSIX_C_SOURCE=200809L -pthread -I "$root/src/kernel/include" -I "$root/src/kernel/fs" \
     "$root/tests/host/bootstat_test.c" "$root/src/kernel/core/bootstat.c" -o "$out/bootstat_test"
 "$out/bootstat_test"
-python3 -B -m unittest discover -s "$root/tests/host" -p test_sysrecovery.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host" -p test_sysrecovery.py
 # fx-ota: update packages (make_update.py, the kernel's manifest parser and
 # BearSSL verifier with a throwaway key; the storage harness above cuts the apply).
-python3 -B -m unittest discover -s "$root/tests/host" -p test_update_package.py
-python3 -B -m unittest discover -s "$root/tests/host" -p test_update_layout.py
-python3 -B -m unittest discover -s "$root/tests/host" -p test_update_stream.py
-python3 -B -m unittest discover -s "$root/tests/host" -p test_updateux_reporting.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host" -p test_update_package.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host" -p test_update_layout.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host" -p test_update_stream.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host" -p test_updateux_reporting.py
 python3 -B -m unittest discover -s "$root/tests/host/reliability" -p 'test_*.py'
-nice -n 19 python3 -B "$root/tests/host/test_xddx.py"
-nice -n 19 python3 -B "$root/tests/host/test_xddx_drm_legacy.py"
-nice -n 19 python3 -B "$root/tests/host/test_xddx_i2c.py"
-nice -n 19 python3 -B "$root/tests/host/test_xddx_ddc.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/test_xddx.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/test_xddx_drm_legacy.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/test_xddx_i2c.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/test_xddx_ddc.py"
 # fx-ddxi740: all seven release units on the unified server, source inventory,
 # checked register/pixel/lifecycle model and target symbol/size audit.
-nice -n 19 python3 -B "$root/tests/host/test_i740_ddx.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/test_i740_ddx.py"
 # fx-i740: i740 3D source census (no public 3D instruction encoding), ledger gap record.
-nice -n 19 python3 -B "$root/tests/host/test_i740_3d_sources.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/test_i740_3d_sources.py"
 # fx-i740 round 2: grammar from the vendor driver (docs/design/i740-3d-commands.md): kernel verifier,
 # LP_FIFO executor, 3D owner, chip model, mutation sweep; vendor streams cross-checked when the ignored archive exists.
-nice -n 19 python3 -B "$root/tests/host/test_i740_3d.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/test_i740_3d.py"
 # fx-i740win: the i740 window present on the production owner, the XFree86 DDX register model and the 3D chip
 # model (the i740 entry of the per-family window present runner; its WGL path runs in test_i740_3d.py).
 nice -n 19 python3 -B "$root/tests/host/test_gpuhist_window_present.py" i740
 # fx-ddxchrome: upstream source/admission audit and shared EXA/I2C/arithmetic models.
-nice -n 19 python3 -B "$root/tests/host/test_openchrome_ddx.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/test_openchrome_ddx.py"
 # fx-ddxintel: legacy i810 DDX, AGP ledger, VBE DDC, objects/regions models.
-nice -n 19 python3 -B "$root/tests/host/test_intel_ddx.py"
-nice -n 19 python3 -B "$root/tests/host/test_intel_bufmgr.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/test_intel_ddx.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/test_intel_bufmgr.py"
 nice -n 19 python3 -B "$root/tests/host/test_vesa_ddx.py"
-python3 -B "$root/tests/host/test_gpu_admission.py"
-python3 -B "$root/tests/host/test_display_driver_model.py"
-python3 -B "$root/tests/host/test_accellost.py"
-python3 -B "$root/tests/host/test_radeon2d.py"
-python3 -B "$root/tests/host/test_radeon3d.py"
-python3 -B "$root/tests/host/test_nv2d.py"
+sweep_unit python3 -B "$root/tests/host/test_gpu_admission.py"
+sweep_unit python3 -B "$root/tests/host/test_display_driver_model.py"
+sweep_unit python3 -B "$root/tests/host/test_accellost.py"
+sweep_unit python3 -B "$root/tests/host/test_radeon2d.py"
+sweep_unit python3 -B "$root/tests/host/test_radeon3d.py"
+sweep_unit python3 -B "$root/tests/host/test_nv2d.py"
 # fx-gpunv render minor: NV04/NV20 capability screens on render files of the retained v3.3 device (drm.c,
 # nv2d/mesa_owner.c, the Linux v3.3 nouveau port and Mesa 7.11.2 nouveau_vieux).
 nice -n 19 python3 -B "$root/tests/host/test_nv2d_render.py"
-nice -n 19 python3 -B "$root/tests/host/test_nv2d_rom.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/test_nv2d_rom.py"
 # Nouveau DDX source inventory and driver-owned EXA pixmap prerequisites.
-nice -n 19 python3 -B "$root/tests/host/test_nouveau_ddx.py"
-python3 -B "$root/tests/host/test_riva128.py"
-nice -n 19 python3 -B "$root/tests/host/test_riva_ddx.py"
-python3 -B "$root/tests/host/test_intel2d.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/test_nouveau_ddx.py"
+sweep_unit python3 -B "$root/tests/host/test_riva128.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/test_riva_ddx.py"
+sweep_unit python3 -B "$root/tests/host/test_intel2d.py"
 # fx-i915 round 2: the port plus Mesa 7.11.2 i830 end to end through the
 # intel2d DRM driver (tests/host/mesa_i915_kernel_test.c).
 nice -n 19 python3 -B "$root/tests/host/test_i915_port.py" --mesa --freestanding-bufmgr
-nice -n 19 python3 -B "$root/tests/host/test_i915_native_vm.py"
-python3 -B "$root/tests/host/test_unichrome.py"
-python3 -B "$root/tests/host/test_unichrome3d.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/test_i915_native_vm.py"
+sweep_unit python3 -B "$root/tests/host/test_unichrome.py"
+sweep_unit python3 -B "$root/tests/host/test_unichrome3d.py"
 # Whole SiS DDX includes the production owner/resource gate.
-nice -n 19 python3 -B "$root/tests/host/test_sis_ddx.py"
-python3 -B "$root/tests/host/test_matrox.py"
-nice -n 19 python3 -B "$root/tests/host/test_mga_ddx.py"
-python3 -B "$root/tests/host/test_vmwaresvga.py"
-python3 -B "$root/tests/host/test_trident_blade.py"
-python3 -B "$root/tests/host/test_trident_ddx.py"
-python3 -B "$root/tests/host/test_mach64.py"
-python3 -B "$root/tests/host/test_rage128.py"
-nice -n 19 python3 -B "$root/tests/host/test_r128_ddx.py"
-python3 -B "$root/tests/host/test_rage3d.py"
-python3 -B "$root/tests/host/test_cirrus_ddx.py"
-python3 -B "$root/tests/host/test_cirrus.py"
-python3 -B "$root/tests/host/test_tdfx.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/test_sis_ddx.py"
+sweep_unit python3 -B "$root/tests/host/test_matrox.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/test_mga_ddx.py"
+sweep_unit python3 -B "$root/tests/host/test_vmwaresvga.py"
+sweep_unit python3 -B "$root/tests/host/test_trident_blade.py"
+sweep_unit python3 -B "$root/tests/host/test_trident_ddx.py"
+sweep_unit python3 -B "$root/tests/host/test_mach64.py"
+sweep_unit python3 -B "$root/tests/host/test_rage128.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/test_r128_ddx.py"
+sweep_unit python3 -B "$root/tests/host/test_rage3d.py"
+sweep_unit python3 -B "$root/tests/host/test_cirrus_ddx.py"
+sweep_unit python3 -B "$root/tests/host/test_cirrus.py"
+sweep_unit python3 -B "$root/tests/host/test_tdfx.py"
 # FIFO ownership at OPEN/submit and bounded polling on a stalled clock/bus.
-nice -n 19 python3 -B "$root/tests/host/test_tdfx_mesa_platform.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/test_tdfx_mesa_platform.py"
 # Complete original VSA-100 slave/SLI/AA programming and kernel compilation view.
-nice -n 19 python3 -B "$root/tests/host/test_tdfx_napalm.py"
-python3 -B "$root/tests/host/test_tdfx3d.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/test_tdfx_napalm.py"
+sweep_unit python3 -B "$root/tests/host/test_tdfx3d.py"
 # fx-voodoo12: kernel owner of the Voodoo Graphics / Voodoo2 add-in boards (chip model).
-nice -n 19 python3 -B "$root/tests/host/test_voodoo_ini.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/test_voodoo_ini.py"
 python3 -B "$root/tests/host/test_voodoo.py"
 # fx-voodoo12 round 2: Glide3x sst1/cvg client builds (store seam, glue) in real sessions on the chip model;
 # round 4: the Glide game DLLs' window copy.
-python3 -B "$root/tests/host/test_voodoo_glide.py"
+sweep_unit python3 -B "$root/tests/host/test_voodoo_glide.py"
 # fx-voodoo12 round 2: the boards' GL provider and opengl32's selection; round 3: the Mesa 6.2.1 core with fxMesa.
-python3 -B "$root/tests/host/test_voodoo_mesa.py"
+sweep_unit python3 -B "$root/tests/host/test_voodoo_mesa.py"
 # fx-voodoo12 round 3: the 3D add-in board's Display Properties tab and its 3dfx registry values.
-python3 -B "$root/tests/host/test_voodoo_page.py"
+sweep_unit python3 -B "$root/tests/host/test_voodoo_page.py"
 # fx-voodoo12 round 3: the board as Direct3D's secondary adapter (opengl32 per adapter, DirectDraw, WineD3D patch).
-python3 -B "$root/tests/host/test_voodoo_d3d.py"
+sweep_unit python3 -B "$root/tests/host/test_voodoo_d3d.py"
 # fx-voodoo12 round 4: the image payload (two GL modules, six Glide DLLs in C:\WINDOWS\SYSTEM, Mesa 6.2.1 notices).
-python3 -B "$root/tests/host/test_voodoo_image.py"
-python3 -B "$root/tests/host/test_s3legacy.py"
-python3 -B "$root/tests/host/test_s3virge_ddx.py"
+sweep_unit python3 -B "$root/tests/host/test_voodoo_image.py"
+sweep_unit python3 -B "$root/tests/host/test_s3legacy.py"
+sweep_unit python3 -B "$root/tests/host/test_s3virge_ddx.py"
 # fx-gpuhist: original sources, whole matching clients/core, shared DRI lifetime,
 # complete-constructor OOM, CPU extent guards, record oracles and ViRGE GL model draws;
 # complete original ViRGE DMA on shared ownership/copy/quarantine services;
 # Trident colour decoding/shared-core submission and matching Mesa fallback.
-python3 -B "$root/tests/host/test_gpuhist.py"
-python3 -B "$root/tests/host/test_gpuhist_utah.py"
+sweep_unit python3 -B "$root/tests/host/test_gpuhist.py"
+sweep_unit python3 -B "$root/tests/host/test_gpuhist_utah.py"
 # fx-gpuhist round 17: ciukigl-riva128.dll behind opengl32's module selection (cm_* boundary, family 16,
 # 5:5:5 lease admission, optional cm_flipped, production WGL front end, i686)
-python3 -B "$root/tests/host/test_riva_module.py"
-python3 -B "$root/tests/host/test_glmodules_image.py"
-python3 -B "$root/tests/host/test_gpuhist_s3v3d.py"
+sweep_unit python3 -B "$root/tests/host/test_riva_module.py"
+sweep_unit python3 -B "$root/tests/host/test_glmodules_image.py"
+sweep_unit python3 -B "$root/tests/host/test_gpuhist_s3v3d.py"
 # fx-gpuhist round 20: the ViRGE GL module (ciukigl-s3v) over the original Mesa 6.5.3 s3v client: cm_* boundary,
 # client library, X-less DRI loader, kernel wire numbers and frontend compile (family 20); the PE link is test_glmodules_image.py
-python3 -B "$root/tests/host/test_gpuhist_s3v_module.py"
+sweep_unit python3 -B "$root/tests/host/test_gpuhist_s3v_module.py"
 # fx-tridentxp round 3: one Trident DRM frontend (private id 21) for the Blade and XP engines on the real transport,
 # the ciukigl-trident module (cm_* boundary, client library, X-less loader) against the real owner/verifiers with the
 # Blade and XP chip models; the PE link and staging are test_glmodules_image.py
-nice -n 19 python3 -B "$root/tests/host/test_trident_module.py"
-python3 -B "$root/tests/host/test_intel_legacy_video.py"
-python3 -B "$root/tests/host/test_neomagic.py"
-python3 -B "$root/tests/host/test_chipshiqv.py"
-python3 -B "$root/tests/host/test_display_commands.py"
-python3 -B "$root/tests/host/test_display_driver_names.py"
-python3 -B "$root/tests/host/test_savage_family.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/test_trident_module.py"
+sweep_unit python3 -B "$root/tests/host/test_intel_legacy_video.py"
+sweep_unit python3 -B "$root/tests/host/test_neomagic.py"
+sweep_unit python3 -B "$root/tests/host/test_chipshiqv.py"
+sweep_unit python3 -B "$root/tests/host/test_display_commands.py"
+sweep_unit python3 -B "$root/tests/host/test_display_driver_names.py"
+sweep_unit python3 -B "$root/tests/host/test_savage_family.py"
 python3 -B "$root/tests/host/test_savage_ddx.py"
-python3 -B "$root/tests/host/test_savage_reset.py"
+sweep_unit python3 -B "$root/tests/host/test_savage_reset.py"
 # fx-followups7: the 3D service suite takes about 88 minutes whole and two single
 # tests exceed 15 minutes, so it runs in the parts of tests/host/test_render3d.py
 # (--check-parts verifies that they cover every test and call exactly once).
@@ -440,24 +462,24 @@ python3 -B "$root/tests/host/test_render3d.py" --check-parts
 for part in $(python3 -B "$root/tests/host/test_render3d.py" --list-parts | cut -d' ' -f1); do
     python3 -B "$root/tests/host/test_render3d.py" --part "$part"
 done
-python3 -B "$root/tests/host/test_mesa_savage.py"
-python3 -B "$root/tests/host/test_q3perf3.py"
+sweep_unit python3 -B "$root/tests/host/test_mesa_savage.py"
+sweep_unit python3 -B "$root/tests/host/test_q3perf3.py"
 # fx-q3cpu round 5/6: the Savage DRI shadow status page on the production
 # owner and DDX; CONTROL_REF of rage128/radeon/unichrome/nouveau (i686).
 python3 -B "$root/tests/host/test_savage_shadow.py"
 # fx-bciwc: the write-combining BCI store on a reordering bus model and its
 # word-order qualification on the production owner.
 python3 -B "$root/tests/host/test_savage_bciwc.py"
-python3 -B "$root/tests/host/test_mesa_ref_wire.py"
-python3 -B "$root/tests/host/test_mesa_wgl.py"
-python3 -B "$root/tests/host/test_mesa_mga.py"
-python3 -B "$root/tests/host/test_mesa_mga_wgl.py"
-python3 -B "$root/tests/host/test_mesa_sis.py"
-python3 -B "$root/tests/host/test_mesa_sis_wgl.py"
-python3 -B "$root/tests/host/test_mesa_i810.py"
-python3 -B "$root/tests/host/test_mesa_i810_wgl.py"
-python3 -B "$root/tests/host/test_mesa_unichrome.py"
-python3 -B "$root/tests/host/test_mesa_unichrome_wgl.py"
+sweep_unit python3 -B "$root/tests/host/test_mesa_ref_wire.py"
+sweep_unit python3 -B "$root/tests/host/test_mesa_wgl.py"
+sweep_unit python3 -B "$root/tests/host/test_mesa_mga.py"
+sweep_unit python3 -B "$root/tests/host/test_mesa_mga_wgl.py"
+sweep_unit python3 -B "$root/tests/host/test_mesa_sis.py"
+sweep_unit python3 -B "$root/tests/host/test_mesa_sis_wgl.py"
+sweep_unit python3 -B "$root/tests/host/test_mesa_i810.py"
+sweep_unit python3 -B "$root/tests/host/test_mesa_i810_wgl.py"
+sweep_unit python3 -B "$root/tests/host/test_mesa_unichrome.py"
+sweep_unit python3 -B "$root/tests/host/test_mesa_unichrome_wgl.py"
 # fx-viadrm: the whole Linux v6.1.100 VIA DRM module (AGP ring, IRQ/vblank,
 # PCI DMA blit, XvMC futex) against a VIA hardware model; i686 objects.
 python3 -B "$root/tests/host/test_via_drm.py"
@@ -465,12 +487,12 @@ python3 -B "$root/tests/host/test_via_drm.py"
 # against an i810 model (ring executor, status page); i686 objects.
 python3 -B "$root/tests/host/test_i810_drm.py"
 # fx-legacydrm: the shared DRI1 interrupt and vblank core (radeon, r128 interrupts).
-python3 -B "$root/tests/host/test_dri1_irq.py"
-python3 -B "$root/tests/host/test_mesa_r128.py"
-python3 -B "$root/tests/host/test_mesa_r128_wgl.py"
-python3 -B "$root/tests/host/test_mesa_radeon.py"
-python3 -B "$root/tests/host/test_mesa_radeon_wgl.py"
-python3 -B "$root/tests/host/test_mesa_radeon_gem.py"
+sweep_unit python3 -B "$root/tests/host/test_dri1_irq.py"
+sweep_unit python3 -B "$root/tests/host/test_mesa_r128.py"
+sweep_unit python3 -B "$root/tests/host/test_mesa_r128_wgl.py"
+sweep_unit python3 -B "$root/tests/host/test_mesa_radeon.py"
+sweep_unit python3 -B "$root/tests/host/test_mesa_radeon_wgl.py"
+sweep_unit python3 -B "$root/tests/host/test_mesa_radeon_gem.py"
 nice -n 19 python3 -B "$root/tests/host/test_mesa_radeon_kms_wgl.py"
 if [[ ${CIUKI_SKIP_I386:-0} != 1 ]]; then
     nice -n 19 python3 -B "$root/tests/host/test_mesa_radeon_kms_wgl.py" --i386
@@ -478,21 +500,21 @@ fi
 if [[ ${CIUKI_SKIP_H1:-0} == 1 || ${CIUKI_SKIP_I386:-0} == 1 ]]; then
     python3 -B "$root/tests/host/test_radeon_kms.py" --skip-h1
 else
-    python3 -B "$root/tests/host/test_radeon_kms.py"
+    sweep_unit python3 -B "$root/tests/host/test_radeon_kms.py"
 fi
 python3 -B "$root/tests/host/test_gallium_r300.py"
-python3 -B "$root/tests/host/test_mesa_tdfx.py"
+sweep_unit python3 -B "$root/tests/host/test_mesa_tdfx.py"
 python3 -B "$root/tests/host/test_mesa_tdfx.py" --sli
 python3 -B "$root/tests/host/test_mesa_tdfx_wgl.py" --sli
-python3 -B "$root/tests/host/test_mesa_tdfx_wgl.py"
-python3 -B "$root/tests/host/test_mesa_mach64.py"
-python3 -B "$root/tests/host/test_mesa_mach64_wgl.py"
-python3 -B "$root/tests/host/test_savage_qualification.py"
-python3 -B "$root/tests/host/test_i8103d.py"
-python3 -B "$root/tests/host/test_matrox3d.py"
-python3 -B "$root/tests/host/test_mach64_3d.py"
-python3 -B "$root/tests/host/test_vmwaresvga3d.py"
-host_h1 python3 -B "$root/tests/host/test_vmwaresvga3d_h1.py"
+sweep_unit python3 -B "$root/tests/host/test_mesa_tdfx_wgl.py"
+sweep_unit python3 -B "$root/tests/host/test_mesa_mach64.py"
+sweep_unit python3 -B "$root/tests/host/test_mesa_mach64_wgl.py"
+sweep_unit python3 -B "$root/tests/host/test_savage_qualification.py"
+sweep_unit python3 -B "$root/tests/host/test_i8103d.py"
+sweep_unit python3 -B "$root/tests/host/test_matrox3d.py"
+sweep_unit python3 -B "$root/tests/host/test_mach64_3d.py"
+sweep_unit python3 -B "$root/tests/host/test_vmwaresvga3d.py"
+sweep_unit host_h1 python3 -B "$root/tests/host/test_vmwaresvga3d_h1.py"
 # fx-svga: the Linux 6.1.100 vmwgfx module (transport, TTM/GMR/MOB, resources,
 # execbuf verifier, clients through vmw_ioctls[]) against the SVGA II model.
 python3 -B "$root/tests/host/test_vmwgfx_port.py"
@@ -522,13 +544,13 @@ python3 -B "$root/tests/host/test_gallium_chrome9_e2e.py"
 python3 -B "$root/tests/host/test_chrome9_nir26.py"
 # fx-svga round 2: xf86-video-vmware 13.4.0 legacy path on xddx against the SVGA II 2D model;
 # round 3: the 2D owner glue (vmwaresvga/ddx.c) on it and the owner measurement (test_owner_glue).
-nice -n 19 python3 -B "$root/tests/host/test_vmware_ddx.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/test_vmware_ddx.py"
 # fx-svga round 2: the svga Gallium family on the MG21 module and its libdrm personality (builds the Gallium core).
 python3 -B "$root/tests/host/test_gallium_svga.py"
 # fx-svga round 2: Mesa svga -> libdrm personality -> Linux 6.1.100 vmwgfx port -> SVGA II model, all sanitized.
 python3 -B "$root/tests/host/test_gallium_svga_e2e.py"
-python3 -B "$root/tests/host/test_sis3d.py"
-host_h1 python3 -B "$root/tests/host/test_sis3d_h1.py"
+sweep_unit python3 -B "$root/tests/host/test_sis3d.py"
+sweep_unit host_h1 python3 -B "$root/tests/host/test_sis3d_h1.py"
 python3 -B -m unittest discover -s "$root/tests/host/ndis" -p test_package.py
 nice -n 19 python3 -B -m unittest discover -s "$root/tests/host/ndis" -p test_admission.py
 nice -n 19 python3 -B -m unittest discover -s "$root/tests/host/ndis" -p test_reg_effects.py
@@ -536,7 +558,7 @@ nice -n 19 python3 -B -m unittest discover -s "$root/tests/host/ndis" -p test_re
 nice -n 19 python3 -B -m unittest discover -s "$root/tests/host/ndis" -p test_ansi.py
 # fx-followups9: as a module from the repo root, so its in-test imports (tests.host.*) resolve as they do for a
 # direct `python3 -m unittest tests.host.test_presenter_display`; run as a script, sys.path[0] is tests/host.
-(cd "$root" && python3 -B -m unittest tests.host.test_presenter_display \
+(cd "$root" && sweep_unit python3 -B -m unittest tests.host.test_presenter_display \
   tests.host.test_modeseam.ModeseamTests.test_boot162_sequences_and_parent \
   tests.host.test_modeseam.ModeseamTests.test_desktop_sequences \
   tests.host.test_modeseam.ModeseamTests.test_resource_join \
@@ -544,13 +566,13 @@ nice -n 19 python3 -B -m unittest discover -s "$root/tests/host/ndis" -p test_an
   tests.host.test_modeseam.ModeseamTests.test_round3_chain \
   tests.host.test_modeseam.ModeseamTests.test_round3_records \
   tests.host.test_hlmenu5 tests.host.test_hlmenu6 tests.host.test_hlmenu7)
-python3 -B "$root/tests/host/test_display_fallback.py"
-python3 -B "$root/tests/host/test_display_modes.py" DisplayTests.test_kernel_switch
+sweep_unit python3 -B "$root/tests/host/test_display_fallback.py"
+sweep_unit python3 -B "$root/tests/host/test_display_modes.py" DisplayTests.test_kernel_switch
 python3 -B "$root/tests/host/test_edid.py"
 python3 -B "$root/tests/host/test_edid.py" --loader
 python3 -B "$root/tests/host/test_edid.py" --boot-fallback
 python3 -B "$root/tests/host/test_edid.py" --indexed
-python3 -B "$root/tests/host/test_display_modes.py" DisplayTests.test_checkpoint_queue
+sweep_unit python3 -B "$root/tests/host/test_display_modes.py" DisplayTests.test_checkpoint_queue
 # fx-trust-hw: DOS full-screen VGA readback is diagnostics; a floating bus refuses.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/vga_readback_test.c" \
@@ -562,10 +584,10 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections 
 "$out/record_runtime_test"
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -pthread \
     -I "$root/src/kernel/include" "$root/tests/host/serial_audio_test.c" "$root/src/kernel/lib/fmt.c" -o "$out/serial_audio_test"
-python3 -B -m unittest discover -s "$root/tests/host" -p test_kernel_latency.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host" -p test_kernel_latency.py
 # fx-kstart: every created kernel task is started or handed to a documented starter.
-python3 -B "$root/tests/host/test_kernel_task_start.py"
-python3 -B "$root/tests/host/test_general_speed.py"
+sweep_unit python3 -B "$root/tests/host/test_kernel_task_start.py"
+sweep_unit python3 -B "$root/tests/host/test_general_speed.py"
 "$out/serial_audio_test"
 # fx-acc2-safe: production reset entry points must drain the software queue
 # before inspecting TEMT or touching the reset hardware.
@@ -589,39 +611,39 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     "$root/tests/host/blackbox_test.c" -o "$out/blackbox_test"
 "$out/blackbox_test"
 "$out/bootlog_test"
-nice -n 19 python3 -B "$root/tests/host/test_shutdown_layout.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/test_shutdown_layout.py"
 # fx-ota netlog: queue, settings, RFC 5424/5426 format, frames, panic path,
 # and the development-PC receiver (its real-stack case: tests/host/lwip/run.py).
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -DNETLOG_HOST -D_POSIX_C_SOURCE=200809L -D_ISOC11_SOURCE -pthread -I "$root/src/kernel/include" \
     "$root/tests/host/netlog_test.c" "$root/src/kernel/core/netlog.c" -o "$out/netlog_test"
 "$out/netlog_test"
-python3 -B "$root/tests/host/test_netlog_recv.py"
+sweep_unit python3 -B "$root/tests/host/test_netlog_recv.py"
 # fx-ota ssh: port layer, pinned Dropbear patch, kernel hooks, key provisioning
 # (wired by the lead at the img34 integration; the lane left it unwired).
-python3 -B -m unittest discover -s "$root/tests/host" -p test_sshd.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host" -p test_sshd.py
 # fx-t31-ui: the motion-time hardware pointer's tracker core.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/pointer_track_core_test.c" -o "$out/pointer_track_core_test"
 "$out/pointer_track_core_test"
-nice -n 19 python3 -B "$root/tests/host/test_mouseaccel.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/test_mouseaccel.py"
 # G13 (ER-2): the fatal-error screen text and its restart choice.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/fatal_test.c" \
     "$root/src/kernel/lib/fmt.c" "$root/src/kernel/lib/string.c" -o "$out/fatal_test"
 "$out/fatal_test"
-python3 "$root/tests/host/test_system_stalls.py"
+sweep_unit python3 "$root/tests/host/test_system_stalls.py"
 python3 "$root/tests/host/fbdev_fixture_size_test.py"
 
 bash "$root/scripts/test/host_abi_tests.sh"
 
 # f1-114: physical LPT register/8237, native and INT17 models.
-python3 "$root/tests/host/test_lpt.py"
+sweep_unit python3 "$root/tests/host/test_lpt.py"
 
 # fx-sbirq5: one SB16 IRQ (5) across the model, BLASTER, generated game files and title plans.
-python3 -B "$root/tests/host/test_sbirq5.py"
+sweep_unit python3 -B "$root/tests/host/test_sbirq5.py"
 # fx-irq5fix: staged installed trees carry the VM card's IRQ in each SETUP's own field.
-python3 -B "$root/tests/host/test_irq5fix.py"
+sweep_unit python3 -B "$root/tests/host/test_irq5fix.py"
 
 # f2-41: exact production snapshot and read-only user marshalling.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
@@ -632,11 +654,11 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections 
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined \
     -I "$root/src/kernel/include" "$root/tests/host/cpuid_cache_test.c" -o "$out/cpuid_cache_test"
 "$out/cpuid_cache_test"
-python3 -B -m unittest discover -s "$root/tests/host" -p test_hwreport.py
-nice -n 19 python3 -B -m unittest discover -s "$root/tests/host" -p test_logupload.py
-nice -n 19 python3 -B -m unittest discover -s "$root/tests/host" -p test_logupload_tls.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host" -p test_hwreport.py
+sweep_unit nice -n 19 python3 -B -m unittest discover -s "$root/tests/host" -p test_logupload.py
+sweep_unit nice -n 19 python3 -B -m unittest discover -s "$root/tests/host" -p test_logupload_tls.py
 # fx-reportdest: the manual upload destination and bilingual collector frames.
-nice -n 19 python3 -B -m unittest discover -s "$root/tests/host" -p test_reportdest.py
+sweep_unit nice -n 19 python3 -B -m unittest discover -s "$root/tests/host" -p test_reportdest.py
 "$out/devices_test"
 # fx-ndis round 17: CardBus buses behind PCI-to-CardBus bridges (registry.c pci_scan).
 clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
@@ -718,10 +740,10 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 # fx-irqchain round 3: the reader of `[irq] quarantined` (mode=poll = line
 # disabled, devices polled; mode=masked / no mode = devices lost) and the
 # kernel's record formats it reads.
-python3 -B "$root/tests/host/test_irq_records.py"
-python3 -B "$root/tests/host/test_registry_rollback.py"
+sweep_unit python3 -B "$root/tests/host/test_irq_records.py"
+sweep_unit python3 -B "$root/tests/host/test_registry_rollback.py"
 # fx-5 follow-up: cross-object kmutex nestings keep their explicit levels.
-python3 -B -m unittest discover -s "$root/tests/host" -p test_lock_levels.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host" -p test_lock_levels.py
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined \
     -I "$root/src/kernel/include" "$root/tests/host/pci_irq_test.c" -o "$out/pci_irq_test"
 "$out/pci_irq_test"
@@ -757,11 +779,11 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections 
 "$out/pager_test"
 # fx-commitwait: every task-context commit admission goes through ledger_admit
 # (waits for the pagefile to grow before it refuses, Windows 98 dynamic swap file).
-python3 -B -m unittest discover -s "$root/tests/host" -p test_commit_admission.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host" -p test_commit_admission.py
 
 # fx-q3kernel: the kernel formatter (flags, width, precision, '*') against
 # libc, and every format string in src/kernel uses only what it implements.
-python3 -B "$root/tests/host/test_klog_formats.py"
+sweep_unit python3 -B "$root/tests/host/test_klog_formats.py"
 
 # f4-04: the physical allocator's contiguous run behind the NTFS mount workspace.
 # fx-q3kernel: runs start at the zone hint (no IF-clear section per word).
@@ -941,44 +963,44 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/fbdev_revokebusy_test.c" -o "$out/fbdev_revokebusy_test"
 "$out/fbdev_revokebusy_test"
 # Native aperture retirement/atomic transfer/confirmed return, real registry.
-python3 -B "$root/tests/host/test_fbdev_aperture.py"
+sweep_unit python3 -B "$root/tests/host/test_fbdev_aperture.py"
 
 # X.Org DDX through the production resource owner and framebuffer renderer.
 python3 -B "$root/tests/host/test_savage_owner.py"
 # fx-deskaccel: desktop composited through the EXA hooks (engine model, banded
 # moves, scroll hints, cache slots, fallbacks); also alone with --deskaccel.
-nice -n 19 python3 -B "$root/tests/host/desktop/test_deskaccel.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/desktop/test_deskaccel.py"
 # AWL1 format/cap/default-off and the captured-operation host replay.
-(cd "$root" && nice -n 19 python3 -B -m unittest tests.host.desktop.test_animation_trace)
+(cd "$root" && sweep_unit nice -n 19 python3 -B -m unittest tests.host.desktop.test_animation_trace)
 # fx-w32gaps: desktop-owned input attachments, native delivery and peer exit.
-(cd "$root" && nice -n 19 python3 -B -m unittest tests.host.desktop.test_thread_input)
+(cd "$root" && sweep_unit nice -n 19 python3 -B -m unittest tests.host.desktop.test_thread_input)
 
 # fx-area-shell filesperf: Files folder-change/animation T23 twin (budgets and guards), and the equivalence
 # tests of its fast paths (ASCII text, extension lookup, folder-cache adoption).
-nice -n 19 python3 -B "$root/tests/host/desktop/test_files_perf.py"
-nice -n 19 python3 -B "$root/tests/host/desktop/test_files_perf_units.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/desktop/test_files_perf.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/desktop/test_files_perf_units.py"
 
 # f2-125: per-game controller/COM/LPT panel, persistence and launch services.
 python3 -B "$root/tests/host/desktop/test_game_properties.py"
 
 # G30: system tools models (System Information, Monitor, Resource Meter, device actions, Add New Hardware, Scheduler).
-nice -n 19 python3 -B "$root/tests/host/desktop/test_systools.py"
-nice -n 19 python3 -B "$root/tests/host/desktop/test_g30b_runtime.py"
-nice -n 19 python3 -B "$root/tests/host/test_hwprofiles_boot.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/desktop/test_systools.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/desktop/test_g30b_runtime.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/test_hwprofiles_boot.py"
 nice -n 19 python3 -B "$root/tests/host/desktop/test_control_system_tools.py"
 nice -n 19 python3 -B "$root/tests/host/desktop/test_control_completion.py"
 nice -n 19 python3 -B "$root/tests/host/desktop/test_control_ui.py"
-nice -n 19 python3 -B "$root/tests/host/desktop/test_control_preferences.py"
-nice -n 19 python3 -B "$root/tests/host/desktop/test_cxdeskicons.py"
-nice -n 19 python3 -B "$root/tests/host/desktop/test_control_background.py"
-nice -n 19 python3 -B "$root/tests/host/desktop/test_control_taxonomy.py"
-nice -n 19 python3 -B "$root/tests/host/desktop/test_startup_disk.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/desktop/test_control_preferences.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/desktop/test_cxdeskicons.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/desktop/test_control_background.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/desktop/test_control_taxonomy.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/desktop/test_startup_disk.py"
 nice -n 19 python3 -B "$root/tests/host/desktop/control_completion_target.py"
-nice -n 19 python3 -B "$root/tests/host/desktop/test_setup_components.py"
-nice -n 19 python3 -B "$root/tests/host/desktop/test_systools_ui.py"
-nice -n 19 python3 -B "$root/tests/host/desktop/test_schedtask.py"
-nice -n 19 python3 -B "$root/tests/host/desktop/test_schedsvc.py"
-nice -n 19 python3 -B "$root/tests/host/desktop/test_resources.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/desktop/test_setup_components.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/desktop/test_systools_ui.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/desktop/test_schedtask.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/desktop/test_schedsvc.py"
+sweep_unit nice -n 19 python3 -B "$root/tests/host/desktop/test_resources.py"
 
 # f1-113: RC jitter/calibration, real HID state and V86 polling loop/BIOS.
 bash "$root/tests/host/joystick/run.sh"
@@ -1005,7 +1027,7 @@ group_cpu_vme() {
     "$out/cpu_vme_test"
 }
 if ((!dosvm_dosvideo)); then host_run_group cpu-vme group_cpu_vme; fi
-group_vme_arch() { python3 -B "$root/tests/host/test_vme_arch.py"; }
+group_vme_arch() { sweep_unit python3 -B "$root/tests/host/test_vme_arch.py"; }
 if ((!dosvm_dosvideo)); then host_run_group vme-arch group_vme_arch; fi
 network_sources=("$root/src/kernel/net/ipx_config.c" "$root/src/kernel/net/bridge.c" "$root/src/kernel/vm/dosvm_ipx.c" "$root/src/kernel/vm/dosvm_ne2000.c")
 guest_cpu=()
@@ -1393,61 +1415,61 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 "$out/fwqueue_service_test"
 
 # sec-k01 H01: immutable production subjects and call-101 transactions.
-python3 -B -m unittest discover -s "$root/tests/host/security" -p test_credentials.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host/security" -p test_credentials.py
 # sec-k04 H05: production device/admin authority, raw disk and dispatch.
-python3 -B -m unittest discover -s "$root/tests/host/security" -p test_devices.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host/security" -p test_devices.py
 # end sec-k04 registration
 # sec-k02 H02: OWNER batches/checkpoints and resolved FAT path policy.
-python3 -B -m unittest discover -s "$root/tests/host/security" -p test_owner_policy.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host/security" -p test_owner_policy.py
 # ---- sec-k03 H04 (one block): every native/Win32/legacy-table file, handle,
 # exec and mapping entry point enforces the retained subject; frontend census.
-python3 -B -m unittest discover -s "$root/tests/host/security" -p test_file_enforcement.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host/security" -p test_file_enforcement.py
 # ---- end sec-k03 ----
 # --- sec-k05 block (begin) ---
 # H06: DOS VM identity, credential-filtered D:/E: through the live IFS and
 # per-user stores. Its VM-lifecycle/INT 13h and title-store cases run in
 # this suite's dosvm_test (default sequence) and run_persistent_saves.sh.
-python3 -B -m unittest discover -s "$root/tests/host/security" -p test_dos_identity.py -k test_identity_views_and_stores
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host/security" -p test_dos_identity.py -k test_identity_views_and_stores
 # --- sec-k05 block (end) ---
 # ---- sec-own H15 (one block): system-volume OWNER binding, gated first-boot
 # store, kernel OWNER queries, ready-seed publication through the production
 # ACCOUNT service, bound policy, reboot and SID-without-store refusal.
-python3 -B -m unittest discover -s "$root/tests/host/security" -p test_system_owner.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host/security" -p test_system_owner.py
 # ---- end sec-own ----
 # --- sec-k07 block (begin) ---
 # H09: trusted gate with the real secure-console backend, physical secure
 # attention through the production merged input queue (PS/2, USB, firmware),
 # session drain/teardown and the real session console on the fd table.
-python3 -B -m unittest discover -s "$root/tests/host/security" -p test_secure_gate.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host/security" -p test_secure_gate.py
 # --- sec-k07 block (end) ---
 # --- sec-user-03 block: H10, the production LOGON coordinator and the
 # account service on the k01/k07 kernel harness (ready autologon, Welcome,
 # lock/unlock, secure attention menu, Log Off/shutdown collection, Safe Mode
 # recovery account, service restarts) and the LOGON_UI model/view goldens. ---
-python3 -B -m unittest discover -s "$root/tests/host/security" -p test_logon.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host/security" -p test_logon.py
 # fx-logoncursor: system scenes on the production desktop renderer, the
 # native presenter loop, pointer DEVCTL dispatch and the i686 LOGON_UI link
 # (never wired into a suite before fx-t29-suite, so it rotted unnoticed).
-python3 -B -m unittest discover -s "$root/tests/host/security" -p test_logon_frames.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host/security" -p test_logon_frames.py
 # --- sec-user-03 block (end) ---
 # ---- sec-sysvc H16 (one block): SYSTEM services of call 99 (boot
 # configuration, system/user logs, driver packs) for administrator, standard
 # user and Guest, with the direct routes refused by the bound policy.
-python3 -B -m unittest discover -s "$root/tests/host/security" -p test_system_services.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host/security" -p test_system_services.py
 # fx-ndis round 12 (decision 4): the driver-pack destination-file cases of
 # H16 in their own runner (each stays under its 300 s limit).
-python3 -B -m unittest discover -s "$root/tests/host/security" -p test_driver_pack_files.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host/security" -p test_driver_pack_files.py
 # ---- end sec-sysvc ----
 # ---- sec-sysvc2 (one block): H16 above also covers the SYSTEM jobs and the
 # sealed boot settings; H07 Registry Checker in the SYSTEM registry broker
 # (administrator-only tools, the daily SYSTEM job, the next-start restore).
-python3 -B -m unittest discover -s "$root/tests/host/security" -p test_registry_checker.py
-python3 -B -m unittest discover -s "$root/tests/host" -p test_recovery_set.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host/security" -p test_registry_checker.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host" -p test_recovery_set.py
 # ---- end sec-sysvc2 ----
 # --- sec-user-04 block: H12, User Accounts (Control Panel client against the
 # production account service), saver/resume locks, an administrator's log-off
 # of a locked session and the G32 upgrade enrollment, on H10's harness. ---
-python3 -B -m unittest discover -s "$root/tests/host/security" -p test_account_controls.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host/security" -p test_account_controls.py
 # --- sec-user-04 block (end) ---
 
 # F2 production parser, mappings, wait queues, stack and lifecycle with fake
@@ -1462,7 +1484,7 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     "$root/tests/host/proc/signal_legacy.c" "$root/tests/host/proc/desktop_legacy.c" -o "$out/proc_test"
 "$out/proc_test"
 # fx-threadprio: SDK priority wrappers on the public headers, call 104 ABI and the shared table.
-python3 -B "$root/tests/host/test_thread_priority.py"
+sweep_unit python3 -B "$root/tests/host/test_thread_priority.py"
 
 # fx-uafind: real extent mutations/index invariants and user-copy/fault costs.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
@@ -1711,7 +1733,7 @@ nice -n 19 python3 "$root/tests/host/setup/run.py" --reportdest
 
 # F2 app controller: sanitized records/captures plus an exact 8 KiB guarded
 # stack regression, and negative controls for the stack and compiler guards.
-python3 -m unittest discover -s "$root/tests/host" -p test_app_gate.py
+sweep_unit python3 -m unittest discover -s "$root/tests/host" -p test_app_gate.py
 
 # F4: production mixer, stream syscalls, persistent settings and mock AC97.
 bash "$root/tests/host/audio/run.sh"
@@ -1776,47 +1798,50 @@ clang++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I 
 python3 "$root/tests/host/test_opl3_tables.py"
 
 # sec-k06: production Win32 isolation, SYSTEM registry and restart journals.
-python3 -B -m unittest discover -s "$root/tests/host/security" -p test_win32_broker.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host/security" -p test_win32_broker.py
 # end sec-k06
 # --- sec-user-05 block (begin) ---
 # H11: ADVAPI32 token/SID/name/privilege facade over the kernel token objects,
 # Win32 profile environment/console/shell folders, native passwd adapters and
 # per-user mixer preferences (the per-session joystick store runs in the
 # joystick runner above).
-python3 -B -m unittest discover -s "$root/tests/host/security" -p test_identity_facades.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host/security" -p test_identity_facades.py
 # --- sec-user-05 block (end) ---
 
 # F5 personality mechanisms, fixture parity and core selector wiring.
-python3 -B -m unittest discover -s "$root/tests/host/win32" -p test_kernel_core.py
-python3 -B -m unittest discover -s "$root/tests/host/win32" -p test_registry.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host/win32" -p test_kernel_core.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host/win32" -p test_registry.py
 # fx-stockapps: authored Windows-path launchers, App Paths and Read Me icons (H0 only).
-nice -n 19 python3 -B -m unittest discover -s "$root/tests/host/win32" -p test_stockapps.py
+sweep_unit nice -n 19 python3 -B -m unittest discover -s "$root/tests/host/win32" -p test_stockapps.py
 python3 -B -m unittest discover -s "$root/tests/host/proc" -p test_w32srv.py
 
 # F0-46: instrument executed production IRQ and deferred paths.
 python3 -B "$root/tests/host/irq_work_replay.py"
 # fx-pollherd round 2: the input poll's wake latency under a busy device worker.
-python3 -B -m unittest discover -s "$root/tests/host" -p test_pollherd_latency.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host" -p test_pollherd_latency.py
 
 # f5-05B real CIUKI_SYS_W32 backend over production VM/sections, H0 only.
 # fx-hostred2: about 1030 s whole, so it runs in the groups of
 # tests/host/suite_groups.json (check: every test in exactly one group), one
 # after another: they share one build folder.
+# fx-hostpar: under --without-suite-groups the sweep runs these groups itself.
 python3 -B "$root/tests/host/suite_groups.py" check
-kernel_loader_groups=$(python3 -B "$root/tests/host/suite_groups.py" list |
-    awk '$1 == "tests.host.win32.test_kernel_loader" {print $2}')
-test -n "$kernel_loader_groups"
-for group in $kernel_loader_groups; do
-    python3 -B "$root/tests/host/suite_groups.py" run tests.host.win32.test_kernel_loader "$group"
-done
+if ((!suite_groups_external)); then
+    kernel_loader_groups=$(python3 -B "$root/tests/host/suite_groups.py" list |
+        awk '$1 == "tests.host.win32.test_kernel_loader" {print $2}')
+    test -n "$kernel_loader_groups"
+    for group in $kernel_loader_groups; do
+        python3 -B "$root/tests/host/suite_groups.py" run tests.host.win32.test_kernel_loader "$group"
+    done
+fi
 
 # f5-06 kernel32 production VFS endpoints and direct-file INI parity.
-python3 -B -m unittest discover -s "$root/tests/host/win32" -p test_kernel32.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host/win32" -p test_kernel32.py
 # fx-gtaheap: resident heap observations and the exact IA-32 layout replay.
 nice -n 19 python3 -B -m unittest discover -s "$root/tests/host/win32" -p test_heap_observation.py
 host_h1 nice -n 19 "$root/build/host/win32/heap-wine/observation-layout32"
-python3 -B "$root/tests/host/win32/test_winsock.py"
-python3 -B "$root/tests/host/test_winsock_probe.py"
+sweep_unit python3 -B "$root/tests/host/win32/test_winsock.py"
+sweep_unit python3 -B "$root/tests/host/test_winsock_probe.py"
 # f3-63: the classic-kernel H50 CPU boot is retired. Native DOS file API
 # tests above and unified H56/H57 below retain the supported coverage.
 
@@ -1842,9 +1867,9 @@ bash "$root/tests/host/dos/run_batchpause.sh"
 # fx-beta-dosproof: exact supplemental clients; no QEMU or canonical build.
 bash "$root/tests/host/dos/run_dosproof_serial.sh"
 python3 -B "$root/tests/host/dos/dosproof.py"
-python3 -B -m unittest discover -s "$root/tests/host" -p test_dosproof.py
+sweep_unit python3 -B -m unittest discover -s "$root/tests/host" -p test_dosproof.py
 # File-backed optical media: the same runtime suite as --isomount.
-python3 -B "$root/tests/host/test_isomount.py"
+sweep_unit python3 -B "$root/tests/host/test_isomount.py"
 # fx-kmod K1 (also alone with --kmod).
 bash "$root/scripts/test/host_kmod_tests.sh"
 
