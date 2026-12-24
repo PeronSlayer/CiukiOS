@@ -24,12 +24,13 @@ class VfsListingTests(unittest.TestCase):
             record = abi[start:abi.index('\n};', start)+3].replace('struct ciuki_dirent', 'struct dirent', 1)
             # fx-ntfswrite round 4: the listing also maps the NTFS compressed/encrypted
             # entry flags to the Win32 attribute bits, so every dirent flag and those
-            # two attribute values come from the same target header.
+            # two attribute values come from the same target header. fx-ntfsbeta
+            # round 2 (25273361b) added the reparse-point entry flag to the listing.
             view_flag = '\n'.join(line for line in abi.splitlines()
                                   if line.startswith(('#define CIUKI_DIRENT_VIEW ', '#define CIUKI_DIRENT_COMPRESSED ',
-                                                      '#define CIUKI_DIRENT_ENCRYPTED ', '#define CIUKI_ATTR_COMPRESSED ',
-                                                      '#define CIUKI_ATTR_ENCRYPTED ')))
-            self.assertEqual(view_flag.count('#define'), 5)
+                                                      '#define CIUKI_DIRENT_ENCRYPTED ', '#define CIUKI_DIRENT_REPARSE ',
+                                                      '#define CIUKI_ATTR_COMPRESSED ', '#define CIUKI_ATTR_ENCRYPTED ')))
+            self.assertEqual(view_flag.count('#define'), 6)
             (folder / "dirent.h").write_text("""
 #ifndef TEST_DIRENT_H
 #define TEST_DIRENT_H

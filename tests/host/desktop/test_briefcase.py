@@ -37,7 +37,10 @@ class BriefcaseTests(unittest.TestCase):
             (folder / "disk").mkdir()
             (folder / "frames").mkdir()
             binary = folder / "briefcase"
-            subprocess.run([*harness.FLAGS, *icons.defines(), *harness.INCLUDES,
+            # vfs.c asks for _DEFAULT_SOURCE (realpath, fx-isofollow 418b7d720); the forced replay header includes the
+            # host headers before it. _XOPEN_SOURCE=700 declares realpath (realpath(3)) and, unlike _DEFAULT_SOURCE on glibc
+            # 2.44, leaves _POSIX_C_SOURCE at the 200809L that model.c and transfer.c define themselves.
+            subprocess.run([*harness.FLAGS, *icons.defines(), *harness.INCLUDES, "-D_XOPEN_SOURCE=700",
                             "-Wno-macro-redefined", "-include", str(ROOT / "tests/host/desktop/replay_base.h"),
                             *(str(ROOT / s) for s in sources), "-lm", "-pthread", "-o", str(binary)], check=True)
             result = subprocess.run([str(binary), str(folder / "disk"), str(folder / "frames")],

@@ -187,7 +187,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_ADDHW, "Add... | Aggiungi..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "All adapters | Tutte le schede"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Back | Indietro"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Bindings | Associazioni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Bindings | Binding"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Built-in | Incorporato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Cancel | Annulla"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Cancelling the installation. The device co-installer is being stopped; no change will be made. | Annullamento dell'installazione in corso. Il co-installer della periferica viene arrestato; non verrà apportata alcuna modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -721,7 +721,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DEVICES, "All devices and system summary | Tutte le periferiche e riepilogo di sistema"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Assigned resources are read-only. | Le risorse assegnate sono di sola lettura."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Back | Indietro"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DEVICES, "Bindings | Associazioni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Bindings | Binding"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Built-in | Incorporato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Bus: %s   Channel/unit: %u/%u\n | Bus: %s   Canale/unità: %u/%u\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "CID %s\n | CID %s\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1118,7 +1118,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DRIVERS, "Add... | Aggiungi..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "All adapters | Tutte le schede"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "Back | Indietro"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DRIVERS, "Bindings | Associazioni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Bindings | Binding"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "Built-in driver: %s\nKernel build: %s\nDevices bound: %u\nState: %s\n\nBoot policy:\n%s | Driver incorporato: %s\nBuild del kernel: %s\nPeriferiche associate: %u\nStato: %s\n\nCriteri di avvio:\n%s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "Cancel | Annulla"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "Cancelling the installation. The device co-installer is being stopped; no change will be made. | Annullamento dell'installazione in corso. Il co-installer della periferica viene arrestato; non verrà apportata alcuna modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1839,7 +1839,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NETWORK, "Auto negotiation | Negoziazione automatica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Auto | Automatico"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Back | Indietro"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_NETWORK, "Bindings | Associazioni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Bindings | Binding"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Blank scope uses DHCP option 47. The node type orders the lookup. | Un ambito vuoto usa l'opzione DHCP 47. Il tipo di nodo stabilisce l'ordine di ricerca."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Change Other Passwords - File and Printer Sharing | Cambia altre password - Condivisione file e stampanti"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Change Password | Cambia password"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -2550,6 +2550,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_USERS, "Change the name | Cambia nome"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Change the picture | Cambia immagine"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Check the name and password confirmation. | Controllare il nome e la conferma della password."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_USERS, "CiukiAdministrator stays on in Safe Mode. To turn it off, restart CiukiOS normally. | In modalità provvisoria CiukiAdministrator resta attivo. Per disattivarlo, riavviare CiukiOS normalmente."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "CiukiOS always keeps a separate profile for every user account: its own preferences, desktop icons, Network Neighborhood, Start menu and program groups. These settings cannot be changed. | CiukiOS mantiene sempre un profilo separato per ogni account utente, con preferenze, icone del desktop, Risorse di rete, menu Avvio e gruppi di programmi propri. Queste impostazioni non possono essere modificate."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "CiukiOS password | Password di CiukiOS"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Click this button to change your CiukiOS password. | Fare clic su questo pulsante per cambiare la password di CiukiOS."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -2610,6 +2611,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_USERS, "That user already exists. | L'utente esiste già."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "The account is in use or another change is running. | L'account è in uso o è in corso un'altra modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "The account is off. | L'account è disattivato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_USERS, "The account is on and stays on in Safe Mode. | L'account è attivo e resta attivo in modalità provvisoria."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "The account is on. | L'account è attivo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "The account is removed from this computer. Its documents and settings stay on the disk. | L'account viene rimosso dal computer. I suoi documenti e le impostazioni restano sul disco."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "The account service is not available (%d). Try again later. | Il servizio account non è disponibile (%d). Riprovare più tardi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -2639,6 +2641,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_USERS, "The user was created. | L'utente è stato creato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "The user was removed. Profile files were kept. | L'utente è stato rimosso. I file del profilo sono stati conservati."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "This account cannot be turned on until it has been converted at the Welcome screen. | Questo account non può essere attivato finché non è stato convertito nella schermata di benvenuto."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_USERS, "This account has no password yet. Click Set Password to create one. | Questo account non ha ancora una password. Fare clic su Imposta password per crearne una."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "This account has no password: it logs on at this computer by pressing Enter, not over the network. | Questo account non ha una password: accede a questo computer premendo Invio, non dalla rete."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "This account is logged on. It can be changed after the user logs off. | L'account ha una sessione aperta. Potrà essere modificato dopo la disconnessione dell'utente."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Turn off the account | Disattiva l'account"}, /* l10n-ignore: bilingual index from marked source text; never displayed */

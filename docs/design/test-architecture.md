@@ -730,6 +730,50 @@ measured with `suite_groups.py run` in the `wt/hostred2` worktree; there
 cached upper build, so those two groups were placed with the most headroom.
 `scripts/test/host_kernel_tests.sh` runs the module as its groups.
 
+fx-hostred2a (2026-12-24) added four modules that the parallel sweep of
+fx-hostpar (one process per module, 900 s bound) had killed or timed out:
+`tests.host.desktop.test_window_model` (841 s alone), `tests.host.desktop.test_desktop`
+(47 tests, about 1490 s), `tests.host.desktop.test_deskui` (53 tests, about 1990 s) and
+`tests.host.test_native_layout_executor` (about 2300 s, two cut matrices of about 1050 and 980 s). Two single tests were longer than a group,
+so they became partitions:
+
+- `test_every_row_equals_a_full_redraw` reads `CIUKI_WINDOW_MODEL_MODES`. The value is comma-separated
+  presenters of `window_model_modes()`, the `wm_names` of `window_model_test.c`, and each selected
+  presenter runs alone through the fixture's `WM_MODE`.
+- The two cut matrices of the executor read `CIUKI_NLX_SHARDS`, comma-separated shards `k/4` of
+  `matrix_shards()`. The fixture's `NLX_SHARD=k/n` keeps sampled cut point `i` when `i % n == k`. The
+  point's cut mode and recut choice are taken from its global index before that filter, so a shard cuts
+  its points exactly as the whole matrix does. The four shards verified 152 cuts each (608 =
+  ceil(3037/5) forward) and 143, 143, 143 and 142 (571 = ceil(2853/5) rollback).
+- `test_every_cut_of_the_rollback_end_resumes` (229 s) is not partitioned. It ignores the variable, so
+  no group can run part of it.
+
+Unset, both variables leave a whole-module run as before. test_desktop's groups follow its own
+`GROUPS` (fx-integfix11 `--group`); its discovery tests exclude the three sibling modules that its
+`load_tests` adds only to a load without the discovery pattern, which `suite_groups.discovered` now
+mirrors (`test_discovery_keeps_a_module_to_its_own_tests`). The deskui groups balance the measured test
+times.
+
+| Group | Contents | Measured (s) |
+| --- | --- | --- |
+| `desktop-launcher` | test_desktop `launcher`: `test_shell_launcher` (319 s) and the DOSBox launch tests | 402 |
+| `desktop-frames-input` | `frames` and `input`: the reference and dialog frames, wallpapers, `test_rclick_input_path`, `test_powerdisp_shell`, `test_power_policy_model` | 445 |
+| `desktop-control` | `control`: the three Display tests, the decoder worker, icon type-ahead, the native production model | 327 |
+| `desktop-replay-rest` | `AppCaseReplayTests` (about 90 s of fixture build in its `setUpClass`) and the other 12 `DesktopTests`, the payload tests included (they skip without `build_desktop.py` output; measured with it) | 504 |
+| `deskui-1` … `deskui-4` | 13, 14, 13 and 13 `DeskuiTests`, balanced from their measured times | 482, 484, 486, 487 |
+| `window-model-engine` | full redraw on `engine`, `test_g8_file_operation_dialogs_redraw` | 368 |
+| `window-model-engine-cache` | full redraw on `engine+cache`, `test_monitor_poweroff_retry_after_a_busy_driver` | 385 |
+| `window-model-software-batch` | full redraw on `software`, `batch32`, `batch16`, `test_orbz_shell_stack_on_every_presenter` | 241 |
+| `executor-core` | the 11 other executor tests, the rollback-end matrix included | 295 |
+| `executor-forward-1` … `-4` | forward cut matrix, shards 0/4 to 3/4 | 277, 276, 274, 275 |
+| `executor-rollback-1` … `-4` | rollback cut matrix, shards 0/4 to 3/4 | 263, 263, 303, 303 |
+
+These were measured with `suite_groups.py run` under `nice -n 10`, four groups at a time on the
+16-core host (an upper bound of the time alone), in the `wt/hostred2a` worktree with the SDK, the
+desktop payloads and the Win32 stores built. Groups of these four modules build in per-run temporary
+folders, and same-module groups ran side by side in that measurement without failure.
+`scripts/test/host_kernel_tests.sh` runs the executor as its groups (`--native-layout`).
+
 The longest group is 569 s, about 37 % below the bound, which leaves room for a
 loaded host; group times are recorded in `measured_seconds` of the manifest and
 should be re-measured when a group nears 750 s. The presenter rows were re-measured on 2026-12-23 (fx-hostred,

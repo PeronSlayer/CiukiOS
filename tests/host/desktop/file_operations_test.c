@@ -31,6 +31,14 @@ static void finish(struct fm_job *j)
     if(j->state!=FM_DONE) fprintf(stderr,"job failed error=%d state=%d\n",j->error,j->state);
     assert(j->state==FM_DONE); assert(!j->undo_error);
 }
+/* fx-isofollow (418b7d720, docs/validation/fx-isofollow.md): a copy counts its sources
+ * before it takes the Undo lock, so a copy refused by the count pass never creates the lock.
+ * Run that pass, which must not hold the lock; the next step is the one that takes it. */
+static void count_pass(struct fm_job *j)
+{
+    for(unsigned i=0;j->state==FM_RUNNING && j->counting;i++) { assert(i<30000 && !j->undo_locked); fm_job_step(j); }
+    assert(j->state==FM_RUNNING && !j->counting && !j->undo_locked);
+}
 static void undo(struct fm_job *j)
 { fm_job_destroy(j); int e=fm_undo_start(j,&fake_vfs); if(e)fprintf(stderr,"undo start=%d\n",e); assert(!e); finish(j); fm_job_destroy(j); assert(fake_lookup(FM_UNDO_FILE)<0); }
 static __attribute__((noinline)) void undo_tests(void)
@@ -142,15 +150,15 @@ static void partial_and_concurrent_undo_tests(void)
     fake_nodes[fake_lookup("/dest/a.txt")].live=0;
     assert(!fm_job_start(a,&fake_vfs,FM_COPY,paths,1,"/dest"));a->record_undo=1;
     assert(!fm_job_start(b,&fake_vfs,FM_COPY,paths+1,1,"/dest"));b->record_undo=1;
-    fm_job_step(a);assert(a->undo_locked);
-    fm_job_step(b);assert(!b->undo_locked && fake_lookup("/dest/b.txt")<0);
+    count_pass(a);fm_job_step(a);assert(a->undo_locked);
+    count_pass(b);fm_job_step(b);assert(!b->undo_locked && fake_lookup("/dest/b.txt")<0);
     fm_job_cancel(b);fm_job_step(b);assert(b->state==FM_CANCELLED && a->undo_locked);
     fm_job_destroy(b);
     assert(!fm_job_start(b,&fake_vfs,FM_COPY,paths+1,1,"/dest"));b->record_undo=1;
     assert(fm_undo_start(inverse,&fake_vfs)==-EBUSY);
     finish(a);assert(!a->undo_locked);
     assert(!fm_undo_start(inverse,&fake_vfs));
-    fm_job_step(b);assert(!b->undo_locked && fake_lookup("/dest/b.txt")<0);
+    count_pass(b);fm_job_step(b);assert(!b->undo_locked && fake_lookup("/dest/b.txt")<0);
     finish(inverse);fm_job_destroy(inverse);assert(fake_lookup("/dest/a.txt")<0);
     finish(b);undo(b);assert(fake_lookup("/dest/b.txt")<0 && fake_lookup("/work/b.txt")>=0);
     fm_job_destroy(a);
@@ -358,13 +366,15 @@ static void abandoned_undo_tests(void)
         assert(fake_lookup("/dest/a.txt")>=0 && fake_lookup("/dest/b.txt")<0);
     }
     baseline(); owner_self=41;owner_status=0;
-    assert(!fm_job_start(a,&fake_vfs,FM_COPY,paths,1,"/dest"));a->record_undo=1;fm_job_step(a);
+    assert(!fm_job_start(a,&fake_vfs,FM_COPY,paths,1,"/dest"));a->record_undo=1;
+    count_pass(a);assert(fake_lookup(FM_UNDO_LOCK_FILE)<0);fm_job_step(a);
     int lock=fake_lookup(FM_UNDO_LOCK_FILE);assert(lock>=0);
     fake_nodes[lock].meta.modified=1; /* arbitrarily old: never a stealing criterion */
     owner_self=42;owner_status=-EIO;
     assert(fm_undo_start(b,&fake_vfs)==-EIO && fake_lookup(FM_UNDO_LOCK_FILE)==lock);
     owner_status=2; /* another process sees the live copy's original start identity */
     assert(!fm_job_start(b,&fake_vfs,FM_COPY,paths+1,1,"/dest"));b->record_undo=1;
+    count_pass(b);
     for (unsigned i=0;i<3;i++) {
         fm_job_step(b);assert(!b->undo_locked && a->undo_locked);
         assert(fake_lookup(FM_UNDO_LOCK_FILE)==lock && fake_lookup("/dest/b.txt")<0);
@@ -382,7 +392,7 @@ static void abandoned_undo_tests(void)
     /* Restart preserves a surviving client's lock AND its previous journal. */
     baseline();
     assert(!fm_job_start(a,&fake_vfs,FM_COPY,paths,1,"/dest"));a->record_undo=1;finish(a);fm_job_destroy(a);
-    assert(!fm_job_start(a,&fake_vfs,FM_COPY,paths+1,1,"/dest"));a->record_undo=1;fm_job_step(a);
+    assert(!fm_job_start(a,&fake_vfs,FM_COPY,paths+1,1,"/dest"));a->record_undo=1;count_pass(a);fm_job_step(a);
     lock=fake_lookup(FM_UNDO_LOCK_FILE);assert(lock>=0 && a->undo_locked);
     int journal=fake_lookup(FM_UNDO_FILE);assert(journal>=0);
     unsigned char saved[2048];size_t bytes=fake_nodes[journal].meta.size;assert(bytes<=sizeof(saved));

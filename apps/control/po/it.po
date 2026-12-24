@@ -6634,7 +6634,7 @@ msgstr "Selezionare l'associazione di cui impostare le proprietà:"
 
 #: apps/control/driver_pack_ui.c apps/control/network_admin.inc
 msgid "Bindings"
-msgstr "Associazioni"
+msgstr "Binding"
 
 #: apps/control/driver_pack_ui.c
 msgid "Copy manufacturer's files from:"
