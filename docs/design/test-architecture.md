@@ -749,6 +749,121 @@ the same as run alone. Keep the lane limits: at most two runner processes at onc
 memory cap of the workstation scope, `nice -n 19`, 15 minutes per command (kill
 a stuck group and report it as a finding, do not retry it silently).
 
+## More suite groups: modules over the unit bound (fx-hostred2b, 2026-12-24)
+
+The parallel host sweep (fx-hostpar, `scripts/test/host_sweep.py`) gives every
+unit 900 s. On `80c719bea` ten more modules do not fit, measured alone at
+`nice -n 19` test by test (each run bounded at 900 s and resumed at the test in
+flight), on a workstation also running other lanes' host tests:
+`test_render3d` (about 88 min whole, fx-followups7; its ten parts took
+5,885 s here), `win32.d3d9.test_d3dsav` (1,666 s of
+tests plus class fixtures), `test_radeon3d` (1,644 s), `win16.test_inst16` (1,281 s),
+`test_intel_ddx` (about 1,250 s, one test over the bound by itself),
+`win32.test_hlreturn` (996 s of tests plus about 77 s of fixture builds),
+`test_ntfs_rw` (980 s) and `test_modeseam` (956 s). `test_hlmenu5` (729 s alone,
+852 s in the 8-worker sweep of 2026-12-23) and `test_hlmenu9` (780 s alone,
+823 s in that sweep) were already within 10 % of the bound. All ten are now
+modules of `tests/host/suite_groups.json`; per-module causes and the evidence
+are in `docs/validation/fx-hostred2b.md`.
+
+Two kinds of group entry are new:
+
+- **A module's own parts.** `test_render3d.py` already split itself into ten
+  verified parts (`PARTS`, `check_parts()`, `run_part(n)`, fx-followups7; parts
+  shard single tests by call range). Its manifest entry names them under
+  `"parts": {"list": "PARTS", "check": "check_parts", "run": "run_part"}` and
+  each group `render3d-part-N` holds `{"part": N}`. `suite_groups.py check`
+  requires every part in exactly one group, the module's own check to report
+  nothing and the parts to name exactly the module's discovered tests;
+  `suite_groups.py run` runs the group's parts through `run_part`, so the parts
+  stay the one definition of the split.
+- **A partition of `test_intel_ddx.test_gtt_provider`**, the same mechanism as
+  the lifecycle families above: `CIUKI_INTEL_GTT_CHIPS` over the universe
+  `test_intel_ddx.gtt_chips()` (`7121`, `7123`, `7125`, `1132`). The test runs
+  eight sanitized allocation sweeps (two apertures, four chips; each sweep
+  brings up the AGP provider about 350 times and binds and frees about 2,400
+  allocations under ASan, 115 to 190 s), after building the sanitized Mesa
+  7.11.2 i810 library (158 s when cold): about 1,160 s in one test. The
+  variable predates this change; each chip group sweeps both apertures. A split
+  by aperture was measured first and rejected: its 64 MiB group took 765 s.
+
+| Module | Group | Contents | Measured (s) |
+| --- | --- | --- | --- |
+| `test_render3d` | `render3d-part-1` | part 1 of `test_render3d.PARTS` | 580 |
+| `test_render3d` | `render3d-part-2` | part 2 of `test_render3d.PARTS` | 581 |
+| `test_render3d` | `render3d-part-3` | part 3 of `test_render3d.PARTS` | 610 |
+| `test_render3d` | `render3d-part-4` | part 4 of `test_render3d.PARTS` | 608 |
+| `test_render3d` | `render3d-part-5` | part 5 of `test_render3d.PARTS` | 573 |
+| `test_render3d` | `render3d-part-6` | part 6 of `test_render3d.PARTS` | 574 |
+| `test_render3d` | `render3d-part-7` | part 7 of `test_render3d.PARTS` | 630 |
+| `test_render3d` | `render3d-part-8` | part 8 of `test_render3d.PARTS` | 574 |
+| `test_render3d` | `render3d-part-9` | part 9 of `test_render3d.PARTS` | 557 |
+| `test_render3d` | `render3d-part-10` | part 10 of `test_render3d.PARTS` | 601 |
+| `test_radeon3d` | `radeon3d-r100` | `test_fullsize_r100`, `test_differential`, `test_firmware`, `test_owner`, `test_resident_heap_lifetime`, `test_target` | 358 |
+| `test_radeon3d` | `radeon3d-r100-xga` | `test_fullsize_r100_xga`, `test_precision_not_gated` | 347 |
+| `test_radeon3d` | `radeon3d-r200` | `test_fullsize_r200` | 323 |
+| `test_radeon3d` | `radeon3d-r200-xga` | `test_fullsize_r200_xga` | 331 |
+| `test_radeon3d` | `radeon3d-h1` | `test_h1` | 243 |
+| `test_intel_ddx` | `intel-ddx-gtt-7121` | `test_gtt_provider` with `CIUKI_INTEL_GTT_CHIPS=7121` (32 and 64 MiB) | 324 |
+| `test_intel_ddx` | `intel-ddx-gtt-7123` | `test_gtt_provider` with `CIUKI_INTEL_GTT_CHIPS=7123` (32 and 64 MiB) | 328 |
+| `test_intel_ddx` | `intel-ddx-gtt-7125` | `test_gtt_provider` with `CIUKI_INTEL_GTT_CHIPS=7125` (32 and 64 MiB) | 323 |
+| `test_intel_ddx` | `intel-ddx-gtt-1132` | `test_gtt_provider` with `CIUKI_INTEL_GTT_CHIPS=1132` (32 and 64 MiB) | 325 |
+| `test_intel_ddx` | `intel-ddx-other` | the other eight `IntelDdx` tests | 89 |
+| `test_modeseam` | `modeseam-families` | `test_mode_families`, `test_boot162_sequences_and_parent`, `test_resource_join`, `test_round3_records` | 361 |
+| `test_modeseam` | `modeseam-chain` | `test_round3_chain`, `test_round3_rejects_round2`, `test_round2_rejects_round1` | 284 |
+| `test_modeseam` | `modeseam-sequences` | `test_desktop_sequences`, `test_user32_sequences` | 306 |
+| `test_ntfs_rw` | `ntfs-rw-power-cuts` | `test_power_cut_during_spill_sparse_fill_and_aliases`, `test_power_cut_at_every_write_request` | 431 |
+| `test_ntfs_rw` | `ntfs-rw-operations` | the other 54 `NtfsRwTest` tests | 505 |
+| `test_hlmenu5` | `hlmenu5-desktop` | `test_desktop_boot164`, `test_round2_pointer_owner`, `test_kernel_black_input`, `test_kernel_geometry_input` | 361 |
+| `test_hlmenu5` | `hlmenu5-user` | `test_round2_user`, `test_user_boot164`, `test_raster_batch` | 379 |
+| `test_hlmenu9` | `hlmenu9-a` | `test_boot176`, `test_round2_review`, `test_round5_review` | 434 |
+| `test_hlmenu9` | `hlmenu9-b` | the other nine tests (rounds 3, 4 and 6, heap exports, fault service, compilation, link, page attribution) | 317 |
+| `win32.test_hlreturn` | `hlreturn-round1-3` | the 24 case, unreported-frame, round 2 and round 3 tests | 318 |
+| `win32.test_hlreturn` | `hlreturn-round4-5` | the 21 round 4 and round 5 tests | 217 |
+| `win32.test_hlreturn` | `hlreturn-round6` | the 11 round 6 tests | 314 |
+| `win32.test_hlreturn` | `hlreturn-round7` | the 10 round 7 tests | 320 |
+| `win16.test_inst16` | `inst16-1` | `test_is3_acrobat_reader_16_installs_on_windows_3x` and ten short tests | 487 |
+| `win16.test_inst16` | `inst16-2` | `test_is3_acrobat_reader_16_own_gate`, `test_wise16_popdemo`, `test_is3_tiptap_two_disks`, `test_acme16_ppview97_installs` | 518 |
+| `win16.test_inst16` | `inst16-3` | `test_acme16_cabinet_bootstrap_hands_off_to_32bit`, `test_mssetup_toolkit`, `test_winzip_sfx16_ppview16`, `test_microhelp_sfx_nfs2sea`, `test_wise16_opera` | 356 |
+| `win32.d3d9.test_d3dsav` | `d3dsav-cooperative` | `CooperativeLevelTests`, `HeaderTests`, `ImageTests` | 281 |
+| `win32.d3d9.test_d3dsav` | `d3dsav-cpu-ddraw` | `CpuPathTests`, `DirectDrawFirstTests` | 553 |
+| `win32.d3d9.test_d3dsav` | `d3dsav-parked-retarget` | `ParkedTests`, `RetargetTests` | 553 |
+| `win32.d3d9.test_d3dsav` | `d3dsav-window` | `WindowedCapsTests`, `WindowTargetTests`, `SwitchTests`, `H1Tests` | 190 |
+
+Groups of one module still run one after another (each module's groups build
+into its fixed folders: `build/host/render3d`, `build/host/radeon3d`,
+`build/host/mesa-i810-sanitize`, `build/host/modeseam` and
+`build/host/presenter`, `build/host/ntfsw`, `build/host/hlmenu5`,
+`build/host/win16/apps`, `build/host/mesa-d3d-ubsan` and
+`build/host/win32/d3d9/native-ubsan`). The times above are `suite_groups.py run` of each group alone
+(2026-12-24, `nice -n 19`, `timeout 900`), one group at a time per runner and two runners at once on
+different modules: the render3d parts beside the per-test timing runs of intel_ddx, modeseam, ntfs_rw,
+inst16 and d3dsav; intel_ddx, ntfs_rw and inst16, then the intel_ddx chip groups and radeon3d, beside
+modeseam, hlreturn and hlmenu5, then hlmenu9 and d3dsav; other lanes' host tests ran on the same
+workstation throughout. The longest group is `render3d-part-7` (630 s), the longest of the others
+553 s (`d3dsav-cpu-ddraw`, `d3dsav-parked-retarget`). Some groups depend on a
+cache another group of the module or an earlier run fills: the first
+`intel-ddx-gtt-*` group builds the Mesa i810 library when it is absent (+158 s),
+and the first d3dsav group builds `mesa-d3d-ubsan` when it is absent. `d3dsav-window` holds
+`H1Tests`, which skipped here because the core builtin store
+(`build/apps/win32/builtin-store.json`) comes from the image build; it sits in
+the group with the most headroom.
+
+With fx-hostpar merged, three things follow from these groups (verified on a
+copy of `wt/rcmerge` `0b3181154` with this change on top): the sweep chains
+`gallium-core` and `win16-apps` name `group:tests.host.win32.d3d9.test_d3dsav/*`
+and `group:tests.host.win16.test_inst16/*` instead of the former module units
+(a pattern that matches no unit stops the sweep); `host_kernel_tests.sh` runs
+the render3d parts loop only without `--without-suite-groups`, as it does the
+kernel-loader groups; and `tests/host/test_host_sweep.py` accepts a
+`sweep_unit` line of a grouped module (`test_intel_ddx.py`, `test_radeon3d.py`)
+as a duplicate of its groups, lets a group wait for the script through an
+ordinary chain that holds the script (`gallium-core`), and names units that
+exist in its chain examples (`module:test_render3d` and `module:test_hlmenu5`
+are groups now). With those edits (`build/codex/hostred2b/hostpar-merge.patch`
+in the lane's worktree) `tests.host.test_host_sweep` passes on that copy (34
+tests) and `host_sweep.py --list` lists 56 groups.
+
 ## Host-test prerequisite and the one-sweep rule (fx-hostprereq, 2026-12-23)
 
 `scripts/test/run.py` needs host evidence before it boots a suite with

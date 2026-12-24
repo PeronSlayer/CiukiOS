@@ -19,6 +19,15 @@ MODEL_SOURCES = [(s, True) for s in X['driver_sources'](R['sources']())] + [
                 (s, False) for s in X['server_sources']()]
 def run(args, **kwargs):
     return subprocess.run([str(a) for a in args], check=True, **kwargs)
+def gtt_chips():
+    """The Intel graphics device ids (i810, i810-DC100, i810E, i815) test_gtt_provider sweeps.
+
+    fx-hostred2b: tests/host/suite_groups.json partitions the test with
+    CIUKI_INTEL_GTT_CHIPS over this universe (each group sweeps one chip at
+    both apertures); one sanitized sweep takes 115-190 s under nice 19, so the
+    eight default sweeps and the sanitized Mesa build do not fit one 900 s
+    host command, nor four sweeps a 600 s group on a loaded workstation."""
+    return ['7121', '7123', '7125', '1132']
 class IntelDdx(unittest.TestCase):
     def test_gtt_provider(self):
         """The actual DDX binds/draws through the one kernel GTT provider."""
@@ -92,8 +101,8 @@ class IntelDdx(unittest.TestCase):
             # same default cases; this selects no image/build variant.
             apertures = tuple(int(a) for a in os.environ.get('CIUKI_INTEL_GTT_APERTURES', '32,64').split(','))
             self.assertTrue(apertures and set(apertures) <= {32, 64} and len(set(apertures)) == len(apertures))
-            chips = tuple(os.environ.get('CIUKI_INTEL_GTT_CHIPS', '7121,7123,7125,1132').split(','))
-            self.assertTrue(chips and set(chips) <= {'7121', '7123', '7125', '1132'} and len(set(chips)) == len(chips))
+            chips = tuple(os.environ.get('CIUKI_INTEL_GTT_CHIPS', ','.join(gtt_chips())).split(','))
+            self.assertTrue(chips and set(chips) <= set(gtt_chips()) and len(set(chips)) == len(chips))
             for aperture in apertures:
                 owner_binary = out / f'intel-owner-{aperture}'
                 run(['clang', '-std=c17', '-O1', '-g', '-fsanitize=address,undefined',

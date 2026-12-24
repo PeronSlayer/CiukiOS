@@ -66,7 +66,9 @@ def run(name, extra):
     subprocess.run(['clang', '-std=c17', '-g', '-Wall', '-Wextra', *extra, '-ffunction-sections', '-fdata-sections',
                     '-DMESA_PRESENT_FIXTURE', '-Dmain=presenter_baseline_main', '-I' + str(ROOT / 'src/kernel/include'),
                     '-c', str(ROOT / 'tests/host/display_present_test.c'), '-o', str(presenter)], check=True)
-    cmd = ['clang', *flags, *map(str, units), str(lib), str(small), str(presenter), '-lm', '-pthread', '-o', str(binary)]
+    # --gc-sections as in test_glfast.py (presenter.o's unused display_present.c paths; glcost_bench.py)
+    cmd = ['clang', *flags, *map(str, units), str(lib), str(small), str(presenter), '-Wl,--gc-sections', '-lm',
+           '-pthread', '-o', str(binary)]
     subprocess.run(cmd, check=True)
     best = None
     for _ in range(3):

@@ -35,6 +35,11 @@ static struct task *work_task_create(const char *name, void (*fn)(void *), void 
 #include "src/kernel/core/work.c"
 #undef task_create_kernel
 #include "src/kernel/proc/lease_input.c"
+/* fx-cursorshm (62cb1b433): test_cursor_page builds struct w32_process
+ * itself, so this file names its header instead of relying on the includes
+ * of the unit above (test_hlmenu5 links this file with the lease_input.c of
+ * 0855ce06a, which predates that include). */
+#include <ciuki/w32_objects.h>
 
 /* fx-scperf round 3: every kernel record (the fixture's klog keeps the last). */
 static char test_logs[16][256];

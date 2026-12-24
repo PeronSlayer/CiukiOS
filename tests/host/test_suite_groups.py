@@ -10,12 +10,18 @@ class SuiteGroupsTests(unittest.TestCase):
     def test_every_test_is_in_exactly_one_group(self):
         self.assertEqual(suite_groups.check(), [])
 
-    def test_manifest_names_the_three_long_suites(self):
+    def test_manifest_names_the_long_suites(self):
         # fx-hostred2: tests.host.win32.test_kernel_loader joined the three of
-        # fx-testfix (1031 s whole on 2026-12-23).
+        # fx-testfix (1031 s whole on 2026-12-23). fx-hostred2b: the modules
+        # measured over the 900 s bound alone on 2026-12-23/24 joined them
+        # (docs/validation/fx-hostred2b.md).
         self.assertEqual(set(suite_groups.load()), {
             'tests.host.win32.gl.test_gl', 'tests.host.test_presenter_display', 'tests.host.test_hlmenu6',
-            'tests.host.win32.test_kernel_loader'})
+            'tests.host.win32.test_kernel_loader',
+            'tests.host.test_render3d', 'tests.host.test_radeon3d', 'tests.host.test_intel_ddx',
+            'tests.host.test_modeseam', 'tests.host.test_hlmenu5', 'tests.host.test_hlmenu9',
+            'tests.host.win32.test_hlreturn', 'tests.host.test_ntfs_rw', 'tests.host.win16.test_inst16',
+            'tests.host.win32.d3d9.test_d3dsav'})
 
     def test_every_group_has_a_measured_time_under_the_bound(self):
         for module, spec in suite_groups.load().items():
@@ -41,6 +47,46 @@ class SuiteGroupsTests(unittest.TestCase):
         groups[1].append(groups[0][0])
         problems = suite_groups.check(suites)
         self.assertTrue(any('is in groups' in p for p in problems), problems)
+
+    # fx-hostred2b: tests.host.test_render3d's groups are its own parts (PARTS, check_parts, run_part).
+    def test_a_part_missing_from_every_group_is_reported(self):
+        suites = json.loads(json.dumps(suite_groups.load()))
+        module = 'tests.host.test_render3d'
+        dropped = suites[module]['groups'].popitem()
+        problems = suite_groups.check({module: suites[module]})
+        self.assertTrue(any('is in no group' in p for p in problems), (dropped, problems))
+
+    def test_a_part_in_two_groups_is_reported(self):
+        suites = json.loads(json.dumps(suite_groups.load()))
+        module = 'tests.host.test_render3d'
+        groups = list(suites[module]['groups'].values())
+        groups[1].append(groups[0][0])
+        problems = suite_groups.check({module: suites[module]})
+        self.assertTrue(any('is in groups' in p for p in problems), problems)
+
+    def test_a_part_entry_must_name_a_part(self):
+        suites = json.loads(json.dumps(suite_groups.load()))
+        module = 'tests.host.test_render3d'
+        group = next(iter(suites[module]['groups']))
+        suites[module]['groups'][group] = ['RenderTests.test_registry']
+        problems = suite_groups.check({module: suites[module]})
+        self.assertTrue(any('is not {"part": n}' in p for p in problems), problems)
+        self.assertTrue(any('is in no group' in p for p in problems), problems)
+
+    # fx-hostred2b: the Intel DDX GTT sweep is partitioned by chip.
+    def test_a_partition_value_missing_from_every_group_is_reported(self):
+        suites = json.loads(json.dumps(suite_groups.load()))
+        module = 'tests.host.test_intel_ddx'
+        del suites[module]['groups']['intel-ddx-gtt-1132']
+        problems = suite_groups.check({module: suites[module]})
+        self.assertTrue(any("partition misses ['1132']" in p for p in problems), problems)
+
+    def test_a_partition_value_in_two_groups_is_reported(self):
+        suites = json.loads(json.dumps(suite_groups.load()))
+        module = 'tests.host.test_intel_ddx'
+        suites[module]['groups']['intel-ddx-gtt-1132'][0]['env']['CIUKI_INTEL_GTT_CHIPS'] = '7121,1132'
+        problems = suite_groups.check({module: suites[module]})
+        self.assertTrue(any('[7121] is in groups' in p for p in problems), problems)
 
     def test_unknown_entry_is_an_error(self):
         with self.assertRaises(SystemExit):

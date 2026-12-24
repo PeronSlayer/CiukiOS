@@ -187,6 +187,451 @@
     "kernel-loader-imports": 273,
     "kernel-loader-processes": 442
    }
+  },
+  "tests.host.test_render3d": {
+   "parts": {
+    "list": "PARTS",
+    "check": "check_parts",
+    "run": "run_part"
+   },
+   "groups": {
+    "render3d-part-1": [
+     {
+      "part": 1
+     }
+    ],
+    "render3d-part-2": [
+     {
+      "part": 2
+     }
+    ],
+    "render3d-part-3": [
+     {
+      "part": 3
+     }
+    ],
+    "render3d-part-4": [
+     {
+      "part": 4
+     }
+    ],
+    "render3d-part-5": [
+     {
+      "part": 5
+     }
+    ],
+    "render3d-part-6": [
+     {
+      "part": 6
+     }
+    ],
+    "render3d-part-7": [
+     {
+      "part": 7
+     }
+    ],
+    "render3d-part-8": [
+     {
+      "part": 8
+     }
+    ],
+    "render3d-part-9": [
+     {
+      "part": 9
+     }
+    ],
+    "render3d-part-10": [
+     {
+      "part": 10
+     }
+    ]
+   },
+   "measured_seconds": {
+    "render3d-part-1": 580,
+    "render3d-part-2": 581,
+    "render3d-part-3": 610,
+    "render3d-part-4": 608,
+    "render3d-part-5": 573,
+    "render3d-part-6": 574,
+    "render3d-part-7": 630,
+    "render3d-part-8": 574,
+    "render3d-part-9": 557,
+    "render3d-part-10": 601
+   }
+  },
+  "tests.host.test_hlmenu5": {
+   "groups": {
+    "hlmenu5-desktop": [
+     "Hlmenu5Tests.test_desktop_boot164",
+     "Hlmenu5Tests.test_round2_pointer_owner",
+     "Hlmenu5Tests.test_kernel_black_input",
+     "Hlmenu5Tests.test_kernel_geometry_input"
+    ],
+    "hlmenu5-user": [
+     "Hlmenu5Tests.test_round2_user",
+     "Hlmenu5Tests.test_user_boot164",
+     "Hlmenu5Tests.test_raster_batch"
+    ]
+   },
+   "measured_seconds": {
+    "hlmenu5-desktop": 361,
+    "hlmenu5-user": 379
+   }
+  },
+  "tests.host.test_hlmenu9": {
+   "groups": {
+    "hlmenu9-a": [
+     "Hlmenu9Tests.test_boot176",
+     "Hlmenu9Tests.test_round2_review",
+     "Hlmenu9Tests.test_round5_review"
+    ],
+    "hlmenu9-b": [
+     "Hlmenu9Tests.test_round3_review",
+     "Hlmenu9Tests.test_round4_review",
+     "Hlmenu9Tests.test_round6_native_accounting",
+     "Hlmenu9Tests.test_current_ntdll_def_decorates_both_heap_exports",
+     "Hlmenu9Tests.test_fault_service",
+     "Hlmenu9Tests.test_freestanding_compilation",
+     "Hlmenu9Tests.test_heap_export_decoration_forms",
+     "Hlmenu9Tests.test_native_user_pe_link",
+     "Hlmenu9Tests.test_page_attribution"
+    ]
+   },
+   "measured_seconds": {
+    "hlmenu9-a": 434,
+    "hlmenu9-b": 317
+   }
+  },
+  "tests.host.test_radeon3d": {
+   "groups": {
+    "radeon3d-r100": [
+     "Radeon3DTests.test_fullsize_r100",
+     "Radeon3DTests.test_differential",
+     "Radeon3DTests.test_firmware",
+     "Radeon3DTests.test_owner",
+     "Radeon3DTests.test_resident_heap_lifetime",
+     "Radeon3DTests.test_target"
+    ],
+    "radeon3d-r100-xga": [
+     "Radeon3DTests.test_fullsize_r100_xga",
+     "Radeon3DTests.test_precision_not_gated"
+    ],
+    "radeon3d-r200": [
+     "Radeon3DTests.test_fullsize_r200"
+    ],
+    "radeon3d-r200-xga": [
+     "Radeon3DTests.test_fullsize_r200_xga"
+    ],
+    "radeon3d-h1": [
+     "Radeon3DTests.test_h1"
+    ]
+   },
+   "measured_seconds": {
+    "radeon3d-r100": 358,
+    "radeon3d-r100-xga": 347,
+    "radeon3d-r200": 323,
+    "radeon3d-r200-xga": 331,
+    "radeon3d-h1": 243
+   }
+  },
+  "tests.host.win32.test_hlreturn": {
+   "groups": {
+    "hlreturn-round1-3": [
+     "ReturnTests.test_back",
+     "ReturnTests.test_bounded",
+     "ReturnTests.test_box",
+     "ReturnTests.test_erase",
+     "ReturnTests.test_hidden",
+     "ReturnTests.test_launch",
+     "ReturnTests.test_load",
+     "ReturnTests.test_pieces",
+     "ReturnTests.test_play",
+     "ReturnTests.test_return",
+     "ReturnTests.test_round2_activate",
+     "ReturnTests.test_round2_escape",
+     "ReturnTests.test_round2_normal",
+     "ReturnTests.test_round2_refused",
+     "ReturnTests.test_round2_restack",
+     "ReturnTests.test_round3_activate",
+     "ReturnTests.test_round3_dinput",
+     "ReturnTests.test_round3_foreground",
+     "ReturnTests.test_round3_modefail",
+     "ReturnTests.test_round3_refused",
+     "ReturnTests.test_round3_risen",
+     "ReturnTests.test_show",
+     "ReturnTests.test_stopped",
+     "ReturnTests.test_unreported_frame"
+    ],
+    "hlreturn-round4-5": [
+     "ReturnTests.test_round4_appacquire",
+     "ReturnTests.test_round4_fgwait",
+     "ReturnTests.test_round4_initacquire",
+     "ReturnTests.test_round4_modefail",
+     "ReturnTests.test_round4_notice",
+     "ReturnTests.test_round4_once",
+     "ReturnTests.test_round4_reachable",
+     "ReturnTests.test_round4_requery",
+     "ReturnTests.test_round5_diend",
+     "ReturnTests.test_round5_dinoactive",
+     "ReturnTests.test_round5_gone",
+     "ReturnTests.test_round5_lateallow",
+     "ReturnTests.test_round5_latenotice",
+     "ReturnTests.test_round5_noticeonce",
+     "ReturnTests.test_round5_primaryfail",
+     "ReturnTests.test_round5_ptrrelease",
+     "ReturnTests.test_round5_reenter",
+     "ReturnTests.test_round5_relevel",
+     "ReturnTests.test_round5_repeat",
+     "ReturnTests.test_round5_shownfail",
+     "ReturnTests.test_round5_stale"
+    ],
+    "hlreturn-round6": [
+     "ReturnTests.test_round6_claimkeys",
+     "ReturnTests.test_round6_desktop",
+     "ReturnTests.test_round6_lateallowreenter",
+     "ReturnTests.test_round6_lparam",
+     "ReturnTests.test_round6_modeshow",
+     "ReturnTests.test_round6_noticerace",
+     "ReturnTests.test_round6_ptrother",
+     "ReturnTests.test_round6_relevelreenter",
+     "ReturnTests.test_round6_renderer",
+     "ReturnTests.test_round6_showclick",
+     "ReturnTests.test_round6_showlate"
+    ],
+    "hlreturn-round7": [
+     "ReturnTests.test_round7_desktop",
+     "ReturnTests.test_round7_holdbusy",
+     "ReturnTests.test_round7_holdcached",
+     "ReturnTests.test_round7_holdcds",
+     "ReturnTests.test_round7_holdidle",
+     "ReturnTests.test_round7_holdmax",
+     "ReturnTests.test_round7_holdnested",
+     "ReturnTests.test_round7_holdpoll",
+     "ReturnTests.test_round7_ptrreacquire",
+     "ReturnTests.test_round7_synthlparam"
+    ]
+   },
+   "measured_seconds": {
+    "hlreturn-round1-3": 318,
+    "hlreturn-round4-5": 217,
+    "hlreturn-round6": 314,
+    "hlreturn-round7": 320
+   }
+  },
+  "tests.host.test_intel_ddx": {
+   "groups": {
+    "intel-ddx-gtt-7121": [
+     {
+      "test": "IntelDdx.test_gtt_provider",
+      "env": {
+       "CIUKI_INTEL_GTT_CHIPS": "7121"
+      }
+     }
+    ],
+    "intel-ddx-gtt-7123": [
+     {
+      "test": "IntelDdx.test_gtt_provider",
+      "env": {
+       "CIUKI_INTEL_GTT_CHIPS": "7123"
+      }
+     }
+    ],
+    "intel-ddx-gtt-7125": [
+     {
+      "test": "IntelDdx.test_gtt_provider",
+      "env": {
+       "CIUKI_INTEL_GTT_CHIPS": "7125"
+      }
+     }
+    ],
+    "intel-ddx-gtt-1132": [
+     {
+      "test": "IntelDdx.test_gtt_provider",
+      "env": {
+       "CIUKI_INTEL_GTT_CHIPS": "1132"
+      }
+     }
+    ],
+    "intel-ddx-other": [
+     "IntelDdx.test_h1",
+     "IntelDdx.test_inventory",
+     "IntelDdx.test_log",
+     "IntelDdx.test_model",
+     "IntelDdx.test_object_layout",
+     "IntelDdx.test_single",
+     "IntelDdx.test_target",
+     "IntelDdx.test_unified_target"
+    ]
+   },
+   "partitions": {
+    "IntelDdx.test_gtt_provider": {
+     "env": "CIUKI_INTEL_GTT_CHIPS",
+     "universe": "tests.host.test_intel_ddx:gtt_chips"
+    }
+   },
+   "measured_seconds": {
+    "intel-ddx-gtt-7121": 324,
+    "intel-ddx-gtt-7123": 328,
+    "intel-ddx-gtt-7125": 323,
+    "intel-ddx-gtt-1132": 325,
+    "intel-ddx-other": 89
+   }
+  },
+  "tests.host.test_modeseam": {
+   "groups": {
+    "modeseam-families": [
+     "ModeseamTests.test_mode_families",
+     "ModeseamTests.test_boot162_sequences_and_parent",
+     "ModeseamTests.test_resource_join",
+     "ModeseamTests.test_round3_records"
+    ],
+    "modeseam-chain": [
+     "ModeseamTests.test_round3_chain",
+     "ModeseamTests.test_round3_rejects_round2",
+     "ModeseamTests.test_round2_rejects_round1"
+    ],
+    "modeseam-sequences": [
+     "ModeseamTests.test_desktop_sequences",
+     "ModeseamTests.test_user32_sequences"
+    ]
+   },
+   "measured_seconds": {
+    "modeseam-families": 361,
+    "modeseam-chain": 284,
+    "modeseam-sequences": 306
+   }
+  },
+  "tests.host.test_ntfs_rw": {
+   "groups": {
+    "ntfs-rw-power-cuts": [
+     "NtfsRwTest.test_power_cut_during_spill_sparse_fill_and_aliases",
+     "NtfsRwTest.test_power_cut_at_every_write_request"
+    ],
+    "ntfs-rw-operations": [
+     "NtfsRwTest.test_checker_finds_extend_entries_of_deleted_files",
+     "NtfsRwTest.test_clean_windows_journal_is_emptied_before_the_first_write",
+     "NtfsRwTest.test_compressed_files_are_written_like_windows",
+     "NtfsRwTest.test_compression_change_runs_out_of_space_and_is_forced_again",
+     "NtfsRwTest.test_compression_changes_in_steps_can_stop_between_steps",
+     "NtfsRwTest.test_compression_is_changed_in_place_as_windows",
+     "NtfsRwTest.test_delete_takes_object_ids_and_reparse_points_out_of_extend",
+     "NtfsRwTest.test_deletes_and_creates_survive_a_failed_write_anywhere",
+     "NtfsRwTest.test_descriptors_are_found_through_the_secure_indexes",
+     "NtfsRwTest.test_directory_with_an_attribute_list",
+     "NtfsRwTest.test_dirty_flag_clear_never_leaves_a_stale_mirror",
+     "NtfsRwTest.test_dirty_recovery_and_hibernated_volumes_are_refused",
+     "NtfsRwTest.test_encrypted_and_reparse_nodes_rename_and_delete",
+     "NtfsRwTest.test_encrypted_files_refuse_data_writes_and_can_be_deleted",
+     "NtfsRwTest.test_errors_leave_the_volume_unchanged_and_consistent",
+     "NtfsRwTest.test_extend_deletes_survive_a_failed_write_anywhere",
+     "NtfsRwTest.test_files_over_1_gib_compressed_and_sparse",
+     "NtfsRwTest.test_filling_a_whole_sparse_run_is_kept",
+     "NtfsRwTest.test_folder_whose_index_root_is_in_an_extension_record",
+     "NtfsRwTest.test_full_directory_record_moves_its_bitmap_out",
+     "NtfsRwTest.test_full_folder_record_moves_its_root_out",
+     "NtfsRwTest.test_full_volume_reports_enospc_without_leaking",
+     "NtfsRwTest.test_large_directory_split_merge_and_rename",
+     "NtfsRwTest.test_link_count_counts_the_dos_alias",
+     "NtfsRwTest.test_mft_with_attribute_list_grows_consistently",
+     "NtfsRwTest.test_mount_without_writes_leaves_the_volume_byte_identical",
+     "NtfsRwTest.test_new_descriptors_enter_secure",
+     "NtfsRwTest.test_new_files_in_a_compressed_folder_are_compressed",
+     "NtfsRwTest.test_nonresident_index_bitmap",
+     "NtfsRwTest.test_ntfs3g_attribute_list_file_is_writable",
+     "NtfsRwTest.test_ntfs3g_extends_a_tree_built_by_ciukios",
+     "NtfsRwTest.test_operations_read_back_by_ntfs3g",
+     "NtfsRwTest.test_power_cut_during_appends_never_exposes_stale_clusters",
+     "NtfsRwTest.test_power_cut_during_compressed_writes",
+     "NtfsRwTest.test_power_cut_during_compression_changes",
+     "NtfsRwTest.test_power_cut_in_a_folder_whose_root_is_in_an_extension_record",
+     "NtfsRwTest.test_random_operations_against_a_model",
+     "NtfsRwTest.test_reader_rejects_a_negative_run_length",
+     "NtfsRwTest.test_rename_into_a_full_directory_keeps_the_source",
+     "NtfsRwTest.test_rename_into_a_full_record_keeps_the_file",
+     "NtfsRwTest.test_rename_of_a_file_full_of_links_leaks_nothing",
+     "NtfsRwTest.test_renames_survive_a_failed_write_anywhere",
+     "NtfsRwTest.test_resident_data_in_an_extension_record",
+     "NtfsRwTest.test_rewrites_of_compressed_units_follow_their_content",
+     "NtfsRwTest.test_run_lists_have_no_limit_on_a_paged_mount",
+     "NtfsRwTest.test_runlist_spills_into_extension_records",
+     "NtfsRwTest.test_secure_grows_across_blocks_and_index_splits",
+     "NtfsRwTest.test_short_names_are_generated_like_windows",
+     "NtfsRwTest.test_short_names_match_windows_vectors",
+     "NtfsRwTest.test_small_appends_batch_their_barriers",
+     "NtfsRwTest.test_sparse_files_allocate_on_write",
+     "NtfsRwTest.test_the_checker_finds_secure_damage",
+     "NtfsRwTest.test_uncompressing_keeps_the_holes_of_sparse_files_only",
+     "NtfsRwTest.test_volume_label_is_written_like_ntfslabel"
+    ]
+   },
+   "measured_seconds": {
+    "ntfs-rw-power-cuts": 431,
+    "ntfs-rw-operations": 505
+   }
+  },
+  "tests.host.win16.test_inst16": {
+   "groups": {
+    "inst16-1": [
+     "Inst16.test_is3_acrobat_reader_16_installs_on_windows_3x",
+     "Inst16.test_acme16_translator_precondition",
+     "Inst16.test_acme16_ppview97_refuses_win9x",
+     "Inst16.test_wise16_letris",
+     "Inst16.test_getversion_windows98_and_compatibility_flags",
+     "Inst16.test_installer_engine_api",
+     "Inst16.test_acme_engine_api",
+     "Inst16.test_exit_windows_restart_does_not_return",
+     "Inst16.test_self_loading_program",
+     "Inst16.test_vb3_setup_toolkit_bootstrap",
+     "Inst16.test_vb4_setup_toolkit_real_second_stage"
+    ],
+    "inst16-2": [
+     "Inst16.test_is3_acrobat_reader_16_own_gate",
+     "Inst16.test_wise16_popdemo",
+     "Inst16.test_is3_tiptap_two_disks",
+     "Inst16.test_acme16_ppview97_installs"
+    ],
+    "inst16-3": [
+     "Inst16.test_acme16_cabinet_bootstrap_hands_off_to_32bit",
+     "Inst16.test_mssetup_toolkit",
+     "Inst16.test_winzip_sfx16_ppview16",
+     "Inst16.test_microhelp_sfx_nfs2sea",
+     "Inst16.test_wise16_opera"
+    ]
+   },
+   "measured_seconds": {
+    "inst16-1": 487,
+    "inst16-2": 518,
+    "inst16-3": 356
+   }
+  },
+  "tests.host.win32.d3d9.test_d3dsav": {
+   "groups": {
+    "d3dsav-cooperative": [
+     "CooperativeLevelTests",
+     "HeaderTests",
+     "ImageTests"
+    ],
+    "d3dsav-cpu-ddraw": [
+     "CpuPathTests",
+     "DirectDrawFirstTests"
+    ],
+    "d3dsav-parked-retarget": [
+     "ParkedTests",
+     "RetargetTests"
+    ],
+    "d3dsav-window": [
+     "WindowedCapsTests",
+     "WindowTargetTests",
+     "SwitchTests",
+     "H1Tests"
+    ]
+   },
+   "measured_seconds": {
+    "d3dsav-cooperative": 281,
+    "d3dsav-cpu-ddraw": 553,
+    "d3dsav-parked-retarget": 553,
+    "d3dsav-window": 190
+   }
   }
  }
 }
