@@ -2617,7 +2617,7 @@ msgstr "La periferica funziona correttamente. Viene avviata con la scheda di ret
 
 #: apps/control/app.c
 msgid "No network adapter lists this virtual adapter in its bindings; it does not start."
-msgstr "Nessuna scheda di rete elenca questa scheda virtuale tra le proprie associazioni; la scheda non viene avviata."
+msgstr "Nessuna scheda di rete elenca questa scheda virtuale tra i propri binding; la scheda non viene avviata."
 
 #: apps/control/app.c
 #, c-format
@@ -6093,7 +6093,7 @@ msgstr "Un componente Net senza periferica deve essere virtuale (NCF_VIRTUAL)."
 
 #: apps/control/driver_pack.c
 msgid "The component does not name its binding interfaces."
-msgstr "Il componente non indica le proprie interfacce di associazione."
+msgstr "Il componente non indica le proprie interfacce di binding."
 
 #: apps/control/driver_pack.c
 msgid "The component's Ndi Service is not the service its INF adds."
@@ -6630,11 +6630,11 @@ msgstr "Tutte le schede"
 
 #: apps/control/driver_pack_ui.c
 msgid "Select the binding whose properties you want to set:"
-msgstr "Selezionare l'associazione di cui impostare le proprietà:"
+msgstr "Selezionare il binding di cui impostare le proprietà:"
 
 #: apps/control/driver_pack_ui.c apps/control/network_admin.inc
 msgid "Bindings"
-msgstr "Associazioni"
+msgstr "Binding"
 
 #: apps/control/driver_pack_ui.c
 msgid "Copy manufacturer's files from:"

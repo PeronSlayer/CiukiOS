@@ -740,7 +740,9 @@ def desktop_payloads():
     sound_sources, sounds = sound_payloads()
     sources.update(sound_sources)
     metadata["sounds"] = sounds
-    return sources, {"/WINDOWS", "/WINDOWS/SPOOL", "/WINDOWS/COMMAND", "/Documents", "/Documents/Updates", "/Documents/Music", "/Documents/Pictures", "/system/sounds", "/system/cursors", "/Programs", "/System", "/System/Win32", "/System/hwids", "/System/firmware", "/System/cache", "/System/cache/wallpaper", "/System/cache/wallpaper/thumbnails", "/system/assets", "/system/icons", "/system/licenses", "/system/fonts", "/system/settings", "/system/wallpapers"} | picture_directories, metadata
+    # The tests folder below holds demo, gfxdemo and sectest since fx-isoclean (b473a951b); the whole image
+    # declares it too, and populate_payloads creates each folder once whatever its case.
+    return sources, {"/WINDOWS", "/WINDOWS/SPOOL", "/WINDOWS/COMMAND", "/Documents", "/Documents/Updates", "/Documents/Music", "/Documents/Pictures", "/system/sounds", "/system/cursors", "/Programs", "/System", "/System/tests", "/System/Win32", "/System/hwids", "/System/firmware", "/System/cache", "/System/cache/wallpaper", "/System/cache/wallpaper/thumbnails", "/system/assets", "/system/icons", "/system/licenses", "/system/fonts", "/system/settings", "/system/wallpapers"} | picture_directories, metadata
 
 
 def radeon_firmware_payloads():

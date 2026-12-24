@@ -1145,7 +1145,8 @@ class DesktopTests(unittest.TestCase):
                                            "tango.cis", "TANGO.TXT", "AUTHORS.TXT", "CREDITS.TXT",  # Tango store
                                            "briefcase", "calc", "charmap", "clock", "help", "hwreport", "mixer", "mplayer", "music", "paint", "viewer", "mines", "solitaire", "freecell", "hearts", "serial", "dcc", "clipbrd", "logview", "printers", "printspool", "quickview", "msconfig", "recorder", "resmeter", "schedtask", "scandisk", "sysinfo", "sysmon", "wordpad",
                                            "mail", "telnet", "welcome", "update",
-                                           "areatest"} | set(build.ICON_FILES))  # areatest: the area self-test driver (fx-areatest); legacy-recovery accessories, the f9-07 Hardware Report, system tools and games
+                                           "areatest",  # areatest: the area self-test driver (fx-areatest); legacy-recovery accessories, the f9-07 Hardware Report, system tools and games
+                                           "fatresz"} | set(build.ICON_FILES))  # fatresz: fx-isoresize (9213a391d), FAT resize and move as the separate GPL-3 program /System/fatresz
         self.assertEqual(m["icons"]["store_sha256"], m["files"]["tango.cis"])
         expected = build.inputs()
         self.assertTrue(build.current_build(expected))
@@ -1167,6 +1168,7 @@ class DesktopTests(unittest.TestCase):
                                         "/Programs/quickview",  # FM-32: opened from a file's Quick View command, hidden from the menus.
                                         "/Programs/netshare",  # fx-bc-nw1/nw2: Network Neighborhood and Sharing (catalog.h).
                                         "/Programs/areatest",  # fx-areatest: the area self-test driver.
+                                        "/System/fatresz",  # fx-isoresize (9213a391d): FAT resize and move, a separate GPL-3 program.
                                         "/system/settings/desktop.cfg",  # machine desktop defaults (config/desktop-defaults.cfg)
                                         "/system/assets/ciuki-portrait.xrgb",
                                         *licenses, "/system/fonts/LICENSES.TXT",

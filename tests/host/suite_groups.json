@@ -187,6 +187,280 @@
     "kernel-loader-imports": 273,
     "kernel-loader-processes": 442
    }
+  },
+  "tests.host.desktop.test_desktop": {
+   "groups": {
+    "desktop-launcher": [
+     "DesktopTests.test_dos_launch_descriptors",
+     "DesktopTests.test_dosbox_autorun",
+     "DesktopTests.test_dosbox_ciukidos_drive_check",
+     "DesktopTests.test_dosbox_dos_mode",
+     "DesktopTests.test_dosbox_fullscreen_recovery",
+     "DesktopTests.test_dosbox_loading",
+     "DesktopTests.test_dosbox_network_shortcut",
+     "DesktopTests.test_dosbox_restart_launch_fields",
+     "DesktopTests.test_dosbox_save_quota",
+     "DesktopTests.test_dosbox_shipped_fullscreen",
+     "DesktopTests.test_dosbox_waited",
+     "DesktopTests.test_dosbox_waited_directory",
+     "DesktopTests.test_shell_launcher"
+    ],
+    "desktop-frames-input": [
+     "DesktopTests.test_default_desktop_wallpaper",
+     "DesktopTests.test_look_reference_frames",
+     "DesktopTests.test_plain_screen_digest_and_shell_portrait",
+     "DesktopTests.test_power_policy_model",
+     "DesktopTests.test_powerdisp_shell",
+     "DesktopTests.test_rclick_input_path",
+     "DesktopTests.test_run_dialog_layout_frame",
+     "DesktopTests.test_shutdown_dialog_layout_frame",
+     "DesktopTests.test_wallpaper_fill"
+    ],
+    "desktop-control": [
+     "DesktopTests.test_control_decoder_worker",
+     "DesktopTests.test_control_display_async",
+     "DesktopTests.test_control_display_modes",
+     "DesktopTests.test_control_display_positions",
+     "DesktopTests.test_icon_typeahead_run",
+     "DesktopTests.test_native_production_model"
+    ],
+    "desktop-replay-rest": [
+     "AppCaseReplayTests",
+     "DesktopTests.test_actual_desktop_payload_fat_readback",
+     "DesktopTests.test_approved_portrait_determinism",
+     "DesktopTests.test_areatest_launcher",
+     "DesktopTests.test_build_provenance_and_payloads",
+     "DesktopTests.test_dosbox_parameters_prompt",
+     "DesktopTests.test_dosbox_stuckfire_toolbar",
+     "DesktopTests.test_payload_fixture_growth_and_license_readback",
+     "DesktopTests.test_resize_window_manager",
+     "DesktopTests.test_shell_suite_uses_existing_runner",
+     "DesktopTests.test_stale_output_rejected",
+     "DesktopTests.test_stfiles_pointer_preparation",
+     "DesktopTests.test_tango_icon_provenance"
+    ]
+   },
+   "measured_seconds": {
+    "desktop-launcher": 402,
+    "desktop-frames-input": 445,
+    "desktop-control": 327,
+    "desktop-replay-rest": 504
+   }
+  },
+  "tests.host.desktop.test_deskui": {
+   "groups": {
+    "deskui-1": [
+     "DeskuiTests.test_files_disk_ui",
+     "DeskuiTests.test_files_explorer_bar_depth",
+     "DeskuiTests.test_files_explorer_layout",
+     "DeskuiTests.test_files_explorer_reload_favorites",
+     "DeskuiTests.test_files_launch_transport",
+     "DeskuiTests.test_files_native_operation_guard",
+     "DeskuiTests.test_files_qemu_script_targets",
+     "DeskuiTests.test_files_registry_transport",
+     "DeskuiTests.test_modifier_state_and_edit_commands",
+     "DeskuiTests.test_native_startup_stages",
+     "DeskuiTests.test_office_thumbnails",
+     "DeskuiTests.test_update_regions_and_scroll",
+     "DeskuiTests.test_winhelp_popup_position"
+    ],
+    "deskui-2": [
+     "DeskuiTests.test_clipboard_wait",
+     "DeskuiTests.test_files_cleanup",
+     "DeskuiTests.test_files_explorer_cache_full",
+     "DeskuiTests.test_files_extract_progress",
+     "DeskuiTests.test_files_model",
+     "DeskuiTests.test_files_profile_operations",
+     "DeskuiTests.test_files_properties",
+     "DeskuiTests.test_files_renameedit",
+     "DeskuiTests.test_files_slow_listing_responsive",
+     "DeskuiTests.test_icon_manifest",
+     "DeskuiTests.test_nested_dialogs",
+     "DeskuiTests.test_network_objects",
+     "DeskuiTests.test_numeric_alt_files",
+     "DeskuiTests.test_partition_tool"
+    ],
+    "deskui-3": [
+     "DeskuiTests.test_backup",
+     "DeskuiTests.test_files_explorer_fm1",
+     "DeskuiTests.test_files_external_writer_idle",
+     "DeskuiTests.test_files_initial_handshake",
+     "DeskuiTests.test_files_navigation",
+     "DeskuiTests.test_files_transfer_worker",
+     "DeskuiTests.test_files_zip",
+     "DeskuiTests.test_find_files",
+     "DeskuiTests.test_help_toolkit",
+     "DeskuiTests.test_keyboard_navigation",
+     "DeskuiTests.test_office_object_summary",
+     "DeskuiTests.test_toolkit_widgets_and_frames",
+     "DeskuiTests.test_update_restart_transport"
+    ],
+    "deskui-4": [
+     "DeskuiTests.test_area_pointer_geometry",
+     "DeskuiTests.test_common_controls_and_dialogs",
+     "DeskuiTests.test_dialog_places",
+     "DeskuiTests.test_documents_location",
+     "DeskuiTests.test_documents_win32_location",
+     "DeskuiTests.test_files_explorer_parity",
+     "DeskuiTests.test_files_explorer_reload_links",
+     "DeskuiTests.test_files_explorer_review_regressions",
+     "DeskuiTests.test_files_explorer_second_pass",
+     "DeskuiTests.test_files_invalid_name_before_guard",
+     "DeskuiTests.test_files_ui_script_and_frames",
+     "DeskuiTests.test_files_version",
+     "DeskuiTests.test_uismall_dialogs_en_it"
+    ]
+   },
+   "measured_seconds": {
+    "deskui-1": 482,
+    "deskui-2": 484,
+    "deskui-3": 486,
+    "deskui-4": 487
+   }
+  },
+  "tests.host.desktop.test_window_model": {
+   "partitions": {
+    "WindowModelTests.test_every_row_equals_a_full_redraw": {
+     "env": "CIUKI_WINDOW_MODEL_MODES",
+     "universe": "tests.host.desktop.test_window_model:window_model_modes"
+    }
+   },
+   "groups": {
+    "window-model-engine": [
+     {
+      "test": "WindowModelTests.test_every_row_equals_a_full_redraw",
+      "env": {
+       "CIUKI_WINDOW_MODEL_MODES": "engine"
+      }
+     },
+     "WindowModelTests.test_g8_file_operation_dialogs_redraw"
+    ],
+    "window-model-engine-cache": [
+     {
+      "test": "WindowModelTests.test_every_row_equals_a_full_redraw",
+      "env": {
+       "CIUKI_WINDOW_MODEL_MODES": "engine+cache"
+      }
+     },
+     "WindowModelTests.test_monitor_poweroff_retry_after_a_busy_driver"
+    ],
+    "window-model-software-batch": [
+     {
+      "test": "WindowModelTests.test_every_row_equals_a_full_redraw",
+      "env": {
+       "CIUKI_WINDOW_MODEL_MODES": "software,batch32,batch16"
+      }
+     },
+     "WindowModelTests.test_orbz_shell_stack_on_every_presenter"
+    ]
+   },
+   "measured_seconds": {
+    "window-model-engine": 368,
+    "window-model-engine-cache": 385,
+    "window-model-software-batch": 241
+   }
+  },
+  "tests.host.test_native_layout_executor": {
+   "partitions": {
+    "ExecutorTests.test_every_cut_of_the_migration_resumes_to_the_same_volume": {
+     "env": "CIUKI_NLX_SHARDS",
+     "universe": "tests.host.test_native_layout_executor:matrix_shards"
+    },
+    "ExecutorTests.test_every_cut_of_the_rollback_resumes_to_the_same_volume": {
+     "env": "CIUKI_NLX_SHARDS",
+     "universe": "tests.host.test_native_layout_executor:matrix_shards"
+    }
+   },
+   "groups": {
+    "executor-core": [
+     "ExecutorTests.test_blocker_refuses_before_any_move",
+     "ExecutorTests.test_every_cut_of_the_rollback_end_resumes",
+     "ExecutorTests.test_finalization_removes_the_journal_and_keeps_layout_one",
+     "ExecutorTests.test_index_cost_scales_with_installed_entries",
+     "ExecutorTests.test_migration_reaches_the_host_planners_tree",
+     "ExecutorTests.test_move_into_an_earlier_rule_source_matches_the_stateless_planner",
+     "ExecutorTests.test_other_identity_is_not_resumed",
+     "ExecutorTests.test_refused_owner_rebind_is_undone_automatically",
+     "ExecutorTests.test_restart_pins_go_with_the_relocated_folder",
+     "ExecutorTests.test_rollback_returns_the_installed_tree_and_the_data_written_after",
+     "ExecutorTests.test_stale_generations_and_unreadable_metadata_do_not_move_profiles"
+    ],
+    "executor-forward-1": [
+     {
+      "test": "ExecutorTests.test_every_cut_of_the_migration_resumes_to_the_same_volume",
+      "env": {
+       "CIUKI_NLX_SHARDS": "0/4"
+      }
+     }
+    ],
+    "executor-forward-2": [
+     {
+      "test": "ExecutorTests.test_every_cut_of_the_migration_resumes_to_the_same_volume",
+      "env": {
+       "CIUKI_NLX_SHARDS": "1/4"
+      }
+     }
+    ],
+    "executor-forward-3": [
+     {
+      "test": "ExecutorTests.test_every_cut_of_the_migration_resumes_to_the_same_volume",
+      "env": {
+       "CIUKI_NLX_SHARDS": "2/4"
+      }
+     }
+    ],
+    "executor-forward-4": [
+     {
+      "test": "ExecutorTests.test_every_cut_of_the_migration_resumes_to_the_same_volume",
+      "env": {
+       "CIUKI_NLX_SHARDS": "3/4"
+      }
+     }
+    ],
+    "executor-rollback-1": [
+     {
+      "test": "ExecutorTests.test_every_cut_of_the_rollback_resumes_to_the_same_volume",
+      "env": {
+       "CIUKI_NLX_SHARDS": "0/4"
+      }
+     }
+    ],
+    "executor-rollback-2": [
+     {
+      "test": "ExecutorTests.test_every_cut_of_the_rollback_resumes_to_the_same_volume",
+      "env": {
+       "CIUKI_NLX_SHARDS": "1/4"
+      }
+     }
+    ],
+    "executor-rollback-3": [
+     {
+      "test": "ExecutorTests.test_every_cut_of_the_rollback_resumes_to_the_same_volume",
+      "env": {
+       "CIUKI_NLX_SHARDS": "2/4"
+      }
+     }
+    ],
+    "executor-rollback-4": [
+     {
+      "test": "ExecutorTests.test_every_cut_of_the_rollback_resumes_to_the_same_volume",
+      "env": {
+       "CIUKI_NLX_SHARDS": "3/4"
+      }
+     }
+    ]
+   },
+   "measured_seconds": {
+    "executor-core": 295,
+    "executor-forward-1": 277,
+    "executor-forward-2": 276,
+    "executor-forward-3": 274,
+    "executor-forward-4": 275,
+    "executor-rollback-1": 263,
+    "executor-rollback-2": 263,
+    "executor-rollback-3": 303,
+    "executor-rollback-4": 303
+   }
   }
  }
 }

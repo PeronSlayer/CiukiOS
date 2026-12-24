@@ -7,7 +7,8 @@
  *       a power cut at every device event of the start (each in a fresh
  *       process on a copy of base), then a second start that must end on
  *       the same tree as the uncut one; every stride-th cut is cut again
- *       during its resume.
+ *       during its resume. NLX_SHARD=k/n keeps the k-th of n disjoint shards
+ *       of the points the other selectors keep (tests/host/suite_groups.json).
  * ACCOUNT/OWNER lane stand-ins read the accounts file ("uid old new") and
  * check the physical state the real hooks require.
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -223,6 +224,11 @@ static void snapshot(void)
     if(getenv("NLX_ONLY") && last_cut!=(unsigned)atoi(getenv("NLX_ONLY"))) return; /* reproduce one cut */
     if(getenv("NLX_FROM") && last_cut<(unsigned)atoi(getenv("NLX_FROM"))) return; /* every point of the final phase only */
     if(getenv("NLX_SAMPLE") && (taken-1)%(unsigned)atoi(getenv("NLX_SAMPLE"))) return; /* a quick pass over every n-th point */
+    if(getenv("NLX_SHARD")) { /* the k-th of n shards: kept point i (in NLX_SAMPLE units) belongs to shard i%n */
+        unsigned k=0,n=0,sample=getenv("NLX_SAMPLE") ? (unsigned)atoi(getenv("NLX_SAMPLE")) : 1;
+        CHECK(sscanf(getenv("NLX_SHARD"),"%u/%u",&k,&n)==2 && n && k<n && sample);
+        if(((taken-1)/sample)%n!=k) return;
+    }
     if(!(taken%500)) printf("PROGRESS\tcuts=%u\tevent=%u\n",taken,last_cut);
     fflush(stdout); pid_t pid=fork(); CHECK(pid>=0);
     if(!pid) {
@@ -299,6 +305,6 @@ int main(int argc,char **argv)
     device_write=disk.dev.write; device_flush=disk.dev.flush; disk.dev.write=cut_write; disk.dev.flush=cut_flush;
     unsigned result=0; bool user=false; e=nl_exec_boot(&vfs,2,identity(),&result,&user); CHECK(!e);
     disk.dev.write=device_write; disk.dev.flush=device_flush;
-    printf("MATRIX\tevents=%u\tcuts=%u\trecuts=%u\tresult=%u\n",disk.events,taken,recuts,result);
+    printf("MATRIX\tevents=%u\tcuts=%u\trecuts=%u\tresult=%u\tverified=%u\n",disk.events,taken,recuts,result,verified);
     down(); return 0;
 }

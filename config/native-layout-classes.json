@@ -21978,7 +21978,7 @@
        ]},
       {"action": "move", "folders": ["APPLICATIONS", "ASSETS", "COMMANDS", "COMMON_DOCUMENTS", "COMPAT_COMMAND", "CURSORS", "FIRMWARE", "FONTS", "HARDWARE", "ICONS", "PROGRAM_FILES", "SETTINGS", "SOUNDS", "SYSTEM_CACHE", "WALLPAPERS", "WIN32"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["a96bb7821bd6c9cd9bc04a63d1ee3f920ed9150822c97ec05422c58f9c0f46d0", [713]],
+         ["96cf106fe2b9c9021d21402e83f41ea3fdc9a4b9f77fa7c298c7c558b12f3a63", [745]],
          ["e0c7a07f982ed14ea95e17aa3182dee4fc883830f8bb354b3f201e98fc84ce62", [1616]]
        ]},
       {"action": "retain", "folders": ["SYSTEM"],
