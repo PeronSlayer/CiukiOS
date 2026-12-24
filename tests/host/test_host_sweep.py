@@ -475,6 +475,7 @@ class RealTreeTests(unittest.TestCase):
         self.assertEqual(script.argv[-1], '--without-suite-groups')
         text = (ROOT / 'scripts/test/host_kernel_tests.sh').read_text()
         self.assertIn('if ((!suite_groups_external)); then\n    kernel_loader_groups=', text)
+        self.assertIn('    if ((!suite_groups_external)); then\n        local executor_groups group\n', text)
         groups = json.loads((ROOT / 'tests/host/suite_groups.json').read_text())['suites']
         for module, spec in groups.items():
             chain = {'groups:' + module}
@@ -597,6 +598,8 @@ KEPT = {
     'win32.test_heap_observation': 'the next line runs build/host/win32/heap-wine/observation-layout32, which '
                                    'this module builds (test_production_heap_layout)',
     'win32.test_kernel_loader': 'its groups loop runs only without --without-suite-groups (the sweep runs the groups)',
+    'test_native_layout_executor': 'its groups loop (fx-hostred2a) runs only without --without-suite-groups '
+                                   '(the sweep runs the groups)',
 }
 # __main__ blocks other than `unittest.main()` that run the module's TestCases with the same verdict.
 EQUIVALENT_MAINS = {
@@ -801,7 +804,8 @@ class KernelScriptDedupTests(unittest.TestCase):
 
     def test_without_the_flag_every_former_line_is_still_there(self):
         # Against the script before fx-hostpar (3bfd7eaea): with the sweep_unit prefixes taken away, every
-        # command line is unchanged, except the kernel_loader block (now inside the flag check) and the two
+        # command line is unchanged, except the kernel_loader block and the native-layout executor line (now
+        # group loops inside the flag check; the executor loop is fx-hostred2a's) and the two
         # --ata blocks (merged into one that runs the layout gate and ata_chipset_run.sh, each `|| ata_status=1`).
         old = subprocess.run(['git', 'show', '3bfd7eaea:scripts/test/host_kernel_tests.sh'], cwd=ROOT,
                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
@@ -809,7 +813,8 @@ class KernelScriptDedupTests(unittest.TestCase):
             self.skipTest('base revision 3bfd7eaea is not in this clone')
         new = {line.replace('sweep_unit ', '', 1).removesuffix(' || ata_status=1').strip()
                for line in self.text.splitlines()}
-        moved = ('kernel_loader_groups', 'tests.host.win32.test_kernel_loader')
+        moved = ('kernel_loader_groups', 'tests.host.win32.test_kernel_loader',
+                 '"$root/tests/host/test_native_layout_executor.py"')
         missing = [line for line in old.stdout.splitlines()
                    if line.strip() and not line.lstrip().startswith('#') and line.strip() not in new
                    and not any(m in line for m in moved)

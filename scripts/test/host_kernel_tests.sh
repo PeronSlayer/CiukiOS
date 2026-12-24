@@ -159,7 +159,18 @@ group_native_layout() {
     sweep_unit nice -n 19 python3 -B "$root/tests/host/test_native_layout_readers.py"
     sweep_unit nice -n 19 python3 -B "$root/tests/host/test_native_layout_matrix_runner.py"
     # fx-layout-exec: the kernel executor on the installed-system fixture.
-    sweep_unit nice -n 19 python3 -B "$root/tests/host/test_native_layout_executor.py"
+    # fx-hostred2a: its two cut matrices take about 1040 s each, so the module runs in the groups of
+    # tests/host/suite_groups.json (each matrix in four disjoint shards of its cut points), one after another;
+    # under the parallel sweep (host_sweep.py) each group is its own unit and this loop is skipped.
+    if ((!suite_groups_external)); then
+        local executor_groups group
+        executor_groups=$(python3 -B "$root/tests/host/suite_groups.py" list |
+            awk '$1 == "tests.host.test_native_layout_executor" {print $2}')
+        test -n "$executor_groups"
+        for group in $executor_groups; do
+            nice -n 19 python3 -B "$root/tests/host/suite_groups.py" run tests.host.test_native_layout_executor "$group"
+        done
+    fi
     sweep_unit nice -n 19 python3 -B "$root/tests/host/test_native_layout_payloads.py"
     # fx-layout round 3: installed view table, boot decision, native policy,
     # account roots, image placement and the L5 consumers.

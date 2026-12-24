@@ -43,6 +43,12 @@ int du_theme_use(struct du_ui *u,const char *name) { (void)u; (void)name; UNEXPE
 const char *du_theme_name(void) { UNEXPECTED("du_theme_name"); }   /* fx-animfluid round 4: cp_attach compares the current theme */
 int du_ta_init(struct du_textarea *t,size_t cap) { (void)t; (void)cap; UNEXPECTED("du_ta_init"); }
 int du_ta_set_text(struct du_textarea *t,const char *s,size_t n) { (void)t; (void)s; (void)n; UNEXPECTED("du_ta_set_text"); }
+/* fx-ndis round 34 (2c2f48267, 2b39d48aa): Device Manager's ISA Resources page (isa_resources.inc). */
+int du_property_sheet(struct du_ui *u,int id,const char *title,int width,int height,const struct du_item *pages,unsigned count)
+{ (void)u; (void)id; (void)title; (void)width; (void)height; (void)pages; (void)count; UNEXPECTED("du_property_sheet"); }
+struct du_widget *du_property_control(struct du_ui *u,unsigned slot,enum du_kind k,int id,struct du_rect r,const char *text)
+{ (void)u; (void)slot; (void)k; (void)id; (void)r; (void)text; UNEXPECTED("du_property_control"); }
+int du_dialog_problem(struct du_ui *u,int icon,const char *format,...) { (void)u; (void)icon; (void)format; UNEXPECTED("du_dialog_problem"); }
 static int inventory_query(void *ctx,struct ciuki_devices_info *out)
 { (void)ctx; *out=app.devices; return 0; }
 int main(void)

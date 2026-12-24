@@ -2389,7 +2389,7 @@ int dp_component_models(const char *inf,const char *class_name,unsigned minor,dp
     if(!d) goto done;
     if(expanded_value(d,"Version","Class",cls,sizeof(cls)) || !equal(cls,class_name) || /* l10n-ignore: INF keywords */
        expanded_value(d,"Version","Signature",signature,sizeof(signature)) || /* l10n-ignore: INF keywords */
-       (!equal(signature,"$Windows NT$") && !equal(signature,"$Chicago$") && !equal(signature,"$Windows 95$"))) { result=0;goto done; }
+       (!equal(signature,"$Windows NT$") && !equal(signature,"$Chicago$") && !equal(signature,"$Windows 95$"))) { result=0;goto done; } /* l10n-ignore: INF signatures */
     {
         INF_SCRATCH();if(!scratch) { fail(p,_("Not enough memory for INF parser."));goto done; }
         for(unsigned i=0;i<d->count;i++) if(equal(d->rows[i].section,"Manufacturer")) { /* l10n-ignore: INF keywords */
@@ -2437,8 +2437,8 @@ int dp_root_models(const char *inf,unsigned minor,dp_fetch fetch,void *ctx,struc
     if(!d) goto done;
     if(expanded_value(d,"Version","Class",cls,sizeof(cls)) || !equal(cls,"Net") || /* l10n-ignore: INF keywords */
        expanded_value(d,"Version","Signature",sig,sizeof(sig))) { result=0;goto done; } /* l10n-ignore: INF keywords */
-    int win98=equal(sig,"$Chicago$") || equal(sig,"$Windows 95$");
-    if(!win98 && !equal(sig,"$Windows NT$")) { result=0;goto done; }
+    int win98=equal(sig,"$Chicago$") || equal(sig,"$Windows 95$"); /* l10n-ignore: INF signatures */
+    if(!win98 && !equal(sig,"$Windows NT$")) { result=0;goto done; } /* l10n-ignore: INF signatures */
     {
         INF_SCRATCH();if(!scratch) { result=-ENOMEM;goto done; }
         for(unsigned i=0;i<d->count;i++) if(equal(d->rows[i].section,"Manufacturer")) { /* l10n-ignore: INF keywords */
@@ -2648,8 +2648,8 @@ void dp_instance_id(const struct ndp_device *d,char out[96])
         else snprintf(out,96,"ROOT\\NET\\%04u",d->function);
         return;
     }
-    snprintf(text,sizeof(text),"PCI bus %u",d->bus);sha256(text,strlen(text),bus);
-    snprintf(out,96,"PCI\\VEN_%04X&DEV_%04X&SUBSYS_%04X%04X&REV_%02X\\3&%02X%02X%02X%02X&0&%02X",
+    snprintf(text,sizeof(text),"PCI bus %u",d->bus);sha256(text,strlen(text),bus); /* l10n-ignore: hashed instance-ID input */
+    snprintf(out,96,"PCI\\VEN_%04X&DEV_%04X&SUBSYS_%04X%04X&REV_%02X\\3&%02X%02X%02X%02X&0&%02X", /* l10n-ignore: PnP device instance ID */
              d->vendor,d->device,d->sub_device,d->sub_vendor,d->revision,bus[0],bus[1],bus[2],bus[3],(d->slot<<3)|d->function);
 }
 /* fx-ndis round 13/15: the capture record's own integrity (ndis_capture.h,

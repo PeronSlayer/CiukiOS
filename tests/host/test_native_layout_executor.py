@@ -31,6 +31,23 @@ migrate = base.migrate
 KERNEL = ('fs_port.c', 'blkreq.c', 'cache.c', 'path.c', 'fat.c', 'vfs.c', 'fs_ro.c', 'iso9660.c', 'native_namespace.c',
           'native_activation.c', 'native_plan.c', 'native_layout.c', 'native_layout_io.c', 'native_executor.c')
 HIDDEN = ('/system/update', '/system/rollback')
+# tests/host/suite_groups.json partitions the cut matrices with this variable: comma-separated shards of
+# matrix_shards() (the fixture's NLX_SHARD); unset, a matrix cuts all of its points in one process.
+SHARDS_ENV = 'CIUKI_NLX_SHARDS'
+SHARDS = 4
+
+
+def matrix_shards():
+    """The disjoint shards whose union is every cut point a matrix keeps: the partition's universe."""
+    return [f'{k}/{SHARDS}' for k in range(SHARDS)]
+
+
+def selected_shards(test):
+    """The shards this run cuts: all of them in one matrix (None), or the partition's selection."""
+    selected = os.environ.get(SHARDS_ENV)
+    wanted = [name for name in (selected or '').split(',') if name]
+    test.assertEqual(sorted(set(wanted) - set(matrix_shards())), [], 'unknown shard in ' + SHARDS_ENV)
+    return [name for name in matrix_shards() if name in wanted] if selected else [None]
 
 
 def visible(entries):
@@ -311,13 +328,18 @@ class ExecutorTests(unittest.TestCase):
         write, plus every NLX_STRIDE-th event inside the sequential record payloads (default: none).
         The suite cuts every NLX_SAMPLE-th point (default 5, about 20 minutes per matrix on the
         development host); NLX_SAMPLE=1 cuts all of them (about 70 minutes per matrix)."""
-        scratch = self.copy(source, name)
-        out = self.tool('matrix', scratch, self.work / (name + '.cut'), self.accounts, os.environ.get('NLX_STRIDE', '100000'),
-                        timeout=8 * 3600, program=self.matrix, env=dict(NLX_SAMPLE=os.environ.get('NLX_SAMPLE', '5')))
-        line = [l for l in out.splitlines() if l.startswith('MATRIX')][-1]
-        fields = dict(f.split('=') for f in line.split('\t')[1:])
-        self.assertGreater(int(fields['cuts']), 1000, line)  # structural points found; every NLX_SAMPLE-th was cut
-        return line
+        lines = []
+        for shard in selected_shards(self):
+            scratch = self.copy(source, name)
+            out = self.tool('matrix', scratch, self.work / (name + '.cut'), self.accounts, os.environ.get('NLX_STRIDE', '100000'),
+                            timeout=8 * 3600, program=self.matrix,
+                            env=dict(NLX_SAMPLE=os.environ.get('NLX_SAMPLE', '5'), **({'NLX_SHARD': shard} if shard else {})))
+            line = [l for l in out.splitlines() if l.startswith('MATRIX')][-1]
+            fields = dict(f.split('=') for f in line.split('\t')[1:])
+            self.assertGreater(int(fields['cuts']), 1000, line)  # structural points found; every NLX_SAMPLE-th was cut
+            self.assertGreater(int(fields['verified']), 0, line)  # cuts of this run (of its shard) resumed to the tree
+            lines.append(line + (f'\tshard={shard}' if shard else ''))
+        return '\n'.join(lines)
 
     def test_every_cut_of_the_migration_resumes_to_the_same_volume(self):
         print('executor forward ' + self.cuts(self.requested, 'forward-cuts.img'))

@@ -48,8 +48,15 @@ def _tests(suite):
 
 def discovered(module):
     """Every test id of `module`, relative to it (Class.test), as the module's own discovery finds them."""
-    suite = unittest.defaultTestLoader.loadTestsFromName(module)
-    return sorted(test.id()[len(module) + 1:] for test in _tests(suite))
+    # As `unittest discover` loads it (loadTestsFromModule with the discovery pattern): a load_tests hook
+    # sees that pattern, so tests/host/desktop/test_desktop.py does not add the sibling modules that
+    # discovery already runs as their own (loadTestsFromName would pass pattern None and add them).
+    suite = unittest.defaultTestLoader.loadTestsFromModule(importlib.import_module(module), pattern='test*.py')
+    tests = [test.id() for test in _tests(suite)]
+    foreign = [name for name in tests if not name.startswith(module + '.')]
+    if foreign:
+        raise SystemExit(f'{module}: tests of other modules in its discovery: {foreign}')
+    return sorted(name[len(module) + 1:] for name in tests)
 
 
 def _name(entry):
