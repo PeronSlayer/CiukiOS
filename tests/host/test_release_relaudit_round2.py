@@ -544,6 +544,34 @@ class NoticeTests(unittest.TestCase):
                 with self.subTest(notice=notice):
                     self.assertIn(sha((ROOT / notice).read_bytes()), installed)
 
+    # Lead fix 2026-12-24: every shipped import's notices, so that a new
+    # import cannot reach the release dry run without them (nine were missing
+    # there for 1.0.0-beta.1). These are installed by other routes (the DOS
+    # licence tree, the Wine/WineD3D, FreeDOS, firmware and CA trees, the
+    # SDK and CD \LICENSES); the release dry run checks them on the media.
+    OTHER_ROUTES = {
+        "third_party/audio/gsm/COPYRIGHT", "third_party/brotli/LICENSE", "third_party/cacert/MPL-2.0.txt",
+        "third_party/dosfsck/COPYING", "third_party/firmware/radeon/LICENSE", "third_party/firmware/radeon/WHENCE",
+        "third_party/freedos/1.3/COPYING", "third_party/pixman/COPYING", "third_party/quickjs-ng/LICENSE",
+        "third_party/tcc/COPYING", "third_party/wine/COPYING.LIB", "third_party/wine/LICENSE",
+        "third_party/wine9-d3d/COPYING.LIB", "third_party/wine9-d3d/LICENSE",
+    }
+
+    def test_every_shipped_import_notice_is_installed(self):
+        image = load("relaudit2_image_all_notices", "scripts/build_image.py")
+        installed = {sha(Path(p).read_bytes()) for p in image.desktop_license_payloads().values()
+                     if Path(p).is_file()}
+        inventory = json.loads((ROOT / release.RELEASE_SOURCES).read_text())
+        for section in ("vendored", "external"):
+            for name, row in inventory[section].items():
+                if row.get("shipped") in ("no", "reference"):
+                    continue
+                for notice in row.get("notices", []):
+                    if notice in self.OTHER_ROUTES:
+                        continue
+                    with self.subTest(section=section, row=name, notice=notice):
+                        self.assertIn(sha((ROOT / notice).read_bytes()), installed)
+
 
 class StartupDiskSourceTests(unittest.TestCase):
     """Lead decision 1: SHSUCDX and XCDROM from public, tracked archives."""

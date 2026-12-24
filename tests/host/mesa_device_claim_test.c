@@ -18,9 +18,27 @@
 static unsigned char heap[TEXTURE_BYTES];      /* the shared AGP heap */
 static int owner;                               /* 0 none, 1 this client, 2 another process */
 static unsigned uploads, controls, claims, refuse_claims, claim_on_upload_n;
+/* Lead fix 2026-12-24: a buffer-object family (driver 12 here) gets its
+ * -ESTALE back unchanged: its driver asks for its buffers again. */
+static unsigned gem, gem_stale, gem_controls;
 static int kernel(void *opaque, struct ciuki_w32_render3d_args *a, void *data)
 {
     (void)opaque;
+    if (gem) {
+        if (a->kind == CIUKI_DRM_OPEN) {
+            struct ciuki_drm_info *i = data;
+            *i = (struct ciuki_drm_info){.version = CIUKI_DRM_VERSION, .driver = 12, .chipset = 0x5144,
+                .generation = a->generation, .width = a->width, .height = a->height, .color_bits = 16,
+                .depth_bits = 16, .back = 99, .color_pitch = 128};
+            a->context = 1;
+            return 0;
+        }
+        if (a->kind == CIUKI_DRM_CLOSE) return 0;
+        assert(a->kind == CIUKI_DRM_CONTROL);
+        gem_controls++;
+        if (gem_stale) { gem_stale = 0; return -116; }
+        return 0;
+    }
     if (a->kind == CIUKI_DRM_OPEN) {
         struct ciuki_drm_info *i = data;
         *i = (struct ciuki_drm_info){.version = CIUKI_DRM_VERSION, .driver = 4, .chipset = 0x7125,
@@ -56,7 +74,9 @@ static int wire(void *opaque, cm_exchange exchange, unsigned command, void *data
 }
 static void rebound(void *device) { (void)device; }
 static const struct cm_driver family = {.id = 4, .wire_control = wire, .transfer_bytes = 65536, .rebound = rebound};
-const struct cm_driver *const cm_drivers[] = {&family, NULL};
+static const struct cm_driver gem_family = {.id = 12, .wire_control = wire, .transfer_bytes = 65536,
+                                            .buffer_objects = 1};
+const struct cm_driver *const cm_drivers[] = {&family, &gem_family, NULL};
 
 static struct cm_display recorded;
 struct cm_context *cm_create(const struct cm_display *d, struct cm_context *share)
@@ -115,7 +135,22 @@ int main(void)
     assert(!c.ioctl(c.opaque, 1, record, sizeof(record)) && controls == before + 1);
 
     cm_device_close(d);
+
+    /* A buffer-object family's -ESTALE goes back to its driver unchanged:
+     * one request, no replay, no retry. */
+    gem = 1;
+    struct cm_device *g = cm_device_open(kernel, NULL, &r);
+    assert(g);
+    assert(!cm_device_context(g, NULL, 1, 0, 0));
+    struct cm_display b = recorded;
+    assert(b.ioctl && !b.framebuffer && !b.upload);
+    unsigned replays_before = uploads + claims;
+    gem_stale = 1;
+    assert(b.ioctl(b.opaque, 1, record, sizeof(record)) == -116 && gem_controls == 1);
+    assert(!b.ioctl(b.opaque, 1, record, sizeof(record)) && gem_controls == 2 && uploads + claims == replays_before);
+    cm_device_close(g);
     printf("PASS R9 device.c shared-heap claim: replay of every uploaded granule and retry, nested claim restarts, "
-           "bounded at four replays (%u claims, %u uploads)\n", claims, uploads);
+           "bounded at four replays (%u claims, %u uploads); a buffer-object family's -ESTALE reaches its driver\n",
+           claims, uploads);
     return 0;
 }

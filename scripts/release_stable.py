@@ -1317,6 +1317,8 @@ class PayloadAudit:
         self.keyring_roots = release_signing.private_keyring_roots(root)
         self.public_test_keys = []
         self.compressed_fixtures = []
+        # archive SHA-256 -> tar member-padding row (see tar_layout)
+        self.tar_member_padding: dict[str, dict] = {}
         self.repository_sources = repository_sources
         self.allowlist_hits: list[dict] = []
         allowlist = root / PUBLIC_TEST_KEYS
@@ -1385,6 +1387,24 @@ class PayloadAudit:
                             and safe_name(row["member"], source_member=True) == row["member"],
                             "invalid upstream compressed-fixture allowlist row")
                 self.compressed_fixtures.append(row)
+            # Lead decision 2026-12-24 (1.0.0-beta.1 dry run): one explicit row per pinned
+            # upstream release archive whose own tar writer left stale buffer bytes in member
+            # data padding (X.Org libXfont 1.4.1, 2009). The archive SHA-256 pins every byte and
+            # the row names its repository path and the exact number of such members; never a
+            # class rule. Headers and the end blocks keep every check.
+            padding = data.get("tar_member_padding", [])
+            require(isinstance(padding, list), "invalid tar member-padding allowlist")
+            for row in padding:
+                require(isinstance(row, dict)
+                        and set(row) == {"archive_sha256", "repository_path", "padded_members", "provenance"}
+                        and isinstance(row["archive_sha256"], str) and SHA256.fullmatch(row["archive_sha256"])
+                        and isinstance(row["repository_path"], str)
+                        and safe_name(row["repository_path"], source_member=True) == row["repository_path"]
+                        and type(row["padded_members"]) is int and row["padded_members"] > 0
+                        and isinstance(row["provenance"], str) and bool(row["provenance"].strip()),
+                        "invalid tar member-padding allowlist row")
+                require(row["archive_sha256"] not in self.tar_member_padding, "duplicate tar member-padding row")
+                self.tar_member_padding[row["archive_sha256"]] = row
         roots = set(PRIVATE_ROOTS + build_dos_image.LOCAL_PAYLOAD_DIRS + tuple(private_roots))
         for relative in roots:
             require(not Path(relative).is_absolute() and ".." not in Path(relative).parts,
@@ -1734,14 +1754,29 @@ class PayloadAudit:
         metadata, cursor = [], 0
         extensions = (tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK,
                       tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.SOLARIS_XHDTYPE)
+        # A tar member-padding row applies only to this exact archive (the SHA-256 of the
+        # compressed file it was decoded from, as tracked) at its own repository path: one
+        # component of the audit path is that path, or the source tree's ciukios/ member of
+        # it (review rv-rcfix1 Low 1: not a suffix of another path).
+        row = self.tar_member_padding.get(sha)
+        if row is not None and not any(part in (row["repository_path"], "ciukios/" + row["repository_path"])
+                                       for part in where.split(":")):
+            row = None
+        padded = 0
         with path.open("rb") as source:
-            def zeros(start, end):
+            def zeros(start, end, padding=False):
+                nonlocal padded
                 require(end <= path.stat().st_size, "truncated tar archive padding")
                 source.seek(start)
+                dirty = False
                 while start < end:
                     block = source.read(min(65536, end - start))
-                    require(block and not block.strip(b"\0"), "nonzero ignored tar archive bytes")
+                    require(block, "nonzero ignored tar archive bytes")
+                    if block.strip(b"\0"):
+                        require(padding and row is not None, "nonzero ignored tar archive bytes")
+                        dirty = True
                     start += len(block)
+                padded += dirty
 
             for offset, entry in archive.physical_headers:
                 require(offset == cursor and entry.size >= 0, "tar archive gap or overlap refused")
@@ -1822,10 +1857,13 @@ class PayloadAudit:
                     require(not any(k.startswith("GNU.sparse") for k in entry.pax_headers),
                             "sparse tar archive refused")
                 cursor = data + (entry.size + 511) // 512 * 512
-                zeros(data + entry.size, cursor)
+                zeros(data + entry.size, cursor, padding=True)
             size = path.stat().st_size
             require(size - cursor >= 1024 and (size - cursor) % 512 == 0, "invalid tar archive end blocks")
             zeros(cursor, size)
+            if row is not None:
+                require(padded == row["padded_members"], "tar member-padding row does not match the archive")
+                self.allowlist_hits.append(dict(row, tar_member_padding=True, path=where))
         self.metadata_views(path, metadata, scratch, depth, scan, where, sha)
 
     def gzip_metadata(self, path, scratch, depth, scan, where, sha):

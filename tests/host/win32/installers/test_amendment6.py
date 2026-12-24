@@ -7,6 +7,7 @@ NSIS/INF failure and rollback cases live in test_flow_fixtures.py.
 import ctypes as C
 import json
 from pathlib import Path
+import shutil
 import struct
 import tempfile
 import unittest
@@ -41,11 +42,24 @@ class Amendment6Tests(unittest.TestCase):
                     fixture.build(root / 'output')
 
     def test_cached_nsisdir_is_repaired_from_verified_archive(self):
-        program = build_nsis.build()
+        # The mutations below run on a private copy of the cache: the shared build/tools/nsis is in use by
+        # the other installer tests of the parallel host sweep at the same time (the 1.0.0-beta.1 sweep of
+        # 2026-12-24 saw a half-repaired NSISDIR here). The copy's first build re-extracts its own NSISDIR.
+        shared = build_nsis.build()
+        private = OUT / 'nsis-cache'
+        shutil.rmtree(private, ignore_errors=True)
+        private.mkdir(parents=True)
+        shutil.copy2(shared, private / 'makensis')
+        shutil.copy2(shared.parent / 'build.json', private / 'build.json')
+        program = build_nsis.build(private)
+        self.assertEqual(program, private / 'makensis')
         before = build_nsis.sha(program)
+        self.assertEqual(before, build_nsis.sha(shared))
         record = json.loads((program.parent / 'build.json').read_text())
         data = Path(record['data'])
+        self.assertEqual(data, private / 'data/nsis-2.51')
         expected = record['data_manifest']
+        self.assertEqual(expected, json.loads((shared.parent / 'build.json').read_text())['data_manifest'])
         # Changed stub, missing include, extra resource and symlink. Each
         # cache hit must restore the complete set, not only makensis itself.
         cases = [('Stubs/zlib', 'corrupt'), ('Include/FileFunc.nsh', 'missing'),
@@ -57,12 +71,12 @@ class Amendment6Tests(unittest.TestCase):
                 elif mutation == 'symlink':
                     path.unlink(); path.symlink_to('/etc/passwd')
                 else: path.write_bytes(b'not a verified release resource')
-                self.assertEqual(build_nsis.build(), program)
+                self.assertEqual(build_nsis.build(private), program)
                 self.assertEqual(build_nsis.data_manifest(data), expected)
                 self.assertEqual(build_nsis.sha(program), before)
         record['data'] = '/outside-the-verified-closure'
         (program.parent / 'build.json').write_text(json.dumps(record))
-        self.assertEqual(build_nsis.build(), program)
+        self.assertEqual(build_nsis.build(private), program)
         self.assertEqual(json.loads((program.parent / 'build.json').read_text())['data'], str(data))
 
     def test_exact_deltas_observe_ordinary_windows_and_registry_writes(self):

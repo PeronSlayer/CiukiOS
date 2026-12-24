@@ -15,6 +15,7 @@
 CIUKI_L10N_SHOTS=<dir> keeps every frame of both languages as PNG
 (build/codex/l10nfit/after). docs/validation/fx-l10nfit.md."""
 # SPDX-License-Identifier: MIT
+from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 import os
 from pathlib import Path
@@ -86,7 +87,12 @@ class FitTests(unittest.TestCase):
                                         env={**env, "CIUKI_TEXT_AUDIT": str(log)}, capture_output=True, text=True)
                 return name, result, log
 
-            results = [lane(name) for name in LANES]
+            # The lanes build in their own temporary folders and the sweep already runs them
+            # as parallel units; run them at the same time here too (2026-12-24: 618 s in
+            # series alone, 858 s under the sweep, near its 900 s bound).
+            # With CIUKI_L10N_SHOTS the lanes share one keep folder and harness names: in series.
+            with ThreadPoolExecutor(max_workers=1 if shots else len(LANES)) as pool:
+                results = list(pool.map(lane, LANES))
             if shots:
                 for name, result, log in results:
                     if log.exists(): shutil.copyfile(log, Path(shots) / f"{name}.audit.log")

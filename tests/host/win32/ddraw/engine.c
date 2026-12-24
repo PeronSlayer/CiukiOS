@@ -2327,6 +2327,9 @@ static void blt_benchmark(void) {
  * updates the front buffer with the rectangle a Lock/Unlock or Blt changed
  * (dlls/ddraw/surface.c primary_lock, ddraw_surface_update_frontbuffer). */
 static unsigned rect_calls, rect_whole, rect_refuse, rect_probe;
+/* rect_calls when the rect_probe == 2 frame ran: once that frame returns, the probe thread's waiting
+ * Flip may present (rect_calls + 1) before the main thread reads the counter (2026-12-24 sweep). */
+static unsigned rect_calls_probe2;
 static RECT rect_last;
 static DD *probe_surface;
 static volatile int probe_done;
@@ -2386,6 +2389,7 @@ static DDRESULT damage_frame(const struct dd_lease *l, const struct w32_dib *d,
   } else if (rect_probe == 2) {
     /* A Flip waits for this frame: the buffer being read is not rotated. */
     rect_probe = 0;
+    rect_calls_probe2 = rect_calls;
     pthread_t t;
     probe_done = 0;
     assert(!pthread_create(&t, 0, probe_flip, 0));
@@ -2489,7 +2493,7 @@ static void damage(void) {
   now += DD_SLOT_NS;
   rect_probe = 2;
   lock_rect(p, (RECT){0, 0, 4, 4});
-  assert(rect_calls == 12);
+  assert(rect_calls_probe2 == 12);
   struct timespec pause = {0, 1000000};
   for (unsigned i = 0; i < 10000 && !__atomic_load_n(&probe_done, __ATOMIC_SEQ_CST); i++)
     nanosleep(&pause, 0);

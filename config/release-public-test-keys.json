@@ -302,5 +302,13 @@
       "size": 2778,
       "provenance": "Wacky Wheels shareware configuration WACKY.CFG, pinned by tests/dos-titles/games20.json title wacky (installed file WACKY.CFG); installed as GAME/WACKY/WACKY.CFG by the Games-edition catalogue. Its bytes merely fit the magic-less LZMA-alone header; fx-relaudit round 2 lead decision 3: one explicit row (FAT volume path, SHA-256, size, provenance), matched only for a direct member of that FAT volume (`volume`, round 3) and only while the digest is pinned at the built commit."
     }
+  ],
+  "tar_member_padding": [
+    {
+      "archive_sha256": "112bfc30820b98deec4c9914536c5aa2f8b5162bd2b0bdb342343168e06f7679",
+      "repository_path": "third_party/libXfont-1.4.1/libXfont-1.4.1.tar.bz2",
+      "padded_members": 44,
+      "provenance": "X.Org libXfont 1.4.1 official release archive, https://www.x.org/archive/individual/lib/libXfont-1.4.1.tar.bz2 (third_party/libXfont-1.4.1/UPSTREAM.json); MD5 4f2bed2a2be82e90a51a24bb3a22cdf0 and SHA1 f8dc669760975b41885143f828b54164224c8a31 as in the release announcement (https://lists.freedesktop.org/archives/xorg/2009-October/047496.html). The 2009 tar writer left stale buffer bytes (fragments of the archive's own text files) in the data padding of 44 of its 126 members; nothing follows the end blocks. Lead decision 2026-12-24 (1.0.0-beta.1 dry run): the upstream archive is shipped byte for byte rather than repacked."
+    }
   ]
 }

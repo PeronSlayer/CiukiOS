@@ -51,6 +51,11 @@ void native_fault_report(struct proc_thread *t, const struct trap_frame *tf, uin
     native_reports++; native_report_vector = tf->vector; native_report_address = address;
 }
 #include "../../../src/kernel/proc/signal.c"
+/* fx-tdfxfin part 12 (5729c45dc): proc/signal.c brackets delivery with
+ * vm/user_trap.c's single-step hide/show. No trap-step window is armed in
+ * this slice (g_current->trap_step stays 0), so the stubs are never reached. */
+bool user_trap_step_hide(struct trap_frame *tf) { (void)tf; return false; }
+void user_trap_step_show(struct trap_frame *tf) { (void)tf; }
 #include "../../../src/kernel/proc/syscalls_signal.c"
 #include "../../../src/kernel/proc/clock.c"
 

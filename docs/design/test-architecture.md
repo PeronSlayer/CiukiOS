@@ -714,12 +714,148 @@ subsets and `check` requires them to be disjoint and to equal
 | `presenter-fslife-3` | lifecycle: tdfx, riva128, vmwaresvga, s3savage, s3trio64 | 381 |
 | `presenter-fslife-4` | lifecycle: s3virge, i740, i810, intel2d, vesa | 374 |
 | `hlmenu6-desktop` | `test_desktop`, `test_round2_desktop`, `test_round3_desktop` | 443 |
-| `hlmenu6-user-a` | `test_user`, `test_round2_user`, `test_round3_user`, `test_round4_user` | 546 |
+| `hlmenu6-user-a` | `test_user`, `test_round2_user` | 273 (split) |
+| `hlmenu6-user-a2` | `test_round3_user`, `test_round4_user` | 273 (split) |
 | `hlmenu6-user-b` | `test_round5_user` | 521 |
-| `hlmenu6-user-c` | `test_round6_user`, `test_round7_user`, `test_round8_user`, `test_round9_user`, `test_round11_user` | 569 |
+| `hlmenu6-user-c` | `test_round6_user`, `test_round7_user` | 228 (split) |
+| `hlmenu6-user-d` | `test_round8_user`, `test_round9_user` | 228 (split) |
+| `hlmenu6-user-e` | `test_round11_user` | 114 (split) |
 | `kernel-loader-core` | the 16 corpus, mapping, demand, protection and kernel32-wrapper tests of `tests.host.win32.test_kernel_loader`, including `test_core_observer_result_pages_are_free_after_actual_imports` (83 s in the group; 160 s alone, fixture build included) and the dialogs startup (82 s) | 196 |
 | `kernel-loader-imports` | `test_gl_result_page_is_free_after_actual_imports`, `test_shipped_programs_and_builtins_import_closure`, `test_upper_and_kernel32_result_pages_are_free_after_actual_imports`, `test_upper_directsetup_store_measurements` (82 s in the group; 157 s alone, fixture build included) | 273 |
 | `kernel-loader-processes` | `test_kernel32_create_process_transaction`, `test_kernel32_search_and_spawn_exit_races`, `test_production_builtin_store_through_kernel_loader`, `test_restart_fixture_startup_and_result_page_on_kernel_model`, `test_win16_host_starts_on_kernel_spawn_and_takes_is5_fallback` (81 to 88 s each) | 442 |
+
+The 1.0.0-beta.1 sweep (2026-12-24, twelve workers, load about 13) took
+`hlmenu6-user-c` past the 900 s bound: each round test took 187 to 199 s
+there against about 114 s alone, and `hlmenu6-user-a` took 825 s. Both were
+split to at most two tests; "(split)" marks the old group measure divided per
+test until the next measured run.
+
+The same sweep timed out `tests.host.win32.installers.test_census_media` at
+900 s. The module has 52 tests that run real installers unmodified on the H1
+host: 34 census families of `CensusStageTests` (`is3-16` and `is5-ne-worms` are
+recorded `not-run`), 15 install-and-uninstall runs of `EngineCompletionTests`
+and three `SystemSurfaceTests`; several installers run in more than one test.
+Alone it took 3,092 s in docs/validation/fx-winerecord.md and 3,198 s on
+2026-12-24, timed per test (`--durations 0`). The longest tests are Ghost
+Installer Studio (369 s as a family, 368 s as an engine run) and NSIS 2.46
+(334 and 335 s); the rest take 7 to 126 s. It now runs as eleven groups
+balanced on those times, at most 382 s alone each: `census-stage-1` to `-5`,
+`census-engine-1` to `-5` (each of the two longest alone, or with runs of a
+few seconds) and `census-surface` (the class). The groups replace the module
+in the `win32-census` chain of tests/host/host_sweep.json, since they share
+build/host/win32/census.
+
+The same sweep aborted two cases of `test_hlmenu6_r12` (CreateWindowExA and
+UnregisterClassA failing with error 1016, ERROR_REGISTRY_IO_FAILED) that pass
+alone and eight times in parallel under load. `test_fullscreen_startup` ran
+beside it and, after each USER fixture run, removed every `state-*` directory
+that had appeared in build/host/win32/user32 during the run, including the live
+server state of the other unit. The USER fixture (`run()` in
+tests/host/win32/user32/user32_test.c) now takes its state root from
+`CIUKI_USER32_STATE_ROOT` when set (`shell_clients()` accepts an absolute
+directory), and `test_fullscreen_startup` gives each run a private root under
+its own output folder and removes only that. No other host test removes
+directories it did not create there.
+
+Two tests of the same sweep mutated a shared tool cache on purpose:
+`win32.installers.test_amendment6` corrupted, deleted and replaced files of
+build/tools/nsis (and rewrote its build.json) to prove that `build_nsis.build()`
+repairs the cache, while about eight modules call the NSIS build directly and
+others reach it through `builtins.build()`; the sweep saw a half-repaired NSISDIR (an
+empty file in the data manifest). `test_nsis3_cache` did the same to
+build/tools/nsis3. Both now copy `makensis` and build.json into a private
+folder under build/host/win32/installers, let the first `build(out)` give the
+copy its own NSISDIR, and mutate only the copy. `win32.ddraw.test_ddraw`
+read `rect_calls` after a frame whose probe thread waits in Flip: once that
+frame returned, the probe's Flip could present first under load (13 instead of
+12); the probed frame now records the count itself.
+
+The review of those fixes (2026-12-24) found three more fixed folders shared
+by units that were not chained:
+- `KernelLoaderTests.setUpClass` rebuilds build/host/win32/kernel-loader (its
+  images, objects and binary). `test_fullscreen_startup` and the
+  `win32.dialogs.test_dialogs` groups call it besides the kernel-loader
+  groups. These units now form the `win32-kernel-loader` chain.
+- build/host/win32/installers has two shared subfolders. fixtures/ is
+  written by `test_quake3`, `test_shellreboot`, `test_titles` and
+  `wine.test_filedlg`, as by `test_flow_fixtures`. services/ is relinked in
+  place by `host_services.build_bridge()`, also for `test_host_services`.
+  These units, with `test_installers`, are now in the `installers-root`
+  chain.
+- `test_flow_fixtures.h1_program()` built the H1 installer adapter in the
+  fixed h1/ subfolder, whatever fixtures folder it was given. It has about
+  twenty callers in several chains or none: the census groups, msi, the
+  title drivers, `test_is5boot`, `test_stockapps` and others. Each process
+  now builds it in its own `h1-<pid>-*` folder, which is removed when the
+  process exits. The adapter reads its ntdll from that folder at run time.
+  The build was already done once per process, so this costs no extra time.
+- `test_is5boot.cd_services()` rebuilt the installer fixture, the services
+  library and the helper PE in the fixed build/host/win32/is5boot for every
+  caller (`test_is5boot`, msi, dlgthread, xf5hive, xprocwin, demoshield,
+  halflife, starcraft, worms, installer media), in several chains or none.
+  It now builds them in a `cd-<pid>-*` folder per process and per `OUT`
+  (census and ikernel give their own `OUT`). Both folders come from
+  `test_flow_fixtures.private_folder()`, which first removes the folders of
+  processes that no longer run: the sweep kills a unit at its time limit
+  with SIGKILL, and the exit cleanup does not run.
+- `icon_assets._fresh()` wrote its refreshed file through the fixed name
+  `<file>.tmp`. It now uses a unique temporary name (`tempfile.mkstemp`).
+- `build_nsis.build()` and `build_nsis3.build()` (scripts/) now hold an
+  exclusive `flock` on `<out>/.build.lock`. Before, several units could
+  rebuild a cold or invalid build/tools/nsis or nsis3 at once and delete each
+  other's data/. The lock changes the recipe hash both caches record. The lead
+  therefore builds both tools once in the integration tree before the sweep, so
+  that no unit's 900 s bound includes the rebuild.
+
+Five units of the same sweep finished between 823 and 890 s, against the
+900 s bound. Their tests were timed alone on 2026-12-24
+(`python3 -m unittest --durations 0`) and each was fixed where its time goes:
+- `win32.wine.test_wine_upper` took 848 s. Of the 44 Wine conformance units
+  that `test_h1_upstream_conformance_units` runs, each in its own process
+  with a 120 s limit, 7 are recorded as `timeout`. Those 7 alone take 840 s
+  in series. The units now run up to eight at a time: 127 s, with the same
+  44 outcomes as the record.
+- `l10n.test_fit` took 618 s in series. Its four lanes run the same modules
+  that the sweep already runs as parallel units, each in its own temporary
+  folder, so they now run at the same time: 374 s under load.
+- `security.test_control_panel_accounts` spent about 600 s in its class
+  setup, 490 s of it in Python. `icons.defines()`
+  (tests/host/desktop/icon_assets.py) was called for each of about 150
+  Control Panel sources, and every call rebuilt the startup icon atlas
+  (3.75 s). `defines()` now computes its flags once per process. That helps
+  every harness that calls it per translation unit. The module now takes
+  100 s.
+- `win32.dialogs.test_dialogs` (670 s alone; 479 s of it in
+  `test_hlmenu6_harness_paths`) and `win32.d3d9.test_provider` (385 s
+  alone, 823 s in the sweep) now run as two groups each:
+  `dialogs-hlmenu6-paths` 563 s and `dialogs-rest` 184 s,
+  `provider-a` 176 s and `provider-b` 211 s, measured under load.
+
+`scripts/test/host_kernel_tests.sh --without-suite-groups` was run alone on the
+merged tree (2026-12-24, 3,449 s up to its stop). It found two host models
+that were older than kernel changes:
+- Group `dosvm-default`. tests/host/dosvm_paging_model.inc predated the
+  fx-hlperf4 round-2 pager contract (3821c7870). `retire_extent` no longer
+  frees the extent frame; the pager keeps up to `PAGER_GROW_MAX_EXTENTS`
+  spare MM_PAGER frames; `ledger_commit` admits commits up to RAM + swap +
+  `pager_growable_pages()` without growing the pagefile.
+  - The model's detach now frees the retired extent frames and the spares, so
+    the fake allocator ends at its baseline: it had leaked 8 pages, 1 extent
+    and 7 spares.
+  - Its ledger and storage now follow core/ledger.c, with a two-extent file
+    whose free space shrinks as it grows.
+  - `test_pool_commitment` expects the Windows 98 admission: a VM fits in the
+    growable pagefile without growing it at creation, and a request beyond
+    RAM + swap + growable pages is refused with -ENOMEM and no growth.
+- `signal_test` did not link. fx-tdfxfin part 12 (5729c45dc) made
+  proc/signal.c call `user_trap_step_hide`/`user_trap_step_show` from
+  vm/user_trap.c. That file is not part of the signal slice, so
+  tests/host/proc/signal_test.c now defines both as stubs. The stubs are never
+  reached, because no trap-step window is armed there. Under `set -e` this
+  link failure had stopped the script, so every step after it had not run.
+  The other units that include proc/signal.c
+  (`control_display_wait_test.c`, `channel_donation_test.c`) link with
+  `--gc-sections` and passed.
 
 fx-hostred2 (2026-12-23) added `tests.host.win32.test_kernel_loader` (25 tests):
 measured in two batches at idle priority it took 1031 s, over the bound, because
@@ -1074,15 +1210,21 @@ the signal handler only raises (the stop runs afterwards, and a second signal
 during it is ignored).
 
 `tests/host/host_sweep.json` `bounds` gives `script:host_kernel_tests.sh` its
-own bound, 14,400 s. **This bound is provisional, not a measurement of the
-current script:** it is about twice 7,043 s, the last complete run of the whole
-script alone that can be cited (`docs/validation/fx-oplpoll.md`, 2026-11-02,
-`nice -n 19`). The margin covers the script's growth since then and the load of
-the other units beside it; the deduplicated script no longer runs the sweep
-units' duplicates and should be shorter. The 2026-12-23 run below stopped the
-script at line 386 of 1,875 (`set -e`), so it gives no figure for the whole
-script. The lead measures the deduplicated script in the final integrated sweep
-and sets the bound from that measurement.
+own bound, 21,600 s, set from a measurement on 2026-12-24. The script ran alone
+on the merged tree with `--without-suite-groups`, in four runs, because `set -e`
+stopped it at two test-model findings that were then fixed:
+
+- lines 1–1090: 3,449 s, stopped at the dosvm default group;
+- lines 1560–1780: 3,522 s;
+- lines 1781–1859: 835 s;
+- line 1860 to the end: 3,912 s.
+
+The `dosvm_test.c` groups and the remaining lines up to 1560 were rerun
+separately. In all the script takes about 12,500 s alone. Under the sweep it
+shares the CPUs with eleven other workers for the first two to three hours, so
+the bound is about 1.7 times the alone figure. The script is now the sweep's
+longest unit and sets its length. `measured_seconds` holds 12,500, so the
+sweep starts it first.
 
 The environment passes through unchanged except `TMPDIR`: every unit gets
 `TMPDIR=build/host/sweep/t`, emptied and created by the sweep at the start and

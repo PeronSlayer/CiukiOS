@@ -9689,7 +9689,13 @@ static void run(void) {
   ui_kernel_init();
   puts("STEP server");
   struct wr_io io;
-  char dir[] = "build/host/win32/user32/state-XXXXXX";
+  /* Server state directory. CIUKI_USER32_STATE_ROOT gives one invocation a private root, so that a caller
+     cleaning up after it cannot remove the live state of another USER fixture running beside it in the
+     parallel host sweep (test_fullscreen_startup removed test_hlmenu6_r12's state, 2026-12-24). */
+  char dir[200];
+  const char *state_root = getenv("CIUKI_USER32_STATE_ROOT");
+  CHECK(snprintf(dir, sizeof dir, "%s/state-XXXXXX",
+                 state_root && *state_root ? state_root : "build/host/win32/user32") < (int)sizeof dir);
   CHECK(mkdtemp(dir));
   wr_posix_io(&io, dir);
   CHECK(wr_init(&server, &io, 0));
