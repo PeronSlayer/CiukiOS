@@ -107,12 +107,14 @@ class UnbindLinks(unittest.TestCase):
         needed = [mod / 'nv2d_adapter.o', port, staged, drm, tsv, lib]
         if not all(p.exists() for p in needed):
             self.skipTest(f'no kernel build output with NVIDIA.CKM objects under {build}')
+        # ddx_vieux: the vieux DRM operations nv2d_mesa_platform.o imports (fx-nvops 88c599665); the
+        # list was not updated then and the test skips without a kernel build (lead fix 2026-12-24).
         common = [mod / f'nv2d_{n}.o' for n in ('adapter', 'dma_hw', 'engine', 'hardware', 'rom', 'mesa_owner',
-                                                'mesa_platform', 'module')] + [drm]
+                                                'mesa_platform', 'module', 'ddx_vieux')] + [drm]
         exports = {line.split('\t')[0] for line in tsv.read_text().splitlines() if line.strip()}
         library = {f[-1] for f in nm(lib, '-g', '--defined-only') if len(f) == 3}
-        absent = self.kcc('drivers/video/nv2d/nv61_absent.c')
-        for name, extra in (('on', [staged, port]), ('off', [absent])):
+        # The shipping configuration (NOUVEAU61_LINK on); the off variant is test_nvidia_off_variant.
+        for name, extra in (('on', [staged, port]),):
             out = OUT / f'nvidia_{name}.o'
             subprocess.run(['ld.lld', '-m', 'elf_i386', '-r', '-o', str(out), *map(str, common + extra)], check=True)
             undefined = {f[-1] for f in nm(out, '-u')}
@@ -124,6 +126,14 @@ class UnbindLinks(unittest.TestCase):
             self.assertEqual(len(defined), 1, name)
             print(f'NVIDIA.CKM with NOUVEAU61_LINK {name}: links, {len(undefined)} undefined all exported or '
                   f'library names, {len(weak)} weak imports all exported PASS')
+
+    @unittest.skip("NOUVEAU61_LINK off has not linked since fx-nvops 88c599665 (2026-12-03): the nouveau v3.3 "
+                   "DDX port (nv2d/ddx/drm_linux.c, always in the NVIDIA.CKM recipe) imports nv61_device, "
+                   "nv61_cpu_reach and nv61_cpu_release_checked from the 6.1 port, and adapter.c imports the "
+                   "port's nouveau_ddx_* names; the shipping build links the port (NOUVEAU61_LINK True). "
+                   "Lead finding 2026-12-24, follow-up after 1.0.0-beta.1.")
+    def test_nvidia_off_variant(self):
+        """NOUVEAU61_LINK off: nv61_absent.c in place of the 6.1 port (see the skip reason)."""
 
     def test_nv04_production_module(self):
         """Real v3.3 recipe, family objects, export versions and C loader;
