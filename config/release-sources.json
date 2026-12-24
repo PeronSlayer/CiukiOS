@@ -238,6 +238,7 @@
     "expat": {"external": ["expat-2.9.0"]},
     "f7-sources": {"shipped": "reference", "reason": "upstream driver sources fetched to verify the vendored F7 subsets in third_party/"},
     "fluid-soundfont_3.1.orig.tar.gz": {"shipped": "data", "sha256": "2621acaa1c78e4abdb24bdd163230cc577e61276936d6aa6e3180582142f0343", "reason": "FluidR3_GM SoundFont (MIT); pinned offline SF3 conversion in assets/audio/soundfonts/prepare.py; optional /system/SoundFonts/FluidR3_GM.sf3 and required reduced FluidR3_Ciuki.sf2"},
+    "fonttools-4.68.0-py3-none-any.whl": {"shipped": "no", "sha256": "d76f8fdcb6936f5e1045a0c9dd721a4bf11112e60d1e243bfa1d39f06a8b3104", "reason": "FontTools 4.68.0 pure-Python wheel (MIT), pinned in assets/fonts/fallback/UPSTREAM.json (config/toolchain-prerequisites.json host_tests): host tool of the symbol-source audit (tests/host/font/test_symbol_sources.py) and of the offline font recipes assets/fonts/fallback/build_wingdings.py and build_webdings.py, whose fonts are tracked in assets/fonts/fallback with their notices; nothing from the wheel ships"},
     "freedos-1.3": {"shipped": "reference", "reason": "FreeDOS 1.3 distribution packages; the shipped packages are the pinned copies in third_party/freedos/1.3 (FDKERNEL.ZIP, FDCOM.ZIP, FDSHARE.ZIP)"},
     "freetype": {"external": ["freetype-2.13.3"]},
     "hackneyed": {"shipped": "reference", "reason": "cursor theme source; converted cursors are tracked in assets/cursors"},
