@@ -40,6 +40,17 @@
 #define VMWARE_PORT_MIN_ATTACH_WIDTH 800u
 #define VMWARE_PORT_MIN_ATTACH_HEIGHT 600u
 
+/* The drain of the last vmware_port_fifo_release (PATCHES.md item 12): how
+ * many legacy syncs (vmwareWaitForFB) it took for SVGA_FIFO_NEXT_CMD to equal
+ * SVGA_FIFO_STOP, and the FIFO registers after its last sync. */
+struct vmware_drain {
+    uint32_t syncs;             /* 1: the first sync emptied the FIFO; 0: none ran */
+    uint32_t elapsed_us;
+    uint32_t min, max, next_cmd, stop; /* SVGA_FIFO_MIN/MAX/NEXT_CMD/STOP after the last sync */
+    uint32_t pending_word;      /* the word at STOP while NEXT_CMD != STOP: the first command not consumed */
+    int result;                 /* 0, -EIO (not drained, not mapped), -ETIMEDOUT (BUSY never 0) */
+};
+
 struct vmware_info {
     enum xddx_state state;
     uint16_t chipset;               /* PCI device id */
@@ -62,6 +73,9 @@ struct vmware_info {
     bool saved_enable, saved_fifo;  /* SavedReg: SVGA_REG_ENABLE, SVGA_REG_CONFIG_DONE before the driver */
     unsigned engine_timeouts, messages, extensions;
     uint64_t fifo_releases, fifo_reclaims;
+    struct vmware_drain drain;      /* the last release's drain */
+    uint64_t drains_resynced;       /* releases whose FIFO the first sync left not empty */
+    uint64_t resyncs;               /* the further syncs those releases ran */
 };
 /* PciProbe(PROBE_DETECT) on the upstream VMwareDeviceMatch table
  * (15ad:0405, 15ad:0710). -ENODEV when the PCI id is not in it. */
@@ -137,13 +151,18 @@ int vmware_port_palette(struct xddx *, unsigned first, unsigned count, const uin
  * another FIFO client. release: VMWARERestore's FIFO steps, vmwareWaitForFB
  * and then, only with the drain proved (SVGA_REG_BUSY 0 within the budget and
  * SVGA_FIFO_NEXT_CMD == SVGA_FIFO_STOP), VMWAREStopFIFO (SVGA_REG_CONFIG_DONE
- * 0, the FIFO unmapped). The mode registers, SVGA_REG_ENABLE and the cursor
+ * 0, the FIFO unmapped). A BUSY 0 with the FIFO not yet empty runs the legacy
+ * sync again until it is, within the xddx engine budget (at most about 2x
+ * XDDX_ENGINE_BUDGET_US: the budget is checked after each sync; PATCHES.md item 12;
+ * struct vmware_drain records it). The mode registers, SVGA_REG_ENABLE and the cursor
  * registers are left as they are: the next user saves and restores
  * SVGA_REG_ENABLE/CONFIG_DONE/TRACES itself. reclaim: VMWAREEnterVT's FIFO
  * step, VMWAREInitFIFO (map, sync, MIN/MAX/NEXT_CMD/STOP, CONFIG_DONE 1); the
  * caller then redefines its cursor and sends a full update. Both are no-ops
- * in the state they establish. -ETIMEDOUT: the FIFO did not drain (fault
- * latched, nothing stopped); -EIO: not drained or not mappable. */
+ * in the state they establish. -ETIMEDOUT: SVGA_REG_BUSY never read 0 (fault
+ * "engine_timeout" latched, nothing stopped); -EIO: not mappable, or the FIFO
+ * still not empty when the budget ran out (fault "fifo_not_drained" latched,
+ * nothing stopped). */
 int vmware_port_fifo_release(struct xddx *);
 int vmware_port_fifo_reclaim(struct xddx *);
 #endif

@@ -38,13 +38,20 @@ static uint32_t exchange(const void *in,uint32_t bytes,void *reply,uint32_t cap,
     else { assert(a->op==W32R_PROFILE_RELEASE && lease);lease=0; }
     return 0;
 }
+/* fx-isofollow (418b7d720, docs/validation/fx-isofollow.md): a copy counts its sources
+ * before it takes the Undo lock; the count pass holds no lock, the next step takes it. */
+static void count_pass(struct fm_job *j)
+{
+    for (unsigned i=0;j->state==FM_RUNNING && j->counting;i++) { assert(i<30000 && !j->undo_locked);fm_job_step(j); }
+    assert(j->state==FM_RUNNING && !j->counting && !j->undo_locked && fake_lookup(FM_UNDO_LOCK_FILE)<0);
+}
 static void native_undo_owner(void)
 {
     fake_reset();fake_image_tree();fake_create("/work",FM_DIR);fake_create("/dest",FM_DIR);fake_file("/work/a",100,1);
     fm_registry_exchange=exchange;
     struct fm_job *j=calloc(1,sizeof(*j)),*inverse=calloc(1,sizeof(*inverse));assert(j && inverse);
     char *paths[]={"/work/a"};
-    assert(!fm_job_start(j,&fake_vfs,FM_COPY,paths,1,"/dest"));j->record_undo=1;fm_job_step(j);
+    assert(!fm_job_start(j,&fake_vfs,FM_COPY,paths,1,"/dest"));j->record_undo=1;count_pass(j);fm_job_step(j);
     assert(j->undo_locked && !lease);
     int lock=fake_lookup(FM_UNDO_LOCK_FILE);assert(lock>=0);
     assert(desk_link_get32(fake_nodes[lock].data+8)==(uint32_t)getpid());
@@ -61,7 +68,7 @@ static void native_undo_owner(void)
     j->undo_locked=0;fm_job_destroy(j);process_start++;
     assert(!fm_undo_session_start(&fake_vfs) && fake_lookup(FM_UNDO_LOCK_FILE)<0);
     assert(fm_undo_start(inverse,&fake_vfs)==-ENOENT && fake_lookup(FM_UNDO_LOCK_FILE)<0);
-    assert(!fm_job_start(j,&fake_vfs,FM_COPY,paths,1,"/dest"));j->record_undo=1;fm_job_step(j);
+    assert(!fm_job_start(j,&fake_vfs,FM_COPY,paths,1,"/dest"));j->record_undo=1;count_pass(j);fm_job_step(j);
     assert(j->undo_locked);j->undo_locked=0;fm_job_destroy(j);
     process_state=CIUKI_PROC_ZOMBIE;
     assert(!fm_undo_session_start(&fake_vfs) && fake_lookup(FM_UNDO_LOCK_FILE)<0);

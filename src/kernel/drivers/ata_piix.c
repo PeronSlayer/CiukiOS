@@ -66,7 +66,8 @@
  *	ICH3	errata #18	- Don't use native mode
  */
 /* Ciuki adaptation of Linux v6.12 drivers/ata/ata_piix.c:
- * piix_set_timings/piix_set_piomode and do_pata_set_dmamode.
+ * piix_set_timings/piix_set_piomode and do_pata_set_dmamode (UDMA and,
+ * since fx-piixmwdma, MWDMA), piix_port_info[] masks, piix_check_450nx_errata.
  * Original notice in docs/licenses/ata-chipset-NOTICES.txt.
  */
 #include <ciuki/ata_chipset.h>
@@ -74,17 +75,25 @@ void ata_piix_detect(struct ata_chipset *s)
 {
     s->family = ATA_CHIP_PIIX;
     unsigned id = s->pci->device;
+    /* piix_pci_tbl/piix_port_info: every PATA entry has an MWDMA mask,
+     * ATA_MWDMA12_ONLY (ICH2 erratum 21, ICH0/1 erratum 55: MWDMA0), or
+     * ATA_MWDMA2_ONLY for ich_pata_100_nomwdma1 (ICH7 erratum 16: MWDMA1).
+     * piix_pata_mwdma (PIIX3) has no udma_mask: maximum stays -1. */
+    uint8_t mwdma = 0x06;
     switch (id) {
-    case 0x7010: s->reason = "piix3_no_udma"; return;
+    case 0x7010: break;
     case 0x7111: case 0x7199: case 0x7601: case 0x84ca: s->maximum = 2; break;
     case 0x2421: s->maximum = 2; s->layout = 1; break;
     case 0x2411: s->maximum = 4; s->layout = 1; break;
+    case 0x27df: case 0x269e: s->maximum = 5; s->layout = 1; mwdma = 0x04; break;
     case 0x244a: case 0x244b: case 0x248a: case 0x248b: case 0x24c1:
     case 0x24ca: case 0x24cb: case 0x24db: case 0x245b: case 0x25a2:
-    case 0x266f: case 0x27df: case 0x269e: case 0x2850:
+    case 0x266f: case 0x2850:
         s->maximum = 5; s->layout = 1; break;
     default: return;
     }
+    /* piix_init_one: the 450NX errata clear mwdma_mask and udma_mask of
+     * both ports, PIIX3 included. */
     for (unsigned i = 0; i < pci_count(); i++) {
         const struct pci_func *p = pci_get(i);
         if (p->vendor != 0x8086 || p->device != 0x84cb) continue;
@@ -97,38 +106,99 @@ void ata_piix_detect(struct ata_chipset *s)
         s->maximum = -1; s->reason = "channel_disabled"; return;
     }
     s->cable80 = s->layout && (ata_chip_read(s, 0x54, 1) & (0x30u << (2 * s->channel)));
+    s->mwdma_mask = mwdma;
     s->reason = "ready";
+}
+/* IDENTIFY cycle times (ns), libata-pata-timings.c ata_timing[] for PIO0-4.
+ * PIIX's ISP/RTC pairs give exactly the PIO2-4 cycles at the 33 MHz PCI
+ * clock (Intel 290550-001 2.3.10 IDETIM: ISP 5/4/3/2, RTC 4/3/2/1 clocks:
+ * 8, 6 and 4 clocks); PIO0/1 run on the compatible timing (TIME clear). */
+static const unsigned piix_pio_cycle[] = {600, 383, 240, 180, 120};
+/* ata_id_xfermask's PIO mode and ata_timing_compute's cycle (word 67 up to
+ * PIO2, word 68 above). Unlike its computed timings PIIX has discrete
+ * ISP/RTC encodings, so lower the mode until its cycle is at least the
+ * reported minimum. */
+static unsigned piix_pio_mode(const uint8_t id[512])
+{
+    unsigned valid = id[106] | (unsigned)id[107] << 8;
+    unsigned mode = valid & 2 ? (id[128] & 2 ? 4 : id[128] & 1 ? 3 : 2) : id[103];
+    if (mode > 4) mode = 0;
+    if (valid & 2) while (mode) {
+        unsigned word = mode > 2 ? 68 : 67;
+        unsigned ns = id[word * 2] | (unsigned)id[word * 2 + 1] << 8;
+        if (!ns || ns == 0xffff || ns <= piix_pio_cycle[mode]) break;
+        mode--;
+    }
+    return mode;
+}
+/* Linux v6.12 piix_set_timings(ap, adev, pio): pio selects the ISP/RTC
+ * pair, device_pio is adev->pio_mode. TIME when pio >= 2; IE when
+ * ata_pio_need_iordy (PIO3 and up, or IDENTIFY word 49 bit 11); PPE for
+ * ATA disks only; DTE when "the drive MWDMA is faster than it can do PIO"
+ * (adev->pio_mode < pio: IDETIM DTE, the fast bank for DMA only, PIO in
+ * compatible timing). SITRE always; UDMACTL cleared when the port has UDMA
+ * (ap->udma_mask), "it will be turned back on if UDMA is selected". */
+static bool piix_set_timings(struct ata_chipset *s, unsigned u, unsigned pio, unsigned device_pio,
+                             const uint8_t id[512], struct ata_timing_plan *p)
+{
+    static const uint8_t timing[][2] = {{0,0},{0,0},{1,0},{2,1},{2,3}};
+    unsigned cap = id[98] | (unsigned)id[99] << 8;
+    unsigned control = (pio >= 2 ? 1u : 0) | (device_pio > 2 || (cap & 0x800) ? 2u : 0) |
+                       (!(id[1] & 0x80) ? 4u : 0) | (device_pio < pio ? 8u : 0);
+    unsigned port = 0x40 + 2 * s->channel;
+    if (!ata_plan_add(p, port, u ? 0xf0 : 0x0f, control << (4 * u)) ||
+        !ata_plan_add(p, port + 1, u ? 0x40 : 0x73,
+                      0x40 | (u ? 0 : (timing[pio][0] << 4) | timing[pio][1]))) return false;
+    if (u && !ata_plan_add(p, 0x44, 0x0fu << (4 * s->channel),
+                           ((timing[pio][0] << 2) | timing[pio][1]) << (4 * s->channel))) return false;
+    return s->maximum < 0 || ata_plan_add(p, 0x48, 1u << (2 * s->channel + u), 0);
 }
 int ata_piix_pio_plan(struct ata_chipset *s, unsigned u, const uint8_t id[512], struct ata_timing_plan *p)
 {
     if (!s || !s->pci || s->family != ATA_CHIP_PIIX || u > 1 || !id || !p ||
         (s->maximum < 0 && (s->pci->device != 0x7010 ||
          !(ata_chip_read(s, 0x41 + 2 * s->channel, 1) & 0x80)))) return -1;
+    unsigned mode = piix_pio_mode(id);
+    return piix_set_timings(s, u, mode, mode, id, p) ? (int)mode : -1;
+}
+/* do_pata_set_dmamode, MWDMA branch: "MWDMA is driven by the PIO timings",
+ * needed_pio[] = { XFER_PIO_0, XFER_PIO_3, XFER_PIO_4 }. */
+static const uint8_t piix_mwdma_pio[3] = {0, 3, 4};
+/* libata ata_dev_xfermask: the port's mwdma_mask and the drive's
+ * (ata_id_xfermask: IDENTIFY word 63 bits 2:0); ata_xfer_mask2mode takes
+ * the highest. ata_timing_compute (Linux v6.12 libata-pata-timings.c)
+ * lengthens an MWDMA0-2 cycle to word 65, the drive's minimum, when word 53
+ * bit 1 validates words 64-70; it does not read word 66 (the recommended
+ * cycle). Linux's ata_piix does not call it: it programs needed_pio[] for
+ * the highest mode whatever word 65 says. PIIX cannot lengthen a cycle, so
+ * CiukiOS keeps the rule piix_pio_mode applies to words 67/68: a mode is
+ * lowered, within the allowed modes, while the cycle of the PIO timing
+ * programmed for it (needed_pio: 600/180/120 ns) is shorter than word 65. */
+int ata_piix_mwdma_mode(const struct ata_chipset *s, const uint8_t id[512])
+{
+    if (!s || s->family != ATA_CHIP_PIIX || !id) return -1;
+    unsigned mask = id[126] & 7u & s->mwdma_mask;
     unsigned valid = id[106] | (unsigned)id[107] << 8;
-    unsigned cap = id[98] | (unsigned)id[99] << 8;
-    unsigned mode = valid & 2 ? (id[128] & 2 ? 4 : id[128] & 1 ? 3 : 2) : id[103];
-    if (mode > 4) mode = 0;
-    /* IDENTIFY cycle times (ns), libata-pata-timings.c ata_timing_compute.
-     * Unlike its computed timings PIIX has discrete ISP/RTC encodings, so
-     * lower the mode until its cycle is at least the reported minimum. */
-    static const unsigned cycle[] = {600, 383, 240, 180, 120};
-    if (valid & 2) while (mode) {
-        unsigned word = mode > 2 ? 68 : 67;
-        unsigned ns = id[word * 2] | (unsigned)id[word * 2 + 1] << 8;
-        if (!ns || ns == 0xffff || ns <= cycle[mode]) break;
-        mode--;
+    unsigned ns = id[130] | (unsigned)id[131] << 8;
+    for (int mode = 2; mode >= 0; mode--) {
+        if (!(mask & (1u << mode))) continue;
+        if ((valid & 2) && ns && ns != 0xffff && ns > piix_pio_cycle[piix_mwdma_pio[mode]]) continue;
+        return mode;
     }
-    static const uint8_t timing[][2] = {{0,0},{0,0},{1,0},{2,1},{2,3}};
-    unsigned control = (mode >= 2 ? 1u : 0) | (mode > 2 || (cap & 0x800) ? 2u : 0) |
-                       (!(id[1] & 0x80) ? 4u : 0);
-    unsigned port = 0x40 + 2 * s->channel;
-    if (!ata_plan_add(p, port, u ? 0xf0 : 0x0f, control << (4 * u)) ||
-        !ata_plan_add(p, port + 1, u ? 0x40 : 0x73,
-                      0x40 | (u ? 0 : (timing[mode][0] << 4) | timing[mode][1]))) return -1;
-    if (u && !ata_plan_add(p, 0x44, 0x0fu << (4 * s->channel),
-                           ((timing[mode][0] << 2) | timing[mode][1]) << (4 * s->channel))) return -1;
-    if (s->maximum >= 0 && !ata_plan_add(p, 0x48, 1u << (2 * s->channel + u), 0)) return -1;
-    return (int)mode;
+    return -1;
+}
+/* libata-core.c ata_do_set_mode: step 2 ->set_piomode (piix_set_piomode),
+ * step 3 ->set_dmamode (do_pata_set_dmamode: piix_set_timings with
+ * needed_pio[mwdma] and adev->pio_mode). The same PIIX/ICH bus master
+ * then moves the data (SFF-8038i, as for UDMA). */
+int ata_piix_mwdma_plan(struct ata_chipset *s, unsigned u, const uint8_t id[512], struct ata_timing_plan *p)
+{
+    int mode = ata_piix_mwdma_mode(s, id);
+    if (mode < 0 || !p) return -1;
+    int pio = ata_piix_pio_plan(s, u, id, p);
+    if (pio < 0 || !piix_set_timings(s, u, piix_mwdma_pio[mode], (unsigned)pio, id, p)) return -1;
+    p->mwdma = true;
+    return mode;
 }
 bool ata_piix_plan(struct ata_chipset *s, unsigned u, unsigned m, struct ata_timing_plan *p)
 {

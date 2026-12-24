@@ -253,6 +253,8 @@ static void pdma_identity(struct packet_fake *f, uint16_t udma, uint16_t cable)
     f->packet_id[63]=0x0007; f->packet_id[88]=udma; f->packet_id[93]=cable; f->packet_id[80]=0x00f0;
     for (unsigned i=27;i<47;i++) f->packet_id[i]=0x4344;
 }
+/* fx-piixmwdma: the Intel function pdma_identify models (ICH2-M by default). */
+static uint16_t pdma_device = 0x244a;
 static int pdma_identify(struct packet_fake *f, enum ata_family family, bool attach)
 {
     struct ata_channel *c=&f->disk.channel; struct ata_device *d=&c->devices[1];
@@ -261,7 +263,7 @@ static int pdma_identify(struct packet_fake *f, enum ata_family family, bool att
         .bar={0,0,0,0,0xc001}};
     pci[1]=(struct pci_func){.class_code=6,.subclass=1,.dev=7};
     uint8_t *r=chip_model.regs[0];
-    if (family==ATA_CHIP_PIIX) { pci[0].vendor=0x8086; pci[0].device=0x244a; r[0x41]=r[0x43]=0x80; }
+    if (family==ATA_CHIP_PIIX) { pci[0].vendor=0x8086; pci[0].device=pdma_device; r[0x41]=r[0x43]=0x80; }
     else { pci[0].vendor=pci[1].vendor=0x1106; pci[0].device=0x0571; pci[1].device=0x0686; pci[1].revision=0x40; r[0x40]=3; }
     ata_chipset_init(&c->chipset,&pci[0],0,&chip_ops,0); c->pci=&pci[0];
     if (!attach) c->dma.ops=0;

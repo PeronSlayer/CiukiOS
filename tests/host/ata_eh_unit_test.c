@@ -164,6 +164,46 @@ static void test_masks_tries_timeouts(void)
     ata_eh_mode_changing(&d); CHECK(!(ata_ering_top(&d.ering)->eflags & ATA_EFLAG_DUBIOUS_XFER));
     ata_eh_mode_changed(&d, true); CHECK(d.dubious_xfer);
 }
+/* fx-piixmwdma: the MWDMA half of libata-core.c ata_down_xfermask_limit and
+ * ata_verify_xfer (Linux v6.12). ATA_DNXFER_DMA lowers UDMA while any is
+ * left and refuses to empty it; MWDMA is lowered only when the unit has no
+ * UDMA at all, so a UDMA unit never steps down to MWDMA. */
+static void test_mwdma_masks(void)
+{
+    struct ata_eh_xfer x = { .pio_mask = 0x1f, .mwdma_mask = 0x06, .dma = true };
+    CHECK(!ata_eh_down_xfermask_limit(&x, ATA_DNXFER_DMA) && x.mwdma_mask == 0x02 && x.pio_mask == 0x1f);
+    CHECK(ata_eh_down_xfermask_limit(&x, ATA_DNXFER_DMA) == -1 && x.mwdma_mask == 0x02); /* would empty it */
+    CHECK(ata_eh_down_xfermask_limit(&x, ATA_DNXFER_40C) == -1 && x.mwdma_mask == 0x02); /* UDMA only */
+    CHECK(!ata_eh_down_xfermask_limit(&x, ATA_DNXFER_FORCE_PIO) && !x.mwdma_mask && x.pio_mask == 0x1f);
+    x = (struct ata_eh_xfer){ .pio_mask = 0x1f, .mwdma_mask = 0x06, .dma = true };
+    CHECK(!ata_eh_down_xfermask_limit(&x, ATA_DNXFER_FORCE_PIO0) && !x.mwdma_mask && x.pio_mask == 0x01);
+    x = (struct ata_eh_xfer){ .pio_mask = 0x1f, .mwdma_mask = 0x06, .udma_mask = 0x07, .dma = true };
+    CHECK(!ata_eh_down_xfermask_limit(&x, ATA_DNXFER_DMA) && x.udma_mask == 0x03 && x.mwdma_mask == 0x06);
+    CHECK(!ata_eh_down_xfermask_limit(&x, ATA_DNXFER_DMA) && x.udma_mask == 0x01 && x.mwdma_mask == 0x06);
+    CHECK(ata_eh_down_xfermask_limit(&x, ATA_DNXFER_DMA) == -1 && x.udma_mask == 0x01 && x.mwdma_mask == 0x06);
+    CHECK(!ata_eh_down_xfermask_limit(&x, ATA_DNXFER_FORCE_PIO) && !x.udma_mask && !x.mwdma_mask);
+    /* The PATA chain on an MWDMA2 unit: DMA (MWDMA1), 40C (unchanged, so the
+     * counter moves without an action), then FORCE_PIO by verdict rule 3. */
+    struct ata_eh_device d;
+    memset(&d, 0, sizeof(d));
+    d.xfer.pio_mask = 0x1f; d.xfer.mwdma_mask = 0x06; d.xfer.dma = true; d.xfer.pio_fixed = true;
+    uint64_t t = 5000;
+    uint32_t act = 0;
+    for (unsigned i = 0; i < 4; i++) act = ata_eh_speed_down(&d, ATA_EFLAG_IS_IO, ATA_AC_ATA_BUS, t++, 0, 0);
+    CHECK(act == ATA_EH_ACT_RESET && d.xfer.mwdma_mask == 0x02 && d.xfer.spdn_cnt == 1 && d.speed_downs == 1);
+    for (unsigned i = 0; i < 4; i++) act = ata_eh_speed_down(&d, ATA_EFLAG_IS_IO, ATA_AC_ATA_BUS, t++, 0, 0);
+    CHECK(!act && d.xfer.mwdma_mask == 0x02 && d.xfer.spdn_cnt == 2 && d.speed_downs == 1);
+    for (unsigned i = 0; i < 2; i++) CHECK(!ata_eh_speed_down(&d, ATA_EFLAG_IS_IO, ATA_AC_ATA_BUS, t++, 0, 0));
+    act = ata_eh_speed_down(&d, ATA_EFLAG_IS_IO, ATA_AC_ATA_BUS, t++, 0, 0);
+    CHECK(act == ATA_EH_ACT_RESET && !d.xfer.mwdma_mask && !d.xfer.udma_mask && !d.xfer.spdn_cnt && d.speed_downs == 2);
+    /* ata_verify_xfer: a PIO command proves nothing on an MWDMA-only unit. */
+    memset(&d, 0, sizeof(d));
+    d.xfer.pio_mask = 0x1f; d.xfer.mwdma_mask = 0x04; d.xfer.dma = true; d.dubious_xfer = true;
+    ata_eh_verify_xfer(&d, false); CHECK(d.dubious_xfer);
+    ata_eh_verify_xfer(&d, true); CHECK(!d.dubious_xfer);
+    d.xfer.mwdma_mask = 0; d.dubious_xfer = true;
+    ata_eh_verify_xfer(&d, false); CHECK(!d.dubious_xfer);
+}
 static void test_autopsy(void)
 {
     struct ata_eh_device d = fresh_dev(5, false);
@@ -229,7 +269,7 @@ static void test_partial(void)
 int main(void)
 {
     test_analyze_and_retry(); test_sense(); test_verdict_windows(); test_speed_down_sequence();
-    test_masks_tries_timeouts(); test_autopsy(); test_partial();
+    test_masks_tries_timeouts(); test_mwdma_masks(); test_autopsy(); test_partial();
     printf("%s fx-ataerr libata EH policy units: %u checks, %u failures\n", failures ? "FAIL" : "PASS", checks, failures);
     return failures ? 1 : 0;
 }

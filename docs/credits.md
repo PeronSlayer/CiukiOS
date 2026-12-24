@@ -29,6 +29,8 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | Linux pata_ali.c algorithms | v6.12 | GPL (v2 selected) | `docs/licenses/ata-chipset-NOTICES.txt` | image |
 | Linux pata_amd.c algorithms | v6.12 | GPL-2.0-only | `docs/licenses/ata-chipset-NOTICES.txt` | image |
 | Linux libata-pata-timings.c algorithms | v6.12 | GPL-2.0-or-later | `docs/licenses/ata-chipset-NOTICES.txt` | image |
+| Linux libata-core.c device quirks | v6.12 | GPL-2.0-or-later | `docs/licenses/ata-chipset-NOTICES.txt` | image |
+| Linux lib/glob.c glob_match | v6.12 | Dual MIT/GPL | `docs/licenses/ata-chipset-NOTICES.txt` | image |
 | Linux pata_pdc202xx_old.c algorithms | v6.12 | GPL-2.0-only | `docs/licenses/ata-addin-NOTICES.txt` | image |
 | Linux pata_pdc2027x.c algorithms | v6.12 | GPL-2.0-or-later | `docs/licenses/ata-addin-NOTICES.txt` | image |
 | Linux pata_hpt366.c algorithms | v6.12 | GPL-2.0-only | `docs/licenses/ata-addin-NOTICES.txt` | image |

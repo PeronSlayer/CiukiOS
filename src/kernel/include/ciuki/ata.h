@@ -77,6 +77,9 @@ struct ata_device {
     uint8_t standby_count;
     char model[41];                 /* printable, whitespace replaced by '_' */
     char serial[21], firmware[9];   /* f9-02: IDENTIFY words 10-19 and 23-26, trimmed */
+    /* fx-piixmwdma round 2: Linux v6.12 ATA_QUIRK_* bits of the unit's
+     * IDENTIFY (ata_id_quirks: ATA_QUIRK_NODMA, ATA_QUIRK_IVB). */
+    unsigned quirks;
     gen_t generation;              /* last issued command, retained for evidence */
     uint64_t commands, elapsed_ms;
     uint8_t status, error, command;
@@ -86,6 +89,9 @@ struct ata_device {
     bool raid_checked, raid_member;
     const char *raid_reason;
     uint8_t udma_mode;
+    /* fx-piixmwdma: udma_mode holds a multiword DMA mode (PIIX/ICH only),
+     * selected with SET FEATURES 03h 20h|mode instead of 40h|mode. */
+    bool mwdma;
     uint8_t pio_mode;
     bool pio_iordy;
     struct ata_timing_plan pio_timing; /* Prepared independently of UDMA. */
@@ -149,6 +155,12 @@ struct ata_device {
      * published state, as NT CDFS CdVerifyVcb does on every create. */
     volatile bool mcn_off;
 };
+/* fx-piixmwdma: the unit's DMA transfer mode as SET FEATURES 03h sets it
+ * (Linux include/linux/ata.h XFER_MW_DMA_0 = 0x20, XFER_UDMA_0 = 0x40).
+ * The [ata*] records spell the class as the literal ternary
+ * mwdma ? "mwdma" : "udma", which scripts/gen_log_schema.py resolves. */
+static inline uint8_t ata_dma_xfer(const struct ata_device *d)
+{ return (uint8_t)((d->mwdma ? 0x20u : 0x40u) | d->udma_mode); }
 
 /* Pinned until reboot/quiescence; no allocation or work in the IRQ handler.
  * Synthetic channels have native=false: no PIC, registry or physical I/O.

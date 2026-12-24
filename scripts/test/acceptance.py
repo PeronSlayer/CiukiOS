@@ -144,7 +144,12 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+# scripts/ (private_payloads) is appended, as run.py does for release_gates: put first, its
+# l10n.py shadowed the tests/host/l10n package in a process that imports this module (unittest
+# discovery imports it through the first-boot host test). No name in scripts/ is also in
+# scripts/test or the standard library, so the runner resolves every module as before.
+if str(Path(__file__).resolve().parents[1]) not in sys.path:
+    sys.path.append(str(Path(__file__).resolve().parents[1]))
 import resources as res  # noqa: E402
 from evidence import EvidenceError, EvidenceNotRun  # noqa: E402
 from guest_time import GuestTime, GUEST_RATE_MIN, GUEST_RATE_MAX, GUEST_MS  # noqa: E402
