@@ -1261,7 +1261,11 @@ against what it still writes: `host-kernel-script-paths`
 (`test_netlog_recv` builds the script's own `build/host/netlog_test`;
 `win32.test_kernel32` writes `build/host/optical` as `host_ata_build` does;
 `security.test_dos_identity` runs the DOS scripts and VM pool builders of the
-script's dosvm block into `build/host/vm`) and `audio-symbol-scan`
+script's dosvm block into `build/host/vm`; `test_games_disk` runs the real
+DOS image build, which reads `build/unified-dos/fork-qualified.json` and the
+fork builds under `build/host/dos/h57`, both removed by the script's
+`run_unified_file.sh` at its start and written again at its end) and
+`audio-symbol-scan`
 (`test_play_observer`, `security.test_devices` and `test_kernel_boot_statics`
 compile production audio drivers into temporary folders under `build/host`,
 which the audio symbol checks of `tests/host/audio/run.sh` scan for foreign

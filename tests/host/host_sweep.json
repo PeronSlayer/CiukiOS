@@ -14,12 +14,13 @@
   {
    "name": "host-kernel-script-paths",
    "hub": "script:host_kernel_tests.sh",
-   "reason": "fx-hostpar round 2 audit (fixed paths of modules no longer run by the script, against what the script still writes): test_netlog_recv compiles and runs build/host/netlog_test, the binary the script compiles to \"$out/netlog_test\"; win32.test_kernel32 writes build/host/optical (iso_fixtures.py --out build/host/optical), as host_ata_build does; security.test_dos_identity runs tests/host/dos/run_persistent_saves.sh, tests/host/vm/prepare_lifecycle.py and tests/host/vm/pool_build.py into build/host and build/host/vm, which the script's dosvm block and its nested DOS scripts also run and build.",
+   "reason": "fx-hostpar round 2 audit (fixed paths of modules no longer run by the script, against what the script still writes): test_netlog_recv compiles and runs build/host/netlog_test, the binary the script compiles to \"$out/netlog_test\"; win32.test_kernel32 writes build/host/optical (iso_fixtures.py --out build/host/optical), as host_ata_build does; security.test_dos_identity runs tests/host/dos/run_persistent_saves.sh, tests/host/vm/prepare_lifecycle.py and tests/host/vm/pool_build.py into build/host and build/host/vm, which the script's dosvm block and its nested DOS scripts also run and build. test_games_disk (DosImageAssemblyTests, test_games_disk.py:716) runs the real build_dos_image.build(), which reads build/unified-dos/fork-qualified.json and the fork builds under build/host/dos/h57; the script's tests/host/dos/run_unified_file.sh (unified_file.py:629-631) removes both at its start and writes the record again only at its end, so the module fails or skips while the script is in that block (2026-12-24: an interrupted unified_file.py run left the record missing and the canonical build stopped at fork_guest_files).",
    "units": [
     "script:host_kernel_tests.sh",
     "module:test_netlog_recv",
     "module:win32.test_kernel32",
-    "module:security.test_dos_identity"
+    "module:security.test_dos_identity",
+    "module:test_games_disk"
    ]
   },
   {
