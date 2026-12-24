@@ -717,10 +717,12 @@ an exception to an image whose built revision does not contain the row.
 A tar archive's ignored bytes (member data padding, the end blocks and what
 follows them) must be zero. The same allowlist's `tar_member_padding` rows
 (exact keys `archive_sha256`, `repository_path`, `padded_members`,
-`provenance`) excuse nonzero *member data padding* in one tracked upstream
-archive shipped byte for byte: the decoded tar must have that SHA-256, sit at
-that repository path in the nested audit path, and have exactly
-`padded_members` members with nonzero padding. The end blocks and the bytes
+`provenance`) excuse nonzero *member padding* (after a member's data or after
+a PAX/GNU extension header's data) in one tracked upstream archive shipped
+byte for byte: the tracked file (the compressed archive the tar is decoded
+from) must have that SHA-256, one component of the nested audit path must be
+that repository path (or its `ciukios/` source-tree member), and exactly
+`padded_members` members must have nonzero padding. The end blocks and the bytes
 after them keep the zero check, every member is still audited, and hits are
 reported in `public_test_key_hits` with `tar_member_padding: true`. The one row
 (lead decision 2026-12-24, 1.0.0-beta.1 dry run) is

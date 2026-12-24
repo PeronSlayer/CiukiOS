@@ -1754,11 +1754,13 @@ class PayloadAudit:
         metadata, cursor = [], 0
         extensions = (tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK,
                       tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.SOLARIS_XHDTYPE)
-        # A tar member-padding row applies only to this exact archive (its SHA-256, or that of
-        # the compressed file it was decoded from) at its own repository path.
+        # A tar member-padding row applies only to this exact archive (the SHA-256 of the
+        # compressed file it was decoded from, as tracked) at its own repository path: one
+        # component of the audit path is that path, or the source tree's ciukios/ member of
+        # it (review rv-rcfix1 Low 1: not a suffix of another path).
         row = self.tar_member_padding.get(sha)
-        if row is not None and not (where.startswith(row["repository_path"] + ":")
-                                    or "/" + row["repository_path"] + ":" in where):
+        if row is not None and not any(part in (row["repository_path"], "ciukios/" + row["repository_path"])
+                                       for part in where.split(":")):
             row = None
         padded = 0
         with path.open("rb") as source:

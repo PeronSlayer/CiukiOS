@@ -106,6 +106,33 @@ class TarPaddingTests(unittest.TestCase):
             self.auditor([self.row(digest, path="third_party/other/demo-1.0.tar.bz2")]).file(
                 path, NAME, self.scratch, scan=False)
 
+    def source_archive(self, member, data):
+        """sources/ciukios.txz holding the upstream archive as one source member."""
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:xz", format=tarfile.USTAR_FORMAT) as archive:
+            info = tarfile.TarInfo(member)
+            info.mode, info.size, info.mtime = 0o644, len(data), 1255000000
+            archive.addfile(info, io.BytesIO(data))
+        path = self.root / "ciukios.txz"
+        path.write_bytes(buffer.getvalue())
+        return path
+
+    def test_the_nested_source_path_must_be_the_repository_path(self):
+        # Review rv-rcfix1 Low 1/2: the release audit's nested path (an archive member of
+        # sources/ciukios.txz), and longer paths with the same ending, which do not match.
+        path, digest = self.archive(tar_bytes(dirty={"demo-1.0/a.c", "demo-1.0/c.h"}))
+        data = path.read_bytes()
+        outer = self.source_archive("ciukios/" + NAME, data)
+        audit = self.auditor([self.row(digest)])
+        audit.file(outer, "sources/ciukios.txz", self.scratch, scan=False)
+        hits = [h for h in audit.allowlist_hits if h.get("tar_member_padding")]
+        self.assertEqual([h["padded_members"] for h in hits], [2])
+        self.assertIn(":ciukios/" + NAME + ":", hits[0]["path"])
+        for member in ("ciukios/vendor/" + NAME, "other/" + NAME):
+            outer = self.source_archive(member, data)
+            with self.subTest(member=member), self.assertRaisesRegex(release.Refusal, "nonzero ignored tar archive bytes"):
+                self.auditor([self.row(digest)]).file(outer, "sources/ciukios.txz", self.scratch, scan=False)
+
     def test_the_end_blocks_keep_their_check(self):
         path, digest = self.archive(tar_bytes(dirty={"demo-1.0/a.c", "demo-1.0/c.h"}, tail=b"hidden"))
         with self.assertRaisesRegex(release.Refusal, "nonzero ignored tar archive bytes"):
