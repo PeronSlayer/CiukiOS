@@ -57,6 +57,15 @@
    ]
   },
   {
+   "name": "win32-kernel-loader",
+   "reason": "KernelLoaderTests.setUpClass (tests/host/win32/test_kernel_loader.py:18) rebuilds the fixed build/host/win32/kernel-loader (images/ from fixtures.build, bridge.o, core-N.o, the kernel-loader binary). Besides the kernel-loader groups, test_fullscreen_startup (setUpClass, then images/startup-raw.exe) and win32.dialogs.test_dialogs (test_dialog_from_compiled_pe_through_kernel_loader) call it; one unit relinking the binary or rewriting an image while another runs it gives \"text file busy\", a link error or a false refusal (rv-rcfix2 M1, 2026-12-24).",
+   "units": [
+    "group:tests.host.win32.test_kernel_loader/*",
+    "module:test_fullscreen_startup",
+    "module:win32.dialogs.test_dialogs"
+   ]
+  },
+  {
    "name": "mesa-x86asm",
    "reason": "test_mesa_i915_wgl_kernel builds the i686 Mesa libraries in build/host/mesa-x86asm/wgl that test_intel_uxa and test_mesa_ref_wire link; test_mesa_x86asm builds build/host/mesa-x86asm (mesa, tinygl).",
    "units": [
@@ -78,10 +87,14 @@
   },
   {
    "name": "installers-root",
-   "reason": "both build their fixtures directly in build/host/win32/installers.",
+   "reason": "all six build installer fixtures in build/host/win32/installers/fixtures: test_flow_fixtures (cls.fixtures = OUT / \"fixtures\", OUT = build/host/win32/installers) and test_installers directly, test_shellreboot (flow.OUT), test_titles (test_flow_fixtures.OUT), test_quake3 (test_quake3.py:79 and :273) and wine.test_filedlg (test_filedlg.py:71) through fixture.build / installer_fixture.build on the same folder; two overlapping builds can raise \"NSIS fixture is not reproducible\" or read a partial file (rv-rcfix2 L1, 2026-12-24).",
    "units": [
     "module:win32.installers.test_flow_fixtures",
-    "module:win32.installers.test_installers"
+    "module:win32.installers.test_installers",
+    "module:win32.installers.test_quake3",
+    "module:win32.installers.test_shellreboot",
+    "module:win32.installers.test_titles",
+    "module:win32.wine.test_filedlg"
    ]
   },
   {

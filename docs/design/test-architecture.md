@@ -760,8 +760,8 @@ directories it did not create there.
 Two tests of the same sweep mutated a shared tool cache on purpose:
 `win32.installers.test_amendment6` corrupted, deleted and replaced files of
 build/tools/nsis (and rewrote its build.json) to prove that `build_nsis.build()`
-repairs the cache, while about twenty other installer and Wine modules compile
-their fixtures with that NSISDIR; the sweep saw a half-repaired NSISDIR (an
+repairs the cache, while about eight modules call the NSIS build directly and
+others reach it through `builtins.build()`; the sweep saw a half-repaired NSISDIR (an
 empty file in the data manifest). `test_nsis3_cache` did the same to
 build/tools/nsis3. Both now copy `makensis` and build.json into a private
 folder under build/host/win32/installers, let the first `build(out)` give the
@@ -769,6 +769,49 @@ copy its own NSISDIR, and mutate only the copy. `win32.ddraw.test_ddraw`
 read `rect_calls` after a frame whose probe thread waits in Flip: once that
 frame returned, the probe's Flip could present first under load (13 instead of
 12); the probed frame now records the count itself.
+
+The review of those fixes (2026-12-24) found three more fixed folders shared
+by units that were not chained:
+- `KernelLoaderTests.setUpClass` rebuilds build/host/win32/kernel-loader (its
+  images, objects and binary). `test_fullscreen_startup` and
+  `win32.dialogs.test_dialogs` call it besides the kernel-loader groups. These
+  three units now form the `win32-kernel-loader` chain.
+- `test_quake3`, `test_shellreboot`, `test_titles` and `wine.test_filedlg`
+  build installer fixtures in build/host/win32/installers/fixtures, as
+  `test_flow_fixtures` and `test_installers` do. They joined the
+  `installers-root` chain.
+- `build_nsis.build()` and `build_nsis3.build()` (scripts/) now hold an
+  exclusive `flock` on `<out>/.build.lock`. Before, several units could
+  rebuild a cold or invalid build/tools/nsis or nsis3 at once and delete each
+  other's data/. The lock changes the recipe hash both caches record. The lead
+  therefore builds both tools once in the integration tree before the sweep, so
+  that no unit's 900 s bound includes the rebuild.
+
+`scripts/test/host_kernel_tests.sh --without-suite-groups` was run alone on the
+merged tree (2026-12-24, 3,449 s up to its stop). It found two host models
+that were older than kernel changes:
+- Group `dosvm-default`. tests/host/dosvm_paging_model.inc predated the
+  fx-hlperf4 round-2 pager contract (3821c7870). `retire_extent` no longer
+  frees the extent frame; the pager keeps up to `PAGER_GROW_MAX_EXTENTS`
+  spare MM_PAGER frames; `ledger_commit` admits commits up to RAM + swap +
+  `pager_growable_pages()` without growing the pagefile.
+  - The model's detach now frees the retired extent frames and the spares, so
+    the fake allocator ends at its baseline: it had leaked 8 pages, 1 extent
+    and 7 spares.
+  - Its ledger and storage now follow core/ledger.c, with a two-extent file
+    whose free space shrinks as it grows.
+  - `test_pool_commitment` expects the Windows 98 admission: a VM fits in the
+    growable pagefile without growing it at creation, and a request beyond
+    RAM + swap + growable pages is refused with -ENOMEM and no growth.
+- `signal_test` did not link. fx-tdfxfin part 12 (5729c45dc) made
+  proc/signal.c call `user_trap_step_hide`/`user_trap_step_show` from
+  vm/user_trap.c. That file is not part of the signal slice, so
+  tests/host/proc/signal_test.c now defines both as stubs. The stubs are never
+  reached, because no trap-step window is armed there. Under `set -e` this
+  link failure had stopped the script, so every step after it had not run.
+  The other units that include proc/signal.c
+  (`control_display_wait_test.c`, `channel_donation_test.c`) link with
+  `--gc-sections` and passed.
 
 fx-hostred2 (2026-12-23) added `tests.host.win32.test_kernel_loader` (25 tests):
 measured in two batches at idle priority it took 1031 s, over the bound, because

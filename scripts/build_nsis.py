@@ -8,6 +8,7 @@ list and SCons/config.py defaults (recorded in build.json).
 """
 # SPDX-License-Identifier: MIT
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -100,8 +101,17 @@ def extract_data(archive_path, folder):
 
 
 def build(out=OUT):
+    """Build or verify the tool in `out`, one process at a time per folder: parallel host-sweep
+    units share the default folder, and a cold or invalid cache would otherwise be rebuilt by
+    several of them at once, each deleting the others' data/ (rv-rcfix2 L2, 2026-12-24)."""
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
+    with open(out / '.build.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _build(out)
+
+
+def _build(out):
     pin, files = archives()
     key = {k: pin[k]['sha256'] for k in files}
     key['recipe'] = sha(__file__)

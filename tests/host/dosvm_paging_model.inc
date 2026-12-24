@@ -35,7 +35,11 @@ static int64_t host_committed(void)
 { int64_t n = 0; for (unsigned o = 0; o < MM_OWNERS; o++) n += host_commit[o]; return n; }
 bool ledger_commit(enum mm_owner owner, uint32_t pages)
 {
-    if (host_commit_limit >= 0 && host_committed() + pages > host_commit_limit + host_swap_capacity) return false;
+    /* As core/ledger.c since fx-hlperf4: a commit is admitted against RAM, the published pagefile and the
+     * pagefile's growable room (pager_growable_pages: what still fits on the disk above the reserve),
+     * without growing it; slots come from a durable extent grown when page-out needs them. */
+    if (host_commit_limit >= 0 && host_committed() + pages > host_commit_limit + host_swap_capacity +
+                                                             (int64_t)pager_growable_pages()) return false;
     host_commit[owner] += pages;
     return true;
 }
@@ -58,19 +62,27 @@ void cache_reclaim_step(struct block_cache *c, bool speculative, struct reclaim_
 static uint8_t *vmp_disk[VMP_SLOTS];
 static unsigned vmp_writes, vmp_reads, vmp_fail_read, vmp_fail_write;
 static void (*vmp_during)(struct pager_io *);
-static int vmp_open(void *ctx, uint32_t *existing) { (void)ctx; *existing = 0; return 0; }
+static unsigned vmp_file_extents; /* extents the model pagefile holds */
+static int vmp_open(void *ctx, uint32_t *existing) { (void)ctx; *existing = 0; vmp_file_extents = 0; return 0; }
 static int vmp_grow(void *ctx, uint32_t extent, struct pager_map *map)
 {
     (void)ctx;
     if (extent >= 2) return -PAGER_ENOSPC;
+    vmp_file_extents = extent + 1;
     memset(map, 0, sizeof(*map));
     map->runs = 1;
     map->run[0] = (struct pager_run){0, PAGER_EXTENT_SLOTS, 2048u + (uint64_t)extent * PAGER_EXTENT_SLOTS * 8};
     return 0;
 }
-static int vmp_shrink(void *ctx, uint32_t extents) { (void)ctx; (void)extents; return 0; }
+static int vmp_shrink(void *ctx, uint32_t extents) { (void)ctx; vmp_file_extents = extents; return 0; }
+/* The disk has room for the model's two extents above the pager's reserve, and no more: the free count
+ * the pager samples (its growable room since fx-hlperf4) agrees with what vmp_grow can store. */
 static int vmp_space(void *ctx, uint64_t *free, uint64_t *capacity)
-{ (void)ctx; *free = 1ull << 30; *capacity = 1ull << 31; return 0; }
+{
+    (void)ctx; *capacity = 1ull << 31;
+    *free = disk_reserve(*capacity) + (uint64_t)(2 - (vmp_file_extents < 2 ? vmp_file_extents : 2)) * PAGER_EXTENT_BYTES;
+    return 0;
+}
 static int vmp_submit(void *ctx, struct pager_io *io) { (void)ctx; io->token = io; return 0; }
 static int vmp_wait(void *ctx, struct pager_io *io)
 {
@@ -150,7 +162,14 @@ static void vmp_detach(void)
     struct task *saved = g_current; g_current = &vmp_manager_task;
     CHECK(!pager.inflight && !reclaim_writeback_waiting());
     CHECK(!pager.counts[ST_USED] && !pager.counts[ST_RESERVED]); /* every slot returned */
-    while (pager.extents) retire_extent(--pager.extents);
+    /* fx-hlperf4 round 2 (3821c7870): retire_extent no longer frees the extent's frame (its callers keep it
+     * as a spare or free it) and the pager keeps up to PAGER_GROW_MAX_EXTENTS pager-owned spare frames.
+     * A complete teardown returns both, or empty() sees 1 + 7 MM_PAGER pages (2026-12-24). */
+    while (pager.extents) {
+        uint32_t index = --pager.extents; struct pager_extent *x = pager.extent[index];
+        retire_extent(index); mm_free(x->phys, MM_PAGER);
+    }
+    while (pager.spares) mm_free(pager.spare[--pager.spares]->phys, MM_PAGER);
     for (unsigned i = 0; i < PAGER_BATCH; i++) mm_free(pager.bounce_phys + i * PAGE_SIZE, MM_PAGER);
     memset(&pager, 0, sizeof(pager));
     g_current = saved;
