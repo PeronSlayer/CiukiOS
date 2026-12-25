@@ -97,8 +97,7 @@ static bool nlc_pcnet_idle(struct netif *d)
     if (!d->base) return true;
     u32 cmd = net_read(d, E8390_CMD, 1);
     if (cmd == 0xff) return true;
-    /* As net_ne2000.c ne_idle: a started controller (STA without STP) or a transmit is activity. */
-    return !(cmd & E8390_TRANS) && ((cmd & E8390_STOP) || !(cmd & E8390_START));
+    return (cmd & E8390_STOP) && !(cmd & E8390_TRANS);
 }
 static int nlc_pcnet_guard(struct nlc_linux *c)
 {

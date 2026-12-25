@@ -308,6 +308,7 @@ struct model {
     bool trace_scb;
     struct model_scb_write scb_writes[32];
     bool reset_stuck, dma_stuck, command_stuck, mdi_stuck, tx_auto, config_reject, latch_low, ee_absent, cable_down;
+    bool qemu_reset; /* NE2000 as QEMU's ne2000.c: the reset port sets ISR.RST and leaves CR; a CR write without STP clears RST */
     unsigned dma_address, dma_count;
 };
 static uint32_t model_get(const uint8_t *p, unsigned width)
@@ -353,7 +354,7 @@ static uint32_t model_read(void *arg, uint16_t port, unsigned width)
             h->dma_count -= width; if (!h->dma_count && !h->dma_stuck) h->reg[7] |= 0x40;
             return v;
         }
-        if (reg == 0x1f) { if (!h->reset_stuck) { h->reg[0] = 0x21; h->reg[7] = 0x80; } return 0; }
+        if (reg == 0x1f) { if (!h->reset_stuck) { if (!h->qemu_reset) h->reg[0] = 0x21; h->reg[7] = 0x80; } return 0; }
     }
     return model_get(h->reg + reg, width);
 }
@@ -458,7 +459,7 @@ static void model_write(void *arg, uint16_t port, uint32_t value, unsigned width
         }
         if (reg == 0) {
             h->reg[0] = value & ~4u;
-            if (value & 2) h->reg[7] &= ~0x80u;
+            if (h->qemu_reset ? !(value & 1) : (value & 2)) h->reg[7] &= ~0x80u;
             if (value & 4) {
                 h->packet_io++;
                 if (h->tx_auto) {
@@ -691,18 +692,21 @@ static void test_admission(enum model_kind kind)
     CHECK(model_attach(&h, &d) == -16 && !h.writes && !config_writes);
     if (kind != M_E100) {
         /* QEMU's power-on states with no engine enabled: an RTL8139 with ChipCmd = reset|RxBufEmpty
-         * (0x11), an NE2000 with CR = 0x00 (neither STA nor STP). */
+         * (0x11); an NE2000 with CR = 0x00 and ISR = RST, whose reset port leaves CR alone, so the
+         * driver's own reset completes from CR = 0x00 too. */
         model_setup(&h, &d, kind);
-        if (kind == M_RTL) h.reg[0x37] = 0x11; else h.reg[0] = 0;
+        if (kind == M_RTL) h.reg[0x37] = 0x11; else { h.qemu_reset = true; h.reg[0] = 0; h.reg[7] = 0x80; }
         CHECK(!model_attach(&h, &d) && d.running);
         CHECK(!netif_stop(&d) && !page_count);
     }
     if (kind == M_NE) {
-        /* Started (STA without STP) or transmitting (TXP) stays firmware activity. */
-        model_setup(&h, &d, kind); h.reg[0] = 0x02;
-        CHECK(model_attach(&h, &d) == -16 && !h.writes && !config_writes);
-        model_setup(&h, &d, kind); h.reg[0] = 0x25;
-        CHECK(model_attach(&h, &d) == -16 && !h.writes && !config_writes);
+        /* Firmware activity: STA without STP, TXP, a running chip as Linux lib8390 leaves it
+         * (CR = 0x20 with RST clear), or neither STA nor STP outside the reset state. */
+        static const uint8_t active[][2] = {{0x02, 0x80}, {0x25, 0x80}, {0x20, 0}, {0x00, 0}, {0x60, 0x80}};
+        for (unsigned i = 0; i < sizeof(active) / sizeof(active[0]); i++) {
+            model_setup(&h, &d, kind); h.reg[0] = active[i][0]; h.reg[7] = active[i][1];
+            CHECK(model_attach(&h, &d) == -16 && !h.writes && !config_writes);
+        }
     }
     model_setup(&h, &d, kind); claim_fail = 2;
     CHECK(!model_attach(&h, &d) && d.running && !d.irq_attached && !irq_adds);
