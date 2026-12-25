@@ -609,7 +609,13 @@ Rules (`cache.c`, `cache.h`, `fat.c`, `mount.c`, `vfs.c`, `fdtable.c`,
    record counts the device's losses, and the serial wire names each change:
    `[storage] write fault drive=%c disk=%u faults=%u lost=%u
    hard_error=recorded|pending scope=sector fallback=retry|lost resident=%u`
-   (`resident=` since round 3: rule R3-2).
+   (`resident=` since round 3: rule R3-2). The writer prints the record when
+   the counts changed since its last pass, so changes between two passes
+   appear once with the cumulated counts: on a write-through volume (a
+   removable disk with write-behind off, the default) a write spends its
+   attempts inside the call and no intermediate `fallback=retry` record
+   exists (fx-dosclose4). `disk=` is the fixed-disk index; volumes without
+   one (USB, PCMCIA, floppy) print `UINT32_MAX` (4294967295).
 8. **Drivers.** The rules need a per-request error. USB mass storage fails only
    the command and keeps the medium (`usb_storage.c` fx-17, Linux sd model).
    The parallel ATA driver (`ata.c` `failure`) and the native SATA driver

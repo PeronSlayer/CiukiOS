@@ -264,11 +264,17 @@ class CandidateSuiteTests(unittest.TestCase):
         relaunch = '[launch-stage] name=dosbox pid=40 stage=vm-create window=DosClose2'
         self.assertTrue(re.search(steps['re-vm']['wait'], relaunch))
         self.assertFalse(spec['pattern'].search(relaunch))
-        retry = '[storage] write fault drive=E disk=3 faults=1 lost=0 hard_error=recorded scope=sector fallback=retry resident=0'
-        lost = '[storage] write fault drive=E disk=3 faults=3 lost=1 hard_error=recorded scope=sector fallback=lost resident=0'
-        self.assertTrue(re.search(steps['recorded']['wait'], retry))
+        # fx-dosclose4: the default stick is write-through, so the storage
+        # writer prints one record with the counts since its last pass
+        # (QEMU run e530d946: faults=6 lost=2, disk=UINT32_MAX for USB).
+        self.assertNotIn('recorded', steps)
+        self.assertEqual(steps['lost']['since'], 'append')
+        lost = '[storage] write fault drive=E disk=4294967295 faults=6 lost=2 hard_error=recorded scope=sector fallback=lost resident=0'
         self.assertTrue(re.search(steps['lost']['wait'], lost))
-        self.assertFalse(re.search(steps['lost']['wait'], lost.replace('resident=0', 'resident=1')))
+        self.assertTrue(re.search(steps['lost']['wait'], lost.replace('faults=6 lost=2', 'faults=3 lost=1')))
+        for wrong in (('resident=0', 'resident=1'), ('fallback=lost', 'fallback=retry'),
+                      ('hard_error=recorded', 'hard_error=pending'), ('lost=2', 'lost=0')):
+            self.assertFalse(re.search(steps['lost']['wait'], lost.replace(*wrong)), wrong)
         # The kernel's format string produces exactly these fields.
         mount = (ROOT / 'src/kernel/fs/mount.c').read_text()
         self.assertIn('"[storage] write fault drive=%c disk=%u faults=%u lost=%u hard_error=%s scope=sector '

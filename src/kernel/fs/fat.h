@@ -183,6 +183,11 @@ struct fat_volume {
     unsigned *mirror_owner, *credit, *write_credit;
     unsigned unmount_phase; /* initial commit, then each clean-flag mirror */
     struct cache_completion completion;
+    /* fx-dosclose4: durable publications that absorbed a recorded write fault
+     * (transaction_durable), counted on the source volume; vfs takes
+     * fault_seen at the outermost writer turn and charges a difference to the
+     * description change made under that turn (the loss is its owner's). */
+    uint32_t fault_absorbed, fault_seen;
     /* Called under the volume reservation, without namespace/cache locks.
      * Observer records group start ('G') and durable barrier ('B') or error ('E'). */
     void (*publication_observer)(void *, uint64_t, enum fat_publication_stage, char, int);

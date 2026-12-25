@@ -458,6 +458,75 @@ static void lost_bound(struct fake *f) {
     f->cut=true; abandon(); fake_power_loss(f); fake_reset(f);
     printf("PASS fx-dosclose round 3 FAT%u residency bound: %u resident sectors survive pressure, unmount releases them, the %uth loss is sticky (read-only revocation), invalidation releases them\n",vol.type,limit,limit+1);
 }
+/* fx-dosclose4: the fx-dosclose QEMU case's sequence (run e530d946) on a
+ * write-through removable volume, the default (removable write-behind off:
+ * Windows 98 Resource Kit ch. 26, wrkc26_4.htm; fat.c lazy_allowed). A file
+ * of 104 bytes is appended to as FreeCOM's TYPE CON >> FILE does
+ * (cmd/type.c: the line, then "\r\n", then an empty write) while its only
+ * data sector never takes a write. Each write's own durable publication
+ * spends the sector's CACHE_WRITE_ATTEMPTS at once and gives it up (design
+ * rule 5: explicit durability retries at once), so the two writes lose the
+ * sector twice and no lazy writer pass ever sees an intermediate state. The
+ * owner still learns the loss once at its close (rule 6; no silent loss). */
+static unsigned dosclose4_checks;
+#define R4(x) do { CHECK(x); dosclose4_checks++; } while (0)
+/* The durability wait runs with the writer turn given up (fat.c
+ * transaction_publish_images, f1-89 item 4). intrude: another writer takes
+ * and drops drive C's turn there, after the publication absorbed the loss;
+ * the observer runs at that point, without namespace or cache locks (fat.h).
+ * The owner must still be charged with its loss at close. */
+static unsigned turn_intrusions;
+static void take_turn_meanwhile(void *ctx,uint64_t group,enum fat_publication_stage stage,char kind,int e) {
+    (void)ctx; (void)group; (void)stage; (void)e;
+    if (kind!='B' || vfs.turn_depth[2]) return;          /* only a suspended turn */
+    vfs_lock(&vfs,0); uint32_t taken=0;
+    if (!vfs_turn_take_locked(&vfs,1u<<2,&taken) && taken) { turn_intrusions++; vfs_turn_drop_locked(&vfs,taken); }
+    vfs_unlock(&vfs);
+}
+static void fault_write_through(struct fake *f,bool intrude) {
+    mounted_faults(f,true); vol.removable_trusted=true; cache.writer_online=true; size_t n;
+    seed_file("C:/KEEP.TXT",0x4b);
+    int keep=vfs_open(&table,"C:/KEEP.TXT",VFS_READ|VFS_WRITE,VFS_DENY_NONE,0); CHECK(keep>=0);
+    int h=make_file("C:/F00000.TXT"); memset(big,'C',104); OK(vfs_write(&table,h,big,104,&n)); CHECK(n==104);
+    OK(vfs_close(&table,h)); R4(!cache.dirty_bytes);                      /* write-through: nothing waits */
+    uint64_t lba=first_sector("C:/F00000.TXT"); uint8_t before[512],after[512]; OK(fake_raw_read(f,lba,before));
+    f->fail_write=lba;
+    int t=vfs_open(&table,"C:/F00000.TXT",VFS_WRITE,VFS_DENY_NONE,0); CHECK(t>=0);
+    uint64_t pos; OK(vfs_seek(&table,t,0,VFS_SEEK_END,&pos)); CHECK(pos==104);
+    uint32_t clock=vcache_clock; struct cache_fault_state st;
+    turn_intrusions=0; if (intrude) vol.publication_observer=take_turn_meanwhile;
+    R4(!vfs_write(&table,t,"lost by the lazy writer",23,&n) && n==23);
+    OK(cache_fault_state(&cache,vol.dev,&st));
+    R4(st.faults==CACHE_WRITE_ATTEMPTS && st.lost==1 && st.marked && !st.retrying && !cache.dirty_bytes);
+    flags_are(f,false,true);                                              /* the mark is durable */
+    R4(!vfs_write(&table,t,"\r\n",2,&n) && n==2);
+    OK(cache_fault_state(&cache,vol.dev,&st));
+    R4(st.faults==2*CACHE_WRITE_ATTEMPTS && st.lost==2 && !st.retrying && !cache.dirty_bytes);
+    R4(!vfs_write(&table,t,"",0,&n) && !n);
+    vol.publication_observer=0; R4(!intrude || turn_intrusions>=2);       /* one per lost write at least */
+    R4(vcache_clock==clock);                                              /* no deadline passed */
+    unsigned writes=f->writes;
+    vcache_clock+=2000; OK(cache_writeback_tick(&cache,vcache_clock));
+    OK(cache_fault_state(&cache,vol.dev,&st)); R4(st.faults==2*CACHE_WRITE_ATTEMPTS && st.lost==2 && f->writes==writes);
+    OK(fake_raw_read(f,lba,after)); R4(!memcmp(before,after,512));        /* lost: the old bytes stay */
+    int closed=vfs_close(&table,t);
+    if (closed!=-FS_EIO) fprintf(stderr,"fx-dosclose4 FAT%u%s: the owner's close returned %d after two lost write-through writes (silent loss)\n",
+                                 vol.type,intrude ? " (turn taken during the durability wait)" : "",closed);
+    R4(closed==-FS_EIO && !table.handles[t]);                            /* the owner learns it once */
+    R4(!vfs_close(&table,keep));                                          /* unrelated close: no report */
+    /* The stick stays writable (the case's mutate step): delete, rename, new file. */
+    seed_file("C:/F00001.TXT",0x31);
+    OK(vfs_delete(&table,"C:/F00000.TXT")); OK(vfs_rename(&table,"C:/F00001.TXT","C:/KEPT.TXT"));
+    int fresh=make_file("C:/AFTER.TXT"); OK(vfs_write(&table,fresh,"written after the fault\r\n",25,&n));
+    R4(!vfs_close(&table,fresh) && !vol.readonly && !cache_error(&cache,vol.dev));
+    OK(cache_fault_state(&cache,vol.dev,&st)); R4(st.lost==2);
+    unmounted(); flags_are(f,true,true);
+    next_start(f); fake_reset(f);
+    if (intrude) printf("PASS fx-dosclose4 FAT%u write-through removable write fault, another writer takes the turn during each durability wait (%u times): owner still told once at close, unrelated close clean\n",
+                        vol.type,turn_intrusions);
+    else printf("PASS fx-dosclose4 FAT%u write-through removable write fault: each FreeCOM write spends %u attempts at once (faults=%u lost=2, no writer pass in between), FAT[1] hard error durable, owner told once at close, unrelated close clean, stick writable\n",
+                vol.type,CACHE_WRITE_ATTEMPTS,2*CACHE_WRITE_ATTEMPTS);
+}
 static void role_age(struct fake *f) {
     const unsigned age[]={1000,500,2000};
     for (unsigned role=0;role<3;role++) {
@@ -484,11 +553,12 @@ int main(int argc,char **argv) {
         phase_cuts_faults=true; phase_cuts(f); phase_cuts_faults=false;
         if (vol.type!=12) { fault_transient(f); fault_lost(f); fault_commit(f); fault_mark_cuts(f); }
         fault_unrecorded(f);
-        if (vol.type!=12) { fault_metadata_resident(f); lost_bound(f); }
+        if (vol.type!=12) { fault_metadata_resident(f); lost_bound(f); fault_write_through(f,false); fault_write_through(f,true); }
         fake_close(f); free(f);
     }
     printf("PASS fx-dosclose round 2 checks=%u\n",round2_checks);
     printf("PASS fx-dosclose round 3 checks=%u\n",round3_checks);
+    printf("PASS fx-dosclose4 checks=%u\n",dosclose4_checks);
     CHECK(!fs_host_contig_live && !fs_host_memory_live());
     puts("PASS fx-vcache phases/policy: zero live allocations"); return 0;
 }

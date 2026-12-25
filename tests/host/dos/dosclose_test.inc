@@ -195,10 +195,10 @@ static void dosclose_ifs_owner(struct dfv2_backend *back,struct dfv2_ifs *ifs) {
     CHECK((k.flags&1) && k.ax==29 && crit.raise && (crit.ax>>8)==0x09 && (crit.ax&255)==2 && crit.di==0x0a);
     CHECK(!ifs->file[1].used && !fs_rd16(guest+0x95040) && !ifs->retry.armed);
 }
-static void dosclose_ifs_tests(bool owner_first) {
-    device.logical=false; setup_write_faults=true; setup(); cache.writer_online=true;
-    struct dos_unified u={0}; struct dfv2_ifs ifs; struct dfv2_backend back;
-    struct dfv2_layout *l=&u.layout;
+/* The unified IFS bound to drive C: of the fixture volume (u outlives ifs). */
+static void dosclose_ifs_bind(struct dos_unified *pu,struct dfv2_ifs *pifs,struct dfv2_backend *pback) {
+    memset(pu,0,sizeof(*pu));
+    struct dos_unified *up=pu; struct dfv2_layout *l=&up->layout;
     l->cds=(struct dos_file_far){0,0x9000}; l->cds_count=26; l->cds_stride=88;
     l->sda=(struct dos_file_far){0,0x9200}; l->sda_bytes=0x78c;
     l->sft_count=3;
@@ -213,10 +213,15 @@ static void dosclose_ifs_tests(bool owner_first) {
     }
     memset(guest+0x97000,0,61); guest[0x97017]=0xf0;
     struct dfv2_ifs_host host={.mount=query_mount};
-    dfv2_ifs_init(&ifs,&u,&ops,&host,1,fixture_generation); dfv2_ifs_backend(&ifs,&back);
-    u.staged=l; CHECK(!back.prepare(back.arg,DFV2_EVENT_BIND,0x2000,0));
-    back.commit(back.arg,DFV2_EVENT_BIND,0x2000); u.staged=0; CHECK(ifs.active);
+    dfv2_ifs_init(pifs,up,&ops,&host,1,fixture_generation); dfv2_ifs_backend(pifs,pback);
+    up->staged=l; CHECK(!pback->prepare(pback->arg,DFV2_EVENT_BIND,0x2000,0));
+    pback->commit(pback->arg,DFV2_EVENT_BIND,0x2000); up->staged=0; CHECK(pifs->active);
     uint8_t *dta=guest+0x92000+DFV2_SDA_DTA; fs_wr16(dta,0x400); fs_wr16(dta+2,0x5000);
+}
+static void dosclose_ifs_tests(bool owner_first) {
+    device.logical=false; setup_write_faults=true; setup(); cache.writer_online=true;
+    struct dos_unified u; struct dfv2_ifs ifs; struct dfv2_backend back;
+    dosclose_ifs_bind(&u,&ifs,&back);
     struct dfv2_critical crit; struct dfv2_call k;
     /* Slot 0: IUNREL.DAT created, written and committed (1107h): durable. */
     dosclose_ifs_sft(0x00,"C:\\IUNREL.DAT");
@@ -250,6 +255,93 @@ static void dosclose_ifs_tests(bool owner_first) {
            owner_first ? "owner" : "unrelated");
     puts("committed and clean stamped closes succeed; round 2: volume writable, IFS delete and native rename succeed");
 }
+/* fx-dosclose4: the fx-dosclose QEMU case (run e530d946) through the
+ * unified IFS. E: there is a USB stick: removable write-behind is off by
+ * default (Windows 98 Resource Kit ch. 26, wrkc26_4.htm: an option to
+ * select; fat.c lazy_allowed), so every change publishes durably before the
+ * call returns. FreeCOM's TYPE CON >> F00000.TXT (cmd/type.c) appends the
+ * line and then "\r\n" with two writes (1109h), then an empty one, to a
+ * 104-byte file whose only data sector never takes a write. Each write's
+ * durable publication spends the sector's attempts at once and gives it up
+ * (design rule 5); the write itself succeeds (the frontier is finished) and
+ * COMMAND's close of the redirection (1106h) reports the write fault once:
+ * error 29, INT 24h AH=09h (write, Fail only), DI=0Ah (rule 6). Before
+ * fx-dosclose4 that close was silent: the description counted the durable
+ * change as settled though its publication gave the sector up. */
+static void dosclose_ifs_write_through(void) {
+    device.logical=false; setup_write_faults=true; setup(); cache.writer_online=true;
+    volume.removable_trusted=true;                       /* a removable volume: write-through */
+    struct dos_unified u; struct dfv2_ifs ifs; struct dfv2_backend back;
+    dosclose_ifs_bind(&u,&ifs,&back);
+    struct dfv2_critical crit; struct dfv2_call k;
+    /* Slot 0: an unrelated file written and closed before the fault. */
+    dosclose_ifs_sft(0x00,"C:\\F00001.TXT");
+    k=dosclose_ifs(&back,0x1117,0x00,0,&crit); CHECK(!(k.flags&1));
+    memset(guest+0x50400,0x31,104); k=dosclose_ifs(&back,0x1109,0x00,104,&crit); CHECK(!(k.flags&1) && k.cx==104);
+    /* Slot 1: F00000.TXT, 104 bytes, closed, then opened again for the append. */
+    dosclose_ifs_sft(0x40,"C:\\F00000.TXT");
+    k=dosclose_ifs(&back,0x1117,0x40,0,&crit); CHECK(!(k.flags&1));
+    memset(guest+0x50400,'C',104); k=dosclose_ifs(&back,0x1109,0x40,104,&crit); CHECK(!(k.flags&1) && k.cx==104);
+    k=dosclose_ifs(&back,0x1106,0x40,0,&crit); CHECK(!(k.flags&1) && !crit.raise && !ifs.file[1].used);
+    struct cache_completion state; OK(cache_completion(&cache,&device,&state));
+    CHECK(!state.error && state.accepted==state.durable && !cache_dirty_bytes(&cache,&device));   /* nothing waits */
+    /* COMMAND opens the redirection for writing (1116h, the open mode is
+     * the call's stack argument) and seeks to the end. */
+    dosclose_ifs_sft(0x40,"C:\\F00000.TXT");
+    k=(struct dfv2_call){.ax=0x1116,.es=0x9500,.di=0x40,.arg=0x01,.flags=0x202}; crit=(struct dfv2_critical){0};
+    CHECK(back.request(back.arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1));
+    fs_wr32(guest+0x95040+0x15,104);
+    struct fat_entry e; OK(vfs_stat(&native_table,"C:/F00000.TXT",&e)); CHECK(e.size==104);
+    fail_write_lba=volume.data_sector+(uint64_t)(e.first-2)*volume.spc;
+    uint8_t old[512]; memcpy(old,disk+fail_write_lba*512,512);
+    struct cache_fault_state st;
+    memcpy(guest+0x50400,"lost by the lazy writer",23);
+    k=dosclose_ifs(&back,0x1109,0x40,23,&crit);
+    if ((k.flags&1) || k.cx!=23 || crit.raise) fprintf(stderr,"fx-dosclose4: 1109h line write ax=%u cf=%u cx=%u raise=%u AH=%02x DI=%02x\n",k.ax,k.flags&1,k.cx,crit.raise,crit.ax>>8,crit.di);
+    CHECK(!(k.flags&1) && k.cx==23 && !crit.raise);
+    OK(cache_fault_state(&cache,&device,&st));
+    if (!(st.faults==CACHE_WRITE_ATTEMPTS && st.lost==1)) fprintf(stderr,"fx-dosclose4: after the line faults=%u lost=%u\n",st.faults,st.lost);
+    CHECK(st.faults==CACHE_WRITE_ATTEMPTS && st.lost==1 && st.marked && !st.retrying);
+    memcpy(guest+0x50400,"\r\n",2);
+    k=dosclose_ifs(&back,0x1109,0x40,2,&crit); CHECK(!(k.flags&1) && k.cx==2 && !crit.raise);
+    k=dosclose_ifs(&back,0x1109,0x40,0,&crit); CHECK(!(k.flags&1) && !crit.raise);
+    OK(cache_fault_state(&cache,&device,&st));
+    CHECK(st.faults==2*CACHE_WRITE_ATTEMPTS && st.lost==2 && !st.retrying && !cache_dirty_bytes(&cache,&device));
+    /* No writer pass ran: every attempt was the writes' own; a later pass
+     * has nothing left to retry. */
+    OK(cache_writeback_tick(&cache,fs_now_ms()+600000));
+    OK(cache_fault_state(&cache,&device,&st)); CHECK(st.faults==2*CACHE_WRITE_ATTEMPTS && st.lost==2);
+    CHECK(!memcmp(old,disk+fail_write_lba*512,512));     /* the disk kept the old bytes */
+    /* The unrelated close stays silent; the owner's reports the loss once. */
+    k=dosclose_ifs(&back,0x1106,0x00,0,&crit);
+    CHECK(!(k.flags&1) && !crit.raise && !ifs.file[0].used);
+    k=dosclose_ifs(&back,0x1106,0x40,0,&crit);
+    if (!(k.flags&1)) fprintf(stderr,"fx-dosclose4: IFS owner close after two lost write-through writes: ax=%u cf=0 raise=%u (silent loss)\n",k.ax,crit.raise);
+    CHECK((k.flags&1) && k.ax==29 && crit.raise && (crit.ax>>8)==0x09 && (crit.ax&255)==2 && crit.di==0x0a);
+    CHECK(!ifs.file[1].used && !fs_rd16(guest+0x95040) && !ifs.retry.armed);
+    for (unsigned i=0;i<VFS_HANDLES;i++) CHECK(!table.handles[i]);
+    fail_write_lba=UINT64_MAX;
+    /* The case's mutate step: delete, rename and a new file on the same stick. */
+    strcpy((char *)guest+0x92000+DFV2_SDA_FN1,"C:\\F00000.TXT");
+    k=(struct dfv2_call){.ax=0x1113}; crit=(struct dfv2_critical){0};
+    CHECK(back.request(back.arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE);
+    if ((k.flags&1) || crit.raise) fprintf(stderr,"fx-dosclose4: 1113h delete after the fault ax=%u cf=%u raise=%u\n",k.ax,k.flags&1,crit.raise);
+    CHECK(!(k.flags&1) && !crit.raise);
+    OK(vfs_rename(&native_table,"C:/F00001.TXT","C:/KEPT.TXT"));
+    dosclose_ifs_sft(0x80,"C:\\AFTER.TXT");
+    k=dosclose_ifs(&back,0x1117,0x80,0,&crit); CHECK(!(k.flags&1));
+    memcpy(guest+0x50400,"written after the fault\r\n",25);
+    k=dosclose_ifs(&back,0x1109,0x80,25,&crit); CHECK(!(k.flags&1) && k.cx==25);
+    k=dosclose_ifs(&back,0x1106,0x80,0,&crit);
+    if ((k.flags&1) || crit.raise) fprintf(stderr,"fx-dosclose4: close of a file written after the fault ax=%u cf=%u raise=%u\n",k.ax,k.flags&1,crit.raise);
+    CHECK(!(k.flags&1) && !crit.raise);
+    dosclose_volume_recorded();
+    back.destroy(back.arg); dosclose_teardown(); device.logical=true;
+    printf("PASS fx-dosclose4 unified IFS write-through removable: FreeCOM's two writes lose the sector twice at once (faults=%u lost=2, writes succeed), ",
+           2*CACHE_WRITE_ATTEMPTS);
+    puts("owner 1106h close reports write fault 29 once (Fail only), unrelated close silent, delete/rename/new file succeed");
+}
 static void dosclose_tests(void) {
     dosclose_bridge_tests(false); dosclose_bridge_tests(true); dosclose_ifs_tests(false); dosclose_ifs_tests(true);
+    dosclose_ifs_write_through();
 }

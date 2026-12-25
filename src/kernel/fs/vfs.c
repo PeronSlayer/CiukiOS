@@ -2364,9 +2364,29 @@ static bool turn_available(struct vfs *v,uint32_t mask,bool queued) {
     }
     return true;
 }
+/* fx-dosclose4: the outermost take starts the drive's loss accounting for
+ * this owner (fault_seen, vfs_description_changed_locked). */
 static void turn_hold(struct vfs *v,uint32_t mask) {
     uintptr_t self=fs_task_token();
-    for (unsigned d=0;d<26;d++) if (mask&(1u<<d)) { v->turn_owner[d]=self; v->turn_depth[d]++; }
+    for (unsigned d=0;d<26;d++) if (mask&(1u<<d)) {
+        struct fat_volume *vol=v->volumes[d];
+        if (!v->turn_depth[d] && vol) vol->fault_seen=__atomic_load_n(&vol->fault_absorbed,__ATOMIC_RELAXED);
+        v->turn_owner[d]=self; v->turn_depth[d]++;
+    }
+}
+/* fx-dosclose4: a suspended owner keeps its snapshot. Its durable
+ * publication may absorb the write fault while the turn is given up
+ * (transaction_publish_images, item 4), and a writer that takes the turn
+ * meanwhile restarts fault_seen. Restored at resume, the owner's change is
+ * still charged with that loss (and, conservatively, with any other one
+ * absorbed while it waited); never left unreported. */
+struct turn_seen { struct fat_volume *vol; uint32_t seen; };
+static struct turn_seen turn_seen_save(struct vfs *v,unsigned drive) {
+    struct fat_volume *vol=drive<26 ? v->volumes[drive] : 0;
+    return (struct turn_seen){vol,vol ? vol->fault_seen : 0};
+}
+static void turn_seen_restore(struct vfs *v,unsigned drive,struct turn_seen s) {
+    if (s.vol && drive<26 && v->volumes[drive]==s.vol) s.vol->fault_seen=s.seen;
 }
 static void turn_freed(struct vfs *v,unsigned d) { v->turn_free_since[d]=fs_now_ms(); }
 void vfs_turn_drop_locked(struct vfs *v,uint32_t mask) {
@@ -2492,6 +2512,7 @@ static int path_lock_writer(struct vfs_table *t,const char *a,const char *b,cons
 struct transaction_guard {
     struct vfs *v;
     uint32_t mask, turn_saved;
+    struct turn_seen seen; /* fx-dosclose4: with turn_saved */
     unsigned drive, default_drive;
     bool retired, gate, read_only;
     char op[12],site[12];
@@ -2582,7 +2603,7 @@ static void transaction_guard_unclaim(void *arg) { vfs_unlock(((struct transacti
  * turn can be given up around device waits; resume leaves namespace held. */
 static void transaction_guard_suspend(void *arg) {
     struct transaction_guard *g=arg; struct vfs *v=g->v;
-    vfs_lock(v,0); g->turn_saved=vfs_turn_suspend_locked(v,g->drive); vfs_unlock(v);
+    vfs_lock(v,0); g->seen=turn_seen_save(v,g->drive); g->turn_saved=vfs_turn_suspend_locked(v,g->drive); vfs_unlock(v);
 }
 static void transaction_guard_resume(void *arg) {
     struct transaction_guard *g=arg; struct vfs *v=g->v;
@@ -2590,12 +2611,17 @@ static void transaction_guard_resume(void *arg) {
     /* fx-23: a step that must wait for the writer turn opens its gate first:
      * the turn's holder may be queued behind a gated ticket. */
     if (g->turn_saved && !turn_available(v,1u<<g->drive,false)) guard_gate(g,false);
-    vfs_turn_resume_locked(v,g->drive,g->turn_saved); g->turn_saved=0;
+    vfs_turn_resume_locked(v,g->drive,g->turn_saved);
+    if (g->turn_saved) turn_seen_restore(v,g->drive,g->seen);
+    g->turn_saved=0;
 }
 static int transaction_guard_try_resume(void *arg) {
     struct transaction_guard *g=arg; struct vfs *v=g->v;
     vfs_lock(v,0);
-    if (vfs_turn_try_resume_locked(v,g->drive,g->turn_saved)) { g->turn_saved=0; return 1; }
+    if (vfs_turn_try_resume_locked(v,g->drive,g->turn_saved)) {
+        if (g->turn_saved) turn_seen_restore(v,g->drive,g->seen);
+        g->turn_saved=0; return 1;
+    }
     vfs_unlock(v); return 0;
 }
 /* Wait, with no reservation and no writer turn, until a busy file condition
@@ -2612,6 +2638,7 @@ static bool node_busy(void *arg) {
     return false;
 }
 static __attribute__((noinline)) int wait_unturned(struct vfs *v,unsigned drive,bool (*busy)(void *),void *arg) {
+    struct turn_seen seen=turn_seen_save(v,drive);
     uint32_t depth=vfs_turn_suspend_locked(v,drive);
     uint32_t active=v->active; unsigned default_drive=v->default_drive;
     struct vfs_hold_info owner=holder_snapshot(&v->namespace_owner);
@@ -2625,6 +2652,7 @@ static __attribute__((noinline)) int wait_unturned(struct vfs *v,unsigned drive,
     }
     fs_depend(0,0,0);
     vfs_turn_resume_locked(v,drive,depth);
+    if (depth) turn_seen_restore(v,drive,seen);
     vfs_unlock(v); vfs_lock(v,active);
     v->default_drive=default_drive; vfs_tag_locked(v,owner.op); vfs_site_locked(v,owner.site);
     return e;
@@ -4011,18 +4039,31 @@ void vfs_description_changed_locked(struct vfs *v, struct vfs_description *d, st
     int e=lazy_state(v,vol,&state);
     /* An unknown frontier is at risk, and stays so until it is settled. */
     if (e || d->lazy_version==UINT64_MAX) { d->lazy_version=UINT64_MAX; return; }
-    uint64_t now=state.accepted>state.durable ? state.accepted : 0;
+    /* fx-dosclose4: a publication made durable inside this change (write-
+     * through: removable write-behind is off by default, Resource Kit ch. 26)
+     * gave a sector up after its write fault and absorbed the loss, so the
+     * write succeeded (transaction_durable). fault_seen is the turn owner's
+     * snapshot (outermost take, kept across suspensions: turn_seen_restore),
+     * so the lost sector may hold this change: it is at risk inside the loss
+     * window (lazy_first at fault_high), owed to the close (design rule 6),
+     * not settled by the durable frontier. Consumed here, once. */
+    uint32_t absorbed=__atomic_load_n(&vol->fault_absorbed,__ATOMIC_RELAXED);
+    bool lost_here=absorbed!=vol->fault_seen && state.fault && state.fault_high;
+    vol->fault_seen=absorbed;
+    uint64_t now=state.accepted>state.durable || lost_here ? state.accepted : 0;
     /* Earlier changes still at risk, or covered by a recorded loss: keep the
      * oldest, extend the newest (round 2: an FCB close stamp after the loss
      * must not hide the lost write before it). */
     if (d->lazy_version && (d->lazy_version>state.durable || lazy_lost(d,&state))) {
         if (now>d->lazy_version) d->lazy_version=now;
+        if (lost_here && state.fault_high<d->lazy_first) d->lazy_first=state.fault_high;
         return;
     }
     /* Every earlier change is durable and outside any loss: the count bounds
      * this change alone; a durable one (write-through, an explicit commit
-     * inside the change) leaves nothing at risk. */
-    d->lazy_version=now; d->lazy_first=now;
+     * inside the change) leaves nothing at risk, unless its own publication
+     * absorbed a loss (lost_here). */
+    d->lazy_version=now; d->lazy_first=lost_here ? state.fault_high : now;
 }
 int vfs_description_delayed_locked(struct vfs *v, struct vfs_description *d, struct fat_volume *vol) {
     if (!d || !d->lazy_version) return 0;
