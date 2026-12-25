@@ -64,8 +64,10 @@ static void nlc_ne_write(u8 value,unsigned long port)
     }
     nlc_isa_write(port,value,1);
 }
+/* As net_ne2000.c ne_idle: activity is STA without STP, or TXP; QEMU's NE2000 powers on with
+ * CR = 0x00 (QEMU v11.1.4 hw/net/ne2000.c), neither started nor stopped. */
 static bool nlc_ne_idle(struct netif *d)
-{u32 cmd=net_read(d,0,1);return cmd!=255 && (cmd&1) && !(cmd&4);}
+{u32 cmd=net_read(d,0,1);return cmd!=255 && !(cmd&4) && ((cmd&1) || !(cmd&2));}
 static int nlc_ne_probe(struct nlc_linux *c)
 {
     struct net_device *n=alloc_eip_netdev();if(!n)return -ENOMEM;

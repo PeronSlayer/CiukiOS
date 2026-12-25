@@ -689,6 +689,21 @@ static void test_admission(enum model_kind kind)
     else if (kind == M_E100) h.reg[0] = 0x10;
     else h.reg[0] = 0x22;
     CHECK(model_attach(&h, &d) == -16 && !h.writes && !config_writes);
+    if (kind != M_E100) {
+        /* QEMU's power-on states with no engine enabled: an RTL8139 with ChipCmd = reset|RxBufEmpty
+         * (0x11), an NE2000 with CR = 0x00 (neither STA nor STP). */
+        model_setup(&h, &d, kind);
+        if (kind == M_RTL) h.reg[0x37] = 0x11; else h.reg[0] = 0;
+        CHECK(!model_attach(&h, &d) && d.running);
+        CHECK(!netif_stop(&d) && !page_count);
+    }
+    if (kind == M_NE) {
+        /* Started (STA without STP) or transmitting (TXP) stays firmware activity. */
+        model_setup(&h, &d, kind); h.reg[0] = 0x02;
+        CHECK(model_attach(&h, &d) == -16 && !h.writes && !config_writes);
+        model_setup(&h, &d, kind); h.reg[0] = 0x25;
+        CHECK(model_attach(&h, &d) == -16 && !h.writes && !config_writes);
+    }
     model_setup(&h, &d, kind); claim_fail = 2;
     CHECK(!model_attach(&h, &d) && d.running && !d.irq_attached && !irq_adds);
     CHECK(!netif_stop(&d) && !page_count);

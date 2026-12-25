@@ -12,10 +12,13 @@
 #define NE_IRQS 0x1fu
 static bool ne_match(const struct pci_func *p)
 { return p->vendor == 0x10ec && p->device == 0x8029 && p->class_code == 2 && p->subclass == 0; }
+/* Activity is a started controller (STA without STP) or a transmit in progress (TXP), or a page
+ * other than 0. A DP8390 resets to STP; QEMU's NE2000 model powers on with CR = 0x00, neither
+ * started nor stopped, because ne2000_reset never sets s->cmd (QEMU v11.1.4 hw/net/ne2000.c). */
 static bool ne_idle(struct netif *d)
 {
     unsigned cr = net_read(d, 0, 1);
-    return cr != 0xff && (cr & 1) && !(cr & 4) && !(cr & 0xc0);
+    return cr != 0xff && !(cr & 4) && !(cr & 0xc0) && ((cr & 1) || !(cr & 2));
 }
 static unsigned ne_control(struct netif *d) { return d->running ? 0x22 : 0x21; }
 static void ne_irq_enable(struct netif *d, bool enable) { net_write(d, 0x0f, enable ? NE_IRQS : 0, 1); }

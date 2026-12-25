@@ -11,12 +11,16 @@
 static bool nlc_cp_match(const struct pci_func *p)
 {return p->vendor==0x10ec && p->device==0x8139 && p->revision>=0x20 && p->class_code==2 && !p->subclass;}
 const struct netif_driver nlc_net_8139cp=NLC_NATIVE_DRIVER("8139cp",nlc_cp_match,256,1);
+/* Firmware activity is an enabled engine: RxOn/TxOn in Cmd or CpRxOn/CpTxOn in CpCmd. CmdReset
+ * is not: QEMU's RTL8139C+ model powers on with Cmd = CmdReset|RxBufEmpty and keeps the bit until
+ * the first Cmd write (QEMU v11.1.4 hw/net/rtl8139.c, rtl8139_reset and rtl8139_ChipCmd_write),
+ * with both engines off; a chip stuck in reset fails cp_reset_hw in cp_open instead. */
 static bool nlc_cp_idle(struct netif *d)
 {
     struct nlc_linux *c=d->driver_context;
     u32 cmd=c ? nlc_linux_read_raw(c,Cmd,1) : NLC_MMIO_NARROW_READ(d->mmio,Cmd,1);
     u32 plus=c ? nlc_linux_read_raw(c,CpCmd,2) : NLC_MMIO_NARROW_READ(d->mmio,CpCmd,2);
-    return cmd!=0xff && plus!=0xffff && !(cmd&(CmdReset|RxOn|TxOn)) && !(plus&(CpRxOn|CpTxOn));
+    return cmd!=0xff && plus!=0xffff && !(cmd&(RxOn|TxOn)) && !(plus&(CpRxOn|CpTxOn));
 }
 static const struct pci_driver *nlc_cp_driver(void) {return &cp_driver;}
 static int nlc_cp_guard(struct nlc_linux *c)

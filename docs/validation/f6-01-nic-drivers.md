@@ -106,3 +106,49 @@ multicast. The receive check above rejected any of bits 12:0, so physical
 controllers counted every frame as an error and QEMU dropped broadcasts.
 Decision: only bits 11, 10, 9, 8, 7 and 4 (mask `0x0f90`) mark a damaged
 frame; the host model now writes the device-specific status bits.
+
+## Admission of QEMU's RTL8139 and NE2000 power-on states (2026-12-25)
+
+The f6-net run on the 1.0.0-beta.1 candidate (abd665a65, image `c049471d…`)
+stopped at its first case: `rtl8139-qemu-t23` refused the card with
+`reason=firmware_active` (the refusal recorded as pre-existing in the F6-09
+section above); the runner then marked the other 23 cases `not_run`.
+
+Sources, QEMU v11.1.4 (the workstation's QEMU):
+
+- [hw/net/rtl8139.c](https://gitlab.com/qemu-project/qemu/-/raw/v11.1.4/hw/net/rtl8139.c):
+  `rtl8139_reset` sets `bChipCmdState = CmdReset`, and only
+  `rtl8139_ChipCmd_write` clears it ("Deassert reset pin before next read").
+  `ChipCmd` therefore reads `0x11` (reset, RX buffer empty) from power-on to
+  the first driver write, with both engines off. The model's revision is
+  `0x20` (RTL8139C+), so the card binds to `8139cp`, as Linux 6.12 decides
+  (`8139too` refuses revisions from `0x20`, `8139cp` refuses older ones).
+- [hw/net/ne2000.c](https://gitlab.com/qemu-project/qemu/-/raw/v11.1.4/hw/net/ne2000.c):
+  `ne2000_reset` sets only ISR and the PROM; `s->cmd` keeps its zeroed value,
+  so CR reads `0x00` (neither STA nor STP). A DP8390 resets to STP.
+- [e1000.c](https://gitlab.com/qemu-project/qemu/-/raw/v11.1.4/hw/net/e1000.c),
+  [pcnet.c](https://gitlab.com/qemu-project/qemu/-/raw/v11.1.4/hw/net/pcnet.c),
+  [tulip.c](https://gitlab.com/qemu-project/qemu/-/raw/v11.1.4/hw/net/tulip.c),
+  [eepro100.c](https://gitlab.com/qemu-project/qemu/-/raw/v11.1.4/hw/net/eepro100.c):
+  CTRL without RST and RCTL/TCTL clear; CSR0 `0x0004` (STOP); CSR5 `0xf0000000`
+  and CSR6 `0x32000040` (no SR/ST); SCB memory cleared. These states already
+  pass their drivers' idle checks.
+
+The idle checks are CiukiOS admission glue (Linux has none: it resets the
+chip), meant to leave a controller alone while firmware has an engine
+running. Decision: activity is an enabled engine only.
+
+- RTL8139 (`net_rtl8139.c`) and 8139cp (`netlinux/8139cp.c`): RxEnb/TxEnb in
+  ChipCmd, or CpRxOn/CpTxOn in CpCmd. The reset bit alone is not activity;
+  a chip stuck in reset still fails the bounded reset (`rtl_reset`,
+  `cp_reset_hw`).
+- NE2000 (`net_ne2000.c`, `netlinux/ne_isa.c`, `netlinux/pcnet_cs.c`): STA
+  without STP, or TXP (and, for the PCI driver, a page other than 0). A
+  controller that was never started is idle.
+- The four `rtl8139-*` f6-net cases expect `driver=8139cp`.
+
+Host evidence: `tests/host/net/run.sh` (the RTL8139 and NE2000 models
+admitted from `0x11` and `0x00`, refused when started or transmitting) and
+`tests/host/net/netlinux_run.py` (8139cp idle from `0x11` with CpCmd clear,
+not idle with RxOn, TxOn, CpRxOn or CpTxOn); both new checks fail on the
+previous code.

@@ -93,7 +93,7 @@ unsigned dispatch(void) {
 
     def test_arp_predicates_reject_incomplete_and_false_success(self):
         records = [dict(event='BEGIN'),
-                   dict(event='READY', driver='rtl8139', mac='52:54:00:12:34:56', mode='intx'),
+                   dict(event='READY', driver='8139cp', mac='52:54:00:12:34:56', mode='intx'),
                    dict(event='DATA', case='arp', arp='ok', mac='52:55:0a:00:02:02', tx=1, rx=1, errors=0, dropped=0),
                    dict(event='DATA', case='budget', max_irq_us=10, violations=0, interrupts=1, quarantine=0),
                    dict(event='DATA', case='cleanup', stopped=1, dma_pages=0, irq_attached=0),
