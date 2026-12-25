@@ -75,9 +75,15 @@ class CandidateTests(unittest.TestCase):
         for row in session.state:
             if row['name'] == 'launch':
                 row.update(status='pass', first_line=0, last_line=1)
-            elif row['name'] == 'choice-key':
-                boundary = rows.index('choice-key') + 1
+            elif row['name'] == 'invalid-key':
+                boundary = rows.index('invalid-key') + 1
                 row.update(status='pass', first_line=boundary - 1, last_line=boundary)
+            elif row['name'] == 'choice-key':
+                # A step's window holds the lines received until it finished (acceptance._next), so the
+                # answer to the key falls inside it (run f1feef01: BPANSWER line 999, last_line 1001).
+                start = rows.index('choice-key')
+                answered = [i for i, r in enumerate(rows) if 'BPANSWER' in r and i > start]
+                row.update(status='pass', first_line=start, last_line=answered[0] + 1 if answered else start + 1)
             elif row['name'] == 'desktop':
                 row.update(status='pass', first_line=len(rows), last_line=len(rows))
         return {r['name']: r['status'] for r in session.evaluate()['assertions']}

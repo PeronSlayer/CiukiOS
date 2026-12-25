@@ -143,7 +143,7 @@
           "name": "no-early-return",
           "check": "batchpause",
           "from": "launch",
-          "to": "choice-key",
+          "to": "invalid-key",
           "pattern": "^\\[console\\] dosbox: program returned vm=\\d+ generation=\\d+ early=\\d+$",
           "max": 0
         },
@@ -151,7 +151,7 @@
           "name": "no-early-cleanup",
           "check": "batchpause",
           "from": "launch",
-          "to": "choice-key",
+          "to": "invalid-key",
           "pattern": "^\\[dosvm\\] lifecycle stage=cleanup vm=\\d+ generation=\\d+ .*",
           "max": 0
         },
@@ -159,7 +159,7 @@
           "name": "no-early-answer",
           "check": "batchpause",
           "from": "launch",
-          "to": "choice-key",
+          "to": "invalid-key",
           "pattern": "^\\[dosproof\\] vm=<<bp_vm>> gen=<<bp_gen>> fixture=BPANSWER result=pass$",
           "max": 0
         },

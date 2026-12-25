@@ -342,3 +342,20 @@ PAUSE key, invalid X and valid Y when a current shell qualification exists.
 Round 2 commands, sandbox limitations and exact lead reruns are recorded in
 `build/codex/batchpause-report.md`. No Round 2 QEMU or hardware result is
 claimed. The lead must run the separate candidate before promoting it.
+
+## First QEMU run of the candidate suite (2026-12-25)
+
+Run `f1feef01` on the 1.0.0-beta.1 candidate (abd665a65, image `c049471d…`):
+every step passed (BPAUSE, BPCHOICE, the invalid key, BPANSWER after `y`,
+one return, one cleanup, the desktop), but `no-early-answer` failed. Its
+window ran `to` `choice-key`, and a step's window holds the lines received
+until the step finished (`scripts/test/acceptance.py` `_next`): BPANSWER,
+the answer to `y`, came at line 999, inside the `choice-key` step (lines
+971–1001). The host test modelled that step as ending before the answer.
+
+Decision: the three `no-early-*` assertions end at `invalid-key`, the step
+before the `y` key (the `x` press and its 5 s wait), which is the period the
+assertions are about. The host model now places the answer inside
+`choice-key`, and fails with the old window. The recorded run re-evaluated
+with the new definition passes all six assertions (old definition: the same
+single failure).
