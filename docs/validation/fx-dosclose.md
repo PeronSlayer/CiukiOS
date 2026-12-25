@@ -276,3 +276,190 @@ Gate counts (unchanged from round 2):
 | Cuts during the hard-error mark FAT16/FAT32 | 16/16 | 16/16 |
 | `writeback` CPU audit mean/max µs | 716/4242 | 679/3664 |
 | filesystem groups (`host_fs_tests.sh`) | n/a | 95/95 |
+
+## fx-dosclose4: QEMU run e530d946 on the USB stick
+
+Directive fx-dosclose4 (lead scratch). Analysis and host tests 2026-12-25
+(workstation `date` checked) on `f718ffe07`. Run analysed: suite
+`tests/suites/fx-dosclose.json`, image `c049471d…` (commit `abd665a65`), run
+`fx-dosclose/e530d946`, failed at step `recorded` (120 s). Host commands, exit
+codes and logs: `build/codex/dosclose4-report.md`.
+
+### What the run shows
+
+`serial.log` lines 1182-1241: every barrier around the append is run by the
+DOS VM task, `task=dosvm#95`. The armed sector (`lba=176`, the only data
+sector of the 104-byte `F00000.TXT`) fails three times
+(`command_error ... errors=1..3`), then the barrier returns
+`bytes=512 error=-5` (52429-52487 ms) followed by a successful one; then
+three more failures (`errors=4..6`) and again `error=-5` then 0 (52499-52542
+ms). The storage writer's next pass prints one record, line 1241:
+`write fault drive=E disk=4294967295 faults=6 lost=2 hard_error=recorded
+scope=sector fallback=lost resident=0`. No `faults=1 lost=0 ... fallback=retry`
+record exists.
+
+### Cause (code reading, reproduced on the host)
+
+1. The stick is a removable volume, so write-behind is off by default:
+   `fat.c` `lazy_allowed` (528-532) requires
+   `!v->removable_trusted || p->removable_write_behind`, and
+   `system_perf_default` sets `removable_write_behind` to 0. This follows
+   Windows 98: the Resource Kit makes removable write-behind an option to
+   select ("Select the Enable write-behind caching on all removable disk
+   drives check box", ch. 26, `wrkc26_4.htm`), and with write-behind disabled
+   "When a program indicates that data is written to the disk, the data is on
+   the disk and not in a cache waiting to be written to the disk" (ch. 10,
+   `wrkc10_9.htm`). Project record: `docs/design/win98-class-resource-
+   management.md` ("CiukiOS keeps write-through for safety").
+2. Each DOS write's FAT transaction therefore publishes durably before the call
+   returns (`fat.c` 667 `transaction_publish(v,!v->write_behind)` →
+   `transaction_durable` → `cache_barrier_record`), in the caller's task.
+3. An explicit durability request retries at once (design rule 5, R3-1):
+   `cache.c` `barrier_run` 2302 and 2321,
+   `if (e && explicit && s->marked && fault_absorb(s,e)==0 && ...) continue;`.
+   One write spends the sector's `CACHE_WRITE_ATTEMPTS` (3) and gives it up
+   (`fault_loss`, which restarts `attempts` at 0 for the next failing sector).
+4. FreeCOM's `TYPE CON >> E:\F00000.TXT` writes each line and then `"\r\n"`
+   separately (`third_party/freedos/freecom-master/cmd/type.c` 73-74, then a
+   final write at 78). The second write dirties the same sector again: three
+   more attempts, a second loss, `faults=6 lost=2`.
+5. The serial record comes from the storage writer's pass (`mount.c`
+   3476-3497), which prints only when the counters changed since its previous
+   pass. Both writes finished between two passes: one merged record.
+
+The suite's `recorded` step (a lazy-writer record after the first failed
+attempt) and the `lost=1` record assume write-behind, which a USB stick does
+not use by default. Which side changes is a lead decision (below).
+
+### Silent loss on write-through (fixed)
+
+On a write-through volume `transaction_durable` absorbs the recorded loss so
+the write succeeds (`fat.c` 4154; its comment: "the loss is reported to its
+owners at close"). But `vfs_description_changed_locked` counted the durable
+change as settled (`vfs.c` 4014,
+`now=state.accepted>state.durable ? state.accepted : 0`), so the owner's
+close returned 0. The loss was reported to nobody (contrary to rules 6 and 7).
+Host reproductions on `f718ffe07` sources: `test_vcache` "the owner's close
+returned 0 after two lost write-through writes"; unified IFS 1106h close
+`ax=4358 cf=0 raise=0`. The case's `close-fault` step would have failed too.
+
+Change:
+
+- `fat.h`/`fat.c`: the source volume counts the durable publications that
+  absorbed a recorded loss (`fault_absorbed`).
+- `vfs.c`: the turn owner's snapshot `fault_seen` is taken at the outermost
+  writer-turn take. Turn suspensions keep it (`turn_seen_save` and
+  `turn_seen_restore` in the transaction guard and `wait_unturned`), because
+  the durability wait runs without the turn (`fat.c`
+  `transaction_publish_images`).
+- `vfs_description_changed_locked` charges a difference to the description
+  being changed: `lazy_version=accepted`, `lazy_first=fault_high`. At close,
+  `lazy_lost` then reports the write fault once: DOS error 29, INT 24h AH=09h,
+  DI=0Ah. Descriptions that changed nothing are not charged. A writer whose
+  change ran while the owner's turn was suspended can also be charged
+  (over-report; other paths in rule 6); the owner itself is never missed,
+  because the count is read and consumed before any namespace drop (review
+  F1, below).
+
+### `disk=4294967295`
+
+`storage_volume.disk` indexes the fixed-disk table `s->raw[]` (`STORAGE_DISKS`
+16, `mount.c` 482 and 628), used by DISK_GET_INFO and disk leases. USB,
+PCMCIA and floppy volumes are not in that table: `mount.c` 709, 766, 1171
+(USB `add_removable`) and 1322 set `disk=UINT32_MAX`, and the record prints it
+with `%u`. It is the "no fixed disk" sentinel. Not changed.
+
+### Producer retries on write-behind volumes (not changed)
+
+On a write-behind volume (fixed disks by default), once the lazy writer's first
+fault leaves `barrier_pending` set (`faults=1 lost=0`, retrying), a producer's
+reservation returns `-FS_EAGAIN` (`cache.c` 1738). Its EAGAIN branch then runs
+the pending barrier as explicit (`cache.c` 1798) and spends the remaining
+attempts at once, before the dirty-age backoff. Host probe: a `mkdir`, or
+writes past twice the dirty budget, reached `faults=3 lost=1` with the clock
+frozen. Left for the lead (latency and liveness of producers).
+
+### Decisions (lead, 2026-12-25)
+
+- D1: (a). The default stick is write-through (Windows 98 Resource Kit ch. 26
+  and ch. 10; `win98-class-resource-management.md`), and the kernel follows
+  that model. The suite's `recorded` step asserted an intermediate
+  write-behind record that this model never produces; it is merged into the
+  `lost` step, which waits (from the `append` step's first line) for one
+  record with `faults=[1-9]\d* lost=[1-9]\d* hard_error=recorded
+  scope=sector fallback=lost resident=0`. The hard-error, abandonment and
+  residency checks stay; the close-fault step and the `one-close-fault`
+  assertion are unchanged. Rule 7 of `fat-metadata-write-behind.md` now says
+  that the record carries the counts cumulated since the writer's last pass.
+- D2: not changed for 1.0.0-beta.1. Producers that run a pending barrier
+  after the lazy writer's first fault (cache.c 1738/1798) stay as they are;
+  the change touches producer liveness under the vfs lock and needs its own
+  directive and QEMU evidence.
+- D3: the `UINT32_MAX` sentinel stays and is documented in rule 7.
+
+### Review rv-dosclose4 (REWORK, fixed by the lead)
+
+- F1 (Medium): `vfs_description_changed_locked` read and consumed the
+  absorbed count after `lazy_state`, whose VFS_IO drops the namespace lock.
+  A caller that already gave up the turn (native ftruncate, Win32
+  SetEndOfFile/SetFileTime/CreateFile attributes) could meet another
+  writer's fresh take there (snapshot resynced: silent loss) or a resumed
+  owner's restore (the wrong description charged, the owner missed). The read
+  and the consumption now happen before `lazy_state`. New host test
+  `fault_write_through_turnless` (FAT16, FAT32): a turn-less
+  `FAT_TX_WRITE`, with and without another writer taking drive C's turn
+  inside lazy_state's VFS_IO (host-only hook `vfs_host_completion_window`,
+  `FS_HOST`). With the read after `lazy_state` the window variant fails
+  (owner close 0, `test_vcache.c:563`); with the fix both pass
+  (`fx-dosclose4 checks=72`).
+- F2 (model): the write returns success on a write-through stick and the loss
+  is reported at close, while Windows 98 reports it on the write request.
+  Description-less metadata calls (rename, delete, mkdir, attributes or
+  times by path) also return success, and their loss is reported only by the
+  volume record (re-review L1). Pre-existing since round 2; recorded as a
+  deviation in rule 6 and listed for the owner; a later directive decides
+  whether a recorded loss goes back to the call itself.
+- F3 (Low): further over-report paths (write-behind reclaim checkpoints,
+  `FAT_TX_LOG_WRITE`) recorded in rule 6.
+- F4 (Low): rule 7 now says an intermediate `fallback=retry` record appears
+  only when a writer pass runs between attempts.
+- F5 (Low): the absorption (rule 5) and the charge (rule 6) are in the design
+  document.
+
+### Host evidence (fx-dosclose4)
+
+"Before" = the same test sources compiled against `f718ffe07`
+`src/kernel/{fs,vm,core,include}` and `src/shared` exported with `git archive`.
+
+| Test | Before (`f718ffe07`) | After |
+| --- | --- | --- |
+| `test_vcache` `fault_write_through` (FAT16/32): write-through removable volume, 104-byte file, armed data sector, writes of 23, 2 and 0 bytes | FAIL: owner's close returned 0 (silent loss) | PASS: faults 3/1 after the first write, 6/2 after the second, clock unchanged, writer pass writes nothing, disk keeps the old bytes, owner's close -5 once, unrelated close 0, delete/rename/new file succeed, next start ScanDisk thorough |
+| same, another writer takes and drops drive C's turn during each durability wait (from the volume's publication observer) | n/a (first variant already fails) | PASS (4 intrusions); with `turn_seen_restore` disabled: FAIL, silent loss |
+| `dos_file_api_test --dosclose-ifs-write-through` (unified IFS 1109h writes, 1106h close) | FAIL: `ax=4358 cf=0 raise=0` | PASS: error 29, INT 24h AH=09h DI=0Ah, slot and SFT released, no Retry armed; unrelated close silent; 1113h delete, rename, new file succeed |
+
+Regression runs on the final sources, all exit 0:
+
+- `tests/host/dos/run_file_api.sh`: 9 of 9 groups.
+- `scripts/test/host_fs_tests.sh` groups `--vcache`, `--storage` (STORAGE
+  checks=4732), `--publication`, `--ordered-write`, `--description-slots`,
+  `--cache-reservation`, `--writer-wake` and `--fat12`.
+- `test_writeback`, `test_fairness`.
+- `test_kernel32.py` `test_shell_save_final_close_publication_error` (Win32
+  close path).
+- Kernel-flag compiles of `vfs.c` and `fat.c`, with no symbol delta from the
+  base.
+- `native_layout_inventory.py --check-classes`.
+
+QEMU was not run.
+
+### Re-review rv-dosclose4b (SHIP)
+
+F1 verified caller by caller; the host-only hook is absent from the kernel
+object; the turn-less test fails without the fix. Documentation precision
+(L1: description-less metadata losses; N1: sections never reaches the window;
+N2: rule 5 wording) fixed at merge. Follow-ups outside this item: a
+caller-level write-through fault test for native ftruncate or Win32
+SetFileTime (N3), and P1: `sections.c` grows a FAT file through
+`file_truncate_locked` under `vfs_lock(vfs,0)` without a drive reservation,
+so `vfs_fat_transaction_locked` refuses it with `-FS_EIO` (CreateFileMapping
+larger than its file; by code reading, not yet reproduced).

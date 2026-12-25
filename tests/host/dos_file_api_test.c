@@ -1273,6 +1273,7 @@ int main(int argc,char **argv) {
         else if (!strcmp(m,"-unrelated")) dosclose_bridge_tests(false);
         else if (!strcmp(m,"-ifs-owner")) dosclose_ifs_tests(true);
         else if (!strcmp(m,"-ifs-unrelated")) dosclose_ifs_tests(false);
+        else if (!strcmp(m,"-ifs-write-through")) dosclose_ifs_write_through();   /* fx-dosclose4 */
         else return 2;
         assert(!blk_request_pool_host_cleanup()); assert(!allocations_live); return 0;
     }

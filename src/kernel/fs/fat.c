@@ -4150,8 +4150,13 @@ static int transaction_durable(struct fat_volume *v) {
     int e=cache_barrier_record(v->cache,v->dev,&v->completion);
     /* fx-dosclose round 2: the frontier was finished after a recorded write
      * fault (hard-error mark durable, failed sectors abandoned): ordering
-     * proceeds; the loss is reported to its owners at close. */
-    if (e && v->completion.recorded && v->completion.error==e && !t->strict_durability) e=0;
+     * proceeds; the loss is reported to its owners at close. fx-dosclose4:
+     * counted, so that the change whose publication absorbed it is charged
+     * with it (vfs_description_changed_locked), not only lazy-writer losses. */
+    if (e && v->completion.recorded && v->completion.error==e && !t->strict_durability) {
+        __atomic_add_fetch(&t->source->fault_absorbed,1,__ATOMIC_RELAXED);
+        e=0;
+    }
     if (!e) {
         t->dependency=t->last_published; t->durable_group=v->publication_group;
         t->undurable=false; t->open_group=0;
