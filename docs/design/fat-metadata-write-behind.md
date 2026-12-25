@@ -297,7 +297,7 @@ integration instructions.
 | Safe restart / suspend | Keep `test_power_end.c`, `test_storage_power_flush.c`, storage and log recovery assertions. Start with dirty data **and** metadata; success survives a simulated reboot, failed drains retain in-use state and refuse transition. |
 | Resize / conversion / defrag | Keep their explicit lock/drain and existing redo commit/apply/clear barriers. No journal record, MBR/EBR publication or loader-replay boundary becomes lazy. Exercise pending ordinary metadata before lease acquisition. Existing old/new and replay assertions remain strict. |
 | Accounts / OWNER | Keep allocator high-water marks, account intent/database/checkpoint commits, OWNER snapshot-before-marker barriers, namespace bindings and fail-closed recovery. Audit rename-to-final callers for an explicit subsequent commit. Extend real VFS-backed power cuts, including resize-owner reopen. Account UI success still follows its service's durable receipt. |
-| Global disable / removable option | Read hits remain cached; ordinary writes and metadata are stable on success when disabled globally or on write-through removable media (except a recorded data loss absorbed by a non-strict ordering checkpoint: reported at close, rules 5 and 6). Test old settings files, protected persistence, restart application, option precedence and missing/changed media. |
+| Global disable / removable option | Read hits remain cached; ordinary writes and metadata are stable on success when disabled globally or on write-through removable media (except a recorded loss, data or metadata, absorbed by a non-strict ordering checkpoint: reported at the close of the changed description, or only by the volume record for a change without one, rules 5-7). Test old settings files, protected persistence, restart application, option precedence and missing/changed media. |
 | Wise measurement | Extend the existing production Win32/VFS/FAT/cache fixture with create/write/time/attribute/close/rename, the live worker and explicit final drain. Count foreground barriers, worker checkpoints, hardware flush commands, bytes, dirty/phase-image peak and wall time. Run enabled vs disabled with identical files and modeled device delays. Assert identical aliases/content/fsck and zero per-file barriers below budget, not merely faster host CPU time. |
 
 Use existing `test_cache_writeback`, `test_fat_transactions`, FAT concurrency,
@@ -585,7 +585,8 @@ Rules (`cache.c`, `cache.h`, `fat.c`, `mount.c`, `vfs.c`, `fdtable.c`,
    rule R3-2) keeps an abandoned metadata image resident until unmount; file
    data keeps this rule (a later read sees the disk's bytes).
 5. **Explicit durability** (68h, 6Ch auto-commit, FlushFileBuffers, fsync,
-   FAT ordering checkpoints, drive flush, shutdown) retries at once instead of
+   FAT ordering checkpoints of a strict transaction (multi-sector rename
+   journal), drive flush, shutdown) retries at once instead of
    waiting, finishes its frontier with the failed sectors abandoned and returns
    the error to its caller (`cache_completion.recorded`). The FAT driver then
    treats the frontier as complete (`publication_durable` advances, transaction
@@ -593,8 +594,11 @@ Rules (`cache.c`, `cache.h`, `fat.c`, `mount.c`, `vfs.c`, `fdtable.c`,
    description is settled: its close does not report the same loss again.
    A non-strict FAT ordering checkpoint inside an ordinary write, truncate or
    metadata change (`transaction_durable`, not strict durability) absorbs the
-   recorded error instead of returning it, so that call succeeds; the loss
-   then goes to the close under rule 6 (fx-dosclose4).
+   recorded error (data or metadata) instead of returning it, so that call
+   succeeds; the loss then goes to the close of the changed description under
+   rule 6 (fx-dosclose4). A change without a description (rename, delete,
+   mkdir, attributes or times by path) has no close: its loss is reported only
+   by the volume record (rule 7).
 6. **Owner report.** A close reports the loss to a description whose
    unsettled changes, accepted in `[lazy_first, lazy_version]`, meet the loss
    window; a later change of the same description (an FCB close stamp, a
@@ -620,9 +624,11 @@ Rules (`cache.c`, `cache.h`, `fat.c`, `mount.c`, `vfs.c`, `fdtable.c`,
    the failure on the write request itself (Resource Kit ch. 10: "When a
    program indicates that data is written to the disk, the data is on the
    disk"). CiukiOS returns success from the write and reports the loss at the
-   close, since round 2 of fx-dosclose; returning a recorded data loss to the
-   write call (INT 24h write fault with Retry, the data still in the caller's
-   buffer) needs its own directive.
+   close, since round 2 of fx-dosclose; a description-less metadata call
+   (rename, delete, mkdir, attributes or times by path) also returns success,
+   and its loss is reported only by the volume record. Returning a recorded
+   loss to the call itself (for a write: INT 24h write fault with Retry, the
+   data still in the caller's buffer) needs its own directive.
 7. **Volume record (no silent loss).** The HrdErr bit is durable from the first
    failure. A clean shutdown sets the clean bit and keeps the HrdErr bit
    (`set_clean_copy_durable`), so the next start sees `FAT_RO_IO_FLAG` and runs
@@ -638,8 +644,9 @@ Rules (`cache.c`, `cache.h`, `fat.c`, `mount.c`, `vfs.c`, `fdtable.c`,
    appear once with the cumulated counts: on a write-through volume (a
    removable disk with write-behind off, the default) a write spends its
    attempts inside the call, and an intermediate `fallback=retry` record
-   appears only if a writer pass runs between two attempts (fx-dosclose4). `disk=` is the fixed-disk index; volumes without
-   one (USB, PCMCIA, floppy) print `UINT32_MAX` (4294967295).
+   appears only if a writer pass runs between two attempts (fx-dosclose4).
+   `disk=` is the fixed-disk index; volumes without one (USB, PCMCIA,
+   floppy) print `UINT32_MAX` (4294967295).
 8. **Drivers.** The rules need a per-request error. USB mass storage fails only
    the command and keeps the medium (`usb_storage.c` fx-17, Linux sd model).
    The parallel ATA driver (`ata.c` `failure`) and the native SATA driver

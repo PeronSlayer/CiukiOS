@@ -402,7 +402,7 @@ frozen. Left for the lead (latency and liveness of producers).
 - F1 (Medium): `vfs_description_changed_locked` read and consumed the
   absorbed count after `lazy_state`, whose VFS_IO drops the namespace lock.
   A caller that already gave up the turn (native ftruncate, Win32
-  SetEndOfFile/SetFileTime/CreateFile attributes, sections) could meet another
+  SetEndOfFile/SetFileTime/CreateFile attributes) could meet another
   writer's fresh take there (snapshot resynced: silent loss) or a resumed
   owner's restore (the wrong description charged, the owner missed). The read
   and the consumption now happen before `lazy_state`. New host test
@@ -414,9 +414,11 @@ frozen. Left for the lead (latency and liveness of producers).
   (`fx-dosclose4 checks=72`).
 - F2 (model): the write returns success on a write-through stick and the loss
   is reported at close, while Windows 98 reports it on the write request.
-  Pre-existing since round 2; recorded as a deviation in rule 6 and listed
-  for the owner; a later directive decides whether a recorded data loss goes
-  back to the write call.
+  Description-less metadata calls (rename, delete, mkdir, attributes or
+  times by path) also return success, and their loss is reported only by the
+  volume record (re-review L1). Pre-existing since round 2; recorded as a
+  deviation in rule 6 and listed for the owner; a later directive decides
+  whether a recorded loss goes back to the call itself.
 - F3 (Low): further over-report paths (write-behind reclaim checkpoints,
   `FAT_TX_LOG_WRITE`) recorded in rule 6.
 - F4 (Low): rule 7 now says an intermediate `fallback=retry` record appears
@@ -449,3 +451,15 @@ Regression runs on the final sources, all exit 0:
 - `native_layout_inventory.py --check-classes`.
 
 QEMU was not run.
+
+### Re-review rv-dosclose4b (SHIP)
+
+F1 verified caller by caller; the host-only hook is absent from the kernel
+object; the turn-less test fails without the fix. Documentation precision
+(L1: description-less metadata losses; N1: sections never reaches the window;
+N2: rule 5 wording) fixed at merge. Follow-ups outside this item: a
+caller-level write-through fault test for native ftruncate or Win32
+SetFileTime (N3), and P1: `sections.c` grows a FAT file through
+`file_truncate_locked` under `vfs_lock(vfs,0)` without a drive reservation,
+so `vfs_fat_transaction_locked` refuses it with `-FS_EIO` (CreateFileMapping
+larger than its file; by code reading, not yet reproduced).

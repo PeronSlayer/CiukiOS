@@ -4047,7 +4047,7 @@ void vfs_description_changed_locked(struct vfs *v, struct vfs_description *d, st
     /* Read and consume the absorbed losses before lazy_state: its VFS_IO
      * drops the namespace lock, and a caller that already gave up the turn
      * (vfs_fat_transaction_locked without an outer turn: native ftruncate,
-     * Win32 SetEndOfFile/SetFileTime, sections) could otherwise meet another
+     * Win32 SetEndOfFile/SetFileTime/CreateFile attributes) could meet another
      * writer's fresh take (turn_hold resyncs fault_seen) or a resumed owner's
      * restore there (review rv-dosclose4 F1). Nothing drops the namespace lock
      * between the transaction and this point. */
