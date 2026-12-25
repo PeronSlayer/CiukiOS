@@ -527,6 +527,45 @@ static void fault_write_through(struct fake *f,bool intrude) {
     else printf("PASS fx-dosclose4 FAT%u write-through removable write fault: each FreeCOM write spends %u attempts at once (faults=%u lost=2, no writer pass in between), FAT[1] hard error durable, owner told once at close, unrelated close clean, stick writable\n",
                 vol.type,CACHE_WRITE_ATTEMPTS,2*CACHE_WRITE_ATTEMPTS);
 }
+/* Review rv-dosclose4 F1: a change whose transaction took and gave up the
+ * turn itself (vfs_fat_transaction_locked without an outer turn, as native
+ * ftruncate and Win32 SetEndOfFile/SetFileTime do) reaches
+ * vfs_description_changed_locked without the turn. lazy_state's VFS_IO drops
+ * the namespace lock there; window: another writer takes and drops drive C's
+ * turn inside it (turn_hold resyncs fault_seen). The absorbed loss must
+ * still be charged to this change and reported once at its close. */
+extern void (*vfs_host_completion_window)(struct vfs *);
+static unsigned window_takes;
+static void take_turn_in_window(struct vfs *v) {
+    (void)v; vfs_host_completion_window=0;
+    vfs_lock(&vfs,0); uint32_t taken=0;
+    if (!vfs_turn_take_locked(&vfs,1u<<2,&taken) && taken) { window_takes++; vfs_turn_drop_locked(&vfs,taken); }
+    vfs_unlock(&vfs);
+}
+static void fault_write_through_turnless(struct fake *f,bool window) {
+    mounted_faults(f,true); vol.removable_trusted=true; cache.writer_online=true; size_t n;
+    int h=make_file("C:/F00000.TXT"); memset(big,'C',104); OK(vfs_write(&table,h,big,104,&n)); OK(vfs_close(&table,h));
+    f->fail_write=first_sector("C:/F00000.TXT");
+    int t=vfs_open(&table,"C:/F00000.TXT",VFS_WRITE,VFS_DENY_NONE,0); CHECK(t>=0);
+    struct vfs_description *d=table.handles[t];
+    vfs_lock(&vfs,1u<<2); size_t written=0;
+    R4(!vfs_fat_transaction_locked(&vfs,&vol,(struct fat_transaction_args){.op=FAT_TX_WRITE,.entry=&d->node->entry,
+        .cursor=&d->cursor,.position=104,.data=(const uint8_t *)"lost by the lazy writer",.size=23,.done=&written}) && written==23);
+    struct cache_fault_state st; OK(cache_fault_state(&cache,vol.dev,&st));
+    R4(st.lost==1 && !vfs.turn_depth[2] && vol.fault_absorbed!=vol.fault_seen);   /* absorbed, turn given up */
+    window_takes=0; if (window) vfs_host_completion_window=take_turn_in_window;
+    vfs_description_changed_locked(&vfs,d,&vol);
+    vfs_host_completion_window=0; R4(!window || window_takes==1);
+    vfs_unlock(&vfs);
+    int closed=vfs_close(&table,t);
+    if (closed!=-FS_EIO) fprintf(stderr,"fx-dosclose4 FAT%u turn-less change%s: the owner's close returned %d after a lost write-through write (silent loss)\n",
+                                 vol.type,window ? " (turn taken inside lazy_state's VFS_IO)" : "",closed);
+    R4(closed==-FS_EIO && !table.handles[t]);
+    f->fail_write=UINT64_MAX;
+    unmounted(); next_start(f); fake_reset(f);
+    printf("PASS fx-dosclose4 FAT%u turn-less change on a write-through removable volume%s: owner told once at close\n",
+           vol.type,window ? ", another writer takes the turn inside lazy_state's VFS_IO" : "");
+}
 static void role_age(struct fake *f) {
     const unsigned age[]={1000,500,2000};
     for (unsigned role=0;role<3;role++) {
@@ -553,7 +592,8 @@ int main(int argc,char **argv) {
         phase_cuts_faults=true; phase_cuts(f); phase_cuts_faults=false;
         if (vol.type!=12) { fault_transient(f); fault_lost(f); fault_commit(f); fault_mark_cuts(f); }
         fault_unrecorded(f);
-        if (vol.type!=12) { fault_metadata_resident(f); lost_bound(f); fault_write_through(f,false); fault_write_through(f,true); }
+        if (vol.type!=12) { fault_metadata_resident(f); lost_bound(f); fault_write_through(f,false); fault_write_through(f,true);
+                             fault_write_through_turnless(f,false); fault_write_through_turnless(f,true); }
         fake_close(f); free(f);
     }
     printf("PASS fx-dosclose round 2 checks=%u\n",round2_checks);

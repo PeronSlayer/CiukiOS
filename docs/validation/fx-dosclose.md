@@ -357,7 +357,9 @@ Change:
   `lazy_lost` then reports the write fault once: DOS error 29, INT 24h AH=09h,
   DI=0Ah. Descriptions that changed nothing are not charged. A writer whose
   change ran while the owner's turn was suspended can also be charged
-  (over-report); the owner itself is never missed.
+  (over-report; other paths in rule 6); the owner itself is never missed,
+  because the count is read and consumed before any namespace drop (review
+  F1, below).
 
 ### `disk=4294967295`
 
@@ -394,6 +396,33 @@ frozen. Left for the lead (latency and liveness of producers).
   the change touches producer liveness under the vfs lock and needs its own
   directive and QEMU evidence.
 - D3: the `UINT32_MAX` sentinel stays and is documented in rule 7.
+
+### Review rv-dosclose4 (REWORK, fixed by the lead)
+
+- F1 (Medium): `vfs_description_changed_locked` read and consumed the
+  absorbed count after `lazy_state`, whose VFS_IO drops the namespace lock.
+  A caller that already gave up the turn (native ftruncate, Win32
+  SetEndOfFile/SetFileTime/CreateFile attributes, sections) could meet another
+  writer's fresh take there (snapshot resynced: silent loss) or a resumed
+  owner's restore (the wrong description charged, the owner missed). The read
+  and the consumption now happen before `lazy_state`. New host test
+  `fault_write_through_turnless` (FAT16, FAT32): a turn-less
+  `FAT_TX_WRITE`, with and without another writer taking drive C's turn
+  inside lazy_state's VFS_IO (host-only hook `vfs_host_completion_window`,
+  `FS_HOST`). With the read after `lazy_state` the window variant fails
+  (owner close 0, `test_vcache.c:563`); with the fix both pass
+  (`fx-dosclose4 checks=72`).
+- F2 (model): the write returns success on a write-through stick and the loss
+  is reported at close, while Windows 98 reports it on the write request.
+  Pre-existing since round 2; recorded as a deviation in rule 6 and listed
+  for the owner; a later directive decides whether a recorded data loss goes
+  back to the write call.
+- F3 (Low): further over-report paths (write-behind reclaim checkpoints,
+  `FAT_TX_LOG_WRITE`) recorded in rule 6.
+- F4 (Low): rule 7 now says an intermediate `fallback=retry` record appears
+  only when a writer pass runs between attempts.
+- F5 (Low): the absorption (rule 5) and the charge (rule 6) are in the design
+  document.
 
 ### Host evidence (fx-dosclose4)
 

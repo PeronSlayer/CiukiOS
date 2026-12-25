@@ -4018,8 +4018,16 @@ static int finish_shrink_locked(struct vfs_table *t,struct vfs_description *d) {
 static bool lazy_tracked(const struct vfs_description *d, const struct fat_volume *vol) {
     return d && !d->network && vol && vol->dev && !vol->dev->logical;
 }
+#ifdef FS_HOST
+/* Host tests only (test_vcache fault_write_through_turnless): runs inside
+ * lazy_state's VFS_IO, where the namespace lock is dropped. */
+void (*vfs_host_completion_window)(struct vfs *);
+#define COMPLETION_WINDOW(v) (vfs_host_completion_window ? vfs_host_completion_window(v) : (void)0)
+#else
+#define COMPLETION_WINDOW(v) ((void)0)
+#endif
 static int lazy_state(struct vfs *v, struct fat_volume *vol, struct cache_completion *state) {
-    return v->active ? VFS_IO(v,cache_completion(vol->cache,vol->dev,state)) :
+    return v->active ? VFS_IO(v,(COMPLETION_WINDOW(v),cache_completion(vol->cache,vol->dev,state))) :
                        cache_completion(vol->cache,vol->dev,state);
 }
 /* fx-dosclose round 2: the description's unsettled changes, accepted in
@@ -4036,6 +4044,15 @@ static void lazy_settle(struct vfs_description *d) { d->lazy_version=0; d->lazy_
 void vfs_description_changed_locked(struct vfs *v, struct vfs_description *d, struct fat_volume *vol) {
     if (!lazy_tracked(d,vol)) return;
     struct cache_completion state={0};
+    /* Read and consume the absorbed losses before lazy_state: its VFS_IO
+     * drops the namespace lock, and a caller that already gave up the turn
+     * (vfs_fat_transaction_locked without an outer turn: native ftruncate,
+     * Win32 SetEndOfFile/SetFileTime, sections) could otherwise meet another
+     * writer's fresh take (turn_hold resyncs fault_seen) or a resumed owner's
+     * restore there (review rv-dosclose4 F1). Nothing drops the namespace lock
+     * between the transaction and this point. */
+    uint32_t absorbed=__atomic_load_n(&vol->fault_absorbed,__ATOMIC_RELAXED);
+    bool absorbed_here=absorbed!=vol->fault_seen; vol->fault_seen=absorbed;
     int e=lazy_state(v,vol,&state);
     /* An unknown frontier is at risk, and stays so until it is settled. */
     if (e || d->lazy_version==UINT64_MAX) { d->lazy_version=UINT64_MAX; return; }
@@ -4047,9 +4064,7 @@ void vfs_description_changed_locked(struct vfs *v, struct vfs_description *d, st
      * so the lost sector may hold this change: it is at risk inside the loss
      * window (lazy_first at fault_high), owed to the close (design rule 6),
      * not settled by the durable frontier. Consumed here, once. */
-    uint32_t absorbed=__atomic_load_n(&vol->fault_absorbed,__ATOMIC_RELAXED);
-    bool lost_here=absorbed!=vol->fault_seen && state.fault && state.fault_high;
-    vol->fault_seen=absorbed;
+    bool lost_here=absorbed_here && state.fault && state.fault_high;
     uint64_t now=state.accepted>state.durable || lost_here ? state.accepted : 0;
     /* Earlier changes still at risk, or covered by a recorded loss: keep the
      * oldest, extend the newest (round 2: an FCB close stamp after the loss
