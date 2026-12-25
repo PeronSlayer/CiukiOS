@@ -16,15 +16,16 @@ static bool ne_match(const struct pci_func *p)
  * CR = 0x20). Neither STA nor STP is idle only in the reset state: ISR.RST is "set when NIC enters
  * reset state, cleared when a Start Command is issued" (DP8390D). QEMU's NE2000 powers on with
  * CR = 0x00 and ISR = RST (QEMU v11.1.4 hw/net/ne2000.c, ne2000_reset never sets s->cmd).
- * Reading the page-0 ISR acknowledges nothing. */
+ * RST with OVW is an overflowed running chip. Reading the page-0 ISR acknowledges nothing. */
 static bool ne_idle(struct netif *d)
 {
     unsigned cr = net_read(d, 0, 1);
     if (cr == 0xff || (cr & 0xc4)) return false;   /* TXP, or a page other than 0 */
     if (cr & 1) return true;                        /* STP */
     if (cr & 2) return false;                       /* STA without STP: running */
+    /* RST is also set on a receive-ring overflow (with OVW, 0x10) of a running chip. */
     unsigned isr = net_read(d, 7, 1);
-    return isr != 0xff && (isr & 0x80);
+    return isr != 0xff && (isr & 0x90) == 0x80;
 }
 static unsigned ne_control(struct netif *d) { return d->running ? 0x22 : 0x21; }
 static void ne_irq_enable(struct netif *d, bool enable) { net_write(d, 0x0f, enable ? NE_IRQS : 0, 1); }

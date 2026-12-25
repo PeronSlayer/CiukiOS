@@ -701,8 +701,9 @@ static void test_admission(enum model_kind kind)
     }
     if (kind == M_NE) {
         /* Firmware activity: STA without STP, TXP, a running chip as Linux lib8390 leaves it
-         * (CR = 0x20 with RST clear), or neither STA nor STP outside the reset state. */
-        static const uint8_t active[][2] = {{0x02, 0x80}, {0x25, 0x80}, {0x20, 0}, {0x00, 0}, {0x60, 0x80}};
+         * (CR = 0x20 with RST clear, or RST with OVW after an unserviced overflow), or neither STA nor
+         * STP outside the reset state. */
+        static const uint8_t active[][2] = {{0x02, 0x80}, {0x25, 0x80}, {0x20, 0}, {0x00, 0}, {0x60, 0x80}, {0x20, 0x90}};
         for (unsigned i = 0; i < sizeof(active) / sizeof(active[0]); i++) {
             model_setup(&h, &d, kind); h.reg[0] = active[i][0]; h.reg[7] = active[i][1];
             CHECK(model_attach(&h, &d) == -16 && !h.writes && !config_writes);

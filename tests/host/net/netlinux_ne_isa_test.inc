@@ -62,6 +62,7 @@ static void ni_setup(void)
     ni.command=0x00;ni.status=0x80;T(nlc_native_idle(&device));
     ni.status=0;T(!nlc_native_idle(&device));
     ni.command=0x20;T(!nlc_native_idle(&device));
+    ni.status=0x90;T(!nlc_native_idle(&device));ni.status=0;
     ni.command=0x22;ni.status=0x80;T(!nlc_native_idle(&device));
     ni.command=0x25;T(!nlc_native_idle(&device));
     ni.command=0x40;T(!nlc_native_idle(&device));

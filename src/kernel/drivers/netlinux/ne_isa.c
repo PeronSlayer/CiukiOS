@@ -73,7 +73,7 @@ static bool nlc_ne_idle(struct netif *d)
     if(cmd==255 || (cmd&4))return false;
     if(cmd&1)return true;
     if((cmd&2) || (cmd&0xc0))return false;
-    u32 isr=net_read(d,7,1);return isr!=255 && (isr&0x80);
+    u32 isr=net_read(d,7,1);return isr!=255 && (isr&0x90)==0x80;   /* RST with OVW: an overflowed running chip */
 }
 static int nlc_ne_probe(struct nlc_linux *c)
 {
