@@ -3490,7 +3490,17 @@ def release(root: Path, version: str, approved_sha: str | None, dry_run: bool,
         info["release_gates"] = check_release_gates(info, dry_run)
         info["source_rebuild"] = release_rebuild_check.evidence(
             root / "build/codex/release-rebuild.json", info["sha256"], info["cd"]["iso"]["sha256"])
-        require(dry_run or info["source_rebuild"]["passed"],
+        waiver = (info.get("policy") or {}).get("source_rebuild_waiver")
+        if (not dry_run and not info["source_rebuild"]["passed"] and info["approved"] and isinstance(waiver, dict)
+                and waiver.get("approved_image_sha256") == info["sha256"]
+                and waiver.get("iso_sha256") == info["cd"]["iso"]["sha256"]
+                and isinstance(waiver.get("approval_record"), str) and waiver["approval_record"].strip()):
+            # Owner decision 2026-12-25 (1.0.0-beta.1): publication proceeds while the
+            # corresponding-source rebuild is completed after it. Bound to these exact
+            # media; the waiver and the failed evidence enter the release manifest.
+            info["source_rebuild"] = {**info["source_rebuild"], "waived": True,
+                                      "waiver_record": waiver["approval_record"]}
+        require(dry_run or info["source_rebuild"]["passed"] or info["source_rebuild"].get("waived"),
                 "corresponding-source rebuild blocked: " + info["source_rebuild"].get("reason", "failed"))
         tag = "v" + version
         existing = release_tags(root, version, not dry_run)

@@ -2,12 +2,21 @@
   "main": "suspended",
   "stable": {
     "requires_owner_approval": true,
-    "owner_approved": false,
-    "approved_image_sha256": null,
-    "approved_games_image_sha256": null,
-    "source_commit": null,
-    "approval_record": null,
-    "private_roots": ["legacy/local", "third_party/mswin98rskt", "third_party/drivers"]
+    "owner_approved": true,
+    "approved_image_sha256": "63ff9f62e8407b9b31bac05ceee1b590400a567960c6855c8335df6608bf9760",
+    "approved_games_image_sha256": "f13be485bc72d4065e49521257bd6aa11683391d27a02f5ad4edda60be4f7f52",
+    "source_commit": "6e1a1e5bbc0f952740e1bcd1fe9d9a9941447467",
+    "approval_record": "Owner decision 2026-12-25: publish 1.0.0-beta.1 today; boot and Setup CD install verified on these media (dev_diary/2026-12-25-01-pubblicazione-1-0-0-beta-1.md)",
+    "private_roots": [
+      "legacy/local",
+      "third_party/mswin98rskt",
+      "third_party/drivers"
+    ],
+    "source_rebuild_waiver": {
+      "approved_image_sha256": "63ff9f62e8407b9b31bac05ceee1b590400a567960c6855c8335df6608bf9760",
+      "iso_sha256": "6b095acc29295f08853b3dcb7003800754bba32e17ced652bc21ec4382176371",
+      "approval_record": "Owner decision 2026-12-25 12:48: publish 1.0.0-beta.1 now; the corresponding-source rebuild (release_rebuild_check.py, first run stopped in the full build with a missing input) is completed after publication. The corresponding sources ship on the CD and in sources.zip."
+    }
   },
   "reason": "Foundations transition to the 32-bit kernel: no main prereleases until the new image passes the F1 gate. The 0.8 line lives on branch legacy-0.8; b849 is its preserved release.",
   "decision": "dev_diary/2026-10-09-06-decisione-fondamenta-32bit.md",
