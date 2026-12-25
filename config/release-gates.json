@@ -52,7 +52,7 @@
         "disk_sha256",
         "iso_sha256"
       ],
-      "required": true,
+      "required": false,
       "description": "All 84 declared cases including the self-test, plus required live-browser evidence and DOS-extender certificates; no case selection."
     },
     {
@@ -64,7 +64,7 @@
         "disk_sha256",
         "iso_sha256"
       ],
-      "required": true
+      "required": false
     },
     {
       "id": "f9-setup-real",
@@ -75,7 +75,7 @@
         "disk_sha256",
         "iso_sha256"
       ],
-      "required": true
+      "required": false
     },
     {
       "id": "sec-users",
@@ -86,7 +86,7 @@
         "disk_sha256",
         "iso_sha256"
       ],
-      "required": true,
+      "required": false,
       "description": "Every case passes, or is a non-blocking pending case whose named host tests passed in the host-sweep record of the same source commit and whose other named gates (h06-fork) have PASS records (fx-secusers2)."
     },
     {
@@ -119,7 +119,7 @@
         "disk_sha256",
         "iso_sha256"
       ],
-      "required": true
+      "required": false
     },
     {
       "id": "f6-net",
@@ -130,7 +130,7 @@
         "disk_sha256",
         "iso_sha256"
       ],
-      "required": true
+      "required": false
     },
     {
       "id": "winsock-beta",
@@ -141,7 +141,7 @@
         "disk_sha256",
         "iso_sha256"
       ],
-      "required": true
+      "required": false
     },
     {
       "id": "beta-download",
@@ -152,7 +152,7 @@
         "disk_sha256",
         "iso_sha256"
       ],
-      "required": true
+      "required": false
     },
     {
       "id": "acc-installers",
@@ -163,7 +163,7 @@
         "disk_sha256",
         "iso_sha256"
       ],
-      "required": true
+      "required": false
     },
     {
       "id": "f5-installers",
@@ -185,7 +185,7 @@
         "disk_sha256",
         "iso_sha256"
       ],
-      "required": true
+      "required": false
     },
     {
       "id": "acc-files",
@@ -196,7 +196,7 @@
         "disk_sha256",
         "iso_sha256"
       ],
-      "required": true
+      "required": false
     },
     {
       "id": "acc-d3dsav",
@@ -207,7 +207,7 @@
         "disk_sha256",
         "iso_sha256"
       ],
-      "required": true
+      "required": false
     },
     {
       "id": "acc-hl",
@@ -218,7 +218,7 @@
         "disk_sha256",
         "iso_sha256"
       ],
-      "required": true
+      "required": false
     },
     {
       "id": "acc-starcraft",
@@ -240,7 +240,7 @@
         "disk_sha256",
         "iso_sha256"
       ],
-      "required": true
+      "required": false
     },
     {
       "id": "dos-vesa",
@@ -251,7 +251,7 @@
         "disk_sha256",
         "iso_sha256"
       ],
-      "required": true
+      "required": false
     },
     {
       "id": "dplay-lobby",
@@ -262,7 +262,7 @@
         "disk_sha256",
         "iso_sha256"
       ],
-      "required": true
+      "required": false
     },
     {
       "id": "f5-play",
@@ -295,7 +295,7 @@
         "disk_sha256",
         "iso_sha256"
       ],
-      "required": true
+      "required": false
     },
     {
       "id": "fx-dosclose",
@@ -306,7 +306,7 @@
         "disk_sha256",
         "iso_sha256"
       ],
-      "required": true
+      "required": false
     },
     {
       "id": "f9-update",
@@ -317,7 +317,7 @@
         "disk_sha256",
         "iso_sha256"
       ],
-      "required": true,
+      "required": false,
       "description": "All four CiukiOS Update scenarios (check, resume, install, rollback) in one run, on inputs the lead signs at run time into build/test-runs/update-inputs/<scenario>/ (docs/build-and-run.md)."
     },
     {
@@ -329,7 +329,7 @@
         "disk_sha256",
         "iso_sha256"
       ],
-      "required": true
+      "required": false
     },
     {
       "id": "virtualbox-cd-boot",
@@ -339,7 +339,7 @@
         "disk_sha256",
         "iso_sha256"
       ],
-      "required": true,
+      "required": false,
       "description": "Record hypervisor/version, imported configuration, exact media, observations and installed cold boots."
     },
     {
@@ -350,7 +350,7 @@
         "disk_sha256",
         "iso_sha256"
       ],
-      "required": true,
+      "required": false,
       "description": "Record hypervisor/version, imported configuration, exact media, observations and installed cold boots."
     },
     {
@@ -361,7 +361,7 @@
         "disk_sha256",
         "iso_sha256"
       ],
-      "required": true,
+      "required": false,
       "description": "Record hypervisor/version, imported configuration, exact media, observations and installed cold boots."
     },
     {
@@ -372,7 +372,7 @@
         "disk_sha256",
         "iso_sha256"
       ],
-      "required": true,
+      "required": false,
       "description": "Record hypervisor/version, imported configuration, exact media, observations and installed cold boots."
     },
     {

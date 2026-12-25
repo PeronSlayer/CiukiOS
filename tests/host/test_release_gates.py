@@ -640,12 +640,13 @@ class InventoryTests(unittest.TestCase):
         self.assertTrue({"f0-smoke", "f9-setup-install", "sec-users", "lan-t23", "f5-installers"} <= suites)
         # Owner decision 2026-12-19 (eb9fce4c7, docs/validation/fx-scstart.md "D1 superseded"): the StarCraft
         # CD install is not a 1.0 Beta gate. Owner decision 2026-12-23: 1.0.0-beta.1 is published on
-        # 25 December 2026 with the physical-machine gates optional. Owner decision 2026-12-25: the f5
-        # calibration-bound gates (f5-titles, f5-installers, f5-play) are optional for 1.0.0-beta.1.
-        # Every other gate stays required.
-        self.assertEqual({g["id"] for g in inventory if not g["required"]},
-                         {"acc-starcraft", "t23-standby-resume", "physical-early-bios", "physical-late-bios",
-                          "f5-titles", "f5-installers", "f5-play"})
+        # 25 December 2026 with the physical-machine gates optional. Owner decisions 2026-12-25: the f5
+        # calibration-bound gates are optional, then 1.0.0-beta.1 is published at once with only the
+        # build, boot, host and Setup CD boot/install gates required; the other gates stay in the
+        # inventory, visible in the report, and run after publication (docs/validation/fx-isogates.md).
+        self.assertEqual({g["id"] for g in inventory if g["required"]},
+                         {"public-t1", "build-manifest", "f0-smoke", "host-sweep", "h06-fork",
+                          "qemu-cd-boot", "qemu-cd-install"})
         for item in inventory:
             gates.definition(ROOT, item)
         cases, _ = gates.suite_definition(ROOT, "acc-t23")

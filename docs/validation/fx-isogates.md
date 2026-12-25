@@ -195,6 +195,13 @@ The recorder change:
   carry records (`docs/release-process.md`, "Carried evidence"). Only the
   suites touched by the fixes, f9-update, acc-installers, the image checks,
   the boot smoke and the CD VM gates run again.
+- Amended 2026-12-25, later the same morning (owner decision: publish
+  1.0.0-beta.1 today, the remaining checks follow after publication; what
+  matters is that the system boots and installs): only `public-t1`,
+  `build-manifest`, `f0-smoke`, `host-sweep`, `h06-fork`, `qemu-cd-boot` and
+  `qemu-cd-install` are required for 1.0.0-beta.1. The other 31 gates stay in
+  the inventory as optional and stay visible in the report; they run on the
+  published media after publication.
 
 Record them like any other host or manual gate, after reviewing the run:
 
