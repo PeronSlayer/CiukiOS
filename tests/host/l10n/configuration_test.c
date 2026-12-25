@@ -36,13 +36,13 @@ static int wr(void *ctx, const char *path, const void *data, unsigned n)
     return 0;
 }
 static int mk(void *ctx, const char *path) { (void)ctx; (void)path; return 0; }
-static int net(void *ctx, struct net_config_identity ids[2]) { (void)ctx; memset(ids, 0, 2 * sizeof(*ids)); return 0; }
+static int net(void *ctx, struct net_config_identity ids[2], bool *usable) { (void)ctx; memset(ids, 0, 2 * sizeof(*ids)); *usable=false; return 0; }
 static int clk(void *ctx, int64_t s, int16_t o, bool l) { (void)ctx; (void)s; (void)o; (void)l; return 0; }
 static int64_t now(void *ctx) { (void)ctx; return 1700000000; }
 static const char *desktop_cfg(void) { int i = find("system/settings/desktop.cfg"); assert(i >= 0); return files[i].data; }
 static void reset(void) { for (unsigned i = 0; i < used; i++) free(files[i].data); memset(files, 0, sizeof(files)); used = 0; }
 
-int main(void)
+int main(int argc, char **argv)
 {
     struct cp_configuration_store s = {NULL, rd, wr, mk, net, clk, now};
     struct setup_answers a;
@@ -54,20 +54,34 @@ int main(void)
     char english[CFG_TEXT_MAX]; snprintf(english, sizeof(english), "%s", desktop_cfg());
     assert(!strstr(english, "ui_language=") && strstr(english, "regional_locale=en_US"));
     reset();
+    /* fx-vmpolish: the installed image's own settings file (Italian region,
+     * English interface) is there before Setup writes; the bytes are those of
+     * config/desktop-defaults.cfg. */
+    assert(argc == 2);
+    char seeded[1024]; FILE *seed = fopen(argv[1], "rb"); assert(seed);
+    size_t seeded_bytes = fread(seeded, 1, sizeof(seeded), seed); assert(seeded_bytes && seeded_bytes < sizeof(seeded) && !fclose(seed));
+    assert(!wr(NULL, "system/settings/desktop.cfg", seeded, (unsigned)seeded_bytes));
+    assert(strstr(desktop_cfg(), "regional_locale=it_IT"));
+    assert(!cp_configuration_write(&s, &a));
+    assert(strstr(desktop_cfg(), "regional_locale=en_US\n") && strstr(desktop_cfg(), "regional_decimal=.\n") &&
+           strstr(desktop_cfg(), "regional_thousand=,\n") && !strstr(desktop_cfg(), "it_IT"));
+    reset();
+    assert(!wr(NULL, "system/settings/desktop.cfg", seeded, (unsigned)seeded_bytes));
     snprintf(a.language, sizeof(a.language), "it");
     snprintf(a.keyboard, sizeof(a.keyboard), "it");
     assert(!cp_configuration_write(&s, &a));
     const char *italian = desktop_cfg();
     assert(cim_cfg_language(italian, strlen(italian)) == 1);
     assert(strstr(italian, "regional_locale=it_IT") && strstr(italian, "keyboard=it"));
+    assert(strstr(italian, "regional_decimal=,\n") && strstr(italian, "regional_thousand=.\n"));
     struct ciuki_settings *parsed = malloc(sizeof(*parsed));
     cfg_defaults(parsed); cfg_parse(parsed, italian, strlen(italian));
     assert(parsed->regional.italian && cim_cfg_language(parsed->extra, strlen(parsed->extra)) == 1);
     /* Reinstalling in English over an Italian machine removes the line. */
     snprintf(a.language, sizeof(a.language), "en");
     assert(!cp_configuration_write(&s, &a));
-    assert(cim_cfg_language(desktop_cfg(), strlen(desktop_cfg())) == -1);
+    assert(cim_cfg_language(desktop_cfg(), strlen(desktop_cfg())) == -1 && strstr(desktop_cfg(), "regional_decimal=.\n"));
     free(parsed); reset();
-    puts("PASS fx-l10n Setup configuration: machine ui_language and Italian formats");
+    puts("PASS fx-l10n Setup configuration: machine ui_language and its regional formats, over the image's seeded settings");
     return 0;
 }

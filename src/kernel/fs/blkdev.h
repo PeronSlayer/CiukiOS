@@ -34,7 +34,9 @@ struct blkdev {
     /* Synchronous, complete request or negative FS_EIO / FS_EINVAL /
      * FS_EQUARANTINED. No retry after an issued error. count is in sectors.
      * flush != NULL certifies a qualified durability implementation; returning
-     * success means all earlier writes reached stable media. */
+     * success means all earlier writes reached stable media. fx-ataerr round
+     * 2: a failed request_read/request_write may report its completed prefix
+     * (blk_request_partial, below); the error still fails the request. */
     int (*read)(struct blkdev *dev, uint64_t lba, uint32_t count, void *buf);
     int (*write)(struct blkdev *dev, uint64_t lba, uint32_t count, const void *buf);
     int (*flush)(struct blkdev *dev);
@@ -52,6 +54,7 @@ struct blkdev {
     uint32_t media_generation;         /* zero for fixed disks; never recycled */
     enum blkdev_cache_state write_cache_state;
     bool quarantined;
+    bool identity_guard; /* Setup lease: re-read IDENTIFY before destructive I/O */
     /* A logical image provider already owns caching/coherence. FAT must not
      * retain duplicate data blocks in the outer physical-device cache. */
     bool logical;
@@ -134,6 +137,11 @@ struct blk_request {
     struct blk_page pages[BLKREQ_PAGES];
     unsigned page_count;
     struct blk_reservation *reservation; /* returned at release */
+    /* fx-ataerr round 2: a read-ahead request (Linux REQ_RAHEAD, block/blk-mq.c
+     * blk_mq_bio_to_request sets REQ_FAILFAST_MASK): the lower layer never
+     * retries it (drivers/scsi/scsi_error.c scsi_noretry_cmd). Set for every
+     * BLK_SPECULATIVE read and by BLKDEV_FAILFAST. */
+    bool failfast;
     struct fs_event event;
 };
 struct blk_queue_stats {
@@ -203,10 +211,35 @@ void blk_queue_snapshot(struct blk_queue *, struct blk_queue_stats *);
 void blk_queue_poll(struct blk_queue *);
 int blkdev_request(struct blkdev *, enum blk_operation, uint64_t, uint32_t,
                    void *, enum blk_priority, uint64_t frontier);
+/* fx-ataerr round 2: blkdev_request with flags and the completed prefix.
+ * *done (sectors) is the whole count on success; after an error it is the
+ * prefix that completed before it (split commands plus the failed
+ * command's partial completion below), 0 for FLUSH. BLKDEV_FAILFAST marks a
+ * read-ahead read (REQ_RAHEAD) whatever its priority. */
+#define BLKDEV_FAILFAST 1u
+int blkdev_request_ex(struct blkdev *, enum blk_operation, uint64_t, uint32_t, void *,
+                      enum blk_priority, uint64_t frontier, unsigned flags, uint32_t *done);
 int blkdev_read(struct blkdev *, uint64_t, uint32_t, void *);
 int blkdev_write(struct blkdev *, uint64_t, uint32_t, const void *);
 int blkdev_flush(struct blkdev *);
 /* Queue-adapter polling seam; no register programming or retry changes. */
 bool blk_request_interrupted(void) __attribute__((weak));
 uint32_t blk_request_remaining_ms(void) __attribute__((weak));
+/* fx-ataerr round 2, the lower layer's side of partial completion and
+ * read-ahead, as Linux v6.12. A request_read/request_write callback that
+ * fails after the first `sectors` of its command reached the medium
+ * (write) or the caller's buffer (read) reports them before returning its
+ * error: the good_bytes of drivers/scsi/sd.c sd_completed_bytes and
+ * drivers/scsi/sr.c sr_done, which drivers/scsi/scsi_lib.c
+ * scsi_io_completion completes (block/blk-mq.c blk_update_request) before
+ * failing the rest. The request then keeps those sectors in r->bytes and
+ * fails with the error; a merged request wholly inside them completes, as
+ * a bio inside good_bytes does. A device that became quarantined or changed
+ * medium meanwhile reports nothing (libata-scsi.c ata_gen_ata_sense: a
+ * disabled device has no sense information, so no good bytes).
+ * blk_request_failfast is true while the calling task executes a
+ * read-ahead request. Both act on the innermost request the task is
+ * executing; outside one, partial does nothing and failfast is false. */
+void blk_request_partial(uint32_t sectors) __attribute__((weak));
+bool blk_request_failfast(void) __attribute__((weak));
 #endif

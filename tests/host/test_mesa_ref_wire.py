@@ -14,6 +14,7 @@ Mesa and TinyGL libraries are the ones test_mesa_x86asm.py builds (same
 folders, incremental). UBSan; sequential; no QEMU, no image."""
 from pathlib import Path
 import importlib.util
+import os
 import re
 import runpy
 import subprocess
@@ -71,6 +72,7 @@ def run(binary, out):
     return result
 
 
+@unittest.skipIf(os.environ.get('CIUKI_SKIP_I386') == '1', 'i386 wire adapters: lead reruns outside sandbox')
 class RefWireTests(unittest.TestCase):
     def build_and_run(self, name, test, units, includes, extra_objects=(), std='c17', link=()):
         out = OUT / name
@@ -87,7 +89,9 @@ class RefWireTests(unittest.TestCase):
 
     def test_unichrome(self):
         self.build_and_run('unichrome', 'tests/host/mesa_unichrome_wgl_test.c',
-                           [ROOT / 'src/kernel/drivers/video/drm/drm.c', ROOT / 'src/kernel/drivers/video/unichrome/mesa_drm.c'],
+                           [ROOT / 'src/kernel/drivers/video/drm/drm.c', ROOT / 'src/kernel/drivers/video/unichrome/mesa_drm.c',
+                            ROOT / 'src/kernel/drivers/video/drm/shared_map.c', ROOT / 'tests/host/drm_shared_map_host.c',
+                            ROOT / 'tests/host/drm_shared_map_host_mem.c'],  # as test_mesa_unichrome_wgl since chromefin part 16
                            [ROOT / 'third_party/linux-dri1-drm/via', ROOT / 'third_party/libdrm-headers'])
 
     def test_rage128(self):

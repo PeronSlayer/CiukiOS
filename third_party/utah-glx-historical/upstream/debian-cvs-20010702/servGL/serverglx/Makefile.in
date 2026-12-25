@@ -1,0 +1,143 @@
+# VPATH-settings 
+# --------------
+# Note that these have to be in the Makefile itself and cannot be in
+# Make.options.
+srcdir = @srcdir@
+VPATH = @srcdir@
+
+# Include the basic Makefile definitions
+# --------------------------------------
+include ../../Make.options
+
+
+# Source and Object definitions
+# -----------------------------
+SRCS = glxdecode.c glxcommon.c glxcmds.c glxmesa.c glxvisual.c \
+	glximage.c xsmesa1.c xsmesa2.c glx_log.c glx_varray.c glx_clients.c \
+	glx_swap.c glxdecode_swapped.c glx_dispatch.c glx_config.c
+
+OBJS = ${SRCS:.c=.o}
+
+
+# Additional compiler definitions
+# -------------------------------
+INCLUDES = -I.. -I../../include \
+	-I${MESATOP}/include \
+	-I../hwglx/common \
+	-I../serverglx \
+	-I../../xc-headers/include/fonts \
+	-I../../xc-headers/include \
+	-I../../xc-headers/programs/Xserver/include \
+	-I../../xc-headers/programs/Xserver/hw/xfree86 \
+	-I../../xc-headers/programs/Xserver/hw/xfree86/common \
+	-I../../xc-headers/programs/Xserver/hw/xfree86/common_hw \
+	-I../../xc-headers/programs/Xserver/hw/xfree86/vga256/vga \
+	-I../../xc-headers/programs/Xserver/hw/xfree86/os-support \
+	-I${MESATOP}/src
+
+
+
+ifeq "${USE_HW_MGA}" "yes"
+   CFLAGS += -DMGA
+endif
+ifeq "${USE_HW_TNT}" "yes"
+   CFLAGS += -DTNT
+endif
+ifeq "${USE_HW_MACH64}" "yes"
+   CFLAGS += -DMACH64
+endif
+ifeq "${USE_HW_I810}" "yes"
+   CFLAGS += -DI810
+endif
+ifeq "${USE_HW_S3VIRGE}" "yes"
+   CFLAGS += -DS3VIRGE
+endif
+ifeq "${USE_HW_S3SAVAGE}" "yes"
+   CFLAGS += -DS3SAVAGE
+endif
+ifeq "${USE_HW_SIS6326}" "yes"
+   CFLAGS += -DSIS6326
+endif
+
+
+CFLAGS += -DGLXCONF=\"${sysconfdir}/glx.conf\"
+
+ALL_CFLAGS = ${CFLAGS} ${X_DEFINES} ${MESACFLAGS} ${GLX_CFLAGS} \
+	${INCLUDES} ${X_CFLAGS} ${XSERVER_FLAGS}
+
+# To enable benchmarking, add this define to the CFLAGS
+# -------------------------------------------------------------
+ifeq "${USE_BENCHMARKING}" "yes"
+ALL_CFLAGS += -DDEFAULT_BENCHMARK_PATH=\"${INSTALL_moduledir}\"
+endif
+
+
+# Default build rules
+# -------------------
+.SUFFIXES :
+.SUFFIXES : .c .o
+.c.o:
+ifeq "${USE_DYNAMIC_MODULE}" "yes"
+	${RM} $@
+	${CC} ${ALL_CFLAGS} ${SHARED_CFLAGS} -c $*.c
+else
+	${RM} $@ unshared/$@
+	${CC} ${ALL_CFLAGS} -c $*.c -o unshared/$@
+endif
+
+# Main Targets
+# ------------
+
+ifeq "${USE_DYNAMIC_MODULE}" "yes"
+all : ${OBJS}
+else
+all : unshared-subdir libServerGlx.a
+endif
+
+clean :
+	${RM} *.CKP *.ln *.BAK *.bak *.o core errs ,* *~ *.a .emacs_* tags TAGS make.log MakeOut  "#"*
+	${RM} genGL.tcl glxcommon.c glxcommon.h
+
+real-clean : clean
+	${RM} -f libServerGlx.a
+	${RM} -f .deps
+
+depend : genGL.tcl glxcommon.c glxcommon.h glxdecode.c glxdecode.h glxlib.c
+	${DEPEND} -f .deps -- ${ALL_CFLAGS} -- ${SRCS}
+
+tags :
+	${TAGS} -w *.[ch]
+	${TAGS} -xw *.[ch] > TAGS
+
+install :
+
+# Other targets
+# -------------
+glxdecode.c glxdecode.h glxlib.c : gendecode.tcl genGL.tcl glxcommon.h
+	${TCLSH} $(srcdir)/gendecode.tcl genGL.tcl
+
+glxdecode_swapped.c : glxdecode.c
+
+glxcommon.c : ../../libGL/glxcommon.c
+	${RM} $@
+	${LN} $? $@
+
+glxcommon.h : ../../libGL/glxcommon.h
+	${RM} $@
+	${LN} $? $@
+
+genGL.tcl : ../../libGL/genGL.tcl
+	${RM} $@
+	${LN} $? $@
+
+unshared-subdir :
+	@if [ ! -d ./unshared ]; then set -x; ${MKDIR} ./unshared; fi
+
+libServerGlx.a: ${OBJS}
+	${RM} $@
+	( cd unshared && ${AR} ../$@ ${OBJS} ) || exit 1
+
+# Include the dependencies here
+# -----------------------------
+include .deps
+

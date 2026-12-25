@@ -184,16 +184,24 @@ void cn_layout(struct cn_app *a)
     status->box = (struct du_rect){0, h - STATUS_H, w, STATUS_H};
     status->panels[0] = w > 220 ? w - 130 : w / 2; status->panels[1] = 0;
     int y = bar_y + 4;
+    /* fx-l10n: buttons grow to their (translated) label; the English widths are the minimum.
+     * fx-resize: the two text fields give up width (150 px down to 64) when the window is too narrow for the bar, so
+     * the buttons and the check box stay inside it down to the minimum track size (440 px). */
+    int field = 150;
+    for (int pass = 0; pass < 2; pass++) {
+        int x = 92 + field + 6;
+        x = place(a, W_FNEXT, x, y, 76); x = place(a, W_FDIR, x, y, 54); x = place(a, W_FCASE, x, y, 108);
+        W(a, W_FCLOSE)->box = (struct du_rect){x, y, 24, EDIT_H};
+        int over = x + 24 + 2 - w;
+        if (pass || over <= 0) break;
+        field = field - over < 64 ? 64 : field - over;
+    }
     W(a, W_FLABEL)->box = (struct du_rect){6, y, 84, EDIT_H};
-    W(a, W_FIND)->box = (struct du_rect){92, y, 150, EDIT_H};
-    /* fx-l10n: buttons grow to their (translated) label; the English widths are the minimum. */
-    int x = 248;
-    x = place(a, W_FNEXT, x, y, 76); x = place(a, W_FDIR, x, y, 54); x = place(a, W_FCASE, x, y, 108);
-    W(a, W_FCLOSE)->box = (struct du_rect){x, y, 24, EDIT_H};
+    W(a, W_FIND)->box = (struct du_rect){92, y, field, EDIT_H};
     y += EDIT_H + 2;
     W(a, W_RLABEL)->box = (struct du_rect){6, y, 84, EDIT_H};
-    W(a, W_REPL)->box = (struct du_rect){92, y, 150, EDIT_H};
-    x = place(a, W_RONE, 248, y, 76); (void)place(a, W_RALL, x, y, 90);
+    W(a, W_REPL)->box = (struct du_rect){92, y, field, EDIT_H};
+    int x = place(a, W_RONE, 92 + field + 6, y, 76); (void)place(a, W_RALL, x, y, 90);
     static const int find_ids[] = {W_FLABEL, W_FIND, W_FNEXT, W_FDIR, W_FCASE, W_FCLOSE};
     static const int replace_ids[] = {W_RLABEL, W_REPL, W_RONE, W_RALL};
     for (unsigned i = 0; i < 6; i++) W(a, find_ids[i])->hidden = !a->find_mode;
@@ -526,10 +534,10 @@ static void menu_command(struct cn_app *a, int id)
               "In a file dialog a pattern such as *.* shows other files."), CN_LIMIT_TEXT);
         break;
     case M_ABOUT:
-        if (du_about(a->ui, "CiukNote", _("Plain text editor.\nlibdeskui and CiukNote: MIT licence."))) {
+        if (du_about(a->ui, "CiukNote", _("Plain text editor.\nlibdeskui and CiukNote: MIT license."))) {
             box(a, D_INFO, _("About CiukNote"), DU_DLG_ICON_INFO, NULL, 0, 0, 0,
                 _("CiukiOS CiukNote\nClassic computing, one woof at a time.\n---\nDedicated to Ciuki.\nTango 0.8.90 icons: Public Domain.\n"
-                "Ciuki portrait: separate project asset.\nlibdeskui and CiukNote: MIT licence."));
+                "Ciuki portrait: separate project asset.\nlibdeskui and CiukNote: MIT license."));
             if (a->ciuki) du_dialog_icon(a->ui, a->ciuki32);
         }
         break;

@@ -196,16 +196,50 @@ class SuiteWiring(unittest.TestCase):
         self.assertEqual(sorted(c['id'] for c in pending),
                          ['su-02-setup', 'su-10-resume', 'su-r1-console', 'su-r1-dos', 'su-r1-restart', 'su-r2-profile',
                           'su-r2-status'])
+        # fx-secusers2 (lead decision 3): the release gate counts a pending case
+        # only through the host tests it names (host-sweep of the same commit)
+        # and the recorded gates it names; both fields use one pattern.
+        import release_gates   # scripts/, on the path through acceptance
+        self.assertEqual(acceptance.PENDING_HOST_TEST.pattern, release_gates.HOST_TEST.pattern)
+        self.assertEqual(acceptance.PENDING_GATE.pattern, release_gates.GATE_ID.pattern)
+        inventory = {g['id']: g for g in json.loads((ROOT / 'config/release-gates.json').read_text())['gates']}
         for case in pending:
             with self.subTest(case=case['id']):
                 self.assertRegex(case['pending']['directive'], r'H\d\d')
                 self.assertTrue(case['pending']['reason'])
+                self.assertFalse(case['pending'].get('blocking', False))
+                self.assertTrue(case['pending']['host_tests'])
+                self.assertIsNotNone(release_gates.pending_evidence(case))
+                for gate in case['pending'].get('evidence_gates', []):
+                    self.assertIn(inventory[gate]['kind'], release_gates.EVIDENCE_KINDS)
+                    self.assertTrue(inventory[gate]['required'])
                 session = acceptance.Session(case, '00000000', OUT, ROOT)
-                with self.assertRaises(acceptance.EvidenceNotRun):
+                with self.assertRaises(acceptance.EvidenceNotRun) as raised:
                     session.precheck()
+                self.assertTrue(str(raised.exception).startswith('pending '))   # release_gates.pending_row
+        named = {c['id']: c['pending'].get('evidence_gates', []) for c in pending}
+        # Owner decision 2026-12-23: t23-standby-resume is optional for 1.0.0-beta.1, so SU-10 counts
+        # through its host tests only (an evidence gate must be required).
+        self.assertEqual(named.pop('su-10-resume'), [])
+        self.assertEqual(named.pop('su-r1-dos'), ['h06-fork'])   # INT 25h/26h/7305h on the fork, outside make test-host
+        self.assertEqual(set(map(tuple, named.values())), {()})
+        self.assertEqual(inventory['t23-standby-resume']['kind'], 'physical machine')
+        self.assertIn('CIUKI_H06_FORK=1', inventory['h06-fork']['command'])
         rows = [{'case': c['id'], 'outcome': 'not_run', 'reason': 'pending x: y', 'evidence': {'reason': 'pending x: y'}}
                 for c in pending]
         self.assertEqual(acceptance.verdict(rows)[0], 'ACCEPTED')
+        # The suite schema refuses malformed evidence and evidence on a required pending case.
+        base = next(c for c in self.raw['cases'] if c['id'] == 'su-r2-status')
+        acceptance.validate_case(base)
+        for bad in ({'host_tests': []}, {'host_tests': ['tests/host/security/accounts_test.c']},
+                    {'host_tests': ['tests/other/test_x.py']}, {'host_tests': ['tests/host/security/test_accounts.py'] * 2},
+                    {'host_tests': ['tests/host/security/test_accounts.py::A.b.c']},
+                    {'evidence_gates': ['host-sweep']}, {'evidence_gates': ['T23']}, {'blocking': True}):
+            with self.subTest(bad=bad):
+                case = json.loads(json.dumps(base))
+                case['pending'].update(bad)
+                with self.assertRaises(acceptance.res.Refusal):
+                    acceptance.validate_case(case)
 
     def test_typed_secrets_are_asserted_off_the_serial_port(self):
         """Every case that types a password asserts it never appears on the
@@ -393,7 +427,12 @@ class RecordFormats(unittest.TestCase):
     def test_desktop_saver_launch_and_end_session(self):
         start = '[user 7] ' + render('apps/desktop/client.c', '[desktop] saver start kind=%u source=%s', ['k', 's'], k=1, s='command')
         wake = '[user 7] ' + render('apps/desktop/client.c', '[desktop] saver wake protect=1 lock=', ['l'], l=0)
-        self.match(self.steps['saver-start']['wait'][1], start)
+        # fx-b4inst (cc7cfa6f2): the console record is the saver-command step's; saver-start waits for the
+        # desktop's record alone (searched since saver-command: the two processes' lines may come in either order).
+        saver_waits = waits(self.steps['saver-start'])
+        self.assertEqual(len(saver_waits), 1)
+        self.match(saver_waits[0], start)
+        self.assertEqual(waits(self.steps['saver-command']), ['^\\[console\\] sectest saver result=0$'])
         self.match(next(a for a in self.acc['assertions'] if a['name'] == 'saver-locked-before-desktop')['pattern'], wake)
         launch = '[user 7] ' + render('apps/desktop/desktop.c', 'launch name=%.40s pid=', ['n', 'p', 'e'], n='sectest', p=42, e=0)
         self.match(next(a for a in self.acc['assertions'] if a['name'] == 'stbob-launched')['pattern'], launch)
@@ -443,10 +482,121 @@ class RecordFormats(unittest.TestCase):
                         if action.get('text', '').startswith('sectest'):
                             args = action['text'].split()[1:]
                             for arg in args:
-                                self.assertRegex(arg, r'^(?:saver|all|--keep|--expect=(?:admin|standard|guest)|'
+                                self.assertRegex(arg, r'^(?:saver|all|--keep|--store|--expect=(?:admin|standard|guest)|'
                                                       r'--(?:folder|foreign)=[A-Za-z0-9_-]{1,31}|--check=[a-z-]+)$')
         saver = '[console] ' + render(source, 'sectest saver result=', ['r'], r=0)
         self.match(self.steps['saver-start']['wait'][0], saver)
+
+    def test_sec_users_sectest_profile_and_store(self):   # fx-secusers (su-04 run e7195ee7)
+        """su-04 stbob-done: the begin record names the native profile folder
+        (/CiukiOS/Users/<name>, fx-layout-l5), not u%08x; stadmin lays out
+        the installer store fixture (sectest --store) before the checks."""
+        source = 'apps/systools/sectest_model.c'
+        su04 = self.sec['su-04-roles']
+        steps = steps_of(su04)
+        begin = '[console] ' + render(source, 'sectest begin version=1', ['uid', 'gid', 'session', 'groups', 'role', 'expect', 'profile', 'r', 'v'],
+                                      uid=1001, gid=545, session=2, groups='545', role='standard', expect='standard',
+                                      profile='Bob', r=0, v='pass')
+        self.assertEqual(begin, '[console] sectest begin version=1 uid=1001 gid=545 session=2 groups=545 role=standard '
+                                'expect=standard profile=Bob result=0 verdict=pass')   # run e7195ee7, the record the product writes
+        wait = pattern(steps['stbob-done']['wait'][1], newbob_uid='1001')
+        self.assertEqual(wait.match(begin)['stbob_profile'], 'Bob')
+        self.assertRegex(begin.replace('profile=Bob', 'profile=u000003e9'), wait)   # the legacy layout still matches
+        # fx-secusers2 (review r1 L6): "-" is what sectest writes when no profile resolves, never a leaf.
+        self.assertIn('char leaf[ST_PROFILE_LEAF] = "-";', (ROOT / source).read_text())
+        self.assertNotRegex(begin.replace('profile=Bob', 'profile=-'), wait)
+        differ = next(a for a in su04['assertions'] if a['name'] == 'profiles-differ')
+        guest = begin.replace('uid=1001', 'uid=501').replace('545', '546').replace('standard', 'guest').replace('Bob', 'Guest')
+        self.assertNotRegex(guest, pattern(differ['pattern'], stbob_profile='Bob'))
+        self.assertRegex(begin, pattern(differ['pattern'], stbob_profile='Bob'))
+        self.assertEqual(steps['stadmin-type']['actions'][0]['text'], 'sectest --expect=admin --store')
+        store = '[console] ' + render(source, 'sectest store expect=allow result=0 verdict=pass', exact=True)
+        self.match(next(a for a in su04['assertions'] if a['name'] == 'stadmin-store')['pattern'], store)
+        refused = '[console] ' + render(source, 'sectest store expect=allow result=%d verdict=fail reason=', ['r', 'why'], r=-13, why='refused')
+        self.assertTrue(any(re.search(f, refused) for f in steps['stadmin-done']['fail']))
+        # The fixture is the administrator's first run; every installer assertion comes after it.
+        names = [s['name'] for s in acceptance.expand_steps(su04['steps'])]
+        for a in su04['assertions']:
+            if 'installer' in a['name']:
+                self.assertLess(names.index('stadmin-done'), names.index(a['from']), a['name'])
+        main = (ROOT / 'apps/systools/sectest_main.c').read_text()
+        body = main[main.index('static int store(void *ctx)'):]
+        body = body[:body.index('\n}\n')]
+        for folder in ('/Programs/Installers/Quake III Arena Demo', '/Documents/Desktop/Quake III Arena Demo'):
+            self.assertIn('"%s"' % folder, body)
+            self.assertIn('"%s/SECTEST.DLL"' % folder, main)   # where installer-store and installer-shortcuts write
+        policy = (ROOT / 'src/kernel/fs/security_policy.c').read_text()
+        self.assertIn('{"/Programs",POLICY_PROGRAM}', policy)
+        self.assertIn('{"/Documents/Desktop/Quake III Arena Demo",POLICY_PROGRAM}', policy)
+
+    def test_start_menu_lock_by_its_access_key(self):   # fx-secusers (su-09 run f797b23a, su-r2-gate run 6397d973)
+        """Start > Lock goes by its access key K (Loc&k). A unique access key
+        chooses its item at once (apps/desktop/shell.c menu_letter; Microsoft
+        Learn, About Menus, Standard Keyboard Interface), so the former l, l,
+        Enter chose Log Off at the first L and Enter confirmed the log off."""
+        shell = (ROOT / 'apps/desktop/shell.c').read_text()
+        start = shell[shell.index('item_text(m, C_("menu:start","&Programs")'):]
+        start = start[:start.index('break;')]
+        labels = re.findall(r'C_\("menu:start(?: without user)?","((?:[^"\\]|\\.)*)"\)', start)
+
+        def mark(label):
+            m = re.search(r'&([^&])', label.replace('&&', ''))
+            return m[1].lower() if m else None
+        marks = [mark(label) for label in labels if not label.startswith('&Log Off')] + ['l']   # one Log Off item
+        self.assertIn('Loc&k', labels)
+        self.assertEqual(marks.count('k'), 1)
+        self.assertTrue(all(mark(label) == 'l' for label in labels if label.startswith('&Log Off')))
+        letter = shell[shell.index('static int menu_letter(struct desktop *d, int level, unsigned ch)\n{'):]
+        letter = letter[:letter.index('\n}\n')]
+        self.assertLess(letter.index('if (n == 1) {'), letter.index('activate(d, level, k);'))
+        for cid, name in (('su-09-lock', 'menu-lock'), ('su-r2-gate', 'lock')):
+            step = steps_of(self.sec[cid])[name]
+            keys = [k for a in step.get('actions', []) for k in ([a['keys']] if isinstance(a.get('keys'), str) else a.get('keys', []))]
+            self.assertEqual(keys, ['esc', 'esc', 'ctrl+esc', 'k'], cid)
+
+    def test_no_wait_takes_the_logon_templates_welcome_record(self):   # fx-secusers (su-01 run 3e4438ef)
+        """A logon template's first step waits for the Welcome list record. A
+        plain step just before it must not wait for that record too: it would
+        consume the only one and the template would time out (su-01
+        welcome-list consumed line 1010, again-welcome waited 900 s)."""
+        template = acceptance.logon_steps('x', 'c', 'User', 'x' * 8)[0]['wait']
+        record = '[user 10] [logon-ui] view mode=welcome view=list items=3 accounts=1 status=none'
+        self.assertRegex(record, template)
+        for path in sorted((ROOT / 'tests/suites').glob('*.json')):
+            for case in json.loads(path.read_text()).get('cases', []):
+                steps = acceptance.expand_steps(case.get('steps', []))
+                for before, step in zip(steps, steps[1:]):
+                    if step.get('wait') != template or before.get('actions'):
+                        continue
+                    with self.subTest(suite=path.name, case=case['id'], step=before.get('name')):
+                        self.assertFalse(any(re.search(w, record) for w in waits(before)))
+
+    def test_welcome_count_assertions_tolerate_a_refused_list(self):   # fx-secusers2 (review r1 L1)
+        """A refused first Welcome LIST (ACCOUNT holds one active job, the UI
+        role gets EAGAIN) keeps count 0 and is recorded as accounts=0 until the
+        one-second retry (apps/logon/ui.c list, view_record). The su-01 and
+        su-13 "max 0" assertions test only for extra accounts; their "min 1"
+        companions still require the real list."""
+        source = (ROOT / 'apps/logon/ui.c').read_text()
+        body = source[source.index('static void list(struct lui *u)'):]
+        body = body[:body.index('\n}\n')]
+        self.assertIn('{ u->list_valid=0; u->count=0; u->dirty=1; return; }', body)
+        self.assertIn('list(u); if (!u->list_valid) u->retry_until=now+1000;', source)
+
+        def line(n):
+            return '[user 10] ' + render('apps/logon/ui.c', '[logon-ui] view mode=%s', ['m', 'v', 'i', 'a', 's'],
+                                         m='welcome', v='list', i=3, a=n, s='none')
+        extra = set(range(2, 19)) | {99, 180}
+        expected = {('su-01-ready', 'welcome-lists-ciukiuser', 'min'): {1},
+                    ('su-01-ready', 'welcome-lists-no-other-account', 'max'): extra,
+                    ('su-13-crash', 'coherent-store', 'min'): {1, 2},
+                    ('su-13-crash', 'no-incoherent-store', 'max'): extra - {2}}
+        for (cid, name, bound), hits in expected.items():
+            check = next(a for a in self.sec[cid]['assertions'] if a['name'] == name)
+            self.assertEqual(check.get(bound), 0 if bound == 'max' else 1, name)
+            for n in (*range(0, 19), 99, 180):
+                with self.subTest(case=cid, assertion=name, accounts=n):
+                    self.assertEqual(bool(pattern(check['pattern']).search(line(n))), n in hits)
 
     def test_selftest_figure_line(self):
         desktop = (ROOT / 'apps/desktop/desktop.c').read_text()
@@ -561,7 +711,7 @@ class Replay(unittest.TestCase):
                {'template': 'boot', 'prefix': 'x', 'user': 'Bob'})
         for step in bad:
             with self.subTest(step=step):
-                with self.assertRaises(runner.res.Refusal):
+                with self.assertRaises(acceptance.res.Refusal):
                     acceptance.validate_case(ta.case(steps=[step]))
         with self.assertRaises(runner.res.Refusal):
             acceptance.validate_case(ta.case(steps=[{'name': 'cut', 'actions': [{'power_cut': True}]}]))
@@ -642,6 +792,50 @@ class SectestModel(unittest.TestCase):
         self.assertIn('sectest check=environment expect=allow result=-2 verdict=fail reason=error', blocks['no profile'])
         self.assertIn('sectest saver result=0', blocks['saver'])
         self.assertIn('check=machine-setting expect=none result=0 verdict=skip reason=not_attempted_for_admin', blocks['admin'])
+        # fx-secusers: --store (sec-users su-04 stadmin): the fixture before the installer checks.
+        store = blocks['admin store']
+        self.assertIn('sectest store expect=allow result=0 verdict=pass', store)
+        self.assertLess(store.index('sectest store '), store.index('sectest check=installer-store '))
+        self.assertLess(store.index('sectest begin '), store.index('sectest store '))
+        self.assertIn('sectest store expect=allow result=-13 verdict=fail reason=refused', blocks['admin store refused'])
+        self.assertIn('sectest store expect=allow result=-5 verdict=fail reason=error', blocks['admin store error'])
+        self.assertIn('sectest store expect=none result=0 verdict=skip reason=not_attempted_for_standard', blocks['standard store'])
+        self.assertNotIn('sectest store', blocks['admin'])
+
+    def test_raw_disk_probe_meets_the_per_request_authority(self):   # fx-secfix
+        """su-01 (19 Dec, image a2a28c93): `check=raw-disk expect=deny result=-29`. Since fx-diskmgmt an
+        administrator may open a raw node (table sectors only); read() is ESPIPE before any authority
+        check, so the probe must use pread of a data sector, which the kernel refuses (EPERM)."""
+        out = subprocess.run([str(self.binary), 'raw'], check=True, capture_output=True, text=True, timeout=60).stdout
+        blocks = dict(re.findall(r'== ([a-z ]+)\n((?:(?!== ).*\n)*)', out))
+        self.assertIn('sectest raw: ', out)
+        sec = load('sec-users.json')
+        regexes = [a['pattern'] for c in sec['cases'] for a in c.get('assertions', []) if 'check=raw-disk' in a['pattern']]
+        self.assertEqual(len(regexes), 2)   # su-01 admin-raw-disk-refused, su-04 stadmin2-raw-disk
+        admin = re.search(r'^sectest check=raw-disk .*$', blocks['raw admin'], re.M)[0]
+        self.assertEqual(admin, 'sectest check=raw-disk expect=deny result=-1 verdict=pass')
+        for regex in regexes:
+            self.assertRegex('[console] ' + admin, regex)
+            self.assertNotRegex('[console] sectest check=raw-disk expect=deny result=-29 verdict=fail reason=error', regex)
+        for role in ('standard', 'guest'):
+            self.assertIn('sectest check=raw-disk expect=deny result=-13 verdict=pass', blocks['raw ' + role])
+            for disclosure in ('admitted', 'short'):
+                self.assertIn('sectest check=raw-disk expect=deny result=0 verdict=fail reason=allowed', blocks['raw ' + role + ' ' + disclosure])
+            self.assertIn('sectest check=raw-disk expect=deny result=-1 verdict=pass', blocks['raw ' + role + ' read refused'])
+        self.assertIn('sectest check=raw-disk expect=deny result=0 verdict=fail reason=allowed', blocks['raw data readable'])
+        main = (ROOT / 'apps/systools/sectest_main.c').read_text()
+        body = main[main.index('static int raw_disk(void *ctx, int role)'):]
+        body = body[:body.index('\n}\n')]
+        self.assertIn('st_raw_disk_probe(&io, "/dev/ata0", role)', body)
+        self.assertIn('pread(fd, buffer, bytes, (off_t)offset)', main)
+        self.assertNotRegex(main, r'\bread\(fd, sector')
+        files = (ROOT / 'src/kernel/proc/syscalls_file.c').read_text()
+        io = files[files.index('static int disk_byte_io('):]
+        self.assertLess(io.index('if (!positioned) return -ESPIPE;'), io.index('disk_node_io('))
+        lease = (ROOT / 'src/kernel/fs/disklease.c').read_text()
+        self.assertIn('if (!c || !c->pid || !c->administrator) return -EACCES;', lease)   # open: administrators only
+        editor = (ROOT / 'src/kernel/fs/partition_editor.inc').read_text()
+        self.assertIn('if (!e && !write) e=live ? EDITOR_IO(dev->read(dev,lba,1,buf)) : -EPERM;', editor)
 
     def test_table_follows_the_policy_sources(self):
         out = subprocess.run([str(self.binary), 'model'], check=True, capture_output=True, text=True, timeout=60).stdout

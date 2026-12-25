@@ -49,20 +49,43 @@ struct w32_ldr_entry {
     UNICODE_STRING FullDllName, BaseDllName;
     ULONG Flags;
     uint16_t LoadCount, TlsIndex;
+    union {
+        LIST_ENTRY HashLinks;
+        struct {
+            void *SectionPointer;
+            ULONG CheckSum;
+        };
+    };
+    union {
+        ULONG TimeDateStamp;
+        void *LoadedImports;
+    };
+    void *EntryPointActivationContext;
+    void *PatchInformation;
 };
 #ifndef W32_HOST_MODEL
-/* LDR_DATA_TABLE_ENTRY prefix read by kernel32 and the reused DLLs. */
+/* NT 5.1 SP2/SP3 LDR_DATA_TABLE_ENTRY. */
+_Static_assert(sizeof(struct w32_ldr_entry) == 0x50, "XP LDR_DATA_TABLE_ENTRY");
+_Static_assert(offsetof(struct w32_ldr_entry, InLoadOrderLinks) == 0, "LDR load order");
+_Static_assert(offsetof(struct w32_ldr_entry, InMemoryOrderLinks) == 8, "LDR memory order");
+_Static_assert(offsetof(struct w32_ldr_entry, InInitializationOrderLinks) == 0x10, "LDR init order");
 _Static_assert(offsetof(struct w32_ldr_entry, DllBase) == 0x18, "LDR DllBase");
+_Static_assert(offsetof(struct w32_ldr_entry, EntryPoint) == 0x1c, "LDR EntryPoint");
 _Static_assert(offsetof(struct w32_ldr_entry, SizeOfImage) == 0x20, "LDR SizeOfImage");
 _Static_assert(offsetof(struct w32_ldr_entry, FullDllName) == 0x24, "LDR FullDllName");
 _Static_assert(offsetof(struct w32_ldr_entry, BaseDllName) == 0x2c, "LDR BaseDllName");
+_Static_assert(offsetof(struct w32_ldr_entry, Flags) == 0x34, "LDR Flags");
 _Static_assert(offsetof(struct w32_ldr_entry, LoadCount) == 0x38, "LDR LoadCount");
 _Static_assert(offsetof(struct w32_ldr_entry, TlsIndex) == 0x3a, "LDR TlsIndex");
+_Static_assert(offsetof(struct w32_ldr_entry, HashLinks) == 0x3c, "LDR HashLinks");
+_Static_assert(offsetof(struct w32_ldr_entry, TimeDateStamp) == 0x44, "LDR TimeDateStamp");
+_Static_assert(offsetof(struct w32_ldr_entry, EntryPointActivationContext) == 0x48, "LDR context");
+_Static_assert(offsetof(struct w32_ldr_entry, PatchInformation) == 0x4c, "LDR PatchInformation");
 #endif
 struct w32_module {
+    struct w32_ldr_entry entry;
     struct w32_module *next;
     struct w32_pe pe;
-    struct w32_ldr_entry entry;
     WCHAR wide_path[W32_PATH_MAX], wide_name[256];
     char path[W32_PATH_MAX], name[W32_PATH_MAX];
     ULONG references, busy, load_flags, load_order, initialization_order, tls_index;
@@ -83,7 +106,10 @@ struct w32_loader {
     struct w32_module *modules, *main;
     struct w32_ldr_thread *threads;
     struct w32_peb *peb;
-    struct w32_peb_ldr lists;
+    struct w32_peb_ldr lists; /* bootstrap storage for standalone loads */
+    struct w32_peb_ldr *data;
+    void *loader_heap;
+    LIST_ENTRY hash[32];
     const struct w32_builtin *builtins;
     ULONG builtin_count, module_count, sequence;
     char exe_directory[W32_PATH_MAX], current_directory[W32_PATH_MAX];

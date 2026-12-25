@@ -35,10 +35,20 @@ struct w16ui_binding {
     struct w16_export native_exports[W16_PROC_THUNKS_MAX];
     uintptr_t native_procedures[W16_PROC_THUNKS_MAX];
     uint32_t native_threads[W16_TASKS_MAX];
+    uint32_t discard_notify[W16_TASKS_MAX];   /* fx-win16beta: KERNEL.GlobalNotify procedure of each task */
     /* Native thunk bodies run without the Win16 token. Callback relays
      * acquire it before touching shared UI/runtime state. */
     int (*native_enter)(void *);
     void (*native_leave)(void *,int);
+    /* fx-win16beta: the task's DOS session (INT 21h) and DOS environment block, owned by the runtime. */
+    int (*dos)(void *,struct w16_task *,struct w16ui_dos_regs *);
+    uint32_t (*environment)(void *,struct w16_task *);
+    void *dos_cookie;
+    /* fx-win16beta: a builtin export's 16-bit entry (ops.builtin_proc), dos_cookie its argument. */
+    int (*builtin_proc)(void *,const char *,uint16_t,uint32_t *);
+    /* fx-win16beta: an installable driver's module and DRIVERPROC (ops.driver_load/driver_free), dos_cookie their argument. */
+    uint32_t (*driver_load)(void *,const char *,uint16_t *,uint32_t *);
+    uint32_t (*driver_free)(void *,uint16_t);
 };
 /* Installs selector/global/local/resource/identity adapters into an existing
  * context; leaves its native resolver, thunk allocator and token hooks intact. */
@@ -54,6 +64,7 @@ int w16ui_runtime_make_stub(void *,uintptr_t,uint32_t *);
 void w16ui_runtime_revoke_stub(void *,uint32_t);
 int w16ui_runtime_emit_callback(uint8_t *,uint32_t,uint32_t,uint16_t,uint32_t);
 int w16ui_runtime_emit_abort(uint8_t *,uint32_t,uint32_t,uint16_t,uint32_t);
+int w16ui_runtime_emit_help(uint8_t *,uint32_t,uint32_t,uint16_t,uint32_t);   /* fx-pointprint c34 */
 int w16ui_runtime_callback_target(struct w16ui_binding *,uint32_t,unsigned,uint16_t,uint32_t *);
 int w16ui_runtime_invoke_callback(struct w16ui_binding *,const struct w16_callback_frame *,uint16_t,uint32_t *);
 /* Only after native windows/timers/IPC are removed and callback workers drain. */

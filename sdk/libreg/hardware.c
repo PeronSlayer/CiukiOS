@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "internal.h"
-#include <ciuki/devices.h>
+#include "../sysroot-overlay/include/ciuki/devices.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>

@@ -19,6 +19,13 @@ SOURCE = ROOT / 'tests/host/win32/msi'
 PAYLOAD = b'CiukiOS self-authored MSI fixture\r\n'
 
 
+def owned_run(*args, **kwargs):
+    """Use runner ownership when imported for an in-process fixture build."""
+    import sys
+    lifetime = sys.modules.get('runner_lifetime') or sys.modules.get('scripts.test.runner_lifetime')
+    return (lifetime.run if lifetime is not None else subprocess.run)(*args, **kwargs)
+
+
 def build_pes(out, source=SOURCE):
     """msidrive.exe, msica.dll and msimark.exe: authored i386 PEs linked
     against import libraries of the real exports they use."""
@@ -28,8 +35,8 @@ def build_pes(out, source=SOURCE):
     images = {}
     for name, kind in (('msidrive', 'exe'), ('msica', 'dll'), ('msimark', 'exe')):
         obj = out / (name + '.obj')
-        subprocess.run(['clang', *gdi32.FLAGS, '-c', str(Path(source) / (name + '.c')), '-o', str(obj)], check=True)
-        text = subprocess.run(['llvm-nm', '-u', str(obj)], check=True, capture_output=True, text=True).stdout
+        owned_run(['clang', *gdi32.FLAGS, '-c', str(Path(source) / (name + '.c')), '-o', str(obj)], check=True)
+        text = owned_run(['llvm-nm', '-u', str(obj)], check=True, capture_output=True, text=True).stdout
         imports = {}
         for symbol in re.findall(r'\bU (\S+)', text):
             match = re.fullmatch(r'__imp__([A-Za-z][A-Za-z0-9_]*)@(\d+)', symbol)
@@ -44,7 +51,7 @@ def build_pes(out, source=SOURCE):
             definition = out / f'{name}-{dll}.def'
             definition.write_text(f'LIBRARY {dll}.dll\nEXPORTS\n' + ''.join(f' {n}\n' for n in sorted(names)))
             library = definition.with_suffix('.lib')
-            subprocess.run(['llvm-dlltool', '-m', 'i386', '-k', '-d', str(definition), '-l', str(library)], check=True)
+            owned_run(['llvm-dlltool', '-m', 'i386', '-k', '-d', str(definition), '-l', str(library)], check=True)
             libraries.append(str(library))
         image = out / f'{name}.{kind}'
         common = ['lld-link', '/machine:x86', '/nodefaultlib', '/safeseh:no', '/timestamp:0', '/incremental:no',
@@ -52,9 +59,9 @@ def build_pes(out, source=SOURCE):
         if kind == 'dll':
             exports = out / f'{name}.def'
             exports.write_text('LIBRARY msica.dll\nEXPORTS\n CiukiAction=_CiukiAction@4\n CiukiMark=_CiukiMark@4\n')
-            subprocess.run([*common, '/dll', '/entry:DllMain@12', '/base:0x10000000', '/def:' + str(exports)], check=True)
+            owned_run([*common, '/dll', '/entry:DllMain@12', '/base:0x10000000', '/def:' + str(exports)], check=True)
         else:
-            subprocess.run([*common, '/entry:entry@0', '/base:0x00400000'], check=True)
+            owned_run([*common, '/entry:entry@0', '/base:0x00400000'], check=True)
         images[image.name] = image
     return images
 

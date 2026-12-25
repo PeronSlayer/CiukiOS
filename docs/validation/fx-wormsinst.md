@@ -1,6 +1,6 @@
 # fx-wormsinst: the Worms Armageddon CD install stops
 
-Date: 2026-11-18. Directive: `docs/directives/fx-wormsinst.md`. Host tests and
+Date: 2026-11-18. Directive: `docs/directives/fx-wormsinst.md` (in git history). Host tests and
 static checks only; QEMU and the trial machine stay with the lead. The CD is
 the owner's complete Worms Armageddon (Team17 / Sold Out) disc, read in place
 (`legacy/local/worms-cd/full`), never copied into a tracked file. This is the

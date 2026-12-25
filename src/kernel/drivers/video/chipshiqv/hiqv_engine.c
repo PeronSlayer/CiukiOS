@@ -110,6 +110,7 @@ static int idle(struct hiqv_engine *s, bool slices)
 void hiqv_engine_quarantine(struct hiqv_engine *s, const char *why)
 {
     s->active=false; s->quarantined=true; s->cpu_safe=false;
+    s->resident_first=s->resident_end=0;
     s->reason=why;
     /* Nonwaiting: even an observed idle here would not authorize CPU access. */
     if (s->configured && valid(s)) (void)hide(s);
@@ -149,9 +150,12 @@ static int fault(struct hiqv_engine *s, int e)
 }
 static bool rect(struct hiqv_engine *s,const struct fb_rect *r)
 {
-    return r && r->x>=0 && r->y>=0 && r->width>0 && r->height>0 &&
+    return r && r->x>=0 && r->y>=0 && r->width>0 && r->height>0 && r->height<=8191 &&
+        (uint64_t)(uint32_t)r->width*(s->fb.bpp/8)<=8191 &&
         (uint64_t)(uint32_t)r->x+(uint32_t)r->width<=s->fb.width &&
-        (uint64_t)(uint32_t)r->y+(uint32_t)r->height<=s->fb.height;
+        ((uint64_t)(uint32_t)r->y+(uint32_t)r->height<=s->fb.height ||
+         (s->resident_end && (uint32_t)r->y>=s->resident_first &&
+          (uint64_t)(uint32_t)r->y+(uint32_t)r->height<=s->resident_end));
 }
 static int begin(struct hiqv_engine *s)
 {
@@ -340,6 +344,42 @@ static unsigned capabilities(void *ctx)
 static bool cpu_ready(void *ctx) { return ((struct hiqv_engine *)ctx)->cpu_safe; }
 static void set_pause(void *ctx,int (*pause)(void *),void *arg)
 { struct hiqv_engine *s=ctx; s->pause=pause; s->pause_arg=arg; }
+/* CHIPS 65554 Data Sheet 1.5, CR0C/CR0D/CR40: DWORD start;
+ * CR40 bit 7 arms the complete address for the next VSYNC. */
+static void scanout(struct hiqv_engine *s,uint32_t row)
+{
+    if(!s->io.write_cr)return;
+    uint32_t base=row*s->fb.pitch/4;
+    s->io.write_cr(s->io.ctx,0x0c,(uint8_t)(base>>8));
+    s->io.write_cr(s->io.ctx,0x0d,(uint8_t)base);
+    s->io.write_cr(s->io.ctx,0x40,(uint8_t)(base>>16)&15u);
+    s->io.write_cr(s->io.ctx,0x40,0x80u|((base>>16)&15u));
+}
+static void scanout_home(void *ctx) { scanout(ctx,0); }
+static int wait_vblank(void *ctx)
+{
+    struct hiqv_engine *s=ctx;
+    if(!s->active || s->quarantined || !s->io.input_status)return -EOPNOTSUPP;
+    uint64_t start=s->io.now_us(s->io.ctx);bool outside=false;
+    for(unsigned i=0;i<65536;i++) {
+        uint8_t value=s->io.input_status(s->io.ctx);
+        if(value==255)return -EIO;
+        if(!(value&8u))outside=true;else if(outside)return 0;
+        if(s->io.now_us(s->io.ctx)-start>=80000)return -ETIMEDOUT;
+    }
+    return -ETIMEDOUT;
+}
+static int flip(void *ctx,uint32_t row,bool wait)
+{
+    struct hiqv_engine *s=ctx;
+    if(!s->active || s->quarantined || !s->io.write_cr)return -EOPNOTSUPP;
+    if(!(xr(s,0x09)&1u))return -EOPNOTSUPP; /* extended VSYNC-latched addressing */
+    uint64_t base=(uint64_t)row*s->fb.pitch;
+    if((base&3u) || base>=0x400000u || (row &&
+       (row<s->resident_first || (uint64_t)row+s->fb.height>s->resident_end)))return -EINVAL;
+    int e=sync_engine(s);if(e)return e;
+    scanout(s,row);return wait?wait_vblank(s):0;
+}
 int hiqv_engine_open(struct hiqv_engine *s,const struct hiqv_io *io,
                      const struct fb_device *fb,uint8_t *scratch,uint32_t offset)
 {
@@ -353,7 +393,10 @@ int hiqv_engine_open(struct hiqv_engine *s,const struct hiqv_io *io,
         .pattern_rect=scratch ? pattern : 0,.cursor_set=scratch ? cursor_set : 0,
         .cursor_move=scratch ? cursor_move : 0,.cursor_show=scratch ? cursor_show : 0,
         .stop=stop_engine,.capabilities=capabilities,.cpu_ready=cpu_ready,
-        .write_rect=scratch ? write_rows : 0,.set_pause=set_pause};
+        /* CR40's extended start latch exists only with XR09.0 enabled by
+         * firmware. Other accepted modes keep resident blit presentation. */
+        .write_rect=scratch ? write_rows : 0,.flip=(xr(s,0x09)&1u) ? flip : 0,
+        .wait_vblank=wait_vblank,.panic_home=scanout_home,.set_pause=set_pause};
     return 0;
 }
 int hiqv_engine_activate(struct hiqv_engine *s)

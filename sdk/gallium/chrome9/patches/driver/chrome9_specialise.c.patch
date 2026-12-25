@@ -1,0 +1,190 @@
+fx-chromeh6 part 4 (owner decision D1): The VIA Chrome9 Gallium driver file chrome9_specialise.c back-ported onto the CiukiOS Mesa 21.3.9
+core. Every hunk is listed, with the Mesa 26.2.2 interface it replaces, in
+third_party/via-chrome9-f27a5925/PATCHES.md "fx-chromeh6 part 4".
+
+--- a/src/gallium/drivers/chrome9/chrome9_specialise.c
++++ b/src/gallium/drivers/chrome9/chrome9_specialise.c
+@@ -50,7 +50,7 @@
+          if (saw_iadd || use != &alu->src[source].src ||
+              !nir_src_is_const(alu->src[other].src))
+             return false;
+-         for (unsigned c = 0; c < alu->def.num_components; c++) {
++         for (unsigned c = 0; c < alu->dest.dest.ssa.num_components; c++) {
+             unsigned swizzle = alu->src[other].swizzle[c];
+ 
+             if (nir_src_comp_as_uint(alu->src[other].src, swizzle) > 3)
+@@ -59,7 +59,7 @@
+       } else if (alu->op != nir_op_mov) {
+          return false;
+       }
+-      if (!chrome9_ubo_index_use(&alu->def, depth + 1,
++      if (!chrome9_ubo_index_use(&alu->dest.dest.ssa, depth + 1,
+                                  saw_iadd || alu->op == nir_op_iadd))
+          return false;
+    }
+@@ -74,17 +74,17 @@
+       return false;
+ 
+    nir_alu_instr *alu = nir_instr_as_alu(instr);
+-   if (alu->op != nir_op_ishl || alu->def.bit_size != 32 ||
++   if (alu->op != nir_op_ishl || alu->dest.dest.ssa.bit_size != 32 ||
+        alu->src[0].src.ssa->bit_size != 32 ||
+        !nir_src_is_const(alu->src[1].src))
+       return false;
+-   for (unsigned c = 0; c < alu->def.num_components; c++) {
++   for (unsigned c = 0; c < alu->dest.dest.ssa.num_components; c++) {
+       unsigned swizzle = alu->src[1].swizzle[c];
+ 
+       if (nir_src_comp_as_uint(alu->src[1].src, swizzle) != 2)
+          return false;
+    }
+-   if (!chrome9_ubo_index_use(&alu->def, 0, false))
++   if (!chrome9_ubo_index_use(&alu->dest.dest.ssa, 0, false))
+       return false;
+ 
+    /* The use walk admitted only defined load_ubo_vec4 addresses.  Their valid
+@@ -95,7 +95,7 @@
+     * four back into the unsupported shift. */
+    b->cursor = nir_before_instr(instr);
+    nir_def *source = nir_i2f32(b, nir_ssa_for_alu_src(b, alu, 0));
+-   nir_def_replace(&alu->def, nir_fmul_imm(b, source, 4.0f));
++   nir_def_replace(&alu->dest.dest.ssa, nir_fmul_imm(b, source, 4.0f));
+    return true;
+ }
+ 
+@@ -291,15 +291,16 @@
+    q = nir_iadd(b, q, nir_isub(b, nir_b2i32(b, nir_ige(b, r, ay)),
+                                nir_b2i32(b, nir_ilt_imm(b, r, 0))));
+    q = nir_bcsel(b, nir_ilt_imm(b, nir_imul(b, x, y), 0), nir_ineg(b, q), q);
+-   nir_def_replace(&alu->def, q);
++   nir_def_replace(&alu->dest.dest.ssa, q);
+    return true;
+ }
+ 
+ void
+ chrome9_nir_lower_integers(nir_shader *nir)
+ {
+-   if (!nir->options->no_integers)
+-      return;
++   /* 26.2.2 returns here unless the options set no_integers; 21.3.9 has no
++    * such option, and every Chrome9 option set (chrome9_screen.c and the
++    * TCL copy of it) had it set, so the lowering always runs. */
+    /* Local array indices must stay integer: with derefs still present,
+     * int_to_float also converts an index constant CSE shared with an
+     * integer operand (m[1] became m[0x3f800000]). */
+@@ -355,11 +356,11 @@
+                continue;
+             /* The pixel ISA has no dynamic select.  Only key on a wholly
+              * uniform predicate; never inline data from either arm. */
+-            for (unsigned c = 0; c < alu->def.num_components; c++) {
++            for (unsigned c = 0; c < alu->dest.dest.ssa.num_components; c++) {
+                uint16_t trial[MAX_INLINABLE_UNIFORMS];
+                unsigned trial_count = count;
+                nir_scalar predicate = nir_scalar_chase_alu_src(
+-                  nir_get_scalar(&alu->def, c), 0);
++                  nir_get_scalar(&alu->dest.dest.ssa, c), 0);
+ 
+                memcpy(trial, dwords, sizeof(dwords));
+                if (chrome9_condition_dwords(predicate, trial,
+@@ -386,7 +387,7 @@
+ {
+    if (intr->intrinsic != nir_intrinsic_load_ubo_vec4 ||
+        !nir_src_is_const(intr->src[0]) || nir_src_as_uint(intr->src[0]) ||
+-       !nir_src_is_const(intr->src[1]) || intr->def.bit_size != 32)
++       !nir_src_is_const(intr->src[1]) || intr->dest.ssa.bit_size != 32)
+       return -1;
+    return (int)((nir_intrinsic_base(intr) + nir_src_as_uint(intr->src[1])) *
+                 4 + nir_intrinsic_component(intr));
+@@ -403,8 +404,8 @@
+    if (base < 0)
+       return false;
+    b->cursor = nir_after_instr(&intr->instr);
+-   for (unsigned c = 0; c < intr->def.num_components; c++) {
+-      components[c] = nir_get_scalar(&intr->def, c);
++   for (unsigned c = 0; c < intr->dest.ssa.num_components; c++) {
++      components[c] = nir_get_scalar(&intr->dest.ssa, c);
+       for (unsigned i = 0; i < set->count; i++) {
+          if (set->dwords[i] != base + c)
+             continue;
+@@ -416,8 +417,8 @@
+    }
+    if (!hit)
+       return false;
+-   nir_def *vector = nir_vec_scalars(b, components, intr->def.num_components);
+-   nir_def_rewrite_uses_after(&intr->def, vector);
++   nir_def *vector = nir_vec_scalars(b, components, intr->dest.ssa.num_components);
++   nir_def_rewrite_uses_after(&intr->dest.ssa, vector);
+    return true;
+ }
+ 
+@@ -491,20 +492,20 @@
+    b->cursor = nir_before_instr(&intr->instr);
+    switch (intr->intrinsic) {
+    case nir_intrinsic_load_front_face:
+-      replacement = nir_imm_boolN_t(b, front_face, intr->def.bit_size);
++      replacement = nir_imm_boolN_t(b, front_face, intr->dest.ssa.bit_size);
+       break;
+    case nir_intrinsic_load_front_face_fsign:
+       replacement = nir_imm_floatN_t(b, front_face ? 1.0 : -1.0,
+-                                     intr->def.bit_size);
++                                     intr->dest.ssa.bit_size);
+       break;
+    case nir_intrinsic_load_input:
+       if (b->shader->info.stage != MESA_SHADER_FRAGMENT ||
+-          intr->def.num_components != 1 ||
++          intr->dest.ssa.num_components != 1 ||
+           nir_intrinsic_io_semantics(intr).location != VARYING_SLOT_FACE ||
+           nir_alu_type_get_base_type(nir_intrinsic_dest_type(intr)) !=
+              nir_type_bool)
+          return false;
+-      replacement = nir_imm_boolN_t(b, front_face, intr->def.bit_size);
++      replacement = nir_imm_boolN_t(b, front_face, intr->dest.ssa.bit_size);
+       break;
+    case nir_intrinsic_load_deref: {
+       nir_deref_instr *deref = nir_src_as_deref(intr->src[0]);
+@@ -517,19 +518,19 @@
+           var->data.mode != nir_var_shader_in ||
+           var->data.location != VARYING_SLOT_FACE ||
+           !(glsl_type_is_boolean(type) || glsl_type_is_integer_32(type)) ||
+-          intr->def.num_components != 1)
++          intr->dest.ssa.num_components != 1)
+          return false;
+       /* The linker declares gl_FrontFacing as uint; integers are float
+        * encoded here, so true is 1.0 like the Boolean uniforms. */
+       replacement = glsl_type_is_boolean(type) ?
+-         nir_imm_boolN_t(b, front_face, intr->def.bit_size) :
+-         nir_imm_floatN_t(b, front_face ? 1.0 : 0.0, intr->def.bit_size);
++         nir_imm_boolN_t(b, front_face, intr->dest.ssa.bit_size) :
++         nir_imm_floatN_t(b, front_face ? 1.0 : 0.0, intr->dest.ssa.bit_size);
+       break;
+    }
+    default:
+       return false;
+    }
+-   nir_def_replace(&intr->def, replacement);
++   nir_def_replace(&intr->dest.ssa, replacement);
+    return true;
+ }
+ 
+@@ -583,15 +584,15 @@
+       return false;
+    }
+    if (!chrome9_sprite_coord_slot(location, enable) || component > 1 ||
+-       1 - component >= intr->def.num_components ||
+-       intr->def.bit_size != 32)
++       1 - component >= intr->dest.ssa.num_components ||
++       intr->dest.ssa.bit_size != 32)
+       return false;
+    b->cursor = nir_after_instr(&intr->instr);
+-   for (unsigned c = 0; c < intr->def.num_components; c++)
+-      comps[c] = nir_channel(b, &intr->def, c);
++   for (unsigned c = 0; c < intr->dest.ssa.num_components; c++)
++      comps[c] = nir_channel(b, &intr->dest.ssa, c);
+    comps[1 - component] = nir_fsub_imm(b, 1.0, comps[1 - component]);
+-   nir_def_rewrite_uses_after(&intr->def,
+-                              nir_vec(b, comps, intr->def.num_components));
++   nir_def_rewrite_uses_after(&intr->dest.ssa,
++                              nir_vec(b, comps, intr->dest.ssa.num_components));
+    return true;
+ }
+ 

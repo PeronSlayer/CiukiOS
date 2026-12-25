@@ -243,6 +243,11 @@ int radeon_kms_owner_prepare(const struct radeon_kms_owner_host *host)
     unsigned int family, flags;
     int e = radeon_kms_identify(host->vendor, host->device, &family, &flags);
     if (e) return e;
+    /* fx-radeonops row 4: an RS100/RS200/RS300 IGP is served by the KMS
+     * provider only (radeon2d never qualifies it natively): this owner keeps
+     * a native 2D layout whose VRAM starts at the aperture, which an IGP's
+     * NB_TOM range is not. */
+    if (flags & RADEON_KMS_FLAG_IGP) return -95;
     o.host = *host;
     if (host->params) o.params = *host->params;
     else radeon_kms_default_params(&o.params);
@@ -330,6 +335,7 @@ static int load_section(void)
         .aperture_window = o.host.aperture_window, .vram_heap_first = o.host.heap_first,
         .vram_heap_end = o.host.heap_end, .rom = o.host.rom, .rom_release = o.host.rom_release,
         .present = o.host.present, .engine = p_engine, .io_map = o.host.io_map, .io_unmap = o.host.io_unmap,
+        .io_query = o.host.io_query,
         .scanout_width = o.host.scanout_width, .scanout_height = o.host.scanout_height,
         .scanout_pitch = o.host.scanout_pitch, .scanout_cpp = o.host.scanout_cpp,
     };

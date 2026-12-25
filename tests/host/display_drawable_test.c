@@ -26,13 +26,27 @@ static int scanout_result;
 static struct render3d_window last_window;
 static struct ciuki_w32_render3d_args last_args;
 static uint32_t last_pid;
+static int prepare_result;
+static bool prepare_changes_generation;
+static unsigned prepares;
 static char last_log[256];
 static struct ciuki_present_drawable user_record;
 static struct ciuki_drm_info user_memory_stub[1];
 
 const struct fb_device *fbdev_get(void) { return &device; }
+/* fx-drmrender render-node authority (display_render_drm_live, security_device.h): desktop and client are
+ * processes of an interactive session, other has no session credential, service is a system process. */
+static struct process service_process={.pid=7,.state=PROC_LIVE};
+static const struct ciuki_credential session_credential={.session_id=1,.flags=CIUKI_CRED_INTERACTIVE};
 struct process *proc_find(uint32_t pid)
-{ return pid==desktop.pid ? &desktop : pid==client.pid ? &client : pid==other.pid ? &other : NULL; }
+{
+    return pid==desktop.pid ? &desktop : pid==client.pid ? &client : pid==other.pid ? &other :
+        pid==service_process.pid ? &service_process : NULL;
+}
+const struct ciuki_credential *security_credential(const struct process *p)
+{ return p==&desktop || p==&client ? &session_credential : NULL; }
+bool security_process_live(const struct process *p) { return p && p->state==PROC_LIVE; }
+bool security_system(const struct process *p) { return p==&service_process; }
 uint32_t supervisor_desktop_pid(void) { return desktop.pid; }
 bool grants_display_presentable(const struct process *p) { return p==&desktop && presentable_grant; }
 bool display_present_active(void) { return lease_active; }
@@ -78,13 +92,36 @@ bool drm_window_open_refused(const struct render3d_service *s)
 {
     assert(locked && s==(void *)0x5000); window_present_queries++; return no_window_present;
 }
+/* fx-gpuhist round 19: the family's window_clip hook as drm.c hands it over (drm_window_clip_wanted/drm_window_clip). */
+static bool clip_wanted, expect_locked;
+static unsigned clip_calls, clip_queries;
+static int clip_result;
+static struct render3d_window clip_window;
+static struct ciuki_w32_render3d_args clip_args;
+bool drm_window_clip_wanted(const struct render3d_service *s,const struct ciuki_w32_render3d_args *a)
+{
+    assert(locked && s==(void *)0x5000 && a && (a->kind==CIUKI_DRM_CONTROL || a->kind==CIUKI_DRM_CONTROL_REF));
+    clip_queries++; return clip_wanted;
+}
+int drm_window_clip(struct render3d_service *s,uint32_t pid,const struct ciuki_w32_render3d_args *a,const struct render3d_window *w)
+{
+    assert(locked && s==(void *)0x5000 && pid==client.pid);
+    clip_calls++; clip_window=*w; clip_args=*a; return clip_result;
+}
 static int fake_dispatch(void *s,uint32_t pid,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes,const struct fb_device *fb)
 {
     (void)data; (void)bytes;
-    assert(!locked && s==(void *)0x5000 && (pid==client.pid || pid==desktop.pid) && fb->generation==device.generation);
+    assert(locked==expect_locked && s==(void *)0x5000 && (pid==client.pid || pid==desktop.pid) && fb->generation==device.generation);
     dispatches++; a->context=21; return 0;
 }
 #include "../../src/kernel/core/display_drawable.c"
+
+int render3d_native_prepare(void)
+{
+    assert(!locked);prepares++;
+    if(prepare_changes_generation)device.generation++;
+    return prepare_result;
+}
 
 static struct ciuki_w32_display_args call(uint32_t pid,uint32_t token,unsigned first,uint32_t address)
 {
@@ -133,6 +170,16 @@ int main(void)
 
     /* Create: no boxes yet (the client has not swapped). */
     record(100,50,320,240,0,NULL);
+    a=call(client.pid,0,0,0x1000);
+    prepare_result=-EBUSY;
+    assert(display_drawable_call(&desktop,&a)==-EBUSY && !a.token && !next_handle);
+    prepare_result=-ETIMEDOUT;
+    assert(display_drawable_call(&desktop,&a)==-ETIMEDOUT && !a.token && !next_handle);
+    prepare_result=0;prepare_changes_generation=true;
+    assert(display_drawable_call(&desktop,&a)==-ENODEV && a.generation==9 && !a.token && !next_handle);
+    assert(device.generation==10 && prepares==3);
+    prepare_changes_generation=false;device.generation=9;
+    puts("PASS fx-nvvieux drawable preparation: no lock/token before POST, transient refusal, generation change requires fresh authority");
     a=call(client.pid,0,0,0x1000);
     assert(!display_drawable_call(&desktop,&a) && a.token && a.count);
     uint32_t handle=a.token, stamp=a.count;
@@ -237,9 +284,15 @@ int main(void)
     dispatches=0; no_window_present=false;
     r=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=dh,.generation=device.generation,
         .width=320,.height=240,.bytes=sizeof(struct ciuki_drm_info)};
+    /* fx-gpuhist round 25: a 16-bit window OPEN is no longer refused for its colour layout (round 24 refused a layout
+     * that is not the desktop's here): it reaches drm_dispatch like any other, whatever the desktop's green width,
+     * since drm.c converts the presents (tests/host/drm_present_convert_test.c). */
+    r.format=16;
+    assert(!display_drawable_drm_control(service,client.pid,&r,user_memory_stub,r.bytes,fake_dispatch) && dispatches==1);
+    dispatches=0; r.format=0;
     /* A family with a window present (Savage): the OPEN reaches drm_dispatch. */
     assert(!display_drawable_drm_control(service,client.pid,&r,user_memory_stub,r.bytes,fake_dispatch) && dispatches==1);
-    assert(window_present_queries==2 && logs==logs_open+1);
+    assert(window_present_queries==3 && logs==logs_open+1);
     r.width=200; assert(display_drawable_drm_control(service,client.pid,&r,user_memory_stub,r.bytes,fake_dispatch)==-EOPNOTSUPP);
     r=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_PRESENT,.token=dh,.generation=device.generation,.context=21};
     assert(display_drawable_drm_control(service,client.pid,&r,0,0,fake_dispatch)==-EACCES && dispatches==1);
@@ -251,17 +304,55 @@ int main(void)
     /* fx-anim3d round 4 (item 6): a windowed client's swap gives the engine
      * back when its copy completed (no claim left parked before the desktop's presents). */
     assert(drm_window.flags==R3D_WINDOW_RELEASE);
+    /* fx-gpuhist round 19 (lead decision 1): a CONTROL of a family that bounds the window (drm_driver window_clip)
+     * runs under the drawable lock, after the boxes of this moment were handed to the family. */
+    {
+        unsigned c0=clip_calls, d1=dispatches, q0=clip_queries;
+        clip_wanted=true; expect_locked=true;
+        r=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_CONTROL,.token=dh,.generation=device.generation,
+            .context=21,.resource=1};
+        assert(!display_drawable_drm_control(service,client.pid,&r,0,0,fake_dispatch));
+        assert(clip_calls==c0+1 && dispatches==d1+1 && !locked && clip_window.x==40 && clip_window.y==30 &&
+            clip_window.count==1 && clip_window.box[0].x1==40 && clip_window.box[0].y1==30 && clip_window.box[0].x2==360 &&
+            clip_window.box[0].y2==270 && clip_window.flags==0 && clip_args.token==dh && clip_args.context==21);
+        r.kind=CIUKI_DRM_CONTROL_REF;
+        assert(!display_drawable_drm_control(service,client.pid,&r,0,0,fake_dispatch) && clip_calls==c0+2 && dispatches==d1+2);
+        /* the family refuses the boxes: the request never reaches it */
+        clip_result=-EACCES;
+        assert(display_drawable_drm_control(service,client.pid,&r,0,0,fake_dispatch)==-EACCES && clip_calls==c0+3 && dispatches==d1+2 && !locked);
+        clip_result=0;
+        /* nothing visible (a lease owns the screen, the desktop may not draw): count 0, the family still hears it */
+        lease_active=true;
+        assert(!display_drawable_drm_control(service,client.pid,&r,0,0,fake_dispatch) && clip_window.count==0 && clip_calls==c0+4);
+        lease_active=false;
+        /* another process's drawable, a stale generation: refused before the family hears anything */
+        assert(display_drawable_drm_control(service,other.pid,&r,0,0,fake_dispatch)==-EACCES && clip_calls==c0+4);
+        r.generation=device.generation-1; assert(display_drawable_drm_control(service,client.pid,&r,0,0,fake_dispatch)<0 && clip_calls==c0+4);
+        r.generation=device.generation;
+        /* every other request kind runs unlocked and never carries boxes (they write the client's own heap) */
+        expect_locked=false;
+        r.kind=CIUKI_DRM_UPLOAD; assert(!display_drawable_drm_control(service,client.pid,&r,0,0,fake_dispatch) && clip_calls==c0+4);
+        r.kind=CIUKI_DRM_READ; assert(!display_drawable_drm_control(service,client.pid,&r,0,0,fake_dispatch) && clip_calls==c0+4);
+        r.kind=CIUKI_DRM_CLOSE; assert(!display_drawable_drm_control(service,client.pid,&r,0,0,fake_dispatch) && clip_calls==c0+4);
+        /* a family without the hook: CONTROL is unlocked and as before */
+        assert(clip_queries>q0);   /* asked under the lock for every CONTROL of a window */
+        clip_wanted=false; r.kind=CIUKI_DRM_CONTROL;
+        assert(!display_drawable_drm_control(service,client.pid,&r,0,0,fake_dispatch) && clip_calls==c0+4 && !locked);
+        expect_locked=false;
+    }
     /* Moved: the last front plane is repainted at the new place. */
     record(60,30,320,240,1,(struct ciuki_drawable_box[]){{60,30,380,270}});
     a=call(client.pid,dh,0,0x1000); assert(!display_drawable_call(&desktop,&a));
     display_drawable_repaint(service);
+    /* round 22: the repaint, and only the repaint, is named so (a family with one picture skips it while the client's next
+     * frame is begun); the client's swap above carried RELEASE alone */
     assert(drm_presents==2 && drm_window.x==60 && drm_args.resource==CIUKI_DRM_FRONT && drm_args.context==21 &&
-           drm_window.flags==R3D_WINDOW_RELEASE);
+           drm_window.flags==(R3D_WINDOW_RELEASE|R3D_WINDOW_REPAINT));
     display_drawable_process_exit(&client);
     assert(!display_drawable_live(client.pid,dh,device.generation));
     display_drawable_barrier();
     assert(!locked);
-    puts("PASS fx-glwindow drawable authority, record rules, stamps, swap boxes, exposure repaint, display refusal, exit, windowed DRM client; fx-d3dsav round 5: OPEN refused on a family without window presents");
+    puts("PASS fx-glwindow drawable authority, record rules, stamps, swap boxes, exposure repaint, display refusal, exit, windowed DRM client; fx-d3dsav round 5: OPEN refused on a family without window presents; fx-gpuhist round 19: CONTROL of a clip-bound family under the lock with the boxes of the moment");
 
     /* fx-anim3d: the desktop's own animation client. Authority: the live
      * supervisor desktop with a presentable grant of this generation and
@@ -338,6 +429,23 @@ int main(void)
     lease_active=false; presentable_grant=false;
     assert(display_desktop_drm_control(service,desktop.pid,&r,&boxes,sizeof(boxes),fake_dispatch)==-EACCES);
     presentable_grant=true; assert(drm_presents==p0+2 && !locked);
+    /* fx-drmrender: a render client lives while its process is a live process of an interactive session or a
+     * system process; the lease, the grant and the generation do not change the answer. */
+    const uint32_t rt=CIUKI_DRM_RENDER_TOKEN;
+    assert(display_render_drm_live(client.pid,rt,1) && display_render_drm_live(desktop.pid,rt,99));
+    assert(display_render_drm_live(service_process.pid,rt,1) && !display_render_drm_live(other.pid,rt,1));
+    assert(!display_render_drm_live(client.pid,rt-1,1) && !display_render_drm_live(0,rt,1) &&
+        !display_render_drm_live(42,rt,1));
+    lease_active=true; presentable_grant=false;
+    assert(display_render_drm_live(client.pid,rt,1));
+    lease_active=false; presentable_grant=true;
+    client.state=PROC_ZOMBIE; assert(!display_render_drm_live(client.pid,rt,1));
+    client.state=PROC_STOPPING; assert(!display_render_drm_live(client.pid,rt,1));
+    client.state=PROC_LIVE; service_process.state=PROC_ZOMBIE;
+    assert(!display_render_drm_live(service_process.pid,rt,1));
+    service_process.state=PROC_LIVE;
+    puts("PASS fx-drmrender render-node authority: interactive-session or system process, live only; lease, grant "
+         "and generation do not change it");
     puts("PASS fx-anim3d desktop client authority, screen-sized OPEN, lease presentations refused, PRESENT_BOXES plane copies and record rules, lease refusal; round 3: the finish, asynchronous copies and their reply, synchronous copies give the engine back");
     return 0;
 }

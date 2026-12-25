@@ -251,7 +251,9 @@ static void test_maestro(void)
         CHECK(maestro_hw.codec[1]==0x8202 && maestro_hw.codec[0x26/2]==0x800f);
         CHECK(maestro_hw.codec[0x1a/2]==0x0101 && maestro_hw.codec[0x1c/2]==0x8505);
     }
-    /* Firmware sibling/ASSP/secondary link must never be stopped or reset. */
+    /* Firmware sibling/ASSP/secondary link must never be stopped or reset.
+     * fx-e500boot: the ASSP and second-codec refusals are the former gate. */
+    maestro_firmware_gate=true;
     for (unsigned fault=0;fault<5;fault++) {
         maestro_setup(AUDIO_MAESTRO2E);
         if (!fault) maestro_hw.apu[63][0]=0x402f;
@@ -262,6 +264,36 @@ static void test_maestro(void)
         CHECK(backend_dma_init(d)<0 && !d->touched && !d->state.ready && pages_used==baseline && !maestro_hw.run_writes);
         CHECK(!maestro_hw.gpio_writes && !maestro_hw.resets && !maestro_hw.irq_acks);
     }
+    maestro_firmware_gate=false;
+    /* fx-e500boot (Compaq Armada E500, 2026-12-04: error=-16
+     * firmware_link_dependency, no sound): without the gate the state the
+     * firmware left is taken over as Linux es1968.c snd_es1968_chip_init does
+     * (ASSP_CONTROL_B 0, A 3, C 0; host interrupt mask rewritten) and the
+     * firmware's values come back at release. Still no reset pulse and no
+     * GPIO write. */
+    for (unsigned state=0;state<4;state++) {
+        maestro_setup(AUDIO_MAESTRO2E);
+        if (state==0) maestro_hw.ports[0xa4/2]=1;                 /* ASSP running */
+        if (state==1) maestro_hw.ports[0xa6/2]=9;                 /* ASSP interrupt, FM port */
+        if (state==2) maestro_hw.ports[0x38/2]=0x20;              /* second codec */
+        if (state==3) maestro_hw.ports[0x18/2]=0x0143;            /* hardware volume, MPU-401, SB sources */
+        maestro_hw.ports[0xa2/2]=0x5a;
+        uint16_t before[5]={maestro_hw.ports[0xa2/2],maestro_hw.ports[0xa4/2],maestro_hw.ports[0xa6/2],
+            maestro_hw.ports[0x38/2],maestro_hw.ports[0x18/2]};
+        CHECK(!backend_dma_init(d) && d->state.ready && d->touched && !d->state.quarantine);
+        CHECK(maestro_hw.ports[0xa2/2]==3 && !maestro_hw.ports[0xa4/2] && !maestro_hw.ports[0xa6/2]);
+        CHECK(!maestro_hw.ports[0x18/2] && !(maestro_hw.ports[0x38/2]&0x10));
+        CHECK((maestro_hw.ports[0x38/2]&0x20)==(before[3]&0x20)); /* Linux leaves the second-codec bit */
+        CHECK(!maestro_hw.resets && !maestro_hw.gpio_writes);
+        maestro_publish_lead(); maestro_model_sleep(0,12);
+        CHECK(d->state.running && maestro_hw.ports[0x18/2]==4);   /* DSIE only while playing */
+        CHECK(!audio_backend_stop()); audio_backend_shutdown(); CHECK(pages_used==baseline);
+        CHECK(maestro_hw.ports[0xa2/2]==before[0] && maestro_hw.ports[0xa4/2]==before[1] &&
+              maestro_hw.ports[0xa6/2]==before[2] && maestro_hw.ports[0x38/2]==before[3] &&
+              maestro_hw.ports[0x18/2]==before[4]);
+        CHECK(!maestro_hw.resets && !maestro_hw.gpio_writes);
+    }
+    puts("Maestro fx-e500boot: firmware ASSP, second codec and host interrupt state taken over as es1968.c, restored at release PASS");
     maestro_clock_gate=true; /* fx-trust-hw: these faults test the former gate */
     for (unsigned fault=0;fault<5;fault++) {
         maestro_setup(AUDIO_MAESTRO2E);

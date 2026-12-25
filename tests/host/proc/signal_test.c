@@ -51,6 +51,11 @@ void native_fault_report(struct proc_thread *t, const struct trap_frame *tf, uin
     native_reports++; native_report_vector = tf->vector; native_report_address = address;
 }
 #include "../../../src/kernel/proc/signal.c"
+/* fx-tdfxfin part 12 (5729c45dc): proc/signal.c brackets delivery with
+ * vm/user_trap.c's single-step hide/show. No trap-step window is armed in
+ * this slice (g_current->trap_step stays 0), so the stubs are never reached. */
+bool user_trap_step_hide(struct trap_frame *tf) { (void)tf; return false; }
+void user_trap_step_show(struct trap_frame *tf) { (void)tf; }
 #include "../../../src/kernel/proc/syscalls_signal.c"
 #include "../../../src/kernel/proc/clock.c"
 
@@ -88,11 +93,15 @@ void crit_label(const char *section) { (void)section; }
 #define task_device_deadline timing_task_device_deadline
 #define task_set_audio_class timing_task_set_audio_class
 #define task_set_share_group timing_task_set_share_group
+#define task_frame_boost timing_task_frame_boost
 #define task_start timing_task_start
+#define task_frame_boost timing_task_frame_boost   /* fx-animsmooth: defined in the task.c slice too */
 #include <ciuki/work.h>
 static kwork_fn signal_work;
 static void *signal_work_arg;
 bool kwork_queue(kwork_fn fn,void *arg) { signal_work=fn;signal_work_arg=arg;return true; }
+/* fx-irqchain: the timer service is a latch (work.h); the same one deferred callback here. */
+void kwork_latch_raise(struct kwork_latch *latch) { signal_work=latch->fn;signal_work_arg=latch->arg; }
 uint64_t deadline_after_ms(uint32_t ms) { return g_ticks+ms; }
 static uint32_t read_eflags(void) { return host_flags; }
 void task_start(struct task *);
@@ -100,11 +109,13 @@ void task_start(struct task *);
 #include <signal_scheduler.inc>
 #undef task_set_class
 #undef task_set_base
+#undef task_frame_boost
 #undef task_focus
 #undef task_input_delivered
 #undef task_device_deadline
 #undef task_set_audio_class
 #undef task_set_share_group
+#undef task_frame_boost
 #undef task_start
 #undef switch_context
 #undef crit_end
@@ -397,6 +408,17 @@ static void test_fp(void)
         fpu_signal_import(&a, out);
         CHECK(!owner && a.fpu_valid && hardware_restores == restores && (fake_cr0 & CR0_TS));
         fpu_handle_nm(); CHECK(hardware_restores == restores + 1 && hardware_fp[mode ? 32 : 28] == 0x5a);
+        fpu_signal_export(&a,out);
+        if(mode) {
+            memset(a.fpu_area+24,0x6a,8);memset(a.fpu_area+160,0xb7,352);
+        }
+        out[28]=0x27;fpu_x87_import(&a,out);
+        CHECK(!owner && a.fpu_valid && (fake_cr0&CR0_TS));
+        CHECK(a.fpu_area[mode?32:28]==0x27);
+        if(mode) {
+            for(unsigned i=24;i<32;i++) CHECK(a.fpu_area[i]==0x6a);
+            for(unsigned i=160;i<512;i++) CHECK(a.fpu_area[i]==0xb7);
+        }
         fpu_task_release(&a);
     }
     g_current = &controller;

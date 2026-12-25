@@ -268,6 +268,9 @@ static int install_file(struct work *w, const char *target, const char *source, 
         if (!e) e = err(vfs_rename(w->t, temp, target));
     }
     if (e) TRACE("install rename %s -> %s error=%d\n", temp, target, e);
+    /* Maintenance publication is durable before its retained source can
+     * be reclaimed; ordinary rename now only accepts shared cache state. */
+    if (!e) e=err(vfs_flush_drive(w->t,w->drive));
     return e;
 }
 /* Delete a whole tree below `root` (a full "C:/..." path) and the root
@@ -311,6 +314,7 @@ static int purge_tree(struct work *w, const char *root, const char *keep_last)
             continue;
         }
         if (n <= rn && keep_last) {                             /* the root: the kept file last */
+            r=vfs_flush_drive(w->t,w->drive); if (r) return err(r);
             size_t k = update_slen(keep_last);
             if (n + 1 + k + 1 > FS_PATH_BYTES) return -FS_ENAMETOOLONG;
             w->c[n] = '/'; __builtin_memcpy(w->c + n + 1, keep_last, k + 1);
@@ -531,11 +535,13 @@ int update_cancel(struct vfs_table *t, unsigned drive)
     if (!w) return -FS_ENOMEM;
     int e = join(w->a, drive, UPDATE_PENDING, 0);
     if (!e) { e = vfs_delete(w->t, w->a); if (e == -FS_ENOENT) e = 0; else e = err(e); }
+    /* Retire the arm marker before reclaiming any staged source it names. */
+    if (!e) e=err(vfs_flush_drive(w->t,drive));
     if (!e) e = join(w->a, drive, UPDATE_MANIFEST, 0);
     if (!e) { int d = vfs_delete(w->t, w->a); if (d && d != -FS_ENOENT) e = err(d); }
     if (!e) e = join(w->a, drive, UPDATE_STAGE_DIR, 0);
     if (!e) e = purge_dir(w, w->a);
-    if (!e) (void)vfs_flush_drive(w->t, drive);
+    if (!e) e=err(vfs_flush_drive(w->t, drive));
     work_free(w);
     return e;
 }
@@ -666,7 +672,7 @@ int update_stage(struct vfs_table *t, unsigned drive, const struct update_source
         if (e) say(reason, "cannot write the staged manifest");
     }
     if (!e) { e = write_text(w, UPDATE_PENDING, "staged\n", 7); if (e) say(reason, "cannot arm the pending update"); }
-    if (!e) (void)vfs_flush_drive(w->t, drive);
+    if (!e) e=err(vfs_flush_drive(w->t, drive));
     if (e) {
         if (staging_started) (void)update_cancel(t, drive);
     } else say(reason, "staged; the update is applied at the next start");
@@ -814,6 +820,9 @@ int update_boot_apply(struct vfs_table *t, unsigned drive, struct update_result 
             }
             if (e) { TRACE("rollback record %s -> %s error=%d\n", w->a, w->c, e); break; }
         }
+        /* Includes a record accepted by a previous interrupted attempt.
+         * The rollback name and bytes must survive before the original changes. */
+        e=err(vfs_flush_drive(w->t,drive)); if (e) break;
         if (w->entry.action == UPDATE_REMOVE) {
             int d = vfs_delete(w->t, w->a);
             if (d && d != -FS_ENOENT) { e = err(d); break; }
@@ -908,15 +917,67 @@ int update_boot_rollback(struct vfs_table *t, unsigned drive, struct update_resu
     if (!e) {
         out->target[0] = 0;
         (void)update_identity(t, drive, out->target);
-        e = join(w->a, drive, UPDATE_ROLLBACK_DIR, 0);
+        e=err(vfs_flush_drive(w->t,drive)); /* restored targets precede rollback-set reclamation */
+        if (!e) e = join(w->a, drive, UPDATE_ROLLBACK_DIR, 0);
         if (!e) e = purge_tree(w, w->a, "MANIFEST.CUP");
         if (!e) {
             static const char text[] = "rolled_back=1\n";
             e = write_text(w, UPDATE_APPLIED, text, sizeof(text) - 1);
         }
         if (!e) e=update_recovery_finish(t,drive);
-        if (!e) (void)vfs_flush_drive(w->t, drive);
+        if (!e) e=err(vfs_flush_drive(w->t, drive));
     }
     work_free(w);
+    return e;
+}
+
+/* fx-safedisc round 7: a user file Windows 98 always has, created from its
+ * read-only default when absent (C:\WINDOWS\WIN.INI from
+ * C:\System\Win32\WIN.INI; the Resource Kit, chapter 31: "the System.ini,
+ * Win.ini, and Winfile.ini files still appear in the \Windows directory").
+ * Packages carry SFC paths only and never the user's own copy, so a system
+ * updated from a version without it would have none. Never replaces an
+ * existing file: the copy is written beside it (<path>.NEW, a torn earlier
+ * one deleted), committed, then renamed into place. 0: created; 1: present,
+ * or no default (a directory or absent); < 0: an error, the file absent. */
+#define SEED_MAX 65536u                  /* a profile file's limit (Win32 profile API) */
+struct seed_work { char to[FS_PATH_BYTES], from[FS_PATH_BYTES], temp[FS_PATH_BYTES]; uint8_t buffer[2048]; };
+static int seed_copy(struct vfs_table *t, struct seed_work *s, uint32_t size)
+{
+    int in = vfs_open(t, s->from, VFS_READ, VFS_DENY_WRITE, 0);
+    if (in < 0) return err(in);
+    int out = vfs_open(t, s->temp, VFS_WRITE | VFS_CREATE | VFS_TRUNCATE, VFS_DENY_ALL, 0), e = out < 0 ? err(out) : 0;
+    for (uint32_t at = 0; !e && at < size;) {
+        size_t want = size - at < sizeof(s->buffer) ? size - at : sizeof(s->buffer), got = 0, done = 0;
+        e = err(vfs_read(t, in, s->buffer, want, &got));
+        if (!e && got != want) e = -FS_EIO;
+        if (!e) e = err(vfs_write(t, out, s->buffer, got, &done));
+        if (!e && done != got) e = -FS_EIO;
+        at += (uint32_t)want;
+    }
+    if (!e) e = err(vfs_commit(t, out));
+    if (out >= 0) { int c = err(vfs_close(t, out)); if (!e) e = c; }
+    (void)vfs_close(t, in);
+    return e;
+}
+int update_seed_absent(struct vfs_table *t, unsigned drive, const char *path, const char *source)
+{
+    struct seed_work *s = fs_contig_alloc(sizeof(*s));
+    if (!s) return -FS_ENOMEM;
+    struct fat_entry entry;
+    int e = join(s->to, drive, path, 0);
+    if (!e) e = join(s->from, drive, source, 0);
+    if (!e) e = join(s->temp, drive, path, ".NEW");
+    if (!e && !vfs_stat(t, s->to, &entry)) e = 1;
+    else if (!e && (vfs_stat(t, s->from, &entry) || (entry.attr & FAT_ATTR_DIR))) e = 1;
+    else if (!e && entry.size > SEED_MAX) e = -FS_EFBIG;
+    if (!e) {
+        (void)vfs_delete(t, s->temp);
+        e = seed_copy(t, s, entry.size);
+        if (!e) e = err(vfs_rename(t, s->temp, s->to));
+        if (e) (void)vfs_delete(t, s->temp);
+        if (e == -FS_EEXIST) e = 1;      /* created meanwhile: kept */
+    }
+    fs_contig_free(s, sizeof(*s));
     return e;
 }

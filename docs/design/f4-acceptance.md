@@ -137,6 +137,13 @@ audibility remains for the lead's T23 `L` capture.
   the UI, temporarily unmuted at 50%, with the saved master restored afterward;
   normal, safe and test boots do not inject this tone.
 
+Amendment (fx-vmac97, 2026-12-23, `docs/design/fx-audioroute.md`): for the
+whole-source provider only, "check idle engines before reset" becomes "refuse
+a running engine (RPBM set) before reset, reset with BME off, prove every
+engine halted (DCH set, RPBM/RR clear) before BME". VirtualBox 7.2 reports
+x_SR=0000h until the first Reset Registers. The legacy `ac97_init` transport
+and the ALi admission keep the rule above unchanged.
+
 ## f4-01
 
 Directive: [native audio](../directives/f4-01-native-audio-ac97.md).

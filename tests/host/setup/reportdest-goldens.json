@@ -1,8 +1,11 @@
 {
-  "it-report-destination": "560e245323c58b2f136e32a57ac53ee73c1c5cec98e50430f3fac4916289cb58",
-  "it-report-destination-help": "162ea65176de9816666baf5ca5a416c8922bb4d76f5417af46d19d51487a548d",
-  "it-report-partial": "76964877a58996a4b49d177d939b24b4f060844da25834aa81306c0147e350c3",
-  "report-destination": "6343404318b8030baf29781768876069c2574fbfd207eeaa831ede546fbcb5fa",
-  "report-destination-help": "05865e7c4e58c7062a83db5d8dfb210a78901029a31af0eccbeb2ff1bda97ca2",
-  "report-partial": "40135f1653bb6e506a0d9e52a193a2b6cbbf8949c6153f129926714b4d5609eb"
+  "it-report-destination": "b32d8a9a908598922fd8b9fc95ab61eeb31e940ddc3da5eecb129aee2620cc89",
+  "it-report-destination-help": "6b296bec40213c0227af152b3844862d92521a0d62341986040bef960c99fe5a",
+  "it-report-partial": "cf308eac602c36d5a88bccffd5284fcd4bc23aac34e0440ed3712f99093010f4",
+  "report-destination": "92d38bc4aedaa3dc0dc3fd2c592735c2b273773c39f5d9c80416665fdda8413e",
+  "report-destination-help": "708644e60009b7a8782b638f3cfb20389aa5d2d5895229fede78878da32de198",
+  "report-partial": "c893a77e743b8d715426698e69dd5349ca76ecb6c558d00e90246f98c66c2b0f",
+  "setupnet-copy-partial": "e9a45b01fd0b09e4299dff26204964b8c0620b1555d76802ffca8dd6d7408380",
+  "setupnet-verifying-en": "4631a5a1533713743ffe60a6ea2a9b93f3779e1c6e434ab2e52fd35800787e02",
+  "setupnet-verifying-it": "ab26800a863f124a271d0a8bc931a01c71a1902ba05a9d7a86473a09fe56cdb9"
 }

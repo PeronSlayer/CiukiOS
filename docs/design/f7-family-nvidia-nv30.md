@@ -2505,16 +2505,16 @@ compiled unchanged:
 `DISPLAY_I2C` adds the CH7006 and SIL164 encoder drivers that dispnv04
 binds through `drm_encoder_slave` (`dfp.c:624-634`, `tvnv04.c:35-41`).
 
-`DISPLAY_OWNER` lists the six units whose service the nv2d owner keeps.
-Their entry points stay `excluded_drm.c` no-ops:
+`DISPLAY_OWNER` lists the units whose service the nv2d owner keeps
+(six until the fx-nvops final round, which links `nouveau_hwmon.c` and
+`nouveau_vga.c`; section 31). Their entry points stay `excluded_drm.c`
+no-ops or are configured out as upstream does:
 
 | Unit | Service the owner keeps |
 | --- | --- |
-| `nouveau_fbcon.c`, `nv04_fbcon.c` | the console; fbdev emulation stays off (gpu-platform-complete.md 13.2) |
-| `nouveau_backlight.c` | backlight |
-| `nouveau_acpi.c` | ACPI _DSM/_ROM/MXM |
-| `nouveau_hwmon.c` | hwmon |
-| `nouveau_vga.c` | vgaarb and switcheroo |
+| `nouveau_fbcon.c`, `nv04_fbcon.c` | the console and the scanout; fbdev emulation stays off (gpu-platform-complete.md 13.2; section 31) |
+| `nouveau_backlight.c` | backlight (`CONFIG_DRM_NOUVEAU_BACKLIGHT` off; section 31) |
+| `nouveau_acpi.c` | ACPI _DSM/_ROM/MXM (`CONFIG_ACPI` off, Kbuild `nouveau-$(CONFIG_ACPI)`; section 31) |
 
 **Services added** (`ciuki_nv61_linux.h`, `port.c`):
 
@@ -3168,3 +3168,618 @@ See [nouveau-ddx-port.md](nouveau-ddx-port.md#round-4-production-integration)
 for primary-source comparisons, retained framebuffer ownership and the
 host/LP64 versus i386/hardware evidence boundary. The primary-file DRI2
 model does not change the SDK render-file personality or its ABI.
+
+## 25. fx-nvops ownership and PCX reconciliation
+
+The original Linux v6.1.100 chipset constructors, instance-memory units
+and nouveau 1.0.1 DDX remain the programming authority. The native platform
+verifies PCI Command writes, preserves possible bus-master ownership on
+failed enable/disable, and prevents resource release after unproved DMA
+disable. Only a verified word write clears that ownership; Status W1C bits
+are preserved. No new donor patch, reset, panic or userspace ABI is added.
+
+PCX fixtures retain the real bridge PCI ID and PCIe capability while the
+original module and DDX discover the underlying NV34/NV35/NV36 chipset.
+Those NV3x constructors use NV04 instance memory and MMU, not the NV40
+RAMIN BAR. The platform removes its redundant 00f-series override and uses
+the already resolved GPU architecture. The native capability walk masks
+the reserved bits of its initial pointer
+and stops at an `0xff` header, matching the pinned Linux PCI helper. An
+inaccessible list cannot authorize a later apparent PCIe capability.
+The original source files, exact versions, host boundaries and current
+acceptance gaps are recorded in
+[fx-nvops validation](../validation/fx-nvops.md).
+
+This reconciliation does not admit UMA memory without its host backing
+reservation, provide the missing v3.3 accelerated DDX transport, or turn
+boot-long hang quarantine into recovery without a mode change. These
+remain implementation obligations of fx-nvops; the existing functional
+NV30/NV40 DDX integration and containment policy continue to apply.
+
+## 26. fx-nvops original KMS cursor integration
+
+The complete 1.0.1 DDX now uses its default hardware cursor configuration.
+Its original `drmmode_display.c:380-439,1242-1251` calls the common native
+X server CRTC cursor multiplexer and original DRM cursor requests. The
+v6.1.100 `dispnv04/crtc.c:928-1040,1250-1251` backend remains unchanged.
+`nouveau61_platform.c` exposes those wrappers through native cursor
+operations; `nv2d/ddx_cursor.h` converts only native bitmap order/colours.
+The shared registration service supports nouveau's ScreenInit ordering
+before vtSema while retaining runtime VT checks. The module import
+allowlist names the exact wrappers. Complete DDX GPU models and separate
+production presenter fixtures exercise the path. This adds no host-memory
+ownership or same-mode hang-recovery claim; those obligations remain.
+
+## 27. fx-nvops continuation: LVDS and Render services
+
+Linux v6.1.100 `nouveau_connector.c:665-733` now reaches its original LCD
+ACPI fallback and lid test. Private typed callbacks supply the existing
+kernel-owned cached panel EDID and lid fact; `nouveau_acpi.c:367-392`
+defines the copied base-block semantics. Listed change 5 replaces only the connector ACPI include with the typed
+owner declaration; CONFIG_ACPI stays uniform to preserve nouveau_drm
+layout, while CONFIG_ACPI_BUTTON enables the original lid test. No AML interpreter,
+hybrid-graphics provider or Linux record crosses the owner boundary.
+
+The rotation investigation remains an admission gap. The attempted
+Render/shadow integration is withdrawn because mapped BO relocation needs
+stable native CPU views before 2D reuse and retained PM can be proved.
+Native multiple/different scanouts, vblank/MSC/event/page-flip scheduling,
+monitor/backlight publication, retained NV61 PM and same-mode hang recovery
+remain incomplete. UMA still requires host physical backing ownership,
+not just the original size detection. See the latest fx-nvops validation.
+
+## 28. fx-nvops continuation: original Render and power query
+
+The common DDX Render opt-in reaches the original rotated shadow/FB/mode
+lifecycle. The Rankine verifier generator now expands the full 8x16
+texture-matrix stripe from the pinned 1.0.1 class definition. G3 corrects
+NV30 RepeatNone to its already supplied zero border; the original NV40
+border choice is unchanged. Pristine release bytes and all draw-time
+buffer ownership checks remain. The full host composition includes the
+production pixman bridge and all 32 original library units, checked with
+nm before localization. Native rotated/multiple/different-front publication
+and vblank/page-flip scheduling remain open; see the latest validation.
+
+The original v6.1.100 clock work now reads an owner-mediated cached power
+supply fact instead of the port's constant-true inline. The query preserves
+battery/external/backup, the upstream no-class mains default, unknown/error
+and revoked-owner results. It evaluates no firmware and replaces no
+original clock policy. The upstream comparison is Linux v6.1
+power_supply_core.c:322-352 and pinned nvkm/subdev/clk/base.c:308-315.
+Power-change notification, original monitoring/backlight publication,
+VGA/console reconciliation and full retained NV61 PM remain incomplete.
+UMA backing ownership and same-mode hang recovery still block admission.
+
+## 29. fx-nvops continuation: owner-mediated PCI services
+
+Primary-source comparison before implementation used Linux v6.1
+[PCI services](https://raw.githubusercontent.com/torvalds/linux/v6.1/drivers/pci/pci.c)
+(`pci_save_pcie_state:1404-1427`, `pci_save_state:1548-1572`,
+`pci_restore_state:1657-1689`, `do_pci_disable_device:2067-2077`,
+`pci_power_up:1129-1181`) and
+[configuration access](https://raw.githubusercontent.com/torvalds/linux/v6.1/drivers/pci/access.c).
+The [PCI PM contract](https://docs.kernel.org/power/pci.html) distinguishes
+native D3hot from firmware power removal. The pinned v6.1.100
+`nouveau_drm.c:974-994` calls these OS services around its original retained
+suspend/resume; successful no-ops cannot supply that contract.
+
+The private NV61 PCI adapter must validate object/BDF/identity and width,
+keep peer handles read-only for their bound lifetime, and preserve failed
+configuration as a retained-owner fault. Normal-header restore saves all
+header words but replays only writable controls, with PCIe controls before
+BARs and Command last; Status/PME W1C bits are never replayed. AGP state
+belongs to the existing requester bridge. Device disable clears bus mastering
+without withdrawing inherited VGA/MMIO decode, matching Linux's x86 service.
+D0/D3hot require actual PMCSR writes, delay and readback. A state-changing
+request additionally requires the native owner's explicit drained-IRQ,
+client and CPU/BAR-view boundary; absent proof refuses it. This supplies
+PCI services and does not by itself complete retained NV61 console PM.
+No device reset, mode change, memory limit or new panic is introduced.
+
+## 30. fx-nvops resume: original external encoders and I2C lifetime
+
+The three complete pinned Linux v6.1.100 external encoder units now link
+in the NV61 object: `drivers/gpu/drm/i2c/ch7006_drv.c`, `ch7006_mode.c`
+and `sil164_drv.c`. Their original module entries register before the
+original nouveau PCI probe and unregister after clean failed probe or
+original device removal. The existing serialized shared LinuxDRM I2C
+service now creates real client/device records, matches IDs and executes
+original probe/remove callbacks, including managed-action and last-device-
+reference lifetimes. Adapter removal retires clients first; driver removal
+allows rebind and tolerates a callback retiring a sibling. The K2 scanner
+covers registered/active callbacks, including retained failed lifetimes.
+
+Linux v6.1 `drivers/i2c/i2c-core-base.c` supplies the service semantics;
+the exact comparison and links are in the NVIDIA I2C continuation of
+[gpu-platform-complete.md](gpu-platform-complete.md). Pinned original
+encoder programming remains authoritative. CH7006 allocation guards
+(change 6) and shared `drm_encoder_slave.c` failed-initializer cleanup are
+listed exact derived-source patches. Pristine release hashes are unchanged.
+Independent register fixtures run the complete original probe, mode,
+DPMS, save/restore, dual-link and refusal/rebind callbacks, with initializer
+and resource/mode allocation injections and balanced teardown. Full-family
+and module evidence is recorded in [fx-nvops](../validation/fx-nvops.md).
+This supersedes only the staged-encoder/I2C-client implementation hold;
+whole-family admission remains partial.
+
+The saved NV61 `pci.c` continuation has also been exercised after the
+merge: bound and read-only peer identity/configuration, capability walk,
+header/PCIe/PCI-X save/verified restore, preserved W1C bits, checked DMA
+ownership, D0/D3hot delay/readback and I/O revocation. These are OS PCI
+services. The native `power_ready` boundary still refuses retained console
+PM until that complete BAR/CPU-view/IRQ/AGP/device transaction exists.
+It is not a successful no-op suspend or a retained-PM admission claim.
+
+## 31. fx-nvops final round: original hwmon and VGA units, owner decisions
+
+Primary sources: Linux v6.1.100 `drivers/gpu/drm/nouveau/Kbuild`
+(`nouveau-y += nouveau_hwmon.o`, `nouveau_vga.o`, `nouveau_fbcon.o`,
+`nv04_fbcon.o`; `nouveau-$(CONFIG_ACPI) += nouveau_acpi.o` inside
+`ifdef CONFIG_X86`; `nouveau-$(CONFIG_DRM_NOUVEAU_BACKLIGHT) +=
+nouveau_backlight.o`), `nouveau_drm.c:594-680` (init and fini order),
+`drivers/hwmon/hwmon.c` (SHA-256
+`ba7b6501ebf82011adf645c731b72a7e69607e15e575c3e81a28e17d3b4ff36c`),
+`include/linux/hwmon.h`, `hwmon-sysfs.h`, `vgaarb.h` (SHA-256
+`cc543cc887b147746c09545a23ff9f66d3f1567054592a395cc09a5533a7d47e`),
+`vga_switcheroo.h` and `drivers/pci/vgaarb.c:1478-1500`, all at
+https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/?h=v6.1.100
+(cross-checked with the GitHub mirror's v6.1.100 tag).
+
+**hwmon (linked).** `nouveau_hwmon.c` is compiled unchanged with
+`CONFIG_HWMON`, as every distribution kernel builds it.
+`nouveau61/hwmon.c` reproduces the registration half of
+`drivers/hwmon/hwmon.c`: the attribute templates, `hwmon_genattr(s)`,
+`__hwmon_create_attrs`, the show/store dispatch to the chip's ops, the
+`name` class attribute, the hwmonN id and the argument checks of
+`hwmon_device_register_with_info` and `hwmon_device_unregister`. Without
+sysfs, `device_add`'s attribute files are the module's registry; the owner
+reads them through `nv61_attribute_next`/`nv61_attribute_read`, inside the
+layer's call context, as the v3.3 port's `nv_mesa_attribute_next/read`
+(`nv2d/mesa/monitor.c`). A read refuses while the board's PCI
+access failed or it is in D3; a quarantined device refuses as its clients'
+requests do. The original removal unregisters the device; `device.c`
+checks after every removal and unwound probe that nothing was left
+(`ciuki_nv61_hwmon_teardown`, logged when it finds a leftover). The bind
+logs `[3d] nouveau61 attribute ...` for the temperature, fan and voltage
+inputs and `pwm1` (at most 16 lines) and one `[3d] nouveau61 hwmon` summary.
+NV3x chip tables have no therm, volt or iccsense (`device/base.c`), so
+`nouveau_hwmon_init` skips the registration there, as upstream.
+`nvkm_iccsense_read_all` is a recorded refusal: iccsense exists from
+`nvc0_chipset` on (`base.c:1349`); without it no power attribute is
+visible (`nouveau_hwmon.c:246-252`) and the read returns -EOPNOTSUPP first.
+Not built, as on an x86 PCI GPU: thermal-zone registration
+(CONFIG_THERMAL_OF, an OF node), trace events, `hwmon_notify_event`
+(nouveau never calls it).
+
+**VGA arbiter and switcheroo (linked).** `nouveau_vga.c` is compiled
+unchanged with `CONFIG_VGA_ARB` and `CONFIG_VGA_SWITCHEROO` off, the
+configuration the i915 port already uses: `vga_client_register` answers 0
+without keeping the decode callback (the module's
+`include/linux/vgaarb.h` reproduces the v6.1.100 header's `!CONFIG_VGA_ARB`
+branch; `video/vga.h` is left out because nothing in the module uses it),
+and the switcheroo calls are the shared tree's v6.1.100
+`vga_switcheroo.h` inline stubs, replacing the hand-written ones (one of
+which answered -EINVAL where upstream answers 0). Linux calls the decode
+callback only once userspace has used the arbiter and only while two VGA
+devices exist (`vgaarb.c:1478-1500`); CiukiOS decodes legacy VGA through
+its owner (DOS sessions, nv2d hand-back), so no second arbiter runs.
+
+**fbcon (owner-kept).** `nouveau_fbcon.c` is `nouveau-y`, but its init
+calls `drm_helper_disable_unused_functions` (`nouveau_fbcon.c:583`) even
+with `CONFIG_DRM_FBDEV_EMULATION` off. That helper switches off every CRTC
+without a bound connector (`drm_crtc_helper.c`), which is the CRTC the
+owner scans out from when the module binds (the module creates its KMS
+objects and never commits a mode; section 22.3). `excluded_drm.c` keeps
+upstream's answers for a driver without an fbdev (`drm->fbcon` NULL:
+`nouveau_fbcon.c:475-480`, `:491-498`, `:602-607`). Linking it needs a
+lead decision on the console/scanout contract at bind, not more glue.
+
+**ACPI (configured out, as upstream without CONFIG_ACPI).**
+`nouveau_acpi.c` is built only with `CONFIG_ACPI`; the module is compiled
+without it (section 27: one `nouveau_drm` layout for every unit, the LVDS
+EDID and lid calls served by the owner's typed adapters, change 5). Its
+services are the _DSM Optimus/hybrid switch, the _ROM VBIOS fetch and MXM;
+CiukiOS's ACPICA interpreter runs in the acpi-power worker, so a
+synchronous _DSM/_ROM bridge from the module's call context is a new
+kernel interface (a lead decision, listed in the lane report).
+
+**Backlight (configured out).** `nouveau_backlight.c` needs
+`CONFIG_DRM_NOUVEAU_BACKLIGHT` and a backlight class provider. Linux
+v6.1 registers `nv40_bl_ops` (`NV40_PMC_BACKLIGHT`) for an LVDS connector
+from `nouveau_connector_late_register`, after asking ACPI video whether the
+native interface should be used. The shared layer has no backlight class
+yet: i915 keeps a module-local class device that nothing publishes, and
+radeon refuses the registration. Publishing a native method through
+`core/backlight.c` needs a new `CIUKI_BACKLIGHT_*` method value and a
+precedence rule against ACPI video and the ThinkPad method; that is a
+common-layer decision for all three Linux families, recorded for the lead.
+
+Host evidence: `tests/host/test_nv30_port.py` (NV40/NV4x registration,
+enumeration and reads through the original callbacks, a calibrated VBIOS
+sensor on NV4B/NV46 for `temp1_input`, `temp1_crit` and the extra group's
+`temp1_auto_point1_temp`, short/unknown/no-page refusals, every allocation
+of the registration failed in turn with no leak, NV3x skipped,
+removal leaving nothing); `DISPLAY_REPLACES` keeps the old hwmon/VGA
+no-ops from returning; `DISPLAY_SEAMS` records the iccsense refusal.
+
+
+## 32. fx-gpunv round after the restart: vblank, UMA, recorded boundaries (2026-12-19)
+
+Primary sources: Linux v6.1.100 `drivers/gpu/drm/drm_vblank.c`
+(`drm_wait_vblank_ioctl`, compiled unchanged in the shared layer),
+`drm_ioctl.c` (`drm_ioctl_permit`), `nvkm/subdev/fb/ramnv1a.c:27-56`,
+`ramnv44.c:27-30`, `nv4e.c:36`, `nv46.c:50`, `nvkm/engine/fifo/base.c:37-45`,
+`fifo/nv04.c:169-300,383` (https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/?h=v6.1.100);
+xorg-server 1.11.0 `hw/xfree86/dri2/dri2.c:845-887` (upstream the DRI2 swap
+interval is the X server's).
+
+**32.1 Vblank waits (A9).** The shared layer's `linuxdrm_wait_vblank` runs
+`DRM_IOCTL_WAIT_VBLANK` through `drm_ioctl` on a window of its own (nothing
+else of a user is read). Waits must not hold the render3d service reservation
+(`w32_render3d_locked`) the whole layer is serialized by, so the adapter's
+`ld_wait_vblank` loops: each attempt takes the reservation, enters a frame
+with `restart` 1 and calls the unchanged ioctl. `wait_event_interruptible_timeout`
+on a CRTC's vblank queue (only those: `ldrm_wait_restart`) takes one wait
+step and answers `-ERESTARTSYS` when the condition is false; upstream's
+`drm_wait_vblank_ioctl` then rewrites the request to the absolute target with
+`_DRM_VBLANK_RELATIVE` and `NEXTONMISS` cleared (libdrm's `EINTR` restart), the
+adapter releases the reservation, yields 1 ms (`render3d_host.yield`) and
+retries. After 3 s the attempt is `restart` 2, which answers the timeout
+(`-EBUSY`) at once. Without the host clock and yield the answer is
+`-EOPNOTSUPP`. A device held for Stand by answers `-EAGAIN` (34.5).
+
+Routing: the NV30 lease holder's file is a render-minor client (nouveau61 has
+no `.authenticate`), and v6.1 refuses `WAIT_VBLANK` to render files
+(`drm_ioctl_permit`). Upstream a DRI2 client's swaps are scheduled by the X
+server on its own primary file. `linuxdrm_wait_vblank` therefore answers a
+render client's wait on the display server's file: the DDX master
+(`linuxdrm_open_display`) first, else the owner's in-kernel KMS client
+(`ldrm_kms_wait_vblank`); alone, the render file gets upstream's `-EACCES`.
+Gallium's frontend (`sdk/gallium/frontend.c`) schedules swaps as
+`DRI2SwapBuffers` does (`target = max(last + interval, current + 1)`, re-based
+on the current MSC) with an absolute wait before the present, and offers
+swap control only after a `RELATIVE 0` probe answers (`cg_family.vblank`, the
+nv30 family sets it).
+
+**32.2 UMA ownership (A3, D4).** C51 (`0240`), C61 (`03d0`) and C67/C68
+(`0531-053e`) bind under the same proof as the nForce IGPs
+(f7-family-nvidia-nv04-nv20.md, "fx-gpunv: vblank, swap interval and UMA
+ownership"). Their size is PFB `0x10020c` as v6.1 reads it for every one of
+them (`nv4e.c` and `nv46.c` use `nv44_ram_new`: `& 0xff000000`); the owner
+takes the 2D donor's wider `& 0xfff00000` so the proved interval covers both.
+This supersedes the IGP refusal of section 17.5 (and its "IGP refusal" table
+row): the proof the earlier round asked for is now the E820 map itself.
+
+**32.3 Recorded boundaries (lead decisions of 2026-12-19).**
+
+- **D2 _DSM/_ROM/MXM (not implemented).** Optimus and _DSM hybrid laptops are
+  2009+, outside the 1998-2004 baseline (`hardware-baseline.md`). The module
+  stays built without `CONFIG_ACPI` (section 31). Remaining.
+- **D3 fbcon (intentional boundary).** `nouveau_fbcon.c` and `nv04_fbcon.c`
+  are not linked. CiukiOS has no Linux console; the scanout owner is the
+  CiukiOS display owner, and `nouveau_fbcon_init`'s
+  `drm_helper_disable_unused_functions` would switch off the CRTC the owner
+  scans out from at bind (section 31). `excluded_drm.c` keeps upstream's
+  answers for a driver without an fbdev.
+- **D4 A5 same-mode recovery (upstream behaviour).** Linux v6.1 has no
+  pre-NV50 channel recovery: `nvkm_fifo_recover_chan` WARNs and returns when
+  the FIFO has no `recover_chan` (`base.c:37-45`), and the NV04-family FIFO
+  (`nv04.c:383`) sets none; its cache and DMA-pusher error handlers report and
+  skip (`nv04.c:169-300`). The faulting channel's client gets the error; the
+  CiukiOS device is retained and quarantined as before.
+
+**32.4 A6 retained console PM (remaining; superseded by section 33).** The production
+`nv61_io.power_ready` is still not installed, and the NV61 platform has no
+system-sleep provider (`display_mode_provider.suspend/resume`); without it
+`pci_set_power_state` refuses state changes (`nouveau61/pci.c:311`).
+Installing it needs the whole transaction the v3.3 provider has
+(`mesa_platform.c` `native_suspend/resume`): the DDX paused and its front
+reclaimed, every client and the IRQ drained, CPU/BAR views and the AGP
+aperture revoked, then upstream `nouveau_pmops_suspend` ->
+`nouveau_do_suspend` and the PCI save/D3hot, and the reverse on resume with
+the front republished, plus NV61's movable native views (nouveau-ddx-port.md).
+That transaction was not built in this round; `power_ready` returning 0
+without it would be a no-op claim, which the contract forbids.
+
+## 33. fx-nvops round A6: retained Stand by of the 6.1 port (2026-12-20)
+
+Lead decision D9 (directive "Round A6"): NV30/NV40 desktop boards and the
+nouveau61 IGPs (C51, C61, C67/C68, C73) keep the bound module and the
+desktop's mode across Stand by, as upstream nouveau does, instead of the stop
+path (module unbound, mode set again). This supersedes 32.4.
+
+Primary sources: Linux v6.1.100
+`drivers/gpu/drm/nouveau/nouveau_drm.c` (vendored:
+`third_party/linux-nouveau-6.1.100`): `nouveau_do_suspend` :863 (display
+suspended, `ttm_resource_manager_evict_all` of VRAM :885, kernel channels
+idle, fences suspended, `nvif_client_suspend`), `nouveau_do_resume` :928
+(object tree, fences, `nouveau_run_vbios_init` :944, display),
+`nouveau_pmops_suspend` :960-980 (`pci_save_state`, `pci_disable_device`,
+`pci_set_power_state(D3hot)` :976 with its answer ignored, `udelay(200)`),
+`nouveau_pmops_resume` :982-1005 (`pci_set_power_state(D0)` :992,
+`pci_restore_state`, `pci_enable_device`, `pci_set_master`),
+`nouveau_pm_ops` :1315, `.driver.pm` :1333; `dispnv04/disp.c`
+`nv04_display_fini` :57-97 (the CRTCs' framebuffers and cursors unpinned on
+suspend), `nv04_display_init` :99-180 (re-pinned, CLUT reloaded,
+`drm_helper_resume_force_mode` :170, cursor offset and position);
+`nvkm/subdev/devinit/base.c:69-74` (`post` set on suspend: the resume
+re-POSTs); `nvkm/subdev/instmem/base.c:160-205` (every instance object
+saved on suspend, `nvkm_instobj_load` on resume); `nv17_fence.c:110-115`;
+`drm/ttm/ttm_bo.c:696` (`ttm_bo_pin`: a pinned object leaves the LRU, so
+`evict_all` keeps it in place); the PM core's order
+(https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/?h=v6.1.100:
+`drivers/base/power/main.c` `dpm_suspend`/`dpm_suspend_noirq`,
+`drivers/pci/pci-driver.c` `pci_pm_suspend`, `pci_pm_resume_noirq`
+-> `pci_pm_default_resume_early`, `pci_pm_resume`; `kernel/irq/pm.c`
+`suspend_device_irqs`/`resume_device_irqs`; `drivers/pci/pci.c`
+`pci_set_low_power_state` and `pci_power_up`: `-EIO` without a PM
+capability). X.Org: xf86-video-nouveau 1.0.1 registers no `PMEvent`, so
+xorg-server's `hw/xfree86/common/xf86PM.c` suspends with `LeaveVT` and
+resumes with `EnterVT` (`nv_driver.c:328-367`: `NVEnterVT` `drmSetMaster`
+and `xf86SetDesiredModes`, `NVLeaveVT` `drmDropMaster`). PCI Bus Power
+Management Interface Specification 1.2, the D3hot state (memory and I/O
+decode off; D3hot -> D0 is an internal reset unless No_Soft_Reset).
+Windows 98 Resource Kit, chapter 27 "Troubleshooting Tools" (Automatic Skip
+Driver: "Setting a graphics device power state", "Posting a video BIOS
+after standby": Windows 98 also re-POSTs the adapter after Stand by) and
+chapter 24 "Configuring Device Settings" (Power Management: Stand by).
+
+**33.1 The cycle (production).** `display.c`'s kept path
+(`power_suspend_kept`, unchanged) runs it inside fbdev's power transaction:
+
+- Suspend. Under the presenter, the accelerator's `power(false)`
+  (`nouveau61_platform.c` `ddx_power`): refused with `-EBUSY` while a
+  render3d client is attached, a probe or bind runs, a flipped row is shown
+  or a present view is pinned (display.c then takes the stop path, as
+  before this round); otherwise the DDX is synced, its cursor hidden,
+  `nouveau_ddx_leave` (LeaveVT) runs and fbdev's alias of the front is
+  withdrawn (`fbdev_accel_scanout(gen, NULL)`, now accepted inside the
+  power transaction). Then, outside the presenter, the display driver's
+  `power(false)` (`adapter.c` -> `nv2d_nv61_power`) under the render3d
+  service reservation (`w32_render3d_locked`, as the v3.3 provider's
+  `native_suspend`): the layer device is held with exactly the DDX's kernel
+  views (`linuxdrm_device_hold_views`; up to 100 retries of 1 ms while a
+  layer operation runs), then `nv61_suspend`: the registered driver's own
+  `dev_pm_ops.suspend` (`nouveau_pmops_suspend`) through the layer. Its
+  `pci_set_power_state(D3hot)` asks the owner's proof
+  (`nv61_io.power_ready`) after the PCI core's own preconditions (bus
+  mastering off, state saved): the proof refuses unless the DDX is away, no
+  client or present view exists and the device is held; it then suspends
+  the device's interrupt dispatch (`linuxdrm_irq_suspend`; `-EBUSY` while a
+  threaded handler is still queued) and revokes the PTEs of every io
+  mapping (the VA stays reserved). A refused proof leaves nvkm suspended in
+  D0: `nv61_suspend` runs `pm->resume` at once (the PM core's
+  `dpm_resume` after a failed suspend) and answers `-EBUSY`.
+- Resume. `nv2d_nv61_power(true)`: the io mappings are re-entered at the
+  same VAs on the same pages (`pm_io_restore`; another VA is a fault), then
+  `nv61_resume`: D0 through the proof, `pci_restore_state`, the dispatch
+  resumed (`linuxdrm_irq_resume`, the PM core's `resume_device_irqs`), and
+  `nouveau_pmops_resume` (devinit re-POST, instance memory reloaded,
+  fences, VBIOS init tables, `nv04_display_init(resume)` with every CRTC's
+  mode forced again); the hold is released. Then the accelerator's
+  `power(true)`: `nouveau_ddx_enter` (EnterVT) with the stored layout and
+  mode, the resident rows re-applied, the DDX's front checked to be the
+  same object at the same place (same pixels, offset, pitch, height) and
+  republished to fbdev.
+- Content. VRAM has no power in S3. fbdev now invalidates its resident
+  video cache at every power resume (`video_cache_epoch`, all families) and
+  the desktop repaints after display.c's change; the cursor is set again.
+- Failure. A failed `nv61_resume` (nouveau's resume has no unwind) leaves
+  the module out of service for the boot: `nv61_resume`/`suspend`/`smoke`/
+  `poll`/`cpu_reach`/`attribute_read`/`unbind` answer `-EIO`, the owner
+  quarantines the layer device
+  (`linuxdrm_quarantine_by_owner(dev, "power-resume")`), marks itself lost
+  and keeps every claim and its backing, as after any loss of this owner.
+  A failed suspend after the proof (a PCI fault) does the same
+  (`"power-suspend"`). Since review r1 both paths first turn
+  bus mastering off and set Interrupt Disable on the function (34.2).
+- A function without a PCI PM capability (the port does not assume every
+  board has one; no capability dump of a target board is recorded yet)
+  sleeps in D0 as on Linux: `pci_set_power_state`
+  answers `-ENODEV` (Linux `-EIO`), ignored by nouveau; `nv61_suspend` then
+  asks `power_ready(D3hot)` itself (the PM core's `suspend_device_irqs`
+  runs for every device) and `nv61_resume` asks `power_ready(D0)`.
+
+**33.2 Glue changes (upstream unchanged).** `nouveau61/device.c`
+`nv61_suspend`/`nv61_resume` (the PCI core's part, as `pci-driver.c`), the
+system-sleep refusals of `nv61_smoke`, `nv61_poll`, `nv61_cpu_reach`,
+`nv61_attribute_read`, `nv61_unbind` (`-EBUSY`, `-EIO` after a failed
+resume), the `pm_*` statistics; `nouveau61/pci.c`
+`pci_set_power_state` checks the PCI core's preconditions before the
+proof and treats a failed PMCSR write after it as a PCI fault; the shared
+layer gains `linuxdrm_device_hold_views` and the dispatch suspend
+(`irq.c`). No upstream unit changed (`PATCHES.md` unchanged).
+
+**33.3 Deviations from upstream (recorded).**
+
+- *Dispatch suspended before D3hot.* Linux enters D3hot inside `.suspend`
+  and suspends the device's IRQ in the later noirq phase; here the port's
+  register gate faults on any BAR access in D3hot, so the proof suspends the
+  dispatch first. nvkm's own suspend has already unarmed the GPU's
+  interrupts (`nvkm/subdev/mc/base.c:181-185` `nvkm_mc_fini` -> `nvkm_mc_intr_unarm`), so nothing is lost.
+- *DDX objects stay pinned.* The DDX's buffer objects carry persistent
+  kernel views (`ddx/drm_linux.c` `map_file` pins before `vmap`), so
+  `evict_all` does not move them and their contents do not survive S3
+  (on Linux the X server's pixmaps are evicted and the front is unpinned
+  by `nv04_display_fini` and evicted too). In exchange every kernel view
+  keeps its VA and physical pages across the cycle, which fbdev's alias,
+  the presenter and the resident rows rely on. Contents are regenerated
+  (33.1). Movable views were rejected: the MMIO VA allocator keeps only 32
+  released spans (`vmm_release_mmio`), so re-mapping every view per cycle
+  could exhaust it.
+- *Eviction is bounded by the owner's budget.* TTM's copies go to system
+  pages under `NV61_RAM_BUDGET` (16 MiB); `nouveau_do_suspend` ignores
+  `evict_all`'s answer, so an object that did not fit stays in VRAM and
+  loses its contents, as on a Linux system out of memory.
+- *AGP.* The 6.1 owner binds no AGP bridge (section 18.4, the port runs as
+  Linux without agpgart): its GART is the NV04 MMU's PCI page table or the
+  NV41/NV44 PCIE GART, all in instance memory, restored with it. Nothing of
+  a chipset GATT needs restoring.
+- *GL clients.* A render3d client refuses the kept path (`-EBUSY`, the
+  stop path, the client's device lost), as the v3.3 provider's
+  `native_suspend`. Linux keeps clients across sleep; here a client's
+  access while the device is held would fault outside the layer (the shared
+  `k_fault` path answers a held device with `SIGSEGV`), so the kept path
+  is offered only without clients. Decision D11, accepted by the lead for
+  the beta (34.4).
+
+**33.4 Evidence (host).** `tests/host/nv30_port_test.c` (the real module
+on the GPU model, which now has a PM capability at 0x60, no memory decode
+in D3hot and an internal reset at D3hot -> D0): `test_power` on NV40,
+NV34, NV46, the C61 IGP identity (`nv4c_chipset`, its VBIOS from the
+platform shadow because `nvkm/subdev/bios/shadowrom.c:51` skips PROM on
+chipsets 0x4c and later), PCX-NV36, HSI-NV43, NV49 and NV4A (Stand by with
+the board's whole context lost: VRAM, instance memory, engine registers,
+CRTC timing; an evicted client object comes back intact, the kernel fence
+and the 3D engine work after resume; a refused proof resumes in D0; no PM
+capability sleeps in D0; on an IGP the stolen framebuffer is system memory
+kept in self-refresh during S3, and the model wipes it anyway, the worst
+case); `test_power_fault` (the function stuck in D3hot: `-EIO`, out of
+service, the owner's quarantine); `ddx_power_chip` through the whole
+DDX (`nv30_ddx_client.c` `nouveau_ddx_model_power`: LeaveVT, Stand by,
+EnterVT on the same pinned front, `PCRTC_START` and the CRTC's mode forced
+again by nouveau, repaint and cursor; then a mode change to 800x600x16 and
+a second cycle); seven `PM_MUTANTS` in `test_nv30_port.py`.
+`nv2d_nv61_platform_test.c` `NV61_DDX_POWER` (`cycle`, `resume_fail`,
+`restore_fail`, `moved`) with 15 `NV61_POWER_MUTANTS` in `test_nv2d.py`;
+`display_test.c` (fbdev's power transaction, the epoch);
+`linuxdrm_round3_test.c` (dispatch suspend); `nv61_pci_test.c`
+(preconditions before the proof, a PMCSR write fault). Hardware: pending
+(the T23 and the desktop twins have no NV30/NV40 board; an NV34/NV43/C61
+machine is needed).
+
+## 34. fx-gpunv review r1 fixes (2026-12-20)
+
+The review of the round after the restart and of round A6
+(`build/codex/evidence/gpunv-review-r1.md`) found one High, two Medium and
+three Low items. Primary sources for this section: Linux v6.1.100
+`include/uapi/linux/pci_regs.h` (`PCI_COMMAND_MASTER` 0x4,
+`PCI_COMMAND_INTX_DISABLE` 0x400), `drivers/pci/pci.c` (`pci_intx`,
+`pci_clear_master`), `drivers/gpu/drm/drm_vblank.c`
+(`drm_wait_vblank_ioctl`), `nouveau_chan.c:407-418` and
+`nouveau_drm.c:1183-1198` (vendored,
+https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/?h=v6.1.100);
+Linux v3.3 `nouveau_object.c:829-832` and `nouveau_mem.c:436-442`
+(vendored); PCI Local Bus Specification 2.3, Command register bit 10
+(Interrupt Disable); PCI Bus Power Management Interface Specification 1.2,
+5.4.1 (configuration space stays accessible in D3hot).
+
+**34.1 UMA ownership through the shared rule (High 1).** The IGP proof of
+32.2 and of f7-family-nvidia-nv04-nv20.md ("UMA ownership") was nv2d's own
+(`nv2d_uma_stolen`): the E820 conflict, a PCI BAR loop and the alias check,
+but no memory-manager check and no registry claim, so the PC Card port's
+allocator, whose window minimum is the start of the largest E820 gap
+(`pcp_min_mem`, exactly an unlisted top-of-memory base), could place a
+CardBus window over the IGP's memory. It is replaced by the one rule every
+family uses (gpu-platform-complete.md section 29): `nv2d/adapter.c`
+`uma_owned` keeps nouveau's size reading (host bridge 0:0.1 for
+NV1A/NV1F, PFB `0x10020c` for C51/C61/C67/C68), derives the base as before
+(`engine.c` `nv2d_uma_base`: the end of the highest RAM/ACPI/NVS entry
+below 4 GiB, on a MiB, the interval ending at or below 4 GiB), then asks
+`display_stolen_memory` (`linuxdrm/stolen_kernel.c`, exported to
+NVIDIA.CKM through `ciuki/display_driver.h`). That answer applies the
+E820 rule (`stolen_rule.h`), asks the PMM for every managed page
+(`pmm_owned`), refuses a cacheable kernel alias (`cached_alias`) and an
+assigned memory BAR inside (`pci_bar`), and claims the range in the
+resource registry for the boot (`RES_MMIO "stolen-memory"`): a reload of
+the same range reuses the claim, another range is `other_range_claimed`,
+a live claim inside is `claimed`. The record keeps its form
+(`[accel] driver=nv2d uma=owned|refused ... proof=`); `proof=` is now the
+shared class (`top_of_memory`, `e820_reserved`, `reserved_to_top`) or
+reason, or the derivation's own refusal (`uma_size_invalid`,
+`uma_map_absent`, `uma_map_invalid`, `uma_top_unaligned`, `uma_above_4g`).
+The earlier `uma_e820_conflict`, `uma_bar_conflict` and `uma_cached_alias`
+reasons are gone. Linux reads only the size and relies on the firmware's
+reservation; CiukiOS proves it, as for radeon's IGPs.
+
+**34.2 Containment after a failed power transition (Medium 3).** A failed
+resume, or a suspend that faults after the owner's proof, used to
+quarantine the layer device and mark the owner lost while the function
+kept bus mastering on and its interrupt line live (the dispatch stopped,
+so a shared level-triggered line could stay asserted). Both owners now
+contain the function first: one Command write clears Bus Master (bit 2,
+Linux `pci_clear_master`) and sets Interrupt Disable (bit 10, as
+`pci_intx(dev, 0)` writes it), under the bound-owner identity check, with
+the value read back (`nv2d/mesa_pci.h` `nv2d_pci_contain`: `-EIO` when
+bus mastering does not read back off, `-ENODEV` when the function is not
+the bound owner). Configuration space answers in D3hot, so the write works
+in whatever state the failure left. The 6.1 owner (`nouveau61_platform.c`
+`pm_contain`, before `linuxdrm_quarantine_by_owner` on both paths) records
+`[3d] nouveau61 power phase=suspend|resume result=%d lost=1 contain=%d
+command=%04x`; the v3.3 owner (`mesa_platform.c` `pm_contain`, on
+`native_suspend_serialized`'s and `native_resume_serialized`'s `-EIO`
+paths) records `[3d] nouveau-v3.3 power lost contain=%d command=%04x`.
+After an unverified disable the owner keeps counting the function as a
+possible bus master. Linux leaves a failed device to the PM core; this is
+CiukiOS's own containment requirement. A function older than PCI 2.3
+hardwires bit 10 to 0; the read-back records it.
+
+**34.3 Render clients are isolated at the API level only (Medium 2).** The
+render minor of both ports (fx-drmrender for nouveau61, the v3.3 render
+minor of f7-family-nvidia-nv04-nv20.md) lets a render file name only what
+it owns: no present, mode set, scanout or master ioctl, no other file's
+handle, a channel per file. The GPU is not isolated: NV04-NV2x channels
+get a VRAM ctxdma over `[0, fb_available_size)` (v3.3
+`nouveau_object.c:829-832`, `nouveau_mem.c:436-442`), and the NV30/NV40
+6.1 port builds the same pre-Tesla ctxdma over `[0, ram_user)`
+(`nouveau_chan.c:414-418`, `NV_DMA_V0_TARGET_VRAM`) on one shared GPU
+address space (the NV04/NV41/NV44 MMU). A render client's push buffer can
+therefore read and write the scanout and another client's buffers by
+offset. Linux v6.1 behaves the same (`DRM_RENDER_ALLOW` on the pre-NV50
+nouveau ioctls); CiukiOS adds no mitigation (it would need command-stream
+validation of every method that names an offset, which neither Linux nor
+the Windows 9x drivers of these boards do). Lead acceptance for the beta:
+pending (review r1 report, decision needed).
+
+**34.4 Recorded decisions (Low 6).**
+
+- **D10 (lead, 2026-12-20, directive "Round A6").** Native publication of
+  multi-head, rotated and non-origin scanouts moves to a common display
+  directive after the ISO. `ciuki_nv_display_target` keeps publishing one
+  front at origin (nouveau-ddx-port.md); this supersedes the "stays open"
+  wording there and in f7-family-nvidia-nv04-nv20.md.
+- **D11 (lead, 2026-12-20, directive "Review r1 fixes and integration
+  merge").** For the beta, a GL (render3d) client open at Stand by loses
+  its device, as Direct3D programs lose theirs on Windows: the cycle takes
+  the stop path (33.3, "GL clients"), the client's context answers device
+  lost and the program recreates it. A client-retaining cycle is not
+  planned for the beta.
+
+**34.5 Vblank answers (Low 4).** `-EBUSY` now means only the 3 s timeout
+(v3.3 `DRM_WAIT_ON`, v6.1 `wait_event_interruptible_timeout` at the last
+attempt), the answer the Gallium frontend (`sdk/gallium/frontend.c`
+`vblank_wait`) and classic Mesa (`sdk/mesa/dri_platform.c`
+`drmWaitVBlank`) take as "the interrupt does not deliver" and withdraw
+swap control for. Transient conditions answer `-EAGAIN`, a failure of that
+frame only: on the 6.1 port a layer device held for Stand by
+(`linuxdrm_wait_vblank` checks `held` before every route, with the request
+untouched); on the v3.3 port the device asleep, the borrowed client or
+device not there yet, and a presenter still busy at the 3 s bound. The
+restart between attempts is an internal value (`LINUXDRM_VBLANK_PENDING`,
+`NV_MESA_VBLANK_PENDING`), so it can no longer be confused with a
+transient `-EAGAIN`; at the last attempt it becomes the timeout.
+
+**34.6 Host evidence.** `nv2d_test.c` (`nv2d_uma_base` and the shared rule
+on nForce, nForce2 and C51 maps: each class, firmware types inside,
+the derivation refusals); `nv2d_adapter_test.c` (the bind through
+`display_stolen_memory`: 2048 PMM questions for 8 MiB, one claim, a PC Card
+claim inside refused, the claim kept by stop and reused by a restart,
+`uma_top_unaligned`, `uma_map_absent`, `e820_firmware`, `pmm_owned`,
+`cached_alias`, `pci_bar`, an I/O and an unset BAR ignored, `claimed`,
+`other_range_claimed`); `linuxdrm_kernel_test.c` built with
+`drivers/pcmcia/kernel_platform.c` (a 512 MiB nForce2 map: `pcp_min_mem`
+is the proved base, the range is free before the claim and busy up to its
+end after it, a PC Card claim inside is refused, a reload reuses the
+claim); `nv2d_nv61_platform_test.c` (`resume_fail`, `restore_fail` and
+the new `suspend_fail`: bus mastering off, Interrupt Disable set, the
+record, the owner lost and quarantined) with two `NV61_POWER_MUTANTS`
+that drop `pm_contain`; `nvvieux_display_test.c --sleep-fault` (the v3.3
+owner's refused D3hot: contained, lost); `linuxdrm_round3_test.c`,
+`linuxdrm_kms_test.c`, `linuxdrm_adapter_test.c` (a held device answers
+`-EAGAIN` at both attempts, nothing copied back, no clock advance);
+`mesa_nouveau_kernel_test.c` (`-EAGAIN` while a drawable is not borrowed
+and while suspended); `mesa_nouveau_wgl_kernel_test.c` (a presenter busy
+through the 3 s bound: the swap presents, swap control stays offered and
+the next swap waits). Hardware: pending (an nForce2 or C51 machine with a
+CardBus bridge for 34.1; a board that fails its resume is not producible on
+demand).

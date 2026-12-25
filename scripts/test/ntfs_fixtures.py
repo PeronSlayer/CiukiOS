@@ -7,7 +7,6 @@ No mounts, privileges or commercial data. Temporary files stay in build/.
 from __future__ import annotations
 import argparse
 import ctypes as C
-import ctypes.util
 import hashlib
 import importlib.util
 import json
@@ -16,7 +15,13 @@ from pathlib import Path
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
+
+# The host tests load this file by path (importlib), without scripts/test on
+# sys.path; dos_fixtures.py takes its sibling helper the same way.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import runner_lifetime as lifetime  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOLS = ("mkntfs", "ntfscp", "ntfsls", "ntfscat", "ntfstruncate", "ntfsinfo")
@@ -25,7 +30,7 @@ SERIAL = 0x4349554B494E5446
 MASK = (1 << 48) - 1
 
 def run(args):
-    return subprocess.run(list(map(str, args)), check=True, capture_output=True,
+    return lifetime.run(list(map(str, args)), check=True, capture_output=True,
                           env={**os.environ, "LC_ALL": "C.UTF-8", "TZ": "UTC"}).stdout
 
 def sha(path):
@@ -37,7 +42,7 @@ def sha(path):
 
 def cat_hash(image, name):
     h = hashlib.sha256(); size = 0
-    with subprocess.Popen(["ntfscat", str(image), name], stdout=subprocess.PIPE,
+    with lifetime.managed_process(["ntfscat", str(image), name], stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE) as p:
         for chunk in iter(lambda: p.stdout.read(1024 * 1024), b""):
             h.update(chunk); size += len(chunk)
@@ -235,7 +240,7 @@ class HostNtfs:
     signatures and ownership (delete/alias close both inodes) are respected.
     """
     def __init__(self, image):
-        self.lib = C.CDLL(ctypes.util.find_library("ntfs-3g"), use_errno=True)
+        self.lib = C.CDLL(lifetime.find_library("ntfs-3g"), use_errno=True)
         signatures = {
             "ntfs_mount": ([C.c_char_p,C.c_ulong],C.c_void_p),
             "ntfs_umount": ([C.c_void_p,C.c_int],C.c_int),
@@ -388,7 +393,7 @@ def build(out, entries=2048, only=None):
     tools={}
     for name in TOOLS:
         # ntfsls and some older ntfsprogs exit 1 even for --version.
-        version=subprocess.run([name,"-V"],capture_output=True)
+        version=lifetime.run([name,"-V"],capture_output=True)
         text=(version.stdout+version.stderr).decode(errors="replace").strip()
         if name not in text: raise RuntimeError(f"cannot identify {name}")
         tools[name]={"version":text,"executable_sha256":sha(shutil.which(name))}
@@ -576,7 +581,15 @@ def build(out, entries=2048, only=None):
         if kind=="tail": images.append(manifest(image,tools,kind=kind))
         elif kind=="dirty":
             oracle=next(row for row in images if row["image"]==source.name)
-            images.append({**oracle,"image":image.name,"image_sha256":sha(image),"kind":kind})
+            images.append({**oracle,"image":image.name,"image_sha256":sha(image),"kind":kind,
+                           "ro_reason":"ntfs_dirty","mount_reason":3})
+        elif kind in RO_FALLBACK:
+            # fx-ntfsbeta round 2: mounted read-only, as libntfs-3g's
+            # fallback; the oracle is ntfs-3g's own read of this image
+            # (ntfsls/ntfscat mount read-only, which skips both checks).
+            oracle=next(row for row in images if row["image"]==source.name)
+            images.append(manifest(image,tools,paths=tuple(oracle["listings"]),kind=kind,
+                                   ro_reason=RO_FALLBACK[kind][0],mount_reason=RO_FALLBACK[kind][1]))
         else:
             oracle=next(row for row in images if row["image"]==source.name)
             expected_files=dict(oracle["files"])
@@ -585,9 +598,7 @@ def build(out, entries=2048, only=None):
                            "image_bytes":image.stat().st_size,"tools":tools,"kind":kind,
                            "source_files":expected_files,"source_listings":oracle["listings"],
                            "hash_source":"independent ntfscat on the source before structural corruption; data extents unchanged",
-                           "error":-95 if kind in ("encrypted","reparse") else -5,
-                           "reason":{"recovery":4,"hibernated":5,
-                                     "log-recovery":4,"log-hibernated":5}.get(kind,1)})
+                           "error":-95 if kind in ("encrypted","reparse") else -5,"reason":1})
     # Dirty-bit policy is independent of the journal and hibernation state.
     # Reuse the independently hashed source data, changing only state metadata.
     for kind,source_kind in (("dirty-clean-log","log-recovery"),
@@ -606,8 +617,8 @@ def build(out, entries=2048, only=None):
                 d.f.seek(off); d.f.write(refix(idx))
         d.close()
         row={**source_row,"kind":kind,"image":image.name,"image_sha256":sha(image)}
-        if kind=="dirty-clean-log":
-            row.pop("reason"); row.pop("error")
+        # The reason with precedence: hibernated, recovery required, dirty.
+        if kind=="dirty-clean-log": row.update(ro_reason="ntfs_dirty",mount_reason=3)
         images.append(row)
     temp.unlink()
     images=[r for r in images if only is None or r["kind"] in only]
@@ -644,6 +655,13 @@ FORBIDDEN=set('"*/:<>?\\|')
 EXPECT_STATUS={"encrypted":{"/allocated.bin":-95},
                "reparse":{"/allocated.bin":-95},"runlist":{"/allocated.bin":-5},
                "attribute-list":{"/fragment.bin":-5}}
+# fx-ntfsbeta round 2: kinds mounted read-only (libntfs-3g 2026.9.28
+# volume.c: the $LogFile and hiberfil.sys checks gate only read-write
+# mounts) -> (ro_reason, ntfs_ro_reason code). A malformed restart page is
+# a journal that cannot be proven clean (ntfs_check_logfile failure).
+RO_FALLBACK={"recovery":("ntfs_recovery_required",4),"hibernated":("ntfs_hibernated",5),
+             "log-recovery":("ntfs_recovery_required",4),"log-hibernated":("ntfs_hibernated",5),
+             "log-fixup":("ntfs_recovery_required",4)}
 # Mount refusal: manifest reason code -> (diagnostic, error)
 REFUSAL={3:("ntfs_dirty",-117),4:("ntfs_recovery_required",-117),5:("ntfs_hibernated",-117),1:("ntfs_malformed",-5)}
 QEMU_KINDS=("clean","fragmented","negative","mft-fragmented","tail","names","attributes","compressed",
@@ -699,7 +717,7 @@ RW_PAYLOAD=b"CiukiOS NTFS writable fixture.\n"
 RW_PATH="/CIUKIRW.DAT"
 
 def writable_fixture(item):
-    return "reason" not in item["oracle"] and item["kind"] not in ("dirty","dirty-clean-log")
+    return "reason" not in item["oracle"] and "ro_reason" not in item["oracle"]
 
 def written_view(row):
     view,omitted=vfs_view(row)
@@ -787,7 +805,7 @@ def verify_records(item,records):
         return
     if device[0].get("result")!="0" or device[0].get("reason")!="ntfs": raise ValueError("NTFS fixture did not mount")
     writable=writable_fixture(item)
-    if device[0].get("writable")!=str(int(writable)) or device[0].get("ro_reason")!=("none" if writable else "ntfs_dirty"):
+    if device[0].get("writable")!=str(int(writable)) or device[0].get("ro_reason")!=("none" if writable else row["ro_reason"]):
         raise ValueError("NTFS mount mode/reason differs from fixture contract")
     pristine=[r for r in records if r.get("case")=="pristine"]
     if len(pristine)!=1 or pristine[0].get("view_writes")!="0" or pristine[0].get("view_flushes")!="0":

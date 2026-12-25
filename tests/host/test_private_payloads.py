@@ -443,9 +443,43 @@ class DistributionTests(Workspace):
             package_windows_portable.refuse_private_payloads(image_path)
         (folder / "build-manifest.json").write_text(json.dumps({"payloads": manifest["payloads"][:3]}))
         package_windows_portable.refuse_private_payloads(image_path)
-        source = inspect.getsource(release_stable.inputs)
-        for name in ("disk", "cd", "games_disk"):
-            self.assertIn(f"private_payloads.found({name})", source)
+        # Exercise the production input gates, including the Games validator
+        # reached by inputs(), rather than inspecting their source spelling.
+        (self.root / "config").mkdir()
+        (self.root / "config/release-policy.json").write_text(json.dumps({"stable": {}}))
+        public = {"payloads": manifest["payloads"][:3], "image_sha256": "0" * 64}
+        for disk, cd, message in ((dict(manifest, image_sha256="0" * 64), {}, "disk image"),
+                                  (public, manifest, "Setup CD")):
+            (folder / "build-manifest.json").write_text(json.dumps(disk))
+            (folder / "cd-manifest.json").write_text(json.dumps(cd))
+            with self.assertRaisesRegex(release_stable.Refusal, message + ".*private payloads"):
+                release_stable.inputs(self.root, "1.0.0-beta.1", None)
+        games_image = self.root / "build/games-edition/ciukios.img"
+        games_image.parent.mkdir(parents=True)
+        games_image.write_bytes(b"games fixture")
+        image_path.write_bytes(b"base fixture")
+        iso_path = folder / "ciukios-setup.iso"
+        iso_path.write_bytes(b"Setup fixture")
+        version, commit = "1.0.0-beta.1", "2" * 40
+        disk = dict(public, schema_version=1, version=version, version_full=version + "+build.fixture.g" + commit[:12],
+                    git_revision=commit, git_dirty=False, image_sha256=release_stable.digest(image_path))
+        cd = {"schema_version": 1, "build": dict(disk, source_revision=commit, source_matches_build=True,
+                                               disk_image_sha256=disk["image_sha256"]),
+              "iso": {"sha256": release_stable.digest(iso_path), "bytes": iso_path.stat().st_size}}
+        (folder / "build-manifest.json").write_text(json.dumps(disk))
+        (folder / "cd-manifest.json").write_text(json.dumps(cd))
+        games_disk = dict(manifest, image_sha256="1" * 64)
+        # Replace only the historical Git version oracle. inputs() checks real
+        # fixture file hashes and must reach the production Games privacy gate.
+        with patch.object(release_stable, "git_json", return_value={"version": version}):
+            games_manifest = games_image.parent / "build-manifest.json"
+            games_manifest.write_text(json.dumps(games_disk))
+            with self.assertRaisesRegex(release_stable.Refusal, "games image.*private payloads"):
+                release_stable.inputs(self.root, version, None)
+            # A public manifest passes the privacy gate and reaches schema validation.
+            games_manifest.write_text(json.dumps(public))
+            with self.assertRaisesRegex(release_stable.Refusal, "unsupported games manifest schema"):
+                release_stable.inputs(self.root, version, None)
 
 
 @unittest.skipUnless(shutil.which("openssl") and shutil.which("mkfs.fat") and shutil.which("mcopy"),

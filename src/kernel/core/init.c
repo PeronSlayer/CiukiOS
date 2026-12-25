@@ -55,14 +55,18 @@ extern void native_migrate_boot(void) __attribute__((weak));
 #include <ciuki/display_addin.h>
 #pragma weak display_addin_boot   /* fx-integfix6 (DM12): 3D add-in boards, drivers/video/addin.c */
 extern void apm_start(void) __attribute__((weak));
+extern void fs_rtc_describe(char *, size_t) __attribute__((weak)); /* fx-e500in */
 extern int power_platform_start(void) __attribute__((weak));
 #pragma weak entropy_start
 #pragma weak console_splash_phase
 #pragma weak usb_init
 #pragma weak audio_init
+#pragma weak file_clock_snapshot /* fx-e500boot: harnesses that stub the clock start */
 #pragma weak net_settings_load
 extern void net_settings_load(struct vfs *);
 #pragma weak net_init
+extern void ndis_installed_start(void) __attribute__((weak));
+int pccard_kernel_start(void) __attribute__((weak));
 #pragma weak fbdev_accel_schedule
 /* G14 (docs/design/startup-recovery.md 2.1-2.3): driver classes, the
  * Automatic Skip Driver record and safe mode with disks. */
@@ -103,11 +107,24 @@ static void boot_log_checkpoint(void)
 static void splash_report(enum splash_phase phase) { if (console_splash_phase) console_splash_phase(phase); }
 
 void drivers_snapshot(struct drivers_state *out) { if (out) *out = state; }
+/* fx-e500in: a loader platform match (CBI_F_INPUT_DETECTED) no longer
+ * selects firmware input first. As Linux probes the 8042 directly when no
+ * PnP node describes it (i8042-acpipnpio.h "Probing ports directly"), the
+ * native driver runs first and the BIOS INT 15h C2/INT 16h path is used only
+ * after the driver handed the controller back. FORCED and Safe mode keep the
+ * firmware-first rule. */
 bool drivers_input_firmware(void)
 {
     if (state.initialized) return state.firmware;
-    return !!(g_boot.flags & (CBI_F_INPUT_FORCED | CBI_F_INPUT_DETECTED | CBI_F_SAFE_MODE));
+    return !!(g_boot.flags & (CBI_F_INPUT_FORCED | CBI_F_SAFE_MODE));
 }
+bool drivers_input_native_first(void)
+{
+    if (state.initialized) return state.native_first;
+    return (g_boot.flags & CBI_F_INPUT_DETECTED) &&
+           !(g_boot.flags & (CBI_F_INPUT_FORCED | CBI_F_SAFE_MODE));
+}
+bool drivers_input_handback(void) { return state.input_handback; }
 unsigned drivers_activation_count(void) { return activation_count; }
 const struct activation_entry *drivers_activation_get(unsigned index)
 {
@@ -203,7 +220,8 @@ void drivers_init(void)
     state.initialized = true;        /* one attempt, including failed activation */
     state.boot_flags = g_boot.flags;
     state.safe = !!(state.boot_flags & CBI_F_SAFE_MODE);
-    state.firmware = !!(state.boot_flags & (CBI_F_INPUT_FORCED | CBI_F_INPUT_DETECTED | CBI_F_SAFE_MODE));
+    state.firmware = !!(state.boot_flags & (CBI_F_INPUT_FORCED | CBI_F_SAFE_MODE));
+    state.native_first = !state.firmware && (state.boot_flags & CBI_F_INPUT_DETECTED);
     state.flag_sequence = 1;
     klog("[init] flag safe_mode=%u boot_flags=%08x activation_seq=%u",
          state.safe, state.boot_flags, state.flag_sequence);
@@ -213,7 +231,10 @@ void drivers_init(void)
         bootlog_set_diagnostic(true);
         klog("[bootlog] diagnostic logging on: immediate drains, verbose records, black box every 250 ms");
     }
-    if (g_boot.input_policy == CBI_INPUT_FIRMWARE && !state.firmware)
+    if (state.native_first)
+        klog("[init] input_policy=%s source=platform action=native_first fallback=firmware",
+             g_boot.input_policy == CBI_INPUT_FIRMWARE ? "firmware" : "native");
+    else if (g_boot.input_policy == CBI_INPUT_FIRMWARE && !state.firmware)
         klog("[init] input_policy=firmware source=unknown action=native");
 
     state.fb_sequence = 2;
@@ -247,18 +268,35 @@ void drivers_init(void)
         }
     } else {
         state.input_error = i8042_init();
+        struct i8042_stats native = { 0 };
+        if (state.input_error && state.native_first) i8042_snapshot(&native);
+        if (native.handback) {
+            /* fx-e500in: the controller did not answer the native driver,
+             * which restored the firmware CTR and released its claims. */
+            state.native_error = state.input_error;
+            state.input_handback = state.firmware = true;
+            state.input_error = biosvm_init();
+            if (!state.input_error) state.input_error = fwinput_adapter_init();
+            state.firmware_error = state.input_error;
+            klog("[init] input fallback=firmware native_error=%d handback_error=%d firmware_error=%d",
+                 state.native_error, native.handback_error, state.firmware_error);
+        } else if (state.input_error && state.native_first) {
+            klog("[init] input fallback=none native_error=%d handback=0", state.input_error);
+        }
     }
+    const char *input_reason = state.input_fallback ? "firmware_failed_native_fallback" :
+                               state.input_handback ? "native_failed_firmware_fallback" :
+                               state.firmware ? "firmware" : state.native_first ? "native_first" : "native";
     activation_add((struct activation_entry){ .seq = state.input_sequence, .device = "input",
-        .result = state.input_error ? "failed" : "ready",
-        .reason = state.input_fallback ? "firmware_failed_native_fallback" : state.firmware ? "firmware" : "native",
+        .result = state.input_error ? "failed" : "ready", .reason = input_reason,
         .error = state.input_error, .tick = tick, .safe_flag_before = safe_flag_before, .required = true });
     splash_report(SPLASH_PHASE_INPUT);
-    /* fx-vesaddx: an adapter without a linear frame buffer boots on the
-     * text console; with the firmware service available the VESA driver
-     * sets a windowed mode now. Nothing happens on a linear frame buffer. */
+    /* A text handoff can retain usable linear or banked modes. With the
+     * firmware service available the VESA driver tries them here, before
+     * Setup/desktop start. An active boot framebuffer needs no retry. */
     if (state.fb_called && !state.fb_error && fbdev_windowed_start) {
-        int windowed = fbdev_windowed_start();
-        if (windowed) klog("[init] windowed_framebuffer error=%d console=text", windowed);
+        int late = fbdev_windowed_start();
+        if (late) klog("[init] late_framebuffer error=%d console=text", late);
     }
 
     state.ata_sequence = 4;
@@ -327,6 +365,17 @@ void drivers_init(void)
         storage_boot_services_start(boot_storage, false, policy.pagefile);
     }
     file_clock_start(CIUKI_BUILD_EPOCH, true);
+    if (file_clock_snapshot) {
+        /* fx-e500boot: which clock this start runs on. An invalid RTC sample
+         * (clock=build_epoch) is the state in which the zone was never loaded
+         * before the first path lookup. */
+        struct clock_seed seed;
+        file_clock_snapshot(&seed);
+        /* fx-e500in: the sample's registers and verdict (fs_port.c). */
+        char rtc[160] = "";
+        if (fs_rtc_describe) fs_rtc_describe(rtc, sizeof(rtc));
+        klog("[time] step=boot rtc_valid=%u clock=%s %s", seed.valid ? 1u : 0u, seed.source ? "rtc" : "build_epoch", rtc);
+    }
     /* fx-ota: pending update or rollback set, before any system file opens
      * (the apply restarts the machine; the rollback continues this start). */
     if (update_boot_service) update_boot_service();
@@ -353,10 +402,16 @@ void drivers_init(void)
     splash_report(SPLASH_PHASE_AUDIO);
     if (net_settings_load) net_settings_load((storage_get() ? &storage_get()->vfs : 0));
     if (sntp_service_start) sntp_service_start();
+    /* fx-cardbus: the PC Card sockets before the network layer: Linux's
+     * PC Card start (docs/design/pccard-cardbus.md 6); cards present now
+     * are set up by pccardd within about a second and reach the network
+     * layer through the registry's hot-plug notification. */
+    if (pccard_kernel_start && !state.safe) pccard_kernel_start();
     if (net_init && !skipped(BOOTSTAT_NETWORK)) {
         class_begin(BOOTSTAT_NETWORK);
         if(nlc_native_firmware_bind)nlc_native_firmware_bind((storage_get() ? &storage_get()->vfs : 0));
         net_init();
+        if(ndis_installed_start) ndis_installed_start();
         class_end(BOOTSTAT_NETWORK);
     }
     if (!skipped(BOOTSTAT_USB)) {

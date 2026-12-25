@@ -10,17 +10,18 @@
  *   raw SUBC_3D(0x....) methods of src/gallium/drivers/nouveau/nv30/nv30_*.c and
  *   third_party/mesa-21.3.9/src/gallium/drivers/nouveau/nv30/nv30_winsys.h (scalar defines)
  *   raw SUBC_3D bursts of xf86-video-nouveau-1.0.1/src/nv30_exa.c and nv40_exa.c
+ *   TEX_MATRIX 8x16 stripe of xf86-video-nouveau-1.0.1/src/hwdefs/nv30-40_3d.xml.h
  */
 #ifndef CIUKI_NV61_METHODS_H
 #define CIUKI_NV61_METHODS_H
 #ifndef CIUKI_LINUXDRM_LINUX_H   /* the module side has the kernel's uintN_t (ciuki_linuxdrm.h) */
 #include <stdint.h>
 #endif
-/* NV61_VFY_RANKINE: classes 0x0397, 0x0497, 0x0697; 260 upstream definitions + 217 raw driver methods; 819 methods admitted */
+/* NV61_VFY_RANKINE: classes 0x0397, 0x0497, 0x0697; 260 upstream definitions + 345 raw driver methods; 947 methods admitted */
 static const uint32_t nv61_vfy_rankine_methods[64] = {
     0x00000000u, 0x00000000u, 0x00001f13u, 0x00001fffu, 0x00ff99ffu, 0xffffc000u, 0xffffffffu, 0x0000df77u,
-    0x00000000u, 0x0000ffffu, 0x00000000u, 0x00000fffu, 0x00000000u, 0x0000ffffu, 0x00000000u, 0x00000000u,
-    0x00000000u, 0xfa7f0000u, 0x0000003fu, 0x00000000u, 0xff00ff73u, 0xffffffffu, 0x0001ffffu, 0x0000000fu,
+    0x00000000u, 0x0000ffffu, 0x00000000u, 0x00000fffu, 0x00000000u, 0xffffffffu, 0xffffffffu, 0xffffffffu,
+    0xffffffffu, 0xfa7fffffu, 0x0000003fu, 0x00000000u, 0xff00ff73u, 0xffffffffu, 0x0001ffffu, 0x0000000fu,
     0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x0000000fu, 0x00000000u, 0x00000000u, 0x00000000u,
     0x0000ffffu, 0x00000000u, 0x00000000u, 0x00000000u, 0x00001fffu, 0x00000000u, 0x00000000u, 0x00000000u,
     0xc0b0093fu, 0xffffffffu, 0x77777777u, 0x77777777u, 0x00000000u, 0x0000ffffu, 0xffff0050u, 0x070cf700u,

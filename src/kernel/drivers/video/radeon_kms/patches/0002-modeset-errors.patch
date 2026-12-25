@@ -1,0 +1,77 @@
+--- a/drivers/gpu/drm/radeon/radeon_display.c
++++ b/drivers/gpu/drm/radeon/radeon_display.c
+@@ -678,24 +678,31 @@
+ 	.get_vblank_timestamp = drm_crtc_vblank_helper_get_vblank_timestamp,
+ };
+ 
+-static void radeon_crtc_init(struct drm_device *dev, int index)
++static int radeon_crtc_init(struct drm_device *dev, int index)
+ {
+ 	struct radeon_device *rdev = dev->dev_private;
+ 	struct radeon_crtc *radeon_crtc;
++	int ret;
+ 
+ 	radeon_crtc = kzalloc(sizeof(*radeon_crtc), GFP_KERNEL);
+ 	if (radeon_crtc == NULL)
+-		return;
++		return -ENOMEM;
+ 
+ 	radeon_crtc->flip_queue = alloc_workqueue("radeon-crtc", WQ_HIGHPRI, 0);
+ 	if (!radeon_crtc->flip_queue) {
+ 		kfree(radeon_crtc);
+-		return;
+-	}
+-
+-	drm_crtc_init(dev, &radeon_crtc->base, &radeon_crtc_funcs);
+-
+-	drm_mode_crtc_set_gamma_size(&radeon_crtc->base, 256);
++		return -ENOMEM;
++	}
++
++	ret = drm_crtc_init(dev, &radeon_crtc->base, &radeon_crtc_funcs);
++	if (ret)
++		goto free_crtc;
++
++	ret = drm_mode_crtc_set_gamma_size(&radeon_crtc->base, 256);
++	if (ret) {
++		drm_crtc_cleanup(&radeon_crtc->base);
++		goto free_crtc;
++	}
+ 	radeon_crtc->crtc_id = index;
+ 	rdev->mode_info.crtcs[index] = radeon_crtc;
+ 
+@@ -713,6 +720,12 @@
+ 		radeon_atombios_init_crtc(dev, radeon_crtc);
+ 	else
+ 		radeon_legacy_init_crtc(dev, radeon_crtc);
++	return 0;
++
++free_crtc:
++	destroy_workqueue(radeon_crtc->flip_queue);
++	kfree(radeon_crtc);
++	return ret;
+ }
+ 
+ static const char *encoder_names[38] = {
+@@ -1579,7 +1592,9 @@
+ 	int i;
+ 	int ret;
+ 
+-	drm_mode_config_init(rdev->ddev);
++	ret = drm_mode_config_init(rdev->ddev);
++	if (ret)
++		return ret;
+ 	rdev->mode_info.mode_config_initialized = true;
+ 
+ 	rdev->ddev->mode_config.funcs = &radeon_mode_funcs;
+@@ -1621,7 +1636,9 @@
+ 
+ 	/* allocate crtcs */
+ 	for (i = 0; i < rdev->num_crtc; i++) {
+-		radeon_crtc_init(rdev->ddev, i);
++		ret = radeon_crtc_init(rdev->ddev, i);
++		if (ret)
++			return ret;
+ 	}
+ 
+ 	/* okay we should have all the bios connectors */

@@ -72,13 +72,15 @@ static int desktop(const struct cp_configuration_store *s,const struct setup_ans
         cfg->keyboard=!strcmp(a->keyboard,"it") ? CFG_KEYS_IT : CFG_KEYS_US;
         cfg->keyboard_default=cfg->keyboard;cfg->keyboard_mask|=1u<<cfg->keyboard;
         /* fx-l10n: the language chosen first in Setup is the machine's UI
-         * language (every user who never picks another) and, as in an
-         * Italian Windows installation, the default regional formats. An
-         * English installation writes neither line: English is the default. */
-        if (!strcmp(a->language,"it")) {
-            if (cim_cfg_store(cfg->extra,sizeof(cfg->extra),"it")) e=-E2BIG;
-            reg_defaults(&cfg->regional,1);
-        } else if (cim_cfg_store(cfg->extra,sizeof(cfg->extra),NULL)) e=-E2BIG;
+         * language (every user who never picks another); an English
+         * installation writes no line: English is the default.
+         * fx-vmpolish: the language also gives the default regional formats,
+         * as a localized Windows installation does. The copied image carries
+         * Italian ones of its own, so English must replace them too: 3.60 GB,
+         * not 3,60 GB. The time zone is Setup's own answer. */
+        int italian=!strcmp(a->language,"it");
+        if (cim_cfg_store(cfg->extra,sizeof(cfg->extra),italian ? "it" : NULL)) e=-E2BIG;
+        reg_defaults(&cfg->regional,italian);
     }
     if (!e) {
         size_t bytes=cfg_format(cfg,text,CFG_TEXT_MAX);
@@ -89,7 +91,11 @@ static int desktop(const struct cp_configuration_store *s,const struct setup_ans
 static int network(const struct cp_configuration_store *s,const struct setup_answers *a)
 {
     struct ciuki_net_config c[2]; struct net_config_identity ids[2]={0};
-    int e=s->network(s->ctx,ids); if (e) return e;
+    bool usable=false;
+    int e=s->network(s->ctx,ids,&usable); if (e) return e;
+    /* No usable adapter: preserve missing-file DHCP for later hardware.
+     * An explicit Network=none remains a persistent disable choice. */
+    if (!usable && a->network!=SETUP_NET_NONE) return 0;
     for (unsigned i=0;i<2;i++) {
         net_config_default(&c[i]); snprintf(c[i].hostname,sizeof(c[i].hostname),"%s",a->computer_name);
         c[i].enabled=a->network!=SETUP_NET_NONE;

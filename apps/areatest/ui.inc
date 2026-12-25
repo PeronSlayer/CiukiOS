@@ -215,19 +215,7 @@ static int ui_holds(const struct at_ui_step *st)
 /* Keys go to the focused window: a window of the session must hold the
  * focus (the desktop hands it to the open modal dialog); Switch To once
  * otherwise, as press_enter does. */
-static int ui_focus(struct app *a)
-{
-    for (unsigned attempt = 0; attempt < 2; attempt++) {
-        int n = windows(a);
-        if (n < 0) return n;
-        for (unsigned i = 0; i < a->list_count; i++)
-            if (ui_ours(a, a->rows[i].pid) && (a->rows[i].flags & DESK_WINDOW_FOCUSED)) return 0;
-        if (attempt) break;
-        (void)switch_to(a, ui.dialog ? ui.dialog : ui.o.window);
-        sleep_ms(a, 300);
-    }
-    return -EACCES;
-}
+#include "ui_pointer_prepare.inc"
 static int ui_press(struct app *a, const char *decimal, unsigned settle_ms)
 {
     int e = ui_focus(a);
@@ -417,14 +405,6 @@ static int ui_points(struct app *a,struct at_point_record *p)
        strncmp(p->folder,ui.scratch,root) || (p->folder[root] && p->folder[root]!='/'))return -EPROTO;
     return 0;
 }
-static int ui_client_point(struct app *a,int x,int y,int *sx,int *sy)
-{
-    if(x<0 || y<0 || x>8192 || y>8192)return -ERANGE;
-    int e=at_call(a,DESK_AT_TARGET,ATP_CLIENT,ui.o.window,(unsigned)x|((unsigned)y<<16),2000);
-    if(e || a->payload_n!=16)return e ? e:-EPROTO;
-    *sx=(int32_t)desk_get32((const uint8_t *)a->payload);*sy=(int32_t)desk_get32((const uint8_t *)a->payload+4);
-    ui.screen_w=desk_get32((const uint8_t *)a->payload+8);ui.screen_h=desk_get32((const uint8_t *)a->payload+12);return 0;
-}
 static int ui_selection(struct app *a,const char *name,int *x,int *y)
 {
     uint64_t t=du_now();
@@ -502,6 +482,9 @@ static int ui_pointer(struct app *a,const char *text)
 {
     struct at_pointer p;
     if(at_pointer_parse(text,&p)) return -EINVAL;
+    if(p.target<=ATP_NW || p.target==ATP_CLOSE || p.target==ATP_CLIENT || p.target==ATP_WIDGET) {
+        int focus=ui_pointer_focus(a);if(focus)return focus;
+    }
     if(p.target==ATP_LISTBOTTOM) {
         struct at_point_record record;int e=ui_points(a,&record);if(e)return e;
         if(record.list_w<8 || record.list_h<8)return -ERANGE;
@@ -995,5 +978,7 @@ static unsigned check_ui(struct app *a, struct at_check *c, uint64_t t0)
         fail(c,&status,"scratch_cleanup_failed",0);
     }
     a->cleaning=0;a->closed|=was_closed|rollback_failed|orphan;
+    /* fx-areafix item 4: the run stops; the SUMMARY says after which check and why. */
+    if(orphan)stop_run(a,"cleanup_failed");else if(rollback_failed)stop_run(a,"settings_restore_failed");
     return skipped && status == AT_PASS ? AT_SKIP : status;
 }

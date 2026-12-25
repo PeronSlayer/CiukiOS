@@ -9,6 +9,37 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
+#: apps/update/agent.c
+msgid "Updates are ready to install"
+msgstr "Aggiornamenti pronti per l'installazione"
+
+#: apps/update/agent.c
+msgid "Install"
+msgstr "Installa"
+
+#: apps/update/agent.c
+#, c-format
+msgid "CiukiOS %.40s has been downloaded and checked. Click Install to install it."
+msgstr "CiukiOS %.40s è stato scaricato e verificato. Fare clic su Installa per installarlo."
+
+#: apps/update/agent.c
+#, c-format
+msgid "CiukiOS %.40s has been downloaded and checked. An administrator must install it: log on as an administrator."
+msgstr "CiukiOS %.40s è stato scaricato e verificato. Deve installarlo un amministratore: accedere come amministratore."
+
+#: apps/update/agent.c
+msgid "Updates are available"
+msgstr "Sono disponibili aggiornamenti"
+
+#: apps/update/agent.c
+msgid "Download"
+msgstr "Scarica"
+
+#: apps/update/agent.c
+#, c-format
+msgid "CiukiOS %.40s is available. Click Download to download it."
+msgstr "CiukiOS %.40s è disponibile. Fare clic su Scarica per scaricarlo."
+
 #: apps/update/update_main.c
 msgid "ciuki-update: path too long\n"
 msgstr "ciuki-update: percorso troppo lungo\n"
@@ -30,5 +61,33 @@ msgid "EBUSY (confirm or roll back first)"
 msgstr "EBUSY (confermare o ripristinare prima)"
 
 #: apps/update/update_main.c
+msgid "EBUSY (try again later)"
+msgstr "EBUSY (riprovare più tardi)"
+
+#: apps/update/update_main.c
+msgid "ciuki-update: give the sequence again as confirm=<n>\n"
+msgstr "ciuki-update: ripetere il numero di sequenza come confirm=<n>\n"
+
+#: apps/update/update_main.c
+msgid "Type the sequence number again to confirm: "
+msgstr "Digitare di nuovo il numero di sequenza per confermare: "
+
+#: apps/update/update_main.c
+msgid "ciuki-update: the two numbers differ; nothing was changed\n"
+msgstr "ciuki-update: i due numeri sono diversi; non è stato modificato nulla\n"
+
+#: apps/update/update_main.c
 msgid "usage: ciuki-update [status] | stage <package.cup> | confirm | cancel | rollback | retry | trial on [key=value ...] | trial off\n"
 msgstr "uso: ciuki-update [status] | stage <package.cup> | confirm | cancel | rollback | retry | trial on [key=value ...] | trial off\n"
+
+#: apps/update/update_main.c
+msgid "       ciuki-update check | download | install | config [automatic=download|notify|off] [feed=<url>] [channel=<name>]\n"
+msgstr "     ciuki-update check | download | install | config [automatic=download|notify|off] [feed=<url>] [channel=<nome>]\n"
+
+#: apps/update/update_main.c
+msgid "       ciuki-update repair [channel=<name>] [sequence=<n>] [confirm=<n>] | reset [channel=<name>] sequence=<n> [confirm=<n>]\n"
+msgstr "     ciuki-update repair [channel=<nome>] [sequence=<n>] [confirm=<n>] | reset [channel=<nome>] sequence=<n> [confirm=<n>]\n"
+
+#: apps/update/update_main.c
+msgid "       ciuki-update trust list | trust add <root.cer> | trust remove <sha256>\n"
+msgstr "     ciuki-update trust list | trust add <radice.cer> | trust remove <sha256>\n"

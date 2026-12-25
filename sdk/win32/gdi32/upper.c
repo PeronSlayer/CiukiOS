@@ -8,6 +8,7 @@
  * (the GDI builtin is built without the FPU).
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
+#include "paint.h"
 #if defined(_WIN32) && !defined(W32_HOST_MODEL)
 __declspec(dllimport) void *W32API LoadLibraryA(const char *);
 __declspec(dllimport) void *W32API GetProcAddress(void *, const char *);
@@ -17,16 +18,17 @@ extern void *W32API GetProcAddress(void *, const char *);
 #endif
 /* Process-heap memory a caller releases with HeapFree(GetProcessHeap()),
  * through KERNEL32 resolved once by name. */
+static void *(W32API *process_heap)(void);
+static void *(W32API *process_alloc)(void *, DWORD, DWORD);
+static void process_heap_lookup(void) {
+  void *k = LoadLibraryA("kernel32.dll");
+  process_heap = k ? (void *(W32API *)(void))GetProcAddress(k, "GetProcessHeap") : 0;
+  process_alloc = k ? (void *(W32API *)(void *, DWORD, DWORD))GetProcAddress(k, "HeapAlloc") : 0;
+}
 static void *process_heap_alloc(DWORD n) {
-  static void *(W32API *heap)(void);
-  static void *(W32API *alloc)(void *, DWORD, DWORD);
-  if (!heap || !alloc) {
-    void *k = LoadLibraryA("kernel32.dll");
-    heap = k ? (void *(W32API *)(void))GetProcAddress(k, "GetProcessHeap") : 0;
-    alloc = k ? (void *(W32API *)(void *, DWORD, DWORD))GetProcAddress(k, "HeapAlloc")
-              : 0;
-  }
-  return heap && alloc ? alloc(heap(), 8 /* HEAP_ZERO_MEMORY */, n) : 0;
+  if (!process_heap || !process_alloc)
+    gdi_outside_lock(process_heap_lookup); /* fx-hltrain round 2 */
+  return process_heap && process_alloc ? process_alloc(process_heap(), 8 /* HEAP_ZERO_MEMORY */, n) : 0;
 }
 
 /* ---- regions, pens, lines ------------------------------------------------- */
@@ -141,8 +143,9 @@ BOOL W32API PolyPolyline(HDC h, const POINT *p, const DWORD *counts,
  * samples the nearest source pixel. */
 BOOL W32API GdiAlphaBlend(HDC dst, int x, int y, int w, int h, HDC src, int sx,
                           int sy, int sw, int sh, DWORD blend) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_ALPHA);
   struct dc *d = gdi_dc(dst), *s = gdi_dc(src);
+  GDI_WRITE(d);
   unsigned op = blend & 0xff, flags = (blend >> 8) & 0xff,
            constant = (blend >> 16) & 0xff, format = (blend >> 24) & 0xff;
   if (!d || !s || op || flags || format > 1 || w < 0 || h < 0 || sw < 0 ||
@@ -172,6 +175,7 @@ BOOL W32API GdiAlphaBlend(HDC dst, int x, int y, int w, int h, HDC src, int sx,
     return 0;
   }
   RECT touched = {dp[0].x, dp[0].y, dp[1].x, dp[1].y};
+  if (gdi_paint.sequence) gdi_paint_raster(d,touched,s,0,swd,shd,0,0);
   /* area3d round 2: unstretched requests through Wine 10.0 blend_rects
    * (dibdrv_AlphaBlend: Windows' rounding, (s*a + d*(255-a) + 127) / 255). */
   if (dw == swd && dh == shd && gdi_wine_alpha(d, touched, source, sp[0].x, sp[0].y, blend)) {
@@ -201,6 +205,7 @@ BOOL W32API GdiAlphaBlend(HDC dst, int x, int y, int w, int h, HDC src, int sx,
         out |= (DWORD)(v > 255 ? 255 : v) << shift;
       }
       w32_dib_put(target, px, py, gdi_encode_color(d, gdi_colorref(out)));
+      gdi_write_pixel(&written,px,py);
     }
   gdi_damage(d, touched);
   return 1;

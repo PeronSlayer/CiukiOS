@@ -6,11 +6,11 @@ static void test_isr_recovery_boundary(void)
         struct dosvm *v = dpmi_vm(true); v86_start(); enter(v, bits != 0);
         uint16_t code = (uint16_t)cur.tf.cs;
         v->dpmi.vec[8] = (struct dpmi_vec){.sel=code, .off=0x700};
-        v->dpmi.vec[15] = (struct dpmi_vec){.sel=code, .off=0x720};
+        v->dpmi.vec[13] = (struct dpmi_vec){.sel=code, .off=0x720};
         v->dpmi.vec[0x1C] = (struct dpmi_vec){.sel=code, .off=0x740};
-        device_out(v, 0x21, 0x7E); /* IRQ0 and IRQ7 */
+        device_out(v, 0x21, 0xDE); /* IRQ0 and IRQ5 */
         struct v86_frame original = cur;
-        CHECK(dosvm_irq_raise(v->info.key, 7)); step(v, 0x20, 0);
+        CHECK(dosvm_irq_raise(v->info.key, 5)); step(v, 0x20, 0);
         CHECK(v->dpmi.depth == 1 && !v->monitor.vif && cur.tf.eip == 0x720);
         uint64_t start = g_ticks;
         CHECK(dosvm_irq_raise(v->info.key, 0));
@@ -29,7 +29,7 @@ static void test_isr_recovery_boundary(void)
         exec(v, eoi, sizeof(eoi), 13, 0);
         v->dpmi.shadow = true; /* return retires the handler's shadow */
         pm_iret(v); at_stub(v, DPMI_PM_IRQRET);
-        CHECK(v->perf.isr[7].count == 1 && v->perf.isr[7].ms == g_ticks - start &&
+        CHECK(v->perf.isr[5].count == 1 && v->perf.isr[5].ms == g_ticks - start &&
               v->perf.if_enable[DOSVM_IF_TRAMPOLINE] == 1 && !v->dpmi.shadow);
         CHECK(cur.tf.eip == 0x700 && v->dpmi.depth == 1 && !v->monitor.vif &&
               v->monitor.stats.delivered[0] == 1 && !(cur.tf.eflags & V86_TF));
@@ -50,9 +50,9 @@ static void test_isr_flat_private_stack(void)
     struct dpmi *d = &v->dpmi;
     uint16_t code = (uint16_t)cur.tf.cs;
     d->vec[8] = (struct dpmi_vec){.sel=code, .off=0x700};
-    d->vec[15] = (struct dpmi_vec){.sel=code, .off=0x720};
+    d->vec[13] = (struct dpmi_vec){.sel=code, .off=0x720};
     d->vec[0x1C] = (struct dpmi_vec){.sel=code, .off=0x740};
-    device_out(v, 0x21, 0x7E);
+    device_out(v, 0x21, 0xDE);
     struct v86_frame original = cur;
     /* An enclosing handler gives nested delivery its real private-stack
      * scope. Both IRQs then use one flat selector, as in DOS/4GW. */
@@ -61,7 +61,7 @@ static void test_isr_flat_private_stack(void)
     client_desc(v, 902, 0, 0xFFFFFFFFu, 0xF2, 0xC0);
     cur.tf.user_ss = DPMI_SEL(902); cur.tf.user_esp = 0x18000;
     v->monitor.vif = true;
-    CHECK(dosvm_irq_raise(v->info.key, 7)); step(v, 0x20, 0);
+    CHECK(dosvm_irq_raise(v->info.key, 5)); step(v, 0x20, 0);
     CHECK(d->depth == 2 && cur.tf.user_ss == DPMI_SEL(902) && cur.tf.user_esp == 0x18000 - 12);
     struct v86_frame handler = cur;
     cur.tf.user_esp = 0x1A000; cur.tf.eip++;
@@ -70,21 +70,21 @@ static void test_isr_flat_private_stack(void)
     CHECK(cur.tf.eip == 0x700);
     const uint8_t eoi[] = {0xE6, 0x20}; cur.tf.eax = 0x20;
     exec(v, eoi, sizeof(eoi), 13, 0); pm_iret(v); at_stub(v, DPMI_PM_IRQRET);
-    /* Return from the private stack to the original IRQ7 IRET frame.
+    /* Return from the private stack to the original IRQ5 IRET frame.
      * F3-44 already discarded that record at the nested IRQ0 delivery. */
     cur = handler; cur.tf.eax = 0x20;
     exec(v, eoi, sizeof(eoi), 13, 0); pm_iret(v); at_stub(v, DPMI_PM_IRQRET);
     if (v->info.state >= DOSVM_STOPPING)
-        fprintf(stderr, "f3-45 IRQRET failure: reason=%u vector=%u pc=%08x depth=%u retired=%u irq7=%u irq0=%u\n",
+        fprintf(stderr, "f3-45 IRQRET failure: reason=%u vector=%u pc=%08x depth=%u retired=%u irq5=%u irq0=%u\n",
                 v->info.reason, v->info.fault_vector, v->info.fault_eip, d->depth,
-                v->perf.isr_retired, v->perf.isr[7].count, v->perf.isr[0].count);
+                v->perf.isr_retired, v->perf.isr[5].count, v->perf.isr[0].count);
     CHECK(v->info.state < DOSVM_STOPPING && d->depth == 1);
-    CHECK(v->perf.isr[7].count == 1 && v->perf.isr[0].count == 1 && !v->perf.isr_retired);
+    CHECK(v->perf.isr[5].count == 1 && v->perf.isr[0].count == 1 && !v->perf.isr_retired);
     CHECK(!v->monitor.pic[0].isr && !v->perf.isr_late_return);
     cur = software; pm_iret(v); at_stub(v, DPMI_PM_SOFTRET);
     CHECK(!d->depth && cur.tf.eip == original.tf.eip && cur.tf.user_esp == original.tf.user_esp);
     destroy(v, true); empty();
-    puts("f3-45 flat private stack: nested IRQ0 above IRQ7 frame on same selector, IRQRET survives, each ISR closes once PASS");
+    puts("f3-45 flat private stack: nested IRQ0 above IRQ5 frame on same selector, IRQRET survives, each ISR closes once PASS");
 }
 
 static void test_isr_return_evidence(void)
@@ -92,8 +92,8 @@ static void test_isr_return_evidence(void)
     for (unsigned bits = 0; bits < 2; bits++) for (unsigned form = 0; form < 3; form++) {
         struct dosvm *v = dpmi_vm(true); v86_start(); enter(v, bits != 0);
         uint16_t code = (uint16_t)cur.tf.cs;
-        v->dpmi.vec[15] = (struct dpmi_vec){.sel=code, .off=0x720};
-        device_out(v, 0x21, 0x7E);
+        v->dpmi.vec[13] = (struct dpmi_vec){.sel=code, .off=0x720};
+        device_out(v, 0x21, 0xDE);
         if (form == 2) {
             /* The DOS prompt may have been interrupted in V86. A raw
              * extender return can bypass the PM trampoline completely. */
@@ -103,7 +103,7 @@ static void test_isr_return_evidence(void)
             v->frame_pm = false;
         }
         struct v86_frame original = cur;
-        CHECK(dosvm_irq_raise(v->info.key, 7)); step(v, 0x20, 0);
+        CHECK(dosvm_irq_raise(v->info.key, 5)); step(v, 0x20, 0);
         CHECK(v->dpmi.depth == 1 && dosvm_in_irq(v));
         struct v86_frame handler = cur;
         if (!form) {
@@ -122,7 +122,7 @@ static void test_isr_return_evidence(void)
                 else if (mismatch == 3) near.tf.user_esp++;
                 else v->frame_pm = !v->frame_pm;
                 dpmi_irq_resync(v, &near);
-                CHECK(v->dpmi.depth == 1 && !v->perf.isr_retired && !v->perf.isr[7].count);
+                CHECK(v->dpmi.depth == 1 && !v->perf.isr_retired && !v->perf.isr[5].count);
                 v->frame_pm = form != 2;
             }
         }
@@ -132,33 +132,33 @@ static void test_isr_return_evidence(void)
         CHECK(!memcmp(&cur, &returned, sizeof(cur)));
         if (!form) {
             CHECK(v->dpmi.depth == 1 && dosvm_in_irq(v) && !v->monitor.vif &&
-                  !v->perf.isr_retired && !v->perf.isr[7].count);
-            dpmi_irq_resync(v, &cur); CHECK(!v->perf.isr[7].count);
+                  !v->perf.isr_retired && !v->perf.isr[5].count);
+            dpmi_irq_resync(v, &cur); CHECK(!v->perf.isr[5].count);
             cur = handler; pm_iret(v); at_stub(v, DPMI_PM_IRQRET);
-            CHECK(!v->dpmi.depth && v->monitor.vif && v->perf.isr[7].count == 1 && !v->perf.isr_retired);
+            CHECK(!v->dpmi.depth && v->monitor.vif && v->perf.isr[5].count == 1 && !v->perf.isr_retired);
         } else {
             CHECK(!v->dpmi.depth && !dosvm_in_irq(v) && v->monitor.vif && v->perf.isr_retired == 1);
-            CHECK(v->perf.isr[7].count == 1);
+            CHECK(v->perf.isr[5].count == 1);
         }
-        CHECK(v->monitor.pic[0].isr == 0x80); /* return is never a PIC EOI */
-        dpmi_irq_resync(v, &cur); CHECK(v->perf.isr[7].count == 1);
+        CHECK(v->monitor.pic[0].isr == 0x20); /* return is never a PIC EOI */
+        dpmi_irq_resync(v, &cur); CHECK(v->perf.isr[5].count == 1);
         destroy(v, true); empty();
     }
     /* Returning to an inner interrupted boundary retires only that IRQ. */
     struct dosvm *v = dpmi_vm(true); v86_start(); enter(v, true);
     uint16_t code = (uint16_t)cur.tf.cs;
-    v->dpmi.vec[15] = (struct dpmi_vec){.sel=code, .off=0x720};
+    v->dpmi.vec[13] = (struct dpmi_vec){.sel=code, .off=0x720};
     v->dpmi.vec[8] = (struct dpmi_vec){.sel=code, .off=0x700};
-    device_out(v, 0x21, 0x7E);
-    CHECK(dosvm_irq_raise(v->info.key, 7)); step(v, 0x20, 0);
+    device_out(v, 0x21, 0xDE);
+    CHECK(dosvm_irq_raise(v->info.key, 5)); step(v, 0x20, 0);
     op1(v, 0xFB); cur.tf.eip++;
     CHECK(dosvm_irq_raise(v->info.key, 0)); step(v, 0x20, 0);
     CHECK(v->dpmi.depth == 2);
     cur = v->dpmi.rec[1].saved; dpmi_irq_resync(v, &cur);
     CHECK(v->dpmi.depth == 1 && dosvm_in_irq(v) && v->perf.isr[0].count == 1);
     cur = v->dpmi.rec[0].saved; dpmi_irq_resync(v, &cur);
-    CHECK(!v->dpmi.depth && !dosvm_in_irq(v) && v->perf.isr[7].count == 1 &&
-          v->monitor.pic[0].isr == 0x81);
+    CHECK(!v->dpmi.depth && !dosvm_in_irq(v) && v->perf.isr[5].count == 1 &&
+          v->monitor.pic[0].isr == 0x21);
     destroy(v, true); empty();
     puts("f3-45 ISR evidence: 16/32-bit edited target retains continuation, exact PM/V86 prompt return retires, nested retirement, actual registers preserved, no synthetic EOI PASS");
 }
@@ -168,10 +168,10 @@ static void test_isr_expiry(void)
     for (unsigned bits = 0; bits < 2; bits++) {
         struct dosvm *v = dpmi_vm(true); v86_start(); enter(v, bits != 0);
         uint16_t code = (uint16_t)cur.tf.cs;
-        v->dpmi.vec[15] = (struct dpmi_vec){.sel=code, .off=0x720};
+        v->dpmi.vec[13] = (struct dpmi_vec){.sel=code, .off=0x720};
         v->dpmi.vec[8] = (struct dpmi_vec){.sel=code, .off=0x700};
-        device_out(v, 0x21, 0x7E);
-        CHECK(dosvm_irq_raise(v->info.key, 7)); step(v, 0x20, 0);
+        device_out(v, 0x21, 0xDE);
+        CHECK(dosvm_irq_raise(v->info.key, 5)); step(v, 0x20, 0);
         struct v86_frame handler = cur;
         /* A private stack alone is never return evidence. */
         client_desc(v, 902, 0x30000, 0xFFFF, 0xF2, bits ? 0x40 : 0);
@@ -183,7 +183,7 @@ static void test_isr_expiry(void)
         g_ticks++;
         dpmi_irq_resync(v, &cur);
         CHECK(v->dpmi.depth == 1 && !dosvm_in_irq(v) && v->perf.isr_expired == 1 &&
-              v->dpmi.rec[0].isr_expired && v->perf.isr[7].count == 1 && !v->monitor.vif);
+              v->dpmi.rec[0].isr_expired && v->perf.isr[5].count == 1 && !v->monitor.vif);
         CHECK(dosvm_irq_raise(v->info.key, 0));
         CHECK(!dpmi_deliver(v, &cur) && v->dpmi.if_waiting && !v->monitor.vif);
         g_ticks += DPMI_IF_WAIT_MS;
@@ -195,7 +195,7 @@ static void test_isr_expiry(void)
         /* The expired obligation still holds a valid late continuation. */
         cur = handler; cur.tf.eax = 0x20;
         exec(v, eoi, sizeof(eoi), 13, 0); pm_iret(v); at_stub(v, DPMI_PM_IRQRET);
-        CHECK(!v->dpmi.depth && v->perf.isr[7].count == 1 && v->monitor.vif &&
+        CHECK(!v->dpmi.depth && v->perf.isr[5].count == 1 && v->monitor.vif &&
               !v->monitor.pic[0].isr && !v->monitor.pic[0].irr);
         destroy(v, true); empty();
     }
@@ -256,11 +256,11 @@ static void test_isr_nested_hardware(void)
         struct dosvm *v = dpmi_vm(true); v86_start(); enter(v, bits != 0);
         uint16_t code = (uint16_t)cur.tf.cs;
         v->dpmi.vec[8] = (struct dpmi_vec){.sel=code, .off=0x700};
-        v->dpmi.vec[15] = (struct dpmi_vec){.sel=code, .off=0x720};
-        device_out(v, 0x21, 0x7E);
-        CHECK(dosvm_irq_raise(v->info.key, 7)); step(v, 0x20, 0);
+        v->dpmi.vec[13] = (struct dpmi_vec){.sel=code, .off=0x720};
+        device_out(v, 0x21, 0xDE);
+        CHECK(dosvm_irq_raise(v->info.key, 5)); step(v, 0x20, 0);
         CHECK(dosvm_irq_raise(v->info.key, 0));
-        op1(v, 0xFB); /* IRQ7's STI: one instruction of shadow */
+        op1(v, 0xFB); /* IRQ5's STI: one instruction of shadow */
         CHECK(v->monitor.vif && v->dpmi.shadow && v->dpmi.depth == 1);
         step(v, 0x20, 0); CHECK(v->dpmi.depth == 1);
         cur.tf.eip++; step(v, 0x20, 0);
@@ -269,14 +269,14 @@ static void test_isr_nested_hardware(void)
         cur.tf.eax = 0x20; const uint8_t eoi[] = {0xE6, 0x20};
         exec(v, eoi, sizeof(eoi), 13, 0); pm_iret(v); at_stub(v, DPMI_PM_IRQRET);
         CHECK(v->dpmi.depth == 1 && v->monitor.vif && v->perf.isr[0].count == 1 &&
-              v->perf.isr[0].ms == 2 && v->monitor.pic[0].isr == 0x80);
+              v->perf.isr[0].ms == 2 && v->monitor.pic[0].isr == 0x20);
         op1(v, 0xFA); CHECK(!v->monitor.vif); /* outer handler may disable again */
         g_ticks += 3;
         cur.tf.eax = 0x20; exec(v, eoi, sizeof(eoi), 13, 0);
         pm_iret(v); at_stub(v, DPMI_PM_IRQRET);
-        CHECK(!v->dpmi.depth && v->monitor.vif && v->perf.isr[7].count == 1 &&
-              v->perf.isr[7].ms == 5 && !v->monitor.pic[0].isr && !(cur.tf.eflags & V86_TF));
+        CHECK(!v->dpmi.depth && v->monitor.vif && v->perf.isr[5].count == 1 &&
+              v->perf.isr[5].ms == 5 && !v->monitor.pic[0].isr && !(cur.tf.eflags & V86_TF));
         destroy(v, true); empty();
     }
-    puts("f3-42 nested IRQ7/IRQ0: STI shadow, independent inclusive durations, outer CLI/IRET restores IF PASS");
+    puts("f3-42 nested IRQ5/IRQ0: STI shadow, independent inclusive durations, outer CLI/IRET restores IF PASS");
 }

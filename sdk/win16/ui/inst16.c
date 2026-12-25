@@ -327,11 +327,19 @@ static intptr_t hook16_native(int id,int code,uintptr_t wp,intptr_t lp) {
         while(section && length<4096 && section[length])length++;
         if(section && section[length])return 0;
         if(section)call.lparam=0;
-        if(!w || !hook16_block(c,sizeof(struct cwp16)+(section?length+1:0),&far))return 0;
+        /* fx-pointprint c35: WM_HELP's HELPINFO likewise, as the 18-byte Win16 record (records.c w16ui_helpinfo16)
+         * after the CWPSTRUCT16, the form the window procedure itself receives (callback.c). */
+        uint8_t help[W16UI_HELPINFO16];
+        int helpinfo=w && w->message==0x53 && w->lparam;
+        if(helpinfo) {
+            if(!w16ui_helpinfo16(c,(const HELPINFO *)w->lparam,help))return 0;
+            call.lparam=0;length=sizeof(help)-1;
+        }
+        if(!w || !hook16_block(c,sizeof(struct cwp16)+(section || helpinfo?length+1:0),&far))return 0;
         if(w->message>0xffffu || !w16ui_pack16(c,&call,&packed)){c->ops.free_temporary(c->opaque,far);return 0;}
-        if(section) {
+        if(section || helpinfo) {
             packed.lparam=far+sizeof(struct cwp16);
-            if(!w16ui_write(c,packed.lparam,section,length+1)){c->ops.free_temporary(c->opaque,far);return 0;}
+            if(!w16ui_write(c,packed.lparam,section?(const void *)section:help,length+1)){c->ops.free_temporary(c->opaque,far);return 0;}
         }
         struct cwp16 g={packed.lparam,packed.wparam,packed.message,packed.hwnd};
         if(!w16ui_write(c,far,&g,sizeof(g))){c->ops.free_temporary(c->opaque,far);return 0;}
@@ -550,72 +558,118 @@ static int W32API enum_window(HWND window,intptr_t parameter) {
     if(!c->ops.invoke_words(c->opaque,e->procedure,0,words,3,0,&result)){e->failed=1;return 0;}
     return (uint16_t)result!=0;
 }
-/* USER.200/207 OpenComm16/CloseComm16 (comm.c): "COMn"/"LPTn" opened with
- * CreateFileA; cid = port (COM) or port|FLAG_LPT; IE_BADID -1, IE_OPEN -2,
- * IE_HARDWARE -10. */
-static struct {struct w16ui *ui;uintptr_t handle;uint8_t used;} comm_ports[18];
-static int comm(struct w16ui *c,const struct w16ui_export *e,const uint32_t *a,struct w16ui_scope *s,uintptr_t *out) {
-    if(e->ordinal==207) {
-        unsigned index=(uint16_t)a[0]&0x80u?9u+((uint16_t)a[0]&0x7fu):(uint16_t)a[0];
-        if(index>=18 || !comm_ports[index].used || comm_ports[index].ui!=c){*out=0xffffu;return 1;}
-        NATIVE("kernel32.dll","CloseHandle",int,(uintptr_t));
-        call(comm_ports[index].handle);comm_ports[index].used=0;*out=0;return 1;
-    }
-    const char *device=w16ui_scope_string(c,s,a[0],0);if(!device)return 0;
-    unsigned n=0;while(device[n])n++;
-    if(n<4 || device[3]<'1' || device[3]>'9'){*out=0xffffu;return 1;}
-    int lpt=(device[0]|32)=='l' && (device[1]|32)=='p' && (device[2]|32)=='t';
-    int com=(device[0]|32)=='c' && (device[1]|32)=='o' && (device[2]|32)=='m';
-    if(!lpt && !com){*out=0xffffu;return 1;}
-    unsigned port=(unsigned)(device[3]-'1'),index=lpt?9u+port:port;
-    if(comm_ports[index].used){*out=(uint16_t)-2;return 1;}
-    NATIVE("kernel32.dll","CreateFileA",uintptr_t,(const char *,uint32_t,uint32_t,void *,uint32_t,uint32_t,uintptr_t));
-    uintptr_t handle=call(device,0xc0000000u,3,0,2,0,0);
-    if(!handle || handle==(uintptr_t)-1 || (uint32_t)handle==0xffffffffu){*out=(uint16_t)-10;return 1;}
-    comm_ports[index].ui=c;comm_ports[index].handle=handle;comm_ports[index].used=1;
-    *out=lpt?(port|0x80u):port;return 1;
-}
 /* USER.483 SystemParametersInfo16 (user.c): 16-bit BOOL/INT/WORD, LOGFONT16,
  * NONCLIENTMETRICS16 and RECT16 results; strings for the wallpaper/pattern
- * setters; any other pointer parameter would reach USER32 raw in Wine and
- * is refused by name here. */
+ * setters. fx-win16beta: the Windows 95/98 actions too. Their BOOL, INT and UINT
+ * answers are 16-bit for a 16-bit caller like the 3.1 ones; SPI_GET/SETMOUSE take
+ * three INTs (Windows 3.1 SDK), SPI_SETWORKAREA a RECT16, SPI_SETICONTITLELOGFONT a
+ * LOGFONT16, SPI_GETDESKWALLPAPER uParam characters. A structure that starts with
+ * cbSize and holds no pointer reaches USER32 as Wine passes it (the default case,
+ * the 32-bit layout; Windows 95 WINFILE gives NONCLIENTMETRICS that way, cbSize 340),
+ * and a cbSize USER32 does not know is FALSE, as USER32 answers it. */
+struct spi_raw {uint16_t get,set,size;};
+static const struct spi_raw spi_raw_actions[]={
+    {0x2b,0x2c,20},   /* MINIMIZEDMETRICS: cbSize, iWidth, iHorzGap, iVertGap, iArrange */
+    {0x2d,0x2e,76},   /* ICONMETRICSA: cbSize, three INTs, LOGFONTA */
+    {0x32,0x33,24},   /* FILTERKEYS */
+    {0x34,0x35,8},    /* TOGGLEKEYS */
+    {0x36,0x37,28},   /* MOUSEKEYS */
+    {0x3a,0x3b,8},    /* STICKYKEYS */
+    {0x3c,0x3d,12},   /* ACCESSTIMEOUT */
+    {0x48,0x49,8},    /* ANIMATIONINFO */
+};
+static void nonclient16(const uint8_t *g,unsigned lf,int32_t *metrics,struct ui_logfont *fonts) {
+    /* NONCLIENTMETRICS16 (Wine winuser16.h) to the 32-bit fields: border, scroll w/h, caption w/h, caption font,
+     * small caption w/h, small font, menu w/h, menu/status/message fonts */
+    unsigned at=2;int16_t v;struct w16_logfont f;
+    for(unsigned k=0;k<5;k++,at+=2){w16ui_copy_bytes(&v,g+at,2);metrics[k]=v;}
+    w16ui_copy_bytes(&f,g+at,lf);w16ui_font32(&f,&fonts[0]);at+=lf;
+    for(unsigned k=5;k<7;k++,at+=2){w16ui_copy_bytes(&v,g+at,2);metrics[k]=v;}
+    w16ui_copy_bytes(&f,g+at,lf);w16ui_font32(&f,&fonts[1]);at+=lf;
+    for(unsigned k=7;k<9;k++,at+=2){w16ui_copy_bytes(&v,g+at,2);metrics[k]=v;}
+    for(unsigned k=2;k<5;k++,at+=lf){w16ui_copy_bytes(&f,g+at,lf);w16ui_font32(&f,&fonts[k]);}
+}
 static int spi(struct w16ui *c,const uint32_t *a,struct w16ui_scope *s,uintptr_t *out) {
     unsigned action=(uint16_t)a[0],param=(uint16_t)a[1],ini=(uint16_t)a[3];uint32_t p=a[2];
     NATIVE("user32.dll","SystemParametersInfoA",int,(unsigned,unsigned,void *,unsigned));
     switch(action) {
-    case 1: case 16: case 25: case 27: case 35: case 38: { /* GETBEEP SCREENSAVEACTIVE ICONTITLEWRAP MENUDROPALIGNMENT FASTTASKSWITCH DRAGFULLWINDOWS */
+    case 1: case 16: case 25: case 27: case 35: case 38: /* GETBEEP SCREENSAVEACTIVE ICONTITLEWRAP MENUDROPALIGNMENT FASTTASKSWITCH DRAGFULLWINDOWS */
+    /* fx-win16beta: GETSHOWSOUNDS GETKEYBOARDPREF GETSCREENREADER GETFONTSMOOTHING GETLOWPOWERACTIVE GETPOWEROFFACTIVE
+     * GETSNAPTODEFAULTBUTTON SETSCREENSAVERRUNNING (the previous state) GETSCREENSAVERRUNNING: BOOL */
+    case 0x38: case 0x44: case 0x46: case 0x4a: case 0x53: case 0x54: case 0x5f: case 0x61: case 0x72: {
         int32_t v=0;int r=call(action,param,p?&v:0,ini);int16_t g=(int16_t)v;
         if(r && p && !w16ui_write(c,p,&g,2))return 0;*out=r!=0;return 1;
     }
-    case 5: case 13: case 14: case 18: case 22: case 24: { /* GETBORDER ICONHSPACING SCREENSAVETIMEOUT GRIDGRANULARITY KEYBOARDDELAY ICONVSPACING */
+    case 5: case 13: case 14: case 18: case 22: case 24: /* GETBORDER ICONHSPACING SCREENSAVETIMEOUT GRIDGRANULARITY KEYBOARDDELAY ICONVSPACING */
+    case 0x4f: case 0x50: case 0x5e: case 0x70: { /* fx-win16beta: GETLOWPOWERTIMEOUT GETPOWEROFFTIMEOUT GETMOUSETRAILS GETMOUSESPEED: INT */
         int32_t v=0;int r=call(action,param,p?&v:0,ini);int16_t g=(int16_t)v;
         if(r && p && !w16ui_write(c,p,&g,2))return 0;*out=r!=0;return 1;
     }
-    case 10: case 0x62: case 0x64: case 0x66: { /* GETKEYBOARDSPEED MOUSEHOVERWIDTH/HEIGHT/TIME */
+    case 10: case 0x62: case 0x64: case 0x66: /* GETKEYBOARDSPEED MOUSEHOVERWIDTH/HEIGHT/TIME */
+    case 0x68: case 0x6a: { /* fx-win16beta: GETWHEELSCROLLLINES GETMENUSHOWDELAY: UINT */
         uint32_t v=0;int r=call(action,param,p?&v:0,ini);uint16_t g=(uint16_t)v;
         if(r && p && !w16ui_write(c,p,&g,2))return 0;*out=r!=0;return 1;
+    }
+    case 3: { /* fx-win16beta: SPI_GETMOUSE, three INTs (thresholds, acceleration) */
+        int32_t v[3]={0,0,0};int r=call(action,param,p?v:0,ini);
+        if(r && p){int16_t g[3]={(int16_t)v[0],(int16_t)v[1],(int16_t)v[2]};if(!w16ui_write(c,p,g,sizeof(g)))return 0;}
+        *out=r!=0;return 1;
+    }
+    case 4: { /* fx-win16beta: SPI_SETMOUSE */
+        int16_t g[3]={0,0,0};int32_t v[3];if(p && !w16ui_read(c,p,g,sizeof(g)))return 0;
+        for(unsigned k=0;k<3;k++)v[k]=g[k];
+        *out=call(action,param,p?v:0,ini)!=0;return 1;
     }
     case 31: { /* SPI_GETICONTITLELOGFONT */
         struct ui_logfont n;w16ui_zero_bytes(&n,sizeof(n));int r=call(action,param,p?&n:0,ini);
         if(r && p){struct w16_logfont g;w16ui_font16(&n,&g);if(!w16ui_write(c,p,&g,sizeof(g)))return 0;}
         *out=r!=0;return 1;
     }
+    case 0x22: { /* fx-win16beta: SPI_SETICONTITLELOGFONT, a LOGFONT16 */
+        struct w16_logfont g;struct ui_logfont n;w16ui_zero_bytes(&n,sizeof(n));
+        if(p){if(!w16ui_read(c,p,&g,sizeof(g)))return 0;w16ui_font32(&g,&n);}
+        *out=call(action,param,p?&n:0,ini)!=0;return 1;
+    }
     case 48: { /* SPI_GETWORKAREA */
         RECT n={0,0,0,0};int r=call(action,param,p?&n:0,ini);
         if(r && p){struct w16_rect g={(int16_t)n.left,(int16_t)n.top,(int16_t)n.right,(int16_t)n.bottom};if(!w16ui_write(c,p,&g,sizeof(g)))return 0;}
         *out=r!=0;return 1;
     }
-    case 41: { /* SPI_GETNONCLIENTMETRICS: NONCLIENTMETRICS16 (winuser16.h) */
+    case 0x2f: { /* fx-win16beta: SPI_SETWORKAREA, a RECT16 */
+        struct w16_rect g;RECT n={0,0,0,0};
+        if(p){if(!w16ui_read(c,p,&g,sizeof(g)))return 0;n.left=g.left;n.top=g.top;n.right=g.right;n.bottom=g.bottom;}
+        *out=call(action,param,p?&n:0,ini)!=0;return 1;
+    }
+    case 0x73: { /* fx-win16beta: SPI_GETDESKWALLPAPER, at most uParam characters with the NUL */
+        char *text=p && param?w16ui_scope_block(c,s,param+1u):0;if(p && param && !text)return 0;
+        if(text)text[0]=0;
+        int r=call(action,param,text,ini);
+        if(r && text){unsigned n=0;while(n+1u<param && text[n])n++;text[n]=0;if(!w16ui_write(c,p,text,n+1u))return 0;}
+        *out=r!=0;return 1;
+    }
+    case 41: case 0x2a: { /* SPI_GET/SETNONCLIENTMETRICS: NONCLIENTMETRICS16 (winuser16.h), or the 32-bit form */
         enum {LF=sizeof(struct w16_logfont),SIZE16=2+10+LF+4+LF+4+3*LF};
-        uint16_t cb=0;if(!p || !w16ui_read(c,p,&cb,2))return 0;
-        if(cb!=SIZE16)return w16ui_fail(c,50,"win16-spi-nonclientmetrics-size"); /* Wine passes other sizes raw */
         struct {uint32_t size;int32_t border,scroll_width,scroll_height,caption_width,caption_height;struct ui_logfont caption;
                 int32_t small_width,small_height;struct ui_logfont small;int32_t menu_width,menu_height;
                 struct ui_logfont menu,status,message;} n;
-        w16ui_zero_bytes(&n,sizeof(n));n.size=sizeof(n);
+        _Static_assert(sizeof(n)==340,"NONCLIENTMETRICSA");
+        uint32_t cb=0;if(!p){*out=call(action,param,0,ini)!=0;return 1;}
+        if(!w16ui_read(c,p,&cb,2))return 0;
+        if(cb!=SIZE16 && (cb!=340u || !w16ui_read(c,p,&cb,4) || cb!=340u)){*out=0;return 1;}   /* USER32: an unknown cbSize */
+        w16ui_zero_bytes(&n,sizeof(n));
+        if(cb==340u && !w16ui_read(c,p,&n,sizeof(n)))return 0;
+        if(cb==SIZE16 && action==0x2a) {
+            uint8_t g[SIZE16];if(!w16ui_read(c,p,g,sizeof(g)))return 0;
+            int32_t metrics[9];struct ui_logfont fonts[5];nonclient16(g,LF,metrics,fonts);
+            n.border=metrics[0];n.scroll_width=metrics[1];n.scroll_height=metrics[2];n.caption_width=metrics[3];n.caption_height=metrics[4];
+            n.small_width=metrics[5];n.small_height=metrics[6];n.menu_width=metrics[7];n.menu_height=metrics[8];
+            n.caption=fonts[0];n.small=fonts[1];n.menu=fonts[2];n.status=fonts[3];n.message=fonts[4];
+        }
+        n.size=sizeof(n);
         int r=call(action,param,&n,ini);
-        if(r) {
-            uint8_t g[SIZE16];unsigned at=2;w16ui_copy_bytes(g,&cb,2);
+        if(r && action==41 && cb==340u){if(!w16ui_write(c,p,&n,sizeof(n)))return 0;}
+        else if(r && action==41) {
+            uint8_t g[SIZE16];unsigned at=2;uint16_t cb16=(uint16_t)cb;w16ui_copy_bytes(g,&cb16,2);
             int32_t first[5]={n.border,n.scroll_width,n.scroll_height,n.caption_width,n.caption_height};
             for(unsigned k=0;k<5;k++,at+=2){int16_t v=(int16_t)first[k];w16ui_copy_bytes(g+at,&v,2);}
             struct w16_logfont f;w16ui_font16(&n.caption,&f);w16ui_copy_bytes(g+at,&f,LF);at+=LF;
@@ -633,6 +687,20 @@ static int spi(struct w16ui *c,const uint32_t *a,struct w16ui_scope *s,uintptr_t
         *out=call(action,param,(void *)text,ini)!=0;return 1;
     }
     }
+    for(unsigned k=0;k<sizeof(spi_raw_actions)/sizeof(spi_raw_actions[0]);k++) {
+        const struct spi_raw *r=&spi_raw_actions[k];
+        if(action!=r->get && action!=r->set)continue;
+        uint32_t cb=0;if(!p){*out=call(action,param,0,ini)!=0;return 1;}
+        if(!w16ui_read(c,p,&cb,4))return 0;
+        if(cb!=r->size){*out=0;return 1;}   /* USER32 checks cbSize */
+        uint32_t block[19];_Static_assert(sizeof(block)>=76,"largest raw SPI record");
+        if(!w16ui_read(c,p,block,r->size))return 0;
+        int ok=call(action,param,block,ini)!=0;
+        if(ok && action==r->get && !w16ui_write(c,p,block,r->size))return 0;
+        *out=ok;return 1;
+    }
+    /* SERIALKEYS, SOUNDSENTRY and HIGHCONTRAST hold string pointers USER32 would follow; DEFAULTINPUTLANG an HKL:
+     * no Windows 98 16-bit layout for them is in the sources at hand. */
     if(p)return w16ui_fail(c,50,"win16-spi-pointer-unsupported");
     *out=call(action,param,0,ini)!=0;return 1;
 }
@@ -713,7 +781,6 @@ static int user(struct w16ui *c,const struct w16ui_export *e,const uint32_t *a,s
         *out=call((HWND)window,file,command,data)!=0;return 1;
     }
     case 121: case 123: case 234: case 235: case 291: case 292: case 293: return hook16_export(c,e,a,s,out);
-    case 200: case 207: return comm(c,e,a,s,out);
     case 224: { /* GetWindowTask16: the task of the window's thread, 0 for a thread with no Win16 task */
         if(!w16ui_window32(c,(uint16_t)a[0],&window))return 0;
         NATIVE("user32.dll","GetWindowThreadProcessId",uint32_t,(HWND,uint32_t *));
@@ -924,7 +991,7 @@ static int gdi(struct w16ui *c,const struct w16ui_export *e,const uint32_t *a,st
 }
 
 int w16ui_inst16_owned(const struct w16ui_export *e) {
-    static const uint16_t user[]={7,54,55,65,76,101,121,123,126,129,130,171,200,207,224,234,235,246,247,290,291,292,293,410,411,414,421,483,512};
+    static const uint16_t user[]={7,54,55,65,76,101,121,123,126,129,130,171,224,234,235,246,247,290,291,292,293,410,411,414,421,483,512};
     static const uint16_t gdi_ordinals[]={11,12,13,14,15,16,17,18,53,78,94,95,96,97,119,128,148,149,153,162,163,310,330,353,366,
         465,468,469,470,472,473,474,475,476,477,478,479,480,481,482,484,485,486};
     if(e->module[0]=='D')return 1;
@@ -951,14 +1018,14 @@ int w16ui_inst16_export(struct w16ui *c,const struct w16ui_export *e,const uint3
  *     dlls/user.exe16/network.c (stubs: WN_NET_ERROR 2, WN_NOT_SUPPORTED 1);
  *   GDI.38 Escape, 104 RectVisibleOld, 154 GetNearestColor,
  *   156 CreateDiscardableBitmap, 313 GetRasterizerCaps: dlls/gdi.exe16/gdi.c.
- * Deviations: GetClassLong of GCL_WNDPROC/GCL_MENUNAME has no 16-bit thunk
- * here and fails by name; Escape handles the Wine cases whose records are
+ * fx-win16beta: USER.132 SetClassLong, and GCL_WNDPROC/GCL_MENUNAME of both (class_menu).
+ * Deviations: Escape handles the Wine cases whose records are
  * widened (the INT16-in group, the POINT16-out group, NEXTBAND, SET_BOUNDS,
  * SET_CLIP_BOX) and answers 0 ("not implemented", the GDI contract) for the
  * others; GetRasterizerCaps answers the TrueType status Wine's GDI32 gives
  * (TT_AVAILABLE|TT_ENABLED). */
 int w16ui_inst16b_owned(const struct w16ui_export *e) {
-    if(e->module[0]=='U')return e->ordinal==24 || e->ordinal==25 || e->ordinal==26 || e->ordinal==131 || e->ordinal==166 ||
+    if(e->module[0]=='U')return e->ordinal==24 || e->ordinal==25 || e->ordinal==26 || e->ordinal==131 || e->ordinal==132 || e->ordinal==166 ||
         e->ordinal==167 || e->ordinal==236 || e->ordinal==238 || e->ordinal==517 || e->ordinal==518;
     return e->module[0]=='G' && e->module[1]=='D' && (e->ordinal==38 || e->ordinal==104 || e->ordinal==154 ||
         e->ordinal==156 || e->ordinal==313);
@@ -968,6 +1035,39 @@ static int prop_name(struct w16ui *c,struct w16ui_scope *s,uint32_t far,uintptr_
     if(!(far>>16)){*name=(uint16_t)far;return 1;}
     const char *text=w16ui_scope_string(c,s,far,0);if(!text)return 0;
     *name=(uintptr_t)text;return 1;
+}
+/* GCL_MENUNAME of a Win16 class (fx-win16beta). RegisterClass16 gives USER32 no menu name: the bridge keeps the
+ * class's menu (special.c class_menus) and loads it from the module's resources at CreateWindow. GetClassLong16 answers
+ * the integer resource or the far pointer the program registered (Windows 3.1 answers a pointer to USER's copy of the
+ * same text; Wine 10.0 a MapLS of USER32's copy); SetClassLong16 replaces the ledger's menu and answers the previous
+ * value, as SetClassLongA answers the previous name. */
+static int class_menu(struct w16ui *c,uintptr_t window,int set,uint32_t value,struct w16ui_scope *s,uintptr_t *out) {
+    NATIVE("user32.dll","GetClassLongA",uint32_t,(HWND,int));
+    uint16_t atom=(uint16_t)call((HWND)window,-32);   /* GCW_ATOM */
+    unsigned slot=64,free_slot=64;
+    for(unsigned k=0;k<64;k++){if(atom && c->class_menus[k].atom==atom){slot=k;break;}if(!c->class_menus[k].atom && free_slot==64)free_slot=k;}
+    uint32_t previous=slot<64?(c->class_menus[slot].menu_id?c->class_menus[slot].menu_id:c->class_menus[slot].menu_far):0;
+    if(set) {
+        const char *text=value>>16?w16ui_scope_string(c,s,value,0):0;if((value>>16) && !text)return 0;
+        if(slot==64 && value) {
+            if(!atom || free_slot==64)return w16ui_fail(c,8,"win16-class-menu-table");
+            slot=free_slot;c->class_menus[slot].atom=atom;c->class_menus[slot].name[0]=0;c->class_menus[slot].instance=0;
+            uintptr_t names=c->ops.resolve(c->opaque,"user32.dll","GetClassNameA");
+            if(!names)return w16ui_fail(c,127,"win16-native-export-missing");
+            ((int (W32API *)(HWND,char *,int))names)((HWND)window,c->class_menus[slot].name,256);
+            /* the menu is loaded from the window's module, as CreateWindow loads a class menu from its hInstance */
+            uintptr_t longs=c->ops.resolve(c->opaque,"user32.dll","GetWindowLongA");
+            if(!longs)return w16ui_fail(c,127,"win16-native-export-missing");
+            uintptr_t instance=(uint32_t)((LONG (W32API *)(HWND,int))longs)((HWND)window,-6);   /* GWL_HINSTANCE */
+            uint16_t guest=0;if(instance && !w16ui_handle16(c,W16UI_INSTANCE,instance,&guest))return 0;
+            c->class_menus[slot].instance=guest;
+        }
+        if(slot<64) {
+            c->class_menus[slot].menu_far=value;c->class_menus[slot].menu_id=text?0:(uint16_t)value;c->class_menus[slot].menu[0]=0;
+            if(text){unsigned n=0;while(text[n] && n<255){c->class_menus[slot].menu[n]=text[n];n++;}c->class_menus[slot].menu[n]=0;}
+        }
+    }
+    *out=previous;return 1;
 }
 int w16ui_inst16b_export(struct w16ui *c,const struct w16ui_export *e,const uint32_t *a,struct w16ui_scope *s,uintptr_t *out) {
     uintptr_t window=0,dc=0;
@@ -981,18 +1081,25 @@ int w16ui_inst16b_export(struct w16ui *c,const struct w16ui_export *e,const uint
             else {NATIVE("user32.dll","SetPropA",int,(HWND,uintptr_t,uintptr_t));*out=call((HWND)window,name,(uint16_t)a[2])!=0;}
             return 1;
         }
-        case 131: { /* GetClassLong16 (window.c): the icon and cursor slots are 16-bit handles */
+        case 131: case 132: { /* GetClassLong16 / SetClassLong16 (window.c): the icon and cursor slots are 16-bit
+                                * handles, GCL_WNDPROC a 16-bit procedure (WINPROC_GetProc16 / WINPROC_AllocProc16),
+                                * GCL_MENUNAME what the program registered (fx-win16beta: class_menu below) */
             if(!w16ui_window32(c,(uint16_t)a[0],&window))return 0;
             int16_t offset=(int16_t)a[1];
-            if(offset==-24 || offset==-8)return w16ui_fail(c,50,"win16-getclasslong-thunk");
-            NATIVE("user32.dll","GetClassLongA",uint32_t,(HWND,int));
-            uint32_t value=call((HWND)window,offset);
-            if(offset==-12 || offset==-14 || offset==-34) { /* GCL_HCURSOR GCL_HICON GCL_HICONSM */
-                uint16_t guest=0;
-                if(value && !w16ui_handle16(c,offset==-12?W16UI_CURSOR:W16UI_ICON,value,&guest))return 0;
-                value=guest;
+            if(offset==-8)return class_menu(c,window,e->ordinal==132,a[2],s,out);
+            uintptr_t value=a[2];unsigned kind=offset==-12?W16UI_CURSOR:W16UI_ICON;
+            int icon=offset==-12 || offset==-14 || offset==-34;   /* GCL_HCURSOR GCL_HICON GCL_HICONSM */
+            if(e->ordinal==132) {
+                if(offset==-24 && !w16ui_callback32(c,a[2],0,&value))return 0;
+                if(icon){value=0;if((uint16_t)a[2] && !w16ui_handle32(c,kind,(uint16_t)a[2],&value))return 0;}
+                if(value>UINT32_MAX)return w16ui_fail(c,50,"win16-procedure-outside-pe32");
             }
-            *out=value;return 1;
+            uint32_t result;
+            if(e->ordinal==131){NATIVE("user32.dll","GetClassLongA",uint32_t,(HWND,int));result=call((HWND)window,offset);}
+            else {NATIVE("user32.dll","SetClassLongA",uint32_t,(HWND,int,uint32_t));result=call((HWND)window,offset,(uint32_t)value);}
+            if(offset==-24){uint32_t farproc=0;if(result && !w16ui_callback16(c,result,&farproc))return 0;result=farproc;}
+            if(icon){uint16_t guest=0;if(result && !w16ui_handle16(c,kind,result,&guest))return 0;result=guest;}
+            *out=result;return 1;
         }
         case 166: case 167: { /* HideCaret16/ShowCaret16 (window.c): WIN_Handle32(0) is 0 */
             if(a[0] && !w16ui_window32(c,(uint16_t)a[0],&window))return 0;

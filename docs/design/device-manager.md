@@ -11,6 +11,16 @@ Research checked on 2026-10-12 before implementation:
   identify the baseline chips. A small UI naming table does not confer driver support.
 - [Linux x86 CPU identification](https://github.com/torvalds/linux/blob/master/arch/x86/kernel/cpu/common.c)
   checks supported CPUID leaves before reading extended brand strings.
+- fx-ndis round 27 (2026-11-29): `struct ciuki_device_children` is a size-dispatched query of call 76 (version 1,
+  7,920 bytes, no new call number): the caller names a PCI function; the kernel returns the children its WDM bus
+  driver enumerated (IDs, device texts, CM_PROB_* problem, started, PnP flags, the bound child package). Device
+  Manager lists the function as a System device named by the bus INF and each visible child under Network adapters
+  (a driver bound) or "Other devices" (code 28), with a General/Details dialog ([user host](ndis-user-host.md),
+  "Round 27").
+- fx-ndis round 28 (2026-11-29): Remove on a child row removes the child's package (the removal request names the
+  devnode: `struct ndp_removal`, function and kind); the child is stopped first (the function's Disable), the bus
+  keeps running and the child returns as a device without a driver ([driver pack install](ndis-driver-pack-install.md),
+  "Round 28").
 - fx-aboutui (2026-11-19): version 3 of the call 76 record also carries the CPUID signature, the Intel Brand ID, the
   extended-function limit, the cache sizes (Intel function 2 descriptors, AMD `8000_0005h`/`8000_0006h`) and the build
   number; sources, the processor-name tables and what is not decoded are in

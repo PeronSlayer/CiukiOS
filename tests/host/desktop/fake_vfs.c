@@ -174,6 +174,7 @@ static int close_node(void *ctx, int fd) { (void)ctx; assert(fds[fd].live); fds[
 static int metadata_node(void *ctx, const char *p, const struct fm_meta *m)
 {
     (void)ctx; int n = fake_lookup(p); assert(n >= 0);
+    if (m->time_mask & FM_TIME_ONLY_MODIFIED) { fake_nodes[n].meta.modified = m->modified; fake_metadata_count++; return 0; }   /* ZIP extraction: time only */
     fake_nodes[n].meta.mode = m->mode; fake_nodes[n].meta.modified = m->modified; fake_metadata_count++;
     /* fx-sshchk round 6: a folder's hidden/system/read-only bits, as apps/files/vfs.c copy_metadata sets them */
     if (m->type == FM_DIR && fake_nodes[n].meta.type == FM_DIR) fake_nodes[n].meta.attributes = m->attributes & 7u;
@@ -181,7 +182,7 @@ static int metadata_node(void *ctx, const char *p, const struct fm_meta *m)
 }
 
 struct fm_vfs fake_vfs = {NULL, list, stat_node, mkdir_node, rename_node, unlink_node, rmdir_node,
-                          open_node, read_node, write_node, sync_node, close_node, metadata_node, NULL, NULL, NULL};
+                          open_node, read_node, write_node, sync_node, close_node, metadata_node, NULL, NULL, NULL, NULL, .link_target = NULL};
 
 static uint64_t fake_capacity(char drive) { (void)drive; return 512ull << 20; }
 void fake_reset(void)
@@ -208,9 +209,14 @@ void fake_image_tree(void)
     static const char *const dirs[] = {"/Programs", "/Documents", "/Documents/Desktop", "/Documents/Trash", "/Games", "/System", "/dev", "/mnt", "/tmp", "/System/assets", "/System/dos", "/System/licenses",
                                        "/System/tests", "/System/tests/lua-5.4.8-tests", "/System/LOGS"};
     for (unsigned i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) fake_create(dirs[i], FM_DIR);
-    static const char *const programs[] = {"/Programs/demo", "/Programs/desktop", "/Programs/files", "/Programs/hello", "/Programs/libc_smoke", "/Programs/lua"};
+    static const char *const programs[] = {"/System/tests/demo", "/Programs/desktop", "/Programs/files", "/System/tests/libc_smoke", "/Programs/lua"};
     for (unsigned i = 0; i < sizeof(programs) / sizeof(programs[0]); i++) {
         int n = fake_file(programs[i], 1000 + 37 * i, 1); fake_nodes[n].meta.exec = 1; fake_nodes[n].meta.mode = 0100777;
+        if (i == 2) {
+            /* Keep later fixture timestamps stable after hello left the public payload map. */
+            int slot = fake_file("/System/tests/.fixture-slot", 1, 0);
+            fake_nodes[slot].meta.attributes = FM_ATTR_INTERNAL;
+        }
     }
     fake_file("/System/BOOT.CFG", 16, 'a');
     fake_file("/System/VMM.ELF", 30000, 7);

@@ -1,7 +1,7 @@
 # Trapped port polling and IRQ 0
 
 Research and implementation decision: 2026-10-30. Directive:
-`docs/directives/fx-irq0poll.md`. This record covers host evidence.
+`docs/directives/fx-irq0poll.md` (in git history). This record covers host evidence.
 
 Sources consulted:
 

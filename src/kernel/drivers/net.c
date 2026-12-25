@@ -29,6 +29,8 @@ void nlc_isa_mask_fault(struct netif *) __attribute__((weak));
  * A slot is published before device_count covers it, so the IRQ walk never
  * sees an empty slot. Never image storage in the 16 MiB boot map. */
 static struct netif *devices[NETIF_MAX];
+/* External ISA names belong to the registration table, not the module-facing netif layout. */
+static char external_isa_instances[NETIF_MAX][96];
 static unsigned device_count;
 static bool initialized, shutting_down, net_sleeping;
 static struct task *worker;
@@ -131,6 +133,15 @@ static const struct netif_driver *find_driver(const struct pci_func *p)
         if (net_drivers[i]->match(p) && system_admit(system_pci_id(p->bus, p->dev, p->fn), net_drivers[i]->name)) return net_drivers[i];
     return 0;
 }
+/* The installed binary path cannot claim a device handled by native code,
+ * including a native owner disabled by the current hardware profile. */
+bool net_native_preferred(const struct pci_func *p)
+{
+    if(!p) return false;
+    if(nlc_extra_match && nlc_extra_match(p)) return true;
+    for(unsigned i=0;i<ARRAY_SIZE(net_drivers);i++) if(net_drivers[i]->match(p)) return true;
+    return false;
+}
 
 uint32_t net_read(struct netif *d, unsigned reg, unsigned width)
 {
@@ -175,13 +186,16 @@ const char *net_link_text(enum net_link state)
  * poll() waiters: the adapter records below (start, link, quarantine,
  * stop, NDIS publication), suspend/resume, the administrative state and
  * the stack's address (lwip/stack.c). Frame counters do not move it. */
-extern void net_input_changed(void) __attribute__((weak));
+/* fx-pollherd round 2: /dev/net's own poll head (ciuki/pollwait.h). */
+#include <ciuki/pollwait.h>
+static struct poll_head state_poll;
+struct poll_head *net_state_poll_head(void) { return &state_poll; }
 static uint32_t state_serial = 1;
 uint32_t net_state_serial(void) { return __atomic_load_n(&state_serial, __ATOMIC_ACQUIRE); }
 void net_state_changed(void)
 {
     __atomic_add_fetch(&state_serial, 1u, __ATOMIC_RELEASE);
-    if (net_input_changed) net_input_changed();
+    if (net_poll_publish) net_poll_publish(&state_poll, POLLIN);
 }
 static void record(struct netif *d)
 {
@@ -274,6 +288,12 @@ bool netif_irq(struct netif *d)
     if (irq_budget_fault(&d->irq_budget, elapsed, 50)) d->budget_poll = true;
     return handled;
 }
+/* fx-cardbus round 2: a PC Card NIC's member is the PC Card port's. */
+static int irq_detach(struct netif *d)
+{
+    if (d->pccard) return d->pccard_irq ? d->pccard_irq(d, false) : 0;
+    return irq_chain_remove(d->pci.irq_line, irq_handler, d->owner);
+}
 static bool idle_proof(int handle, gen_t generation)
 {
     (void)handle; (void)generation;
@@ -296,7 +316,7 @@ static void quarantine_locked(struct netif *d, const char *reason)
         d->driver->irq_enable(d, false);
         (void)pci_command(d, (d->saved_command | (d->mmio_phys ? 2u : 1u)) & ~4u);
     }
-    if (d->irq_attached && !irq_chain_remove(d->pci.irq_line, irq_handler, d->owner)) d->irq_attached = false;
+    if (d->irq_attached && !irq_detach(d)) d->irq_attached = false;
     for (unsigned i = 0; i < 3; i++) if (d->claims[i] >= 0)
         registry_quarantine(d->claims[i], d->claim_generation[i]);
     if(d->isa && nlc_isa_mask_fault)nlc_isa_mask_fault(d);
@@ -328,7 +348,7 @@ static int stop_locked(struct netif *d)
     d->running = false;
     for (unsigned i = 0; i < 4; i++) net_tx_complete(d, i, false);
     if (d->irq_attached) {
-        if (irq_chain_remove(d->pci.irq_line, irq_handler, d->owner)) {
+        if (irq_detach(d)) {
             quarantine_locked(d, "callback_unproved"); return -NET_EIO;
         }
         d->irq_attached = false;
@@ -541,6 +561,58 @@ int netif_attach_isa(struct netif *d,const struct netif_driver *driver,unsigned 
     }
     record(d);return 0;
 }
+/* fx-cardbus round 2 (net.h): netif_attach_isa for a 16-bit PC Card NIC.
+ * The card was powered and reset by its socket and nothing decodes its
+ * registers before the driver's probe configures it, so there is no
+ * firmware-idle check; the PC Card port holds the I/O window and the
+ * interrupt line, this interface its DMA arena (the netlinux buffers). */
+int netif_attach_pccard(struct netif *d,const struct netif_driver *driver,unsigned irq,const struct net_io *io,
+                        void *pccard,int (*pccard_irq)(struct netif *,bool))
+{
+    if(!d || !driver || !io || !io->read || !io->write || !io->now || !io->sleep || !io->delay ||
+       !driver->aperture || irq<=2 || irq>=16 || driver->dma_pages!=7 || !pccard || !pccard_irq)return -EINVAL;
+    if(d->driver)return -NET_EBUSY;
+    if(g_boot.flags&CBI_F_SAFE_MODE)return -NET_ENODEV;
+    memset(d,0,sizeof(*d));for(unsigned i=0;i<3;i++)d->claims[i]=d->isa_claims[i]=-1;
+    kmutex_init(&d->mutex);d->driver=driver;d->io=*io;d->pci.irq_line=irq;
+    d->isa=true;d->pccard=pccard;d->pccard_irq=pccard_irq;d->reason="pccard_admission";
+    d->generation=gen_alloc();if(!d->generation)return -ENOMEM;
+    ksnprintf(d->owner,sizeof(d->owner),"net-%u",d->generation);
+    int e=0;
+    d->dma_phys=pmm_alloc_contig(driver->dma_pages);
+    if(!d->dma_phys)e=-ENOMEM;
+    else {
+        mm_claim(d->dma_phys,driver->dma_pages,MM_NET);d->dma=P2V(d->dma_phys);
+        memset(d->dma,0,driver->dma_pages*PAGE_SIZE);
+        d->claims[2]=registry_claim(RES_MMIO,d->dma_phys,d->dma_phys+driver->dma_pages*PAGE_SIZE,d->owner,false);
+        if(d->claims[2]<0) {e=d->claims[2];d->claims[2]=-1;}
+        else d->claim_generation[2]=registry_get(d->claims[2])->generation;
+    }
+    if(!e)e=registry_activate(d->claims[2],d->claim_generation[2]);
+    if(!e) {d->touched=true;e=driver->init(d);}
+    if(!e) {driver->mac(d,d->address);if(!valid_mac(d->address))e=-NET_EIO;}
+    if(!e)e=driver->start(d);
+    if(!e) {
+        d->ready=d->running=true;
+        d->irq_attached=!pccard_irq(d,true);
+        if(!d->irq_attached)d->reason="irq_unavailable";
+        driver->irq_enable(d,d->irq_attached);
+        d->link=driver->link_state(d);d->link_deadline=io->now(io->cookie)+1000;
+        if(d->fault_pending)e=-NET_EIO;
+    }
+    if(e) {
+        /* A probe the Linux driver refused (not its card, no usable port
+         * range) left the card unconfigured, as its error path released it:
+         * the interface stops cleanly and the slot stays vacant. A fault or
+         * an unproved stop keeps the quarantine and the record. */
+        if(d->touched && !d->fault_pending && !d->quarantined && !netif_stop(d)) {
+            d->vacant=true;d->pccard=0;d->pccard_irq=0;d->reason="pccard_probe_refused";record(d);return e;
+        }
+        if(d->touched)netif_quarantine(d,"pccard_activation_failed");else (void)netif_stop(d);
+        return e;
+    }
+    record(d);return 0;
+}
 int netif_transmit(struct netif *d, gen_t generation, const void *frame, unsigned length)
 {
     if (!d || !frame || length < 14 || length > NET_FRAME_MAX) return -EINVAL;
@@ -671,9 +743,11 @@ void net_state_snapshot(struct ciuki_net_state *out)
 {
     *out = (struct ciuki_net_state){ .version = CIUKI_NET_VERSION, .size = sizeof(*out),
                                    .state = CIUKI_NET_STOPPED };
-    struct netif *d = net_get(0);
+    struct netif *d = NULL;
     for (unsigned i = 0; i < net_count(); i++) {
         struct netif *candidate = net_get(i);
+        if(!candidate || candidate->vacant || !candidate->driver) continue;
+        if(!d) d=candidate;
         if (candidate->running && !candidate->quarantined && !candidate->administratively_down) { d = candidate; break; }
     }
     if (!d) {
@@ -681,6 +755,9 @@ void net_state_snapshot(struct ciuki_net_state *out)
         return;
     }
     kmutex_lock(&d->mutex);
+    if(d->vacant || !d->driver) {
+        kmutex_unlock(&d->mutex);ksnprintf(out->reason,sizeof(out->reason),"%s","no_adapter");return;
+    }
     out->present = 1;
     ksnprintf(out->driver, sizeof(out->driver), "%s", d->driver->name);
     memcpy(out->mac, d->address, sizeof(out->mac));
@@ -833,11 +910,140 @@ static uint32_t mmio_read(void *cookie, volatile void *mapping, unsigned reg)
 { (void)cookie; return *(volatile uint32_t *)((volatile uint8_t *)mapping + reg); }
 static void mmio_write(void *cookie, volatile void *mapping, unsigned reg, uint32_t value)
 { (void)cookie; *(volatile uint32_t *)((volatile uint8_t *)mapping + reg) = value; }
+/* fx-cardbus (docs/design/pccard-cardbus.md 7): a CardBus NIC comes and
+ * goes with its card (registry.c registry_pci_hotplug_register). An added
+ * function gets what net_init gives a function present at boot (a native
+ * driver if one matches, netif_attach), in a free slot of the same
+ * function or a new one, as netif_publish_external does for the NDIS
+ * host; a function about to leave has its interface stopped first, the
+ * orderly shutdown Windows 98 performs (RK wrkc15_7.htm: "Windows 98
+ * notifies applications that the network is no longer available and
+ * automatically unloads any related drivers"). The NDIS host stops its own
+ * adapter (ndis_native_pci_hotplug). Task context (the PC Card thread). */
+void ndis_native_pci_hotplug(const struct pci_func *p, bool added) __attribute__((weak));
+void nlc_pccard_net_ready(void) __attribute__((weak));
+void nlc_pccard_net_resumed(void) __attribute__((weak));
+static void net_pci_hotplug(const struct pci_func *p, bool added)
+{
+    if (!p || !initialized || shutting_down || net_sleeping) return;
+    if (!added) {
+        for (unsigned i = 0; i < device_count; i++) {
+            struct netif *d = devices[i];
+            if (!d || !d->driver || d->external_owner || d->pccard || d->vacant ||
+                d->pci.bus != p->bus || d->pci.dev != p->dev || d->pci.fn != p->fn) continue;
+            int e = netif_stop(d);
+            /* fx-cardbus round 2: the slot of a function that left is vacant
+             * (standby skips it, the next card may take it), as a PC Card
+             * interface's (net_pccard_remove). */
+            kmutex_lock(&d->mutex);
+            if (!e && !d->quarantined) { d->vacant = true; d->reason = "removed"; }
+            kmutex_unlock(&d->mutex);
+            klog("[net] hot-plug remove %02x:%02x.%u owner=%s stop=%d", p->bus, p->dev, p->fn, d->owner, e);
+        }
+        net_state_changed();
+        return;
+    }
+    if (!find_driver(p) || (g_boot.flags & CBI_F_SAFE_MODE)) return;
+    kmutex_lock(&registration_mutex);
+    if (shutting_down || net_sleeping) { kmutex_unlock(&registration_mutex); return; }
+    unsigned slot = device_count;
+    for (unsigned pass = 0; pass < 2 && slot == device_count; pass++)
+    for (unsigned i = 0; i < device_count; i++) {
+        struct netif *d = devices[i];
+        bool free = d && !d->running && !d->quarantined && !d->irq_attached && !d->dma_phys && !d->servicing && !d->mmio &&
+                    !d->driver_context && d->claims[0] < 0 && d->claims[1] < 0 && d->claims[2] < 0;
+        /* the same function's stopped slot first, then any vacant one */
+        if (free && (pass ? d->vacant : d->pci.bus == p->bus && d->pci.dev == p->dev && d->pci.fn == p->fn && !d->pccard))
+            { slot = i; break; }
+    }
+    struct netif *d = slot < NETIF_MAX ? netif_slot(slot) : 0;
+    if (!d) {
+        kmutex_unlock(&registration_mutex);
+        klog("[net] hot-plug refused reason=no_slot pci=%02x:%02x.%u", p->bus, p->dev, p->fn);
+        return;
+    }
+    if (slot < device_count) memset(d, 0, sizeof(*d));
+    else device_count++;
+    bool start_worker = false;
+    if (!worker) {
+        worker_wait_init();
+        worker = task_create_kernel("net-input", worker_main, 0, P_DEVICE);
+        start_worker = worker != 0;
+    }
+    struct net_io io = { 0, port_read, port_write, port_now, port_sleep, port_delay, mmio_read, mmio_write };
+    int err = netif_attach(d, p, &io);
+    if (err && !d->quarantined) record(d);
+    if (!err && nlc_native_publish_ports) nlc_native_publish_ports(d);
+    if (start_worker) task_start(worker);
+    kmutex_unlock(&registration_mutex);
+    net_worker_kick();
+    klog("[net] hot-plug add %02x:%02x.%u result=%d", p->bus, p->dev, p->fn, err);
+}
+/* fx-cardbus round 2 (net.h): a 16-bit PC Card NIC arrives through the PC
+ * Card port's client bridge (netlinux/pccard.c), in the PC Card thread. */
+int net_pccard_add(const struct netif_driver *driver,const struct net_io *io,unsigned irq,void *pccard,
+                   int (*pccard_irq)(struct netif *,bool),struct netif **out)
+{
+    if(out)*out=0;
+    if(!driver || !io || !pccard || !pccard_irq)return -EINVAL;
+    if(!initialized || shutting_down)return -NET_EBUSY;
+    if(net_sleeping)return -EAGAIN;      /* PC Card bridge retains it until resume */
+    if(g_boot.flags&CBI_F_SAFE_MODE)return -NET_ENODEV;
+    kmutex_lock(&registration_mutex);
+    if(shutting_down || net_sleeping) {int e=net_sleeping ? -EAGAIN : -NET_EBUSY;kmutex_unlock(&registration_mutex);return e;}
+    unsigned slot=device_count;
+    for(unsigned i=0;i<device_count;i++)if(devices[i] && devices[i]->vacant && !devices[i]->running &&
+        !devices[i]->quarantined && !devices[i]->irq_attached && !devices[i]->dma_phys && !devices[i]->driver_context &&
+        devices[i]->claims[0]<0 && devices[i]->claims[1]<0 && devices[i]->claims[2]<0) {slot=i;break;}
+    struct netif *d=slot<NETIF_MAX ? netif_slot(slot) : 0;
+    if(!d) {
+        kmutex_unlock(&registration_mutex);
+        klog("[net] pccard refused reason=no_slot driver=%s",driver->name);return -NET_EBUSY;
+    }
+    if(slot<device_count)memset(d,0,sizeof(*d));
+    else device_count++;
+    bool start_worker=false;
+    if(!worker) {
+        worker_wait_init();
+        worker=task_create_kernel("net-input",worker_main,0,P_DEVICE);
+        start_worker=worker!=0;
+    }
+    if(out)*out=d;
+    int err=netif_attach_pccard(d,driver,irq,io,pccard,pccard_irq);
+    if(err && !d->quarantined && !d->vacant)record(d);
+    if(!err && nlc_native_publish_ports)nlc_native_publish_ports(d);
+    if(start_worker)task_start(worker);
+    kmutex_unlock(&registration_mutex);
+    net_worker_kick();
+    klog("[net] pccard add driver=%s irq=%u result=%d",driver->name,irq,err);
+    return err;
+}
+/* The card is stopped (Windows 98's Stop) or gone: the interface stops as
+ * on a hot-plug removal (the driver's remove runs inside the stop, with the
+ * card still configured when it was a Stop) and the slot becomes vacant.
+ * While the system sleeps (a card changed during standby) the stop runs
+ * the same way: the worker is parked and the interface is masked. */
+void net_pccard_remove(struct netif *d)
+{
+    if(!d || !d->pccard)return;
+    kmutex_lock(&registration_mutex);
+    int e=netif_stop(d);
+    kmutex_lock(&d->mutex);
+    if(!e && !d->quarantined) {
+        d->suspended=false;d->vacant=true;d->pccard=0;d->pccard_irq=0;d->reason="pccard_removed";
+    }
+    kmutex_unlock(&d->mutex);
+    kmutex_unlock(&registration_mutex);
+    net_state_changed();net_worker_kick();
+    klog("[net] pccard remove owner=%s stop=%d",d->owner,e);
+}
 int net_init(void)
 {
     if (net_sleeping) return -NET_EBUSY;
     if (initialized) return shutting_down ? -NET_ENODEV : 0;
     initialized = true; kmutex_init(&registration_mutex);
+    (void)registry_pci_hotplug_register(net_pci_hotplug);
+    if (ndis_native_pci_hotplug) (void)registry_pci_hotplug_register(ndis_native_pci_hotplug);
     if (g_boot.flags & CBI_F_SAFE_MODE) {
         if (net_stack_init && net_stack_init()) { klog("[net] disabled reason=stack_no_memory"); return -ENOMEM; }
         klog("[net] disabled reason=safe_mode"); return 0;
@@ -872,11 +1078,18 @@ int net_init(void)
         net_shutdown(); klog("[net] disabled reason=stack_no_memory"); return -ENOMEM;
     }
     if (net_stack_driver_start) net_stack_driver_start();
-    if (!active) return 0;
-    worker_wait_init();
-    worker = task_create_kernel("net-input", worker_main, 0, P_DEVICE);
-    if (!worker) { net_shutdown(); return -ENOMEM; }
-    task_start(worker); return 0;
+    if (active) {
+        worker_wait_init();
+        worker = task_create_kernel("net-input", worker_main, 0, P_DEVICE);
+        if (!worker) { net_shutdown(); return -ENOMEM; }
+        task_start(worker);
+    }
+    /* fx-cardbus round 2: 16-bit PC Card NICs bound before now attach now,
+     * as hot-plugged interfaces (netlinux/pccard.c; the PC Card port starts
+     * before this layer): after the stack and the worker exist, so
+     * net_pccard_add finds the worker (or starts the only one). */
+    if (nlc_pccard_net_ready) nlc_pccard_net_ready();
+    return 0;
 }
 void net_shutdown(void)
 {
@@ -888,10 +1101,15 @@ void net_shutdown(void)
         task_reap(worker); worker = 0;
     }
 }
+/* fx-ndis round 10: \\Callback\\PowerState of the hosted NDIS miniports
+ * (ndis/native.c), before the system leaves S0 and after it re-enters S0.
+ * Weak for kernels and harnesses without the NDIS host. */
+extern void ndis_power_state_change(bool entering_s0) __attribute__((weak));
 int net_power_quiesce(void)
 {
     /* The general shutdown API is also used at initialization failure. S5
      * needs a bounded barrier and must observe every driver's stop result. */
+    if (ndis_power_state_change) ndis_power_state_change(false);
     uint64_t end = deadline_after_ms(2000);
     shutting_down = true; net_worker_kick();
     if (!kmutex_lock_until(&registration_mutex,end)) return -NET_EBUSY;
@@ -939,6 +1157,7 @@ bool net_power_resume_ready(void)
     if (shutting_down) return false;
     for (unsigned i = 0; i < device_count; i++) {
         struct netif *d = devices[i];
+        if (d->vacant) continue;            /* fx-cardbus round 2: its card left */
         if (!d->driver || d->quarantined || d->stopping || !d->ready) return false;
         if (d->external_owner && (!d->power_ready || !d->power_suspend ||
             !d->power_resume || !d->power_ready(d))) return false;
@@ -956,6 +1175,7 @@ int net_power_resume(void)
         if (!d->suspended) { kmutex_unlock(&d->mutex); continue; }
         int e = 0;
         if (d->external_owner) e = d->power_resume(d);
+        else if (d->pccard) e = 0;      /* fx-cardbus round 2: resumed by its card's resume (PC Card stage) */
         else {
             e = pci_command(d, d->sleep_command & ~4u);
             if (!e) e = d->driver->init(d);
@@ -980,13 +1200,20 @@ int net_power_resume(void)
     if (initialized) kmutex_lock(&registration_mutex);
     net_sleeping=false;
     if (initialized) kmutex_unlock(&registration_mutex);
+    /* Socket resume can discover replacements before this stage. Retry
+     * their retained records only after admission is open, without holding
+     * registration_mutex (the bridge takes it while attaching). */
+    if (initialized && nlc_pccard_net_resumed) nlc_pccard_net_resumed();
     net_state_changed();   /* fx-idlework2 */
-    net_worker_kick(); return first;
+    net_worker_kick();
+    if (ndis_power_state_change) ndis_power_state_change(true);
+    return first;
 }
 int net_power_suspend(void)
 {
     if (net_sleeping) return -NET_EBUSY;
     if (!net_power_resume_ready()) return -ENOTSUP;
+    if (ndis_power_state_change) ndis_power_state_change(false);
     if (initialized) kmutex_lock(&registration_mutex);
     net_sleeping=true;
     if (initialized) kmutex_unlock(&registration_mutex);
@@ -996,9 +1223,19 @@ int net_power_suspend(void)
     for (unsigned i = 0; i < device_count; i++) {
         struct netif *d = devices[i];
         kmutex_lock(&d->mutex);
+        if (d->vacant) { kmutex_unlock(&d->mutex); continue; }
         d->sleep_running = d->running;
         d->ready = d->running = false; d->suspended = true;
         if (d->external_owner) e = d->power_suspend(d);
+        else if (d->pccard) {
+            /* fx-cardbus round 2: Linux's order: the interface is masked
+             * now; the PC Card stage runs the driver's suspend (pcnet_suspend,
+             * tc589_suspend: netif_device_detach) and powers the card off;
+             * at resume the card's configuration is requested again and the
+             * driver's resume reinitializes it before this layer resumes. */
+            d->driver->irq_enable(d, false);
+            for (unsigned k = 0; k < 4; k++) net_tx_complete(d, k, false);
+        }
         else {
             d->sleep_command = d->isa ? 0 : pci_read_config(d, &d->pci, 4) & 0xffff;
             d->driver->irq_enable(d, false);
@@ -1045,7 +1282,7 @@ int net_control_driver(unsigned index, struct ciuki_net_control *out, bool apply
         if (!e) d->config_epoch++;
     } else {
         ksnprintf(out->name, sizeof(out->name), "en%u", index);
-        ksnprintf(out->driver, sizeof(out->driver), "%s", d->driver->name);
+        ksnprintf(out->driver, sizeof(out->driver), "%s", d->driver?d->driver->name:"");
         memcpy(out->mac, d->address, 6);
         out->generation = d->generation;
         out->pci_vendor = d->pci.vendor; out->pci_device = d->pci.device; out->irq = d->pci.irq_line;
@@ -1079,23 +1316,50 @@ struct netif *netif_publish_sibling(struct netif *parent,const struct netif_driv
     kmutex_unlock(&registration_mutex);return d;
 }
 
-struct netif *netif_publish_external(const struct pci_func *p,const struct netif_driver *driver,
+static bool external_slot_free(const struct netif *d)
+{
+    if(!d || d->running || d->quarantined || d->irq_attached || d->dma_phys || d->servicing || d->mmio) return false;
+    for(unsigned i=0;i<3;i++) if(d->claims[i]>=0) return false;
+    return true;
+}
+bool netif_retire_external(struct netif *d,void *context,gen_t generation)
+{
+    if(!initialized || !d || !context || !generation) return false;
+    kmutex_lock(&registration_mutex);kmutex_lock(&d->mutex);
+    bool retired=d->external_owner && d->vacant && !d->driver && !d->driver_context && external_slot_free(d);
+    if(!retired && d->external_owner && d->driver_context==context && d->generation==generation && external_slot_free(d)) {
+        d->ready=d->running=false;d->vacant=true;d->stopping=true;d->link=NET_LINK_DOWN;
+        d->driver=NULL;d->driver_context=NULL;d->external_fault=NULL;d->queue_count=0;
+        /* Zero revokes this published generation. Incrementing here could
+         * expose the very generation assigned to the next host insertion. */
+        d->generation=0;d->reason="removed";retired=true;
+    }
+    kmutex_unlock(&d->mutex);kmutex_unlock(&registration_mutex);
+    if(retired) net_state_changed();
+    return retired;
+}
+static struct netif *publish_external(const struct pci_func *p,const char *instance,const struct netif_driver *driver,
                                       void *context,const uint8_t mac[6],gen_t generation,bool carrier,
                                       void (*fault)(struct netif *,const char *))
 {
     if(!initialized || shutting_down || net_sleeping || !p || !driver || !context || !fault || !generation ||
        !valid_mac(mac) || (g_boot.flags&CBI_F_SAFE_MODE)) return 0;
-    if (!system_admit(system_pci_id(p->bus,p->dev,p->fn), NULL)) return 0;
+    if (!instance && !system_admit(system_pci_id(p->bus,p->dev,p->fn), NULL)) return 0;
+    if(instance && (!*instance || strlen(instance)>=sizeof(external_isa_instances[0]))) return 0;
     kmutex_lock(&registration_mutex);
     if (shutting_down || net_sleeping) {kmutex_unlock(&registration_mutex);return 0;}
     unsigned slot=device_count;
-    for(unsigned i=0;i<device_count;i++) if(devices[i]->pci.bus==p->bus && devices[i]->pci.dev==p->dev && devices[i]->pci.fn==p->fn) { slot=i;break; }
-    struct netif *d=slot<NETIF_MAX?netif_slot(slot):0;
-    if(d && slot<device_count) {
-        bool free=!d->running && !d->quarantined && !d->irq_attached && !d->dma_phys && !d->servicing;
-        for(unsigned i=0;i<3;i++) if(d->claims[i]>=0) free=false;
-        if(!free) d=0;
+    for(unsigned i=0;i<device_count;i++) {
+        const struct netif *d=devices[i];
+        bool match=instance?d->external_owner && d->isa && !strncmp(external_isa_instances[i],instance,sizeof(external_isa_instances[i])):
+            !d->isa && d->pci.bus==p->bus && d->pci.dev==p->dev && d->pci.fn==p->fn;
+        if(match) { slot=i;break; }
     }
+    if(slot==device_count) for(unsigned i=0;i<device_count;i++)
+        if(devices[i] && devices[i]->vacant && external_slot_free(devices[i])) { slot=i;break; }
+    struct netif *d=slot<NETIF_MAX?netif_slot(slot):0;
+    if(d && slot<device_count && !external_slot_free(d)) d=0;
+    if(d && slot<device_count && g_current && d->mutex.owner==g_current) d=0;
     bool start_worker=false;
     if(d && !worker) {
         worker_wait_init();
@@ -1103,17 +1367,42 @@ struct netif *netif_publish_external(const struct pci_func *p,const struct netif
         if(worker) start_worker=true;else d=0;
     }
     if(d) {
-        memset(d,0,sizeof(*d));kmutex_init(&d->mutex);
+        /* Queries/controls can still hold a retired row's mutex. Keep that
+         * live lock (and the sync subsystem's owner/list links) intact while
+         * reinitializing the rest of the row under both locks. */
+        if(slot==device_count) kmutex_init(&d->mutex);
+        kmutex_lock(&d->mutex);
+        const size_t lock_at=offsetof(struct netif,mutex),after_lock=lock_at+sizeof(d->mutex);
+        memset(d,0,lock_at);memset((uint8_t *)d+after_lock,0,sizeof(*d)-after_lock);
         d->pci=*p;d->driver=driver;d->driver_context=context;d->external_owner=true;d->external_fault=fault;
         d->generation=generation;d->ready=d->running=true;d->link=carrier?NET_LINK_UP:NET_LINK_DOWN;
-        d->reason="ndis_running";memcpy(d->address,mac,6);ksnprintf(d->owner,sizeof(d->owner),"ndis-%u:%u.%u",p->bus,p->dev,p->fn);
+        d->reason="ndis_running";memcpy(d->address,mac,6);
+        if(instance) {
+            d->isa=true;memcpy(external_isa_instances[slot],instance,strlen(instance)+1);
+            ksnprintf(d->owner,sizeof(d->owner),"ndis-isa%u",slot);
+            for(unsigned i=0;i<3;i++) d->isa_claims[i]=-1;
+        } else ksnprintf(d->owner,sizeof(d->owner),"ndis-%u:%u.%u",p->bus,p->dev,p->fn);
         for(unsigned i=0;i<3;i++) d->claims[i]=-1;
         d->io=(struct net_io){0,port_read,port_write,port_now,port_sleep,port_delay,mmio_read,mmio_write};
         if(slot==device_count) device_count++;
         if(start_worker) task_start(worker);
         if(d) record(d);
+        kmutex_unlock(&d->mutex);
     }
     kmutex_unlock(&registration_mutex);
     if(d) net_worker_kick(); /* fx-11: an external device without an IRQ needs the fallback poll */
     return d;
+}
+
+struct netif *netif_publish_external(const struct pci_func *p,const struct netif_driver *driver,
+                                    void *context,const uint8_t mac[6],gen_t generation,bool carrier,
+                                    void (*fault)(struct netif *,const char *))
+{ return publish_external(p,NULL,driver,context,mac,generation,carrier,fault); }
+struct netif *netif_publish_external_isa(const char *instance,unsigned irq,const struct netif_driver *driver,
+                                        void *context,const uint8_t mac[6],gen_t generation,bool carrier,
+                                        void (*fault)(struct netif *,const char *))
+{
+    if(!instance || !*instance || irq>=16) return NULL;
+    struct pci_func none={.irq_line=(uint8_t)irq};
+    return publish_external(&none,instance,driver,context,mac,generation,carrier,fault);
 }

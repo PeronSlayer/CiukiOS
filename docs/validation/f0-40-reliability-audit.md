@@ -7,6 +7,13 @@ read through the main checkout: those untracked logs are absent from this
 worktree. No physical log was copied or modified. The cited old QEMU run
 remains directive-only evidence.
 
+
+> **Reading note (fx-irqchain, rounds 1-3, 2026-11-28).** "Quarantine 1000 unclaimed passes / a full continuation ring" (f0-33/f0-35/f0-39 row) is superseded: a full ring cannot refuse a continuation. The current records and their reading are in
+> `docs/design/irq-continuations.md` section 9 and `scripts/test/irq_records.py`: `[irq] quarantined ... mode=poll`
+> is a line the stuck-line detector disabled as Linux v6.12 `note_interrupt` does, its devices polled every 100 ms
+> and working; only `mode=masked` (a corrupt member record) or a record without `mode=` (an image before
+> round 2) means the devices on the line are lost.
+
 Direct log checks (line numbers count the original padded files as text):
 
 | Trial / file | Observed evidence |
@@ -362,7 +369,7 @@ are under `build/codex/f0-41-*` in this worktree.
 ## F0-44 bounded-work inventory and decision (2026-10-19)
 
 Inventory recorded before implementation on `wt/f0-44`. Authority is
-[f0-44](../directives/f0-44-bounded-teardown-allocation-chain-audit.md).
+f0-44 (`docs/directives/f0-44-bounded-teardown-allocation-chain-audit.md`, in git history).
 Research checked the primary documents behind R1/M06/S05 and f0-41/f1-82:
 [Linux v6.12 softirq finite restart/time bounds](https://raw.githubusercontent.com/torvalds/linux/v6.12/kernel/softirq.c),
 [Linux locking rules](https://docs.kernel.org/locking/locktypes.html),

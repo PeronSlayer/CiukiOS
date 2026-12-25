@@ -1,0 +1,38 @@
+--- a/drivers/gpu/drm/nouveau/nv04_crtc.c
++++ b/drivers/gpu/drm/nouveau/nv04_crtc.c
+@@ -722,7 +722,8 @@
+ 
+ 	drm_crtc_cleanup(crtc);
+ 
+-	nouveau_bo_unmap(nv_crtc->cursor.nvbo);
++	if (nv_crtc->cursor.nvbo)
++		nouveau_bo_unmap(nv_crtc->cursor.nvbo);
+ 	nouveau_bo_ref(NULL, &nv_crtc->cursor.nvbo);
+ 	kfree(nv_crtc);
+ }
+@@ -1044,7 +1045,9 @@
+ 
+ 	drm_crtc_init(dev, &nv_crtc->base, &nv04_crtc_funcs);
+ 	drm_crtc_helper_add(&nv_crtc->base, &nv04_crtc_helper_funcs);
+-	drm_mode_crtc_set_gamma_size(&nv_crtc->base, 256);
++	ret = drm_mode_crtc_set_gamma_size(&nv_crtc->base, 256) ? 0 : -ENOMEM;
++	if (dev->kms_init_error) ret = dev->kms_init_error;
++	if (ret) goto fail;
+ 
+ 	ret = nouveau_bo_new(dev, 64*64*4, 0x100, TTM_PL_FLAG_VRAM,
+ 			     0, 0x0000, &nv_crtc->cursor.nvbo);
+@@ -1056,8 +1059,12 @@
+ 			nouveau_bo_ref(NULL, &nv_crtc->cursor.nvbo);
+ 	}
+ 
++	if (ret) goto fail;
+ 	nv04_cursor_init(nv_crtc);
+ 
+ 	return 0;
+-}
+-
++fail:
++	nv_crtc_destroy(&nv_crtc->base);
++	return ret;
++}
++

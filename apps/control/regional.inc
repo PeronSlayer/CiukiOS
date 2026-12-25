@@ -137,6 +137,8 @@ static void regional_build(struct cp_app *a)
     w=du_get(a->ui,C_CLOSE); w->id=C_REG_CANCEL; du_set_text(w,_("Cancel")); w->box.x=CP_WIDTH-184;
     add(a,DU_BUTTON,C_REG_OK,CP_WIDTH-272,CP_HEIGHT-34,80,24,"OK")->def=1;
     add(a,DU_BUTTON,C_REG_APPLY,CP_WIDTH-96,CP_HEIGHT-34,88,24,_("Apply"));
+    /* fx-resize: the command row stays in the bottom right corner with Cancel (C_CLOSE's anchors). */
+    du_anchor(a->ui,C_REG_OK,DU_ANCHOR_RIGHT|DU_ANCHOR_BOTTOM); du_anchor(a->ui,C_REG_APPLY,DU_ANCHOR_RIGHT|DU_ANCHOR_BOTTOM);
     if(!a->regional_tab) {
         add(a,DU_LABEL,C_REG_NOTE,24,48,500,18,_("Select a region to reset all formats to its defaults."));
         a->regional_presets[0].text[0]=_("English (United States)");

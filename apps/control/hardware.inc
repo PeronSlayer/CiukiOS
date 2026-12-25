@@ -261,7 +261,8 @@ static void dm_buttons(struct cp_app *a)
     const struct ciuki_device_record *d = dm_device(a, a->selected_device_id);
     enum dc_status s = d ? dc_status_of(hw_devices(a), d->id) : DC_ACTIVE;
     int absent = d && d->state == CIUKI_DEVICE_ABSENT;
-    int off[4] = { !d || absent || s != DC_ACTIVE, !d || s == DC_ACTIVE, !d || absent || s == DC_REMOVED, !d || absent || s == DC_REMOVED };
+    int retry = d && d->state == CIUKI_DEVICE_QUARANTINED;
+    int off[4] = { !d || absent || s != DC_ACTIVE, !d || (s == DC_ACTIVE && !retry), !d || absent || s == DC_REMOVED, !d || absent || s == DC_REMOVED };
     for (int k = 0; k < 4; k++) {
         struct du_widget *w = du_get(a->ui, ids[k]);
         if (w && w->disabled != off[k]) { w->disabled = (uint8_t)off[k]; du_invalidate_widget(a->ui, w->id); }
@@ -279,6 +280,15 @@ static void dm_run(struct cp_app *a, uint32_t id, int action, const char *arg)
         int w = hw_commit(a, snap);
         if (w) { r.error = w; hw_save_error(r.message, sizeof(r.message), w); r.needs_restart = 0; }
     } else free(snap);
+    if(!r.error && d->class_id==CIUKI_DEVICE_NETWORK && (d->bus_type==CIUKI_BUS_PCI || d->bus==NDP_DEVICE_NONPCI) &&
+       (action==DC_DISABLE || action==DC_ENABLE) && a->host.pack_control) {
+        int live=a->host.pack_control(a->host.ctx,d,action==DC_ENABLE);
+        if(!live || live==-EINPROGRESS) {
+            r.needs_restart=0;snprintf(r.message,sizeof(r.message),"%s",_("Driver change requested. Refresh Device Manager to see its state."));
+        } else if(live!=-ENODEV) {
+            r.error=live;snprintf(r.message,sizeof(r.message),_("The driver change could not complete (%d). The saved hardware profile applies at restart."),live);
+        }
+    }
     char body[256];
     snprintf(body, sizeof(body), "%s%s", r.message, !r.error && r.needs_restart ? _("\n\nRestart the computer for the change to take effect.") : "");
     if (a->page == CP_DEVICES) { cp_tree_build(a); dm_buttons(a); }
@@ -298,6 +308,10 @@ static void dm_update_open(struct cp_app *a)
 {
     const struct ciuki_device_record *d = dm_device(a, a->selected_device_id);
     if (!d) return;
+    if(d->class_id==CIUKI_DEVICE_NETWORK && (d->bus_type==CIUKI_BUS_PCI || d->bus==NDP_DEVICE_NONPCI) && a->host.pack_install) {
+        struct du_event event={.type=DU_EV_ACTIVATE,.id=CP_PACK_INSTALL};
+        (void)cp_pack_event(a,&event);return;
+    }
     dm_candidates(a, d);
     if (a->dm_candidate_count) { a->dm_updating = 1; build(a); }
     else du_input_box(a->ui, H_DM_NAME, _("Update Driver"), _("No driver list is available for this device. Driver name:"), dc_driver_override(hw_devices(a), d->id) ? dc_driver_override(hw_devices(a), d->id) : "");
@@ -306,6 +320,9 @@ static void dm_confirm(struct cp_app *a, int action)
 {
     const struct ciuki_device_record *d = dm_device(a, a->selected_device_id);
     if (!d) return;
+    if(action==DC_REMOVE && d->bus==NDP_DEVICE_NONPCI && a->host.pack_remove) {
+        struct du_event event={.type=DU_EV_ACTIVATE,.id=CP_PACK_REMOVE};(void)cp_pack_event(a,&event);return;
+    }
     if (dc_critical(d) || d->state == CIUKI_DEVICE_ABSENT) { dm_run(a, d->id, action, NULL); return; }   /* the model refuses with its own message */
     const char *const buttons[] = {_("Yes"), _("No")};
     a->dm_pending_id = d->id; a->dm_pending_action = action;
@@ -422,6 +439,8 @@ static void aw_build(struct cp_app *a)
         for (unsigned k = 0; k < a->aw_list_count; k++) if ((int)a->aw_list[k] == wz->model) w->active = k;
         if (!a->aw_list_count)
             hw_lines(a, &slot, 24, y + 164, 504, _("No driver is available for this type of hardware. Install a driver package first (Device Manager, Install driver from pack)."));
+        if(wz->class_id==CIUKI_DEVICE_NETWORK && a->host.pack_root_models && a->host.pack_preview_root)
+            add(a,DU_BUTTON,CP_PACK_ROOT_HAVE_DISK,376,280,152,24,_("Have Disk..."));
         next = wz->model >= 0;
         break;
     }
@@ -442,14 +461,22 @@ static void aw_build(struct cp_app *a)
         break;
     }
     add(a, DU_SEPARATOR, H_AW_SEP, 24, 316, 504, 2, "")->anchors = DU_ANCHOR_BOTTOM;
-    w = add(a, DU_BUTTON, H_AW_BACK, 268, 326, 84, 24, _("< Back")); w->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM; w->disabled = !back;
-    w = add(a, DU_BUTTON, H_AW_NEXT, 360, 326, 84, 24, next_label); w->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM; w->disabled = !next; w->def = 1;
+    /* upd13c: the wizard's Back, Next (Finish) and Cancel in the window's bottom row, where the Control Panel's
+     * own commands are on other pages (Windows 98's Add New Hardware Wizard has only these). */
+    int row = CP_HEIGHT - 34, cancel_x = CP_WIDTH - 88, next_x = cancel_x - 92, back_x = next_x - 92;
+    w = add(a, DU_BUTTON, H_AW_BACK, back_x, row, 84, 24, _("< Back")); w->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM; w->disabled = !back;
+    w = add(a, DU_BUTTON, H_AW_NEXT, next_x, row, 84, 24, next_label); w->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM; w->disabled = !next; w->def = 1;
     if (page == AW_DONE) {
-        w = add(a, DU_BUTTON, H_AW_RESTART, 160, 326, 100, 24, _("Restart...")); w->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
+        w = add(a, DU_BUTTON, H_AW_RESTART, back_x - 108, row, 100, 24, _("Restart...")); w->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
         w->disabled = !wz->restart || !a->host.power;
-    } else {
-        w = add(a, DU_BUTTON, H_AW_CANCEL, 452, 326, 76, 24, _("Cancel")); w->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
     }
+    if (page != AW_DONE) { w = add(a, DU_BUTTON, H_AW_CANCEL, cancel_x, row, 80, 24, _("Cancel")); w->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM; }
+}
+void cp_legacy_installed(struct cp_app *a)
+{
+    refresh(a);a->aw.page=AW_DONE;a->aw.restart=0;
+    snprintf(a->aw.summary,sizeof(a->aw.summary),"%s",_("The legacy adapter is installed. Device Manager shows its state and resources."));
+    if(a->page==CP_ADDHW) build(a);
 }
 static void aw_search_done(struct cp_app *a)
 {
@@ -534,7 +561,7 @@ static int aw_event(struct cp_app *a, const struct du_event *e)
 }
 
 /* ---- Performance ---- */
-static struct du_item perf_pages[1];   /* the sheet keeps the pointer; label set at open */
+static struct du_item perf_pages[3];   /* the sheet keeps the pointer; label set at open */
 static int perf_accept(struct du_ui *u, int button, void *ctx)
 {
     struct cp_app *a = ctx;
@@ -544,6 +571,8 @@ static int perf_accept(struct du_ui *u, int button, void *ctx)
     if (a->perf_dialog == H_PF_BTN_FILE) {
         for (unsigned i = 0; i < 3; i++) if (d->items[4 + i].value) p.role = i;
         p.read_ahead = (unsigned)d->items[7].value;
+        p.removable_write_behind = !!d->items[8].value;
+        p.disable_write_behind = !!d->items[9].value;
     } else if (a->perf_dialog == H_PF_GFX) p.graphics = system_graphics_value((unsigned)d->items[4].value);
     else {
         for (unsigned i = 0; i < 3; i++) if (d->items[4 + i].value) p.vm = i;
@@ -568,12 +597,30 @@ static int perf_accept(struct du_ui *u, int button, void *ctx)
     snprintf(d->text, sizeof(d->text), _("Settings saved. Restart the computer to apply them."));
     return button == 2;
 }
+static void perf_file_page(struct du_ui *u, unsigned page)
+{
+    struct du_dialog *d=&u->dialog;
+    for (unsigned i=4;i<d->count;i++) {
+        unsigned owner=i==8 ? 1 : i==9 ? 2 : 0;
+        d->items[i].hidden=owner!=page;
+    }
+    if (d->focus>=4 && (unsigned)d->focus<d->count && d->items[d->focus].hidden) d->focus=3;
+    u->dirty=1;
+}
+static void perf_file_change(struct du_ui *u,const struct du_event *e,void *ctx)
+{
+    (void)ctx;
+    if (e->id==u->dialog.items[3].id && e->type==DU_EV_SELECT && e->index>=0 && e->index<3)
+        perf_file_page(u,(unsigned)e->index);
+}
 static void perf_open(struct cp_app *a, int kind)
 {
     a->perf_dialog = kind;
     const char *title = kind == H_PF_BTN_FILE ? _("File System Properties") : kind == H_PF_GFX ? _("Graphics") : _("Virtual Memory");
-    perf_pages[0].text[0] = _("Settings");
-    du_property_sheet(a->ui, kind, title, 450, kind==H_PF_BTN_FILE || kind==H_PF_GFX ? 300 : 400, perf_pages, 1);
+    perf_pages[0].text[0] = kind==H_PF_BTN_FILE ? _("Hard Disk") : _("Settings");
+    perf_pages[1].text[0] = _("Removable Disk");
+    perf_pages[2].text[0] = _("Troubleshooting");
+    du_property_sheet(a->ui, kind, title, kind==H_PF_BTN_FILE ? 560 : 450, kind==H_PF_BTN_FILE || kind==H_PF_GFX ? 300 : 400, perf_pages, kind==H_PF_BTN_FILE ? 3 : 1);
     struct du_dialog *d = &a->ui->dialog;
     d->accept = perf_accept; d->accept_ctx = a;
     const struct system_perf *p = &a->perf_settings;
@@ -586,6 +633,13 @@ static void perf_open(struct cp_app *a, int kind)
         }
         struct du_widget *w = du_property_control(a->ui, 7, DU_TRACKBAR, 1783, (struct du_rect){24, 180, 360, 26}, _("Read-ahead"));
         if (w) { w->lo = 0; w->hi = 3; w->value = (int)p->read_ahead; }
+        w=du_property_control(a->ui,8,DU_CHECKBOX,1798,(struct du_rect){24,100,510,44},
+                              _("Enable write-behind caching on all removable disk drives"));
+        if (w) w->value=(int)p->removable_write_behind;
+        w=du_property_control(a->ui,9,DU_CHECKBOX,1799,(struct du_rect){24,100,510,44},
+                              _("Disable write-behind caching for all drives"));
+        if (w) w->value=(int)p->disable_write_behind;
+        d->changed=perf_file_change; d->sheet_ctx=a;
     } else if (kind == H_PF_GFX) {
         snprintf(d->text, sizeof(d->text), _("Full; Most: software cursor; Basic: safe software blits; None: DIB.\nRestart the computer to apply the setting."));
         struct du_widget *w = du_property_control(a->ui, 4, DU_TRACKBAR, 1784, (struct du_rect){24, 110, 380, 30}, _("Hardware acceleration"));
@@ -617,6 +671,7 @@ static void perf_open(struct cp_app *a, int kind)
     int width=d->box.w-48, line=desk_font_line(desk_theme->font_ui)+1;
     int lines=du_text_wrap(NULL,(struct du_rect){0,0,width,32767},help,0);
     du_property_control(a->ui,13,DU_LABEL,1796,(struct du_rect){24,44,width,lines*line},help);
+    if (kind==H_PF_BTN_FILE) perf_file_page(a->ui,0);
 }
 
 static void perf_build(struct cp_app *a)
@@ -859,9 +914,12 @@ static int hp_event(struct cp_app *a, const struct du_event *e)
     }
 }
 
+#include "isa_resources.inc"
+
 /* 1 when the event belongs to this file. */
 static int hw_event(struct cp_app *a, const struct du_event *e)
 {
+    if(isa_resources_event(a,e)) return 1;
     if (a->page == CP_DEVICES && e->id == H_DM_PRINT && e->type == DU_EV_ACTIVATE) { dm_report_open(a); return 1; }
     if (e->id == H_DM_PRINT_SHEET && e->type == DU_EV_DIALOG) { if (e->index == 0) dm_report_print(a); return 1; }
     if (e->type == DU_EV_TICK && e->id == H_AW_TIMER) {

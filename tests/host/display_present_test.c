@@ -16,6 +16,17 @@
 #include <ciuki/kernel.h>
 #include <ciuki/display.h>
 #include <ciuki/present_abi.h>
+#ifdef MESA_PRESENT_FIXTURE
+/* fx-u13integ2: the composed WGL replay never requests screen capture.
+ * i686 links retain the control dispatch's capture branches; keep their
+ * unrelated process/user-copy/framebuffer seams explicit and fail-fast. */
+struct task *g_current;
+struct proc_thread *proc_thread_for(const struct task *task) { (void)task; abort(); }
+int copy_to_user(uint32_t dst,const void *src,uint32_t bytes)
+{ (void)dst; (void)src; (void)bytes; abort(); }
+int fbdev_capture_rows(uint32_t generation,unsigned first,unsigned rows,void *pixels,uint32_t capacity)
+{ (void)generation; (void)first; (void)rows; (void)pixels; (void)capacity; abort(); }
+#endif
 #define CIUKI_CPU_H
 static uint8_t page_memory[4096], capture_memory[640*480*4];
 static unsigned capture_pages;
@@ -51,7 +62,8 @@ bool grants_display_owner(const struct process *p){return p==&desktop&&grant_ava
 bool w32_service_desktop_client(struct process *p,uint32_t pid){assert(pid!=native.pid);return p==&desktop&&pid==game.pid&&connected;}
 bool display_fullscreen_active(void){return false;}
 int display_worker_start(void){return 0;}
-void fbdev_cursor_hide(void){assert(suspended);}
+void fbdev_cursor_hide(void){assert(suspended || desktop_reaped || !grant_available);}
+int fbdev_present_black(void){assert(suspended);return 0;}
 void display_present_returned(void){returns++;}
 int display_set_for_present(struct process *p,uint16_t mode,bool delegated){
     assert(p==&desktop&&delegated);mode_calls++;
@@ -61,6 +73,10 @@ int display_set_for_present(struct process *p,uint16_t mode,bool delegated){
     if(device.mode_id!=mode){device.mode_id=mode;device.generation++;}
     return 0;
 }
+/* fx-modeseam round 2: a lease holder's next mode (display.c); this fixture
+ * models one mode setter for entries and switches. */
+int display_switch_for_present(struct process *p,uint16_t mode)
+{ return display_set_for_present(p,mode,true); }
 static unsigned recovery_calls,kernel_returns;
 int display_recover_for_present(struct process *p,uint16_t mode);
 /* fx-q3front: the kernel's own lease return (display.c) */
@@ -70,7 +86,16 @@ int display_recover_for_present(struct process *p,uint16_t mode)
 { recovery_calls++; return mode_fail_sticky ? -EBUSY : display_set_for_present(p,mode,true); }
 int display_recovery_query(struct ciuki_display_recovery *q)
 { q->state=CIUKI_DISPLAY_RECOVERY_NORMAL; return 0; }
-int grants_display_suspend(bool on){assert(!on||!suspended);suspended=on;return 0;}
+static unsigned suspend_busy;
+#ifdef MESA_PRESENT_FIXTURE
+static void mesa_block_transition(void);
+#endif
+int grants_display_suspend(bool on){
+#ifdef MESA_PRESENT_FIXTURE
+    mesa_block_transition();
+#endif
+    if(on && suspend_busy){suspend_busy--;return -EBUSY;}assert(!on||!suspended);suspended=on;return 0;
+}
 gen_t gen_alloc(void){return ++fresh;}
 static pthread_mutex_t host_mutex=PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t rendezvous=PTHREAD_MUTEX_INITIALIZER;
@@ -90,7 +115,12 @@ void kmutex_unlock(struct kmutex *m){assert(m->owner);m->owner=0;assert(!pthread
 /* fx-q3vise: the first frame of each grant is recorded once. */
 static unsigned first_frames;static char first_frame_line[160];
 static unsigned method_records;static char method_line[160];
+/* fx-gtad3d round 3: the cause the watchdog names for a lease it ends. */
+static unsigned revoke_causes;static char revoke_cause_line[160];
 void klog(const char *fmt,...){
+    if(strstr(fmt,"present_lease=revoke-cause")){
+        va_list ap;va_start(ap,fmt);vsnprintf(revoke_cause_line,sizeof(revoke_cause_line),fmt,ap);va_end(ap);revoke_causes++;return;
+    }
     if(strstr(fmt,"[3d] present method=")){
         va_list ap;va_start(ap,fmt);vsnprintf(method_line,sizeof(method_line),fmt,ap);va_end(ap);method_records++;return;
     }
@@ -127,6 +157,14 @@ void klog_periodic(const char *fmt,...){(void)fmt;}
 static unsigned hw_gamma_calls;
 static int hw_gamma_result;
 static uint8_t hw_gamma_bgr0[1024];
+static uint8_t composed_palette[1024];
+int display_present_palette(unsigned first,unsigned count,const uint8_t *bgr0,const char **path)
+{
+    assert(suspended && first==0 && count==256);
+    memcpy(composed_palette,bgr0,sizeof(composed_palette));
+    if (path) *path="fixture-dac";
+    return 0;
+}
 int display_present_gamma(const uint8_t *bgr0,const char **path)
 {
     hw_gamma_calls++;memcpy(hw_gamma_bgr0,bgr0,sizeof(hw_gamma_bgr0));
@@ -140,6 +178,28 @@ int display_return_orphaned(uint16_t mode)
 { orphan_calls++; orphan_mode=mode; if(!orphan_result && mode && device.mode_id!=mode){device.mode_id=mode;device.generation++;} return orphan_result; }
 int ua_write(const struct uaddr *u,uint32_t dst,const void *src,uint32_t n){
     (void)u;assert(!lease_lock.owner);if(dst>sizeof(user)||n>sizeof(user)-dst)return -EFAULT;memcpy(user+dst,src,n);return 0;
+}
+#ifndef MESA_PRESENT_FIXTURE
+int copy_to_user(uint32_t dst,const void *src,uint32_t n) { return ua_write(NULL,dst,src,n); }
+#endif
+int fbdev_resident_info(uint32_t generation,bool acquire,uint32_t *first,uint32_t *end,uint32_t *epoch)
+{
+    (void)acquire;
+    assert(generation==device.generation && suspended);
+    *first=device.height;*end=device.height*3;*epoch=1;return 0;
+}
+int fbdev_resident_command(uint32_t generation,uint32_t epoch,unsigned operation,const struct fb_rect *r,
+                           int32_t x,int32_t y,uint32_t colour,void *rows,uint32_t pitch)
+{
+    (void)colour;(void)rows;(void)pitch;
+    assert(generation==device.generation && epoch==1 && suspended && lease_lock.owner);
+    /* fx-hlblack2: a new primary in the offscreen rows starts as a copy of
+     * the screen (row 0); an offscreen allocation is cleared. */
+    if (operation==CIUKI_PRESENT2D_COPY)
+        assert(!r->x && !r->y && r->width==(int32_t)device.width && r->height==(int32_t)device.height &&
+               !x && y>=(int32_t)device.height);
+    else assert(operation==CIUKI_PRESENT2D_FILL);
+    writes++;if(on_write)on_write();return 0;
 }
 int fbdev_capture(uint32_t generation,uint32_t *out,uint32_t n){
     assert(lease_lock.owner && !frame_running && generation==device.generation && n==sizeof(scanout));
@@ -165,6 +225,12 @@ static struct ciuki_w32_display_args grant_args(void){return (struct ciuki_w32_d
     .surface={320,200,320,64000,CIUKI_PRESENT_INDEX8}};}
 static struct ciuki_w32_display_args holder_args(const struct ciuki_w32_display_args *g,unsigned action){
     return (struct ciuki_w32_display_args){.action=action,.pid=3,.token=g->token,.generation=g->generation};
+}
+static void compose_at_pin(void)
+{
+    on_pin=NULL;
+    struct ciuki_w32_display_args q={.action=W32_DISPLAY_COMPOSE,.pid=holder,.token=token,.generation=fb_generation,.first=1};
+    w32_display_call(&dt,&q);assert(!q.error && composing);
 }
 static void revoke_now(void){
     on_pin=on_read=on_yield=on_sleep=NULL;
@@ -303,19 +369,27 @@ static void hardware_gamma(void){
     q=holder_args(&a,W32_DISPLAY_GAMMA);q.address=65000;
     w32_display_call(&gt,&q);assert(!q.error && hw_gamma_calls==2);
     q=holder_args(&a,W32_DISPLAY_FRAME);w32_display_call(&gt,&q);assert(!q.error && !memcmp(scanout,expected,sizeof(scanout)));
+    q=holder_args(&a,W32_DISPLAY_COMPOSE);q.first=W32_DISPLAY_BLACK;
+    w32_display_call(&dt,&q);assert(!q.error && blacked && suspended && !composing);
+    for(unsigned i=0;i<sizeof(hw_gamma_bgr0);i++)assert(!hw_gamma_bgr0[i]);
+    assert(!display_present_cursor_admit(desktop.pid,a.generation));
+    q=holder_args(&a,W32_DISPLAY_FRAME);w32_display_call(&gt,&q);assert(q.error==EAGAIN);
+    q=holder_args(&a,W32_DISPLAY_COMPOSE);w32_display_call(&dt,&q);
+    assert(!q.error && !blacked && suspended && hw_gamma_bgr0[2]==255 && hw_gamma_calls==4);
+    puts("PASS fx-modeseam hardware gamma: bright zero entry blackened during hold, writers/cursor fenced, application ramp restored on resume");
     assert(display_present_revoke_kernel()==1);complete();
     /* A new grant: the mode's own colormap, software correction again. */
     a=grant_args();a.scale=1;a.surface=(struct ciuki_present_surface){7,5,7*4+3,(7*4+3)*5,CIUKI_PRESENT_XRGB8888};
     w32_display_call(&dt,&a);assert(!a.error && !gamma_hw);
     q=holder_args(&a,W32_DISPLAY_GAMMA);q.address=65000;
-    w32_display_call(&gt,&q);assert(!q.error && hw_gamma_calls==2);
+    w32_display_call(&gt,&q);assert(!q.error && hw_gamma_calls==4);
     q=holder_args(&a,W32_DISPLAY_FRAME);w32_display_call(&gt,&q);assert(!q.error);
     assert(!cvp_surface_blit(&a.surface,user,palette,&ramp,&f,1,NULL,expected,sizeof(scanout)));
     assert(!memcmp(scanout,expected,sizeof(scanout)));
     /* Refused by the provider: an error, the software ramp stays. */
     hw_gamma_result=-EOPNOTSUPP;
     q=holder_args(&a,W32_DISPLAY_GAMMA);q.address=65000;q.first=W32_DISPLAY_GAMMA_HARDWARE;
-    w32_display_call(&gt,&q);assert(q.error==EOPNOTSUPP && !q.result && hw_gamma_calls==3 && !gamma_hw);
+    w32_display_call(&gt,&q);assert(q.error==EOPNOTSUPP && !q.result && hw_gamma_calls==5 && !gamma_hw);
     q=holder_args(&a,W32_DISPLAY_FRAME);w32_display_call(&gt,&q);assert(!q.error && !memcmp(scanout,expected,sizeof(scanout)));
     hw_gamma_result=0;
     /* The record rule: FIRST is 0 or HARDWARE, COUNT is zero. */
@@ -325,9 +399,20 @@ static void hardware_gamma(void){
     free(expected);
     puts("PASS fx-d3dsav hardware lease gamma: colormap load, single correction, later ramps, grant reset, refusal, record rule");
 }
-static void race(void){
-    struct ciuki_w32_display_args a=grant_args();w32_display_call(&dt,&a);assert(!a.error);
+static void race_case(bool resident_path){
+    copy_entered=copy_release=revoke_attempted=revoke_done=false;
+    struct ciuki_w32_display_args a=grant_args();
+    if (resident_path) { a.scale=1;a.surface=(struct ciuki_present_surface){640,480,2560,sizeof(scanout),CIUKI_PRESENT_XRGB8888}; }
+    w32_display_call(&dt,&a);assert(!a.error);
     struct ciuki_w32_display_args q=holder_args(&a,W32_DISPLAY_FRAME);
+    if (resident_path) {
+        struct ciuki_present2d surface={.size=sizeof(surface),.operation=CIUKI_PRESENT2D_CREATE,.width=640,.height=480};
+        memcpy(user+64,&surface,sizeof(surface));
+        q=holder_args(&a,W32_DISPLAY_SURFACE);q.pid=0;q.address=64;q.count=sizeof(surface);
+        w32_display_call(&gt,&q);assert(!q.error);
+        memcpy(&surface,user+64,sizeof(surface));surface.operation=CIUKI_PRESENT2D_FILL;
+        memcpy(user+64,&surface,sizeof(surface));q.result=q.error=0;
+    }
     on_write=paused_copy;pthread_t renderer;
     assert(!pthread_create(&renderer,NULL,race_frame,&q));
     assert(!pthread_mutex_lock(&rendezvous));
@@ -340,8 +425,10 @@ static void race(void){
     assert(!pthread_join(revoker,NULL));unsigned count=writes;
     assert(!pthread_join(renderer,NULL));assert(writes==count);
     assert(!q.error||q.error==EACCES);racing=false;complete();
-    puts("PASS pthread revocation race: revoke waits for paused native write; zero writes after return");
+    puts(resident_path ? "PASS fx-hlaccel resident pthread revocation: revoke waits for the engine call, zero writes after same-mode return" :
+         "PASS pthread revocation race: revoke waits for paused native write; zero writes after return");
 }
+static void race(void) { race_case(false);race_case(true); }
 static void render3d_frames(void)
 {
     uint32_t pixels[64*64];
@@ -469,6 +556,113 @@ static void process_owner_exit_tests(void)
         }
     game.status=native.status=0;game.fault_vector=native.fault_vector=0;
     puts("PASS fx-t23lease kernel owners: native/Win32 normal/kill/fault release, idempotent exit and another PID grants");
+}
+static void composition_tests(void)
+{
+    for (unsigned exit_path=0;exit_path<2;exit_path++) {
+        uint16_t old_mode=device.mode_id;
+        struct ciuki_w32_display_args a=grant_args(),q;
+        w32_display_call(&dt,&a);assert(!a.error && active && suspended);
+        unsigned modes=mode_calls;
+        q=holder_args(&a,W32_DISPLAY_COMPOSE);q.first=1;
+        assert(ciuki_w32_display_record_valid(&q));
+        q.first=W32_DISPLAY_BLACK;assert(ciuki_w32_display_record_valid(&q));
+        q.first=3;assert(!ciuki_w32_display_record_valid(&q));q.first=1;
+        q.address=1;assert(!ciuki_w32_display_record_valid(&q));q.address=0;
+        w32_display_call(&gt,&q);assert(q.error==EPERM && !composing);
+        q=holder_args(&a,W32_DISPLAY_COMPOSE);q.first=1;q.token++;
+        w32_display_call(&dt,&q);assert(q.error==EACCES && !composing);
+        frame_running=true;q=holder_args(&a,W32_DISPLAY_COMPOSE);q.first=1;
+        w32_display_call(&dt,&q);assert(q.error==EBUSY && !composing);frame_running=false;
+        dac_loading=true;q=holder_args(&a,W32_DISPLAY_COMPOSE);q.first=1;
+        w32_display_call(&dt,&q);assert(q.error==EBUSY && !composing);dac_loading=false;
+        q=holder_args(&a,W32_DISPLAY_COMPOSE);q.first=1;w32_display_call(&dt,&q);
+        assert(!q.error && composing && active && !suspended && mode_calls==modes);
+        assert(!display_present_holder(game.pid) && !display_present_cursor_admit(desktop.pid,a.generation));
+        q=holder_args(&a,W32_DISPLAY_FRAME);w32_display_call(&gt,&q);
+        assert(q.error==EAGAIN && active); /* paused, still owns the tuple */
+        g_ticks+=11000;display_present_poll();assert(active); /* no first-frame expiry while composed */
+        suspend_busy=1;q=holder_args(&a,W32_DISPLAY_COMPOSE);w32_display_call(&dt,&q);
+        assert(q.error==EBUSY && composing && !suspended && active);
+        q=holder_args(&a,W32_DISPLAY_COMPOSE);w32_display_call(&dt,&q);
+        assert(!q.error && !composing && suspended && active && mode_calls==modes);
+        assert(display_present_holder(game.pid) && whole_frame && token==a.token && fb_generation==a.generation);
+        q=holder_args(&a,W32_DISPLAY_FRAME);w32_display_call(&gt,&q);assert(!q.error);
+        q=holder_args(&a,W32_DISPLAY_COMPOSE);q.first=1;w32_display_call(&dt,&q);assert(!q.error);
+        if (exit_path) {
+            game.state=PROC_STOPPING;display_present_process_exit(&game);game.state=PROC_LIVE;
+        } else {
+            suspend_busy=1;q=holder_args(&a,W32_DISPLAY_REVOKE);w32_display_call(&dt,&q);
+            assert(q.error==EBUSY && restore_pending && composing && !suspended && !transfer && device.mode_id==0x111);
+            q=holder_args(&a,W32_DISPLAY_REVOKE);w32_display_call(&dt,&q);assert(!q.error);
+        }
+        assert(!active && !composing && !suspended && device.mode_id==old_mode);complete();
+    }
+    puts("PASS fx-u13glerror presenter: authenticated/busy compose, paused frames, same-tuple resume, reset and process exit restore");
+    struct fb_device old=device;
+    for (unsigned indexed=0;indexed<2;indexed++) {
+        if (indexed) {
+            device.bpp=8;device.pitch=640;
+            device.red_size=3;device.red_pos=5;device.green_size=3;device.green_pos=2;device.blue_size=2;device.blue_pos=0;
+        }
+        struct ciuki_w32_display_args a=grant_args(),q;
+        w32_display_call(&dt,&a);assert(!a.error);
+        if (indexed) palette[17]=0x123456;
+        else {
+            struct ciuki_present_gamma *ramp=(void *)(user+65000);
+            for (unsigned i=0;i<256;i++) ramp->red[i]=ramp->green[i]=ramp->blue[i]=(uint16_t)((255-i)*257);
+            q=holder_args(&a,W32_DISPLAY_GAMMA);q.address=65000;q.first=W32_DISPLAY_GAMMA_HARDWARE;
+            w32_display_call(&gt,&q);assert(!q.error);
+        }
+        q=holder_args(&a,W32_DISPLAY_COMPOSE);q.first=1;w32_display_call(&dt,&q);assert(!q.error);
+        if (indexed) assert(dac_shown[17]==dac_entry_shown(composed_palette+17*4,6));
+        else assert(hw_gamma_bgr0[0]==0 && hw_gamma_bgr0[1020]==255);
+        assert(display_present_drm_live(game.pid,a.token,a.generation)); /* reap keeps the context */
+        q=holder_args(&a,W32_DISPLAY_COMPOSE);w32_display_call(&dt,&q);assert(!q.error);
+        if (indexed) assert(composed_palette[17*4]==0x56 && composed_palette[17*4+1]==0x34 && composed_palette[17*4+2]==0x12);
+        else assert(hw_gamma_bgr0[0]==255 && hw_gamma_bgr0[1020]==0);
+        assert(display_present_revoke_kernel()==1);complete();
+        device=old;
+    }
+    puts("PASS fx-u13glerror composition preserves indexed palette and hardware gamma; DRM context remains live");
+    struct ciuki_w32_display_args a=grant_args(),q;
+    w32_display_call(&dt,&a);assert(!a.error);
+    on_pin=compose_at_pin;
+    q=holder_args(&a,W32_DISPLAY_GAMMA);q.address=65000;q.first=W32_DISPLAY_GAMMA_HARDWARE;
+    w32_display_call(&gt,&q);assert(q.error==EAGAIN && composing && !pins && !allocations);
+    q=holder_args(&a,W32_DISPLAY_COMPOSE);q.first=1;w32_display_call(&dt,&q);assert(!q.error);
+    desktop_reaped=true;grant_available=false;display_present_poll();
+    assert(!active && !composing && !suspended && !restore_pending);
+    desktop_reaped=false;grant_available=true;
+    puts("PASS fx-u13glerror composed desktop death returns the orphaned mode without waiting on its inactive grant");
+}
+/* fx-gtad3d round 3 (item 2): T23 boot 187 ended GTA III's lease with a
+ * revoke nobody asked for, ten seconds after the grant, no frame having
+ * reached it: the first-frame deadline. The record names that cause; a
+ * frame in time, and a composed lease, keep it. */
+static void revoke_cause_tests(void)
+{
+    struct ciuki_w32_display_args a,q;
+    unsigned before=revoke_causes;
+    a=grant_args();w32_display_call(&dt,&a);assert(!a.error && active && awaiting_first_frame);
+    g_ticks+=9999;display_present_poll();assert(active && revoke_causes==before);
+    g_ticks+=2;display_present_poll();
+    assert(!active && revoke_causes==before+1 && strstr(revoke_cause_line,"cause=first-frame") &&
+           strstr(revoke_cause_line,"granted_ms=10001"));
+    complete();
+    /* A frame before the deadline: no revoke at the deadline. */
+    a=grant_args();w32_display_call(&dt,&a);assert(!a.error && active);
+    q=holder_args(&a,W32_DISPLAY_FRAME);w32_display_call(&gt,&q);assert(!q.error && !awaiting_first_frame);
+    g_ticks+=20000;display_present_poll();assert(active && revoke_causes==before+1);
+    q=holder_args(&a,W32_DISPLAY_REVOKE);w32_display_call(&dt,&q);assert(!q.error && !active);
+    assert(revoke_causes==before+1);   /* a requested revoke is not the watchdog's */
+    complete();
+    /* The desktop gone: named as such. */
+    a=grant_args();w32_display_call(&dt,&a);assert(!a.error && active);
+    desktop_reaped=true;orphan_result=0;display_present_poll();desktop_reaped=false;
+    assert(!active && revoke_causes==before+2 && strstr(revoke_cause_line,"cause=desktop-exit"));
+    restore_attempts=0;complete();
+    puts("PASS fx-gtad3d revoke cause: the watchdog names first-frame (10 s without a frame), desktop-exit; requested revokes and leases with a frame are not recorded");
 }
 int main(void)
 {
@@ -633,7 +827,9 @@ int main(void)
     display_present_poll();assert(active);
     assert(display_present_revoke_kernel()==1);complete();
     puts("PASS fx-ddraw8: a faulted lease holder (process still live behind its crash dialog) loses the lease at the next poll");
+    revoke_cause_tests();
     orphan_tests();
+    composition_tests();
     return 0;
 }
 #ifdef DESKTOP_ADAPTER_FIXTURE
@@ -661,5 +857,74 @@ void presenter_adapter_frame(void)
 {
     struct ciuki_w32_display_args a={.action=W32_DISPLAY_FRAME,.token=token,.generation=fb_generation};
     w32_display_call(&gt,&a);assert(!a.error && !awaiting_first_frame);
+}
+#endif
+#ifdef MESA_PRESENT_FIXTURE
+/* Real WGL/Mesa uses this production lease controller; only mode/MMIO and
+ * process/user-memory services above are host seams. */
+void mesa_presenter_begin(uint32_t *out_token,uint32_t *out_generation)
+{
+    assert(!active); game.pid=10; game.state=PROC_LIVE;
+    device.generation=*out_generation;
+    struct ciuki_w32_display_args a={.action=W32_DISPLAY_GRANT,.pid=10,.mode=device.mode_id,.scale=1,
+        .surface={640,480,2560,sizeof(scanout),CIUKI_PRESENT_XRGB8888}};
+    w32_display_call(&dt,&a); assert(!a.error && active);
+    *out_token=a.token; *out_generation=a.generation;
+}
+void mesa_presenter_compose(int pause)
+{
+    struct ciuki_w32_display_args a={.action=W32_DISPLAY_COMPOSE,.pid=10,.token=token,
+        .generation=fb_generation,.first=(uint32_t)pause};
+    w32_display_call(&dt,&a); assert(!a.error && composing==!!pause);
+}
+int mesa_presenter_control(void *opaque,struct ciuki_w32_render3d_args *a,void *data,
+    int (*dispatch)(void *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,const struct fb_device *))
+{ return display_present_drm_control(opaque,10,a,data,a->bytes,dispatch); }
+void mesa_presenter_end(void)
+{ assert(display_present_revoke_kernel()==1); complete(); }
+/* A real transition (transfer) or DRM frame (frame_running) stops outside
+ * lease_lock. CLOSE must observe the transient refusal before it can finish. */
+static pthread_mutex_t mesa_block_lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t mesa_block_changed=PTHREAD_COND_INITIALIZER;
+static pthread_t mesa_block_thread;
+static int mesa_block_enabled,mesa_block_frame,mesa_block_entered,mesa_block_release;
+static void mesa_block_wait(void)
+{
+    assert(!pthread_mutex_lock(&mesa_block_lock));
+    mesa_block_entered=1; assert(!pthread_cond_broadcast(&mesa_block_changed));
+    while(!mesa_block_release) assert(!pthread_cond_wait(&mesa_block_changed,&mesa_block_lock));
+    assert(!pthread_mutex_unlock(&mesa_block_lock));
+}
+static void mesa_block_transition(void)
+{ if(mesa_block_enabled && !mesa_block_frame) mesa_block_wait(); }
+static int mesa_block_dispatch(void *p,uint32_t pid,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes,const struct fb_device *fb)
+{ (void)p;(void)pid;(void)a;(void)data;(void)bytes;(void)fb; mesa_block_wait(); return 0; }
+static void *mesa_block_run(void *p)
+{
+    (void)p;
+    if(!mesa_block_frame) mesa_presenter_compose(1);
+    else {
+        struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_AGES,.token=token,
+            .generation=fb_generation,.width=640,.height=480};
+        assert(!mesa_presenter_control(NULL,&a,NULL,mesa_block_dispatch));
+    }
+    return NULL;
+}
+void mesa_presenter_block_begin(int frame)
+{
+    mesa_block_enabled=1; mesa_block_frame=frame; mesa_block_entered=mesa_block_release=0;
+    assert(!pthread_create(&mesa_block_thread,NULL,mesa_block_run,NULL));
+    assert(!pthread_mutex_lock(&mesa_block_lock));
+    while(!mesa_block_entered) assert(!pthread_cond_wait(&mesa_block_changed,&mesa_block_lock));
+    assert(!pthread_mutex_unlock(&mesa_block_lock));
+}
+void mesa_presenter_close_refused(int error)
+{
+    assert(error==(mesa_block_frame ? -EBUSY : -EAGAIN));
+    assert(!pthread_mutex_lock(&mesa_block_lock));
+    assert(mesa_block_entered && !mesa_block_release);
+    mesa_block_release=1; assert(!pthread_cond_broadcast(&mesa_block_changed));
+    assert(!pthread_mutex_unlock(&mesa_block_lock));
+    assert(!pthread_join(mesa_block_thread,NULL)); mesa_block_enabled=0;
 }
 #endif

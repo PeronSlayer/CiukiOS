@@ -64,7 +64,7 @@ N_("The desktop\n"
 "\n"
 "Deleted files go to the Recycle Bin; open it to restore them or\n"
 "to empty it. Choose Start > Settings > Control Panel to change\n"
-"the wallpaper, colours, sounds and other settings.\n"
+"the wallpaper, colors, sounds and other settings.\n"
 "\n"
 "Press F1 with the desktop selected to open this topic.\n")},
 {"keys", N_("Keyboard shortcuts"), NC_("help book", "Using CiukiOS"),
@@ -130,7 +130,7 @@ N_("Files and folders\n"
 "The system disk is FAT32. Long names are supported. Folders:\n"
 "  CiukiOS > System > Applications   built-in programs\n"
 "  CiukiOS > System > Settings       machine settings\n"
-"  CiukiOS > System > Licenses       licences\n"
+"  CiukiOS > System > Licenses       licenses\n"
 "  CiukiOS > System > Assets         system artwork\n"
 "  CiukiOS > Users                   user profiles and documents\n"
 "  Programs                         installed programs\n"
@@ -204,7 +204,7 @@ N_("Files\n"
 "            them in Large or Small Icons; Line Up Icons tidies\n"
 "            them. Each folder remembers its places.\n"
 "Customize   View > Customize this Folder sets a background\n"
-"            picture, the caption colour and the folder's icon.\n"
+"            picture, the caption color and the folder's icon.\n"
 "File Types  View > Folder Options > File Types: New, Edit,\n"
 "            Remove and Set Default for each action; the actions\n"
 "            appear in the file's shortcut menu.\n"
@@ -235,7 +235,7 @@ N_("CiukNote\n"
  N_("WordPad;word processor;rich text;RTF;document;write;doc;wri;editor;print;insert;object;picture"),
 N_("WordPad\n"
 "\n"
-"WordPad writes and edits documents with fonts, colours, bullets,\n"
+"WordPad writes and edits documents with fonts, colors, bullets,\n"
 "tabs and pictures. It opens Rich Text Format (.rtf), Word 6, 95\n"
 "and 97 (.doc), Write (.wri) and text (.txt) files up to 16 MB and\n"
 "saves Rich Text Format or text. A document opened from Word or\n"
@@ -255,11 +255,11 @@ N_("WordPad\n"
 "what it does.\n")
 },
 {"wordpad-formatting", N_("Formatting text in WordPad"), NC_("help book", "Programs"),
- N_("format;font;bold;italic;underline;colour;paragraph;alignment;justify;bullets;indent;WordPad"),
+ N_("format;font;bold;italic;underline;color;paragraph;alignment;justify;bullets;indent;WordPad"),
 N_("Formatting text in WordPad\n"
 "\n"
 "Select the text, then choose Format > Font or use the format bar:\n"
-"font, size, colour, Bold (Ctrl+B), Italic (Ctrl+I) and Underline\n"
+"font, size, color, Bold (Ctrl+B), Italic (Ctrl+I) and Underline\n"
 "(Ctrl+U). With nothing selected the choice applies to the text\n"
 "you type next.\n"
 "\n"
@@ -308,7 +308,7 @@ N_("Word and Write files in WordPad\n"
 "\n"
 "WordPad opens Word for Windows 6.0, Word 95 and Word 97 and\n"
 "later documents (.doc) and Write documents (.wri) with their\n"
-"fonts, sizes, bold, italic, underline, colours, alignment,\n"
+"fonts, sizes, bold, italic, underline, colors, alignment,\n"
 "indents, tab stops, bullets and pictures. Tables become\n"
 "tab-separated lines. Headers, footers, footnotes and text boxes\n"
 "are not shown; WordPad says so when it opens such a file.\n"
@@ -325,7 +325,7 @@ N_("Printing from WordPad\n"
 "Page Setup. File > Print (Ctrl+P) or the Print button of the\n"
 "preview opens the Print dialog: choose the printer, the pages and\n"
 "the number of copies, or print to a file. PostScript and PCL\n"
-"printers print the fonts, colours and pictures; a text printer\n"
+"printers print the fonts, colors and pictures; a text printer\n"
 "prints the characters. The job appears in Printers.\n")
 },
 {"ciukide", N_("CiukIDE"), NC_("help book", "Programs"),
@@ -345,25 +345,25 @@ N_("CiukIDE\n"
 "Build messages appear below the source. The Developer guide has\n"
 "the programming interface and examples.\n")},
 {"paint", N_("CiukPaint"), NC_("help book", "Programs"),
- N_("CiukPaint;Paint;drawing;bitmap;pencil;brush;fill;text;select;colour;zoom;flip;rotate"),
+ N_("CiukPaint;Paint;drawing;bitmap;pencil;brush;fill;text;select;color;zoom;flip;rotate"),
 N_("CiukPaint\n"
 "\n"
 "CiukPaint draws and edits pictures (BMP and PNG files).\n"
 "\n"
-"Tool Box  Select, Eraser, Fill, Pick Colour, Magnifier, Pencil,\n"
+"Tool Box  Select, Eraser, Fill, Pick Color, Magnifier, Pencil,\n"
 "          Brush, Airbrush, Text, Line, Curve, Rectangle, Polygon,\n"
 "          Ellipse and Rounded Rectangle. Rest the pointer on a\n"
 "          tool to read what it does; options appear below the\n"
 "          tools.\n"
-"Colours   Click for the foreground colour, right-click for the\n"
-"          background colour.\n"
+"Colors   Click for the foreground color, right-click for the\n"
+"          background color.\n"
 "File      New (Ctrl+N), Open (Ctrl+O), Save (Ctrl+S), Save As.\n"
 "Edit      Undo (Ctrl+Z), Repeat (Ctrl+Y), Cut, Copy, Paste,\n"
 "          Clear Selection and Select All.\n"
-"View      Tool Box (Ctrl+T), Colour Box (Ctrl+L), Status Bar,\n"
+"View      Tool Box (Ctrl+T), Color Box (Ctrl+L), Status Bar,\n"
 "          Zoom In and Out (Ctrl+PgDn and Ctrl+PgUp), 1x to 8x,\n"
 "          Show Grid (Ctrl+G) and Text Font.\n"
-"Image     Flip/Rotate (Ctrl+R), Invert Colours (Ctrl+I),\n"
+"Image     Flip/Rotate (Ctrl+R), Invert Colors (Ctrl+I),\n"
 "          Attributes (Ctrl+E) for the size, Clear Image and\n"
 "          Draw Opaque.\n")},
 {"tasks", N_("Task Manager"), NC_("help book", "Programs"),
@@ -393,7 +393,7 @@ N_("Control Panel\n"
 "Open it from Start > Settings; its pages are also listed there.\n"
 "\n"
 "Display          Background (wallpaper and its position), Appear-\n"
-"                 ance (colour scheme) and Settings (resolution).\n"
+"                 ance (color scheme) and Settings (resolution).\n"
 "Mouse, Keyboard  Pointer speed, double-click time, buttons, the\n"
 "                 keyboard layout (US or Italian) and repeat.\n"
 "Sounds and Audio Volume, and the sound for each event.\n"
@@ -439,15 +439,13 @@ N_("Clock\n"
 "and Time (also reached by double-clicking the clock in the\n"
 "taskbar).\n")},
 {"welcome-screen", N_("The Welcome screen"), NC_("help book", "Programs"),
- N_("Welcome;register;registration;tour;Discover CiukiOS;Maintain Your Computer;startup"),
+ N_("Welcome;tour;Discover CiukiOS;Maintain Your Computer;startup"),
 N_("The Welcome screen\n"
 "\n"
 "Welcome to CiukiOS opens when CiukiOS starts, until you clear \"Show this\n"
 "screen each time CiukiOS starts\". Open it again from Programs >\n"
 "Accessories > System Tools > Welcome to CiukiOS.\n"
 "\n"
-"  Register Now      Records your name and organization; System\n"
-"                    Properties shows them. Nothing is sent.\n"
 "  Connect to the Internet   Opens Internet Properties.\n"
 "  Discover CiukiOS  A short tour of CiukiOS.\n"
 "  Maintain Your Computer    Opens the Maintenance Wizard.\n")},
@@ -838,7 +836,7 @@ N_("There is no sound\n"
 "4. DOS games use their own sound settings: choose Sound Blaster\n"
 "   16 in the game's setup.\n")},
 {"display-trouble", N_("The screen looks wrong"), NC_("help book", "Troubleshooting"),
- N_("display;screen;resolution;colours;flicker;black screen;monitor"),
+ N_("display;screen;resolution;colors;flicker;black screen;monitor"),
 N_("The screen looks wrong\n"
 "\n"
 "1. Open Control Panel > Display > Settings and choose a\n"
@@ -846,7 +844,7 @@ N_("The screen looks wrong\n"
 "   confirm within 15 seconds or goes back to the old mode.\n"
 "2. If the picture is unreadable, restart and choose Safe mode\n"
 "   in the boot menu, then choose the resolution again.\n"
-"3. Wrong colours or a garbled wallpaper: choose another one on\n"
+"3. Wrong colors or a garbled wallpaper: choose another one on\n"
 "   the Background page.\n")},
 {"dosgame-trouble", N_("A DOS game will not start"), NC_("help book", "Troubleshooting"),
  N_("DOS game;game;will not start;memory;sound;crash;dosbox"),
@@ -854,7 +852,7 @@ N_("A DOS game will not start\n"
 "\n"
 "1. Check the file name at the DOS prompt: DIR shows the files\n"
 "   of the folder, then type the program's name.\n"
-"2. Set the game's sound to Sound Blaster 16 (port 220, IRQ 7,\n"
+"2. Set the game's sound to Sound Blaster 16 (port 220, IRQ 5,\n"
 "   DMA 1) and its music to OPL3 / Adlib.\n"
 "3. Close other windows first: the DOS window needs memory.\n"
 "4. Games are not included with CiukiOS except the shareware\n"
@@ -915,21 +913,27 @@ N_("Reporting a problem\n\n"
 "this boot, the previous one and the last one that failed, the black box,\n"
 "crash, hang and startup records, the last self-test report, the driver\n"
 "states and the installed build.\n\n"
-"Open it from Start > Programs > Accessories > System Tools, from Hardware\n"
-"Report, from the Help menu of this window or from the Collect logs button\n"
-"of a program error or of a failed shut down. Choose where to save the file\n"
-"(a USB stick, a floppy disk, another disk or Documents) and click Save.\n\n"
+"Open it from Start > Programs > Accessories > System Tools > Collect logs\n"
+"for CiukiOS. The Collect logs for CiukiOS... button of the Hardware Report\n"
+"window opens the same window, as do the Help menu of this window and the\n"
+"Collect logs button of a program error or of a failed shut down. Choose\n"
+"where to save the file (a USB stick, a floppy disk, another disk or\n"
+"Documents) and click Save.\n\n"
 "Before saving, user, computer and network names, user folders and file\n"
 "names, IP and MAC addresses, e-mail, IRC and Telegram names and typed text\n"
-"are removed. Nothing is sent automatically. Open %s; the report page\n"
+"are removed. Only this open collection window, with Send to ciukios.com\n"
+"when connected checked, sends the scrubbed ZIP and your optional description\n"
+"over verified HTTPS after saving. The file is kept, and a report code or\n"
+"failure reason is shown. Nothing is sent at boot or queued for later.\n"
+"If offline or the upload fails, open %s; the report page\n"
 "is linked there. Upload the ZIP by hand through the form, with a\n"
 "description of the problem. You can use another computer with Internet\n"
 "access.\n\n"
 "When CiukiOS does not start: start it in Safe mode and collect the logs\n"
 "there, or start the computer from the Setup CD and use Rescue > Collect\n"
-"logs, which reads the installed disk and saves on a USB stick. For a\n"
-"computer that stops early, choose \"Start with diagnostic logging\" in the\n"
-"Startup menu (hold Ctrl or press F8 at startup) once, then collect.\n")},
+"logs to USB, which reads the installed disk and saves on a USB stick. For\n"
+"a computer that stops early, choose \"Start with diagnostic logging\" in\n"
+"the Startup menu (hold Ctrl or press F8 at startup) once, then collect.\n")},
 {"graphics-trouble", N_("Windows game graphics problems"), NC_("help book", "Troubleshooting"),
  N_("graphics;Windows games;DirectX;OpenGL;display"),
 N_("Windows game graphics problems\n\n"
@@ -937,18 +941,18 @@ N_("Windows game graphics problems\n\n"
 "game or several. Check the game's required graphics API and the supported\n"
 "adapter and display mode. Record the exact error before changing settings.\n")},
 {"about", N_("About CiukiOS"), NC_("help book", "Reference"),
- N_("About;version;copyright;Ciuki;licence"),
+ N_("About;version;copyright;Ciuki;license"),
 N_("About CiukiOS\n"
 "\n"
 "CiukiOS - Classic computing, one woof at a time.\n"
 "\n"
 "The About CiukiOS window shows the version, a summary of this\n"
-"computer, the credits and the licences. Choose Help > About\n"
+"computer, the credits and the licenses. Choose Help > About\n"
 "CiukiOS in this window or Start > About CiukiOS to open it.\n"
 "System Information in that window gives the full hardware report.\n")},
-{"credits", N_("Credits and licences"), NC_("help book", "Reference"),
- N_("credits;licences;licenses;Tango;stb_image;Lua;newlib;copyright"),
-N_("Credits and licences\n"
+{"credits", N_("Credits and licenses"), NC_("help book", "Reference"),
+ N_("credits;licenses;licenses;Tango;stb_image;Lua;newlib;copyright"),
+N_("Credits and licenses\n"
 "\n"
 "Tango Icon Theme 0.8.90         Public Domain (assets/icons)\n"
 "stb_image v2.30, Sean Barrett   MIT or Public Domain\n"
@@ -958,10 +962,10 @@ N_("Credits and licences\n"
 "CiukiDOS                        FreeDOS components, GPL\n"
 "\n"
 "The Ciuki portrait and photograph are project assets of\n"
-"CiukiOS; the code licences do not cover them.\n"
+"CiukiOS; the code licenses do not cover them.\n"
 "\n"
-"The Credits and Licences pages of About CiukiOS list every\n"
-"component with its version and licence.\n")},
+"The Credits and Licenses pages of About CiukiOS list every\n"
+"component with its version and license.\n")},
 };
 const unsigned help_topic_count = sizeof(help_topics) / sizeof(help_topics[0]);
 

@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys; _here = str(Path(__file__).resolve().parent); sys.path.extend([] if _here in sys.path else [_here]); import runner_lifetime as lifetime  # noqa: E401,E702  fx-hostfix: host tests also load this by path or as scripts.test (cf. ntfs_fixtures.py); appended, so no sibling shadows a caller's module
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = 'tests/dos-titles/extenders.json'
@@ -59,7 +60,7 @@ def build(work, root=ROOT):
         if system=='pmodew': (folder/'pmodew.exe').write_bytes(runtime)
         env={**os.environ,'WATCOM':'/opt/watcom','INCLUDE':'/opt/watcom/h',
              'PATH':'/opt/watcom/binl64:/opt/watcom/binl:/usr/bin:/bin'}
-        subprocess.run(['/opt/watcom/binl64/wcl386','-zq','-bt=dos','-l='+system,
+        lifetime.run(['/opt/watcom/binl64/wcl386','-zq','-bt=dos','-l='+system,
                         '-dPROOF_NAME="'+name.split('.')[0]+'"','-fo=probe.o','-fe='+name,
                         str(Path(root)/'src/probes/vm/dpmi_dosproof.c')],cwd=folder,env=env,check=True)
         files[name]=(folder/name).read_bytes()

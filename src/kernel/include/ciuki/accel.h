@@ -112,8 +112,41 @@ struct accel_ops {
      * the same mode: the 2D state the engine programs at activation again,
      * the cursor hidden for the desktop to set again, then the module's
      * resume. -EBUSY when the client cannot be kept (the classic stop path
-     * then decides). Last member. */
+     * then decides). */
     int (*power)(void *, bool resume);
+    /* Private presenter handoff: release resident 2D rows before a 3D
+     * owner allocates its heap. Called with no other drawing operation,
+     * after idle proof; success returns scanout home and revokes aliases.
+     * Failure retains ownership and prevents the 3D preparation. */
+    int (*resident_release)(void *);
+    /* Optional, presenter held after a failed batch: acknowledge a completed
+     * in-place engine reset. The failed fence retains its error and partial
+     * damage; nothing is replayed. 0 proves CPU safety and a usable engine
+     * for subsequent work, with every affected 3D context invalidated.
+     * Any other result follows the existing stop/quarantine path. */
+    int (*recover_engine)(void *);
+    /* Optional retained DOS session, presenter held. NULL next parks the
+     * existing screen/clients and returns exclusive VGA authority; non-NULL
+     * restores that same lifetime against a verified matching framebuffer's
+     * new active lease. Reserve backing before hardware changes. Failure
+     * retains backing and closes admission; EOPNOTSUPP must precede changes.
+     * EINPROGRESS means LeaveVT began: withdraw the front and retain this
+     * owner for retry/rollback, even though its park failed.
+     * Ordinary mode changes/unbind still use stop. Kernel interface only.
+     * fx-chromerec Part 9: a failed session(ctx,next) leaves the device as
+     * session(ctx,NULL) left it (legacy VGA I/O and A0000h-BFFFFh released
+     * with no CPU alias, EnterVT's registers restored to its entry state,
+     * storage and authority retained), whatever the engine certificate;
+     * the contract and its sources are in video/display_session.h. */
+    int (*session)(void *, const struct fb_device *next);
+    /* Return the positive authorized byte count, up to the requested extent,
+     * of the retained session's measured exclusive CPU aperture, or errno.
+     * The common DOS mapper withdraws its alias before session resumes. */
+    int (*session_aperture)(void *, uint32_t start, uint32_t bytes);
+    /* Private common containment transaction, presenter held. Keeps mode,
+     * generation, clients and BOs; success requires the driver's complete
+     * reinitialization and functional certificate. Failure retains them. */
+    int (*recover_live)(void *);
 };
 struct vfs;
 /* -EOPNOTSUPP guarantees no submission and no modified pixels. Legacy

@@ -18,14 +18,15 @@
 #include <stdio.h>
 #include <string.h>
 #define CHECK(c) do { if (!(c)) { fprintf(stderr,"nouveau DDX model: line %u: %s (fault %s)\n",__LINE__,#c,port?nouveau_ddx_fault(port):"closed");return -1;} } while(0)
+#include "nouveau_ddx_rotation.h"
 static int map_absent(void *ctx,enum xddx_map_kind k,uint64_t phys,uint32_t bytes,void **out)
 { (void)ctx;(void)k;(void)phys;(void)bytes;*out=NULL;return -95; }
 static void unmap_absent(void *ctx,enum xddx_map_kind k,void *p,uint32_t bytes)
 { (void)ctx;(void)k;(void)p;(void)bytes; }
-static uint32_t read_absent(void *ctx,uint32_t o,unsigned w) { (void)ctx;(void)o;(void)w;return ~0u; }
-static void write_absent(void *ctx,uint32_t o,unsigned w,uint32_t v) { (void)ctx;(void)o;(void)w;(void)v; }
-static uint8_t in_absent(void *ctx,uint16_t port) { (void)ctx;(void)port;return 0xff; }
-static void out_absent(void *ctx,uint16_t port,uint8_t value) { (void)ctx;(void)port;(void)value; }
+static uint32_t read_absent(void *ctx,uint32_t o,unsigned w) { (void)ctx;(void)o;(void)w;abort(); }
+static void write_absent(void *ctx,uint32_t o,unsigned w,uint32_t v) { (void)ctx;(void)o;(void)w;(void)v;abort(); }
+static uint8_t in_absent(void *ctx,uint16_t port) { (void)ctx;(void)port;abort(); }
+static void out_absent(void *ctx,uint16_t port,uint8_t value) { (void)ctx;(void)port;(void)value;abort(); }
 static void delay(void *ctx,unsigned us) { (void)ctx;(void)us; }
 static uint64_t clock_us(void *ctx) { (void)ctx;static uint64_t ticks;return ++ticks; }
 static void *allocate(void *ctx,size_t bytes) { (void)ctx;return calloc(1,bytes); }
@@ -52,7 +53,8 @@ static int verify_gray(PixmapPtr pix,int x,int y)
     return 0;
 }
 static void *retained_fixture;
-int nouveau_ddx_model_run(struct nv61 *device,uint16_t pci_device,void (*stall)(void *),void *stall_arg)
+int nouveau_ddx_model_run(struct nv61 *device,uint16_t pci_device,void (*stall)(void *),void *stall_arg,
+                          uint32_t (*read_register)(void *,uint32_t))
 {
     struct xddx *port=NULL;
     struct fixture { struct nouveau_ddx_drm drm;struct xddx_services services; } *fixture=calloc(1,sizeof(*fixture));
@@ -74,6 +76,19 @@ int nouveau_ddx_model_run(struct nv61 *device,uint16_t pci_device,void (*stall)(
     CHECK(published.pixels && published.width==640 && published.height==480 &&
           published.bpp==32 && published.depth==24 && published.pitch>=640*4 && published.bytes>=published.pitch*480);
     CHECK(port->current && port->current->exa && port->current->dri2);
+    CHECK(nouveau_ddx_cursor_capable(port));
+    uint8_t cursor_source[512]={1},cursor_mask[512]={3};
+    CHECK(!nouveau_ddx_cursor_image(port,cursor_source,cursor_mask,0x123456,0xabcdef));
+    CHECK(!nouveau_ddx_cursor_move(port,23,29) && !nouveau_ddx_cursor_show(port,true) && !nouveau_ddx_fault(port));
+    CHECK(read_register(stall_arg,0x680300)==0x001d0017 || read_register(stall_arg,0x682300)==0x001d0017);
+    uint32_t cursor0=read_register(stall_arg,0x680300),cursor1=read_register(stall_arg,0x682300);
+    port->engine_timeouts++;
+    CHECK(!nouveau_ddx_cursor_capable(port) && nouveau_ddx_cursor_move(port,99,77)==-5);
+    CHECK(nouveau_ddx_cursor_image(port,cursor_source,cursor_mask,0,0)==-5 && nouveau_ddx_cursor_show(port,true)==-5);
+    CHECK(read_register(stall_arg,0x680300)==cursor0 && read_register(stall_arg,0x682300)==cursor1);
+    port->engine_timeouts--; /* synthetic entry guard, not a hardware recovery */
+    CHECK(!nouveau_ddx_cursor_show(port,false));
+    CHECK(!nouveau_rotation_test(port));
     PixmapPtr screen=&port->current->screen.pixmap;
     CHECK(!nouveau_ddx_fill(port,3,5,32,16,0x00123456));
     uint32_t front_pixel=0;
@@ -168,7 +183,7 @@ int nouveau_ddx_model_run(struct nv61 *device,uint16_t pci_device,void (*stall)(
     const struct linuxdrm_user user={0};
     /* GET_MAGIC has no nested pointers; its argument is the trusted window. */
     CHECK(!linuxdrm_ioctl(client_file,DRM_IOCTL_GET_MAGIC,&auth,sizeof(auth),(uintptr_t)&auth,&user));
-    CHECK(!drmAuthMagic(DRIMasterFD(port->current->scrn),auth.magic));
+    CHECK(!drmAuthMagic(xddx_kms_master_fd(port->current->scrn),auth.magic));
     struct drm_gem_open imported={.name=buffers[1]->name};
     CHECK(!linuxdrm_ioctl(client_file,DRM_IOCTL_GEM_OPEN,&imported,sizeof(imported),(uintptr_t)&imported,&user));
     CHECK(imported.handle && imported.size>=32u*16u*4u);
@@ -187,4 +202,108 @@ int nouveau_ddx_model_run(struct nv61 *device,uint16_t pci_device,void (*stall)(
     free(fixture);
     puts("nouveau whole DDX model: Probe/PreInit/ScreenInit, KMS, EXA solid/copy/composite with BO fences, textured Xv pixels, DRI2 names/client import/swap, VT leave/enter, teardown PASS");
     return 0;
+}
+
+/* fx-nvops round A6 (design section 33): Stand by of the whole DDX as
+ * nouveau61_platform.c runs it. Suspend (ddx_power): the DDX's sync, the
+ * cursor hidden, LeaveVT (nouveau_ddx_leave: xf86-video-nouveau
+ * NVLeaveVT, drmDropMaster); then `cycle` (the test's owner: hold with
+ * the DDX's kernel views, nv61_suspend, the board's context lost,
+ * nv61_resume, release). Resume (pm_reenter): EnterVT with the same
+ * layout and mode (NVEnterVT, drmSetMaster, xf86SetDesiredModes), the same
+ * pinned front at the same place, scanned out from it again, drawing and
+ * the cursor again. Phase 1 repeats it after a mode change (a new screen
+ * at 800x600, 16 bpp). */
+int nouveau_ddx_model_power(struct nv61 *device,uint16_t pci_device,
+                            int (*cycle)(void *,struct nv61 *,unsigned views,int phase),void *cycle_ctx,
+                            uint32_t (*read_register)(void *,uint32_t),void *reg_ctx)
+{
+    struct xddx *port=NULL;
+    struct fixture { struct nouveau_ddx_drm drm;struct xddx_services services; } *fixture=calloc(1,sizeof(*fixture));
+    CHECK(fixture);
+    struct nouveau_ddx_drm *drm=&fixture->drm;
+    *drm=(struct nouveau_ddx_drm){.device=device,.pci={.vendor=0x10de,.device=pci_device,.bus=1,.primary=true}};
+    fixture->services=(struct xddx_services){.ctx=device,.map=map_absent,.unmap=unmap_absent,.reg_read=read_absent,
+        .reg_write=write_absent,.port_in=in_absent,.port_out=out_absent,.delay_us=delay,.now_us=clock_us,
+        .alloc=allocate,.free=release,.log=message,.gpu_quiesce=stopped,.drm=&nouveau_ddx_drm_ops,.drm_ctx=drm};
+    const struct xddx_layout layouts[2]={{.bpp=32,.depth=24,.pitch_pixels=640},{.bpp=16,.depth=16,.pitch_pixels=800}};
+    const struct xddx_mode modes[2]={{.width=640,.height=480,.refresh=60},{.width=800,.height=600,.refresh=60}};
+    static const uint32_t colours[2][2]={{0x00123456,0x00778899},{0x00001234,0x0000a5c3}};
+    uint8_t cursor_source[512]={1},cursor_mask[512]={3};
+    for(int phase=0;phase<2;phase++) {
+        const struct xddx_layout *l=&layouts[phase];const struct xddx_mode *m=&modes[phase];
+        struct nouveau_ddx_surface published,again;
+        CHECK(!nouveau_ddx_start(&drm->pci,&fixture->services,l,m,&port,&published));
+        CHECK(published.width==m->width && published.height==m->height && published.bpp==l->bpp);
+        PixmapPtr screen=&port->current->screen.pixmap;
+        CHECK(!nouveau_ddx_fill(port,3,5,32,16,colours[phase][0]) && !verify_pixel(screen,4,6,colours[phase][0]));
+        CHECK(nouveau_ddx_cursor_capable(port));
+        CHECK(!nouveau_ddx_cursor_image(port,cursor_source,cursor_mask,0x123456,0xabcdef));
+        CHECK(!nouveau_ddx_cursor_move(port,23,29) && !nouveau_ddx_cursor_show(port,true));
+        /* ddx_power(false) */
+        CHECK(!nouveau_ddx_sync(port) && !nouveau_ddx_cursor_show(port,false));
+        CHECK(!nouveau_ddx_leave(port));
+        CHECK(drm->views);
+        CHECK(!cycle(cycle_ctx,device,drm->views,phase));
+        /* ddx_power(true): pm_reenter */
+        CHECK(!nouveau_ddx_enter(port,l,m));
+        CHECK(!nouveau_ddx_surface(port,&again));
+        CHECK(again.pixels==published.pixels && again.offset==published.offset && again.pitch==published.pitch &&
+              again.height==published.height && again.bpp==l->bpp);
+        /* nv04_display_init(resume) re-pinned the front and forced its mode:
+         * a head scans out from it again (PCRTC_START, dispnv04/crtc.c
+         * nv04_crtc_do_mode_set_base). */
+        CHECK(read_register(reg_ctx,0x600800)==again.offset || read_register(reg_ctx,0x602800)==again.offset);
+        /* the desktop's repaint after Stand by (fbdev's epoch) */
+        CHECK(!nouveau_ddx_fill(port,0,0,(int)m->width,(int)m->height,colours[phase][1]));
+        screen=&port->current->screen.pixmap;
+        CHECK(!verify_pixel(screen,2,2,colours[phase][1]) && !verify_pixel(screen,(int)m->width-1,(int)m->height-1,
+              colours[phase][1]));
+        uint32_t front=0;
+        memcpy(&front,(char *)again.pixels+(m->height-1)*again.pitch+(m->width-1)*(again.bpp/8),again.bpp/8);
+        CHECK((front&((1u<<(l->bpp==32?24:16))-1))==(colours[phase][1]&((1u<<(l->bpp==32?24:16))-1)));
+        CHECK(!nouveau_ddx_cursor_image(port,cursor_source,cursor_mask,0x123456,0xabcdef));
+        CHECK(!nouveau_ddx_cursor_move(port,31,37) && !nouveau_ddx_cursor_show(port,true));
+        CHECK(read_register(reg_ctx,0x680300)==0x0025001f || read_register(reg_ctx,0x682300)==0x0025001f);
+        CHECK(!nouveau_ddx_fault(port));
+        /* the mode change of phase 1: a new screen, as the platform's
+         * generation change (ddx_withdraw, nouveau_ddx_start) */
+        CHECK(!nouveau_ddx_destroy(port));port=NULL;
+        CHECK(!drm->files && !drm->mappings && !drm->master && !drm->views);
+    }
+    free(fixture);
+    puts("nouveau whole DDX Stand by: LeaveVT, nouveau suspend to D3hot, context lost, resume, EnterVT on the same pinned front, scanout, repaint and cursor; again after a mode change to 800x600x16 PASS");
+    return 0;
+}
+
+/* fx-fslife Round 4: retain the same whole-DDX client for the common
+ * lifecycle harness, instead of running unrelated driver/policy tests. */
+#include "fullscreen_model.h"
+#include <assert.h>
+static struct xddx *fl_port;
+static struct nouveau_ddx_drm fl_drm;
+static struct xddx_services fl_services;
+static struct fslife_model fl_model;
+static int fl_mode(int game)
+{
+    (void)game;
+    int e=fl_port?nouveau_ddx_destroy(fl_port):0;fl_port=NULL;
+    if(e)return e;
+    const struct xddx_layout l={32,24,640};const struct xddx_mode m={640,480,60};
+    struct nouveau_ddx_surface s;
+    e=nouveau_ddx_start(&fl_drm.pci,&fl_services,&l,&m,&fl_port,&s);
+    if(!e){fl_model.pixels=s.pixels;fl_model.pitch=s.pitch;}
+    return e;
+}
+static int fl_fill(unsigned x,unsigned y,unsigned w,unsigned h,uint32_t colour)
+{ int e=nouveau_ddx_fill(fl_port,x,y,w,h,colour);return e?e:nouveau_ddx_sync(fl_port); }
+static void fl_close(void) { assert(!nouveau_ddx_destroy(fl_port));fl_port=NULL; }
+struct fslife_model *nouveau_ddx_lifecycle_open(struct nv61 *device,uint16_t pci_device)
+{
+    fl_drm=(struct nouveau_ddx_drm){.device=device,.pci={.vendor=0x10de,.device=pci_device,.bus=1,.primary=true}};
+    fl_services=(struct xddx_services){.ctx=device,.map=map_absent,.unmap=unmap_absent,.reg_read=read_absent,
+        .reg_write=write_absent,.port_in=in_absent,.port_out=out_absent,.delay_us=delay,.now_us=clock_us,
+        .alloc=allocate,.free=release,.log=message,.gpu_quiesce=stopped,.drm=&nouveau_ddx_drm_ops,.drm_ctx=&fl_drm};
+    fl_model=(struct fslife_model){"nv2d",640,480,2560,32,NULL,fl_mode,fl_fill,fl_close};
+    assert(!fl_mode(0));return &fl_model;
 }

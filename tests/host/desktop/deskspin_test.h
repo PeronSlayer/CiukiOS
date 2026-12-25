@@ -105,6 +105,28 @@ static void test_deskspin(void)
     assert(forced_at>=205000 && forced_at<=205300 && !__atomic_load_n(&links_starting,__ATOMIC_ACQUIRE));
     printf("deskspin turn: no scan during the %u seed writes, one %u ms after the last; a burst during a start scanned at +%u ms (start ends at +5000)\n",
            (unsigned)DESKSPIN_SEEDS,seed_scan_ms,forced_at-200000);
+    d->v3_links_force=0;
+    /* fx-restoreframe item 2: the end of a display lease. A burst signalled
+     * as the lease is revoked (acc-indexed-ddraw-640: the paced scan, why=0x4,
+     * 150 ms after every revoke) waits while the restore frame is owed
+     * (v3_restoring) and while the repair of the lost screen owes rows
+     * (completion_repair), and a running scan pauses meanwhile
+     * (links_starting); the scan is asked for within one hold period of the
+     * repair's end. */
+    deskspin_signal(d,300000); d->v3_restoring=1;
+    assert(desk_display_returning(d));
+    for (t=300000;t<=301400;t+=50) {
+        if (t==300100) { d->v3_restoring=0; d->completion_repair=1; }   /* the first frame shown: the repair goes on */
+        deskspin_turn(d,t); assert(!(d->v3_links_force&DESK_LINKS_SCAN)); assert(__atomic_load_n(&links_starting,__ATOMIC_ACQUIRE)==1);
+    }
+    d->completion_repair=0;   /* the last owed row presented at +1400 */
+    assert(!desk_display_returning(d));
+    for (forced_at=0;t<=302500 && !forced_at;t+=50) { deskspin_turn(d,t); if (d->v3_links_force&DESK_LINKS_SCAN) forced_at=(unsigned)t; }
+    assert(forced_at && forced_at<=301450+LINKS_PACE_HOLD_NS/1000000ull && !__atomic_load_n(&links_starting,__ATOMIC_ACQUIRE));
+    /* A restore that failed for good holds nothing. */
+    d->v3_restoring=1; d->v3_lease_state=3; assert(!desk_display_returning(d)); d->v3_restoring=0; d->v3_lease_state=0;
+    printf("PASS fx-restoreframe deskspin: a burst at a lease's end waits for the restore frame and the repair (no scan for 1400 ms, running scans paused), scanned at +%u ms\n",
+           forced_at-300000);
     links_watch=(struct links_watch_set){0}; links_pace=(struct links_pace){0};
     custom_worker=saved_custom;
 
@@ -124,6 +146,18 @@ static void test_deskspin(void)
     assert(w->scans==1 && links_priority_step==CIUKI_THREAD_PRIORITY_NORMAL && strstr(links_record_last,"links-scan n=1 ") && strstr(links_record_last," prio=0 "));
     links_scan_once(w,0);
     assert(w->scans==2 && links_priority_step==CIUKI_THREAD_PRIORITY_NORMAL && strstr(links_record_last,"links-scan n=2 ") && strstr(links_record_last," prio=-15 "));
+    /* fx-ptdesk: the record names why the scan ran and how long it waited. A forced request (a
+     * program's last window: no reason of its own) and the 60 s fallback, then the scan that takes them. */
+    assert(strstr(links_record_last," why=0x0 queued_ms=0 start_ms="));
+    d->v3_links_force=DESK_LINKS_SCAN; links_why=0; w->scanning=0;
+    links_request(w,d,7000000000ull);
+    assert(w->scan_requested && w->why==LINKS_WHY_OTHER && w->asked_ns==7000000000ull && !d->v3_links_force);
+    links_why=LINKS_WHY_WATCH; d->v3_links_force=DESK_LINKS_SCAN;
+    links_request(w,d,7500000000ull);
+    assert(w->why==(LINKS_WHY_OTHER|LINKS_WHY_WATCH) && w->asked_ns==7000000000ull && !links_why);
+    w->scan_why=w->why; w->scan_asked_ns=w->asked_ns; w->why=0; w->asked_ns=0; w->scan_requested=0;
+    links_scan_once(w,0);
+    { char want[64]; snprintf(want,sizeof(want)," why=0x%x queued_ms=",LINKS_WHY_OTHER|LINKS_WHY_WATCH); assert(strstr(links_record_last,want)); }
     printf("deskspin record: %s",links_record_last);
 
     /* 4. links_snapshot: an unchanged publication is neither compared nor copied. */

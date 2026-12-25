@@ -4,7 +4,7 @@
 #define MACH64_DRIVER_MODEL_H
 #include <stdbool.h>
 #include <stdint.h>
-enum { FX_CONFIG_CHIP_ID, FX_CRTC_OFF_PITCH, FX_CRTC_GEN_CNTL, FX_MEM_CNTL, FX_SCRATCH_REG1 };
+enum { FX_CONFIG_CHIP_ID, FX_CRTC_OFF_PITCH, FX_CRTC_GEN_CNTL, FX_MEM_CNTL, FX_SCRATCH_REG1, FX_CONFIG_CNTL, FX_BUS_CNTL };
 /* An E500-like chip in the firmware's 1024x768 mode (chip_init); the entry
  * picture is the reference of fx_picture_kept. */
 void fx_chip_init(uint16_t device, bool panel, unsigned bpp, uint8_t rev, unsigned mem_cntl, bool no_bar2);

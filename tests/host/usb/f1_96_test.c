@@ -7,6 +7,7 @@
 #define main storage_fixture_main
 #include "storage_test.c"
 #undef main
+#include <ciuki/system_settings.h>   /* struct system_perf, the removable write-behind option (fx-vcache) */
 
 /* The queue's adaptive split measures the same model clock as the HC. */
 uint32_t fs_host_clock_ms(void) { return (uint32_t)m.now; }
@@ -259,9 +260,24 @@ static void copy(const char *path,unsigned latency,bool old_policy,uint64_t *rea
  * application chunks and in 1 MiB chunks. Each write() is one FAT growth
  * group: data, detached chain, link and directory entry, each closed by a
  * SYNCHRONIZE CACHE barrier, so larger chunks issue far fewer barriers. */
-static void write_chunks(const char *path)
+/* fx-vcache: fat.c reads the removable write-behind option through this weak
+ * hook (no settings service here: NULL is the installed default, off). */
+static const struct system_perf *perf_policy;
+const struct system_perf *system_performance(void) { return perf_policy; }
+static unsigned lazy_checkpoints, lazy_name_checkpoints;
+void cache_checkpoint_observer(void)
 {
-    uint64_t ms[2]; unsigned flushes[2], commands[2];
+    lazy_checkpoints++;
+    const struct block_cache *cache=&storage_get()->cache;
+    for(unsigned i=0;i<CACHE_DEVICES;i++)
+        if(cache->devices[i].barrier_active && (cache->devices[i].ordered_used&(1u<<CACHE_NAMES)))
+            lazy_name_checkpoints++;
+}
+static void write_chunks_policy(const char *path, bool removable_write_behind)
+{
+    struct system_perf policy=system_perf_default(); policy.removable_write_behind=1;
+    perf_policy=removable_write_behind ? &policy : 0;
+    uint64_t ms[2]; unsigned flushes[2], commands[2], checkpoints[2], name_checkpoints[2];
     for(unsigned big=0;big<2;big++) {
         begin(path,1);
         struct storage *s=storage_get();
@@ -270,26 +286,64 @@ static void write_chunks(const char *path)
         struct vfs_table *t=calloc(1,sizeof(*t));assert(t && !vfs_table_init(&s->vfs,t,4));
         int h=vfs_open(t,"E:/CHUNK.BIN",VFS_READ|VFS_WRITE|VFS_CREATE|VFS_EXCLUSIVE,VFS_DENY_NONE,0);assert(h>=0);
         unsigned chunk=big ? 1u<<20 : 65536u;size_t done;
-        uint64_t start=m.now;unsigned f0=m.flushes,w0=m.writes;
+        uint64_t start=m.now;unsigned f0=m.flushes,w0=m.writes,c0=lazy_checkpoints,n0=lazy_name_checkpoints;
         for(unsigned at=0;at<COPY_BYTES;at+=chunk) {
             unsigned n=COPY_BYTES-at<chunk ? COPY_BYTES-at : chunk;
             assert(!vfs_write(t,h,pattern+at,n,&done) && done==n);
         }
-        assert(!vfs_commit(t,h) && !vfs_close(t,h));
+        unsigned write_flushes=m.flushes-f0;
+        assert(!vfs_commit(t,h));
+        unsigned commit_flushes=m.flushes-f0-write_flushes;
+        assert(!vfs_close(t,h));
+        unsigned close_flushes=m.flushes-f0-write_flushes-commit_flushes;
+        assert(!close_flushes);
         ms[big]=m.now-start;flushes[big]=m.flushes-f0;commands[big]=m.writes-w0;
-        printf("fx-17 write chunk=%u KiB: 5 MB to stick ms=%llu KB/s=%llu WRITE(10)=%u SYNCHRONIZE_CACHE=%u\n",chunk/1024,
-               (unsigned long long)ms[big],(unsigned long long)(COPY_BYTES*1000ull/1024/ms[big]),commands[big],flushes[big]);
+        checkpoints[big]=lazy_checkpoints-c0;
+        name_checkpoints[big]=lazy_name_checkpoints-n0;
+        printf("fx-17 write chunk=%u KiB removable_write_behind=%u: 5 MB to stick ms=%llu KB/s=%llu WRITE(10)=%u SYNCHRONIZE_CACHE=%u (writes=%u commit=%u close=%u checkpoints=%u names=%u)\n",
+               chunk/1024,removable_write_behind,(unsigned long long)ms[big],(unsigned long long)(COPY_BYTES*1000ull/1024/ms[big]),
+               commands[big],flushes[big],write_flushes,commit_flushes,close_flushes,checkpoints[big],name_checkpoints[big]);
         vfs_table_destroy(t);free(t);free(pattern);end();
     }
-    /* fx-acc26 round 3: ordinary writes complete into the write-behind
-     * cache and C2 barriers close whole batches (Windows 98 VCACHE lazy
-     * writer), so the application chunk no longer sets the barrier count.
-     * Before it, 64 KiB chunks cost 336 SYNCHRONIZE CACHE and 1 MiB chunks
-     * 84 (16 per MiB); both must now stay within 4 per MiB, identical. */
+    perf_policy=0;
+    if (!removable_write_behind) {
+        /* fx-vcache (owner decision 2026-11-27, docs/design/fat-metadata-write-
+         * behind.md): removable write-behind is off by default, as Windows 98's
+         * "Enable write-behind caching on all removable disk drives"; each
+         * write() completes through the full durable drain (64 KiB chunks:
+         * 336 SYNCHRONIZE CACHE, 1 MiB chunks: 84), fx-17's original rule. */
+        assert(flushes[1]*4<=flushes[0] && ms[1]<ms[0]);
+        puts("PASS fx-17 removable write-behind off (default): 1 MiB application writes cut the stick barrier count fourfold on 512-byte clusters and finish sooner than 64 KiB writes");
+        return;
+    }
+    /* fx-acc26 round 3, with the removable option on: ordinary writes
+     * complete into the write-behind cache and C2 barriers close whole
+     * batches (Windows 98 VCACHE lazy writer), so the application chunk no
+     * longer sets the barrier count: identical for both chunk sizes.
+     * Bound per checkpoint (fx-integfix11 round 2, lead decision D1;
+     * fat-metadata-write-behind.md "Dirty-budget wakeup versus pressure"),
+     * replacing fx-acc26's "4 per MiB", which predates fx-vcache's phase
+     * split:
+     * - Checkpoints: one per 1 MiB of initialized data (the dirty budget is
+     *   1 MiB on this cache, so its wakeup coincides), the commit closes the
+     *   tail (the partial final batch): ceil(COPY_BYTES/MiB) = 6.
+     * - Per checkpoint: DATA, detached CHAIN, live LINK, DIRECTORY sharing
+     *   the final flush with HINT = 4 SYNCHRONIZE CACHE.
+     * - NAMES only for an entry with long-name slots (publish() writes them
+     *   before the owning entry). Final-round merge 2026-12-19: since
+     *   fx-fatalias, CHUNK.BIN (an upper-case 8.3 name) is created without
+     *   long-name slots, as Windows 98 does, so this copy has no NAMES
+     *   phase.
+     * Measured on the merged tree: 6 checkpoints, 0 with NAMES, 24 = 6*4
+     * SYNCHRONIZE CACHE, 198 WRITE(10). */
     assert(flushes[0]==flushes[1] && commands[0]==commands[1] && ms[0]==ms[1]);
-    assert((uint64_t)flushes[0]*1024u*1024u<=4ull*COPY_BYTES);
-    puts("PASS fx-17 5 MB to the stick: 64 KiB and 1 MiB application writes issue the same batched write-behind barriers, at most 4 SYNCHRONIZE CACHE per MiB");
+    unsigned batches=(COPY_BYTES+(1u<<20)-1)/(1u<<20);
+    assert(checkpoints[0]==checkpoints[1] && checkpoints[0]<=batches);
+    assert(name_checkpoints[0]==0 && name_checkpoints[1]==0);   /* 8.3 upper-case name: no LFN slots */
+    assert(flushes[0]<=4u*batches+name_checkpoints[0]);
+    puts("PASS fx-17 removable write-behind on: 64 KiB and 1 MiB application writes issue the same batched write-behind barriers, at most 4 SYNCHRONIZE CACHE per 1 MiB checkpoint, no NAMES phase for the 8.3 name, no close flush");
 }
+static void write_chunks(const char *path) { write_chunks_policy(path,false); write_chunks_policy(path,true); }
 /* fx-17: T23 e831e685 read 7 MB from the stick at 192 KB/s overall with
  * 64 KiB READ(10)s (about 5 packets per frame). A stick that NAKs while it
  * fetches the next flash page ends the bulk QH's single per-frame visit;

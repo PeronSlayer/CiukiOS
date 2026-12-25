@@ -373,20 +373,67 @@ class RealTree(unittest.TestCase):
         self.assertEqual(self.res["exports"]["pmm_free_owned"]["target"], "kmod_checked_pmm_free_owned")
         self.assertNotIn("kmod_checked_kfree", self.res["exports"])
 
+    def test_graphics_wait_point_is_exported(self):
+        # fx-kstall: loadable hardware owners must reach the presenter's
+        # audited scheduling boundary, without importing mutable CPU data.
+        self.assertEqual(self.res["exports"]["fbdev_hw_wait_point"]["kind"], "code")
+        self.assertNotIn("g_tsc_per_ms", self.res["exports"])
+
+    def test_presenter_stop_authority_is_exported(self):
+        for name in ("fbdev_stop_task", "fbdev_change_stopping"):
+            self.assertEqual(self.res["exports"][name]["kind"], "code")
+            self.assertIsNone(self.res["exports"][name]["retains"])
+
+    def test_registry_aperture_services_are_exported_without_retained_callbacks(self):
+        for name in ("registry_replace_mmio", "registry_mmio_view_open",
+                     "registry_mmio_view_valid", "registry_mmio_view_close",
+                     "fbdev_change_take_aperture", "fbdev_aperture_quiesce", "fbdev_aperture_restore"):
+            entry = self.res["exports"][name]
+            self.assertEqual(entry["kind"], "code", name)
+            self.assertIsNone(entry["retains"], name)
+
+    def test_intel_display_owner_imports_are_exported(self):
+        # fx-intelops round 11 (lead decision 1 of R10.8): INTEL.CKM's i810/i815 DDX owner
+        # (intelddx/owner.c) runs fbdev's change transaction and the i81x GTT handover; its i810 3D
+        # owner (i810/i8103d_owner.c) reads the native engine's GTT backing.
+        ex = self.res["exports"]
+        for name in ("fbdev_change_begin", "fbdev_change_commit", "fbdev_change_end",
+                     "ciuki_agp_i81x_handover_end", "i810_gtt_region"):
+            self.assertEqual(ex[name]["kind"], "code", name)
+            self.assertIsNone(ex[name]["retains"], name)
+        # begin keeps the owner's context and callbacks until a successful end (KM10.7).
+        self.assertEqual(ex["ciuki_agp_i81x_handover_begin"]["kind"], "code")
+        self.assertEqual(ex["ciuki_agp_i81x_handover_begin"]["retains"],
+                         ("ciuki_agp_i81x", "ciuki_agp_i81x_handover_end"))
+        self.assertIn("ciuki_agp_i81x_references", self.res["scanners"])
+
     def test_retains_registrations_are_paired(self):
         ex = self.res["exports"]
         for name, (table, release) in {n: e["retains"] for n, e in ex.items() if e["retains"]}.items():
             self.assertIn(f"{table}_references", self.res["scanners"], name)
             self.assertTrue(release == "none" or release in ex, name)
         for name in ("irq_chain_add", "ktimer_arm", "task_create_kernel", "kwork_queue", "hangdiag_display_reporter",
-                     "gameport_admit_borrowed"):
+                     "gameport_admit_borrowed", "kwork_latch_raise", "fbdev_native_publish"):
             self.assertIsNotNone(ex[name]["retains"], name)
+        # fx-irqchain round 2: a module's work latch is retained by the kwork table and released by
+        # the cancel-and-wait; the cancel and the flush are plain exports.
+        self.assertEqual(ex["kwork_latch_raise"]["retains"], ("kwork", "kwork_latch_cancel_sync"))
+        for name in ("kwork_latch_cancel", "kwork_latch_flush", "kwork_latch_cancel_sync"):
+            self.assertIn(name, ex)
+            self.assertIsNone(ex[name]["retains"], name)
+        self.assertEqual(ex["fbdev_native_publish"]["retains"], ("fbdev_native", "fbdev_native_withdraw"))
+        # One retained KMS ownership record for every Linux DRM provider.
+        self.assertEqual(ex["fbdev_native_attach"]["retains"], ("fbdev_native", "fbdev_native_withdraw"))
+        self.assertNotIn("display_kms_scanout_register", ex)
+        self.assertNotIn("display_kms_scanout_unregister", ex)
+        self.assertEqual(ex["display_kms_register"]["retains"], ("display_slot", "display_kms_unregister"))
 
     def test_addin_schema_matches_the_loader_contract(self):
         root = self.res["schemas"][self.res["classes"][K.CLASS_VALUES["CKM_ADDIN"]]]
         self.assertEqual(root["name"], "display_addin")
         fields = {f["name"]: f for f in root["fields"]}
-        for name in ("bind", "query", "stop", "call", "process_exit", "display_event", "power_down"):
+        for name in ("bind", "query", "stop", "call", "process_exit", "display_event", "power_down", "user_fault",
+                     "user_step", "user_access"):
             self.assertEqual(fields[name]["kind"], K.FIELD_CODE, name)
         self.assertEqual(fields["matches"]["kind"], K.FIELD_ARRAY)
         self.assertEqual(fields["matches"]["elem"], 6)

@@ -55,7 +55,14 @@ void task_reap(struct task *t) { assert(t==&task && t->state==T_ZOMBIE);reaps++;
 static int kms_probe_locked(void *arg)
 { (void)arg; assert(platform.persistent && platform.port && !pin); persistent_probes++; return persistent_error; }
 int w32_render3d_locked(int (*fn)(void *),void *arg) { reservations++; return fn(arg); }
+/* fx-intelops rounds 10-11: the stopped X server's front view that a desktop
+ * frame or the unbind releases (i915_uxa.inc; no X server in this fixture). */
+static struct { const void *view; void *server; } uxa;
+static unsigned view_releases;
+static void uxa_view_release(void) { view_releases++; uxa.view=NULL; }
+int w32_render3d_try_locked(int (*fn)(void *),void *arg) { return fn(arg); }
 int intel_i915_probe(uint32_t);
+int intel_i915_unbind_ready(void);
 #include "i915_prepare.inc"
 #include "i915_admission.inc"
 static void run_worker(void) { assert(queued_fn);queued_fn(queued_arg);task.state=T_ZOMBIE; }
@@ -99,6 +106,18 @@ int main(void)
     assert(prepare(5)==-ETIMEDOUT && platform.lost && platform.port && pins==unpins);
     attempted=loads;current_generation=6;
     assert(prepare(6)==-ENODEV && !admission_pending(6) && loads==attempted);
-    puts("PASS Intel admission: ordinary idle worker/first OPEN, read-only QUERY, generation pins, refusal caching, live hang retained");
+    /* Round 11 (review r4 finding 3): no desktop frame follows an unbind.
+     * unbind_ready refuses while the probe worker runs module code, then
+     * reaps its zombie itself; with no X view left it answers 0. */
+    platform.lost=false;platform.port=NULL;selftest_error=0;stop_error=0;memory_failure=false;current_generation=7;
+    assert(admission_pending(7));
+    intel_i915_desktop_presented(7);
+    unsigned reaped=reaps;
+    assert(probe_task && intel_i915_unbind_ready()==-EBUSY && reaps==reaped);
+    run_worker();
+    assert(!intel_i915_unbind_ready() && reaps==reaped+1 && !probe_task && !view_releases);
+    assert(!intel_i915_unbind_ready() && reaps==reaped+1);
+    puts("PASS Intel admission: ordinary idle worker/first OPEN, read-only QUERY, generation pins, refusal caching, live hang retained, "
+         "unbind waits for the probe worker and reaps it");
     return 0;
 }

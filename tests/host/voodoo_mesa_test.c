@@ -25,6 +25,7 @@
  * 4x4 dither), so every pixel of the three triangles is checked against
  * the colour worked out from the vertices, in screen orientation (GL window
  * row y is screen row 479 - y). */
+#include "voodoo_transport.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,6 +36,7 @@
 #include "glue.h"
 #include "voodoo_model.h"
 #include "../../src/kernel/drivers/video/voodoo/voodoo_owner.h"
+#include "user_trap_host.h"
 
 #if CIUKI_VOODOO_CHIP_DEVICE == 2
 #define CHIP_CVG 1
@@ -113,9 +115,9 @@ static int transport(void *opaque, unsigned command, void *record, size_t bytes)
         k = malloc(bytes);
         memcpy(k, record, bytes);
     }
-    if (command == CM_VOODOO_OPEN) m.check = 0;      /* the kernel's own bring-up renders anywhere */
-    int e = voodoo_owner_control(&owner, PID, command, k, (uint32_t)bytes);
-    if (command == CM_VOODOO_OPEN && !e) {
+    if ((command == CM_VOODOO_OPEN || command == CM_VOODOO_OPEN_VIDEO || command == CM_VOODOO_OPEN_INI)) m.check = 0;      /* the kernel's own bring-up renders anywhere */
+    int e = voodoo_host_control(&owner, PID, command, k, (uint32_t)bytes);
+    if ((command == CM_VOODOO_OPEN || command == CM_VOODOO_OPEN_VIDEO || command == CM_VOODOO_OPEN_INI) && !e) {
         m.check = 1;
         open_fifo_violations = m.fifo_violations;
     }
@@ -135,11 +137,12 @@ static void setup(void)
 {
     if (CHIP_CVG) vm_init(&m, 1, DAC_ICS, 4, 2, 4, 4);       /* Voodoo2 12 MiB */
     else vm_init(&m, 0, DAC_ATT, 2, 1, 2, 0);                 /* Voodoo Graphics 4 MiB */
-    struct voodoo_io io = {&m, vm_cfg_read, vm_cfg_write, vm_read, vm_write, vm_write16, vm_now, vm_delay};
+    struct voodoo_io io = {&m, vm_cfg_read, vm_cfg_write, vm_read, vm_write, vm_write16, vm_now, vm_delay, vm_lfb};
     struct voodoo_display d = {&desk, desk_acquire, desk_release};
     memset(commands, 0, sizeof(commands));
     last_error = 0;
     CHECK(voodoo_owner_claim(&owner, &io, CHIP_CVG ? 0x0002 : 0x0001, 2, &d) == 0);
+    user_trap_host_voodoo(&owner, PID);
 }
 
 static uint32_t pixel(int buffer, uint32_t x, uint32_t y)
@@ -638,7 +641,7 @@ static struct cm_context *open_context(int fullscreen)
 {
     static struct cm_display d;
     ram = calloc(W * H, 4);
-    d = (struct cm_display){.driver = 15, .chipset = CHIP_CVG ? 0x0002u : 0x0001u, .width = W, .height = H,
+    d = (struct cm_display){.driver = 22, .chipset = CHIP_CVG ? 0x0002u : 0x0001u, .width = W, .height = H,
                             .color_bits = 32, .depth_bits = 16, .double_buffer = 1, .color_pitch = W * 4u,
                             .framebuffer = (unsigned char *)ram, .framebuffer_bytes = W * H * 4u,
                             .ioctl = transport, .page_flip = fullscreen ? 1u : 0u};
@@ -659,7 +662,7 @@ static void scenario(int fullscreen, int refuse)
     int board_shows = fullscreen && !refuse;
     CHECK(owner.state == VOODOO_SESSION && owner.fullscreen == board_shows && monitor_3d() == board_shows);
     CHECK(desk.acquires == board_shows);
-    CHECK(commands[CM_VOODOO_OPEN - 0x50] >= 1);
+    CHECK(commands[CM_VOODOO_OPEN_VIDEO - 0x50] >= 1);
     if (fullscreen && !refuse) report_strings();
     frame();
     check_frame(1, "back");
@@ -687,7 +690,9 @@ static void scenario(int fullscreen, int refuse)
         /* the window is top-down like the screen: GL y 440 (cyan texels) is
          * window row 39, GL y 350 (yellow texels) row 129 */
         CHECK(ram[39 * W + 130] == 0xff00fcf8u && ram[129 * W + 130] == 0xfff8fc00u);
-        CHECK(cm_voodoo_glide_stats.reads >= 1 || commands[CM_VOODOO_READ_BUFFER - 0x50] >= 1);
+        /* FXgetImage's grLfbReadRegion read the board (fx-tdfxfin Part 11:
+         * Glide's own loads, through the store seam or the kernel's trap) */
+        CHECK(owner.stats.lfb_loads >= 1);
     }
     safety("swap");
     cm_destroy(c);

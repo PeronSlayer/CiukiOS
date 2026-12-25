@@ -22,6 +22,7 @@ the oracle's, from manifest.json). Nothing here probes the build host.
 from pathlib import Path
 import json
 import os
+import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -156,7 +157,7 @@ OMITTED_LIBRARIES = {'libmesa_sse41'}
 # only the module's families (CG_MODULE_FAMILY_*).
 # fx-r300's libraries and glue are listed so the softpipe and svga modules
 # leave them out; its own module (MODULE_FAMILIES, libdrm_radeon in the
-# profile link) is the fx-r300 lane's to add. fx-nv30 (round 7): the same
+# profile link) was added by fx-r300 continuation 16. fx-nv30 (round 7): the same
 # for the nouveau libraries (libnouveau, libnouveauwinsys, libdrm 2.4.110's
 # libdrm_nouveau and the video stub it shares with r300) and the nv30 glue;
 # round 8: the nv30 module itself (ciukigl-nv30.dll, MODULE_FAMILIES below,
@@ -167,11 +168,14 @@ OMITTED_LIBRARIES = {'libmesa_sse41'}
 # every other profile module leaves them out (families.c
 # CG_MODULE_FAMILY_I915 lists softpipe + i915 for its own module).
 FAMILY_LIBRARIES = {'svga': ('libsvga', 'libsvgadrm'),
-                    'r300': ('libr300', 'libradeonwinsys', 'libgalliumvl_stub'),
+                    'r300': ('libr300', 'libradeonwinsys', 'libgalliumvl_stub', 'libdrm_radeon'),
                     'i915': ('libi915', 'libi915drm', 'libdrm_intel'),
-                    'nv30': ('libnouveau', 'libnouveauwinsys', 'libdrm_nouveau', 'libgalliumvl_stub')}
+                    'nv30': ('libnouveau', 'libnouveauwinsys', 'libdrm_nouveau', 'libgalliumvl_stub'),
+                    # fx-chromeh6 part 4: the back-ported Chrome9 driver
+                    # (build.py chrome9_commands), its glue chrome9.c.
+                    'chrome9': ('libchrome9',)}
 FAMILY_GLUE = {'svga': ('svga.c', 'svga_transfer.c'), 'r300': ('r300.c',), 'i915': ('i915.c',),
-               'nv30': ('nouveau/nv30_family.c',)}
+               'nv30': ('nouveau/nv30_family.c',), 'chrome9': ('chrome9.c',)}
 # Glue a family's profile module adds (never the host module, which carries
 # every upstream unit). fx-nv30 round 8: nouveau/nv30_module.c answers the
 # winsys' NV50+ screen entry points (FAMILY_EXCLUDED_UNITS below).
@@ -224,7 +228,17 @@ FAMILY_EXCLUDED_UNITS = {'nv30': _nv30_excluded()}
 # gl_module_dll for GL_MODULE_FAMILY_I915): softpipe + Mesa's driver_i915 +
 # libdrm 2.4.110 libdrm_intel compiled for the profile (build.py
 # profile_libdrm_commands), its glue i915.c.
-MODULE_FAMILIES = ('softpipe', 'svga', 'i915', 'nv30')
+# fx-r300 continuation 16 (design f7-family-radeon-r300.md 21.24): the
+# R300/R4xx module, ciukigl-r300.dll (opengl32's gl_module_dll for
+# GL_MODULE_FAMILY_R300, DRM family 11): softpipe + Mesa's driver_r300
+# (libr300, libradeonwinsys; libgalliumvl_stub, which r300_screen.c's video
+# entry points reference) + libdrm 2.4.110 libdrm_radeon (radeon_surface.c,
+# compiled for the profile by build.py profile_libdrm_commands), its glue
+# r300.c.
+# fx-chromeh6 part 4: the VIA Chrome9 HD module, ciukigl-chrome9.dll
+# (opengl32's gl_module_dll for GL_MODULE_FAMILY_CHROME9, DRM family 24):
+# softpipe + the back-ported Chrome9 driver (libchrome9), its glue chrome9.c.
+MODULE_FAMILIES = ('softpipe', 'svga', 'i915', 'nv30', 'r300', 'chrome9')
 
 
 def module_name(family):
@@ -290,6 +304,15 @@ def resource_include(cc='clang'):
     return subprocess.check_output([cc, '-print-resource-dir'], text=True).strip() + '/include'
 
 
+def prefix_map_flags():
+    """fx-relaudit round 2: map the repository root (and with it build/, where the
+    recipes extract and generate their trees) to `.` in __FILE__, __builtin_FILE()
+    and debug info, so no build-host path reaches a shipped module (assert and
+    _mesa_problem strings). clang's -ffile-prefix-map implies -fmacro-prefix-map
+    and -fdebug-prefix-map (Clang command line reference)."""
+    return [f'-ffile-prefix-map={ROOT}=.']
+
+
 def target_flags(profile, lang):
     """Toolchain flags of a profile for a C (`c`) or C++ (`c++`) unit, after the unit's own."""
     cxx = lang == 'c++'
@@ -337,7 +360,7 @@ def target_flags(profile, lang):
         # C++ runtime for them. Statics need no thread-safe guard: the
         # front end serializes the module (one GL call at a time).
         flags += ['-fno-exceptions', '-fno-rtti', '-fno-threadsafe-statics']
-    return flags + ['-O2', '-g0' if profile == 'pe' else '-g']
+    return flags + prefix_map_flags() + ['-O2', '-g0' if profile == 'pe' else '-g']
 
 
 def unit_flags(profile, flags):
@@ -422,13 +445,18 @@ def _undefined_imports(objects):
     return names
 
 
-def link_pe(folder, glue, libraries, name='ciukigl-softpipe'):
+def link_pe(folder, glue, libraries, name='ciukigl-softpipe', dead_undefined=()):
     """pe: one PE DLL (lead decision D1) linked by lld in MinGW mode: the
     glue whole, the upstream archive members it reaches, msvcrt.dll for the
     C library (only names the existing msvcrt.dll exports:
     sdk/mesa/compat-pe/msvcrt-exports.json; the platform units define the
     rest) and kernel32.dll. Exports: the module boundary, by name, from a
-    .def file. Base address 0x6A000000 (opengl32.dll is at 0x76000000)."""
+    .def file. Base address 0x6A000000 (opengl32.dll is at 0x76000000).
+
+    dead_undefined (fx-gpuhist round 22): symbol-name prefixes that the whole-archive glue may reference only from code
+    /opt:ref removes (the ViRGE module's xmlconfig.o names Expat's XML_* functions, and the module links no Expat). A
+    link whose only undefined symbols carry one of these prefixes is repeated with /force:unresolved; any other
+    undefined symbol still fails the link, and the caller must prove from the map that no live code names them."""
     folder = Path(folder)
     names = exports(glue)
     allowed = set(json.loads(MSVCRT_EXPORTS.read_text())['exports'])
@@ -453,6 +481,10 @@ def link_pe(folder, glue, libraries, name='ciukigl-softpipe'):
            '/osversion:4.0', '/def:' + str(definition), '/out:' + str(staging), '/map:' + str(folder / (name + '.map')),
            '/wholearchive:' + str(glue), *map(str, libraries), str(msvcrt), str(kernel32)]
     result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode and dead_undefined:
+        undefined = set(re.findall(r'undefined symbol: (\S+)', result.stdout + result.stderr))
+        if undefined and all(any(n.lstrip('_').startswith(p) for p in dead_undefined) for n in undefined):
+            result = subprocess.run(cmd + ['/force:unresolved'], capture_output=True, text=True)
     if result.returncode:
         raise RuntimeError('PE link failed:\n' + result.stdout[-6000:] + result.stderr[-6000:])
     os.replace(staging, image)

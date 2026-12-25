@@ -11,6 +11,7 @@
 #include "dosvm_caret.h"
 #include "dosvm_lpt.h"
 #include "virtual_vga_bios.h"
+#include "vga_hardware.h" /* fx-egavideo round 2: struct vga_written */
 #include "dosvm_audio_state.h"
 #include "dos_save_store.h"
 #include "dos_identity.h"
@@ -362,6 +363,10 @@ struct dosvm_cad_hist {
 };
 #define DOSVM_CAD_FRAME_BINS 6u
 #define DOSVM_CAD_MOUSE_BINS 5u
+#define DOSVM_PRE_REASONS 16u
+#define DOSVM_PRE_TASKS 8u
+_Static_assert(SCHED_PICKS <= DOSVM_PRE_REASONS, "vm_perf_preempt reasons");
+struct dosvm_pre_task { uint64_t wait; uint32_t count; uint16_t id; uint8_t reason; char name[9]; };
 struct dosvm_cad_window {
     /* vm_perf_sched: on-CPU share of the closed one-second buckets (the
      * lowest, the highest, their sum; run and length in TSC/1024), the
@@ -373,6 +378,12 @@ struct dosvm_cad_window {
     struct dosvm_cad_hist ready;
     char by_name[9];
     uint16_t by_id;
+    /* fx-duke3dperf round 3 vm_perf_preempt(_by): every such preemption by
+     * the scheduler's reason for the incoming task (task.h enum sched_pick),
+     * and per incoming task (the first DOSVM_PRE_TASKS of the window) its
+     * count, last reason and summed ready wait; the rest in pre_other. */
+    uint32_t pre_reason[DOSVM_PRE_REASONS], pre_other;
+    struct dosvm_pre_task pre_task[DOSVM_PRE_TASKS];
     /* vm_perf_irqlat: request (IRQ 0: the 8254 OUT edge; other lines: the
      * device's raise) to the guest's acceptance, <0.5,0.5-2,2-5,5-20,>=20 ms;
      * [0] IRQ 0, [1] the Sound Blaster line. */
@@ -414,6 +425,7 @@ struct dosvm_cadence {
     bool running, out_ready;
     uint16_t out_by;
     char out_name[9];
+    uint8_t out_slot, out_bank;   /* fx-duke3dperf r3: pre_task slot of the last preemption */
     /* The oldest outstanding request per line; deliveries seen. */
     uint64_t irq_request[16], irq0_owed_at;
     uint32_t irq_seen[16];
@@ -444,6 +456,12 @@ struct dosvm {
         struct { uint64_t tick; uint16_t ss, sp; bool active; } rm[16];
         uint16_t rm_active; /* constant-time foreground/ISR accounting */
         uint16_t owed; /* non-PIT requests retain one latched request/line */
+        /* fx-dukeirq: owed bits a pulse source deferred (dosvm_irq_raise);
+         * a level withdrawal keeps them, as v86_pic.pulse does in IRR. */
+        uint16_t owed_pulse;
+        /* fx-dukeirq: wired-OR device lines, one DOSVM_IRQ_* bit per
+         * level source holding the IR input high (dosvm_irq_line). */
+        uint8_t line[16];
     } irq;
     /* fx-claude-vme: observed real-mode frames. A reflected INT 21h/2Fh/
      * 23h/24h (file observers, EXEC/launch, termination and abort returns)
@@ -535,6 +553,7 @@ struct dosvm {
     struct dosvm_pit pit;
     struct dosvm_kbd kbd;
     struct dosvm_mouse mouse;
+    struct dosvm_input_audit input_audit; /* fx-stuckfire: [dosvm] input-audit */
     struct dosvm_uart uart[4];
     bool uart_irq[2]; /* aggregate level: IRQ3 and IRQ4 */
     struct joystick_virtual joystick;
@@ -545,6 +564,7 @@ struct dosvm {
     bool pointer_known, mouse_captured;
     bool fullscreen, fullscreen_hold, fullscreen_parked, fullscreen_pause, fullscreen_model;
     uint16_t fullscreen_transfer_ax; /* fx-acc4: INT 10h AX of the last full-screen BIOS transfer (0: kernel copy) */
+    uint16_t fullscreen_transfer_bx, fullscreen_transfer_cx; /* fx-egavideo: its BX/CX (DAC entries read back) */
     uint64_t fullscreen_park_tick; /* frozen IRQ-guard clock while parked */
     bool fullscreen_suspended;
     bool window_marking;
@@ -718,6 +738,11 @@ struct dosvm {
     uint32_t vbe_bytes; /* admitted inventory extent, allocated lazily */
     uint32_t vbe_modes[8]; /* snapshot of IDs 100h..1FFh in the ROM list */
     uint8_t vbe_pixels[8192]; /* one maximum-width row, per VM across yields */
+    /* fx-doswin: the two most recent horizontally filtered 800-wide source
+     * rows of one 800x600 window present (vbe_coverage_h); row -1 = empty. */
+    uint32_t vbe_cover_rb[2][DOSVM_VIDEO_WIDTH];
+    uint16_t vbe_cover_g[2][DOSVM_VIDEO_WIDTH];
+    int32_t vbe_cover_row[2];
     struct {
         struct display_lfb lfb;
         uint32_t saved[DOS_VBE_BYTES/PAGE_SIZE];
@@ -734,6 +759,29 @@ struct dosvm {
     uint8_t video_hsync;
     unsigned video_blank;      /* read index in the vertical blank, 0 outside */
     uint64_t video_vblank_us;  /* host time (us) the next vertical blank is due */
+    /* fx-egavideo: the window's CRTC latch (virtual_vga.h cvga_latch). The
+     * start address and byte pan are taken when the guest's Input Status 1
+     * polls enter vertical retrace, the pel pan when they leave it;
+     * video_latch_us is the host time (us) of the last start latch (0 none).
+     * The presenter draws with it while it is recent (dosvm_vga.c
+     * video_scan_latch), otherwise with the live registers. video_shown
+     * is the latch of the last presented frame. */
+    cvga_latch video_latch, video_shown;
+    uint64_t video_latch_us;
+    /* Display changes made by the guest's own start-address and pel-pan
+     * writes (counted by dosvm_vga_port), and the count the presenter has
+     * seen: with a polled latch they show only at the next retrace. */
+    uint32_t video_latched_writes, video_latched_writes_seen;
+    /* Advanced when the window's latch changes (a new start or pan to show):
+     * a presenter wake (dosvm_client.c present_events), as a start write is. */
+    uint32_t video_latch_seq;
+    /* fx-egavideo round 2: the register bits and DAC entries the guest
+     * programmed since its last BIOS mode set (vga_hardware.h vga_written);
+     * a full-screen entry loads only these over the real BIOS's mode set.
+     * video_written_before: the registers before a synthetic BIOS service
+     * or a capture of the adapter, whose changes are marked. */
+    struct vga_written video_written;
+    struct vga_hardware_regs video_written_before;
     uint64_t video_tick;
     struct dosvm_caret_clock caret_clock;
     uint64_t video_due_us, video_period_us;
@@ -1079,6 +1127,20 @@ void dosvm_irq_complete(struct dosvm *, const struct dpmi_record *);
 bool dosvm_irq_held(const struct dosvm *, unsigned irq);
 void dosvm_irq_release(struct dosvm *);
 int dosvm_rm_irq_deliver(struct dosvm *, struct v86_frame *);
+/* fx-dukeirq: level device outputs on the virtual ISA IRQ lines. A line is
+ * the OR of its sources. Its rising edge requests the IRQ (deferred like
+ * dosvm_irq_raise while that IRQ's handler is held); its fall before INTA
+ * withdraws the request, IRR and deferred alike (8259A request latch,
+ * VPICD_Clear_Int_Request). Pulse sources keep using dosvm_irq_raise.
+ * Research: docs/validation/fx-dukeirq.md. */
+enum {
+    DOSVM_IRQ_SB = 1u << 0,      /* SB16 DSP 8/16-bit causes, mixer 82h */
+    DOSVM_IRQ_UART = 1u << 1,    /* 16550 INTR gated by OUT2 */
+    DOSVM_IRQ_NE2000 = 1u << 2,  /* DP8390 INT: ISR & IMR */
+    DOSVM_IRQ_KBD = 1u << 3,     /* 8042 OBF with the command byte's INT */
+    DOSVM_IRQ_FDC = 1u << 4,     /* 82077AA INT gated by DOR DMAGATE */
+};
+void dosvm_irq_line(struct dosvm *, unsigned irq, unsigned source, bool high);
 void dosvm_perf_report(struct dosvm *);
 void dosvm_fullscreen_io_progress(struct dosvm *);
 void dosvm_fullscreen_video(struct dosvm *);
@@ -1097,6 +1159,7 @@ int dosvm_vbe_bios(struct dosvm *, struct v86_frame *);
 int dosvm_vbe_pm_window(struct dosvm *, struct v86_frame *);
 int dosvm_vbe_pm_start(struct dosvm *, struct v86_frame *);
 int dosvm_vbe_pm_palette(struct dosvm *, struct v86_frame *);
+bool dosvm_fullscreen_palette_ports(const struct dosvm *, bool refused);
 bool dosvm_fullscreen_vbe_status(struct dosvm *, uint8_t *);
 void dosvm_vbe_update(struct dosvm *);
 int dosvm_vbe_fullscreen_restore(struct dosvm *, bool restore_crtc);
@@ -1229,6 +1292,9 @@ _Static_assert(DOSVM_CLOCK_TURNS == DOSVM_AUDIO_SLICE / DOSVM_AUDIO_TURN + 2u, "
 unsigned dosvm_vga_period_ms(struct dosvm *);
 uint64_t dosvm_vga_period_us(struct dosvm *, uint64_t tick);
 uint64_t dosvm_vga_next_due(uint64_t due_us, uint64_t period_us, uint64_t tick);
+/* fx-egavideo: the window's polled CRTC latch expired with a start or pan
+ * change not yet shown (dosvm_vga.c); a presenter wake. */
+bool dosvm_vga_latch_expired(const struct dosvm *, uint64_t tick);
 int dosvm_keyboard_refresh(struct dosvm *);
 static inline const char *dosvm_probe(const struct dosvm *v)
 { return v->probe ? v->probe : "vm-boot"; }

@@ -94,7 +94,7 @@ static void test_timer_parking_boundaries(void)
     }
     timer_parking_vm = 0; g_tsc_per_ms = calibration; fake_tsc = stamp;
 }
-static uint16_t timer_latch(struct dosvm *v)
+static uint16_t pit_counter_latch(struct dosvm *v)
 {
     device_out(v, 0x43, 0);
     unsigned low = device_in(v, 0x40);
@@ -154,12 +154,12 @@ static void test_timer_mask_pacing(void)
         device_out(v, 0x43, 0x34); device_out(v, 0x40, 0xA9); device_out(v, 0x40, 4);
         perf_switch(v); timer_cpu(v, 1100); ms(2); step(v, 0x20, 0);
         CHECK(v->monitor.stats.delivered[0] == 1);
-        device_out(v, 0x21, 0x7F); device_out(v, 0x20, 0x20);
+        device_out(v, 0x21, 0xDF); device_out(v, 0x20, 0x20);
         timer_cpu(v, 20000); /* masked edges while IRQ0's handler is held */
         CHECK(v->pit.owed == 1 && v->pit_coalesced >= 18 && !(v->irq.owed & 1) && !(v->monitor.pic[0].irr & 1));
         dospic_iret(v, mode);
         /* Unmask/clock service/return alone cannot bypass completion. */
-        device_out(v, 0x21, 0x7E); dosvm_irq_release(v); step(v, 0x20, 0);
+        device_out(v, 0x21, 0xDE); dosvm_irq_release(v); step(v, 0x20, 0);
         CHECK(v->monitor.stats.delivered[0] == 1 && !(v->monitor.pic[0].irr & 1));
         perf_switch(0); ms(500); fake_tsc += 500000; perf_switch(v);
         dosvm_irq_release(v); step(v, 0x20, 0); CHECK(v->monitor.stats.delivered[0] == 1);
@@ -191,30 +191,30 @@ static void test_timer_timeline(void)
                  * first possible overflow, including ISA read time. */
                 opl_w(v, 0x388, 0, 2, 0xFE); opl_w(v, 0x388, 0, 4, 1);
                 CHECK(!(a_in(v, 0x388) & 0xC0));
-                uint16_t before = timer_latch(v);
-                unsigned sb_irqs = v->monitor.stats.delivered[7];
+                uint16_t before = pit_counter_latch(v);
+                unsigned sb_irqs = v->monitor.stats.delivered[5];
                 /* fx-duke-t23: the 50 ms below now carry IRQ 0 edges; mask
-                 * IRQ 0 so this probe sees the DSP's IRQ 7 alone. */
-                device_out(v, 0x21, 0x7F);
+                 * IRQ 0 so this probe sees the DSP's IRQ 5 alone. */
+                device_out(v, 0x21, 0xDF);
                 dsp(v, 0xF2); /* DSP IRQ detection measured against PIT */
                 perf_switch(0); g_ticks += 50; fake_tsc += 50000;
                 host_clock_tick(); perf_switch(v);
                 /* fx-duke-t23: the PIT counts its CLK off CPU too (59659
                  * clocks in 50 ms, mode 2 wraps at 65536) as the FM chip's
                  * independent oscillator does (fx-wackyopl). */
-                uint16_t after = timer_latch(v);
+                uint16_t after = pit_counter_latch(v);
                 uint16_t moved = (uint16_t)(before - after);
                 /* Less the ISA lead the ten OPL accesses above ran ahead
                  * (10 us, 12 clocks), paid back from these 50 ms. */
                 CHECK(moved >= 59646 && moved <= 59661 && (a_in(v, 0x388) & 0xC0) == 0xC0);
-                before = timer_latch(v); /* the OPL status read consumed 1 us */
+                before = pit_counter_latch(v); /* the OPL status read consumed 1 us */
                 /* DSP readiness/IRQ acknowledgement do not consume PIT
                  * time. Delivery works in the same six timer IRQ routes. */
                 step(v, 0x20, 0);
-                CHECK(dosvm_irq_held(v, 7) && v->monitor.stats.delivered[7] == sb_irqs + 1);
+                CHECK(dosvm_irq_held(v, 5) && v->monitor.stats.delivered[5] == sb_irqs + 1);
                 a_in(v, SB + 0xE); device_out(v, 0x20, 0x20); dospic_iret(v, mode);
-                CHECK(!v->audio.sb.causes && timer_latch(v) == before);
-                device_out(v, 0x21, 0x7E); /* IRQ 0's masked edges coalesce, then follow */
+                CHECK(!v->audio.sb.causes && pit_counter_latch(v) == before);
+                device_out(v, 0x21, 0xDE); /* IRQ 0's masked edges coalesce, then follow */
             }
             timer_cpu(v, 200);
             /* fx-duke-t23: the oscillator follows wall time; the ISA cycles
@@ -223,14 +223,14 @@ static void test_timer_timeline(void)
             uint64_t virtual_us = fake_tsc - tsc_base + v->pit.lead;
             CHECK(v->pit.us - us_base == virtual_us && v->pit.lead <= 11u);
             CHECK(v->pit.clocks - base == virtual_us * 1193182u / 1000000u);
-            uint16_t count = timer_latch(v);
+            uint16_t count = pit_counter_latch(v);
             CHECK(count == (uint16_t)(65536u - ((v->pit.clocks - base - 1) % 65536u)));
             perf_switch(0); fake_tsc += 100u * (speed - 1);
             g_ticks += (uint64_t)n * speed / 10u - (uint64_t)(n - 1) * speed / 10u;
             if (!(n % 100)) { g_ticks += 500; fake_tsc += 500000; }
             host_clock_tick(); perf_switch(v);
             if (!(n % 100)) CHECK((a_in(v, 0x388) & 0xC0) == 0xC0);
-            count = timer_latch(v); /* the count ran on while descheduled */
+            count = pit_counter_latch(v); /* the count ran on while descheduled */
             uint32_t bda; CHECK(!dosvm_read(v, 0x46C, &bda, 4));
             uint64_t combined = (uint64_t)bda * 65536u + (uint16_t)(0u - count);
             CHECK(combined >= last_stamp); last_stamp = combined;
@@ -257,14 +257,14 @@ static void test_timer_wall_phase(void)
     for (unsigned speed = 1; speed <= 50; speed *= speed == 1 ? 10 : 5) {
         struct dosvm *v = dospic_vm(0);
         v->started = true; v->ticks = g_ticks;
-        device_out(v, 0x21, 0x7F); /* compensation cannot depend on an ISR */
+        device_out(v, 0x21, 0xDF); /* compensation cannot depend on an ISR */
         device_out(v, 0x43, 0x34); device_out(v, 0x40, 0); device_out(v, 0x40, 0);
         uint32_t initial = v->bios_ticks;
         uint64_t combined = (uint64_t)initial * 65536u;
         perf_switch(v);
         for (unsigned n = 1; n <= 7200; n++) {
             timer_cpu(v, 500000u / speed);
-            uint16_t count = timer_latch(v);
+            uint16_t count = pit_counter_latch(v);
             uint32_t bda; CHECK(!dosvm_read(v, 0x46C, &bda, 4));
             uint64_t next = (uint64_t)bda * 65536u + (uint16_t)(0u - count);
             CHECK(next >= combined); combined = next;

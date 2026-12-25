@@ -232,6 +232,11 @@ static void direct_replay(void)
             d.hw_cursor,d.hw_cursor_shown,d.cursor_valid,d.cursor_dirty,d.damage.boxes[0].x,d.damage.boxes[0].y,d.damage.boxes[0].w,d.damage.boxes[0].h);
         assert(!desk_redraw(&d));check_frame();
         assert(!d.frame_stats.scene_px && d.frame_stats.direct_px==direct_uploads && direct_uploads>=300u*640u);
+        /* fx-doswin: a direct frame counts no refusal, and its record names it. */
+        assert(!d.frame_stats.direct_refused_frame && !d.frame_stats.direct_refused_cursor &&
+               !d.frame_stats.direct_refused_damage && !d.frame_stats.direct_refused_geometry);
+        { char line[200]; assert(desk_dos_direct_line(&d.frame_stats,line,sizeof(line))>0 &&
+                                  strstr(line,"composed_frames=0 ")); }
         direct_requests+=requests-calls; direct_px+=direct_uploads;
         assert(d.direct_stale.count);
     }
@@ -254,6 +259,11 @@ static void direct_replay(void)
     direct_uploads=0;
     assert(!desk_redraw(&d));check_frame();
     assert(!direct_uploads && d.frame_stats.scene_px && !d.direct_stale.count);
+    /* fx-doswin: composed because another window's box meets the damage. */
+    assert(d.frame_stats.direct_refused_damage==1 && !d.frame_stats.direct_refused_frame &&
+           !d.frame_stats.direct_refused_cursor && !d.frame_stats.direct_refused_geometry);
+    { char line[200]; assert(desk_dos_direct_line(&d.frame_stats,line,sizeof(line))>0 &&
+                              strstr(line,"direct_px=0 composed_frames=1 frame=0 cursor=0 damage=1 geometry=0\n")); }
     check_settled();
     /* Closed again: direct presents resume. */
     desk_drop_client(&d,other);

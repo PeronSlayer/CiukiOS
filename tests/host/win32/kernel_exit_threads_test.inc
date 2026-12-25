@@ -232,3 +232,154 @@ static void test_exit_threads_dispatch(void)
     stop_collect(p);
     puts("w32 exit dispatch: peer reaped, retained cursor closed, successor removed, named owner-only mutexes retired, file close not deferred PASS");
 }
+
+/* fx-gtad3d round 3 (item 2): a process ended while threads are inside
+ * calls names each call (T23 boot 187: three GTA III threads entered calls
+ * during a lease revoke and never returned; nothing in the log named the
+ * calls). The production begin/end hooks set and clear the call in
+ * progress; w32_process_stopping writes the records for a forced stop only,
+ * before the threads are interrupted. */
+static unsigned stop_thread_records, stop_lines;
+static uint8_t stop_kstack[3][KSTACK_SIZE] __attribute__((aligned(16)));
+static char stop_thread_line[4][512];
+static char stop_line[24][256];   /* fx-gtad3d round 4: every [win32] stop- record */
+static void stop_thread_klog(const char *line)
+{
+    if (strncmp(line, "[win32] stop-", 13)) return;
+    if (stop_lines < 24) snprintf(stop_line[stop_lines], sizeof(stop_line[0]), "%s", line);
+    stop_lines++;
+    if (strncmp(line, "[win32] stop-thread ", 20)) return;
+    if (stop_thread_records < 4) memcpy(stop_thread_line[stop_thread_records], line, sizeof(stop_thread_line[0]));
+    stop_thread_records++;
+}
+/* The stop record of TID that contains every NEEDLE (NULL-terminated). */
+static const char *stop_find(const char *prefix, uint32_t tid, const char *const *needles)
+{
+    char key[24]; snprintf(key, sizeof(key), " tid=%u ", tid);
+    for (unsigned i = 0; i < stop_lines && i < 24; i++) {
+        if (strncmp(stop_line[i], prefix, strlen(prefix)) || !strstr(stop_line[i], key)) continue;
+        bool all = true;
+        for (unsigned k = 0; needles[k]; k++) all = all && strstr(stop_line[i], needles[k]);
+        if (all) return stop_line[i];
+    }
+    return NULL;
+}
+static void test_stop_report(void)
+{
+    struct process *p;
+    struct proc_thread *t = object_process(proc_supervisor(), &p);
+    g_current = t->task; t->task->state = T_RUNNING;
+    CHECK(ua_range(p->memory, 0x401000, 1, PROT_READ | PROT_EXEC));
+    struct proc_thread *worker[3];
+    for (unsigned i = 0; i < 3; i++) {
+        struct ciuki_w32_thread th = { .entry = 0x401000, .trampoline = 0x401000 };
+        CHECK(!create_thread(t, &th) && th.tid);
+        worker[i] = proc_thread_find(p, th.tid); CHECK(worker[i]);
+    }
+    /* The native hooks: WaitOnAddress (call 23) set and cleared. */
+    struct task *caller = g_current;
+    g_current = worker[0]->task;
+    struct trap_frame tf = { .eax = CIUKI_SYS_WAIT_WORD, .ebx = 0x709a40dc, .ecx = 7 };
+    uint64_t start, blocked;
+    w32_native_call_begin(&tf, &start, &blocked);
+    CHECK(worker[0]->task->w32_in_call && worker[0]->task->w32_call_op == W32_NATIVE_DIAGNOSTIC &&
+          worker[0]->task->w32_call_action == CIUKI_SYS_WAIT_WORD && worker[0]->task->w32_call_words[0] == 0x709a40dc);
+    w32_native_call_end(CIUKI_SYS_WAIT_WORD, start, blocked);
+    CHECK(!worker[0]->task->w32_in_call);
+    /* Worker 0 blocked in WaitForSingleObject(handle 0x2c, INFINITE) for 5 s;
+     * worker 1 waits for a critical section worker 0 owns (round 4); worker 2
+     * runs user code (round 4: named, with its code). */
+    w32_native_call_begin(&tf, &start, &blocked);   /* the same thread, now a wait */
+    g_current = caller;
+    struct task *k = worker[0]->task;
+    k->w32_call_op = W32_WAIT; k->w32_call_action = 0;
+    k->w32_call_words[0] = 1; k->w32_call_words[1] = 0x2c; k->w32_call_words[2] = 0xffffffffu; k->w32_call_words[3] = 0;
+    k->w32_call_since = w32_now(); worker[0]->in_syscall = true; k->state = T_BLOCKED;
+    /* fx-gtad3d round 4 (item 3): RTL_CRITICAL_SECTION {DebugInfo, LockCount,
+     * RecursionCount, OwningThread, ...} with its debug block's back pointer
+     * (ntdll critical.c debug_block); worker 1 waits on &OwningThread for
+     * worker 0's tid (RtlEnterCriticalSection's wait_word). */
+    struct ciuki_w32_vm vm = { .bytes = 4096, .flags = W32_MEM_RESERVE | W32_MEM_COMMIT, .protect = W32_PAGE_READWRITE };
+    CHECK(!w32_vm_alloc(p->memory, &vm));
+    uint32_t cs = vm.address + 0x100, debug = vm.address + 0x200;
+    uint32_t section[6] = { debug, (uint32_t)-2, 1, worker[0]->tid, 0, 0 }, block[2] = { 0xc1050000u, cs };
+    CHECK(!ua_write(p->memory, cs, section, sizeof(section)) && !ua_write(p->memory, debug, block, sizeof(block)));
+    /* Each worker entered the kernel from user mode at its entry (the user
+     * frame at the top of its kernel stack, as task.c prepares it). */
+    void *saved_kstack[3]; bool saved_user[3];
+    for (unsigned i = 0; i < 3; i++) {
+        struct task *w = worker[i]->task;
+        saved_kstack[i] = w->kstack; saved_user[i] = w->user;
+        w->kstack = stop_kstack[i]; w->user = true;
+        struct trap_frame *uf = (struct trap_frame *)(stop_kstack[i] + KSTACK_SIZE - sizeof(*uf));
+        *uf = (struct trap_frame){ .eip = 0x401000, .cs = 0x1b, .user_esp = vm.address + 0x800, .user_ss = 0x23 };
+    }
+    /* The PEB loader list names the image of 0x401000 (LDR_DATA_TABLE_ENTRY:
+     * links, DllBase at 0x18, BaseDllName at 0x2c), as ntdll keeps it. */
+    const struct ua_extent *image = ua_find(p->memory, 0x401000);
+    CHECK(image && image->kind == UA_W32 && image->w32_type == W32_MEM_IMAGE && p->w32_peb);
+    uint32_t ldr = vm.address + 0x300, entry = vm.address + 0x340, name = vm.address + 0x3a0;
+    uint32_t ldr_data[4] = { 0x28, 1, 0, entry }, entry_data[13] = { ldr + 12, ldr + 12 };
+    entry_data[6] = image->w32_allocation; entry_data[11] = 16 | (18u << 16); entry_data[12] = name;
+    const uint16_t gta3[8] = { 'g','t','a','3','.','e','x','e' };
+    uint32_t saved_ldr = 0; CHECK(!ua_read(p->memory, &saved_ldr, p->w32_peb + 12, 4));
+    CHECK(!ua_write(p->memory, ldr, ldr_data, sizeof(ldr_data)) && !ua_write(p->memory, ldr + 16, (uint32_t[]){ entry }, 4) &&
+          !ua_write(p->memory, entry, entry_data, sizeof(entry_data)) && !ua_write(p->memory, name, gta3, sizeof(gta3)) &&
+          !ua_write(p->memory, p->w32_peb + 12, &ldr, 4));
+    struct task *waiter = worker[1]->task;
+    waiter->w32_call_op = W32_NATIVE_DIAGNOSTIC; waiter->w32_call_action = CIUKI_SYS_WAIT_WORD;
+    waiter->w32_call_words[0] = cs + 12; waiter->w32_call_words[1] = worker[0]->tid;
+    waiter->w32_call_words[2] = waiter->w32_call_words[3] = 0;
+    waiter->w32_call_since = w32_now(); waiter->w32_in_call = true; worker[1]->in_syscall = true; waiter->state = T_BLOCKED;
+    g_ticks += 5000;
+    on_klog_line = stop_thread_klog;
+    w32_process_stopping(p, 0);                     /* a normal exit: no record */
+    CHECK(!stop_thread_records);
+    CHECK(host_flags & 0x200u);
+    stop_find_irq_on = 0;
+    w32_process_stopping(p, 9);                     /* End Task */
+    on_klog_line = 0;
+    CHECK(stop_thread_records == 3 && stop_lines <= 24);
+    /* Round 5 (review r1 finding 9): the owner was looked up with IF clear. */
+    CHECK(!stop_find_irq_on);
+    CHECK(stop_find("[win32] stop-thread ", worker[0]->tid, (const char *const[]){
+          " state=blocked call=Wait:", " call_ms=5000", " args=00000001:0000002c:ffffffff:00000000", " holder=none#0", NULL}));
+    /* Round 4: the waited address's place, the section's owner and state. */
+    char lock[24], owner[24]; snprintf(lock, sizeof(lock), " lock=%08x ", cs); snprintf(owner, sizeof(owner), " owner_tid=%u ", worker[0]->tid);
+    CHECK(stop_find("[win32] stop-thread ", worker[1]->tid, (const char *const[]){" call=WaitOnAddress:", NULL}));
+    CHECK(stop_find("[win32] stop-site ", worker[1]->tid, (const char *const[]){" kind=wait module=private ", " offset=10c", NULL}));
+    CHECK(stop_find("[win32] stop-lock ", worker[1]->tid, (const char *const[]){lock, owner, " state=blocked ", " recursion=1 ", " verified=1", NULL}));
+    /* Each thread's user instruction pointer (its entry, 0x401000, here). */
+    char eip_offset[24]; snprintf(eip_offset, sizeof(eip_offset), " offset=%x", 0x401000 - image->w32_allocation);
+    for (unsigned i = 0; i < 3; i++)
+        CHECK(stop_find("[win32] stop-site ", worker[i]->tid, (const char *const[]){" kind=eip module=gta3.exe ", eip_offset, NULL}));
+    /* Round 4: a thread in user code is named (T23 boot 190, tid 90). */
+    CHECK(stop_find("[win32] stop-thread ", worker[2]->tid, (const char *const[]){" call=none", NULL}));
+    /* A word that is no critical section names no owner. */
+    stop_lines = stop_thread_records = 0;
+    waiter->w32_call_words[0] = vm.address + 0x400; waiter->w32_call_words[1] = 0x223;
+    on_klog_line = stop_thread_klog;
+    w32_process_stopping(p, 9);
+    on_klog_line = 0;
+    CHECK(stop_find("[win32] stop-site ", worker[1]->tid, (const char *const[]){" kind=wait module=private ", " offset=400", NULL}));
+    for (unsigned i = 0; i < stop_lines && i < 24; i++) CHECK(strncmp(stop_line[i], "[win32] stop-lock ", 18));
+    /* Round 5 (review r1 finding 8): a key in a mapped view is named
+     * "mapped" (the copy reads only the literal's 7 bytes; ASan checks). */
+    struct ua_extent *view = (struct ua_extent *)ua_find(p->memory, vm.address + 0x400);
+    CHECK(view && view->kind == UA_W32 && view->w32_type == W32_MEM_PRIVATE);
+    view->w32_type = W32_MEM_MAPPED;
+    stop_lines = stop_thread_records = 0;
+    on_klog_line = stop_thread_klog;
+    w32_process_stopping(p, 9);
+    on_klog_line = 0;
+    view->w32_type = W32_MEM_PRIVATE;
+    CHECK(stop_find("[win32] stop-site ", worker[1]->tid, (const char *const[]){" kind=wait module=mapped ", " offset=400", NULL}));
+    p->w32->exit_reason = W32_EXIT_NORMAL;
+    k->w32_in_call = false; worker[0]->in_syscall = false; k->state = T_READY;
+    waiter->w32_in_call = false; worker[1]->in_syscall = false; waiter->state = T_READY;
+    for (unsigned i = 0; i < 3; i++) { worker[i]->task->kstack = saved_kstack[i]; worker[i]->task->user = saved_user[i]; }
+    CHECK(!ua_write(p->memory, p->w32_peb + 12, &saved_ldr, 4));
+    stop_collect(p);
+    g_current = &controller;
+    puts("w32 stop-thread: an ended process names each thread's call in progress (call, duration, arguments, holder), its code and waited address (module+offset), a critical section's owner, and threads in user code; normal exits write nothing; owner looked up with IF clear; mapped views named PASS");
+}

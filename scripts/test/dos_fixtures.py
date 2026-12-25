@@ -32,6 +32,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import runner_lifetime as lifetime  # noqa: E402
 from evidence import EvidenceNotRun  # noqa: E402
 import fat_fixtures  # noqa: E402
 
@@ -46,12 +47,12 @@ REDISTRIBUTION = 'local-only'
 # DOOM 1.9 reads its defaults from -config <file> (linuxdoom-1.10 m_misc.c
 # M_LoadDefaults); names and SB values follow the DOS i_sound.c
 # reconstruction (snd_sfxdevice/snd_musicdevice 3 = Sound Blaster, music
-# through the OPL; port 544 = 220h, IRQ 7, DMA 1 as CIUKIDOS's BLASTER).
+# through the OPL; port 544 = 220h, IRQ 5, DMA 1 as CIUKIDOS's BLASTER).
 DOOM_CONFIG = ''.join(f'{key} {value}\r\n' for key, value in (
     ('mouse_sensitivity', 5), ('sfx_volume', 8), ('music_volume', 8), ('show_messages', 1),
     ('use_mouse', 1), ('use_joystick', 0), ('screenblocks', 10), ('detaillevel', 0),
     ('snd_channels', 8), ('snd_musicdevice', 3), ('snd_sfxdevice', 3), ('snd_sbport', 544),
-    ('snd_sbirq', 7), ('snd_sbdma', 1), ('snd_mport', -1), ('usegamma', 0))).encode('ascii')
+    ('snd_sbirq', 5), ('snd_sbdma', 1), ('snd_mport', -1), ('usegamma', 0))).encode('ascii')
 
 WORKLOADS = {
     'doom': {'source': 'third_party/Doom', 'target': '/DOOM',
@@ -90,7 +91,7 @@ def sha(path):
 
 
 def run(args, **kw):
-    p = subprocess.run([str(a) for a in args], capture_output=True, timeout=120,
+    p = lifetime.run([str(a) for a in args], capture_output=True, timeout=120,
                        env=dict(os.environ, LC_ALL='C', TZ='UTC', MTOOLS_SKIP_CHECK='1'), **kw)
     if p.returncode:
         raise ValueError('DOS fixture command failed: ' + ' '.join(map(str, args)) + '\n' +
@@ -101,7 +102,7 @@ def run(args, **kw):
 def stream_sha(args):
     """SHA-256 of a command's stdout, read in blocks (the base image is 128 MiB)."""
     h = hashlib.sha256()
-    with subprocess.Popen([str(a) for a in args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    with lifetime.managed_process([str(a) for a in args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                           env=dict(os.environ, LC_ALL='C', TZ='UTC', MTOOLS_SKIP_CHECK='1')) as process:
         for block in iter(lambda: process.stdout.read(1024 * 1024), b''):
             h.update(block)

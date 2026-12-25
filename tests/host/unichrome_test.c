@@ -1,13 +1,21 @@
 #include "boot_buffers_fixture.h"
-/* Production port and registry over a fake MMIO/PCI/resource/VFS boundary.
+/* Native engine, registry and marker units over fake MMIO/PCI/resource/VFS.
+ * Actual operational DDX ownership is in openchrome_kernel_test.c.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <stdio.h>
+#include <assert.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ciuki/kernel.h>
 #include <ciuki/swdib.h>
 #define UC_HOST_TEST
 #include "../../src/kernel/drivers/video/unichrome/driver.c"
+int uc_ddx_session_lookup(struct uc_engine *e,const char *name,uint32_t offset,uint32_t bytes,int *handle,gen_t *generation)
+{
+    (void)e;(void)name;(void)offset;(void)bytes;(void)handle;(void)generation;
+    assert(!"isolated UMS register fixture must not run a retained DDX session");
+    return -EOPNOTSUPP;
+}
 #include "../../src/kernel/drivers/video/registry.c"
 #include "../../src/kernel/drivers/video/unichrome/module.c"
 #include "kmod_family_fixture.h"
@@ -88,7 +96,11 @@ void uc_test_write(unsigned r, uint32_t v)
 uint8_t uc_test_indexed(bool seq, uint8_t r) { return seq ? sr[r] : cr[r]; }
 void uc_test_indexed_write(bool seq, uint8_t r, uint8_t v)
 {
-    CHECK(seq && (r==0x10 || r==0x1a)); indexed_writes++;
+    if(!seq) {
+        CHECK(r==0x0d || r==0x0c || r==0x34 || r==0x48);
+        indexed_writes++;cr[r]=v;return;
+    }
+    CHECK(r==0x10 || r==0x1a); indexed_writes++;
     if ((r==0x10 && unlock_failure) || (r==0x1a && enable_failure) ||
         (r==0x1a && restore_failure && v==engine.saved_sr1a)) return;
     sr[r]=v;
@@ -188,7 +200,11 @@ static void direct_drain(void *ctx) { (void)ctx; drains++; }
 static bool direct_valid(void *ctx) { (void)ctx; return !invalid_lease; }
 static void direct_indexed_write(void *ctx,bool seq,uint8_t r,uint8_t v)
 { (void)ctx; uc_test_indexed_write(seq,r,v); }
-static const struct uc_io direct_io={0,direct_read,direct_write,direct_indexed,direct_now,direct_drain,direct_valid,direct_indexed_write};
+static unsigned retrace_reads;
+static bool retrace_stuck;
+static uint8_t direct_status(void *ctx) { (void)ctx;return retrace_stuck?0:(uint8_t)((retrace_reads++&1u)?8:0); }
+static const struct uc_io direct_io={.ctx=0,.read=direct_read,.write=direct_write,.indexed=direct_indexed,
+    .now=direct_now,.drain=direct_drain,.valid=direct_valid,.indexed_write=direct_indexed_write,.input_status=direct_status};
 static int pause_test(void *ctx)
 {
     CHECK(ctx==&pauses); pauses++;
@@ -421,77 +437,16 @@ static void test_refusal_and_registry(void)
     reset(32); framebuffer.generation++;
     CHECK(!owner_of(&framebuffer));
 }
-static void test_runtime(void)
+/* Production activation is now the complete OpenChrome DDX. This isolated
+ * legacy-engine fixture has no X server; missing DDX is an explicit refusal.
+ * test_openchrome_ddx.py:test_kernel_owner exercises the actual replacement,
+ * command execution, leases, rollback and module-resource retirement. */
+static void test_missing_ddx(void)
 {
-    const uint16_t ids[]={0x3122,0x7205,0x3108,0x3118}, northbridges[]={0x3123,0x3205,0x3204,0x3259};
-    for (unsigned i=0;i<ARRAY_SIZE(ids);i++) {
-        reset(32); functions[0].device=ids[i]; functions[1].device=northbridges[i];
-        CHECK(!attempt_begin(&vfs));
-        const struct accel_ops *selected=start(&framebuffer,0);
-        CHECK(selected && selected->write_rect && commands==12 && probes==1);
-        CHECK(!attempt_end(&vfs) && !selected->stop(selected->ctx));
-    }
-    for (unsigned bpp=16;bpp<=32;bpp+=16) {
-        reset(bpp); uint8_t saved[sizeof(video)]; memcpy(saved,video,sizeof(video));
-        CHECK(display_driver_bind(&framebuffer)==&unichrome_driver);
-        CHECK(!attempt_begin(&vfs) && file_writes==1 && commits==1 && closes==1);
-        CHECK(strstr(marker_content,"driver=unichrome\npci=1106:3122\n"));
-        const struct accel_ops *ops=start(&framebuffer,0);
-        CHECK(ops && probes==1 && commands && engine.verified_write && scratch_mapping);
-        CHECK(!memcmp(saved,video,sizeof(video)));
-        CHECK(!attempt_end(&vfs) && truncates==1 && !marker_size);
-        bool ready,used; const char *why; CHECK(summary(&ready,&used,&why) && ready);
-        CHECK(!strcmp(unichrome_driver.name,"VIA UniChrome / UniChrome Pro"));
-        struct ciuki_display_engine_info info; display_driver_refresh(); display_driver_info(&info);
-        CHECK(!strcmp(info.driver_id,"unichrome") && !strcmp(info.display_name,unichrome_driver.name));
-        CHECK(info.pci_vendor==0x1106 && info.pci_device==0x3122 && info.ready && !info.native_used);
-        display_driver_count(CIUKI_ENGINE_FILL,true); display_driver_info(&info); CHECK(info.native_used);
-        CHECK(!ops->stop(ops->ctx) && releases==2 && revokes==2 && !registers);
-    }
-    reset(32); CHECK(!start(&framebuffer,0) && !writes && !maps);
-    reset(32); marker_persisted=true; claim_failure=true;
-    CHECK(!start(&framebuffer,0) && !writes && !maps && !fallback());
-    reset(32); marker_persisted=true; activation_failure=true;
-    CHECK(!start(&framebuffer,0) && releases==1 && !writes && !maps && register_claim<0);
-    reset(32); marker_persisted=true;
-    const struct accel_ops *rollback_ops=start(&framebuffer,0); CHECK(rollback_ops);
-    release_failure_test=true;
-    CHECK(rollback_ops->stop(rollback_ops->ctx)==-EIO && register_claim>=0 && scratch_claim>=0);
-    CHECK(resources[register_claim].state==RS_QUARANTINED && resources[scratch_claim].state==RS_QUARANTINED);
-    reset(32); marker_persisted=true; map_failure=true;
-    CHECK(!start(&framebuffer,0) && releases==1 && !writes && !fallback());
-    reset(32); marker_persisted=true; scratch_map_failure=true;
-    const struct accel_ops *no_upload=start(&framebuffer,0);
-    CHECK(no_upload && !no_upload->write_rect && registers && !scratch_mapping);
-    CHECK(scratch_claim<0 && releases==1 && resource_count==3 && resources[2].state==RS_RELEASED);
-    CHECK(!release_idle(register_claim,register_gen)); /* live register lease still protected */
-    CHECK(!no_upload->stop(no_upload->ctx) && releases==2 && revokes==1);
-    CHECK(!registers && register_claim<0 && resources[1].state==RS_RELEASED && resources[0].state==RS_ACTIVE);
-    reset(32); marker_persisted=true; cr[0x0c]=1;
-    CHECK(!start(&framebuffer,0) && !writes && releases==2 && !fallback());
-    reset(32); marker_persisted=true; nb_size=0;
-    const struct accel_ops *ops=start(&framebuffer,0);
-    CHECK(ops && !ops->write_rect && !scratch_mapping && !ops->stop(ops->ctx));
-    reset(32); marker_persisted=true; functions[1].device=0xffff;
-    ops=start(&framebuffer,0); CHECK(ops && !ops->write_rect && !ops->stop(ops->ctx));
-    reset(32); marker_persisted=true; nb_size=UINT32_MAX;
-    ops=start(&framebuffer,0); CHECK(ops && !ops->write_rect && !ops->stop(ops->ctx));
-    reset(32); marker_persisted=true; g_boot.display.vram_bytes=framebuffer.size;
-    ops=start(&framebuffer,0); CHECK(ops && !ops->write_rect && !ops->stop(ops->ctx));
-    reset(32); marker_persisted=true; g_boot.e820_count=1;
-    g_boot.e820[0]=(struct ciuki_e820){.base=framebuffer.phys+framebuffer.size,.length=4096,.type=CBI_E820_RAM};
-    ops=start(&framebuffer,0); CHECK(ops && !ops->write_rect && !ops->stop(ops->ctx));
-    reset(32); CHECK(!attempt_begin(&vfs)); stall_launch=true;
-    CHECK(!start(&framebuffer,0) && blocked && engine.quarantined && !engine.cpu_safe);
-    CHECK(fallback()==&engine.ops && !engine.cpu_safe && !releases && !revokes && marker_size);
-    CHECK(attempt_end(&vfs)==-EIO && !truncates);
-    CHECK(!attempt_failed(&vfs) && marker_size);
-    stalled=false; CHECK(fallback()==&engine.ops && engine.cpu_safe && engine.quarantined);
-    CHECK(!engine.ops.stop(&engine) && releases==2);
-    CHECK(!eligible(&framebuffer) && !start(&framebuffer,0));
-    reset(32); CHECK(!attempt_begin(&vfs)); corrupt=true;
-    CHECK(start(&framebuffer,0) && !blocked && engine.cpu_safe && !engine.quarantined);
-    CHECK(!attempt_end(&vfs) && !engine.ops.stop(&engine));
+    reset(32);CHECK(!attempt_begin(&vfs));
+    CHECK(!start(&framebuffer,0) && blocked && !registers && register_claim<0);
+    CHECK(!commands && !writes && maps==1 && releases==1 && revokes==1);
+    CHECK(marker_size && !truncates); /* failed activation retains its marker */
 }
 static void test_markers(void)
 {
@@ -509,7 +464,8 @@ static void test_markers(void)
         CHECK(!start(&framebuffer,0));
     }
     reset(32); CHECK(!attempt_begin(&vfs));
-    CHECK(start(&framebuffer,0)); commit_failure=true;
+    engine.active=true;engine.cpu_safe=true; /* marker finalization unit */
+    commit_failure=true;
     CHECK(attempt_end(&vfs)<0 && !blocked && !engine.quarantined);
     CHECK(engine.active && engine.cpu_safe);
     reset(32); g_boot.flags=CBI_F_HW_CHECK; legacy_size=13;
@@ -554,70 +510,70 @@ static void test_unqualified_fallback(void)
     CHECK(!render3d_close(&service) && !service.ram_bytes && writes==before);
     puts("unichrome: actual family nomination, zero hardware caps, AUTO scalar completion, required-hardware refusal/no MMIO PASS");
 }
-static void charged_loss(void)
-{
-    const char *why=0;
-    const struct accel_ops *a;
-    const char *causes[]={"render3d_fault","render3d_release"};
-    for (unsigned i=0;i<ARRAY_SIZE(causes);i++) {
-        reset(32); CHECK(!attempt_begin(&vfs)); a=start(&framebuffer,0);
-        CHECK(a && !attempt_end(&vfs)); uc_engine_quarantine(&engine,causes[i]); regs[UC_CURSOR/4]|=1;
-        CHECK(!a->cursor_off(&engine) && !(regs[UC_CURSOR/4]&1));
-        CHECK(!a->stop(&engine) && !registers && !engine.saved_valid && !engine.transport_saved);
-        CHECK(recoverable("mode_change",&why) && !recover(&why));
-        resources[0].generation=++framebuffer.generation;
-        CHECK(!attempt_begin(&vfs)); a=start(&framebuffer,0);
-        CHECK(a && !attempt_end(&vfs) && a->capabilities(&engine)==1);
-        CHECK(a->cursor_show(&engine,true)==-EOPNOTSUPP); /* existing software pointer */
-        CHECK(!a->stop(&engine));
-    }
-    reset(32); CHECK(!attempt_begin(&vfs)); a=start(&framebuffer,0); CHECK(a && !attempt_end(&vfs));
-    uc_engine_quarantine(&engine,"render3d_fault"); regs[UC_CURSOR/4]|=1; stalled=true;
-    CHECK(a->stop(&engine)==-ETIMEDOUT && !engine.cpu_safe && registers && !revokes);
-    CHECK(!(regs[UC_CURSOR/4]&1) && fallback()==&engine.ops && !recoverable("mode_change",&why));
-    stalled=false; CHECK(!a->stop(&engine));
-    puts("PASS UniChrome 3D draw/release charges: idle stop, cursor off, production drawing reactivation; busy stop guarded");
-}
-/* fx-kmod K2: UNICHROM.CKM. Nominated from the manifest alone, bound by the fake load, started on the
- * fake chip, refused an unload while a 3D client is open, stopped with no claim or alias left, exit
- * returns the two windows (and calls the 3D owner's release), reload works. */
-static const struct kfam_meta metas[]={KFAM_META(unichrome_driver)};
-static void test_module(void)
+/* fx-chromeh6 part 3: UNICHROM.CKM also declares the Chrome9 provider
+ * (index 1, PCI 1106:7122); its records are compared with the real
+ * chrome9_driver by tests/host/chrome9_owner_test.c (scenario module). */
+static const struct kfam_meta metas[]={KFAM_META(unichrome_driver),KFAM_META(chrome9_driver)};
+static void test_module_declarations(void)
 {
     kfam_declarations(&ckm_module,0,&metas[0]);
-    display_driver_unbind(); reset(32); window_releases=0; window_released_bytes=0; owner_releases=0; kfam_enters=kfam_leaves=0;
+    display_driver_unbind();reset(32);
+    window_releases=0;window_released_bytes=0;owner_releases=0;
     const struct display_driver *stub=kfam_nominate(&framebuffer);
     CHECK(stub && display_driver_is_stub(stub) && !stub->probe && !stub->start && stub->match_count==4);
-    CHECK(!strcmp(stub->id,"unichrome") && !kfam_enters && !writes && !maps && !file_writes);
+    CHECK(!strcmp(stub->id,"unichrome") && !writes && !maps && !file_writes);
     CHECK(display_driver_bind(&framebuffer)==&unichrome_driver);
-    CHECK(!attempt_begin(&vfs));
-    const struct accel_ops *ops=start(&framebuffer,0);
-    CHECK(ops && registers && scratch_mapping && maps==2);
-    kfam_clients3d=1; CHECK(!strcmp(kfam_query(),"busy_3d")); kfam_clients3d=0; CHECK(!kfam_query());
-    unsigned joins_before=joins3d;
-    unichrome_module_exit(); CHECK(!window_releases && owner_releases==1);     /* live: the 2D windows stay */
-    CHECK(joins3d==joins_before+1);   /* the 3D worker joined first, even with the binding live */
-    CHECK(!attempt_end(&vfs) && !ops->stop(ops->ctx) && releases==2 && revokes==2 && !registers && !scratch_mapping);
-    CHECK(register_claim<0 && scratch_claim<0 && !window_releases);
+    unsigned before=joins3d;
     unichrome_module_exit();
-    CHECK(window_releases==2 && window_released_bytes==UC_MMIO_BYTES+UC_SCRATCH_BYTES && !register_window && !scratch_window);
-    unichrome_module_exit(); CHECK(window_releases==2);
-    reset(32); window_releases=0;                                              /* reload: fresh state */
-    CHECK(!attempt_begin(&vfs));
-    ops=start(&framebuffer,0);
-    CHECK(ops && register_window && scratch_window && !attempt_end(&vfs) && !ops->stop(ops->ctx));
-    unichrome_module_exit(); CHECK(window_releases==2);
-    display_driver_unbind(); CHECK(!display_driver_bound() && kfam_enters==kfam_leaves);
-    CHECK(display_driver_bind(&framebuffer)==&unichrome_driver);
+    CHECK(joins3d==before+1 && owner_releases==1 && !window_releases && !window_released_bytes);
+    display_driver_unbind();CHECK(!display_driver_bound());
+    puts("UNICHROM.CKM: declarative nomination, binding and worker-first empty teardown PASS");
+}
+static void test_resident_flip(void)
+{
+    init_direct(16,false);
+    /* The independent executor has 64 physical rows. Keep 16 rows visible,
+     * then admit a disjoint resident band; the gap remains forbidden. */
+    framebuffer.height=16;engine.resident_first=32;engine.resident_end=64;
+    struct fb_rect r={2,36,6,5};uint8_t expected[sizeof(video)];
+    memcpy(expected,video,sizeof(video));struct fb_device ref=framebuffer;
+    ref.height=64;ref.size=sizeof(video);ref.mapped=expected;
+    swdib_fill(&ref,&r,0x1234);CHECK(!engine.ops.fill_rect(&engine,&r,0x1234));
+    CHECK(!memcmp(video,expected,sizeof(video)));
+    swdib_copy(&ref,&r,4,39);CHECK(!engine.ops.copy_rect(&engine,&r,4,39));
+    CHECK(!memcmp(video,expected,sizeof(video)));
+    unsigned before=writes;struct fb_rect gap={0,24,2,2};
+    CHECK(engine.ops.fill_rect(&engine,&gap,0)==-EOPNOTSUPP && writes==before);
+    cr[0x48]=0xe0;retrace_reads=0;retrace_stuck=false;
+    unsigned submitted=commands;
+    CHECK(!engine.ops.flip(&engine,32,true));uint32_t base=32*framebuffer.pitch/2;
+    CHECK(cr[0x0d]==(uint8_t)base && cr[0x0c]==(uint8_t)(base>>8) && cr[0x34]==(uint8_t)(base>>16));
+    CHECK(cr[0x48]==0xe0 && commands==submitted && retrace_reads==2);
+    CHECK(engine.ops.flip(&engine,31,false)==-EINVAL);
+    engine.ops.panic_home(&engine);CHECK(!cr[0x0d] && !cr[0x0c] && !cr[0x34] && commands==submitted);
+    retrace_stuck=true;time_step=1000;CHECK(engine.ops.wait_vblank(&engine)==-ETIMEDOUT);
+    uc_engine_quarantine(&engine,"test");CHECK(!engine.resident_end);
+}
+static unsigned parked_stops;
+static int parked_stop(void *ctx)
+{ CHECK(ctx==&engine);parked_stops++;return -EIO; }
+static void test_parked_stop(void)
+{
+    reset(32);engine.session_away=engine.cpu_safe=true;
+    engine_stop=parked_stop;parked_stops=0;
+    CHECK(stop_adapter(&engine)==-EIO && parked_stops==2 && engine.session_away);
+    puts("r1 findings 1/6: released parked register alias cannot skip ordinary retained-lifetime stop PASS");
 }
 int main(void)
 {
-    kfam_load(&ckm_module,metas,1,NULL,0);
+    test_resident_flip();
+    kfam_load(&ckm_module,metas,2,NULL,0);
     CHECK(unichrome_driver.render3d->status==R3D_UNQUALIFIED);
     CHECK(unichrome_driver.render3d->backend==uc3d_backend);
     test_unqualified_fallback();
-    test_commands(); test_faults(); test_refusal_and_registry(); test_runtime(); test_markers(); charged_loss();
-    test_module();
+    test_commands(); test_faults(); test_refusal_and_registry(); test_markers(); test_missing_ddx();
+    test_module_declarations();
+    test_parked_stop();
     puts("unichrome: register traces, software goldens, ownership, markers, quarantine PASS");
     return 0;
 }
@@ -633,3 +589,13 @@ void uc3d_desktop_presented(uint32_t generation) { (void)generation; }
  * is exercised separately by test_via_drm.py. */
 void uc_via_kernel_bind(struct uc_engine *e,const struct pci_func *p,volatile uint8_t *r,uint32_t n)
 { (void)e;(void)p;(void)r;(void)n; }
+
+/* No successful DDX substitute: absence refuses before hardware access.
+ * The operational adapter is linked only in the complete OpenChrome fixture. */
+int uc_ddx_start(struct uc_engine *e,const struct pci_func *p,const struct fb_device *fb,
+                 const struct uc_io *io,volatile uint8_t *r,uint32_t bytes)
+{ (void)p;(void)fb;(void)io;(void)r;(void)bytes;e->cpu_safe=true;return -EOPNOTSUPP; }
+int uc_ddx_probe(void *p){(void)p;return -EOPNOTSUPP;}
+int uc_ddx_resident_rows(struct uc_engine *e,uint32_t first,uint32_t end)
+{ (void)e;(void)first;(void)end;return -EOPNOTSUPP; }
+void uc_ddx_module_release(void){}

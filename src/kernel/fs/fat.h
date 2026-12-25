@@ -23,8 +23,14 @@ struct fat_times { uint16_t create_date, create_time, access_date, write_date, w
  * negative FS error. Collision handling remains private to FAT creation. */
 int fat_alias_basis(const uint16_t *,unsigned,uint8_t out[11]);
 int fat_alias_basis_oem(const uint16_t *,unsigned,uint8_t out[11],unsigned page);
+/* Validate a legal basis-derived alias; return its optional numeric hint.
+ * Verification also checks the unified namespace and the stored identity. */
+int fat_alias_hint(const char *name,const char *alias,unsigned *hint);
+struct fat_volume;
+struct fat_entry;
+int fat_verify_alias(struct fat_volume *,const struct fat_entry *);
 enum fat_publication_stage { FAT_P_DATA, FAT_P_CHAIN, FAT_P_LINK, FAT_P_DIRECTORY,
-    FAT_P_FSINFO, FAT_P_DELETE, FAT_P_RENAME, FAT_P_RECLAIM, FAT_P_FLAGS, FAT_P_STAGES };
+    FAT_P_FSINFO, FAT_P_DELETE, FAT_P_RENAME, FAT_P_RECLAIM, FAT_P_FLAGS, FAT_P_INIT, FAT_P_PREPARE, FAT_P_NAMES, FAT_P_STAGES };
 /* FAT_ID_CREATE (fx-gap61 w32r3): a new entry, `before` the published entry.
  * FAT_ID_ATTR: attributes or timestamps of an entry changed, before -> after. */
 enum fat_identity_change { FAT_ID_WRITE, FAT_ID_TRUNCATE, FAT_ID_RENAME, FAT_ID_UNLINK, FAT_ID_REPAIR,
@@ -116,7 +122,7 @@ struct fat_volume {
     uint32_t layout_cluster, layout_sector, layout_clusters;
     bool strict_names; /* managed policy: malformed LFN must not alias-fallback */
     bool preparing; /* unpublished mount: complete direct I/O, no cache mutex */
-    bool write_behind; /* ordinary physical file writes, C2 cache stages */
+    bool write_behind; /* ordinary transaction view; control/maintenance paths stay explicit */
     bool scan_complete, scan_fast, scan_deferred;
     bool mount_pending; /* fixed-volume read gate being proved by the worker */
     /* fx-17: removable media made writable without an ownership scan
@@ -137,11 +143,11 @@ struct fat_volume {
     uint32_t mount_ms, repair_ms, scan_ms;
     uint32_t repaired_lost, repaired_logs, repaired_copies, log_directory;
     struct fat_prepare_cache *prepare_cache; /* private, freed before publication */
-    /* Validated compaction redo: a read-only mount sees the committed FAT
-     * image without modifying media. Applied after ownership proof at the
-     * writable gate. One owned page, borrowed by reader views. */
-    uint8_t *defrag_redo;
-    uint32_t defrag_redo_sector[4], defrag_log_sector;
+    /* Validated compaction/directory redo: read-only mounts overlay the
+     * committed image before ownership proof. Two separate owned pages at
+     * most (ten directory sectors), borrowed by transaction reader views. */
+    uint8_t *defrag_redo, *defrag_redo_more;
+    uint32_t defrag_redo_sector[10], defrag_log_sector;
     unsigned defrag_redo_count;
     /* A lazy fixed mount finds CIUKIDF.LOG in bounded census turns instead
      * of a mount-time root-directory lookup (fx-diskmgmt2 mount budget). */
@@ -161,6 +167,7 @@ struct fat_volume {
     _Alignas(8) uint64_t chain_stamp;
     enum fat_publication_stage publication_stage;
     bool publication_pending, write_through;
+    bool directory_fill; /* fx-dosclose round 3: writesec zeroes a directory cluster */
     /* Logical FAT bypasses transaction images. Retain a mirror intent until
      * every copy (including a split FAT12 entry) has been published. The
      * writer turn serializes repair with mutations and durable commits. */
@@ -176,6 +183,11 @@ struct fat_volume {
     unsigned *mirror_owner, *credit, *write_credit;
     unsigned unmount_phase; /* initial commit, then each clean-flag mirror */
     struct cache_completion completion;
+    /* fx-dosclose4: durable publications that absorbed a recorded write fault
+     * (transaction_durable), counted on the source volume; vfs takes
+     * fault_seen at the outermost writer turn and charges a difference to the
+     * description change made under that turn (the loss is its owner's). */
+    uint32_t fault_absorbed, fault_seen;
     /* Called under the volume reservation, without namespace/cache locks.
      * Observer records group start ('G') and durable barrier ('B') or error ('E'). */
     void (*publication_observer)(void *, uint64_t, enum fat_publication_stage, char, int);
@@ -189,6 +201,22 @@ struct fat_volume {
      * under the volume reservation; true pins the directory. */
     bool (*pinned_dir)(void *, const struct fat_volume *, uint32_t first);
     void *pinned_ctx;
+    /* fx-inuse round 3: the objects the restart pins hold (proc/posixpath.c
+     * px_volume_relocating), recorded under the namespace lock before one
+     * defragmentation step or one native layout migration turn and
+     * consumed after it; NULL: none. The defragmenter leaves a pinned file
+     * and every directory tree holding a pinned object or the parent of a
+     * pinned entry where they are (as pinned_dir above; Windows 98's Disk
+     * Defragmenter leaves unmovable files in place). The migration records
+     * the slot a pinned object's relocation published (fat_pin_moved), so
+     * the pin is carried to it. A slot names its object while first, the
+     * creation stamp and the directory bit match (the restart identity). */
+    struct fat_pin_slot {
+        uint32_t parent, index, first;   /* the slot and the object */
+        uint32_t moved_parent, moved_index;   /* the slot a relocation published */
+        uint16_t create_date, create_time; uint8_t create_tenths; bool dir, moved;
+    } *pin_slots;
+    unsigned pin_slot_count;
     struct fat_entry alias_scratch; /* serialized alias collision walk; saves kernel stack */
     /* fx-instwin32: the numeric tails one pass of that walk found in use,
      * one bit per tail of the window being searched. */
@@ -250,6 +278,16 @@ struct fat_transaction_guard {
     int (*try_resume)(void *);
 };
 #define FAT_TRANSACTION_CLUSTERS 256u
+/* One transaction at a time per caller. The head, metadata and cluster
+ * claims, image/base/snapshot sets and lazy read copies all fit. */
+#define FAT_TX_SECTORS CACHE_RESERVE_MAX
+#define FAT_TX_PAGE_SECTORS 8u
+#define FAT_TX_READ_PAGES 4u
+#define FAT_TX_RESERVE_PAGES (3u + 3u * (FAT_TX_SECTORS / FAT_TX_PAGE_SECTORS) + FAT_TX_READ_PAGES)
+struct fat_tx_reserve {
+    void *page[FAT_TX_RESERVE_PAGES];
+    unsigned count; /* available prefix, borrowed pages stay in the suffix */
+};
 enum fat_transaction_op { FAT_TX_CREATE, FAT_TX_WRITE, FAT_TX_LOG_WRITE,
     FAT_TX_COMMIT, FAT_TX_REMOVE, FAT_TX_RENAME, FAT_TX_LOOKUP, FAT_TX_PUBLISH, FAT_TX_EXTEND,
     FAT_TX_RENAME_REPLACE, FAT_TX_TRUNCATE, FAT_TX_RESERVE, FAT_TX_NEXT, FAT_TX_SET_METADATA,
@@ -271,9 +309,10 @@ struct fat_transaction_args {
     uint32_t directory, capacity;
     uint32_t *directory_cursor;
     uint32_t *capacity_claim; /* exclusive journal's unconsumed cluster promises */
-    uint16_t alias_hint; /* CREATE: preferred numeric alias tail, 0 = ordinary allocator */
+    uint32_t alias_hint; /* CREATE: preferred numeric alias tail, 0 = ordinary allocator */
     uint8_t attr;
-    bool flag; /* PUBLISH: finish; LOG_WRITE: exclusive journal buffered DATA; TRUNCATE: replace attributes */
+    bool flag; /* PUBLISH: finish; LOG_WRITE: exclusive journal buffered DATA; TRUNCATE: replace attributes;
+                * RESERVE: cache-accepted metadata, the caller commits (fx-pagergrow) */
     /* LOOKUP/NEXT only: run under the short guard (cache-warm retry after
      * a reader restart), never invalidated by a concurrent publisher. */
     bool guarded;
@@ -292,6 +331,7 @@ struct fat_transaction_args {
     void (*visible)(void *, const struct fat_entry *);
     void *visible_ctx;
     void (*unlinked)(void *, bool replacement);
+    struct fat_tx_reserve *reserve; /* optional, private to this caller */
 };
 int fat_transaction_run(struct fat_volume *, const struct fat_transaction_args *,
                          const struct fat_transaction_guard *);
@@ -369,6 +409,13 @@ bool fat_trust_clean(struct fat_volume *v); /* fx-t23logs D3: a clean lazy FAT32
  * free so far plus every cluster not yet counted (*known=false). */
 uint32_t fat_free_estimate(const struct fat_volume *v, bool *known);
 int fat_unmount(struct fat_volume *);
+/* Exclusive reservation, no live references. All fallible unmount I/O,
+ * retaining the mounted volume until a multi-device removal commits. */
+int fat_prepare_unmount(struct fat_volume *);
+/* Exclusive reservation, outside the namespace lock: after preparation of
+ * every affected volume, or after cache media loss and active I/O drains.
+ * No device I/O or refusal; release recovery state and withdraw the mount. */
+void fat_commit_unmount(struct fat_volume *);
 /* fx-usbstick round 2 (fat.c clean-bit code): the quick-removal clean of a
  * removable writable FAT session, with the drive's writer turn and
  * reservation held. 1: FAT[1] marked clean, 0: nothing to mark (FAT12,
@@ -403,6 +450,10 @@ size_t fat_startup_size(void);
 int fat_startup_prepare(struct fat_volume *, const struct fat_entry *, const uint32_t *, unsigned, void *, size_t);
 int fat_startup_record(struct fat_volume *, const struct fat_entry *, const uint32_t *, unsigned);
 int fat_defrag_startup_step(struct fat_volume *, uint32_t, uint64_t, uint32_t *, bool *);
+/* fx-inuse round 3: `before` (an entry as walked) was relocated to `after`
+ * (the entry at its new slot): a recorded pin of that object (pin_slots)
+ * takes the new slot. Under the volume reservation. */
+void fat_pin_moved(struct fat_volume *, const struct fat_entry *before, const struct fat_entry *after);
 /* Converter runs on an exclusively detached, clean FAT16 volume. parent
  * addresses the whole disk; start identifies its primary MBR partition.
  * Recovery is mandatory before normal parsing of a locator-bearing volume.
@@ -412,6 +463,10 @@ int fat_defrag_startup_step(struct fat_volume *, uint32_t, uint64_t, uint32_t *,
 int fat_convert_plan(struct fat_volume *, uint32_t *cluster_bytes);
 int fat_convert(struct fat_volume *, struct blkdev *parent, uint64_t start);
 int fat_convert_recover(struct blkdev *parent, uint64_t start, uint64_t sectors);
+struct fat_convert_view;
+int fat_convert_view_open(struct blkdev *, uint64_t, uint64_t, struct fat_convert_view **);
+int fat_convert_view_read(struct fat_convert_view *, uint64_t, uint32_t, void *);
+void fat_convert_view_close(struct fat_convert_view *);
 int fat_convert_boot(struct fat_volume *, struct blkdev *, uint64_t);
 int fat_convert_boot_loader(struct blkdev *, uint64_t, uint64_t);
 int fat_convert_boot_schedule(struct fat_volume *, struct blkdev *, uint64_t);
@@ -445,6 +500,7 @@ void fat_points_init(struct fat_volume *, const struct fat_entry *, struct fat_p
  * a read at pos into the reader's idle cursor. true: the read would still walk
  * a checkpoint stride or more, so a table lent through the reader's view
  * would learn checkpoints. */
+bool fat_cursor_covers(struct fat_volume *, const struct fat_entry *, const struct fat_cursor *, uint64_t pos, size_t bytes);
 bool fat_share_import(struct fat_volume *, const struct fat_entry *, struct fat_cursor *, const struct fat_share *, uint64_t pos);
 /* Merge a reader's runs and lent table (*lent, may be null) into the share.
  * The share may adopt *lent (then null). The caller frees *lent and the
@@ -479,6 +535,9 @@ int fat_extend(struct fat_volume *, struct fat_entry *, uint32_t size);
  * before reading; DOS preallocation is restricted to its private logical
  * disk, where DOS permits the previous contents of allocated sectors. */
 int fat_reserve(struct fat_volume *, struct fat_entry *, uint32_t size);
+/* fx-pagergrow: fat_reserve with cache-accepted ordered metadata (no
+ * durability barrier); the pagefile owner commits each extent once. */
+int fat_reserve_accepted(struct fat_volume *, struct fat_entry *, uint32_t size);
 /* Reserved boot-log chain only: data writes do not allocate or publish
  * metadata. Caller owns the chain and bounds writes by its reservation. */
 int fat_write_reserved_cursor(struct fat_volume *,const struct fat_entry *,struct fat_cursor *,uint32_t,
@@ -494,5 +553,9 @@ int fat_set_label(struct fat_volume *, const char label[11]);
 /* Useful to host/probe diagnostics; bounded, does not expose a private cache. */
 int fat_get_cluster(struct fat_volume *, uint32_t cluster, uint32_t *value);
 void fat_revoke_write(struct fat_volume *, const char *reason, uint32_t cluster);
+/* fx-fatchain: the owner of a private view (transaction view, reader
+ * workspace) takes over the view's revocation record, already logged by
+ * the view, without logging it again. ro_reasons stay the caller's. */
+void fat_revoke_adopt(struct fat_volume *, const struct fat_volume *view);
 const char *fat_readonly_reason(const struct fat_volume *);
 #endif

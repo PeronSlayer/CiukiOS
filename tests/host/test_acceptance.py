@@ -32,7 +32,7 @@ import win32_inventory  # noqa: E402
 import qmp as qmp_client  # noqa: E402
 from evidence import EvidenceNotRun  # noqa: E402
 from test_normal_boot import frame as desktop_frame  # noqa: E402
-from test_runner import FakeHost  # noqa: E402
+from test_runner import FakeHost, DRAINED  # noqa: E402
 
 D = '[user 7] [desktop]'
 SCRATCH = ROOT / 'build/host/acceptance'
@@ -540,6 +540,41 @@ class GuestTimeTests(Base):
         self.assertIsNotNone(s.failed)
         self.assertEqual(len(s.state[0]['timeout_dumps']), 2)
         self.assertEqual([c[0] for c in qmp.commands].count('send-key'), 2)
+
+    def test_stimuli_after_a_dump_wait_for_its_queued_key_releases(self):
+        """fx-hlfinish (acc-hl 79aafa7d, step engine-exit): QEMU queues the
+        send-key presses and releases of the dump request behind hold-time
+        delays on its virtual clock (ui/input.c qmp_send_key, kbd_timer on
+        QEMU_CLOCK_VIRTUAL), which follows the guest under -icount; every
+        other key goes through input-send-event, which bypasses that queue.
+        The fallback Enter, sent 0.72 s after the request on a guest at 0.65,
+        arrived with Alt held (Alt+Enter, which the desktop takes as its
+        full-screen shortcut) and the finish page never saw it. A stimulus now waits for
+        2 x 3 keys x 100 ms of guest time after the request (plus a margin)."""
+        queued = 2 * 3 * 0.1
+        for name, calibrate, rate in (('slow', self.slow, .5), ('fast', self.fast, 4)):
+            with self.subTest(guest=name):
+                s, qmp = self.session(case(steps=[{'name': 'finish', 'wait': '^never$', 'timeout': 1,
+                    'fallback': {'timeout': 60, 'actions': [{'keys': 'ret'}]}}]))
+                calibrate(s)
+                now = 2.0; requested = pressed = None
+                while now < 30 and pressed is None:
+                    s.parser.clock = lambda: now
+                    s.tick(now, qmp)
+                    if requested is None and s.state[0].get('timeout_dumps'):
+                        requested = now
+                    if qmp.pressed():
+                        pressed = now
+                    now = round(now + .05, 6)
+                self.assertIsNotNone(requested)
+                self.assertEqual(qmp.pressed(), ['ret'])
+                self.assertEqual([c[0] for c in qmp.commands].count('send-key'), 1)
+                dump = s.state[0]['timeout_dumps'][0]
+                self.assertEqual((dump['status'], dump['finished']), ('complete', s._rel(requested)))
+                self.assertGreaterEqual(pressed - requested, queued / rate - 1e-6)
+                self.assertLessEqual(pressed - requested, (queued + .4) / rate + .35)
+                self.assertGreaterEqual(dump['input_resumed'], s._rel(requested) + queued / rate - 1e-3)
+                self.assertIsNone(s.failed)
 
     def test_qmp_error_retains_timeout_and_private_screenshot_hold(self):
         s, qmp = self.session(case(steps=[{'name': 'hung', 'timeout': 1, 'wait': '^never$'}]))
@@ -2018,36 +2053,58 @@ class SessionTests(Base):
     def test_hl_install_answers_the_post_copy_pages_by_their_buttons(self):
         """fx-gamesquit (acc-hl 5ceebbb2): after the copy the IS5 engine shows
         an OK-only MessageBox (DirectX is current), then the optional
-        components page, then ends by itself. OK gets Enter (N is no key of
-        an OK box), the components page gets Enter (Avanti), no N is pressed,
-        and the case waits for the engine's exit before it shuts down."""
+        components page. OK gets Enter (N is no key of an OK box), the
+        components page gets Enter (Avanti), no N is pressed, and the case
+        waits for the engine's exit before it shuts down. fx-hlfinish (acc-hl
+        79aafa7d): the engine then shows its finish page "Installazione
+        completa" and waits, as SdFinish does on Windows 98; Enter = Fine with
+        the default answers starts hl.exe and ends the engine. Both install
+        cases cancel that first run at its CD-key prompt."""
         raw = json.loads((ROOT / 'tests/suites/acc-hl.json').read_text())
+        # The 79aafa7d serial record of the finish page (serial 25845).
+        page = ('[win32] ui pid=16 hwnd=00000073 api=CreateDialog title="Installazione completa" text="L\'installazione '
+                'di Half-Life sul computer in dotazione   terminata." buttons=80001002 result=pending')
         for c in raw['cases'][:2]:
             names = [x.get('name') for x in c['steps']]
             self.assertNotIn('post-1', names, c['id'])
             at = names.index('post-info')
-            self.assertEqual(names[at:at + 4], ['post-info', 'post-question', 'post-components', 'engine-exit'], c['id'])
-            self.assertLess(at + 3, names.index('w-shutdown'), c['id'])
-            exit_step = c['steps'][at + 3]
+            self.assertEqual(names[at:at + 5], ['post-info', 'post-question', 'post-components', 'finish', 'engine-exit'], c['id'])
+            self.assertEqual(names[at + 5:at + 8], ['hl-setup-launch', 'hl-setup-key', 'hl-setup-exit'], c['id'])
+            self.assertLess(at + 7, names.index('w-shutdown'), c['id'])
+            finish = c['steps'][at + 3]
+            self.assertRegex(page, finish['wait'].replace('<<engine>>', '16'))
+            self.assertEqual(finish['actions'][-1], {'keys': 'ret'})
+            exit_step = c['steps'][at + 4]
             self.assertNotIn('required', exit_step)
             self.assertEqual(exit_step['fallback']['actions'][-1], {'keys': 'ret'})
+            self.assertEqual(c['steps'][at + 6]['actions'], [{'keys': 'esc'}])
         steps = raw['cases'][0]['steps']
         names = [x.get('name') for x in steps]
         start = names.index('engine-start')
-        chosen = [dict(steps[start])] + [dict(x) for x in steps[names.index('post-info'):names.index('engine-exit') + 1]]
+        chosen = [dict(steps[start])] + [dict(x) for x in steps[names.index('post-info'):names.index('hl-setup-exit') + 1]]
         for x in chosen:
             x.pop('screen_settle', None)
         E = '[win32] ui pid=13 hwnd=%s api=%s title="%s" text="%s" buttons=%s result=%s'
         lines = [(0.1, '[win32] start pid=13 exe=C:\\WINDOWS\\TEMP\\_INS0432._MP pe=1:2 shims= tick_ms=1'),
                  (1.0, E % ('0000005a', 'MessageBox', 'Informazioni', ' Il programma di setup ha rintracciato', '00000002', 'pending'))]
         s, qmp = self.session(case(steps=chosen, timeout=3000))
-        # The engine ends by itself some time after Avanti (5ceebbb2: IsUn0410.exe, then exit).
-        lines.append((90.0, '[win32] exit pid=13 code=00000000 reason=normal peak_commit=1 peak_handles=1 threads=1'))
         def answered(keys):
-            # OK closes the box and the components page opens.
             if keys == ['ret'] and len(sent) == 1:
+                # OK closes the box and the components page opens.
                 return [(E % ('0000005a', 'MessageBox', 'Informazioni', 'x', '00000002', '1')),
                         (E % ('0000005e', 'CreateDialog', 'Selezione componenti', 'Per favore', '80001202', 'pending'))]
+            if keys == ['ret'] and len(sent) == 2:
+                # Avanti: the components page goes, the finish page waits.
+                return [(E % ('0000005e', 'CreateDialog', 'Selezione componenti', 'Per favore', '80001202', '0')),
+                        (E % ('00000073', 'CreateDialog', 'Installazione completa', 'L installazione', '80001002', 'pending'))]
+            if keys == ['ret'] and len(sent) == 3:
+                # Fine: hl.exe starts, the engine ends, hl.exe asks for its key.
+                return [(E % ('00000073', 'CreateDialog', 'Installazione completa', 'L installazione', '80001002', '0')),
+                        '[win32] start pid=14 exe=C:\\SIERRA\\Half-Life\\hl.exe pe=1:2 shims= tick_ms=2',
+                        '[win32] exit pid=13 code=00000000 reason=normal peak_commit=1 peak_handles=1 threads=1',
+                        '[win32] ui pid=14 hwnd=00000085 api=CreateDialog title="" text="Static" buttons=00000006 result=pending']
+            if keys == ['esc']:
+                return ['[win32] exit pid=14 code=00000000 reason=normal peak_commit=1 peak_handles=1 threads=1']
             return []
         sent = []
         send = qmp.input_events
@@ -2061,10 +2118,11 @@ class SessionTests(Base):
         qmp.input_events = input_events
         drive(s, qmp, until=600, lines=lines)
         self.assertTrue(s.done, s.state)
-        self.assertEqual(qmp.pressed(), ['ret', 'ret'])
+        self.assertEqual(qmp.pressed(), ['ret', 'ret', 'ret', 'esc'])
         status = {r.get('name'): r.get('status') for r in s.state}
-        self.assertEqual((status['post-info'], status['post-components'], status['engine-exit']), ('pass', 'pass', 'pass'))
-        self.assertFalse(s.state[-1].get('fallback_used'))
+        self.assertEqual([status[n] for n in ('post-info', 'post-components', 'finish', 'engine-exit', 'hl-setup-launch',
+                                               'hl-setup-key', 'hl-setup-exit')], ['pass'] * 7)
+        self.assertFalse(any(r.get('fallback_used') for r in s.state))
 
     def test_screen_settle_waits_for_a_change_then_stillness(self):
         steps = [{'name': 'open', 'actions': [{'keys': 'meta_l+r'}], 'screen_settle': {'changed': True, 'stable': 1.5, 'timeout': 30}},
@@ -2228,21 +2286,38 @@ class D3dsavSuiteTests(Base):
     START = r'[win32] start pid=12 exe=C:\System\Win32\Fixtures\d3dsav.exe pe=00000000:0000a000 shims= tick_ms=53096'
     # fx-d3dsav round 13 (merge with fx-wormsdd): no load-time classification
     # records any more; the program's QueryInterface(IID_IDirect3D7) records
-    # the request (sdk/win32/ddraw/direct3d.c record_once).
+    # the request. fx-d3dctx: fx-d3dquery round 2 (9fefc6aa5) removed that
+    # record and Wine's provider-choice record with the QueryInterface
+    # handover; the authored DirectDraw writes both again (direct3d.c
+    # dd_direct3d_query, provider.c dd_provider_open), the choice from
+    # ddraw.dll. The QEMU rows below are the records of the QEMU runs
+    # a12a86a4 (d3d7), 56a480b5 (d3d7-2d) and 0d5bfb73 (d3d7-retarget) of
+    # image a2a28c938ca2fdfd (6ee6fa421) with those two records added where
+    # the fixed code writes them (BASE_A12A86A4 below is the d3d7 run as it was).
     REQUESTED = ['[win32] load check=direct3d:requested module=ddraw.dll pid=12 tid=36']
+    REFUSED = '[win32] load check=direct3d:authored-fallback-gl-refused module=ddraw.dll pid=12 tid=36'
+    NO_HAL = '[win32] load check=direct3d:create-device-no-hal module=ddraw.dll pid=12 tid=36'
     QEMU = {
         'acc-d3dsav-d3d7': ['[user 71] [d3dsav] start api=7 frames=120 windowed=0', '[user 71] [d3dsav] watchdog ms=180000',
-                            '[win32] load check=direct3d:no-hal module=ddraw.dll pid=12 tid=36',
-                            '[win32] load check=direct3d:authored-fallback-gl-refused module=wineddraw.dll pid=12 tid=36',
-                            '[win32] load check=direct3d:create-device-no-hal module=ddraw.dll pid=12 tid=36',
+                            REFUSED, NO_HAL,
                             '[user 71] [d3dsav] path=fallback api=7 reason=no-hal-device createdevice=8007000e',
                             '[user 71] [d3dsav] RESULT pass path=fallback api=7'],
+        # fx-d3dctx: "7 60 2" on the authored fallback (run 56a480b5): DirectDraw 2D at the normal level.
+        'acc-d3dsav-d3d7-2d': ['[user 71] [d3dsav] start api=7 frames=60 windowed=0',
+                               '[user 71] [d3dsav] normal2d requested api=7', '[user 71] [d3dsav] watchdog ms=150000',
+                               REFUSED,
+                               '[user 71] [d3dsav] normal2d path=fallback ddcaps2=00020800 judged=1',
+                               '[user 71] [d3dsav] normal2d offscreen bits=32 masks=00ff0000,0000ff00,000000ff lock=0 blt=0 '
+                               'stretch_fill=0',
+                               '[user 71] [d3dsav] frame=60 total_ms=998',
+                               '[user 71] [d3dsav] frames=60 ms=998 min_ms=1 max_ms=356 lost=0',
+                               '[user 71] [d3dsav] normal2d primary samples=260 mismatches=0',
+                               '[user 71] [d3dsav] normal2d window dc=1 samples=260 mismatches=0 judged=1',
+                               '[user 71] [d3dsav] RESULT pass path=fallback api=7 mode=normal2d judged=1'],
         # fx-d3dsav round 12: "7 60 r" on the authored fallback (no HAL device: the retarget steps skip).
         'acc-d3dsav-d3d7-retarget': ['[user 71] [d3dsav] start api=7 frames=60 windowed=0',
                                      '[user 71] [d3dsav] retarget7 requested api=7', '[user 71] [d3dsav] watchdog ms=150000',
-                                     '[win32] load check=direct3d:no-hal module=ddraw.dll pid=12 tid=36',
-                                     '[win32] load check=direct3d:authored-fallback-gl-refused module=wineddraw.dll pid=12 tid=36',
-                                     '[win32] load check=direct3d:create-device-no-hal module=ddraw.dll pid=12 tid=36',
+                                     REFUSED, NO_HAL,
                                      '[user 71] [d3dsav] path=fallback api=7 reason=no-hal-device createdevice=8007000e',
                                      '[user 71] [d3dsav] RESULT pass path=fallback api=7'],
         'acc-d3dsav-d3d8': ['[user 71] [d3dsav] start api=8 frames=120 windowed=0', '[user 71] [d3dsav] watchdog ms=180000',
@@ -2259,7 +2334,7 @@ class D3dsavSuiteTests(Base):
              '[user 71] [d3dsav] frames=120 ms=4000 min_ms=30 max_ms=40 fps_x10=300']
     SAVAGE = {
         'acc-d3dsav-d3d7': ['[user 71] [d3dsav] start api=7 frames=120 windowed=0',
-                            '[win32] load check=direct3d:wined3d-gl module=wineddraw.dll pid=12 tid=36',
+                            '[win32] load check=direct3d:wined3d-gl module=ddraw.dll pid=12 tid=36',
                             '[user 71] [d3dsav] device api=7 ops=0000104f stages=2 textures=2 raster=00000000 '
                             'ddcaps2=a0080000 dxt1=1',
                             '[user 71] [d3dsav] device7 windowed=0 width=640 height=480', *CASES,
@@ -2267,7 +2342,7 @@ class D3dsavSuiteTests(Base):
         # fx-d3dsav round 12: the records d3dsav.c writes in "r" mode on a HAL device.
         'acc-d3dsav-d3d7-retarget': [
             '[user 71] [d3dsav] start api=7 frames=60 windowed=0', '[user 71] [d3dsav] retarget7 requested api=7',
-            '[win32] load check=direct3d:wined3d-gl module=wineddraw.dll pid=12 tid=36',
+            '[win32] load check=direct3d:wined3d-gl module=ddraw.dll pid=12 tid=36',
             '[user 71] [d3dsav] device api=7 ops=0000104f stages=2 textures=2 raster=00000000 ddcaps2=a0000000 dxt1=1',
             '[user 71] [d3dsav] device7 windowed=0 width=640 height=480',
             '[user 71] [d3dsav] case=modulate validate=00000000 passes=1',
@@ -2296,11 +2371,11 @@ class D3dsavSuiteTests(Base):
     def setUpClass(cls):
         cls.cases = {c['id']: c for c in json.loads((ROOT / 'tests/suites/acc-d3dsav.json').read_text())['cases']}
 
-    def replay(self, case_id, program, mutate=None):
+    def replay(self, case_id, program, mutate=None, requested=True):
         c = copy.deepcopy(self.cases[case_id])
         if mutate:
             mutate(c)
-        rows = [self.START, *(self.REQUESTED if case_id in ('acc-d3dsav-d3d7', 'acc-d3dsav-d3d7-retarget') else []),
+        rows = [self.START, *(self.REQUESTED if case_id.startswith('acc-d3dsav-d3d7') and requested else []),
                 *program]
         # Every record arrives in the batch after the Run command's Enter,
         # the worst case for steps whose alternatives overlap.
@@ -2327,6 +2402,32 @@ class D3dsavSuiteTests(Base):
                 if case_id == 'acc-d3dsav-d3d8':
                     self.assertEqual(states['gamma'], 'skipped')
                 self.assertTrue(all(v in ('pass', 'skipped') for v in states.values()), states)
+
+    # fx-d3dctx: the D3D7 records of run a12a86a4 as the base code wrote them
+    # (serial.log lines 714-1281, the program's and DirectDraw's records):
+    # the authored fallback as designed, but no request and no choice record.
+    BASE_A12A86A4 = ['[user 71] [d3dsav] start api=7 frames=120 windowed=0', '[user 71] [d3dsav] watchdog ms=180000',
+                     NO_HAL, '[user 71] [d3dsav] path=fallback api=7 reason=no-hal-device createdevice=8007000e',
+                     '[user 71] [d3dsav] RESULT pass path=fallback api=7']
+
+    def test_a12a86a4_failure_reproduced_without_the_process_records(self):
+        """fx-d3dctx: the QEMU failure of acc-d3dsav-d3d7, -2d and -retarget on image a2a28c938ca2fdfd: the
+        program passed on the authored fallback, the case timed out at its first selection step."""
+        s = self.replay('acc-d3dsav-d3d7', self.BASE_A12A86A4, requested=False)
+        self.assertIn('step direct3d-request: timeout after 60 s', s.failed)
+        # The request record alone is not enough: the provider choice is the next step.
+        s = self.replay('acc-d3dsav-d3d7', self.BASE_A12A86A4)
+        self.assertIn('step provider-choice: timeout after 120 s', s.failed)
+        # The choice written as Wine's DirectDraw wrote it before fx-d3dquery (module=wineddraw.dll) is not
+        # the authored DirectDraw's record.
+        program = [*self.BASE_A12A86A4[:2], self.REFUSED.replace('module=ddraw.dll', 'module=wineddraw.dll'),
+                   *self.BASE_A12A86A4[2:]]
+        s = self.replay('acc-d3dsav-d3d7', program)
+        self.assertIn('step provider-choice: timeout', s.failed)
+        # The fixed code's records pass.
+        s = self.replay('acc-d3dsav-d3d7', self.QEMU['acc-d3dsav-d3d7'])
+        self.assertIsNone(s.failed, s.state)
+        self.assertEqual(s.vars['d3d_choice'], 'authored-fallback-gl-refused')
 
     def test_e50fc996_failure_reproduced_by_the_old_gamma_step(self):
         def old(c):
@@ -2383,6 +2484,129 @@ class D3dsavSuiteTests(Base):
         # The same records pass the full-screen case's device step (no switch there: no "w").
         self.assertIsNone(re.search(next(st for st in self.cases['acc-d3dsav-d3d8']['steps']
                                          if st.get('name') == 'device-or-no-hal')['wait'], program[2]))
+
+
+def mpq_program(tables_at=0x6000, offset=0x1000):
+    """fx-scstart: a self-authored stand-in for a Blizzard disc's INSTALL.EXE
+    (no commercial bytes): an 'MZ' stub, then at OFFSET a MoPaQ 1.0 archive
+    whose file data fills it up to TABLES_AT, then a 16-entry hash table with
+    one file and a 1-entry block table, both encrypted with the standard keys."""
+    import media_integrity as mi
+    name, data = 'INSTALL.INS', bytes(range(256)) * ((tables_at - 32) // 256)
+    hashes = bytearray(b'\xff' * 16 * 16)
+    struct.pack_into('<IIHHI', hashes, (mi.mpq_hash(name, 0) & 15) * 16, mi.mpq_hash(name, 1), mi.mpq_hash(name, 2), 0, 0, 0)
+    hash_at = 32 + len(data)
+    block_at = hash_at + len(hashes)
+    size = block_at + 16
+    header = struct.pack('<4sIIHHIIII', b'MPQ\x1a', 32, size, 0, 3, hash_at, block_at, 16, 1)
+    blocks = struct.pack('<IIII', 32, len(data), len(data), 0x80000000)
+    body = header + data + mi.mpq_encrypt(bytes(hashes), mi.mpq_hash('(hash table)', 3)) + \
+        mi.mpq_encrypt(blocks, mi.mpq_hash('(block table)', 3))
+    return b'MZ' + bytes(offset - 2) + body
+
+
+def repeat_tail(raw, at, sector=2048):
+    """The damage of the owner's copy: one sector repeated from AT to the end."""
+    copy_of = raw[at:at + sector]
+    tail = (copy_of * ((len(raw) - at) // sector + 1))[:len(raw) - at]
+    return raw[:at] + tail
+
+
+class MediaIntegrityTests(Base):
+    """fx-scstart: `pending.intact` and scripts/test/media_integrity.py. The
+    acc-starcraft run on image 44d7c2bc failed at its licence step because the
+    owner's INSTALL.EXE copy repeats one 2048-byte sector over its last 266 MB:
+    the MoPaQ hash table at its end decrypts to nothing, install.exe finds no
+    file of its archive and exits 1. Such a copy now makes the case
+    required-pending before any image is mastered or QEMU starts."""
+    REL = 'legacy/local/sc/INSTALL.EXE'
+
+    def write(self, raw):
+        path = self.dir / 'root' / self.REL
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
+        return path
+
+    def starcraft_case(self, **pending):
+        return case(pending={'directive': 'fx-scinst', 'requires': [self.REL], 'reason': 'local-only',
+                             'intact': [{'path': self.REL, 'format': 'mpq'}], **pending},
+                    steps=[{'name': 'start', 'wait': '^start$'}])
+
+    def precheck(self, c):
+        acceptance.validate_case(c)
+        s = acceptance.Session(c, '00000000', self.dir, self.dir / 'root', read_ppm=runner.read_ppm,
+                               observe_screen=runner.observe_normal_boot_screen)
+        s.precheck()
+
+    def test_intact_and_damaged_archives(self):
+        import media_integrity as mi
+        raw = mpq_program()
+        self.assertIsNone(mi.check(self.write(raw), 'mpq'))
+        # The owner's damage: from a sector boundary before the tables to the end.
+        damaged = repeat_tail(raw, 0x4000)
+        self.assertEqual(len(damaged), len(raw))
+        hash_at = 0x1000 + struct.unpack_from('<I', raw, 0x1000 + 16)[0]
+        self.assertGreater(hash_at, 0x4000)
+        reason = mi.check(self.write(damaged), 'mpq')
+        self.assertRegex(reason, r'^MoPaQ tables do not decrypt: \d+ of 16 hash entries \(table at %d\)' % hash_at)
+        # Only what opening the archive needs is checked: a repeated sector inside a file's
+        # data, before the tables, is not seen (the program reads that file and decides).
+        self.assertIsNone(mi.check(self.write(raw[:0x2800] + raw[0x2000:0x2800] + raw[0x3000:]), 'mpq'))
+        self.assertIn('no MoPaQ archive header', mi.check(self.write(b'MZ' + bytes(0x3000)), 'mpq'))
+        # Header present but the file cut inside the archive: its size no longer reaches the end.
+        self.assertIn('no MoPaQ archive header', mi.check(self.write(raw[:-8]), 'mpq'))
+        header = bytearray(raw)
+        struct.pack_into('<I', header, 0x1000 + 16, 0x7fffffff)   # hash table position beyond the archive
+        self.assertIn('hash table at', mi.check(self.write(bytes(header)), 'mpq'))
+        self.assertRegex(mi.check(self.dir / 'absent.exe', 'mpq'), '^unreadable: ')
+        with self.assertRaises(ValueError):
+            mi.check(self.write(raw), 'zip')
+
+    def test_intact_copy_runs_and_damaged_copy_is_required_pending(self):
+        raw = mpq_program()
+        self.write(raw)
+        self.precheck(self.starcraft_case())
+        self.write(repeat_tail(raw, 0x4000))
+        for blocking in (False, True):
+            with self.subTest(blocking=blocking), self.assertRaises(EvidenceNotRun) as caught:
+                self.precheck(self.starcraft_case(blocking=blocking))
+            # Never a quiet pending: the verdict counts it (INCOMPLETE), the release gate stays open.
+            self.assertRegex(str(caught.exception), r'^required pending fx-scinst: damaged private copy '
+                             r'legacy/local/sc/INSTALL\.EXE \(mpq\): MoPaQ tables do not decrypt')
+            row = {'case': 'acc-starcraft-install', 'outcome': 'not_run', 'reason': str(caught.exception)}
+            self.assertEqual(acceptance.verdict([row])[0], 'INCOMPLETE')
+        # A missing file is still the ordinary pending declaration (checked before the structure).
+        (self.dir / 'root' / self.REL).unlink()
+        with self.assertRaises(EvidenceNotRun) as caught:
+            self.precheck(self.starcraft_case())
+        self.assertEqual(str(caught.exception), 'pending fx-scinst: local-only (missing %s)' % self.REL)
+
+    def test_intact_declarations_are_validated(self):
+        for intact in ([{'path': 'legacy/local/other/INSTALL.EXE', 'format': 'mpq'}],
+                       [{'path': self.REL, 'format': 'zip'}], [{'path': self.REL}], {'path': self.REL}):
+            with self.subTest(intact=intact), self.assertRaises(res.Refusal) as caught:
+                acceptance.validate_case(self.starcraft_case(intact=intact))
+            self.assertIn('pending.intact', str(caught.exception))
+        suite = json.loads((ROOT / 'tests/suites/acc-starcraft.json').read_text())
+        star = next(c for c in suite['cases'] if c['id'] == 'acc-starcraft-install')
+        acceptance.validate_case(star)
+        self.assertEqual(star['pending']['intact'], [{'path': 'legacy/local/starcraft/INSTALL.EXE', 'format': 'mpq'}])
+
+    @unittest.skipUnless(next((p for p in (ROOT, iso_fixtures.main_tree(ROOT))
+                               if (p / 'legacy/local/starcraft/INSTALL.EXE').is_file()), None),
+                         "local only: the owner's StarCraft copy (legacy/local/starcraft)")
+    def test_owner_copy_verdict(self):
+        """The owner's copy as acc-starcraft's precheck sees it (header search and tables only;
+        nothing of the file is kept or printed). The copy of 23 November is damaged; a new copy of
+        the disc passes and the case runs."""
+        import media_integrity as mi
+        main = iso_fixtures.main_tree(ROOT)
+        path = next(p / 'legacy/local/starcraft/INSTALL.EXE' for p in (ROOT, main)
+                    if (p / 'legacy/local/starcraft/INSTALL.EXE').is_file())
+        reason = mi.check(path, 'mpq')
+        if reason is None:
+            self.skipTest('the owner\'s copy is intact (replaced after fx-scstart)')
+        self.assertRegex(reason, r'^MoPaQ tables do not decrypt: ')
 
 
 class PrivatePayloadTests(Base):
@@ -2626,6 +2850,32 @@ class PrivateInputTests(Base):
         closed = '[win32] ui pid=14 hwnd=0000007e api=CreateDialog title="" text="" buttons=00000006 result=2'
         fails = gl['steps'][names.index('hl-key-done')]['fail']
         self.assertRegex(closed, fails[0].replace('<<hl>>', '14').replace('<<key_hwnd>>', '0000007e'))
+
+    def test_acc_hl_installs_on_its_own_one_gib_disk(self):
+        """fx-hlspace (acc-hl ae1ba497, image a2a28c93): on the canonical 512 MiB image the
+        Half-Life setup answered "Non avete abbastanza spazio libero" after the destination page:
+        it needs about 400 MB on C:, the canonical C: had about 100 MiB free after boot and never
+        had 400 MB. The installing cases grow their own run overlay to the hardware images' 1 GiB
+        and extend C: before the first boot (disk_grow); the play case starts from its own image."""
+        import disk_resize
+        suite = json.loads((ROOT / 'tests/suites/acc-hl.json').read_text())
+        self.assertEqual(suite['image'], 'full')
+        grown = {}
+        for c in suite['cases']:
+            acceptance.validate_case(c)
+            if 'disk_grow' in c:
+                grown[c['id']] = disk_resize.grow_geometry(c['disk_grow'])
+                self.assertEqual(c['disk_grow']['disk_mib'], 1024)
+                self.assertIn('fx-hlspace', c['disk_grow']['reason'])
+                self.assertNotIn('base_image', c)
+                # The disk evidence reads the grown C:, where the installed files are
+                # (required in acc-hl-install; acc-hl-gl's own verdict is the game).
+                self.assertEqual(c['disk']['required'], c['id'] == 'acc-hl-install')
+                self.assertIn('C:\\SIERRA\\Half-Life\\hl.exe', [f['path'] for f in c['disk']['files']])
+        self.assertEqual(grown, {'acc-hl-install': (2097152, 2095104), 'acc-hl-gl': (2097152, 2095104)})
+        play = next(c for c in suite['cases'] if c['id'] == 'acc-hl-play')
+        self.assertNotIn('disk_grow', play)
+        self.assertIn('1 GiB disk', play['base_image']['reason'])
 
     def test_acc_hl_launcher_new_game_by_mnemonic_then_skill(self):
         """fx-hlacc3 round 2 (acc-hl-play 802cca85): the launcher menu was on
@@ -3799,8 +4049,12 @@ class RecordFormatTests(unittest.TestCase):
                     unterminated.append((path.name, literal[:60]))
             other += [(path.name, m[0]) for m in re.finditer(r'\b(?:fputs|fwrite|vfprintf|perror|fputc|putc)\s*\([^;]*\bstderr\b', text)]
         self.assertEqual(unterminated, [])
-        # settings_io.c writes whole records it formatted with a final newline.
-        self.assertEqual(sorted({name for name, _ in other}), ['settings_io.c'])
+        # settings_io.c and compositor.c (fx-ptdesk's [desktop] repair record)
+        # write whole records they formatted with a final newline.
+        self.assertEqual(sorted({name for name, _ in other}), ['compositor.c', 'settings_io.c'])
+        compositor = (ROOT / 'apps/desktop/compositor.c').read_text()
+        self.assertIn('screen=%ux%u\\n",', compositor)
+        self.assertIn('fputs(r->line,stderr);', compositor)
         settings = (ROOT / 'apps/desktop/settings_io.c').read_text()
         self.assertIn('"[desktop] stage=%s us=%llu%s\\n"', settings)
 
@@ -4127,7 +4381,8 @@ class Win16InstallCaseTests(unittest.TestCase):
         return {
             'host': lambda pid: k('[win32] win16 host pid=') % (pid, 1, 1, 0x40000000, 0x1000000),
             'host-exit': lambda pid, reason: k('[win32] win16 host-exit pid=') % (pid, 1, 1, reason, 0),
-            'start': lambda pid, exe: d('[win32] start pid=', 'w32_log(') % (pid, exe, 0, 0x10000, '', 1234),
+            # fx-safedisc round 8: the start record names the inherited layer shims (inherited=).
+            'start': lambda pid, exe: d('[win32] start pid=', 'w32_log(') % (pid, exe, 0, 0x10000, '', '', 1234),
             'exit': lambda pid, code: d('[win32] exit pid=', 'klog(') % (pid, code, 'normal', 4096, 9, 1),
             'stop': lambda pid: d('[win32] win16 host-stop ', 'klog(') % ('win16-load-error-8', 'SETUP.EXE', pid),
             'window': lambda pid: user + desk('[desktop] window pid=') % (pid, 12, 0, 0, 'shown', 'CiukiOS_Setup'),
@@ -4355,6 +4610,26 @@ class RunnerIntegrationTests(unittest.TestCase):
         self.assertEqual(json.loads((directory / 'result.json').read_text())['outcome'], result['outcome'])
         return result, directory
 
+    def test_installed_fixture_lineage_is_retained_without_changing_verdict(self):
+        c = case(base_image={'path': 'build/fixture.img', 'reason': 'installed fixture'},
+                 steps=[{'name': 'done', 'wait': '^DONE$'}])
+        sidecar = runner.fixture_lineage.sidecar(self.image)
+        record = {'schema_version': 1, 'base_disk_sha256': 'a' * 64,
+                  'fixture_sha256': runner.sha(self.image), 'source_result_sha256': 'b' * 64}
+        for state in ('valid', 'missing', 'stale'):
+            sidecar.unlink(missing_ok=True)
+            if state != 'missing':
+                sidecar.write_text(json.dumps({**record, **({'fixture_sha256': 'c' * 64} if state == 'stale' else {})}))
+            with self.subTest(state=state):
+                result, directory = self.run_case(c, records=['DONE'])
+                self.assertEqual(result['outcome'], 'pass', result['reason'])
+                persisted = json.loads((directory / 'result.json').read_text())['image']
+                if state == 'valid':
+                    self.assertEqual(persisted['lineage'], record)
+                else:
+                    self.assertNotIn('lineage', persisted)
+                    self.assertIn('lineage_error', persisted)
+
     def test_timeout_dump_is_captured_before_failure_screenshot_in_real_loop(self):
         dump = ['[hungtask] dump reason=sysrq-t seq=4 tasks=1 now_ms=12345',
                 '[hungtask] task name=registry state=D',
@@ -4533,13 +4808,56 @@ class RunnerIntegrationTests(unittest.TestCase):
                 'links': [{'path': 'C:\\WINDOWS\\Start Menu\\Programs\\Q\\quake3.lnk', 'target': '<foreign>'}],
                 'menu_links': ['C:\\WINDOWS\\Start Menu\\Programs\\Q\\quake3.lnk']}
         with patch.object(runner.win32_inventory, 'overlay_delta', return_value=good) as delta:
-            result, _ = self.run_case(c, records=['L:CPU signature=1'])
+            result, _ = self.run_case(c, records=['L:CPU signature=1', DRAINED])
         self.assertEqual(result['outcome'], 'pass', result['reason'])
         self.assertEqual(delta.call_count, 1)
         self.assertEqual(result['acceptance']['disk']['status'], 'pass')
         with patch.object(runner.win32_inventory, 'overlay_delta', return_value={**good, 'menu_links': []}):
-            result, _ = self.run_case(c, records=['L:CPU signature=1'])
+            result, _ = self.run_case(c, records=['L:CPU signature=1', DRAINED])
         self.assertEqual((result['outcome'], result['reason']), ('fail', 'acceptance checks failed: disk'))
+
+    def test_disk_grow_is_staged_before_boot_and_read_at_the_grown_extent(self):
+        """fx-hlspace: a disk_grow case stages its overlay once, before QEMU starts, records the
+        fixture, and its disk inventory reads the grown C: (2048+2095104), not the image's."""
+        import disk_resize
+        c = case(id='grow', timeout=60, disk=DiskAndSummaryTests.SPEC,
+                 disk_grow={'disk_mib': 1024, 'reason': 'the title needs more than the canonical C: has free'},
+                 steps=[{'name': 'go', 'check': 'install', 'wait': '^L:CPU signature='}])
+        good = {'added': [{'path': r'C:\Q3Ademo\quake3.exe', 'kind': 'file', 'size': 3, 'sha256': 'ab'},
+                          {'path': r'C:\Q3Ademo\demoq3\pak0.pk3', 'kind': 'file', 'size': 9, 'sha256': 'x'}],
+                'links': [{'path': 'C:\\WINDOWS\\Start Menu\\Programs\\Q\\quake3.lnk', 'target': '<foreign>'}],
+                'menu_links': ['C:\\WINDOWS\\Start Menu\\Programs\\Q\\quake3.lnk']}
+        fixture = {'disk_mib': 1024, 'disk_sectors': 2097152, 'c': {'start': 2048, 'sectors': 2095104}}
+        order = []
+
+        def stage(host, staged, image, overlay, directory, root, cancel_event=None):
+            order.append('stage')
+            self.assertTrue(Path(overlay).is_file())               # the run overlay exists already
+            self.assertFalse((Path(directory) / 'fake-qmp.jsonl').exists())   # QEMU has not started
+            self.assertEqual(staged['disk_grow'], c['disk_grow'])
+            return fixture
+        with patch.object(disk_resize, 'stage_grow', side_effect=stage) as staged, \
+                patch.object(runner.win32_inventory, 'overlay_delta', return_value=good) as delta:
+            result, directory = self.run_case(c, records=['L:CPU signature=1', DRAINED])
+        self.assertEqual(result['outcome'], 'pass', result['reason'])
+        self.assertEqual((staged.call_count, order), (1, ['stage']))
+        self.assertEqual(result['disk_grow_fixture'], fixture)
+        self.assertEqual(json.loads((directory / 'result.json').read_text())['disk_grow_fixture'], fixture)
+        self.assertEqual(delta.call_args.kwargs, {'after': (2048 * 512, 2095104 * 512)})
+        # Without the declaration nothing is staged and the inventory reads the image's own C:.
+        plain = {k: v for k, v in c.items() if k != 'disk_grow'}
+        with patch.object(disk_resize, 'stage_grow') as staged, \
+                patch.object(runner.win32_inventory, 'overlay_delta', return_value=good) as delta:
+            result, _ = self.run_case(plain, records=['L:CPU signature=1', DRAINED])
+        self.assertEqual(result['outcome'], 'pass', result['reason'])
+        self.assertEqual(staged.call_count, 0)
+        self.assertNotIn('disk_grow_fixture', result)
+        self.assertEqual(delta.call_args.kwargs, {})
+        # A staging refusal ends the case before QEMU starts.
+        with patch.object(disk_resize, 'stage_grow', side_effect=res.Refusal('clang is missing')):
+            result, directory = self.run_case(c, records=['L:CPU signature=1', DRAINED])
+        self.assertNotEqual(result['outcome'], 'pass')
+        self.assertFalse((directory / 'fake-qmp.jsonl').exists())
 
     def test_large_installer_diagnostics_keep_complete_lines_and_a_bound(self):
         # Wise emits normal, distinct file probes while copying thousands
@@ -4564,14 +4882,62 @@ class RunnerIntegrationTests(unittest.TestCase):
         clean = {'added': [], 'changed': [], 'links': [], 'menu_links': [],
                  'probe': {'absent': [{'pattern': spec['absent'][0], 'count': 0, 'present': []}]}}
         with patch.object(runner.win32_inventory, 'overlay_delta', return_value=clean) as delta:
-            result, _ = self.run_case(c, records=['L:CPU signature=1'])
+            result, _ = self.run_case(c, records=['L:CPU signature=1', DRAINED])
         self.assertEqual(result['outcome'], 'pass', result['reason'])
         self.assertEqual(delta.call_args.args[4], {'absent': spec['absent']})
         self.assertEqual(result['acceptance']['disk']['absence']['absent'][0]['count'], 0)
         left = {**clean, 'probe': {'absent': [{'pattern': spec['absent'][0], 'count': 1, 'present': [r'C:\Program Files\Gone']}]}}
         with patch.object(runner.win32_inventory, 'overlay_delta', return_value=left):
-            result, _ = self.run_case(c, records=['L:CPU signature=1'])
+            result, _ = self.run_case(c, records=['L:CPU signature=1', DRAINED])
         self.assertEqual((result['outcome'], result['reason']), ('fail', 'acceptance checks failed: disk'))
+
+    def test_quiesce_disk_check_follows_the_drained_record(self):
+        # fx-quiesce, acc-t23 B6 2bcc4822 beta-download-cancel: the last step
+        # matched the cancel record; QMP quit followed at once and the overlay
+        # still held the staging file NetSurf had unlinked into the cache.
+        spec = {'menu_links': False, 'absent': [r'^C:\\Documents\\\.netsurf-']}
+        c = case(id='cancel', timeout=60, disk=spec,
+                 steps=[{'name': 'cancel-progress', 'wait': r'^(?:\[console\] )?\[netsurf\] download event=cancel phase=progress$'}])
+        clean = {'added': [], 'changed': [], 'links': [], 'menu_links': [],
+                 'probe': {'absent': [{'pattern': spec['absent'][0], 'count': 0, 'present': []}]}}
+        seen = []
+        def delta(host, image, overlay, directory, probe):
+            seen.append((directory / 'fake-stopped').exists())
+            lines = (directory / 'serial.log').read_text().splitlines()
+            seen.append(lines.index(DRAINED) > lines.index('[console] [netsurf] download event=cancel phase=progress'))
+            return clean
+        with patch.object(runner.win32_inventory, 'overlay_delta', side_effect=delta):
+            result, directory = self.run_case(c, records=['[console] [netsurf] download event=cancel phase=progress'],
+                                              delayed_records=['[console] [netsurf] input target=chrome widget=dialog type=1 code=339 value=0 last=0',
+                                                               DRAINED], delay=.5)
+        self.assertEqual(result['outcome'], 'pass', result['reason'])
+        self.assertEqual(seen, [True, True])
+        q = result['quiesce']
+        self.assertEqual((q['status'], q['consumers']), ('drained', ['disk']))
+        self.assertEqual(q['record_line'], 3)
+        # No record: the case fails closed and its disk verdict is still recorded.
+        with patch.object(runner.win32_inventory, 'overlay_delta', return_value=clean), \
+             patch.object(runner.quiesce, 'QUIESCE_SECONDS', 1.0):
+            result, directory = self.run_case(c, records=['[console] [netsurf] download event=cancel phase=progress'])
+        self.assertEqual(result['outcome'], 'fail')
+        self.assertIn('write-behind not drained', result['reason'])
+        self.assertEqual(result['acceptance']['steps'][0]['status'], 'pass')
+        self.assertEqual(result['quiesce']['status'], 'timeout')
+        self.assertTrue((directory / 'screen-fail.ppm').is_file())
+
+    def test_quiesce_shut_down_cases_are_unchanged(self):
+        # The guest's own Shut Down drained storage; QEMU is stopped (-no-shutdown).
+        spec = {'menu_links': False, 'absent': [r'^C:\\Program Files\\Gone(?:\\|$)']}
+        off = {'qmp_event': {'event': 'SHUTDOWN', 'data': {'guest': True, 'reason': 'guest-shutdown'}}}
+        c = case(id='off', timeout=60, disk=spec,
+                 steps=[{'name': 'go', 'wait': '^L:CPU signature=', 'arm': 'shutdown', 'actions': [{'keys': 's'}]},
+                        {'name': 'off', 'wait_event': 'SHUTDOWN', 'timeout': 20}])
+        clean = {'added': [], 'changed': [], 'links': [], 'menu_links': [],
+                 'probe': {'absent': [{'pattern': spec['absent'][0], 'count': 0, 'present': []}]}}
+        with patch.object(runner.win32_inventory, 'overlay_delta', return_value=clean):
+            result, _ = self.run_case(c, records=['L:CPU signature=1'], on_key={'s': ['[power] power off requested by pid 3', off]})
+        self.assertEqual(result['outcome'], 'pass', result['reason'])
+        self.assertEqual(result['quiesce'], {'status': 'guest_shutdown', 'consumers': ['disk']})
 
     def test_selftest_offline_evidence_through_runner(self):
         from contextlib import contextmanager
@@ -4581,7 +4947,7 @@ class RunnerIntegrationTests(unittest.TestCase):
         c = SelftestAcceptanceTests.definition()
         c['timeout'] = 30  # scripted host boundary; never wait the TCG ceiling
         records = ['L:CPU signature=00000673', 'SELECT_READY']
-        after_t = ['L:SELFTEST=1', *boot_lines()[:2], *serial.decode('ascii').splitlines()]
+        after_t = ['L:SELFTEST=1', *boot_lines()[:2], *serial.decode('ascii').splitlines(), DRAINED]
         exports = []
         @contextmanager
         def exported(host, overlay, directory, offset, size):
@@ -4652,6 +5018,13 @@ class MainTests(unittest.TestCase):
         out = SCRATCH / 'main-root'
         (out / 'build/test-runs').mkdir(parents=True, exist_ok=True)
         image = out / 'image.raw'; image.write_bytes(b'image')
+        # run.main classifies every case (case_kind -> validate_case), and the DOS game cases read
+        # the title catalog and its pins from ROOT: give the scratch root the real ones.
+        real = Path(acceptance.__file__).resolve().parents[2]
+        for rel in ('tests/dos-titles', 'config/dos-titles.json', 'third_party/games'):
+            link = out / rel
+            if not link.exists():
+                link.parent.mkdir(parents=True, exist_ok=True); link.symlink_to(real / rel)
         for gate_fails, download_fails, expected in ((False, False, len(SUITE['cases'])),
                                                     (False, True, len(SUITE['cases'])), (True, False, 1)):
             self.gate_fails = gate_fails; self.download_fails = download_fails; calls.clear()

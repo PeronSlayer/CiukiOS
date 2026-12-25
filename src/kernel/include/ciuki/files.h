@@ -4,6 +4,7 @@
 #ifndef CIUKI_FILES_H
 #define CIUKI_FILES_H
 #include <ciuki/process.h>
+#include <ciuki/pollwait.h>
 #include "../../fs/vfs.h"
 
 enum px_kind { PX_FILE, PX_DIRECTORY, PX_NULL, PX_CONSOLE, PX_MNT, PX_DEV, PX_AUDIO, PX_MIXER, PX_NET, PX_MEDIA, PX_COM, PX_LPT, PX_DISK, PX_DRM,
@@ -32,6 +33,7 @@ struct px_node {
     uint64_t ino;
     struct policy_label policy;
     uint32_t refs, generation, drive;
+    unsigned file_sections; /* distinct local Win32 section backings */
     enum px_kind kind;
     bool linked, mountpoint, delete_pending, writing, namespace_busy;
     /* fx-chainwalk round 3: the chain may have changed outside the px and
@@ -70,6 +72,10 @@ struct file_description {
      * (CIUKI_DIR_WATCH, dirwatch.c); removed at the final close. */
     struct vfs_watch *dir_watch;
     struct vfs *dir_watch_vfs;
+    /* fx-pollherd round 2: the poll entries of that watch (ciuki/pollwait.h;
+     * an inotify group's notification_waitq in Linux). A poll retains the
+     * description, so the head outlives every entry on it. */
+    struct poll_head dir_poll;
     struct fat_cursor fat_cursor; /* serialized description I/O; private FAT reads need no drive hold */
     struct fat_dir_hint dir_hint; /* f1-93b readdir position of cursor; namespace + volume reservation */
     /* sec-k03: opener's retained subject (NULL only for kernel-internal
@@ -85,7 +91,7 @@ struct px_namespace {
     struct px_node *dri, *drm; /* shared /dev/dri/card0 control endpoint */
     struct px_node *com[CIUKI_COM_MAX];
     struct px_node *lpt[CIUKI_LPT_MAX];
-    struct px_node *disks[CIUKI_DISK_SLOTS]; /* f9-02 /dev/ata0..3; node->drive is the ATA slot */
+    struct px_node *disks[CIUKI_DISK_SLOTS]; /* f9-02 /dev/ata0..15; node->drive is the ATA slot */
     struct file_description *descriptions;
     uint64_t next_ino;
     uint64_t share_clock; /* fx-chainwalk round 2: recency of shared runs */
@@ -99,6 +105,15 @@ struct px_path {
     /* fx-dllcache2: in, an executable image search candidate (set only by
      * px_resolve_image_as_locked; its negative lookups are remembered). */
     bool image_probe;
+    /* fx-ntfsbeta: in, set only by px_resolve_entry_as_locked: the final
+     * component may be an entry whose content the filesystem does not open
+     * (fs_ro_lookup_entry). */
+    bool entry_leaf;
+    /* fx-ntfsreparse: out, how many junctions and symbolic links the walk
+     * followed (0: none); hop is the resolver's own state, never set by a
+     * caller. */
+    uint8_t reparsed;
+    struct px_hop *hop;
 };
 struct file_ledger { uint32_t nodes, descriptions, pins; };
 
@@ -171,6 +186,7 @@ int file_description_close(struct file_description *);
 /* Metadata reference only; does not enable mmap or create a dirty page copy. */
 int file_mapping_identity(struct file_description *, uint64_t page_index, struct vfs_page_identity **);
 int file_close(struct process *, int32_t fd);
+int file_socket_close_wait_udp(struct process *, int32_t fd);
 int file_dup(struct process *, int32_t fd, int32_t target, bool exact, uint32_t flags);
 int file_fcntl(struct process *, int32_t fd, uint32_t cmd, uint32_t arg);
 /* fx-11: the F_SETFL argument as POSIX.1-2017 fcntl() and Linux fcntl(2)
@@ -186,7 +202,12 @@ static inline int file_setfl_bits(uint32_t arg)
     return (arg & ~(uint32_t)(O_APPEND | O_NONBLOCK)) ? -EINVAL : (int)arg;
 }
 int file_open(struct process *, const char *, uint32_t flags, uint32_t mode);
+/* Private Point and Print source, ordinary retained read-only/CLOEXEC fd. */
+int file_network_source_open(struct process *,const char *);
 int file_seek_locked(struct file_description *, int64_t off, uint32_t whence, int64_t *out);
+/* fx-q3load: cached read at the description's position under one namespace
+ * hold; false (nothing consumed) when file_io_locked must run instead. */
+bool file_read_cached_locked(struct file_description *, void *, size_t, size_t *done);
 int file_io_locked(struct file_description *, void *, size_t, bool write,
                     bool positioned, uint64_t offset, size_t *done);
 int file_truncate_locked(struct file_description *, uint64_t length);
@@ -225,9 +246,16 @@ void px_volume_detached(struct vfs *, unsigned drive);
  * its next lookup. */
 bool px_volume_pinned(struct vfs *, struct fat_volume *);
 void px_volume_changed(struct vfs *, struct fat_volume *);
+/* fx-inuse round 3: around one defragmentation step or migration turn
+ * (vfs_relocation_locked): begin records the objects the volume's restart
+ * pins hold (fat_volume pin_slots); end carries the pins of the objects a
+ * relocation moved (fat_pin_moved) and frees the record. false: no memory
+ * for the record. */
+bool px_volume_relocating(struct vfs *, struct fat_volume *, bool begin);
 bool px_ro_busy(struct vfs *, struct fs_ro_volume *);
 int px_ro_check_locked(struct px_node *);
 int vfs_directory_pinned(struct vfs *, struct fat_volume *, uint32_t directory);
+int vfs_directory_contains(struct vfs *, struct fat_volume *, uint32_t ancestor, uint32_t directory);
 
 /* ---- sec-k03: subject-attributed file, handle and mapping entry points ----
  * Every user frontend (native syscalls, Win32 file/section/view/loader, the
@@ -245,10 +273,40 @@ int px_resolve_as_locked(struct px_namespace *, struct px_node *cwd, const char 
  * directory is not looked up again while that directory is unchanged. */
 int px_resolve_image_as_locked(struct px_namespace *, struct px_node *cwd, const char *,
                                const struct security_subject *, struct px_path *);
+/* fx-ntfsbeta: the same resolution for a name operation (stat, file
+ * attributes, delete, rename): the final component may be an entry whose
+ * content the filesystem does not open (an NTFS EFS-encrypted file, a
+ * junction or a symbolic link: fs_ro_lookup_entry), as Windows reports,
+ * deletes and renames those without the key or the target. Every earlier
+ * component is traversed as usual (such an entry is never entered). The
+ * caller must not open, list, enter or create inside the node it returns. */
+int px_resolve_entry_as_locked(struct px_namespace *, struct px_node *cwd, const char *, bool missing_leaf,
+                               const struct security_subject *, struct px_path *);
 int px_open_as_locked(struct px_namespace *, struct px_node *, const char *, uint32_t,
                       struct file_description *, const struct security_subject *);
+/* fx-ntfsreparse: kernel-internal px_open_as_locked flag, never an O_* bit
+ * (file_open_flags refuses it from user space): a junction or symbolic link
+ * named last is opened itself, for reading its attributes only (Win32
+ * CreateFile FILE_FLAG_OPEN_REPARSE_POINT: "Normal reparse point processing
+ * will not occur; CreateFile will attempt to open the reparse point"). Any
+ * other object opens as without the flag. */
+#define PX_O_ENTRY 0x40000000u
+/* fx-w32files item 1: kernel-internal px_open_as_locked flag, never an O_*
+ * bit (file_open_flags refuses it from user space; network opens never pass
+ * it to the provider): the description is granted POLICY_META without write
+ * access to the data, checked against the policy and the volume's writable
+ * state at open (Win32 FILE_WRITE_ATTRIBUTES, FILE_WRITE_EA, WRITE_DAC,
+ * WRITE_OWNER without FILE_WRITE_DATA). With PX_O_ENTRY it also opens an EFS
+ * file without its key as itself (an attribute-only handle). Its value is
+ * clear of the O_* bits and of NP_OPEN_* (network_provider.h). */
+#define PX_O_META 0x08000000u
+/* fx-ntfsreparse: call 98 CIUKI_FILE_INFO_LINK (abi.h struct ciuki_file_link). */
+int px_file_link_as_locked(struct px_namespace *, struct px_node *cwd, const char *path,
+                           struct ciuki_file_link *, const struct security_subject *);
 int px_mkdir_as_locked(struct px_namespace *, struct px_node *, const char *, uint32_t,
                        const struct security_subject *);
+int px_create_hint_as_locked(struct px_namespace *, struct px_node *, const char *, uint8_t,
+                             unsigned, const struct security_subject *);
 int px_remove_as_locked(struct px_namespace *, struct px_node *, const char *, bool directory,
                         const struct security_subject *);
 /* Read-only unlink/rmdir preflight; no namespace reservation or mutation. */
@@ -264,6 +322,10 @@ int px_file_info_set_as_locked(struct px_namespace *, struct px_node *cwd, const
  * CIUKI_FILE_INFO_COMPRESSION_STEP); updates position, total and state. */
 int px_compression_step_as_locked(struct px_namespace *, struct px_node *cwd, const char *,
                                   struct ciuki_compression_step *, const struct security_subject *);
+/* fx-inuse: what keeps the object at path "in use" (call 98,
+ * CIUKI_FILE_INFO_HOLDER); fills kind, owner, pid, process and object. */
+int px_file_holder_as_locked(struct px_namespace *, struct px_node *cwd, const char *,
+                             struct ciuki_file_holder *, const struct security_subject *);
 /* The same on an already resolved node (the Win32 FSCTL relay). */
 int px_compression_step_node_locked(struct px_node *, struct ciuki_compression_step *);
 
@@ -278,6 +340,9 @@ int px_policy_check_locked(struct px_node *, const struct security_subject *, un
  * on layout 1 C:\CiukiOS\System\Compat\Windows), by resolved object. */
 bool px_system_directory(const struct px_node *);
 bool px_windows_directory(const struct px_node *);
+/* fx-updatedist round 3: inside C:\System\Update\Cache (the update download
+ * cache), by resolved objects; under the namespace lock. */
+bool px_update_cache_member(const struct px_node *);
 /* Description rights for the CALLING process (or SYSTEM kernel context):
  * frozen rights at open, live subject, then the current label. */
 int file_description_authorize_locked(struct file_description *, unsigned access);

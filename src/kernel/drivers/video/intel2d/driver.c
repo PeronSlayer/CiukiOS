@@ -3,6 +3,8 @@
  * Register references: Haiku r1beta5 intel_extreme private header and
  * Linux v6.7 intel-gtt.c / gt/intel_engine_regs.h. No upstream C inclusion.
  */
+#include "../resident_heap.h"
+#include <ciuki/kpages.h>
 #include <ciuki/kernel.h>
 #include <ciuki/system_settings.h>
 #include <ciuki/cpu.h>
@@ -11,6 +13,7 @@
 #include <ciuki/display.h>
 #include <ciuki/vga_ports.h>
 #include <ciuki/mtrr.h>
+#include <ciuki/acpi_nodes.h>
 #include <ciuki/timing.h>
 #include "../../../fs/vfs.h"
 #include "../../../fs/vfs_table_pages.h"
@@ -286,7 +289,12 @@ static uint32_t read_reg(void *ctx, uint32_t reg)
     return *(volatile uint32_t *)((uint8_t *)leases[0].mapping+reg);
 }
 static void write_reg(void *ctx, uint32_t reg, uint32_t value)
-{ (void)ctx; *(volatile uint32_t *)((uint8_t *)leases[0].mapping+reg)=value; }
+{
+    (void)ctx;
+    if(chip->gen2 && reg>=0x70000u)
+        *(volatile uint32_t *)((uint8_t *)leases[2].mapping+reg-0x70000u)=value;
+    else *(volatile uint32_t *)((uint8_t *)leases[0].mapping+reg)=value;
+}
 static uint32_t read_pte(void *ctx, unsigned i)
 { (void)ctx; return ((volatile uint32_t *)leases[1].mapping)[i]; }
 static void write_pte(void *ctx, unsigned i, uint32_t pte)
@@ -365,7 +373,9 @@ static bool live(void *ctx)
     }
     if (read_reg(0,INTEL_PGTBL)!=original_pgtbl ||
         (read_reg(0,0x2098)&65535u)!=65535u || /* no asynchronous ISR HWS writes */
-        read_reg(0,0x70180)!=plane_control || read_reg(0,0x70184) ||
+        read_reg(0,0x70180)!=plane_control ||
+        (read_reg(0,0x70184)!=engine.scanout_row*display.pitch &&
+         (!engine.scanout_pending || read_reg(0,0x70184)!=engine.scanout_previous_row*display.pitch)) ||
         read_reg(0,0x70188)!=display.pitch || (read_reg(0,0x71180)&(1u<<31)) ||
         (read_reg(0,0x204c)&1u) || (!chip->gen2 && (read_reg(0,0x205c)&1u)) ||
         (read_reg(0,0x210c)&1u) || (read_reg(0,0x211c)&1u)) return false;
@@ -410,11 +420,154 @@ static int release_all(void)
     if (ifp_owned) { config_write(bridge,0x60,firmware_ifp,4); ifp_owned=false; original_ifp=firmware_ifp; }
     return 0;
 }
+/* UMA resident primary/backing: GGTT addresses after scanout are not
+ * physical VRAM. Back only an invalid-PTE run with pinned NORMAL pages;
+ * exact prior PTEs survive stop, hand-over and failed publication. */
+static struct resident_heap resident;
+static uint32_t resident_phys,resident_count,*resident_saved;
+static struct mm_pin resident_pin;
+static bool resident_bound;
+static int resident_error;
+static struct intel_wait resident_budget(void)
+{ uint64_t t=now(NULL);return (struct intel_wait){.deadline=t+INTEL_WAIT_US,.slice=t}; }
+/* fx-writeproof (class audit of fx-hlmenu4): a failed GGTT readback while
+ * the rows go back is a failed proof, kept failed as resident_prepare's
+ * `retained` path keeps one: the engine and the aperture claim are
+ * quarantined and every page stays pinned, so no later query publishes
+ * rows again. Before, the rows were zeroed and -EIO returned with
+ * resident_bound, resident_phys and the live heap claim kept: resident_prepare
+ * still answered true and resident_write's offset (clip->y-resident_first)
+ * pointed heap.first rows past the pinned pages. */
+static int resident_retain(struct intel_engine *s,const char *why)
+{
+    resident_error=-EIO;intel_engine_quarantine(s,why);
+    if(resident.claim>=0)(void)registry_quarantine(resident.claim,resident.generation);
+    return -EIO;
+}
+static int resident_release(void *ctx)
+{
+    struct intel_engine *s=ctx;
+    if(!resident_phys && !resident_saved)return resident_heap_release(&resident,s->cpu_safe);
+    int e=s->ops.sync(s);if(e)return e;
+    if(s->scanout_row){e=s->ops.flip(s,0,true);if(e)return e;}
+    else if(s->scanout_pending){e=s->ops.wait_vblank(s);if(e)return e;}
+    s->resident_first=s->resident_end=0;
+    if(resident_bound) {
+        for(unsigned i=0;i<resident_count;i++)
+            if(read_pte(NULL,s->resident_gtt+i)!=((resident_phys+i*4096u)|1u))
+                return resident_retain(s,"resident_restore_readback");
+        for(unsigned i=0;i<resident_count;i++)write_pte(NULL,s->resident_gtt+i,resident_saved[i]);
+        struct intel_wait b=resident_budget();e=publish(NULL,NULL,0,&b);
+        if(e){resident_error=e;intel_engine_quarantine(s,"resident_restore_flush");return e;}
+        for(unsigned i=0;i<resident_count;i++)
+            if(read_pte(NULL,s->resident_gtt+i)!=resident_saved[i])
+                return resident_retain(s,"resident_restore_readback");
+        resident_bound=false;s->resident_pages=0;s->resident_pfn=0;s->resident_gtt=0;
+    }
+    if(resident_pin.ticket && (!mm_unpin || mm_unpin(&resident_pin,resident_pin.generation)))return -EIO;
+    if(resident_phys)for(unsigned i=0;i<resident_count;i++)mm_free(resident_phys+i*4096u,MM_DMA);
+    resident_phys=resident_count=0;resident_pin=(struct mm_pin){0};
+    if(resident_saved){kpages_free(resident_saved,resident.bytes/4096u*sizeof(uint32_t));resident_saved=NULL;}
+    e=resident_heap_release(&resident,true);if(!e)resident_error=0;return e;
+}
+static bool resident_prepare(struct intel_engine *s)
+{
+    if(resident_error || !s->active || s->quarantined || s->handed)return false;
+    if(resident_bound)return true;
+    if(resident_phys || resident_saved)return false;
+    /* Four screen pages give the front, flip back and window cache; the
+     * allocation is limited by the actual GGTT run and 16 MiB NORMAL-run
+     * allocator contract, never by an assumed amount of stolen memory. */
+    uint64_t wanted=(uint64_t)s->fb.pitch*s->fb.height*4u;
+    if(wanted>16u*1024u*1024u)wanted=16u*1024u*1024u;
+    unsigned target=(unsigned)((wanted+4095u)/4096u),run=0,best=0,begin=0;
+    unsigned floor=(s->fb.size+4095u)/4096u;
+    for(unsigned i=floor;i<s->first;i++) {
+        if(read_pte(NULL,i)&1u){run=0;continue;}
+        if(++run>best){best=run;begin=i+1-run;if(best==target)break;}
+    }
+    if(!best)return false;
+    struct fb_device bounds=s->fb;bounds.size=begin*4096u;
+    resident_heap_init(&resident,&bounds,(begin+best)*4096u,32767u,"intel2d-resident");
+    uint32_t first=0,end=resident_heap_rows(&resident,&first);
+    if(!end)return false;
+    unsigned pages=resident.bytes/4096u,gtt=first*s->fb.pitch/4096u;
+    resident_saved=kpages_alloc((size_t)pages*sizeof(uint32_t));
+    if(!resident_saved)goto refused;
+    for(unsigned i=0;i<pages;i++){
+        resident_saved[i]=read_pte(NULL,gtt+i);if(resident_saved[i]&1u)goto refused;
+    }
+    resident_phys=pmm_alloc_normal_run(pages);if(!resident_phys)goto refused;
+    resident_count=pages;mm_claim(resident_phys,pages,MM_DMA);
+    resident_pin=(struct mm_pin){.generation=s->fb.generation,.first_pfn=resident_phys/4096u,
+        .pages=pages,.address_mask=UINT32_MAX,.alignment=4096,.direction=MM_PIN_BIDIRECTIONAL};
+    if(!mm_pin || !mm_unpin || mm_pin(&resident_pin))goto refused;
+    memset(P2V(resident_phys),0,(size_t)pages*4096u);clean(P2V(resident_phys),pages*4096u);
+    if(s->ops.sync(s))goto retained;
+    for(unsigned i=0;i<pages;i++)write_pte(NULL,gtt+i,(resident_phys+i*4096u)|1u);
+    /* A failed PTE readback retains every page; it never becomes a CPU
+     * fallback or frees a frame a stale GGTT translation might still read. */
+    resident_bound=true;s->resident_gtt=gtt;s->resident_pages=pages;s->resident_pfn=resident_phys/4096u;
+    for(unsigned i=0;i<pages;i++)if(read_pte(NULL,gtt+i)!=((resident_phys+i*4096u)|1u))goto retained;
+    struct intel_wait b=resident_budget();if(publish(NULL,NULL,0,&b))goto retained;
+    s->resident_first=first;s->resident_end=end;return true;
+retained:
+    resident_error=-EIO;intel_engine_quarantine(s,"resident_publish_failed");
+    (void)registry_quarantine(resident.claim,resident.generation);return false;
+refused:
+    if(resident_pin.ticket && (!mm_unpin || mm_unpin(&resident_pin,resident_pin.generation)))goto retained;
+    if(resident_phys)for(unsigned i=0;i<resident_count;i++)mm_free(resident_phys+i*4096u,MM_DMA);
+    resident_phys=resident_count=0;resident_pin=(struct mm_pin){0};
+    if(resident_saved){kpages_free(resident_saved,(size_t)pages*sizeof(uint32_t));resident_saved=NULL;}
+    (void)resident_heap_release(&resident,true);return false;
+}
+static uint32_t resident_rows(void *ctx,uint32_t *first)
+{
+    struct intel_engine *s=ctx;if(first)*first=0;
+    if(!resident_prepare(s))return 0;
+    if(first)*first=s->resident_first;return s->resident_end;
+}
+static uint8_t *resident_cpu(void *ctx,uint32_t *first,uint32_t *end,uint32_t *pitch)
+{
+    uint32_t begin=0;if(!resident_rows(ctx,&begin))return NULL;
+    return resident_heap_cpu(&resident,first,end,pitch);
+}
+static int resident_write(void *ctx,const struct fb_rect *dst,const struct fb_rect *clip,const void *rows,uint32_t stride)
+{
+    struct intel_engine *s=ctx;
+    /* The offset below is relative to the published rows: none published, no write. */
+    if(!dst || !clip || !rows || dst->width<=0 || dst->height<=0 || !resident_prepare(s) || !s->resident_end ||
+        !resident_heap_band(&resident,clip->y,clip->height,0) || clip->x<0 ||
+        (uint64_t)(uint32_t)clip->x+(uint32_t)clip->width>s->fb.width || clip->x<dst->x || clip->y<dst->y ||
+        (int64_t)clip->x+clip->width>(int64_t)dst->x+dst->width ||
+        (int64_t)clip->y+clip->height>(int64_t)dst->y+dst->height ||
+        (uint64_t)(uint32_t)dst->width*(s->fb.bpp/8u)>stride)return -EOPNOTSUPP;
+    uint64_t extent=(uint64_t)((uint32_t)dst->height-1)*stride+(uint64_t)(uint32_t)dst->width*(s->fb.bpp/8u);
+    if(extent>UINTPTR_MAX || (uintptr_t)rows>UINTPTR_MAX-(uintptr_t)extent)return -EINVAL;
+    uintptr_t source=(uintptr_t)rows,base=(uintptr_t)P2V(resident_phys);
+    if(source<base+resident.bytes && source+(uintptr_t)extent>base)return -EOPNOTSUPP;
+    int e=s->ops.sync(s);if(e)return e;
+    size_t bytes=(size_t)(uint32_t)clip->width*(s->fb.bpp/8u);
+    for(int32_t y=0;y<clip->height;y++){
+        uint8_t *out=(uint8_t *)P2V(resident_phys)+(size_t)((uint32_t)(clip->y+y)-s->resident_first)*s->fb.pitch+(uint32_t)clip->x*(s->fb.bpp/8u);
+        const uint8_t *in=(const uint8_t *)rows+(size_t)(clip->y-dst->y+y)*stride+(uint32_t)(clip->x-dst->x)*(s->fb.bpp/8u);
+        clean(out,(unsigned)bytes);memcpy(out,in,bytes);clean(out,(unsigned)bytes);
+    }
+    struct intel_wait b=resident_budget();return publish(NULL,NULL,0,&b);
+}
+
 static int runtime_stop(void *ctx)
 {
     struct intel_engine *s=ctx;
     if (display_lent) {
         int e=intel_i915_shutdown ? intel_i915_shutdown() : -EBUSY;
+        if (e) return e;
+    }
+    /* fx-intelops round 2 addendum: the port holds the engine for a render
+     * client (no KMS provider): its owner stop closes the client and
+     * unloads the module, which gives the engine back stopped. */
+    if (s->handed) {
+        int e=intel_i915_owner_stop ? intel_i915_owner_stop() : -EBUSY;
         if (e) return e;
     }
     if (s->handed) return -EBUSY;  /* fx-i915: the port holds the engine until its destroy */
@@ -585,7 +738,9 @@ static const struct accel_ops *start(const struct fb_device *d, struct vfs *vfs)
     struct intel_io io={0,read_reg,write_reg,read_pte,write_pte,publish,status,now,relax,live};
     e=intel_reserve(&engine,d,&io,P2V(dma_phys),dma_phys,aperture/4096u,gpu->device);
     if (e) goto refused;
-    engine.ops.stop=runtime_stop;
+    engine.scanout_pipe=(plane_control>>24)&1u;
+    engine.ops.offscreen=resident_rows;engine.ops.offscreen_cpu=resident_cpu;
+    engine.ops.resident_release=resident_release;engine.ops.write_rect=resident_write;engine.ops.stop=runtime_stop;
     e=fbdev_accel_probe(d,activation,&engine);
     if (e) goto refused;
     reason="none"; return &engine.ops;
@@ -688,7 +843,7 @@ int intel2d_i915_view(struct intel2d_i915_view *v)
         .gtt_bus=chip->gen2 ? 0 : gpu->bar[3]&~15u,.ifp_bus=chip->gen2 ? 0 : original_ifp&~4095u,
         /* fx-i915 round 9 (P4): stolen memory and the plane's pipe. */
         .stolen_bus=stolen_start,.stolen_bytes=stolen_end>stolen_start ? stolen_end-stolen_start : 0,
-        .plane_pipe=(plane_control>>24)&1u};
+        .plane_pipe=(plane_control>>24)&1u,.irq=gpu->irq_line<16 ? gpu->irq_line : 0};
     uint32_t sub=config(gpu,0x2c);
     v->subsystem_vendor=(uint16_t)sub; v->subsystem_device=(uint16_t)(sub>>16);
     return 0;
@@ -750,9 +905,19 @@ void intel2d_i915_ifp_write(uint32_t offset, uint32_t value)
 int intel2d_i915_config_write(unsigned function, unsigned where, uint32_t value, unsigned bytes)
 {
     if (!chip) return -EPERM;
+    if (display_lent && chip->device==0x3577 && function==1 && where==0xc8 && bytes==1 && value<=0xffu &&
+        !((value^(config(bridge,0xc8)&0xffu))&~4u)) {
+        config_write(bridge,where,value,bytes); return 0;
+    }
     if (display_lent && function==1 && where==0x52 && bytes==2 && chip->gen2 &&
         (value|4u)==((original_ggc>>16)|4u)) { config_write(bridge,where,value,bytes); return 0; }
     if (display_lent && function==0 && where==0xf4 && bytes==1) { config_write(gpu,where,value,bytes); return 0; }
+    /* fx-intelops round 2 (lead decision 4b): intel_opregion.c swsci: the
+     * GPU's SWSCI word (E8h) with only SCISEL (bit 15) and GSSCIE (bit 0)
+     * changed, under the display lease (whose ACPI grant lets the
+     * firmware's SCI handler answer). */
+    if (display_lent && function==0 && where==0xe8 && bytes==2 && value<=0xffffu &&
+        !((value^(config(gpu,0xe8)&0xffffu))&~0x8001u)) { config_write(gpu,where,value,bytes); return 0; }
     if (chip->gen2) return -EPERM;
     if (function==1 && where==0x60 && bytes==4 && value==original_ifp && (value&1u)) {
         config_write(bridge,0x60,value,4); return 0;
@@ -806,6 +971,16 @@ int intel2d_i915_takeback(void)
     int e=fbdev_accel_probe(fbdev_get(),takeback_activation,&engine);
     return e==-EBUSY ? fbdev_accel_exclusive(fbdev_get(),takeback_activation,&engine) : e;
 }
+/* fx-intelops round 2 addendum: the take-back inside the owner's stop,
+ * which already holds the presenter and stops the engine next. */
+int intel2d_i915_release(void)
+{
+    if (!engine.handed) return -EINVAL;
+    if (!live(0)) { intel_engine_quarantine(&engine,"i915_release_lost"); return -EIO; }
+    int e=intel_engine_release(&engine);
+    if (e) intel_engine_quarantine(&engine,"i915_release_failed");
+    return e;
+}
 void intel2d_i915_quarantine(const char *why) { intel_engine_quarantine(&engine,why); }
 void intel2d_i915_revoke(void)
 {
@@ -856,6 +1031,7 @@ int intel2d_i915_display_lease(bool acquire_lease)
         for (unsigned i=0;i<2;i++) { e=display_claim_drop(&display_gaps[i]); if (e) return e; }
         if (display_mmio) vmm_iounmap(display_mmio,MMIO_BYTES);
         display_mmio=0; display_lent=false;
+        acpi_igd_revoke();
         return 0;
     }
     if (!chip || display_lent || display_revoked) return -EBUSY;
@@ -877,6 +1053,15 @@ int intel2d_i915_display_lease(bool acquire_lease)
     display_mmio=vmm_ioremap(gpu->bar[chip->gen2 ? 1 : 0]&~15u,MMIO_BYTES,VMM_CACHE_UC,&applied);
     if (!display_mmio) { e=-ENOMEM; goto failed; }
     display_lent=true;
+    /* fx-intelops round 2 (lead decision 4b): the firmware's IGD handlers
+     * (SWSCI and ASLE) may use the OpRegion (ASLS, config FCh: the IGD
+     * OpRegion spec's 8 KiB) and the E4h/E8h dwords while the module drives
+     * the display (src/kernel/acpi/regions.c). No OpRegion: no grant. */
+    uint32_t asls=config(gpu,0xfc);
+    if (asls && asls!=~0u) {
+        int g=acpi_igd_grant(gpu->bus,(unsigned)(gpu->dev<<3|gpu->fn),asls,8192u);
+        klog("[intel2d] acpi opregion grant asls=%08x result=%d",asls,g);
+    }
     return 0;
 failed:
     (void)intel2d_i915_display_lease(false);
@@ -909,6 +1094,6 @@ static const struct display_match gen3_matches[]={
     .match_count=ARRAY_SIZE(table),.framebuffer_bar=bar,.probe=probe,.eligible=eligible, \
     .start=start,.fallback=fallback,.attempt_begin=attempt_begin,.attempt_end=attempt_end, \
     .attempt_failed=attempt_failed,.record=record,.quarantine=quarantine,.summary=summary,.snapshot=snapshot, \
-    .qualify_3d=qualify_3d,.desktop_presented=intel_i915_desktop_presented
+    .qualify_3d=qualify_3d,.desktop_presented=intel_i915_desktop_presented,.unbind_ready=intel_i915_unbind_ready
 const struct display_driver intel2d_gen2_driver={ADAPTER(gen2_matches,0,render_family)};
 const struct display_driver intel2d_gen3_driver={ADAPTER(gen3_matches,2,gen3_family)};

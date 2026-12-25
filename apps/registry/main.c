@@ -1,6 +1,7 @@
 /* Sealed /System/Services/registry. The desktop and w32srv remain users.
  * SPDX-License-Identifier: MIT */
 #include "server.h"
+#include "driver_pack.h"
 #include <ciuki/abi.h>
 #include "restart_store.h"
 #include "restart_work.h"
@@ -63,16 +64,61 @@ static uint32_t boot_identity(void)
 /* fx-acc4: an orderly stop (SIGTERM/SIGINT) commits the lazily held hives. */
 static volatile sig_atomic_t stopping;
 static void stop(int signo){(void)signo;stopping=1;}
+static int checker_booted;
+/* Open the outer SYSTEM journal before loading any hive. The store handle
+ * stays exclusive through baseline seed, normal CRG load and owned-object
+ * replay/flush. No client is accepted until namespace recovery retires BEGIN.
+ * Failed recovery closes only its handle, preserving all durable inputs. */
+static int registry_start(const struct rb_storage *storage,const struct wr_io *io)
+{
+    struct rb_kernel kernel;struct rb_authority authority;struct rb_ndp_store store;
+    int e=rb_kernel_init(&kernel,&authority);if(e) return e;
+    kernel.account=rb_account_current;rb_kernel_ndp_init(&kernel,&store);
+    struct nds_request opened;struct rb_ndp_checkpoint *checkpoint=NULL;
+    e=rb_ndp_recovery_open(&store,&opened,&checkpoint);
+    if(!e && checkpoint) e=rb_ndp_checkpoint_seed(&authority,storage,io,checkpoint);
+    /* A pending checker restore may replace entire hives. Complete owned
+     * transaction recovery first; run that maintenance with all hives closed.
+     * The common clean-start path still loads its hive tree only once. */
+    if(!e && !checkpoint && !checker_booted) { rb_checker_boot(&checker);checker_booted=1; }
+    int initialized=0;
+    if(!e && !wr_init_secure_at(&registry,io,acct_sys_monotonic_ms(),boot_identity())) e=-EIO;
+    if(!e) { e=rb_server_init(&server,storage,&registry,rb_account_current,NULL);initialized=!e; }
+    if(!e && checkpoint) {
+        struct rb_ndp_participant participant={0};
+        e=rb_ndp_resume(&server.broker,checkpoint,&participant);
+        /* fx-ndis round 33: and the companion's plan (NDJ2), in order. */
+        if(!e) e=rb_ndp_apply_checkpoint(&participant,checkpoint,!!(opened.flags&NDS_RECOVER_COMMITTED));
+        if(!e) e=rb_ndp_recovery_end(&store,&opened,1);
+        rb_ndp_close(&participant);
+    }
+    if(e && checkpoint) (void)rb_ndp_recovery_end(&store,&opened,0);
+    rb_ndp_checkpoint_drop(checkpoint);
+    if(!e && !checker_booted) {
+        rb_server_destroy(&server);wr_destroy(&registry);initialized=0;
+        rb_checker_boot(&checker);checker_booted=1;
+        if(!wr_init_secure_at(&registry,io,acct_sys_monotonic_ms(),boot_identity())) e=-EIO;
+        if(!e) { e=rb_server_init(&server,storage,&registry,rb_account_current,NULL);initialized=!e; }
+    }
+    if(e) { if(initialized) rb_server_destroy(&server);wr_destroy(&registry); }
+    return e;
+}
 int main(void)
 {
+    /* fx-upd12xfails round 2: the kernel posts SIGPIPE before EPIPE to a sender
+     * whose peer has gone (src/kernel/proc/channel.c, sockets.c), and its default
+     * action ends the process. A service treats a vanished client as an error
+     * of that exchange, as wineserver and Dropbear do (signal(SIGPIPE,SIG_IGN)
+     * first in main / commonsetup): ignored before anything else runs.
+     * If the ignore itself fails (never observed), the service logs it and
+     * continues: owner policy, round 3 of fx-upd12xfails, one for every service. */
+    if(signal(SIGPIPE,SIG_IGN)==SIG_ERR)acct_sys_log("[registry] start-failed stage=sigpipe");
     const char *dirs[]={"/System/Security/Registry","/System/Security/Registry/Machine","/System/Security/Restart"};
     for(unsigned i=0;i<3;i++)(void)mkdir(dirs[i],0700);
-    rb_checker_boot(&checker); /* sec-sysvc2 */
     struct rb_storage storage;rb_storage_posix(&storage);storage.users=rb_account_users;struct wr_io io;wr_posix_io(&io,"/System/Security/Registry/Machine");
     for(;;){
-        if(wr_init_secure_at(&registry,&io,acct_sys_monotonic_ms(),boot_identity())&&
-           !rb_server_init(&server,&storage,&registry,rb_account_current,NULL))break;
-        wr_destroy(&registry);acct_sys_log("[registry] service unavailable; startup refused");acct_sys_wait_readable(NULL,0,30000);
+        if(!registry_start(&storage,&io))break;
+        acct_sys_log("[registry] service unavailable; startup refused");acct_sys_wait_readable(NULL,0,30000);
     }
     server.broker.checker=&checker; /* sec-sysvc2 */
     if (rb_cache_barrier(1) || rb_cache_barrier(0)) {
@@ -143,9 +189,7 @@ int main(void)
         if(server.broker.faulted){
             rb_server_destroy(&server);wr_destroy(&registry);
             for(;;){acct_sys_wait_readable(NULL,0,1000);
-                if(wr_init_secure_at(&registry,&io,acct_sys_monotonic_ms(),boot_identity())&&
-                   !rb_server_init(&server,&storage,&registry,rb_account_current,NULL))break;
-                wr_destroy(&registry);
+                if(!registry_start(&storage,&io))break;
             }
             server.broker.checker=&checker; /* sec-sysvc2 */
             server.broker.recovery=recovery_ready?&recovery:NULL; /* fx-bc-st2 */

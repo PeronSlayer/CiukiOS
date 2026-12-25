@@ -118,6 +118,10 @@ static void suspend_interleave(void)
     struct ciuki_w32_context c;
     CHECK(!ua_read(interleave_thread->process->memory, &c, a.context, sizeof(c)));
     CHECK(c.eax == 42);
+    /* R17: GetThreadContext uses NT's inactive-thread representation,
+     * not the fixed hardware-oriented 0400 returned by Secdrv 3C. */
+    CHECK(c.flags == 0x1003f);
+    for (unsigned n = 0; n < 6; n++) CHECK(!c.debug[n]);
     /* fx-cxfpu: GET with both FP flags returns both saved representations. */
     CHECK(!memcmp(&c.floating, &interleave_thread->w32->context->floating, sizeof(c.floating)));
     CHECK(!memcmp(c.extended, interleave_thread->w32->context->extended, sizeof(c.extended)));
@@ -658,6 +662,18 @@ static void test_objects_sections(void)
         && mo->u.mutex.recursion == 2);
     struct ciuki_w32_object_args a = { .action = W32_OBJ_RELEASE, .handle = mh };
     CHECK(!w32_object_call(peer, &a) && a.error == 288);
+    {
+        struct ciuki_w32_object_args change = {.action=W32_OBJ_RELEASE,.type=W32_OBJ_SEMAPHORE,
+                                                .handle=mutex,.value=1};
+        CHECK(w32_object_call(t,&change)==0xc0000024u && mo->u.mutex.recursion==2);
+        change.type=W32_OBJ_MUTEX;
+        CHECK(!w32_object_call(t,&change) && !change.error && change.result==UINT32_MAX);
+        CHECK(mo->u.mutex.recursion==1 && w32_wait_try(t,&mutex,1,false,0)==0);
+        change=(struct ciuki_w32_object_args){.action=W32_OBJ_SET,.type=W32_OBJ_EVENT,.handle=event};
+        CHECK(!w32_object_call(t,&change) && !change.error && !change.result && event_object->signalled);
+        change.action=W32_OBJ_RESET;
+        CHECK(!w32_object_call(t,&change) && !change.error && change.result==1 && !event_object->signalled);
+    }
     /* Before the abandonment simulation marks this identity as exited. */
     {
         struct ciuki_w32_object_args q = { .action=W32_OBJ_DUPLICATE,

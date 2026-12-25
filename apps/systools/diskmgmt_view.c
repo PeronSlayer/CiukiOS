@@ -1,5 +1,6 @@
 /* Disk Management on the shared toolkit. All disk I/O is worker-owned.
  * SPDX-License-Identifier: MIT */
+#include "../../src/shared/device_text.h"
 #include "../../sdk/sysroot-overlay/include/ciuki/sizefmt.h"
 #include "diskmgmt.h"
 #include "sysui.h"
@@ -137,28 +138,62 @@ void dmv_poll(struct dm_app *a)
 }
 static void paint(struct du_ui *u,void *ctx)
 {
+    /* upd13b: the graphical view as Windows 2000/XP Disk Management: one row per present disk, a box at the left (disk
+     * number, size, model) and a block per partition with a coloured band over its drive, label, size and file system
+     * (the list's cells); the legend follows the last disk. One disk drew a 13 px bar above an empty area and the
+     * legend 130 px below it (upd13 self-test). Rows share the 138 px view: 44 px each, less with four disks. */
     struct dm_app *a=ctx; struct du_canvas *c=&u->canvas;
+    unsigned present=0;
+    for(unsigned d=0;d<DISK_SLOTS;d++) present+=a->snapshot.disk[d].present!=0;
+    int row=present ? (138-18)/(int)present-4 : 44; if(row>44) row=44;
+    int y=278, line=desk_font_line(desk_theme->font_ui)+1, two=row>=2*line+8;
     for(unsigned d=0;d<DISK_SLOTS;d++) {
-        const struct disk_entry *disk=&a->snapshot.disk[d]; int y=278+(int)d*33;
+        const struct disk_entry *disk=&a->snapshot.disk[d];
         if (!disk->present) continue;
-        char title[100],cap[32]; ciuki_format_size(cap,sizeof(cap),(uint64_t)disk->id.sectors*512u); snprintf(title,sizeof(title),_("Disk %u  %s  %.26s"),d,cap,disk->id.model);
-        du_text_fit(c,12,y+1,725,title,DU_INK);
-        struct du_rect bar={12,y+15,724,13}; du_fill(c,bar,DU_GRAY);
-        uint64_t capacity=disk->id.sectors; if(!capacity)continue;
-        for(unsigned i=0;i<a->snapshot.count;i++) {
+        char title[40],cap[32]; ciuki_format_size(cap,sizeof(cap),(uint64_t)disk->id.sectors*512u);
+        struct du_rect box={12,y,126,row}; du_fill(c,box,DU_FACE); du_outline(c,box,DU_SHADOW);
+        snprintf(title,sizeof(title),_("Disk %u"),d);
+        if (two) {
+            du_text_fit(c,box.x+6,box.y+3,box.w-10,title,DU_INK);
+            du_text_fit(c,box.x+6,box.y+3+line,box.w-10,cap,DU_INK);
+            char model[41]; device_text_display(model,sizeof(model),disk->id.model,40);
+            if (row>=3*line+6) du_text_fit(c,box.x+6,box.y+3+2*line,box.w-10,model,DU_GRAY);
+        } else { char one[72]; snprintf(one,sizeof(one),"%s  %s",title,cap); du_text_fit(c,box.x+6,box.y+(row-line)/2,box.w-10,one,DU_INK); }
+        struct du_rect bar={box.x+box.w+4,y,724-box.w-4,row}; du_fill(c,bar,DU_WINDOW); du_outline(c,bar,DU_SHADOW);
+        uint64_t capacity=disk->id.sectors;
+        for(unsigned i=0;capacity && i<a->snapshot.count;i++) {
             const struct dm_region *r=&a->snapshot.region[i]; if(r->disk!=d || r->container)continue;
-            int x=bar.x+(int)((uint64_t)r->start*bar.w/capacity),end=bar.x+(int)(((uint64_t)r->start+r->sectors)*bar.w/capacity);
-            struct du_rect b={x,bar.y,end-x,bar.h};
-            du_fill(c,b,r->free ? DU_DARK : r->system ? DU_ACCENT : r->logical ? 0x258350u : DU_SELECT);
-            du_outline(c,b,(int)i==a->selected ? DU_HILITE : DU_FACE);
+            int inner=bar.w-2, x=bar.x+1+(int)((uint64_t)r->start*(uint64_t)inner/capacity),
+                end=bar.x+1+(int)(((uint64_t)r->start+r->sectors)*(uint64_t)inner/capacity);
+            if (end-x<3) end=x+3;
+            struct du_rect b={x,bar.y+1,end-x,bar.h-2};
+            uint32_t colour=r->free ? DU_DARK : r->system ? DU_ACCENT : r->logical ? 0x258350u : DU_SELECT;
+            du_fill(c,(struct du_rect){b.x,b.y,b.w,5},colour);
+            if (r->free) du_fill(c,(struct du_rect){b.x,b.y+5,b.w,b.h-5},desk_mix(DU_DARK,DU_WINDOW,40));
+            const char (*cell)[64]=(const char (*)[64])a->cells[i];
+            char first[96],second[96];
+            if (r->free) snprintf(first,sizeof(first),"%s",cell[2]);
+            else if (r->letter) snprintf(first,sizeof(first),"%s (%c:)",r->label[0] ? r->label : _("Local Disk"),r->letter);
+            else snprintf(first,sizeof(first),"%s",r->label[0] ? r->label : cell[0]);
+            snprintf(second,sizeof(second),r->free ? "%s" : "%s %s",cell[4],cell[3]);
+            if (b.w>16) {
+                if (two) {
+                    du_text_fit(c,b.x+5,b.y+7,b.w-8,first,DU_INK);
+                    du_text_fit(c,b.x+5,b.y+7+line,b.w-8,second,DU_INK);
+                } else du_text_fit(c,b.x+5,b.y+5+(b.h-5-line)/2,b.w-8,first,DU_INK);
+            }
+            if (end<bar.x+bar.w-1) du_fill(c,(struct du_rect){end-1,b.y,1,b.h},DU_SHADOW);
+            if ((int)i==a->selected) { du_outline(c,b,DU_SELECT); du_outline(c,(struct du_rect){b.x+1,b.y+1,b.w-2,b.h-2},DU_SELECT); }
         }
+        y+=row+4;
     }
     if(!a->editing) {
         const char *names[]={_("System"),_("Data"),_("Logical"),_("Unallocated")};
         uint32_t colors[]={DU_ACCENT,DU_SELECT,0x258350u,DU_DARK};
+        int ly=y+4>400 ? 400 : y+4;
         for(unsigned i=0;i<4;i++) {
             int x=12+(int)i*155;
-            du_fill(c,(struct du_rect){x,425,12,10},colors[i]);du_text(c,x+18,425,names[i],DU_INK);
+            du_fill(c,(struct du_rect){x,ly+2,12,10},colors[i]);du_text(c,x+18,ly,names[i],DU_INK);
         }
     }
 }

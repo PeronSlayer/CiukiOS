@@ -52,18 +52,25 @@ class NetworkGapsTests(unittest.TestCase):
         flags = ["clang", "-std=c17", "-D_DEFAULT_SOURCE", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                  "-Wno-unused-parameter", "-Wno-unused-function", "-DCIUKI_NETSURF", "-DCIUKI_HOST", "-D__ciuki__", "-Dnsframebuffer",
                  "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-include", "sdk/netsurf/port/host_network.h",
-                 "-I"+str(overlay), "-I.", "-I"+str(source), "-I"+str(source / "include"), "-I"+str(source / "frontends"),
+                 "-I"+str(overlay), "-I.", "-Isrc/kernel/include", "-I"+str(source), "-I"+str(source / "include"), "-I"+str(source / "frontends"),
                  "-I"+str(source / "frontends/framebuffer/ciuki"), "-I"+str(base / "native-headers"), "-I"+str(base / "prefix/include")]
         replacements = {"content_fetchers_ciuki.o": "sdk/netsurf/port/fetch_ciuki.c",
                         "frontends_framebuffer_ciuki_chrome.o": "sdk/netsurf/port/chrome.c",
                         "frontends_framebuffer_ciuki_help_fetch.o": "sdk/netsurf/port/help_fetch.c",
-                        "frontends_framebuffer_ciuki_help_embed.o": "sdk/netsurf/port/help_embed.c"}
+                        "frontends_framebuffer_ciuki_help_embed.o": "sdk/netsurf/port/help_embed.c",
+                        # fx-netgaps round 1 added these to the frontend build (sdk/netsurf/build.py S_FRONTEND): a host
+                        # tree prepared from the current recipe has them, so they are replaced like the units above.
+                        "frontends_framebuffer_ciuki_pac.o": "sdk/netsurf/port/pac.c",
+                        "frontends_framebuffer_ciuki_offline_cache.o": "sdk/netsurf/port/offline_cache.c",
+                        "frontends_framebuffer_ciuki_autodial.o": "sdk/netsurf/port/autodial.c"}
         objects = [p for p in sorted((source / "build/Linux-framebuffer").glob("*.o")) if p.name not in replacements]
         if not objects:
             raise RuntimeError("Prepared NetSurf host core required")
-        units = list(replacements.values()) + ["sdk/netsurf/port/"+n+".c" for n in ("pac", "offline_cache", "autodial")] + ["apps/control/dialup.c", "tests/host/netsurf/netgaps_peer.c"]
+        units = list(replacements.values()) + ["apps/control/dialup.c", "tests/host/netsurf/netgaps_peer.c"]
+        # Link current chrome before the prepared libdeskui archive.
+        units.append("apps/libdeskui/widgets.c")
         for unit in units:
-            obj = OUT / (Path(unit).stem + ".o")
+            obj = OUT / (Path(unit).parent.name + "-" + Path(unit).stem + ".o")
             run([*flags, "-c", unit, "-o", obj])
             objects.append(obj)
         libraries = [p for p in sorted((base / "prefix/lib").glob("*.a")) if p.name != "libnsfb.a"]

@@ -12,6 +12,23 @@ static int lfn_ansi(uint16_t c) {
 }
 
 #include "dos_lfn_time.inc"
+/* fx-doslongpath: the Windows 98 path limits of the 71xxh calls. MAX_PATH is
+ * 260 bytes including the NUL for every path a call reads or returns
+ * (Resource Kit ch. 10 "Using Long File Names": "Maximum path length is 260
+ * characters, including NULL"; Microsoft Win95 reference, INT 21h 7160h minor
+ * codes 0 and 2: "the largest possible Windows 95 path (260 characters,
+ * including the drive letter, colon, leading backslash, and terminating null
+ * character)"; 71A0h reports DX=260). 7160h CL=1 returns the short form in the
+ * same buffer size: RBIL's "67-byte (possibly 128-byte)" is the classic CDS
+ * size, not a limit Windows applies (DOSBox-X DOS_Int21_7160 writes the whole
+ * short path; a short path of a 76-character deep folder is legal on Windows 98,
+ * whose classic short-path limit is 80 characters, Resource Kit ch. 10).
+ * The CDS (713Bh) stays 67 bytes. A path over a limit fails with DOS error 3
+ * (path not found), the error RBIL lists for 7160h and the one K2043's
+ * truename gives to an over-long classic path; the caller's buffer is
+ * unchanged. Decisions: docs/validation/fx-doslongpath.md. */
+#define LFN_PATH_MAX 260u
+#define LFN_CDS_PATH 67u
 
 static uint16_t lfn_psp(struct dfv2_ifs *s) {
     uint8_t b[2]; return grd(s,layout(s)->field[DFV2_PSP],b,2) ? u16(b) : 0;
@@ -21,7 +38,7 @@ static bool lfn_output(struct dfv2_ifs *s,struct dos_file_far p,unsigned n) {
 }
 static int lfn_string(struct dfv2_ifs *s,struct dos_file_far p,char *out,unsigned charset) {
     unsigned n=0,step=charset==2 ? 2 : 1;
-    for (;n<261;n++) {
+    for (;n<LFN_PATH_MAX;n++) {
         uint8_t b[2];
         if (n*step+step>65536u-p.off || !grd(s,plus(p,n*step),b,step)) return IFS_BAD_POINTER;
         uint16_t c=step==2 ? u16(b) : charset==1 ? path_from_oem(b[0],s->ops.country==39 ? 850 : 437) : b[0];
@@ -32,7 +49,7 @@ static int lfn_string(struct dfv2_ifs *s,struct dos_file_far p,char *out,unsigne
         if (!c) break;
         s->lfn.unicode[n]=c;
     }
-    if (n==261) return -FS_ENAMETOOLONG;
+    if (n==LFN_PATH_MAX) return -FS_ENAMETOOLONG;   /* 260 characters leave no room for the NUL */
     return path_from_ucs2(s->lfn.unicode,n,out,FS_PATH_BYTES);
 }
 /* UTF-8 -> the pinned DOS OEM code page, with replacement reporting. */
@@ -458,7 +475,7 @@ static int lfn_subst(struct dfv2_ifs *s,struct dfv2_call *k) {
         if (n==2) { s->lfn.path[0][n++]='\\'; s->lfn.path[0][n]=0; }
         s->lfn.path[0][0]=(char)('A'+s->view[g].drive);
         if ((e=lfn_resolve(s,g,s->lfn.path[0],false))) return e;
-        e=lfn_oem(s,s->lfn.resolved,s->lfn.raw,261,0,0); if (e<0) return e;
+        e=lfn_oem(s,s->lfn.resolved,s->lfn.raw,LFN_PATH_MAX,0,0); if (e<0) return e;
         return ugwr(s,at(k->ds,k->dx),s->lfn.raw,(unsigned)e+1) ? 0 : IFS_BAD_POINTER;
     }
     if ((s->owned&(1u<<target)) || (u16(c+0x43)&0xf000)) return -FS_EACCES;
@@ -466,7 +483,7 @@ static int lfn_subst(struct dfv2_ifs *s,struct dfv2_call *k) {
     if (e) return e==IFS_CHAIN ? IFS_BAD_DRIVE : e;
     if ((e=lfn_resolve(s,g,s->lfn.path[0],true))) return e;
     if (s->lfn.path[0][3] && !(s->lfn.entry.attr&FAT_ATTR_DIR)) return IFS_BAD_PARENT;
-    e=lfn_oem(s,s->lfn.resolved,s->lfn.raw,67,0,0); if (e<0) return e;
+    e=lfn_oem(s,s->lfn.resolved,s->lfn.raw,LFN_CDS_PATH,0,0); if (e<0) return e;
     /* Preflight the entire CDS before publishing the association. */
     if (!lfn_output(s,cds,sizeof(c))) return IFS_BAD_POINTER;
     memset(c,0,sizeof(c)); memcpy(c,s->lfn.raw,(unsigned)e+1);
@@ -474,7 +491,7 @@ static int lfn_subst(struct dfv2_ifs *s,struct dfv2_call *k) {
     struct dos_file_far dp=drive_dpb(s,g); w16(c+0x45,dp.off); w16(c+0x47,dp.seg);
     return gwr(s,cds,c,sizeof(c)) ? 0 : IFS_BAD_POINTER;
 }
-static int lfn_service(struct dfv2_ifs *s,struct dfv2_call *k) {
+static int lfn_call(struct dfv2_ifs *s,struct dfv2_call *k) {
     unsigned sub=k->ax&255,g=0; int e; char *name=s->lfn.path[0];
     if (sub==0xa7) {
         uint64_t ft; uint8_t b[8];
@@ -542,7 +559,7 @@ static int lfn_service(struct dfv2_ifs *s,struct dfv2_call *k) {
         name[0]=(char)('A'+s->view[g].drive);
         if ((e=lfn_resolve(s,g,name,false))) return e;
         if ((e=lfn_virtual(s,g,false))) return e;
-        e=lfn_oem(s,s->lfn.resolved+3,s->lfn.raw,261,0,0); if (e<0) return e;
+        e=lfn_oem(s,s->lfn.resolved+3,s->lfn.raw,LFN_PATH_MAX,0,0); if (e<0) return e;
         return ugwr(s,at(k->ds,k->si),s->lfn.raw,(unsigned)e+1) ? 0 : IFS_BAD_POINTER;
     }
     if (sub!=0x39 && sub!=0x3a && sub!=0x3b && sub!=0x41 && sub!=0x43 && sub!=0x56 && sub!=0x60 && sub!=0x6c && sub!=0xa0)
@@ -577,7 +594,7 @@ static int lfn_service(struct dfv2_ifs *s,struct dfv2_call *k) {
         unsigned form=k->cx&255; if (form>2 || (k->cx>>8 && k->cx>>8!=0x80)) return -FS_EINVAL;
         if (s->lfn.drive_only) return -FS_ENOENT;
         if (!form) {
-            unsigned n; e=path_to_ucs2(name,s->lfn.unicode,260,&n); if (e) return e;
+            unsigned n; e=path_to_ucs2(name,s->lfn.unicode,LFN_PATH_MAX,&n); if (e) return e;
             for (unsigned i=0;i<n;i++) s->lfn.unicode[i]=path_upper(s->lfn.unicode[i]);
             e=path_from_ucs2(s->lfn.unicode,n,s->lfn.resolved,FS_PATH_BYTES); if (e) return e;
             if(g<26)s->lfn.resolved[0]=(char)('A'+g);
@@ -591,14 +608,14 @@ static int lfn_service(struct dfv2_ifs *s,struct dfv2_call *k) {
             memmove(s->lfn.resolved+2,tail,strlen(tail)+1);
             s->lfn.resolved[0]=(char)('A'+s->lfn.logical);
         } else if ((k->cx&0x8000) && (e=lfn_virtual(s,g,form!=2))) return e;
-        e=lfn_oem(s,s->lfn.resolved,s->lfn.raw,form==1 ? 67 : 261,0,0); if (e<0) return e;
+        e=lfn_oem(s,s->lfn.resolved,s->lfn.raw,LFN_PATH_MAX,0,0); if (e<0) return e;
         return ugwr(s,at(k->es,k->di),s->lfn.raw,(unsigned)e+1) ? 0 : IFS_BAD_POINTER;
     }
     if (sub==0x3b) {
         if(g==26)return IFS_BAD_PARENT; /* DOS has no UNC current drive/CDS. */
         if ((e=lfn_resolve(s,g,name,true))) return e==-FS_ENOENT || e==-FS_ENOTDIR ? IFS_BAD_PARENT : e;
         if (name[3] && !(s->lfn.entry.attr&FAT_ATTR_DIR)) return IFS_BAD_PARENT;
-        e=lfn_oem(s,s->lfn.resolved,s->lfn.raw,67,0,0); if (e<0) return e;
+        e=lfn_oem(s,s->lfn.resolved,s->lfn.raw,LFN_CDS_PATH,0,0); if (e<0) return e;
         /* The ordinary DOS API keeps the same CDS and can immediately use
          * relative short names in the new directory. */
         struct dos_file_far cds=plus(layout(s)->cds,s->lfn.logical*layout(s)->cds_stride);
@@ -615,6 +632,13 @@ static int lfn_service(struct dfv2_ifs *s,struct dfv2_call *k) {
     if (e==IFS_CHAIN || (!e && h!=g)) return IFS_DOS(17);
     if (e) return e;
     return path_error(t,name,vfs_rename(t,name,to));
+}
+/* fx-doslongpath: a path call whose input, resolved name or result exceeds
+ * its Windows 98 limit (MAX_PATH, or the 67-byte CDS for 713Bh) is DOS error
+ * 3. 71A8h converts one name, not a path: its own errors stay. */
+static int lfn_service(struct dfv2_ifs *s,struct dfv2_call *k) {
+    int e=lfn_call(s,k);
+    return e==-FS_ENAMETOOLONG && (k->ax&255)!=0xa8 ? IFS_DOS(3) : e;
 }
 /* Failure evidence uses the original registers, never resolver scratch left
  * by another call. Keep the redirector's bounded OEM leaf preview; requests

@@ -7,13 +7,14 @@
 #include "regional_io.h"
 DWORD W32API GetOEMCP(void) { return k32_ui_language(1) ? 850 : 437; }
 static const WCHAR *page(DWORD cp) {
+  if (cp==0 || cp==3) cp=ciuki_system_ansi_page();
   if (cp==1) cp=GetOEMCP();
-  return cp == 0 || cp == 3 || cp == 1252 ? cp1252
+  return cp == 1252                     ? cp1252
          : cp == 1 || cp == 437           ? cp437
          : cp == 850                      ? cp850
                                           : 0;
 }
-DWORD W32API GetACP(void) { return 1252; }
+DWORD W32API GetACP(void) { return ciuki_system_ansi_page(); }
 BOOL W32API IsValidCodePage(DWORD cp) {
   return cp == 437 || cp == 850 || cp == 1252 || cp == 65001 || cp == 65000;
 }
@@ -397,6 +398,8 @@ static WCHAR k32_compose(WCHAR base, WCHAR mark) {
 }
 /* The byte of an SBCS page for a character, -1 when the page has none. */
 static int sbcs_byte(const WCHAR *table, WCHAR wch) {
+  if (table == ciuki_ansi_1252)
+    return ciuki_ansi_byte(ciuki_system_ansi_page(), wch);
   if (wch < 128)
     return wch;
   for (int j = 0; j < 128; j++)
@@ -539,8 +542,12 @@ int k32_path(const char *src, char out[778]) {
     return 0;
   }
   DWORD at = 0, n = 0;
+  /* fx-w32files item 4: the \\?\ prefix is not part of the name it
+   * passes to the file system (Microsoft Learn "Naming Files, Paths, and
+   * Namespaces"); the kernel's own limit applies to what follows. */
+  DWORD limit = src[0] == '\\' && src[1] == '\\' && src[2] == '?' && src[3] == '\\' ? 263 : 259;
   for (; src[n]; n++) {
-    if (n >= 259) {
+    if (n >= limit || at > 778 - 4) {
       SetLastError(206);
       return 0;
     }

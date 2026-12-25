@@ -132,38 +132,21 @@ BOOL W32API InitOnceExecuteOnce(uintptr_t *once, k32_once_callback callback, voi
     Sleep(1);
   }
 }
-/* Only the documented RTL_CRITICAL_SECTION_FLAG_* bits are accepted. */
-/* RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO (0x10000000, winnt.h) makes NT
- * allocate the RTL_CRITICAL_SECTION_DEBUG block; the reused Wine DLLs ask for
- * it and then name the section through DebugInfo->Spare[0] (msvcrt lock
- * table, combase apartments, rpcrt4, comctl32 animation, ole32 property
- * storage). CRITICAL_SECTION_NO_DEBUG_INFO (0x01000000) wins; without the
- * force flag DebugInfo stays NULL. RtlDeleteCriticalSection frees it. */
+/* Only the documented RTL_CRITICAL_SECTION_FLAG_* bits are accepted. The
+ * section is ntdll's RtlInitializeCriticalSectionEx, as Wine 10.0
+ * kernelbase/sync.c InitializeCriticalSectionEx passes its flags on:
+ * RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO (0x10000000, winnt.h) allocates
+ * the RTL_CRITICAL_SECTION_DEBUG block the reused Wine DLLs name the section
+ * through (DebugInfo->Spare[0]: msvcrt lock table, combase apartments, rpcrt4,
+ * comctl32 animation, ole32 property storage); without it DebugInfo is the
+ * no-debug-info marker (void *)-1, which CRITICAL_SECTION_NO_DEBUG_INFO
+ * (0x01000000) also gives. RtlDeleteCriticalSection frees the block. */
 BOOL W32API InitializeCriticalSectionEx(RTL_CRITICAL_SECTION *section, DWORD spin, DWORD flags) {
   if (!section || (flags & 0x00ffffffu)) {
     SetLastError(87);
     return 0;
   }
-  RTL_CRITICAL_SECTION_DEBUG *debug = 0;
-  if ((flags & 0x10000000u) && !(flags & 0x01000000u)) {
-    debug = RtlAllocateHeap(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*debug));
-    if (!debug) {
-      SetLastError(8);
-      return 0;
-    }
-  }
-  if (!k32_status(RtlInitializeCriticalSectionAndSpinCount(section, spin & 0x00ffffffu))) {
-    if (debug)
-      RtlFreeHeap(GetProcessHeap(), 0, debug);
-    return 0;
-  }
-  if (debug) {
-    debug->CreatorBackTraceIndex = W32_CS_DEBUG_OWNED;
-    debug->CriticalSection = section;
-    debug->ProcessLocksList.Flink = debug->ProcessLocksList.Blink = &debug->ProcessLocksList;
-    section->DebugInfo = debug;
-  }
-  return 1;
+  return k32_status(RtlInitializeCriticalSectionEx(section, spin & 0x00ffffffu, flags));
 }
 /* Delay-load resolution (IMAGE_DELAYLOAD_DESCRIPTOR, RVA or VA form): load
  * the DLL once per descriptor, bind the thunk, call the DLL failure hook,

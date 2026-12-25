@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 import hashlib
 import importlib.util
+import json
 import os
 from pathlib import Path
 import re
@@ -278,39 +279,59 @@ RENDERS = {
     "update-admin.xrgb": "PIN-FROM-FIRST-RUN",
     "update-staged.xrgb": "PIN-FROM-FIRST-RUN",
     "update-close-wait.xrgb": "PIN-FROM-FIRST-RUN",   # fx-areafix-life2
-    # fx-updateux: reviewed EN/IT, Ciuki Blue/Platinum, all six installation states.
-    "update-en-ciuki-blue-copy.xrgb": "181b5c5f71f4e654bb79e5c4928c823fa0e5af5ce3bf8f7df0835903fdfe60db",
-    "update-en-ciuki-blue-done.xrgb": "e87cddf21f945847ad5c09ea288d6121e44b901c647c1d6463937e48427ee065",
-    "update-en-ciuki-blue-failed.xrgb": "fb93d1b8082f324b8a0ac14cc5f4ad9cc5fad767533e4c6f3f697292a41634e3",
-    "update-en-ciuki-blue-finalize.xrgb": "fd5df930c586d65d8cebe6d592eca328c244646665c6fdb186f99364337877c3",
-    "update-en-ciuki-blue-pending.xrgb": "7e6c6a85300546af29e49798fce2d16f66b22dccc68d1231e9f7b3d0598baa38",
-    "update-en-ciuki-blue-verify.xrgb": "fa8e8839c568d99ff18a06a82f86b1c1658e59a8379d0ee51da7cb907a587e07",
-    "update-en-platinum-copy.xrgb": "05e6717bb733dd4e239ffbd13d759b458b0a1131223e1b9e6913b87589edf21b",
-    "update-en-platinum-done.xrgb": "b652c68fed056ec0e271dc9f3db796b2bd0818542cb622fb9cfc2d9b1632aa11",
-    "update-en-platinum-failed.xrgb": "b03de3b8fb8f6fd2b0f4f072e93c0d77d59117f1eb1233cc40bff4b32802d787",
-    "update-en-platinum-finalize.xrgb": "0e87d64a9d584450bcafe10abcd6464b3313a7b1a7cd99cdd2080d109d56c8ec",
-    "update-en-platinum-pending.xrgb": "d06933db3e2570f0ae1c5cddc3dfb3bf69ff573c7426f8b09f96747c1149aeaa",
-    "update-en-platinum-verify.xrgb": "9a352d357fcbc465d890a1a5b215acd3cd478828739bc637b2c37e54936af8cc",
-    "update-it-ciuki-blue-copy.xrgb": "873a0a065ef0117ae13621a187e4a9f068e08787acdec09875ac2b325334eb37",
-    "update-it-ciuki-blue-done.xrgb": "3421301c93e0c0482cc1b9849cfa597625046890ca6af378b67341719a80bbee",
-    "update-it-ciuki-blue-failed.xrgb": "2fd6e8e06b3465dd4d1800e8fcfb2a22dfd23f54c622226bf2706df526cf4360",
-    "update-it-ciuki-blue-finalize.xrgb": "bfc57e6f51e52f541d462528cece82b6432d126450f349905512c2d0232d63c8",
-    "update-it-ciuki-blue-pending.xrgb": "7264b6ba152c7b2fd509e8750666e8d6d4c0918213ab192454330509934b9acc",
-    "update-it-ciuki-blue-verify.xrgb": "7e14babd2b11433246b530ffcf5d8181a01414390651004eeb75ea766fe053ff",
-    "update-it-platinum-copy.xrgb": "a306f85c1d52baf27d36075746bfdab5dd6eab43edcf7a425ad8e9bc9fc2dccd",
-    "update-it-platinum-done.xrgb": "7b9170d20cb3280a5c4899fbe92b02e7dd667c421d8e521097d2813742fdcc2f",
-    "update-it-platinum-failed.xrgb": "ea84023b952160bb7a1651ca01cfc2f4471edc1b9f3256abb5894fe0635d8e55",
-    "update-it-platinum-finalize.xrgb": "54f7374cec8fcbcd8c09d58acbbbe78144d53e9eb5f1cc8d796768cf4d33a9ac",
-    "update-it-platinum-pending.xrgb": "a667013ae9a7872a5a97f3397e2fd400817d36bcc9739a7544be6f95cf3e6000",
-    "update-it-platinum-verify.xrgb": "5c8070f3f2c86861a36c76541da8333acebe8012841f58100db28e4e9a441074",
+    # fx-updateux: reviewed EN/IT, Ciuki Blue/Platinum, all six installation states (re-pinned by fx-updatedist:
+    # the online part, Install from File and Update History moved the controls).
+    "update-en-ciuki-blue-copy.xrgb": "2d84074fd97d84f835ff6d1cd3dbac481cd943c03db688d4f09ab4b65ef33eba",
+    "update-en-ciuki-blue-done.xrgb": "23b35d811e5a74c01ae7126766734b19dc95b24c2ffad1cad9ff2f209fe8e146",
+    "update-en-ciuki-blue-failed.xrgb": "2b0e3615dfe0cfae20a36341a32702a811453be0123f2052e793dc011eda0676",
+    "update-en-ciuki-blue-finalize.xrgb": "0b7dec3623895e707f5bba9d31745b89f7f3eddf6701f957d91a4102f01ab5ae",
+    "update-en-ciuki-blue-pending.xrgb": "27f818453dc4c02e1c22bfc0b4de576fa44622fe5dac3977372c97490b58d1bb",
+    "update-en-ciuki-blue-verify.xrgb": "40a259d4040296bf02bc82d3d5ab4c6396fe367271fa63afc3efb3cd57bc3b7e",
+    "update-en-platinum-copy.xrgb": "b98a4f3b514326582d348ea43070699f45a5b67e8861daa1aa40880f476b484f",
+    "update-en-platinum-done.xrgb": "9a864d67f2c9f7057387c3807457d9d5916f70c82cd8ec29fc8440ff9b0eb3d0",
+    "update-en-platinum-failed.xrgb": "719b37abd8ae8ea5ffbeba5d7da5c02b8541f42dc3d2887781ec35591f12614d",
+    "update-en-platinum-finalize.xrgb": "8901eb2d9734845b0d5fc830288f75d893eb94ca8445c917c420cac3a1f5dd28",
+    "update-en-platinum-pending.xrgb": "9b6e56367da4ae51b4478ffe7ab7cf85e82cba2a42e1db42503f99e1e0a1b4a5",
+    "update-en-platinum-verify.xrgb": "7ddb12fbba191b94e3efd4438d43704cedf7330656b00d8845769fd0d44e0bc4",
+    "update-it-ciuki-blue-copy.xrgb": "3e888ba823ba686326f4fb90edbadf879e86d49569e4fd35688e3b350eb1d39b",
+    "update-it-ciuki-blue-done.xrgb": "924afed9230a8746ab10d496488900577709ae7f478b879929726af2a16262cb",
+    "update-it-ciuki-blue-failed.xrgb": "b4a3075e723a59c7ce9c750999fccc39f4f4b7c695c2ccc5995d4e56d565aa67",
+    "update-it-ciuki-blue-finalize.xrgb": "7eb9e9202c8c5cdea209995dbb32da17e4da78d8f8272ceca42f2cf9cb61d644",
+    "update-it-ciuki-blue-pending.xrgb": "90103638f9b5de2b20be7b048c234ca3e10cc41dce2653e118b84f947a8bc4a1",
+    "update-it-ciuki-blue-verify.xrgb": "a5dd5c51dcd940cc7adbe1bbe5bc021157281ab0f7eb2c483e272a79c7b8bc1e",
+    "update-it-platinum-copy.xrgb": "3587ce81564273cf8a99c8a9d3818c1f41ac1f12e96b9b46f23dde9d4ee5d74c",
+    "update-it-platinum-done.xrgb": "6d360bc2c8ac4c65721285a9a607050a0d2532ffb39438ddd5b6d185556f615c",
+    "update-it-platinum-failed.xrgb": "bd96ac10558fcc97ab517fd4d38e43a0ab078b63fd55edf6faf8662c5f2e0d06",
+    "update-it-platinum-finalize.xrgb": "fb3158f75194fbe89d27e205416d199a8cb3866be4e8e4e57f77b5d620960b2d",
+    "update-it-platinum-pending.xrgb": "e5ab662c530aa35ed35fc5b6cb9b3a235fa7ac7af636d46dffbe1e08ed6213bf",
+    "update-it-platinum-verify.xrgb": "648c714e7fd1a13d95cfbe0b578683157bce73d6283eae50f035632d15b1ed67",
+    # fx-updatedist: reviewed online states, Automatic Updates (administrator, standard user, Italian), Update History.
+    "update-auto-admin.xrgb": "57fbf84ef79af1d50633a94500e7026c0a5e78bdd47dac7022ca9b3b035617d8",
+    "update-auto-standard.xrgb": "6de3f709686245f89015f22bd09210e6cdc2418f24b57e00ea356cd506ddc104",
+    "update-history.xrgb": "efb211c447ccb85ce23cd7433d596268f1e8ac0bf279208125da8780b552727c",
+    "update-history-busy.xrgb": "d18b5e914bf2490bdc1119eb20f8864e5b4fa28734b36fd9fd221c22451b4571",
+    "update-history-reading.xrgb": "e5dda4c2804f2f7fd61e8b208cbc724a1187ae4c52e7bfa35d9b6faee2363ac6",
+    "update-it-history-busy.xrgb": "abad16e4c23b0c030c838040e67373ee5085d0e76e028baf423b392638a58cc0",
+    "update-it-auto-admin.xrgb": "66ecf11a1e291bd5c82eabe203b66920b8f051bcaaf7553b87dc688226b077d9",
+    "update-it-online-failed.xrgb": "d0939f7e5738b818a1f66bb87ef982b7a649b14bf735758d80635db6f9fa6c4e",
+    "update-it-online-ready.xrgb": "38cc009ed193c3eaf97f5187bd7eab797b7684937f44c3f4a6b3f47bc7e97696",
+    "update-online-downloading.xrgb": "7da351fa094df2fa4705417965b2f13a99e93402b1d0a2bd27a028917747983f",
+    "update-online-found.xrgb": "bf39516e9e12cb869e2527a716abd86493ec4bc5839cbbec7e7baa622be03620",
+    "update-online-offline.xrgb": "3f74763b054e1d26c2c2d695763ec1ddf38fc89579df42a9a33f4c114053ec0e",
+    "update-online-other.xrgb": "a9ab65fe82471b2a5663d07b936d6b2f7186e7e912d3d565a5ab69b45cabdbfc",
+    "update-online-ready.xrgb": "d12383988f4488fe826071260f5b5e1f693cf77de7f332250a986d6089d60f72",
+    "update-online-standard.xrgb": "774bcdaf6ea5001fc9c2df5e93e896e6e9475dd73a81ca50e598646dd487f87e",
+    # fx-updatedist round 2: the clock and free-space refusals (reviewed frames), mnemonic option buttons above.
+    "update-online-clock.xrgb": "78fcee9cd0ae00ffb91a782de42fad9c6455745dd73fcb507ad76ae3c68bd050",
+    "update-online-space.xrgb": "6f86cd22c036fef9c5b7efa54fb335aa78dbb5c3e24354e7b40ab1e9ae78752a",
+    "update-online-uptodate.xrgb": "8d8f2f7155930d503117c3ba647c194bdabd20d13345809c6531112eb83823f7",
     "welcome-home.xrgb": "PIN-FROM-FIRST-RUN",
-    "welcome-register.xrgb": "PIN-FROM-FIRST-RUN",
     "welcome-tour.xrgb": "PIN-FROM-FIRST-RUN",
     "mixer-default.xrgb": "2cebf56fb9152e6e1c02343acda40eea2027fc83bea4d3d207c5de5470471450",
     "mixer-muted.xrgb": "bcb94fb04ac3b55141f9fdef685318fc38f18b4e6e239d1a1b2b75eb3b54a1fe",
-    "recorder-recording.xrgb": "198433da0d6aee1152535ee013e7c85af1c0501b18348bd10d403a6519be1038",
-    "recorder-effects.xrgb": "5365bfeb10a72acb0f96058a92be009f0a2c5f2cb52e381f751f07a709f8fae9",
-    "recorder-no-inputs.xrgb": "1c0a29325bb7c0c2c6b37bf1a07a6d3347cbc5339611a38b06aae9b866826bdb",
+    "recorder-recording.xrgb": "bdfcb06c996e4b73d858cd3fc312cf085ec297567fdbd201dd710f2dc83bbe04",
+    "recorder-effects.xrgb": "e005d56d4557382d83becc99a2a622155e9a4558372cf7a8d6bf5d2948acd6e1",
+    "recorder-no-inputs.xrgb": "93de2ccf01dea9a404f44f862eb33d1db3af514f7e7158b434a45df91be1fbc1",
     "viewer-empty.xrgb": "63ff19716c9bcab2e9755073c7586503102ac34d4dd31dda60ec05ccc7e61b9f",
     "viewer-rotated.xrgb": "76d4a6c78204c37d33571fe5efb83f5c655100453db36eacd7c6be125d93b607",
     "viewer-jpeg-300.xrgb": "ff70b42b23b933d5f2bcca00db88fbf23154883abdcd490a0dd1dd17b883197f",
@@ -321,38 +342,38 @@ RENDERS = {
     "viewer-tiff-annotation.xrgb": "5dfd0292cbc8b9dd863272e03f67c34cc5ad0a267ac3755e0c96b390f8aa877b",
     "viewer-wang-marks.xrgb": "cd34677fb4a5b166d0a43f5a93ca9a38c4ac3ec895d572932a0dd16a6f3e1887",
     "viewer-wang-selected.xrgb": "a92d75782b7eb5af1d8c238294cc7628afbb1d165aee032019ab7273d01fc75b",
-    "viewer-annotation-menu.xrgb": "1f681d7f422aec75e134ddd96851bf52dde41c9b7fa6c93402513371de69ba4f",
-    "viewer-source.xrgb": "feab3381e4ad756811d84d94a498db0fadc4598a986749c25565cd406ff87609",
-    "mixer-advanced-en.xrgb": "47ee412b5afcbbf547bd539f168ae6db8f722129bcf8505db5ad5d62b7ffd6f0",
-    "mixer-advanced-it.xrgb": "e43e845470316b9fe6fa8360c0f64067f3802d1cf572639fdda1a02255e04369",
+    "viewer-annotation-menu.xrgb": "97100e146a582e767800012109d48327a69d9d28ed82d2b16dd3efcb3fc883bb",
+    "viewer-source.xrgb": "a009d69ffa91b4c4bad95d40a0f83d4f0f097ff5a21f4261674e9d8d64ceb4f6",
+    "mixer-advanced-en.xrgb": "37f3d290a407dd1698220d2fba62079e734e05bbd2823a3d4092cd8fe836e90e",
+    "mixer-advanced-it.xrgb": "512545ebca0af9e360931c91d434cff9fa514078d6147a72018dbb1f6d1baa35",
     "mixer-other-en.xrgb": "b8c6c1fa1b07dd7de2ab876908a349cea4e667a6460b450e03d7f9ebafcb7085",
-    "mixer-other-it.xrgb": "b2a02bff504bd4715be91c68074c084a3a99b9838911fc89b140bbf6a6fe017b",
-    "mixer-other-properties-en.xrgb": "0d9de2e47b49ab35479a0af502f2cac7e9e733e4cdfc7139606417963d030d94",
-    "mixer-other-properties-it.xrgb": "aa35fa2c42e7d10a0ed8696bd8e781978ba719d547df268676bcef8478f47954",
-    "mixer-properties-en.xrgb": "1c0c9b4e7e8fd50a4faa86f4931fc9baacabf4731c2b558751093bdcc2d77e07",
-    "mixer-properties-it.xrgb": "0897a7db3f4a49cda14f4da680cf4884d5d63bfae79df744a56ef73d024c362c",
-    "mixer-recording-properties-en.xrgb": "a1295031d5a11940284b44f3e51daafa72d8798195a1a6f1af5399881e7a0747",
-    "mixer-recording-properties-it.xrgb": "91d87428fb14b0dbd4fc0f2a9619411af5839d216096c4f42cb867d8d10decbd",
-    "recorder-edit-en.xrgb": "e2e0c3598f8e2df8a649dc5821d4057c1edd98223be74cee11706fe1c8460326",
-    "recorder-edit-it.xrgb": "0850c1786dd7c0509018320d2ab299085551faf79c9f4bc56236a8c978bc6353",
-    "recorder-help-en.xrgb": "761334959408fd6e6ca2b23ed612d4e03c29d08cbc744277a652e5e0918f099f",
-    "recorder-help-it.xrgb": "a94f3bd2cc83ccb8b8d9343fd8408c2e5dfa876848f62954fbb1c4277cb6e87d",
-    "recorder-help-menu-en.xrgb": "06d5e8aa22ab63d2ef5e684f790134fba722a898cbbe316c2188cc14be138b61",
-    "recorder-help-menu-it.xrgb": "03a186322fd436eeb2463d8c9e96fd5068066236ce0aa8fd4ad986a999b006a2",
+    "mixer-other-it.xrgb": "85c2f6498378901631705070e14b2b324d1f6292811bb89205d881a146852a22",
+    "mixer-other-properties-en.xrgb": "a27ce6fbcba8a2bf5711642519dfe9df2dbc0cf7f770fb5b50835974f5117e11",
+    "mixer-other-properties-it.xrgb": "ede790b10a34cffd5ab2b67dc7bfd46146552f725a3a7561269c48c291e4215f",
+    "mixer-properties-en.xrgb": "cf6eb7405f01371282dfd34263fbce9ce5e7424712a7937bdf8f3ac6b0b18b61",
+    "mixer-properties-it.xrgb": "0d02d13af8873a1a2a19bc87e6b0d01617b2b3daa8c09b716070c95d3f997c49",
+    "mixer-recording-properties-en.xrgb": "bcaf1f445b2175259d17d13d64a4bf233f6b751eb6ed31c44f615db8daa754da",
+    "mixer-recording-properties-it.xrgb": "d94b926bb05f6017d6b53e04530e71ad86e9d5fa55a91b17cf7f3d3d082ec911",
+    "recorder-edit-en.xrgb": "c4a4fe8e42935454a87b046296e87ef0828dfeb6106dd52e2311e0611123c562",
+    "recorder-edit-it.xrgb": "c41a140d9b76c855be2321c0b73202627bd7bac6218520bbfe87f75fe3b0932a",
+    "recorder-help-en.xrgb": "405200ce011671bf0dd106815f1bab2d4fe989b23ff7ab02781585e689a8bcbb",
+    "recorder-help-it.xrgb": "c34f1b3b4d23e57758797c610202f9738f7ffbf15377c62d973e96f9bbfaea7d",
+    "recorder-help-menu-en.xrgb": "6601d91e7fbae51247922d0f817a5f725142cade10967cd64de0306ec5290269",
+    "recorder-help-menu-it.xrgb": "4e7c03514f17f8578d1b8f76df3f4e68d0435df47385024109004271b4bf6cec",
     "help-recorder-en.xrgb": "1bff141b8d85bf311472ee10ef23d6141b07e1038eaa21a685ce0b4da751fccb",
-    "help-recorder-it.xrgb": "8e2d41424621cf0ac9de22f7cce73a5b22d124ae6eb7e31d3cfc538c55fb95f2",
+    "help-recorder-it.xrgb": "ad6554ecbac984101a0037200430c8bcfd30226c6e12a221f7c8b817a302c1e9",
     "mixer-buttons-en.xrgb": "62e7c20c61d0651cef1821a897caab2463d6b44cd3722a333425e51a266ac881",
     "mixer-buttons-it.xrgb": "bfaf044bb2358aeab082ffcc3d63b8dda94fd9513e0c086c949ea4a70be55f7d",
-    "mixer-master-advanced-en.xrgb": "a657ed241cb913823f12105b30d785e8432e73b89fafa90929bde1fd905bbecf",
-    "mixer-master-advanced-it.xrgb": "686850680747bfbfc06c826a7a9e789c1858dd6fd7900bcce3a559ea55b2f55d",
-    "mixer-mic-advanced-en.xrgb": "4da928314f65ca6abdb0b28cc2a5fed5784ca5cbe2541d1f1117d15514a53cb6",
-    "mixer-mic-advanced-it.xrgb": "00cbd25459101ff520f77d74799ddd3230754cec41ae874a5312268bbcd4a1db",
-    "recorder-convert-en.xrgb": "e53d15a600a68ea0e98a7c70b2fffacf7e11e8e7ac9651cf07e6c7fc85ae95db",
-    "recorder-convert-it.xrgb": "0a205bdf8222119fa322f76feeb4dea342dafd0921a739a446bcefbdb6b17c78",
-    "recorder-gsm-selection-en.xrgb": "894d85ebb8198d5b07c73446f837877986fee8eb0de0018bc57c732f9a58afdc",
-    "recorder-gsm-selection-it.xrgb": "fb7d2faecd8095d39373ac759b63f8a19c0b5ed185c463243f2f5a1b2590f7c7",
-    "recorder-properties-en.xrgb": "03c00385b3560980fa7437b4aff1bb98c8b07aba677b9dcf8fcb137d0cc1d152",
-    "recorder-properties-it.xrgb": "9885e2556cf9cd2f8b0dc78a821ed2f9c3204ada811fc2748653d3685d44abf6",
+    "mixer-master-advanced-en.xrgb": "63182bb849598efc36a901c2e40637d7a55cf6455ac78758ac36ec48c3bb6946",
+    "mixer-master-advanced-it.xrgb": "a05d21121bcc2cdacce701d56599dbe7bb12e6f219ac0fa4bd8ea73bec8ec1d0",
+    "mixer-mic-advanced-en.xrgb": "2fdbd30d0a0dcd96bc81ece3a489592eb244cbc8bfc8edc0b3c3130337acb4f2",
+    "mixer-mic-advanced-it.xrgb": "4b7dc7403017232639c221065c641853118ca97dbd85985949d47bf12f9fd841",
+    "recorder-convert-en.xrgb": "29b57f7bb7009db52deea8d605f13f2b64e26d4151d27e08a7c38791eea0fe87",
+    "recorder-convert-it.xrgb": "808dad92105a048513d0353e59d39bfffc0ceb20e45ea49215043b2915d87818",
+    "recorder-gsm-selection-en.xrgb": "484c14980f40634e1244df85081fe5769a8004b3f903043dd294c85b0d5b5754",
+    "recorder-gsm-selection-it.xrgb": "daca3b305f9db68104a664e7e6b5ecb1a41b9778cb784a0f804955ff0225c243",
+    "recorder-properties-en.xrgb": "d81af2d68170975574336ad2edecf051b0a18a342002e4a6d846535271141639",
+    "recorder-properties-it.xrgb": "9fef1e035ad0507a446f2f52cc83235c9350984e12e47d6bbd45cb2f1e834bf8",
 }
 
 
@@ -373,8 +394,11 @@ class AccessoriesTests(unittest.TestCase):
             folder = Path(temp)
             scratch = folder / "scratch"; scratch.mkdir()
             renders = folder / "renders"; renders.mkdir()
-            env = dict(os.environ, TMPDIR=temp, ASAN_OPTIONS="detect_leaks=1", HOME=str(scratch))
+            env = dict(os.environ, TMPDIR=temp, ASAN_OPTIONS=os.environ.get("ASAN_OPTIONS", "detect_leaks=1"), HOME=str(scratch))
             binary = folder / name
+            if name == "welcome":
+                subprocess.run([sys.executable,"-B",str(ROOT/"scripts/l10n.py"),"compile","--out",str(folder/"locale")],check=True,stdout=subprocess.DEVNULL)
+                env["CIUKI_LOCALE_DIR"]=str(folder/"locale")
             fixture = folder / "export-input.bmp"
             if name == "viewer":
                 original = viewer_fixture(fixture)
@@ -563,7 +587,7 @@ class AccessoriesTests(unittest.TestCase):
             sources = ["apps/accessories/viewer_model.c", "apps/accessories/viewer_stb.c", "apps/accessories/acc.c",
                        "src/kernel/fs/fs_port.c", "src/kernel/fs/blkreq.c", "src/kernel/fs/cache.c",
                        "src/kernel/fs/path.c", "src/kernel/fs/fat.c", "tests/host/desktop/viewer_fat_test.c"]
-            env = dict(os.environ, ASAN_OPTIONS="detect_leaks=1")
+            env = dict(os.environ, ASAN_OPTIONS=os.environ.get("ASAN_OPTIONS", "detect_leaks=1"))
             subprocess.run([*FLAGS, *INCLUDES, "-DFS_HOST", "-pthread", "-I", str(ROOT / "src/kernel/fs"),
                             *(str(ROOT / s) for s in sources), "-Wl,--wrap=rename", "-Wl,--wrap=remove",
                             "-Wl,--wrap=mkstemp", "-lm", "-o", str(binary)],
@@ -589,7 +613,14 @@ class AccessoriesTests(unittest.TestCase):
     def test_dunsrv(self): self.check_renders(self.run_native("dunsrv"))   # fx-bc-nw5: Dial-Up Server
     def test_msconfig(self): self.check_renders(self.run_native("msconfig"))   # fx-bc-acc1: Signature Verification, VCM
     def test_update(self): self.check_renders(self.run_native("update"))     # fx-bc-ux1: CiukiOS Update
-    def test_welcome(self): self.check_renders(self.run_native("welcome"))   # fx-bc-ux1: Welcome to CiukiOS
+    def test_welcome(self):
+        actual=self.run_native("welcome")
+        fixtures={key:value for key,value in actual.items() if key.startswith("setupui-")}
+        self.assertEqual(len(fixtures),6)
+        pins=ROOT/"tests/host/desktop/welcome-setupui-goldens.json"
+        if os.environ.get("CIUKI_RECORD_SETUPUI"):pins.write_text(json.dumps(fixtures,indent=2,sort_keys=True)+"\n")
+        self.assertEqual(fixtures,json.loads(pins.read_text()))
+        self.check_renders({key:value for key,value in actual.items() if key not in fixtures})
 
     def test_renders_are_deterministic(self):
         self.assertEqual(self.run_native("calc"), self.run_native("calc"))
@@ -609,7 +640,7 @@ class AccessoriesTests(unittest.TestCase):
         self.assertEqual(sorted(installed - system), [])
 
     def test_catalog_registration(self):
-        """Every catalog entry is built, installed in /Programs and has a system icon: a Tango icon in the theme
+        """Every catalog entry is built, installed in its application/helper location and has a system icon: a Tango icon in the theme
         archive or one of the selected Haiku supplements (assets/icons/README.md) in the pinned Haiku archive."""
         catalog = (ROOT / "apps/desktop/catalog.h").read_text()
         entries = re.findall(r'\{"([a-z]+)", "([^"]+)", "([a-z-]+)", ([01]),', catalog)
@@ -622,7 +653,8 @@ class AccessoriesTests(unittest.TestCase):
         self.assertIn("regedit", build.PROGRAMS)
         image = (ROOT / "scripts/build_image.py").read_text()
         for name in names:
-            self.assertIn(f'"/Programs/{name}": DESKTOP / "{name}"', image)
+            directory = "System/tests" if name == "gfxdemo" else "Programs"
+            self.assertIn(f'"/{directory}/{name}": DESKTOP / "{name}"', image)
         licenses = load("acc_image_licenses", ROOT / "scripts/build_image.py").desktop_license_payloads()
         self.assertEqual(licenses["/system/licenses/stb_image.txt"], ROOT / "third_party/stb/LICENSE")
         listing = subprocess.run(["tar", "tzf", str(ROOT / "assets/icons/upstream/tango-icon-theme-0.8.90.tar.gz")],

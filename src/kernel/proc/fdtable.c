@@ -30,6 +30,8 @@
 /* fx-bc-nw3: a NetBIOS environment belongs to its /dev/net description. */
 void netbios_device_close(struct file_description *);
 #pragma weak netbios_device_close
+void media_cd_description_close(struct file_description *);
+#pragma weak media_cd_description_close
 #pragma weak px_fat_transaction_locked
 #pragma weak vfs_file_wait_locked
 #pragma weak vfs_turn_take_locked
@@ -46,6 +48,7 @@ void netbios_device_close(struct file_description *);
 uint32_t net_socket_count(void) __attribute__((weak));
 uint32_t *net_socket_flags(struct proc_object *) __attribute__((weak));
 void net_fd_changed(struct process *, unsigned) __attribute__((weak));
+int net_socket_close_wait_udp(struct proc_object *) __attribute__((weak));
 #define NET_OBJECTS (net_socket_count ? net_socket_count() : 0)
 
 static uint32_t file_descriptions;
@@ -160,6 +163,7 @@ int file_description_close(struct file_description *d)
 {
     if (__atomic_sub_fetch(&d->references,1,__ATOMIC_ACQ_REL)) return 0;
     int err = 0;
+    if(media_cd_description_close && d->node && d->node->kind==PX_MEDIA)media_cd_description_close(d);
     if (audio_device_close) audio_device_close(d);
     if (com_device_close) com_device_close(d);
     if (lpt_device_close) lpt_device_close(d);
@@ -183,6 +187,17 @@ int file_description_close(struct file_description *d)
         if(d->node->network) err=px_network_close_locked(d);
         if (!d->node->network && d->node->generation==s->vfs->generation[d->node->drive] && d->node->volume==s->vfs->volumes[d->node->drive])
             err=px_delete_finish_locked(d->node);
+        if (!err && !d->node->network && !d->node->ro && d->node->volume &&
+            (d->flags&O_ACCMODE)!=O_RDONLY && !d->node->volume->dev->logical &&
+            d->node->generation==s->vfs->generation[d->node->drive] && d->node->volume==s->vfs->volumes[d->node->drive]) {
+            /* Closing ordinary FAT retires the handle without a flush, but
+             * a known lazy-write error must reach native/Win32 callers.
+             * fx-dosclose: only the description whose own change was not
+             * durable when the lazy write failed, once; an unrelated close
+             * on the failed volume succeeds (vfs_description_delayed_locked). */
+            int delayed=vfs_description_delayed_locked(s->vfs,&d->lock_description,d->node->volume);
+            if (delayed) err=px_error(delayed);
+        }
         vfs_identity_put(s->vfs,d->identity);
         { int drop=px_drop_locked(d->node); if (!err) err=drop; }
         vfs_unlock(s->vfs);
@@ -196,7 +211,7 @@ int file_mapping_identity(struct file_description *d, uint64_t index, struct vfs
     if (!d || !d->node || d->node->kind!=PX_FILE || !d->identity) return -EINVAL;
     return px_error(vfs_page_get(d->node->space->vfs,d->identity,index,out));
 }
-int file_close(struct process *p, int32_t fd)
+static int file_close_wait(struct process *p, int32_t fd, bool wait_udp)
 {
     /* fx-picfreeze round 2: the close of a surface/display/input slot of
      * the session desktop names its caller (grants.c fd_release_note). Its
@@ -204,13 +219,18 @@ int file_close(struct process *p, int32_t fd)
     if (fd_release_note) fd_release_note(p, fd, 0, FD_NOTE_CLOSE, (uintptr_t)__builtin_return_address(0));
     struct proc_object *o = file_fd_object(p, fd);
     if (!o) return -EBADF;
+    if (wait_udp && (!net_socket_flags || !net_socket_flags(o))) return -ENOTSOCK;
     struct file_description *d = file_fd(p, fd);
     p->fds[fd] = (struct proc_fd){ 0 }; /* remove before a possibly blocking final release */
     if (net_fd_changed) net_fd_changed(p, (unsigned)fd);
     if (channel_fd_closed) channel_fd_closed(p, o);
     if (d) return file_description_close(d) ? -EIO : 0;
+    if (wait_udp && net_socket_close_wait_udp)
+        return net_socket_close_wait_udp(o);
     o->release(o); return 0;
 }
+int file_close(struct process *p, int32_t fd) { return file_close_wait(p, fd, false); }
+int file_socket_close_wait_udp(struct process *p, int32_t fd) { return file_close_wait(p, fd, true); }
 int file_dup(struct process *p, int32_t fd, int32_t target, bool exact, uint32_t flags)
 {
     struct proc_object *o = file_fd_object(p, fd);
@@ -266,7 +286,7 @@ int file_fcntl(struct process *p, int32_t fd, uint32_t cmd, uint32_t arg)
     return -EINVAL;
 }
 
-int file_open(struct process *p, const char *path, uint32_t flags, uint32_t mode)
+static int file_open_internal(struct process *p, const char *path, uint32_t flags, uint32_t mode,bool source)
 {
     int err = file_open_flags(flags, mode);
     if (!err) err = px_validate(path);
@@ -278,6 +298,7 @@ int file_open(struct process *p, const char *path, uint32_t flags, uint32_t mode
     if (file_descriptions + desktop_objects.descriptions + NET_OBJECTS == CIUKI_OPEN_DESCRIPTION_MAX) return -ENFILE;
     struct file_description *d = file_description_new(flags);
     if (!d) return -ENOMEM;
+    if(source) {d->network_open_flags=NP_OPEN_SOURCE;d->deny=6;}
     p->fds[slot] = (struct proc_fd){ &reserved_slot, FD_CLOEXEC };
     px_retain(cwd);
     vfs_lock(cwd->space->vfs,0);
@@ -293,6 +314,13 @@ int file_open(struct process *p, const char *path, uint32_t flags, uint32_t mode
     vfs_unlock(cwd->space->vfs);
     if (err) file_description_close(d);
     return err ? err : slot;
+}
+int file_open(struct process *p,const char *path,uint32_t flags,uint32_t mode)
+{ return file_open_internal(p,path,flags,mode,false); }
+int file_network_source_open(struct process *p,const char *path)
+{
+    if(!path || path[0]!='\\' || path[1]!='\\')return -EINVAL;
+    return file_open_internal(p,path,O_RDONLY|O_CLOEXEC,0,true);
 }
 
 int file_seek_locked(struct file_description *d, int64_t off, uint32_t whence, int64_t *out)
@@ -374,9 +402,11 @@ static int native_write_turn(struct file_description *d,uint64_t *position,bool 
     /* A write slice is one in-flight claim set (256 clusters); a gap
      * before the position is extended in 128 KiB steps first. */
     size_t limit=(size_t)n->volume->spc*512*FAT_TRANSACTION_CLUSTERS, extend=limit<131072 ? limit : 131072;
+    bool changed=false; /* fx-dosclose: any accepted extension or data */
     while (*position>=(uint64_t)n->entry.size+limit && !e) {
         uint64_t end=(uint64_t)n->entry.size+extend; if (end>*position) end=*position;
         e=px_fat_transaction_locked(n,n->parent,0,(struct fat_transaction_args){.op=FAT_TX_EXTEND,.entry=&n->entry,.capacity=(uint32_t)end});
+        changed|=!e;
     }
     while (*done<bytes && !e) {
         size_t step=limit, written=0;
@@ -395,6 +425,9 @@ static int native_write_turn(struct file_description *d,uint64_t *position,bool 
             kfree(grown);
         }
     }
+    /* fx-dosclose: this description owns the accepted change; its close
+     * learns a later lazy-write failure of it (vfs_description_*_locked). */
+    if (changed || *done) vfs_description_changed_locked(v,&d->lock_description,n->volume);
     d->lock_description.io_active=false; n->writing=false; fs_event_wake(&v->volume_changed);
     return e;
 }
@@ -514,7 +547,10 @@ static int description_io_locked(struct file_description *d, void *buffer, size_
     int allowed = section ? description_grant_locked(d, write ? POLICY_WRITE : POLICY_READ) :
         file_description_authorize_locked(d, write ? POLICY_WRITE : POLICY_READ);
     if (allowed) return allowed;
-    if (positioned && n->kind != PX_FILE) return -ESPIPE;
+    /* fx-cfgloss round 2: the null device also takes positioned I/O (Linux
+     * pread/pwrite on /dev/null; a Win32 WriteFile with an OVERLAPPED offset
+     * on NUL); its data is discarded either way. */
+    if (positioned && n->kind != PX_FILE && n->kind != PX_NULL) return -ESPIPE;
     if (positioned && offset > INT64_MAX) return -EINVAL;
     if (!bytes) return 0;
     if (n->kind == PX_NULL) { *done = write ? bytes : 0; return 0; }
@@ -589,6 +625,49 @@ static int description_io_locked(struct file_description *d, void *buffer, size_
      * change remains effective without exposing EACCES outside the ABI set. */
     return err == -EACCES ? -EROFS : err;
 }
+/* fx-q3load: a small read at the description's position served from the
+ * cache under the caller's single namespace hold (vfs_lock(v,0)), for the
+ * Win32 relay's ReadFile. Windows 98 answers such a read from VCACHE without
+ * a disk request; here it also needs no admission wait, reader record or
+ * nested request. It applies the checks of description_io_locked in the same
+ * order (mount, media generation and identity liveness, access mode, the
+ * caller's current rights, mandatory byte-range locks) and returns false,
+ * with nothing consumed, whenever the complete path has more to do: another
+ * operation on the description, a mapped view of the file (its dirty pages
+ * are written first there), a cache miss, or any condition that ends in an
+ * error. The complete path then runs unchanged and reports it. */
+extern bool w32_file_mapped(struct px_node *) __attribute__((weak));
+bool file_read_cached_locked(struct file_description *d,void *buffer,size_t bytes,size_t *done)
+{
+    struct px_node *n=d->node; *done=0;
+    if (n->network || n->kind!=PX_FILE || !n->volume || n->ro || !bytes || bytes>CIUKI_IO_MAX) return false;
+    struct vfs *v=n->space->vfs;
+    if (v->active || d->lock_description.io_active || (d->flags&O_APPEND)) return false;
+    if (!(n->drive<26 && n->volume->mounted && !n->volume->dev->quarantined &&
+          v->volumes[n->drive]==n->volume && v->generation[n->drive]==n->generation)) return false;
+    /* Identity liveness: vfs_read_identity_cached_locked, before any byte. */
+    if ((d->flags&O_ACCMODE)==O_WRONLY) return false;
+    if (file_description_authorize_locked(d,POLICY_READ)) return false; /* sec-k03 */
+    uint64_t position=d->position;
+    if (position>INT64_MAX || px_description_range_locked(d,position,bytes,false)) return false;
+    if (w32_file_mapped && w32_file_mapped(n)) return false;
+    vfs_tag_locked(v,"read"); vfs_site_locked(v,"native");
+    struct cost_probe *cost=fs_cost();
+    /* The cache-only view cannot decode a new FAT link. Keep a known
+     * single-cluster hit local to this open description. */
+    bool local=fat_cursor_covers(n->volume,&n->entry,&d->fat_cursor,position,bytes);
+    struct fat_points *lent=local ? 0 : share_import(n,&d->fat_cursor,position);
+    uint8_t phase=cost_switch(cost,COST_DATA);
+    int e=vfs_read_identity_cached_locked(v,d->identity,n->volume,&n->entry,&d->fat_cursor,lent,
+        &d->lock_description.stream,&d->lock_description.io_active,position,buffer,bytes,done);
+    cost_switch(cost,phase);
+    if (!local) share_merge(n,&d->fat_cursor,lent,!e);
+    if (e) return false;
+    proc_launch_volume_read((uint32_t)bytes,*done);
+    vfs_startup_observe_locked(&d->lock_description,n->volume,&n->entry,position,*done);
+    d->position=position+*done;
+    return true;
+}
 int file_io_locked(struct file_description *d,void *buffer,size_t bytes,bool write,
                     bool positioned,uint64_t offset,size_t *done)
 {
@@ -634,6 +713,8 @@ int file_truncate_locked(struct file_description *d, uint64_t length)
     int err = px_fat_transaction_locked ? px_fat_transaction_locked(d->node,d->node->parent,0,
         (struct fat_transaction_args){.op=FAT_TX_TRUNCATE,.entry=&d->node->entry,.position=length}) :
         VFS_IO(d->node->space->vfs,fat_truncate(d->node->volume, &d->node->entry, length));
+    if (!err || memcmp(&before, &d->node->entry, sizeof(before))) /* fx-dosclose */
+        vfs_description_changed_locked(d->node->space->vfs,&d->lock_description,d->node->volume);
     if (memcmp(&before, &d->node->entry, sizeof(before))) px_changed_locked(d->node);
     return err == -FS_EACCES ? -EROFS : px_error(err);
 }
@@ -646,8 +727,11 @@ int file_sync_locked(struct file_description *d)
     if (!vfs_identity_live(d->node->space->vfs,d->identity)) return -EIO;
     if (d->node->ro) return px_error(VFS_IO(d->node->space->vfs,fs_ro_sync(d->node->ro))); /* fx-bc-ntfsw */
     if (!d->node->volume) return -EINVAL;
-    return px_error(px_fat_transaction_locked ? px_fat_transaction_locked(d->node,d->node->parent,0,
-        (struct fat_transaction_args){.op=FAT_TX_COMMIT,.entry=&d->node->entry}) : VFS_IO(d->node->space->vfs,fat_commit(d->node->volume)));
+    int err=px_fat_transaction_locked ? px_fat_transaction_locked(d->node,d->node->parent,0,
+        (struct fat_transaction_args){.op=FAT_TX_COMMIT,.entry=&d->node->entry}) : VFS_IO(d->node->space->vfs,fat_commit(d->node->volume));
+    /* fx-dosclose round 2: fsync/FlushFileBuffers settled this description. */
+    vfs_description_committed_locked(d->node->space->vfs,&d->lock_description,d->node->volume,err);
+    return px_error(err);
 }
 int files_stdio(struct process *p)
 {

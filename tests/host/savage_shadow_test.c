@@ -672,15 +672,13 @@ static void page_auto(void)
 /* fx-q3cpu round 8 (lead decision 2026-11-22 08:21 item 2): the shadow=1
  * area under its own durable attempt (owner.c area_attempt_run). */
 static unsigned area_edits;
-static int area_edit_error;
-int savage3d_area_fallback_edit(struct savage2d *e,char settings[96])
+int sysvc_system_edit(const char *path,size_t keep,
+    size_t (*edit)(void *,const char *,size_t,bool,char *,size_t),void *ctx,char *out,size_t size)
 {
-    /* savage3d_owner.c's display3d.cfg edit (test_render3d.py test_owner
-     * variant 83); a recorder here. */
-    CHECK(e==&engine);
+    (void)path; (void)keep; (void)edit; (void)ctx; (void)out; (void)size;
+    /* A fallback must not call the SYSTEM configuration writer. */
     area_edits++;
-    snprintf(settings,96,"%s","/System/Settings/display3d.cfg");
-    return area_edit_error;
+    return -EPERM;
 }
 static int log_first(const char *part)
 {
@@ -744,40 +742,26 @@ static void area_attempt_lifecycle(void)
     area_boot_end();
     puts("Savage shadow area attempt: begun once the 2D attempt has ended, the area programmed and proven on the running engine under it, the desktop on the area; the engine's healthy stop lets the next activation end it PASS");
 }
-/* A marker an earlier boot left: no area this boot (2D kept), display3d.cfg
- * shadow=auto (lead decision 2026-11-22 10:26 item 1: one notch down, the
- * page keeps its own attempt), the marker cleared once the file carries it,
- * no new BEGIN this boot; an edit that fails keeps the marker for the next
- * boot. */
+/* A contained activation keeps the setting and marker until healthy stop. */
 static void area_attempt_fallback(void)
 {
-    area_boot_start(); area_disk(true); area_edits=0; area_edit_error=0;
+    area_boot_start(); area_disk(true); area_edits=0;
     fbdev_accel_schedule(&settings_vfs); run_accel_init();
     CHECK(acceleration==&engine.ops && engine.active && !engine.quarantined && engine.cpu_safe);
-    CHECK(!engine.area_config && !engine.area_on && !(m.reg[0x48c0c/4]&1u) && !area_chip.writes);
-    CHECK(area_attempt.fallen && !area_attempt.open && area_edits==1 && !area_marker.disk_size);
-    CHECK(engine.area_reason && !strcmp(engine.area_reason,"previous_attempt"));
-    CHECK(log_matches(AREA_BEGIN "previous=1 error=0 ")==1);
-    CHECK(log_matches("[accel] savage shadow area attempt end reason=fallback ")==1);
-    CHECK(log_matches("[accel] savage shadow area fallback shadow=auto reason=previous_attempt display3d=shadow=auto error=0 marker_cleared=1 waits=mmio retry=\"ciuki-update display3d shadow=1\"")==1);
+    CHECK(!engine.area_config && !engine.area_on && !area_chip.writes);
+    CHECK(area_attempt.fallen && area_attempt.open && !area_edits && area_marker.disk_size==14);
+    CHECK(log_matches("display3d=unchanged marker=retained waits=mmio retry=clean_session")==1);
     area_desktop_fill(false);
-    /* A later activation of the same boot (fbdev's worker after a mode
-     * change; the owner's boot state carried over) begins nothing. */
     CHECK(!acceleration->stop(acceleration->ctx));
+    CHECK(!savage2d_attempt_retire(&settings_vfs));
+    CHECK(!area_attempt.open && !area_attempt.fallen && !area_marker.disk_size);
+    CHECK(log_matches("shadow area recovery decision=retry reason=clean_session")==1);
     __typeof__(area_attempt) kept=area_attempt;
     finish(); area_boot_start(); area_attempt=kept;
     fbdev_accel_schedule(&settings_vfs); run_accel_init();
-    CHECK(acceleration==&engine.ops && !engine.area_on && !log_matches("[accel] savage shadow area attempt ") && area_edits==1);
-    area_desktop_fill(false);
-    finish();
-    /* The edit fails: the marker stays, the next boot falls back again. */
-    area_boot_start(); area_disk(true); area_edit_error=-EIO;
-    fbdev_accel_schedule(&settings_vfs); run_accel_init();
-    CHECK(area_edits==2 && area_marker.disk_size==14 && !engine.area_on && area_attempt.fallen);
-    CHECK(log_matches("[accel] savage shadow area fallback shadow=auto reason=previous_attempt display3d=unchanged error=-5 marker_cleared=0 ")==1);
-    area_edit_error=0;
+    CHECK(engine.area_on && area_attempt.open && !area_attempt.fallen && !area_edits);
     area_boot_end();
-    puts("Savage shadow area attempt: a marker an earlier boot left turns the area off (2D kept), writes shadow=auto and clears the marker, nothing begins again this boot; a failed edit keeps it for the next boot PASS");
+    puts("Savage shadow area: containment preserves settings, clean stop clears marker, next activation retries PASS");
 }
 /* A quarantine while the area runs keeps the attempt (retire and the power
  * settle leave it, one record); the next boot falls back. */
@@ -795,7 +779,7 @@ static void area_attempt_fault(void)
     finish();
     area_boot_start();   /* the next boot, the marker still on disk */
     fbdev_accel_schedule(&settings_vfs); run_accel_init();
-    CHECK(acceleration==&engine.ops && !engine.area_on && area_attempt.fallen && area_edits==1 && !area_marker.disk_size);
+    CHECK(acceleration==&engine.ops && !engine.area_on && area_attempt.fallen && !area_edits && area_marker.disk_size==14);
     area_boot_end();
     puts("Savage shadow area attempt: a quarantine while the area runs keeps the attempt through retire and the power settle; the next boot falls back to shadow=auto PASS");
 }

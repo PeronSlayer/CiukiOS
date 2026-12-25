@@ -19,6 +19,8 @@ host-test routes):
   /cookie-end  200 "cookie ok" when the Secure cookie came back, else 403
   /gzip64      200 text/plain, Content-Encoding gzip, exactly 65,536 decoded bytes
   /site/<name>/...  fx-accept: a local snapshot of a real site (see `load_sites`)
+  /updates/<channel>/...  fx-updatedist: a release output's updates/ tree, with single byte ranges
+               (see `UPDATE_HOST`; only when the runner passes `updates=`)
 
 Site snapshots (fx-accept, the owner's two sites): a directory per host,
 named after the host, with the saved `index.html` and the files saved beside
@@ -34,6 +36,16 @@ hold is aliased to the snapshot's only file with the same extension when there
 is exactly one (a hashed asset name such as /build/assets/app-<hash>.css saved
 as app.css), otherwise it is a recorded 404. Other hosts stay untouched and
 fail in the guest (no route), which the acceptance case records.
+
+CiukiOS Update by host name (fx-updatedist round 2, build/codex/updatedist-qemu.md):
+the guest keeps the production feed URL https://ciukios.com/updates and a test
+channel; its HOSTS file maps ciukios.com to 10.0.2.100 (the resolver entry:
+src/kernel/net/network_tcp.c reads HOSTS before any DNS query) and the
+user's Trusted Roots hold a per-run synthetic CA (the test anchor,
+`update_certificates`, never a production key). For SNI ciukios.com the TLS
+listener presents that CA's ciukios.com leaf, so the client's real TLS path
+(BearSSL, server-name and validity checks) runs; other names keep the f6
+behaviour below.
 
 TLS: the fixture certificate (tests/suites/fixtures/f6-browser/fixture.pem,
 signed by the fixture CA) is presented for SNI `fixture.test`; every other
@@ -118,6 +130,16 @@ SITE_TYPES = {'.html': 'text/html; charset=utf-8', '.htm': 'text/html; charset=u
 SITE_REWRITE = ('.html', '.htm', '.css', '.js')
 SITE_FILE_LIMIT = 8 * 1024 * 1024
 
+# fx-updatedist round 2: the update host. Byte ranges follow RFC 9110 14.1.2 (range-spec forms), 14.2 (a server
+# may ignore Range: several or malformed ranges get the whole file, 200), 14.4 (Content-Range on 206) and 15.5.17
+# (416 with "bytes */<length>"). Files are streamed in blocks, never held whole.
+UPDATE_HOST = 'ciukios.com'
+UPDATE_PREFIX = '/updates/'
+UPDATE_BLOCK = 65536
+UPDATE_TYPES = {'.txt': 'text/plain; charset=utf-8', '.json': 'application/json',
+                '.html': 'text/html; charset=utf-8'}
+UPDATE_RANGE_RE = re.compile(r'bytes=([0-9]{0,18})-([0-9]{0,18})')
+
 
 class SitesAbsent(EvidenceNotRun):
     """The declared snapshots are not on this workstation: the case is not_run."""
@@ -189,6 +211,52 @@ def site_resolve(site, relative):
     return None, None
 
 
+def update_certificates(directory):
+    """The update case's test anchor: a fresh 7-day P-256 CA and its ciukios.com leaf in directory
+    (logupload_fixture.certificates: ca.pem, leaf.pem, leaf.key, FIXTURE.CER). Returns the SHA-256 of the
+    CA's DER, the name of its file in the guest's Trusted Roots; only FIXTURE.CER goes to the guest."""
+    import logupload_fixture  # noqa: E402 - not needed by the relay mode
+    return logupload_fixture.certificates(directory)
+
+
+def update_resolve(root, relative):
+    """The regular file below root that /updates/<relative> names, or None: no empty, '.', '..' or
+    hidden components, no backslash or NUL, nothing outside root after symlinks."""
+    relative = unquote(relative.split('?', 1)[0].split('#', 1)[0])
+    parts = relative.split('/')
+    if not relative or '\x00' in relative or '\\' in relative or any(not p or p.startswith('.') for p in parts):
+        return None
+    base = Path(root).resolve()
+    target = base.joinpath(*parts)
+    try:
+        if not target.resolve().is_relative_to(base) or not target.is_file():
+            return None
+    except OSError:
+        return None
+    return target
+
+
+def byte_range(header, size):
+    """The one byte range a Range header asks for: (first, last) inclusive; None to send the whole file
+    (no header, another unit, several ranges, a malformed or invalid one, or an empty file: RFC 9110 14.2);
+    'unsatisfiable' for 416 (first byte at or past the end, or a zero suffix)."""
+    if header is None or size == 0:
+        return None
+    match = UPDATE_RANGE_RE.fullmatch(header.replace(' ', ''))
+    if not match or not (match.group(1) or match.group(2)):
+        return None
+    first, last = match.groups()
+    if not first:                                   # suffix-range: the last n bytes
+        n = int(last)
+        return (max(0, size - n), size - 1) if n else 'unsatisfiable'
+    first = int(first)
+    if last and int(last) < first:                  # an invalid range-spec (14.1.1)
+        return None
+    if first >= size:
+        return 'unsatisfiable'
+    return first, min(int(last) if last else size - 1, size - 1)
+
+
 def gzip_body():
     line = b'0123456789abcdef' * 3 + b'ciuki-gzip-64k\n'   # 63 bytes
     raw = (line * (GZIP_BYTES // len(line) + 1))[:GZIP_BYTES]
@@ -247,6 +315,58 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     extra={'site': name, 'file': target.relative_to(site['directory']).as_posix(),
                            'alias': alias, 'bytes': len(body)})
 
+    def _update(self, path):
+        """fx-updatedist: one file of the release tree, whole or one byte range; the first whole GET of each
+        package stops after `cut` bytes when the case asks for an interrupted download."""
+        site = self.server.updates
+        target = update_resolve(site['root'], path[len(UPDATE_PREFIX):])
+        if target is None:
+            self._reply(404, b'<p>no such update file</p>\n', extra={'update': True, 'missing': True})
+            return
+        name = target.relative_to(Path(site['root']).resolve()).as_posix()
+        size = target.stat().st_size
+        asked = self.headers.get('Range')
+        span = byte_range(asked, size)
+        if span == 'unsatisfiable':
+            self._reply(416, b'', content_type='text/plain', headers=[('Content-Range', 'bytes */%d' % size)],
+                        extra={'update': name, 'range': asked})
+            return
+        first, last = span or (0, size - 1)
+        length = last - first + 1 if size else 0
+        limit = length
+        if site.get('cut') and span is None and name.endswith('.cup') and self.command == 'GET':
+            with site['lock']:
+                if name not in site['cut_done']:
+                    site['cut_done'].add(name)
+                    limit = min(length, site['cut'])
+        self.send_response(206 if span else 200)
+        self.send_header('Content-Type', UPDATE_TYPES.get(target.suffix.lower(), 'application/octet-stream'))
+        self.send_header('Content-Length', str(length))
+        self.send_header('Accept-Ranges', 'bytes')
+        self.send_header('Cache-Control', 'no-store')
+        if span:
+            self.send_header('Content-Range', 'bytes %d-%d/%d' % (first, last, size))
+        self.end_headers()
+        sent = 0
+        try:
+            if self.command != 'HEAD':
+                with target.open('rb') as stream:
+                    stream.seek(first)
+                    while sent < limit:
+                        data = stream.read(min(UPDATE_BLOCK, limit - sent))
+                        if not data:
+                            break
+                        self.wfile.write(data)
+                        sent += len(data)
+            self.wfile.flush()
+        except (OSError, ssl.SSLError):
+            pass
+        if self.command != 'HEAD' and sent < length:
+            self.close_connection = True
+        self.server.observe({'scheme': self.server.scheme, 'method': self.command, 'path': self.path,
+                             'host': self.headers.get('Host'), 'sni': self._sni(), 'status': 206 if span else 200,
+                             'update': name, 'range': asked, 'bytes': sent, 'cut': sent < length})
+
     def _download(self, route):
         if route not in browser_download.ROUTES:
             self._reply(404);return
@@ -282,6 +402,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         secure = self.server.scheme == 'https'
         if path.startswith('/dl/'):
             self._download(path[4:])
+        elif path.startswith(UPDATE_PREFIX) and self.server.updates:
+            self._update(path)
         elif path.startswith(SITE_PREFIX) and self.server.sites:
             self._site(path)
         elif path == '/page':
@@ -311,11 +433,12 @@ class _Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
 
-    def __init__(self, scheme, observe, gzip_compressed, sites=None):
+    def __init__(self, scheme, observe, gzip_compressed, sites=None, updates=None):
         self.scheme = scheme
         self.observe = observe
         self.gzip_compressed = gzip_compressed
         self.sites = sites or {}
+        self.updates = updates
         super().__init__(('127.0.0.1', 0), Handler)
 
     def get_request(self):
@@ -326,11 +449,13 @@ class _Server(http.server.ThreadingHTTPServer):
 
 
 class _TLSServer(_Server):
-    def __init__(self, observe, gzip_compressed, certs, sites=None, certificate='trusted'):
-        super().__init__('https', observe, gzip_compressed, sites)
+    def __init__(self, observe, gzip_compressed, certs, sites=None, certificate='trusted', updates=None):
+        super().__init__('https', observe, gzip_compressed, sites, updates)
         self.certificate = certificate
         self.fixture_context = self._context(certs / 'fixture.pem', certs / 'fixture.key')
         self.untrusted_context = self._context(certs / 'untrusted.pem', certs / 'untrusted.key')
+        self.update_context = (self._context(updates['certs'] / 'leaf.pem', updates['certs'] / 'leaf.key')
+                               if updates else None)
         self.fixture_context.sni_callback = self._sni
 
     @staticmethod
@@ -343,7 +468,9 @@ class _TLSServer(_Server):
 
     def _sni(self, sslsocket, server_name, context):
         sslsocket.ciuki_sni = server_name
-        if server_name != FIXTURE_HOST and self.certificate != 'wrong-host':
+        if self.update_context is not None and server_name == UPDATE_HOST:
+            sslsocket.context = self.update_context
+        elif server_name != FIXTURE_HOST and self.certificate != 'wrong-host':
             sslsocket.context = self.untrusted_context
 
     def get_request(self):
@@ -420,9 +547,21 @@ def certificate_refusal_report(result, mode):
 
 class FixtureServer:
     """Both listeners on 127.0.0.1, ephemeral ports, served by daemon threads."""
-    def __init__(self, certs, sites=None, certificate='trusted'):
+    def __init__(self, certs, sites=None, certificate='trusted', updates=None, update_certs=None, update_cut=None):
+        """updates: a release output's updates/ directory served under /updates/; update_certs: the
+        directory `update_certificates` filled (required with updates); update_cut: stop the first whole
+        GET of each package after this many bytes (an interrupted download the client resumes)."""
         if certificate not in CERTIFICATE_MODES:
             raise ValueError('unknown browser certificate mode')
+        self.updates = None
+        if updates is not None:
+            if not Path(updates).is_dir() or update_certs is None or not all(
+                    (Path(update_certs) / n).is_file() for n in ('leaf.pem', 'leaf.key')):
+                raise ValueError('updates needs its directory and the update certificates')
+            if update_cut is not None and (type(update_cut) is not int or update_cut < 1):
+                raise ValueError('update_cut is a positive byte count')
+            self.updates = {'root': Path(updates), 'certs': Path(update_certs), 'cut': update_cut,
+                            'lock': threading.Lock(), 'cut_done': set()}
         self.certificate = certificate
         self.certs = Path(certs)
         missing = [name for name in CERT_FILES if not (self.certs / name).is_file()]
@@ -452,8 +591,9 @@ class FixtureServer:
         return self._https.server_address[1]
 
     def start(self):
-        self._http = _Server('http', self.observe, self.gzip_compressed, self.sites)
-        self._https = _TLSServer(self.observe, self.gzip_compressed, self.certs, self.sites, self.certificate)
+        self._http = _Server('http', self.observe, self.gzip_compressed, self.sites, self.updates)
+        self._https = _TLSServer(self.observe, self.gzip_compressed, self.certs, self.sites, self.certificate,
+                                 self.updates)
         for server in (self._http, self._https):
             thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.1},
                                       name='ciuki-fixture-' + server.scheme, daemon=True)
@@ -564,10 +704,12 @@ def main(argv=None):
     r.add_argument('host'); r.add_argument('port', type=int)
     s = sub.add_parser('serve', help='serve the fixture routes until interrupted (manual checks)')
     s.add_argument('--certs', default=str(Path(__file__).resolve().parents[2] / 'tests/suites/fixtures/f6-browser'))
+    s.add_argument('--updates', help='a release output\'s updates/ directory, served under /updates/')
+    s.add_argument('--update-certs', help='directory with the update case certificates (update_certificates)')
     args = parser.parse_args(argv)
     if args.mode == 'relay':
         return relay(args.host, args.port)
-    with FixtureServer(args.certs) as fixture:
+    with FixtureServer(args.certs, updates=args.updates, update_certs=args.update_certs) as fixture:
         print('http=%d https=%d' % (fixture.http_port, fixture.https_port), flush=True)
         try:
             threading.Event().wait()

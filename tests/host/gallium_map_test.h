@@ -19,4 +19,19 @@ int kernel_map_caching(const void *address);
 uint32_t kernel_map_phys(const void *address);
 const uint32_t *kernel_fb(void);   /* 256 x 64 pixels */
 void kernel_process_exit(void);
+/* fx-gpuhist round 24: the next OPEN is a window drawable's (drm_dispatch
+ * outside the present lease, core/display_drawable.c) and its
+ * PRESENT_WINDOW is placed as the desktop does: the window's client area at
+ * 100,50 of a 1024x768 XRGB8888 screen, two visible boxes (100,50)-(180,170)
+ * and (180,50)-(260,110). kernel_screen: that screen. kernel_repaint: the
+ * desktop's exposure repaint of the window (R3D_WINDOW_REPAINT). */
+void kernel_window(int on);
+const uint32_t *kernel_screen(void);
+int kernel_repaint(void);
+unsigned kernel_window_copies(void);
+/* fx-gpuhist round 25 (lead decision 2): the screen cleared to 0, and the
+ * layer's count of object references held (linuxdrm_stats.bo_holds_ciuki:
+ * the adapter's window frame). */
+void kernel_screen_clear(void);
+unsigned kernel_frame_holds(void);
 #endif

@@ -1,0 +1,34 @@
+CiukiOS (fx-nsheap): libnslog's nslog_filter_from_text() put its scan buffer
+on the flex buffer stack twice. filter__scan_string() already switches to the
+buffer it creates (flex manual, "Scanning Strings": the yy_scan_* functions
+"switch to the new buffer using yy_switch_to_buffer()"), and the following
+filter_push_buffer_state() pushed the same buffer again. Flex 2.6.4's
+yylex_destroy() happened to delete only the top entry (it cleared the slot and
+yypop_buffer_state() then returned early), so the duplicate was never touched.
+Flex 2.6.5 and later delete every stack entry (westes/flex commit cab0bbc85c4e
+"scanner: fix buffer stack popping in yylex_destroy"; NEWS 2.6.5), so each
+call freed the buffer state and its character buffer twice and read the freed
+state in between. NetSurf parses its built-in log filter in nslog_init() at
+start-up: with flex 2.7.9 on the build host (2026-11-27) newlib's free lists
+were damaged before the first window and _malloc_r faulted on a link holding
+string bytes. Unfixed upstream (libnslog master 6c3445f5e78c, 2026-11-15).
+Host test: tests/host/netsurf/test_nslog_filter.py (nslog_filter_test.c).
+
+--- a/libnslog/src/filter.c
++++ b/libnslog/src/filter.c
+@@ -380,8 +380,13 @@
+ 				   nslog_filter_t **output)
+ {
+ 	int ret;
+-	YY_BUFFER_STATE buffer = filter__scan_string((char *)input);
+-	filter_push_buffer_state(buffer);
++	/* filter__scan_string() switches to the buffer it creates (flex:
++	 * yy_scan_buffer() calls yy_switch_to_buffer()), so the buffer is
++	 * already the current entry of the buffer stack and
++	 * filter_lex_destroy() deletes it. Pushing it again put the same
++	 * buffer on the stack twice; flex 2.6.5 and later delete every stack
++	 * entry in yylex_destroy() and so freed it twice. */
++	(void)filter__scan_string((char *)input);
+ 	ret = filter_parse(output);
+ 	filter_lex_destroy();
+ 	switch (ret) {

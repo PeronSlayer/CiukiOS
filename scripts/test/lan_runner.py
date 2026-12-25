@@ -5,6 +5,7 @@ boot runner and teardown. Only the explicitly declared pair runs concurrently.
 """
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
+import runner_lifetime as lifetime
 import copy
 import json
 from pathlib import Path
@@ -162,7 +163,7 @@ def run_pair(root, suite, case, profile, image, executable, firmware, host, keep
             available = host.preflight(root / 'build/test-runs')
             if available < 4 * res.GIB:
                 raise res.Refusal('LAN pair needs MemAvailable >= 4 GiB (two 1500M scopes)')
-            with ThreadPoolExecutor(max_workers=2, thread_name_prefix='ciuki-ipx') as pool:
+            with ThreadPoolExecutor(max_workers=2, thread_name_prefix='ciuki-ipx') as pool, lifetime.worker_guard():
                 futures = {}
                 try:
                     for guest, network in zip(case['guests'], networks):
@@ -177,7 +178,7 @@ def run_pair(root, suite, case, profile, image, executable, firmware, host, keep
                             children.append({'role': role_of(guest), 'case': guest['id'], 'directory': str(path), 'evidence': evidence})
                             if not completed(evidence):
                                 cancelled.set()
-                        except BaseException as error:
+                        except Exception as error:
                             cancelled.set(); errors.append(guest['id'] + ': ' + str(error))
                 except BaseException:
                     cancelled.set(); raise
@@ -194,10 +195,11 @@ def run_pair(root, suite, case, profile, image, executable, firmware, host, keep
                 result['reason'] = '; '.join(errors) or 'LAN guest failed or did not run; both guests stopped'
     except EvidenceNotRun as error:
         result.update(outcome='not_run', reason=str(error))
-    except (Exception, KeyboardInterrupt) as error:
+    except Exception as error:
         cancelled.set(); result['reason'] = str(error) or type(error).__name__
     finally:
         result['utc_end'] = utc()
+        lifetime.refresh_interruption(result)
         result['cleanup'] = {'clean': not children and result['outcome'] == 'not_run' or
                              len(children) == 2 and all(c['evidence'].get('cleanup', {}).get('clean') for c in children)}
         status = 'pass' if result['outcome'] == 'pass' else 'not_run' if result['outcome'] == 'not_run' else 'fail'

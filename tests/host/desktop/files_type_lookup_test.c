@@ -8,10 +8,11 @@
 #include <stdio.h>
 #include <string.h>
 
-/* The pre-optimisation scan, over the model's own table. */
+/* The pre-optimisation scan, over the model's own table. fx-f9update round 5: by the registry's folding
+ * (sdk/libreg/extfold.h), the rule HKCR applies to the same extension. */
 static int slow_type(const char *ext)
 {
-    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) if (!compare(ext, types[i].ext)) return (int)i;
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) if (ciuki_reg_name_is(ext, types[i].ext)) return (int)i;
     return -1;
 }
 /* compare() without the ASCII loop. */
@@ -52,6 +53,23 @@ int main(void)
     static const char *const other[] = {"", "t", "tx", "txtt", "txtx", "html5", "tiffs", "jsonx", "dll", "vxd", "386", "cpl", "ocx", "a", "zz9",
         "TXT\xc3\xa9", "\xc3\x80", "\xc3\xa0", "t\xc3\x97t", "\xc5\x92", "\xc5\x93", "\xe2\x80\xa6", "x\x80", "average_long_extension_name"};
     for (unsigned i = 0; i < sizeof(other) / sizeof(*other); i++) check_ext(other[i]);
+    /* fx-f9update round 5 (review r4 finding 1): an extension has the type HKCR resolves it to. fx-regcase: the
+     * registry compares names as Windows does (sdk/libreg/upcase.h), so a non-ASCII spelling (U+017F, U+212A,
+     * U+FB00, U+00DF, U+1E9E, U+015B) reaches no type, as HKCR\.<that spelling> reaches no class; ASCII case does. */
+    static const struct { const char *ext; const char *type; enum fm_kind kind; } folded[] = {
+        {"\305\277h", NULL, FM_KIND_FILE}, {"ln\342\204\252", NULL, FM_KIND_FILE}, {"ti\357\254\200", NULL, FM_KIND_FILE},
+        {"j\305\277on", NULL, FM_KIND_FILE}, {"i\305\277o", NULL, FM_KIND_FILE}, {"\305\277f2", NULL, FM_KIND_FILE},
+        {"c\305\277v", NULL, FM_KIND_FILE}, {"a\305\277m", NULL, FM_KIND_FILE}, {"\303\237h", NULL, FM_KIND_FILE},
+        {"\341\272\236", NULL, FM_KIND_FILE}, {"\305\233h", NULL, FM_KIND_FILE},
+        {"SH", "sh", FM_KIND_SCRIPT}, {"lNk", "lnk", FM_KIND_FILE}, {"TiFf", "tiff", FM_KIND_IMAGE}, {"ISO", "iso", FM_KIND_FILE}};
+    for (unsigned i = 0; i < sizeof(folded) / sizeof(*folded); i++) {
+        int at = type_index(folded[i].ext);
+        check_ext(folded[i].ext);
+        assert(folded[i].type ? at >= 0 && !strcmp(types[at].ext, folded[i].type) : at < 0);
+        char name[32]; snprintf(name, sizeof(name), "x.%s", folded[i].ext);
+        struct fm_entry e; memset(&e, 0, sizeof(e)); e.name = name; e.meta.type = FM_FILE;
+        assert(fm_kind(&e) == folded[i].kind);
+    }
     /* compare(): all ASCII pairs, mixed with non-ASCII neighbours, against the general loop. */
     char a[4], b[4];
     for (unsigned x = 1; x < 128; x++) for (unsigned y = 1; y < 128; y++) {

@@ -109,6 +109,8 @@ int ciuki_channel_recv(int fd, struct ciuki_message *msg, uint32_t flags)
 int ciuki_dosvm(uint32_t op, struct ciuki_dosvm_command *c) { (void)op; (void)c; return -1; }
 int ciuki_backlight_get(struct ciuki_backlight *out) { (void)out; errno=ENOSYS; return -1; }   /* fx-powerdisp: no backlight here */
 int ciuki_backlight_set(struct ciuki_backlight *out, uint32_t level) { (void)out; (void)level; errno=ENOSYS; return -1; }
+struct ciuki_pccard_control;
+int ciuki_pccard(struct ciuki_pccard_control *c) { (void)c; errno=ENOSYS; return -1; }   /* fx-cardbus: no PC Card bridge here */
 static void remember_cpt(int fd,uint32_t w,uint32_t h);
 int ciuki_surface_create(uint32_t w,uint32_t h,uint32_t format)
 {
@@ -191,6 +193,14 @@ static struct du_widget *cpt_widget(int id)
 }
 const char *cpt_text(int id) { struct du_widget *w=cpt_widget(id);return w ? w->text : NULL; }
 int cpt_disabled(int id) { struct du_widget *w = du_get(&panel->ui, id); return w ? w->disabled : -1; }
+/* fx-uipolish: a control of the open dialog (Properties' task buttons). */
+int cpt_dialog_disabled(int id)
+{
+    for(unsigned i=0;panel->ui.dialog.kind && i<panel->ui.dialog.count;i++)
+        if(panel->ui.dialog.items[i].id==id)return panel->ui.dialog.items[i].disabled;
+    return -1;
+}
+void cpt_dialog_close(void) { if (panel->ui.dialog.kind) du_dialog_close(&panel->ui); }
 unsigned cpt_rows(void) { struct du_widget *w = du_get(&panel->ui, CPT_LIST); return w ? w->count : 0; }
 const char *cpt_row(unsigned index)
 {
@@ -227,6 +237,28 @@ void cpt_type(int id, const char *text)
     }
 }
 
+static void cpt_key_edge(unsigned code, int down)
+{
+    struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=(int)code,.value=down};
+    /* As the desktop's route(): the event record through desk_queue, which
+     * frames it for the client's negotiated protocol (v3 window header). */
+    struct ciuki_message m; desk_event_message(&m,DESK_KEY,&e);
+    desk_queue(&shell,0,&m); desk_flush(&shell,0);
+}
+int cpt_chord(const unsigned *codes, unsigned n)
+{
+    assert(n && n<=4);
+    for (unsigned i=0;i<n;i++) { assert(codes[i] && codes[i]<=0x200); cpt_key_edge(codes[i],1); }
+    for (unsigned i=n;i--;) cpt_key_edge(codes[i],0);
+    return cpt_settle();
+}
+int cpt_focused(void)
+{
+    struct du_ui *u=&panel->ui;
+    if (u->dialog.kind) return u->dialog.focus>=0 && (unsigned)u->dialog.focus<u->dialog.count ? u->dialog.items[u->dialog.focus].id : -1;
+    return u->focus>=0 && (unsigned)u->focus<u->count ? u->widgets[u->focus].id : -1;
+}
+
 void cpt_request_close(void)
 {
     struct ciuki_message m; desk_message(&m,DESK_CLOSE_REQUEST,4);
@@ -255,6 +287,10 @@ int ciuki_time_zone(struct ciuki_time_zone *zone,uint32_t op)
 { (void)zone; (void)op; errno=ENOSYS; return -1; }
 int ciuki_devices(struct ciuki_devices_info *record)
 { (void)record; errno=ENOSYS; return -1; }
+int ciuki_device_children(struct ciuki_device_children *record)
+{ (void)record; errno=ENOSYS; return -1; }
+int ciuki_device_children_page(struct ciuki_device_children_page *record)
+{ (void)record; errno=ENOSYS; return -1; }
 int ciuki_display_monitor(struct ciuki_monitor_info *record)
 { (void)record; errno=ENOSYS; return -1; }
 int ciuki_display_query(struct ciuki_display_info *record)
@@ -269,14 +305,29 @@ int ciuki_sntp(struct ciuki_sntp *record, uint32_t operation)   /* fx-sntp Inter
 { (void)record; (void)operation; errno=ENOSYS; return -1; }
 int ciuki_driver_pack(struct ciuki_driver_pack_job *record)
 { (void)record; errno=ENOSYS; return -1; }
+int ciuki_driver_control(struct ciuki_driver_control *record)   /* fx-ndis Device Manager Disable/Enable (main.c pack_control) */
+{ (void)record; errno=ENOSYS; return -1; }
+int ciuki_isa_resources(struct ciuki_isa_resources *record)
+{ (void)record; errno=ENOSYS; return -1; }
+int ciuki_isa_device(struct ciuki_isa_device *record)
+{ (void)record; errno=ENOSYS; return -1; }
 int ciuki_firmware_inventory(struct ciuki_firmware_page *record)
 { (void)record; errno=ENOSYS; return -1; }
 int ciuki_power_events(struct ciuki_power_events *record)
 { (void)record; errno=ENOSYS; return -1; }
 int ciuki_power_status(struct ciuki_power_status *record)
 { (void)record; errno=ENOSYS; return -1; }
+/* fx-uipolish: the harness boot's flags (Safe Mode: logon_service_test.c
+ * boot_flags_value, as the kernel's STATUS reports them); no boot counter. */
+int acct_sys_boot_flags(uint32_t *flags);
 int ciuki_recovery_status(struct ciuki_recovery_status *record)
-{ (void)record; errno=ENOSYS; return -1; }
+{
+    uint32_t flags=0;
+    if (acct_sys_boot_flags(&flags)) { errno=ENOSYS; return -1; }
+    memset(record,0,sizeof(*record));
+    record->version=CIUKI_RECOVERY_VERSION; record->size=sizeof(*record); record->boot_flags=flags;
+    return 0;
+}
 int ciuki_net_control(unsigned op,struct ciuki_net_control *record)
 { (void)op; (void)record; errno=ENOSYS; return -1; }
 

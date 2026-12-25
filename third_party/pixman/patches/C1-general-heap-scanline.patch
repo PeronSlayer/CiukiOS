@@ -1,0 +1,48 @@
+--- a/pixman/pixman-general.c
++++ b/pixman/pixman-general.c
+@@ -128,8 +128,9 @@
+                          pixman_composite_info_t *info)
+ {
+     PIXMAN_COMPOSITE_ARGS (info);
+-    uint8_t stack_scanline_buffer[3 * SCANLINE_BUFFER_LENGTH];
+-    uint8_t *scanline_buffer = (uint8_t *) stack_scanline_buffer;
++    /* CiukiOS C1: no 24 KiB stack buffer (the kernel's 4 KiB frame limit);
++     * upstream's own heap path below serves every width. */
++    uint8_t *scanline_buffer;
+     uint8_t *src_buffer, *mask_buffer, *dest_buffer;
+     pixman_iter_t src_iter, mask_iter, dest_iter;
+     pixman_combine_32_func_t compose;
+@@ -159,19 +160,12 @@
+     if (width <= 0 || _pixman_multiply_overflows_int (width, Bpp * 3))
+ 	return;
+ 
+-    if (width * Bpp * 3 > sizeof (stack_scanline_buffer) - 15 * 3)
+-    {
+-	scanline_buffer = pixman_malloc_ab_plus_c (width, Bpp * 3, 15 * 3);
++    scanline_buffer = pixman_malloc_ab_plus_c (width, Bpp * 3, 15 * 3);
+ 
+-	if (!scanline_buffer)
+-	    return;
++    if (!scanline_buffer)
++	return;
+ 
+-	memset (scanline_buffer, 0, width * Bpp * 3 + 15 * 3);
+-    }
+-    else
+-    {
+-	memset (stack_scanline_buffer, 0, sizeof (stack_scanline_buffer));
+-    }
++    memset (scanline_buffer, 0, width * Bpp * 3 + 15 * 3);
+ 
+     src_buffer = ALIGN (scanline_buffer);
+     mask_buffer = ALIGN (src_buffer + width * Bpp);
+@@ -239,8 +233,7 @@
+     if (dest_iter.fini)
+ 	dest_iter.fini (&dest_iter);
+     
+-    if (scanline_buffer != (uint8_t *) stack_scanline_buffer)
+-	free (scanline_buffer);
++    free (scanline_buffer);
+ }
+ 
+ static const pixman_fast_path_t general_fast_path[] =

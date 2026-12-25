@@ -79,6 +79,21 @@ int main(void)
     CHECK(m64ddx_pattern(&ddx, &pr, pat, 0x1234, 0x4321) == 0);
     memcpy(&px, chip.vram + 100 * 2048, 2); CHECK(px == 0x1234);
     memcpy(&px, chip.vram + 101 * 2048, 2); CHECK(px == 0x4321);
+    /* Resident rows extend the real XAA context (including its cached
+     * scissor); the register model, not a software helper, writes VRAM. */
+    CHECK(!m64ddx_resident_rows(&ddx,1024,2048));
+    struct fb_rect back={7,1025,11,5},gap={0,800,2,2};
+    CHECK(!m64ddx_fill(&ddx,&back,0x1f7e));
+    memcpy(&px,chip.vram+1025*2048+7*2,2);CHECK(px==0x1f7e);
+    CHECK(!m64ddx_copy(&ddx,&back,7,30));
+    memcpy(&px,chip.vram+30*2048+7*2,2);CHECK(px==0x1f7e);
+    CHECK(m64ddx_fill(&ddx,&gap,0)==-EOPNOTSUPP);
+    CHECK(!m64ddx_adjust_frame(&ddx,1024));
+    CHECK((reg(&chip,CRTC_OFF_PITCH)&0x3fffffu)==1024u*2048u/8u);
+    CHECK(!m64ddx_adjust_frame(&ddx,0));
+    CHECK(!(reg(&chip,CRTC_OFF_PITCH)&0x3fffffu));
+    CHECK(!m64ddx_resident_rows(&ddx,0,0));
+    CHECK(m64ddx_fill(&ddx,&back,0)==-EOPNOTSUPP);
     /* cursor: 32x32 CiukiOS shape -> X source/mask bitmaps; white on black */
     struct accel_cursor cur = {0};
     for (unsigned y = 0; y < 32; y++) { cur.mask[y] = 0xffff0000u; cur.image[y] = 0xff000000u; }

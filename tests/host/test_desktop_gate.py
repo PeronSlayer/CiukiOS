@@ -254,6 +254,8 @@ void klog(const char *f,...) {(void)f;}
             *(str(ROOT/'apps/desktop'/n) for n in ('client.c','protocol.c','input.c','compositor.c','theme.c')),
             *(str(ROOT/'apps/libdeskui'/n) for n in ('icons.c','icon_map.c','iconx.c','fileicon.c','draw.c','widgets.c','list.c','menu.c','dialog.c', 'controls.c', 'commdlg.c','textarea.c','clipboard.c','clipstore.c','clipfile.c')),  # desktop.c's shell icons
             *(str(ROOT/'apps/desktop'/n) for n in ('shell.c','autoplay.c','autoplay_content.c','sounds.c','settings.c','settings_io.c','wallpaper.c','wallpaper_io.c','image.c','keymap.c','folder.c','users.c','users_io.c','power_policy.c','clipboard.c','../files/model.c','../files/transfer.c','../files/vfs.c','../files/smb_client.c')),  # desktop shell
+            str(ROOT/'apps/desktop/firstboot_games.c'),
+            *(str(ROOT/'sdk/libreg'/n) for n in ('registry.c','storage.c','hardware.c','transport.c')),
             *bridge,
             '-o',str(binary)],check=True,env=env)
         return binary,env
@@ -279,6 +281,17 @@ void klog(const char *f,...) {(void)f;}
         result=subprocess.run([str(binary),'--common-links'],capture_output=True,text=True,env=env,timeout=10)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS F2-95 shortcut scan:',result.stdout)
+
+    def test_scenario_hold_keeps_recorded_spacing(self):
+        """fx-taskend: the held scenario input keeps the rest of a recorded pause after the hold (gate.h)."""
+        binary=self.folder/'gate-hold-test'
+        env=dict(os.environ,TMPDIR=str(self.folder),ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS','detect_leaks=0'))
+        subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
+                        '-I',str(ROOT/'apps/desktop'),str(ROOT/'tests/host/desktop/gate_hold_test.c'),'-o',str(binary)],
+                       check=True,env=env)
+        result=subprocess.run([str(binary)],capture_output=True,text=True,env=env,timeout=10)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS fx-taskend gate hold clock: shift=10100 ms',result.stdout)
 
     def test_fullscreen_lease_idle_policy(self):
         binary,env=self.native_desktop_binary()
@@ -409,6 +422,8 @@ void klog(const char *f,...) {(void)f;}
                         *(str(ROOT/'apps/libdeskui'/n) for n in ('icons.c','icon_map.c','iconx.c','fileicon.c','draw.c','widgets.c','list.c','menu.c','dialog.c', 'controls.c', 'commdlg.c','textarea.c','clipboard.c','clipstore.c','clipfile.c')),
                         *(str(ROOT/'apps/desktop'/n) for n in ('shell.c','autoplay.c','autoplay_content.c','sounds.c','settings.c','settings_io.c','wallpaper.c','wallpaper_io.c','image.c','keymap.c','folder.c','users.c','users_io.c','power_policy.c','clipboard.c','../files/model.c','../files/transfer.c','../files/vfs.c','../files/smb_client.c')),
                         '-fsanitize=address,undefined','-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
+                        str(ROOT/'apps/desktop/firstboot_games.c'),
+                        *(str(ROOT/'sdk/libreg'/n) for n in ('registry.c','storage.c','hardware.c','transport.c')),
                         *self.kernel_spawn_bridge(env),
                         '-o',str(desktop)],check=True,env=env)
         subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
@@ -542,7 +557,10 @@ void klog(const char *f,...) {(void)f;}
                     row[field]='1'
 
     def test_live_runner_capture_before_teardown_and_missing_interaction(self):
-        from test_runner import RunnerTests
+        if __package__:
+            from .test_runner import RunnerTests
+        else:
+            from test_runner import RunnerTests
         fixture=RunnerTests();fixture.setUp()
         try:
             width,height=640,480

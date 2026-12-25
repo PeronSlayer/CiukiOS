@@ -7,6 +7,7 @@ static struct {
     _Alignas(4) uint8_t tail[NV2D_NV40_TAIL_BYTES];
     struct { uint32_t reg, value; } trace[32768];
     unsigned traced, methods, blits, delays, pauses, reads, drains;
+    unsigned vblank_reads;bool vblank_stuck,vblank_dead;
     unsigned fault_after, stop_after;
     bool hold_get, ignore_put, malformed_get;
     unsigned wraps, packets, padding_puts;
@@ -135,7 +136,10 @@ static void model_write32(void *ctx, uint32_t r, uint32_t v)
 }
 static uint8_t model_read8(void *ctx, uint32_t r)
 {
-    (void)ctx; assert(r==NV2D_PCIO+0x3d5 || r==NV2D_PCIO+0x2000+0x3d5);
+    (void)ctx;
+    if(r==NV2D_PCIO+0x3da || r==NV2D_PCIO+0x2000+0x3da)
+        return m.vblank_dead?255:m.vblank_stuck?0:(m.vblank_reads++&1u)?8:0;
+    assert(r==NV2D_PCIO+0x3d5 || r==NV2D_PCIO+0x2000+0x3d5);
     return m.fail_cursor_read ? 255 : m.cursor[m.index];
 }
 static void model_write8(void *ctx, uint32_t r, uint8_t v)

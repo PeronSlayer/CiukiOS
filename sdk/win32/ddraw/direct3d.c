@@ -374,6 +374,15 @@ const void *const dd_forward_d3d_vt[4][12] = {
     {FORWARD_D3D_COMMON, (const void *)g2_enum_devices, (const void *)g7_create_device,
      (const void *)g7_create_buffer, (const void *)g7_enum_zbuffer, (const void *)g7_evict}};
 
+/* fx-d3dctx: the process-use diagnostic of design record section 19.2 ("A
+ * process-use diagnostic may remain; it must not decide object layout"):
+ * the first QueryInterface(IID_IDirect3D*) the process's authored
+ * DirectDraw answers is recorded once, as fx-wormsdd recorded it before
+ * fx-d3dquery round 2 (9fefc6aa5) removed the handover and the record with
+ * it. The request still decides nothing: the provider is opened, and its
+ * choice recorded (provider.c), at the first Direct3D operation. Called
+ * with the DD lock held; no allocation (QI stays allocation-free). */
+DWORD dd_direct3d_requested;
 DDRESULT dd_direct3d_query(DD *c, unsigned index, const DDGUID *id, void **out) {
   struct dd_device *d = c->owner;
   (void)id;
@@ -381,5 +390,7 @@ DDRESULT dd_direct3d_query(DD *c, unsigned index, const DDGUID *id, void **out) 
   if (!(d->d3d_mask & (1u << index))) return DD_E_NOINTERFACE;
   *out = &d->base.interfaces[7 + index];
   dd_add(*out);
+  if (!__atomic_exchange_n(&dd_direct3d_requested, 1, __ATOMIC_SEQ_CST))
+    w32_diag("load", "ddraw.dll", "direct3d:requested");
   return 0;
 }

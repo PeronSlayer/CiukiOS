@@ -22,6 +22,47 @@ static struct process *ui_processes[2];
 static struct proc_thread *ui_threads[UI_THREADS];
 static uint32_t buffers[UI_THREADS];
 static unsigned current_thread;
+#ifdef HLMENU9_REPLAY
+void hm9_kernel_background_lifetime(void) {
+  struct task *saved=g_current;
+  for (unsigned late=0;late<2;late++) {
+    struct process *p;
+    struct proc_thread *app=object_process(proc_supervisor(),&p),*worker,*peer;
+    CHECK(!proc_thread_prepare(p,0x401000,0,0,0,0,0,true,&worker));
+    CHECK(!proc_thread_prepare(p,0x401000,0,0,0,0,0,true,&peer));
+    struct ciuki_w32_system_args a={.header={1,sizeof(a),W32_SYSTEM,0},.action=W32_S_THREAD_BACKGROUND};
+    CHECK(!w32_record_validate(&a,sizeof(a),true));
+    a.handle=1;CHECK(w32_record_validate(&a,sizeof(a),true)==-EINVAL);a.handle=0;
+    a.value=1;CHECK(w32_record_validate(&a,sizeof(a),true)==-EINVAL);a.value=0;
+    g_current=worker->task;g_current->state=T_RUNNING;
+    if (!late) {CHECK(!w32_system_call(worker,&a) && !a.error);CHECK(worker->background);}
+    app->exiting=true;task_kill(app->task,0);
+    CHECK(p->state==PROC_LIVE && p->live_threads==2);
+    peer->exiting=true;task_kill(peer->task,0);
+    if (late) {
+      CHECK(p->state==PROC_LIVE && p->live_threads==1);
+      CHECK(!w32_system_call(worker,&a) && !a.error);
+    }
+    CHECK(p->state==PROC_STOPPING);
+    /* proc_stop cannot kill its current syscall stack. The real syscall
+     * return boundary retires it; model that return before collecting. */
+    g_current=&controller;worker->exiting=true;task_kill(worker->task,0);
+    CHECK(!p->live_threads);
+    uint32_t pid=p->pid;
+    g_current=&controller;proc_collect();CHECK(!proc_find(pid));
+  }
+  g_current=saved;
+}
+void hm9_kernel_observe(void (*observer)(const char *)) { on_klog=observer; }
+void hm9_kernel_wait(void) {
+  struct proc_thread *t=ui_threads[current_thread];
+  w32_paint_wait_detail(t,W32_WORD,0x1234,0,0,777,g_ticks-8,t->task->blocked_ticks);
+}
+void hm9_kernel_word(void) {
+  struct proc_thread *t=ui_threads[current_thread];
+  w32_paint_wait_detail(t,W32_WORD,0x1234,0,0,777,g_ticks-70,t->task->blocked_ticks);
+}
+#endif
 static void (*dispatch)(void);
 static void interleave(void) {
   if (dispatch)
@@ -169,6 +210,24 @@ int32_t ui_kernel_call(void *record, uint32_t bytes) {
     return (int32_t)w32_system_call(thread, record);
   }
   if (header->operation == W32_DIAGNOSTIC) {
+#ifdef HLPAINT3_USER
+    /* Translate the host address into model RAM just like W32_MESSAGE.
+     * The kernel must do its own bounded resident reads and validation. */
+    struct ciuki_w32_diagnostic *a=record;
+    if (a->kind==CIUKI_W32_DIAG_PAINT) {
+      uint32_t address;
+      uint8_t *arg=a->payload+sizeof(struct ciuki_w32_paint);
+      memcpy(&address,arg,sizeof(address));
+      if (address) {
+        CHECK(!ua_write(thread->process->memory,buffers[current_thread],(void *)(uintptr_t)address,
+                        sizeof(struct ciuki_w32_paint_batch)));
+        memcpy(arg,&buffers[current_thread],sizeof(address));
+        w32_diagnostic_record(thread,record);
+        memcpy(arg,&address,sizeof(address));
+        return 0;
+      }
+    }
+#endif
     w32_diagnostic_record(thread, record);
     return 0;
   }

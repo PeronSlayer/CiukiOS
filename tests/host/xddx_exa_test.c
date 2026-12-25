@@ -22,6 +22,8 @@ static void *allocate(void *c,size_t n) { (void)c; if(alloc_fail)return NULL; li
 static void release(void *c,void *p,size_t n) { (void)c;(void)n; assert(live); live--; free(p); }
 static uint64_t now(void *c) { (void)c;return 0; }
 static struct xddx_services services={.alloc=allocate,.free=release,.now_us=now};
+static int no_physical_read(void *ctx,uint64_t at,unsigned width,uint32_t *value)
+{ (void)ctx;(void)at;(void)width;(void)value;assert(0);return -5; }
 static int last_row(ScrnInfoPtr p) { (void)p;return 479; }
 static const struct xddx_driver driver={.last_row=last_row};
 static Bool prepare_solid(PixmapPtr pix,int alu,Pixel mask,Pixel fg)
@@ -261,6 +263,24 @@ int main(void)
     exa->memorySize++;assert(!exaDriverInit(&s->screen,exa));exa->memorySize--;
     exa->offScreenBase++;assert(!exaDriverInit(&s->screen,exa));exa->offScreenBase--;
     exa->flags=EXA_HANDLES_PIXMAPS;assert(!exaDriverInit(&s->screen,exa));exa->flags=0;
+    /* A real multi-aperture mapping proves storage before a root pixmap
+     * exists; register/foreign/ambiguous mappings prove no FB extent. */
+    services.physical_read=no_physical_read;port.fb_map=NULL;port.fb_bytes=0;
+    port.pci.bar0=0xe0000000;
+    port.maps[0].address=framebuffer;port.maps[0].bytes=sizeof(framebuffer);
+    port.maps[0].physical=port.pci.bar0;port.maps[0].kind=XDDX_MAP_REGISTERS;
+    assert(!exaDriverInit(&s->screen,exa) && !xf86InitFBManagerLinear(&s->screen,0,4096));
+    port.maps[0].kind=XDDX_MAP_FRAMEBUFFER;port.maps[0].physical++;
+    assert(!xf86InitFBManagerLinear(&s->screen,0,4096));
+    port.maps[0].physical=port.pci.bar0;
+    assert(!xf86InitFBManagerLinear(&s->screen,0,(int)sizeof(framebuffer)));
+    port.maps[1]=port.maps[0];
+    assert(!exaDriverInit(&s->screen,exa) && !xf86InitFBManagerLinear(&s->screen,0,4096));
+    memset(&port.maps[1],0,sizeof(port.maps[1]));
+    assert(exaDriverInit(&s->screen,exa));exaDriverFini(&s->screen);
+    assert(xf86InitFBManagerLinear(&s->screen,0,4096));xddx_fbman_fini(s);
+    memset(port.maps,0,sizeof(port.maps));services.physical_read=NULL;
+    port.fb_map=framebuffer;port.fb_bytes=sizeof(framebuffer);
     assert(exaDriverInit(&s->screen,exa) && !exaDriverInit(&s->screen,exa));
     assert(exaGetPixmapOffset(pix)==0 && exaGetPixmapPitch(pix)==2560);
     assert(xddx_fill(&port,2,3,10,5,0x123456)==0);ordered();
@@ -314,6 +334,35 @@ int main(void)
     ExaOffscreenArea *ea=exaOffscreenAlloc(&s->screen,100,192,TRUE,save_area,(void *)73);
     ExaOffscreenArea *eb=exaOffscreenAlloc(&s->screen,100,64,TRUE,NULL,NULL);
     assert(ea && eb && ea->offset==192 && eb->offset==320 && ea->next==eb && eb->prev==ea);
+    PixmapRec resident = s->screen.pixmap;
+    resident.drawable.width = 4; resident.drawable.height = 2; resident.devKind = 16;
+    resident.devPrivate.ptr = framebuffer + ea->offset;
+    ea->last_use = 999; eb->last_use = 998;
+    ExaOffscreenMarkUsed(NULL);
+    ExaOffscreenMarkUsed(&s->screen.pixmap); /* front does not fit an allocation */
+    assert(ea->last_use == 999 && eb->last_use == 998 && !s->exa_offscreen_counter);
+    ExaOffscreenMarkUsed(&resident);
+    assert(ea->last_use == 0 && eb->last_use == 998 && s->exa_offscreen_counter == 1);
+    resident.devPrivate.ptr = framebuffer + eb->offset;
+    ExaOffscreenMarkUsed(&resident);
+    assert(eb->last_use == 1 && s->exa_offscreen_counter == 2);
+    resident.devPrivate.ptr = framebuffer + ea->offset + ea->size - 16; /* crosses its end */
+    ExaOffscreenMarkUsed(&resident);
+    assert(ea->last_use == 0 && s->exa_offscreen_counter == 2);
+    resident.devPrivate.ptr = framebuffer + ea->offset;
+    ScreenRec other_screen = s->screen;
+    resident.drawable.pScreen = &other_screen; ExaOffscreenMarkUsed(&resident);
+    resident.drawable.pScreen = &s->screen;
+    port.state = XDDX_AWAY; ExaOffscreenMarkUsed(&resident);
+    port.state = XDDX_BORROWED_3D; ExaOffscreenMarkUsed(&resident);
+    port.state = XDDX_ACTIVE; port.fault = "lost"; ExaOffscreenMarkUsed(&resident); port.fault = NULL;
+    exa->flags |= EXA_HANDLES_PIXMAPS; ExaOffscreenMarkUsed(&resident); exa->flags &= ~EXA_HANDLES_PIXMAPS;
+    assert(ea->last_use == 0 && eb->last_use == 1 && s->exa_offscreen_counter == 2);
+    s->exa_offscreen_counter = UINT_MAX;
+    ExaOffscreenMarkUsed(&resident);
+    assert(ea->last_use == UINT_MAX && !s->exa_offscreen_counter);
+    ExaOffscreenMarkUsed(&resident);
+    assert(!ea->last_use && s->exa_offscreen_counter == 1);
     assert(!exaOffscreenAlloc(&s->screen,4097,1,TRUE,NULL,NULL));
     assert(!exaOffscreenAlloc(&s->screen,1,INT_MAX,TRUE,NULL,NULL));
     ExaOffscreenArea foreign={0};exaOffscreenFree(&s->screen,&foreign);

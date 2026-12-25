@@ -4,6 +4,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <pthread.h>
+/* pthread's host time.h and the target ABI name the same clock unit. */
+#undef CLOCKS_PER_SEC
 #include <ciuki/kernel.h>
 #include <ciuki/swdib.h>
 #include "../../src/kernel/drivers/video/intel2d/intel2d.h"
@@ -12,7 +15,8 @@
 #define ENTRIES 256u
 struct fake {
     struct intel_engine engine;
-    uint32_t regs[0x2100/4], ptes[ENTRIES];
+    uint32_t regs[0x72000/4], ptes[ENTRIES];
+    uint8_t resident[16384];bool vblank_stuck,vblank_dead,latch_display,display_pending;uint32_t pending_address;
     uint8_t pixels[32*20*4+64], golden[32*20*4+64];
     uint32_t memory[INTEL_DMA_BYTES/4];
     uint32_t setup_reg[6], setup_value[6];
@@ -32,6 +36,10 @@ static uint32_t read32(void *ctx, uint32_t reg)
 {
     struct fake *m=ctx; m->reads++;
     CHECK(reg/4<sizeof(m->regs)/4);
+    if(reg==0x70024 || reg==0x71024){
+        if(!m->vblank_stuck && !m->vblank_dead && m->display_pending){m->regs[0x70184/4]=m->pending_address;m->display_pending=false;}
+        return m->vblank_dead?UINT32_MAX:m->vblank_stuck?0:2;
+    }
     return m->regs[reg/4];
 }
 static uint8_t *gpu_bytes(struct fake *m, uint32_t address, unsigned count)
@@ -40,6 +48,9 @@ static uint8_t *gpu_bytes(struct fake *m, uint32_t address, unsigned count)
         CHECK(count<=m->engine.fb.size-address);
         return m->pixels+address;
     }
+    if(m->engine.resident_pages && address>=m->engine.resident_gtt*4096u &&
+       (uint64_t)address+count<=(uint64_t)(m->engine.resident_gtt+m->engine.resident_pages)*4096u)
+        return m->resident+address-m->engine.resident_gtt*4096u;
     CHECK(address>=m->engine.gpu && address-m->engine.gpu<=INTEL_DMA_BYTES-count);
     unsigned offset=address-m->engine.gpu;
     for (unsigned i=offset/4096;i<=(offset+count-1)/4096;i++)
@@ -100,6 +111,8 @@ static void execute(struct fake *m)
 static void write32(void *ctx, uint32_t reg, uint32_t value)
 {
     struct fake *m=ctx;
+    if(reg==0x70024 || reg==0x71024){CHECK((value&65535u)==2);m->regs[reg/4]=value&~2u;return;}
+    if(reg==0x70184){CHECK(!(value&4095u));if(m->latch_display){m->pending_address=value;m->display_pending=true;}else m->regs[reg/4]=value;return;}
     if (reg==0x70) {
         CHECK(gen2() && m->cache_drains>m->hic_writes && value==(0x1234u|1u<<31));
         m->hic_writes++; m->hic_polls=0; m->regs[reg/4]=value;
@@ -533,14 +546,93 @@ static void window_cases(void)
     restored();                                                 /* a quarantined engine still stops */
     checks+=12;
 }
-int main(void)
+static void resident_surfaces(void)
 {
+    setup(32);f.engine.resident_first=64;f.engine.resident_end=128;
+    f.engine.resident_gtt=2;f.engine.resident_pages=2;f.engine.resident_pfn=0x2000;
+    const uint32_t saved_ptes[2]={f.ptes[2],f.ptes[3]};
+    f.ptes[2]=0x02000001;f.ptes[3]=0x02001001;
+    struct fb_rect back={2,65,6,5},gap={0,22,2,2},end={0,127,2,2};
+    CHECK(!f.engine.ops.fill_rect(&f.engine,&back,0x765432));
+    uint32_t pixel;memcpy(&pixel,f.resident+128+2*4,4);CHECK(pixel==0x765432);
+    CHECK(!f.engine.ops.copy_rect(&f.engine,&back,2,3));
+    memcpy(&pixel,f.pixels+3*128+2*4,4);CHECK(pixel==0x765432);
+    unsigned commands=f.commands;
+    CHECK(f.engine.ops.fill_rect(&f.engine,&gap,0)==-EOPNOTSUPP);
+    CHECK(f.engine.ops.fill_rect(&f.engine,&end,0)==-EOPNOTSUPP && f.commands==commands);
+    CHECK(f.engine.ops.flip(&f.engine,65,false)==-EINVAL);
+    f.latch_display=fixture_device==0x3577 || fixture_device==0x2562;
+    CHECK(!f.engine.ops.flip(&f.engine,64,false));
+    if(f.latch_display)CHECK(!f.regs[0x70184/4] && f.display_pending && f.engine.scanout_pending);
+    CHECK(!f.engine.ops.wait_vblank(&f.engine) && f.regs[0x70184/4]==64*128 && !f.engine.scanout_pending);
+    f.engine.scanout_pipe=1;CHECK(!f.engine.ops.wait_vblank(&f.engine));
+    f.engine.ops.panic_home(&f.engine);CHECK(!f.engine.scanout_row);
+    CHECK(!f.engine.ops.wait_vblank(&f.engine) && !f.regs[0x70184/4]);
+    f.freeze=f.vblank_stuck=true;CHECK(f.engine.ops.wait_vblank(&f.engine)==-ETIMEDOUT);
+    f.freeze=f.vblank_stuck=false;f.vblank_dead=true;CHECK(f.engine.ops.wait_vblank(&f.engine)==-EIO);
+    f.vblank_dead=false;f.engine.resident_first=f.engine.resident_end=f.engine.resident_pages=0;
+    CHECK(f.engine.ops.fill_rect(&f.engine,&back,0)==-EOPNOTSUPP);
+    f.ptes[2]=saved_ptes[0];f.ptes[3]=saved_ptes[1];
+    restored();checks+=10;
+}
+static unsigned delegate_tags[] = {11, 22};
+#define TEST_DELEGATE(N, I) \
+static int N##_sync(void *ctx) { CHECK(ctx == &delegate_tags[I]); return 0; } \
+static int N##_fill(void *ctx, const struct fb_rect *r, uint32_t color) \
+{ CHECK(ctx == &delegate_tags[I] && r && color == 7); return 0; } \
+static int N##_copy(void *ctx, const struct fb_rect *r, int32_t x, int32_t y) \
+{ CHECK(ctx == &delegate_tags[I] && r && x == 3 && y == 4); return 0; } \
+static unsigned N##_caps(void *ctx) { CHECK(ctx == &delegate_tags[I]); return 1; } \
+static bool N##_cpu(void *ctx) { CHECK(ctx == &delegate_tags[I]); return true; } \
+static const struct accel_ops N = {.ctx = &delegate_tags[I], .sync = N##_sync, .fill_rect = N##_fill, \
+    .copy_rect = N##_copy, .capabilities = N##_caps, .cpu_ready = N##_cpu}
+TEST_DELEGATE(delegate_a, 0);
+TEST_DELEGATE(delegate_b, 1);
+#undef TEST_DELEGATE
+static unsigned delegate_started, delegate_done;
+static void *delegate_writer(void *ctx)
+{
+    struct intel_engine *s = ctx;
+    __atomic_store_n(&delegate_started, 1, __ATOMIC_RELEASE);
+    while (!__atomic_load_n(&delegate_done, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&s->delegate, &delegate_a, __ATOMIC_RELEASE);
+        __atomic_store_n(&s->delegate, &delegate_b, __ATOMIC_RELEASE);
+        __atomic_store_n(&s->delegate, NULL, __ATOMIC_RELEASE);
+    }
+    return NULL;
+}
+static void delegate_publication(void)
+{
+    setup(32);
+    f.engine.active = false; f.engine.handed = true; f.engine.cpu_safe = true;
+    unsigned writes = f.writes, tails = f.tails;
+    pthread_t writer;
+    CHECK(!pthread_create(&writer, NULL, delegate_writer, &f.engine));
+    while (!__atomic_load_n(&delegate_started, __ATOMIC_ACQUIRE)) {}
+    const struct accel_ops *ops = &f.engine.ops;
+    const struct fb_rect r = {0, 0, 2, 2};
+    for (unsigned i = 0; i < 200000; i++) {
+        int e = ops->fill_rect(ops->ctx, &r, 7); CHECK(!e || e == -EIO);
+        e = ops->copy_rect(ops->ctx, &r, 3, 4); CHECK(!e || e == -EIO);
+        CHECK(!ops->sync(ops->ctx) && ops->cpu_ready(ops->ctx));
+        CHECK(ops->capabilities(ops->ctx) <= 1);
+    }
+    __atomic_store_n(&delegate_done, 1, __ATOMIC_RELEASE);
+    CHECK(!pthread_join(writer, NULL));
+    CHECK(f.writes == writes && f.tails == tails); /* no fallback GPU access */
+    f.engine.handed = false; f.engine.active = true;
+    CHECK(!intel_engine_stop(&f.engine));
+    puts("PASS R7 delegate publication: five hooks, immutable callback/context pairs, concurrent replace/withdraw, no fallback GPU access");
+}
+int main(int argc, char **argv)
+{
+    if (argc == 2 && !strcmp(argv[1], "delegate")) { delegate_publication(); return 0; }
     /* fx-i915 round 3, lead decision 7: the 830M and the 865G run the whole
      * battery as the other gen2 chips. */
     const uint16_t enabled[]={0x2582,0x2562,0x3582,0x3577,0x2572};
     for (unsigned i=0;i<ARRAY_SIZE(enabled);i++) {
         fixture_device=enabled[i];
-        drawing(); timeouts(); ring_cases(); refusal(); selfcheck_cases(); window_cases();
+        resident_surfaces();drawing(); timeouts(); ring_cases(); refusal(); selfcheck_cases(); window_cases();
         if (gen2()) gen2_protocol();
     }
     gate_table();

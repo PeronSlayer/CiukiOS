@@ -1,5 +1,13 @@
 # VFS and storage contract
 
+> **fx-vcache amendment accepted (2026-11-27).**
+> [FAT metadata write-behind](fat-metadata-write-behind.md) extends cache
+> acceptance to ordinary FAT metadata and physical DOS close. Its round-2
+> implementation replaces foreground stage commits with shared dependency
+> checkpoints, while preserving explicit flushes and security/maintenance
+> transactions. It supersedes the older C2 ordinary-metadata, removable and
+> publication rules below; the existing memory/cache bounds are retained.
+
 Contract 4 of 7 required by decision D11. Author: Claude (lead). Reviewer:
 Codex. Status: approved after the Claude–Codex cross-review, 2026-10-09.
 
@@ -49,6 +57,296 @@ the same VFS through the bridge defined in `dos-dpmi-contract.md`.
 - Repository facts: the 0.8 DOS kernel keeps its own dirty FAT cache and
   issues INT 13h directly (`src/boot/floppy_stage1.asm`); LFN logic lives in
   `src/lfn/lfn.c`; FAT32 layout and image rules are in `boot-memory.md`.
+
+## fx-fatalias: create and replacing rename
+
+New entries use no LFN slots when their requested spelling contains only
+ASCII uppercase/nonletter characters and equals the decoded short alias
+exactly. Every other spelling retains its Unicode LFN, including lowercase
+or mixed-case 8.3 names;
+NT case bits remain unused.
+Every OEM byte >= `0x7f` requires an LFN, including uppercase and nonletter
+glyphs, even when the existing alias converter preserves that glyph.
+This applies to files and directories, ordinary/cross-folder rename and
+rename-replace. The latter excludes both source and replacement identities
+(parent plus short-entry index) from alias collisions before reserving the
+actual destination slot count. All other entries still participate. Slot
+reservation uses that count; existing disk names and aliases are never
+normalized on read.
+The journaled layout relocation planner follows the same slot rule and
+clears imported NT case bits in the new owner. Its validator accepts both
+unchanged case bits in older records and zero in newly planned records;
+all other owner metadata retains the existing equality checks.
+
+Round 2: a same-folder rename grows in place only if every additional
+preceding slot is deleted; otherwise it relocates the complete entry set.
+Round 3: keeping the owner at its current index also requires the union of
+the old and new slot sets to fit in one sector. Otherwise the rename uses
+the existing journaled relocation below. This includes retired LFN slots
+when shrinking and reused deleted slots when growing. An unchanged short
+alias has an unchanged LFN checksum, so a partially persisted multi-sector
+in-place update can decode as a valid hybrid; a guarded cache publication
+alone does not provide the required durability. Relocation avoids changing
+the journal format or its disjoint-entry-set validation. It can require
+free destination slots even when the old set itself would fit the new name.
+Round 4: the in-place branch constructs the complete sector image, including
+all new LFN slots, the owner and any retired prefix, then calls `writesec`
+once. Separate slot writes are not atomic even inside one sector: DOS
+logical providers bypass the physical transaction buffer and can persist
+each call directly. The same one-sector limit and journaled relocation
+apply to logical and physical providers. DOS AH=56h and AX=7156h crash tests
+check both endpoints after every sector write and provider flush, using
+cold read-only overlay and writable recovery. The FAT specification's LFN
+ordinal/checksum association cannot detect a same-alias hybrid; this is a
+CiukiOS publication guarantee under the existing whole-sector write model,
+not an atomic-rename guarantee attributed to Linux or Windows.
+Round 5: logical LOOKUP/NEXT transactions, directory scans (including DOS
+find) and chain walks acquire the existing volume writer turn before
+reading. Waiting drops their volume reservation; nesting under the writer
+does not reacquire the turn. Provider calls still release the VFS guard,
+but the turn covers the complete scan or planned sector publication. A
+reader starting after the first sector's sequence announcement therefore
+waits for the whole rename, rather than accepting an intermediate name.
+Physical readers retain their existing guarded cache publication. This
+serializes each logical scan with mutations; separate find-first/find-next
+calls remain a live enumeration, without a new snapshot/iterator ABI.
+Linux's [directory locking rules](https://docs.kernel.org/filesystems/directory-locking.html)
+likewise exclude directory reads from rename updates with directory locks;
+this comparison supports mutual exclusion, not a Linux crash guarantee.
+VFS may reuse the parent from a case-insensitive path-cache hit, but takes
+the final component's spelling from the current request. Reusing the cached
+leaf would silently turn a case-only DOS rename into an unchanged spelling.
+A relocation or replacement builds the complete directory change first.
+One-sector changes publish atomically. Multi-sector changes use the existing
+`CIUKIDF.LOG` redo mechanism, extended with a directory-record format and
+at most ten sector images (source, replacement, destination and `..`). The
+payload is durable before the checksummed commit header, and the header
+is durable before any namespace image. Recovery overlays every committed
+image before ownership scanning, then writes them and clears the header
+before admitting writes. Thus recovery chooses the old namespace before
+commit, or the new namespace after commit; a raw interrupted multi-sector
+write requires replay. Replacement chains are reclaimed only after the new
+namespace is durable and the redo header is cleared. Runtime transaction
+readers receive the entire directory change in one guarded publication.
+The legacy compaction log format remains readable.
+Round 6: after a committed rename stops early, retain its complete after-images
+in the mounted read overlay before releasing the writer turn. A cancelled
+request must not perform recovery I/O or allocate memory on its error exit.
+The existing plan supplies the overlay pages; unmount of an interrupted
+writable session replays them before discarding the view, and a failed replay
+keeps them for retry. Read-only mounts remain nonwriting on unmount. The journal
+and write revocation continue to prevent reuse until recovery. Physical
+transactions transfer a newly retained overlay under their retirement guard.
+Linux v6.12's [vfat_rename error exits](https://github.com/torvalds/linux/blob/v6.12/fs/fat/namei_vfat.c#L954)
+restore inode attachment and remove a newly created destination before
+unlocking; CiukiOS instead uses its committed redo endpoint. This is a
+mounted-view guarantee of the CiukiOS journal, not a Linux FAT crash guarantee.
+The reusable hidden/system log grows from its legacy 2,560-byte size to
+5,632 bytes: one commit sector plus up to ten after-image sectors. Its
+directory format is `CFRLOG1`; geometry, entry-set descriptors, exact slot
+masks and before/after sector checksums are validated before overlaying
+anything. A partial zero-header allocation is harmless and can be extended
+on retry. Two separate pages hold at most ten replay images. Namespace
+reads on deferred mounts finish redo discovery through the existing VFS
+volume turn before any lookup or enumeration, even when the background
+worker already finished the separate layout probe. The discovery flag stays
+set until the overlay is ready; refusal remains a read gate on retry.
+Namespace barriers require real success even if ordinary writeback has recorded an
+ignored write error. An interrupted journal operation revokes writes until
+remount resolves the redo; it cannot overwrite an unresolved commit. A
+multi-sector operation can report ENOSPC if journal space is unavailable,
+while both original names remain intact. Guarantees cover the existing
+sector-write cut model; stale logs and mismatched or damaged sectors are
+refused, rather than applied over unrelated bytes.
+Multi-sector namespace redo adds foreground fences to rename workloads. The
+Wise regression reports and bounds that cost separately; ordinary file
+create/write/close retains its single final explicit commit, and directory
+pass bounds and post-power-loss payload checks remain unchanged. Reducing
+these rename fences would require a separately designed batched redo log.
+
+The LFN predicate now follows Linux v6.12 `to_shortname_char`: every OEM byte
+>= `0x7f` clears the uppercase flag before mapping, and Win95 creation
+omits LFNs only when both name parts keep that flag. This replaces the four
+special lowercase exceptions (`ß`, `ª`, `º`, `ⁿ`) and includes `CAFÉ.TXT`
+and nonletter OEM glyphs. ASCII lowercase still requires an LFN. Alias
+decoding and imported-volume case bits do not change; byte `0x7f` itself
+remains rejected by the existing name validator.
+
+Sources checked before implementation:
+
+- [Microsoft FAT 1.03, pp. 25–31](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf#page=25):
+  LFN layout and the loss/length/collision conditions for numeric tails.
+- Windows 98 Resource Kit chapter 10, `wrkc10_7.htm`, “Long File Name
+  Support in Windows 98” (read-only research copy): lowercase requires an
+  LFN, while a fitting lowercase name has the uppercase, untailored alias.
+- [Linux v6.12 `to_shortname_char`](https://github.com/torvalds/linux/blob/v6.12/fs/fat/namei_vfat.c#L281)
+  supplies the Round 3 OEM-byte predicate;
+  [`vfat_create_shortname` and `vfat_build_slots`](https://github.com/torvalds/linux/blob/v6.12/fs/fat/namei_vfat.c#L421)
+  distinguish Win95 creation from NT case-bit encoding;
+  [VFAT documentation](https://www.kernel.org/doc/html/latest/filesystems/vfat.html)
+  defines `shortname=mixed` as Win95 creation with NT display rules.
+- [Microsoft MoveFileExA](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexa)
+  documents replacing file contents, but does not specify short-alias
+  allocation. The directive's absent-target alias rule is the required
+  CiukiOS policy, not a measured Windows result. Linux replacing rename
+  reuses the destination dirent rather than recalculating it, so it is not
+  evidence for that stronger claim. A native Windows FAT comparison remains
+  lead validation; it does not block this directed correction.
+  The [archived Microsoft SDK reference](https://techshelps.github.io/MSDN/WINBASE/devdoc/live/pdwbase/filesio_9oe0.htm)
+  explicitly lists MoveFileEx as unsupported on Windows 95/98, so that API
+  cannot itself establish the Windows 98 comparison.
+
+## fx-isoalias: Windows 98 short-name generation
+
+Research before the FAT write-path change:
+
+- Microsoft [KB142982](https://www.betaarchive.com/wiki/index.php/Microsoft_KB_Archive/142982)
+  (Microsoft's archived article, revised 2007-01-19) describes removal of
+  extra periods, spaces, trailing periods, uppercase conversion and numeric
+  tails. Its description of deleting invalid characters is less precise than
+  the replacement rule in the FAT specification.
+- Microsoft [FAT 1.03, pp. 30–31](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf#page=30)
+  gives a sample basis algorithm that stops at the **first** period, despite
+  taking the extension from the last. That NT-modeled example does not give
+  the Windows 98 basis for `lua-5.4.8-tests`. Its numeric tail is `~1` through
+  `~999999`, with room taken from the stem as the digit count grows.
+- Windows 98 Resource Kit, chapter 10, “Long File Name Support in Windows
+  98” (`wrkc10_7.htm`, owner's read-only research copy): lowercase 8.3
+  spellings retain their case in an LFN, with an uppercase alias and no tail.
+- Linux [v6.12, `vfat_create_shortname()`](https://github.com/torvalds/linux/blob/v6.12/fs/fat/namei_vfat.c#L308):
+  skips periods/spaces and replaces `+ , ; = [ ]` with underscores. A
+  dot-prefixed name without another separator becomes a stem. Win95 mode
+  uses LFNs for lowercase names; WinNT mode can use case bits. Linux tries
+  nine sequential tails, then a jiffies-derived suffix; that fallback is not
+  the Windows 98 policy adopted here.
+- mtools [`dos_name()` / `TranslateToDos()`](https://android.googlesource.com/platform/external/mtools/+/460cc855f3b04d55bfe2afac1e53cd88166f4e06/file_name.c)
+  and [`autorename_short()`](https://android.googlesource.com/platform/external/mtools/+/6a5d255168182aca6519c3914565fe61e6f1e3d8/vfat.c)
+  (upstream source mirrored at the pinned revisions linked; executable
+  checked: GNU mtools 4.0.50) skip leading dots/spaces, continue the stem
+  across embedded periods and grow numeric tails. Unlike Win98, mtools can
+  store lowercase 8.3 names with NT case bits. Its translation limits and
+  treatment of trailing periods need not match Win98 for arbitrary input;
+  the real-manifest regression checks the actual image aliases, including
+  collisions, rather than assuming equivalence.
+
+Decision: newly generated FAT aliases follow Windows 98. Remove leading
+periods/spaces and trailing periods/spaces before choosing the last remaining
+period as the extension separator; remove other periods/spaces, continuing
+the stem. Replace characters illegal in an SFN with `_`, retain the existing
+CP437 disk / CP850 DOS-session conversion policy, and set the lossy flag for
+removed or replaced characters and truncation. Lowercase alone is not lossy.
+Keep the collision-checked preferred tail or lowest free numeric tail,
+including `~5`, `~10` and larger values; do not introduce an NT hash fallback.
+An empty converted stem retains the existing defensive `_` basis; empty or
+all-dot names are rejected by the creation API. The VFS still rejects raw
+trailing dots/spaces (callers normalize those before creation); the standalone
+basis converter, also used by INT 21h/71A8h, handles them defensively.
+
+`fs_ro_short_name()` validates and uppercases an existing 8.3 spelling; it
+does not manufacture a tail. The read-only view's fallback generator follows
+the same dot/space rules. Driver-supplied aliases are preserved; generated
+read-only aliases remain deterministic in sorted directory order. The broader
+Unicode repertoire of read-only providers still substitutes unrepresentable
+glyphs; FAT creation retains its established `EILSEQ` boundary.
+
+Setup's `source_info()` calls the platform's `info` operation. C: is the
+embedded boot **FAT** partition, so its alias comes from the actual short
+directory entry, not Joliet or a manifest alias field. D: is ISO9660/Joliet;
+its PVD alias hint or generated view alias may be visible through the VFS,
+but the native Setup adapter permits an empty alias on D: when the FAT query
+is unsupported. The CD manifest records paths, attributes and hashes, not aliases.
+
+Round 2 supersedes the requirement to reproduce numeric tails exactly.
+[FAT 1.03, p. 31](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf#page=31)
+permits variation in numeric-tail selection. Microsoft's archived
+[KB226403](https://www.betaarchive.com/wiki/index.php/Microsoft_KB_Archive/226403)
+also documents aliases changing on copy (the article applies to Windows 2000
+and explicitly contrasts its hash algorithm with Windows 95/98). This does
+not change the Win98 basis and sequential fallback policy above. mtools
+4.0.50 can skip a free tail even on a fresh sorted copy: the integration
+source has `CIUKI~20.TXT`, then `CIUKI~22.TXT`, with `~21` free.
+
+Setup supplies the source alias as a creation hint. The kernel accepts its
+tail only if the alias has the current long name's basis and extension;
+the existing allocator checks both long and short names before using it.
+An absent, inapplicable or taken hint falls back to ordinary allocation.
+Setup verification always requires a legal destination 8.3 alias made from
+that basis, unique across the directory's unified long/short namespace and
+resolving to the retained installed object. The source tail may differ.
+Name, attributes, size, cluster-chain and hash checks remain mandatory.
+The boot-only SYSTEM Setup devctls reuse the existing metadata record for
+hinted creation on a retained parent and alias verification on a retained
+object; normal creation policy and mutation reservations still apply.
+
+Existing on-disk short names are never regenerated at mount or lookup. Only
+new creations and explicit renames use the corrected basis. The manifest
+regression replays names through production FAT creation in physical directory
+order, both with source hints (preserving applicable free aliases) and without
+hints (allowing valid tail differences), against the read-only canonical
+image. The Setup real-media harness forwards actual source and destination
+aliases. Directory history and allocator differences can leave gaps; neither
+requires renaming existing entries. Verification rejects a wrong basis,
+extension, illegal alias or duplicate even when file contents match.
+
+Round 3 qualification preserves these naming rules and the boot-only SYSTEM
+Setup boundary. The policy census must map both hinted creation and alias
+verification to that same boundary, including the production syscall denials
+in `tests/host/libsetup_security.c`. The existing sealed `fatresz` paths in
+both layouts and their anchored ancestors belong in the independent policy
+rights oracle; their protection is unchanged.
+
+A simulated pagefile power cut must release the discarded host VFS, including
+its lookup cache, before initializing the next boot. It must not flush or
+unmount the lost volume. Reopening on a live VFS retains a bounded cache;
+`vfs_destroy()` frees it. The pagefile harness checks both zero teardown I/O
+and unchanged live allocation bytes across its power-cut battery using
+LLVM's [sanitizer allocator interface](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/compiler-rt/include/sanitizer/allocator_interface.h#L40).
+This allocation check runs with ASan even when LeakSanitizer cannot run.
+Disposable pagefile fixtures must be removed on test failure as well as
+success; the artifact budget continues to count all retained files, with
+the existing 450 MB limit.
+
+### Round 4: Setup cluster-query sector units
+
+Microsoft [FAT 1.03, p. 14](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf#page=14)
+defines `FirstDataSector + (cluster - 2) * BPB_SecPerClus` relative to the
+FAT volume, whose sector zero can differ from disk sector zero. Linux
+[v6.12 `fat_clus_to_blknr()`](https://github.com/torvalds/linux/blob/v6.12/fs/fat/fat.h#L229)
+uses that same volume-relative calculation. The partition offset must be
+added when exporting a location for whole-disk reads.
+
+Decision: `CIUKI_SETUP_FAT_QUERY.lba` is the absolute sector on the backing
+disk, in 512-byte units, for the requested file cluster. `cluster_index` is
+zero-based within the file; `cluster_sectors` is a count of 512-byte sectors.
+Metadata-only queries return zero in `lba`. The native adapter forwards this
+value without adding a partition offset. Verification bounds it against
+`part_start + data_sector` and passes it unchanged to `disk_read_raw()`.
+
+Storage's gated volume wrapper deliberately has no `request_parent`: adding
+one would let block requests bypass its write gate and accounting. Setup's
+old walk therefore missed the partition offset. Reuse `fat_layout_base()`'s
+existing geometry-only unwrapping, including checked parent offsets,
+generations and physical capacity, then bound the cluster within the volume.
+Do not change I/O routing. The old cluster calculation and libsetup's raw
+verification were unchanged by Rounds 1–3; this is a pre-existing defect.
+
+The audit of the other Setup boundaries found no further unit mismatch:
+
+| Boundary | Unit and translation |
+| --- | --- |
+| Partition plan and publication | `geo.part_start` and MBR partition starts are absolute 512-byte disk sectors; Setup uses start 2048. `blkpart` adds that start once for filesystem I/O. |
+| Format, boot/FSInfo, FAT copies, root | Planned `disk_range.lba` values already include `part_start`; `data_sector` and reserved offsets within the BPB remain volume-relative. |
+| Loader in the boot gap | Written at absolute disk LBA 1 (`sdk/libdisk/disk.c`, P5 publication), in the gap before the partition; no `part_start` translation applies. |
+| Native raw reads and final verification | `disk_read_raw()` takes absolute sectors; libdisk converts them to byte offsets for `/dev/ataN`, and `storage_disk_io()` converts bytes back to sectors without another partition offset. |
+| Rescue raw log collection | The collector uses volume-relative sectors; `rescue.c:raw_read()` adds the selected partition start before the native whole-disk read. |
+| Configure and transaction journal | Settings, `SETUP.STATE`, log, provisioning files and `NATIVE.LAY` use file paths and byte offsets. P5's FAT clean-bit checks add `part_start`; they do not consume file-cluster LBAs. |
+| Reserved disk log and layout journal | The blackbox descriptor stores volume-relative offsets; format ranges add `part_start`. The layout journal already uses `fat_layout_base()` for physical mappings. |
+
+The host native and real-media transactions retain their target partition at
+LBA 2048 and now use the production retained-description cluster devctl,
+rather than a test calculation that supplied the missing offset. They must
+reach raw content hashing and end-of-chain queries through that path. The
+Windows 98 alias decisions and stored aliases from Rounds 1–3 are preserved.
 
 ## Layers
 
@@ -392,6 +690,18 @@ maximum tick/flush milliseconds, `cache_sync_evictions`, writer waits and
 wait duration. Each completed `vfs_wait` of at least 100 ms remains recorded.
 Record dirty bytes and counters are cache-wide totals; both budgets apply
 individually to each device.
+
+fx-quiesce: `[storage] writeback drained seq= state=idle|stopped errors=
+accepted= tick_ms=` says that no device holds write-behind debt (dirty data
+or metadata, phase images, a checkpoint captured or owed, an ordered tail).
+The storage writer evaluates the debt and publishes the record under the
+cache lock (`cache_quiesce_check`), on the serial wire only (a boot-log or
+black-box copy would itself be written), when the debt it saw reached zero or
+after any other serial line, at most once a second; Shut Down publishes a
+final `state=stopped` record once every volume is committed and detached.
+`errors` counts devices that accepted writes and lost durability or hold a
+sticky error. A failed write keeps its block dirty, so no record follows it.
+Validation: `docs/validation/fx-quiesce.md`.
 
 Allocation audit reference: [Microsoft FAT specification, sections 4–6](https://academy.cba.mit.edu/classes/networking_communications/SD/FAT.pdf).
 Zero FAT entries identify free clusters; FSInfo's free count and next-free

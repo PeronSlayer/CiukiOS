@@ -20,9 +20,16 @@ SOURCES = (("disk_stub_mbr_code", "src/boot/setup_stub_mbr.asm"),
            ("disk_canonical_mbr_code", "src/boot/mbr.asm"))
 
 
+def owned_run(*args, **kwargs):
+    """Use runner ownership when imported for an in-process fixture build."""
+    import sys
+    lifetime = sys.modules.get('runner_lifetime') or sys.modules.get('scripts.test.runner_lifetime')
+    return (lifetime.run if lifetime is not None else subprocess.run)(*args, **kwargs)
+
+
 def assemble(nasm, source, scratch):
     out = Path(scratch) / (Path(source).stem + ".bin")
-    subprocess.run([nasm, "-f", "bin", str(ROOT / source), "-o", str(out)], check=True)
+    owned_run([nasm, "-f", "bin", str(ROOT / source), "-o", str(out)], check=True)
     data = out.read_bytes()
     if len(data) != 512 or data[510:] != b"\x55\xaa" or any(data[440:510]):
         raise SystemExit(f"{source}: expected 440 code bytes, empty signature/table and 55AA")

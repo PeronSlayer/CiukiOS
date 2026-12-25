@@ -276,7 +276,7 @@ POST, the Savage owner's `hang_report` (registered through `hangdiag_display_rep
 
 ## fx-hangdiag2: integration on the beta line and watchdog safety (2026-11-22)
 
-Directive `docs/directives/fx-hangdiag2.md`. `wt/hangdiag` (863375fe7) merged
+Directive `docs/directives/fx-hangdiag2.md` (in git history). `wt/hangdiag` (863375fe7) merged
 onto `wt/beta-img53L` (dc66d4e46) in `wt/hangdiag2`. Host-tested only; no
 QEMU run, no image.
 

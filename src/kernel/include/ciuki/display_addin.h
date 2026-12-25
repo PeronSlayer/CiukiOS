@@ -19,8 +19,11 @@
 #include <ciuki/display_driver.h>
 struct process;
 struct proc_thread;
+struct user_trap_page;
 struct pci_func;
 struct ciuki_w32_render3d_args;
+struct trap_frame;
+struct uaddr;
 struct CKM_SCHEMA(CKM_ADDIN) display_addin {
     const char *id;                 /* short ASCII id, the binding's log tag */
     const char *name;
@@ -51,6 +54,49 @@ struct CKM_SCHEMA(CKM_ADDIN) display_addin {
     /* The terminal power sequences (forced off, orderly shutdown); not
      * standby. Bounded; never a refusal. */
     void (*power_down)(void);
+    /* fx-tdfxfin Part 11: a ring-3 page fault the address space did not
+     * resolve, in the faulting thread with interrupts enabled. true: the
+     * board's trapped window (ciuki/user_trap.h) executed the instruction
+     * and the thread resumes from the frame; false: the exception tf names is
+     * delivered: the page fault as before (not the board's, or nothing
+     * retired), or the exception the instruction raised instead (tf->vector
+     * changed: #DE, #DB, #BR, #UD, #NP, #SS, #GP, #MF, #XM). *address is
+     * the fault address; on a page fault the board leaves there the
+     * address the delivered fault names (Part 13: the ordinary access of
+     * the instruction that faulted, user_trap_result.cr2). Part 14 (review
+     * r2 finding 2): on a page fault the board also leaves in *resolve
+     * user_trap_result.resolve, a page the instruction needs that was not
+     * resident under the board's lock ({0, 0}: none); the kernel resolves
+     * it as its own page fault after the call and, when it can, resumes
+     * the thread, which runs the instruction again. */
+    bool (*user_fault)(struct proc_thread *, struct trap_frame *, uint32_t *address, struct user_trap_page *resolve);
+    /* fx-tdfxfin Part 12: the single-step #DB of an armed copy
+     * (user_trap_step_window() names the window fault), in the faulting
+     * thread with interrupts enabled: the board completes it with its
+     * window (user_trap_step_finish). 0: not this board's window; 1: the
+     * thread resumes from the frame; 2: the exception tf names is delivered
+     * (#DB after the instruction, or the original page fault at *cr2).
+     * Part 15 (review r3 finding 1): on 2 with a page fault the board also
+     * leaves in *resolve user_trap_result.resolve, a page the completion
+     * needed that was not resident under the board's lock ({0, 0}: none);
+     * the copy is undone (tf: the original instruction), the kernel
+     * resolves the page after the call and, when it can, resumes the
+     * thread, which runs the instruction again, as for user_fault. */
+    int (*user_step)(struct proc_thread *, struct trap_frame *, uint32_t *cr2, struct user_trap_page *resolve);
+    /* fx-tdfxfin Part 13 (review r1 finding 5): a kernel copy of a syscall
+     * buffer reaches [va, va + bytes) of the board's trapped window in the
+     * space u (ciuki/uaddr.h ua_trap_set), in the copying thread with
+     * interrupts enabled; it may wait and may take a preemption point
+     * between bounded runs of operands. Part 14 (review r2 finding 1): it
+     * is called with no lock held (no preemption hold, g_current->
+     * preempt_holds == 0), so those points take effect; the one exception
+     * is a run of at most USER_TRAP_ELEMENTS operands (user_trap_pieces),
+     * which is a single hold of the board (about 1 ms), and proc/uaddr.c
+     * refuses a longer run from a caller under a hold with -EFAULT and
+     * display_addin_user_access_refused. 0: moved (write: into the window);
+     * -EFAULT: not this board's window; another -errno: the window went
+     * away after *done bytes (a short count). */
+    int (*user_access)(struct uaddr *u, uint32_t va, void *buffer, uint32_t bytes, bool write, uint32_t *done);
 };
 /* Dispatchers (drivers/video/addin.c). The callers name them weakly so the
  * host fixtures that link a caller without the table still link. */
@@ -61,4 +107,12 @@ bool display_addin_route(struct proc_thread *, struct ciuki_w32_render3d_args *,
 void display_addin_process_exit(struct process *);
 void display_addin_display_event(uint32_t pid, const char *reason);
 void display_addin_power_down(void);
+bool display_addin_user_fault(struct proc_thread *, struct trap_frame *, uint32_t *address,
+                              struct user_trap_page *resolve);
+int display_addin_user_step(struct proc_thread *, struct trap_frame *, uint32_t *cr2, struct user_trap_page *resolve);
+int display_addin_user_access(struct uaddr *u, uint32_t va, void *buffer, uint32_t bytes, bool write, uint32_t *done);
+/* Part 14 (review r2 finding 1): proc/uaddr.c refused a kernel copy of
+ * `operands` window operands made under `holds` preemption holds (a lock
+ * held across the copy); logged once. */
+void display_addin_user_access_refused(uint32_t va, uint32_t bytes, uint32_t operands, uint32_t holds);
 #endif

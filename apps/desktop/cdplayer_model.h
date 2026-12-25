@@ -15,6 +15,31 @@ static inline char *cdp_text(char *out,const char *text)
 { while (*text) *out++=*text++; *out=0; return out; }
 static inline char *cdp_track(char *out,unsigned track)
 { *out++=(char)('0'+track/10); *out++=(char)('0'+track%10); *out=0; return out; }
+/* MCI positions are tt:mm:ss:ff in TMSF mode, lengths are mm:ss:ff.
+ * Frames remain part of device commands, but not the Windows CD display. */
+static inline char *cdp_minutes(char *out,const char *msf)
+{
+    unsigned value[2]={0,0};
+    for (unsigned part=0;part<2;part++) {
+        unsigned digits=0;
+        while (*msf>='0' && *msf<='9') {
+            if(++digits>2)return cdp_text(out,"00:00");
+            value[part]=value[part]*10+(unsigned)(*msf++-'0');
+        }
+        if(!digits || (part && value[part]>59))return cdp_text(out,"00:00");
+        if(!part){if(*msf!=':')return cdp_text(out,"00:00");msf++;}
+    }
+    out=cdp_track(out,value[0]);*out++=':';return cdp_track(out,value[1]);
+}
+static inline void cdp_display(char text[160],unsigned track,const char *position)
+{
+    const char *msf=position;
+    unsigned colons=0;
+    for (const char *s=position;*s;s++) if (*s==':') colons++;
+    if (colons==3) { while (*msf && *msf!=':') msf++; if (*msf) msf++; }
+    char *s=cdp_track(cdp_text(text,"["),track);
+    s=cdp_text(s,"] "); cdp_minutes(s,msf);
+}
 static inline int cdp_equal(const char *a,const char *b)
 { while (*a && *a==*b) { a++; b++; } return *a==*b; }
 static inline void cdp_clear(struct cdp_player *p)
@@ -111,7 +136,7 @@ static inline void cdp_label(const struct cdp_player *p,unsigned track,char text
     if (p->names[track][0]) s=cdp_text(text,p->names[track]);
     else s=cdp_track(cdp_text(text,"Track "),track);
     cdp_text(s,p->audio[track] ? "  " : "  Data");
-    if (p->audio[track]) { unsigned i=0; s+=2; while (i<20 && p->length[track][i]) { *s++=p->length[track][i++]; } *s=0; }
+    if (p->audio[track]) cdp_minutes(s+2,p->length[track]);
 }
 /* User-entered local disc database, one atomic INI section per TOC identity.
  * No title is inferred from audio data; a changed disc clears all names. */

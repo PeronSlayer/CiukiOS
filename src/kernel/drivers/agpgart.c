@@ -125,7 +125,25 @@ static void platform_free(void *ctx, void *p)
     kfree(p);
 }
 static void platform_flush(void *ctx) { (void)ctx; wbinvd(); }
-static void *platform_ioremap(void *ctx, uint32_t phys, uint32_t bytes) { (void)ctx; return vmm_map_mmio(phys, bytes, true); }
+/* Review r2 finding 8: a bridge register window never lies over E820 RAM
+ * (an unassigned BAR read as 0, or a bogus value): refused, as
+ * pci_aperture.c refuses a RAM-backed BIOS aperture; the bridge driver
+ * then fails with -ENOMEM before any register store. */
+static void *platform_ioremap(void *ctx, uint32_t phys, uint32_t bytes)
+{
+    (void)ctx;
+    const struct ciuki_boot_info *boot = bootinfo_get();
+    if (phys < 0x100000u || !bytes || (uint64_t)phys + bytes > 0x100000000ull) return NULL;
+    unsigned n = boot->e820_count < CIUKI_E820_MAX ? boot->e820_count : CIUKI_E820_MAX;
+    for (unsigned i = 0; i < n; i++) {
+        const struct ciuki_e820 *e = &boot->e820[i];
+        if (e->type == CBI_E820_RAM && e->length && phys < e->base + e->length && (uint64_t)phys + bytes > e->base) {
+            klog("[agp] register window 0x%x bytes=%u over E820 RAM refused", phys, bytes);
+            return NULL;
+        }
+    }
+    return vmm_map_mmio(phys, bytes, true);
+}
 static void platform_iounmap(void *ctx, void *v, uint32_t bytes) { (void)ctx; vmm_revoke_mmio(v, bytes); }
 static uint64_t platform_rdmsr(void *ctx, uint32_t msr) { (void)ctx; return rdmsr(msr); }
 static void platform_wrmsr(void *ctx, uint32_t msr, uint64_t v) { (void)ctx; wrmsr(msr, v); }

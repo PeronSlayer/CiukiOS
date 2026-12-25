@@ -126,8 +126,11 @@ static inline int desk_catalog_supports(const struct desk_catalog_entry *entry, 
 /* fx-bc-acc1 AC-7: document types opened by system programs that are not launcher-catalogue accessories.
  * Accessibility Wizard settings files open in Accessibility Options, which asks before applying them
  * (Windows: accwiz.exe opens .acw; Microsoft KB 256956). */
+/* fx-updatedist: a CiukiOS update package opens in CiukiOS Update with the package selected (HKCR\.cup =
+ * CiukiOS.Update, apps/w32srv/defaults.c; this row is the fallback of a hive without it). */
 static const struct desk_catalog_entry desk_document_types[] = {
     {.name = "control", .label = "Control Panel", .tango = "preferences-system", .takes_file = 1, .extensions = "acw"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    {.name = "update", .label = "CiukiOS Update", .tango = "system-software-update", .takes_file = 1, .extensions = "cup"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
 };
 static inline const struct desk_catalog_entry *desk_catalog_file(const char *path)
 {

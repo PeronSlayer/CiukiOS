@@ -9,6 +9,9 @@
  * `animate_bench [frames]` prints ms per frame and ms/s at 24 fps, and a
  * checksum of the window so two engines can be compared.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
+#ifdef HLPAINT3_USER
+#define _GNU_SOURCE
+#endif
 #include "support.h"
 #include <assert.h>
 #include <stdio.h>
@@ -77,11 +80,15 @@ static void transparent_blt(HDC dest, HDC source, COLORREF key) {
 }
 /* The engine switch of the ported gdi32 (absent from older trees). */
 extern int gdi_wine_engine __attribute__((weak));
+#ifdef HLPAINT3_USER
+static void publish_frame(HDC);
+#endif
 static uint64_t run(unsigned frames, uint64_t *checksum) {
   static uint16_t screen[640 * 480];
   memset(screen, 0, sizeof(screen));
   memset(steps, 0, sizeof(steps));
-  struct w32_dib target = test_dib(screen, 640, 480, 16, 0, 1);
+  struct w32_dib target = {.bits=(void *)screen,.width=640,.height=480,.pitch=1280,
+                           .size=sizeof(screen),.bpp=16,.top_down=1};
   target.masks[0] = 0xf800;
   target.masks[1] = 0x7e0;
   target.masks[2] = 0x1f;
@@ -124,6 +131,9 @@ static uint64_t run(unsigned frames, uint64_t *checksum) {
     mark = now_ns();
     assert(BitBlt(window, 0, 70, FW, FH, memory, 0, 0, SRCCOPY));
     lap(T_WINDOW);
+#ifdef HLPAINT3_USER
+    publish_frame(window);
+#endif
     SelectObject(memory, old);
     DeleteDC(memory);
     total += now_ns() - t0;
@@ -143,6 +153,9 @@ static uint64_t run(unsigned frames, uint64_t *checksum) {
   *checksum = sum;
   return total;
 }
+#ifdef HLPAINT3_REPLAY
+#include "hlpaint3.inc"
+#else
 int main(int argc, char **argv) {
   unsigned frames = argc > 1 ? (unsigned)atoi(argv[1]) : 240;
   uint64_t sum;
@@ -170,3 +183,4 @@ int main(int argc, char **argv) {
   puts("PASS animate bench");
   return 0;
 }
+#endif

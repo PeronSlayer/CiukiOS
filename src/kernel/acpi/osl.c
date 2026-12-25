@@ -37,16 +37,50 @@ struct semaphore { uint32_t units, max, waiters; };
 static struct { ACPI_OSD_EXEC_CALLBACK fn; void *arg; } queue[16];
 static unsigned queued;
 
+static bool load_tolerant; /* fx-e500in: AcpiLoadTables only */
+/* fx-e500in: CMOS index/data pairs 70h/71h and 72h/73h. 1999-2000 DSDTs read
+ * CMOS from AML, at load too: the Armada E500 computes OperationRegion C0E7's
+ * base from extended CMOS 01h/02h and standard 30h/31h (\_SB.C011), and
+ * ACPICA executes that region operand while loading the table (dswexec.c);
+ * a failing method there aborts the whole DSDT (psparse.c, nsload.c). Linux
+ * lets AML use the ports directly. Here an index write only selects the byte
+ * in a private shadow; a data read goes through the kernel's CMOS accessor,
+ * which keeps its own index and IRQ discipline. Data writes stay refused, and
+ * so does RTC register C (read-to-clear interrupt flags). */
+static uint8_t cmos_index[2];
+static bool cmos_selected[2];
 void fw_bind(const struct fw_ops *ops)
 {
+    memset(cmos_index, 0, sizeof(cmos_index)); memset(cmos_selected, 0, sizeof(cmos_selected));
     fw_os = ops; failure = run_failure = AE_OK; peak = allocated;
     memset(&report, 0, sizeof(report)); report.reason = report.stage = report.first_stage = "none";
+    report.denied_kind = report.denied_stage = "none"; load_tolerant = false;
     stage_name = "none"; memset(stage_node, 0, sizeof(stage_node)); scanning = budgeting = false;
 }
 static uint64_t run_now(void) { return fw_os->run_clock ? fw_os->run_clock() : fw_os->clock(); }
 static uint32_t us_of(uint64_t ticks100ns) { uint64_t us = ticks100ns / 10; return us > UINT32_MAX ? UINT32_MAX : (uint32_t)us; }
+void fw_load_tolerance(bool on) { load_tolerant = on; }
+uint32_t fw_load_tolerated(void) { return report.load_tolerated; }
+static void tolerated(ACPI_STATUS status)
+{
+    report.load_tolerated++;
+    if (!report.first_error) {
+        report.first_error = status; report.first_stage = stage_name;
+        memcpy(report.first_node, stage_node, sizeof(stage_node));
+    }
+}
+void fw_deny(const char *kind, uint64_t address, unsigned width, bool write)
+{
+    if (!report.denied++) {
+        report.denied_kind = kind; report.denied_address = (uint32_t)address; report.denied_width = width;
+        report.denied_write = write; report.denied_stage = stage_name;
+        memcpy(report.denied_node, stage_node, sizeof(stage_node));
+    }
+    fw_fail(AE_ACCESS);
+}
 void fw_fail(ACPI_STATUS status)
 {
+    if (status == AE_ACCESS && load_tolerant) { tolerated(status); return; }
     if (!failure && status) failure = status;
     if (!run_failure && status) run_failure = status;
     if (status && !report.first_error) {
@@ -93,7 +127,14 @@ ACPI_STATUS fw_error(void) { return failure; }
 ACPI_STATUS fw_run_error(void) { return run_failure; }
 ACPI_STATUS AcpiCiukiParseResult(ACPI_STATUS s)
 {
-    if (s && (s & AE_CODE_MASK) != AE_CODE_CONTROL) fw_fail(s);
+    if (s && (s & AE_CODE_MASK) != AE_CODE_CONTROL) {
+        /* A refused region read returns AE_ACCESS (OSL I/O), AE_NO_MEMORY
+         * (ACPICA's SystemMemory handler after a refused map) or
+         * AE_NOT_EXIST (no handler for the space yet). A real allocation
+         * failure already made AE_NO_MEMORY sticky in AcpiOsAllocate. */
+        if (load_tolerant && (s == AE_ACCESS || s == AE_NO_MEMORY || s == AE_NOT_EXIST)) tolerated(s);
+        else fw_fail(s);
+    }
     return s;
 }
 void fw_budget_begin(uint32_t steps, uint32_t ms)
@@ -127,7 +168,11 @@ ACPI_STATUS AcpiCiukiBudgetStep(void)
 void fw_alloc_stats(uint32_t *live, uint32_t *high) { *live = allocated; *high = peak; }
 void *AcpiOsAllocate(ACPI_SIZE n)
 {
-    if (!fw_os || !n || n > FW_ALLOC_MAX - sizeof(struct allocation)) return NULL;
+    /* ACPICA UtCopyEsimpleToIsimple allocates zero bytes for an empty
+     * external buffer (_OST's optional status data) and requires non-NULL.
+     * Linux's kmalloc(0) likewise supplies a non-NULL freeable pointer. */
+    if (!n) n=1;
+    if (!fw_os || n > FW_ALLOC_MAX - sizeof(struct allocation)) return NULL;
     uint32_t flags = fw_os->lock();
     size_t charge = fw_os->charge(n + sizeof(struct allocation));
     if (charge > FW_ALLOC_MAX - allocated) { fw_fail(AE_NO_MEMORY); fw_os->unlock(flags); return NULL; }
@@ -167,14 +212,25 @@ void *AcpiOsMapMemory(ACPI_PHYSICAL_ADDRESS address, ACPI_SIZE length)
     for (unsigned i = 0; i < fw_table_count; i++)
         if (address >= fw_tables[i].address && address + length <=
             (uint64_t)fw_tables[i].address + fw_tables[i].length) allowed = true;
-    if (!allowed) { fw_fail(AE_ACCESS); return NULL; }
+    /* fx-e500in: the E500 DSDT reads two words of its own BIOS ROM at load
+     * (C03E at F8000h, C0BD at F802Ah) to place regions C041/C0BE. Linux maps
+     * any address for AML; here only the ROM window E0000h-FFFFFh, and only
+     * during AcpiLoadTables. */
+    if (!allowed && load_tolerant && address >= 0xe0000 && address + length <= 0x100000) {
+        allowed = true; report.rom_maps++;
+    }
+    /* fx-intelops round 2 (lead decision 4b): the granted IGD OpRegion,
+     * mapped writable (fw_os->igd_map); its stores are admitted by
+     * AcpiCiukiMemoryWrite while the grant lasts. */
+    bool igd = !allowed && fw_os->igd_map && fw_igd_memory(address, length);
+    if (!allowed && !igd) { fw_deny("map", address, (unsigned)length, false); return NULL; }
     for (unsigned i = 0; i < FW_MAX; i++) if (mappings[i].refs &&
         mappings[i].address == address && mappings[i].length == length) {
         if (mappings[i].refs == UINT32_MAX) return NULL;
         mappings[i].refs++; return mappings[i].ptr;
     }
     for (unsigned i = 0; i < FW_MAX; i++) if (!mappings[i].refs) {
-        void *p = (void *)fw_os->table_map(address, length);
+        void *p = igd ? fw_os->igd_map(address, length) : (void *)fw_os->table_map(address, length);
         if (!p) { fw_fail(AE_NO_MEMORY); return NULL; }
         mappings[i] = (struct mapping){p, address, length, 1}; return p;
     }
@@ -303,6 +359,32 @@ void AcpiOsStall(UINT32 us)
     if (us && fw_os->stall(us)) fw_fail(AE_TIME);
     (void)AcpiCiukiBudgetStep();
 }
+/* fx-e500in combined round (review IN-4): the shim serves AcpiLoadTables
+ * only, like the ROM window, so AML evaluated after the load (the T23's
+ * _STA/_BST/_TMP...) sees the same refusals as before this branch. */
+static int cmos_port(unsigned space, uint64_t address, unsigned width)
+{
+    if (!load_tolerant || space || width != 8 || address < 0x70 || address > 0x73 || !fw_os->cmos_read) return -1;
+    return (int)(address - 0x70);
+}
+/* fx-e500in combined round (review IN-3): ACPICA's SystemMemory handler
+ * (exregion.c, patched by build.py) asks before it stores through its
+ * cached mapping. Every mapping AcpiOsMapMemory returns is a read-only
+ * firmware window (fw_os->table_map: validated tables, and the BIOS ROM
+ * window E0000h-FFFFFh during the load), so a store would be a kernel page
+ * fault (CR0.WP). It is refused and logged (denied ... write=1) and fails
+ * with AE_ACCESS, which the load tolerates like any other refusal and which
+ * stays sticky afterwards. The one exception is the granted IGD OpRegion
+ * (fx-intelops round 2, regions.c), mapped writable, while the OS owns
+ * ACPI writes (fw_writes). */
+ACPI_STATUS AcpiCiukiMemoryWrite(UINT64 address, UINT32 width)
+{
+    /* fx-intelops round 2 (lead decision 4b): inside the granted IGD
+     * OpRegion, which AcpiOsMapMemory mapped writable. */
+    if (fw_writes && fw_igd_memory(address, width / 8)) return AE_OK;
+    fw_deny("mem", address, width, true);
+    return AE_ACCESS;
+}
 static ACPI_STATUS access(unsigned space, uint64_t address, unsigned width, UINT64 *value, const ACPI_PCI_ID *pci)
 {
     if (!value || (width != 8 && width != 16 && width != 32 && (width != 64 || space != 1))) return AE_BAD_PARAMETER;
@@ -310,8 +392,23 @@ static ACPI_STATUS access(unsigned space, uint64_t address, unsigned width, UINT
     if (space == 1 && address % (width / 8)) return AE_BAD_PARAMETER;
     if (space == 2 && (!pci || pci->Segment || pci->Bus > 255 || pci->Device > 31 || pci->Function > 7 || address % (width / 8))) return AE_BAD_PARAMETER;
     if (AcpiCiukiBudgetStep()) return fw_error();
+    int cmos = cmos_port(space, address, width);
+    if (cmos >= 0) {
+        unsigned bank = (unsigned)cmos >> 1;
+        if (!(cmos & 1)) { *value = cmos_index[bank]; return AE_OK; }
+        /* Register C (0Ch, read-to-clear interrupt flags) is refused on
+         * both banks: a chipset that aliases 72h/73h onto the standard
+         * bank would clear it from bank 1 too. */
+        if (cmos_selected[bank] && cmos_index[bank] != 0x0c) {
+            *value = fw_os->cmos_read(bank, cmos_index[bank]);
+            report.cmos_reads++;
+            return AE_OK;
+        }
+    }
     ACPI_STATUS status = fw_os->access(space, address, width, value, pci);
-    if (status) fw_fail(status);
+    static const char *const kinds[] = { "io", "mem", "pci" };
+    if (status == AE_ACCESS) fw_deny(kinds[space], address, width, false);
+    else if (status) fw_fail(status);
     return status;
 }
 ACPI_STATUS AcpiOsReadPort(ACPI_IO_ADDRESS a, UINT32 *v, UINT32 w)
@@ -320,10 +417,23 @@ ACPI_STATUS AcpiOsReadMemory(ACPI_PHYSICAL_ADDRESS a, UINT64 *v, UINT32 w) { ret
 ACPI_STATUS AcpiOsReadPciConfiguration(ACPI_PCI_ID *p, UINT32 a, UINT64 *v, UINT32 w) { return access(2, a, w, v, p); }
 static ACPI_STATUS write(unsigned space, uint64_t a, unsigned w, UINT64 v, const ACPI_PCI_ID *p)
 {
-    ACPI_STATUS s = AE_ACCESS;
-    if (fw_writes && fw_os->write && !AcpiCiukiBudgetStep() && fw_region_check(space, a, w, p))
+    ACPI_STATUS s = AE_ACCESS, budget = AE_OK;
+    int cmos = cmos_port(space, a, w);
+    if (cmos >= 0 && !(cmos & 1)) {
+        if ((budget = AcpiCiukiBudgetStep())) return budget;
+        unsigned bank = (unsigned)cmos >> 1;
+        /* Bank 0: bit 7 is the NMI mask, which stays the kernel's. Bank 1:
+         * the extended bank has 128 bytes (PIIX4 RTC extended index). */
+        cmos_index[bank] = (uint8_t)(v & 0x7f);
+        cmos_selected[bank] = true;
+        return AE_OK;
+    }
+    if (fw_writes && fw_os->write && !(budget = AcpiCiukiBudgetStep()) && fw_region_check(space, a, w, p))
         s = fw_os->write(space, a, w, v, p);
-    if (s) fw_fail(s);
+    if (budget) return budget;              /* expiry is already the sticky failure */
+    static const char *const kinds[] = { "io", "mem", "pci" };
+    if (s == AE_ACCESS) fw_deny(kinds[space < 3 ? space : 0], a, w, true);
+    else if (s) fw_fail(s);
     return s;
 }
 ACPI_STATUS AcpiOsWritePort(ACPI_IO_ADDRESS a, UINT32 v, UINT32 w) { return write(0, a, w, v, NULL); }

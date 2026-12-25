@@ -299,6 +299,13 @@ void power_source_publish_record(enum power_source_kind kind, const struct ciuki
     irq_restore(f);
     power_changed();
 }
+uint32_t power_source_lid(void)
+{
+    uint32_t f = irq_save();
+    uint32_t lid = acpi_record_valid ? acpi_record.lid_open : POWER_SOURCE_UNKNOWN;
+    irq_restore(f);
+    return lid <= 1 ? lid : POWER_SOURCE_UNKNOWN;
+}
 void power_source_snapshot(struct power_source_snapshot *out)
 {
     if (!out) return;

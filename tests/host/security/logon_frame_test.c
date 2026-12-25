@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT
  * Production toolkit/compositor/presenter, independent artwork overlay oracle. */
+#include "../desktop/present_stub.h"
 #include "../../../apps/logon/frame.h"
 #include "../../../apps/desktop/firstboot.h"
 #include "../../../apps/desktop/firstboot_frame.h"

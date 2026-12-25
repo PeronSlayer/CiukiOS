@@ -6,12 +6,22 @@ import json
 from pathlib import Path
 import sys
 out = Path(sys.argv[1])
+root = Path(__file__).resolve().parents[2]
+components = json.loads((root/'config/cd-components.json').read_text())['components']
+system_components = {c['id'] for c in components if c.get('system_component', False)}
+required_paths = {'/system/licenses/jitterentropy-LICENSE.txt': 'jitterentropy',
+                  '/system/licenses/lwip-LICENSE.txt': 'lwip',
+                  '/System/firmware/R100_cp.bin': 'radeon-firmware'}
+def annotate(records):
+    for record in records:
+        record['system_component'] = record['component'] in system_components
 if '--native' in sys.argv:
     import importlib.util
     root = Path(__file__).resolve().parents[2]
     spec = importlib.util.spec_from_file_location('setup_image', root/'scripts/native_layout_image.py')
     image = importlib.util.module_from_spec(spec); spec.loader.exec_module(image)
-    paths = ['/system/VMM.ELF', '/System/HWPROF.CFG', '/System/DOSBOOT.CFG', '/System/DOS/KERNEL.SYS',
+    paths = ['/Documents/Pictures/Wallpapers/ciuki.bmp', '/Documents/Developer/API/ciuki-abi.h.txt',
+             '/system/VMM.ELF', '/System/NETWORK.INI', '/System/HWPROF.CFG', '/System/DOSBOOT.CFG', '/System/DOS/KERNEL.SYS',
              '/System/DOS/COMMAND.COM', '/system/SFC.LST', '/system/SETUP.LST', '/System/BUILD.TXT',
              '/System/Win32/kernel32.dll', '/System/Win16/KRNL386.EXE', '/System/Services/accounts',
              '/system/licenses/GPL-2.0.txt', '/system/fonts/ui.ttf', '/system/icons/computer.png',
@@ -21,7 +31,12 @@ if '--native' in sys.argv:
              '/WINDOWS/Start Menu/Programs/Tools.lnk', '/Windows/Profiles/Default/Settings/desktop.cfg',
              '/Programs/terminal/terminal', '/Programs/ThirdParty/readme.txt',
              '/Program Files/Common Files/shared.dll', '/Documents/Readme.txt',
-             '/Documents/Desktop/Welcome.lnk', '/Documents/Music/tune.mid', '/tmp/keep.txt']
+             '/Documents/Desktop/Welcome.lnk', '/Documents/Music/tune.mid', '/tmp/keep.txt',
+             '/System/tests/lua-5.4.8-tests/probe.txt']
+    paths.extend(required_paths)
+    paths.extend(f'/System/tests/aliases/ciuki-{i:03}.h.txt' for i in range(1,20))
+    paths.extend('/System/tests/aliases/'+name for name in ('ciuki-present_abi.h.txt','ciuki-priority.h.txt'))
+    paths.append('/System/tests/high/longname hint.txt')
     raw = out/'native-source'; raw.mkdir(exist_ok=True)
     sources = {}
     for i,p in enumerate(paths):
@@ -37,7 +52,9 @@ if '--native' in sys.argv:
         host='system'+physical[7:] if physical.startswith('/System/') else physical[1:]
         target=out/'C'/host; target.parent.mkdir(parents=True,exist_ok=True); target.write_bytes(source.read_bytes())
         records.append(dict(path=logical,physical_path=physical,size=source.stat().st_size,
-                            sha256=hashlib.sha256(source.read_bytes()).hexdigest(),component='system',attributes=32))
+                            sha256=hashlib.sha256(source.read_bytes()).hexdigest(),component=required_paths.get(logical,'system'),attributes=32))
+    records.sort(key=lambda f:f["physical_path"])
+    annotate(records)
     for directory in dirs:
         host='system'+directory[7:] if directory.startswith('/System/') else 'system' if directory=='/System' else directory[1:]
         (out/'C'/host).mkdir(parents=True,exist_ok=True)
@@ -55,7 +72,8 @@ if '--native' in sys.argv:
                       path='SOURCES/CIUKIOS.ZIP',physical_path='/CiukiOS/System/Sources/CIUKIOS.ZIP',
                       size=len(archive),sha256=hashlib.sha256(archive).hexdigest(),attributes=32)])
     (out/'D/CDMANIFE.JSN').write_text(json.dumps(manifest,sort_keys=True))
-    (out/'logical.txt').write_text(''.join(p+'\n' for p in paths))
+    # Generated network settings intentionally differ from their source payload.
+    (out/'logical.txt').write_text(''.join(p+'\n' for p in paths if p.lower()!='/system/network.ini'))
     print('PASS native Setup fixture: image planner, pinned anchors, native command and bundled entry views')
     sys.exit(0)
 (out / 'C/system').mkdir(parents=True, exist_ok=True)
@@ -68,8 +86,15 @@ def put(path, data, component='system', attributes=32):
     records.append(dict(path='/' + path, size=len(data), sha256=hashlib.sha256(data).hexdigest(), component=component, attributes=attributes))
 for i in range(220):
     put(f'Tree/Directory {i % 9}/Long filename number {i:03d}.bin', bytes((i + j) % 256 for j in range(4100 if i % 7 == 0 else i * 3)), attributes=33 if i % 2 else 38)
+for i in range(1,20):
+    put(f'system/tests/aliases/ciuki-{i:03}.h.txt', b'alias regression\n')
+for name in ('ciuki-present_abi.h.txt','ciuki-priority.h.txt'):
+    put('system/tests/aliases/'+name,b'alias regression\n')
 records[0]['component'] = 'lwip'
 records[1]['component'] = 'jitterentropy'
+records[2]['component'] = 'radeon-firmware'
+annotate(records)
+put('system/NETWORK.INI', b'enabled=0\n')
 put('system/RELEASE.JSON', b'{"disk_image_sha256":"' + b'1' * 64 + b'"}\n')
 put('system/BOOT.CFG', b'version=1 serial=1 setup=1\n')
 # These must never be copied, even if a future manifest includes them.

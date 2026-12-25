@@ -1565,8 +1565,15 @@ via_unmap_blit_from_device(struct pci_dev *pdev, drm_via_sg_info_t *vsg)
 	int num_desc = vsg->num_desc;
 	unsigned cur_descriptor_page = num_desc / vsg->descriptors_per_page;
 	unsigned descriptor_this_page = num_desc % vsg->descriptors_per_page;
+#ifdef CIUKI_VIA_FIXES
+	/* Start at the last mapped descriptor. A page-aligned count has no
+	 * entry at cur_descriptor_page; the loop selects the previous page. */
+	drm_via_descriptor_t *desc_ptr = descriptor_this_page ?
+		vsg->desc_pages[cur_descriptor_page] + descriptor_this_page - 1 : NULL;
+#else
 	drm_via_descriptor_t *desc_ptr = vsg->desc_pages[cur_descriptor_page] +
 		descriptor_this_page;
+#endif
 	dma_addr_t next = vsg->chain_start;
 
 	while (num_desc--) {
@@ -1579,7 +1586,13 @@ via_unmap_blit_from_device(struct pci_dev *pdev, drm_via_sg_info_t *vsg)
 		dma_unmap_single(&pdev->dev, next, sizeof(*desc_ptr), DMA_TO_DEVICE);
 		dma_unmap_page(&pdev->dev, desc_ptr->mem_addr, desc_ptr->size, vsg->direction);
 		next = (dma_addr_t) desc_ptr->next;
+#ifdef CIUKI_VIA_FIXES
+		/* Do not even form a pointer before the start of a page. */
+		if (descriptor_this_page)
+			desc_ptr--;
+#else
 		desc_ptr--;
+#endif
 	}
 }
 
@@ -1639,7 +1652,14 @@ via_map_blit_for_device(struct pci_dev *pdev,
 				desc_ptr++;
 				if (++num_descriptors_this_page >= vsg->descriptors_per_page) {
 					num_descriptors_this_page = 0;
+#ifdef CIUKI_VIA_FIXES
+					/* The final descriptor may exactly fill the last page.
+					 * There is then no next array entry to read. */
+					desc_ptr = ++cur_descriptor_page < vsg->num_desc_pages ?
+						vsg->desc_pages[cur_descriptor_page] : NULL;
+#else
 					desc_ptr = vsg->desc_pages[++cur_descriptor_page];
+#endif
 				}
 			}
 
@@ -2784,6 +2804,29 @@ static int via_mem_free(struct drm_device *dev, void *data, struct drm_file *fil
 		mutex_unlock(&dev->struct_mutex);
 		return -EINVAL;
 	}
+#ifdef CIUKI_VIA_FIXES
+	/* fx-chromefin part 16: only a block on the caller's own owner list
+	 * (via_mem_alloc's obj_list) is freed; another file's index answers as
+	 * an unknown one. A CiukiOS security-model addition (kernel-enforced
+	 * isolation between clients, lead decision 2026-12-22); Linux via_mm.c
+	 * has none (v2.6.39, v5.19, v6.1.100) and frees any index. */
+	{
+		struct via_file_private *owner = file_priv ? file_priv->driver_priv : NULL;
+		struct list_head *pos;
+		int owned = 0;
+
+		if (owner)
+			for (pos = owner->obj_list.next; pos != &owner->obj_list; pos = pos->next)
+				if (pos == &obj->owner_list) {
+					owned = 1;
+					break;
+				}
+		if (!owned) {
+			mutex_unlock(&dev->struct_mutex);
+			return -EINVAL;
+		}
+	}
+#endif
 
 	idr_remove(&dev_priv->object_idr, mem->index);
 	list_del(&obj->owner_list);

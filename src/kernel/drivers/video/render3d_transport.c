@@ -25,6 +25,18 @@ void render3d_filter_caps(const struct ciuki_r3d_caps *snapshot,
         (!a->levels || (a->kind==CIUKI_R3D_D24S8 && a->levels==8)))
         *out=*snapshot;
 }
+void render3d_wire_system_gl(const struct render3d_service *s,const struct ciuki_r3d_caps *wire,
+    struct ciuki_r3d_caps *out)
+{
+    *out=*wire;
+    if (wire->features && s && s->backend && s->backend->system_gl_caps)
+        s->backend->system_gl_caps(s->device,out);
+}
+void render3d_filter_query(const struct ciuki_r3d_caps *native,const struct ciuki_r3d_caps *system_gl,
+    const struct ciuki_w32_render3d_args *a,struct ciuki_r3d_caps *out)
+{
+    render3d_filter_caps(a->resource==CIUKI_R3D_QUERY_SYSTEM_GL ? system_gl : native,a,out);
+}
 static int finish(struct render3d_service *s, uint32_t p, uint32_t id,
                   struct render3d_fence f, uint32_t ms)
 {
@@ -69,8 +81,9 @@ int render3d_transport_dispatch_staged(struct render3d_transport *t, uint32_t p,
     switch (a->action) {
     case CIUKI_R3D_QUERY: {
         if (bytes!=sizeof(struct ciuki_r3d_caps)) return -EINVAL;
-        struct ciuki_r3d_caps snapshot,out;
-        render3d_wire_caps(s,&snapshot); render3d_filter_caps(&snapshot,a,&out);
+        struct ciuki_r3d_caps snapshot,system_gl,out;
+        render3d_wire_caps(s,&snapshot); render3d_wire_system_gl(s,&snapshot,&system_gl);
+        render3d_filter_query(&snapshot,&system_gl,a,&out);
         memcpy(data,&out,sizeof(out)); return 0;
     }
     case CIUKI_R3D_OPEN:

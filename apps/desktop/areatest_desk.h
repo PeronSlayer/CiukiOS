@@ -21,6 +21,24 @@ int desk_areatest_claim(const char *program);
 struct at_request;
 /* Starts /Programs/areatest with the request on argv (atfix). */
 int desk_areatest_start(struct desktop *, const struct at_request *);
+/* A pending trial request waits for the user's interactive session to end. */
+const char *desk_areatest_busy(const struct desktop *, uint32_t *pid);
+int desk_areatest_interrupted(const struct desktop *);
+#pragma weak desk_areatest_interrupted
+/* fx-areafix item 2: 0 when the self-test's request `what` may run, else
+ * -EBUSY with a log line saying why (the reason of desk_areatest_busy). `cleanup`: the request only ends or releases what
+ * the self-test started itself, allowed even while a user's session holds
+ * the desktop. */
+int desk_areatest_admit(struct desktop *, const char *what, uint32_t target, int cleanup);
+/* 1 when the area self-test launched PID (its client's origin or the
+ * launcher's live record). */
+int desk_areatest_selftest_pid(const struct desktop *, uint32_t pid);
+/* fx-areafix item 1: 1 while a self-test run is active (this desktop's run
+ * record says running, or its driver is connected). */
+int desk_areatest_active(const struct desktop *);
+#pragma weak desk_areatest_admit
+#pragma weak desk_areatest_selftest_pid
+#pragma weak desk_areatest_active
 /* DESK_AREATEST from client index i (protocol.h). */
 void desk_areatest_request(struct desktop *, int i, const struct desk_packet *);
 /* The LAUNCH of a selftest client: "shell-open" with an absolute path opens

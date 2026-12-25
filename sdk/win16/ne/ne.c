@@ -197,7 +197,6 @@ static int resources(struct parser *p, uint32_t off, uint32_t end)
 {
     struct ne_image *n = p->n;
     uint32_t pos = off, string_start, i;
-    uint16_t types[NE_MAX_RESOURCES], ids[NE_MAX_RESOURCES];
     if (off == end) return 0; /* No resource table. */
     if (!fits(pos, 2, end)) return pf(p, NE_RESOURCE_BOUNDS, pos);
     n->resource_alignment = u16(n->bytes+pos); pos += 2;
@@ -214,7 +213,7 @@ static int resources(struct parser *p, uint32_t off, uint32_t end)
         if (!fits(pos, count*12, end)) return pf(p, NE_RESOURCE_BOUNDS, pos);
         for (j = 0; j < count; ++j) {
             struct ne_resource *r = &n->resources[n->resource_count];
-            types[n->resource_count] = (uint16_t)type; ids[n->resource_count] = u16(n->bytes+pos+6);
+            r->type.integer = type; r->name.integer = u16(n->bytes+pos+6);   /* raw ids until the names are resolved below */
             r->flags = u16(n->bytes+pos+4);
             if (shifted(p, u16(n->bytes+pos), n->resource_alignment, &r->file_offset, pos) ||
                 shifted(p, u16(n->bytes+pos+2), n->resource_alignment, &r->size, pos+2)) return -1;
@@ -226,8 +225,10 @@ static int resources(struct parser *p, uint32_t off, uint32_t end)
     for (i = 0; i < n->resource_count; ++i) {
         uint32_t j;
         struct ne_resource *r = &n->resources[i];
-        if (resource_id(p, off, string_start, end, types[i], &r->type) ||
-            resource_id(p, off, string_start, end, ids[i], &r->name)) return -1;
+        uint16_t type = (uint16_t)r->type.integer, id = (uint16_t)r->name.integer;
+        r->type.integer = r->name.integer = 0; r->type.text.offset = r->type.text.length = r->name.text.offset = r->name.text.length = 0;
+        if (resource_id(p, off, string_start, end, type, &r->type) ||
+            resource_id(p, off, string_start, end, id, &r->name)) return -1;
         for (j = 0; j < i; ++j)
             if (same_id(n, r->type, n->resources[j].type) && same_id(n, r->name, n->resources[j].name))
                 return pf(p, NE_RESOURCE_DUPLICATE, off);

@@ -8,6 +8,8 @@
 /* Origin: Haiku r1beta5 src/add-ons/kernel/drivers/graphics/ati/driver.cpp,
  * Rage 128 entries of the PCI table only. CiukiOS resource/lifecycle glue is
  * new. Full notices: docs/licenses/haiku-rage128-NOTICES.txt. */
+#include "../resident_heap.h"
+#include "../aperture_trap.h"
 #include <ciuki/kernel.h>
 #include <ciuki/system_settings.h>
 #include <ciuki/mm.h>
@@ -167,11 +169,56 @@ static void release_access(void)
     release_claim(&register_claim,register_gen);
     engine.cursor=0;
 }
+static struct resident_heap resident;
+static uint32_t resident_rows(void *ctx,uint32_t *first)
+{
+    struct r128_engine *s=ctx;if(first)*first=0;
+    if(!s->active || s->quarantined)return 0;
+    uint32_t begin=0,end=resident_heap_rows(&resident,&begin);
+    if(end && r128_ddx_resident_rows(s,begin,end))return 0;
+    if(first)*first=begin;return end;
+}
+static uint8_t *resident_cpu(void *ctx,uint32_t *first,uint32_t *end,uint32_t *pitch)
+{
+    uint32_t begin=0;if(!resident_rows(ctx,&begin))return NULL;
+    return resident_heap_cpu(&resident,first,end,pitch);
+}
+static int resident_write(void *ctx,const struct fb_rect *dst,const struct fb_rect *clip,const void *rows,uint32_t stride)
+{
+    struct r128_engine *s=ctx;uint32_t first=0;
+    if(!resident_rows(s,&first) || !clip || !resident_heap_band(&resident,clip->y,clip->height,0))return -EOPNOTSUPP;
+    int e=s->ops.sync(s);if(e)return e;if(!s->cpu_safe)return -EIO;
+    return resident_heap_write(&resident,dst,clip,rows,stride,s->fb.bpp/8u);
+}
+static int resident_release(void *ctx)
+{
+    struct r128_engine *s=ctx;
+    if(!resident_heap_live(&resident)) {
+        /* fx-gpuedges E3: a claim that is no longer valid (quarantined) is not live: its
+         * rows leave the DDX's record on this branch too, as upstream empties the
+         * off-screen manager whatever becomes of the memory (xorg-server 1.7.7
+         * exa_offscreen.c ExaOffscreenSwapOut/ExaOffscreenFini on disable): no flip or
+         * DDX-side check accepts a row of it again. The claim itself stays retained. */
+        if(resident.initialized && resident.claim>=0) {
+            (void)r128_ddx_resident_rows(s,0,0);
+            s->resident_first=s->resident_end=0;
+        }
+        return resident_heap_release(&resident,s->cpu_safe);
+    }
+    int e=s->ops.sync(s);
+    if(!e && s->resident_scanout)e=s->ops.flip(s,0,true);
+    if(!e)e=r128_ddx_resident_rows(s,0,0);
+    if(e)return e;
+    s->resident_scanout=false;
+    return resident_heap_release(&resident,true);
+}
+
 static int stop_driver(void *ctx)
 {
     struct r128_engine *s=ctx;
     int e=r128_mesa_owner_stop?r128_mesa_owner_stop():0;
     if(e)return e;
+    e=resident_release(s);if(e)return e;
     e=engine_stop ? engine_stop(s) : -EIO;
     if (e) return e;
     if(!r128_ddx_leased())r128_ddx_close();
@@ -180,10 +227,80 @@ static int stop_driver(void *ctx)
     if (!s->quarantined) s->reason="stopped";
     return register_claim<0 && cursor_claim<0 ? 0 : -EIO;
 }
+/* fx-e500cursor round 2 (class rule of the Mach64 fix): the port's own
+ * cursor images (R128CursorInit: cursor_offset + c * 1 KiB per CRTC, stored
+ * at info->FB + cursor_offset + fbOffset by r128_crtc_load_cursor_image)
+ * must lie in the 16 KiB tail this driver mapped. A mismatch is refused
+ * with a record and the port restarts with Option "SWcursor"; from then
+ * its aperture base is the reserved, never-mapped trap (aperture_trap.h). */
+static bool cursor_refused;
+static unsigned cursor_refusals;
+static struct aperture_trap trap;
+/* The refusal's record waits for the end of the presenter's exclusion (no
+ * log line under it, as everywhere in this driver): start() after the
+ * probe, record() and the mode path emit it. */
+static const char *cursor_pending;
+static struct r128_port_info cursor_pending_info;
+static int cursor_restart=1;   /* 1: no restart; else the SWcursor restart's result */
+static bool cursor_restart_hw;
+static void cursor_record(void)
+{
+    if(!cursor_pending)return;
+    const struct r128_port_info *i=&cursor_pending_info;
+    klog("[rage128] cursor refused reason=%s ddx_offset=%x ddx_bytes=%u ddx_image=%x mapped_offset=%x tail=%x video_ram=%uK "
+         "memsize=%u restart=%d hw_cursor=%u trap_refused=%u",
+         cursor_pending,i->cursor_offset,i->cursor_bytes,(unsigned)(uintptr_t)i->cursor_image,engine.cursor_offset,
+         (unsigned)(uintptr_t)cursor_mapping,i->video_ram_kb,ddx_vram,cursor_restart,(unsigned)cursor_restart_hw,
+         aperture_trap_refused(&trap));
+    cursor_pending=0;
+}
+static const char *cursor_mismatch(const struct r128_port_info *i)
+{
+    if(!i->hw_cursor)return 0;
+    if(!cursor_mapping)return "unmapped";
+    if(i->cursor_offset<engine.cursor_offset || i->cursor_bytes<1024u ||
+       (uint64_t)i->cursor_offset+i->cursor_bytes>(uint64_t)engine.cursor_offset+R128_PORT_TAIL_BYTES)return "offset";
+    if((const volatile uint8_t *)i->cursor_image!=cursor_mapping+(i->cursor_offset-engine.cursor_offset))return "outside_page";
+    return 0;
+}
+static void cursor_refuse(const char *why,const struct r128_port_info *i)
+{
+    cursor_refused=true;
+    /* fx-followups7 (e500cursor N1): every refusal, also one found at upload
+     * time, opens the next port of this load with Option "SWcursor", so a
+     * later r128_ddx_mode reopen cannot come up with a hardware cursor while
+     * sv_map hands the trap. */
+    r128_ddx_software_cursor(true);
+    if(!cursor_pending && cursor_refusals++<4){cursor_pending=why;cursor_pending_info=*i;cursor_restart=1;cursor_restart_hw=false;}
+}
+static bool cursor_guard(void)
+{
+    if(cursor_refused)return false;
+    struct r128_port_info i;r128_ddx_info(&i);
+    const char *why=cursor_mismatch(&i);
+    if(why)cursor_refuse(why,&i);
+    return !why;
+}
+/* The DDX's own cursor entries, wrapped by the checks above. */
+static int (*ddx_cursor_set)(void *,const struct accel_cursor *);
+static int (*ddx_cursor_move)(void *,int32_t,int32_t);
+static int (*ddx_cursor_show)(void *,bool);
+static unsigned (*ddx_capabilities)(void *);
+static int guarded_cursor_set(void *ctx,const struct accel_cursor *c)
+{ return cursor_guard()?ddx_cursor_set(ctx,c):-EOPNOTSUPP; }
+static int guarded_cursor_move(void *ctx,int32_t x,int32_t y)
+{ return cursor_refused?-EOPNOTSUPP:ddx_cursor_move(ctx,x,y); }
+static int guarded_cursor_show(void *ctx,bool show)
+{ return cursor_refused && show?-EOPNOTSUPP:ddx_cursor_show(ctx,show); }
+static unsigned guarded_capabilities(void *ctx)
+{ return ddx_capabilities(ctx)&(cursor_refused?~2u:~0u); }
 static int sv_map(void *ctx,enum xddx_map_kind k,uint64_t phys,uint32_t bytes,void **out)
 {
     (void)ctx;
     if(k==XDDX_MAP_REGISTERS && phys==xpci.bar[2] && bytes==R128_MMIO_BYTES && registers){*out=(void *)registers;return 0;}
+    if(k==XDDX_MAP_FRAMEBUFFER && phys==xpci.bar0 && bytes==ddx_vram && cursor_refused){
+        *out=aperture_trap_base(&trap,bytes);return *out?0:-ENOMEM;   /* Option "SWcursor": never dereferenced */
+    }
     if(k==XDDX_MAP_FRAMEBUFFER && phys==xpci.bar0 && bytes==ddx_vram && cursor_mapping){
         /* Only the cursor tail is dereferenced by the native DDX profile;
          * fbScreenInit registers a frame, X pixmaps/Xv requests aren't exposed. */
@@ -231,8 +348,33 @@ static int setup(void *ctx)
 {
     (void)ctx;
     struct r128_io io={0,read_reg,write_reg,now_us,drain,access_valid};
+    cursor_refused=false;r128_ddx_software_cursor(false);aperture_trap_clear_refusal(&trap);
     int e=r128_ddx_start(&engine,&xpci,&services,&active_fb,io);
-    if(engine.touched){engine_stop=engine.ops.stop;engine.ops.stop=stop_driver;}
+    /* fx-e500cursor round 2: the port's own cursor offset after start
+     * decides; an image outside the mapped tail is refused before any
+     * upload and the port restarts with Option "SWcursor". */
+    struct r128_port_info info;r128_ddx_info(&info);
+    const char *why_cursor=e?0:cursor_mismatch(&info);
+    if(why_cursor){
+        cursor_refuse(why_cursor,&info);   /* also selects Option "SWcursor" */
+        e=engine.ops.stop(&engine);
+        if(!e)e=r128_ddx_start(&engine,&xpci,&services,&active_fb,io);
+        r128_ddx_info(&info);
+        cursor_restart=e;cursor_restart_hw=info.hw_cursor;
+        /* fx-followups7 (e500cursor L2): a restart lost to the trap's
+         * reservation names it (the record above carries the size). */
+        if(e)engine.reason=aperture_trap_reason(&trap,engine.reason);
+    }
+    if(!e && engine.ops.cursor_set!=guarded_cursor_set){
+        ddx_cursor_set=engine.ops.cursor_set;ddx_cursor_move=engine.ops.cursor_move;
+        ddx_cursor_show=engine.ops.cursor_show;ddx_capabilities=engine.ops.capabilities;
+        engine.ops.cursor_set=guarded_cursor_set;engine.ops.cursor_move=guarded_cursor_move;
+        engine.ops.cursor_show=guarded_cursor_show;engine.ops.capabilities=guarded_capabilities;
+    }
+    if(engine.touched){
+        resident_heap_init(&resident,&active_fb,ddx_vram>R128_PORT_TAIL_BYTES?ddx_vram-R128_PORT_TAIL_BYTES:0,8192,"rage128-resident");
+        engine.ops.offscreen=resident_rows;engine.ops.offscreen_cpu=resident_cpu;engine.ops.resident_release=resident_release;engine.ops.write_rect=resident_write;
+        engine_stop=engine.ops.stop;engine.ops.stop=stop_driver;}
     return e;
 }
 static int vga_lease(int *claim,gen_t *generation,enum res_type type,uint32_t base,uint32_t bytes)
@@ -298,7 +440,9 @@ static const struct accel_ops *start(const struct fb_device *d, struct vfs *unus
     const struct pci_func *p=display_driver_owner();
     if (!p || !probe(p)) return 0;
     if(acquire(p,d))return 0;
-    if (!fbdev_accel_probe(d,setup,0)) return &engine.ops;
+    int probed=fbdev_accel_probe(d,setup,0);
+    cursor_record();   /* fx-e500cursor round 2: outside the exclusion */
+    if (!probed) return &engine.ops;
     if (!engine.touched) release_access();
     return 0;
 }
@@ -392,6 +536,7 @@ static int attempt_failed(struct vfs *vfs)
 }
 static void record(void)
 {
+    cursor_record();
     if (!engine.quarantined || fault_recorded) return;
     fault_recorded=true;
     int e=marker_write(marker_vfs,false);
@@ -489,7 +634,21 @@ static int mode_enter(uint16_t id)
     const struct dos_video_mode *m=dos_video_mode(id);
     if(!m || !mode_gpu || !dos_video_native_legacy(id) || !mode_frame_leased())return -EOPNOTSUPP;
     int e=register_claim>=0?0:acquire(mode_gpu,&mode_desktop);
-    if(!e)e=r128_ddx_mode(&xpci,&services,m->width,m->height,m->bpp,m->pitch);
+    if(!e){
+        aperture_trap_clear_refusal(&trap);
+        e=r128_ddx_mode(&xpci,&services,m->width,m->height,m->bpp,m->pitch);
+        if(e && aperture_trap_refused(&trap)){
+            engine.reason=APERTURE_TRAP_REASON;
+            klog("[rage128] mode=%x result=%d reason=%s trap_refused=%u",id,e,engine.reason,aperture_trap_refused(&trap));
+        }
+    }
+    if(!e){
+        /* fx-e500cursor round 2: as at start; the application's mode stays,
+         * without a hardware cursor. */
+        struct r128_port_info info;r128_ddx_info(&info);
+        const char *why_cursor=cursor_mismatch(&info);
+        if(why_cursor){cursor_refuse(why_cursor,&info);cursor_record();}
+    }
     if(e && e!=-EOPNOTSUPP)mode_strikes++;
     return e;
 }
@@ -505,8 +664,23 @@ static int mode_begin(uint16_t id)
 }
 static int mode_set(uint16_t id)
 {
+    if(mode_published){
+        /* fx-modeseam round 2: adopt only the presenter's next change lease of the frame fbdev
+         * committed after this publication (fbdev_change_begin: not presented, quiescing, a new
+         * claim); any other call is refused with no side effect. */
+        const struct fb_device *f=fbdev_get();
+        if(!f || f->present || f->phys!=mode_desktop.phys ||
+           (f->handle==mode_desktop.handle && f->generation==mode_desktop.generation))return -EIO;
+        struct fb_device kept=mode_desktop;
+        mode_desktop.handle=f->handle;mode_desktop.generation=f->generation;
+        if(!mode_frame_leased()){mode_desktop=kept;return -EIO;}
+        mode_published=false;
+    }
     if(!r128_ddx_leased() || mode_published)return -EIO;
-    linear_mode=0;int e=mode_enter(id);if(!e)linear_mode=id;return e;
+    linear_mode=0;int e=mode_enter(id);
+    if(!e && !linear)linear=vmm_replace_framebuffer(linear_window,DOS_VBE_LEGACY_BYTES,mode_desktop.phys,DOS_VBE_LEGACY_BYTES);
+    if(!e && !linear)e=-ENOMEM;
+    if(!e)linear_mode=id;return e;
 }
 static int mode_end(void)
 {
@@ -559,11 +733,13 @@ void rage128_module_exit(void)
 {
     if (!registers && !cursor_mapping && !vga_mapping && !linear && register_claim<0 && cursor_claim<0 &&
         vga_claim<0 && colour_claim<0 && mono_claim<0) {
+        resident_heap_destroy(&resident);
         if (register_window) vmm_release_mmio(register_window,R128_MMIO_BYTES);
         if (cursor_window) vmm_release_mmio(cursor_window,R128_PORT_TAIL_BYTES);
         if (vga_window) vmm_release_mmio(vga_window,65536);
         if (linear_window) vmm_release_mmio(linear_window,DOS_VBE_LEGACY_BYTES);
         register_window=cursor_window=vga_window=linear_window=0;
+        aperture_trap_release(&trap);
     }
     rage128_mesa_module_release();
 }

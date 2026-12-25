@@ -54,12 +54,13 @@ void ledger_free_page(uint32_t pfn);
  * its old category; transfer and free are performed under the PMM lock. */
 CKM_EXPORT void ledger_move(uint32_t phys, uint32_t pages, enum mm_owner from, enum mm_owner to) __attribute__((weak));
 void ledger_promise(enum mm_owner, int32_t reserved, int32_t committed) __attribute__((weak));
-/* Reserve backing already available after existing promises: RAM plus the
- * pager's published (prevalidated, not failed) slot capacity (f0-49). */
+/* RAM plus published slots and the pager's disk-bounded growable pages. */
 bool ledger_commit(enum mm_owner, uint32_t pages) __attribute__((weak));
-/* Admissible pages before the next refusal; negative when overcommitted
- * (failed capacity). Pager publishes absolute slot capacity/use. */
+/* Physical headroom (RAM + published slots - promises). Add growable
+ * pages once for admission/status. Negative means future backing needed. */
 int64_t ledger_commit_headroom(void) __attribute__((weak));
+/* Physical limit before growth, in pages. */
+int64_t ledger_commit_limit(void) __attribute__((weak));
 void ledger_swap(uint32_t capacity, uint32_t used) __attribute__((weak));
 void ledger_mapping(int32_t mappings, int32_t shared) __attribute__((weak));
 void ledger_snapshot(struct mm_ledger *);

@@ -408,6 +408,8 @@ static void test_ledger(void)
     struct process *host = make_process(1, 101, 100, true);
     struct process *bare = make_process(2, 102, 100, false);
     CHECK(w32_win16_host_prepare(bare, &check) == -EINVAL && !strcmp(check, "win16-host-record"));
+    /* review r1 F8: only exhaustion is "not enough memory"; an internal state error is ERROR_GEN_FAILURE */
+    CHECK(w32_win16_prepare_error(-EINVAL) == 31 && w32_win16_prepare_error(-EAGAIN) == 8 && w32_win16_prepare_error(-ENOMEM) == 8);
     w32_win16_process_init(host); CHECK(!host->w32->w16_group);  /* the launcher is not a member */
     vm_alloc_status = 0; last_vm = (struct ciuki_w32_vm){0};
     CHECK(w32_win16_host_prepare(host, &check) == 0 && !check);
@@ -422,10 +424,37 @@ static void test_ledger(void)
     struct process *child = make_process(3, 103, 101, true);
     w32_win16_process_init(child);
     CHECK(child->w32->w16_group == g && g->members == 2 && !child->w32->w16_attached);
-    CHECK(w32_win16_host_prepare(child, &check) == -EPERM && !strcmp(check, "win16-member-launch"));
     struct process *grandchild = make_process(4, 104, 103, true);
     w32_win16_process_init(grandchild);
     CHECK(grandchild->w32->w16_group == g && g->members == 3);
+    /* fx-win16beta: a Win16 program launched by a member (here the member's own
+     * child, spawned by the PE child of the host) starts its own group, as a
+     * launch by a non-member does (Wine CreateProcessInternalW ->
+     * create_vdm_process); the membership it inherited at spawn is returned. */
+    {
+        struct process *nested = make_process(7, 113, 103, true);
+        w32_win16_process_init(nested);
+        CHECK(nested->w32->w16_group == g && g->members == 4);
+        CHECK(w32_win16_host_prepare(nested, &check) == 0 && !check);
+        struct w16_group *own = nested->w32->w16_group;
+        CHECK(own && own != g && own->host_pid == 113 && own->members == 1 && !own->dying);
+        CHECK(g->members == 3 && g->host_pid == 101 && w32_win16_host(nested) && !nested->w32->w16_attached);
+        CHECK(strstr(last_log, "win16 host pid=113 group=2 gen=1 arena=00010000+90000"));
+        CHECK(!w32_win16_attach(nested, host));                    /* never attached to the old group */
+        /* a failed reservation after the hand-back leaves neither group referenced */
+        struct process *failing = make_process(2, 114, 103, true);
+        w32_win16_process_init(failing); CHECK(g->members == 4);
+        vm_alloc_status = W32_STATUS_NO_MEMORY;
+        CHECK(w32_win16_host_prepare(failing, &check) == -ENOMEM && !strcmp(check, "win16-arena-reserve"));
+        CHECK(!failing->w32->w16_group && g->members == 3);
+        vm_alloc_status = 0;
+        w32_win16_process_cleanup(failing);
+        nested->w32->exit_reason = W32_EXIT_NORMAL;
+        w32_win16_process_cleanup(nested);
+        CHECK(!own->used && g->members == 3);
+        w16k_group_ids -= 2;                                      /* keep the ids the rest of the test expects */
+        memset(&processes[7], 0, sizeof processes[7]); memset(&processes[2], 0, sizeof processes[2]);
+    }
     struct process *stranger = make_process(5, 105, 100, true);
     w32_win16_process_init(stranger);
     CHECK(!stranger->w32->w16_group);

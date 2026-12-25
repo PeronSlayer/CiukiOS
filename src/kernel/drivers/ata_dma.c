@@ -46,6 +46,20 @@ int ata_dma_mode_cable(const uint8_t data[512], bool cable_required)
 }
 int ata_dma_mode(const uint8_t data[512])
 { return ata_dma_mode_cable(data, true); }
+/* ATA/ATAPI-6 (T13 d1410r3a) 8.15 IDENTIFY DEVICE word 63: bits 10:8 the
+ * multiword DMA mode selected (only one), bits 2:0 the modes supported;
+ * word 88 bits 14:8 the Ultra DMA mode selected, valid when word 53 bit 2
+ * is set. 8.46 SET FEATURES 03h with 20h|mode selects the former and
+ * clears the latter. Word 49 bit 8 reports DMA support, as for UDMA. */
+int ata_dma_mwdma_mode(const uint8_t data[512])
+{
+    uint16_t w63 = fs_rd16(data + 63 * 2);
+    unsigned selected = (w63 >> 8) & 7u;
+    if (!selected || (selected & (selected - 1)) || !(fs_rd16(data + 49 * 2) & 0x100) ||
+        ((fs_rd16(data + 53 * 2) & 4) && (fs_rd16(data + 88 * 2) & 0x7f00))) return -1;
+    unsigned mode = selected == 1 ? 0 : selected == 2 ? 1 : 2;
+    return (w63 & (1u << mode)) ? (int)mode : -1;
+}
 
 uint16_t ata_dma_pci_base(const struct pci_func *p, unsigned channel)
 {
@@ -80,7 +94,14 @@ int ata_dma_setup(struct ata_channel *c, uint16_t base, const struct ata_dma_ops
 static uint8_t bm_read(void *ctx, uint16_t port) {
     struct ata_channel *c=ctx;
     if(c && c->mmio_phys && !c->mmio) return 0xff;
-    return c && c->mmio ? c->mmio[port] : inb(port);
+    uint8_t status = c && c->mmio ? c->mmio[port] : inb(port);
+    /* Linux v6.12 ata_piix.c: piix_vmw_bmdma_status, exact PCI/subsystem
+     * entry in piix_pci_tbl. Only VMware's DMA_ERR indication is spurious. */
+    const struct pci_func *p = c ? c->pci : 0;
+    if (p && p->vendor == 0x8086 && p->device == 0x7111 &&
+        p->sub_vendor == 0x15ad && p->sub_device == 0x1976 &&
+        port == c->dma.base + 2) status &= (uint8_t)~ATA_BM_ERROR;
+    return status;
 }
 static void bm_write(void *ctx, uint16_t port, uint8_t v) {
     struct ata_channel *c=ctx;

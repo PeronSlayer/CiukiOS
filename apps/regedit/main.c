@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "regedit.h"
+#include "windows.h"
 #include "../accessories/acc.h"
 #include <errno.h>
 #include <stdio.h>
@@ -32,6 +33,13 @@ int main(int argc, char **argv)
         struct re_boxes boxes = {command.channel, 0};
         command.box = box; command.box_ctx = &boxes;
         return re_cmd_run(&command, REG_DIRECTORY);
+    }
+    if(command.windows_mode) {
+        struct re_main *m=calloc(1,sizeof(*m));if(!m)return 1;
+        if(du_window_open(&m->window,&m->ui,command.channel,RE_WIDTH,RE_HEIGHT,_("Windows Registry Editor"))){free(m);return 1;}
+        struct re_windows *view=re_windows_attach(&m->ui);
+        int result=view?du_run(&m->window,NULL,NULL):-1;
+        re_windows_destroy(view);du_window_destroy(&m->window);free(m);return result<0?1:0;
     }
     if (acc_args(argc, argv, "regedit", &channel, &test, &path) || path) return 2;
     struct re_main *m = calloc(1, sizeof(*m));

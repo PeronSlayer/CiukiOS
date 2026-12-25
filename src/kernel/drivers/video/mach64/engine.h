@@ -30,7 +30,7 @@ struct m64_engine {
     int (*dri_sync)(struct m64_engine *);
     /* f7-27: optional 3D owner, closed before the 2D stop proof runs. */
     int (*render3d_stop)(struct m64_engine *);
-    uint32_t vram_bytes;  /* MEM_CNTL size the driver already validated */
+    uint32_t vram_bytes;  /* MEM_CNTL size within the firmware VBE total (driver.c acquire) */
     uint32_t mem_cntl;    /* Read-only boot evidence, before size caps. */
     bool render3d_qualified;
     uint64_t render3d_writes;
@@ -41,6 +41,7 @@ void m64_attach(struct m64_engine *, const struct fb_device *, const struct m64_
 void m64_quarantine(struct m64_engine *, const char *);
 int m64_idle_proof(struct m64_engine *);
 bool m64_format(const struct fb_device *);
+bool m64_format_3d(const struct fb_device *); /* fx-e500vid: 16/32 bpp only */
 
 /* f7-27 3D transport: CPU MMIO register writes only (no bus-master DMA,
  * no AGP). Offsets use the 2D driver's BAR2-page convention (registers.h);
@@ -57,6 +58,11 @@ int m64_dri_restore(struct m64_engine *, uint32_t bus_cntl);
  * framebuffer's pixel format) to the top-left of the visible scanout with
  * the 2D blitter; the 2D context is restored afterwards. */
 int m64_present_offscreen(struct m64_engine *, uint32_t offset, uint32_t pitch, uint32_t width, uint32_t height);
+/* fx-gpuhist round 24: the windowed swap, one blit per visible box: rect[i] = {sx, sy, dx, dy, width, height}, the
+ * source in the surface, the destination on the scanout (callers admit the boxes: drm_window_boxes_check). Linux v6.1
+ * mach64_state.c mach64_dma_dispatch_swap's per-cliprect SRC_Y_X/DST_Y_X copy; one idle proof and 2D restore after
+ * the last box. count 0 only proves the engine idle. */
+int m64_present_rects(struct m64_engine *, uint32_t offset, uint32_t pitch, const uint32_t (*rect)[6], unsigned count);
 struct m64_write { uint32_t reg, value; };
 struct m64_budget { uint64_t start; unsigned reads; };
 #define M64_3D_WINDOW_US 20000u

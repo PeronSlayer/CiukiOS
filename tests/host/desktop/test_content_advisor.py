@@ -71,7 +71,7 @@ class AdvisorTests(unittest.TestCase):
         icons=module('ratings_icons',ROOT/'tests/host/desktop/icon_assets.py')
         ft=module('ratings_ft',ROOT/'sdk/freetype/build.py');library=ft.host()
         review=module('ratings_review',ROOT/'tests/host/desktop/frame_review.py')
-        sources=['tests/host/desktop/ratings_control_test.c','apps/control/app.c','apps/desktop/power_policy.c',
+        sources=['tests/host/desktop/ratings_control_test.c','apps/control/app.c', 'apps/libprint/netware_config.c', 'apps/libprint/pointprint_nds_name.c','apps/desktop/power_policy.c',
                  'apps/systools/devctl.c','apps/systools/profiles.c','apps/control/driver_pack_ui.c',
                  'apps/control/display.c','apps/control/fonts.c','sdk/libfont/font.c','apps/libdeskui/text_ttf.c',
                  'apps/desktop/protocol.c','src/kernel/lib/sha256.c',
@@ -105,6 +105,11 @@ class AdvisorTests(unittest.TestCase):
             return text[at:i]+'\n'
         with tempfile.TemporaryDirectory(prefix='cp-advisor-fetch-',dir=parent) as directory:
             work=Path(directory)
+            # fx-integfix11: the record names port headers as frontends/framebuffer/ciuki/<x>.h. Resolve them
+            # from this tree's sdk/netsurf/port (the overlay test_netgaps.py uses), not the prepared host tree's
+            # copy, which predates later port headers (fx-netgaps pac.h) until the host recipe is rebuilt.
+            (work/'frontends/framebuffer').mkdir(parents=True)
+            (work/'frontends/framebuffer/ciuki').symlink_to(ROOT/'sdk/netsurf/port',target_is_directory=True)
             at=source.index('struct ciuki_fetch {');end=source.index('\n};',at)+3
             (work/'fetch_record.inc').write_text(source[at:end]+'\n')
             (work/'fetch_notify.inc').write_text(function(source,'static bool notify('))

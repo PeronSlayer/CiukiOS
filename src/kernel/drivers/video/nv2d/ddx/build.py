@@ -28,7 +28,41 @@ def driver_sources():
     wrappers = {'nv_driver.c': 'native_driver.c', 'drmmode_display.c': 'native_drmmode.c'}
     return [DDX / 'ciuki' / wrappers[n] if n in wrappers else
             checked_dri2() if n == 'nouveau_dri2.c' else
-            checked_nv04_exa() if n == 'nv04_exa.c' else DDX / 'src' / n for n in UPSTREAM]
+            checked_nv04_exa() if n == 'nv04_exa.c' else
+            checked_nv10_exa() if n == 'nv10_exa.c' else
+            checked_nv30_exa() if n == 'nv30_exa.c' else DDX / 'src' / n for n in UPSTREAM]
+
+def checked_nv10_exa():
+    """G4: preserve the zero border of a nonrepeating Render picture."""
+    source = (DDX / 'src/nv10_exa.c').read_text()
+    needle = ('\tformat = NV10_3D_TEX_FORMAT_WRAP_T_CLAMP_TO_EDGE |\n'
+              '\t\t NV10_3D_TEX_FORMAT_WRAP_S_CLAMP_TO_EDGE |')
+    if source.count(needle) != 1:
+        raise SystemExit('nouveau Celsius RepeatNone context changed')
+    checked = source.replace(needle,
+        '\tformat = (pict->repeat ?\n'
+        '\t\t (NV10_3D_TEX_FORMAT_WRAP_T_CLAMP_TO_EDGE |\n'
+        '\t\t  NV10_3D_TEX_FORMAT_WRAP_S_CLAMP_TO_EDGE) :\n'
+        '\t\t (NV10_3D_TEX_FORMAT_WRAP_T_CLAMP_TO_BORDER |\n'
+        '\t\t  NV10_3D_TEX_FORMAT_WRAP_S_CLAMP_TO_BORDER)) |')
+    output = ROOT / 'build/external/xf86-video-nouveau-1.0.1/nv10_exa.c'
+    if not output.is_file() or output.read_text() != checked:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(checked)
+    return output
+
+def checked_nv30_exa():
+    """G3: RepeatNone samples the driver's zero border, rather than an edge."""
+    source = (DDX / 'src/nv30_exa.c').read_text()
+    needle = '\tcard_repeat = 3; /* repeatNone */'
+    if source.count(needle) != 1:
+        raise SystemExit('nouveau NV30 RepeatNone context changed')
+    checked = source.replace(needle, '\tcard_repeat = 4; /* repeatNone: CLAMP_TO_BORDER */')
+    output = ROOT / 'build/external/xf86-video-nouveau-1.0.1/nv30_exa.c'
+    if not output.is_file() or output.read_text() != checked:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(checked)
+    return output
 
 def checked_nv04_exa():
     """G2: defined unsigned planemask extension, including bpp == 32."""
@@ -73,3 +107,28 @@ def flags(frame_limit):
 
 def combine(run, objects, output):
     return XDDX['combine'](run, objects, output, EXPORTS)
+
+# PATCHES.md N-DRIMASTER: a nouveau screen's DRM master is the server's KMS
+# master (xddx/drm.c xddx_kms_open_master/xddx_kms_master_fd; the DDX's own
+# DRIOpenDRMMaster/DRIMasterFD are routed there by ciuki/native_driver.c).
+# xorg-server 1.7.7 dri.c creates the DRI1 entity private only in its own
+# DRIOpenDRMMaster (dri.c 165-166, 279-289), and these accessors read it
+# without a check (dri.c 130-146; DRI_ENT_PRIV, dristruct.h 71-75, is NULL
+# before that open).
+# In a nouveau composition no object but dri.c's own may reference them
+# (fx-nvfslife: a fixture's DRIMasterFD reached the DRI1 one after the merge).
+DRI1_MASTER = frozenset({'DRIOpenDRMMaster', 'DRIMasterFD', 'DRIMasterSareaPointer',
+                         'DRIMasterSareaHandle'})
+
+def dri1_master_references(objects):
+    """{object path: sorted DRI1 master names it references}; empty when the
+    composition reaches its master only through xddx_kms_master_fd."""
+    import subprocess
+    listing = subprocess.run(['llvm-nm', '--undefined-only', '--print-file-name', *map(str, objects)],
+                             capture_output=True, text=True, check=True).stdout
+    found = {}
+    for line in listing.splitlines():
+        name = line.split()[-1] if line.split() else ''
+        if name in DRI1_MASTER:
+            found.setdefault(line.split(':', 1)[0], set()).add(name)
+    return {path: sorted(names) for path, names in found.items()}

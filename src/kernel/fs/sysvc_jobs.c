@@ -21,6 +21,7 @@
  * machine power buttons power.cfg (lead decision U4-6).
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/update.h>
+#include <ciuki/update_feed.h>
 #include <ciuki/abi.h> /* before the C library headers (FS_HOST): its macros win */
 #include "sysvc.h"
 #include "vfs.h"
@@ -240,6 +241,27 @@ int sysvc_setting_set(struct security_subject *s, unsigned setting, const char *
         if (length > 127 || !system_watchdog_parse(text, length, &watchdog)) return -EINVAL;
         if (!system_settings_path(settings, sizeof(settings), "", SYSTEM_WATCHDOG_FILE)) return -ENAMETOOLONG;
         path = settings; keep = 127;
+        break;
+    }
+    /* fx-cardbus round 2: Windows 98's PC Card Global Settings (the Card
+     * services shared memory window), read at boot by system_settings_load
+     * and applied by pcmcia-socket-startup; through the SETTINGS folder ID
+     * like watchdog.cfg. */
+    case CIUKI_SYSTEM_SETTING_PCCARD: {
+        struct system_pccard pccard;
+        if (length > 127 || !system_pccard_parse(text, length, &pccard)) return -EINVAL;
+        if (!system_settings_path(settings, sizeof(settings), "", SYSTEM_PCCARD_FILE)) return -ENAMETOOLONG;
+        path = settings; keep = 127;
+        break;
+    }
+    /* fx-updatedist: Automatic Updates (Windows Me's three choices), the
+     * feed location and the channel, one setting for the computer
+     * (ciukios-update.md 14.7); read by every session's update agent. */
+    case CIUKI_SYSTEM_SETTING_UPDATES: {
+        struct update_config config;
+        if (length > UPDATE_CONFIG_MAX || !update_config_parse(text, length, &config)) return -EINVAL;
+        if (!system_settings_path(settings, sizeof(settings), "", UPDATE_CONFIG_LEAF)) return -ENAMETOOLONG;
+        path = settings; keep = UPDATE_CONFIG_MAX;
         break;
     }
     default: return -EINVAL;

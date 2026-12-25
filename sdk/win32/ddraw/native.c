@@ -25,8 +25,16 @@ static struct {
   uintptr_t(API *get_foreground)(void);
   void(API *presented)(DWORD, DWORD);
   void(API *window_changes)(uintptr_t, BOOL); /* fx-alttab */
+  void(API *activate_app)(uintptr_t); /* fx-hlreturn */
+  void(API *activate_end)(uintptr_t);
+  BOOL(API *activate_may)(uintptr_t, BOOL); /* fx-hlreturn round 3 */
+  BOOL(API *show_mode)(uintptr_t); /* fx-hlreturn round 6 */
+  void(API *show_mode_end)(uintptr_t); /* fx-hlreturn round 7 */
   BOOL(API *window_rect)(uintptr_t, RECT *);
   BOOL(API *visible)(uintptr_t);
+  uintptr_t(API *set_timer)(uintptr_t, uintptr_t, uint32_t,
+                            void(API *)(uintptr_t, uint32_t, uintptr_t, DWORD)); /* fx-ddrawtop */
+  BOOL(API *kill_timer)(uintptr_t, uintptr_t);
 } user;
 static BOOL bind_user(void) {
   if (user.get_dc)
@@ -49,11 +57,23 @@ static BOOL bind_user(void) {
   user.show = GetProcAddress(module, "ShowWindow");
   user.foreground = GetProcAddress(module, "SetForegroundWindow");
   user.window_thread = GetProcAddress(module, "GetWindowThreadProcessId");
-  user.get_foreground = GetProcAddress(module, "GetForegroundWindow");
+  /* fx-hlreturn round 4: the desktop's foreground, not a claimed one
+   * (user32 input.c w32_user_display_foreground); a USER without it has no
+   * claimed foreground, and GetForegroundWindow is the same answer. */
+  user.get_foreground = GetProcAddress(module, "w32_user_display_foreground");
+  if (!user.get_foreground)
+    user.get_foreground = GetProcAddress(module, "GetForegroundWindow");
   user.presented = GetProcAddress(module, "w32_user_display_presented");
   user.window_changes = GetProcAddress(module, "w32_user_display_window_changes");
+  user.activate_app = GetProcAddress(module, "w32_user_display_activate_app");
+  user.activate_end = GetProcAddress(module, "w32_user_display_activate_end");
+  user.activate_may = GetProcAddress(module, "w32_user_display_activate_may");
+  user.show_mode = GetProcAddress(module, "w32_user_display_show_mode");
+  user.show_mode_end = GetProcAddress(module, "w32_user_display_show_mode_end");
   user.window_rect = GetProcAddress(module, "GetWindowRect");
   user.visible = GetProcAddress(module, "IsWindowVisible");
+  user.set_timer = GetProcAddress(module, "SetTimer");
+  user.kill_timer = GetProcAddress(module, "KillTimer");
   return user.get_dc && user.release_dc && user.client_to_screen;
 }
 static BOOL display(struct dd_display *out) {
@@ -121,6 +141,12 @@ static DDRESULT submit_result(DWORD action, const struct dd_lease *lease, const 
 static DDRESULT submit(DWORD action, const struct dd_lease *lease,
                        const void *data, DWORD first, DWORD count) {
   return submit_result(action, lease, data, first, count, 0);
+}
+DDRESULT dd_native_surface(const struct dd_lease *lease, struct ciuki_present2d *q) {
+  return submit(W32_DISPLAY_SURFACE,lease,q,0,sizeof(*q));
+}
+void dd_native_presented(const struct dd_lease *lease) {
+  if (bind_user() && user.presented) user.presented(lease->token,lease->generation);
 }
 /* fx-hlplay round 2: the conversion frame (an RGB555 primary on the RGB565
  * lease, round 4 an RGB565 one on an XRGB1555 lease, or a pitch the lease
@@ -400,15 +426,287 @@ DDRESULT dd_native_window_mode(uintptr_t hwnd, DWORD width, DWORD height) {
              : DDERR_INVALIDPARAMS;
 }
 
-/* DirectDraw may receive the hidden launcher before the rendering window.
- * Unless NOWINDOWCHANGES was requested, show it (Wine 10.0 wined3d
- * swapchain.c sets up the full-screen window with SWP_SHOWWINDOW |
- * SWP_NOACTIVATE). fx-hlvideo: activate it only when the application is
- * not already the active one; the desktop grants the mode to any window of
- * the active application. Re-activating the cooperative window every time
- * moved Half-Life's activation off its engine window and back, and each
- * move cost the mode (trial upd6: 19 grants and revokes). */
-DDRESULT dd_native_exclusive_window(uintptr_t hwnd, BOOL changes) {
+/* fx-ddrawtop: Windows' DirectDraw makes the exclusive full-screen window
+ * topmost. Wine 10.0 dlls/ddraw/tests/ddraw7.c test_window_style (run on
+ * Windows; the TOPMOST checks there without todo_wine): the window that is
+ * the foreground window at SetCooperativeLevel(DDSCL_EXCLUSIVE |
+ * DDSCL_FULLSCREEN) gets WS_EX_TOPMOST; with DDSCL_NOWINDOWCHANGES, or when
+ * another window is the foreground one, its extended style is unchanged;
+ * hiding or minimising it (the deactivation's SW_MINIMIZE) keeps the bit.
+ * Wine sets it with SetWindowPos(HWND_TOPMOST, ..., SWP_NOACTIVATE)
+ * (dlls/wined3d/swapchain.c wined3d_swapchain_state_setup_fullscreen; the
+ * swapchain is created with WINED3D_SWAPCHAIN_NO_WINDOW_CHANGES when
+ * DDSCL_NOWINDOWCHANGES is given or window != GetForegroundWindow(),
+ * dlls/ddraw/ddraw.c ddraw_attach_d3d_device, and NO_WINDOW_CHANGES leaves
+ * the z-order alone). It also arms a 1.5 s timer that gives the bit back if
+ * the program removed it (DDRAW_WINED3D_SWAPCHAIN_FLAGS has
+ * WINED3D_SWAPCHAIN_REGISTER_TOPMOST_TIMER; topmost_timer_proc; the same
+ * Windows test removes the bit with SetWindowPos(HWND_NOTOPMOST) and finds
+ * it again after Sleep(2000)). Here the timer is armed only with the bit
+ * (Wine arms it with every full-screen swapchain): the test shows Windows
+ * restoring the bit it set, never adding it to a window it left alone.
+ * Owned windows created later (Storm dialogs, MessageBox(hwnd, ...)) are
+ * topmost above it by USER's owner rule (fx-hlmenu3, windows.c link_top);
+ * unowned ones go below it, as on Windows. */
+#define DD_WS_EX_TOPMOST 0x00000008u
+#define DD_HWND_TOPMOST ((uintptr_t)-1)
+#define DD_HWND_NOTOPMOST ((uintptr_t)-2)
+#define DD_SWP_BAND (0x0001u | 0x0002u | 0x0010u) /* SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE */
+#define DD_TOPMOST_TIMER 0x4242u /* Wine's WINED3D_WINDOW_TOPMOST_TIMER_ID */
+#define DD_TOPMOST_MS 1500u
+static void band_record(uintptr_t hwnd, DWORD change, DWORD exstyle);
+static BOOL topmost(uintptr_t hwnd) {
+  return user.get_window_long && (user.get_window_long(hwnd, -20 /* GWL_EXSTYLE */) & DD_WS_EX_TOPMOST);
+}
+static void API topmost_timer(uintptr_t hwnd, uint32_t message, uintptr_t id, DWORD time) {
+  (void)message;
+  (void)time;
+  if (!topmost(hwnd) && user.place && user.place(hwnd, DD_HWND_TOPMOST, 0, 0, 0, 0, DD_SWP_BAND))
+    band_record(hwnd, 4, (DWORD)user.get_window_long(hwnd, -20));
+  if (user.kill_timer)
+    user.kill_timer(hwnd, id);
+}
+/* fx-ddrawtop round 4 (review F6): the window whose band DirectDraw set at
+ * the exclusive level (Wine: the swapchain without
+ * WINED3D_SWAPCHAIN_NO_WINDOW_CHANGES); 0 when the band was left alone. One
+ * exclusive object per process (device.c `exclusive`), so one window. */
+static uintptr_t band_window;
+/* fx-hlreturn: the hidden window the exclusive level was set on and left
+ * hidden (dd_native_exclusive_window), until the program takes the screen
+ * with it; BAND is the band policy of that call. One exclusive object per
+ * process (device.c `exclusive`), so one window. */
+static struct {
+  uintptr_t hwnd;
+  BOOL band;
+  BOOL refused; /* round 4: shown without activation after a refusal; its taskbar button flashed */
+} unshown;
+/* w32_user_display_activate_may's second argument (w32/user_surface.h
+ * U32_DISPLAY_ASK, U32_DISPLAY_REFUSED; USER is bound by name, bind_user). */
+#define DD_USER_ASK 0
+#define DD_USER_REFUSED 1
+static void exclusive_topmost(uintptr_t hwnd, DWORD change) {
+  if (!user.place || !user.get_window_long)
+    return;
+  BOOL was = topmost(hwnd);
+  if (!user.place(hwnd, DD_HWND_TOPMOST, 0, 0, 0, 0, DD_SWP_BAND))
+    return;
+  band_window = hwnd;
+  if (user.set_timer)
+    user.set_timer(hwnd, DD_TOPMOST_TIMER, DD_TOPMOST_MS, topmost_timer);
+  if (!was)
+    band_record(hwnd, change, (DWORD)user.get_window_long(hwnd, -20));
+}
+static DDRESULT unshown_show(uintptr_t hwnd, BOOL required, BOOL mode);
+/* fx-ddrawtop round 4 (review F6): the exclusive primary surface was
+ * created. Wine 10.0 resets the device there (dlls/ddraw/surface.c
+ * ddraw_surface_create, DDSCAPS_PRIMARYSURFACE at DDSCL_EXCLUSIVE ->
+ * wined3d_device_reset -> wined3d_swapchain_state_setup_fullscreen):
+ * SetWindowPos(HWND_TOPMOST, SWP_NOACTIVATE) and the 1.5 s timer again,
+ * unless NO_WINDOW_CHANGES was captured at SetCooperativeLevel. This is
+ * the path of wined3d's Deus Ex comment (the bit removed after a
+ * resolution change). Change 5 in the record: the bit was missing. */
+void dd_native_exclusive_primary(uintptr_t hwnd) {
+  /* fx-hlreturn: the ddraw-windowed shim. Its primary exists, so its desktop
+   * window stays shown also when the desktop refuses to activate it. */
+  if (hwnd && hwnd == unshown.hwnd && bind_user())
+    (void)unshown_show(hwnd, 0, 0);
+  if (hwnd && hwnd == band_window && bind_user())
+    exclusive_topmost(hwnd, 5);
+}
+/* fx-ddrawtop: the way back. Wine 10.0 ddraw.c ddraw_set_cooperative_level:
+ * "When going from exclusive mode to normal, ddraw removes the topmost bit
+ * unless the DDSCL_NOWINDOWCHANGES flag is set in this call that sets it to
+ * normal, not in the old coop level": SetWindowPos(window, HWND_NOTOPMOST,
+ * SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) on the window of the DDSCL_NORMAL
+ * call (none: nothing to change; Release's own SetCooperativeLevel(NULL,
+ * DDSCL_NORMAL) therefore leaves the bit, ddraw_destroy). The Windows test
+ * agrees: NORMAL | NOWINDOWCHANGES keeps WS_EX_TOPMOST, a later NORMAL with
+ * the object already normal keeps it too, NORMAL from exclusive removes it.
+ * The exclusive window's restore timer ends with its full-screen state
+ * (wined3d_swapchain_state_restore_from_fullscreen: KillTimer), also when
+ * the exclusive level moves to another window (OLD then keeps its bit). */
+void dd_native_exclusive_end(uintptr_t old, uintptr_t hwnd, BOOL changes) {
+  if (old && old == band_window)
+    band_window = 0;
+  if (old && old == unshown.hwnd)
+    unshown.hwnd = 0, unshown.refused = 0; /* fx-hlreturn: never activated by DirectDraw */
+  if (!bind_user())
+    return;
+  if (old && user.activate_end)
+    user.activate_end(old); /* fx-hlreturn round 2: a level without a mode */
+  if (old && user.kill_timer)
+    user.kill_timer(old, DD_TOPMOST_TIMER);
+  if (!changes || !hwnd || !user.place || !topmost(hwnd))
+    return;
+  if (user.place(hwnd, DD_HWND_NOTOPMOST, 0, 0, 0, 0, DD_SWP_BAND))
+    band_record(hwnd, 3, (DWORD)user.get_window_long(hwnd, -20));
+}
+/* fx-hlvideo: the window is activated only when the application is not
+ * already the active one; the desktop grants the mode to any window of the
+ * active application. Re-activating the cooperative window every time moved
+ * Half-Life's activation off its engine window and back, and each move cost
+ * the mode (trial upd6: 19 grants and revokes).
+ * fx-hlreturn round 4: "active" is the desktop's word (bind_user): a hidden
+ * window the program sees as the foreground one (USER's claimed foreground)
+ * still has to be shown and activated for its mode. */
+static BOOL application_active(uintptr_t hwnd, uintptr_t *active) {
+  DWORD pid = 0, own = 0;
+  *active = user.get_foreground ? user.get_foreground() : 0;
+  user.window_thread(hwnd, &own); /* HWND belongs to this thread (checked by the caller) */
+  return *active && user.window_thread(*active, &pid) && own && pid == own;
+}
+/* Shows and activates the exclusive window, or only shows it when the
+ * application is the active one.
+ * fx-hlreturn round 4 (review r3, finding 3): a hidden window is shown
+ * without activation and then asked to the foreground once
+ * (SetForegroundWindow), as Windows' DirectDraw shows it with its mode
+ * (Wine 10.0 dlls/ddraw/ddraw.c device_parent_mode_changed: SWP_SHOWWINDOW |
+ * SWP_NOACTIVATE) after SetCooperativeLevel's activation. Granted, the
+ * desktop activates it; refused by the foreground lock, the desktop flashes
+ * its taskbar button (fx-xprocwin round 2) and USER activates nothing in the
+ * background, so the window waits shown and not active, reachable by the
+ * user (unshown_show). ShowWindow(SW_SHOW) used to activate it inside USER
+ * even when the desktop refused (u32_activate_background).
+ * Round 6 (T23 trial boot 187): MODE, the show right before the display mode
+ * is asked for (SetDisplayMode). USER's mode show (w32_user_display_show_mode)
+ * keeps the window out of the desktop's scene until the mode is answered:
+ * Windows shows it only with its mode, and its contents for the old size
+ * (first dark, then the launcher drawn at 640x480 on the 1024x768 desktop,
+ * 0.7 s) were composed before the mode change. */
+static DDRESULT exclusive_show(uintptr_t hwnd, BOOL band, BOOL mode) {
+  uintptr_t active;
+  if (application_active(hwnd, &active)) {
+    user.show(hwnd, 8 /* SW_SHOWNA */);
+    /* fx-ddrawtop: topmost only as the foreground window (Windows test:
+     * SetActiveWindow alone, or another foreground window, leaves the
+     * extended style unchanged). */
+    if (active == hwnd && band)
+      exclusive_topmost(hwnd, 1);
+    else if (band)
+      band_record(hwnd, 2, (DWORD)user.get_window_long(hwnd, -20));
+    return 0;
+  }
+  if (!user.visible || !user.visible(hwnd)) {
+    if (mode && user.show_mode)
+      user.show_mode(hwnd);
+    else
+      user.show(hwnd, 8 /* SW_SHOWNA */);
+  }
+  if (!user.foreground(hwnd))
+    return DDERR_NOEXCLUSIVEMODE;
+  /* fx-ddrawtop: the activation was granted (the desktop's answer moves
+   * GetForegroundWindow later): the window is the foreground window. */
+  if (band)
+    exclusive_topmost(hwnd, 1);
+  return 0;
+}
+/* fx-hlreturn: the exclusive level does not show a hidden window. Wine 10.0
+ * dlls/ddraw/tests/ddraw7.c test_window_style, run on Windows: after
+ * SetCooperativeLevel(DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) on a window that is
+ * hidden and not the foreground window its style has no WS_VISIBLE and its
+ * extended style is unchanged (Wine itself shows it there: todo_wine), and
+ * test_coop_level_activateapp: that hidden window still receives
+ * WM_ACTIVATEAPP from the same call. The window appears with the mode
+ * (Wine 10.0 ddraw.c device_parent_mode_changed: SWP_SHOWWINDOW |
+ * SWP_NOACTIVATE). It used to be shown here: Half-Life's launcher, created
+ * hidden and given to DirectDraw about three seconds before SetDisplayMode,
+ * stood on the desktop as a black window all that time (trial hl184.log 979,
+ * 989, 1021; the mode at 878.3 s).
+ *
+ * dd_native_exclusive_show does the deferred part when the program takes the
+ * screen. MODE: right before the display mode is asked for. The desktop
+ * grants a mode to the active application only, so a program with no active
+ * window is shown and activated first; no message is dispatched between that
+ * and the mode request, so nothing is painted on the desktop. With another
+ * window of the program active the window stays hidden until the mode is set
+ * (dd_native_fullscreen_window). Otherwise (the ddraw-windowed shim: its
+ * window mode, or its primary surface; every other exclusive primary needs
+ * a mode, surface.c) it is shown now.
+ * Round 2 (review finding 5): the desktop may refuse the activation (the
+ * foreground lock, while the user works in another application). The call
+ * fails and the window waits again as before it, hidden: left on the desktop
+ * it would be the black window of item 1, and no longer marked as waiting the
+ * next SetDisplayMode asked for a mode the desktop grants only to the active
+ * application. UNSHOWN stays set until the activation is granted; a message
+ * of the show that ends the level clears it (dd_native_exclusive_end).
+ * Round 4 (review r3, finding 3): refused, the window waits shown and not
+ * active, with its taskbar button flashing, instead of hidden (unshown_show). */
+DDRESULT dd_native_exclusive_show(uintptr_t hwnd, BOOL mode) {
+  uintptr_t active;
+  if (!hwnd || hwnd != unshown.hwnd || !bind_user())
+    return 0;
+  if (mode && !user.visible(hwnd) && application_active(hwnd, &active))
+    return 0;
+  return unshown_show(hwnd, 1, mode);
+}
+/* fx-hlreturn round 7 (review r6, finding 3): SetDisplayMode returns. What
+ * its mode show (exclusive_show, MODE) still holds off the desktop's scene
+ * ends: the desktop answered no mode request (the same mode's lease came from
+ * USER's cache, a refusal USER does not retry, a failure before the request);
+ * a granted or borrowed mode ended it already. Before the window is fitted to
+ * the mode (dd_native_fullscreen_window). */
+void dd_native_exclusive_shown(uintptr_t hwnd) {
+  if (hwnd && bind_user() && user.show_mode_end)
+    user.show_mode_end(hwnd);
+}
+/* REQUIRED: the call fails without the activation.
+ * Round 3 (review r2, finding 2): the desktop's foreground policy is asked
+ * before anything is asked of the desktop's activation
+ * (w32_user_display_activate_may). Refused, the program's own activation of
+ * the window (SetCooperativeLevel) ends: no two applications believe they
+ * are active. A refusal after that answer (the policy changed in between)
+ * ends it too.
+ * Round 4 (review r3, finding 3): a program refused the foreground stays
+ * reachable, as on Windows. At the first refusal the window is shown without
+ * activation and the one foreground request (exclusive_show) is refused, so
+ * the desktop flashes its taskbar button; the call fails and the window waits
+ * shown (REFUSED). Clicking the button or the window activates it: the
+ * program receives WM_ACTIVATEAPP(TRUE) and its next SetDisplayMode sets the
+ * mode. A program that retries every frame meanwhile asks only the policy
+ * (DESK_FG_MAY): nothing more is shown, flashed or activated. Round 3 kept the
+ * window hidden, with no taskbar button: a program that waits for
+ * WM_ACTIVATEAPP(TRUE) before it retries waited for good. */
+static DDRESULT unshown_show(uintptr_t hwnd, BOOL required, BOOL mode) {
+  BOOL waiting = (user.visible && !user.visible(hwnd)) || (hwnd == unshown.hwnd && unshown.refused);
+  BOOL may = !required || !waiting || !user.activate_may || user.activate_may(hwnd, DD_USER_ASK);
+  /* Round 5 (review r4, finding 6): the policy's answer can end the
+   * program's activation here, on its thread (WM_ACTIVATE(WA_INACTIVE),
+   * WM_ACTIVATEAPP(FALSE)), and a handler that leaves the exclusive level
+   * (SetCooperativeLevel(DDSCL_NORMAL), Release) ends this wait: nothing is
+   * shown or asked for a window whose program left exclusive mode. */
+  if (hwnd != unshown.hwnd)
+    return DDERR_NOEXCLUSIVEMODE;
+  if (!may && unshown.refused)
+    return DDERR_NOEXCLUSIVEMODE;
+  DDRESULT result = exclusive_show(hwnd, unshown.band, mode);
+  if (hwnd != unshown.hwnd)
+    return result;
+  if (!result) {
+    unshown.hwnd = 0;
+    unshown.refused = 0;
+    return result;
+  }
+  /* Round 5 (review r4, finding 3): the activation was refused although the
+   * policy was not asked (a window the program showed itself, or the
+   * ddraw-windowed shim's primary surface) or allowed it: the program's own
+   * activation of the window (the claimed foreground, or its background form)
+   * ends at this first refusal, as when the policy refuses, so that no
+   * program keeps seeing itself in the foreground while another application
+   * has the keyboard; the retries then ask only the policy (REFUSED), so the
+   * taskbar button flashes once. */
+  if (may && user.activate_may)
+    (void)user.activate_may(hwnd, DD_USER_REFUSED);
+  if (hwnd != unshown.hwnd)
+    return result;
+  if (!required) {
+    unshown.hwnd = 0;
+    unshown.refused = 0;
+    return result;
+  }
+  unshown.refused = 1;
+  return result;
+}
+DDRESULT dd_native_exclusive_window(uintptr_t hwnd, BOOL changes, BOOL band) {
   extern DWORD API GetCurrentThreadId(void);
   if (!bind_user() || !user.show || !user.foreground || !user.window_thread || !user.get_window_long)
     return DDERR_UNSUPPORTED;
@@ -422,16 +720,39 @@ DDRESULT dd_native_exclusive_window(uintptr_t hwnd, BOOL changes) {
    * passes the choice with the lease request. */
   if (user.window_changes)
     user.window_changes(hwnd, changes);
+  /* fx-ddrawtop round 4: each exclusive call decides the band again (Wine
+   * captures NO_WINDOW_CHANGES per swapchain). BAND is FALSE under the
+   * ddraw-windowed shim (review F4): a desktop window keeps its band. */
+  if (band_window == hwnd)
+    band_window = 0;
+  unshown.hwnd = 0;
+  unshown.refused = 0;
   if (!changes) return 0;
-  uintptr_t active = user.get_foreground ? user.get_foreground() : 0;
-  DWORD pid = 0, own = 0;
-  user.window_thread(hwnd, &own); /* HWND belongs to this thread (checked above) */
-  if (active && user.window_thread(active, &pid) && own && pid == own) {
-    user.show(hwnd, 8 /* SW_SHOWNA */);
+  uintptr_t active;
+  BOOL running = application_active(hwnd, &active);
+  if (user.visible && !user.visible(hwnd) && active != hwnd) {
+    unshown.hwnd = hwnd;
+    unshown.band = band;
+    band_record(hwnd, 6, (DWORD)user.get_window_long(hwnd, -20));
+    if (!running && user.activate_app) {
+      user.activate_app(hwnd);
+      /* fx-hlreturn round 6 (review r5, finding 3): the activation runs the
+       * program's handlers (a background form ending sends WA_INACTIVE), and
+       * one that leaves the exclusive level there (SetCooperativeLevel
+       * (DDSCL_NORMAL): dd_native_exclusive_end) stopped tracking the window,
+       * while this call goes on and device.c keeps its exclusive level. The
+       * window still waits hidden for its mode: SetDisplayMode must show and
+       * activate it, or the desktop refused the mode of a hidden window of an
+       * inactive application on every retry. */
+      if (unshown.hwnd != hwnd && dd_native_window_live(hwnd) && user.visible && !user.visible(hwnd)) {
+        unshown.hwnd = hwnd;
+        unshown.band = band;
+        unshown.refused = 0;
+      }
+    }
     return 0;
   }
-  user.show(hwnd, 5 /* SW_SHOW */);
-  return user.foreground(hwnd) ? 0 : DDERR_NOEXCLUSIVEMODE;
+  return exclusive_show(hwnd, band, 0);
 }
 /* fx-wormsplay: Windows' DirectDraw gives the exclusive full-screen window
  * the size of the display mode SetDisplayMode sets. Wine 9.0 dlls/ddraw/
@@ -483,6 +804,28 @@ static char *put_number(char *at, char *end, DWORD value) {
   while (n && at < end)
     *at++ = digits[--n];
   return at;
+}
+/* fx-ddrawtop: "[ddraw] exclusive-band hwnd= change= exstyle=", one line
+ * when DirectDraw decides the exclusive window's band, at most 4 per kind
+ * and process, never per frame. change: 1 made topmost at the exclusive
+ * level, 2 left alone (not the foreground window), 3 made non-topmost at
+ * DDSCL_NORMAL, 4 given back by the restore timer, 5 given back when the
+ * exclusive primary surface was created (fx-ddrawtop round 4), 6 a hidden
+ * window left hidden until its mode (fx-hlreturn). */
+static void band_record(uintptr_t hwnd, DWORD change, DWORD exstyle) {
+  static DWORD written[7];
+  if (change >= 7 || written[change] >= 4)
+    return;
+  written[change]++;
+  char line[120], *at = line, *end = line + sizeof(line) - 1;
+  const char *names[] = {"[ddraw] exclusive-band hwnd=", " change=", " exstyle="};
+  DWORD values[] = {(DWORD)hwnd, change, exstyle};
+  for (unsigned i = 0; i < 3; i++) {
+    at = put_text(at, end, names[i]);
+    at = put_number(at, end, values[i]);
+  }
+  *at = 0;
+  w32r_gate(CIUKI_SYS_DEBUG_WRITE, (DWORD)(uintptr_t)line, (DWORD)(at - line), 0);
 }
 void dd_native_record_modes(DWORD generation, DWORD flags, DWORD width,
                             DWORD height, DWORD bpp, DWORD given, DWORD stopped) {

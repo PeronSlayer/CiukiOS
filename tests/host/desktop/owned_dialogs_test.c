@@ -31,6 +31,7 @@ struct mq { struct ciuki_message m[QUEUE]; unsigned head, count; };
 static struct mq to_desk, to_client;
 static int client_fd = -1, desk_fd = -1, w32_fd = -1;   /* real descriptors (opened on /dev/null): close() is harmless */
 static struct ciuki_surface_info surfaces[1024];
+static int fail_surface;
 static uint32_t sent_flags[4096]; static struct ciuki_message sent[4096]; static unsigned sent_count;
 /* fcntl duplication is another retained surface handle, just like a channel
  * attachment. Mirror the virtual kernel's descriptor metadata for that fd. */
@@ -51,6 +52,7 @@ static int pop(struct mq *q, struct ciuki_message *m)
 { if (!q->count) return 0; *m = q->m[q->head]; q->head = (q->head + 1) % QUEUE; q->count--; return 1; }
 int ciuki_surface_create(uint32_t w, uint32_t h, uint32_t format)
 {
+    if (fail_surface) { errno=ENOMEM;return -1; }
     char path[] = "/tmp/owned-surface-XXXXXX";
     const char *dir = getenv("TMPDIR"); char buffer[512];
     if (dir) { snprintf(buffer, sizeof(buffer), "%s/owned-surface-XXXXXX", dir); }
@@ -240,6 +242,115 @@ static void test_message_box(void)
     e = last_event(DU_EV_DIALOG);
     assert(e && e->id == 9007 && e->index == 1 && dialog_slot() < 0);
     puts("PASS message box: owned modal window, centred, no taskbar button, owner untouched, beep/flash, Tab/Enter, Alt+mnemonic, focus restored");
+}
+
+/* fx-extractprogress round 2 (Explorer): a program that must outlive the closing of its window while an operation
+ * runs detaches it (DU_WINDOW_DETACHED): the window is neither shown nor listed, its first-level dialog (the
+ * progress window) becomes a top-level window with its own task button, a dialog opened later is one too, and
+ * clearing the flag restores the window. */
+static void test_detached(void)
+{
+    struct desk_client *owner = &d->clients[anchor];
+    static const char *const buttons[2] = {"Stop", "Close"};
+    unsigned tasks = (unsigned)desk_task_count(d);
+    du_message(&ui, 9101, "Extracting", "Extracting files...", DU_DLG_ICON_INFO, buttons, 2, 0, 1);
+    pump();
+    int i = dialog_slot(); assert(i >= 0 && !desk_task_visible(&d->clients[i]) && desk_task_visible(owner));
+    int32_t hx = owner->frame.x + 4, hy = owner->frame.y + DESK_TITLE + 8;   /* inside the owner, outside the dialog */
+    assert(desk_hit(d, hx, hy) == anchor && desk_scene_visible(d, owner));
+    assert(!du_window_set_flags(&win, DU_WINDOW_DETACHED));
+    pump();
+    struct desk_client *c = &d->clients[i];
+    assert((owner->native_flags & DESK_NATIVE_DETACHED) && !desk_scene_visible(d, owner) && !desk_task_visible(owner));
+    assert(c->promoted && desk_task_visible(c) && desk_scene_visible(d, c) && (unsigned)desk_task_count(d) == tasks);
+    assert(desk_hit(d, hx, hy) != anchor);                           /* the hidden window takes no pointer */
+    assert(d->focus == i && desk_task_active(d, i));
+    assert(desk_next_window(d, i, 0, NULL) != anchor);
+    /* Its task button brings it forward and neither minimises nor loses it. */
+    desk_minimize(d, i);
+    assert(!c->minimized && d->focus == i && desk_scene_visible(d, c));
+    /* The dialog's own buttons still reach the program (Stop = index 0). */
+    key(DU_KEY_ENTER);
+    const struct du_event *e = last_event(DU_EV_DIALOG);
+    assert(e && e->id == 9101 && e->index == 0 && dialog_slot() < 0);
+    /* A dialog opened while detached (a Confirm File Replace, an error) is a top-level window as well. */
+    du_message(&ui, 9102, "Confirm File Replace", "Replace?", DU_DLG_ICON_QUESTION, buttons, 2, 0, 1);
+    pump();
+    i = dialog_slot(); assert(i >= 0);
+    c = &d->clients[i];
+    assert(c->promoted && desk_task_visible(c) && (unsigned)desk_task_count(d) == tasks && !desk_task_visible(owner));
+    /* A dialog above it (owned by it) shares its task: no button of its own. */
+    du_dialog_nest(&ui);
+    du_message(&ui, 9103, "Error", "Nested", DU_DLG_ICON_ERROR, buttons, 2, 0, 1);
+    pump();
+    int nested = dialog_slot(); assert(nested >= 0 && nested != i);
+    assert(!d->clients[nested].promoted && !desk_task_visible(&d->clients[nested]) && (unsigned)desk_task_count(d) == tasks);
+    assert(desk_task_active(d, i));
+    key(DU_KEY_ENTER); pump();
+    assert(dialog_slot() == i && d->clients[i].promoted && desk_task_active(d, i));
+    key(DU_KEY_ENTER); pump();
+    assert(dialog_slot() < 0);
+    /* Clearing the flag restores the window and its task button. */
+    assert(!du_window_set_flags(&win, 0));
+    pump();
+    assert(!(owner->native_flags & DESK_NATIVE_DETACHED) && desk_scene_visible(d, owner) && desk_task_visible(owner));
+    assert(desk_hit(d, hx, hy) == anchor && (unsigned)desk_task_count(d) == tasks && d->focus == anchor);
+    /* A dialog cannot detach itself and unknown bits are refused by the toolkit. */
+    errno = 0; assert(du_window_set_flags(&win, 16u) < 0 && errno == EINVAL);
+    event_count = 0;   /* the 64-event spy buffer is shared; the next tests index into it from their own start */
+    puts("PASS detached window: hidden with no task button, progress dialog promoted to a task, later dialogs too, nested dialogs share it, restored");
+}
+
+/* Standalone Properties fallback uses the actual surface/window transport.
+ * Restore the owner only as a dialog host, with its browser controls hidden. */
+static unsigned fallback_paints;
+static void fallback_paint_probe(struct du_ui *view,void *user)
+{ (void)view;(void)user;fallback_paints++; }
+static void test_standalone_fallback(void)
+{
+    static const struct du_item pages[]={{.text={"General"}}};
+    struct desk_client *owner=&d->clients[anchor];
+    for (unsigned refusal=0;refusal<2;refusal++) {
+        ui.dialog_only=1;
+        assert(!du_window_set_flags(&win,DU_WINDOW_DETACHED));pump();
+        assert(!desk_scene_visible(d,owner));
+        const char *title=refusal ? "Properties for a long shortcut name whose caption exceeds the desktop title limit" : "Properties";
+        assert(!du_property_sheet(&ui,9180,title,500,380,pages,1));
+        du_property_control(&ui,4,DU_EDIT,9181,(struct du_rect){20,50,360,24},"unsaved draft");
+        unsigned serial=ui.dialog.serial;
+        if (!refusal) {
+            fail_surface=1;pump();fail_surface=0;
+        } else {
+            /* Hold the outgoing CREATE and answer with the desktop's refusal. */
+            assert(du_window_turn(&win,now+=1000000ull)>=0);
+            unsigned n=win.owned.n;assert(n && win.owned.state==1);
+            struct ciuki_message discarded;
+            while(pop(&to_desk,&discarded)) for(unsigned k=0;k<discarded.fd_count;k++)close(discarded.fds[k]);
+            struct ciuki_message closed;desk_message(&closed,DESK_CLOSED,4);
+            closed.sender_pid=1;closed.data[0]=DESK_SHELL_VERSION;closed.data[2]=DESK_RESIZE_MINOR;
+            closed.data[3]=(uint8_t)n;push(&to_client,&closed);pump();
+        }
+        assert(!ui.dialog_owned && win.owned.state<0 && !win.dialog_fallback_pending);
+        assert(ui.dialog.sheet && ui.dialog.serial==serial && ui.dialog.id==9180 && ui.dialog_only);
+        assert(!strcmp(ui.dialog.items[4].text,"unsaved draft"));
+        assert(!(owner->native_flags&DESK_NATIVE_DETACHED) && desk_scene_visible(d,owner) && desk_task_visible(owner));
+        if(refusal) assert(strlen(owner->title)==DESK_TITLE_MAX && !strncmp(owner->title,title,DESK_TITLE_MAX));
+        /* Root widgets and the app's custom painting do not appear behind the sheet. */
+        void (*paint)(struct du_ui *,void *)=ui.paint;
+        struct du_widget first=ui.widgets[0];
+        ui.paint=fallback_paint_probe;fallback_paints=0;
+        ui.widgets[0]=(struct du_widget){.kind=DU_BUTTON,.box={0,0,20,20}};
+        du_render(&ui);assert(!fallback_paints && ui.canvas.pixels[0]==DU_FACE);
+        ui.widgets[0]=first;ui.paint=paint;
+        du_dialog_alert(&ui,DU_DLG_ICON_ERROR,"Find Target","Delayed failure");pump();
+        assert(ui.dialog_depth==1);key(DU_KEY_ESC);
+        assert(ui.dialog.sheet && ui.dialog.serial==serial && !strcmp(ui.dialog.items[4].text,"unsaved draft"));
+        key(DU_KEY_ESC);assert(!du_dialog_id(&ui));
+        ui.dialog_only=0;ui.dialog_owned=1;win.owned.state=0;
+    }
+    ui.dirty=1;assert(!du_window_set_title(&win,"Control Panel"));pump();
+    event_count=0;
+    puts("PASS fx-u13deskprops real window glue: allocation failure and DESK_CLOSED restore a visible dialog-only owner, preserve and dismiss its sheet");
 }
 
 /* Advanced Display Properties: a property sheet of a Control Panel applet,
@@ -1213,6 +1324,8 @@ int main(int argc, char **argv)
     if (getenv("CIUKI_MODKEYS_ONLY")) { test_modkeys(); desk_drop_client(d,anchor); goto done; }
     test_picker_context_owned();
     test_message_box();
+    test_detached();
+    test_standalone_fallback();
     test_property_sheet(dir);
     test_minimize_restore();
     test_caption_buttons();

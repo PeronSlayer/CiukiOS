@@ -25,7 +25,10 @@
 #pragma weak sched_audio_producer_stats /* f1-101: task.c, absent in audio-only hosts */
 #pragma weak audio_midi_write
 #pragma weak audio_midi_active
-extern void net_input_changed(void) __attribute__((weak));
+/* fx-pollherd round 2: /dev/mixer's own poll head (ciuki/pollwait.h). */
+#include <ciuki/pollwait.h>
+static struct poll_head mixer_poll;
+struct poll_head *audio_mixer_poll_head(void) { return &mixer_poll; }
 #include "sound_events.h"
 #include "midi_input.inc"
 static struct sound_events sounds;
@@ -37,7 +40,7 @@ void audio_sound_played(uint32_t pid,uint32_t window,uint32_t kind,uint32_t flag
     uint32_t irq=irq_save();
     int wake=sound_event_push(&sounds,e,g_ticks);
     irq_restore(irq);
-    if (wake && net_input_changed) net_input_changed();
+    if (wake && net_poll_publish) net_poll_publish(&mixer_poll, POLLIN);
 }
 static struct vfs *settings_vfs;
 #define capture_reserved_owner (audio_dma.capture_owner) /* original primary capture fixtures */
@@ -52,7 +55,7 @@ static uint32_t master_fingerprint(const struct ciuki_mixer_master *m)
     for (unsigned i = 0; i < sizeof(*m); i++) h = (h ^ p[i]) * 16777619u;
     return h;
 }
-static void master_changed(void) { if (net_input_changed) net_input_changed(); }
+static void master_changed(void) { if (net_poll_publish) net_poll_publish(&mixer_poll, POLLIN); }
 int audio_mixer_poll_events(struct file_description *d)
 {
     struct ciuki_mixer_master m = audio.master;
@@ -287,6 +290,9 @@ static uint64_t idle_since; /* tick of the first idle service, 0 while a source 
 /* The grown lead kept across an idle stop (audio_held_lead, audio.h). */
 static unsigned held_lead;
 static uint64_t held_since;
+/* upd13c: the running session's lead decay (audio.h AUDIO_LEAD_VERIFY_MS): the tick of the last late service or
+ * underrun, and of the last decay step. */
+static uint64_t lead_stable_since, lead_decayed_at;
 static void lead_hold(void)
 {
     if (audio.adaptive_lead) { held_lead = audio.adaptive_lead; held_since = g_ticks; }
@@ -465,10 +471,20 @@ static void audio_service_locked(void)
     if (active && !idle_since && service_gap > nominal * AUDIO_QUANTUM * 1000000u / audio_output_rate()) {
         unsigned gap = service_gap > AUDIO_GAP_BUDGET_US ? service_gap : AUDIO_GAP_BUDGET_US;
         unsigned grown = audio_gap_lead(gap, audio_output_rate());
+        lead_stable_since = g_ticks;
         if (grown > audio.adaptive_lead) {
             audio.adaptive_lead = grown;
             audio.lead_periods = grown;
             transport_log("late-grow", &b);
+        }
+    } else if (active && !idle_since && audio.running && audio.adaptive_lead > nominal) {
+        /* upd13c: a running session gives a grown lead back after AUDIO_LEAD_VERIFY_MS on time. */
+        if (!lead_stable_since) lead_stable_since = g_ticks;
+        else if (g_ticks - lead_stable_since >= AUDIO_LEAD_VERIFY_MS && g_ticks - lead_decayed_at >= AUDIO_LEAD_DECAY_MS) {
+            unsigned lowered = audio.adaptive_lead - nominal > AUDIO_LEAD_DECAY_STEP ? audio.adaptive_lead - AUDIO_LEAD_DECAY_STEP : 0;
+            audio.adaptive_lead = lowered;
+            lead_decayed_at = g_ticks;
+            transport_log("lead-decay", &b);
         }
     }
     /* An inactive VM can still have nonzero PCM queued. Source state alone
@@ -541,6 +557,7 @@ static void audio_service_locked(void)
         unsigned covered = service_gap > AUDIO_GAP_BUDGET_US ? service_gap : AUDIO_GAP_BUDGET_US;
         unsigned grown = audio_gap_lead(covered, audio_output_rate());
         if (grown > audio.adaptive_lead) audio.adaptive_lead = grown;
+        lead_stable_since = g_ticks;   /* upd13c: the decay waits again */
         transport_log("recover-stop", &b);
         error_op = "recover_stop";
         stop_snapshot = b;

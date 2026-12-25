@@ -255,14 +255,38 @@ static void snapshot(const struct acct_db *d, const struct acct_subject *subject
     int management = admin(subject) && subject->service!=ACCT_ENDPOINT_AUTH;
     for (unsigned i = 0; i < d->count; ++i) {
         const struct acct_record *r = &d->records[i];
-        if (!(r->flags & ACCT_ENABLED) && !management &&
-            !(subject->service==ACCT_ENDPOINT_AUTH && subject->safe_mode && r->uid == 500 && (r->flags & ACCT_PASSWORD_SET))) continue;
+        /* fx-secusers: every LIST/LOOKUP reports the account as it is on
+         * this boot: a Safe Mode session of CiukiAdministrator is enabled for
+         * LOGON and for the services its programs use (the registry broker
+         * admits a link only for an enabled LOOKUP record; sec-users su-12
+         * run 4c9c547c: every registry call of that session got ESRCH and Log
+         * Off stopped at "Registry changes could not be saved").
+         * Management (an administrator on the ACCOUNTS endpoint: User
+         * Accounts, an administrator session's lookups) also lists the
+         * accounts that are off. fx-secusers2 (lead decision 4): it shows
+         * CiukiAdministrator on in Safe Mode too, as Windows XP Home, where
+         * "The Administrator account is not displayed in User Accounts
+         * unless the computer is in Safe mode" (KB 290109); outside Safe Mode
+         * it shows the stored state. The stored flag never changes, and the
+         * SSH PROFILE rule below still reads it. */
+        int now = acct_enabled_now(r, subject->safe_mode);
+        if (!now && !management) continue;
         struct acct_public *p = &out->records[out->count++];
-        p->uid = r->uid; p->flags = (r->flags & ACCT_ENABLED) | (r->groups == ACCT_ADMIN ? 2u : 0u); p->groups = r->groups;
+        p->uid = r->uid; p->flags = (now ? ACCT_ENABLED : 0u) | (r->groups == ACCT_ADMIN ? 2u : 0u);
+        p->groups = r->groups;
         /* fx-accounts2: every blank-password account, for the Welcome
          * screen (log on with Enter), User Accounts (Remove Password) and
          * the network services (console logon only). */
         if (acct_blank(r)) p->flags |= ACCT_PUBLIC_BLANK_LOGON;
+        /* fx-uipolish: no password at all (User Accounts greys Remove
+         * Password; acct_blank needs a stored empty verifier). */
+        if (!(r->flags & ACCT_PASSWORD_SET)) p->flags |= ACCT_PUBLIC_NO_PASSWORD;
+        /* fx-secusers: LOGON's automatic-logon candidacy from the store's
+         * own state. A password set and later removed leaves the account
+         * blank (ACCT_BLANK) but the exception retired for good (contract
+         * 4.2), so the blank mark alone is not enough. */
+        if (subject->service == ACCT_ENDPOINT_AUTH && r->uid == 1000 && (r->flags & ACCT_READY_BLANK) && acct_blank(r) &&
+            d->auto_logon_uid == 1000 && !(d->flags & ACCT_AUTO_RETIRED)) p->flags |= ACCT_PUBLIC_AUTOLOGON;
         memcpy(p->name, r->name, 32); memcpy(p->picture, r->picture, 96);
     }
 }
@@ -341,6 +365,13 @@ static int skip_occupied_roots(struct acct_service *s, const struct acct_request
     }
     return -ENOSPC;
 }
+static void rekey_clear(struct acct_service *s) { acct_wipe(&s->rekey,sizeof(s->rekey)); }
+/* fx-pointprint c25: the journalled re-key (see adapter.h). The hook is best effort in every phase. */
+static void rekey_phase(struct acct_service *s,unsigned phase)
+{
+    if(s->rekey.pending && s->store.kernel.network_rekey)
+        (void)s->store.kernel.network_rekey(s->store.kernel.ctx,s->rekey.uid,phase,s->rekey.old_key,s->rekey.new_key);
+}
 static int commit_mutation(struct acct_service *s, struct acct_job *job)
 {
     struct acct_db *next=s->mutation;
@@ -352,6 +383,10 @@ static int commit_mutation(struct acct_service *s, struct acct_job *job)
     if(e==-EAGAIN) return e;
     if(!e) e=acct_publish_db(s,next);
     else if(e!=-ESRCH && e!=-ECANCELED) { s->available=0; s->faulted=1; }
+    /* fx-pointprint c24/c25: the new password is committed: the stored password list follows it (COMMIT). A failed commit sends nothing: the journal PREPARE
+     * wrote stays, and the next logon decides by its key whether the verifier was written (the journal is then the list) or not (the journal is stale). */
+    if(!e) rekey_phase(s,ACCT_REKEY_COMMIT);
+    rekey_clear(s);
     acct_wipe(next,sizeof(*next)); s->store.kernel.deallocate(s->store.kernel.ctx,next,sizeof(*next));
     s->mutation=NULL;
     return e;
@@ -359,6 +394,7 @@ static int commit_mutation(struct acct_service *s, struct acct_job *job)
 static int mutate(struct acct_service *s, struct acct_job *job)
 {
     if(s->mutation) return commit_mutation(s,job);
+    rekey_clear(s);                                  /* c24: no key of an earlier, abandoned change */
     int resumed=acct_store_write_resume(&s->store);
     if(resumed) {
         if(resumed!=-EAGAIN) { s->available=0; s->faulted=1; }
@@ -442,7 +478,18 @@ static int mutate(struct acct_service *s, struct acct_job *job)
     case ACCT_PASSWORD:
         if(!acct_password_valid(q->password) || strcmp(q->password,q->confirm)) { e=-EINVAL; break; }
         if(self && !acct_verify(r,q->old_password)) { e=-EACCES; break; }
-        e=acct_set_password(s,r,q->password); if(!e && r->uid==1000 && next->origin==ACCT_READY) retire_blank(next,r);
+        {   /* fx-pointprint c24: the user's own change proved the old password, so the stored network password list can follow it (Windows 98 "Change Windows
+             * Password"): the key of the old password from the old salt, the key of the new one from the new salt, handed over after the commit. An
+             * administrator's reset has no old password and keeps no list. */
+            struct acct_record before=*r; uint8_t old_key[32]; int ke=self && k->network_rekey ? acct_pwl_key(q->old_password,&before,old_key) : -1;
+            e=acct_set_password(s,r,q->password);
+            if(!e && !ke && !acct_pwl_key(q->password,r,s->rekey.new_key)) {
+                memcpy(s->rekey.old_key,old_key,32); s->rekey.uid=r->uid; s->rekey.pending=1;
+                rekey_phase(s,ACCT_REKEY_PREPARE);   /* c25: before the verifier is written: the list sealed under the new key is journalled first */
+            }
+            acct_wipe(old_key,sizeof(old_key)); acct_wipe(&before,sizeof(before));
+        }
+        if(!e && r->uid==1000 && next->origin==ACCT_READY) retire_blank(next,r);
         break;
     case ACCT_PICTURE:
         if(!acct_picture_syntax(q->picture) || !k->picture_valid(k->ctx,r->uid,q->picture)) { e=-EINVAL; break; }
@@ -496,6 +543,8 @@ static int mutate(struct acct_service *s, struct acct_job *job)
         s->mutation=next;
         return commit_mutation(s,job);
     }
+    rekey_phase(s,ACCT_REKEY_ABANDON);               /* c25: dropped before the verifier was written: the journal goes */
+    rekey_clear(s);
     acct_wipe(next,sizeof(*next)); k->deallocate(k->ctx,next,sizeof(*next)); return e;
 }
 static int profile(struct acct_service *s, struct acct_job *job, struct acct_response *out)

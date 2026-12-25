@@ -25,7 +25,9 @@ class ShellForkInputs(unittest.TestCase):
         data, raw, patch = shell.manifest()
         self.assertEqual(data["patch"]["sha256"], u.sha(patch))
         self.assertEqual(data["base"], "freecom-0.85a-sources.zip " + u.SOURCE_PINS["shell"][2])
-        self.assertEqual(set(data["changed"]), {"include/batch.h", "shell/batch.c", "shell/command.c", "shell/ver.c"})
+        self.assertEqual(set(data["changed"]), {"include/batch.h", "shell/batch.c", "shell/command.c", "shell/ver.c",
+                                                "lib/prprompt.c", "lib/lfnfuncs.c", "cmd/dir.c", "lib/filecomp.c",
+                                                "lib/exec.c"})
         self.assertEqual(json.loads(raw)["identity"], shell.IDENTITY)
 
     def test_patch_applies_exactly_and_changes_nothing_else(self):

@@ -4,6 +4,7 @@ The applet, user32, msconfig and ABI checks live in their suites (docs/validatio
 # SPDX-License-Identifier: MIT
 import os
 import re
+import runpy
 from pathlib import Path
 import subprocess
 import sys
@@ -48,6 +49,7 @@ class AccessToolsTests(unittest.TestCase):
                              "src/kernel/lib/sha256.c", "tests/host/rename_noreplace.c"], ["{drive}"],
                             ["-Wno-macro-redefined", "-Wl,--wrap=rename"])
         self.assertIn("PASS fx-bc-acc1 sigverif and vcm", out)
+        self.assertIn("PASS fx-updatedist round 8 sigverif", out)
 
     def test_net_time(self):
         """NET TIME: the SMB negotiate request and the server clock in its response."""
@@ -64,7 +66,9 @@ class AccessToolsTests(unittest.TestCase):
                   "-D__CIUKIOS__=1", "-D_DEFAULT_SOURCE=1", "-D__DYNAMIC_REENT__", "-nostdinc", "-isystem", str(resource),
                   "-I" + str(ROOT / "sdk/sysroot-overlay/include"), "-I" + str(ROOT / "src/kernel/include"),
                   "-I" + str(ROOT / "apps/desktop"), "-I" + str(ROOT / "apps/libdeskui"), "-I" + str(ROOT / "apps/accessories"),
-                  "-I" + str(ROOT / "apps/control"), "-isystem", str(sysroot)]
+                  "-I" + str(ROOT / "apps/control"),
+                  # Control Panel dependencies (fx-voodoo12: voodoo_settings.inc includes <w32/server.h>), shared helper
+                  *runpy.run_path(str(ROOT / "tests/host/control_host.py"))["INCLUDES"], "-isystem", str(sysroot)]
         sources = ["apps/desktop/serialkeys.c", "apps/desktop/serialkeys_desktop.c", "apps/desktop/settings.c",
                    "apps/desktop/desktop.c", "apps/desktop/client.c", "apps/desktop/shell.c", "apps/desktop/access_desktop.c",
                    "apps/control/app.c", "apps/accessories/msconfig_view.c", "apps/sysrecovery/sigverif.c",

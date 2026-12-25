@@ -109,7 +109,7 @@ bool probes_parse_selector(const char *s, unsigned len, uint32_t boot_flags, str
         "q3-lease-eio",
         /* f5-15C installers tier (title aliases of tests/win32/workloads.json) */
         "win32-diablo-shareware", "win32-sc", "win32-aoe-trial", "win32-half-life-uplink", "win32-ut-demo-348", "win32-wa", "win32-heroes3-demo", "win32-rct-demo", "win32-jazz2-shareware", "win32-ta-demo", "win32-play" };
-    static const char *const f6_names[] = { "net-arp", "browser" };
+    static const char *const f6_names[] = { "net-arp", "browser", "kmod-cycle" };   /* kmod-cycle: fx-kmod, probes/kmod_probe.c */
     const char *const *names = parsed.phase == 5 ? f5_names : parsed.phase == 6 ? f6_names : parsed.phase == 4 ? f4_names : parsed.phase == 3 ? f3_names : parsed.phase == 2 ? f2_names : parsed.phase == 1 ? f1_names : f0_names;
     unsigned count = parsed.phase == 5 ? ARRAY_SIZE(f5_names) : parsed.phase == 6 ? ARRAY_SIZE(f6_names) : parsed.phase == 4 ? ARRAY_SIZE(f4_names) : parsed.phase == 3 ? ARRAY_SIZE(f3_names) : parsed.phase == 2 ? ARRAY_SIZE(f2_names) : parsed.phase == 1 ? ARRAY_SIZE(f1_names) : ARRAY_SIZE(f0_names);
     bool known = false;

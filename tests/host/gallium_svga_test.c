@@ -12,9 +12,15 @@
  * whose request numbers and argument sizes are checked against the Linux
  * v6.1.100 UAPI (include/uapi/drm/vmwgfx_drm.h, the DRM_IOCTL_VMW_*
  * definitions of drivers/gpu/drm/vmwgfx/vmwgfx_drv.c:60-151). The end-to-end
- * run on the vmwgfx port is tests/host/gallium_svga_e2e_test.c. */
+ * run on the vmwgfx port is tests/host/gallium_svga_e2e_test.c.
+ *
+ * fx-drmrender: the capability display is a render client; the channel
+ * refuses (-EACCES, counted as refused) what Linux v6.1.100 drm_ioctl_permit
+ * refuses a render-node file (tests/host/drm_render_allow.h, drm_ioctl.c and
+ * vmwgfx_drv.c vmw_ioctls[]), before answering. */
 #include <drm/vmwgfx_drm.h>
 #include "ciuki_gallium.h"
+#include "drm_render_allow.h"
 #undef NDEBUG
 #include <assert.h>
 #include <dirent.h>
@@ -50,6 +56,7 @@ struct kernel {
     int cap_result;          /* GET_3D_CAP */
     struct request log[MAX_LOG];
     unsigned count, other;
+    unsigned refused;        /* fx-drmrender: drm_ioctl_permit's refusals */
 };
 
 static size_t copy_field(char *buffer, size_t *length, const char *value) {
@@ -68,6 +75,11 @@ static int channel(void *opaque, unsigned number, void *argument, size_t bytes) 
     struct request *r = &k->log[k->count++];
     r->number = number;
     r->bytes = bytes;
+    int permit = dra_render_permit(&dra_vmwgfx_table, number);   /* fx-drmrender: the display is a render client */
+    if (permit) {
+        k->refused++;
+        return permit;
+    }
     if (number == DRM_IOCTL_VERSION) {
         assert(bytes == sizeof(struct drm_version));
         struct drm_version *v = argument;
@@ -123,6 +135,7 @@ static struct cm_display display_for(struct kernel *k) {
     d.depth_bits = 24;
     d.double_buffer = 1;
     d.read_only = 1;
+    d.render = 1;   /* fx-drmrender */
     d.opaque = k;
     d.ioctl = k ? channel : NULL;
     return d;
@@ -201,7 +214,7 @@ int main(void) {
         expect_version_pairs(&k, 0, 3);
         const uint32_t p[] = {DRM_VMW_PARAM_3D};
         expect_params(&k, 6, p, 1);
-        assert(!k.other);
+        assert(!k.other && !k.refused);
     }
     assert(open_fds() == fds);
     printf("PASS svga no-3d: 7 requests (VERSION x6, GET_PARAM 3D) x40 rounds, descriptors released (%u open "
@@ -224,7 +237,7 @@ int main(void) {
         expect_params(&k, 6, p, 4);
         assert(k.count == 11);
         assert(k.log[10].number == VMW_GET_3D_CAP && k.log[10].max_size == FIFO_3D_CAPS_BYTES && k.log[10].buffer);
-        assert(!k.other);
+        assert(!k.other && !k.refused);
     }
     printf("PASS svga legacy-3d: 11 requests, GET_3D_CAP of %u bytes into a client buffer, refused at caps\n",
            FIFO_3D_CAPS_BYTES);
@@ -254,7 +267,7 @@ int main(void) {
         expect_params(&k, 6, p, 10);
         assert(k.count == 17);
         assert(k.log[16].number == VMW_GET_3D_CAP && k.log[16].max_size == 262u * 4u && k.log[16].buffer);
-        assert(!k.other);
+        assert(!k.other && !k.refused);
     }
     printf("PASS svga gb-vgpu10: 17 requests in vmw_ioctl_init's order, GET_3D_CAP of 1048 bytes, refused at caps\n");
 

@@ -17,8 +17,10 @@
 #include <ciuki/abi.h>
 #pragma clang diagnostic pop
 #include "../../apps/control/configuration.h"
+#include "../private/setup_network.h"
 #include "../../apps/desktop/settings_io.h"
 int ciuki_devctl(int,uint32_t,void *,uint32_t);
+int ciuki_devices(struct ciuki_devices_info *);
 static int map_fd=-1;
 static char map_path[272];
 static struct ciuki_setup_fat map_record;
@@ -76,6 +78,26 @@ static int n_mkdir(void *ctx,char drive,const char *rel)
     (void)ctx; char path[272]; int e=path_of(path,sizeof(path),drive,rel); if(e)return e;
     return mkdir(path,0777) ? -errno : 0;
 }
+static int n_create(void *ctx,char drive,const char *rel,bool directory,const char *alias)
+{
+    char full[272]; int e=path_of(full,sizeof(full),drive,rel); if(e)return e;
+    char *base=strrchr(full,'/');
+    struct ciuki_setup_fat q={.version=CIUKI_SETUP_FAT_VERSION,.size=sizeof(q),
+        .attributes=directory ? 16 : 32,.cluster_index=CIUKI_SETUP_INDEX_NONE};
+    snprintf(q.name,sizeof(q.name),"%s",base+1);
+    snprintf(q.alias,sizeof(q.alias),"%s",alias);
+    base[1]=0;
+    (void)ctx; int h=open(full,O_RDONLY|O_DIRECTORY|O_CLOEXEC); if(h<0)return -errno;
+    e=ciuki_devctl(h,CIUKI_SETUP_FAT_CREATE,&q,sizeof(q))<0 ? -errno : 0;
+    int c=n_close(NULL,h); return e ? e : c;
+}
+static int n_verify_alias(void *ctx,char drive,const char *rel)
+{
+    int h=n_open(ctx,drive,rel,false); if(h<0)return h;
+    struct ciuki_setup_fat q={.version=CIUKI_SETUP_FAT_VERSION,.size=sizeof(q),.cluster_index=CIUKI_SETUP_INDEX_NONE};
+    int e=ciuki_devctl(h,CIUKI_SETUP_FAT_VERIFY_ALIAS,&q,sizeof(q))<0 ? -errno : 0;
+    int c=n_close(ctx,h); return e ? e : c;
+}
 static int n_attrib(void *ctx,char drive,const char *path,uint8_t attr)
 {
     int h=n_open(ctx,drive,path,false); if(h<0)return h;
@@ -119,9 +141,17 @@ static int config_write(void *ctx,const char *path,const void *data,unsigned byt
 }
 static int config_mkdir(void *ctx,const char *path)
 { struct configure_context *c=ctx; return n_mkdir(NULL,c->drive,st_install_path(c->drive==install_drive ? install_layout : 0,path)); }
-static int config_network(void *ctx,struct net_config_identity ids[2])
+static int config_network(void *ctx,struct net_config_identity ids[2],bool *usable)
 {
     (void)ctx; memset(ids,0,sizeof(*ids)*2);
+    *usable=false;
+    struct ciuki_devices_info *devices=calloc(1,sizeof(*devices));
+    if(!devices)return -ENOMEM;
+    devices->version=CIUKI_DEVICES_VERSION;devices->size=sizeof(*devices);
+    /* An unreadable inventory means no adapter Setup can name: keep the
+     * missing-file DHCP fallback instead of refusing the installation. */
+    if(ciuki_devices(devices)>=0)*usable=st_network_adapter(devices)!=NULL;
+    free(devices);
     int h=open("/dev/net",O_RDONLY|O_CLOEXEC); if(h<0)return -errno;
     struct ciuki_setup_net q={.version=CIUKI_SETUP_FAT_VERSION,.size=sizeof(q)};
     int e=ciuki_devctl(h,CIUKI_SETUP_NET_QUERY,&q,sizeof(q))<0 ? -errno : 0;
@@ -151,7 +181,8 @@ static int preflight(void *ctx,const struct setup_answers *a)
     (void)a; st_native_cleanup(); struct st_info info;
     int e=n_info(ctx,'C',"system/BOOT.CFG",&info);
     struct net_config_identity ids[2];
-    return e ? e : config_network(NULL,ids);
+    bool usable;
+    return e ? e : config_network(NULL,ids,&usable);
 }
 int st_native_media(void *,bool,bool *,uint32_t *);
 int st_native_restart(void *);
@@ -162,6 +193,6 @@ static void n_sleep(void *ctx,unsigned ms)
 { (void)ctx; struct timespec t={.tv_sec=ms/1000,.tv_nsec=(long)(ms%1000)*1000000}; while(nanosleep(&t,&t) && errno==EINTR) {} }
 const struct st_platform *st_native_platform(void)
 {
-    static const struct st_platform p={NULL,preflight,n_open,n_read,n_write,n_seek,n_sync,n_close,n_info,n_mkdir,n_attrib,n_cluster,n_configure,st_native_media,n_ms,n_sleep,st_native_restart,st_native_power_query};
+    static const struct st_platform p={NULL,preflight,n_open,n_read,n_write,n_seek,n_sync,n_close,n_info,n_mkdir,n_attrib,n_cluster,n_configure,st_native_media,n_ms,n_sleep,st_native_restart,st_native_power_query,n_create,n_verify_alias};
     return &p;
 }

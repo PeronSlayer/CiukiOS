@@ -3,8 +3,13 @@
 #ifndef CIUKI_TEST_FAKE_VFS_H
 #define CIUKI_TEST_FAKE_VFS_H
 #include "../../../apps/files/model.h"
+/* fx-explorerkeys: a harness may size the tree for its fixtures (-DFAKE_NODES=..., -DFAKE_DATA=...). */
+#ifndef FAKE_NODES
 #define FAKE_NODES 160
+#endif
+#ifndef FAKE_DATA
 #define FAKE_DATA 40000
+#endif
 struct fake_node { char path[FM_PATH]; struct fm_meta meta; unsigned char data[FAKE_DATA]; int live; };
 extern struct fake_node fake_nodes[FAKE_NODES];
 extern int fake_countdown, fake_operations, fake_metadata_count, fake_short_io;

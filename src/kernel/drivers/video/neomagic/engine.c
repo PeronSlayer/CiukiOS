@@ -123,6 +123,7 @@ int neo_idle(struct neo_engine *s)
 void neo_quarantine(struct neo_engine *s,const char *reason)
 {
     s->quarantined=true; s->active=false; s->reason=reason;
+    s->resident_first=s->resident_end=0;
     /* Quarantine is not idle proof. Cursor disable also needs independent
      * proof: MMIO can disappear (explicit X.Org NeoHideCursor warning). */
     s->cpu_safe=false;
@@ -142,7 +143,9 @@ static bool rectangle(const struct neo_engine *s,const struct fb_rect *r)
 {
     return r && r->x>=0 && r->y>=0 && r->width>=0 && r->height>=0 &&
         (uint64_t)(uint32_t)r->x+(uint32_t)r->width<=s->fb.width &&
-        (uint64_t)(uint32_t)r->y+(uint32_t)r->height<=s->fb.height;
+        ((uint64_t)(uint32_t)r->y+(uint32_t)r->height<=s->fb.height ||
+         (s->resident_end && (uint32_t)r->y>=s->resident_first &&
+          (uint64_t)(uint32_t)r->y+(uint32_t)r->height<=s->resident_end));
 }
 static int prepare(struct neo_engine *s)
 {
@@ -285,6 +288,47 @@ int neo_mono(void *ctx,const struct fb_rect *r,const void *rows,uint32_t stride,
     }
     return 0;
 }
+/* neofb_pan_display: DWORD start address, preserving GR0E high nibble.
+ * Register-only helper is also the display reclaim hook. */
+static void scanout(struct neo_engine *s,uint32_t row)
+{
+    if (!s->io.indexed || !s->io.indexed_write) return;
+    uint32_t base=row*s->fb.pitch/4;
+    uint8_t lock=s->io.indexed(s->io.ctx,true,0x09);
+    s->io.indexed_write(s->io.ctx,true,0x09,0x26);
+    s->io.indexed_write(s->io.ctx,false,0x0c,(uint8_t)(base>>8));
+    s->io.indexed_write(s->io.ctx,false,0x0d,(uint8_t)base);
+    uint8_t ext=s->io.indexed(s->io.ctx,true,0x0e);
+    s->io.indexed_write(s->io.ctx,true,0x0e,(ext&0xf0u)|((base>>16)&15u));
+    s->io.indexed_write(s->io.ctx,true,0x09,lock);
+}
+static void scanout_home(void *ctx) { scanout(ctx,0); }
+static int wait_vblank(void *ctx)
+{
+    struct neo_engine *s=ctx;
+    if (!current(s) || !s->io.input_status) return -EOPNOTSUPP;
+    uint64_t start=s->io.now(s->io.ctx);
+    bool outside=false;
+    for (unsigned i=0;i<NEO_POLL_LIMIT;i++) {
+        uint8_t value=s->io.input_status(s->io.ctx);
+        if (value==255) return -EIO;
+        if (!(value&8u)) outside=true;
+        else if(outside)return 0;
+        if(s->io.now(s->io.ctx)-start>=80000)return -ETIMEDOUT;
+    }
+    return -ETIMEDOUT;
+}
+static int flip(void *ctx,uint32_t row,bool wait)
+{
+    struct neo_engine *s=ctx;
+    if(!current(s) || !s->io.indexed || !s->io.indexed_write)return -EOPNOTSUPP;
+    uint64_t base=(uint64_t)row*s->fb.pitch;
+    if((base&3u) || base>=0x400000u || (row &&
+       (row<s->resident_first || (uint64_t)row+s->fb.height>s->resident_end)))return -EINVAL;
+    int e=sync_engine(s);if(e)return e;
+    scanout(s,row);
+    return wait ? wait_vblank(s) : 0;
+}
 int neo_setup(struct neo_engine *s,const struct neo_io *io,const struct fb_device *d,
               uint8_t *cursor,uint32_t offset)
 {
@@ -295,7 +339,7 @@ int neo_setup(struct neo_engine *s,const struct neo_io *io,const struct fb_devic
     s->ops=(struct accel_ops){.ctx=s,.sync=sync_engine,.copy_rect=copy,.fill_rect=fill,
         .cursor_set=neo_cursor_set,.cursor_move=neo_cursor_move,.cursor_show=neo_cursor_show,
         .stop=neo_stop,.capabilities=capabilities,.cpu_ready=cpu_ready,.write_rect=write_rows,
-        .set_pause=set_pause};
+        .set_pause=set_pause,.flip=flip,.wait_vblank=wait_vblank,.panic_home=scanout_home};
     /* No pixel command in setup; fbdev_accel_probe owns all writes/DM9. */
     return 0;
 }

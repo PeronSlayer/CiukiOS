@@ -162,8 +162,15 @@ Pure model functions (`sdk/libciuki/intl_model.h`, no I/O): `cim_language`,
   `<profile>/Settings/desktop.cfg` holds the user's choice (Control Panel).
   An absent line means "no choice": the next level applies.
 - Setup (`apps/setup/app.c` `st_language_choose`, `apps/control/configuration.c`):
-  Italian also writes `regional_locale=it_IT` defaults and preselects the
-  Italian 142 keyboard and Europe/Rome while the user has not chosen them.
+  the chosen language also selects the formats, as Windows' Regional Settings
+  do: Italian writes the `it_IT` defaults, English the `en_US` ones, replacing
+  the image's own default (`config/desktop-defaults.cfg` has an English UI with
+  `it_IT` formats; until fx-vmpolish an English installation kept that region
+  and showed `3,60 GB`). Italian also preselects the Italian 142 keyboard and
+  Europe/Rome while the user has not chosen them. Setup's own pages use the
+  chosen language's decimal separator; HARDWARE.TXT stays English. After the
+  installation every size follows Regional Settings (`ciuki/sizefmt.h`), not the
+  interface language.
 
 ## 5. Plumbing
 
@@ -225,6 +232,23 @@ Rules:
 - Program and product names stay as they are (CiukiOS, CiukNote, DOS Box,
   NetSurf); the tagline stays English.
 - Kernel, boot, serial and log messages are not marked.
+  - One exception has no catalog either: the display recovery screens (the
+    VGA text step, the frame notice drawn into a held session's frame, and
+    the bilingual orphan notice) are translated in
+    `src/kernel/core/recovery_text.h`. A recovery never reads the disk and
+    the kernel has no catalog or domain, so the English and Italian texts are
+    compiled in there; `scripts/l10n.py` does not see them. Rules: Latin-1
+    bytes only (never UTF-8), CP437-safe (section 9: lower-case accented
+    vowels only, no À È Ì Ò Ù), at most 80 columns a line. The kernel picks
+    the language from the desktop's `CIUKI_DISPLAY_LANGUAGE` report (the
+    desktop sends `ciuki_intl_language()` at start and on change), else a held
+    DOS session's own language (`CIUKI_DOSVM_BOOT_ITALIAN`), else English.
+    `tests/host/console_latency_test.c` locks every VGA cell of the three
+    texts. Their Italian terms follow the glossary (section 7) and the desktop
+    catalog's "Display recovery" = "Ripristino dello schermo"
+    (`apps/desktop/po/it.po`); change both together. A new language adds its
+    text beside the others in that header, a `CIUKI_DISPLAY_LANGUAGE_*` value
+    and its rows in that test.
 - Not user text (a protocol keyword, a file name, a font face): leave it
   unmarked and, when the lint flags it, add `/* l10n-ignore */` on the line.
 - Errors: show `ciuki_strerror(errno)` (Italian table when the UI language is
@@ -297,6 +321,11 @@ English layout (and its goldens) stays pixel-identical (lane desktop:
 
 ## 7. Glossary (Windows 98/XP Italian; mandatory for every lane)
 
+**Checked against the Italian Windows 98 SE media on 2026-11-29 (lane `itterms`)**: the full table of terms with the
+resource each comes from, the catalogue changes and the deliberate differences are in
+`docs/design/localization-win98it-glossary.md`; the rows below were corrected to match it (the start button is
+**Start**, the menu **menu Avvio**; the Start menu's Documents item is **Dati recenti**).
+
 Style: commands and buttons in the imperative (Apri, Salva, Chiudi);
 instructions in the infinitive ("Fare clic su Avanti"), impersonal errors
 ("Impossibile trovare il file"), no *Lei*/*tu*; sentence capitalization
@@ -309,11 +338,12 @@ never E'); `...` kept; "CiukiDOS mode" is **modalità CiukiDOS**, never MS-DOS.
 |---|---|
 | Desktop | Desktop |
 | My Computer / Computer | Risorse del computer |
-| My Documents / Documents | Documenti |
+| My Documents | Documenti |
+| Documents (Start menu item: recent documents) | Dati recenti |
 | Recycle Bin | Cestino |
 | Network Neighborhood | Risorse di rete |
 | Entire Network | Intera rete |
-| Start (button) | Avvio |
+| Start (button) | Start |
 | Start menu | menu Avvio |
 | Taskbar | barra delle applicazioni |
 | Taskbar & Start Menu | Barra delle applicazioni e menu Avvio |
@@ -324,7 +354,7 @@ never E'); `...` kept; "CiukiDOS mode" is **modalità CiukiDOS**, never MS-DOS.
 | Settings | Impostazioni |
 | Find | Trova |
 | Files or Folders... | File o cartelle... |
-| People... | Persone... |
+| People... | Contatti... |
 | On the Internet | In Internet |
 | Help (Start menu) | Guida in linea |
 | Help topics | Argomenti della Guida |
@@ -356,11 +386,11 @@ never E'); `...` kept; "CiukiDOS mode" is **modalità CiukiDOS**, never MS-DOS.
 | Arrange Icons | Disponi icone |
 | Line Up Icons | Allinea icone |
 | Auto Arrange | Disposizione automatica |
-| Cascade Windows | Disponi finestre a cascata |
-| Tile Windows Horizontally | Affianca finestre orizzontalmente |
-| Tile Windows Vertically | Affianca finestre verticalmente |
+| Cascade Windows | Sovrapponi le finestre |
+| Tile Windows Horizontally | Affianca le finestre orizzontalmente |
+| Tile Windows Vertically | Affianca le finestre verticalmente |
 | Minimize All Windows | Riduci a icona tutte le finestre |
-| Undo Minimize All | Annulla Riduci a icona tutto |
+| Undo Minimize All | Annulla Riduci tutto a icona |
 | Wallpaper | Sfondo |
 | Screen Saver | Screen saver |
 | Task Manager | Gestione attività |
@@ -430,7 +460,7 @@ never E'); `...` kept; "CiukiDOS mode" is **modalità CiukiDOS**, never MS-DOS.
 | Properties | Proprietà |
 | Explore | Esplora |
 | Send To | Invia a |
-| Quick View | Visualizzazione rapida |
+| Quick View | Anteprima |
 | File (menu) | File |
 | Edit (menu) | Modifica |
 | View (menu) | Visualizza |
@@ -470,7 +500,8 @@ never E'); `...` kept; "CiukiDOS mode" is **modalità CiukiDOS**, never MS-DOS.
 | path | percorso |
 | File name / File type | Nome file / Tipo file |
 | Size | Dimensione |
-| Modified | Data modifica |
+| Modified (details column) | Modificato |
+| Last modified (properties) | Ultima modifica |
 | Attributes | Attributi |
 | Read-only / Hidden / Archive / System | Sola lettura / Nascosto / Archivio / Sistema |
 | Free space / Used space / Capacity | Spazio disponibile / Spazio utilizzato / Capacità |
@@ -494,8 +525,8 @@ never E'); `...` kept; "CiukiDOS mode" is **modalità CiukiDOS**, never MS-DOS.
 | Control Panel | Pannello di controllo |
 | Add/Remove Programs | Installazione applicazioni |
 | Add New Hardware | Installazione nuovo hardware |
-| Accessibility Options | Opzioni Accessibilità |
-| Date/Time | Data/ora |
+| Accessibility Options | Accesso facilitato |
+| Date/Time | Data e ora |
 | Time zone | Fuso orario |
 | Daylight saving time | ora legale |
 | Display | Schermo |
@@ -503,7 +534,8 @@ never E'); `...` kept; "CiukiDOS mode" is **modalità CiukiDOS**, never MS-DOS.
 | Colors | Colori |
 | Refresh rate | Frequenza di aggiornamento |
 | Appearance | Aspetto |
-| Fonts | Caratteri |
+| Fonts (folder) | Tipi di carattere |
+| Font (typeface in a dialog) | Tipo di carattere |
 | Keyboard | Tastiera |
 | Keyboard layout | Layout di tastiera |
 | Mouse / pointer | Mouse / puntatore |
@@ -522,7 +554,7 @@ never E'); `...` kept; "CiukiDOS mode" is **modalità CiukiDOS**, never MS-DOS.
 | Users / User Accounts | Utenti / Account utente |
 | System Properties | Proprietà del sistema |
 | Device Manager | Gestione periferiche |
-| device | periferica |
+| device | periferica (never "dispositivo") |
 | driver | driver |
 | Hardware Profiles | Profili hardware |
 | Performance | Prestazioni |
@@ -536,9 +568,9 @@ never E'); `...` kept; "CiukiDOS mode" is **modalità CiukiDOS**, never MS-DOS.
 | Disk Management | Gestione disco |
 | Scheduled Tasks | Operazioni pianificate |
 | System Information | Informazioni di sistema |
-| Resource Meter | Indicatore risorse |
-| System Configuration Utility | Utilità configurazione di sistema |
-| Registry Editor | Editor del Registro di sistema |
+| Resource Meter | Misuratore risorse |
+| System Configuration Utility | Utilità di configurazione di sistema |
+| Registry / Registry Editor | Registro di configurazione / Editor del Registro di configurazione |
 | System File Checker | Controllo file di sistema |
 | Backup | Backup |
 | CiukiDOS Prompt | Prompt di CiukiDOS |
@@ -557,10 +589,10 @@ never E'); `...` kept; "CiukiDOS mode" is **modalità CiukiDOS**, never MS-DOS.
 | CD Player | Lettore CD |
 | Sound Recorder | Registratore di suoni |
 | Image Viewer | Visualizzatore immagini |
-| Magnifier | Lente di ingrandimento |
+| Magnifier | Magnifier (Windows 98 keeps the English name; Paint's tool stays "Lente di ingrandimento") |
 | Clock | Orologio |
-| Phone Dialer | Composizione numeri |
-| Briefcase | Valigetta |
+| Phone Dialer | Connessione telefonica |
+| Briefcase | Sincronia file |
 | Help Topics | Argomenti della Guida |
 
 ### 7.6 Network
@@ -592,7 +624,7 @@ never E'); `...` kept; "CiukiDOS mode" is **modalità CiukiDOS**, never MS-DOS.
 | Default printer | Stampante predefinita |
 | Set as Default | Imposta come predefinita |
 | Print queue | Coda di stampa |
-| Pause Printing | Sospendi stampa |
+| Pause Printing | Interrompi stampa |
 | Purge Print Documents | Elimina documenti in stampa |
 | Paper size | Formato carta |
 | Orientation / Portrait / Landscape | Orientamento / Verticale / Orizzontale |
@@ -607,10 +639,10 @@ never E'); `...` kept; "CiukiDOS mode" is **modalità CiukiDOS**, never MS-DOS.
 |---|---|
 | Battery | Batteria |
 | Power Meter | Misuratore alimentazione |
-| Plugged in | Alimentazione da rete |
-| Running on batteries | Alimentazione a batteria |
-| Turn off monitor | Spegni monitor |
-| Turn off hard disks | Spegni dischi rigidi |
+| Plugged in | Alimentazione da rete elettrica |
+| Running on batteries | Alimentazione a batterie |
+| Turn off monitor | Spegni il monitor |
+| Turn off hard disks | Disattiva i dischi rigidi |
 | It's now safe to turn off your computer. | È ora possibile spegnere il computer. |
 
 ### 7.9 Accounts and security
@@ -673,7 +705,7 @@ only 85h; the pinned `CMD-IT.COM` therefore renders correctly in CP437.
 
 The desktop Start menu (top level, Find, Settings, Documents, Help,
 Programs groups), the taskbar menu, the Toolbars and toolbar menus, the
-power menu, the Start button ("Avvio") and the tray tooltips are marked
+power menu, the Start button ("Start", fx-itterms; it read "Avvio" before) and the tray tooltips are marked
 (`apps/desktop/shell.c`) and translated (`apps/desktop/po/it.po`, 71
 strings); the Control Panel's Display language strings are in
 `apps/control/po/it.po`. `tests/host/l10n/test_pilot.py` renders the
@@ -795,3 +827,71 @@ Correcting the unverified keys needs the Windows 98 resources themselves (a reso
 - New label: the item popup's default item of a registration file is `Mer&ge` (Windows 98's regfile verb;
   Italian `&Unisci`, unverified against an Italian Windows resource), exclusive with the drive-only items that share
   G/U.
+
+## 11. Windows 98 Italian program names (fx-itnames)
+
+Directive `docs/directives/fx-itnames.md` (2026-12-17). An audit of ciukios.com proposed eight renames. Each was checked
+against the **Italian Windows 98 SE installation media** supplied by the owner (`third_party/mswin98se/Win98SE.iso`,
+ignored, never committed). Method: the CABs of `win98/` were extracted and the `[Strings]` sections of the Setup INFs,
+the string tables of `rsrcmtr.exe`, `regedit.exe`, `msconfig.exe`, and the Help (`windows.chm`, `dialer.chm`) were read.
+Only terms are recorded here. The Microsoft Language Portal is an interactive search page with no stable per-term URL
+and the media are the stronger primary source, so it was not used. One secondary source agrees on Briefcase: the
+Camera di Commercio di Pavia's Windows 98 course (<https://www.pv.camcom.gov.it/files/Intranet/Materiale_didattico/Area_informatica/Corso_Windows_98.doc>)
+and 01net (<https://www.01net.it/sincronizzare-il-notebook-con-il-desktop/>: File > Nuovo > Sincronia file).
+
+| English (CiukiOS) | Audit's proposal | Windows 98 SE Italian (source) | Result |
+| --- | --- | --- | --- |
+| Resource Meter | Indicatore risorse | **Misuratore risorse**: `appletpp.inf` `SysMeter_Desc`, `SYSMETEROpt_DESC` "Misuratore risorse di sistema"; `rsrcmtr.exe` window title and text. "Indicatore risorse" occurs nowhere. | kept |
+| Quick View | Visualizzazione rapida | **Anteprima**: `appletpp.inf` `FV_DESC`, `QVplus_DESC`; `windows.chm` "in anteprima". "Visualizzazione rapida" occurs nowhere; it is only a search keyword in CiukiOS. | kept (round 2: the Quick View help text still named the command "Visualizzazione rapida"; fixed, see below) |
+| Briefcase | Valigetta | **Sincronia file**: `net.inf` `Briefcase_Desc`, `FS_Desc`, `CreateBrief_Desc` "Crea Sincronia file"; `windows.chm` (8 topics). "Valigetta" occurs nowhere in the media. | kept |
+| Phone Dialer | Composizione numeri | **Connessione telefonica**: `appletpp.inf` `DIALER_DESC`, `DialerOpt_DESC`; `dialer.chm`. "Composizione numeri" occurs nowhere. | kept |
+| Dial-Up Networking | Accesso remoto | **Accesso remoto**: `rna.inf` `Remote_Desc`, `PUI_DESC_RNA`. | kept (already used everywhere) |
+| Mail and News | Posta e notizie | No Italian name: the media show **Outlook Express** (`oe9x50.inf` `OUTLOOK`) and keep "Mail and News" in English ("Leggimi (Mail and News)", `STR_MN_README`); the old IE4 names were "Posta elettronica" and "News" (`STR_MAIL_OLD`, `STR_NEWS_OLD`). "Posta e notizie" and "Posta e news" occur nowhere. | no reliable name: kept **Posta e news** (Start menu, window title, help and About all agree) |
+| Registry Editor | Editor del Registro di sistema | **Editor del Registro di configurazione**: `regedit.exe` window title, About, status texts; `msinfo.inf` "Controllo del Registro". "Registro di sistema" does not appear in `regedit.exe`. | kept |
+| Log Viewer | Visualizzatore registri | no Windows 98 program (CiukiOS's own); the audit's single name was adopted | **changed**: window title, About menu and About text now read Visualizzatore registri, as the Start menu already did (was "Visualizzatore log") |
+
+Other differences found by comparing every Start menu, Accessories and System Tools name with the INF `[Strings]`:
+
+| English (CiukiOS) | Was | Now | Source |
+| --- | --- | --- | --- |
+| System Configuration (Start menu, About, notices, terminal help) | Configurazione di sistema (the window title and menu already read Utilità di configurazione di sistema) | **Utilità di configurazione di sistema** everywhere | `msconfig.exe` window title and About command |
+| CiukiOS Update ("Update program" text, rolled-back balloon) | Aggiornamenti di CiukiOS / Aggiornamento di CiukiOS annullato | **CiukiOS Update** (the program name stays English, as Italian Windows 98 kept "Windows Update") | owner decision; Start menu, Control Panel, title and help already read CiukiOS Update |
+
+Every other program label (Calcolatrice, Mappa caratteri, Lettore CD, Registratore di suoni, Controllo volume, Lettore
+multimediale, Campo minato, Solitario, Connessione diretta via cavo, Visualizzatore Appunti, Monitor di sistema,
+Operazioni pianificate, Stampanti, Pannello di controllo, Esplora risorse, Utilità di sistema, Svago, Giochi,
+Comunicazioni) matches the INF string of the same program. CiukiOS-only programs (Disk Management, Hardware Report,
+Image Viewer, Task Manager, Welcome, Terminal, Music Player and the like) have no Windows 98 name and keep theirs.
+
+**Edition names.** User-visible Italian text calls the games edition "edizione Giochi" (`scripts/make_update.py`
+`for_it`); file names (`...-games-disk.zip`) and English text ("Games edition") do not change.
+
+**Setup stop page.** The "Everything else" line of `apps/setup/pages.c` is built from translatable pieces with the
+msgctxt "hardware categories that passed": one passed category has its own sentence (gender and number agree), several
+share "%s are supported." with the list joined by commas and a translatable last conjunction. Italian reads
+"Firmware, disco rigido, CD-ROM, scheda video e dispositivi di input sono supportati." The input category is
+"dispositivi di input" (masculine) rather than the glossary's "periferiche di input" so that every list of two or more
+agrees ("supportati") whichever categories passed: display and input are the only feminine candidates and
+"periferiche di input" would make a list of only those two ungrammatical. Frames: `it-hardware-refusal-1..4`
+(`tests/host/setup/goldens.json`); text rows: `setupui_test.h`.
+
+**Round 2 (2026-12-17, review r1 follow-ups).**
+
+- *Quick View help.* The Anteprima help topic (`apps/accessories/po/it.po`) told the user to choose "Visualizzazione
+  rapida" from the context menu; the command is "Anteprima" (as the Windows 98 SE media show), so the claim above that
+  the catalogues read Anteprima everywhere was wrong for that sentence. Fixed. "Visualizzazione rapida" now remains only
+  as a search keyword of the topic.
+- *Automatic Skip Driver.* One Italian name everywhere: **Agente di esclusione automatica**, the Windows 98 SE value of
+  `ASD_NAME` in `msinfo.inf` (`win98/PRECOPY2.CAB`, line `ASD_NAME = "Agente di esclusione automatica"`, re-read from the
+  media in round 2). Replaces "Salto automatico driver" (System Configuration tab, help, About) and "Esclusione automatica
+  driver" (notices of the desktop). The accessories texts that said "l'agente Salto automatico driver" now read "l'Agente
+  di esclusione automatica" because the name already contains the noun.
+- *Games edition shortcuts.* `scripts/build_games_edition.py` writes the English byte string "<title> (Games edition)"
+  into each installed shortcut, which cannot depend on the user's language. The desktop now translates that exact trailing
+  suffix when it draws the Start menu (`shortcut_menu_label` in `apps/desktop/shell_g18.h`, also used by the Programs list
+  window): msgid "(Games edition)" in the desktop domain, Italian "(edizione Giochi)". The title is untouched; English
+  output is the stored label byte for byte; the on-disk shortcut and its removal token do not change.
+- *Smaller fixes.* "CiukiOS Update: aggiornamento annullato" (rolled-back balloon title, 39 bytes of a 64-byte title);
+  the System Configuration About text reads "Utilità di configurazione di sistema di CiukiOS - ..." like the other About
+  texts; the Setup hardware row "Display" reads **Scheda video** (the Windows 98 Device Manager term), matching the stop
+  page; the Briefcase help names its commands "Nuova Sincronia file" and "Apri Sincronia file" as the menus do.

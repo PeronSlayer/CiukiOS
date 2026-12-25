@@ -8,6 +8,7 @@
  * 3DFXPS.DLL's counterpart: one refresh rate, gamma in tenths, one vertical
  * sync setting, saved in C:\WINDOWS\GLIDEENV.BAT (here in memory).
  * SPDX-License-Identifier: MIT */
+#include "present_stub.h"
 #include "control.h"
 #include "acc_test.h"
 #include "display_fixture.h"

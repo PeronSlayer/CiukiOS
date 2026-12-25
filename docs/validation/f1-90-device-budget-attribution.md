@@ -1,6 +1,6 @@
 # F1-90: device budget attribution and the audio refill class
 
-Directive: `docs/directives/f1-90-device-budget-attribution-audio-refill.md`.
+Directive: `docs/directives/f1-90-device-budget-attribution-audio-refill.md` (in git history).
 Contract: R2/R3 of `docs/design/win98-class-resource-management.md`.
 Research checked on 2026-10-21.
 

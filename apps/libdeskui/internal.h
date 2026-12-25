@@ -8,6 +8,9 @@ int du_clipboard_paste_ready(void);
  * 1..DESK_SETTING_LAST, flags DESK_SETTING_NOTIFY for a change, value). */
 void du_setting_note(unsigned section, unsigned flags, unsigned value);
 unsigned du_shell_state_bits(void);   /* the desktop's DESK_SHELLSTATE_* bits, 0 before the first */
+/* fx-uiperf round 2: how many SHELLSTATE records (a change or the current value a new window receives) this
+ * process's windows took; Files' folder windows share the value only after one came (apps/files/app.c). */
+unsigned du_shell_state_serial(void);
 #include "deskui.h"
 /* Cancel pointer interaction without inventing keyboard releases. */
 void du_pointer_release(struct du_ui *);
@@ -43,8 +46,12 @@ int du_edit_key(struct du_ui *, struct du_widget *, unsigned code);
 void du_edit_press(struct du_widget *, int x, int extend);
 void du_edit_press_at(struct du_widget *, int x, int y, int extend);   /* fx-renameedit: a wrapped label editor's line */
 void du_draw_edit(struct du_canvas *, struct du_widget *, int focused);
+struct du_rect du_edit_caret(struct du_widget *);
 void du_text_font_n(struct du_canvas *, int font, int x, int y, const char *, size_t cells, uint32_t);   /* fx-renameedit: a label editor's font */
 void du_draw_button(struct du_canvas *, const struct du_widget *, int focused);
+/* fx-vmpolish: where a push button's label starts: centred in the box with an
+ * icon of `icon` pixels before it (0: none), the capitals centred in height. */
+void du_button_text_at(struct du_rect box, const char *text, int icon, int *x, int *y);
 
 /* list.c */
 size_t du_label_wrap_line(int font, const char *s, int room);   /* fx-renameedit: the icon label's line break */

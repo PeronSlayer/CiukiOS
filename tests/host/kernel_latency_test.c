@@ -51,6 +51,8 @@ static kwork_fn deferred_fn;
 static void *deferred_arg;
 #ifndef HOST_REAL_WORK
 bool kwork_queue(kwork_fn fn, void *arg) { deferred_fn=fn; deferred_arg=arg; return true; }
+/* fx-w32wake round 3: a latch (work.h) is the same one deferred callback here. */
+void kwork_latch_raise(struct kwork_latch *latch) { deferred_fn=latch->fn; deferred_arg=latch->arg; }
 #endif
 #ifndef HOST_SYNC_TIMERS
 uint64_t deadline_after_ms(uint32_t ms) { return g_ticks+ms; }
@@ -86,7 +88,9 @@ static struct timing_stats timing_fixture;
 void timing_snapshot(struct timing_stats *s) { *s=timing_fixture; }
 void bootlog_snapshot(struct bootlog_stats *s) { memset(s,0,sizeof(*s)); }
 #ifndef HOST_REAL_WORK
-void kwork_snapshot(struct kwork_stats *s) { memset(s,0,sizeof(*s)); }
+/* fx-irqchain round 2: distinct fold counts, so the [cpu] deferred record
+ * shows which counter each field prints. */
+void kwork_snapshot(struct kwork_stats *s) { memset(s,0,sizeof(*s)); s->coalesced=7; s->latch_coalesced=11; }
 #endif
 uint32_t serial_dropped(void) { return 0; }
 struct task *task_create_kernel(const char *n,void (*fn)(void *),void *arg,enum task_prio p)
@@ -119,6 +123,9 @@ static void reset(void)
     memset(device_consumers,0,sizeof(device_consumers));audio_over=0;device_seq++;device_attribution=true;
     /* f1-98 desktop share and inheritance records */
     share_ready=0;share_credit=0;share_tick=0;share_scale=1;share_turn=share_picked=false;desktop_share=true;
+    /* fx-duke3dperf round 3: the foreground VM's slice */
+    fg_task=fg_vm=0;fg_start=fg_bg_end=fg_blocked_at=0;fg_blocked=fg_protect=false;fg_slicing=true;
+    pick_reason=pick_pending=0;memset(&fg_stats,0,sizeof(fg_stats));
     memset(&share_stats,0,sizeof(share_stats));memset(&share_base,0,sizeof(share_base));
     inherit_used=inherit_lost=0;
     /* f1-101 audio producer boost and records */
@@ -305,11 +312,80 @@ static void accounting_test(void)
     cycles+=60000*per_ms();cpu_emit(); /* reset the collection window */
     cpu_stall_record("[desktop] stall stage=frame\n",27);CHECK(forced && reporter.state==T_READY && !reporter.wake_tick);
     cycles+=1000;cpu_emit();CHECK(strstr(records,"[cpu] window_ms=1"));
+#ifndef HOST_REAL_WORK
+    /* The ring's coalesced requests and the latches' folds, apart. */
+    CHECK(strstr(records,"[cpu] deferred max_turn_us=0 max_service_us=0 coalesced=7 latch_folds=11 turn_violations=0 service_violations=0\n"));
+#endif
     g_boot.flags=CBI_F_VERBOSE; /* detailed attribution in an explicit logged boot */
     g_need_resched=true;start=cpu_irq_enter(&guest);cpu_irq_leave(start);
     cycles+=21000;cpu_switch(&normal,&normal);
     CHECK(resched_max==21000 && threshold);
     record_bytes=0;records[0]=0;cpu_emit();CHECK(strstr(records,"resched_lat_max_ms=21"));
+}
+/* fx-duke3dperf: a quiet boot emits its windows at most once a minute; the
+ * longest stretch of the windows in between reaches the next emitted one
+ * (trial machine boot 93: six 39-40 ms desktop stretches, each an audio
+ * error-halt, none in a [kernel] record). */
+/* fx-hlperf2: a system call's body CPU ("[3d] ops-cpu") runs from its int
+ * 0x80 entry to cpu_call_end(); interrupt time and the time the caller was
+ * switched out are left out, as in cpu_path_clock. The rest, up to its
+ * return to user mode (schedule() at the exit included), is the call's
+ * tail, given once to the game's lease window. Another thread's call, a
+ * non-call trap (page fault) and an unprofiled call leave no tail. */
+static void syscall_cpu_test(void)
+{
+    static struct process game={.pid=31};
+    reset();normal.process=&game;
+    lease_perf_begin(31,0,5,1);
+    cycles=100001;cpu_switch(&idle,&normal);g_current=&normal;normal.state=T_RUNNING;
+    struct trap_frame call={.vector=0x80,.cs=0x1b,.eflags=0x200};
+    cpu_trap_enter(&call);cycles+=500;
+    struct trap_frame irq={.vector=0x21,.cs=8};
+    uint64_t start=cpu_irq_enter(&irq);cycles+=100;cpu_irq_leave(start);cycles+=40;
+    CHECK(cpu_call_end()==540 && normal.syscall_tail);
+    cycles+=25;cpu_switch(&normal,&ui);g_current=&ui;cycles+=1000;
+    struct trap_frame other={.vector=0x80,.cs=0x1b,.eflags=0x200};
+    cpu_trap_enter(&other);cycles+=7;CHECK(cpu_call_end()==7);
+    cpu_user_return();CHECK(!ui.syscall_tail && !lease_prof.cpu_tail);
+    cpu_switch(&ui,&normal);g_current=&normal;cycles+=60;
+    cpu_user_return();
+    CHECK(!normal.syscall_tail && lease_prof.cpu_tail==85 && lease_prof.cpu_tail_max==85);
+    struct trap_frame fault={.vector=14,.cs=0x1b,.eflags=0x200};
+    cpu_trap_enter(&fault);cycles+=9;cpu_user_return();CHECK(lease_prof.cpu_tail==85);
+    cpu_trap_enter(&call);cycles+=3;cpu_user_return();CHECK(lease_prof.cpu_tail==85);
+    g_current=0;CHECK(cpu_call_end()==0);
+    lease_cpu=(struct lease_cpu_window){0};memset(&lease_prof,0,sizeof(lease_prof));
+    reset();
+    puts("fx-hlperf2 call CPU: body from the int 0x80 entry, IRQ and switched-out time left out, exit tail to the game window PASS");
+}
+static void stretch_peak_test(void)
+{
+    reset(); g_boot.flags=0;
+    stretch_peak=0; stretch_peak_eip=stretch_peak_id=stretch_peak_windows=stretch_peak_over=stretch_peak_caller=0;
+    cycles=100001; cpu_switch(&idle,&normal); g_current=&normal;
+    threshold=true; cycles+=2000*per_ms(); cpu_emit();      /* emitted: the minute starts */
+    CHECK(record_bytes && strstr(records,"[kernel] stretch_peak ms=0 "));
+    record_bytes=0; records[0]=0;
+    /* The next window: the desktop's watch job runs 39 ms in the kernel. */
+    cycles+=1000; cpu_switch(&normal,&ui); g_current=&ui; ui.state=T_RUNNING;
+    for (unsigned i=0;i<39;i++) {
+        ui.delay_caller=i<5 ? 0xc0123456 : 0xc0654321; /* preserve the first sample's caller */
+        cycles+=1000; struct trap_frame tf={.vector=0x20,.cs=8,.eip=0xc0abcdef};
+        uint64_t start=cpu_irq_enter(&tf); cpu_irq_leave(start);
+    }
+    ui.delay_caller=0; /* caller must outlive the delay and the task/window */
+    cpu_switch(&ui,&normal); g_current=&normal;
+    CHECK(threshold);
+    cycles+=2000*per_ms(); cpu_emit(); CHECK(!record_bytes);   /* within the minute: not emitted */
+    /* Quiet windows; the minute's next emitted window carries the stretch. */
+    for (unsigned i=0;i<28;i++) { cycles+=2000*per_ms(); cpu_emit(); CHECK(!record_bytes); }
+    threshold=true; cycles+=2000*per_ms(); cpu_emit();
+    CHECK(strstr(records,"[kernel] stretch_peak ms=39 task=desktop#4 eip=c0abcdef caller=c0123456 windows=30 over20=1\n"));
+    CHECK(strstr(records,"[kernel] stretch_max_ms=0 "));       /* that window's own stretch */
+    record_bytes=0; records[0]=0;
+    threshold=true; cycles+=60000*per_ms(); cpu_emit();
+    CHECK(strstr(records,"[kernel] stretch_peak ms=0 task=none#0 eip=00000000 caller=00000000 windows=1 over20=0\n"));
+    printf("fx-duke3dperf cpustat: a 39 ms stretch of a window not emitted reaches the next emitted window PASS\n");
 }
 static void maximum_tasks_test(void)
 {
@@ -543,7 +619,7 @@ int main(void)
     producer_dispatch_relink_test();
     attribution_test();
     irqoff_phase_test();
-    wake_test();device_test();fullscreen_refill_test();focused_irq_test();present_turn_test();measured_wake_test();accounting_test();vm_creation_test();maximum_tasks_test();
+    wake_test();device_test();fullscreen_refill_test();focused_irq_test();present_turn_test();measured_wake_test();accounting_test();syscall_cpu_test();stretch_peak_test();vm_creation_test();maximum_tasks_test();
 #ifndef HOST_SYNC_TIMERS
     lock_order_record_test();
 #endif

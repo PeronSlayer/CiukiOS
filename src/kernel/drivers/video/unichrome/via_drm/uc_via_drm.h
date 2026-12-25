@@ -60,6 +60,16 @@ struct uc_via_platform {
     /* Optional: true once the caller of the running request is being ended
      * (process exit); waits then end with -EINTR as under a Linux signal. */
     bool (*caller_ending)(void *);
+    /* A VT handback needs positive callback-detach evidence after free_irq.
+     * The void Linux callback alone cannot report a refused native detach.
+     * NULL is sufficient only when no physical interrupt was attached. */
+    int (*irq_detached)(void *);
+    /* fx-chromerec Part 7 (review r4 finding 2), optional: false when the
+     * caller cannot sleep (interrupts off, no running task: the panic path,
+     * src/kernel/core/sync.c thread_context). A DRI lock that would have to
+     * wait is then refused -EAGAIN without publishing _DRM_LOCK_CONT or
+     * sleeping. NULL: every caller may sleep (host models). */
+    bool (*may_sleep)(void *);
 };
 
 struct uc_via_stats {
@@ -67,8 +77,17 @@ struct uc_via_stats {
     uint64_t irqs, irqs_unclaimed, polls, vblanks, waits_expired, blits, blit_bytes;
     uint64_t sleeps_us, log_dropped;
     uint32_t pinned_pages, staging_buffers, open_files;
+    uint32_t contexts;                  /* dev->ctxlist entries */
     bool lost, ring_up, irq_installed, irq_line, maps_ready;
+    bool clients_paused, parked;
+    bool recovering;
 };
+struct uc_via_version {
+    int major, minor, patchlevel;
+    const char *name, *date, *description;
+};
+/* Metadata from the compiled upstream drm_driver, not another version pin. */
+void uc_via_version_get(struct uc_via_version *);
 
 /* Module init (via_init: verifier tables, num_ioctls) once, then
  * driver.load with the viadrv_PCI_IDS family of pci_device. NULL when the
@@ -86,6 +105,13 @@ struct uc_via_file *uc_via_open(struct uc_via_device *, struct uc_mesa_drm *pio)
 /* preclose (reclaim), postclose; context_dtor of its context; lastclose
  * after the last file. -EBUSY when a wait cannot finish; kept then. */
 int uc_via_close(struct uc_via_file *);
+/* Kernel-only DRI screen borrowing of the file's existing context/lock. */
+uint32_t uc_via_native_context(struct uc_via_file *);
+int uc_via_native_lock(struct uc_via_file *, uint32_t context, unsigned flags);
+int uc_via_native_unlock(struct uc_via_file *, uint32_t context);
+/* libdrm 2.4.110 drm.h DRM_IOCTL_UNLOCK, DRM_IOW(0x2b, struct drm_lock):
+ * the client wire's command (sdk/mesa/drivers/unichrome/unichrome_wire.c). */
+#define UC_VIA_CORE_UNLOCK 0x4008642bu
 
 /* Kernel map registration (drm_legacy_addmap for the master): returns the
  * token the master passes in drm_via_init_t. */
@@ -101,6 +127,21 @@ void uc_via_set_agp(struct uc_via_device *, uint32_t aperture_base);
 /* Native ioctl of the upstream table (master or in-kernel caller): data is
  * the native drm_via_* record. Linux drm_ioctl_permit rules apply. */
 int uc_via_ioctl(struct uc_via_file *, unsigned command, void *data);
+/* Kernel-only libdrm personality: validate the encoded ioctl against the
+ * actual upstream descriptor before passing native records/pointers. This
+ * is never an untrusted client ioctl entry point. */
+int uc_via_native_ioctl(struct uc_via_file *, uint32_t encoded, void *, uint32_t bytes);
+/* drm_ioctl_permit for the upstream table entry of an encoded driver ioctl,
+ * for a borrowing transport file that keeps its own authenticated/master
+ * state (Linux drm_auth.c). -EINVAL for an ioctl absent from the table. */
+int uc_via_ioctl_permit(uint32_t encoded, bool authenticated, bool master);
+/* drm_legacy_addctx / drm_legacy_rmctx (Linux v6.1.100 drm_context.c) for a
+ * further context the master file adds beyond its own: an X server
+ * DRICreateContext on behalf of an XF86DRI client. Removal runs
+ * context_dtor (via_final_context) before the entry leaves dev->ctxlist.
+ * uc_via_close flushes the ones still tagged to the file. */
+int uc_via_context_add(struct uc_via_file *, uint32_t *handle);
+int uc_via_context_remove(struct uc_via_file *, uint32_t handle);
 /* drm_legacy_irq_control DRM_INST_HANDLER / DRM_UNINST_HANDLER (master). */
 int uc_via_irq_install(struct uc_via_file *, int irq);
 int uc_via_irq_uninstall(struct uc_via_file *);
@@ -131,7 +172,34 @@ void uc_via_poll(struct uc_via_device *);
  * budget, or the ring did not reach idle (device lost); nothing is held and
  * release must not be called. */
 int uc_via_engine_claim(struct uc_via_device *);
+/* Bounded idle observation, never clears loss/admission or retires backing. */
+bool uc_via_cpu_idle(struct uc_via_device *);
+/* End a permanently failed, stopped lifetime after all client files close.
+ * Does not clear lost or certify acceleration. */
+int uc_via_abandon(struct uc_via_file *);
+/* Mark an idle parked lifetime permanently lost, retaining client backing
+ * until CPU-only close and ordinary master teardown can collect it. */
+int uc_via_session_lost(struct uc_via_device *);
+/* Kernel master only. begin closes client admission without changing their
+ * files/BOs. park follows the original DDX ring/offscreen save and detaches
+ * hardware progress; return restores IRQ service before EnterVT. commit is
+ * permitted only after the actual DDX restoration; abort is pre-LeaveVT only.
+ * These functions never clear loss/quarantine or reset a hung device. */
+int uc_via_session_begin(struct uc_via_file *);
+int uc_via_session_park(struct uc_via_file *);
+int uc_via_session_return(struct uc_via_file *);
+int uc_via_session_commit(struct uc_via_file *);
+int uc_via_session_abort(struct uc_via_file *);
 void uc_via_engine_release(struct uc_via_device *);
+/* Kernel master only, caller owns display/DRI exclusion. The original ring
+ * functions retain AGP backing and the original DMA work owns all pins.
+ * COMMIT is allowed only after VERIFY and the outer pixel/marker/decoder
+ * certificate; failure leaves the device lost and its clients paused. */
+enum uc_via_recovery_event {
+    UC_VIA_RECOVERY_BEGIN, UC_VIA_RECOVERY_STOP, UC_VIA_RECOVERY_START,
+    UC_VIA_RECOVERY_VERIFY, UC_VIA_RECOVERY_COMMIT, UC_VIA_RECOVERY_ABORT
+};
+int uc_via_recovery(struct uc_via_file *, enum uc_via_recovery_event);
 /* True while the AGP ring is initialized and the device is not lost. */
 bool uc_via_ring_ready(const struct uc_via_device *);
 void uc_via_stats_get(const struct uc_via_device *, struct uc_via_stats *);

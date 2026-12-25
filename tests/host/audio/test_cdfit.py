@@ -1,11 +1,15 @@
 """Host SF3 loader/encoder acceptance; no images, H1 adapter or emulator."""
 import importlib.util
+import hashlib
+import io
 import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import tarfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'tests/host/audio'))
@@ -21,18 +25,57 @@ def recipe():
 
 class CdFit(unittest.TestCase):
     def test_sf3_pcm_and_selection(self):
+        mod = recipe()
+        full = mod.reference_bank(ROOT / 'build/downloads/fluid-soundfont_3.1.orig.tar.gz')
+        inventory = json.loads((ROOT / 'assets/audio/soundfonts/inventory.json').read_text())
+        for bank in inventory['banks']:
+            path = ROOT / 'assets/audio/soundfonts' / bank['file']
+            self.assertTrue(path.is_file(), f'Missing {path}. Provide it with: nice -n 19 python3 '
+                            'assets/audio/soundfonts/prepare.py --archive build/downloads/fluid-soundfont_3.1.orig.tar.gz')
+            self.assertEqual((path.stat().st_size, mod.digest(path.read_bytes())),
+                             (bank['bytes'], bank['sha256']), f'Mismatched prepared SoundFont: {path}')
         out = ROOT / 'build/host/cdfit'
         out.mkdir(parents=True, exist_ok=True)
         # Keep the small executable for the required nm namespace audit.
         exe = midisf.MidiSoundFont().build(out, 'sf3', ['tests/host/audio/cdfit_test.c', 'apps/desktop/soundfont.c'],
                                     extra=['-lm'])
         with tempfile.TemporaryDirectory(dir=out) as temp:
+            reference = Path(temp) / 'FluidR3_GM.sf2'
+            reference.write_bytes(full)
+            del full
+            # The original is an oracle input, not a third installed bank.
+            store = Path(temp) / 'catalogue'
+            store.mkdir()
             subprocess.run(['nice', '-n', '19', str(exe),
-                            str(ROOT / 'assets/audio/soundfonts/FluidR3_GM.sf2'),
+                            str(reference),
                             str(ROOT / 'assets/audio/soundfonts/FluidR3_GM.sf3'),
-                            str(ROOT / 'assets/audio/soundfonts/FluidR3_Ciuki.sf2'), temp], check=True)
+                            str(ROOT / 'assets/audio/soundfonts/FluidR3_Ciuki.sf2'), str(store)], check=True)
         symbols = subprocess.check_output(['nm', '-g', '--defined-only', str(exe)], text=True)
         self.assertFalse(any(line.split()[-1].startswith('stb_vorbis_') for line in symbols.splitlines()))
+
+    def test_reference_input_is_required_and_hash_checked(self):
+        mod = recipe()
+        out = ROOT / 'build/host/cdfit'
+        out.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=out) as temp:
+            archive = Path(temp) / 'reference.tar.gz'
+            with self.assertRaisesRegex(ValueError, 'Missing FluidR3_GM.sf2.*curl'):
+                mod.reference_bank(archive)
+            original = b'authored reference bank'
+            stream = io.BytesIO()
+            with tarfile.open(fileobj=stream, mode='w:gz') as tar:
+                info = tarfile.TarInfo('original/FluidR3_GM.sf2')
+                info.size = len(original)
+                tar.addfile(info, io.BytesIO(original))
+            data = stream.getvalue()
+            archive.write_bytes(data)
+            with self.assertRaisesRegex(ValueError, 'archive SHA-256 mismatch.*curl'):
+                mod.reference_bank(archive)
+            with patch.object(mod, 'ARCHIVE_SHA256', hashlib.sha256(data).hexdigest()):
+                with self.assertRaisesRegex(ValueError, 'full bank SHA-256 mismatch'):
+                    mod.reference_bank(archive)
+                with patch.object(mod, 'FULL_SHA256', hashlib.sha256(original).hexdigest()):
+                    self.assertEqual(mod.reference_bank(archive), original)
 
     def test_encoder_deterministic_and_malformed(self):
         mod = recipe()

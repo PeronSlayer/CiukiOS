@@ -6,7 +6,8 @@
  * fx-nv30 round 5: the GeForce 7 rows of NVKnownChipsets (nv_driver.c:307-368:
  * 016a, G70 0090-009d, G72 01d0-01df, G73 0390-039e, G71 0290-029f), the
  * nForce IGP rows (nv_driver.c:377-386: C61 03d0-03d5, MCP67/68 0531-053e;
- * declined as uma_ownership_unproved like C51), and the AGP-bridged G7x
+ * bound like C51 only with the E820 UMA proof, adapter.c uma_owned, since
+ * fx-gpunv), and the AGP-bridged G7x
  * 02e0-02e4 (Linux 6.1.100 nvkm/engine/device/pci.c:972-976), which the
  * donor resolves through BAR0+1800 like the 00f bridges (nv_driver.c:909-911). */
 /*

@@ -250,6 +250,7 @@ static void reserve_paths(struct px_namespace *s,struct px_node *cwd,const char 
 int px_error(int e)
 {
     if (e == -FS_EQUARANTINED || e == -FS_EUCLEAN || e == -FS_ELOOP) return -EIO;
+    if (e == -FS_ELINKS) return -ELOOP; /* fx-ntfsreparse */
     return e;
 }
 
@@ -426,11 +427,12 @@ void px_ro_changed(struct vfs *v, struct fs_ro_volume *ro, uint64_t id)
                 file_clock_now(CLOCK_REALTIME, 0, &n->ctime);
         }
 }
-/* Fresh size, attributes and alias of a node after a change. */
+/* Fresh size, attributes and alias of a node after a change; fx-ntfsreparse
+ * (review L9): an entry whose content is not opened too (fs_ro_refresh_entry). */
 static void ro_node_update(struct px_node *n)
 {
     struct fs_ro_node fresh;
-    if (VFS_IO(n->space->vfs,fs_ro_refresh(n->ro,n->ro_id,&fresh))) return;
+    if (VFS_IO(n->space->vfs,fs_ro_refresh_entry(n->ro,n->ro_id,&fresh))) return;
     n->ro_size=fresh.size; n->entry.size=fresh.size>UINT32_MAX ? UINT32_MAX : (uint32_t)fresh.size;
     n->entry.attr=fresh.attr; n->entry.provider_ext=(uint8_t)(fresh.ext & FS_RO_EXT_FILE_ATTRIBUTES);
     ro_entry_times(n,&fresh);
@@ -501,7 +503,7 @@ int files_attach(struct vfs *v, struct px_namespace **out)
             for (unsigned i = 0; !err && i < CIUKI_DISK_SLOTS; i++) {
                 s->disks[i] = node_new(s, s->dev, PX_DISK);
                 if (!s->disks[i]) err = -ENOMEM;
-                else { memcpy(s->disks[i]->entry.name, "ata0", 5); s->disks[i]->entry.name[3] = (char)('0' + i); s->disks[i]->drive = i; }
+                else { ksnprintf(s->disks[i]->entry.name, sizeof(s->disks[i]->entry.name), "ata%u", i); s->disks[i]->drive = i; }
             }
         }
         if (!err) {
@@ -672,9 +674,9 @@ static int child_lookup_namespace(struct px_node *p, const char *name, struct px
         else if (path_equal(name, "media")) *out = s->media;
         else if (path_equal(name, "session")) *out = s->session;
         else if (path_equal(name,"dri")) *out=s->dri;
-        else if (path_equal(name, "ata0") || path_equal(name, "ata1") || path_equal(name, "ata2") || path_equal(name, "ata3"))
-            *out = s->disks[name[3] - '0'];
         else {
+            for (unsigned i=0;i<CIUKI_DISK_SLOTS;i++)
+                if (s->disks[i] && path_equal(name,s->disks[i]->entry.name)) { *out=s->disks[i];return 0; }
             for (unsigned i=0;i<CIUKI_COM_MAX;i++) {
                 struct px_node *n=s->com[i];
                 if (n && n->linked && path_equal(name,n->entry.name)) { *out=n; return 0; }
@@ -739,6 +741,68 @@ static int child_lookup_namespace(struct px_node *p, const char *name, struct px
 }
 static int child_lookup(struct px_node *p,const char *name,struct px_node **out,bool guarded)
 { return child_lookup_namespace(p,name,out,guarded,true); }
+/* fx-ntfsbeta: the entry of a name operation's last component on an fs_ro
+ * volume, found even when its content is not opened (fs_ro_lookup_entry). */
+static int ro_entry_lookup(struct px_node *p,const char *name,struct px_node **out)
+{
+    struct px_namespace *s=p->space;
+    int err=px_ro_check_locked(p); if (err) return err;
+    struct fs_ro_node entry; err=VFS_IO(s->vfs,fs_ro_lookup_entry(p->ro,p->ro_id,name,&entry));
+    if (err) { px_ro_check_locked(p); return px_error(err); }
+    *out=ro_node_entry(s,p,&entry); return *out ? 0 : -ENOMEM;
+}
+
+/* ---- fx-ntfsreparse: junctions and symbolic links -----------------------
+ * Windows' I/O manager reparses a name each time the file system answers
+ * STATUS_REPARSE for a junction or symbolic link (IO_REPARSE_TAG_MOUNT_POINT,
+ * IO_REPARSE_TAG_SYMLINK), from the start of the new name, at most 63
+ * times (fs_ro.h). The walk does the same: a link met in the middle of a
+ * path, or at its end unless the caller names the entry itself
+ * (px_resolve_entry_as_locked: FILE_FLAG_OPEN_REPARSE_POINT, attributes,
+ * delete, rename), ends this walk with PX_EREPARSE and its target; the walk
+ * continues there with the components after the link, on the target's
+ * letter (a drive, a Volume{GUID} through the volume table, the root of the
+ * link's volume) or from the link's folder (a relative symbolic link). The
+ * subject's checks apply along the target path as along any path, and the
+ * target volume keeps its own read-only state. A letter the walk does not
+ * hold yet is taken without waiting while other letters are held; a walk
+ * that started holding none (outer) may release everything and take the
+ * union in order, as reserve_paths does. */
+#define PX_EREPARSE (-4097)
+struct px_hop {
+    struct fs_ro_link *link;
+    char *text;               /* the walk's next path, native form */
+    struct px_node *base;     /* a relative link's folder (retained) */
+    unsigned drive, count;
+    bool outer;
+};
+static __attribute__((noinline)) int hop_prepare(struct px_namespace *s,struct px_node *dir,uint64_t id,
+                                                  const char *after,bool trailing,struct px_hop *h)
+{
+    if(!h->link && !(h->link=kzalloc(sizeof(*h->link)))) return -ENOMEM;
+    if(!h->text && !(h->text=kzalloc(CIUKI_PATH_MAX))) return -ENOMEM;
+    unsigned target=26;
+    int err=vfs_link_locked(s->vfs,dir->drive,id,h->link,&target);
+    /* A target volume that is not mounted (a letter, an unknown volume
+     * name) is a hop that fails in hops_follow: path not found, counted. */
+    if(err==-FS_ENOENT) { target=26; err=0; }
+    if(err) { px_ro_check_locked(dir); return err==-FS_EOPNOTSUPP ? -EOPNOTSUPP : px_error(err); }
+    const char *t=h->link->path; size_t k=strlen(t), r=strlen(after), used=0;
+    if(k==1 && t[0]=='/' && r) k=0;
+    size_t sep=r && (!k || t[k-1]!='/') ? 1 : 0;
+    if(k+r+3>CIUKI_PATH_MAX) return -ENAMETOOLONG;
+    /* From the second hop on, after lies in h->text itself (the walk's
+     * current text): move it into place before the target is written. */
+    if(r) memmove(h->text+k+sep,after,r);
+    memcpy(h->text,t,k); if(sep) h->text[k]='/';
+    used=k+sep+r;
+    if(trailing && (!used || h->text[used-1]!='/')) h->text[used++]='/';
+    h->text[used]=0;
+    if(h->base) { px_release(h->base); h->base=0; }
+    if(h->link->kind==FS_RO_LINK_RELATIVE) { h->base=dir; px_retain(dir); }
+    h->drive=target;
+    return PX_EREPARSE;
+}
 
 /* f1-89: unguarded lookups report EAGAIN when a publication overlapped
  * them; the walk restarts from its start because any earlier component may
@@ -750,18 +814,22 @@ static int child_lookup(struct px_node *p,const char *name,struct px_node **out,
 static int resolve_once(struct px_namespace *s, struct px_node *cwd, const char *path,
                         bool missing_leaf, struct px_path *out, bool guarded, struct px_node **busy,
                         const struct security_subject *subject,struct px_node *root);
+/* resolve_subject_common modes: an executable image search candidate
+ * (fx-dllcache2), a name operation's entry leaf (fx-ntfsbeta). */
+#define PX_RESOLVE_IMAGE 1u
+#define PX_RESOLVE_ENTRY 2u
 static int resolve_subject_common(struct px_namespace *,struct px_node *,const char *,bool,
-                                  const struct security_subject *,struct px_path *,struct px_node *,bool);
+                                  const struct security_subject *,struct px_path *,struct px_node *,unsigned);
 static int resolve_walk(struct px_namespace *,struct px_node *,const char *,bool,
                         const struct security_subject *,struct px_path *,struct px_node *);
 int px_resolve_locked(struct px_namespace *s, struct px_node *cwd, const char *path,
                       bool missing_leaf, struct px_path *out)
-{ return resolve_subject_common(s,cwd,path,missing_leaf,0,out,0,false); }
+{ return resolve_subject_common(s,cwd,path,missing_leaf,0,out,0,0); }
 int px_resolve_subject_locked(struct px_namespace *s,struct px_node *cwd,const char *path,
                               bool missing_leaf,const struct security_subject *subject,struct px_path *out)
 {
     if(!subject) return -EACCES;
-    return resolve_subject_common(s,cwd,path,missing_leaf,subject,out,0,false);
+    return resolve_subject_common(s,cwd,path,missing_leaf,subject,out,0,0);
 }
 /* fx-layout R3-2/R3-3: on a layout-1 system volume a logical spelling
  * (C:\WINDOWS, /System/Settings, /Documents) is a view onto a physical
@@ -845,11 +913,64 @@ static __attribute__((noinline)) int layout_view(struct px_namespace *s,struct p
     *physical=mapped;
     return 1;
 }
+static int resolve_subject_once(struct px_namespace *,struct px_node *,const char *,bool,
+                                const struct security_subject *,struct px_path *,struct px_node *,unsigned);
+/* fx-ntfsreparse (px_hop): the letters of the next hop, held now or taken
+ * without waiting; an outer walk may release everything and take the
+ * union in order (nothing is borrowed but the retained base). */
+static int hop_letters(struct px_namespace *s,struct px_hop *h)
+{
+    uint32_t want=mount_aliases(s,vfs_drive_mask(h->drive));
+    if(!(want&~s->vfs->active) || !vfs_reserve_try_locked(s->vfs,want)) return 0;
+    if(!h->outer) return -EBUSY;
+    uint32_t held=s->vfs->active;
+    vfs_unlock(s->vfs); vfs_lock(s->vfs,0); vfs_reserve_locked(s->vfs,held|want);
+    return want&~s->vfs->active ? -EAGAIN : 0;
+}
+static int hops_follow(struct px_namespace *s,int err,bool missing,const struct security_subject *subject,
+                       unsigned mode,struct px_path *out)
+{
+    struct px_hop *h=out->hop;
+    while(err==PX_EREPARSE) {
+        if(++h->count>FS_RO_LINK_HOPS) { err=-ELOOP; break; }
+        if(h->drive>=26 || !vfs_drive_present(s->vfs,h->drive)) { err=-ENOENT; break; }
+        if((err=hop_letters(s,h))) break;
+        struct px_node *base=h->base; h->base=0;
+        struct px_node *root=mount_root(s,h->drive);
+        if(!root) err=-ENOENT;
+        else if(base && !node_available(base)) err=-ENOENT;
+        /* Scoped to the target volume: '..' stops at its root, as on Windows. */
+        else err=resolve_subject_once(s,base ? base : root,h->text,missing,subject,out,root,mode);
+        if(base) px_release(base);
+    }
+    return err;
+}
+static int hop_end(struct px_hop *h,struct px_path *out,int err)
+{
+    if(h->base) px_release(h->base);
+    if(h->link) kfree(h->link);
+    if(h->text) kfree(h->text);
+    out->hop=0; out->reparsed=(uint8_t)(h->count>255 ? 255 : h->count);
+    return err==PX_EREPARSE ? -EIO : err;
+}
+static int resolve_volume_once(struct px_namespace *,unsigned,struct px_node *,const char *,bool,bool,
+                               const struct security_subject *,unsigned,struct px_path *);
 static int resolve_subject_common(struct px_namespace *s,struct px_node *cwd,const char *path,
                               bool missing_leaf,const struct security_subject *subject,struct px_path *out,struct px_node *root,
-                              bool image_probe)
+                              unsigned mode)
 {
-    out->image_probe=image_probe && !root; /* kept by resolve_once's reset */
+    struct px_hop hop={0}; hop.outer=!s->vfs->active;
+    out->hop=&hop; out->reparsed=0;
+    int err=resolve_subject_once(s,cwd,path,missing_leaf,subject,out,root,mode);
+    err=hops_follow(s,err,missing_leaf,subject,mode,out);
+    return hop_end(&hop,out,err);
+}
+static int resolve_subject_once(struct px_namespace *s,struct px_node *cwd,const char *path,
+                              bool missing_leaf,const struct security_subject *subject,struct px_path *out,struct px_node *root,
+                              unsigned mode)
+{
+    out->image_probe=(mode&PX_RESOLVE_IMAGE) && !root; /* kept by resolve_once's reset */
+    out->entry_leaf=(mode&PX_RESOLVE_ENTRY)!=0;        /* likewise */
     if(!s->vfs->network && px_unc_prefix(path)) return -ENETUNREACH;
     if(!root) { int handled=0; int net=pn_resolve(s,cwd,path,missing_leaf,subject ? subject : PX_KERNEL,out,&handled); if(handled) return net; }
     int err = px_validate(path);
@@ -891,9 +1012,10 @@ static int resolve_once(struct px_namespace *s, struct px_node *cwd, const char 
 {
     int err;
     if(!root) reserve_paths(s,cwd,path,0); /* scoped walks reserved their mount before selecting root */
-    bool probe = out->image_probe;
+    bool probe = out->image_probe, entry_leaf = out->entry_leaf;
+    struct px_hop *hop = out->hop; uint8_t reparsed = out->reparsed;
     memset(out, 0, sizeof(*out));
-    out->image_probe = probe;
+    out->image_probe = probe; out->entry_leaf = entry_leaf; out->hop = hop; out->reparsed = reparsed;
     struct px_node *n = *path == '/' ? (root ? root : s->root) : cwd ? cwd : s->root;
     if (!node_available(n)) return -ENOENT;
     /* NULL is the legacy internal resolver only. New subject-aware callers
@@ -927,6 +1049,21 @@ static int resolve_once(struct px_namespace *s, struct px_node *cwd, const char 
                 fenced = probe && negative_fence(dir, &fence);
                 err = root ? child_lookup_namespace(n,out->name,&n,guarded,false) : child_lookup(n,out->name,&n,guarded);
                 if (err == -ENOENT && fenced) negative_store(s, dir, out->name, &fence);
+                /* fx-ntfsbeta: a name operation's last component may be an
+                 * entry whose content is not opened; never a traversed one.
+                 * fx-ntfsreparse: a junction or symbolic link anywhere else
+                 * is followed (px_hop). */
+                if (err == -EOPNOTSUPP && dir->ro) {
+                    struct px_node *entry = 0;
+                    int found = ro_entry_lookup(dir, out->name, &entry);
+                    bool link = !found && (entry->entry.provider_ext & FS_RO_EXT_REPARSE);
+                    if (link && hop && (*next || !entry_leaf)) {
+                        err = hop_prepare(s, dir, entry->ro_id, next, !*next && *p == '/', hop);
+                        if (err == PX_EREPARSE) return err;
+                        if (err != -EOPNOTSUPP || *next) return err;
+                    }
+                    if (err == -EOPNOTSUPP && entry_leaf && !*next) { err = found; if (!found) n = entry; }
+                }
             }
             if (err == -EINPROGRESS) { *busy = n; return err; }
             if (err) {
@@ -951,6 +1088,23 @@ bool px_system_directory(const struct px_node *n)
 {
     if(!px_native_volume(n)) return px_child_of_root(n,"System");
     return n->drive==2 && n->parent && path_equal(n->entry.name,"System") && px_child_of_root(n->parent,"CiukiOS");
+}
+/* fx-updatedist round 3: n lies inside the update download cache
+ * (C:\System\Update\Cache, on layout 1 C:\CiukiOS\System\Update\Cache), by
+ * resolved objects: any spelling, case, "." or ".." of the path resolves to
+ * the same nodes. Op UPDATE STAGE refuses such a package; only op
+ * UPDATE_CACHE STAGE stages the download, after its feed admission.
+ * Round 8 (the class of review r7 finding 1): the physical update folder is
+ * C:\System\Update on both layouts (layout 1 pins /System/Update and
+ * /CiukiOS/System/Update onto it), so its cache is matched under the
+ * root-level System in both; C:\CiukiOS\System\Update\Cache stays matched
+ * on layout 1 (px_system_directory). */
+bool px_update_cache_member(const struct px_node *n)
+{
+    for(const struct px_node *a=n ? n->parent : 0;a && a->parent && a->parent!=a;a=a->parent)
+        if(a->drive==2 && path_equal(a->entry.name,"Cache") && path_equal(a->parent->entry.name,"Update") &&
+           (px_system_directory(a->parent->parent) || px_child_of_root(a->parent->parent,"System"))) return true;
+    return false;
 }
 bool px_windows_directory(const struct px_node *n)
 {
@@ -1028,6 +1182,7 @@ const char px_kernel_actor;
  * remain kernel work, as before. The kernel always links security.c, so a
  * process without a retained subject is denied (K4), never SYSTEM. */
 #pragma weak security_subject_live
+extern bool optical_image_visible(struct vfs *, unsigned, const struct security_subject *) __attribute__((weak));
 #pragma weak security_subject_credential
 #pragma weak security_subject_get
 #pragma weak security_process_live
@@ -1070,6 +1225,7 @@ int px_policy_check_locked(struct px_node *n,const struct security_subject *subj
     if(!security_subject_live(subject)) return -EACCES;
     const struct ciuki_credential *c=security_subject_credential(subject);
     if(!c || c->group_count>CIUKI_SECURITY_GROUP_MAX) return -EACCES;
+    if(optical_image_visible && !optical_image_visible(n->space->vfs,n->drive,subject)) return -EACCES;
     if(px_device_node(n)) return 0;
     struct px_node *volume=(!n->volume && !n->ro)?n->space->root:n;
     if(!volume || volume->drive>=26) return -EACCES;
@@ -1094,7 +1250,13 @@ int px_resolve_image_as_locked(struct px_namespace *s,struct px_node *cwd,const 
                                const struct security_subject *subject,struct px_path *out)
 {
     if(!subject) return -EACCES;
-    return resolve_subject_common(s,cwd,path,false,subject==PX_KERNEL ? 0 : subject,out,0,true);
+    return resolve_subject_common(s,cwd,path,false,subject==PX_KERNEL ? 0 : subject,out,0,PX_RESOLVE_IMAGE);
+}
+int px_resolve_entry_as_locked(struct px_namespace *s,struct px_node *cwd,const char *path,
+                               bool missing_leaf,const struct security_subject *subject,struct px_path *out)
+{
+    if(!subject) return -EACCES;
+    return resolve_subject_common(s,cwd,path,missing_leaf,subject==PX_KERNEL ? 0 : subject,out,0,PX_RESOLVE_ENTRY);
 }
 int px_resolve_as_locked(struct px_namespace *s,struct px_node *cwd,const char *path,
                          bool missing_leaf,const struct security_subject *subject,struct px_path *out)
@@ -1325,7 +1487,25 @@ static int creator_change_finish(struct px_creator *c,struct px_node *n,bool del
     return e?e:f;
 }
 /* Any live reference inside top's subtree: descriptions and cwd pin px
- * nodes; legacy descriptions are mapped to px nodes or treated as busy. */
+ * nodes; legacy descriptions are mapped to px nodes or, without a native
+ * identity, located on disk.
+ * fx-inuse: Windows refuses to move a folder only while a file inside is
+ * open or a current directory lies inside (fastfat FatSetRenameInfo:
+ * "We cannot rename a directory if there are any open files below it",
+ * FatIsHandleCountZero; Windows 98 Resource Kit: open files and a DOS
+ * session's current directory keep a folder in use). Two over-broad answers
+ * were removed: an open legacy-table node without a native identity (the
+ * boot log, the pagefile, a DOS program's file opened through the kernel
+ * table) used to make every directory of its volume busy; it is now located
+ * through its owning directory's on-disk ".." chain (vfs_directory_contains,
+ * the legacy busy() walk). And a directory description armed only as a change
+ * notification (CIUKI_DIR_WATCH, Win32 FindFirstChangeNotification) no longer
+ * holds the folder: Windows 98's notifications hold no open file, so
+ * Explorer's own folder watches never block a rename. The watch follows the
+ * moved directory (it is keyed by the directory's first cluster); its re-arm
+ * and any listing re-authorize against the new label
+ * (file_description_authorize_locked), so no retained right survives.
+ * The first holder found is described in *h when h is not NULL. */
 static struct px_node *node_find(struct px_namespace *, struct fat_volume *, const struct fat_entry *);
 static bool px_below(const struct px_node *n,const struct px_node *top)
 {
@@ -1336,22 +1516,131 @@ static bool px_below(const struct px_node *n,const struct px_node *top)
     }
     return true;
 }
-static bool subtree_busy(struct px_node *top)
+/* proc/process.c; absent from namespace-only harnesses. Host harnesses
+ * link no log sink. */
+#pragma weak proc_cwd_holder
+#pragma weak klog
+struct px_holder {
+    unsigned kind, owner; uint32_t pid; bool subject_known;
+    const struct security_subject *subject;
+    char process[32], object[48];
+};
+static void inuse_text(char *out, size_t bytes, const char *s)
+{
+    size_t n = 0;
+    while (s && s[n] && n + 1 < bytes) { char c = s[n]; out[n] = c >= 32 && c < 127 && c != ' ' ? c : '_'; n++; }
+    out[n] = 0;
+}
+static bool watch_only(const struct file_description *d)
+{ return d->dir_watch && d->node && d->node->kind == PX_DIRECTORY; }
+static void holder_set(struct px_holder *h, unsigned kind, unsigned owner, const char *object)
+{
+    if (!h) return;
+    memset(h, 0, sizeof(*h)); h->kind = kind; h->owner = owner;
+    inuse_text(h->object, sizeof(h->object), object && object[0] ? object : "(root)");
+}
+/* A native px node's own references: descriptions (one reference each),
+ * then a process's current directory, else an operation in flight. */
+static bool node_holder(struct px_node *n, struct px_holder *h)
+{
+    if (n->delete_pending) { holder_set(h, CIUKI_HOLDER_DELETE, CIUKI_HOLDER_OWNER_UNKNOWN, n->entry.name); return true; }
+    unsigned described = 0;
+    for (struct file_description *d = n->space->descriptions; d; d = d->next) {
+        if (!d->references || d->node != n) continue;
+        described++;
+        if (watch_only(d)) continue;
+        holder_set(h, CIUKI_HOLDER_OPEN, d->win32 ? CIUKI_HOLDER_OWNER_WIN32 : d->subject ? CIUKI_HOLDER_OWNER_NATIVE :
+                   CIUKI_HOLDER_OWNER_KERNEL, n->entry.name);
+        if (h) {
+            h->subject = d->subject; h->subject_known = true;
+            if (proc_object_holder) proc_object_holder(&d->object, d->win32 ? (uint32_t)d->lock_owner.id : 0, &h->pid, h->process);
+        }
+        return true;
+    }
+    if (n->refs <= described) return false;  /* only change notifications */
+    struct process *p = &proc_cwd_holder ? proc_cwd_holder(n) : 0;
+    holder_set(h, p ? CIUKI_HOLDER_CWD : CIUKI_HOLDER_REFERENCE, p ? CIUKI_HOLDER_OWNER_NATIVE : CIUKI_HOLDER_OWNER_UNKNOWN, n->entry.name);
+    if (h && p) { h->pid = p->pid; inuse_text(h->process, sizeof(h->process), p->name); h->subject = p->subject; h->subject_known = true; }
+    return true;
+}
+static unsigned legacy_owner(enum vfs_owner_type type, const struct security_subject *subject)
+{
+    return type == VFS_OWNER_DOS ? CIUKI_HOLDER_OWNER_DOS : type == VFS_OWNER_WIN32 ? CIUKI_HOLDER_OWNER_WIN32 :
+           subject ? CIUKI_HOLDER_OWNER_NATIVE : CIUKI_HOLDER_OWNER_KERNEL;
+}
+static void legacy_holder(struct vfs *v, const struct vfs_node *o, struct px_holder *h)
+{
+    holder_set(h, CIUKI_HOLDER_LEGACY, CIUKI_HOLDER_OWNER_KERNEL, o->entry.name);
+    if (!h) return;
+    for (unsigned i = 0; i < VFS_DESCRIPTIONS; i++) {
+        const struct vfs_description *d = &v->descriptions[i];
+        if (!d->refs || d->node != o) continue;
+        h->owner = d->owner_type == VFS_OWNER_DOS ? CIUKI_HOLDER_OWNER_DOS : d->owner_type == VFS_OWNER_WIN32 ?
+                   CIUKI_HOLDER_OWNER_WIN32 : d->granted ? CIUKI_HOLDER_OWNER_NATIVE : CIUKI_HOLDER_OWNER_KERNEL;
+        if (d->owner_type == VFS_OWNER_WIN32 && d->owner && proc_object_holder)
+            proc_object_holder(0, (uint32_t)d->owner, &h->pid, h->process);
+        break;
+    }
+    if (!h->process[0]) inuse_text(h->process, sizeof(h->process), h->owner == CIUKI_HOLDER_OWNER_DOS ? "DOS" : "kernel");
+}
+static bool subtree_holder(struct px_node *top, struct px_holder *h)
 {
     struct px_namespace *s=top->space; struct vfs *v=s->vfs;
     for(struct px_node *n=s->nodes;n;n=n->next)
-        if((n->refs || n->delete_pending) && px_below(n,top)) return true;
+        if((n->refs || n->delete_pending) && px_below(n,top) && node_holder(n,h)) return true;
     for(unsigned i=0;i<VFS_NODES;i++) {
         struct vfs_node *o=&v->nodes[i];
         if(!o->refs || o->volume!=top->volume) continue;
         struct px_node *n=node_find(s,o->volume,&o->entry);
-        if(!n ? directory(top) || (o->entry.parent==top->entry.parent && o->entry.index==top->entry.index) : px_below(n,top)) return true;
+        bool inside;
+        if(n) inside=px_below(n,top);
+        else if(o->entry.parent==top->entry.parent && o->entry.index==top->entry.index) inside=true;
+        else if(!top->volume) inside=directory(top);   /* fs_ro provider: no on-disk walk, stay conservative */
+        else if(!directory(top)) inside=false;
+        else {
+            int e=vfs_directory_contains(v,top->volume,top->entry.first,o->entry.parent);
+            if(e<0) { holder_set(h,CIUKI_HOLDER_ERROR,CIUKI_HOLDER_OWNER_UNKNOWN,o->entry.name); return true; }
+            inside=e>0;
+        }
+        if(inside) { legacy_holder(v,o,h); return true; }
     }
-    if(directory(top) && top->volume) {
-        int e=vfs_directory_pinned(v,top->volume,top->entry.first);
-        if(e) return true;
-    }
+    if(directory(top) && top->volume)
+        for(unsigned i=0;i<VFS_TABLES;i++) {
+            struct vfs_table *t=v->tables[i]; if(!t) continue;
+            for(unsigned d=0;d<26;d++) if(v->volumes[d]==top->volume) {
+                int e=t->cwd_cluster[d] ? vfs_directory_contains(v,top->volume,top->entry.first,t->cwd_cluster[d]) : 0;
+                if(!e) continue;
+                holder_set(h,e<0?CIUKI_HOLDER_ERROR:CIUKI_HOLDER_LEGACY_CWD,legacy_owner(t->owner_type,t->subject),top->entry.name);
+                if(h && e>0) {
+                    h->subject=t->subject; h->subject_known=true;
+                    if(t->owner_type==VFS_OWNER_WIN32 && t->owner && proc_object_holder) proc_object_holder(0,(uint32_t)t->owner,&h->pid,h->process);
+                    if(!h->process[0]) inuse_text(h->process,sizeof(h->process),t->owner_type==VFS_OWNER_DOS ? "DOS" : t->subject ? "program" : "kernel");
+                }
+                return true;
+            }
+        }
     return false;
+}
+static const char *holder_kind_text(unsigned kind)
+{
+    static const char *const names[]={"none","open","cwd","legacy","legacy-cwd","delete","reference","pin","error"};
+    return kind<sizeof(names)/sizeof(*names) ? names[kind] : "unknown";
+}
+static const char *holder_owner_text(unsigned owner)
+{
+    static const char *const names[]={"unknown","native","win32","dos","kernel"};
+    return owner<sizeof(names)/sizeof(*names) ? names[owner] : "unknown";
+}
+/* The refusal names its holder in the kernel log as well (the trial
+ * machine's serial/net log), whatever frontend asked for the move. */
+static bool subtree_busy(struct px_node *top)
+{
+    struct px_holder h;
+    if(!subtree_holder(top,&h)) return false;
+    if (klog) klog("[files] rename busy holder=%u/%s/%s owner=%s object=%s source=%s",
+         h.pid,h.process[0]?h.process:"-",holder_kind_text(h.kind),holder_owner_text(h.owner),h.object,
+         top->entry.name[0]?top->entry.name:"(root)");
+    return true;
 }
 /* Legacy VFS tables (vfs_hooks.h). Same resolver/decision as native calls;
  * the returned identity is compared by vfs.c with its own lookup. Creator-
@@ -1361,9 +1650,13 @@ static bool subtree_busy(struct px_node *top)
  * C:): no host policy applies there, but the subject must still be live. */
 static int rename_authorize(struct px_path *, struct px_path *, const struct security_subject *,
                             struct px_creator *, bool *);
-static int table_resolve(struct vfs_table *t,const char *path,bool missing,struct px_path *r)
+static int vfs_resolve_mode_locked(struct vfs_table *,const struct security_subject *,const char *,bool,bool,unsigned,
+                                   struct px_path *);
+/* fx-ntfsbeta: entry (true) for a name operation's target, as
+ * px_resolve_entry_as_locked. */
+static int table_resolve(struct vfs_table *t,const char *path,bool missing,bool entry,struct px_path *r)
 {
-    return vfs_resolve_subject_locked(t,t->subject,path,false,missing,r);
+    return vfs_resolve_mode_locked(t,t->subject,path,false,missing,entry ? PX_RESOLVE_ENTRY : 0,r);
 }
 static void table_target(struct px_node *n,struct px_node *parent,struct vfs_policy_target *out)
 {
@@ -1392,7 +1685,11 @@ int px_table_authorize_locked(struct vfs_table *t,const char *path,unsigned flag
         else leaf[-1]=0;
         target=parent;
     }
-    struct px_path r; int e=table_resolve(t,target,(flags&VFS_POLICY_MISSING)!=0,&r);
+    /* fx-ntfsbeta: a name operation (VFS_POLICY_ENTRY: stat, delete) names
+     * an entry (an EFS file or a reparse point is reported and deleted
+     * without opening it); every other access resolves as usual. */
+    bool entry=(flags&VFS_POLICY_ENTRY) && !(flags&VFS_POLICY_DIRECTORY);
+    struct px_path r; int e=table_resolve(t,target,(flags&VFS_POLICY_MISSING)!=0,entry,&r);
     if(e) return e;
     if(r.node) {
         if((flags&VFS_POLICY_DIRECTORY) && !directory(r.node)) return -ENOTDIR;
@@ -1426,8 +1723,8 @@ int px_table_rename_locked(struct vfs_table *t,const char *from,const char *to,
     if(!t || !t->subject || !from || !to || !security_subject_live) return -EACCES;
     if(!security_subject_live(t->subject)) return -EACCES;
     if(!files_namespace_locked(t->vfs)) { source->ro=target->ro=true; return 0; }
-    struct px_path a,b; int e=table_resolve(t,from,false,&a);
-    if(!e) { px_retain(a.node); px_retain(a.parent); e=table_resolve(t,to,true,&b); px_release(a.parent); px_release(a.node); }
+    struct px_path a,b; int e=table_resolve(t,from,false,true,&a);
+    if(!e) { px_retain(a.node); px_retain(a.parent); e=table_resolve(t,to,true,true,&b); px_release(a.parent); px_release(a.node); }
     if(e) return e;
     if(!a.node->volume || a.node->mountpoint || !b.parent->volume) return a.node->ro || b.parent->ro?-EROFS:-EACCES;
     struct policy_label l;
@@ -1438,8 +1735,17 @@ int px_table_rename_locked(struct vfs_table *t,const char *from,const char *to,
     return 0;
 }
 /* ---- end sec-k03 helpers ------------------------------------------------ */
-int px_resolve_volume_subject_locked(struct px_namespace *s,unsigned drive,struct px_node *cwd,
-    const char *input,bool win32,bool missing,const struct security_subject *subject,struct px_path *out)
+static int resolve_volume_mode(struct px_namespace *s,unsigned drive,struct px_node *cwd,
+    const char *input,bool win32,bool missing,const struct security_subject *subject,unsigned mode,struct px_path *out)
+{
+    struct px_hop hop={0}; hop.outer=!s->vfs->active;
+    out->hop=&hop; out->reparsed=0;
+    int err=resolve_volume_once(s,drive,cwd,input,win32,missing,subject,mode,out);
+    err=hops_follow(s,err,missing,subject,mode,out);
+    return hop_end(&hop,out,err);
+}
+static int resolve_volume_once(struct px_namespace *s,unsigned drive,struct px_node *cwd,
+    const char *input,bool win32,bool missing,const struct security_subject *subject,unsigned mode,struct px_path *out)
 {
     if(!s || !input || !subject || drive>=26) return -EACCES;
     const char *p=input; size_t length=0; while(length<CIUKI_PATH_MAX && p[length]) length++;
@@ -1476,12 +1782,18 @@ int px_resolve_volume_subject_locked(struct px_namespace *s,unsigned drive,struc
         native[used++]='/';
     }
     native[used]=0;
-    return resolve_subject_common(s,cwd,native,missing,subject,out,root,false);
+    return resolve_subject_once(s,cwd,native,missing,subject,out,root,mode);
 }
+int px_resolve_volume_subject_locked(struct px_namespace *s,unsigned drive,struct px_node *cwd,
+    const char *input,bool win32,bool missing,const struct security_subject *subject,struct px_path *out)
+{ return resolve_volume_mode(s,drive,cwd,input,win32,missing,subject,0,out); }
 
 /* Shared VFS/native resolved identity adapter (k02, moved by sec-k03). */
 int vfs_resolve_subject_locked(struct vfs_table *t,const struct security_subject *subject,const char *path,
     bool win32,bool missing,struct px_path *out)
+{ return vfs_resolve_mode_locked(t,subject,path,win32,missing,0,out); }
+static int vfs_resolve_mode_locked(struct vfs_table *t,const struct security_subject *subject,const char *path,
+    bool win32,bool missing,unsigned mode,struct px_path *out)
 {
     if(!t || !subject || !path || !out) return -EACCES;
     struct px_namespace *s=files_namespace_locked(t->vfs); if(!s) return -EIO;
@@ -1514,13 +1826,13 @@ int vfs_resolve_subject_locked(struct vfs_table *t,const struct security_subject
             if(!e) {
                 size_t k=strlen(absolute);
                 if(n && (path[n-1]=='/' || path[n-1]=='\\') && absolute[k-1]!='/') { absolute[k++]='/'; absolute[k]=0; }
-                e=px_resolve_volume_subject_locked(s,drive,s->root,absolute,win32,missing,subject,out);
+                e=resolve_volume_mode(s,drive,s->root,absolute,win32,missing,subject,mode,out);
                 if(!e && dot) { out->dot=true; if(!out->node) e=-ENOENT; }
             }
             kfree(absolute); return e;
         }
     }
-    return px_resolve_volume_subject_locked(s,drive,start,path,win32,missing,subject,out);
+    return resolve_volume_mode(s,drive,start,path,win32,missing,subject,mode,out);
 }
 int px_getcwd_locked(struct px_node *n, char out[CIUKI_PATH_MAX])
 {
@@ -1617,8 +1929,23 @@ static int px_identity_locked(struct px_node *n,uint8_t out[32])
  * only make the broker cancel), so a pin re-established after a restart can
  * prove that nothing replaced its object before the broker's boot step.
  * Marking generations (CIUKI_SECURITY_PATH_PINS) release pins the broker no
- * longer marks. All state is under the namespace's vfs lock. */
-struct px_pin { struct fat_volume *volume; uint32_t parent, index, first, generation; bool dir, used; };
+ * longer marks. All state is under the namespace's vfs lock.
+ * fx-inuse round 2: a pin is keyed on the object, not on the slot alone. It
+ * records the object's first cluster, creation stamp and directory bit (the
+ * fields px_identity_locked folds into the object identity) and holds only
+ * while the slot still names that object: a pin left on a slot that now
+ * holds another entry blocks nothing, and any allowed change of that slot
+ * drops it.
+ * fx-inuse round 3 (lead decisions 2026-11-29): defragmentation leaves
+ * pinned objects where they are (fat.c defrag_pinned_file/_dir: a pinned
+ * file, and every directory tree holding a pinned folder or the folder of
+ * a pinned entry), so the identity the broker bound survives it; the
+ * native layout migration carries the pin of an object it relocates to
+ * the object's new slot (native_executor.c relocate, fat_pin_moved). Both
+ * read the record px_volume_relocating makes under the namespace lock
+ * around each step or migration turn; its end applies the moved slots. */
+struct px_pin { struct fat_volume *volume; uint32_t parent, index, first, generation;
+                uint16_t create_date, create_time; uint8_t create_tenths; bool dir, used; };
 static struct px_pin px_pins[CIUKI_PATH_PINS_MAX];
 static uint32_t px_pin_generation=1;
 static uint8_t px_touched_bits[8192];
@@ -1654,25 +1981,92 @@ static struct px_pin *px_pin_slot(const struct fat_volume *v,uint32_t parent,uin
         if(px_pins[i].used && px_pins[i].volume==v && px_pins[i].parent==parent && px_pins[i].index==index) return &px_pins[i];
     return 0;
 }
+/* fx-inuse round 2: the pin of this slot, only while the slot still names
+ * the object the pin recorded (first cluster, creation stamp, directory). */
+static bool px_pin_same(const struct px_pin *pin,const struct fat_entry *e,bool dir)
+{
+    return pin->first==e->first && pin->dir==dir && pin->create_date==e->times.create_date &&
+           pin->create_time==e->times.create_time && pin->create_tenths==e->times.create_tenths;
+}
+static struct px_pin *px_pin_object(const struct fat_volume *v,const struct fat_entry *e,bool dir)
+{
+    struct px_pin *pin=e ? px_pin_slot(v,e->parent,e->index) : 0;
+    return pin && px_pin_same(pin,e,dir) ? pin : 0;
+}
+static bool px_entry_dir(const struct fat_entry *e) { return (e->attr&FAT_ATTR_DIR)!=0; }
+/* End of a defragmentation step or a migration turn: every pin whose object
+ * a relocation published at another slot (fat_pin_moved) is re-keyed to it,
+ * with its marking generation; a pin left on that slot (necessarily stale:
+ * the slot now names the carried object) goes. Namespace lock held. */
+static void px_pins_carried(struct fat_volume *vol)
+{
+    if(!vol || !vol->pin_slots) return;
+    for(unsigned k=0;k<vol->pin_slot_count;k++) {
+        const struct fat_pin_slot *r=&vol->pin_slots[k];
+        if(!r->moved) continue;
+        struct px_pin *pin=px_pin_slot(vol,r->parent,r->index);
+        if(!pin || pin->first!=r->first || pin->dir!=r->dir || pin->create_date!=r->create_date ||
+           pin->create_time!=r->create_time || pin->create_tenths!=r->create_tenths) continue;
+        struct px_pin *there=px_pin_slot(vol,r->moved_parent,r->moved_index);
+        if(there && there!=pin) memset(there,0,sizeof(*there));
+        pin->parent=r->moved_parent; pin->index=r->moved_index;
+    }
+    kfree(vol->pin_slots); vol->pin_slots=0; vol->pin_slot_count=0;
+}
+bool px_volume_relocating(struct vfs *v,struct fat_volume *vol,bool begin)
+{
+    (void)v;
+    if(!vol) return true;
+    px_pins_carried(vol);   /* end; and a begin never inherits a stale record */
+    if(!begin) return true;
+    unsigned count=0;
+    for(unsigned i=0;i<CIUKI_PATH_PINS_MAX;i++) count+=px_pins[i].used && px_pins[i].volume==vol;
+    if(!count) return true;
+    vol->pin_slots=kzalloc(count*sizeof(*vol->pin_slots));
+    if(!vol->pin_slots) return false;
+    for(unsigned i=0;i<CIUKI_PATH_PINS_MAX;i++) if(px_pins[i].used && px_pins[i].volume==vol) {
+        const struct px_pin *pin=&px_pins[i];
+        vol->pin_slots[vol->pin_slot_count++]=(struct fat_pin_slot){.parent=pin->parent,.index=pin->index,.first=pin->first,
+            .create_date=pin->create_date,.create_time=pin->create_time,.create_tenths=pin->create_tenths,.dir=pin->dir};
+    }
+    return true;
+}
 /* vfs_fat_transaction_locked: a REMOVE, RENAME or RENAME_REPLACE of a pinned
  * slot is EBUSY unless REGISTRY (or the kernel) changes it, which releases
  * the pin. Every allowed removal/rename marks its slots touched. */
+/* fx-inuse round 2: the object a transaction's slot names. A native file's
+ * name removal passes a copy without its first cluster (remove_node: the
+ * chain stays with the node); the node's own entry is the object then. */
+static const struct fat_entry *px_fence_object(const struct fat_transaction_args *a,unsigned i,const struct fat_entry *slot)
+{
+    if(a->visible==px_transaction_visible && a->visible_ctx) {
+        const struct px_transaction *t=a->visible_ctx;
+        const struct px_node *n=i ? t->replacement : t->node;
+        if(n && n->entry.parent==slot->parent && n->entry.index==slot->index) return &n->entry;
+    }
+    return slot;
+}
 int vfs_pin_fence(struct fat_volume *vol,const struct fat_transaction_args *a)
 {
     if(!vol || !a || (a->op!=FAT_TX_REMOVE && a->op!=FAT_TX_RENAME && a->op!=FAT_TX_RENAME_REPLACE)) return 0;
     const struct fat_entry *slots[2]={a->entry,a->op==FAT_TX_RENAME_REPLACE?a->replacement:0};
-    for(unsigned i=0;i<2;i++)   /* the caller is looked at only for a pinned slot */
-        if(slots[i] && px_pin_slot(vol,slots[i]->parent,slots[i]->index) && !px_pin_owner()) return -FS_EBUSY;
+    for(unsigned i=0;i<2;i++) {   /* the caller is looked at only for a pinned object (fx-inuse round 2) */
+        if(!slots[i]) continue;
+        const struct fat_entry *object=px_fence_object(a,i,slots[i]);
+        if(px_pin_object(vol,object,px_entry_dir(object)) && !px_pin_owner()) return -FS_EBUSY;
+    }
     for(unsigned i=0;i<2;i++) {
         if(!slots[i]) continue;
         px_touch(vol,slots[i]);
+        /* REGISTRY's change releases its pin; a stale pin of the slot (another
+         * object's) goes with any allowed change */
         struct px_pin *pin=px_pin_slot(vol,slots[i]->parent,slots[i]->index);
         if(pin) memset(pin,0,sizeof(*pin));
     }
     return 0;
 }
 static bool px_pinned(const struct px_node *n)
-{ return n && !n->mountpoint && n->volume && px_pin_slot(n->volume,n->entry.parent,n->entry.index); }
+{ return n && !n->mountpoint && n->volume && px_pin_object(n->volume,&n->entry,directory(n)); }
 /* Marks n in the current generation: 1 pinned before, 0 newly pinned,
  * -ENOSPC when the table is full, -EINVAL for an object that cannot be
  * pinned (not a FAT namespace slot). A volume root is never removed: it
@@ -1683,10 +2077,12 @@ static int px_pin_mark(struct px_node *n)
     if(n->mountpoint) return 1;
     if(!n->volume || n->ro || n->entry.index==UINT32_MAX || !n->linked) return -EINVAL;
     struct px_pin *pin=px_pin_slot(n->volume,n->entry.parent,n->entry.index);
-    if(pin && pin->first==n->entry.first && pin->dir==directory(n)) { pin->generation=px_pin_generation; return 1; }
+    if(pin && px_pin_same(pin,&n->entry,directory(n))) { pin->generation=px_pin_generation; return 1; }
     if(!pin) for(unsigned i=0;i<CIUKI_PATH_PINS_MAX && !pin;i++) if(!px_pins[i].used) pin=&px_pins[i];
     if(!pin) return -ENOSPC;
-    *pin=(struct px_pin){n->volume,n->entry.parent,n->entry.index,n->entry.first,px_pin_generation,directory(n),true};
+    /* a stale pin of the slot (another object's) is replaced in place */
+    *pin=(struct px_pin){n->volume,n->entry.parent,n->entry.index,n->entry.first,px_pin_generation,
+                         n->entry.times.create_date,n->entry.times.create_time,n->entry.times.create_tenths,directory(n),true};
     return 0;
 }
 /* fx-instacc round 6 (third review, items 1 and 3): the pins one check
@@ -1928,7 +2324,7 @@ int px_share_locked(struct px_node *n, uint32_t access, uint32_t deny)
         struct vfs_description *d = &n->space->vfs->descriptions[i];
         if (d->refs && (n->ro ? d->node->ro==n->ro && d->node->ro_id==n->ro_id && d->node->generation==n->generation :
             d->node->volume == n->volume && (n->linked ? entry_same(&d->node->entry, &n->entry) : d->node == n->legacy)) &&
-            ((d->deny & access) || (deny & d->access))) return -EACCES;
+            ((d->deny & access) || (deny & d->access) || (d->image_mount && (access&4u)))) return -EACCES;
     }
     return 0;
 }
@@ -1937,6 +2333,7 @@ int px_share_locked(struct px_node *n, uint32_t access, uint32_t deny)
 int px_description_range_locked(struct file_description *d,uint64_t start,uint64_t length,bool write)
 {
     struct px_node *n=d->node;
+    if (!n->space->vfs->range_lock_limit && length<=UINT64_MAX-start) return 0;
     struct vfs_node key={.volume=n->volume,.entry=n->entry,.ro=n->ro,.ro_id=n->ro_id,
         .generation=n->generation,.drive=n->drive,.identity=d->identity};
     struct vfs_lock_owner owner=d->lock_owner;
@@ -2001,7 +2398,7 @@ static int px_stat_fill(struct px_node *n, struct ciuki_stat *out, uint32_t chai
     memset(out, 0, sizeof(*out));
     out->st_ino = n->ino; out->st_nlink = n->linked ? 1 : 0;
     out->st_mode = directory(n) ? S_IFDIR | 0777 : n->kind == PX_FILE ?
-        S_IFREG | (n->entry.attr & FAT_ATTR_RO ? 0444 : 0666) : S_IFCHR | ((n->kind == PX_NET || n->kind == PX_MEDIA || n->kind == PX_SESSION) ? 0444 :
+        S_IFREG | (n->entry.attr & FAT_ATTR_RO ? 0444 : 0666) : S_IFCHR | ((n->kind == PX_NET || n->kind == PX_SESSION) ? 0444 :
         n->kind == PX_DISK ? 0644 : 0666);
     out->st_blksize = 4096;
     /* Unknown ownership must not look like SYSTEM ownership. Managed roots
@@ -2030,12 +2427,12 @@ static int px_stat_fill(struct px_node *n, struct ciuki_stat *out, uint32_t chai
     }
     if (!n->volume) {
         /* Disjoint character-device numbers: fixed nodes 1..6 (session 7), COM1..8
-         * 16..23, LPT1..8 24..31, ATA0..3 32..35. COM and ATA keep their
+         * 16..23, LPT1..8 24..31, ATA0..15 32..47. COM and ATA keep their
          * merged values; LPT moved from 32 + slot, which overlapped ATA. */
         _Static_assert(7 < 16, "fixed and COM device numbers overlap");
         _Static_assert(16 + CIUKI_COM_MAX <= 24, "COM and LPT device numbers overlap");
         _Static_assert(24 + CIUKI_LPT_MAX <= 32, "LPT and ATA device numbers overlap");
-        _Static_assert(CIUKI_DISK_SLOTS == 4, "ATA device numbers 32..35 and the ata0..3 names cover four slots");
+        _Static_assert(32 + CIUKI_DISK_SLOTS <= 64, "ATA and DRM device numbers overlap");
         out->st_rdev = n->kind == PX_NULL ? 1 : n->kind == PX_CONSOLE ? 2 :
             n->kind == PX_AUDIO ? 3 : n->kind == PX_MIXER ? 4 :
             n->kind == PX_NET ? 5 : n->kind == PX_MEDIA ? 6 : n->kind == PX_SESSION ? 7 :
@@ -2072,11 +2469,20 @@ int px_file_info_get_locked(struct px_node *n, struct ciuki_file_info *out)
         out->modified=n->network->info.modified; out->mask=CIUKI_FILE_INFO_ATTRIBUTES|CIUKI_FILE_INFO_ALLOCATED|CIUKI_FILE_INFO_MODIFIED; return 0; }
     if (n->ro && n->ro->writable) {
         /* fx-bc-ntfsw: the node's own attributes and UTC times. */
-        struct fs_ro_node fresh; int e = px_error(VFS_IO(n->space->vfs,fs_ro_refresh(n->ro,n->ro_id,&fresh)));
+        /* fx-ntfsbeta: an entry whose node is not opened (an EFS file, a
+         * reparse point; px_resolve_entry_as_locked) reports its own
+         * attributes; fx-ntfsreparse (review L9): and its times and size,
+         * from its record (fs_ro_refresh_entry), as Windows does. */
+        struct fs_ro_node fresh; int e = px_error(VFS_IO(n->space->vfs,fs_ro_refresh_entry(n->ro,n->ro_id,&fresh)));
+        if (e == -EOPNOTSUPP) {
+            memset(&fresh, 0, sizeof(fresh));
+            fresh.attr = n->entry.attr; fresh.ext = n->entry.provider_ext; e = 0;
+        }
         if (e) return e;
         out->mask = CIUKI_FILE_INFO_ATTRIBUTES | CIUKI_FILE_INFO_ALLOCATED;
         out->attributes = (fresh.attr & CIUKI_ATTR_SETTABLE) | (directory(n) ? CIUKI_ATTR_DIRECTORY : 0) |
-                          (fresh.ext & FS_RO_EXT_COMPRESSED ? CIUKI_ATTR_COMPRESSED : 0);
+                          (fresh.ext & FS_RO_EXT_COMPRESSED ? CIUKI_ATTR_COMPRESSED : 0) |
+                          (fresh.ext & FS_RO_EXT_REPARSE ? CIUKI_FILE_ATTRIBUTE_REPARSE_POINT : 0);
         out->flags = (n->mountpoint ? CIUKI_FILE_INFO_VOLUME_ROOT : 0) |
                      (fresh.ext & FS_RO_EXT_COMPRESSIBLE && !n->mountpoint ? CIUKI_FILE_INFO_COMPRESSIBLE : 0);
         /* fx-ntfswrite round 3: the provider's size on disk (a compressed
@@ -2092,7 +2498,8 @@ int px_file_info_get_locked(struct px_node *n, struct ciuki_file_info *out)
     }
     if (n->ro) {
         out->mask = CIUKI_FILE_INFO_ATTRIBUTES | CIUKI_FILE_INFO_ALLOCATED;
-        out->attributes = CIUKI_ATTR_READONLY | (directory(n) ? CIUKI_ATTR_DIRECTORY : 0);
+        out->attributes = CIUKI_ATTR_READONLY | (directory(n) ? CIUKI_ATTR_DIRECTORY : 0) |
+                          (n->entry.provider_ext & FS_RO_EXT_REPARSE ? CIUKI_FILE_ATTRIBUTE_REPARSE_POINT : 0); /* fx-ntfsbeta */
         out->flags = CIUKI_FILE_INFO_READ_ONLY_MEDIUM | (n->mountpoint ? CIUKI_FILE_INFO_VOLUME_ROOT : 0);
         out->allocated = (uint64_t)st.st_blocks * 512u;
         /* Read-only providers own stable 8.3 aliases too (CDFS/Joliet,
@@ -2245,7 +2652,12 @@ int px_file_info_set_as_locked(struct px_namespace *s, struct px_node *cwd, cons
     uint32_t turn = 0;
     err = px_turn_take_path_locked(s, cwd, path, &turn);
     struct px_path r;
-    if (!err) err = px_resolve_as_locked(s, cwd, path, false, subject, &r);
+    /* fx-ntfsreparse (review L9): attributes and times of the name itself:
+     * an EFS file, a junction or a symbolic link (SetFileAttributes acts on
+     * the link, Microsoft Learn "Symbolic Link Effects on File Systems
+     * Functions"); compression still converts the object a path leads to. */
+    if (!err) err = in->mask & CIUKI_FILE_INFO_COMPRESSION ? px_resolve_as_locked(s, cwd, path, false, subject, &r)
+                                                          : px_resolve_entry_as_locked(s, cwd, path, false, subject, &r);
     if (!err && r.node->volume && !r.node->mountpoint) err = px_policy_check_locked(r.node, subject, POLICY_META);
     /* fx-ntfswrite round 3: FSCTL_SET_COMPRESSION needs read and write data
      * access on Windows; here the write right on the object. */
@@ -2330,6 +2742,10 @@ static unsigned open_rights(uint32_t flags, const struct file_description *d)
     unsigned rights = POLICY_READ | POLICY_EXEC | POLICY_TRAVERSE;
     if ((flags & O_ACCMODE) != O_RDONLY || (flags & O_TRUNC)) rights |= POLICY_WRITE | POLICY_META;
     if (d->win32 && (d->share_access & 4)) rights |= POLICY_REMOVE | POLICY_RENAME;
+    /* fx-w32files item 1: a Win32 handle with FILE_WRITE_ATTRIBUTES,
+     * FILE_WRITE_EA, WRITE_DAC or WRITE_OWNER and no data write access
+     * (PX_O_META, kernel-internal) changes the object's metadata only. */
+    if (flags & PX_O_META) rights |= POLICY_META;
     return rights;
 }
 static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *path,
@@ -2338,7 +2754,22 @@ static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *p
     vfs_tag_locked(s->vfs,flags&O_TRUNC ? "truncate" : flags&O_CREAT ? "create" : "open");
     vfs_site_locked(s->vfs,"native");
     struct px_path r;
-    int err = px_resolve_as_locked(s, cwd, path, !!(flags & O_CREAT), subject, &r);
+    bool made = false; /* fx-dosclose: this open created or truncated a FAT file */
+    int err;
+    if (flags & PX_O_ENTRY) {
+        err = px_resolve_entry_as_locked(s, cwd, path, !!(flags & O_CREAT), subject, &r);
+        bool link = !err && r.node && r.node->ro && (r.node->entry.provider_ext & FS_RO_EXT_REPARSE);
+        /* fx-w32files item 1 (ntfsreparse review F9): the Win32 relay asks
+         * for the entry of an EFS-encrypted file only for a handle without
+         * data access (Microsoft Learn CreateFileW: access 0 "can query
+         * certain metadata ... without accessing that file"); its content is
+         * never read (ntfs_ro node_info_into answers EOPNOTSUPP for it). */
+        bool sealed = !err && r.node && r.node->ro && !directory(r.node) &&
+                      (r.node->entry.provider_ext & FS_RO_EXT_ENCRYPTED);
+        if (!err && !link && !sealed) flags &= ~PX_O_ENTRY; /* an ordinary object: an ordinary open */
+        else if ((link || sealed) && ((flags & O_ACCMODE) != O_RDONLY || (flags & O_TRUNC))) return -EACCES;
+    }
+    if (!(flags & PX_O_ENTRY)) err = px_resolve_as_locked(s, cwd, path, !!(flags & O_CREAT), subject, &r);
     if (err) return err;
     if (vfs_update_blocked()) return -EBUSY;
     /* Retained before any side effect; file_description_close releases it. */
@@ -2353,8 +2784,12 @@ static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *p
      * lookup_open, NT CDFS FILE_OPEN_IF), so a read-only open of an existing
      * file on a read-only volume succeeds; write access, O_TRUNC, O_EXCL and
      * a create of a missing name still need a writable volume. */
+    /* fx-w32files item 1: PX_O_META needs a writable volume as data writes
+     * do (Microsoft cdfs CdIllegalFcbAccess refuses FILE_WRITE_ATTRIBUTES
+     * and FILE_WRITE_EA), not a file without the read-only attribute
+     * (fastfat FatCheckFileAccess allows FILE_WRITE_ATTRIBUTES on it). */
     if (((r.node && r.node->ro) || (!r.node && r.parent && r.parent->ro)) &&
-        ((flags&O_ACCMODE)!=O_RDONLY || (flags&O_TRUNC) ||
+        ((flags&O_ACCMODE)!=O_RDONLY || (flags&O_TRUNC) || (r.node && (flags&PX_O_META)) ||
          (r.node ? (flags&(O_CREAT|O_EXCL))==(O_CREAT|O_EXCL) : (flags&O_CREAT)!=0))) {
         /* fx-bc-ntfsw: a writable NTFS volume; a read-only file refuses. */
         if ((err = ro_mutable(r.node ? r.node : r.parent))) return err;
@@ -2378,9 +2813,9 @@ static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *p
         unsigned access = (flags & O_ACCMODE) == O_RDONLY ? VFS_READ :
                           (flags & O_ACCMODE) == O_WRONLY ? VFS_WRITE : VFS_READ | VFS_WRITE;
         if ((err = px_share_locked(r.node, d->win32 ? d->share_access : access, d->deny))) return err;
-        if (access & VFS_WRITE) {
+        if ((access & VFS_WRITE) || (flags & PX_O_META)) {
             if (r.node->volume->readonly || px_write_denied(r.node)) return -EROFS;
-            if (r.node->entry.attr & FAT_ATTR_RO) return -EACCES;
+            if ((access & VFS_WRITE) && (r.node->entry.attr & FAT_ATTR_RO)) return -EACCES;
         }
     }
     if (!r.node && px_write_denied(r.parent)) return -EROFS;
@@ -2392,7 +2827,8 @@ static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *p
     int creating = 0;
     if (r.node && !px_device_node(r.node)) {
         unsigned rights = open_rights(flags, d);
-        err = px_policy_check_locked(r.node, subject, rights & (POLICY_READ | POLICY_WRITE | POLICY_REMOVE));
+        err = px_policy_check_locked(r.node, subject, rights & (POLICY_READ | POLICY_WRITE | POLICY_REMOVE |
+                                                                 (flags & PX_O_META ? POLICY_META : 0u)));
         if (!err && (rights & POLICY_REMOVE) && subject != PX_KERNEL) {
             struct policy_label root_label;
             /* Delete-on-close cannot defer an OWNER record transaction to a
@@ -2427,12 +2863,19 @@ static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *p
         vfs_tag_locked(s->vfs,"create");
         vfs_site_locked(s->vfs,"native");
         n->generation=r.parent->generation;
-        err = px_fat_transaction_locked(n,r.parent,0,(struct fat_transaction_args){.op=FAT_TX_CREATE,.directory=r.parent->entry.first,.name=r.name,.entry=&n->entry});
+        /* fx-cfgloss round 2: a new file carries the archive bit, as the ro
+         * providers' create above gives it (Windows fastfat FatCommonCreate:
+         * "Force setting the archive bit ... to follow OS/2, & DOS
+         * semantics"; ReactOS VfatCreateFile; Linux vfat_build_slots
+         * ATTR_ARCH). Round 1's truncate stamp of a just-created file set
+         * it for CREATE_ALWAYS only; that stamp is gone (review r1 #3). */
+        err = px_fat_transaction_locked(n,r.parent,0,(struct fat_transaction_args){.op=FAT_TX_CREATE,.directory=r.parent->entry.first,.name=r.name,.entry=&n->entry,.attr=FAT_ATTR_ARCHIVE});
         if (err) { creator_finish(&creator, 0, s->vfs, true); node_forget(n); return px_error(err); }
         n->linked = true; n->volume = r.parent->volume; n->drive = r.parent->drive;
         n->generation = r.parent->generation; r.node = n;
         px_changed_locked(n); px_changed_locked(r.parent);
         if ((err = creator_finish(&creator, n, s->vfs, false))) return err;
+        made = true;
     }
     if ((flags & O_TRUNC) && r.node->ro) {
         if ((err=px_range_locked(r.node,0,r.node->ro_size))) return err;
@@ -2440,14 +2883,29 @@ static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *p
         err = px_error(VFS_IO(s->vfs,fs_ro_resize(r.node->ro,r.node->ro_id,0)));
         vfs_ro_changed_locked(s->vfs, r.node->ro, r.node->ro_id); px_changed_locked(r.node);
         if (err) return err;
-    } else if (flags & O_TRUNC) {
+    } else if ((flags & O_TRUNC) && !made) {
         if ((err=px_range_locked(r.node,0,r.node->entry.size))) return err;
         vfs_tag_locked(s->vfs,"truncate");
         vfs_site_locked(s->vfs,"native");
-        err = px_fat_transaction_locked(r.node,r.node->parent,0,(struct fat_transaction_args){.op=FAT_TX_TRUNCATE,.entry=&r.node->entry});
+        /* fx-cfgloss round 2: a file this open has just created is new and
+         * empty, stamped by FAT_TX_CREATE: no second rewrite (review r1 #3).
+         * fx-cfgloss: an open that truncates an existing file rewrites it
+         * even when it is already empty: a new last-write time and the
+         * archive bit (POSIX open O_TRUNC "shall mark for update the last
+         * data modification and last file status change timestamps";
+         * fastfat FatSupersedeOrOverwriteFile for every overwrite). The
+         * same-size shortcut of fat_truncate stays for ftruncate/SetEndOfFile.
+         * fat_recreate keeps the attributes it is given (FAT_TX_TRUNCATE flag). */
+        err = px_fat_transaction_locked(r.node,r.node->parent,0,(struct fat_transaction_args){.op=FAT_TX_TRUNCATE,
+            .entry=&r.node->entry,.flag=1,.attr=(uint8_t)(r.node->entry.attr&0x27u)});
         px_changed_locked(r.node);
         if (err) return px_error(err);
+        made = true;
     }
+    /* fx-dosclose: a created or truncated file is this opener's change; its
+     * close learns a later lazy-write failure of it. */
+    if (made && r.node->volume && !r.node->ro)
+        vfs_description_changed_locked(s->vfs, &d->lock_description, r.node->volume);
     if (vfs_update_blocked()) return -EBUSY;
     d->node = r.node;
     if (r.node->kind==PX_LPT) {
@@ -2483,19 +2941,20 @@ int px_mkdir_as_locked(struct px_namespace *s, struct px_node *cwd, const char *
     vfs_turn_drop_locked(s->vfs, turn);
     return err;
 }
-static int mkdir_inner(struct px_namespace *s, struct px_node *cwd, const char *path, uint32_t mode,
-                       const struct security_subject *subject)
+static int create_inner(struct px_namespace *s, struct px_node *cwd, const char *path, uint32_t mode,
+                        uint8_t attr,unsigned hint,const struct security_subject *subject)
 {
-    vfs_tag_locked(s->vfs,"mkdir");
+    vfs_tag_locked(s->vfs,attr&FAT_ATTR_DIR ? "mkdir" : "create");
     vfs_site_locked(s->vfs,"native");
     if (mode & ~0777u) return -EINVAL;
-    struct px_path r; int err = px_resolve_as_locked(s, cwd, path, true, subject, &r);
+    /* fx-ntfsbeta: an existing EFS file or reparse point is an existing name. */
+    struct px_path r; int err = px_resolve_entry_as_locked(s, cwd, path, true, subject, &r);
     if (err) return err;
     if (r.node && r.node->ro) return r.node->ro->writable ? -EEXIST : -EROFS;
     if (!r.node && r.parent && r.parent->ro) {
         /* fx-bc-ntfsw: a directory on a writable NTFS volume. */
         if ((err = ro_mutable(r.parent))) return err;
-        int creating = create_authorize(r.parent, r.name, subject,true);
+        int creating = create_authorize(r.parent, r.name, subject,!!(attr&FAT_ATTR_DIR));
         if (creating < 0) return creating;
         struct px_creator creator = { 0 };
         if (creating && (err = creator_reserve(r.parent, r.name, subject, &creator))) {
@@ -2510,24 +2969,38 @@ static int mkdir_inner(struct px_namespace *s, struct px_node *cwd, const char *
     }
     if (r.node) return -EEXIST;
     if (px_write_denied(r.parent)) return -EROFS;
-    int creating = create_authorize(r.parent, r.name, subject,true); /* sec-k03 */
+    int creating = create_authorize(r.parent, r.name, subject,!!(attr&FAT_ATTR_DIR)); /* sec-k03 */
     if (creating < 0) return creating;
-    struct px_node *n = node_new(s, r.parent, PX_DIRECTORY);
+    struct px_node *n = node_new(s, r.parent, attr&FAT_ATTR_DIR ? PX_DIRECTORY : PX_FILE);
     if (!n) return -ENOMEM;
     n->linked = false; n->volume=r.parent->volume; n->drive=r.parent->drive;
     struct px_creator creator = { 0 };
     if (creating && (err = creator_reserve(r.parent, r.name, subject, &creator))) {
         creator_finish(&creator, 0, s->vfs, true); node_forget(n); return err;
     }
-    vfs_tag_locked(s->vfs,"mkdir");
+    vfs_tag_locked(s->vfs,attr&FAT_ATTR_DIR ? "mkdir" : "create");
     vfs_site_locked(s->vfs,"native");
     n->generation=r.parent->generation;
-    err = px_fat_transaction_locked(n,r.parent,0,(struct fat_transaction_args){.op=FAT_TX_CREATE,.directory=r.parent->entry.first,.name=r.name,.attr=FAT_ATTR_DIR,.entry=&n->entry});
+    err = px_fat_transaction_locked(n,r.parent,0,(struct fat_transaction_args){.op=FAT_TX_CREATE,.directory=r.parent->entry.first,.name=r.name,.attr=attr,.alias_hint=hint,.entry=&n->entry});
     if (err) { creator_finish(&creator, 0, s->vfs, true); node_forget(n); return px_error(err); }
     n->linked = true; n->volume = r.parent->volume; n->drive = r.parent->drive;
     n->generation = r.parent->generation;
     px_changed_locked(n); px_changed_locked(r.parent);
     return creator_finish(&creator, n, s->vfs, false);
+}
+
+static int mkdir_inner(struct px_namespace *s, struct px_node *cwd, const char *path, uint32_t mode,
+                       const struct security_subject *subject)
+{ return create_inner(s,cwd,path,mode,FAT_ATTR_DIR,0,subject); }
+int px_create_hint_as_locked(struct px_namespace *s,struct px_node *parent,const char *name,uint8_t attr,
+                             unsigned hint,const struct security_subject *subject)
+{
+    if (!subject) return -EACCES;
+    if (!parent || !parent->volume || parent->kind!=PX_DIRECTORY) return -ENOTDIR;
+    if (vfs_update_blocked()) return -EBUSY;
+    /* Boot Setup holds the mutation turn and volume reservation. Use the
+     * normal creator policy/OWNER transaction, never a direct FAT bypass. */
+    return create_inner(s,parent,name,0777,attr,hint,subject);
 }
 
 /* FAT integration: a detached regular entry uses index UINT32_MAX. FAT must
@@ -2658,7 +3131,8 @@ int px_remove_as_locked(struct px_namespace *s, struct px_node *cwd, const char 
 static int remove_check(struct px_namespace *s, struct px_node *cwd, const char *path, bool dir,
                         const struct security_subject *subject, struct px_path *r)
 {
-    int err = px_resolve_as_locked(s, cwd, path, false, subject, r);
+    /* fx-ntfsbeta: an entry is removed by name (an EFS file, a reparse point). */
+    int err = px_resolve_entry_as_locked(s, cwd, path, false, subject, r);
     if (err) return err;
     if (r->node->ro) {
         /* fx-bc-ntfsw: writable NTFS; open objects and current directories are busy. */
@@ -2868,13 +3342,15 @@ static int rename_inner(struct px_namespace *s, struct px_node *cwd, const char 
     int valid=px_validate(from); if (!valid) valid=px_validate(to); if (valid) return valid;
     reserve_paths(s,cwd,from,to);
     struct px_path a, b;
-    int err = px_resolve_as_locked(s, cwd, from, false, subject, &a);
+    /* fx-ntfsbeta: both names are entries (an EFS file, a reparse point is
+     * renamed, or found as an existing target, without opening it). */
+    int err = px_resolve_entry_as_locked(s, cwd, from, false, subject, &a);
     if (!err) {
         /* Destination lookup drops namespace while fetching cold metadata.
          * Keep the already-resolved source alive and reject a changed view. */
         px_retain(a.node); px_retain(a.parent);
         uint64_t sequence=a.node->volume ? a.node->volume->mutation_sequence : 0;
-        err=px_resolve_as_locked(s,cwd,to,true,subject,&b);
+        err=px_resolve_entry_as_locked(s,cwd,to,true,subject,&b);
         if (!err && a.node->volume && a.node->volume->mutation_sequence!=sequence) err=-EAGAIN;
         px_release(a.parent); px_release(a.node);
     }
@@ -3037,12 +3513,13 @@ int px_getdents_locked(struct file_description *d, struct ciuki_dirent *out)
     if (d->position < 2) { name = d->position ? ".." : "."; n = d->position ? dir->parent : dir; }
     else if (dir == dir->space->dev) {
         int e=px_lpt_refresh_locked(dir->space); if (e) return e;
-        /* Stable order: fixed nodes, ata0..3, linked COM, then linked LPT. */
+        /* Stable order: fixed nodes, ata0..15, linked COM, then linked LPT. */
         struct px_node *devices[] = { dir->space->null, dir->space->console, dir->space->audio, dir->space->mixer, dir->space->net, dir->space->media,
-                                      dir->space->session /* fx-idlework2 */,
-                                      dir->space->disks[0], dir->space->disks[1], dir->space->disks[2], dir->space->disks[3] };
-        const unsigned first_port = 2 + sizeof(devices) / sizeof(devices[0]);
-        if (d->position < first_port) n = devices[d->position - 2];
+                                      dir->space->session /* fx-idlework2 */ };
+        const unsigned first_disk = 2 + sizeof(devices) / sizeof(devices[0]);
+        const unsigned first_port = first_disk + CIUKI_DISK_SLOTS;
+        if (d->position < first_disk) n = devices[d->position - 2];
+        else if (d->position < first_port) n = dir->space->disks[d->position - first_disk];
         else {
             unsigned index=0;
             for (unsigned port=0;port<CIUKI_COM_MAX;port++) {
@@ -3063,7 +3540,8 @@ int px_getdents_locked(struct file_description *d, struct ciuki_dirent *out)
     } else if (dir == dir->space->mnt) {
         /* cursor: next drive index + 1 (fx-17b: A:/B: first, never C:). */
         unsigned drive = cursor ? cursor - 1 : 0;
-        while (drive < 26 && (drive == 2 || !vfs_drive_present(dir->space->vfs,drive))) drive++;
+        while (drive < 26 && (drive == 2 || !vfs_drive_present(dir->space->vfs,drive) ||
+            (optical_image_visible && !optical_image_visible(dir->space->vfs,drive,px_process_subject(proc_current()))))) drive++;
         if (drive >= 26) return 0;
         n = mount_root(dir->space, drive); if (!n) return -ENOMEM;
         cursor = drive + 2;
@@ -3075,9 +3553,11 @@ int px_getdents_locked(struct file_description *d, struct ciuki_dirent *out)
         if (err) { px_ro_check_locked(dir); return err==-FS_ENOENT ? 0 : px_error(err); }
         n=ro_node_entry(dir->space,dir,&entry); if (!n) return -ENOMEM; name=n->entry.name;
         /* fx-ntfswrite round 4: compressed and encrypted NTFS entries (Files
-         * draws them in colour, as Windows XP's Explorer). */
+         * draws them in colour, as Windows XP's Explorer); fx-ntfsbeta:
+         * reparse points (never entered). */
         listed_flags = (uint8_t)((entry.ext & FS_RO_EXT_COMPRESSED ? CIUKI_DIRENT_COMPRESSED : 0) |
-                                 (entry.ext & FS_RO_EXT_ENCRYPTED ? CIUKI_DIRENT_ENCRYPTED : 0));
+                                 (entry.ext & FS_RO_EXT_ENCRYPTED ? CIUKI_DIRENT_ENCRYPTED : 0) |
+                                 (entry.ext & FS_RO_EXT_REPARSE ? CIUKI_DIRENT_REPARSE : 0));
     } else {
         struct fat_entry entry; int err=0;
         const struct nl_namespace *views; char *logical=listing_views(dir,&views);
@@ -3325,6 +3805,78 @@ bool px_volume_holder(struct vfs *v, struct fat_volume *vol, struct fs_ro_volume
     out->pid = 0; out->process[0] = 0;
     if (proc_object_holder) proc_object_holder(&found->object, hint, &out->pid, out->process);
     return true;
+}
+/* fx-ntfsreparse: call 98 LINK. The link is named as stat names it (an
+ * entry); the target text is the link's own print name, the native path the
+ * resolver's answer for the same name followed, when it has one. */
+int px_file_link_as_locked(struct px_namespace *s, struct px_node *cwd, const char *path,
+                           struct ciuki_file_link *out, const struct security_subject *subject)
+{
+    if (!subject) return -EACCES;
+    struct px_path r;
+    int err = px_resolve_entry_as_locked(s, cwd, path, false, subject, &r);
+    if (err) return err;
+    struct px_node *n = r.node;
+    if (!n->ro || !(n->entry.provider_ext & FS_RO_EXT_REPARSE)) return -EINVAL;
+    struct fs_ro_link *link = kzalloc(sizeof(*link));
+    char *text = kzalloc(CIUKI_PATH_MAX);
+    if (!link || !text) { kfree(link); kfree(text); return -ENOMEM; }
+    err = px_ro_check_locked(n);
+    if (!err) err = VFS_IO(s->vfs, fs_ro_link(n->ro, n->ro_id, link));
+    out->tag = link->tag;
+    if (err == -FS_EOPNOTSUPP && link->tag) { out->kind = CIUKI_LINK_OTHER; err = 0; }
+    else if (err == -FS_EIO || err == -FS_ENOMEM || err == -FS_EQUARANTINED) { px_ro_check_locked(n); err = px_error(err); }
+    else if (err) err = -EINVAL; /* no readable link data: nothing to describe */
+    else {
+        out->kind = link->tag == FS_RO_TAG_MOUNT_POINT ? CIUKI_LINK_JUNCTION : CIUKI_LINK_SYMBOLIC;
+        if (link->kind == FS_RO_LINK_RELATIVE || link->kind == FS_RO_LINK_ROOTED) out->flags |= CIUKI_LINK_RELATIVE;
+        size_t k = strlen(link->print);
+        if (k >= sizeof(out->target)) k = sizeof(out->target) - 1;
+        memcpy(out->target, link->print, k); out->target[k] = 0;
+        struct px_path t;
+        if (!px_resolve_as_locked(s, cwd, path, false, subject, &t) && t.node && !px_getcwd_locked(t.node, text) &&
+            strlen(text) < sizeof(out->path)) {
+            memcpy(out->path, text, strlen(text) + 1); out->flags |= CIUKI_LINK_REACHABLE;
+        }
+    }
+    kfree(link); kfree(text);
+    return err;
+}
+/* fx-inuse: call 98 HOLDER. READ through the subject's resolver, like
+ * stat; the holder's pid and program are the caller's to see only when the
+ * holder runs for the same user, or the caller is an administrator/SYSTEM. */
+static bool holder_visible(const struct security_subject *caller, const struct px_holder *h)
+{
+    if (subject_admin(caller)) return true;
+    if (!h->subject_known || !h->subject || !security_subject_credential) return false;
+    const struct ciuki_credential *a = security_subject_credential(caller), *b = security_subject_credential(h->subject);
+    return a && b && a->uid == b->uid;
+}
+int px_file_holder_as_locked(struct px_namespace *s, struct px_node *cwd, const char *path,
+                             struct ciuki_file_holder *out, const struct security_subject *subject)
+{
+    if (!subject) return -EACCES;
+    struct px_path r;
+    int err = px_resolve_as_locked(s, cwd, path, false, subject, &r);
+    if (err) return err;
+    struct px_holder h; memset(&h, 0, sizeof(h));
+    bool held = r.node->volume && !r.node->mountpoint && subtree_holder(r.node, &h);
+    if (!held && px_pinned(r.node) && !px_pin_owner()) {
+        holder_set(&h, CIUKI_HOLDER_PIN, CIUKI_HOLDER_OWNER_KERNEL, r.node->entry.name);
+        inuse_text(h.process, sizeof(h.process), "restart");
+        held = true;
+    }
+    out->kind = held ? h.kind : CIUKI_HOLDER_NONE;
+    out->owner = held ? h.owner : CIUKI_HOLDER_OWNER_UNKNOWN;
+    out->pid = 0; memset(out->process, 0, sizeof(out->process)); memset(out->object, 0, sizeof(out->object));
+    if (!held) return 0;
+    memcpy(out->object, h.object, sizeof(h.object) < sizeof(out->object) ? sizeof(h.object) : sizeof(out->object));
+    out->object[sizeof(out->object) - 1] = 0;
+    if (h.kind == CIUKI_HOLDER_PIN || holder_visible(subject, &h)) {
+        out->pid = h.pid;
+        memcpy(out->process, h.process, sizeof(out->process)); out->process[sizeof(out->process) - 1] = 0;
+    }
+    return 0;
 }
 int px_ro_share(struct vfs *v, unsigned drive, uint64_t id, unsigned access, unsigned deny,unsigned mode,uint64_t owner)
 {

@@ -74,21 +74,46 @@ static void peers_until_worker(void)
     while(g_current!=&reporter) {CHECK(g_ticks<1000);peer_step();}
     pumping=false;flags=saved;
 }
-static void empty_work(void *arg) { (void)arg; }
+static unsigned ring_turns, full_callbacks;
+static void empty_work(void *arg) { (void)arg; ring_turns++; }
+static void full_ring_timer(void *owner,uint32_t generation,unsigned kind)
+{ (void)owner;CHECK(generation==load_generation && kind==9);full_callbacks++; }
+/* fx-irqchain (execution-abi.md, F0-46 Amendment 2): the tick's request for
+ * the timer service is a latch. With 64 other entries in the ring it was
+ * refused (stats.lost==1) and repeated only by the next tick; now nothing is
+ * refused, the first due timer runs at the worker's next turn and all 1000
+ * are served without another tick. */
 static void pit_full_ring(void)
 {
     reset();reporter=(struct task){.id=5,.generation=1,.prio=P_DEVICE,.state=T_BLOCKED};
     CHECK(!kwork_init());
-    for(unsigned i=0;i<1000;i++)ktimer_arm(&load_timers[i],0,9,0,&load_generation,deadline_work);
+    for(unsigned i=0;i<1000;i++)ktimer_arm(&load_timers[i],0,9,0,&load_generation,full_ring_timer);
     for(unsigned i=0;i<KWORK_CAPACITY-2;i++)CHECK(kwork_queue(empty_work,(void *)(uintptr_t)i));
     CHECK(kwork_queue(shared_tick_work,0));CHECK(kwork_queue(empty_work,(void *)(uintptr_t)KWORK_CAPACITY));
+    CHECK(!kwork_queue(empty_work,(void *)(uintptr_t)(KWORK_CAPACITY+1)) && stats.lost==1);   /* the ring is full */
     struct trap_frame tf={.vector=0x20};flags=0;timer_irq(&tf);flags=0x200;
-    CHECK(timer_stats.due==KTIMER_IRQ_BATCH && stats.pending==KWORK_CAPACITY && stats.lost==1);
-    for(unsigned i=0;i<1000;i++)CHECK(ktimer_cancel(&load_timers[i]));
+    CHECK(timer_stats.due==KTIMER_IRQ_BATCH && stats.pending==KWORK_CAPACITY);
+    CHECK(stats.lost==1 && timer_latch.raised && stats.latch_pending==1 && stats.latched==1);
     rq_remove(&reporter);g_current=&reporter;reporter.state=T_RUNNING;
+    CHECK(kwork_run_one() && full_callbacks==1 && !ring_turns);          /* the next turn, ahead of the 64 entries */
+    /* Latch and ring alternate while the ring has entries: 64 more timers
+     * beside the 64 entries (63 empty_work and the shared tick). */
+    for(unsigned n=0;n<2*KWORK_CAPACITY;n++)CHECK(kwork_run_one());
+    CHECK(full_callbacks==1+KWORK_CAPACITY && ring_turns==KWORK_CAPACITY-1 && !stats.pending);
     while(kwork_run_one());
-    CHECK(!stats.pending && !timer_stats.due && !timer_stats.armed);
-    puts("f0-46 PIT: 1000 due timers/full 64-entry ring, late coalesced tick notifications, bounded transfer, counted overflow and cancelled due entries PASS");
+    CHECK(full_callbacks==1000 && g_ticks==1 && !timer_stats.due && !timer_stats.armed);
+    CHECK(stats.lost==1 && !stats.latch_pending && stats.latched==stats.latch_completed);
+    CHECK(timer_stats.max_irq_batch==KTIMER_IRQ_BATCH);
+    /* Due entries cancelled before their turn: the turn that is owed finds
+     * an empty FIFO and runs nothing. */
+    for(unsigned i=0;i<10;i++)ktimer_arm(&load_timers[i],0,9,0,&load_generation,full_ring_timer);
+    flags=0;timer_irq(&tf);flags=0x200;
+    CHECK(timer_stats.due==KTIMER_IRQ_BATCH && timer_latch.raised);
+    for(unsigned i=0;i<10;i++)CHECK(ktimer_cancel(&load_timers[i]));
+    while(kwork_run_one());
+    CHECK(full_callbacks==1000 && !stats.pending && !timer_stats.due && !timer_stats.armed && !timer_latch.raised);
+    puts("f0-46 PIT: 1000 due timers/full 64-entry ring: the tick's request is a latch (65th ring entry refused, the timer service not), "
+         "first timer at the worker's next turn, 1000 served with no further tick, bounded transfer, cancelled due entries PASS");
     worker=0;head=tail=0;memset(&stats,0,sizeof(stats));reported_lost=0;
 }
 int main(void)

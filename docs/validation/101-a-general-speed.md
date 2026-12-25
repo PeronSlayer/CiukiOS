@@ -1,6 +1,6 @@
 # 101-a general speed: implementation decisions and host evidence
 
-This work follows [101-a](../directives/101-a-general-speed.md). Hardware
+This work follows 101-a (`docs/directives/101-a-general-speed.md`, in git history). Hardware
 qualification and integration remain with the lead.
 
 Research checked before implementation:

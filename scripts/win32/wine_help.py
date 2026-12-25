@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from scripts.win32 import census, upper_dlls, wine_upper as wu
+from scripts.win32 import registry_names
 
 MODULES = ('propsys', 'urlmon', 'wininet', 'itss', 'hhctrl.ocx')
 PROGRAMS = {'winhlp32': '/WINDOWS/WINHLP32.EXE', 'hh': '/WINDOWS/HH.EXE'}
@@ -27,7 +28,11 @@ PATCHES = (*wu.PATCHES, '0026-help-msvcrt.patch', '0027-help-commands.patch',
            '0036-help-storage-factory.patch', '0037-help-topic-sync.patch',
            '0038-help-wininet-thread-name.patch',
            # fx-redswin32: WINHLP32's keyword index copies are freed with the help file.
-           '0048-help-keyword-buffers.patch')
+           '0048-help-keyword-buffers.patch',
+           # fx-triwin32: the Search edit's saved procedure goes through CallWindowProcW.
+           '0058-help-edit-subclass.patch',
+           # fx-triwin32: an open help window that is shown again keeps its tabs' identifiers.
+           '0059-help-reused-window-tabs.patch')
 OVERLAYS = {'programs/winhlp32/' + name: ROOT / 'sdk/win32/help' / name
             for name in ('winhelp_remote.c', 'winhelp_wire.h')}
 OVERLAYS.update({'dlls/hhctrl.ocx/' + name: ROOT / 'sdk/win32/help' / name
@@ -178,7 +183,7 @@ def registration(output=OUTPUT):
         ('hlpfile\\shell\\open\\command', '"C:\\WINDOWS\\WINHLP32.EXE" "%1"'),
         ('.chm', 'chm.file'), ('chm.file', 'Compiled HTML Help file'),
         ('chm.file\\shell\\open\\command', '"C:\\WINDOWS\\HH.EXE" "%1"')):
-        rows[(key.casefold(), '')] = (key, '', value)
+        rows[(registry_names.name_key(key), '')] = (key, '', value)   # fx-regcase: the registry's rule
     lines = ['/* Generated from Wine 10.0 ITSS/HHCTRL registration and Help file verbs.',
              ' * LGPL-2.1-or-later; scripts.win32.wine_help.registration reproduces it. */',
              'static const struct { const char *key, *name, *value; } help_defaults[] = {']

@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -30,6 +31,25 @@ PERSONALITY = {"CIUKIDOS_EXTERNAL_XMS": 1, "STAGE1_SELFTEST_AUTORUN": 0,
                "CIUKIDOS_FIRMWARE_MOUSE": 1, "WOLF_RUNTIME_DIAG": 0}
 
 
+def repository_path(path):
+    """ROOT-relative POSIX path for a file under the checkout (build-manifest.json
+    records carry no build-host directory, fx-relaudit round 2); a path outside
+    the checkout (a host-test fixture) is kept as given."""
+    # Lexical first: a worktree may link build/ subfolders into another
+    # checkout, where resolve() would leave ROOT.
+    for candidate in (Path(os.path.normpath(os.path.abspath(path))), Path(path).resolve()):
+        if candidate.is_relative_to(ROOT):
+            return candidate.relative_to(ROOT).as_posix()
+    return str(path)
+
+
+def owned_run(*args, **kwargs):
+    """Use runner ownership when imported for an in-process fixture build."""
+    import sys
+    lifetime = sys.modules.get('runner_lifetime') or sys.modules.get('scripts.test.runner_lifetime')
+    return (lifetime.run if lifetime is not None else subprocess.run)(*args, **kwargs)
+
+
 def digest(path):
     h = hashlib.sha256()
     with Path(path).open("rb") as stream:
@@ -41,7 +61,7 @@ def digest(path):
 def assemble(source, output, definitions=None):
     command = ["nasm", "-f", "bin", str(ROOT / source), "-o", str(output)]
     command += [f"-D{name}={value}" for name, value in (definitions or {}).items()]
-    subprocess.run(command, cwd=ROOT, check=True)
+    owned_run(command, cwd=ROOT, check=True)
     return output.read_bytes()
 
 
@@ -49,11 +69,11 @@ def assemble(source, output, definitions=None):
 # scripts/build_pmirqsb_dos4gw.sh) and the extender shipped with it, found
 # by the stub through the CIUKIDOS PATH (C:\SYSTEM). Same output name in a
 # fresh directory gives byte-identical builds (the module name is embedded).
-WATCOM = Path("/opt/watcom")
+WATCOM = Path(os.environ.get("CIUKI_WATCOM_ROOT", "/opt/watcom"))
 DOS4GW_SHA256 = "b8265123ac8a189637448618409ef3ecd2e9f3e1a47062c685a02240f688dec1"
-DOS4GW_STATUS = ("DOS/4GW 1.97 runtime from Open Watcom 2.0 binw/dos4gw.exe, distributed with "
-                 "Open Watcom for applications it builds (Tenberry); shipped by the 0.8 images; "
-                 "exact 1.97 redistribution text not located (open question, f3-acceptance.md f3-04)")
+DOS4GW_STATUS = ("DOS/4GW 1.97 from the pinned Open Watcom 2.0 snapshot; redistribution "
+                 "with Open Watcom-built applications under docs/doc/gs/redist.gml, "
+                 "reproduced in docs/licenses/DOS4GW-REDISTRIBUTION.txt")
 
 
 # f3-06: owner-local commercial DOS games (ignored by git). They reach a DOS
@@ -102,6 +122,8 @@ def refuse_local_payloads(payloads, root=ROOT, free=frozenset()):
 
 
 def watcom_build(source, name, work):
+    runtime_sources = script_module("openwatcom_runtime")
+    runtime_sources.verify_installation(WATCOM, ROOT)
     wcl = WATCOM / "binl64/wcl386"
     extender = WATCOM / "binw/dos4gw.exe"
     if not wcl.is_file() or not extender.is_file():
@@ -111,8 +133,10 @@ def watcom_build(source, name, work):
     env = {"WATCOM": str(WATCOM), "INCLUDE": str(WATCOM / "h"),
            "PATH": f"{WATCOM / 'binl64'}:{WATCOM / 'binl'}:/usr/bin:/bin"}
     stem = name.split(".")[0]
-    subprocess.run([str(wcl), "-zq", "-bt=dos", "-l=dos4g", f"-fo={stem}.o", f"-fe={name}", str(ROOT / source)],
+    owned_run([str(wcl), "-zq", "-bt=dos", "-l=dos4g", f"-fm={stem}.map", f"-fo={stem}.o", f"-fe={name}", str(ROOT / source)],
                    cwd=folder, env=env, check=True, stdout=subprocess.DEVNULL)
+    runtime_sources.audit_link_map((folder / (stem + ".map")).read_text(encoding="latin-1"),
+                                   "2.0", WATCOM, root=ROOT)
     data = (folder / name).read_bytes()
     runtime = extender.read_bytes()
     if hashlib.sha256(runtime).hexdigest() != DOS4GW_SHA256:
@@ -267,9 +291,9 @@ def resize_fat16(image, sectors):
     volume = str(image) + (f"@@{start * 512}" if start else "")
     with tempfile.TemporaryDirectory(dir=image.parent, prefix="dos-resize-") as temporary:
         folder = Path(temporary); tree = folder / "tree"; tree.mkdir()
-        listing = subprocess.run(["mdir", "-b", "-i", volume, "::/"], check=True, capture_output=True)
+        listing = owned_run(["mdir", "-b", "-i", volume, "::/"], check=True, capture_output=True)
         if listing.stdout.strip():
-            subprocess.run(["mcopy", "-s", "-m", "-i", volume, "::/*", str(tree)], check=True, capture_output=True)
+            owned_run(["mcopy", "-s", "-m", "-i", volume, "::/*", str(tree)], check=True, capture_output=True)
         files, directories = {}, []
         for path in sorted(tree.rglob("*")):
             name = path.relative_to(tree).as_posix().upper()
@@ -300,7 +324,7 @@ def resize_fat16(image, sectors):
         with image.open("rb") as source, rebuilt.open("r+b") as dest:
             source.seek((start + 1) * 512); dest.seek(512)
             dest.write(source.read((reserved - 1) * 512))
-        subprocess.run(["fsck.fat", "-n", str(rebuilt)], check=True, capture_output=True)
+        owned_run(["fsck.fat", "-n", str(rebuilt)], check=True, capture_output=True)
         reader = script_module("dos_conformance")
         for name, sha in before.items():
             if hashlib.sha256(reader.read_file(rebuilt, name)).hexdigest() != sha:
@@ -382,7 +406,7 @@ def build(out=None):
     files.update(guest_files)
     files["/D48/UNI.JSN"] = (json.dumps(identity,sort_keys=True,indent=2)+"\n").encode()
     manifest = {"schema_version": 1, "image_sha256": digest(out), "size": out.stat().st_size,
-                "kernel": "unified", "identity": identity, "licenses": str(licenses),
+                "kernel": "unified", "identity": identity, "licenses": repository_path(licenses),
                 "unified_dos": metadata,
                 "payloads": [{"path": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
                              for name, data in sorted(files.items())]}

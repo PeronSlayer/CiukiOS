@@ -108,6 +108,7 @@ struct lgn_link {
     uint32_t received, total, operation;
     uint64_t request_id, last_request, frame_generation, pending_since, attempt;
     int receiving, pending;
+    uint32_t auth_action;   /* fx-secfix: BEGIN_AUTH's action of `attempt`, for its refusal record */
 };
 /* Queued LOGON -> ACCOUNT AUTH request. */
 struct lgn_auth_request {

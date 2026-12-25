@@ -5,7 +5,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../../sdk/libreg/casefold.h"
+#include "../../sdk/libreg/upcase.h"
 
 static void changed(struct clip_store *s) { if (!++s->sequence) ++s->sequence; s->dirty=1; }
 void clip_init(struct clip_store *s) { memset(s,0,sizeof(*s)); s->locale=0x409; }
@@ -31,37 +31,32 @@ static int valid_format(const struct clip_store *s, unsigned f)
     return (f>=1 && f<=17) || (f>=0x80 && f<=0x83) || f==0x8e ||
            (f>=0x200 && f<=0x2ff) || (f>=0xc000 && f<0xc000+s->names);
 }
-/* Validated UTF-8, Unicode full folding without normalization, matching the
- * registry atom namespace (sdk/libreg/casefold.h). */
-struct name_cursor { const unsigned char *s; uint32_t pending[3]; unsigned at; };
-static uint32_t name_fold(struct name_cursor *p)
-{
-    if (p->at<3 && p->pending[p->at]) return p->pending[p->at++];
-    unsigned c=*p->s++; if (!c) return 0;
-    if (c>=128) {
-        unsigned n=c<0xe0 ? 1 : c<0xf0 ? 2 : 3;
-        c&=(1u<<(6-n))-1;
-        while (n--) c=(c<<6)|(*p->s++&63);
-    }
-    size_t lo=0,hi=sizeof(folds)/sizeof(*folds);
-    while (lo<hi) { size_t m=(lo+hi)/2; if (folds[m].from<c) lo=m+1; else hi=m; }
-    memset(p->pending,0,sizeof(p->pending)); p->at=1;
-    if (lo<sizeof(folds)/sizeof(*folds) && folds[lo].from==c) {
-        memcpy(p->pending,folds[lo].to,sizeof(p->pending)); c=p->pending[0];
-    }
-    return c;
-}
-static int name_equal(const char *a,const char *b)
-{
-    struct name_cursor x={.s=(const unsigned char *)a},y={.s=(const unsigned char *)b};
-    for (;;) { unsigned c=name_fold(&x),d=name_fold(&y); if (c!=d) return 0; if (!c) return 1; }
-}
+/* Registered format names are atoms: they compare as the registry's atom
+ * namespace does (apps/w32srv wr_equal), one UTF-16 unit at a time after the
+ * Windows XP uppercase table (fx-regcase, sdk/libreg/upcase.h). */
+static int name_equal(const char *a,const char *b) { return ciuki_reg_name_same(a,b); }
 #include "cliptext.h"
 static int put(struct clip_store *s, const struct desk_clip_wire *w, const void *data)
 {
     struct clip_item *p=item(s,w->format);
     if (!valid_format(s,w->format) || (w->bytes && !data) || w->bytes>DESK_CLIP_ITEM_MAX ||
-        (w->flags&~3u) || w->flags==3 || ((w->flags&1) && w->bytes)) return -EINVAL;
+        (w->flags&~7u) || (w->flags&(w->flags-1)) || ((w->flags&(DESK_CLIP_DELAYED|DESK_CLIP_RENDERING)) && w->bytes)) return -EINVAL;
+    /* fx-explorerperf round 4: an asynchronous render. RENDERING marks the owner's delayed format (nothing changes on
+     * the clipboard); a zero-byte RENDERED answer to it declines (below). */
+    if (w->flags==DESK_CLIP_RENDERING) {
+        if (!p || !p->delayed) return -EINVAL;
+        p->rendering=1; p->declined=0; return 0;
+    }
+    /* fx-explorerperf round 5: a zero-byte RENDERED answer declines any delayed format (protocol.h: "zero bytes
+     * declines"; the runtimes send it when the owner returns without rendering), not only one marked RENDERING: its
+     * waiting GET answers -ENOENT at once instead of meeting DESK_CLIP_RENDER_NS.
+     * Round 6 (lead decision 3, follow Windows): the format stays listed, as after a WM_RENDERFORMAT that returns without
+     * SetClipboardData (GetClipboardData returns NULL; EnumClipboardFormats still lists the format and the next
+     * GetClipboardData sends WM_RENDERFORMAT again). Nothing on the clipboard changes (no sequence step); the decline
+     * answers the GET in progress only (cleared by that GET, the next OPEN or CLOSE). */
+    if (w->flags==DESK_CLIP_RENDERED && !w->bytes && p && p->delayed) {
+        p->rendering=0; p->declined=1; return 0;
+    }
     if (w->format==0x80 && (w->bytes || w->flags!=DESK_CLIP_DELAYED)) return -EINVAL;
     if ((w->flags&2) && (!p || !p->delayed)) return -EINVAL;
     if (!(w->flags&1) && text(w->format)) {
@@ -76,7 +71,7 @@ static int put(struct clip_store *s, const struct desk_clip_wire *w, const void 
     if (w->bytes && !copy) return -ENOMEM;
     if (copy) memcpy(copy,data,w->bytes);
     if (!p) p=&s->items[s->count++]; else free(p->data);
-    *p=(struct clip_item){w->format,w->bytes,copy,!!(w->flags&1) && w->format!=0x80};
+    *p=(struct clip_item){w->format,w->bytes,copy,!!(w->flags&1) && w->format!=0x80,0,0};
     s->bytes=s->bytes-old+w->bytes; changed(s); return 0;
 }
 static void add_format(struct desk_clip_wire *r, unsigned f)
@@ -88,7 +83,7 @@ int clip_request(struct clip_store *s, uint32_t client, const struct desk_clip_w
     int error=0;
     switch (w->op) {
     case DESK_CLIP_OPEN:
-        if (s->opener) error=-EBUSY; else { s->opener=client; s->open_token=w->token; } break;
+        if (s->opener) error=-EBUSY; else { s->opener=client; s->open_token=w->token; for (unsigned i=0;i<s->count;i++) s->items[i].declined=0; } break;
     case DESK_CLIP_QUERY:
         r->bytes=s->owner ? DESK_CLIP_OWNER|(s->owner==client ? DESK_CLIP_MINE : 0) : 0;
         for (unsigned i=0;i<s->count;i++) {
@@ -116,7 +111,7 @@ int clip_request(struct clip_store *s, uint32_t client, const struct desk_clip_w
         if (w->token && w->token!=s->sequence) { error=-EAGAIN; break; }
         clear(s); s->owner=client; s->token=s->open_token; changed(s); break;
     case DESK_CLIP_PUT:
-        if (s->owner!=client || (!(w->flags&DESK_CLIP_RENDERED) && s->opener!=client)) error=-EPERM;
+        if (s->owner!=client || (!(w->flags&(DESK_CLIP_RENDERED|DESK_CLIP_RENDERING)) && s->opener!=client)) error=-EPERM;
         else error=put(s,w,data); break;
     case DESK_CLIP_GET: {
         if (s->opener!=client) { error=-EPERM; break; }
@@ -126,8 +121,10 @@ int clip_request(struct clip_store *s, uint32_t client, const struct desk_clip_w
         if (!p && (f==8 || f==2)) p=item(s,17);
         if (!p && text(f)) { p=item(s,13); if (!p) p=item(s,1); if (!p) p=item(s,7); }
         if (!p) { error=-ENOENT; break; }
-        if (p->delayed) { r->format=p->format; error=-EAGAIN; break; }
+        if (p->delayed && p->declined) { p->declined=0; r->format=p->format; error=-ENOENT; break; }   /* round 6: declined, still listed */
+        if (p->delayed) { r->format=p->format; if (p->rendering) r->flags=DESK_CLIP_RENDERING; error=-EAGAIN; break; }
         if (p->format!=f && text(f)) { struct clip_item *locale=item(s,16);
+            if (locale && locale->delayed && locale->declined) { locale->declined=0; locale=NULL; }   /* round 6: the system locale */
             if (locale && locale->delayed) { r->format=16; error=-EAGAIN; break; }
             uint32_t lcid=locale ? desk_get32(locale->data) : s->locale;
             if (!clip_text_page(lcid,1) || !clip_text_page(lcid,7)) lcid=s->locale;
@@ -141,7 +138,9 @@ int clip_request(struct clip_store *s, uint32_t client, const struct desk_clip_w
             unsigned char b[4]; desk_put32(b,s->locale);
             struct desk_clip_wire locale={.format=16,.bytes=4}; error=put(s,&locale,b);
         }
-        s->opener=s->open_token=0; break;
+        s->opener=s->open_token=0;
+        for (unsigned i=0;i<s->count;i++) s->items[i].declined=0;
+        break;
     case DESK_CLIP_RELEASE:
         if (s->owner==client && s->token==w->token) {
             uint32_t opener=s->opener,token=s->open_token;

@@ -11,6 +11,7 @@
 #include "rage128.h"
 #include "rage3d.h"
 #include "mesa_cce.h"
+#include "mesa_convert.h"
 #include "../drm/drm.h"
 #include "../drm/dri1_irq_kernel.h"
 static struct {
@@ -356,7 +357,8 @@ static int transfer(void *ctx,const struct r128_mesa_config *c,uint32_t plane,ui
  * addressed only here, after the shared dispatcher's lease check: the
  * scanout at card offset 0 (the heap starts after fb.size, prepare). */
 static int scanout(void *ctx,const struct r128_mesa_config *c,const struct fb_device *fb,uint32_t *at,uint32_t *pitch) {
-    (void)ctx;if(!fb || fb->generation!=platform.owner.generation || fb->bpp!=c->color_bits ||
+    /* fx-gpuhist round 26: a 5:5:5 desktop is leased too (the copy converts it, mesa_owner.c convert_rects). */
+    (void)ctx;if(!fb || fb->generation!=platform.owner.generation || (fb->bpp!=c->color_bits && !r128_mesa_convert_mode(c,fb)) ||
         fb->width<c->width || fb->height<c->height || !valid())return -EACCES;
     *at=0;*pitch=fb->pitch;return 0;
 }
@@ -497,10 +499,13 @@ int r128_mesa_owner_reserve(void *ctx) {
     if(platform.reserved || platform.lost || !valid())return -EBUSY;
     struct render3d_extent h=platform.device.heap;uint32_t physical=platform.engine->fb.phys+h.first;
     if(physical<platform.engine->fb.phys || h.bytes>UINT32_MAX-physical)return -EINVAL;
+    /* Mesa owns a separate heap: prepare retires any idle 2D resident lease
+     * before this exact cached plan is claimed and mapped. */
+    int e=fbdev_render3d_prepare(platform.owner.generation);if(e)return e;
     platform.claim=registry_claim(RES_MMIO,physical,physical+h.bytes,"rage128-mesa-heap",false);
-    if(platform.claim<0)return platform.claim;
+    if(platform.claim<0){e=platform.claim;platform.claim=-1;fbdev_render3d_prepared();return e;}
     platform.claim_generation=registry_get((unsigned)platform.claim)->generation;
-    int e=registry_activate(platform.claim,platform.claim_generation);if(e)goto fail;
+    e=registry_activate(platform.claim,platform.claim_generation);if(e)goto fail;
     if(!platform.window) {
         /* Reserve VA once for every admitted mode; repeated mode switches
          * replace this window instead of leaking successively larger windows. */
@@ -509,10 +514,11 @@ int r128_mesa_owner_reserve(void *ctx) {
     }
     platform.linear=platform.window?vmm_replace_mmio(platform.window,platform.capacity,physical,h.bytes):NULL;
     if(!platform.linear){e=-ENOMEM;goto fail;}
-    platform.reserved=true;return 0;
+    platform.reserved=true;fbdev_render3d_prepared();return 0;
 fail:
     (void)registry_quiesce(platform.claim,platform.claim_generation,release_proof);
     if(!registry_release(platform.claim,platform.claim_generation))platform.claim=-1;
+    fbdev_render3d_prepared();
     return e;
 }
 /* Original r128_do_cleanup_cce with the 2D registers given back; the caller

@@ -18,7 +18,7 @@ IMPORTS = {
                'PeekMessageA@20', 'DispatchMessageA@4', 'GetClientRect@8', 'ClientToScreen@8',
                'GetDC@4', 'ReleaseDC@8'],
     'gdi32': ['GetPixel@12'],
-    'kernel32': ['Sleep@4', 'GetTickCount@0', 'GetCommandLineA@0', 'ExitProcess@4', 'CreateThread@24',
+    'kernel32': ['Sleep@4', 'GetTickCount@0', 'GetLastError@0', 'GetCommandLineA@0', 'ExitProcess@4', 'CreateThread@24',
                  'WaitForSingleObject@8', 'CloseHandle@4', 'GetStdHandle@4', 'WriteFile@20',
                  'LoadLibraryA@4', 'GetProcAddress@8', 'SetUnhandledExceptionFilter@4',
                  'GetCurrentProcess@0', 'TerminateProcess@8'],

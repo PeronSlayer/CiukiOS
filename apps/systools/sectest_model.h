@@ -1,4 +1,4 @@
-/* sec-user-06: /Programs/sectest, the runtime security probe of the
+/* sec-user-06: /System/tests/sectest, the runtime security probe of the
  * acceptance (tests/suites/acc-t23.json) and security (sec-users.json)
  * suites. It runs as whoever starts it (from Run, in that user's session),
  * attempts each operation through the production entry point (kernel VFS,
@@ -42,8 +42,10 @@ struct st_ops {
     void *ctx;
     int (*identity)(void *, struct st_identity *);
     /* The session's committed profile root (USERPROFILE) and its leaf
-     * (u%08x) in leaf; 0 when TMPDIR and HOME lie inside it, -EINVAL when
-     * one does not, -ENOENT without a profile (sec-user-05 A1-10). */
+     * (the account's folder name in the native layout, /CiukiOS/Users/<name>,
+     * fx-layout-l5; u%08x in the legacy one) in leaf; 0 when TMPDIR and HOME
+     * lie inside it, -EINVAL when one does not, -ENOENT without a profile
+     * (sec-user-05 A1-10). */
     int (*environment)(void *, char *leaf, size_t);
     int (*own_profile)(void *);
     /* Open another account's profile root for listing; -ENOENT: there is none. */
@@ -60,7 +62,7 @@ struct st_ops {
     int (*installer_shortcuts)(void *);
     int (*machine_registry)(void *);
     int (*machine_setting)(void *);
-    int (*raw_disk)(void *);
+    int (*raw_disk)(void *, int role);
     int (*account_store)(void *);
     int (*backups)(void *);
     /* SC_SCREENSAVE through the screen policy (G10), as any program of the
@@ -68,6 +70,14 @@ struct st_ops {
     int (*saver)(void *);
     /* One whole record, without its newline. */
     void (*line)(void *, const char *, size_t);
+    /* fx-secusers: --store, an administrator's preparation before the
+     * checks: the installer store and its presentation folder exist (an
+     * existing folder is kept, nothing else is written); 0 or -errno. The
+     * canonical image ships no bundled installer since fx-cdfit, so without
+     * it installer-store and installer-shortcuts find nothing to protect
+     * (verdict=skip reason=absent, sec-users su-04 run e7195ee7). Last
+     * member: older positional initializers that stop at line stay valid. */
+    int (*store)(void *);
 };
 struct st_options {
     int expect;            /* enum st_role, or -1: report the role only */
@@ -75,6 +85,7 @@ struct st_options {
     const char *foreign;   /* another account's root folder: foreign-folder runs */
     int keep;              /* keep the root folder (a later account checks it) */
     unsigned mask;         /* checks to run (1u << enum st_check); 0: all */
+    int store;             /* fx-secusers: --store (administrators only, st_ops.store) */
 };
 struct st_summary { unsigned checks, passed, failed, skipped; int role, system; };
 
@@ -86,10 +97,43 @@ int st_check_parse(const char *name);             /* -1 unknown */
 enum st_expect st_expect(int role, enum st_check);
 /* Refusals the policy produces: EACCES, EPERM and EROFS. */
 int st_denied(int result);
-/* Parses argv (after the program name); 0, or -1 with a usage record. */
+/* Parses argv (after the program name); 0, or -1 with a usage record.
+ * fx-secusers: --store prepares the installer store fixture (st_ops.store)
+ * after the begin record and before the checks, as one more record:
+ *   sectest store expect=allow result=%d verdict=pass|fail[ reason=...]
+ * For a Standard user or Guest it is not attempted (the policy refuses the
+ * store to them, which the checks themselves prove):
+ *   sectest store expect=none result=0 verdict=skip reason=not_attempted_for_<role> */
 int st_options_parse(int argc, char **argv, struct st_options *, int *saver);
 /* The whole run: begin record, one record per check, end record. Returns
  * 0 when every attempted check met its expectation. */
 int st_run(const struct st_ops *, const struct st_options *, struct st_summary *);
 int st_saver(const struct st_ops *);
+
+/* fx-secfix: the raw-disk check (st_ops.raw_disk) through the authority a
+ * read actually meets. Since fx-diskmgmt an administrator may open a raw
+ * node and read its live MBR/EBR table sectors (Disk Management, FDISK);
+ * every data sector of the managed system disk stays refused (K-Q4,
+ * src/kernel/fs/disklease.c storage_disk_io and editor_table_io).
+ * Standard and Guest are refused the open itself (EACCES). A plain read()
+ * of a raw node is ESPIPE before any authority check
+ * (src/kernel/proc/syscalls_file.c disk_byte_io), so it proves nothing.
+ * The probe opens the node read-only, reads sector 0 (a refusal there is
+ * the result). Standard and Guest fail as soon as any bytes are returned;
+ * only an administrator then reads the first sector of the first primary data
+ * partition, a volume boot sector, never a table: 0 when that data sector
+ * was returned, its negative errno otherwise, -ENOENT without a data
+ * partition and -ENODEV without the node. It never writes. */
+struct st_raw_io {
+    void *ctx;
+    int (*open)(void *, const char *path);   /* read-only: a descriptor or -errno */
+    int (*pread)(void *, int fd, void *buffer, uint32_t bytes, uint64_t offset);   /* bytes or -errno */
+    void (*close)(void *, int fd);
+};
+#define ST_SECTOR 512u
+/* The first primary partition entry that holds data (not empty, not an
+ * extended container 05h/0Fh/85h, not a GPT protective EEh): 0 and its
+ * first LBA, or -ENOENT (no 55AAh signature or no such entry). */
+int st_raw_data_sector(const unsigned char mbr[ST_SECTOR], uint64_t *lba);
+int st_raw_disk_probe(const struct st_raw_io *, const char *path, int role);
 #endif

@@ -36,6 +36,8 @@ struct nv2d {
     uint16_t device;
     unsigned architecture, empty_bytes;
     uint32_t vram_bytes, scratch_offset, cursor_offset, head_offset, tail_bytes;
+    uint32_t resident_first, resident_end, scanout_row;
+    bool resident_scanout;
     uint32_t ring_offset, current, put;
     volatile uint32_t *ring;
     bool dma, ring_ready, wrap_pending;
@@ -120,16 +122,29 @@ struct nv2d_nv61_operations {
     void (*module_release)(void);
     const struct accel_ops *(*start)(const struct fb_device *);
     const struct accel_ops *(*fallback)(void);
+    /* fx-nvops round A6: Stand by of the NV30/NV40 KMS display, outside
+     * the presenter (nv2d_driver.power): 0 or -errno for the port's
+     * retained cycle; 1 when the port's accelerator did not leave its DDX
+     * (not its cycle: the firmware's state save/restore applies). */
+    int (*power)(bool resume);
 };
 extern const struct nv2d_nv61_operations *const nv2d_nv61_port;
 uint16_t nv2d_chipset(const struct nv2d_io *, uint16_t);
 bool nv2d_uma(uint16_t device);
+bool nv2d_uma_sized(uint16_t device);
+uint32_t nv2d_uma_bytes(uint16_t device, uint32_t bridge, uint32_t pfb);
+struct ciuki_e820;
+/* fx-gpunv review r1: the IGP memory's derived base only (top of memory);
+ * ownership is display_stolen_memory's answer (adapter.c uma_owned). */
+int nv2d_uma_base(uint32_t bytes, const struct ciuki_e820 *map, unsigned count, uint32_t *base,
+                  const char **reason);
 uint32_t nv2d_tail_bytes(unsigned architecture);
 bool nv2d_format(const struct fb_device *);
 uint32_t nv2d_vram(const struct nv2d_io *, unsigned architecture);
 int nv2d_engine_init(struct nv2d *, const struct nv2d_io *, const struct fb_device *,
                      uint16_t device, uint32_t vram_bytes, volatile uint8_t *tail);
 int nv2d_setup(struct nv2d *);
+int nv2d_resident_rows(struct nv2d *,uint32_t first,uint32_t end);
 int nv2d_dma_setup(struct nv2d *);
 int nv2d_compare(struct nv2d *);
 int nv2d_idle(struct nv2d *);

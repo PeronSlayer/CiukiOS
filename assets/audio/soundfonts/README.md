@@ -34,6 +34,10 @@ claim of a completed FluidR3 coverage/listening check. `inventory.json`
 is written only after generating and validating the actual bytes. The image
 installer fails closed when the inventory or a bank is missing/mismatched.
 The source archive belongs in the download cache, not in this directory.
+The host `tests.host.audio.test_cdfit` oracle reads the same cached archive,
+verifies both existing hashes and writes the original SF2 only to its temporary
+test directory. A missing archive fails with its path and the `curl` invocation that provides it;
+no loose `assets/audio/soundfonts/FluidR3_GM.sf2` is required.
 
 ## Distribution (fx-sfoptional)
 

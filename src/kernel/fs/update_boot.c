@@ -129,6 +129,32 @@ static void migration_trigger(const struct update_status *st)
     if (task) task_start(task);
     else klog("[update] layout migration request task unavailable");
 }
+/* fx-safedisc round 7: C:\WINDOWS\WIN.INI exists as on Windows 98. A
+ * system updated from a version without it gets it at its next ordinary
+ * start, from the default the update refreshes (update.c
+ * update_seed_absent; never replaced). A task: the volume's write session
+ * may open after this service on a large disk (wait_writable). */
+static void seed_watch(void *arg)
+{
+    (void)arg;
+    struct storage *s = storage_get();
+    struct vfs_table *t = s && wait_writable(s) ? fs_contig_alloc(sizeof(*t)) : 0;
+    if (!t || vfs_table_init(&s->vfs, t, 2)) {
+        if (t) fs_contig_free(t, sizeof(*t));
+        klog("[update] seed path=/WINDOWS/WIN.INI result=unwritable");
+        task_exit(0);
+    }
+    int e = update_seed_absent(t, 2, "/WINDOWS/WIN.INI", "/System/Win32/WIN.INI");
+    if (e != 1) klog("[update] seed path=/WINDOWS/WIN.INI result=%d", e);   /* 0: created */
+    leave(t);
+    task_exit(0);
+}
+static void seed_trigger(void)
+{
+    struct task *task = task_create_kernel("update-seed", seed_watch, 0, P_NORMAL);
+    if (task) task_start(task);
+    else klog("[update] seed task unavailable");
+}
 static void record(void)
 {
     /* One log record (<= 254 bytes): identity and base in full, the applied
@@ -243,6 +269,7 @@ void update_boot_service(void)
             (void)bootstat_update_arm(trial.fallback_boots,true,true);
             (void)bootstat_update_settle(true);
             klog("[update] applied without kernel reload; continuing this start");
+            seed_trigger();
             return;
         }
         /* The new files are on disk, the old kernel is in memory: restart
@@ -255,6 +282,7 @@ void update_boot_service(void)
     if (r.update_state == BOOTSTAT_UPDATE_ARMED && trial.confirm_manual) bootstat_hold_completion(true);
     record();
     leave(t);
+    seed_trigger();
     migration_trigger(&st);
 }
 /* Storage writer, once a second (bootstat_service): the trial boot watchdog.

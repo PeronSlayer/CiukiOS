@@ -82,6 +82,18 @@ static int plane_use(void *ctx,unsigned plane,int32_t x1,int32_t y1,int32_t x2,i
     if (y2>model.foot_y2) model.foot_y2=y2;
     return 0;
 }
+/* fx-q3cpu2: the verifier's plane_pending hook (mesa_drm.h): 1 while a
+ * plane page still waits for its first use (the model's default: every draw
+ * names its footprint, as before), 0 once every page has been used. */
+static int plane_pending_answer=1;
+static unsigned plane_pending_calls;
+static int plane_pending(void *ctx,unsigned plane)
+{
+    (void)ctx; plane_pending_calls++;
+    /* (the desktop's stream draws into the front plane without depth) */
+    assert(plane==CIUKI_DRM_FRONT);
+    return plane_pending_answer;
+}
 static void foot_reset(void) { model.foot_x1=model.foot_y1=INT32_MAX; model.foot_x2=model.foot_y2=INT32_MIN; }
 /* The frame's footprint covers its box and stays within two pixels of it. */
 static void check_foot(int32_t x,int32_t y,int32_t w,int32_t h)
@@ -139,6 +151,7 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     struct mesa_drm_host h={&model.gpu,allocate,deallocate,submit,async_tail,async_wait,NULL,texture_use,plane_use};
     memset(model.written,0,sizeof(model.written));
     model.gpu.drm=mesa_drm_create(&h,&model.cfg); assert(model.gpu.drm && !mesa_drm_start(model.gpu.drm));
+    mesa_drm_set_plane_pending(model.gpu.drm,plane_pending);   /* fx-q3cpu2 */
     free(model.texture); model.texture=calloc(1,model.cfg.texture_bytes); assert(model.texture);
     model.opens++; *p=&model.gpu; return 0;
 }
@@ -404,6 +417,38 @@ int main(void)
         printf("PASS fx-anim3d round 3 async frames: 11 copies queued and finished, the last synchronous, strips retained (no upload), "
                "%u front-plane footprints, no depth or back plane\n",model.plane_calls-plane_calls);
         free(copy);
+    }
+    /* fx-q3cpu2: a host whose planes have all been used (plane_pending 0)
+     * is not asked for a draw's footprint, and the verifier does not walk
+     * the draw's indices for its pixel bounds; the engine receives the same
+     * draws (check_frame decodes them from the words). With pages still
+     * waiting the footprints come as before. */
+    {
+        struct mesa_drm_stats s0,s1,s2;
+        int32_t box[1][4]={{0,24,(int32_t)img_w,24+(int32_t)img_h}};
+        mesa_drm_get_stats(model.gpu.drm,&s0);
+        assert(s0.bounds && !s0.bounds_skipped && s0.bounds==s0.draws);
+        unsigned calls=model.plane_calls, asked=plane_pending_calls, rejected=model.gpu.rejected;
+        plane_pending_answer=0;
+        frame_reset();
+        assert(!cm_comp_draw_exact(c,0,24));
+        check_frame(0,24,(int32_t)img_w,(int32_t)img_h,256,big);
+        unsigned draws=model.draws;
+        assert(!cm_comp_present(c,(const int32_t (*)[4])box,1));
+        mesa_drm_get_stats(model.gpu.drm,&s1);
+        assert(draws==24 && s1.draws-s0.draws==draws && s1.bounds==s0.bounds && s1.bounds_skipped==draws);
+        assert(model.plane_calls==calls && plane_pending_calls==asked+draws && model.gpu.rejected==rejected);
+        plane_pending_answer=1;
+        frame_reset(); foot_reset();
+        assert(!cm_comp_draw_exact(c,0,24));
+        check_frame(0,24,(int32_t)img_w,(int32_t)img_h,256,big);
+        check_foot(0,24,(int32_t)img_w,(int32_t)img_h);
+        assert(!cm_comp_present(c,(const int32_t (*)[4])box,1));
+        mesa_drm_get_stats(model.gpu.drm,&s2);
+        assert(s2.bounds-s1.bounds==draws && s2.bounds_skipped==draws && model.plane_calls==calls+draws &&
+               s2.vertex_checks-s1.vertex_checks==s1.vertex_checks-s0.vertex_checks && model.gpu.rejected==rejected);
+        printf("PASS fx-q3cpu2 draw bounds: %u draws without a footprint walk while no plane page waits, "
+               "the same %u draws and vertex checks; footprints again while pages wait\n",draws,draws);
     }
     /* fx-anim3d round 4 (lead decision 2026-11-22 17:40 item 4): the front
      * plane's box filled by the engine (cm_comp_clear: glClear under a scissor

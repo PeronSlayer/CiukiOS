@@ -15,7 +15,11 @@ DWORD SetFilePointer(HANDLE h,LONG off,LONG *high,DWORD how)
 { (void)h; (void)high; (void)how; assert(!off); return 0; }
 BOOL ReadFile(HANDLE h,void *p,DWORD n,DWORD *done,OVERLAPPED *overlap)
 { (void)h; (void)overlap; assert(n==sizeof(song)); memcpy(p,song,n); *done=n; return 1; }
-void OutputDebugStringA(const char *s) { assert(strstr(s,"format0_track_count")); diagnostics++; }
+/* fx-safedisc round 8 (L2): the diagnostic is the loader's record; the
+ * title's OutputDebugString (and its last error) is never touched. */
+void w32_diag(const char *event,const char *module,const char *symbol)
+{ assert(!strcmp(event,"warning") && !strcmp(module,"winmm.dll") && !strcmp(symbol,"midi-format0-track-count")); diagnostics++; }
+void OutputDebugStringA(const char *s) { (void)s; abort(); }
 int main(void)
 {
     const unsigned counts[]={0,1,2,0xffff};
@@ -32,5 +36,6 @@ int main(void)
     song[21]=4; song[13]=0; memset(&s,0,sizeof(s));
     assert(load(&s,(HANDLE)1)==MCIERR_INVALID_FILE); wa_free(s.file);
     puts("PASS MIDI format-0 track-count normalization; format-1, track payload and division bounds retained");
+    puts("PASS fx-safedisc round 8 MIDI diagnostic through w32_diag, no OutputDebugStringA");
     return 0;
 }

@@ -17,7 +17,8 @@
  *   sst1InitCmdFifo                                             the glue's ring (fifo_start, fifo_bytes of OPEN)
  *   sst1InitLfbLock/Unlock, sst1InitCaching                     nothing (the kernel brackets LFB records and
  *                                                               owns the MTRRs)
- *   sst1InitSli, sst1InitAllocBuffers                           fail (one board, no SLI; buffers fixed at OPEN)
+ *   sst1InitAllocBuffers                                       ALLOC_BUFFERS
+ *   sst1InitSli                                                fails without a paired binding
  * Line references are to the vendored cvg/init sources. */
 /* Glide's own units define FX_DLL_DEFINITION before fxdll.h (FX_CSTYLE,
  * the convention of the functions they define); on the Linux build the
@@ -60,19 +61,26 @@ char *sst1InitGetenv(char *name) { return (char *)cm_voodoo_glide_getenv(name); 
 /* ---- board ---------------------------------------------------------------- */
 FxU32 *sst1InitMapBoard(FxU32 board)
 {
-    if (board != 0 || cm_voodoo_glide_board()) return NULL;    /* one board (owner decision 5) */
-    return (FxU32 *)(void *)cm_voodoo_glide_window();
+    if (cm_voodoo_glide_board() || board > (cm_voodoo_glide_info()->sli ? 1u : 0u)) return NULL;
+    return (FxU32 *)(void *)(cm_voodoo_glide_window() + board * CM_VOODOO_GLIDE_BOARD_BYTES);
 }
-FxU32 sst1InitNumBoardsInSystem(void) { return cm_voodoo_glide_board() ? 0 : 1; }
+FxU32 sst1InitNumBoardsInSystem(void) { return cm_voodoo_glide_board() ? 0 : cm_voodoo_glide_info()->sli ? 2 : 1; }
 /* sst1InitRegisters (sst1init.c:421-747) is the kernel's bring-up, done at
  * the first QUERY of a process (cm_voodoo_glide_board). */
-FxBool sst1InitRegisters(FxU32 *base) { return base && !cm_voodoo_glide_board(); }
+static int board_index(const void *base)
+{
+    if (base == cm_voodoo_glide_window()) return 0;
+    if (cm_voodoo_glide_info()->sli && base == cm_voodoo_glide_window() + CM_VOODOO_GLIDE_BOARD_BYTES) return 1;
+    return -1;
+}
+FxBool sst1InitRegisters(FxU32 *base) { return !cm_voodoo_glide_board() && board_index(base) >= 0; }
 FxBool sst1InitCaching(FxU32 *base, FxBool enable) { (void)base; (void)enable; return FXTRUE; }
 
 FxBool sst1InitGetDeviceInfo(FxU32 *base, sst1DeviceInfoStruct *d)
 {
-    if (!base || !d || cm_voodoo_glide_board()) return FXFALSE;
+    if (!base || !d || cm_voodoo_glide_board() || board_index(base) < 0) return FXFALSE;
     const struct cm_voodoo_info *i = cm_voodoo_glide_info();
+    int peer = board_index(base);
     memset(d, 0, sizeof(*d));
     d->size = sizeof(*d);
     d->virtAddr[0] = (void *)base;
@@ -83,102 +91,69 @@ FxBool sst1InitGetDeviceInfo(FxU32 *base, sst1DeviceInfoStruct *d)
      * requires >= 4). */
     d->fbiRevision = 4;
     d->tmuRevision = 4;
-    d->fbiMemSize = i->fbi_mb;
-    d->numberTmus = i->tmus;
-    d->tmuMemSize[0] = i->tmu_mb[0];
-    d->tmuMemSize[1] = i->tmus > 1 ? i->tmu_mb[1] : 0;
+    d->fbiMemSize = peer ? i->peer_fbi_mb : i->fbi_mb;
+    d->numberTmus = peer ? i->peer_tmus : i->tmus;
+    d->tmuMemSize[0] = peer ? i->peer_tmu_mb[0] : i->tmu_mb[0];
+    d->tmuMemSize[1] = d->numberTmus > 1 ? (peer ? i->peer_tmu_mb[1] : i->tmu_mb[1]) : 0;
+    d->sliDetected = d->sliPaired = i->sli;
     d->fbiVideoWidth = i->width;
     d->fbiVideoHeight = i->height;
     d->fbiVideoRefresh = i->refresh;
     d->fbiVideoColBuffs = i->ncol;
     d->fbiVideoAuxBuffs = i->naux;
     d->fbiVideoMemOffset = i->mem_offset;
-    /* gsst.c:1173-1187 sizes grBufferClear's SGRAM page fill from tilesInX.
-     * Every cvg/init/sst1init.h SST_VREZ_* entry has memOffset = tilesInX *
-     * ceil(yDimension / 32) / 2 (two 32x32 16-bit tiles per 4 KiB page:
-     * 640x480 150/20, 800x600 247/26, 1024x768 384/32, 512x384 96/16), so
-     * the mode's tilesInX follows from the kernel's memOffset. */
-    if (i->height) d->fbiVideoTilesInX = 2u * i->mem_offset / ((i->height + 31u) / 32u);
+    /* gsst.c sizes grBufferClear's SGRAM fill from the original tilesInX.
+     * The kernel reports it directly: SLI's packed spacing cannot be used
+     * to infer the original logical tile count. */
+    if (i->height) d->fbiVideoTilesInX = i->tiles_x;
     d->fbiVideo16BPP = 1;
-    d->fbiVideoDacType = i->dac;
+    d->fbiVideoDacType = peer ? i->peer_dac : i->dac;
     d->fbiCmdFifoEn = cm_voodoo_glide_opened;
-    d->monitorDetected = 1;          /* the kernel's sst1InitMonitorDetect; only SLI pairing reads it */
+    /* OPEN normalizes the physical monitor-bearing master to logical
+     * zero, before any client command. Report actual original sensing;
+     * an unknown/pre-video measurement is never invented as present. */
+    d->monitorDetected = (peer ? i->peer_monitor : i->monitor) > 0;
     return FXTRUE;
 }
 
 /* ---- video ---------------------------------------------------------------- */
-/* sst1InitFindVideoTimingStruct (video.c:1021-1230) and
- * sst1InitConvertRefreshRate (:1232-1245): the timing the init library would
- * program for (res, refresh), after the SSTV2_SCREENREZ/SSTV2_SCREENREFRESH
- * overrides and the per-resolution SSTV2_REFRESH_<res> settings the Voodoo2
- * control panel writes; as width, height and refresh for the kernel's OPEN
- * (the kernel keeps the same SST_VREZ_* tables, voodoo_modes.inc). No SLI:
- * the *_NOSCANDOUBLE/72 Hz SLI variants of 512x384 are not reachable.
- * 0, or -1 for a resolution upstream does not support. */
-static uint32_t convert_refresh(int hz)
-{
-    switch (hz) {
-    case 75: return GR_REFRESH_75Hz;
-    case 85: return GR_REFRESH_85Hz;
-    case 120: return GR_REFRESH_120Hz;
-    default: return GR_REFRESH_60Hz;
-    }
-}
-static int find_timing(uint32_t rez, uint32_t refresh, uint32_t *w, uint32_t *h, uint32_t *hz)
-{
-    const char *e;
-    if ((e = sst1InitGetenv("SSTV2_SCREENREZ"))) {
-        switch (atoi(e)) {
-        case 512256: rez = GR_RESOLUTION_512x256; break;
-        case 512: rez = GR_RESOLUTION_512x384; break;
-        case 640400: rez = GR_RESOLUTION_640x400; break;
-        case 800: rez = GR_RESOLUTION_800x600; break;
-        case 856: rez = GR_RESOLUTION_856x480; break;
-        case 960: rez = GR_RESOLUTION_960x720; break;
-        case 1024: rez = GR_RESOLUTION_1024x768; break;
-        default: rez = GR_RESOLUTION_640x480; break;
-        }
-    }
-    if ((e = sst1InitGetenv("SSTV2_SCREENREFRESH"))) refresh = convert_refresh(atoi(e));
-    static const struct { uint32_t rez, w, h; const char *env; uint8_t r120, r85, r75, base; } table[] = {
-        {GR_RESOLUTION_512x256, 512, 256, NULL, 60, 60, 60, 60},
-        {GR_RESOLUTION_512x384, 512, 384, "SSTV2_REFRESH_512x384", 120, 85, 75, 60},
-        {GR_RESOLUTION_640x400, 640, 400, "SSTV2_REFRESH_640x400", 120, 85, 75, 70},
-        {GR_RESOLUTION_640x480, 640, 480, "SSTV2_REFRESH_640x480", 120, 85, 75, 60},
-        {GR_RESOLUTION_800x600, 800, 600, "SSTV2_REFRESH_800x600", 120, 85, 75, 60},
-        {GR_RESOLUTION_856x480, 856, 480, NULL, 60, 60, 60, 60},
-        {GR_RESOLUTION_960x720, 960, 720, "SSTV2_REFRESH_960x720", 60, 85, 75, 60},
-        {GR_RESOLUTION_1024x768, 1024, 768, "SSTV2_REFRESH_1024x768", 60, 85, 75, 60},
-    };
-    for (unsigned i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
-        if (table[i].rez != rez) continue;
-        if (table[i].env && (e = sst1InitGetenv((char *)table[i].env))) refresh = convert_refresh(atoi(e));
-        *w = table[i].w; *h = table[i].h;
-        *hz = refresh == GR_REFRESH_120Hz ? table[i].r120 : refresh == GR_REFRESH_85Hz ? table[i].r85 :
-              refresh == GR_REFRESH_75Hz ? table[i].r75 : table[i].base;
-        return 0;
-    }
-    return -1;
-}
+/* The complete original kernel caller selects and mutates timings. Pass
+ * untouched Glide ordinals and every field of a supplied alternate. */
 FxBool sst1InitVideoBuffers(FxU32 *base, GrScreenResolution_t res, GrScreenRefresh_t refresh, FxU32 ncol,
                             FxU32 naux, sst1VideoTimingStruct *timing, FxBool switch_pass_thru)
 {
-    uint32_t w, h, hz;
-    (void)switch_pass_thru;          /* the module's open flags decide (glue.h) */
-    if (!base) return FXFALSE;
-    /* video.c:145-153: the caller's timing unless SSTV2_SCREENREZ or
-     * SSTV2_SCREENREFRESH is set, else the table selection. */
-    if (timing && !sst1InitGetenv("SSTV2_SCREENREZ") && !sst1InitGetenv("SSTV2_SCREENREFRESH")) {
-        if (cm_voodoo_glide_mode((uint32_t)res, (uint32_t)refresh, timing->xDimension, timing->yDimension,
-                                 timing->refreshRate, &w, &h, &hz)) return FXFALSE;
-    } else if (find_timing((uint32_t)res, (uint32_t)refresh, &w, &h, &hz)) return FXFALSE;
+    (void)switch_pass_thru; /* the presenter's lease decides the relay */
+    if (board_index(base) < 0) return FXFALSE;
+    struct cm_voodoo_timing copy = {0};
+    if (timing) {
+        copy = (struct cm_voodoo_timing){
+            .mem_offset=timing->memOffset, .tiles_x=timing->tilesInX,
+            .hsync_on=timing->hSyncOn, .hsync_off=timing->hSyncOff,
+            .vsync_on=timing->vSyncOn, .vsync_off=timing->vSyncOff,
+            .hback=timing->hBackPorch, .vback=timing->vBackPorch,
+            .width=timing->xDimension, .height=timing->yDimension, .refresh=timing->refreshRate,
+            .misc=timing->miscCtrl, .vfifo=timing->vFifoThreshold,
+            .ok16=timing->video16BPPIsOK, .ok24=timing->video24BPPIsOK};
+        memcpy(&copy.clock16_bits, &timing->clkFreq16bpp, sizeof(copy.clock16_bits));
+        memcpy(&copy.clock24_bits, &timing->clkFreq24bpp, sizeof(copy.clock24_bits));
+    }
+    if (board_index(base) == 1)
+        return cm_voodoo_glide_video_peer((uint32_t)res, (uint32_t)refresh, ncol, naux, timing ? &copy : NULL) ? FXFALSE : FXTRUE;
     if (cm_voodoo_glide_opened) cm_voodoo_glide_close();
-    return cm_voodoo_glide_open(w, h, hz, ncol, naux) ? FXFALSE : FXTRUE;
+    return cm_voodoo_glide_video((uint32_t)res, (uint32_t)refresh, ncol, naux, timing ? &copy : NULL) ?
+        FXFALSE : FXTRUE;
 }
-/* Glide changes the buffer allocation only for the triple-buffer read
- * workaround (glfb.c grLfbReadRegion); the kernel fixes the layout at OPEN. */
-FxBool sst1InitAllocBuffers(FxU32 *base, FxU32 ncol, FxU32 naux) { (void)base; (void)ncol; (void)naux; return FXFALSE; }
-FxBool sst1InitSli(FxU32 *master, FxU32 *slave) { (void)master; (void)slave; return FXFALSE; }
+/* Glide changes the buffer selector for the triple-buffer read workaround
+ * (glfb.c grLfbReadRegion), within the storage reserved at OPEN. */
+FxBool sst1InitAllocBuffers(FxU32 *base, FxU32 ncol, FxU32 naux)
+{
+    if ((void *)base != cm_voodoo_glide_window()) return FXFALSE;
+    return cm_voodoo_glide_alloc_buffers(ncol, naux) ? FXFALSE : FXTRUE;
+}
+FxBool sst1InitSli(FxU32 *master, FxU32 *slave)
+{
+    return board_index(master) == 0 && board_index(slave) == 1 && !cm_voodoo_glide_pair_ready();
+}
 
 FxBool sst1InitVgaPassCtrl(FxU32 *base, FxU32 enable)
 {
@@ -217,26 +192,13 @@ FxBool sst1InitShutdown(FxU32 *base)
 }
 
 /* ---- gamma (gamma.c) --------------------------------------------------------- */
-/* sst1InitGammaRGB (gamma.c:66-150): the request is scaled by the user's
- * SSTV2_RGAMMA/GGAMMA/BGAMMA/GAMMA over the default 1.3 (kDefaultVoodoo2Gamma,
- * gamma.c:46), read once. */
+/* Original Gamma/GammaRGB execute in the kernel, with copied resolved
+ * settings. These adapters perform no gamma arithmetic or override policy. */
 FxBool sst1InitGammaRGB(FxU32 *base, double r, double g, double b)
 {
-    static int called;
-    static double ur = 1.3, ug = 1.3, ub = 1.3;
-    (void)base;
-    if (!cm_voodoo_glide_opened) return FXFALSE;
-    if (!called) {
-        const char *e;
-        called = 1;
-        if ((e = sst1InitGetenv("SSTV2_RGAMMA"))) ur = atof(e);
-        if ((e = sst1InitGetenv("SSTV2_GGAMMA"))) ug = atof(e);
-        if ((e = sst1InitGetenv("SSTV2_BGAMMA"))) ub = atof(e);
-        if ((e = sst1InitGetenv("SSTV2_GAMMA"))) ur = ug = ub = atof(e);
-    }
-    return cm_voodoo_glide_gamma_rgb(r * (ur / 1.3), g * (ug / 1.3), b * (ub / 1.3)) ? FXFALSE : FXTRUE;
+    return base && !cm_voodoo_glide_gamma_rgb(r, g, b) ? FXTRUE : FXFALSE;
 }
-FxBool sst1InitGamma(FxU32 *base, double gamma) { return sst1InitGammaRGB(base, gamma, gamma, gamma); }
+FxBool sst1InitGamma(FxU32 *base, double gamma) { return base && !cm_voodoo_glide_gamma(gamma) ? FXTRUE : FXFALSE; }
 FxBool sst1InitGammaTable(FxU32 *base, FxU32 n, FxU32 *r, FxU32 *g, FxU32 *b)
 {
     (void)base;

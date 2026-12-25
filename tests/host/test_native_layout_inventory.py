@@ -119,9 +119,11 @@ class NativeLayoutInventoryTests(unittest.TestCase):
 
     def test_discovery_read_only_scoped_and_nul_delimited(self):
         response = subprocess.CompletedProcess([], 0, b"src/z.c\0apps/a space.c\0src/z.c\0")
-        with patch.object(audit.subprocess, "run", return_value=response) as run:
+        deleted = subprocess.CompletedProcess([], 0, b"src/removed.c\0")
+        response.stdout += b"src/removed.c\0"
+        with patch.object(audit.subprocess, "run", side_effect=[response, deleted]) as run:
             self.assertEqual(audit.source_paths(ROOT, True), ["apps/a space.c", "src/z.c"])
-        command = run.call_args.args[0]
+        command = run.call_args_list[0].args[0]
         self.assertEqual(command[:5], ["git", "-C", str(ROOT), "ls-files", "--cached"])
         self.assertIn("-z", command)
         self.assertIn("--exclude-standard", command)
@@ -216,7 +218,8 @@ class NativeLayoutInventoryTests(unittest.TestCase):
             ('apps/libdeskui/commdlg.c', 'folder_add_root(s, 0, _("Desktop"), desktop)', 'move', ['DESKTOP']),
             ('apps/files/folder_custom.inc', 'fm_join(path,folder,"desktop.ini"); *text=NULL', 'retain', ['PUBLIC']),
             ('apps/files/namespace.inc', 'static void ns_desktop_path', 'move', ['DESKTOP']),
-            ('apps/files/namespace.inc', 'strcpy(c->printers[0].port', 'move', ['COMMON_DOCUMENTS', 'SPOOL']),
+            ('apps/files/namespace.inc', 'strcpy(machine->printers[0].port', 'move', ['COMMON_DOCUMENTS']),
+            ('apps/files/namespace.inc', 'if (cp_user_queue(getenv("USERPROFILE")', 'move', ['PROFILE', 'SPOOL']),
             ('apps/w32srv/help_defaults.inc', '{"chm.file\\\\shell\\\\open\\\\command"', 'view', ['COMPAT_WINDOWS']),
             ('sdk/libdisk/disk.c', 'if (n == -ENOENT) n = b->read_file', 'move', ['SYSTEM']),
             ('src/kernel/fs/owner_layout_roots.c', 'w->table=t; w->security=', 'move', ['SECURITY']),

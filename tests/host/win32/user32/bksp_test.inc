@@ -102,6 +102,19 @@ static void bk_window_cases(void) {
   CHECK(edit);
   SetFocus(edit);
   CHECK(GetActiveWindow() == frame && GetFocus() == edit);
+  /* The exact input.backspace sequence. Ctrl+A is SOH, ignored by the
+   * classic EDIT (Wine EDIT_WM_Char); Shift+Home must still select abc. */
+  bk_type(frame, "abcx"); bk_key(frame, 0x0e, '\b', BK_KERNEL); bk_pump();
+  bk_chord(frame, 0x1d, 0x1e, 'a', BK_KERNEL); bk_pump();
+  bk_chord(frame, 0x2a, 0x147, 0, BK_NONE); bk_pump();
+  bk_chord(frame, 0x1d, 0x2e, 'c', BK_KERNEL); bk_pump();
+  bk_key(frame, 0x14f, 0, BK_NONE); bk_pump();
+  bk_chord(frame, 0x1d, 0x2f, 'v', BK_KERNEL); bk_pump();
+  bk_text(edit, "abcabc", "input.backspace copy/paste");
+  bk_numlock(frame,1);
+  bk_key(frame,0x4f,0,BK_NONE);bk_key(frame,0x50,0,BK_NONE);bk_key(frame,0x51,0,BK_NONE);bk_pump();
+  bk_text(edit,"abcabc123","input.backspace keypad");
+  bk_numlock(frame,0);
   for (UINT mode = BK_KERNEL; mode <= BK_NONE; mode++) {
     SetWindowTextA(edit, "");
     bk_type(frame, "ab");

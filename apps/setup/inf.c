@@ -7,6 +7,7 @@
  * status id; nothing is guessed. */
 #include <ciuki/tzdata.h>
 #include "setup.h"
+#include "../../sdk/private/setup_identity.h"
 #include "../accounts/account_rules.h"
 #include <errno.h>
 #include <stdarg.h>
@@ -136,7 +137,12 @@ static int copy_value(char *out, size_t cap, const char *v, size_t n)
 /* model="<IDENTIFY model>" serial="<serial>" (either or both, any order). */
 static int disk_selector(struct setup_answers *a, const char *v, size_t n)
 {
-    if (same(v, n, "ata0")) { a->disk = SETUP_DISK_ATA0; return 0; }
+    if(n>=4 && n<=5 && same(v,3,"ata")) {
+        unsigned slot=0;
+        for(size_t i=3;i<n;i++) { if(v[i]<'0' || v[i]>'9')return -1;slot=slot*10+(unsigned)(v[i]-'0'); }
+        if(slot>=16 || (n==5 && v[3]=='0'))return -1;
+        a->disk=slot ? (enum setup_disk_select)(SETUP_DISK_SLOT_BASE+slot) : SETUP_DISK_ATA0;return 0;
+    }
     if (same(v, n, "auto")) { a->disk = SETUP_DISK_AUTO; return 0; }
     const char *p = v, *end = v + n;
     int model = 0, serial = 0;
@@ -154,8 +160,7 @@ static int disk_selector(struct setup_answers *a, const char *v, size_t n)
         size_t text_length = (size_t)(p - text);
         p++;
         if (p < end && *p != ' ') return -1;
-        while (text_length && text[text_length - 1] == ' ') text_length--;
-        while (text_length && *text == ' ') { text++; text_length--; }
+        text_length = st_identity_length(text, text_length);
         if (!text_length) return -1;
         if (same(name, name_length, "model") && !model) {
             if (copy_value(a->disk_model, sizeof(a->disk_model), text, text_length)) return -1;
@@ -396,37 +401,24 @@ int setup_inf_complete(const struct setup_answers *a, struct setup_inf_status *s
     return 0;
 }
 
-static int identity_equal(const char *want, const char *have)
-{
-    while (*have == ' ') have++;
-    size_t n = strlen(have);
-    while (n && have[n - 1] == ' ') n--;
-    return strlen(want) == n && !memcmp(want, have, n);
-}
 
-int setup_inf_disk_rules(const struct setup_answers *a, const struct setup_inf_disk d[4],
+int setup_inf_disk_rules(const struct setup_answers *a, const struct setup_inf_disk d[16],
                          const char *release, struct setup_inf_status *st)
 {
-    unsigned count = 0;
-    for (unsigned i = 0; i < 4; i++) count += d[i].present != 0;
-    switch (a->disk) {
-    case SETUP_DISK_UNSET: return stop(st, SETUP_ST_MISSING, "Disk", 0);
-    case SETUP_DISK_AUTO:
-        if (count > 1) return stop(st, SETUP_ST_AMBIGUOUS, "Disk", 0);
-        if (!d[0].present) return stop(st, SETUP_ST_NOT_FOUND, "Disk", 0);
-        break;
-    case SETUP_DISK_ATA0:
-        if (!d[0].present) return stop(st, SETUP_ST_NOT_FOUND, "Disk", 0);
-        break;
-    case SETUP_DISK_MATCH:
-        if (!d[0].present || (a->disk_model[0] && !identity_equal(a->disk_model, d[0].model)) ||
-            (a->disk_serial[0] && !identity_equal(a->disk_serial, d[0].serial)))
-            return stop(st, SETUP_ST_NOT_FOUND, "Disk", 0);
-        break;
+    if(a->disk==SETUP_DISK_UNSET)return stop(st,SETUP_ST_MISSING,"Disk",0);
+    unsigned selected=16,matches=0;
+    for(unsigned i=0;i<16;i++)if(d[i].present) {
+        bool match=a->disk==SETUP_DISK_AUTO || (a->disk==SETUP_DISK_ATA0 && i==0) ||
+            (a->disk>=SETUP_DISK_SLOT_BASE && a->disk<SETUP_DISK_SLOT_BASE+16 && i==(unsigned)a->disk-SETUP_DISK_SLOT_BASE) ||
+            (a->disk==SETUP_DISK_MATCH && (!a->disk_model[0] || st_identity_equal(a->disk_model,d[i].model,40)) &&
+             (!a->disk_serial[0] || st_identity_equal(a->disk_serial,d[i].serial,20)));
+        if(match) {selected=i;matches++;}
     }
-    if (d[0].installed && release && release[0] && !strcmp(d[0].release, release) && !a->reinstall)
-        return stop(st, SETUP_ST_INSTALLED, "Reinstall", 0);
-    if (d[0].occupied && !a->erase_disk) return stop(st, SETUP_ST_CONSENT, "EraseDisk", 0);
+    if(matches>1)return stop(st,SETUP_ST_AMBIGUOUS,"Disk",0);
+    if(!matches)return stop(st,SETUP_ST_NOT_FOUND,"Disk",0);
+    if(d[selected].installed && release && release[0] && !strcmp(d[selected].release,release) && !a->reinstall)
+        return stop(st,SETUP_ST_INSTALLED,"Reinstall",0);
+    if(d[selected].occupied && !a->erase_disk)return stop(st,SETUP_ST_CONSENT,"EraseDisk",0);
     return 0;
 }
 
@@ -436,20 +428,50 @@ int setup_status_line(char *out, size_t cap, const struct setup_inf_status *st)
                     st->key[0] ? st->key : "-");
 }
 
+/* A failed read does not prove that an answer file exists. In particular a
+ * missing/unreadable mount must never opt the machine into unattended mode. */
+static int answers_lookup(struct st_app *a,const char *path,size_t *length,int *error)
+{
+    *length=0;
+    int r=a->h.read_file(a->h.ctx,path,a->file,ST_FILE_BYTES,length);
+    st_record(a,"[setup] answers path=%s result=%d",path,r);
+    /* Startup has already checked the source catalogue and licence index.
+     * Still record this lookup, but a broken source never selects answers. */
+    if(a->failed_class==SETUP_ERR_SOURCE_READ)return -1;
+    if(r==-ENOENT) {
+        char root[]={path[0],':','\\',0};
+        int e=a->h.file_status ? a->h.file_status(a->h.ctx,root) : -ENOSYS;
+        if(!e) return 0;
+        r=e;
+    } else if(!r || r==-EFBIG ||
+              ((r==-EACCES || r==-EPERM) && a->h.file_status &&
+               !a->h.file_status(a->h.ctx,path))) {
+        /* Only an explicit file access refusal plus independent existence
+         * selects read_error. In particular EIO, ENODEV, ENXIO, ESTALE,
+         * timeouts, resource failures and unknown errors stay source_read,
+         * even when stat succeeds against cached metadata (plan sections 7/8). */
+        *error=r;return 1;
+    }
+    a->failed_class=SETUP_ERR_SOURCE_READ;
+    a->status_valid=1;
+    st_record(a,"[setup] source path=%s result=%d",path,r);
+    return stop(&a->status,"source_read",path,0);
+}
+
 /* Search order (plan §8): D:\SETUP.INF on the CD, then \SETUP.INF on the
  * first FAT USB volume in letter order. */
 int st_answers_load(struct st_app *a)
 {
     char path[48] = "D:\\SETUP.INF";
     size_t length = 0;
-    int r = a->h.read_file(a->h.ctx, "D:\\SETUP.INF", a->file, ST_FILE_BYTES, &length);
-    if (!r) snprintf(path, sizeof(path), "D:\\SETUP.INF");
-    else if (r == -ENOENT || r == -ENODEV || r == -ENXIO) {
+    int r=0, found=answers_lookup(a,path,&length,&r);
+    if(found<0)return -1;
+    if(!found) {
         int usb = st_usb_volume(a);
         if (usb < 0) return 0;
         snprintf(path, sizeof(path), "%c:\\SETUP.INF", a->volumes[usb].letter);
-        r = a->h.read_file(a->h.ctx, path, a->file, ST_FILE_BYTES, &length);
-        if (r == -ENOENT) return 0;
+        found=answers_lookup(a,path,&length,&r);
+        if(found<=0)return found;
     }
     a->answers_found = 1; a->unattended = 1;
     st_log(a, "answers path=%s result=%d bytes=%zu", path, r, length); /* l10n-ignore: log */
@@ -468,12 +490,12 @@ int st_answers_load(struct st_app *a)
     int bad = setup_inf_parse(a->file, length, &a->answers, &a->status);
     snprintf(a->answers.source, sizeof(a->answers.source), "%s", path);
     if (bad || keys_complete(&a->answers, &a->status)) { a->status_valid = 1; return -1; }
-    struct setup_inf_disk disks[4];
+    struct setup_inf_disk disks[16];
     memset(disks, 0, sizeof(disks));
     for (int i = 0; i < a->disk_count; i++) {
         const struct st_disk *d = &a->disks[i];
         unsigned slot = (unsigned)d->slot * 2u + d->unit;
-        if (!d->present || slot > 3) continue;
+        if (!d->present || slot >= 16) continue;
         disks[slot].present = 1;
         disks[slot].occupied = d->occupied || d->part_count > 0 || d->install != ST_INSTALL_NONE;
         disks[slot].installed = d->install == ST_INSTALL_DONE;

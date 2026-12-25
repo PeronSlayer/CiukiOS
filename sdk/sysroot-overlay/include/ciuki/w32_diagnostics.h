@@ -4,13 +4,14 @@
 #include <ciuki/abi.h>
 #define W32_COMPAT 0x10du
 #define W32_REPORT 0x10eu
-#define W32_SHIM_COUNT 13u
+#define W32_SHIM_COUNT 14u
 enum w32_shim_id {
     W32_SH_VERSION, W32_SH_DDRAW_555, W32_SH_DDRAW_SCALE,
     W32_SH_DDRAW_WINDOWED, W32_SH_HEAP_ZERO, W32_SH_HEAP_PAD,
     W32_SH_MEMSTATUS_CAP, W32_SH_IO_PIT, W32_SH_IO_GAMEPORT,
     W32_SH_DLL_NATIVE, W32_SH_FPU_CW, W32_SH_W_STUBS,
-    W32_SH_DDRAW_WINED3D /* fx-d3dinteg: ddraw.dll is the Wine 9 DirectDraw/Direct3D 1-7 */
+    W32_SH_DDRAW_WINED3D, /* fx-d3dinteg: ddraw.dll is the Wine 9 DirectDraw/Direct3D 1-7 */
+    W32_SH_SECDRV /* fx-safedisc round 4: the \\.\Secdrv service and the SCM's Secdrv answers (path B) */
 };
 #define W32_SHIM_BIT(id) (1u << (id))
 struct ciuki_w32_compat {
@@ -19,7 +20,14 @@ struct ciuki_w32_compat {
     /* fx-d3dinteg: ddraw-wined3d importers ("hw.dll|..."); empty: the whole
      * process uses Wine's DirectDraw. */
     char ddraw_importers[128];
+    /* fx-safedisc round 8: the shims of `mask` the process took from its
+     * parent's compatibility layers (__COMPAT_LAYER in the environment, as
+     * Windows XP passes a layer to the processes a program starts, KB
+     * 286705), a subset of W32_SHIM_LAYERS; the start record names them. */
+    uint32_t inherited;
 };
+/* fx-safedisc round 8: the shims that are compatibility layers. */
+#define W32_SHIM_LAYERS (W32_SHIM_BIT(W32_SH_VERSION) | W32_SHIM_BIT(W32_SH_SECDRV))
 struct ciuki_w32_compat_args {
     struct ciuki_w32_header header;
     uint32_t action, settings, bytes, timestamp, image_size, file_size;
@@ -41,6 +49,11 @@ struct ciuki_w32_compat_args {
 #define W32_COMPAT_VERSION_BYTES 2048u
 #define W32_COMPAT_HAS_VERSION 1u
 #define W32_COMPAT_VERSION_TRUNCATED 2u
+/* fx-safedisc round 4: the section table names both "stxt774" and "stxt371",
+ * the SafeDisc 2 wrapper's sections (the loader's copy-protection-safedisc2
+ * diagnostic, fx-gta3); read from the section headers only. A shim database
+ * entry keys on it with protection=safedisc2. */
+#define W32_COMPAT_SAFEDISC2 4u
 struct ciuki_w32_compat_attributes {
     uint32_t flags;
     uint32_t file_size;
@@ -89,8 +102,11 @@ enum w32_report_action { W32_REPORT_CRASH=1, W32_REPORT_REFUSE,
  * ciuki_w32_win16_fault of <ciuki/w32_win16.h> (CS, IP, SS, SP, DS, ES, NE
  * module, segment, last thunk, group id and generation) byte for byte. */
 /* W32_REFUSE_WIN16 (fx-autorun) is queued only by the kernel's spawn
- * admission, for a 16-bit Windows (NE) program other than an InstallShield 5
- * setup stub; user-mode W32_REPORT_REFUSE stays limited to codes 1..7. */
+ * admission, for a 16-bit Windows (NE) program whose Win16 group cannot be
+ * created (fx-win16beta: offset = 8 when the group table or the arena is
+ * exhausted, 193 when the host image is missing, 31 for any other failure
+ * to create the group: win16.c w32_win16_prepare_error, review r1 F8);
+ * user-mode W32_REPORT_REFUSE stays limited to codes 1..7. */
 enum w32_refusal { W32_REFUSE_MSI=1, W32_REFUSE_DRIVER, W32_REFUSE_RUNTIME,
     W32_REFUSE_MISSING_DLL, W32_REFUSE_EXPORT, W32_REFUSE_IMAGE, W32_REFUSE_SERVER,
     W32_REFUSE_WIN16 };
@@ -112,6 +128,6 @@ struct ciuki_w32_fault {
 };
 _Static_assert(sizeof(struct ciuki_w32_fault)==224,"fault wire");
 _Static_assert(sizeof(struct ciuki_w32_report_args)==48,"report wire");
-_Static_assert(sizeof(struct ciuki_w32_compat)==928,"compat wire");
+_Static_assert(sizeof(struct ciuki_w32_compat)==932,"compat wire");
 _Static_assert(sizeof(struct ciuki_w32_compat_attributes)==2072,"compat attributes wire");
 #endif

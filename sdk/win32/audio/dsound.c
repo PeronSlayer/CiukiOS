@@ -2,6 +2,9 @@
  * LGPL-2.1-or-later */
 #include "audio.h"
 #include <ciuki/abi.h>
+#ifndef W32_HOST_MODEL
+#include <w32/kernel32.h> /* fx-wormsupd12u: buffer memory from the process heap */
+#endif
 #define API W32API
 #define DSERR_INVALIDPARAM ((int32_t)0x80070057)
 #define DSERR_INVALIDCALL ((int32_t)0x88780032)
@@ -11,7 +14,12 @@
 #define E_NOINTERFACE ((int32_t)0x80004002)
 #define DSERR_UNINITIALIZED ((int32_t)0x887800aa)
 #define DSERR_ALREADYINITIALIZED ((int32_t)0x88780082)
+#define DSERR_PRIOLEVELNEEDED ((int32_t)0x88780046)
+#define DSERR_UNSUPPORTED ((int32_t)0x80004001)
 #define E_OUTOFMEMORY ((int32_t)0x8007000e)
+/* fx-wormsupd12u: DirectX SDK dsound.h, DSBSIZE_MIN/DSBSIZE_MAX. */
+#define DSBSIZE_MIN 4u
+#define DSBSIZE_MAX 0x0fffffffu
 struct guid {
   uint32_t a;
   uint16_t b, c;
@@ -42,6 +50,8 @@ struct listener {
 struct device {
   struct com com, listener;
   uint32_t refs, coop, speakers, version8;
+  uint32_t serial, startup_seen;
+  struct buffer *primary; /* Weak. The last buffer Release clears it. */
   uintptr_t hwnd;
   struct wa_engine *engine;
   struct listener live, deferred;
@@ -51,6 +61,7 @@ struct buffer {
   struct com com, notify, spatial, ks, listener;
   uint32_t refs;
   struct device *device;
+  struct buffer *next, *prev; /* fx-wormsupd12u: every live buffer */
   struct wa_source source;
   struct spatial live, deferred;
   uint32_t dirty, locked, frequency;
@@ -69,8 +80,159 @@ static const void *const spatial_vt[];
 static const void *const listener_vt[];
 static const void *const ks_vt[];
 
-static struct buffer *buffers[WA_SOURCES];
+/* fx-wormsupd12u: every live buffer of the process, newest first. Software
+ * buffers are mixed by Windows 98's system-wide software mixer (Windows 98
+ * Resource Kit, chapter 12, "Overview of Multimedia": "A kernel-mode
+ * system-wide software mixer, which supports DirectSound ... clients"), with
+ * no count but memory (Wine 10.0 dlls/dsound/dsound.c
+ * DirectSoundDevice_AddBuffer grows the device's buffer array with realloc):
+ * Worms Armageddon creates one buffer per sample, up to 499 (wa.exe
+ * 0x496340, the 0x1F4-slot table at +0xD4). The old table of WA_SOURCES (64)
+ * buffers refused the 65th with DSERR_ALLOCATED. */
+static struct buffer *buffer_list;
 static uint32_t live_devices, factory_refs, server_locks;
+/* fx-wormsupd12u: a buffer's samples and the buffer object are the
+ * program's own memory, as a Windows 98 software buffer is (its size is
+ * bounded by DSBSIZE_MAX and by the memory available, DirectX SDK
+ * DSBUFFERDESC.dwBufferBytes), not the personality's private data that
+ * the 4 MiB budget of docs/design/win32-personality-contract.md ("Memory
+ * budget at 128 MiB") covers: the game's process heap holds them, as it
+ * holds the game's own allocations, and they are counted for the record.
+ * wa_alloc's budget refused Worms' in-game samples (about 6 MiB). */
+#ifdef W32_HOST_MODEL
+void *wa_title_alloc(uint32_t) __attribute__((weak));
+void wa_title_free(void *) __attribute__((weak));
+void wa_dsound_record(const char *) __attribute__((weak));
+static void *raw_alloc(uint32_t n) { return wa_title_alloc ? wa_title_alloc(n) : wa_alloc(n); }
+static void raw_free(void *p) { if (wa_title_free) wa_title_free(p); else wa_free(p); }
+static void record_line(const char *text, uint32_t n) {
+  (void)n;
+  if (wa_dsound_record)
+    wa_dsound_record(text);
+}
+#else
+static void *raw_alloc(uint32_t n) {
+  return HeapAlloc(GetProcessHeap(), 8 /* HEAP_ZERO_MEMORY */, n);
+}
+static void raw_free(void *p) { HeapFree(GetProcessHeap(), 0, p); }
+static void record_line(const char *text, uint32_t n) {
+  int r;
+  __asm__ volatile("int $0x80"
+                   : "=a"(r)
+                   : "a"(CIUKI_SYS_DEBUG_WRITE), "b"(text), "c"(n), "d"(0)
+                   : "memory", "cc");
+  (void)r;
+}
+#endif
+static uint32_t title_bytes, title_peak;
+static void *title_alloc(uint32_t n) {
+  if (n > UINT32_MAX - 16)
+    return 0;
+  uint32_t *p = raw_alloc(n + 16);
+  if (!p)
+    return 0;
+  p[0] = n;
+  title_bytes += n;
+  if (title_bytes > title_peak)
+    title_peak = title_bytes;
+  return p + 4;
+}
+static void title_free(void *v) {
+  if (v) {
+    uint32_t *p = (uint32_t *)v - 4;
+    title_bytes -= p[0];
+    raw_free(p);
+  }
+}
+/* fx-wormsupd12u: what a trial log needs to tell a silent game apart: one
+ * "[dsound] close" record when the process's last DirectSound object goes
+ * (the cooperative level, primary Play calls, buffers created, the peak of
+ * live buffers, of mixing voices and of buffer memory, refusals), and the
+ * first refusals of a buffer or a voice. Bounded per process; never per
+ * frame. */
+static uint32_t stat_created, stat_live, stat_peak, stat_voices, stat_voices_peak,
+    stat_primary_plays, stat_refused, stat_records;
+static char *put_text(char *at, char *end, const char *text) {
+  while (*text && at < end)
+    *at++ = *text++;
+  return at;
+}
+static char *put_number(char *at, char *end, uint32_t value, unsigned base) {
+  char digits[10];
+  unsigned n = 0;
+  do {
+    unsigned d = value % base;
+    digits[n++] = (char)(d < 10 ? '0' + d : 'a' + d - 10);
+    value /= base;
+  } while (value && n < sizeof(digits));
+  while (n && at < end)
+    *at++ = digits[--n];
+  return at;
+}
+/* PREFIX, then NAMES[i] and VALUES[i]; a name starting with '#' is followed
+ * by a hexadecimal value. */
+static void write_record(const char *prefix, const char *const *names, const uint32_t *values,
+                         unsigned count) {
+  char line[200], *at = line, *end = line + sizeof(line) - 1;
+  at = put_text(at, end, prefix);
+  for (unsigned i = 0; i < count; i++) {
+    unsigned base = names[i][0] == '#' ? 16 : 10;
+    at = put_text(at, end, names[i] + (base == 16));
+    at = put_number(at, end, values[i], base);
+  }
+  *at = 0;
+  record_line(line, (uint32_t)(at - line));
+}
+static void record(const char *prefix, const char *const *names, const uint32_t *values,
+                   unsigned count) {
+  if (stat_records < 24) {
+    stat_records++;
+    write_record(prefix, names, values, count);
+  }
+}
+/* fx-gtamenu2. A probe that opens only a primary can precede a second
+ * device for mixing. Keep the first success and first failure of each
+ * step per device, with a separate process limit for startup records. */
+enum startup_step {
+  DS_OPEN, DS_CAPS, DS_LEVEL1, DS_LEVEL2, DS_LEVEL3, DS_LEVEL4, DS_PRIMARY, DS_SECONDARY,
+  DS_BUFFER_CAPS, DS_GET_FORMAT, DS_SET_FORMAT, DS_PLAY_PRIMARY, DS_PLAY_SECONDARY,
+  DS_QUERY
+};
+static uint32_t next_serial, startup_records;
+static int32_t startup(struct device *d, enum startup_step step, int32_t hr,
+                       uint32_t flags, uint32_t bytes, const struct wa_format *f) {
+  static const char *const labels[] = {
+      "[dsound] Initialize", "[dsound] GetCaps", "[dsound] SetCooperativeLevel",
+      "[dsound] SetCooperativeLevel", "[dsound] SetCooperativeLevel",
+      "[dsound] SetCooperativeLevel", "[dsound] CreatePrimary", "[dsound] CreateSecondary",
+      "[dsound] BufferCaps", "[dsound] GetFormat", "[dsound] SetFormat",
+      "[dsound] PlayPrimary", "[dsound] PlaySecondary", "[dsound] QueryInterface"};
+  uint32_t bit = 1u << (step + (hr < 0 ? 16 : 0));
+  if (__atomic_load_n(&d->startup_seen, __ATOMIC_RELAXED) & bit)
+    return hr;
+  CiukiAudioLock();
+  if (!(__atomic_fetch_or(&d->startup_seen, bit, __ATOMIC_RELAXED) & bit) && startup_records < 32) {
+    startup_records++;
+    const char *const names[] = {" device=", "# hr=", " level=", "# flags=", " bytes=",
+                                 " rate=", " channels=", " bits="};
+    const uint32_t values[] = {d->serial, (uint32_t)hr, d->coop, flags, bytes,
+                               f ? f->rate : 0, f ? f->channels : 0, f ? f->bits : 0};
+    write_record(labels[step], names, values, f ? 8 : 5);
+  }
+  CiukiAudioUnlockQuiet();
+  return hr;
+}
+static void ds_refuse(const char *op, uint32_t flags, uint32_t bytes, int32_t error) {
+  if (++stat_refused > 8)
+    return;
+  char prefix[48], *at = prefix, *end = prefix + sizeof(prefix) - 1;
+  at = put_text(put_text(at, end, "[dsound] refuse op="), end, op);
+  *at = 0;
+  const char *const names[] = {"# flags=", " bytes=", "# error=", " live=", " voices=", " kib="};
+  const uint32_t values[] = {flags, bytes, (uint32_t)error, stat_live, stat_voices,
+                             title_bytes / 1024};
+  record(prefix, names, values, 6);
+}
 static const struct guid iid_unknown = {
     0, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
 static const struct guid iid_ds = {
@@ -111,6 +273,62 @@ static uint32_t API add(struct com *c) {
   CiukiAudioUnlock();
   return r;
 }
+/* fx-wormsupd12u: a buffer holds one of its engine's WA_SOURCES mixer slots
+ * (a voice) only while it can be heard. DirectSound mixes the buffers that
+ * play, however many a program has created (Wine 10.0 dlls/dsound/mixer.c
+ * DSOUND_MixToPrimary walks the device's buffers and mixes those whose
+ * state is playing or stopping). A buffer registers at Play;
+ * at a Play that needs a slot, every other buffer that has stopped, has been
+ * heard to its end and has no notification queued gives its slot back and
+ * keeps its position (wa_unregister: a new epoch, frame and heard unchanged),
+ * so the sources the renderer walks each frame are those that sound or are
+ * still being heard. */
+static int registered(const struct buffer *b) {
+  const struct wa_engine *e = b->device->engine;
+  const struct wa_source *s = &b->source;
+  return e && s->active && s->slot < WA_SOURCES && e->sources[s->slot] == s;
+}
+static int voice_idle(const struct buffer *b) {
+  const struct wa_engine *e = b->device->engine;
+  const struct wa_source *s = &b->source;
+  if (s->playing || s->end_frame > e->consumed)
+    return 0;
+  for (unsigned i = 0; i < e->callback_count; i++)
+    if (e->events[(e->callback_head + i) % WA_CALLBACKS].handle == s->handle)
+      return 0;
+  return 1;
+}
+static void voice_drop(struct buffer *b) {
+  if (!registered(b))
+    return;
+  wa_unregister(b->device->engine, &b->source);
+  stat_voices--;
+}
+/* Caller holds the audio guard. 0 or wa_register's WA_ALLOCATED: every slot
+ * of the engine holds a source that sounds or is being heard. */
+static uint32_t voice_take(struct buffer *b) {
+  if (registered(b))
+    return 0;
+  for (struct buffer *o = buffer_list; o; o = o->next)
+    if (o != b && o->device->engine == b->device->engine && registered(o) && voice_idle(o))
+      voice_drop(o);
+  uint32_t r = wa_register(b->device->engine, &b->source);
+  if (!r && ++stat_voices > stat_voices_peak)
+    stat_voices_peak = stat_voices;
+  return r;
+}
+static void device_closed(uint32_t level) {
+  const char *const names[] = {" level=", " primary_plays=", " created=", " peak_live=",
+                               " peak_voices=", " peak_kib=", " refused="};
+  const uint32_t values[] = {level, stat_primary_plays, stat_created, stat_peak,
+                             stat_voices_peak, title_peak / 1024, stat_refused};
+  record("[dsound] close", names, values, 7);
+  /* One record per DirectSound session (a game's front end, its match). */
+  stat_primary_plays = stat_created = stat_refused = 0;
+  stat_peak = stat_live;
+  stat_voices_peak = stat_voices;
+  title_peak = title_bytes;
+}
 static uint32_t API release(struct com *c) {
   CiukiAudioLock();
   uint32_t r;
@@ -118,21 +336,31 @@ static uint32_t API release(struct com *c) {
     struct device *d = dev(c);
     r = --d->refs;
     if (!r) {
+      uint32_t level = d->coop;
       live_devices--;
       wa_free(d);
+      if (!live_devices)
+        device_closed(level);
     }
   } else {
     struct buffer *b = buf(c);
     r = --b->refs;
     if (!r) {
-      wa_unregister(b->device->engine, &b->source);
-      for (unsigned i = 0; i < WA_SOURCES; i++)
-        if (buffers[i] == b)
-          buffers[i] = 0;
+      voice_drop(b);
+      if (b == b->device->primary)
+        b->device->primary = 0;
+      if (b->prev)
+        b->prev->next = b->next;
+      else
+        buffer_list = b->next;
+      if (b->next)
+        b->next->prev = b->prev;
+      stat_live--;
       if (b->source.samples && !--b->source.samples->refs)
-        wa_free(b->source.samples);
+        title_free(b->source.samples);
+      title_free((void *)b->source.notify); /* fx-dsnotify */
       release(&b->device->com);
-      wa_free(b);
+      title_free(b);
     }
   }
   CiukiAudioUnlock();
@@ -159,14 +387,17 @@ static int32_t API query(struct com *c, const struct guid *id, void **out) {
     else if (equal(id, &iid_spatial) && (b->source.flags & 0x10) &&
              !(b->source.flags & 1))
       *out = &b->spatial;
-    else if (equal(id, &iid_listener) && (b->source.flags & 1) &&
-             (b->source.flags & 0x10))
+    /* Wine 9 dlls/dsound/primary.c:1110-1114 grants the listener on any
+     * primary: the shared primary keeps its first creation's flags
+     * (review r1 finding 1). */
+    else if (equal(id, &iid_listener) && (b->source.flags & 1))
       *out = &b->listener;
     else if (equal(id, &iid_ks))
       *out = &b->ks;
   }
   if (!*out)
-    return E_NOINTERFACE;
+    return startup(c->kind <= 2 ? dev(c) : buf(c)->device, DS_QUERY, E_NOINTERFACE,
+                   id->a, 0, 0);
   add(*out);
   return 0;
 }
@@ -285,6 +516,11 @@ static void spatial_gain(struct buffer *b) {
     s->frequency = (uint32_t)clamp(frequency, 100, 200000);
   }
 }
+/* PCM callers may supply PCMWAVEFORMAT, without WAVEFORMATEX.cbSize. */
+static void copy_pcm(struct wa_format *to, const struct wa_format *from) {
+  w32_copy(to, from, sizeof(*to) - sizeof(to->extra));
+  to->extra = 0;
+}
 static int32_t allocate_buffer(struct com *c, const struct desc *a,
                                struct com **out, void *outer,
                                struct wa_samples *shared) {
@@ -299,14 +535,22 @@ static int32_t allocate_buffer(struct com *c, const struct desc *a,
   struct wa_format f = {1, 2, 44100, 176400, 4, 16, 0};
   uint32_t bytes = a->bytes;
   if (a->flags & 1) {
-    if (bytes || a->format)
+    if (bytes || a->format || (a->flags & 0x200)) /* DSBCAPS_CTRLFX */
       return DSERR_INVALIDPARAM;
     bytes = 8192;
   } else {
-    if (!wa_valid_format(a->format) || bytes < 4 ||
-        bytes > a->format->average * 30 || bytes % a->format->align)
+    /* No hardware mixing slots (GetCaps). A forced hardware request
+     * must fail so the provider can choose software mixing. */
+    if (a->flags & 0x4) /* DSBCAPS_LOCHARDWARE */
+      return DSERR_UNSUPPORTED;
+    /* fx-wormsupd12u: DSBSIZE_MIN..DSBSIZE_MAX bytes (DirectX SDK
+     * DSBUFFERDESC.dwBufferBytes; Wine 10.0 dlls/dsound/buffer.c
+     * secondarybuffer_create); the former 30-second bound has
+     * no Windows counterpart. Memory decides beyond that. */
+    if (!wa_valid_format(a->format) || bytes < DSBSIZE_MIN || bytes > DSBSIZE_MAX ||
+        bytes % a->format->align)
       return DSERR_INVALIDPARAM;
-    f = *a->format;
+    copy_pcm(&f, a->format);
   }
   if ((a->flags & 0x10) && f.channels != 1)
     if (!(a->flags & 1))
@@ -325,21 +569,21 @@ static int32_t allocate_buffer(struct com *c, const struct desc *a,
       return DSERR_CONTROLUNAVAIL;
   }
   CiukiAudioLock();
-  unsigned slot;
-  for (slot = 0; slot < WA_SOURCES && buffers[slot]; slot++) {
-  }
-  if (slot == WA_SOURCES) {
+  if ((a->flags & 1) && d->primary) {
+    *out = &d->primary->com;
+    add(*out);
     CiukiAudioUnlock();
-    return DSERR_ALLOCATED;
+    return 0;
   }
-  struct buffer *b = wa_alloc(sizeof(*b));
-  struct wa_samples *m = shared ? shared : wa_alloc(sizeof(*m) + bytes);
+  struct buffer *b = title_alloc(sizeof(*b));
+  struct wa_samples *m = shared ? shared : title_alloc(sizeof(*m) + bytes);
   if (!b || !m) {
-    wa_free(b);
+    title_free(b);
     if (!shared)
-      wa_free(m);
+      title_free(m);
+    ds_refuse("create", a->flags, bytes, E_OUTOFMEMORY);
     CiukiAudioUnlock();
-    return E_OUTOFMEMORY;
+    return E_OUTOFMEMORY; /* DSERR_OUTOFMEMORY */
   }
   if (!shared) {
     m->refs = 1;
@@ -356,7 +600,9 @@ static int32_t allocate_buffer(struct com *c, const struct desc *a,
   wa_source_init(&b->source, &f);
   b->frequency = f.rate;
   b->source.samples = m;
-  b->source.flags = a->flags | 0x8;
+  b->source.flags = (a->flags & ~0x4u) | 0x8; /* DSBCAPS_LOCSOFTWARE */
+  if (a->flags & 1)
+    d->primary = b;
   b->source.handle = (uintptr_t)b;
   b->live.size = sizeof(b->live);
   b->live.minimum = 1;
@@ -365,17 +611,16 @@ static int32_t allocate_buffer(struct com *c, const struct desc *a,
   b->live.maximum = 1e9f;
   b->deferred = b->live;
   spatial_gain(b);
-  uint32_t r = wa_register(d->engine, &b->source);
-  if (r) {
-    if (!shared)
-      wa_free(m);
-    wa_free(b);
-    CiukiAudioUnlock();
-    return DSERR_ALLOCATED;
-  }
+  /* fx-wormsupd12u: no mixer slot until Play (voice_take). */
   if (shared)
     m->refs++;
-  buffers[slot] = b;
+  b->next = buffer_list;
+  if (buffer_list)
+    buffer_list->prev = b;
+  buffer_list = b;
+  stat_created++;
+  if (++stat_live > stat_peak)
+    stat_peak = stat_live;
   add(c);
   *out = &b->com;
   CiukiAudioUnlock();
@@ -383,7 +628,12 @@ static int32_t allocate_buffer(struct com *c, const struct desc *a,
 }
 static int32_t API create_buffer(struct com *c, const struct desc *a,
                                  struct com **out, void *outer) {
-  return allocate_buffer(c, a, out, outer, 0);
+  int32_t hr = allocate_buffer(c, a, out, outer, 0);
+  int described = out && dev(c)->engine && a && a->size >= 20;
+  uint32_t flags = described ? a->flags : 0;
+  return startup(dev(c), flags & 1 ? DS_PRIMARY : DS_SECONDARY, hr, flags,
+                 !hr ? buf(*out)->source.samples->bytes : described ? a->bytes : 0,
+                 !hr ? &buf(*out)->source.format : 0);
 }
 static int32_t API duplicate(struct com *c, struct com *original,
                              struct com **out) {
@@ -415,20 +665,24 @@ static int32_t API duplicate(struct com *c, struct com *original,
   return 0;
 }
 static int32_t API cooperative(struct com *c, void *hwnd, uint32_t level) {
-  if (!dev(c)->engine)
-    return DSERR_UNINITIALIZED;
-  if (level < 1 || level > 4)
-    return DSERR_INVALIDPARAM;
-  dev(c)->coop = level;
-  dev(c)->hwnd = (uintptr_t)hwnd;
-  return 0;
+  struct device *d = dev(c);
+  int32_t hr = !d->engine ? DSERR_UNINITIALIZED :
+               level < 1 || level > 4 ? DSERR_INVALIDPARAM : 0;
+  if (!hr) {
+    d->coop = level;
+    d->hwnd = (uintptr_t)hwnd;
+  }
+  /* One record per valid level (review r1 finding 4): PRIORITY then
+   * WRITEPRIMARY on one device must both appear. */
+  enum startup_step step = level >= 1 && level <= 4 ?
+                           (enum startup_step)(DS_LEVEL1 + level - 1) : DS_LEVEL1;
+  return startup(d, step, hr, level, 0, 0);
 }
 static int32_t API ds_caps(struct com *c, uint32_t *p) {
   if (!dev(c)->engine)
-    return DSERR_UNINITIALIZED;
-  (void)c;
+    return startup(dev(c), DS_CAPS, DSERR_UNINITIALIZED, 0, 0, 0);
   if (!p || p[0] < 96)
-    return DSERR_INVALIDPARAM;
+    return startup(dev(c), DS_CAPS, DSERR_INVALIDPARAM, 0, p ? p[0] : 0, 0);
   uint32_t size = p[0];
   w32_fill(p, 0, 96);
   p[0] = size;
@@ -436,7 +690,7 @@ static int32_t API ds_caps(struct com *c, uint32_t *p) {
   p[2] = 4000;
   p[3] = 48000;
   p[4] = 1;
-  return 0;
+  return startup(dev(c), DS_CAPS, 0, p[1], size, 0);
 }
 static int32_t API compact(struct com *c) {
   if (!dev(c)->engine)
@@ -458,7 +712,7 @@ static int32_t API set_speaker(struct com *c, uint32_t n) {
   dev(c)->speakers = n;
   return 0;
 }
-static int32_t API ds_initialize(struct com *c, const struct guid *g) {
+static int32_t initialize_device(struct com *c, const struct guid *g) {
   static const struct guid zero = {0};
   static const struct guid playback = {
       0xdef00000, 0x9c6d, 0x47ed, {0xaa, 0xf1, 0x4d, 0xda, 0x8f, 0x2b, 0x5c, 3}};
@@ -484,6 +738,10 @@ static int32_t API ds_initialize(struct com *c, const struct guid *g) {
   CiukiAudioUnlock();
   return r;
 }
+static int32_t API ds_initialize(struct com *c, const struct guid *g) {
+  int32_t hr = initialize_device(c, g);
+  return startup(dev(c), DS_OPEN, hr, dev(c)->version8, 0, 0);
+}
 static int32_t API certify(struct com *c, uint32_t *p) {
   if (!dev(c)->engine)
     return DSERR_UNINITIALIZED;
@@ -496,11 +754,12 @@ static int32_t API certify(struct com *c, uint32_t *p) {
 static int32_t API buffer_caps(struct com *c, uint32_t *p) {
   struct buffer *b = buf(c);
   if (!p || p[0] < 20)
-    return DSERR_INVALIDPARAM;
+    return startup(b->device, DS_BUFFER_CAPS, DSERR_INVALIDPARAM, b->source.flags,
+                   p ? p[0] : 0, 0);
   p[1] = b->source.flags;
   p[2] = b->source.samples->bytes;
   p[3] = p[4] = 0;
-  return 0;
+  return startup(b->device, DS_BUFFER_CAPS, 0, p[1], p[2], 0);
 }
 static int32_t API position(struct com *c, uint32_t *play, uint32_t *write) {
   CiukiAudioLock();
@@ -518,14 +777,17 @@ static int32_t API position(struct com *c, uint32_t *play, uint32_t *write) {
 }
 static int32_t API get_format(struct com *c, void *out, uint32_t n,
                               uint32_t *written) {
+  struct buffer *b = buf(c);
+  uint32_t bytes = sizeof(b->source.format);
+  if (out) {
+    if (n < bytes)
+      bytes = n;
+    w32_copy(out, &b->source.format, bytes);
+  }
   if (written)
-    *written = 18;
-  if (!out)
-    return written ? 0 : DSERR_INVALIDPARAM;
-  if (n < 18)
-    return DSERR_INVALIDPARAM;
-  w32_copy(out, &buf(c)->source.format, 18);
-  return 0;
+    *written = bytes;
+  return startup(b->device, DS_GET_FORMAT, out || written ? 0 : DSERR_INVALIDPARAM,
+                 b->source.flags, bytes, &b->source.format);
 }
 static int32_t API get_volume(struct com *c, int32_t *p) {
   if (!p)
@@ -565,8 +827,11 @@ static int32_t API lock_buffer(struct com *c, uint32_t offset, uint32_t n,
                                void **p1, uint32_t *n1, void **p2, uint32_t *n2,
                                uint32_t flags) {
   struct buffer *b = buf(c);
+  /* The primary buffer is written only at DSSCL_WRITEPRIMARY (DirectX SDK
+   * IDirectSoundBuffer::Lock, DSERR_PRIOLEVELNEEDED; Wine 10.0
+   * dlls/dsound/primary.c PrimaryBufferImpl_Lock). */
   if ((b->source.flags & 1) && b->device->coop != 4)
-    return DSERR_INVALIDCALL;
+    return DSERR_PRIOLEVELNEEDED;
   if (!p1 || !n1 || (!!p2 != !!n2) || flags & ~3u)
     return DSERR_INVALIDPARAM;
   CiukiAudioLock();
@@ -599,6 +864,8 @@ static int32_t API lock_buffer(struct com *c, uint32_t offset, uint32_t n,
 static int32_t API unlock_buffer(struct com *c, void *p1, uint32_t n1, void *p2,
                                  uint32_t n2) {
   struct buffer *b = buf(c);
+  if ((b->source.flags & 1) && b->device->coop != 4)
+    return DSERR_PRIOLEVELNEEDED; /* PrimaryBufferImpl_Unlock */
   CiukiAudioLock();
   int valid = b->locked && p1 == b->lock1 && p2 == b->lock2 &&
               n1 <= b->bytes1 && n2 <= b->bytes2;
@@ -607,24 +874,49 @@ static int32_t API unlock_buffer(struct com *c, void *p1, uint32_t n1, void *p2,
   CiukiAudioUnlockQuiet();
   return valid ? 0 : DSERR_INVALIDPARAM;
 }
+/* fx-wormsupd12u: Play on the primary buffer keeps the mixer running at any
+ * cooperative level; it needs DSBPLAY_LOOPING (DirectX SDK
+ * IDirectSoundBuffer::Play: "This flag must be set when playing a primary
+ * buffer"; "Playing the Primary Buffer Continuously"; Wine 10.0
+ * dlls/dsound/primary.c PrimaryBufferImpl_Play checks the flag only). Only
+ * Lock and Unlock need DSSCL_WRITEPRIMARY. The refusal at DSSCL_PRIORITY
+ * silenced Worms Armageddon on trial upd12u: its front end's
+ * DirectSound.dll (aeAudioOpenAudio, 0x10001216) and its match (wa.exe
+ * 0x49610B) play the primary looping after SetFormat and treat a failure
+ * as "no sound device". The primary's own bytes are silence below
+ * WRITEPRIMARY, so its Play tells no SoundSentry about a sound. */
 static int32_t API play(struct com *c, uint32_t reserved, uint32_t priority,
                         uint32_t flags) {
   (void)priority;
-  if (reserved || flags & ~0x1fu)
-    return DSERR_INVALIDPARAM;
   struct buffer *b = buf(c);
-  if ((b->source.flags & 1) && b->device->coop != 4)
-    return DSERR_INVALIDCALL;
+  int primary = b->source.flags & 1;
+  enum startup_step step = primary ? DS_PLAY_PRIMARY : DS_PLAY_SECONDARY;
+  if (reserved || flags & ~0x1fu || (primary && !(flags & 1)))
+    return startup(b->device, step, DSERR_INVALIDPARAM, flags, b->source.samples->bytes, 0);
   CiukiAudioLock();
+  if (voice_take(b)) {
+    /* Every mixing voice sounds or is still being heard. */
+    ds_refuse("play", b->source.flags, b->source.samples->bytes, DSERR_ALLOCATED);
+    startup(b->device, step, DSERR_ALLOCATED, flags, b->source.samples->bytes, 0);
+    CiukiAudioUnlock();
+    return DSERR_ALLOCATED;
+  }
   b->source.playing = 1;
   b->source.looping = !!(flags & 1);
-  uintptr_t hwnd=b->device->hwnd;
+  if (primary)
+    stat_primary_plays++;
+  uintptr_t hwnd = b->device->hwnd;
+  int notify = !primary || b->device->coop == 4;
+  startup(b->device, step, 0, flags, b->source.samples->bytes, &b->source.format);
   CiukiAudioUnlock();
-  CiukiAudioNotify(CIUKI_SOUND_DSOUND,hwnd);
+  if (notify)
+    CiukiAudioNotify(CIUKI_SOUND_DSOUND, hwnd);
   return 0;
 }
 static int32_t API set_position(struct com *c, uint32_t n) {
   struct buffer *b = buf(c);
+  if (b->source.flags & 1)
+    return DSERR_INVALIDCALL; /* PrimaryBufferImpl_SetCurrentPosition */
   if (n >= b->source.samples->bytes || n % b->source.format.align)
     return DSERR_INVALIDPARAM;
   CiukiAudioLock();
@@ -636,16 +928,21 @@ static int32_t API set_position(struct com *c, uint32_t n) {
 static int32_t API set_format(struct com *c, const struct wa_format *f) {
   struct buffer *b = buf(c);
   if (!(b->source.flags & 1))
-    return DSERR_INVALIDCALL;
+    return startup(b->device, DS_SET_FORMAT, DSERR_INVALIDCALL, b->source.flags, 0, 0);
+  /* DSSCL_PRIORITY or higher sets the primary format (DirectX SDK
+   * IDirectSoundBuffer::SetFormat, DSERR_PRIOLEVELNEEDED; Wine 10.0
+   * dlls/dsound/primary.c primarybuffer_SetFormat). */
+  if (b->device->coop < 2)
+    return startup(b->device, DS_SET_FORMAT, DSERR_PRIOLEVELNEEDED, b->source.flags, 0, 0);
   if (!wa_valid_format(f))
-    return DSERR_INVALIDPARAM;
+    return startup(b->device, DS_SET_FORMAT, DSERR_INVALIDPARAM, b->source.flags, 0, 0);
   CiukiAudioLock();
-  b->source.format = *f;
+  copy_pcm(&b->source.format, f);
   b->frequency = f->rate;
   spatial_gain(b);
   wa_position(&b->source, 0);
   CiukiAudioUnlock();
-  return 0;
+  return startup(b->device, DS_SET_FORMAT, 0, b->source.flags, 0, f);
 }
 static int32_t API set_volume(struct com *c, int32_t v) {
   struct buffer *b = buf(c);
@@ -720,29 +1017,51 @@ static int32_t API object_path(struct com *c, const struct guid *g, uint32_t i,
     *out = 0;
   return E_NOINTERFACE;
 }
+/* fx-dsnotify: IDirectSoundNotify::SetNotificationPositions. Each buffer
+ * owns a table allocated to the count given, as Wine 10.0
+ * dlls/dsound/buffer.c IDirectSoundNotifyImpl_SetNotificationPositions does
+ * (a sorted copy; no cap below dsound.h DSBNOTIFICATIONS_MAX = 100000 and no
+ * per-process total). A count above DSBNOTIFICATIONS_MAX, a missing array,
+ * a null event or an offset past the buffer is DSERR_INVALIDPARAM; a playing
+ * buffer answers DSERR_INVALIDCALL (DirectX SDK IDirectSoundNotify8::
+ * SetNotificationPositions). The table is title memory, like the buffer's
+ * samples. It is built and sorted before the audio guard; the source's
+ * pointer is swapped under it, so the worker (wa_render, wa_stop) never sees
+ * a partial table, and the old table is freed after. Release frees the
+ * table after voice_drop has cancelled the buffer's queued events; a
+ * duplicate starts with none (wa_source_init). */
 static int32_t API notifications(struct com *c, uint32_t n,
                                  const struct wa_notify *v) {
   struct buffer *b = buf(c);
-  if (n > WA_NOTIFICATIONS || (n && !v))
+  if (n > WA_NOTIFICATIONS_MAX || (n && !v))
     return DSERR_INVALIDPARAM;
+  uint32_t bytes = b->source.samples->bytes;
+  for (uint32_t i = 0; i < n; i++)
+    if (!v[i].event || (v[i].offset != WA_STOP && v[i].offset >= bytes))
+      return DSERR_INVALIDPARAM;
+  struct wa_notify *table = 0;
+  if (n) {
+    table = title_alloc(n * sizeof(*table));
+    struct wa_notify *scratch = table ? title_alloc(n * sizeof(*table)) : 0;
+    if (!scratch) {
+      title_free(table);
+      return E_OUTOFMEMORY; /* DSERR_OUTOFMEMORY */
+    }
+    w32_copy(table, v, n * sizeof(*table));
+    wa_notify_sort(table, scratch, n);
+    title_free(scratch);
+  }
   CiukiAudioLock();
-  uint32_t total = n;
-  for (unsigned i = 0; i < WA_SOURCES; i++)
-    if (buffers[i] && buffers[i] != b)
-      total += buffers[i]->source.notifications;
-  if (total > WA_NOTIFICATIONS || b->source.playing) {
+  if (b->source.playing) {
     CiukiAudioUnlock();
+    title_free(table);
     return DSERR_INVALIDCALL;
   }
-  for (unsigned i = 0; i < n; i++)
-    if (!v[i].event ||
-        (v[i].offset != WA_STOP && v[i].offset >= b->source.samples->bytes)) {
-      CiukiAudioUnlock();
-      return DSERR_INVALIDPARAM;
-    }
-  w32_copy(b->source.notify, v, n * sizeof(*v));
+  const struct wa_notify *old = b->source.notify;
+  b->source.notify = table;
   b->source.notifications = n;
   CiukiAudioUnlock();
+  title_free((void *)old);
   return 0;
 }
 static int32_t API ks_set(struct com *c, const struct guid *g, uint32_t id,
@@ -912,9 +1231,9 @@ static int32_t API l_get_orientation(struct com *c, struct vector *a,
   return 0;
 }
 static void update(struct device *d) {
-  for (unsigned i = 0; i < WA_SOURCES; i++)
-    if (buffers[i] && buffers[i]->device == d)
-      spatial_gain(buffers[i]);
+  for (struct buffer *o = buffer_list; o; o = o->next)
+    if (o->device == d)
+      spatial_gain(o);
 }
 static int l_valid(const struct listener *p) {
   if (!p || p->size != sizeof(*p) || !valid_vec(p->position) ||
@@ -991,10 +1310,10 @@ static int32_t API commit(struct com *c) {
     d->live = d->deferred;
     d->dirty = 0;
   }
-  for (unsigned i = 0; i < WA_SOURCES; i++)
-    if (buffers[i] && buffers[i]->device == d && buffers[i]->dirty) {
-      buffers[i]->live = buffers[i]->deferred;
-      buffers[i]->dirty = 0;
+  for (struct buffer *o = buffer_list; o; o = o->next)
+    if (o->device == d && o->dirty) {
+      o->live = o->deferred;
+      o->dirty = 0;
     }
   update(d);
   CiukiAudioUnlock();
@@ -1070,6 +1389,7 @@ static int32_t device_object(uint32_t version8, struct com **out) {
   d->listener = (struct com){listener_vt, d, 2};
   d->refs = 1;
   d->version8 = version8;
+  d->serial = ++next_serial;
   d->coop = 1;
   d->speakers = 4;
   d->live.size = sizeof(d->live);

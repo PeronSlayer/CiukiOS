@@ -53,8 +53,14 @@ static int startup_refuse_threads; /* fx-acc27: every remaining process thread s
 static char startup_worker_programs[128];
 static int startup_thread_create(pthread_t *,const pthread_attr_t *,void *(*)(void *),void *);
 static struct ciuki_display_info startup_display_info;
+/* fx-leasecompose: a test's kernel model for the display grant and its surfaces. */
+static int (*display_info_hook)(int,struct ciuki_framebuffer_info *);
+static int (*surface_create_hook)(uint32_t,uint32_t,uint32_t);
+static void *(*surface_map_hook)(int,int);
+static int (*close_hook)(int);
 static int startup_display_enabled, startup_display_error;
 static unsigned startup_display_sets;
+static unsigned startup_display_queries;   /* fx-hlquit round 2: mode inventory copies */
 static uint16_t startup_display_last_mode;
 /* Keep the cfg_writer.write member out of the write() syscall macro below. */
 #include "../../../apps/desktop/settings_io.h"
@@ -210,6 +216,7 @@ static int startup_bin_session_start(const struct fm_vfs *);
 /* desktop.c declares the device inventory only for i686 (<ciuki/devices.h>);
  * fake.c supplies the replay's empty one. */
 int ciuki_devices(struct ciuki_devices_info *);
+#include "recovery_status_fixture.h"   /* fx-followups9: desktop.c reads the boot number */
 #include "../../../apps/desktop/desktop.c"
 #ifndef DESK_FOOTPRINT_TEST
 #undef fm_undo_session_start
@@ -391,7 +398,7 @@ int ciuki_channel_send(int fd,const struct ciuki_message *m,uint32_t flags)
 { return fake_ops.send(fd,m,flags); }
 int ciuki_surface_info(int fd,struct ciuki_surface_info *info)
 { return fake_ops.info(fd,info); }
-void *ciuki_surface_map(int fd,int prot) { return fake_ops.map(fd,prot); }
+void *ciuki_surface_map(int fd,int prot) { return surface_map_hook ? surface_map_hook(fd,prot) : fake_ops.map(fd,prot); }
 int ciuki_present(int fd,int surface,const struct ciuki_rect *rect)
 { return fake_ops.present(fd,surface,rect); }
 static int next_pair=20, last_child=-1;
@@ -472,6 +479,7 @@ int shell_open(const char *path, int flags, ...)
 }
 int shell_close(int fd)
 {
+    if (close_hook) { int e=close_hook(fd); if (e!=-2) return e; }   /* fx-leasecompose */
     if (fd==MEDIA_FD) { media_closes++; POLL_CLOSE(2); return 0; }
     if (fd==NETWORK_FD) { POLL_CLOSE(0); network_closes++; return 0; }
 #if defined(DESK_FOOTPRINT_TEST) || defined(DESK_POLL_LEDGER_TEST)
@@ -515,10 +523,19 @@ static void spawn_hold(void)
     pthread_mutex_unlock(&spawn_hold_lock);
 }
 static int real_spawn_mode;
+static unsigned files_resident_spawns __attribute__((unused));   /* fx-filesresident */
+static unsigned files_prestart_spawns __attribute__((unused));   /* fx-uiperf round 2 (D2): read only by launch_async_test.h */
+/* fx-uiperf round 3: StartUp's worker counters (startup.c, not linked here; desktop.c declares them weak). */
+static unsigned fixture_startup_started, fixture_startup_completed;
+unsigned desk_startup_started(void) { return fixture_startup_started; }
+unsigned desk_startup_completed(void) { return fixture_startup_completed; }
 static unsigned areatest_spawns __attribute__((unused));   /* read only by the non-footprint includes */
 static int areatest_argc __attribute__((unused));
 static char areatest_argv[8][256];
 static const char *icon_spawn_path;
+/* fx-startcollect: the argv of the last /Programs/hwreport spawn, as execve receives it. */
+static unsigned hwreport_spawns __attribute__((unused));
+static char hwreport_argv[4][64] __attribute__((unused));
 ciuki_pid_t ciuki_spawn_cwd(const char *path,char *const argv[],char *const env[],
                           const struct ciuki_spawn_fd *maps,uint32_t count,uint32_t flags,const char *cwd);
 ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],
@@ -527,15 +544,36 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],
     spawn_hold();
     assert(!strcmp(env[0],"LANG=en_US") && !strcmp(env[1],"TZ=UTC0") && !strncmp(env[5],"CIUKI_DISPLAY=",14) && !strcmp(env[6],"CIUKI_KEYMAP=us") && !strcmp(env[7],"USER=") && !strcmp(env[8],"CIUKI_SETTINGS=/system/settings/desktop.cfg") && !strcmp(env[9],"CIUKI_PROFILE=") && !strcmp(env[10],"LC_MESSAGES=en_US") && !env[11]);
     assert(!strcmp(env[2],"HOME=/Documents") && !strcmp(env[3],"TMPDIR=/tmp") && !strcmp(env[4],"PATH=/Programs"));
+    if (argv[1] && argv[2] && !strcmp(argv[2],"--host-only")) {
+        /* fx-uiperf round 2 (lead decision D2): the resident Files started at session idle: its host connection and
+         * spare window channels, no window channel (no fd 3, no --channel-fd). */
+        assert(!strcmp(path,"/Programs/files") && !strcmp(argv[0],"files") && !strcmp(argv[1],"--host-fds=4,5,8") && !argv[3]);
+        assert(count==1+DESK_FILES_SPARES && !flags);
+        unsigned host=0, spares=0;
+        for (unsigned k=0;k<count;k++) {
+            if (mapping[k].target==DESK_FILES_HOST_FD) host++;
+            else { assert(mapping[k].target>=DESK_FILES_SPARE_FD && mapping[k].target<DESK_FILES_SPARE_FD+(int32_t)DESK_FILES_SPARES); spares++; }
+        }
+        assert(host==1 && spares==DESK_FILES_SPARES);
+        files_prestart_spawns++;
+        return pid_source++;
+    }
     assert(count>=1 && mapping[0].source==last_child && mapping[0].target==3 && !flags);
     if (icon_spawn_path) {
         assert(!strcmp(path,icon_spawn_path) && !strcmp(argv[0],strrchr(path,'/')+1) && !argv[1] && count==1);
     } else if (!strcmp(path,"/Programs/files")) {
-        assert(!strcmp(argv[0],"files") && !strcmp(argv[1],"--channel-fd=3") && count==1);
+        assert(!strcmp(argv[0],"files") && !strcmp(argv[1],"--channel-fd=3"));
         unsigned at=2;
         if(expect_files_test) { assert(argv[at] && !strcmp(argv[at],"--test=files"));at++; }
         if(expect_files_private) {assert(argv[at] && !strcmp(argv[at],"--areatest-undo"));at++;}
         if(expect_files_arg) { assert(argv[at] && !strcmp(argv[at],expect_files_arg));at++; }
+        /* fx-filesresident: a folder window while the session has no resident Files starts it with its host
+         * connection (fd 4) and spare window channels (fd 5..) */
+        if (argv[at] && !strncmp(argv[at],"--host-fds=",11)) {
+            assert(!strcmp(argv[at],"--host-fds=4,5,8") && count==2+DESK_FILES_SPARES && mapping[1].target==DESK_FILES_HOST_FD);
+            for (unsigned k=0;k<DESK_FILES_SPARES;k++) assert(mapping[2+k].target==DESK_FILES_SPARE_FD+(int32_t)k);
+            at++; files_resident_spawns++;
+        } else assert(count==1);
         if (expect_builtin_args[0]) for (unsigned i=0;i<4;i++) { assert(argv[at] && !strcmp(argv[at],expect_builtin_args[i])); at++; }
         if(argv[at])fprintf(stderr,"Unexpected Files argument: %s (test=%d, expected=%s)\n",argv[at],expect_files_test,expect_files_arg?expect_files_arg:"none");
         assert(!argv[at]);
@@ -568,6 +606,11 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],
         if (expect_help_arg) assert(argv[at] && !strcmp(argv[at++],expect_help_arg));
         assert(!argv[at]);
         help_spawns++;
+    } else if (!strcmp(path,"/System/tests/gfxdemo")) {
+        assert(!strcmp(argv[0],"gfxdemo") && !strcmp(argv[1],"--channel-fd=3") && count==1);
+        assert(!strcmp(argv[2],"--benchmark"));
+        if (!strcmp(argv[3],"5")) assert(!strcmp(argv[4],"--fullscreen") && !argv[5]);
+        else assert(!strcmp(argv[3],"3") && !argv[4]);
     } else if (!strcmp(path,"/Programs/hello")) assert(!strcmp(argv[0],"hello") && !argv[1] && count==1);
     else if (!strcmp(path,"/Programs/music")) assert(!strcmp(argv[0],"music") && !strcmp(argv[1],"--channel-fd=3") && !argv[2] && count==1);
     else if (!strcmp(path,"/Programs/mplayer")) {
@@ -595,13 +638,19 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],
     else if (!strcmp(path,"/Programs/diskmgmt")) {
         assert(!strcmp(argv[0],"diskmgmt") && !strcmp(argv[1],"--channel-fd=3") && !argv[2] && count==1);
     }
+    else if (!strcmp(path,"/Programs/hwreport")) {   /* fx-startcollect: Hardware Report or Collect logs for CiukiOS */
+        assert(!strcmp(argv[0],"hwreport") && !strcmp(argv[1],"--channel-fd=3") && count==1);
+        memset(hwreport_argv,0,sizeof(hwreport_argv));
+        for (unsigned i=0;argv[i];i++) { assert(i<4 && strlen(argv[i])<sizeof(hwreport_argv[i])); strcpy(hwreport_argv[i],argv[i]); }
+        hwreport_spawns++;
+    }
     else if (!strcmp(path,"/Programs/areatest") || !strcmp(path,"/Programs/terminal")) {
         /* atfix: record the child's argv exactly as execve would receive it
          * (fx-areafix1: also the Terminal a console program opens in) */
         areatest_spawns++; areatest_argc=0;
         for (unsigned i=0;argv[i] && i<8;i++) { snprintf(areatest_argv[i],sizeof(areatest_argv[i]),"%s",argv[i]); areatest_argc++; }
     }
-    else assert(!strcmp(path,"/Programs/demo") && !strcmp(argv[0],"demo") && !strcmp(argv[1],"--channel-fd=3") && !argv[2] && count==1);
+    else assert(!strcmp(path,"/System/tests/demo") && !strcmp(argv[0],"demo") && !strcmp(argv[1],"--channel-fd=3") && !argv[2] && count==1);
     if (fail_spawn) { errno=fail_spawn==1 ? ENOEXEC : fail_spawn; return -1; }
     if (timing_model) {
         launch_timing.spawn_us=model_us; launch_timing.bytes=model_elf_bytes;
@@ -640,7 +689,10 @@ ciuki_pid_t ciuki_spawn_cwd(const char *path,char *const argv[],char *const env[
 }
 
 static void drop_all(struct desktop *d)
-{ for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].channel>=0) desk_drop_client(d,i); }
+{
+    for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].channel>=0) desk_drop_client(d,i);
+    desk_files_host_close(d);   /* fx-filesresident: a first folder window started the resident Files */
+}
 static struct ciuki_proc_record fake_records[8];
 static int fake_record_count;
 /* Desktop shell services with explicit device boundaries. */
@@ -754,6 +806,7 @@ int ciuki_power_status(struct ciuki_power_status *out) { (void)out; errno=ENOSYS
 /* G11: the EVENTS and POLICY records (no kernel in these scenarios). */
 int ciuki_power_events(struct ciuki_power_events *out) { (void)out; errno=ENOSYS; return -1; }
 int ciuki_power_policy(struct ciuki_power_policy *out) { (void)out; errno=ENOSYS; return -1; }
+int ciuki_power_policy2(struct ciuki_power_policy2 *out) { (void)out; errno=ENOSYS; return -1; }   /* fx-ndis round 11 */
 int ciuki_backlight_get(struct ciuki_backlight *out) { (void)out; errno=ENOSYS; return -1; }   /* fx-powerdisp */
 int ciuki_backlight_set(struct ciuki_backlight *out, uint32_t level) { (void)out; (void)level; errno=ENOSYS; return -1; }
 /* fx-sshfix round 2/3: the system power request (call 73 SYSTEM); no kernel here: EINVAL, as an old kernel. */
@@ -1010,7 +1063,7 @@ __attribute__((noinline)) static void test_tasks_scenario(void)
     d.children[2].pid=302; assert(request(&d,0,300,DESK_END_TASK,0,302,0)==0 && terminated_pid==302 && terminated_signal==SIGTERM);
     assert(d.children[2].term_sent);
     /* "/Programs/" names resolve to the same admitted program list. */
-    int again=request(&d,0,300,DESK_LAUNCH,0,0,"/Programs/demo"); assert(again==302 || again==303);
+    int again=request(&d,0,300,DESK_LAUNCH,0,0,"/System/tests/demo"); assert(again==302 || again==303);
     for (int i=0;i<DESK_CLIENTS;i++) if (d.clients[i].channel>=0 || d.clients[i].internal) desk_drop_client(&d,i);
     gate_keys=0; d.tasks_test=0;
     fake_reset();
@@ -1210,6 +1263,7 @@ static void key(struct desktop *d,int code) { desk_shell_key(d,code,1); desk_she
 #endif
 #include "areatest_launch_test.h"
 #include "areatest_shots_test.h"
+#include "areafix_desktop_test.h"   /* fx-areafix */
 #endif
 static unsigned cd_player_launches;
 static int cd_player_error;
@@ -1449,7 +1503,7 @@ __attribute__((noinline)) static void test_menu_icons(void)
 {
     static struct desktop d;
     uint8_t elf[52]={0x7f,'E','L','F',1,1,1}; elf[16]=2; elf[18]=3; elf[20]=1; elf[40]=52;
-    static const char *const bin[]={"calc","charmap","ciukide","ciuknote","clock","control","demo","dosbox","files","hello","help",
+    static const char *const bin[]={"calc","charmap","ciukide","ciuknote","clock","control","demo","gfxdemo","dosbox","files","help",
                                     "libc_smoke","lua","mixer","netsurf","tasks","tcc","viewer","newtool","sectest"};
     fake_reset(); desk_init(&d,&fake_ops,1024,768); desk_shell_enable(&d);
     for (unsigned i=0;i<sizeof(bin)/sizeof(bin[0]);i++) desk_program_add(&d,bin[i],elf,sizeof(elf));
@@ -1462,6 +1516,7 @@ __attribute__((noinline)) static void test_menu_icons(void)
         d.sh.menu_owner=0; desk_menu_open(&d,kinds[k],0,0);
         const struct sh_menu *m=&d.sh.menus[0];
         assert(item_at(m,"Security Test")<0 && item_at(m,"sectest")<0);
+        assert(item_at(m,"Graphics Demo")<0 && item_at(m,"gfxdemo")<0);
         assert(m->icon==(kinds[k]==SH_MENU_START && !d.sh.cfg.start_small ? 32 : 16));
         for (int a=0;a<m->count;a++) for (int b=a+1;b<m->count;b++) {
             const struct sh_item *x=&m->items[a], *y=&m->items[b];
@@ -1470,7 +1525,7 @@ __attribute__((noinline)) static void test_menu_icons(void)
                 !(x->action==SH_ACT_SUBMENU && y->action==SH_ACT_SUBMENU && !strcmp(x->icon,"folder"))) assert(strcmp(x->icon,y->icon));
         }
         if (kinds[k]==SH_MENU_DEVELOPER) {   /* only programs outside Programs and Accessories */
-            assert(m->count==5 && item_at(m,"Hello")>=0 && item_at(m,"libc smoke test")>=0 && item_at(m,"newtool")>=0 &&
+            assert(m->count==3 && item_at(m,"Ciuki Demo")<0 && item_at(m,"libc smoke test")<0 && item_at(m,"newtool")>=0 &&
                    item_at(m,"CiukIDE")>=0 && item_at(m,"Tiny C Compiler")>=0);
             assert(item_at(m,"Calculator")<0 && item_at(m,"CiukNote")<0);
         }
@@ -1552,8 +1607,56 @@ static void test_hwreport_menu(void)
     assert(collect==row+1 && d.sh.menus[0].items[collect].action==SH_ACT_COLLECT_LOGS);
     desk_menu_close(&d); desk_menu_open(&d,SH_MENU_DEVELOPER,0,0);
     assert(item_at(&d.sh.menus[0],"Hardware Report")<0);
-    desk_menu_close(&d); desk_render_release(&d); fake_reset();
+    desk_menu_close(&d);
+    /* fx-startcollect: the built-in row starts /Programs/hwreport --collect ... */
+    d.launch=launch_program; d.terminate=fake_terminate; d.authority_fd=-1;
+    desk_menu_open(&d,SH_MENU_SYSTEM_TOOLS,0,0);
+    for (unsigned n=0;d.sh.menus[0].hot!=collect && n<64;n++) key(&d,DU_KEY_DOWN);
+    assert(d.sh.menus[0].hot==collect);
+    unsigned spawns=hwreport_spawns; key(&d,DU_KEY_ENTER);
+    assert(hwreport_spawns==spawns+1 && !d.sh.levels);
+    char builtin_argv[4][64]; memcpy(builtin_argv,hwreport_argv,sizeof(builtin_argv));
+    assert(!strcmp(builtin_argv[2],"--collect") && !builtin_argv[3][0]);
+    drop_all(&d);
+    /* ... and so does the shortcut the first logon seeds for it in the folder-based Start menu (native_seeded:
+     * the All Users Programs folder, start_layout.h sh_layout_seed): its System Tools row, read and opened by the
+     * shell's own record path (desk_shell_open_record), starts the same program with the same argv. */
+    char root[CFG_PATH_MAX],start[CFG_PATH_MAX],programs[CFG_PATH_MAX];
+    const char *tmp=getenv("TMPDIR"); assert(tmp && strlen(tmp)+32<sizeof(root));
+    snprintf(root,sizeof(root),"%s/startcollect-XXXXXX",tmp); assert(mkdtemp(root));
+    assert(!sh_join(start,sizeof(start),root,"Start Menu") && !sh_join(programs,sizeof(programs),start,"Programs"));
+    assert(d.program_count==1 && !strcmp(d.programs[0].path,"/Programs/hwreport"));
+    assert(!sh_layout_seed(programs,d.programs,d.program_count));
+    struct sh_folder_snapshot *s=calloc(1,sizeof(*s)); assert(s);
+    s->native_seeded=1; s->folders_count=SH_ROOTS;
+    strcpy(s->folders[SH_ROOT_START],start); strcpy(s->folders[SH_ROOT_PROGRAMS],programs);
+    for (unsigned k=0;k<s->folders_count;k++) sh_folder_scan(s,k);
+    assert(!s->truncated); d.sh.custom=s;
+    const char *const path_labels[]={"Accessories","System Tools"};
+    int kind=SH_MENU_PROGRAMS;
+    for (unsigned k=0;k<2;k++) {
+        desk_menu_open(&d,kind,0,0);
+        row=item_at(&d.sh.menus[0],path_labels[k]);
+        assert(row>=0 && d.sh.menus[0].items[row].action==SH_ACT_SUBMENU);
+        kind=d.sh.menus[0].items[row].arg; desk_menu_close(&d);
+    }
+    desk_menu_open(&d,kind,0,0);
+    assert(item_at(&d.sh.menus[0],"Hardware Report")>=0);
+    collect=item_at(&d.sh.menus[0],"Collect logs for CiukiOS");
+    assert(collect>=0 && d.sh.menus[0].items[collect].action==SH_ACT_SHELL_ITEM);
+    assert(!strcmp(d.sh.menus[0].items[collect].icon,"document-save-as"));   /* its own picture, not Hardware Report's */
+    int entry=d.sh.menus[0].items[collect].arg; desk_menu_close(&d);
+    assert(entry>=0 && (unsigned)entry<s->count);
+    struct desk_launch_record *link=calloc(1,sizeof(*link)); assert(link);
+    assert(!sh_shortcut_read(s->entries[entry].path,link));
+    assert(!strcmp(link->target,"/Programs/hwreport") && !strcmp(link->arguments,"--collect") && !link->directory[0]);
+    spawns=hwreport_spawns;
+    assert(desk_shell_open_record(&d,link,0)>0 && hwreport_spawns==spawns+1);
+    assert(!memcmp(builtin_argv,hwreport_argv,sizeof(builtin_argv)));
+    free(link); d.sh.custom=NULL; free(s);
+    drop_all(&d); desk_render_release(&d); fake_reset();
     puts("PASS Hardware Report: Programs > System Tools, graphical grant, identity icon and file exclusion; Collect logs for CiukiOS beside it");
+    puts("PASS fx-startcollect seeded Start menu: System Tools > Collect logs for CiukiOS starts hwreport --collect, the built-in row's argv");
 }
 __attribute__((noinline)) static void test_netsurf_record(void)
 {
@@ -1568,15 +1671,16 @@ __attribute__((noinline)) static void test_netsurf_record(void)
     uint8_t elf[52]={0x7f,'E','L','F',1,1,1}; elf[16]=2; elf[18]=3; elf[20]=1; elf[40]=52;
     fake_reset(); desk_init(&d,&fake_ops,1024,768); desk_shell_enable(&d);
     d.launch=launch_program; d.terminate=fake_terminate; d.authority_fd=-1;
-    desk_program_add(&d,"hello",elf,sizeof(elf)); desk_program_add(&d,"netsurf",elf,sizeof(elf));
+    desk_program_add(&d,"tcc",elf,sizeof(elf)); desk_program_add(&d,"netsurf",elf,sizeof(elf));
     desk_menu_open(&d,SH_MENU_PROGRAMS,0,0);
     int row=item_at(&d.sh.menus[0],"NetSurf");
     assert(row>=0 && !strcmp(d.sh.menus[0].items[row].icon,"internet-web-browser"));
     assert(d.sh.menus[0].items[row].action==SH_ACT_LAUNCH && !strcmp(d.programs[d.sh.menus[0].items[row].arg].name,"netsurf"));
-    assert(item_at(&d.sh.menus[0],"Developer")>=0);   /* hello still has its folder */
+    assert(item_at(&d.sh.menus[0],"Developer")>=0);   /* Tiny C Compiler remains a user-facing developer tool. */
     desk_menu_close(&d);
     desk_menu_open(&d,SH_MENU_DEVELOPER,0,0);
-    assert(item_at(&d.sh.menus[0],"NetSurf")<0 && item_at(&d.sh.menus[0],"netsurf")<0 && item_at(&d.sh.menus[0],"Hello")>=0);
+    assert(item_at(&d.sh.menus[0],"NetSurf")<0 && item_at(&d.sh.menus[0],"netsurf")<0 &&
+           item_at(&d.sh.menus[0],"Tiny C Compiler")>=0 && item_at(&d.sh.menus[0],"Hello")<0);
     desk_menu_close(&d);
     /* Start > Programs > NetSurf with the keyboard, then the pending launch. */
     desk_menu_open(&d,SH_MENU_START,0,0);
@@ -1669,7 +1773,7 @@ __attribute__((noinline)) static void test_music_mixer(void)
     assert(queued(&d,0,DESK_TASK_RESULT,reply)==1 && !reply[0].result && music_mixer_calls==1);
     d.power.state=DESK_POWER_CLOSING; drain(&d,0); v2(&d,0,(uint32_t)pid,&m);
     assert(queued(&d,0,DESK_TASK_RESULT,reply)==1 && reply[0].result==-EBUSY && music_mixer_calls==1);
-    d.power.state=DESK_POWER_IDLE; program=(struct desk_program){"demo","/Programs/demo"};
+    d.power.state=DESK_POWER_IDLE; program=(struct desk_program){"demo","/System/tests/demo"};
     pid=launch_program(&d,&program); assert(pid>0 && !d.clients[1].mixer);
     window(&d,1,(uint32_t)pid,61,"Music Player"); /* a forged title grants no mixer rights */
     drain(&d,1); v2(&d,1,(uint32_t)pid,&m);
@@ -1896,14 +2000,15 @@ __attribute__((noinline)) static void test_network_service(void)
 #include "dos_pif_desktop_test.h"   /* fx-pif: DOS windows' PIF settings */
 #include "lockspin_test.h"   /* fx-lockspin */
 #include "picfreeze_test.h"   /* fx-picfreeze */
+#include "leasecompose_test.h"   /* fx-leasecompose */
 static void test_g9_run(void)
 {
     static struct desktop d; desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
-    /* fx-areafix1: Hello is a console program; Run starts it in the Terminal. */
-    d.programs[0]=(struct desk_program){"hello","/Programs/hello"}; d.programs[1]=(struct desk_program){"terminal","/Programs/terminal"};
+    /* fx-areafix1: Tiny C Compiler is a console program; Run starts it in the Terminal. */
+    d.programs[0]=(struct desk_program){"tcc","/Programs/tcc"}; d.programs[1]=(struct desk_program){"terminal","/Programs/terminal"};
     d.program_count=2; d.launch=launch_program;
-    assert(!setenv("CIUKIRUN","C:\\PROGRAMS\\HELLO",1));
-    char env_command[]="%ciukirun%"; assert(run_command(&d,env_command)>0 && !strcmp(areatest_argv[2],"--keep-open") && !strcmp(areatest_argv[3],"--run=hello"));   /* fx-areafix-life2: Hello keeps its window */
+    assert(!setenv("CIUKIRUN","C:\\PROGRAMS\\TCC",1));
+    char env_command[]="%ciukirun%"; assert(run_command(&d,env_command)>0 && !strcmp(areatest_argv[2],"--keep-open") && !strcmp(areatest_argv[3],"--run=tcc"));   /* fx-areafix-life2: Tiny C Compiler keeps its window */
     assert(d.sh.run_save_count==1 && !strcmp(d.sh.run_saves[0],env_command)); assert(!unsetenv("CIUKIRUN"));
     drop_all(&d); fake_reset();
     desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
@@ -2060,6 +2165,21 @@ static void test_custom_launch_result(void)
     assert(!strcmp(customize_launched.arguments,"+set r_mode 3"));
     customize_launch_result=0;assert(!custom_open_path(path));
     customize_launch_result=-ENOENT;assert(custom_open_path(path)==-ENOENT);
+#ifndef DESK_BROWSER_BROKER_TEST   /* the broker build links the real win32_launch.c */
+    {   /* fx-doslongpath round 2: a Start menu shortcut to an MS-DOS program
+         * whose folder's MS-DOS path exceeds 66 characters reports that cause
+         * (the worker keeps the length), and only for that refusal. */
+        extern int customize_dos_folder;
+        customize_dos_folder=67;custom_dos_folder=0;
+        customize_launch_result=-ENOENT;assert(custom_open_path(path)==-ENOENT && !custom_dos_folder);
+        customize_launch_result=-ENAMETOOLONG;assert(custom_open_path(path)==-ENAMETOOLONG && custom_dos_folder==67);
+        customize_dos_folder=0;custom_dos_folder=0;
+        assert(custom_open_path(path)==-ENAMETOOLONG && !custom_dos_folder);   /* not an MS-DOS folder refusal */
+        char text[320];desk_dos_folder_text(text,sizeof(text),67);
+        assert(strstr(text," 67 ") && strstr(text," 66.") && strstr(text,"C:\\GAMES"));
+        customize_launch_result=-ENOENT;
+    }
+#endif
     assert(custom_open_path("/no-such-shortcut.lnk")==-ENOENT);
     assert(!customize_stream);shortcut_edit_fs=NULL;
     {   /* fx-deskurgent: the Start menu lists a shortcut without ".lnk" (and not a plain file), as Windows 98 does. */
@@ -2699,6 +2819,131 @@ static void test_program_sidecar_icons(void)
     du_file_icons_stop(); assert(!du_file_icons_root(NULL));
     puts("PASS native sidecars: menu, launch path, caption/taskbar/Alt+Tab shared icons, window override, subfolder and cache");
 }
+/* fx-deskprops: the real launcher, resident sender and Files-client authorization, with an existing resident. */
+static int deskprops_send(int fd,const struct ciuki_message *m,uint32_t flags)
+{
+    /* The host connection is not a window channel; its raw FOLDER_WINDOW is validated by Files, not desk_parse. */
+    if (fd==900 && m->data[1]==DESK_FOLDER_WINDOW) {
+        assert(m->data[0]==DESK_SHELL_VERSION && m->length>=20 && !m->fd_count && fake_sent<2048);
+        fake_messages[fake_sent]=*m;fake_destinations[fake_sent]=fd;fake_send_flags[fake_sent++]=flags;return 0;
+    }
+    return fake_ops.send(fd,m,flags);
+}
+static unsigned deskprops_routed(void)
+{
+    unsigned n=0;for(unsigned k=0;k<fake_sent;k++)n+=fake_messages[k].data[1]==DESK_FOLDER_WINDOW;return n;
+}
+static void test_deskprops(const char *wire_path)
+{
+    static struct desktop d;static struct desk_ops ops;ops=fake_ops;ops.send=deskprops_send;
+    fake_reset();desk_init(&d,&ops,1024,768);desk_shell_enable(&d);
+    d.launch=launch_program;d.authority_fd=-1;d.self_pid=50;next_pair=110;pid_source=2700;
+    uint8_t elf[52]={0x7f,'E','L','F',1,1,1};elf[16]=2;elf[18]=3;elf[20]=1;elf[40]=52;
+    desk_program_add(&d,"files",elf,sizeof(elf));desk_program_add(&d,"control",elf,sizeof(elf));
+    const struct desk_program *files=NULL;for(unsigned k=0;k<d.program_count;k++)if(!strcmp(d.programs[k].name,"files"))files=&d.programs[k];assert(files);
+    int pid=launch_program(&d,files);assert(pid>0);window(&d,0,(uint32_t)pid,100,"Files");
+    static struct launch_job seed;assert(!launch_prepare(&d,files,&seed));
+    fake_channel(900);d.files_host_on=1;d.files_host_fd=900;d.files_host_pid=(uint32_t)pid;d.files_host_env=seed.env_sig;
+    for(unsigned k=0;k<DESK_FILES_SPARES;k++){fake_channel(910+(int)k);d.files_spare[k]=910+(int)k;d.files_spare_free|=1u<<k;}
+    unsigned before=deskprops_routed();
+    assert(launch_request(&d,0,(uint32_t)pid,"files","--select=/Documents/Long name.txt")==pid);
+    assert(deskprops_routed()==before+1);
+    const struct ciuki_message *sent=NULL;for(unsigned k=0;k<fake_sent;k++)if(fake_messages[k].data[1]==DESK_FOLDER_WINDOW)sent=&fake_messages[k];
+    assert(sent && !strcmp((char *)sent->data+20,"--select=/Documents/Long name.txt"));
+    assert(launch_request(&d,0,(uint32_t)pid,"files","--select=relative")==-EPERM);
+    assert(launch_request(&d,0,(uint32_t)pid,"files","--properties=/Documents/file.txt")==-EPERM);
+    d.clients[0].program=DESK_APP_NOTE;
+    assert(launch_request(&d,0,(uint32_t)pid,"files","--select=/Documents/Long name.txt")==-EPERM);
+    d.clients[0].program=DESK_APP_FILES;
+    if (wire_path) {
+        struct ciuki_message chunks[16];unsigned count=0;
+        FILE *f=fopen(wire_path,"rb");assert(f);
+        while(count<16 && fread(&chunks[count],sizeof(*chunks),1,f)==1) count++;
+        assert(feof(f) && !fclose(f) && count>=2);
+        char target[FM_PATH]={0};unsigned total=0,serial=0;
+        for(unsigned k=0;k<count;k++) {
+            struct desk_packet packet;assert(desk_parse(&chunks[k],1,NULL,&packet) && packet.opcode==DESK_FOLDER_SELECT);
+            assert(packet.index==total && total+strlen(packet.argument)<sizeof(target));
+            strcpy(target+total,packet.argument);total+=(unsigned)strlen(packet.argument);serial=packet.flags;
+        }
+        assert(total>151 && total<260 && target[0]=='/');
+        /* Foreign and task-manager clients cannot use the long path either. */
+        for(unsigned denial=0;denial<2;denial++) {
+            d.clients[0].program=denial ? DESK_APP_FILES : DESK_APP_NOTE;d.clients[0].taskman=denial;
+            for(unsigned k=0;k<count;k++)v2(&d,0,(uint32_t)pid,&chunks[k]);
+            assert(deskprops_routed()==before+1);
+        }
+        d.clients[0].program=DESK_APP_FILES;d.clients[0].taskman=0;
+        drain(&d,0);unsigned sent_before=fake_sent;
+        for(unsigned k=0;k<count;k++) {
+            v2(&d,0,(uint32_t)pid,&chunks[k]);
+            if(k+1<count)assert(deskprops_routed()==before+1);
+        }
+        char argument[FM_PATH+9]={0};unsigned bytes=0;
+        for(unsigned k=sent_before;k<fake_sent;k++)if(fake_messages[k].data[1]==DESK_FOLDER_WINDOW) {
+            const struct ciuki_message *m=&fake_messages[k];unsigned n=m->length-20;
+            assert(desk_get32(m->data+4)==bytes && bytes+n<=sizeof(argument));
+            memcpy(argument+bytes,m->data+20,n);bytes+=n;
+        }
+        assert(bytes==total+10 && !strncmp(argument,"--select=",9) && !strcmp(argument+9,target));
+        struct desk_packet result[DESK_TX_MAX];assert(queued(&d,0,DESK_TASK_RESULT,result)==1);
+        assert(result[0].serial==serial && result[0].request==DESK_LAUNCH && result[0].result==pid);
+        puts("PASS fx-u13deskprops real button wire -> desktop dispatch -> resident selection above 151 bytes; foreign/taskman refused");
+        before=deskprops_routed()-1;
+    }
+    /* Plain folders, including two-word Explorer requests, keep their exact NUL-delimited arguments. */
+    const char *args[]={"--explore","/Documents/My Folder"};
+    assert(desk_task_launch_args(&d,"files",args,2)==pid && deskprops_routed()==before+2);
+    const char *open[]={"--open","/mnt/d"};assert(desk_task_launch_args(&d,"files",open,2)==pid);
+    assert(desk_task_launch(&d,"files","Computer")==pid);
+    assert(desk_task_launch(&d,"files","Recycle Bin")==pid);
+    before=deskprops_routed();
+    const char *special[]={"--properties=/Documents/Desktop/Plain.txt","--find-target=/Documents/Desktop/Link.lnk",
+        "--properties=/", "recycle:properties", "find:/Documents", "--documents-properties"};
+    for(unsigned k=0;k<sizeof(special)/sizeof(*special);k++) {
+        expect_files_arg=special[k]; assert(desk_task_launch(&d,"files",special[k])>pid);expect_files_arg=NULL;
+        assert(deskprops_routed()==before && d.files_host_on);
+    }
+    /* The real icon context menus, with the resident still alive: My Computer, Documents and Recycle Bin. */
+    for(int icon=0;icon<3;icon++) {
+        d.sh.menu_owner=icon;desk_menu_open(&d,SH_MENU_ICON,40,40);
+        int row=item_at(&d.sh.menus[0],"Properties");assert(row>=0);d.sh.menus[0].hot=row;
+        if(icon==0)expect_control_arg="--panel=system";
+        else expect_files_arg=icon==1 ? "--documents-properties" : "recycle:properties";
+        key(&d,DU_KEY_ENTER);expect_files_arg=expect_control_arg=NULL;
+        assert(deskprops_routed()==before);
+    }
+    int icon=d.sh.icon_count++;
+    d.sh.icons=realloc(d.sh.icons,(size_t)d.sh.icon_count*sizeof(*d.sh.icons));assert(d.sh.icons);d.sh.icon_capacity=d.sh.icon_count;
+    d.sh.icons[icon]=(struct sh_icon){.action=SH_ACT_LAUNCH,.box={900,600,90,80}};
+    strcpy(d.sh.icons[icon].program,"files");sh_icon_text(&d.sh.icons[icon].label,"Fixture");
+    const char *source[]={"/Documents/Desktop/Plain.txt","/Documents/Desktop/Link.lnk"};
+    for(unsigned k=0;k<2;k++) {
+        char argument[FM_PATH+16];snprintf(argument,sizeof(argument),"--properties=%s",source[k]);
+        sh_icon_text(&d.sh.icons[icon].argument,source[k]);expect_files_arg=argument;
+        d.sh.menu_owner=icon;desk_menu_open(&d,SH_MENU_ICON,300,200);
+        int row=item_at(&d.sh.menus[0],"Properties");assert(row>=0);d.sh.menus[0].hot=row;
+        int spawned=pid_source;key(&d,DU_KEY_ENTER);assert(pid_source==spawned+1);
+        d.focus=-1;d.sh.icon_selected=icon;d.sh.icons[icon].selected=1;spawned=pid_source;
+        desk_shell_key(&d,DU_KEY_LALT,1);key(&d,DU_KEY_ENTER);desk_shell_key(&d,DU_KEY_LALT,0);
+        assert(pid_source==spawned+1);
+        d.sh.cfg.folder_single_click=0;d.sh.click_icon=-1;d.now_ns+=1000000000ull;d.mouse_x=945;d.mouse_y=620;spawned=pid_source;
+        desk_shell_key(&d,DU_KEY_LALT,1);
+        for(unsigned click=0;click<2;click++){desk_shell_button(&d,CIUKI_BUTTON_LEFT,1);desk_shell_button(&d,CIUKI_BUTTON_LEFT,0);d.now_ns+=20000000ull;}
+        desk_shell_key(&d,DU_KEY_LALT,0);assert(pid_source==spawned+1);
+        expect_files_arg=NULL;assert(deskprops_routed()==before);
+    }
+    assert(!d.sh.custom);d.sh.custom=calloc(1,sizeof(*d.sh.custom));assert(d.sh.custom);
+    d.sh.custom->count=1;d.sh.custom->entries[0].folder=-1;
+    strcpy(d.sh.custom->entries[0].path,"/Documents/Start Menu/Link.lnk");strcpy(d.sh.custom->entries[0].label,"Fixture");d.sh.custom_item=0;
+    desk_menu_open(&d,SH_MENU_PROGRAMS,10,10);struct sh_menu *menu=&d.sh.menus[d.sh.levels-1];
+    menu->count=1;menu->hot=0;menu->items[0]=(struct sh_item){.action=SH_ACT_SHELL_ITEM,.arg=0};
+    expect_files_arg="--properties=/Documents/Start Menu/Link.lnk";
+    desk_shell_key(&d,DU_KEY_LALT,1);key(&d,DU_KEY_ENTER);desk_shell_key(&d,DU_KEY_LALT,0);
+    expect_files_arg=NULL;assert(deskprops_routed()==before);
+    drop_all(&d);fake_reset();
+    puts("PASS fx-deskprops desktop/resident: Files select authorized and routed, relative/special/foreign requests refused; open/explore/computer/bin preserved; standalone Properties/Find and system icon menus never emit FOLDER_WINDOW");
+}
 int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);
@@ -2717,6 +2962,8 @@ int main(int argc,char **argv)
     if(argc==2 && !strcmp(argv[1],"--native-cwd")){test_native_cwd_children();return 0;}
     if(argc==2 && !strcmp(argv[1],"--browser-reopen")){test_browser_saved_file_services();return 0;}
 
+    if (argc==3 && !strcmp(argv[1],"--deskprops-wire")) { test_deskprops(argv[2]); return 0; }
+    if (argc==2 && !strcmp(argv[1],"--deskprops")) { test_deskprops(NULL); return 0; }
     if (argc==2 && !strcmp(argv[1],"--files-computer")) { test_files_computer_launchers(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--music-midi")) { test_music_midi_launcher(); return 0; }
 #ifndef DESK_FOOTPRINT_TEST
@@ -2724,6 +2971,7 @@ int main(int argc,char **argv)
 #endif
     if (argc==2 && !strcmp(argv[1],"--lockspin")) { test_lockspin(); return 0; }   /* fx-lockspin */
     if (argc==2 && !strcmp(argv[1],"--picfreeze")) { test_picfreeze(); return 0; }   /* fx-picfreeze */
+    if (argc==2 && !strcmp(argv[1],"--leasecompose")) { test_leasecompose(); return 0; }   /* fx-leasecompose */
 #ifndef DESK_FOOTPRINT_TEST
     if (argc==2 && !strcmp(argv[1],"--deskspin")) { test_deskspin(); return 0; }   /* fx-deskspin */
 #endif
@@ -2758,7 +3006,8 @@ int main(int argc,char **argv)
     if (argc==2 && !strcmp(argv[1],"--slow-stick-folder")) { test_slow_stick_folder(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--launch-input")) { test_launch_input(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--launch-async")) { test_launch_async(); return 0; }
-    if (argc==2 && !strcmp(argv[1],"--areatest-launch")) { test_areatest_launch(); return 0; }
+    if (argc==2 && !strcmp(argv[1],"--areatest-launch")) { test_areatest_launch(); test_areafix_desktop(); return 0; }
+    if (argc==2 && !strcmp(argv[1],"--fglock-selftest-open")) { test_selftest_shell_open(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--areatest-shots")) { test_areatest_shots(); return 0; }   /* fx-areashots */
     if (argc==2 && !strcmp(argv[1],"--areatest-endtask")) { test_areatest_end_task_dialog(); return 0; }   /* fx-q3stab round 2 */
 #endif
@@ -2771,7 +3020,7 @@ int main(int argc,char **argv)
     test_picfreeze();   /* fx-picfreeze */
     static struct desktop d;
     fake_reset(); desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
-    struct desk_program program={"demo","/Programs/demo"};
+    struct desk_program program={"demo","/System/tests/demo"};
     static struct launch_job regional_job;
     reg_defaults(&d.sh.cfg.regional,1);
     assert(!launch_prepare(&d,&program,&regional_job) && !strcmp(regional_job.env[0],"LANG=it_IT"));
@@ -2783,14 +3032,18 @@ int main(int argc,char **argv)
     assert(launch_failed(&long_program,EIO,"channel-inherit")==-1 && errno==EIO);
     assert(strlen(launch_record)<=240 && strstr(launch_record,"... operation=channel-inherit"));
     fail_mapping=1; assert(launch_program(&d,&program)==-1 && errno==EBADF && !fake_live());
-    assert(!strcmp(launch_record,"[launch] name=demo error=9 path=/Programs/demo operation=channel-inherit"));
+    assert(!strcmp(launch_record,"[launch] name=demo error=9 path=/System/tests/demo operation=channel-inherit"));
     fail_mapping=0; fail_spawn=1;
     assert(launch_program(&d,&program)==-1 && errno==ENOEXEC && !fake_live());
-    assert(!strcmp(launch_record,"[launch] name=demo error=8 path=/Programs/demo operation=spawn"));
+    assert(!strcmp(launch_record,"[launch] name=demo error=8 path=/System/tests/demo operation=spawn"));
     fail_spawn=0;
     d.shell_test=1; d.mouse_x=DESK_START_X+DESK_START_W/2; d.mouse_y=DESK_START_Y+DESK_START_H/2;   /* the Ciuki button in the top bar */
     assert(desk_shell_click(&d) && d.menu_open && d.shell_stage==1);
-    int pid=launch_program(&d,&program);
+    desk_menu_close(&d);
+    d.programs[0]=program; d.program_count=1; d.launch=launch_program;
+    char run_demo[]="demo";
+    int pid=run_command(&d,run_demo);
+    assert(d.shell_stage==2 && d.shell_pid==(uint32_t)pid);
     assert(pid==100 && d.clients[0].pid==100 && d.children[0].pid==100 && fake_live()==1);
     assert(!strcmp(d.clients[0].application,"demo"));
     d.shell_pid=(unsigned)pid; d.shell_stage=2;
@@ -2883,10 +3136,10 @@ int main(int argc,char **argv)
     puts("PASS production launcher: explicit channel-only inheritance/group, CLOEXEC/spawn rollback, PID binding, menu/drag/close/reap evidence, capacity, Files launch/checkpoints");
     /* The Run dialog strips the complete Programs prefix before menu lookup. */
     desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
-    d.programs[0]=hello; d.programs[1]=(struct desk_program){"terminal","/Programs/terminal"};   /* fx-areafix1: Hello opens in the Terminal */
+    d.programs[0]=(struct desk_program){"tcc","/Programs/tcc"}; d.programs[1]=(struct desk_program){"terminal","/Programs/terminal"};   /* fx-areafix1: Tiny C Compiler opens in the Terminal */
     d.program_count=2; d.launch=launch_program;
-    char command[]="/Programs/hello";
-    assert(run_command(&d,command)>0 && !strcmp(areatest_argv[0],"terminal") && !strcmp(areatest_argv[2],"--keep-open") && !strcmp(areatest_argv[3],"--run=hello"));
+    char command[]="/Programs/tcc";
+    assert(run_command(&d,command)>0 && !strcmp(areatest_argv[0],"terminal") && !strcmp(areatest_argv[2],"--keep-open") && !strcmp(areatest_argv[3],"--run=tcc"));
     drop_all(&d); fake_reset();
     {
         int saved_errno=errno;
@@ -2932,18 +3185,20 @@ int main(int argc,char **argv)
 /* fx-dispmode made display_poll reachable from these harnesses; the startup
  * fixture never changes layout, so no lease or surface is ever needed. */
 __attribute__((weak)) int ciuki_display_info(int fd, struct ciuki_framebuffer_info *i)
-{ (void)fd; (void)i; return -ENOSYS; }
+{ if (display_info_hook) return display_info_hook(fd,i); (void)fd; (void)i; return -ENOSYS; }
 __attribute__((weak)) int ciuki_surface_create(uint32_t w, uint32_t h, uint32_t format)
-{ (void)w; (void)h; (void)format; return -ENOSYS; }
+{ if (surface_create_hook) return surface_create_hook(w,h,format); (void)w; (void)h; (void)format; return -ENOSYS; }
 int ciuki_display_query(struct ciuki_display_info *i)
 {
     assert(i->version==CIUKI_DISPLAY_VERSION && i->size==sizeof(*i));
     if (!startup_display_enabled) return -ENOSYS;
+    startup_display_queries++;
     *i=startup_display_info; return 0;
 }
 /* No recovery provider is installed in this startup/launcher fixture. */
 int ciuki_display_recovery_query(struct ciuki_display_recovery *r) { (void)r; return -ENOSYS; }
 int ciuki_display_recovery_retry(struct ciuki_display_recovery *r) { (void)r; return -ENOSYS; }
+int ciuki_display_language(unsigned language) { (void)language; return -ENOSYS; }   /* fx-chromerec Part 10 */
 int ciuki_display_set_refresh(uint16_t id,uint32_t rate) { (void)rate;return ciuki_display_set(id); }
 int ciuki_display_set(uint16_t id)
 {

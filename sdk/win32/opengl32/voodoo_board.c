@@ -49,8 +49,16 @@ int gl_board_ioctl(void *opaque,unsigned request,void *data,size_t bytes) {
 int gl_board_query(struct gl_board *out) {
     struct cm_voodoo_info info={0};
     *out=(struct gl_board){0};
-    if(gl_board_setting()==GL_BOARD_DISABLE || gl_board_ioctl(0,CM_VOODOO_QUERY,&info,sizeof(info)) ||
+    if(gl_board_setting()==GL_BOARD_DISABLE || gl_board_ioctl(0,CM_VOODOO_IDENTITY,&info,sizeof(info)) ||
        !gl_module_voodoo_dll(info.device)) return 0;
+    if(gl_module_select_voodoo(info.device)!=1) return 0;
+    int (*query)(const struct cm_display *,struct cm_voodoo_info *,size_t)=gl_module_voodoo_query_proc();
+    struct cm_display display={.driver=GL_MODULE_FAMILY_VOODOO,.chipset=info.device,
+        .ioctl=gl_board_ioctl,.registry=gl_module_registry};
+    if(!query || query(&display,&info,sizeof(info)) || info.device!=display.chipset || !info.fbi_mb || !info.tmus) {
+        gl_module_release_voodoo();
+        return 0;
+    }
     *out=(struct gl_board){.device=info.device,.revision=info.revision,.frame_bytes=info.fbi_mb<<20,
         .texture_bytes=info.tmu_mb[0]<<20,.family=GL_MODULE_FAMILY_VOODOO,.caps_width=VOODOO_CAPS_WIDTH,
         .caps_height=VOODOO_CAPS_HEIGHT,.reason=gl_voodoo_reason,.opened_record="[gl] voodoo opened",

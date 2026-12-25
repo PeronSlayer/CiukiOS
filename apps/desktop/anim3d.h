@@ -29,6 +29,7 @@
 #include <stdint.h>
 struct desktop;
 struct desk_box;
+int desk_anim3d_preparing(const struct desktop *);
 
 /* The 3D backend. ctx is the backend's own; every call returns 0 or a
  * negative errno (EACCES: the display is not the desktop's or the client
@@ -251,6 +252,7 @@ int desk_anim3d_owned(const struct desktop *, struct desk_box *);
 /* compositor.c: the measured cost of a pixel drawn by the 3D path (ps),
  * for the staging budget beside it. */
 uint64_t desk_anim3d_rate_ps(const struct desktop *);
+uint64_t desk_anim3d_ready_ns(const struct desktop *);
 /* compositor.c: the running motion is carried by the 3D engine (its record
  * says gpu=on): what it uncovers is presented as rows. */
 int desk_anim3d_carried(const struct desktop *);
@@ -334,10 +336,20 @@ uint32_t desk_anim3d_keeps_rows(const struct desktop *);
 /* Host tests: 1 = round 4's reservation (the device takes every off-screen
  * row, keep_rows 0; eviction for moves and focus as in round 4). */
 extern int desk_anim3d_keep_disabled;
+/* Host tests (fx-uiperf round 3): 1 = round 2's choice, the 3D path whatever
+ * the CPU paths' measured first move (rows written before that rule). */
+extern int desk_anim3d_cpu_yield_disabled;
 /* Host tests: called with the bytes of every strip content hash (anim3d.c
  * strip_hash: a stale strip whose texels did not change is not uploaded
  * again), so the T23 model charges its CPU time. NULL in the desktop. */
 extern void (*desk_anim3d_hash_hook)(uint64_t bytes);
 /* Host tests: forget the session state (fault, learned rates). */
 void desk_anim3d_reset(void);
+/* fx-uiperf round 3: client.c, a motion ended: the first move of a window
+ * above the CPU image budget is kept, by the CPU paths or a cold 3D motion
+ * (prepare keeps the CPU path where the 3D motion started later in the same
+ * state). _note: the same measurement given directly (gpu: 3D, opening kind,
+ * a scene staged ahead behind the window). */
+void desk_anim3d_motion_done(struct desktop *);
+void desk_anim3d_first_note(int gpu, int opening, int prestaged, uint64_t ns);
 #endif

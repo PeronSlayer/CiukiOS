@@ -129,6 +129,18 @@ brightness, as with the Fn keys). No firmware runs in the caller.
    control (the record's method is NONE; the UI hides the slider).
 4. Savage registers: the upstream DDX has no backlight control, so none is
    programmed.
+5. **Native** (fx-intelops round 2, lead decision 4a and addendum 2,
+   2026-12-19; `CIUKI_BACKLIGHT_NATIVE` 3): the display module's own Linux
+   backlight class device (i915's `intel_backlight` first), published by the
+   shared Linux DRM layer when `drivers/acpi/video_detect.c` chooses native
+   (no ACPI output with `_BCL`/`_BCM`). It is the third method: an ACPI
+   video or ThinkPad registration replaces it, it replaces neither. Steps:
+   1..`max_brightness` in at most 16 even steps, never 0; SET and the ACPI
+   video bus's 0x85-0x89 notifications (without an ACPI output:
+   `backlight_hotkey`, by index) go to the layer, which applies them at the
+   module's next deferred-work point and reports the value read back.
+   Design: `f7-family-intel-gen2-gen3.md` (round 2 section),
+   `gpu-platform-complete.md`.
 
 ### ThinkPad `\CMOS` brightness without AML (fx-brightset, 2026-11-19)
 

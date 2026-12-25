@@ -11,6 +11,7 @@
 static struct {
     struct radeon_kms_backend_host host;
     struct radeon_kms_params params;
+    struct radeon_kms_vram_grant vram;
     struct { struct linuxdrm_device *device; } owner;
     bool selected,lost,loaded,vram_held,agp_armed;
     unsigned loads,load_failures;

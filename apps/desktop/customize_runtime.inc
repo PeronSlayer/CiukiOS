@@ -57,57 +57,49 @@ struct custom_worker {
     struct ciuki_settings cfg;
     struct sh_edit_request edit;
     char open[CFG_PATH_MAX];
+    /* fx-doslongpath round 2: the open request failed because the MS-DOS
+     * program's folder exceeds 66 characters: its MS-DOS path length, else 0
+     * (custom_launch_record, worker thread; read under the lock). */
+    int dos_folder;
     char user_programs[CFG_PATH_MAX];   /* fx-acc4: the session's own Start Menu\Programs */
+    char user_settings[CFG_PATH_MAX];   /* fx-gta3: the session's desktop.cfg, beside which its seed record lives */
     struct sh_folder_snapshot *result;
     struct desktop *desktop;
 };
 static struct custom_worker custom_worker;
+/* fx-gta3 round 2: the seeding itself is start_layout.h sh_seed_start_menus (host-tested); this
+ * binds it to the session's folders. */
 static int custom_seed(struct custom_worker *w)
 {
-    /* Once only: deleted default shortcuts must stay deleted after a restart. */
-    char marker[CFG_PATH_MAX],layout[CFG_PATH_MAX],names[CFG_PATH_MAX];
-    sh_join(marker,sizeof(marker),sh_start_folder(),".g20-seeded");
-    sh_join(layout,sizeof(layout),sh_start_folder(),".fx-iconaudit-layout");
-    sh_join(names,sizeof(names),sh_start_folder(),".fx-areafix1-names");
-    char owned[CFG_PATH_MAX]; sh_join(owned,sizeof(owned),sh_start_folder(),".fx-areafix2-owned");
-    /* fx-layout L5: the session's All Users Programs folder (contract 36). */
-    const char *programs=sh_programs_folder(); char quick[CFG_PATH_MAX],links[CFG_PATH_MAX];
-    struct stat st; int previously_seeded=!stat(marker,&st);
-    /* Add the disk-tool links once to existing profiles as well. Keep a
-     * separate marker so deleting a link continues to be respected. */
+    char quick[CFG_PATH_MAX],links[CFG_PATH_MAX],machine[CFG_PATH_MAX];
+    /* The machine SETTINGS folder in this session's spelling (customize_io.h sh_seed_machine_record). */
+    if (snprintf(machine,sizeof(machine),"%s",SH_SEED_MACHINE_DIR "/desktop.cfg")>=(int)sizeof(machine) ||
+        ciuki_settings_respell(machine,sizeof(machine))) return -ENAMETOOLONG;
     int installed=0;
     for (unsigned k=0;k<w->seed_count;k++) if (!strcmp(w->seed_programs[k].name,"files")) installed=1;
-    if (installed) {
-        int r=sh_disk_tools_seed(w->user_programs[0] ? w->user_programs : programs);
-        if (r) return r;
-    }
-    if (previously_seeded) {
-        int r=0;
-        if (stat(layout,&st)) {
-            r=sh_layout_migrate(programs,w->seed_programs,w->seed_count);
-            if (!r) r=sh_write_atomic(layout,"1\n",2);
-        }
-        if (!r && stat(names,&st)) {   /* fx-areafix1: also after an fx-iconaudit move that already ran */
-            r=sh_layout_migrate_names(programs,w->seed_programs,w->seed_count);
-            if (!r) r=sh_write_atomic(names,"1\n",2);
-        }
-        if (!r && stat(owned,&st)) {   /* fx-areafix2: a program's own shortcut replaces the Developer one */
-            r=sh_layout_migrate_owned(programs,w->seed_programs,w->seed_count);
-            if (!r) r=sh_write_atomic(owned,"1\n",2);
-        }
-        return r;
-    }
-    int error=sh_layout_seed(programs,w->seed_programs,w->seed_count);
-    if (!error) error=sh_mkdirs(sh_quick_folder(quick,sizeof(quick)));
-    if (!error) error=sh_mkdirs(sh_links_folder(links,sizeof(links)));
-    if (!error) error=sh_write_atomic(layout,"1\n",2);
-    if (!error) error=sh_write_atomic(names,"1\n",2);
-    if (!error) error=sh_write_atomic(owned,"1\n",2);
-    if (!error) error=sh_write_atomic(marker,"1\n",2);
-    return error;
+    /* fx-layout L5: the session's All Users folders (contract 36). The disk-tool links belong to the
+     * session (its Programs, its record beside its desktop.cfg). */
+    struct sh_seed_places places={
+        .start=sh_start_folder(),.programs=sh_programs_folder(),
+        .quick=sh_quick_folder(quick,sizeof(quick)),.links=sh_links_folder(links,sizeof(links)),
+        .machine_settings=machine,.user_programs=w->user_programs,.user_settings=w->user_settings,
+        .disk_tools=installed,
+    };
+    return sh_seed_start_menus(&places,w->seed_programs,w->seed_count);
 }
+/* fx-doslongpath round 2: a Start menu item that is an MS-DOS program in a
+ * folder over 66 characters (desk_w32_dos_folder_over) reports that cause,
+ * as Files and Run do; the worker thread alone writes it. */
+static int custom_dos_folder;
 static int custom_launch_record(const struct desk_launch_record *record)
-{ return ciuki_win32_shell_launch(record); }
+{
+    int result=ciuki_win32_shell_launch(record);
+    if (result==-ENAMETOOLONG) {
+        char folder[260]; int length=desk_w32_dos_folder_over(record,folder,sizeof(folder));
+        custom_dos_folder=length>0 ? length : 0;
+    }
+    return result;
+}
 static int custom_open_path(const char *path)
 {
     return sh_open_path(fm_native_vfs(),path,custom_launch_record);
@@ -295,7 +287,9 @@ static void *custom_thread(void *arg)
         if (!error && w->edit.sources_count<=SH_FOLDER_ITEMS) error=desk_folder_validate_items(w->desktop,w->edit.source_items,w->edit.sources_count);
         if (!error) error=sh_edit_apply(&w->edit);
         if (!error && seed_error) error=seed_error;
+        custom_dos_folder=0;
         if (!error && w->open[0]) error=custom_open_path(w->open);
+        int dos_folder=error ? custom_dos_folder : 0;
         struct sh_folder_snapshot *s=calloc(1,sizeof(*s));
         if (!s && !error) error=-ENOMEM;
         /* fx-animfluid round 3: the watches are armed after this request's
@@ -307,7 +301,7 @@ static void *custom_thread(void *arg)
         if (!error && w->edit.operation==SH_EDIT_CLEAR) { w->cfg.recent_count=0;memset(w->cfg.recent,0,sizeof(w->cfg.recent)); }
         else { char recent[CFG_PATH_MAX]; sh_recent_merge(&w->cfg,sh_recent_path(recent,sizeof(recent))); }
         pthread_mutex_lock(&w->lock);
-        w->result=s;w->error=error;w->operation=w->edit.operation;w->ready=1;w->busy=0;
+        w->result=s;w->error=error;w->dos_folder=dos_folder;w->operation=w->edit.operation;w->ready=1;w->busy=0;
         w->result_gen=gen;w->result_start=started;w->result_end=monotonic();w->result_entries=s ? s->count : 0;
         w->scan_walk_ms=(unsigned)((walk_end-walk_start)/1000000ull);w->scan_icons_ms=(unsigned)((icons_end-walk_end)/1000000ull);
         desk_wake(w->desktop);pthread_mutex_unlock(&w->lock);
@@ -347,6 +341,7 @@ static void custom_request_locked(struct desktop *d)
     if ((!d->power.state || s->edit.operation) && !w->busy && !w->pending && (s->custom_refresh || s->edit.operation || s->custom_open[0])) {
         w->cfg=s->cfg;w->recent_serial=s->recent_serial;w->edit=s->edit;strcpy(w->open,s->custom_open);
         snprintf(w->user_programs,sizeof(w->user_programs),"%s",s->profile.programs);
+        snprintf(w->user_settings,sizeof(w->user_settings),"%s",s->profile.settings);
         w->gen=s->custom_gen_want;
         s->custom_refresh=0;s->edit.operation=0;s->custom_open[0]=0;w->pending=1;
         pthread_cond_signal(&w->changed);
@@ -416,7 +411,10 @@ static void custom_service(struct desktop *d)
             return;
         }
         desk_shell_custom_updated(d);
-        if (w->error) desk_shell_notify_error(d,_("Taskbar and Start Menu settings"),w->error);   /* fx-l10n: no "&" (accelerator rule) */
+        if (w->error && w->dos_folder) {
+            char text[320]; desk_dos_folder_text(text,sizeof(text),w->dos_folder); desk_shell_notice(d,_("Programs"),text,1);
+        }
+        else if (w->error) desk_shell_notify_error(d,_("Taskbar and Start Menu settings"),w->error);   /* fx-l10n: no "&" (accelerator rule) */
         else {
             if (w->operation==SH_EDIT_TOOLBAR) {
                 unsigned k=0;for (;k<CFG_TOOLBARS;k++) if (!s->cfg.toolbar_folder[k][0]) break;

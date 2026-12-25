@@ -25,8 +25,21 @@ int sis_port_leave(struct xddx *);
 int sis_port_close(struct xddx *);
 void sis_port_destroy(struct xddx *);
 int sis_port_lend(struct xddx *, bool take);
+/* fx-sis315: appends whole 128-bit groups of a verified 3D stream to the shared
+ * VRAM command queue (315/330 family only). 0, -22, -16 (busy/lent), -95, -5. */
+int sis_port_queue3d(struct xddx *, const uint32_t *words, unsigned count);
+/* fx-sis315win: the 3D session's plane copy, upstream's EXA copy sequence for the
+ * 315/330 (sis310_accel.c SiSPrepareCopy, then SiSCopy per rectangle) through the
+ * same VRAM queue; src/dst are video-memory offsets (exaGetPixmapOffset + FBOFFSET),
+ * rect[i] = {sx, sy, dx, dy, w, h}, at most 32, source and destination bytes
+ * disjoint. No sync. 0, -22, -16 (busy/lent), -95 (not a 315/330 VRAM queue), -5. */
+int sis_port_copy3d(struct xddx *, uint32_t src, uint32_t src_pitch, uint32_t dst, uint32_t dst_pitch,
+                    unsigned bpp, const uint32_t (*rect)[6], unsigned count);
 int sis_port_wait_vblank(struct xddx *);
 int sis_port_sync(struct xddx *);
+int sis_port_resident_rows(struct xddx *,unsigned rows);
+int sis_port_adjust_frame(struct xddx *,unsigned row);
+void sis_port_scanout_home(struct xddx *);
 int sis_port_fill(struct xddx *, int x, int y, int w, int h, uint32_t pixel);
 int sis_port_copy(struct xddx *, int sx, int sy, int dx, int dy, int w, int h);
 int sis_port_pattern(struct xddx *, int x, int y, int w, int h, const uint8_t pattern[8], uint32_t fg, uint32_t bg);

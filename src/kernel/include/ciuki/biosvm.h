@@ -99,6 +99,10 @@ int biosvm_video_handoff_finish(uint16_t firmware_mode);
 int biosvm_video_reset(const char *successor, int (*reset)(void), bool *reset_done);
 CKM_EXPORT int biosvm_video_switch(uint16_t mode, uint8_t info[256]);
 int biosvm_video_text(void); /* qualified VGA mode 3, with readback */
+/* fx-chromerec Part 8: every VGA port range is free or held by firmware
+ * video, so a video BIOS call cannot meet a foreign VGA owner (claim_video
+ * quarantines the family on that conflict). Quiet, no lock taken. */
+bool biosvm_video_vga_free(void);
 /* fx-panelbios: inside a fbdev change transaction, tell the video BIOS that
  * the Savage flat panel is on (INT 10h 4F14h 0103h/0003h, SavageSetPanelEnabled;
  * SR31 register fallback). stale: the boot lit it by register. */
@@ -117,7 +121,17 @@ int biosvm_video_fullscreen_timing(uint16_t mode, const uint8_t crtc[59], uint8_
  * data is 256-byte mode info, a 59-byte CRTC, or up to 256 BGR0 entries. */
 int biosvm_video_fullscreen_vbe(struct biosvm_regs *, void *data, unsigned bytes);
 int biosvm_video_fullscreen_end(uint16_t desktop_mode, uint8_t info[256]);
-int biosvm_video_power_state(bool restore);
+/* fx-e500vid: once, after a failed begin: 0 when the desktop's mode is
+ * still the one in force, because that entry issued no mode set, state
+ * restore or panel call and no port write reached the adapter, or (round 2)
+ * because every register it wrote was journaled and the kernel has just
+ * written the prior values back and read them back. Negative otherwise
+ * (-EINVAL: no failed entry to answer for). */
+int biosvm_video_fullscreen_reapply(void);
+/* fx-nvops round A6: exported for a display driver's power hook whose
+ * own cycle does not apply (nv2d adapter.c power): the same call display.c
+ * makes for a driver without one. */
+CKM_EXPORT int biosvm_video_power_state(bool restore);
 /* Present a windowed desktop's RAM shadow through the VESA driver's bank
  * window; -EBUSY while a lease, recovery or mode transaction owns video. */
 int biosvm_video_window_sync(const void *surface, uint32_t bytes, uint32_t *written);

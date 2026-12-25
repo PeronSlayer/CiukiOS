@@ -11,6 +11,7 @@ data: each is extracted into its own new directory under build/tools/nsis3.
 """
 # SPDX-License-Identifier: MIT
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -27,6 +28,13 @@ OUT = ROOT / 'build/tools/nsis3'
 SCONS_RUN = ('import sys; sys.path.insert(0, sys.argv[1]); sys.argv = ["scons"] + sys.argv[2:]; '
              'import SCons.Script; SCons.Script.main()')
 VERSION = 'v3.11'
+
+
+def owned_run(*args, **kwargs):
+    """Use runner ownership when imported for an in-process fixture build."""
+    import sys
+    lifetime = sys.modules.get('runner_lifetime') or sys.modules.get('scripts.test.runner_lifetime')
+    return (lifetime.run if lifetime is not None else subprocess.run)(*args, **kwargs)
 
 
 def sha(path):
@@ -76,18 +84,37 @@ def extract_data(archive_path, folder):
 
 
 def build(out=OUT):
-    """Path of the pinned makensis (built on first use); build.json records the inputs."""
+    """Build or verify the tool in `out`, one process at a time per folder: parallel host-sweep
+    units share the default folder, and a cold or invalid cache would otherwise be rebuilt by
+    several of them at once, each deleting the others' data/ (rv-rcfix2 L2, 2026-12-24)."""
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
+    with open(out / '.build.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _build(out)
+
+
+def _build(out):
     pin, files = archives()
     key = {k: pin[k]['sha256'] for k in files}
     key['recipe'] = sha(__file__)
-    key['compiler'] = subprocess.run(['g++', '--version'], check=True, capture_output=True, text=True).stdout.splitlines()[0]
+    key['compiler'] = owned_run(['g++', '--version'], check=True, capture_output=True, text=True).stdout.splitlines()[0]
     record, program, data = out / 'build.json', out / 'makensis', out / 'data/nsis-3.11'
     if record.is_file() and program.is_file():
         old = json.loads(record.read_text())
-        if old['inputs'] == key and old['makensis_sha256'] == sha(program) and data.is_dir() and \
-                data_manifest(data) == old['data_manifest']:
+        if old['inputs'] == key and old['makensis_sha256'] == sha(program):
+            # As build_nsis.py: a tool directory copied from another tree keeps
+            # the old absolute NSISDIR, which the fixtures pass to makensis.
+            try:
+                valid = (old.get('data') == str(data) and bool(old.get('data_manifest')) and
+                         data_manifest(data) == old['data_manifest'])
+            except (OSError, ValueError):
+                valid = False
+            if not valid:
+                data = extract_data(files['binary'], out / 'data')
+                old['data_manifest'] = data_manifest(data)
+                old['data'] = str(data)
+                record.write_text(json.dumps(old, indent=2) + '\n')
             return program
     for name in ('scons', 'src'):
         if (out / name).exists():
@@ -102,7 +129,7 @@ def build(out=OUT):
     command = [sys.executable, '-I', '-c', SCONS_RUN, str(scons), '-j2', 'SKIPSTUBS=all', 'SKIPPLUGINS=all',
                'SKIPUTILS=all', 'SKIPMISC=all', 'SKIPDOC=all', 'NSIS_CONFIG_CONST_DATA_PATH=no', 'VERSION=3.11',
                f'PREFIX={out / "prefix"}', 'makensis']
-    log = subprocess.run(command, cwd=source, check=True, capture_output=True, text=True,
+    log = owned_run(command, cwd=source, check=True, capture_output=True, text=True,
                          env=dict(os.environ, LC_ALL='C', TZ='UTC', PYTHONDONTWRITEBYTECODE='1'))
     built = source / 'build/urelease/makensis/makensis'
     if not built.is_file():
@@ -110,7 +137,7 @@ def build(out=OUT):
     shutil.copyfile(built, program)
     program.chmod(0o755)
     data = extract_data(files['binary'], out / 'data')
-    version = subprocess.run([program, '-VERSION'], env=dict(os.environ, NSISDIR=str(data)), check=True,
+    version = owned_run([program, '-VERSION'], env=dict(os.environ, NSISDIR=str(data)), check=True,
                              capture_output=True, text=True).stdout.strip()
     if version != VERSION:
         raise ValueError(f'wrong compiler version: {version}')

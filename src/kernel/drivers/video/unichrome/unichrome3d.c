@@ -20,12 +20,28 @@ enum uc3d_chip uc3d_chip_class(uint16_t vendor,uint16_t device)
     default: return UC3D_UNKNOWN;
     }
 }
+/* fx-gpuhist round 25 (lead decision 3): XRGB8888 at 32 bpp or R5G6B5 at
+ * 16 bpp, the two screens Mesa 7.11.2 unichrome serves (via_screen.c
+ * viaInitScreen -> viaFillInModes(psp, bytesPerPixel * 8): 16 bits ->
+ * GL_UNSIGNED_SHORT_5_6_5, otherwise 8888; via_ioctl.c emit cliprect
+ * HC_HDBFM_RGB565 / HC_HDBFM_ARGB8888) and openchrome 0.6.0 via_dri.c
+ * VIAInitVisualConfigs builds GLX visuals for (bitsPerPixel 16 or 32 only).
+ * No 5:5:5 desktop (upstream has no such visual). Decision 7: the pitch is a
+ * multiple of 8, the unit of the CRTC offset (openchrome via_display.c
+ * (displayWidth * bpp / 8) >> 3 into 3X5.13 / 3X5.35) and of the 2D PITCH
+ * register, whose openchrome EXA refuses any other (via_exa_h2.c
+ * viaExaPrepareCopy_H2 / viaExaPrepareSolid_H2: exaGetPixmapPitch & 7 ->
+ * FALSE); openchrome's screen pitch is ALIGN_TO(width * cpp, 16)
+ * (via_memmgr.c drm_bo_alloc_surface, via_driver.c VIAScreenInit), so it
+ * never meets one. */
 bool uc3d_framebuffer_format(const struct fb_device *fb)
 {
-    return fb && fb->present && fb->bpp==32 && fb->width && fb->height && fb->width<=1024 && fb->height<=1024 &&
-        fb->red_size==8 && fb->red_pos==16 && fb->green_size==8 && fb->green_pos==8 &&
-        fb->blue_size==8 && fb->blue_pos==0 && fb->pitch>=fb->width*4 &&
-        (uint64_t)fb->pitch*fb->height<=fb->size;
+    if (!fb || !fb->present || !fb->width || !fb->height || fb->width>1024 || fb->height>1024 ||
+        (fb->pitch&7u) || (uint64_t)fb->pitch*fb->height>fb->size) return false;
+    if (fb->bpp==16) return fb->red_size==5 && fb->red_pos==11 && fb->green_size==6 && fb->green_pos==5 &&
+        fb->blue_size==5 && fb->blue_pos==0 && fb->pitch>=fb->width*2;
+    return fb->bpp==32 && fb->red_size==8 && fb->red_pos==16 && fb->green_size==8 && fb->green_pos==8 &&
+        fb->blue_size==8 && fb->blue_pos==0 && fb->pitch>=fb->width*4;
 }
 static bool power2(uint32_t n) { return n && !(n&(n-1)); }
 static unsigned log2u(uint32_t n) { return 31u-(unsigned)__builtin_clz(n); }

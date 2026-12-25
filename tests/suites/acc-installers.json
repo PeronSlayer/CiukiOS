@@ -2517,7 +2517,7 @@
      "timeout": 120,
      "wait": [
       "^\\[win32\\] dos agent pid=\\d+ kind=1$",
-      "^(?:\\[user \\d+\\] )?(?:\\[desktop\\] |desktop: )dos run pid=\\d+ flags=1 result=0$"
+      "^(?:\\[(?:user \\d+|console)\\] )?(?:\\[desktop\\] |desktop: )dos run pid=\\d+ flags=1 result=0$"
      ],
      "fail": [
       "^\\[win32\\] dos agent pid=\\d+ kind=\\d+ check=",
@@ -11325,7 +11325,8 @@
       ],
       "max_closes": 3,
       "start_after": 3,
-      "small_backoff": 16
+      "small_backoff": 16,
+      "owned": true
      }
     },
     {

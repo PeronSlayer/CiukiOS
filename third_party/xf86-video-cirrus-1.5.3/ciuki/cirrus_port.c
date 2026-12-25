@@ -160,3 +160,29 @@ int cirrus_port_cursor_move(struct xddx *p, int x, int y) { return xddx_cursor_m
 int cirrus_port_cursor_show(struct xddx *p, bool show) { return xddx_cursor_show(p,show); }
 int cirrus_port_dpms(struct xddx *p, int m) { return xddx_dpms(p,m); }
 int cirrus_port_palette(struct xddx *p, unsigned f, unsigned n, const uint8_t *v) { return xddx_palette(p,f,n,v); }
+
+int cirrus_port_resident_rows(struct xddx *p, unsigned rows)
+{ return xddx_resident_rows(p, rows); }
+int cirrus_port_adjust_frame(struct xddx *p, unsigned row)
+{ return xddx_adjust_frame(p, row); }
+int cirrus_port_wait_vblank(struct xddx *p)
+{ return xddx_wait_vblank(p); }
+/* Address bits from the upstream AdjustFrame above. The fatal path cannot
+ * call that entry point: it may poll retrace or move a cursor. Direct owner
+ * services bypass the ordinary DDX fault latch and preserve unrelated bits. */
+void cirrus_port_home(struct xddx *p)
+{
+    if (!p || !p->current || !p->sv) return;
+    const struct xddx_services *sv = p->sv;
+    uint16_t cr = (sv->port_in(sv->ctx, 0x3cc) & 1) ? 0x3d4 : 0x3b4;
+    uint8_t previous = sv->port_in(sv->ctx, cr);
+    sv->port_out(sv->ctx, cr, 0x0c); sv->port_out(sv->ctx, cr + 1, 0);
+    sv->port_out(sv->ctx, cr, 0x0d); sv->port_out(sv->ctx, cr + 1, 0);
+    sv->port_out(sv->ctx, cr, 0x1b);
+    uint8_t value = sv->port_in(sv->ctx, cr + 1) & 0xf2;
+    sv->port_out(sv->ctx, cr + 1, value);
+    sv->port_out(sv->ctx, cr, 0x1d);
+    value = sv->port_in(sv->ctx, cr + 1) & (laguna(p->pci.device) ? 0xe7 : 0x7f);
+    sv->port_out(sv->ctx, cr + 1, value);
+    sv->port_out(sv->ctx, cr, previous);
+}

@@ -19,6 +19,169 @@ _Static_assert(sizeof(cp_map_zones) / sizeof(cp_map_zones[0]) == CIUKI_TZ_ZONE_C
 #define DT_CELL_W 32
 #define DT_CELL_H 22
 _Static_assert(CIUKI_TZ_ZONE_COUNT <= CP_TZ_MAX, "bundled zones fit the list");
+/* fx-itterms r3: the Windows 98 Italian time-zone labels of ciuki/tzdata.h (decision 2026-11-29), the
+ * same list as Setup's; the catalogue keys spell "&" as "and" (an "&" in a msgid is an accelerator). */
+static const char *const dt_zone_names[] = {
+    N_("(GMT-12:00) International Date Line West"),
+    N_("(GMT-11:00) Midway Island, Samoa"),
+    N_("(GMT-10:00) Hawaii"),
+    N_("(GMT-09:30) Marquesas Islands"),
+    N_("(GMT-09:00) Alaska"),
+    N_("(GMT-08:00) Pacific Time (US and Canada)"),
+    N_("(GMT-07:00) Arizona"),
+    N_("(GMT-07:00) Mountain Time (US and Canada)"),
+    N_("(GMT-06:00) Central Time (US and Canada)"),
+    N_("(GMT-06:00) Mexico City"),
+    N_("(GMT-06:00) Saskatchewan"),
+    N_("(GMT-05:00) Eastern Time (US and Canada)"),
+    N_("(GMT-05:00) Bogota, Lima, Quito"),
+    N_("(GMT-04:00) Atlantic Time (Canada)"),
+    N_("(GMT-04:00) Caracas, La Paz"),
+    N_("(GMT-03:30) Newfoundland"),
+    N_("(GMT-03:00) Brasilia"),
+    N_("(GMT-03:00) Buenos Aires"),
+    N_("(GMT-02:00) Mid-Atlantic"),
+    N_("(GMT-01:00) Azores"),
+    N_("(GMT-01:00) Cape Verde Islands"),
+    N_("(GMT) Coordinated Universal Time"),
+    N_("(GMT) Dublin, Edinburgh, Lisbon, London"),
+    N_("(GMT+01:00) Amsterdam, Berlin, Bern, Rome, Stockholm, Vienna"),
+    N_("(GMT+01:00) Brussels, Copenhagen, Madrid, Paris"),
+    N_("(GMT+01:00) West Central Africa"),
+    N_("(GMT+02:00) Athens, Bucharest"),
+    N_("(GMT+02:00) Helsinki, Kyiv, Riga, Sofia, Tallinn, Vilnius"),
+    N_("(GMT+02:00) Cairo"),
+    N_("(GMT+02:00) Jerusalem"),
+    N_("(GMT+02:00) Harare, Pretoria"),
+    N_("(GMT+03:00) Moscow, St. Petersburg"),
+    N_("(GMT+03:00) Istanbul"),
+    N_("(GMT+03:00) Nairobi"),
+    N_("(GMT+03:30) Tehran"),
+    N_("(GMT+04:00) Abu Dhabi, Muscat"),
+    N_("(GMT+04:00) Baku"),
+    N_("(GMT+04:30) Kabul"),
+    N_("(GMT+05:00) Islamabad, Karachi"),
+    N_("(GMT+05:00) Tashkent"),
+    N_("(GMT+05:30) Chennai, Kolkata, Mumbai, New Delhi"),
+    N_("(GMT+05:45) Kathmandu"),
+    N_("(GMT+06:00) Dhaka"),
+    N_("(GMT+06:30) Yangon (Rangoon)"),
+    N_("(GMT+07:00) Bangkok, Hanoi, Jakarta"),
+    N_("(GMT+08:00) Beijing, Chongqing, Hong Kong, Urumqi"),
+    N_("(GMT+08:00) Kuala Lumpur, Singapore"),
+    N_("(GMT+08:00) Perth"),
+    N_("(GMT+09:00) Osaka, Sapporo, Tokyo"),
+    N_("(GMT+09:00) Seoul"),
+    N_("(GMT+09:30) Adelaide"),
+    N_("(GMT+09:30) Darwin"),
+    N_("(GMT+10:00) Brisbane"),
+    N_("(GMT+10:00) Canberra, Melbourne, Sydney"),
+    N_("(GMT+10:00) Guam, Port Moresby"),
+    N_("(GMT+11:00) Solomon Is., New Caledonia"),
+    N_("(GMT+12:00) Auckland, Wellington"),
+    N_("(GMT+12:00) Fiji"),
+    N_("(GMT+13:00) Nuku'alofa"),
+    N_("(GMT+14:00) Kiritimati Island"),
+};
+_Static_assert(sizeof(dt_zone_names) / sizeof(dt_zone_names[0]) == CIUKI_TZ_ZONE_COUNT, "zone names cover bundled zones");
+/* Names of the zone in force ("Current time zone: ..."), the GetTimeZoneInformation names of ciuki/tzdata.h.
+ * Italian Windows 98 SE localises them (Std/Dlt of timezone.inf, for example "ora solare Europa occ."); the
+ * catalogue carries those names, and names in the same style for the zones Windows 98 does not have. */
+static const char *const dt_zone_time_names[] __attribute__((unused)) = {
+    N_("Dateline Standard Time"),
+    N_("UTC-11"),
+    N_("Hawaiian Standard Time"),
+    N_("Marquesas Standard Time"),
+    N_("Alaskan Standard Time"),
+    N_("Alaskan Daylight Time"),
+    N_("Pacific Standard Time"),
+    N_("Pacific Daylight Time"),
+    N_("US Mountain Standard Time"),
+    N_("Mountain Standard Time"),
+    N_("Mountain Daylight Time"),
+    N_("Central Standard Time"),
+    N_("Central Daylight Time"),
+    N_("Central Standard Time (Mexico)"),
+    N_("Canada Central Standard Time"),
+    N_("Eastern Standard Time"),
+    N_("Eastern Daylight Time"),
+    N_("SA Pacific Standard Time"),
+    N_("Atlantic Standard Time"),
+    N_("Atlantic Daylight Time"),
+    N_("SA Western Standard Time"),
+    N_("Newfoundland Standard Time"),
+    N_("Newfoundland Daylight Time"),
+    N_("E. South America Standard Time"),
+    N_("Argentina Standard Time"),
+    N_("UTC-02"),
+    N_("Azores Standard Time"),
+    N_("Azores Daylight Time"),
+    N_("Cape Verde Standard Time"),
+    N_("Coordinated Universal Time"),
+    N_("GMT Standard Time"),
+    N_("GMT Daylight Time"),
+    N_("W. Europe Standard Time"),
+    N_("W. Europe Daylight Time"),
+    N_("Romance Standard Time"),
+    N_("Romance Daylight Time"),
+    N_("W. Central Africa Standard Time"),
+    N_("GTB Standard Time"),
+    N_("GTB Daylight Time"),
+    N_("FLE Standard Time"),
+    N_("FLE Daylight Time"),
+    N_("Egypt Standard Time"),
+    N_("Egypt Daylight Time"),
+    N_("Israel Standard Time"),
+    N_("Israel Daylight Time"),
+    N_("South Africa Standard Time"),
+    N_("Russian Standard Time"),
+    N_("Turkey Standard Time"),
+    N_("E. Africa Standard Time"),
+    N_("Iran Standard Time"),
+    N_("Arabian Standard Time"),
+    N_("Azerbaijan Standard Time"),
+    N_("Afghanistan Standard Time"),
+    N_("Pakistan Standard Time"),
+    N_("West Asia Standard Time"),
+    N_("India Standard Time"),
+    N_("Nepal Standard Time"),
+    N_("Bangladesh Standard Time"),
+    N_("Myanmar Standard Time"),
+    N_("SE Asia Standard Time"),
+    N_("China Standard Time"),
+    N_("Singapore Standard Time"),
+    N_("W. Australia Standard Time"),
+    N_("Tokyo Standard Time"),
+    N_("Korea Standard Time"),
+    N_("Cen. Australia Standard Time"),
+    N_("Cen. Australia Daylight Time"),
+    N_("AUS Central Standard Time"),
+    N_("E. Australia Standard Time"),
+    N_("AUS Eastern Standard Time"),
+    N_("AUS Eastern Daylight Time"),
+    N_("West Pacific Standard Time"),
+    N_("Central Pacific Standard Time"),
+    N_("New Zealand Standard Time"),
+    N_("New Zealand Daylight Time"),
+    N_("Fiji Standard Time"),
+    N_("Tonga Standard Time"),
+    N_("Line Islands Standard Time"),
+};
+static const char *dt_zone_label(unsigned zone)
+{
+    static char key[96];
+    if (zone >= CIUKI_TZ_ZONE_COUNT) return "";
+    const char *label = ciuki_tz_zones[zone].label;
+    if (ciuki_intl_language() != CIUKI_LANG_IT) return label;
+    size_t n = 0;
+    for (const char *s = label; *s && n + 4 < sizeof(key); s++) {
+        if (s[0] == '&' && s[1] == ' ') { memcpy(key + n, "and", 3); n += 3; }
+        else key[n++] = *s;
+    }
+    key[n] = 0;
+    const char *text = _(key);
+    return text == key || !strcmp(text, key) ? label : text;   /* no catalogue: keep the table's own "&" */
+}
 static const char *const dt_months[] = {N_("January"), N_("February"), N_("March"), N_("April"), N_("May"), N_("June"), N_("July"),
                                         N_("August"), N_("September"), N_("October"), N_("November"), N_("December")};
 static const char *const dt_weekdays[] = {N_("Sunday"), N_("Monday"), N_("Tuesday"), N_("Wednesday"), N_("Thursday"), N_("Friday"), N_("Saturday")};
@@ -136,7 +299,7 @@ static void dt_texts(struct cp_app *a)
     const struct ciuki_tz_zone *c = current >= 0 ? &ciuki_tz_zones[current] : NULL;
     const char *name = !c ? (daylight ? a->time.daylight_name : a->time.standard_name) :
                        daylight && c->daylight[0] ? c->daylight : c->standard;
-    snprintf(a->dt_zone_line, sizeof(a->dt_zone_line), _("Current time zone: %s"), name);
+    snprintf(a->dt_zone_line, sizeof(a->dt_zone_line), _("Current time zone: %s"), _(name));
 }
 static void dt_time_text(const struct cp_app *a, char *out, size_t n)
 {
@@ -245,9 +408,13 @@ static void dt_build(struct cp_app *a)
         add(a, DU_CHECKBOX, C_H24, 300, 166, 228, 24, _("&24-hour clock"));
         add(a, DU_CHECKBOX, C_SECONDS, 300, 196, 228, 24, _("Show &seconds"));
         add(a, DU_LABEL, C_TIME_NOTE2, 300, 230, 236, 14, (a->time.flags & CIUKI_TIME_RTC_LOCAL) ? _("The battery clock keeps local time.") : _("The battery clock keeps UTC."));
+        /* fx-resize: the calendar keeps its size (Windows 98's Date/Time Properties is a fixed sheet); the Time
+         * group takes the new width and its controls keep their proportions inside it. */
+        du_span(du_get(u, C_DT_DATE_GROUP), 0, 0, 0, 0);
+        du_span(du_get(u, C_DT_TIME_GROUP), 0, DU_SPAN_FULL, 0, 0);
     } else if (a->dt_tab == 1) {
         for (unsigned k = 0; k < CIUKI_TZ_ZONE_COUNT; k++)
-            a->dt_zone_items[k] = (struct du_item){.text = {ciuki_tz_zones[k].label}, .selected = (int)k == a->dt_zone};
+            a->dt_zone_items[k] = (struct du_item){.text = {dt_zone_label(k)}, .selected = (int)k == a->dt_zone};
         w = add(a, DU_TOOLBUTTON, C_DT_MAP, DT_MAP_X, DT_MAP_Y, CP_MAP_WIDTH, CP_MAP_HEIGHT, "");
         w->disabled = !can;
         snprintf(w->tip, sizeof(w->tip), _("Choose the nearest representative location; use the list for exact zone selection."));
@@ -291,6 +458,17 @@ static void dt_build(struct cp_app *a)
     else if (!can) text(a, C_STATUS, _("Only the desktop and Control Panel may change the clock."));
 }
 
+/* Regional Settings uses Windows' Monday=0; the calendar uses Sunday=0. */
+static int dt_week_start(const struct cp_app *a)
+{
+    int day=a->cfg.regional.value[REG_FIRSTDAY][0]-'0';
+    return day>=0 && day<=6 ? (day+1)%7 : 0;
+}
+static int dt_grid_lead(const struct cp_app *a)
+{
+    int lead=(int)((dt_days(a->dt_year,a->dt_month,1)+4-dt_week_start(a))%7);
+    return lead<0 ? lead+7 : lead;
+}
 static void dt_paint(struct cp_app *a, struct du_canvas *c)
 {
     if (a->dt_tab == 2) return;
@@ -317,18 +495,25 @@ static void dt_paint(struct cp_app *a, struct du_canvas *c)
         return;
     }
     char text[48];
-    du_well(c, (struct du_rect){300, 62, 228, 54}, DU_WINDOW);
+    /* fx-resize: the clock well sits in the Time group and the month between its arrows wherever the resized page
+     * put them (built: the group at 288, the well 12 px inside, 228 wide; the title centred at 150). */
+    const struct du_widget *tg = du_get(a->ui, C_DT_TIME_GROUP), *prev = du_get(a->ui, C_DT_PREV), *next = du_get(a->ui, C_DT_NEXT);
+    struct du_rect well = tg ? (struct du_rect){tg->box.x + 12, tg->box.y + 22, tg->box.w - 24, 54} : (struct du_rect){300, 62, 228, 54};
+    int title = prev && next ? (prev->box.x + prev->box.w + next->box.x) / 2 : 150;
+    du_well(c, well, DU_WINDOW);
     int font = desk_theme->font_large;
-    du_text_font(c, font, 300 + (228 - du_text_width_font(font, a->clock_line)) / 2, 89 - desk_font_cap(font) / 2, a->clock_line, DU_SELECT);
+    du_text_font(c, font, well.x + (well.w - du_text_width_font(font, a->clock_line)) / 2, well.y + 27 - desk_font_cap(font) / 2, a->clock_line, DU_SELECT);
     snprintf(text, sizeof(text), "%s %d", _(dt_months[a->dt_month - 1]), a->dt_year);
-    du_text(c, 150 - du_text_width(text) / 2, 66, text, DU_INK);
+    du_text(c, title - du_text_width(text) / 2, prev ? prev->box.y + 6 : 66, text, DU_INK);
     struct du_rect frame = {DT_GRID_X - 2, DT_GRID_Y - 18, 7 * DT_CELL_W + 4, 6 * DT_CELL_H + 20};
     du_fill(c, frame, DU_WINDOW); du_edge(c, frame, DU_SUNKEN);
     const char *const heads[7] = {C_("weekday initials", "Su"), C_("weekday initials", "Mo"), C_("weekday initials", "Tu"), C_("weekday initials", "We"), C_("weekday initials", "Th"), C_("weekday initials", "Fr"), C_("weekday initials", "Sa")};
     du_fill(c, (struct du_rect){DT_GRID_X, DT_GRID_Y - 16, 7 * DT_CELL_W, 14}, DU_SELECT);
-    for (int i = 0; i < 7; i++) du_text(c, DT_GRID_X + i * DT_CELL_W + (DT_CELL_W - du_text_width(heads[i])) / 2, DT_GRID_Y - 12, heads[i], DU_SELECT_INK);
-    int64_t first = dt_days(a->dt_year, a->dt_month, 1);
-    int64_t lead = (first + 4) % 7; if (lead < 0) lead += 7;
+    for (int i = 0; i < 7; i++) {
+        const char *head=heads[(i+dt_week_start(a))%7];
+        du_text(c, DT_GRID_X + i * DT_CELL_W + (DT_CELL_W - du_text_width(head)) / 2, DT_GRID_Y - 12, head, DU_SELECT_INK);
+    }
+    int lead=dt_grid_lead(a);
     int days = dt_month_days(a->dt_year, a->dt_month);
     for (int k = 0; k < days; k++) {
         int cell = (int)lead + k;
@@ -467,7 +652,7 @@ static int dt_event(struct cp_app *a, const struct du_event *e)
     case C_DT_GRID:
         if (e->type == DU_EV_ACTIVATE) {
             int col = (u->mouse_x - DT_GRID_X) / DT_CELL_W, row = (u->mouse_y - DT_GRID_Y) / DT_CELL_H;
-            int64_t lead = (dt_days(a->dt_year, a->dt_month, 1) + 4) % 7; if (lead < 0) lead += 7;
+            int lead=dt_grid_lead(a);
             int day = row * 7 + col - (int)lead + 1;
             if (u->mouse_x >= DT_GRID_X && u->mouse_y >= DT_GRID_Y && col < 7 && row < 6 && day >= 1 && day <= dt_month_days(a->dt_year, a->dt_month)) {
                 a->dt_day = day; a->dt_date_dirty = 1;

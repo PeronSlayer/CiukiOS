@@ -1,0 +1,29 @@
+This cvs directory glx-xf4, is a fork from the earlier
+XFree3.x-based glx code.
+ [ from tag xfree4-branchpoint]
+
+Not too much is different at initial check-in. Only 
+software rendering works right now (ant not 100% reliably)
+This tree has been made because a lot of the hardware-specific code will be
+translated to xfree4 calls.
+ eg: pcibusRead() becomes pciReadLong()
+
+Additionally, the redundant libGLU and libglut directories have been
+removed from this cvs tree. If you want them, just use the ones that
+come with Mesa.
+
+
+  --------- GOALS --------
+
+ * Have a person be primary maintainer for each hardware subtree
+   (nv, ati, etc)
+ * DOCUMENT overall internal interfaces, to make it easier to
+   maintain and add new hardware
+ * CLEAN UP old cruft, and move to new, forward looking interfaces
+   (EG: move to per-screen info, rather than global hacks that only
+    work for a single primary card)
+ * Avoid/remove 'clever' tricks that make code unreadable.
+    (like macros in DRI that stop ctags and grep from working like
+     you'd expect)
+    Corollary: Robustness/cleanliness above optimization
+ * Get hardware acceleration working with xfree86 4.x

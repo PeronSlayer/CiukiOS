@@ -33,7 +33,7 @@ static void session_record(const char *what,DWORD tid,HWND h,const struct u32_wi
     wsprintfA(line,"[user32] end-session %s pid=%u tid=%u hwnd=%08x message=%04x class=%s enabled=%u visible=%u",
               what,(UINT)u32_pid(),(UINT)tid,U32_PTR(h),message,token,
               w?!(w->style&WS_DISABLED):0u,w?!!(w->style&WS_VISIBLE):0u);
-    u32_backend.gate(CIUKI_SYS_DEBUG_WRITE,U32_PTR(line),w32_strlen(line),0);
+    u32_debug_line(line);
 }
 #else
 #define session_record(what,tid,h,w,message) ((void)0)

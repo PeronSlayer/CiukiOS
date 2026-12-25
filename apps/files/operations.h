@@ -3,6 +3,7 @@
 #define CIUKI_FILE_OPERATIONS_H
 #include "model.h"
 #include "../desktop/shell_link.h"
+#include "../desktop/launch_path.h"
 /* fx-rtfm round 2: a Files process the area self-test opens (files --areatest-undo, apps/areatest/ui.inc) journals
  * its operations in a private Undo context, so the self-test never adds, undoes or pushes out a level of the user's
  * own Undo history; 0 (the user's journal) in every other process. Defined in operations.inc. */
@@ -58,6 +59,8 @@ int fm_link_selection(struct fm_model *, char *const *, unsigned);
 /* Shared HKCR, via the existing w32srv copied RPC. NULL in a model-only host
  * harness; production entry points install their process's transport. */
 extern uint32_t (*fm_registry_exchange)(const void *, uint32_t, void *, uint32_t, uint32_t *);
+/* Protected broker publication stamp + endpoint generation; zero forbids caching. */
+extern uint64_t (*fm_registry_revision)(void);
 int fm_registry_get(const char *key, const char *name, char *out, unsigned cap);
 int fm_registry_set(const char *key, const char *name, const char *value);
 /* Internal native callers may use the existing HKCU/HKLM RPC roots too. */
@@ -68,6 +71,7 @@ int fm_registry_root_enum(uint32_t root, const char *key, unsigned index, char *
 struct fm_convert_compat { unsigned version,found,incomplete; int blocked; char text[1024]; };
 int fm_convert_compatibility(const struct fm_vfs *,unsigned drive,struct fm_convert_compat *);
 void fm_registered_types(struct fm_entry *, unsigned);
+uint64_t fm_association_changes(void);   /* fx-explorerperf round 2: registrations seen to change (types refreshed) */
 /* fx-explorer: any further action of a type (HKCR\<ProgID>\shell\<verb>),
  * as Windows 98's Edit File Type dialog adds, edits and removes them. */
 #define FM_VERBS 12

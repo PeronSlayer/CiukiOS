@@ -123,7 +123,7 @@ Frames and the Ciuki button (ui-polish, 2026-10-12):
 - The Start tab (fx-startbar) fills the 24 px top bar from the screen's
   top-left corner: 84x24, a semicircular right end whose 1 px outline is the
   bar's bottom outline turning upwards, the exact approved portrait (18 px,
-  deterministic area average) in a round medallion and "Start" ("Avvio").
+  deterministic area average) in a round medallion and "Start" (Italian: "Start", as Windows 98 Italian).
   Hover lights the face with a glow; the open menu hangs from (0, 24) and
   joins the tab, which takes the menu's surface; keyboard focus is a tan
   ring. Win and Ctrl+Esc keep their keyboard behavior. The top right holds

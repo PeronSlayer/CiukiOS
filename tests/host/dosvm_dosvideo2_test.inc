@@ -168,12 +168,13 @@ static void test_dosvideo_pitrun(void)
 }
 
 /* The stutter records, through the production reporter. */
-static char cad_rows[5][256];
+static char cad_rows[7][256];
 static void cad_capture(const char *wire)
 {
-    static const char *const groups[5] = {"group=vm_perf_sched ", "group=vm_perf_irqlat ", "group=vm_perf_ifs ",
-                                          "group=vm_perf_frames ", "group=vm_perf_site "};
-    for (unsigned i = 0; i < 5; i++) if (strstr(wire, groups[i])) strcpy(cad_rows[i], wire);
+    static const char *const groups[7] = {"group=vm_perf_sched ", "group=vm_perf_irqlat ", "group=vm_perf_ifs ",
+                                          "group=vm_perf_frames ", "group=vm_perf_site ",
+                                          "group=vm_perf_preempt ", "group=vm_perf_preempt_by "};   /* fx-duke3dperf r3 */
+    for (unsigned i = 0; i < 7; i++) if (strstr(wire, groups[i])) strcpy(cad_rows[i], wire);
 }
 static void test_dosvideo_records(void)
 {
@@ -254,15 +255,30 @@ static void test_dosvideo_records(void)
     dosvm_perf_report(v);
     unsigned windowed = disk_records - before;
     CHECK(!cad_rows[0][0] && !cad_rows[1][0] && !cad_rows[2][0] && !cad_rows[3][0]);
+    CHECK(!cad_rows[5][0] && !cad_rows[6][0]);   /* fx-duke3dperf r3: full screen only */
     before = disk_records;
     v->fullscreen = true;
+    /* fx-duke3dperf round 3: one preemption by desktop#47 for 2 ms (this
+     * harness has no scheduler, so its pick reason counts as other). */
+    v->task->state = T_RUNNING;
+    cli(); dosvm_task_switch(v->task); sti();
+    fake_tsc += 10 * ms; v->task->state = T_READY;
+    cli(); dosvm_task_switch(&desktop); sti();
+    fake_tsc += 2 * ms; v->task->state = T_RUNNING;
+    cli(); dosvm_task_switch(v->task); sti();
+    fake_tsc += 10 * ms;
+    cli(); dosvm_task_switch(&caller); sti();
     g_ticks += DOSVM_PERF_INTERVAL;
     dosvm_perf_report(v);
     v->fullscreen = false;
     unsigned full = disk_records - before;
     printf("fx-dosvideo record rows: windowed=%u full-screen=%u\n", windowed, full);
-    CHECK(strstr(cad_rows[0], "pre=0") && !cad_rows[1][0] && !cad_rows[2][0] && !cad_rows[3][0]);
-    CHECK(full + 3 == windowed);
+    printf("fx-duke3dperf record: %s\nfx-duke3dperf record: %s\n", cad_rows[5], cad_rows[6]);
+    CHECK(strstr(cad_rows[0], "pre=1") && !cad_rows[1][0] && !cad_rows[2][0] && !cad_rows[3][0]);
+    CHECK(strstr(cad_rows[5], " pre=1 svc=0 sb=0 starved=0 dev=0 boost=0 share=0 over=0 present=0 other=1 fg=0/0/0/0/0"));
+    CHECK(strstr(cad_rows[6], " top=desktop#47:none:1/2000,none#0:none:0/0,none#0:none:0/0,none#0:none:0/0 rest=0"));
+    /* The two preemption rows take the place of two of the skipped presenter rows. */
+    CHECK(full + 1 == windowed);
     v->task->state = state;
     destroy(v, true); empty();
     g_tsc_per_ms = rate; fake_tsc = tsc;

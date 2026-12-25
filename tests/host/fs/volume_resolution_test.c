@@ -14,6 +14,8 @@
 #include <errno.h>
 
 int master_preference_save(const char *, unsigned, unsigned, unsigned);
+/* This fixture issues filesystem calls from kernel service context. */
+struct process *proc_current(void) { return 0; }
 bool supervisor_output(struct task *task,unsigned stream,const void *bytes,uint32_t length)
 { (void)task;(void)stream;(void)bytes;(void)length;CHECK(false);return false; }
 void proc_launch_volume_read(uint32_t requested,size_t done) { (void)requested;(void)done; }

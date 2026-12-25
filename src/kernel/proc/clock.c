@@ -8,6 +8,10 @@
 static struct clock_seed clock_source;
 static int32_t clock_fraction_ms;
 static int64_t clock_slew_ms;
+/* fx-ndis round 11: steps of the system time (set, stepped adjustment,
+ * resume reseed), for drivers' \Callback\SetSystemTime (ndis/native.c). */
+static uint32_t clock_generation;
+uint32_t file_clock_generation(void) { uint32_t f=irq_save(); uint32_t g=clock_generation; irq_restore(f); return g; }
 static uint64_t clock_slew_tick;
 /* 500 ppm: one millisecond of correction per 2000 monotonic ms. */
 static int64_t slew_at(uint64_t tick)
@@ -44,6 +48,7 @@ void file_clock_adjust_ms(int64_t offset, bool slew)
     clock_source.tick = tick; clock_source.source = 1;
     clock_source.valid = clock_source.qualified = true;
     clock_slew_ms = slew ? offset : 0; clock_slew_tick = tick;
+    if (!slew) clock_generation++;
     irq_restore(flags);
     proc_clock_seed(clock_source.utc, tick);
 }
@@ -51,6 +56,7 @@ void file_clock_adjust_ms(int64_t offset, bool slew)
 extern bool fs_calendar_sample(uint16_t *, uint16_t *, uint8_t *) __attribute__((weak));
 extern int file_clock_rtc_offset(void) __attribute__((weak));
 extern int file_clock_rtc_offset_at(int64_t) __attribute__((weak));
+extern void timezone_load(void) __attribute__((weak));
 /* G1: the system time zone (proc/timezone.c); absent in host harnesses
  * that link no zone, where local time is UTC as before. */
 extern int32_t timezone_offset_at(int64_t utc) __attribute__((weak));
@@ -67,6 +73,11 @@ void file_clock_start(int64_t build_epoch, bool rtc_qualified)
     uint64_t tick = g_ticks;
     irq_restore(flags);
     file_clock_init(build_epoch, rtc_qualified, valid, date, time, tenths, tick);
+    /* fx-e500boot: the zone is loaded here on every boot, before any path
+     * lookup converts a FAT stamp. With an invalid RTC sample (the trial
+     * disk in a machine whose CMOS clock is not set) the offset below is
+     * skipped, and it was the only load before the first lookup. */
+    if (timezone_load) timezone_load();
     if (clock_source.source && (file_clock_rtc_offset_at || file_clock_rtc_offset)) {
         clock_source.utc-=file_clock_rtc_offset_at ? file_clock_rtc_offset_at(clock_source.utc) : file_clock_rtc_offset();
         proc_clock_seed(clock_source.utc,clock_source.tick);
@@ -81,6 +92,7 @@ void file_clock_set_utc(int64_t seconds)
     clock_source.utc=seconds; clock_source.tick=g_ticks;
     clock_fraction_ms=0; clock_slew_ms=0; clock_slew_tick=g_ticks;
     clock_source.source=1; clock_source.valid=true; clock_source.qualified=true;
+    clock_generation++;
     irq_restore(flags);
     proc_clock_seed(seconds,clock_source.tick);
 }
@@ -100,6 +112,7 @@ bool file_clock_resync(void)
     clock_source.utc = seconds; clock_source.tick = g_ticks;
     clock_fraction_ms=0; clock_slew_ms=0; clock_slew_tick=g_ticks;
     uint64_t tick = clock_source.tick;
+    clock_generation++;
     irq_restore(flags);
     proc_clock_seed(seconds, tick);
     return true;

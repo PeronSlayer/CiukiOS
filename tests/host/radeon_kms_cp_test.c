@@ -39,6 +39,7 @@
  * test). The model checks structure (what the CP would fetch and write),
  * not rendering or timing. */
 #define _GNU_SOURCE 1   /* memfd_create (round 7: the model VRAM the on-demand aperture mappings alias) */
+#include <limits.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -53,10 +54,14 @@
 #include "ciuki_radeon_kms.h"
 #include "linuxdrm.h"
 #include "owner.h"
+#include "provider.h"
+#include "ddx_transport.h"
 #include "radeon_kms_harness.h"
 #include "radeon_kms_r300_model.h"
+#include "radeon_kms_classic_model.h"
 #include "radeon_kms_backend_glue.h"
 #include "../../src/kernel/drivers/video/radeon2d/kms_vram.h"
+#include "../../src/kernel/drivers/video/linuxdrm/stolen_rule.h"   /* fx-radeonops row 4 */
 
 static int failures;
 int rk_trap_failures; /* named trap stubs that ran (radeon_kms_traps.c) */
@@ -77,6 +82,9 @@ enum {
     PCIE_TX_GART_CNTL = 0x10, PCIE_TX_GART_BASE = 0x13, PCIE_TX_GART_START_LO = 0x14, PCIE_TX_GART_END_LO = 0x16,
     MC_AGP_LOCATION = 0x014c, AGP_BASE = 0x0170,
     CP_RESYNC_ADDR = 0x0778, RB3D_DSTCACHE_CTLSTAT = 0x4e4c,   /* round 6: radeon_reg.h 3342, r500_reg.h 65 */
+    SRC_PITCH_OFFSET = 0x1428, DST_PITCH_OFFSET = 0x142c, SRC_Y_X = 0x1434, DST_Y_X = 0x1438,
+    DST_HEIGHT_WIDTH = 0x143c, DP_GUI_MASTER_CNTL = 0x146c, DP_WRITE_MASK = 0x16cc, DP_CNTL = 0x16c0,
+    SC_TOP_LEFT = 0x16ec, SC_BOTTOM_RIGHT = 0x16f0, DEFAULT_SC_BOTTOM_RIGHT = 0x16e8,
 };
 #define RB3D_DC_FINISH (1u << 4)   /* r500_reg.h 68 */
 #define RB_NO_UPDATE (1u << 27)
@@ -98,6 +106,8 @@ enum {
 #define REG_BYTES 0x10000u
 #define DMA_SLOTS 4096
 #define GATT_PAGES 16384 /* a 64 MiB AGP aperture */
+static int dma_fd = -1;
+static struct { void *address; uint32_t pages; } dma_views[128];
 static struct {
     uint32_t reg[REG_BYTES / 4];
     uint32_t pcie[256], pll[64];
@@ -123,6 +133,8 @@ static struct {
     unsigned resyncs, dc_finishes, resync_scratch_changes;
     uint32_t resync_scratch;
     char last_fault[160];
+    unsigned pll_busy_index, pll_reads, pll_updates, pll_clear_after;
+    int pll_stopped_clock;
 } m;
 /* The CP fetches the ring asynchronously (R5xx Acceleration 5.4): with
  * cp_async the model runs it when time passes (a wait step or a delay of
@@ -131,6 +143,142 @@ static struct {
 static int cp_async;
 static uint8_t register_window[REG_BYTES];
 static struct r3d *r3d; /* the 3D engine behind the CP (round 3) */
+static unsigned classic_family;
+static struct r1d *r1d;
+
+/* Continuation 16 (design 21.23): a DDC2B monitor for the KMS display
+ * path. VESA E-DDC: an I2C slave at 0x50 (8-bit 0xa0/0xa1) whose word
+ * offset is written first and whose EDID bytes are then read with
+ * auto-increment; I2C bus protocol per NXP UM10204 3.1 (START: SDA falls
+ * while SCL is high; STOP: SDA rises while SCL is high; data sampled while
+ * SCL is high, changed while it is low; ACK pulls SDA low during the ninth
+ * clock). The master side is Linux v6.1.100 radeon_i2c.c set_clock/
+ * set_data/get_clock/get_data over i2c-algo-bit on the GPIO pins: a pin is
+ * driven low while its EN bit is set and its A bit is clear. The monitor
+ * sits on GPIO_VGA_DDC (0x60), the VGA connector's line in both the
+ * COMBIOS generic table (combios_setup_i2c_bus DDC_VGA) and the synthetic
+ * ATOM GPIO_I2C_Info entry 0x90. Its EDID is test input, not a monitor
+ * qualification. */
+#define DDC_MONITOR_LINE 0x60u
+static const uint8_t *ddc_edid;
+enum ddc_state { DDC_IDLE, DDC_RECEIVE, DDC_SEND, DDC_IGNORE };
+static struct {
+    int scl, sda, slave_sda;
+    enum ddc_state state;
+    unsigned bits, byte, phase, offset, received;
+    int read;
+} ddc = {.scl = 1, .sda = 1, .slave_sda = 1};
+static void ddc_reset(void)
+{
+    memset(&ddc, 0, sizeof(ddc));
+    ddc.scl = ddc.sda = ddc.slave_sda = 1;
+}
+static void ddc_load_bit(void)
+{
+    uint8_t value = ddc.offset < 128 ? ddc_edid[ddc.offset] : 0xff;
+    ddc.slave_sda = (value >> (7 - ddc.bits)) & 1;
+}
+static void ddc_pins(uint32_t latch)
+{
+    int scl = !((latch & (1u << 17)) && !(latch & (1u << 1)));
+    int master_sda = !((latch & (1u << 16)) && !(latch & 1u));
+    int sda = master_sda && ddc.slave_sda;
+    if (scl && ddc.scl && sda != ddc.sda) {
+        /* START or STOP: the bus phase restarts. */
+        ddc.slave_sda = 1;
+        ddc.state = sda ? DDC_IDLE : DDC_RECEIVE;
+        ddc.bits = ddc.byte = ddc.phase = ddc.received = 0;
+        ddc.sda = master_sda;
+        return;
+    }
+    if (scl && !ddc.scl) {                       /* rising edge: sample */
+        if (ddc.state == DDC_RECEIVE && ddc.bits < 8) { ddc.byte = (ddc.byte << 1) | (unsigned)sda; ddc.bits++; }
+        else if (ddc.state == DDC_SEND && ddc.bits == 8 && sda) ddc.phase = 2; /* master NACK */
+    } else if (!scl && ddc.scl) {                /* falling edge: drive */
+        if (ddc.state == DDC_RECEIVE) {
+            if (ddc.bits == 8 && !ddc.phase) {
+                /* the byte ended: acknowledge an address for this slave
+                 * (first byte) and every byte after it */
+                bool ours = ddc.received || (ddc.byte >> 1) == 0x50;
+                if (!ours) ddc.state = DDC_IGNORE;
+                else { ddc.slave_sda = 0; ddc.phase = 1; }
+            } else if (ddc.phase == 1) {         /* the ACK clock ended */
+                ddc.slave_sda = 1; ddc.phase = 0;
+                if (!ddc.received) ddc.read = ddc.byte & 1;
+                else if (ddc.received == 1) ddc.offset = ddc.byte & 0xff;
+                ddc.received++;
+                ddc.bits = ddc.byte = 0;
+                if (ddc.read) { ddc.state = DDC_SEND; ddc_load_bit(); }
+            }
+        } else if (ddc.state == DDC_SEND) {
+            if (ddc.bits < 8) {
+                if (++ddc.bits < 8) ddc_load_bit();
+                else ddc.slave_sda = 1;          /* release for the master's ACK */
+            } else if (ddc.phase == 2) {
+                ddc.state = DDC_IGNORE; ddc.slave_sda = 1;
+            } else {
+                ddc.offset = (ddc.offset + 1) & 0xff;
+                ddc.bits = 0; ddc_load_bit();
+            }
+        }
+    }
+    ddc.scl = scl;
+    ddc.sda = master_sda && ddc.slave_sda;
+}
+/* EDID 1.3 of an analog CRT (VESA E-EDID A2 layout): 640x480@60 detailed
+ * preferred timing (DMT: 25.175 MHz, 800x525, -H -V), established 640x480,
+ * 800x600 and 1024x768 at 60 Hz, range limits 50-85 Hz / 30-70 kHz /
+ * 90 MHz and the name "CIUKI CRT". */
+static uint8_t ddc_crt_edid[128];
+static const uint8_t *ddc_crt(void)
+{
+    static const uint8_t head[] = {0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00,
+        0x0d, 0x6f, 0x03, 0x16, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0d, 0x01, 0x03,
+        0x08, 0x20, 0x18, 0x78, 0x0a, 0xee, 0x91, 0xa3, 0x54, 0x4c, 0x99, 0x26, 0x0f, 0x50, 0x54,
+        0x21, 0x08, 0x00};
+    static const uint8_t detailed[18] = {0xd5, 0x09, 0x80, 0xa0, 0x20, 0xe0, 0x2d, 0x10,
+        0x10, 0x60, 0xa2, 0x00, 0x40, 0xf0, 0x10, 0x00, 0x00, 0x18};
+    static const uint8_t range[18] = {0, 0, 0, 0xfd, 0, 50, 85, 30, 70, 9, 0, 0x0a, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20};
+    static const uint8_t name[18] = {0, 0, 0, 0xfc, 0, 'C', 'I', 'U', 'K', 'I', ' ', 'C', 'R', 'T', 0x0a, 0x20, 0x20, 0x20};
+    static const uint8_t dummy[18] = {0, 0, 0, 0x10, 0};
+    memset(ddc_crt_edid, 0, sizeof(ddc_crt_edid));
+    memcpy(ddc_crt_edid, head, sizeof(head));
+    for (unsigned i = 38; i < 54; i++) ddc_crt_edid[i] = 1;       /* no standard timings */
+    memcpy(ddc_crt_edid + 54, detailed, 18);
+    memcpy(ddc_crt_edid + 72, range, 18);
+    memcpy(ddc_crt_edid + 90, name, 18);
+    memcpy(ddc_crt_edid + 108, dummy, 18);
+    uint8_t sum = 0;
+    for (unsigned i = 0; i < 127; i++) sum = (uint8_t)(sum + ddc_crt_edid[i]);
+    ddc_crt_edid[127] = (uint8_t)(0x100 - sum);
+    return ddc_crt_edid;
+}
+/* fx-r300 c25 (design 21.45): the same CRT with two more standard timings
+ * (E-EDID A2 3.9: byte 1 = width / 8 - 31, byte 2 = aspect << 6 | refresh
+ * - 60): 1152x864@75 (0x71 0x4f, DMT 0x15: 108 MHz, 67.5 kHz) and
+ * 1400x1050@60 (0x90 0x40, DMT 0x2a: 121.75 MHz, 65.3 kHz), and its
+ * range-limit descriptor's maximum pixel clock raised to 130 MHz so both
+ * are inside the monitor's range. Test input, not a monitor qualification. */
+static uint8_t ddc_wide_edid[128];
+static const uint8_t *ddc_wide(void)
+{
+    memcpy(ddc_wide_edid, ddc_crt(), sizeof(ddc_wide_edid));
+    static const uint8_t std[] = {0x71, 0x4f, 0x90, 0x40};
+    memcpy(ddc_wide_edid + 38, std, sizeof(std));
+    ddc_wide_edid[72 + 9] = 13;                                    /* max pixel clock / 10 MHz */
+    uint8_t sum = 0;
+    for (unsigned i = 0; i < 127; i++) sum = (uint8_t)(sum + ddc_wide_edid[i]);
+    ddc_wide_edid[127] = (uint8_t)(0x100 - sum);
+    return ddc_wide_edid;
+}
+/* c25: the worker test (radeon_kms_worker_test.c) switches the monitor on
+ * the VGA DDC line between the two fixtures. */
+void rk_ddc_monitor(int wide);
+void rk_ddc_monitor(int wide)
+{
+    ddc_reset();
+    ddc_edid = wide ? ddc_wide() : ddc_crt();
+}
 static void *mem_ptr(void *ctx, uint64_t addr, size_t bytes);
 static const struct r3d_mem r3d_mem = {NULL, mem_ptr};
 
@@ -187,6 +335,18 @@ static void *gpu_ptr(uint64_t addr, size_t bytes)
 }
 
 static void *mem_ptr(void *ctx, uint64_t addr, size_t bytes) { (void)ctx; return gpu_ptr(addr, bytes); }
+/* fx-radeonops round after the final round (row 4): an RS100/RS200/RS300
+ * IGP of a 256 MiB machine whose BIOS took the top 64 MiB (VRAM_BYTES) for
+ * the frame buffer: NB_TOM (0x15c) names [IGP_STOLEN, IGP_STOLEN + 64 MiB)
+ * and the BIOS programmed MC_FB_LOCATION to it. Whether NB_TOM takes the
+ * AGP_BASE_2 write of r100_mc_program is a hardware question: the model
+ * keeps it unless nb_tom_writable. */
+#define NB_TOM_REG 0x015cu
+#define IGP_STOLEN 0x0c000000u
+#define IGP_NB_TOM ((((IGP_STOLEN + VRAM_BYTES - 1u) >> 16) << 16) | (IGP_STOLEN >> 16))
+static bool igp_model, nb_tom_writable;
+static uint32_t igp_nb_tom = IGP_NB_TOM;
+static unsigned nb_tom_writes;
 
 static uint32_t fetch(uint64_t addr)
 {
@@ -196,6 +356,84 @@ static uint32_t fetch(uint64_t addr)
 }
 
 static void execute(uint64_t base, uint32_t dwords, uint32_t mask, uint32_t *rptr, uint32_t wptr, bool ring);
+
+/* The DDX's linear type-0 source-copy path. Register definitions and launch
+ * order: pristine ATI 6.14.6 radeon_reg.h/radeon_exa_funcs.c, cross-checked
+ * with the independent radeon2d_test.c model. Not a tiling/timing model.
+ * The existing kernel parser has already validated every relocation. */
+static void ddx_linear_copy(uint32_t dimensions)
+{
+    unsigned width = dimensions & 0x3fff, height = (dimensions >> 16) & 0x3fff;
+    uint32_t gui = m.reg[DP_GUI_MASTER_CNTL/4], direction = m.reg[DP_CNTL/4];
+    unsigned format = (gui >> 8) & 15u;
+    unsigned cpp = format == 2 ? 1 : format == 3 || format == 4 ? 2 : format == 6 ? 4 : 0;
+    uint32_t src_po = m.reg[SRC_PITCH_OFFSET/4], dst_po = m.reg[DST_PITCH_OFFSET/4];
+    if (!width || !height) return;
+    /* Continuation 16: ATI's RADEONPrepareSolid/Solid (radeon_exa_funcs.c):
+     * GMC_BRUSH_SOLID_COLOR (13 << 4), ROP3 P (0xf0), no source, the brush
+     * colour DP_BRUSH_FRGD_CLR under DP_WRITE_MASK. */
+    bool solid = (gui & 0x00ff0000u) == 0x00f00000u && ((gui >> 4) & 15u) == 13u && !(gui & 0x07000001u);
+    if (!cpp || (!solid && ((gui & 0x00ff0000u) != 0x00cc0000u || (gui & 0x07000000u) != 0x02000000u)) ||
+        ((src_po | dst_po) & 0xc0000000u) || (direction & 0x18u) || width > 8192 || height > 8192) {
+        fprintf(stderr, "unsupported DDX 2D model gui=%08x direction=%08x\n", gui, direction);
+        m.faults++; return;
+    }
+    uint64_t src = (uint64_t)(src_po & 0x3fffffu) << 10, dst = (uint64_t)(dst_po & 0x3fffffu) << 10;
+    unsigned sp = ((src_po >> 22) & 0xffu) * 64u, dp = ((dst_po >> 22) & 0xffu) * 64u;
+    int sx = m.reg[SRC_Y_X/4] & 0x3fff, sy = (m.reg[SRC_Y_X/4] >> 16) & 0x3fff;
+    int dx = m.reg[DST_Y_X/4] & 0x3fff, dy = (m.reg[DST_Y_X/4] >> 16) & 0x3fff;
+    uint32_t top = gui & 8 ? m.reg[SC_TOP_LEFT/4] : 0;
+    uint32_t bottom = gui & 8 ? m.reg[SC_BOTTOM_RIGHT/4] : m.reg[DEFAULT_SC_BOTTOM_RIGHT/4];
+    for (unsigned row = 0; row < height; row++) for (unsigned col = 0; col < width; col++) {
+        int ox = direction & 1 ? (int)col : -(int)col;
+        int oy = direction & 2 ? (int)row : -(int)row;
+        int x = dx + ox, y = dy + oy;
+        if (x < (int)(top & 0x3fff) || y < (int)((top >> 16) & 0x3fff) ||
+            x > (int)(bottom & 0x3fff) || y > (int)((bottom >> 16) & 0x3fff)) continue;
+        if ((!solid && (sx + ox < 0 || sy + oy < 0 || (unsigned)(sx + ox) * cpp + cpp > sp)) || x < 0 || y < 0 ||
+            (unsigned)x * cpp + cpp > dp) {
+            m.faults++; return;
+        }
+        uint32_t brush = m.reg[DP_BRUSH_FRGD_CLR/4];
+        uint8_t *s = solid ? (uint8_t *)&brush :
+            gpu_ptr(src + (uint64_t)(sy + oy) * sp + (unsigned)(sx + ox) * cpp, cpp);
+        uint8_t *d = gpu_ptr(dst + (uint64_t)y * dp + (unsigned)x * cpp, cpp);
+        if (!s || !d) { m.unmapped++; return; }
+        for (unsigned byte = 0; byte < cpp; byte++) {
+            uint8_t mask = gui & (1u << 30) ? 0xff : (uint8_t)(m.reg[DP_WRITE_MASK/4] >> (byte * 8));
+            d[byte] = (d[byte] & (uint8_t)~mask) | (s[byte] & mask);
+        }
+    }
+}
+
+/* Component-fixture preconditions, not DDX ScreenInit: scissor/write mask
+ * as RADEONEngineInit establishes, forward direction as an ATI PrepareCopy
+ * establishes. The real copy overwrites pitches, coordinates and ROP. */
+void rk_ddx_model_2d_state(void)
+{
+    m.reg[DP_CNTL/4] = 3;
+    m.reg[DP_WRITE_MASK/4] = 0xffffffffu;
+    m.reg[DEFAULT_SC_BOTTOM_RIGHT/4] = 0x1fff1fffu;
+}
+/* Continuation c21 (design 21.33): pixels the 3D engine model wrote, so a
+ * fixture can prove its drawing went through the 3D pipeline. */
+unsigned rk_ddx_model_3d_pixels(void)
+{
+    if (classic_family) { unsigned pixels, errors; r1d_stats(r1d, &pixels, &errors); return pixels; }
+    struct r3d_stats st;
+    r3d_get_stats(r3d, &st);
+    return st.pixels;
+}
+unsigned rk_ddx_model_3d_errors(void)
+{
+    if (classic_family) { unsigned pixels, errors; r1d_stats(r1d, &pixels, &errors); return errors; }
+    struct r3d_stats st;
+    r3d_get_stats(r3d, &st);
+    if (st.unsupported) fprintf(stderr, "live Gallium model: %s\n", st.last_unsupported);
+    return st.unsupported + m.r3d_unsupported;
+}
+unsigned rk_ddx_model_classic_states(void);
+unsigned rk_ddx_model_classic_states(void) { return r1d_states(r1d); }
 
 /* A register write the CP performs (from the ring or an IB). */
 static void cp_write(uint32_t reg, uint32_t value, bool from_ib)
@@ -210,7 +448,9 @@ static void cp_write(uint32_t reg, uint32_t value, bool from_ib)
     if (!from_ib && reg == RB3D_DSTCACHE_CTLSTAT && value == RB3D_DC_FINISH) m.dc_finishes++;
     if (reg == GEN_INT_STATUS) { if (value & SW_INT_FIRE) { m.reg[reg / 4] |= SW_INT_TEST; m.sw_ints++; } return; }
     m.reg[reg / 4] = value;
-    if (r3d) r3d_write(r3d, reg, value);
+    if (from_ib && reg == DST_HEIGHT_WIDTH) ddx_linear_copy(value);
+    if (classic_family) r1d_write(r1d, reg, value);
+    else if (r3d) r3d_write(r3d, reg, value);
     if (reg >= SCRATCH_REG0 && reg < SCRATCH_REG0 + 32) {
         unsigned n = (reg - SCRATCH_REG0) / 4;
         if (m.reg[SCRATCH_UMSK / 4] & (1u << n)) {
@@ -285,6 +525,8 @@ static void execute(uint64_t base, uint32_t dwords, uint32_t mask, uint32_t *rpt
                     }
                     m.blits++;
                 }
+            } else if (classic_family && n == count) {
+                (void)r1d_packet(r1d, op, body, n, &r3d_mem);
             } else if (r3d && n == count) {
                 /* NOP and the 3D packets: the 3D engine model (round 3). */
                 if (r3d_packet3(r3d, op, body, n, &r3d_mem) < 0) m.r3d_unsupported++;
@@ -309,12 +551,41 @@ static unsigned reg_read(void *ctx, unsigned reg)
 {
     (void)ctx;
     switch (reg) {
+    case 0x60: case 0x64: case 0x68: case 0x6c: {
+        /* Radeon GPIO_DDC Y bits sample open-drain pins, not the output
+         * latch. Without a monitor, released SDA/SCL are pulled high
+         * (NXP UM10204 3.1.1/3.1.6), so a probe receives NACK. A driven
+         * low pin remains low. Masks: Linux radeon_reg.h GPIO_A/Y/EN_0/1.
+         * A zero register array falsely holds SCL low forever in a model
+         * whose clock advances only on delay, unlike the real timer.
+         * Continuation 16: a DDC2B monitor (ddc_edid) on the VGA DDC pins
+         * also pulls SDA low while it acknowledges or sends a zero bit. */
+        unsigned value = m.reg[reg / 4] & ~0x300u;
+        for (unsigned bit = 0; bit < 2; bit++)
+            if (!(value & (1u << (16 + bit))) || (value & (1u << bit))) value |= 1u << (8 + bit);
+        if (reg == DDC_MONITOR_LINE && ddc_edid && !ddc.slave_sda) value &= ~(1u << 8);
+        return value;
+    }
     case RBBM_STATUS:                          /* 64 free FIFO entries; GUI idle unless hung */
         return 0x40 | (m.cp_hung ? GUI_ACTIVE : 0) | (m.reset_fails ? GA_BUSY | GUI_ACTIVE : 0);
-    case MC_STATUS: return 1u << 4;            /* R300_MC_IDLE */
+    case MC_STATUS: return (1u << 4) | (1u << 2); /* R300_MC_IDLE / RADEON_MC_IDLE */
     case CP_RB_RPTR: return m.rptr;
     case PCIE_DATA: return m.pcie[m.reg[PCIE_INDEX / 4] & 0xff];
-    case CLOCK_CNTL_DATA: return m.pll[m.reg[CLOCK_CNTL_INDEX / 4] & 0x3f];
+    case CLOCK_CNTL_DATA: {
+        /* Continuation 16: PPLL_REF_DIV (0x03) and P2PLL_REF_DIV (0x2b)
+         * bit 15 is ATOMIC_UPDATE_W when written and ATOMIC_UPDATE_R
+         * (pending) when read (Linux radeon_reg.h:1523-1581). The model's
+         * PLL latches the new dividers at once: the update has completed
+         * when software looks (radeon_legacy_crtc.c radeon_pll_write_update
+         * has an unbounded upstream poll, supervised in the port view). */
+        unsigned index = m.reg[CLOCK_CNTL_INDEX / 4] & 0x3f;
+        if (m.pll_busy_index && index == m.pll_busy_index) {
+            m.pll_reads++;
+            if (!m.pll_clear_after || m.pll_reads <= m.pll_clear_after) return m.pll[index] | 0x8000u;
+        }
+        if (index == 0x03 || index == 0x2b) m.pll[index] &= ~0x8000u;
+        return m.pll[index];
+    }
     default: return reg < REG_BYTES ? m.reg[reg / 4] : 0xffffffffu;
     }
 }
@@ -338,8 +609,18 @@ static void reg_store(unsigned reg, unsigned value)
     case CP_ME_RAM_DATAH: m.me_hi = value & 0xff; return;
     case CP_ME_RAM_DATAL: m.me_ram[m.me_addr++ & 255] = (uint64_t)m.me_hi << 32 | value; m.me_words++; return;
     case PCIE_DATA: m.pcie[m.reg[PCIE_INDEX / 4] & 0xff] = value; return;
-    case CLOCK_CNTL_DATA: m.pll[m.reg[CLOCK_CNTL_INDEX / 4] & 0x3f] = value; return;
+    case CLOCK_CNTL_DATA:
+        if (m.pll_busy_index && (m.reg[CLOCK_CNTL_INDEX / 4] & 0x3f) == m.pll_busy_index &&
+            (value & 0x8000u)) m.pll_updates++;
+        m.pll[m.reg[CLOCK_CNTL_INDEX / 4] & 0x3f] = value; return;
     case GEN_INT_STATUS: m.reg[reg / 4] &= ~value; return; /* write 1 to clear */
+    case NB_TOM_REG:   /* NB_TOM on an IGP, AGP_BASE_2 on the discrete chips */
+        if (igp_model && (nb_tom_writes++, !nb_tom_writable)) return;
+        m.reg[reg / 4] = value; return;
+    case DDC_MONITOR_LINE:
+        m.reg[reg / 4] = value;
+        if (ddc_edid) ddc_pins(value);
+        return;
     case RBBM_SOFT_RESET:
         m.reg[reg / 4] = value;
         if ((value & SOFT_RESET_CP) && !m.reset_fails) { m.cp_hung = 0; m.rptr = 0; m.soft_resets++; }
@@ -359,9 +640,22 @@ static void reg_write8(void *ctx, unsigned reg, unsigned char value) { (void)ctx
 
 /* ---- the platform --------------------------------------------------------- */
 static unsigned long long live_allocs;
-static void *p_alloc(void *ctx, size_t n) { (void)ctx; live_allocs++; return malloc(n); }
+static size_t fail_alloc_bytes, captured_alloc_bytes;
+static bool capture_alloc_bytes;
+static unsigned fail_alloc_match, fail_alloc_seen;
+static unsigned diagnostic_fail_at, diagnostic_allocations;
+static void *p_alloc(void *ctx, size_t n)
+{
+    (void)ctx;
+    if (diagnostic_fail_at && ++diagnostic_allocations == diagnostic_fail_at) return NULL;
+    if (capture_alloc_bytes) captured_alloc_bytes = n;
+    if (n == fail_alloc_bytes && ++fail_alloc_seen == fail_alloc_match) return NULL;
+    void *p = malloc(n);
+    if (p) live_allocs++;
+    return p;
+}
 static void p_free(void *ctx, void *p) { (void)ctx; if (p) { live_allocs--; free(p); } }
-static linuxdrm_u64 p_now(void *ctx) { (void)ctx; return (linuxdrm_u64)m.clock_us * 1000u; }
+static linuxdrm_u64 p_now(void *ctx) { (void)ctx; return m.pll_stopped_clock ? 0 : (linuxdrm_u64)m.clock_us * 1000u; }
 static void irq_check(void);
 static void cp_run(void)
 {
@@ -383,8 +677,9 @@ static void *dma_take(size_t bytes, uint32_t limit, uint32_t *bus)
         if (!m.dma[i].cpu) {
             size_t rounded = (bytes + 4095) & ~(size_t)4095;
             if (m.next_bus + rounded - 1 > limit) return NULL;
-            void *p = aligned_alloc(4096, rounded);
-            if (!p) return NULL;
+            if (ftruncate(dma_fd, (off_t)(m.next_bus + rounded))) return NULL;
+            void *p = mmap(NULL, rounded, PROT_READ | PROT_WRITE, MAP_SHARED, dma_fd, (off_t)m.next_bus);
+            if (p == MAP_FAILED) return NULL;
             memset(p, 0, rounded);
             m.dma[i].cpu = p; m.dma[i].bus = m.next_bus; m.dma[i].bytes = rounded;
             m.next_bus += rounded + 4096;
@@ -398,7 +693,9 @@ static void dma_give(void *cpu, uint64_t bus)
     /* Round 5 (review finding 3): a page the CP may still fetch from. */
     if ((m.reg[CP_CSQ_CNTL / 4] >> 28) && (m.config[4] & 4)) m.freed_live++;
     for (unsigned i = 0; i < DMA_SLOTS; i++)
-        if (m.dma[i].cpu == cpu && m.dma[i].bus == bus) { free(cpu); memset(&m.dma[i], 0, sizeof(m.dma[i])); return; }
+        if (m.dma[i].cpu == cpu && m.dma[i].bus == bus) {
+            CHECK(!munmap(cpu, m.dma[i].bytes)); memset(&m.dma[i], 0, sizeof(m.dma[i])); return;
+        }
     fprintf(stderr, "dma_free of an unknown block\n");
     failures++;
 }
@@ -408,6 +705,67 @@ static void *p_dma_alloc_run(void *ctx, uint32_t pages, uint32_t limit, uint32_t
 { (void)ctx; return dma_take((size_t)pages << 12, limit, bus); }
 static void p_dma_free_run(void *ctx, void *virt, uint32_t bus, uint32_t pages) { (void)ctx; (void)pages; dma_give(virt, bus); }
 static unsigned dma_live(void) { unsigned n = 0; for (unsigned i = 0; i < DMA_SLOTS; i++) n += m.dma[i].cpu != NULL; return n; }
+/* Real virtual aliases of discontiguous DMA pages. Unlike a gather/copyback
+ * model this preserves immediately visible writes and independent views. */
+static void *p_vmap(void *ctx, void *const *pages, const uint32_t *bus, uint32_t count, int caching)
+{
+    (void)ctx; (void)caching;
+    if (!count || !pages || !bus || count > UINT32_MAX / 4096u) return NULL;
+    unsigned slot;
+    for (slot = 0; slot < 128 && dma_views[slot].address; slot++) {}
+    if (slot == 128) return NULL;
+    size_t bytes = (size_t)count * 4096;
+    void *view = mmap(NULL, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (view == MAP_FAILED) return NULL;
+    for (uint32_t i = 0; i < count; i++) {
+        bool valid = false;
+        for (unsigned j = 0; j < DMA_SLOTS; j++) {
+            if (!m.dma[j].cpu || bus[i] < m.dma[j].bus || (bus[i] & 4095)) continue;
+            uint64_t off = bus[i] - m.dma[j].bus;
+            if (off + 4096 <= m.dma[j].bytes && (char *)pages[i] == (char *)m.dma[j].cpu + off) {
+                valid = true; break;
+            }
+        }
+        if (!valid || mmap((char *)view + (size_t)i * 4096, 4096, PROT_READ | PROT_WRITE,
+                           MAP_SHARED | MAP_FIXED, dma_fd, (off_t)bus[i]) == MAP_FAILED) {
+            CHECK(!munmap(view, bytes)); return NULL;
+        }
+    }
+    dma_views[slot].address = view; dma_views[slot].pages = count;
+    return view;
+}
+static void p_vunmap(void *ctx, void *view, uint32_t count)
+{
+    (void)ctx;
+    for (unsigned i = 0; i < 128; i++) if (dma_views[i].address == view && dma_views[i].pages == count) {
+        CHECK(!munmap(view, (size_t)count * 4096));
+        dma_views[i].address = NULL; dma_views[i].pages = 0;
+        return;
+    }
+    CHECK(false);
+}
+static void test_dma_views(void)
+{
+    uint32_t bus[2];
+    void *pages[2] = {p_dma_alloc(NULL, &bus[0]), p_dma_alloc(NULL, &bus[1])};
+    CHECK(pages[0] && pages[1] && bus[1] != bus[0] + 4096);
+    unsigned char *a = p_vmap(NULL, pages, bus, 2, 0), *b = p_vmap(NULL, pages, bus, 2, 0);
+    CHECK(a && b && a != b);
+    if (a && b) {
+        ((unsigned char *)pages[0])[31] = 0x71;
+        CHECK(a[31] == 0x71 && b[31] == 0x71);
+        a[4096 + 42] = 0x82;
+        CHECK(b[4096 + 42] == 0x82 && ((unsigned char *)pages[1])[42] == 0x82);
+        p_vunmap(NULL, a, 2);
+        CHECK(b[4096 + 42] == 0x82);
+        p_vunmap(NULL, b, 2);
+    }
+    uint32_t wrong[2] = {bus[0], bus[1] + 4096};
+    CHECK(!p_vmap(NULL, pages, wrong, 2, 0)); /* partial alias is rolled back */
+    for (unsigned i = 0; i < 128; i++) CHECK(!dma_views[i].address);
+    p_dma_free(NULL, pages[0], bus[0]); p_dma_free(NULL, pages[1], bus[1]);
+    puts("DMA vmap model: two discontiguous page aliases, immediate coherence, independent unmap and refusal PASS");
+}
 static linuxdrm_u64 p_ram_bytes(void *ctx) { (void)ctx; return 256ull << 20; }
 
 /* ---- decision D5: the PCI line (linuxdrm.h irq_attach, 12.5) ---------------
@@ -583,10 +941,35 @@ static unsigned long p_from_user(void *ctx, void *to, unsigned long long from, u
 { (void)ctx; if (!n) return 0; if (!from) return n; memcpy(to, (const void *)(uintptr_t)from, n); return 0; }
 static unsigned long p_to_user(void *ctx, unsigned long long to, const void *from, unsigned long n)
 { (void)ctx; if (!n) return 0; if (!to) return n; memcpy((void *)(uintptr_t)to, from, n); return 0; }
-static bool verbose;
+static bool verbose, classic_only;
+void rk_warn_observe(const char *file, int line, const char *what);
+void rk_warn_observe(const char *file, int line, const char *what)
+{
+    fprintf(stderr, "[linux-host] WARN device=%04x %s:%d %s\n", *(unsigned short *)(m.config+2), file, line, what);
+}
+int __real_ldrm_warn(const char *, int, const char *);
+void rk_warn_observe(const char *, int, const char *);
+int __wrap_ldrm_warn(const char *file, int line, const char *what)
+{
+    rk_warn_observe(file, line, what);
+    return __real_ldrm_warn(file, line, what);
+}
+
+/* fx-radeonops row 4: the newest records, bounded, for the IGP checks. */
+static char log_tail[16384];
+static size_t log_tail_used;
+static void log_reset(void) { log_tail_used = 0; log_tail[0] = 0; }
+static bool log_seen(const char *text) { return strstr(log_tail, text) != NULL; }
 static void p_log(void *ctx, const char *line)
 {
     (void)ctx;
+    size_t n = strlen(line);
+    if (n + 2 > sizeof(log_tail)) n = sizeof(log_tail) - 2;
+    if (log_tail_used + n + 2 > sizeof(log_tail)) log_reset();
+    memcpy(log_tail + log_tail_used, line, n);
+    log_tail_used += n;
+    log_tail[log_tail_used++] = '\n';
+    log_tail[log_tail_used] = 0;
     /* The layer's bounded records (printk levels in the text); errors and
      * the layer's own BUG/WARN records always, the rest with -v. */
     if (verbose || strstr(line, "BUG") || strstr(line, "WARN") || strstr(line, "<3>") || strstr(line, "error"))
@@ -617,6 +1000,11 @@ static void p_rom_release(void *ctx, const unsigned char *data, size_t bytes) { 
 #define APER_BASE 0xd0000000ull
 static void model_reset(unsigned device, unsigned bus, unsigned family)
 {
+    classic_family = family < CHIP_R300;
+    if (r1d) {
+        r1d_reset(r1d, family >= CHIP_R200);
+        r1d_broken_stencil(r1d, family == CHIP_R100);
+    }
     uint8_t *vram = m.vram;
     memset(&m, 0, sizeof(m));
     m.vram = vram;
@@ -647,6 +1035,10 @@ static void model_reset(unsigned device, unsigned bus, unsigned family)
     /* The scratch registers as the VGA BIOS leaves them. */
     m.reg[BIOS_6_SCRATCH / 4] = 0x00000005;
     m.reg[BIOS_7_SCRATCH / 4] = 0x00000000;
+    unsigned igp_family = 0, igp_flags = 0;
+    igp_model = !rk_identify(device, &igp_family, &igp_flags) && (igp_flags & RADEON_IS_IGP);
+    nb_tom_writes = 0;
+    if (igp_model) { m.reg[NB_TOM_REG / 4] = igp_nb_tom; m.reg[MC_FB_LOCATION / 4] = IGP_NB_TOM; }
 }
 
 /* ---- synthetic VGA BIOS images ----------------------------------------------
@@ -656,13 +1048,30 @@ static void model_reset(unsigned device, unsigned bus, unsigned family)
  * PLL information table at header +0x30 (combios_get_table_offset,
  * radeon_combios_get_clock_info offsets). ATOM (atom.c atom_parse,
  * atom.h): " 761295520" at 0x30, the ROM header at 0x48 with "ATOM" at +4,
- * the command and data master tables (all entries 0) and an empty IIO
- * program, so radeon_atombios_init succeeds and every table lookup falls
- * back as upstream does on a BIOS without that table. */
+ * the command/data master tables and an empty IIO program. Version-1.1
+ * SupportedDevicesInfo and FirmwareInfo metadata follow atombios.h's
+ * packed layout; all other entries remain absent. These are synthetic
+ * test connectors/clocks, never copied board firmware or monitor evidence. */
 static void put16(unsigned off, unsigned v) { rom_image[off] = (uint8_t)v; rom_image[off + 1] = (uint8_t)(v >> 8); }
 static void put32(unsigned off, unsigned v) { put16(off, v & 0xffff); put16(off + 2, v >> 16); }
 #define COMBIOS_SCLK 32500u /* 325 MHz in 10 kHz units */
 #define COMBIOS_MCLK 31000u
+#define ATOM_SCLK 50000u
+#define ATOM_MCLK 50000u
+static bool atom_display_tables = true;
+/* fx-radeonops final round: a COMBIOS PowerPlay table (0: none) behind the
+ * mobile information table, which radeon_combios_get_power_modes reads for
+ * a RADEON_IS_MOBILITY board (radeon_combios.c: header +0x42 the mobile
+ * table, its +0x11 the PowerPlay table; rev, misc at +0x5, mclk +0x7, sclk
+ * +0xb, the voltage GPIO at +0x10 (rev < 6) or through a voltage table
+ * (rev >= 6), misc2 +0x13 (rev > 4), PCIe lanes +0x15 (rev > 6)).
+ * Synthetic values, never copied board firmware. */
+static unsigned combios_powerplay;
+#define PP_SCLK 20000u      /* the battery state's 200 MHz */
+#define PP_MCLK 20000u
+#define PP_GPIO_REG 0x019cu /* RADEON_GPIOPAD_A */
+#define PP_GPIO_BIT 13u
+#define PP_MISC (0x4u | 0x8u | 0x100u) /* GPIO voltage drop, active high; reduced-speed SCLK */
 static void make_rom(int atom)
 {
     memset(rom_image, 0, sizeof(rom_image));
@@ -679,6 +1088,59 @@ static void make_rom(int atom)
         put16(0x200 + 0xe, 2700); put16(0x200 + 0x10, 12); put32(0x200 + 0x12, 20000); put32(0x200 + 0x16, 35000);
         put16(0x200 + 0x1a, 2700); put16(0x200 + 0x1c, 12); put32(0x200 + 0x1e, 20000); put32(0x200 + 0x22, 35000);
         put16(0x200 + 0x26, 2700); put16(0x200 + 0x28, 12); put32(0x200 + 0x2a, 20000); put32(0x200 + 0x2e, 35000);
+        /* fx-r300 c22: the memory configuration table at header +0x48
+         * (combios_get_table_offset COMBIOS_MEM_CONFIG_TABLE), which every
+         * COMBIOS POST uses: a re-post (radeon_combios_asic_init at
+         * radeon_resume_kms) writes CONFIG_MEMSIZE from it
+         * (combios_write_ram_size: revision 0 at offset - 1, R200 and later:
+         * the size in MiB at offset). An empty list follows and the RAM
+         * reset table (two bytes after its terminator) is empty (0xff). */
+        put16(0x100 + 0x48, 0x281);
+        rom_image[0x280] = 0;
+        rom_image[0x281] = (uint8_t)(VRAM_BYTES >> 20);
+        rom_image[0x282] = 0;
+        rom_image[0x285] = 0xff;
+        /* COMBIOS_DETECTED_MEM_TABLE: misc (+0x5e), rev 1, detected
+         * memory pointer at +7; rev 0, MEM_CNTL at +1, MiB at +5.
+         * Pre-R200's fallback memory-config table is a probe list, not
+         * the R200 scalar size above. A posted model board supplies its
+         * detected size so an actual POST on thaw/reload preserves it. */
+        put16(0x100 + 0x5e, 0x2c0); rom_image[0x2c0] = 1;
+        put16(0x2c0 + 7, 0x2e0); rom_image[0x2e0] = 0;
+        put32(0x2e0 + 1, 1); put16(0x2e0 + 5, VRAM_BYTES >> 20);
+        /* This matrix models an external CRT, including on Mobility RV380.
+         * Declare that board wiring in COMBIOS instead of triggering the
+         * no-table heuristic's unmodelled LVDS panel. Original parser:
+         * radeon_combios.c COMBIOS_CONNECTOR_INFO_TABLE at header +0x50;
+         * entry type CRT=2, DDC_VGA=3, primary DAC=0, zero terminator. */
+        unsigned family = 0, flags = 0;
+        unsigned device = m.config[2] | (unsigned)m.config[3] << 8;
+        /* Malformed/unknown identities are also intentional refusal inputs
+         * elsewhere in this fixture; keep their generic ROM unchanged. */
+        if (!rk_identify(device, &family, &flags) && family == CHIP_RV380 &&
+            (flags & 0x00010000u)) { /* RADEON_IS_MOBILITY */
+            put16(0x100 + 0x50, 0x2a0);
+            put16(0x2a2, (2u << 12) | (3u << 8));
+        }
+        if (combios_powerplay) {
+            put16(0x100 + 0x42, 0x340);              /* COMBIOS_MOBILE_INFO_TABLE */
+            put16(0x340 + 0x11, 0x360);              /* its PowerPlay table */
+            rom_image[0x360] = (uint8_t)combios_powerplay;
+            put16(0x360 + 0x5, PP_MISC);
+            put32(0x360 + 0x7, PP_MCLK);
+            put32(0x360 + 0xb, PP_SCLK);
+            if (combios_powerplay < 6) {
+                put16(0x360 + 0x10, PP_GPIO_REG / 4);
+                rom_image[0x360 + 0x12] = PP_GPIO_BIT;
+            } else {
+                rom_image[0x360 + 0x10] = 1;         /* one voltage entry */
+                put16(0x360 + 0x11, 0x380);
+                put16(0x380, PP_GPIO_REG / 4);
+                rom_image[0x382] = PP_GPIO_BIT;
+            }
+            put16(0x360 + 0x13, 1u << 8);            /* misc2: 33 us voltage delay */
+            rom_image[0x360 + 0x15] = 4;             /* rev > 6: four PCIe lanes */
+        }
     } else {
         memcpy(rom_image + 0x104, "ATOM", 4);
         put16(0x100 + 0x10, 0x180);                  /* ATOM_ROM_MSG_PTR */
@@ -688,6 +1150,43 @@ static void make_rom(int atom)
         put16(0x300, 4 + 2 * 81); put16(0x400, 4 + 2 * 34);
         put16(0x400 + 0x32, 0x500);                  /* IndirectIOAccess: empty program */
         rom_image[0x500] = 0;
+        /* ATOM_MASTER_LIST_OF_DATA_TABLES: FirmwareInfo is entry 4,
+         * SupportedDevicesInfo entry 9 (the common header is four bytes).
+         * ATOM_FIRMWARE_INFO 1.1, original atombios.h:2506-2538. */
+        put16(0x400 + 4 + 2 * 4, 0x600);
+        put16(0x600, 89); rom_image[0x602] = rom_image[0x603] = 1;
+        put32(0x600 + 8, ATOM_SCLK); put32(0x600 + 12, ATOM_MCLK);
+        put32(0x600 + 24, 55000); put32(0x600 + 28, 55000); put32(0x600 + 32, 35000);
+        put16(0x600 + 60, 100); put16(0x600 + 62, 3000); put16(0x600 + 64, 20000);
+        put16(0x600 + 66, 100); put16(0x600 + 68, 3000); put16(0x600 + 70, 20000);
+        put16(0x600 + 72, 35000); put16(0x600 + 74, 100); put16(0x600 + 76, 3000);
+        put16(0x600 + 78, 20000); put16(0x600 + 82, 2700);
+        if (atom_display_tables) {
+            /* ATOM_SUPPORTED_DEVICES_INFO 1.1: ten connector pairs,
+             * CRT1 (bit 0) and DFP1 (bit 3), original header:7448-7501.
+             * Connector high nibble/type, low nibble/DAC; distinct muxes
+             * prevent the parser from combining VGA and DVI into DVI-I. */
+            put16(0x400 + 4 + 2 * 9, 0x700);
+            put16(0x700, 26); rom_image[0x702] = rom_image[0x703] = 1;
+            put16(0x704, 0x9);
+            rom_image[0x706] = 0x11; rom_image[0x707] = 0x90;
+            rom_image[0x70c] = 0x30; rom_image[0x70d] = 0x91;
+            /* Continuation 16: ATOM_GPIO_I2C_INFO (data table 10, original
+             * atombios.h:3204-3231): the two connectors' line muxes 0x90 and
+             * 0x91 on GPIO_VGA_DDC (register index 0x18) and GPIO_DVI_DDC
+             * (0x19), clock EN_1/Y_1/A_1 (bits 17/9/1), data EN_0/Y_0/A_0
+             * (16/8/0); Linux's R4xx quirk (radeon_atombios.c:47-60) moves
+             * the unused mask bits to 25/24. Two 27-byte assignments. */
+            put16(0x400 + 4 + 2 * 10, 0x780);
+            put16(0x780, 4 + 2 * 27); rom_image[0x782] = rom_image[0x783] = 1;
+            for (unsigned line = 0; line < 2; line++) {
+                unsigned at = 0x784 + line * 27;
+                for (unsigned r = 0; r < 8; r++) put16(at + 2 * r, 0x18 + line);
+                rom_image[at + 16] = (uint8_t)(0x90 + line);
+                const uint8_t shifts[8] = {17, 17, 9, 1, 16, 16, 8, 0};
+                memcpy(rom_image + at + 17, shifts, 8);
+            }
+        }
     }
 }
 
@@ -710,6 +1209,23 @@ static int p_user_pin(void *ctx, uint32_t pid, linuxdrm_u64 addr, uint32_t pages
 static void p_user_unpin(void *ctx, void *token)
 { (void)ctx; CHECK(token && user_live); user_unpins++; user_live--; }
 
+/* fx-radeonops final round: power_supply_is_system_supplied's source
+ * (linuxdrm.h power_supplied); the answer and the number of questions. */
+static int ac_answer = 1;
+static unsigned ac_questions;
+static int p_power_supplied(void *ctx) { (void)ctx; ac_questions++; return ac_answer; }
+/* fx-radeonops row 4: the kernel platform's stolen_memory over a fixture
+ * boot map, with the kernel's rule (linuxdrm/stolen_rule.h). */
+static const struct ciuki_e820 *boot_e820;
+static uint32_t boot_e820_count;
+static unsigned stolen_questions;
+static int p_stolen_memory(void *ctx, linuxdrm_u64 base, linuxdrm_u64 bytes, const char **reason)
+{
+    (void)ctx;
+    stolen_questions++;
+    return linuxdrm_stolen_rule(boot_e820, boot_e820_count, base, bytes, reason) ? -13 : 0;
+}
+
 /* The kernel's shared Linux DRM services (one per boot, 12.1). */
 static struct linuxdrm_platform services = {
     .alloc = p_alloc, .free = p_free, .now_ns = p_now, .delay_us = p_delay, .step = p_step, .log = NULL,
@@ -718,6 +1234,7 @@ static struct linuxdrm_platform services = {
     .irq_save = p_irq_save, .irq_restore = p_irq_restore, .wake = p_wake, .firmware = p_firmware,
     .firmware_release = p_firmware_release, .agp = &agp_seam,
     .user_pin = p_user_pin, .user_unpin = p_user_unpin, .user_plain = p_user_plain,
+    .vmap = p_vmap, .vunmap = p_vunmap, .power_supplied = p_power_supplied, .stolen_memory = p_stolen_memory,
 };
 
 /* PRESENT (gpu-platform-complete.md 4.8): the owner's scanout copy. */
@@ -741,12 +1258,32 @@ static int p_present(void *ctx, void *client, const struct radeon_kms_image *ima
     return 0;
 }
 
+/* The host's retained whole-VRAM mapping and modeled effective cache type.
+ * Faults affect metadata only, never the TTM cache request. */
+static int iomap_fault;
+void rk_iomap_fault(int fault) { iomap_fault = fault; }
+static int p_io_query(void *ctx, const void *address, unsigned bytes,
+                       unsigned long long *physical, int *applied)
+{
+    (void)ctx;
+    uintptr_t at = (uintptr_t)address, first = (uintptr_t)m.vram;
+    if (!first || at < first || at - first >= VRAM_BYTES || bytes > VRAM_BYTES - (at - first)) return -2;
+    *physical = APER_BASE + (at - first);
+    *applied = iomap_fault == 1 ? LINUXDRM_CACHING_UC :
+               iomap_fault == 2 ? LINUXDRM_CACHING_CACHED :
+               iomap_fault == 5 ? 99 : LINUXDRM_CACHING_WC;
+    if (iomap_fault == 3) return -13;
+    if (iomap_fault == 4) (*physical)++;
+    if (iomap_fault == 6) return -95;
+    return 0;
+}
+
 static struct radeon_kms_platform platform = {
     .services = &services, .read = reg_read, .write = reg_write, .read8 = reg_read8, .write8 = reg_write8,
     .config = p_config, .copy_from_user = p_from_user, .copy_to_user = p_to_user, .fault = p_fault,
     .register_base = REG_BASE, .register_window = register_window, .register_bytes = REG_BYTES,
     .aperture_base = APER_BASE, .aperture_bytes = VRAM_BYTES, .rom = p_rom, .rom_release = p_rom_release,
-    .present = p_present,
+    .present = p_present, .io_query = p_io_query,
 };
 
 static int firmware_matches(const char *file)
@@ -820,6 +1357,67 @@ static void unload_and_check(void)
     CHECK(radeon_kms_bind(&platform) == 0);
 }
 
+static void test_diagnostics(void)
+{
+    static const unsigned devices[] = {0x5144, 0x514c, 0x4150, 0x4a49};
+    for (unsigned board = 0; board < sizeof(devices) / sizeof(devices[0]); board++) {
+        struct radeon_kms_params p = params();
+        /* Runtime diagnostic fixture: enough backing for the entire 32 MiB
+         * aperture sweep, including every simultaneously retained test BO.
+         * The production defaults and memory budgets stay unchanged. */
+        p.gartsize_mib = 32; p.tt_pool_bytes = 64ull << 20; p.agpmode = -1;
+        CHECK(!p.testing && !p.benchmarking);
+        CHECK(!load_with(devices[board], RK_BUS_AGP, 0, &p));
+        struct radeon_kms_status baseline, after;
+        radeon_kms_status(&baseline);
+        unload_and_check();
+        p.testing = 3; p.benchmarking = 2;
+        CHECK(!load_with(devices[board], RK_BUS_AGP, 0, &p));
+        int test = 0, benchmark = 0;
+        rk_diagnostic_options(&test, &benchmark);
+        CHECK(test == 3 && benchmark == 2);
+        radeon_kms_status(&after);
+        CHECK(after.accel_working && !after.quarantined && after.bo_live == baseline.bo_live && !after.bo_delayed);
+        CHECK(m.blits > 1024 && m.blit_bytes > (1ull << 30));
+        struct linuxdrm_stats stats;
+        linuxdrm_get_stats(radeon_kms_layer_device(), &stats);
+        CHECK(!stats.warns && !m.faults);
+        unload_and_check();
+        p.testing = p.benchmarking = 0;
+        CHECK(!load_with(devices[board], RK_BUS_AGP, 0, &p));
+        rk_diagnostic_options(&test, &benchmark);
+        CHECK(!test && !benchmark && !m.blits); /* no option leaks across load */
+        if (board == 2) {
+            /* Real allocation failures at successive points inside both
+             * complete optional routines. Never fake copy/fence success. */
+            for (unsigned kind = 0; kind < 2; kind++) for (unsigned at = 1; at <= 12; at++) {
+                diagnostic_allocations = 0; diagnostic_fail_at = at;
+                CHECK(!rk_diagnostics(kind ? 0 : 1, kind ? 2 : 0));
+                diagnostic_fail_at = 0;
+                CHECK(diagnostic_allocations >= at);
+                radeon_kms_status(&after);
+                linuxdrm_get_stats(radeon_kms_layer_device(), &stats);
+                CHECK(after.bo_live == baseline.bo_live && !after.bo_delayed && !stats.warns);
+            }
+            /* Retain every original benchmark selector, size sweep and
+             * iteration count. Large allocations may fail within this
+             * fixture's real VRAM/GTT capacity; cleanup still owns no
+             * unacquired pin and the smaller copies must actually run. */
+            for (int selector = 1; selector <= 8; selector++) {
+                unsigned before = m.blits;
+                CHECK(!rk_diagnostics(0, selector) && m.blits > before);
+                radeon_kms_status(&after);
+                linuxdrm_get_stats(radeon_kms_layer_device(), &stats);
+                CHECK(after.bo_live == baseline.bo_live && !after.bo_delayed && !stats.warns);
+            }
+            unsigned before = m.blits;
+            CHECK(!rk_diagnostics(2, 9) && m.blits == before); /* one ring; unknown benchmark */
+        }
+        unload_and_check();
+    }
+    puts("diagnostics: original move/sync + 1024-copy benchmark on R100/R200/R300/R420, all eight selectors/sweeps, whole-aperture cleanup, option reset and 24 allocation failures PASS");
+}
+
 static unsigned long long s_vram_start(void)
 {
     struct rk_status s;
@@ -855,18 +1453,24 @@ static void test_identity(void)
     unsigned accepted = 0, family, flags, per[CHIP_LAST] = {0};
     for (unsigned d = 0; d < 0x10000; d++)
         if (!rk_identify(d, &family, &flags)) { accepted++; per[family]++; }
-    CHECK(accepted == 93);
+    CHECK(accepted == 133);   /* fx-radeonops row 4: + the 10 RS100/RS200/RS300 IGP IDs */
+    CHECK(per[CHIP_RS100] == 2 && per[CHIP_RS200] == 4 && per[CHIP_RS300] == 4);
+    CHECK(!rk_identify(0x4337, &family, &flags) && family == CHIP_RS200 && (flags & RADEON_IS_IGP));
+    CHECK(!rk_identify(0x7834, &family, &flags) && family == CHIP_RS300 && (flags & RADEON_NEW_MEMMAP));
+    CHECK(rk_identify(0x5a41, &family, &flags) != 0); /* RS400 (own IGP GART) */
+    CHECK(per[CHIP_R100] == 4 && per[CHIP_RV100] == 6 && per[CHIP_RV200] == 4);
+    CHECK(per[CHIP_R200] == 4 && per[CHIP_RV250] == 5 && per[CHIP_RV280] == 7);
     CHECK(per[CHIP_R300] == 8 && per[CHIP_R350] == 8 && per[CHIP_RV350] == 13 && per[CHIP_RV380] == 15);
     CHECK(per[CHIP_R420] == 15 && per[CHIP_R423] == 22 && per[CHIP_RV410] == 12);
-    CHECK(rk_identify(0x5144, &family, &flags) != 0); /* R100 QD */
-    CHECK(rk_identify(0x514c, &family, &flags) != 0); /* R200 QL */
+    CHECK(!rk_identify(0x5144, &family, &flags) && family == CHIP_R100);
+    CHECK(!rk_identify(0x514c, &family, &flags) && family == CHIP_R200);
     CHECK(rk_identify(0x5954, &family, &flags) != 0); /* RS480 IGP (Xpress 200M) */
     CHECK(rk_identify(0x7140, &family, &flags) != 0); /* RV515 */
     CHECK(!rk_identify(0x4e44, &family, &flags) && family == CHIP_R300);
     CHECK(!rk_identify(0x5b60, &family, &flags) && family == CHIP_RV380);
     CHECK(!rk_identify(0x4a49, &family, &flags) && family == CHIP_R420);
     CHECK(!rk_identify(0x5d52, &family, &flags) && family == CHIP_R423); /* X850 XT (decision D1) */
-    printf("identity: %u admitted IDs (R300 8, R350 8, RV350 13, RV380 15, R420 15, R423 22, RV410 12) PASS\n", accepted);
+    printf("identity: %u KMS IDs, discrete R100/R200 and R300/R4xx, RS100/RS200/RS300 IGPs PASS\n", accepted);
 }
 
 struct board { unsigned device, bus; int atom; const char *name, *asic, *firmware; bool pcie_gart; };
@@ -878,6 +1482,52 @@ static const struct board boards[] = {
     {0x4a49, RK_BUS_AGP, 0, "R420 Radeon X800 (AGP, COMBIOS)", "r420_asic", "R420_cp.bin", false},
     {0x5549, RK_BUS_PCIE, 1, "R423 Radeon X800 (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
     {0x5e4b, RK_BUS_PCIE, 1, "RV410 Radeon X700 (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5144, RK_BUS_AGP, 0, "R100 Radeon QD (AGP, COMBIOS)", "r100_asic", "R100_cp.bin", false},
+    {0x5159, RK_BUS_PCI, 0, "RV100 Radeon QY (PCI, COMBIOS)", "r100_asic", "R100_cp.bin", false},
+    {0x5157, RK_BUS_AGP, 0, "RV200 Radeon QW (AGP, COMBIOS)", "r100_asic", "R100_cp.bin", false},
+    {0x514c, RK_BUS_AGP, 0, "R200 Radeon QL (AGP, COMBIOS)", "r200_asic", "R200_cp.bin", false},
+    {0x4966, RK_BUS_AGP, 0, "RV250 Radeon If (AGP, COMBIOS)", "r200_asic", "R200_cp.bin", false},
+    {0x5960, RK_BUS_AGP, 0, "RV280 Radeon 9200 (AGP, COMBIOS)", "r200_asic", "R200_cp.bin", false},
+    {0x5965, RK_BUS_AGP, 0, "RV280 5965 (AGP, COMBIOS)", "r200_asic", "R200_cp.bin", false},
+    /* Remaining frozen primary IDs; AGP/PCIe capabilities are explicit fixture inputs. */
+    {0x3151, RK_BUS_PCIE, 0, "RV380 3151 (PCIe, COMBIOS)", "r300_asic_pcie", "R300_cp.bin", true},
+    {0x3152, RK_BUS_PCIE, 0, "RV380 3152 (PCIe, COMBIOS)", "r300_asic_pcie", "R300_cp.bin", true},
+    {0x3155, RK_BUS_PCIE, 0, "RV380 3155 (PCIe, COMBIOS)", "r300_asic_pcie", "R300_cp.bin", true},
+    {0x4155, RK_BUS_AGP, 0, "RV350 4155 (AGP, COMBIOS)", "r300_asic", "R300_cp.bin", false},
+    {0x4a4f, RK_BUS_AGP, 1, "R420 4a4f (AGP, ATOM)", "r420_asic", "R420_cp.bin", false},
+    {0x4a54, RK_BUS_AGP, 1, "R420 4a54 (AGP, ATOM)", "r420_asic", "R420_cp.bin", false},
+    {0x4b48, RK_BUS_AGP, 1, "R420 4b48 (AGP, ATOM)", "r420_asic", "R420_cp.bin", false},
+    {0x4b49, RK_BUS_AGP, 1, "R420 4b49 (AGP, ATOM)", "r420_asic", "R420_cp.bin", false},
+    {0x4b4a, RK_BUS_AGP, 1, "R420 4b4a (AGP, ATOM)", "r420_asic", "R420_cp.bin", false},
+    {0x4b4b, RK_BUS_AGP, 1, "R420 4b4b (AGP, ATOM)", "r420_asic", "R420_cp.bin", false},
+    {0x4b4c, RK_BUS_AGP, 1, "R420 4b4c (AGP, ATOM)", "r420_asic", "R420_cp.bin", false},
+    {0x5462, RK_BUS_PCIE, 0, "RV380 5462 (PCIe, COMBIOS)", "r300_asic_pcie", "R300_cp.bin", true},
+    {0x554c, RK_BUS_PCIE, 1, "R423 554c (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x554d, RK_BUS_PCIE, 1, "R423 554d (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x554e, RK_BUS_PCIE, 1, "R423 554e (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x554f, RK_BUS_PCIE, 1, "R423 554f (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5550, RK_BUS_PCIE, 1, "R423 5550 (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x564a, RK_BUS_PCIE, 1, "RV410 564a (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x564b, RK_BUS_PCIE, 1, "RV410 564b (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x564f, RK_BUS_PCIE, 1, "RV410 564f (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5652, RK_BUS_PCIE, 1, "RV410 5652 (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5653, RK_BUS_PCIE, 1, "RV410 5653 (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5657, RK_BUS_PCIE, 1, "RV410 5657 (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5d48, RK_BUS_PCIE, 1, "R423 5d48 (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5d49, RK_BUS_PCIE, 1, "R423 5d49 (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5d4a, RK_BUS_PCIE, 1, "R423 5d4a (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5d4c, RK_BUS_PCIE, 1, "R423 5d4c (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5d4d, RK_BUS_PCIE, 1, "R423 5d4d (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5d4e, RK_BUS_PCIE, 1, "R423 5d4e (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5d4f, RK_BUS_PCIE, 1, "R423 5d4f (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5d50, RK_BUS_PCIE, 1, "R423 5d50 (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5d52, RK_BUS_PCIE, 1, "R423 5d52 (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5e48, RK_BUS_PCIE, 1, "RV410 5e48 (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5e4a, RK_BUS_PCIE, 1, "RV410 5e4a (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5e4b, RK_BUS_PCIE, 1, "RV410 5e4b (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5e4c, RK_BUS_PCIE, 1, "RV410 5e4c (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5e4d, RK_BUS_PCIE, 1, "RV410 5e4d (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5e4f, RK_BUS_PCIE, 1, "RV410 5e4f (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
 };
 
 static void test_bringup(const struct board *b)
@@ -887,6 +1537,10 @@ static void test_bringup(const struct board *b)
     struct radeon_kms_counters k;
     int r = load(b->device, b->bus, b->atom);
     CHECK(r == 0);
+    if (r) {
+        fprintf(stderr, "bring-up %s failed: %d (%s)\n", b->name, r, radeon_kms_provider_reason());
+        return;
+    }
     CHECK(rk_status(&s) == 0);
     radeon_kms_status(&st);
     CHECK(st.loaded && st.accel_working && !st.quarantined);
@@ -897,6 +1551,7 @@ static void test_bringup(const struct board *b)
     /* Decision D4: the BIOS-table units ran on the ROM the platform served. */
     CHECK(rom_maps >= 1 && s.have_bios && s.is_atom_bios == b->atom);
     if (!b->atom) CHECK(s.default_sclk == COMBIOS_SCLK && s.default_mclk == COMBIOS_MCLK); /* COMBIOS PLL table */
+    else CHECK(s.default_sclk == ATOM_SCLK && s.default_mclk == ATOM_MCLK);
     CHECK(m.reg[BIOS_7_SCRATCH / 4] != 0 || b->atom); /* COMBIOS: RADEON_DRV_LOADED */
     /* Decision D6: 64 MiB of GART by default (radeon.gartsize). */
     CHECK(s.gtt_size == 64ull << 20 && st.gtt_bytes == 64ull << 20 && s.gtt_end - s.gtt_start + 1 == 64ull << 20);
@@ -905,13 +1560,17 @@ static void test_bringup(const struct board *b)
     if (b->pcie_gart) CHECK(s.gart_table_offset >= st.heap_first && s.gart_table_offset < st.heap_end);
     CHECK(!strncmp(firmware_last, "radeon/", 7) && !strcmp(firmware_last + 7, b->firmware));
     CHECK(firmware_matches(b->firmware));
-    CHECK(s.wb_enabled && m.reg[SCRATCH_UMSK / 4] == 0xff && m.reg[SCRATCH_ADDR / 4] == (uint32_t)s.wb_gpu);
+    unsigned family = 0, flags = 0;
+    CHECK(!rk_identify(b->device, &family, &flags));
+    bool wb = family >= CHIP_R300; /* radeon_wb_init disables unreliable pre-R300 writeback. */
+    CHECK(s.wb_enabled == wb && m.reg[SCRATCH_UMSK / 4] == (wb ? 0xffu : 0u));
+    CHECK(m.reg[SCRATCH_ADDR / 4] == (uint32_t)s.wb_gpu);
     CHECK(m.reg[CP_RB_BASE / 4] == (uint32_t)s.ring_gpu);
-    CHECK((m.reg[CP_RB_CNTL / 4] & 0x3f) == 17 && !(m.reg[CP_RB_CNTL / 4] & RB_NO_UPDATE)); /* 1 MiB ring */
+    CHECK((m.reg[CP_RB_CNTL / 4] & 0x3f) == 17 && !!(m.reg[CP_RB_CNTL / 4] & RB_NO_UPDATE) == !wb);
     CHECK(m.reg[CP_CSQ_CNTL / 4] == (4u << 28));                                              /* PRIBM_INDBM */
     CHECK(m.config[4] & 4);                                                                   /* bus master */
     CHECK(s.ring_gpu >= s.gtt_start && s.ring_gpu < s.gtt_end);                                /* fetched through the GART */
-    CHECK(m.ring_packets > 20 && m.ib_runs >= 1 && m.scratch_writebacks >= 2 && m.unmapped == 0 && m.sw_ints >= 1);
+    CHECK(m.ring_packets > 20 && m.ib_runs >= 1 && m.scratch_writebacks >= (wb ? 2u : 0u) && m.unmapped == 0 && m.sw_ints >= 1);
     CHECK(s.last_fence_seq >= 1);
     /* Decision D5: the module's request_irq reached the owner's line (the
      * layer's irq_attach); the ring/IB tests' fences were signalled by the
@@ -931,6 +1590,39 @@ static void test_bringup(const struct board *b)
     CHECK(m.reg[BIOS_6_SCRATCH / 4] == 0x5 && m.reg[BIOS_7_SCRATCH / 4] == 0);
 }
 
+/* The older ASICs use the same upstream AGP backend, without converting
+ * a DRI1 offset into a GEM handle. Exercise the bridge/GATT and GEM
+ * lifetimes with the real R100/R200 ASIC tables, not only PCI fallback. */
+static void test_classic_agp(void)
+{
+    memset(&agpb, 0, sizeof(agpb));
+    agpb.present = 1;
+    agpb.cant_use_aperture = 1; /* The CiukiOS bridge maps backing pages, not the aperture. */
+    for (unsigned i = 0; i < sizeof(boards) / sizeof(boards[0]); i++) {
+        const struct board *b = &boards[i];
+        unsigned family = 0, flags = 0;
+        CHECK(!rk_identify(b->device, &family, &flags));
+        if (family >= CHIP_R300 || b->bus != RK_BUS_AGP) continue;
+        struct rk_status s;
+        struct radeon_kms_file *file = NULL;
+        unsigned handle = 0;
+        CHECK(!load(b->device, b->bus, b->atom));
+        CHECK(!rk_status(&s) && s.accel_working && s.agp_head && (s.flags & 0x00080000u));
+        CHECK(agpb.acquired && agpb.enabled_mode && agp_live());
+        CHECK(!radeon_kms_open(CLIENT_A, &file));
+        CHECK(!rk_gem_create(file, 8192, GEM_DOMAIN_GTT, 0, &handle));
+        unsigned long long offset = 0;
+        CHECK(!rk_gem_mmap(file, handle, &offset));
+        CHECK(!map_copy(file, offset, 8192, 0, NULL, 0x5a, 8192));
+        CHECK(!rk_gem_close(file, handle));
+        radeon_kms_close(file);
+        unload_and_check();
+        CHECK(!agpb.acquired && !agp_live());
+    }
+    memset(&agpb, 0, sizeof(agpb));
+    puts("R100/R200 AGP: upstream ASIC/GART, GATT-backed GEM mapping and complete teardown PASS");
+}
+
 /* GEM and CS end to end through the upstream ioctls. */
 static void test_gem(const struct board *b)
 {
@@ -941,6 +1633,7 @@ static void test_gem(const struct board *b)
     int major, minor, patch, pinned;
     char name[16];
     CHECK(load(b->device, b->bus, b->atom) == 0);
+    CHECK(radeon_kms_ddx_open(1001, 17) == -13); /* no native DDX on the UMS subheap */
     CHECK(radeon_kms_open(CLIENT_A, &f) == 0 && f);
     CHECK(rk_version(f, &major, &minor, &patch, name, sizeof(name)) == 0 && major == 2 && minor == 50 && !strcmp(name, "radeon"));
     CHECK(rk_info(f, INFO_DEVICE_ID, &v) == 0 && v == b->device);
@@ -1407,6 +2100,37 @@ static void test_replay(void)
     unload_and_check();
 }
 
+/* Round 12: ATI 6.14.6 DRI2 -> EXA CP copy -> libdrm 2.4.110 BO/CS.
+ * Byte-oracled by test_radeon_ddx.py. This proves real kernel checker,
+ * relocation and CP submission, not 2D pixels or the KMS display lifecycle. */
+static void test_ddx_copy_stream(void)
+{
+    struct radeon_kms_file *f = NULL;
+    struct replay_bo bos[4];
+    unsigned nbos = 0, n = 0;
+    CHECK(load(0x4150, RK_BUS_AGP, 0) == 0 && radeon_kms_open(CLIENT_A, &f) == 0);
+    unsigned before = m.ib_runs;
+    cp_async = 1;
+    int r = replay_file("tests/host/radeon_kms_r300_present_ddx.cs", f, bos, &nbos, 0, &n);
+    CHECK(r == 0 && n == 1 && nbos == 2);
+    CHECK(m.cp_pending && m.ib_runs == before); /* queued without a per-CS CPU wait */
+    p_step(NULL);
+    CHECK(rk_idle() == 0 && m.ib_runs == before + 1);
+    cp_async = 0;
+    for (unsigned i = 0; i < nbos; i++) {
+        unsigned mem = 0;
+        unsigned long long gpu = 0;
+        int pinned = 0;
+        CHECK(rk_bo_where(f, bos[i].handle, &mem, &gpu, &pinned) == 0 && mem == 2);
+        unsigned reg = i == 0 ? 0x142c : 0x1428; /* DST/SRC_PITCH_OFFSET */
+        CHECK((m.reg[reg / 4] & 0x003fffff) == ((unsigned)gpu >> 10));
+    }
+    CHECK(m.reg[0x143c / 4] == ((32u << 16) | 64)); /* DST_HEIGHT_WIDTH */
+    radeon_kms_close(f);
+    unload_and_check();
+    puts("ATI DRI2/EXA copy stream: real r300_cs_parse, source/destination relocations and CP IB PASS");
+}
+
 
 /* Round 3: the first rendered triangle in the host model. Mesa 21.3.9 r300's
  * glClear + glBegin(GL_TRIANGLES) red triangle on a 64x32 drawable
@@ -1509,8 +2233,11 @@ static void test_present(void)
     /* a CS that writes the object first: PRESENT waits for its fence */
     struct rk_reloc rel[] = {{h, 0, GEM_DOMAIN_GTT, 0}};
     uint32_t ib[] = {PACKET0(RB3D_COLOROFFSET0, 0), 0, PACKET3(NOP, 0), 0};
-    CHECK(rk_cs(f, ib, 4, rel, 1) == 0);
-    CHECK(rk_present(f, h, 0, 256, 64, 32, 4) == 0);
+    cp_async = 1;
+    CHECK(rk_cs(f, ib, 4, rel, 1) == 0 && m.cp_pending);
+    unsigned runs = m.ib_runs;
+    CHECK(rk_present(f, h, 0, 256, 64, 32, 4) == 0 && !m.cp_pending && m.ib_runs > runs);
+    cp_async = 0;
     CHECK(shown.calls == 1 && shown.client == CLIENT_A && shown.width == 64 && shown.height == 32 && shown.cpp == 4 &&
           shown.pitch == 256);
     CHECK(!memcmp(shown.rows, img, sizeof(img)));
@@ -1549,7 +2276,7 @@ static void test_present(void)
     CHECK(shown.calls == 3);
     /* the Gallium present stream (sdk/gallium/r300.c, recorded by
      * gallium_r300_test.c): the triangle, the util_blitter copy into the
-     * linear GTT object (a textured point the model does not sample), then
+     * linear GTT object (a nearest-sampled textured point), then
      * the PRESENT of that object */
     radeon_kms_close(f);
     unload_and_check();
@@ -1560,6 +2287,15 @@ static void test_present(void)
     if (r) fprintf(stderr, "  present stream: %d after %u CS (%s)\n", r, n, m.last_fault);
     CHECK(r == 0 && n >= 2 && shown.calls == 4 && shown.width == 64 && shown.height == 32 && shown.cpp == 4 &&
           shown.pitch == 256);
+    CHECK(!rk_ddx_model_3d_errors());
+    unsigned red = 0, black = 0;
+    for (unsigned y = 0; y < 32; y++) for (unsigned x = 0; x < 64; x++) {
+        uint32_t pixel;
+        memcpy(&pixel, shown.rows + y * 256 + x * 4, sizeof(pixel));
+        if ((pixel & 0xffffff) == 0xff0000) red++;
+        if ((pixel & 0xffffff) == 0) black++;
+    }
+    CHECK(red == 256 && black == 1792);
     radeon_kms_status(&st);
     CHECK(st.presents == 1 && !st.quarantined);
     radeon_kms_close(f);
@@ -1960,8 +2696,8 @@ static void test_owner(void)
     struct radeon_kms_file *f = NULL;
     struct radeon_kms_status st;
     CHECK(radeon_kms_unbind() == 0);   /* the owner binds the port itself */
-    /* identity: R100/R200 stay with the DRI1 port */
-    owner_board(0x5144, RK_BUS_AGP); o = owner_host(0x5144);
+    /* Unsupported silicon never acquires the shared owner. */
+    owner_board(0x7140, RK_BUS_AGP); o = owner_host(0x7140);
     CHECK(radeon_kms_owner_prepare(&o) == -95 && radeon_kms_owner_state() == RADEON_KMS_IDLE);
     /* D8: a BIOS layout with VRAM away from BAR0 is relocated by upstream;
      * the owner rebases its 2D surfaces before its idle proof. */
@@ -2074,6 +2810,46 @@ static int bounded(int (*fn)(void), unsigned seconds)
         return -2;
     }
     return WIFEXITED(status) ? WEXITSTATUS(status) : -3;
+}
+
+int rk_pll_update(int second);
+static int pll_stuck(void)
+{
+    int before = failures;
+    struct linuxdrm_stats stats;
+    unsigned long long allocations = live_allocs;
+    unsigned long long start = m.clock_us;
+    CHECK(rk_pll_update(m.pll_busy_index == 0x2b) == -110);
+    linuxdrm_get_stats(radeon_kms_layer_device(), &stats);
+    CHECK(stats.quarantined && stats.hangs && !m.pll_updates && live_allocs == allocations);
+    CHECK(m.pll_reads && m.pll_reads <= 500000);
+    if (m.pll_stopped_clock) CHECK(m.pll_reads >= 100000);
+    else CHECK(m.clock_us - start >= 500000 && m.clock_us - start <= 501000);
+    /* A timed-out driver stays retained and refuses another entry. */
+    unsigned reads = m.pll_reads;
+    CHECK(linuxdrm_poll(radeon_kms_layer_device()) < 0 && reads == m.pll_reads);
+    return failures != before;
+}
+static void test_pll_deadlines(void)
+{
+    CHECK(!load(0x5144, RK_BUS_PCI, 0));
+    for (unsigned head = 0; head < 2; head++) {
+        m.pll_busy_index = head ? 0x2b : 0x03;
+        m.pll[m.pll_busy_index] = 0x123;
+        m.pll_clear_after = 3;
+        m.pll_reads = m.pll_updates = 0;
+        CHECK(!rk_pll_update(head) && m.pll_reads >= 4 && m.pll_updates == 1 &&
+              (m.pll[m.pll_busy_index] & ~0x8000u) == 0x123);
+        m.pll_clear_after = m.pll_reads = m.pll_updates = 0;
+        CHECK(!bounded(pll_stuck, 10));
+        m.pll_stopped_clock = 1;
+        CHECK(!bounded(pll_stuck, 10));
+        m.pll_stopped_clock = 0;
+    }
+    m.pll_busy_index = 0;
+    unload_and_check();
+    puts("legacy KMS PLL: both real update loops, delayed completion, 500 ms timeout, stopped-clock ceiling; "
+         "no update on failure, real DRM quarantine/retention PASS");
 }
 
 /* Finding 2, in the child: the lent mapping is revoked while upstream
@@ -2360,7 +3136,7 @@ static void test_backend(void)
     CHECK(radeon_kms_unbind() == 0);
     owner_board(0x4150, RK_BUS_AGP);
     /* an ID outside the frozen list is not this backend's */
-    env.device = 0x5144;
+    env.device = 0x7140;
     rkb_configure(&env);
     CHECK(!rkb_selected());
     env.device = 0x4150;
@@ -2456,6 +3232,165 @@ static void test_backend(void)
         for (unsigned y = 0; y < 8; y++) clipped &= !memcmp(scanout + y * 256, wide + y * 128, 256);
         CHECK(clipped && !memcmp(scanout + 8 * 256, img + 8 * 64, 256));
     }
+    /* fx-gpuhist round 24 (lead decision 4): a window drawable's client.
+     * Its OPEN of the whole mode's size gets no scanout name (its frame
+     * reaches the screen only through the window's boxes); its PRESENT_WINDOW
+     * (adapter.h present_window_bo) copies the recorded object box by box with
+     * the CPU fallback (the retained CP released, the writers' wait,
+     * h_present at the box). Scaled to this 64x32 scanout: the client's 32x24
+     * plane (the object's rows from (8,4)) is a window at 16,4, lower right
+     * part covered: box 1 (16,4)-(40,28), box 2 (40,4)-(48,16); every scanout
+     * pixel compared. */
+    {
+        struct rkb_info wi;
+        CHECK(rkb_window_layout(64, 32, &wi) == 0 && wi.front == 0 && wi.width == 64);
+        memset(scanout, 0, sizeof(scanout));
+        static const unsigned boxes[2][6] = {{0, 0, 16, 4, 24, 24}, {24, 0, 40, 4, 8, 12}};
+        unsigned w0 = rkb_window_presents();
+        CHECK(rk_cs(f, ib, 4, rel, 1) == 0 && radeon_kms_owner_retained() == 2);   /* a parked claim to release */
+        CHECK(rkb_present_window(radeon_kms_file_layer(f), h, 4 * 256 + 8 * 4, 256, 32, 24, 4, boxes, 2) == 0);
+        CHECK(radeon_kms_owner_retained() == 0 && !CSQ_RUNNING() && rkb_window_presents() == w0 + 1);
+        unsigned bad = 0;
+        for (unsigned y = 0; y < 32; y++)
+            for (unsigned x = 0; x < 64; x++) {
+                int in = (x >= 16 && x < 40 && y >= 4 && y < 28) || (x >= 40 && x < 48 && y >= 4 && y < 16);
+                uint32_t want = in ? img[(y - 4 + 4) * 64 + (x - 16 + 8)] : 0, got;
+                memcpy(&got, scanout + y * 256 + x * 4, 4);
+                bad += got != want;
+            }
+        CHECK(!bad);
+        /* Refused before any copy: a rectangle beyond the client's plane,
+         * another depth; no box is the idle proof alone. */
+        static const unsigned beyond[1][6] = {{9, 0, 16, 4, 24, 24}};   /* 9 + 24 > 32 */
+        memset(scanout, 0, sizeof(scanout));
+        CHECK(rkb_present_window(radeon_kms_file_layer(f), h, 4 * 256 + 8 * 4, 256, 32, 24, 4, beyond, 1) == -22);
+        CHECK(rkb_present_window(radeon_kms_file_layer(f), h, 0, 256, 32, 24, 2, boxes, 2) == -13);
+        CHECK(rkb_present_window(radeon_kms_file_layer(f), h, 4 * 256 + 8 * 4, 256, 32, 24, 4, boxes, 0) == 0);
+        unsigned zero = 0;
+        for (unsigned i = 0; i < sizeof(scanout); i++) zero += scanout[i] != 0;
+        CHECK(!zero && rkb_window_presents() == w0 + 1);
+        /* fx-gpuhist round 25 (lead decision 2): the adapter holds the
+         * frame's object, not the handle: a copy of `img` in a new object,
+         * held, its handle closed (GEM_CLOSE), still copied box by box from
+         * the held object; the put frees it. */
+        {
+            unsigned hc = 0;
+            unsigned long long offc = 0;
+            void *frame = NULL;
+            CHECK(rk_gem_create(f, 64 * 1024, GEM_DOMAIN_GTT, 0, &hc) == 0 && rk_gem_mmap(f, hc, &offc) == 0 &&
+                  map_copy(f, offc, 64 * 1024, 0, img, 0, 64 * 32 * 4) == 0);
+            unsigned holds0 = rkb_holds();
+            CHECK(rkb_hold(radeon_kms_file_layer(f), 0x7777, &frame) == -2 && !frame);   /* ENOENT */
+            CHECK(rkb_hold(radeon_kms_file_layer(f), hc, &frame) == 0 && frame && rkb_holds() == holds0 + 1);
+            CHECK(rk_gem_close(f, hc) == 0);
+            CHECK(rkb_present_window_frame(radeon_kms_file_layer(f), frame, hc, 4 * 256 + 8 * 4, 256, 32, 24, 4,
+                                           boxes, 2) == 0 && rkb_window_presents() == w0 + 2);
+            bad = 0;
+            for (unsigned y = 0; y < 32; y++)
+                for (unsigned x = 0; x < 64; x++) {
+                    int in = (x >= 16 && x < 40 && y >= 4 && y < 28) || (x >= 40 && x < 48 && y >= 4 && y < 16);
+                    uint32_t want = in ? img[(y - 4 + 4) * 64 + (x - 16 + 8)] : 0, got;
+                    memcpy(&got, scanout + y * 256 + x * 4, 4);
+                    bad += got != want;
+                }
+            CHECK(!bad);
+            CHECK(rkb_present_window_frame(radeon_kms_file_layer(f), NULL, hc, 0, 256, 32, 24, 4, boxes, 2) == -22);
+            rkb_put(radeon_kms_file_layer(f), frame);
+            CHECK(rkb_holds() == holds0);
+            memset(scanout, 0, sizeof(scanout));
+            printf("backend window present (fx-gpuhist round 25): the held frame's handle closed, the object still "
+                   "copied box by box (every pixel compared); an unknown handle ENOENT, no frame EINVAL; the put "
+                   "releases it PASS\n");
+        }
+        /* fx-gpuhist round 26 (lead decision 2): the 5:6:5 frame on a 5:5:5 desktop (16 bpp, pitch 128) converted inside the
+         * copy: the module's admission and bounded writers' wait first (the parked claim released, the CP drained), then the
+         * frame's kernel view read once and the scanout written once with drm_convert_copy (the platform's row copy, one
+         * radeon2d present per rectangle, did not run: the presents counter of the plain copy stays); every pixel of the two
+         * boxes is drm_pixel_0565_to_1555 of the object's, the rest keeps the old bytes; the reverse mode and an equal layout
+         * are refused; the plain 32 bpp present is unchanged (above). */
+        {
+            unsigned hc = 0;
+            unsigned long long offc = 0;
+            void *frame16 = NULL;
+            static uint8_t pix[64 * 1024];
+            for (unsigned i = 0; i < sizeof(pix); i++) pix[i] = (uint8_t)(i * 37u + (i >> 7) + 11u);
+            CHECK(rk_gem_create(f, 64 * 1024, GEM_DOMAIN_GTT, 0, &hc) == 0 && rk_gem_mmap(f, hc, &offc) == 0 &&
+                  map_copy(f, offc, 64 * 1024, 0, pix, 0, sizeof(pix)) == 0);
+            CHECK(rkb_hold(radeon_kms_file_layer(f), hc, &frame16) == 0 && frame16);
+            struct radeon_kms_present_stats ps0, ps1;
+            radeon_kms_present_stats(&ps0);
+            rkb_set_format(16, 128, 5);
+            CHECK(rkb_frame_mode() == 1u);   /* DRM_CONVERT_0565_TO_1555 */
+            for (unsigned i = 0; i < sizeof(scanout); i++) scanout[i] = 0x5a;
+            unsigned char keep[sizeof(scanout)];
+            memcpy(keep, scanout, sizeof(keep));
+            const unsigned off16 = 4 * 256 + 8 * 4;
+            CHECK(rk_cs(f, ib, 4, rel, 1) == 0 && radeon_kms_owner_retained() == 2);   /* a parked claim and a CP to drain */
+            w0 = rkb_window_presents();
+            CHECK(rkb_present_window_convert(radeon_kms_file_layer(f), frame16, hc, off16, 256, 32, 24, 2, boxes, 2, 1u) == 0);
+            CHECK(radeon_kms_owner_retained() == 0 && !CSQ_RUNNING() && rkb_window_presents() == w0 + 1);
+            radeon_kms_present_stats(&ps1);
+            CHECK(ps1.cpu == ps0.cpu);   /* the platform's row copy (h_present) never ran: no plain CPU present counted */
+            CHECK(ps1.prepared == ps0.prepared + 1);   /* the writers' wait passed once, before the CPU read */
+            bad = 0;
+            for (unsigned y = 0; y < 32; y++)
+                for (unsigned x = 0; x < 64; x++) {
+                    int in1 = x >= 16 && x < 40 && y >= 4 && y < 28, in2 = x >= 40 && x < 48 && y >= 4 && y < 16;
+                    uint16_t got, want, src;
+                    memcpy(&got, scanout + y * 128 + x * 2, 2);
+                    memcpy(&want, keep + y * 128 + x * 2, 2);
+                    if (in1 || in2) {
+                        unsigned sx = in1 ? x - 16 : x - 40 + 24, sy = in1 ? y - 4 : y - 4;
+                        memcpy(&src, pix + off16 + sy * 256 + sx * 2, 2);
+                        want = (uint16_t)rkb_pixel_0565_to_1555(src);
+                    }
+                    bad += got != want;
+                }
+            CHECK(!bad);
+            /* the mode must be the screen's; an unknown frame, a rectangle beyond the plane, a tiled or scanout object are
+             * refused before anything is written */
+            memcpy(scanout, keep, sizeof(keep));
+            CHECK(rkb_present_window_convert(radeon_kms_file_layer(f), frame16, hc, off16, 256, 32, 24, 2, boxes, 2, 2u) == -22);
+            CHECK(rkb_present_window_convert(radeon_kms_file_layer(f), NULL, hc, off16, 256, 32, 24, 2, boxes, 2, 1u) == -22);
+            CHECK(rkb_present_window_convert(radeon_kms_file_layer(f), frame16, hc, off16, 256, 32, 24, 2, beyond, 1, 1u) == -22);
+            CHECK(rkb_present_window_convert(radeon_kms_file_layer(f), frame16, hc, 64 * 1024, 256, 32, 24, 2, boxes, 2, 1u) == -22);
+            radeon_kms_present_stats(&ps1);
+            CHECK(!memcmp(scanout, keep, sizeof(keep)) && ps1.prepared == ps0.prepared + 2);   /* only the rectangle beyond the plane passed the wait (the helper then refused it) */
+            /* a lease's PRESENT (present_bo, the object by its handle) converts too, from the origin of the screen */
+            rkb_set_format(16, 128, 5);
+            memcpy(scanout, keep, sizeof(keep));
+            CHECK(rkb_present_bo(radeon_kms_file_layer(f), hc, off16, 256, 32, 24, 2) == 0);
+            bad = 0;
+            for (unsigned y = 0; y < 32; y++)
+                for (unsigned x = 0; x < 64; x++) {
+                    uint16_t got, want, src;
+                    memcpy(&got, scanout + y * 128 + x * 2, 2);
+                    memcpy(&want, keep + y * 128 + x * 2, 2);
+                    if (x < 32 && y < 24) {
+                        memcpy(&src, pix + off16 + y * 256 + x * 2, 2);
+                        want = (uint16_t)rkb_pixel_0565_to_1555(src);
+                    }
+                    bad += got != want;
+                }
+            CHECK(!bad);
+            /* the equal layout (5:6:5 screen, 16 bpp) has no converted copy: the plain present stays the engine's */
+            rkb_set_format(16, 128, 6);
+            CHECK(rkb_frame_mode() == 0 && rkb_present_window_convert(radeon_kms_file_layer(f), frame16, hc, off16, 256, 32, 24, 2,
+                                                                      boxes, 2, 1u) == -22);
+            rkb_put(radeon_kms_file_layer(f), frame16);
+            CHECK(rk_gem_close(f, hc) == 0);
+            rkb_set_format(32, 256, 8);
+            memset(scanout, 0, sizeof(scanout));
+            printf("backend window present (fx-gpuhist round 26): a 5:6:5 frame converted into the boxes of a 5:5:5 scanout "
+                   "after the module's admission and writers' wait (the parked claim released, the CP drained), every pixel "
+                   "compared, the platform's row copy not run; a wrong mode, no frame, a rectangle or offset beyond the "
+                   "object refused before any write PASS\n");
+        }
+        printf("backend window present (fx-gpuhist round 24): a window's whole-mode OPEN gets no scanout name; "
+               "PRESENT_WINDOW of the recorded object into two boxes of a window at 16,4 on the 64x32 scanout, the "
+               "parked CP released first, every pixel compared; a rectangle beyond the plane and another depth refused "
+               "before any copy, no box the idle proof PASS\n");
+    }
     /* Round 7 (design 15.5, D18 replaced): the GPU present. A whole-mode
      * OPEN's layout names the scanout object; Mesa r300's present stream
      * (sdk/gallium/r300.c, recorded by gallium_r300_test.c: the triangle,
@@ -2481,18 +3416,48 @@ static void test_backend(void)
         replay_scanout_name = li.front;
         cp_async = 1;
         unsigned ib0 = m.ib_runs;
+        rkb_counts(&c0);
         int r = replay_file("tests/host/radeon_kms_r300_present_gpu.cs", g, bos, &nbos, 0, &n);
-        cp_async = 0;
         replay_scanout_name = 0;
         if (r) fprintf(stderr, "  gpu present stream: %d after %u CS (%s)\n", r, n, m.last_fault);
         radeon_kms_present_stats(&ps1);
         unsigned scanout_handle = 0;
         for (unsigned i = 0; i < nbos; i++) if (bos[i].old == 6) scanout_handle = bos[i].handle;
-        CHECK(r == 0 && n == 2 && m.ib_runs == ib0 + 2 && scanout_handle);
+        CHECK(r == 0 && n == 2 && scanout_handle);
         CHECK(rk_bo_where(g, scanout_handle, &mem, &gpu, &pinned) == 0 && mem == TTM_PL_VRAM && pinned &&
-              gpu == APER_BASE && m.reg[RB3D_COLOROFFSET0 / 4] == (uint32_t)gpu);
-        CHECK(ps1.gpu == ps0.gpu + 1 && ps1.gpu_waits == ps0.gpu_waits + 1 && ps1.cpu == ps0.cpu);
-        CHECK(radeon_kms_owner_retained() == 2 && !m.cp_pending);   /* parked only after the scanout write */
+              gpu == APER_BASE);
+        CHECK(ps1.gpu == ps0.gpu && ps1.gpu_waits == ps0.gpu_waits && ps1.cpu == ps0.cpu);
+        CHECK(radeon_kms_owner_retained() == 2 && m.cp_pending);
+        rkb_counts(&c);
+        CHECK(c.park_screen_blocked > c0.park_screen_blocked && !c.screen_clear && !c.section_open);
+        /* No completion wait, command progress or time step in the snapshot. */
+        unsigned runs = m.ib_runs, clock = m.clock_us;
+        CHECK(!radeon_kms_scanout_clear() && m.ib_runs == runs && m.clock_us == clock && m.cp_pending);
+        p_step(NULL);
+        CHECK(!m.cp_pending && m.ib_runs == ib0 + 2 && radeon_kms_scanout_clear() &&
+              m.reg[RB3D_COLOROFFSET0 / 4] == (uint32_t)gpu);
+        radeon_kms_present_stats(&ps1);
+        CHECK(ps1.gpu == ps0.gpu + 1 && ps1.gpu_waits == ps0.gpu_waits);
+        /* A snapshot becoming clear does not publish a CPU grant on its
+         * own. Only another park under the presenter can do that. */
+        rkb_counts(&c);
+        CHECK(!c.screen_clear);
+        CHECK(radeon_kms_owner_enter() == 0 && radeon_kms_owner_leave() == 0);
+        rkb_counts(&c);
+        CHECK(c.screen_clear && c.parked && !c.section_open);
+        /* CPU writes must exclude scanout READ fences as well. A NOP CS
+         * with a read-only relocation installs the upstream shared fence. */
+        struct rk_reloc read_scanout[] = {{scanout_handle, GEM_DOMAIN_VRAM, 0, 0}};
+        uint32_t nop[] = {PACKET3(NOP, 0), 0};
+        CHECK(rk_cs(g, nop, 2, read_scanout, 1) == 0 && m.cp_pending && !radeon_kms_scanout_clear());
+        rkb_counts(&c);
+        CHECK(!c.screen_clear && c.parked && !c.section_open);
+        /* Mode handback drains the outstanding read, stops the CP and
+         * restores native 2D before the claim can be released. */
+        env.change_pending = 1;
+        CHECK(rkb_poll() == 0 && !m.cp_pending && !CSQ_RUNNING() && !radeon_kms_owner_retained() && saved_2d_intact());
+        env.change_pending = 0;
+        cp_async = 0;
         /* the scanout object cannot be mapped (pinned VRAM, D3) nor be a CPU PRESENT source */
         unsigned long long so = 0;
         struct radeon_kms_mapping sm;
@@ -2530,7 +3495,8 @@ static void test_backend(void)
           rk_gem_create(f, 4096, GEM_DOMAIN_GTT, 0, &h) == 0);
     rel[0].handle = h;
     rkb_engine_invalidate();
-    CHECK(rk_cs(f, ib, 4, rel, 1) != 0 && radeon_kms_owner_state() == RADEON_KMS_LOST);
+    CHECK(rk_cs(f, ib, 4, rel, 1) != 0 && radeon_kms_owner_state() == RADEON_KMS_LOST &&
+          !radeon_kms_scanout_clear());
     rkb_stats(&bs);
     CHECK(bs.lost && rkb_service_lost() && rkb_engine_quarantined() && !rkb_selected());
     radeon_kms_close(f);
@@ -2547,7 +3513,8 @@ static void test_backend(void)
            "pipelined (the claim parked with the CP running, resumed by the next CS without a CP restart, released by "
            "the poll after %llu us or at once for a mode change, re-entered when fbdev dropped it), the CPU PRESENT "
            "fallback through present_bo releases the CP first (clipped), the GPU present: the whole-mode layout names "
-           "the scanout object, Mesa r300's blit stream into it is relocated and waited for before the claim parks; "
+           "the scanout object, Mesa r300's blit stream is queued without waiting; scanout readers/writers block "
+           "CPU borrowing until a fresh clear park, and mode handback drains before native 2D resumes; "
            "unreserve unloads; a lost mapping quarantines the engine and the service, unloads safely and keeps 3D off "
            "PASS\n", (unsigned long long)RADEON_KMS_HOLD_US);
 }
@@ -2642,6 +3609,9 @@ static void test_backend_vram(void)
     /* the PCIE GART table: in the heap, written by the CPU through its
      * on-demand WC mapping (the GPU's page entries land in the model VRAM) */
     CHECK(s.gart_table_offset >= v.first && s.gart_table_offset < v.end && v.io_live >= 1 && vio.wc >= 1);
+    CHECK(rk_iomap_probe(APER_BASE + 8 * 1024 * 1024 + 17, 0) == LINUXDRM_CACHING_WC);
+    CHECK(rk_iomap_probe(APER_BASE + 8 * 1024 * 1024 + 17, 1) == LINUXDRM_CACHING_UC);
+    puts("backend aperture query: retained non-NULL grant context through real owner/module/layer, WC/UC and stale-map refusal PASS");
     unsigned io_after_load = v.io_live;
     uint32_t *table = (uint32_t *)(m.vram + s.gart_table_offset);
     unsigned entries = 0;
@@ -2844,7 +3814,8 @@ static int t_agp_marker(void *c, int clear, int *previous)
     (void)c;
     if (clear) {
         /* Driver rule 1: history and fallback-store errors are diagnostic.
-         * A successfully armed attempt clears without persisting fallback. */
+         * A successfully armed attempt clears without persisting fallback
+         * (fx-integfix7's expectation, the integration's text). */
         CHECK(!agp_mk.error && agp_mk.fallbacks == 0);
         agp_mk.ends++;
         return 0;
@@ -3050,7 +4021,7 @@ static void test_failures(void)
         unload_and_check();
     }
     /* An ID outside the list never reaches the module. */
-    CHECK(load(0x5144, RK_BUS_AGP, 0) == -95);
+    CHECK(load(0x7140, RK_BUS_AGP, 0) == -95);
     /* Round 5: radeon.lockup_timeout must flag a hang inside the layer's
      * bound on unbounded waits (10 s, two 500 ms check periods of margin). */
     {
@@ -3094,7 +4065,11 @@ static void test_userptr(void)
     /* Invalid flags/alignments and non-anonymous memory never get pins. */
     CHECK(rk_gem_userptr_at(f,USER_ADDR+1,8192,14,&h)==-22);
     CHECK(rk_gem_userptr_at(f,0,8192,14,&h)==-14);
-    CHECK(rk_gem_userptr_at(f,0x140000000ull,8192,14,&h)==-14);
+    /* Listed patch 0001 (design 18 and fx-integfix9): CiukiOS process
+     * addresses are 32-bit, so an address above 4 GiB is refused before the
+     * unsigned-long GUP/notifier arguments could truncate it, on ILP32 too
+     * (untagged_addr is Linux's width-preserving identity macro). */
+    CHECK(rk_gem_userptr_at(f,0x140000000ull,8192,14,&h)==-14 && !user_live);
     CHECK(rk_gem_userptr_at(f,0xfffff000ull,8192,14,&h)==-14);
     CHECK(rk_gem_userptr_at(f,USER_ADDR,8192,0,&h)==-13);
     CHECK(rk_gem_userptr_at(f,USER_ADDR,8192,15,&h)==-22);
@@ -3110,6 +4085,1337 @@ static void test_userptr(void)
     puts("USERPTR: pinned process frames, GART backing, partial invalidation, rebind, exit, close and negative ranges/flags/pin failure PASS");
 }
 
+/* Round 13: the actual modeset graph, never a fake connector provider. */
+/* Continuation 16 (design 21.23): what the display shows. Linux v6.1.100
+ * radeon_legacy_crtc.c radeon_crtc_do_set_base programs CRTC_OFFSET as the
+ * front's VRAM offset relative to DISPLAY_BASE_ADDR (the VRAM start) and
+ * CRTC_PITCH in units of 8 pixels; the enabled CRTC (CRTC_GEN_CNTL or
+ * CRTC2_GEN_CNTL bit 25, CRTC_EN) scans that linear surface. */
+int rk_ddx_activation(unsigned device, int (*scanout)(void *, unsigned, unsigned, uint32_t *), void *ctx);
+/* Continuation 19 (design 21.30): RADEON.CKM's KMS scanout worker (radeon_kms_worker_test.c). */
+int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_host *tmpl,
+                             int (*scanout)(void *, unsigned, unsigned, uint32_t *), void *ctx, bool display_only);
+static int scanout_pixel(void *ctx, unsigned x, unsigned y, uint32_t *pixel)
+{
+    (void)ctx;
+    const unsigned crtc_gen_cntl = 0x0050, crtc2_gen_cntl = 0x03f8, crtc_en = 1u << 25;
+    unsigned delta = (m.reg[crtc_gen_cntl / 4] & crtc_en) ? 0 : (m.reg[crtc2_gen_cntl / 4] & crtc_en) ? 0x100 : 1;
+    if (delta == 1 || !pixel) return -1;
+    unsigned format = (m.reg[(delta ? crtc2_gen_cntl : crtc_gen_cntl) / 4] >> 8) & 15;
+    unsigned cpp = format == 6 ? 4 : format == 4 ? 2 : 0;
+    uint64_t offset = m.reg[(0x0224 + delta) / 4], pitch = (uint64_t)(m.reg[(0x022c + delta) / 4] & 0x7ffu) * 8u * cpp;
+    uint64_t at = offset + (uint64_t)y * pitch + (uint64_t)x * cpp;
+    if (!cpp || !pitch || at + cpp > VRAM_BYTES) return -1;
+    *pixel = 0;
+    memcpy(pixel, m.vram + at, cpp);
+    return 0;
+}
+
+/* fx-r300 c23 (design 21.38): the active CRTC's displayed width, from
+ * CRTC_H_TOTAL_DISP / CRTC2_H_TOTAL_DISP (radeon_reg.h 487; bits 16-24 are
+ * the displayed width in characters of 8 pixels, minus one), as the module
+ * programmed it (radeon_legacy_crtc.c radeon_set_crtc_timing). 0: no CRTC. */
+unsigned rk_scanout_width(void);
+unsigned rk_scanout_width(void)
+{
+    const unsigned crtc_gen_cntl = 0x0050, crtc2_gen_cntl = 0x03f8, crtc_en = 1u << 25;
+    unsigned delta = (m.reg[crtc_gen_cntl / 4] & crtc_en) ? 0 : (m.reg[crtc2_gen_cntl / 4] & crtc_en) ? 0x100 : 1;
+    if (delta == 1) return 0;
+    return (((m.reg[(0x0200 + delta) / 4] >> 16) & 0x1ffu) + 1u) * 8u;
+}
+
+/* fx-r300 c21 (design 21.34): production Gallium PRESENT on the KMS
+ * provider. Called by the worker test (radeon_kms_worker_test.c) while its
+ * scanout is attached and its provider record is with the real backend
+ * (kms_owner.c, as kms_host.c pw_present gives it). A 3D client as the
+ * adapter serves it: the whole-mode OPEN's layout names the activated
+ * server's DRI2 back (radeon_ddx_present_acquire); the client's primary
+ * file is unauthenticated until the owner's authenticate hook has the
+ * server's master accept its magic (drm_getmagic, DRI2Authenticate ->
+ * drmAuthMagic); it opens the back by name (upstream drm_gem_open_ioctl,
+ * DRM_AUTH), writes a frame, and PRESENT of that handle is the server's GPU
+ * copy into the front (radeon_dri2_copy_region): the CRTC scans it out. */
+int rk_provider_present(unsigned device, unsigned generation, unsigned frame);
+int rk_provider_present(unsigned device, unsigned generation, unsigned frame)
+{
+#define PCHECK(c) do { if (!(c)) { fprintf(stderr, "provider present (%04x) line %d: %s\n", device, __LINE__, #c); \
+    return __LINE__; } } while (0)
+    struct rkb_provider_stats ps0, ps;
+    rkb_provider_stats(&ps0);
+    PCHECK(ps0.provider);
+    /* A new boot for the backend: earlier groups of this process latch it
+     * LOST on purpose (lost is per boot); a leftover service is detached. */
+    rkb_detach();
+    rkb_reset_boot();
+    int attached = rkb_provider_attach(generation, 640, 480, 32, device);
+    if (attached) fprintf(stderr, "provider present (%04x): attach %d\n", device, attached);
+    PCHECK(attached == 0 && rkb_authenticate_hook());
+    unsigned back = 0, pitch = 0;
+    PCHECK(rkb_back_layout(1, 640, 480, &back, &pitch) == 0 && !back);          /* QUERY: nothing acquired */
+    PCHECK(rkb_back_layout(0, 320, 240, &back, &pitch) == 0 && !back);          /* not the whole mode */
+    PCHECK(rkb_back_layout(0, 640, 480, &back, &pitch) == 0 && back && pitch >= 640u * 4u);
+    unsigned again = 0, again_pitch = 0;
+    PCHECK(rkb_back_layout(0, 640, 480, &again, &again_pitch) == 0 && again == back && again_pitch == pitch);
+    PCHECK(rkb_reserve() == 0 && rkb_registered_device() == (void *)radeon_kms_layer_device());
+    struct radeon_kms_file *client = NULL;
+    PCHECK(radeon_kms_open_primary(CLIENT_B, &client) == 0);
+    unsigned handle = 0;
+    unsigned long long size = 0;
+    /* DRM_AUTH: refused before the server authenticated the file. */
+    struct linuxdrm_file *lf = radeon_kms_file_layer(client);
+    int pre = rk_layer_gem_open(lf, back, &handle, &size);
+    if (pre != -13) fprintf(stderr, "provider present (%04x): unauthenticated GEM_OPEN answered %d\n", device, pre);
+    PCHECK(pre == -13);
+    PCHECK(rkb_authenticate(lf) == 0);
+    PCHECK(rk_layer_gem_open(lf, back, &handle, &size) == 0 && handle && size >= (unsigned long long)pitch * 480u);
+    static uint32_t rows[640 * 480];
+    for (unsigned y = 0; y < 480; y++) for (unsigned x = 0; x < 640; x++)
+        rows[y * 640 + x] = ((x * 3u + frame * 0x41u) & 0xffu) << 16 | ((y * 5u) & 0xffu) << 8 | ((x ^ y ^ frame) & 0xffu);
+    unsigned long long offset = 0;
+    PCHECK(rk_layer_gem_mmap(lf, handle, &offset) == 0);
+    for (unsigned y = 0; y < 480; y++)
+        PCHECK(map_copy(client, offset, size, y * pitch, &rows[y * 640], 0, 640u * 4u) == 0);
+    /* Shape refusals touch nothing: another pitch, a smaller frame. */
+    PCHECK(rkb_present_back(lf, handle, pitch + 64u, 640, 480, 4, back) == -22);
+    PCHECK(rkb_present_back(lf, handle, pitch, 320, 240, 4, back) == -22);
+    PCHECK(rkb_present_back(lf, handle + 1000u, pitch, 640, 480, 4, back) == -2);
+    PCHECK(rkb_present_back(lf, handle, pitch, 640, 480, 4, 0) == -95);   /* a lease without the back */
+    /* PRESENT: the server's GPU copy, inside the presenter section. */
+    PCHECK(rkb_present_back(lf, handle, pitch, 640, 480, 4, back) == 0);
+    static const unsigned xs[] = {0, 1, 63, 64, 320, 639}, ys[] = {0, 1, 31, 32, 240, 479};
+    for (unsigned i = 0; i < 6; i++) for (unsigned j = 0; j < 6; j++) {
+        uint32_t shown = 0;
+        PCHECK(!scanout_pixel(NULL, xs[i], ys[j], &shown));
+        if ((shown & 0xffffffu) != (rows[ys[j] * 640 + xs[i]] & 0xffffffu))
+            fprintf(stderr, "provider present (%04x): (%u,%u) frame %06x scanout %06x\n", device, xs[i], ys[j],
+                    rows[ys[j] * 640 + xs[i]] & 0xffffffu, shown & 0xffffffu);
+        PCHECK((shown & 0xffffffu) == (rows[ys[j] * 640 + xs[i]] & 0xffffffu));
+    }
+    rkb_provider_stats(&ps);
+    PCHECK(ps.provider_presents == ps0.provider_presents + 1 && ps.authentications == ps0.authentications + 1 &&
+           ps.back_offers >= ps0.back_offers + 1 && !ps.section_open);
+    PCHECK(rk_layer_gem_close(lf, handle) == 0);
+    radeon_kms_close(client);
+    rkb_unreserve();   /* the last client gone: the back released on the server */
+    PCHECK(rkb_back_layout(0, 640, 480, &again, &again_pitch) == 0 && again);   /* acquired afresh */
+    rkb_unreserve();
+#undef PCHECK
+    printf("provider present %04x frame %u: DRI2 back named to a whole-mode client, primary file authenticated by "
+           "the server, back opened by name, PRESENT = the server's GPU copy, frame at the CRTC scanout PASS\n",
+           device, frame);
+    return 0;
+}
+
+/* fx-r300 c22 (design 21.36): windowed GL on the KMS provider, as X.Org
+ * serves a GL window through DRI2: the window drawable's OPEN gets its own
+ * back of the window's size (DRI2GetBuffers BackLeft of a window), the
+ * client renders into it, and PRESENT_WINDOW is the server's copy of the
+ * back through the window's visible boxes at the window's origin
+ * (DRI2CopyRegion for a window): only those boxes change at the CRTC
+ * scanout. Called by the worker test while its scanout is attached. */
+int rkb_provider_window_layout(int query, unsigned width, unsigned height, unsigned *back, unsigned *pitch);
+int rkb_provider_present_window(void *file, unsigned handle, unsigned pitch, unsigned width, unsigned height,
+                                unsigned back, const unsigned (*rect)[6], unsigned count, int stale_screen);
+int rkb_provider_present_window_frame(void *file, void *frame, unsigned handle, unsigned pitch, unsigned width,
+                                      unsigned height, unsigned back, const unsigned (*rect)[6], unsigned count);
+void rkb_window_stats(unsigned *offers, unsigned *presents);
+int rk_provider_window(unsigned device, unsigned generation, unsigned frame);
+int rk_provider_window(unsigned device, unsigned generation, unsigned frame)
+{
+#define WCHK(c) do { if (!(c)) { fprintf(stderr, "window present (%04x) line %d: %s\n", device, __LINE__, #c); \
+    return __LINE__; } } while (0)
+    enum { W = 200, H = 120, X = 100, Y = 50 };
+    rkb_detach();
+    rkb_reset_boot();
+    WCHK(rkb_provider_attach(generation, 640, 480, 32, device) == 0);
+    unsigned offers0 = 0, presents0 = 0, offers = 0, presents = 0;
+    rkb_window_stats(&offers0, &presents0);
+    unsigned back = 0, pitch = 0;
+    WCHK(rkb_provider_window_layout(1, W, H, &back, &pitch) == 0 && !back);          /* QUERY: nothing acquired */
+    WCHK(rkb_provider_window_layout(0, 641, H, &back, &pitch) == -22);               /* larger than the screen */
+    WCHK(rkb_provider_window_layout(0, W, H, &back, &pitch) == 0 && back && pitch >= W * 4u);
+    unsigned again = 0, again_pitch = 0;
+    WCHK(rkb_provider_window_layout(0, W, H, &again, &again_pitch) == 0 && again == back && again_pitch == pitch);
+    WCHK(rkb_reserve() == 0);
+    struct radeon_kms_file *client = NULL;
+    WCHK(radeon_kms_open_primary(CLIENT_B, &client) == 0);
+    struct linuxdrm_file *lf = radeon_kms_file_layer(client);
+    WCHK(rkb_authenticate(lf) == 0);
+    unsigned handle = 0;
+    unsigned long long size = 0, offset = 0;
+    WCHK(rk_layer_gem_open(lf, back, &handle, &size) == 0 && handle && size >= (unsigned long long)pitch * H);
+    WCHK(rk_layer_gem_mmap(lf, handle, &offset) == 0);
+    static uint32_t rows[W * H];
+    for (unsigned y = 0; y < H; y++) for (unsigned x = 0; x < W; x++)
+        rows[y * W + x] = ((x * 5u + frame) & 0xffu) << 16 | ((y * 9u) & 0xffu) << 8 | ((x ^ (y * 3u) ^ frame) & 0xffu);
+    for (unsigned y = 0; y < H; y++) WCHK(map_copy(client, offset, size, y * pitch, &rows[y * W], 0, W * 4u) == 0);
+    /* The screen before the copy, at the points the checks use. */
+    static const unsigned xs[] = {0, 99, 100, 101, 180, 219, 220, 250, 299, 300, 639};
+    static const unsigned ys[] = {0, 49, 50, 51, 109, 110, 140, 169, 170, 479};
+    enum { NX = sizeof(xs) / sizeof(xs[0]), NY = sizeof(ys) / sizeof(ys[0]) };
+    uint32_t before[NX][NY];
+    for (unsigned i = 0; i < NX; i++) for (unsigned j = 0; j < NY; j++) WCHK(!scanout_pixel(NULL, xs[i], ys[j], &before[i][j]));
+    /* The window's visible region: its top 60 rows whole, the right 80
+     * columns of its bottom 60 rows covered (another window). */
+    const unsigned rect[2][6] = {{0, 0, X, Y, W, 60}, {0, 60, X, Y + 60, 120, 60}};
+    const unsigned skew[2][6] = {{0, 0, X, Y, W, 60}, {0, 60, X + 1, Y + 60, 120, 60}};   /* two origins */
+    WCHK(rkb_provider_present_window(lf, handle, pitch, W, H, back, skew, 2, 0) == -22);
+    WCHK(rkb_provider_present_window(lf, handle, pitch + 64u, W, H, back, rect, 2, 0) == -22);
+    WCHK(rkb_provider_present_window(lf, handle, pitch, W, H, 0, rect, 2, 0) == -95);    /* a lease without the back */
+    WCHK(rkb_provider_present_window(lf, handle, pitch, W, H, back, rect, 2, 1) == -13);  /* another screen */
+    WCHK(rkb_provider_present_window(lf, handle, pitch, W, H, back, rect, 0, 0) == 0);    /* the idle proof */
+    rkb_window_stats(&offers, &presents);
+    WCHK(presents == presents0);
+    WCHK(rkb_provider_present_window(lf, handle, pitch, W, H, back, rect, 2, 0) == 0);
+    for (unsigned i = 0; i < NX; i++) for (unsigned j = 0; j < NY; j++) {
+        const unsigned x = xs[i], y = ys[j];
+        const bool inside = x >= X && x < X + W && y >= Y && y < Y + H;
+        const bool visible = inside && (y < Y + 60 || x < X + 120);
+        uint32_t shown = 0;
+        WCHK(!scanout_pixel(NULL, x, y, &shown));
+        const uint32_t want = visible ? rows[(y - Y) * W + (x - X)] : before[i][j];
+        if ((shown & 0xffffffu) != (want & 0xffffffu))
+            fprintf(stderr, "window present (%04x): (%u,%u) %s want %06x scanout %06x\n", device, x, y,
+                    visible ? "visible" : inside ? "covered" : "outside", want & 0xffffffu, shown & 0xffffffu);
+        WCHK((shown & 0xffffffu) == (want & 0xffffffu));
+    }
+    /* A whole-window swap (one box: the upstream throttle on the front). */
+    for (unsigned y = 0; y < H; y++) for (unsigned x = 0; x < W; x++) rows[y * W + x] ^= 0x00ff00ffu;
+    for (unsigned y = 0; y < H; y++) WCHK(map_copy(client, offset, size, y * pitch, &rows[y * W], 0, W * 4u) == 0);
+    const unsigned whole[1][6] = {{0, 0, X, Y, W, H}};
+    WCHK(rkb_provider_present_window(lf, handle, pitch, W, H, back, whole, 1, 0) == 0);
+    uint32_t shown = 0;
+    WCHK(!scanout_pixel(NULL, X + W - 1, Y + H - 1, &shown) && (shown & 0xffffffu) == (rows[H * W - 1] & 0xffffffu));
+    WCHK(!scanout_pixel(NULL, X, Y, &shown) && (shown & 0xffffffu) == (rows[0] & 0xffffffu));
+    rkb_window_stats(&offers, &presents);
+    WCHK(offers == offers0 + 2 && presents == presents0 + 2);
+    /* c24 (design 21.41): the owner reads the object the adapter holds,
+     * never the record's handle. No object: refused. Another named object
+     * (the screen's DRI2 back) held for the record under the window back's
+     * handle number: refused before the server is asked. The back's handle closed while the record
+     * holds the object: still the server's copy (a Linux framebuffer's
+     * objects outlive their handles). */
+    WCHK(rkb_provider_present_window_frame(lf, NULL, handle, pitch, W, H, back, whole, 1) == -22);
+    unsigned other = 0, screen_back = 0, screen_pitch = 0;
+    unsigned long long other_size = 0;
+    WCHK(rkb_back_layout(0, 640, 480, &screen_back, &screen_pitch) == 0 && screen_back && screen_back != back);
+    WCHK(rk_layer_gem_open(lf, screen_back, &other, &other_size) == 0 && other && other != handle);
+    void *foreign = NULL;
+    WCHK(rkb_hold(lf, other, &foreign) == 0 && foreign);
+    WCHK(rkb_provider_present_window_frame(lf, foreign, handle, pitch, W, H, back, whole, 1) == -22);
+    rkb_put(lf, foreign);
+    WCHK(rk_layer_gem_close(lf, other) == 0);
+    void *held = NULL;
+    WCHK(rkb_hold(lf, handle, &held) == 0 && held);
+    WCHK(rk_layer_gem_close(lf, handle) == 0);
+    WCHK(rkb_provider_present_window_frame(lf, held, 0x7777, pitch, W, H, back, whole, 1) == 0);
+    WCHK(!scanout_pixel(NULL, X + 3, Y + 2, &shown) && (shown & 0xffffffu) == (rows[2 * W + 3] & 0xffffffu));
+    rkb_window_stats(&offers, &presents);
+    WCHK(presents == presents0 + 3);
+    rkb_put(lf, held);
+    radeon_kms_close(client);
+    rkb_unreserve();   /* the last client gone: the window's back released on the server */
+    WCHK(rkb_provider_window_layout(0, W, H, &again, &again_pitch) == 0 && again);   /* acquired afresh */
+    rkb_unreserve();
+#undef WCHK
+    printf("window present %04x: a GL window's own DRI2 back by name, PRESENT_WINDOW = the server's copy through "
+           "the visible boxes at the window's origin (covered part and outside unchanged), whole-window swap, "
+           "refusals; c24: through the owner's layout and present_window_bo with the adapter's held frame (no "
+           "frame, another object refused; the handle closed, the held back still copied) PASS\n", device);
+    return 0;
+}
+
+/* fx-r300 c24 (design 21.41): the window drawable's GL client end to end
+ * through the real shared DRM framework (drm.c) and the real Linux DRM
+ * adapter (fx-gpuhist round 24/25), as the transport and
+ * core/display_drawable.c drive them: its OPEN (window_open) reaches
+ * kms_owner.c's layout and gets the window's own DRI2 back; the adapter
+ * opens its primary file and the owner has the server authenticate it; the
+ * client opens the back by name and records its frame with
+ * CIUKI_DRM_IOCTL_PRESENT (the adapter holds the object); PRESENT_WINDOW
+ * of the window's visible screen boxes reaches present_window_bo, then the
+ * provider: the server copies the held back through the boxes. Pixels are
+ * written through a second authenticated file on the same name (the test's
+ * writer: the adapter's file has no CPU map service here). Entry points of
+ * radeon_kms_drm_e2e.c: */
+int rke_begin(void);
+int rke_end(void);
+int rke_open(int query, unsigned width, unsigned height, unsigned *back, unsigned *pitch);
+int rke_gem_open(unsigned name, unsigned *handle, unsigned long long *size);
+int rke_gem_close(unsigned handle);
+int rke_present(unsigned handle, unsigned pitch, unsigned width, unsigned height);
+int rke_present_window(int x, int y, const int (*box)[4], unsigned count);
+int rke_carry(unsigned new_generation);   /* drm.c DRM_CARRY_*: */
+enum { RKE_CARRY_NONE, RKE_CARRY_PARKED, RKE_CARRY_MOVED };
+int rke_client(int *kept);
+int rke_close(void);
+unsigned rke_arena_uses(void);
+void rkb_display_generation(unsigned generation);
+static struct { struct radeon_kms_file *writer; struct linuxdrm_file *wlf; unsigned whandle, handle, back, pitch;
+                unsigned long long wsize, woffset; int open; } wd;
+static uint32_t wd_rows[200 * 120];
+enum { WD_W = 200, WD_H = 120, WD_X = 100, WD_Y = 50 };
+#define DCHK(c) do { if (!(c)) { fprintf(stderr, "drm window (%04x) line %d: %s\n", device, __LINE__, #c); \
+    return __LINE__; } } while (0)
+/* The writer's frame, then the swap through drm.c; every probe point of
+ * the screen compared (visible boxes: the frame; covered, outside: as
+ * before). */
+static int wd_swap(unsigned device, unsigned frame, int boxes)
+{
+    for (unsigned y = 0; y < WD_H; y++) for (unsigned x = 0; x < WD_W; x++)
+        wd_rows[y * WD_W + x] = ((x * 3u + frame * 0x31u) & 0xffu) << 16 | ((y * 5u + frame) & 0xffu) << 8 |
+                                ((x ^ y ^ frame) & 0xffu);
+    for (unsigned y = 0; y < WD_H; y++)
+        DCHK(map_copy(wd.writer, wd.woffset, wd.wsize, y * wd.pitch, &wd_rows[y * WD_W], 0, WD_W * 4u) == 0);
+    static const unsigned xs[] = {0, 99, 100, 101, 180, 219, 220, 250, 299, 300, 639};
+    static const unsigned ys[] = {0, 49, 50, 51, 109, 110, 140, 169, 170, 479};
+    enum { NX = sizeof(xs) / sizeof(xs[0]), NY = sizeof(ys) / sizeof(ys[0]) };
+    uint32_t before[NX][NY];
+    for (unsigned i = 0; i < NX; i++) for (unsigned j = 0; j < NY; j++) DCHK(!scanout_pixel(NULL, xs[i], ys[j], &before[i][j]));
+    /* The top 60 rows whole, the left 120 columns of the bottom 60 (another
+     * window covers the rest), or the whole window. */
+    const int two[2][4] = {{WD_X, WD_Y, WD_X + WD_W, WD_Y + 60}, {WD_X, WD_Y + 60, WD_X + 120, WD_Y + WD_H}};
+    const int whole[1][4] = {{WD_X, WD_Y, WD_X + WD_W, WD_Y + WD_H}};
+    DCHK(rke_present(wd.handle, wd.pitch, WD_W, WD_H) == 0);
+    int e = boxes == 2 ? rke_present_window(WD_X, WD_Y, two, 2) : rke_present_window(WD_X, WD_Y, whole, 1);
+    if (e) fprintf(stderr, "drm window (%04x): PRESENT_WINDOW %d\n", device, e);
+    DCHK(e == 0);
+    for (unsigned i = 0; i < NX; i++) for (unsigned j = 0; j < NY; j++) {
+        const unsigned x = xs[i], y = ys[j];
+        const bool inside = x >= WD_X && x < WD_X + WD_W && y >= WD_Y && y < WD_Y + WD_H;
+        const bool visible = inside && (boxes != 2 || y < WD_Y + 60 || x < WD_X + 120);
+        uint32_t shown = 0;
+        DCHK(!scanout_pixel(NULL, x, y, &shown));
+        const uint32_t want = visible ? wd_rows[(y - WD_Y) * WD_W + (x - WD_X)] : before[i][j];
+        if ((shown & 0xffffffu) != (want & 0xffffffu))
+            fprintf(stderr, "drm window (%04x): (%u,%u) %s want %06x scanout %06x\n", device, x, y,
+                    visible ? "visible" : inside ? "covered" : "outside", want & 0xffffffu, shown & 0xffffffu);
+        DCHK((shown & 0xffffffu) == (want & 0xffffffu));
+    }
+    return 0;
+}
+/* Opens the window client through drm.c and the writer; one swap. */
+static int wd_open(unsigned device, unsigned generation, unsigned frame)
+{
+    memset(&wd, 0, sizeof(wd));
+    rkb_detach();
+    rkb_reset_boot();
+    DCHK(rkb_provider_attach(generation, 640, 480, 32, device) == 0);
+    DCHK(rke_begin() == 0);
+    struct rkb_provider_stats ps0, ps;
+    rkb_provider_stats(&ps0);
+    unsigned offers0 = 0, presents0 = 0, offers = 0, presents = 0;
+    rkb_window_stats(&offers0, &presents0);
+    unsigned back = 0, pitch = 0;
+    /* QUERY plans the window's layout and acquires nothing; a window larger
+     * than the screen is refused by drm.c before the owner. */
+    DCHK(rke_open(1, WD_W, WD_H, &back, &pitch) == 0 && !back);
+    DCHK(rke_open(0, 641, WD_H, &back, &pitch) == -22 && !rke_client(NULL));
+    DCHK(rke_open(0, WD_W, WD_H, &wd.back, &wd.pitch) == 0 && wd.back && wd.pitch >= WD_W * 4u);
+    wd.open = 1;
+    rkb_provider_stats(&ps);
+    rkb_window_stats(&offers, &presents);
+    DCHK(ps.authentications == ps0.authentications + 1 && offers == offers0 + 1);   /* the adapter's primary file */
+    unsigned long long size = 0;
+    DCHK(rke_gem_open(wd.back, &wd.handle, &size) == 0 && wd.handle && size >= (unsigned long long)wd.pitch * WD_H);
+    DCHK(radeon_kms_open_primary(CLIENT_B, &wd.writer) == 0);
+    wd.wlf = radeon_kms_file_layer(wd.writer);
+    DCHK(rkb_authenticate(wd.wlf) == 0);
+    DCHK(rk_layer_gem_open(wd.wlf, wd.back, &wd.whandle, &wd.wsize) == 0 && rk_layer_gem_mmap(wd.wlf, wd.whandle, &wd.woffset) == 0);
+    int r = wd_swap(device, frame, 2);
+    if (r) return r;
+    rkb_window_stats(&offers, &presents);
+    DCHK(presents == presents0 + 1);
+    return 0;
+}
+static int wd_close(unsigned device)
+{
+    if (!wd.open) return rke_end();
+    if (wd.writer) {
+        DCHK(rk_layer_gem_close(wd.wlf, wd.whandle) == 0);
+        radeon_kms_close(wd.writer);
+        wd.writer = NULL;
+    }
+    int e = rke_close();
+    if (e) fprintf(stderr, "drm window (%04x): CLOSE %d\n", device, e);
+    DCHK(e == 0 && !rke_client(NULL));
+    wd.open = 0;
+    e = rke_end();
+    DCHK(e == 0);   /* the adapter's client record freed, the glue's table back */
+    return 0;
+}
+int rk_window_drm(unsigned device, unsigned generation, unsigned frame);
+int rk_window_drm(unsigned device, unsigned generation, unsigned frame)
+{
+    int r = wd_open(device, generation, frame);
+    if (r) { wd_close(device); return r; }
+    /* A whole-window swap; boxes outside the window refused by the adapter
+     * before the owner; the handle closed while the record holds the back
+     * (GEM_CLOSE through drm.c): the next swap still copies it. */
+    r = wd_swap(device, frame + 1, 1);
+    if (r) { wd_close(device); return r; }
+    const int outside[1][4] = {{WD_X - 1, WD_Y, WD_X + 10, WD_Y + 10}};
+    DCHK(rke_present_window(WD_X, WD_Y, outside, 1) == -22);
+    DCHK(rke_gem_close(wd.handle) == 0);
+    const int whole[1][4] = {{WD_X, WD_Y, WD_X + WD_W, WD_Y + WD_H}};
+    for (unsigned y = 0; y < WD_H; y++) for (unsigned x = 0; x < WD_W; x++) wd_rows[y * WD_W + x] ^= 0x00a5a5a5u;
+    for (unsigned y = 0; y < WD_H; y++)
+        DCHK(map_copy(wd.writer, wd.woffset, wd.wsize, y * wd.pitch, &wd_rows[y * WD_W], 0, WD_W * 4u) == 0);
+    DCHK(rke_present_window(WD_X, WD_Y, whole, 1) == 0);
+    uint32_t shown = 0;
+    DCHK(!scanout_pixel(NULL, WD_X + 7, WD_Y + 9, &shown) && (shown & 0xffffffu) == (wd_rows[9 * WD_W + 7] & 0xffffffu));
+    DCHK(rke_arena_uses() > 0);
+    r = wd_close(device);
+    if (r) return r;
+    /* The last client gone: drm.c's unreserve released the window's back on
+     * the server (a new OPEN acquires afresh). */
+    unsigned back = 0, pitch = 0;
+    DCHK(rkb_provider_window_layout(0, WD_W, WD_H, &back, &pitch) == 0 && back);
+    rkb_unreserve();
+    printf("drm window %04x: drm.c + linuxdrm adapter + owner + server: QUERY plans nothing, OPEN gets the window's "
+           "own back and an authenticated primary file, GEM_OPEN by name, PRESENT records, PRESENT_WINDOW through "
+           "two boxes and the whole window (covered part and outside unchanged), a box outside refused, the handle "
+           "closed and the held back still copied, CLOSE releases the back PASS\n", device);
+    return 0;
+}
+/* fx-r300 c24 (lead decision 2, design 21.42): a full-screen client of the
+ * present lease, through drm.c and the adapter, kept across a mode set
+ * through the running server (RandR) as DRI2 keeps a client across
+ * DRI2InvalidateBuffers: opened on the 1024x768 desktop's screen back;
+ * after the server set 640x480 on the CRTC the carry keeps it (same
+ * epoch), its PRESENT of the invalidated back answers ESTALE, BUFFERS at
+ * 640x480 gives it a new back by name, and that frame reaches the CRTC
+ * scanout. */
+int rke_open_as(int query, int lease, unsigned width, unsigned height, unsigned *back, unsigned *pitch);
+int rke_buffers(unsigned width, unsigned height, unsigned *back, unsigned *pitch);
+void rkb_display_frame(unsigned generation, unsigned width, unsigned height);
+void rkb_invalidation_stats(unsigned *invalidates, unsigned *stale_refusals);
+static struct { struct radeon_kms_file *writer; struct linuxdrm_file *wlf; unsigned handle, whandle, back, pitch, width,
+                height; unsigned long long wsize, woffset; unsigned invalidates0, stale0; int open; } inv;
+static uint32_t inv_rows[2048];
+#define ICHK(c) do { if (!(c)) { fprintf(stderr, "invalidate (%04x) line %d: %s\n", device, __LINE__, #c); \
+    return __LINE__; } } while (0)
+/* One frame through the writer and PRESENT of the client's handle; probe
+ * points of the frame compared at the CRTC scanout. */
+static int inv_frame(unsigned device, unsigned frame)
+{
+    for (unsigned y = 0; y < inv.height; y++) {
+        for (unsigned x = 0; x < inv.width; x++)
+            inv_rows[x] = ((x * 7u + frame) & 0xffu) << 16 | ((y * 3u + frame * 5u) & 0xffu) << 8 | ((x ^ y) & 0xffu);
+        ICHK(map_copy(inv.writer, inv.woffset, inv.wsize, (unsigned long long)y * inv.pitch, inv_rows, 0, inv.width * 4u) == 0);
+    }
+    int e = rke_present(inv.handle, inv.pitch, inv.width, inv.height);
+    if (e) fprintf(stderr, "invalidate (%04x): PRESENT %d\n", device, e);
+    ICHK(e == 0);
+    const unsigned xs[] = {0, 3, inv.width / 2, inv.width - 1}, ys[] = {0, 5, inv.height / 2, inv.height - 1};
+    for (unsigned i = 0; i < 4; i++) for (unsigned j = 0; j < 4; j++) {
+        uint32_t shown = 0, want = ((xs[i] * 7u + frame) & 0xffu) << 16 | ((ys[j] * 3u + frame * 5u) & 0xffu) << 8 |
+                                    ((xs[i] ^ ys[j]) & 0xffu);
+        ICHK(!scanout_pixel(NULL, xs[i], ys[j], &shown));
+        if ((shown & 0xffffffu) != want)
+            fprintf(stderr, "invalidate (%04x): (%u,%u) want %06x scanout %06x\n", device, xs[i], ys[j], want, shown & 0xffffffu);
+        ICHK((shown & 0xffffffu) == want);
+    }
+    return 0;
+}
+static int inv_writer(unsigned device)
+{
+    if (inv.writer) {
+        ICHK(rk_layer_gem_close(inv.wlf, inv.whandle) == 0);
+        radeon_kms_close(inv.writer);
+        inv.writer = NULL;
+    }
+    ICHK(radeon_kms_open_primary(CLIENT_B, &inv.writer) == 0);
+    inv.wlf = radeon_kms_file_layer(inv.writer);
+    ICHK(rkb_authenticate(inv.wlf) == 0);
+    ICHK(rk_layer_gem_open(inv.wlf, inv.back, &inv.whandle, &inv.wsize) == 0);
+    ICHK(rk_layer_gem_mmap(inv.wlf, inv.whandle, &inv.woffset) == 0);
+    return 0;
+}
+static int inv_close(unsigned device)
+{
+    if (inv.writer) { rk_layer_gem_close(inv.wlf, inv.whandle); radeon_kms_close(inv.writer); inv.writer = NULL; }
+    int e = inv.open ? rke_close() : 0;
+    inv.open = 0;
+    int r = rke_end();
+    ICHK(!e && !r);
+    return 0;
+}
+int rk_invalidate_open(unsigned device, unsigned generation, unsigned width, unsigned height);
+int rk_invalidate_open(unsigned device, unsigned generation, unsigned width, unsigned height)
+{
+    memset(&inv, 0, sizeof(inv));
+    rkb_detach();
+    rkb_reset_boot();
+    ICHK(rkb_provider_attach(generation, width, height, 32, device) == 0);
+    ICHK(rke_begin() == 0);
+    rkb_invalidation_stats(&inv.invalidates0, &inv.stale0);
+    inv.width = width; inv.height = height;
+    ICHK(rke_open_as(0, 1, width, height, &inv.back, &inv.pitch) == 0 && inv.back && inv.pitch >= width * 4u);
+    inv.open = 1;
+    unsigned long long size = 0;
+    ICHK(rke_gem_open(inv.back, &inv.handle, &size) == 0 && inv.handle);
+    int r = inv_writer(device);
+    if (!r) r = inv_frame(device, 1);
+    if (r) inv_close(device);
+    return r;
+}
+int rk_invalidate_after(unsigned device, unsigned generation, unsigned width, unsigned height);
+int rk_invalidate_after(unsigned device, unsigned generation, unsigned width, unsigned height)
+{
+    ICHK(inv.open);
+    rkb_display_frame(generation, width, height);
+    unsigned invalidates = 0, stale = 0;
+    rkb_invalidation_stats(&invalidates, &stale);
+    ICHK(invalidates == inv.invalidates0 + 1);
+    /* Kept: the server's mode set kept the lease epoch, so the carry moves
+     * the client (c23 closed it here). */
+    int k = rke_carry(generation);
+    if (k != RKE_CARRY_MOVED) fprintf(stderr, "invalidate (%04x): carry %d\n", device, k);
+    ICHK(k == RKE_CARRY_MOVED && rke_client(NULL));
+    /* The notification: the invalidated back's PRESENT answers ESTALE. */
+    const unsigned old_handle = inv.handle, old_back = inv.back;
+    ICHK(rke_present(old_handle, inv.pitch, inv.width, inv.height) == -116);
+    rkb_invalidation_stats(&invalidates, &stale);
+    ICHK(stale == inv.stale0 + 1);
+    /* DRI2GetBuffers at the drawable's new size: a new back by name. */
+    inv.width = width; inv.height = height;
+    unsigned back = 0, pitch = 0;
+    int e = rke_buffers(width, height, &back, &pitch);
+    if (e) fprintf(stderr, "invalidate (%04x): BUFFERS %d\n", device, e);
+    ICHK(e == 0 && back && back != old_back && pitch >= width * 4u);
+    ICHK(rke_buffers(width + 1u, height, &back, &pitch) == -22);   /* beyond the screen: drm.c refuses */
+    inv.back = back; inv.pitch = pitch;
+    ICHK(rke_gem_close(old_handle) == 0);
+    unsigned long long size = 0;
+    ICHK(rke_gem_open(inv.back, &inv.handle, &size) == 0 && inv.handle && size >= (unsigned long long)pitch * height);
+    int r = inv_writer(device);
+    if (!r) r = inv_frame(device, 2);
+    int c = inv_close(device);
+    if (r) return r;
+    if (c) return c;
+    printf("invalidate %04x: a full-screen client through drm.c kept across the server's mode set (same epoch, "
+           "carried), ESTALE for its invalidated back, BUFFERS at the new size gives a new back by name, its frame at "
+           "the CRTC scanout PASS\n", device);
+    return 0;
+}
+#undef ICHK
+
+/* Kept across a hand-back (design 21.35/21.37 with the window of 21.36):
+ * opened and swapped while attached; away: the carry parks it (the device
+ * is with the firmware), its PRESENT_WINDOW waits (EAGAIN); after the
+ * resume the carry moves it to the new generation and the same file and
+ * handle swap again. */
+int rk_window_drm_keep(unsigned device, unsigned generation, unsigned frame);
+int rk_window_drm_keep(unsigned device, unsigned generation, unsigned frame)
+{
+    int r = wd_open(device, generation, frame);
+    if (r) { wd_close(device); return r; }
+    int kept = 0;
+    DCHK(rke_client(&kept) && kept);
+    return 0;
+}
+int rk_window_drm_keep_away(unsigned device, unsigned firmware_generation);
+int rk_window_drm_keep_away(unsigned device, unsigned firmware_generation)
+{
+    DCHK(wd.open && rke_client(NULL));
+    DCHK(rke_carry(firmware_generation) == RKE_CARRY_PARKED);
+    int kept = 0;
+    DCHK(rke_client(&kept) && kept);
+    const int whole[1][4] = {{WD_X, WD_Y, WD_X + WD_W, WD_Y + WD_H}};
+    DCHK(rke_present_window(WD_X, WD_Y, whole, 1) == -11);   /* EAGAIN: libdrm/opengl32 repeat it */
+    DCHK(rke_present(wd.handle, wd.pitch, WD_W, WD_H) == 0);  /* the record is the adapter's alone */
+    struct radeon_kms_status st;
+    radeon_kms_status(&st);
+    /* radeon_kms_status counts the module's own client files (the writer's);
+     * the adapter's file is the layer's, kept by drm.c (rke_client above). */
+    DCHK(st.frozen && st.clients == 1);
+    return 0;
+}
+int rk_window_drm_keep_resume(unsigned device, unsigned generation, unsigned frame);
+int rk_window_drm_keep_resume(unsigned device, unsigned generation, unsigned frame)
+{
+    DCHK(wd.open && rke_client(NULL));
+    rkb_display_generation(generation);
+    DCHK(rke_carry(generation) == RKE_CARRY_MOVED);
+    int r = wd_swap(device, frame, 2);
+    if (r) { wd_close(device); return r; }
+    r = wd_close(device);
+    if (r) return r;
+    printf("drm window kept %04x: the window client's file kept across the hand-back, parked while away "
+           "(PRESENT_WINDOW EAGAIN), moved to the new generation at the resume, the same file and handle swap "
+           "through the server again PASS\n", device);
+    return 0;
+}
+#undef DCHK
+
+/* fx-r300 c22 (design 21.35): a 3D client kept across the worker's
+ * hand-back to the firmware, as Linux keeps radeon.ko's clients across a VT
+ * switch. rk_provider_keep opens it while the scanout is attached (the c21
+ * path: whole-mode back, primary file authenticated by the server, back
+ * opened by name, a frame presented); rk_provider_keep_away runs while the
+ * module is frozen and the server off its VT: every request waits (EAGAIN,
+ * libdrm's drmIoctl repeats it), nothing is closed; rk_provider_keep_resume
+ * after the worker's resume: the same file and handle present a new frame
+ * (or, after a server restart for another layout, get ENODEV: the back
+ * died with its screen), then rk_provider_keep_close ends it. */
+void rkb_display_generation(unsigned generation);
+void rkb_provider_away_stats(int *away, unsigned *aways, unsigned *resumes, unsigned *refusals);
+static struct { struct radeon_kms_file *client; struct linuxdrm_file *lf; unsigned handle, back, pitch;
+                unsigned long long size, offset; } keep;
+static uint32_t keep_rows[640 * 480];
+#define KCHECK(c) do { if (!(c)) { fprintf(stderr, "kept client (%04x) line %d: %s\n", device, __LINE__, #c); \
+    return __LINE__; } } while (0)
+static int keep_frame(unsigned device, unsigned frame)
+{
+    for (unsigned y = 0; y < 480; y++) for (unsigned x = 0; x < 640; x++)
+        keep_rows[y * 640 + x] = ((x * 7u + frame * 0x29u) & 0xffu) << 16 | ((y * 3u + frame) & 0xffu) << 8 |
+                                 ((x + y * frame) & 0xffu);
+    for (unsigned y = 0; y < 480; y++)
+        KCHECK(map_copy(keep.client, keep.offset, keep.size, y * keep.pitch, &keep_rows[y * 640], 0, 640u * 4u) == 0);
+    int e = rkb_present_back(keep.lf, keep.handle, keep.pitch, 640, 480, 4, keep.back);
+    if (e) fprintf(stderr, "kept client (%04x): PRESENT %d\n", device, e);
+    KCHECK(e == 0);
+    static const unsigned xs[] = {0, 2, 63, 64, 333, 639}, ys[] = {0, 3, 31, 32, 251, 479};
+    for (unsigned i = 0; i < 6; i++) for (unsigned j = 0; j < 6; j++) {
+        uint32_t shown = 0;
+        KCHECK(!scanout_pixel(NULL, xs[i], ys[j], &shown));
+        if ((shown & 0xffffffu) != (keep_rows[ys[j] * 640 + xs[i]] & 0xffffffu))
+            fprintf(stderr, "kept client (%04x): (%u,%u) frame %06x scanout %06x\n", device, xs[i], ys[j],
+                    keep_rows[ys[j] * 640 + xs[i]] & 0xffffffu, shown & 0xffffffu);
+        KCHECK((shown & 0xffffffu) == (keep_rows[ys[j] * 640 + xs[i]] & 0xffffffu));
+    }
+    return 0;
+}
+void rkb_lease(unsigned *epoch, unsigned *kept_stops, int *admitted);   /* c23 */
+static unsigned keep_epoch;
+int rk_provider_keep(unsigned device, unsigned generation, unsigned frame);
+int rk_provider_keep(unsigned device, unsigned generation, unsigned frame)
+{
+    rkb_detach();
+    rkb_reset_boot();
+    memset(&keep, 0, sizeof(keep));
+    KCHECK(rkb_provider_attach(generation, 640, 480, 32, device) == 0);
+    KCHECK(rkb_back_layout(0, 640, 480, &keep.back, &keep.pitch) == 0 && keep.back && keep.pitch >= 640u * 4u);
+    KCHECK(rkb_reserve() == 0);
+    KCHECK(radeon_kms_open_primary(CLIENT_B, &keep.client) == 0);
+    keep.lf = radeon_kms_file_layer(keep.client);
+    KCHECK(rkb_authenticate(keep.lf) == 0);
+    KCHECK(rk_layer_gem_open(keep.lf, keep.back, &keep.handle, &keep.size) == 0 && keep.handle);
+    KCHECK(rk_layer_gem_mmap(keep.lf, keep.handle, &keep.offset) == 0);
+    /* c23 (design 21.37): the provider answers a lease epoch, so the shared
+     * 3D core keeps this client across the hand-back. */
+    unsigned stops = 0; int admitted = 0;
+    rkb_lease(&keep_epoch, &stops, &admitted);
+    KCHECK(keep_epoch && keep_epoch != 0xffffffffu && admitted);
+    return keep_frame(device, frame);
+}
+int rk_provider_keep_away(unsigned device);
+int rk_provider_keep_away(unsigned device)
+{
+    int away = 0;
+    unsigned aways = 0, resumes = 0, refusals = 0, refusals0;
+    rkb_provider_away_stats(&away, &aways, &resumes, &refusals0);
+    KCHECK(away && keep.client);
+    struct radeon_kms_status st;
+    radeon_kms_status(&st);
+    KCHECK(st.frozen && st.clients == 1);   /* the kept client's file: nothing closed */
+    /* Every request waits for the thaw (EAGAIN), the module's and the
+     * server's alike; nothing reaches the device. */
+    KCHECK(rkb_present_back(keep.lf, keep.handle, keep.pitch, 640, 480, 4, keep.back) == -11);
+    unsigned long long offset = 0;
+    KCHECK(rk_layer_gem_mmap(keep.lf, keep.handle, &offset) == -11);
+    unsigned back = 0, pitch = 0;
+    KCHECK(rkb_back_layout(0, 640, 480, &back, &pitch) == -11);
+    KCHECK(rkb_authenticate(keep.lf) == -11);
+    rkb_provider_away_stats(&away, &aways, &resumes, &refusals);
+    KCHECK(away && refusals == refusals0 + 3);
+    /* c23: the epoch holds while away; radeon2d's guest stop (the firmware
+     * mode's 2D owner leaving before the return) keeps the provider's
+     * service and its client. */
+    unsigned epoch = 0, stops0 = 0, stops = 0; int admitted = 0;
+    rkb_lease(&epoch, &stops0, &admitted);
+    KCHECK(epoch == keep_epoch && admitted);
+    KCHECK(rkb_stop() == 0);
+    rkb_lease(&epoch, &stops, &admitted);
+    KCHECK(epoch == keep_epoch && admitted && stops == stops0 + 1);
+    radeon_kms_status(&st);
+    KCHECK(st.frozen && st.clients == 1);
+    /* fx-hostfail round 2 (design 21.35): DROP_MASTER needs no hardware, so
+     * the frozen gate passes it to upstream drm_dropmaster_ioctl
+     * (drm_auth.c 298-331) and its own answers apply. The kept client was
+     * never master and this port grants no CAP_SYS_ADMIN (capable() is
+     * false): drm_master_check_perm's -EACCES. The server dropped master at
+     * LeaveVT, so a primary file opened now becomes master (drm_master_open);
+     * its drop succeeds, and a second drop is CloseScreen's case after
+     * LeaveVT: -EINVAL (no longer the current master). Every other DRM
+     * request still waits for the thaw: SET_MASTER, CREATE_LEASE (so no
+     * lessee is made while frozen; file_clone_open refuses one anyway). */
+    KCHECK(rk_layer_drop_master(keep.lf) == -13);   /* -EACCES */
+    struct radeon_kms_file *was_master = NULL;
+    KCHECK(radeon_kms_open_primary(CLIENT_B, &was_master) == 0);
+    struct linuxdrm_file *wlf = radeon_kms_file_layer(was_master);
+    int dropped = rk_layer_drop_master(wlf), again = rk_layer_drop_master(wlf);
+    int set = rk_layer_set_master(wlf), lease = rk_layer_create_lease(wlf), lease_kept = rk_layer_create_lease(keep.lf);
+    radeon_kms_close(was_master);
+    if (dropped || again != -22 || set != -11 || lease != -11 || lease_kept != -11)
+        fprintf(stderr, "kept client (%04x): frozen DROP_MASTER %d/%d SET_MASTER %d CREATE_LEASE %d/%d\n", device,
+                dropped, again, set, lease, lease_kept);
+    KCHECK(dropped == 0 && again == -22 && set == -11 && lease == -11 && lease_kept == -11);
+    radeon_kms_status(&st);
+    KCHECK(st.frozen && st.clients == 1);
+    return 0;
+}
+int rk_provider_keep_resume(unsigned device, unsigned generation, unsigned frame, int dead);
+int rk_provider_keep_resume(unsigned device, unsigned generation, unsigned frame, int dead)
+{
+    int away = 1;
+    unsigned aways = 0, resumes = 0, refusals = 0;
+    rkb_provider_away_stats(&away, &aways, &resumes, &refusals);
+    KCHECK(!away && resumes >= 1 && keep.client);
+    rkb_display_generation(generation);
+    /* c23: the same screen keeps the epoch (the core carries the client);
+     * a new screen answers another one (the core ends it). */
+    unsigned epoch = 0, stops = 0; int admitted = 0;
+    rkb_lease(&epoch, &stops, &admitted);
+    KCHECK(epoch && epoch != 0xffffffffu && admitted && (dead ? epoch != keep_epoch : epoch == keep_epoch));
+    if (dead) {
+        /* A new screen: the back this client imported went with the old. */
+        KCHECK(rkb_present_back(keep.lf, keep.handle, keep.pitch, 640, 480, 4, keep.back) == -19);
+        return 0;
+    }
+    return keep_frame(device, frame);
+}
+int rk_provider_keep_close(unsigned device);
+int rk_provider_keep_close(unsigned device)
+{
+    if (!keep.client) return 0;
+    int e = rk_layer_gem_close(keep.lf, keep.handle);
+    radeon_kms_close(keep.client);
+    keep.client = NULL;
+    rkb_unreserve();
+    KCHECK(e == 0);
+    return 0;
+}
+#undef KCHECK
+
+/* Continuation 18 (design 21.29): the module as the display's KMS provider
+ * (radeon_kms/provider.c) on every board: the whole VRAM, the BIOS scratch
+ * words given back, bus mastering off after the unload, ATI's own KMS
+ * activation on it, and the refusals. The caller's register window and
+ * on-demand aperture maps are the model's (vram_io_map: real aliases). */
+static struct { int valid, quarantines; const char *reason; unsigned maps;
+                struct { void *at; unsigned phys, bytes; } live[64]; } pvh;
+static int pvh_valid(void *c) { (void)c; return pvh.valid; }
+static void pvh_quarantine(void *c, const char *why) { (void)c; pvh.quarantines++; pvh.reason = why; }
+static void *pvh_map(void *c, unsigned offset, unsigned bytes, int caching)
+{
+    (void)c;
+    int wc = 0;
+    void *v = vram_io_map(APER_BASE + offset, bytes, caching == LINUXDRM_CACHING_UC, &wc);
+    if (!v) return NULL;
+    for (unsigned i = 0; i < 64; i++) if (!pvh.live[i].at) {
+        pvh.live[i].at = v; pvh.live[i].phys = APER_BASE + offset; pvh.live[i].bytes = bytes; pvh.maps++;
+        return v;
+    }
+    vram_io_unmap(v, bytes);
+    return NULL;
+}
+static void pvh_unmap(void *c, void *at, unsigned bytes)
+{
+    (void)c;
+    for (unsigned i = 0; i < 64; i++) if (pvh.live[i].at == at) pvh.live[i].at = NULL;
+    vram_io_unmap(at, bytes);
+}
+static int pvh_query(void *c, const void *at, unsigned bytes, unsigned long long *physical, int *applied)
+{
+    (void)c;
+    for (unsigned i = 0; i < 64; i++) {
+        uintptr_t first = (uintptr_t)pvh.live[i].at, a = (uintptr_t)at;
+        if (!first || a < first || a - first >= pvh.live[i].bytes || bytes > pvh.live[i].bytes - (a - first)) continue;
+        *physical = pvh.live[i].phys + (a - first);
+        *applied = LINUXDRM_CACHING_WC;
+        return 0;
+    }
+    return -2;
+}
+static struct radeon_kms_provider_host provider_host(unsigned device)
+{
+    return (struct radeon_kms_provider_host){
+        .services = &services, .vendor = 0x1002, .device = device, .irq = 11, .aperture_base = APER_BASE,
+        .aperture_bytes = VRAM_BYTES, .register_base = REG_BASE, .register_window = register_window,
+        .register_bytes = REG_BYTES, .read = reg_read, .write = reg_write, .read8 = o_read8, .write8 = o_write8,
+        .config = p_config, .rom = p_rom, .rom_release = p_rom_release, .io_map = pvh_map, .io_unmap = pvh_unmap,
+        .io_query = pvh_query, .valid = pvh_valid, .quarantine = pvh_quarantine};
+}
+static void provider_board(const struct board *board)
+{
+    unsigned family = 0, flags = 0;
+    rk_identify(board->device, &family, &flags);
+    model_reset(board->device, board->bus, family);
+    make_rom(board->atom);
+    memset(&pvh, 0, sizeof(pvh));
+    pvh.valid = 1;
+    config_fail = 0;
+    for (unsigned i = 0; i < 8; i++) m.reg[(0x10u + 4u * i) / 4] = 0x5c000000u | i;   /* the firmware's scratch */
+}
+static int scratch_back(void)
+{
+    for (unsigned i = 0; i < 8; i++) if (m.reg[(0x10u + 4u * i) / 4] != (0x5c000000u | i)) return 0;
+    return 1;
+}
+/* Independent injection/observation for the activated worker test. The
+ * actual fence timeout, ASIC reset, CP restart and display restoration
+ * still run through the pinned Linux module; no success is synthesized. */
+void rk_worker_gpu_hang(void) { m.cp_hung = 1; }
+unsigned rk_worker_gpu_resets(void) { return m.soft_resets; }
+
+static void test_provider_owner(void)
+{
+    CHECK(radeon_kms_unbind() == 0);   /* the harness's own binding: the provider binds its platform */
+    const unsigned long long before = live_allocs;
+    /* Refusals before anything is bound or touched. */
+    struct radeon_kms_provider_host h = provider_host(0x4e44);
+    CHECK(radeon_kms_provider_load(NULL) == -22);
+    h.io_map = NULL;
+    CHECK(radeon_kms_provider_load(&h) == -22);
+    h = provider_host(0x7140);                          /* R500 remains outside this module's list. */
+    CHECK(radeon_kms_provider_load(&h) == -95);
+    provider_board(&boards[0]);
+    h = provider_host(boards[0].device);
+    pvh.valid = 0;
+    CHECK(radeon_kms_provider_load(&h) == -19 && !strcmp(radeon_kms_provider_reason(), "register_mapping_invalid"));
+    CHECK(radeon_kms_provider_state() == RADEON_KMS_PROVIDER_IDLE && !pvh.maps && !m.faults);
+    /* The guest owner's binding excludes the provider. */
+    CHECK(radeon_kms_bind(&platform) == 0);
+    pvh.valid = 1;
+    CHECK(radeon_kms_provider_load(&h) == -16 && radeon_kms_provider_state() == RADEON_KMS_PROVIDER_IDLE);
+    CHECK(radeon_kms_unbind() == 0);
+    unsigned tested_boards = 0;
+    for (unsigned i = 0; i < sizeof(boards) / sizeof(boards[0]); i++) {
+        const struct board *board = &boards[i];
+        if (classic_only) {
+            unsigned family = 0, flags = 0;
+            CHECK(!rk_identify(board->device, &family, &flags));
+            if (family >= CHIP_R300) continue;
+        }
+        tested_boards++;
+        provider_board(board);
+        h = provider_host(board->device);
+        int e = radeon_kms_provider_load(&h);
+        if (e) fprintf(stderr, "provider %04x: load %d reason=%s\n", board->device, e, radeon_kms_provider_reason());
+        CHECK(!e && radeon_kms_provider_state() == RADEON_KMS_PROVIDER_LOADED);
+        if (e) continue;
+        struct linuxdrm_stats display_stats;
+        linuxdrm_get_stats(radeon_kms_layer_device(), &display_stats);
+        const unsigned warnings_before = display_stats.warns;
+        int accounting = rk_display_pin_accounting();
+        if (accounting) fprintf(stderr, "pin accounting failed at harness line %d\n", accounting);
+        CHECK(!accounting);
+        struct radeon_kms_status st;
+        radeon_kms_status(&st);
+        CHECK(st.loaded && st.accel_working && st.heap_first == 0 && st.heap_end == VRAM_BYTES);
+        CHECK(radeon_kms_provider_load(&h) == -16);
+        /* A live DRM file keeps the provider loaded; nothing changes. */
+        int fd = radeon_kms_ddx_open(9100 + i, 60 + i);
+        CHECK(fd > 0 && radeon_kms_provider_unload() == -16 && radeon_kms_provider_state() == RADEON_KMS_PROVIDER_LOADED);
+        CHECK(!radeon_kms_ddx_close(fd) && !radeon_kms_ddx_end(60 + i));
+        /* ATI's own KMS PreInit/ScreenInit, the accel ops and the server's
+         * exit, on the provider (continuation 16 fixture). */
+        rk_ddx_model_2d_state();
+        unsigned faults_before = m.faults;
+        ddc_reset();
+        ddc_edid = ddc_crt();
+        int activation = rk_ddx_activation(board->device, scanout_pixel, NULL);
+        ddc_edid = NULL;
+        if (activation) fprintf(stderr, "provider %04x: activation failed at fixture line %d\n", board->device, activation);
+        CHECK(!activation && m.faults == faults_before);
+        CHECK(!radeon_kms_provider_unload() && radeon_kms_provider_state() == RADEON_KMS_PROVIDER_IDLE);
+        CHECK(scratch_back());                          /* the module's D9 restore (device.c) */
+        CHECK(!(m.config[4] & 4));                      /* bus mastering off, read back */
+        CHECK(!pvh.quarantines && !m.faults);
+        for (unsigned j = 0; j < 64; j++) CHECK(!pvh.live[j].at);
+        CHECK(radeon_kms_provider_unload() == 0);       /* idempotent when idle */
+        /* Continuation 19: the worker's hand-over/hand-back cycles on the
+         * same board (the display transaction's provider). */
+        rk_ddx_model_2d_state();
+        ddc_reset();
+        ddc_edid = ddc_crt();
+        unsigned family = 0, flags = 0;
+        CHECK(!rk_identify(board->device, &family, &flags));
+        int worker = rk_ddx_activation_worker(board->device, &h, scanout_pixel, NULL, family < CHIP_R300);
+        ddc_edid = NULL;
+        if (worker) fprintf(stderr, "provider %04x: worker failed at fixture line %d\n", board->device, worker);
+        CHECK(!worker && radeon_kms_provider_state() == RADEON_KMS_PROVIDER_IDLE);
+        CHECK(m.reg[CONFIG_MEMSIZE / 4] == VRAM_BYTES);
+        linuxdrm_get_stats(NULL, &display_stats);
+        CHECK(display_stats.warns == warnings_before);
+        CHECK(scratch_back() && !(m.config[4] & 4) && !pvh.quarantines && !m.faults);
+        for (unsigned j = 0; j < 64; j++) CHECK(!pvh.live[j].at);
+    }
+    CHECK(live_allocs == before);
+    CHECK(radeon_kms_bind(&platform) == 0);
+    printf("provider owner: whole-VRAM KMS provider on %u boards, ATI KMS activation on it, live-file refusal, "
+           "BIOS scratch back, bus mastering off, guest exclusion and identity refusals, KMS scanout worker cycles PASS\n",
+           tested_boards);
+}
+
+/* fx-radeonops final round: radeon_pm.c whole (PM_METHOD_PROFILE, the
+ * pre-R600 path). A desktop COMBIOS board has one power state and no
+ * files; a Mobility board with a PowerPlay table has the battery state and
+ * the default, and the KMS provider's radeon_modeset_init ->
+ * radeon_pm_late_init creates power_profile and power_method, which the
+ * owner reads and writes through radeon_kms_device_file. Clock, voltage
+ * GPIO, reduced-speed engine clock and PCIe lanes are the upstream
+ * radeon_set_power_state/r100_pm_misc/rv370_set_pcie_lanes writes on the
+ * model's registers; unload returns to the default (radeon_pm_fini_old). */
+int linuxdrm_power_supply_is_system_supplied(void);
+/* Linux errno values: ENOENT 2, E2BIG 7, EAGAIN 11, ENODEV 19, EINVAL 22, ENOSPC 28. */
+static int pm_read(const char *name, char *out, size_t bytes) { return radeon_kms_device_file(name, NULL, out, bytes); }
+static int pm_write(const char *name, const char *text) { return radeon_kms_device_file(name, text, NULL, 0); }
+static void test_power_management(void)
+{
+    static char big[8192];
+    char text[64];
+    struct radeon_kms_status st;
+    struct radeon_kms_params p = params();
+    unsigned long long saved_first = platform.vram_heap_first, saved_end = platform.vram_heap_end;
+    int line = rk_device_file_glue();
+    if (line) fprintf(stderr, "device-file glue failed at harness line %d\n", line);
+    CHECK(!line);
+    /* power_supply_is_system_supplied through the layer: 0 only for 0. */
+    ac_answer = 0; CHECK(linuxdrm_power_supply_is_system_supplied() == 0);
+    ac_answer = 1; CHECK(linuxdrm_power_supply_is_system_supplied() == 1);
+    ac_answer = 2; CHECK(linuxdrm_power_supply_is_system_supplied() == 1);
+    ac_answer = -19; CHECK(linuxdrm_power_supply_is_system_supplied() == 1);
+    ac_answer = 1;
+    CHECK(pm_read("power_profile", text, sizeof(text)) == -19);   /* nothing loaded */
+    CHECK(pm_read(NULL, text, sizeof(text)) == -22 && pm_read("power_profile", NULL, 4) == -22);
+    p.kms_provider = 1;
+    platform.vram_heap_first = 0;
+    platform.vram_heap_end = VRAM_BYTES;
+    CHECK(radeon_kms_unbind() == 0 && radeon_kms_bind(&platform) == 0);
+    /* A desktop board: one state (the default), no file. */
+    CHECK(!load_with(0x4e44, RK_BUS_AGP, 0, &p));
+    radeon_kms_status(&st);
+    CHECK(st.power_states == 1 && st.pm_method == 0 && st.pm_profile == 0 && st.current_sclk == COMBIOS_SCLK);
+    CHECK(pm_read("power_profile", text, sizeof(text)) == -2 && pm_write("power_method", "dynpm") == -2);
+    /* One state: the hand-back has no clock to return. */
+    CHECK(radeon_kms_freeze() == 0 && radeon_kms_thaw() == 0);
+    radeon_kms_status(&st);
+    CHECK(st.freeze_default_clocks == 0 && st.current_sclk == COMBIOS_SCLK && !st.stolen_bytes);
+    unload_and_check();
+    platform.vram_heap_first = 0;   /* unload_and_check rebinds the harness platform */
+    platform.vram_heap_end = VRAM_BYTES;
+    CHECK(radeon_kms_unbind() == 0 && radeon_kms_bind(&platform) == 0);
+    static const struct { unsigned device, bus, rev; } mobile[] = {
+        {0x4e50, RK_BUS_AGP, 5},    /* RV350 Mobility 9600: GPIO voltage at +0x10 */
+        {0x5462, RK_BUS_PCIE, 7},   /* RV380 Mobility X600: voltage table, four PCIe lanes */
+        {0x4c59, RK_BUS_AGP, 5},    /* RV100 Mobility M6: the R100 ASIC table */
+    };
+    for (unsigned b = 0; b < sizeof(mobile) / sizeof(mobile[0]); b++) {
+        const uint32_t gpio = 1u << PP_GPIO_BIT;
+        bool pcie = mobile[b].bus == RK_BUS_PCIE;
+        combios_powerplay = mobile[b].rev;
+        int r = load_with(mobile[b].device, mobile[b].bus, 0, &p);
+        CHECK(r == 0);
+        if (r) { combios_powerplay = 0; continue; }
+        radeon_kms_status(&st);
+        CHECK(st.power_states == 2 && st.pm_method == 0 && st.pm_profile == 0 && st.pm_profile_index == 0);
+        CHECK(st.current_sclk == COMBIOS_SCLK && st.current_mclk == COMBIOS_MCLK);
+        CHECK(pm_read("power_method", text, sizeof(text)) == 8 && !strcmp(text, "profile\n"));
+        CHECK(pm_read("power_profile", text, sizeof(text)) == 8 && !strcmp(text, "default\n"));
+        CHECK(pm_read("power_profile", text, 8) == -28);
+        CHECK(pm_read("power_dpm_state", text, sizeof(text)) == -2);
+        /* low: the battery state (index 0, LOW_SH: no CRTC is active). */
+        CHECK(pm_write("power_profile", "low") == 0);
+        radeon_kms_status(&st);
+        CHECK(st.pm_profile == 2 && st.pm_profile_index == 1 && st.current_sclk == PP_SCLK);
+        CHECK(st.current_mclk == COMBIOS_MCLK);              /* set_memory_clock is NULL before R420 ATOM */
+        CHECK(m.reg[PP_GPIO_REG / 4] & gpio);                /* the voltage drop, active high */
+        CHECK(m.pll[0x35] & (1u << 16));                     /* SCLK_MORE_CNTL REDUCED_SPEED_SCLK_EN */
+        if (pcie) CHECK((m.pcie[0xa2] & 7u) == 3u);          /* PCIE_LC_LINK_WIDTH x4 */
+        uint32_t fb_low = m.pll[0x0a];                       /* M_SPLL_REF_FB_DIV */
+        CHECK(pm_read("power_profile", text, sizeof(text)) == 4 && !strcmp(text, "low\n"));
+        /* default, as echo writes it. */
+        CHECK(pm_write("power_profile", "default\n") == 0);
+        radeon_kms_status(&st);
+        CHECK(st.pm_profile == 0 && st.pm_profile_index == 0 && st.current_sclk == COMBIOS_SCLK);
+        CHECK(!(m.reg[PP_GPIO_REG / 4] & gpio) && !(m.pll[0x35] & (1u << 16)) && m.pll[0x0a] != fb_low);
+        if (pcie) CHECK((m.pcie[0xa2] & 7u) == 6u);          /* x16 */
+        /* auto asks the layer for the supply: MID on battery, HIGH on mains;
+         * with no CRTC on, both pick the state for the display off. */
+        unsigned asked = ac_questions;
+        ac_answer = 0;
+        CHECK(pm_write("power_profile", "auto") == 0);
+        radeon_kms_status(&st);
+        CHECK(st.pm_profile == 1 && st.pm_profile_index == 2 && st.current_sclk == PP_SCLK && ac_questions > asked);
+        ac_answer = 1;
+        CHECK(pm_write("power_profile", "auto") == 0);
+        radeon_kms_status(&st);
+        CHECK(st.pm_profile == 1 && st.pm_profile_index == 3 && st.current_sclk == PP_SCLK);
+        /* Refusals: an unknown word (radeon_set_pm_profile), an empty write
+         * (sysfs_kf_write: nothing reaches the store), a read-only access
+         * the mode refuses, more than one kernfs page. */
+        CHECK(pm_write("power_profile", "turbo") == -22);
+        CHECK(pm_write("power_profile", "") == 0);
+        memset(big, 'a', sizeof(big) - 1);
+        CHECK(pm_write("power_profile", big) == -7);
+        radeon_kms_status(&st);
+        CHECK(st.pm_profile == 1);
+        /* dynpm: no active CRTC, so DYNPM_STATE_MINIMUM and the lowest
+         * state; a profile write is refused while it runs. */
+        CHECK(pm_write("power_method", "dynpm") == 0);
+        radeon_kms_status(&st);
+        CHECK(st.pm_method == 1 && st.current_sclk == PP_SCLK);
+        CHECK(pm_read("power_method", text, sizeof(text)) == 6 && !strcmp(text, "dynpm\n"));
+        CHECK(pm_write("power_profile", "high") == -22);
+        CHECK(pm_write("power_method", "turbo") == -22);
+        CHECK(pm_write("power_method", "profile") == 0);
+        CHECK(pm_write("power_profile", "default") == 0);
+        radeon_kms_status(&st);
+        CHECK(st.pm_method == 0 && st.pm_profile == 0 && st.current_sclk == COMBIOS_SCLK);
+        /* The firmware hand-back: refused while frozen; the thaw re-posts
+         * the chip (default clocks) and radeon_pm_resume_old applies the
+         * profile again. */
+        CHECK(pm_write("power_profile", "low") == 0);
+        CHECK(m.reg[PP_GPIO_REG / 4] & gpio);
+        CHECK(radeon_kms_freeze() == 0);
+        /* Lead decision 2 (2026-12-19): the firmware gets the chip at the
+         * default state (no voltage drop, no reduced SCLK, x16, the
+         * default PLL divider); the user's profile stays chosen. */
+        radeon_kms_status(&st);
+        CHECK(st.frozen && st.freeze_default_clocks == 1 && st.pm_method == 0 && st.pm_profile == 2);
+        CHECK(st.current_sclk == COMBIOS_SCLK && !(m.reg[PP_GPIO_REG / 4] & gpio) && !(m.pll[0x35] & (1u << 16)));
+        CHECK(m.pll[0x0a] != fb_low);
+        if (pcie) CHECK((m.pcie[0xa2] & 7u) == 6u);
+        CHECK(pm_read("power_profile", text, sizeof(text)) == -11 && pm_write("power_profile", "high") == -11);
+        CHECK(radeon_kms_thaw() == 0);
+        radeon_kms_status(&st);
+        CHECK(!st.frozen && st.pm_profile == 2 && st.current_sclk == PP_SCLK && (m.reg[PP_GPIO_REG / 4] & gpio));
+        /* dynpm through the hand-back: default state for the firmware and
+         * the method kept. No CRTC is active here, so dynpm sat in MINIMUM
+         * before the freeze, and radeon_pm_suspend_old (radeon_pm.c
+         * 1243-1253) changes only an ACTIVE state. The thaw then does what
+         * Linux's does: radeon_pm_resume_old (1274-1309) makes the default
+         * state current and radeon_pm_compute_clocks_old's no-CRTC branch
+         * (1749-1757) changes nothing in MINIMUM, so the re-posted default
+         * clocks stay until a CRTC turns on. */
+        CHECK(pm_write("power_method", "dynpm") == 0);
+        radeon_kms_status(&st);
+        CHECK(st.pm_method == 1 && st.current_sclk == PP_SCLK);
+        CHECK(radeon_kms_freeze() == 0);
+        radeon_kms_status(&st);
+        CHECK(st.frozen && st.freeze_default_clocks == 2 && st.pm_method == 1 && st.pm_profile == 2);
+        CHECK(st.current_sclk == COMBIOS_SCLK && !(m.reg[PP_GPIO_REG / 4] & gpio) && !(m.pll[0x35] & (1u << 16)));
+        if (pcie) CHECK((m.pcie[0xa2] & 7u) == 6u);
+        CHECK(radeon_kms_thaw() == 0);
+        radeon_kms_status(&st);
+        CHECK(!st.frozen && st.pm_method == 1 && st.current_sclk == COMBIOS_SCLK && !(m.reg[PP_GPIO_REG / 4] & gpio));
+        CHECK(pm_read("power_method", text, sizeof(text)) == 6 && !strcmp(text, "dynpm\n"));
+        CHECK(pm_write("power_method", "profile") == 0);
+        radeon_kms_status(&st);
+        CHECK(st.pm_method == 0 && st.pm_profile == 2 && st.current_sclk == PP_SCLK);
+        /* The default profile: nothing to change, still counted. */
+        CHECK(pm_write("power_profile", "default") == 0);
+        CHECK(radeon_kms_freeze() == 0 && radeon_kms_thaw() == 0);
+        radeon_kms_status(&st);
+        CHECK(st.freeze_default_clocks == 3 && st.pm_profile == 0 && st.current_sclk == COMBIOS_SCLK);
+        CHECK(pm_write("power_profile", "low") == 0);
+        /* Unload: radeon_pm_fini_old returns to the default state first. */
+        unload_and_check();
+        CHECK(!(m.reg[PP_GPIO_REG / 4] & gpio) && !(m.pll[0x35] & (1u << 16)));
+        if (pcie) CHECK((m.pcie[0xa2] & 7u) == 6u);
+        CHECK(pm_read("power_profile", text, sizeof(text)) == -19);
+        CHECK(!m.faults);
+        combios_powerplay = 0;
+        platform.vram_heap_first = 0;
+        platform.vram_heap_end = VRAM_BYTES;
+        CHECK(radeon_kms_unbind() == 0 && radeon_kms_bind(&platform) == 0);
+    }
+    ac_answer = 1;
+    platform.vram_heap_first = saved_first;
+    platform.vram_heap_end = saved_end;
+    CHECK(radeon_kms_unbind() == 0 && radeon_kms_bind(&platform) == 0);
+    puts("power management: radeon_pm.c profile/dynpm methods, device files, AC source, freeze/thaw and unload "
+         "on Mobility COMBIOS PowerPlay boards (AGP, PCIe, R100), desktop single state PASS");
+}
+
+static void test_display_provider(void)
+{
+    struct radeon_kms_params p = params();
+    struct radeon_kms_file *primary = NULL, *render = NULL;
+    unsigned crtcs = 0, encoders = 0, connectors = 0, a = 0, b = 0, c = 0;
+    unsigned long long saved_first = platform.vram_heap_first, saved_end = platform.vram_heap_end;
+    CHECK(p.kms_provider == 0);
+    p.kms_provider = 1;
+    platform.vram_heap_first = 4ull << 20;
+    platform.vram_heap_end = 12ull << 20;
+    CHECK(radeon_kms_unbind() == 0 && radeon_kms_bind(&platform) == 0);
+    CHECK(load_with(0x4e48, RK_BUS_PCI, 0, &p) == -13); /* native owner's heap is never stolen */
+    CHECK(!m.faults);
+    platform.vram_heap_first = 0;
+    platform.vram_heap_end = VRAM_BYTES;
+    CHECK(radeon_kms_unbind() == 0 && radeon_kms_bind(&platform) == 0);
+    /* A zero-based but truncated heap must also fail before TTM goes live. */
+    platform.vram_heap_end = VRAM_BYTES / 2;
+    CHECK(radeon_kms_unbind() == 0 && radeon_kms_bind(&platform) == 0);
+    CHECK(load_with(0x4e48, RK_BUS_PCI, 0, &p) == -13);
+    CHECK(!m.faults);
+    platform.vram_heap_end = VRAM_BYTES;
+    CHECK(radeon_kms_unbind() == 0 && radeon_kms_bind(&platform) == 0);
+    /* Fail either CRTC record or gamma store, including the second CRTC
+     * after the first is registered. Measure the platform request so the
+     * test does not duplicate the shared allocator header's layout. */
+    for (int gamma = 0; gamma <= 1; gamma++) {
+        capture_alloc_bytes = true;
+        CHECK(rk_display_probe_crtc_alloc(gamma) == 0);
+        capture_alloc_bytes = false;
+        for (unsigned failed = 1; failed <= 2; failed++) {
+            unsigned long long before = live_allocs;
+            fail_alloc_bytes = captured_alloc_bytes;
+            fail_alloc_match = failed;
+            fail_alloc_seen = 0;
+            CHECK(load_with(0x4e48, RK_BUS_PCI, 0, &p) == -12);
+            fail_alloc_bytes = 0;
+            CHECK(fail_alloc_seen == failed);
+            CHECK(!m.faults && live_allocs == before);
+        }
+    }
+    /* Missing ATOM display metadata remains a real empty graph; this
+     * negative case must not be hidden by the positive fixture below. */
+    atom_display_tables = false;
+    CHECK(!load_with(0x5549, RK_BUS_PCIE, 1, &p));
+    CHECK(!rk_display_counts(&crtcs, &encoders, &connectors));
+    CHECK(crtcs == 2 && !encoders && !connectors);
+    CHECK(!radeon_kms_unload());
+    atom_display_tables = true;
+    for (unsigned i = 0; i < sizeof(boards)/sizeof(boards[0]); i++) {
+        const struct board *board = &boards[i];
+        int result = load_with(board->device, board->bus, board->atom, &p);
+        CHECK(result == 0);
+        if (result) continue;
+        CHECK(rk_display_counts(&crtcs, &encoders, &connectors) == 0);
+        unsigned family = 0, flags = 0;
+        CHECK(!rk_identify(board->device, &family, &flags));
+        CHECK(crtcs == ((flags & 0x00040000u) ? 1u : 2u)); /* RADEON_SINGLE_CRTC */
+        if (!board->atom && family == CHIP_RV380 && (flags & 0x00010000u))
+            CHECK(encoders == 1 && connectors == 1); /* explicitly declared external CRT */
+        if (!i) {
+            capture_alloc_bytes = true;
+            CHECK(!rk_pid_probe_alloc());
+            capture_alloc_bytes = false;
+            fail_alloc_bytes = captured_alloc_bytes;
+            fail_alloc_match = 1;
+            fail_alloc_seen = 0;
+            CHECK(radeon_kms_ddx_open(424242, 17) == -12);
+            fail_alloc_bytes = 0;
+            CHECK(fail_alloc_seen == 1);
+        }
+        int transport = rk_ddx_transport();
+        if (transport) fprintf(stderr, "native DDX transport failed at harness line %d\n", transport);
+        CHECK(!transport);
+        int native = rk_ddx_libdrm();
+        if (native) fprintf(stderr, "native libdrm failed at fixture line %d\n", native);
+        CHECK(!native);
+        /* Continuation 16: ATI's own KMS PreInit/ScreenInit on this module. */
+        rk_ddx_model_2d_state();
+        unsigned faults_before = m.faults;
+        ddc_reset();
+        ddc_edid = ddc_crt();
+        int activation = rk_ddx_activation(board->device, scanout_pixel, NULL);
+        ddc_edid = NULL;
+        if (activation) fprintf(stderr, "activation failed at fixture line %d\n", activation);
+        CHECK(!activation && m.faults == faults_before);
+        /* COMBIOS uses the generic table; ATOM parses the synthetic 1.1
+         * metadata above. No fake connector/encoder provider is installed. */
+        CHECK(encoders && connectors);
+        if (board->atom) CHECK(encoders == 2 && connectors == 2);
+        CHECK(radeon_kms_open_primary(CLIENT_A, &primary) == 0);
+        CHECK(radeon_kms_open(CLIENT_B, &render) == 0);
+        CHECK(rk_display_resources(primary, &a, &b, &c) == 0);
+        CHECK(a == crtcs && b == encoders && c == connectors);
+        CHECK(rk_display_resources(render, &a, &b, &c) == -13);
+        CHECK(rk_gem_flink(render, 1) == -13); /* render-node names remain forbidden */
+        struct radeon_kms_file *other = NULL;
+        CHECK(radeon_kms_open_primary(CLIENT_B, &other) == 0);
+        CHECK(rk_display_disable(other) == -13);
+        CHECK(rk_display_master(primary, 0) == 0);
+        CHECK(rk_display_disable(primary) == -13);
+        /* Linux permits the former master to reacquire without granting
+         * CAP_SYS_ADMIN to unrelated clients. Preserve that boundary. */
+        CHECK(rk_display_master(other, 1) == -13);
+        CHECK(rk_display_master(primary, 1) == 0);
+        /* Continuation 17: "coherent" on the R4xx ATOM boards' legacy TMDS
+         * encoders leaves their PLL table intact (listed patch 0003). */
+        unsigned coherent_legacy = 0, coherent_atom = 0;
+        int coherent = rk_display_coherent(primary, &coherent_legacy, &coherent_atom);
+        if (coherent) fprintf(stderr, "coherent property failed at harness line %d\n", coherent);
+        CHECK(!coherent);
+        if (board->atom) CHECK(coherent_legacy >= 1 && !coherent_atom);
+        else CHECK(!coherent_legacy && !coherent_atom);
+        CHECK(rk_display_disable(primary) == 0);
+        CHECK(rk_display_disable(render) == -13);
+        radeon_kms_close(other);
+        radeon_kms_close(render);
+        radeon_kms_close(primary);
+        CHECK(!m.faults);
+        unload_and_check();
+    }
+    platform.vram_heap_first = saved_first;
+    platform.vram_heap_end = saved_end;
+    CHECK(radeon_kms_unbind() == 0 && radeon_kms_bind(&platform) == 0);
+    puts("display: upstream KMS graph, primary resources, render refusal, whole-VRAM ownership and teardown PASS");
+}
+
+/* ---- fx-radeonops round after the final round: RS100/RS200/RS300 (row 4) ----
+ * Lead decision 2026-12-19: the IGPs run as Linux radeon runs them (VRAM
+ * from NB_TOM, the GART on the host bridge or the PCI GART); the NB_TOM
+ * range must lie in an E820-reserved or top-of-memory range, else the bind
+ * is refused with a record. Boot maps of the modelled 256 MiB machine. */
+#define E820_N(a) ((uint32_t)(sizeof(a) / sizeof((a)[0])))
+static const struct ciuki_e820 igp_map_reserved[] = {
+    {0, 0x9fc00, 1, 1}, {0x9fc00, 0x400, 2, 1}, {0xe0000, 0x20000, 2, 1},
+    {0x100000, IGP_STOLEN - 0x10000 - 0x100000, 1, 1}, {IGP_STOLEN - 0x10000, 0xf000, 3, 1},
+    {IGP_STOLEN - 0x1000, 0x1000, 4, 1}, {IGP_STOLEN, VRAM_BYTES, 2, 1}, {0xfec00000u, 0x1000, 2, 1},
+};
+static const struct ciuki_e820 igp_map_unlisted[] = {   /* the BIOS left the frame buffer out of the map */
+    {0, 0x9fc00, 1, 1}, {0x100000, IGP_STOLEN - 0x10000 - 0x100000, 1, 1}, {IGP_STOLEN - 0x10000, 0x10000, 4, 1},
+};
+static const struct ciuki_e820 igp_map_ram[] = {        /* the frame buffer listed as RAM the PMM would lend */
+    {0, 0x9fc00, 1, 1}, {0x100000, IGP_STOLEN + VRAM_BYTES - 0x100000, 1, 1},
+};
+static const struct ciuki_e820 igp_map_acpi[] = {       /* ACPI NVS inside the NB_TOM range */
+    {0x100000, IGP_STOLEN - 0x100000, 1, 1}, {IGP_STOLEN, VRAM_BYTES - 0x10000, 2, 1},
+    {IGP_STOLEN + VRAM_BYTES - 0x10000, 0x10000, 4, 1},
+};
+static void igp_expect_refused(unsigned device, unsigned bus, int error, const char *reason)
+{
+    stolen_questions = 0;
+    log_reset();
+    CHECK(load(device, bus, 0) == error);
+    struct radeon_kms_status st;
+    radeon_kms_status(&st);
+    CHECK(!st.loaded && !st.stolen_bytes);
+    /* Refused before the bind: no ring, no GART, no memory of the device. */
+    CHECK(m.ring_packets == 0 && m.me_words == 0 && dma_live() == 0 && firmware_live == 0 && agp_live() == 0 &&
+          !irq.attached);
+    CHECK(m.reg[MC_FB_LOCATION / 4] == IGP_NB_TOM);
+    CHECK(log_seen("[3d] radeon-kms igp refused") && log_seen(reason));
+    if (!log_seen(reason)) fprintf(stderr, "  igp refusal: wanted %s in\n%s\n", reason, log_tail);
+    CHECK(radeon_kms_unbind() == 0 && radeon_kms_bind(&platform) == 0);
+}
+static void test_igp(void)
+{
+    static const struct { unsigned device, bus; const char *name; } igps[] = {
+        {0x4137, RK_BUS_AGP, "RS200 (IGP 340), AGP"}, {0x5834, RK_BUS_PCI, "RS300 (IGP 9100), PCI GART"},
+        {0x7834, RK_BUS_AGP, "RS350 (IGP 9100, NEW_MEMMAP), AGP"}, {0x4336, RK_BUS_PCI, "RS100 (IGP 320M), PCI GART"},
+    };
+    char line[160];
+    for (unsigned i = 0; i < sizeof(igps) / sizeof(igps[0]); i++) {
+        boot_e820 = igp_map_reserved; boot_e820_count = E820_N(igp_map_reserved);
+        stolen_questions = 0;
+        log_reset();
+        int r = load(igps[i].device, igps[i].bus, 0);
+        CHECK(r == 0);
+        if (r) { fprintf(stderr, "  igp %s: load %d\n%s\n", igps[i].name, r, log_tail); continue; }
+        struct radeon_kms_status st;
+        struct rk_status s;
+        radeon_kms_status(&st);
+        CHECK(rk_status(&s) == 0);
+        CHECK(st.loaded && st.accel_working && !st.quarantined && s.ring_ready);
+        CHECK(stolen_questions == 1 && st.stolen_base == IGP_STOLEN && st.stolen_bytes == VRAM_BYTES);
+        /* r100_vram_init_sizes/r100_mc_init: the NB_TOM range is the VRAM,
+         * at its system address; r100_mc_program kept MC_FB_LOCATION on it. */
+        CHECK(st.vram_bytes == VRAM_BYTES && s.vram_start == IGP_STOLEN && s.vram_end == IGP_STOLEN + VRAM_BYTES - 1u);
+        CHECK(m.reg[MC_FB_LOCATION / 4] == IGP_NB_TOM && m.reg[CONFIG_MEMSIZE / 4] == VRAM_BYTES);
+        CHECK(m.reg[NB_TOM_REG / 4] == IGP_NB_TOM);
+        CHECK(!!(s.flags & RADEON_IS_IGP));
+        CHECK(m.ring_packets > 20 && m.ib_runs >= 1 && m.unmapped == 0 && s.last_fence_seq >= 1);
+        CHECK(s.ring_gpu >= s.gtt_start && s.ring_gpu < s.gtt_end);
+        snprintf(line, sizeof(line), "[linuxdrm] stolen memory accepted module=radeon base=0x%x bytes=%u class=e820_reserved",
+                 IGP_STOLEN, VRAM_BYTES);
+        CHECK(log_seen(line) && log_seen("[3d] radeon-kms igp stolen memory"));
+        /* Review r2 finding 4: the first successful IGP load of the boot
+         * reads NB_TOM once more after the bind; later loads do not. */
+        snprintf(line, sizeof(line), "[3d] radeon-kms igp nb_tom after load=0x%08x proved=0x%08x changed=0",
+                 IGP_NB_TOM, IGP_NB_TOM);
+        if (!i) CHECK(log_seen(line));
+        else CHECK(!log_seen("[3d] radeon-kms igp nb_tom after load"));
+        if (igps[i].bus == RK_BUS_AGP) CHECK(nb_tom_writes >= 1);   /* r100_mc_program's AGP_BASE_2 (family > RV200) */
+        printf("igp %s: NB_TOM range [%#x, %#x) proved reserved, ring %#llx in GTT [%#llx, %#llx] PASS\n",
+               igps[i].name, IGP_STOLEN, IGP_STOLEN + VRAM_BYTES, s.ring_gpu, s.gtt_start, s.gtt_end);
+        unload_and_check();
+    }
+    /* Provider mode, the kernel's IGP path (radeon2d nominates the KMS
+     * provider): the heap is the whole VRAM, which for an IGP is the NB_TOM
+     * size; a freeze and thaw re-run r100_startup on the proved range. */
+    struct radeon_kms_params pp = params();
+    pp.kms_provider = 1;
+    platform.vram_heap_first = 0;
+    platform.vram_heap_end = VRAM_BYTES;
+    CHECK(radeon_kms_unbind() == 0 && radeon_kms_bind(&platform) == 0);
+    CHECK(!load_with(0x4137, RK_BUS_AGP, 0, &pp));
+    stolen_questions = 0;
+    int fr = radeon_kms_freeze(), th = radeon_kms_thaw();
+    CHECK(fr == 0 && th == 0);
+    if (fr || th) fprintf(stderr, "  igp freeze %d thaw %d\n%s\n", fr, th, log_tail);
+    struct radeon_kms_status pst;
+    radeon_kms_status(&pst);
+    CHECK(pst.loaded && pst.accel_working && pst.freezes == 1 && pst.thaws == 1 && stolen_questions == 0);
+    CHECK(m.reg[MC_FB_LOCATION / 4] == IGP_NB_TOM && pst.stolen_base == IGP_STOLEN);
+    unload_and_check();
+    /* A heap other than the NB_TOM size (the firmware's VBE memory size
+     * disagreeing with NB_TOM) is refused before the bind. */
+    platform.vram_heap_end = VRAM_BYTES / 2;
+    CHECK(radeon_kms_unbind() == 0 && radeon_kms_bind(&platform) == 0);
+    log_reset();
+    CHECK(load_with(0x4137, RK_BUS_AGP, 0, &pp) == -13);
+    radeon_kms_status(&pst);
+    CHECK(!pst.loaded && log_seen("reason=vram_size") && dma_live() == 0 && firmware_live == 0);
+    platform.vram_heap_first = platform.vram_heap_end = 0;
+    CHECK(radeon_kms_unbind() == 0 && radeon_kms_bind(&platform) == 0);
+    /* Top of memory: the BIOS left the range out of the map. */
+    boot_e820 = igp_map_unlisted; boot_e820_count = E820_N(igp_map_unlisted);
+    log_reset();
+    CHECK(load(0x4137, RK_BUS_AGP, 0) == 0);
+    CHECK(log_seen("class=top_of_memory"));
+    unload_and_check();
+    /* Non-matching maps: the bind is refused before any device access. */
+    boot_e820 = igp_map_ram; boot_e820_count = E820_N(igp_map_ram);
+    igp_expect_refused(0x4137, RK_BUS_AGP, -13, "reason=e820_ram");
+    CHECK(stolen_questions == 1 && log_seen("reason=stolen_memory error=-13"));
+    boot_e820 = igp_map_acpi; boot_e820_count = E820_N(igp_map_acpi);
+    igp_expect_refused(0x5834, RK_BUS_PCI, -13, "reason=e820_firmware");
+    boot_e820 = NULL; boot_e820_count = 0;
+    igp_expect_refused(0x4137, RK_BUS_AGP, -13, "reason=no_e820");
+    boot_e820 = igp_map_reserved; boot_e820_count = E820_N(igp_map_reserved);
+    /* An NB_TOM whose top lies below its start, and an unreadable one. */
+    igp_nb_tom = 0x0c000fffu;
+    igp_expect_refused(0x4137, RK_BUS_AGP, -19, "reason=nb_tom_invalid");
+    CHECK(stolen_questions == 0);
+    igp_nb_tom = 0xffffffffu;
+    igp_expect_refused(0x4137, RK_BUS_AGP, -19, "reason=nb_tom_invalid");
+    igp_nb_tom = IGP_NB_TOM;
+    /* If NB_TOM took r100_mc_program's AGP_BASE_2 write, the next load of
+     * the boot reads another value than the proved one: refused. */
+    nb_tom_writable = true;
+    CHECK(load(0x4237, RK_BUS_AGP, 0) == 0);
+    uint32_t left = m.reg[NB_TOM_REG / 4];
+    CHECK(left != IGP_NB_TOM);
+    unload_and_check();
+    igp_nb_tom = left;
+    igp_expect_refused(0x4237, RK_BUS_AGP, -19, "reason=nb_tom_changed");
+    igp_nb_tom = IGP_NB_TOM;
+    nb_tom_writable = false;
+    CHECK(load(0x4237, RK_BUS_AGP, 0) == 0);   /* the proved value again */
+    unload_and_check();
+    boot_e820 = NULL; boot_e820_count = 0;
+    printf("igp refusals: E820 RAM, ACPI inside, no map, invalid NB_TOM, NB_TOM changed "
+           "since the proved load, provider heap other than the NB_TOM size; top of memory "
+           "accepted; provider freeze/thaw keeps the proved range PASS\n");
+}
+
 int main(int argc, char **argv)
 {
     verbose = argc > 1 && !strcmp(argv[1], "-v");
@@ -3120,11 +5426,14 @@ int main(int argc, char **argv)
      * pages (vram_io_map below). */
     vram_fd = memfd_create("radeon-kms-vram", 0);
     if (vram_fd < 0 || ftruncate(vram_fd, VRAM_BYTES)) return 2;
+    dma_fd = memfd_create("radeon-kms-dma", 0);
+    if (dma_fd < 0) return 2;
     m.vram = mmap(NULL, VRAM_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, vram_fd, 0);
     if (m.vram == MAP_FAILED) m.vram = NULL;
     if (!m.vram) return 2;
     r3d = r3d_create();
-    if (!r3d) return 2;
+    r1d = r1d_create();
+    if (!r3d || !r1d) return 2;
     platform.aperture_window = m.vram;
     services.log = p_log;
     if (radeon_kms_bind(&platform)) return 2;
@@ -3142,16 +5451,42 @@ int main(int argc, char **argv)
         unload_and_check();
     }
     const unsigned long long layer_allocs = live_allocs;
+    /* test_radeon_kms.py passes -t arguments: -tdisplay selects the display
+     * provider/libdrm/activation tiers; -tclassic selects connected classic
+     * provider boards alone for fragment-state iteration; -tpm the
+     * power-management test (fx-radeonops final round). None changes the
+     * default complete suite or the production module's options. */
+    bool display_only = false, diagnostics_only = false, pm_only = false, igp_only = false;
+    for (int i = 1; i < argc; i++) {
+        display_only |= !strcmp(argv[i], "-tdisplay");
+        classic_only |= !strcmp(argv[i], "-tclassic");
+        diagnostics_only |= !strcmp(argv[i], "-tdiagnostics");
+        pm_only |= !strcmp(argv[i], "-tpm");
+        igp_only |= !strcmp(argv[i], "-tigp");   /* fx-radeonops row 4: the IGP tests alone */
+    }
+    if (diagnostics_only) { test_diagnostics(); goto done; }
+    if (pm_only) { test_power_management(); goto done; }
+    if (igp_only) { test_identity(); test_igp(); goto done; }
+    if (classic_only) goto provider;
+    if (display_only) goto display;
+    test_dma_views();
     test_identity();
+    /* Before the bring-up loop: the IGP checks read the layer's records,
+     * of which a process gets LDRM_RECORDS (512, linuxdrm/port.h); the
+     * loop's boards use them up. */
+    test_igp();
     for (unsigned i = 0; i < sizeof(boards) / sizeof(boards[0]); i++) test_bringup(&boards[i]);
+    test_classic_agp();
     test_gem(&boards[3]); /* RV380, PCIE GART */
     test_gem(&boards[4]); /* R420 AGP board on the PCI GART */
     test_gem(&boards[6]); /* RV410, ATOM */
     test_eviction();
     test_irq();
     test_gartsize();
+    test_diagnostics();
     test_reset();
     test_replay();
+    test_ddx_copy_stream();
     test_triangle("tests/host/radeon_kms_r300_triangle.cs", "3D_DRAW_IMMD_2");
     test_triangle("tests/host/radeon_kms_r300_triangle_vbuf.cs", "3D_LOAD_VBPNTR + 3D_DRAW_VBUF_2");
     test_present();
@@ -3170,6 +5505,13 @@ int main(int argc, char **argv)
     test_backend();
     test_r4xx();
     test_failures();
+    test_power_management();
+display:
+    test_pll_deadlines();
+    test_display_provider();
+provider:
+    test_provider_owner();
+done:
     CHECK(radeon_kms_unbind() == 0);
     CHECK(live_allocs == layer_allocs);
     CHECK(rk_trap_failures == 0);
@@ -3177,7 +5519,10 @@ int main(int argc, char **argv)
         fprintf(stderr, "  %llu allocations still live (layer boot state %llu)\n", live_allocs, layer_allocs);
     munmap(m.vram, VRAM_BYTES);
     close(vram_fd);
+    for (unsigned i = 0; i < 128; i++) CHECK(!dma_views[i].address);
+    close(dma_fd);
     r3d_destroy(r3d);
+    r1d_destroy(r1d);
     if (failures) { fprintf(stderr, "radeon_kms_cp_test: %d failure(s)\n", failures); return 1; }
     printf("radeon_kms_cp_test: PASS\n");
     return 0;

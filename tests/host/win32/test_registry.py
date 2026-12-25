@@ -24,15 +24,18 @@ class RegistryTests(unittest.TestCase):
         sources=[ROOT/'apps/w32srv'/n for n in ('registry.c','storage.c','defaults.c','directory.c','protocol.c','posix_io.c')]
         sources += [ROOT/'sdk/win32/advapi32'/n for n in ('registry.c','registry_ex.c','security.c','sidstring.c','text.c',
                                                          'identity.c')]  # sec-user-05: GetUserName/privileges
-        sources += [ROOT/'sdk/win32/services/bytes.c',ROOT/'sdk/win32/version/version.c']
+        sources += [ROOT/'sdk/win32/services/bytes.c',ROOT/'sdk/win32/version/version.c',ROOT/'apps/desktop/printconn_exec.c']  # fx-pointprint c20
         sources += [ROOT/'sdk/win32/lz32'/n for n in ('lz32.c','decode.c')]
         sources += [ROOT/'sdk/win32/lz32/mspack'/n for n in ('kwajd.c','szddd.c','lzssd.c','mszipd.c')]
         sources += [ROOT/'tests/host/win32/registry_test.c',ROOT/'tests/host/win32/registry_facades_test.c',
-                    ROOT/'tests/host/win32/registry_identity_fixture.c']  # sec-user-05
+                    ROOT/'tests/host/win32/registry_identity_fixture.c',  # sec-user-05
+                    ROOT/'tests/host/win32/registry_shims_fixture.c']  # fx-safedisc round 4: the secdrv@1 SCM
         subprocess.run(['clang','-std=c17','-DW32_HOST_MODEL','-DMSPACK_NO_DEFAULT_SYSTEM','-O1','-g','-Wall','-Wextra','-Werror',
-                        '-Wno-unused-parameter','-Wno-sign-compare','-fsanitize=address,undefined','-fno-sanitize-recover=all',
+                        '-Wno-unused-parameter','-Wno-sign-compare','-fsanitize=address,undefined','-fno-sanitize-recover=all','-pthread',
                         '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'sdk/win32/lz32/mspack'),
                         '-I'+str(ROOT/'src/kernel/include'),
+                        # fx-d3d89 round 4: the faults case's fixture hive (registry_test.c __wrap_wr_defaults).
+                        '-Wl,--wrap=wr_defaults',
                         *map(str,sources),'-o',str(cls.program)],check=True,env=cls.env)
         cls.store=facades.build(cls.out/'builtin')
         cls.image=cls.out/'builtin/version.dll'
@@ -53,15 +56,18 @@ class RegistryTests(unittest.TestCase):
         (cls.out/'kwaj3.bin').write_bytes(b'KWAJ\x88\xf0\x27\xd1'+struct.pack('<HHHI',3,18,1,5)+payload)
 
     def execute(self,mode,*args):
-        # REGISTRY_EXHAUSTIVE=1: the faults case cuts every hive byte instead of
-        # sampling the body interior (about 26 minutes under ASan).
-        exhaustive=mode=='faults' and self.env.get('REGISTRY_EXHAUSTIVE')=='1'
+        # REGISTRY_EXHAUSTIVE=1: the faults case cuts every byte of the production
+        # hive instead of sampling its interior (about 480,000 cuts, about 21.5 h under
+        # ASan since the DirectX 8.1 component). fx-d3d89 round 4: REGISTRY_EXHAUSTIVE=k/n
+        # runs shard k of n of that walk, each within the 15-minute command cap.
+        exhaustive=mode=='faults' and self.env.get('REGISTRY_EXHAUSTIVE','')
+        whole=exhaustive=='1'
         # fx-bc-net7 round 4: every component table seeded into new hives (WSH,
         # OLE, Shell, WAB) lengthens each sampled cut's reload; the sampled
         # faults case measured 175-234 s under ASan here, so 180 s
         # failed on load alone. 600 s keeps a hang visible.
         p=subprocess.run([str(self.program),mode,*map(str,args)],capture_output=True,text=True,env=self.env,
-                         timeout=3600 if exhaustive else 600 if mode=='faults' else 180)
+                         timeout=86400 if whole else 900 if exhaustive else 600 if mode=='faults' else 180)
         self.assertEqual(p.returncode,0,p.stdout+p.stderr)
         self.assertIn('PASS',p.stdout)
         print(p.stdout,end='')
@@ -92,13 +98,20 @@ class RegistryTests(unittest.TestCase):
         # fx-scinst: the reused shell's former C:\\users values repaired at logon.
         self.assertIn('PASS fx-scinst registry: Shell Folders values',self.execute('users'))
     def test_registry_public_api_errors_and_aliases(self):self.execute('basics')
+    def test_iso_mount_component(self):self.execute('iso')
     def test_desktop_icon_clsids(self):
         self.assertIn('PASS fx-cxdeskicons production broker',self.execute('desktop-icons'))
     def test_compatibility_reader_and_authorized_writer(self):self.execute('compat')
     def test_all_types_names_and_hive_limits(self):self.execute('limits')
-    def test_every_torn_write_byte_and_fsync_stage(self):self.execute('faults')
+    def test_every_torn_write_byte_and_fsync_stage(self):
+        out=self.execute('faults')
+        # fx-d3d89 round 4: a fixture hive cut at every byte, the production hive on a prime stride.
+        self.assertRegex(out,r'fault fixture hive bytes=\d+ cuts=\d+ \(every byte\) seconds=')
+        self.assertIn('PASS registry torn hive writes',out)
     def test_restart_timer_writer_exit_and_identity_lifetime(self):
-        self.assertIn('PASS fx-rtfm round 4 RegFile component',self.execute('lifecycle'))
+        out=self.execute('lifecycle')
+        self.assertIn('PASS fx-rtfm round 4 RegFile component',out)
+        self.assertIn('PASS fx-updatedist UpdatePackage component',out)
     def test_ole_registration_table_matches_the_pinned_dlls(self):
         # fx-bc-w32q round 3: apps/w32srv/ole_defaults.inc is the OLE32,
         # OLEAUT32 and RICHED20 WINE_REGISTRY resources, regenerated exactly.
@@ -135,10 +148,20 @@ class RegistryTests(unittest.TestCase):
                          'VerFindFileA','VerFindFileW','VerInstallFileA','VerInstallFileW',
                          'VerQueryValueA','VerQueryValueW'} <= exports.keys())
     def test_szdd_and_all_kwaj_methods(self):self.execute('lz',self.out)
-    def test_f5_20a_upper_registry_and_security(self):self.execute('upper')
+    def test_f5_20a_upper_registry_and_security(self):
+        out=self.execute('upper')
+        self.assertIn('PASS fx-safedisc round 5 ADVAPI32 SCM',out)   # Secdrv stop and delete succeed doing nothing
     def test_f5_20b_nt_delete_key_by_handle(self):self.execute('handle-delete')
     def test_fx_inst_engines_create_ignores_parent_access_mask(self):self.execute('create-under-read-handle')
+    def test_fx_oopcom_subkey_delete_checks_the_target(self):self.execute('subkey-delete')
+    def test_fx_followups8_separator_only_delete_name(self):
+        self.assertIn('PASS fx-followups8 RegDeleteKey of a separator-only name',self.execute('separator-delete'))
     def test_xp_maximum_allowed_for_standard_users(self):self.execute('xp-access')  # sec-user-05
+    def test_fx_safedisc_configuration_manager_keys(self):
+        # fx-safedisc round 2 (D3): the CD-ROM drives' Windows 98 SE keys, volatile and read-only
+        out=self.execute('cd-enum')
+        self.assertIn('PASS fx-safedisc round 2 Configuration Manager keys',out)
+        self.assertIn('PASS fx-safedisc round 5 HKLM\\Enum parents',out)   # review R2-2
 
     def test_f5_20a_decided_exports_in_facades(self):
         coverage=json.loads((self.out/'builtin/upper-coverage.json').read_text())

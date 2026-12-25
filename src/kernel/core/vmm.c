@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include <ciuki/mm.h>
+#include <ciuki/abi.h>
 #include <ciuki/cpu.h>
 #include <ciuki/mtrr.h>
 #include <ciuki/task.h>
@@ -432,6 +433,30 @@ static void *replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32
 void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes)
 { return replace_mmio(window, capacity, phys, bytes, false); }
 
+int vmm_replace_frames(void *window, uint32_t capacity, const uint32_t *frames,
+                       uint32_t count, uint32_t cache)
+{
+    uint32_t va = (uint32_t)(uintptr_t)window;
+    if (!window || !frames || !count || (capacity & (PAGE_SIZE - 1)) ||
+        (uint64_t)count * PAGE_SIZE != capacity || va < MMIO_REGION ||
+        (va & (PAGE_SIZE - 1)) || (uint64_t)va + capacity > mmio_next ||
+        (cache & ~(PTE_PCD | PTE_PWT))) return -EINVAL;
+    /* Preflight tables as well: this entry never reaches kmap's panic. */
+    for (uint32_t i = 0; i < count; i++)
+        if ((frames[i] & (PAGE_SIZE - 1)) || !kpte_ptr(va + i * PAGE_SIZE)) return -EINVAL;
+    for (uint32_t i = 0; i < count;) {
+        uint32_t end = i + 1;
+        while (end < count && (uint64_t)frames[end - 1] + PAGE_SIZE == frames[end]) end++;
+        if (!vmm_cache_alias_ok(frames[i], (end - i) * PAGE_SIZE, cache)) return -EINVAL;
+        i = end;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        *kpte_ptr(va + i * PAGE_SIZE) = frames[i] | PTE_P | PTE_W | kglobal | cache;
+        invlpg(va + i * PAGE_SIZE);
+    }
+    return 0;
+}
+
 void *vmm_replace_framebuffer(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes)
 { return replace_mmio(window, capacity, phys, bytes, true); }
 
@@ -457,6 +482,56 @@ void *vmm_alias_write_combined(void *window, uint32_t capacity, uint32_t phys, u
         if (!((i / PAGE_SIZE + 1) & 127u)) kpreempt_point();
     }
     return (void *)(uintptr_t)(va + off);
+}
+
+/* fx-bciwc (owner decision 2026-12-06, docs/validation/fx-bciwc.md): a
+ * second, write-combining kernel alias of device memory whose first mapping
+ * stays uncached (the S3 Savage BCI command window inside the register
+ * BAR). Unlike vmm_ioremap this deliberately creates a mixed alias, UC and
+ * WC of the same frames: neither is cacheable, so the hazard Intel names for
+ * aliases with different types (SDM Vol. 3A 12.12.4: "a WC page must never
+ * be aliased to a cacheable page because WC writes may not check the
+ * processor caches") does not arise, and the caller orders the two views
+ * itself (s3savage/bci_wc.h). Never RAM: a frame of the direct map is
+ * refused. The type, in this order:
+ *   VMM_DEVICE_WC_PAT   PTE PWT, once PAT index 1 is write-combining
+ *                       (mtrr_pat_write_combining; SDM Table 12-7: PAT WC is
+ *                       WC under every MTRR type), except on the CPUs whose
+ *                       PAT erratum may turn WC under an MTRR UC range into
+ *                       UC (round 2: mtrr_pat_wc_erratum, Linux v6.1
+ *                       intel.c 309-319; Pentium Pro to Core Duo);
+ *   VMM_DEVICE_WC_MTRR  a WC variable MTRR over exactly [phys, phys+bytes)
+ *                       (mtrr_device_write_combining: a power of two,
+ *                       aligned, one device a boot) and a UC- PTE (PCD) under
+ *                       it; the first mapping's PCD|PWT stays UC under that
+ *                       MTRR (Table 12-6 without PAT, PAT index 3 with it).
+ * NULL, nothing mapped and *method = VMM_DEVICE_WC_NONE otherwise. The
+ * pointer addresses `phys`. Thread context. */
+void *vmm_alias_device_wc(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes, int *method)
+{
+    uint32_t va = (uint32_t)(uintptr_t)window;
+    int ignored;
+    if (!method) method = &ignored;
+    *method = VMM_DEVICE_WC_NONE;
+    if (!bytes || (bytes & (bytes - 1)) || bytes < PAGE_SIZE || (phys & (bytes - 1)) || bytes > capacity ||
+        va < MMIO_REGION || (va & (PAGE_SIZE - 1)) || (uint64_t)va + capacity > MMIO_END ||
+        (uint64_t)phys + bytes > 0x100000000ull) return 0;
+    for (uint32_t i = 0; i < bytes; i += PAGE_SIZE)
+        if (phys + i < DIRECT_LIMIT && (vmm_kernel_pte(KERNEL_VBASE + phys + i) & PTE_P)) return 0;
+    uint32_t pte;
+    /* fx-bciwc round 2 (review F2): not PAT on the erratum parts, as Linux
+     * (mtrr.c mtrr_pat_wc_erratum): the WC MTRR, or nothing. fx-patwc:
+     * mtrr_pat_write_combining refuses those parts itself; the explicit
+     * test stays so this alias never depends on that order. */
+    if (!mtrr_pat_wc_erratum() && mtrr_pat_write_combining()) { pte = PTE_PWT; *method = VMM_DEVICE_WC_PAT; }
+    else if (mtrr_device_write_combining(phys, bytes, 0)) { pte = PTE_PCD; *method = VMM_DEVICE_WC_MTRR; }
+    else return 0;
+    vmm_revoke_mmio(window, capacity);
+    for (uint32_t i = 0; i < bytes; i += PAGE_SIZE) {
+        kmap(va + i, phys + i, PTE_W | pte);
+        invlpg(va + i);
+    }
+    return window;
 }
 
 void *kstack_alloc(void)
@@ -537,7 +612,8 @@ void vmm_sample_unregister(struct aspace *as)
  *
  * vmm_cache_pte: the PTE bits of a memory type. WB is 0 and UC is PCD|PWT
  * (PAT indices 0 and 3 as at power-on); WC is PWT alone once mtrr.c has
- * made PAT index 1 write-combining, else PCD alone (UC-), the encoding
+ * made PAT index 1 write-combining (never on the PAT-erratum CPUs since
+ * fx-patwc: mtrr_pat_write_combining), else PCD alone (UC-), the encoding
  * Linux v6.1.100 uses for WC without PAT (arch/x86/mm/init.c 54-61).
  *
  * vmm_direct_caching: the memory type of RAM pages in the direct map, so
@@ -674,6 +750,119 @@ void vmm_vunmap(void *mapping, uint32_t count)
     irq_restore(flags);
 }
 
+/* Lazy aliases share the existing vmap arena. Membership is checked before
+ * dereferencing a caller record; only this list may release its reservations.
+ * The display service serializes a fault with every backing/cache change. */
+static struct vmm_alias *driver_aliases;
+/* Same memory-type selection as ioremap: keep any existing alias's type,
+ * with the framebuffer MTRR's WC view preferred and UC as the safe fallback.
+ * Thread context: the established alias walk may yield. */
+static bool io_alias_cache(uint32_t phys, uint32_t bytes, int mode, uint32_t *cache)
+{
+    uint32_t candidates[3], n = 0;
+    if (mode == VMM_CACHE_WC) {
+        if (mtrr_framebuffer_covers(phys, bytes)) candidates[n++] = 0;
+        candidates[n++] = vmm_cache_pte(VMM_CACHE_WC);
+    }
+    candidates[n++] = PTE_PCD | PTE_PWT;
+    for (uint32_t c = 0; c < n; c++)
+        if (vmm_cache_alias_ok(phys, bytes, candidates[c])) { *cache = candidates[c]; return true; }
+    return false;
+}
+static bool alias_live(const struct vmm_alias *view)
+{
+    for (const struct vmm_alias *a = driver_aliases; a; a = a->next)
+        if (a == view) return true;
+    return false;
+}
+int vmm_alias_reserve(struct vmm_alias *view, uint32_t pages)
+{
+    if (!view || !pages || pages >= VMAP_PAGES) return -EINVAL;
+    uint32_t flags = irq_save();
+    if (alias_live(view) || view->address || view->pages || view->next) {
+        irq_restore(flags); return -EBUSY;
+    }
+    uint32_t first = VMAP_PAGES, run = 0, need = pages + 1;
+    for (uint32_t p = 0; p < VMAP_PAGES; p++) {
+        if (vmap_used[p >> 5] & (1u << (p & 31))) { run = 0; continue; }
+        if (++run == need) { first = p + 1 - need; break; }
+    }
+    if (first == VMAP_PAGES) { irq_restore(flags); return -ENOMEM; }
+    uint32_t va = VMAP_REGION + first * PAGE_SIZE;
+    /* No new panic path, including an uninitialized/large-page directory. */
+    for (uint32_t p = 0; p < need; p++) {
+        uint32_t *pte = kpte_ptr(va + p * PAGE_SIZE);
+        if (!pte || (*pte & PTE_P)) { irq_restore(flags); return -EFAULT; }
+    }
+    for (uint32_t p = first; p < first + need; p++) vmap_used[p >> 5] |= 1u << (p & 31);
+    *view = (struct vmm_alias){ .next = driver_aliases, .address = va, .pages = pages };
+    driver_aliases = view;
+    cache_stats.vmap_pages += pages;
+    irq_restore(flags);
+    return 0;
+}
+int vmm_alias_insert(struct vmm_alias *view, uint32_t index, uint32_t frame,
+                     int caching, bool ram, bool writable)
+{
+    if ((frame & (PAGE_SIZE - 1)) || caching < VMM_CACHE_WB || caching > VMM_CACHE_UC) return -EINVAL;
+    uint32_t flags = irq_save();
+    if (!alias_live(view) || index >= view->pages) { irq_restore(flags); return -EINVAL; }
+    uint32_t cache = vmm_cache_pte(caching);
+    if (ram) {
+        uint32_t pte = frame < DIRECT_LIMIT ? vmm_kernel_pte(KERNEL_VBASE + frame) : 0;
+        if (!(pte & PTE_P) || (pte & ~0xFFFu) != frame ||
+            (pte & (PTE_PCD | PTE_PWT)) != cache || (writable && !(pte & PTE_W))) {
+            irq_restore(flags); return -EACCES;
+        }
+    } else if (caching == VMM_CACHE_WB ||
+               (frame < DIRECT_LIMIT && (vmm_kernel_pte(KERNEL_VBASE + frame) & PTE_P))) {
+        irq_restore(flags); return -EACCES;
+    }
+    if (!ram) {
+        /* Do not scan page tables with interrupts disabled. The caller's
+         * service reservation keeps this alias and backing live meanwhile. */
+        irq_restore(flags);
+        if (!io_alias_cache(frame, PAGE_SIZE, caching, &cache)) return -EACCES;
+        flags = irq_save();
+        if (!alias_live(view) || index >= view->pages) { irq_restore(flags); return -EINVAL; }
+    }
+    uint32_t va = view->address + index * PAGE_SIZE, *pte = kpte_ptr(va);
+    if (!pte) { irq_restore(flags); return -EFAULT; }
+    uint32_t value = frame | cache | PTE_P | kglobal | (writable ? PTE_W : 0);
+    if (*pte & PTE_P) {
+        /* Accessed/dirty bits do not make an otherwise identical leaf stale. */
+        if ((*pte & ~(PTE_A | PTE_D)) != value) { irq_restore(flags); return -EBUSY; }
+    } else *pte = value;
+    irq_restore(flags);
+    return 0;
+}
+void vmm_alias_revoke(struct vmm_alias *view, uint32_t first, uint32_t pages)
+{
+    uint32_t flags = irq_save();
+    if (alias_live(view) && first < view->pages && pages <= view->pages - first) {
+        for (uint32_t p = first; p < first + pages; p++) {
+            uint32_t va = view->address + p * PAGE_SIZE, *pte = kpte_ptr(va);
+            if (pte) { *pte = 0; invlpg(va); }
+        }
+    }
+    irq_restore(flags);
+}
+int vmm_alias_release(struct vmm_alias *view)
+{
+    uint32_t flags = irq_save();
+    struct vmm_alias **link = &driver_aliases;
+    while (*link && *link != view) link = &(*link)->next;
+    if (!*link) { irq_restore(flags); return -EINVAL; }
+    vmm_alias_revoke(view, 0, view->pages);
+    uint32_t first = (view->address - VMAP_REGION) / PAGE_SIZE;
+    for (uint32_t p = first; p < first + view->pages + 1; p++) vmap_used[p >> 5] &= ~(1u << (p & 31));
+    cache_stats.vmap_pages -= view->pages;
+    *link = view->next;
+    memset(view, 0, sizeof(*view));
+    irq_restore(flags);
+    return 0;
+}
+
 /* fx-r300 round 8 (lead decision D24): a freeable kernel mapping of device
  * memory, as Linux ioremap_wc/ioremap_uc and iounmap (arch/x86/mm/ioremap.c
  * __ioremap_caller: get_vm_area_caller in the vmalloc space, then
@@ -693,10 +882,17 @@ void vmm_vunmap(void *mapping, uint32_t count)
  * UC only. *applied tells the effective type (VMM_CACHE_WC or VMM_CACHE_UC).
  * Returns the address of `phys` (its offset in the page kept), NULL with
  * nothing mapped. Thread context: the alias walk may yield. */
-static bool ioremap_wc_effective(uint32_t pte, bool covered)
+/* fx-patwc: the effective type names the method really in effect. PAT 0
+ * or UC- (PCD) is WC only under a WC variable MTRR this kernel holds: the
+ * framebuffer's or a device range's (mtrr_wc_covers: Voodoo, Savage BCI,
+ * a Linux DRM port's arch_phys_wc_add); PWT alone only while PAT index 1
+ * is WC, which mtrr_pat_write_combining refuses on the PAT-erratum CPUs
+ * (Linux v6.1 intel.c 309-319), so there WC comes from an MTRR or not at
+ * all (UC- elsewhere is UC: SDM Vol. 3A Table 12-7). */
+static bool ioremap_wc_effective(uint32_t pte, uint32_t base, uint32_t span)
 {
-    if (pte == 0 || pte == PTE_PCD) return covered;       /* PAT 0 or UC- under the WC MTRR */
-    return pte == PTE_PWT && mtrr_pat_write_combining(); /* PAT index 1 programmed WC */
+    if (pte == 0 || pte == PTE_PCD) return mtrr_wc_covers(base, span);
+    return pte == PTE_PWT && mtrr_pat_write_combining();
 }
 
 void *vmm_ioremap(uint32_t phys, uint32_t bytes, int mode, int *applied)
@@ -713,17 +909,8 @@ void *vmm_ioremap(uint32_t phys, uint32_t bytes, int mode, int *applied)
         uint32_t f = base + k * PAGE_SIZE;
         if (f < DIRECT_LIMIT && (vmm_kernel_pte(KERNEL_VBASE + f) & PTE_P)) { cache_stats.ioremap_refused++; return 0; }
     }
-    bool covered = mode == VMM_CACHE_WC && mtrr_framebuffer_covers(base, span);
-    uint32_t candidates[3], n = 0, pte = 0;
-    if (mode == VMM_CACHE_WC) {
-        if (covered) candidates[n++] = 0;
-        candidates[n++] = vmm_cache_pte(VMM_CACHE_WC);
-    }
-    candidates[n++] = PTE_PCD | PTE_PWT;
-    bool found = false;
-    for (uint32_t c = 0; c < n && !found; c++)
-        if (vmm_cache_alias_ok(base, span, candidates[c])) { pte = candidates[c]; found = true; }
-    if (!found) { cache_stats.ioremap_refused++; return 0; }
+    uint32_t pte = 0;
+    if (!io_alias_cache(base, span, mode, &pte)) { cache_stats.ioremap_refused++; return 0; }
     uint32_t flags = irq_save(), first = VMAP_PAGES, run = 0, need = count + 1;   /* + the guard page */
     for (uint32_t p = 0; p < VMAP_PAGES; p++) {
         if (vmap_used[p >> 5] & (1u << (p & 31))) { run = 0; continue; }
@@ -738,7 +925,7 @@ void *vmm_ioremap(uint32_t phys, uint32_t bytes, int mode, int *applied)
         kmap(va + k * PAGE_SIZE, base + k * PAGE_SIZE, PTE_W | pte);
         if (!((k + 1) & 127u)) kpreempt_point();
     }
-    *applied = ioremap_wc_effective(pte, covered) ? VMM_CACHE_WC : VMM_CACHE_UC;
+    *applied = mode == VMM_CACHE_WC && ioremap_wc_effective(pte, base, span) ? VMM_CACHE_WC : VMM_CACHE_UC;
     return (void *)(uintptr_t)(va + (phys - base));
 }
 

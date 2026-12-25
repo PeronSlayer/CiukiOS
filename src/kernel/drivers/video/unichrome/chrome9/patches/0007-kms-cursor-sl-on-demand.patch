@@ -1,0 +1,66 @@
+--- a/linux/drivers/gpu/drm/chrome9/chrome9_kms.c
++++ b/linux/drivers/gpu/drm/chrome9/chrome9_kms.c
+@@ -942,6 +942,9 @@
+ 	}
+ 	mutex_lock(&cdev->sl_lock);
+ 	for (i = 0; i < ARRAY_SIZE(kms->cursor_node); i++) {
++		/* CiukiOS: each image's own mapping (chrome9_cursor_init). */
++		if (iosys_map_is_set(&kms->cursor_map[i]))
++			iounmap(kms->cursor_map[i].vaddr_iomem);
+ 		iosys_map_clear(&kms->cursor_map[i]);
+ 		if (drm_mm_node_allocated(&kms->cursor_node[i]))
+ 			drm_mm_remove_node(&kms->cursor_node[i]);
+@@ -953,6 +956,7 @@
+ {
+ 	struct drm_device *drm = &cdev->drm;
+ 	struct chrome9_kms_state *kms = cdev->kms_state;
++	void __iomem *image;
+ 	unsigned int i;
+ 	int ret;
+ 
+@@ -971,9 +975,16 @@
+ 		if (ret)
+ 			goto err_release;
+ 		kms->cursor_base[i] = kms->cursor_node[i].start;
+-		iosys_map_set_vaddr_iomem(&kms->cursor_map[i],
+-					  cdev->sl_wc + (kms->cursor_node[i].start -
+-							 cdev->sl_pool_start));
++		/* CiukiOS: the image's own SL pages, mapped write-combined
++		 * (chrome9_gem.c maps the pool on demand). */
++		image = ioremap_wc(pci_resource_start(cdev->pdev, 2) +
++				   kms->cursor_node[i].start,
++				   CHROME9_CURSOR_BYTES);
++		if (!image) {
++			ret = -ENOMEM;
++			goto err_release;
++		}
++		iosys_map_set_vaddr_iomem(&kms->cursor_map[i], image);
+ 		iosys_map_memset(&kms->cursor_map[i], 0, 0,
+ 				 CHROME9_CURSOR_BYTES);
+ 	}
+@@ -1516,6 +1527,10 @@
+ 	return 0;
+ }
+ 
++/* CiukiOS: the port's record of the opt-in cursor's refusal in this
++ * probe (src/kernel/drivers/video/unichrome/chrome9/device.c). */
++void chrome9_port_cursor_refused(int error);
++
+ int chrome9_kms_init(struct chrome9_device *cdev,
+ 		     unsigned long scanout_offset,
+ 		     unsigned long scanout_size, bool fixed_iga1,
+@@ -1588,9 +1603,13 @@
+ 	if (ret)
+ 		return ret;
+ 	ret = chrome9_cursor_init(cdev);
+-	if (ret)
++	if (ret) {
++		/* CiukiOS: the owner binds again with cursor_sf=0 only after
++		 * this refusal (chrome9_port.h chrome9_port_cursor_refusal). */
++		chrome9_port_cursor_refused(ret);
+ 		return dev_err_probe(&cdev->pdev->dev, ret,
+ 				     "cannot initialize opt-in IGA1 cursor\n");
++	}
+ 	if (fixed_iga1) {
+ 		ret = chrome9_hdmi_init(cdev, &cdev->display_pipe.crtc,
+ 					&cdev->display_pipe.encoder);

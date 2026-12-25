@@ -84,7 +84,7 @@ class SymbolMapTests(unittest.TestCase):
                        '/Windows/System/GL.DLL': OUT / 'win32/gl.dll',
                        '/Windows/System/PLAIN.DLL': OUT / 'plain.dll',
                        '/Windows/System/OLD.DLL': OUT / 'stale/old.dll',
-                       '/Programs/demo': OUT / 'demo',
+                       '/System/tests/demo': OUT / 'demo',
                        '/Programs/vendor.dll': cls.vendor,
                        '/System/SFC.LST': cls.sfc}
         cls.mapping = symbol_map.build_map(cls.sources, OUT / 'vmm', cls.identity, 'ab' * 32, build_root=OUT)
@@ -126,7 +126,7 @@ class SymbolMapTests(unittest.TestCase):
         self.assertEqual(r.resolve(api), f'PLAIN.DLL+{api - 0x71250000:#x} ~_Api@4')   # module RVA, export as a hint
         visible = self.address('demo', 'visible')
         self.assertIsNone(r.resolve(visible))                            # 0x400000: which program?
-        self.assertEqual(r.resolve(visible + 1, 'C:/Programs/demo'), 'demo!visible+0x1')
+        self.assertEqual(r.resolve(visible + 1, 'C:/System/tests/demo'), 'demo!visible+0x1')
         self.assertIsNone(r.resolve(visible, 'quake3.exe'))              # a Win32 program's own code
         kernel = self.address('VMM.ELF', 'hidden')
         self.assertEqual(r.resolve(kernel), 'VMM.ELF!hidden')

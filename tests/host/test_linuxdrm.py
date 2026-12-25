@@ -96,6 +96,7 @@ def run(cmd, **kw):
 
 
 def check_hashes():
+    run(['python3', LAYER / 'dmi_generate.py', '--check'])
     count = 0
     for line in filter(None, (LINUX / 'SHA256SUMS').read_text().split('\n')):
         digest, name = line.split()
@@ -170,7 +171,15 @@ def kernel_object():
             'linuxdrm__drm_add_modes_noedid', 'linuxdrm__drm_kms_helper_hotplug_event'} <= set(k4_refs), k4_refs[:20]
     linked = out / 'linked.o'
     run(['ld.lld', '-m', 'elf_i386', '-r', '-o', linked, lib, module, r3_module, r4_module, k4_module, adapter])
-    leftover = set(combine.undefined(linked)) - ALLOWED_UNDEFINED - {'ciuki_test_gpu_step', 'ciuki_r3_fail'}
+    # fx-gpuhist round 24: the adapter's window present uses the DRM framework's shared box admission and
+    # translation (V/drm/drm.c drm_window_boxes_check, drm_window_rects, CKM_EXPORT), built into the kernel
+    # beside adapter.c as the framework that calls linuxdrm_ciuki_driver; nothing of the kernel platform.
+    # Round 26 (lead decision 2): and its converted copy (drm_frame_conversion, drm_convert_copy: linuxdrm_ciuki_convert_frame).
+    framework = {'drm_window_boxes_check', 'drm_window_rects', 'drm_frame_conversion', 'drm_convert_copy',
+                 # fx-gpunv A9: the WGL vblank wait's checks take the transport's service reservation
+                 # (render3d.h w32_render3d_locked, CKM_EXPORT; weak in adapter.c).
+                 'w32_render3d_locked'}
+    leftover = set(combine.undefined(linked)) - ALLOWED_UNDEFINED - framework - {'ciuki_test_gpu_step', 'ciuki_r3_fail'}
     assert not leftover, sorted(leftover)
     size = sum(int(x) for x in subprocess.run(['llvm-size', '-B', lib], capture_output=True, text=True,
                                                check=True).stdout.splitlines()[1].split()[:3])
@@ -216,7 +225,9 @@ def host_build(san, out):
         run(['clang', *common, *linux_side, *flags, *upstream_san(c), '-Wno-unused-but-set-variable', *test_inc,
              '-c', c, '-o', o])
         test_objs.append(o)
-    for name, unit in (('runner.c', 'runner'), ('selftest_wrap.c', 'selftest'), ('test_driver.c', 'test_driver')):
+    for name, unit in (('runner.c', 'runner'), ('selftest_wrap.c', 'selftest'), ('test_driver.c', 'test_driver'),
+                       ('dmi_test.c', 'dmi_test'), ('acpi_test.c', 'acpi_test'),
+                       ('backlight_test.c', 'backlight_test')):
         o = out / ('t_' + Path(name).stem + '.o')
         flags = [f for f in upstream_flags if not f.startswith('-DCIUKI_LDRM_UNIT=')] + [f'-DCIUKI_LDRM_UNIT={unit}']
         run(['clang', *common, *linux_side, *flags, *test_inc, '-c', TESTS / name, '-o', o])
@@ -402,13 +413,13 @@ def main():
     if not ubsan and '--no-kernel' not in sys.argv:
         kernel_object()
     binary, r3_binary, kms_binary = host_build(san, out)
-    for mode in ('main', 'bug', 'hang'):
+    for mode in ('main', 'bug', 'hang', 'iofault', 'acpi-none', 'acpi-quirk'):
         run([binary, mode], cwd=ROOT, env=ENV)
     for mode in ('main', 'irqbug', 'vsyncstuck', 'vsyncbusy', 'detachbusy', 'probebusy'):
         run([r3_binary, mode], cwd=ROOT, env=ENV)
     run([kms_binary], cwd=ROOT, env=ENV)
     irq_kernel_tier(san)
-    if '--no-personality' in sys.argv:
+    if '--no-personality' in sys.argv or os.environ.get('CIUKI_SKIP_I386') == '1':
         print('SKIP linuxdrm i386 personality: lead reruns outside sandbox', flush=True)
     else:
         personality_tier(san)

@@ -88,11 +88,12 @@ static void request_pause(void *arg) { (void)arg; request_time+=1000; }
 static void interrupted_transaction_scenarios(void) {
     const int errors[]={-VFS_ETIMEOUT,-VFS_ECANCELLED,-FS_EAGAIN,-FS_EIO};
     dev.write_cache_state=BLKDEV_CACHE_ENABLED;
-    for (unsigned i=0;i<sizeof(errors)/sizeof(*errors);i++) for (unsigned stage=1;stage<=3;stage++) {
+    for (unsigned i=0;i<sizeof(errors)/sizeof(*errors);i++) for (unsigned stage=1;stage<=4;stage++) {
         interrupt_flush=0; format();
         assert(!cache_init(&cache,65536) && !fat_mount(&volume,&cache,&dev,0,2880,true));
         vfs_init(&space); assert(!vfs_attach(&space,2,&volume));
         assert(!vfs_table_init(&space,&writer,2));
+        cache.writer_online=true; /* park the worker; commit owns every pending phase */
         int fd=vfs_open(&writer,"C:/Interrupted",VFS_CREATE|VFS_READ|VFS_WRITE,VFS_DENY_ALL,0); assert(fd>=0);
         uint8_t data[512]; memset(data,0x6a,sizeof(data)); size_t done=0;
         assert(!vfs_write(&writer,fd,data,sizeof(data),&done) && done==sizeof(data));
@@ -115,7 +116,9 @@ static void interrupted_transaction_scenarios(void) {
             assert(!vfs_write(&writer,fd,data,sizeof(data),&done) && done==sizeof(data));
             assert(!vfs_commit(&writer,fd));
         }
-        assert(!vfs_close(&writer,fd)); vfs_table_destroy(&writer);
+        int closed=vfs_close(&writer,fd);
+        assert(closed==(fs_error_device(e) ? e : 0) && !writer.handles[fd]);
+        vfs_table_destroy(&writer);
         /* A real failed volume cannot detach cleanly: simulate a reboot. */
         if (!fs_error_device(e)) assert(!vfs_detach(&space,2));
         vfs_destroy(&space); cache_destroy(&cache);
@@ -130,7 +133,7 @@ static void interrupted_transaction_scenarios(void) {
         assert(!fat_unmount(&volume)); cache_destroy(&cache);
     }
     dev.write_cache_state=BLKDEV_CACHE_DISABLED;
-    puts("PASS interrupted FAT C2 stages: timeout/cancel/EAGAIN stay writable and retry; EIO revokes; clean recovery/replay after every stage");
+    puts("PASS interrupted FAT DATA/allocation/link/directory C2 stages: timeout/cancel/EAGAIN stay writable and retry; EIO revokes; clean recovery/replay after every stage");
 }
 static void *write_thread(void *unused) {
     (void)unused; uint8_t data[512]; memset(data,0x89,sizeof(data));
@@ -342,7 +345,9 @@ static void guarded_lookup_scenario(void) {
     format(); assert(!cache_init(&cache,0) && !fat_mount(&volume,&cache,&dev,0,2880,true));
     struct fat_entry big, file;
     assert(!fat_create(&volume,0,"BIG",FAT_ATTR_DIR,&big));
-    for (unsigned i=0;i<280;i++) { char name[16]; snprintf(name,sizeof(name),"F%03u.BIN",i); assert(!fat_create(&volume,big.first,name,0,&file)); }
+    /* Uppercase 8.3 creates occupy one slot (fx-fatalias). Keep this
+     * fixture beyond 32 sectors without relying on redundant LFNs. */
+    for (unsigned i=0;i<560;i++) { char name[16]; snprintf(name,sizeof(name),"F%03u.BIN",i); assert(!fat_create(&volume,big.first,name,0,&file)); }
     assert(!fat_create(&volume,big.first,"ZZZ.BIN",0,&file) && file.index/16>=32);
     vfs_init(&space); assert(!vfs_attach(&space,2,&volume)); assert(!vfs_table_init(&space,&peer,2));
     assert(!cache.dirty_bytes); cache_invalidate(&cache,&dev,false);

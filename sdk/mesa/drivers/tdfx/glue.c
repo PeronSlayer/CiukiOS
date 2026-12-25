@@ -227,7 +227,17 @@ static cm_mesa_u32 win_open(cm_mesa_u32 window, GrScreenResolution_t resolution,
     unsigned i;
     for (i = 0; i < 32 && contexts[i]; i++) {}
     if (i == 32) return 0;
+    /* DRI owns one logical image. Physical jitter/secondary bases belong
+     * to the checked kernel bridge, never to its RAM register model. */
+    if (io.physical_samples > 1) _GlideRoot.environment.aaSample = 0;
     contexts[i] = grSstWinOpen((FxU32)window, resolution, refresh, format, origin, color, aux);
+    if (contexts[i]) {
+        /* realNumChips is the original hardware identity field. numChips
+         * remains one virtual DRI interface: physical masks, packed memory
+         * and independent FIFO authority are supplied by the kernel. */
+        GrGC *gc = (GrGC *)(uintptr_t)contexts[i];
+        gc->bInfo->pciInfo.realNumChips = io.physical_chips;
+    }
     return contexts[i] ? (cm_mesa_u32)(i + 1u) : 0;
 }
 static GrContext_t context_of(cm_mesa_u32 handle) { return handle && handle <= 32 ? contexts[handle - 1] : 0; }

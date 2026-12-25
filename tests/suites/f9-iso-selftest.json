@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "image": "full",
+  "directive": "fx-isoselftest: installed T boot and normal/Safe/Rescue CIUKILOG.ZIP round trip",
+  "prerequisites": ["f0-smoke"],
+  "cases": [
+    {
+      "id": "iso-selftest-roundtrip",
+      "kind": "iso-selftest",
+      "probe": "iso-selftest",
+      "profile": "qemu-t23",
+      "iso": "build/f0/ciukios-setup.iso",
+      "blank_disk_bytes": 4294967296,
+      "timeout": 7200,
+      "expected": {"evidence_kind": "iso-selftest"}
+    }
+  ]
+}

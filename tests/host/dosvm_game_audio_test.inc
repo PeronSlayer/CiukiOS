@@ -44,7 +44,7 @@ static void game_detect(struct dosvm *v, bool wolf)
         CHECK(dsp_read(v)==0xAA);
     } else {
         dsp_reset(v); dsp(v,0xE1); CHECK(dsp_read(v)==4 && dsp_read(v)==5);
-        CHECK(mixer_r(v,0x80)==4 && mixer_r(v,0x81)==0x22);
+        CHECK(mixer_r(v,0x80)==2 && mixer_r(v,0x81)==0x22);
     }
 }
 static void wolf_segment(struct dosvm *v)
@@ -56,7 +56,7 @@ static void game_irq(void *arg)
 {
     struct dosvm *v=arg;
     if (!(v->audio.sb.causes&1)) return;
-    CHECK(v86_irq_pending(&v->monitor)==7 && dosvm_pic_ack(&v->monitor)==0x0F);
+    CHECK(v86_irq_pending(&v->monitor)==5 && dosvm_pic_ack(&v->monitor)==0x0D);
     a_in(v,SB+0xE); /* SDL_SBService / DMX acknowledges the DSP before EOI */
     a_out(v,0x20,0x20);
     if (!v->audio.sb.x.auto_init && !v->audio.sb.x.active) wolf_segment(v);
@@ -141,7 +141,7 @@ static void test_audio_normal_records(bool backend)
     dosvm_audio_log(v); CHECK(vm_audio_logs==first);
     v->dpmi.depth=0;
     char expected[128];
-    snprintf(expected,sizeof(expected),"[vm-audio] vm=%u gen=%u attach=%d base=220 irq=7 dma=1,5 dsp=4.05",
+    snprintf(expected,sizeof(expected),"[vm-audio] vm=%u gen=%u attach=%d base=220 irq=5 dma=1,5 dsp=4.05",
              v->info.key.id,v->info.key.generation,backend?0:-ENODEV);
     dosvm_audio_log(v); CHECK(vm_audio_logs==first+1 && !strcmp(last_vm_audio_log,expected));
     CHECK(v->audio.diag.count==1);
@@ -181,7 +181,7 @@ static void test_audio_records(void)
 {
     vq_begin(); g_boot.flags=CBI_F_VERBOSE;
     struct dosvm *v=audio_vm_create(); unsigned first=vm_audio_logs;
-    static const char env[]="COMSPEC=COMMAND.COM\0BLASTER=A220 I7 D1 H5 T6\0\0";
+    static const char env[]="COMSPEC=COMMAND.COM\0BLASTER=A220 I5 D1 H5 T6\0\0";
     CHECK(!dosvm_write(v,0x16300,env,sizeof(env)));
     /* Queueing on the device path never prints. */
     dsp_reset(v); dsp(v,0xE1); CHECK(dsp_read(v)==4 && dsp_read(v)==5);
@@ -193,7 +193,7 @@ static void test_audio_records(void)
     v->dpmi.depth=0;
     dosvm_audio_log(v); CHECK(strstr(last_vm_audio_log,"reset=1 reply=aa"));
     ms(100); dosvm_audio_log(v); CHECK(strstr(last_vm_audio_log,"version=4.05"));
-    ms(100); dosvm_audio_log(v); CHECK(strstr(last_vm_audio_log,"blaster=A220_I7_D1_H5_T6 source=guest_env"));
+    ms(100); dosvm_audio_log(v); CHECK(strstr(last_vm_audio_log,"blaster=A220_I5_D1_H5_T6 source=guest_env"));
     for(unsigned i=0;i<32;i++) { dsp_reset(v); dma8(v,1,0x20000,511,false); }
     CHECK(v->audio.diag.count<=16 && v->audio.diag.used[DOSVM_AUDIO_RESET]==4);
     for(unsigned i=0;i<8;i++) wolf_segment(v);
@@ -361,7 +361,7 @@ static void test_sb_state_records(void)
     /* Verify DSP IRQ-boundary and ACK transitions with production PIC
      * arbitration; no guest ISR execution is claimed by this replay. */
     dsp_reset(v); dma8(v,1,0x63B60,4095,true); dmx_start(v,0xC6); ms(24);
-    CHECK(v->audio.diag.sb_state==DOSVM_SB_IRQ_WAIT && v86_irq_pending(&v->monitor)==7);
+    CHECK(v->audio.diag.sb_state==DOSVM_SB_IRQ_WAIT && v86_irq_pending(&v->monitor)==5);
     game_irq(v); CHECK(v->audio.diag.sb_state==DOSVM_SB_RUNNING && ainfo(v).services);
     /* State recording has no lifetime quota; overflow is explicit and
      * periodic level records still win over a saturated state queue. */

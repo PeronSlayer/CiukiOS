@@ -107,6 +107,8 @@ static void model_tests(void)
     fm_address_visit(n,"/FOLDER10"); assert(n->count==25 && !strcmp(n->addresses[0],"/FOLDER10"));
     struct fm_folder_view *v=fm_folder_view(n,"/Documents",0); v->auto_arrange=0; v->widths[0]=287;
     fm_folder_view(n,"/Documents",1)->widths[0]=129;
+    fm_address_visit(n,"zip:/Documents/archive.zip|folder/");
+    fm_folder_view(n,"zip:/Documents/archive.zip|folder/",0);
     fake_short_io=1; assert(!fm_navigation_save(&fake_vfs,n)); assert(!fm_navigation_load(&fake_vfs,loaded));
     assert(!memcmp(n,loaded,sizeof(*n))); fake_short_io=0;
     int record=fake_lookup("/system/settings/files.navigation"); assert(record>=0);
@@ -315,8 +317,9 @@ static void ui_tests(void)
     activate(DETAILS);
     widget(LIST)->columns[1].width=153;
     struct du_event resized_event={.type=DU_EV_CHANGE,.id=LIST,.index=1}; raw_event(&ui,&resized_event,&app);
-    app.close=close_app; assert(!files_close_request(&app));
-    files_test_wait(&app); ui.service(&ui,&app); assert(closed==1);
+    /* fx-explorerperf: the close does not wait for the window's record (history, addresses, views): the window
+     * goes at once and files_destroy writes the record, behind, after it has left the screen. */
+    app.close=close_app; assert(app.navigation_dirty && files_close_request(&app) && !closed);
     files_destroy(&app); start("/Documents"); assert(widget(LIST)->columns[0].width==fit);
     assert(widget(LIST)->columns[1].width==153 && !fm_folder_view(&app.navigation,app.model.path,0)->auto_arrange);
     assert(app.navigation.count && !strcmp(app.navigation.addresses[0],"/Documents"));

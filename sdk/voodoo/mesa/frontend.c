@@ -18,7 +18,7 @@
  *     window's pixels.
  *
  * The cm_display opengl32 passes (sdk/win32/opengl32/mesa.c voodoo_bind):
- *   driver   GL_MODULE_FAMILY_VOODOO (15); chipset the board's PCI device
+ *   driver   GL_MODULE_FAMILY_VOODOO (22); chipset the board's PCI device
  *            (0x0001 or 0x0002, this module's: CIUKI_VOODOO_CHIP_DEVICE);
  *   width, height, depth/alpha/stencil bits, double_buffer: the drawable;
  *   framebuffer, color_pitch, framebuffer_bytes: the XRGB8888 RAM buffer
@@ -70,6 +70,7 @@
 #include "main/imports.h"
 #include "voodoo_wire.h"
 #include "../glide/glue.h"
+#include "../glide/glue_internal.h"
 #ifdef CIUKI_GALLIUM_PE
 typedef unsigned long cmv_dword;
 __declspec(dllimport) void *__stdcall VirtualAlloc(void *, unsigned long, cmv_dword, cmv_dword);
@@ -81,7 +82,7 @@ __declspec(dllimport) int __stdcall VirtualFree(void *, unsigned long, cmv_dword
 #ifndef CIUKI_VOODOO_CHIP_DEVICE
 #error "CIUKI_VOODOO_CHIP_DEVICE: 0x0001 (sst1) or 0x0002 (cvg), set by sdk/voodoo/mesa/build.py"
 #endif
-#define CMV_FAMILY 15u
+#define CMV_FAMILY 22u   /* GL_MODULE_FAMILY_VOODOO (fx-gpuhist round 25: 15 is the classic i915) */
 #define CMV_MAX_WIDTH 1024u     /* the largest Voodoo Graphics / Voodoo2 mode (voodoo_modes.inc) */
 
 struct cm_context {
@@ -135,6 +136,34 @@ static void window_unmap(unsigned char *p) {
 #else
     munmap(p, CM_VOODOO_GLIDE_WINDOW_BYTES);
 #endif
+}
+
+/* Private loader query, obtained through the existing module procedure
+ * boundary. Run the actual chip client's configured QUERY before publishing
+ * adapter memory. No context or relay is acquired, and an active binding is
+ * never rebound or reset by a capability lookup. */
+static int configured_query(const struct cm_display *d, struct cm_voodoo_info *out, size_t bytes) {
+    if (!d || !out || bytes != sizeof(*out) || d->driver != CMV_FAMILY ||
+        d->chipset != CIUKI_VOODOO_CHIP_DEVICE || !d->ioctl) return -EINVAL;
+    if (active) {
+        const struct cm_voodoo_info *info = cm_voodoo_glide_info();
+        if (!info || info->lost) return -EPIPE;
+        *out = *info;
+        return 0;
+    }
+    if (channel) return -EBUSY;
+    unsigned char *window = window_map();
+    if (!window) return -ENOMEM;
+    channel = d;
+    struct cm_voodoo_glide_io io = {.call = call, .board = window, .registry = d->registry};
+    cm_voodoo_glide_bind(&io);
+    int e = cm_voodoo_glide_board();
+    if (!e && cm_voodoo_glide_info()->device != d->chipset) e = -ENODEV;
+    if (!e) *out = *cm_voodoo_glide_info();
+    cm_voodoo_glide_bind(NULL);
+    channel = NULL;
+    window_unmap(window);
+    return e;
 }
 
 void cm_platform_initialize(void) {}
@@ -310,6 +339,7 @@ int cm_set_swap_interval(struct cm_context *c, int interval) {
 int cm_wait_swap(struct cm_context *c) { (void)c; return -95; }
 
 void *cm_get_proc(const char *name) {
+    if (name && !strcmp(name, "glCiukiVoodooQuery")) return (void *)configured_query;
     if (!name || name[0] != 'g' || name[1] != 'l' || strlen(name) > 250)
         return 0;
     return (void *)_glapi_get_proc_address(name);

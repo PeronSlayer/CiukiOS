@@ -45,6 +45,8 @@ const struct cpa_view *cpt_view(void);      /* the page's adopted view */
 const char *cpt_note(void);                 /* the page's note (both lines) */
 const char *cpt_text(int id);               /* a widget's text; NULL when absent */
 int cpt_disabled(int id);                   /* -1 when absent */
+int cpt_dialog_disabled(int id);            /* fx-uipolish: a control of the open dialog; -1 when absent */
+void cpt_dialog_close(void);                /* fx-uipolish: closes the open dialog (Properties), if any */
 unsigned cpt_rows(void);                    /* account list rows */
 const char *cpt_row(unsigned index);
 int cpt_task(void);                         /* open task form: 0 none, 1 + CPT_* */
@@ -53,4 +55,11 @@ void cpt_activate(int id);
 void cpt_select_row(unsigned index);
 void cpt_edit(int id, const char *text);    /* DU_EDIT text */
 void cpt_type(int id, const char *text);    /* keys into a masked secret field */
+/* fx-secfix: one acceptance-runner chord (scripts/test/acceptance.py chord or
+ * text_chords: QMP send-key, set-1 positions as dos_keys.SET1, pressed in
+ * order and released in reverse) as the desktop's DESK_KEY messages to the
+ * window, then cpt_settle. A suite's Tab order and mnemonics then run
+ * through the production client dispatch (du_window_turn -> du_input). */
+int cpt_chord(const unsigned *codes, unsigned n);
+int cpt_focused(void);                      /* focused widget id (an open form's item); -1 none */
 #endif

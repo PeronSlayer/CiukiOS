@@ -2,6 +2,7 @@
 """Focused real-stack and target compile checks. Run with nice -n 19."""
 # SPDX-License-Identifier: GPL-2.0-only
 import argparse
+import os
 from pathlib import Path
 import runpy
 import re
@@ -48,7 +49,7 @@ def backing_geometry(path):
 parser = argparse.ArgumentParser()
 parser.add_argument('--netctl', action='store_true', help='focused syscall 90 configuration checks')
 parser.add_argument('--kernel', action='store_true')
-parser.add_argument('--case', choices=('f6-24', 'f6-25', 'fx-beta-winsock', 'q3logoff', 'fx-dialup-ppp', 'fx-ota-netlog', 'fx-sntp', 'fx-bootmap'), help='run only the selected focused regression')
+parser.add_argument('--case', choices=('f6-24', 'f6-25', 'fx-beta-winsock', 'fx-q3net', 'q3logoff', 'fx-dialup-ppp', 'fx-ota-netlog', 'fx-sntp', 'fx-bootmap', 'fx-pollherd'), help='run only the selected focused regression')
 args = parser.parse_args()
 if args.kernel and args.case: parser.error('--case is a host runtime selection')
 flags = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))['CFLAGS'] if args.kernel else [
@@ -198,7 +199,10 @@ else:
     subprocess.run(['clang', *flags, *includes, str(ROOT / 'tests/host/lwip/stack_test.c'),
         str(ROOT / 'tests/host/lwip/channel_fixture.c'),
         *map(str, objects), '-Wl,--gc-sections', '-o', str(binary)], check=True)
-    subprocess.run([str(binary), *(['--netctl'] if args.netctl else []), *(['--'+args.case] if args.case else [])], check=True, timeout=90)
+    # fx-pollherd: poll entries and waits live on the caller's frame; a wake
+    # that walks a returned poll frame is reported (netsurf_poll.inc).
+    env = dict(os.environ, ASAN_OPTIONS='detect_stack_use_after_return=1' + (':' + os.environ['ASAN_OPTIONS'] if os.environ.get('ASAN_OPTIONS') else ''))
+    subprocess.run([str(binary), *(['--netctl'] if args.netctl else []), *(['--'+args.case] if args.case else [])], check=True, timeout=90, env=env)
     if not args.case and not args.netctl:
         # fx-ota netlog runs on a fresh stack (its own process).
-        subprocess.run([str(binary), '--fx-ota-netlog'], check=True, timeout=90)
+        subprocess.run([str(binary), '--fx-ota-netlog'], check=True, timeout=90, env=env)

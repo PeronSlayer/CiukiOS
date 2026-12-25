@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later
  * Copyright 2026 CiukiOS contributors. */
 #include <w32/ldr.h>
+#include "xp_calls.h"
 #include <w32/server.h>
 #define STATUS_OBJECT_NAME_INVALID ((NTSTATUS)0xc0000033)
 #define STATUS_OBJECT_PATH_SYNTAX_BAD ((NTSTATUS)0xc000003b)
@@ -108,16 +109,10 @@ static NTSTATUS request(ULONG op, ULONG root, const WCHAR *name, ULONG chars, UL
         e = reply->error;
     return w32_status_from_error(e);
 }
-static NTSTATUS open_key(void **out, ULONG access, const struct w32_object_attributes *attr,
-                         ULONG op, ULONG *disposition) {
-    if (!out || !attr || !attr->ObjectName)
-        return STATUS_ACCESS_VIOLATION;
-    *out = 0;
-    const UNICODE_STRING *s = attr->ObjectName;
-    if (s->Length & 1 || (s->Length && !s->Buffer))
-        return STATUS_OBJECT_NAME_INVALID;
-    const WCHAR *name = s->Buffer;
-    ULONG chars = s->Length / 2, root = (ULONG)(uintptr_t)attr->RootDirectory, used = 0;
+static void close_key(ULONG key);
+static NTSTATUS open_captured(void **out, ULONG access, ULONG root, const WCHAR *name, ULONG chars,
+                              ULONG op, ULONG *disposition) {
+    ULONG used = 0;
     if (!root) {
         if (prefix(name, chars, "\\Registry\\Machine", &used))
             root = W32R_HKLM;
@@ -145,20 +140,52 @@ static NTSTATUS open_key(void **out, ULONG access, const struct w32_object_attri
     }
     if (status)
         return status;
-    *out = (void *)(uintptr_t)reply.key;
-    if (disposition)
-        *disposition = opened ? 2 : reply.disposition;
-    if (!(reply.key & 0x80000000u) || (reply.key & 0xf0000000u)==0xa0000000u)
-        remember(reply.key);
-    return 0;
+    void *handle = (void *)(uintptr_t)reply.key;
+    ULONG result = opened ? 2 : reply.disposition;
+    if (disposition) status = w32_nt_copy(disposition, &result, sizeof(result));
+    if (!status) status = w32_nt_copy(out, &handle, sizeof(handle));
+    if (!(reply.key & 0x80000000u) || (reply.key & 0xf0000000u)==0xa0000000u) {
+        if (status) close_key(reply.key);
+        else remember(reply.key);
+    }
+    return status;
 }
-NTSTATUS W32API NtOpenKey(void **key, ULONG access, const struct w32_object_attributes *attr) {
+static NTSTATUS open_key(void **out, ULONG access, const struct w32_object_attributes *attr,
+                         ULONG op, ULONG *disposition) {
+    if (!out || !attr) return STATUS_ACCESS_VIOLATION;
+    NTSTATUS status = w32_nt_probe_write(out, sizeof(*out));
+    if (!status && disposition) status = w32_nt_probe_write(disposition, sizeof(*disposition));
+    struct w32_object_attributes attributes;
+    UNICODE_STRING s;
+    if (!status) status = w32_nt_copy(&attributes, attr, sizeof(attributes));
+    if (status) return status;
+    if (!attributes.ObjectName) return STATUS_ACCESS_VIOLATION;
+    status = w32_nt_copy(&s, attributes.ObjectName, sizeof(s));
+    if (status) return status;
+    if (s.Length & 1 || (s.Length && !s.Buffer)) return STATUS_OBJECT_NAME_INVALID;
+
+    /* Capture the counted name once, including for a MAXIMUM_ALLOWED retry.
+     * The caller may alias the output with an input. */
+    void *heap = NtCurrentTeb()->ProcessEnvironmentBlock->ProcessHeap;
+    WCHAR empty = 0, *name = &empty;
+    if (s.Length) {
+        if (!heap || !(name = RtlAllocateHeap(heap, 0, s.Length))) return STATUS_NO_MEMORY;
+        status = w32_nt_copy(name, s.Buffer, s.Length);
+    }
+    void *null_handle = 0;
+    if (!status) status = w32_nt_copy(out, &null_handle, sizeof(null_handle));
+    if (!status) status = open_captured(out, access, (ULONG)(uintptr_t)attributes.RootDirectory,
+                                        name, s.Length / 2, op, disposition);
+    if (s.Length) RtlFreeHeap(heap, 0, name);
+    return status;
+}
+NTSTATUS W32API NT_SERVICE(NtOpenKey)(void **key, ULONG access, const struct w32_object_attributes *attr) {
     return open_key(key, access, attr, W32R_OPEN, 0);
 }
 /* REG_OPTION_VOLATILE is accepted as a persistent key, as Windows 9x does;
  * link and backup options have no Win9x meaning. Class and title index are
  * not stored (classes are returned empty by the service). */
-NTSTATUS W32API NtCreateKey(void **key, ULONG access, const struct w32_object_attributes *attr,
+NTSTATUS W32API NT_SERVICE(NtCreateKey)(void **key, ULONG access, const struct w32_object_attributes *attr,
                             ULONG title, const UNICODE_STRING *cls, ULONG options,
                             ULONG *disposition) {
     (void)title;
@@ -170,17 +197,14 @@ NTSTATUS W32API NtCreateKey(void **key, ULONG access, const struct w32_object_at
 /* Deletion by handle: the f5-07A service deletes only a named subkey of an
  * open key and answers ERROR_ACCESS_DENIED for an empty name, which is
  * returned here unchanged until the service accepts the empty name. */
-NTSTATUS W32API NtDeleteKey(void *key) {
+NTSTATUS W32API NT_SERVICE(NtDeleteKey)(void *key) {
     ULONG k = (ULONG)(uintptr_t)key;
     if (!k)
         return (NTSTATUS)0xc0000008;
     struct w32r_reply reply = {0};
     return request(W32R_DELETE_KEY, k, 0, 0, 0, &reply);
 }
-int w32_nt_key_close(void *handle) {
-    ULONG key = (ULONG)(uintptr_t)handle;
-    if (!forget(key))
-        return 0;
+static void close_key(ULONG key) {
     struct {
         struct w32r_request r;
         char empty[2];
@@ -189,5 +213,11 @@ int w32_nt_key_close(void *handle) {
     struct w32r_reply reply;
     ULONG used = 0;
     w32_server_exchange(&a, sizeof(a.r) + 2, &reply, sizeof(reply), &used);
+}
+int w32_nt_key_close(void *handle) {
+    ULONG key = (ULONG)(uintptr_t)handle;
+    if (!forget(key))
+        return 0;
+    close_key(key);
     return 1;
 }

@@ -31,7 +31,7 @@ static PEB host_peb;
 static WNDPROC window_proc;
 static LONG_PTR window_style = WS_OVERLAPPEDWINDOW | WS_VISIBLE, window_exstyle;
 static int chosen_version;
-static struct { const void *key; pthread_mutex_t mutex; RTL_CRITICAL_SECTION_DEBUG debug; } locks[32];
+static struct { const void *key; pthread_mutex_t mutex; } locks[32];
 
 TEB *NtCurrentTeb(void) { return &host_teb; }
 HANDLE GetProcessHeap(void) { return (HANDLE)1; }
@@ -79,16 +79,27 @@ static pthread_mutex_t *lock_for(const void *key)
 }
 void WINAPI EnterCriticalSection(CRITICAL_SECTION *cs) { pthread_mutex_lock(lock_for(cs)); }
 void WINAPI LeaveCriticalSection(CRITICAL_SECTION *cs) { pthread_mutex_unlock(lock_for(cs)); }
-void WINAPI InitializeCriticalSection(CRITICAL_SECTION *cs) {
-    unsigned int i; (void)lock_for(cs);
-    for (i=0;i<ARRAY_SIZE(locks);++i) if(locks[i].key==cs) { cs->DebugInfo=&locks[i].debug;cs->DebugInfo->CriticalSection=cs;break; }
-}
+/* fx-d3d89 round 4: kernel32's critical sections are the CiukiOS core's
+ * (d3d9/core_critical.c builds sdk/win32/ntdll/critical.c): InitializeCriticalSection
+ * and InitializeCriticalSectionAndSpinCount forward to ntdll (scripts/win32/kernel32.py
+ * FORWARDS, kernel32/core.c), InitializeCriticalSectionEx checks its flags and passes
+ * them to RtlInitializeCriticalSectionEx (kernel32/upper.c), DeleteCriticalSection is
+ * RtlDeleteCriticalSection. The model never fills DebugInfo itself (it used to, which
+ * hid the NULL DebugInfo Wine 9.0's wined3d_lock_init_ stores through); only the
+ * locking is a host mutex. */
+extern LONG core_RtlInitializeCriticalSection(CRITICAL_SECTION *);
+extern LONG core_RtlInitializeCriticalSectionAndSpinCount(CRITICAL_SECTION *, ULONG);
+extern LONG core_RtlInitializeCriticalSectionEx(CRITICAL_SECTION *, ULONG, ULONG);
+extern LONG core_RtlDeleteCriticalSection(CRITICAL_SECTION *);
+void WINAPI InitializeCriticalSection(CRITICAL_SECTION *cs)
+{ (void)lock_for(cs); core_RtlInitializeCriticalSection(cs); }
 BOOL WINAPI InitializeCriticalSectionEx(CRITICAL_SECTION *cs, DWORD spin, DWORD flags)
-{ (void)spin; (void)flags; InitializeCriticalSection(cs); return TRUE; }
+{ if (!cs || (flags & 0x00ffffff)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    (void)lock_for(cs); return !core_RtlInitializeCriticalSectionEx(cs, spin & 0x00ffffff, flags); }
 BOOL WINAPI InitializeCriticalSectionAndSpinCount(CRITICAL_SECTION *cs, DWORD spin)
-{ return InitializeCriticalSectionEx(cs, spin, 0); }
+{ (void)lock_for(cs); return !core_RtlInitializeCriticalSectionAndSpinCount(cs, spin); }
 void WINAPI DeleteCriticalSection(CRITICAL_SECTION *cs)
-{ unsigned int i; for (i = 0; i < ARRAY_SIZE(locks); ++i) if (locks[i].key == cs)
+{ unsigned int i; core_RtlDeleteCriticalSection(cs); for (i = 0; i < ARRAY_SIZE(locks); ++i) if (locks[i].key == cs)
     { pthread_mutex_destroy(&locks[i].mutex); locks[i].key = NULL; return; } }
 void *WINAPI HeapAlloc(HANDLE heap, DWORD flags, SIZE_T size)
 { (void)heap; return flags & HEAP_ZERO_MEMORY ? calloc(1, size) : malloc(size); }
@@ -161,7 +172,9 @@ void gl_wined3d_native(int version, int hardware)
     }
     if (version == 7) ddraw_native_ddraw_handle_table_destroy(ddraw_native_global_handle_table);
     d3d_native_surface_close(hardware);
-    for (i = 0; i < ARRAY_SIZE(locks); ++i) if (locks[i].key) DeleteCriticalSection((void *)locks[i].key);
+    /* fx-d3d89 round 4: the sections still registered are Wine's static ones; only the host
+     * mutexes go (the core's delete would read sections the run may have freed). */
+    for (i = 0; i < ARRAY_SIZE(locks); ++i) if (locks[i].key) { pthread_mutex_destroy(&locks[i].mutex); locks[i].key = NULL; }
     if (code != 1) abort();
     printf("PASS native Wine D3D%d route=%s (native C; PE32 remains a separate gate)\n", chosen_version,
         hardware ? "savage-model" : "software");

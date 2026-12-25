@@ -5,6 +5,7 @@
 #ifndef CIUKI_POWER_SOURCE_H
 #define CIUKI_POWER_SOURCE_H
 #include <stdint.h>
+#include "ckm_export.h"
 #include <stdbool.h>
 #define POWER_SOURCE_UNKNOWN UINT32_MAX
 struct ciuki_power_status;
@@ -118,7 +119,12 @@ void power_source_event(enum power_source_kind, uint16_t event, uint16_t info);
  * firmware-retained or quarantined). Only POWER_SOURCE_ACPI is accepted:
  * APM facts come from power_source_publish while APM holds the reservation. */
 void power_source_publish_record(enum power_source_kind, const struct ciuki_power_status *);
-void power_source_snapshot(struct power_source_snapshot *); /* cache only */
+CKM_EXPORT void power_source_snapshot(struct power_source_snapshot *); /* cache only */
+/* fx-nvvieux: the lid fact of the published ACPI firmware record, as Linux
+ * acpi_lid_open reports _LID (the ACPI provider owns that evaluation).
+ * Cache only, any context: 0 closed, 1 open, POWER_SOURCE_UNKNOWN without
+ * a published ACPI record or with an absent/ambiguous lid. */
+CKM_EXPORT uint32_t power_source_lid(void);
 /* Call-73 STATUS record of the reserved provider (ACPI record otherwise);
  * cache only, callable from any context, never calls firmware. */
 void power_source_status(struct ciuki_power_status *);

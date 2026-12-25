@@ -1,7 +1,7 @@
 # Acceptance serial statistics cap
 
 Research and implementation decision, 2026-10-29, for
-`docs/directives/fx-acc-serialcap.md`.
+`docs/directives/fx-acc-serialcap.md` (in git history).
 
 ## Sources and decision
 

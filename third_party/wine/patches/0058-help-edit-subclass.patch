@@ -1,0 +1,22 @@
+CiukiOS Help: call the subclassed edit control through CallWindowProcW.
+LGPL-2.1-or-later. Authored CiukiOS change; no additional upstream code.
+Wine 10.0 (and master on 2026-12-17) calls the procedure that
+SetWindowLongPtrW(GWLP_WNDPROC) returned for the Search edit (AddSearchTab,
+help.c:1270, the only edit HHCTRL subclasses) as a function. Microsoft
+documents that value as an address or a handle that only CallWindowProc
+understands. CiukiOS USER registers Edit with an ANSI procedure, so the
+Unicode caller gets a handle (0xffff0001) and the first message after the
+subclass jumped there: every CHM window with a Search tab ended in an access
+violation.
+
+--- a/dlls/hhctrl.ocx/help.c
++++ b/dlls/hhctrl.ocx/help.c
+@@ -687,7 +687,7 @@
+         nmhdr.code = NM_RETURN;
+         SendMessageW(GetParent(GetParent(hWnd)), WM_NOTIFY, wParam, (LPARAM)&nmhdr);
+     }
+-    return editWndProc(hWnd, message, wParam, lParam);
++    return CallWindowProcW(editWndProc, hWnd, message, wParam, lParam);
+ }
+ 
+ static LRESULT CALLBACK Child_WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)

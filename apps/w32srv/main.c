@@ -52,6 +52,14 @@ static void console_notify(void)
     uint32_t magic=W32C_WATCH_MAGIC;memcpy(m.data,&magic,4);
     if(ciuki_channel_send(console_watch,&m,DONTWAIT)<0 && errno!=EAGAIN){close(console_watch);console_watch=-1;}
 }
+/* fx-pointprint c20: a print connection request waits for the desktop (W32C_WATCH_PRINTCONN). */
+static void printconn_notify(void)
+{
+    if(console_watch<0)return;
+    struct ciuki_message m={.length=4};
+    uint32_t magic=W32C_WATCH_PRINTCONN;memcpy(m.data,&magic,4);
+    if(ciuki_channel_send(console_watch,&m,DONTWAIT)<0 && errno!=EAGAIN){close(console_watch);console_watch=-1;}
+}
 /* fx-idlework: the end-session event on the desktop's watch channel. */
 static void shutdown_notify(void)
 {
@@ -114,6 +122,7 @@ static const char *rpc_name(uint32_t op)
     case W32R_PROFILE_RELEASE:return "profile_release";
     case W32R_PROCESS_OWNER:return "process_owner";
     case W32R_HIVE:return "hive";
+    case W32R_PRINT_CONNECT:return "print_connect";
     case W32R_CLIP_OPEN:return "clip_open";
     case W32R_CLIP_CLOSE:return "clip_close";
     case W32R_CLIP_EMPTY:return "clip_empty";
@@ -271,6 +280,20 @@ int main(int argc,char **argv)
 #endif
         ws_destroy(shell);wr_destroy(&s);return 1;
     }
+    /* fx-upd12xfails: a client can end at any moment, including between its
+     * request and the reply (the desktop's end-session SIGTERM to a Win32
+     * program waiting on a call: acc-installer-gentee fcac7276,
+     * acc-installer-setupfactory-6 1435da88). The kernel's channel send posts
+     * SIGPIPE besides returning EPIPE (channel.c, as POSIX write()); its
+     * default action ended w32srv, and the session was closed as a crash of
+     * its critical service instead of powering off. Every send already
+     * handles EPIPE (the client is retired by wr_exit, a dead watch channel
+     * is dropped), so the signal is ignored before the first send, as
+     * wineserver does (server/main.c signal(SIGPIPE, SIG_IGN); request.c
+     * treats EPIPE on a reply as the client thread's normal death). */
+    /* A failed ignore is logged and the service continues (owner policy,
+     * fx-upd12xfails round 3, one for every service). */
+    if(signal(SIGPIPE,SIG_IGN)==SIG_ERR)io.log(io.opaque,"[win32] w32srv start-failed stage=sigpipe");
     /* --- sec-user-03: launched by LOGON (SESSION_LAUNCH W32SRV), the hive is
      * loaded and the service registered: one 16-byte readiness message
      * {1, launch id, launch generation, 0} on the kernel's readiness
@@ -292,6 +315,7 @@ int main(int argc,char **argv)
     s.console_parent=console_parent;
     s.console_notify=console_notify;
     s.shutdown_notify=shutdown_notify;
+    s.printconn_notify=printconn_notify;
     static struct {int fd;struct wr_session session;} clients[64];
     for(unsigned i=0;i<64;i++){clients[i].fd=-1;memset(&clients[i].session,0,sizeof(clients[i].session));}
     signal(SIGTERM,stop);signal(SIGINT,stop);
@@ -339,6 +363,7 @@ int main(int argc,char **argv)
                 if(console_watch>=0)close(console_watch);
                 console_watch=m.fds[0];console_notify();
                 if(s.session.pid)shutdown_notify();   /* fx-idlework: a request made before the desktop enrolled */
+                printconn_notify();                   /* fx-pointprint c20: and a print connection queued before it */
                 continue;
             }
             if(m.fd_count){for(unsigned j=0;j<m.fd_count;j++)close(m.fds[j]);}
@@ -351,7 +376,13 @@ int main(int argc,char **argv)
                 (packet.kind==W32R_BEGIN || packet.kind==W32R_WRITE) && clients[i].session.received==clients[i].session.total ?
                     clients[i].session.started:rpc_started);
             memset(&m,0,sizeof(m));m.length=256;memcpy(m.data,&reply,256);
-            if(ciuki_channel_send(clients[i].fd,&m,DONTWAIT|CIUKI_CHANNEL_REPLY)<0){wr_exit(&s,clients[i].session.pid);wr_session_close(&clients[i].session);close(clients[i].fd);clients[i].fd=-1;}
+            if(ciuki_channel_send(clients[i].fd,&m,DONTWAIT|CIUKI_CHANNEL_REPLY)<0){
+                /* fx-upd12xfails: the caller ended before its reply (EPIPE);
+                 * one record per such client, then it is retired. */
+                snprintf(failure,sizeof(failure),"[win32] w32srv reply-failed pid=%u error=%d",clients[i].session.pid,errno);
+                io.log(io.opaque,failure);
+                wr_exit(&s,clients[i].session.pid);wr_session_close(&clients[i].session);close(clients[i].fd);clients[i].fd=-1;
+            }
         }
         uint64_t time=now();
         int restart_work=shell&&ws_restart_tick(shell); /* one WININIT.INI line per iteration */

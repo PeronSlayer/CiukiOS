@@ -32,6 +32,8 @@ import sys
 import zlib
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import source_archive
+import source_closure
+import toolchain_prerequisites
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,7 +46,6 @@ MIN_CLUSTERS = 65525                 # fatgen103 3.5; ciukldr/disk.inc requires 
 HEADS, SPT = 255, 63
 CYLINDER = HEADS * SPT               # 16,065 sectors
 IMAGE_GRANULE = 4 * CYLINDER         # whole 255x63 cylinders and whole CD blocks
-HEADROOM_PERCENT = 5                 # directive f9-01 item 1 [O1-A]
 CD_LIMIT_SECTORS = 360000            # 80-minute CD-R: 737,280,000 bytes (plan 1, amendment 2026-11-07)
 SETUP_SIGNATURE = 0x4B554943         # reserved Setup CD disk signature (lead decision O4)
 SETUP_TOKEN = b"setup=1"
@@ -181,6 +182,7 @@ def eligibility(config, paths, games_packages, private=()):
     ids = [c["id"] for c in components]
     require(len(ids) == len(set(ids)), "duplicate component id")
     for c in components:
+        require(type(c.get("system_component", False)) is bool, f"component {c['id']}: system_component must be boolean")
         require(c.get("class") in ("free", "copyleft", "bundled-shareware"), f"component {c['id']}: licence class")
         require(isinstance(c.get("paths"), list) and isinstance(c.get("archives"), list), f"component {c['id']}: fields")
         for archive in c["archives"]:
@@ -233,11 +235,11 @@ def git(*args):
     return subprocess.run(["git", "-C", str(ROOT), *args], check=True, capture_output=True).stdout
 
 
-def source_tree_archive(config, output, epoch):
+def source_tree_archive(config, output, epoch, required_archives=None):
     """Deterministic tar.xz of the tracked files of the listed paths, as they are
     in the working tree that built the binaries (sorted, fixed dates/modes)."""
     include = config["source_tree"]["include"]
-    tracked = git("ls-files", "-z", "-s", "--", *include).split(b"\0")
+    tracked = git("ls-files", "-z", "-s", "--", *([] if config["source_tree"].get("recipe_inputs") else include)).split(b"\0")
     entries = []
     for line in tracked:
         if not line:
@@ -247,10 +249,29 @@ def source_tree_archive(config, output, epoch):
         path = name.decode()
         require(mode in (b"100644", b"100755"), f"unsupported tracked mode {mode.decode()} for {path}")
         entries.append((path, mode == b"100755"))
+    if config["source_tree"].get("recipe_inputs"):
+        files = source_closure.git_tree(ROOT)
+        selected = source_closure.select(files, source_closure.reader(ROOT, files), config, root=ROOT)
+        entries = [(p, executable) for p, executable in entries if p in selected]
     require(entries, "empty source tree")
-    source_archive.write(output, (("ciukios/" + path, (ROOT / path).read_bytes(), executable)
-                                 for path, executable in sorted(entries)), epoch)
-    return len(entries)
+    closure = source_closure.repository_check(ROOT, config, selected={p for p, _ in entries})
+    if closure["findings"]:
+        print(f"[cd] advisory source audit: {len(closure['findings'])} findings; "
+              "recipient rebuild is the release gate")
+    available = {name: ROOT / row["file"] for name, row in config.get("archives", {}).items()
+                 if row.get("kind") == "pinned" and (required_archives is None or name in required_archives)}
+    references = source_archive.pinned_references(ROOT, config, {p for p, _ in entries},
+                                                 lambda p: (ROOT / p).read_bytes(), available)
+    for path, executable in entries:
+        if path in references:
+            references[path]["mode"] = "0755" if executable else "0644"
+    members = {"ciukios/" + p: (p, executable) for p, executable in entries if p not in references}
+    if references:
+        require(source_archive.REFERENCE_MEMBER not in members, "reserved source reference manifest path")
+        members[source_archive.REFERENCE_MEMBER] = (None, False)
+    source_archive.write(output, ((name, (ROOT / path).read_bytes() if path else source_archive.reference_bytes(references), executable)
+                                 for name, (path, executable) in sorted(members.items())), epoch)
+    return len(members)
 
 
 def manifest_value(manifest, key):
@@ -263,12 +284,19 @@ def manifest_value(manifest, key):
 def build_archives(config, required, directory, epoch, image_dir=None, manifest=None):
     """Produce every required archive in directory (the ISO's \\SOURCES)."""
     directory.mkdir(parents=True, exist_ok=True)
+    # CIUKIOS.TXZ may reference identical files in these pinned subsets, so
+    # materialize them before the source tree's deduplication pass.
+    for name in sorted(required):
+        spec = config["archives"][name]
+        if "runtime_version" in spec:
+            import openwatcom_runtime
+            openwatcom_runtime.ensure_source_archive(spec["runtime_version"], ROOT)
     records = {}
     for name in sorted(required):
         spec = config["archives"][name]
         target = directory / name
         if spec["kind"] == "source-tree":
-            files = source_tree_archive(config, target, epoch)
+            files = source_tree_archive(config, target, epoch, required)
             records[name] = {"kind": "source-tree", "files": files}
         elif spec["kind"] == "pinned":
             source = ROOT / spec["file"]
@@ -287,6 +315,9 @@ def build_archives(config, required, directory, epoch, image_dir=None, manifest=
             records[name] = {"kind": "produced", "source": spec["beside_image"], "pin": f"build-manifest.json:{spec['manifest_key']}"}
         os.utime(target, (epoch, epoch))
         records[name].update({"sha256": sha256_file(target), "size": target.stat().st_size, "describes": spec["describes"]})
+    readme = directory / "README.TXT"
+    readme.write_text(toolchain_prerequisites.readme(ROOT), encoding="utf-8")
+    os.utime(readme, (epoch, epoch))
     return records
 
 
@@ -392,42 +423,136 @@ def copy_extents(source, offset, dest, target, size):
         cursor = hole
 
 
+def fat32_geometry(part_count):
+    """Predict mkfs.fat 4.2 setup_tables with our pinned format arguments.
+
+    Normal alignment truncates to tracks and aligns each FAT to a cluster.
+    The actual BPB is independently checked after formatting.
+    """
+    total = part_count // SPT * SPT
+    fatdata = total - FAT_RESERVED
+    estimate = (fatdata * SECTOR + 2 * 8) // (CLUSTER_SECTORS * SECTOR + 2 * 4)
+    fat = -(-(estimate + 2) * 4 // SECTOR)
+    fat = -(-fat // CLUSTER_SECTORS) * CLUSTER_SECTORS
+    return {"total_sectors": total, "fat_sectors": fat,
+            "clusters": (fatdata - 2 * fat) // CLUSTER_SECTORS}
+
+
 def plan_geometry(files, directories):
-    """Partition sectors: payload clusters plus directory clusters, 5 % headroom,
-    at least 65,525 clusters, then whole 255x63 cylinders and CD blocks."""
+    """Smallest cylinder/CD-aligned read-only image covering files and FAT32.
+
+    Directory allocations include long names and growth during population.
+    There is no runtime allocation reserve on the immutable Setup volume.
+    """
     data = sum(-(-Path(source).stat().st_size // (CLUSTER_SECTORS * SECTOR)) for source in files.values())
     children = {d: 0 for d in ("/", *directories)}
     for name in (*files, *directories):
         parent = name.rsplit("/", 1)[0] or "/"
         children[parent] = children.get(parent, 0) + 2 + -(-len(name.rsplit("/", 1)[1]) // 13)
     folders = sum(max(1, -(-(count + 2) * 32 // (CLUSTER_SECTORS * SECTOR))) for count in children.values())
-    clusters = max(MIN_CLUSTERS, -(-(data + folders) * (100 + HEADROOM_PERCENT) // 100))
-    fat = -(-(clusters + 2) * 4 // SECTOR)
-    fat = -(-fat // CLUSTER_SECTORS) * CLUSTER_SECTORS
-    # mkfs aligns FATs to clusters and rounds the volume down to whole tracks.
-    # Budget that tail too, so alignment cannot consume the planned reserve.
-    image = PART_LBA + FAT_RESERVED + 2 * fat + clusters * CLUSTER_SECTORS + SPT - 1
+    clusters = max(MIN_CLUSTERS, data + folders)
+    # Start at a lower bound before FAT overhead, then check the formatter's
+    # geometry. This also covers FAT growth caused by cylinder rounding.
+    image = PART_LBA + FAT_RESERVED + clusters * CLUSTER_SECTORS
     image = -(-image // IMAGE_GRANULE) * IMAGE_GRANULE
-    return image - PART_LBA, {"payload_clusters": data, "directory_clusters": folders, "planned_clusters": clusters}
+    while (geometry := fat32_geometry(image - PART_LBA))["clusters"] < clusters:
+        image += IMAGE_GRANULE
+    return image - PART_LBA, {"payload_clusters": data, "directory_clusters": folders,
+                             "planned_clusters": clusters, "runtime_reserve_clusters": 0,
+                             "minimum_padding_clusters": clusters - data - folders,
+                             "formatted_clusters": geometry["clusters"], "fat_sectors": geometry["fat_sectors"],
+                             "track_tail_sectors": image - PART_LBA - geometry["total_sectors"]}
+
+
+def check_boot_capacity(facts, plan=None):
+    require(MIN_CLUSTERS <= facts["clusters"] <= 0x0FFFFFF5 and
+            facts["fat_sectors"] * 128 >= facts["clusters"] + 2, "FAT32 cluster count (disk.inc)")
+    if plan is not None:
+        require(facts["clusters"] >= plan["planned_clusters"], "formatted FAT lost the planned allocation")
 
 
 def fat_attributes(flags, directory=False):
     return (16 if directory else 0) | sum(bit for flag, bit in (("R", 1), ("H", 2), ("S", 4), ("A", 32)) if flag in flags)
 
 
-def boot_manifest_records(files, directories, tree, assignment, placement=None):
+def boot_manifest_records(files, directories, tree, assignment, placement=None, *, system_components=()):
     placement = placement or {}
     folded = {p.lower(): flags for p, flags in tree.items()}
     records = [{"path": p, "sha256": sha256_file(source), "size": Path(source).stat().st_size,
-                "component": assignment[p], "attributes": fat_attributes(folded.get(p.lower(), {"A"})),
+                "component": assignment[p], "system_component": assignment[p] in system_components,
+                "attributes": fat_attributes(folded.get(p.lower(), {"A"})),
                 **({"physical_path": placement[p]} if p in placement else {})}
                for p, source in sorted(files.items(), key=lambda row: placement.get(row[0], row[0]))]
     folders = []
     for path in directories:
         components = {assignment[p] for p in files if placement.get(p, p).lower().startswith(path.lower() + "/")}
+        component = next(iter(components)) if len(components) == 1 else "system"
         folders.append({"path": path, "attributes": fat_attributes(folded.get(path.lower(), set()), True),
-                        "component": next(iter(components)) if len(components) == 1 else "system"})
+                        "component": component, "system_component": component in system_components})
     return records, folders
+
+
+def iso_manifest_records(files, config, *, boot_records, image_layout=0):
+    """Describe numbered optional payloads by their logical eligibility row.
+
+    SETUP.LST is the catalogue already validated by stage_cd, including files
+    present only on the CD. Its Control Panel IDs are a different namespace
+    from the wizard's component IDs; classify the destination paths instead.
+    Only CD-only payloads get a Setup copy destination. Boot-image copies
+    already install that destination, even when ISO entries share its blocks.
+    """
+    owners = {}
+    catalogue = files.get("COMPONEN/SETUP.LST")
+    if catalogue is not None:
+        lines = Path(catalogue).read_text(encoding="ascii").splitlines()
+        require(lines and lines[0] == "CIUKICMP1", "unsupported ISO component catalogue")
+        index = 0
+        for line in lines[1:]:
+            fields = line.split("\t")
+            if fields[0] != "F":
+                continue
+            require(len(fields) == 6 and re.fullmatch(r"F[0-9]{7}\.BIN", fields[2]),
+                    "invalid ISO component file record")
+            path = "COMPONEN/" + fields[2]
+            require(path not in owners, "duplicate ISO component file: " + path)
+            owner = assign(fields[5], config["components"])
+            require(owner is not None, "ISO component payload without a component: " + fields[5])
+            owners[path] = (owner, fields[5], int(fields[3]), fields[4], index)
+            index += 1
+    staged = {p for p in files if p.startswith("COMPONEN/") and p != "COMPONEN/SETUP.LST"}
+    require(staged == set(owners), "ISO component files differ from the staged catalogue")
+    boot_by_path = {r["path"].casefold(): r for r in boot_records}
+    installed = {r.get("physical_path", r["path"]).casefold(): r for r in boot_records}
+    destinations = set()
+    layout = module("cd_optional_layout", ROOT / "scripts/native_layout_image.py") if image_layout else None
+    records = []
+    for path, source in sorted(files.items()):
+        record = {"path": path, "sha256": sha256_file(source), "size": Path(source).stat().st_size,
+                  "attributes": 32}
+        if path in owners:
+            owner, logical, size, digest, index = owners[path]
+            require(record["size"] == size and record["sha256"] == digest,
+                    "ISO component differs from its catalogue: " + path)
+            record.update(component=owner["id"], system_component=owner.get("system_component", False))
+            boot = boot_by_path.get(logical.casefold())
+            destination = boot.get("physical_path", boot["path"]) if boot else (
+                layout.place(logical) if layout else logical)
+            require(destination.casefold() not in destinations, "duplicate ISO component destination: " + destination)
+            destinations.add(destination.casefold())
+            prior = installed.get(destination.casefold())
+            if prior is not None:
+                require(all(prior[k] == record[k] for k in ("component", "size", "sha256")) and
+                        prior.get("system_component", False) == record["system_component"],
+                        "ISO component differs from boot payload: " + destination)
+            else:
+                record["physical_path"] = destination
+                record["catalogue_index"] = index
+        elif path.startswith("SOURCES/"):
+            record["component"] = "sources"
+            if image_layout:
+                record["physical_path"] = "/CiukiOS/System/Sources/" + path[len("SOURCES/"):]
+        records.append(record)
+    return records
 
 
 def native_boot_payloads(files, directories, work, epoch):
@@ -557,8 +682,7 @@ def check_boot_image(image, part_count, mbr_code, loader, files, epoch):
     require(facts["root_entries"] == 0 and facts["total16"] == 0 and facts["fat16_size"] == 0, "FAT32 BPB")
     require(0 <= part_count - facts["total_sectors"] < SPT and facts["ext_flags"] == 0, "BPB total/mirroring")
     require((PART_LBA + facts['data_start']) % 4 == 0, 'FAT data start CD alignment')
-    require(MIN_CLUSTERS <= facts["clusters"] <= 0x0FFFFFF5 and facts["fat_sectors"] * 128 >= facts["clusters"] + 2,
-            "FAT32 cluster count (disk.inc)")
+    check_boot_capacity(facts)
     require(facts["root_cluster"] == 2 and (facts["fsinfo_sector"], facts["backup_sector"]) == (1, 6), "FAT32 BPB fields")
     require(facts["bpb_signature"] and facts["fsinfo_ok"] and facts["backup_equal"], "BPB/FSInfo/backup")
     require(facts["blackbox_descriptor"] == (b"CBB1", 1, 32, 128) and facts["blackbox_crc_ok"] and facts["blackbox_ring_empty"],
@@ -655,13 +779,40 @@ def range_sha256(stream, offset, size):
     return digest.hexdigest()
 
 
+def share_boot_files(tree, iso_files, sources, shared):
+    """Alias every identical loose ISO file to deterministic boot storage.
+
+    Keep real source paths for content digests and read-back verification.
+    Unlink placeholders first: stage_cd may have hard-linked their sources.
+    """
+    by_content = {}
+    for logical, source in sorted(sources.items()):
+        size = Path(source).stat().st_size
+        if size:
+            by_content.setdefault((size, sha256_file(source)), logical)
+    for path, source in sorted(iso_files.items()):
+        if path in shared or path in (BOOT_IMAGE, CATALOG, MANIFEST_COPY):
+            continue
+        size = Path(source).stat().st_size
+        logical = by_content.get((size, sha256_file(source))) if size else None
+        if logical is not None:
+            staged = tree / path
+            staged.unlink()
+            staged.touch()
+            iso_files[path] = sources[logical]
+            shared[path] = logical
+
+
 def shared_boot_extents(image, shared, sources, placement, epoch):
     """Locate, bound and hash each single FAT run; never assume mcopy packing."""
     facts = boot_image_facts(image)
     cluster_bytes = facts['sectors_per_cluster'] * facts['bytes_per_sector']
-    records = []
+    records, verified = [], {}
     with image.open('rb') as stream:
         for iso_path, logical in sorted(shared.items()):
+            if logical in verified:
+                records.append(dict(verified[logical], path=iso_path))
+                continue
             physical = placement.get(logical, logical)
             listing = run(['mshowfat', '-i', f'{image}@@{PART_LBA * SECTOR}', '::' + physical],
                           epoch, capture_output=True, text=True).stdout
@@ -677,8 +828,10 @@ def shared_boot_extents(image, shared, sources, placement, epoch):
             require(offset + size <= image.stat().st_size, f'shared boot extent outside image: {logical}')
             digest = sha256_file(source)
             require(range_sha256(stream, offset, size) == digest, f'shared boot extent SHA-256: {logical}')
-            records.append(dict(path=iso_path, boot_path=logical, physical_path=physical,
-                                boot_offset=offset, size=size, sha256=digest))
+            row = dict(path=iso_path, boot_path=logical, physical_path=physical,
+                       boot_offset=offset, size=size, sha256=digest)
+            verified[logical] = row
+            records.append(row)
     return records
 
 
@@ -695,7 +848,7 @@ def check_shared_extents(stream, files, shared_extents):
 
 
 def patch_shared_extents(iso, shared_extents):
-    """Publish zero-length component entries as subextents of CIUKBOOT.IMG."""
+    """Publish zero-length file entries as subextents of CIUKBOOT.IMG."""
     with iso.open('r+b') as stream:
         root = read_block(stream, 16)[156:190]
         files, directories, offsets = {}, [], {}
@@ -706,8 +859,8 @@ def patch_shared_extents(iso, shared_extents):
         updates = []
         for row in shared_extents:
             path = row['path']
-            require(path.startswith('COMPONEN/') and path in files and files[path][1] == 0,
-                    'shared ISO entry is not an empty component: ' + path)
+            require(path not in (BOOT_IMAGE, CATALOG, MANIFEST_COPY) and path in files and files[path][1] == 0,
+                    'shared ISO entry is not an empty file: ' + path)
             stream.seek(offsets[path])
             record = stream.read(33)
             require(record[1] == 0 and record[25:28] == bytes(3), 'shared ISO entry attributes: ' + path)
@@ -805,6 +958,10 @@ def check_iso(iso, boot_image, part_count, expected_files, epoch, work, shared_e
 # ---------------------------------------------------------------- build
 
 def git_head():
+    from build_source_identity import rebuild_identity
+    restored = rebuild_identity()
+    if restored is not None:
+        return restored[0]
     try:
         return git("rev-parse", "HEAD").decode().strip()
     except (subprocess.CalledProcessError, FileNotFoundError):
@@ -925,7 +1082,13 @@ def build(image, out_dir, setup_elf, config_path=COMPONENTS, limit_sectors=CD_LI
         if image_layout:
             directories, placement = native_boot_payloads(files, directories, work, epoch)
             logical_tree["/System"] = {"H", "S"}
-        cd_paths = sorted({*files, "/system/RELEASE.JSON"})
+        optional_components = module("cd_setup_components", ROOT / "scripts/setup_components.py")
+        # CD-only payloads also participate in eligibility, source closure
+        # and the component inventory, even though they are not installed.
+        full_bank = {}
+        if b"F\tsoundfont\t" in Path(files[optional_components.CATALOG]).read_bytes():
+            full_bank, _ = bi.soundfont_payloads(optional=True)
+        cd_paths = sorted({*files, *full_bank, "/system/RELEASE.JSON"})
         games = [p["name"] for p in manifest.get("games", {}).get("packages", [])]
         included_private = sorted(p for p in files if p.casefold() in private)
         assignment, present, required = eligibility(config, cd_paths, games, included_private)
@@ -938,16 +1101,11 @@ def build(image, out_dir, setup_elf, config_path=COMPONENTS, limit_sectors=CD_LI
         licence_count = licence_tree(config, present, {p: files[p] for p in files}, iso_tree_dir / "LICENSES",
                                      archives, assignment, epoch, identity)
         (iso_tree_dir / SAMPLE).write_text(ANSWER_SAMPLE)
-        optional_components = module("cd_setup_components", ROOT / "scripts/setup_components.py")
-        # Only a catalogue declaring the optional bank requests its external
-        # bytes. stage_cd still compares the complete catalogue before staging.
-        full_bank = {}
-        if b"F\tsoundfont\t" in Path(files[optional_components.CATALOG]).read_bytes():
-            full_bank, _ = bi.soundfont_payloads(optional=True)
         shared = optional_components.stage_cd(config, payloads, files, iso_tree_dir, optional_sources=full_bank,
                                              shared_boot_paths=optional_components.SHARED_BOOT_PATHS)
         iso_files = {p.relative_to(iso_tree_dir).as_posix(): p for p in iso_tree_dir.rglob("*") if p.is_file()}
         iso_files.update({p: files[logical] for p, logical in shared.items()})
+        share_boot_files(iso_tree_dir, iso_files, files, shared)
         digest, listed = content_digest(files, iso_files)
         release = {"schema_version": 1, "version": manifest["version"], "version_full": manifest.get("version_full", "unknown"),
                     "version_display": manifest.get("version_display", manifest["version"]), "git_revision": manifest["git_revision"],
@@ -977,7 +1135,9 @@ def build(image, out_dir, setup_elf, config_path=COMPONENTS, limit_sectors=CD_LI
                 parent = parent.rsplit("/", 1)[0]
         readonly = sorted({file_names[p.lower()] for p, flags in logical_tree.items()
                            if "R" in flags and p.lower() in file_names and file_names[p.lower()] in files})
-        boot_records, directory_records = boot_manifest_records(files, directories, logical_tree, assignment, placement)
+        boot_records, directory_records = boot_manifest_records(
+            files, directories, logical_tree, assignment, placement,
+            system_components={c["id"] for c in config["components"] if c.get("system_component", False)})
         for record in boot_records:
             if record["path"].casefold() in private:
                 record["private"] = True
@@ -986,22 +1146,20 @@ def build(image, out_dir, setup_elf, config_path=COMPONENTS, limit_sectors=CD_LI
         boot_image, part_count, plan = build_boot_image(work, disk_files, directories, readonly, mbr_code, loader, epoch,
                                                         bi.initialize_blackbox, attributes)
         facts, fsck = check_boot_image(boot_image, part_count, mbr_code, loader, disk_files, epoch)
-        require(facts['clusters'] >= plan['planned_clusters'], 'formatted FAT lost the planned media reserve')
+        check_boot_capacity(facts, plan)
         shared_extents = shared_boot_extents(boot_image, shared, files, placement, epoch)
         boot_sha = sha256_file(boot_image)
         shutil.move(boot_image, iso_tree_dir / BOOT_IMAGE)
         for p in [iso_tree_dir, *iso_tree_dir.rglob("*")]:
             os.utime(p, (epoch, epoch))
         # Manifest copy on the ISO: everything except the ISO's own identity.
-        iso_records = [{"path": p, "sha256": sha256_file(s), "size": s.stat().st_size, "attributes": 32,
-                        **({"physical_path": "/CiukiOS/System/Sources/" + p[len("SOURCES/"):]}
-                           if image_layout and p.startswith("SOURCES/") else {})}
-                       for p, s in sorted(iso_files.items())]
+        iso_records = iso_manifest_records(iso_files, config, boot_records=boot_records, image_layout=image_layout)
         cd = {
             "schema_version": 1,
             "build": {"version": manifest["version"], "version_full": manifest.get("version_full", "unknown"),
                     "version_display": manifest.get("version_display", manifest["version"]), "git_revision": manifest["git_revision"], "git_dirty": manifest["git_dirty"],
                       "source_revision": head, "source_matches_build": source_matches, "build_epoch": epoch,
+                      "build_number": manifest.get("build_number", 0),
                       "disk_image": manifest["image"], "disk_image_sha256": manifest["image_sha256"],
                       "kernel_sha256": manifest["kernel_sha256"],
                       "kernel_full_sha256": manifest.get("kernel_full_sha256", manifest["kernel_sha256"]),

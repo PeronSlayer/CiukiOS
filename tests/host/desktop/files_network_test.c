@@ -1,5 +1,6 @@
 /* Real Files controller/toolkit, worker ownership and password rendering.
  * SPDX-License-Identifier: MIT */
+#include "present_stub.h"
 #include "replay_base.h"
 #include "fake_vfs.h"
 #include "../../../apps/files/app.h"

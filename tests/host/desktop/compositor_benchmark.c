@@ -188,7 +188,8 @@ static void bounded_damage(struct desktop *d)
     assert(b.x > desk_shell_tray_box(d).x && b.y >= 0 && b.y+b.h <= DESK_TOPBAR && b.w * b.h < 4096);
     d->sh.cfg.clock_seconds = 0; d->damage.count = 0;
     desk_shell_clock_damage(d, previous); assert(!d->damage.count);
-    struct ciuki_input_event e = {.type = CIUKI_INPUT_MOTION,
+    /* fx-integfix11: pixel geometry, unscaled MouseKeys motion (fx-mouseaccel scales relative hardware counts). */
+    struct ciuki_input_event e = {.type = CIUKI_INPUT_MOTION, .source = DESK_ACCESS_SOURCE,
         .value = DESK_START_X + 10 - d->mouse_x, .value2 = DESK_START_Y + 10 - d->mouse_y};
     desk_input(d, &e); assert(d->damage.count == 1);
     b = d->damage.boxes[0];
@@ -241,13 +242,14 @@ static void drag_and_menu_damage(struct desktop *d)
     c->pixels=pixels; c->info.width=400; c->info.height=300;
     c->frame=desk_frame(400,300,510,340);
     desk_damage_add(&d->damage,screen,W,H); redraw_exact(d);
-    struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,
+    /* fx-integfix11: pixel geometry, unscaled MouseKeys motion (fx-mouseaccel scales relative hardware counts). */
+    struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.source=DESK_ACCESS_SOURCE,
         .value=c->frame.x+50-d->mouse_x,.value2=c->frame.y+10-d->mouse_y};
     desk_input(d,&e);
     e=(struct ciuki_input_event){.type=CIUKI_INPUT_BUTTON,.code=CIUKI_BUTTON_LEFT,.value=1};
     desk_input(d,&e); assert(d->drag==3); redraw_exact(d);
     struct desk_box regions[9]; regions[0]=desk_outer(c);
-    e=(struct ciuki_input_event){.type=CIUKI_INPUT_MOTION,.value=64,.value2=32};
+    e=(struct ciuki_input_event){.type=CIUKI_INPUT_MOTION,.source=DESK_ACCESS_SOURCE,.value=64,.value2=32};
     desk_input(d,&e); regions[1]=desk_outer(c);
     uint64_t area=damage_union(d,regions,2);
     /* Every old/new pixel is covered; clean bounding-box corners stay clean. */

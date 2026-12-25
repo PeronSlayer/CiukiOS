@@ -368,16 +368,34 @@ static int pm(struct match *m,uint32_t part,uint32_t end,size_t i,unsigned slot)
     const char *s=m->s; size_t n=m->n;
     if (cls==LS_LITERAL) {
         size_t len=meta&0xfffu;
-        if (n-i<len || ls_hash64(s+i,len)!=ls_part_hash[part]) return 0;
+        if (n-i<len || len>LS_STEPS-m->steps) return 0;
+        m->steps+=(unsigned)len;
+        if (ls_hash64(s+i,len)!=ls_part_hash[part]) return 0;
         return pm(m,part+1,end,i+len,slot);
     }
     if (slot>=LS_SLOTS) return 0;
     int pad=(int)(meta&1u);
     m->at[slot]=(uint32_t)i;
     size_t a=i;
-    if (pad) while (a<n && s[a]==' ') a++;
+    if (pad) while (a<n && s[a]==' ') {
+        if (++m->steps>LS_STEPS) return 0;
+        a++;
+    }
     if (cls==LS_DEC || cls==LS_HEX || cls==LS_FLOAT || cls==LS_DATE) {
-        for (size_t k=shape_end(cls,s,a,n);k>a;k--) {
+        /* Bound the initial scan too: a preceding lazy string slot can
+         * otherwise restart it at every byte of the same long number. */
+        size_t remaining=LS_STEPS-m->steps;
+        size_t limit=n-a>remaining ? a+remaining : n;
+        size_t end_number=shape_end(cls,s,a,limit);
+        m->steps+=(unsigned)(end_number-a);
+        if (end_number==limit && limit<n) return 0;
+        for (size_t k=end_number;k>a;k--) {
+            /* Numeric backtracking used to keep rescanning shorter prefixes
+             * after recursive pm() exhausted LS_STEPS. Charge the validation
+             * work too: a long malformed number must fail closed promptly,
+             * including in generated reports after input progress is 100%. */
+            if (m->steps>=LS_STEPS || k-a>LS_STEPS-m->steps) return 0;
+            m->steps+=(unsigned)(k-a);
             if (!shape_ok(cls,s+a,k-a)) continue;
             size_t t=k;
             for (;;) {
@@ -605,15 +623,15 @@ static int under_roots(const char *norm,size_t n)
  * "usb-" names a USB host worker per controller ("usb-00:1d.0"), "ata" a
  * channel ("ata0"); tests/host/test_testerlogs.py checks the literals. */
 static const char *const kernel_tasks[]={"3d-probe","acpi-power","apm","ata-survivor","audio-refill","bios-input","blackbox","com-pnp",
-    "console","cpustat","d48-log","devices-heartbeat","device-work","dialup","display-marker","display-recovery",
+    "console","cpustat","d48-log","devices-heartbeat","device-work","dialup","display-marker","display-recovery","display-scanout",
     "display-watchdog","display-window","dos-image","dosvm","entropy","f3-heartbeat","f3-starve-heartbeat",
-    "firmware-queue","floppy","gameport","hungtask","i915-probe","idle","input-survivor","internet-time","jitter",
-    "joystick-settings","kmod","layout-request","lpt-pnp","net-control","net-input","net-sockets","optical-media","pager",
+    "firmware-queue","floppy","gameport","hungtask","i915-probe","idle","ndis-control","ndis-ctldev","input-survivor","internet-time","jitter",
+    "joystick-settings","kmod","layout-request","lpt-pnp","net-control","net-input","net-sockets","nouveau-ddx","optical-media","pager",
     "pagerman","pid1-reaper","pointer","power-flush","power-policy","power-quiesce","probes","quiet-watchdog",
     "reclaim","selftest-watchdog","share-notify","startup-log","storage-io","storage-writer",
-    "tcpip_thread","thinkpad-volume","usb-hid","vm-cdaudio","vm-cdread","vm-clock",
-    /* The display drivers' 3D probe tasks (exact-line exemption in tests/host/test_display_driver_names.py). */
-    "savage-3d-probe","unichrome-3d-probe",
+    "tcpip_thread","thinkpad-volume","update-seed","usb-hid","vm-cdaudio","vm-cdread","vm-clock",
+    /* Display driver tasks (exact-line exemption in tests/host/test_display_driver_names.py). */
+    "savage-3d-probe","unichrome-3d-probe","i810-handback",
     0};
 /* Kernel task spellings, including truncated names and the controller
  * address in a USB worker name. This table provides grammar exceptions,
@@ -1048,6 +1066,9 @@ static size_t wide_extent(const char *v,size_t n)
         if (v[i]!=' ') continue;
         size_t j=i; while (j<n && v[j]==' ') j++;
         if (j==n || key_len(v+j,n-j)) return i;
+        /* Ordinary prose follows: this entire run has been examined. The
+         * next iteration starts at its following non-space byte. */
+        i=j-1;
     }
     return n;
 }

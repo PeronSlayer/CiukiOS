@@ -13,6 +13,7 @@ unsigned kernel_files_open(void);
 unsigned kernel_objects(void);
 unsigned kernel_controls(void);
 int kernel_client_open(void);
+unsigned kernel_render_clients(void);   /* fx-drmrender */
 void kernel_revoke(void);
 void kernel_reap(void);
 /* The W32_RENDER3D system call: the cm_exchange of sdk/mesa/device.c. */
@@ -27,4 +28,8 @@ uint32_t t_device_driver(const struct cm_device *);
 /* The context's display (cm_device_context hands it to cm_create). */
 const struct cm_display *t_device_context(struct cm_device *, int double_buffer, unsigned alpha, unsigned stencil);
 void t_device_close(struct cm_device *);
+/* fx-gpuhist round 24: cm_device_window_present (the module's cm_driver
+ * flag) and cm_device_present_window (opengl32's windowed swap). */
+int t_device_window_present(const struct cm_device *);
+int t_device_present_window(struct cm_device *, unsigned plane);
 #endif

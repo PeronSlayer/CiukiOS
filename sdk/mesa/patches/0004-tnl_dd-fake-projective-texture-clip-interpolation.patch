@@ -1,0 +1,63 @@
+CiukiOS change to the Mesa 7.11.2 release file (fx-d3dbeta, 2026-12-19);
+not an upstream backport: upstream removed the drivers that use this path
+(mga, i810) in Mesa 8.0 and later removed tnl_dd/t_dd_vbtmp.h without
+changing it. Listed in third_party/mesa-7.11.2/CORE-PATCHES.md.
+
+    tnl_dd: fake projective texturing, interpolate q from the clip input
+
+    A driver without projective-texture vertices (HAVE_PTEX_VERTICES 0:
+    mga, i810) emits a 4-component TEX0 as u/q, v/q and w = q * (1/clip w).
+    The clipper's interp recovered each end point's q as stored w over
+    NdcPtr w. emit() writes no x, y, z or w for a vertex outside the clip
+    volume (VB->ClipMask set) and the clip test stores (0, 0, 0, 1) as its
+    NdcPtr entry (math/m_clip_tmp.h), so the q of a clipped end point was
+    the w the store held: 0 when the previous vertex's `pv.q1 = 0` (dword
+    11, the next vertex's w in the 8-dword fake format) landed on it, so the
+    made vertex got q = t * q_in, an rhw near zero and huge or infinite u,
+    v; for the first vertex emitted, whatever the store held. The made
+    vertex also stored w / q instead of w * q. Every clipped triangle with
+    a 4-component TEX0 (ARB vertex program results always have four
+    components; a texture matrix or Q texgen gives them too) carried wrong
+    or non-finite texture coordinates and rhw.
+
+    An end point of the vertex buffer now takes q from its TEX0 array; a
+    vertex the clipper made keeps w = q / clip w, so q = w * clip w.
+
+diff -u a/src/mesa/tnl_dd/t_dd_vbtmp.h b/src/mesa/tnl_dd/t_dd_vbtmp.h
+--- a/src/mesa/tnl_dd/t_dd_vbtmp.h
++++ b/src/mesa/tnl_dd/t_dd_vbtmp.h
+@@ -530,10 +530,20 @@
+ 	       INTERP_F( t, dst->pv.v0, out->pv.v0, in->pv.v0 );
+ 	       INTERP_F( t, dst->pv.q0, out->pv.q0, in->pv.q0 );
+ 	    } else {
+-	       GLfloat wout = VB->NdcPtr->data[eout][3];
+-	       GLfloat win = VB->NdcPtr->data[ein][3];
+-	       GLfloat qout = out->pv.w / wout;
+-	       GLfloat qin = in->pv.w / win;
++	       /* CiukiOS: the q of each end point.  emit() writes no x, y, z
++		* or w for a vertex outside the clip volume (ClipMask set) and
++		* its NdcPtr entry is (0, 0, 0, 1), so its q cannot come from
++		* the stored w: a vertex of the buffer (index below VB->Count)
++		* takes q from its texture coordinate, a vertex the clipper
++		* made stores w = q / clip w (below).
++		*/
++	       const GLvector4f *tc = VB->AttribPtr[_TNL_ATTRIB_TEX0 + GET_TEXSOURCE(0)];
++	       GLfloat qout = eout < VB->Count
++		  ? (tc->size == 4 ? ((GLfloat *)((GLubyte *)tc->data + eout * tc->stride))[3] : 1.0F)
++		  : out->pv.w * VB->ClipPtr->data[eout][3];
++	       GLfloat qin = ein < VB->Count
++		  ? (tc->size == 4 ? ((GLfloat *)((GLubyte *)tc->data + ein * tc->stride))[3] : 1.0F)
++		  : in->pv.w * VB->ClipPtr->data[ein][3];
+ 	       GLfloat qdst, rqdst;
+ 
+ 	       ASSERT( !HAVE_HW_DIVIDE );
+@@ -545,7 +555,8 @@
+ 	       rqdst = 1.0 / qdst;
+ 	       dst->v.u0 *= rqdst;
+ 	       dst->v.v0 *= rqdst;
+-	       dst->v.w *= rqdst;
++	       /* CiukiOS: emit() stores w = q / clip w; the made vertex too. */
++	       dst->v.w *= qdst;
+ 	    }
+ 	 }
+ 	 else {

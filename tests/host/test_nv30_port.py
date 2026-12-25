@@ -38,10 +38,11 @@ import importlib.util
 import os
 import subprocess
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = Path(__file__).resolve().parents[2]
-ENV = dict(os.environ, ASAN_OPTIONS='detect_leaks=1')
+ENV = dict(os.environ, ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS', 'detect_leaks=1'))
 PORT = ROOT / 'src/kernel/drivers/video/nv2d/nouveau61'
 VENDORED = ('linux-nouveau-6.1.100', 'libdrm-2.4.110', 'xf86-video-nouveau-1.0.1')   # round 8: one libdrm tree
 ALLOWED_UNDEFINED = {'memcpy', 'memset', 'memmove', 'memcmp', 'strlen', 'strcmp', 'strncmp',
@@ -95,6 +96,12 @@ def check_link_records(link):
     rows_inc = re.findall(r'^CREDIT\(0, "([^"]*)", "([^"]*)", "([^"]*)"\)$', inc, re.M)
     notices = image.desktop_license_payloads(link)
     problems = []
+    for row in bk.NOUVEAU_DDX_CREDITS:
+        if tuple(row) not in rows_inc or not any((n,v,l,st)==(*row,'image') for n,v,l,st in rows_md):
+            problems.append(f'common NVIDIA DDX About row {row[0]!r} missing')
+    for name,source in bk.NOUVEAU_DDX_NOTICES.items():
+        if notices.get(f'/system/licenses/{name}') != ROOT/source:
+            problems.append(f'common NVIDIA DDX notice {name} missing')
     for row in bk.NOUVEAU61_CREDITS:
         in_md = any((n, v, l, st) == (*row, 'image') for n, v, l, st in rows_md)
         in_inc = tuple(row) in rows_inc
@@ -156,6 +163,13 @@ def kernel_object():
     objs = [out / (str(c.relative_to(ROOT)).replace('/', '_') + '.o') for c in recipe.sources()]
     compile_all([['clang', *kflags, *recipe.flags(c), *recipe.includes(), '-c', str(c), '-o', str(o)]
                  for c, o in zip(recipe.sources(), objs)])
+    by_source = dict(zip(recipe.sources(), objs))
+    lvds = {'nouveau_acpi_edid', 'ciuki_nv61_acpi_lid_open'}
+    assert lvds <= set(combine.undefined(by_source[recipe.patched('nouveau_connector.c')]))
+    assert lvds <= set(combine.defined_globals(by_source[PORT / 'acpi.c']))
+    assert 'ciuki_nv61_system_supplied' in combine.undefined(by_source[recipe.NOUVEAU / 'nvkm/subdev/clk/base.c'])
+    assert 'ciuki_nv61_system_supplied' in combine.defined_globals(by_source[PORT / 'acpi.c'])
+    print('original NV61 LVDS connector imports typed owner EDID/lid services (no compiled-out fallback) PASS', flush=True)
     combined = recipe.combine(lambda cmd: subprocess.run(cmd, check=True), objs, out / 'nouveau61.o', symbols)
     exported = combine.defined_globals(combined)
     undefined = combine.undefined(combined)
@@ -254,6 +268,9 @@ DISPLAY_SEAMS = {
     'nouveau_fbcon_output_poll_changed': 'nouveau_fbcon.c:497-498: upstream returns at once without an fbdev helper',
     'nouveau_fbcon_accel_save_disable': 'dispnv04/crtc.c:920-921: mode_set_base_atomic, an fb_helper debug path',
     'nouveau_fbcon_accel_restore': 'dispnv04/crtc.c:922-923: mode_set_base_atomic, an fb_helper debug path',
+    # fx-nvops final round: nouveau_hwmon.c is linked; its power input reads
+    # the GF100+ current sensors (no iccsense in the NV30-NV6x chip tables)
+    'nvkm_iccsense_read_all': 'nouveau_hwmon.c:246-252, 501-502: no power attribute without iccsense (base.c:1349)',
 }
 # The excluded.c/excluded_drm.c stubs of rounds 1-8 the display units
 # replaced (the headless nouveau_display_create among them): none may come
@@ -263,7 +280,10 @@ DISPLAY_REPLACES = {'nouveau_display_create', 'nouveau_display_destroy', 'nouvea
                     'nouveau_display_fini', 'nouveau_display_hpd_resume', 'nouveau_display_suspend',
                     'nouveau_display_resume', 'nouveau_display_dumb_create', 'nouveau_run_vbios_init',
                     'nv04_disp_new',
-                    'nouveau_tv_disable', 'nouveau_ignorelid', 'nouveau_duallink', 'nouveau_hdmimhz'}
+                    'nouveau_tv_disable', 'nouveau_ignorelid', 'nouveau_duallink', 'nouveau_hdmimhz',
+                    # fx-nvops final round: nouveau_hwmon.c and nouveau_vga.c linked
+                    'nouveau_hwmon_init', 'nouveau_hwmon_fini',
+                    'nouveau_vga_init', 'nouveau_vga_fini', 'nouveau_vga_lastclose'}
 
 
 def display_stage(recipe, combine, kflags, out, objs, symbols):
@@ -271,10 +291,11 @@ def display_stage(recipe, combine, kflags, out, objs, symbols):
     DISPLAY_SEAMS name is defined by excluded.c/excluded_drm.c and by no
     upstream unit, no DISPLAY_REPLACES stub is left in the glue (each is
     defined by its upstream unit), and nouveau_bios.c defines the renamed
-    pair. The I2C encoder drivers (DISPLAY_I2C), not linked until the layer
-    creates I2C client devices, compile unchanged with the kernel's flags,
-    every reference resolved by the module, the layer or the kernel's
-    allowed names, and define nothing the module defines."""
+    pair. Independently compile the pristine I2C encoder drivers
+    (DISPLAY_I2C) with the kernel's flags, resolve every reference against
+    the module/layer/kernel, and require every original definition in the
+    actual linked module (whose listed allocation guards are checked
+    separately)."""
     module_defined = {}
     for o in objs:
         for n in combine.defined_globals(o):
@@ -302,14 +323,17 @@ def display_stage(recipe, combine, kflags, out, objs, symbols):
         wanted |= set(combine.undefined(o))
     unresolved = sorted(n for n in wanted - defined_staged - set(module_defined) - set(symbols) - KERNEL_UNDEFINED)
     assert not unresolved, unresolved
-    clash = sorted(defined_staged & set(module_defined))
-    assert not clash, clash
+    # These complete original encoder modules now link into the family.
+    # Each staged definition must be present once in that actual module;
+    # the module and shared-library duplicate checks run before localization.
+    missing = sorted(defined_staged - set(module_defined))
+    assert not missing, missing
     sizes = subprocess.run(['llvm-size', '-B', '-t', *map(str, dobjs)], capture_output=True, text=True,
                            check=True).stdout.splitlines()[-1].split()[:3]
     print(f'display link: the {len(recipe.DISPLAY)} display units of LATER[4] linked ({len(recipe.DISPLAY_OWNER)} '
           f'owner-kept: {sorted(recipe.DISPLAY_OWNER)}), their {len(DISPLAY_SEAMS)} NV50+/DP/fbcon references the '
           f'glue\'s recorded refusals and no-ops, the {len(DISPLAY_REPLACES)} stubs of rounds 1-8 gone, '
-          f'nouveau_bios.c renamed ({sorted(renamed)}); staged: {len(sources)} I2C encoder units compiled unchanged '
+          f'nouveau_bios.c renamed ({sorted(renamed)}); pristine audit: {len(sources)} linked I2C encoder units compiled unchanged '
           f'with the kernel flags (text/data/bss {"/".join(sizes)}), {len(wanted)} references resolved by the module, '
           f'the layer and the kernel PASS', flush=True)
 
@@ -360,7 +384,7 @@ def host_build(san, out, ddx=False, ddx_lp64=False):
     combine.combine_library(lambda cmd: subprocess.run(cmd, check=True), lobjs, lib, layer.SEAM, linker)
     symbols = combine.library_symbols(lib)
     helper = ROOT / 'tests/host/nv30_port_linux.c'
-    units = recipe.sources() + [helper]
+    units = recipe.sources() + [helper, ROOT / 'tests/host/nv61_i2c_test.c']
     objs = [out / (str(c.relative_to(ROOT)).replace('/', '_') + '.o') for c in units]
     compile_all([['clang', *common, *linux_side, *recipe.flags(c), *upstream_san(c), *recipe.includes(),
                   '-c', str(c), '-o', str(o)] for c, o in zip(units, objs)])
@@ -399,18 +423,30 @@ def host_build(san, out, ddx=False, ddx_lp64=False):
     user.append(obj)
     if ddx:
         ddx_recipe=load('nouveau_ddx_recipe',ROOT/'src/kernel/drivers/video/nv2d/ddx/build.py')
+        render=load('nv30_ddx_render',ROOT/'tests/host/xddx_render_host.py')
         ddx_objects=[]
-        for i,source in enumerate([*ddx_recipe.sources(), ROOT/'tests/host/nv30_ddx_client.c']):
+        ddx_sources=[*ddx_recipe.sources(), ROOT/'tests/host/nv30_ddx_client.c']
+        for i,source in enumerate(ddx_sources):
             obj=out/f'ddx_{i}.o';ddx_objects.append(obj)
             subprocess.run(['clang',*common,'-ffp-contract=off',*lfs,
                             '-fno-sanitize=function,shift,pointer-overflow,nonnull-attribute',
                             *ddx_recipe.flags(32768),*ddx_recipe.includes(False),
                             '-I',str(PORT),'-I',str(LAYER),'-I',str(ROOT/'tests/host'),
                             '-c',str(source),'-o',str(obj)],check=True)
+        # fx-nvfslife: the screen's master is the server's KMS master
+        # (N-DRIMASTER); only dri.c may reference the DRI1 master accessors.
+        stray=ddx_recipe.dri1_master_references(ddx_objects)
+        assert not stray, {str(ddx_sources[ddx_objects.index(Path(o))]):n for o,n in stray.items()}
+        ddx_objects.extend(render.objects([*common,*lfs],out/'pixman'))
+        render.unique(ddx_objects)
         # Link every definition before localization, then keep only the
         # native port interface. Its libdrm stays private beside Gallium's.
         obj=out/'nouveau_ddx.o'
-        ddx_recipe.XDDX['combine'](lambda cmd:subprocess.run(cmd,check=True),ddx_objects,obj,'nouveau_ddx_*',linker=linker)
+        whole=obj.with_suffix('.whole.o')
+        subprocess.run([*linker,'-r','-o',str(whole),*map(str,ddx_objects)],check=True)
+        subprocess.run(['llvm-objcopy','--wildcard','--keep-global-symbol=nouveau_ddx_*',
+                        '--keep-global-symbol=___asan_globals_registered',str(whole),str(obj)],check=True)
+        whole.unlink()
         user.append(obj)
     obj = out / 'nv30_libdrm_client.o'
     subprocess.run(['clang', *common, *lfs, '-std=gnu11', '-D_GNU_SOURCE', '-Wall', '-Wextra', '-Werror',
@@ -525,6 +561,10 @@ def mesa_tier(link, out):
         env.pop(key, None)
     subprocess.run([str(binary)], check=True, cwd=ROOT, env=env)
     subprocess.run([str(binary)], check=True, cwd=ROOT, env=dict(env, NV30_CHIP_SET='g7x'))
+    # PCX bridges retain their PCIe identity but the NV3x GPU still uses
+    # NV04 instance memory/MMU. Keep their per-boot records independent.
+    subprocess.run([str(binary)], check=True, cwd=ROOT, env=dict(env, NV30_CHIP_SET='pcx'))
+    subprocess.run([str(binary)], check=True, cwd=ROOT, env=dict(env, NV30_CHIP_SET='hsi'))
 
 
 def check_listed_changes():
@@ -538,11 +578,12 @@ def check_listed_changes():
         if len(cells) >= 5 and cells[0].isdigit():
             rows[cells[1]] = cells[2:5]
     units = {'drivers/gpu/drm/nouveau/' + u: (u, patch) for u, patch in recipe.PATCHES.items()}
+    units.update({path: (path, patch) for path, patch in recipe.ENCODER_PATCHES.items()})
     assert set(rows) == set(units), (sorted(rows), sorted(units))
     for path, (unit, patch) in units.items():
         listed_patch, up, patched = rows[path]
         assert listed_patch == patch, (path, listed_patch, patch)
-        src = (recipe.NOUVEAU / unit).read_bytes()
+        src = (recipe.LINUX / unit if path in recipe.ENCODER_PATCHES else recipe.NOUVEAU / unit).read_bytes()
         assert hashlib.sha256(src).hexdigest() == up, f'{path}: upstream hash'
         text = recipe.apply_patch(src.decode(), (PORT / 'patches' / patch).read_text())
         assert hashlib.sha256(text.encode()).hexdigest() == patched, f'{path}: patched hash'
@@ -611,6 +652,62 @@ MODULE_MUTANTS = (
      '            ret = cpu_reachable(nvbo);       /* round 10 */', '            ret = 0;', 'pushed range'),
 )
 
+# fx-nvops round A6 (design section 33): Stand by of the module. Each runs
+# only the power tests (NV30_PM_ONLY: test_power on the NV40; NV30_PM_FAULT:
+# the failed resume) and must fail with the named check.
+PM_MUTANTS = (
+    ('device.c', 'resume without the dispatch resumed (resume_device_irqs)',
+     'ret = linuxdrm_irq_resume(nv->ldev);', 'ret = 0;', 'dispatch suspended', 'NV30_PM_ONLY'),
+    ('device.c', 'a suspend kept in D0 (the owner\'s boundary refused) taken for a sleep',
+     '    if (nv->env.pci_d3)\n        return 0;\n    if (!pci_find', '    if (1)\n        return 0;\n    if (!pci_find',
+     'refused boundary', 'NV30_PM_ONLY'),
+    ('device.c', 'a function without a PM capability refused (Linux sleeps it in D0)',
+     'if (!pci_find_capability(&nv->pdev, 1 /* PCI_CAP_ID_PM */) && !nv->env.pci_failed &&',
+     'if (0 && !nv->env.pci_failed &&', 'no PM capability', 'NV30_PM_ONLY'),
+    ('device.c', 'engine work admitted in system sleep',
+     '        return nv->suspended > 1 ? -EIO : -EBUSY;   /* round A6: no engine work in system sleep */',
+     '        (void)0;', 'system sleep', 'NV30_PM_ONLY'),
+    ('device.c', 'resume without D0 (pci_set_power_state skipped)',
+     'int ret = pci_set_power_state(&nv->pdev, PCI_D0);', 'int ret = 0;', 'power: resume', 'NV30_PM_ONLY'),
+    ('pci.c', 'D3hot without the owner\'s proof (power_ready not asked)',
+     '    int ret = e->io.power_ready(e->io.ctx, state);\n    if (ret) return ret;', '    int ret = 0;\n    (void)ret;',
+     'power_ready', 'NV30_PM_ONLY'),
+    ('device.c', 'a failed resume leaves the device in service',
+     '        nv->suspended = 2;', '        nv->suspended = 0;', 'power fault', 'NV30_PM_FAULT'),
+)
+
+
+def run_bounded(cmd, env, needle, timeout=600, limit=16 << 20, keep=4096):
+    """fx-nvops round A6: run a mutant with its output streamed, never kept
+    whole: the lines containing `needle` (at most 64, 512 bytes each) and the
+    last `keep` bytes. Past `limit` bytes or `timeout` seconds the mutant is
+    killed; returns (returncode, matching lines, tail, killed)."""
+    lines, tail, partial, total, killed = [], b'', b'', 0, False
+    want = needle.encode()
+    with subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as p:
+        timer = threading.Timer(timeout, p.kill)
+        timer.start()
+        try:
+            for chunk in iter(lambda: p.stdout.read1(65536), b''):
+                total += len(chunk)
+                tail = (tail + chunk)[-keep:]
+                parts = (partial + chunk).split(b'\n')
+                partial = parts.pop()[-512:]
+                lines += [l[:512].decode(errors='replace') for l in parts if want in l][:64 - len(lines)]
+                if total > limit:
+                    killed = True
+                    p.kill()
+                    break
+        finally:
+            timer.cancel()
+        if p.poll() is None:
+            p.kill()
+        rc = p.wait()
+    killed = killed or rc == -9
+    if partial and want in partial and len(lines) < 64:
+        lines.append(partial.decode(errors='replace'))
+    return rc, lines, tail.decode(errors='replace'), killed
+
 
 def mutate(source, old, new, target):
     text = Path(source).read_text()
@@ -628,8 +725,8 @@ def verifier_mutants(san, out):
         subprocess.run(['clang', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
                         '-fsanitize=' + san, '-fno-sanitize-recover=undefined', '-I', str(PORT),
                         str(ROOT / 'tests/host/nv30_verify_test.c'), str(src), '-o', str(binary)], check=True)
-        r = subprocess.run([str(binary)], cwd=ROOT, env=ENV, capture_output=True, text=True)
-        assert r.returncode != 0 and expect in r.stdout + r.stderr, (what, r.returncode, (r.stdout + r.stderr)[-400:])
+        rc, hits, tail, killed = run_bounded([str(binary)], ENV, expect)
+        assert rc != 0 and not killed and hits, (what, rc, killed, tail[-400:])
         print(f'verifier mutant {n} ({what}): caught by "{expect}" PASS', flush=True)
 
 
@@ -637,7 +734,8 @@ def module_mutants(link, out):
     folder = out / 'mutants'
     folder.mkdir(parents=True, exist_ok=True)
     recipe = link['recipe']
-    for n, (unit, what, old, new, expect) in enumerate(MODULE_MUTANTS):
+    mutants = [(*m, 'NV30_MUTANT_RUN') for m in MODULE_MUTANTS] + list(PM_MUTANTS)
+    for n, (unit, what, old, new, expect, selector) in enumerate(mutants):
         glue = PORT / unit
         index = [i for i, u in enumerate(link['units']) if Path(u) == glue]
         assert len(index) == 1, unit
@@ -653,10 +751,9 @@ def module_mutants(link, out):
         binary = folder / f'nv30_port_m{n}'
         subprocess.run(['clang', *link_flags(link['common']), str(link['test']), *map(str, link['user']), str(module),
                         str(link['lib']), '-lm', '-pthread', '-o', str(binary)], check=True)
-        r = subprocess.run([str(binary)], cwd=ROOT, env=dict(ENV, NV30_MUTANT_RUN='1'), capture_output=True,
-                           text=True)
-        fails = [l for l in r.stdout.splitlines() if l.startswith('FAIL') and expect in l]
-        assert r.returncode != 0 and fails, (what, r.returncode, r.stdout[-600:])
+        rc, hits, tail, killed = run_bounded([str(binary)], dict(ENV, **{selector: '1'}), expect)
+        fails = [l for l in hits if l.startswith('FAIL')]
+        assert rc != 0 and not killed and fails, (what, rc, killed, tail[-600:])
         print(f'module mutant {n} ({what}): caught, {len(fails)} failing checks, first: {fails[0][:160]} PASS',
               flush=True)
 
@@ -670,11 +767,52 @@ def verifier_test(san, out):
     subprocess.run([str(binary)], check=True, cwd=ROOT, env=ENV)
 
 
+def acpi_test(san, out):
+    recipe = load('nv61_acpi_recipe', PORT / 'build.py')
+    connector = recipe.patched('nouveau_connector.c')
+    # Per-unit CONFIG_ACPI would change nouveau_drm after fbcon_new_state.
+    # Keep a uniform Linux layout; only the layout-independent lid guard
+    # differs for the connector's original source view.
+    for source in recipe.sources():
+        assert not {'-DCONFIG_ACPI', '-DCONFIG_X86'} & set(recipe.flags(source))
+    assert '-DCONFIG_ACPI_BUTTON' in recipe.flags(connector)
+    out.mkdir(parents=True, exist_ok=True)
+    binary = out / 'nv61_acpi_test'
+    subprocess.run(['clang', '-ffreestanding', '-O1', '-g', '-fsanitize=' + san, '-fno-sanitize-recover=all',
+                    *recipe.flags(PORT / 'acpi.c'), *recipe.includes(), '-I', str(ROOT),
+                    str(ROOT / 'tests/host/nv61_acpi_test.c'), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True, env=ENV)
+
+
+def pci_test(san, out):
+    recipe = load('nv61_pci_recipe', PORT / 'build.py')
+    out.mkdir(parents=True, exist_ok=True)
+    binary = out / 'nv61_pci_test'
+    subprocess.run(['clang', '-ffreestanding', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                    '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                    '-fsanitize=' + san, '-fno-sanitize-recover=all',
+                    *recipe.flags(PORT / 'pci.c'), *recipe.includes(), '-I', str(ROOT),
+                    str(ROOT / 'tests/host/nv61_pci_test.c'), '-o', str(binary)], check=True)
+    # This fixture includes two .c units. Inspect the external definitions
+    # before executing; the complete module gate also compares the layer.
+    symbols = subprocess.check_output(['nm', '-g', '--defined-only', str(binary)], text=True)
+    names = [s.split()[-1] for s in symbols.splitlines() if len(s.split()) == 3]
+    assert len(names) == len(set(names))
+    subprocess.run([str(binary)], check=True, env=ENV)
+
+
 def main():
     ubsan = '--ubsan' in sys.argv
     san = 'undefined' if ubsan else 'address,undefined'
     out = ROOT / 'build/host' / ('nv30-port-ubsan' if ubsan else 'nv30-port-sanitize')
     check_hashes()
+    if '--pci-only' in sys.argv:
+        pci_test(san, out)
+        return
+    acpi_test(san, out)
+    if '--acpi-only' in sys.argv:
+        return
+    pci_test(san, out)
     check_link_switch_records()
     check_listed_changes()
     check_methods()
@@ -689,14 +827,21 @@ def main():
     if '--ddx-compile-only' in sys.argv:
         print('whole Nouveau DDX i386 model executable compiled and linked (not executed)',flush=True)
         return
+    if os.environ.get('CIUKI_SKIP_I386') == '1' and not ddx_lp64:
+        print('SKIP i386 NV30 adapter execution: compiled and linked; lead reruns outside sandbox', flush=True)
+        return
     env=dict(ENV, NV30_DDX_MODEL='1') if ddx else ENV
     subprocess.run([str(binary)], check=True, cwd=ROOT, env=env)
     # Round 6: the GeForce 7 / NV44A models in a second process, i.e. a
     # second boot: the layer's per-boot record budget (linuxdrm port.h
     # LDRM_RECORDS, 512) is the production rate limit and is not reset.
     subprocess.run([str(binary)], check=True, cwd=ROOT, env=dict(env, NV30_CHIP_SET='g7x'))
+    subprocess.run([str(binary)], check=True, cwd=ROOT, env=dict(env, NV30_CHIP_SET='pcx'))
+    subprocess.run([str(binary)], check=True, cwd=ROOT, env=dict(env, NV30_CHIP_SET='hsi'))
     if ddx:
         subprocess.run([str(binary)], check=True, cwd=ROOT, env=dict(env,NV30_DDX_FAULT='1'),timeout=90)
+    # fx-nvops round A6: a failed resume retains its device (its own boot).
+    subprocess.run([str(binary)], check=True, cwd=ROOT, env=dict(ENV, NV30_PM_FAULT='1'), timeout=90)
     if not ddx and '--no-mutants' not in sys.argv:
         module_mutants(link, out)
     if '--mesa' in sys.argv and not ubsan:

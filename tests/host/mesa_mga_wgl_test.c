@@ -29,7 +29,8 @@ static const struct ciuki_w32_compat empty_compat;
 const struct ciuki_w32_compat *w32_shim_current(void) { return &empty_compat; }
 int w32_strcmp(const char *a,const char *b) { return strcmp(a,b); }
 void w32_diag(const char *event,const char *module,const char *detail) { (void)event;(void)module;(void)detail; }
-BOOL w32_user_gl_target(DWORD dc,DWORD *v) {
+#include "mesa_caps_extent.h" /* fx-gtad3d */
+BOOL w32_user_gl_target(DWORD dc,DWORD *v) { if (caps_extent_target(dc, v)) return 1;
     if(dc!=model.dc) return 0;
     v[0]=640;v[1]=480;v[2]=7;v[3]=!window_model.on;return 1;
 }
@@ -38,6 +39,7 @@ BOOL w32_user_display_mode(DWORD *v) { v[0]=640;v[1]=480;v[2]=32;return 1; }
 extern DWORD W32API w32_gdi_gamma_presenter(BOOL);
 /* q3gl16: USER's real lease tuple (8 words, surface format last). */
 #include <w32/display_lease.h>
+#include "mesa_open_sequence.h" /* fx-i740 round 6 */
 int32_t w32_user_display_lease(uintptr_t window,DWORD w,DWORD h,DWORD bpp,struct dd_lease *l) {
     assert(window==7); *l=(struct dd_lease){!model.no_lease,model.token,model.generation,w,h,bpp,w*(bpp/8),bpp==32?1u:bpp==16?2u:4u /* CIUKI_PRESENT_* */};return 0;
 }
@@ -48,13 +50,17 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     (void)s; assert(a->format==32 && (a->levels==16 || a->levels==24));
     struct mga_mesa_config c=mga_layout(2);
     c.depth_bits=a->levels;c.depth_pitch=a->levels==16?1280:2560;
-    model.gpu.config=c;
-    struct mga_mesa_host h={&model.gpu,mga_allocate,mga_free,mga_decode,NULL,NULL};
-    model.gpu.drm=mga_mesa_create(&h,&c);assert(model.gpu.drm);
     *i=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=2,.chipset=2,.generation=model.generation,
         .width=640,.height=480,.color_bits=32,.depth_bits=c.depth_bits,.heap_first=c.heap_first,.heap_bytes=c.heap_bytes,
         .front=c.front,.back=c.back,.depth=c.depth,.color_pitch=c.color_pitch,.depth_pitch=c.depth_pitch,
         .texture=c.texture,.texture_bytes=c.texture_bytes,.aperture_pitch=8192};
+    /* fx-i740 round 6: a QUERY plans the layout only, as the kernel owner
+     * (matrox/mesa_owner.c: no private for CIUKI_DRM_QUERY; drm.c refuses a
+     * planning open that returns one) */
+    if(a->kind==CIUKI_DRM_QUERY) { *p=NULL;return 0; }
+    model.gpu.config=c;
+    struct mga_mesa_host h={&model.gpu,mga_allocate,mga_free,mga_decode,NULL,NULL};
+    model.gpu.drm=mga_mesa_create(&h,&c);assert(model.gpu.drm);
     model.opens++; *p=&model.gpu;return 0;
 }
 static int close_device(void *p) { struct mga_mock *m=p;mga_mesa_destroy(m->drm);m->drm=0;model.closes++;return 0; }
@@ -68,11 +74,22 @@ static int transfer(void *p,uint32_t region,uint32_t at,void *data,uint32_t byte
     memcpy(model.texture+at,data,bytes); model.uploads++;model.uploaded+=bytes;return 0;
 }
 static int present(void *p,const struct fb_device *fb) { (void)p;assert(fb->generation==model.generation);model.presents++;return 0; }
+/* fx-gpuhist round 24: the kernel's matrox/mesa_owner.c present_window (its per-box BITBLT runs at register level in
+ * tests/host/mga_window_present_test.c): the intact front plane into the drawable's two boxes, admitted against the
+ * window (the client's planes have the window's size) and the screen. */
+static unsigned window_copies;
+static int present_window(void *p,const struct fb_device *fb,uint32_t plane,const struct render3d_window *w) {
+    struct mga_mock *m=p;
+    assert(m==&model.gpu && fb->generation==model.generation && fb->bpp==32 && m->config.color_bits==32 && plane==CIUKI_DRM_FRONT);
+    assert(w->x==100 && w->y==50 && w->count==2 && !drm_window_boxes_check(w,fb,m->config.width,m->config.height));
+    window_copies+=w->count;return 0;
+}
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
-    int window_refused = window_model_open(a); /* fx-d3dsav round 5 */
-    if (window_refused) return window_refused;
-    struct fb_device fb={.width=640,.height=480,.generation=model.generation};
-    int lease=a->token==model.token && a->generation==model.generation;
+    open_sequence_note(a); /* fx-i740 round 6 */
+    struct fb_device fb={.width=640,.height=480,.bpp=32,.pitch=2560,.generation=model.generation};
+    int window_result; /* fx-d3dsav round 5; fx-gpuhist round 24: the window drawable's side */
+    if (window_model_request(a,&fb,&window_result)) return window_result;
+    int lease=(a->token==model.token && a->generation==model.generation) || window_model_lease(a);
     /* fx-q3cpu round 5: through the production transport's copies. */
     return drm_model_dispatch(model.service,10,a,data,&fb,lease);
 }
@@ -87,7 +104,9 @@ int main(int argc,char **argv) {
     (void)argv;
     setbuf(stdout,NULL);
     model.token=11;model.generation=12;model.qualified=1;
-    const struct drm_driver driver={2,open_device,close_device,command,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */,mga_mesa_reply_bytes,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */};
+    const struct drm_driver driver={.id = 2, .open = open_device, .close = close_device, .control = command,
+        .transfer = transfer, .present = present, .present_window = present_window,
+        .control_out = mga_mesa_reply_bytes};
     const struct render3d_backend backend={.drm=&driver,.qualified=qualified};
     model.service=calloc(1,sizeof(*model.service));assert(model.service);
     model.service->backend=&backend;model.service->admission=true;model.service->generation=12;
@@ -99,7 +118,12 @@ int main(int argc,char **argv) {
         .iPixelType=PFD_TYPE_RGBA,.cColorBits=32,.cDepthBits=24,.cStencilBits=8};
     int format=ChoosePixelFormat(model.dc,&pfd); assert(format && SetPixelFormat(model.dc,format,&pfd));
     window_model_case("MGA", model.dc, model.service, &model.opens, 0); /* fx-d3dsav round 5 */
+    /* fx-gpuhist round 24: two swaps, two boxes each, through the kernel table's present_window; the window's client
+     * was opened and closed with its context; the counters below start from the full-screen case. */
+    assert(window_copies==4 && model.opens==1 && model.closes==1 && !model.presents && model.gpu.triangles==2);
+    model.opens=model.closes=0;model.gpu.triangles=0;
     HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
+    open_sequence_first("MGA", "QOCO"); /* fx-gpumerge round 4: the window context OPEN/CLOSE */ /* fx-i740 round 6 */
     assert(gl_current()->mesa_private && model.opens==1);
     uint16_t gamma[768];
     w32_gdi_gamma_presenter(TRUE); /* Another software presenter cannot claim gamma for this GPU route. */
@@ -183,6 +207,7 @@ int main(int argc,char **argv) {
     assert(wglMakeCurrent(0,0) && wglMakeCurrent(model.dc,rc) && !gl_current()->mesa_private && model.opens==2);
     w32_glDeleteTextures(1,&texture);w32_glDeleteLists(list,1);
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));
+    caps_extent_case("MGA",32,model.service); /* fx-gtad3d */
     assert(DeleteDC(model.dc));test_reset();free(model.texture);free(model.service);
     /* fx-q3cpu round 5: SET_FENCE's fence and the SAREA came back. */
     printf("MGA wire: %u inline CONTROL, %u replies (%llu bytes)\n",drm_model.controls,drm_model.replies,(unsigned long long)drm_model.replied);

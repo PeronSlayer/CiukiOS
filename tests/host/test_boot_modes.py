@@ -31,6 +31,10 @@ CONSOLE_HARNESS = r'''
 #define main framebuffer_fixture_main
 /* Supply the console harness's sleep stub instead of the framebuffer stub. */
 #define FBDEV_FIXTURE_SLEEP
+/* fx-hostfail: fbdev_test.c supplies the one kpreempt_point stub for both the
+ * framebuffer and console code (u13pp2 removed the console copy; merge
+ * 57486d9f4 had also kept fx-u13integ2's external-preempt switch, so neither
+ * stub was compiled). */
 #include "tests/host/fbdev_test.c"
 #undef FBDEV_FIXTURE_SLEEP
 #undef main
@@ -44,7 +48,6 @@ const uint8_t font_cfn_regular[95+95*32] = { [95+('a'-32)*32+1] = 0x80 };
 const uint8_t font_cfn_sans[95+95*32] = { 0 };       /* f0-55 tagline font */
 const uint8_t font_cfn_latin1[96+96*32] = { 0 };     /* fx-doscp850 console Latin-1 glyphs */
 void serial_write(const char *s, size_t n) { CHECK(s && n); }
-void kpreempt_point(void) { }
 void task_sleep_ms(uint32_t ms) { CHECK(ms == 100); }
 /* fx-updateux: console_splash_update formats the "CiukiOS Update" caption. */
 int ksnprintf(char *buf, size_t size, const char *fmt, ...)
@@ -146,12 +149,12 @@ class LoaderTests(unittest.TestCase):
         self.assertEqual(data[entry:entry + len(prefix)], prefix)
         offset = entry + len(prefix)
         boot_info, = struct.unpack_from('<H', data, offset)
-        self.assertEqual(data[offset + 2:offset + 8], bytes.fromhex('b95419 f3aa fb'))
+        self.assertEqual(data[offset + 2:offset + 8], bytes.fromhex('b96419 f3aa fb'))
         self.assertEqual(data[offset + 8:offset + 12], b'\x88\x16' + struct.pack('<H', boot_info + 0xC))
-        self.assertEqual(data[boot_info:boot_info + 0x1954], bytes(0x1954))
+        self.assertEqual(data[boot_info:boot_info + 0x1964], bytes(0x1964))
         # Every field, including the C/NASM policy byte at 0x00E, is cleared
         # on cold entry and re-entry after stale in-memory state.
-        self.assertLess(boot_info + 0x1954, LOADER_BYTES)
+        self.assertLess(boot_info + 0x1964, LOADER_BYTES)
 
     def test_e500_detection_sets_provenance_before_a20_unless_forced(self):
         loader = (ROOT / 'src/boot/ciukldr.asm').read_text()
@@ -190,6 +193,7 @@ class LoaderTests(unittest.TestCase):
                 text = listing.read_text()
                 self.assertRegex(text, r'00006000 <res 400h>\s+mode_scores resw 512')
                 self.assertRegex(text, r'00006400 <res 41h>\s+selector_buffer resb 65')
+                self.assertRegex(text, r'<res 100h>\s+mode_buffer resb 256')
                 self.assertIn('mov dword [B(loader_end)], LOAD_BASE+loader_bss_end', text)
 
     def test_menu_stages_keep_serial_and_quiet_only_the_screen(self):
@@ -564,15 +568,27 @@ int main(void)
     enum { PITCH=80, HEIGHT=35, SIZE=PITCH*HEIGHT };
     fake_lfb=malloc(SIZE);uint8_t *saved=malloc(SIZE);CHECK(fake_lfb && saved);
     boot_fixture(true);g_boot.flags|=CBI_F_VERBOSE;
+    /* fx-hostfail: kmain (main.c) reserves the permanent HIST_LINES backing
+     * in its residents loop, before console_init_lfb; only klog lines
+     * written before that loop use the early 32-line fallback. This test
+     * is a superset in another order: the fallback runs with the LFB console
+     * already up and owned by the desktop, then the reservation (fx-r300),
+     * so both phases must keep desktop ownership. */
     g_boot.fb_height=HEIGHT;g_boot.fb_pitch=PITCH;
     g_boot.vbe_mode_info[20]=HEIGHT;g_boot.vbe_mode_info[50]=PITCH;
     reservation.end=g_boot.fb_phys+SIZE;
     CHECK(!fbdev_init());console_set_quiet(false);CHECK(console_init_lfb());
     console_display_owned(true);memset(fake_lfb,0x5a,SIZE);memcpy(saved,fake_lfb,SIZE);
+    for(unsigned i=0;i<64;i++)console_write("early history\n",14);
+    CHECK(!memcmp(saved,fake_lfb,SIZE) && hist_count==32 && hist_capacity==32 && !drawing);
+    /* The permanent reservation of kmain's residents loop (in main.c it runs
+     * before console_init_lfb): full history, the early lines kept. */
+    CHECK(!console_history_reserve() && hist_capacity==HIST_LINES && hist_count==32);
     for(unsigned i=0;i<5000;i++)console_write("a verbose USB/CPU record wraps and scrolls history\n",49);
     CHECK(!memcmp(saved,fake_lfb,SIZE) && hist_count==HIST_LINES && !drawing);
     /* Panic takes ownership explicitly and paints again. */
     console_reclaim();console_write("a",1);CHECK(memcmp(saved,fake_lfb,SIZE));
+    kpages_free(hist,HIST_LINES*sizeof(*hist));
     free(fake_lfb);free(saved);return failures ? 1 : 0;
 }
 ''')
@@ -716,7 +732,16 @@ int main(void)
     def test_power_call_wiring_and_sdk_wrapper(self):
         abi = (ROOT / 'src/kernel/include/ciuki/abi.h').read_text()
         self.assertRegex(abi, r'CIUKI_SYS_DOSVM = 72,\n    CIUKI_SYS_POWER = 73,\n    CIUKI_SYS_DISPLAY = 74,\n    CIUKI_SYS_LAUNCH_MARK = 75,\n    CIUKI_SYS_DEVICES = 76,\n    CIUKI_SYS_DISPLAY_ACCEL = 77,\n    CIUKI_SYS_SOCKET = 78,\n    CIUKI_SYS_BIND = 79,\n    CIUKI_SYS_CONNECT = 80,\n    CIUKI_SYS_LISTEN = 81,\n    CIUKI_SYS_ACCEPT = 82,\n    CIUKI_SYS_SENDTO = 83,\n    CIUKI_SYS_RECVFROM = 84,\n    CIUKI_SYS_SHUTDOWN = 85,\n    CIUKI_SYS_SOCKNAME = 86,\n    CIUKI_SYS_SOCKOPT = 87,\n    CIUKI_SYS_POLL = 88,\n    CIUKI_SYS_RESOLVE4 = 89,\n    CIUKI_SYS_NETCTL = 90,\n    CIUKI_SYS_GETENTROPY = 91,\n')
-        self.assertRegex(abi, r'CIUKI_SYS_TIME = 97,\n    CIUKI_SYS_FILE_INFO = 98,\n    CIUKI_SYS_RECOVERY = 99,\n    CIUKI_SYS_NET_INFO = 100,\n    CIUKI_SYS_SECURITY = 101,\n    /\* [^\n]*\*/\n    CIUKI_SYS_NPIPE = 102,\n    /\* [^\n]*\n     \* [^\n]*\*/\n    CIUKI_SYS_SURFACE_REOPEN = 103,\n    /\* [^\n]*\*/\n    CIUKI_SYS_PRIORITY = 104,\n    /\* [^\n]*\n     \* [^\n]*\n     \* [^\n]*\*/\n    CIUKI_SYS_MAILSLOT = 105,\n    /\* [^}]*\*/\n    CIUKI_SYS_DRIVER_CONTROL = 106,\n};')  # fx-kmod K1 adds 106
+        # Pin the existing calls without requiring the enum to end here.
+        syscalls = abi.split('enum ciuki_syscall {', 1)[1].split('};', 1)[0]
+        for name, value in (('TIME', 97), ('FILE_INFO', 98), ('RECOVERY', 99),
+                            ('NET_INFO', 100), ('SECURITY', 101), ('NPIPE', 102),
+                            ('SURFACE_REOPEN', 103), ('PRIORITY', 104),
+                            ('MAILSLOT', 105), ('DRIVER_CONTROL', 106),
+                            ('PCCARD', 107), ('BLOCK_JOB', 108),     # fx-cardbus 107, main's block job 108
+                            ('ISA_DEVICE', 109), ('NDIS_DEVICE', 110)):  # fx-ndis
+            self.assertEqual(re.findall(r'^\s*CIUKI_SYS_' + name + r'\s*=\s*(\d+)\s*,',
+                                        syscalls, re.M), [str(value)], name)
         for name, value in (('REBOOT', 1), ('OFF', 2), ('QUERY', 3), ('CAN_REBOOT', 1), ('CAN_OFF', 2)):
             self.assertIn(f'#define CIUKI_POWER_{name} {value}u', abi)
         syscall = (ROOT / 'src/kernel/core/syscall.c').read_text()

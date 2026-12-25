@@ -304,6 +304,34 @@ intptr_t SendMessageA(uintptr_t h, uint32_t m, uintptr_t wp, intptr_t lp) {
   struct window *w = win(h);
   return w ? w->proc(h, m, wp, lp) : 0;
 }
+/* fx-d3d89 round 4: window properties (quartz's IVideoWindow message drain,
+ * MCI_CIUKI_DRAIN_PROP, read by mciavi's window procedure). */
+static struct { uintptr_t window; const char *name; void *value; } props[4];
+int SetPropA(uintptr_t h, const char *name, void *value) {
+  for (int i = 0; i < 4; i++)
+    if (!props[i].window || (props[i].window == h && !strcmp(props[i].name, name))) {
+      props[i].window = h;
+      props[i].name = name;
+      props[i].value = value;
+      return win(h) != 0;
+    }
+  return 0;
+}
+void *GetPropA(uintptr_t h, const char *name) {
+  for (int i = 0; i < 4; i++)
+    if (props[i].window == h && !strcmp(props[i].name, name))
+      return props[i].value;
+  return 0;
+}
+void *RemovePropA(uintptr_t h, const char *name) {
+  for (int i = 0; i < 4; i++)
+    if (props[i].window == h && !strcmp(props[i].name, name)) {
+      void *value = props[i].value;
+      props[i].window = 0;
+      return value;
+    }
+  return 0;
+}
 uintptr_t GetParent(uintptr_t h) {
   struct window *w = win(h);
   return w ? w->parent : 0;
@@ -494,6 +522,25 @@ static void avivideo(void) {
            (unsigned long)app);
   expect(command, 0, "");
   expect("status v window handle", 0, "65538");
+  {
+    /* fx-d3d89 round 4: quartz's put_MessageDrain names a drain on the
+     * device's own window; its production window procedure posts a click and
+     * a key there and consumes them (Wine 10.0 quartz window.c WndProcW),
+     * keeps WM_CHAR, and stops once the property is removed. */
+    unsigned before = queued;
+    assert(SetPropA(0x10001, MCI_CIUKI_DRAIN_PROP, (void *)app));
+    assert(SendMessageA(0x10001, 0x0201, 1, 0x00050006) == 0);
+    assert(SendMessageA(0x10001, 0x0100, 0x20, 0x00390001) == 0);
+    SendMessageA(0x10001, 0x0102, ' ', 0x00390001);
+    assert(queued == before + 2 && queue[before].window == app && queue[before].message == 0x0201 &&
+           queue[before].wp == 1 && queue[before].lp == 0x00050006 &&
+           queue[before + 1].window == app && queue[before + 1].message == 0x0100);
+    assert(RemovePropA(0x10001, MCI_CIUKI_DRAIN_PROP) == (void *)app);
+    SendMessageA(0x10001, 0x0100, 0x20, 0x00390001);
+    assert(queued == before + 2);
+    queued = before; /* the owner window ignores input; keep the trace unchanged */
+    puts("PASS fx-d3d89 round 4 movie window message drain"); /* stdout: the trace is golden */
+  }
   expect("put v destination at 0 0 64 32", 0, "");
   expect("where v destination", 0, "0 0 64 32");
   expect("seek v to 1", 0, "");

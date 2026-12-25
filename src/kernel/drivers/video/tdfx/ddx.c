@@ -153,7 +153,7 @@ int tdfx_ddx_start(struct tdfx_ddx *d, const struct xddx_pci *pci, const struct 
         }
     }
     d->layout = l; d->mode = m; d->fb = *f;
-    d->screen = true; d->shape = false; d->released = false;
+    d->screen = true; d->shape = false; d->released = false; d->desktop_saved = false;
     d->reason = "active";
     return 0;
 }
@@ -199,7 +199,9 @@ static bool inside(const struct tdfx_ddx *d, const struct fb_rect *r)
 {
     return r && r->x >= 0 && r->y >= 0 && r->width > 0 && r->height > 0 &&
         (uint64_t)(uint32_t)r->x + (uint32_t)r->width <= d->fb.width &&
-        (uint64_t)(uint32_t)r->y + (uint32_t)r->height <= d->fb.height;
+        ((uint64_t)(uint32_t)r->y + (uint32_t)r->height <= d->fb.height ||
+         (d->resident_end && (uint32_t)r->y>=d->resident_first &&
+          (uint64_t)(uint32_t)r->y+(uint32_t)r->height<=d->resident_end));
 }
 static int ready(const struct tdfx_ddx *d)
 {
@@ -288,6 +290,11 @@ int tdfx_ddx_dpms(struct tdfx_ddx *d, int mode)
 int tdfx_ddx_fifo_release(struct tdfx_ddx *d)
 {
     if (!d || !d->port || !d->screen) return -EIO;
+    if (!d->released) {
+        int e = tdfx_port_engine_context(d->port, &d->desktop);
+        if (e) return e;
+        d->desktop_saved = true;
+    }
     if (d->released) return 0;
     int e = tdfx_port_fifo_release(d->port);
     if (!e) d->released = true;
@@ -298,7 +305,15 @@ int tdfx_ddx_fifo_reclaim(struct tdfx_ddx *d)
     if (!d || !d->port || !d->screen) return -EIO;
     if (!d->released) return 0;
     int e = tdfx_port_fifo_reclaim(d->port);
+    if (!e) d->desktop_saved = false;
     if (!e) d->released = false;
+    return e;
+}
+int tdfx_ddx_reset(struct tdfx_ddx *d)
+{
+    if (!d || !d->port || !d->screen) return -EIO;
+    int e = tdfx_port_reset_fifo_to(d->port, d->desktop_saved ? &d->desktop : 0);
+    if (!e) { d->released = false; d->desktop_saved = false; }
     return e;
 }
 int tdfx_ddx_lease_begin(struct tdfx_ddx *d, const struct xddx_pci *pci, unsigned width, unsigned height,

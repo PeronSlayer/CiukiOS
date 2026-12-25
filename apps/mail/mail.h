@@ -18,6 +18,10 @@
 #include "mail_html.h"
 #define MAIL_W 640
 #define MAIL_H 460
+/* fx-resize: the minimum track size: the address book's five 126 px buttons and the browser's seven toolbar
+ * buttons stay on one row; the message list, three header lines and a preview of four lines fit. */
+#define MAIL_MIN_W 640
+#define MAIL_MIN_H 400
 #define MAIL_NODES 96
 #define MAIL_ATTACHMENTS 16
 #define MAIL_BODY_MAX (256u * 1024u)

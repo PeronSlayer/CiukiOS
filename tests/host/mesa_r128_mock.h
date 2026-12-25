@@ -24,6 +24,12 @@ struct mock {
     /* fx-legacydrm round 3: r128_mesa_present's original swap into a leased
      * scanout (card offset present_at, pitch present_pitch bytes). */
     int presenting;uint32_t present_at,present_pitch;
+    /* fx-gpuhist round 24: r128_mesa_present_rects, the windowed swap: the
+     * original swap's packet per visible box, from the private front or back
+     * plane to the leased scanout (present_at, present_pitch), each box
+     * inside the plane and the scanout's pitch. */
+    int windowing;unsigned window_blits;
+    uint32_t swap_source,swap_destination; /* fx-d3d89 round 2: the last swap blit's planes */
     unsigned getparams;uint32_t irq_answer;
     struct cm_r128_wire *saved;
     unsigned saved_command,saved_bytes;
@@ -126,6 +132,14 @@ static void decode(struct mock *m,const uint32_t *p,unsigned count,const unsigne
                     unsigned bpp=m->config.depth_bits==16?2:4;
                     assert(x+w<=m->config.width && y<m->config.height && h==1 && !p[at+4]);
                     memcpy(m->memory+dst,m->depth_pixels+(y*m->config.width+x)*bpp,w*bpp);
+                } else if(m->windowing && dst==m->present_at) {
+                    unsigned bpp=m->config.color_bits/8;
+                    unsigned sx=p[at+3]>>16,sy=p[at+3]&65535u,dx=p[at+4]>>16,w=p[at+5]>>16,h=p[at+5]&65535u;
+                    assert((src==m->config.front || src==m->config.back) && (p[at+2]>>21)==m->present_pitch/bpp/8);
+                    assert((p[at+1]>>21)==m->config.color_pitch/bpp/8);
+                    assert((p[at]&0x7fff00ffu)==(0x72cc0000u|3u|(15u<<4)) && ((p[at]>>8)&15u)==(bpp==4?6u:4u));
+                    assert(w && h && sx+w<=m->config.width && sy+h<=m->config.height && dx+w<=m->present_pitch/bpp);
+                    m->window_blits++;
                 } else if(m->presenting) {
                     /* The original swap: private front -> leased scanout, the
                      * whole drawable, memory source, no clip/mask/brush. */
@@ -134,7 +148,7 @@ static void decode(struct mock *m,const uint32_t *p,unsigned count,const unsigne
                     assert((p[at]&0x7fff00ffu)==(0x72cc0000u|3u|(15u<<4)) && ((p[at]>>8)&15u)==(bpp==4?6u:4u));
                     assert(!p[at+3] && !p[at+4] && p[at+5]==(m->config.width<<16|m->config.height));
                     m->presents++;
-                } else { assert(src==m->config.back && dst==m->config.front);m->swaps++; }
+                } else { assert(src==m->config.back && dst==m->config.front);m->swaps++;m->swap_source=src;m->swap_destination=dst; }
                 break;
             }
             default:assert(!"unexpected PM4 opcode");

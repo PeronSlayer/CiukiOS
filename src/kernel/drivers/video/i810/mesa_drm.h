@@ -4,7 +4,11 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
+#ifndef I810_DRM_OWNER_HOST
 #include "../drm/drm.h"
+#else
+struct drm_driver;
+#endif
 struct i810_mesa_config {
     uint32_t chipset,width,height,pitch,heap_first,heap_bytes;
     uint32_t front,back,depth,texture,texture_bytes;
@@ -33,5 +37,10 @@ int i8103d_mesa_transfer(struct i8103d_device *,const struct i810_mesa_config *,
 int i8103d_mesa_guards(struct i8103d_device *,const struct i810_mesa_config *,bool);
 int i8103d_mesa_present(struct i8103d_device *,const struct i810_mesa_config *,const struct fb_device *);
 int i8103d_mesa_present_plane(struct i8103d_device *,const struct i810_mesa_config *,const struct fb_device *,uint32_t);
+/* fx-gpuhist round 24: the windowed swap on an RGB565 desktop, one GFX_OP_BLT per rectangle rect[i] = {sx, sy in
+ * the plane at `offset` (the config's front or back), dx, dy on the scanout, width, height} (Linux i810_dma.c
+ * i810_dma_dispatch_swap per cliprect); count 0 proves the guards and the ring idle. */
+int i8103d_mesa_present_rects(struct i8103d_device *,const struct i810_mesa_config *,const struct fb_device *,uint32_t,
+    const uint32_t (*)[6],unsigned);
 int i8103d_mesa_initialize(struct i8103d_device *,const struct i810_mesa_config *);
 #endif

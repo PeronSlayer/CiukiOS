@@ -304,9 +304,19 @@ static int seh(void) {
     }
     struct w32_teb *t = NtCurrentTeb();
     void *lo = t->Tib.StackLimit, *hi = t->Tib.StackBase;
-    /* Include the protected-call guards on the real host C stack. */
-    t->Tib.StackLimit = (void *)((uintptr_t)&frames - 65536);
-    t->Tib.StackBase = (void *)((uintptr_t)&frames + 65536);
+    /* Include the protected-call guards on the real host C stack.
+     * fx-hostred2: NT_TIB StackBase is the exclusive top of the thread's
+     * stack, inside the address space; the dispatcher, as Wine 10.0's
+     * is_valid_frame (dlls/ntdll/ntdll_misc.h), accepts a frame only between
+     * StackLimit and StackBase. An i386 host stack can lie within 64 KiB of
+     * 4 GiB (compat TASK_SIZE 0xffffe000; frames=0xffff78d4 seen, every run
+     * under setarch -R), where &frames + 65536 wrapped to a base below the
+     * frames and the dispatcher rightly answered STATUS_BAD_STACK. The window
+     * is clamped to the address space; on a 64-bit host it never wraps. */
+    uintptr_t at = (uintptr_t)&frames, room = 65536, top = (uintptr_t)-4096;
+    t->Tib.StackLimit = (void *)(at > room ? at - room : 0);
+    t->Tib.StackBase = (void *)(at < top - room ? at + room : top);
+    REQUIRE((uintptr_t)t->Tib.StackBase > at && (uintptr_t)t->Tib.StackBase - at >= sizeof(frames));
     t->Tib.ExceptionList = frames;
     seh_mode = 0;
     seh_calls = 0;
@@ -399,6 +409,49 @@ static int load_file(const char *directory, const char *name, ULONG flags, struc
     path[n++] = '/';
     w32_copy_string(path + n, sizeof(path) - n, name);
     return w32_ldr_load(&loader, path, flags, m);
+}
+static ULONG profile_changes,profile_counts[16],profile_bad;
+static void profile_changed(void *opaque,const char *event,const char *module,const char *detail) {
+    (void)opaque;
+    if (w32_strcmp(event,"module-map")) return;
+    if (w32_strcmp(detail,"changed") || w32_strcmp(module,"ntdll.dll")) profile_bad++;
+    ULONG count=0;
+    LIST_ENTRY *head=&loader.lists.InLoadOrderModuleList;
+    for (LIST_ENTRY *e=head->Flink;e!=head && count<128;e=e->Flink) {
+        struct w32_ldr_entry *entry=(void *)e;
+        if (!entry->DllBase || !entry->SizeOfImage || !entry->BaseDllName.Length) profile_bad++;
+        count++;
+    }
+    if (profile_changes<16) profile_counts[profile_changes++]=count;else profile_bad++;
+}
+static int profile_modules(const char *directory) {
+    struct w32_services saved=host.services;
+    host.services.invoke=quiet_invoke;host.services.diagnostic=profile_changed;
+    w32_set_services(&host.services);
+    w32_ldr_init(&loader,&host.services,&host.peb);w32_ldr_bind(&loader);
+    w32_copy_string(loader.exe_directory,sizeof(loader.exe_directory),directory);
+    ULONG allocations=host.allocations;
+    /* Each preferred-base DLL is loaded and actually removed twice. The
+     * second library demand would normally be deduplicated by diagnostics. */
+    for (unsigned i=0;i<2;i++) {
+        unsigned at=6*i;
+        struct w32_module *m;
+        REQUIRE(load_file(directory,"provider.dll",0,&m));
+        REQUIRE(profile_changes==at+1 && profile_counts[at]==1 && !profile_bad);
+        REQUIRE(w32_ldr_free(&loader,m));
+        REQUIRE(profile_changes==at+2 && !profile_counts[at+1] && !profile_bad);
+        /* A dependency load emits its event before DllMain can run. Both
+         * unloads must describe the lists AFTER the unlink. */
+        REQUIRE(load_file(directory,"consumer.exe",0,&m));
+        REQUIRE(profile_changes==at+4 && profile_counts[at+2]==1 && profile_counts[at+3]==2);
+        REQUIRE(w32_ldr_free(&loader,m));
+        /* Count the two removals separately from the next cycle. */
+        REQUIRE(profile_changes==at+6 && profile_counts[at+4]==1 && !profile_counts[at+5]);
+    }
+    REQUIRE(host.allocations==allocations && !profile_bad);
+    w32_ldr_shutdown(&loader);host.services=saved;w32_set_services(&host.services);
+    host_print("PASS fx-hlmenu6 r13 loader preferred-base loads/dependencies/unloads/reloads at list boundaries\n");
+    return 0;
 }
 static int loaders(const char *directory) {
     host.services.invoke = quiet_invoke;
@@ -1346,6 +1399,8 @@ static int win9x_convention(const char *directory, const char *mode, const char 
 int host_main(int argc, char **argv) {
     if (argc < 2)
         return 2;
+    if (!w32_strcmp(argv[1], "profile-modules") && argc >= 3)
+        return profile_modules(argv[2]);
     if (!w32_strcmp(argv[1], "heap"))
         return heaps();
     if (!w32_strcmp(argv[1], "critical"))

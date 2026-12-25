@@ -50,8 +50,8 @@ static void read_tests(struct fake *f) {
     printf("PASS FAT%u read/names/aliases/UTF-8/cwd/masks zero_writes\n",vol.type);
 }
 static int create(const char *name) { int h=vfs_open(&table,name,VFS_READ|VFS_WRITE|VFS_CREATE|VFS_EXCLUSIVE,VFS_DENY_NONE,0); CHECK(h>=0); return h; }
-/* C2 batch order: DATA -> flush -> FAT -> flush -> directory/advisory
- * FSInfo. A submitted directory tail can share the next DATA flush. */
+/* Payload order after durable empty-file setup: DATA -> flush -> FAT ->
+ * flush -> owning directory/advisory FSInfo, with final completion. */
 static void ordering(struct fake *f, unsigned begin) {
     unsigned phase=0,copies=0,slices=1,last=3; bool fence=true;
     uint32_t rootsec=vol.type==32 ? vol.data_sector+(vol.root-2)*vol.spc : vol.root_sector;
@@ -78,7 +78,8 @@ static void ordering(struct fake *f, unsigned begin) {
     if (slices>1) printf("ORDER FAT%u write slices=%u each data->FAT->directory%s fenced\n",vol.type,slices,vol.type==32 ? "->FSInfo" : "");
 }
 static void write_file(struct fake *f, const char *name, unsigned bytes) {
-    int h=create(name); size_t n; unsigned begin=f->events; OK(vfs_write(&table,h,big,bytes,&n)); CHECK(n==bytes); OK(vfs_commit(&table,h)); if (bytes) ordering(f,begin);
+    int h=create(name); OK(vfs_commit(&table,h)); /* isolate payload ordering from cached slot/name initialization */
+    size_t n; unsigned begin=f->events; OK(vfs_write(&table,h,big,bytes,&n)); CHECK(n==bytes); OK(vfs_commit(&table,h)); if (bytes) ordering(f,begin);
     uint64_t pos; OK(vfs_seek(&table,h,0,VFS_SEEK_SET,&pos)); OK(vfs_read(&table,h,readback,sizeof(readback),&n)); CHECK(n==bytes && !memcmp(big,readback,bytes)); OK(vfs_close(&table,h));
 }
 struct reader { int h,error; size_t bytes; uint64_t sum; };
@@ -211,6 +212,19 @@ static void publication_observe(void *ctx,uint64_t group,enum fat_publication_st
     if (event=='G') { CHECK(stage!=FAT_P_FSINFO || vol.type==32); CHECK(stage!=FAT_P_FLAGS || vol.type!=12); CHECK(group>publication_last); publication_last=group; publication_started[stage]++; }
     if (event=='B') { CHECK(!error && group==publication_last); publication_finished[stage]++; }
 }
+/* A committed namespace redo is recovery evidence, not a second live owner.
+ * Validate it without writes, then replay before the independent raw/fsck
+ * oracle. Non-journal crash states still reach that oracle unchanged. */
+static void replay_namespace(struct fake *f) {
+    unsigned writes=f->writes;
+    OK(cache_init(&cache,2*1024*1024)); OK(fat_mount(&vol,&cache,&f->dev,0,f->dev.capacity,false));
+    CHECK(f->writes==writes); bool replay=vol.defrag_redo_count!=0;
+    fat_discard_pending(&vol); cache_destroy(&cache);
+    if (replay) {
+        OK(cache_init(&cache,2*1024*1024)); OK(fat_mount(&vol,&cache,&f->dev,0,f->dev.capacity,true));
+        CHECK(!vol.readonly && !vol.defrag_redo_count); cache_destroy(&cache);
+    }
+}
 static void crash_tests(struct fake *f) {
     f->undo_enabled=true; unsigned trials=0,divergent=0,lost=0,dirty=0;
     /* 2 MiB cache provides mount ownership scratch for all fixtures. */
@@ -220,6 +234,7 @@ static void crash_tests(struct fake *f) {
         for (unsigned cut=1;cut<=events;cut++) {
             f->cut_at=cut; int e=crash_workload(f); CHECK(e<0 && f->cut);
             fake_power_loss(f);
+            replay_namespace(f);
             struct scan_result s=independent_scan(f->fd,0),second=independent_scan(f->fd,1);
             crash_fsck(f,mode,cut,vol.type,&s);
             if (s.crosslinks || second.crosslinks || s.corrupt || second.corrupt) fprintf(stderr,"crash details mode=%u cut=%u/%u cross=%u/%u corrupt=%u/%u\n",mode,cut,events,s.crosslinks,second.crosslinks,s.corrupt,second.corrupt);
@@ -246,6 +261,7 @@ static void crash_tests(struct fake *f) {
         CHECK(crash_workload(f)<0);
         CHECK((kind ? f->flush_calls : f->writes)==call); /* no uncertain retry */
         fake_power_loss(f);
+        replay_namespace(f);
         struct scan_result scan=independent_scan(f->fd,0),second=independent_scan(f->fd,1);
         CHECK(!scan.crosslinks && !scan.corrupt && !second.crosslinks && !second.corrupt);
         OK(cache_init(&cache,2*1024*1024)); OK(fat_mount(&vol,&cache,&f->dev,0,f->dev.capacity,true));
@@ -356,7 +372,8 @@ static void fault_tests(struct fake *f) {
     mounted(f,true); f->fail_write=geometry.reserved+(bits==12 ? vol.next_free+vol.next_free/2 : vol.next_free*(bits/8))/512;
     h=create("C:/Will fail.bin"); OK(vfs_write(&table,h,big,1024,&n)); CHECK(n==1024);
     CHECK(vfs_commit(&table,h)==-FS_EIO && vol.readonly); CHECK(fat_unmount(&vol)==-FS_EIO); abandon(); fake_power_loss(f); fake_reset(f);
-    mounted(f,true); f->fail_flush=true; h=vfs_open(&table,"C:/Flush fails",VFS_WRITE|VFS_CREATE,0,0); CHECK(h<0); CHECK(vol.readonly); CHECK(fat_unmount(&vol)==-FS_EIO); abandon(); fake_power_loss(f); fake_reset(f);
+    mounted(f,true); f->fail_flush=true; h=vfs_open(&table,"C:/Flush fails",VFS_WRITE|VFS_CREATE,0,0); CHECK(h>=0);
+    CHECK(vfs_commit(&table,h)==-FS_EIO && vol.readonly); CHECK(fat_unmount(&vol)==-FS_EIO); abandon(); fake_power_loss(f); fake_reset(f);
     /* ENOSPC must not publish a partially allocated file. */
     mounted(f,true); h=create("C:/Full.bin"); uint64_t too_large=(uint64_t)(vol.free_clusters+1)*vol.spc*512;
     CHECK(vfs_truncate(&table,h,too_large)==-FS_ENOSPC); OK(vfs_stat(&table,"C:/Full.bin",&entry)); CHECK(!entry.size && !entry.first); OK(vfs_close(&table,h)); OK(vfs_delete(&table,"C:/Full.bin")); unmounted(); fake_reset(f);

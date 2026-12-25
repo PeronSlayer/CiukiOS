@@ -364,6 +364,7 @@ int kmod_elf_validate(const struct kmod_elf *elf, const struct kmod_validate_ctx
  * driver reads the persisted setting at the next start. */
 #define KMOD_DEVICE_CLASS  3u
 #define KMOD_DEVICE_OTHER  4u
+#define KMOD_DEVICE_CM     5u /* enumerator-backed NDIS node, not a PCI BDF */
 struct kmod_device {
     uint32_t kind;
     uint8_t bus, dev, fn, reserved;
@@ -519,6 +520,8 @@ unsigned ksync_order_references(uint32_t lo, uint32_t hi) __attribute__((weak));
 unsigned render3d_references(uint32_t lo, uint32_t hi) __attribute__((weak));
 unsigned linuxdrm_references(uint32_t lo, uint32_t hi) __attribute__((weak));
 unsigned xddx_references(uint32_t lo, uint32_t hi) __attribute__((weak));
+/* Historical transaction providers can outlive native X attachment. */
+unsigned gpuhist_dri_owner_references(uint32_t lo, uint32_t hi) __attribute__((weak));
 /* Drop lock-order records whose init site lies in [lo, hi) (KM10.7.1). */
 void ksync_order_forget(uint32_t lo, uint32_t hi) __attribute__((weak));
 /* fx-kmod K2: drop the X server's ScrnInfo private slots that a module in
@@ -581,7 +584,11 @@ struct vfs;
 int kmod_read_candidates(struct vfs *vfs, const char *const *paths, unsigned count, uint32_t size,
                          const uint8_t sha256[32], uint8_t **buf, uint32_t *out_size, enum kmod_reason *why);
 void kmod_plat_buffer_free(uint8_t *buf, uint32_t size);
-bool kmod_plat_commit(uint32_t pages);
+/* fx-commitwait round 2: wait=true may sleep until the pagefile grows
+ * (ciuki/commit.h ledger_admit) and is never called with kmod_lock held:
+ * kmod_bind admits a load's commitment before it takes the lock. wait=false
+ * never sleeps (allowed under kmod_lock). */
+bool kmod_plat_commit(uint32_t pages, bool wait);
 void kmod_plat_uncommit(uint32_t pages);
 /* RO run from the band (physically contiguous, mapped by the direct map,
  * writable); RW run any NORMAL pages. Return the kernel VA, 0 on failure. */

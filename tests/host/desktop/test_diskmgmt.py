@@ -44,7 +44,7 @@ class DiskManagementTests(unittest.TestCase):
         subprocess.run(["clang", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g",
                         "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
                         "-fno-sanitize-recover=undefined", "-ffunction-sections", "-fdata-sections",
-                        "-Wl,--gc-sections", *includes, "-Isrc/kernel/include", *sources,
+                        "-Wl,--gc-sections", *([] if native else ["-Wl,--wrap=du_text_fit"]), *includes, "-Isrc/kernel/include", *sources,
                         "-pthread", "-lm", "-o", str(binary)], cwd=ROOT, check=True)
         return binary
 

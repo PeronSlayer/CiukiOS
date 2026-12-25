@@ -52,6 +52,10 @@ static void family_frames(void)
             .framebuffer_bytes=0x1000000,.aperture_bytes=0x5000000,.aperture_pitch=chipset<=2 || !profile ? 8192 : 4096,
             .opaque=&m,.ioctl=control};
         struct cm_context *ctx=cm_create(&d,NULL); assert(ctx);
+        const char *extensions=(const char *)glGetString(GL_EXTENSIONS);
+        assert(extensions && strstr(extensions,"GL_S3_s3tc"));
+        assert(!!strstr(extensions,"GL_EXT_texture_compression_s3tc")==(chipset>=3));
+        assert(strstr(extensions,"GL_EXT_vertex_array_bgra"));
         GLint units=0; glGetIntegerv(GL_MAX_TEXTURE_UNITS_ARB,&units);
         assert(units==(chipset<=2 ? 1 : 2)); /* savage_xmesa.c 417-420 */
         glViewport(0,0,640,480); glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL);
@@ -90,9 +94,12 @@ static void family_frames(void)
             assert((m.state[0x35]&0x00fff7ffu)==0 && (m.state[0x36]&0x00fff7ffu)==(639u|(479u<<12)));
         }
         assert(!cm_swap(ctx) && family_swaps==1 && !m.rejected);
+        /* fx-hlstep: the saved lost-context state of this chip's register
+         * set when the command buffer fills during a register update. */
+        lost_context_state(&m,ctx,chipset<=2,1,family_triangle);
         glDeleteTextures(1,&texture); cm_destroy(ctx);
         mesa_drm_destroy(m.drm); free(aperture); free(fb);
-        printf("Mesa Savage family %s (chipset %u) %s: complete driver, %s register set, BD tile %u, mipmapped texture, clear, swap, no rejection PASS (%u words)\n",
+        printf("Mesa Savage family %s (chipset %u) %s: complete driver, %s register set, BD tile %u, mipmapped texture, clear, swap, lost-context state after a full command buffer, no rejection PASS (%u words)\n",
             names[chipset],chipset,profile ? "RGB565/D16" : "XRGB8888/D24S8",chipset<=2 ? "S3D" : "S4",family_tile,m.words);
     }
 }

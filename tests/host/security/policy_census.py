@@ -259,6 +259,16 @@ MAP = {
         'CIUKI_SYS_MAILSLOT': ('live process; global mailslot names; own ends only', 'tests/host/proc/mailslot_test.c::mailslot_security'),
         # fx-kmod K1 (KM13): the driver control request; the kernel owns the request after submission.
         'CIUKI_SYS_DRIVER_CONTROL': ('administrator or SYSTEM (as call99 SETTING); QUERY/CANCEL the same', 'tests/host/kmod_request_test.c::kmod_request_call'),
+        # fx-ndis round 31 (lead decision 4): an NDIS driver's NdisMRegisterDevice control device;
+        # handles are bound to the opening process (EBADF for any other) and closed at its exit.
+        'CIUKI_SYS_NDIS_DEVICE': ('administrator or SYSTEM (as call 106); handles bound to the opening process',
+                                  'tests/host/ndis/r31_control_device.inc::r31_ioctl(k,8,buffered,in,2,out,2,&io)==-EBADF'),
+        'CIUKI_SYS_ISA_DEVICE': ('any live process: copied inventory/Resources reads; live administrator or SYSTEM: forced/automatic boot settings',
+                               'tests/host/ndis/isa_syscall_test.c::main'),
+        # fx-cardbus: the PC Card sockets; Stop as USB safe removal (lead decision, round 2 item 4).
+        'CIUKI_SYS_PCCARD': ('QUERY any live process; STOP the interactive session or SYSTEM (as USB safe removal)', 'tests/host/pcmcia/syscall_test.c::STOP for the interactive session or SYSTEM'),
+        'CIUKI_SYS_BLOCK_JOB': ('private invocation grant: only the kernel-selected worker task; bounded journal I/O, revoked on completion',
+                                'tests/host/security/resize_helper_test.inc::test_resize_helper'),
     },
     'call101': {
         'CIUKI_SECURITY_QUERY_SELF': (ANY, CRED + '::security_args(1)'),
@@ -320,7 +330,17 @@ MAP = {
         'CIUKI_RECOVERY_SETTING': (ADMIN, SVC),
         'CIUKI_RECOVERY_FONT': (ADMIN + '; frozen caller source, fixed install store, protected system fonts', SVC + '::test_fonts'),
         # fx-census: fx-ota update packages; every action (STATUS too) checked by sysvc_admin before the agent runs.
-        'CIUKI_RECOVERY_UPDATE': (ADMIN + '; every action, STATUS included; package read as the caller (fx-ota)', SVC + '::test_census_refusals'),
+        'CIUKI_RECOVERY_UPDATE': (ADMIN + '; every action, STATUS included; package read as the caller (fx-ota); STAGE refuses any '
+                                  'path inside /System/Update/Cache (fx-updatedist round 3: the download is staged only by op 18 STAGE)',
+                                  SVC + '::test_census_refusals'),
+        # fx-updatedist: the Automatic Updates download cache and accepted feeds in the sealed /System/Update.
+        'CIUKI_RECOVERY_UPDATE_CACHE': ('INFO: ' + ANY + '; FEED/BEGIN/WRITE/CLEAR: ' + ADMIN + ', or a live session member of Users who is not a Guest; '
+                                        'STAGE: ' + ADMIN + '; only the configured channel, update-key-signed feeds (no lower sequence), at BEGIN only '
+                                        'the package the accepted feed offers to this computer, verified when complete; STAGE only the expected package '
+                                        'the feed still offers, under the update flag; CLEAR of a complete offered download: ' + ADMIN + '; '
+                                        'REPAIR of a damaged record of accepted feeds: ' + ADMIN + '; FEED refuses an expired feed by the valid kernel '
+                                        'clock; a damaged record keeps a sequence floor (fx-updatedist)',
+                                        SVC + '::test_update_cache_admission'),
     },
     'call99-action': {
         'CIUKI_SYSTEM_FONT_INSTALL': (ADMIN, SVC + '::test_fonts'),
@@ -357,6 +377,10 @@ MAP = {
         'CIUKI_SYSTEM_SETTING_DISPLAY3D': (ADMIN + '; display3d.cfg read by system_settings.c (fx-agpport)', SVC + '::setting(refused[i],CIUKI_SYSTEM_SETTING_DISPLAY3D'),
         # fx-hangdiag2: the hang detectors' switches read at boot by system_settings.c.
         'CIUKI_SYSTEM_SETTING_WATCHDOG': (ADMIN + '; watchdog.cfg read by system_settings.c (fx-hangdiag2)', SVC + '::setting(refused[i],CIUKI_SYSTEM_SETTING_WATCHDOG'),
+        # fx-cardbus round 2: the PC Card Global Settings read at boot by system_settings.c.
+        'CIUKI_SYSTEM_SETTING_PCCARD': (ADMIN + '; pccard.cfg read by system_settings.c (fx-cardbus)', SVC + '::setting(refused[i],CIUKI_SYSTEM_SETTING_PCCARD'),
+        # fx-updatedist: the Automatic Updates settings read by the per-session agent.
+        'CIUKI_SYSTEM_SETTING_UPDATES': (ADMIN + '; update.cfg read by the Automatic Updates agent (fx-updatedist)', SVC + '::setting(refused[i],CIUKI_SYSTEM_SETTING_UPDATES'),
     },
 }
 
@@ -474,6 +498,12 @@ MAP['devctl'] = {
                              'tests/host/net/network_profile_test.c::network_mapping_control(&vfs,other,&q)==-ENOENT'),
     'NET_LOGON_CONTROL': ('sealed SYSTEM ACCOUNT prepares/cancels; SYSTEM LOGON binds authenticated uid/session; QUERY own live uid/session',
                           'tests/host/net/network_logon_runtime_test.c::NET_LOGON_CONTROL'),
+    # fx-pointprint: Point and Print reads act as the caller's own logon session (retained subject checked before
+    # and after; a revoked or ended subject is EACCES, no output); they grant no install or machine-write right.
+    'NET_PRINT_DISCOVER': ('own logon session (retained subject; revoked subject EACCES, malformed target EINVAL, inert metadata only)',
+                           'tests/host/net/pointprint_router_test.c::network_print_control(v,active,q)==-EACCES'),
+    'NET_PRINT_SOURCE': ('own logon session (descriptor owned by the opener; foreign or stale descriptor EINVAL, read-only snapshot reads)',
+                         'tests/host/net/pointprint_native_test.c::network_print_source_control(client,&vfs,q)==-EINVAL'),
     # fx-bc-nw3: one NCB for the caller's own NetBIOS environment (its /dev/net description);
     # another environment's commands cannot be cancelled or read.
     'NET_NETBIOS': (ANY + ' (net fd; own NetBIOS environment, copied buffers)',
@@ -501,6 +531,7 @@ MAP['devctl'] = {
                      'tests/host/com_test.c::COM_TRANSFER::com_transfer_user(&d,&t,cancelled)==-EBADF'),
     'COM_CANCEL': ('own-session port owner (COM handle, generation)', 'tests/host/com_test.c::COM_CANCEL'),
     'DISK_GET_INFO': (ANY + ' (copied geometry)', 'tests/host/libdisk_test.c::DISK_GET_INFO'),
+    'DISK_GET_PATH': (ADMIN + ' (bounded controller path/ports; actual issuer)', DEV + '::DISK_GET_PATH'),
     'DISK_LEASE_STATE': (ANY + ' (bounded lease state)', 'tests/host/proc/disk_test.c::DISK_LEASE_STATE'),
     'DISK_LEASE_ACQUIRE': (SETUP, DEV + '::DISK_LEASE_ACQUIRE'),
     'DISK_LEASE_RELEASE': ('current lease holder', DEV + '::DISK_LEASE_RELEASE'),
@@ -538,11 +569,19 @@ MAP['devctl'] = {
     'MEDIA_GET_CONVERT': (ANY + ' (conversion progress)', H13N + '::MEDIA_GET_CONVERT'),
     'MEDIA_GET_FORMAT_STATUS': (ANY + ' (format progress)', DEV + '::MEDIA_GET_FORMAT_STATUS'),
     'MEDIA_GET_PAGER': (ANY + ' (copied pager state)', 'tests/host/proc/pwst_test.c::MEDIA_GET_PAGER'),
+    'MEDIA_IMAGE_MOUNT': ('live retained subject; source read authorization and immutable image pin', 'tests/host/fs/test_isomount.c::MEDIA_IMAGE_MOUNT'),
+    'MEDIA_IMAGE_LIST': ('live retained subject; copied globally mounted optical state', 'tests/host/fs/test_isomount.c::MEDIA_IMAGE_LIST'),
     'MEDIA_CD_STATE': (ANY + ' (copied state)', DEV + '::MEDIA_CD_STATE'),
     'MEDIA_CD_INFO': (ANY + ' (copied state)', 'tests/host/atapi_test.inc::MEDIA_CD_INFO'),
     'MEDIA_CD_TOC': (ANY + ' (copied state)', 'tests/host/atapi_test.inc::MEDIA_CD_TOC'),
     **{n: ('live local interactive credential or SYSTEM (Guest admitted)', 'tests/host/atapi_test.inc::' + n) for n in (
         'MEDIA_CD_READ_AUDIO', 'MEDIA_CD_TRAY', 'MEDIA_CD_PLAY', 'MEDIA_CD_PAUSE')},
+    'MEDIA_CD_REMOVAL': ('live local interactive credential or SYSTEM; per-device XP class lock count', DEV + '::MEDIA_CD_REMOVAL'),
+    **{n: ('live local interactive credential or SYSTEM; closed XP optical class commands and file-object counts', DEV + '::' + n) for n in (
+        'MEDIA_CD_CLASS_PACKET', 'MEDIA_CD_EJECTION', 'MEDIA_CD_MCN', 'MEDIA_CD_POLICY')},
+    'MEDIA_CD_SCSI': ('live local interactive credential or SYSTEM (Guest admitted); read-only MMC command list (fx-safedisc), '
+                      'the full command set for an administrator or SYSTEM (fx-safedisc round 4, Windows XP SPTI)',
+                      DEV + '::MEDIA_CD_SCSI'),
     'MEDIA_SAFE_REMOVE': ('live local interactive credential or SYSTEM (Guest admitted)', DEV + '::MEDIA_SAFE_REMOVE'),
     'MEDIA_FLOPPY_LOAD': ('live local interactive credential or SYSTEM', 'tests/host/fs/test_storage_namespace.c::MEDIA_FLOPPY_LOAD'),
     'MEDIA_SET_LABEL': ('Guest denied; Users removable; administrator fixed/system', DEV + '::MEDIA_SET_LABEL'),
@@ -555,6 +594,8 @@ MAP['devctl'] = {
     'MEDIA_FLOPPY_WRITE': (ADMIN + ' (raw floppy snapshot)', DEV + '::MEDIA_FLOPPY_WRITE'),
     'CIUKI_SETUP_FAT_QUERY': (SETUP + '; READ on the retained object', FILES + '::CIUKI_SETUP_FAT_QUERY'),
     'CIUKI_SETUP_FAT_ATTRIB': (SETUP + '; metadata on the retained object', FILES + '::CIUKI_SETUP_FAT_ATTRIB'),
+    'CIUKI_SETUP_FAT_CREATE': (SETUP + '; creation policy on the retained parent', 'tests/host/libsetup_security.c::CIUKI_SETUP_FAT_CREATE'),
+    'CIUKI_SETUP_FAT_VERIFY_ALIAS': (SETUP + '; READ on the retained object', 'tests/host/libsetup_security.c::CIUKI_SETUP_FAT_VERIFY_ALIAS'),
     'CIUKI_SETUP_CLOCK_SET': (SETUP, 'tests/host/libsetup_test.c::CIUKI_SETUP_CLOCK_SET'),
     'CIUKI_SETUP_NET_QUERY': (SETUP, DEV + '::CIUKI_SETUP_NET_QUERY'),
     'DISPLAY_GET_MONITOR': (GRANT + ' (display fd)', 'tests/host/display_test.c::display_monitor_query'),
@@ -642,8 +683,8 @@ def check_defaults(root):
         ('src/kernel/core/syscall.c', 'r = file_syscall(tf) ? (int32_t)tf->eax : desktop_fd_syscall(tf) ? (int32_t)tf->eax : proc_syscall(tf);',
          'native default routes file -> desktop fd -> process'),
         ('src/kernel/proc/syscalls_proc.c', 'default: return -ENOSYS;', 'proc_syscall default ENOSYS'),
-        ('src/kernel/proc/security.c', 'if (a.operation < 1 || a.operation > CIUKI_SECURITY_PATH_PINS) return -EINVAL;', 'call 101 range'),
-        ('src/kernel/proc/security.c', 'if (input.link.service<1 || input.link.service>CIUKI_SECURITY_SERVICE_DESKTOP) return -EINVAL;', 'call 101 service range'),
+        ('src/kernel/proc/security.c', 'if (a.operation < 1 || a.operation > CIUKI_SECURITY_PRINT_CONSENT) return -EINVAL;', 'call 101 range'),
+        ('src/kernel/proc/security.c', 'if (input.link.service<1 || input.link.service>CIUKI_SECURITY_SERVICE_PRINT) return -EINVAL;', 'call 101 service range'),
         ('src/kernel/proc/syscalls_sysvc.c', 'default: return 0;', 'call 99 SYSTEM services: unknown op not serviced'),
         ('src/kernel/proc/syscalls_recovery.c', 'if (op != CIUKI_RECOVERY_SET && op != CIUKI_RECOVERY_ENABLE) return -EINVAL;', 'call 99 remaining ops EINVAL'),
         ('src/kernel/fs/sysvc_jobs.c', 'default: return -EINVAL;', 'SETTING unknown'),

@@ -163,7 +163,41 @@ int w32_record_validate(const void *record, uint32_t bytes, bool win32)
     }
     case W32_DIAGNOSTIC: {
         const struct ciuki_w32_diagnostic *a = record;
-        if (a->kind < 1 || a->kind > CIUKI_W32_DIAG_UI || a->pid || a->tid) return -EINVAL;
+        if (a->kind < 1 || a->kind > CIUKI_W32_DIAG_PAINT || a->pid || a->tid) return -EINVAL;
+        if (a->kind == CIUKI_W32_DIAG_PAINT) {
+            struct ciuki_w32_paint q;memcpy(&q,a->payload,sizeof(q));
+            if (q.action==CIUKI_W32_PAINT_DRAIN || q.action==CIUKI_W32_PAINT_DISCARD) {
+                if (a->status) return -EINVAL;
+                for (unsigned i=sizeof(q.action);i<sizeof(a->payload);i++) if (a->payload[i]) return -EINVAL;
+                return 0;
+            }
+            if (a->status || !q.hwnd || q.action<CIUKI_W32_PAINT_BEGIN || q.action>CIUKI_W32_PAINT_CANCEL) return -EINVAL;
+            unsigned used=sizeof(q);
+            if (q.action==CIUKI_W32_PAINT_PUBLISH && q.wall_ms>=CIUKI_W32_PAINT_SLOW_MS)
+                used+=sizeof(uint32_t); /* optional resident batch address */
+            for (unsigned i=used;i<sizeof(a->payload);i++) if (a->payload[i]) return -EINVAL;
+            return 0;
+        }
+        if (a->kind == CIUKI_W32_DIAG_TRACE) {
+            struct ciuki_w32_trace r;
+            memcpy(&r,a->payload,sizeof(r));
+            if(a->status || r.event<CIUKI_W32_TRACE_BEGIN || r.event>CIUKI_W32_TRACE_CONTEXT)return -EINVAL;
+            /* Fixed, fully zero-padded tokens. Never interpret the binary
+             * payload as the observer's text-command protocol. */
+            const char *names[]={r.module,r.symbol};
+            const unsigned sizes[]={sizeof(r.module),sizeof(r.symbol)};
+            for(unsigned k=0;k<2;k++){
+                bool end=false;
+                for(unsigned i=0;i<sizes[k];i++){
+                    unsigned c=(uint8_t)names[k][i];
+                    if(!c)end=true;
+                    else if(end || !((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||
+                         c=='.'||c=='_'||c=='-'||c=='@'||c=='?'||c=='$'||c==':'||c=='#'||c=='~'))return -EINVAL;
+                }
+                if(!end)return -EINVAL;
+            }
+            return 0;
+        }
         if (a->kind == CIUKI_W32_DIAG_UI) {
             struct ciuki_w32_ui_diagnostic ui;
             memcpy(&ui, a->payload, sizeof(ui));
@@ -204,6 +238,14 @@ int w32_record_validate(const void *record, uint32_t bytes, bool win32)
             return a->handle||a->low||a->high||a->extra||a->result||a->error||
                 (a->action==W32_S_LAUNCH_IDLE && (!win32 || a->value))?-EINVAL:0;
         if (!win32) return -EPERM;
+        if (a->action==W32_S_THREAD_BACKGROUND)
+            return a->handle||a->value||a->low||a->high||a->extra||a->result||a->error?-EINVAL:0;
+        if (a->action==W32_S_PROCESS_INFO)
+            return a->value||!a->low||a->high||a->extra!=sizeof(struct ciuki_w32_process_info)||a->result||a->error?-EINVAL:0;
+        if (a->action==W32_S_THREAD_HIDE)
+            return a->value||a->low||a->high||a->extra||a->result||a->error?-EINVAL:0;
+        if (a->action==W32_S_PROCESS_BASIC)
+            return a->value||a->low||a->high||a->extra||a->result||a->error?-EINVAL:0;
         if (a->action==W32_S_JOYSTICK)
             return a->handle||a->value>CIUKI_JOY_IDENTITY_QUERY||!a->low||a->high||
                 a->extra!=(a->value==1 ? sizeof(struct ciuki_hid_caps) :
@@ -227,6 +269,9 @@ int w32_record_validate(const void *record, uint32_t bytes, bool win32)
                 a->result||a->error?-EINVAL:0;
         if (a->action==W32_S_POWER)
             return a->handle||a->value||a->low||a->high||a->extra||a->result||a->error?-EINVAL:0;
+        if (a->action==W32_S_HANDLES)   /* fx-w32user: count only, or an array of `extra` entries */
+            return a->handle||a->value||!a->low!=!a->extra||a->extra>W32_HANDLES_MAX||
+                a->high||a->result||a->error?-EINVAL:0;
         return a->result||a->error||a->low||a->high||(a->extra&&(a->action!=W32_S_TERMINATE_THREAD||a->handle))||a->action<1||a->action>W32_S_WRITE_MEMORY?-EINVAL:0;
     }
     case W32_LOADER: {
@@ -248,7 +293,7 @@ int w32_record_validate(const void *record, uint32_t bytes, bool win32)
     case W32_MESSAGE: {const struct ciuki_w32_message_args *a=record;return a->result||a->error||a->action<1||a->action>W32_MSG_INPUT_IDLE||a->bits&~W32_QS_ALL?-EINVAL:0;}
     case W32_SECTION: {const struct ciuki_w32_section_args *a=record;return a->result||a->error||a->flags&~1u?-EINVAL:0;}
     case W32_VIEW: {const struct ciuki_w32_view_args *a=record;return a->reserved||a->result||a->error||a->action<1||a->action>3?-EINVAL:0;}
-    case W32_SERVICE: {const struct ciuki_w32_service_args *a=record;return a->result||a->error||a->action<1||a->action>W32_SVC_RECONNECT?-EINVAL:0;}
+    case W32_SERVICE: {const struct ciuki_w32_service_args *a=record;return a->result||a->error||a->action<1||a->action>W32_SVC_NATIVE_IDENTITY?-EINVAL:0;}
     case W32_RENDER3D: {
         const struct ciuki_w32_render3d_args *a=record;
         return render3d_wire_valid(a) ? 0 : -EINVAL;

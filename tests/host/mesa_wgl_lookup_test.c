@@ -49,6 +49,42 @@ int main(void) {
     available=1; bindable=0; assert(!gl_mesa_extension("glBindTextureEXT"));
     bindable=1;
     assert(!gl_mesa_extension("glBegin") && !gl_mesa_extension("glBogus") && !gl_mesa_extension(NULL));
+    /* fx-sis315 round 12: a family module's entry points outside Mesa's glapi, by their extension. */
+    extensions="GL_KTX_buffer_region GL_SGIS_multitexture GL_WIN_swap_hint";
+    assert(gl_mesa_extension("glSelectTextureSGIS") && gl_mesa_extension("glMultiTexCoord4svSGIS"));
+    assert(gl_mesa_extension("glMTexCoord2fSGIS") && gl_mesa_extension("glNewBufferRegion"));
+    assert(gl_mesa_extension("glAddSwapHintRectWIN") && gl_mesa_extension("glDrawBufferRegion"));
+    assert(!gl_mesa_extension("glSelectTextureTransformSGIS"));   /* not exported by the vendor */
+    extensions="GL_SGIS_multitexture_x";
+    assert(!gl_mesa_extension("glSelectTextureSGIS") && !gl_mesa_extension("glNewBufferRegion"));
+    available=0; extensions="GL_SGIS_multitexture";
+    assert(!gl_mesa_extension("glSelectTextureSGIS"));             /* the module does not answer it */
+    available=1;
+    /* fx-d3dtests: API-description category spellings must map to the
+     * advertised extension, without relying on a newer core version. */
+    version="2.1 Mesa";
+    extensions="GL_NV_conditional_render";
+    assert(gl_mesa_extension("glBeginConditionalRenderNV"));
+    assert(gl_mesa_extension("glEndConditionalRenderNV"));
+    assert(!gl_mesa_extension("glPolygonOffsetClamp"));
+    extensions="GL_ARB_polygon_offset_clamp";
+    assert(gl_mesa_extension("glPolygonOffsetClamp"));
+    assert(!gl_mesa_extension("glBeginConditionalRenderNV"));
+    assert(!gl_mesa_extension("glEndConditionalRenderNV"));
+    extensions="GL_NV_conditional_render_extra GL_ARB_polygon_offset_clamp_extra";
+    assert(!gl_mesa_extension("glBeginConditionalRenderNV"));
+    assert(!gl_mesa_extension("glEndConditionalRenderNV"));
+    assert(!gl_mesa_extension("glPolygonOffsetClamp"));
+    extensions="GL_EXT_memory_object";
+    assert(gl_mesa_extension("glGetUnsignedBytevEXT"));
+    extensions="GL_EXT_semaphore";
+    assert(gl_mesa_extension("glGetUnsignedBytevEXT"));
+    extensions="GL_EXT_memory_object_extra GL_EXT_semaphore_extra";
+    assert(!gl_mesa_extension("glGetUnsignedBytevEXT"));
+    extensions="";
+    assert(!gl_mesa_extension("glGetUnsignedBytevEXT"));
+    puts("PASS fx-d3dtests lookup: EXT external objects accepts either advertised extension, exact tokens");
+    puts("PASS fx-d3dtests lookup: NV conditional render and ARB polygon offset clamp, exact extension tokens");
     puts("PASS fx-cxrevcd WGL lookup: current context, exact extension tokens, versions, aliases, missing symbols and GL 1.1 exclusion");
     return 0;
 }

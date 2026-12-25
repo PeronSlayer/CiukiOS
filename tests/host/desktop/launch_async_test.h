@@ -20,6 +20,17 @@ static void async_wait_entered(void)
     while (!spawn_entered) assert(pthread_cond_timedwait(&spawn_hold_changed,&spawn_hold_lock,&until)!=ETIMEDOUT);
     pthread_mutex_unlock(&spawn_hold_lock);
 }
+/* fx-uiperf round 2 (D2): the resident host's connection is not a window channel; its raw FOLDER_WINDOW is
+ * validated by Files, not desk_parse (as shell_launch_test.c deskprops_send). */
+static int d2_host_fd=-1;
+static int d2_send(int fd, const struct ciuki_message *m, uint32_t flags)
+{
+    if (fd==d2_host_fd && m->length>=2 && m->data[1]==DESK_FOLDER_WINDOW) {
+        assert(m->data[0]==DESK_SHELL_VERSION && m->length>=20 && !m->fd_count && fake_sent<2048);
+        fake_messages[fake_sent]=*m; fake_destinations[fake_sent]=fd; fake_send_flags[fake_sent++]=flags; return 0;
+    }
+    return fake_ops.send(fd,m,flags);
+}
 /* Service turns until n launches completed; bounded, never a busy spin. */
 static void async_complete(struct desktop *d, unsigned n)
 {
@@ -154,6 +165,36 @@ static void test_launch_async(void)
     sent=fake_sent; desk_launch_completed(&d,&stale,"control",123); desk_flush(&d,files); assert(fake_sent==sent);
     puts("PASS fx-8 client LAUNCH: TASK_RESULT deferred to completion, same requester only");
 
+    /* fx-fglock review: SELFTEST is provenance, but still owes the native
+     * driver's asynchronous TASK_RESULT (including console -> Terminal). */
+    desk_program_add(&d,"terminal",elf,sizeof(elf));
+    desk_program_add(&d,"lua",elf,sizeof(elf));
+    d.clients[files].selftest=1;
+    for (unsigned k=0;k<3;k++) {
+        const char *name=k==1 ? "lua" : "control";
+        fail_spawn=k==2; async_arm(3891);
+        struct ciuki_message request;
+        unsigned len=(unsigned)strlen(name);
+        desk_message(&request,DESK_LAUNCH,12+len);
+        desk_put32(request.data+4,100+k); desk_put32(request.data+8,len);
+        memcpy(request.data+12,name,len);
+        drain(&d,files); v2(&d,files,77,&request);
+        assert(!queued(&d,files,DESK_TASK_RESULT,NULL));
+        async_wait_entered(); slot=async_pending_slot(&d); assert(slot>=0);
+        assert(d.clients[slot].launch_origin==DESK_LAUNCH_SELFTEST);
+        async_release(); async_complete(&d,1);
+        struct desk_packet replies[DESK_TX_MAX];
+        assert(queued(&d,files,DESK_TASK_RESULT,replies)==1);
+        assert(replies[0].serial==100+k && replies[0].request==DESK_LAUNCH &&
+               replies[0].result==(k==2 ? -ENOEXEC : pid_source-1));
+        if (k!=2) assert(d.clients[slot].launch_origin==DESK_LAUNCH_SELFTEST);
+    }
+    fail_spawn=0; d.clients[files].selftest=0;
+    stale.origin=DESK_LAUNCH_SELFTEST;
+    drain(&d,files); desk_launch_completed(&d,&stale,"control",123);
+    assert(!queued(&d,files,DESK_TASK_RESULT,NULL));
+    puts("PASS fx-fglock async self-test: native and Terminal completion, failed spawn and stale requester");
+
     /* 5. A DOS Box stuck in "Closing..." (QEMU, image 56e58374: its process
      * stayed inside the kernel's VM destroy and never answered) holds nothing
      * a launch needs: the close request waits on that window's own channel,
@@ -184,6 +225,97 @@ static void test_launch_async(void)
     assert(d.clients[dos].closing && d.clients[dos].window && d.clients[dos].pid==4242);
     puts("PASS stuck DOS Box: Run starts control on the launcher worker while CiukiDOS stays \"Closing...\"; "
          "frames and input continue; the close request is queued only to the DOS Box");
+
+    /* 6. fx-uiperf round 2 (lead decision D2): the session's resident Files starts at session idle, on the launcher
+     * worker, without a client slot, a window channel or a completion notice; the first folder window then opens in
+     * that process. Not before the StartUp programs began, nor in a power sequence, nor within
+     * DESK_FILES_PRESTART_QUIET_NS of the last input. */
+    if (d.launch_async) {
+        async_arm(0);
+        desk_program_add(&d,"files",elf,sizeof(elf));
+        uint64_t t=d.now_ns+1000000000ull; unsigned spawned=files_prestart_spawns;
+        d.startup.done=0; d.last_input_ns=0;
+        for (unsigned k=0;k<4;k++) { d.now_ns=t+(uint64_t)k*DESK_FILES_PRESTART_QUIET_NS; assert(!files_host_prestart(&d)); }
+        d.startup.done=1; d.power.state=1; t=d.now_ns;
+        for (unsigned k=1;k<4;k++) { d.now_ns=t+(uint64_t)k*DESK_FILES_PRESTART_QUIET_NS; assert(!files_host_prestart(&d)); }
+        d.power.state=0;
+        /* fx-uiperf round 3 (review finding 3): StartUp begun (startup.done) but its worker still launching entries
+         * through w32srv; a launched program before its first frame; the logon dialog, the lock screen and a shell
+         * gate scenario. Each holds the prestart over 4 quiet periods. */
+        fixture_startup_started=1; fixture_startup_completed=0; t=d.now_ns;
+        for (unsigned k=1;k<5;k++) { d.now_ns=t+(uint64_t)k*DESK_FILES_PRESTART_QUIET_NS; assert(!files_host_prestart(&d)); }
+        fixture_startup_completed=1;
+        int starting=-1;
+        for (int i=0;i<DESK_CLIENTS && starting<0;i++) if (!d.clients[i].window && !d.clients[i].pid && !d.clients[i].spawn_pending) starting=i;
+        assert(starting>=0);
+        struct desk_client saved=d.clients[starting];
+        d.clients[starting].window=1; d.clients[starting].awaiting_frame=1; d.clients[starting].launched_ns=d.now_ns;
+        t=d.now_ns;
+        for (unsigned k=1;k<5;k++) { d.now_ns=t+(uint64_t)k*DESK_FILES_PRESTART_QUIET_NS; assert(!files_host_prestart(&d)); }
+        /* A program that never presents does not hold the host for the session. */
+        assert(!files_prestart_programs_started(&d,t+DESK_FILES_PRESTART_START_NS-1));
+        assert(files_prestart_programs_started(&d,t+DESK_FILES_PRESTART_START_NS));
+        d.clients[starting]=saved;
+        for (int gate=1;gate<=2;gate++) {   /* 1: the logon dialog (Log Off), 2: the lock screen */
+            d.sh.user_gate=gate; t=d.now_ns;
+            for (unsigned k=1;k<5;k++) { d.now_ns=t+(uint64_t)k*DESK_FILES_PRESTART_QUIET_NS; assert(!files_host_prestart(&d)); }
+        }
+        d.sh.user_gate=0; d.sh.gate=1; t=d.now_ns;
+        for (unsigned k=1;k<5;k++) { d.now_ns=t+(uint64_t)k*DESK_FILES_PRESTART_QUIET_NS; assert(!files_host_prestart(&d)); }
+        d.sh.gate=0;
+        assert(files_prestart_spawns==spawned);
+        t=d.now_ns+1;
+        d.now_ns=t; assert(!files_host_prestart(&d));                                   /* the quiet period begins */
+        d.now_ns=t+DESK_FILES_PRESTART_QUIET_NS/2; d.last_input_ns=d.now_ns;           /* input restarts it */
+        d.now_ns=t+DESK_FILES_PRESTART_QUIET_NS; assert(!files_host_prestart(&d));
+        d.now_ns=d.last_input_ns+DESK_FILES_PRESTART_QUIET_NS; assert(!files_host_prestart(&d));
+        d.now_ns+=DESK_FILES_PRESTART_QUIET_NS-1; assert(!files_host_prestart(&d));
+        assert(!d.files_host_on && files_prestart_spawns==spawned);
+        d.now_ns+=1; unsigned sent=fake_sent;
+        assert(files_host_prestart(&d)==1 && d.files_host_on && !d.files_host_pid && async_pending_slot(&d)<0);
+        assert(!files_host_prestart(&d));                                              /* one resident process */
+        async_complete(&d,1);
+        assert(files_prestart_spawns==spawned+1 && d.files_host_pid && async_pending_slot(&d)<0);
+        for (int i=0;i<DESK_CLIENTS;i++) assert(d.clients[i].pid!=d.files_host_pid);   /* no client slot, no notice */
+        for (unsigned k=sent;k<fake_sent;k++) assert(fake_messages[k].data[1]!=DESK_TASK_RESULT);
+        int host=-1;
+        for (int j=0;j<DESK_CLIENTS;j++) if (d.children[j].pid==d.files_host_pid) host=j;
+        assert(host>=0);
+        /* The first folder window: routed to the running process, no spawn. */
+        d2_host_fd=d.files_host_fd; d.ops.send=d2_send;
+        unsigned routed=0; sent=fake_sent;
+        assert(desk_task_launch(&d,"files","Computer")==(int)d.files_host_pid && files_prestart_spawns==spawned+1);
+        for (unsigned k=sent;k<fake_sent;k++) routed+=fake_destinations[k]==d.files_host_fd && fake_messages[k].data[1]==DESK_FOLDER_WINDOW;
+        assert(routed==1);
+        desk_files_host_close(&d); d.children[host].pid=0; d.ops.send=fake_ops.send; d2_host_fd=-1;
+        /* fx-uiperf round 3: DESK_FILES_PRESTARTS attempts a session. Spent, the host is not started again however
+         * long the desktop stays idle; a Log Off (this process stays, at the logon dialog) gives the next session
+         * its attempts, and the prestart waits for that logon to end. */
+        assert(files_prestarts==1 && !d.files_host_on);
+        files_prestarts=DESK_FILES_PRESTARTS; d.last_input_ns=0; t=d.now_ns+DESK_FILES_PRESTART_RETRY_NS;
+        for (unsigned k=0;k<5;k++) { d.now_ns=t+(uint64_t)k*DESK_FILES_PRESTART_QUIET_NS; assert(!files_host_prestart(&d)); }
+        int focus=d.focus;
+        user_logoff(&d);
+        assert(!files_prestarts && !files_prestart_ns && d.sh.user_gate==1);
+        t=d.now_ns;
+        for (unsigned k=1;k<5;k++) { d.now_ns=t+(uint64_t)k*DESK_FILES_PRESTART_QUIET_NS; assert(!files_host_prestart(&d)); }
+        d.sh.user_gate=0; d.sh.user_want=0; d.sh.user_pending=0; desk_focus(&d,focus);   /* the next user logged on */
+        d.now_ns+=1; assert(!files_host_prestart(&d));
+        d.now_ns+=DESK_FILES_PRESTART_QUIET_NS;
+        assert(files_host_prestart(&d)==1 && files_prestarts==1);
+        async_complete(&d,1);
+        assert(files_prestart_spawns==spawned+2 && d.files_host_pid);
+        host=-1;
+        for (int j=0;j<DESK_CLIENTS;j++) if (d.children[j].pid==d.files_host_pid) host=j;
+        assert(host>=0);
+        desk_files_host_close(&d); d.children[host].pid=0;
+        fixture_startup_started=fixture_startup_completed=0;
+        puts("PASS fx-uiperf D2: the resident Files starts at session idle (after StartUp, outside a power sequence, "
+             "3 s without input) on the launcher worker, without a window channel, client slot or notice; "
+             "the first folder window opens in that process");
+        puts("PASS fx-uiperf round 3 D2 gate: not while StartUp launches, a program awaits its first frame (30 s "
+             "bound), at the logon dialog, the lock screen or a gate scenario; 3 attempts a session, reset at Log Off");
+    }
 
     async_arm(0);
     desk_menu_close(&d); desk_render_release(&d); drop_all(&d); fake_reset();

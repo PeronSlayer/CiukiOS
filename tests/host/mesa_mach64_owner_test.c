@@ -118,6 +118,14 @@ static void bus_master_owner(void)
     free(s); free(m->vram);
     puts("mach64 owner bus master (fx-legacydrm round 6): PCI bus mastering on before the DMA test, the run handed to the platform after each request with no restore, PRESENT/transfer/close ending it first (idle, 2D restored), DMA memory returned and bus mastering off at close PASS");
 }
+/* fx-gpuhist round 24: the owner's windowed swap (mesa_platform.c present_window), recorded. */
+static unsigned window_calls, window_boxes; static uint32_t window_offset; static int window_error;
+static int owner_present_window(void *ctx, const struct mach64_mesa_config *c, const struct fb_device *fb, uint32_t offset,
+                                const struct render3d_window *w)
+{
+    (void)ctx; assert(!drm_window_boxes_check(w, fb, c->width, c->height));
+    window_calls++; window_boxes += w->count; window_offset = offset; return window_error;
+}
 int main(void)
 {
     setbuf(stdout, NULL);
@@ -172,6 +180,34 @@ int main(void)
     }
     a.format = 99; assert(drm_dispatch(s, 10, &a, &pixel, 4, &fb, true) == -22); a.format = 0;
     a.kind = CIUKI_DRM_PRESENT; a.bytes = 0; assert(!drm_dispatch(s, 10, &a, NULL, 0, &fb, true) && presented == 1);
+    {   /* fx-gpuhist round 24: PRESENT_WINDOW through the real mesa_owner.c (drm.c drm_present_window). */
+        struct fb_device screen = {.width = 1024, .height = 768, .bpp = 16, .generation = 7};
+        struct render3d_window win = {.x = 100, .y = 50, .count = 2, .flags = R3D_WINDOW_RELEASE,
+                                      .box = {{100, 50, 420, 530}, {420, 50, 740, 290}}};
+        a.kind = CIUKI_DRM_PRESENT_WINDOW; a.resource = CIUKI_DRM_FRONT; a.format = 0; a.bytes = 0;
+        assert(drm_present_window(s, 10, &a, &screen, &win) == -95 && !window_calls);   /* owner without the hook */
+        o.present_window = owner_present_window;
+        assert(!drm_present_window(s, 10, &a, &screen, &win) && window_calls == 1 && window_boxes == 2 &&
+               window_offset == active.front);
+        a.resource = CIUKI_DRM_BACK;
+        assert(!drm_present_window(s, 10, &a, &screen, &win) && window_calls == 2 && window_offset == active.back);
+        a.resource = CIUKI_DRM_DEPTH; assert(drm_present_window(s, 10, &a, &screen, &win) == -22 && window_calls == 2);
+        a.resource = CIUKI_DRM_FRONT;
+        /* Boxes the glue itself refuses: the owner is never called, nothing quarantined. */
+        win.box[1].x2 = 741; assert(drm_present_window(s, 10, &a, &screen, &win) == -22 && window_calls == 2);
+        win.box[1].x2 = 740; win.box[0].y1 = 49; assert(drm_present_window(s, 10, &a, &screen, &win) == -22 && window_calls == 2);
+        win.box[0].y1 = 50; win.count = R3D_WINDOW_BOXES + 1;
+        assert(drm_present_window(s, 10, &a, &screen, &win) == -22 && window_calls == 2); win.count = 2;
+        /* An owner refusal (screen format or generation) fails that request alone. */
+        window_error = -13; assert(drm_present_window(s, 10, &a, &screen, &win) == -13 && window_calls == 3);
+        window_error = 0;
+        win.count = 0; assert(!drm_present_window(s, 10, &a, &screen, &win) && window_calls == 4);   /* the finish */
+        assert(s->admission && !s->quarantined && !losses && o.ready);
+        o.present_window = NULL; a.kind = CIUKI_DRM_PRESENT; a.resource = 0;
+        puts("mach64 owner PRESENT_WINDOW (fx-gpuhist round 24): front/back plane offsets to the owner's per-box copy, "
+             "boxes past the window or too many refused by the glue before the owner, owner refusals without quarantine, "
+             "no box = the proof alone PASS");
+    }
     unsigned held = m->allocations, unreserved = unreserves;
     m->vram[active.back - 1] ^= 1; a.kind = CIUKI_DRM_CLOSE;
     assert(drm_dispatch(s, 10, &a, NULL, 0, &fb, true) == -5 && s->drm && m->allocations == held && unreserves == unreserved);

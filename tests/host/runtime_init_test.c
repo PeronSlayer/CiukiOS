@@ -110,6 +110,7 @@ static uint32_t expected_flags;
 static int fb_result, input_result, bios_result, adapter_result, ata_result;
 static bool usb_blocked;
 static bool disk, quarantined, fail_expected;
+static bool install_allowed = true;
 static struct fb_device display;
 struct ciuki_boot_info g_boot;
 
@@ -132,9 +133,12 @@ int ata_init(void) { called('A'); return ata_result; }
 
 struct ata_device *ata_device_get(unsigned c, unsigned u)
 {
-    static struct ata_device d;
+    static struct ata_channel channel;
+    static struct ata_device d = { .channel = &channel };
     return disk && !c && !u ? &d : 0;
 }
+bool ata_setup_install_allowed(const struct ata_device *d)
+{ CHECK(d && d == ata_device_get(0, 0)); return install_allowed; }
 static unsigned finished_checks;
 unsigned registry_check_leaks(const char *owner) {
     CHECK(owner != 0);
@@ -155,7 +159,9 @@ const struct resource *registry_get(unsigned i)
 }
 void i8042_snapshot(struct i8042_stats *out)
 {
-    *out = (struct i8042_stats){ .active = drivers_input_firmware() ? !bios_result && !adapter_result : !input_result };
+    /* fx-e500in: a native-first failure hands the controller back (i8042.c). */
+    *out = (struct i8042_stats){ .active = drivers_input_firmware() ? !bios_result && !adapter_result : !input_result,
+                                 .handback = !drivers_input_firmware() && drivers_input_native_first() && input_result };
 }
 void fwinput_backend_state(struct fwinput_backend_state *out)
 {
@@ -413,7 +419,9 @@ static void verify(const char *expected, unsigned optional, const char *fb, cons
     }
     CHECK(!strcmp(saved[0].reason, state.fb_called ? "boot_console" : "safe_text_console"));
     CHECK(saved[0].required == state.safe && saved[1].required);
-    CHECK(!strcmp(saved[1].reason, state.input_fallback ? "firmware_failed_native_fallback" : state.firmware ? "firmware" : "native"));
+    CHECK(!strcmp(saved[1].reason, state.input_fallback ? "firmware_failed_native_fallback" :
+                  state.input_handback ? "native_failed_firmware_fallback" : state.firmware ? "firmware" :
+                  state.native_first ? "native_first" : "native"));
     CHECK(!strcmp(saved[2].reason, state.safe ? "safe_mode" : "native_discovery"));
     CHECK(saved[2].present == (disk && state.ata_called) && saved[2].quarantined == (quarantined && state.ata_called));
     struct activation_entry ledger[ACTIVATION_LEDGER_MAX];
@@ -490,37 +498,50 @@ static void input_decision_table(void)
         adapter_result = adapter_fail ? -12 : 0;
         input_result = native_fail ? -5 : 0;
         struct ciuki_boot_info request = g_boot;
-        bool first_firmware = forced || detected || safe;
+        /* fx-e500in: the loader platform match (DETECTED) probes native first
+         * and uses the firmware path only after the driver handed back. */
+        bool first_firmware = forced || safe;
+        bool native_first = detected && !first_firmware;
         bool fallback = first_firmware && (bios_fail || adapter_fail);
-        bool firmware = first_firmware && !fallback;
-        int error = firmware ? 0 : input_result;
-        CHECK(drivers_input_firmware() == first_firmware);
+        bool handback = native_first && native_fail;
+        bool firmware = (first_firmware && !fallback) || handback;
+        int firmware_result = bios_fail ? bios_result : adapter_fail ? adapter_result : 0;
+        int error = handback ? firmware_result : firmware ? 0 : input_result;
+        CHECK(drivers_input_firmware() == first_firmware && drivers_input_native_first() == native_first);
         drivers_init();
         CHECK(!memcmp(&request, &g_boot, sizeof(request)));
         CHECK(state.firmware == firmware && drivers_input_firmware() == firmware);
+        CHECK(state.native_first == native_first && state.input_handback == handback && drivers_input_handback() == handback);
         CHECK(state.input_fallback == fallback && state.input_error == error);
-        CHECK(state.firmware_error == (fallback ? (bios_fail ? bios_result : adapter_result) : 0));
+        CHECK(state.native_error == (handback ? input_result : 0));
+        CHECK(state.firmware_error == (fallback || handback ? firmware_result : 0));
         CHECK(usb_blocked == firmware && drivers_activation_ordered());
         const struct activation_entry *e = drivers_activation_get(1);
         CHECK(e && e->seq == 3 && e->required && e->safe_flag_before == !!safe);
         CHECK(e->error == error && !strcmp(e->result, error ? "failed" : "ready"));
-        CHECK(!strcmp(e->reason, fallback ? "firmware_failed_native_fallback" : firmware ? "firmware" : "native"));
+        CHECK(!strcmp(e->reason, fallback ? "firmware_failed_native_fallback" : handback ? "native_failed_firmware_fallback" :
+                      firmware ? "firmware" : native_first ? "native_first" : "native"));
         char expected[16] = "F";
-        strcat(expected, !first_firmware ? "N" : !fallback ? "BW" : bios_fail ? "BHN" : "BWHN");
+        strcat(expected, handback ? (bios_fail ? "NB" : "NBW") : !first_firmware ? "N" :
+                         !fallback ? "BW" : bios_fail ? "BHN" : "BWHN");
         if (!safe) strcat(expected, "A");
         strcat(expected, "S");
         CHECK(!strcmp(order, expected));
-        bool unknown = false;
-        for (unsigned i = 0; i < logs; i++)
+        bool unknown = false, platform = false, fell_back = false;
+        for (unsigned i = 0; i < logs; i++) {
             unknown |= strstr(log_lines[i], "[init] input_policy=firmware source=unknown action=native") != 0;
-        CHECK(unknown == (policy && !first_firmware));
+            platform |= strstr(log_lines[i], "source=platform action=native_first fallback=firmware") != 0;
+            fell_back |= strstr(log_lines[i], "[init] input fallback=firmware native_error=-5") != 0;
+        }
+        CHECK(unknown == (policy && !first_firmware && !native_first));
+        CHECK(platform == native_first && fell_back == handback);
         unsigned before = calls;
         drivers_init();
         CHECK(calls == before);
         rows++;
     }
     CHECK(rows == 128);
-    printf("input decision table: %u rows (policy/forced/detected/safe/BIOS/adapter/native, USB, ledger, request preserved) PASS\n", rows);
+    printf("input decision table: %u rows (policy/forced/detected/safe/BIOS/adapter/native, native-first handback, USB, ledger, request preserved) PASS\n", rows);
 }
 
 static void safe_sweep_tests(void)
@@ -558,6 +579,7 @@ int main(void)
     reset(0, false, true); disk = setup_requested = true;
     storage_init();
     CHECK(system_storage->setup_mode && system_storage->volumes[4].fat.readonly);
+    CHECK(!system_storage->raw[0].install_refused);
     CHECK(!writer_creates && !writer_starts && !write_enables && !log_starts && !pagefile_binds);
     CHECK(setup_media_calls == 1 && setup_record_calls == 1 && optical_starts == 1);
     storage_init();
@@ -570,8 +592,10 @@ int main(void)
      * was before; the rest of storage_init (activation records, optical
      * poller, boot services, writer) still runs. */
     reset(0, false, true); disk = true; add_disks_error = -FS_ENOMEM;
+    install_allowed = false;
     unsigned creates = writer_creates, starts = writer_starts, opticals = optical_starts;
     storage_init();
+    CHECK(system_storage->raw[0].install_refused);
     CHECK(add_disks_calls == 2 && system_storage->disk_errors[0] == -FS_ENOMEM && !system_storage->volumes[2].present);
     CHECK(writer_creates == creates + 2 && writer_starts == starts + 2 && optical_starts == opticals + 1);
     CHECK(drivers_activation_count() == 2);

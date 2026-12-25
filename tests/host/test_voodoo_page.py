@@ -47,6 +47,7 @@ class VoodooPageTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn('voodoo settings: PASS', r.stderr)
 
+    @unittest.skipIf(os.environ.get("CIUKI_SKIP_I386") == "1", "i386 Glide loader: lead reruns outside sandbox")
     def test_glideenv_loader(self):
         glide = load('voodoo_glide_runner', ROOT / 'tests/host/test_voodoo_glide.py')
         case = glide.VoodooGlide('test_1_recipe_and_patches')
@@ -65,7 +66,7 @@ class VoodooPageTests(unittest.TestCase):
             env = dict(os.environ, TMPDIR=temp, ASAN_OPTIONS='detect_leaks=0')
             binary = folder / 'control'
             icons = load('voodoo_icons', ROOT / 'tests/host/desktop/icon_assets.py')
-            sources = ['tests/host/desktop/voodoo_page_test.c', 'apps/control/app.c', 'src/kernel/lib/sha256.c',
+            sources = ['tests/host/desktop/voodoo_page_test.c', 'apps/control/app.c', 'apps/libprint/netware_config.c', 'apps/libprint/pointprint_nds_name.c', 'src/kernel/lib/sha256.c',
                        'apps/desktop/power_policy.c', 'apps/systools/devctl.c', 'apps/systools/profiles.c',
                        'apps/control/driver_pack_ui.c', 'apps/control/display.c', 'apps/control/fonts.c',
                        'sdk/libfont/font.c', 'apps/libdeskui/text_ttf.c', 'apps/desktop/protocol.c',

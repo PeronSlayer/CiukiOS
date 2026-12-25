@@ -91,12 +91,19 @@ static void device_audio_poll(void) { }
 static bool producer_over;
 static bool producer_turn(const struct task *t) { (void)t; return false; }
 static void producer_advance(void) { }
+/* fx-duke3dperf round 3 helpers of the extracted sched_tick; the foreground
+ * VM's slice is covered by dos_foreground_share_test.c. */
+static const struct task *fg_vm;
+static uint64_t fg_bg_end;
+static bool tick_reached(uint64_t deadline) { return g_ticks - deadline < (1ull << 63); }
 
 void task_start(struct task *t) { t->state=T_READY;rq_push(t); }
 #include <ciuki/work.h>
 static kwork_fn signal_work;
 static void *signal_arg;
 bool kwork_queue(kwork_fn fn,void *arg) { signal_work=fn;signal_arg=arg;return true; }
+/* fx-irqchain: the timer service is a latch (work.h); the same one deferred callback here. */
+void kwork_latch_raise(struct kwork_latch *latch) { signal_work=latch->fn;signal_arg=latch->arg; }
 static uint32_t read_eflags(void) { return 0x200; }
 static uint32_t irq_save(void) { return 0x200; }
 static void irq_restore(uint32_t f) { (void)f; }

@@ -357,6 +357,21 @@ static int32_t damage_backend_call(void *record,DWORD bytes) {
   }
   return ui_kernel_call(record,bytes);
 }
+/* A second synchronous UpdateWindow must already be on the wire when
+ * it returns, even if the caller now computes indefinitely. Keep the
+ * original paced damage test with an ordinary drawing DC in that frame. */
+static UINT damage_within_frame(UINT first,const RECT *b) {
+  ui_kernel_pause(5);
+  CHECK(InvalidateRect(windows[0],b,0) && UpdateWindow(windows[0]));
+  /* B intersects the child at (5,5) as in test_paint. Its synchronous
+   * redraw may share the parent's damage packet or send its own. */
+  UINT completed=sent_count(DESK_DAMAGE);
+  CHECK(completed==first+1 || completed==first+2);
+  HDC dc=GetDC(windows[0]);CHECK(dc);
+  CHECK(fill(dc,b,(HBRUSH)1) && ReleaseDC(windows[0],dc));
+  CHECK(sent_count(DESK_DAMAGE)==completed);
+  return completed;
+}
 static void test_damage_before_wait(void) {
   discard();u32_flush();ui_kernel_pause(40);
   u32_backend.call=damage_backend_call;damage_waits=0;
@@ -365,9 +380,7 @@ static void test_damage_before_wait(void) {
   CHECK(InvalidateRect(windows[0],&a,0) && UpdateWindow(windows[0]));
   UINT first=sent_count(DESK_DAMAGE);
   CHECK(first==before+1); /* the pacing window has passed: published at EndPaint */
-  ui_kernel_pause(5);
-  CHECK(InvalidateRect(windows[0],&b,0) && UpdateWindow(windows[0]));
-  CHECK(sent_count(DESK_DAMAGE)==first); /* paced while the thread keeps running */
+  first=damage_within_frame(first,&b);
   uint64_t deadline;
   ui_kernel_idle_begin(UINT32_MAX);
   CHECK(MsgWaitForMultipleObjectsEx(0,0,30,QS_ALLINPUT,MWMO_INPUTAVAILABLE)==W32_WAIT_TIMEOUT);
@@ -377,9 +390,7 @@ static void test_damage_before_wait(void) {
   ui_kernel_pause(40);
   CHECK(InvalidateRect(windows[0],&a,0) && UpdateWindow(windows[0]));
   UINT again=sent_count(DESK_DAMAGE);
-  ui_kernel_pause(5);
-  CHECK(InvalidateRect(windows[0],&b,0) && UpdateWindow(windows[0]));
-  CHECK(sent_count(DESK_DAMAGE)==again);
+  again=damage_within_frame(again,&b);
   MSG m;
   CHECK(!PeekMessageA(&m,0,0,0,PM_REMOVE) && sent_count(DESK_DAMAGE)==again+1);
   u32_backend.call=ui_kernel_call;discard();

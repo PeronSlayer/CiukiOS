@@ -412,12 +412,16 @@ static void unlinked_failure_checks(void) {
         volumes[0].publication_observer=reclaim_observe;
         device_flush=disk[0].dev.flush; disk[0].dev.flush=reclaim_flush;
         int error=locked_truncate(writer,4096);
+        /* Ordinary truncate accepts cache state; inject the media flush
+         * failure at its explicit durability boundary. */
+        if (!error) error=locked_sync(writer);
         disk[0].dev.flush=device_flush; volumes[0].publication_observer=0;
         fs_request_leave(&scope); reclaim_cancelled=false;
         CHECK(reclaim_seen && !fail_reclaim_flush && error==px_error(cancelled ? -VFS_ECANCELLED : -FS_EAGAIN));
         CHECK(!volumes[0].readonly && !volumes[0].transactions && !cache.reserved_bytes);
         CHECK(reader->node->entry.first!=unlinked_old_first && reader->node->entry.size==4096 &&
             reader->node->entry.chain_generation!=unlinked_old_generation);
+        CHECK(!locked_sync(writer));
         /* Both old cursors are still present. Allocate the freed clusters
          * to a distinct file before either reader gets to refresh them. */
         CHECK(writer->fat_cursor.generation==unlinked_old_generation && reader->fat_cursor.generation==unlinked_old_generation);

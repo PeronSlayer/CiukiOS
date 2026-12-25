@@ -4,6 +4,7 @@ from pathlib import Path
 import hashlib
 import json
 import os
+import runpy
 import subprocess
 import tempfile
 import unittest
@@ -28,7 +29,8 @@ class StartupDiskTests(unittest.TestCase):
         parent=ROOT/'build/host';parent.mkdir(exist_ok=True,parents=True)
         with tempfile.TemporaryDirectory(prefix='form-policy-',dir=parent) as directory:
             work=Path(directory);tree=work/'netsurf/content/handlers/html';tree.mkdir(parents=True)
-            source=ROOT/'build/external/netsurf-all-3.11/netsurf/content/handlers/html/form.c'
+            recipe=runpy.run_path(str(ROOT/'sdk/netsurf/build.py'))
+            source=recipe['sources']()['archive']/'netsurf/content/handlers/html/form.c'
             (tree/'form.c').write_bytes(source.read_bytes())
             subprocess.run(['patch','--batch','--fuzz=0','-p1','-i',str(ROOT/'sdk/netsurf/patches/0026-fx-bc-form-policy.patch')],cwd=work,check=True)
             patched=(tree/'form.c').read_text()
@@ -61,10 +63,11 @@ class StartupDiskTests(unittest.TestCase):
             from zipfile import ZipFile
             notices=[]
             for row in json.loads((ROOT/'third_party/freedos/1.3/RESCUE.json').read_text()):
-                with ZipFile(ROOT/'third_party/drivers'/row['archive']) as z:
+                self.assertFalse(row['archive'].startswith('third_party/drivers/'),row['archive'])
+                with ZipFile(ROOT/row['archive']) as z:
                     for name,digest in row['members'].items():
                         data=z.read(name);self.assertEqual(hashlib.sha256(data).hexdigest(),digest)
-                        if name.lower().endswith(('.sys','.com')):(work/name.upper()).write_bytes(data)
+                        if name.lower().endswith(('.sys','.com')):(work/Path(name).name.upper()).write_bytes(data)
                         else:notices.append(data)
             (work/'CDNOTICE.TXT').write_bytes(b'\r\n\r\n'.join(notices))
             import runpy

@@ -26,11 +26,27 @@ class Radeon3DTests(unittest.TestCase):
             'src/kernel/drivers/video/render3d.c','src/kernel/drivers/video/render3d_scalar.c','src/kernel/drivers/video/render3d_native.c'])
     def test_differential(self):
         subprocess.run([str(self.backend())],check=True)
-    def test_fullsize(self):
-        subprocess.run([str(self.backend()),'fullsize'],check=True)
+    # The full-size probes of both families at 640x480, 800x600 and 1024x768
+    # (the backend's "fullsize" run), one family and size range per test so
+    # that each fits a 15-minute host-test bound (fx-hostfix round 2).
+    def fullsize(self, family, sizes):
+        binary=self.backend()
+        for width,height in sizes:
+            subprocess.run([str(binary),'fullsize',str(family),str(width),str(height)],check=True)
+    def test_fullsize_r100(self):
+        self.fullsize(0,((640,480),(800,600)))
+    def test_fullsize_r100_xga(self):
+        self.fullsize(0,((1024,768),))
+    def test_fullsize_r200(self):
+        self.fullsize(1,((640,480),(800,600)))
+    def test_fullsize_r200_xga(self):
+        self.fullsize(1,((1024,768),))
     def test_precision_not_gated(self):
         # fx-trust-hw, owner decision 2026-11-10 (diagnostics, real faults refuse).
         subprocess.run([str(self.backend()),'nogate'],check=True)
+    def test_resident_heap_lifetime(self):
+        binary=self.build('resident-owner',['tests/host/radeon3d_resident_test.c'])
+        subprocess.run([str(binary)],check=True)
     def test_owner(self):
         binary=self.build('owner',['tests/host/radeon3d_owner_test.c','src/kernel/lib/fmt.c',
             'src/kernel/drivers/video/attempt.c','src/kernel/drivers/video/render3d.c',

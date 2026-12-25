@@ -66,7 +66,7 @@ msgid "Add New Hardware Wizard"
 msgstr "Installazione guidata nuovo hardware"
 
 #: apps/systools/devctl.c
-msgid "Do you want Windows to search for your new hardware?"
+msgid "Do you want CiukiOS to search for your new hardware?"
 msgstr "Cercare automaticamente il nuovo hardware?"
 
 #: apps/systools/devctl.c
@@ -260,8 +260,12 @@ msgstr "È necessario l'accesso di amministratore. Gestione disco è in sola let
 
 #: apps/systools/diskmgmt_view.c
 #, c-format
-msgid "Disk %u  %s  %.26s"
-msgstr "Disco %u  %s  %.26s"
+msgid "Disk %u"
+msgstr "Disco %u"
+
+#: apps/systools/diskmgmt_view.c
+msgid "Local Disk"
+msgstr "Disco locale"
 
 #: apps/systools/diskmgmt_view.c
 msgid "Data"
@@ -574,12 +578,12 @@ msgstr "Non installato"
 #, c-format
 msgid "%u PC Card socket(s)"
 msgid_plural "%u PC Card socket(s)"
-msgstr[0] "%u slot PC Card"
-msgstr[1] "%u slot PC Card"
+msgstr[0] "%u slot PCMCIA"
+msgstr[1] "%u slot PCMCIA"
 
 #: apps/systools/profiles.c
 msgid "No PC Card sockets are installed."
-msgstr "Nessuno slot PC Card installato."
+msgstr "Nessuno slot PCMCIA installato."
 
 #: apps/systools/profiles.c
 msgid "System resources are low, which reduces performance."
@@ -600,7 +604,7 @@ msgstr "Risorse di sistema: %u%%\nRisorse utente: %u%%\nRisorse GDI: %u%%"
 
 #: apps/systools/resmeter_main.c apps/systools/sysinfo.c apps/systools/sysinfo_view.c
 msgid "Resource Meter"
-msgstr "Indicatore risorse"
+msgstr "Misuratore risorse"
 
 #: apps/systools/resmeter_view.c
 msgid "System:"
@@ -1636,6 +1640,10 @@ msgid "Ports"
 msgstr "Porte"
 
 #: apps/systools/sysinfo.c
+msgid "PCMCIA socket"
+msgstr "Slot PCMCIA"
+
+#: apps/systools/sysinfo.c
 msgid "Working properly"
 msgstr "Funziona correttamente"
 
@@ -1717,13 +1725,18 @@ msgstr "Risorse hardware"
 
 #: apps/systools/sysinfo.c
 #, c-format
-msgid "IRQ shared: %s / %s"
-msgstr "IRQ condiviso: %s / %s"
+msgid "Conflict: %s / %s"
+msgstr "Conflitto: %s / %s"
 
 #: apps/systools/sysinfo.c
 #, c-format
-msgid "Conflict: %s / %s"
-msgstr "Conflitto: %s / %s"
+msgid "IRQs %llu"
+msgstr "IRQ %llu"
+
+#: apps/systools/sysinfo.c
+#, c-format
+msgid "IRQ shared: %s"
+msgstr "IRQ condiviso: %s"
 
 #: apps/systools/sysinfo.c
 msgid "No conflicts"

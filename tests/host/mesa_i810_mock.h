@@ -17,6 +17,8 @@ struct mock {
     unsigned submissions,draws,clears,swaps,tex[2],uploads,spans;
     uint32_t blend,depth,filter[2],wrap[2],clip[2];
     uint32_t draw_target;
+    uint32_t swap_source,swap_destination; /* fx-d3d89 round 2: the last swap blit's planes */
+    uint32_t tex_address[2]; /* fx-chromefin part 15: each unit's last texture map address */
 };
 static void *allocate(void *ctx,size_t n) { (void)ctx;return calloc(1,n); }
 static void deallocate(void *ctx,void *p) { (void)ctx;free(p); }
@@ -41,7 +43,7 @@ static int submit(void *ctx,const uint32_t *p,unsigned n) {
             assert(!(sizes & (log2?~0x800f000fu:~0x01ff01ffu)));
             unsigned pitch=8u<<(p[at]&15),h=log2?1u<<((sizes>>16)&15):((sizes>>16)&511u)+1u;
             assert(p[at+2]>=m->config.texture && (uint64_t)p[at+2]+pitch*h<=m->config.texture+m->config.texture_bytes);
-            m->tex[unit]++;count=3;
+            m->tex[unit]++;m->tex_address[unit]=p[at+2];count=3;
         } else if((op&0xff000000u)==0x7f000000u) {
             count=(op&0x3ffffu)+1;assert(count>=12);m->draws++;
         } else if(op==0x50000003u) {
@@ -49,6 +51,7 @@ static int submit(void *ctx,const uint32_t *p,unsigned n) {
         } else if(op==0x50c00004u) {
             assert(p[at+2]>=m->config.front && p[at+2]<m->config.back);
             assert(p[at+4]>=m->config.back && p[at+4]<m->config.depth);m->swaps++;count=5;
+            m->swap_destination=p[at+2];m->swap_source=p[at+4];
         } else {
             assert((op>>29)==3 && ((op>>24)&31)<29);
             if((op&0xff000000u)==0x68000000u)m->blend=op;

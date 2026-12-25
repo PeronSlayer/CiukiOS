@@ -10,8 +10,38 @@ msgstr ""
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
 #: apps/printers/main.c
+msgid "Documents of this printer are still being canceled. Try again in a moment."
+msgstr "I documenti di questa stampante sono ancora in fase di annullamento. Riprovare tra un momento."
+
+#: apps/printers/main.c
+msgid "You do not have permission to delete this printer. Only an administrator can delete a local printer; you can delete your own network printers."
+msgstr "Non si dispone dell'autorizzazione per eliminare questa stampante. Solo un amministratore può eliminare una stampante locale; è possibile eliminare le proprie stampanti di rete."
+
+#: apps/printers/main.c
+#, c-format
+msgid "Printer \"%s\" deleted. Its installed driver could not be released: %s."
+msgstr "Stampante \"%s\" eliminata. Il driver installato non è stato rilasciato: %s."
+
+#: apps/printers/main.c
+#, c-format
+msgid "Printer \"%s\" deleted."
+msgstr "Stampante \"%s\" eliminata."
+
+#: apps/printers/main.c
+msgid "CiukiOS test page\nIf you can read this, the printer driver and the print queue work.\n"
+msgstr "Pagina di prova di CiukiOS\nSe è possibile leggere questo testo, il driver di stampante e la coda di stampa funzionano.\n"
+
+#: apps/printers/main.c
+msgid "Test page"
+msgstr "Pagina di prova"
+
+#: apps/printers/main.c
 msgid "Cannot start print queue worker."
 msgstr "Impossibile avviare il processo della coda di stampa."
+
+#: apps/printers/main.c
+msgid "Working..."
+msgstr "Operazione in corso..."
 
 #: apps/printers/main.c
 msgid " (Default)"
@@ -26,6 +56,15 @@ msgid " [Offline]"
 msgstr " [Non in linea]"
 
 #: apps/printers/main.c
+msgid " [Raw only]"
+msgstr " [Solo dati non elaborati]"
+
+#: apps/printers/main.c
+#, c-format
+msgid "%llu bytes"
+msgstr "%llu byte"
+
+#: apps/printers/main.c
 msgid "Print jobs continue in the background. Offline jobs retry automatically."
 msgstr "La stampa prosegue in background. I processi non in linea vengono ritentati automaticamente."
 
@@ -35,7 +74,7 @@ msgstr "Utilizza stampante in linea"
 
 #: apps/printers/main.c
 msgid "Use Printer Offline"
-msgstr "Utilizza stampante non in linea"
+msgstr "Usa stampante non in linea"
 
 #: apps/printers/main.c
 msgid "Resume Printer"
@@ -43,11 +82,16 @@ msgstr "Riprendi stampante"
 
 #: apps/printers/main.c
 msgid "Pause Printer"
-msgstr "Sospendi stampante"
+msgstr "Interrompi stampante"
 
 #: apps/printers/main.c
 msgid "No printers are installed. Choose Add Printer to install one."
 msgstr "Nessuna stampante installata. Scegliere Aggiungi stampante per installarne una."
+
+#: apps/printers/main.c
+#, c-format
+msgid "Driver from disk: %s"
+msgstr "Driver da disco: %s"
 
 #: apps/printers/main.c
 msgid "Network path or queue name, for example \\\\server\\printer:"
@@ -60,6 +104,197 @@ msgstr "Porta o file di output:"
 #: apps/printers/main.c
 msgid "My Printer"
 msgstr "La mia stampante"
+
+#: apps/printers/main.c
+msgid "Enter a user name and a password of at most 127 characters."
+msgstr "Immettere un nome utente e una password di al massimo 127 caratteri."
+
+#: apps/printers/main.c
+#, c-format
+msgid "Enter the network password for %s"
+msgstr "Immettere la password di rete per %s"
+
+#: apps/printers/main.c
+msgid "OK"
+msgstr "OK"
+
+#: apps/printers/main.c
+msgid "Cancel"
+msgstr "Annulla"
+
+#: apps/printers/main.c
+msgid "Enter Network Password"
+msgstr "Immissione password di rete"
+
+#: apps/printers/main.c
+msgid "User name:"
+msgstr "Nome utente:"
+
+#: apps/printers/main.c
+msgid "Password:"
+msgstr "Password:"
+
+#: apps/printers/main.c
+msgid "The password is checked with the server for the documents waiting for this printer. Type GUEST with no password to use the guest account."
+msgstr "La password viene verificata con il server per i documenti in attesa di questa stampante. Digitare GUEST senza password per usare l'account Guest."
+
+#: apps/printers/main.c
+msgid "The network password is not correct. Try again."
+msgstr "La password di rete non è corretta. Riprovare."
+
+#: apps/printers/main.c
+msgid "Save this password in your password list"
+msgstr "Salva questa password nell'elenco password"
+
+#: apps/printers/main.c
+msgid "The user name or password is too long."
+msgstr "Il nome utente o la password è troppo lungo."
+
+#: apps/printers/main.c
+msgid "Printer setup canceled."
+msgstr "Installazione della stampante annullata."
+
+#: apps/printers/main.c
+#, c-format
+msgid "The file %s on the disk labeled %s cannot be found. Make sure the disk is inserted, and then click Retry, or click Browse to locate the file."
+msgstr "Impossibile trovare il file %s sul disco denominato %s. Verificare che il disco sia inserito e fare clic su Riprova, oppure su Sfoglia per cercare il file."
+
+#: apps/printers/main.c
+#, c-format
+msgid "Please insert the disk labeled %s, and then click Retry, or click Browse to choose where its files are."
+msgstr "Inserire il disco denominato %s e fare clic su Riprova, oppure su Sfoglia per scegliere dove si trovano i file."
+
+#: apps/printers/main.c
+msgid "Retry"
+msgstr "Riprova"
+
+#: apps/printers/main.c
+msgid "Browse..."
+msgstr "Sfoglia..."
+
+#: apps/printers/main.c
+msgid "Add Printer - Insert Disk"
+msgstr "Aggiungi stampante - Inserire il disco"
+
+#: apps/printers/main.c
+msgid "The file the installation needs"
+msgstr "Il file necessario per l’installazione"
+
+#: apps/printers/main.c
+msgid "Locate File"
+msgstr "Trova file"
+
+#: apps/printers/main.c
+msgid "Printer installation files (*.inf)"
+msgstr "File di installazione della stampante (*.inf)"
+
+#: apps/printers/main.c
+msgid "Have Disk"
+msgstr "Disco driver"
+
+#: apps/printers/main.c
+msgid "Select the manufacturer and model of your printer, and then click OK."
+msgstr "Selezionare il produttore e il modello della stampante, quindi scegliere OK."
+
+#: apps/printers/main.c
+msgid "Manufacturers"
+msgstr "Produttori"
+
+#: apps/printers/main.c
+msgid "Printers"
+msgstr "Stampanti"
+
+#: apps/printers/main.c
+msgid "Choose an installation INF on a local disk or mounted installation media."
+msgstr "Scegliere un file INF di installazione su un disco locale o un supporto di installazione montato."
+
+#: apps/printers/main.c
+msgid "No printer models were found in that folder. Choose the folder of the manufacturer's installation disk."
+msgstr "Nessun modello di stampante trovato in questa cartella. Scegliere la cartella del disco di installazione del produttore."
+
+#: apps/printers/main.c
+msgid "That folder lists too many printer models or installation files."
+msgstr "Questa cartella contiene troppi modelli di stampante o file di installazione."
+
+#: apps/printers/main.c
+#, c-format
+msgid "Cannot read the installation disk: %s."
+msgstr "Impossibile leggere il disco di installazione: %s."
+
+#: apps/printers/main.c
+msgid "Choose Finish to install the printer driver from the disk."
+msgstr "Scegliere Fine per installare il driver della stampante dal disco."
+
+#: apps/printers/main.c
+msgid "Only an administrator can install a printer driver from this computer's disks. Nothing was installed."
+msgstr "Solo un amministratore può installare un driver di stampante dai dischi di questo computer. Non è stato installato nulla."
+
+#: apps/printers/main.c
+msgid "Setup of this printer is already running in another window."
+msgstr "L'installazione di questa stampante è già in corso in un'altra finestra."
+
+#: apps/printers/main.c
+msgid "Cannot start the printer driver installation."
+msgstr "Impossibile avviare l'installazione del driver di stampante."
+
+#: apps/printers/main.c
+msgid "Continue"
+msgstr "Continua"
+
+#: apps/printers/main.c
+#, c-format
+msgid "Install the printer driver \"%s\" from %s for the printer \"%s\"?"
+msgstr "Installare il driver della stampante \"%s\" da %s per la stampante \"%s\"?"
+
+#: apps/printers/main.c
+msgid "Add Printer"
+msgstr "Aggiungi stampante"
+
+#: apps/printers/main.c
+msgid "Canceling printer setup..."
+msgstr "Annullamento dell’installazione della stampante..."
+
+#: apps/printers/main.c
+msgid "The printer selection changed. Choose Finish to try again."
+msgstr "La stampante selezionata è cambiata. Scegliere Fine per riprovare."
+
+#: apps/printers/main.c
+msgid "Yes"
+msgstr "Sì"
+
+#: apps/printers/main.c
+msgid "No"
+msgstr "No"
+
+#: apps/printers/main.c
+msgid "The installed driver is newer than the driver on the server. Replace it with the older driver?"
+msgstr "Il driver installato è più recente di quello presente sul server. Sostituirlo con il driver meno recente?"
+
+#: apps/printers/main.c
+msgid "The installed driver is used by other printers. Remove them or keep the existing driver."
+msgstr "Il driver installato è usato da altre stampanti. Rimuoverle oppure mantenere il driver esistente."
+
+#: apps/printers/main.c
+#, c-format
+msgid "Cannot install the printer: %s. No printer was added."
+msgstr "Impossibile installare la stampante: %s. Nessuna stampante aggiunta."
+
+#: apps/printers/main.c
+msgid "No installation file in that folder describes the printer driver. Nothing was installed."
+msgstr "Nessun file di installazione in quella cartella descrive il driver di stampante. Non è stato installato nulla."
+
+#: apps/printers/main.c
+msgid "Select a driver for this printer from your installation media."
+msgstr "Selezionare un driver per questa stampante dal supporto di installazione."
+
+#: apps/printers/main.c
+#, c-format
+msgid "No password was entered. Documents for %s wait on this computer."
+msgstr "Non è stata immessa alcuna password. I documenti per %s restano in attesa su questo computer."
+
+#: apps/printers/main.c
+msgid "The selected printer is no longer available."
+msgstr "La stampante selezionata non è più disponibile."
 
 #: apps/printers/main.c
 msgid "The password is too long."
@@ -86,6 +321,10 @@ msgid "Drop files only; folders and unreadable paths cannot be printed."
 msgstr "Rilasciare solo file; non è possibile stampare cartelle e percorsi illeggibili."
 
 #: apps/printers/main.c
+msgid "The selected printer driver will be used."
+msgstr "Verrà utilizzato il driver di stampante selezionato."
+
+#: apps/printers/main.c
 msgid "Connect applies to network printers (\\\\server\\printer)."
 msgstr "Connetti si applica solo alle stampanti di rete (\\\\server\\stampante)."
 
@@ -93,10 +332,6 @@ msgstr "Connetti si applica solo alle stampanti di rete (\\\\server\\stampante).
 #, c-format
 msgid "Password for %s:"
 msgstr "Password per %s:"
-
-#: apps/printers/main.c
-msgid "Enter Network Password"
-msgstr "Immissione password di rete"
 
 #: apps/printers/main.c
 msgid "Capture Printer Port"
@@ -107,12 +342,24 @@ msgid "Send this CiukiDOS-mode port to the selected printer (LPT1, LPT2 or LPT3)
 msgstr "Inviare questa porta della modalità CiukiDOS alla stampante selezionata (LPT1, LPT2 o LPT3). Lasciarla vuota per terminare la cattura."
 
 #: apps/printers/main.c
-msgid "Printers"
-msgstr "Stampanti"
+#, c-format
+msgid "Are you sure you want to delete '%s'? Its %u waiting document will be canceled."
+msgid_plural "Are you sure you want to delete '%s'? Its %u waiting documents will be canceled."
+msgstr[0] "Eliminare '%s'? Il documento in attesa (%u) verrà annullato."
+msgstr[1] "Eliminare '%s'? I documenti in attesa (%u) verranno annullati."
+
+#: apps/printers/main.c
+#, c-format
+msgid "Are you sure you want to delete '%s'?"
+msgstr "Eliminare '%s'?"
+
+#: apps/printers/main.c
+msgid "Delete Printer"
+msgstr "Elimina stampante"
 
 #: apps/printers/main.c
 msgid "Documents print in the background. Use Printer Offline keeps jobs on this computer. Resume or Restart a document from the Document menu."
-msgstr "I documenti vengono stampati in background. Utilizza stampante non in linea mantiene i processi su questo computer. Per riprendere o riavviare un documento, usare il menu Documento."
+msgstr "I documenti vengono stampati in background. Usa stampante non in linea mantiene i processi su questo computer. Per riprendere o riavviare un documento, usare il menu Documento."
 
 #: apps/printers/main.c
 msgid "Enter a printer name and an absolute port/file path or a UNC printer name."
@@ -123,8 +370,124 @@ msgid "Enter the network path of the printer, for example \\\\server\\printer."
 msgstr "Immettere il percorso di rete della stampante, ad esempio \\\\server\\stampante."
 
 #: apps/printers/main.c
-msgid "The selected printer is no longer available."
-msgstr "La stampante selezionata non è più disponibile."
+msgid "Enter a local port or an absolute output file path for this printer."
+msgstr "Immettere una porta locale o il percorso assoluto di un file di output per questa stampante."
+
+#: apps/printers/main.c
+msgid "The port is not valid for a local printer."
+msgstr "La porta non è valida per una stampante locale."
+
+#: apps/printers/main.c
+msgid "Printer driver setup canceled."
+msgstr "Installazione del driver di stampante annullata."
+
+#: apps/printers/main.c
+#, c-format
+msgid "A program asks to install the printer driver \"%s\" from %s. Continue?"
+msgstr "Un programma richiede di installare il driver di stampante \"%s\" da %s. Continuare?"
+
+#: apps/printers/main.c
+msgid "Add Printer Driver"
+msgstr "Aggiungi driver di stampante"
+
+#: apps/printers/main.c
+msgid "Do you want your Windows-based programs to use this printer as the default printer?"
+msgstr "Usare questa stampante come stampante predefinita per i programmi Windows?"
+
+#: apps/printers/main.c
+msgid "Keep existing driver (recommended)"
+msgstr "Mantieni il driver esistente (consigliato)"
+
+#: apps/printers/main.c
+msgid "Replace existing driver"
+msgstr "Sostituisci il driver esistente"
+
+#: apps/printers/main.c
+#, c-format
+msgid "A driver for %s is already installed on this computer. Replacing it can affect other printers that use it."
+msgstr "Un driver per %s è già installato in questo computer. Sostituirlo può influire sulle altre stampanti che lo usano."
+
+#: apps/printers/main.c
+msgid "The digital signature of the driver software is not valid."
+msgstr "La firma digitale del software del driver non è valida."
+
+#: apps/printers/main.c
+msgid "The digital signature of the driver software could not be verified."
+msgstr "Impossibile verificare la firma digitale del software del driver."
+
+#: apps/printers/main.c
+msgid "The driver software has not been digitally signed."
+msgstr "Il software del driver non è firmato digitalmente."
+
+#: apps/printers/main.c
+#, c-format
+msgid "%s Installing it can make this computer unstable. Do you want to continue the installation?"
+msgstr "%s L'installazione può rendere instabile il computer. Continuare l'installazione?"
+
+#: apps/printers/main.c
+#, c-format
+msgid "Cannot check the installed printer drivers: %s. No printer was added."
+msgstr "Impossibile controllare i driver di stampante installati: %s. Nessuna stampante aggiunta."
+
+#: apps/printers/main.c
+msgid "Installing a printer driver from a server is not available on this system yet. No printer was added."
+msgstr "L'installazione di un driver di stampante da un server non è ancora disponibile in questo sistema. Nessuna stampante aggiunta."
+
+#: apps/printers/main.c
+msgid "The driver software is not digitally signed by a publisher this computer trusts, and the system policy does not allow installing it. No printer was added."
+msgstr "Il software del driver non è firmato digitalmente da un autore attendibile per il computer e i criteri di sistema non ne consentono l'installazione. Nessuna stampante è stata aggiunta."
+
+#: apps/printers/main.c
+msgid "The installed driver is used by other printers. Remove them or keep the existing driver. No printer was added."
+msgstr "Il driver installato è utilizzato da altre stampanti. Rimuoverle oppure mantenere il driver esistente. Nessuna stampante è stata aggiunta."
+
+#: apps/printers/main.c
+msgid "You do not have permission to install printer drivers. No printer was added."
+msgstr "Non si dispone dell'autorizzazione per installare i driver di stampa. Nessuna stampante è stata aggiunta."
+
+#: apps/printers/main.c
+msgid "The printer driver installation service is not running. No printer was added."
+msgstr "Il servizio di installazione dei driver di stampa non è in esecuzione. Nessuna stampante è stata aggiunta."
+
+#: apps/printers/main.c
+msgid "The printer driver was installed."
+msgstr "Il driver di stampante è stato installato."
+
+#: apps/printers/main.c
+msgid "The printer was installed. Do you want to print a test page?"
+msgstr "La stampante è stata installata. Stampare una pagina di prova?"
+
+#: apps/printers/main.c
+#, c-format
+msgid "The printer was installed, but the test page could not be printed: %s."
+msgstr "La stampante è stata installata, ma non è stato possibile stampare la pagina di prova: %s."
+
+#: apps/printers/main.c
+msgid "The printer was installed and a test page was sent."
+msgstr "La stampante è stata installata e una pagina di prova è stata inviata."
+
+#: apps/printers/main.c
+msgid "Have Disk..."
+msgstr "Disco driver..."
+
+#: apps/printers/main.c
+#, c-format
+msgid "Cannot read the driver files from %s: %s. Insert the required media, retry, or choose another installation INF."
+msgstr "Impossibile leggere i file del driver da %s: %s. Inserire il supporto richiesto, riprovare o scegliere un altro file INF di installazione."
+
+#: apps/printers/main.c
+#, c-format
+msgid "Cannot set up the network printer: %s. No printer was added."
+msgstr "Impossibile installare la stampante di rete: %s. Nessuna stampante è stata aggiunta."
+
+#: apps/printers/main.c
+#, c-format
+msgid "Printer: %s\nDriver: %s\nContinue setting up this printer?"
+msgstr "Stampante: %s\nDriver: %s\nContinuare l’installazione di questa stampante?"
+
+#: apps/printers/main.c
+msgid "This printer driver is not supported. No printer was added."
+msgstr "Questo driver di stampante non è supportato. Nessuna stampante è stata aggiunta."
 
 #: apps/printers/main.c
 #, c-format
@@ -145,6 +508,21 @@ msgstr "È stata aggiunta non in linea: i documenti restano su questo computer f
 #: apps/printers/main.c
 msgid "It stays offline."
 msgstr "Rimane non in linea."
+
+#: apps/printers/main.c
+#, c-format
+msgid "The password was saved. Documents for %s print now."
+msgstr "La password è stata salvata. I documenti per %s vengono stampati ora."
+
+#: apps/printers/main.c
+#, c-format
+msgid "The NetWare server %s could not be found. Documents wait on this computer."
+msgstr "Il server NetWare %s non è stato trovato. I documenti restano in attesa su questo computer."
+
+#: apps/printers/main.c
+#, c-format
+msgid "Cannot check the password: %s."
+msgstr "Impossibile verificare la password: %s."
 
 #: apps/printers/main.c
 #, c-format
@@ -170,12 +548,12 @@ msgstr "Imposta come pre&definita"
 #: apps/printers/main.c
 msgctxt "menu:printers printer"
 msgid "&Pause Printing"
-msgstr "&Sospendi stampa"
+msgstr "&Interrompi stampa"
 
 #: apps/printers/main.c
 msgctxt "menu:printers printer"
 msgid "Use Printer &Offline"
-msgstr "&Utilizza stampante non in linea"
+msgstr "&Usa stampante non in linea"
 
 #: apps/printers/main.c
 msgctxt "menu:printers printer"
@@ -198,9 +576,14 @@ msgid "P&roperties"
 msgstr "P&roprietà"
 
 #: apps/printers/main.c
+msgctxt "menu:printers printer"
+msgid "D&elete Printer"
+msgstr "Elimina sta&mpante"
+
+#: apps/printers/main.c
 msgctxt "menu:printers document"
 msgid "&Pause"
-msgstr "&Sospendi"
+msgstr "&Interrompi"
 
 #: apps/printers/main.c
 msgctxt "menu:printers document"
@@ -215,7 +598,7 @@ msgstr "Ria&vvia"
 #: apps/printers/main.c
 msgctxt "menu:printers document"
 msgid "&Cancel"
-msgstr "&Annulla"
+msgstr "&Annulla stampa"
 
 #: apps/printers/main.c
 msgctxt "menu:printers view"
@@ -265,7 +648,7 @@ msgstr "Predefinita"
 
 #: apps/printers/main.c
 msgid "Pause / Resume Printer"
-msgstr "Sospendi / riprendi"
+msgstr "Interrompi / riprendi"
 
 #: apps/printers/main.c
 msgid "Purge Queue"
@@ -276,16 +659,12 @@ msgid "Shortcut"
 msgstr "Collegamento"
 
 #: apps/printers/main.c
-msgid "Job"
-msgstr "N."
-
-#: apps/printers/main.c
 msgid "Document Name"
 msgstr "Nome documento"
 
 #: apps/printers/main.c
-msgid "Status / progress"
-msgstr "Stato / avanzamento"
+msgid "Status"
+msgstr "Stato"
 
 #: apps/printers/main.c
 msgid "Owner"
@@ -300,12 +679,16 @@ msgid "Size"
 msgstr "Dimensione"
 
 #: apps/printers/main.c
-msgid "Submitted (UTC)"
-msgstr "Inviato (UTC)"
+msgid "Submitted"
+msgstr "Inviato"
+
+#: apps/printers/main.c
+msgid "Port"
+msgstr "Porta"
 
 #: apps/printers/main.c
 msgid "Pause Job"
-msgstr "Sospendi"
+msgstr "Interrompi"
 
 #: apps/printers/main.c
 msgid "Resume Job"
@@ -330,10 +713,6 @@ msgstr "Testo generico"
 #: apps/printers/main.c
 msgid "Finish"
 msgstr "Fine"
-
-#: apps/printers/main.c
-msgid "Cancel"
-msgstr "Annulla"
 
 #: apps/printers/main.c
 msgid "Add Printer: choose a local port, file or UNC network printer."
@@ -366,6 +745,10 @@ msgstr "&Driver:"
 #: apps/printers/main.c
 msgid "&Attachment:"
 msgstr "&Collegamento:"
+
+#: apps/printers/main.c
+msgid "&Have Disk..."
+msgstr "&Disco driver..."
 
 #: apps/printers/spool_notify.c
 msgid "Document"
@@ -403,14 +786,15 @@ msgstr "Stampa non riuscita"
 msgid "Open Printer"
 msgstr "Apri stampante"
 
-#: apps/printers/main.c
-msgid "Working..."
-msgstr "Operazione in corso..."
+#: apps/printers/spool_notify.c
+#, c-format
+msgid "The NetWare server %.60s needs your password before documents can be printed on it."
+msgstr "Il server NetWare %.60s richiede la password prima di poter stampare i documenti."
 
-#: apps/printers/main.c
-msgid "Add Printer"
-msgstr "Aggiungi stampante"
+#: apps/printers/spool_notify.c
+msgid "Password needed"
+msgstr "Password richiesta"
 
-#: apps/printers/main.c
-msgid "The server does not provide a compatible printer driver. Select a driver from the list on this computer."
-msgstr "Il server non fornisce un driver di stampante compatibile. Selezionare un driver dall’elenco disponibile sul computer."
+#: apps/printers/spool_notify.c
+msgid "Enter Password"
+msgstr "Immetti password"

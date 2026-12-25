@@ -38,6 +38,10 @@ struct st_platform {
     void (*sleep_ms)(void *, unsigned);
     int (*restart)(void *);
     int (*power_query)(void *);  /* call 73 QUERY bits or -errno */
+    /* Create without replacing an existing entry; alias is a source hint.
+     * Verification checks the kernel basis, uniqueness and alias identity. */
+    int (*create)(void *, char, const char *, bool, const char *alias);
+    int (*verify_alias)(void *, char, const char *);
 };
 void st_set_platform(const struct st_platform *); /* host injection; NULL native */
 const struct st_platform *st_native_platform(void);
@@ -47,6 +51,7 @@ struct st_record {
     char path[260]; uint64_t size; uint8_t sha[32], attr;
     char physical_path[260];
     uint32_t component; char drive; bool directory, has_attr;
+    uint32_t catalogue_index; /* CD-only file's bit in private SFC.CMP */
 };
 struct st_manifest {
     char image_sha[65], loader_sha[65], boot_image[260], boot_cfg[128];

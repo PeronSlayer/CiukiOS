@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 #include "../../../apps/libprint/print.h"
 #include <assert.h>
+#include <ciuki/spawn.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -23,4 +25,11 @@ void cpc_spool_check(const char *folder,const char *title,const char *needle)
     FILE *f=fopen(path,"rb"); assert(f);
     size_t n=fread(text,1,sizeof(text)-1,f); assert(!ferror(f));fclose(f);text[n]=0;
     assert(strstr(text,needle));
+}
+
+/* This fixture uses only its local text printer; a driver-renderer spawn is an unexpected side effect. */
+ciuki_pid_t ciuki_spawn_cwd(const char *path,char *const argv[],char *const env[],const struct ciuki_spawn_fd *mapping,uint32_t count,uint32_t flags,const char *cwd)
+{
+    (void)path;(void)argv;(void)env;(void)mapping;(void)count;(void)flags;(void)cwd;
+    assert(!"unexpected renderer spawn in text-only printing fixture");errno=ENOSYS;return -1;
 }

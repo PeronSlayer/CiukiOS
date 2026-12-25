@@ -37,6 +37,7 @@ static const struct cp_topic cp_topics[] = {
     {CP_MOUSE,N_("Buttons, motion and pointers.")},
     {CP_KEYBOARD,N_("Layouts, repeat speed and caret.")},
     {CP_JOYSTICK,N_("Test and calibrate controllers.")},
+    {CP_PCCARD,N_("Sockets, cards and safe removal.")},
     {CP_ACCESS,N_("Tools for seeing, hearing and input.")},
     {CP_DATETIME,N_("Clock, time zone and synchronization.")},
     {CP_REGIONAL,N_("Language and regional formats.")},
@@ -55,6 +56,7 @@ static const struct cp_topic cp_topics[] = {
     {CP_DEVICES,N_("Device status, resources and drivers.")},
     {CP_DRIVERS,N_("Installed drivers and resource use.")},
     {CP_PERFORMANCE,N_("Memory, file system and graphics.")},
+    {CP_UPDATE,N_("Updates, update packages and history.")},
     {CP_DEFAULT_PROGRAMS,N_("Web, e-mail and music programs.")},
     {CP_ACCESS_WIZARD,N_("Guided accessibility setup.")}
 };
@@ -238,6 +240,14 @@ static void taxonomy_home(struct cp_app *a)
     list->view=DU_TILES;list->anchors=DU_ANCHOR_GROW_X|DU_ANCHOR_GROW_Y;
     taxonomy_filter(a);
 }
+/* The footer is a label: a literal "&" of an applet name ("Taskbar & Start Menu") is doubled, or it is drawn as a
+ * mnemonic underline (upd13 self-test: "Taskbar _Start Menu"). */
+static void crumb_part(char *out,size_t cap,const char *in)
+{
+    size_t n=0;
+    for(;*in && n+2<cap;in++) { if(*in=='&') out[n++]='&'; out[n++]=*in; }
+    out[n]=0;
+}
 static void taxonomy_breadcrumb(struct cp_app *a)
 {
     int page=taxonomy_page(a),category=a->category;
@@ -248,8 +258,10 @@ static void taxonomy_breadcrumb(struct cp_app *a)
     if(!a->search[0]) a->category=category;
     const char *label=_(page_labels[page]);
     for(unsigned k=0;k<CP_APPLETS;k++) if(cp_applets[k].page==page) { label=D_("desktop",cp_applets[k].label);break; }
-    snprintf(a->breadcrumb,sizeof(a->breadcrumb),"%s > %s",D_("desktop",cp_categories[category].label),label);
-    if(page==CP_DESKTOP_WEB) snprintf(a->breadcrumb,sizeof(a->breadcrumb),"%s > %s",_("Internet Options"),_("Desktop Web"));
+    char first[120],second[120];
+    crumb_part(first,sizeof(first),page==CP_DESKTOP_WEB ? _("Internet Options") : D_("desktop",cp_categories[category].label));
+    crumb_part(second,sizeof(second),page==CP_DESKTOP_WEB ? _("Desktop Web") : label);
+    snprintf(a->breadcrumb,sizeof(a->breadcrumb),"%s > %s",first,second);
     /* A completion adopted by cp_tick can rebuild the page before this footer. */
     struct du_widget *crumb=du_get(a->ui,CP_BREADCRUMB);
     if(!crumb) crumb=add(a,DU_LABEL,CP_BREADCRUMB,12,CP_HEIGHT-62,CP_WIDTH-24,14,a->breadcrumb);

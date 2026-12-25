@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/kernel32.h>
 #include "toolhelp_types.h"
+extern int k32_protect_on(void) __attribute__((weak));
+extern void k32_protect_hex(const char *, unsigned, ...) __attribute__((weak));
 extern DWORD W32API GetCurrentProcessId(void);
 extern HANDLE W32API GetProcessHeap(void);
 struct thread_entry {
@@ -201,6 +203,8 @@ static BOOL process(HANDLE h, struct process_entry *out, BOOL first) {
                             .priority = (LONG)e.priority};
   w32_copy(p.exe, e.name, 260);
   *out = p;
+  if (k32_protect_on && k32_protect_hex && k32_protect_on())
+    k32_protect_hex(first ? "Process32First" : "Process32Next", 2, "pid_hex", e.id, "parent_hex", e.parent);
   return 1;
 }
 BOOL W32API Process32First(HANDLE h, struct process_entry *p) {

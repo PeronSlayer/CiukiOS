@@ -14,7 +14,8 @@ static unsigned held;
 void gdi_lock(void) { assert(!held); held=1; }
 void gdi_unlock(int *unused) { (void)unused; assert(held); held=0; }
 struct dc *gdi_dc(HDC dc) { assert(dc==1); return &descriptor_dc; }
-struct w32_dib *gdi_target(struct dc *dc) { assert(dc==&descriptor_dc); return &descriptor_bitmap; }
+/* No redirected/resident surface: the raw target is this fixture bitmap. */
+struct w32_dib *gdi_target_raw(struct dc *dc) { assert(dc==&descriptor_dc); return &descriptor_bitmap; }
 void *gdi_alloc(uint32_t bytes) { return calloc(1,bytes); }
 void gdi_free(void *p,uint32_t bytes) { (void)bytes; free(p); }
 extern int owner_enumeration_exchange(struct ciuki_w32_render3d_args *,void *);
@@ -24,7 +25,7 @@ void owner_enumerate_formats(void)
 {
     PIXELFORMATDESCRIPTOR p={0};
     int count=DescribePixelFormat(1,1,sizeof(p),&p);
-    assert(count==10);
+    assert(count==16); /* fx-intelops round 6: gdi32 formats 11-16 (R5-2) */
     for (int i=1;i<=count;i++) assert(DescribePixelFormat(1,i,sizeof(p),&p)==count);
     assert(ChoosePixelFormat(1,&p)>0);
     const struct gl_hw_driver *driver=w32_gdi_render3d(GL_HW_VERSION);

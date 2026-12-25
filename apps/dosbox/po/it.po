@@ -51,7 +51,7 @@ msgid "Bad command or file name"
 msgstr "Comando o nome file non valido"
 
 #: apps/dosbox/dosbox.c
-msgid "The DOS working directory could not be entered. Launch cancelled."
+msgid "The DOS working directory could not be entered. Launch canceled."
 msgstr "Impossibile accedere alla cartella di lavoro DOS. Avvio annullato."
 
 #: apps/dosbox/dosbox.c
@@ -87,6 +87,14 @@ msgid "Cannot save properties."
 msgstr "Impossibile salvare le proprietà."
 
 #: apps/dosbox/dosbox.c
+msgid "The parameters are too long."
+msgstr "I parametri sono troppo lunghi."
+
+#: apps/dosbox/dosbox.c
+msgid "Launch canceled."
+msgstr "Avvio annullato."
+
+#: apps/dosbox/dosbox.c
 msgid "Check the settings before writing the .PIF file."
 msgstr "Controllare le impostazioni prima di scrivere il file .PIF."
 
@@ -106,7 +114,7 @@ msgstr "File %s scritto accanto al programma."
 
 #: apps/dosbox/dosbox.c
 msgid "The TrueType font is unavailable; showing the VGA raster."
-msgstr "Il carattere TrueType non è disponibile: viene usato il raster VGA."
+msgstr "Il tipo di carattere TrueType non è disponibile: viene usato il raster VGA."
 
 #: apps/dosbox/dosbox.c
 msgid "Invalid program properties. Using defaults."
@@ -221,6 +229,10 @@ msgstr "L'unità C: è piena (limite di 256 MB o spazio su disco esaurito). Le s
 msgid "Back in the window"
 msgstr "Ritorno nella finestra"
 
+#: apps/dosbox/dosbox.c apps/dosbox/loading.h
+msgid "Program did not start"
+msgstr "Il programma non è stato avviato"
+
 #: apps/dosbox/dosbox.c
 msgid "Running full screen — Alt+Enter to return"
 msgstr "Esecuzione a schermo intero — premere Alt+Invio per tornare"
@@ -248,10 +260,6 @@ msgstr "Il programma si è interrotto con un errore. Chiudere questa finestra."
 #: apps/dosbox/dosbox.c
 msgid "Close this window and try again."
 msgstr "Chiudere questa finestra e riprovare."
-
-#: apps/dosbox/dosbox.c apps/dosbox/loading.h
-msgid "Program did not start"
-msgstr "Il programma non è stato avviato"
 
 #: apps/dosbox/dosbox.c
 msgid "Check the program name and its files."
@@ -579,7 +587,7 @@ msgstr "Riga di comando"
 
 #: apps/dosbox/fields.h
 msgid "Working directory"
-msgstr "Cartella di lavoro"
+msgstr "Directory di lavoro"
 
 #: apps/dosbox/fields.h
 msgid "Batch file"
@@ -611,7 +619,7 @@ msgstr "Dimensione carattere"
 
 #: apps/dosbox/fields.h
 msgid "Font"
-msgstr "Carattere"
+msgstr "Tipo di carattere"
 
 #: apps/dosbox/fields.h
 msgid "Conventional memory (KB)"
@@ -679,7 +687,7 @@ msgstr "Modalità esclusiva (mouse)"
 
 #: apps/dosbox/fields.h
 msgid "Allow fast pasting"
-msgstr "Consenti incollamento rapido"
+msgstr "Incolla rapido"
 
 #: apps/dosbox/fields.h
 msgid "Warn if still active"
@@ -723,7 +731,7 @@ msgstr "Schermo"
 
 #: apps/dosbox/fields.h
 msgid "Misc"
-msgstr "Varie"
+msgstr "Altre"
 
 #: apps/dosbox/fields.h
 msgid "Ports"
@@ -973,6 +981,10 @@ msgstr "Compatibilità: disattiva gli interrupt virtuali della CPU"
 #: apps/dosbox/window.h
 msgid "This program is known to run best in CiukiDOS mode, which restarts the computer into CiukiDOS with its own CONFIG.SYS and AUTOEXEC.BAT. Set up CiukiDOS mode for it now?"
 msgstr "Questo programma funziona meglio in modalità CiukiDOS, che riavvia il computer in CiukiDOS con CONFIG.SYS e AUTOEXEC.BAT propri. Impostare ora la modalità CiukiDOS per il programma?"
+
+#: apps/dosbox/window.h
+msgid "Parameters:"
+msgstr "Parametri:"
 
 #: apps/dosbox/window.h
 msgid "DOS Program Properties"

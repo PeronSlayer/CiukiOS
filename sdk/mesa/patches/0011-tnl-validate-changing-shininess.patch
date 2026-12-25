@@ -1,0 +1,15 @@
+CiukiOS fx-gtaperf, Mesa 7.11.2. See third_party/mesa-7.11.2/CORE-PATCHES.md.
+
+--- a/src/mesa/tnl/t_vb_light.c
++++ b/src/mesa/tnl/t_vb_light.c
+@@ -100,6 +100,6 @@
+    _mesa_update_material( ctx, store->mat_bitmask );
+-   /* XXX we should only call this if we're tracking/changing the specular
+-    * exponent.
+-    */
+-   _mesa_validate_all_lighting_tables( ctx );
++   /* prepare_materials validated the tables before the loop. Only
++    * shininess can invalidate them in _mesa_update_material above. */
++   if (store->mat_bitmask & (MAT_BIT_FRONT_SHININESS | MAT_BIT_BACK_SHININESS))
++      _mesa_validate_all_lighting_tables( ctx );
+ }

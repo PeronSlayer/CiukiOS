@@ -27,8 +27,8 @@ import re
 import sys
 
 # The tables of shell.c (programs[], category "programs", "accessories", "games", "system-tools") in menu order.
-PROGRAM_ORDER = ["ciuknote", "files", "netsurf", "tasks", "dosbox", "demo", "lua", "printers", "control", "music", "viewer", "paint", "terminal", "mail"]
-ACCESSORIES = ["calc", "gfxdemo", "charmap", "wordpad", "briefcase", "clock", "help", "mixer", "serial", "dcc", "telnet", "regedit", "viewer"]
+PROGRAM_ORDER = ["ciuknote", "files", "netsurf", "tasks", "dosbox", "lua", "printers", "control", "music", "viewer", "paint", "terminal", "mail"]
+ACCESSORIES = ["calc", "charmap", "wordpad", "briefcase", "clock", "help", "mixer", "serial", "dcc", "telnet", "regedit", "viewer"]
 GAMES = ["mines", "solitaire", "freecell", "hearts"]
 SYSTEM_TOOLS = ["hwreport", "scandisk", "msconfig", "logview", "clipbrd", "resmeter", "schedtask", "diskmgmt", "sysinfo", "sysmon"]
 SCREEN_W, SCREEN_H = 1024, 768
@@ -127,6 +127,10 @@ def check_launch(test, clicks, programs, name, label=""):
     """clicks[0] Ciuki button, clicks[1] Programs, clicks[2] the program's submenu row."""
     x, y, w, h = START_BUTTON
     test.assertTrue(x <= clicks[0][0] < x + w and y <= clicks[0][1] < y + h, label)
+    if name == "demo":  # fx-isoclean: sample Start open/close, then launch through Win+R.
+        test.assertEqual(clicks[1], clicks[0], label)
+        test.assertEqual(clicks[2], (512, 700), label)
+        return
     test.assertTrue(MENU_X <= clicks[1][0] < MENU_X + MENU_W and PROGRAMS_ROW[0] <= clicks[1][1] < PROGRAMS_ROW[1], label)
     test.assertTrue(SUBMENU_X[0] <= clicks[2][0] < SUBMENU_X[1], label)
     first = submenu_top(programs) + 3
@@ -157,6 +161,8 @@ def walk(case):
 
 def launch_path(case, programs, changed):
     """Rewrites the moves up to the first move after the launch click (click 3)."""
+    if TARGETS[case["id"]] == "demo":
+        return  # Fixed pointer samples precede the Run command; no Programs row.
     moves = walk(case)
     # Centre the first click in the orb. Preserve the later submenu path by
     # absorbing the horizontal shift in its first move after Programs.

@@ -912,8 +912,22 @@ LIBRARY_REVIEWED_DATA = {
     # NVFlushCallback on the server's FlushCallback list. DRI2 uses the
     # serverClient identity. Both are the one server's upstream globals;
     # checked DDX destruction removes callbacks before the retained root ends.
+    # fx-intelops rounds 3-5: xf86-video-intel 2.21.15 UXA and its xorg-server
+    # 1.7.7 fb/mi layer in INTEL.CKM (intel_uxa.o) use four more server
+    # globals: WindowTable (dix/globals.c 86, read by fbgetsp.c/fbimage.c),
+    # clientErrorValue (dix/dispatch.c 184, written by the GC layer, gc.c
+    # 175-221), miZeroLineScreenKey (mi/miscrinit.c 306, read by mizerline.c,
+    # fbseg.c, fbbits.c) and xf86configptr (common/xf86Globals.c:153, read by
+    # intel_module.c 421 get_accel_method). Scalars and server-owned tables:
+    # the module keeps no pointer into them past a call.
+    # fx-vialand (and fx-chromeh6 part 3 independently): OpenChrome's XvMC
+    # drawable/present code in UNICHROM.CKM (fx-chromefin part 7,
+    # ciuki/via_xvmc_present.h) tests REGION_NAR (regionstr.h 75: the
+    # address of mi/miregion.c's miBrokenData sentinel, as miEmptyData's);
+    # the module compares and stores that address, never writes the record.
     "xserver": {"ConfiguredMonitor", "FlushCallback", "serverClient", "inputInfo", "miEmptyBox", "miEmptyData", "noPanoramiXExtension", "screenInfo",
-                "serverGeneration", "xddx_current", "xf86CrtcConfigPrivateIndex", "xf86ScreenKey", "xf86Screens"},
+                "serverGeneration", "xddx_current", "xf86CrtcConfigPrivateIndex", "xf86ScreenKey", "xf86Screens",
+                "WindowTable", "clientErrorValue", "miZeroLineScreenKey", "xf86configptr", "miBrokenData"},
     # Linux v6.1.100 EXPORT_SYMBOL data the whole modules use: the system
     # workqueues (kernel/workqueue.c), __drm_debug (drm_print.c),
     # reservation_ww_class (dma-resv.c), ttm_glob (ttm_device.c) and the agp
@@ -932,10 +946,17 @@ LIBRARY_RETAINS: dict[str, tuple[str, str]] = {
     "xddx_open": ("xddx", "xddx_destroy"),
     # Nouveau DDX registrations are children of that same server run;
     # its checked destroy unregisters them before the root can disappear.
+    # Native event callbacks/closures stay live through dispatch return.
     "AddCallback": ("xddx", "xddx_destroy"),
     "RegisterBlockAndWakeupHandlers": ("xddx", "xddx_destroy"),
     "DRI2ScreenInit": ("xddx", "xddx_destroy"),
     "xf86XVScreenInit": ("xddx", "xddx_destroy"),
+    # The historical physical transaction also retains its CKM identity
+    # before backend attachment and after detach during 2D restoration.
+    "xddx_fbman_hold": ("xddx", "xddx_fbman_release"),
+    # Historical setup may retain providers before an X port attaches,
+    # and after it detached. Failed setup/close still pins those bindings.
+    "gpuhist_dri_owner_open": ("gpuhist_dri_owner", "gpuhist_dri_owner_close"),
 }
 
 

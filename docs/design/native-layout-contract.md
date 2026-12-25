@@ -81,7 +81,7 @@ them. Physical session placeholders receive the same treatment. See
 | 9 `MUSIC` | `P/Music` | Music | `folder.music` / Musica | PROFILE | `OLD/Documents/Music` | MYMUSIC / Music | HKCU:My Music; - | data |
 | 10 `VIDEOS` | `P/Videos` | Videos | `folder.videos` / Video | PROFILE | `OLD/Documents/Videos` | MYVIDEO / Videos | HKCU:My Video; - | data |
 | 11 `DOWNLOADS` | `P/Downloads` | Downloads | `folder.downloads` / Download | PROFILE | - | - / Downloads | -; - | data |
-| 12 `START_MENU` | `P/Start Menu` | Start Menu | `folder.start_menu` / Menu Start | PROFILE | - | STARTMENU / StartMenu | HKCU:Start Menu; - | data |
+| 12 `START_MENU` | `P/Start Menu` | Start Menu | `folder.start_menu` / Menu Avvio | PROFILE | - | STARTMENU / StartMenu | HKCU:Start Menu; - | data |
 | 13 `USER_PROGRAMS` | `P/Start Menu/Programs` | Programs | `folder.user_programs` / Programmi | PROFILE | - | PROGRAMS / Programs | HKCU:Programs; - | data |
 | 14 `STARTUP` | `P/Start Menu/Programs/StartUp` | Startup | `folder.startup` / Esecuzione automatica | PROFILE | - | STARTUP / Startup | HKCU:Startup; - | data |
 | 15 `APPDATA` | `P/AppData` | Application data | `folder.appdata` / Dati applicazioni | PROFILE | - | - / - | -; - | data |
@@ -104,7 +104,7 @@ them. Physical session placeholders receive the same treatment. See
 | 32 `USER_DOS` | `P/Settings/DOS` | DOS state | `folder.user_dos` / Stato DOS | PROFILE | - | - / - | -; - | data |
 | 33 `SHARED` | `/CiukiOS/Shared` | Shared | `folder.shared` / Condivisi | PROGRAM | `/Windows/Profiles/All Users` | - / - | -; ALLUSERSPROFILE | data |
 | 34 `COMMON_DESKTOP` | `S/Desktop` | Desktop | `folder.common_desktop` / Desktop | PROGRAM | `/Windows/Desktop`, `/Documents/Desktop` | COMMON_DESKTOPDIRECTORY / PublicDesktop | HKLM:Common Desktop; - | data |
-| 35 `COMMON_START_MENU` | `S/Start Menu` | Start Menu | `folder.common_start_menu` / Menu Start | PROGRAM | `/Windows/Start Menu` | COMMON_STARTMENU / CommonStartMenu | HKLM:Common Start Menu; - | data |
+| 35 `COMMON_START_MENU` | `S/Start Menu` | Start Menu | `folder.common_start_menu` / Menu Avvio | PROGRAM | `/Windows/Start Menu` | COMMON_STARTMENU / CommonStartMenu | HKLM:Common Start Menu; - | data |
 | 36 `COMMON_PROGRAMS` | `S/Start Menu/Programs` | Programs | `folder.common_programs` / Programmi | PROGRAM | - | COMMON_PROGRAMS / CommonPrograms | HKLM:Common Programs; - | data |
 | 37 `COMMON_STARTUP` | `S/Start Menu/Programs/StartUp` | Startup | `folder.common_startup` / Esecuzione automatica | PROGRAM | - | COMMON_STARTUP / CommonStartup | HKLM:Common Startup; - | data |
 | 38 `COMMON_DOCUMENTS` | `S/Documents` | Documents | `folder.common_documents` / Documenti | SHARED | `/Documents` | COMMON_DOCUMENTS / PublicDocuments | HKLM:Common Documents; - | data |
@@ -271,6 +271,7 @@ semantics remain those in `security_policy.c:242–278`.
 | `/CIUKILDR` | SEALED |
 | `/BOOT.CFG` | SEALED |
 | `/System` | SEALED |
+| `/System/Update` | SEALED |
 
 The 46 rules require **49 nodes including node zero**. At 48 the production
 policy_rule_add refuses ENOSPC and restores the pre-call count. The minimal
@@ -290,6 +291,17 @@ Round 3 amendment (fx-layout R3-1): the pinned bootstrap anchor `/System`
 (loader inputs, `Update`, `Rollback`) is SEALED, so the set is **47 rules and
 50 nodes**; the 64-node capacity and the measured structure sizes above are
 unchanged.
+
+fx-isoresize Round 2 adds the SEALED `/CiukiOS/System/fatresz` executable:
+**48 rules and 51 nodes**. Capacity and resident/stack sizes stay unchanged.
+The legacy table now uses 42 nodes with OWNER present (including the
+previous Point and Print addition and both pre-mount helper load paths).
+
+fx-updatedist round 8 adds the SEALED `/System/Update` node, layout 1's
+physical update folder (the folder `/System/Update` and
+`/CiukiOS/System/Update` are views onto), so that `policy_child` makes its
+entries but `NATIVE.LAY` SECRET on layout 1 too: **49 rules and 52 nodes**.
+Capacity and resident/stack sizes stay unchanged.
 
 This is not measured free hardware memory or authority to change memory
 limits. The host experiment also records the installed legacy table count.

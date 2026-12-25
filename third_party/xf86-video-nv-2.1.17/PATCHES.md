@@ -51,13 +51,16 @@ directory. All changes to the compilation view follow.
    display/PLL programming; its original engine and cursor-address sequences
    still run. The boot framebuffer must have DAC mask FFh; other masks are
    refused before the colormap snapshot. ScreenInit does not blank a kept
-   screen, and AdjustFrame does not pan it. The common server likewise skips
-   its default colormap/unblank while `scanout_kept` is true. Explicit modes
+   screen, and its initial AdjustFrame does not pan it. An explicit admitted
+   resident viewport call temporarily permits the original AdjustFrame;
+   the boot-attachment guard remains in effect outside that call. The common
+   server likewise skips its default colormap/unblank while `scanout_kept`
+   is true. Explicit modes
    execute the complete original mode/state programming.
 6. **VT return.** A kept screen normally restores only upstream engine and
-   cursor state; its scanout was never changed. If DPMS or palette calls
-   changed the display, the full original saved-state restore runs. Explicit
-   modes always use upstream full restoration. A failed start retains checked
+   cursor state; its scanout was never changed. If DPMS, palette or resident
+   viewport calls changed the display, the full original saved-state restore
+   runs. Explicit modes always use upstream full restoration. A failed start retains checked
    mappings after a hardware fault so a fresh upstream Busy proof and the
    original LeaveVT can finish before the platform releases leases. This
    never clears the owner's sticky quarantine.
@@ -97,6 +100,12 @@ directory. All changes to the compilation view follow.
    have no CiukiOS counterpart. The complete shadow, DGA and XAA source is
    compiled. X GC point/arc fallbacks have no window-system consumer and
    latch `x_gc_unavailable` if called; they are not advertised by a native API.
+10. **2D hand-back entry (fx-gpuhist round 15).** `riva_port.c` adds
+   `riva_port_reset_graphics`, a thin owner of the upstream `RivaResetGraphics`
+   (pattern shape, clip, `currentRop` re-seed, as a VT re-entry runs it) for the
+   hand-back after a Utah-GLX 3D client programmed the shared ROP/clip objects.
+   It writes no register itself and is only called by the RIVA128 3D owner
+   (`src/kernel/drivers/video/riva128/nv3_3d_owner.c`) after the engine drained.
 
 10. **Uninitialized memory clock.** Before kept or explicit mode calculation,
     the view validates the memory PLL M/N fields and the integer memory
@@ -122,3 +131,15 @@ memory through dword MMIO stores; RAM buffers retain the existing byte-copy
 path. Both original NV03 FIFO and buffered expansion branches run.
 NV03 has no upstream mobile-panel path and no established Mesa/DRM hardware
 3D pair. Neither is invented by this port.
+
+
+## fx-nvops: bridge identity in platform glue
+
+No additional upstream source modification. `nv_driver.c:712-758,895-923`
+resolves 00f/02e aliases and checks the full supported table, with no NV30
+lower bound. `nv2d/engine.c` now follows that whole-table resolution;
+`adapter.c` rechecks the actual alias before native entry. The v3.3 owner
+keeps the actual PCI requester/config identity while separately verifying
+the resolved GPU programming identity. Exact source comparison, original
+DDX models and remaining front/PM integration are in
+`docs/validation/fx-nvops.md`; no physical bridge qualification is claimed.

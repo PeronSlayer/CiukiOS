@@ -35,7 +35,7 @@ struct radeon_kms_platform {
      * record (-EBUSY otherwise). Its step is the owner's wait step (on the
      * host: the device model advances), its irq_attach the PCI line of
      * decision D5 (-ENODEV: polled delivery), its firmware hook the image's
-     * checked copy of radeon/R300_cp.bin and radeon/R420_cp.bin, its agp the
+     * checked R100/R200/R300/R420 microcode, its agp the
      * agpgart bridge (NULL: no AGP), its unmap the revoke of client mappings
      * of decision D3. */
     const struct linuxdrm_platform *services;
@@ -114,6 +114,9 @@ struct radeon_kms_platform {
      * GPU, as Mesa r300 presents into the DRI2 front buffer the X server
      * names. scanout_pitch 0: none (PRESENT stays the CPU fallback). */
     unsigned int scanout_width, scanout_height, scanout_pitch, scanout_cpp;
+    /* Authoritative retained-map metadata; optional for old owners. */
+    int (*io_query)(void *ctx, const void *address, unsigned int bytes,
+                     unsigned long long *physical, int *applied);
 };
 
 /* A client's linear colour buffer for the owner's present (valid during
@@ -123,6 +126,9 @@ struct radeon_kms_image {
     /* Copies row y (width * cpp bytes) into dst; 0 or -errno. */
     int (*read_row)(const struct radeon_kms_image *image, unsigned int y, void *dst);
     const void *priv;
+    /* fx-gpuhist round 24 (appended): the scanout pixel of the image's
+     * first pixel; 0,0 for a lease's present (radeon_kms_present). */
+    unsigned int dst_x, dst_y;
 };
 
 struct radeon_kms_counters {
@@ -171,8 +177,28 @@ void radeon_kms_fences_complete(void);
  * dispatches it again) and the register reads of a handler still running
  * see no interrupt (owner.c). Idempotent; nothing else is touched. */
 void radeon_kms_lost(void);
+/* fx-r300 c22 (docs/design/f7-family-radeon-r300.md 21.35): the firmware
+ * hand-back with the module kept loaded, as Linux keeps radeon.ko bound and
+ * brackets the device's other use with its own PM pair; the device stays
+ * powered, so the pair is the hibernation one: radeon_pmops_freeze
+ * (radeon_suspend_kms(dev, false, true, true): displays off, fronts and
+ * cursors unpinned, VRAM evicted, fences waited or forced, BIOS scratch
+ * saved, the asic's suspend: CP, write-back, IRQ and GART off) and
+ * radeon_pmops_thaw (radeon_resume_kms(dev, false, true): asic reset and
+ * re-post, startup, IB ring tests, scratch restored, cursors pinned, every
+ * CRTC's mode forced, displays on). Provider loads only.
+ * freeze: 0 (also when already frozen), -16 while the front lease is live,
+ * -19 not a provider or quarantined; after it the VGA BIOS's scratch words
+ * are written back (D9) and every client request except GEM_CLOSE answers
+ * -11 (EAGAIN: libdrm's drmIoctl repeats it, xf86drm.c 624-632) until thaw.
+ * thaw: 0, or -5 with the module quarantined when the re-posted device has
+ * no acceleration (radeon_ib_ring_tests cleared accel_working). */
+int radeon_kms_freeze(void);
+int radeon_kms_thaw(void);
+int radeon_kms_frozen(void);
 /* The CP microcode file r100_cp_init_microcode requests for a family of
- * the frozen list ("radeon/R300_cp.bin", "radeon/R420_cp.bin"); NULL else. */
+ * the admitted ASIC groups (radeon/R100_cp.bin, R200_cp.bin, R300_cp.bin
+ * and R420_cp.bin); NULL else. Identity admission is checked separately. */
 const char *radeon_kms_firmware_name(unsigned int family);
 /* The bound device of the shared layer (NULL: not loaded), for the owner's
  * linuxdrm_ciuki_register (gpu-platform-complete.md 4.1). */
@@ -184,6 +210,14 @@ void radeon_kms_counters(struct radeon_kms_counters *out);
  * -95 (EOPNOTSUPP) for every device outside the frozen list of
  * docs/design/f7-family-radeon-r300.md section 2. */
 int radeon_kms_identify(unsigned int vendor, unsigned int device, unsigned int *family, unsigned int *flags);
+/* fx-radeonops row 4: radeon_family.h RADEON_IS_IGP, for CiukiOS files that
+ * include no Linux header (the RS100/RS200/RS300 IGPs radeon_kms_identify
+ * admits; RS400/RS480 stay refused). */
+#define RADEON_KMS_FLAG_IGP 0x00020000u
+/* Private process renderer identities: classic GEM/DRI2 and Gallium. */
+#define RADEON_KMS_CLASSIC_FAMILY 23u
+#define RADEON_KMS_R300_FAMILY 11u
+unsigned int radeon_kms_renderer(unsigned int vendor, unsigned int device);
 
 /* ---- round 2: the device ---------------------------------------------------- */
 /* The owner's PCI function: BAR0 VRAM aperture, BAR1 I/O, BAR2 registers
@@ -216,6 +250,14 @@ struct radeon_kms_params {
                                   * Linux (-1 the PCI GART, 1/2/4/8 a rate, others 0 by
                                   * radeon_check_arguments); the layer re-binds AGP memory after an
                                   * eviction (fx-gpuplat N8, patch 0001) */
+    /* Whole VRAM/display ownership was transferred before load. Zero keeps
+     * the transitional render-only owner; a nonzero request requires the
+     * complete [0, real_vram_size) heap, never the live UMS subheap. */
+    int kms_provider;
+    /* Original radeon.test bitmask (1: moves, 2: syncing) and
+     * radeon.benchmark selector. Zero retains upstream defaults. */
+    int testing;
+    int benchmarking;
 };
 #define RADEON_KMS_AGPMODE_DEFAULT 0
 #define RADEON_KMS_GARTSIZE_DEFAULT 64
@@ -235,6 +277,27 @@ struct radeon_kms_status {
      * and on AGP the rate radeon_agp_init chose (1, 2, 4 or 8; radeon_agpmode
      * after it) and the AGP mode word it wrote to the bridge (rdev->agp->mode). */
     unsigned int gart, agp_rate, agp_command;
+    /* c22 (appended): frozen for the firmware (radeon_kms_freeze) and the
+     * freeze/thaw pairs completed since the load. */
+    int frozen;
+    unsigned int freezes, thaws;
+    /* fx-radeonops final round (appended): radeon_pm.c's state (radeon.h).
+     * pm_method PM_METHOD_* (0 profile, 1 dynpm, 2 dpm); pm_profile
+     * PM_PROFILE_* (0 default, 1 auto, 2 low, 3 mid, 4 high) and
+     * pm_profile_index the PM_PROFILE_*_IDX entry it chose (0 default,
+     * 1-3 low/mid/high single head, 4-6 multi head); power_states the BIOS
+     * table's states (COMBIOS: 2 on a Mobility board with a PowerPlay
+     * table, else 1); current_sclk/current_mclk what radeon_pm last
+     * programmed (10 kHz units). */
+    int pm_method, pm_profile, pm_profile_index, power_states;
+    unsigned int current_sclk, current_mclk;
+    /* Round after the final round (appended): freezes that returned the
+     * chip to the default power state before the firmware hand-back (lead
+     * decision 2 of 2026-12-19; multi-state boards only), and on an
+     * RS100/RS200/RS300 IGP the stolen system RAM NB_TOM names
+     * (r100_vram_init_sizes; 0 on a discrete board). */
+    unsigned int freeze_default_clocks;
+    unsigned long long stolen_base, stolen_bytes;
 };
 #define RADEON_KMS_GART_NONE 0
 #define RADEON_KMS_GART_AGP 1
@@ -250,6 +313,19 @@ int radeon_kms_load(const struct radeon_kms_identity *identity, const struct rad
 /* radeon_device_fini after an idle proof; -EBUSY while a client is open. */
 int radeon_kms_unload(void);
 void radeon_kms_status(struct radeon_kms_status *out);
+/* fx-radeonops final round: a device file the module created, Linux's
+ * /sys/class/drm/card0/device/<name> (radeon_pm.c: power_profile and
+ * power_method when the BIOS gives more than one power state). store NULL
+ * reads: the show text, NUL-terminated, into out; the answer is its length,
+ * -ENOSPC when out cannot hold it whole. store non-NULL writes that text
+ * (one kernfs write of at most PAGE_SIZE - 1 bytes, else -E2BIG) and
+ * answers 0 or the store callback's error. -ENOENT: no such file;
+ * -EACCES: the file's mode or callbacks refuse the access; -ENODEV: not
+ * loaded, quarantined or lost; -EAGAIN: frozen (the firmware has the
+ * device). The caller serializes it with the module's other requests as
+ * for radeon_kms_freeze and the ioctls (the KMS owner's worker); the
+ * callbacks then take radeon_pm.c's own locks inside linuxdrm_call. */
+int radeon_kms_device_file(const char *name, const char *store, char *out, size_t out_bytes);
 /* Clients (one drm_file each; client is the platform's cookie). */
 struct radeon_kms_file;
 int radeon_kms_open(void *client, struct radeon_kms_file **out);          /* the render minor */
@@ -279,16 +355,34 @@ struct radeon_kms_mapping { unsigned int pages; int writable; int caching; /* LI
  * of the pinned scanout object (DRM_IOCTL_GEM_OPEN by the client, as Mesa's
  * DRI2 loader opens the front buffer the X server names) and its pitch;
  * -ENODEV without one. The name is created again after the last client
- * handle closed (drm_gem_object_handle_free drops it). Every CS that
- * writes the scanout object is waited for before its CS returns (bounded,
- * the D7 policy on expiry), so a parked claim never has scanout writes
- * pending (fbdev_render3d_park_screen(true)). Only the file opened right
+ * handle closed (drm_gem_object_handle_free drops it). Scanout submissions
+ * are pipelined; the owner parks with CPU access refused until all readers
+ * and writers in the object's reservation are complete. Only the file opened right
  * after the layout that called radeon_kms_scanout_name may GEM_OPEN the
  * name (linuxdrm_module.name_open; GEM_FLINK stays refused). */
 int radeon_kms_scanout_name(unsigned int *name, unsigned int *pitch);
 /* The next opened file gets no grant (a layout that offered no name). The
  * one after radeon_kms_scanout_name is granted the name (name_open). */
 void radeon_kms_scanout_withdraw(void);
+/* fx-r300 c21 (design 21.34): the magic of a client's primary file
+ * (drm_getmagic) for the display server's DRI2Authenticate, and the global
+ * name of the object a client's GEM handle refers to (0: none; -ENOENT for
+ * an unknown handle). */
+struct linuxdrm_file;
+int radeon_kms_file_magic(struct linuxdrm_file *, unsigned int *magic);
+int radeon_kms_handle_name(struct linuxdrm_file *, unsigned int handle, unsigned int *name);
+/* c24 (design 21.41): the flink name of an object the caller holds (the
+ * adapter's window frame, fx-gpuhist round 25), read under the device's
+ * object_name_lock as handle_name does; 0 when never flinked. -EINVAL
+ * without an object, -ENODEV without the device or quarantined, -EACCES for
+ * an object of another device. */
+struct drm_gem_object;
+int radeon_kms_object_name(struct linuxdrm_file *, struct drm_gem_object *obj, unsigned int *name);
+/* Nonblocking reservation snapshot under the DRM service serialization.
+ * Called with the presenter held before parking a retained claim. 1 only
+ * when CPU writes cannot race a scanout GPU reader/writer, 0 if busy,
+ * lost or unavailable. Upstream fence status polling, no completion wait. */
+int radeon_kms_scanout_clear(void);
 /* The CPU fallback (Mesa's when the GPU path is not offered): the client's
  * linear colour object (handle of the layer file lf) waited for its
  * writers (bounded, D7 on expiry) and its rows handed to the platform's
@@ -296,8 +390,30 @@ void radeon_kms_scanout_withdraw(void);
 struct radeon_kms_present { unsigned int handle, offset, pitch, width, height, cpp; };
 struct linuxdrm_file;
 int radeon_kms_present(struct linuxdrm_file *lf, const struct radeon_kms_present *request);
+/* fx-gpuhist round 24 (lead decision 4): a window's present, the same CPU
+ * fallback for several rectangles of the object's plane (request: offset of
+ * pixel (0,0), pitch, width x height of the plane, cpp; round 25, lead
+ * decision 2: the object is `frame`, which the caller holds (linuxdrm_bo_hold:
+ * the adapter's window frame), never request->handle; NULL: -EINVAL):
+ * rect[i] = {source x, y, destination x, y, width, height}, each inside the
+ * plane, one platform present per rectangle (radeon_kms_image dst_x/dst_y)
+ * after the one writers' wait. 1..RADEON_KMS_PRESENT_RECTS rectangles. */
+#define RADEON_KMS_PRESENT_RECTS 32u
+/* fx-gpuhist round 26 (lead decision 2): the CPU access of the frame the owner converts instead of copying
+ * (radeon_kms_present's admission: rows inside the object, linear, not the scanout, CPU-visible; the bounded
+ * writers' wait with the lockup reset). `frame` held by the caller, or NULL for plane->handle. 0 or -errno; the
+ * caller then reads the object through linuxdrm_ciuki_convert_frame. */
+struct drm_gem_object;
+int radeon_kms_frame_prep(struct linuxdrm_file *lf, struct drm_gem_object *frame, const struct radeon_kms_present *plane);
+struct drm_gem_object;
+int radeon_kms_present_rects(struct linuxdrm_file *lf, struct drm_gem_object *frame, const struct radeon_kms_present *plane,
+                             const unsigned int (*rect)[6], unsigned int count);
 struct linuxdrm_file *radeon_kms_file_layer(struct radeon_kms_file *f);
-struct radeon_kms_present_stats { unsigned long long cpu, gpu, gpu_waits; };
+/* gpu counts completed observed pending scanout batches, not DDX copies
+ * or displayed frames. gpu_waits is the retired per-CS wait count (zero).
+ * round 26: prepared = frames the owner made idle for a CPU read
+ * (radeon_kms_frame_prep: the writers' wait passed). */
+struct radeon_kms_present_stats { unsigned long long cpu, gpu, gpu_waits, prepared; };
 void radeon_kms_present_stats(struct radeon_kms_present_stats *out);
 int radeon_kms_map(struct radeon_kms_file *file, unsigned long long offset, unsigned long long bytes,
                    unsigned long *pfn, unsigned int capacity, struct radeon_kms_mapping *out);

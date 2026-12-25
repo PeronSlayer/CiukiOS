@@ -1,6 +1,6 @@
 # fx-is5win16 — original InstallShield 5 16-bit stubs on the Win16 host
 
-Directive: `docs/directives/fx-is5win16.md` (gap 2 of fx-installcompat; the
+Directive: `docs/directives/fx-is5win16.md` (in git history) (gap 2 of fx-installcompat; the
 Win16 contract requires the original IS5 stub to execute). Host evidence
 only; QEMU and hardware evidence remain with the lead. This is the Windows
 3.1/95 Win16 subsystem (KRNL386/USER/GDI semantics in one Win16 group);

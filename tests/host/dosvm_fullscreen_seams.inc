@@ -3,6 +3,7 @@
 #include <ciuki/display.h>
 #include <ciuki/bootlog.h>
 #include <ciuki/biosvm.h>
+bool dosvm_fullscreen_owner_active(void);
 static uint8_t fs_bitmap[8193];
 static cvga_state fs_card;
 static bool fs_ports,fs_display,fs_refuse;
@@ -25,11 +26,26 @@ static unsigned fs_recovery_ms;
 static unsigned fs_end_sleeps; /* fx-22: safe points inside the native restore */
 static bool fs_vbe_available;
 static unsigned fs_dac_bits=8;
+/* fx-e500dos: the firmware's DAC as on the Armada E500 trial (upd13r boot
+ * 152): fs_vbe_dac_reset returns it to 6 bits at every VBE mode set (VBE
+ * 3.0 p. 26, biosvm.c fullscreen_set_mode); fs_dac_fixed answers 4F08h with
+ * the next lower width it has, 6 (VBE 3.0 Function 08h, p. 53). fs_lfb_bytes
+ * is the BIOS's TotalMemory figure when it differs from the aperture
+ * (8323072 = 127 x 64 KiB on the E500's 8 MiB Rage Mobility). */
+static bool fs_vbe_dac_reset,fs_dac_fixed;
+/* fx-e500dos round 2 (review F2): fs_dac_set_refused refuses the 4F08h set
+ * (BL=00) and still answers the get (BL=01). fs_dac_display_model makes
+ * display_fullscreen_dac_bits() answer what display.c knows rather than the
+ * card's width: 6 after a VBE mode set (biosvm's VBE reset rule), then the
+ * BH of each 004Fh answer to 4F08h (display.c display_fullscreen_vbe). */
+static bool fs_dac_set_refused,fs_dac_display_model;
+static unsigned fs_dac_recorded=6;
+static unsigned fs_lfb_bytes;
 static unsigned fs_palette_writes;
 static unsigned fs_mask_writes;
 static uint8_t fs_palette_bytes[256*3];
 static void (*fs_dac_hook)(void);
-unsigned display_fullscreen_dac_bits(void) { CHECK(fs_display); return fs_dac_bits; }
+unsigned display_fullscreen_dac_bits(void) { CHECK(fs_display); return fs_dac_display_model ? fs_dac_recorded : fs_dac_bits; }
 static uint8_t fs_linear[DOS_VBE_BYTES];
 static unsigned fs_linear_writes;
 static unsigned fs_linear_bytes;
@@ -50,7 +66,7 @@ int display_fullscreen_lfb(struct display_lfb *out)
     const struct dos_video_mode *m=dos_video_mode(fs_expected_owner->vbe_mode);
     CHECK(fs_display && m);
     *out=(struct display_lfb){.physical=fs_direct_phys,.mapped=fs_direct_mmio ? fs_direct_mmio : P2V(fs_direct_phys),
-        .bytes=fs_direct_bad==1 ? PAGE_SIZE : DOS_VBE_BYTES,.width=m->width,
+        .bytes=fs_direct_bad==1 ? PAGE_SIZE : fs_lfb_bytes ? fs_lfb_bytes : DOS_VBE_BYTES,.width=m->width,
         .height=m->height,.pitch=m->pitch,.bpp=m->bpp,.cache_flags=fs_direct_cache};
     if (g_boot.flags&CBI_F_VBE_CTRL_VALID) for (unsigned i=0;i<g_boot.display.mode_count;i++)
         if (g_boot.display.modes[i].id==m->number && !g_boot.display.modes[i].linear) {
@@ -96,6 +112,8 @@ int display_fullscreen_record(const char *step,int result)
 }
 int display_fullscreen_checkpoint(const char *step,int result)
 {
+    if(!strcmp(step,"vga-load") || !strcmp(step,"guest-grant"))
+        CHECK(dosvm_fullscreen_owner_active());
     (void)result; fs_checkpoints++;
     if (fs_checkpoint_wait_ms) {
         g_ticks+=fs_checkpoint_wait_ms;
@@ -178,18 +196,74 @@ bool display_fullscreen_native(void) { return fs_display && (fs_native || (!fs_v
 void arch_vga_grant(const struct arch_vga_grant *g) { fs_grant=*g; fs_ports=g->owner; arch_vga_bitmap_grant(fs_bitmap,g); }
 void *vmm_map_mmio(uint32_t p,uint32_t bytes,bool uncached)
 { CHECK(p==0xA0000 && bytes==0x20000 && uncached); return P2V(p); }
+/* fx-egavideo round 2: the firmware provider's mode set is the card's own
+ * BIOS (biosvm_video_fullscreen_begin / _timing): for a standard VGA mode
+ * it programs the IBM parameter-table registers and loads the mode's
+ * default DAC through the ports (the planes are not modelled: the aperture
+ * seam is separate), as an IBM-compatible VGA BIOS does (IBM VGA
+ * Technical Reference, BIOS mode set; SeaVGABIOS vgabios.c vga_set_mode).
+ * fs_firmware_panel then applies what a given card's BIOS sets differently
+ * (an S3 panel BIOS's timing, for example). A VBE mode keeps the card. */
+static void (*fs_firmware_panel)(uint16_t mode);
+/* A fixture that writes the model's registers directly in place of the
+ * guest's port writes (tweak_mode, copied CRTC tables) states that the
+ * guest programmed them: the full-screen entry then loads them over the
+ * firmware's mode set like port writes (vga_hardware.h vga_written). */
+static void guest_programmed_all(struct dosvm *v)
+{
+#ifndef EGAVIDEO_BASELINE
+    memset(&v->video_written,0xFF,sizeof(v->video_written));
+#else
+    (void)v;
+#endif
+}
+static unsigned fs_firmware_sets;
+/* The BIOS's own port cycles reach whichever adapter the test routes the
+ * ports to (fs_port_in/out: an independent bus such as QEMU's std VGA
+ * model), without the guest-cycle counters of inb/outb. */
+static uint8_t fs_firmware_in(uint16_t p) { return fs_port_in ? fs_port_in(p) : cvga_read_port(&fs_card,p,0); }
+static void fs_firmware_out(uint16_t p,uint8_t b) { if (fs_port_out) fs_port_out(p,b); else cvga_write_port(&fs_card,p,b); }
+static void fs_firmware_mode_set(uint16_t mode)
+{
+    const cvga_mode_params *m=cvga_find_mode(mode&0x7F);
+    if (!m || (mode&0x7F)>0x13) return;
+    static cvga_state table;
+    static uint8_t palette[768];
+    cvga_init(&table); CHECK(cvga_set_bios_mode(&table,mode&0x7F,1));
+    uint16_t c=table.misc&1 ? 0x3D4 : 0x3B4;
+    fs_firmware_out(0x3C4,0); fs_firmware_out(0x3C5,1);
+    fs_firmware_out(0x3C2,table.misc);
+    for (unsigned i=1;i<5;i++) { fs_firmware_out(0x3C4,(uint8_t)i); fs_firmware_out(0x3C5,table.seq[i]); }
+    fs_firmware_out(0x3C4,0); fs_firmware_out(0x3C5,3);
+    fs_firmware_out(c,0x11); fs_firmware_out(c+1,table.crtc[0x11]&0x7F);
+    for (unsigned i=0;i<25;i++) if (i!=0x11) { fs_firmware_out(c,(uint8_t)i); fs_firmware_out(c+1,table.crtc[i]); }
+    fs_firmware_out(c,0x11); fs_firmware_out(c+1,table.crtc[0x11]);
+    for (unsigned i=0;i<9;i++) { fs_firmware_out(0x3CE,(uint8_t)i); fs_firmware_out(0x3CF,table.gc[i]); }
+    (void)fs_firmware_in(c+6);
+    for (unsigned i=0;i<21;i++) { fs_firmware_out(0x3C0,(uint8_t)i); fs_firmware_out(0x3C0,table.attr[i]); }
+    fs_firmware_out(0x3C0,0x20);
+    unsigned count=cvbios_default_palette(m->palette,palette);
+    fs_firmware_out(0x3C6,255); fs_firmware_out(0x3C8,0);
+    for (unsigned i=0;i<256;i++) for (unsigned k=0;k<3;k++) fs_firmware_out(0x3C9,i<count ? palette[i*3+k] : 0);
+    fs_card.dac_mask=255; fs_firmware_sets++;
+    if (fs_firmware_panel) fs_firmware_panel(mode&0x7F);
+}
 int display_fullscreen_begin(uint16_t mode)
 { CHECK(cvga_find_mode(mode) || (fs_vbe_available && dos_video_mode(mode))); fs_begins++;
   if (fs_begin_busy) { fs_begin_busy--; return -EBUSY; }
   if (fs_refuse) return DISPLAY_FULLSCREEN_WINDOWED; CHECK(!fs_display); fs_display=true;fs_current_mode=mode;
-  fs_card.dac_mask=255;return 0; }
+  if (fs_vbe_dac_reset && dos_video_mode(mode)) fs_dac_bits=6;
+  if (dos_video_mode(mode)) fs_dac_recorded=6;
+  fs_card.dac_mask=255; if (!display_fullscreen_native()) fs_firmware_mode_set(mode); return 0; }
 int display_fullscreen_set_mode(uint16_t mode)
 {
     CHECK(fs_display && (cvga_find_mode(mode) || (fs_vbe_available && dos_video_mode(mode))));
     CHECK(!fs_expected_owner || fs_expected_owner->fullscreen || fs_expected_owner->fullscreen_hold);
     fs_mode_sets++;
     if (fs_mode_busy) { fs_mode_busy--; return -EBUSY; }
-    if (!fs_mode_error) { fs_current_mode=mode;fs_card.dac_mask=255; }
+    if (!fs_mode_error) { fs_current_mode=mode;fs_card.dac_mask=255; if (!display_fullscreen_native()) fs_firmware_mode_set(mode); }
+    if (!fs_mode_error && fs_vbe_dac_reset && dos_video_mode(mode)) fs_dac_bits=6;
+    if (!fs_mode_error && dos_video_mode(mode)) fs_dac_recorded=6;
     return fs_mode_error;
 }
 int display_fullscreen_vbe_prepare(uint16_t mode)
@@ -246,8 +320,9 @@ int display_fullscreen_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
             if (!(bl&2) || (bl&0x80)) fs_bios_start=fs_bios_pending;
         }
     } else if (ax==0x4F08) {
-        if (!bl) fs_dac_bits=(r->ebx>>8)>=8 ? 8 : 6;
-        r->ebx=(fs_dac_bits<<8)|bl;
+        if (!bl && fs_dac_set_refused) { r->eax=0x014F;return 0; }
+        if (!bl) fs_dac_bits=(r->ebx>>8)>=8 && !fs_dac_fixed ? 8 : 6;
+        r->ebx=(fs_dac_bits<<8)|bl; fs_dac_recorded=fs_dac_bits;
     } else if (ax==0x4F09) {
         CHECK(bytes==r->ecx*4);if (bl==0x80) task_sleep_ms(17);
         /* SeaBIOS vbe_104f09/stdvga_dac_write: each entry selects 3C8h,

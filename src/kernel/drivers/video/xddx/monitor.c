@@ -8,12 +8,20 @@
 #include "xddx.h"
 #include "randrstr.h" /* RR_Rotate_* for xf86ModeWidth/Height (E1) */
 #include "xf86DDC.h"
+#include "xf86Parser.h"
 #include "xorgVersion.h"
 #include <string.h>
 #include <stdio.h>
 
 /* Single-threaded server request, never exposed outside this combined port. */
 static bool allocation_failed;
+/* Native configuration has no text-file Modes sections. Explicit parsed
+ * monitor records may still carry resolved UseModes links. */
+static XF86ConfigRec native_config;
+static XF86ConfigPtr xf86configptr = &native_config;
+#include "gen/Monitor.c.inc"
+void xddx_modes_begin(void) { allocation_failed = false; }
+Bool xddx_modes_failed(void) { return allocation_failed; }
 static void *mode_alloc(unsigned long size, Bool zero)
 {
     void *p = xddx_alloc(size, zero);

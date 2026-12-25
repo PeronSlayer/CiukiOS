@@ -272,9 +272,46 @@ static int fsutil(struct terminal *t, int n, char **a)
 }
 
 int term_diskpart(struct terminal *, int, char **); /* diskpart.c */
+static int imgmount(struct terminal *t,int n,char **a)
+{
+    if (n==2 && !strcmp(a[1],"/?")) {
+        term_write(t,_("IMGMOUNT path.iso | /LIST | /EJECT drive:\n")); return 0;
+    }
+    const struct term_disk_ops *o=term_disk_ops();
+    if (!o->image) return -ENOSYS;
+    struct ciuki_media_image r={.version=CIUKI_MEDIA_IMAGE_VERSION,.size=sizeof(r)};
+    int e=0;
+    if (n==1 || (n==2 && !strcasecmp(a[1],"/LIST"))) {
+        unsigned count=0;
+        while (!(e=o->image(MEDIA_IMAGE_LIST,&r))) {
+            term_printf(t,"%c:  %s  %s\n",'A'+r.drive,r.label,r.path);
+            count++; if (++r.drive>=26) break;
+        }
+        if (e && e!=-ENOENT) return e;
+        if (!count) term_write(t,_("No disc images are mounted.\n"));
+        return 0;
+    }
+    if (n==3 && !strcasecmp(a[1],"/EJECT") && drive_arg(a[2],&r.drive)) {
+        unsigned drive=r.drive;
+        e=o->image(MEDIA_IMAGE_LIST,&r);
+        if (!e && r.drive!=drive) e=-ENOENT;
+        if (!e) e=o->image(MEDIA_SAFE_REMOVE,&r);
+        if (!e) term_printf(t,_("Drive %c: ejected.\n"),'A'+drive);
+    } else if (n==2 && strcasecmp(a[1],"/EJECT")) {
+        char path[FM_PATH]; e=term_path(t,a[1],path);
+        if (!e && (!path[0] || strlen(path)>=sizeof(r.path))) e=-ENAMETOOLONG;
+        if (!e) { strcpy(r.path,path); e=o->image(MEDIA_IMAGE_MOUNT,&r); }
+        if (!e) term_printf(t,_("Mounted as CD-ROM %c: (%s).\n"),'A'+r.drive,r.label);
+    } else { term_write(t,_("IMGMOUNT path.iso | /LIST | /EJECT drive:\n")); return -EINVAL; }
+    if (e==-EINVAL) term_write(t,_("The file is not a supported ISO 9660 disc image.\n"));
+    else if (e==-EBUSY) term_write(t,_("The image or drive is in use. Close its files and try again.\n"));
+    else if (e==-ENOSPC) term_write(t,_("No drive letter or image slot is available.\n"));
+    return e;
+}
 int term_diskcmd(struct terminal *t, int n, char **a, int *result)
 {
-    if (!strcasecmp(a[0], "DISKPART")) *result = term_diskpart(t, n, a);
+    if (!strcasecmp(a[0], "IMGMOUNT")) *result = imgmount(t,n,a);
+    else if (!strcasecmp(a[0], "DISKPART")) *result = term_diskpart(t, n, a);
     else if (!strcasecmp(a[0], "CHKDSK")) *result = chkdsk(t, n, a);
     else if (!strcasecmp(a[0], "DEFRAG")) *result = defrag(t, n, a);
     else if (!strcasecmp(a[0], "FSUTIL")) *result = fsutil(t, n, a);

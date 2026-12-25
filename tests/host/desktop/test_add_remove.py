@@ -6,23 +6,13 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import sys
 ROOT=Path(__file__).resolve().parents[3]
+sys.path.insert(0,str(ROOT))
+from tests.host.kernel_flags import kernel_flags
 class AddRemoveTests(unittest.TestCase):
     def test_affected_kernel_compile(self):
-        # Read just the literal target flags; never import or run the builder.
-        import ast
-        tree=ast.parse((ROOT/'scripts/build_kernel.py').read_text())
-        constants={}
-        for node in tree.body:
-            if isinstance(node,ast.Assign) and len(node.targets)==1 and isinstance(node.targets[0],ast.Name):
-                try:constants[node.targets[0].id]=ast.literal_eval(node.value)
-                except (ValueError,TypeError):pass
-        flags_node=next(node.value for node in tree.body if isinstance(node,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='CFLAGS' for t in node.targets))
-        flags=[]
-        for node in flags_node.elts:
-            if isinstance(node,ast.JoinedStr):
-                flags.append(''.join(p.value if isinstance(p,ast.Constant) else str(constants[p.value.id]) for p in node.values))
-            else:flags.append(ast.literal_eval(node))
+        flags=kernel_flags(ROOT)
         work=ROOT/'build/host/f2-87';work.mkdir(parents=True,exist_ok=True)
         with tempfile.TemporaryDirectory(dir=work) as temporary:
             for source in ('fs/program_tree.c','vm/dosvm_programs.c','vm/dosvm_client.c','vm/dosvm_disk.c','vm/dosvm.c','proc/supervisor.c',
@@ -34,7 +24,7 @@ class AddRemoveTests(unittest.TestCase):
         work=ROOT/'build/host/f2-87';work.mkdir(parents=True,exist_ok=True)
         with tempfile.TemporaryDirectory(dir=work) as temporary:
             folder=Path(temporary)
-            for name in ('Games/Test/Sub','Programs/UserDirectory','Programs/DosUser','Programs/Win','Windows/Desktop','Windows/Start Menu/Programs','Documents/Desktop','system/licenses','system/settings','System',
+            for name in ('Games/Test/Sub','Programs/UserDirectory','Programs/DosUser','Programs/Win','Windows/Desktop','Windows/Start Menu/Programs','Documents/Desktop','system/licenses','system/settings','System','System/tests',
                          'Windows/Profiles/u000003e8/Start Menu/Programs','Windows/Profiles/u000003e8/Documents/Desktop'):  # sec-user-04
                 (folder/name).mkdir(parents=True,exist_ok=True)
             (folder/'Games/Test/Sub/data').write_bytes(b'fixture')

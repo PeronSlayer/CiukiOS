@@ -96,6 +96,8 @@ static void identities(void) {
     assert(!vfs_write(&a,h,data,3,&n) && n==3 && !p->valid);
     assert(!vfs_page_get(&space,id,0,&new_page) && new_page!=p && new_page->valid);
     assert(!vfs_truncate(&a,h,2) && !new_page->valid);
+    /* Ordinary truncate owns buffered metadata; durability is an explicit API. */
+    assert(!vfs_commit(&a,h));
     struct cache_completion record; assert(!vfs_completion(&a,h,&record));
     assert(record.accepted==record.durable && record.durable_completions && !record.incomplete);
     assert(!vfs_close(&b,k) && !vfs_close(&a,h));

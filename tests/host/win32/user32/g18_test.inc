@@ -40,6 +40,9 @@ static void test_g18_shell(void) {
   CHECK(FlashWindow(w->handle,1)==!prior && !w->flash);
   CHECK(FlashWindow(w->handle,0)==prior && !w->flash);
   CHECK(outgoing[outgoing_count-1].data[1]==DESK_V3_FLASH);
+  CHECK(outgoing[outgoing_count-1].length==DESK_V3_HEADER+8 &&
+        !desk_get32(outgoing[outgoing_count-1].data+16) &&
+        !desk_get32(outgoing[outgoing_count-1].data+20));
   SetWindowLongA(w->handle,GWL_EXSTYLE,(LONG)(w->exstyle|0x10u));
   CHECK(w->exstyle&0x10u);
   int accepted=0; for(UINT k=begin;k<outgoing_count;k++) accepted|=outgoing[k].data[1]==DESK_ACCEPT_FILES; CHECK(accepted);

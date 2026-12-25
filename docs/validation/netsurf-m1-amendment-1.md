@@ -1,6 +1,6 @@
 # NetSurf M1 Amendment 1: implementation and host validation
 
-Scope: the ten findings in `docs/directives/f6-14-netsurf-m1-frontend-file.md`,
+Scope: the ten findings in `docs/directives/f6-14-netsurf-m1-frontend-file.md` (in git history),
 Amendment 1. This supplements the delivered M1 port; its provisional T23
 responsiveness and resident-memory decisions remain with the lead.
 

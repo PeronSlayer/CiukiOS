@@ -34,23 +34,34 @@ void klog_diag(const char *fmt,...) { (void)fmt; }
 static uint8_t inb(uint16_t p) { (void)p; return 0xff; }
 static void outb(uint16_t p,uint8_t v) { (void)p;(void)v; }
 
-/* Keep the complete production native port. Rename only its exported wait so
- * the harness can count entries and inject the readiness/registration races. */
+/* Keep the complete production native port. Rename only its exported waits
+ * so the harness can count entries and inject the readiness/registration
+ * races. fx-pollherd: poll() sleeps in its own wait (cu_waiter_wait); the
+ * adapter's shared change wait (cu_wait_change) is counted apart and a poll
+ * must never enter it. */
 #define cu_wait_change native_cu_wait_change
+#define cu_waiter_wait native_cu_waiter_wait
 #include "native_poll_port.inc"
 #undef cu_wait_change
-static unsigned wait_calls, race_phase;
+#undef cu_waiter_wait
+static unsigned wait_calls, race_phase, adapter_waits;
 static bool entering_wait;
 static void publish(void);
 void cu_wait_change(unsigned seq,uint64_t deadline)
+{
+    adapter_waits++;
+    native_cu_wait_change(seq,deadline);
+}
+bool cu_waiter_wait(struct cu_waiter *w,bool (*ready)(void *),void *arg,uint64_t deadline)
 {
     wait_calls++;
     CHECK(wait_calls<10000); /* fail a regressed infinite ready-return loop */
     cycles+=150; /* explicit cost of a kernel wait turn; negative control below */
     if (race_phase==1) { race_phase=0; publish(); }
     entering_wait=true;
-    native_cu_wait_change(seq,deadline);
+    bool result=native_cu_waiter_wait(w,ready,arg,deadline);
     entering_wait=false;
+    return result;
 }
 #include <ciuki/desktop.h>
 extern int channel_poll_events(struct desktop_description *) __attribute__((weak));
@@ -97,10 +108,12 @@ void security_process_stopping(struct process *p)
  * pacing fixture; H01 exercises its real process lookup and fd cleanup. */
 struct process *proc_find(uint32_t pid) { (void)pid; CHECK(false); return NULL; }
 /* fx-acceptwake: the fixture process is the registered ACCOUNTS (2) server;
- * call-101 role checks themselves are exercised by H01. */
+ * call-101 role checks themselves are exercised by H01. fx-pollherd round 2:
+ * `role_absent` withholds that role until the LISTEN_ROLE case grants it. */
 static struct process client;
+static bool role_absent;
 struct process *security_service_server(uint32_t service,uint32_t session)
-{ (void)session; return service==CIUKI_SECURITY_SERVICE_ACCOUNTS ? &client : NULL; }
+{ (void)session; return service==CIUKI_SECURITY_SERVICE_ACCOUNTS && !role_absent ? &client : NULL; }
 struct process *proc_supervisor(void) { CHECK(false); return NULL; }
 int desktop_close(struct process *p,int32_t fd) { (void)p;(void)fd;CHECK(false);return -EBADF; }
 #include "../../src/kernel/drivers/i8042.c"
@@ -199,7 +212,7 @@ static uint64_t blocked_cpu, blocked_kernel;
 static bool no_timer(const struct task *t)
 { return !t->wake_tick && (t->wake_timer.state==KTIMER_IDLE || t->wake_timer.state==KTIMER_CANCELLED); }
 enum { COMPLETION, RAW_INPUT, CLOSE_FD, PEER_CLOSE, CAUGHT_SIGNAL, STOP, SPURIOUS, TIMEOUT, IGNORED_SIGNAL, MASKED_SIGNAL, FORWARDED_INPUT, DRAIN_PEER, SPURIOUS_TIMEOUT,
-       LISTEN_CONNECT, LISTEN_OTHER };
+       LISTEN_CONNECT, LISTEN_OTHER, UNRELATED, LISTEN_ROLE };
 /* fx-acceptwake: a pending service connection published as CONNECT does
  * (channel_security_link: link, then channel_service_offered). Both ends sit
  * in the fixture process; side 1 is the server end the listener counts. */
@@ -210,13 +223,14 @@ static void offer(uint32_t service)
     CHECK(!channel_pair(&client,offered));
     struct channel *c=desktop_fd(&client,offered[1])->u.endpoint.channel;
     c->service=service; c->service_generation=1;
-    channel_service_offered();
+    channel_service_offered(false,service);
 }
 static void publish(void)
 {
     sent=true;
     switch(source) {
     case COMPLETION:
+    case UNRELATED:
     case SPURIOUS:
     case IGNORED_SIGNAL:
     case MASKED_SIGNAL:
@@ -241,8 +255,23 @@ static void publish(void)
     case STOP: proc_stop(&client,0,SIGTERM);break;
     case LISTEN_CONNECT: offer(CIUKI_SECURITY_SERVICE_ACCOUNTS);break;
     case LISTEN_OTHER: offer(CIUKI_SECURITY_SERVICE_REGISTRY);break;
+    /* fx-pollherd round 2: the pending ACCOUNTS link was offered before the
+     * poll while the role was withheld; granting it is published. */
+    case LISTEN_ROLE: role_absent=false; channel_service_roles_changed(); break;
     default: CHECK(false);
     }
+}
+/* fx-pollherd: the changes this poll does not watch. An adapter change, a
+ * message on a channel nobody polls, a descriptor change of a slot the poll
+ * does not name: none may end the wait (wait_calls stays 1). */
+static int32_t noise[2]={-1,-1};
+static void unrelated(void)
+{
+    cu_changed();
+    CHECK(!channel_pair(&client,noise));
+    CHECK(!channel_send(&client,noise[1],4096,DONTWAIT));
+    net_fd_changed(&client,(unsigned)noise[0]);
+    net_fd_changed(&client,CIUKI_OPEN_MAX-1);
 }
 static void registration_race(void)
 {
@@ -272,7 +301,13 @@ static void dispatch(void)
         else CHECK(no_timer(&ui));
         if (g_current==&normal) worker_ticks++;
         run_tick(g_current==&normal ? 0x400000 : 0);
-        if ((source==SPURIOUS || source==SPURIOUS_TIMEOUT) && g_ticks==25) cu_changed();
+        /* fx-pollherd: a spurious wake is a publication on an object the
+         * poll is registered on that leaves nothing to read: round 2, the
+         * input queue's own head (as grants.c console_changed publishes a
+         * console hand-over). Before, it was cu_changed(), the lwIP adapter's
+         * change, which no longer reaches a poll (UNRELATED). */
+        if ((source==SPURIOUS || source==SPURIOUS_TIMEOUT) && g_ticks==25) net_poll_publish(input_poll_head(),POLLIN);
+        if (source==UNRELATED && g_ticks==25) unrelated();
         if (source==LISTEN_OTHER && g_ticks==25 && !sent) publish(); /* another service's connection */
         if ((source==IGNORED_SIGNAL || source==MASKED_SIGNAL) && g_ticks==25)
             proc_signal_post(&client,&ui_thread,SIGUSR1,client.pid);
@@ -284,6 +319,7 @@ static void dispatch(void)
 static void setup(void)
 {
     CHECK(!heap_live && !pins && !waiters && !subject_refs);
+    role_absent=false;
     reset();normal.state=hog.state=ui.state=T_BLOCKED;
     task_set_class(&ui,P_NORMAL);task_focus(&ui);
     memset(test_fds,0,sizeof(test_fds));memset(actions,0,sizeof(actions));
@@ -309,7 +345,7 @@ static void setup(void)
     task_start(&ui);normal.state=T_BLOCKED;schedule();CHECK(g_current==&ui);
     task_start(&normal);
     CHECK(normal.base_priority==7 && ui.base_priority==9);
-    wait_calls=race_phase=worker_ticks=depth=0;sent=false;
+    wait_calls=race_phase=worker_ticks=depth=adapter_waits=0;sent=false;
     source=COMPLETION;event_ms=250;suspended=&ui;
     blocked_cpu=ui.run_cycles+150;blocked_kernel=ui.kernel_ticks;
     latency_switch_hook=dispatch;
@@ -320,7 +356,7 @@ static void finish(void)
     /* A published pending link is closed here as an accepted one (ACCEPT and
      * unaccepted-link reclamation are H01's; this fixture has no PID 1). */
     if (offered[1]>=0) desktop_fd(&client,offered[1])->u.endpoint.channel->accepted=true;
-    offered[0]=offered[1]=-1;listen_fd=-1;
+    offered[0]=offered[1]=-1;listen_fd=-1;noise[0]=noise[1]=-1;
     for (unsigned i=0;i<CIUKI_OPEN_MAX;i++) if(test_fds[i].object) CHECK(!file_close(&client,(int)i));
     CHECK(!heap_live && !pins && !desktop_objects.messages && !desktop_objects.channels && !subject_refs);
     CHECK(!ui.sync_waiter && !normal.sync_waiter && !waiters && !ui_thread.cleanup && !worker_thread.cleanup);
@@ -330,7 +366,7 @@ static int poll_ui(int timeout)
     struct ciuki_pollfd fds[3]={{pair[0],POLLIN,0},{input_fd,POLLIN,0},{listen_fd,POLLIN,0}};
     int result=net_poll(&client,fds,3,timeout,NULL);
     /* fx-acceptwake: POLLIN on the listener exactly for its own service. */
-    if (source==LISTEN_CONNECT && result==1) CHECK(fds[2].revents==POLLIN && !fds[0].revents && !fds[1].revents);
+    if ((source==LISTEN_CONNECT || source==LISTEN_ROLE) && result==1) CHECK(fds[2].revents==POLLIN && !fds[0].revents && !fds[1].revents);
     else CHECK(!fds[2].revents);
     if (source==RAW_INPUT && result==1) CHECK(fds[1].revents==POLLIN);
     if (source==CLOSE_FD && result==1) CHECK(fds[0].revents==POLLNVAL);
@@ -371,28 +407,37 @@ int main(void)
     CHECK(cp_display_wait_ms(0,UINT64_MAX)==-1);
     CHECK(cp_display_wait_ms(1000,1000)==1);
     CHECK(cp_display_wait_ms(0,20000000)==20);
-    for (unsigned kind=COMPLETION;kind<=LISTEN_OTHER;kind++) {
+    for (unsigned kind=COMPLETION;kind<=LISTEN_ROLE;kind++) {
         if(kind==DRAIN_PEER) continue;
         setup();source=kind;
         if (kind==IGNORED_SIGNAL) actions[SIGUSR1].handler=SIG_IGN;
         if (kind==MASKED_SIGNAL) ui_thread.mask=CIUKI_SIGBIT(SIGUSR1);
+        if (kind==LISTEN_ROLE) { role_absent=true; offer(CIUKI_SECURITY_SERVICE_ACCOUNTS); }
         bool timed=kind==TIMEOUT || kind==SPURIOUS_TIMEOUT || kind==LISTEN_OTHER;
         int result=poll_ui(timed ? (int)event_ms : -1);
         if (result!=(kind==CAUGHT_SIGNAL ? -EINTR : timed ? 0 : 1))
             fprintf(stderr,"native poll kind=%u result=%d\n",kind,result);
         CHECK(result==(kind==CAUGHT_SIGNAL ? -EINTR : timed ? 0 : 1));
-        CHECK(g_ticks==event_ms+(kind==RAW_INPUT) && wait_calls==((kind==SPURIOUS || kind==SPURIOUS_TIMEOUT || kind==LISTEN_OTHER) ? 2u : 1u));
+        /* fx-pollherd round 2: raw input wakes at once (no device worker
+         * turn: event_ms, not event_ms+1); another service's link reaches
+         * no listener of ACCOUNTS (one wait, not two). */
+        if (g_ticks!=event_ms || wait_calls!=((kind==SPURIOUS || kind==SPURIOUS_TIMEOUT) ? 2u : 1u))
+            fprintf(stderr,"native poll kind=%u tick=%llu waits=%u\n",kind,(unsigned long long)g_ticks,wait_calls);
+        CHECK(g_ticks==event_ms && wait_calls==((kind==SPURIOUS || kind==SPURIOUS_TIMEOUT) ? 2u : 1u));
         CHECK(ui.kernel_ticks==0 && ui.run_cycles==wait_calls*150);
+        CHECK(!adapter_waits); /* fx-pollherd: a poll never sleeps on the adapter's sequence */
         finish();
     }
     puts("native poll: completion, raw/forwarded input, close/reuse, peer HUP, caught signal, stop, spurious notification, original deadline, ignored/masked signals PASS");
+    puts("fx-pollherd native poll: an adapter change, an unpolled channel's message and unpolled descriptor changes wake nobody (one wait turn); a publication on the input queue's head with nothing to read wakes the input poll once PASS");
     puts("fx-acceptwake native poll: a pending connection wakes the listening descriptor's poll at once (POLLIN, one wait turn); another service's connection wakes no reader (no POLLIN, original deadline); the listener is silent in every other case PASS");
+    puts("fx-pollherd round 2 native poll: raw input wakes the input poll at once (no worker turn); another service's link is not even a wake (one wait); a role granted while the poll waits over a pending link is published (POLLIN, one wait turn) PASS");
     for (unsigned phase=1;phase<=3;phase++) for (unsigned kind=COMPLETION;kind<=CAUGHT_SIGNAL+1;kind++) {
         setup();source=kind<=CAUGHT_SIGNAL ? kind : LISTEN_CONNECT;race_phase=phase;
         if (phase>1) timing_end_hook=registration_race;
         int result=poll_ui(-1);
         CHECK(result==(kind==CAUGHT_SIGNAL ? -EINTR : 1));
-        CHECK(sent && !race_phase && wait_calls==1 && g_ticks==(phase==3 && kind==RAW_INPUT));
+        CHECK(sent && !race_phase && wait_calls==1 && g_ticks==0);
         finish();
     }
     puts("native poll races: readiness-to-wait, event-to-registration, registered-before-schedule; all producers including a pending service connection PASS");

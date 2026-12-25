@@ -139,10 +139,13 @@ int main(void)
           !fbdev_get()->present && !changing && !locks && (g_boot.flags & CBI_F_TEXT_MODE));
     fail_window_worker = false;
     CHECK(!fbdev_windowed_start() && fbdev_get()->present && window_worker_starts == 1);
-    /* Safe mode, a linear inventory and no inventory never start it. */
+    /* Safe mode, ineligible linear geometry and no inventory never start it.
+     * Eligible LFB recovery is exercised by fbdev_boot_fallback_test.c. */
     machine(); g_boot.flags |= CBI_F_SAFE_MODE;
     CHECK(!fbdev_init() && !fbdev_windowed_start() && !switches);
-    machine(); for (unsigned i = 0; i < 5; i++) g_boot.display.modes[i].linear = 1;
+    machine(); for (unsigned i = 0; i < 5; i++) {
+        g_boot.display.modes[i].linear = 1; g_boot.display.modes[i].width = 320;
+    }
     CHECK(!fbdev_init() && !fbdev_windowed_start() && !switches && !fbdev_get()->present);
     machine(); g_boot.display.mode_count = 0;
     CHECK(!fbdev_init() && !fbdev_windowed_start() && !switches);

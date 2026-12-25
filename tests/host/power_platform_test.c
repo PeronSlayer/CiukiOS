@@ -70,6 +70,10 @@ struct task *task_create_kernel(const char *name, void (*fn)(void *), void *arg,
     return fail_platform_task ? NULL : &fake_tasks[1];
 }
 void task_start(struct task *t) { CHECK(t == &fake_tasks[0] || t == &fake_tasks[1]); if (t == &fake_tasks[1]) started++; }
+/* fx-kstart: a created worker that will never start is reaped. */
+static unsigned killed, reaped;
+void task_kill(struct task *t, int code) { CHECK(t == &fake_tasks[1] && code); killed++; }
+void task_reap(struct task *t) { CHECK(t == &fake_tasks[1] && killed == reaped + 1); reaped++; }
 void kwait_init(struct kwait *q) { memset(q, 0, sizeof(*q)); }
 void kwait_wake_all(struct kwait *q) { (void)q; wakes++; }
 bool kwait_wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t d) { (void)q; (void)d; return cond(arg); }
@@ -82,6 +86,10 @@ bool deadline_passed(uint64_t end) { return ticks >= end; }
 /* The call-73 stop path (network, audio, USB) and the time base. */
 int power_devices_quiesce(void) { stops++; return stop_error; }
 void pic_pit_resume(void) { timers++; }
+/* fx-pirq round 2 (F5): the PIRQ links are re-applied with every firmware
+ * resume that restores the PIC, and only then. */
+static unsigned reroutes;
+void pci_irq_resume(void) { reroutes++; CHECK(reroutes==timers); }
 bool file_clock_resync(void) { clocks++; return clock_ok; }
 void klog(const char *fmt, ...)
 {
@@ -121,11 +129,16 @@ int main(void)
     CHECK(power_platform_start() == -ENOMEM && platform_tasks == 1 && !power_source_platform_ready());
     CHECK(discover() == -ENOTSUP && !connects && strstr(log_line, "platform_quiesce_owner"));
     fail_platform_task = false;
+    /* fx-kstart: the owner slot is refused after the worker exists: the
+     * never-started worker is reaped; the retry below creates exactly one. */
+    platform_ready = true;
+    CHECK(power_platform_start() == -EBUSY && platform_tasks == 2 && killed == 1 && reaped == 1 && !started);
+    platform_ready = false;
 
     /* Installed once, before APM: APM now connects on a pre-ACPI machine. */
-    CHECK(!power_platform_start() && platform_tasks == 2 && started == 1 && power_source_platform_ready());
-    CHECK(strstr(log_line, "owner=installed"));
-    CHECK(!power_platform_start() && platform_tasks == 2 && started == 1);
+    CHECK(!power_platform_start() && platform_tasks == 3 && started == 1 && power_source_platform_ready());
+    CHECK(strstr(log_line, "owner=installed") && reaped == 1);
+    CHECK(!power_platform_start() && platform_tasks == 3 && started == 1);
     const struct power_source_platform other = {.quiesce_dma = platform_quiesce_dma, .resume = platform_resume};
     CHECK(power_source_set_platform(&other) == -EBUSY);
     g_current = &fake_tasks[2]; apm_worker = &fake_tasks[0];
@@ -144,7 +157,7 @@ int main(void)
     service_once();CHECK(suspend_stage==SLEEP_REQUESTED && wakes && !device_sleeps && !acks);
     quiesce_step();CHECK(device_sleeps==1 && suspend_stage==SLEEP_PREPARED && !stops);
     service_once();CHECK(acks==1 && backend.emergency && backend.stage==APM_RESUME);
-    CHECK(timers==1 && clocks==1 && !device_resumes);
+    CHECK(timers==1 && reroutes==1 && clocks==1 && !device_resumes);
     unsigned polled=backend.events;
     next_event=6;ticks+=1000;service_once();CHECK(backend.events==polled+1 && acks==1 && timers==1);
     quiesce_step();service_once();
@@ -166,10 +179,10 @@ int main(void)
     CHECK(stops==1 && platform_quiesce_dma(NULL,ticks+100)==0);
     CHECK(platform_suspend_dma(NULL,ticks+100)==-EBUSY);
     unsigned r=device_resumes,t=timers,c=clocks;
-    next_event=3;ticks+=1000;service_once();CHECK(timers==t+1 && clocks==c+1 && device_resumes==r);
-    next_event=7;ticks+=1000;service_once();CHECK(timers==t+1 && clocks==c+2 && device_resumes==r);
+    next_event=3;ticks+=1000;service_once();CHECK(timers==t+1 && reroutes==timers && clocks==c+1 && device_resumes==r);
+    next_event=7;ticks+=1000;service_once();CHECK(timers==t+1 && reroutes==timers && clocks==c+2 && device_resumes==r);
     clock_ok=false;next_event=11;ticks+=1000;service_once();
-    CHECK(timers==t+2 && clocks==c+3 && strstr(resume_line,"devices=terminal"));
+    CHECK(timers==t+2 && reroutes==timers && clocks==c+3 && strstr(resume_line,"devices=terminal"));
     CHECK(backend.state==APM_CONNECTED);
     next_event=2;ticks+=1000;service_once();CHECK(rejects==1 && stops==1);
     /* Failed entry still acknowledges firmware and invokes rollback. A

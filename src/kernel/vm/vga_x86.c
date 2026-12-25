@@ -117,6 +117,14 @@ static uint32_t linear(const dec *d, unsigned seg, uint32_t offset)
     return c->seg_base[seg] + offset;
 }
 
+/* The optional operand callback sees an operand only when its bytes are
+ * contiguous linear addresses (no 16-bit offset wrap). */
+static int whole_operand(const dec *d, uint32_t offset, unsigned size)
+{
+    if (!d->bus->operand) return 0;
+    return d->asize != 2 || (offset & 0xffffu) <= 0x10000u - size;
+}
+
 static int mem_read(dec *d, unsigned seg, uint32_t offset, unsigned size, uint32_t *value)
 {
     if (d->bus->validate && d->bus->validate(d->bus->context, d->cpu->sreg[seg],
@@ -124,6 +132,11 @@ static int mem_read(dec *d, unsigned seg, uint32_t offset, unsigned size, uint32
     if ((d->cpu->eflags & 0x20000u) &&
         ((d->asize == 2 ? offset & 0xffffu : offset) > 0x10000u - size)) {
         d->fault = CVX_BUS_FAULT; return 0;
+    }
+    if (whole_operand(d, offset, size)) {
+        int r = d->bus->operand(d->bus->context, linear(d, seg, offset), size, 0, value);
+        if (r > 0) return 1;
+        if (r < 0) { d->fault = CVX_BUS_FAULT; return 0; }
     }
     uint32_t v = 0;
     uint8_t b;
@@ -146,6 +159,12 @@ static int mem_write(dec *d, unsigned seg, uint32_t offset, unsigned size, uint3
     if ((d->cpu->eflags & 0x20000u) &&
         ((d->asize == 2 ? offset & 0xffffu : offset) > 0x10000u - size)) {
         d->fault = CVX_BUS_FAULT; return 0;
+    }
+    if (whole_operand(d, offset, size)) {
+        uint32_t v = value;
+        int r = d->bus->operand(d->bus->context, linear(d, seg, offset), size, 1, &v);
+        if (r > 0) return 1;
+        if (r < 0) { d->fault = CVX_BUS_FAULT; return 0; }
     }
     unsigned i;
     for (i = 0; i < size; ++i)

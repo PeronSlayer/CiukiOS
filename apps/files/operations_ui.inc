@@ -58,6 +58,27 @@ static int operation_list(void *ctx,const char *path,struct du_file_entry *out,u
     char *native=malloc(FM_PATH); if (!native) return -ENOMEM;
     int e=fm_posix_path(native,path);
     if (!e) e=a->model.fs.list(a->model.fs.ctx,native,FM_LIST_NAMES_ONLY,operation_lister_emit,&l);
+    /* The initial folder may traverse lookup-only namespace views, e.g.
+     * /Documents -> the session's physical Documents directory. Like
+     * fm_canonical, admit the next verified directory even if its parent
+     * does not enumerate that alias. Otherwise the picker stops at C: and
+     * the unchanged keyboard recipe can select an unrelated destination. */
+    if (!e && l.folders && fm_beneath(a->model.path,native)) {
+        size_t n=strlen(native); const char *part=a->model.path+n;
+        if (n==1 || *part=='/') {
+            while (*part=='/') part++;
+            size_t len=strcspn(part,"/");
+            if (len && len<FM_NAME) {
+                char name[FM_NAME]; memcpy(name,part,len); name[len]=0;
+                int found=0;
+                for (unsigned i=0;i<l.count;i++) if (!strcasecmp(l.rows[i].name,name)) { found=1; break; }
+                char next[FM_PATH]; struct fm_meta meta;
+                if (!found && l.count<cap && !fm_join(next,native,name) &&
+                    !a->model.fs.stat_path(a->model.fs.ctx,next,&meta) && meta.type==FM_DIR)
+                    (void)operation_lister_emit(name,&meta,&l);
+            }
+        }
+    }
     free(native); *count=l.count; return e;
 }
 static int operation_spawn_record(struct files_app *a,struct desk_launch_record *r)
@@ -73,6 +94,9 @@ static int operation_open(struct files_app *a,const char *path)
     struct desk_launch_record *r=calloc(1,sizeof(*r)); if (!r) return -ENOMEM;
     int e=fm_launch_resolve(&a->model.fs,path,NULL,r);
     if (e==1) {
+        char *arg[2]; int n=fm_launch_arguments(r->arguments,arg,1);
+        e=n==1 ? files_navigate(a,arg[0]) : -EINVAL;
+    } else if (!e && !strcmp(r->target,"/Programs/files") && a->zip_list && !strncmp(r->arguments,"\"zip:/",6)) {
         char *arg[2]; int n=fm_launch_arguments(r->arguments,arg,1);
         e=n==1 ? files_navigate(a,arg[0]) : -EINVAL;
     } else if (!e) e=operation_spawn_record(a,r);
@@ -195,6 +219,12 @@ static int with_accept(struct du_ui *u,int button,void *ctx)
     if (strlen(u->dialog.items[3].text)>=sizeof(o->program)) return 1;
     strcpy(o->program,u->dialog.items[3].text);
     if (button==2) { o->browse_with=1; return 0; }
+    if (a->zip_list && zip_file(o->selected) && !strcmp(o->program,_("Compressed (zipped) Folders"))) {
+        int error=0;
+        if (u->dialog.items[4].value) error=fm_registry_set(".zip","","CompressedFolder");
+        if (error<0) return du_dialog_problem(u,DU_DLG_ICON_ERROR,_("Cannot open the file or save the association: %s (%d)"),ciuki_strerror(-error),-error);
+        zip_open_folder(a,o->selected); return 0;
+    }
     char *native=malloc(FM_PATH); if (!native) return 1;
     int e=fm_posix_path(native,o->program); struct fm_meta meta;
     if (!e) e=a->model.fs.stat_path(a->model.fs.ctx,native,&meta);
@@ -204,9 +234,30 @@ static int with_accept(struct du_ui *u,int button,void *ctx)
         struct desk_launch_record *r=calloc(1,sizeof(*r));
         if (!r) e=-ENOMEM;
         else {
-            r->show=1; snprintf(r->label,sizeof(r->label),"%.63s",fm_basename(o->selected));
-            if (strlen(native)>=sizeof(r->target) || strlen(o->selected)+3>sizeof(r->arguments) || strchr(o->selected,'"')) e=-E2BIG;
-            else { strcpy(r->target,native); snprintf(r->arguments,sizeof(r->arguments),"\"%s\"",o->selected); e=operation_spawn_record(a,r); }
+            if (strchr(o->selected,'"') || strlen(native)>=sizeof(r->target)) e=-E2BIG;
+            else {
+                /* fx-openwith round 2: a program the Open With list names (Applications\<name>\shell\open\command) applies its
+                 * registered command: its own switches and the position of %1, as Windows 98's Open With does. A program typed or
+                 * browsed that no such key names, or a template this launcher cannot expand, gets the file as its only argument in
+                 * the spelling the program takes (a Win32 program: its full Win32 path). */
+                e=-ENOENT;
+                for (unsigned i=0;i<4096 && e;i++) {
+                    char name[260],key[340],command[FM_PATH],*args[8],program[FM_PATH];
+                    if (fm_registry_enum("Applications",i,name,sizeof(name))) break;
+                    snprintf(key,sizeof(key),"Applications\\%s\\shell\\open\\command",name);
+                    if (fm_registry_get(key,"",command,sizeof(command))) continue;
+                    char first[FM_PATH]; strcpy(first,command);
+                    int n=fm_launch_arguments(first,args,8);
+                    if (n<1 || fm_posix_path(program,args[0]) || !fm_same_path(program,native)) continue;
+                    e=fm_command_record(command,o->selected,r);
+                    if (!e) strcpy(r->target,native);
+                }
+                if (e) {
+                    memset(r,0,sizeof(*r)); strcpy(r->target,native);
+                    e=lp_append_document(r,lp_target_kind(native),o->selected);
+                }
+                if (!e) { r->show=1; snprintf(r->label,sizeof(r->label),"%.63s",fm_basename(o->selected)); e=operation_spawn_record(a,r); }
+            }
             free(r);
         }
     }
@@ -235,6 +286,11 @@ static void with_changed(struct du_ui *u,const struct du_event *e,void *ctx)
 static void with_programs(struct files_app *a)
 {
     struct files_operations *o=a->operations; o->with_count=0;
+    if (a->zip_list && zip_file(o->selected)) {
+        snprintf(o->with_targets[0],FM_PATH,"%s",_("Compressed (zipped) Folders"));
+        snprintf(o->with_labels[0],sizeof(o->with_labels[0]),"%s",_("Compressed (zipped) Folders"));
+        o->with_rows[0]=(struct du_item){.text={o->with_labels[0]}}; o->with_count=1;
+    }
     (void)a->model.fs.list(a->model.fs.ctx,"/Programs",FM_LIST_NAMES_ONLY,with_program_emit,o);
     for (unsigned i=0;i<4096 && o->with_count<128;i++) {
         char name[260],key[340],command[FM_PATH];
@@ -499,6 +555,7 @@ static void file_types_sheet(struct files_app *a)
     du_invalidate(a->ui,(struct du_rect){d->box.x-4,d->box.y-4,d->box.w+12,d->box.h+12});
 }
 #include "sendto_ui.inc"
+#include "../../sdk/libreg/extfold.h"   /* fx-f9update round 5: extensions by the registry's folding */
 
 static int sendto_emit(const char *name,const struct fm_meta *meta,void *ctx)
 {
@@ -510,21 +567,23 @@ static int sendto_emit(const char *name,const struct fm_meta *meta,void *ctx)
     if (meta->type==FM_FILE) {
         if (!strcasecmp(name,"Mail Recipient.lnk")) i=3;
         else if (!strcasecmp(name,"Briefcase.lnk")) i=4;
+        else if (!strcasecmp(name,"Compressed (zipped) Folder.ZFSendToTarget")) i=5;   /* Windows XP's SendTo entry */
     }
     if (i>=32) return 0;
     if (fm_join(o->targets[i],o->sendto,name)) return 0;
-    if (i<5) return 0;
+    if (i<6) return 0;
     snprintf(o->labels[i],sizeof(o->labels[i]),"%.95s",name);
-    char *ext=strrchr(o->labels[i],'.'); if (ext && !strcasecmp(ext,".lnk")) *ext=0;
+    char *ext=(char *)ciuki_reg_suffix(o->labels[i],".lnk"); if (ext) *ext=0;
     o->target_count++; return 0;
 }
 static void sendto_menu_build(struct files_app *a,int show)
 {
     struct files_operations *o=operations(a); if (!o) return;
     o->target_count=0; a->popup_count=0;
-    static const char *const names[]={N_("Desktop (create shortcut)"),N_("My Documents"),N_("Floppy (A:)"),N_("Mail Recipient"),N_("Briefcase")};
-    for (unsigned i=0;i<5;i++) { snprintf(o->labels[i],sizeof(o->labels[i]),"%s",_(names[i])); o->targets[i][0]=0; }
-    o->target_count=5;
+    /* fx-explorerperf round 5: Windows XP's Send To > Compressed (zipped) Folder (zip_edit.inc zip_edit_sendto) */
+    static const char *const names[]={N_("Desktop (create shortcut)"),N_("My Documents"),N_("Floppy (A:)"),N_("Mail Recipient"),N_("Briefcase"),N_("Compressed (zipped) Folder")};
+    for (unsigned i=0;i<6;i++) { snprintf(o->labels[i],sizeof(o->labels[i]),"%s",_(names[i])); o->targets[i][0]=0; }
+    o->target_count=6;
     const char *root=profile_root_path();
     if (root) snprintf(o->sendto,sizeof(o->sendto),"%s/SendTo",root);
     else snprintf(o->sendto,sizeof(o->sendto),"%s",FM_SENDTO);
@@ -532,7 +591,7 @@ static void sendto_menu_build(struct files_app *a,int show)
      * create a folder and reorder a listing during an unrelated action. */
     if (show) (void)a->model.fs.mkdir(a->model.fs.ctx,o->sendto);
     (void)a->model.fs.list(a->model.fs.ctx,o->sendto,FM_LIST_NAMES_ONLY,sendto_emit,a);
-    for (unsigned i=0;i<o->target_count;i++) popup_add(a,o->labels[i],OP_SEND_BASE+(int)i,0);
+    for (unsigned i=0;i<o->target_count;i++) popup_add(a,o->labels[i],OP_SEND_BASE+(int)i,i==5 && !a->zip_update ? DU_ITEM_DISABLED : 0);
     if (show) du_popup(a->ui,a->popup,a->popup_count,40,60,W_LIST);
 }
 static int operations_send(struct files_app *a,unsigned index)
@@ -546,6 +605,7 @@ static int operations_send(struct files_app *a,unsigned index)
         char documents[161];
         e=start_job(a,FM_COPY,o->paths,o->count,index==1?profile_documents(documents):"/mnt/a");
     }
+    else if (index==5) { e=zip_edit_sendto(a,o->paths,o->count); operations_paths_free(o); return e; }
     else if ((index==3 || index==4) && !o->targets[index][0]) {
         if(index==3)snprintf(o->service_root,sizeof(o->service_root),"%s/Mail Drafts",profile_home());
         else { o->service_root[0]=0;briefcase_default(o); }
@@ -561,13 +621,13 @@ static int operations_send(struct files_app *a,unsigned index)
                 e=fm_launch_resolve(&a->model.fs,o->targets[index],NULL,r);
                 if (e==1) {
                     char *args[1]; int n=fm_launch_arguments(r->arguments,args,1);
-                    e=index<5 ? -ENOEXEC : n==1?start_job(a,FM_COPY,o->paths,o->count,args[0]):-EINVAL;
+                    e=index<6 ? -ENOEXEC : n==1?start_job(a,FM_COPY,o->paths,o->count,args[0]):-EINVAL;
                 } else if (!e) {
-                    size_t at=strlen(r->arguments);
+                    /* fx-openwith: each dropped file in the spelling the program takes. */
+                    int kind=lp_target_kind(r->target);
                     for (unsigned i=0;i<o->count && !e;i++) {
-                        size_t n=strlen(o->paths[i]);
-                        if (at+n+4>sizeof(r->arguments) || strchr(o->paths[i],'"')) e=-E2BIG;
-                        else { if (at) r->arguments[at++]=' '; r->arguments[at++]='"'; memcpy(r->arguments+at,o->paths[i],n); at+=n; r->arguments[at++]='"'; r->arguments[at]=0; }  /* l10n-ignore */
+                        if (strchr(o->paths[i],'"')) e=-E2BIG;
+                        else e=lp_append_document(r,kind,o->paths[i]);
                     }
                     if (!e) e=operation_spawn_record(a,r);
                 }
@@ -675,6 +735,7 @@ static int operations_command(struct files_app *a,int id)
         return 1;
     } else if (id==FILES_PASTE_SHORTCUT) {
         e=fm_clipboard_load(&a->model); if (!e) e=fm_link_selection(&a->model,a->model.clipboard,a->model.clipboard_count);
+        if (e==-EINPROGRESS) e=0;   /* fx-explorerperf round 3: files still being extracted to Temp make no shortcut */
     } else if (id==FILES_SHORTCUT) {
         operations_paths_free(o); e=selection_paths(a,&o->paths,&o->count);
         if (!e) e=fm_link_selection(&a->model,o->paths,o->count);
@@ -697,6 +758,7 @@ static int operations_result(struct files_app *a,const struct du_event *event)
             if (!e) e=start_job(a,o->action==FILES_MOVE_TO?FM_MOVE:FM_COPY,o->paths,o->count,destination);
             free(destination);
         }
+        if (event->index!=0 || e) zip_watch_abandon(a,o->paths,o->count);   /* fx-explorerperf round 5: no move out of an archive after all */
         operations_paths_free(o);
     } else if (event->id==D_OP_LINK && event->index==0) {
         operations_refreshed(a,0); return 1;
@@ -728,12 +790,6 @@ void files_shell_action(struct files_app *a,int action,const char *path)
 }
 void files_open_document(struct files_app *a,const char *path)
 {
-    if (a->zip_list && zip_file(path)) {
-        char location[FM_PATH]; int error=zip_location(location,path);
-        if (!error) error=files_navigate(a,location);
-        if (error) zip_error_box(a,error);
-        return;
-    }
     int e=operation_open(a,path);
     if(e<0)error_box(a,_("Open"),_("Cannot open the saved document:"),e);
 }

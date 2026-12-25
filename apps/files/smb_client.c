@@ -246,7 +246,9 @@ static int norm_path(struct smb_client *c,const char *in,char out[SMB_PATH])
     if(!c->dfs) { memcpy(out,tmp,strlen(tmp)+1);return 0; }
     size_t prefix=strlen(c->dfs_prefix),rest=strcmp(tmp,"\\")?strlen(tmp):0;
     if(prefix+rest>=SMB_PATH)return -ENAMETOOLONG;
-    memcpy(out,c->dfs_prefix,prefix);memcpy(out+prefix,tmp,rest+1);return 0;
+    /* The share root is the prefix alone ("\\server\\share", no trailing separator): tmp is then "\\", so its
+     * terminator is not at tmp[rest] and the name must be closed here. */
+    memcpy(out,c->dfs_prefix,prefix);memcpy(out+prefix,tmp,rest);out[prefix+rest]=0;return 0;
 }
 static int words(struct smb_client *c,unsigned n) { return c->wire[32]>=n?0:poison(c,-EPROTO); }
 static int64_t unix_time(uint64_t t) { return t>=116444736000000000ull?(int64_t)((t-116444736000000000ull)/10000000):0; }
@@ -272,6 +274,21 @@ int smb_session_random(struct smb_client *c,struct smb_io io,const struct smb_pa
 int smb_session_printer(struct smb_client *c,struct smb_io io,const struct smb_path *path,const char *user,const char *password,const char *domain,
                         int (*random)(void *,void *,size_t),void *random_ctx)
 { return session(c,io,path,user,password,domain,random,random_ctx,1); }
+/* Windows 98 "Enter Network Password" asks for a user name only when the server uses user-level security. The
+ * NEGOTIATE reply (MS-CIFS 2.2.4.52.2, SecurityMode bit 0: 1 user level, 0 share level) tells which; no session is
+ * set up, no credential is sent. The connection is unusable afterwards: the owner closes it. */
+int smb_server_security(struct smb_client *c,struct smb_io io,unsigned *user_level)
+{
+    if(!c||!user_level||!io.send||!io.recv)return -EINVAL;
+    *user_level=0;
+    *c=(struct smb_client){.io=io,.max_buffer=SMB_WIRE,.flags2=0x4005};
+    begin(c,0x72,0);int r=append(c,"\2NT LM 0.12",12);if(!r)r=request(c);  /* l10n-ignore */
+    if(r)return r;if((r=words(c,17)))return r;
+    unsigned char *p=c->wire+33;
+    if(get16(p)!=0)return poison(c,-EPROTONOSUPPORT);
+    *user_level=p[2]&1u;c->dead=1;
+    return 0;
+}
 static int session(struct smb_client *c,struct smb_io io,const struct smb_path *path,const char *user,const char *password,const char *domain,
                    int (*random)(void *,void *,size_t),void *random_ctx,int printer)
 {
@@ -597,6 +614,52 @@ int smb_shares(struct smb_client *c,smb_emit emit,void *ctx)
         }
     }free(data);return r;
 }
+/* MS-RAP 2.5.4 opcode 70; Samba check_printq_info/fill_printq_info_52
+ * documents the Win9x level-52 extension, WzzzzzzzzN with z subrecords.
+ * Keep this typed operation on the initiating authenticated IPC$ tree. */
+int smb_print_driver52(struct smb_client *c,const char *queue,unsigned char reply[6],void *data,unsigned *bytes)
+{
+    if(!bytes)return -EINVAL;
+    unsigned cap=*bytes;*bytes=0;
+    if(reply)memset(reply,0,6);
+    if(!c||!queue||!reply||!data||!cap||cap>65535)return -EINVAL;
+    if(!c->ipc||c->printer)return -EINVAL;
+    size_t n=strlen(queue);if(!n||n>127)return -EINVAL;
+    for(size_t i=0;i<n;i++)if((unsigned char)queue[i]<33||(unsigned char)queue[i]>=127||strchr("\\/:*?\"<>|%",queue[i]))return -EINVAL;
+    unsigned char params[160]={0};put16(params,70);
+    memcpy(params+2,"zWrLh",6);memcpy(params+8,"WzzzzzzzzN",11);
+    memcpy(params+19,queue,n+1);unsigned at=20+(unsigned)n;
+    put16(params+at,52);put16(params+at+2,(uint16_t)cap);memcpy(params+at+4,"z",2);
+    unsigned pn=6,dn=cap;
+    int e=transaction(c,0,1,params,at+6,0,0,reply,&pn,data,&dn);
+    if(!e && pn!=6)e=poison(c,-EPROTO);
+    if(e) { memset(reply,0,6);memset(data,0,cap);return e; }
+    *bytes=dn;return 0;
+}
+int smb_spoolss_open(struct smb_client *c,uint16_t *fid)
+{
+    if(!c||!fid||!c->ipc||c->printer)return -EINVAL;
+    *fid=0;
+    uint16_t opened=0;struct smb_info info;
+    int r=smb_open(c,"\\spoolss",O_RDWR,&opened,&info);
+    if(r)return r;
+    /* TRANS_SET_NMPIPE_STATE: two setup words, two parameter bytes (0:
+     * byte read mode, blocking). Keep the pipe distinct from driver files. */
+    begin(c,0x25,16);unsigned char *p=c->wire+33;
+    put16(p,2);p[26]=2;put16(p+28,1);put16(p+30,opened);
+    r=string(c,"\\PIPE\\",0);
+    while(!r&&(c->length&3))r=append(c,"",1);
+    put16(p+18,2);put16(p+20,(uint16_t)c->length);
+    if(!r)r=append(c,"\0",2);
+    if(!r)r=request(c);
+    if(!r)r=words(c,10);
+    if(!r) {
+        p=c->wire+33;
+        if(get16(p)||get16(p+2)||get16(p+6)||get16(p+12)||p[18])r=poison(c,-EPROTO);
+    }
+    if(r) { if(!c->dead)(void)smb_close(c,opened);return r; }
+    *fid=opened;return 0;
+}
 /* ---- RAP NetWkstaUserLogon (fx-gap61 round 3, NW-12) ---- */
 static const unsigned char *find_nul(const unsigned char *p,size_t n) { for(size_t i=0;i<n;i++)if(!p[i])return p+i;return NULL; }
 static int rap_string(const unsigned char *data,unsigned dn,unsigned converter,uint32_t pointer,char *out,size_t cap)
@@ -686,6 +749,29 @@ int smb_stat(struct smb_client *c,const char *path,struct smb_info *info)
     char norm[SMB_PATH];int r=norm_path(c,path,norm);if(r)return r;
     begin(c,8,0);r=append(c,"\4",1);if(!r)r=string(c,norm,0);if(!r)r=request(c);if(r)return r;if((r=words(c,10)))return r;
     *info=(struct smb_info){.attributes=get16(c->wire+33),.modified=server_utime(c,get32(c->wire+35)),.size=get32(c->wire+39)};return 0;
+}
+int smb_file_snapshot(struct smb_client *c,uint16_t fid,uint64_t *bytes,uint64_t *stamp,uint32_t *attributes)
+{
+    if(bytes)*bytes=0;if(stamp)*stamp=0;if(attributes)*attributes=0;
+    if(!c||!bytes||!stamp||!attributes)return -EINVAL;
+    if(!c->connected||c->dead)return -ENOTCONN;
+    if(c->ipc||c->printer)return -EOPNOTSUPP;
+    unsigned char params[4],reply[4],data[1024];unsigned pl=sizeof(reply),dl=sizeof(data);
+    put16(params,fid);put16(params+2,(c->caps&16)?0x107:1);
+    int r=trans2(c,7,params,sizeof(params),NULL,0,reply,&pl,data,&dl);if(r)return r;
+    if(c->caps&16) {
+        /* ALL_INFO has a 72-byte fixed part; the last DWORD is the byte
+         * length of its Unicode filename. Ignore the name, validate bounds. */
+        if(dl<72 || (get32(data+68)&1) || get32(data+68)>dl-72 || data[60]>1 || data[61]>1)return poison(c,-EPROTO);
+        *bytes=get64(data+48);*stamp=get64(data+16);*attributes=get32(data+32);
+        if(data[61])*attributes|=0x10;
+        /* A file being deleted cannot be a stable package source. */
+        if(data[60]) { *bytes=*stamp=0;*attributes=0;return -ESTALE; }
+    } else {
+        if(dl<22)return poison(c,-EPROTO);
+        *bytes=get32(data+12);*stamp=get32(data+8);*attributes=get16(data+20);
+    }
+    return 0;
 }
 static int path_command(struct smb_client *c,unsigned cmd,const char *path)
 {

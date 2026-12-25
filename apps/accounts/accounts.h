@@ -14,8 +14,30 @@
 #define ACCT_ENABLED 1u
 #define ACCT_BUILTIN 2u
 #define ACCT_PASSWORD_SET 4u
-/* AUTH LIST hint only; authentication remains authoritative. */
+/* Public record flags (struct acct_public, LIST/LOOKUP) share values with
+ * the stored flags around them (BLANK_LOGON == PASSWORD_SET,
+ * AUTOLOGON == READY_BLANK) but mean other things: every encoder builds them
+ * from scratch (service.c snapshot). Never copy stored bits into a public
+ * record (p->flags = r->flags & ...): that would publish READY_BLANK as
+ * the automatic-logon mark. */
+/* A blank-password account (fx-accounts2) in every LIST/LOOKUP reply; a hint
+ * only, authentication remains authoritative. */
 #define ACCT_PUBLIC_BLANK_LOGON 4u
+/* fx-secusers: set only on AUTH endpoint LIST records, which go to LOGON and
+ * its sealed UI role (the UI ignores it); the ACCOUNTS endpoint never sees
+ * it. The store still holds the ready image's automatic-logon exception for
+ * this record (uid 1000 with READY_BLANK, auto_logon_uid 1000, not retired).
+ * LOGON originates AUTOLOGON only for it; ACCOUNT still validates the whole
+ * section 4.2 tuple (acct_autologon_eligible). */
+#define ACCT_PUBLIC_AUTOLOGON 8u
+/* fx-uipolish: the account has no password at all (PASSWORD_SET clear: the
+ * ready image's CiukiAdministrator and Guest, or an account turned off
+ * before it had one), in every LIST/LOOKUP reply. User Accounts greys
+ * Remove Password for it, as Windows XP offers "Remove the password" only
+ * for an account that has one. Not a logon hint: AUTH refuses such an
+ * account, and only management lists it (an enabled account always has a
+ * password, possibly the empty one). */
+#define ACCT_PUBLIC_NO_PASSWORD 16u
 #define ACCT_READY_BLANK 8u
 #define ACCT_CHANGE_REQUIRED 16u
 /* fx-accounts2: the verifier is the empty password's (a blank password set
@@ -67,6 +89,16 @@ int acct_name_valid(const char *);
 int acct_name_new_valid(const char *);
 /* Blank password: ACCT_BLANK or the first-boot READY_BLANK account. */
 int acct_blank(const struct acct_record *);
+/* fx-secusers: the account may hold a session on this boot. A stored
+ * enabled account, or CiukiAdministrator (uid 500) with a password during a
+ * Safe Mode boot. That is the contract's own decision M-Q1, whatever other
+ * accounts are enabled. Windows differs: Microsoft Learn "Local Accounts"
+ * says a disabled Administrator can still be used in safe mode, and "If no
+ * other account is enabled, safe mode automatically enables the
+ * Administrator account"; XP Home keeps it for Safe Mode (KB 290109). The
+ * stored flag never changes; AUTH, every LIST/LOOKUP (the registry broker's
+ * LOOKUP admits the session's links) and User Accounts ask this one rule. */
+int acct_enabled_now(const struct acct_record *, int safe_mode);
 int acct_name_equal(const char *, const char *);
 int acct_reserved_name(const char *);
 int acct_picture_syntax(const char *);
@@ -87,6 +119,7 @@ int acct_profile_root(unsigned layout, uint32_t uid, const char *login,
 int acct_profile_root_legacy_id(const char root[64], uint32_t *id);
 int acct_root_equal(const char *, const char *); /* ASCII case-insensitive, 64 bytes */
 int acct_derive(const char *, const uint8_t[16], uint32_t, uint8_t[32]);
+int acct_pwl_key(const char *password, const struct acct_record *, uint8_t out[32]);   /* fx-pointprint c23: the password list key */
 int acct_validate(const struct acct_db *, int seed);
 int acct_encode(const struct acct_db *, int seed, void *, size_t, size_t *);
 int acct_decode(struct acct_db *, int seed, const void *, size_t);
@@ -293,6 +326,8 @@ struct acct_service {
     int autologon_used, faulted;
     int leased, completed;
     struct acct_db *mutation; /* validated candidate; preserves successful salt/KDF */
+    /* fx-pointprint c24: the keys of the user's own password change, held until the commit (which may resume) and handed to the kernel's network_rekey hook. */
+    struct { int pending; uint32_t uid; uint8_t old_key[32], new_key[32]; } rekey;
     unsigned manage_phase, manage_retries;
     int manage_result, admission_pending, reserve_pending, finish_pending, cancel_pending;
     char manage_failure[128];

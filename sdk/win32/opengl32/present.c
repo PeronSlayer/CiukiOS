@@ -25,6 +25,8 @@ static struct {
   void(W32API *release)(uintptr_t);
   void(W32API *presented)(DWORD, DWORD); /* fx-hlvideo, optional */
   int32_t(W32API *gl_window)(DWORD, DWORD, DWORD *); /* fx-glwindow, optional */
+  BOOL(W32API *display_mode)(DWORD *);               /* fx-gpuhist round 21: width, height, bpp of the desktop, optional */
+  BOOL(W32API *display_caps)(DWORD *);               /* round 22: the same of the physical desktop (user32 w32_user_display_caps), optional */
 } user;
 static struct {
   DWORD(W32API *presenter)(BOOL);
@@ -62,7 +64,11 @@ static void bind_user(void) {
   extern void w32_user_display_release(uintptr_t);
   extern void w32_user_display_presented(DWORD, DWORD) __attribute__((weak));
   extern int32_t w32_user_gl_window(DWORD, DWORD, DWORD *) __attribute__((weak));
+  extern BOOL w32_user_display_mode(DWORD *) __attribute__((weak));
+  extern BOOL w32_user_display_caps(DWORD *) __attribute__((weak));
   user.gl_window = w32_user_gl_window;
+  user.display_mode = w32_user_display_mode;
+  user.display_caps = w32_user_display_caps;
   user.target = w32_user_gl_target;
   user.damage = w32_user_gl_damage;
   user.lease = w32_user_display_lease;
@@ -78,7 +84,18 @@ static void bind_user(void) {
   user.release = GetProcAddress(m, "w32_user_display_release");
   user.presented = GetProcAddress(m, "w32_user_display_presented");
   user.gl_window = GetProcAddress(m, "w32_user_gl_window");
+  user.display_mode = GetProcAddress(m, "w32_user_display_mode");
+  user.display_caps = GetProcAddress(m, "w32_user_display_caps");
 #endif
+}
+/* fx-gpuhist round 21: the desktop's mode (width, height, bits per pixel) as USER reports it; 0 when USER has none.
+ * Round 22 (a defect of round 21, found while writing decision 3): user32's w32_user_display_mode is only the full-screen
+ * mode THIS process set with ChangeDisplaySettings (it answers 0 for an ordinary window process), so the desktop's own
+ * mode is the physical one programs see, w32_user_display_caps (what GetDeviceCaps answers: width, height, bpp with 24
+ * and 32 as 32); the process's own mode is the fallback for a host seam that has no caps export. */
+int gl_screen_mode(DWORD *out) {
+  bind_user();
+  return (user.display_caps && user.display_caps(out)) || (user.display_mode && user.display_mode(out));
 }
 int gl_target(HDC dc, unsigned *w, unsigned *h, unsigned *window) {
   DWORD dw = 0, dh = 0;
@@ -123,11 +140,60 @@ static void gpu_window_release(struct gl_context *c) {
   if (c->gpu_window_state && user.gl_window) (void)user.gl_window(c->dc, 0, 0);
   c->gpu_window_state = c->gpu_window_handle = c->gpu_window_generation = 0;
 }
+/* fx-modeseam round 2: these records sit on the presentation path, which
+ * writes telemetry only when the GL census is opted in (fx-t23-perfgl:
+ * non-blocking presentation telemetry, tests/host/win32/gl/perfgl.c). Every
+ * lease is still recorded by USER ([user32] display phase=lease), the desktop
+ * ([win32] display transition=...) and the kernel ([display] mode-switch). */
+static void display_call_record(const struct gl_context *c,const char *api,uintptr_t window,DWORD token,DWORD generation) {
+  if(!c->census) return;
+  char line[160],*p=line;
+  const char *names[]={"[wgl] display-call api="," hwnd="," token="," generation="};
+  DWORD values[]={(DWORD)window,token,generation};
+  for(unsigned i=0;i<4;i++) {
+    for(const char *q=names[i];*q && p<line+sizeof(line)-1;q++) *p++=*q;
+    if(!i){for(const char *q=api;*q && p<line+sizeof(line)-1;q++) *p++=*q;}
+    else {
+      char digits[10];unsigned n=0;DWORD v=values[i-1];
+      do{digits[n++]=(char)('0'+v%10);v/=10;}while(v);
+      while(n && p<line+sizeof(line)-1)*p++=digits[--n];
+    }
+  }
+  *p=0;gl_debug_write(line,(unsigned)(p-line));
+}
+/* fx-glcost: the CPU present's packed copy of a frame (a 16 bpp lease, or
+ * a pitch other than the back buffer's) is kept between frames and grown to
+ * the largest frame, as the Mesa glue keeps its staging buffer
+ * (sdk/mesa/device.c cm_device_staging). Each present used to allocate and free
+ * it: 600 KiB at 640x480x16, a block above the heap's large-block threshold
+ * (Wine 10.0 ntdll/heap.c HEAP_MIN_LARGE_BLOCK_SIZE, about 508 KiB), so a
+ * W32_VM_ALLOC, a W32_VM_FREE and a demand-zero fault per page every frame.
+ * Used under the GL lock only; released with the presentation. */
+static uint8_t *present_copy;
+static unsigned present_copy_bytes;
+static uint8_t *present_copy_get(unsigned bytes) {
+  if (bytes > present_copy_bytes) {
+    gl_dealloc(present_copy);
+    present_copy = gl_alloc(bytes);
+    present_copy_bytes = present_copy ? bytes : 0;
+  }
+  return present_copy;
+}
+void gl_present_copy_release(void) {
+  gl_dealloc(present_copy);
+  present_copy = 0;
+  present_copy_bytes = 0;
+}
 void gl_release_present(struct gl_context *c) {
   bind_user();
+  /* Only the full-screen (leased) context owns the shared copy buffer; a
+   * windowed context closing must not bring back the per-frame allocation. */
+  if (c->leased_window) gl_present_copy_release();
   gpu_window_release(c);
-  if (c->leased_window && user.release)
+  if (c->leased_window && user.release) {
+    display_call_record(c,"release-present",c->leased_window,0,0);
     user.release(c->leased_window);
+  }
   c->leased_window = 0;
   if (c->gamma_registered)
     gdi_gamma.presenter(FALSE);
@@ -216,6 +282,15 @@ void gl_mesa_gamma_lease(struct gl_context *c, uint32_t token, uint32_t generati
  * the one record of a permanent software-provider choice (mesa.c). */
 const char *gl_mesa_lease_refusal;
 int gl_mesa_lease_error;
+/* Round 22: a window's hardware frame is copied into the desktop's boxes at the desktop's own depth (no conversion), so a
+ * 16-bit context needs a 16-bit desktop whose family renders it (gl_mesa_window_16bit_family), and a 32-bit one must not
+ * meet a 16-bit desktop (its XRGB8888 plane cannot be copied onto a 16 bpp screen: the kernel refuses that swap). A desktop
+ * whose mode USER does not report keeps the 32-bit window branch as before. */
+static int gl_mesa_window_depth_ok(struct gl_context *c) {
+  DWORD mode[4]={0,0,0,0};
+  if(c->sw.rgb565) return gl_mesa_window_16bit_family(c);
+  return !(gl_screen_mode(mode) && mode[2]==16);
+}
 int gl_mesa_lease(struct gl_context *c,struct ciuki_w32_render3d_args *out) {
   bind_user(); DWORD values[4]={0,0,0,0};
   struct ciuki_w32_render3d_args *args_out=out;
@@ -227,11 +302,16 @@ int gl_mesa_lease(struct gl_context *c,struct ciuki_w32_render3d_args *out) {
     /* fx-glwindow: a window's GPU region authorises the DRM client instead
      * of a lease (the X.Org DRI1 drawable); its region is the GL target. */
     DWORD out[4]={0,0,0,0};
-    if(user.gl_window && !c->sw.rgb565 && values[0]==c->sw.width && values[1]==c->sw.height &&
+    /* fx-gpuhist round 21 (lead decision 1): a 15/16-bit desktop takes the window branch for a family whose
+     * hardware renders at the desktop's own depth and format (the kernel admits no other 16-bit mode for it:
+     * gl_module_family_555, as Windows 98's ViRGE and Riva 128 ICDs drew windows at the desktop depth). The
+     * request names the context's format, 16 there. A family that does not say so keeps the software provider. */
+    if(user.gl_window && values[0]==c->sw.width && values[1]==c->sw.height &&
+       gl_mesa_window_depth_ok(c) &&
        !user.gl_window(c->dc,1,out) && out[0] && out[2]==c->sw.width && out[3]==c->sw.height) {
       gl_mesa_lease_refusal=0; c->mesa_window=1;
       *args_out=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.token=out[0],
-          .generation=out[1],.width=out[2],.height=out[3],.format=32,.levels=c->depth_bits};
+          .generation=out[1],.width=out[2],.height=out[3],.format=c->sw.rgb565?16:32,.levels=c->depth_bits};
       return 1;
     }
     gl_mesa_lease_refusal="window"; return 0;
@@ -242,15 +322,32 @@ int gl_mesa_lease(struct gl_context *c,struct ciuki_w32_render3d_args *out) {
   if(e || !lease.active) { gl_mesa_lease_refusal="refused"; gl_mesa_lease_error=e; return 0; }
   if(lease.width!=c->sw.width || lease.height!=c->sw.height) { gl_mesa_lease_refusal="size"; return 0; }
   /* q3gl16: a 16-bit DRM colour buffer is RGB565 (Mesa 7.11 savage_xmesa.c
-   * savageCreateScreen/savageInitDriver: cpp 2 is r5g6b5, no 5:5:5 visual);
-   * scanning it out on a x1r5g5b5 mode would show wrong colours. Such a
-   * mode keeps the CPU provider, whose present packs 5:5:5. */
-  if(dd_lease_555(&lease)) { gl_mesa_lease_refusal="format"; return 0; }
+   * savageCreateScreen/savageInitDriver: cpp 2 is r5g6b5, no 5:5:5 visual),
+   * and until fx-gpuhist round 25 a x1r5g5b5 mode kept the CPU provider
+   * (round 17: except for a 5:5:5 family, the Riva 128 and the ViRGE).
+   * Round 25 (lead decision 5): the kernel converts a frame whose layout is
+   * not the mode's after the family's present, as the X server composites
+   * differing formats through pixman (drm.c drm_present_convert), so the
+   * lease is no longer refused here; the family's DRM OPEN stays the
+   * authority on the modes its owner qualifies for. */
   gl_mesa_lease_refusal=0;
+  if(c->leased_window!=values[2])display_call_record(c,"mesa-lease",values[2],lease.token,lease.generation);
   c->leased_window=values[2];
   *out=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.token=lease.token,.generation=lease.generation,
       .width=lease.width,.height=lease.height,.format=c->sw.rgb565?16:32,.levels=c->depth_bits};
   return 1;
+}
+/* fx-hlreturn: a Mesa frame is on the leased screen. USER decides from this
+ * whether the screen is the program's renderer's or still GDI's (display.c
+ * app_frames), and gl_present reported only the frames it presented itself:
+ * a Mesa context's swap returned before that, for every family. GDI then
+ * went on composing the whole lease: hiding the menu under the game wrote
+ * the menu's 640x480 rectangle black over the first frame (trial hl184.log
+ * 4645-4660, path=direct-damage bytes=614400), and showing it again wrote
+ * it once more (9335). */
+void gl_lease_presented(DWORD token, DWORD generation) {
+  bind_user();
+  if (user.presented) user.presented(token, generation);
 }
 void gl_mesa_window_swapping(struct gl_context *c) {
   bind_user();
@@ -439,6 +536,7 @@ BOOL gl_present(struct gl_context *c, int front) {
                    &lease) ||
         !lease.active)
       return 0;
+    if(first_lease)display_call_record(c,"gdi-lease",window,lease.token,lease.generation);
     c->leased_window = window;
     if (first_lease) gl_hw_select(c);   /* fx-glqual: the lease mode's admission */
     if (lease.width != c->sw.width || lease.height != c->sw.height ||
@@ -465,7 +563,7 @@ BOOL gl_present(struct gl_context *c, int front) {
     uint8_t *copy = 0;
     const void *pixels = source;
     if (lease.bpp != 32 || lease.pitch != c->sw.width * 4) {
-      copy = gl_alloc(lease.pitch * lease.height);
+      copy = present_copy_get(lease.pitch * lease.height);
       if (!copy) return 0;
       pixels = copy;
     }
@@ -500,7 +598,6 @@ BOOL gl_present(struct gl_context *c, int front) {
                                        .address = (DWORD)(uintptr_t)pixels};
     unsigned path = copy ? 3 : 2;
     int32_t result = display_call(&a, pixels);
-    gl_dealloc(copy);
     if (result < 0 || a.error || !a.result)
       return 0;
     if (user.presented) user.presented(lease.token, lease.generation); /* fx-hlvideo */

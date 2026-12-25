@@ -74,3 +74,45 @@ unsigned task_stack_references(uint32_t lo, uint32_t hi)
     irq_restore(f);
     return n;
 }
+
+/* fx-kstart: task_create_kernel returns a T_BLOCKED task that runs only after
+ * task_start; fx-hlblack3 and fx-kstart found five workers that were never
+ * started. A kernel task in T_BLOCKED whose switch frame still returns to
+ * task_first_entry has never run (the same proof as task_references). From
+ * 30 s after boot the hungtask scan reports them: one pass always (count=0
+ * included, so the record proves the check ran), then a new pass only when
+ * the count changes, at least 60 s apart, at most four passes per boot.
+ * Diagnostic only: nothing is started or changed. */
+#define UNSTARTED_AFTER_MS 30000u
+#define UNSTARTED_REPEAT_MS 60000u
+#define UNSTARTED_PASSES 4u
+#define UNSTARTED_NAMES 8u
+static bool task_never_started(const struct task *t)
+{
+    return !t->user && t->state == T_BLOCKED && task_scannable(t) &&
+        stack_word(t, t->saved_esp + 4 * sizeof(uint32_t)) == (uint32_t)(uintptr_t)task_first_entry;
+}
+static unsigned unstarted_passes, unstarted_last;
+static uint64_t unstarted_at;
+void task_unstarted_report(uint64_t now_ms)
+{
+    if (now_ms < UNSTARTED_AFTER_MS || unstarted_passes >= UNSTARTED_PASSES) return;
+    struct { char name[sizeof(((struct task *)0)->name)]; uint32_t id; } found[UNSTARTED_NAMES];
+    unsigned count = 0;
+    uint32_t f = irq_save();
+    for (const struct task *t = sched_tasks(); t; t = t->all_next) {
+        if (!task_never_started(t)) continue;
+        if (count < UNSTARTED_NAMES) {
+            memcpy(found[count].name, t->name, sizeof(found[count].name));
+            found[count].name[sizeof(found[count].name) - 1] = 0;
+            found[count].id = t->id;
+        }
+        count++;
+    }
+    irq_restore(f);
+    if (unstarted_passes && (count == unstarted_last || now_ms - unstarted_at < UNSTARTED_REPEAT_MS)) return;
+    unstarted_passes++; unstarted_last = count; unstarted_at = now_ms;
+    klog("[kstart] blocked_before_first_run count=%u uptime_ms=%u", count, (unsigned)now_ms);
+    for (unsigned i = 0; i < count && i < UNSTARTED_NAMES; i++)
+        klog("[kstart] blocked_before_first_run worker=%s id=%u", found[i].name, found[i].id);
+}

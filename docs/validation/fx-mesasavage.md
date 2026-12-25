@@ -53,11 +53,26 @@ every non-generated changed hunk in the vendored tree.
 | `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savage_xmesa.c:287`, `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savage_xmesa.c:368`, `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savage_xmesa.c:404`, `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savage_xmesa.c:614`, `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savage_xmesa.c:627`, `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savage_xmesa.c:640`, `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savage_xmesa.c:651`, `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savage_xmesa.c:663` | Exact texture-destruction callback prototype; deterministic five-plane RAM alias spacing replaces the fixed 16 MiB MMIO-aperture spacing. Original 80 MiB layout gives the same offsets. |
 | `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savagespan.c:234`, `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savagespan.c:237`, `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savagespan.c:245` | Synchronize copied attachment shadows only at actual swrast span start/finish; count software span entry. |
 | `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savagetex.c:279`, `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savagetex.c:310`, `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savagetex.c:434`, `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savagetex.c:651`, `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savagetex.c:1067`, `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savagetex.c:1831` | Unsigned bit-31 dirty/alpha shifts, exact texture-format callback return type and a dirty-object upload notification after original texture tiling. |
+| `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savagestate.c:1285` | fx-hlstep (2026-12-05): `savageEmitOldRegs` saves `regs.texAddr` where `oldRegs.texAddr` holds the forced-emit marker `0xffffffff` of `savageUpdateRegister_s4`/`_s3d`. The marker was saved as the state of a lost context when the command buffer filled during the register update, and the DRM refuses it (`savage_verify_texaddr`, reserved bits), which ends the program (`docs/validation/fx-hlstep.md`). |
+| `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savagetris.c:396` | fx-hldecal (owner decision 2026-12-06): `DEPTH_SCALE` is `1.0` instead of `imesa->depth_scale`. The constant polygon offset unit is one depth step (OpenGL 1.1 §3.5.5), and `t_dd_tritmp.h` multiplies `OffsetUnits` by `DEPTH_SCALE` after `_MRD` already scaled it (Mesa b755a2d9, 2007; 0c1e96e6 fixed only the slope term), so Half-Life's decals (`glPolygonOffset(1, ±4)`) landed at +0.000 steps from their wall and flickered. Same value as radeon, r200 and tdfx (`docs/validation/fx-hldecal.md`). |
+| `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savagetex.c:2074` | fx-gtamenu2 (2026-12-21): `savageDeleteTexture` frees the per-level dirty-tile vectors of an object that is not resident (swapped out or never uploaded). Upstream `driDestroyTextureObject` (`common/texmem.c:327-341`) calls the heap destroy hook `savageDestroyTexObj`, which owns those frees, only when the object holds a `memBlock`, so every deleted non-resident texture leaked them; LeakSanitizer found 612 bytes in 9 objects in the managed-texture dictionary fixture (`tests/host/win32/d3d9/rwconv.c`). Savage was removed in Mesa 8.0, so there is no later upstream fix. |
 | `third_party/mesa-7.11.2/src/mesa/main/colormac.h:175`, `third_party/mesa-7.11.2/src/mesa/main/colormac.h:178` | Unsigned alpha shifts in packed colors (UBSan). |
 | `third_party/mesa-7.11.2/src/mesa/main/compiler.h:63` | Clang/MSVC target uses the CRT fixed-width typedefs rather than conflicting handwritten ones. |
 | `third_party/mesa-7.11.2/src/mapi/glapi/glapi_getproc.c:63` | fx-q3mesa2: `get_static_proc` accepts the unmangled `gl` names that Mesa's own remap table (`main/remap.c`, `remap_helper.h`) passes. The static build defines `USE_MGL_NAMESPACE` with `IN_DRI_DRIVER`; upstream compared `n + 1` only, so all 521 remap entries failed (`Mesa warning: failed to remap index 0..520`) and every non-ABI entry point (`glLockArraysEXT`, `glUnlockArraysEXT`, point parameters, compressed textures, buffer objects, `glBlendFuncSeparate`, ...) was a silent no-op although its extension was advertised. |
 | `third_party/mesa-7.11.2/src/mesa/main/querymatrix.c:39`, `third_party/mesa-7.11.2/src/mesa/main/querymatrix.c:73` | Use Ciuki/newlib fpclassify and avoid the legacy MSVC-only classification branch under Clang. |
 | `third_party/mesa-7.11.2/src/mesa/vbo/vbo_exec_draw.c:248` | Unsigned bit-31 vertex-attribute mask (UBSan). |
+
+### Build configuration: Mesa's thread support in the PE profile (fx-glfast, 2026-12-06)
+
+No hunk of the vendored tree changes. The PE (opengl32.dll) profile now builds Mesa 7.11.2 with its
+own thread support, as the native and host profiles always did (`docs/validation/fx-glfast.md`
+section 5):
+
+| Item | Change |
+| --- | --- |
+| `sdk/mesa/build.py` `compile_flags(pe=True)` | adds `-DPTHREADS`: `src/mapi/mapi/u_thread.h` PTHREADS, `u_current.c` thread-specific current context and dispatch (single-thread fast path kept), `src/mapi/glapi/glapi_x86.S` PTHREADS stubs, `glapi_priv.h` `DISPATCH_FUNCTION_SIZE` 32. `-U_WIN32`/`-UWIN32` stay: upstream's WIN32 thread variant is not selected |
+| `sdk/mesa/compat-pe/threads/pthread.h` (new, platform glue) | the `<pthread.h>` upstream includes under PTHREADS: thread id and thread-specific data from the TEB (`fs:0x24`; `glReserved1` slots at `fs:0xb68`), 4-byte bookkeeping mutexes (the WGL front end admits one thread at a time, as before), `pthread_once` as a flag |
+| `sdk/mesa/pe_threads.c` (platform glue, compiled by `sdk/mesa/build.py` for the classic PE profile only; `pe_runtime.c`, which the historical Mesa 6.5.3 modules also compile, is unchanged) | `pthread_key_create`, `pthread_getspecific`, `pthread_setspecific`; `x86_get_dispatch`, the COFF name of the `_x86_get_dispatch` that `glapi_x86.S` lines 70 and 83 call without `GLNAME` (defined with `GLNAME` at line 134: the same symbol on ELF only), with upstream's body |
 
 ## Linux and declaration-header modifications
 
@@ -68,6 +83,7 @@ every non-generated changed hunk in the vendored tree.
 | `third_party/linux-savage-drm/savage_drm.h:29`, `third_party/linux-savage-drm/savage_drm.h:31` | The private kernel-port types replace drm.h; original userspace UAPI layout is unchanged. |
 | `third_party/linux-savage-drm/savage_state.c:26`, `third_party/linux-savage-drm/savage_state.c:34`, `third_party/linux-savage-drm/savage_state.c:888`, `third_party/linux-savage-drm/savage_state.c:897`, `third_party/linux-savage-drm/savage_state.c:903` | Private offscreen swap explicitly specifies both front destination and back source bitmap descriptors; no implicit global/visible destination. fx-q3swap (2026-11-14, T23 86da3c02 black screen): the first form, `SRC_PBD_COLOR_NEW|DEST_PBD_NEW` (0x4bcc0cc0), loaded the single PBD twice, so the front buffer never received a frame; the swap is now the X.Org EXA copy (xf86-video-savage 2.3.9 `savage_exa.c` SavagePrepareCopy/SavageCopy): `SET_REGISTERS(0xE2,4)` front offset/descriptor (PBD destination), back offset/descriptor (SBD source), then `RECT|DEST_PBD|SRC_SBD_COLOR` ROP 0xCC (0x4bcc0900), sent as one 9-word packet (`savage2d.c` `mesa_packet_size`). |
 | `third_party/linux-savage-drm/savage_state.c:242`, `third_party/linux-savage-drm/savage_state.c:509`, `third_party/linux-savage-drm/savage_state.c:769` | fx-q3cpu round 4 (2026-11-21): three `#ifdef CIUKI_DRM_PORT` calls into the port's own checks, each after upstream's checks of the command and before its words are emitted: `ciuki_savage_state` after `savage_verify_state_s4` in `savage_dispatch_state` (palette address inside the client's texture heap, the register mirror), `ciuki_savage_draw` after the vertex-range check of `savage_dispatch_vb_prim` and after the stride check of `savage_dispatch_vb_idx` (destination/depth/texture footprints inside the client's heap, indices strictly below the vertex count, finite vertices inside the 4096 range). They replace the separate preflight pass that duplicated upstream's walk; `src/kernel/drivers/video/s3savage/mesa_drm.c` defines them, and redefines `DMA_FLUSH` after including `savage_bci.c` (glue, no upstream line) so that the ioctl's last flush is fenced and `savage_dma_alloc`'s continues the stream (`docs/validation/fx-q3cpu.md` section 10). |
+| `third_party/linux-savage-drm/savage_state.c:1002`, `third_party/linux-savage-drm/savage_state.c:1136`, `third_party/linux-savage-drm/savage_state.c:1182` | fx-hlstep (2026-12-05), diagnostic only: `ciuki_savage_command` notes the command header being dispatched for the refusal record (`mesa_drm.h mesa_drm_refusal`); no check and no emitted word changes (`third_party/linux-savage-drm/PATCHES.md` item 7). |
 | `third_party/libdrm-headers/drm.h:39` | Private Ciuki target fixed-width typedefs and ioctl encodings; Linux host tests use the original Linux typedefs. No libdrm runtime or Linux mmap/authentication is linked. |
 
 `src/glsl/builtin_function.cpp` is generated from the original GLSL compiler,
@@ -80,6 +96,16 @@ the normal image license inventory.
 all fatal submission/allocation/event branches. A fresh archive comparison
 confirms that every remaining changed Mesa file/hunk appears in the inventory
 above. No Linux vendor file changed during Round 2.
+
+## Deviations from upstream driver behaviour
+
+Changes of behaviour that are not changes to an upstream file: the upstream sources are compiled as listed above,
+and the platform glue programs the hardware differently from upstream in the points below. Each needs the owner's
+permission (driver rule 3).
+
+| Deviation | Upstream | CiukiOS | Permission and record |
+| --- | --- | --- | --- |
+| **Write-combining mapping of the BCI command window** (fx-bciwc) | Linux v6.1.100 `savage_bci.c` `savage_driver_firstopen` maps the MMIO range, BCI window included, `_DRM_REGISTERS` (uncached; 641-643) and keeps write-combining MTRRs off it ("Don't make MMIO write-cobining!", 600-601); xf86-video-savage 2.3.9 maps it `VIDMEM_MMIO` (`savage_driver.c` 3039-3052). `savage_fake_dma_flush` writes one uncached word at a time (549-551) | On a machine that passes a word-order qualification inside the 3D probe, the faked-DMA feed writes the whole CPU write-combining buffer lines of each burst through a second, write-combining mapping of the first 64 KiB of the window (PAT, or a WC MTRR over exactly that range: the only method on the Intel PAT-erratum CPUs, family 6 model < 15, as Linux v6.1 `intel.c`), one line at a time, each followed by Linux's `wmb()` fence with interrupts off; the rest of a burst, the 2D words and every register keep the uncached mapping. Same words, same order, same offsets. Uncached as upstream when the qualification fails, hangs or was left unfinished by an earlier boot, when the machine has no such mapping, for the rest of a boot and the next boots after a runtime hang or engine fault on that path (round 2), and with the boot option `bciwc=0` | Owner decision 2026-12-06 11:25 (directive `fx-bciwc`). Sources, ordering argument, tests and open risks: `docs/validation/fx-bciwc.md`. Code: `src/kernel/drivers/video/s3savage/bci_wc.h`, `owner.c` `hw_write_bci_wc` / `savage2d_bciwc_qualify`, `savage3d_owner.c` `bciwc_step`, `src/kernel/core/vmm.c` `vmm_alias_device_wc` |
 
 ## Platform boundary
 
@@ -277,3 +303,11 @@ without `CIUKI_GL_CENSUS` (figures of that one frame).
   object built with other sanitizer or target flags is recompiled), and renames a
   freshly written archive into place, so a concurrent link never reads a partial
   `libmesa-savage.a`.
+
+## Proposed upstream modifications awaiting the owner (fx-q3dm17, 2026-12-07)
+
+Not applied. Each one needs the owner's approval before any upstream line changes.
+
+| File and line | Proposed change | Reason |
+| --- | --- | --- |
+| `third_party/linux-savage-drm/savage_state.c:818-821` (`savage_dispatch_vb_idx`, unreordered case) | Copy each run of consecutive indices with one `DMA_COPY` when `vb_stride == vtx_size`, as `savage_dispatch_vb_prim` already does for a whole range (`savage_state.c:549`). The emitted words are the same. | On boot 147 q3dm17 the verifier copies about 17k vertices a frame one `memcpy` each (`DMA_COPY`, `savage_drv.h:556`). The gain depends on Quake III's index run lengths; a trace should come first (`docs/validation/fx-q3dm17.md` P1). |

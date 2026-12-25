@@ -337,6 +337,35 @@ static void work_run(void *arg)
     if(w && w->pending){w->pending=false;w->func(w);}
     emu_linux_scope_leave();
 }
+/* fx-irqchain (docs/design/irq-continuations.md): the hand-off is one latch
+ * per static context (work.h kwork_latch_raise). It was a work-ring entry;
+ * a ring holding 64 other entries refused it and the context took -EIO,
+ * which inhibits the card until the driver starts again (native.c). The
+ * caller is upstream's interrupt (emu10k1_main.c emu1010_interrupt:
+ * schedule_work(&emu->emu1010.work)), and Linux's schedule_work has no
+ * failure path: kernel/workqueue.c v6.12 queue_work_on, "Return: %false if
+ * @work was already on a queue, %true otherwise", by test_and_set_bit
+ * (WORK_STRUCT_PENDING_BIT). work_run reads c->queued_work when it runs, so
+ * a turn after a cancel sees an empty context, as before.
+ *
+ * Round 2 (lead decision 2: EMU10K1 as a module). The latch has a cancel
+ * and a flush (work.h), so the three latches, their callback and the
+ * contexts may be module storage:
+ *   emu_linux_work_cancel (upstream's cancel_work_sync, emu10k1.c
+ *     snd_emu10k1_suspend and emu10k1_main.c snd_emu10k1_free) also
+ *     withdraws the raised latch (kwork_latch_cancel). Its callers hold the
+ *     platform mutex, which every work function runs under, so the function
+ *     is not running; a work thread already waiting for that mutex finds an
+ *     empty context when it gets it.
+ *   emu_linux_work_shutdown, called by the release once the context is
+ *     gone and the mutex dropped (native.c emu10k1_restore), is
+ *     kwork_latch_cancel_sync: on return the latch is neither raised nor
+ *     running, which is what an unload of the module needs (the KM10.7 scan
+ *     kwork_references refuses the unload otherwise). */
+_Static_assert(ARRAY_SIZE(emu_linux_contexts)==3,"one work latch per context");
+static struct kwork_latch work_latch[3]={
+    KWORK_LATCH(work_run,&emu_linux_contexts[0]),KWORK_LATCH(work_run,&emu_linux_contexts[1]),
+    KWORK_LATCH(work_run,&emu_linux_contexts[2])};
 bool emu_linux_work_submit(struct work_struct *w)
 {
     if(!w || !w->context || !w->context->owner)return false;
@@ -345,7 +374,7 @@ bool emu_linux_work_submit(struct work_struct *w)
     bool was_pending=w->pending;w->pending=true;
     if(!c->queued_work) {
         c->queued_work=w;
-        if(!kwork_queue(work_run,c)){c->queued_work=NULL;w->pending=false;c->error=-EIO;}
+        kwork_latch_raise(&work_latch[c-emu_linux_contexts]);
     }
     irq_restore(flags);return !was_pending && !c->error;
 }
@@ -353,6 +382,14 @@ void emu_linux_work_cancel(struct work_struct *w)
 {
     if(!w)return;
     uint32_t flags=irq_save();w->pending=false;
-    if(w->context && w->context->queued_work==w)w->context->queued_work=NULL;
+    if(w->context && w->context->queued_work==w) {
+        w->context->queued_work=NULL;
+        (void)kwork_latch_cancel(&work_latch[w->context-emu_linux_contexts]);
+    }
     irq_restore(flags);
+}
+bool emu_linux_work_shutdown(struct emu_linux_context *c)
+{
+    /* Thread context, platform mutex not held: a running work_run needs it. */
+    return kwork_latch_cancel_sync(&work_latch[c-emu_linux_contexts]);
 }

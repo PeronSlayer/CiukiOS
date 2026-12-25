@@ -31,7 +31,7 @@ const struct w16ui_export *w16ui_find_export(const char *module, unsigned ordina
 }
 static unsigned width(char type) {
     switch (type) {
-    case 'l': case 'z': case 'a': case 'r': case 'q': case 'P': case 'M': case 'o': case 'v': case 'p': return 4;
+    case 'l': case 'z': case 'a': case 'r': case 'q': case 'P': case 'M': case 'o': case 'O': case 'v': case 'p': return 4;
     default: return 2;
     }
 }
@@ -105,8 +105,11 @@ int w16ui_export_call(struct w16ui *c, const struct w16ui_export *entry, uint32_
             args[i] = (uintptr_t)w16ui_scope_block(c,&scope,w16ui_record_size32(record-1));
             ok = args[i] && (equal(entry->name,"BeginPaint") ||
                 (read(c,original[i],guest,sizes[i]) && w16ui_record32(c,record-1,guest,(void *)args[i])));
-        } else if (type == 'o' || type == 'v') {
-            sizes[i] = type == 'v' ? 4 : i+1 < argc ? original[i+1] : 0;
+        } else if (type == 'o' || type == 'O' || type == 'v') {
+            /* 'o' is sized by the next argument, 'O' by the previous one (GDI.92 GetTextFace(hdc,count,name));
+             * a negative signed count sizes nothing, as Wine 10.0 gdi32 GetTextFaceA copies nothing for it. */
+            sizes[i] = type == 'v' ? 4 : type == 'o' ? (i+1 < argc ? original[i+1] : 0) :
+                       i == 0 ? 0 : entry->arguments[i-1] == 's' && (int16_t)original[i-1] < 0 ? 0 : original[i-1];
             if (sizes[i] > 65535u || sizes[i] > 65536u-(original[i]&0xffffu))
                 ok = w16ui_fail(c,487,"win16-export-buffer-size");
             else {

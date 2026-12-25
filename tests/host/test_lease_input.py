@@ -61,22 +61,45 @@ class LeaseInputTests(unittest.TestCase):
         self.assertIn('lease input: PASS fx-wormsmouse with fx-sclat', result.stdout)
         # fx-wormsmouse round 3: cursor-delivery statistics only after a successful copy.
         self.assertIn('lease input: PASS fx-wormsmouse round 3 delivery statistics', result.stdout)
+        # fx-w32wake round 2: the route's Win32 wake through the production work
+        # queue (core/work.c) with its ring forced full.
+        self.assertIn('lease input: PASS fx-w32wake round 2 (work ring full', result.stdout)
+        # fx-w32wake round 3: the PS/2 interrupt's hand-off (drivers/i8042.c
+        # input_irq -> input_work) through the same queue, ring forced full.
+        self.assertIn('lease input: PASS fx-w32wake round 3 (PS/2 hand-off with the work ring full', result.stdout)
+        # fx-hlmenu4 round 4 (review F2): a tablet's motion during the route ends the route's position.
+        self.assertIn('lease input: PASS fx-hlmenu4 round 4 absolute pointer', result.stdout)
+        self.assertIn('lease input: PASS fx-hlmenu5 geometry', result.stdout)
+        self.assertIn('lease input: PASS fx-cursorshm publication', result.stdout)
+        self.assertIn(', 0 failures', result.stdout)
 
     def test_desktop_lease_turn(self):
-        """fx-scperf round 3: the desktop's loop (desktop.c main, no host
-        harness runs it) skips the frame stage and the reads of quiet clients
-        while the screen is leased; desk_receive_skip and the record are
-        exercised by desktop/v3_test.c."""
+        """fx-scperf: the production frame/receive stages and main loop skip
+        drawing and quiet-client reads during a raw lease. The skip and its
+        record are also exercised by desktop/v3_test.c."""
         source = (ROOT / 'apps/desktop/desktop.c').read_text()
-        self.assertIn('int render_ready=!lease_frame && (gate || desk_frame_due(d,monotonic()));', source)
-        self.assertIn('desk_lease_turns.renders_skipped++; desk_lease_frame_skipped(d);', source)
-        self.assertIn('if (!gate) desktop_watchdog_frame(d,presents_before,lease_frame ? 0 : redraw);', source)
-        self.assertIn('int quiet=!gate && d->v3_lease_state==1 && rx_polled_valid;', source)
-        ipc = source[source.index('int quiet=!gate && d->v3_lease_state==1 && rx_polled_valid;'):]
-        ipc = ipc[:ipc.index('rx_polled_valid=0;')]
+        # The production turn stages are shared with the host turn replay.
+        # Check their complete admission and their use by the actual loop.
+        start = source.index('static int desktop_turn_frame(')
+        frame = source[start:source.index('\n}', start)]
+        self.assertIn('int lease_frame=!gate && (d->v3_lease_state==1 && !d->v3_lease_composed);', frame)
+        self.assertIn('*ready=!lease_frame && (gate || desk_frame_due(d,monotonic()));', frame)
+        self.assertIn('int redraw=*ready ? desk_redraw(d) : -1;', frame)
+        self.assertIn('desk_lease_turns.renders_skipped++; desk_lease_frame_skipped(d);', frame)
+        self.assertIn('if (!gate) desktop_watchdog_frame(d,presents_before,lease_frame ? 0 : redraw);', frame)
+        self.assertTrue('int redraw=desktop_turn_frame(d,gate,&render_ready);' in source,
+                        'main must dispatch the production frame stage')
+        start = source.index('static void desktop_receive_clients(')
+        ipc = source[start:source.index('\n}', start)]
+        quiet = 'int quiet=!gate && (d->v3_lease_state==1 && !d->v3_lease_composed) && rx_polled_valid;'
+        self.assertEqual(source.count(quiet), 1)
+        self.assertIn(quiet, ipc)
         self.assertIn('desk_receive_skip(d,i,rx_polled_ns)', ipc)
         self.assertIn('rx_polled_fd[i]==d->clients[i].channel', ipc)
         self.assertIn('desk_receive_turn(d,i,desktop_receive);', ipc)
+        self.assertIn('rx_polled_valid=0;', ipc)
+        self.assertTrue('desktop_receive_clients(d,gate);' in source,
+                        'main must dispatch the production receive stage')
         # The poll's result: a channel without input or hang-up is quiet; the
         # proof time is the time before the poll (it was already empty then).
         poll = source[source.index('/* fx-scperf round 3: which clients this poll found quiet'):]

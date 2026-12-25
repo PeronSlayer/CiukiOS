@@ -105,6 +105,15 @@ void pic_mask(unsigned irq);
 extern volatile uint32_t g_spurious_irq7, g_spurious_irq15;
 typedef void (*irq_handler_t)(struct trap_frame *tf);
 void irq_set_handler(unsigned irq, irq_handler_t h);
+bool irq_handler_present(unsigned irq);
+/* fx-cardbus round 2: Linux kernel/irq/autoprobe.c states on the 8259A
+ * pair (arch/irq_autoprobe.c). Thread context except irq_probe_fired. */
+uint16_t irq_probe_unused(void);         /* no handler, not the cascade */
+void irq_probe_start(uint16_t lines, bool autodetect);
+uint16_t irq_probe_autodetect(void);     /* IRQS_AUTODETECT lines */
+uint16_t irq_probe_waiting(void);        /* IRQS_WAITING: nothing arrived since armed */
+bool irq_probe_fired(unsigned irq);      /* trap.c: an interrupt on a line without handler */
+void irq_probe_stop(uint16_t lines);
 
 /* expected-fault fixups used by probes and copy_user */
 struct expected_fault {

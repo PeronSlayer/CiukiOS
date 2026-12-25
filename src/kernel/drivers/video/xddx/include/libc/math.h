@@ -12,6 +12,13 @@ long lrint(double);
 double fabs(double);
 double scalbn(double, int);
 double sqrt(double);
+/* fx-r300 continuation 17 (pixman): newlib fdlibm cores through
+ * xddx/math/entries.c (sqrt above too). */
+float sqrtf(float);
+double exp(double);
+double atan(double);
+double atan2(double, double);
+double hypot(double, double); /* fx-intelops round 3: mi/miwideline.c (math/entries.c) */
 /* rint: xddx_dix.h maps it to xddx_rint, newlib s_rint.c (xddx/math/rint.c). */
 double rint(double);
 double copysign(double, double);

@@ -112,6 +112,8 @@ class NouveauDdxTests(unittest.TestCase):
         listing=run(['llvm-nm','--defined-only','--extern-only',whole],capture_output=True,text=True).stdout
         names=[line.split()[-1] for line in listing.splitlines()]
         self.assertEqual(len(names),len(set(names)))
+        # N-DRIMASTER: no runtime unit but dri.c reaches the DRI1 master.
+        self.assertEqual(RECIPE['dri1_master_references'](objects),{})
         undefined=run(['llvm-nm','-u',whole],capture_output=True,text=True).stdout
         missing={line.split()[-1] for line in undefined.splitlines()}
         allowed=RECIPE['ALLOWED_UNDEFINED']
@@ -129,6 +131,48 @@ class NouveauDdxTests(unittest.TestCase):
         dis=run(['llvm-objdump','-d','--no-show-raw-insn',whole],capture_output=True,text=True).stdout
         self.assertEqual(kernel['audit_disassembly'](dis,{}),[])
         print('Nouveau runtime: all DDX/libdrm/server units, nm uniqueness before localization, bounded imports and no-FPU PASS',flush=True)
+
+    def test_fixture_kms_master(self):
+        # fx-nvfslife: the two whole-DDX host clients (test_nv30_port --ddx,
+        # test_nouveau_port --ddx-vieux, the nv2d fslife model) reach the
+        # screen's DRM master as the DDX does (native_driver.c routes its
+        # DRIMasterFD to xddx_kms_master_fd, PATCHES.md N-DRIMASTER). The
+        # 1.7.7 DRI1 DRIMasterFD dereferences an entity private that only its
+        # own DRIOpenDRMMaster creates (dri.c 130-134), which no nouveau
+        # screen runs. The builders' recipe flags, include paths and ABI
+        # (-m32 for nv30, LP64 for vieux), without their sanitizers.
+        host=ROOT/'tests/host'
+        nv30=['-m32','-O1','-D_FILE_OFFSET_BITS=64',*RECIPE['flags'](32768),*RECIPE['includes'](False),
+              '-I',ROOT/'src/kernel/drivers/video/nv2d/nouveau61','-I',ROOT/'src/kernel/drivers/video/linuxdrm',
+              '-I',host]
+        vieux=['-O1','-fPIC',*RECIPE['flags'](32768),*RECIPE['includes'](False),'-I',ROOT]
+        clients=(('nv30_ddx_client.c',nv30,'xddx_kms_master_fd(scrn)'),
+                 ('nouveau_ddx_vieux_client.c',vieux,'xddx_kms_master_fd(port->current->scrn)'))
+        actual=[]
+        for name,flags,_ in clients:
+            obj=self.out/('kms-master-'+name+'.o');actual.append(obj)
+            run(['clang',*flags,'-c',host/name,'-o',obj],capture_output=True,text=True)
+        self.assertEqual(RECIPE['dri1_master_references'](actual),{})
+        # Control: the fx-intelops merge's state (this fix reverted) is
+        # caught by the same audit. The client copies sit beside the
+        # reverted rotation header, which their quoted include finds first.
+        revert=self.out/'kms-master-revert';revert.mkdir(exist_ok=True)
+        header=(host/'nouveau_ddx_rotation.h').read_text()
+        self.assertEqual(header.count('xddx_kms_master_fd(scrn)'),1)
+        (revert/'nouveau_ddx_rotation.h').write_text(header.replace('xddx_kms_master_fd(scrn)','DRIMasterFD(scrn)'))
+        reverted=[]
+        for name,flags,call in clients:
+            source=(host/name).read_text()
+            if name.startswith('nouveau_ddx_vieux'):
+                self.assertEqual(source.count(call),1)
+                source=source.replace(call,call.replace('xddx_kms_master_fd','DRIMasterFD'))
+            (revert/name).write_text(source)
+            obj=revert/(name+'.o');reverted.append(obj)
+            run(['clang',*flags,'-I',host,'-c',revert/name,'-o',obj],capture_output=True,text=True)
+        self.assertEqual(RECIPE['dri1_master_references'](reverted),
+                         {str(o):['DRIMasterFD'] for o in reverted})
+        print('Nouveau host clients: DDX master through xddx_kms_master_fd, no DRI1 DRIMasterFD '
+              '(reverted fixture caught) PASS',flush=True)
 
     def test_drm_target_glue(self):
         kernel=runpy.run_path(str(ROOT/'scripts/build_kernel.py'))
@@ -197,6 +241,17 @@ class NouveauDdxTests(unittest.TestCase):
              ROOT/'tests/host/nouveau_drm_provider_test.c',
              ROOT/'src/kernel/drivers/video/nv2d/ddx/drm_linux.c',*self._server(),
              '-Wl,--gc-sections','-lm','-o',binary],capture_output=True,text=True)
+        run([binary],timeout=60)
+
+    def test_vieux_cursor_errors(self):
+        binary=self.out/'vieux-cursor-errors'
+        run(['clang','-O1','-g','-fsanitize=address,undefined','-fno-sanitize-recover=all',
+             '-Wall','-Wextra','-Werror','-std=c17','-I',ROOT/'src/kernel/include',
+             ROOT/'tests/host/nouveau_drm_vieux_provider_test.c',
+             ROOT/'src/kernel/drivers/video/nv2d/ddx_vieux.c','-o',binary],capture_output=True,text=True)
+        listing=run(['nm','-g','--defined-only',binary],capture_output=True,text=True).stdout
+        names=[line.split()[-1] for line in listing.splitlines() if len(line.split())==3]
+        self.assertEqual(len(names),len(set(names)))
         run([binary],timeout=60)
 
     def test_linuxdrm_display_sharing(self):

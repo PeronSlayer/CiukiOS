@@ -85,12 +85,12 @@ static void opl_probe_wait(struct dosvm *v, bool pm, bool burst, uint16_t port,
     switch (wait) {
     case OPL_PROBE_READS: opl_probe_reads(v, pm, burst, port); break;
     case OPL_PROBE_PIT: {
-        uint16_t first = timer_latch(v), next = first;
+        uint16_t first = pit_counter_latch(v), next = first;
         unsigned polls = 0;
         while ((uint16_t)(first - next) < 240) { /* mode 3 decrements by two */
             CHECK(polls++ < 40);
             timer_cpu(v, 10); /* independently model native loop execution */
-            next = timer_latch(v);
+            next = pit_counter_latch(v);
         }
         break;
     }

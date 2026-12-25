@@ -75,6 +75,10 @@
       "kind": "SEALED"
     },
     {
+      "path": "/CiukiOS/System/fatresz",
+      "kind": "SEALED"
+    },
+    {
       "path": "/CiukiOS/System/BOOT.CFG",
       "kind": "SEALED"
     },
@@ -188,6 +192,10 @@
     },
     {
       "path": "/System",
+      "kind": "SEALED"
+    },
+    {
+      "path": "/System/Update",
       "kind": "SEALED"
     }
   ]

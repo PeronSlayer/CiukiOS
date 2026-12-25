@@ -61,6 +61,7 @@
 #include <ciuki/display.h>
 #include <ciuki/display_kms.h>
 #include <ciuki/biosvm.h>
+#include <ciuki/hangdiag.h>
 #include "../attempt_session.h"
 #include <ciuki/task.h>
 #include "intel2d.h"
@@ -70,6 +71,9 @@
 #include "../drm/drm.h"
 #include "../linuxdrm/adapter.h"
 #include "../linuxdrm/kernel.h"
+#include "../linuxdrm/native_ddx.h"
+#include "../linuxdrm/native_vm_kernel.h"
+#include "../xddx/include/xddx_services.h"
 const struct render3d_backend *render3d_intel_i915_backend(void);
 
 /* sdk/mesa/drivers/i915/wire.h CM_I915_DRIVER_ID: the classic Mesa 7.11.2
@@ -90,7 +94,11 @@ static struct {
     int probe_error;
     bool probing;
     bool loaded, lost, probed, qualified, registered;
-    bool persistent, stopping, firmware, bind_attempted;
+    bool persistent, stopping, retiring, firmware, bind_attempted;
+    /* fx-intelops round 10 (review r3 finding 1): kms_abandon's layer call
+     * runs the quarantine even when fbdev's change refuses the console
+     * guard; abandon_unguarded records that no guard was taken. */
+    bool abandoning, abandon_unguarded;
     int console_error;
     const struct pci_func *pci;
     uint16_t firmware_mode, mode_id;
@@ -103,6 +111,10 @@ static struct {
      * rows), the first one's value; the rest follow it page by page
      * (driver.c scanout_valid's contiguous stolen scanout). */
     uint32_t lease_pages, lease_pte0;
+    uint32_t window_presents;   /* fx-gpuhist round 24 */
+    struct linuxdrm_native ddx;
+    char ddx_busid[24];
+    uint32_t ddx_generation;
 } platform;
 
 static struct task *probe_task;
@@ -193,11 +205,16 @@ static void aperture_unmap(void *ctx, const void *view, uint32_t bytes)
     (void)ctx;
     intel2d_i915_aperture_unmap(view, bytes);
 }
-/* Gen2 has no chipset flush page and no configuration write (i915_port.h:
- * NULL refuses both paths); gen3 has both. */
+/* Gen2 has no chipset flush page (i915_port.h: NULL refuses that path);
+ * gen3 has it. fx-intelops final round: gen2's configuration writes go to
+ * the owner as gen3's do, where only the persistent display lease admits
+ * any (pci_write above; driver.c intel2d_i915_config_write: the 830M's
+ * clock-gate bit, I830_GMCH_ENABLED, LBPC), so the display's LBPC write
+ * (combination-mode backlight) and the GTT re-enable after a firmware
+ * session reach the device. */
 static const struct i915_port_io io_gen2 = {.mmio_read = mmio_read, .mmio_write = mmio_write, .pci_read = pci_read,
     .pte_read = pte_read, .pte_write = pte_write, .wbinvd = do_wbinvd, .clflush = do_clflush, .valid = valid,
-    .ifp_write = NULL, .pci_write = NULL, .aperture_map = aperture_map, .aperture_unmap = aperture_unmap};
+    .ifp_write = NULL, .pci_write = pci_write, .aperture_map = aperture_map, .aperture_unmap = aperture_unmap};
 static const struct i915_port_io io_gen3 = {.mmio_read = mmio_read, .mmio_write = mmio_write, .pci_read = pci_read,
     .pte_read = pte_read, .pte_write = pte_write, .wbinvd = do_wbinvd, .clflush = do_clflush, .valid = valid,
     .ifp_write = ifp_write, .pci_write = pci_write, .aperture_map = aperture_map, .aperture_unmap = aperture_unmap};
@@ -283,7 +300,10 @@ static int end(int lost)
     int e = lost || platform.lost ? -EIO : 0;
     /* Round 10: the module put the scanout lease back as leased. */
     if (!e && !lease_intact()) { e = -EBUSY; intel2d_i915_quarantine("i915_lease_not_restored"); }
-    else if (!e) e = intel2d_i915_takeback();
+    /* fx-intelops round 2 addendum: inside the owner's stop (which holds
+     * the presenter the take-back would take) the engine comes back
+     * stopped. */
+    else if (!e) e = platform.stopping ? intel2d_i915_release() : intel2d_i915_takeback();
     else intel2d_i915_quarantine("i915_port_lost");   /* the layer keeps the module's pages retained */
     platform.lease_pages = 0;
     klog("[3d] i915 end result=%d lost=%d", e, lost || platform.lost);
@@ -339,11 +359,13 @@ static int module_load(void)
 static int module_unload(void)
 {
     if (!platform.port) return 0;
-    int e = section_enter();
+    /* fx-intelops round 2 addendum: under the owner's stop the caller's
+     * presenter section is this one (nouveau61_platform.c module_down). */
+    int e = platform.stopping ? 0 : section_enter();
     if (e) return e;                                        /* refused: the module stays bound, untouched */
     int d = i915_port_destroy(platform.port);
     if (d == -ENODEV) (void)i915_port_abandon(platform.port);
-    section_leave();
+    if (!platform.stopping) section_leave();
     if (d == -EBUSY) {
         klog("[3d] i915 unload refused: not proven idle");
         return -EBUSY;
@@ -370,16 +392,40 @@ static int layout(void *ctx, const struct render3d_service *s, const struct ciuk
      * context; i915/device.c classic_client), which takes the DRI2 buffers
      * of the gen2 layout. */
     bool gen3 = platform.view.gen3 && platform.view.device != 0x258a;
-    if ((a->format != 16 && a->format != 32) || (a->levels != 16 && a->levels != 24 && !(gen3 && !a->levels)) ||
+    /* fx-intelops round 5: the Gallium client renders no 16-bit depth
+     * buffer. Mesa 21.3.9's i915 screen lists only Z24X8 and Z24S8 as depth
+     * formats (src/gallium/drivers/i915/i915_screen.c i915_is_format_supported,
+     * depth_supported: "XXX why not? PIPE_FORMAT_Z16_UNORM"), and both
+     * upstream frontends offer only the depths the screen supports: the DRI
+     * frontend's visuals (src/gallium/frontends/dri/dri_screen.c
+     * dri_fill_in_modes, 196-218: depth 16 only with pf_z16) and the WGL
+     * frontend's pixel formats (src/gallium/frontends/wgl/stw_pixelformat.c
+     * add_color_format_variants, 277-296). The QUERY answers which formats
+     * the family's GL renders (gdi32 pixelformat.c accelerated_formats), so
+     * a D16 format is not the Gallium family's: before this, every D16
+     * format was reported accelerated and its context failed to create
+     * (sdk/gallium/frontend.c visual_of). The classic client (gen2, the
+     * E7221) renders Z16 (Mesa 7.11.2 intel_screen.c intelCreateBuffer,
+     * 447-451: MESA_FORMAT_Z16). */
+    if ((a->format != 16 && a->format != 32) || (a->levels != 24 && !(gen3 ? !a->levels : a->levels == 16)) ||
         !a->width || !a->height || a->width > 2048 || a->height > 2048) return -EOPNOTSUPP;
     if (!fb->mapped || fb->bpp != a->format || fb->width < a->width || fb->height < a->height) return -EOPNOTSUPP;
     uint32_t cpp = a->format / 8u, zcpp = a->levels == 16 ? 2u : 4u;
-    *i = (struct ciuki_drm_info){.version = CIUKI_DRM_VERSION,
-        .driver = gen3 ? INTEL_I915_GALLIUM_FAMILY : INTEL_I915_DRIVER_ID,
-        .chipset = platform.view.device, .generation = s->generation, .width = a->width, .height = a->height,
-        .color_bits = a->format, .depth_bits = a->levels,
-        .color_pitch = (a->width * cpp + 63u) & ~63u, .depth_pitch = (a->width * zcpp + 63u) & ~63u,
-        .aperture_pitch = a->width * 4u};
+    /* fx-intelops round 5: the Gallium family's reply is the buffer-object
+     * layout of every Gallium owner (vmwgfx_owner.c, nouveau61_platform.c,
+     * radeon2d/kms_owner.c): the client creates its own objects, so no
+     * plane pitch and no aperture image (sdk/mesa/device.c bo_device_open
+     * refuses a reply that names one; the classic layout's aperture_pitch
+     * made every gen3 OPEN through opengl32 fail). The classic client
+     * (gen2, the E7221) takes the DRI2 buffers' pitches and its aperture. */
+    *i = gen3 ? (struct ciuki_drm_info){.version = CIUKI_DRM_VERSION, .driver = INTEL_I915_GALLIUM_FAMILY,
+                    .chipset = platform.view.device, .generation = s->generation, .width = a->width,
+                    .height = a->height, .color_bits = a->format, .depth_bits = a->levels}
+              : (struct ciuki_drm_info){.version = CIUKI_DRM_VERSION, .driver = INTEL_I915_DRIVER_ID,
+                    .chipset = platform.view.device, .generation = s->generation, .width = a->width,
+                    .height = a->height, .color_bits = a->format, .depth_bits = a->levels,
+                    .color_pitch = (a->width * cpp + 63u) & ~63u, .depth_pitch = (a->width * zcpp + 63u) & ~63u,
+                    .aperture_pitch = a->width * 4u};
     platform.layouts++;
     return 0;
 }
@@ -400,12 +446,26 @@ static int sink_write(void *ctx, linuxdrm_u64 address, const void *src, uint32_t
     memcpy((void *)(uintptr_t)address, src, bytes);
     return 0;
 }
+/* fx-intelops round 4: the provider's X server (i915_uxa.inc). */
+static bool uxa_master(void);
+static bool uxa_waiting(void);
+static int uxa_present_frame(struct linuxdrm_file *, uint32_t handle, struct drm_gem_object *held,
+                             const struct ciuki_drm_present *, const uint32_t (*rect)[6], unsigned count);
 static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_drm_present *r,
                       const struct ciuki_drm_info *lease)
 {
     (void)ctx;
     const struct fb_device *fb = &platform.view.fb;
     if (!platform.port || platform.lost) return -ENODEV;
+    if (uxa_waiting()) return -EAGAIN;
+    if (uxa_master()) {
+        /* The master presents its clients (DRI2): the server's copy. */
+        if (!r->width || !r->height || r->width > lease->width || r->height > lease->height) return -EINVAL;
+        int e = uxa_present_frame(file, r->handle, NULL, r, NULL, 0);
+        if (!e) platform.presents++;
+        else platform.present_failures++;
+        return e;
+    }
     if (!r->width || !r->height || r->width > lease->width || r->height > lease->height || r->width > fb->width ||
         r->height > fb->height || r->cpp * 8u != fb->bpp || (uint64_t)r->width * r->cpp > r->pitch) return -EINVAL;
     struct scan_sink sink = {fb};
@@ -428,6 +488,69 @@ static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_
                                   (linuxdrm_u64)(uintptr_t)fb->mapped, fb->pitch, &user);
     section_leave();
     if (!e) platform.presents++;
+    else {
+        platform.present_failures++;
+        if (e == -EIO) lose("present_lost");
+    }
+    return e;
+}
+
+/* fx-gpuhist round 26 (lead decision 2), no conversion hook here (adapter.h present_window_convert): the gen3 Gallium
+ * client renders R5G6B5 at 16 bpp and this owner's 2D engine admits a 16 bpp mode only as R5G6B5 (engine.c
+ * intel_mode_valid: red 5 at 11, green 6, blue 5), so a 16 bpp desktop of this owner never has the other layout and
+ * drm_frame_conversion is DRM_CONVERT_NONE for every frame it presents; were it ever not, the adapter refuses the
+ * window present (-EOPNOTSUPP) instead of letting the blitter put an unconverted frame on the screen. The test
+ * (tests/host/gallium_i915_port_kernel.c platform_open) asserts both facts. */
+/* fx-gpuhist round 24 (lead decision 4): PRESENT_WINDOW of a window
+ * drawable's client (adapter.h present_window_bo; round 25: from the object
+ * the adapter holds, `frame`, never the record's handle): present_bo's X server
+ * copy, through the window's clip: I830DRI2CopyRegion's scan-line wait over
+ * the region's extents, then one XY_SRC_COPY_BLT per box into the initial
+ * plane object (i915_port_present_blt_rects, as UXA runs CopyArea through a
+ * clip list); without that object round 8's GTT read per box into the
+ * scanout. The screen the kernel names must be this owner's scanout. No box:
+ * nothing of this owner is in flight (every copy is awaited). */
+static int present_window_bo(void *ctx, struct linuxdrm_file *file, struct drm_gem_object *frame,
+                             const struct ciuki_drm_present *r, const struct ciuki_drm_info *lease,
+                             const struct fb_device *screen, const uint32_t (*rect)[6], unsigned count)
+{
+    (void)ctx;
+    if (!frame) return -EINVAL;
+    const struct fb_device *fb = &platform.view.fb;
+    if (!platform.port || platform.lost) return -ENODEV;
+    if (uxa_waiting()) return -EAGAIN;
+    if (!screen || screen->width != fb->width || screen->height != fb->height || screen->bpp != fb->bpp ||
+        screen->generation != fb->generation || r->cpp * 8u != fb->bpp) return -EACCES;
+    if (!r->width || !r->height || r->width > lease->width || r->height > lease->height || count > I915_PORT_PRESENT_RECTS ||
+        (uint64_t)r->width * r->cpp > r->pitch) return -EINVAL;
+    for (unsigned i = 0; i < count; i++)
+        if (rect[i][0] + (uint64_t)rect[i][4] > r->width || rect[i][1] + (uint64_t)rect[i][5] > r->height ||
+            rect[i][2] + (uint64_t)rect[i][4] > fb->width || rect[i][3] + (uint64_t)rect[i][5] > fb->height)
+            return -EINVAL;
+    if (!count) return 0;
+    if (uxa_master()) {
+        int e = uxa_present_frame(file, 0, frame, r, rect, count);
+        if (!e) platform.window_presents++;
+        else platform.present_failures++;
+        return e;
+    }
+    struct scan_sink sink = {fb};
+    const struct linuxdrm_user user = {&sink, sink_read, sink_write};
+    int e = section_enter();
+    if (e) return e;                                        /* a refused section touched nothing */
+    e = i915_port_present_blt_rects(file, frame, r->offset, r->pitch, r->width, r->height, r->cpp, rect, count);
+    if (e == -ENODEV) {
+        e = 0;
+        for (unsigned i = 0; !e && i < count; i++)
+            e = i915_port_present_gtt_object(file, frame,
+                                      r->offset + (uint64_t)rect[i][1] * r->pitch + (uint64_t)rect[i][0] * r->cpp,
+                                      r->pitch, rect[i][4] * r->cpp, rect[i][5],
+                                      (linuxdrm_u64)(uintptr_t)(fb->mapped + (size_t)rect[i][3] * fb->pitch +
+                                                                (size_t)rect[i][2] * r->cpp),
+                                      fb->pitch, &user);
+    }
+    section_leave();
+    if (!e) platform.window_presents++;
     else {
         platform.present_failures++;
         if (e == -EIO) lose("present_lost");
@@ -477,7 +600,8 @@ static int attach(struct render3d_service *s, const struct render3d_host *host, 
     /* No VRAM heap: GEM objects live in the layer's pages, bound in the window. */
     render3d_init(s, host, generation, render3d_intel_i915_backend(), &platform, (struct render3d_extent){0, 0});
     platform.owner = (struct linuxdrm_ciuki_owner){.service = s, .device = NULL, .ctx = &platform, .layout = layout,
-                                                   .present_bo = present_bo};
+                                                   .present_bo = present_bo,
+                                                   .present_window_bo = present_window_bo};   /* fx-gpuhist round 24 */
     /* Round 8: the client mappings of the GTT mmap path (the kernel's
      * device areas over core/vmm.c and proc/uaddr.c, lead decision D2). */
     linuxdrm_kernel_owner_hooks(&platform.owner);
@@ -496,10 +620,12 @@ static void detach(struct render3d_service *s, void *dev)
     platform.service = NULL;
 }
 /* drm.c: before the first client's open, and after its close. */
+static bool uxa_render_refused(void);
 static int reserve(void *dev)
 {
     (void)dev;
     if (!platform.qualified || platform.lost) return -ENODEV;
+    if (uxa_render_refused()) return uxa_waiting() ? -EAGAIN : -EIO;
     if (platform.port) {
         if (!platform.persistent) return -EBUSY;
         platform.owner.device=i915_port_device(platform.port);
@@ -516,6 +642,64 @@ static void unreserve(void *dev)
     if (platform.persistent) return;
     if (module_unload() == -EBUSY && platform.port) platform.owner.device = i915_port_device(platform.port);
 }
+/* fx-intelops round 2 addendum (the lead, 2026-12-19 17:20): the 2D
+ * owner's stop (driver.c runtime_stop: a mode change, a recovery, the
+ * power or shutdown stop, all under the presenter) while the module holds
+ * the engine for a render client and no KMS provider runs, in the
+ * sequence of the Linux 6.1.100 nouveau port's owner stop
+ * (nv2d/nouveau61_platform.c nv2d_nv61_owner_stop): new DRM work excluded,
+ * a request at work refuses (-EBUSY: the caller retries, as for any busy
+ * owner), the client's CLOSE under `stopping` (drm.c's unreserve unloads
+ * the module inside the caller's presenter section and the engine comes
+ * back stopped, intel2d_i915_release), then the admission closes
+ * (render3d_close: the next OPEN attaches and reserves again). A close or
+ * unload that loses the port keeps it retained for the boot
+ * (render3d_close_retained; the owner stays quarantined). */
+static int owner_stop_refused(int e)
+{
+    klog("[3d] i915 owner stop refused error=%d", e);
+    return e;
+}
+int intel_i915_owner_stop(void)
+{
+    if (platform.persistent) return -EBUSY;                 /* the KMS provider: intel_i915_shutdown */
+    if (__atomic_load_n(&platform.probing, __ATOMIC_ACQUIRE)) return owner_stop_refused(-EBUSY);
+    struct render3d_service *s = platform.service;
+    bool client = false;
+    if (s && platform.lost) {
+        if (!s->quarantined) render3d_device_lost(s);
+        if (!render3d_close_retained(s, -EIO)) return owner_stop_refused(-EBUSY);
+        s->admission = false;
+    } else if (s) {
+        if (!render3d_drm_exclude(s)) return owner_stop_refused(-EBUSY);   /* an OPEN, a CLOSE or a teardown at work */
+        int e = __atomic_load_n(&s->drm_users, __ATOMIC_SEQ_CST) ? -EBUSY : 0;   /* a request at work */
+        if (!e) {
+            client = platform.port != NULL;
+            platform.stopping = true;
+            e = drm_close_excluded(s);   /* the client's CLOSE (unreserve: the module's unload); 0 without one */
+            platform.stopping = false;
+        }
+        render3d_drm_unexclude(s);
+        if (e && !render3d_close_retained(s, e)) return owner_stop_refused(e);
+        if (e) {
+            s->admission = false;        /* the close lost the port: retained for the boot */
+        } else {
+            int c = render3d_close(s);   /* the admission closes, the backend detaches */
+            if (c && !render3d_close_retained(s, c)) return owner_stop_refused(c);
+            if (c) s->admission = false;
+        }
+    }
+    int e = 0;
+    if (platform.port) {                 /* no client closed it (or its close kept it): unload here */
+        platform.stopping = true;
+        e = module_unload();
+        platform.stopping = false;
+        if (e == -EBUSY) return owner_stop_refused(e);
+    }
+    klog("[3d] i915 owner stop client=%d result=%d lost=%d", client, e, platform.lost);
+    return platform.lost ? -EIO : 0;
+}
+
 static const struct render3d_backend backend = {
     .drm = &linuxdrm_ciuki_driver, .features = 0, .qualified = qualified, .layout = no_layout,
     .validate = no_validate, .enter = unavailable, .leave = leave, .execute = no_execute, .idle = unavailable,
@@ -532,6 +716,7 @@ int intel_i915_stats(struct i915_port_stats *out)
 }
 
 #include "i915_kms.inc"
+#include "i915_uxa.inc"
 
 /* ---- functional bring-up (desktop, first OPEN and self-test) ----------------------------------- */
 int intel_i915_probe(uint32_t generation)
@@ -599,9 +784,14 @@ static void probe_worker(void *arg)
     (void)intel_i915_probe(generation);
     __atomic_store_n(&probe_finished, true, __ATOMIC_RELEASE);
 }
+static int view_release_locked(void *arg) { (void)arg; uxa_view_release(); return 0; }
 /* Called after a frame, outside the presenter. Never programs hardware here. */
 void intel_i915_desktop_presented(uint32_t generation)
 {
+    /* fx-intelops round 10 (review r3 finding 7): a frame of a new fbdev
+     * view; the stopped X server's front view, kept mapped while fbdev
+     * still showed it, is released when fbdev no longer maps it. */
+    if (uxa.view && !uxa.server) (void)w32_render3d_try_locked(view_release_locked, NULL);
     if (probe_task && __atomic_load_n(&probe_finished, __ATOMIC_ACQUIRE) && probe_task->state == T_ZOMBIE) {
         task_reap(probe_task);
         probe_task = NULL;
@@ -616,4 +806,23 @@ void intel_i915_desktop_presented(uint32_t generation)
     }
     klog("[3d] i915 probe queued generation=%u after=desktop_frame", queued_generation);
     task_start(probe_task);
+}
+/* fx-intelops round 11 (review r4 finding 3): the unbind's last check
+ * (display_driver.unbind_ready, fbdev.c display_ops_stop), after the ladder
+ * ran the stop and replaced fbdev's view and the module's tasks were joined.
+ * No desktop frame follows an unbind, so what intel_i915_desktop_presented
+ * would release is released here, or the unbind refuses (-EBUSY: the binding
+ * stays quarantined and the module loaded): the stopped X server's front
+ * view (its vmm_ioremap range would be lost with the module's data), and the
+ * functional probe worker, which runs module code until it finishes and is
+ * a zombie for its reaper afterwards. */
+int intel_i915_unbind_ready(void)
+{
+    if (probe_task) {
+        if (!__atomic_load_n(&probe_finished, __ATOMIC_ACQUIRE) || probe_task->state != T_ZOMBIE) return -EBUSY;
+        task_reap(probe_task);
+        probe_task = NULL;
+    }
+    if (uxa.view) (void)w32_render3d_try_locked(view_release_locked, NULL);
+    return uxa.view ? -EBUSY : 0;
 }

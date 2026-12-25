@@ -2,7 +2,7 @@
 
 Research checked 2026-10-30 19:50–20:20 CET, before implementation. Host
 evidence only; it does not qualify the SuperSavage IX/C laptop. The directive
-is [fx-accellost](../directives/fx-accellost.md); the evidence is the owner's
+is fx-accellost (`docs/directives/fx-accellost.md`, in git history); the evidence is the owner's
 private serial capture of hardware image `74f361b1` (read in place, not
 copied; line numbers below refer to it).
 

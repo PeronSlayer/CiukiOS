@@ -80,6 +80,11 @@ struct cg_drm_present {
 int cg_drm_open(const struct cm_display *);
 /* Forget the display of `fd` (and of its duplicates) and close `fd`. */
 void cg_drm_close(int fd);
+/* Refuse while a screen owns a descriptor; otherwise drain this device's
+ * retained mappings before its display callback owner can be freed. A
+ * mapping whose UNMAP the kernel refuses EACCES (no client any more) is
+ * dropped, not retried; other refusals keep it and fail the retirement. */
+int cg_drm_retire(void *opaque);
 /* The display a descriptor (or a duplicate of it) names; NULL otherwise. */
 const struct cm_display *cg_drm_display(int fd);
 
@@ -98,4 +103,11 @@ int cg_drm_munmap(void *, size_t);
  * descriptor by drm_platform_ioctl.h (a forced include, listed in the
  * lane's PATCHES.md). */
 int cg_drm_ioctl(int, unsigned long, ...);
+
+/* fx-gpunv A9: one CIUKI_DRM_WAIT_VBLANK (abi.h ciuki_drm_wait_vblank,
+ * Linux drm_wait_vblank_ioctl semantics) through display->wait_vblank:
+ * type and sequence in, the reply's count in *count when it answers 0. 0 or
+ * the kernel's -errno; -95 (EOPNOTSUPP) without the hook. In drm_wire.c,
+ * the unit that includes abi.h. */
+int cg_drm_wait_vblank(const struct cm_display *, uint32_t type, uint32_t sequence, uint32_t *count);
 #endif

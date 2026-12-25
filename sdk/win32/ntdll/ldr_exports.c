@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later
  * Copyright 2026 CiukiOS contributors. */
 #include <w32/ldr.h>
+#include "xp_calls.h"
 #include <w32/shims.h>
 #include <w32/server.h>
 #include <ciuki/w32_core.h>
+#include "module_trace.h"
 static struct w32_loader *loader;
 void w32_ldr_bind(struct w32_loader *l) {
     loader = l;
@@ -30,6 +32,31 @@ static struct w32_module *handle(void *base) {
             if (m->pe.image == base)
                 return m;
     return 0;
+}
+NTSTATUS W32API LdrFindEntryForAddress(const void *pc, struct w32_ldr_entry **out) {
+    NTSTATUS status = (NTSTATUS)0x8000001a; /* STATUS_NO_MORE_ENTRIES */
+    if (!loader) return status;
+    RtlEnterCriticalSection(&loader->lock);
+    for (struct w32_module *m = loader->modules; m; m = m->next) {
+        if (!(m->load_flags & W32_LOAD_DATAFILE) &&
+            (uintptr_t)pc - (uintptr_t)m->pe.image < m->pe.size) {
+            *out = &m->entry;
+            status = 0;
+            break;
+        }
+    }
+    RtlLeaveCriticalSection(&loader->lock);
+    return status;
+}
+void *W32API RtlPcToFileHeader(void *pc, void **base) {
+    struct w32_ldr_entry *entry;
+    void *result = 0;
+    if (loader) {
+        RtlEnterCriticalSection(&loader->lock);
+        if (!LdrFindEntryForAddress(pc, &entry)) result = entry->DllBase;
+        RtlLeaveCriticalSection(&loader->lock);
+    }
+    return *base = result;
 }
 /* UnhandledExceptionFilter: a write fault inside a loaded image's resources. */
 int w32_ldr_resource_write(uintptr_t address) {
@@ -107,14 +134,20 @@ NTSTATUS W32API LdrGetDllHandle(const WCHAR *path, ULONG *flags, UNICODE_STRING 
     char text[W32_PATH_MAX];
     if (base)
         *base = 0;
-    if (!loader || !base || (name && !narrow(text, name)))
+    if (!loader || !base || (name && !narrow(text, name))) {
+        w32_module_trace(2, 0, 0, (ULONG)(uintptr_t)name, 0, STATUS_INVALID_PARAMETER, 2);
         return STATUS_INVALID_PARAMETER;
+    }
     RtlEnterCriticalSection(&loader->lock);
     struct w32_module *m = w32_ldr_module(loader, name ? text : 0);
     if (m)
         *base = m->pe.image;
+    NTSTATUS status = m ? 0 : STATUS_DLL_NOT_FOUND;
+    /* The private diagnostic transport and header capture are resident-only;
+     * retaining this lock pins the image even for recursive loader callers. */
+    w32_module_trace(2, name ? text : 0, sizeof(text), (ULONG)(uintptr_t)name, *base, status, name ? 0 : 1);
     RtlLeaveCriticalSection(&loader->lock);
-    return m ? 0 : STATUS_DLL_NOT_FOUND;
+    return status;
 }
 /* fx-d3dsav round 2: Wine's DirectDraw (wineddraw.dll) hands a process whose
  * GL provider refused WineD3D to the authored DirectDraw (Wine 9 platform
@@ -145,6 +178,8 @@ NTSTATUS W32API LdrGetProcedureAddress(void *base, ANSI_STRING *name, ULONG ordi
         return locked;
     struct w32_module *m = handle(base);
     if (!m || !address) {
+        w32_proc_trace(m ? m->name : 0, 0, ordinal, base, 0, STATUS_INVALID_PARAMETER,
+                       (ULONG)(uintptr_t)__builtin_return_address(0), 2);
         RtlLeaveCriticalSection(&loader->lock);
         return STATUS_INVALID_PARAMETER;
     }
@@ -152,6 +187,8 @@ NTSTATUS W32API LdrGetProcedureAddress(void *base, ANSI_STRING *name, ULONG ordi
     const char *symbol = 0;
     if (name) {
         if (name->Length >= sizeof(text) || (!name->Buffer && name->Length)) {
+            w32_proc_trace(m->name, 0, ordinal, base, 0, STATUS_INVALID_PARAMETER,
+                           (ULONG)(uintptr_t)__builtin_return_address(0), 2);
             RtlLeaveCriticalSection(&loader->lock);
             return STATUS_INVALID_PARAMETER;
         }
@@ -161,6 +198,8 @@ NTSTATUS W32API LdrGetProcedureAddress(void *base, ANSI_STRING *name, ULONG ordi
     }
     *address = w32_ldr_proc(loader, m, symbol, ordinal, 0xffffffffu);
     NTSTATUS status = *address ? 0 : result();
+    w32_proc_trace(m->name, symbol, ordinal, base, *address, status,
+                   (ULONG)(uintptr_t)__builtin_return_address(0), 0);
     char number[12];
     if (!symbol) {
         unsigned at = 0, value = ordinal;
@@ -183,6 +222,7 @@ NTSTATUS W32API LdrDisableThreadCalloutsForDll(void *base) {
     if (m->tls_index != 0xffffffffu)
         return STATUS_INVALID_PARAMETER;
     m->disable_threads = 1;
+    m->entry.Flags |= 0x40000; /* LDRP_DONT_CALL_FOR_THREADS */
     return 0;
 }
 /* LDR_ADDREF_DLL_PIN (1) keeps the module loaded for the life of the process
@@ -197,7 +237,8 @@ NTSTATUS W32API LdrAddRefDll(ULONG flags, void *base) {
             m->references = 0x7fffffffu;
         else if (m->references < 0x7fffffffu)
             m->references++;
-        m->entry.LoadCount = (flags & 1) || m->references > 65535 ? 65535 : m->references;
+        if (m->entry.LoadCount != 0xffff)
+            m->entry.LoadCount = (flags & 1) || m->references > 65535 ? 65535 : m->references;
     }
     RtlLeaveCriticalSection(&loader->lock);
     return m ? 0 : STATUS_DLL_NOT_FOUND;
@@ -241,17 +282,17 @@ void W32API w32_set_ui_languages(uint16_t user, uint16_t system) {
     ui_user = user ? user : 0x409;
     ui_system = system ? system : 0x409;
 }
-NTSTATUS W32API NtQueryDefaultUILanguage(uint16_t *lang) {
+static NTSTATUS return_language(uint16_t *lang, uint16_t value) {
     if (!lang)
         return STATUS_INVALID_PARAMETER;
-    *lang = ui_user;
-    return 0;
+    NTSTATUS s = w32_nt_probe_write(lang, sizeof(*lang));
+    return s ? s : w32_nt_copy(lang, &value, sizeof(value));
 }
-NTSTATUS W32API NtQueryInstallUILanguage(uint16_t *lang) {
-    if (!lang)
-        return STATUS_INVALID_PARAMETER;
-    *lang = ui_system;
-    return 0;
+NTSTATUS W32API NT_SERVICE(NtQueryDefaultUILanguage)(uint16_t *lang) {
+    return return_language(lang, ui_user);
+}
+NTSTATUS W32API NT_SERVICE(NtQueryInstallUILanguage)(uint16_t *lang) {
+    return return_language(lang, ui_system);
 }
 /* Language fallback (Wine 10 dlls/ntdll/resource.c find_entry): requested,
  * its primary language (SUBLANG_NEUTRAL), neutral; for a LANG_NEUTRAL

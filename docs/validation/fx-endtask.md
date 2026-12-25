@@ -1,6 +1,6 @@
 # fx-endtask: program end, End Task and "not responding" like Windows 98; honest game-check figures
 
-Directive `docs/directives/fx-endtask.md`, base `wt/beta-img53L` (14e547fde), 2026-11-21. Host evidence only; the
+Directive `docs/directives/fx-endtask.md` (in git history), base `wt/beta-img53L` (14e547fde), 2026-11-21. Host evidence only; the
 trial-machine checks are listed at the end.
 
 ## Trial evidence (image d44cde08, upd12l, self-test `games.worms` at 10:01)

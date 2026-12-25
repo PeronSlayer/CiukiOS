@@ -140,24 +140,62 @@ class KernelLatencyTests(unittest.TestCase):
             ('core/registry.c', 'chain_mask'): ['pic_mask(irq)'],
             ('core/registry.c', 'chain_resume'): ['pic_unmask(irq)'],
             ('core/registry.c', 'irq_chain_add'): ['pic_unmask(irq)'],
+            # fx-r300 D10 (f7-family-radeon-r300.md): a threaded member keeps the shared
+            # line masked until every thread half completes (IRQF_ONESHOT); the rearm
+            # is the chain's own deferral/rearm, never a request path.
+            ('core/registry.c', 'chain_thread_rearm'): ['pic_unmask(irq)'],
             ('core/serial.c', 'serial_writer_init'): ['pic_unmask(uart_irq)'],
             ('drivers/com.c', 'attach_route'): ['pic_unmask(irq)'],
             # f1-115: IRQ6 handler attach/detach/quarantine only, never per request.
             ('drivers/floppy_platform.c', 'real_irq'): ['pic_unmask(6)', 'pic_mask(6)'],
             # f1-114: an exclusively claimed ECP ISA route is masked once at admission.
             ('drivers/lpt.c', 'lpt_admit'): ['pic_mask(r->irq)'],
-            ('drivers/ata.c', 'failure'): ['pic_mask(c->irq)'],
+            # fx-ataerr: the channel containment moved, unchanged, from failure() to contain().
+            ('drivers/ata.c', 'contain'): ['pic_mask(c->irq)'],
             # T23 c42f556e: the fence shared by ata_channel_idle and the empty-channel fence.
             ('drivers/ata.c', 'channel_fence_master'): ['pic_mask(c->irq)'],  # fx-hlautorun: channel_fence's body
             ('drivers/ata.c', 'ata_init'): ['pic_unmask(c->irq)'],
+            # fx-sata: a native SATA host in legacy mode on IRQ14/15: handler activation
+            # after the resource activation, quarantine, the failed-stop fence (as ata.c
+            # failure/channel_fence_master) and the registry-idle detach; never per command.
+            ('drivers/sata_native.c', 'host_get'): ['pic_unmask(irq)'],
+            ('drivers/sata_native.c', 'quarantine'): ['pic_mask(irq)'],
+            ('drivers/sata_native.c', 'native_fence'): ['pic_mask(irq)'],
+            ('drivers/sata_native.c', 'sata_native_registry_idle'): ['pic_mask(irq)'],
             ('drivers/i8042.c', 'quarantine'): ['pic_mask(1)', 'pic_mask(12)'],
-            ('drivers/i8042.c', 'i8042_init'): ['pic_unmask(1)', 'pic_unmask(12)'],
+            # fx-vmps2: a failed/missing AUX device leaves IRQ12 masked at activation.
+            ('drivers/i8042.c', 'i8042_init'): ['pic_unmask(1)', 'pic_unmask(12)', 'pic_mask(12)'],
+            # fx-e500in combined round (IN-1): the native-first activation's
+            # D2h/D3h loopback opens IRQ1/IRQ12 under temporary handlers and
+            # masks them again before the regular path attaches; boot only.
+            ('drivers/i8042.c', 'irq_proof'): ['pic_unmask(1)', 'pic_unmask(12)', 'pic_mask(1)', 'pic_mask(12)'],
             # fx-bc-mm: the SB16 quarantine-only mask moved, unchanged, into the
             # per-device shutdown shared by the primary and auxiliary engines.
             ('audio/backend.c', 'backend_dma_shutdown'): ['pic_mask(5)'],
             ('audio/backend.c', 'backend_dma_init'): ['pic_unmask(5)'],
             ('vm/biosvm.c', 'biosvm_init_for'): ['pic_unmask(1)', 'pic_unmask(12)'],
             ('probes/registry_probe.c', 'shared_fixture'): ['pic_mask((unsigned)irq)'],
+            # fx-cardbus round 2: Linux's ISA autoprobe (kernel/irq/autoprobe.c) on
+            # lines nobody owns, once per CardBus bridge at boot: started, masked by
+            # their first interrupt, stopped; never on a request path.
+            ('arch/irq_autoprobe.c', 'irq_probe_start'): ['pic_unmask(irq)'],
+            ('arch/irq_autoprobe.c', 'irq_probe_fired'): ['pic_mask(irq)'],
+            ('arch/irq_autoprobe.c', 'irq_probe_stop'): ['pic_mask(irq)'],
+            # fx-cardbus round 2: a 16-bit PC Card's ISA line: opened with its
+            # first handler (Linux __setup_irq -> irq_startup), masked with its last
+            # (free_irq -> irq_shutdown); and the COM driver's PC Card UART line.
+            ('drivers/pcmcia/kernel_platform.c', 'isa_attach'): ['pic_unmask(m->irq)'],
+            ('drivers/pcmcia/kernel_platform.c', 'isa_detach'): ['pic_mask(m->irq)'],
+            ('drivers/com.c', 'pccard_line_attach'): ['pic_unmask(irq)'],
+            ('drivers/com.c', 'pccard_line_detach'): ['pic_mask(irq)'],
+            # fx-ndis round 34 (lead decision 1: contain a faulting ISA card at the
+            # interrupt controller): an ISA network card has no INTx disable bit, so its
+            # line is the isolated host's source mask (userhost.c masks the source while
+            # the host's ISR/DPC run and rearms it after, as the PCI INTx disable bit; the
+            # host's stop/fault masks it). isa_original_fence masks the old line once
+            # while the configuration manager reprograms a card's resources.
+            ('ndis/native.c', 'isa_mask'): ['pic_mask(line)', 'pic_unmask(line)'],
+            ('ndis/native.c', 'isa_original_fence'): ['pic_mask(x->start==2?9:x->start)'],
         }
         actual = {}
         call = re.compile(r'\bpic_(?:mask|unmask)\s*\(')
@@ -350,6 +388,27 @@ static void test_irq_restore(uint32_t f) {
                     self.assertEqual(case.get('selector_source', 'fw_cfg'), 'fw_cfg', case['id'])
 
     def test_scheduler_and_sampler(self):
+        self._scheduler_and_sampler()
+
+    def test_udelay_active_caller(self):
+        folder=ROOT/'build/host'; folder.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='udelay-caller-',dir=folder) as directory:
+            tmp=Path(directory)
+            source=(ROOT/'src/kernel/core/sync.c').read_text()
+            start=source.index('static uint64_t us_cycles(')
+            end=source.index('\ngen_t gen_alloc(',start)
+            (tmp/'udelay_production.inc').write_text(source[start:end])
+            binary=tmp/'caller'
+            subprocess.run(['clang','-std=c17','-O1','-g','-mno-red-zone','-Wall','-Wextra','-Werror',
+                '-fsanitize=address,undefined','-fno-sanitize-recover=all',
+                '-I',str(ROOT/'src/kernel/include'),'-I',str(tmp),
+                str(ROOT/'tests/host/udelay_caller_test.c'),'-o',str(binary)],check=True)
+            subprocess.run([str(binary)],check=True)
+
+    def test_graphics_waits(self):
+        self._scheduler_and_sampler(only_graphics=True)
+
+    def _scheduler_and_sampler(self, only_graphics=False):
         out = ROOT / 'build/host'
         out.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='latency-', dir=out) as directory:
@@ -388,6 +447,63 @@ static void test_irq_restore(uint32_t f) {
             (temp / 'fs_service_policy.inc').write_text(
                 'static struct task *fs_worker;\nstatic uint32_t service_tick;\n' +
                 source[yield_begin:yield_end] + port_source[service_begin:service_end])
+            # fx-kstall: real presenter wait boundary, owner pacing and DRM
+            # fence loop beside the production scheduler/timers. Only MMIO,
+            # elapsed CPU time and hardware completion are modeled.
+            def function(text, name):
+                match = re.search(r'^(?:static )?[^\n]+\b' + name + r'\([^\n]*\)\s*\{', text, re.M)
+                self.assertIsNotNone(match, name)
+                depth, end = 1, match.end()
+                while depth:
+                    depth += (text[end] == '{') - (text[end] == '}')
+                    end += 1
+                return text[match.start():end] + '\n'
+            fbdev = (ROOT / 'src/kernel/drivers/fbdev.c').read_text()
+            owner = (ROOT / 'src/kernel/drivers/video/s3savage/owner.c').read_text()
+            platform = (ROOT / 'src/kernel/drivers/video/s3savage/platform.c').read_text()
+            savage3d=(ROOT/'src/kernel/drivers/video/s3savage/savage3d.c').read_text()
+            mesa_owner=(ROOT/'src/kernel/drivers/video/s3savage/savage3d_owner.c').read_text()
+            first=mesa_owner.index('struct savage_mesa_client {')
+            last=mesa_owner.index('\n};',first)+4
+            (temp/'kstall_client.inc').write_text(mesa_owner[first:last])
+            # upd13h integration (fx-q3submit): this model runs without the deferred
+            # command queue; mesa_close's queue release must find none.
+            (temp/'kstall_close.inc').write_text(
+                'static void mesa_defer_end(struct savage_mesa_client *m) { CHECK(!m->defer_storage); }\n' +
+                function(mesa_owner,'lost_idle') +
+                function(mesa_owner,'mesa_close') +
+                function(mesa_owner[mesa_owner.index('static int mesa_terminal_retire(struct savage2d *engine)\n{'):], 'mesa_terminal_retire'))
+            # fx-gtad3d round 3: owner_wait_point and hw_delay meter a runtime
+            # stop (stop_metering, stop_* counters, the owner's hw_now clock).
+            # The counters come from owner.c verbatim; hw_now is the model's
+            # microsecond clock (cycles), like fake_now.
+            metering = owner[owner.index('static bool stop_metering;'):]
+            metering = metering[:metering.index('static void owner_wait_point(')]
+            self.assertIn('stop_wait_us', metering)
+            (temp / 'kstall_waits.inc').write_text(
+                '\n'.join(function(fbdev, n) for n in ('fbdev_hw_wait_point', 'fbdev_render3d_yield', 'fbdev_render3d_sleep')) +
+                'static uint64_t hw_now(void *ctx) { (void)ctx; return cycles; }\n' + metering +
+                function(owner, 'owner_wait_point') + function(owner, 'savage2d_wait_point') +
+                function(owner, 'hw_write_bci').replace('bci[i] = words[i];', 'cpu(20); bci[i] = words[i];') + function(owner, 'hw_delay') +
+                function((ROOT/'src/kernel/drivers/video/s3savage/engine_ddx.c').read_text(), 'status_read') +
+                # fx-biosfast: platform_checkpoint/platform_delay account their
+                # time in platform.c's transaction counters.
+                'static uint64_t transaction_delay_cycles,transaction_poll_cycles;\n' +
+                function(platform, 'platform_checkpoint') + function(platform, 'platform_delay') +
+                function(owner, 'wait_may_sleep') + function(owner, 'stream_yield_slice') +
+                function(owner, 'wait_sleep') +
+                # upd13h integration (fx-q3submit): the production ticket wait is
+                # drm_wait_written; savage2d_drm_wait only adds the deferred queue,
+                # which this model never fills (defer_drain must not run).
+                'enum { DEFER_NOWAIT, DEFER_ALL, DEFER_TICKET, DEFER_ROOM };\n'
+                # fx-q3net2: room_words, the batch a DEFER_ROOM drain makes room for.
+                'static int defer_drain(struct savage2d *s,int mode,uint64_t ticket,unsigned room,const uint32_t *room_words)\n'
+                '{ (void)s;(void)mode;(void)ticket;(void)room;(void)room_words; CHECK(false); return -EIO; }\n' +
+                function(owner, 'drm_unwritten') + function(owner, 'drm_wait_written') +
+                function(owner, 'savage2d_drm_wait') +
+                function(mesa_owner, 'memory_read').replace('memory_read(', 'owner_memory_read(').replace('savage2d_wait_point();', 'if (fixed) savage2d_wait_point(); cpu(20);') +
+                function(savage3d, 'memory_read') + function(savage3d, 'memory_write') +
+                function(savage3d, 'mesa_guards') + function(savage3d, 'savage3d_mesa_retire'))
             timing = (ROOT / 'src/kernel/core/timing.c').read_text()
             begin = timing.index('static inline uint64_t rdtsc(void)')
             end = timing.index('\nvoid crit_begin(void)', begin)
@@ -403,7 +519,11 @@ static void test_irq_restore(uint32_t f) {
             port = (ROOT / 'src/kernel/net/lwip/sys_arch.c').read_text()
             instruction = '__asm__ volatile("pushfl; popl %0" : "=r"(flags));'
             self.assertEqual(port.count(instruction), 1)
-            (temp / 'native_poll_port.inc').write_text(port.replace(instruction, 'flags = read_eflags();'))
+            (temp / 'native_poll_port.inc').write_text(
+                'struct proc_object;\n'
+                'uint32_t *net_socket_flags(struct proc_object *) __attribute__((weak));\n'
+                'int net_socket_close_wait_udp(struct proc_object *) __attribute__((weak));\n' +
+                port.replace(instruction, 'flags = read_eflags();'))
             def functions(path, names):
                 text = (ROOT / path).read_text()
                 result = ''
@@ -418,11 +538,13 @@ static void test_irq_restore(uint32_t f) {
                 return result
             (temp / 'native_poll_process.inc').write_text(
                 'extern void play_runtime_stopping(struct process *) __attribute__((weak));\n' +
+                'extern void resize_program_stopping(struct process *) __attribute__((weak));\n' +
                 # fx-sessionr3: proc_stop's thread loop is stop_threads, shared
                 # with proc_stop_reinterrupt (a session end's kill step).
                 functions('src/kernel/proc/process.c', ('proc_interrupt', 'stop_threads', 'proc_stop')))
             (temp / 'native_poll_fd.inc').write_text(functions(
-                'src/kernel/proc/fdtable.c', ('file_fd_slot', 'file_fd_object', 'file_close')))
+                # fx-u13integ2: the literal common close helper is now UDP-aware.
+                'src/kernel/proc/fdtable.c', ('file_fd_slot', 'file_fd_object', 'file_close_wait', 'file_close')))
             lwip = runpy.run_path(str(ROOT / 'src/kernel/net/lwip/build.py'))
             poll_includes = lwip['includes'](lwip['source']())
             # f6-21: the jitter collector's turn policy, verbatim from entropy.c.
@@ -468,7 +590,10 @@ static void test_irq_restore(uint32_t f) {
                 # reset waits) beside the audio refill on the T23 2026-11-18
                 # replay (the fx-q3front delay loop as the negative control).
                 ('t23_q3audio_return_test.c', []),
+                ('kstall_test.c', []),
             ):
+                if (unit == 'kstall_test.c') != only_graphics:
+                    continue
                 binary = temp / Path(unit).stem
                 compile_unit = ['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                                 '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
@@ -476,8 +601,16 @@ static void test_irq_restore(uint32_t f) {
                                 *(['-fsanitize-coverage=trace-pc-guard'] if unit == 'dos_foreground_share_test.c' else []),
                                 '-I', str(temp),
                                 *(poll_includes if unit in ('control_display_wait_test.c', 'channel_donation_test.c') else []),
+                                # The kernel lwIP include path also has a
+                                # poll.h. Force the public client type for
+                                # the separately compiled Control Panel TU.
+                                *(['-include', str(ROOT / 'sdk/sysroot-overlay/include/poll.h')]
+                                  if unit in ('control_display_wait_test.c', 'channel_donation_test.c') else []),
                                 *(['-idirafter', str(ROOT / 'sdk/sysroot-overlay/include')] if unit in ('control_display_wait_test.c', 'channel_donation_test.c') else []),
                                 str(ROOT / 'tests/host' / unit),
+                                *([str(ROOT/'src/kernel/drivers/video/s3savage/ddx.c'),
+                                   str(ROOT/'src/kernel/drivers/video/xddx/services.c'),
+                                   str(ROOT/'src/kernel/drivers/video/xddx/vga_mode.c')] if unit=='kstall_test.c' else []),
                                 *(str(ROOT / path) for path in extra),
                                 str(ROOT / 'src/kernel/lib/fmt.c'), '-o', str(binary)]
                 subprocess.run(compile_unit, check=True)
@@ -499,6 +632,8 @@ static void test_irq_restore(uint32_t f) {
                     finally:
                         policy.write_text(fixed)
 
+            if only_graphics:
+                return
             binary = temp / 't23_audio_replay_test'
             subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                             '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',

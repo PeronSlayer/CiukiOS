@@ -13,6 +13,7 @@ struct mock {
     struct sis_mesa *drm;
     unsigned submits,words,triangles,swaps,rejected,states,allocations;
     uint32_t state[1024];
+    uint32_t swap_source,swap_destination; /* fx-d3d89 round 2: the last swap blit's SRC_ADDR and DST_ADDR */
 };
 static void *allocate(void *ctx,size_t bytes) { struct mock *m=ctx;if(m)m->allocations++;return calloc(1,bytes); }
 static void deallocate(void *ctx,void *p) { struct mock *m=ctx;if(m && p)m->allocations--;free(p); }
@@ -55,7 +56,7 @@ static int submit(void *ctx,const struct cm_sis_pair *p,unsigned n) {
         assert((p[i].reg&CM_SIS_BYTE)?reg==0x8b50:!(reg&3));
         if(reg==0x8240) {
             assert(p[i].value==UINT32_MAX);
-            if(m->state[0x23c/4]==0x3cc00) m->swaps++;
+            if(m->state[0x23c/4]==0x3cc00) { m->swaps++;m->swap_source=m->state[0x200/4];m->swap_destination=m->state[0x210/4]; }
             if(m->oracle) {
                 struct clear_oracle *o=m->oracle;
                 unsigned xy=m->state[0x20c/4],wh=m->state[0x218/4];

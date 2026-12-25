@@ -2,6 +2,7 @@
  * Explicit file actions use an owned model, just like the folder poll and
  * transfer workers. The UI adopts the result only after publication. */
 #include "l10n.h"   /* fx-l10n: also when a test includes this file directly */
+#include "../../sdk/libreg/extfold.h"   /* fx-f9update round 5: extensions by the registry's folding */
 enum { FA_DELETE=-1, FA_EMPTY=-2, FA_PICKER=-3, FA_CHECK=-4, FA_DRAG_LOAD=-5, FA_DRAG_SAVE=-6, FA_LINK_DROP=-7, FA_LEGACY_DROP=-8, FA_HANDOFF=-9, FA_CLIP_PATH=-10 };
 struct folder_action {
     struct cp_job job;
@@ -87,6 +88,10 @@ static void folder_async_work(void *ctx)
         r=fm_clipboard(m,!a->multi); if (!r) r=fm_clipboard_save(m);
     } else if (command==FA_DRAG_LOAD) {
         r=fm_drag_load(&m->fs,&a->paths,&a->types,&a->count);
+        /* fx-explorerperf round 4: a promise that names its items (a drag out of a compressed folder): they are shown
+         * and evaluated as they are, not files yet (no stat) */
+        int promised=r==-EINPROGRESS && !fm_drag_load_promise(&m->fs,&a->paths,&a->types,&a->count);
+        if (promised) r=0;
         if (!r && a->count!=a->expected) r=-EINVAL;
         if (!r) {
             a->items=calloc(a->count,sizeof(*a->items)); if (!a->items) r=-ENOMEM;
@@ -94,11 +99,13 @@ static void folder_async_work(void *ctx)
                 struct desk_file_item *item=&a->items[i];
                 strcpy(item->path,a->paths[i]); item->volume=fm_volume(item->path);
                 if (item->volume>='A' && item->volume<='Z') item->generation=a->generation[item->volume-'A'];
+                if (promised) { a->item_count++; continue; }
                 r=m->fs.stat_path(m->fs.ctx,item->path,&item->meta); item->known=!r;
                 if (!r) r=item_validate(a->folder,&m->fs,item);
                 if (!r) a->item_count++;
             }
         }
+        if (!r && promised) r=DESK_DRAG_PROMISED;
     } else if (command==FA_DRAG_SAVE) r=fm_drag_save(&m->fs,a->paths,a->types,a->count);
     else if (command==FA_LINK_DROP) {
         struct fm_model *target=calloc(1,sizeof(*target));
@@ -107,9 +114,9 @@ static void folder_async_work(void *ctx)
         else {
             fm_init(target,&m->fs); strcpy(target->path,a->path);
             for (unsigned i=0;!r && i<a->count;i++) {
-                char link[FM_PATH]; const char *dot=strrchr(a->paths[i],'.');
+                char link[FM_PATH];
                 memset(record,0,sizeof(*record));
-                if (dot && !strcasecmp(dot,".lnk")) r=fm_link_read(&m->fs,a->paths[i],record);
+                if (ciuki_reg_suffix(a->paths[i],".lnk")) r=fm_link_read(&m->fs,a->paths[i],record);
                 else {
                     record->show=1;
                     if (strlen(a->paths[i])>=sizeof(record->target)) r=-ENAMETOOLONG;
@@ -178,7 +185,7 @@ static void folder_async_work(void *ctx)
         else {
             snprintf(record->label,sizeof(record->label),"%.63s",a->name);
             strcpy(record->target,a->target); strcpy(record->arguments,a->arguments); record->show=1;
-            size_t n=strlen(a->name); int suffix=n>=4 && !strcasecmp(a->name+n-4,".lnk");
+            size_t n=strlen(a->name); int suffix=ciuki_reg_suffix(a->name,".lnk")!=NULL;
             if (n+(suffix ? 0u : 4u)>=sizeof(a->name)) r=-ENAMETOOLONG;
             else {
                 if (!suffix) strcat(a->name,".lnk");
@@ -200,7 +207,8 @@ done:
     a->error=r;
     clock_gettime(CLOCK_MONOTONIC,&end);
     uint64_t ns=(uint64_t)(end.tv_sec-begin.tv_sec)*1000000000ull+end.tv_nsec-begin.tv_nsec;
-    fprintf(stderr,"[desktop] storage-result kind=folder command=%d ms=%llu error=%d\n",command,(unsigned long long)(ns/1000000),r);
+    if (command!=FA_DRAG_LOAD || (r!=-EINPROGRESS && r!=DESK_DRAG_PROMISED))   /* fx-explorerperf rounds 3-4: a promise read again each 100 ms is not logged each time */
+        fprintf(stderr,"[desktop] storage-result kind=folder command=%d ms=%llu error=%d\n",command,(unsigned long long)(ns/1000000),r);
 }
 static struct folder_action *action_new(struct desktop *d,int command)
 {
@@ -398,6 +406,17 @@ int desk_folder_selection_handoff(struct desktop *d,const struct desk_file_item 
     int e=action_items(a,items,count); if (e) { action_free(a); return e; }
     a->flags=action; return action_start(d,a);
 }
+/* fx-explorerperf round 6: the handoff of a drop on a .zip icon: Files' --zip-drop takes the manifest and the archive */
+#define FA_HANDOFF_ZIP 0x10000u
+#define FA_HANDOFF_ZIP_MOVE 0x20000u
+int desk_folder_zip_handoff(struct desktop *d,const struct desk_file_item *items,unsigned count,const char *archive,int move)
+{
+    if (!archive || !archive[0] || strchr(archive,':') || strlen(archive)>=sizeof(((struct folder_action *)0)->arguments)) return -EINVAL;
+    struct folder_action *a=action_new(d,FA_HANDOFF); if (!a) return -EBUSY;
+    int e=action_items(a,items,count); if (e) { action_free(a); return e; }
+    a->flags=FA_HANDOFF_ZIP|(move ? FA_HANDOFF_ZIP_MOVE : 0u); snprintf(a->arguments,sizeof(a->arguments),"%s",archive);
+    return action_start(d,a);
+}
 static void action_adopt(struct fm_model *m,struct fm_model *result)
 {
     char **paths=m->result_paths; m->result_paths=result->result_paths; result->result_paths=paths;
@@ -419,7 +438,8 @@ static int folder_async_service(struct desktop *d)
         if (a->error) error(d,a->error);
         else if (!d->power.state) {
             char argument[DESK_ARG_MAX+1];
-            int n=snprintf(argument,sizeof(argument),"--file-action=%u:@%s",a->flags,a->path);
+            int n=a->flags&FA_HANDOFF_ZIP ? snprintf(argument,sizeof(argument),"--zip-drop=%c:@%s:%s",a->flags&FA_HANDOFF_ZIP_MOVE ? 'm' : 'c',a->path,a->arguments) :
+                  snprintf(argument,sizeof(argument),"--file-action=%u:@%s",a->flags,a->path);
             if (n<0 || (unsigned)n>=sizeof(argument)) error(d,-ENAMETOOLONG);
             else if (desk_task_launch(d,"files",argument)<0) error(d,errno ? -errno : -EIO);
         }

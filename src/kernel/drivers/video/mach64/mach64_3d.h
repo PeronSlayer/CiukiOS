@@ -47,6 +47,11 @@ struct mach64_3d_device {
     struct mach64_3d_memory memory;
     struct render3d_extent heap;
     uint32_t generation, texture_bytes, mode_width, mode_height;
+    /* fx-m64true round 2: the geometry Q2 qualified (the envelope of every
+     * hardware surface), the scanout's own size when its buffers fit the
+     * heap, else the largest smaller geometry that fits (mach64_3d_fit);
+     * 0 means the scanout size. mode_width/height stay the scanout's. */
+    uint32_t qualify_width, qualify_height;
     bool qualified, probing, locked, lost, minimum_qualified;
     bool fullsize_qualified, fullsize_testing;
     bool perspective_qualified, alpha_qualified, blend_qualified;
@@ -68,6 +73,8 @@ struct mach64_3d_device {
     struct m64_write writes[MACH64_3D_BATCH_WRITES + MACH64_3D_STATE_WRITES];
     struct render3d_service *consumer;
     void (*lost_notify)(void *);
+    int (*reserve)(void *);
+    void (*unreserve)(void *);
     /* fx-3dquar (render3d_contained): MACH64_3D_DIRTY_STATE once a job wrote
      * an engine register (render3d_writes moved) until restore_state
      * verified the saved set after an idle proof. refused: a contained
@@ -93,6 +100,13 @@ uint32_t mach64_3d_pitch(const struct render3d_resource *);
 uint32_t mach64_3d_padded_bytes(const struct render3d_resource *);
 int mach64_3d_mode_heap(const struct m64_engine *, const struct fb_device *,
                         struct render3d_extent *, uint32_t *minimum, uint32_t *full);
+/* fx-m64true round 2: the Q2 budget of one geometry (two ARGB8888 colour
+ * surfaces, D16 and the Q2 textures, each with its guards), and the largest
+ * geometry, the scanout's first and then the classic full-screen sizes no
+ * larger than it, whose budget fits the bytes free (0, or -ENOMEM). */
+uint32_t mach64_3d_full_bytes(uint32_t width, uint32_t height);
+int mach64_3d_fit(uint32_t width, uint32_t height, uint32_t bytes,
+                  uint32_t *fit_width, uint32_t *fit_height, uint32_t *full);
 const struct render3d_backend *mach64_3d_backend(void);
 /* Boot qualification Q1 (minimum) and Q2/Q3 (mode size and precision).
  * Entered only after claims, mapping and a fresh durable marker. */

@@ -19,9 +19,12 @@
 #define DOSVM_EVENTS (DOSVM_EVENT_PAGES * PAGE_SIZE / sizeof(struct dosvm_audio_event))
 #define DOSVM_AUDIO_PAGES (DOSVM_PCM_PAGES + DOSVM_EVENT_PAGES)
 #define DOSVM_SEGMENTS 64u
-/* Factory SB16 setting, matching CIUKIDOS's BLASTER=A220 I7 D1 H5 T6. */
+/* Factory SB16 setting (fx-sbirq5, owner decision 2026-11-29): Creative's
+ * default A220 I5 D1 H5, Windows' *PNPB003 configuration, and the
+ * BLASTER=A220 I5 D1 H5 T6 that CiukiDOS exports (scripts/dos_conformance.py
+ * AUTO). Creative SB Series Hardware Programming Guide p. 5-6. */
 #define DOSVM_SB_BASE 0x220u
-#define DOSVM_SB_IRQ 7u
+#define DOSVM_SB_IRQ 5u
 #define DOSVM_SB_DMA8 1u
 #define DOSVM_SB_DMA16 5u
 #define DOSVM_OPL_BASE 0x388u

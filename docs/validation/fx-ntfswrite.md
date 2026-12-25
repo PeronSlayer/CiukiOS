@@ -1,6 +1,6 @@
 # fx-ntfswrite: NTFS writes in any folder, and an audit of the write engine
 
-Directive: [fx-ntfswrite](../directives/fx-ntfswrite.md) (2026-11-22). Base
+Directive: fx-ntfswrite (`docs/directives/fx-ntfswrite.md`, in git history) (2026-11-22). Base
 `aa6d54f3e` (`wt/beta-img53L`). Engine: `src/kernel/fs/ntfs_ro.c` (the
 write engine of [fx-bc-ntfsw](fx-bc-ntfsw.md)); no ABI or SDK header changes.
 

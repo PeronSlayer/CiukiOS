@@ -2,10 +2,15 @@
  * SFF-8020i 10.6 / 10.8.26.1: docs/design/optical-drive-binding.md.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/task.h>
 #include <ciuki/ata.h>
 #include <ciuki/storage.h>
 #include <ciuki/vfs_hooks.h>
 #include <ciuki/media_events.h>
+#include "isomount.h"
+#pragma weak optical_image_eject
+#pragma weak optical_image_eject_as
+#pragma weak optical_images_service
 
 #define OPTICAL_POLL_MS 1000u
 /* fx-emptydrive: the drive owns one letter from its first service pass, with
@@ -39,21 +44,24 @@ int optical_bind(struct storage *s, unsigned slot, struct ata_device *d)
         d->block.quarantined || d->channel->stopped || d->channel->quiescing ? -FS_EQUARANTINED : 0;
     klog("[optical] bind slot=%u channel=%u unit=%u identified=%u type=%u packet_bytes=%u dma=%u mode=%s%u sector_size=%u blkpart=skip result=%d",
          slot, d->channel->index, d->unit, d->identified, d->packet_type,
-         d->packet_bytes, d->dma_enabled, d->dma_enabled ? "udma" : "pio", d->dma_enabled ? d->udma_mode : 0u,
+         d->packet_bytes, d->dma_enabled, d->dma_enabled ? (d->mwdma ? "mwdma" : "udma") : "pio", d->dma_enabled ? d->udma_mode : d->pio_mode,
          d->block.sector_size, e);
     if (e) return e;
     if (s->optical_bindings[slot].device) return -FS_EBUSY;
     s->optical_bindings[slot].device = d;
     return 0;
 }
+bool media_cd_mcn_disabled(unsigned slot) __attribute__((weak));
+void media_cd_speed_media_changed(unsigned,struct ata_device *) __attribute__((weak));
 void optical_service(struct storage *s, uint64_t now)
 {
     if (!s || !s->ready || s->stopped) return;
+    if (optical_images_service) optical_images_service(s);
     for (unsigned slot = 0; slot < STORAGE_DISKS; slot++) {
         struct optical_binding *b = &s->optical_bindings[slot];
         struct ata_device *d = b->device;
         if (!d || now < b->next_poll) continue;
-        b->next_poll = now + OPTICAL_POLL_MS;
+        if(media_cd_mcn_disabled && media_cd_mcn_disabled(slot))continue;
         /* fx-syswait: the readiness poll (TEST UNIT READY, bounded by
          * ATAPI_COMMAND_MS) runs outside the drive reservation. Windows 98
          * detects media change in the block-device layers below the file
@@ -67,7 +75,20 @@ void optical_service(struct storage *s, uint64_t now)
          * every reader checks (fs_ro_check). The reservation is taken below
          * only to expire or publish a mount. Before, the 1 s poll held the
          * whole letter across the packet (T23 run d040c98b: 661 ms). */
-        int e = atapi_ready(d);
+        /* A busy master must not starve a slave's media checks. Once a
+         * full interval overdue, join the channel's normal FIFO turn.
+         * next_poll 0 means never polled: that first check is not an
+         * overdue turn, so it does not count as forced. */
+        int e;
+        if (now - b->next_poll >= OPTICAL_POLL_MS) {
+            if (b->next_poll) d->channel->poll_forced++;
+            e = atapi_ready(d);
+        } else {
+            e = atapi_poll_ready(d);
+            if (e == -FS_EBUSY) continue; /* still due on the next service turn */
+        }
+        b->next_poll = now + OPTICAL_POLL_MS;
+        if(!e&&media_cd_speed_media_changed)media_cd_speed_media_changed(slot,d);
         vfs_lock(&s->vfs,0);
         if (s->stopped) { vfs_unlock(&s->vfs); return; }
         unsigned letter=optical_letter_locked(s,slot);
@@ -126,9 +147,14 @@ void optical_service(struct storage *s, uint64_t now)
         vfs_unlock(&s->vfs);
     }
 }
-int optical_eject(struct storage *s, unsigned drive, uint32_t generation)
+int optical_eject_as(struct storage *s, unsigned drive, uint32_t generation, const struct security_subject *subject)
 {
     if (!s || !s->ready || s->stopped || drive < 3 || drive >= 26 || !generation) return -FS_EINVAL;
+    if (optical_image_eject) {
+        int image=subject && optical_image_eject_as ? optical_image_eject_as(s,drive,generation,subject) :
+            optical_image_eject(s,drive,generation,false);
+        if (image!=-FS_ENOENT) return image;
+    }
     vfs_lock(&s->vfs,vfs_drive_mask(drive));
     int e = -FS_ENOENT;
     struct ata_device *tray = 0; unsigned tray_slot = 0;
@@ -176,7 +202,9 @@ int optical_eject(struct storage *s, unsigned drive, uint32_t generation)
          tray_slot, 'A' + drive, generation, e);
     return e;
 }
-#ifndef FS_HOST
+int optical_eject(struct storage *s,unsigned drive,uint32_t generation)
+{ return optical_eject_as(s,drive,generation,0); }
+#if !defined(FS_HOST) || defined(CIUKI_OPTICAL_HOST_LIFECYCLE)
 static void optical_task(void *arg)
 {
     struct storage *s = arg;
@@ -185,11 +213,12 @@ static void optical_task(void *arg)
 }
 void optical_start_service(struct storage *s)
 {
-    bool bound = false;
-    for (unsigned i = 0; i < STORAGE_DISKS; i++) if (s->optical_bindings[i].device) bound = true;
-    if (!bound) return;
+    if (s->optical_service_running) return;
+    /* Also retires file-backed media after their owning session ends,
+     * including machines with no physical optical drive. */
     struct task *t = task_create_kernel("optical-media", optical_task, s, P_DEVICE);
-    if (t) task_start(t);
+    if (t) { s->optical_service_running=true; task_start(t); }
     klog("[optical] bind stage=poller interval_ms=%u result=%d", OPTICAL_POLL_MS, t ? 0 : -FS_ENOMEM);
 }
+
 #endif

@@ -5,11 +5,11 @@
 #include "riva_port.h"
 
 static bool keep;
-static bool display_dirty,restore_full;
+static bool display_dirty,restore_full,adjusting_frame;
 static unsigned expected_vram;
 int ciuki_riva_vram_ok(unsigned bytes) { return !expected_vram || bytes==expected_vram; }
 void riva_port_expect_vram(struct xddx *p,unsigned bytes) { if(p && p==xddx_current)expected_vram=bytes; }
-int ciuki_riva_keep(void) { return keep && !restore_full; }
+int ciuki_riva_keep(void) { return keep && !restore_full && !adjusting_frame; }
 void ciuki_riva_restore_done(void)
 { if(!xddx_current || !xddx_current->fault)restore_full=display_dirty=false; }
 int ciuki_riva_fault(void) { return !xddx_current || xddx_current->fault != NULL; }
@@ -167,6 +167,27 @@ int riva_port_attach(struct xddx *p, const struct xddx_layout *l, const struct x
 int riva_port_leave(struct xddx *p) { return xddx_leave(p); }
 int riva_port_close(struct xddx *p) { return xddx_close(p); }
 int riva_port_sync(struct xddx *p) { return xddx_sync(p); }
+/* 2D hand-back after a 3D client (fx-gpuhist round 15): the upstream DDX caches
+ * its ROP/pattern state (pRiva->currentRop) and the clip, so a 3D stream that
+ * programmed those objects makes the cache stale. RivaResetGraphics is the
+ * upstream entry for exactly this (it is what a VT re-entry runs): pattern
+ * shape, clip and ROP are reprogrammed and the cache re-seeded. */
+int riva_port_reset_graphics(struct xddx *p)
+{
+    if (!p || p!=xddx_current) return -22;
+    xddx_wait_begin();
+    for (unsigned i=0;i<XDDX_MAX_SCREENS;i++) {
+        ScrnInfoPtr s=p->screens[i].scrn;
+        RivaPtr r=s?RivaPTR(s):NULL;
+        if (!r || !r->riva.PMC || !r->riva.Rop || !r->riva.PGRAPH || !r->riva.Busy) continue;
+        RivaSync(s);
+        if (p->fault) return p->fault[0]=='e'?-110:-5;
+        RivaResetGraphics(s);
+        RivaSync(s);
+        return p->fault ? p->fault[0]=='e'?-110:-5 : 0;
+    }
+    return -5;
+}
 int riva_port_idle(struct xddx *p)
 {
     if (!p || p!=xddx_current) return -22;
@@ -237,3 +258,16 @@ void riva_port_info(const struct xddx *p,struct riva_port_info *info)
     info->depth=s->depth; info->pitch=s->displayWidth*(s->bitsPerPixel/8); info->vram_bytes=s->videoRam*1024;
     info->accel=p->current->xaa!=NULL; info->cursor=p->current->cursor!=NULL;
 }
+
+int riva_port_resident_rows(struct xddx *p,unsigned rows){return xddx_resident_rows(p,rows);}
+int riva_port_adjust_frame(struct xddx *p,unsigned row)
+{
+    /* Boot attachment preserves the firmware viewport; an explicitly
+     * admitted resident page must reach the original AdjustFrame instead. */
+    adjusting_frame=true;
+    int e=xddx_adjust_frame(p,row);
+    adjusting_frame=false;
+    if(p && p==xddx_current && (!e || p->fault))display_dirty=true;
+    return e;
+}
+int riva_port_wait_vblank(struct xddx *p){return xddx_wait_vblank(p);}

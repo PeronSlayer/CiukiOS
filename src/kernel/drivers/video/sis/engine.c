@@ -16,7 +16,7 @@ bool sis_mode_supported(const struct fb_device *d)
 }
 
 void sis_quarantine(struct sis_engine *s,const char *reason)
-{ s->quarantined=true; s->active=false; s->reason=reason; }
+{ s->quarantined=true; s->active=false; s->reason=reason; s->resident_first=s->resident_end=0; }
 bool sis_cpu_ready(void *ctx) { return ((struct sis_engine *)ctx)->cpu_safe; }
 unsigned sis_capabilities(void *ctx)
 {
@@ -51,7 +51,9 @@ static bool rectangle(struct sis_engine *s,const struct fb_rect *r)
 {
     return r && r->x>=0 && r->y>=0 && r->width>=0 && r->height>=0 &&
         (uint64_t)(uint32_t)r->x+(uint32_t)r->width<=s->fb.width &&
-        (uint64_t)(uint32_t)r->y+(uint32_t)r->height<=s->fb.height;
+        ((uint64_t)(uint32_t)r->y+(uint32_t)r->height<=s->fb.height ||
+         (s->resident_end && (uint32_t)r->y>=s->resident_first &&
+          (uint64_t)(uint32_t)r->y+(uint32_t)r->height<=s->resident_end));
 }
 int sis_fill(void *ctx,const struct fb_rect *r,uint32_t pixel)
 {

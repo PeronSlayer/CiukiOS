@@ -74,10 +74,11 @@ static uint64_t steps;
 static char last_log[256];
 static unsigned logs;
 static int async_mode;
+static unsigned heap_calls, heap_fail_at;
 static void *p_alloc(void *c, size_t n)
 {
     unsigned long f = p_irq_save(c);
-    void *p = malloc(n);
+    void *p = ++heap_calls == heap_fail_at ? NULL : malloc(n);
     p_irq_restore(c, f);
     return p;
 }
@@ -337,7 +338,11 @@ static void *p_ioremap(void *c, linuxdrm_u64 bus, uint32_t bytes, int caching, i
     (void)c;
     if (pio.live || (bus & 4095u) + bytes > sizeof(bar1_area)) return NULL;
     pio.bus = bus; pio.bytes = bytes; pio.caching = caching; pio.live = 1; pio.maps++;
-    *applied = caching;
+    /* Query tests: actual platform result may strengthen WC to UC, or
+     * lack usable metadata. Mapping still exists until its paired unmap. */
+    *applied = bus == 0xd8003010ull ? LINUXDRM_CACHING_UC :
+               bus == 0xd8004010ull ? LINUXDRM_CACHING_CACHED :
+               bus == 0xd8005010ull ? 99 : caching;
     return bar1_area + (bus & 4095u);
 }
 static void p_iounmap(void *c, void *mapping, uint32_t bytes)
@@ -424,8 +429,37 @@ static void ttm_tests(void)
     unsigned wb_before = caching_calls[0];
     uint64_t live0 = stats().allocations_live;
     CHECK(!linuxdrm_bind(&ciuki_r3_ttm_module, &o, &dev));
+    linuxdrm_u64 bus = 99;
+    int applied = 99;
+    CHECK(linuxdrm_iomap_query(vram_bar, 1, &bus, &applied) == -19 && bus == 99 && applied == 99);
     struct linuxdrm_stats s = stats();
     CHECK(s.pages_live == 1);                         /* the dummy read page */
+    uint64_t shmem_allocs = s.allocations_live;
+    unsigned shmem_pages = s.pages_live;
+    heap_calls = 0;
+    RUN(ciuki_r3_shmem, NULL);
+    unsigned shmem_calls = heap_calls;
+    unsigned shmem_refused = 0;
+    for (unsigned ordinal = 1; ordinal <= shmem_calls; ordinal++) {
+        heap_calls = 0; heap_fail_at = ordinal;
+        int error = linuxdrm_call(ciuki_r3_shmem, NULL);
+        heap_fail_at = 0;
+        /* XArray may retry its allocation; either a real ENOMEM or a
+         * completed operation is valid, with the same final balance. */
+        CHECK(error == -ENOMEM || error == 0);
+        if (error == -ENOMEM) shmem_refused++;
+        CHECK(stats().allocations_live == shmem_allocs && stats().pages_live == shmem_pages);
+        RUN(ciuki_r3_shmem, NULL);
+    }
+    CHECK(shmem_refused);
+    unsigned saved_run = max_run; max_run = 0;
+    CHECK(linuxdrm_call(ciuki_r3_shmem, NULL) == -ENOMEM);
+    max_run = saved_run;
+    CHECK(stats().allocations_live == shmem_allocs && stats().pages_live == shmem_pages);
+    RUN(ciuki_r3_shmem, NULL);
+    printf("resident shmem: cached page identity, zeroing, dirty/write/truncate, references beyond last fput, "
+           "%u allocation injections (%u ENOMEM) and PMM refusal with complete cleanup/retry PASS\n",
+           shmem_calls, shmem_refused);
     RUN(ciuki_r3_ttm_basic, &rep);
     printf("TTM (drivers/gpu/drm/ttm, unchanged): SYSTEM -> TT (GART entries = pool DMA addresses) -> VRAM "
            "(CPU copy into the owner's BAR at heap offset 0x%x) -> SYSTEM -> TT, contents kept; 3-page kmap %s PASS\n",
@@ -468,6 +502,8 @@ static void ttm_tests(void)
            "allocation at bus 0x%x; dma_map_page above the mask refused; ioremap only inside the owner's BARs (fx-r300 "
            "round 8: a BAR the owner does not map through the platform's freeable ioremap, WC/UC, cached refused) PASS\n",
            rep.budget_refusal, rep.coherent_bus);
+    RUN(ciuki_r3_iomap_queries, NULL);
+    puts("I/O mapping query: platform/owner/BAR provenance, actual UC/WC, range/stale/loss/quarantine checks and unchanged failure outputs PASS");
     RUN(ciuki_r3_ttm_kernel_bo, NULL);
     printf("kernel-owned command memory (round 5, amendment 8): a ttm_bo_type_kernel object has no mmap offset "
            "(no client MAP can name it), kmapped in TT, VRAM and SYSTEM with its contents kept PASS\n");
@@ -629,6 +665,50 @@ static void vblank_round(struct linuxdrm_file *f, const char *mode)
     CHECK(ev.count == 1 && ev.user_data[0] == 0xfeed && ev.sequence[0] == base + 4);
     v = wait_vblank(f, _DRM_VBLANK_SIGNAL, 1, 0, &e);
     CHECK(e == -EINVAL);
+    /* fx-gpunv A9 (linuxdrm.h linuxdrm_wait_vblank): the WGL client's wait
+     * restarts outside the service reservation. A target ahead ends after
+     * one wait step as a signalled wait (upstream -EINTR) with the absolute
+     * request left for the restart; the restarts reach it; the caller's
+     * bound (restart 2) is upstream's -EBUSY with the reply, at once. */
+    {
+        struct linuxdrm_vblank k = {_DRM_VBLANK_RELATIVE, 0, 0, 0};
+        CHECK(!linuxdrm_wait_vblank(f, &k, 1));
+        uint32_t now = k.sequence, target = now + 3;
+        k = (struct linuxdrm_vblank){_DRM_VBLANK_RELATIVE, 3, 0, 0};
+        uint64_t t0 = clock_ns;
+        unsigned restarts = 0;
+        while ((e = linuxdrm_wait_vblank(f, &k, 1)) == LINUXDRM_VBLANK_PENDING) {
+            CHECK(k.type == _DRM_VBLANK_ABSOLUTE && k.sequence == target && ++restarts < 400);
+            CHECK(!linuxdrm_poll(dev));
+        }
+        CHECK(!e && (int32_t)(k.sequence - target) >= 0 && (k.tval_sec || k.tval_usec) && restarts);
+        k = (struct linuxdrm_vblank){_DRM_VBLANK_ABSOLUTE | _DRM_VBLANK_NEXTONMISS, k.sequence - 1, 0, 0};
+        uint32_t seen = k.sequence + 1;
+        e = linuxdrm_wait_vblank(f, &k, 1);
+        CHECK(e == LINUXDRM_VBLANK_PENDING ? k.type == _DRM_VBLANK_ABSOLUTE && (int32_t)(k.sequence - seen) >= 1 : !e);
+        k = (struct linuxdrm_vblank){_DRM_VBLANK_RELATIVE, 1000, 0, 0};
+        uint64_t t1 = clock_ns;
+        CHECK(linuxdrm_wait_vblank(f, &k, 2) == -EBUSY && (int32_t)(k.sequence - target) >= 0 &&
+              (int32_t)(target + 1000 - k.sequence) > 0 && clock_ns - t1 < 1000000000ull);
+        k = (struct linuxdrm_vblank){_DRM_VBLANK_SIGNAL, 1, 0, 0};
+        CHECK(linuxdrm_wait_vblank(f, &k, 1) == -EINVAL && linuxdrm_wait_vblank(f, &k, 3) == -EINVAL);
+        k = (struct linuxdrm_vblank){_DRM_VBLANK_RELATIVE | _DRM_VBLANK_EVENT, 1, 0, 0};   /* abi.h: no event */
+        CHECK(linuxdrm_wait_vblank(f, &k, 1) == -EINVAL);
+        /* fx-gpunv review r1 finding 4: a device held across Stand by
+         * refuses the wait for now (-EAGAIN), at once, nothing copied back,
+         * and on the bound too: -EBUSY stays the expired bound only. */
+        CHECK(!linuxdrm_device_hold(dev));
+        k = (struct linuxdrm_vblank){_DRM_VBLANK_RELATIVE, 1, 0x5a5a, 0};
+        t1 = clock_ns;
+        CHECK(linuxdrm_wait_vblank(f, &k, 1) == -EAGAIN && linuxdrm_wait_vblank(f, &k, 2) == -EAGAIN &&
+              k.type == _DRM_VBLANK_RELATIVE && k.sequence == 1 && k.tval_sec == 0x5a5a && clock_ns == t1);
+        CHECK(!linuxdrm_device_release(dev));
+        /* Restart mode reaches no other wait: the module's own queue waits. */
+        fence_round(f, mode);
+        printf("%s vblank restart (linuxdrm_wait_vblank): %u restarts to the absolute target, NEXTONMISS, "
+               "bound -EBUSY with the reply in %llu ms, held device -EAGAIN at once PASS\n", mode, restarts,
+               (unsigned long long)((clock_ns - t0) / 1000000ull));
+    }
     RUN(ciuki_r3_vblank_work, &r);
     /* drm_vblank_put's off delay (drm_vblank_offdelay 5000 ms): the
      * interrupt is disabled again once the clock passes it. */
@@ -677,6 +757,26 @@ static void irq_tests(void)
     CHECK(m.handled_inside == 0 && m.handled_after == 1);
     printf("masking: an interrupt raised under spin_lock_irqsave is taken at spin_unlock_irqrestore; "
            "disable_irq/enable_irq keep the handler out PASS\n");
+    /* fx-nvops round A6 (linuxdrm.h linuxdrm_irq_suspend/_resume): the PM
+     * core's suspend_device_irqs/resume_device_irqs (kernel/irq/pm.c) for
+     * the bound device only: a line raised in between never enters the
+     * module; the module's interrupts flow again after the resume. */
+    {
+        struct linuxdrm_stats s0 = stats();
+        unsigned long long claimed0 = irqs_claimed, delivered0 = irqs_delivered;
+        CHECK(linuxdrm_irq_suspend(NULL) == -EINVAL && linuxdrm_irq_resume(NULL) == -EINVAL);
+        CHECK(!linuxdrm_irq_suspended(dev) && !linuxdrm_irq_suspended(NULL));
+        CHECK(!linuxdrm_irq_suspend(dev) && linuxdrm_irq_suspended(dev) && !linuxdrm_irq_suspend(dev));
+        assert_line(R3_HW_FENCE);
+        struct linuxdrm_stats s1 = stats();
+        CHECK(irqs_delivered == delivered0 + 1 && irqs_claimed == claimed0 &&
+              s1.interrupts == s0.interrupts && s1.interrupts_handled == s0.interrupts_handled);
+        CHECK(!linuxdrm_irq_resume(dev) && !linuxdrm_irq_suspended(dev));
+        fence_round(f, "after resume_device_irqs");
+        CHECK(stats().interrupts_handled > s1.interrupts_handled && !linuxdrm_quarantined(dev));
+        printf("dispatch suspend (round A6): a line raised while suspended is not handled, the module's interrupts "
+               "are handled again after the resume PASS\n");
+    }
     struct r3_fw_report fr = {0};
     RUN(ciuki_r3_firmware, &fr);
     CHECK(fr.ok && fw_cookies == 0 && stats().firmware_loaded >= 4 && stats().firmware_refused >= 10);
@@ -737,6 +837,19 @@ static void irq_tests(void)
     CHECK(ciuki_r3_hw.threaded == threaded);           /* not in the interrupt */
     CHECK(!linuxdrm_poll(dev));
     CHECK(ciuki_r3_hw.threaded == threaded + 1);
+    /* fx-nvops round A6: no suspend with the thread function still queued
+     * (the PM core's suspend waits for it: synchronize_irq); once it ran,
+     * the suspend holds it out, the resume lets it run again. */
+    assert_line(R3_HW_THREAD);
+    CHECK(linuxdrm_irq_suspend(dev) == -EBUSY && !linuxdrm_irq_suspended(dev));
+    CHECK(!linuxdrm_poll(dev) && ciuki_r3_hw.threaded == threaded + 2);
+    CHECK(!linuxdrm_irq_suspend(dev) && linuxdrm_irq_suspended(dev));
+    assert_line(R3_HW_THREAD);
+    CHECK(!linuxdrm_poll(dev) && ciuki_r3_hw.threaded == threaded + 2);
+    CHECK(!linuxdrm_irq_resume(dev));
+    assert_line(R3_HW_THREAD);
+    CHECK(!linuxdrm_poll(dev) && ciuki_r3_hw.threaded == threaded + 3);
+    threaded += 2;
     /* A queued thread must not enter a module the owner has lost. */
     assert_line(R3_HW_THREAD);
     CHECK(!linuxdrm_quarantine_by_owner(dev, "threaded owner loss"));

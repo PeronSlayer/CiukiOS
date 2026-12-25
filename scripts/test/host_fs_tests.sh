@@ -22,12 +22,66 @@ group_w32alias() {
 # fx-instwin32: MoveFile of ~GLHnnnn.TMP to a long name (the Wise installer's
 # pattern, Python 2.2's Doc\lib) reads a constant number of directory passes;
 # the 8.3 aliases are the same lowest free numeric tails.
-python3 -B tests/host/fs/w32alias.py
+python3 -B tests/host/fs/w32alias.py "$@"
 }
+if [[ ${1:-} == --vcache-regressions ]]; then
+    ((missing == 0)) || exit 1
+    python3 -B tests/host/fs/vcache_regressions.py "${@:2}"
+    exit
+fi
+run_vcache_tests() {
+    python3 -B tests/host/fs/fixtures.py
+    clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror -Wno-macro-redefined \
+        -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+        -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c \
+        src/kernel/fs/cache.c src/kernel/fs/partition.c src/kernel/fs/path.c src/kernel/fs/fat.c \
+        src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c src/kernel/fs/iso9660.c src/kernel/fs/scandisk.c \
+        tests/host/fs/fake.c tests/host/fs/scan.c tests/host/fs/test_vcache.c -o build/host/fs/test_vcache
+    build/host/fs/test_vcache build/host/fs/fat12.img build/host/fs/fat16.img build/host/fs/fat32.img
+}
+if [[ ${1:-} == --vcache || ${1:-} == --vcache-core ]]; then
+    ((missing == 0)) || exit 1
+    host_run_group vcache run_vcache_tests
+    if [[ $1 == --vcache-core ]]; then host_summary filesystem-vcache; exit; fi
+    host_run_group vcache-wise-enabled python3 -B tests/host/fs/w32alias.py
+    host_run_group vcache-wise-disabled python3 -B tests/host/fs/w32alias.py --write-through
+    host_summary filesystem-vcache
+    exit
+fi
 if [[ ${1:-} == --w32alias ]]; then
     ((missing == 0)) || exit 1
     host_run_group w32alias group_w32alias
     host_summary filesystem-w32alias
+    exit
+fi
+group_isoalias() {
+    python3 -B tests/host/fs/isoalias.py "$@"
+}
+if [[ ${1:-} == --isoalias ]]; then
+    ((missing == 0)) || exit 1
+    host_run_group isoalias group_isoalias "${@:2}"
+    host_summary filesystem-isoalias
+    exit
+fi
+group_fatalias() {
+    python3 -B tests/host/fs/fatalias.py
+}
+group_cfgloss() {
+# fx-cfgloss: Half-Life's config.cfg rewrite across three boots (Win32
+# CREATE_ALWAYS/TRUNCATE_EXISTING, DOS device names such as nul:, the legacy
+# VFS create/truncate), each boot ending with commit and detach.
+python3 -B tests/host/fs/cfgloss.py
+}
+if [[ ${1:-} == --cfgloss ]]; then
+    ((missing == 0)) || exit 1
+    host_run_group cfgloss group_cfgloss
+    host_summary filesystem-cfgloss
+    exit
+fi
+if [[ ${1:-} == --fatalias ]]; then
+    ((missing == 0)) || exit 1
+    host_run_group fatalias group_fatalias
+    host_summary filesystem-fatalias
     exit
 fi
 group_storage() {
@@ -161,13 +215,14 @@ fi
 run_journal_place_tests() {
     clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror -Wno-macro-redefined \
         -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
-        -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c tests/host/fs/test_journal_place.c \
+        -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/fatview.c tests/host/fs/test_journal_place.c \
         -o build/host/fs/test_journal_place
     build/host/fs/test_journal_place
     rm -f build/host/fs/test_journal_place
 }
 if [[ ${1:-} == --diskresize ]]; then
     ((missing == 0)) || exit 1
+    python3 -B tests/host/fs/test_isoresize.py
     run_journal_place_tests
     python3 -B tests/host/fs/test_fatresize.py
     python3 -B tests/host/test_loader_resize.py
@@ -248,6 +303,56 @@ if [[ ${1:-} == --bootlog || ${1:-} == --writer-wake ]]; then
         tests/host/bootlog_statistics_test.c src/kernel/lib/fmt.c -o build/host/fs/bootlog_statistics_test
     build/host/fs/bootlog_statistics_test
     exit 0
+fi
+# fx-fatchain: the pager's cache-accepted reservation against a save append
+# (deterministic: the guard's suspend runs the append), bounded concurrent
+# pager growth and Half-Life style saves, and the read-only reaction to a
+# chain running into a free cluster (one record, no writes, ScanDisk repair).
+# Round 2: allocate()'s 256-claim barrier against a save append (allocwin),
+# and the writer-turn yields of a 1 MiB data write (datayield).
+run_fatchain_tests() {
+    trap 'rm -f build/host/fs/fatchain.img build/host/fs/test_fatchain' EXIT
+    clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
+        -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+        -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c \
+        src/kernel/fs/partition.c src/kernel/fs/path.c src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c \
+        src/kernel/fs/iso9660.c src/kernel/fs/pagefile.c src/kernel/fs/scandisk.c \
+        tests/host/fs/fake.c tests/host/fs/scan.c tests/host/fs/test_fatchain.c -o build/host/fs/test_fatchain
+    local run
+    for run in interleave readonly allocwin datayield 'stress 1 0' 'stress 2 0' 'stress 1 1' 'stress 2 1'; do
+        rm -f build/host/fs/fatchain.img
+        truncate -s 288M build/host/fs/fatchain.img
+        mkfs.fat --invariant -F 32 -S 512 -s 8 -f 2 -i 00C1A051 build/host/fs/fatchain.img > /dev/null
+        local -a words=($run)
+        timeout 900 build/host/fs/test_fatchain "${words[0]}" build/host/fs/fatchain.img "${words[@]:1}"
+        fsck.fat -n build/host/fs/fatchain.img > /dev/null
+    done
+}
+# fx-logonstall: a drive C turn holder inside a nosuspend chunk (the pager's
+# RESERVE step) meets another task's barrier held in its device flush, with
+# the storage writer parked in a boot-log write on a 128 KiB cache: the
+# writer is not woken while nothing changes, and both waiters name the
+# barrier's owner (FS_DEPEND_CACHE). Runs with the fatchain group.
+run_logonstall_tests() {
+    trap 'rm -f build/host/fs/logonstall.img build/host/fs/test_logonstall' EXIT
+    clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
+        -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+        -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c \
+        src/kernel/fs/partition.c src/kernel/fs/path.c src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c \
+        src/kernel/fs/iso9660.c src/kernel/fs/pagefile.c src/kernel/fs/scandisk.c \
+        tests/host/fs/fake.c tests/host/fs/scan.c tests/host/fs/test_logonstall.c -o build/host/fs/test_logonstall
+    rm -f build/host/fs/logonstall.img
+    truncate -s 288M build/host/fs/logonstall.img
+    mkfs.fat --invariant -F 32 -S 512 -s 8 -f 2 -i 00C1A051 build/host/fs/logonstall.img > /dev/null
+    timeout 300 build/host/fs/test_logonstall turnwait build/host/fs/logonstall.img
+    fsck.fat -n build/host/fs/logonstall.img > /dev/null
+}
+if [[ ${1:-} == --fatchain || ${1:-} == --logonstall ]]; then
+    ((missing == 0)) || exit 1
+    [[ ${1:-} == --logonstall ]] || host_run_group fatchain run_fatchain_tests
+    host_run_group logonstall run_logonstall_tests
+    host_summary filesystem-${1#--}
+    exit
 fi
 # Focused entries keep the filesystem runner lock and sanitizer policy.
 run_memory_model_test() {
@@ -523,6 +628,7 @@ printf '%s\n' 'PASS host compile: clang C17 ASan/UBSan -Wall -Wextra -Werror'
 
 }
 host_run_group compile-fs group_compile_fs
+host_run_group isoalias group_isoalias
 group_blkreq() {
 # F1-83: the same bounded request engine used by cache and ATA/USB adapters.
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
@@ -619,6 +725,29 @@ rm build/host/fs/concurrency.img build/host/fs/test_fat_concurrency
 
 }
 host_run_group fat-concurrency group_fat_concurrency
+group_fat_dirrace() {
+# fx-fatrace: every published state of a name change decodes as before or
+# after it (no EILSEQ, no 8.3 alias, no unknown name), strict and lenient;
+# the deterministic slot layouts first, then concurrent writers and readers
+# in one folder on a delayed disk; fsck must be clean.
+for t in lfn_states dirrace; do
+    clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
+        -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+        -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c \
+        src/kernel/fs/path.c src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c \
+        "tests/host/fs/test_fat_$t.c" -o "build/host/fs/test_fat_$t"
+done
+build/host/fs/test_fat_lfn_states
+for mode in strict lenient; do
+    build/host/fs/test_fat_dirrace "$mode" 300 "build/host/fs/dirrace-$mode.img"
+    fsck.fat -n "build/host/fs/dirrace-$mode.img"
+    rm "build/host/fs/dirrace-$mode.img"
+done
+rm build/host/fs/test_fat_lfn_states build/host/fs/test_fat_dirrace
+
+}
+host_run_group fat-dirrace group_fat_dirrace
+host_run_group fatalias group_fatalias
 group_blkreq_timer() {
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
@@ -673,7 +802,7 @@ clang -DFS_HOST -DF182_AFTER -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -W
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
     -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c src/kernel/fs/partition.c \
     src/kernel/fs/path.c src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c src/kernel/fs/iso9660.c \
-    tests/host/fs/test_writeback.c -Wl,--wrap=cache_read_ahead,--wrap=cache_write,--wrap=cache_write_ordered -o build/host/fs/test_writeback
+    tests/host/fs/test_writeback.c -Wl,--wrap=cache_read_ahead,--wrap=cache_write,--wrap=cache_write_ordered,--wrap=cache_write_metadata -o build/host/fs/test_writeback
 build/host/fs/test_writeback
 
 }
@@ -690,6 +819,7 @@ python3 tests/host/fs/fixtures.py
 }
 host_run_group fixtures group_fixtures
 host_run_group ordered-write run_ordered_write_tests
+host_run_group vcache run_vcache_tests
 host_run_group directory-growth run_directory_growth_tests
 group_files_holds() {
 # Native desktop path/fd adapters must meet the same cold-device hold bound;
@@ -735,6 +865,9 @@ host_run_group libsetup group_libsetup
 group_pagefile() {
 # f0-49: production pagefile adapter: slot map oracle, in-place growth and
 # shrink, exclusivity, reserved records, I/O failures and power cuts.
+# host_run_group gives this group its own subshell. Release disposable images
+# on failure too (including a sanitizer failure after main returns).
+trap 'rm -f build/host/fs/pagefile32.img build/host/fs/pagefile-small.img build/host/fs/pagefile-full.img build/host/fs/pagefile-seed.bin build/host/fs/pagefile-oracle.bin build/host/fs/pagergrow-t23.img' EXIT
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
     -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c src/kernel/fs/partition.c \
@@ -750,10 +883,23 @@ build/host/fs/test_pagefile build/host/fs/pagefile32.img build/host/fs/pagefile-
 fsck.fat -n build/host/fs/pagefile32.img > /dev/null
 MTOOLSRC=build/host/fs/mtoolsrc mcopy -n -i build/host/fs/pagefile32.img ::/SEED.BIN build/host/fs/pagefile-seed.bin
 cmp build/host/fs/seed.bin build/host/fs/pagefile-seed.bin
-rm -f build/host/fs/pagefile32.img build/host/fs/pagefile-small.img build/host/fs/pagefile-full.img build/host/fs/pagefile-seed.bin
+# fx-pagergrow: the cost of one 16 MiB growth, f0-49 and fx-pagergrow paths,
+# on a FAT32 volume of the T23's geometry (64 GB sparse, about 120 MB on disk).
+clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
+    -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+    -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c src/kernel/fs/partition.c \
+    src/kernel/fs/path.c src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c src/kernel/fs/iso9660.c src/kernel/fs/pagefile.c \
+    tests/host/fs/fake.c tests/host/fs/scan.c tests/host/fs/test_pagergrow.c -o build/host/fs/test_pagergrow
+rm -f build/host/fs/pagergrow-t23.img
+truncate -s 64022014976 build/host/fs/pagergrow-t23.img
+mkfs.fat --invariant -F 32 -S 512 -s 8 -f 2 -i 00C1A050 build/host/fs/pagergrow-t23.img > /dev/null
+build/host/fs/test_pagergrow build/host/fs/pagergrow-t23.img
+fsck.fat -n build/host/fs/pagergrow-t23.img > /dev/null
+rm -f build/host/fs/pagergrow-t23.img
 
 }
 host_run_group pagefile group_pagefile
+host_run_group fatchain run_fatchain_tests
 
 group_pwst() {
 python3 -B tests/host/fs/pwst.py
@@ -795,10 +941,11 @@ python3 -B tests/host/fs/chaincache.py
 host_run_group chaincache group_chaincache
 group_w32write() {
 # fx-w32write: Win32 WriteFile cost per call (barriers, cache walks, chain
-# steps) in the Quake III Demo setup's pattern, durable on return.
+# steps) in the Quake III Demo setup's pattern, with explicit flushes.
 python3 -B tests/host/fs/w32write.py
 }
 host_run_group w32write group_w32write
+host_run_group cfgloss group_cfgloss
 group_w32bigfind() {
 # fx-bigfolders: FindFirstFile/FindNextFile/FindClose list a 50,000-entry
 # FAT32 folder completely (long and 8.3-only names, 4 KiB and 512-byte
@@ -807,6 +954,7 @@ python3 -B tests/host/fs/w32bigfind.py
 }
 host_run_group w32bigfind group_w32bigfind
 host_run_group w32alias group_w32alias
+host_run_group w32alias-write-through group_w32alias --write-through
 group_q3io() {
 # fx-q3io: random 512-byte reads across a 46 MB file (contiguous, four
 # extents, scattered) bounded per read; appends keep the shared runs; the
@@ -814,6 +962,15 @@ group_q3io() {
 python3 -B tests/host/fs/q3io.py
 }
 host_run_group q3io group_q3io
+group_gtaimg() {
+# fx-gtatexconv: GTA III's CdStream reads of GTA3.IMG (one-sector probe,
+# overlapped ReadFile at OVERLAPPED offsets, the same block again, the
+# TXD.IMG writer interleaved) exact at every offset on 4 KiB and 512-byte
+# clusters, warm and evicting caches; the [win32] file-load-pattern record
+# of a scan and of one block read again.
+python3 -B tests/host/fs/gtaimg.py
+}
+host_run_group gtaimg group_gtaimg
 group_q3kernel() {
 # fx-q3kernel: the VISE installer's file calls per call kind (CreateDirectory,
 # GetFileAttributes, SetFilePointer, ReadFile, CreateFile, WriteFile, flush,
@@ -927,7 +1084,7 @@ clang -DFS_HOST -DF182_AFTER -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -W
     tests/host/fs/test_fairness.c tests/host/usb/f1_83_source.c \
     src/kernel/usb/usb_core.c src/kernel/usb/ehci.c src/kernel/usb/usb_storage.c src/kernel/usb/uhci.c src/kernel/usb/usb_interrupt.c \
     src/kernel/lib/fmt.c src/kernel/core/bootlog.c src/kernel/drivers/blkpart.c src/kernel/fs/mount.c \
-    -Wl,--wrap=cache_read_ahead,--wrap=cache_write -o build/host/fs/test_fairness
+    -Wl,--wrap=cache_read_ahead,--wrap=cache_write,--wrap=cache_write_metadata -o build/host/fs/test_fairness
 build/host/fs/test_fairness
 rm build/host/fs/test_fairness
 
@@ -990,8 +1147,10 @@ python3 tests/host/fs/kernel_compile.py
 host_run_group kernel-compile group_kernel_compile
 # fx-bc-ntfsw: NTFS write engine on mkntfs images, ntfs-3g read-back and
 # power cuts (needs the ntfs-3g tools; skipped by the test when absent).
+# fx-ntfslog: the $LogFile replay of unclean volumes (same tools).
 group_ntfs_rw() {
 python3 -B -m unittest tests.host.test_ntfs_rw
+python3 -B -m unittest tests.host.test_ntfs_fslog
 
 }
 host_run_group ntfs-rw group_ntfs_rw
@@ -1063,6 +1222,7 @@ group_diskresize() {
 # fx-diskresize: GNU parted 3.6's FAT resizer with the CiukiOS journal on
 # mkfs.fat images (fsck.fat -n, mtools), power cuts, the production stack
 # with a restart, and the loader's replay of a committed journal.
+python3 -B tests/host/fs/test_isoresize.py
 run_journal_place_tests
 python3 -B tests/host/fs/test_fatresize.py
 python3 -B tests/host/test_loader_resize.py
@@ -1134,8 +1294,10 @@ allocated=sum(p.stat().st_blocks*512 for p in files)
 # 2026-10-30: 260 MB; fx-chaincache added its path and replay binaries.
 # 2026-11-08: 280 MB; fx-t31 added the three-log boot-log and storage-wake ASan binaries (266.8 MB logical).
 # 2026-11-09: 320 MB; img34 added the fx-ota (update, sshd, netlog), fx-notify, fx-reboot-busy and fx-l10n host binaries (288.8 MB logical).
-assert logical<320_000_000 and allocated<320_000_000,(logical,allocated)
-print(f'ARTIFACTS files={len(files)} logical_bytes={logical} allocated_bytes={allocated} limit=320000000')
+# 2026-11-27: 450 MB; fx-vcache (write-behind phases, power cuts), fx-instwin32 (w32alias) and the late-November
+# storage/installer suites (382.6-393.8 MB logical, 246-271 MB allocated: the FAT images are sparse).
+assert logical<450_000_000 and allocated<450_000_000,(logical,allocated)
+print(f'ARTIFACTS files={len(files)} logical_bytes={logical} allocated_bytes={allocated} limit=450000000')
 
 PY
 

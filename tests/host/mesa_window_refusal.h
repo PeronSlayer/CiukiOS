@@ -17,7 +17,20 @@
  * The including test calls window_model_open() first in its
  * gl_mesa_host_exchange, answers !window_model.on as USER's lease
  * eligibility (w32_user_gl_target values[3]), counts window_model.damage in
- * w32_user_gl_damage, and runs window_model_case() with its DC and service. */
+ * w32_user_gl_damage, and runs window_model_case() with its DC and service.
+ *
+ * fx-gpuhist round 24 (lead decision 4): every family of this header gets a
+ * kernel window present. For such a family (drm_window_open_refused false)
+ * window_model_case() runs the acceptance case instead: the windowed context
+ * is a hardware context bound through the window's GPU region, its swaps are
+ * CIUKI_DRM_PRESENT_WINDOW of the intact front plane reaching the family's
+ * real kernel table (drm.c drm_present_window, as core/display_drawable.c
+ * calls it), the drawable's boxes those of a window at 100,50 on a 1024x768
+ * screen with its lower right part covered. The including test then calls
+ * window_model_request() first (it answers the window drawable's
+ * PRESENT_WINDOW and refuses its PRESENT/PRESENT_PLANE, as the kernel does)
+ * and ORs window_model_lease(a) into the authority it gives drm_dispatch (the
+ * drawable authorises its client, display_drawable_drm_control). */
 #ifndef CIUKI_MESA_WINDOW_REFUSAL_H
 #define CIUKI_MESA_WINDOW_REFUSAL_H
 #include <assert.h>
@@ -25,12 +38,14 @@
 #include <string.h>
 #include "src/kernel/drivers/video/drm/drm.h"
 #include "src/kernel/drivers/video/render3d.h"
+#include "mesa_presented.h" /* fx-hlreturn: every swap is checked */
 #define WINDOW_MODEL_TOKEN 21u
 static struct {
     int on;
     HDC dc;
     struct render3d_service *service;
-    unsigned requests, releases, swapping, damage, refused, provider_records, open_records;
+    unsigned requests, releases, swapping, damage, refused, provider_records, open_records, queries;
+    unsigned presents, present_plane, present_boxes, present_errors;   /* round 24: the acceptance case */
     char provider[256], open[128];
 } window_model;
 /* USER's GPU window region (user32 paint.c w32_user_gl_window): 1 asks for
@@ -49,6 +64,9 @@ int32_t w32_user_gl_window(DWORD dc, DWORD action, DWORD *out)
 }
 void test_gl_diagnostic(const char *line)
 {
+#ifdef WINDOW_MODEL_DIAG_HOOK
+    WINDOW_MODEL_DIAG_HOOK(line); /* fx-chromefin part 14: the includer's own records */
+#endif
     if (!window_model.on) return;
     if (!strncmp(line, "[gl] provider=software reason=", 30)) {
         assert(strlen(line) < sizeof(window_model.provider));
@@ -65,11 +83,51 @@ void test_gl_diagnostic(const char *line)
  * of the families that include this file). */
 static int window_model_open(const struct ciuki_w32_render3d_args *a)
 {
-    if (!window_model.on || a->kind == CIUKI_DRM_QUERY) return 0;
+    if (!window_model.on) return 0;
+    /* round 22: opengl32's window-first metadata QUERY (mesa.c open_device, round 21 decision 2) follows a window OPEN that
+     * named no family. These families have no module, so the kernel's answer changes nothing for the client (reselect
+     * finds no DLL); the model answers it with a refusal, as a kernel that plans no layout would, rather than reaching the
+     * including test's driver mock, which opens a device for any request. One QUERY at most. */
+    if (a->kind == CIUKI_DRM_QUERY) {
+        window_model.queries++;
+        /* round 24: a family that presents windows answers it (the 16-bit window branch names the family by it). */
+        return drm_window_open_refused(window_model.service) ? -95 : 0;
+    }
     assert(a->token == WINDOW_MODEL_TOKEN && a->generation == window_model.service->generation);
     if (a->kind != CIUKI_DRM_OPEN || !drm_window_open_refused(window_model.service)) return 0;
     window_model.refused++;
     return -95;   /* -EOPNOTSUPP, display_drawable_drm_control */
+}
+/* round 24: true for a request of the window drawable's client (the
+ * drawable's token and generation): the drawable authorises it. */
+static int window_model_lease(const struct ciuki_w32_render3d_args *a)
+{
+    return window_model.on && a->token == WINDOW_MODEL_TOKEN && a->generation == window_model.service->generation;
+}
+/* round 24: the drawable's side of the window drawable's requests, before
+ * the including test's own exchange. Returns 1 with *result set when the
+ * request is answered here: the refusal of a family without a window
+ * present (window_model_open), PRESENT and PRESENT_PLANE of the window
+ * client (-EACCES: no lease), and PRESENT_WINDOW, which goes to the real
+ * drm_present_window with the drawable's placed boxes on a 1024x768 screen
+ * of the test's format (pid 10, the tests' client process). */
+static int window_model_request(struct ciuki_w32_render3d_args *a, const struct fb_device *fb, int *result)
+{
+    if (!window_model.on) return 0;
+    int refused = window_model_open(a);
+    if (refused) { *result = refused; return 1; }
+    if (!window_model_lease(a)) return 0;
+    if (a->kind == CIUKI_DRM_PRESENT || a->kind == CIUKI_DRM_PRESENT_PLANE) { *result = -13; return 1; }
+    if (a->kind != CIUKI_DRM_PRESENT_WINDOW) return 0;
+    struct fb_device screen = *fb;
+    screen.width = 1024; screen.height = 768; screen.pitch = 1024 * (fb->bpp ? fb->bpp / 8 : 4);
+    screen.size = screen.pitch * 768;
+    struct render3d_window w = {.x = 100, .y = 50, .count = 2, .flags = R3D_WINDOW_RELEASE,
+                                .box = {{100, 50, 420, 530}, {420, 50, 740, 290}}};
+    *result = drm_present_window(window_model.service, 10, a, &screen, &w);
+    if (*result) window_model.present_errors++;
+    else { window_model.presents++; window_model.present_plane = a->resource; window_model.present_boxes += w.count; }
+    return 1;
 }
 /* fx-d3dsav round 6: opengl32's private gl_caps_window (WineD3D's
  * WINED3DCAPS2_CANRENDERWINDOWED) over a read-only capability context, in
@@ -93,8 +151,58 @@ static int window_model_caps(HDC dc)
     return answer;
 }
 #endif
+/* round 24: the acceptance case (the family's kernel table presents
+ * windows). The context is a hardware context bound through the window's
+ * GPU region (a 16-bit one too: opengl32 gl_module_window16 names the
+ * family, whose 16-bit buffers are the desktop's R5G6B5); two swaps are two
+ * PRESENT_WINDOW of the front plane through the real kernel table; nothing
+ * is composed in RAM; the client closes with the context. */
+static void window_model_accepted(const char *family, HDC dc, struct render3d_service *s, const unsigned *opens, int rgb565)
+{
+    extern int W32API GetDeviceCaps(HDC, int);
+#ifdef WINDOW_MODEL_CAPS
+    unsigned caps_before = opens ? *opens : 0;
+    int bits = GetDeviceCaps(dc, 12 /* BITSPIXEL */);
+    /* round 25 (lead decision 8): WineD3D's windowed rendering is reported on a 16 bpp desktop too, for a family
+     * whose hardware renders windows at the desktop's 16-bit depth (opengl32 gl_caps_window over
+     * gl_mesa_window_16bit_family, module.h gl_module_window16): every family that reaches this acceptance case. */
+    assert(bits >= 24 || bits == 16);
+    assert(window_model_caps(dc) == 1 && (!opens || *opens == caps_before) && !s->drm);
+    const char *caps = bits >= 24 ? "gl_caps_window 1; " : "gl_caps_window 1 (16 bpp DC); ";
+#else
+    const char *caps = "";
+#endif
+    memset(&window_model, 0, sizeof(window_model));
+    window_model.on = 1; window_model.dc = dc; window_model.service = s;
+    unsigned none = 0, before = opens ? *opens : 0;
+    if (!opens) opens = &none;
+    HGLRC rc = wglCreateContext(dc);
+    assert(rc && wglMakeCurrent(dc, rc));
+    struct gl_context *c = gl_current();
+    assert(c && c->mesa_private && c->mesa_window);
+    assert(window_model.requests == 1 && !window_model.refused && !window_model.releases);
+    assert(s->drm && (opens == &none || *opens == before + 1));
+    assert(!window_model.provider_records);
+    w32_glViewport(0, 0, 640, 480);
+    w32_glDisable(GL_DEPTH_TEST); w32_glDisable(GL_TEXTURE_2D); w32_glDisable(GL_BLEND);
+    for (unsigned frame = 0; frame < 2; frame++) {
+        w32_glClearColor(0, 0, 1, 1); w32_glClear(GL_COLOR_BUFFER_BIT);
+        w32_glBegin(GL_TRIANGLES); w32_glColor3f(1, 0, 0);
+        w32_glVertex2f(-1, -1); w32_glVertex2f(1, -1); w32_glVertex2f(-1, 1);
+        w32_glEnd();
+        assert(w32_glGetError() == GL_NO_ERROR && w32_gl_swap(dc));
+    }
+    assert(window_model.presents == 2 && window_model.present_plane == CIUKI_DRM_FRONT && window_model.present_boxes == 4);
+    assert(!window_model.present_errors && window_model.swapping == 1 && !window_model.damage);
+    assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc) && !s->drm);
+    window_model.on = 0;
+    printf("%s: %swindowed WGL context (%s): hardware context through the window's GPU region, two swaps as "
+           "PRESENT_WINDOW of the front plane into the window's 2 visible boxes through the family's kernel "
+           "present_window, nothing composed in RAM PASS\n", family, caps, rgb565 ? "16-bit on a 16 bpp desktop" : "32-bit");
+}
 static void window_model_case(const char *family, HDC dc, struct render3d_service *s, const unsigned *opens, int rgb565)
 {
+    if (!drm_window_open_refused(s)) { window_model_accepted(family, dc, s, opens, rgb565); return; }
     /* The family's kernel driver table has no present_window, and its Mesa
      * adapter reports no windowed rendering to WineD3D (round 6). */
     assert(drm_window_open_refused(s));
@@ -112,7 +220,9 @@ static void window_model_case(const char *family, HDC dc, struct render3d_servic
     HGLRC rc = wglCreateContext(dc);
     assert(rc && wglMakeCurrent(dc, rc));
     struct gl_context *c = gl_current();
-    assert(c && !c->mesa_private && !c->mesa_window && *opens == before && !s->drm && !window_model.swapping);
+    assert(c && !c->mesa_private && !c->mesa_window);
+    assert(window_model.queries <= 1 && *opens == before);
+    assert(!s->drm && !window_model.swapping);
     assert(window_model.provider_records == 1);
     if (rgb565) {
         /* No region is asked for a 16 bpp context; no OPEN reaches the kernel. */

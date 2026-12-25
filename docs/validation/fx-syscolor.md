@@ -1,6 +1,6 @@
 # fx-syscolor — Win32 and Win16 programs follow the active appearance scheme
 
-Directive: `docs/directives/fx-syscolor.md`. Round 1, 2026-11-22. Host evidence
+Directive: `docs/directives/fx-syscolor.md` (in git history). Round 1, 2026-11-22. Host evidence
 only (no QEMU, no image); the image's SHA-256 evidence is the lead's.
 
 ## Sources

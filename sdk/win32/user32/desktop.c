@@ -149,6 +149,8 @@ BOOL u32_wire_token(struct u32_window *w, UINT op, const void *data, UINT n, int
    * this token's definitive reply, pumping and dropping USER between waits.
    * Only an answered transient refusal can be retried. */
   BOOL lease = op == DESK_V3_LEASE;
+  BOOL lease_release=lease && data && n>=4 &&
+      (!desk_get32(data) || desk_get32(data)==DESK_V3_LEASE_RESTORE);
   /* fx-gap61 w32r4: only an activation (focused != 0) can revoke another
    * owner's full-screen lease (fx-hlmode), so only it waits for the
    * definitive answer. A deactivation (SetActiveWindow(0), sent by
@@ -161,7 +163,7 @@ BOOL u32_wire_token(struct u32_window *w, UINT op, const void *data, UINT n, int
   DWORD wire = w ? w->wire : 0, generation = w ? w->generation : 0;
   UINT retries = 0;
   BOOL nowait = op == DESK_ACCESS_PUBLISH || op == DESK_DAMAGE || op == DESK_V3_SOUND || op == DESK_TEXT_CARET ||
-                op == DESK_SCROLL ||
+                op == DESK_SCROLL || op == DESK_V3_SIZEMOVE /* fx-w32resize: the step ACK */ ||
                 /* fx-xprocwin round 3: the menu-mode notice (u32_menu_mode) does not wait */
                 (op == DESK_V3_FOREGROUND && data && n >= 4 && desk_get32(data) == DESK_FG_MENU);
   /* fx-wormsmouse round 5: the record of a request that waits, before it is
@@ -226,7 +228,7 @@ retry:
   if (lease && (error == -110 || error == -11 || error == -4 || error == -16) &&
       u32_window(hwnd) == w && w->wire == wire &&
       w->generation == generation && !w->closing && !u32_exiting &&
-      (error != -16 || !desk_get32(data) || u32_foreground)) {
+      (error != -16 || lease_release || u32_foreground)) {
     /* A release may finish an interrupted restore; a BUSY grant retries
      * only while this application is active (fx-hlvideo: the desktop grants
      * the mode to any window of the active application), never stealing
@@ -244,6 +246,9 @@ retry:
     goto retry;
   }
   u32_free(request);
+  /* Extended FLASH has a successful 0/1 caption-state result. Keep both
+   * values distinct from transport failure for FlashWindowEx's caller. */
+  if (op==DESK_V3_FLASH && (n==8 || n==12) && (error==0 || error==1)) return error+1;
   if (error)
     return u32_fail(error == -1 || error == -13 ? 5
                     : error == -12                      ? 8
@@ -306,8 +311,16 @@ UINT u32_style(struct u32_window *w) {
                              * Extended Window Styles, WS_EX_TOOLWINDOW). */
                             (w->exstyle & WS_EX_TOOLWINDOW ? DESK_V3_NOTASK : 0)
           : w->exstyle & WS_EX_TOOLWINDOW ? DESK_V3_TOOL
-                                          : DESK_V3_OVERLAPPED) |
+                                          : DESK_V3_OVERLAPPED |
+                                            /* lead 2026-12-10: the caption's sizing border and buttons follow
+                                             * WS_THICKFRAME, WS_MINIMIZEBOX and WS_MAXIMIZEBOX (a MessageBox
+                                             * or a DS_MODALFRAME dialog has none: Windows 98 neither sizes it
+                                             * nor shows minimise/maximise). */
+                                            (w->style & WS_THICKFRAME ? 0 : DESK_V3_FIXED) |
+                                            (w->style & WS_MINIMIZEBOX ? 0 : DESK_V3_NOMINBOX) |
+                                            (w->style & WS_MAXIMIZEBOX ? 0 : DESK_V3_NOMAXBOX)) |
          (w->exstyle & WS_EX_TOPMOST ? DESK_V3_TOPMOST : 0) |
+         (u32_dialog_modal(w) && (w->style & DS_SYSMODAL) ? DESK_V3_SYSTEM_MODAL : 0) |
          /* fx-followups1: a tooltip (comctl32's tooltips_class32) fades in and out unless it has TTS_NOFADE
           * (0x20; Microsoft Learn, "Tooltip Control Styles": "Does not use fading effects when displaying
           * or hiding a tooltip"); the desktop applies the Effects setting. */
@@ -375,6 +388,7 @@ BOOL u32_create_wire(struct u32_window *w) {
     w->wire = 0;
     return 0;
   }
+  if (!retained) w->drawn = (RECT){0, 0, 0, 0}; /* fx-hltrain: nothing drawn on it yet */
   uint8_t data[108];
   w32_fill(data, 0, sizeof(data));
   desk_put32(data, u32_style(w));
@@ -411,6 +425,60 @@ BOOL u32_create_wire(struct u32_window *w) {
   (void)u32_window_icon(w); /* fx-exeicons: caption, taskbar and Alt+Tab icon */
   return 1;
 }
+/* fx-w32resize: the colour a new surface area shows until the program's
+ * WM_ERASEBKGND/WM_PAINT reaches it: the class brush when it names a system
+ * colour (COLOR_x + 1), the window colour for another brush, the button face
+ * without one (the desktop pads a lagging surface with it too). XRGB. */
+static DWORD class_paper(const struct u32_window *w) {
+  uintptr_t brush = w->cls ? (uintptr_t)w->cls->c.hbrBackground : 0;
+  DWORD c = GetSysColor(brush ? 5 /* COLOR_WINDOW */ : 15 /* COLOR_BTNFACE */);
+  if (brush && brush <= 31)
+    c = GetSysColor((int)brush - 1);
+  return (c & 0xff) << 16 | (c & 0xff00) | (c >> 16 & 0xff);
+}
+/* The old surface's pixels at the top left of the new one (the bits Windows
+ * keeps on a resize, WM_NCCALCSIZE), PAPER elsewhere: the desktop shows the
+ * new surface as soon as it has it, before the program has painted. A fresh
+ * kernel surface is zero, black. */
+static void surface_carry(const struct u32_surface *from, struct u32_surface *to, DWORD paper) {
+  if (!to->pixels || (to->format != U32_SURFACE_XRGB8888 &&
+      to->format != U32_SURFACE_RGB565 && to->format != U32_SURFACE_XRGB1555))
+    return;
+  UINT bytes=to->format==U32_SURFACE_XRGB8888 ? 4u : 2u;
+  if (bytes==2)
+    paper=to->format==U32_SURFACE_RGB565 ?
+        (paper>>8&0xf800u)|(paper>>5&0x7e0u)|(paper>>3&31u) :
+        (paper>>9&0x7c00u)|(paper>>6&0x3e0u)|(paper>>3&31u);
+  BOOL same = from->pixels && from->format == to->format;
+  DWORD keep_w = same ? (from->width < to->width ? from->width : to->width) : 0,
+        keep_h = same ? (from->height < to->height ? from->height : to->height) : 0;
+  /* fx-hlperf3: the paper is written pixel by pixel into at most two rows
+   * (the first carried row's strip and the first full row) and copied from
+   * there. One call per pixel (T23 boot 197: w32_put16 under surface_carry
+   * in Half-Life's level transitions) was a full-screen surface's worth,
+   * for each of the two or three surfaces a resize carries. */
+  const uint8_t *paper_row = 0;
+  DWORD paper_from = to->width; /* paper_row holds paper from this column on */
+  for (DWORD y = 0; y < to->height; y++) {
+    uint8_t *row = (uint8_t *)to->pixels + (size_t)y * to->pitch;
+    DWORD x = 0;
+    if (y < keep_h) {
+      w32_copy(row, (const uint8_t *)from->pixels + (size_t)y * from->pitch, keep_w * bytes);
+      x = keep_w;
+    }
+    if (x >= to->width)
+      continue;
+    if (paper_row && paper_from <= x) {
+      w32_copy(row + x * bytes, paper_row + x * bytes, (to->width - x) * bytes);
+      continue;
+    }
+    for (DWORD p = x; p < to->width; p++)
+      if (bytes==4) w32_put32(row+p*bytes,paper);
+      else w32_put16(row+p*bytes,(uint16_t)paper);
+    paper_row = row;
+    paper_from = x;
+  }
+}
 BOOL u32_resize(struct u32_window *w) {
   if (!w || w->destroying || w->creating || !w->serial ||
       (w->dcs && !u32_dcs_movable(w))) /* fx-wormsauto: held DCs move along */
@@ -420,27 +488,85 @@ BOOL u32_resize(struct u32_window *w) {
   if (w->surface.width == width && w->surface.height == height)
     return 1;
   struct u32_surface replacement = {.fd = -1};
+  struct u32_surface painting = {.fd = -1};
   if (!u32_backend.surface(width, height, &replacement))
     return 0;
+  if (!u32_display_primary_release(w) || !u32_display_target(w)) {
+    u32_backend.drop_surface(&replacement);
+    return 0;
+  }
+  if (w->paint_surface.pixels) {
+    if (!u32_backend.surface(width,height,&painting)) {
+      u32_backend.drop_surface(&replacement);return 0;
+    }
+    if (u32_backend.release_descriptor) u32_backend.release_descriptor(&painting);
+  }
+  /* The desktop receives the completed picture, never a held live paint. */
+  surface_carry(&w->surface, &replacement, class_paper(w)); /* fx-w32resize */
   uint8_t data[12];
   desk_put32(data, width);
   desk_put32(data + 4, height);
   desk_put32(data + 8, w->serial);
   if (!u32_wire(w, DESK_V3_RESIZE, data, 12, replacement.fd)) {
+    u32_backend.drop_surface(&painting);
     u32_backend.drop_surface(&replacement);
     return 0;
   }
   u32_surface_shared(&replacement);
   /* fx-hlplay round 2: the DCs leave the screen copy before the surface
    * they return to is replaced (the wire above may have dropped USER). */
-  u32_display_primary_release(w);
-  u32_backend.drop_surface(&w->surface);
+  if (!u32_display_primary_release(w) || !u32_display_target(w)) {
+    u32_backend.drop_surface(&painting);
+    u32_backend.drop_surface(&replacement);
+    return 0;
+  }
+  if (w->paint_surface.pixels && !painting.pixels) {
+    if (!u32_backend.surface(width,height,&painting)) {
+      u32_backend.drop_surface(&replacement);return 0;
+    }
+    if (u32_backend.release_descriptor) u32_backend.release_descriptor(&painting);
+  }
+  /* The wait can admit more drawing. Carry the latest private image too,
+   * while keeping the shared image at its own completed publication. */
+  surface_carry(&w->surface,&replacement,class_paper(w));
+  if (painting.pixels) {
+    painting.format=w->paint_surface.format;
+    surface_carry(&w->paint_surface,&painting,class_paper(w));
+  }
+  struct u32_surface old_surface=w->surface,old_paint=w->paint_surface;
+  u32_flush_hold++;
   w->surface = replacement;
-  w->damage.n = 0;
-  w->scroll_pending = 0; /* fx-deskaccel: the old surface's scroll */
+  w->paint_surface=painting;
+  w->drawn = (RECT){0, 0, (LONG)replacement.width, (LONG)replacement.height}; /* fx-hltrain: the carried bits and the paper */
+  /* The wire wait can harvest private changes from an open paint. Their
+   * pixels were carried above; retain their publication obligation too.
+   * A pending scroll belongs to the old surface, so carry it as damage. */
+  if (w->scroll_pending) u32_region_add(&w->damage,w->scroll_dest);
+  UINT kept=0;
+  for (UINT i=0;i<w->damage.n;i++) {
+    RECT cut;
+    if (IntersectRect(&cut,&w->damage.r[i],&w->drawn)) w->damage.r[kept++]=cut;
+  }
+  w->damage.n=kept;
+  w->scroll_pending = 0;
   if (w->dcs)
     u32_dcs_retarget(w);
-  u32_invalidate_frame(w->handle); /* fx-bc-w32q round 6: the menu bar is in the surface too */
+  u32_backend.drop_surface(&old_paint);
+  u32_backend.drop_surface(&old_surface);
+  /* fx-hlmenu3: the window's place on a leased screen changed with its
+   * surface (another size, and everything of it drawn). The presenter learns
+   * it from placement_check (display.c): the old and the new rectangle are
+   * exposed, so the new surface (the carried bits, the paper, and what the
+   * damage dropped above had drawn) is composed, and hiding the window later
+   * uncovers all of it. A surface that catches up with a SetWindowPos only
+   * when a DC is released (paint.c, the erase of a page shown right after
+   * MoveWindow) ran no placement_check: the page's background never reached
+   * the lease and its closing left it there (host model fx-hlmenu3). */
+  u32_display_cache();
+  /* fx-w32resize: set_pos invalidates what a plain resize exposed itself. */
+  if (!w->resize_keep)
+    u32_invalidate_frame(w->handle); /* fx-bc-w32q round 6: the menu bar is in the surface too */
+  u32_flush_hold--;
   return 1;
 }
 /* WM_GETMINMAXINFO: the window procedure may change the smallest and
@@ -505,10 +631,29 @@ static BOOL u32_limits(struct u32_window *w) {
   w32_copy(w->limits, limits, sizeof(limits));
   return 1;
 }
+/* fx-w32resize: the track sizes of the WM_GETMINMAXINFO a move/size loop
+ * just asked (u32_sizemove_event), told to the desktop that tracks the frame. */
+BOOL u32_limits_update(struct u32_window *w) { return u32_limits(w); }
 BOOL u32_place(struct u32_window *w) {
   if (!w->wire)
     return 1;
-  if (!u32_limits(w))
+  /* fx-b4inst: the placement below is read from the window (its rectangle, WS_VISIBLE, the minimised and
+   * maximised states) after u32_limits, which may wait for the desktop's answer to DESK_V3_LIMITS and pump.
+   * A DESK_CONFIGURE taken by that pump describes the window as the desktop had it before this placement
+   * (the one held behind the window's creation, state hidden, is the first event the pump finds) and must
+   * not replace what the program has just set: ShowWindow of a window that answers WM_GETMINMAXINFO with
+   * its own track sizes sent "hidden" and the window never appeared (acc-installer-blizzard-diablo, run
+   * a8bf328f: `[win32] window ... event=show` with no `[desktop] window ... state=shown`; the program
+   * then waited in WaitMessage for input that could not come). Windows applies a ShowWindow or
+   * SetWindowPos as the caller asked it; no earlier state of the window comes back in between
+   * (Microsoft Learn, ShowWindow: "Sets the specified window's show state"). */
+  HWND h = w->handle;
+  w->place_unsent++;
+  BOOL limits = u32_limits(w);
+  if (u32_window(h) != w)
+    return 0;
+  w->place_unsent--;
+  if (!limits)
     return 0;
   UINT width, height;
   u32_surface_size(w, &width, &height);
@@ -519,10 +664,20 @@ BOOL u32_place(struct u32_window *w) {
   desk_put32(b + 8, width);
   desk_put32(b + 12, height);
   desk_put32(b + 16, 1);
-  desk_put32(b + 20, !(w->style & WS_VISIBLE) ? 2
-                     : IsIconic(w->handle)    ? 1
-                     : IsZoomed(w->handle)    ? 3
-                                              : 0);
+  UINT state = !(w->style & WS_VISIBLE) ? 2
+               : IsIconic(w->handle)    ? 1
+               : IsZoomed(w->handle)    ? 3
+                                        : 0;
+  /* fx-hlreturn round 6: shown for its display mode (internal.h place_mode).
+   * Round 7 (review r6, finding 3): on every shown PLACE while the hold lasts,
+   * maximised (state 3) included; hidden or minimised, the hold ends (the
+   * desktop ends it at that PLACE too), so a later show of the program's own
+   * carries no bit. */
+  if (state == 1 || state == 2)
+    w->place_mode = 0;
+  else if (w->place_mode)
+    state |= DESK_V3_PLACE_MODE;
+  desk_put32(b + 20, state);
   desk_put32(b + 24, u32_style(w));
   return u32_wire(w, DESK_V3_PLACE, b, 28, -1);
 }
@@ -683,6 +838,15 @@ static void event_dispatch_desktop(const struct desk_packet *p, BOOL deferred) {
       t->events_tail->packet = *p;
       return;
     }
+    /* fx-w32resize: a placement waiting behind another for the same window
+     * in the same state replaces it (the desktop coalesces the same way in
+     * its transmit ring): a busy thread applies the newest size once. */
+    if (t && p->opcode == DESK_CONFIGURE && t->events_tail && t->events_tail->packet.opcode == DESK_CONFIGURE &&
+        t->events_tail->packet.window_id == p->window_id && t->events_tail->packet.generation == p->generation &&
+        t->events_tail->packet.flags == p->flags && t->events_tail->packet.style == p->style) {
+      t->events_tail->packet = *p;
+      return;
+    }
     /* fx-gamekeys: a thread that is not pumping (creating a window, a long
      * frame) folds a key's autorepeat into the held autorepeat of the same
      * window and key at the tail, raising its count (Microsoft "About
@@ -832,6 +996,8 @@ static void event_dispatch_desktop(const struct desk_packet *p, BOOL deferred) {
     w->gl_generation = p->flags == 1 ? p->values[0] : 0;
     break;
   case DESK_V3_POINTER_STATE:
+    if (!u32_pointer_changing)
+      u32_pointer_state_lost(w, p->flags);   /* fx-deskfocus: clip, relative, exclusive */
     if (!u32_pointer_changing && !(p->flags & DESK_V3_CAPTURE) && u32_capture &&
         u32_root(u32_window(u32_capture)) == w) {
       HWND old = u32_capture;
@@ -841,6 +1007,9 @@ static void event_dispatch_desktop(const struct desk_packet *p, BOOL deferred) {
     break;
   case DESK_CONFIGURE:
     u32_configure(w, p); /* fx-winpos: windows.c */
+    break;
+  case DESK_V3_SIZEMOVE:
+    u32_sizemove_event(w, p); /* fx-w32resize: windows.c */
     break;
   case DESK_V3_RELATIVE_EVENT:
     u32_input_notify(w->handle, &p->event, 1);
@@ -1080,7 +1249,7 @@ static void restore_shell(void) {
   struct ciuki_w32_service_args a={.header=K32_HEADER(W32_SERVICE,a),
       .action=W32_SVC_RECONNECT,.service=W32_SERVICE_DESKTOP};
   if (u32_backend.call(&a,sizeof(a)) || a.error || !a.result) {
-    w32_diag("warning","user32.dll","desktop-reconnect-failed"); recovering=0; return;
+    u32_notice("warning","desktop-reconnect-failed"); recovering=0; return;
   }
   /* Complete old waiters before any new request can reuse their tokens. */
   for (struct request *r=requests;r;r=r->next) { r->done=1; r->error=-EPIPE; }
@@ -1124,7 +1293,7 @@ static void restore_shell(void) {
         if (message) PostMessageA(w->handle,message,0,0);
       }
     }
-  } else w32_diag("warning","user32.dll","desktop-window-restore-failed");
+  } else u32_notice("warning","desktop-window-restore-failed");
   u32_winevent_reconnect();
   recovering=0;
 }
@@ -1158,7 +1327,9 @@ static void restore_shell(void) {
  * field: the window's wire id, as a DESK_MOTION packet names it). Without a
  * capture USER reads through CIUKI_INPUT_LEASE_COVER_FD, which the kernel
  * answers only while the route is a COVER route, and delivers each record
- * to the window it names; with a capture or exclusive DirectInput the
+ * using the named window as the coordinate origin; input.c hit-tests the
+ * process's top-level windows and children. A GDI process route can therefore
+ * keep COVER while its pages and video windows change. With a capture or exclusive DirectInput the
  * fx-dinputdirect path is unchanged. lease_stash_cover: the stash was read
  * without a capture, so a released capture does not clear it. */
 #ifdef CIUKI_INPUT_LEASE_FD
@@ -1167,10 +1338,11 @@ static int lease_stash_n, lease_stash_k, lease_stash_cover;
 #endif
 #ifdef CIUKI_INPUT_LEASE_COVER_FD
 static struct u32_window *lease_wire_window(DWORD wire) {
-  for (UINT i = 0; wire && i < u32_window_end; i++)
-    if (u32_windows[i].handle && !u32_windows[i].parent && !u32_windows[i].destroying &&
-        u32_windows[i].wire == wire)
-      return &u32_windows[i];
+  if (wire)
+    U32_EACH_WINDOW(i) /* fx-hlfps */
+      if (u32_windows[i].handle && !u32_windows[i].parent && !u32_windows[i].destroying &&
+          u32_windows[i].wire == wire)
+        return &u32_windows[i];
   return 0;
 }
 #endif
@@ -1224,9 +1396,11 @@ static void lease_input_drain(int channel_empty) {
       if (s && !(s->flags & CIUKI_W32_QUEUE_LEASE))
         return;
       BOOL leased = 0;
-      for (UINT i = 0; i < u32_window_end && !leased; i++)
-        if (u32_windows[i].handle && u32_windows[i].lease.active)
+      U32_EACH_WINDOW(i) /* fx-hlfps */
+        if (u32_windows[i].handle && u32_windows[i].lease.active) {
           leased = 1;
+          break;
+        }
       if (!leased)
         return;
 #ifdef CIUKI_INPUT_LEASE_COVER_FD
@@ -1307,12 +1481,15 @@ static void pump(BOOL session) {
   struct u32_thread *t = u32_thread();
   deferred_drain(t);
   lease_input_drain(u32_drain_channel(t));
+  /* fx-hostred2c round 2: a deactivation held for the activation that
+   * follows it in the same read waits no longer (input.c). */
+  u32_activate_drained(t);
   /* q3exec2: every window of the program is gone with the connection and
    * no new one can be shown; record it once on the serial log. */
   static BOOL lost;
   if (u32_desktop.disconnected && !lost) {
     lost = 1;
-    w32_diag("warning", "user32.dll", "desktop-connection-lost");
+    u32_notice("warning","desktop-connection-lost");
   }
   struct ciuki_w32_message_args wake = {.action = W32_MSG_MARK,
                                         .bits =
@@ -1325,7 +1502,7 @@ static void pump(BOOL session) {
   u32_caret_sync();
   u32_flush();
   DWORD me = u32_tid();   /* fx-turncost: once, not a backend call per window slot */
-  for (UINT i = 0; i < u32_window_end; i++) {
+  U32_EACH_WINDOW(i) { /* fx-hlfps: the windows in use only */
     struct u32_window *w = &u32_windows[i];
     if (w->handle && w->tid == me && w->ping) {
       /* q3exec3: the answer names a live window, as u32_wire requires:

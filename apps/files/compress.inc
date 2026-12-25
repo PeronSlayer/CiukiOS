@@ -214,7 +214,7 @@ static void compress_window(struct files_app *a, struct files_compress *c)
         }
     }
     char text[FM_PATH + 64], shown[FM_PATH];
-    if (cancelled) snprintf(text, sizeof(text), "%s", _("Cancelling..."));
+    if (cancelled) snprintf(text, sizeof(text), "%s", _("Canceling..."));
     else { compress_shown(shown, sizeof(shown), current); snprintf(text, sizeof(text), _("Applying attributes to:\n%s"), shown); }
     uint64_t per = span ? (position < span ? position : span) * 1000u / span : 0;   /* of the object, 0-1000 */
     uint64_t done = finished + weight / 1000u * per + weight % 1000u * per / 1000u;

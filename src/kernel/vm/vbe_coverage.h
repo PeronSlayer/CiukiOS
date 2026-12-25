@@ -36,4 +36,36 @@ static inline void vbe_coverage_row(uint32_t dst[640], const uint8_t *top,
         }
     }
 }
+/* fx-doswin: the same filter, separable. The weights are integer and the
+ * filter is linear, so filtering a source row horizontally once and then
+ * blending two filtered rows vertically gives exactly vbe_coverage_row's
+ * sums (wy*(a_i*wx+a_i1*(5-wx)) + (5-wy)*(b_i*wx+b_i1*(5-wx))). A source
+ * row shared by two output rows (three of every four) is looked up and
+ * filtered once: half the palette loads and horizontal products. Lanes stay
+ * <= 255*5 after the horizontal pass and <= 255*25 after the vertical one. */
+static inline void vbe_coverage_h(uint32_t rb[640], uint16_t green[640], const uint8_t *src,
+                                  unsigned bpp, uint8_t mask, const uint32_t lut[256])
+{
+    for (unsigned block=0;block<160;block++,src+=5*bpp) {
+        uint32_t c[5];
+        for (unsigned i=0;i<5;i++) c[i]=vbe_coverage_color(src+i*bpp,bpp,mask,lut);
+        for (unsigned i=0;i<4;i++) {
+            unsigned wx=4-i;
+            rb[block*4+i]=(c[i]&0xFF00FFu)*wx+(c[i+1]&0xFF00FFu)*(5-wx);
+            green[block*4+i]=(uint16_t)(((c[i]>>8)&255u)*wx+((c[i+1]>>8)&255u)*(5-wx));
+        }
+    }
+}
+/* (n+12)/25 for n <= 255*25: (n+12)*5243>>17 is exact for every n+12 in
+ * 0..6387 (the host test checks each value) and needs no 64-bit multiply on i686. */
+static inline unsigned vbe_coverage_div25(unsigned n) { return ((n+12u)*5243u)>>17; }
+static inline void vbe_coverage_v(uint32_t dst[640], const uint32_t *top_rb, const uint16_t *top_g,
+                                  const uint32_t *bottom_rb, const uint16_t *bottom_g, unsigned wy)
+{
+    for (unsigned x=0;x<640;x++) {
+        uint32_t sum=top_rb[x]*wy+bottom_rb[x]*(5-wy);
+        unsigned g=top_g[x]*wy+bottom_g[x]*(5-wy);
+        dst[x]=(vbe_coverage_div25(sum>>16)<<16)|(vbe_coverage_div25(g)<<8)|vbe_coverage_div25(sum&65535u);
+    }
+}
 #endif

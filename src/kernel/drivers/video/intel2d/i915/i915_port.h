@@ -90,7 +90,10 @@ struct i915_port_io {
      * pci_write is a configuration write the gate admitted: the host
      * bridge's I915_IFPADDR (0x60) enable with the page the platform
      * assigned (intel_i915_setup_chipset_flush) and the GPU's I915_GDRST
-     * (0xc0) reset request and release (intel_reset.c i915_do_reset). */
+     * (0xc0) reset request and release (intel_reset.c i915_do_reset);
+     * with the display lent (round 11 and fx-intelops' final round, gen2
+     * too): the 830M's clock-gate bit, I830_GMCH_ENABLED and the GPU's
+     * LBPC (0xf4) legacy backlight byte (glue.c ciuki_i915_pci_write). */
     void (*ifp_write)(void *ctx, uint32_t offset, uint32_t value);
     int (*pci_write)(void *ctx, unsigned function, unsigned where, uint32_t value, unsigned bytes);
     /* Round 8 (appended; both or neither): a kernel CPU view of bytes
@@ -118,6 +121,10 @@ struct i915_port_io {
     const void *(*rom)(void *ctx, uint32_t *bytes);
     int (*console_enter)(void *ctx);
     void (*console_leave)(void *ctx, int error);
+    /* Upstream I915_ERROR/I915_RESET uevents, in the owner's serialized
+     * operation. Informational only: never revoke leases or release backing
+     * from this callback. `event` is the original NAME=value string. */
+    void (*gpu_event)(void *ctx, const char *event);
 };
 struct i915_port_config {
     uint16_t pci_device, bridge_device, subsystem_vendor, subsystem_device;
@@ -189,6 +196,9 @@ struct i915_port_config {
      * intel_device_info_runtime_init clears DRIVER_MODESET), on the window
      * lease of rounds 1-10. */
     uint32_t display;
+    /* PCI INTx line of this leased function; 0 means no line. The shared
+     * IRQ service still has to attach a proven route before IER is enabled. */
+    uint32_t irq;
 };
 struct i915_port_stats {
     uint32_t requests, retired, seqno, ring_bytes, window_pages, pages_used;
@@ -259,6 +269,23 @@ struct i915_port_stats {
     uint32_t gmch_enables, handover_refused, backlight_sets;
     /* round 11 (appended): connectors probed through i915_port_output */
     uint32_t output_probes;
+    /* Upstream reset notifications; a wedge is distinct from a lost lease.
+     * In particular a gen2 wedge must leave the KMS console available. */
+    uint32_t gpu_errors, gpu_resets, gpu_recovered;
+    bool wedged;
+    uint32_t irq_mode;
+    bool render_wedged;
+    /* fx-intelops final round (appended): the ACPI OpRegion as
+     * display/intel_opregion.c intel_opregion_setup found it (display.c):
+     * its version (major << 16 | minor << 8 | revision; 0 without one), its
+     * mailboxes (the header's MBOX bits), where the VBT came from (0 none,
+     * 1 mailbox 4, 2 RVDA, 3 the vbt_firmware file), whether it is
+     * registered now (ARDY/DRDY set, the ACPI notifier on the chain); LBPC
+     * (legacy backlight) configuration writes that reached the owner. */
+    uint32_t opregion_version, opregion_mboxes, opregion_vbt, opregion_live, lbpc_writes;
+    /* fx-intelops round 2 (appended, lead decision 4b): SWSCI (E8h)
+     * configuration writes (intel_opregion.c swsci) that reached the owner. */
+    uint32_t swsci_writes;
 };
 struct i915_port;
 
@@ -271,6 +298,11 @@ struct i915_port;
 int i915_port_create(const struct i915_port_io *, const struct i915_port_config *, struct i915_port **);
 /* The bound layer device: linuxdrm_open/linuxdrm_ciuki_register take it. */
 struct linuxdrm_device *i915_port_device(const struct i915_port *);
+/* Report an engine hang under the existing owner/DRM operation boundary.
+ * Calls Linux's whole error/reset path (including the display bracket).
+ * 0: recovered; -EIO: upstream wedged submissions; -EBUSY: firmware owns
+ * the display. A wedge never supplies hardware-idle/teardown authority. */
+int i915_port_gpu_error(struct i915_port *);
 /* The X server's half of DRI2SwapBuffers for the kernel's present hook
  * (intel2d/i915_platform.c): DRM_IOCTL_I915_GEM_PREAD of `bytes` of the
  * file's object `handle` at `offset`, written through `user` at address
@@ -291,6 +323,12 @@ int i915_port_pread(struct linuxdrm_file *, uint32_t handle, uint64_t offset, ui
  * -EFAULT, or the wait's/pin's error. */
 int i915_port_present_gtt(struct linuxdrm_file *, uint32_t handle, uint64_t offset, uint32_t pitch, uint32_t row,
                           uint32_t rows, uint64_t to, uint32_t to_pitch, const struct linuxdrm_user *);
+/* fx-gpuhist round 25 (lead decision 2): the same read of an object the
+ * caller holds (linuxdrm_bo_hold: the window present's frame), never a
+ * handle lookup; -EINVAL without an object, else the errors above. */
+int i915_port_present_gtt_object(struct linuxdrm_file *, struct drm_gem_object *, uint64_t offset, uint32_t pitch,
+                                 uint32_t row, uint32_t rows, uint64_t to, uint32_t to_pitch,
+                                 const struct linuxdrm_user *);
 /* Round 9 (port plan P4; contract section 20): the X server's DRI2
  * CopyRegion as xf86-video-intel 2.21.15 runs it on gen2/gen3
  * (src/uxa/intel_dri.c I830DRI2CopyRegion: the scan-line wait of the
@@ -396,6 +434,45 @@ struct i915_port_console {
     uint32_t suspended;
 };
 int i915_port_console(struct i915_port *, struct i915_port_console *);
+/* Stop preflight, under the display reservation. Only the server file
+ * and the port's own present file may remain. No state is destroyed. */
+int i915_port_stop_ready(struct i915_port *, struct linuxdrm_file *server);
+/* Idle/lease/IRQ proof without unbind's foreign-file restriction. */
+int i915_port_retire_ready(struct i915_port *);
+/* Restore the upstream fbdev client after the X master closed even when
+ * other render files keep drm_lastclose from running. */
+int i915_port_console_restore(struct i915_port *);
+/* fx-intelops round 4: the DRM master's scanout, for the owner that runs
+ * the master (xf86-video-intel 2.21.15 UXA on this module) and publishes
+ * its front as the desktop's framebuffer, as the console's view is
+ * published while no file is the master. `handle` names the master's
+ * front on `file` (intel->front_buffer, the BO of the driver's
+ * drmModeAddFB); every enabled CRTC (drm_crtc_state.enable: configured,
+ * powered or blanked by DPMS) must scan out that object (one front,
+ * the X screen: a CRTC on another framebuffer is -EBUSY), through the GGTT
+ * view the module pinned for the planes (intel_plane_state ggtt_vma,
+ * intel_plane_pin_fb), which on gen2/gen3 carries the fence a tiled
+ * scanout needs (intel_pin_and_fence_fb_obj): the CPU's aperture view of
+ * [offset, offset + bytes) is then linear. -ENOENT: no such object or no
+ * enabled CRTC; -EINVAL: not the scanout's layout this owner can publish
+ * (a plane offset, an unfenced tiled object, a format other than XRGB8888
+ * or RGB565); -ENODEV without the display or while it is suspended. */
+struct i915_port_scanout {
+    uint32_t offset, physical, bytes;   /* GGTT offset, aperture bus address, object size */
+    uint32_t pitch, width, height, bpp, depth, tiling;
+    uint32_t crtcs;                     /* enabled CRTCs scanning it out */
+    uint32_t red_offset, red_length, green_offset, green_length, blue_offset, blue_length;
+};
+int i915_port_scanout(struct i915_port *, struct linuxdrm_file *file, uint32_t handle, struct i915_port_scanout *);
+/* i915_port_scanout also records `file`, while it is the current DRM
+ * master, as the owner's X server and the pipes whose active CRTC scans the
+ * front out with their visible lines: the batch verifier admits that file's
+ * scan-line wait (two MI_LOAD_SCAN_LINES_INCL of one such pipe inside its
+ * lines, then MI_WAIT_FOR_EVENT on that pipe's window, as
+ * xf86-video-intel 2.21.15 I830DRI2CopyRegion emits it) as it admits the
+ * module's present client's. i915_port_server_clear forgets them: the owner
+ * calls it before the server leaves its VT or closes. */
+void i915_port_server_clear(struct i915_port *);
 int i915_port_console_blank(struct i915_port *, int blank);
 int i915_port_backlight(struct i915_port *, uint32_t *level, uint32_t *max);
 int i915_port_backlight_set(struct i915_port *, uint32_t level);
@@ -445,6 +522,33 @@ int i915_port_output(struct i915_port *, uint32_t index, struct linuxdrm_kms_out
 int i915_port_console_mode(struct i915_port *, uint32_t width, uint32_t height, uint32_t refresh);
 int i915_port_console_mode_format(struct i915_port *, uint32_t width, uint32_t height, uint32_t refresh, uint32_t bpp);
 int i915_port_console_mode_timing(struct i915_port *, uint32_t width, uint32_t height, uint32_t millihz, uint32_t bpp);
+/* fx-gpuhist round 24 (lead decision 4): a window's present, the same X
+ * server copy through the window's clip (I830DRI2CopyRegion with the
+ * region's extents for the scan-line wait, CopyArea through the clip: one
+ * XY_SRC_COPY_BLT per box, as UXA's uxa_copy_n_to_n runs intel_uxa_copy per
+ * box), one batch, the copy awaited. Round 25 (lead decision 2): the source
+ * is the object the caller holds (linuxdrm_bo_hold: the adapter's window
+ * frame), opened in the present client from the object itself as the X
+ * server's DRI2 copy uses the pixmap's buffer, never through the client's
+ * handle (NULL: -EINVAL). The client's plane is width x height
+ * pixels from byte `offset` of that object; rect[i] = {source x, y in that
+ * plane, destination x, y on the initial plane object, width, height}, each
+ * inside both. 1..I915_PORT_PRESENT_RECTS rectangles; the errors of
+ * i915_port_present_blt (-ENODEV: no initial plane object, use
+ * i915_port_present_gtt per rectangle). */
+#define I915_PORT_PRESENT_RECTS 32u
+/* fx-intelops round 4: the GEM_FLINK name of a client's object, by its
+ * handle on `file` or (held != NULL) the object the caller holds; for the
+ * X server's DRI2 copy while it is the DRM master. A held object's name
+ * lives on the port file's handle *kept until i915_port_flink_put(*kept),
+ * which the caller makes once the server has opened the name (a name dies
+ * with the object's last handle); *kept is 0 for a client handle.
+ * -ENOENT, -ENODEV, -EIO. */
+int i915_port_flink(struct linuxdrm_file *file, uint32_t handle, struct drm_gem_object *held, uint32_t *name,
+                    uint32_t *kept);
+int i915_port_flink_put(uint32_t kept);
+int i915_port_present_blt_rects(struct linuxdrm_file *, struct drm_gem_object *, uint64_t offset, uint32_t pitch,
+                                uint32_t width, uint32_t height, uint32_t cpp, const uint32_t (*rect)[6], unsigned count);
 /* Round 3 (port plan P3): the hardware probe of the platform's self-test
  * check (selftest.c): one DRM file, two COLOR_BLT batches through
  * GEM_CREATE, PWRITE, EXECBUFFER2 with a relocation, GEM_WAIT and PREAD,
@@ -454,9 +558,10 @@ int i915_port_selftest(struct i915_port *, uint32_t pid, uint32_t color);
  * service runs the breadcrumb signalling, due timers and work items). 0,
  * or -EIO once the device is quarantined. */
 int i915_port_poll(struct i915_port *);
-/* -EBUSY: not proven idle (or a file still open), nothing torn down (retry
- * later); 0: handed back; -EIO: quarantined (everything retained; the owner
- * stays stopped); -ENODEV: the lease is lost (use abandon). */
+/* -EBUSY: not proven idle, a file still open, or disabled display interrupt
+ * service after failed recovery; nothing torn down. Retry requires those
+ * conditions to be resolved; 0: handed back; -EIO: quarantined (everything
+ * retained; the owner stays stopped); -ENODEV: the lease is lost (use abandon). */
 int i915_port_destroy(struct i915_port *);
 /* Only after the lease was revoked (io->valid false): the gate refuses
  * every register and GTT access from now on and the device is quarantined

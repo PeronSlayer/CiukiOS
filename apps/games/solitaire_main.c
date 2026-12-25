@@ -16,7 +16,8 @@ int main(int argc, char **argv)
     if (acc_args(argc, argv, "solitaire", &channel, &test, &path) || path) return 2;
     struct sol_main *m = calloc(1, sizeof(*m));
     if (!m) return 1;
-    if (du_window_open(&m->window, &m->ui, channel, SOL_W, SOL_H, _("Solitaire"))) {
+    /* fx-resize: a resizable window, as the game is on Windows 98; its default size is the minimum track size. */
+    if (du_window_open_resizable(&m->window, &m->ui, channel, SOL_W, SOL_H, _("Solitaire"), SOL_W, SOL_H)) {
         fprintf(stderr, "solitaire: desktop connection failed: %s\n", strerror(errno)); free(m); return 1;
     }
     sol_init(&m->app.game, test ? 1 : (uint32_t)time(NULL) ^ 0x50111717u);

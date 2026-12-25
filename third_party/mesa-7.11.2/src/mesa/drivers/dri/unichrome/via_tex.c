@@ -37,6 +37,7 @@
 #include "main/pbo.h"
 #include "main/simple_list.h"
 #include "main/texobj.h"
+#include "main/teximage.h"
 #include "main/texstore.h"
 
 #include "via_context.h"
@@ -384,6 +385,7 @@ GLboolean viaSwapOutWork( struct via_context *vmesa )
 	 if (s->lastUsed < vmesa->lastSwap[1]) {
 	    struct via_texture_object *viaObj = 
 	       (struct via_texture_object *) s->image->image.TexObject;
+	    GLuint moved = s->size; /* CiukiOS: the move frees s (via_free_texture) */
 
 	    if (VIA_DEBUG & DEBUG_TEXTURE)
 	       fprintf(stderr, 
@@ -392,7 +394,7 @@ GLboolean viaSwapOutWork( struct via_context *vmesa )
 
 	    if (viaMoveTexBuffers( vmesa, &s, 1, VIA_MEM_SYSTEM )) {
 	       viaObj->memType = VIA_MEM_MIXED;
-	       done += s->size;
+	       done += moved;
 	    }
 	    else {
 	       if (VIA_DEBUG & DEBUG_TEXTURE)
@@ -905,7 +907,15 @@ static void viaFreeTextureImageData( struct gl_context *ctx,
       via_free_texture(vmesa, image->texMem);
       image->texMem = NULL;
    }
-   
+   else {
+      /* CiukiOS (fx-i740 round 8): an image without driver texture memory
+       * was stored by the core (glTexImage3D and the other paths this driver
+       * does not hook: _mesa_store_teximage3d allocates Data with
+       * _mesa_alloc_texmemory); free it as the core's default hook does.
+       */
+      _mesa_free_texture_image_data(ctx, texImage);
+   }
+
    texImage->Data = NULL;
 }
 

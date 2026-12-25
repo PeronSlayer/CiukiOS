@@ -105,7 +105,7 @@ struct tdfx3d_experiment {
     struct tdfx3d_memory memory;
     struct render3d_extent heap;
     uint32_t generation;
-    bool claimed, marker_fresh, shadow_valid, lost, locked, sgram;
+    bool claimed, parked, marker_fresh, shadow_valid, lost, locked, sgram;
     struct tdfx3d_register baseline[TDFX3D_REGISTERS];
     unsigned baseline_count;
     uint64_t triangles, copies, register_writes;
@@ -113,6 +113,10 @@ struct tdfx3d_experiment {
     bool restored;
     /* One service reservation spans mirrored slots in these TMU halves. */
     uint32_t texture_first, texture_bytes, mode_width, mode_height;
+    /* fx-d3d89 round 3: the mode's colour depth (fb_device.bpp at
+     * qualification): the depth buffers the family's OpenGL offers follow it
+     * (tdfx3d_backend.c caps). */
+    uint32_t mode_bpp;
     bool qualified, probing, cpu_idle, phase_pass[4];
     uint32_t expected, actual, samples, qualification_phase;
     /* fx-trust-hw: reference differences seen with the gate off (diagnostics). */
@@ -120,6 +124,8 @@ struct tdfx3d_experiment {
     uint64_t cpu_copies, uploads;
     struct render3d_service *consumer;
     void (*detach_notify)(void *);
+    int (*reserve)(void *);
+    void (*unreserve)(void *);
     void (*yield)(void *);
     bool (*owner_ready)(void *);
     void (*record_phase)(void *, unsigned, int, uint64_t);
@@ -159,6 +165,10 @@ const struct render3d_backend *tdfx3d_backend_chip(enum tdfx3d_chip);
 int tdfx3d_qualify(struct tdfx3d_experiment *, const struct render3d_host *);
 void tdfx3d_boot_diagnostic(struct tdfx_engine *, struct vfs *);
 int tdfx3d_owner_stop(struct tdfx_engine *);
+void tdfx3d_owner_reset(struct tdfx_engine *);
+void tdfx3d_owner_reset_complete(struct tdfx_engine *, bool);
+int tdfx3d_owner_recover(struct render3d_service *, void *);
+bool tdfx3d_owner_pending(uint32_t);
 /* Display marker worker only, outside presenter; healthy stopped owner only. */
 int tdfx3d_owner_retire_marker(struct vfs *);
 int tdfx3d_owner_attach(struct render3d_service *, const struct render3d_host *, uint32_t);

@@ -14,12 +14,24 @@ static bool overlap(uint32_t a,uint32_t n,uint32_t b,uint32_t m)
 static bool live(const struct uc3d_device *d)
 {
     const struct uc_engine *e=d ? d->engine : 0;
-    return e && !d->lost && e->active && !e->quarantined && e->fb &&
+    return e && !d->lost && e->active && !e->quarantined &&
+        !__atomic_load_n(&e->session_away,__ATOMIC_ACQUIRE) && e->fb &&
         d->generation==e->generation && e->fb->generation==d->generation && e->io.valid(e->io.ctx);
 }
 /* Execution additionally requires the claimed, mapped owner heap. */
 static bool valid(const struct uc3d_device *d)
 { return live(d) && (!d->memory.valid || d->memory.valid(d->memory.ctx)); }
+extern bool fbdev_stop_task(void) __attribute__((weak));
+/* A presenter-owned stop may retire after its own idle proof even though
+ * batch/quarantine recovery already revoked engine admission. Never used
+ * to admit commands or re-enable the engine. */
+static bool stop_retire_valid(const struct uc3d_device *d)
+{
+    const struct uc_engine *e=d ? d->engine : NULL;
+    return fbdev_stop_task && fbdev_stop_task() && e && !d->lost && e->cpu_safe && e->fb &&
+        d->generation==e->generation && e->fb->generation==d->generation && e->io.valid(e->io.ctx) &&
+        (!d->memory.valid || d->memory.valid(d->memory.ctx));
+}
 static uint64_t now(struct uc3d_device *d) { return d->engine->io.now(d->engine->io.ctx); }
 /* Q4 derives the whole-job bound from Q2. Qualification keeps the existing
  * 20 ms job window; each hardware wait is independently <=20 ms as well. */
@@ -36,12 +48,12 @@ static void restoration(struct uc3d_device *d)
     if (!d->restore_until) d->restore_until=now(d)+UC_WAIT_US;
     d->execution_until=d->restore_until;
 }
-static int drain(struct uc3d_device *d)
+static int drain_checked(struct uc3d_device *d,bool retiring)
 {
     struct uc_engine *e=d->engine;
     uint64_t start=now(d);
     for (unsigned n=0;n<UC_POLL_LIMIT;n++) {
-        if (!valid(d)) { e->cpu_safe=false; return -EIO; }
+        if (!(valid(d) || (retiring && stop_retire_valid(d)))) { e->cpu_safe=false; return -EIO; }
         e->status=e->io.read(e->io.ctx,UC_STATUS);
         if (e->status==UINT32_MAX) { e->cpu_safe=false; return -EIO; }
         if ((e->status&UC_QUEUE_EMPTY) && !(e->status&UC_BUSY)) {
@@ -52,6 +64,7 @@ static int drain(struct uc3d_device *d)
     }
     e->timeouts++; return -ETIMEDOUT;
 }
+static int drain(struct uc3d_device *d) { return drain_checked(d,false); }
 /* fx-3dquar: the fx-savage3d2 rule (render3d_contained). Every internal
  * caller (guard overrun, unverified 2D-bank restore, failed self-check, no
  * idle proof, failed HC restore) is uncontained; a loss reported by the
@@ -60,6 +73,7 @@ static void quarantine(void *owner)
 {
     struct uc3d_device *d=owner;
     if (!d || d->lost || d->refused) return;
+    d->recovery_qualified=(d->qualified?1u:0u)|(d->fullsize_qualified?2u:0u)|(d->perspective_qualified?4u:0u);
     d->qualified=d->fullsize_qualified=d->perspective_qualified=false;
     const struct uc_engine *e=d->engine;
     d->contained=render3d_contained(d->dirty,d->guard_offset!=0,e->active && !e->quarantined && e->cpu_safe);
@@ -491,6 +505,46 @@ static int blit(struct uc3d_device *d,const struct uc3d_surface *to,const struct
     for (unsigned i=0;i<ARRAY_SIZE(regs);i++) if (io->read(io->ctx,regs[i])!=saved[i]) { quarantine(d); return -EIO; }
     return err;
 }
+/* fx-gpuhist round 24 (lead decision 4): blit's copy generalised to one
+ * 2D copy per rectangle rect[i] = {source x, y in `from`, destination x, y
+ * in `to`, width, height}: the DRI1 swap of Mesa 7.11.2 via_ioctl.c
+ * viaDoSwapBuffers (one viaBlit VIA_BLIT_COPY per cliprect, the source at the
+ * box minus the drawable's origin) in the register form of xf86-video-
+ * openchrome 0.6.0 via_exa_h2.c viaExaCopy_H2 (VIA_REG_SRCPOS / DSTPOS as
+ * y << 16 | x on the surface bases, DIMENSION (h - 1) << 16 | (w - 1)). The
+ * 2D bank is saved once, restored and read back once after the last copy, as
+ * blit does; a rectangle at 0,0 of the surface's size writes exactly blit's
+ * sequence. */
+static int copy_rects(struct uc3d_device *d,const struct uc3d_surface *to,const struct uc3d_surface *from,
+                      const uint32_t (*rect)[6],unsigned count,bool depth)
+{
+    struct uc_io *io=&d->engine->io;
+    static const unsigned regs[]={UC_MODE,UC_SRC,UC_DST,UC_DIM,UC_FG,UC_SRCBASE,UC_DSTBASE,UC_PITCH};
+    uint32_t saved[ARRAY_SIZE(regs)];
+    int err=drain(d); if (err) return err;
+    for (unsigned i=0;i<ARRAY_SIZE(regs);i++) saved[i]=io->read(io->ctx,regs[i]);
+    for (unsigned i=0;!err && i<count;i++) {
+        const uint32_t *r=rect[i];
+        io->write(io->ctx,UC_MODE,(saved[0]&0xfffffcfcu)|(depth ? 0x100u : 0x300u));
+        io->write(io->ctx,UC_SRC,(r[1]<<16)|r[0]); io->write(io->ctx,UC_DST,(r[3]<<16)|r[2]);
+        io->write(io->ctx,UC_DIM,(r[4]-1)|((r[5]-1)<<16));
+        io->write(io->ctx,UC_FG,0);
+        io->write(io->ctx,UC_SRCBASE,from->first>>3);
+        io->write(io->ctx,UC_DSTBASE,to->first>>3);
+        io->write(io->ctx,UC_PITCH,0x80000000u|(from->pitch>>3)|(to->pitch<<13));
+        io->drain(io->ctx); d->engine->cpu_safe=false;
+        io->write(io->ctx,UC_CMD,UC_COPY);
+        err=drain(d);
+    }
+    if (err) {
+        restoration(d);
+        if (drain(d)) { quarantine(d); return err; }
+    }
+    for (unsigned i=0;i<ARRAY_SIZE(regs);i++) io->write(io->ctx,regs[i],saved[i]);
+    io->drain(io->ctx);
+    for (unsigned i=0;i<ARRAY_SIZE(regs);i++) if (io->read(io->ctx,regs[i])!=saved[i]) { quarantine(d); return -EIO; }
+    return err;
+}
 int uc3d_selfcheck(struct uc3d_device *d)
 {
     const struct uc3d_surface *c=&d->baseline_bindings.color;
@@ -605,7 +659,11 @@ static int download(void *owner,struct render3d_resource *r) { return uc3d_downl
 /* The owner claims/maps its heap for the first hardware context and returns
  * it after the last one, outside execution (f7-15 lead decision). */
 static int reserve_context(void *owner)
-{ struct uc3d_device *d=owner; return d && d->reserve ? d->reserve(d->memory.ctx) : 0; }
+{
+    struct uc3d_device *d=owner;
+    if(d && d->consumer && d->consumer->media_open)return 0;
+    return d && d->reserve ? d->reserve(d->memory.ctx) : 0;
+}
 static void unreserve_context(void *owner)
 { struct uc3d_device *d=owner; if (d && d->unreserve) d->unreserve(d->memory.ctx); }
 int uc3d_budgets(struct uc3d_device *d)
@@ -643,6 +701,38 @@ extern int uc3d_owner_attach(struct render3d_service *,const struct render3d_hos
 extern int uc3d_owner_prepare(uint32_t) __attribute__((weak));
 extern bool uc3d_owner_admission_pending(uint32_t) __attribute__((weak));
 extern const struct drm_driver unichrome_mesa_drm_driver __attribute__((weak));
+extern int drm_window_boxes_check(const struct render3d_window *,const struct fb_device *,uint32_t,uint32_t) __attribute__((weak));
+static int mesa_window_clip(void *ctx,const struct render3d_window *w)
+{
+    struct uc3d_device *d=ctx;
+    if(!d)return -EINVAL;
+    d->xvmc_clip_valid=false;
+    if(!drm_window_boxes_check)return -EOPNOTSUPP;
+    if(!d->engine || drm_window_boxes_check(w,d->engine->fb,d->mode_width,d->mode_height))return -EINVAL;
+    d->xvmc_window=*w;d->xvmc_clip_valid=true;return 0;
+}
+/* Only the XvMC application request reads the window's clip (mesa_owner.c
+ * control_ref); Mesa command streams address the client's private heap. */
+static bool mesa_window_clip_wanted(const struct ciuki_w32_render3d_args *a)
+{ return a && a->kind==CIUKI_DRM_CONTROL_REF && a->resource==CIUKI_DRM_IOCTL_XVMC; }
+static uint32_t lease_epoch(void *owner)
+{
+    const struct uc3d_device *d=owner;
+    const struct uc_engine *e=d?d->engine:NULL;
+    return e && e->render==d && e->drm && e->active && !e->quarantined && !d->lost ? e->lease_epoch : 0;
+}
+static bool drm_qualified(void *owner,uint32_t generation)
+{
+    const struct uc3d_device *d=owner;
+    /* A kept file's old generation still reaches its driver while away;
+     * that driver answers EAGAIN before all hardware/presenter operations.
+     * The suspended generation is independent of the renderer's pending
+     * publication; the new generation qualifies only after return commits. */
+    if (d && d->engine && __atomic_load_n(&d->engine->session_away,__ATOMIC_ACQUIRE))
+        return lease_epoch(owner) && d->engine->session_generation==generation && d->qualified &&
+            d->fullsize_qualified && d->perspective_qualified;
+    return qualified(owner,generation);
+}
 const struct render3d_backend *uc3d_backend(void)
 {
     static const struct render3d_backend backend={.drm=&unichrome_mesa_drm_driver,.features=UC3D_FEATURES,.qualified=qualified,
@@ -651,7 +741,8 @@ const struct render3d_backend *uc3d_backend(void)
         .detach=detach,.texture_pool_bytes=pool,.query_caps=caps,
         .resident_bytes=(sizeof(struct uc3d_device)+4095u)&~4095u,
         .prepare=uc3d_owner_prepare,.admission_pending=uc3d_owner_admission_pending,.reserve=reserve_context,.unreserve=unreserve_context,
-        .download=download};
+        .download=download,.drm_window_clip=mesa_window_clip,
+        .drm_window_clip_wanted=mesa_window_clip_wanted,.lease_epoch=lease_epoch,.drm_qualified=drm_qualified};
     return &backend;
 }
 
@@ -659,7 +750,7 @@ const struct render3d_backend *uc3d_backend(void)
  * register/value pairs. Admission, the drawing lock and restoration remain
  * with this already qualified owner. */
 #include "mesa_drm.h"
-static int mesa_guards(struct uc3d_device *d,const struct uc_mesa_config *c,bool initialize,bool yield)
+static int mesa_guards(struct uc3d_device *d,const struct uc_mesa_config *c,bool initialize,bool yield,bool retiring)
 {
     uint32_t at[]={c->front-8192,c->front,c->back,c->depth,c->texture};
     uint32_t bytes[]={256,c->color_pitch*c->height,c->color_pitch*c->height,c->depth_pitch*c->height,c->texture_bytes};
@@ -673,7 +764,7 @@ static int mesa_guards(struct uc3d_device *d,const struct uc_mesa_config *c,bool
             }
         }
         if(yield && d->job_yield) d->job_yield(d->memory.ctx);
-        if(!valid(d)) return -EIO;
+        if(!(valid(d) || (retiring && stop_retire_valid(d)))) return -EIO;
     }
     return 0;
 }
@@ -685,11 +776,13 @@ int uc3d_mesa_retire(struct uc3d_device *d,const struct uc_mesa_config *c)
      * cpu_safe and a failed guard quarantines (cursor hide), so retirement
      * runs inside a presenter 3D section whenever the presenter grants one;
      * only a refused section (mode change, revoked admission) retires
-     * without it, as before. */
-    if(!d || !c || d->locked || d->dirty || d->lost || !valid(d)) return -EIO;
+     * without it. A quarantined engine additionally needs the presenter's
+     * stop-task authority and its fresh cpu_safe proof, including during
+     * the read-only drain/guard checks below (review r4). */
+    if(!d || !c || d->locked || d->dirty || d->lost || !(valid(d) || stop_retire_valid(d))) return -EIO;
     bool held=!enter(d);
     d->execution_until=d->restore_until=0;
-    int e=drain(d);if(!e) e=mesa_guards(d,c,false,false);
+    int e=drain_checked(d,true);if(!e) e=mesa_guards(d,c,false,false,true);
     if(held) leave(d);
     return e;
 }
@@ -703,7 +796,7 @@ int uc3d_mesa_initialize(struct uc3d_device *d,const struct uc_mesa_config *c)
     for(uint32_t at=c->heap_first;!e && at<c->heap_first+c->heap_bytes;at+=4) {
         e=transfer_window(d,&count);if(!e) d->memory.write(d->memory.ctx,at,0,4);
     }
-    if(!e) e=mesa_guards(d,c,true,true);
+    if(!e) e=mesa_guards(d,c,true,true,false);
     d->transfer_until=0;leave(d);return e;
 }
 static int mesa_emit(struct uc3d_device *d,const uint32_t *p,unsigned n)
@@ -757,7 +850,7 @@ int uc3d_mesa_call(struct uc3d_device *d,const struct uc_mesa_config *c,int (*ca
     }
     if(!restored) restored=uc3d_selfcheck(d);
     if(!restored) restored=drain(d);
-    if(!restored) restored=mesa_guards(d,c,false,true);
+    if(!restored) restored=mesa_guards(d,c,false,true,false);
     if(restored) { quarantine(d);e=restored; }
     else d->dirty=0;
     d->execution_until=d->restore_until=0;leave(d);return e;
@@ -788,24 +881,75 @@ int uc3d_mesa_transfer(struct uc3d_device *d,const struct uc_mesa_config *c,unsi
     }
     d->transfer_until=0;leave(d);return e;
 }
+/* fx-gpuhist round 24: the client plane's copies to the scanout, under the
+ * owner section with the guard proof first, as the full-screen present always
+ * did. count 0 is the section's guard proof and idle drain alone. Rectangles
+ * outside the plane or the screen, or a pitch the PITCH register cannot hold,
+ * are refused before the section (-EOPNOTSUPP). fx-gpuhist round 25 (lead
+ * decision 7): the pitch refusal stays, as openchrome 0.6.0 via_exa_h2.c
+ * viaExaPrepareCopy_H2 refuses a destination pitch with (pitch & 7) (and a
+ * source with (pitch & 3)); the case is unreachable on a qualified owner:
+ * uc3d_framebuffer_format admits only 8-byte multiples (the CRTC offset unit,
+ * the firmware's scanout pitch, checked against 3X5.13/3X5.35 by engine.c)
+ * and the owner aligns every client plane to 32 bytes (mesa_owner.c, Mesa
+ * via_context.c buffer_align). Round 25 (decision 3): at cpp 2 the copies use
+ * the 16-bit engine mode (copy_rects depth: VIA_GEM_16bpp, Mesa via_ioctl.c
+ * viaBlit case 16), the PITCH fields unchanged (bytes / 8). */
+/* fx-gpuhist round 26 (lead decision 2): UniChrome has no conversion path because no 5:5:5 desktop reaches it. The
+ * client renders R5G6B5 only (Mesa 7.11.2 unichrome via_screen.c viaFillInModes builds its 16-bit visuals from
+ * GL_UNSIGNED_SHORT_5_6_5 with HC_HDBFM_RGB565, via_ioctl.c) and the owner qualifies a 16 bpp desktop only as R5G6B5
+ * (uc3d_framebuffer_format, which every qualified() call re-checks on the engine's own screen, the one drm.c passes
+ * here); openchrome 0.6.0 does drive a depth-15 screen (via_driver.c:1589 palette case 15, DRM_FORMAT_XRGB1555 at
+ * :751) but that is the DDX's 2D screen, not a 3D visual. The VIA 2D engine's blit (VIA_GEM_16bpp, via_ioctl.c viaBlit)
+ * copies pixels without conversion, so a screen of the other layout would show an unconverted frame: it is refused
+ * here, before any access, as the same refusal the qualification states (round 25 decisions 3 and 7; not lifted). */
+static bool layout_held(const struct fb_device *fb)
+{
+    return fb->bpp!=16 || (fb->red_size==5 && fb->red_pos==11 && fb->green_size==6 && fb->green_pos==5 &&
+                           fb->blue_size==5 && fb->blue_pos==0);
+}
+static int present_rects(struct uc3d_device *d,const struct uc_mesa_config *c,const struct fb_device *fb,
+    uint32_t source,const uint32_t (*rect)[6],unsigned count)
+{
+    if(!layout_held(fb)) return -EACCES;
+    if(count>R3D_WINDOW_BOXES || (count && !rect)) return -EINVAL;
+    if((fb->pitch&7u) || fb->pitch>0xfff8u || (c->color_pitch&7u) || fb->width>2048u || fb->height>2048u) return -EOPNOTSUPP;
+    for(unsigned i=0;i<count;i++) {
+        const uint32_t *r=rect[i];
+        if(!r[4] || !r[5] || r[0]>c->width || r[4]>c->width-r[0] || r[1]>c->height || r[5]>c->height-r[1] ||
+           r[2]>fb->width || r[4]>fb->width-r[2] || r[3]>fb->height || r[5]>fb->height-r[3]) return -EOPNOTSUPP;
+    }
+    struct uc3d_surface from={source,c->color_pitch*c->height,c->width,c->height,c->color_pitch};
+    struct uc3d_surface to={0,fb->size,fb->width,fb->height,fb->pitch};
+    int e=enter(d);if(e) return e;
+    d->execution_until=d->restore_until=0;
+    e=mesa_guards(d,c,false,true,false);
+    d->execution_until=now(d)+wait_bound(d);
+    if(!e && count) e=copy_rects(d,&to,&from,rect,count,c->color_bits==16);
+    if(!e) e=drain(d);
+    d->execution_until=d->restore_until=0;leave(d);return e;
+}
 int uc3d_mesa_present_plane(struct uc3d_device *d,const struct uc_mesa_config *c,
     const struct fb_device *fb,uint32_t plane)
 {
     if(!d || !c || !fb || fb->bpp!=c->color_bits || fb->generation!=d->generation ||
        c->width>fb->width || c->height>fb->height || !qualified(d,d->generation)) return -EINVAL;
     if(plane!=CIUKI_DRM_FRONT && plane!=CIUKI_DRM_BACK) return -EINVAL;
-    uint32_t source=plane==CIUKI_DRM_BACK?c->back:c->front;
-    struct uc3d_surface from={source,c->color_pitch*c->height,c->width,c->height,c->color_pitch};
-    struct uc3d_surface to={0,fb->size,c->width,c->height,fb->pitch};
-    int e=enter(d);if(e) return e;
-    d->execution_until=d->restore_until=0;
-    e=mesa_guards(d,c,false,true);
-    d->execution_until=now(d)+wait_bound(d);
-    if(!e) e=blit(d,&to,&from,0,c->color_bits==16);
-    if(!e) e=drain(d);
-    d->execution_until=d->restore_until=0;leave(d);return e;
+    const uint32_t rect[1][6]={{0,0,0,0,c->width,c->height}};
+    return present_rects(d,c,fb,plane==CIUKI_DRM_BACK?c->back:c->front,rect,1);
 }
 int uc3d_mesa_present(struct uc3d_device *d,const struct uc_mesa_config *c,const struct fb_device *fb)
 {
     return uc3d_mesa_present_plane(d,c,fb,CIUKI_DRM_FRONT);
+}
+/* fx-gpuhist round 24: the windowed swap's copies (mesa_owner.c present_window
+ * admits and translates the boxes). A screen of another generation or format
+ * is refused before any access (-EACCES), an offset that is not the client's
+ * front or back plane too (-EINVAL). */
+int uc3d_mesa_present_rects(struct uc3d_device *d,const struct uc_mesa_config *c,const struct fb_device *fb,
+    uint32_t offset,const uint32_t (*rect)[6],unsigned count)
+{
+    if(!d || !c || !fb || fb->bpp!=c->color_bits || fb->generation!=d->generation || !qualified(d,d->generation)) return -EACCES;
+    if(offset!=c->front && offset!=c->back) return -EINVAL;
+    return present_rects(d,c,fb,offset,rect,count);
 }

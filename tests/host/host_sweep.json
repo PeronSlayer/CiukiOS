@@ -1,0 +1,353 @@
+{
+ "comment": "fx-hostpar: units of `make test-host` (scripts/test/host_sweep.py) that must not run at the same time, per-unit bounds and a timing table. A chain is a set of units of which at most one runs at a time; in a chain with a `hub`, the hub runs first and alone among the members, which then run in parallel with each other. A unit may be in several chains; every chain states its reason (the evidence). Units: script:host_kernel_tests.sh, script:loader_stub, module:<discovery name>, group:<module>/<group>, discover:font (see `host_sweep.py --list`). See docs/design/test-architecture.md, 'Parallel host sweep (fx-hostpar)'.",
+ "chains": [
+  {
+   "name": "host-kernel-script",
+   "hub": "script:host_kernel_tests.sh",
+   "reason": "Modules host_kernel_tests.sh still runs under --without-suite-groups (read from its default path and the shell scripts it names: tests/host/<path>.py, `unittest discover -s tests/host... -p`, tests.host.<name>; `sweep_unit` lines, comment lines and the script's own mode-argument blocks are not read): a module with a custom main, argparse or mode arguments, a module a later line depends on, a module a nested script runs. The same code would write the same fixed build/host paths twice at once. The script is the hub: no member runs while it runs, and the members do not exclude each other through this chain. build_units adds the units of every ordinary chain that holds the script or one of these modules (they must not run beside what the script runs inside itself: native-layout, gallium-core-sanitize, gallium-core, optical-fixtures). test_optical: the script's ATA fixtures also write build/host/optical (iso_fixtures.py --out build/host/optical).",
+   "units": [
+    "script:host_kernel_tests.sh",
+    "module:test_optical"
+   ],
+   "modules_run_by": "scripts/test/host_kernel_tests.sh"
+  },
+  {
+   "name": "host-kernel-script-paths",
+   "hub": "script:host_kernel_tests.sh",
+   "reason": "fx-hostpar round 2 audit (fixed paths of modules no longer run by the script, against what the script still writes): test_netlog_recv compiles and runs build/host/netlog_test, the binary the script compiles to \"$out/netlog_test\"; win32.test_kernel32 writes build/host/optical (iso_fixtures.py --out build/host/optical), as host_ata_build does; security.test_dos_identity runs tests/host/dos/run_persistent_saves.sh, tests/host/vm/prepare_lifecycle.py and tests/host/vm/pool_build.py into build/host and build/host/vm, which the script's dosvm block and its nested DOS scripts also run and build. test_games_disk (DosImageAssemblyTests, test_games_disk.py:716) runs the real build_dos_image.build(), which reads build/unified-dos/fork-qualified.json and the fork builds under build/host/dos/h57; the script's tests/host/dos/run_unified_file.sh (unified_file.py:629-631) removes both at its start and writes the record again only at its end, so the module fails or skips while the script is in that block (2026-12-24: an interrupted unified_file.py run left the record missing and the canonical build stopped at fork_guest_files).",
+   "units": [
+    "script:host_kernel_tests.sh",
+    "module:test_netlog_recv",
+    "module:win32.test_kernel32",
+    "module:security.test_dos_identity",
+    "module:test_games_disk"
+   ]
+  },
+  {
+   "name": "audio-symbol-scan",
+   "hub": "script:host_kernel_tests.sh",
+   "reason": "The audio symbol checks the script runs (tests/host/audio/run.sh: audioroute_symbols.py, audiomore_symbols.py, ...) scan the whole build/host tree for objects that define the port's symbols (tests/host/audio/symbol_namespace.py foreign_roots). These modules compile production audio drivers into a temporary folder under build/host (test_play_observer and security.test_devices through tests/host/audio/run.sh --objects, test_kernel_boot_statics drivers/audiomore/pnp_port.c into build/host/boot-statics-*), which such a scan reads as a foreign definition while it exists.",
+   "units": [
+    "script:host_kernel_tests.sh",
+    "module:test_play_observer",
+    "module:security.test_devices",
+    "module:test_kernel_boot_statics"
+   ]
+  },
+  {
+   "name": "optical-fixtures",
+   "reason": "both run scripts/test/iso_fixtures.py --out build/host/optical.",
+   "units": [
+    "module:test_optical",
+    "module:win32.test_kernel32"
+   ]
+  },
+  {
+   "name": "win32-builtins",
+   "reason": "These call scripts/win32/builtins.py build(), which also writes the fixed build/host/win32/image-fixtures and verifies the store it built (stubs.verify_store). In the 2026-12-23 run, group kernel-loader-imports failed with 'ValueError: builtin SHA256' while win32.audio.test_audio and win32.media.test_media were running the same build; alone it passed (274 s).",
+   "units": [
+    "group:tests.host.win32.test_kernel_loader/*",
+    "module:win32.user32.test_user32",
+    "module:win32.media.test_media",
+    "module:win32.audio.test_audio",
+    "module:win32.codecs.test_codecs",
+    "module:win32.input.test_input",
+    "module:win32.test_w32exports",
+    "module:win16.test_closure",
+    "module:test_source_closure"
+   ]
+  },
+  {
+   "name": "win32-kernel-loader",
+   "reason": "KernelLoaderTests.setUpClass (tests/host/win32/test_kernel_loader.py:18) rebuilds the fixed build/host/win32/kernel-loader (images/ from fixtures.build, bridge.o, core-N.o, the kernel-loader binary). Besides the kernel-loader groups, test_fullscreen_startup (setUpClass, then images/startup-raw.exe) and the win32.dialogs.test_dialogs groups (test_dialog_from_compiled_pe_through_kernel_loader) call it; one unit relinking the binary or rewriting an image while another runs it gives \"text file busy\", a link error or a false refusal (rv-rcfix2 M1, 2026-12-24).",
+   "units": [
+    "group:tests.host.win32.test_kernel_loader/*",
+    "module:test_fullscreen_startup",
+    "group:tests.host.win32.dialogs.test_dialogs/*"
+   ]
+  },
+  {
+   "name": "mesa-x86asm",
+   "reason": "test_mesa_i915_wgl_kernel builds the i686 Mesa libraries in build/host/mesa-x86asm/wgl that test_intel_uxa and test_mesa_ref_wire link; test_mesa_x86asm builds build/host/mesa-x86asm (mesa, tinygl).",
+   "units": [
+    "module:test_mesa_i915_wgl_kernel",
+    "module:test_intel_uxa",
+    "module:test_mesa_ref_wire",
+    "module:test_mesa_x86asm"
+   ]
+  },
+  {
+   "name": "native-layout",
+   "reason": "all four write build/host/native-layout (test_native_layout_image and test_native_layout_migrate both build native_image_test and logical.txt there).",
+   "units": [
+    "module:test_native_layout_contract",
+    "module:test_native_layout_image",
+    "module:test_native_layout_migrate",
+    "module:test_native_layout_payloads"
+   ]
+  },
+  {
+   "name": "installers-root",
+   "reason": "these units share two fixed folders of build/host/win32/installers. (1) fixtures/: test_flow_fixtures (cls.fixtures = OUT / \"fixtures\", OUT = build/host/win32/installers), test_shellreboot (flow.OUT), test_titles (test_flow_fixtures.OUT), test_quake3 (test_quake3.py:79 and :273) and wine.test_filedlg (test_filedlg.py:71) build installer fixtures there through fixture.build / installer_fixture.build. (2) services/: host_services.build_bridge() relinks installer-services.so in place for test_flow_fixtures, test_quake3, test_shellreboot, test_titles and test_host_services (its OUT). test_installers writes shell-test, the shell PE, layout.c and one folder per identity directly in build/host/win32/installers. Overlapping builds give \"NSIS fixture is not reproducible\", a link error or an invalid ELF at dlopen (rv-rcfix2 L1, rv-rcfix3 finding 1, 2026-12-24). The H1 adapter of test_flow_fixtures.h1_program() (rv-rcfix4) and the fixture, services library and helper of test_is5boot.cd_services() (rv-rcfix5) are built in private folders per process (test_flow_fixtures.private_folder), so their callers (census, msi, the title drivers, test_is5boot, test_stockapps and others) need no chain.",
+   "units": [
+    "module:win32.installers.test_flow_fixtures",
+    "module:win32.installers.test_installers",
+    "module:win32.installers.test_quake3",
+    "module:win32.installers.test_shellreboot",
+    "module:win32.installers.test_titles",
+    "module:win32.wine.test_filedlg",
+    "module:win32.installers.test_host_services"
+   ]
+  },
+  {
+   "name": "ntfs",
+   "reason": "all three build into build/host/ntfs.",
+   "units": [
+    "module:test_ntfs_ro",
+    "module:test_ntfs_runner",
+    "module:test_ntfs_vfs"
+   ]
+  },
+  {
+   "name": "gallium-core-sanitize",
+   "reason": "all three build the sanitized Gallium core in build/host/gallium-core-sanitize.",
+   "units": [
+    "module:test_chrome9_nir26",
+    "module:test_gallium_chrome9_e2e",
+    "module:test_gallium_i915_e2e"
+   ]
+  },
+  {
+   "name": "fx-bc-w32b",
+   "reason": "desktop.test_fx_bc_w32b and win32.shell.test_drop build into build/host/fx-bc-w32b; desktop.test_fx_bc_w32b and desktop.test_system_clipboard into build/host/g5.",
+   "units": [
+    "module:desktop.test_fx_bc_w32b",
+    "module:desktop.test_system_clipboard",
+    "module:win32.shell.test_drop"
+   ]
+  },
+  {
+   "name": "mail-parserutils",
+   "reason": "both prepare libparserutils in build/host/mail-parserutils.",
+   "units": [
+    "module:desktop.test_mail",
+    "module:win32.wab.test_wab32"
+   ]
+  },
+  {
+   "name": "f2-68",
+   "reason": "both write build/host/f2-68.",
+   "units": [
+    "module:desktop.test_terminal",
+    "module:desktop.test_text_selection"
+   ]
+  },
+  {
+   "name": "f2-74",
+   "reason": "both write under build/host/f2-74.",
+   "units": [
+    "module:desktop.test_media_notification",
+    "module:desktop.test_transients"
+   ]
+  },
+  {
+   "name": "desktop-startup",
+   "reason": "both build into build/host/desktop-startup.",
+   "units": [
+    "module:desktop.test_v3_startup",
+    "module:desktop.test_w32_fixture_gate"
+   ]
+  },
+  {
+   "name": "rtfm",
+   "reason": "both build the RTFM fixture in build/host/win32/rtfm.",
+   "units": [
+    "module:test_cxw32zip",
+    "module:win32.test_rtfm_fixtures"
+   ]
+  },
+  {
+   "name": "ddraw",
+   "reason": "win32.ddraw.test_ddraw builds into build/host/win32/ddraw, test_indexed_ddraw_acceptance into build/host/win32/ddraw/acceptance-pe.",
+   "units": [
+    "module:test_indexed_ddraw_acceptance",
+    "module:win32.ddraw.test_ddraw"
+   ]
+  },
+  {
+   "name": "linuxdrm-i686",
+   "reason": "test_linuxdrm builds build/host/linuxdrm-i686, whose linuxdrm.o test_kmod_unbind_links links.",
+   "units": [
+    "module:test_linuxdrm",
+    "module:test_kmod_unbind_links"
+   ]
+  },
+  {
+   "name": "win32-input",
+   "reason": "win32.input.test_input builds into build/host/win32/input; test_wormscrash reads build/host/win32/input/trace.log.",
+   "units": [
+    "module:win32.input.test_input",
+    "module:test_wormscrash"
+   ]
+  },
+  {
+   "name": "win32-audio",
+   "reason": "both build into build/host/win32/audio.",
+   "units": [
+    "module:win32.audio.test_audio",
+    "module:win32.audio.test_mixer_controls"
+   ]
+  },
+  {
+   "name": "win32-dialogs",
+   "reason": "both build into build/host/win32/dialogs.",
+   "units": [
+    "group:tests.host.win32.dialogs.test_dialogs/*",
+    "module:win32.wine.test_w32a_controls"
+   ]
+  },
+  {
+   "name": "win32-gdi32",
+   "reason": "both build into build/host/win32/gdi32.",
+   "units": [
+    "module:win32.media.test_media",
+    "module:win32.test_gdi32"
+   ]
+  },
+  {
+   "name": "win32-g61",
+   "reason": "win32.test_gap61_w32core builds build/host/win32/g61, whose w32core.exe win32.wine.test_crypt_modules runs.",
+   "units": [
+    "module:win32.test_gap61_w32core",
+    "module:win32.wine.test_crypt_modules"
+   ]
+  },
+  {
+   "name": "gallium-core",
+   "reason": "the Gallium core is built in the fixed build/host/gallium-core by tests/host/win32/d3d9/build.py (gallium_test_module, used by build_runner) and by test_gallium_profiles (gallium.build(HOST)), which host_kernel_tests.sh also runs as a script.",
+   "units": [
+    "script:host_kernel_tests.sh",
+    "module:test_gallium_profiles",
+    "module:test_mesa_core_d3dbeta",
+    "module:win32.d3d.test_d3d",
+    "module:win32.d3d9.test_hl_d3d6",
+    "group:tests.host.win32.d3d9.test_provider/*",
+    "group:tests.host.win32.d3d9.test_d3dsav/*",
+    "module:win32.d3d9.test_rwconv",
+    "module:win32.d3d9.test_blend_renderers",
+    "module:win32.d3d9.test_module_family"
+   ]
+  },
+  {
+   "name": "win32-census",
+   "reason": "tests/host/win32/installers/census.py writes its census in build/host/win32/census unless CIUKI_CENSUS_OUT names another folder ('one per concurrent run'); the sweep passes the environment unchanged, so its users share the folder. test_census_media runs as its suite groups (over 3,000 s alone, docs/validation/fx-winerecord.md); the groups of one module already run one after another.",
+   "units": [
+    "group:tests.host.win32.installers.test_census_media/census-stage-1",
+    "group:tests.host.win32.installers.test_census_media/census-stage-2",
+    "group:tests.host.win32.installers.test_census_media/census-stage-3",
+    "group:tests.host.win32.installers.test_census_media/census-stage-4",
+    "group:tests.host.win32.installers.test_census_media/census-stage-5",
+    "group:tests.host.win32.installers.test_census_media/census-engine-1",
+    "group:tests.host.win32.installers.test_census_media/census-engine-2",
+    "group:tests.host.win32.installers.test_census_media/census-engine-3",
+    "group:tests.host.win32.installers.test_census_media/census-engine-4",
+    "group:tests.host.win32.installers.test_census_media/census-engine-5",
+    "group:tests.host.win32.installers.test_census_media/census-surface",
+    "module:win32.installers.test_census_shell",
+    "module:win32.installers.test_census_wait",
+    "module:win32.installers.test_h1_threads",
+    "module:win32.installers.test_installer_media",
+    "module:win32.installers.test_nsis_gui"
+   ]
+  },
+  {
+   "name": "win16-apps",
+   "reason": "tests/host/win16/app_fixtures.py builds the Win16 application fixtures in the fixed build/host/win16/apps.",
+   "units": [
+    "module:test_cxw32zip",
+    "module:test_print_w16render",
+    "module:test_source_closure",
+    "module:win16.test_apps",
+    "group:tests.host.win16.test_inst16/*",
+    "module:win16.test_prndrv",
+    "module:win32.installers.test_installer_media"
+   ]
+  },
+  {
+   "name": "sdk-native-libc",
+   "reason": "sdk/tests/build_libc_host.py (test_sdk_smoke, test_sdk_files) builds newlib and the host libc smoke program into the fixed build/tools/ciuki-sdk/tests/native-libc (build.log, start.c, signals.c, <n>.o, newlib-build/) and skips the build only when inputs.json matches, so two cold runs at once write the same files.",
+   "units": [
+    "module:test_sdk_smoke",
+    "module:test_sdk_files"
+   ]
+  },
+  {
+   "name": "win32-gl-fixture",
+   "reason": "GLTests.build (tests/host/win32/gl/test_gl.py:71) writes fixed names (fixture-sanitize.o, glu-fixture.o, *.inc) into build/host/win32/gl; the test_gl groups, test_radeon3d's radeon3d-h1 group (test_radeon3d.py:78) and the modules that reuse GLTests build there (rv-hostred2b).",
+   "units": [
+    "group:tests.host.win32.gl.test_gl/*",
+    "group:tests.host.test_radeon3d/radeon3d-h1",
+    "module:test_rage3d",
+    "module:test_matrox3d",
+    "module:test_unichrome3d",
+    "module:test_vmwaresvga3d_h1",
+    "module:win32.gl.test_swgl",
+    "module:win32.d3d.test_d3d"
+   ]
+  },
+  {
+   "name": "presenter-fullscreen-lifecycle",
+   "reason": "test_modeseam's modeseam-families group (test_modeseam.py:67) and test_presenter_display's presenter-fslife groups (test_presenter_display.py:344) both link and run build/host/presenter/fullscreen_lifecycle_test (rv-hostred2b).",
+   "units": [
+    "group:tests.host.test_modeseam/modeseam-families",
+    "group:tests.host.test_presenter_display/presenter-fslife-*"
+   ]
+  }
+ ],
+ "bounds": {
+  "script:host_kernel_tests.sh": {
+   "seconds": 21600,
+   "reason": "Measured on the merged 1.0.0-beta.1 tree (wt/rcmerge, 2026-12-24), the script alone with --without-suite-groups, in four runs because set -e stopped it at two test-model findings that were then fixed: lines 1-1090 3,449 s (stopped at the dosvm default group), 1560-1780 3,522 s, 1781-1859 835 s, 1860-end 3,912 s; the dosvm_test.c groups and the remaining lines up to 1560 were rerun separately. In all about 12,500 s alone. Under the sweep the script shares the CPUs with eleven other workers for the first two to three hours, so the bound is about 1.7 times the alone figure. Every other unit keeps CIUKI_HOST_TIMEOUT."
+  }
+ },
+ "measured_seconds": {
+  "module:desktop.test_accel": 417,
+  "module:desktop.test_accessories": 614,
+  "module:desktop.test_caretblink": 514,
+  "module:desktop.test_certificates": 349,
+  "module:desktop.test_low_resources": 272,
+  "module:desktop.test_v3": 435,
+  "module:l10n.test_apps": 422,
+  "module:l10n.test_fit": 374,
+  "module:security.test_control_panel_accounts": 100,
+  "module:security.test_dos_identity": 363,
+  "module:security.test_policy_coverage": 324,
+  "module:security.test_resize_owner": 251,
+  "module:test_boot_conversion": 479,
+  "module:test_desktop_gate": 540,
+  "module:test_dos_calibrate": 486,
+  "module:test_glmodules_image": 348,
+  "module:test_gpuhist": 280,
+  "module:test_hlmenu7": 334,
+  "module:test_intel_uxa": 430,
+  "module:test_libgl": 488,
+  "module:test_mesa_nouveau_wgl_kernel": 319,
+  "module:test_mesa_radeon_kms_wgl": 180,
+  "module:test_mesa_wgl": 250,
+  "module:test_nouveau_port": 325,
+  "module:test_openchrome_ddx": 567,
+  "module:test_radeon_kms": 253,
+  "module:test_updateux": 340,
+  "module:test_vmwaresvga3d": 249,
+  "module:test_voodoo_mesa": 399,
+  "module:test_xddx": 265,
+  "module:win32.codecs.test_codecs": 332,
+  "module:win32.input.test_input": 244,
+  "module:win32.media.test_media": 383,
+  "module:win32.test_hlpaint3": 578,
+  "module:win32.test_registry": 318,
+  "module:win32.user32.test_user32": 558,
+  "script:host_kernel_tests.sh": 12500
+ },
+ "measured_seconds_note": "Unit times of the 2026-12-23 run (8 workers, nice 19, a 6 GiB memory scope), units of 240 s or more; 900 is a TIMEOUT, so only a lower bound. Exception: script:host_kernel_tests.sh is 7,043 s, its last complete alone run (docs/validation/fx-oplpoll.md, 2026-11-02); the 2026-12-23 run stopped it at line 386. Only the start order uses these numbers; build/host/sweep/timings.json (the previous run, not checked in) overrides them. The groups' own times are in tests/host/suite_groups.json."
+}

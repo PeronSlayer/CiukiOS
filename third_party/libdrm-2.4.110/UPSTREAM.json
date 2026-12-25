@@ -5,6 +5,7 @@
   "released": "2022-02",
   "fetched": "2026-11-25 (identical to the lead's cached build/downloads/batch2/libdrm-2.4.110.tar.xz)",
   "paths": [
+    "core-symbols.txt",
     "include/drm/drm.h",
     "include/drm/drm_fourcc.h",
     "include/drm/drm_mode.h",
@@ -48,17 +49,36 @@
     "radeon/meson.build",
     "radeon/r600_pci_ids.h",
     "radeon/radeon-symbols.txt",
+    "radeon/radeon_bo.c",
+    "radeon/radeon_bo.h",
+    "radeon/radeon_bo_gem.c",
+    "radeon/radeon_bo_gem.h",
+    "radeon/radeon_bo_int.h",
+    "radeon/radeon_cs.c",
+    "radeon/radeon_cs.h",
+    "radeon/radeon_cs_gem.c",
+    "radeon/radeon_cs_gem.h",
+    "radeon/radeon_cs_int.h",
+    "radeon/radeon_cs_space.c",
     "radeon/radeon_surface.c",
     "radeon/radeon_surface.h",
     "xf86atomic.h",
+    "xf86drm.c",
     "xf86drm.h",
+    "xf86drmHash.c",
+    "xf86drmHash.h",
     "xf86drmMode.c",
-    "xf86drmMode.h"
+    "xf86drmMode.h",
+    "xf86drmRandom.c",
+    "xf86drmRandom.h"
   ],
   "one_tree": "fx-nv30 round 8 (directive 'Round 8': one libdrm 2.4.110 subset): the union of the former third_party/libdrm-2.4.110-radeon (fx-r300) and third_party/libdrm-2.4.110-nouveau (fx-nv30) trees; libdrm_macros.h, the one file both held, byte-identical in both, is kept once; fx-i915 round 9 (directive 'Round 9': keep every family of both sides) folded the intel subset of the former third_party/libdrm-2.4.110-intel (fx-i915 rounds 4-8) into this tree: its six common files (include/drm/drm.h, include/drm/drm_mode.h, libdrm_lists.h, libdrm_macros.h, xf86atomic.h, xf86drm.h) were byte-identical here and are kept once",
   "radeon": {
     "selection": "libdrm_radeon's surface allocator (radeon_surface.c/.h), the one libdrm_radeon API the Mesa 21.3.9 radeon winsys calls (radeon_drm_surface.c, radeon_drm_winsys.c), with every header it and the winsys include from libdrm: radeon_drm.h, drm.h, drm_mode.h, xf86drm.h (declarations only; the xf86drm functions are the CiukiOS personality's, sdk/gallium/drm_thin.c), libdrm_macros.h and radeon/r600_pci_ids.h. fx-r300 round 2 added drm.h, drm_mode.h, xf86drm.h and r600_pci_ids.h, needed once radeon_surface.c is compiled (sdk/gallium/build.py)",
-    "build": "radeon_surface.c is compiled as libdrm's own meson build does (oracle: meson 1.3.2 setup with -Dradeon=true and every other driver false; command recorded in sdk/gallium/build.py LIBDRM_RADEON)"
+    "build": "radeon_surface.c is compiled as libdrm's own meson build does (oracle: meson 1.3.2 setup with -Dradeon=true and every other driver false; command recorded in sdk/gallium/build.py LIBDRM_RADEON)",
+    "ddx": "Round 12: complete BO/CS implementation and xf86drmMode declarations for the ATI 6.14.6 KMS/EXA source composition; exact archive bytes, platform transport remains separate.",
+    "ddx_mode": "Round 13 continuation: xf86drmMode.c and drm_fourcc.h, unchanged archive bytes. The ATI generator replaces the sysfs modeset query and event reader with the native provider checks/dispatcher; all mode ioctl bodies are original.",
+    "ddx_legacy": "Round 13 continuation: original xf86drm.c for selected legacy ioctl wrappers using the private native transport; legacy capability remains the actual module decision."
   },
   "nouveau": {
     "version": "libdrm 2.4.110 (libdrm_nouveau 2.x API, NVIF-aware since 2.4.66)",
@@ -75,5 +95,125 @@
     "consumers": "Mesa 21.3.9 meson.build (dep_libdrm_intel >= 2.4.75 for -Dgallium-drivers=i915) for the Gallium i915 DRM winsys (src/gallium/winsys/i915/drm); compiled unchanged into the CiukiOS Gallium module and ciukigl-i915.dll by sdk/gallium/build.py (LIBDRM_INTEL); gen3 915G/915GM/945G/945GM/945GME/G33-class as the Linux 6.1.100 i915 module lists them",
     "coexistence": "third_party/libdrm-intel (libdrm 2.4.33) stays the gen2 classic Mesa 7.11.2 client library (830M/845G/855GM/865G/E7221); the two define the same external names and are never linked into one module"
   },
-  "xddx": "fx-ddxnouveau adds pristine xf86drmMode.c/.h for the shared native KMS transport; no upstream changes."
+  "xddx": "fx-ddxnouveau adds pristine xf86drmMode.c/.h for the shared native KMS transport; no upstream changes.",
+  "retained_archive": "libdrm-2.4.110.tar.xz",
+  "radeonops_round2": {
+    "date": "2026-12-03",
+    "upstream_files": [
+      "radeon/radeon_bo.c",
+      "radeon/radeon_cs.c",
+      "radeon/radeon_cs_space.c",
+      "radeon/radeon_bo_gem.c",
+      "radeon/radeon_cs_gem.c",
+      "radeon/radeon_surface.c"
+    ],
+    "changes": "Unchanged complete libdrm_radeon source group selected by sdk/mesa/drivers/radeon/recipe.py. HAVE_LIBDRM_RADEON enables the Mesa 7.11.2 real GEM branch and replaces its bundled no-libdrm CS_SOURCES. Private GEM ioctl/map glue; no successful PRIME stub. No vendored source bytes changed.",
+    "internal_headers": "radeon/radeon_bo.h, radeon_bo_int.h, radeon_cs.h and radeon_cs_int.h are forced before Mesa's copied declarations in every classic Radeon unit, so legacy allocation and modern dispatch/getters share the libdrm 2.4.110 CS id layout.",
+    "pe_binding": "sdk/mesa/drivers/radeon/gem_platform.h supplies a private 64-bit off_t spelling after Wine CRT declarations; CRT _off_t/stat and public SDK types are unchanged, and libdrm's large-file static assertion is retained."
+  },
+  "radeonops_round2_continuation": {
+    "date": "2026-12-03",
+    "source_version": "libdrm 2.4.110 (all pinned source bytes unchanged)",
+    "changes": "Classic DRI2 loader uses the original GEM/CS, flink, import, tiling and blit services. Process transport retries retained UNMAPs before disposing their native/WGL device owner.",
+    "evidence": "Raw archive/PE strong-symbol audit in test_mesa_radeon_gem.py; scripted and connected classic loader fixtures.",
+    "shared_transport": "Gallium retains refused UNMAP records and cg_drm_retire protects/drains callback owners; shared BO-family wire descriptors use the private cm_device retry list. Native fixture covers descriptor reuse, refusal, retry and owner isolation. No upstream bytes change."
+  },
+  "xddx_legacy": {
+    "source": "xf86drm.c (libdrm 2.4.110), unchanged; SHA256SUMS",
+    "sha256": "8d670706f4387b54604e6dc9902f5320b1c7ed563b6f013a071f63a90be48bd4",
+    "generator": "src/kernel/drivers/video/xddx/drm_legacy_generate.py",
+    "view": "src/kernel/drivers/video/xddx/gen/libdrm_legacy.c.inc",
+    "routines": [
+      "drmAddMap",
+      "drmAddBufs",
+      "drmMap",
+      "drmUnmap",
+      "drmMapBufs",
+      "drmUnmapBufs",
+      "drmDMA",
+      "drmAgpAcquire",
+      "drmAgpRelease",
+      "drmAgpEnable",
+      "drmAgpAlloc",
+      "drmAgpFree",
+      "drmAgpBind",
+      "drmAgpUnbind",
+      "drmAgpGetMode",
+      "drmAgpBase",
+      "drmAgpVendorId",
+      "drmAgpDeviceId",
+      "drmScatterGatherAlloc",
+      "drmScatterGatherFree",
+      "drmCtlInstHandler",
+      "drmCtlUninstHandler",
+      "drmGetInterruptFromBusID",
+      "drmSetBusid",
+      "drmRmMap",
+      "drmMarkBufs",
+      "drmFreeBufs",
+      "drmGetBufInfo",
+      "drmGetLock",
+      "drmUnlock",
+      "drmGetReservedContextList",
+      "drmFreeReservedContextList",
+      "drmCreateContext",
+      "drmSwitchToContext",
+      "drmSetContextFlags",
+      "drmGetContextFlags",
+      "drmDestroyContext",
+      "drmCreateDrawable",
+      "drmDestroyDrawable",
+      "drmUpdateDrawableInfo",
+      "drmAgpVersionMajor",
+      "drmAgpVersionMinor",
+      "drmAgpSize",
+      "drmAgpMemoryUsed",
+      "drmAgpMemoryAvail",
+      "drmFinish",
+      "drmAddContextPrivateMapping",
+      "drmGetContextPrivateMapping",
+      "drmGetMap",
+      "drmGetClient"
+    ],
+    "adaptations": [
+      "native includes, allocation/errno/ioctl and mmap services; constant native page size",
+      "validate signed counts and INT_MAX allocation sizes; reject growing second-pass lists and unwind all allocation failures",
+      "reserved-context failure labels release both lists without reading an uninitialized result",
+      "native lock refusal propagates bounded ioctl error; no unbounded retry of a failed native operation",
+      "DMA null check/record initialization and native ioctl transport; AGP/SG required handle validation",
+      "buffer unmap failure retains lists and remaining addresses for retry; cleared successful addresses prevent duplicate release",
+      "validate watermark fractions and buffer counts before double-to-int conversion",
+      "fx-chromefin LD1 (merged by fx-vialand): drmUnmap releases the page-rounded extent drmMap mapped; drmCreateContext/drmGetContextFlags reject NULL outputs; at most 4096 reserved contexts"
+    ],
+    "ownership": "one shared native server definition; ATI no longer compiles a private legacy view; no DRI1 screen admission",
+    "tests": [
+      "tests/host/xddx_drm_legacy_test.c",
+      "tests/host/xddx_drm_legacy_core_test.c",
+      "tests/host/test_openchrome_ddx.py OpenChromeDdxTests.test_shared_legacy_drm",
+      "tests/host/test_radeon_ddx.py RadeonDdxTests.test_native_legacy_drm"
+    ],
+    "retired_chromefin_view": {
+      "source": "xf86drm.c",
+      "view": "src/kernel/drivers/video/xddx/gen/drm_legacy.c.inc",
+      "generator": "src/kernel/drivers/video/xddx/generate.py: legacy_drm_view",
+      "selection": "30 complete map, DMA-buffer, AGP, scatter/gather, IRQ, context and hardware-lock ioctl wrappers on the single shared native DRM core; includes the six additional wrappers formerly compiled by ATI",
+      "adaptations": "Native mmap/munmap and errno; page rounding and overflow/null guards; drmGetLock uses the existing bounded drmIoctl instead of restarting it forever. No successful missing ioctl or DRI screen provider. PATCHES.md",
+      "vialand": "Retired by fx-vialand: its 36 wrappers are a subset of this view's routines and its LD1 adaptations are ported to drm_legacy_generate.py; tests/host/xddx_drm_legacy_test.c of fx-chromefin is tests/host/xddx_drm_legacy_core_test.c."
+    }
+  },
+  "openchrome_drawable_hash": {
+    "sources": [
+      "xf86drmHash.c",
+      "xf86drmHash.h",
+      "xf86drmRandom.c",
+      "xf86drmRandom.h"
+    ],
+    "use": "Complete original hash and scatter PRNG for OpenChrome drawable caches; private namespaced generated views, allocation-failure propagation and HashFirst bucket-zero duplicate-visit correction.",
+    "files": {
+      "xf86drmHash.c": "76c46073e7745ca474e077558b612390eac6850171f8a9889e7279d113209d6d",
+      "xf86drmHash.h": "eb1a84cf55b56e7772fb67da456f6404f1450a7083296c357f04c0b01cd1334f",
+      "xf86drmRandom.c": "f9c811c486704b2435d756c87a82dd1b747aba7657c71fc7a9590db7b1e697fe",
+      "xf86drmRandom.h": "65ae85c0e392ec2e24585df684e278d565299598c689bac73a63ebbec894da89"
+    }
+  }
 }

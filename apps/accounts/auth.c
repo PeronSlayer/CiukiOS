@@ -106,7 +106,7 @@ static int issue(struct acct_service *s, struct acct_job *job, struct acct_respo
         if(!a->occupied && !slot) slot=a;
     }
     if(!r || (c.action==4 ? (!s->enrollment.generation && !(r->legacy_id && (r->flags&ACCT_CHANGE_REQUIRED))) :
-        (!(r->flags&ACCT_ENABLED) && !(r->uid==500 && job->subject.safe_mode && (r->flags&ACCT_PASSWORD_SET))))) return -EACCES;
+        !acct_enabled_now(r,job->subject.safe_mode))) return -EACCES;
     if(c.action==3 && locked!=r->uid) return -EACCES;
     if(c.action==5) {
         struct acct_bootstrap b;
@@ -146,6 +146,13 @@ int acct_auth_result(struct acct_service *s, struct acct_job *job, struct acct_r
         e=s->store.kernel.network_logon(s->store.kernel.ctx,r->uid,job->request.challenge.attempt,r->name,
             job->request.operation==ACCT_AUTOLOGON ? "" : job->request.password,0);
         uint32_t locked=0;
+        if(!e && s->store.kernel.network_key) {
+            /* The key of the user's password list, from the password just verified. A failure leaves the session without a persisted list; it never fails the logon. */
+            uint8_t key[32];
+            if(!acct_pwl_key(job->request.operation==ACCT_AUTOLOGON ? "" : job->request.password,r,key))
+                (void)s->store.kernel.network_key(s->store.kernel.ctx,r->uid,job->request.challenge.attempt,key);
+            acct_wipe(key,sizeof(key));
+        }
         if(!e)e=live(s,&job->subject,&job->request.challenge,&locked);
         if(e) {
             (void)s->store.kernel.network_logon(s->store.kernel.ctx,r->uid,job->request.challenge.attempt,"","",1);
@@ -184,7 +191,7 @@ int acct_auth_execute(struct acct_service *s, struct acct_job *job, struct acct_
         (q->challenge.action==3 && locked!=r->uid))) e=-EAGAIN;
     if(!e && q->operation==ACCT_ENROLL_VERIFY) e=acct_enrollment_execute(s,job,out);
     else if(!e) {
-        int eligible=(r->flags&ACCT_ENABLED) || (r->uid==500 && job->subject.safe_mode && (r->flags&ACCT_PASSWORD_SET));
+        int eligible=acct_enabled_now(r,job->subject.safe_mode);
         int match=acct_verify(eligible?r:NULL,q->operation==ACCT_AUTOLOGON?"":q->password);
         if(!s->store.kernel.peer_alive(s->store.kernel.ctx,&job->subject)) e=-ESRCH;
         else e=eligible && match && !(r->flags&ACCT_CHANGE_REQUIRED)?0:-EACCES;

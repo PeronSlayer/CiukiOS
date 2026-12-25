@@ -7,6 +7,7 @@
 #include <ciuki/kernel.h>
 #include <ciuki/swdib.h>
 #include "../../src/kernel/drivers/video/nv2d/nv2d.h"
+#include "../../src/kernel/drivers/video/linuxdrm/stolen_rule.h"   /* fx-gpunv review r1: the shared rule */
 
 #include "nv2d_fixture.h"
 static void lent_stop(void);
@@ -386,6 +387,15 @@ static void dma_refusals(void)
     m.regs[0x1800/4]=0x03d010de;assert(nv2d_chipset(&model_io,0x02e0)==0x03d0 && nv2d_uma(0x03d0));
     m.regs[0x1800/4]=0xffffffff;assert(!nv2d_chipset(&model_io,0x00f1));
     m.regs[0x1800/4]=0x00401234;assert(!nv2d_chipset(&model_io,0x00f1));
+    const uint16_t older[]={0x0020,0x0028,0x0100,0x0110,0x0150,0x0170,0x0181,0x0200,0x0250,0x0280};
+    for (unsigned i=0;i<ARRAY_SIZE(older);i++) {
+        m.regs[0x1800/4]=(uint32_t)older[i]<<16 | 0x10de;
+        assert(nv2d_chipset(&model_io,0x00f1)==older[i]);
+        assert(nv2d_chipset(&model_io,0x02e0)==older[i]);
+        uint32_t swapped=(uint32_t)(older[i]&0xff)<<8 | older[i]>>8;
+        m.regs[0x1800/4]=0xde100000u | swapped;
+        assert(nv2d_chipset(&model_io,0x00f1)==older[i]);
+    }
     m.regs[0x10020c/4]=512u<<20;
     /* fx-nv30 round 9: the donor's 256 MiB clamp for every architecture
      * (xf86-video-nv nv_setup.c:319-320); the NV40 instance storage is
@@ -404,9 +414,10 @@ static void refusal(void)
     f.bpp=24; assert(nv2d_engine_init(&engine,&model_io,&f,0x0110,8<<20,m.tail)==-EOPNOTSUPP);
     f.bpp=32; f.red_pos=0; assert(!nv2d_format(&f)); f.red_pos=16;
     f.pitch++; assert(!nv2d_format(&f)); f.pitch--;
-    /* fx-nv30 round 5: GeForce 7 (016a, 0290) joined; G80 0191 stays out, the
-     * nForce IGPs (0240, 03d0, 0531) are refused by nv2d_uma */
-    const uint16_t excluded[]={0x0018,0x0329,0x0191,0x0240,0x032f,0x03d0,0x0531,0xffff,0x01a0,0x01f0,0x00a0};
+    /* fx-nv30 round 5: GeForce 7 (016a, 0290) joined; G80 0191 stays out.
+     * fx-gpunv A3: the sized IGPs (01a0, 01f0, 0240, 03d0, 0531) are the
+     * owner's proof (adapter.c uma_owned); the Aladdin TNT2 (00a0) stays out */
+    const uint16_t excluded[]={0x0018,0x0329,0x0191,0x032f,0xffff,0x00a0};
     for (unsigned i=0;i<ARRAY_SIZE(excluded);i++)
         assert(nv2d_engine_init(&engine,&model_io,&f,excluded[i],8<<20,m.tail)==-EOPNOTSUPP);
     assert(nv2d_engine_init(&engine,&model_io,&f,0x0110,128<<10,m.tail)==-EOPNOTSUPP);
@@ -426,14 +437,125 @@ static void refusal(void)
     m.regs[0x100000/4]=2; assert(nv2d_vram(&model_io,4)==8<<20);
     m.regs[0x10020c/4]=16<<20; assert(nv2d_vram(&model_io,0x20)==16<<20);
 }
+/* Resident cache rows are device memory reached by the same FIFO methods.
+ * The model interprets the commands into a larger pixel allocation; changing
+ * only a reported capacity cannot make these assertions pass. */
+static void resident_surfaces(uint16_t id)
+{
+    setup(id,32,false);m.height=128;
+    assert(!nv2d_resident_rows(&engine,64,128));
+    struct fb_rect back={3,64,9,7};
+    assert(!engine.ops.fill_rect(&engine,&back,0x325476));
+    for(unsigned y=64;y<71;y++)for(unsigned x=3;x<12;x++)
+        assert(load_pixel(m.pixels+y*m.pitch+x*4)==0x325476);
+    assert(!engine.ops.copy_rect(&engine,&back,3,2));
+    for(unsigned y=2;y<9;y++)for(unsigned x=3;x<12;x++)
+        assert(load_pixel(m.pixels+y*m.pitch+x*4)==0x325476);
+    unsigned before=m.methods;
+    struct fb_rect gap={0,28,2,37},end={0,127,2,2};
+    assert(engine.ops.fill_rect(&engine,&gap,0)==-EOPNOTSUPP);
+    assert(engine.ops.fill_rect(&engine,&end,0)==-EOPNOTSUPP && m.methods==before);
+    assert(engine.ops.flip(&engine,63,false)==-EINVAL);
+    assert(engine.ops.flip(&engine,100,false)==-EINVAL);
+    assert(!engine.ops.flip(&engine,64,true));
+    assert(reg(0x600800+engine.head_offset)==64*m.pitch);
+    /* Drawing while the back page is visible preserves CRTC ownership. */
+    assert(!engine.ops.fill_rect(&engine,&back,0x123456));
+    engine.ops.panic_home(&engine);
+    assert(!reg(0x600800+engine.head_offset) && !engine.scanout_row);
+    m.vblank_stuck=true;m.frozen=true;unsigned polls=m.delays;
+    assert(engine.ops.wait_vblank(&engine)==-ETIMEDOUT && m.delays-polls<=65536);
+    m.frozen=false;m.vblank_stuck=false;m.vblank_dead=true;
+    assert(engine.ops.wait_vblank(&engine)==-EIO);m.vblank_dead=false;
+    assert(!nv2d_resident_rows(&engine,0,0));before=m.methods;
+    assert(engine.ops.fill_rect(&engine,&back,0)==-EOPNOTSUPP && m.methods==before);
+    assert(!engine.ops.stop(&engine));
+}
+/* fx-gpunv A3: the IGP memory size as the original drivers read it and the
+ * derived base (engine.c nv2d_uma_bytes, nv2d_uma_base); fx-gpunv review r1
+ * finding 1: the ownership answer over those maps is the shared rule
+ * (linuxdrm/stolen_rule.h, the E820 part of display_stolen_memory), so the
+ * derived interval is checked against it with its reasons. */
+static void shared(const struct ciuki_e820 *map, unsigned count, uint32_t bytes, int answer, const char *reason)
+{
+    uint32_t base;
+    const char *why;
+    assert(!nv2d_uma_base(bytes,map,count,&base,&why) && !strcmp(why,"top_derived"));
+    why=NULL;
+    assert(linuxdrm_stolen_rule(map,count,base,bytes,&why)==answer && why && !strcmp(why,reason));
+}
+static void uma_proof(void)
+{
+    assert(nv2d_uma_sized(0x01a0) && nv2d_uma_sized(0x01f0) && nv2d_uma_sized(0x0240) && nv2d_uma_sized(0x03d0) &&
+           nv2d_uma_sized(0x0531) && !nv2d_uma_sized(0x00a0) && !nv2d_uma_sized(0x0110));
+    /* nForce 0:0.1 0x7c bits 6-10, nForce2 0:0.1 0x84 bits 4-10, + 1 MiB
+     * (nouveau_mem.c 230-236; the nForce readings 170f13d0 -> 16 MiB and
+     * 170f17d0 -> 32 MiB of the xbox-linux-devel post) */
+    assert(nv2d_uma_bytes(0x01a0,0x170f13d0u,0)==16u<<20 && nv2d_uma_bytes(0x01a0,0x170f17d0u,0)==32u<<20);
+    assert(nv2d_uma_bytes(0x01a0,0,0)==1u<<20 && nv2d_uma_bytes(0x01f0,0x7f0u,0)==128u<<20);
+    assert(nv2d_uma_bytes(0x01f0,0x70u,0)==8u<<20);
+    assert(nv2d_uma_bytes(0x0240,0,0x04000000u)==64u<<20 && nv2d_uma_bytes(0x0531,0,0x0410000fu)==65u<<20);
+    assert(!nv2d_uma_bytes(0x03d0,0,UINT32_MAX) && !nv2d_uma_bytes(0x00a0,0,8u<<20) && !nv2d_uma_bytes(0x0240,0,0));
+    struct ciuki_e820 map[4];
+    uint32_t base;
+    const char *proof;
+    /* A hole above the OS-visible map (RAM, ACPI data, NVS end at 512 MiB) */
+    map[0]=(struct ciuki_e820){0x100000,0x1fef0000,1,0};
+    map[1]=(struct ciuki_e820){0x1fff0000,0x8000,3,0};
+    map[2]=(struct ciuki_e820){0x1fff8000,0x8000,4,0};
+    map[3]=(struct ciuki_e820){0xfec00000,0x01400000,2,0};
+    assert(!nv2d_uma_base(32u<<20,map,4,&base,&proof) && base==0x20000000u && !strcmp(proof,"top_derived"));
+    shared(map,4,32u<<20,0,"top_of_memory");
+    /* The firmware's reserved entry over it */
+    map[3]=(struct ciuki_e820){0x20000000,0x02000000,2,0};
+    assert(!nv2d_uma_base(32u<<20,map,4,&base,&proof) && base==0x20000000u);
+    shared(map,4,32u<<20,0,"e820_reserved");
+    /* Larger than the reserved entry: the rest is the hole above it */
+    shared(map,4,64u<<20,0,"reserved_to_top");
+    /* The shared rule's refusals over the derived interval: an unusable (5)
+     * or persistent (7) entry inside it; the derivation does not look at
+     * them (a 16 MiB interval ends where that entry begins and is the top). */
+    map[3]=(struct ciuki_e820){0x20800000,0x100000,5,0};
+    assert(!nv2d_uma_base(32u<<20,map,4,&base,&proof) && base==0x20000000u);
+    shared(map,4,32u<<20,-1,"e820_firmware");
+    map[3]=(struct ciuki_e820){0x21000000,0x100000,7,0};
+    shared(map,4,32u<<20,-1,"e820_firmware");
+    shared(map,4,16u<<20,0,"top_of_memory");
+    /* The derivation's own refusals: an unaligned top, past 4 GiB, no map,
+     * a wrapped entry, a size that is no MiB */
+    map[2].length=0x7000;
+    assert(nv2d_uma_base(32u<<20,map,3,&base,&proof)==-ERANGE && !base && !strcmp(proof,"uma_top_unaligned"));
+    map[2].length=0x8000;
+    map[0]=(struct ciuki_e820){0x100000,0xffe00000u,1,0};
+    assert(nv2d_uma_base(32u<<20,map,1,&base,&proof)==-ERANGE && !strcmp(proof,"uma_above_4g"));
+    map[0]=(struct ciuki_e820){0x100000,0x1fef0000,1,0};
+    map[3]=(struct ciuki_e820){0x100000000ull,0x40000000,1,0};       /* RAM above 4 GiB: not the top */
+    assert(!nv2d_uma_base(32u<<20,map,4,&base,&proof) && base==0x20000000u);
+    shared(map,4,32u<<20,0,"top_of_memory");
+    assert(nv2d_uma_base(32u<<20,map,0,&base,&proof)==-ENOENT && !strcmp(proof,"uma_map_absent"));
+    map[3]=(struct ciuki_e820){0xffffffffffff0000ull,0x20000,2,0};
+    assert(nv2d_uma_base(32u<<20,map,4,&base,&proof)==-EINVAL && !strcmp(proof,"uma_map_invalid"));
+    assert(nv2d_uma_base(0,map,3,&base,&proof)==-EINVAL && nv2d_uma_base(0x1800000u+4096u,map,3,&base,&proof)==-EINVAL);
+    /* ACPI-undefined types (9-11, 13+) are reserved for the shared rule, as
+     * for radeon's RS100-RS300 on the same machine (the old nv2d rule
+     * refused them: fx-gpunv review r1 finding 1, item 3). */
+    map[3]=(struct ciuki_e820){0x20000000,0x02000000,10,0};
+    shared(map,4,32u<<20,0,"e820_reserved");
+    puts("nv2d UMA: nForce/nForce2 bridge and C51-C68 PFB sizes, the derived top-of-memory base (unaligned, past "
+         "4 GiB, no map, wrapped entry, size refused), the shared stolen-memory rule's classes and refusals over "
+         "it (top of memory, reserved, reserved to top, ACPI-undefined type 10 reserved, unusable/persistent "
+         "inside refused) PASS");
+}
 int main(void)
 {
+    uma_proof();
     const uint16_t devices[]={0x0020,0x0028,0x0100,0x0110,0x0150,0x0171,0x0200,0x0250,0x0280,
         0x0301,0x0311,0x0322,0x0330,0x0341,0x0040,0x00c1,0x0140,0x0161,0x0211,0x0221,
         0x016a,0x0091,0x01d1,0x0291,0x0391};   /* fx-nv30 round 5: GeForce 7 */
     for (unsigned i=0;i<ARRAY_SIZE(devices);i++) {
         sequence(devices[i],16,false); sequence(devices[i],32,false); cursors(devices[i]);
     }
+    resident_surfaces(0x0020);resident_surfaces(0x0110);resident_surfaces(0x0322);resident_surfaces(0x0040);
     sequence(0x0250,16,true); sequence(0x0322,16,true); sequence(0x0040,16,true); failures(); refusal();
     wraps(0x0322);wraps(0x0040);dma_failures(0x0322);dma_failures(0x0040);dma_refusals();
     printf("nv2d: %u full-allocation goldens; cursor, repeated wrap/low-GET, GET/PUT faults, timeout, cancellation, quarantine, refusal PASS\n",comparisons);

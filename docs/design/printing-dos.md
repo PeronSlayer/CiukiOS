@@ -15,7 +15,9 @@ Reverse ECP/EPP/PS2 data uses a separate bounded FIFO; an empty EPP read times
 out rather than inventing a byte. The virtual peripheral supplies its IEEE1284
 Device ID through negotiated nibble, byte and ECP modes. Nibble/byte data stays stable until the AutoFd acknowledgement edge; exhausted replies report no data and termination restores compatibility mode. Trusted reverse RLE input expands before delivery.
 PIO service interrupts latch at the threshold and re-arm only when serviceIntr
-is cleared; SPP ACK interrupt enable is respected. LPT2 uses IRQ5, LPT1/3 IRQ7.
+is cleared; SPP ACK interrupt enable is respected. LPT1/3 use IRQ7. LPT2 has no
+interrupt line since fx-sbirq5 (IRQ 5 is the Sound Blaster's, docs/design/sb16-irq5.md):
+its service flag is readable by a polling driver and Config B reads 00h.
 
 The configured virtual LPT1 DMA route remains channel 3/IRQ7. Forward, reverse
 and isolated test-FIFO DMA use the checked virtual 8237 with terminal-count,
@@ -113,7 +115,7 @@ LPT1/2 also capture EPP address/data and ECP parallel-FIFO/ECP-FIFO modes.
 Each port has a bounded 16-entry FIFO; ECP RLE counts retain up to 128 copies
 per entry without a guest-sized allocation. ECR exposes empty/full and a
 16-byte loopback test mode, and configuration reports the byte-wide FIFO
-and LPT1's DMA3 plus IRQ7 (LPT2 IRQ5, no DMA). EPP/ECP data word/dword cycles preserve little-endian byte
+and LPT1's DMA3 plus IRQ7 (LPT2 not routed to an IRQ since fx-sbirq5, no DMA). EPP/ECP data word/dword cycles preserve little-endian byte
 order. Spool backpressure retains queued bytes and sets EPP timeout on a
 full-FIFO write; a status write clears timeout. ECP forward DMA uses the
 production virtual 8237, checked resident guest memory and terminal count,

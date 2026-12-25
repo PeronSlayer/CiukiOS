@@ -472,10 +472,23 @@ void u32_child_track(HWND h, UINT command, LPARAM lp) {
   else SystemParametersInfoA(48 /* SPI_GETWORKAREA */,0,&area,0);
   POINT po = child(w) ? u32_origin(u32_window(w->parent)) : (POINT){0,0};
   OffsetRect(&area, po.x, po.y);
-  POINT anchor = {(int16_t)lp, (int16_t)(lp >> 16)};
-  if (!mouse)
+  /* fx-w32resize: a pointer loop starts where the message that started it
+   * was (Wine 10.0 defwnd.c sys_command_size_move: the thread's message_pos,
+   * not lParam). A program that drags a window without a caption sends
+   * WM_NCLBUTTONDOWN(HTCAPTION) or WM_SYSCOMMAND(SC_MOVE | HTCAPTION) with
+   * lParam 0 from its WM_LBUTTONDOWN; that press's position is the anchor. */
+  (void)lp;
+  POINT anchor;
+  if (mouse) {
+    DWORD at = GetMessagePos();
+    anchor = (POINT){(int16_t)(at & 0xffff), (int16_t)(at >> 16)};
+  } else
     GetCursorPos(&anchor);
   int kx = 0, ky = 0;
+  /* Wine: "repaint the window before moving it around". */
+  RedrawWindow(h, 0, 0, 0x100 /* RDW_UPDATENOW */ | 0x80 /* RDW_ALLCHILDREN */);
+  if (!IsWindow(h))
+    return;
   SendMessageA(h, WM_ENTERSIZEMOVE, 0, 0);
   if (!IsWindow(h))
     return;
@@ -588,16 +601,25 @@ void u32_child_track(HWND h, UINT command, LPARAM lp) {
   }
   thread->child_outline = previous;
   u32_move_size_window = outer_move_size;
+  if (GetCapture() == h)
+    ReleaseCapture();
+  /* fx-w32resize: Wine 10.0 sys_command_size_move's end: WH_CBT
+   * HCBT_MOVESIZE (a hook that answers nonzero keeps the window where the
+   * loop left it), WM_EXITSIZEMOVE, then the outline's placement or Esc's
+   * restoration. Before, the placement came before WM_EXITSIZEMOVE. */
+  if (IsWindow(h)) {
+    RECT final = pending;
+    if (u32_hooks(5 /* WH_CBT */, 0 /* HCBT_MOVESIZE */, (WPARAM)h, (LPARAM)&final))
+      changed = 0;
+  }
+  if (IsWindow(h))
+    SendMessageA(h, WM_EXITSIZEMOVE, 0, 0);
   if (changed && IsWindow(h)) {
     if (!accept && full)
       track_place(h, start, size);
     else if (accept && !full)
       track_place(h, pending, size);
   }
-  if (GetCapture() == h)
-    ReleaseCapture();
-  if (IsWindow(h))
-    SendMessageA(h, WM_EXITSIZEMOVE, 0, 0);
 }
 
 /* ---- minimized and maximized children ------------------------------------- */

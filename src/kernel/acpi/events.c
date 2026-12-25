@@ -1,5 +1,6 @@
 /* ACPICA event lifecycle and ordered S1/S5 worker. SPDX-License-Identifier: GPL-2.0-only */
 #include "runtime.h"
+#include "device.h"
 #include "accommon.h"
 #include "acevents.h"
 #include "achware.h"
@@ -76,6 +77,7 @@ static UINT32 button(void *ctx)
 static void notify(ACPI_HANDLE h, UINT32 value, void *ctx)
 {
     (void)ctx;
+    if(fw_isa_notify(h,value)) return;
     if (value == 0x80) {
         for (unsigned i = 0; i < sleep_button_count; i++) if (sleep_buttons[i] == h) sleep_request();
         for (unsigned i = 0; i < button_count; i++) if (power_buttons[i] == h) fw_power_request();
@@ -271,6 +273,7 @@ ACPI_STATUS fw_power_takeover(void)
 }
 void fw_power_stop(void)
 {
+    fw_isa_stop();
     /* An incoming SCI_EN=1 is not proof of firmware thermal ownership. A
      * failed OS backend cannot advertise a safe legacy hand-back in that case. */
     bool safe = fw_ec_idle() && !(mode_checked && original_acpi);
@@ -511,6 +514,7 @@ void fw_power_poll(void)
         if (__atomic_load_n(&s1_request,__ATOMIC_ACQUIRE)==1) {
             s1_result=-95; __atomic_store_n(&s1_request,2,__ATOMIC_RELEASE);
         }
+        fw_nodes_poll(); /* fx-intelops round 2: a pending request ends with AE_NOT_EXIST */
         return;
     }
     if (__atomic_load_n(&s1_request,__ATOMIC_ACQUIRE)==1) {
@@ -530,6 +534,8 @@ void fw_power_poll(void)
     fw_ec_poll();
     if (fw_ec_faulted()) { fw_power.error = AE_TIME; fw_power_request(); fw_power_stop(); return; }
     fw_video_poll(); /* fx-powerdisp: hotkeys and SET requests (each fw_eval is budgeted) */
+    fw_isa_poll();
+    fw_nodes_poll(); /* fx-intelops round 2: a display module's evaluation (_DSM, WMxx), budgeted */
     /* fx-3 follow-up 2: no fixed 100 ms thermal read; zones are read when
      * their _TZP period is due or they were notified (thermal.c). */
     uint64_t now = fw_os->clock();

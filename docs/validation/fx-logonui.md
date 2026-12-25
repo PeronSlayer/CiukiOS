@@ -1,6 +1,6 @@
 # fx-logonui: CiukiOS session screens
 
-Directive: `docs/directives/fx-logonui.md` (owner request 2026-11-17). Design
+Directive: `docs/directives/fx-logonui.md` (in git history) (owner request 2026-11-17). Design
 rules: `docs/design/ciukios-design-language.md` section 15.
 
 ## Scope and what changed

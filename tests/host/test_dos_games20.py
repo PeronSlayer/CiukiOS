@@ -217,6 +217,50 @@ class CatalogTests(unittest.TestCase):
                     self.assertNotIn('known_failure', desktop)
                     self.assertNotIn('fallback', desktop)
 
+    def test_dos_game_cases_forbid_lost_releases_in_the_input_audit(self):
+        """fx-stuckfire r2 (lead decision 1): every DOS game gameplay case fails on
+        a refused button release, a dropped key break or a key/button held that the
+        device no longer holds, in any input-audit record (checkpoint or end). The
+        patterns are checked against the kernel's own record format strings."""
+        recipes = []
+        for name in ('acc-t23.json', 'dos-vesa.json'):
+            for case in json.loads((ROOT / 'tests/suites' / name).read_text())['cases']:
+                if case['id'].startswith(('acc-dos-', 'acc-ipx-')) and case['id'] != 'acc-dos-extenders':
+                    recipes.extend(case.get('guests', [case]))
+        ids = {case['id'] for case in recipes}
+        self.assertTrue({'acc-dos-duke3d', 'acc-dos-games', 'acc-dos-duke3d-host', 'acc-dos-duke3d-svga-800x600'} <= ids)
+        for case in recipes:
+            with self.subTest(case=case['id']):
+                for pattern in games.INPUT_AUDIT_FORBID:
+                    self.assertIn(pattern, case.get('forbid', []))
+        source = (ROOT / 'src/kernel/vm/dosvm_kbd.c').read_text()
+        formats = re.findall(r'klog\("(\[dosvm\] input-audit [^"]+)"', source)
+        self.assertEqual([re.search(r'part=(\w+)', f).group(1) for f in formats], ['mouse', 'keys', 'keyloss', 'release'])
+
+        def line(part, **values):
+            fmt = next(f for f in formats if ' part=%s ' % part in f)
+            fields = re.findall(r'(\w+)=(%u(?:/%u)*|%s)', fmt)
+            out = fmt
+            for key, spec in fields:
+                value = values.get(key, {'vm': '3', 'gen': '4294967295', 'at': 'end'}.get(key, '/'.join(['0'] * spec.count('%u'))))
+                out = out.replace(key + '=' + spec, key + '=' + value, 1)
+            self.assertNotIn('%', out)
+            return out
+
+        forbidden = [re.compile(p) for p in games.INPUT_AUDIT_FORBID]
+        def hit(text): return any(p.match(text) for p in forbidden)
+        for at in ('focus', 'fullscreen', 'end'):
+            self.assertFalse(hit(line('mouse', at=at, press='9/1/0', release='9/1/0', merged='4/0/0', forced='1/0/0')))
+            self.assertFalse(hit(line('keyloss', at=at, forced='2/0/1', make_dropped='5', deferred='3', relay_ignored='7', queued_end='2')))
+            self.assertFalse(hit(line('keys', at=at, make='1/2/3')) or hit(line('release', at=at, shift='2/1/1', late='1')))
+            self.assertTrue(hit(line('mouse', at=at, refused='0/1/0')))
+            self.assertTrue(hit(line('mouse', at=at, held_end='1')))
+            self.assertTrue(hit(line('keyloss', at=at, dropped='0/0/2')))
+            self.assertTrue(hit(line('keyloss', at=at, held_end='10')))
+        for case in recipes:
+            with self.subTest(case=case['id'], check='validate'):
+                acceptance.validate_case(case)
+
     def test_only_complete_promotions_are_runnable_and_inputs_are_preserved(self):
         titles, _ = games.load()
         plans = games.installation_plans()

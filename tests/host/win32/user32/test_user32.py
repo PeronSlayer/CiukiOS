@@ -1,5 +1,6 @@
 """Original USER facade through the production kernel queues and v3 parser."""
 import json
+import re
 import os
 from pathlib import Path
 import subprocess
@@ -8,7 +9,77 @@ from scripts.win32 import user32
 ROOT=Path(__file__).resolve().parents[4]
 HERE=Path(__file__).resolve().parent
 
-def build_fixture(out, gl=False, extra_sources=(), extra_includes=(), extra_libraries=(), extra_flags=()):
+def bitmap_header(out):
+    """Shared USER fixture bitmap vectors for every harness including user32_test.c."""
+    # Exact XF-1 file bytes and sampled pixels; their independent Pillow
+    # oracle is in test_rtfm_fixtures. Exercise LoadImage through real GDI too.
+    from scripts.win32.rtfm_fixture import bitmaps
+    samples=[]
+    for i,(_,data,w,h,pixels) in enumerate(bitmaps()):
+        samples.append('static const unsigned char st_bmp_%d[]={%s};' % (i,','.join(map(str,data))))
+        samples.append('static const struct st_pixel st_pix_%d[]={%s};' % (i,','.join(
+            '{%d,%d,0x%06xu}' % (x,y,(rgb[0]<<16)|(rgb[1]<<8)|rgb[2]) for x,y,rgb in pixels)))
+    samples.append('static const struct st_bitmap st_bitmaps[]={'+','.join(
+        '{st_bmp_%d,sizeof(st_bmp_%d),%d,%d,st_pix_%d,sizeof(st_pix_%d)/sizeof(*st_pix_%d)}' % (i,i,w,h,i,i,i)
+        for i,(_,data,w,h,pixels) in enumerate(bitmaps()))+'};')
+    (out/'stwin32-bitmaps.h').write_text('\n'.join(samples)+'\n')
+
+# fx-hlreturn: entry points an earlier revision of a substituted unit does not
+# have. A comparison build keeps that revision's behaviour: nothing happens.
+LATER_ENTRIES=(
+    ('sdk/win32/user32/input.c','void W32API w32_user_display_activate_app(uintptr_t h) {','(void)h;}'),
+    ('sdk/win32/user32/input.c','void W32API w32_user_display_activate_end(uintptr_t h) {','(void)h;}'),
+    ('sdk/win32/user32/input.c','BOOL W32API w32_user_display_activate_may(uintptr_t h, BOOL refused) {',
+     '(void)h;(void)refused;return 1;}'),
+    # fx-hlreturn round 3: paint.c's DC clipping of the windows that rose with
+    # the foreground window. Without them an earlier display.c clips as it did.
+    ('sdk/win32/user32/display.c',
+     'BOOL u32_display_risen(const struct u32_window *w, const struct u32_window *peer, UINT above) {',
+     '(void)w;(void)peer;(void)above;return 0;}'),
+    ('sdk/win32/user32/display.c','uint64_t u32_display_key(const struct u32_window *w) {','(void)w;return 0;}'),
+    # fx-hlreturn round 4: the scoped key pass (U32_KEY_PASS) and the desktop's
+    # own foreground for DirectDraw. An earlier revision has no pass to open
+    # and no claimed foreground: GetForegroundWindow's answer is the desktop's.
+    ('sdk/win32/user32/display.c','struct u32_key_pass u32_display_keys_begin(BOOL open) {',
+     'struct u32_key_pass p={0,0,0};(void)open;return p;}'),
+    ('sdk/win32/user32/display.c','void u32_display_keys_end(struct u32_key_pass *pass) {','(void)pass;}'),
+    ('sdk/win32/user32/input.c','uintptr_t W32API w32_user_display_foreground(void) {',
+     'return (uintptr_t)u32_foreground;}'),
+    # The claimed foreground itself (runtime.c), read by today's input.c and
+    # input_bridge.c: an earlier runtime.c has none (never claimed).
+    ('sdk/win32/user32/runtime.c','HWND u32_claimed',';'),
+    # fx-hlperf3: the window-lookup counters of today's user32_test.c (the
+    # O(1) lookup's test); an earlier runtime.c counts nothing.
+    ('sdk/win32/user32/runtime.c','UINT u32_window_probes',';'),
+    ('sdk/win32/user32/runtime.c','BOOL u32_window_hint_off',';'),
+    # fx-hlreturn round 6: DirectDraw's show for a display mode. An earlier
+    # display.c has none; its DirectDraw never asks for it.
+    ('sdk/win32/user32/display.c','BOOL W32API w32_user_display_show_mode(uintptr_t h) {',
+     'return ShowWindow((HWND)h,8);}'),
+    # fx-hlreturn round 7: the end of that show's hold at SetDisplayMode's
+    # return, and at an idle message wait (messages.c). An earlier display.c
+    # holds nothing past its ShowWindow.
+    ('sdk/win32/user32/display.c','void W32API w32_user_display_show_mode_end(uintptr_t h) {','(void)h;}'),
+    ('sdk/win32/user32/display.c','BOOL u32_display_mode_idle(DWORD mask) {','(void)mask;return 0;}'),
+    # fx-hostred2c round 2: the end of a pump's drain settles a deactivation
+    # held for the activation that follows it (desktop.c pump). An earlier
+    # input.c holds none.
+    ('sdk/win32/user32/input.c','void u32_activate_drained(struct u32_thread *t) {','(void)t;}'),
+)
+
+def later_entries(out, substitute):
+    # A function is found by its name and parenthesis, a variable (no
+    # parenthesis) by its whole definition.
+    missing=[head+body for unit,head,body in LATER_ENTRIES if ROOT/unit in substitute
+             and (head.split('(')[0].split()[-1]+'(' if '(' in head else head+body)
+             not in Path(substitute[ROOT/unit]).read_text()]
+    if not missing:
+        return []
+    target=out/'later-entries.c'
+    target.write_text('#include "%s"\n' % (ROOT/'sdk/win32/user32/internal.h')+'\n'.join(missing)+'\n')
+    return [target]
+
+def build_fixture(out, gl=False, extra_sources=(), extra_includes=(), extra_libraries=(), extra_flags=(), substitute=None):
     """Production USER, gdi32 and DirectDraw (native adapter included) with the
     fixture transports. Returns the ASan/UBSan binary."""
     from scripts.win32 import ddraw, gdi32
@@ -22,11 +93,15 @@ def build_fixture(out, gl=False, extra_sources=(), extra_includes=(), extra_libr
         vectors.append('static const unsigned vk_'+key+'[]={'+','.join(map(str,session['virtual_keys'][key]))+'};')
     (out/'session.h').write_text('\n'.join(vectors)+'\n')
     user32.icon_header(out)
+    bitmap_header(out)
     flags=['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-fno-pie',
         '-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all',
         # GetProcAddress binding calls exports through the importer's own
         # prototype (DWORD gdi32 handles), exactly as the PE32 build does.
-        '-fno-sanitize=function','-I'+str(ROOT/'src/kernel/include')]
+        '-fno-sanitize=function','-I'+str(ROOT/'src/kernel/include'),
+        # fx-safedisc round 7: the production USER and GDI locks with their
+        # inline fast path (user32/internal.h U32_GUARD, gdi32/internal.h GDI_GUARD).
+        '-DW32_LOCK_INLINE']
     flags += list(extra_flags)
     flags += ['-I'+str(path) for path in extra_includes]
     if gl:
@@ -37,10 +112,14 @@ def build_fixture(out, gl=False, extra_sources=(), extra_includes=(), extra_libr
     sources=sorted((ROOT/'sdk/win32/user32').glob('*.c'))+user32.RICH_SOURCES+[
         ROOT/'apps/libdeskui/metafile.c',ROOT/'apps/libdeskui/clipboard.c',ROOT/'apps/libdeskui/clipfile.c',
         ROOT/'apps/wordpad/rich.c',ROOT/'apps/wordpad/rtf.c',ROOT/'apps/libdeskui/v3.c',ROOT/'apps/libdeskui/iconx.c',ROOT/'apps/libdeskui/clipstore.c',ROOT/'apps/desktop/protocol.c',ROOT/'apps/desktop/keymap.c',
-        ROOT/'sdk/win32/services/bytes.c',HERE/'user32_test.c',
+        ROOT/'sdk/win32/services/bytes.c',HERE/'user32_test.c',ROOT/'tests/host/fullscreen_model_client.c',
         *[ROOT/'apps/w32srv'/n for n in ('registry.c','storage.c','directory.c','defaults.c','protocol.c','posix_io.c','progman.c','restart.c','shell_fs.c')]]
     rich_compiled=set()
     sources += list(extra_sources)
+    if '-DHLMENU9_REPLAY' in extra_flags:
+        sources.append(HERE/'hlmenu9_gdi.c')
+    if substitute:  # fx-modeseam round 2: an earlier revision of a USER unit (comparison builds)
+        sources=[substitute.get(source,source) for source in sources]+later_entries(out,substitute)
     for i,source in enumerate(sources):
         obj=out/f'{i}.o';objects.append(obj)
         extra=['-DCIUKI_USER_RICH'] if source in user32.RICH_SOURCES and source not in rich_compiled else []
@@ -52,6 +131,8 @@ def build_fixture(out, gl=False, extra_sources=(), extra_includes=(), extra_libr
     engine=[ROOT/'sdk/win32/gdi32'/n for n in gdi32.SOURCES if not n.startswith('compiler')]
     engine+=[ROOT/'sdk/win32/ddraw'/n for n in ddraw.SOURCES]
     engine+=[ROOT/'tests/host/win32/ddraw/shim.c',HERE/'gdi_host.c',HERE.parent/'gdi_support.c',HERE.parent/'no_environment.c',HERE/'ddraw_seam.c']
+    if substitute:
+        engine=[substitute.get(source,source) for source in engine]
     if gl:
         import importlib.util
         spec=importlib.util.spec_from_file_location('q3gl',ROOT/'sdk/libgl/build.py')
@@ -75,7 +156,7 @@ def build_fixture(out, gl=False, extra_sources=(), extra_includes=(), extra_libr
     subprocess.run([*flags,'-no-pie','-Wl,--gc-sections',*map(str,objects),
         str(ROOT/'src/kernel/fs/path.c'),str(ROOT/'tests/host/proc/signal_legacy.c'),
         str(ROOT/'tests/host/proc/desktop_legacy.c'),*([str(gl_library),'-lm'] if gl else []),
-        *map(str,extra_libraries),'-pthread','-o',str(binary)],check=True)
+        *map(str,extra_libraries),'-pthread','-ldl','-o',str(binary)],check=True)
     return binary
 
 def run_fixture(out,binary):
@@ -129,6 +210,8 @@ class User32Tests(unittest.TestCase):
         out=ROOT/'build/host/win32/user32-gl'
         code,output=run_fixture(out,build_fixture(out,gl=True))
         self.assertEqual(code,0,output)
+        self.assertIn('PASS fx-fslife GL startup:',output)
+        self.assertIn('PASS fx-glerror USER:',output)
         self.assertIn('TRACE fx-q3hang production GL',output)
         self.assertIn('TRACE fx-q3lease GL:',output)
         self.assertIn('PASS fx-alttab GL (Quake III)',output)
@@ -146,18 +229,57 @@ class User32Tests(unittest.TestCase):
         out=ROOT/'build/host/win32/user32'
         code,output=run_fixture(out,build_fixture(out))
         self.assertEqual(code,0,output)
+        # fx-w32user: DDE lParam pairs under the USER lock, freed pairs fail without ABA, four threads.
+        self.assertIn('PASS fx-w32user DDE pairs:',output)
+        self.assertRegex(output,r'TRACE fx-w32user DDE pairs threads=4 rounds=20000 handed=[1-9]\d* live_wrong=0 freed_ack_unpacked=0 freed_pair_unpacked=0 outputs_left=0')
+        self.assertIn('PASS fx-fslife GL startup:',output)
+        self.assertIn('PASS fx-glerror USER:',output)
+        self.assertIn('PASS fx-hlblack USER resident present:',output)
+        self.assertIn('PASS fx-hlblack2 USER resident coherence:',output)
+        self.assertIn('PASS fx-hlblack3 USER:',output)
+        self.assertIn('PASS fx-hlblack3 USER resident dialog:',output)
+        self.assertIn('PASS fx-hlquit USER composition on a shown resident primary:',output)
+        self.assertIn('PASS fx-hltrain USER:',output)
+        self.assertIn('PASS fx-hltrain USER sections:',output)
+        self.assertIn('PASS fx-hlshell round 2 USER:',output)   # primary_qualifies kept per window-tree generation
+        # fx-hlmenu3: owned windows of a topmost window take its band; Load Game page and quit box on the lease.
+        self.assertIn('PASS fx-hlmenu3 stacking:',output)
+        self.assertIn('PASS fx-hlmenu3 USER:',output)
+        self.assertIn('[user32] topmost-owned hwnd=',output)
+        # fx-hlmenu3 round 2: the creation cost model, the bounded SetWindowLong and refused-allocation records.
+        self.assertIn('PASS fx-hlmenu3 round 2 creation:',output)
+        self.assertIn('PASS fx-hlmenu3 round 2 refused:',output)
+        # fx-hlmenu4: a page and a hovered button reach the leased screen whole (bounded paint hold).
+        self.assertIn('PASS fx-hlmenu4 USER:',output)
+        # fx-hlmenu4 round 4 (review F1): the hold's deadline bounds the blocked thread's message wait.
+        self.assertIn('PASS fx-hlmenu4 round 4 hold deadline:',output)
+        self.assertIn('[user32] exstyle-topmost-kept hwnd=',output)
+        self.assertLessEqual(output.count('[user32] exstyle-topmost-kept '),8)
+        self.assertLessEqual(output.count('[user32] resident-refused '),8)
+        self.assertIn('[user32] resident-refused kind=window reason=create ',output)
         self.assertIn('TRACE fx-os-metaview Win32 WMF/EMF publish, native expected pixels, WordPad adapter/RTF and CLP byte retention',output)
         self.assertIn('PASS fx-bc Win32 clipboard CP932, delayed CF_LOCALE, exact OEM bytes, cached handle and owner release',output)
         self.assertIn('PASS fx-cxstackrec clipboard: terminated RPC',output)
         self.assertIn('PASS fx-cxstackrec frame clip: terminated painter',output)
         self.assertIn('PASS USER production kernel queues and teardown',output)
+        self.assertIn('PASS fx-u13demoshield USER GetDC(NULL):',output)
         self.assertIn('COST fx-scperf empty PeekMessage: window slots scanned per loop',output)   # round 2: empty PeekMessage
         # fx-turncost: the empty peek's scans cut, and its per-process record (2 s windows).
         self.assertIn('COST fx-turncost empty PeekMessage: windows=29 ',output)
         self.assertIn('TRACE fx-turncost empty-peek record written above',output)
-        self.assertRegex(output,r'\[user32\] empty-peek pid=\d+ window_ms=2000 peeks=301 empty=301 polls=0 yields=300 calls=\d+ work_us=\d+ yield_us=\d+ max_us=\d+')
+        self.assertRegex(output,r'\[user32\] empty-peek pid=\d+ window_ms=2000 peeks=301 empty=301 polls=0 yields=0 calls=\d+ work_us=\d+ yield_us=\d+ max_us=\d+')
         self.assertIn('PASS fx-scperf round 3 USER: COVER route read without a capture',output)   # round 3: lease route without capture
+        # fx-q3fps30: a thread alone in its input group makes no desktop request for key messages and input-state reads.
+        self.assertIn('COST fx-q3fps30 thread input: 64 frames (2 key messages, 7 state reads each) sent 0 desktop requests',output)
+        self.assertIn('PASS fx-q3fps30 USER thread input:',output)
         self.assertIn('PASS fx-hlperf USER: a repeated ClipCursor is not sent until the desktop changes the pointer state',output)   # trial upd12t Half-Life
+        self.assertIn('COST fx-hlperf3 window lookups',output)   # fx-hlperf3 item 3: O(1) lookups, bounded passes
+        self.assertIn('PASS fx-hlperf3 USER resize paper:',output)
+        self.assertIn('PASS fx-hlperf3 review r1 USER window hints:',output)   # stale hint after destroy and slot reuse
+        self.assertIn('PASS fx-hlfpsmerge USER highest slot destroyed:',output)   # the end stays, the tuple is cleared
+        self.assertIn('PASS fx-deskfocus USER: a pointer state the desktop reduces or releases resets the cursor clip',output)   # fx-deskfocus
+        self.assertIn('PASS fx-deskfocus round 2 USER: activation of another window keeps capture and clip inside the thread input',output)   # fx-deskfocus round 2
+        self.assertIn('PASS fx-deskfocus round 3 USER: SetCapture from a background thread input is accepted and dormant',output)   # fx-deskfocus round 3
         # fx-scperf round 2: PeekMessage's yield (the fixture installs its own
         # backend) stays within the process: the production record's value.
         runtime=(ROOT/'sdk/win32/user32/runtime.c').read_text()
@@ -173,6 +295,16 @@ class User32Tests(unittest.TestCase):
         self.assertIn('TRACE fx-q3lease USER:',output)
         self.assertIn('PASS fx-alttab DirectDraw (StarCraft, Worms)',output)
         self.assertIn('PASS fx-wormsplay Worms Armageddon front end:',output)
+        # fx-ddrawtop: the exclusive full-screen window is topmost as on Windows; the bounded band record.
+        self.assertIn('PASS fx-ddrawtop DirectDraw exclusive window band:',output)
+        self.assertIn('PASS fx-ddrawtop round 2 unowned MessageBox over the exclusive window:',output)
+        self.assertIn('PASS fx-ddrawtop round 3 GL front before the first frame:',output)
+        self.assertIn('PASS fx-ddrawtop round 4 unowned MessageBox over the game\'s owned topmost page:',output)
+        self.assertIn('PASS fx-ddrawtop round 4 DirectDraw:',output)
+        self.assertIn('PASS fx-ddrawtop round 5 game popups over its foreground topmost page:',output)
+        for change in (1,2,3,4,5):
+            self.assertRegex(output,r'\[ddraw\] exclusive-band hwnd=\d+ change=%d exstyle=\d+'%change)
+            self.assertLessEqual(len(re.findall(r'\[ddraw\] exclusive-band hwnd=\d+ change=%d '%change,output)),4)
         self.assertIn('[user32] dialog-hidden hwnd=',output)
         # fx-wormsmatch (trial upd12r): Worms2 under its frame gets no WM_PAINT, the drain loop ends;
         # pointer events cost no window-server exchange; WM_MOUSEMOVE merged; trial records.
@@ -188,6 +320,7 @@ class User32Tests(unittest.TestCase):
         # fx-wormsmouse (trial upd12t): SetCursorPos/GetCursorPos on the kernel's mouse route, desktop-path supersede.
         self.assertIn('PASS fx-wormsmouse USER routed SetCursorPos:',output)
         self.assertIn('PASS fx-wormsmouse USER: raced moves superseded, GetCursorPos reads the routed position',output)
+        self.assertIn('PASS fx-cursorshm USER: clip, warp, legacy, 20000 concurrent reads and revoke',output)
         self.assertIn('PASS fx-wormsmouse USER desktop path:',output)
         # fx-wormsmouse round 3: refused route warps fail; the warp's receiver first; a merged warp's time.
         self.assertIn('PASS fx-wormsmouse round 3 USER: a warp the route refuses',output)
@@ -224,6 +357,9 @@ class User32Tests(unittest.TestCase):
         self.assertIn('PASS w32r4 deactivation bounded:',output)  # fx-gap61 w32r4 richole stall
         self.assertIn('PASS fx-hlnew CDS with held input: lease granted, carrier foreground',output)  # trial upd12o Half-Life New Game
         self.assertIn('PASS fx-instfocus MessageBox focus and keys:',output)  # acc-installers inno2/inno3
+        self.assertIn('PASS fx-hlfinish Enter presses Fine on a hidden-then-shown modeless page',output)  # acc-hl 79aafa7d
+        self.assertIn('PASS fx-hostred2c an activation the thread requests while another of its windows is active is one transfer',output)  # host-sweep test_help_deployment
+        self.assertIn('PASS fx-hostred2c round 2 an activation the window manager starts inside the thread is one transfer',output)  # review rv-hostred2c
         self.assertIn('PASS fx-bksp Backspace/Tab/Enter/Esc/Ctrl/keypad WM_CHAR:',output)  # owner 2026-11-23 installers
         self.assertIn('PASS fx-t23logs EndDialog: an ended modeless prompt',output)  # trial boot 58 Half-Life
         self.assertIn('PASS fx-t23logs X1 USER:',output)  # trial boot 58: no WinEvent publication without a subscriber
@@ -265,6 +401,13 @@ class User32Tests(unittest.TestCase):
         for part in ('child','track sizes','states','SWP_NOREDRAW','enumeration','top-level','menu bar'):
             self.assertIn('TRACE fx-winpos '+part+':',output)
         self.assertIn('PASS fx-winpos WM_WINDOWPOSCHANGING/CHANGED, WM_GETMINMAXINFO, EnumThreadWindows',output)
+        # fx-w32resize: the desktop's move/size loop over USER (w32resize_test.inc).
+        self.assertIn('RESULT fx-w32resize USER failures=0',output)
+        self.assertIn('TRACE fx-w32resize full drag: 10 steps, 10 WM_SIZING, 10 WM_SIZE,',output)
+        self.assertIn('TRACE fx-w32resize exposure:',output)
+        self.assertIn('TRACE fx-w32resize client drag:',output)
+        self.assertIn('PASS fx-w32resize USER:',output)
+        self.assertRegex(output,r'\[user32\] sizemove hwnd=\d+ kind=size edge=8 full=1 outcome=accepted ms=\d+ steps=10 adjusted=1 ')
         # fx-xprocwin: xprocwin_test.inc
         for part in ('queries','requests','receiver','publication','round 2','round 2 receiver','round 3','round 4','round 5','round 6'):
             self.assertIn('TRACE fx-xprocwin '+part+':',output)
@@ -283,6 +426,10 @@ class User32Tests(unittest.TestCase):
         self.assertIn('TRACE fx-sshchk round 8 SetSysColors: one DESK_SYSCOLORS request',output)
         self.assertIn('TRACE fx-sshchk round 7 SETTING_CHANGED topics',output)
         self.assertIn('PASS fx-gap61 w32r4 Windows 98 USER32 ports from Wine 10.0',output)
+        # fx-d3d89 round 3: DeviceString from the table gl_adapter_query uses (user32_test.c).
+        self.assertIn('TRACE fx-d3d89 round 3 EnumDisplayDevices DeviceString uses the adapter_names.inc table',output)
+        # fx-d3d89 round 4 (decision 5): the whole product string, '?' for each byte outside printable ASCII.
+        self.assertIn('TRACE fx-d3d89 round 4 DeviceString gives the whole product string, ASCII-safe',output)
         self.assertIn('TRACE fx-wormsw16 AnyPopup: visible owned top-level window only',output)
         self.assertIn('TRACE fx-wormsauto foreign windows: GetWindow desktop walk across processes in EnumWindows order',output)
         self.assertIn('TRACE fx-wormsauto held DC resize: surface resized at once',output)
@@ -329,6 +476,8 @@ class User32Tests(unittest.TestCase):
             '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
             '-c',str(source),'-o',str(out/'layout.obj')],check=True)
 
+    @unittest.skipIf(os.environ.get('CIUKI_SKIP_I386')=='1',
+                     'PE store includes the i386 OpenWatcom tool; lead reruns outside sandbox')
     def test_real_pe_census_and_unicode_exports(self):
         from scripts.win32 import builtins,census,stubs
         out=ROOT/'build/host/win32/user32/store'

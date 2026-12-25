@@ -96,7 +96,14 @@ int channel_service_listen(struct process *p, uint32_t service, bool w32, int32_
 int channel_listen_poll_events(struct process *p, const struct desktop_description *d);
 /* The Win32 service namespace (proc/win32/service.c); weak in channel.c. */
 bool w32_service_listen_ready(struct process *p, uint32_t service);
-void channel_service_offered(void); /* wakes servers after a link is published */
+/* Wakes the servers of that namespace (w32: the Win32 service namespace)
+ * and service after a link is published (fx-pollherd round 2: per service). */
+void channel_service_offered(bool w32, uint32_t service);
+/* fx-w32wake: names the Win32 service link (proc/win32/service.c) whose
+ * waiters read the readiness of `end`; `watch` NULL clears it. A change of
+ * that readiness (message queued, peer closed, an end revoked) then calls
+ * w32_endpoint_changed(watch, kind); unwatched channels call nothing. */
+void channel_w32_watch(struct proc_object *end, void *watch, unsigned kind);
 
 /* No public syscall can install a grant. Caller is the bootstrap controller. */
 int grants_install(struct process *p, int32_t fds[2]);
@@ -136,6 +143,8 @@ void grants_console_timing(struct grants_console_timing *out);
 /* --- sec-k07 (end) --- */
 int grant_display_info(struct process *p, int32_t fd, struct ciuki_framebuffer_info *out);
 int grant_present(struct process *p, int32_t display, int32_t surface, const struct ciuki_rect *rect);
+/* Syscall entry: includes descriptor/user-copy admission in the first-attempt record. */
+int grant_present_syscall(struct process *p, int32_t display, int32_t surface, uint32_t rectangle);
 /* fx-picfreeze round 2 (grants.c): a slot of the session desktop's
  * descriptor table that names a surface, display or input description is
  * closed, replaced or overwritten, or such a description is freed while

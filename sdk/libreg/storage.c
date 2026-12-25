@@ -23,7 +23,8 @@ int reg_file_read_limit(const char *path, size_t limit, char **out, size_t *size
 static char *suffix(const char *path, const char *extra)
 {
     size_t n = strlen(path) + strlen(extra) + 1; char *s = malloc(n);
-    if (s) snprintf(s, n, "%s%s", path, extra); return s;
+    if (s) snprintf(s, n, "%s%s", path, extra);
+    return s;
 }
 static uint32_t checksum(const char *s, size_t n)
 {

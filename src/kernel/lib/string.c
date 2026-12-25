@@ -36,9 +36,16 @@ static inline __attribute__((always_inline)) void copy_up(unsigned char *d, cons
     n -= head;
     words = n >> 2;
     n &= 3u;
-    __asm__ volatile("cld\n\trep movsb" : "+D"(d), "+S"(s), "+c"(head) : : "memory", "cc");
-    __asm__ volatile("rep movsl" : "+D"(d), "+S"(s), "+c"(words) : : "memory", "cc");
-    __asm__ volatile("rep movsb" : "+D"(d), "+S"(s), "+c"(n) : : "memory", "cc");
+    /* fx-q3dm17: a string instruction whose count is zero is skipped. Linux
+     * __memcpy runs its byte tail only when n & 3 is not zero ("andl $3,%ecx;
+     * jz 1f; rep movsb"); a REP with ECX = 0 still pays the instruction's
+     * microcode start. Most kernel copies are dword aligned and dword sized
+     * (the Savage verifier's DMA_COPY of every 40-byte vertex, the staged
+     * BCI buffers, page copies): they now run one rep movsl instead of
+     * three string instructions. Same bytes, same order, DF clear. */
+    if (head) __asm__ volatile("cld\n\trep movsb" : "+D"(d), "+S"(s), "+c"(head) : : "memory", "cc");
+    __asm__ volatile("cld\n\trep movsl" : "+D"(d), "+S"(s), "+c"(words) : : "memory", "cc");
+    if (n) __asm__ volatile("rep movsb" : "+D"(d), "+S"(s), "+c"(n) : : "memory", "cc");
 }
 
 void *memcpy(void *d, const void *s, size_t n)
@@ -95,9 +102,10 @@ void *memset(void *d, int c, size_t n)
     n -= head;
     words = n >> 2;
     n &= 3u;
-    __asm__ volatile("cld\n\trep stosb" : "+D"(dp), "+c"(head) : "a"(value) : "memory", "cc");
-    __asm__ volatile("rep stosl" : "+D"(dp), "+c"(words) : "a"(value) : "memory", "cc");
-    __asm__ volatile("rep stosb" : "+D"(dp), "+c"(n) : "a"(value) : "memory", "cc");
+    /* fx-q3dm17: zero-count string instructions skipped, as in copy_up. */
+    if (head) __asm__ volatile("cld\n\trep stosb" : "+D"(dp), "+c"(head) : "a"(value) : "memory", "cc");
+    __asm__ volatile("cld\n\trep stosl" : "+D"(dp), "+c"(words) : "a"(value) : "memory", "cc");
+    if (n) __asm__ volatile("rep stosb" : "+D"(dp), "+c"(n) : "a"(value) : "memory", "cc");
     return d;
 }
 #else

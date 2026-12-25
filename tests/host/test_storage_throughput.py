@@ -72,6 +72,8 @@ bool cache_writeback_due(const struct block_cache *c, uint32_t now) {
     return !written && now>=5000;
 }
 void klog(const char *fmt, ...) { (void)fmt; } /* fx-23 writer_busy line */
+/* fx-testerlogs (42859c8a1): ordinary logging, so the raw black box keeps its 1000 ms cadence (250 ms only in diagnostic logging). */
+bool bootlog_diagnostic(void) { return false; }
 unsigned storage_hold_watch(struct storage *arg, uint32_t now) { (void)arg; (void)now; return 0; } /* fx-23 */
 unsigned storage_census_service(struct storage *arg, uint32_t now) { (void)arg; (void)now; return 0; } /* fx-17b */
 /* fx-usbstick round 2 (014d55b9f): one quick-removal pass per writer turn; this

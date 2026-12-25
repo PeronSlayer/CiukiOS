@@ -99,7 +99,7 @@ class DisplayDriverTests(unittest.TestCase):
         # are intentionally private to those recipes).
         recipe_paths = {node.value for node in ast.walk(builder)
                         if isinstance(node, ast.Constant) and isinstance(node.value, str)
-                        and re.fullmatch(r'drivers/video(/[^/]+)+/(?:build|ddx_build)\.py', node.value)}
+                        and re.fullmatch(r'drivers/video(/[^/]+)+/(?:build|ddx_build|uxa_build)\.py', node.value)}
         self.assertTrue({'drivers/video/vesa/build.py', 'drivers/video/s3virge/build.py'} <= recipe_paths)
         for path in sorted(recipe_paths):
             recipe = runpy.run_path(str(ROOT/'src/kernel'/path))
@@ -130,16 +130,37 @@ class DisplayDriverTests(unittest.TestCase):
         # fx-kmod integration admits the complete i740 owner and packages the
         # narrow ViRGE verifier. The i740 donor is historical/test-only; never
         # link both definitions of i740_driver into INTEL.CKM.
-        retired = {'drivers/video/i740/driver.c'}
+        retired = {'drivers/video/i740/driver.c', 'drivers/video/i810/driver.c'}
         self.assertFalse(retired & (set(sources) | module_sources))
         by_name = {module['name']: set(module['sources']) for module in modules}
         self.assertTrue({'drivers/video/i740/ddx.c', 'drivers/video/i740/owner.c',
                          'drivers/video/i740/platform.c'} <= by_name['INTEL.CKM'])
         self.assertIn('drivers/video/historical/s3v_verify.c', by_name['S3.CKM'])
+        # Round 13 packages the whole historical family objects and the
+        # shared original DRI server. Read their actual recipe inventories;
+        # generated original-source build views are outside this in-tree set.
+        historical = runpy.run_path(str(ROOT/'src/kernel/drivers/video/historical/module_build.py'))
+        view = ROOT/'build/unused-inventory-view'
+        packaged = [*historical['shared_sources'](view),
+                    *historical['family_sources'](view, 's3v'),
+                    *historical['family_sources'](view, 'trident'),
+                    *runpy.run_path(str(ROOT/'src/kernel/drivers/video/historical/build.py'))['sources']()]
+        sources.extend(p.relative_to(ROOT/'src/kernel').as_posix() for p in dict.fromkeys(packaged)
+                       if p.is_relative_to(ROOT/'src/kernel'))
         # This alternative translation unit is intentionally absent when
         # the production nouveau61/DDX operation table is linked.
         optional = {'drivers/video/nv2d/nv61_absent.c'} if build['NOUVEAU61_LINK'] else set()
-        self.assertEqual(set(sources) | module_sources | retired | optional, expected)
+        # Round 7 decision R6-D3: the DDX transaction replaces the donor.
+        self.assertTrue({'drivers/video/intelddx/driver.c', 'drivers/video/intelddx/owner.c'} <= by_name['INTEL.CKM'])
+        candidates = set()
+        # fx-intelops round 6: units built inside another recipe unit's
+        # translation unit (the Linux i810 DRM core, part of i810_drm/module.c,
+        # whose recipe i810_drm/build.py lists module.c and services.c only).
+        included = {'drivers/video/i810/i810_drm/core.c': 'drivers/video/i810/i810_drm/module.c'}
+        for unit, host in included.items():
+            self.assertIn(host, sources)
+            self.assertIn('#include "' + unit.rsplit('/', 1)[1] + '"', (ROOT/'src/kernel'/host).read_text())
+        self.assertEqual(set(sources) | module_sources | retired | optional | candidates | set(included), expected)
         self.assertEqual(len(sources), len(set(sources)))
         # Recipe units are linked into their recipe's own combined object
         # (radeon_dri1.o, mach64_dri1.o, ...) under its own prefix.
@@ -340,6 +361,7 @@ class DisplayDriverTests(unittest.TestCase):
             'drivers/video/i740/driver.c',
             'drivers/video/i810/driver.c',
             'drivers/video/i810/memory.c',
+            'drivers/video/i810/gtt_region.c',
             'drivers/video/intel2d/driver.c',
             'drivers/video/intel2d/engine.c',
             'drivers/video/mach64/driver.c',

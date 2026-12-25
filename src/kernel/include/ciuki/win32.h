@@ -2,11 +2,6 @@
 #ifndef CIUKI_WIN32_H
 #define CIUKI_WIN32_H
 #include <ciuki/process.h>
-struct w32_delivery {
-    struct w32_delivery *next;
-    uint32_t flags;
-    bool emergency;
-};
 struct w32_section { uint32_t rva, bytes, offset, raw, flags; };
 struct w32_image {
     uint32_t base, bytes, entry, headers, stack_reserve, stack_commit, count, flags;
@@ -63,7 +58,16 @@ void w32_shared_tick(void);
 bool w32_fault(struct trap_frame *tf, uint32_t address);
 uint32_t w32_exception_code(uint32_t vector, bool privileged, uint16_t control, uint16_t status, uint32_t mxcsr);
 bool w32_sysenter(const uint8_t *code, unsigned bytes);
+unsigned w32_debug_move(const uint8_t *code, unsigned bytes);
 bool w32_privileged(const uint8_t *code, unsigned bytes);
+/* fx-safedisc round 7: `int 2Dh` and `int 2Eh` in an NT-version process
+ * (context.c). NONE: the #GP stays an access violation; RESUME: tf was
+ * updated and the thread resumes there; BREAKPOINT: deliver *exc, whose
+ * address is also the context's Eip. */
+enum { W32_GATE_NONE, W32_GATE_RESUME, W32_GATE_BREAKPOINT };
+#define W32_STATUS_INVALID_SYSTEM_SERVICE 0xC000001Cu
+unsigned w32_nt_gate(bool nt, struct trap_frame *tf, const uint8_t *code, unsigned bytes,
+                     struct ciuki_w32_exception *exc);
 /* fx-cxfpu: merge/apply report a selected caller image with a zero FCW.
  * Diagnostic only: the image is applied, with reserved bits sanitized. */
 #define W32_CONTEXT_FP_ZERO_FLOAT 1u

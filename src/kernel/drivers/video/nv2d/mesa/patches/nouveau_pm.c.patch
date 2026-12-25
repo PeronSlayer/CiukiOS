@@ -1,0 +1,41 @@
+--- a/drivers/gpu/drm/nouveau/nouveau_pm.c
++++ b/drivers/gpu/drm/nouveau/nouveau_pm.c
+@@ -311,7 +311,9 @@
+ static DEVICE_ATTR(performance_level, S_IRUGO | S_IWUSR,
+ 		   nouveau_pm_get_perflvl, nouveau_pm_set_perflvl);
+ 
+-static int
++static void nouveau_sysfs_fini(struct drm_device *dev);
++
++int
+ nouveau_sysfs_init(struct drm_device *dev)
+ {
+ 	struct drm_nouveau_private *dev_priv = dev->dev_private;
+@@ -337,7 +339,7 @@
+ 			NV_ERROR(dev, "failed pervlvl %d sysfs: %d\n",
+ 				 perflvl->id, i);
+ 			perflvl->dev_attr.attr.name = NULL;
+-			nouveau_pm_fini(dev);
++			nouveau_sysfs_fini(dev);
+ 			return ret;
+ 		}
+ 	}
+@@ -660,7 +662,7 @@
+ };
+ #endif
+ 
+-static int
++int
+ nouveau_hwmon_init(struct drm_device *dev)
+ {
+ 	struct drm_nouveau_private *dev_priv = dev->dev_private;
+@@ -712,6 +714,9 @@
+ 	return 0;
+ 
+ error:
++	sysfs_remove_group(&dev->pdev->dev.kobj, &hwmon_attrgroup);
++	sysfs_remove_group(&dev->pdev->dev.kobj, &hwmon_pwm_fan_attrgroup);
++	sysfs_remove_group(&dev->pdev->dev.kobj, &hwmon_fan_rpm_attrgroup);
+ 	NV_ERROR(dev, "Unable to create some hwmon sysfs files: %d\n", ret);
+ 	hwmon_device_unregister(hwmon_dev);
+ 	pm->hwmon = NULL;

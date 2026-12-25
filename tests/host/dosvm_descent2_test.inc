@@ -102,7 +102,7 @@ static void test_descent2_mpu_lean(void)
 }
 
 /* HMI SOS digital driver "sw168s.com" ("HMI DMA Driver For SB16 8 Stereo",
- * device E016h: DESCENT.CFG DigiDeviceID=0xe016, DigiPort=0x220, DigiIrq=7,
+ * device E016h: DESCENT.CFG DigiDeviceID=0xe016, DigiPort=0x220, DigiIrq=5,
  * DigiDma=1), HMIDRV.386 entry 2: header at file offset 31F5h, image at
  * 3225h, 6E2h bytes, SHA-256 ea346e54…c9660f. Entry 0000h jumps to 01E9h,
  * which dispatches call [AX*4+0102h]: 0 init 0229h, 1 uninit 0354h, 2 rate
@@ -175,10 +175,10 @@ static void hmi_sb_start(struct hmi_sb *s, uint32_t address, uint16_t bytes)   /
 }
 static void hmi_sb_isr(struct hmi_sb *s)                   /* 0674h (PM) / 06C0h (RM) */
 {
-    CHECK(dosvm_pic_ack(&s->v->monitor) == 0x0F);              /* IRQ 7 at vector 0Fh */
-    dosvm_audio_irq_enter(s->v, 7);
+    CHECK(dosvm_pic_ack(&s->v->monitor) == 0x0D);              /* IRQ 5 at vector 0Dh */
+    dosvm_audio_irq_enter(s->v, 5);
     (void)a_in(s->v, s->base + 0xE);
-    a_out(s->v, 0x20, 0x67);                                   /* specific EOI, [016Dh]=60h|7 */
+    a_out(s->v, 0x20, 0x65);                                   /* specific EOI, [016Dh]=60h|5 */
 }
 static void hmi_sb_stop(struct hmi_sb *s)                  /* 0372h */
 {
@@ -199,33 +199,33 @@ static void test_descent2_hmi_sb_exit(void)
         v->started = true; v->ticks = g_ticks;
         device_pic_reset(v, 1); a_out(v, 0x21, 0xFD); a_out(v, 0xA1, 0xFF); /* the game's IRQ 1 */
         v->monitor.pic[0].irr = 0;
-        struct hmi_sb s = {v, SB, 0x80, 1, 0, 0, 0, false};
+        struct hmi_sb s = {v, SB, 0x20, 1, 0, 0, 0, false};
         unsigned e_reads, a_reads;
         CHECK(hmi_sb_init(&s, &e_reads, &a_reads) && e_reads == 1 && a_reads == 1);
-        CHECK(v->monitor.pic[0].imr & 0x80);
+        CHECK(v->monitor.pic[0].imr & 0x20);
         uint8_t pcm[4096]; memset(pcm, 0x80, sizeof(pcm)); CHECK(!dosvm_write(v, 0x40000, pcm, sizeof(pcm)));
         hmi_sb_rate(&s, 22050);
         hmi_sb_start(&s, 0x40000, 1024);
-        CHECK(v->audio.sb.x.active && v->audio.sb.x.auto_init && !(v->monitor.pic[0].imr & 0x80));
+        CHECK(v->audio.sb.x.active && v->audio.sb.x.auto_init && !(v->monitor.pic[0].imr & 0x20));
         /* The game's MIDI driver is in UART mode (fx-descent2 round 1). */
         struct hmi_mpu h = {{v, 0, 0}, 0, 0, 0, 0, 0};
         hmi_init(&h); CHECK(!h.err && v->audio.mpu_uart);
         for (unsigned i = 0; !v->audio.sb.causes && i < 60; i++) ms(1);
-        CHECK(v->audio.sb.causes == 1 && v86_irq_pending(&v->monitor) == 7);
+        CHECK(v->audio.sb.causes == 1 && v86_irq_pending(&v->monitor) == 5);
         hmi_sb_isr(&s); CHECK(!v->audio.sb.causes && !v->monitor.pic[0].isr);
         /* Descent's exit: the MIDI driver first (its loops leave only IRQ 1
-         * open: IRQ 7 can become pending, masked, as in fx-gamecal's
+         * open: IRQ 5 can become pending, masked, as in fx-gamecal's
          * imr=fffd), then the digital driver's stop and uninit. */
         if (irq_pending) for (unsigned i = 0; !v->audio.sb.causes && i < 60; i++) ms(1);
         hmi_uninit(&h);
-        CHECK(h.loop1 == 0x3FFFF && h.loop2 == 1 && !v->audio.mpu_uart && !(v->monitor.pic[0].imr & 0x80));
-        if (irq_pending) { CHECK(v86_irq_pending(&v->monitor) == 7); hmi_sb_isr(&s); }
+        CHECK(h.loop1 == 0x3FFFF && h.loop2 == 1 && !v->audio.mpu_uart && !(v->monitor.pic[0].imr & 0x20));
+        if (irq_pending) { CHECK(v86_irq_pending(&v->monitor) == 5); hmi_sb_isr(&s); }
         unsigned waits = s.waits, reads = s.wait_reads, st = v->audio.mpu_diag.rd[1];
         hmi_sb_stop(&s);
         hmi_sb_uninit(&s);
         /* Neither function polls: no SB or MPU read, only the IMR (0650h). */
         CHECK(s.waits == waits && s.wait_reads == reads && v->audio.mpu_diag.rd[1] == st);
-        CHECK(v->audio.sb.x.exit_pending && v->audio.dma.ch[1].masked && (v->monitor.pic[0].imr & 0x80));
+        CHECK(v->audio.sb.x.exit_pending && v->audio.dma.ch[1].masked && (v->monitor.pic[0].imr & 0x20));
         /* Every 0514h wait so far ended at its first read. */
         CHECK(!s.stuck && s.longest == 1 && s.waits == 3 + 4);
         /* The DSP keeps waiting for its masked channel: no IRQ reaches the
@@ -348,10 +348,10 @@ static void test_descent2_abnormal_end(void)
 /* ---- fx-descent2 round 3 ---- */
 
 /* Decision 1: a DPMI client that ends inside its own hardware interrupt
- * handler (DOS/4GW's register dump after a fault in the game's IRQ 7 path,
+ * handler (DOS/4GW's register dump after a fault in the game's IRQ 5 path,
  * fx-dosvm-beta1 section 4) leaves through INT 21h/4Ch, termination type 0;
  * dpmi_terminate's exit_in_irq marks the chain and the outer EXEC return
- * resets the devices (record irq=7). Inside a launcher the mark waits for
+ * resets the devices (record irq=5). Inside a launcher the mark waits for
  * the outer return. */
 static void test_descent2_exit_in_irq(void)
 {
@@ -363,30 +363,30 @@ static void test_descent2_exit_in_irq(void)
         duke_audio_start(v); ms(1); CHECK(d2_running(v));
         enter(v, true); CHECK(in_pm());
         struct dpmi *d = &v->dpmi;
-        d->vec[15] = (struct dpmi_vec){.sel = (uint16_t)cur.tf.cs, .off = 0x720};   /* the client's IRQ 7 handler */
-        device_out(v, 0x21, 0x7F); v->monitor.vif = true;
-        CHECK(dosvm_irq_raise(v->info.key, 7)); step(v, 0x20, 0);
+        d->vec[13] = (struct dpmi_vec){.sel = (uint16_t)cur.tf.cs, .off = 0x720};   /* the client's IRQ 5 handler */
+        device_out(v, 0x21, 0xDF); v->monitor.vif = true;
+        CHECK(dosvm_irq_raise(v->info.key, 5)); step(v, 0x20, 0);
         CHECK(in_pm() && cur.tf.eip == 0x720 && d->depth == 1 && (d->rec[0].flags & DPMI_RF_HWINT) &&
-              d->rec[0].isr_irq == 7);
+              d->rec[0].isr_irq == 5);
         unsigned exit_logs = dpmi_exit_logs;
         cur.tf.eax = 0x4C01; pm_int(v, 0x21);                  /* the end, from inside the handler */
-        CHECK(!in_pm() && !d->clients && dpmi_exit_logs == exit_logs + 1 && strstr(dpmi_exit_log, " irq=7 "));
-        CHECK(v->audio.abnormal_irq == 8 && d2_running(v));
+        CHECK(!in_pm() && !d->clients && dpmi_exit_logs == exit_logs + 1 && strstr(dpmi_exit_log, " irq=5 "));
+        CHECK(v->audio.abnormal_irq == 6 && d2_running(v));
         struct dos_unified *session = d2_bind(v, PSP_SEG);
         d2_term(v, 0x0001);                                    /* type 0, errorlevel 1 */
         if (launcher) {
             duke_exec_return(v, false, 2);
-            CHECK(v->exec_pending == 1 && v->audio.abnormal_irq == 8 && d2_running(v));
+            CHECK(v->exec_pending == 1 && v->audio.abnormal_irq == 6 && d2_running(v));
         }
         duke_exec_return(v, false, 1);
-        if (v->audio.mpu_uart) printf("fx-descent2: an end inside IRQ 7 left the MPU-401 in UART mode\n");
+        if (v->audio.mpu_uart) printf("fx-descent2: an end inside IRQ 5 left the MPU-401 in UART mode\n");
         CHECK(!d2_running(v) && !v->audio.mpu_uart && !v->audio.reset_pending && !v->audio.abnormal_irq);
-        CHECK(v->audio.abnormal_record == (0x80 | 4 | 8 | 8 << 8));
+        CHECK(v->audio.abnormal_record == (0x80 | 4 | 8 | 6 << 8));
         unsigned logs = dosvm_logs; bool printed = false;
         for (unsigned i = 0; i < 16 && !printed; i++) {
             g_ticks += 100; dosvm_audio_log(v);
             printed = dosvm_logs > logs &&
-                strstr(last_dosvm_log, "[dosvm] audio reset cause=abnormal term=0 irq=7 mpu_uart=1 sb_active=1 vm=");
+                strstr(last_dosvm_log, "[dosvm] audio reset cause=abnormal term=0 irq=5 mpu_uart=1 sb_active=1 vm=");
         }
         CHECK(printed && !v->audio.abnormal_record);
         struct hmi_mpu next = {{v, 0, 0}, 0, 0, 0, 0, 0};
@@ -394,8 +394,8 @@ static void test_descent2_exit_in_irq(void)
         g_boot.flags = boot_flags;
         v->unified = NULL; free(session); destroy(v, true); empty();
     }
-    puts("fx-descent2: a client ending inside its IRQ 7 handler (exit_in_irq, type 0) resets MPU-401 UART and DSP "
-         "at the outer EXEC return (record term=0 irq=7), after its launcher's return when nested PASS");
+    puts("fx-descent2: a client ending inside its IRQ 5 handler (exit_in_irq, type 0) resets MPU-401 UART and DSP "
+         "at the outer EXEC return (record term=0 irq=5), after its launcher's return when nested PASS");
 }
 
 /* Decision 2: the HMI MPU-401 poll loops in one exit. The CPU between

@@ -25,6 +25,7 @@
 #include <openssl/evp.h>
 #include <openssl/provider.h>
 #include "mppc_ref.h"
+#include <ciuki/boot_buffers.h>   /* lwip_buffers_reserve (fx-bootmap3) */
 int entropy_get(void *p,size_t n) {return getrandom(p,n,0)!=(ssize_t)n ? -EAGAIN : 0;}
 struct security_subject {struct ciuki_credential c;int refs;bool live;};
 static struct security_subject owner={.c={.uid=10,.session_id=4},.live=true};
@@ -427,6 +428,7 @@ static void offline_checks(void)
 int main(void)
 {
     OSSL_PROVIDER *normal=OSSL_PROVIDER_load(NULL,"default"),*legacy=OSSL_PROVIDER_load(NULL,"legacy");assert(normal && legacy);
+    assert(!lwip_buffers_reserve());   /* fx-bootmap3: kmain's lwIP pools/sync backing first */
     assert(sys_sem_new(&initialized,0)==ERR_OK);assert(!cu_workspace_init());tcpip_init(ready,NULL);assert(sys_arch_sem_wait(&initialized,2000)!=SYS_ARCH_TIMEOUT);sys_sem_free(&initialized);
     assert(tcpip_callback_wait(setup,NULL)==ERR_OK);assert(!net_dialup_init());
 

@@ -41,11 +41,21 @@ struct cp_ui {
     struct cp_ext *ext;                 /* the printers' comments and default sources, read with the config */
     struct cp_page setup_page; unsigned setup_printer;   /* Page Setup's own page and printer while its Printer button shows Properties */
     char prop_comment[CP_COMMENT]; unsigned prop_source;   /* Printer Properties result, stored in the extension record */
+    int prop_paper_explicit;
+    /* fx-pointprint c30 (appended): Set&up... on the Details page of a printer bound to an installed Windows driver, as Windows
+     * 98 offers the driver's own setup dialog for a Windows 3.x driver. The caller runs it (cp_setup_start/cp_setup_poll) and
+     * reports the end with cp_ui_driver_setup_done; NULL: no button. */
+    int (*driver_setup)(void *ctx, unsigned printer);      /* 0 started, or -errno */
+    void *driver_setup_ctx;
+    int setup_shown, setup_running;
 };
 void cp_ui_setup(struct cp_ui *, struct du_ui *);
 /* Printer defaults, General/Details/Paper fields; result is 1 on OK.
  * The caller persists p->config->printers[printer] off the UI thread. */
 void cp_ui_properties(struct cp_ui *, struct du_ui *, unsigned printer);
+/* fx-pointprint c30: the driver's setup started by driver_setup ended: result as cp_setup_poll (1 stored, 2 cancelled, -1 failed
+ * with error). An open Printer Properties dialog takes the new orientation and paper of the stored DEVMODE (cp_devmode_page). */
+void cp_ui_driver_setup_done(struct cp_ui *, struct du_ui *, int result, int error);
 void cp_ui_text(struct cp_ui *, struct du_ui *, const char *, const char *, size_t);
 void cp_ui_image(struct cp_ui *, struct du_ui *, const char *, const uint32_t *, unsigned, unsigned);
 /* Print dialog for a formatted document; `initial` (may be NULL) is the paper and margins the document was set up with. */
@@ -64,4 +74,7 @@ void cp_ui_document(struct cp_ui *, struct du_ui *, const char *, void *,
 int cp_ui_event(struct cp_ui *, struct du_ui *, const struct du_event *);
 void cp_ui_poll(struct cp_ui *, struct du_ui *);
 void cp_ui_destroy(struct cp_ui *);
+/* The text for an error of the print path; ENOTSUP (a printer bound to a Windows 98 driver that has no driver host yet: only RAW
+ * reaches it, cp_bound_check) names the cause instead of the generic errno text. */
+const char *cp_error_text(int err);
 #endif

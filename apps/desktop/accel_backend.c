@@ -178,7 +178,13 @@ static int engine_call(struct desktop *d, struct ciuki_accel_request *q)
 {
     q->size=sizeof(*q); q->generation=d->accel_generation;
     if (q->operation==CIUKI_ACCEL_COPY || q->operation==CIUKI_ACCEL_WRITE) q->background=d->vram_epoch;
-    return d->accel ? d->accel(d->display,q) : -ENOSYS;
+    uint64_t before=d->workload_trace && d->time_ns ? d->time_ns() : 0;
+    int e=d->accel ? d->accel(d->display,q) : -ENOSYS;
+    int saved=errno;
+    DESK_TRACE(d,DT_CALL,1u+q->operation,before,d->time_ns ? d->time_ns() : 0);
+    DESK_TRACE(d,DT_ACCEL,q->operation,q->rect.src_x,q->rect.src_y,q->rect.dst_x,q->rect.dst_y,
+        q->rect.width,q->rect.height,q->colour,q->background,q->generation,e);
+    errno=saved; return e;
 }
 static int engine_prepare_solid(void *ctx, uint32_t fg)
 {
@@ -586,6 +592,18 @@ void desk_accel_vblank(struct desktop *d, int top)
     }
     kernel_vblank(d,s);
 }
+/* Establish a first retrace anchor before playback. Without an anchor a
+ * first concurrent move can spend almost a refresh in VerticalRetraceWait
+ * and still owe its engine marker. The wait remains real click/preparation
+ * latency, rather than consuming a moving frame's work allowance. */
+void desk_accel_prepare_timing(struct desktop *d)
+{
+    if (!d->time_ns || !d->hw_cursor || !d->accel || !(d->accel_caps&1u)) return;
+    struct desk_accel_state *s=state(d);
+    if (!s || s->blank_ns || s->vblank_off || desk_accel_select(d)!=&desk_accel_engine || !desk_accel_engine.vblank) return;
+    timing_ensure(d,s);
+    kernel_vblank(d,s);
+}
 /* fx-deskaccel round 6 (accel_backend.h): the move copy's wait, scheduled
  * against the beam instead of always waiting for the next retrace. */
 void desk_accel_copy_wait(struct desktop *d, int top, int bottom, uint64_t lead_px)
@@ -877,6 +895,7 @@ static void slot_save(ScreenPtr screen, ExaOffscreenArea *area)
     struct desk_accel_state *s=screen->owner; struct desktop *d=s->desktop;
     int slot=(int)(uintptr_t)area->privData-1;
     if (slot<0 || slot>=DESK_VRAM_ENTRIES) return;
+    DESK_TRACE(d,DT_ALLOCATION,0,slot,area->offset,area->size,d->vram_epoch);
     free(d->vram[slot].shadow); memset(&d->vram[slot],0,sizeof(d->vram[slot]));
     s->area[slot]=NULL; s->stats.areas_evicted++;
 }
@@ -902,6 +921,7 @@ uint32_t desk_accel_place(struct desktop *d, int slot, uint32_t rows, int keep)
     exa_owner=NULL;
     if (!a) { s->stats.place_failures++; return UINT32_MAX; }
     s->area[slot]=a; s->stats.areas_allocated++;
+    DESK_TRACE(d,DT_ALLOCATION,1,slot,a->offset,a->size,d->vram_epoch);
     return (uint32_t)a->offset/s->row_bytes;
 }
 /* ---------------------------------------------------------------------

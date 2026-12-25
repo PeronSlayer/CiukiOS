@@ -1,0 +1,29 @@
+CiukiOS fx-gtaperf, Mesa 7.11.2. See third_party/mesa-7.11.2/CORE-PATCHES.md.
+
+--- a/src/mesa/main/get.c
++++ b/src/mesa/main/get.c
+@@ -590,5 +590,5 @@
+    { GL_NORMAL_ARRAY_STRIDE, ARRAY_INT(Normal.Stride), NO_EXTRA },
+    { GL_COLOR_ARRAY, ARRAY_BOOL(Color.Enabled), NO_EXTRA },
+-   { GL_COLOR_ARRAY_SIZE, ARRAY_INT(Color.Size), NO_EXTRA },
++   { GL_COLOR_ARRAY_SIZE, LOC_CUSTOM, TYPE_INT, NO_OFFSET, NO_EXTRA },
+    { GL_COLOR_ARRAY_TYPE, ARRAY_ENUM(Color.Type), NO_EXTRA },
+    { GL_COLOR_ARRAY_STRIDE, ARRAY_INT(Color.Stride), NO_EXTRA },
+@@ -934,5 +934,5 @@
+    { GL_SECONDARY_COLOR_ARRAY_STRIDE_EXT, ARRAY_INT(SecondaryColor.Stride),
+      extra_EXT_secondary_color },
+-   { GL_SECONDARY_COLOR_ARRAY_SIZE_EXT, ARRAY_INT(SecondaryColor.Size),
++   { GL_SECONDARY_COLOR_ARRAY_SIZE_EXT, LOC_CUSTOM, TYPE_INT, NO_OFFSET,
+      extra_EXT_secondary_color },
+
+@@ -1406,4 +1406,10 @@
+
+    switch (d->pname) {
++   case GL_COLOR_ARRAY_SIZE:
++   case GL_SECONDARY_COLOR_ARRAY_SIZE_EXT:
++      array = d->pname == GL_COLOR_ARRAY_SIZE ? &ctx->Array.ArrayObj->Color
++                                              : &ctx->Array.ArrayObj->SecondaryColor;
++      v->value_int = array->Format == GL_BGRA ? GL_BGRA : array->Size;
++      break;
+    case GL_TEXTURE_1D:
+    case GL_TEXTURE_2D:

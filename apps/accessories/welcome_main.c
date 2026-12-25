@@ -12,20 +12,12 @@
 #include <string.h>
 
 struct welcome_main { struct du_window window; struct du_ui ui; struct welcome_app app; uint32_t serial; };
-static int load(void *ctx, int *show, struct welcome_registration *r)
+static int load(void *ctx, int *show)
 {
     (void)ctx;
     struct reg_root *root = reg_open_root("Desktop"); if (!root) return -errno;
-    /* fx-animfluid round 5: the three reads from one snapshot (reg_hold); a
-     * refused hold reads unheld, as before. */
-    int held = !reg_hold(root);
     int value;
     if (!reg_get_bool(root, WELCOME_KEY, WELCOME_SHOW_VALUE, &value)) *show = !!value;
-    size_t n = sizeof(r->owner);
-    if (reg_get_string(root, WELCOME_REGISTRATION_KEY, WELCOME_OWNER_VALUE, r->owner, &n)) r->owner[0] = 0;
-    n = sizeof(r->organization);
-    if (reg_get_string(root, WELCOME_REGISTRATION_KEY, WELCOME_ORGANIZATION_VALUE, r->organization, &n)) r->organization[0] = 0;
-    if (held) reg_release(root);
     reg_close_root(root); return 0;
 }
 static int save_show(void *ctx, int show)
@@ -33,14 +25,6 @@ static int save_show(void *ctx, int show)
     (void)ctx;
     struct reg_root *root = reg_open_root("Desktop"); if (!root) return -errno;
     int r = reg_set_bool(root, WELCOME_KEY, WELCOME_SHOW_VALUE, show) ? -errno : 0;
-    reg_close_root(root); return r;
-}
-static int save_registration(void *ctx, const struct welcome_registration *reg)
-{
-    (void)ctx;
-    struct reg_root *root = reg_open_root("Desktop"); if (!root) return -errno;
-    int r = reg_set_string(root, WELCOME_REGISTRATION_KEY, WELCOME_OWNER_VALUE, reg->owner) ||
-            reg_set_string(root, WELCOME_REGISTRATION_KEY, WELCOME_ORGANIZATION_VALUE, reg->organization) ? -errno : 0;
     reg_close_root(root); return r;
 }
 /* A DESK_LAUNCH request; the desktop admits only Welcome's fixed requests
@@ -73,7 +57,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "welcome: desktop connection failed: %s\n", strerror(errno)); free(m); return 1;
     }
     static struct welcome_host host;
-    host = (struct welcome_host){ .ctx = m, .load = load, .save_show = save_show, .save_registration = save_registration, .launch = launch };
+    host = (struct welcome_host){ .ctx = m, .load = load, .save_show = save_show, .launch = launch };
     du_help_topic(&m->ui, "welcome-screen");
     welcome_attach(&m->app, &m->ui, &host);
     if (test) du_window_move(&m->window, 24, 40);

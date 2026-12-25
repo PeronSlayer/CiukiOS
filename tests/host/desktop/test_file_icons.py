@@ -436,6 +436,7 @@ class FileIconTests(unittest.TestCase):
             'Q3Ademo/noicon.exe': fx.pe([]),
             'GAMES/DOOM/DOOM.COM': b'\xb4\x4c\xcd\x21',
             'Programs/calc': b'\x7fELF native calc fixture',
+            'Programs/hwreport': b'\x7fELF native hwreport fixture',
             'Programs/unknown-native': b'\x7fELF native fixture without a Start menu mapping',
             'Q3Ademo/readme.txt': b'readme',
             'Windows/Start Menu/Programs/Quake 3 Arena Demo/quake3.lnk': fx.ciuki_link('Quake III', 'C:\\Q3Ademo\\quake3.exe'),
@@ -445,6 +446,12 @@ class FileIconTests(unittest.TestCase):
             'Documents/Desktop/Games.lnk': fx.ciuki_link('Games', '/Games'),
             'Documents/Desktop/Calculator.lnk': fx.ciuki_link('Calculator', '/Programs/calc'),
             'Documents/Desktop/Doom.lnk': fx.ciuki_link('Doom', '/Programs/dosbox', arguments='doom'),
+            # fx-startcollect: the seeded System Tools shortcut, a plain Hardware Report one and another argument.
+            'Windows/Start Menu/Programs/Accessories/System Tools/Collect logs for CiukiOS.lnk':
+                fx.ciuki_link('Collect logs for CiukiOS', '/Programs/hwreport', arguments='--collect'),
+            'Windows/Start Menu/Programs/Accessories/System Tools/Hardware Report.lnk':
+                fx.ciuki_link('Hardware Report', '/Programs/hwreport'),
+            'Documents/Desktop/Rescue report.lnk': fx.ciuki_link('Rescue report', '/Programs/hwreport', arguments='--rescue'),
             'Documents/Desktop/chain.lnk': fx.ciuki_link('Chain', 'C:\\Documents\\Desktop\\Half-Life.lnk'),
             'SIERRA/Half-Life/hl.exe': fx.pe([(101, other)]),
             'GAMES/DOOM/DOOM.EXE': fx.dos_exe(),
@@ -497,6 +504,10 @@ class FileIconTests(unittest.TestCase):
             check('/Documents/Desktop/Games.lnk', 0, 'type:folder')
             check('/Documents/Desktop/Calculator.lnk', 0, 'program:calc')
             check('/Documents/Desktop/Doom.lnk', 0, 'menu:game')
+            tools = '/Windows/Start Menu/Programs/Accessories/System Tools/'
+            check(tools + 'Collect logs for CiukiOS.lnk', 0, 'tool:collect-logs')    # fx-startcollect
+            check(tools + 'Hardware Report.lnk', 0, 'program:hwreport')
+            check('/Documents/Desktop/Rescue report.lnk', 0, 'program:hwreport')
             check('/GAMES/DOOM/doom.pif', 1, 'type:executable', red32, '/GAMES/DOOM/DOOM.ICO')
             check('/GAMES/DOOM/plain.pif', 1, 'type:executable', file='/GAMES/DOOM/DOOM.EXE')   # DOS: no icon
             r = parse(self.run_tool('resolve', '/GAMES/DOOM/plain.pif', -1, 32, env=env))
@@ -520,7 +531,8 @@ class FileIconTests(unittest.TestCase):
             keys = ['/Q3Ademo/quake3.exe', '/Q3Ademo/quake3.exe|1', '/Documents/notes.txt', '/missing.exe', readme,
                     '/Programs/calc', '/Programs/unknown-native', '/Q3Ademo/noicon.exe', '/GAMES/DOOM/DOOM.COM']
             for mode in ('sync', 'worker'):
-                out = self.run_tool('cache', mode, *keys, 'link:/Windows/Start Menu/Programs/Quake 3 Arena Demo/quake3.lnk', env=env)
+                out = self.run_tool('cache', mode, *keys, 'link:/Windows/Start Menu/Programs/Quake 3 Arena Demo/quake3.lnk',
+                                    'link:/Windows/Start Menu/Programs/Quake 3 Arena Demo/second.lnk', env=env)
                 lines = {line.split(' key=', 1)[1]: parse(line.split(' key=', 1)[0]) for line in out.splitlines() if ' key=' in line}
                 self.assertEqual((lines['/Q3Ademo/quake3.exe']['fnv16'], lines['/Q3Ademo/quake3.exe']['fnv32']),
                                  (f'{red16:08x}', f'{red32:08x}'), mode)
@@ -546,6 +558,13 @@ class FileIconTests(unittest.TestCase):
                 link = lines['/Windows/Start Menu/Programs/Quake 3 Arena Demo/quake3.lnk']
                 self.assertEqual((link['own'], link['shortcut']), ('1', '1'))
                 self.assertNotIn(link['fnv32'], (f'{red32:08x}', '00000000'))         # the overlay is composed
+                # fx-areafix item 6: a shortcut without an IconLocation shows its target's icon (Microsoft,
+                # Shell Links, "Shortcut icons"): the location is the target's own; one with its own index differs.
+                second = lines['/Windows/Start Menu/Programs/Quake 3 Arena Demo/second.lnk']
+                self.assertTrue(lines['/Q3Ademo/quake3.exe']['loc'].endswith('quake3.exe,0'), lines['/Q3Ademo/quake3.exe'])
+                self.assertEqual(link['loc'], lines['/Q3Ademo/quake3.exe']['loc'])
+                self.assertTrue(second['loc'].endswith('quake3.exe,-2'), second)
+                self.assertEqual(lines['/Documents/notes.txt']['loc'], '-')
                 stats = parse(next(line for line in out.splitlines() if line.startswith('stats')))
                 self.assertEqual(stats['refused'], '0')
                 if mode == 'worker':

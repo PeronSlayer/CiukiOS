@@ -163,7 +163,9 @@ class InstalledKernelTests(unittest.TestCase):
         self.assertEqual(manifest["kernel_full_sha256"], clock["kernel_sha256"])
         self.assertEqual(manifest["kernel_full_bytes"], len(full_bytes))
         self.assertEqual(manifest["kernel_loader_limit"], 0x1000000)
-        self.assertEqual(manifest["kernel"], str(full))
+        # fx-relaudit round 2: repository-relative, no build-host directory.
+        self.assertEqual(manifest["kernel"], full.relative_to(ROOT).as_posix())
+        self.assertNotIn(str(ROOT), (self.work / "build-manifest.json").read_text())
         self.assertEqual(manifest["schema_version"], 1)
 
     def test_manifest_without_installed_arguments_describes_one_kernel(self):

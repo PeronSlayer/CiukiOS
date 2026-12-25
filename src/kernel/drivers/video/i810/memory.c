@@ -17,6 +17,17 @@ void i810_dma_free(uint32_t physical)
 {
     for (unsigned i=0;i<I810_PRIVATE_PAGES;i++) mm_free(physical+i*4096u,MM_DMA);
 }
+/* Pageable application surfaces never use this path. These physical pages
+ * back the display owner's revocable, DMA-pinned GGTT surface heap. */
+void *i810_resident_allocate(uint32_t page_count,uint32_t *physical)
+{
+    *physical=page_count?pmm_alloc_normal_run(page_count):0;
+    if(!*physical)return NULL;
+    mm_claim(*physical,page_count,MM_DMA);
+    return P2V(*physical);
+}
+void i810_resident_free(uint32_t physical,uint32_t pages)
+{for(uint32_t i=0;i<pages;i++)mm_free(physical+i*4096u,MM_DMA);}
 void i810_dma_publish(void)
 {
     /* i810's Linux AGP/cache publication uses a global CPU cache flush.

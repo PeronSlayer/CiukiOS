@@ -2,8 +2,12 @@
 
 The SDK builds static i686 ELF programs against full newlib 4.5.0.20241231.
 The kernel ABI remains defined solely by `src/kernel/include/ciuki/abi.h`.
-This document records the f2-06 port recipe and host evidence; guest acceptance
-and resource measurements on 128/256/512 MiB machines remain lead-owned.
+The current API includes pipes, IPv4 sockets, readiness polling, entropy,
+regional formatting and local time. The sections labelled f2-06 and f2-07
+retain the original port's measurements. Guest acceptance and resource
+measurements on 128/256/512 MiB machines remain lead-owned. See the
+[developer guide](developer-guide.md) for CiukIDE and the installed compiler,
+and the [generated API reference](developer-api.md) for public headers.
 
 ## Build offline
 
@@ -17,8 +21,7 @@ systemd-run --user --scope -p MemoryMax=3G -p MemorySwapMax=1G -- \
 ```
 
 `make sdk SDK_ARGS='--archive /path/to/newlib-4.5.0.20241231.tar.gz --jobs 2'`
-uses that same capped recipe. The implementer runs the script directly under
-the directive's explicit sandbox exception, without QEMU or systemd.
+uses that same capped recipe.
 All temporary files, configure outputs and compiler intermediates are placed
 inside `build/tools/ciuki-sdk/`; the script never downloads sources or uses
 `/tmp`. A missing archive, wrong digest, changed/unrecorded patch, unpinned tool
@@ -54,21 +57,31 @@ to the repository root. Link maps accompany the ELF files.
 Public pthread types and constants come from the ABI; compiler TLS is excluded.
 Use pthread keys for thread-local application data. `ciuki_spawn` takes a path,
 argv, envp, explicit fd mappings, mapping count and flags, and returns a PID or
--1/errno. Surface, input, display and channel interfaces are in `ciuki/surface.h`
+-1/errno. `ciuki_spawn_cwd` additionally takes a child working directory;
+NULL inherits the parent's. Surface, input, display and channel interfaces are in `ciuki/surface.h`
 and `ciuki/channel.h`. The generated `ciuki/raw.h` exports untranslated u32
 results with six u32 register arguments; omitted registers are passed as zero.
 Most programs should use the typed wrappers instead.
 
-Only C/POSIX locales and UTC are supported. `/` is the boot volume and temporary
-files live under `/tmp` in the guest. `tmpnam` only produces a name; it does not
+The initial locale is C. `setlocale(LC_ALL, "")` selects environment or
+Regional Settings; the port supports C/POSIX, en_US and it_IT formatting.
+`localtime`, `mktime` and `tzset` follow TZ or the system zone. System time
+zone and clock operations use `<ciuki/timezone.h>` and require the appropriate
+authority for changes. `/` is the boot volume and temporary files live under
+`/tmp` in the guest. `tmpnam` only produces a name; it does not
 reserve it. Use `mkstemp` or `tmpfile` to create temporary files. A console fd is
 a byte stream; `isatty` returns zero/ENOTTY for it.
 
 Fork/vfork/_Fork and exec variants return -1/ENOSYS. `system(NULL)` returns zero;
-`system(command)` and `popen` fail with ENOSYS. OS entropy, permission-changing and link/pipe
-compatibility entry points also fail visibly. Sockets/DNS, terminals/termios,
-sessions, job control, poll/select, POSIX spawn, file-backed/shared/fixed mmap,
-dynamic loading/PIE, compiler TLS, cancellation, robust/process-shared mutexes,
+`system(command)` and `popen` fail with ENOSYS. Permission-changing and
+hard/symbolic-link compatibility entry points also return ENOSYS.
+`pipe()` creates a pollable byte stream; message channels remain a separate
+interface. `getentropy()` accepts up to 256 bytes and returns EAGAIN until
+kernel entropy is ready. `ciuki_entropy_wait()` retries EAGAIN with sleeps.
+The IPv4 socket and readiness interfaces are described below.
+Terminals/termios, sessions, job control, POSIX spawn, file-backed/shared/fixed mmap,
+dynamic loading/PIE, compiler TLS, cancellation, mutex owner-death recovery,
+process-shared mutexes,
 priority inheritance, rwlocks, realtime queues, alternate signal stacks,
 setcontext and process timers remain excluded. The SDK does not advertise
 complete POSIX option groups. Except for `_exit`, read/write, kill, sigaction
@@ -138,9 +151,10 @@ multithreading and retargetable locks are enabled. Newlib's internal file-positi
 and offset types are widened with the machine type overlay, and public types
 are checked against the ABI. The separate system port supplies posix_memalign
 and validates C17 aligned_alloc, since the generic POSIX directory is excluded.
-UTC-only timezone hooks prevent newlib from applying a user-supplied TZ offset.
+The original f2-06 recipe used UTC-only hooks. The current hooks in
+`sdk/libciuki/tz.c` apply TZ or the configured system zone.
 
-## Evidence and integration limits
+## Original f2-06 evidence and integration limits
 
 The build runs its wrapper self-test and host checks. Both hello-world and
 libc_smoke are inspected with llvm-readelf/llvm-objdump and the production
@@ -334,5 +348,7 @@ localhost and passive/loopback null-node handling are supported.
 UDP payloads above 1472 bytes, TCP requests above 32768 bytes, IPv6, raw sockets,
 multicast membership, fragmented IP, OOB and unlisted options are unsupported.
 Poll supports files/directories, channels, input queues and sockets; valid
-surfaces, grants and other device controls report POLLNVAL. No configuration UI,
-TLS security claim or native-game runtime qualification follows from this API.
+surfaces, grants and other device controls report POLLNVAL. Applications that
+need TLS must use a TLS library and verify certificates. Network configuration
+uses the privileged `<ciuki/net.h>` interface and the Control Panel. Socket
+availability alone does not establish program or network qualification.

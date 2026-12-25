@@ -155,6 +155,10 @@ def chm(compressed=False, rich=False, pressure=False, extras=None):
     raw=bytearray(); items=[]
     for name,contents in sorted(members.items()):
         items.append((name,1 if compressed else 0,len(raw),len(contents))); raw+=contents
+    # fx-triwin32: every folder has its own empty entry; ITSS enumerates a
+    # storage (HHCTRL's full-text search) from it (chm_lib.c chm_enumerate_dir).
+    for folder in sorted({name[:at+1] for name in members for at,c in enumerate(name) if c=='/'}):
+        items.append((folder,0,0,0))
     if compressed:
         raw+=bytes(32768-len(raw))
         bits='0'+'011'+format(len(raw)>>8,'016b')+format(len(raw)&255,'08b')
@@ -162,10 +166,15 @@ def chm(compressed=False, rich=False, pressure=False, extras=None):
         packed=b''.join(u16(int(bits[i:i+16],2)) for i in range(0,len(bits),16))
         stream=packed+u32(1)*3+bytes(raw)
         raw=bytearray()
+        # fx-triwin32: one window per reset, and a reset table. libmspack only
+        # prefers the table (sdk/win32/lz32/mspack/chmd.c); Wine's ITSS
+        # (chm_lib.c) reads no compressed member without it.
         for name,contents in {
             '::DataSpace/Storage/MSCompressed/Content':stream,
-            '::DataSpace/Storage/MSCompressed/ControlData':u32(6)+b'LZXC'+u32(2)+u32(1)+u32(1)+u32(0)+u32(0),
-            '::DataSpace/Storage/MSCompressed/SpanInfo':u64(32768)}.items():
+            '::DataSpace/Storage/MSCompressed/ControlData':u32(6)+b'LZXC'+u32(2)+u32(1)+u32(1)+u32(1)+u32(0),
+            '::DataSpace/Storage/MSCompressed/SpanInfo':u64(32768),
+            '::DataSpace/Storage/MSCompressed/Transform/{7FC28940-9D31-11D0-9B27-00A0C91E9C7C}/InstanceData/ResetTable':
+                u32(2)+u32(1)+u32(8)+u32(0x28)+u64(32768)+u64(len(stream))+u64(32768)+u64(0)}.items():
             items.append((name,0,len(raw),len(contents))); raw+=contents
     entries=b''.join(encint(len(name.encode()))+name.encode()+encint(section)+encint(offset)+encint(size)
                      for name,section,offset,size in sorted(items))

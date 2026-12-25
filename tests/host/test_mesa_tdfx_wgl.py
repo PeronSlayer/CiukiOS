@@ -4,6 +4,7 @@ DRM module, verifier and transport -> chip model, with the Half-Life H1 GL
 harness. ASan/UBSan with leak detection, or --ubsan for the UBSan tier."""
 from pathlib import Path
 import importlib.util
+import os
 import runpy
 import subprocess
 import sys
@@ -35,6 +36,9 @@ flags = ['-std=c17', '-O1', '-g', '-D_GNU_SOURCE', '-D__user=', '-DW32_HOST_MODE
          '-I' + str(ROOT), '-I' + str(ROOT / 'src/kernel/include'), '-I' + str(ROOT / 'sdk/win32/include'),
          '-I' + str(ROOT / 'sdk/libgl/vendor/include'), '-I' + str(ROOT / 'sdk/mesa'), '-I' + str(ROOT / 'tests/host'),
          '-I' + str(ROOT / 'third_party/linux-savage-drm'), '-I' + str(ROOT / 'third_party/libdrm-headers')]
+if os.environ.get('CIUKI_SKIP_H1') == '1':
+    flags.append('-DCIUKI_SKIP_H1')
+    print('SKIP: Half-Life H1 states; lead reruns without CIUKI_SKIP_H1', flush=True)
 units = [ROOT / 'tests/host/mesa_tdfx_wgl_test.c', ROOT / 'src/kernel/drivers/video/drm/drm.c']
 units += [ROOT / 'src/kernel/drivers/video/tdfx' / n for n in ('mesa_drm.c', 'mesa_owner.c', 'mesa_transport.c')]
 units += list((ROOT / 'sdk/win32/opengl32').glob('*.c'))
@@ -42,6 +46,12 @@ units += [ROOT / 'sdk/win32/gdi32' / n for n in gdi32.SOURCES if n not in ('comp
 units += [ROOT / 'sdk/win32/services/bytes.c', ROOT / 'tests/host/win32/gdi32/support.c',
           ROOT / 'tests/host/win32/no_environment.c', ROOT / 'sdk/libgl/software/renderer.c']
 binary = out / 'mesa_tdfx_wgl_test'
+if '--sli' in sys.argv:
+    binary = out / 'mesa_tdfx_wgl_sli_test'
+    flags += ['-DTDFX_MESA_SLI', '-DTDFX_MODEL_SLI_RASTER', '-Wno-unused-parameter',
+              '-Wno-unused-variable', '-Wno-unused-but-set-variable', '-Wno-uninitialized']
+    np = ROOT / 'third_party/glide3x/ciuki'
+    units += [np / s for s in ('napalm.c', 'gen/napalm_upstream.c', 'napalm_pack.c', 'gen/napalm_pack_upstream.c')]
 subprocess.run(['clang', *flags, *map(str, units), *map(str, linux_objs), str(lib), str(small), '-lm', '-pthread',
                 '-o', str(binary)], check=True)
 subprocess.run([str(binary)], check=True)

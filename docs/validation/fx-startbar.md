@@ -1,6 +1,6 @@
 # fx-startbar: a thinner top bar with the Start tab integrated
 
-Directive: `docs/directives/fx-startbar.md` (owner request 2026-11-17: a
+Directive: `docs/directives/fx-startbar.md` (in git history) (owner request 2026-11-17: a
 thinner bar and the Start button integrated into it; owner sketch
 `build/codex/5.png`, lead mockup `build/codex/startbar-mockup.png`).
 

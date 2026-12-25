@@ -4,6 +4,7 @@
 #include <w32/kernel32.h>
 #include "../../sdk/win32/audio/mci.h"
 #include "cdplayer_model.h"
+#include <w32/ui_language.h>   /* upd13b: Windows 98 Italian wording in an Italian session */
 extern char *W32API GetCommandLineA(void);
 extern HANDLE W32API GetModuleHandleA(const char *);
 extern void W32API ExitProcess(uint32_t);
@@ -52,7 +53,7 @@ static uint32_t send(void *ctx,const char *s,char *out,uint32_t cap)
 }
 static void error(HWND h,uint32_t e)
 {
-    if (e) { char text[160]; if (!mciGetErrorStringA(e,text,sizeof(text))) cdp_text(text,"The CD operation failed."); MessageBoxA(h,text,"CD Player",0x10); }
+    if (e) { char text[160]; if (!mciGetErrorStringA(e,text,sizeof(text))) cdp_text(text,W32_TEXT("The CD operation failed.","Operazione sul CD non riuscita.")); MessageBoxA(h,text,W32_TEXT("CD Player","Lettore CD"),0x10); }
 }
 /* The UI snapshot can predate a replacement while a request is pending.
  * Query the refreshed driver's TOC identity on the worker, including before
@@ -113,7 +114,7 @@ static int device_start(HWND h,unsigned operation,const char *command)
     cdp_text(io.open,open_command);
     cdp_text(io.command,command ? command : "");
     io_thread=CreateThread(0,65536,device_work,0,0,0);
-    if (!io_thread) SetWindowTextA(display,"The CD worker could not be started.");
+    if (!io_thread) SetWindowTextA(display,W32_TEXT("The CD worker could not be started.","Impossibile avviare il controllo del CD."));
     return io_thread!=0;
 }
 static void command(HWND h,const char *s) { (void)device_start(h,IO_COMMAND,s); }
@@ -161,16 +162,15 @@ static void device_poll(HWND h,int query)
         if (io.operation==IO_OPEN || io.operation==IO_REFRESH || io.media_changed || !cd.tracks) {
             SetWindowTextA(artist_edit,cd.artist); SetWindowTextA(title_edit,cd.title); show_tracks();
         }
-        if (io.error==MCIERR_DEVICE_NOT_READY || (!io.error && !cd.tracks)) SetWindowTextA(display,"No disc");
+        if (io.error==MCIERR_DEVICE_NOT_READY || (!io.error && !cd.tracks)) SetWindowTextA(display,W32_TEXT("No disc","Nessun disco"));
         else if (io.error) {
             /* Automatic open/refresh/poll failures never steal focus. */
             if (io.operation==IO_PLAY || io.operation==IO_COMMAND) error(h,io.error);
-            else SetWindowTextA(display,"CD drive unavailable");
+            else SetWindowTextA(display,W32_TEXT("CD drive unavailable","Unit\xe0 CD non disponibile"));
         } else if (io.operation==IO_POSITION && !io.media_changed) {
-            char text[160]; char *s=cdp_track(cdp_text(text,"Track "),cd.track);
-            s=cdp_text(s,"    "); s=cdp_text(s,io.position); s=cdp_text(s," / ");
-            cdp_text(s,cd.length[cd.track]); SetWindowTextA(display,text);
-        } else SetWindowTextA(display,cd.track ? "Audio CD" : "No audio tracks");
+            char text[160]; cdp_display(text,cd.track,io.position);
+            SetWindowTextA(display,text);
+        } else SetWindowTextA(display,cd.track ? W32_TEXT("Audio CD","CD audio") : W32_TEXT("No audio tracks","Nessuna traccia audio"));
         if (!io.error && io.operation==IO_OPEN && cd.track) { play(h); return; }
     }
     if (advance_pending) { advance_pending=0; if (cdp_advance(&cd,1,1)) { play(h); return; } }
@@ -199,8 +199,10 @@ static LRESULT W32API window_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp)
                 selection();
             }
             break;
-        case 9: cd.repeat^=1; SetWindowTextA(repeat_button,cd.repeat ? "Repeat: On" : "Repeat: Off"); break;
-        case 10: cd.random^=1; SetWindowTextA(random_button,cd.random ? "Random: On" : "Random: Off"); break;
+        /* upd13b: check boxes, as Windows 98 CD Player's Continuous Play and Random Order (a push button whose
+         * caption carried "On"/"Off" broke design-language principle 4). BM_GETCHECK. */
+        case 9: cd.repeat=SendMessageA(repeat_button,0xf0,0,0)==1; break;
+        case 10: cd.random=SendMessageA(random_button,0xf0,0,0)==1; break;
         case 11: refresh(h); break;
         case 15:
             if (!cd.track) break;
@@ -208,7 +210,7 @@ static LRESULT W32API window_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp)
             GetWindowTextA(title_edit,cd.title,sizeof(cd.title));
             GetWindowTextA(name_edit,cd.names[cd.track],sizeof(cd.names[cd.track]));
             if (!cdp_database_save(&cd,&database,database_section,sizeof(database_section)))
-                MessageBoxA(h,"The disc names could not be saved. Your edits are still in this window.","CD Player",0x10);
+                MessageBoxA(h,W32_TEXT("The disc names could not be saved. Your edits are still in this window.","Impossibile salvare i nomi del disco. Le modifiche sono ancora in questa finestra."),W32_TEXT("CD Player","Lettore CD"),0x10);
             show_tracks(); break;
         }
         return 0;
@@ -263,7 +265,7 @@ void W32API entry(void)
     WNDCLASSA wc={0}; wc.lpfnWndProc=window_proc; wc.hInstance=instance;
     wc.hbrBackground=(HBRUSH)(uintptr_t)16; wc.lpszClassName="CiukiCDPlayer";
     if (!RegisterClassA(&wc)) ExitProcess(1);
-    HWND h=CreateWindowExA(0,wc.lpszClassName,"CD Player",0x00ca0000u,100,100,480,470,0,0,instance,0);
+    HWND h=CreateWindowExA(0,wc.lpszClassName,W32_TEXT("CD Player","Lettore CD"),0x00ca0000u,100,100,540,470,0,0,instance,0);
     if (!h) ExitProcess(1);
     /* Without --slot=N the first CD drive, as Windows CD Player opens; slot 0
      * is not always a CD (acc-accounts 2026-10-29: the drive was slot 2 and
@@ -271,22 +273,23 @@ void W32API entry(void)
     const char *s=GetCommandLineA();
     for (;*s;s++) if (s[0]=='-' && s[1]=='-' && s[2]=='s' && s[3]=='l' && s[4]=='o' && s[5]=='t' && s[6]=='=' && s[7]>='0' && s[7]<='3') { cdp_text(open_command,"open cdaudio!@0 alias cd"); open_command[14]=s[7]; break; }
     cd.command=send; cd.ctx=h; cd.seed=1;
-    display=CreateWindowExA(0,"STATIC","Audio CD",0x50000000u,12,12,448,24,h,0,instance,0);
-    track_list=CreateWindowExA(0,"LISTBOX","",0x50a10001u,12,44,448,144,h,(HANDLE)(uintptr_t)8,instance,0);
-    const char *labels[]={"Play","Pause","Resume","Stop","Previous","Next","Eject"};
-    for (unsigned i=0;i<7;i++) CreateWindowExA(0,"BUTTON",labels[i],0x50010000u,8+(int)i*66,200,64,26,h,(HANDLE)(uintptr_t)(i+1),instance,0);
-    repeat_button=CreateWindowExA(0,"BUTTON","Repeat: Off",0x50010000u,12,240,132,26,h,(HANDLE)(uintptr_t)9,instance,0);
-    random_button=CreateWindowExA(0,"BUTTON","Random: Off",0x50010000u,160,240,132,26,h,(HANDLE)(uintptr_t)10,instance,0);
-    CreateWindowExA(0,"BUTTON","Refresh disc",0x50010000u,308,240,144,26,h,(HANDLE)(uintptr_t)11,instance,0);
-    const char *fields[]={"Artist:","Title:","Track name:"};
+    display=CreateWindowExA(0,"STATIC",W32_TEXT("Audio CD","CD audio"),0x50000000u,12,12,508,24,h,0,instance,0);
+    track_list=CreateWindowExA(0,"LISTBOX","",0x50a10001u,12,44,508,144,h,(HANDLE)(uintptr_t)8,instance,0);
+    const char *labels[]={W32_TEXT("Play","Riproduci"),W32_TEXT("Pause","Pausa"),W32_TEXT("Resume","Riprendi"),W32_TEXT("Stop","Interrompi"),
+                          W32_TEXT("Previous","Precedente"),W32_TEXT("Next","Successiva"),W32_TEXT("Eject","Espelli")};
+    for (unsigned i=0;i<7;i++) CreateWindowExA(0,"BUTTON",labels[i],0x50010000u,12+(int)i*73,200,70,26,h,(HANDLE)(uintptr_t)(i+1),instance,0);
+    repeat_button=CreateWindowExA(0,"BUTTON",W32_TEXT("&Continuous play","Riproduzione &continua"),0x50010003u,12,240,180,26,h,(HANDLE)(uintptr_t)9,instance,0);
+    random_button=CreateWindowExA(0,"BUTTON",W32_TEXT("&Random order","Ordine &casuale"),0x50010003u,200,240,150,26,h,(HANDLE)(uintptr_t)10,instance,0);
+    CreateWindowExA(0,"BUTTON",W32_TEXT("Refresh disc","Aggiorna disco"),0x50010000u,370,240,150,26,h,(HANDLE)(uintptr_t)11,instance,0);
+    const char *fields[]={W32_TEXT("Artist:","Artista:"),W32_TEXT("Title:","Titolo:"),W32_TEXT("Track name:","Nome traccia:")};
     HWND *edits[]={&artist_edit,&title_edit,&name_edit};
     for (unsigned i=0;i<3;i++) {
-        CreateWindowExA(0,"STATIC",fields[i],0x50000000u,12,282+(int)i*30,84,22,h,0,instance,0);
-        *edits[i]=CreateWindowExA(0x200,"EDIT","",0x50010080u,100,280+(int)i*30,350,24,h,(HANDLE)(uintptr_t)(12+i),instance,0);
+        CreateWindowExA(0,"STATIC",fields[i],0x50000000u,12,282+(int)i*30,96,22,h,0,instance,0);
+        *edits[i]=CreateWindowExA(0x200,"EDIT","",0x50010080u,112,280+(int)i*30,408,24,h,(HANDLE)(uintptr_t)(12+i),instance,0);
         SendMessageA(*edits[i],0xc5,i==2 ? 31 : 63,0); /* EM_SETLIMITTEXT */
     }
-    CreateWindowExA(0,"BUTTON","Save disc names",0x50010000u,272,376,178,26,h,(HANDLE)(uintptr_t)15,instance,0);
-    SetWindowTextA(display,"Opening CD drive...");
+    CreateWindowExA(0,"BUTTON",W32_TEXT("Save disc names","Salva nomi del disco"),0x50010000u,320,376,200,26,h,(HANDLE)(uintptr_t)15,instance,0);
+    SetWindowTextA(display,W32_TEXT("Opening CD drive...","Apertura dell'unit\xe0 CD..."));
     ShowWindow(h,1); SetTimer(h,POLL_TIMER,250,0); refresh(h);
     message_loop(h);
     ExitProcess(0);

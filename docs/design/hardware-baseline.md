@@ -22,7 +22,7 @@ machine/firmware configuration and image SHA-256.
 | Boot firmware | INT 13h extensions for the system disk; working A20 through BIOS, i8042 or port `92h`; PCI configuration mechanism #1 | The canonical MBR/FAT32 layout needs reliable disk addressing. Native inventory uses CF8/CFC; optional PCI BIOS discovery is not proof of a qualified driver. PIC/PIT and BIOS ownership follow `device-firmware-ownership.md`. |
 | RAM | 64 MiB F0–F2 **scope target**, 128 MiB reference gate; eventual ceiling 3 GiB usable | Current acceptance requires ≥128 MiB, and current direct-map allocator uses only RAM below 768 MiB. Neither the 64 MiB gate nor use of 3 GiB is established by this directive; see contract issues below. |
 | Storage | Parallel ATA PIO with legacy primary `1F0h/3F6h` or secondary `170h/376h` task files, MBR and FAT32 system volume | No bus-master DMA required. SATA is a candidate only when firmware presents legacy IDE ports; AHCI/RAID-only controllers are unsupported here. ATAPI install CD is later F4 work. |
-| Input | PS/2 keyboard and mouse through i8042 | Generic native backend; retain the exact Armada E500 firmware-first rule. BIOS USB-legacy emulation counts only while it reliably presents the PS/2 interface and remains active. There is no native USB input stack in F1. |
+| Input | PS/2 keyboard and mouse through i8042 | Generic native backend; the exact Armada E500 match probes native first with a firmware fallback (fx-e500in, pending the owner's confirmation; it replaced the firmware-first rule). BIOS USB-legacy emulation counts only while it reliably presents the PS/2 interface and remains active. There is no native USB input stack in F1. |
 | Display | VBE 2.0+ controller with a validated linear framebuffer at 640×480 or better | F1 uses framebuffer access only. S3, ATI Rage, NVIDIA TNT/GeForce, Matrox, Cirrus, Intel 8xx and Voodoo3 are candidates when their installed BIOS actually offers an eligible mode. Acceleration needs later per-chip qualification. Text/serial recovery remains available. |
 | Platform | Compatible 8259 PIC, 8254 PIT and firmware-configured legacy services | Generic paths first; no chipset, power, SMM or thermal-policy takeover. BIOS versions and routing still need physical evidence. |
 | Audio / network | No required device at this gate | F4 planning: SB16, SB Live!, ES1370/1371, ICH AC'97. F6 planning: RTL8139, 3C905, NE2000, Intel PRO/100. These are candidates, not active drivers or qualification claims. |
@@ -33,6 +33,18 @@ The current F1 boot-volume binding is ATA disk 0, primary partition 1 with
 boot-volume discovery across every controller/channel. `disk.inc` also retains
 its existing BIOS CHS fallback; f1-20 adds CPU/E820/VBE guards, not a new EDD
 refusal policy.
+
+Optical drive placement (fx-safedisc round 2, review finding F6): the T23's
+CD-ROM is its secondary master, slot 2 (`optical-drive-binding.md`, from the
+T23 log), and the `qemu-t23` acceptance twin attaches it there
+(`scripts/test/acceptance.py`); the system disk is the primary master, so
+the CD does not share its channel. The E500's and the desktop classes'
+placement is not recorded; a desktop with the CD as primary slave shares
+the system disk's channel. There a MEDIA_CD_SCSI command holds the channel
+for as long as the drive takes, as on Windows 98, and the system disk's
+queued requests run before that program's next CD command (the fair
+hand-off; round 3 removed the per-process budget,
+`docs/validation/fx-safedisc.md` section 8).
 
 Pentium/MMX and the AMD K6 family lack the required integer CMOV baseline
 and are unsupported. Earlier VIA C3 variants are not covered by the Nehemiah

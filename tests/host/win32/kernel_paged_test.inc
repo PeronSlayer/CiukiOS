@@ -378,6 +378,27 @@ static void test_paged_image(void)
         put32(bx->head + 1024 + 0x4c, bx->version_bytes);
         CHECK(w32_compat_attributes(big_file_failing, bx, bx->view, false, bx->view, &raw) == -EIO);
         CHECK(w32_compat_attributes(big_file_read, bs, 64, false, 64, &raw) == -ENOEXEC); /* no PE header in 64 bytes */
+        {   /* fx-safedisc round 4: both SafeDisc 2 wrapper section names
+             * (stxt774, stxt371) set W32_COMPAT_SAFEDISC2, read from the
+             * section headers; one of them, or a near name, does not. */
+            uint8_t *table = bx->head + 0x98 + 224, text[8], tail[8];
+            memcpy(text, table, 8); memcpy(tail, table + 80, 8);
+            memcpy(table, "stxt774\0", 8);
+            CHECK(!w32_compat_attributes(big_file_read, bx, bx->view, false, bx->view, &raw) &&
+                  raw.flags == W32_COMPAT_HAS_VERSION);
+            memcpy(table + 80, "stxt3710", 8);
+            CHECK(!w32_compat_attributes(big_file_read, bx, bx->view, false, bx->view, &raw) &&
+                  raw.flags == W32_COMPAT_HAS_VERSION);
+            memcpy(table + 80, "stxt371\0", 8);
+            CHECK(!w32_compat_attributes(big_file_read, bx, bx->view, false, bx->view, &raw) &&
+                  raw.flags == (W32_COMPAT_HAS_VERSION | W32_COMPAT_SAFEDISC2) &&
+                  raw.version_bytes == bx->version_bytes && raw.pe_checksum == 0x0012abcdu);
+            memcpy(table, text, 8);
+            CHECK(!w32_compat_attributes(big_file_read, bx, bx->view, false, bx->view, &raw) &&
+                  raw.flags == W32_COMPAT_HAS_VERSION);
+            memcpy(table + 80, tail, 8);
+            puts("PASS fx-safedisc round 4 attributes: W32_COMPAT_SAFEDISC2 only with both wrapper sections");
+        }
         CHECK(!w32_vm_free(b->memory, &(struct ciuki_w32_vm){ .address = buffer.address, .flags = W32_MEM_RELEASE }));
         printf("PASS fx-peimage round 2 attributes: no whole-view read or hash at the first start (%llu bytes read "
                "from the 64 MiB+ view), SHA-256 empty, CheckSum/TimeDateStamp/SizeOfImage/version resource from the "
@@ -538,18 +559,18 @@ static void test_paged_image(void)
     CHECK(moved && moved != 0x10000000 && ed && ed->paged && ed->variant[0].section);
     struct section_data *vd = ed->variant[0].section->u.section;
     CHECK(vd->paged && vd->relocated && vd->backing == ed->backing);
-    CHECK(mapped32(b, moved + 0x1010) == 0x10001000 + (moved - 0x10000000) && mapped32(b, moved + 0x98 + 28) == moved);
-    CHECK((vd->paged_flags[0] & PAGED_DIRTY) && (vd->paged_flags[1] & PAGED_DIRTY) && !(vd->paged_flags[2] & PAGED_DIRTY));
+    CHECK(mapped32(b, moved + 0x1010) == moved + 0x1000 && mapped32(b, moved + 0x98 + 28) == 0x10000000);
+    CHECK(!(vd->paged_flags[0] & PAGED_DIRTY) && (vd->paged_flags[1] & PAGED_DIRTY) && !(vd->paged_flags[2] & PAGED_DIRTY));
     CHECK(big_mapped(b, moved + bd->payload_rva + 5) == big_byte(bd, bd->payload_off + 5));
     model_pressure = true;
     for (unsigned i = 0; i < 4; i++) w32_image_cache_trim();
     model_pressure = false;
-    CHECK(vd->pages[0] && vd->pages[1] && !vd->pages[2]); /* .reloc (clean) went, fixups stayed */
-    CHECK(mapped32(b, moved + 0x1010) == 0x10001000 + (moved - 0x10000000) && mapped32(b, moved + 0x98 + 28) == moved);
+    CHECK(!vd->pages[0] && vd->pages[1] && !vd->pages[2]); /* clean headers and .reloc went */
+    CHECK(mapped32(b, moved + 0x1010) == moved + 0x1000 && mapped32(b, moved + 0x98 + 28) == 0x10000000);
     CHECK(big_mapped(b, moved + bd->payload_rva + 5) == big_byte(bd, bd->payload_off + 5));
     struct ciuki_w32_loader_args unmap = { .action = W32_LDR_UNMAP, .address = moved };
     CHECK(!w32_loader_call(tb, &unmap));
-    puts("PASS fx-peimage relocated paged DLL: fixup and ImageBase pages dirty and kept under pressure, clean pages re-read");
+    puts("PASS fx-peimage relocated paged DLL: fixups kept under pressure, clean preferred ImageBase re-read");
     /* OPEN of a retained paged image path is refused: OPEN copies the file. */
     CHECK(!w32_image_cache_exec_open(parent->cwd, parent->subject, "/bigsigned.exe", &f));
     struct image_entry *es = image_cache_entry_for("/bigsigned.exe");
@@ -564,7 +585,13 @@ static void test_paged_image(void)
     /* Idle: the backing detaches (no file held), resident pages stay cached;
      * a hit attaches it again without reading or hashing the view. */
     g_current = tb->task;
-    stop_collect(b);
+    /* fx-vcachefix: its waiter finds the paged EXE's file released (the
+     * view's hold dropped) when the process object is signalled. */
+    model_key_fill("/big.exe", bx->file_bytes, &exit_watch.files[0]);
+    exit_watch.file_count = 1; exit_watch.backing_active = &k->active;
+    CHECK(k->active == 1);
+    exit_watch_collect(b, 0);
+    exit_watch.file_count = 0; exit_watch.backing_active = 0;
     CHECK(e->valid && !e->refs && entry_idle(e) && !k->attached && !k->active);
     {
         struct file_image_key key; model_key_fill("/big.exe", bx->file_bytes, &key);

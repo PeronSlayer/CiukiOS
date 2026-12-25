@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later
  * Copyright 2026 CiukiOS contributors. */
 #include "linux.h"
+#include <ciuki/abi.h>
 /* services/ciuki_stub.c; weak: the kernel-model build links services/ciuki.c */
 void w32_stub_vm_teardown(void) __attribute__((weak));
 static unsigned (*pe_heap_regions)(void);
@@ -89,6 +90,13 @@ int host_main(int argc, char **argv) {
         struct w32_module *core;
         if (!w32_ldr_load(&loader, "ntdll.dll", 0, &core))
             return 3;
+        if (host_syscall(192, CIUKI_W32_SHARED, 4096, 3, 0x32, -1, 0) != (LONG)CIUKI_W32_SHARED)
+            return 3;
+        struct ciuki_w32_kuser *k = (void *)CIUKI_W32_SHARED;
+        k->system_call = CIUKI_W32_NT_GATE;
+        k->system_call_return = CIUKI_W32_NT_RETURN;
+        if (host_syscall(125, CIUKI_W32_SHARED, 4096, 1, 0, 0, 0))
+            return 3;
         void (*bind_services)(const struct w32_services *) =
             w32_ldr_proc(&loader, core, "w32_set_services", 0, 0xffffffffu);
         void (*bind_loader)(struct w32_loader *) =
@@ -99,6 +107,18 @@ int host_main(int argc, char **argv) {
         host.dispatcher = dispatcher;
         bind_services(&host.services);
         bind_loader(&loader);
+        /* Real PE calls in H1. Exercise both spellings and the zero- and
+         * one-argument returns before the heap makes its six-argument call. */
+        NTSTATUS (W32API *language)(uint16_t *) =
+            w32_ldr_proc(&loader, core, "NtQueryDefaultUILanguage", 0, 0xffffffffu);
+        NTSTATUS (W32API *alias)(uint16_t *) =
+            w32_ldr_proc(&loader, core, "ZwQueryDefaultUILanguage", 0, 0xffffffffu);
+        NTSTATUS (W32API *flush)(void) =
+            w32_ldr_proc(&loader, core, "NtFlushWriteBuffer", 0, 0xffffffffu);
+        uint16_t lang = 0;
+        if (!language || language != alias || !flush || flush() || language(&lang) ||
+            lang != 0x409 || alias(0) != STATUS_INVALID_PARAMETER)
+            return 3;
         /* fx-q3cpu: in a CiukiOS process the PE ntdll's loader creates the
          * process heap with the PE ntdll's own (Wine 10.0) heap, which keeps
          * the first heap as its main process heap. Do the same here, so the

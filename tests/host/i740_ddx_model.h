@@ -17,12 +17,21 @@ struct i740_model {
     uint8_t cursor_dac[768];
     uint8_t ci,si,gi,ai,xi,mi,misc,dacmask;
     unsigned dacread,dacwrite;
-    bool attr_data, frozen, hang, dead;
+    bool attr_data, frozen, hang, dead, no_retrace;
+    unsigned st01_reads;
     unsigned width,height,bpp,pitch,ram;
     unsigned reads,writes,launches,allocs,maps,map_calls,alloc_calls,fifo_count;
     int fail_map,fail_alloc,fail_write;
     bool drop_cursor_restore;
     uint32_t fifo[12];
+    /* fx-i740 round 3: a batch-buffer start in the low-priority FIFO
+     * (0x80020000|(q-1), bus address; docs/design/i740-3d-commands.md
+     * "Transport") is handed to the fixture's batch engine. */
+    void (*batch)(void *ctx, uint32_t head, uint32_t bus);
+    void *batch_ctx;
+    uint32_t batch_head;
+    bool batch_pending;
+    unsigned batches;
     uint64_t time;
     bool ddc_present,ddc_stuck,ddc_clock,ddc_data,slave_data,ddc_read,ddc_active,ddc_selected,ddc_segment;
     unsigned ddc_phase,ddc_bits,ddc_byte,ddc_stage,edid_offset,edid_segment,edid_reads;
@@ -93,7 +102,9 @@ static uint8_t model_vga_in(struct i740_model *c,uint16_t p)
     case 0x3d2:return c->mi;
     case 0x3d3:return c->mr[c->mi];
     case 0x3c0:return c->ai;case 0x3c1:return c->attr[c->ai&31];
-    case 0x3da:case 0x3ba:c->attr_data=false;return 0;
+    case 0x3da:case 0x3ba:
+        c->attr_data=false;
+        return c->no_retrace?0:(uint8_t)((c->st01_reads++&1u)?8:0);
     case 0x3c6:return c->dacmask;
     case 0x3c7:return 0;
     case 0x3c8:return (uint8_t)(c->dacwrite/3);
@@ -178,6 +189,14 @@ static int model_write(void *ctx,uint64_t physical,unsigned width,uint32_t v)
     if(c->fail_write>0)c->fail_write--;
     if(width==8 && at>=0x3b0 && at<0x3e0){model_vga_out(c,(uint16_t)at,(uint8_t)v);return 0;}
     memcpy(c->reg+at,&v,width/8);
+    if(at==0x1000 && width==32 && c->batch_pending) {
+        c->batch_pending=false;c->batches++;
+        if(!c->hang && c->batch)c->batch(c->batch_ctx,c->batch_head,v);
+        return 0;
+    }
+    if(at==0x1000 && width==32 && !c->fifo_count && (v>>16)==0x8002u && c->batch) {
+        c->batch_pending=true;c->batch_head=v;return 0;
+    }
     if(at==0x1000 && width==32) {
         assert(c->fifo_count<12);c->fifo[c->fifo_count++]=v;
         if(c->fifo_count==12){model_execute(c);c->fifo_count=0;}

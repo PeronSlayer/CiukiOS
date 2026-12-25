@@ -9,7 +9,10 @@
 #define WA_CALLBACKS 512u
 #define WA_HEADERS 64u
 #define WA_TIMERS 16u
-#define WA_NOTIFICATIONS 64u
+/* fx-dsnotify: notification positions per DirectSound buffer, as dsound.h
+ * DSBNOTIFICATIONS_MAX allows; each buffer allocates its own table (no fixed
+ * array, no per-process total). */
+#define WA_NOTIFICATIONS_MAX 100000u
 #define WA_PRIVATE_LIMIT (4u * 1024u * 1024u)
 #define WA_OK 0u
 #define WA_ALLOCATED 4u
@@ -72,7 +75,10 @@ struct wa_source {
   uint32_t heard, heard_fraction, epoch, slot, active, wave;
   int32_t volume, pan;
   uint32_t gain[2];
-  struct wa_notify notify[WA_NOTIFICATIONS];
+  /* fx-dsnotify: the owner's table, sorted by offset with WA_STOP entries
+   * last, equal offsets in declaration order (wa_notify_sort); replaced and
+   * freed only under the audio guard while the source is not playing. */
+  const struct wa_notify *notify;
   uint32_t notifications;
   struct wa_header *headers[WA_HEADERS];
   uint32_t header_count, header_at, header_frame;
@@ -121,6 +127,11 @@ uint32_t wa_register(struct wa_engine *, struct wa_source *);
 void wa_cancel_notifications(struct wa_engine *, struct wa_source *);
 void wa_unregister(struct wa_engine *, struct wa_source *);
 void wa_source_init(struct wa_source *, const struct wa_format *);
+/* fx-dsnotify: stable sort of a position table by offset (WA_STOP last);
+ * SCRATCH holds N entries. wa_notify_lower: first index whose offset is not
+ * below OFFSET in a sorted table of N. */
+void wa_notify_sort(struct wa_notify *, struct wa_notify *scratch, uint32_t n);
+uint32_t wa_notify_lower(const struct wa_notify *, uint32_t n, uint32_t offset);
 uint32_t wa_poll(struct wa_engine *);
 uint32_t wa_pump(struct wa_engine *);
 /* wa_pump without its own status poll: the caller polled successfully in

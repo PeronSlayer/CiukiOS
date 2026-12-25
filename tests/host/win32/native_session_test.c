@@ -14,6 +14,7 @@
 #include <w32/ldr.h>
 #include <w32/shims.h>
 #include <w32/store.h>
+#include <ciuki/w32_core.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -139,6 +140,26 @@ static void directories(void)
     CHECK(GetSystemDirectoryA(a, 17) == 18 && GetSystemDirectoryA(a, 18) == 17);
     CHECK(GetSystemDirectoryW(w, 64) == 17 && wide_is(w, "C:\\WINDOWS\\SYSTEM") && GetSystemDirectoryW(w, 5) == 18);
 }
+/* fx-followups8 (fx-oopcom finding 2): the child's start-up code takes the console bits kernel32's CreateProcess
+ * put in the v3 startup record's flags out of STARTUPINFO and into ConsoleFlags. */
+static void console_creation(uint32_t startup_flags, uint32_t window_flags, uint32_t console_flags)
+{
+    static struct w32_loader l;
+    struct w32_module *main;
+    static struct ciuki_w32_parameters_v3 boot;
+    meta_release_all();
+    memset(&peb, 0, sizeof(peb));
+    memset(&boot, 0, sizeof(boot));
+    boot.inherited.core.version = 3;
+    boot.inherited.core.size = sizeof(boot);
+    boot.inherited.desktop_endpoint = boot.inherited.w32srv_endpoint = 1;
+    boot.startup.flags = startup_flags;
+    peb.ProcessParameters = (struct w32_process_parameters *)(void *)&boot;
+    w32_ldr_init(&l, &services, &peb);
+    CHECK(!w32_ciuki_start(&l, &peb, "C:\\X.EXE", "x", "C:\\", "\0\0", &main));
+    CHECK(peb.ProcessParameters->WindowFlags == window_flags);
+    CHECK(peb.ProcessParameters->ConsoleFlags == console_flags);
+}
 int main(void)
 {
     char a[400]; WCHAR w[400];
@@ -263,7 +284,13 @@ int main(void)
     CHECK(GetTempPathA(sizeof(a), a) == 8 && !strcmp(a, "C:\\WORK\\"));
     session("TMP=D:\\\0TEMP=C:\\REAL\0\0");           /* an absent drive is not a directory */
     CHECK(GetTempPathA(sizeof(a), a) == 8 && !strcmp(a, "C:\\REAL\\"));
+    console_creation(0, 0, 0);
+    console_creation(0x1 | 0x100, 0x1 | 0x100, 0);                                   /* ordinary STARTUPINFO flags stay */
+    console_creation(W32_STARTF_NO_CONSOLE, 0, W32_CONSOLE_FLAG_NO_CONSOLE);          /* DETACHED_PROCESS */
+    console_creation(W32_STARTF_NO_WINDOW | 0x1, 0x1, W32_CONSOLE_FLAG_NO_WINDOW);   /* CREATE_NO_WINDOW */
+    console_creation(W32_STARTF_CONSOLE_PRIVATE, 0, W32_CONSOLE_FLAG_NO_CONSOLE);     /* both: DETACHED wins */
     meta_release_all();
+    printf("fx-followups8 console creation bits: STARTUPINFO flags stripped, ConsoleFlags carries no-console and no-window\n");
     printf("fx-layout L5 native session Win32 environment: checks=%u PASS\n", checks);
     return 0;
 }

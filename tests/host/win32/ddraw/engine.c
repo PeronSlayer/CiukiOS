@@ -139,7 +139,7 @@ static void revoke(uintptr_t hwnd) {
   (void)hwnd;
   current.active = 0;
 }
-static void poll(uintptr_t hwnd, struct dd_lease *out) {
+static void lease_poll(uintptr_t hwnd, struct dd_lease *out) {   /* not poll(2): deskui.h includes <poll.h> (fx-filesresident) */
   (void)hwnd;
   *out = current;
 }
@@ -224,7 +224,7 @@ static void wait_ns(uint64_t target) {
 /* The recorded backend keeps the whole-frame entry (frame_rect NULL):
  * every fixture's PRESENT digest is of the whole primary. fx-scperf's
  * damage mode installs damage_backend below instead. */
-static const struct dd_backend backend = {display, lease,    revoke, poll,
+static const struct dd_backend backend = {display, lease,    revoke, lease_poll,
                                           frame,   palette,  gamma,  clip,
                                           window,  clock_ns, wait_ns, 0};
 static DD *device(void) {
@@ -318,6 +318,17 @@ static void abi(void) {
     for (DWORD k = sizes[i]; k < 400; k++)
       assert(caps[k] == 0xa5);
   }
+  /* fx-d3dbeta: the levels Windows accepts and refuses (Wine 9
+   * dlls/ddraw/tests/ddraw1.c 3494-3498 and 8386-8392, which pass on
+   * Windows; ddraw.c ddraw_set_cooperative_level): DDSCL_NORMAL |
+   * DDSCL_FULLSCREEN is the normal level, so a mode change still needs the
+   * exclusive level. */
+  assert(COOP(d, 1, 0) == DDERR_INVALIDPARAMS);
+  assert(COOP(d, 1, DDSCL_FULLSCREEN) == DDERR_INVALIDPARAMS);
+  assert(COOP(d, 1, DDSCL_EXCLUSIVE) == DDERR_INVALIDPARAMS);
+  assert(COOP(d, 1, DDSCL_NORMAL | DDSCL_EXCLUSIVE) == DDERR_INVALIDPARAMS);
+  assert(COOP(d, 1, DDSCL_NORMAL | DDSCL_FULLSCREEN) == 0);
+  assert(SETMODE(d, 640, 480, 16) == DDERR_NOEXCLUSIVEMODE);
   assert(COOP(d, 1, DDSCL_NORMAL) == 0);
   DD *s = surface(d, 13, 9, 16, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY);
   for (unsigned i = 0; i < 5; i++) {
@@ -343,7 +354,7 @@ static void abi(void) {
   assert(RELEASE(s) == 1);
   RELEASE(s);
   clean(d);
-  puts("PASS abi (IDirect3D/2/3 refused: E_NOINTERFACE)");
+  puts("PASS abi (IDirect3D/2/3 refused: E_NOINTERFACE; DDSCL_NORMAL | DDSCL_FULLSCREEN is the normal level)");
 }
 static void state(const char *path) {
   FILE *recording = fopen(path, "rb");
@@ -1018,6 +1029,14 @@ static struct {
   int library, loaded, frees, context_ok, answer, missing, registers, windows, destroyed, dcs, released;
   int deleted, probes, made, bits_seen, lock_checked;
   uintptr_t current_dc, current_rc;
+  /* fx-d3dbeta (lead decision 2): opengl32's probe-cost entries. kernel: the
+   * entries answer (else gl_caps_generation FALSE, as without a family);
+   * generation: the display generation now; recorded: gl_caps_recorded_window
+   * (-1: no record of this generation); bind: the capability bind's result
+   * (0 ready, 1 refused final, 2 refused transient); kernel_probes and last:
+   * gl_caps_probes; bump: the generation changes during the probe. */
+  int kernel, recorded, bind, kernel_probes, last, bump, recorded_bits;
+  DWORD generation;
 } glq;
 #define GLQ_WINDOW 0x99u
 #define GLQ_DC 0x55u
@@ -1042,8 +1061,20 @@ static BOOL W32API glq_caps_window(HDC dc) {
   return glq.answer && glq.bits_seen >= 24;
 }
 static BOOL W32API glq_make_current(HDC dc, HGLRC rc) {
-  glq.made++; glq.current_dc = (uintptr_t)dc; glq.current_rc = rc; return 1;
+  glq.made++;
+  if (rc == GLQ_RC) { /* opengl32 binds the capability context: the probe */
+    glq.kernel_probes++; glq.last = glq.bind;
+    if (glq.bump) glq.generation++;
+    if (glq.bind) return 0;
+  }
+  glq.current_dc = (uintptr_t)dc; glq.current_rc = rc; return 1;
 }
+static BOOL W32API glq_generation(DWORD *out) {
+  if (!glq.kernel) return 0;
+  *out = glq.generation; return 1;
+}
+static int W32API glq_recorded(DWORD bits) { glq.recorded_bits = (int)bits; return glq.kernel ? glq.recorded : -1; }
+static DWORD W32API glq_probes(DWORD *last) { *last = (DWORD)glq.last; return (DWORD)glq.kernel_probes; }
 static BOOL W32API glq_delete(HGLRC rc) { assert(rc == GLQ_RC && glq.current_rc != GLQ_RC); glq.deleted++; return 1; }
 static HGLRC W32API glq_current_rc(void) { return (HGLRC)glq.current_rc; }
 static HDC W32API glq_current_dc(void) { return (HDC)glq.current_dc; }
@@ -1082,6 +1113,9 @@ static void *glq_proc(const char *module, const char *name) {
   static const struct { const char *module, *name; void *proc; } table[] = {
       {"opengl32.dll", "gl_caps_context", (void *)glq_caps_context},
       {"opengl32.dll", "gl_caps_window", (void *)glq_caps_window},
+      {"opengl32.dll", "gl_caps_generation", (void *)glq_generation},
+      {"opengl32.dll", "gl_caps_recorded_window", (void *)glq_recorded},
+      {"opengl32.dll", "gl_caps_probes", (void *)glq_probes},
       {"opengl32.dll", "wglMakeCurrent", (void *)glq_make_current},
       {"opengl32.dll", "wglDeleteContext", (void *)glq_delete},
       {"opengl32.dll", "wglGetCurrentContext", (void *)glq_current_rc},
@@ -1119,6 +1153,7 @@ static DWORD glq_case(int library, int loaded, int context_ok, int answer, int m
   memset(&glq, 0, sizeof(glq));
   glq.library = library; glq.loaded = loaded; glq.context_ok = context_ok; glq.answer = answer;
   glq.missing = missing; glq.current_dc = 0x43; glq.current_rc = 0x42; /* the program's own context */
+  glq.recorded = -1;
   display_bits_override = bits;
   DD *d = device();
   DWORD first = glq_caps2(d), again = glq_caps2(d);
@@ -1156,6 +1191,119 @@ static void window_caps(void) {
   assert(!glq_case(0, 0, 1, 1, 0, 32));  /* no opengl32 */
   dd_gl_proc = proc; dd_gl_load = load; dd_gl_free = unload;
   puts("PASS fx-d3dsav authored DDCAPS2_CANRENDERWINDOWED: gl_caps_window per family and depth");
+}
+/* fx-d3dbeta (lead decision 2 of 2026-12-19, the probe cost): the authored
+ * DirectDraw asks the capability question once per process, display
+ * generation and depth (glcaps.c): opengl32's record of the generation
+ * answers without a capability window; else this module's own kept answer;
+ * else one probe, kept when it was the only probe of the question, not a
+ * transient refusal, and the generation did not change meanwhile. */
+static void glq_step(DWORD generation, DWORD bits, int recorded, int bind, int bump, int loaded,
+                     int expect_windows, int expect_answer, const char *what) {
+  int windows = glq.windows, probes = glq.kernel_probes, frees = glq.frees;
+  glq.generation = generation; glq.recorded = recorded; glq.bind = bind; glq.bump = bump; glq.loaded = loaded;
+  glq.current_dc = 0x43; glq.current_rc = 0x42;
+  display_bits_override = bits;
+  DD *d = device();
+  DWORD first = glq_caps2(d), again = glq_caps2(d);
+  assert(first == again);
+  clean(d);
+  assert(glq.windows - windows == expect_windows && glq.kernel_probes - probes == expect_windows);
+  assert(glq.recorded_bits == (int)bits);
+  assert(glq.frees - frees == (loaded ? 1 : 0)); /* opengl32 loaded for the question is unloaded after it */
+  assert(glq.current_dc == 0x43 && glq.current_rc == 0x42);
+  assert(!!(first & 0x00080000u) == expect_answer);
+  printf("GLCAPS-GENERATION generation=%u bits=%u recorded=%d bind=%d bump=%d windows=%d answer=%d %s\n",
+         (unsigned)generation, (unsigned)bits, recorded, bind, bump, expect_windows, expect_answer, what);
+}
+static void window_caps_generation(void) {
+  void *(*proc)(const char *, const char *) = dd_gl_proc;
+  void *(*load)(const char *, BOOL *) = dd_gl_load;
+  BOOL(W32API *unload)(void *) = dd_gl_free;
+  dd_gl_proc = glq_proc; dd_gl_load = glq_load; dd_gl_free = glq_free;
+  memset(&glq, 0, sizeof(glq));
+  glq.library = 1; glq.context_ok = 1; glq.answer = 1; glq.kernel = 1; glq.lock_checked = 1;
+  glq_step(5, 32, -1, 0, 0, 0, 1, 1, "first object: one probe");
+  glq_step(5, 32, -1, 0, 0, 0, 0, 1, "second object, same generation: kept answer, no probe");
+  glq_step(5, 32, -1, 0, 0, 1, 0, 1, "opengl32 loaded for the question: the module's kept answer");
+  glq_step(5, 16, -1, 0, 0, 0, 1, 0, "another depth: asked again");
+  glq_step(5, 32, -1, 0, 0, 0, 1, 1, "back to 32 bpp: the kept answer is the 16 bpp one, asked again");
+  glq_step(6, 32, -1, 0, 0, 0, 1, 1, "new display generation: asked again");
+  glq_step(6, 32, -1, 0, 0, 0, 0, 1, "same generation: kept");
+  glq_step(7, 32, 1, 0, 0, 0, 0, 1, "opengl32's record of this generation (WineD3D's probe): no window");
+  glq_step(7, 32, 0, 0, 0, 0, 0, 0, "opengl32's record without window presents: no window");
+  glq_step(8, 32, -1, 2, 0, 0, 1, 0, "transient refusal: answer 0, not kept");
+  glq_step(8, 32, -1, 2, 0, 0, 1, 0, "transient refusal again: asked again");
+  glq_step(8, 32, -1, 0, 0, 0, 1, 1, "the provider answers now");
+  glq_step(9, 32, -1, 1, 0, 0, 1, 0, "final refusal: answer 0, kept");
+  glq_step(9, 32, -1, 0, 0, 0, 0, 0, "final refusal of this generation: no probe");
+  glq_step(10, 32, -1, 0, 1, 0, 1, 1, "the generation changed during the probe: not kept");
+  glq_step(11, 32, -1, 0, 0, 0, 1, 1, "after the change: asked");
+  glq.kernel = 0;
+  glq_step(12, 32, -1, 0, 0, 0, 1, 1, "an opengl32 without the generation: every object asks (round 14)");
+  glq_step(12, 32, -1, 0, 0, 0, 1, 1, "an opengl32 without the generation: asked again");
+  display_bits_override = 0;
+  dd_gl_proc = proc; dd_gl_load = load; dd_gl_free = unload;
+  puts("PASS fx-d3dbeta authored DDCAPS2_CANRENDERWINDOWED once per process, display generation and depth");
+}
+/* fx-d3d89 round 2: GetDeviceIdentifier names the display adapter the
+ * kernel reports (opengl32 gl_adapter_query, glcaps.c dd_gl_adapter), the
+ * answer WineD3D's primary adapter takes too; without it the generic name. */
+static struct { int library, loaded, missing, answer, frees, queries; } adq;
+static BOOL W32API adq_query(DWORD *info, char *description, DWORD size) {
+  adq.queries++;
+  assert(size == 512 && description[0] == 0);
+  if (!adq.answer)
+    return 0;
+  info[0] = 0x5333; info[1] = 0x8c2e; info[2] = 16u << 20; info[3] = 0;
+  strcpy(description, "S3 Graphics SuperSavage IX/C SDR");
+  return 1;
+}
+static void *adq_proc(const char *module, const char *name) {
+  assert(!strcmp(module, "opengl32.dll") && !strcmp(name, "gl_adapter_query"));
+  return adq.missing ? 0 : (void *)adq_query;
+}
+static void *adq_load(const char *module, BOOL *loaded) {
+  assert(!strcmp(module, "opengl32.dll"));
+  *loaded = adq.loaded;
+  return adq.library ? (void *)0x1234 : 0;
+}
+static BOOL W32API adq_free(void *module) { assert(module == (void *)0x1234); adq.frees++; return 1; }
+static void adapter_case(int library, int loaded, int missing, int answer) {
+  memset(&adq, 0, sizeof(adq));
+  adq.library = library; adq.loaded = loaded; adq.missing = missing; adq.answer = answer;
+  DD *d = device();
+  DDIDENT2 id;
+  memset(&id, 0xa5, sizeof(id));
+  assert(METHOD(d, 27, DDRESULT(API *)(DD *, void *, DWORD))(d, &id, 0) == 0);
+  int named = library && !missing && answer;
+  assert(adq.queries == (library && !missing ? 1 : 0) && adq.frees == (library && loaded ? 1 : 0));
+  assert(!strcmp(id.old.driver, "ciukiddraw") && id.old.version == 0x0007000000000000ull);
+  if (named)
+    assert(id.old.vendor == 0x5333 && id.old.device == 0x8c2e &&
+           !strcmp(id.old.description, "S3 Graphics SuperSavage IX/C SDR"));
+  else
+    assert(!id.old.vendor && !id.old.device && !strcmp(id.old.description, "CiukiOS DirectDraw"));
+  assert(!id.old.subsystem && !id.old.revision && !id.whql);
+  /* DDGDI_GETHOSTIDENTIFIER is the only flag; an unknown one is refused. */
+  assert(METHOD(d, 27, DDRESULT(API *)(DD *, void *, DWORD))(d, &id, 2) == DDERR_INVALIDPARAMS);
+  assert(METHOD(d, 27, DDRESULT(API *)(DD *, void *, DWORD))(d, 0, 0) == DDERR_INVALIDPARAMS);
+  printf("ADAPTER library=%d loaded=%d missing=%d answer=%d vendor=%04x device=%04x description=\"%s\"\n", library,
+         loaded, missing, answer, (unsigned)id.old.vendor, (unsigned)id.old.device, id.old.description);
+  clean(d);
+}
+static void adapter_identity(void) {
+  void *(*proc)(const char *, const char *) = dd_gl_proc;
+  void *(*load)(const char *, BOOL *) = dd_gl_load;
+  BOOL(W32API *unload)(void *) = dd_gl_free;
+  dd_gl_proc = adq_proc; dd_gl_load = adq_load; dd_gl_free = adq_free;
+  adapter_case(1, 0, 0, 1); /* opengl32 already loaded: the board's name and PCI ids */
+  adapter_case(1, 1, 0, 1); /* loaded for the question, unloaded after */
+  adapter_case(1, 1, 0, 0); /* no display record: the generic identity */
+  adapter_case(1, 1, 1, 1); /* an opengl32 without gl_adapter_query */
+  adapter_case(0, 0, 0, 1); /* no opengl32 */
+  dd_gl_proc = proc; dd_gl_load = load; dd_gl_free = unload;
+  puts("PASS fx-d3d89 authored GetDeviceIdentifier: the display adapter's PCI ids and name from gl_adapter_query");
 }
 /* fx-wormsdd: the Direct3D decision at QueryInterface (direct3d.c). A
  * stand-in for Wine's DirectDraw (wineddraw.dll) answers the resolver
@@ -2179,6 +2327,9 @@ static void blt_benchmark(void) {
  * updates the front buffer with the rectangle a Lock/Unlock or Blt changed
  * (dlls/ddraw/surface.c primary_lock, ddraw_surface_update_frontbuffer). */
 static unsigned rect_calls, rect_whole, rect_refuse, rect_probe;
+/* rect_calls when the rect_probe == 2 frame ran: once that frame returns, the probe thread's waiting
+ * Flip may present (rect_calls + 1) before the main thread reads the counter (2026-12-24 sweep). */
+static unsigned rect_calls_probe2;
 static RECT rect_last;
 static DD *probe_surface;
 static volatile int probe_done;
@@ -2238,6 +2389,7 @@ static DDRESULT damage_frame(const struct dd_lease *l, const struct w32_dib *d,
   } else if (rect_probe == 2) {
     /* A Flip waits for this frame: the buffer being read is not rotated. */
     rect_probe = 0;
+    rect_calls_probe2 = rect_calls;
     pthread_t t;
     probe_done = 0;
     assert(!pthread_create(&t, 0, probe_flip, 0));
@@ -2251,7 +2403,7 @@ static DDRESULT damage_frame(const struct dd_lease *l, const struct w32_dib *d,
   }
   return 0;
 }
-static const struct dd_backend damage_backend = {display, lease,    revoke, poll,
+static const struct dd_backend damage_backend = {display, lease,    revoke, lease_poll,
                                                  frame,   palette,  gamma,  clip,
                                                  window,  clock_ns, wait_ns, damage_frame};
 static void lock_rect(DD *p, RECT r) {
@@ -2341,7 +2493,7 @@ static void damage(void) {
   now += DD_SLOT_NS;
   rect_probe = 2;
   lock_rect(p, (RECT){0, 0, 4, 4});
-  assert(rect_calls == 12);
+  assert(rect_calls_probe2 == 12);
   struct timespec pause = {0, 1000000};
   for (unsigned i = 0; i < 10000 && !__atomic_load_n(&probe_done, __ATOMIC_SEQ_CST); i++)
     nanosleep(&pause, 0);
@@ -2400,7 +2552,7 @@ static DDRESULT pacing_frame(const struct dd_lease *l, const struct w32_dib *d, 
   kernel_next = model_deadline(tick_clock());
   return 0;
 }
-static const struct dd_backend pacing_backend = {display, lease,      revoke,    poll,
+static const struct dd_backend pacing_backend = {display, lease,      revoke,    lease_poll,
                                                  frame,   palette,    gamma,     clip,
                                                  window,  tick_clock, tick_wait, pacing_frame};
 /* One second of a game that changes its whole primary every millisecond
@@ -2506,7 +2658,7 @@ static DDRESULT worker_frame(const struct dd_lease *l, const struct w32_dib *d, 
   frame_count++;
   return 0;
 }
-static const struct dd_backend worker_backend = {display, lease,    revoke,  poll,
+static const struct dd_backend worker_backend = {display, lease,    revoke,  lease_poll,
                                                  frame,   shown_palette, gamma, clip,
                                                  window,  clock_ns, wait_ns, worker_frame};
 static unsigned worker_rewaits;
@@ -2791,7 +2943,7 @@ static DDRESULT flick_frame(const struct dd_lease *l, const struct w32_dib *d, c
   now = shown + FLICK_COPY_NS;
   return DD_FRAME_RETRACE;
 }
-static const struct dd_backend flick_backend = {display, lease,    revoke,  poll,
+static const struct dd_backend flick_backend = {display, lease,    revoke,  lease_poll,
                                                 frame,   flick_palette, gamma, clip,
                                                 window,  clock_ns, wait_ns, flick_frame};
 static void step_fade(DD *pal, DD *primary_surface, uint8_t n) {
@@ -3190,6 +3342,10 @@ static unsigned pv_bridge;
 static const void *const pb_root_vt[];
 static DDRESULT pb_query(void *,const void *,void **);
 static unsigned pv_live, pv_roots, pv_views, pv_uploads, pv_downloads, pv_fail, pv_get_version;
+/* fx-d3dctx: pv_refuse makes the open answer as ciuki_provider_open does
+ * when the GL provider refuses WineD3D (its NO3D root released,
+ * DDERR_UNSUPPORTED); pv_opens counts the opens asked. */
+static unsigned pv_refuse, pv_opens;
 static uint64_t pv_upload_bytes,pv_download_bytes;
 static DD *pv_surface;
 static struct dd_provider_ops pv_ops;
@@ -3210,6 +3366,8 @@ static DDRESULT API pv_open(uintptr_t driver, uint32_t modern, const struct dd_p
   assert(driver == 0 && modern <= 1);
   assert(budget && budget->account && budget->context);
   *out = 0;
+  pv_opens++;
+  if (pv_refuse) return DDERR_UNSUPPORTED;
   if (pv_fail == 1) return DDERR_OUTOFMEMORY;
   struct provider_fake *p = calloc(1, sizeof(*p)); assert(p);
   p->vt = pb_root_vt; p->refs = 1; p->magic = 0xc10c1u; p->kind = 1; pv_live++; pv_roots++;
@@ -3489,8 +3647,355 @@ static void provider_concurrency(void) {
 }
 
 #include "d3dbridge.inc"
+#include "resident_test.inc"
+/* fx-d3dctx: the process-use diagnostics of a Direct3D 3-7 process. The
+ * QEMU acceptance run a12a86a4 of acc-d3dsav-d3d7 (image a2a28c938ca2fdfd,
+ * 6ee6fa421) reached the authored fallback as designed (the GL provider
+ * refused WineD3D twice: wined3d_caps_gl_ctx_create's capability context
+ * found no nominated Mesa driver, exactly as in the passing D3D8 cases) but
+ * its log had neither "direct3d:requested" nor a provider choice: both went
+ * with fx-d3dquery round 2 (9fefc6aa5), whose public authored roots open
+ * the private Wine provider lazily (provider.c dd_provider_open) instead of
+ * handing the object over at QueryInterface. The case replays d3dsav.c
+ * run7's calls on that path, then the trial machine's (the provider
+ * accepted), a change of choice within a process (bounded), a missing
+ * provider module and a transient open failure. */
+static void records_reset(void) {
+  host_load_records[0] = 0;
+  dd_direct3d_requested = dd_provider_choice = 0;
+  pv_opens = pv_refuse = pv_fail = 0;
+}
+static unsigned records_count(const char *record) {
+  unsigned n = 0;
+  for (const char *p = host_load_records; (p = strstr(p, record)); p += strlen(record))
+    n++;
+  return n;
+}
+#define REC_REQUESTED "ddraw.dll/direct3d:requested;"
+#define REC_REFUSED "ddraw.dll/direct3d:authored-fallback-gl-refused;"
+#define REC_ACCEPTED "ddraw.dll/direct3d:wined3d-gl;"
+#define REC_ABSENT "ddraw.dll/direct3d:authored-fallback-no-provider;"
+#define REC_NO_HAL "ddraw.dll/direct3d:create-device-no-hal;"
+#define ENUM7(d3d) METHOD(d3d, 3, DDRESULT (*)(DD *, void *, void *))(d3d, (void *)no_hal_enum, 0)
+#define CREATE7(d3d, target, out) \
+  METHOD(d3d, 4, DDRESULT (*)(DD *, const DDGUID *, DD *, void **))(d3d, &pb_hal, target, (void **)(out))
+static void direct3d_records(void) {
+  void *(*saved)(const char *) = dd_wine_proc;
+  pv_setup();
+  /* 1. QEMU (run a12a86a4): QueryInterface(IID_IDirect3D7) right after
+   * DirectDrawCreateEx, EnumDevices (the first open: refused), the normal
+   * level and a 3DDEVICE target (another display: a second open, refused
+   * again), CreateDevice DDERR_OUTOFMEMORY. */
+  records_reset();
+  pv_refuse = 1;
+  {
+    DD *dd = device(), *d3d = 0, *again = 0, *other = device(), *other_d3d = 0;
+    host_fail_after = 0; /* QueryInterface stays allocation-free with its record */
+    assert(Q(dd, &dd_direct3d_iids[3], &d3d) == 0);
+    host_fail_after = -1;
+    assert(!strcmp(host_load_records, REC_REQUESTED) && !pv_opens);
+    /* Once per process: the same root again, another root. */
+    assert(Q(dd, &dd_direct3d_iids[3], &again) == 0 && again == d3d && RELEASE(again));
+    assert(Q(other, &dd_direct3d_iids[3], &other_d3d) == 0);
+    assert(!strcmp(host_load_records, REC_REQUESTED));
+    no_hal_devices = 0;
+    assert(ENUM7(d3d) == 0 && !no_hal_devices && pv_opens == 1);
+    assert(!strcmp(host_load_records, REC_REQUESTED REC_REFUSED));
+    /* The refusal is final for its display: no second GL attempt. */
+    assert(ENUM7(d3d) == 0 && pv_opens == 1);
+    assert(COOP(dd, 1, DDSCL_NORMAL) == 0);
+    DD *target = surface(dd, 13, 9, 32, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY | DDSCAPS_3DDEVICE);
+    void *device3d = (void *)1;
+    assert(CREATE7(d3d, target, &device3d) == DDERR_OUTOFMEMORY && !device3d && pv_opens == 2);
+    /* The second refusal repeats no record; the other root's neither. */
+    assert(ENUM7(other_d3d) == 0 && !no_hal_devices && pv_opens == 3);
+    assert(!strcmp(host_load_records, REC_REQUESTED REC_REFUSED REC_NO_HAL));
+    RELEASE(target); RELEASE(other_d3d); RELEASE(d3d); RELEASE(other); RELEASE(dd);
+    assert(!pv_live); exit_clean();
+  }
+  /* 2. The trial machine: the provider accepted at the first open; a second
+   * device and another root make the same choice and add nothing. */
+  records_reset();
+  pv_bridge = 1;
+  {
+    DD *dd = device(), *d3d = 0, *device3d = 0, *other = device(), *other_d3d = 0, *other_device = 0;
+    DD *target = surface(dd, 13, 9, 32, DDSCAPS_3DDEVICE | DDSCAPS_SYSTEMMEMORY);
+    DD *other_target = surface(other, 13, 9, 32, DDSCAPS_3DDEVICE | DDSCAPS_SYSTEMMEMORY);
+    assert(Q(dd, &dd_direct3d_iids[3], &d3d) == 0);
+    assert(CREATE7(d3d, target, &device3d) == 0 && device3d && pb_devices == 1 && pv_opens == 1);
+    assert(!strcmp(host_load_records, REC_REQUESTED REC_ACCEPTED));
+    assert(Q(other, &dd_direct3d_iids[3], &other_d3d) == 0);
+    assert(CREATE7(other_d3d, other_target, &other_device) == 0 && pb_devices == 2 && pv_opens == 2);
+    assert(!strcmp(host_load_records, REC_REQUESTED REC_ACCEPTED));
+    RELEASE(other_device); RELEASE(other_target); RELEASE(other_d3d); RELEASE(other);
+    RELEASE(device3d); RELEASE(target); RELEASE(d3d); RELEASE(dd);
+    assert(!pv_live && !pb_devices); exit_clean();
+  }
+  /* 3. A choice that changes within the process (a refused root, then an
+   * accepted one, and so on) is recorded at each change, at most eight
+   * lines: a program that alternates for ever cannot fill the log. */
+  records_reset();
+  for (unsigned i = 0; i < 12; i++) {
+    pv_refuse = !(i & 1);
+    DD *dd = device(), *d3d = 0, *device3d = 0;
+    DD *target = surface(dd, 13, 9, 32, DDSCAPS_3DDEVICE | DDSCAPS_SYSTEMMEMORY);
+    assert(Q(dd, &dd_direct3d_iids[3], &d3d) == 0);
+    DDRESULT r = CREATE7(d3d, target, &device3d);
+    assert(pv_refuse ? r == DDERR_OUTOFMEMORY && !device3d : r == 0 && device3d);
+    if (device3d) RELEASE(device3d);
+    RELEASE(target); RELEASE(d3d); RELEASE(dd);
+    assert(!pv_live && !pb_devices); exit_clean();
+    unsigned lines = i + 1 < 8 ? i + 1 : 8;
+    assert(records_count(REC_REQUESTED) == 1 && records_count(REC_REFUSED) == (lines + 1) / 2 &&
+           records_count(REC_ACCEPTED) == lines / 2);
+  }
+  static const char order[] = REC_REQUESTED REC_REFUSED REC_ACCEPTED REC_REFUSED;
+  assert(!strncmp(host_load_records, order, sizeof(order) - 1));
+  /* 4. No provider module (wineddraw.dll or its entry missing): the same
+   * fallback, its own record. */
+  records_reset();
+  dd_wine_proc = absent_proc;
+  {
+    DD *dd = device(), *d3d = 0;
+    assert(Q(dd, &dd_direct3d_iids[3], &d3d) == 0);
+    no_hal_devices = 0;
+    assert(ENUM7(d3d) == 0 && !no_hal_devices && !pv_opens);
+    assert(!strcmp(host_load_records, REC_REQUESTED REC_ABSENT));
+    RELEASE(d3d); RELEASE(dd); exit_clean();
+  }
+  /* 5. A transient failure (out of memory at the open) decides nothing and
+   * is retried: the open that succeeds records the choice. */
+  records_reset();
+  dd_wine_proc = pv_proc;
+  {
+    DD *dd = device(), *d3d = 0, *device3d = 0;
+    DD *target = surface(dd, 13, 9, 32, DDSCAPS_3DDEVICE | DDSCAPS_SYSTEMMEMORY);
+    assert(Q(dd, &dd_direct3d_iids[3], &d3d) == 0);
+    pv_fail = 1;
+    assert(CREATE7(d3d, target, &device3d) == DDERR_OUTOFMEMORY && !device3d && pv_opens == 1);
+    assert(!strcmp(host_load_records, REC_REQUESTED));
+    pv_fail = 0;
+    assert(CREATE7(d3d, target, &device3d) == 0 && device3d && pv_opens == 2);
+    assert(!strcmp(host_load_records, REC_REQUESTED REC_ACCEPTED));
+    RELEASE(device3d); RELEASE(target); RELEASE(d3d); RELEASE(dd);
+    assert(!pv_live && !pb_devices); exit_clean();
+  }
+  pv_bridge = 0; dd_wine_proc = saved;
+  puts("PASS fx-d3dctx Direct3D process records: direct3d:requested once at QueryInterface, the provider choice at "
+       "the first open (refused on QEMU, accepted on the trial machine), each later change up to 8 lines, "
+       "no provider, transient failures retried");
+}
+/* fx-d3dsav2d: the program's Blt, Lock and GetDC on a windowed primary
+ * while the pacing worker presents it. The normal-level present (surface.c
+ * dd_present) marks the primary busy and releases the DirectDraw lock for
+ * USER's GetDC, GDI's StretchDIBits and ReleaseDC (here busy_window, a
+ * present held until the program has made its call or 300 ms pass). The
+ * release suite acc-d3dsav-d3d7-2d (chain20, a4446a3dd) failed there:
+ * "RESULT fail stage=normal2d-primary-blt hr=887601ae" (DDERR_SURFACEBUSY)
+ * from a Blt with DDBLT_WAIT, the desktop's open animation holding the
+ * worker's present. Microsoft, IDirectDrawSurface7::Blt: DDBLT_WAIT
+ * "Postpones the DDERR_WASSTILLDRAWING return value if the bitbltter is
+ * busy, and returns as soon as the bitblt can be set up or another error
+ * occurs"; DDBLT_DONOTWAIT "returns DDERR_WASSTILLDRAWING if the bitbltter
+ * is busy". IDirectDrawSurface7::Lock: DDLOCK_WAIT "retries until a lock is
+ * obtained", the IDirectDrawSurface7 default. Wine 10.0 has no such state:
+ * its front-buffer update runs under the wined3d mutex the next Blt waits
+ * for, and wined3d_texture_blt answers WINEDDERR_SURFACEBUSY only for a
+ * mapped (locked or GetDC) sub-resource. */
+static volatile int busy_presenting, busy_release, busy_done;
+static DD *busy_reenter;
+static DDRESULT busy_reenter_result;
+static uint64_t busy_ms(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u;
+}
+static DDRESULT busy_window(uintptr_t hwnd, const struct w32_dib *d, const RECT *rects, DWORD count) {
+  assert(hwnd == 1 && count == 2 && rects && d);
+  window_count++;
+  if (busy_reenter) {
+    /* The presenting thread's own USER/GDI call enters DirectDraw again
+     * (callback_lifetime's case): never a wait for itself. */
+    DDFX fill = {.size = sizeof(fill), .fill = 0x112233};
+    busy_reenter_result = BLT(busy_reenter, 0, 0, 0, DDBLT_COLORFILL | DDBLT_WAIT, &fill);
+  }
+  __atomic_store_n(&busy_presenting, 1, __ATOMIC_SEQ_CST);
+  uint64_t start = busy_ms();
+  while (!__atomic_load_n(&busy_release, __ATOMIC_SEQ_CST) && busy_ms() - start < 300) {
+    struct timespec pause = {0, 1000000};
+    nanosleep(&pause, 0);
+  }
+  __atomic_store_n(&busy_done, 1, __ATOMIC_SEQ_CST);
+  return 0;
+}
+static const struct dd_backend busywait_backend = {display, lease,    revoke,    lease_poll,
+                                                   frame,   palette,  gamma,     clip,
+                                                   busy_window, clock_ns, wait_ns, 0};
+static void *busy_tick(void *unused) {
+  (void)unused;
+  w32_ddraw_tick(); /* native.c pacing_worker's pass */
+  return 0;
+}
+/* The worker's present of the dirty primary, held in busy_window. */
+static pthread_t busy_begin(struct dd_device *dev) {
+  __atomic_store_n(&busy_presenting, 0, __ATOMIC_SEQ_CST);
+  __atomic_store_n(&busy_release, 0, __ATOMIC_SEQ_CST);
+  __atomic_store_n(&busy_done, 0, __ATOMIC_SEQ_CST);
+  dev->dirty = 1;
+  if (now < dev->next_frame)
+    now = dev->next_frame;
+  pthread_t t;
+  assert(!pthread_create(&t, 0, busy_tick, 0));
+  uint64_t start = busy_ms();
+  while (!__atomic_load_n(&busy_presenting, __ATOMIC_SEQ_CST)) {
+    assert(busy_ms() - start < 5000);
+    sched_yield();
+  }
+  return t;
+}
+static void busy_end(pthread_t t) {
+  __atomic_store_n(&busy_release, 1, __ATOMIC_SEQ_CST);
+  assert(!pthread_join(t, 0));
+}
+static void *busy_watchdog(void *unused) {
+  (void)unused;
+  struct timespec limit = {20, 0};
+  nanosleep(&limit, 0);
+  fputs("FAIL fx-d3dsav2d: a call still waits after 20 s (deadlock)\n", stderr);
+  _Exit(3);
+}
+static void busy_wait(void) {
+  pthread_t watchdog;
+  assert(!pthread_create(&watchdog, 0, busy_watchdog, 0) && !pthread_detach(watchdog));
+  DD *d = device();
+  assert(COOP(d, 1, DDSCL_NORMAL) == 0);
+  DD *p = primary(d, 0), *clipper = 0;
+  assert(DirectDrawCreateClipper(0, &clipper, 0) == 0);
+  assert(METHOD(clipper, 8, DDRESULT (*)(DD *, DWORD, uintptr_t))(clipper, 0, 1) == 0);
+  assert(METHOD(p, 28, DDRESULT (*)(DD *, DD *))(p, clipper) == 0);
+  RELEASE(clipper);
+  /* d3dsav.c normal2d: a 64x64 offscreen pattern in the desktop format. */
+  DD *s = surface(d, 64, 64, 32, DDSCAPS_OFFSCREENPLAIN);
+  DDFX pattern = {.size = sizeof(pattern), .fill = 0x00ff00};
+  assert(BLT(s, 0, 0, 0, DDBLT_COLORFILL | DDBLT_WAIT, &pattern) == 0);
+  DDFX fill = {.size = sizeof(fill), .fill = 0x345678};
+  assert(BLT(p, 0, 0, 0, DDBLT_COLORFILL | DDBLT_WAIT, &fill) == 0); /* presented at once */
+  struct dd_device *dev = dd_devices;
+  struct dd_surface *front = p->owner;
+  RECT target = {2, 1, 8, 6};
+  /* 1. The fixture's frame: the pattern Blt and the colour fill, both with
+   * DDBLT_WAIT, while the worker presents: each waits for the present. */
+  pthread_t t = busy_begin(dev);
+  DDRESULT hr = BLT(p, &target, s, 0, DDBLT_WAIT, 0);
+  int waited = __atomic_load_n(&busy_done, __ATOMIC_SEQ_CST);
+  printf("TRACE fx-d3dsav2d source Blt DDBLT_WAIT during the worker's present: hr=%08x waited=%d\n",
+         (unsigned)hr, waited);
+  busy_end(t);
+  assert(hr == 0 && waited);
+  assert(w32_dib_raw(&front->dib, 3, 2) == 0x00ff00);
+  t = busy_begin(dev);
+  hr = BLT(p, 0, 0, 0, DDBLT_COLORFILL | DDBLT_WAIT, &fill);
+  waited = __atomic_load_n(&busy_done, __ATOMIC_SEQ_CST);
+  printf("TRACE fx-d3dsav2d colour fill DDBLT_WAIT during the worker's present: hr=%08x waited=%d\n",
+         (unsigned)hr, waited);
+  busy_end(t);
+  assert(hr == 0 && waited && w32_dib_raw(&front->dib, 3, 2) == 0x345678);
+  /* 2. Without DDBLT_WAIT, or with DDBLT_DONOTWAIT: DDERR_WASSTILLDRAWING
+   * at once, the primary untouched. */
+  DDFX other = {.size = sizeof(other), .fill = 0x0000ff};
+  t = busy_begin(dev);
+  hr = BLT(p, 0, 0, 0, DDBLT_COLORFILL | DDBLT_DONOTWAIT, &other);
+  waited = __atomic_load_n(&busy_done, __ATOMIC_SEQ_CST);
+  DDRESULT plain = BLT(p, 0, 0, 0, DDBLT_COLORFILL, &other);
+  int plain_waited = __atomic_load_n(&busy_done, __ATOMIC_SEQ_CST);
+  busy_end(t);
+  assert(hr == DDERR_WASSTILLDRAWING && !waited && plain == DDERR_WASSTILLDRAWING && !plain_waited);
+  assert(w32_dib_raw(&front->dib, 3, 2) == 0x345678);
+  /* 3. Lock: DDLOCK_WAIT and the IDirectDrawSurface7 default wait;
+   * DDLOCK_DONOTWAIT answers DDERR_WASSTILLDRAWING. */
+  DWORD lock_flags[3] = {DDLOCK_WAIT, 0, DDLOCK_DONOTWAIT};
+  for (unsigned i = 0; i < 3; i++) {
+    DDDESC2 desc = {0};
+    desc.old.size = sizeof(desc);
+    t = busy_begin(dev);
+    hr = LOCK(p, 0, &desc.old, lock_flags[i]);
+    waited = __atomic_load_n(&busy_done, __ATOMIC_SEQ_CST);
+    printf("TRACE fx-d3dsav2d Lock flags=%08x during the worker's present: hr=%08x waited=%d\n",
+           (unsigned)lock_flags[i], (unsigned)hr, waited);
+    if (!hr)
+      assert(UNLOCK(p, 0) == 0);
+    busy_end(t);
+    assert(i < 2 ? !hr && waited : hr == DDERR_WASSTILLDRAWING && !waited);
+  }
+  /* 4. GetDC waits too (an internal Lock). */
+  HDC dc = 0;
+  t = busy_begin(dev);
+  hr = METHOD(p, 17, DDRESULT (*)(DD *, HDC *))(p, &dc);
+  waited = __atomic_load_n(&busy_done, __ATOMIC_SEQ_CST);
+  busy_end(t);
+  printf("TRACE fx-d3dsav2d GetDC during the worker's present: hr=%08x waited=%d\n", (unsigned)hr, waited);
+  assert(!hr && waited && dc);
+  assert(METHOD(p, 26, DDRESULT (*)(DD *, HDC))(p, dc) == 0);
+  /* 5. The presenting thread's own reentrant call answers at once, as
+   * before (DDERR_SURFACEBUSY), never a wait for itself. */
+  busy_reenter = p;
+  t = busy_begin(dev);
+  busy_end(t);
+  busy_reenter = 0;
+  printf("TRACE fx-d3dsav2d reentrant Blt DDBLT_WAIT from the presenting thread: hr=%08x\n",
+         (unsigned)busy_reenter_result);
+  assert(busy_reenter_result == DDERR_SURFACEBUSY);
+  /* 6. ExitProcess's thread (the other threads terminated, a present
+   * possibly left busy): no wait (dd_present_settle's rule). */
+  t = busy_begin(dev);
+  host_process_exiting = 1;
+  hr = BLT(p, 0, 0, 0, DDBLT_COLORFILL | DDBLT_WAIT, &fill);
+  waited = __atomic_load_n(&busy_done, __ATOMIC_SEQ_CST);
+  host_process_exiting = 0;
+  busy_end(t);
+  assert(hr == DDERR_SURFACEBUSY && !waited);
+  /* 7. A locked primary keeps DDERR_SURFACEBUSY for a Blt (Microsoft,
+   * Lock remarks; Wine wined3d_texture_blt): unchanged. */
+  DDDESC2 locked = {0};
+  locked.old.size = sizeof(locked);
+  assert(LOCK(p, 0, &locked.old, DDLOCK_WAIT) == 0);
+  assert(BLT(p, 0, 0, 0, DDBLT_COLORFILL | DDBLT_WAIT, &fill) == DDERR_SURFACEBUSY);
+  assert(UNLOCK(p, 0) == 0);
+  /* 8. The trial machine's path (the GL provider accepted): a source with
+   * a provider view goes through provider.c dd_provider_window first, whose
+   * ready() refused the busy primary whatever the flags. */
+  void *(*saved_proc)(const char *) = dd_wine_proc;
+  pv_setup();
+  DD *viewed = surface(d, 13, 9, 32, DDSCAPS_SYSTEMMEMORY | DDSCAPS_OFFSCREENPLAIN);
+  void *view = 0;
+  assert(pv_view(d, viewed, &view) == 0 && view && dev->provider_root);
+  t = busy_begin(dev);
+  hr = BLT(p, &target, viewed, 0, DDBLT_DONOTWAIT, 0);
+  waited = __atomic_load_n(&busy_done, __ATOMIC_SEQ_CST);
+  busy_end(t);
+  printf("TRACE fx-d3dsav2d provider-view source Blt DDBLT_DONOTWAIT during the worker's present: hr=%08x "
+         "waited=%d\n", (unsigned)hr, waited);
+  assert(hr == DDERR_WASSTILLDRAWING && !waited);
+  t = busy_begin(dev);
+  hr = BLT(p, &target, viewed, 0, DDBLT_WAIT, 0);
+  waited = __atomic_load_n(&busy_done, __ATOMIC_SEQ_CST);
+  busy_end(t);
+  printf("TRACE fx-d3dsav2d provider-view source Blt DDBLT_WAIT during the worker's present: hr=%08x waited=%d\n",
+         (unsigned)hr, waited);
+  assert(hr == 0 && waited);
+  RELEASE(viewed);
+  RELEASE(s);
+  RELEASE(p);
+  clean(d);
+  assert(!pv_live);
+  dd_wine_proc = saved_proc;
+  puts("PASS fx-d3dsav2d windowed primary during the worker's present: Blt/Lock/GetDC with WAIT wait for it, "
+       "DONOTWAIT and no flag answer DDERR_WASSTILLDRAWING, the presenting thread and the exit thread never wait, "
+       "a locked primary stays DDERR_SURFACEBUSY, the provider-view path the same");
+}
 int main(int argc, char **argv) {
   assert(argc >= 2);
+  if (!strcmp(argv[1],"resident")) { resident_ddraw_test(); return 0; }
   if (!strcmp(argv[1], "damage")) {
     w32_ddraw_set_backend(&damage_backend);
     damage();
@@ -3511,17 +4016,24 @@ int main(int argc, char **argv) {
     worker();
     return 0;
   }
+  if (!strcmp(argv[1], "busy-wait")) { /* fx-d3dsav2d */
+    w32_ddraw_set_backend(&busywait_backend);
+    busy_wait();
+    return 0;
+  }
   w32_ddraw_set_backend(&backend);
   if (!strcmp(argv[1], "com")) com_activation();
   else if (!strcmp(argv[1], "convert555")) convert555_exhaustive();
   else if (!strcmp(argv[1], "indexed")) { assert(argc==4); indexed(argv[2],argv[3]); }
   else if (!strcmp(argv[1],"edid")) edid_modes();
+  else if (!strcmp(argv[1],"adapter-identity")) adapter_identity(); /* fx-d3d89 round 2 */
   else if (!strcmp(argv[1],"failed-mode")) failed_mode();
   else if (!strcmp(argv[1],"team17")) team17();
   else if (!strcmp(argv[1],"flip-override")) flip_override();
   else if (!strcmp(argv[1],"caps-class")) caps_class();
   else if (!strcmp(argv[1],"direct3d-no-hal")) direct3d_no_hal();
   else if (!strcmp(argv[1],"direct3d-handover")) direct3d_handover();
+  else if (!strcmp(argv[1],"direct3d-records")) direct3d_records(); /* fx-d3dctx */
   else if (!strcmp(argv[1],"public-bridge")) public_bridge_fake();
   else if (!strcmp(argv[1],"provider-resources")) provider_resources();
   else if (!strcmp(argv[1],"provider-concurrency")) provider_concurrency();
@@ -3529,6 +4041,7 @@ int main(int argc, char **argv) {
   else if (!strcmp(argv[1],"surface-parents")) surface_parents();
   else if (!strcmp(argv[1],"palette-parents")) palette_parents();
   else if (!strcmp(argv[1],"window-caps")) window_caps();
+  else if (!strcmp(argv[1],"window-caps-generation")) window_caps_generation();
   else if (!strcmp(argv[1], "clipboard")) clipboard_capture();
   else if (!strcmp(argv[1], "games")) {
     assert(argc == 3);

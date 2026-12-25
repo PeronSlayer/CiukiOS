@@ -1,7 +1,7 @@
 # Managed-volume policy and OWNER implementation
 
 This records the private kernel interfaces implemented for
-[sec-k02](../directives/sec-k02.md). It does not establish system-wide syscall
+sec-k02 (`docs/directives/sec-k02.md`, in git history). It does not establish system-wide syscall
 enforcement: sec-k03 owns that work. The account adapter and authenticated boot
 publication remain lead integration gates. Exact commands, exit status and
 environment limitations are in `build/codex/sec-k02-report.md`.

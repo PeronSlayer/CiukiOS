@@ -30,7 +30,8 @@ static void programs(struct desktop *d)
 }
 static void hover(struct desktop *d, int32_t x, int32_t y)
 {
-    struct ciuki_input_event e = {.type = CIUKI_INPUT_MOTION, .value = x - d->mouse_x, .value2 = y - d->mouse_y};
+    /* fx-integfix11: pixel destination, unscaled MouseKeys motion (fx-mouseaccel scales relative hardware counts). */
+    struct ciuki_input_event e = {.type = CIUKI_INPUT_MOTION, .source = DESK_ACCESS_SOURCE, .value = x - d->mouse_x, .value2 = y - d->mouse_y};
     desk_input(d, &e);
 }
 static void press(struct desktop *d, int button)
@@ -133,7 +134,7 @@ int main(int argc,char **argv)
     const char *mode=argv[3];
     if (!strcmp(mode,"shell")) {
         desk_shell_enable(d);
-        strcpy(d->programs[0].name,"demo"); strcpy(d->programs[0].path,"/Programs/demo");
+        strcpy(d->programs[0].name,"demo"); strcpy(d->programs[0].path,"/System/tests/demo");
         d->program_count=1; d->menu_open=1;
     } else if (!strcmp(mode,"about")) {
         desk_shell_enable(d); strcpy(d->build_identity,"f2-30-host-preview"); desk_about(d); about_fixture(d,0);

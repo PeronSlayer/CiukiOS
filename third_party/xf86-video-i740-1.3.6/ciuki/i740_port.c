@@ -2,12 +2,14 @@
 #include "config.h"
 #include "xddx.h"
 #include "xf86xv.h"
+#include "xf86fbman.h"
 #include "i740.h"
 #include "i740_port.h"
 
 extern DriverRec I740;
 static bool keep_scanout;
 static bool transport_away;
+static FBAreaPtr resident_area;
 static const unsigned char cursor_registers[] = {
     CURSOR_CONTROL, CURSOR_BASEADDR_LO, CURSOR_BASEADDR_HI,
     CURSOR_X_LO, CURSOR_X_HI, CURSOR_Y_LO, CURSOR_Y_HI
@@ -277,6 +279,7 @@ static void generation_end(ScrnInfoPtr s, bool failed)
 {
     I740Ptr r = I740PTR(s);
     if (!r) return;
+    resident_area = NULL; /* framebuffer manager frees the generation */
     if (failed && r->AccelInfoRec) XAADestroyInfoRec(r->AccelInfoRec);
     r->AccelInfoRec = NULL;
     if(failed && r->CursorInfoRec && xddx_screen(s)->cursor!=r->CursorInfoRec)
@@ -379,6 +382,25 @@ unsigned i740_port_capabilities(const struct xddx *p)
         !(s->scrn->currentMode->Flags&V_DBLSCAN))caps|=2;
     return caps;
 }
+/* fx-i740 round 3: the first VRAM byte the DDX does not use: past the scanout
+ * and every framebuffer-manager allocation (the cursor/overlay area of
+ * I740CursorInit, the borrowed mono pattern). 0 when the port is not active.
+ * fx-gpuedges E1: the resident band is not counted. It is the presenter's
+ * off-screen rows, which the 3D OPEN retires through the presenter's prepare
+ * step before it places its planes (i740_3d_drm.c, owner.c i740_3d_open), and
+ * no band is allocated while a session holds the planes (owner.c offscreen).
+ * Counting it made every QUERY and OPEN after the desktop's first cached
+ * frame plan above a band that reaches the top of VRAM (-ENOSPC). */
+uint32_t i740_port_offscreen_end(const struct xddx *p)
+{
+    if (transport_away || !p || p!=xddx_current || p->state!=XDDX_ACTIVE || p->fault || !p->current) return 0;
+    const struct xddx_screen *s=p->current;
+    uint32_t end=xddx_fbman_end_except(p,resident_area);
+    uint64_t screen=(uint64_t)s->scrn->displayWidth*(unsigned)s->scrn->virtualY*((unsigned)s->scrn->bitsPerPixel/8u);
+    I740Ptr r=I740PTR(s->scrn);
+    if(r->CursorStart && (uint64_t)r->CursorStart+4096u>end)end=r->CursorStart+4096u; /* cursor and overlay page */
+    return screen>end?(uint32_t)screen:end;
+}
 int i740_port_fill(struct xddx *p, int x, int y, int w, int h, uint32_t c)
 { return transport_away ? -16 : xddx_fill(p, x, y, w, h, c); }
 int i740_port_copy(struct xddx *p, int x, int y, int dx, int dy, int w, int h)
@@ -418,3 +440,58 @@ int i740_port_dpms(struct xddx *p, int mode) { return transport_away ? -16 : xdd
 int i740_port_palette(struct xddx *p, unsigned start, unsigned n, const uint8_t *rgb) { return transport_away ? -16 : xddx_palette(p, start, n, rgb); }
 const char *i740_port_fault(const struct xddx *p) { return xddx_fault(p); }
 void i740_port_fault_clear(struct xddx *p) { if(p && p==xddx_current)xddx_fault_clear(p); }
+
+int i740_port_resident_rows(struct xddx *p, unsigned rows)
+{
+    int e=xddx_resident_rows(p,rows);
+    if(!e && !rows && resident_area) {xf86FreeOffscreenArea(resident_area);resident_area=NULL;}
+    return e;
+}
+int i740_port_resident_band(struct xddx *p,unsigned *first,unsigned *end)
+{
+    if(!p || p!=xddx_current || !p->current || !(i740_port_capabilities(p)&1))return -95;
+    struct xddx_screen *s=p->current;
+    /* Keep XAA's cached mono pattern outside the resident surface heap. */
+    if(!s->mono_pattern)s->mono_pattern=xf86AllocateOffscreenArea(&s->screen,8,1,8,NULL,NULL,NULL);
+    if(!s->mono_pattern)return -12;
+    bool fresh=!resident_area;
+    if(fresh) {
+        int width=0,height=0;
+        if(!xf86QueryLargestOffscreenArea(&s->screen,&width,&height,0,0,0) || height<=0)return -95;
+        resident_area=xf86AllocateOffscreenArea(&s->screen,width,height,0,NULL,NULL,NULL);
+        if(!resident_area)return -12;
+    }
+    unsigned begin=(unsigned)resident_area->box.y1,last=(unsigned)resident_area->box.y2;
+    int e=xddx_resident_rows(p,last);
+    if(e) {
+        /* fx-gpuedges E6: an area allocated by this call and refused by the server
+         * was never published (no row of it was drawn or shown): it goes back to
+         * the framebuffer manager at once, as XAA and the DDXs free an offscreen
+         * area they cannot use (xf86FreeOffscreenArea), instead of holding the
+         * manager's end up (3D planes start past it) until the generation ends.
+         * A band published earlier stays: it goes back only through
+         * i740_port_resident_rows(p,0), after the owner homed the display. */
+        if(fresh) {xf86FreeOffscreenArea(resident_area);resident_area=NULL;}
+        return e;
+    }
+    *first=begin;*end=last;return 0;
+}
+int i740_port_adjust_frame(struct xddx *p, unsigned row)
+{ return xddx_adjust_frame(p, row); }
+int i740_port_wait_vblank(struct xddx *p)
+{ return xddx_wait_vblank(p); }
+/* Address bits from the upstream AdjustFrame above. The fatal path cannot
+ * call that entry point: it may poll retrace or move a cursor. Direct owner
+ * services bypass the ordinary DDX fault latch and preserve unrelated bits. */
+void i740_port_home(struct xddx *p)
+{
+    if (!p || !p->current || !p->sv) return;
+    const struct xddx_services *sv = p->sv;
+    uint16_t cr = (sv->port_in(sv->ctx, 0x3cc) & 1) ? 0x3d4 : 0x3b4;
+    uint8_t previous = sv->port_in(sv->ctx, cr);
+    sv->port_out(sv->ctx, cr, 0x0c); sv->port_out(sv->ctx, cr + 1, 0);
+    sv->port_out(sv->ctx, cr, 0x0d); sv->port_out(sv->ctx, cr + 1, 0);
+    sv->port_out(sv->ctx, cr, EXT_START_ADDR_HI); sv->port_out(sv->ctx, cr + 1, 0);
+    sv->port_out(sv->ctx, cr, EXT_START_ADDR); sv->port_out(sv->ctx, cr + 1, EXT_START_ADDR_ENABLE);
+    sv->port_out(sv->ctx, cr, previous);
+}

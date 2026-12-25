@@ -87,6 +87,8 @@ static uint32_t read_t23_3d(void *ctx,uint32_t reg)
 static unsigned read_delay3d,attachment_fault3d,scanout_copies3d,memory_writes3d;
 /* A completed aperture read interrupted by firmware/IRQ work. */
 static unsigned read_stall_us3d,guard_stall_us3d;
+/* fx-savprobe (savage3d_savprobe.inc): the case, and time that passes after a completed clear. */
+static unsigned savprobe_case3d,savprobe_gap_us3d;
 /* fx-q3-savage: aperture/linear write cost in ns (the T23's estimated
  * ~0.4 us per uncached VRAM write), accumulated into the fake clock. */
 static unsigned write_delay_ns3d,write_carry_ns3d;
@@ -496,6 +498,8 @@ static void write_engine3d(void *ctx,uint32_t off,uint32_t value)
             clear_busy_until3d=m.us+clear_busy_us3d; clear_busy_count3d++;
         }
         if (clear_hang3d && batch3d[0]==0x4bcc8c00) { m.stuck=true; clear_hang3d=false; clear_busy_count3d++; }
+        /* fx-savprobe: time passes after a clear that the engine completed at once. */
+        if (savprobe_gap_us3d && batch3d[0]==0x4bcc8c00) { m.us+=savprobe_gap_us3d; savprobe_gap_us3d=0; }
         if (batch3d[0]==0x80030008u || batch3d[0]==0x800300c8u) triangles_pending3d=true;
         if ((batch3d[0]==0x80030008u || batch3d[0]==0x800300c8u) && (stall_triangle3d || ge_triangle3d)) {
             ++triangles3d;
@@ -512,9 +516,13 @@ static uint32_t memory_read3d(void *ctx,bool alias,uint32_t offset,unsigned byte
     m.us+=read_delay3d;
     if (alias && read_stall_us3d) { m.us+=read_stall_us3d; read_stall_us3d=0; }
     if (!alias && guard_stall_us3d) { m.us+=guard_stall_us3d; guard_stall_us3d=0; }
-    if (sweep_expire3d && gpu3d.sweep_active==2) m.us+=1100;
-    if (sweep_bit7_expire3d && gpu3d.sweep_active==13) m.us+=1100;
-    if (probe_fault3d==17 && gpu3d.evidence.sample_count==1) m.us+=300;
+    /* fx-savprobe: a CPU window is refused only when it used a whole
+     * hardware phase allowance (a bus that does not answer); the 1.1 ms and
+     * 300 us models of before were late windows, which now complete
+     * (savage3d_savprobe.inc). */
+    if (sweep_expire3d && gpu3d.sweep_active==2) m.us+=SAVAGE3D_PROBE_PHASE_US+100;
+    if (sweep_bit7_expire3d && gpu3d.sweep_active==13) m.us+=SAVAGE3D_PROBE_PHASE_US+100;
+    if (probe_fault3d==17 && gpu3d.evidence.sample_count==1) m.us+=SAVAGE3D_PROBE_PHASE_US/8;
     if (slow_guard3d && !alias && offset>=gpu3d.heap.first && offset<gpu3d.heap.first+4096) m.us+=9;
     if (alias) {
         uint32_t desc=m.reg[0x48c40/4]; unsigned bpp=desc>>30,physical_pitch=(desc>>20&63)*128;
@@ -529,7 +537,7 @@ static void memory_write3d(void *ctx,bool alias,uint32_t offset,uint32_t value,u
     (void)ctx; CHECK(locks==1 || (gpu3d.probe_checkpoint && !alias)); memory3d++; memory_writes3d+=alias;
     if (write_delay_ns3d) { write_carry_ns3d+=write_delay_ns3d; m.us+=write_carry_ns3d/1000; write_carry_ns3d%=1000; }
     if (alias && gpu3d.sweep_active==11 && sweep_seed_expire3d && !sweep_seed_expired3d) {
-        m.us+=1100; sweep_seed_expired3d=true;
+        m.us+=SAVAGE3D_PROBE_PHASE_US+100; sweep_seed_expired3d=true;
     }
     if (alias) {
         uint32_t desc=m.reg[0x48c40/4]; unsigned bpp=desc>>30,pitch=bpp==2 ? 4096 : 8192;
@@ -699,6 +707,7 @@ static void variants3d(const struct render3d_host *host)
 #include "savage3d_fixed_function.inc"
 #include "savage3d_fullsize.inc"
 #include "savage3d_background.inc"
+#include "savage3d_savprobe.inc"
 static void backend3d(unsigned fault,bool variants)
 {
     CHECK(!allocations3d);
@@ -740,6 +749,7 @@ static void backend3d(unsigned fault,bool variants)
     CHECK(mode_wait_result==-ETIMEDOUT && g_ticks-before_mode_wait==5000);
     CHECK(render3d_preparing && !changing && !render3d_mode_waiting && device.present);
     if (fault==5) scratch3d.contexts[0].resources[1].offset=gpu3d.heap.first-4096;
+    if (savprobe_case3d) savprobe_arm3d();
     int e=savage3d_probe(&gpu3d);
     CHECK(fault!=4 || restore_drops3d);
     probe_power_writes3d=power_writes3d;
@@ -749,6 +759,11 @@ static void backend3d(unsigned fault,bool variants)
         printf("background minimum: desktop_frames=%u, three restored draws/copies PASS\n",background_frames3d);
     }
     fbdev_render3d_prepared();
+    if (savprobe_case3d) {
+        savprobe_check3d(e);
+        CHECK(!render3d_close(&scratch3d) && !allocations3d && !scratch3d.ram_bytes); finish();
+        return;
+    }
     bool color_refusal=probe_color_bias3d>3 || probe_color_bias3d< -3;
     if (!savage3d_precision_gate && !fault && color_refusal) {
         CHECK(!e && gpu3d.qualified && test_engine.render3d_qualified && !gpu3d.lost && !gpu3d.refused);
@@ -799,7 +814,7 @@ static void backend3d(unsigned fault,bool variants)
             CHECK(sweep_seed_expired3d && v->sweep_error==-ETIMEDOUT && v->sweep_count==11);
             CHECK(v->sweep[10].error==-ETIMEDOUT && !v->sweep[10].valid && v->sweep_working==0x3fcu);
             CHECK(m.reg[0x48c40/4]==0 && !gpu3d.color565_testing);
-            puts("sweep CPU seed: 1 ms window timeout, tile/claim restored, no draw or later candidate PASS");
+            puts("sweep CPU seed: stopped-bus window timeout, tile/claim restored, no draw or later candidate PASS");
         } else if (sweep_bit7_expire3d) {
             CHECK(v->sweep_error==-ETIMEDOUT && v->sweep_count==13 && v->sweep_working==0xffcu);
             CHECK(v->sweep[12].error==-ETIMEDOUT && v->sweep[12].reset==1 && !v->sweep[13].name);
@@ -918,8 +933,15 @@ static void cache_epoch3d(void)
     prepare(32); m.exact_clock=true;
     test_engine.rows=test_engine.height+16; test_engine.offscreen_first=test_engine.height;
     test_engine.write_state=1; test_engine.offscreen_ok=true;
-    kmutex_lock(&presenter); presenter_unlock();
+    /* fx-fixa: the batch preflight reads only rows an operation proved under
+     * the presenter (fx-hlaccel: presenter_unlock no longer asks the owner,
+     * which could claim a heap outside a request's admission). The client's
+     * own OFFSCREEN query publishes them, as the desktop's does. */
+    struct ciuki_accel_request rows={.size=sizeof(rows),.generation=42,.operation=CIUKI_ACCEL_OFFSCREEN};
+    uint32_t band=((test_engine.height+16u)<<16)|test_engine.height;
     struct swdib_target old;
+    CHECK(fbdev_batch_video_target(42,&old)==-EAGAIN);
+    CHECK(fbdev_accel_request(&rows)==(int)band);
     CHECK(!fbdev_batch_video_target(42,&old));
     struct display_batch *b=calloc(1,sizeof(*b)); CHECK(b);
     b->header.generation=42; b->header.target_count=1; b->targets[0]=old;
@@ -936,6 +958,7 @@ static void cache_epoch3d(void)
     CHECK(fbdev_accel_request(&q)==-EAGAIN && m.packets==packets);
     uint32_t pixels[8]={0}; struct fb_rect dst={0,(int32_t)test_engine.height,8,1};
     CHECK(fbdev_accel_write_epoch(42,&dst,&dst,pixels,sizeof(pixels),epoch)==-EAGAIN && m.packets==packets);
+    /* The refused COPY above republished the rows under the new epoch. */
     CHECK(!fbdev_batch_video_target(42,&b->targets[0]) && !batch_begin(0,b)); batch_end(b);
     free(b); finish();
     puts("cache epoch: active batch excludes transfer; old batch/COPY/WRITE refused before pixels; fresh generation admits PASS");
@@ -1230,6 +1253,29 @@ static void mesa_transfers3d(void)
         struct mesa_drm_config c={.width=64,.height=32,.color_bits=color,.depth_bits=depth,
             .front=0x801000,.back=0x811000,.depth=0x821000,.texture=0x831000,.texture_bytes=4096};
         c.color_pitch=64*(color/8);c.depth_pitch=64*(depth==16?2:4);
+        /* fx-hlperf4. Linear texture fallback with deliberately unaligned
+         * CPU buffers. Only the device offset and size must be dwords.
+         * The mock RAM measures host dispatch and callbacks, never PCI. */
+        if(color==16 && depth==16) {
+            uint8_t input[4097], output[4097];
+            for(unsigned i=0;i<sizeof(input);i++) input[i]=(uint8_t)(i*17u);
+            memset(output,0x55,sizeof(output));
+            memset(ram3d,0x7a,sizeof(ram3d));
+            const unsigned loops=512;
+            uint64_t before=gpu3d.texture_uc_bytes;
+            clock_t start=clock();
+            for(unsigned i=0;i<loops;i++)
+                CHECK(!savage3d_mesa_transfer(&gpu3d,&c,CIUKI_DRM_TEXTURE,0,input+1,4096,true));
+            double us=1e6*(clock()-start)/CLOCKS_PER_SEC/loops;
+            CHECK(gpu3d.texture_uc_bytes==before+loops*4096u);
+            CHECK(!savage3d_mesa_transfer(&gpu3d,&c,CIUKI_DRM_TEXTURE,0,output+1,4096,false));
+            CHECK(output[0]==0x55 && !memcmp(input+1,output+1,4096));
+            CHECK(load3d(c.texture-4,4)==0x7a7a7a7au && load3d(c.texture+4096,4)==0x7a7a7a7au);
+            CHECK(savage3d_mesa_transfer(&gpu3d,&c,CIUKI_DRM_TEXTURE,1,input,4,true)==-EINVAL);
+            CHECK(savage3d_mesa_transfer(&gpu3d,&c,CIUKI_DRM_TEXTURE,4,input,4096,true)==-EINVAL);
+            CHECK(!locks && !gpu3d.dirty && !m.reg[0x48c40/4]);
+            printf("HL texture-UC mock upload bytes=4096 calls=%u cpu_us=%.3f readback and guards PASS\n",loops,us);
+        }
         for(unsigned region=CIUKI_DRM_FRONT;region<=CIUKI_DRM_DEPTH;region++) {
             unsigned bpp=region==CIUKI_DRM_DEPTH ? (depth==16?2:4) : color/8;
             uint32_t base=region==CIUKI_DRM_FRONT ? c.front : region==CIUKI_DRM_BACK ? c.back : c.depth;
@@ -1256,6 +1302,7 @@ static void mesa_transfers3d(void)
     }
     puts("Mesa attachment transfers: full-height front/back/depth, RGB565/RGBA8888 x D16/D24, physical rows and guard sentinel PASS");
 }
+static int u13_recovery_timing3d;
 static void mesa_submit3d(void)
 {
     for (unsigned variant=0;variant<3;variant++) {
@@ -1273,7 +1320,19 @@ static void mesa_submit3d(void)
         bad_restore3d=variant==1;draw3d=bad_restore3d ? 1 : 0;
         m.event_wrong=variant==2;
         unsigned before=m.event_reads;
+        uint64_t submit_begin=m.us;
         int e=savage3d_mesa_submit(&gpu3d,&c,words,ARRAY_SIZE(words));
+        if (u13_recovery_timing3d) {
+            uint64_t elapsed=m.us-submit_begin;
+            /* Normal display cadence is distinct from fault containment.
+             * Existing production policy: one 500 ms stream deadline plus
+             * four 20 ms idle/reset allowances, never a restarted stream. */
+            uint64_t budget=variant ? RENDER3D_WAIT_US+4ull*WAIT_US : 16667ull;
+            printf("U13_SAVAGE_RECOVERY variant=%u error=%d elapsed_us=%llu reset_us=%llu budget_us=%llu locks=%u dirty=%u quarantined=%u\n",
+                   variant,e,(unsigned long long)elapsed,(unsigned long long)test_engine.reset_us,
+                   (unsigned long long)budget,locks,gpu3d.dirty,test_engine.quarantined);
+            CHECK(elapsed<=budget);
+        }
         CHECK(variant!=1 || restore_drops3d);
         if (!variant) {
             CHECK(!e && !gpu3d.dirty && !gpu3d.lost && !locks);
@@ -1285,6 +1344,9 @@ static void mesa_submit3d(void)
                 writes3d,m.event_reads-before);
         } else {
             CHECK(e && test_engine.quarantined && !locks);
+            if (variant==2) CHECK(test_engine.reset3d_done && !test_engine.reset3d_error &&
+                !strcmp(test_engine.reset3d_step,"upstream_ge_cr66") &&
+                !(test_engine.reset_cr66_after&2u) && test_engine.cpu_safe);
             CHECK(variant==2 || gpu3d.lost); /* a proven reset may contain the 3D fault */
             unsigned emitted=writes3d;
             CHECK(savage3d_mesa_submit(&gpu3d,&c,words,ARRAY_SIZE(words))==-ENODEV && writes3d==emitted);
@@ -1300,12 +1362,18 @@ static void mesa_submit3d(void)
 int main(int argc,char **argv)
 {
     setvbuf(stdout,0,_IONBF,0);
+    shard_parse3d();   /* fx-followups7: SAVAGE3D_SHARD, see savage3d_fullsize.inc */
 #ifdef SAVAGE_ASYNC_TEST
     if(argc==2 && !strcmp(argv[1],"mesa-async")) { mesa_async3d();return failures?1:0; }
     if(argc==2 && !strcmp(argv[1],"glperf2")) { glperf23d();return failures?1:0; }
 #endif
     if(argc==2 && !strcmp(argv[1],"mesa-transfer")) { mesa_transfers3d();return failures?1:0; }
     if(argc==2 && !strcmp(argv[1],"mesa-submit")) { mesa_submit3d();return failures?1:0; }
+    if (argc==2 && !strcmp(argv[1],"u13anim-recovery")) {
+        u13_recovery_timing3d=1; mesa_submit3d();
+        puts("fx-u13anim existing connected Savage owner/MMIO/restore recovery timing PASS");
+        return failures ? 1 : 0;
+    }
     if (argc==2 && !strcmp(argv[1],"gate-policy")) {
         savage3d_precision_gate=false; probe_color_bias3d=24; backend3d(0,false);
         probe_color_bias3d=0; backend3d(1,false); backend3d(4,false);
@@ -1320,6 +1388,15 @@ int main(int argc,char **argv)
         attachments3d(640,480,true,10,false); attachments3d(640,480,true,0,false);
         puts("owner decision 2026-11-10: precision mismatches are diagnostics, perspective stays qualified PASS");
         return 0;
+    }
+    if (argc==2 && !strcmp(argv[1],"savprobe")) {
+        background_minimum3d=true;
+        for (savprobe_case3d=SAVPROBE_GUARD_LATE;savprobe_case3d<=SAVPROBE_BUS_STOPPED;savprobe_case3d++) backend3d(0,false);
+        savprobe_case3d=0;
+        /* The full-size gate's readback: slow completed reads qualify (5),
+         * a bus that stops answering is refused at phase 8, engine kept (6). */
+        fullsize3d(64,64,5); fullsize3d(64,64,6);
+        return failures ? 1 : 0;
     }
     if (argc==2 && !strcmp(argv[1],"background")) {
         background_suite3d(); background_minimum3d=true; backend3d(0,false);
@@ -1385,6 +1462,7 @@ int main(int argc,char **argv)
     else if (argc==2 && !strcmp(argv[1],"shader")) shader_precision3d();
     else if (argc==2 && !strcmp(argv[1],"variants")) backend3d(0,true);
     else for (unsigned i=0;i<6;i++) backend3d(i,i==0);
+    shard_report3d();
     printf("Savage shaded fragments=%llu\n",(unsigned long long)fragments3d);
     printf("Savage production packets/owner: positive textured Gouraud D16 probe, conversion, guards, restoration, rejection/fault containment: %s\n",failures ? "FAIL" : "PASS");
     fflush(stdout); return failures ? 1 : 0;

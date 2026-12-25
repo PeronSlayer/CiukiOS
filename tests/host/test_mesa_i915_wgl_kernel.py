@@ -18,6 +18,7 @@ tests/host/test_i915_port.py kernel_side(m32=True). UBSan (no ASan on the
 i686 host tier). Host evidence only."""
 from pathlib import Path
 import importlib.util
+import os
 import subprocess
 import sys
 ROOT = Path(__file__).resolve().parents[2]
@@ -36,6 +37,9 @@ SAN = ['-fsanitize=undefined', '-fno-sanitize-recover=undefined']
 
 
 def main():
+    if os.environ.get('CIUKI_SKIP_I386') == '1':
+        print('SKIP i386 WGL/i915 adapter: lead reruns outside sandbox', flush=True)
+        return
     port = module('i915_port_runner', 'tests/host/test_i915_port.py')
     mesa = module('mesa_build_wgl', 'sdk/mesa/build.py')
     tiny = module('tinygl_build_wgl', 'sdk/libgl/build.py')
@@ -51,7 +55,8 @@ def main():
              '-I' + str(ROOT), '-I' + str(ROOT / 'src/kernel/include'), '-I' + str(ROOT / 'sdk/win32/include'),
              '-I' + str(ROOT / 'sdk/libgl/vendor/include'), '-I' + str(ROOT / 'sdk/mesa'), '-I' + str(ROOT / 'tests/host')]
     units = [ROOT / 'tests/host/mesa_i915_wgl_kernel_test.c', ROOT / 'src/kernel/drivers/video/drm/drm.c',
-             ROOT / 'src/kernel/drivers/video/linuxdrm/adapter.c', ROOT / 'src/kernel/drivers/video/intel2d/i915_platform.c', ROOT / 'tests/host/i915_admission_stubs.c',
+             ROOT / 'src/kernel/drivers/video/linuxdrm/adapter.c', ROOT / 'src/kernel/drivers/video/intel2d/i915_platform.c',
+                ROOT / 'src/kernel/drivers/video/linuxdrm/native_ddx.c', ROOT / 'tests/host/i915_admission_stubs.c',
              ROOT / 'src/kernel/drivers/video/intel2d/engine.c', ROOT / 'tests/host/display_driver_stubs.c',
              ROOT / 'tests/host/i915_aperture_host.c']   # round 8: the client's GTT maps (host half)
     units += list((ROOT / 'sdk/win32/opengl32').glob('*.c'))

@@ -1,5 +1,17 @@
 # Area self-test (fx-area-selftest)
 
+Foreground protection (`fx-fglock`): a valid request waits while a fullscreen
+display/DOS session or a user-started game/session is live, including a
+minimized game. The watcher logs the blocking reason and PID without
+consuming the request's durable run ID. Once accepted while fresh, the same
+request remains pending beyond the ten-minute freshness window; replacement,
+cancellation and the existing once-only run record still apply. Launches of
+the battery carry `DESK_LAUNCH_SELFTEST` through native and Win32 workers, so
+the battery can drive its own fixtures. Its controls yield with `EBUSY` if
+the user starts a separate session during a run. External Win32/DOS sessions
+are conservatively treated as potential games; no private game names enter
+the policy. See [the foreground policy](desktop-notice-foreground.md).
+
 - **Directive:** [`docs/directives/fx-area-selftest.md`](../directives/fx-area-selftest.md), part of
   [`fx-areas.md`](../directives/fx-areas.md) (owner 2026-11-19). Written 2026-11-19.
 - **Purpose:** the automated runtime proof of every row of the
@@ -184,13 +196,24 @@ test then requires the new rows to exist and the C and Python parsers to agree.
 
 ```
 CiukiOS area self-test format=1 run=<hex8> request=<hex8> build=<uname release> started=<unix>
-EVALUATED driver_complete=1 log_slices=<n> kernel_checks=<n> shots=<n>  (AREAREPORT only)
+EVALUATED driver_complete=1 log_slices=<n> kernel_checks=<n> shots=<n> [aborted=1 aborted_by=<id> abort_reason=<r>]  (AREAREPORT only)
 CHECK PASS|FAIL|SKIP|KERNEL|PENDING <id> kind=<k> area=<a> ms=<n> pid=<n> rows=<ID,...> [reason=<r>] <figures>
 SHOT <check id> <file>.bmp                                             (one per picture, after the CHECK lines)
 RUNNING <id>                                                           (AREATEST.LOG while running)
 ROW PASS|FAIL|SKIP|KERNEL|UNCHECKED <ID> area=<a> checks=<id,...> [gap=<reason>]
-SUMMARY checks= passed= failed= skipped= unchecked= kernel= rows= rows_pass= rows_fail= rows_skip= rows_unchecked= rows_kernel= ms=
+SUMMARY checks= passed= failed= skipped= unchecked= kernel= rows= rows_pass= rows_fail= rows_skip= rows_unchecked= rows_kernel= ms= [aborted=1 aborted_by=<id> abort_reason=<r>]
 ```
+
+fx-areafix item 4: a run the driver stopped before its last check (a failed cleanup, a settings
+rollback that failed, a process it cannot identify, the window closed or cancelled, the desktop
+gone) carries `aborted=1`, the check after which it stopped and why in its SUMMARY line, and
+`ciuki-areatest report` repeats them on the EVALUATED line, prints `ABORTED after=<id>
+reason=<r> pending=<n>` and exits non-zero; `scripts/test/area_selftest.py summary` prints the
+same ABORTED line (`--json`: `aborted`) and exits 2. A check keeps its **first** failure reason
+(`model.c` `at_fail_reason`); a later different one is added once as the figure `then=<r>`
+(before, the last failure overwrote the cause, e.g. `anim_frame_slow` hid `process_lingers`). In
+a check's log slice the forbidden-record test (`log_reject_seen`) is evaluated before the missing-
+record test (`log_expect_missing`).
 
 Row status: FAIL if any of its checks failed; UNCHECKED without a check or when one never ran;
 KERNEL while a T-boot check is unresolved; PASS when at least one check passed and the others
@@ -198,6 +221,13 @@ passed or skipped; SKIP when all skipped. `report` turns a driver PASS into FAIL
 is not met in the check's BOOT.LOG slice (`log_expect_missing`, `log_reject_seen`,
 `log_marks_missing`). Figures use the T-boot value alphabet. `done (runtime)` in the inventory is
 still set by the lead from this evidence, for the image SHA-256 it ran on (AGENTS.md, Testing).
+
+fx-u13anim: the existing 300 ms post-check repaint grace ends before the `end`
+log marker. Window/process disappearance can precede the compositor's close
+record (upd13b: Task Manager's close followed its check's end marker). Keep
+that record in the originating slice. The check's duration and close/exit
+figures are finalised before the grace as before; no threshold or delay is
+added. A motion outliving that grace remains a measurement coverage limit.
 
 fx-deskopen: every check that opens a window (program, input, files, win32, dos, installer) also
 reads the desktop's `[desktop] first-show pid=<pid> ...` record of its window and every
@@ -615,7 +645,7 @@ German layouts (as section 3's `files` kind assumes for type-ahead).
 
 | Check | Rows | What it does and proves |
 | --- | --- | --- |
-| `fm.rename_undo` | FM-12, FM-17 | F2 on `alpha.abc`, types `bravo.xyz`: the extension warning (`Rename`) appears, Yes renames; Ctrl+Z (Undo Rename, a move job) brings `alpha.abc` back |
+| `fm.rename_undo` | FM-12, FM-17 | F2 on `alpha.abc`, Ctrl+A selects the whole name, then types `bravo.xyz`: the extension warning (`Rename`) appears, Yes renames; Ctrl+Z (Undo Rename, a move job) brings `alpha.abc` back |
 | `fm.delete_undo` | FM-13, FM-17, CD-1 | Delete asks `Confirm File Delete` (a message box: an owned window of Files, record `[desktop] window ... owner=<id>`), Yes removes the file; Ctrl+Z restores it, which only a Recycle Bin delete allows; Shift+Delete asks again and removes it for good |
 | `fm.recycle_restore` | FM-23 | the file deleted to the bin is found in Go > Recycle Bin by its original name and the item's context menu (Application key) Restore puts it back in its original folder. Not File > Restore: in English the bin's File menu gave R&estore and &Empty Recycle Bin the same access key (E), so the key only highlighted (round 2: Empty Recycle &Bin, as Windows 98, and the access-key lint of `docs/design/localization.md`); the context-menu route is kept |
 | `fm.clipboard` | FM-14, FM-18, FM-21 | Ctrl+C / Ctrl+V into a folder holding a smaller `echo.txt`: `Confirm File Replace`, Yes replaces it (size 1000); Ctrl+X / Ctrl+V moves `foxtrot.txt`; Ctrl+A, Ctrl+C, paste into `tango` copies both |
@@ -970,8 +1000,8 @@ The existing `ui` kind gains these private steps:
 | Step | Operation / positive observation |
 | --- | --- |
 | `state:sized-n/ne/e/se/s/sw/w/nw` | Requires `remember`; only the named edges move and the opposite edges stay fixed. A moved, minimized or maximized window cannot pass. |
-| `watch:help/files`, `adopt:help/files` | Snapshots existing window IDs before the real input; adopts only a new window with the exact catalogue executable path, waits for its rendered/settled frame and retains the original window for cleanup. Existing Help makes the F1 recipe skip before sending input. Watching Files requires a fixture scope. |
-| `use:<0..3>` | Switches between this check's retained windows; PID/window identity is checked, dialog/geometry/observation context resets. |
+| `watch:help/files/control`, `adopt:help/files/control` | Snapshots existing window IDs before the real input; adopts only a new window with the exact catalogue executable path, waits for its rendered/settled frame and retains the original window for cleanup. Existing Help makes the F1 recipe skip before sending input. Watching Files requires a fixture scope. Network tray activation adopts its new Control Panel window. |
+| `use:<0..3>` | Switches to one of this check's retained live windows, including after closing the current session; PID/window identity is checked, dialog/geometry/observation context resets. |
 | `allended` | Observes that all retained processes/windows ended, without requesting their termination. Used after Shift-close to prove the parent closed. |
 | `selected:<count>`, `marquee:all` | Reads Files' actual selection count; marquee drags from blank space to the list's opposite corner. It refuses lists above 32 items or without visible blank space. The recipes exercise Icons, List and Details. |
 | `modifiers:ctrl/shift/ctrl+shift/none` | Holds/releases ordinary desktop keys across a pointer gesture. Cleanup releases them, including after failure/cancellation. |
@@ -1053,3 +1083,45 @@ the Terminal window PID. None of this extends the public SDK/ABI.
 See [the row/check/record mapping and guest handoff](../validation/fx-cxw32zip.md)
 for exact samples, cleanup rules and the remaining OLE/control, Win16,
 shortcut UI, WM_DROPFILES and installer qualifications.
+
+## 17. A whole run on the trial machine (fx-areafix, 2026-12-19)
+
+Validation record and sources: [fx-areafix.md](../validation/fx-areafix.md).
+
+- **Display required.** While a run is active (the desktop started it and it is running, or a
+  self-test client is connected: `areatest_desk.c` `desk_areatest_active`) the idle monitor-off
+  timer does not fire, as `SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_CONTINUOUS)` keeps the
+  display on in Windows (`client.c` `saver_display_required`). As in Windows the screen saver is
+  not blocked by that state, but every request of the driver is activity: it restarts the idle
+  time and, if the saver runs or the monitor sleeps (the idle timer before the run, or a program's
+  `SC_MONITORPOWER`), wakes the display before acting (`desk_saver_display_required`, log
+  `[desktop] saver wake source=selftest`). A run starting with the monitor off wakes it at start.
+  The driver's key presses are therefore not consumed as the wake.
+- **A wake that still eats a key.** If the wake failed (the DPMS driver busy) the INPUT event is
+  the wake, reaches no program and the desktop releases every held key (`desk_saver_input`
+  RESYNC). INPUT's reply payload says so (`DESK_AT_INPUT_CONSUMED`); the driver presses the chord
+  again from its first key, at most twice, without sending an unmatched release (a Win key-up alone
+  opens the Start menu), and records the figure `woke=<n>`.
+- **Monitor asleep.** The panel capture returns `CIUKI_DISPLAY_CAPTURE_ASLEEP` (ENXIO) when the
+  framebuffer is withdrawn because the monitor sleeps (`display_present.c`), not ENODEV;
+  `ciuki-screenshot` prints "monitor asleep (power saving)" (Italian catalogue too) and the driver
+  records `shot_error=monitor_asleep`, which `area_selftest.py summary` lists.
+- **Origin of a self-test launch.** Every PE launch that records an origin (not only AutoPlay)
+  marks the launch in flight; a Win32 transport accepted for a PID without a record owes its
+  origin (`launch_origin_pending`) and is not taken as `DESK_LAUNCH_SHELL` until the launcher has
+  recorded it (`win32_native.c` `launch_pid_pending`). The self-test gate also re-reads the live
+  record of a Win32 client still marked SHELL. Under a user's session the driver may still end or
+  release what it started (End Task/terminate of its own process, key and button releases, its own
+  window's query, its crash-writer drain and scope end); everything else is refused, and each
+  refusal is logged once with its reason: `[desktop] areatest refused what=<request> reason=<r>
+  pid=<p> origin=<o> pending=<0|1> target=<t>` (repeats are counted, `repeated=<n>`).
+- **Resident Files.** AREATEST WINDOW flags `DESK_AT_WINDOW_RESIDENT` for a window of the
+  session's resident Files host; closing such a window waits for the window only (figure
+  `resident=1`), as a Windows 98 folder window closes while Explorer's process stays.
+- **Shared Start menu icons.** The census row carries a 9th field, the FNV-1a of the icon location
+  the shell's file-icon cache drew the entry from (`"<file>,<index>"`, `du_file_icon_location`;
+  0 when none is known). Two entries with the same pixels and the same nonzero location are
+  `shared` (figure `shared_icons`), not duplicates: a shortcut without its own IconLocation shows
+  its target's icon with the link overlay (Microsoft, *Shell Links*, "Shortcut icons"), so two
+  shortcuts to one program show one picture on Windows 98 too. Same pixels from different
+  locations still fail `icons_not_distinct`.

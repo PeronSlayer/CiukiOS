@@ -180,9 +180,9 @@ static void personal_page(struct tpl *t, int add_button)
     field(t, F(WAB_FIRST), 6, 22, 30, 80, W32_TEXT("First:", "Nome:"));
     field(t, F(WAB_MIDDLE), 124, 22, 34, 88, W32_TEXT("Middle:", "Secondo:"));
     field(t, F(WAB_LAST), 6, 40, 30, 80, W32_TEXT("Last:", "Cognome:"));
-    field(t, F(WAB_NICKNAME), 124, 40, 34, 88, W32_TEXT("Nickname:", "Soprannome:"));
-    field(t, P_DISPLAY, 6, 58, 30, 206, W32_TEXT("Display:", "Visualizza:"));
-    field(t, P_NEWMAIL, 6, 80, 54, 128, W32_TEXT("E-Mail Addresses:", "Indirizzi e-mail:"));
+    field(t, F(WAB_NICKNAME), 124, 40, 34, 88, W32_TEXT("Nickname:", "Alternativo:"));
+    field(t, P_DISPLAY, 6, 58, 30, 206, W32_TEXT("Display:", "Visualizzato:"));
+    field(t, P_NEWMAIL, 6, 80, 54, 128, W32_TEXT("E-Mail Addresses:", "Posta elettronica:"));
     button(t, P_ADDMAIL, 192, 80, 54, W32_TEXT("&Add", "&Aggiungi"));
     list(t, P_MAILS, 6, 98, 180, 60);
     button(t, P_REMOVEMAIL, 192, 98, 54, W32_TEXT("&Remove", "&Rimuovi"));
@@ -493,13 +493,13 @@ int wab_ui_find(HWND owner, struct wab_ui_find *f)
 {
     struct tpl t = {wab_heap(TPL), 0};
     if (!t.p) return -1;
-    begin(&t, DIALOG_STYLE, 300, 230, W32_TEXT("Find People", "Trova persone"));
+    begin(&t, DIALOG_STYLE, 300, 230, W32_TEXT("Find People", "Trova contatti"));
     label(&t, 6, 6, 50, W32_TEXT("Look in:", "Cerca in:")); label(&t, 60, 6, 160, f->look_in ? f->look_in : W32_TEXT("Address Book", "Rubrica"));
-    field(&t, N_NAME, 6, 22, 50, 170, W32_TEXT("Name:", "Nome:"));
-    field(&t, N_MAIL, 6, 40, 50, 170, W32_TEXT("E-mail:", "E-mail:"));
-    field(&t, N_ADDRESS, 6, 58, 50, 170, W32_TEXT("Address:", "Indirizzo:"));
-    field(&t, N_PHONE, 6, 76, 50, 170, W32_TEXT("Phone:", "Telefono:"));
-    field(&t, N_OTHER, 6, 94, 50, 170, W32_TEXT("Other:", "Altro:"));
+    field(&t, N_NAME, 6, 22, 70, 150, W32_TEXT("Name:", "Nome:"));
+    field(&t, N_MAIL, 6, 40, 70, 150, W32_TEXT("E-mail:", "Posta elettronica:"));
+    field(&t, N_ADDRESS, 6, 58, 70, 150, W32_TEXT("Address:", "Indirizzo:"));
+    field(&t, N_PHONE, 6, 76, 70, 150, W32_TEXT("Phone:", "Telefono:"));
+    field(&t, N_OTHER, 6, 94, 70, 150, W32_TEXT("Other:", "Altro:"));
     item(&t, N_FIND, BUTTON, WS_TABSTOP | BS_DEFPUSHBUTTON, 236, 22, 58, 14, W32_TEXT("&Find Now", "&Trova"));
     button(&t, N_CLEAR, 236, 40, 58, W32_TEXT("C&lear All", "&Cancella"));
     button(&t, IDCANCEL, 236, 58, 58, W32_TEXT("Close", "Chiudi"));
@@ -977,8 +977,8 @@ static void ids_page(struct tpl *t)
 {
     begin(t, PAGE_STYLE, 252, 218, W32_TEXT("Digital IDs", "ID digitali"));
     label(t, 6, 6, 240, W32_TEXT("Digital IDs let you send encrypted e-mail to this contact.", "Gli ID digitali consentono di inviare posta crittografata al contatto."));
-    label(t, 6, 22, 60, W32_TEXT("E-mail address:", "Indirizzo e-mail:"));
-    item(t, I_EMAIL, STATIC, 0, 68, 24, 178, 10, "");
+    label(t, 6, 22, 78, W32_TEXT("E-mail address:", "Posta elettronica:"));
+    item(t, I_EMAIL, STATIC, 0, 86, 24, 160, 10, "");
     label(t, 6, 38, 180, W32_TEXT("Digital IDs associated with this contact:", "ID digitali associati al contatto:"));
     list(t, I_LIST, 6, 50, 180, 100);
     button(t, I_PROPS, 192, 50, 54, W32_TEXT("&Properties", "&Propriet\xe0"));

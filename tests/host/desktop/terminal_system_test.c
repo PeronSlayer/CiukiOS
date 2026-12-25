@@ -321,7 +321,8 @@ static void test_printers(void)
     SINGLE("PRINTERS -G", 0); HAS(o, "The default printer is Office"); free(o);
     SINGLE("PRINTERS -Q", 0); HAS(o, "letter.txt"); HAS(o, "plan.ps"); HAS(o, "Paused"); HAS(o, "enumerated 2"); free(o);
     SINGLE("PRINTERS -Q -P LaserJet", 0); HAS(o, "letter.txt"); LACKS(o, "plan.ps"); free(o);
-    SINGLE("PRINTERS -X -J 3", 0); HAS(o, "Job 3 has been cancelled."); assert(last_control == CP_CANCEL && last_job == 3); free(o);
+    /* fx-usspell: the user message uses US spelling. */
+    SINGLE("PRINTERS -X -J 3", 0); HAS(o, "Job 3 has been canceled."); assert(last_control == CP_CANCEL && last_job == 3); free(o);
     SINGLE("PRINTERS -Z -P LaserJet", 0); assert(printers.printers[0].paused == 1); free(o);
     SINGLE("PRINTERS -X -P LaserJet", 0); assert(purged == 0); free(o);
     SINGLE("PRINTERS -OFFLINE -P Office", 0); HAS(o, "Office is used offline."); assert(offline_state == 1); free(o);
@@ -335,7 +336,7 @@ static void test_startup_display3d_bootcfg(void)
     strcpy(startups[0].name, "Tray Helper"); strcpy(startups[0].command, "/Programs/trayhelp"); startups[0].source = 4; startups[0].enabled = 1;
     strcpy(startups[1].name, "notes.lnk"); strcpy(startups[1].command, "/WINDOWS/Start Menu/Programs/StartUp/notes.lnk"); startups[1].source = 6; startups[1].enabled = 1;
     SINGLE("STARTUP", 0); HAS(o, "[x] Tray Helper"); HAS(o, "HKLM Run"); HAS(o, "StartUp folder"); free(o);
-    SINGLE("STARTUP DISABLE Tray Helper", 0); HAS(o, "Tray Helper will not start with Windows."); assert(!startups[0].enabled); free(o);
+    SINGLE("STARTUP DISABLE Tray Helper", 0); HAS(o, "Tray Helper will not start with CiukiOS."); assert(!startups[0].enabled); free(o);
     SINGLE("STARTUP ENABLE nothing", 1); HAS(o, "No startup program is named nothing."); free(o);
     HAS(audit_log, "startup disable name=Tray Helper source=4");
 
@@ -345,7 +346,7 @@ static void test_startup_display3d_bootcfg(void)
     SINGLE("DISPLAY3D /?",0); HAS(o,"C:\\CiukiOS\\System\\Settings\\display3d.cfg"); free(o);
     SINGLE("WATCHDOG /?",0); HAS(o,"C:\\CiukiOS\\System\\Settings\\watchdog.cfg"); free(o);
     if (saved_profile) { assert(!setenv("USERPROFILE",saved_profile,1)); free(saved_profile); } else unsetenv("USERPROFILE");
-    SINGLE("DISPLAY3D", 0); HAS(o, "agp=0\npresent_overlap=0"); free(o);
+    SINGLE("DISPLAY3D", 0); HAS(o, "agp=auto\npresent_overlap=0\nshadow=auto\nagp_rate=auto\n"); free(o);   /* fx-i740 round 5: the kernel's defaults */
     SINGLE("DISPLAY3D agp=1", 0); HAS(o, "apply at the next start"); assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=1\npresent_overlap=0\n")); free(o);
     SINGLE("DISPLAY3D PRESENT_OVERLAP=1", 0); assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=1\npresent_overlap=1\n")); free(o);
     SINGLE("DISPLAY3D agp=2", 2); free(o);
@@ -362,6 +363,29 @@ static void test_startup_display3d_bootcfg(void)
     SINGLE("DISPLAY3D shadow=2", 2); free(o);
     SINGLE("DISPLAY3D shadow=", 2); free(o);
     assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=0\npresent_overlap=1\n"));
+    /* fx-i740 round 5: agp=auto is kept as read (it was rewritten as 0) and
+     * agp_rate=auto|1x (Intel's Force1XRate) is written only when not auto. */
+    SINGLE("DISPLAY3D AGP=AUTO", 0); assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=auto\npresent_overlap=1\n")); free(o);
+    SINGLE("DISPLAY3D shadow=1", 0); assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=auto\npresent_overlap=1\nshadow=1\n")); free(o);
+    SINGLE("DISPLAY3D AGP_RATE=1X", 0); HAS(o, "agp_rate=1x\n"); HAS(o, "apply at the next start");
+    assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=auto\npresent_overlap=1\nshadow=1\nagp_rate=1x\n")); free(o);
+    HAS(audit_log, "display3d agp=auto present_overlap=1 shadow=1 agp_rate=1x");
+    SINGLE("DISPLAY3D", 0); HAS(o, "agp=auto\npresent_overlap=1\nshadow=1\nagp_rate=1x\n"); free(o);
+    SINGLE("DISPLAY3D present_overlap=0", 0); assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=auto\npresent_overlap=0\nshadow=1\nagp_rate=1x\n")); free(o);
+    SINGLE("DISPLAY3D agp_rate=2x", 2); free(o);
+    SINGLE("DISPLAY3D agp_rate=auto shadow=auto", 0); assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=auto\npresent_overlap=0\n")); free(o);
+    /* fx-hlshell round 2 (H6): panel=expand|center is kept as read when
+     * another key changes (DISPLAY3D rebuilt the file from the keys it knew
+     * and dropped panel=center), written only when center. */
+    strcpy(setting_text[TERM_SETTING_DISPLAY3D], "agp=auto\npresent_overlap=0\npanel=center\n");
+    SINGLE("DISPLAY3D", 0); HAS(o, "agp_rate=auto\npanel=center\n"); free(o);
+    SINGLE("DISPLAY3D shadow=1", 0); assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=auto\npresent_overlap=0\nshadow=1\npanel=center\n")); free(o);
+    HAS(audit_log, "display3d agp=auto present_overlap=0 shadow=1 agp_rate=auto panel=center");
+    SINGLE("DISPLAY3D panel=stretch", 2); free(o);
+    SINGLE("DISPLAY3D PANEL=EXPAND SHADOW=AUTO", 0); HAS(o, "panel=expand\n");
+    assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=auto\npresent_overlap=0\n")); free(o);
+    SINGLE("DISPLAY3D panel=center", 0); assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=auto\npresent_overlap=0\npanel=center\n")); free(o);
+    SINGLE("DISPLAY3D panel=expand", 0); assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=auto\npresent_overlap=0\n")); free(o);
 
     SINGLE("BOOTCFG", 0); HAS(o, "Startup selection: Normal startup"); HAS(o, "ScanDisk after an improper shutdown: Ask"); free(o);
     SINGLE("BOOTCFG /STARTUP SELECTIVE -NETWORK -SOUND /MENU ON", 0);

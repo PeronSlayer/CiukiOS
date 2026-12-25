@@ -24,7 +24,7 @@ static void *heap_window;
 static uint32_t heap_capacity;
 static int claim=-1;
 static gen_t claim_generation;
-static bool reported, marker_fresh;
+static bool reported, marker_fresh, stopping, return_pending;
 void mach64_3d_bind_vfs(struct vfs *vfs) { marker_vfs=vfs; }
 static uint32_t memory_read(void *ctx,uint32_t offset,unsigned bytes)
 {
@@ -94,6 +94,63 @@ static int release_claim(void)
     else claim=-1;
     return e;
 }
+/* Qualification records survive an idle heap return; VRAM contents do not.
+ * Reacquire the exact qualified interval after the presenter retires resident
+ * 2D rows. A failed claim leaves the cached capability available for retry. */
+static int reserve_heap(void *ctx)
+{
+    (void)ctx;
+    if (heap_map && claim>=0) { return_pending=false; return 0; }
+    if (!device || bg.control.active || stopping || !mach64_3d_backend()->qualified(device,device->generation)) return -ENODEV;
+    int e=-EBUSY;
+    for (unsigned attempt=0;attempt<100 && e==-EBUSY;attempt++) {
+        if (attempt) task_sleep_ms(1);
+        e=fbdev_render3d_prepare(device->generation);
+    }
+    if (e) return e;
+    if (!mach64_3d_backend()->qualified(device,device->generation)) e=-ENODEV;
+    if (!e) {
+        uint32_t physical=device->engine->fb.phys+device->heap.first;
+        claim=registry_claim(RES_MMIO,physical,physical+device->heap.bytes,"mach64-3d",false);
+        if (claim<0) e=claim;
+        else {
+            const struct resource *r=registry_get(claim);
+            if (!r) e=-EIO;
+            else { claim_generation=r->generation; e=registry_activate(claim,claim_generation); }
+        }
+        if (!e) {
+            heap_map=heap_window && device->heap.bytes<=heap_capacity ?
+                vmm_replace_mmio(heap_window,heap_capacity,physical,device->heap.bytes) : 0;
+            if (!heap_map) e=-ENOMEM;
+        }
+    }
+    if (e && claim>=0 && release_claim()) { device->lost=true; device->qualified=false; device->engine->render3d_qualified=false; }
+    if (!e) return_pending=false;
+    fbdev_render3d_prepared();
+    return e;
+}
+static void return_heap(void *ctx)
+{
+    (void)ctx;
+    if (claim<0) { return_pending=false; return; }
+    if (stopping || device->lost) { return_pending=false; return; }
+    if (bg.control.active) { return_pending=true; return; }
+    if (device->consumer) {
+        if (device->consumer->drm) { return_pending=true; return; }
+        for (unsigned i=0;i<R3D_CONTEXTS;i++) {
+            const struct render3d_context *c=&device->consumer->contexts[i];
+            if (c->live && c->hardware) return;
+            /* Current collect() frees these before unreserve. Keep the heap
+             * if a future lifecycle retains a hardware object beyond that. */
+            if (c->resources) for (unsigned j=0;j<R3D_RESOURCES;j++)
+                if (c->resources[j].live && c->resources[j].hardware) { return_pending=true; return; }
+        }
+    }
+    if (fbdev_render3d_prepare(device->generation)) { return_pending=true; return; }
+    return_pending=false;
+    if (release_claim()) { device->lost=true; device->qualified=false; device->engine->render3d_qualified=false; }
+    fbdev_render3d_prepared();
+}
 static void lost_notify(void *ctx)
 {
     (void)ctx;
@@ -145,7 +202,9 @@ static int mach64_3d_owner_stop_run(struct m64_engine *engine)
         return 0;
     }
     if (device->consumer) {
+        stopping=true;
         int e=render3d_close(device->consumer);
+        stopping=false;
         /* fx-q3exit: a service quarantined for the boot with nothing in flight
          * (render3d_close_retained) stays retained, never blocks the stop:
          * with the idle proof below its claims are released, so the next
@@ -251,17 +310,19 @@ static void fullsize_diagnostic(struct render3d_service **scratch)
     (void)render3d_close(*scratch); host_free(0,*scratch); *scratch=0;
     struct render3d_service *reference=0;
     device->fullsize_testing=true;
-    int e=scratch_create(scratch,device->mode_width,device->mode_height,true,true);
+    uint32_t width=device->qualify_width ? device->qualify_width : device->mode_width;
+    uint32_t height=device->qualify_height ? device->qualify_height : device->mode_height;
+    int e=scratch_create(scratch,width,height,true,true);
     device->fullsize_testing=false;
-    if (!e) e=scratch_create(&reference,device->mode_width,device->mode_height,true,false);
+    if (!e) e=scratch_create(&reference,width,height,true,false);
     if (!e) {
         device->consumer=*scratch;
         e=mach64_3d_fullsize_probe(device,reference);
         device->consumer=0;
     }
     if (reference) { (void)render3d_close(reference); host_free(0,reference); }
-    klog("[3d] fullsize result=%s error=%d width=%u height=%u samples=%u reference=%08x hardware=%08x channel_error=%u depth_error=%u elapsed_us=%llu phase=%u guard=%u quarantined=%u oracle=%s oracle_mismatches=%u",
-        !e ? "qualified" : "refused",e,device->mode_width,device->mode_height,device->sample_count,
+    klog("[3d] fullsize result=%s error=%d width=%u height=%u scanout=%ux%u samples=%u reference=%08x hardware=%08x channel_error=%u depth_error=%u elapsed_us=%llu phase=%u guard=%u quarantined=%u oracle=%s oracle_mismatches=%u",
+        !e ? "qualified" : "refused",e,width,height,device->mode_width,device->mode_height,device->sample_count,
         device->reference_checksum,device->hardware_checksum,device->max_channel_error,device->max_depth_error,
         device->fullsize_us,device->failed_phase,device->guard_offset,device->lost,
         mach64_3d_precision_gate ? "gate" : "diagnostic",device->oracle_mismatches);
@@ -329,14 +390,21 @@ static void qualification(void *arg)
         available_heap(fb,&heap,&free_bytes,&largest_bytes);
         if (largest_bytes<minimum) e=-ENOMEM;
     }
-    bool fits_full=!e && largest_bytes>=full;
+    /* fx-m64true round 2: Q2 at the largest geometry that fits (the
+     * scanout's when its buffers fit): the card is 3D-capable when the
+     * engine passes its functional test at a size it can hold (driver rule
+     * 1); an application whose own surfaces do not fit is refused per
+     * context and goes on in software, as on the ATI Windows driver. */
+    uint32_t fit_width=fb ? fb->width : 0,fit_height=fb ? fb->height : 0;
+    bool fits_full=!e && fb && !mach64_3d_fit(fb->width,fb->height,largest_bytes,&fit_width,&fit_height,&full);
     if (!e && (!pci || pci->vendor!=0x1002 || !fb || fb->generation==0 ||
         fb->phys>UINT32_MAX-heap.first || !safe_extent(fb->phys+heap.first,heap.bytes))) {
         e=-ENODEV; reason="identity";
     }
-    klog("[3d] probe phase=preflight vram=%u scanout=%u bpp=%u mode=%ux%u cursor=%u free_vram=%u largest_vram=%u minimum=%u full=%u fullsize=%u host_free_pages=%u",
+    klog("[3d] probe phase=preflight vram=%u scanout=%u bpp=%u mode=%ux%u cursor=%u free_vram=%u largest_vram=%u minimum=%u full=%u fullsize=%u qualify=%ux%u host_free_pages=%u",
         engine->vram_bytes,fb ? fb->size : 0,fb ? fb->bpp : 0,fb ? fb->width : 0,fb ? fb->height : 0,
-        engine->cursor ? engine->cursor_offset : 0,free_bytes,largest_bytes,minimum,full,fits_full,pmm_free_count());
+        engine->cursor ? engine->cursor_offset : 0,free_bytes,largest_bytes,minimum,full,fits_full,
+        fits_full ? fit_width : 0,fits_full ? fit_height : 0,pmm_free_count());
     bool pinned=false;
     if (!e) { e=bg_prepare(fb->generation); pinned=!e; reason="presenter_pin"; }
     uint32_t chip=0,chip_low=0,bus=0,fifo=0;
@@ -354,9 +422,10 @@ static void qualification(void *arg)
         device->qualification=&bg.control;
         device->engine=engine; device->generation=fb->generation; device->heap=heap;
         device->mode_width=fb->width; device->mode_height=fb->height;
+        device->qualify_width=fits_full ? fit_width : 0; device->qualify_height=fits_full ? fit_height : 0;
         device->texture_bytes=(heap.bytes-nontexture)&~4095u;
         device->memory=(struct mach64_3d_memory){0,memory_read,memory_write,enter,leave};
-        device->lost_notify=lost_notify;
+        device->lost_notify=lost_notify; device->reserve=reserve_heap; device->unreserve=return_heap;
         uint32_t phys=fb->phys+heap.first;
         claim=registry_claim(RES_MMIO,phys,phys+heap.bytes,"mach64-3d",false);
         if (claim<0) { e=claim; reason="claim"; claim=-1; }
@@ -420,7 +489,7 @@ static void qualification(void *arg)
     if (!e && r3d_probe_check(&bg.control)) { e=-ETIMEDOUT; reason=bg.control.reason; }
     engine->render3d_qualified=device->qualified && !e;
     if (!engine->render3d_qualified) device->qualified=false;
-    if (e && !device->lost && device->engine && claim>=0) {
+    if (!device->lost && device->engine && claim>=0) {
         int released=bg_owner_restored(&engine->active,&engine->quarantined,&engine->cpu_safe);
         if (!released) released=release_claim();
         if (released) {
@@ -430,6 +499,8 @@ static void qualification(void *arg)
             device->lost=true;
             if (engine->active && !engine->quarantined && !engine->cpu_safe) engine->reason="render3d_release";
             bg_charge_unproved(&engine->active,&engine->quarantined,&engine->cpu_safe,0);
+            device->qualified=false;engine->render3d_qualified=false;
+            if(!e){e=released;reason="heap_return";}
         }
     }
     if (pinned) bg_prepared();
@@ -447,6 +518,7 @@ void mach64_3d_desktop_presented(uint32_t generation) { bg_presented(generation)
 void mach64_3d_boot_diagnostic(struct m64_engine *engine,const struct fb_device *fb)
 {
     bg_reap();
+    if(return_pending)return_heap(0);
     if (reported || !token() || !engine || !fb) return;
     pending_engine=engine; pending_fb=*fb;
     reported=bg_queue("mach64",fb->generation,qualification,0,engine->io.now,engine->io.ctx);
@@ -456,7 +528,7 @@ void mach64_3d_boot_diagnostic(struct m64_engine *engine,const struct fb_device 
  * qualification(), kept for this load: a reload starts with a fresh .bss and would take another). */
 void mach64_3d_module_release(void)
 {
-    if (heap_map || claim>=0) return;
+    if ((device && device->qualified) || heap_map || claim>=0) return;
     if (heap_window) vmm_release_mmio(heap_window,heap_capacity);
     heap_window=0; heap_capacity=0;
     if (device) kpages_free(device,sizeof(*device));

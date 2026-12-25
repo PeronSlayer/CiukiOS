@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import struct
 import subprocess
 import tempfile
@@ -195,7 +196,7 @@ int main(void) {
 
     def test_whole_viewers_on_confined_runtime(self):
         from tests.host.win32.adapter import build as adapter
-        from tests.host.win32.wine import test_wine_upper as upper
+        from tests.host.win32.wine import native_browser, test_wine_upper as upper
         from tests.host.win32.installers import host_services as hs
         with tempfile.TemporaryDirectory(dir=OUT) as name:
             directory=Path(name);store,staged=provider_store(directory)
@@ -216,12 +217,16 @@ int main(void) {
             main=directory/'upper_h1.c';main.write_bytes(Path(upper.__file__).with_name('upper_h1.c').read_bytes())
             here=ROOT/'tests/host/win32/installers'
             program=adapter.build(directory/'adapter',main,windows=False,
-                                  extra_sources=[here/'h1_services.c',here/'h1_game.c'],
-                                  extra_flags=['-DH1_INSTALLERS','-I'+str(here)])
+                                  extra_sources=[here/'h1_services.c',here/'h1_game.c',
+                                                 Path(upper.__file__).with_name('h1_native.c')],
+                                  extra_flags=['-DH1_INSTALLERS','-DH1_NATIVE','-I'+str(here)])
             # This skip is allowed only before mapping or running any PE.
             upper.require_h1_sandbox(self,program)
             library,_,_=hs.build_bridge(directory/'services',fonts=True)
+            # fx-triwin32: the CHM topic pane is a NetSurf process; HHCTRL starts a real one (native_browser.py).
+            browser=native_browser.build(directory/'browser')
             service=hs.Services(directory/'runtime',library,program=program,fonts=True)
+            service.native=native=native_browser.NativeBrowsers(browser,directory/'browser-run')
             try:
                 root=service.root/'C'
                 for dest,source in payloads.items():
@@ -232,11 +237,20 @@ int main(void) {
                 child=service.start(image,'"'+image+'"',desktop=True)
                 code,output=child.finish(90)
                 (OUT/'whole-viewer-runtime.log').write_text(output)
-                self.assertEqual(code,0,output[-12000:])
+                log=native.log.read_text(errors='replace') if native.log.exists() else ''
+                (OUT/'whole-viewer-netsurf.log').write_text(log)
+                self.assertEqual(code,0,output[-12000:]+log[-4000:])
                 self.assertIn('PASS whole-viewer acceptance complete',output)
                 self.assertEqual(service.failures,[])
+                # One browser, HHCTRL's own arguments; HHCTRL ended and reaped it and released what it shared.
+                self.assertEqual(len(native.launches),1,native.launches)
+                self.assertRegex(' '.join(native.launches[0]),
+                                 r'^netsurf --help-view=\d+,\d+ --channel-fd=3 --help-store-fd=4 -f ciuki about:blank$')
+                self.assertEqual((native.statuses,native.running),([signal.SIGTERM],set()))
+                self.assertIn('NATIVE left open=0 mapped=0',output)
                 print(output,end='')
             finally:
+                native.close()
                 service.close()
 
 

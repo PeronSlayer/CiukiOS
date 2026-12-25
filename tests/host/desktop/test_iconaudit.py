@@ -29,7 +29,8 @@ CLASS_ICONS = {"tango-dos-game"}
 # approved portrait): About CiukiOS and the System applet (System Properties) both show it.
 IDENTITY = {"ciuki"}
 # One subject reached two ways: the Printers folder from Settings and as its Control Panel applet.
-SAME_SUBJECT = {"applet:printers": "program:printers"}
+SAME_SUBJECT = {"applet:printers": "program:printers",
+                "applet:update": "program:update"}   # fx-updatedist: the applet opens CiukiOS Update itself
 # Control Panel applets whose icon equals a program's or a Start menu command's. fx-areafix1 gave
 # Accessibility Wizard, Internet Options, Visual Effects and Power Management their own icons (the
 # trial census of shell.menu found them); a pair added here must name the lane that owns it.
@@ -102,6 +103,27 @@ class IconAuditMenuTests(unittest.TestCase):
     def menu(self, language, name):
         return [(label, icon, what) for menu, label, icon, what in self.rows[language] if menu == name]
 
+    def test_fx_gta3_fresh_start_menu_has_no_bookkeeping_files(self):
+        # The first logon's seed of a fresh image profile (all image programs): folders and .lnk only;
+        # the disk-tool seed record lives in the profile's Settings folder (iconaudit_menu_test.c).
+        for language in ("en", "it"):
+            self.assertIn("PASS fx-gta3 fresh Start menu:", self.census[language][0])
+
+    def test_fx_itnames_games_edition_suffix_follows_the_language(self):
+        # Round 2: "<title> (Games edition)" is stored in English in the shortcut; the Start menu translates the suffix.
+        for language in ("en", "it"):
+            self.assertIn("PASS fx-itnames r2 the Games edition shortcut suffix follows the language", self.census[language][0])
+
+    def test_fx_gta3_seed_records_of_an_updated_machine(self):
+        # Round 2 (F2, F3): an earlier release's four All Users dot files and a user's .fx-bc-disk-tools
+        # through the production seeding (start_layout.h sh_seed_start_menus): a Standard session first
+        # (SETTINGS and the All Users folders read-only), then the administrator's (iconaudit_menu_test.c).
+        for language in ("en", "it"):
+            out = self.census[language][0]
+            self.assertIn("PASS fx-gta3 Standard session on an updated machine:", out)
+            self.assertIn("PASS fx-gta3 machine records:", out)
+            self.assertIn("PASS fx-gta3 a machine step left to do:", out)
+
     def test_no_two_programs_share_an_icon(self):
         for language in ("en", "it"):
             owners = {}
@@ -144,18 +166,21 @@ class IconAuditMenuTests(unittest.TestCase):
                                                  "CiukNote", "CiukPaint", "Clock", "Image Viewer", "WordPad"])
         self.assertEqual(labels("communications"), ["Direct Cable Connection", "Phone Dialer", "Serial Terminal", "Telnet"])
         self.assertEqual(labels("entertainment"), ["CD Player", "Media Player", "Music Player", "Sound Recorder", "Volume Control"])
-        self.assertEqual(labels("system-tools"), ["Backup", "Character Map", "Clipboard Viewer", "Disk Cleanup", "Disk Defragmenter",
+        # fx-startcollect: Collect logs for CiukiOS is a seeded shortcut beside Hardware Report, sorted by name as the folder's other entries.
+        self.assertEqual(labels("system-tools"), ["Backup", "Character Map", "CiukiOS Update", "Clipboard Viewer", "Collect logs for CiukiOS",
+                                                  "Disk Cleanup", "Disk Defragmenter",
                                                   "Disk Management", "Drive Converter (FAT32)", "Hardware Report", "Log Viewer",
                                                   "Registry Editor", "Resource Meter", "ScanDisk", "Scheduled Tasks",
                                                   "System Configuration", "System Information", "System Monitor", "Welcome to CiukiOS"])
         self.assertEqual(labels("classic-games"), ["FreeCell", "Hearts", "Minesweeper", "Solitaire"])
         self.assertEqual(labels("games")[0], "Classic Games")
         developer = labels("developer")
-        for name in ("Ciuki Demo", "Graphics Demo", "Lua", "CiukIDE", "Hello"):
+        for name in ("Lua", "CiukIDE", "Tiny C Compiler"):
             self.assertIn(name, developer)
         everything = {label for menu, label, _, _ in self.rows["en"] if menu not in ("start", "settings") and not menu.startswith("control-panel")}
-        for gone in ("More... Open Folder", "Control Panel", "Printers", "Task Manager", "CiukiOS Help", "CiukiOS Update",
-                     "Network Neighborhood and Sharing", "Security Test", "Disk Maintenance", "Quick View"):
+        for gone in ("More... Open Folder", "Control Panel", "Printers", "Task Manager", "CiukiOS Help",
+                     "Network Neighborhood and Sharing", "Security Test", "Disk Maintenance", "Quick View",
+                     "Ciuki Demo", "Graphics Demo", "Hello", "libc smoke test"):
             self.assertNotIn(gone, everything)
         # Every program of the menus is one the image installs or a bundled Windows program.
         for name in ("programs", "accessories", "system-tools", "developer"):
@@ -166,11 +191,28 @@ class IconAuditMenuTests(unittest.TestCase):
             self.assertIn(name, settings)
         print("PASS layout: Programs root, Accessories > Communications/Entertainment/System Tools, Developer, no Open Folder row")
 
+    def test_fx_startcollect_collect_logs_shortcut(self):
+        """fx-startcollect: the seeded Start menu has Collect logs for CiukiOS in System Tools (fresh seed, an earlier
+        release's machine once through testerlogs-collect, never without Hardware Report, never back after a delete),
+        with the subject and icon of its own and its name in the session's language."""
+        for language, shown in (("en", "Collect logs for CiukiOS"), ("it", "Raccogli i registri per CiukiOS")):
+            out = self.census[language][0]
+            for record in ("PASS fx-startcollect fresh seed:", "PASS fx-startcollect no Hardware Report:",
+                           "PASS fx-startcollect earlier release's machine:",
+                           "PASS fx-startcollect earlier release's machine without Hardware Report:",
+                           f"PASS fx-startcollect shown name ({language}): {shown}, icon document-save-as"):
+                self.assertIn(record, out, language)
+            rows = [(label, icon, what) for label, icon, what in self.menu(language, "system-tools") if what == "tool:collect-logs"]
+            self.assertEqual(rows, [(shown, "document-save-as", "tool:collect-logs")], language)
+            self.assertNotIn("Collect logs for CiukiOS" if language == "it" else "Raccogli i registri per CiukiOS",
+                             [label for label, _, _ in self.menu(language, "system-tools")])
+        print("PASS fx-startcollect: System Tools > Collect logs for CiukiOS (EN) / Raccogli i registri per CiukiOS (IT)")
+
     def test_italian_names_and_same_icons(self):
         it = {name: [label for label, _, _ in self.menu("it", name)] for name in ("programs", "accessories", "system-tools", "entertainment")}
         # Groups, then shortcuts, by the shown name (shell.c custom_folder_items without a .order).
         self.assertEqual(it["programs"][:4], ["Accessori", "Esecuzione automatica", "Giochi", "Sviluppo"])
-        self.assertEqual(it["system-tools"][:3], ["Backup", "Benvenuti in CiukiOS", "Configurazione di sistema"])
+        self.assertEqual(it["system-tools"][:3], ["Backup", "Benvenuti in CiukiOS", "CiukiOS Update"])   # fx-updatedist: the product name, as Start
         self.assertEqual(it["accessories"][:3], ["Comunicazioni", "Svago", "Utilità di sistema"])
         for name in ("Calcolatrice", "Mappa caratteri", "Pulitura disco", "Registratore di suoni", "Lettore CD"):
             self.assertTrue(any(name in labels for labels in it.values()), name)

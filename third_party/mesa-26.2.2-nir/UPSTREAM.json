@@ -1,0 +1,14 @@
+{
+ "url": "https://archive.mesa3d.org/mesa-26.2.2.tar.xz",
+ "archive_sha256": "eeb29ca7e56cfaa8e8a79538dcf834e3b18e501c31bef5145e959ea437cc4216",
+ "release_notes": "https://docs.mesa3d.org/relnotes/26.2.2.html (lists the archive SHA-256 above; checked 2026-12-21)",
+ "selection": "fx-chromeh6 parts 4 and 5: the four Mesa 26.2.2 NIR passes the VIA Chrome9 driver calls that Mesa 21.3.9 lacks or has in an older form or with another meaning (nir_opt_loop, nir_opt_peephole_select with its options struct, nir_lower_tex_shadow with per-sampler swizzles; part 5, lead decision F3: nir_opt_shrink_vectors(shader, shrink_start), whose 21.3.9 namesake takes shrink_image_store and neither shrinks phis, sparse results or leading components nor splits vectors), compiled into libchrome9 only (sdk/gallium/build.py CHROME9_NIR26) under renamed entry points (sdk/gallium/chrome9/mesa26.h); adapted hunks are the patches in sdk/gallium/chrome9/patches/nir26/, listed in third_party/via-chrome9-f27a5925/PATCHES.md",
+ "files": {
+  "VERSION": "b8a6ba78eed1a56618f65da8d5a65f0fc90b59ada87d73de553d06c927d7cb33",
+  "docs/license.rst": "0d1a0472ecc81830e75c20d59b0ea02841e3db21255e0ebad97ab682c54d6615",
+  "src/compiler/nir/nir_lower_tex_shadow.c": "2f9d8a9c108126f9708b1aa4a541cb1494571e9fa26aa28df2c874501ff3beea",
+  "src/compiler/nir/nir_opt_loop.c": "8b260f9fbeb7467c84cf55174c8d70667feecda4cee9d1c9379efa4afbe92ea7",
+  "src/compiler/nir/nir_opt_peephole_select.c": "17100a8eb7cc98202c344942f0781d0f1781c38f2dbcd0d5b982af86b7092573",
+  "src/compiler/nir/nir_opt_shrink_vectors.c": "fd46a6f0fdd06147a9bc4881a99ecd3b10fe9c4c49b462e9215df297f7a6de1b"
+ }
+}

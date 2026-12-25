@@ -11,7 +11,10 @@
 #pragma weak dosvm_print_pending_byte
 #pragma weak dosvm_irq_raise
 static const uint16_t guest_lpt_bases[3]={0x378,0x278,0x3bc};
-static unsigned capture_irq(unsigned port){return port==1?5:7;}
+/* fx-sbirq5: IRQ 5 belongs to the Sound Blaster 16 (Creative and Windows factory
+ * setting), so LPT2 has no interrupt line: it is polled, as Windows 98 runs an
+ * ECP port whose IRQ went to another device. LPT1 and LPT3 keep IRQ 7. */
+static unsigned capture_irq(unsigned port){return port==1?0:7;}
 void dosvm_lpt_service_irq(struct dosvm *v,unsigned port)
 {
     if(!v || port>=3 || !v->print_capture.enabled || v->info.state>=DOSVM_STOPPING)return;
@@ -22,7 +25,7 @@ void dosvm_lpt_service_irq(struct dosvm *v,unsigned port)
     unsigned capacity=mode==6?sizeof(p->test_fifo):(p->control&0x20)?sizeof(p->reverse):sizeof(p->buffer);
     bool ready=(p->control&0x20)?used>=8:mode==6?capacity-used>=8:
         sizeof(p->fifo)-p->fifo_count>=8 && !p->protocol_error;
-    if(ready){p->ecr|=4;if(dosvm_irq_raise)(void)dosvm_irq_raise(v->info.key,capture_irq(port));}
+    if(ready){p->ecr|=4;if(capture_irq(port) && dosvm_irq_raise)(void)dosvm_irq_raise(v->info.key,capture_irq(port));}
 }
 int dosvm_lpt_receive(struct dosvm *v,unsigned port,uint8_t byte,bool command)
 {
@@ -172,7 +175,7 @@ static int guest_lpt_port(struct dosvm *v, uint16_t port, unsigned width, bool w
                 else if((b&~0x20u)==0x0c && p->negotiation>=2){p->negotiation=5;p->reverse_mode=0;p->reverse_pending=p->reverse_high=false;}
                 if (!p->negotiation && !(p->control&1) && (b&1) && !(b&0x20) && dosvm_print_byte){
                     p->ack=!(dosvm_print_byte_port?dosvm_print_byte_port(v,slot,p->data):slot?-ENODEV:dosvm_print_byte(v,p->data));
-                    if(p->ack && (b&0x10) && dosvm_irq_raise)(void)dosvm_irq_raise(v->info.key,capture_irq(slot));
+                    if(p->ack && (b&0x10) && capture_irq(slot) && dosvm_irq_raise)(void)dosvm_irq_raise(v->info.key,capture_irq(slot));
                 }
                 p->control=b&0x3f;
             } else if(reg==3)p->address=b;
@@ -213,8 +216,8 @@ static int guest_lpt_port(struct dosvm *v, uint16_t port, unsigned width, bool w
         }
         else if(reg==0x400 && (p->ecr>>5)==7)*value=0x10; /* byte-wide FIFO */
         else if(reg==4 || (reg==0x400 && (p->ecr>>5)==3 && (p->control&0x20)))*value=capture_reverse(p,reg==4);
-        /* Config B: LPT1 IRQ7/DMA3 (0Bh), LPT2 IRQ5 without DMA (38h), LPT3 IRQ7 without DMA (08h). */
-        else if(reg==0x401 && (p->ecr>>5)==7)*value=slot==0?0x0b:slot==1?0x38:0x08;
+        /* Config B: LPT1 IRQ7/DMA3 (0Bh), LPT2 no IRQ and no DMA (00h, intrLine 0 = not routed), LPT3 IRQ7 without DMA (08h). */
+        else if(reg==0x401 && (p->ecr>>5)==7)*value=slot==0?0x0b:slot==1?0x00:0x08;
         else if (reg==2) *value=p->control;
         else if (reg==1) {
             *value=p->failed || p->protocol_error ? 0x10 : p->busy || p->finish || p->used==sizeof(p->buffer) ? 0x58 : p->ack ? 0x98 : 0xd8;

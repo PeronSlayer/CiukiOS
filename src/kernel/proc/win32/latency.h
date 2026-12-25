@@ -1,5 +1,7 @@
 /* Private diagnostic names; no wire or SDK extension.
  * SPDX-License-Identifier: GPL-2.0-only */
+#ifndef CIUKI_W32_LATENCY_H
+#define CIUKI_W32_LATENCY_H
 #define W32_NATIVE_DIAGNOSTIC 0x80000000u
 /* fx-hlfix: a record the copy or w32_record_validate refused before
  * dispatch. Its action is the requested operation (0 when the header was
@@ -48,6 +50,10 @@ static inline void w32_record_key(const void *record, uint32_t bytes, bool copie
     case W32_APC: *action=((const struct ciuki_w32_apc_args *)record)->action; break;
     case W32_CONTEXT: *action=((const struct ciuki_w32_context_args *)record)->action; break;
     case W32_VIEW: *action=((const struct ciuki_w32_view_args *)record)->action; break;
+    /* fx-gtamenu: the kind (1 text, 2 crash, 3 stub, CIUKI_W32_DIAG_UI 4,
+     * _TRACE 5, _PAINT 6), so `[3d] ops` names which diagnostic a program
+     * pays for (GTA III's menu: 11.0 x14826 a second on T23 boot 193). */
+    case W32_DIAGNOSTIC: *action=((const struct ciuki_w32_diagnostic *)record)->kind; break;
     }
 }
 static inline bool w32_latency_slow(const struct task *task, uint64_t elapsed, uint64_t blocked)
@@ -88,6 +94,33 @@ static inline const char *w32_call_name(uint32_t operation, uint32_t action)
         case CIUKI_SYS_CLOSE: return "NativeClose";
         case CIUKI_SYS_FSYNC: return "NativeSync";
         case CIUKI_SYS_POLL: return "Poll";
+        case CIUKI_SYS_WAIT_WORD: return "WaitOnAddress";
+        case CIUKI_SYS_DEVCTL: return "DeviceControl";
+        /* Preserve the familiar names above. Use the exact native
+         * operation name for the remaining calls of a Win32 thread. */
+#define NATIVE(n) case CIUKI_SYS_##n: return #n
+        NATIVE(EXIT); NATIVE(DEBUG_WRITE); NATIVE(PROBE_REPORT); NATIVE(PROBE_QUERY);
+        NATIVE(SPAWN); NATIVE(WAITPID); NATIVE(GETPID); NATIVE(GETPPID);
+        NATIVE(THREAD_CREATE); NATIVE(THREAD_EXIT); NATIVE(TLS_SET); NATIVE(WAKE_WORD);
+        NATIVE(MMAP); NATIVE(MUNMAP); NATIVE(MPROTECT); NATIVE(BRK);
+        NATIVE(OPEN); NATIVE(PREAD); NATIVE(PWRITE); NATIVE(LSEEK64);
+        NATIVE(FSTAT); NATIVE(STAT); NATIVE(GETDENTS); NATIVE(MKDIR); NATIVE(RMDIR);
+        NATIVE(RENAME); NATIVE(UNLINK); NATIVE(DUP); NATIVE(DUP2); NATIVE(FCNTL);
+        NATIVE(FTRUNCATE); NATIVE(GETCWD); NATIVE(CHDIR); NATIVE(CLOCK_GETTIME);
+        NATIVE(NANOSLEEP); NATIVE(SIGACTION); NATIVE(SIGPROCMASK); NATIVE(KILL);
+        NATIVE(SIGRETURN); NATIVE(UNAME); NATIVE(SURFACE_CREATE); NATIVE(SURFACE_MAP);
+        NATIVE(SURFACE_INFO); NATIVE(PRESENT); NATIVE(INPUT_READ); NATIVE(CHANNEL_PAIR);
+        NATIVE(THREAD_JOIN); NATIVE(THREAD_DETACH); NATIVE(DISPLAY_INFO); NATIVE(THREAD_KILL);
+        NATIVE(PROC_LIST); NATIVE(PROC_TERMINATE); NATIVE(DOSVM); NATIVE(POWER);
+        NATIVE(DISPLAY); NATIVE(LAUNCH_MARK); NATIVE(DEVICES); NATIVE(DISPLAY_ACCEL);
+        NATIVE(SOCKET); NATIVE(BIND); NATIVE(CONNECT); NATIVE(LISTEN); NATIVE(ACCEPT);
+        NATIVE(SENDTO); NATIVE(RECVFROM); NATIVE(SHUTDOWN); NATIVE(SOCKNAME);
+        NATIVE(SOCKOPT); NATIVE(RESOLVE4); NATIVE(NETCTL); NATIVE(GETENTROPY);
+        NATIVE(TIME); NATIVE(FILE_INFO); NATIVE(RECOVERY); NATIVE(NET_INFO);
+        NATIVE(SECURITY); NATIVE(NPIPE); NATIVE(SURFACE_REOPEN); NATIVE(PRIORITY);
+        NATIVE(MAILSLOT); NATIVE(DRIVER_CONTROL); NATIVE(PCCARD); NATIVE(BLOCK_JOB);
+        NATIVE(ISA_DEVICE); NATIVE(NDIS_DEVICE);
+#undef NATIVE
         default: return "Native";
         }
     }
@@ -134,3 +167,4 @@ static inline const char *w32_wait_name(uint32_t kind, uint64_t blocked, uint32_
     if (operation==W32_WORD) return "lock";
     return "thread";
 }
+#endif

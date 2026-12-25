@@ -3270,3 +3270,468 @@ the two embedded PCI devices also retained their initialization references.
 Their final puts follow devres teardown, before the static port can be
 reinitialized. Every clean model hand-back now requires zero references in
 the shared layer's K2 scanner, covering devices and deferred callbacks.
+
+## fx-intelops native DDX transport continuation
+
+`intel_i915_ddx_services` lends the persistent provider to the one native
+XDDX core through `linuxdrm/native_ddx.c`. The caller must supply complete
+real VM callbacks and retain the existing display/DRM reservation. The
+first native primary file is the display master; authenticated clients,
+GEM CPU/GTT mappings, events and readiness use upstream DRM operations.
+The existing console hooks exclude CPU drawing under the master and
+republish the console on drop/lastclose. The native binding generation
+survives scanout changes. Shutdown refuses native references before
+module removal and preserves the transport if an unrelated render file
+refuses removal. No reset, modesetting or firmware sequence changes.
+
+Host models exercise the production transport on all ten chips with the
+original libdrm-intel 2.4.33 library, plus a separate persistent-owner
+lifecycle fixture. The shared core records aliases returned by GEM_MMAP
+before their ioctl can complete; failed cleanup retains the correct file
+and VMA. Source decisions, exact pinned file/line references and incomplete
+kernel-VM/UXA/admission obligations are in the latest continuation of
+[intel-ddx-port.md](intel-ddx-port.md). This does not close P4e or claim
+operational Intel DDX admission. No upstream source or public ABI changes.
+
+## fx-intelops Round 3 continuation: upstream DMI matching
+
+The earlier section 22.7 no-SMBIOS/no-quirk item is superseded. The shared
+Linux DRM layer compiles the original 6.1.100 DMI scanner/decoder/matcher
+on a binding-owned firmware snapshot, and this module includes its exact
+declarations instead of the former always-no-match functions. All original
+i915 DMI quirk tables and callbacks are unchanged. The kernel supplies
+checked firmware copies using existing direct mappings or a temporary
+reserved read-only window. Failed snapshot allocation refuses probe;
+quarantine retains the snapshot and safe removal releases it.
+
+The host runs the original `intel_lvds.c` AOpen no-LVDS callback on 915GM,
+then a nonmatching board with the same connected panel, repeated bindings
+and display suspend/resume. Shared tests cover all identity fields, OEM
+matching, devices/DIMMs, SMBIOS2/3, malformed input and allocation failure.
+Sources, exact adaptations and lifetime evidence are recorded in the latest
+[Intel DDX continuation](intel-ddx-port.md) and shared Linux import ledger.
+The original OpRegion VBT/mailbox transport and operational UXA/DDX owner
+remain incomplete; DMI matching alone does not close P4e or promote a tier.
+
+## fx-intelops final round (2026-12-19): the ACPI OpRegion (supersedes P4.5's build without ACPI)
+
+P4.5 proposed building i915 without `CONFIG_ACPI` because CiukiOS had no ACPI
+interpreter. CiukiOS now has one (ACPICA in the acpi-power worker), so the
+module is built as Linux builds it on these machines: `CONFIG_ACPI` and
+`CONFIG_ACPI_VIDEO` on (i915 `Kconfig` 22-29, `select ACPI_VIDEO if ACPI`),
+and `display/intel_opregion.c` and `display/intel_acpi.c` compiled whole and
+unmodified (`Makefile` 263-265, `i915-$(CONFIG_ACPI)`). Sources, all Linux
+v6.1.100 (`git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git`, tag
+`v6.1.100`): `drivers/gpu/drm/i915/display/intel_opregion.c`,
+`display/intel_acpi.c`, `i915_driver.c` 674/757/774/1200-1201/1356,
+`i915_irq.c` (I915_ASLE_INTERRUPT, the PIPESTAT legacy BLC event,
+`i915_enable_asle_pipestat`), `display/intel_backlight.c` 941-1010 and
+231-237, `drivers/acpi/event.c` 25-50, `kernel/notifier.c` 22-94,
+`drivers/acpi/video_detect.c` 795-874, `kernel/iomem.c` 71-160,
+`include/acpi/video.h`; ACPI 6.5 Appendix B (video extensions: notify 0x80,
+0x85-0x89; `https://uefi.org/specs/ACPI/6.5/Apx_B_Video_Extensions.html`).
+The mailbox layout is the one upstream's `struct opregion_header`,
+`opregion_acpi`, `opregion_swsci`, `opregion_asle` and `opregion_asle_ext`
+declare (BUILD_BUG_ON-checked sizes); the Intel IGD OpRegion specification
+itself was not re-read in this round.
+
+What runs, at upstream's places:
+
+1. `intel_opregion_setup` after `i915_ggtt_enable_hw` (probe.c; i915_driver.c
+   674): ASLS (config FCh), memremap of 8 KiB (MEMREMAP_WB) through the shared
+   layer's firmware memremap (the kernel maps it only inside one E820
+   reserved/ACPI/NVS entry, never RAM), signature check, mailboxes, SWSCI
+   setup, ARDY cleared, and the VBT from mailbox 4 or RVDA, which
+   `intel_bios_init` then uses before the ROM image. P4.5's "VBT defaults on
+   OpRegion-only machines" no longer applies.
+2. `intel_opregion_register` from `intel_display_driver_register`: the ACPI
+   video notifier, DIDL/CADL from the connectors' ACPI ids, CSTS 0, DRDY 1,
+   TCHE BLC, ARDY 1. `intel_register_dsm_handler` after it (757).
+3. The ASLE interrupt (polled or routed) schedules `asle_work`: backlight
+   (served through `intel_backlight_set_acpi` unless the backlight type is
+   native, upstream's rule), ALS/PWM/PFIT/rotation/button/convertible/dock/
+   ISCT answers as upstream.
+4. The firmware hand-over: `intel_opregion_suspend(PCI_D1)` after
+   `i915_save_display` (ARDY 0, DRDY 0: the firmware serves its own requests
+   while it has the display), `intel_opregion_resume` at the return.
+   `intel_opregion_notify_adapter` needs HAS_DDI and does nothing on gen2/gen3.
+5. `intel_opregion_unregister` from `intel_display_driver_unregister`, or at
+   a failed probe's teardown (`ciuki_i915_display_opregion_fini`; Linux
+   v6.1 leaks that mapping, later kernels added `intel_opregion_cleanup`).
+
+Configuration writes: LBPC (F4h, one byte) is admitted with the display
+lent (combination-mode backlight, `i9xx_set_backlight`), now also on gen2
+(`i915_platform.c` passes the owner's `pci_write` for gen2, whose owner
+already admits F4h). SWSCI (E8h) stays refused and logged: its GSSCIE bit
+raises an SCI whose firmware method reads and writes the OpRegion through
+AML SystemMemory accesses, which the kernel's ACPI runtime refuses
+(`acpi/osl.c` AcpiCiukiMemoryWrite), and a refused access inside an event
+method ends the OS's ACPI ownership (`acpi/events.c fw_power_poll`). With
+the write refused, upstream's `swsci` waits its DSLP (50 ms when the
+firmware leaves 0, at most 1500 ms) once and answers -ETIMEDOUT; SCIC keeps
+its pending indicator, so later requests answer -EBUSY at once
+(`swsci` 306-310): one DSLP per boot. Only the GBDA/SBCB capability queries
+and the panel-type query use SWSCI on gen2/gen3; their failure leaves the
+VBT panel type, upstream's fallback.
+
+ACPI events: the kernel's ACPI video worker (`src/kernel/acpi/video.c`)
+forwards every notification of the video bus (the device with `_DOS`/`_DOD`)
+and of its outputs to the shared layer (`linuxdrm_acpi_event`, class
+"video", the ACPI name), which runs the module's notifier in the owner's
+context; i915's `intel_opregion_video_event` clears CSTS. The backlight type
+comes from the layer's port of `video_detect.c` autodetection over the
+kernel's facts (`fw_video_caps`: a `_BCL`/`_BCM` output, Windows 8 `_OSI`).
+
+Host evidence: `tests/host/test_i915_port.py` scenario `display-opregion`
+(915GM: NVS map and unmap, mailbox-4 VBT changing the connector set,
+SWSCI refusal and DSLP, DIDL/CADL, ARDY/DRDY across the hand-over, ASLE
+backlight ignored when native and served with ACPI video in combination
+mode with LBPC, the notifier clearing CSTS, no/invalid/unmappable
+OpRegion); `tests/host/test_linuxdrm.py` (layer chain, queue, memremap,
+backlight type); `tests/host/test_linuxdrm_kernel.py` (kernel firmware map);
+`tests/host/acpi/run.py` (video bus/output forwarding, facts).
+Hardware (lead): a 915GM/945GM laptop log must show
+`[i915] opregion version=… mboxes=… vbt=…`; brightness hotkeys while the
+desktop owns the display; a DOS session and return (ARDY/DRDY restored).
+
+Open, with the reason: (a) no ACPI companion is bound to the PCI device, so
+`_DSM` (`intel_dsm_*`) and connector firmware nodes are not evaluated; (b)
+`video_detect.c`'s DMI quirk table and `acpi_backlight=` are not ported;
+(c) when the type is native, nothing in CiukiOS drives the registered
+`intel_backlight` class device from hotkeys (Linux leaves that to user
+space; `core/backlight.c` knows only the ACPI and ThinkPad methods), so on a
+machine with an OpRegion ASLE mailbox but no ACPI `_BCL` the firmware's
+brightness requests are acknowledged and ignored, where before the port left
+ARDY 0 and the firmware handled the keys itself: a lead/owner decision
+(a native method in `core/backlight.c` is an ABI and power-display contract
+change); (d) SWSCI and AML access to the OpRegion need an ACPI-runtime grant
+decision before GSSCIE can be admitted.
+
+## fx-intelops round 2: the i915 ioctl table
+
+The port's `i915_ioctls[]` (`src/kernel/drivers/video/intel2d/i915/device.c`)
+had five NULL entries, which `drm_ioctl` answers `-EINVAL` ("no function"),
+where Linux 6.1 has handlers (fx-drmrender finding). They now name upstream's
+handlers with upstream's flags (`DRM_RENDER_ALLOW`), from four units compiled
+whole and unmodified: `I915_REG_READ` (`i915_reg_read_ioctl`,
+`drivers/gpu/drm/i915/i915_ioctl.c`), `I915_PERF_OPEN`, `I915_PERF_ADD_CONFIG`,
+`I915_PERF_REMOVE_CONFIG` (`drivers/gpu/drm/i915/i915_perf.c`) and
+`I915_QUERY` (`drivers/gpu/drm/i915/i915_query.c`, which reads the topology
+of `drivers/gpu/drm/i915/gt/intel_sseu.c`). `i915_perf_init`/`_fini`/
+`_register`/`_unregister` and the perf sysctl registration run at
+`i915_driver.c`'s and `i915_module.c`'s places (probe.c, device.c). Answers
+on gen2/gen3, as Linux 6.1 gives them: `REG_READ` `-EINVAL` (the whitelist
+starts at graphics version 4), the PERF ioctls `-ENOTSUPP` (no OA unit below
+Haswell: `perf->i915` stays NULL), `QUERY` engine info (RCS0) and memory
+regions (system memory; stolen is private) with data, `-ENODEV` for
+topology, perf configs, the hwconfig blob and geometry subslices; unknown
+query ids `-EINVAL` per item. CiukiOS is built without `CONFIG_SYSCTL` and
+`CONFIG_SYSFS`, whose header answers the overlay reproduces. Host scenario:
+`ioctl-table` of `tests/host/test_i915_port.py` (855GM and 915GM, primary and
+render files). Every change is listed in
+`third_party/linux-i915-6.1.100/PATCHES.md` ("fx-intelops round 2
+(2026-12-19)").
+
+Sources (tag v6.1.100 of the stable tree, fetched from the
+https://github.com/gregkh/linux mirror as
+`https://raw.githubusercontent.com/gregkh/linux/v6.1.100/<path>`, blob ids
+checked against the GitHub contents API): `drivers/gpu/drm/i915/i915_driver.c`
+(table 1834-1894, `i915_driver_hw_probe` 574-702, `i915_driver_register`
+725-761, `i915_driver_unregister` 767-791), `drivers/gpu/drm/i915/i915_module.c`
+(`init_funcs` 50-75), `drivers/gpu/drm/i915/i915_ioctl.c`,
+`drivers/gpu/drm/i915/i915_query.c`, `drivers/gpu/drm/i915/i915_perf.c`,
+`drivers/gpu/drm/i915/gt/intel_sseu.c`, and for the overlay
+`include/linux/bitmap.h`, `lib/bitmap.c`, `include/linux/hrtimer.h`,
+`kernel/time/hrtimer.c`, `include/linux/poll.h`, `fs/anon_inodes.c`,
+`lib/uuid.c`, `include/linux/kobject.h`, `include/linux/sysfs.h`,
+`include/linux/sysctl.h`, `kernel/sysctl.c`.
+
+## fx-intelops round 2: brightness, SWSCI, ACPI nodes and the owner stop
+
+Lead decisions of round 2 (directive `fx-intelops`, "Round 2", its addendum
+of 17:20 and addendum 2), as implemented.
+
+**4a and addendum 2: the native backlight method.** Linux v6.1 on
+pre-Windows 8 firmware (`drivers/acpi/video_detect.c`
+`__acpi_video_get_backlight_type` 814-874, compiled whole in the shared
+layer) answers ACPI video when an output has `_BCL` and `_BCM`, native when
+a native driver asked and none has, vendor otherwise; `intel_backlight.c`
+registers its class device only for native (958) and
+`asle_set_backlight` then ignores the firmware's ASLE requests
+(`intel_opregion.c` 470-474). The class is one shared copy of
+`drivers/video/backlight/backlight.c` in the layer (`linuxdrm/backlight.c`,
+`include/ciuki_linuxdrm_backlight.h`; record in
+`third_party/linux-drm-6.1.100/PATCHES.md`), family-neutral: i915 links
+`intel_backlight.c` to it unchanged, and the radeon and nouveau ports can
+link their own backlight code (`radeon_backlight`, `nv40_bl_ops`) to the
+same class. The layer publishes the oldest device of the bound module to
+the kernel (`linuxdrm/kernel.c`) as `CIUKI_BACKLIGHT_NATIVE` (abi.h, value
+3) in `core/backlight.c`, third after ACPI video and the ThinkPad NVRAM
+level: an ACPI or ThinkPad registration replaces a registered NATIVE method
+(`[backlight] method=... replaces native`); NATIVE replaces neither. Its
+levels are 1..`max_brightness` in at most 16 even steps (`max*(i+1)/16`),
+never 0, which switches some panels fully off (systemd v256
+`src/backlight/backlight.c` `clamp_brightness` 339-347 restores a backlight
+device to at least 1, by default 5 % of `max_brightness`, for that reason); a
+0/1 device keeps both values. A SET (call 73) or a brightness key queues the
+step's value to the layer (`linuxdrm_backlight_request`), which applies it
+with `backlight_device_set_brightness` at the owner's next deferred-work
+point with no layer lock held (the display watchdog's poll, woken by
+`display_worker_wake`) and reports the value read back; past
+`max_brightness` the answer is `-EINVAL` with the unchanged value. The
+ACPI video bus's brightness notifications 85h-89h, when no ACPI backlight
+output exists, step the NATIVE method by index (`backlight_hotkey`;
+Linux's `acpi_video_device_notify` 1640-1662 reports them as
+`KEY_BRIGHTNESS*` events that user space applies to the native device).
+
+**4b: SWSCI.** The module's SWSCI word (E8h: `intel_opregion.c` `swsci`
+315-325, SCISEL and GSSCIE) goes through the owner with the display lent;
+`driver.c` admits a write that changes only bits 15 and 0. While the display
+is lent, the ACPI runtime admits the firmware's IGD handlers' AML accesses
+to the OpRegion (ASLS, config FCh, 8 KiB) and to the device's E4h-EBh
+configuration dwords (`acpi_igd_grant`/`acpi_igd_revoke`,
+`src/kernel/acpi/regions.c`); every other refusal stays.
+
+**4c: probe order.** The kernel platform waits for the ACPI node inventory,
+bounded at 15000 ms in 10 ms task sleeps, before the first display probe
+(`ldk_acpi_settle`); an expired bound is recorded once
+(`[linuxdrm] acpi nodes not settled after ... ms`) and the modules see an
+empty namespace.
+
+**5: _DSM and the DMI quirk table.** `video_detect.c` runs whole, with its
+DMI quirk table matched by the layer's DMI services, over the kernel's ACPI
+device nodes (`src/kernel/include/ciuki/acpi_nodes.h`); `intel_acpi.c`'s
+`_DSM` evaluations (`intel_dsm_detect`'s `acpi_check_dsm` of
+`intel_dsm_guid`, `intel_dsm_get_bios_data_funcs_supported` of
+`intel_dsm_guid2`, both function 0, revision 1) and the connector fwnodes go
+through the layer's PCI companions.
+
+**Addendum 1: the 2D owner's stop with a render client.** Without the KMS
+provider the module is loaded at a render client's OPEN and holds the
+engine (`handed`); `runtime_stop` answered `-EBUSY` for it, which refused
+every mode change while a client was open. It now calls
+`intel_i915_owner_stop` (`i915_platform.c`), the sequence of
+`nv2d/nouveau61_platform.c nv2d_nv61_owner_stop`: the DRM exclusion taken
+(another holder: `-EBUSY`), a request at work refuses (`-EBUSY`, the mode
+change retries as for any busy owner), the client's CLOSE under
+`platform.stopping` (drm.c's unreserve unloads the module inside the
+caller's presenter section, `module_unload` skips its own section, and
+`end` takes the engine back stopped with `intel2d_i915_release`, the
+take-back's proofs without the restart, `intel_engine_release`), then
+`render3d_close`; a close that loses the port leaves it retained for the
+boot. The KMS provider keeps `intel_i915_shutdown`.
+
+Host evidence: `tests/host/test_linuxdrm.py` (`linuxdrm/backlight_test.c`),
+`tests/host/test_linuxdrm_kernel.py` (the NATIVE publication), the core
+service in `tests/host/backlight_test.c` (`scripts/test/host_kernel_tests.sh`),
+`tests/host/test_i915_port.py` scenarios `display-opregion` (native: the
+class device published, a request applied at the next poll, SWSCI answered
+by a modelled firmware handler, both `_DSM`s) and `display-opregion-video`
+(LCD0 with `_BCL`/`_BCM`: class device skipped, ASLE served, SWSCI
+unanswered), `tests/host/test_i915_owner.py` scenario `owner-stop-client`,
+`tests/host/acpi/run.py` (the grant).
+
+Sources (tag v6.1.100 of the stable tree, the https://github.com/gregkh/linux
+mirror): `drivers/video/backlight/backlight.c`, `include/linux/backlight.h`,
+`drivers/acpi/video_detect.c`, `drivers/acpi/acpi_video.c`,
+`drivers/gpu/drm/i915/display/intel_backlight.c`, `intel_opregion.c`,
+`intel_acpi.c`; systemd v256 `src/backlight/backlight.c` (`clamp_brightness`,
+`shall_clamp`);
+Intel IGD OpRegion Specification 2.0 (mailbox 2, SWSCI).
+
+## fx-intelops round 3 (2026-12-19): lead decisions on round 2, i810 version, UXA status
+
+**Correction: the i810 DRM in Linux 6.1.** Round 2 said Linux 6.1 no longer
+has the i810 DRM driver. It does: `drivers/gpu/drm/i810` is in stable
+v6.1.100 and was removed in v6.3. The DRI1 server side uses that module, vendored at
+`third_party/linux-dri1-drm/i810` and pinned to stable v6.1.100
+(`UPSTREAM.json`).
+
+**Brightness precedence (lead decision).** The kernel's brightness method
+follows `__acpi_video_get_backlight_type` (`drivers/acpi/video_detect.c`
+814-874) exactly: ACPI video when the firmware has a brightness output,
+unless a native device exists on Windows 8+ firmware; then native
+(`intel_backlight`); then the vendor method. On firmware without ACPI
+brightness control the native device replaces the ThinkPad NVRAM level and
+a ThinkPad registration is refused while it is registered, whichever comes
+first, so the Control Panel slider (call 73) drives `intel_backlight` on
+855GM ThinkPads. This replaces addendum 2's "third method after ThinkPad".
+Code: `src/kernel/core/backlight.c` `prefers`; host evidence
+`tests/host/backlight_test.c`; records in
+`third_party/linux-drm-6.1.100/PATCHES.md` and
+`third_party/linux-i915-6.1.100/PATCHES.md` (round 3).
+
+**Shared backlight class (lead decision).** `linuxdrm/backlight.c` is platform
+glue that restates `backlight.c` without sysfs, recorded as a CiukiOS
+layer, not an upstream copy (`third_party/linux-drm-6.1.100/UPSTREAM.json`
+`intelops_round3_backlight_class`, `PATCHES.md` round 3).
+
+**Two differences from nouveau (accepted by the lead).** (1) A lost port at
+the owner stop: `intel_i915_owner_stop` returns `-EIO`, so the 2D stop
+fails, where nouveau61 returns 0 because its own 2D stop has already
+stopped its engines; intel2d cannot prove that while the i915 module holds
+the engine, which stays quarantined with the module. (2) Qualification
+across an owner stop: the i915 platform keeps `qualified` (the next load
+probes the module again in `i915_port_create`); nouveau61 clears its own.
+
+**UXA/DRI2 (item 2), state at the end of round 3.** The whole UXA
+`intel_drv.la` of the KMS configuration, libdrm's mode wrapper and
+libdrm-intel compile at the kernel flags (`intelddx/uxa_build.py`,
+`tests/host/test_intel_uxa.py`). The composition is not linked into
+INTEL.CKM: 36 xorg-server 1.7.7 fb/mi entry points it calls are not in the
+server yet (`docs/design/xddx.md`, round 3; `uxa_build.SERVER_GAP`). The
+activation (PreInit/ScreenInit on the i915 module through
+`linuxdrm/native_ddx.c`), intel2d's dispatch of the UXA solid/copy hooks,
+the operational composition and admission (item 1) and the i810 DRI1
+server side with GLX (item 3) come after that import. The ledger is
+unchanged: 2D/OpenGL/Direct3D stay `partial`.
+
+**Round 3 continuation (2026-12-19 23:40): the gap closed, items 1 and 3
+still open.**
+
+- The 36 entry points now come from the 1.7.7 fb/mi GC layer, generated
+  from the pinned sources (`third_party/xorg-server-headers/ciuki/fbmi/`,
+  deviations G1-G12 in its `PATCHES.md`; `docs/design/xddx.md`, "The 1.7.7
+  fb/mi GC layer"). `uxa_build.SERVER_GAP` is empty and
+  `composition_sources()` links the driver, libdrm-intel and the server's
+  `FBMI` units. `tests/host/test_intel_uxa.py` checks the link set and runs
+  the layer (73 checks) through the real `fbScreenInit`.
+- Item 3: Linux v6.1.100 `drivers/gpu/drm/i810` is ported whole as a
+  CiukiOS module unit (`src/kernel/drivers/video/i810/i810_drm/`; record in
+  `docs/design/i810-drm-complete.md` and
+  `third_party/linux-dri1-drm/i810/PATCHES.md`). Host evidence:
+  `tests/host/test_i810_drm.py`. It is not staged in INTEL.CKM, and the
+  xddx DRI1 screen is still the refusing `DRIScreenInit`, so there is no
+  GLX on i810 yet.
+- Item 1: UXA activation on the i915 KMS provider, the INTEL.CKM owner, the
+  Mesa/WGL composition and admission are still open. The ledger stays
+  `partial` for 2D, OpenGL and Direct3D, because no host evidence yet shows
+  the operational path.
+
+## fx-intelops round 4 (2026-12-20): the X server as DRM master, GL through it
+
+**The provider's X server.** The persistent KMS provider starts
+xf86-video-intel 2.21.15 UXA at the bind (`intel2d/i915_uxa.inc`; the
+driver side in `docs/design/intel-ddx-port.md`, round 4). While the server
+is the master, the platform's `present_bo` and `present_window_bo` hand a
+client's frame to the server's DRI2 copy (`uxa_present_frame` ->
+`intel_uxa_present` -> `I830DRI2CopyRegion`). Before, the module's own blit
+did the copy (P4, round 9).
+
+**Verifier change (supersedes the "only for the present client's file"
+rule of P4 above).** The server's batches carry `I830DRI2CopyRegion`'s
+scan-line wait. `MI_LOAD_SCAN_LINES_INCL` and `MI_WAIT_FOR_EVENT` are now
+also admitted from the file that committed the scanout while it is the
+master (`ciuki_i915_server_client`). Its pipes and visible lines are
+recorded by `i915_port_scanout` and forgotten at LeaveVT and close
+(`i915_port_server_clear`). The loads must name a pipe the server scans out
+and lines inside that pipe's mode. The wait must be on the same pipe's
+window event, after two loads. Each wait needs its own pair, for the
+present client too. Every other client keeps the refusal. Record:
+`third_party/linux-i915-6.1.100/PATCHES.md`, round 4.
+
+**Flink names.** A held object's temporary handle on the owner's present
+file stays until the server's copy is done (`i915_port_flink_put`). Linux
+drops a name with the object's last handle (`drm_gem.c` 182-191, 218-219).
+
+**GL on the owner (item 2).** Gen2 host evidence:
+`tests/host/test_intel_uxa.py` `test_mesa_wgl_on_uxa`. WGL drives classic
+Mesa 7.11.2 i915 with libdrm 2.4.33 through the i915 wire into drm.c, the
+layer's adapter and the platform, with UXA as master on the 855GM model.
+The run covers 7 full-screen presents, 2 window presents with 2 boxes each,
+and the single-buffer flushes, each the server's copy with its scan-line
+wait. All are checked on the scanned-out X-tiled front. 24 verified
+batches, 0 refused, shutdown balanced. The run found an upstream
+libdrm-intel 2.4.33 defect: `drm_intel_gem_bo_clear_relocs` kept the
+cleared relocations' fences in the count, so UXA's two batch objects
+exhausted the fences and every copy fell back to the CPU. It is fixed by
+the libdrm 2.4.41 backport recorded in `third_party/libdrm-intel/PATCHES.md`.
+Gen3 (Gallium i915, family 14) on the owner has no host evidence yet: the
+X side is ILP32 and the host Gallium build is x86-64. So
+`config/hardware-support.json` does not move this round.
+
+## fx-intelops round 5 (2026-12-20): gen3 Gallium i915 on the UXA owner
+
+**Host evidence.** `tests/host/test_intel_uxa.py` `test_gallium_wgl_on_uxa`
+(scenario `uxa-wgl-gen3`, 945GM model, device 27a2): opengl32's module
+selection loads the host-i686 build of `ciukigl-i915.dll`
+(`docs/design/gpu-platform-complete.md` 7.6) once; WGL drives Gallium Mesa
+21.3.9 i915 with libdrm 2.4.110 libdrm_intel through the module's libdrm
+personality into drm.c, the layer's adapter and the platform, with
+xf86-video-intel 2.21.15 UXA as master. 7 full-screen presents and 2 window
+presents (2 boxes each) are the server's DRI2 copy, checked on the
+scanned-out X-tiled front; 35 verified batches, 0 refused; the client's 3
+GTT maps end; shutdown balanced. The gen2 twin (`test_mesa_wgl_on_uxa`,
+855GM) runs the same client.
+
+**Defects found and fixed.**
+
+- *The gen3 reply.* `i915_platform.c layout` answered gen3 with the classic
+  layout's `aperture_pitch`, and `sdk/mesa/device.c bo_device_open` refuses
+  a buffer-object family's reply that names a plane, heap or aperture
+  image, so no gen3 context through opengl32 could open a device (the
+  earlier e2e test drove the module without `device.c`). Gen3's reply is
+  now the buffer-object layout of every Gallium owner (`vmwgfx_owner.c`,
+  `nouveau61_platform.c`, `radeon2d/kms_owner.c`); the E7221 keeps the
+  classic layout. `tests/host/gallium_i915_port_kernel.c` asserts it.
+- *Z16.* Gallium i915 has no 16-bit depth buffer (Mesa 21.3.9
+  `src/gallium/drivers/i915/i915_screen.c` `depth_supported`: "XXX why
+  not? PIPE_FORMAT_Z16_UNORM"), and both upstream frontends offer only the
+  depths a screen supports (`frontends/dri/dri_screen.c` 196-218,
+  `frontends/wgl/stw_pixelformat.c` 277-296). The gen3 QUERY/OPEN now
+  refuses D16; the classic gen2/E7221 client keeps it (Mesa 7.11.2
+  `intel_screen.c` 447-451). WineD3D's format enumeration therefore sees
+  only the D24 formats on gen3 (`w32_gl_caps_format`, asserted by the test).
+- *The swap's PRESENT.* opengl32 followed every Gallium swap with a
+  dispatcher PRESENT that the adapter refuses for an owner without a
+  `present` hook, so `SwapBuffers` returned FALSE: the frontend's
+  `cm_flipped` (`docs/design/gpu-platform-complete.md` 7.3).
+
+**Open (closed in round 6 by R5-2).** A single-buffered request on gen3 took gdi32's D16
+single-buffered format and gets no hardware context: gdi32 ranks formats by
+the render3d caps, which DRM-served families do not answer, and its
+single-buffered formats carry D16 only. Lead decision in the round-5 report.
+`config/hardware-support.json` (through `scripts/hwledger.py`): the gen2 and
+gen3 OpenGL bases name this host evidence and its gap, tiers stay
+`partial`; host evidence entries for 8086:3582 (works) and 8086:27a2
+(partial).
+
+## fx-intelops round 6 (2026-12-20): lead decisions R5-1..R5-5, i810 DRI1 live
+
+Lead decisions on the round-5 report, recorded:
+
+- **R5-1** `cm_flipped` for every Gallium family: accepted
+  (`docs/design/gpu-platform-complete.md` 7.3).
+- **R5-2** gdi32 ranks its pixel formats through the family's DRM QUERY when
+  the render3d caps rank none, and offers single-buffered twins of its
+  double-buffered formats (`sdk/win32/gdi32/pixelformat.c` indices 11-16,
+  `render3d.c gdi_render3d_drm_rank`), as a Windows ICD reports its own
+  formats (DescribePixelFormat) and Mesa's WGL frontend lists both buffer
+  modes for every supported depth (`stw_pixelformat.c` 277-296). The round-5
+  gap closes: a single-buffered D24 request on gen3 takes the accelerated
+  single-buffered D24S8 format and renders through the Gallium module
+  (`mesa_i915_uxa_wgl_client.c`, both families now run the single-buffered
+  present); D16 formats are not accelerated on gen3. Without stencil in the
+  QUERY, a 24-bit depth format is ranked only with 8 stencil bits: Mesa
+  7.11.2's classic i915 (gen2, E7221) has no Z24 without stencil
+  (`intel_screen.c` 710-760) and its loader now refuses such a visual
+  (`sdk/mesa/drivers/i915/i915.c`; upstream `intelCreateBuffer` 424 aborted
+  the process). Every suite's format count is 16 (gdi32, opengl32 engine and
+  kernel replay, the D3D gate, Quake III, the `win32_gl` probe controller).
+- **R5-3** `xf86ValidateModes` follows xorg-server 1.7.7 with pitch lists
+  (`docs/design/xddx.md` "Round 6"); the Cirrus, MGA, S3 ViRGE and Trident
+  mode suites were rerun.
+- **R5-4** Radeon UMS DRI1 stays gated by `GlxSetVisualConfigs`: accepted.
+- **R5-5** xf86-video-nouveau keeps `xddx_kms_open_master`: accepted.
+
+i810 with DRI1 (item C, item D): `i810_dri.c` is in the i810 DDX recipe
+(`intelddx/build.py`, not yet an INTEL.CKM input) with `HAVE_DRI1`; the built-in `dri` module loads at server start;
+`drmAvailable` resolves while it is loaded; the X server is the live DRI1
+master of the module; `intel_ddx_dri_screen` reads the DDX's
+`I810DRIRec` as glxdri.c's probe does and `intelddx/owner.c` publishes it
+(`i810_drm_owner_publish`); the end-to-end host test runs DDX
+`DRIScreenInit` → provider/ci810 → `I810_INIT` → publication → the Mesa
+module transport (`i810_mesa_module_open`, back-buffer upload, `DRM_I810_SWAP`)
+→ pixels on the front. Details: `docs/design/i810-drm-complete.md`
+section 11. `xf86DisableUnusedFunctions` ends with `xf86_crtc_notify`
+(xf86Crtc.c 2844-2845).

@@ -936,6 +936,43 @@ static void process_yield_test(void)
     puts("fx-scperf process-local yield: no switch with only other processes ready (same level or below), "
          "a yield when a thread of its own process is ready at its level, none for a kernel task PASS");
 }
+/* fx-gtad3d round 3 (item 3): an accelerator stop beside a busy program
+ * (T23 boot 187: the Savage stop of a lease revoke on the display worker,
+ * P_NORMAL 7, while the game's movie decoder ran at 10-11: engine_us=8198715,
+ * the boot's other stops 78-194 ms). The stop busy-waits its hardware delays
+ * with a kernel safe point every step (hw_delay.h), so below the decoder it
+ * ran only on the 100 ms starvation dispatch, one tick each time. fbdev.c
+ * accel_stop raises the stopping task to SCHED_BOOST_CAP for the stop with
+ * task_set_base, as fx-22's full-screen return does (Win95 DDK
+ * Time_Critical_Boost). The replay: 80 ms of stop work, before and after. */
+static unsigned stop_replay(bool raise, unsigned *first)
+{
+    foreground_reset(); task_focus(&middle);
+    task_set_base(&middle,P_NORMAL,8);      /* the decoder: 8 + the foreground 2 = 10 */
+    CHECK(middle.effective_priority==10 && storage_io.effective_priority==CIUKI_SCHED_NORMAL);
+    running(&middle);
+    if (raise) task_set_base(&storage_io,P_NORMAL,SCHED_BOOST_CAP);
+    task_start(&storage_io); kpreempt_point();
+    uint32_t boosts=g_starvation_boosts;
+    unsigned elapsed=fg_run(&storage_io,80,20000,first);
+    if (raise) {
+        CHECK(storage_io.effective_priority==SCHED_BOOST_CAP && g_starvation_boosts==boosts);
+        task_set_base(&storage_io,P_NORMAL,0);
+        CHECK(storage_io.effective_priority==CIUKI_SCHED_NORMAL);
+    }
+    task_set_base(&middle,P_NORMAL,0); task_focus(0);
+    return elapsed;
+}
+static void stop_raise_replay_test(void)
+{
+    unsigned first, before=stop_replay(false,&first);
+    printf("fx-gtad3d stop beside a decoder at 10, worker at 7: 80 ms of stop work done in %u ms (first dispatch %u ms)\n",before,first);
+    CHECK(before!=UINT32_MAX && before>=5000);
+    unsigned after=stop_replay(true,&first);
+    printf("fx-gtad3d stop raised to %u: 80 ms of stop work done in %u ms (first dispatch %u ms)\n",SCHED_BOOST_CAP,after,first);
+    CHECK(after<=81 && first<=1);
+    puts("fx-gtad3d stop raise: the accelerator stop beside a busy program finishes in its own work time (was about 100 times longer) PASS");
+}
 #ifndef SCHED_PRIORITIES_TEST_MAIN
 #define SCHED_PRIORITIES_TEST_MAIN main
 #endif
@@ -952,5 +989,6 @@ int SCHED_PRIORITIES_TEST_MAIN(int argc,char **argv)
     logon_ui_class_test();
     frame_boost_test();
     process_yield_test();
+    stop_raise_replay_test();
     return 0;
 }

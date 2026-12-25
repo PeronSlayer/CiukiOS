@@ -2,6 +2,7 @@
  * The .own -> .rem rename is the durable removal intent. The record survives
  * every partial deletion and is retired only after the UI's persistence step.
  * Files added later or changed since registration are never inferred owned. */
+#include "../../sdk/libreg/extfold.h"   /* fx-f9update round 5: extensions by the registry's folding */
 #define OWN_MAGIC "CIUKOWN1"
 struct own_header {
     char magic[8],name[64],key[260],location[260];
@@ -67,7 +68,7 @@ static int own_allowed(struct cp_program_store *s,const char *relative)
     if(s->profile && cp_program_contains(s->profile,p))return !cp_program_contains("/System",p);
     if(cp_program_contains("/Windows/Desktop",p) || cp_program_contains("/Windows/Start Menu/Programs",p) ||
        cp_program_contains(nl_name_machine_path(34,true),p) || cp_program_contains(nl_name_machine_path(36,true),p)){
-        const char *ext=strrchr(p,'.');return ext && (!strcasecmp(ext,".lnk") || !strcasecmp(ext,".ciuki"));
+        return ciuki_reg_suffix(p,".lnk") || ciuki_reg_suffix(p,".ciuki");
     }
     return !system_path(p) && !profiles_path(p);
 }
@@ -282,8 +283,7 @@ void cp_program_remove_icons(struct cp_program_store *s,const struct cp_program_
     const struct own_record *r=&cleanup->record;
     for(unsigned i=0;s->forget_icon && i<r->h.count;i++){
         if(r->files[i].shared)continue;
-        const char *ext=strrchr(r->files[i].path,'.');
-        if(ext && (!strcasecmp(ext,".lnk") || !strcasecmp(ext,".ciuki")))s->forget_icon(s->ctx,r->files[i].path);
+        if(ciuki_reg_suffix(r->files[i].path,".lnk") || ciuki_reg_suffix(r->files[i].path,".ciuki"))s->forget_icon(s->ctx,r->files[i].path);
     }
 }
 int cp_program_remove_commit(struct cp_program_store *s,const struct desk_uninstall_entry *entry,struct cp_program_cleanup *cleanup,int e)
@@ -291,8 +291,7 @@ int cp_program_remove_commit(struct cp_program_store *s,const struct desk_uninst
     const struct own_record *r=&cleanup->record;
     for(unsigned i=0;!e && i<r->h.count;i++){
         if(r->files[i].shared)continue;
-        const char *ext=strrchr(r->files[i].path,'.');
-        if(ext && (!strcasecmp(ext,".lnk") || !strcasecmp(ext,".ciuki")))e=own_prune_group(s,r->files[i].path);
+        if(ciuki_reg_suffix(r->files[i].path,".lnk") || ciuki_reg_suffix(r->files[i].path,".ciuki"))e=own_prune_group(s,r->files[i].path);
     }
     if(!e && r->h.key[0])e=s->registry_forget ? s->registry_forget(s->ctx,r->h.key) : -ENOSYS;
     free(cleanup);

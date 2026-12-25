@@ -10,6 +10,10 @@ int nouveau_ddx_destroy(struct xddx *);
 int nouveau_ddx_sync(struct xddx *);
 int nouveau_ddx_fill(struct xddx *, int, int, int, int, uint32_t);
 int nouveau_ddx_copy(struct xddx *, int, int, int, int, int, int);
+bool nouveau_ddx_cursor_capable(const struct xddx *);
+int nouveau_ddx_cursor_image(struct xddx *, const uint8_t[512], const uint8_t[512], uint32_t, uint32_t);
+int nouveau_ddx_cursor_move(struct xddx *, int, int);
+int nouveau_ddx_cursor_show(struct xddx *, bool);
 const char *nouveau_ddx_fault(const struct xddx *);
 /* Pinned linear KMS front buffer. Lifetime ends only after owner withdrawal
  * and checked destruction; offset is relative to the owner's VRAM BAR. */
@@ -25,4 +29,8 @@ int nouveau_ddx_surface(struct xddx *, struct nouveau_ddx_surface *);
 int nouveau_ddx_start(const struct xddx_pci *, const struct xddx_services *,
                       const struct xddx_layout *, const struct xddx_mode *,
                       struct xddx **out, struct nouveau_ddx_surface *);
+/* Grow the DDX-owned GEM scanout before publishing it. Every admitted
+ * resident row is inside that same pinned BO; no BAR-tail alias is invented. */
+int nouveau_ddx_reserve_rows(struct xddx *,unsigned,struct nouveau_ddx_surface *);
+int nouveau_ddx_resident_rows(struct xddx *,unsigned);
 #endif

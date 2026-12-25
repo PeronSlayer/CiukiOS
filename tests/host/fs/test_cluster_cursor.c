@@ -72,14 +72,14 @@ static void sequential_reads(const char *expected) {
     printf("TRACE f3-51c fat_lookups before=%llu after=%llu half_before=%llu half_after=%llu\n",
         (unsigned long long)before.lookups,(unsigned long long)after.lookups,
         (unsigned long long)before_half.lookups,(unsigned long long)after_half.lookups);
-    /* Linear: about two lookups per cluster (the run's contiguity checks
-     * plus the stream planner's window), versus a walk from the first
+    /* Linear: one lookup per FAT sector (fx-gtaload), including the
+     * stream planner's window, versus a walk from the first
      * cluster for every 64 KiB read before. fx-q3io: that cursorless walk
      * now decodes each held FAT sector's links from one fetch, so it costs a
      * lookup per 128 links instead of one per link; it is still quadratic
      * (the full pass costs more than 2.5 times the half pass, a linear pass
      * twice) and still costs more than the cursor. */
-    CHECK(after.lookups<=3u*clusters && after.lookups>=clusters-1);
+    CHECK(after.lookups<=clusters/128+2 && after.lookups>=(clusters-1)/128);
     CHECK(before.lookups>=2u*after.lookups);
     CHECK(after.lookups*100u<=after_half.lookups*215u && before.lookups*100u>=before_half.lookups*250u);
     /* Launch identity: a cached relaunch only reads the version. */
@@ -217,6 +217,7 @@ static void cursor_rules(void) {
     struct fat_cursor stale=rd->cursor; uint32_t first=node->entry.first, old31=cluster_of(&node->entry,31);
     CHECK(stale.index==30);
     CHECK(!vfs_truncate(&w,a,0) && node->entry.chain_generation!=stale.generation && !node->entry.first);
+    CHECK(!vfs_commit(&w,a)); /* release held frees before forcing exact cluster reuse */
     vol.next_free=first; /* fx-fatscan: the release keeps the hint; a wrapped search reaches it */
     uint8_t chunk[4096];
     for (unsigned j=0;j<4096;j++) chunk[j]=frag_byte(1,j);
@@ -292,6 +293,7 @@ static void write_generations(void) {
      * cluster, same size and time; the write generation still differs. */
     struct vfs_file_version v1=v;
     CHECK(!vfs_delete(&t,small));
+    CHECK(!vfs_flush_drive(&t,2)); /* make the deliberate same-cluster reuse available */
     vol.next_free=v1.first; /* fx-fatscan: the release keeps the hint; a wrapped search reaches it */
     write_file(small,65536,7,true,&v1); v=version_of(small);
     CHECK(v.index==v1.index && v.first==v1.first && v.size==v1.size && v.write_date==v1.write_date &&

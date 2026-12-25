@@ -43,6 +43,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "deskui.h"
+#include "../../sdk/libreg/extfold.h"   /* fx-f9update round 5: extensions by the registry's folding */
 #include "../desktop/worker_role.h"
 #include "iconx.h"
 #include "iconpng.h"
@@ -279,8 +280,7 @@ static const char *extension(const char *path)
 }
 static int ext_in(const char *ext, const char *const *list)
 {
-    for (; *list; list++) if (!strcasecmp(ext, *list)) return 1;
-    return 0;
+    return ciuki_reg_extension_in(ext, list);   /* fx-f9update round 5: the registry's folding (sdk/libreg/extfold.h) */
 }
 static const char *const own_types[] = {"exe", "com", "cpl", "scr", "icl", "ico", "cur", "ani", NULL}; /* Windows 98: .dll and .ocx keep the generic library icon */;
 static const char *const link_types[] = {"lnk", "ciuki", NULL};
@@ -440,6 +440,11 @@ static void target_icon(const char *target, const char *arguments, const char *l
     char tool[24];   /* fx-iconaudit: a Files disk tool shortcut shows the tool, not Files */
     if (!strcmp(native, "/Programs/files") && du_icon_disk_tool(arguments, tool, sizeof(tool))) {
         set_fallback(out, tool);
+        return;
+    }
+    const char *collect = du_icon_collect_logs(native, arguments);   /* fx-startcollect: Collect logs, not Hardware Report */
+    if (collect) {
+        set_fallback(out, collect);
         return;
     }
     if (depth + 1 < FI_LINK_DEPTH) {
@@ -658,7 +663,7 @@ struct fi_entry {
 };
 static struct {
     pthread_mutex_t lock;
-    pthread_cond_t changed;
+    pthread_cond_t changed, completed;
     pthread_t thread;
     int running, stopping, async_requested;
     void (*wake)(void *); void *wake_ctx;
@@ -670,7 +675,7 @@ static struct {
     struct fi_junk { uint32_t *p; size_t bytes; uint64_t when; struct fi_junk *next; } *junk;
     char cache_path[DU_FILE_ICON_PATH]; int cache_dirty; uint64_t cache_saved_ns;
     unsigned late_items, late_max_ms;
-} C = {.lock = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER};
+} C = {.lock = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER, .completed = PTHREAD_COND_INITIALIZER};
 
 static unsigned keep_epoch;   /* bumped when the cache is emptied: remembered pixel pointers are then dead */
 static uint32_t hash_key(const char *s)
@@ -796,6 +801,7 @@ static void publish(struct fi_entry *e, unsigned want, int own, int resolved, in
         if (own && loc) { snprintf(e->loc, sizeof(e->loc), "%s", loc); e->loc_index = loc_index; }
     }
     e->have |= want; e->state = FI_DONE; e->stale = 0; e->warm = 0;
+    pthread_cond_broadcast(&C.completed);
     if (changed) { e->dirty = 1; C.cache_dirty = 1; if (notify) __atomic_add_fetch(&C.generation, 1, __ATOMIC_RELEASE); }
     if (e->missed && e->asked_ns) {
         uint64_t wait = (now - e->asked_ns) / 1000000ull;
@@ -842,7 +848,7 @@ static void *worker(void *arg)
         e->state = FI_WORKING;
         unsigned want = (e->want & ~e->have) | e->redo;
         e->redo = 0;
-        if (!want) { e->state = FI_DONE; continue; }
+        if (!want) { e->state = FI_DONE; pthread_cond_broadcast(&C.completed); continue; }
         char *key = strdup(e->key);
         pthread_mutex_unlock(&C.lock);
         uint32_t *px[DU_FILE_ICON_SLOTS] = {0};
@@ -911,10 +917,49 @@ void du_file_icons_invalidate(void)
     pthread_mutex_lock(&C.lock);
     uint64_t now=now_ns();
     for(unsigned k=0;k<C.count;k++) { C.entries[k]->stale=1; C.entries[k]->used=now; }
-    C.generation++;
+    C.generation++; C.stats.invalidations++;
     void (*wake)(void *)=C.wake;void *ctx=C.wake_ctx;
     pthread_mutex_unlock(&C.lock);
     if(wake)wake(ctx);
+}
+/* fx-explorerperf round 2: a scoped refresh. Files used to call du_file_icons_invalidate on every listing (to notice
+ * association edits), so every program icon of every visited folder was extracted again after each visit. Windows
+ * refreshes its icon cache when told that something changed (SHChangeNotify: SHCNE_ASSOCCHANGED for file types,
+ * SHCNE_UPDATEITEM / SHCNE_UPDATEIMAGE for one item; learn.microsoft.com, SHChangeNotify), not per folder shown.
+ * A changed subject file is still noticed by its modification time at its next lookup (the cache key's mtime). */
+static void invalidate_where(const char *ext, const char *path)
+{
+    if (ext) {
+        pthread_mutex_lock(&fi_type_lock);
+        for (unsigned k = 0; k < FI_TYPES; k++) if (fi_types[k].used && !strcasecmp(fi_types[k].ext, ext)) memset(&fi_types[k], 0, sizeof(fi_types[k]));
+        fi_type_epoch++;   /* a query in flight for this type answers the old registration: it is not kept */
+        pthread_mutex_unlock(&fi_type_lock);
+    }
+    pthread_mutex_lock(&C.lock);
+    uint64_t now = now_ns(); unsigned marked = 0;
+    for (unsigned k = 0; k < C.count; k++) {
+        struct fi_entry *e = C.entries[k];
+        if (e->key[0] != '/') continue;   /* "<file>|<index>" type keys change with the registration itself */
+        if (ext ? strcasecmp(extension(e->key), ext) : strcmp(e->key, path)) continue;
+        e->stale = 1; e->used = now; marked++;
+    }
+    C.stats.scoped++; C.stats.scoped_entries += marked;
+    if (marked || ext) C.generation++;   /* a type's rows show its icon again (its registered icon may have changed) */
+    void (*wake)(void *) = C.wake; void *ctx = C.wake_ctx;
+    pthread_mutex_unlock(&C.lock);
+    if ((marked || ext) && wake) wake(ctx);
+}
+void du_file_icons_invalidate_type(const char *ext)
+{
+    if (!ext) return;
+    if (*ext == '.') ext++;
+    if (!*ext || strlen(ext) >= sizeof(fi_types[0].ext)) { du_file_icons_invalidate(); return; }   /* no slot could name it: all */
+    invalidate_where(ext, NULL);
+}
+void du_file_icons_invalidate_path(const char *path)
+{
+    if (!path || path[0] != '/') return;
+    invalidate_where(NULL, path);   /* the key a lookup used: the item's path as its owner names it */
 }
 
 unsigned du_file_icons_generation(void)
@@ -1040,6 +1085,20 @@ const uint32_t *du_file_icon_flags(const char *key, int64_t mtime, unsigned size
     return result;
 }
 
+const uint32_t *du_file_icon_cached(const char *key, int64_t mtime, unsigned size)
+{
+    int slot=slot_of(size);
+    if (!key || slot<0 || du_mailbox_trylock(&C.lock,&C.retry)) return NULL;
+    const uint32_t *px=NULL;
+    for (unsigned k=0;k<C.count;k++) {
+        struct fi_entry *e=C.entries[k];
+        if (!e->dead && !e->stale && e->state==FI_DONE && (!mtime || e->mtime==mtime) &&
+            !strcmp(e->key,key)) { if (e->own) px=e->px[slot]; e->used=now_ns(); break; }
+    }
+    pthread_mutex_unlock(&C.lock);
+    return px;
+}
+
 const uint32_t *du_file_icon(const char *key, int64_t mtime, unsigned size)
 { return du_file_icon_flags(key, mtime, size, DU_FILE_ICON_DEFAULT); }
 
@@ -1074,6 +1133,27 @@ int du_file_icon_fallback(const char *key, char *out, size_t cap)
     return found;
 }
 
+/* fx-areafix item 6: the icon location the cached pixels of `key` came from ("<file>,<index>"), without I/O:
+ * 1 own location, 0 the key shows a default (no location), -1 unknown (not cached yet, or the cache is busy). */
+int du_file_icon_location(const char *key, char *out, size_t cap)
+{
+    if (!key || !out || !cap) return -1;
+    out[0] = 0;
+    uint32_t h = hash_key(key);
+    int found = -1;
+    if (du_mailbox_trylock(&C.lock,&C.retry)) return -1;
+    for (unsigned k = 0; k < C.count; k++) {
+        struct fi_entry *c = C.entries[k];
+        if (c->hash == h && !c->dead && !strcmp(c->key, key) && c->have) {
+            found = c->own && c->loc[0];
+            if (found) snprintf(out, cap, "%s,%d", c->loc, (int)c->loc_index);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&C.lock);
+    return found;
+}
+
 /* ---- warm extraction, persistent cache, late log ------------------------------------ */
 /* Extract the sizes of mask (bits of the 16, 22, 32, 48 slots) on the CALLING thread, off the UI: a list is
  * made complete before it is shown. 1 when the entry has them, 0 when another thread is extracting it (the
@@ -1102,7 +1182,7 @@ int du_file_icon_warm(const char *key, int64_t mtime, unsigned mask)
     }
     if (e->state != FI_DONE) { pthread_mutex_unlock(&C.lock); return 0; }
     if (mtime && e->mtime != mtime && !e->warm) { e->mtime = mtime; e->redo |= e->have; C.stats.stale++; }
-    else if (mtime && e->warm) { e->mtime = e->mtime == mtime ? e->mtime : mtime; if (e->mtime != mtime) e->redo |= e->have; }
+    else if (mtime && e->warm) { if (e->mtime != mtime) e->redo |= e->have; e->mtime = mtime; }
     if (e->stale) { e->redo |= e->have; e->stale = 0; }
     unsigned want = (mask & ~e->have) | e->redo;
     if (e->have && !e->own && e->resolved && !e->redo) want = 0;     /* a default is complete */
@@ -1121,6 +1201,36 @@ int du_file_icon_warm(const char *key, int64_t mtime, unsigned mask)
     publish(e, want, own, resolved, groups, fallback, px, 1, loc, loc_index);
     pthread_mutex_unlock(&C.lock);
     return 1;
+}
+
+/* A worker may join another resident window's extraction. Never keep an
+ * entry pointer across a wait: eviction/invalidation may replace it. The
+ * bounded wait checks navigation cancellation even when I/O is still held. */
+int du_file_icon_warm_wait(const char *key, int64_t mtime, unsigned mask,
+                          int (*cancelled)(void *), void *ctx)
+{
+    mask &= (1u<<DU_FILE_ICON_SLOTS)-1;
+    if (!key || key[0]!='/' || !mask || strlen(key)>=DU_FILE_ICON_KEY) return 0;
+    for (;;) {
+        if (cancelled && cancelled(ctx)) return -ECANCELED;
+        int ready=du_file_icon_warm(key,mtime,mask);
+        if (cancelled && cancelled(ctx)) return -ECANCELED;
+        if (ready) return 1;
+        pthread_mutex_lock(&C.lock);
+        int found=0, pending=0;
+        for (unsigned k=0;k<C.count;k++) {
+            struct fi_entry *e=C.entries[k];
+            if (!e->dead && !strcmp(e->key,key)) { found=1; pending=e->state!=FI_DONE; break; }
+        }
+        if (pending) {
+            struct timespec until; clock_gettime(CLOCK_REALTIME,&until);
+            until.tv_nsec+=10000000;
+            if (until.tv_nsec>=1000000000) { until.tv_nsec-=1000000000; until.tv_sec++; }
+            (void)pthread_cond_timedwait(&C.completed,&C.lock,&until);
+        }
+        pthread_mutex_unlock(&C.lock);
+        if (!found) return 0;
+    }
 }
 
 /* Items that waited for an icon (a lookup answered "not yet") since the last call, and the longest wait. */

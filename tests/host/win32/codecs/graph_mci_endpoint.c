@@ -24,3 +24,9 @@ void graph_mci_boundaries(void) {
     assert(to_frame(&a,2,&out)==MCIERR_OUTOFRANGE);
   }
 }
+
+/* fx-d3d89 round 4: the production avivideo window procedure's message drain
+ * (IVideoWindow::put_MessageDrain), driven by the COM graph fixture. */
+int graph_mci_drain(uintptr_t window,uint32_t msg,uintptr_t wp,intptr_t lp) {
+  return avi_drain(window,msg,wp,lp);
+}

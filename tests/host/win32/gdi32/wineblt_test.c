@@ -30,6 +30,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 extern int gdi_wine_engine;
 extern int W32API SetDIBits(HDC, HBITMAP, unsigned, unsigned, const void *, const BITMAPINFO *, unsigned);
 extern int W32API GetDIBits(HDC, HBITMAP, unsigned, unsigned, void *, BITMAPINFO *, unsigned);
@@ -180,6 +181,100 @@ static void rops(void) {
           blit(&layouts[l], (int)(kind & 1), 0, 0, rop, kind, -3, 1, 50, 30, 0, 0);
   printf("PASS wineblt rops requests=%u equal=%u palette_conversions=%u wide_conversions=%u\n", requests,
          equal, palette_conversions, wide_conversions);
+}
+/* fx-hlshell: StretchBlt with a source-reading ROP (Half-Life's launcher:
+ * SRCPAINT 196x26 -> 460x193 at 16 bpp) through the stretch-then-ROP path
+ * (bitmap.c blt_stretch_rop) against the per-pixel engine, every stretch
+ * mode, enlarging and shrinking, both row orders, the complex clip. */
+static unsigned stretch_requests, stretch_equal;
+static void stretch_blit(const struct layout *dl, int dtop, const struct layout *sl, int stop, unsigned rop,
+                         unsigned kind, unsigned mode, int dx, int dy, int w, int h, int sx, int sy, int sw, int sh) {
+  static uint8_t sbits[64 * 64 * 4] __attribute__((aligned(16))),
+      dbits[2][W * H * 4 + 64] __attribute__((aligned(16)));
+  for (size_t i = 0; i < sizeof(sbits); i++)
+    sbits[i] = next();
+  for (size_t i = 0; i < sizeof(dbits[0]); i++)
+    dbits[0][i] = dbits[1][i] = next();
+  struct w32_dib s = make(sbits, 33, 21, sl, stop), d[2];
+  BOOL result[2];
+  for (int engine = 0; engine < 2; engine++) {
+    d[engine] = make(dbits[engine], W, H, dl, dtop);
+    HDC dst = w32_gdi_surface_dc(&d[engine], (POINT){0, 0}, no_damage, 0);
+    HDC src = w32_gdi_surface_dc(&s, (POINT){0, 0}, no_damage, 0);
+    assert(dst && src);
+    prepare(dst, kind);
+    SetStretchBltMode(dst, (int)mode);
+    gdi_wine_engine = engine;
+    result[engine] = StretchBlt(dst, dx, dy, w, h, src, sx, sy, sw, sh, rop << 16);
+    gdi_wine_engine = 1;
+    finish(dst);
+    DeleteDC(src);
+  }
+  stretch_requests++;
+  if (result[0] == result[1] && !memcmp(dbits[0], dbits[1], d[0].size)) {
+    stretch_equal++;
+    return;
+  }
+  /* The documented classes of rops() (Wine is the reference there). */
+  if ((dl->bpp == 8 && sl->bpp != 8) || !strcmp(dl->name, "1010") || !strcmp(sl->name, "1010")) {
+    palette_conversions++;
+    return;
+  }
+  fprintf(stderr, "STRETCH MISMATCH dst=%s/%d src=%s/%d rop=%02x brush=%u mode=%u %dx%d<-%dx%d results=%d,%d\n",
+          dl->name, dtop, sl->name, stop, rop, kind, mode, w, h, sw, sh, result[0], result[1]);
+  unsigned shown = 0;
+  for (int y = 0; y < H && shown < 8; y++)
+    for (int x = 0; x < W && shown < 8; x++) {
+      DWORD a = w32_dib_raw(&d[0], x, y), b = w32_dib_raw(&d[1], x, y);
+      if (a != b) {
+        fprintf(stderr, "pixel %d,%d: per-pixel %08x wine %08x\n", x, y, a, b);
+        shown++;
+      }
+    }
+  abort();
+}
+static void stretched(void) {
+  static const unsigned common[] = {0xee, 0x88, 0x66, 0x44, 0x33, 0xbb, 0xb8, 0xe2, 0xc0, 0x99};
+  static const int sizes[][4] = {{36, 25, 13, 9}, {30, 19, 30, 9}, {17, 26, 9, 13}, {20, 12, 31, 20}, {25, 25, 7, 21}};
+  for (unsigned l = 0; l < NL; l++)
+    for (unsigned k = 3; k < NL; k++) /* the 16/24/32-bit sources this path takes, and 1-8 below */
+      for (unsigned c = 0; c < sizeof(common) / sizeof(common[0]); c++)
+        for (unsigned z = 0; z < sizeof(sizes) / sizeof(sizes[0]); z++)
+          for (unsigned mode = 1; mode <= 4; mode++)
+            stretch_blit(&layouts[l], (int)((c + z) & 1), &layouts[k], (int)((c >> 1) & 1), common[c], (c + z) % 3,
+                         mode, -1, 2, sizes[z][0], sizes[z][1], 1, 0, sizes[z][2], sizes[z][3]);
+  for (unsigned l = 0; l < NL; l++) /* indexed sources keep the per-pixel engine */
+    for (unsigned k = 0; k < 3; k++)
+      stretch_blit(&layouts[l], 0, &layouts[k], 1, 0xee, 0, 3, 0, 0, 36, 25, 0, 0, 13, 9);
+  printf("PASS fx-hlshell stretched ROP blits requests=%u equal=%u\n", stretch_requests, stretch_equal);
+  /* The trial's request: the launcher's 196x26 title, SRCPAINT into a
+   * 460x193 box on the 640x480x16 window (T23 boot 141 [gdi32] slow). Both
+   * engines, same picture, timed (host CPU; the T23 ratio is the evidence). */
+  static uint16_t title[196 * 26], window[2][640 * 480];
+  for (unsigned i = 0; i < 196 * 26; i++)
+    title[i] = (uint16_t)(next() | next() << 8);
+  double ms[2];
+  for (int engine = 0; engine < 2; engine++) {
+    for (unsigned i = 0; i < 640 * 480; i++)
+      window[engine][i] = (uint16_t)(i * 2654435761u >> 16);
+    struct w32_dib ws = make(window[engine], 640, 480, &layouts[3], 1), ts = make(title, 196, 26, &layouts[3], 1);
+    HDC dst = w32_gdi_surface_dc(&ws, (POINT){0, 0}, no_damage, 0), src = w32_gdi_surface_dc(&ts, (POINT){0, 0}, no_damage, 0);
+    assert(dst && src);
+    SetStretchBltMode(dst, 3);
+    gdi_wine_engine = engine;
+    struct timespec a, b;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    for (int k = 0; k < 20; k++)
+      assert(StretchBlt(dst, 90, 140, 460, 193, src, 0, 0, 196, 26, 0xee0086));
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    gdi_wine_engine = 1;
+    ms[engine] = ((b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6) / 20;
+    DeleteDC(dst);
+    DeleteDC(src);
+  }
+  assert(!memcmp(window[0], window[1], sizeof(window[0])));
+  printf("PASS fx-hlshell launcher title SRCPAINT 196x26->460x193@16: per-pixel %.3f ms, stretch-then-ROP %.3f ms "
+         "(%.1fx)\n", ms[0], ms[1], ms[1] > 0 ? ms[0] / ms[1] : 0.0);
 }
 /* SetDIBits/GetDIBits between a DIB section of layout B and a caller DIB of
  * layout C, both row orders, a band of lines. */
@@ -369,6 +464,16 @@ int main(void) {
   brush_bitmap = CreateBitmap(8, 8, 1, 1, pattern_rows);
   assert(brush_bitmap);
   /* WINEBLT_PROBE=dst,dst_top,src,src_top,rop_hex,brush runs one request (src >= 9: none). */
+  /* STRETCH_PROBE=dst,dst_top,src,src_top,rop_hex,brush,mode,dx,dy,w,h,sx,sy,sw,sh runs one StretchBlt. */
+  if (getenv("STRETCH_PROBE")) {
+    unsigned dl, dt, sl, st, rop, kind, mode;
+    int dx, dy, w, h, sx, sy, sw, sh;
+    sscanf(getenv("STRETCH_PROBE"), "%u,%u,%u,%u,%x,%u,%u,%d,%d,%d,%d,%d,%d,%d,%d", &dl, &dt, &sl, &st, &rop, &kind,
+           &mode, &dx, &dy, &w, &h, &sx, &sy, &sw, &sh);
+    stretch_blit(&layouts[dl], (int)dt, &layouts[sl], (int)st, rop, kind, mode, dx, dy, w, h, sx, sy, sw, sh);
+    puts("probe equal");
+    return 0;
+  }
   if (getenv("WINEBLT_PROBE")) {
     unsigned dl, dt, sl, st, rop, kind;
     sscanf(getenv("WINEBLT_PROBE"), "%u,%u,%u,%u,%x,%u", &dl, &dt, &sl, &st, &rop, &kind);
@@ -377,6 +482,7 @@ int main(void) {
     return 0;
   }
   rops();
+  stretched();
   transfers();
   mono();
   overlap();

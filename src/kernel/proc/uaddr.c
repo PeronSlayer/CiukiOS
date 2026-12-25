@@ -9,7 +9,17 @@
 #include <ciuki/cpustat.h>
 #include <ciuki/reclaim.h>
 #include <ciuki/pager.h>
+#include <ciuki/commit.h>
 #include <ciuki/kpages.h>
+#include "../core/lease_perf.h"
+#include <ciuki/user_trap.h>
+
+/* Recognise only the built-in, nonblocking zero-fault adapter. Keep the
+ * ua_shared layout used by existing device/module adapters unchanged. */
+extern int surface_shared_fault(void *,uint32_t,uint32_t *) __attribute__((weak));
+static bool stable_shared(const struct ua_shared *shared)
+{ return surface_shared_fault && shared->fault==surface_shared_fault; }
+
 
 extern struct process *proc_current(void) __attribute__((weak));
 extern int w32_view_access(struct uaddr *,uint32_t,bool) __attribute__((weak));
@@ -313,6 +323,18 @@ static uint32_t *pte(struct uaddr *u, uint32_t va, bool create)
     return &pt[(va >> 12) & 1023];
 }
 
+/* IRQ0, interrupts off on the single CPU. Only an already resident,
+ * private user word. Never fault, pin, allocate or touch device pages. */
+bool ua_profile_word(struct uaddr *u,uint32_t va,uint32_t *word)
+{
+    if (!u || !u->as.pd_phys || va>=CIUKI_MAIN_STACK_LIMIT || (va&3)) return false;
+    const uint32_t *entry=pte(u,va,false);
+    if (!entry || (*entry & (PTE_P|PTE_U|PTE_OWN|PTE_SHARED|PTE_PCD|PTE_PWT))!=(PTE_P|PTE_U|PTE_OWN))
+        return false;
+    memcpy(word,P2V((*entry & ~(PAGE_SIZE-1))+(va & (PAGE_SIZE-1))),sizeof(*word));
+    return true;
+}
+
 static void flush(struct uaddr *u, uint32_t va)
 {
     if (read_cr3() == u->as.pd_phys)
@@ -330,6 +352,11 @@ static void set_pte(struct uaddr *u, uint32_t va, uint32_t *p, uint32_t value)
         }
     }
     if ((*p&~4095u)==(value&~4095u)) value|=*p&0x60u;
+    /* fx-hlperf4: ua_pin and DRM copy-in resolve already resident pages.
+     * Harvest A/D above even on a hit. Identical bits change neither the
+     * translation nor the ledger. Revocation, COW and protection changes
+     * still publish and invalidate, as does the separate A/D clear path. */
+    if (*p == value) return;
     bool was = !!(*p & PTE_P), now = !!(value & PTE_P);
     if (was != now) {
         if (now) { u->as.pages++; g_user_mappings++; }
@@ -701,27 +728,29 @@ static uint32_t uncommitted_pages(struct uaddr *u, uint32_t base, uint32_t end)
     }
     return want;
 }
-static bool commit_admit(uint32_t pages)
+/* fx-hlperf4: admission includes growable swap (ciuki/commit.h). Preserve
+ * the fx-pagergrow retry boundary. ua_w32_change and ua_mprotect drop the
+ * mutation pin, and ua_alias its source pin and busy object, before a
+ * capacity recheck. Boot 187 held up three other Half-Life threads on
+ * wait_metadata while a VirtualAlloc grew the file with the pin held. */
+static bool commit_admit(uint32_t pages, uint32_t *deficit)
 {
-    if (!ledger_commit) {
-        if (ledger_promise) ledger_promise(MM_USER_PRIVATE,0,(int32_t)pages);
-        return true;
-    }
-    if (ledger_commit(MM_USER_PRIVATE,pages)) return true;
-    /* Beyond RAM: let the pager grow its prevalidated extents (sleepable,
-     * no object/pager level held) and retry after each growth, as the
-     * per-page admission did; a wait that grows nothing ends it. */
-    while (pager_commit_wait && pager_commit_wait(pages))
-        if (ledger_commit(MM_USER_PRIVATE,pages)) return true;
+    if (ledger_admit(MM_USER_PRIVATE,pages,!deficit)) return true;
+    if (deficit) *deficit=pages;
     return false;
 }
-static int reserve_pages(struct uaddr *u, uint32_t base, uint32_t end)
+/* With no pin held, retry only if there is now enough headroom. */
+static bool commit_retry(uint32_t deficit, unsigned *round)
+{
+    return deficit && (*round)++<LEDGER_ADMIT_ROUNDS && ledger_admit_wait(deficit);
+}
+static int reserve_pages(struct uaddr *u, uint32_t base, uint32_t end, uint32_t *deficit)
 {
     uint32_t granted=uncommitted_pages(u,base,end);
     /* fx-hlplay round 3: spares bring their own charge; a page that cannot
      * take one below falls back to the grant or to one admission. */
     granted-=granted<u->spares ? granted : u->spares;
-    if (granted && !commit_admit(granted)) return -ENOMEM;
+    if (granted && !commit_admit(granted,deficit)) return -ENOMEM;
     for (uint32_t va = base; va < end; va += PAGE_SIZE) {
         struct ua_extent *e=ua_find(u,va);
         if (object_area(e)) {
@@ -729,7 +758,7 @@ static int reserve_pages(struct uaddr *u, uint32_t base, uint32_t end)
             if (!(slot->flags&SLOT_COMMIT)) {
                 if (spare_take(u,e,va,slot)) {}
                 else if (granted) granted--;
-                else if (!commit_admit(1)) goto fail;
+                else if (!commit_admit(1,deficit)) goto fail;
                 slot->flags|=SLOT_COMMIT|SLOT_NEW;
             }
             if (!(((va-base)/PAGE_SIZE+1)&15u)) kpreempt_point();
@@ -928,7 +957,7 @@ static bool vacant(const struct uaddr *u, uint32_t base, uint32_t end)
 }
 
 static int map_area(struct uaddr *u, uint32_t base, uint32_t bytes, uint32_t prot,
-              uint32_t maximum, enum ua_kind kind, uint32_t owner, bool pending)
+              uint32_t maximum, enum ua_kind kind, uint32_t owner, bool pending, uint32_t *deficit)
 {
     uint32_t end;
     if (u->closing) return -EFAULT;
@@ -961,7 +990,7 @@ static int map_area(struct uaddr *u, uint32_t base, uint32_t bytes, uint32_t pro
         struct memory_object *o=object_new((end-base)/PAGE_SIZE);
         if (o) object_attach(e,o); else err=-ENOMEM;
     }
-    if (!err && prot) err=reserve_pages(u,base,end);
+    if (!err && prot) err=reserve_pages(u,base,end,deficit);
     if (err) {
         /* Other disjoint mappings may have changed the list while yielded. */
         extent_remove(u,e); u->extents--;
@@ -978,7 +1007,7 @@ static int map_area(struct uaddr *u, uint32_t base, uint32_t bytes, uint32_t pro
 
 int ua_map_at(struct uaddr *u, uint32_t base, uint32_t bytes, uint32_t prot,
               uint32_t maximum, enum ua_kind kind, uint32_t owner)
-{ return map_area(u,base,bytes,prot,maximum,kind,owner,false); }
+{ return map_area(u,base,bytes,prot,maximum,kind,owner,false,0); }
 
 static uint32_t first_fit(const struct uaddr *u, uint32_t bytes)
 {
@@ -1142,7 +1171,7 @@ int ua_munmap(struct uaddr *u, uint32_t base, uint32_t bytes)
     return 0;
 }
 
-int ua_mprotect(struct uaddr *u, uint32_t base, uint32_t bytes, uint32_t prot)
+static int mprotect_once(struct uaddr *u, uint32_t base, uint32_t bytes, uint32_t prot, uint32_t *deficit)
 {
     uint32_t end;
     if (!span(base, bytes, &end) || base < CIUKI_IMAGE_BASE)
@@ -1176,7 +1205,7 @@ int ua_mprotect(struct uaddr *u, uint32_t base, uint32_t bytes, uint32_t prot)
     u->pins = &transaction;
     unsigned debit = (l && arena(first)) + (r && arena(last));
     u->arena_extents += debit;
-    if (prot) err = reserve_pages(u, base, end);
+    if (prot) err = reserve_pages(u, base, end, deficit);
     u->arena_extents -= debit;
     if (err) { ua_unpin(u, &transaction); kfree(l); kfree(r); return err; }
     split(u, base, l);
@@ -1188,6 +1217,15 @@ int ua_mprotect(struct uaddr *u, uint32_t base, uint32_t bytes, uint32_t prot)
     }
     ua_unpin(u, &transaction);
     return 0;
+}
+/* Recheck capacity after dropping the whole-space pin. */
+int ua_mprotect(struct uaddr *u, uint32_t base, uint32_t bytes, uint32_t prot)
+{
+    for (unsigned round = 0;;) {
+        uint32_t deficit = 0;
+        int err = mprotect_once(u, base, bytes, prot, &deficit);
+        if (err != -ENOMEM || !commit_retry(deficit, &round)) return err;
+    }
 }
 
 bool ua_range(const struct uaddr *u, uint32_t va, uint32_t bytes, uint32_t prot)
@@ -1203,6 +1241,96 @@ bool ua_range(const struct uaddr *u, uint32_t va, uint32_t bytes, uint32_t prot)
         if (!e || e->preparing || e->kind == UA_GUARD || (e->prot & prot) != prot)
             return false;
         va = e->end < end ? e->end : end;
+    }
+    return true;
+}
+
+/* fx-tdfxfin Part 13 (review r1 finding 5): the trapped window of a display
+ * add-in (ua_trap_set). A page of it the access needs and the process
+ * cannot make (no extent rights) is the add-in's: its user_access hook
+ * moves the bytes (0, or -errno with *done the bytes moved). */
+int display_addin_user_access(struct uaddr *u, uint32_t va, void *buffer, uint32_t bytes, bool write, uint32_t *done)
+    __attribute__((weak));
+void display_addin_user_access_refused(uint32_t va, uint32_t bytes, uint32_t operands, uint32_t holds)
+    __attribute__((weak));
+int ua_trap_set(struct uaddr *u, uint32_t base, uint32_t bytes)
+{
+    if (!u) return -EINVAL;
+    if (bytes && ((base | bytes) & (PAGE_SIZE - 1) || base < (u->win32 ? CIUKI_W32_LOW : CIUKI_IMAGE_BASE) ||
+                  base >= CIUKI_MAIN_STACK_LIMIT || bytes > CIUKI_MAIN_STACK_LIMIT - base)) return -EINVAL;
+    u->trap_base = bytes ? base : 0;
+    u->trap_bytes = bytes;
+    return 0;
+}
+bool ua_trap_overlap(const struct uaddr *u, uint32_t va, uint32_t bytes)
+{
+    uint64_t end = (uint64_t)va + bytes, low = u ? u->trap_base : 0, high = u ? low + u->trap_bytes : 0;
+    return u && u->trap_bytes && bytes && va < high && end > low;
+}
+static bool trap_page(const struct uaddr *u, uint32_t va, uint32_t prot)
+{
+    return u->trap_bytes && va - u->trap_base < u->trap_bytes &&
+           !ua_range(u, va & ~(PAGE_SIZE - 1), PAGE_SIZE, prot);
+}
+/* The run of [va, va + bytes) from va whose pages are all trapped or all
+ * not (whole pages; the window is page aligned). */
+static uint32_t trap_run(const struct uaddr *u, uint32_t va, uint32_t bytes, uint32_t prot, bool *trapped)
+{
+    uint32_t n = 0;
+    *trapped = trap_page(u, va, prot);
+    while (n < bytes) {
+        uint32_t at = va + n, k = PAGE_SIZE - (at & (PAGE_SIZE - 1));
+        if (n && trap_page(u, at, prot) != *trapped) break;
+        n += k < bytes - n ? k : bytes - n;
+    }
+    return n;
+}
+/* Part 14 (review r2 finding 1): the add-in polls the board for every
+ * operand and takes its preemption points between bounded runs, which do
+ * nothing under a preemption hold (core/task.c kpreempt_point). A caller
+ * that holds one (a filesystem or other kernel lock) gets at most one such
+ * run, USER_TRAP_ELEMENTS operands (about 1 ms, ciuki/user_trap.h); a
+ * longer copy fails visibly instead of stalling the system: -EFAULT,
+ * logged once by the add-in layer. */
+static int trap_access(const struct uaddr *u, uint32_t va, void *buffer, uint32_t bytes, bool write, uint32_t *done)
+{
+    uint32_t moved = 0;
+    int e = -EFAULT;
+    uint32_t operands = user_trap_pieces(va, bytes);
+    if (g_current && g_current->preempt_holds && operands > USER_TRAP_ELEMENTS) {
+        if (display_addin_user_access_refused)
+            display_addin_user_access_refused(va, bytes, operands, g_current->preempt_holds);
+    } else if (display_addin_user_access)
+        e = display_addin_user_access((struct uaddr *)u, va, buffer, bytes, write, &moved);
+    if (done) *done += e ? (moved < bytes ? moved : bytes) : bytes;
+    return e && !moved ? -EFAULT : e;            /* nothing arrived: the buffer is not accessible */
+}
+/* Part 14 (review r2 finding 4): the runs of [va, va + bytes) outside the
+ * trapped window, checked whole before any run moves (the pre-Part-13
+ * contract: an inaccessible ordinary page fails the copy with nothing
+ * moved). check: the rights required (0 for a supervisor transfer: any
+ * extent that is not a guard). *at: the first byte that fails. */
+static uint32_t first_denied(const struct uaddr *u, uint32_t va, uint32_t bytes, uint32_t prot)
+{
+    for (uint32_t at = va; at - va < bytes;) {
+        uint32_t n = PAGE_SIZE - (at & (PAGE_SIZE - 1));
+        if (n > bytes - (at - va)) n = bytes - (at - va);
+        if (!ua_range(u, at, n, prot)) return at;
+        at += n;
+    }
+    return va;
+}
+static bool runs_accessible(const struct uaddr *u, uint32_t va, uint32_t bytes, uint32_t prot, uint32_t check,
+                            uint32_t *at)
+{
+    while (bytes) {
+        bool trapped;
+        uint32_t n = trap_run(u, va, bytes, prot, &trapped);
+        if (!trapped && !ua_range(u, va, n, check)) {
+            if (at) *at = first_denied(u, va, n, check);
+            return false;
+        }
+        va += n; bytes -= n;
     }
     return true;
 }
@@ -1283,7 +1411,11 @@ static int resolve_page(struct uaddr *u,uint32_t va,bool write,bool supervisor)
     uint32_t *bound=pte(u,va,false);
     bool section_fault=!bound || !(*bound&PTE_OWN) ||
         (write && (*bound&(PTE_SHARED|PTE_NEW))==(PTE_SHARED|PTE_NEW));
-    if (section_fault && g_current && g_current->preempt_holds) return -EBUSY;
+    /* Stable surface faults only clear an already reserved page; map_shared
+     * has prepared its page table. They cannot sleep/allocate, so the first
+     * touch is also safe under the existing preemption hold. */
+    if (section_fault && g_current && g_current->preempt_holds &&
+        !(e->kind==UA_SHARED && stable_shared(&e->shared))) return -EBUSY;
     if (u->win32 && w32_view_access && section_fault) {
         int err=w32_view_access(u,va,write);
         if (err) return err;
@@ -1299,6 +1431,7 @@ static int resolve_page(struct uaddr *u,uint32_t va,bool write,bool supervisor)
     struct ua_slot *s=area_slot(e,va);
     if (!(s->flags&SLOT_COMMIT) || (e->kind==UA_W32 && e->w32_state!=W32_MEM_COMMIT)) return -EFAULT;
     uint64_t generation=e->generation, object_generation=o->generation;
+    uint64_t frame_deadline=0;
     struct ua_frame *fresh=0, *retired=0;
     int err=0;
     /* Frames are obtained before the object is marked busy: a wait for
@@ -1337,15 +1470,23 @@ static int resolve_page(struct uaddr *u,uint32_t va,bool write,bool supervisor)
         kpreempt_point();
         if (fault_cancelled(u)) return u->closing?-EFAULT:-EINTR;
         if (e->generation!=generation || o->generation!=object_generation) return -EFAULT;
-        /* Committed memory may wait for reclaim/page-out while the pager is
-         * online (bounded); without it the M2 ENOMEM containment applies. */
-        for (unsigned tries=0;;tries++) {
+        /* A durable swap reservation may outlast the normal reclaim budget.
+         * Pause that budget while the manager can make slots available,
+         * but bound even a stuck manager by the disk retry interval. */
+        for (unsigned tries=0;;) {
             fresh=frame_new(zero,u->as.pd_phys);
-            if (fresh || tries>=FRAME_WAIT_TRIES || !(pager_online && pager_online()) ||
+            if (fresh || !(pager_online && pager_online()) ||
                 (g_current && g_current->preempt_holds)) break;
+            uint64_t now=ktime_ticks();
+            if (!frame_deadline) frame_deadline=now+GROW_RETRY_MS;
+            if (now>=frame_deadline) break;
+            if (!(pager_growth_pending && pager_growth_pending())) {
+                if (tries>=FRAME_WAIT_TRIES) break;
+                tries++;
+            }
             if (reclaim_hurry) reclaim_hurry(); else if (reclaim_wake) reclaim_wake();
             if (pager_wake) pager_wake();
-            task_sleep_ms(10);
+            task_sleep_ms(frame_deadline-now<10 ? (uint32_t)(frame_deadline-now) : 10);
             if (fault_cancelled(u)) return u->closing?-EFAULT:-EINTR;
             if (e->generation!=generation || o->generation!=object_generation) return -EFAULT;
         }
@@ -1418,8 +1559,37 @@ done:
     if (pager_order_exit) pager_order_exit(PAGER_ORDER_OBJECT);
     return err;
 }
+/* No output or allocation in fault context. Count nested fault attempts,
+ * but charge the outer service interval once. A page summary can sample
+ * the open interval while this task is asleep in the pager. */
+static struct task *fault_profile_begin(void)
+{
+    struct task *t=g_current;
+    if (!t) return 0;
+    uint32_t flags=irq_save();
+    t->page_fault_count++;
+    if (t->w32_paint_mask && w32_paint_clock_tick) w32_paint_clock_tick(t);
+    if (!t->page_fault_depth++) {
+        t->page_fault_since=g_ticks;
+        t->page_fault_blocked_start=t->blocked_ticks;
+    }
+    irq_restore(flags);
+    return t;
+}
+static void fault_profile_end(struct task **task)
+{
+    struct task *t=*task;
+    if (!t) return;
+    uint32_t flags=irq_save();
+    if (t->page_fault_depth && !--t->page_fault_depth) {
+        t->page_fault_ticks+=g_ticks-t->page_fault_since;
+        t->page_fault_blocked+=t->blocked_ticks-t->page_fault_blocked_start;
+    }
+    irq_restore(flags);
+}
 int ua_fault(struct uaddr *u,uint32_t address,uint32_t error)
 {
+    struct task *probe __attribute__((cleanup(fault_profile_end)))=fault_profile_begin();
     if (reclaim_fault) reclaim_fault(false);
     if (!u || !(error&4) || (error&8) || address>=CIUKI_MAIN_STACK_LIMIT || fault_cancelled(u)) return -EFAULT;
     uint32_t wanted=(error&16)?PROT_EXEC:PROT_READ|((error&2)?PROT_WRITE:0);
@@ -1444,6 +1614,17 @@ int ua_fault(struct uaddr *u,uint32_t address,uint32_t error)
         struct ua_frame *f=area_slot(e,address)->frame;
         uint32_t *p=pte(u,address,false);
         if (!f || !p || (*p&PTE_W) || (*p&(PTE_SHARED|PTE_NEW))!=(PTE_SHARED|PTE_NEW)) goto done;
+        if (probe) probe->page_fault_classes.cow++;
+    }
+    /* The existing range check and pin keep the extent stable. Record
+     * only its class, never the address, offset, owner or file name. */
+    if (probe && e) {
+        struct task_fault_classes *c=&probe->page_fault_classes;
+        if (e->kind==UA_IMAGE || e->w32_type==W32_MEM_IMAGE) c->image++;
+        else if (e->w32_type==W32_MEM_MAPPED) c->mapped++;
+        else if (e->kind==UA_SHARED) c->shared++;
+        else if (e->kind==UA_STACK) c->stack++;
+        else if (e->kind==UA_W32 || e->kind==UA_HEAP || e->kind==UA_ANON) c->private_vm++;
     }
     err=resolve_page(u,address,!!(error&2),false);
 done:
@@ -1463,7 +1644,8 @@ void ua_backing_identity(struct uaddr *u,uint32_t base,uint32_t bytes,
     }
     walk_drop(u,&walk);
 }
-int32_t ua_alias(struct uaddr *dst,struct uaddr *src,uint32_t base,uint32_t bytes,uint32_t prot,bool private_copy)
+static int32_t alias_once(struct uaddr *dst,struct uaddr *src,uint32_t base,uint32_t bytes,uint32_t prot,
+                          bool private_copy,uint32_t *deficit)
 {
     uint32_t end;
     if (!span(base,bytes,&end) || end-base!=bytes || dst->win32 || src->win32 || ua_protection(prot)) return -EINVAL;
@@ -1491,10 +1673,10 @@ int32_t ua_alias(struct uaddr *dst,struct uaddr *src,uint32_t base,uint32_t byte
     }
     if (!err) {
         address=first_fit(dst,bytes);
-        err=address?map_area(dst,address,bytes,prot,source->maximum,UA_ANON,0,true):-ENOMEM;
+        err=address?map_area(dst,address,bytes,prot,source->maximum,UA_ANON,0,true,deficit):-ENOMEM;
     }
     if (!err && !prot) {
-        err=reserve_pages(dst,address,address+bytes);
+        err=reserve_pages(dst,address,address+bytes,deficit);
         if (!err) protect_pages(dst,address,address+bytes,0);
         else remove_range(dst,address,address+bytes);
     }
@@ -1524,10 +1706,30 @@ int32_t ua_alias(struct uaddr *dst,struct uaddr *src,uint32_t base,uint32_t byte
     old->busy=false; ua_unpin(src,&pin);
     return err?err:(int32_t)address;
 }
+/* Retry outside the source pin and its busy object. */
+int32_t ua_alias(struct uaddr *dst,struct uaddr *src,uint32_t base,uint32_t bytes,uint32_t prot,bool private_copy)
+{
+    for (unsigned round=0;;) {
+        uint32_t deficit=0;
+        int32_t r=alias_once(dst,src,base,bytes,prot,private_copy,&deficit);
+        if (r!=-ENOMEM || !commit_retry(deficit,&round)) return r;
+    }
+}
 
 int ua_pin(struct uaddr *u, struct ua_pin *pin, uint32_t base, uint32_t bytes, bool write)
 {
-    if (!ua_range(u, base, bytes, PROT_READ | (write ? PROT_WRITE : 0)))
+    uint32_t prot = PROT_READ | (write ? PROT_WRITE : 0);
+    /* fx-tdfxfin Part 13: the trapped window's pages are the add-in's
+     * (copy_from_user/copy_to_user route them); only the rest is checked
+     * and prepared. The pin still covers the whole range. */
+    if (ua_trap_overlap(u, base, bytes) && base < CIUKI_MAIN_STACK_LIMIT && bytes <= CIUKI_MAIN_STACK_LIMIT - base) {
+        for (uint32_t at = base, left = bytes; left;) {
+            bool trapped;
+            uint32_t n = trap_run(u, at, left, prot, &trapped);
+            if (!trapped && !ua_range(u, at, n, prot)) return -EFAULT;
+            at += n; left -= n;
+        }
+    } else if (!ua_range(u, base, bytes, prot))
         return -EFAULT;
     int wait = wait_metadata(u, base, base + bytes);
     if (wait) return wait;
@@ -1535,10 +1737,11 @@ int ua_pin(struct uaddr *u, struct ua_pin *pin, uint32_t base, uint32_t bytes, b
         .write = write, .task = g_current, .next = u->pins };
     u->pins = pin;
     for (uint32_t va=PAGE_ALIGN_DOWN(base); bytes && va<(uint64_t)base+bytes; va+=PAGE_SIZE) {
+        if (trap_page(u, va, prot)) { pin->prepared_end=va+PAGE_SIZE; continue; }
         /* fx-gpuplat round 4: a device area is never pinned (its pages may
          * be revoked at any time): get_user_pages' VM_IO|VM_PFNMAP refusal. */
         struct ua_extent *device=ua_find(u,va);
-        if (device && device->kind==UA_SHARED && device->shared.fault) { ua_unpin(u,pin); return -EFAULT; }
+        if (device && device->kind==UA_SHARED && device->shared.fault && !stable_shared(&device->shared)) { ua_unpin(u,pin); return -EFAULT; }
         int err=resolve_page(u,va,write,false);
         struct ua_extent *e=ua_find(u,va);
         if (!err && object_area(e)) {
@@ -1608,6 +1811,116 @@ void ua_cancel_pins(struct uaddr *u, const struct task *task)
         else
             at = &(*at)->next;
     }
+}
+
+/* ---- fx-safedisc round 8 (M1): NT WriteProcessMemory to execute pages -------
+ * uaddr.h has the contract. Windows NT's KERNEL32 makes the pages writable
+ * with NtProtectVirtualMemory, writes them with NtWriteVirtualMemory and
+ * restores the old protection; NT's memory manager waits for a busy page
+ * (its working-set and PFN locks) and never fails these steps for a
+ * concurrent page fault. Here the kernel writes the frame itself, so the
+ * PTE never gains PTE_W and nothing is restored: the transaction pin holds
+ * off new pins, metadata changes and object faults of the range while the
+ * pages become private, then becomes an ordinary pin.
+ * A view page that still maps the section's shared frame waits for every
+ * other task's prepared pin on it: such a pin debited that frame
+ * (ua_unpin retires the debit through the current PTE), so the private
+ * copy must not replace it under the pin. A fault's lease (prepared_end 0)
+ * debits nothing and is not waited for; it waits for this pin instead.
+ * fx-safedisc round 9 (review H1): that wait never happens under the
+ * transaction pin. Every other holder of a mutation pin refuses an ordinary
+ * pin instead of waiting for it (pinned()), while an ordinary pin's holder
+ * may wait for a mutation pin (wait_metadata at the start of its next pin,
+ * an unmap's release): a mutation pin waiting for an ordinary pin closes
+ * that cycle. So the transaction is dropped (the pages made private so far
+ * stay private: memory only, as NT's copy-on-write copy), the task sleeps
+ * holding no pin of the range until the other pin is gone or the process
+ * is stopping, and the transaction starts again. Under the transaction pin
+ * only page-ins and frame waits remain (resolve_page, view_access): I/O-
+ * and reclaim-bounded, ended by a process stop where they loop, the waits
+ * every fault and pin of the range takes anyway. */
+extern int w32_view_private(struct uaddr *,uint32_t) __attribute__((weak));
+/* 1: another task's prepared pin covers VA; 0: none; -EBUSY: the caller's own. */
+static int pin_prepared_other(const struct uaddr *u, const struct ua_pin *mine, uint32_t va)
+{
+    int other=0;
+    for (const struct ua_pin *p=u->pins; p; p=p->next)
+        if (p!=mine && !p->mutation && va>=PAGE_ALIGN_DOWN(p->base) && va<p->prepared_end) {
+            if (p->task==g_current) return -EBUSY;
+            other=1;
+        }
+    return other;
+}
+int ua_pin_private(struct uaddr *u, struct ua_pin *pin, uint32_t base, uint32_t bytes)
+{
+    if (!u->win32 || !bytes || base<CIUKI_W32_LOW || base>=CIUKI_MAIN_STACK_LIMIT ||
+        bytes>CIUKI_MAIN_STACK_LIMIT-base) return -EFAULT;
+    for (;;) {
+        int err=wait_metadata(u,base,base+bytes);
+        if (err) return err;
+        *pin=(struct ua_pin){ .base=base, .end=base+bytes, .prepared_end=PAGE_ALIGN_DOWN(base),
+            .mutation=true, .task=g_current, .next=u->pins };
+        u->pins=pin;
+        bool blocked=false;
+        uint32_t va;
+        for (va=PAGE_ALIGN_DOWN(base); va<(uint64_t)base+bytes; va+=PAGE_SIZE) {
+            struct ua_extent *e=ua_find(u,va);
+            if (!e || e->preparing || e->kind!=UA_W32) { err=-EFAULT; break; }
+            /* fx-safedisc round 9 (review L3): this path writes with
+             * supervisor rights, so the area's own limits apply here: a
+             * kernel-owned (locked) area, and private memory whose maximum
+             * protection never allows a write, refuse. */
+            if (e->w32_locked || (object_area(e) && !(e->maximum&PROT_WRITE))) { err=-EACCES; break; }
+            uint32_t *entry=pte(u,va,false);
+            bool owned=entry && (*entry&(PTE_OWN|PTE_SHARED))==PTE_OWN;
+            if (!object_area(e) && !owned) {
+                int other=pin_prepared_other(u,pin,va);
+                if (other>0) { blocked=true; break; }
+                err=other;
+                if (!err) err=w32_view_private ? w32_view_private(u,va) : -EFAULT;
+            }
+            /* Supervisor write: breaks a zero or shared frame of private memory
+             * and dirties it; the extent's protection still decides PTE_W/P. */
+            if (!err) err=resolve_page(u,va,true,true);
+            entry=err ? 0 : pte(u,va,false);
+            if (!err && (!entry || (*entry&(PTE_P|PTE_OWN|PTE_SHARED))!=(PTE_P|PTE_OWN))) err=-EFAULT;
+            if (err) break;
+            struct mm_page_descriptor *d=pmm_descriptor?pmm_descriptor(*entry&~4095u):0;
+            if (d) d->pins++;
+            pin->prepared_end=va+PAGE_SIZE;
+            if (!(((va-PAGE_ALIGN_DOWN(base))/PAGE_SIZE+1)&15u)) kpreempt_point();
+        }
+        pin->mutation=false; /* an ordinary pin: ua_unpin retires the prepared debits */
+        if (!err && !blocked) return 0;
+        ua_unpin(u,pin);
+        if (err) return err;
+        /* Another task's pin of VA: wait for it holding nothing here. */
+        for (;;) {
+            if (fault_cancelled(u)) return u->closing?-EFAULT:-EINTR;
+            if (!g_current || g_current->preempt_holds) return -EBUSY;
+            task_sleep_ms(1);
+            int other=pin_prepared_other(u,0,va);
+            if (other<0) return other;
+            if (!other) break;
+        }
+    }
+}
+int ua_pin_store(struct uaddr *u, const struct ua_pin *pin, uint32_t va, const void *src, uint32_t bytes)
+{
+    const uint8_t *from=src;
+    if (!u || !pin || pin->mutation || va<pin->base || va>pin->end || bytes>pin->end-va) return -EFAULT;
+    while (bytes) {
+        uint32_t *p=va<pin->prepared_end ? pte(u,va,false) : 0;
+        if (!p || (*p&(PTE_P|PTE_OWN|PTE_SHARED))!=(PTE_P|PTE_OWN)) return -EFAULT;
+        uint32_t off=va&(PAGE_SIZE-1), n=PAGE_SIZE-off;
+        if (n>bytes) n=bytes;
+        memcpy((uint8_t *)P2V((*p&~(PAGE_SIZE-1))+off),from,n);
+        /* As a write fault does: a kept swap copy no longer matches. */
+        struct mm_page_descriptor *d=pmm_descriptor?pmm_descriptor(*p&~4095u):0;
+        if (d) d->dirty_epoch=d->dirty_epoch==UINT32_MAX?1:d->dirty_epoch+1;
+        va+=n; from+=n; bytes-=n;
+    }
+    return 0;
 }
 
 /* ---- fx-i915 round 9: long-lived pins and the change notifier --------------
@@ -1745,8 +2058,36 @@ int ua_user_pin(struct uaddr *u, uint32_t base, uint32_t pages, bool write, uint
     return 0;
 }
 
-static int transfer(const struct uaddr *u, uint32_t va, void *buffer, uint32_t bytes, bool write, bool supervisor)
+static int transfer_plain(const struct uaddr *u, uint32_t va, void *buffer, uint32_t bytes, bool write, bool supervisor,
+                          uint32_t *at);
+/* Part 14 (review r2 findings 2 and 4): all or nothing (the ordinary runs
+ * are checked whole first, a window error is -EFAULT), and *at names the
+ * first byte that failed (ua_user_read_at). */
+static int transfer(const struct uaddr *u, uint32_t va, void *buffer, uint32_t bytes, bool write, bool supervisor,
+                    uint32_t *at)
 {
+    if (!ua_trap_overlap(u, va, bytes) || va >= CIUKI_MAIN_STACK_LIMIT || bytes > CIUKI_MAIN_STACK_LIMIT - va)
+        return transfer_plain(u, va, buffer, bytes, write, supervisor, at);
+    uint8_t *b = buffer;
+    uint32_t prot = PROT_READ | (write ? PROT_WRITE : 0);
+    if (!runs_accessible(u, va, bytes, prot, supervisor ? 0u : prot, at)) return -EFAULT;
+    while (bytes) {
+        bool trapped;
+        uint32_t n = trap_run(u, va, bytes, prot, &trapped);
+        int e = trapped ? trap_access(u, va, b, n, write, 0) : transfer_plain(u, va, b, n, write, supervisor, at);
+        if (e && trapped) {
+            if (at) *at = va;
+            e = -EFAULT;                         /* the window's own errno stays with the _part copies */
+        }
+        if (e) return e;
+        va += n; b += n; bytes -= n;
+    }
+    return 0;
+}
+static int transfer_plain(const struct uaddr *u, uint32_t va, void *buffer, uint32_t bytes, bool write, bool supervisor,
+                          uint32_t *at)
+{
+    if (at) *at = va;
     if (va < (u->win32 ? CIUKI_W32_LOW : CIUKI_IMAGE_BASE) || va >= CIUKI_MAIN_STACK_LIMIT ||
         bytes > CIUKI_MAIN_STACK_LIMIT - va)
         return -EFAULT;
@@ -1757,11 +2098,13 @@ static int transfer(const struct uaddr *u, uint32_t va, void *buffer, uint32_t b
     /* Check the complete range after reserving it: a concurrent protection
      * change cannot invalidate permission checks while resolution sleeps. */
     if (!supervisor && !ua_range(u,va,bytes,PROT_READ | (write ? PROT_WRITE : 0))) {
+        if (at) *at = first_denied(u, va, bytes, PROT_READ | (write ? PROT_WRITE : 0));
         ua_unpin(owner,&transaction);
         return -EFAULT;
     }
     uint8_t *b = buffer;
     while (bytes) {
+        if (at) *at = va;                        /* Part 14: the page being resolved */
         result=resolve_page(owner,va,write,supervisor); if(result)break;
         uint32_t *p = pte((struct uaddr *)u, va, false);
         if (!p || !(*p & PTE_OWN)) { result=-EFAULT; break; }
@@ -1784,19 +2127,131 @@ static int transfer(const struct uaddr *u, uint32_t va, void *buffer, uint32_t b
 
 int ua_read(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes)
 {
-    return transfer(u, src, dst, bytes, false, true);
+    return transfer(u, src, dst, bytes, false, true, 0);
 }
 
 int ua_write(const struct uaddr *u, uint32_t dst, const void *src, uint32_t bytes)
 {
-    return transfer(u, dst, (void *)src, bytes, true, true);
+    return transfer(u, dst, (void *)src, bytes, true, true, 0);
 }
 
 int ua_user_read(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes)
-{ return transfer(u,src,dst,bytes,false,false); }
+{ return transfer(u,src,dst,bytes,false,false,0); }
+int ua_user_read_at(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes, uint32_t *at)
+{ return transfer(u,src,dst,bytes,false,false,at); }
+/* fx-tdfxfin Part 15 (review r3 finding 2): transfer_plain's prologue
+ * (bounds, the pin transaction, the whole range's user read/write rights)
+ * and then its resolution of every page in ascending order, without
+ * copying. Under a preemption hold (a trapped window's executor runs under
+ * the board's lock) resolve_page refuses a page that would need a frame,
+ * a swap-in or a section fault (-EBUSY), and nothing else can change a
+ * page between this check and the copy; so a store that passes it writes
+ * every byte, and one that fails it has written none, as the processor's
+ * store leaves no state on a page fault (Intel SDM Vol. 3A 6.5). */
+int ua_user_write_ready(const struct uaddr *u, uint32_t va, uint32_t bytes, uint32_t *at)
+{
+    if (at) *at = va;
+    if (!u || va < (u->win32 ? CIUKI_W32_LOW : CIUKI_IMAGE_BASE) || va >= CIUKI_MAIN_STACK_LIMIT ||
+        bytes > CIUKI_MAIN_STACK_LIMIT - va)
+        return -EFAULT;
+    struct uaddr *owner=(struct uaddr *)u;
+    struct ua_pin transaction={.base=va,.end=va+bytes,.mutation=true,.task=g_current,.next=owner->pins};
+    owner->pins=&transaction;
+    unsigned pages=0; int result=0;
+    if (!ua_range(u,va,bytes,PROT_READ | PROT_WRITE)) {
+        if (at) *at = first_denied(u, va, bytes, PROT_READ | PROT_WRITE);
+        result=-EFAULT;
+    }
+    for (uint32_t p=va; !result && p-va<bytes; p=(p|(PAGE_SIZE-1))+1u) {
+        if (at) *at = p;                         /* the page being resolved, as transfer_plain names it */
+        result=resolve_page(owner,p,true,false); if (result) break;
+        uint32_t *entry = pte(owner, p, false);
+        if (!entry || !(*entry & PTE_OWN)) { result=-EFAULT; break; }
+        if (!(++pages & 15u)) kpreempt_point();
+    }
+    ua_unpin(owner,&transaction);
+    return result;
+}
+/* Part 15 (review r3 finding 2): all or nothing, as the processor's store:
+ * every page is made ready first (a page-split store whose later page is
+ * refused leaves the earlier one unwritten), then the bytes move. */
+int ua_user_write_at(const struct uaddr *u, uint32_t dst, const void *src, uint32_t bytes, uint32_t *at)
+{
+    int e = ua_user_write_ready(u, dst, bytes, at);
+    return e ? e : transfer(u,dst,(void *)src,bytes,true,false,at);
+}
+
+static uint32_t sample_page(struct uaddr *u, uint32_t va, uint32_t restore, bool exports)
+{
+    if (!u || va >= CIUKI_MAIN_STACK_LIMIT || (va & (PAGE_SIZE - 1))) return 0;
+    uint32_t *p = pte(u, va, false);
+    if (!p) return 0;
+    if (restore) {
+        /* No remap or context switch can intervene. Only restore the same
+         * present RAM mapping. Preserve hardware-updated A/D bits. */
+        if (((*p ^ restore) & ~(PTE_A | PTE_D)) != PTE_U) return 0;
+        *p |= PTE_U;
+    } else {
+        const struct ua_extent *e = ua_find(u, va);
+        if (!e || u->closing || e->kind != UA_W32 || !(e->prot & PROT_READ) ||
+            (exports ? (e->w32_type != W32_MEM_IMAGE || e->w32_allocation != CIUKI_W32_NT_GATE - PAGE_SIZE ||
+                        (e->prot & PROT_WRITE)) : (e->prot & PROT_EXEC)) ||
+            e->w32_state != W32_MEM_COMMIT ||
+            (e->w32_protect & W32_PAGE_GUARD) ||
+            (*p & (PTE_P | PTE_U | PTE_OWN)) != (PTE_P | PTE_U | PTE_OWN))
+            return 0;
+        restore = *p;
+        *p &= ~PTE_U;
+    }
+    flush(u, va);
+    return restore;
+}
+uint32_t ua_sample_page(struct uaddr *u, uint32_t va, uint32_t restore)
+{
+    return sample_page(u, va, restore, false);
+}
+uint32_t ua_sample_export_page(struct uaddr *u, uint32_t va)
+{
+    return sample_page(u, va, 0, true);
+}
+
+int ua_user_read_resident(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes)
+{
+    if (!u || bytes > 256) return -EFAULT;
+    uint32_t flags = irq_save();
+    bool readable = !u->closing && ua_range(u, src, bytes, PROT_READ);
+    /* Validate the complete bounded span before copying anything. The UP
+     * kernel cannot unmap/reclaim these frames in this IF-clear section. */
+    uint32_t at = src, left = bytes;
+    while (readable && left) {
+        const struct ua_extent *e = ua_find(u, at);
+        uint32_t *p = pte((struct uaddr *)u, at, false);
+        /* Driver-owned UA_SHARED pages can name MMIO even without a fault
+         * callback. Image/section RAM uses the separate UA_W32 mappings. */
+        if (e->kind == UA_SHARED || !p ||
+            (*p & (PTE_P | PTE_U | PTE_OWN)) != (PTE_P | PTE_U | PTE_OWN)) {
+            readable = false; break;
+        }
+        uint32_t n = PAGE_SIZE - (at & (PAGE_SIZE - 1));
+        if (n > left) n = left;
+        at += n; left -= n;
+    }
+    if (readable) {
+        uint8_t *out = dst; at = src; left = bytes;
+        while (left) {
+            uint32_t *p = pte((struct uaddr *)u, at, false);
+            uint32_t off = at & (PAGE_SIZE - 1), n = PAGE_SIZE - off;
+            if (n > left) n = left;
+            memcpy(out, P2V((*p & ~(PAGE_SIZE - 1)) + off), n);
+            at += n; out += n; left -= n;
+        }
+    }
+    irq_restore(flags);
+    return readable ? 0 : -EFAULT;
+}
 
 int ua_user_write(const struct uaddr *u, uint32_t dst, const void *src, uint32_t bytes)
-{ return transfer(u,dst,(void *)src,bytes,true,false); }
+{ return transfer(u,dst,(void *)src,bytes,true,false,0); }
 
 static int zero_range(struct uaddr *u, uint32_t base, uint32_t end)
 {
@@ -1916,7 +2371,55 @@ static bool own_pin_covers(const struct uaddr *u, uint32_t base, uint32_t bytes,
 }
 
 extern int copy_user(void *dst, const void *src, uint32_t bytes);
+static int copy_from_plain(void *dst, uint32_t src, uint32_t bytes);
+static int copy_to_plain(uint32_t dst, const void *src, uint32_t bytes);
+/* fx-tdfxfin Part 13: the runs of a user range, ordinary memory through
+ * `plain`, the trapped window's pages through the add-in. Part 14 (review
+ * r2 finding 4): the ordinary runs are checked whole before any run moves
+ * (an inaccessible page: -EFAULT, nothing moved), and without `done` (the
+ * plain copy_*_user) a window error is -EFAULT. */
+static int copy_part(uint32_t user, uint8_t *kernel, uint32_t bytes, bool to_user, uint32_t *done)
+{
+    struct process *p = proc_current();
+    if (done) *done = 0;
+    if (!p || !ua_trap_overlap(p->memory, user, bytes) || user >= CIUKI_MAIN_STACK_LIMIT ||
+        bytes > CIUKI_MAIN_STACK_LIMIT - user)
+        return to_user ? copy_to_plain(user, kernel, bytes) : copy_from_plain(kernel, user, bytes);
+    uint32_t prot = PROT_READ | (to_user ? PROT_WRITE : 0);
+    if (!runs_accessible(p->memory, user, bytes, prot, prot, 0)) return -EFAULT;
+    while (bytes) {
+        bool trapped;
+        uint32_t n = trap_run(p->memory, user, bytes, prot, &trapped);
+        int e;
+        if (trapped) {
+            e = trap_access(p->memory, user, kernel, n, to_user, done);
+            if (e && !done) e = -EFAULT;
+        } else {
+            e = to_user ? copy_to_plain(user, kernel, n) : copy_from_plain(kernel, user, n);
+            if (!e && done) *done += n;
+        }
+        if (e) return e;
+        user += n; kernel += n; bytes -= n;
+    }
+    return 0;
+}
+int copy_from_user_part(void *dst, uint32_t src, uint32_t bytes, uint32_t *done)
+{
+    return copy_part(src, dst, bytes, false, done);
+}
+int copy_to_user_part(uint32_t dst, const void *src, uint32_t bytes, uint32_t *done)
+{
+    return copy_part(dst, (uint8_t *)(uintptr_t)src, bytes, true, done);
+}
 int copy_from_user(void *dst, uint32_t src, uint32_t bytes)
+{
+    return copy_part(src, dst, bytes, false, 0);
+}
+int copy_to_user(uint32_t dst, const void *src, uint32_t bytes)
+{
+    return copy_part(dst, (uint8_t *)(uintptr_t)src, bytes, true, 0);
+}
+static int copy_from_plain(void *dst, uint32_t src, uint32_t bytes)
 {
     struct process *p = proc_current();
     if (!p || !ua_range(p->memory, src, bytes, PROT_READ))
@@ -1930,7 +2433,7 @@ int copy_from_user(void *dst, uint32_t src, uint32_t bytes)
     ua_unpin(p->memory,&pin); return err;
 }
 
-int copy_to_user(uint32_t dst, const void *src, uint32_t bytes)
+static int copy_to_plain(uint32_t dst, const void *src, uint32_t bytes)
 {
     struct process *p = proc_current();
     if (!p || !ua_range(p->memory, dst, bytes, PROT_READ | PROT_WRITE))
@@ -1967,9 +2470,16 @@ int32_t ua_map_shared(struct uaddr *u, uint32_t bytes,
         uint32_t *p = pte(u, base + off, true);
         if (!p) { remove_range(u, base, base + bytes); return -ENOMEM; }
         uint32_t frame = shared->page(shared->object, off / PAGE_SIZE);
-        /* fx-gpuplat round 4: a device area's page may be absent (0, it
-         * faults in) and carries its memory type in PCD/PWT. */
-        if (shared->fault && !frame) continue;
+        /* A lazy shared page may be absent (0, it faults in). Device
+         * pages may also carry their memory type in PCD/PWT. */
+        if (shared->fault && !frame) {
+            /* Stable RAM reserves its prepared page table too. A nonpresent
+             * shared marker stops partial unmap from freeing that table
+             * while untouched pages remain; first touch never allocates,
+             * including under a preemption hold. It owns no data PTE yet. */
+            if (stable_shared(shared)) *p=PTE_SHARED;
+            continue;
+        }
         *p = (frame & ~(PAGE_SIZE - 1)) | (shared->fault ? frame & (PTE_PCD | PTE_PWT) : 0) | PTE_OWN | PTE_SHARED;
         u->backing++;
         if(u->backing>u->peak_backing)u->peak_backing=u->backing;
@@ -2003,8 +2513,8 @@ static void w32_coalesce(struct uaddr *u, uint32_t base, uint32_t end)
     }
 }
 
-int ua_w32_change(struct uaddr *u, uint32_t base, uint32_t bytes,
-                  uint32_t operation, uint32_t protect, uint32_t native, bool internal)
+static int w32_change_once(struct uaddr *u, uint32_t base, uint32_t bytes, uint32_t operation,
+                           uint32_t protect, uint32_t native, bool internal, uint32_t *deficit)
 {
     uint32_t end;
     if (!u->win32 || !span(base, bytes, &end) || end > CIUKI_W32_QUEUE_STATUS + PAGE_SIZE)
@@ -2029,7 +2539,7 @@ int ua_w32_change(struct uaddr *u, uint32_t base, uint32_t bytes,
     struct ua_pin transaction = { .base = 0, .end = CIUKI_MAIN_STACK_LIMIT,
         .mutation = true, .next = u->pins };
     u->pins = &transaction;
-    if (operation == W32_VM_ALLOC) err = reserve_pages(u, base, end);
+    if (operation == W32_VM_ALLOC) err = reserve_pages(u, base, end, deficit);
     if (err) { ua_unpin(u, &transaction); kfree(l); kfree(r); return err; }
     split(u, base, l); split(u, end, r);
     for (struct ua_extent *e = ua_lower_bound(u,base); e && e->base<end; e = e->next) {
@@ -2055,6 +2565,17 @@ int ua_w32_change(struct uaddr *u, uint32_t base, uint32_t bytes,
     w32_coalesce(u,base,end);
     ua_unpin(u, &transaction);
     return 0;
+}
+/* VirtualAlloc(MEM_COMMIT) retries from scratch after a capacity recheck
+ * outside the whole-space pin. */
+int ua_w32_change(struct uaddr *u, uint32_t base, uint32_t bytes,
+                  uint32_t operation, uint32_t protect, uint32_t native, bool internal)
+{
+    for (unsigned round = 0;;) {
+        uint32_t deficit = 0;
+        int err = w32_change_once(u, base, bytes, operation, protect, native, internal, &deficit);
+        if (err != -ENOMEM || !commit_retry(deficit, &round)) return err;
+    }
 }
 
 int ua_w32_release(struct uaddr *u, uint32_t base, bool internal)

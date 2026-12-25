@@ -19,10 +19,43 @@
 
 const char *desk_bridge_op_name(uint32_t op)
 {
-    static const char *const names[] = {"?", "launch", "reload", "sound-reload", "display", "volume", "power", "query", "fonts", "joystick"};
+    static const char *const names[] = {"?", "launch", "reload", "sound-reload", "display", "volume", "power", "query", "fonts", "joystick", "animation-trace"};
     return op < sizeof(names) / sizeof(*names) ? names[op] : "?";
 }
 static int terminated(const char *s, size_t cap) { return memchr(s, 0, cap) != NULL; }
+int desk_bridge_unpack_args(const struct desk_bridge_request *q, const char **args, unsigned cap)
+{
+    if (!q || q->values[0] != DESK_BRIDGE_LAUNCH_ARGV || q->values[1] > DESK_BRIDGE_ARGC_MAX ||
+        q->values[1] > cap || q->values[2] > sizeof(q->argument) || q->values[3]) return -EINVAL;
+    unsigned at = 0;
+    for (unsigned i = 0; i < q->values[1]; i++) {
+        if (at >= q->values[2]) return -EINVAL;
+        if (args) args[i] = q->argument + at;
+        for (;;) {
+            if (at >= q->values[2]) return -EINVAL;
+            unsigned char c = (unsigned char)q->argument[at++];
+            if (!c) break;
+            if (c < 32 || c == 127) return -EINVAL;
+        }
+    }
+    return at == q->values[2] ? (int)q->values[1] : -EINVAL;
+}
+int desk_bridge_pack_args(struct desk_bridge_request *q, const char *const *args, unsigned count)
+{
+    if (!q || count > DESK_BRIDGE_ARGC_MAX || (count && !args)) return -E2BIG;
+    memset(q->argument, 0, sizeof(q->argument));
+    q->values[0] = DESK_BRIDGE_LAUNCH_ARGV;
+    q->values[1] = count; q->values[2] = 0; q->values[3] = 0;
+    for (unsigned i = 0; i < count; i++) {
+        if (!args[i]) return -EINVAL;
+        size_t n = strlen(args[i]) + 1;
+        if (n > sizeof(q->argument) - q->values[2]) return -E2BIG;
+        memcpy(q->argument + q->values[2], args[i], n);
+        q->values[2] += (uint32_t)n;
+    }
+    int n = desk_bridge_unpack_args(q, NULL, DESK_BRIDGE_ARGC_MAX);
+    return n < 0 ? n : 0;
+}
 int desk_bridge_validate(const struct desk_bridge_request *q)
 {
     if (!q || q->magic != DESK_BRIDGE_MAGIC || q->version != DESK_BRIDGE_VERSION || !q->op || q->op >= DESK_BRIDGE_OPS) return -EINVAL;
@@ -30,7 +63,12 @@ int desk_bridge_validate(const struct desk_bridge_request *q)
     switch (q->op) {
     case DESK_BRIDGE_LAUNCH: {
         const char *name = q->program;
-        for (const unsigned char *p = (const unsigned char *)q->argument; *p; p++) if (*p < 32 || *p == 127) return -EINVAL;
+        if (q->values[0]) {
+            if (!strcmp(name, DESK_BRIDGE_SHELL_OPEN) || desk_bridge_unpack_args(q, NULL, DESK_BRIDGE_ARGC_MAX) < 0) return -EINVAL;
+        } else {
+            if (q->values[1] || q->values[2] || q->values[3]) return -EINVAL;
+            for (const unsigned char *p = (const unsigned char *)q->argument; *p; p++) if (*p < 32 || *p == 127) return -EINVAL;
+        }
         /* fx-sshfix L6: the shell's open of one absolute path or URL (the
          * desktop's shell_open_path rules: '/', a drive letter, http(s)). */
         if (!strcmp(name, DESK_BRIDGE_SHELL_OPEN)) {
@@ -40,6 +78,8 @@ int desk_bridge_validate(const struct desk_bridge_request *q)
         }
         if (!strncmp(name, "/Programs/", 10)) name += 10;
         if (!*name || strpbrk(name, "/\\ \t")) return -EINVAL;
+        for (const unsigned char *p = (const unsigned char *)name; *p; p++)
+            if (*p < 32 || *p == 127) return -EINVAL;
         return 0;
     }
     case DESK_BRIDGE_DISPLAY: return q->values[0] && q->values[0] <= 0xffffu ? 0 : -EINVAL;
@@ -48,6 +88,9 @@ int desk_bridge_validate(const struct desk_bridge_request *q)
         return q->values[0] >= DESK_BRIDGE_POWER_STANDBY && q->values[0] <= DESK_BRIDGE_POWER_LOGOFF &&
                !(q->values[1] & ~DESK_BRIDGE_POWER_FORCE) && !(q->values[0] == DESK_BRIDGE_POWER_LOGOFF && q->values[1]) ? 0 : -EINVAL;
     case DESK_BRIDGE_FONTS: return q->values[0] <= DESK_BRIDGE_FONTS_REMOVE && (q->values[0] == DESK_BRIDGE_FONTS_LIST || q->argument[0]) ? 0 : -EINVAL;
+    case DESK_BRIDGE_ANIMATION_TRACE:
+        return q->values[0] <= 256u && !q->values[1] && !q->values[2] && !q->values[3] &&
+            !q->program[0] && !q->argument[0] ? 0 : -EINVAL;
     default: return 0;
     }
 }

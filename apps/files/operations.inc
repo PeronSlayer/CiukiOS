@@ -1,9 +1,13 @@
 #include "link_recovery.h"
+#include "../../sdk/libreg/extfold.h"   /* fx-f9update round 5: extensions by the registry's folding */
 /* SPDX-License-Identifier: MIT. Compiled once, into model.c. */
 #include "../../sdk/win32/include/w32/server.h"
 
 uint32_t (*fm_registry_exchange)(const void *, uint32_t, void *, uint32_t, uint32_t *);
+uint64_t (*fm_registry_revision)(void);
 extern void du_file_icons_invalidate(void) __attribute__((weak));
+extern void du_file_icons_invalidate_type(const char *) __attribute__((weak));   /* fx-explorerperf round 2 */
+extern void du_file_icons_invalidate_path(const char *) __attribute__((weak));
 
 static int op_read(const struct fm_vfs *fs, const char *path, uint8_t **out, unsigned limit, unsigned *used)
 {
@@ -948,7 +952,9 @@ static int op_relative(const char *base,const char *relative,char *out,unsigned 
 int fm_link_decode(const uint8_t *p,unsigned n,const char *source,struct desk_launch_record *r)
 {
     if (!p || !r || !source) return -EINVAL;
-    if (desk_link_decode(p,n,r)) return 0;
+    /* fx-openwith round 3: only the session's transient hand-off file (open-<pid>-<n>.lnk, written by Files for
+     * the desktop) may carry the document list; every stored shortcut is read by the plain decoder. */
+    if (desk_session_handoff(source,"open-") ? desk_link_decode_handoff(p,n,r) : desk_link_decode(p,n,r)) return 0;
     static const uint8_t clsid[16]={1,0x14,2,0,0,0,0,0,0xc0,0,0,0,0,0,0,0x46};
     if (n<76 || n>DESK_LINK_BYTES || desk_link_get32(p)!=76 || memcmp(p+4,clsid,16)) return -EINVAL;
     memset(r,0,sizeof(*r)); r->show=desk_link_get32(p+60); r->icon_index=(int32_t)desk_link_get32(p+56);
@@ -1019,7 +1025,9 @@ int fm_link_update(const struct fm_vfs *fs,const char *path,const struct desk_la
         fm_link_identity(fs,after);
         unsigned n=desk_link_encode(after,bytes,DESK_LINK_BYTES);
         e=n ? op_publish(fs,path,bytes,n) : -EINVAL;
-        if (!e && du_file_icons_invalidate) du_file_icons_invalidate();
+        /* fx-explorerperf round 2: the edited shortcut only (SHCNE_UPDATEITEM), not every cached icon */
+        if (!e && du_file_icons_invalidate_path) du_file_icons_invalidate_path(path);
+        else if (!e && du_file_icons_invalidate) du_file_icons_invalidate();
     }
     free(current); free(bytes); return e;
 }
@@ -1093,8 +1101,7 @@ int fm_link_selection(struct fm_model *m,char *const *paths,unsigned count)
         memset(r,0,sizeof(*r)); r->show=1; snprintf(r->label,sizeof(r->label),"%.63s",fm_basename(paths[i]));
         if (strlen(paths[i])>=sizeof(r->target)) { e=-ENAMETOOLONG; break; }
         strcpy(r->target,paths[i]);
-        const char *ext=strrchr(paths[i],'.');
-        if (ext && !strcasecmp(ext,".lnk")) { e=fm_link_read(&m->fs,paths[i],r); if (e) break; }
+        if (ciuki_reg_suffix(paths[i],".lnk")) { e=fm_link_read(&m->fs,paths[i],r); if (e) break; }
         if (folder) e=fm_parent(folder->path,paths[i]);
         if (!e) e=fm_shortcut(folder?folder:m,r,out);
     }
@@ -1315,12 +1322,44 @@ static int op_extension(const char *path,char out[64])
     for (unsigned i=0;p[i];i++) out[i]=(char)fold((uint8_t)p[i]);
     out[strlen(p)]=0; return 0;
 }
+/* fx-explorerperf round 2: the registration each extension had when a listing last read it (its class and type name,
+ * read below anyway). A listing used to empty the whole file-icon cache to notice association edits made elsewhere,
+ * so every program and shortcut icon of a folder was extracted again after each visit; now a type whose registration
+ * changed is refreshed, alone (SHCNE_ASSOCCHANGED scoped to that type), and an unchanged one keeps its icons. A
+ * registration Files itself changes still refreshes everything (fm_associate, fm_filetype_*). */
+#define FM_ASSOC_SEEN 256u
+static struct { pthread_mutex_t lock; struct { char ext[24]; uint64_t print; } seen[FM_ASSOC_SEEN]; unsigned next; uint64_t changes; }
+    fm_assoc = {.lock = PTHREAD_MUTEX_INITIALIZER};
+static uint64_t assoc_print(const char *cls,const char *label,int known)
+{
+    uint64_t h=1469598103934665603ull;
+    for (const char *p=cls;*p;p++) h=(h^(uint8_t)*p)*1099511628211ull;
+    h=(h^0xffu)*1099511628211ull;
+    for (const char *p=label;*p;p++) h=(h^(uint8_t)*p)*1099511628211ull;
+    return h^(uint64_t)known;
+}
+/* 1 when ext was seen before with another registration (it is remembered with this one either way). */
+static int assoc_changed(const char *ext,uint64_t print)
+{
+    if (strlen(ext)>=sizeof(fm_assoc.seen[0].ext)) return 0;
+    pthread_mutex_lock(&fm_assoc.lock);
+    int changed=0; unsigned k=0;
+    for (;k<FM_ASSOC_SEEN && fm_assoc.seen[k].ext[0];k++) if (!strcmp(fm_assoc.seen[k].ext,ext)) break;
+    if (k<FM_ASSOC_SEEN && fm_assoc.seen[k].ext[0]) { changed=fm_assoc.seen[k].print!=print; fm_assoc.seen[k].print=print; }
+    else {
+        if (k==FM_ASSOC_SEEN) k=fm_assoc.next++%FM_ASSOC_SEEN;   /* full: the oldest slot in turn */
+        strcpy(fm_assoc.seen[k].ext,ext); fm_assoc.seen[k].print=print;
+    }
+    if (changed) fm_assoc.changes++;
+    pthread_mutex_unlock(&fm_assoc.lock);
+    return changed;
+}
+uint64_t fm_association_changes(void)
+{ pthread_mutex_lock(&fm_assoc.lock); uint64_t n=fm_assoc.changes; pthread_mutex_unlock(&fm_assoc.lock); return n; }
 /* One query per distinct extension per explicit scan, never per repaint. */
 void fm_registered_types(struct fm_entry *entries,unsigned count)
 {
     if (!fm_registry_exchange) return;
-    /* An explicit folder scan/Refresh observes external association edits. */
-    if(du_file_icons_invalidate)du_file_icons_invalidate();
     struct type_name { char extension[64],label[260]; int known; const char *interned; };
     unsigned capacity=count<128?count:128;
     if (!capacity) return;
@@ -1336,9 +1375,16 @@ void fm_registered_types(struct fm_entry *entries,unsigned count)
                 k=replace; replace=(replace+1)%capacity; memset(&cache[k],0,sizeof(cache[k]));
             } else used++;
             strcpy(cache[k].extension,ext);
-            char cls[260];
+            char cls[260]; cls[0]=0;
             if (!fm_registry_get(ext,"",cls,sizeof(cls)) && cls[0] && !strchr(cls,'\\') && !strchr(cls,'/')) {
                 cache[k].known=1; (void)fm_registry_get(cls,"",cache[k].label,sizeof(cache[k].label));
+            } else cls[0]=0;
+            /* fx-explorerperf round 2: an association edited elsewhere refreshes that type's icons only */
+            if (assoc_changed(ext,assoc_print(cls,cache[k].label,cache[k].known))) {
+                if (du_file_icons_invalidate_type) du_file_icons_invalidate_type(ext);
+                else if (du_file_icons_invalidate) du_file_icons_invalidate();
+                /* the trial log shows each refresh (one per changed type, never per listing) */
+                fprintf(stderr,"[files] icon-types pid=%u ext=%s scope=%s\n",(unsigned)getpid(),ext,du_file_icons_invalidate_type ? "type" : "all");
             }
         }
         if (!cache[k].interned) cache[k].interned=fm_type_intern(cache[k].label);   /* filesperf3: shared by every entry */
@@ -1374,11 +1420,27 @@ static int op_command_record(const char *command,const char *file,const char *co
     if (*p && *p!=' ' && *p!='\t') return -EINVAL;
     while (*p==' ' || *p=='\t') p++;
     at=0;
+    /* fx-openwith: %1, %L and %0 are the document in the spelling the
+     * program takes (launch_path.h), as Windows 98's shell hands it: for a
+     * Win32 program a quoted "%1" is the full long path C:\dir\file and a
+     * bare %1 its short (8.3) path, a Win16 program always gets the short
+     * path, an MS-DOS program gets the document as a structured record field
+     * (its DOS path is computed by the desktop that owns the DOS Box drives). */
+    int kind=lp_target_kind(r->target),inside=0;
     while (*p) {
-        const char *s=p; unsigned n=1;
+        const char *s=p; unsigned n=1; char text[FM_PATH+8];
+        if (*p=='"') inside=!inside;
         if (*p=='%') {
-            p++; if (*p=='1' || *p=='l' || *p=='L') { s=file; n=(unsigned)strlen(file); }
+            p++; if (*p=='0' || *p=='1' || *p=='l' || *p=='L') {
+                int document=0,e=lp_substitute(kind,file,inside,text,sizeof(text),&document); if (e) return e==-E2BIG ? -E2BIG : -EINVAL;
+                if (document) {
+                    char native[FM_PATH]; e=lp_native_path(file,native,sizeof(native)); if (e) return -EINVAL;
+                    e=desk_launch_add_document(r,native); if (e) return e==-E2BIG ? -E2BIG : -EINVAL;
+                }
+                s=text; n=(unsigned)strlen(s);
+            }
             else if (*p>='2' && *p<='4' && extra) { s=extra[*p-'2']; n=(unsigned)strlen(s); }
+            else if (*p>='2' && *p<='9') { s=""; n=0; }   /* no further parameters were given */
             else if (*p=='%') s="%";
             else if (*p=='*') { s=""; n=0; }
             else return -EINVAL;
@@ -1540,11 +1602,14 @@ int fm_launch_resolve_ex(const struct fm_vfs *fs,const char *path,const char *ve
             snprintf(r->arguments,sizeof(r->arguments),"\"%s\"",current); e=1; break;
         }
         const char *ext=suffix(fm_basename(current));
-        if (ext && (!compare(ext,"lnk") || !compare(ext,"pif"))) {
+        /* fx-f9update round 5: the types are compared by the registry's rule (sdk/libreg/extfold.h), so a name is
+         * a shortcut here exactly when HKCR resolves it to lnkfile (fx-regcase: Windows' rule, "x.ln<U+212A>" is not). */
+        int shortcut=ext && ciuki_reg_name_is(ext,"lnk");
+        if (shortcut || (ext && ciuki_reg_name_is(ext,"pif"))) {
             if (depth==8) { e=-EINVAL; break; }
-            e=!compare(ext,"lnk") ? fm_link_read(fs,current,link) : fm_pif_read(fs,current,link); if (e) break;
+            e=shortcut ? fm_link_read(fs,current,link) : fm_pif_read(fs,current,link); if (e) break;
             struct fm_link_resolution local=resolution ? *resolution : (struct fm_link_resolution){0};
-            e=!compare(ext,"lnk") ? fm_link_repair(fs,current,link,&local) : fm_link_recover(fs,link,&local);
+            e=shortcut ? fm_link_repair(fs,current,link,&local) : fm_link_recover(fs,link,&local);
             if(resolution && (local.result!=FM_LINK_UNCHANGED || resolution->result!=FM_LINK_REPAIRED))*resolution=local;
             if(e)break;
             if (arguments[0] && link->arguments[0]) { e=-E2BIG; break; }
@@ -1552,7 +1617,7 @@ int fm_launch_resolve_ex(const struct fm_vfs *fs,const char *path,const char *ve
             if (link->directory[0]) strcpy(directory,link->directory);
             show=link->show; strcpy(current,link->target); continue;
         }
-        int executable=meta.exec || (ext && (!compare(ext,"exe") || !compare(ext,"com") || !compare(ext,"bat")));
+        int executable=meta.exec || (ext && (ciuki_reg_name_is(ext,"exe") || ciuki_reg_name_is(ext,"com") || ciuki_reg_name_is(ext,"bat")));
         if (!executable && !ext) {
             int fd=fs->open(fs->ctx,current,0); if (fd<0) { e=fd; break; }
             uint8_t h[4]; unsigned used=0;
@@ -1592,7 +1657,8 @@ int fm_launch_resolve_ex(const struct fm_vfs *fs,const char *path,const char *ve
         if (arguments[0]) {
             size_t a=strlen(r->arguments),b=strlen(arguments);
             if (a+b+2>sizeof(r->arguments)) { e=-E2BIG; break; }
-            if (a) r->arguments[a++]=' ';
+            /* fx-openwith round 2: a blank also follows a document the record names at the end of its arguments */
+            if (a || (r->document_count && r->document_at[r->document_count-1]==a)) r->arguments[a++]=' ';
             memcpy(r->arguments+a,arguments,b+1);
         }
         strcpy(r->directory,directory); r->show=show; break;
@@ -1881,28 +1947,7 @@ int fm_filetype_remove(const char *extension)
 
 int fm_launch_arguments(char *text,char **argv,unsigned cap)
 {
-    char *read=text,*write=text;unsigned count=0;
-    while(*read){
-        while(*read==' ' || *read=='\t')read++;
-        if(!*read)break;
-        if(count==cap)return -E2BIG;
-        argv[count++]=write;int quoted=0;
-        while(*read && (quoted || (*read!=' ' && *read!='\t'))){
-            unsigned slashes=0;while(*read=='\\'){slashes++;read++;}
-            if(*read=='"'){
-                for(unsigned j=0;j<slashes/2;j++)*write++='\\';
-                if(slashes%2)*write++='"';else quoted=!quoted;
-                read++;
-            }else{
-                while(slashes--)*write++='\\';
-                if(*read)*write++=*read++;
-            }
-        }
-        if(quoted)return -EINVAL;
-        while(*read==' ' || *read=='\t')read++;
-        *write++=0;
-    }
-    return (int)count;
+    return fm_command_arguments(text,argv,cap);
 }
 
 /* fx-bigfolders: the selection hand-off file's bound (64 MiB: a million average paths), not an item count. */
@@ -1966,7 +2011,7 @@ int fm_launch_record_resolve_ex(const struct fm_vfs *fs,struct desk_launch_recor
     if(!record || !desk_launch_valid(record))return -EINVAL;
     if(desk_target_url(record->target))return 0;
     char path[FM_PATH];int e=fm_posix_path(path,record->target);if(e)return e;
-    const char *ext=strrchr(path,'.');if(!ext || compare(ext,".lnk"))return 0;
+    if(!ciuki_reg_suffix(path,".lnk"))return 0;
     struct desk_launch_record *next=malloc(sizeof(*next));if(!next)return -ENOMEM;
     e=fm_launch_resolve_ex(fs,path,NULL,next,resolution);
     if(e==1)e=0;

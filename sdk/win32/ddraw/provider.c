@@ -63,6 +63,34 @@ static void end(struct dd_device *d, struct dd_object *o, DWORD depth) {
     dd_release(&o->interfaces[0]);
   dd_release(&d->base.interfaces[0]);
 }
+/* fx-d3dctx: the provider choice of the process, recorded where fx-d3dquery
+ * round 2 (9fefc6aa5) moved it: the first open of a root's private Wine
+ * provider. Before, Wine's DirectDraw recorded it once per process when the
+ * QueryInterface handover created its object (platform patch, main.c
+ * ddraw_ciuki_authored: "direct3d:wined3d-gl" or
+ * "direct3d:authored-fallback-gl-refused"); that path no longer runs for a
+ * public authored root, so a Direct3D 3-7 process's log said nothing about
+ * which provider it got (acc-d3dsav-d3d7 waited for the record). Here:
+ * accepted, WineD3D on the GL provider; refused (ciuki_provider_open's
+ * DDERR_UNSUPPORTED: the GL provider refused WineD3D, its NO3D root is
+ * released), the authored Direct3D without a HAL; no provider (wineddraw.dll
+ * or its entry missing, or a table of another version), the same fallback.
+ * Busy, lost or out-of-memory opens are retried and decide nothing. The
+ * first decision of the process is recorded, and again each later one that
+ * differs from the last recorded (another root, or the same root on another
+ * display), at most DD_PROVIDER_CHOICE_RECORDS lines per process. The low
+ * byte is the last recorded choice, the rest the count; the DD lock is held. */
+#define DD_PROVIDER_CHOICE_RECORDS 8u
+DWORD dd_provider_choice;
+static void choice_record(DWORD choice) {
+  static const char *const names[4] = {0, "direct3d:wined3d-gl", "direct3d:authored-fallback-gl-refused",
+                                       "direct3d:authored-fallback-no-provider"};
+  DWORD last = dd_provider_choice & 0xffu, count = dd_provider_choice >> 8;
+  if (choice == last || count >= DD_PROVIDER_CHOICE_RECORDS)
+    return;
+  dd_provider_choice = (count + 1) << 8 | choice;
+  w32_diag("load", "ddraw.dll", names[choice]);
+}
 DDRESULT dd_provider_open(struct dd_device *d) {
   if (d->provider_busy)
     return DDERR_SURFACEBUSY;
@@ -72,17 +100,33 @@ DDRESULT dd_provider_open(struct dd_device *d) {
   const BOOL existing = d->provider_root != 0;
   if (existing && same_display(snapshot, d->provider_display))
     return 0;
+  /* A refusal is final for the display and driver it was made for: the
+   * capability context, the no-3D wined3d and the resident handoff below are
+   * not repeated on every EnumDevices/FindDevice/CreateDevice. */
+  if (!existing && d->provider_refused && d->provider_refused_driver == d->driver &&
+      same_display(snapshot, d->provider_refused_display))
+    return DDERR_UNSUPPORTED;
+  /* The provider's context may reuse the 2D heap as soon as OPEN runs.
+   * Import current resident contents before that handoff, under DD's lock. */
+  for (struct dd_surface *s=d->surfaces;s;s=s->next) if (s->resident_id) {
+    DDRESULT e=dd_resident_read(s);
+    if (e<0) return e;
+    dd_resident_forget(s);
+  }
   const uintptr_t driver = d->driver;
   const DWORD modern = d->d3d_mask == 8u;
   void *root = d->provider_root;
   const struct dd_provider_ops *ops = d->provider_ops;
   DWORD depth = begin(d, 0);
   DDRESULT r = 0;
+  BOOL refused = 0, absent = 0;
   if (!existing) {
     dd_provider_get_ops get = dd_wine_proc("ciuki_ddraw_provider");
     ops = get ? get(DD_PROVIDER_VERSION, sizeof(*ops)) : 0;
     const struct dd_provider_budget budget = {d, account};
-    r = valid(ops) ? ops->open(driver, modern, &budget, &root) : DDERR_UNSUPPORTED;
+    absent = !valid(ops);
+    r = absent ? DDERR_UNSUPPORTED : ops->open(driver, modern, &budget, &root);
+    refused = r == DDERR_UNSUPPORTED;
   }
   if (r >= 0 && !root)
     r = DDERR_OUTOFMEMORY;
@@ -103,7 +147,16 @@ DDRESULT dd_provider_open(struct dd_device *d) {
     d->provider_ops = ops;
     d->provider_root = root;
     d->provider_display = snapshot;
+    d->provider_refused = 0;
+  } else if (refused) {
+    /* Only the provider's refusal (or no provider at all) is remembered;
+     * a busy, lost or out-of-memory open is retried by the next call. */
+    d->provider_refused = 1;
+    d->provider_refused_driver = driver;
+    d->provider_refused_display = snapshot;
   }
+  if (!existing && (r >= 0 || refused))
+    choice_record(r >= 0 ? 1u : absent ? 3u : 2u); /* fx-d3dctx */
   /* end expects the lock to still be suspended. */
   dd_suspend();
   end(d, 0, depth);
@@ -341,12 +394,12 @@ DDRESULT dd_provider_drawable(struct dd_surface *target) {
    * decline the GPU shortcut and keep the authored CPU implementation. */
   return r < 0 ? r : 0;
 }
-static DDRESULT ready(struct dd_surface *s) {
-  dd_sync(s->device);
-  if (s->lost) return DDERR_SURFACELOST;
-  if (s->locked || s->dc || s->busy || s->base.provider_busy || s->device->provider_busy)
-    return DDERR_SURFACEBUSY;
-  return 0;
+/* fx-d3dsav2d: a normal-level present of the primary (busy) is waited for
+ * with the call's wait flag, DDERR_WASSTILLDRAWING without it, as the
+ * authored path's dd_surface_ready (internal.h dd_surface_idle). It answered
+ * DDERR_SURFACEBUSY whatever the flags. */
+static DDRESULT ready(struct dd_surface *s, DWORD flags, DWORD wait_flag) {
+  return dd_surface_idle(s, flags, wait_flag);
 }
 DDRESULT dd_provider_flip(struct dd_surface *front, DD *target, DWORD flags, DWORD interval) {
   struct dd_device *d = front->device;
@@ -359,14 +412,14 @@ DDRESULT dd_provider_flip(struct dd_surface *front, DD *target, DWORD flags, DWO
       front->dib.bpp != back->dib.bpp || front->dib.masks[0] != back->dib.masks[0] ||
       front->dib.masks[1] != back->dib.masks[1] || front->dib.masks[2] != back->dib.masks[2])
     return DDERR_INVALIDCAPS;
-  DDRESULT r = ready(front);
-  if (r < 0 || (r = ready(back)) < 0) return r;
+  DDRESULT r = ready(front, flags, DDFLIP_WAIT);
+  if (r < 0 || (r = ready(back, flags, DDFLIP_WAIT)) < 0) return r;
   uint64_t now = dd_backend->clock_ns();
   BOOL wait = !!(flags & DDFLIP_WAIT);
   if (!(flags & DDFLIP_NOVSYNC) && now < d->next_frame) {
     if (!wait) return DDERR_WASSTILLDRAWING;
     dd_backend->wait_ns(d->next_frame);
-    if ((r = ready(front)) < 0 || (r = ready(back)) < 0) return r;
+    if ((r = ready(front, flags, DDFLIP_WAIT)) < 0 || (r = ready(back, flags, DDFLIP_WAIT)) < 0) return r;
   }
   if ((r = dd_provider_open(d)) < 0 || (r = dd_provider_drawable(back)) < 0) return r;
   struct dd_provider_view *f = find(d,&front->base), *b = find(d,&back->base);
@@ -404,8 +457,8 @@ DDRESULT dd_provider_window(struct dd_surface *dest, const RECT *dr, struct dd_s
       (flags & ~(DDBLT_WAIT | DDBLT_DONOTWAIT))) return 1;
   struct dd_provider_view *view = find(d,&source->base);
   if (!view) return 1;
-  DDRESULT r = ready(dest);
-  if (r < 0 || (r = ready(source)) < 0) return r;
+  DDRESULT r = ready(dest, flags, DDBLT_WAIT);
+  if (r < 0 || (r = ready(source, flags, DDBLT_WAIT)) < 0) return r;
   if ((r = dd_provider_open(d)) < 0) return r;
   void *private = 0;
   if ((r = dd_provider_view(d,&source->base.interfaces[0],&private)) < 0) return r;

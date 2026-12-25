@@ -51,6 +51,7 @@ struct binding {
     bool revoked;
     unsigned vm_base, window_base;
     uint32_t changes, display, starts, vbe_changes, console, state, flags, reason, phase;
+    uint32_t latches; /* fx-egavideo: v->video_latch_seq the presenter last saw */
     uint16_t mode;
 };
 static struct binding bindings[DOSVM_LIMIT];
@@ -414,7 +415,8 @@ static uint32_t present_events(struct present_request *r)
         (!v->video_presented || (!v->vbe_mode && v->video_geometry.text) || deadline_passed(v->video_due_us / 1000u)) &&
         (b->video_pending || !b->observed || (dosvm_present_store_wake(v, g_ticks) && b->changes != v->vga.changes) ||
          b->display != v->vga.display_changes ||
-         b->starts != v->video_starts || b->mode != v->vbe_mode || b->vbe_changes != v->present_vbe_changes ||
+         b->starts != v->video_starts || b->latches != v->video_latch_seq || dosvm_vga_latch_expired(v, g_ticks) ||
+         b->mode != v->vbe_mode || b->vbe_changes != v->present_vbe_changes ||
          (v->video_geometry.text && b->phase != wait_phase()))) events |= CIUKI_DOSVM_EVENT_VIDEO;
     return events;
 }
@@ -467,7 +469,7 @@ static int wait_present(struct binding *b, struct dosvm *v, struct process *p, s
     if (c->wait.events & CIUKI_DOSVM_EVENT_VIDEO) {
         b->video_pending = true;
         b->changes = v->vga.changes; b->display = v->vga.display_changes;
-        b->starts = v->video_starts; b->mode = v->vbe_mode;
+        b->starts = v->video_starts; b->latches = v->video_latch_seq; b->mode = v->vbe_mode;
         b->vbe_changes = v->present_vbe_changes; b->phase = wait_phase();
         v->present_due_us = dosvm_vga_next_due(v->present_due_us, dosvm_vga_period_us(v, g_ticks), g_ticks);
     }

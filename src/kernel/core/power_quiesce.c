@@ -8,7 +8,22 @@
 extern int audio_power_quiesce(void);
 extern int usb_power_quiesce(void);
 extern int net_power_quiesce(void);
+/* NDIS Shutdown is terminal, before the hardware fence, never standby.
+ * Private optional bridge for kernels/harnesses without foreign drivers. */
+extern void ndis_native_system_shutdown(void) __attribute__((weak));
 extern bool input_power_resume_ready(void) __attribute__((weak));
+/* fx-cardbus round 2 (drivers/pcmcia/kernel_hooks.c; weak for the
+ * harnesses without the PC Card port): Linux's PM core phases for the
+ * sockets. Suspend after USB (the CardBus functions' drivers stopped with
+ * the network stage, children before their socket), before the disks;
+ * the early resume right after the disks (sockets powered, headers of the
+ * CardBus functions back before the network drivers resume), the
+ * completion (socket_complete_resume: CardBus functions removed and added
+ * again) after the network stage, which drops hot-plug events while asleep. */
+extern bool pccard_power_resume_ready(void) __attribute__((weak));
+extern int pccard_power_suspend(void) __attribute__((weak));
+extern int pccard_power_resume_early(void) __attribute__((weak));
+extern void pccard_power_resume_complete(void) __attribute__((weak));
 /* Optional only for standalone host/provider harnesses. The kernel links
  * the DOS owner: return/capture it before touching device or firmware state. */
 extern int dosvm_fullscreen_prepare_power(void) __attribute__((weak));
@@ -71,6 +86,7 @@ int power_devices_quiesce(void)
     int e=terminal_begin();if(e)return e;
     e = display_prepare();
     if (!e && display_addin_power_down) display_addin_power_down();
+    if (!e && ndis_native_system_shutdown) ndis_native_system_shutdown();
     if (!e) e = net_power_quiesce();
     if (!e) e = audio_power_quiesce();
     if (!e) e = usb_power_quiesce();
@@ -99,7 +115,11 @@ int power_devices_quiesce_terminal(void)
      * state after the DOS owner returned it (core/power.c; never a refusal). */
     if (!e && power_shutdown_display) power_shutdown_display();
     if (!e && display_addin_power_down) display_addin_power_down();
-    if (!e) { stage("network"); e = refuse(CIUKI_POWER_COMPONENT_NETWORK, 0, net_power_quiesce()); }
+    if (!e) {
+        stage("network");
+        if (ndis_native_system_shutdown) ndis_native_system_shutdown();
+        e = refuse(CIUKI_POWER_COMPONENT_NETWORK, 0, net_power_quiesce());
+    }
     if (!e) { stage("audio"); e = refuse(CIUKI_POWER_COMPONENT_AUDIO, 0, audio_power_quiesce()); }
     if (!e) { stage("usb"); e = refuse(CIUKI_POWER_COMPONENT_USB, 0, usb_power_quiesce()); }
     if (!e) {
@@ -140,7 +160,7 @@ void power_devices_resume_failed(void){sleep_failed=true;}
 bool power_devices_resume_ready(void)
 {
     return !display_terminal && !sleep_failed && (!input_power_resume_ready || input_power_resume_ready()) && net_power_resume_ready() && audio_power_resume_ready() &&
-        usb_power_resume_ready() && ata_power_resume_ready();
+        usb_power_resume_ready() && (!pccard_power_resume_ready || pccard_power_resume_ready()) && ata_power_resume_ready();
 }
 /* fx-hangdiag (core/hangdiag.c), weak for harnesses without it. */
 extern void hangdiag_suspend(void) __attribute__((weak));
@@ -149,12 +169,14 @@ int power_devices_resume(void)
 {
     /* Each owner restores itself and resets what lost its context (USB:
      * controller reset and re-enumeration); its result is what stays lost. */
-    int first = 0, ata = 0, usb = 0, audio = 0, net = 0;
+    int first = 0, ata = 0, usb = 0, audio = 0, net = 0, pccard = 0;
     unsigned stage_was = sleep_stage;
-    if (sleep_stage >= 4 && (ata = ata_power_resume())) first = ata;
+    if (sleep_stage >= 5 && (ata = ata_power_resume())) first = ata;
+    if (sleep_stage >= 4 && pccard_power_resume_early && (pccard = pccard_power_resume_early()) && !first) first = pccard;
     if (sleep_stage >= 3 && (usb = usb_power_resume()) && !first) first = usb;
     if (sleep_stage >= 2 && (audio = audio_power_resume()) && !first) first = audio;
     if (sleep_stage >= 1 && (net = net_power_resume()) && !first) first = net;
+    if (stage_was >= 4 && pccard_power_resume_complete) pccard_power_resume_complete();
     sleep_stage = 0;
     if (hangdiag_resume) hangdiag_resume();   /* fx-hangdiag: no-op unless suspended */
     if (first) sleep_failed = true;
@@ -174,9 +196,10 @@ int power_devices_suspend(void)
     e = net_power_suspend();
     if (!e) { sleep_stage = 1; e = audio_power_suspend(); }
     if (!e) { sleep_stage = 2; e = usb_power_suspend(); }
-    if (!e) { sleep_stage = 3; e = ata_power_suspend(); }
+    if (!e) { sleep_stage = 3; e = pccard_power_suspend ? pccard_power_suspend() : 0; }
+    if (!e) { sleep_stage = 4; e = ata_power_suspend(); }
     if (!e) {
-        sleep_stage = 4; sleep_preparing = false;
+        sleep_stage = 5; sleep_preparing = false;
         /* fx-hangdiag: no TCO count or perfctr NMI across firmware sleep. */
         if (hangdiag_suspend) hangdiag_suspend();
         return 0;

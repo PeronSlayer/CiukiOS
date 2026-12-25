@@ -872,15 +872,20 @@ _Static_assert(DU_SETTING_SPI == DESK_SETTING_SPI, "setting sections");
 _Static_assert(DESK_SETTING_LAST == 7u, "setting sections");
 static unsigned du_settings_changed[DESK_SETTING_LAST + 1];
 static unsigned du_shell_state;   /* DESK_SHELLSTATE_* bits the desktop sent; 0 before the first */
+static unsigned du_shell_state_records;   /* fx-uiperf round 2: du_shell_state_serial */
 void du_setting_note(unsigned section, unsigned flags, unsigned value)
 {
     if (!section || section > DESK_SETTING_LAST) return;
-    if (section == DESK_SETTING_SHELLSTATE) __atomic_store_n(&du_shell_state, value, __ATOMIC_RELEASE);
+    if (section == DESK_SETTING_SHELLSTATE) {
+        __atomic_store_n(&du_shell_state, value, __ATOMIC_RELEASE);
+        __atomic_add_fetch(&du_shell_state_records, 1u, __ATOMIC_RELEASE);
+    }
     if (flags & DESK_SETTING_NOTIFY) __atomic_add_fetch(&du_settings_changed[section], 1u, __ATOMIC_RELEASE);
 }
 unsigned du_setting_generation(unsigned section)
 { return section && section <= DESK_SETTING_LAST ? __atomic_load_n(&du_settings_changed[section], __ATOMIC_ACQUIRE) : 0; }
 unsigned du_shell_state_bits(void) { return __atomic_load_n(&du_shell_state, __ATOMIC_ACQUIRE); }
+unsigned du_shell_state_serial(void) { return __atomic_load_n(&du_shell_state_records, __ATOMIC_ACQUIRE); }
 /* fx-sshchk round 5: the registry is the store (apps/desktop/explorer_settings.h).
  * A process with a registry transport reads it; any other gets the values
  * the desktop read from it (DESK_SETTING_CHANGED, sent to every new window

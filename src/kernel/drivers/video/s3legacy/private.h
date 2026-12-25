@@ -5,6 +5,7 @@
 #define CIUKI_S3LEGACY_PRIVATE_H
 #include <ciuki/kernel.h>
 #include <ciuki/display_driver.h>
+#include "../resident_heap.h"
 
 struct s3_io {
     void *ctx;
@@ -45,6 +46,7 @@ struct s3_device {
     volatile uint8_t *registers;
     uint8_t *cursor;
     void *reg_window, *cursor_window;
+    struct resident_heap resident;
     uint32_t cursor_offset;
     int reg_claim, port_claim, cursor_claim;
     gen_t reg_generation, port_generation, cursor_generation;

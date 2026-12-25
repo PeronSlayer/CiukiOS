@@ -18,9 +18,13 @@
 #include "../fs/sysvc.h"
 #include <ciuki/folder_path.h>
 #include "../ndis/package.h"
+#include "../../../sdk/private/ndis_store.h"
 /* Weak: the NDIS gate is optional in host harnesses (no NIC: busy, unqualified). */
 extern bool ndis_qualified_package(const uint8_t hash[32], const struct pci_func *, const uint8_t seal[32]) __attribute__((weak));
 extern bool ndis_package_busy(const struct pci_func *) __attribute__((weak));
+extern void ndis_installed_schedule(void) __attribute__((weak));
+/* fx-ndis round 12 (lead decision 1): the mediated driver-host stop. */
+extern int ndis_installed_service_stop(const struct pci_func *) __attribute__((weak));
 
 static void *buffer_alloc(size_t bytes) { return bytes <= 2040 ? kzalloc(bytes ? bytes : 1) : fs_contig_alloc(bytes); }
 static void buffer_free(void *p, size_t bytes) { if (!p) return; if (bytes <= 2040) kfree(p); else fs_contig_free(p, bytes); }
@@ -79,12 +83,18 @@ struct pack_caller {
     struct process *p;
     struct security_subject *s;
     const char *root;
+    void *cwd; /* retained namespace for an authenticated endpoint's initiator */
 };
+/* fx-ndis round 27: any PCI function with the package's exact identity. A
+ * WDM bus package installs on a function of any class (the nForce
+ * networking functions are 06/80) and a child package on the same one;
+ * the per-kind rules (a miniport only on an Ethernet function) stay with
+ * the kernel's admission (package_kernel.c match_device). */
 static const struct pci_func *adapter(const struct ndp_device *d)
 {
     for (unsigned i = 0; i < pci_count(); i++) {
         const struct pci_func *f = pci_get(i);
-        if (f && f->class_code == 2 && f->subclass == 0 && f->bus == d->bus && f->dev == d->slot && f->fn == d->function &&
+        if (f && f->bus == d->bus && f->dev == d->slot && f->fn == d->function &&
             f->vendor == d->vendor && f->device == d->device && f->sub_vendor == d->sub_vendor &&
             f->sub_device == d->sub_device && f->revision == d->revision) return f;
     }
@@ -93,7 +103,8 @@ static const struct pci_func *adapter(const struct ndp_device *d)
 static int pack_open(void *ctx, const char *relative, struct ciuki_file *out)
 {
     struct pack_caller *c = ctx;
-    if (!c->p || !c->p->cwd) return -EACCES;
+    void *cwd=c->cwd?c->cwd:c->p?c->p->cwd:0;
+    if (!cwd) return -EACCES;
     char *path = kmalloc(CIUKI_DRIVER_PACK_SOURCE_BYTES + 260);
     if (!path) return -ENOMEM;
     size_t a = strlen(c->root), b = strlen(relative);
@@ -104,48 +115,253 @@ static int pack_open(void *ctx, const char *relative, struct ciuki_file *out)
         if (!a || path[a - 1] != '/') path[at++] = '/';
         for (size_t i = 0; i <= b; i++) path[at + i] = relative[i] == '\\' ? '/' : relative[i];
         /* Read as the caller: the same namespace, cwd and retained subject. */
-        e = file_image_open_as(c->p->cwd, c->s, path, true, out);
+        e = file_image_open_as(cwd, c->s, path, true, out);
+        /* Setup's compressed spelling is a media-source lookup only. Never
+         * fall back after a denial, unsafe path, I/O error or type failure. */
+        if(e==-ENOENT && b && path[at+b-1]!='_') {
+            path[at+b-1]='_';e=file_image_open_as(cwd,c->s,path,true,out);
+        }
     }
     kfree(path);
     return e;
 }
-static int pack_present(void *ctx, const struct ndp_device *d) { (void)ctx; return adapter(d) ? 1 : 0; }
+/* fx-ndis round 30 (Intel ANS stage (b)): a network component installed
+ * without a device (package.h NDP_KIND_PROTOCOL/VIRTUAL) names the all-zero
+ * device: it is root-enumerated, so present; no device evidence applies.
+ * Round 32 (hot binding): it is busy only while a component is in
+ * transition in an NDIS host (loading, DriverEntry, leaving); a loaded
+ * protocol that the transaction removes, disables or replaces leaves its
+ * running hosts right after it (unbinds, ProtocolUnload, DriverUnload:
+ * installed.c), and a new one is loaded into them, without a restart. */
+static bool component_device(const struct ndp_device *d)
+{ static const struct ndp_device none; return d && !memcmp(d, &none, sizeof(none)); }
+extern bool ndis_installed_components_busy(void) __attribute__((weak));
+extern int ndis_installed_nonpci(const struct ndp_device *,bool *) __attribute__((weak));
+extern int ndis_installed_nonpci_stop(const struct ndp_device *) __attribute__((weak));
+static int pack_present(void *ctx, const struct ndp_device *d)
+{
+    (void)ctx;
+    if(ndp_device_nonpci(d)) return ndis_installed_nonpci?ndis_installed_nonpci(d,NULL):0;
+    return component_device(d) || adapter(d) ? 1 : 0;
+}
 static int pack_busy(void *ctx, const struct ndp_device *d)
 {
-    (void)ctx; const struct pci_func *f = adapter(d);
+    (void)ctx;
+    if (component_device(d)) return !ndis_installed_components_busy ? 0 : ndis_installed_components_busy() ? 1 : 0;
+    if(ndp_device_nonpci(d)) { bool busy=true;return ndis_installed_nonpci && ndis_installed_nonpci(d,&busy)?busy:1; }
+    const struct pci_func *f = adapter(d);
     /* Fail closed: an unobservable host counts as busy. */
     return !f || !ndis_package_busy ? 1 : ndis_package_busy(f) ? 1 : 0;
 }
+/* fx-ndis round 32 (agent H, F's decision 1): a bus package on a devnode
+ * below the function is busy only for its own devnode (installed.c
+ * ndis_installed_devnode_busy); without the NDIS host, the function's answer. */
+extern int ndis_installed_devnode_busy(const struct pci_func *, const char *) __attribute__((weak));
+static int pack_busy_devnode(void *ctx, const struct ndp_device *d, const char *devnode)
+{
+    if(ndp_device_nonpci(d)) return pack_busy(ctx,d);
+    const struct pci_func *f = adapter(d);
+    if (!f) return 1;                                                    /* fail closed */
+    return ndis_installed_devnode_busy ? (ndis_installed_devnode_busy(f, devnode) ? 1 : 0) : pack_busy(ctx, d);
+}
+/* ControlService(SERVICE_CONTROL_STOP) for a DelService STOPSERVICE: an
+ * absent adapter or no NDIS host is ERROR_SERVICE_NOT_ACTIVE (1). */
+static int pack_stop(void *ctx, const struct ndp_device *d)
+{
+    if(ndp_device_nonpci(d)) return ndis_installed_nonpci_stop?ndis_installed_nonpci_stop(d):1;
+    (void)ctx; const struct pci_func *f = adapter(d);
+    return !f || !ndis_installed_service_stop ? 1 : ndis_installed_service_stop(f);
+}
+/* fx-ndis round 33 (lead decision 2): a removed or replaced network
+ * component leaves the running NDIS hosts before its files are deleted
+ * (sysvc.h release; installed.c). The comparison of the hosts' components
+ * with the installed packages, held off meanwhile, runs after the
+ * transaction (pack_release_end), whatever its outcome: a refused or
+ * rolled-back transaction leaves the package installed and it loads again. */
+extern int ndis_installed_component_release(const struct ndp_manifest *, const struct ndp_manifest *,
+                                            int (*)(void *, const void *, size_t), void *) __attribute__((weak));
+extern void ndis_installed_release_end(void) __attribute__((weak));
+static int pack_release_hosts(void *ctx, const struct ndp_manifest *leaving, const struct ndp_manifest *arriving,
+                              int (*keep)(void *, const void *, size_t), void *kctx)
+{
+    (void)ctx;
+    return ndis_installed_component_release ? ndis_installed_component_release(leaving, arriving, keep, kctx) : 0;
+}
+static void pack_release_end(void) { if (ndis_installed_release_end) ndis_installed_release_end(); }
 static int pack_qualified(void *ctx, const struct ndp_device *d, const uint8_t hash[32], const uint8_t seal[32])
 {
-    (void)ctx; const struct pci_func *f = adapter(d);
+    (void)ctx;
+    if (component_device(d)) return 1;
+    if(ndp_device_nonpci(d)) return ndis_installed_nonpci?ndis_installed_nonpci(d,NULL):0;
+    const struct pci_func *f = adapter(d);
     return f && ndis_qualified_package && ndis_qualified_package(hash, f, seal) ? 1 : 0;
+}
+static int driver_snapshot(struct process *p,struct security_subject *service,struct trap_frame *tf)
+{
+    if(!security_system(p) || security_role(p)!=CIUKI_SECURITY_ROLE_REGISTRY) return -EPERM;
+    struct nds_request r;
+    int e=copy_from_user(&r,tf->ecx,sizeof(r));if(e) return e;
+    if(r.version!=1 || r.size!=sizeof(r) || r.reserved0 || r.uid || r.reserved[0] || r.reserved[1] ||
+       r.reserved[2] || r.reserved[3]) return -EINVAL;
+    if(NDS_RECOVERY_ACTION(r.action)) {
+        if(r.endpoint || r.generation || r.flags || r.manifest || r.manifest_bytes || r.sources ||
+           r.source_bytes || r.root || r.root_bytes || r.which || r.name[0] ||
+           (r.action==NDS_RECOVER_OPEN && (r.token_lo || r.token_hi)) ||
+           (r.action!=NDS_RECOVER_READ && (r.offset || r.buffer || r.bytes))) return -EINVAL;
+        uint32_t bytes=r.bytes;void *data=0;bool opened=false;
+        if(r.action==NDS_RECOVER_READ) {
+            if(!bytes || bytes>NDS_PAGE) return -EINVAL;
+            data=buffer_alloc(bytes);if(!data) return -ENOMEM;
+        }
+        e=sysvc_pack_registry_recovery(service,&r,data);opened=!e && r.action==NDS_RECOVER_OPEN;
+        if(!e && r.action==NDS_RECOVER_FINISH && ndis_installed_schedule) ndis_installed_schedule();
+        if(r.action==NDS_RECOVER_FINISH || r.action==NDS_RECOVER_CLOSE) pack_release_end();
+        if(!e && data && r.bytes) e=copy_to_user(r.buffer,data,r.bytes);
+        if(!e) e=copy_to_user(tf->ecx,&r,sizeof(r));
+        if(e && opened) { r.action=NDS_RECOVER_CLOSE;(void)sysvc_pack_registry_recovery(service,&r,0); }
+        buffer_free(data,bytes);return e;
+    }
+    if(!r.generation) return -EINVAL;
+    struct security_subject *peer=0;
+    e=security_subject_acquire_endpoint(p,r.endpoint,r.generation,&peer);if(e) return e;
+    e=security_subject_check(peer,(CIUKI_SECURITY_SERVICE_REGISTRY<<16)|1,0);
+    if(!e && !sysvc_admin(peer)) e=-EPERM;
+    struct ndp_manifest *m=0;char (*sources)[192]=0;void *data=0;size_t record=0;
+    uint32_t allocated=r.bytes;bool opened=false;
+    if(!e && r.action==NDS_OPEN) {
+        if(r.token_lo || r.token_hi || r.which || r.offset || r.buffer || r.bytes || r.name[0] ||
+           (r.flags!=0 && r.flags!=NDS_REMOVE)) e=-EINVAL;
+        char root[256];struct ndp_removal_v2 device;
+        memset(root,0,sizeof(root));memset(&device,0,sizeof(device));
+        /* fx-ndis round 28: a removal names the devnode (function + kind).
+         * Round 32: or, as struct ndp_removal_v2, the package itself; a v1
+         * record is carried as version 1 with both names empty. */
+        if(!e && r.flags==NDS_REMOVE) {
+            if(r.root || r.root_bytes || r.sources || r.source_bytes ||
+               (r.manifest_bytes!=sizeof(device.devnode) && r.manifest_bytes!=sizeof(device))) e=-EINVAL;
+            else if(r.manifest_bytes==sizeof(device.devnode)) {
+                e=copy_from_user(&device.devnode,r.manifest,sizeof(device.devnode));
+                device.version=1;device.size=sizeof(device);
+            } else e=copy_from_user(&device,r.manifest,sizeof(device));
+            if(!e && (!ndp_removal_kind(device.devnode.kind) || device.size!=sizeof(device) ||
+                      (device.version!=1 && !ndp_removal_v2_valid(&device)) ||
+                      (device.version==1 && r.manifest_bytes!=sizeof(device.devnode)))) e=-EINVAL;
+        } else if(!e) {
+            if(!ndp_manifest_extent(r.manifest_bytes) ||
+               !r.source_bytes || r.source_bytes%192 || r.source_bytes>NDP_FILES*192 ||
+               r.root_bytes<2 || r.root_bytes>sizeof(root)) e=-EINVAL;
+            /* fx-ndis round 14/15: a record of its own length (NDP v9). */
+            if(!e) { record=r.manifest_bytes<sizeof(*m)?sizeof(*m):r.manifest_bytes;
+                     m=fs_contig_alloc(record);sources=fs_contig_alloc(r.source_bytes);if(!m || !sources) e=-ENOMEM; }
+            if(!e) { memset(m,0,sizeof(*m));e=copy_from_user(m,r.manifest,r.manifest_bytes); }
+            if(!e && (!ndp_manifest_valid(m) || m->size!=r.manifest_bytes || r.source_bytes!=m->file_count*192)) e=-EINVAL;
+            if(!e) e=copy_from_user(sources,r.sources,r.source_bytes);
+            if(!e) e=copy_from_user(root,r.root,r.root_bytes);
+            if(!e && (root[0]!='/' || root[r.root_bytes-1] || strlen(root)+1!=r.root_bytes)) e=-EINVAL;
+        }
+        /* Pin the initiating process's own namespace before any source read can
+         * sleep. Neither REGISTRY's cwd nor a caller-supplied uid is authority. */
+        void *cwd=0;void (*release)(void *)=0;
+        if(!e && m) {
+            struct process *origin=proc_find(security_subject_pid(peer));
+            if(!origin || !security_process_live(origin) || !security_subject_matches(peer,origin) ||
+               security_process_generation(origin)!=security_subject_process_generation(peer) ||
+               !origin->cwd || !origin->cwd_retain || !origin->cwd_release) e=-ESRCH;
+            else { cwd=origin->cwd;release=origin->cwd_release;origin->cwd_retain(cwd); }
+        }
+        struct pack_caller caller={.s=peer,.root=root,.cwd=cwd};
+        struct sysvc_pack_ops ops={&caller,pack_open,pack_present,pack_busy,pack_qualified,pack_stop,pack_busy_devnode,0};   /* round 33: OPEN releases nothing */
+        if(!e) { e=sysvc_pack_snapshot_open(service,peer,&ops,m,m?0:&device,(const char (*)[192])sources,&r);opened=!e; }
+        if(cwd) release(cwd);
+    } else if(!e && r.action==NDS_COMPANION) {
+        /* fx-ndis round 33 (agent D, lead decision 5): the companion package
+         * of the open installation snapshot, read as OPEN reads a package. */
+        char root[256];memset(root,0,sizeof(root));
+        if((r.flags && r.flags!=NDS_OLD2) || r.which || r.offset || r.buffer || r.bytes || r.name[0] || !ndp_manifest_extent(r.manifest_bytes) ||
+           !r.source_bytes || r.source_bytes%192 || r.source_bytes>NDP_FILES*192 || r.root_bytes<2 || r.root_bytes>sizeof(root)) e=-EINVAL;
+        if(!e) { record=r.manifest_bytes<sizeof(*m)?sizeof(*m):r.manifest_bytes;
+                 m=fs_contig_alloc(record);sources=fs_contig_alloc(r.source_bytes);if(!m || !sources) e=-ENOMEM; }
+        if(!e) { memset(m,0,sizeof(*m));e=copy_from_user(m,r.manifest,r.manifest_bytes); }
+        if(!e && (!ndp_manifest_valid(m) || m->size!=r.manifest_bytes || r.source_bytes!=m->file_count*192)) e=-EINVAL;
+        if(!e) e=copy_from_user(sources,r.sources,r.source_bytes);
+        if(!e) e=copy_from_user(root,r.root,r.root_bytes);
+        if(!e && (root[0]!='/' || root[r.root_bytes-1] || strlen(root)+1!=r.root_bytes)) e=-EINVAL;
+        void *cwd=0;void (*release)(void *)=0;
+        if(!e) {
+            struct process *origin=proc_find(security_subject_pid(peer));
+            if(!origin || !security_process_live(origin) || !security_subject_matches(peer,origin) ||
+               security_process_generation(origin)!=security_subject_process_generation(peer) ||
+               !origin->cwd || !origin->cwd_retain || !origin->cwd_release) e=-ESRCH;
+            else { cwd=origin->cwd;release=origin->cwd_release;origin->cwd_retain(cwd); }
+        }
+        struct pack_caller caller={.s=peer,.root=root,.cwd=cwd};
+        struct sysvc_pack_ops ops={&caller,pack_open,pack_present,pack_busy,pack_qualified,pack_stop,pack_busy_devnode,0};
+        if(!e) e=sysvc_pack_snapshot_companion(service,peer,&ops,m,(const char (*)[192])sources,&r);
+        if(cwd) release(cwd);
+    } else if(!e && (r.action==NDS_CHECKPOINT || r.action==NDS_SEAL)) {
+        if((r.action==NDS_SEAL?(r.flags&~(NDS_LIVE|NDS_CLASS)):r.flags) || r.manifest || r.sources || r.source_bytes || r.root || r.root_bytes || r.which || r.name[0] ||
+           (r.action==NDS_SEAL && (r.manifest_bytes || r.offset || r.buffer || r.bytes))) e=-EINVAL;
+        if(!e && r.action==NDS_CHECKPOINT) {
+            if(!r.bytes || r.bytes>NDS_PAGE) e=-EINVAL;
+            if(!e) { data=buffer_alloc(r.bytes);if(!data) e=-ENOMEM; }
+            if(!e) e=copy_from_user(data,r.buffer,r.bytes);
+            if(!e) e=sysvc_pack_checkpoint(service,peer,&r,data);
+        } else if(!e) e=sysvc_pack_checkpoint_seal(service,peer,&r);
+    } else if(!e && (r.action==NDS_APPLY || r.action==NDS_COMMIT || r.action==NDS_FINISH)) {
+        if(r.flags || r.manifest || r.manifest_bytes || r.sources || r.source_bytes || r.root || r.root_bytes ||
+           r.which || r.offset || r.buffer || r.bytes || r.name[0]) e=-EINVAL;
+        struct sysvc_pack_ops ops={0,0,pack_present,pack_busy,pack_qualified,pack_stop,pack_busy_devnode,pack_release_hosts};
+        if(!e) e=sysvc_pack_live(service,peer,&ops,&r);
+        if(!e && r.action==NDS_FINISH && ndis_installed_schedule) ndis_installed_schedule();
+        if(e || r.action==NDS_FINISH) pack_release_end();   /* round 33: the transaction ended (or will be recovered) */
+    } else if(!e && (r.action==NDS_READ || r.action==NDS_CLOSE)) {
+        if(r.flags || r.manifest || r.manifest_bytes || r.sources || r.source_bytes || r.root || r.root_bytes ||
+           (r.action==NDS_CLOSE && (r.which || r.offset || r.buffer || r.bytes || r.name[0]))) e=-EINVAL;
+        if(!e && r.action==NDS_READ) {
+            if(!r.bytes || r.bytes>NDS_PAGE) e=-EINVAL;
+            if(!e) { data=buffer_alloc(r.bytes);if(!data) e=-ENOMEM; }
+            if(!e) e=sysvc_pack_snapshot_read(service,peer,&r,data);
+            if(!e && r.bytes) e=copy_to_user(r.buffer,data,r.bytes);
+        } else if(!e) { e=sysvc_pack_snapshot_close(service,peer,&r);pack_release_end(); }
+    } else if(!e) e=-EINVAL;
+    if(!e) e=copy_to_user(tf->ecx,&r,sizeof(r));
+    if(e && opened) (void)sysvc_pack_snapshot_close(service,peer,&r);
+    buffer_free(data,allocated);if(m) fs_contig_free(m,record);
+    if(sources) fs_contig_free(sources,r.source_bytes);
+    security_subject_put(peer);return e;
 }
 static int driver_pack(struct process *p, struct security_subject *s, struct trap_frame *tf)
 {
+    if(tf->edx==sizeof(struct nds_request)) return driver_snapshot(p,s,tf);
     struct ciuki_driver_pack_job *r = kzalloc(sizeof(*r));
     if (!r) return -ENOMEM;
     int e = tf->edx != sizeof(*r) ? -EINVAL : copy_from_user(r, tf->ecx, sizeof(*r));
     if (!e && (r->version != CIUKI_DRIVER_PACK_JOB_VERSION || r->size != sizeof(*r) || r->reserved)) e = -EINVAL;
     r->root[sizeof(r->root) - 1] = 0;
-    struct pack_caller caller = { p, s, r->root };
-    struct sysvc_pack_ops ops = { &caller, pack_open, pack_present, pack_busy, pack_qualified };
-    struct ndp_manifest *m = 0; char (*sources)[192] = 0;
+    struct pack_caller caller = { .p=p, .s=s, .root=r->root };
+    struct sysvc_pack_ops ops = { &caller, pack_open, pack_present, pack_busy, pack_qualified, pack_stop, pack_busy_devnode, pack_release_hosts };
+    struct ndp_manifest *m = 0; char (*sources)[192] = 0; size_t record = 0;
     if (!e && r->action == CIUKI_DRIVER_PACK_INSTALL) {
-        if (r->manifest_bytes != sizeof(*m) || !r->source_bytes || r->source_bytes % CIUKI_DRIVER_PACK_SOURCE_BYTES ||
+        if (!ndp_manifest_extent(r->manifest_bytes) || !r->source_bytes || r->source_bytes % CIUKI_DRIVER_PACK_SOURCE_BYTES ||
             r->source_bytes > CIUKI_DRIVER_PACK_FILES * CIUKI_DRIVER_PACK_SOURCE_BYTES || r->root[0] != '/') e = -EINVAL;
-        if (!e) { m = fs_contig_alloc(sizeof(*m)); sources = fs_contig_alloc(r->source_bytes); if (!m || !sources) e = -ENOMEM; }
-        if (!e) e = copy_from_user(m, r->manifest, sizeof(*m));
+        if (!e) { record = r->manifest_bytes < sizeof(*m) ? sizeof(*m) : r->manifest_bytes;
+                  m = fs_contig_alloc(record); sources = fs_contig_alloc(r->source_bytes); if (!m || !sources) e = -ENOMEM; }
+        if (!e) { memset(m, 0, sizeof(*m)); e = copy_from_user(m, r->manifest, r->manifest_bytes); }
+        if (!e && m->size != r->manifest_bytes) e = -EINVAL;
         if (!e) e = copy_from_user(sources, r->sources, r->source_bytes);
         if (!e && r->source_bytes != m->file_count * CIUKI_DRIVER_PACK_SOURCE_BYTES) e = -EINVAL;
-        if (!e) e = sysvc_pack_install(s, &ops, m, (const char (*)[192])sources, r->reason);
+        if (!e) {
+            e = sysvc_pack_install(s, &ops, m, (const char (*)[192])sources, r->reason);
+            if(!e && m->enabled && ndis_installed_schedule) ndis_installed_schedule();
+        }
         else memcpy(r->reason, "Invalid or unauthorized package plan.", 38);
     } else if (!e && r->action == CIUKI_DRIVER_PACK_REMOVE) {
         if (r->manifest || r->manifest_bytes || r->sources || r->source_bytes || r->root[0]) e = -EINVAL;
         struct ndp_device d = { r->bus, r->slot, r->function, r->vendor, r->device, r->sub_vendor, r->sub_device, r->revision };
         if (!e) e = sysvc_pack_remove(s, &ops, &d, r->reason);
     } else if (!e) e = -EINVAL;
-    fs_contig_free(m, sizeof(*m));
+    pack_release_end();   /* fx-ndis round 33: the hosts compare their components with what is installed now */
+    if (m) fs_contig_free(m, record);
     if (sources) fs_contig_free(sources, r->source_bytes);
     /* The reason travels with a failure too; the result is the call's. */
     if (e != -EFAULT && tf->edx == sizeof(*r)) {
@@ -348,7 +564,9 @@ static int sfc_call(struct process *p, struct security_subject *s, struct trap_f
 
 /* ---- fx-ota: CiukiOS update packages (fs/update.c, fs/update_boot.c) ---- */
 #include <ciuki/update.h>
+#include <ciuki/update_feed.h>
 #include <ciuki/bootstat.h>
+#include <ciuki/clock.h>   /* fx-updatedist round 3: the feed's expiry against the kernel clock */
 #include "../fs/native_executor.h"
 #pragma weak nl_exec_trial
 #pragma weak nl_exec_request_write
@@ -371,6 +589,36 @@ static void update_say(struct ciuki_update_job *r, const char *text)
 }
 static struct ciuki_update_job update_view;
 static bool update_busy, update_cached;
+/* fx-updatedist round 7 (review r6 finding 4): op UPDATE_CACHE INFO and
+ * READ only read, so they take this reader flag, which op UPDATE STATUS
+ * never reports as busy; one reader at a time, never beside a writer (an
+ * action holding update_busy waits for the reader, update_readers_gone). */
+static bool update_reading;
+#ifndef update_flag_sleep
+#define update_flag_sleep task_sleep_ms     /* the host test counts the sleeps */
+#endif
+#define UPDATE_INFO_WAIT_MS 2000u
+/* A writer that took update_busy waits up to ms for the reader to finish
+ * (10 ms sleeps): true when no reader holds the files. The reader sets its
+ * flag before it looks at update_busy and the writer the reverse, both
+ * sequentially consistent, so at least one of them sees the other. */
+static bool update_readers_gone(unsigned ms)
+{
+    for (unsigned waited = 0; __atomic_load_n(&update_reading, __ATOMIC_SEQ_CST); waited += 10u) {
+        if (waited >= ms) return false;
+        update_flag_sleep(10u);
+    }
+    return true;
+}
+/* The writer's flag: taken at once or EBUSY (false); then the reader, if
+ * any, finishes first (up to ms), or the flag is given back (false). */
+static bool update_write_take(unsigned ms)
+{
+    if (__atomic_exchange_n(&update_busy, true, __ATOMIC_SEQ_CST)) return false;
+    if (update_readers_gone(ms)) return true;
+    __atomic_store_n(&update_busy, false, __ATOMIC_RELEASE);
+    return false;
+}
 static void update_view_progress(unsigned phase,unsigned done,unsigned total)
 {
     update_view.phase=phase;
@@ -406,7 +654,64 @@ static int update_try_live(struct vfs_table *t,unsigned drive,struct ciuki_updat
                          "installation failed; startup recovery may be needed");
     return sysvc_error(e);
 }
-static int update_job(struct process *p, struct security_subject *s, struct ciuki_update_job *r)
+/* fx-updatedist round 3: the opened package lies inside the update download
+ * cache (px_update_cache_member, by resolved object). */
+static bool update_cache_file(struct process *p, const struct ciuki_file *f)
+{
+    const struct file_description *d = f ? f->cookie : 0;
+    const struct px_node *cwd = p ? p->cwd : 0;
+    if (!d || !d->node || !cwd || !cwd->space) return false;
+    struct vfs *v = cwd->space->vfs;
+    vfs_lock(v, 0);
+    bool inside = px_update_cache_member(d->node);
+    vfs_unlock(v);
+    return inside;
+}
+/* fx-updatedist round 7: the admitted download read through the kernel's
+ * own table (t, which outlives the staging), deny-write as the caller's
+ * stream (file_stream_open_as) is: no writer changes it during the checks. */
+struct cached_package { struct vfs_table *t; int fd; uint32_t bytes; };
+static int cached_package_read(void *cookie, uint32_t at, void *buf, uint32_t n)
+{
+    struct cached_package *c = cookie;
+    if (at > c->bytes || n > c->bytes - at) return -EINVAL;
+    uint64_t position = 0; size_t got = 0;
+    int e = vfs_seek(c->t, c->fd, at, VFS_SEEK_SET, &position);
+    if (!e && position != at) e = -EIO;
+    if (!e) e = vfs_read(c->t, c->fd, buf, n, &got);
+    if (!e && got != n) e = -EIO;
+    return sysvc_error(e);
+}
+static void cached_package_close(void *cookie)
+{
+    struct cached_package *c = cookie;
+    (void)vfs_close(c->t, c->fd);
+    kfree(c);
+}
+static int cached_package_open(struct vfs_table *t, unsigned drive, struct ciuki_file *out)
+{
+    *out = (struct ciuki_file){0};
+    char path[FS_PATH_BYTES];
+    size_t n = strlen(UPDATE_CACHE_PACKAGE);
+    if (n + 3 > sizeof(path)) return -ENAMETOOLONG;
+    path[0] = (char)('A' + drive); path[1] = ':'; memcpy(path + 2, UPDATE_CACHE_PACKAGE, n + 1);
+    struct cached_package *c = kzalloc(sizeof(*c));
+    if (!c) return -ENOMEM;
+    c->t = t;
+    /* Opened first (deny-write), then measured: the size is the held file's. */
+    c->fd = vfs_open(t, path, VFS_READ, VFS_DENY_WRITE, 0);
+    int e = c->fd < 0 ? (c->fd == -EISDIR ? -EIO : c->fd) : 0;
+    struct fat_entry ent;
+    if (!e) e = vfs_stat(t, path, &ent);
+    if (!e && (ent.attr & FAT_ATTR_DIR)) e = -EIO;
+    if (e) { if (c->fd >= 0) (void)vfs_close(t, c->fd); kfree(c); return sysvc_error(e); }
+    c->bytes = ent.size;
+    *out = (struct ciuki_file){ c, c->bytes, cached_package_read, cached_package_close };
+    return 0;
+}
+/* cached: op UPDATE_CACHE STAGE of the download (update_cache_stage), after
+ * its admission; op UPDATE STAGE (13) refuses any package inside the cache. */
+static int update_job(struct process *p, struct security_subject *s, struct ciuki_update_job *r, bool cached)
 {
     const struct ciuki_credential *c = security_subject_credential(s);
     if (r->action!=CIUKI_UPDATE_STATUS && !sysvc_admin(s)) return -EPERM;
@@ -447,8 +752,19 @@ static int update_job(struct process *p, struct security_subject *s, struct ciuk
         while (n < sizeof(r->path) && r->path[n]) n++;
         if (!n || n == sizeof(r->path) || r->path[0] != '/' || !p || !p->cwd) { e = -EINVAL; update_say(r, "the package path must be a native absolute path"); break; }
         struct ciuki_file f = { 0 };
-        e = file_stream_open_as(p->cwd, s, r->path, &f);
-        if (e) { update_say(r, "cannot read the package file as the caller"); break; }
+        /* fx-updatedist round 7 (review r6 finding 3): the download cache is
+         * POLICY_SECRET (no session opens it), so op UPDATE_CACHE STAGE reads
+         * its admitted download through the kernel's table, as SYSTEM; any
+         * other package is opened as the caller. */
+        e = cached ? cached_package_open(t, drive, &f) : file_stream_open_as(p->cwd, s, r->path, &f);
+        if (e) { update_say(r, cached ? "the downloaded update could not be read" : "cannot read the package file as the caller"); break; }
+        /* Round 3: the download is staged only through op UPDATE_CACHE STAGE,
+         * which first checks that the accepted feed offers it. */
+        if (!cached && update_cache_file(p, &f)) {
+            if (f.close) f.close(f.cookie);
+            e = -EACCES; update_say(r, "the downloaded update is installed from CiukiOS Update, not from its cache folder");
+            break;
+        }
         struct update_source src = { .ctx = &f, .bytes = f.bytes, .read = package_read };
         char reason[96];
         e = update_stage(t, drive, &src, st.identity, b.update_state == BOOTSTAT_UPDATE_ARMED, reason);
@@ -527,22 +843,43 @@ static int update_job(struct process *p, struct security_subject *s, struct ciuk
     klog("[sysvc] update action=%u uid=%u result=%d %s", r->action, c ? c->uid : 0, e, r->reason);
     return e;
 }
-static int update_call(struct process *p, struct security_subject *s, struct trap_frame *tf)
+/* fx-updatedist round 2: the cached download's admission (fs/update_cache.c
+ * update_cache_admit), checked while the update flag is held so no cache call
+ * can change the download between the check and the staging. */
+struct cached_admission { const char *channel, *expected; };
+static int64_t update_feed_clock(void);
+static int cached_admit(const struct cached_admission *a, struct ciuki_update_job *r)
 {
-    struct ciuki_update_job *r = kzalloc(sizeof(*r));
-    if (!r) return -ENOMEM;
-    uint32_t bytes=tf->edx;
-    int e = bytes!=sizeof(*r) && bytes!=640 ? -EINVAL : copy_from_user(r,tf->ecx,bytes);
-    if(!e && !((r->version==CIUKI_UPDATE_VERSION && r->size==sizeof(*r) && bytes==sizeof(*r)) ||
-               (r->version==1 && r->size==640 && bytes==640))) e=-EINVAL;
-    bool decoded=!e;
-    if(decoded) { r->flags=0; memset(r->identity,0,sizeof(*r)-__builtin_offsetof(struct ciuki_update_job,identity)); }
-    bool mutating=!e && r->action!=CIUKI_UPDATE_STATUS;
+    struct vfs_table *t = fs_contig_alloc(sizeof(*t));
+    if (!t) return -ENOMEM;
+    unsigned drive = 2;
+    int e = sysvc_table(t, 0, &drive);
+    bool table = !e;
+    struct update_cache_state st; char reason[96]; reason[0] = 0;
+    /* Round 4: the accepted feed's expiry by the kernel's clock, as FEED. */
+    if (!e) e = sysvc_error(update_cache_admit(t, drive, a->channel, a->expected, update_feed_clock(), &st, reason));
+    if (e) update_say(r, reason[0] ? reason : "the downloaded update cannot be installed");
+    if (table) vfs_table_destroy(t);
+    fs_contig_free(t, sizeof(*t));
+    return e;
+}
+/* One decoded op UPDATE job: administrator check, the update flag, the view
+ * the desktop polls, the job and its result. admit (STAGE of the cached
+ * download through op UPDATE_CACHE STAGE) runs first, under the flag and
+ * before the view is reset: a refusal leaves the view as it was. */
+static int update_locked(struct process *p, struct security_subject *s, struct ciuki_update_job *r,
+                         const struct cached_admission *admit)
+{
+    int e = 0;
+    bool mutating=r->action!=CIUKI_UPDATE_STATUS;
     if(mutating && !sysvc_admin(s)) { e=-EPERM; update_say(r,"administrator authority required"); }
-    bool acquired=false;
+    bool acquired=false, refused=false;
     if(mutating && !e) {
-        acquired=!__atomic_exchange_n(&update_busy,true,__ATOMIC_ACQ_REL);
+        acquired=update_write_take(UPDATE_INFO_WAIT_MS);   /* round 7: after the reader, if any */
         if(!acquired) { e=-EBUSY; update_say(r,"another update operation is in progress"); }
+        /* A refused admission installs nothing: the view keeps the last
+         * installation (the window and STATUS still show it). */
+        else if(admit && (e=cached_admit(admit,r))) refused=true;
         else {
             if(r->action==CIUKI_UPDATE_STAGE || r->action==CIUKI_UPDATE_RETRY) {
                 uint32_t sequence=update_view.sequence+1;
@@ -553,8 +890,9 @@ static int update_call(struct process *p, struct security_subject *s, struct tra
             update_metadata_observer=update_view_metadata;
         }
     }
-    if(!e)e=update_job(p,s,r);
-    if(acquired) {
+    if(!e)e=update_job(p,s,r,admit!=0);
+    if(refused) __atomic_store_n(&update_busy,false,__ATOMIC_RELEASE);
+    else if(acquired) {
         if(e && !(r->flags & CIUKI_UPDATE_FLAG_PENDING) && update_view.pending_version[0]) {
             memcpy(r->title,update_view.title,sizeof(r->title));memcpy(r->components,update_view.components,sizeof(r->components));
             memcpy(r->pending_version,update_view.pending_version,sizeof(r->pending_version));memcpy(r->target,update_view.target,sizeof(r->target));
@@ -565,15 +903,245 @@ static int update_call(struct process *p, struct security_subject *s, struct tra
         if(!r->pending_version[0])memcpy(r->pending_version,update_view.pending_version,sizeof(r->pending_version));
         if(e && !r->reason[0])update_say(r,e==-EPERM ? "administrator authority required" : "update refused");
         if(e) { r->phase=CIUKI_UPDATE_PHASE_FAILED; r->error=e; }
-        update_view=*r; update_cached=r->identity[0]!=0;
+        update_view=*r; update_cached=r->identity[0]!=0;   /* a refused admission: STATUS reads the disk */
         update_progress_observer=0; update_metadata_observer=0;
         __atomic_store_n(&update_busy,false,__ATOMIC_RELEASE);
     }
     if(!mutating && !e && !__atomic_load_n(&update_busy,__ATOMIC_ACQUIRE)) { update_view=*r; update_cached=true; }
+    return e;
+}
+static int update_call(struct process *p, struct security_subject *s, struct trap_frame *tf)
+{
+    struct ciuki_update_job *r = kzalloc(sizeof(*r));
+    if (!r) return -ENOMEM;
+    uint32_t bytes=tf->edx;
+    int e = bytes!=sizeof(*r) && bytes!=640 ? -EINVAL : copy_from_user(r,tf->ecx,bytes);
+    if(!e && !((r->version==CIUKI_UPDATE_VERSION && r->size==sizeof(*r) && bytes==sizeof(*r)) ||
+               (r->version==1 && r->size==640 && bytes==640))) e=-EINVAL;
+    bool decoded=!e;
+    if(decoded) { r->flags=0; memset(r->identity,0,sizeof(*r)-__builtin_offsetof(struct ciuki_update_job,identity)); }
+    if(!e)e=update_locked(p,s,r,0);
     if(decoded) {
         if(r->action==CIUKI_UPDATE_STATUS)memset(r->path,0,sizeof(r->path));
         r->version=bytes==640 ? 1u : CIUKI_UPDATE_VERSION; r->size=bytes;
         int back=copy_to_user(tf->ecx,r,bytes); if(!e)e=back;
+    }
+    kfree(r);
+    return e;
+}
+
+/* fx-updatedist: the download cache (fs/update_cache.c; abi.h UPDATE_CACHE).
+ * Downloads run for every logged-on administrator or standard user (Windows
+ * XP's Automatic Updates downloads as the system for every user). The cache
+ * functions admit only the configured channel, feeds signed with the update
+ * key (no lower sequence), and at BEGIN only the package (SHA-256, size,
+ * name) that the channel's accepted feed offers to this computer, verified
+ * when it is complete. Installing stays administrator-only: STAGE checks the
+ * subject here and, under the update flag, that the complete download is the
+ * expected package the accepted feed still offers (update_cache_admit), then
+ * stages it as op UPDATE STAGE. */
+static bool cache_subject(const struct security_subject *s)
+{
+    if (sysvc_admin(s)) return true;
+    const struct ciuki_credential *c = s ? security_subject_credential(s) : 0;
+    /* A logged-on session's agent (sysvc_job_run's rule): a service subject
+     * without a session has no Automatic Updates of its own. */
+    if (!c || !security_subject_live(s) || !c->session_id || c->group_count > CIUKI_SECURITY_GROUP_MAX) return false;
+    bool user = false;
+    for (unsigned i = 0; i < c->group_count; i++) {
+        if (c->groups[i] == CIUKI_GID_GUESTS) return false;
+        if (c->groups[i] == CIUKI_GID_USERS) user = true;
+    }
+    return user;
+}
+/* Round 3: the kernel's UTC seconds for a feed's expiry, or -1 when its
+ * clock is not valid: the TLS layer's rule (sdk/netsurf/port/tls.c
+ * ciuki_tls_clock), a qualified real-time source (proc/clock.c source 1:
+ * the RTC sample or a time set by an administrator) reading after
+ * 2026-01-01. */
+static int64_t update_feed_clock(void)
+{
+    struct clock_seed seed; file_clock_snapshot(&seed);
+    struct ciuki_timespec now;
+    if (seed.source != 1 || file_clock_now(CLOCK_REALTIME, 0, &now) || now.tv_sec < 1767225600LL || now.tv_sec > 253402300799LL)
+        return -1;
+    return now.tv_sec;
+}
+static void cache_say(struct ciuki_update_cache *r, const char *text)
+{
+    size_t n = strlen(text); if (n >= sizeof(r->reason)) n = sizeof(r->reason) - 1;
+    memcpy(r->reason, text, n); r->reason[n] = 0;
+}
+/* Round 6 (finding 4): INFO reads the cache under the update flag as well,
+ * so it never reads a file a cache action is replacing, and may remember a
+ * verified FEED.TXT (finding 7). A cache action holds the flag for one
+ * call (a 32 KB WRITE, a FEED with its ECDSA check), so INFO waits up to
+ * two seconds for it in 10 ms sleeps; an installation holds it longer, and
+ * INFO then answers EBUSY ("try again later"). Round 7 (finding 4): INFO
+ * and READ take the reader flag (update_reading) instead, so op UPDATE
+ * STATUS does not report a read as a busy update; a reader waits while a
+ * writer holds update_busy, and a writer waits for the reader. */
+static bool update_read_take(unsigned ms)
+{
+    for (unsigned waited = 0;; waited += 10u) {
+        if (!__atomic_load_n(&update_busy, __ATOMIC_SEQ_CST) && !__atomic_exchange_n(&update_reading, true, __ATOMIC_SEQ_CST)) {
+            if (!__atomic_load_n(&update_busy, __ATOMIC_SEQ_CST)) return true;
+            __atomic_store_n(&update_reading, false, __ATOMIC_RELEASE);
+        }
+        if (waited >= ms) return false;
+        update_flag_sleep(10u);
+    }
+}
+static int update_cache_stage(struct process *p, struct security_subject *s, struct ciuki_update_cache *r)
+{
+    if (!sysvc_admin(s)) { cache_say(r, "administrator authority required"); return -EPERM; }
+    struct ciuki_update_job *job = kzalloc(sizeof(*job));
+    if (!job) return -ENOMEM;
+    job->version = CIUKI_UPDATE_VERSION; job->size = sizeof(*job); job->action = CIUKI_UPDATE_STAGE;
+    memcpy(job->path, UPDATE_CACHE_PACKAGE, sizeof(UPDATE_CACHE_PACKAGE));
+    const struct cached_admission admit = { .channel = r->channel, .expected = r->sha256 };
+    int e = update_locked(p, s, job, &admit);
+    cache_say(r, job->reason[0] ? job->reason : e ? "the downloaded update cannot be installed" : "installed");
+    kfree(job);
+    return e;
+}
+static int update_cache_call(struct process *p, struct security_subject *s, struct trap_frame *tf)
+{
+    struct ciuki_update_cache *r = kzalloc(sizeof(*r));
+    if (!r) return -ENOMEM;
+    int e = tf->edx != sizeof(*r) ? -EINVAL : copy_from_user(r, tf->ecx, sizeof(*r));
+    bool decoded = !e;
+    if (!e && (r->version != CIUKI_UPDATE_CACHE_VERSION || r->size != sizeof(*r) || r->action > CIUKI_UPDATE_CACHE_READ)) e = -EINVAL;
+    uint32_t given = decoded ? r->sequence : 0;      /* round 4: REPAIR's input, the administrator's sequence; round 6: RESET's floor */
+    if (decoded) {
+        r->sha256[sizeof(r->sha256) - 1] = 0; r->name[sizeof(r->name) - 1] = 0; r->channel[sizeof(r->channel) - 1] = 0;
+        r->flags = 0; r->held = 0; r->sequence = 0; r->error = 0; memset(r->reason, 0, sizeof(r->reason));
+    }
+    /* Round 7: READ (FEED.TXT, APPLIED.TXT or BASE.TXT for the session that
+     * can no longer open them) only reads, like INFO. */
+    bool reading = !e && (r->action == CIUKI_UPDATE_CACHE_INFO || r->action == CIUKI_UPDATE_CACHE_READ);
+    bool mutating = !e && !reading;
+    uint32_t user_data = decoded ? r->data : 0;      /* round 7: READ's destination */
+    if (mutating && !cache_subject(s)) { e = -EPERM; cache_say(r, "a logged-on administrator or standard user is required"); }
+    /* Round 3: REPAIR gives a damaged record's channel its floor (round 4:
+     * recovered, or the administrator's sequence): administrators and SYSTEM
+     * only; round 6: so does RESET, which sets it exactly. */
+    if (!e && (r->action == CIUKI_UPDATE_CACHE_REPAIR || r->action == CIUKI_UPDATE_CACHE_RESET) && !sysvc_admin(s)) {
+        e = -EPERM; cache_say(r, "administrator authority required");
+    }
+    if (!e && r->action == CIUKI_UPDATE_CACHE_STAGE) {
+        /* Round 2: staging takes the update flag itself (update_locked). */
+        e = update_cache_stage(p, s, r);
+        r->flags = 0; r->total = 0; r->data = 0; r->length = 0; r->error = e;
+        const struct ciuki_credential *c = security_subject_credential(s);
+        klog("[update] cache action=%u uid=%u result=%d %s", r->action, c ? c->uid : 0, e, r->reason);
+        int back = copy_to_user(tf->ecx, r, sizeof(*r));
+        kfree(r);
+        return e ? e : back;
+    }
+    if (!e && r->action == CIUKI_UPDATE_CACHE_FEED &&
+        (!r->length || r->length > CIUKI_UPDATE_CACHE_FEED_MAX || !r->data || !r->signature_bytes ||
+         r->signature_bytes > CIUKI_UPDATE_CACHE_SIGNATURE_MAX)) e = -EINVAL;
+    if (!e && r->action == CIUKI_UPDATE_CACHE_WRITE && (r->length > CIUKI_UPDATE_CACHE_DATA_MAX || (r->length && !r->data))) e = -EINVAL;
+    if (!e && r->action == CIUKI_UPDATE_CACHE_READ && (!r->length || r->length > CIUKI_UPDATE_CACHE_FEED_MAX || !r->data)) e = -EINVAL;
+    bool acquired = false;
+    if (mutating && !e) {
+        acquired = update_write_take(UPDATE_INFO_WAIT_MS);    /* round 7: after the reader, if any */
+        if (!acquired) { e = -EBUSY; cache_say(r, "an update operation is in progress; try again later"); }
+    } else if (!e) {
+        acquired = update_read_take(UPDATE_INFO_WAIT_MS);     /* round 6: INFO too; round 7: the reader flag */
+        if (!acquired) { e = -EBUSY; cache_say(r, "an update operation is in progress; try again later"); }
+    }
+    uint8_t *data = 0; size_t data_bytes = 0;
+    if (!e && r->action == CIUKI_UPDATE_CACHE_FEED) {
+        /* The signed message: the domain prefix, then the caller's feed text. */
+        data_bytes = UPDATE_FEED_DOMAIN_BYTES + r->length;
+        data = buffer_alloc(data_bytes);
+        if (!data) e = -ENOMEM;
+        else { memcpy(data, UPDATE_FEED_DOMAIN, UPDATE_FEED_DOMAIN_BYTES); e = copy_from_user(data + UPDATE_FEED_DOMAIN_BYTES, r->data, r->length); }
+    } else if (!e && r->action == CIUKI_UPDATE_CACHE_WRITE && r->length) {
+        data_bytes = r->length;
+        data = buffer_alloc(data_bytes);
+        e = data ? copy_from_user(data, r->data, r->length) : -ENOMEM;
+    } else if (!e && r->action == CIUKI_UPDATE_CACHE_READ) {
+        data_bytes = r->length;                        /* round 7: the caller's buffer, filled below */
+        data = buffer_alloc(data_bytes);
+        if (!data) e = -ENOMEM;
+    }
+    struct vfs_table *t = e ? 0 : fs_contig_alloc(sizeof(*t));
+    if (!e && !t) e = -ENOMEM;
+    unsigned drive = 2;
+    bool table = false;
+    if (!e) { e = sysvc_table(t, 0, &drive); table = !e; }
+    struct update_cache_state st; memset(&st, 0, sizeof(st));
+    char reason[96]; reason[0] = 0;
+    uint32_t read_total = 0; size_t read_got = 0; uint16_t read_date = 0, read_time = 0;
+    if (!e) {
+        uint32_t sequence = 0;
+        switch (r->action) {
+        case CIUKI_UPDATE_CACHE_INFO: e = update_cache_info(t, drive, r->channel, &st); break;
+        case CIUKI_UPDATE_CACHE_READ:                          /* round 7 (finding 3) */
+            e = update_cache_read(t, drive, r->name, data, data_bytes, &read_total, &read_got, &read_date, &read_time);
+            break;
+        case CIUKI_UPDATE_CACHE_FEED:
+            e = update_cache_feed(t, drive, data, data_bytes, r->signature, r->signature_bytes, r->channel, update_feed_clock(),
+                                  &sequence, reason);
+            (void)update_cache_info(t, drive, r->channel, &st);
+            break;
+        case CIUKI_UPDATE_CACHE_BEGIN: e = update_cache_begin(t, drive, r->channel, r->sha256, r->total, r->name, &st, reason); break;
+        case CIUKI_UPDATE_CACHE_WRITE: e = update_cache_write(t, drive, r->offset, data, r->length, &st, reason); break;
+        case CIUKI_UPDATE_CACHE_REPAIR:
+            e = update_cache_repair(t, drive, r->channel, given, reason);
+            (void)update_cache_info(t, drive, r->channel, &st);
+            break;
+        case CIUKI_UPDATE_CACHE_RESET:                         /* round 6 (finding 2) */
+            e = update_cache_reset(t, drive, r->channel, given, reason);
+            (void)update_cache_info(t, drive, r->channel, &st);
+            break;
+        default:
+            e = update_cache_clear(t, drive, sysvc_admin(s), reason);
+            (void)update_cache_info(t, drive, r->channel, &st);
+            break;
+        }
+        e = sysvc_error(e);
+    }
+    if (table) vfs_table_destroy(t);
+    if (t) fs_contig_free(t, sizeof(*t));
+    /* Round 7: READ's bytes go to the caller's buffer (never more than it gave). */
+    if (!e && r->action == CIUKI_UPDATE_CACHE_READ && read_got) e = copy_to_user(user_data, data, (uint32_t)read_got);
+    buffer_free(data, data_bytes);
+    if (acquired && reading) __atomic_store_n(&update_reading, false, __ATOMIC_RELEASE);
+    else if (acquired) __atomic_store_n(&update_busy, false, __ATOMIC_RELEASE);
+    if (decoded) {
+        if (reason[0]) cache_say(r, reason);
+        r->flags = (st.selected ? CIUKI_UPDATE_CACHE_SELECTED : 0u) | (st.complete ? CIUKI_UPDATE_CACHE_COMPLETE : 0u) |
+                   (st.damaged ? CIUKI_UPDATE_CACHE_DAMAGED : 0u) | (st.floor_unknown ? CIUKI_UPDATE_CACHE_FLOOR_UNKNOWN : 0u);
+        r->held = st.held; r->sequence = st.sequence;
+        if (r->action != CIUKI_UPDATE_CACHE_READ && (st.selected || r->action != CIUKI_UPDATE_CACHE_BEGIN)) {
+            r->total = st.total;
+            memset(r->sha256, 0, sizeof(r->sha256)); memcpy(r->sha256, st.sha256, sizeof(st.sha256));
+            memset(r->name, 0, sizeof(r->name)); memcpy(r->name, st.name, sizeof(st.name));
+        }
+        if (r->action == CIUKI_UPDATE_CACHE_INFO && !r->channel[0]) memcpy(r->channel, st.channel, sizeof(r->channel));
+        if (r->action == CIUKI_UPDATE_CACHE_READ) {
+            /* Round 7: total = the file's bytes, held = those copied (at most
+             * length), offset = its modification time in UTC seconds (0:
+             * unknown; FAT keeps local time, converted as stat() does). */
+            int64_t when = 0;
+            r->total = e ? 0 : read_total; r->held = e ? 0 : (uint32_t)read_got; r->offset = 0;
+            if (!e && (read_date || read_time) && clock_fat_utc(read_date, read_time, &when) && when > 0 && when <= (int64_t)UINT32_MAX)
+                r->offset = (uint32_t)when;
+        }
+        r->error = e;
+        r->data = 0; r->length = 0;
+        /* One record per feed, selection, clear, refusal and finished
+         * download; not one per appended block. */
+        if (mutating && (r->action != CIUKI_UPDATE_CACHE_WRITE || e || (r->flags & CIUKI_UPDATE_CACHE_COMPLETE))) {
+            const struct ciuki_credential *c = security_subject_credential(s);
+            klog("[update] cache action=%u uid=%u result=%d %s", r->action, c ? c->uid : 0, e, r->reason);
+        }
+        int back = copy_to_user(tf->ecx, r, sizeof(*r));
+        if (!e) e = back;
     }
     kfree(r);
     return e;
@@ -715,6 +1283,7 @@ int sysvc_syscall(struct process *p, struct security_subject *s, struct trap_fra
     case CIUKI_RECOVERY_COMPONENT: *out = component_call(p, s, tf); return 1;
     case CIUKI_RECOVERY_SFC_RESTORE: *out = sfc_call(p, s, tf); return 1;
     case CIUKI_RECOVERY_UPDATE: *out = update_call(p, s, tf); return 1;   /* fx-ota */
+    case CIUKI_RECOVERY_UPDATE_CACHE: *out = update_cache_call(p, s, tf); return 1;   /* fx-updatedist */
     default: return 0;
     }
 }

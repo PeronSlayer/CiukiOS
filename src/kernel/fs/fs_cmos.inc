@@ -51,3 +51,29 @@ uint8_t fs_cmos_bios_data(uint8_t index, bool write, uint8_t value)
     rtc_end(0);
     return value;
 }
+/* fx-e500vid round 2: the extended (upper) 128-byte bank, index 72h, data
+ * 73h (Intel 82371AB PIIX4 datasheet, Real Time Clock: the extended RAM
+ * bank, enabled by RTCCFG U128E; the ICH families keep 72h/73h). The
+ * Armada E500's APM BIOS keeps its state there (INT 15h 5300h at
+ * F000:72B6: out 72h,al; in al,73h). One index/data cycle with interrupts
+ * off, like the standard bank; the standard index is selected again after
+ * it, for a chipset that aliases 72h/73h onto 70h/71h. */
+uint8_t fs_cmos_bios_upper(uint8_t index, bool write, uint8_t value)
+{
+    rtc_begin(0);
+    outb(0x72, index);
+    if (write) outb(0x73, value);
+    else value = inb(0x73);
+    rtc_end(0);
+    return value;
+}
+/* fx-e500in (combined round): ACPI AML reads of the CMOS (acpi/platform.c),
+ * bank 0 through the standard accessor, bank 1 (the upper 128 bytes) through
+ * fs_cmos_bios_upper, which restores the native 70h index afterwards. Index
+ * bit 7 is masked on both banks: bank 0's is the NMI mask (fs_cmos_read
+ * keeps the native NMI policy), bank 1 has 128 bytes. */
+uint8_t fs_cmos_read_bank(unsigned bank, uint8_t index)
+{
+    index &= 0x7F;
+    return bank ? fs_cmos_bios_upper(index, false, 0) : fs_cmos_read(index);
+}

@@ -50,18 +50,49 @@ int main(void)
         refuse = allocations + fail; assert(!xf86_cursors_init(&screen, 64, 64, flags)); refuse = 0;
         assert(live == held && !cfg->cursor_info && !cfg->cursor_image && !instance.crtc_cursors && !instance.screens[0].cursor);
     }
-    scrn.vtSema = FALSE; assert(!xf86_cursors_init(&screen, 64, 64, flags)); scrn.vtSema = TRUE;
+    /* Registration precedes VT entry in nouveau ScreenInit. Keep the
+     * runtime callbacks blocked even after that registration succeeds. */
+    scrn.vtSema = FALSE;
+    assert(xf86_cursors_init(&screen, 64, 64, flags));
+    unsigned pre_vt_calls = calls;
+    CARD8 pre_vt_image[1024] = {0};
+    cfg->cursor_info->ShowCursor(&scrn);
+    cfg->cursor_info->LoadCursorImage(&scrn, pre_vt_image);
+    cfg->cursor_info->SetCursorPosition(&scrn, 1, 1);
+    xf86_reload_cursors(&screen);
+    assert(calls == pre_vt_calls);
+    scrn.vtSema = TRUE;
+    xf86_cursors_fini(&screen);
+    assert(live == held && !cfg->cursor_info && !cfg->cursor_image && !instance.crtc_cursors);
+    /* xorg-server 1.7.7 xf86_cursors_init registers only: allowed before
+     * the driver holds the VT (xf86-video-intel 2.21.15 I830ScreenInit),
+     * reaching no CRTC hook then or at its release. */
+    scrn.vtSema = FALSE; calls = 0;
+    assert(xf86_cursors_init(&screen, 64, 64, flags) && cfg->cursor_info && instance.crtc_cursors);
+    xf86_cursors_fini(&screen); scrn.vtSema = TRUE;
+    assert(!calls && live == held && !cfg->cursor_info && !cfg->cursor_image && !instance.crtc_cursors &&
+           !instance.screens[0].cursor);
     assert(!xf86_cursors_init(&screen, 65, 64, flags));
-    a->rotation = RR_Rotate_90; assert(!xf86_cursors_init(&screen, 64, 64, flags)); a->rotation = RR_Rotate_0;
+    a->rotation = RR_Rotate_90 | RR_Rotate_0; assert(!xf86_cursors_init(&screen, 64, 64, flags)); a->rotation = RR_Rotate_0;
     assert(xf86_cursors_init(&screen, 64, 64, flags));
     xf86CursorInfoPtr info = cfg->cursor_info;
     assert(info && instance.screens[0].cursor == info && info->UseHWCursor && info->UseHWCursorARGB);
-    XddxCursorBits probe_bits = {.width=64,.height=64};
+    /* fx-chromeh6 part 6 (review r1 finding 20): a hotspot off the origin and
+     * unequal on the two axes, so swapped or ignored fields fail */
+    XddxCursorBits probe_bits = {.width=64,.height=64,.xhot=3,.yhot=5};
     struct _CursorStub probe = {.bits=&probe_bits};
     assert(info->UseHWCursor(&screen,&probe) && info->UseHWCursorARGB(&screen,&probe));
-    assert(!cfg->cursor); /* native preflight retains no X cursor resource */
+    /* fx-chromeh6 part 3: an accepted offer stores the registration's copy
+     * of its size and hotspot in xf86_config->cursor (1.7.7
+     * xf86_use_hw_cursor; modesetting's drmmode_show_cursor reads the
+     * hotspot); the native preflight still retains no X cursor resource. */
+    CursorPtr offered = cfg->cursor;
+    assert(offered && offered != &probe && offered->bits && offered->bits != &probe_bits &&
+           offered->bits->width == 64 && offered->bits->height == 64 && offered->bits->xhot == 3 &&
+           offered->bits->yhot == 5);
     probe_bits.width=65;
     assert(!info->UseHWCursor(&screen,&probe) && !info->UseHWCursorARGB(&screen,&probe));
+    assert(cfg->cursor == offered && offered->bits->width == 64); /* a refused offer changes nothing */
     assert(!xf86_cursors_init(&screen, 64, 64, flags));
     CARD8 mono[1024] = {0x0b};
     info->SetCursorPosition(&scrn, 1, 1); info->ShowCursor(&scrn);
@@ -107,7 +138,7 @@ int main(void)
     unsigned before = calls; scrn.vtSema = FALSE;
     info->ShowCursor(&scrn); info->HideCursor(&scrn); info->LoadCursorImage(&scrn, mono);
     info->SetCursorPosition(&scrn, 0, 0); xf86_reload_cursors(&screen); assert(calls == before);
-    scrn.vtSema = TRUE; a->transform_in_use = TRUE; xf86_reload_cursors(&screen); assert(calls == before); a->transform_in_use = FALSE;
+    scrn.vtSema = TRUE; a->rotation = 0; xf86_reload_cursors(&screen); assert(calls == before); a->rotation = RR_Rotate_0;
     bits.width = 65; info->LoadCursorARGB(&scrn, &view); assert(calls == before); bits.width = 3;
     info->SetCursorPosition(&scrn, 0x7fffffff, 0); assert(calls == before);
     /* A fault in the first head cannot dispatch an upload to the second. */
@@ -115,10 +146,14 @@ int main(void)
     info->LoadCursorImage(&scrn, mono); assert(calls == 1 && loaded[1] == second_loads && instance.fault);
     before = calls; xf86_reload_cursors(&screen); assert(calls == before);
     instance.fault = NULL; fail_call = 0;
-    xf86_cursors_fini(&screen); assert(live == held && !instance.crtc_cursors && !cfg->cursor_info && !instance.screens[0].cursor);
+    xf86_cursors_fini(&screen); assert(live == held && !instance.crtc_cursors && !cfg->cursor_info && !cfg->cursor && !instance.screens[0].cursor);
     xf86_cursors_fini(&screen);
-    assert(xf86_cursors_init(&screen, 64, 64, flags)); xf86CrtcDestroy(b);
-    assert(!cfg->cursor_info && !instance.crtc_cursors);
+    assert(xf86_cursors_init(&screen, 64, 64, flags));
+    /* Detaching the head drops the configuration's offered cursor with the
+     * registration that owns it. */
+    probe_bits.width = 64; assert(cfg->cursor_info->UseHWCursor(&screen,&probe) && cfg->cursor);
+    xf86CrtcDestroy(b);
+    assert(!cfg->cursor_info && !cfg->cursor && !instance.crtc_cursors);
     xf86CrtcDestroy(a); xfree(cfg->crtc); xfree(cfg); assert(!live);
     /* Teardown before raw owner heap reclamation, even after failed init. */
     privates[xf86CrtcConfigPrivateIndex].ptr = NULL; instance.alloc_owner = 7;

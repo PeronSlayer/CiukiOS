@@ -1,0 +1,31 @@
+--- a/glide2x/sst1/glide/src/gsst.c
++++ b/glide2x/sst1/glide/src/gsst.c
+@@ -1,3 +1,8 @@
++/* CiukiOS listed change, 2026-12-21 (sdk/voodoo/glide/PATCHES.md, patch 0009):
++ * Use actual owned buffer counts and completed display selection in the copied platform.
++ * Notice required by the 3DFX GLIDE Source Code General Public License,
++ * section 3.2(d): this file was changed by the CiukiOS project on the date
++ * above; the change is listed in sdk/voodoo/glide/PATCHES.md. */
+ /*
+ ** THIS SOFTWARE IS SUBJECT TO COPYRIGHT PROTECTION AND IS OFFERED ONLY
+ ** PURSUANT TO THE 3DFX GLIDE GENERAL PUBLIC LICENSE. THERE IS NO RIGHT
+@@ -569,7 +574,7 @@
+                   nColBuffers, nAuxBuffers));
+   GR_CHECK_F("grSstWinOpen", !gc, "no SST selected as current (gc==NULL)");
+ 
+-#if (GLIDE_PLATFORM & GLIDE_HW_SST1)
++#if (GLIDE_PLATFORM & GLIDE_HW_SST1) && !defined(CIUKI_GLIDE_SEAM)
+   /* The current init code does not do triple buffering, and we would
+    * have the same bug as v2 for lfb reads when triple buffering if 
+    * we added this back.
+@@ -753,6 +758,10 @@
+                        nColBuffers, nAuxBuffers,
+                        &xres, &yres, &fbStride, _GlideRoot.GCs[_GlideRoot.current_sst].vidTimings );
+   if ( !rv ) goto BAILOUT;
++#ifdef CIUKI_GLIDE_SEAM
++  nColBuffers = ciuki_glide_color_buffers();
++  nAuxBuffers = ciuki_glide_aux_buffers();
++#endif
+   GDBG_INFO((gc->myLevel, 
+              "  Video init succeeded. xRes = %.04d, yRes = %.04d\n",
+              xres, yres ));

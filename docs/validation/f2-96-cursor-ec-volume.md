@@ -1,6 +1,6 @@
 # f2-96 — one pointer on screen; the ThinkPad volume keys reach the mixer again
 
-Directive: [f2-96](../directives/f2-96-cursor-duplicate-ec-volume-keys.md).
+Directive: f2-96 (`docs/directives/f2-96-cursor-duplicate-ec-volume-keys.md`, in git history).
 Written 2026-10-22 by the implementer (Claude agent, worktree `wt/f2-96`).
 Host evidence only; the T23 trial belongs to the lead.
 

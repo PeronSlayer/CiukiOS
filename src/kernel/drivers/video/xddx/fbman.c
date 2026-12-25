@@ -18,13 +18,77 @@ static int aligned(int offset,int granularity)
     int rem=offset%granularity, add=rem ? granularity-rem : 0;
     return offset > INT_MAX-add ? INT_MAX : offset+add;
 }
+int xddx_fbman_hold(struct xddx *p, const void *identity)
+{
+    if (!p || p != xddx_current || !identity) return -22;
+    if (p->framebuffer_owner || p->scanout_owner || p->allocator_callbacks || p->mapping_callbacks) return -16;
+    bool found = false;
+    for (unsigned i = 0; i < XDDX_MAX_SCREENS; ++i)
+        if (p->current == &p->screens[i]) found = true;
+    if (!found || p->state != XDDX_ACTIVE || p->fault || !p->current->open ||
+        !p->current->scrn || p->current->scrn->pScreen != &p->current->screen) return -13;
+    /* No eviction/sync callbacks while preparing a native record. The
+     * physical owner still supplies the exact retained VRAM/MMIO resources.
+     * Check every cached screen, not just the currently active one. */
+    for (unsigned i = 0; i < XDDX_MAX_SCREENS; ++i) {
+        const struct xddx_screen *s = &p->screens[i];
+        if (s->linears || s->areas || s->mono_pattern || s->mono_original_valid || s->exa) return -16;
+    }
+    p->framebuffer_owner = identity;
+    return 0;
+}
+int xddx_fbman_release(struct xddx *p, const void *identity)
+{
+    if (!p || p != xddx_current || !identity) return -22;
+    if (p->framebuffer_owner != identity) return -13;
+    /* Cleanup authority survives admission/generation loss. The physical
+     * caller has already proved completion and detached every native user. */
+    p->framebuffer_owner = NULL;
+    return 0;
+}
+int xddx_scanout_hold(struct xddx *p, const void *identity)
+{
+    if (!p || p != xddx_current || !identity) return -22;
+    if (p->framebuffer_owner || p->scanout_owner || p->allocator_callbacks ||
+        p->mapping_callbacks || p->event_dispatch) return -16;
+    if (p->state != XDDX_ACTIVE || p->fault || p->engine_timeouts ||
+        !p->current || !p->current->open || !p->current->scrn ||
+        !p->current->scrn->vtSema) return -13;
+    p->scanout_owner = identity;
+    return 0;
+}
+int xddx_scanout_release(struct xddx *p, const void *identity)
+{
+    if (!p || p != xddx_current || !identity) return -22;
+    if (p->mapping_callbacks || p->event_dispatch) return -16;
+    if (p->scanout_owner != identity) return -13;
+    /* Caller has withdrawn every CPU publication. A fault is not a veto
+     * on dropping this reference; normal close still needs its idle proof. */
+    p->scanout_owner = NULL;
+    return 0;
+}
 Bool xf86InitFBManagerLinear(ScreenPtr pScreen,int offset,int size)
 {
     struct xddx_screen *s=screen(pScreen);
     struct xddx *p=xddx_current;
-    if (!s || s->linears || offset < 0 || size <= 0 || offset > INT_MAX-size ||
+    /* OpenChrome initializes its BO manager before fbScreenInit publishes
+     * the root pixels. Its retained PCI maps live in the multi-aperture
+     * ledger, not the legacy fb_map slot. Only the bound framebuffer BAR
+     * proves the interval; another register or unrelated WC map cannot. */
+    uint64_t bytes=p ? p->fb_bytes : 0;
+    bool mapped=p && p->fb_map;
+    if (p && p->sv->physical_read) {
+        bool found=false;
+        for (unsigned i=0;i<32;i++)
+            if (p->maps[i].address && p->maps[i].kind==XDDX_MAP_FRAMEBUFFER &&
+                p->maps[i].physical==p->pci.bar0) {
+                if (found) return FALSE;
+                found=true; mapped=true; bytes=p->maps[i].bytes;
+            }
+    }
+    if (!s || p->framebuffer_owner || s->linears || offset < 0 || size <= 0 || offset > INT_MAX-size ||
         s->scrn->bitsPerPixel < 8 || s->scrn->bitsPerPixel > 32 || (s->scrn->bitsPerPixel & 7) ||
-        !p->fb_map || (uint64_t)(offset+size)*(s->scrn->bitsPerPixel/8) > p->fb_bytes) return FALSE;
+        !mapped || (uint64_t)(offset+size)*(s->scrn->bitsPerPixel/8) > bytes) return FALSE;
     s->linear_start=offset;s->linear_end=offset+size;
     return TRUE;
 }
@@ -32,7 +96,7 @@ FBLinearPtr xf86AllocateOffscreenLinear(ScreenPtr pScreen,int length,int granula
                                        MoveLinearCallbackProcPtr moveCB,RemoveLinearCallbackProcPtr removeCB,pointer privData)
 {
     struct xddx_screen *s=screen(pScreen);
-    if (!s || length <= 0 || granularity < 0 || s->linear_end <= s->linear_start) return NULL;
+    if (!s || xddx_current->framebuffer_owner || length <= 0 || granularity < 0 || s->linear_end <= s->linear_start) return NULL;
     int offset=aligned(s->linear_start,granularity);
     struct xddx_linear **at=&s->linears;
     while (*at) {
@@ -48,9 +112,38 @@ FBLinearPtr xf86AllocateOffscreenLinear(ScreenPtr pScreen,int length,int granula
     node->next=*at;*at=node;
     return &node->record;
 }
+/* fx-i740 round 3: the first framebuffer byte past every linear (and so every
+ * area and the borrowed mono pattern, which live in linears) of the port's
+ * screens; 0 when none. Read-only, existing display reservation held. A 3D
+ * session of the same owner places its planes at or above it. */
+uint32_t xddx_fbman_end(const struct xddx *p)
+{
+    return xddx_fbman_end_except(p, NULL);
+}
+/* fx-gpuedges E1: the same end without one area's storage (an i740 resident
+ * band the 3D OPEN retires through the presenter's prepare step before it
+ * places its planes). An area that is not this port's counts as none. */
+uint32_t xddx_fbman_end_except(const struct xddx *p, const FBArea *skip)
+{
+    uint64_t end = 0;
+    if (!p) return 0;
+    for (unsigned i = 0; i < XDDX_MAX_SCREENS; ++i) {
+        const struct xddx_screen *s = &p->screens[i];
+        unsigned cpp = s->scrn && s->scrn->bitsPerPixel >= 8 ? (unsigned)s->scrn->bitsPerPixel / 8u : 0;
+        const FBLinear *skipped = NULL;
+        for (const struct xddx_area *a = s->areas; a && skip; a = a->next)
+            if (&a->record == skip) skipped = a->storage;
+        for (const struct xddx_linear *n = s->linears; n && cpp; n = n->next) {
+            if (&n->record == skipped) continue;
+            uint64_t e = ((uint64_t)(unsigned)n->record.offset + (unsigned)n->record.size) * cpp;
+            if (e > end) end = e;
+        }
+    }
+    return end > UINT32_MAX ? UINT32_MAX : (uint32_t)end;
+}
 void xf86FreeOffscreenLinear(FBLinearPtr area)
 {
-    if (!area || !xddx_current) return;
+    if (!area || !xddx_current || xddx_current->framebuffer_owner) return;
     for(unsigned i=0;i<XDDX_MAX_SCREENS;i++) {
         struct xddx_linear **at=&xddx_current->screens[i].linears;
         for(;*at;at=&(*at)->next) if (&(*at)->record==area) {
@@ -60,7 +153,7 @@ void xf86FreeOffscreenLinear(FBLinearPtr area)
 }
 Bool xf86ResizeOffscreenLinear(FBLinearPtr area,int size)
 {
-    if (!area || size <= 0 || !xddx_current) return FALSE;
+    if (!area || size <= 0 || !xddx_current || xddx_current->framebuffer_owner) return FALSE;
     for(unsigned i=0;i<XDDX_MAX_SCREENS;i++) {
         struct xddx_screen *s=&xddx_current->screens[i];
         for(struct xddx_linear *n=s->linears;n;n=n->next) if (&n->record==area) {
@@ -76,7 +169,7 @@ Bool xf86QueryLargestOffscreenLinear(ScreenPtr pScreen,int *size,int granularity
     (void)priority;
     if (size) *size=0;
     struct xddx_screen *s=screen(pScreen);
-    if (!s || !size || granularity < 0 || s->linear_end <= s->linear_start) return FALSE;
+    if (!s || xddx_current->framebuffer_owner || !size || granularity < 0 || s->linear_end <= s->linear_start) return FALSE;
     int offset=aligned(s->linear_start,granularity),best=0;
     for(struct xddx_linear *n=s->linears;n;n=n->next) {
         if (n->record.offset-offset>best)best=n->record.offset-offset;
@@ -87,6 +180,7 @@ Bool xf86QueryLargestOffscreenLinear(ScreenPtr pScreen,int *size,int granularity
 }
 void xddx_fbman_fini(struct xddx_screen *s)
 {
+    if (!s || (xddx_current && xddx_current->framebuffer_owner)) return;
     while(s->areas) {struct xddx_area *n=s->areas;s->areas=n->next;xfree(n);}
     s->mono_pattern=NULL;
     s->mono_original_valid=false;
@@ -118,7 +212,7 @@ static unsigned char *framebuffer(struct xddx_screen *s,uint64_t *bytes)
 }
 static bool area_pool(struct xddx_screen *s)
 {
-    if(!s || !xddx_driver_offscreen())return false;
+    if(!s || !xddx_current || xddx_current->framebuffer_owner || !xddx_driver_offscreen())return false;
     int pitch=s->scrn->displayWidth,bpp=s->scrn->bitsPerPixel;
     int top=s->scrn->virtualY>s->offscreen.y1?s->scrn->virtualY:s->offscreen.y1;
     int end=s->offscreen.y2;
@@ -146,7 +240,7 @@ FBAreaPtr xf86AllocateOffscreenArea(ScreenPtr p,int w,int h,int granularity,
 }
 void xf86FreeOffscreenArea(FBAreaPtr area)
 {
-    if(!area || !xddx_current)return;
+    if(!area || !xddx_current || xddx_current->framebuffer_owner)return;
     for(unsigned i=0;i<XDDX_MAX_SCREENS;i++) {
         struct xddx_screen *s=&xddx_current->screens[i];
         struct xddx_area **at=&s->areas;
@@ -159,7 +253,7 @@ void xf86FreeOffscreenArea(FBAreaPtr area)
 }
 Bool xf86ResizeOffscreenArea(FBAreaPtr area,int w,int h)
 {
-    if(!area || !xddx_current)return FALSE;
+    if(!area || !xddx_current || xddx_current->framebuffer_owner)return FALSE;
     for(unsigned i=0;i<XDDX_MAX_SCREENS;i++) {
         struct xddx_screen *s=&xddx_current->screens[i];
         for(struct xddx_area *n=s->areas;n;n=n->next)if(&n->record==area) {
@@ -200,6 +294,7 @@ int xddx_fbman_pattern(struct xddx_screen *s,const uint8_t rows[8],int *x,int *y
 int xddx_fbman_restore_pattern(struct xddx_screen *s)
 {
     if(!s || !xddx_current || xddx_current->fault)return -5;
+    if(xddx_current->framebuffer_owner)return -16;
     if(!s->mono_original_valid)return 0;
     uint64_t bytes=0;
     volatile unsigned char *bits=framebuffer(s,&bytes);

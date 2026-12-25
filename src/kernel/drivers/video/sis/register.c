@@ -19,7 +19,11 @@
 #include "../../../fs/vfs.h"
 #include "../../../fs/vfs_table_pages.h"
 #include "sis.h"
+#include "../resident_heap.h"
+#include "../../../../../third_party/xf86-video-sis-0.12.0/ciuki/sis_port.h"
+static struct resident_heap resident;
 #include "sis3d.h"
+#include "sis315_3d_gl.h"
 
 #include "../render3d.h"
 #include "../accel_recovery.h"
@@ -27,8 +31,13 @@ static const struct render3d_family render_family = {
     .status=R3D_UNQUALIFIED, .potential_units=2, .potential_texture_size=1024,
     .backend=sis3d_backend
 };
-static const struct render3d_family software_family = {
-    .status=R3D_SOFTWARE_ONLY
+/* fx-sis315 round 3 (lead decision 2026-11-28): the 315/330 3D path is admitted with the same
+ * first-use functional test and fault containment as the other admitted families
+ * (sis315_3d_gl.c); hardware evidence E1-E13 stays the ledger's qualification. Class 0x200
+ * (PCI 0310/0315, E1) has no ICD grammar: its session plan refuses it (sis315_3d_class). */
+static const struct render3d_family sis315_family = {
+    .status=R3D_UNQUALIFIED, .potential_units=2, .potential_texture_size=2048,
+    .backend=sis315_3d_backend
 };
 
 static const struct display_match matches300[] = {
@@ -83,12 +92,66 @@ static int cursor_off(void *ctx)
     engine.cpu_safe=false;
     return -EIO;
 }
+static int resident_release(void *ctx);   /* fx-gpuedges E2: a published heap goes back through it */
+static uint32_t resident_rows(void *ctx,uint32_t *first)
+{
+    struct sis_engine *s=ctx;
+    if(!s->active || s->quarantined || !s->ddx)return 0;
+    const bool published=resident_heap_live(&resident);
+    uint32_t begin=0,end=resident_heap_rows(&resident,&begin);
+    if(end && sis_port_resident_rows(s->ddx,end)) {
+        /* fx-gpuedges E2: a heap the DDX accepted at an earlier query may hold the scanout (flip): it goes
+         * back only through resident_release (sync, display homed to row 0, retrace, then the release), as
+         * upstream homes the frame before off-screen memory returns (xorg-server 1.7.7 xf86DGA.c
+         * xf86SetDGAMode: SetMode(NULL) -> AdjustFrame before EnableDisableFBAccess(TRUE)); a give-back
+         * that cannot be proved quarantines the claim (never offered or reused). A heap claimed by this
+         * query and refused at once was never published: released as before. */
+        if(!published)(void)resident_heap_release(&resident,s->cpu_safe);
+        else if(resident_release(ctx))(void)resident_heap_release(&resident,false);
+        end=begin=0;
+    }
+    s->resident_first=begin;s->resident_end=end;
+    if(first)*first=begin;
+    return end;
+}
+static uint8_t *resident_cpu(void *ctx,uint32_t *first,uint32_t *end,uint32_t *pitch)
+{
+    if(!resident_rows(ctx,first))return NULL;
+    return resident_heap_cpu(&resident,first,end,pitch);
+}
+static void scanout_home(void *ctx)
+{
+    struct sis_engine *s=ctx;
+    if(registers && s->ddx)sis_port_scanout_home(s->ddx);
+}
+static int flip(void *ctx,uint32_t row,bool wait)
+{
+    struct sis_engine *s=ctx;
+    if(!s->active || s->quarantined || !s->ddx)return -EIO;
+    if(row && (!resident_heap_live(&resident) || row<s->resident_first ||
+       (uint64_t)row+s->fb.height>s->resident_end))return -EINVAL;
+    int e=sis_port_adjust_frame(s->ddx,row);
+    return e?e:wait?sis_wait_vblank(s):0;
+}
+static int resident_release(void *ctx)
+{
+    if(!resident.initialized || resident.claim<0)return 0;
+    struct sis_engine *s=ctx;
+    int e=sis_sync(ctx);
+    if(!e)scanout_home(ctx);
+    if(!e)e=sis_wait_vblank(ctx);
+    if(!e && s->ddx)e=sis_port_resident_rows(s->ddx,0);
+    if(e)return e;
+    s->resident_first=s->resident_end=0;
+    return resident_heap_release(&resident,s->cpu_safe);
+}
 static const struct accel_ops ops={
     .ctx=&engine,.sync=sis_sync,.copy_rect=sis_copy,.fill_rect=sis_fill,
     .pattern_rect=sis_pattern,.cursor_set=sis_cursor_set,.cursor_move=sis_cursor_move,
     .cursor_show=sis_cursor_show,.stop=runtime_stop,.capabilities=sis_capabilities,
     .cpu_ready=sis_cpu_ready,.set_pause=sis_pause,.cursor_off=cursor_off,
-    .wait_vblank=sis_wait_vblank,.dpms=sis_dpms
+    .wait_vblank=sis_wait_vblank,.dpms=sis_dpms,.flip=flip,.panic_home=scanout_home,
+    .offscreen=resident_rows,.offscreen_cpu=resident_cpu,.resident_release=resident_release
 };
 static bool safe_extent(uint32_t base,uint32_t size)
 {
@@ -231,7 +294,12 @@ static void cleanup(void)
 }
 static int runtime_stop(void *ctx)
 {
+    /* fx-sis315: a 3D session ends first:
+     * its DRM client, the idle proof, the hand-back and the release of its claim. */
+    int g=sis315_3d_stop();
+    if (g) { sis_quarantine(&engine,"sis315_3d_stop_failed"); return g; }
     int e=registers ? sis_sync(ctx) : engine.cpu_safe ? 0 : -EIO;
+    if(!e)e=resident_release(ctx);
     bool hidden=!registers || sis_cursor_hide(ctx);
     if (e || !hidden) {
         engine.cpu_safe=false; sis_quarantine(ctx,"stop_unproved");
@@ -316,6 +384,7 @@ static const struct accel_ops *start_with_io(const struct fb_device *d,const str
         if (!engine.reason || !strncmp(engine.reason,"pending",sizeof("pending"))) engine.reason="start_failed";
         return 0;
     }
+    resident_heap_init(&resident,d,engine.cursor_offset,32767,"sis-resident");
     return &ops;
 }
 static bool map_mio(void);
@@ -504,6 +573,7 @@ static bool map_mio(void)
 static const struct accel_ops *start(const struct fb_device *d,struct vfs *vfs)
 {
     sis3d_bind_vfs(vfs);
+    sis315_3d_bind_vfs(vfs);
     if (!authorized || !eligible(d)) return 0;
     cleanup();
     if (!map_resources()) { authorized=false; blocked=true; return 0; }
@@ -565,6 +635,11 @@ static int attempt_end(struct vfs *vfs)
 static int attempt_failed(struct vfs *vfs)
 { (void)vfs; authorized=false; blocked=true; return 0; }
 static void quarantine(const char *why) { blocked=true; sis_quarantine(&engine,why); }
+/* fx-sis315: the 3D session's view of the 315 provider (sis315_3d_gl.c). */
+struct sis_engine *sis315_3d_engine(void) { return engine.generation==SIS_315 ? &engine : 0; }
+const struct pci_func *sis315_3d_pci(void) { return engine.generation==SIS_315 ? gpu : 0; }
+bool sis315_3d_blocked(void) { return blocked; }
+void sis315_3d_quarantine(const char *why) { quarantine(why); }
 /* Only a shared-3D-owner charge earns a bounded fresh production activation.
  * fbdev calls recover only after our stop has proved idle and released access. */
 static unsigned recoveries;
@@ -638,10 +713,10 @@ static int cursor_test(const struct accel_ops *a,uint64_t deadline,bool (*cancel
     return e;
 }
 #include "modes.inc"
-#define SIS_DRIVER(id_,name_,matches_,probe_,marker_,family_,three_,mask_) { \
+#define SIS_DRIVER(id_,name_,matches_,probe_,marker_,family_,three_,mask_,...) { \
     .modes=&modes,.mode_adapter=mode_adapter,.render3d=family_,.id=id_,.claim_prefix="sis",.attempt_files={"accel.cfg",marker_,three_},.attempt_3d_mask=mask_,.name=name_,.matches=matches_,.match_count=ARRAY_SIZE(matches_),.framebuffer_bar=0, \
     .probe=probe_,.eligible=eligible,.start=start,.fallback=fallback, \
-    .attempt_begin=attempt_begin,.attempt_end=attempt_end,.attempt_failed=attempt_failed, \
+    .attempt_begin=attempt_begin,.attempt_end=attempt_end,.attempt_failed=attempt_failed,__VA_ARGS__ \
     .desktop_presented=sis3d_desktop_presented,.record=record,.quarantine=quarantine,.recoverable=recoverable,.recover=recover,.summary=summary,.snapshot=snapshot,.cursor_test=cursor_test }
 /* fx-kmod K2 (KM3, KM10.5, section 11): SIS.CKM's exit (both providers share this engine state)
  * returns the kernel MMIO windows this load reserved once and kept across stops: registers, the
@@ -654,6 +729,7 @@ extern void sis3d_module_release(void);
 extern int sis3d_probe_join(void);
 void sis_module_exit(void)
 {
+    resident_heap_destroy(&resident);
     (void)sis3d_probe_join();
     if (!registers && !cursor_mapping && !vga_mapping && reg_claim<0 && port_claim<0 && scratch_claim<0 &&
         color_claim<0 && mono_claim<0 && vga_claim<0 && mio_claim<0) {
@@ -663,6 +739,9 @@ void sis_module_exit(void)
         reg_window=cursor_window=vga_window=0; frame_capacity=0;
     }
     sis3d_module_release();
+    sis315_3d_module_release();
 }
-const struct display_driver sis300_driver=SIS_DRIVER("sis300","SiS 300 / 540 / 630",matches300,probe300,"sis300.cfg",&render_family,"accel-3d-sis300-1039-%04x.cfg",1u<<2);
-const struct display_driver sis315_driver=SIS_DRIVER("sis315","SiS 315 / 330",matches315,probe315,"sis315.cfg",&software_family,0,0);
+const struct display_driver sis300_driver=SIS_DRIVER("sis300","SiS 300 / 540 / 630",matches300,probe300,"sis300.cfg",&render_family,"accel-3d-sis300-1039-%04x.cfg",1u<<2,);
+/* fx-sis315 round 3: the 3D attempt file guards 3D only (attempt_3d_mask bit 2), and the session's
+ * marker of a stop under the presenter is retired outside it (attempt_retire). */
+const struct display_driver sis315_driver=SIS_DRIVER("sis315","SiS 315 / 330",matches315,probe315,"sis315.cfg",&sis315_family,"accel-3d-sis315-1039-%04x.cfg",1u<<2,.attempt_retire=sis315_3d_attempt_retire,);

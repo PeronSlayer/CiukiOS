@@ -1,6 +1,6 @@
 # fx-reboot43: restart fallback after the terminal disk fence
 
-Research checked on 2026-11-13. Directive: `docs/directives/fx-reboot43.md`.
+Research checked on 2026-11-13. Directive: `docs/directives/fx-reboot43.md` (in git history).
 
 ## Evidence and prior history
 

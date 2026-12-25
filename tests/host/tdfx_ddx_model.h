@@ -34,9 +34,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include "tdfx_port.h"
 
 #define CHIP_BAR0 0xE0000000u   /* registers, 32 MiB */
+#define CHIP_REGWIN_BYTES 0x2000000u   /* BAR0 register window (fx-integfix11: reserved whole) */
+#define CHIP_REGWIN_SHADOW 4096u       /* its accessible first page */
 #define CHIP_BAR1 0xE8000000u   /* linear frame buffer */
 #define CHIP_IO 0xD000u         /* I/O registers, 256 ports */
 #define R_STATUS 0x00u
@@ -72,6 +75,9 @@ struct chip {
     uint32_t io[64];             /* I/O registers 00h-FFh as dwords (B0h-DFh: VGA) */
     uint32_t fifo[64];           /* command FIFO / AGP registers at 80000h */
     uint32_t r2d[128];           /* 2D registers at 100000h (launch area 80h, pattern 100h) */
+    /* fx-tdfxfin Part 11: VSA-100 3D registers at 200000h that the original
+     * SLI/AA state transaction reads back (sliCtrl, aaCtrl, chipMask) */
+    uint32_t r3d[256];
     uint32_t dac[512];
     uint32_t config[64];
     /* fx-tdfxall: slave dies (die_config[1..3]; function 0 is config[]),
@@ -85,13 +91,20 @@ struct chip {
     bool ar_data;
     uint8_t pel_mask, pal[768];
     unsigned pal_read, pal_write, pal_read_phase, pal_write_phase;
-    uint8_t *vram, vga[0x10000], regwin[4096];
+    /* fx-integfix11: BAR0 is a 32 MiB register window. It is reserved as one
+     * (chip_regwin) so no other object can lie inside it: the shared server
+     * treats a staging buffer inside the register window as device memory
+     * (xddx/server.c device_buffer, fx-ddxmga), and with a 4 KiB stand-in the
+     * 32-bit build's heap followed it, so XAA's malloc'd scanline buffers
+     * took MMIO writes. The first 4 KiB stay accessible as before; the rest
+     * faults on any direct access. */
+    uint8_t *vram, vga[0x10000], *regwin;
     /* command FIFO consumption */
     uint32_t rdptr;
     /* host data of the current host-to-screen command */
     struct chip_host { bool active; int x, y, w, h, row, skip; unsigned words, word; } host;
     /* behaviour switches */
-    bool hang_engine, rom_present, config_absent;
+    bool hang_engine, rom_present, config_absent, recover_on_reset, dead_misc;
     uint8_t rom[0x10000];
     /* picture evidence: writes that change or interrupt the scanout */
     unsigned pll_writes, dacmode_changes, vidcfg_changes, geometry_changes, vgainit_changes, palette_writes,
@@ -364,6 +377,7 @@ static void chip_vga_out(struct chip *c, uint16_t port, uint8_t v)
 /* ---- I/O registers (BAR2 ports and BAR0 + 0..FFh) ---- */
 static uint32_t chip_io_read(struct chip *c, uint32_t off)
 {
+    if (c->dead_misc && off == R_MISCINIT0) return UINT32_MAX;
     unsigned dw = off >> 2;
     if (off == R_STATUS) {
         chip_fifo_run(c);
@@ -379,6 +393,12 @@ static void chip_io_write(struct chip *c, uint32_t off, uint32_t v)
     uint32_t old = c->io[dw];
     switch (off) {
     case R_STATUS: return; /* read-only */
+    case R_MISCINIT0:
+        if (c->recover_on_reset && (v & 0x23u) == 0x23u) {
+            c->hang_engine = false;
+            memset(c->r2d, 0, sizeof(c->r2d));
+        }
+        break;
     case R_PLLCTRL0: c->pll_writes++; break;
     case R_DACMODE: if (old != v) c->dacmode_changes++; break;
     case R_VIDPROCCFG: if ((old ^ v) & ~CURSOR_EN) c->vidcfg_changes++; break;
@@ -450,6 +470,7 @@ static uint32_t sv_reg_read(void *ctx, uint32_t offset, unsigned width)
         chip_fifo_run(c);
         v = (offset - 0x80000) == F_RDPTRL0 ? c->rdptr : (offset - 0x80000) == F_DEPTH0 ? 0 : c->fifo[(offset - 0x80000) >> 2];
     } else if (offset >= 0x100000 && offset < 0x100200) v = c->r2d[(offset - 0x100000) >> 2];
+    else if (offset >= 0x200000 && offset < 0x200400) v = c->r3d[(offset - 0x200000) >> 2];
     else CHIP_BAD(c, "mmio read 0x%x", offset);
     chip_trace(c, T_MMIO_R, (uint8_t)width, offset, v);
     return v;
@@ -474,12 +495,13 @@ static void sv_reg_write(void *ctx, uint32_t offset, unsigned width, uint32_t v)
             else c->out_of_bounds = true;
         }
     } else if (offset >= 0x100000 && offset < 0x100200) chip_2d_write(c, (offset - 0x100000) >> 2, v);
+    else if (offset >= 0x200000 && offset < 0x200400) c->r3d[(offset - 0x200000) >> 2] = v;
     else CHIP_BAD(c, "mmio write 0x%x", offset);
 }
 static int sv_map(void *ctx, enum xddx_map_kind kind, uint64_t physical, uint32_t bytes, void **out)
 {
     struct chip *c = ctx;
-    if (kind == XDDX_MAP_REGISTERS && physical == CHIP_BAR0 && bytes == 0x2000000u) { c->maps[kind]++; *out = c->regwin; return 0; }
+    if (kind == XDDX_MAP_REGISTERS && physical == CHIP_BAR0 && bytes == CHIP_REGWIN_BYTES) { c->maps[kind]++; *out = c->regwin; return 0; }
     if (kind == XDDX_MAP_FRAMEBUFFER && physical == CHIP_BAR1 && bytes == 2 * c->vram_bytes) { c->maps[kind]++; *out = c->vram; return 0; }
     if (kind == XDDX_MAP_VGA && physical == 0xA0000 && bytes == 0x10000) { c->maps[kind]++; *out = c->vga; return 0; }
     c->bad_map = true;
@@ -538,11 +560,18 @@ __attribute__((unused)) static void chip_display(const struct chip *c, struct ch
 /* A booted adapter in a VBE linear mode set by the firmware. */
 __attribute__((unused)) static void chip_init(struct chip *c, uint16_t device, uint16_t subdevice, uint32_t vram_bytes)
 {
-    uint8_t *vram = c->vram;
+    uint8_t *vram = c->vram, *regwin = c->regwin;
     struct chip_event *trace = c->trace;
     unsigned capacity = c->capacity;
     memset(c, 0, sizeof(*c));
     c->trace = trace; c->capacity = capacity;
+    if (!regwin) {
+        void *window = mmap(NULL, CHIP_REGWIN_BYTES, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (window == MAP_FAILED || mprotect(window, CHIP_REGWIN_SHADOW, PROT_READ | PROT_WRITE)) abort();
+        regwin = window;
+    }
+    memset(regwin, 0, CHIP_REGWIN_SHADOW);
+    c->regwin = regwin;
     c->device = device; c->subdevice = subdevice; c->vram_bytes = vram_bytes;
     c->vram = vram ? realloc(vram, vram_bytes) : malloc(vram_bytes);
     if (!c->vram) abort();

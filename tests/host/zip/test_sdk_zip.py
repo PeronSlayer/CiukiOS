@@ -17,7 +17,8 @@ ROOT = Path(__file__).resolve().parents[3]
 
 class SDKZip(unittest.TestCase):
     def test_target_family_and_wrapper(self):
-        sdk = Path(os.environ['CIUKI_SDK'])
+        # The tree's installed SDK, as every other i686 host test; CIUKI_SDK overrides it (fx-integfix11).
+        sdk = Path(os.environ.get('CIUKI_SDK', ROOT / 'build/tools/ciuki-sdk'))
         manifest = json.loads((sdk / 'manifest.json').read_text())
         (ROOT / 'build/host').mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='xf6-sdk-', dir=ROOT / 'build/host') as tmp:
@@ -41,7 +42,12 @@ class SDKZip(unittest.TestCase):
             subprocess.run([manifest['tools']['llvm-ar']['path'], 'rcsD', str(lib / 'libzip.a'), *map(str, objects)], check=True)
             for unit in ('zip.c', 'app.c', 'files.c'):
                 subprocess.run(['nice', '-n', '19', clang, *manifest['flags'], '-Werror', '-nostdinc',
-                                '-isystem', resource, '-I', str(inc), '-c', str(ROOT / 'apps/files' / unit),
+                                '-isystem', resource,
+                                # Compile the integration head against its current ABI/overlay;
+                                # the read-only installed SDK can predate desktop records.
+                                '-I', str(ROOT / 'sdk/sysroot-overlay/include'),
+                                '-I', str(ROOT / 'src/kernel/include'),
+                                '-I', str(inc), '-c', str(ROOT / 'apps/files' / unit),
                                 '-o', str(out / ('files-' + unit + '.o'))], check=True)
             # Inspect every external strong definition, including the FreeType
             # archive whose gzip unit includes .c files. Weak symbols may co-exist.

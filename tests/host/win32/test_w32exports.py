@@ -8,6 +8,8 @@
   USER32 imports, the DirectX 5 DSETUP ordinals;
 * the import-closure tool on synthetic PEs (missing name, missing ordinal,
   wrong ordinal identity, broken forwarder, app-local precedence);
+* the msvcrt.dll names the GL and Glide module links may import: only what
+  the 32-bit Wine msvcrt.dll exports (fx-fixa);
 * the guard: every PE of the canonical image (build/f0/ciukios.img, or
   CIUKIOS_W32_CLOSURE_IMAGE) and of the private media when present
   (legacy/local/worms-cd, legacy/local/win32-play, build/downloads/win32;
@@ -244,6 +246,26 @@ class ClosureTool(unittest.TestCase):
         result = self.closure(system, media)
         self.assertEqual([r for r in result['unresolved'] if r['supported']], [])
         self.assertEqual(import_closure.main(['--system', str(system), '--media', str(media)]), 0)
+
+
+class ModuleCrtAllowList(unittest.TestCase):
+    """fx-fixa: the GL and Glide module links (sdk/gallium/profiles.py link_pe, scripts/win32/opengl32.py,
+    sdk/voodoo/glide/dll.py) turn an undefined C name into a msvcrt.dll import when
+    sdk/mesa/compat-pe/msvcrt-exports.json lists it. The list must therefore be the export table of
+    the 32-bit DLL: winebuild leaves out an entry whose -arch flag excludes i386 (`-arch=!i386
+    _copysignf`, the float <math.h> family, the win64 time functions)."""
+
+    def test_allow_list_names_only_i386_exports(self):
+        import hashlib
+        from scripts.win32 import crtdll
+        data = json.loads((ROOT / 'sdk/mesa/compat-pe/msvcrt-exports.json').read_text())
+        spec = ROOT / 'tests/host/win32/wine_specs/dlls/msvcrt/msvcrt.spec'
+        self.assertEqual(hashlib.sha256(spec.read_bytes()).hexdigest(), data['source_sha256'])
+        i386 = {name for _kind, name, _implementation in crtdll._spec('msvcrt')}
+        self.assertIn('_copysign', i386)
+        self.assertNotIn('_copysignf', i386)
+        self.assertEqual(sorted(set(data['exports']) - i386), [])
+        self.assertEqual(len(data['exports']), len(set(data['exports'])))
 
 
 def guard_media():

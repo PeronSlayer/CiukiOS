@@ -1,12 +1,15 @@
 /* Linux transport/scheduler adapter. All USER and queue policy is production.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #define _GNU_SOURCE
+#include "../../fullscreen_model_client.h"
 #include "../../../../sdk/win32/user32/internal.h"
+#include <ciuki/lease_input.h>
 #include <ciuki/present_abi.h>
 int w32_record_validate(const void *record, uint32_t bytes, _Bool win32); /* records.c */
 #include "../../../../apps/desktop/keymap.h"
 #include "../../../../apps/desktop/thread_input.h"
 static struct desk_thread_inputs *wg_input_server;
+static unsigned wg_input_requests;
 static int wg_input_error;
 #include <w32/controls.h>
 #include <w32/input_bridge.h>
@@ -38,6 +41,7 @@ UINT W32API SendInput(UINT,const void *,int);
 #include <pthread.h>
 #include <sched.h>
 #include <sys/syscall.h>
+#include <linux/futex.h>
 #include <ciuki/present_abi.h>
 #define CHECK(x)                                                               \
   do {                                                                         \
@@ -96,14 +100,17 @@ BOOL host_appearance_write(void *h,const void *data,DWORD bytes,DWORD *written) 
 BOOL host_appearance_flush(void *h) {
   return g23_files_enabled && (uintptr_t)h==0x732 && !g23_flush_failure;
 }
+/* Shared bitmap tests are also compiled by the dialogs/input consumers.
+ * Their file-service boundary is selected below; the test state stays in
+ * scope even when an enclosing harness supplies the module callbacks. */
+static const unsigned char *bmp_fixture;
+static DWORD bmp_fixture_bytes;
 #ifndef U32_TEST_EXTERNAL_MODULES
 /* tests/host/win32/dialogs supplies file, module and resource services. */
 #include "../../../../assets/cursors/hourglass.h"
 static const unsigned char *cursor_fixture;
 static DWORD cursor_fixture_bytes;
-/* fx-ddraw8: a .BMP file read through CreateFileA/ReadFile with a position. */
-static const unsigned char *bmp_fixture;
-static DWORD bmp_fixture_bytes, bmp_fixture_at;
+static DWORD bmp_fixture_at;
 static int g18_snapshot_fds[8];
 static unsigned g18_snapshot_closes,g18_snapshot_maps,g18_snapshot_unmaps;
 static int g18_snapshot(const char *);
@@ -253,12 +260,15 @@ BOOL W32API GlobalUnlock(HANDLE h) {
   return 0;
 }
 DWORD W32API GlobalSize(HANDLE h) { return h ? ((DWORD *)h)[-7] : 0; }
+/* fx-pointprint c33: the resources of a module MessageBoxIndirect names (msgboxindirect_test.inc): handle, size. */
+static HANDLE (*mbi_find)(HANDLE module, const void *name, const void *type);
+static const void *(*mbi_bytes)(HANDLE resource, DWORD *size);
 #ifndef U32_TEST_EXTERNAL_MODULES
 /* fx-t31-ui: one RT_ANICURSOR resource (id 5) when ani_resource is set. */
 static int ani_resource;
 HANDLE W32API FindResourceA(HANDLE h, const void *n, const void *t) {
-  (void)h;
   if (ani_resource && (uintptr_t)t == 21 && (uintptr_t)n == 5) return (HANDLE)0x744;
+  if (mbi_find) return mbi_find(h, n, t);
   return 0;
 }
 HANDLE W32API FindResourceW(HANDLE h,const WCHAR *name,const WCHAR *type) {
@@ -267,10 +277,13 @@ HANDLE W32API FindResourceW(HANDLE h,const WCHAR *name,const WCHAR *type) {
 }
 HANDLE W32API LoadResource(HANDLE h, HANDLE r) {
   (void)h;
+  if (mbi_bytes && mbi_bytes(r, 0)) return (HANDLE)mbi_bytes(r, 0);   /* c33 */
   return ani_resource && r == (HANDLE)0x744 ? (HANDLE)cursor_fixture : 0;
 }
 DWORD W32API SizeofResource(HANDLE h, HANDLE r) {
   (void)h;
+  DWORD n = 0;
+  if (mbi_bytes && mbi_bytes(r, &n)) return n;                       /* c33 */
   return ani_resource && r == (HANDLE)0x744 ? cursor_fixture_bytes : 0;
 }
 HANDLE W32API GetModuleHandleA(const char *);
@@ -283,7 +296,11 @@ __attribute__((weak)) BOOL W32API FreeLibrary(HANDLE h) { (void)h; return 1; }
  * gdi32.dll and user32.dll resolve to the production objects linked in. */
 static BOOL host_modules, real_gdi, test_regions;
 static DWORD display_override[3]; /* fx-wormsplay: width, height, bpp the display query reports */
+static BOOL display_rgb555; /* current-mode layout in the authored display inventory */
 static BOOL edid_display_inventory;
+/* fx-d3d89 round 3: the display record's PCI identity and firmware product
+ * string (zero: no PCI display function, no product). */
+static struct { uint16_t vendor, device, cls; char product[64]; } display_identity;
 #ifndef U32_TEST_EXTERNAL_MODULES
 static BOOL host_help;
 static BOOL host_wine_help;
@@ -330,7 +347,10 @@ HANDLE W32API GetModuleHandleA(const char *s) {
                                     : 0;
 }
 #define USER_EXPORT(name) {#name, (void *)name}
+extern BOOL W32API hm9_thread_priority(HANDLE,int) __attribute__((weak));
 void *W32API GetProcAddress(HANDLE h, const char *s) {
+  if(h==HOST_KERNEL && !strcmp(s,"SetThreadPriority"))
+    return hm9_thread_priority ? (void *)hm9_thread_priority : 0;
   if (h==HOST_KERNEL) return !strcmp(s,"GetFullPathNameA") ? (void *)help_fullpath : !strcmp(s,"GetFileAttributesA") ? (void *)help_attributes :
       !strcmp(s,"GetWindowsDirectoryA") ? (void *)help_windows_directory :
       !strcmp(s,"GetModuleFileNameA") ? (void *)help_module_file : 0;
@@ -342,6 +362,12 @@ void *W32API GetProcAddress(HANDLE h, const char *s) {
               USER_EXPORT(w32_user_display_poll),
               USER_EXPORT(w32_user_display_clip),
               USER_EXPORT(w32_user_display_window_changes), /* fx-alttab */
+              USER_EXPORT(w32_user_display_activate_app), /* fx-hlreturn */
+              USER_EXPORT(w32_user_display_activate_end),
+              USER_EXPORT(w32_user_display_activate_may), /* fx-hlreturn round 3 */
+              USER_EXPORT(w32_user_display_foreground), /* fx-hlreturn round 4 */
+              USER_EXPORT(w32_user_display_show_mode), /* fx-hlreturn round 6 */
+              USER_EXPORT(w32_user_display_show_mode_end), /* fx-hlreturn round 7 */
               USER_EXPORT(w32_user_thread_cleanup),
               USER_EXPORT(GetDC),
               USER_EXPORT(ReleaseDC),
@@ -353,7 +379,10 @@ void *W32API GetProcAddress(HANDLE h, const char *s) {
               USER_EXPORT(SetForegroundWindow),
               USER_EXPORT(GetWindowThreadProcessId),
               USER_EXPORT(GetWindowRect),   /* fx-wormsplay: dd_native_fullscreen_window */
-              USER_EXPORT(IsWindowVisible)};
+              USER_EXPORT(IsWindowVisible),
+              USER_EXPORT(GetForegroundWindow), /* fx-ddrawtop: as user32.dll exports it */
+              USER_EXPORT(SetTimer),            /* fx-ddrawtop: the topmost restore timer */
+              USER_EXPORT(KillTimer)};
   if (h == HOST_GDI)
     return host_gdi_proc ? host_gdi_proc(s) : 0;
   for (UINT i = 0; h == HOST_USER && i < sizeof(user) / sizeof(*user); i++)
@@ -392,10 +421,37 @@ DWORD W32API WaitForSingleObject(HANDLE h, DWORD ms) {
 }
 int32_t w32_ciuki_call(void *r, uint32_t n) { return ui_kernel_call(r, n); }
 static unsigned imm_diagnostics;
+#ifdef HLMENU9_REPLAY
+static unsigned hm9_lock_records;
+static char hm9_lock_line[256];
+static unsigned hm9_show_records;
+static char hm9_show_line[256];
+static void (*hm9_show_log_hook)(void);
+static void (*hm9_lock_log_hook)(void);
+static void (*hm9_line_hook)(const char *);
+#endif
+static unsigned hlblack3_show_records; /* fx-hlblack3: "[user32] show" records (hlblack3_test.inc) */
+static unsigned hlmenu3_kept_records, hlmenu3_refused_records, hlmenu3_owned_records; /* fx-hlmenu3 round 2 */
 extern void host_play_input_observe(const char *,const char *,const char *) __attribute__((weak));
 void w32_diag(const char *a, const char *b, const char *c) {
+#ifdef HLMENU9_REPLAY
+  if(hm9_line_hook)hm9_line_hook(c);
+  if (!strncmp(c,"[user32] lock-wait ",18)) {
+    hm9_lock_records++;snprintf(hm9_lock_line,sizeof(hm9_lock_line),"%s",c);
+    if(hm9_lock_log_hook)hm9_lock_log_hook();
+  }
+  if (!strncmp(c,"[user32] first-show ",19)) {
+    hm9_show_records++;snprintf(hm9_show_line,sizeof(hm9_show_line),"%s",c);
+    if(hm9_show_log_hook)hm9_show_log_hook();
+  }
+#endif
   if (host_play_input_observe) host_play_input_observe(a,b,c);
   if (!strcmp(b,"imm32.dll") || !strncmp(c,"Imm",3)) imm_diagnostics++;
+  if (!strncmp(c,"[user32] show hwnd=",19)) hlblack3_show_records++;
+  /* fx-hlmenu3 round 2: the bounded trial records (hlmenu3_test.inc) */
+  if (!strncmp(c,"[user32] exstyle-topmost-kept ",30)) hlmenu3_kept_records++;
+  if (!strncmp(c,"[user32] resident-refused ",26)) hlmenu3_refused_records++;
+  if (!strncmp(c,"[user32] topmost-owned ",23)) hlmenu3_owned_records++;
   printf("[win32] %s %s!%s\n", a, b, c);
 }
 /* This shared USER fixture models the English installation. The focused
@@ -409,6 +465,7 @@ BOOL W32API IsDBCSLeadByteEx(DWORD cp, uint8_t ch) {
 extern char *W32API CharNextExA(uint16_t, const char *, DWORD);
 extern char *W32API CharPrevExA(uint16_t, const char *, const char *, DWORD);
 extern BOOL W32API DrawAnimatedRects(HWND, int, const RECT *, const RECT *);
+extern BOOL W32API AttachThreadInput(DWORD, DWORD, BOOL);   /* fx-deskfocus round 2 */
 static void win98_text_surface(void) {
   static const char sjis[] = "\x82\xa0" "a", latin[] = "\x82\xa0";
   CHECK(CharNextExA(932, sjis, 0) == sjis + 2 && CharNextExA(932, sjis + 2, 0) == sjis + 3);
@@ -536,6 +593,12 @@ static UINT outgoing_count, in_head, in_tail, reject_opcode;
  * and WindowFromPoint (DESK_V3_WINDOW_AT) answers. */
 static UINT fg_fixture_timeout = 200000, fg_fixture_flash = 3, fg_fixture_requests, window_at_requests;
 static int fg_fixture_error, activate_fixture_error;
+/* fx-hlreturn round 3: DESK_FG_MAY (may-activate query) answers as the
+ * desktop's activation would (activate_fixture_error); may_fixture_race
+ * answers 0 although the activation is then refused (the policy changed in
+ * between). may_fixture_requests counts the queries. */
+static BOOL may_fixture_race;
+static UINT may_fixture_requests;
 static uint32_t fg_fixture_last[4], window_at_fixture;
 /* fx-wormsmouse round 4: window_at_by_point, when set, answers DESK_V3_WINDOW_AT by the
  * point (else window_at_fixture); window_at_hold: the next requests' answer and RESULT are
@@ -574,7 +637,16 @@ static int spi_fixture_error;
 static uint8_t spi_fixture_last[AP_SPI_BYTES];
 static DWORD lease_token = 0x40, lease_generation = 0x80, lease_serial;
 static BOOL lease_eio;
+#ifdef MODESEAM_CHAIN
+static BOOL seam_chain_active;
+extern void modeseam_chain_init(void),modeseam_chain_fault(unsigned),modeseam_chain_finish(void);
+extern int modeseam_chain_request(unsigned,unsigned,unsigned,unsigned,uint32_t *);
+#endif
+static DWORD lease_refuse_w; /* fx-modeseam round 2: the desktop refuses grants of this width (-EIO) */
 static int lease_retry_error;
+/* fx-hlreturn round 7: an EBUSY refusal while the desktop's focus is another
+ * application's (the program only claims the foreground): USER does not retry it. */
+static BOOL lease_busy_other;
 static UINT lease_retry_count,lease_release_retries;
 static DWORD lease_hold_ms,lease_hold_until;
 static DWORD frames_seen, frames_refused, frame_token, frame_generation;
@@ -588,7 +660,9 @@ static DWORD frames_invalid, frame_calls, frame_inject_error, frame_inject_count
 static void (*frame_during)(void);
 static void gm_scanout_frame(const struct ciuki_w32_display_args *r); /* fx-gamemenus */
 static DWORD lease_surface_w = 320, lease_surface_h = 200;
+static DWORD fslife_pitch,fslife_bpp;
 static BOOL lease_indexed; /* fx-wormsmatch round 2: the lease's scanout shows the palette */
+#include "resident_model.inc"
 static uint64_t fake_ns;
 /* q3exec3: a test may add the desktop's own events around a request's
  * RESULT (a PING queued before the desktop read a DESK_CLOSE, the
@@ -614,6 +688,8 @@ static BOOL lease_555;
 /* Fake desktop lease: GRANTED (state 1) carries the full 72-byte tuple. */
 static void lease_event(DWORD id, DWORD generation, DWORD state, DWORD w,
                         DWORD h, DWORD bpp) {
+  extern int modeseam_inventory;
+  if(fslife_client_mode)fslife_client_mode(state==1);
   CHECK(in_tail - in_head < 256);
   struct ciuki_message *m = &incoming[in_tail++ % 256];
   desk_v3_message(m, DESK_V3_LEASE_EVENT, 72, 0, id, generation);
@@ -622,10 +698,11 @@ static void lease_event(DWORD id, DWORD generation, DWORD state, DWORD w,
   DWORD words[18] = {state, ++lease_serial, w, h, bpp};
   if (state == 1) {
     lease_surface_w = w;
-    lease_surface_h = h;
+    lease_surface_h = h;fslife_pitch=pitch;fslife_bpp=bpp;
     DWORD tuple[13] = {++lease_token, ++lease_generation, 7, 1, w, h, pitch,
                        pitch * h, bpp == 8 ? 4 : bpp == 16 ? (lease_555 ? 3 : 2) : 1, 800, 600,
                        32, 0};
+    if(modeseam_inventory){tuple[9]=w;tuple[10]=h;tuple[11]=bpp;}
     memcpy(words + 5, tuple, sizeof(tuple));
   }
   for (UINT i = 0; i < 18; i++)
@@ -639,11 +716,12 @@ static struct ciuki_screen_control saver_policy={.version=1,.size=sizeof(saver_p
 static struct ciuki_input_event lease_queue[16];
 static UINT lease_queued, lease_reads;
 static UINT lease_cover, lease_cover_reads;   /* fx-scperf round 3: the route is a COVER route */
-static UINT lease_relative;
+static UINT lease_relative, lease_buttons;
 static void (*lease_read_hook)(void);
 static void W32API lease_sink(void *context, HWND h, const struct ciuki_input_event *e, UINT kind) {
   (void)context; (void)h;
   if (kind == 1 && e && e->type == CIUKI_INPUT_MOTION && e->value == 3) lease_relative++;
+  if (e && e->type == CIUKI_INPUT_BUTTON) lease_buttons++;   /* fx-q3cin */
 }
 static void lease_race_press(void);
 /* fx-q3msg: this fixture's lease_queue stands for the kernel's lease ring
@@ -670,19 +748,24 @@ static BOOL route_rewire;
 static int route_error;
 static int32_t route_x, route_y, route_w = 640, route_h = 480;
 static DWORD route_window;
-static UINT route_warps, route_gets, route_refused, route_superseded, route_appended;
+static UINT route_warps, route_gets, route_refused, route_superseded, route_appended, route_gates;
+static void route_publish(void) {
+  lease_cursor_publish((void *)ui_kernel_queue_status(), route_armed && !route_refuse, route_window, route_x, route_y);
+}
 static int32_t route_clamp(int32_t v, int32_t hi) { return v < 0 ? 0 : v > hi ? hi : v; }
 static void route_motion(int32_t dx, int32_t dy) {
   route_x = route_clamp(route_x + dx, route_w - 1);
   route_y = route_clamp(route_y + dy, route_h - 1);
+  route_publish();
   CHECK(lease_queued < 16);
   lease_queue[lease_queued++] = (struct ciuki_input_event){.type = CIUKI_INPUT_MOTION, .code = 0, .value = route_x,
       .value2 = route_y, .source = CIUKI_INPUT_SOURCE_LEASE, .generation = route_window};
 }
 static DWORD route_cursor_call(struct ciuki_input_lease_cursor *c, DWORD bytes) {
+  route_gates++;
   if (!route_armed || route_refuse) return (DWORD)-19;
   if (route_error) return (DWORD)route_error;
-  if (route_rewire && c->flags) route_window++;
+  if (route_rewire && c->flags) { route_window++; route_publish(); }
   if (bytes != sizeof(*c) || c->size != sizeof(*c) || (c->flags & ~CIUKI_INPUT_LEASE_CURSOR_WARP)) return (DWORD)-22;
   DWORD r = 0;
   if (!c->flags) route_gets++;
@@ -691,6 +774,7 @@ static DWORD route_cursor_call(struct ciuki_input_lease_cursor *c, DWORD bytes) 
     route_warps++;
     route_x = route_clamp(c->x, route_w - 1);
     route_y = route_clamp(c->y, route_h - 1);
+    route_publish();
     UINT merged = 0;
     for (UINT k = lease_queued; k > 0; k--) {
       struct ciuki_input_event *e = &lease_queue[k - 1];
@@ -711,6 +795,8 @@ static DWORD route_cursor_call(struct ciuki_input_lease_cursor *c, DWORD bytes) 
 static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c);
 /* fx-wormsmouse round 5: desk_stall_op holds what the desktop sends from the request with that opcode on. */
 DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
+  if(call==CIUKI_SYS_WAKE_WORD)
+    return (DWORD)syscall(SYS_futex,(void *)(uintptr_t)a,FUTEX_WAKE_PRIVATE,b,0,0,0);
   const struct ciuki_message *sent = (const void *)(uintptr_t)b;
   if (call == CIUKI_SYS_CHANNEL_SEND && desk_stall_op && sent->data[0] == DESK_V3_VERSION &&
       sent->data[1] == desk_stall_op) {
@@ -757,6 +843,7 @@ static void desk_stall_release(void) {
   }
   desk_stalled = 0;
 }
+static DWORD flash_fixture_previous;
 static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
   if (call == CIUKI_SYS_INPUT_READ && (int32_t)a == CIUKI_INPUT_LEASE_CURSOR_FD)
     return route_cursor_call((struct ciuki_input_lease_cursor *)(uintptr_t)b, c);
@@ -883,6 +970,7 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
       for (UINT k=0;k<4;k++) fg_fixture_last[k]=desk_get32(sent->data+16+4*k);
       if (!fg_fixture_error && fg_fixture_last[0]==4) fg_fixture_timeout=fg_fixture_last[1];
       if (!fg_fixture_error && fg_fixture_last[0]==5) fg_fixture_flash=fg_fixture_last[1];
+      if (fg_fixture_last[0]==DESK_FG_MAY) may_fixture_requests++;
       if (fg_fixture_last[0]==8) {
         if (fg_fixture_last[1]) fg_fixture_menu_enters++, fg_fixture_menu_hwnd=fg_fixture_last[3];
         else fg_fixture_menu_leaves++;
@@ -895,6 +983,7 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
       }
     }
     if (sent->data[1]==DESK_V3_THREAD_INPUT && wg_input_server) {
+      wg_input_requests++;   /* fx-q3fps30: round trips to the desktop */
       struct ciuki_user_input q;memcpy(&q,sent->data+16,sizeof(q));
       wg_input_error=desk_ti_request(wg_input_server,ui_kernel_pid(),ui_kernel_tid(),ui_kernel_pid(),&q);
       if(!wg_input_error && q.action!=CIUKI_USER_INPUT_REMOVE) {
@@ -904,7 +993,8 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
       }
       if(!wg_input_error && (q.action==CIUKI_USER_INPUT_SET || q.action==CIUKI_USER_INPUT_ATTACH || q.action==CIUKI_USER_INPUT_DETACH || q.action==CIUKI_USER_INPUT_REMOVE))for(UINT k=0;k<CIUKI_THREAD_MAX;k++)if(wg_input_server->queue[k].state.tid) {
         struct ciuki_user_input state=wg_input_server->queue[k].state;
-        state.action=CIUKI_USER_INPUT_GET;state.mask=state.peer_tid=0;
+        state.action=CIUKI_USER_INPUT_GET;state.peer_tid=0;
+        state.mask=desk_ti_private(wg_input_server,k) ? CIUKI_USER_INPUT_PRIVATE : 0;   /* as client.c thread_input_publish */
         CHECK(in_tail-in_head<256);struct ciuki_message *notification=&incoming[in_tail++%256];
         desk_v3_message(notification,DESK_V3_THREAD_INPUT,sizeof(state),0,0,0);
         memcpy(notification->data+16,&state,sizeof(state));
@@ -983,20 +1073,49 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
     }
     int lease_error=0;
     if(sent->data[1]==DESK_V3_LEASE) {
-      BOOL grant=desk_get32(sent->data+16)!=0;
+      BOOL grant=desk_get32(sent->data+16)!=0 && desk_get32(sent->data+16)!=DESK_V3_LEASE_RESTORE;
       lease_error=lease_eio ? -5 : 0;
+      if(grant && lease_refuse_w && desk_get32(sent->data+20)==lease_refuse_w) lease_error=-5;
       if(grant && lease_retry_count) {
         lease_retry_count--;lease_error=lease_retry_error;
         /* A BUSY prepare retry belongs to the current foreground window.
          * Ordinary fixture activations have no compositor focus event. */
-        if(lease_error==-16)for(UINT i=0;i<U32_WINDOWS;i++)
+        if(lease_error==-16 && !lease_busy_other)for(UINT i=0;i<U32_WINDOWS;i++)
           if(u32_windows[i].wire==desk_get32(sent->data+8))u32_foreground=u32_windows[i].handle;
       }
       if(!grant && lease_release_retries) {lease_release_retries--;lease_error=-110;}
       if(lease_hold_ms) {lease_hold_until=GetTickCount()+lease_hold_ms;lease_hold_ms=0;}
     }
-    if (sent->data[1] == DESK_V3_LEASE && sent->data[1] != reject_opcode && !lease_error && !carrier_invalid) {
+#ifdef MODESEAM_CHAIN
+    if(sent->data[1]==DESK_V3_LEASE && seam_chain_active){
+      uint32_t words[18];
+      lease_error=modeseam_chain_request(desk_get32(sent->data+16),desk_get32(sent->data+20),
+          desk_get32(sent->data+24),desk_get32(sent->data+28),words);
+      if(words[0]){
+        CHECK(in_tail-in_head<256);
+        struct ciuki_message *m=&incoming[in_tail++ % 256];
+        desk_v3_message(m,DESK_V3_LEASE_EVENT,72,0,desk_get32(sent->data+8),desk_get32(sent->data+12));
+        for(UINT i=0;i<18;i++)desk_put32(m->data+16+4*i,words[i]);
+      }
+    }
+#endif
+    if (sent->data[1] == DESK_V3_LEASE && desk_get32(sent->data+16)!=DESK_V3_LEASE_BORROW &&
+        sent->data[1] != reject_opcode && !lease_error && !carrier_invalid
+#ifdef MODESEAM_CHAIN
+        && !seam_chain_active
+#endif
+        ) {
       DWORD flags = desk_get32(sent->data + 16);
+      if (flags==DESK_V3_LEASE_RESTORE) flags=0;
+      /* Production desktop lease_request retires the previous HWND when
+       * this process replaces its tuple through another window. Previously
+       * an intermediate release hid this missing fixture event. */
+      if (flags) for (UINT i=0;i<u32_window_end;i++) {
+        struct u32_window *old=&u32_windows[i];
+        if (old->handle && old->wire!=desk_get32(sent->data+8) && old->lease.active &&
+            !old->lease_carrier && old->lease.token==lease_token && old->lease.generation==lease_generation)
+          lease_event(old->wire,old->generation,3,old->lease_w,old->lease_h,old->lease_bpp);
+      }
       lease_event(desk_get32(sent->data + 8), desk_get32(sent->data + 12),
                   flags ? 1 : 3, flags ? desk_get32(sent->data + 20) : 320,
                   flags ? desk_get32(sent->data + 24) : 200,
@@ -1015,11 +1134,20 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
       desk_v3_message(reply, DESK_V3_RESULT, 8, desk_get32(sent->data + 4),
                       desk_get32(sent->data + 8), desk_get32(sent->data + 12));
       desk_put32(reply->data + 16, sent->data[1]);
+      DWORD flash_previous=flash_fixture_previous;
+      if (sent->data[1]==DESK_V3_FLASH && sent->length==DESK_V3_HEADER+8)
+        for (UINT k=0;k<U32_WINDOWS;k++)
+          if (u32_windows[k].handle && u32_windows[k].wire==desk_get32(sent->data+8) &&
+              u32_windows[k].generation==desk_get32(sent->data+12))
+            flash_previous=(u32_foreground==u32_windows[k].handle)!=!!u32_windows[k].flash;
       desk_put32(reply->data + 20,
                  carrier_invalid ? (DWORD)-22 :
+                 sent->data[1] == DESK_V3_FLASH ? flash_previous :
                  sent->data[1] == DESK_V3_THREAD_INPUT && wg_input_server ? (DWORD)wg_input_error :
                  sent->data[1] == DESK_V3_LEASE && lease_error ? (DWORD)lease_error :
                  sent->data[1] == DESK_V3_FOREGROUND && fg_fixture_error ? (DWORD)fg_fixture_error :
+                 sent->data[1] == DESK_V3_FOREGROUND && desk_get32(sent->data + 16) == DESK_FG_MAY &&
+                         activate_fixture_error && !may_fixture_race ? (DWORD)activate_fixture_error :
                  sent->data[1] == DESK_APPEARANCE_SPI && spi_fixture_error ? (DWORD)spi_fixture_error :
                  sent->data[1] == DESK_V3_ACTIVATE && activate_fixture_error && desk_get32(sent->data + 16) ?
                      (DWORD)activate_fixture_error :
@@ -1117,6 +1245,16 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
       __atomic_add_fetch(&frames_refused, 1, __ATOMIC_SEQ_CST);
       return 0;
     }
+    if (resident_model_enabled && resident_model_composing && r->action==W32_DISPLAY_FRAME) {
+      r->error = 11; /* fx-hlblack2: the desktop composes (admission) */
+      resident_model_refused++;
+      return 0;
+    }
+    if (r->action==W32_DISPLAY_SURFACE && resident_model_enabled) {
+      r->error=resident_model_call((void *)(uintptr_t)r->address);
+      r->result=!r->error;
+      return 0;
+    }
     if (r->action == W32_DISPLAY_FRAME) {
       frame_token = r->token;
       frame_generation = r->generation;
@@ -1124,6 +1262,8 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
       frame_count = r->count;
       frame_address = r->address;
       gm_scanout_frame(r);
+      if(fslife_client_frame && r->address && fslife_pitch)
+        fslife_client_frame((void *)(uintptr_t)r->address,lease_surface_w,lease_surface_h,fslife_pitch,fslife_bpp);
       __atomic_add_fetch(&frames_seen, 1, __ATOMIC_SEQ_CST);
       if (frame_during) {
         void (*during)(void) = frame_during;
@@ -1131,6 +1271,8 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
         during();
       }
     }
+    if(r->action==W32_DISPLAY_PALETTE && fslife_client_palette && r->address)
+      fslife_client_palette((void *)(uintptr_t)r->address,r->first,r->count);
     /* fx-wormsmatch round 2: display_present.c answers PALETTE with
      * W32_DISPLAY_PALETTE_SHOWN on an indexed scanout (an INDEX8 lease on
      * an 8-bpp mode, the T23's mode 257); this fixture's lease converts
@@ -1145,7 +1287,7 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
     t->tv_nsec = (int32_t)(ns % 1000000000ull);
     return 0;
   }
-  if (call == CIUKI_SYS_DISPLAY && host_modules && a == CIUKI_DISPLAY_QUERY) {
+  if (call == CIUKI_SYS_DISPLAY && host_modules && (a == CIUKI_DISPLAY_QUERY || a == CIUKI_DISPLAY_REGISTRY_QUERY)) {
     struct ciuki_display_info *info = (void *)(uintptr_t)b;
     CHECK(info->version==CIUKI_DISPLAY_VERSION && info->size==sizeof(*info));
     *info = (struct ciuki_display_info){.version = CIUKI_DISPLAY_VERSION,
@@ -1158,11 +1300,20 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
                                         .mode_count = 2};
     info->modes[0] = (struct ciuki_display_mode){1, 640, 480, 32, 2560, 1, 0};
     info->modes[1] = (struct ciuki_display_mode){2, 800, 600, 32, 3200, 1, 1};
-    if (display_override[0]) { /* fx-wormsplay: the mode the kernel has set (a desktop or a lease) */
+    extern int modeseam_inventory;
+    extern DWORD modeseam_registry[3];
+    if(modeseam_inventory){info->mode_count=3;info->modes[2]=(struct ciuki_display_mode){3,1024,768,16,2048,1,0};}
+    if (a==CIUKI_DISPLAY_REGISTRY_QUERY && modeseam_registry[0]) {
+      info->width=modeseam_registry[0];info->height=modeseam_registry[1];info->bpp=modeseam_registry[2];
+      info->pitch=info->width*(info->bpp/8);
+    }
+    if (a==CIUKI_DISPLAY_QUERY && display_override[0]) { /* fx-wormsplay: the mode the kernel has set (a desktop or a lease) */
       info->width = display_override[0];
       info->height = display_override[1];
       info->bpp = display_override[2];
       info->pitch = display_override[0] * (display_override[2] / 8);
+      info->modes[1] = (struct ciuki_display_mode){2, info->width, info->height, info->bpp,
+          info->pitch, CIUKI_DISPLAY_MODE_LINEAR | (display_rgb555 ? CIUKI_DISPLAY_MODE_X1R5G5B5 : 0), 1};
     }
     if (edid_display_inventory) {
       info->mode_count=40;info->width=1366;info->height=768;info->pitch=5464;
@@ -1174,6 +1325,10 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
         info->modes[0]=(struct ciuki_display_mode){0x160,1366,768,8,1366,1,1};
       }
     }
+    info->pci_vendor = display_identity.vendor;
+    info->pci_device = display_identity.device;
+    info->pci_class = display_identity.cls;
+    memcpy(info->product, display_identity.product, sizeof(info->product));
     return 0;
   }
   if (call == CIUKI_SYS_CLOSE) {
@@ -1184,6 +1339,12 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
     ui_kernel_pause(a);
     return 0;
   }
+  /* fx-ddrawtop: DirectDraw's band record reaches the trace (other debug
+   * lines stay unsupported here, as before). */
+  if (call == CIUKI_SYS_DEBUG_WRITE && a && b < 240 && !strncmp((const char *)(uintptr_t)a, "[ddraw] exclusive-band ", 23)) {
+    printf("%.*s\n", (int)b, (const char *)(uintptr_t)a);
+    return 0;
+  }
   return (DWORD)-38;
 }
 struct test_dc {
@@ -1192,10 +1353,12 @@ struct test_dc {
   RECT clip[64], excluded[128], touched[64];
   UINT clips, excludes, count;
 };
+static UINT gdi_acquires; /* fx-q3load: device contexts USER asked the graphics layer for */
 static HDC acquire(const struct u32_surface *s, POINT o, const RECT *r, UINT n,
                    const RECT *ex, UINT en) {
   struct test_dc *dc = HeapAlloc((HANDLE)1, 8, sizeof(*dc));
   CHECK(dc);
+  gdi_acquires++;
   dc->surface = *s;
   dc->origin = o;
   dc->clips = n;
@@ -1270,6 +1433,7 @@ static int minmax_set;
 static int keep_on_close; /* G3: WM_CLOSE answered by a cancelled "Save changes?" */
 static int ignore_sc_close; /* T23 c42f556e: the Quake III installer background ignores SC_CLOSE */
 static unsigned g5_render_count,g5_all_count;
+static UINT g5_silent_format, g5_silent_renders;   /* fx-explorerperf round 5 */
 static HWND g5_all_window;
 static HANDLE g5b_bitmap;
 static HANDLE g5b_metafile;
@@ -1310,6 +1474,7 @@ static LRESULT W32API procedure(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     HANDLE text=GlobalAlloc(2,5); CHECK(text); memcpy(GlobalLock(text),"all!",5);
     CHECK(SetClipboardData(CF_TEXT,text)==text); CHECK(CloseClipboard()); g5_all_count++; return 0;
   }
+  if (m==0x305 && g5_silent_format && wp==g5_silent_format) { g5_silent_renders++; return 0; }   /* round 5: renders nothing */
   if (m==0x305) {
     HANDLE text=GlobalAlloc(2,6); CHECK(text); memcpy(GlobalLock(text),"later",6);
     CHECK(SetClipboardData((UINT)wp,text)==text); g5_render_count++; return 0;
@@ -2188,6 +2353,13 @@ static void test_quake_pump(void) {
   puts("PASS Quake III pump: PeekMessage(PM_NOREMOVE)/GetMessage/TranslateMessage per message types every character of \"map q3dm17\" for six arrival points of the next key");
 }
 static UINT sent_count(UINT opcode);
+static const struct ciuki_message *last_sent(UINT opcode);   /* fx-deskfocus */
+static UINT trace_with(HWND h, UINT m, WPARAM wp);   /* fx-deskfocus round 3 */
+static BOOL traced_since(UINT from, HWND h, UINT m, WPARAM wp) {   /* fx-deskfocus round 3: only the messages since FROM */
+  for (UINT i = from; i < traces; i++)
+    if (trace[i].h == h && trace[i].m == m && trace[i].wp == wp) return 1;
+  return 0;
+}
 #include "layout_wire_test.inc"
 static void thread_input_locales(void) {
   desktop_thread_locales();
@@ -2453,16 +2625,18 @@ static void test_input(void) {
     puts("PASS fx-q3perf4 SetCursor: an unchanged cursor sends nothing, a new shape or visibility one message");
   }
   /* fx-dinputdirect: while the program holds the full-screen lease with the
-   * pointer taken (exclusive DirectInput), the kernel's routed records reach
-   * DirectInput and the USER queue with no desktop message at all. */
+   * pointer taken (SetCapture), the kernel's routed records reach
+   * DirectInput and the USER queue with no desktop message at all.
+   * fx-q3cin: the exclusive DirectInput case follows this block; it gets
+   * the device records and no mouse message. */
   {
     struct u32_window *lw = u32_window(windows[0]);
     HWND saved_exclusive = u32_input_exclusive, saved_capture = u32_capture;
     discard();
     lease_relative = 0;
-    u32_capture = windows[0];   /* the game holds the mouse (SetCapture/exclusive DirectInput) */
+    u32_capture = windows[0];   /* the game holds the mouse (SetCapture) */
     CHECK(CiukiUserInputSubscribe(lease_sink, 0, 1));
-    lw->lease.active = 1; u32_input_exclusive = windows[0];
+    lw->lease.active = 1; u32_input_exclusive = 0;
     lease_queue[0] = (struct ciuki_input_event){.type = CIUKI_INPUT_MOTION, .code = 1, .value = 3, .source = CIUKI_INPUT_SOURCE_LEASE};
     lease_queue[1] = (struct ciuki_input_event){.type = CIUKI_INPUT_MOTION, .code = 0, .value = 40, .value2 = 50, .source = CIUKI_INPUT_SOURCE_LEASE};
     lease_queue[2] = (struct ciuki_input_event){.type = CIUKI_INPUT_BUTTON, .code = 1, .value = 1, .source = CIUKI_INPUT_SOURCE_LEASE};
@@ -2486,6 +2660,37 @@ static void test_input(void) {
     }
     CHECK(moves >= 1 && downs == 1 && ups == 1);
     CHECK(outgoing_count == sent_before);   /* zero desktop messages for four events */
+    /* fx-q3cin: the same four records with the DirectInput mouse acquired in
+     * exclusive mode. Windows generates no mouse messages then (Microsoft,
+     * DirectInput "Cooperative Levels"; Wine 10.0 RIDEV_NOLEGACY):
+     * the device gets the raw delta and both button transitions, the queue
+     * gets nothing, the cursor position and the key state stay current.
+     * Quake III reads both paths and ran every menu click twice. */
+    u32_input_exclusive = windows[0];
+    lease_relative = lease_buttons = 0;
+    lease_queue[0] = (struct ciuki_input_event){.type = CIUKI_INPUT_MOTION, .code = 1, .value = 3, .source = CIUKI_INPUT_SOURCE_LEASE};
+    lease_queue[1] = (struct ciuki_input_event){.type = CIUKI_INPUT_MOTION, .code = 0, .value = 44, .value2 = 52, .source = CIUKI_INPUT_SOURCE_LEASE};
+    lease_queue[2] = (struct ciuki_input_event){.type = CIUKI_INPUT_BUTTON, .code = 1, .value = 1, .source = CIUKI_INPUT_SOURCE_LEASE};
+    lease_queue[3] = (struct ciuki_input_event){.type = CIUKI_INPUT_WHEEL, .value = 1, .source = CIUKI_INPUT_SOURCE_LEASE};
+    lease_queued = 4;
+    sent_before = outgoing_count;
+    u32_pump();
+    CHECK(!lease_queued && lease_relative == 1 && lease_buttons == 1);
+    CHECK(u32_pointer.x == so.x + 44 && u32_pointer.y == so.y + 52);
+    CHECK(GetAsyncKeyState(1) & 0x8000);
+    lease_queue[0] = (struct ciuki_input_event){.type = CIUKI_INPUT_BUTTON, .code = 1, .value = 0, .source = CIUKI_INPUT_SOURCE_LEASE};
+    lease_queued = 1;
+    u32_pump();
+    CHECK(!lease_queued && lease_buttons == 2 && !(GetAsyncKeyState(1) & 0x8000));
+    UINT mouse_messages = 0;
+    while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE))
+      if ((m.message >= 0x200u && m.message <= 0x20eu) || (m.message >= 0xa0u && m.message <= 0xa9u) ||
+          m.message == 0x84u || m.message == 0x20u)   /* WM_NCHITTEST, WM_SETCURSOR */
+        mouse_messages++;
+    if (mouse_messages) printf("DBG fx-q3cin mouse messages under exclusive DirectInput: %u\n", mouse_messages);
+    CHECK(!mouse_messages && outgoing_count == sent_before);
+    u32_input_exclusive = 0;
+    puts("PASS fx-q3cin USER: exclusive DirectInput gets the routed records, the queue no mouse message; cursor position and key state stay current");
     /* Without the lease no read is made. */
     lw->lease.active = 0; reads_before = lease_reads; u32_pump(); CHECK(lease_reads == reads_before);
     u32_input_exclusive = saved_exclusive; u32_capture = saved_capture;
@@ -2502,7 +2707,7 @@ static void test_input(void) {
     HWND saved_exclusive = u32_input_exclusive, saved_capture = u32_capture;
     discard();
     u32_capture = windows[0];
-    lw->lease.active = 1; u32_input_exclusive = windows[0];
+    lw->lease.active = 1; u32_input_exclusive = 0;   /* fx-q3cin: SetCapture; exclusive DirectInput queues no message */
     /* 1. Order: the desktop forwarded a press on its channel and armed the
      * route; the release is the kernel's first record. The press reaches the
      * channel while USER is already reading the ring: it must still be
@@ -2682,6 +2887,201 @@ static void test_input(void) {
     discard();
     puts("PASS fx-hlperf USER: a repeated ClipCursor is not sent until the desktop changes the pointer state (confirmed by its own POINTER_STATE echo; a release, also one right after the RESULT, a refusal or no echo asks again)");
   }
+  /* fx-deskfocus: the desktop resets the cursor clip when activation leaves
+   * the program (Wine 10.0 server/queue.c set_foreground_input:
+   * set_clip_rectangle(NULL); a display change by the program does the same,
+   * win32u/sysparams.c display_mode_changed) and an activation inside the
+   * program resets nothing. GetClipCursor then reports the screen and no later
+   * request sends the old rectangle again. */
+  {
+    struct u32_window *lw = u32_window(windows[0]);
+    HWND saved_exclusive = u32_input_exclusive, saved_capture = u32_capture, saved_foreground = u32_foreground;
+    discard();
+    u32_input_exclusive = 0; u32_capture = 0; u32_foreground = windows[0];
+    desk_reply_hook = pointer_state_echo;
+    POINT so = u32_surface_origin(lw);
+    RECT r = {so.x, so.y, so.x + 60, so.y + 50}, got;
+    CHECK(ClipCursor(&r) && GetClipCursor(&got) && EqualRect(&got, &r));
+    /* The desktop kept the clip and the capture (an activation inside the
+     * program) or only the capture (the program's own mode change): the
+     * clip follows what remains. */
+    static const UINT kept[1] = {DESK_V3_CAPTURE | DESK_V3_CLIP};
+    event(lw, DESK_V3_POINTER_STATE, kept, 1);
+    u32_pump();
+    CHECK(GetClipCursor(&got) && EqualRect(&got, &r));
+    CHECK(SetCapture(windows[0]) == 0 && u32_capture == windows[0]);
+    static const UINT unclipped[1] = {DESK_V3_CAPTURE};
+    event(lw, DESK_V3_POINTER_STATE, unclipped, 1);
+    u32_pump();
+    CHECK(u32_capture == windows[0]);   /* the capture is kept */
+    CHECK(GetClipCursor(&got) && got.left == 0 && got.top == 0 && got.right == (int)u32_screen_w &&
+          got.bottom == (int)u32_screen_h);
+    /* A later request does not bring the old rectangle back. */
+    CHECK(ReleaseCapture() && SetCapture(windows[0]) == 0);
+    const struct ciuki_message *ptr = last_sent(DESK_V3_POINTER);
+    CHECK(ptr && desk_get32(ptr->data + 16) == DESK_V3_CAPTURE);
+    /* Another program takes activation: everything is released, the window
+     * is told with WM_CAPTURECHANGED (u32_capture is cleared first). */
+    static const UINT released_all[1] = {0};
+    event(lw, DESK_V3_POINTER_STATE, released_all, 1);
+    u32_pump();
+    CHECK(u32_capture == 0 && GetCapture() == 0);
+    desk_reply_hook = 0;
+    u32_input_exclusive = saved_exclusive; u32_capture = saved_capture; u32_foreground = saved_foreground;
+    discard();
+    puts("PASS fx-deskfocus USER: a pointer state the desktop reduces or releases resets the cursor clip (GetClipCursor reports the screen, no old rectangle is sent again), keeps a capture the desktop kept and ends one it released");
+  }
+  /* fx-deskfocus round 2: USER's own deactivation path follows the thread
+   * input too. Deactivating the window that has the focus because another
+   * window of THIS application is activated cancelled the pointer interaction
+   * whatever the window's thread; Windows keeps capture and clip while
+   * activation stays in the thread input (this thread, or an attached one:
+   * Wine 10.0 server/queue.c thread_input, set_foreground_input) and ends
+   * them when another thread input takes the foreground. The desktop names
+   * the activated window's thread in DESK_V3_ACTIVATE (index). */
+  {
+    struct u32_window *lw = u32_window(windows[0]);
+    HWND saved_exclusive = u32_input_exclusive, saved_capture = u32_capture, saved_foreground = u32_foreground;
+    discard();
+    u32_input_exclusive = 0; u32_capture = 0; u32_foreground = windows[0];
+    desk_reply_hook = pointer_state_echo;
+    DWORD me = u32_tid(), helper = 77001;
+    CHECK(u32_thread_for(helper));
+    POINT so = u32_surface_origin(lw);
+    RECT r = {so.x, so.y, so.x + 60, so.y + 50}, got;
+    for (UINT step = 0; step < 4; step++) {
+      /* 0: same thread; 1: another thread, not attached; 2: attached; 3: detached again */
+      if (step == 2) CHECK(AttachThreadInput(helper, me, 1));
+      if (step == 3) CHECK(AttachThreadInput(helper, me, 0));
+      u32_foreground = windows[0];
+      SetFocus(windows[0]);
+      CHECK(GetFocus() == windows[0]);
+      CHECK(ClipCursor(&r) && SetCapture(windows[0]) == 0 && u32_capture == windows[0]);
+      UINT away[3] = {0, 1, step == 0 ? me : helper};
+      event(lw, DESK_V3_ACTIVATE, away, 3);
+      u32_pump();
+      BOOL kept = step == 0 || step == 2;
+      printf("TRACE fx-deskfocus round 2 USER step=%u other=%s capture_kept=%d\n", step,
+             step == 0 ? "same thread" : step == 2 ? "attached" : "unattached", u32_capture == windows[0]);
+      CHECK(kept ? u32_capture == windows[0] && GetCapture() == windows[0] : u32_capture == 0 && GetCapture() == 0);
+      CHECK(GetClipCursor(&got) && (kept ? EqualRect(&got, &r) : got.right == (int)u32_screen_w));
+      if (kept) CHECK(ReleaseCapture() && ClipCursor(0));
+      else CHECK(ClipCursor(0));
+      discard();
+    }
+    u32_input_detach(helper);
+    desk_reply_hook = 0;
+    u32_input_exclusive = saved_exclusive; u32_capture = saved_capture; u32_foreground = saved_foreground;
+    discard();
+    puts("PASS fx-deskfocus round 2 USER: activation of another window keeps capture and clip inside the thread input (same thread, attached threads) and ends them for another thread input");
+  }
+  /* fx-deskfocus round 3 (lead decisions 1 and 2). SetCapture from a thread
+   * whose input is not the foreground one is accepted and stays dormant in
+   * its thread input until that input is activated (Wine 10.0
+   * server/queue.c set_capture_window: shared->capture of the calling
+   * thread's input, refused only for a window of another input;
+   * find_hardware_message_window: honoured through the input of the window a
+   * message is for), and WM_ACTIVATEAPP is per thread (win32u/input.c
+   * set_active_window: old_thread != new_thread). The foreground window is
+   * given another thread while the call is made. */
+  {
+    struct u32_window *lw = u32_window(windows[0]), *fw = u32_window(windows[1]);
+    HWND saved_exclusive = u32_input_exclusive, saved_capture = u32_capture, saved_foreground = u32_foreground;
+    discard();
+    u32_input_exclusive = 0; u32_capture = 0;
+    desk_reply_hook = pointer_state_echo;
+    DWORD me = u32_tid(), helper = 77003, saved_tid = fw->tid;
+    CHECK(u32_thread_for(helper));
+    struct u32_thread *self = u32_existing_thread(me);
+    CHECK(self);
+    /* 1. Dormant: the foreground input is the helper's. */
+    fw->tid = helper; u32_foreground = windows[1];
+    UINT pointer = sent_count(DESK_V3_POINTER);
+    CHECK(SetCapture(windows[0]) == 0);
+    fw->tid = saved_tid;
+    printf("TRACE fx-deskfocus round 3 USER dormant: slot=%d dormant=%d get=%d\n", u32_capture == windows[0],
+           self->dormant_capture == windows[0], GetCapture() == windows[0]);
+    CHECK(u32_capture == 0 && self->dormant_capture == windows[0] && GetCapture() == windows[0]);
+    const struct ciuki_message *ptr = last_sent(DESK_V3_POINTER);
+    CHECK(sent_count(DESK_V3_POINTER) == pointer + 1 && ptr && desk_get32(ptr->data + 16) == DESK_V3_CAPTURE);
+    /* The foreground input's own events are not taken by it: a motion for
+     * the other window reaches that window. */
+    discard();
+    ui_fixture_motion(windows[1], 5, 5);
+    u32_pump();
+    BOOL stolen = 0, own = 0;
+    MSG m;
+    while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE)) {
+      if (m.message == WM_MOUSEMOVE && m.hwnd == windows[0]) stolen = 1;
+      if (m.message == WM_MOUSEMOVE && m.hwnd == windows[1]) own = 1;
+    }
+    CHECK(!stolen);
+    (void)own;
+    /* 2. Its input becomes the foreground one: the capture takes effect. */
+    UINT act[3] = {1, 1, helper};
+    event(lw, DESK_V3_ACTIVATE, act, 3);
+    u32_pump();
+    CHECK(u32_capture == windows[0] && self->dormant_capture == 0 && GetCapture() == windows[0]);
+    CHECK(ReleaseCapture() && u32_capture == 0 && GetCapture() == 0);
+    /* 3. A dormant capture is released by ReleaseCapture (capture alone on
+     * the wire) and a window destroyed with one leaves no record. */
+    fw->tid = helper; u32_foreground = windows[1];
+    CHECK(SetCapture(windows[0]) == 0);
+    fw->tid = saved_tid;
+    pointer = sent_count(DESK_V3_POINTER);
+    CHECK(ReleaseCapture() && GetCapture() == 0 && self->dormant_capture == 0 && u32_capture == 0);
+    ptr = last_sent(DESK_V3_POINTER);
+    CHECK(sent_count(DESK_V3_POINTER) == pointer + 1 && ptr && desk_get32(ptr->data + 16) == 0);
+    /* 4. The desktop dropped the dormant state (another window of its input
+     * replaced it): the record goes and the window hears WM_CAPTURECHANGED. */
+    fw->tid = helper; u32_foreground = windows[1];
+    CHECK(SetCapture(windows[0]) == 0);
+    fw->tid = saved_tid;
+    UINT traces_from = traces;
+    static const UINT dropped[1] = {0};
+    event(lw, DESK_V3_POINTER_STATE, dropped, 1);
+    u32_pump();
+    CHECK(self->dormant_capture == 0 && GetCapture() == 0);
+    {
+      BOOL told = 0;
+      for (UINT i = traces_from; i < traces; i++)
+        if (trace[i].h == windows[0] && trace[i].m == WM_CAPTURECHANGED) told = 1;
+      CHECK(told);
+    }
+    /* 5. WM_ACTIVATEAPP follows the thread: this thread's window is
+     * activated while another thread's window is the process's foreground
+     * window (a helper-thread window), so the application is activated. */
+    self->app_active = 0;
+    fw->tid = helper; u32_foreground = windows[1];
+    traces_from = traces;
+    event(lw, DESK_V3_ACTIVATE, act, 3);
+    u32_pump();
+    fw->tid = saved_tid;
+    printf("TRACE fx-deskfocus round 3 USER activateapp: gained=%d\n", traced_since(traces_from, windows[0], WM_ACTIVATEAPP, 1));
+    CHECK(self->app_active && traced_since(traces_from, windows[0], WM_ACTIVATEAPP, 1));
+    /* ...a deactivation and a new activation inside the thread do not send it
+     * again... */
+    traces_from = traces;
+    UINT stay[3] = {0, 1, me};
+    event(lw, DESK_V3_ACTIVATE, stay, 3);
+    event(lw, DESK_V3_ACTIVATE, act, 3);
+    u32_pump();
+    for (UINT i = traces_from; i < traces; i++)
+      CHECK(!(trace[i].m == WM_ACTIVATEAPP));
+    /* ...and leaving the application sends WM_ACTIVATEAPP(FALSE). */
+    UINT leave[3] = {0, 0, helper};
+    traces_from = traces;
+    event(lw, DESK_V3_ACTIVATE, leave, 3);
+    u32_pump();
+    printf("TRACE fx-deskfocus round 3 USER leave: app_active=%d told=%d\n", self->app_active,
+           traced_since(traces_from, windows[0], WM_ACTIVATEAPP, 0));
+    CHECK(!self->app_active && traced_since(traces_from, windows[0], WM_ACTIVATEAPP, 0));
+    desk_reply_hook = 0;
+    u32_input_exclusive = saved_exclusive; u32_capture = saved_capture; u32_foreground = saved_foreground;
+    discard();
+    u32_input_detach(helper);
+    puts("PASS fx-deskfocus round 3 USER: SetCapture from a background thread input is accepted and dormant until its input is activated (ReleaseCapture, the desktop's drop and WM_CAPTURECHANGED), and WM_ACTIVATEAPP follows the thread, not the process");
+  }
   printf("TRACE capture focus loss/resync cursor clip warp\n");
 }
 static void test_paint(void) {
@@ -2727,6 +3127,144 @@ static void test_paint(void) {
         0xaabbcc);
   CHECK(w32_u32(w->surface.pixels) == untouched);
   printf("TRACE paint damage: (1,2,3,4) (10,10,2,2), outside pixel preserved=%08x\n",untouched);
+}
+/* fx-uiperf: the Wise installer of trial upd13t boot 159 repainted its
+ * progress bar (1x20 columns) and file names between two frames: every
+ * rectangle of the update left as its own DESK_DAMAGE (1,500-1,750 messages
+ * per 2 s, 18 presents a frame on the desktop). One frame's update now
+ * leaves as at most U32_WIRE_RECTS (4) rectangles that cover every damaged
+ * pixel; a few rectangles still leave exact (test_paint). */
+static void test_uiperf_damage_wire(void) {
+  CHECK(UpdateWindow(windows[0]));
+  ui_kernel_pause(20);
+  u32_flush();
+  ValidateRect(windows[0], 0);
+  ui_kernel_pause(20);
+  u32_flush();
+  RECT want[15];
+  UINT n = 0;
+  n = 1;
+  want[0] = (RECT){30, 40, 50, 50};
+  for (int k = 0; k < 7; k++) want[n++] = (RECT){30 + k * 6, 28, 34 + k * 6, 34}; /* a file name's runs */
+  for (int k = 0; k < 7; k++) want[n++] = (RECT){30 + k * 6, 52, 34 + k * 6, 56};
+  outgoing_count = 0;
+  for (int x = 30; x < 50; x++) { RECT c = {x, 40, x + 1, 50}; CHECK(InvalidateRect(windows[0], &c, 0)); }
+  for (UINT i = 1; i < n; i++) CHECK(InvalidateRect(windows[0], &want[i], 0));
+  CHECK(UpdateWindow(windows[0]));
+  ui_kernel_pause(20);
+  u32_flush();
+  RECT got[64];
+  UINT sent = 0;
+  for (UINT i = 0; i < outgoing_count; i++)
+    if (outgoing[i].data[1] == DESK_DAMAGE && sent < 64) {
+      UINT v[4];
+      for (UINT j = 0; j < 4; j++) v[j] = desk_get32(outgoing[i].data + 16 + j * 4);
+      got[sent++] = (RECT){(LONG)v[0], (LONG)v[1], (LONG)(v[0] + v[2]), (LONG)(v[1] + v[3])};
+    }
+  RECT client;
+  CHECK(GetClientRect(windows[0], &client));
+  printf("TRACE fx-uiperf update of %u rectangles left as %u DESK_DAMAGE (client %ldx%ld)\n", n, sent,
+         (long)client.right, (long)client.bottom);
+  CHECK(sent >= 1 && sent <= 4);
+  for (UINT i = 0; i < n; i++) /* every damaged pixel is in a sent rectangle */
+    for (LONG y = want[i].top; y < want[i].bottom && y < client.bottom; y++)
+      for (LONG x = want[i].left; x < want[i].right && x < client.right; x++) {
+        BOOL in = 0;
+        for (UINT k = 0; k < sent && !in; k++) in = x >= got[k].left && x < got[k].right && y >= got[k].top && y < got[k].bottom;
+        CHECK(in);
+      }
+  /* The region kept by u32_region_add is exact (no pixel outside the damage). */
+  struct u32_region r = {0};
+  for (UINT i = 0; i < n; i++) u32_region_add(&r, want[i]);
+  u32_region_add(&r, (RECT){31, 41, 33, 45}); /* inside: no new piece */
+  long long area = 0;
+  for (UINT i = 0; i < r.n; i++) area += (long long)(r.r[i].right - r.r[i].left) * (r.r[i].bottom - r.r[i].top);
+  CHECK(r.n == 15 && area == 20 * 10 + 14 * 4 * 6 - 7 * 4 * 2);
+  u32_region_add(&r, (RECT){20, 30, 60, 60}); /* across the bar and the runs: only the pieces outside */
+  area = 0;
+  for (UINT i = 0; i < r.n; i++) area += (long long)(r.r[i].right - r.r[i].left) * (r.r[i].bottom - r.r[i].top);
+  long long expect = 40 * 30;
+  for (UINT i = 0; i < n; i++) {
+    RECT x, cut = {20, 30, 60, 60};
+    if (!IntersectRect(&x, &want[i], &cut)) expect += (long long)(want[i].right - want[i].left) * (want[i].bottom - want[i].top);
+    else expect += (long long)(want[i].right - want[i].left) * (want[i].bottom - want[i].top) - (long long)(x.right - x.left) * (x.bottom - x.top);
+  }
+  CHECK(area == expect);
+  puts("PASS fx-uiperf one frame's update leaves as at most 4 rectangles covering it; the kept region stays exact");
+}
+/* fx-explorerperf round 5 (lead: follow Windows). GetClipboardData waits for the owner's render: (1) a native owner that
+ * answers RENDERING (a shell data object extracting files) is waited for without a limit once the desktop says WAIT,
+ * here 40 s of the harness clock, past Windows' 30 s and every reply limit; (2) an owner that never answers is waited
+ * for as long as Windows waits (DESK_CLIP_RENDER_NS, 30 s) and the call then gives up; (3) a WM_RENDERFORMAT handler
+ * that returns without SetClipboardData declines the format at once (the reader does not wait 30 s), as Windows'
+ * GetClipboardData returns NULL then; round 6: the format stays listed and is asked for again. */
+static unsigned r5_polls; static int r5_answered, r5_rendered, r5_silent;
+static void r5_native_owner(void) {
+  if (!delayed_client || r5_silent) return;
+  if (!r5_answered) {
+    struct desk_clip_wire w={.op=DESK_CLIP_PUT,.format=delayed_get.format,.flags=DESK_CLIP_RENDERING},r; void *out=NULL;
+    CHECK(!clip_request(&fixture_clip_store,FIXTURE_NATIVE_OWNER,&w,NULL,&r,&out)); free(out);
+    struct desk_clip_wire wait={.kind=DESK_CLIP_WAIT,.op=DESK_CLIP_GET,.serial=delayed_get.serial,.format=delayed_get.format};
+    fixture_clip_reply(&wait,NULL); r5_answered=1; return;
+  }
+  if (++r5_polls<40000 || r5_rendered) return;
+  struct desk_clip_wire w={.op=DESK_CLIP_PUT,.format=delayed_get.format,.flags=DESK_CLIP_RENDERED,.bytes=6},r; void *out=NULL;
+  CHECK(!clip_request(&fixture_clip_store,FIXTURE_NATIVE_OWNER,&w,"files",&r,&out)); free(out); out=NULL;
+  CHECK(!clip_request(&fixture_clip_store,delayed_client,&delayed_get,NULL,&r,&out));
+  fixture_clip_reply(&r,out); free(out); delayed_client=0; r5_rendered=1;
+}
+static void r5_native_promise(UINT format) {
+  struct desk_clip_wire w={.op=DESK_CLIP_OPEN},r; void *out=NULL;
+  CHECK(!clip_request(&fixture_clip_store,FIXTURE_NATIVE_OWNER,&w,NULL,&r,&out));
+  w.op=DESK_CLIP_EMPTY; CHECK(!clip_request(&fixture_clip_store,FIXTURE_NATIVE_OWNER,&w,NULL,&r,&out));
+  w=(struct desk_clip_wire){.op=DESK_CLIP_PUT,.format=format,.flags=DESK_CLIP_DELAYED};
+  CHECK(!clip_request(&fixture_clip_store,FIXTURE_NATIVE_OWNER,&w,NULL,&r,&out));
+  w=(struct desk_clip_wire){.op=DESK_CLIP_CLOSE}; CHECK(!clip_request(&fixture_clip_store,FIXTURE_NATIVE_OWNER,&w,NULL,&r,&out));
+}
+static void test_clip_render_waits(void) {
+  UINT hdrop=15;   /* CF_HDROP: what Files promises while it extracts */
+  /* 1. WAIT: no limit while the owner renders */
+  r5_native_promise(hdrop); r5_polls=0; r5_answered=r5_rendered=r5_silent=0;
+  ui_kernel_schedule(r5_native_owner);
+  CHECK(OpenClipboard(windows[0]));
+  DWORD start=u32_ticks();
+  HANDLE files=GetClipboardData(hdrop);
+  DWORD waited=u32_ticks()-start;
+  CHECK(files && !memcmp(GlobalLock(files),"files",6) && r5_answered && r5_rendered);
+  CHECK(waited>=40000);   /* past DESK_CLIP_GET_REPLY_NS: the WAIT lifted the reply limit */
+  CHECK(CloseClipboard());
+  printf("PASS fx-explorerperf round 5 USER: GetClipboardData waits for an owner that renders (WAIT) %u ms of the clock, then gets the files\n",(unsigned)waited);
+  /* 2. an owner that never answers: waited for as long as Windows (30 s), then given up */
+  r5_native_promise(hdrop); r5_silent=1;
+  CHECK(OpenClipboard(windows[0]));
+  start=u32_ticks();
+  SetLastError(0); HANDLE none=GetClipboardData(hdrop);
+  waited=u32_ticks()-start;
+  CHECK(!none && waited>=(DWORD)(DESK_CLIP_RENDER_NS/1000000u) && waited<=(DWORD)(DESK_CLIP_GET_REPLY_NS/1000000u)+2);
+  CHECK(CloseClipboard());
+  ui_kernel_schedule(0); delayed_client=0; r5_silent=0;
+  printf("PASS fx-explorerperf round 5 USER: an owner that never renders is waited for %u ms (Windows' 30 s), then GetClipboardData fails\n",(unsigned)waited);
+  /* 3. WM_RENDERFORMAT returns without SetClipboardData: declined at once */
+  CHECK(OpenClipboard(windows[0]) && EmptyClipboard());
+  g5_silent_format=RegisterClipboardFormatA("Round 5 silent"); CHECK(g5_silent_format>=0xc000);
+  SetLastError(0); CHECK(!SetClipboardData(g5_silent_format,0) && !GetLastError()); CHECK(CloseClipboard());
+  CHECK(IsClipboardFormatAvailable(g5_silent_format));
+  peer=1; ui_kernel_schedule(schedule_peer); ui_kernel_switch(1);
+  CHECK(OpenClipboard(windows[1]));
+  start=u32_ticks(); unsigned renders=g5_silent_renders;
+  HANDLE silent=GetClipboardData(g5_silent_format);
+  waited=u32_ticks()-start;
+  CHECK(!silent && g5_silent_renders==renders+1 && waited<(DWORD)(DESK_CLIP_REPLY_NS/1000000u));
+  /* fx-explorerperf round 6 (lead decision 3, follow Windows): the declined format stays listed and the next
+   * GetClipboardData sends WM_RENDERFORMAT again */
+  CHECK(IsClipboardFormatAvailable(g5_silent_format));
+  CHECK(!GetClipboardData(g5_silent_format) && g5_silent_renders==renders+2);
+  CHECK(CloseClipboard());
+  ui_kernel_switch(0); ui_kernel_schedule(0); peer=1;
+  CHECK(OpenClipboard(windows[0]) && EmptyClipboard() && CloseClipboard());
+  g5_silent_format=0;
+  printf("PASS fx-explorerperf round 5 USER: a WM_RENDERFORMAT that renders nothing declines the format at once (%u ms)\n",(unsigned)waited);
+  puts("PASS fx-explorerperf round 6 USER: the declined format stays listed and the next GetClipboardData asks the owner again");
 }
 static void test_clipboard(void) {
   CHECK(OpenClipboard(windows[0]));
@@ -3501,8 +4039,11 @@ static void test_hidden_no_sync_paint(void) {
   erase_count = 0;
   CHECK(MoveWindow(parent, 44, 44, 130, 96, 0));
   CHECK(!erase_count && !u32_window(parent)->update.n);
-  /* MoveWindow(TRUE) on a visible window paints it now (UpdateWindow). */
-  CHECK(MoveWindow(parent, 46, 46, 120, 90, 1));
+  /* MoveWindow(TRUE) on a visible window paints it now (UpdateWindow).
+   * fx-w32resize: what the size exposed; the class has no CS_HREDRAW or
+   * CS_VREDRAW, so a smaller window keeps its bits and has nothing to paint
+   * (Microsoft Learn, Window Class Styles and WM_NCCALCSIZE): it grows here. */
+  CHECK(MoveWindow(parent, 46, 46, 140, 100, 1));
   CHECK(erase_find(parent, WM_PAINT));
   CHECK(DestroyWindow(child) && DestroyWindow(parent) && DestroyWindow(top));
   discard();
@@ -3807,6 +4348,11 @@ static void review_round2(void) {
   HWND upper = CreateWindowExA(0, "USER fixture", "upper", WS_CHILD | WS_VISIBLE, 40, 40, 60, 60,
                                p, (HANDLE)(uintptr_t)2, 0, 0);
   CHECK(p && lower && upper);
+  /* CreateWindowEx puts a new child at the bottom. Establish the upper/
+   * lower arrangement this exposure test intends, rather than relying on
+   * the old over-invalidation of a child hidden behind its older sibling. */
+  CHECK(SetWindowPos(upper,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE));
+  CHECK(u32_window(upper)->z>u32_window(lower)->z);
   paint_all();
   CHECK(!u32_window(lower)->update.n);
   ShowWindow(upper, 0);
@@ -4246,6 +4792,9 @@ static void test_queue_status(void) {
   CHECK(!PeekMessageA(&msg, 0, 0, 0, 0)); /* warm: queue, record, idle latch */
   const volatile struct ciuki_w32_queue_status *page = ui_kernel_queue_status();
   CHECK(page && page->version == CIUKI_W32_QUEUE_VERSION);
+  const volatile struct ciuki_w32_queue_cursor *cursor =
+      (const volatile void *)((uintptr_t)page + CIUKI_W32_QUEUE_CURSOR);
+  CHECK(cursor->sequence && !(cursor->sequence & 1) && !cursor->armed);
   const volatile struct ciuki_w32_queue_thread *r = 0;
   for (unsigned i = 0; i < CIUKI_W32_QUEUE_THREADS; i++)
     if (page->threads[i].tid == me) r = &page->threads[i];
@@ -4358,6 +4907,177 @@ static BOOL W32API monitor_callback(HANDLE monitor, HDC dc, RECT *r, LPARAM keep
   monitor_calls++;
   return (BOOL)keep;
 }
+static void test_demoshield_screen_dc(void) {
+  if (!host_gdi_proc) return;
+  BOOL saved_modules = host_modules, saved_real = real_gdi;
+  host_modules = real_gdi = 1;
+  u32_set_gdi(0);
+  DWORD(W32API *type)(DWORD) = host_gdi_proc("GetObjectType");
+  int(W32API *clip)(DWORD, RECT *) = host_gdi_proc("GetClipBox");
+  DWORD(W32API *bitmap)(DWORD, int, int) = host_gdi_proc("CreateCompatibleBitmap");
+  DWORD(W32API *memory)(DWORD) = host_gdi_proc("CreateCompatibleDC");
+  DWORD(W32API *select)(DWORD, DWORD) = host_gdi_proc("SelectObject");
+  BOOL(W32API *delete_object)(DWORD) = host_gdi_proc("DeleteObject");
+  BOOL(W32API *delete_dc)(DWORD) = host_gdi_proc("DeleteDC");
+  LONG(W32API *get_bits)(DWORD, LONG, void *) = host_gdi_proc("GetBitmapBits");
+  /* Drive the actual USER format query through GDI, including a layout
+   * switch inside its capabilities cache interval. */
+  for (unsigned mode = 0; mode < 4; mode++) {
+    display_override[0] = 800; display_override[1] = 600;
+    display_override[2] = mode < 2 ? 16 : mode == 2 ? 8 : 32;
+    display_rgb555 = mode == 1;
+    DWORD format[6], caps[4] = {0, 0, 0, 0xabcdef};
+    CHECK(w32_user_display_caps(caps) && caps[3] == 0xabcdef);
+    CHECK(w32_user_display_format(format));
+    CHECK(format[0] == 800 && format[1] == 600 && format[2] == display_override[2]);
+    CHECK(format[3] == (mode == 0 ? 0xf800u : mode == 1 ? 0x7c00u : mode == 2 ? 0 : 0xff0000u));
+    CHECK(format[4] == (mode == 0 ? 0x7e0u : mode == 1 ? 0x3e0u : mode == 2 ? 0 : 0xff00u));
+    CHECK(format[5] == (mode < 2 ? 0x1fu : mode == 2 ? 0 : 0xffu));
+    HDC screen = GetDC(0);
+    DWORD dc = U32_PTR(screen);
+    RECT box;
+    CHECK(screen && type(dc) == 3 && clip(dc, &box) == 2);
+    CHECK(box.left == 0 && box.top == 0 && box.right == 800 && box.bottom == 600);
+    DWORD canvas = bitmap(dc, 4, 2), mem = memory(dc);
+    CHECK(canvas && mem && !select(dc, canvas));
+    DWORD old = select(mem, canvas);
+    CHECK(old && type(mem) == 10);
+    if (mode < 2) {
+      const struct u32_graphics *g = u32_graphics();
+      uint16_t pixels[8] = {0};
+      CHECK(g && g->patblt);
+      DWORD(W32API *brush)(DWORD) = host_gdi_proc("CreateSolidBrush");
+      DWORD green = brush(0x008000); /* COLORREF RGB(0,128,0) */
+      DWORD old_brush = select(mem, green);
+      CHECK(green && old_brush && g->patblt(mem, 0, 0, 4, 2, 0xf00021)); /* PATCOPY */
+      CHECK(get_bits(canvas, sizeof(pixels), pixels) == sizeof(pixels));
+      CHECK(pixels[0] == (mode == 0 ? 0x400 : 0x200));
+      CHECK(select(mem, old_brush) == green && delete_object(green));
+    }
+    CHECK(select(mem, old) == canvas && delete_object(canvas) && delete_dc(mem));
+    CHECK(ReleaseDC(0, screen) == 1);
+  }
+  memset(display_override, 0, sizeof(display_override));
+  display_rgb555 = 0;
+  CHECK(!w32_user_display_format(0));
+  /* Restore cached display data before unrelated cases. */
+  HDC screen = GetDC(0);
+  RECT box;
+  CHECK(screen && clip(U32_PTR(screen), &box) == 2 && ReleaseDC(0, screen) == 1);
+  host_modules = saved_modules; real_gdi = saved_real;
+  u32_set_gdi(&test_gdi);
+  puts("PASS fx-u13demoshield USER GetDC(NULL): device type, logical bounds, bitmap rejection, RGB555/RGB565 format");
+}
+static void test_startup_console_cost(void) {
+  struct timespec begin,end;
+  UINT before=outgoing_count,leases=sent_count(DESK_V3_LEASE),updates=sent_count(DESK_DAMAGE);
+  HWND console=CreateWindowExA(0,"USER fixture","startup console model",WS_CAPTION,
+                                 0,0,320,200,0,0,0,0);
+  CHECK(console && !IsWindowVisible(console));
+  HWND output=CreateWindowExA(0,"Static","",WS_CHILD|WS_VISIBLE,4,4,300,160,console,0,0,0);
+  CHECK(output);
+  for (unsigned i=0;i<64;i++) CHECK(SetWindowTextA(output,"Loading archive / binding module"));
+  u32_flush_now();
+  CHECK(!IsWindowVisible(console) && sent_count(DESK_DAMAGE)==updates);
+  BOOL saved_modules=host_modules;host_modules=1;
+  CHECK(!clock_gettime(CLOCK_MONOTONIC,&begin));
+  ShowWindow(console,5); CHECK(IsWindowVisible(console));
+  CHECK(UpdateWindow(console));
+  /* The dedicated acceptance runner prebuilds this worker. Its real PE
+   * binder/file reads and desktop composition execute inside the visible
+   * console interval; no compiler or fixture preparation is timed. */
+  const char *worker=getenv("CIUKI_FSLIFE_STARTUP_WORKER");
+  if(worker) {
+    pid_t child=fork();CHECK(child>=0);
+    if(!child){execl("/usr/bin/python3","python3","-B",worker,(char *)0);_exit(127);}
+    int status=0;CHECK(waitpid(child,&status,0)==child && status==0);
+  }
+  uint8_t dm[156];q3_devmode(dm,148,0x80000|0x100000,640,480,0);
+  CHECK(ChangeDisplaySettingsA(dm,4)==0);
+  DWORD mode[3];CHECK(w32_user_display_mode(mode) && mode[0]==640 && mode[1]==480);
+  CHECK(!clock_gettime(CLOCK_MONOTONIC,&end));
+  uint64_t ns=(uint64_t)(end.tv_sec-begin.tv_sec)*1000000000u+end.tv_nsec-begin.tv_nsec;
+  CHECK(ns<=3000000000ull); /* asserted show request -> successful game mode budget */
+  CHECK(outgoing_count-before<=32 && sent_count(DESK_V3_LEASE)==leases+1);
+  CHECK(ChangeDisplaySettingsA(0,0)==0);
+  ShowWindow(console,0);CHECK(!IsWindowVisible(console));
+  CHECK(DestroyWindow(console));host_modules=saved_modules;
+  printf("PASS fx-fslife console startup bounded: workload=%u show_to_mode_us=%llu budget_us=3000000 packets=%u packet_bound=32 hidden_frames=0\n",
+         !!worker,(unsigned long long)(ns/1000),outgoing_count-before);
+}
+
+/* fx-d3d89 round 3: EnumDisplayDevicesW/A DeviceString names the adapter as
+ * opengl32's gl_adapter_query does for Direct3D: every row of the shared
+ * generated table by the PCI vendor:device of a display-class function, then
+ * the firmware's product string, then "CiukiOS display adapter".
+ * Round 4 (lead decision 5): the product string is given whole, every byte
+ * outside printable ASCII mapped to '?' (the boot loader's rule), never cut. */
+#include "../../../../sdk/win32/opengl32/adapter_names.inc"
+static BOOL display_wide_is(const uint8_t *dd, UINT offset, const char *text) {
+  for (UINT i = 0; i < 128; i++) {
+    if (w32_u16(dd + offset + i * 2) != (uint8_t)text[i]) return 0;
+    if (!text[i]) return 1;
+  }
+  return 0;
+}
+static void display_identity_set(uint16_t vendor, uint16_t device, uint16_t cls, const char *product) {
+  memset(&display_identity, 0, sizeof(display_identity));
+  display_identity.vendor = vendor;
+  display_identity.device = device;
+  display_identity.cls = cls;
+  memcpy(display_identity.product, product, strnlen(product, sizeof(display_identity.product)));
+}
+static void test_display_device_string(uint8_t *dd, const WCHAR *monitor) {
+  extern BOOL W32API EnumDisplayDevicesW(const WCHAR *, DWORD, void *, DWORD);
+  extern BOOL W32API EnumDisplayDevicesA(const char *, DWORD, void *, DWORD);
+  w32_put32(dd, 840);
+  display_identity_set(0, 0, 0, "");
+  CHECK(EnumDisplayDevicesW(0, 0, dd, 0) && display_wide_is(dd, 68, "CiukiOS display adapter") &&
+        display_wide_is(dd, 328, "CIUKIOS\\DISPLAY1"));
+  display_identity_set(0x102b, 0x0525, 3, "Matrox firmware");
+  CHECK(EnumDisplayDevicesW(0, 0, dd, 0) &&
+        display_wide_is(dd, 68, "Matrox Electronics Systems MGA G400/G450") &&
+        display_wide_is(dd, 328, "PCI\\VEN_102B&DEV_0525") && dd[840] == 0x55);
+  CHECK(EnumDisplayDevicesW(monitor, 0, dd, 0) && display_wide_is(dd, 68, "CiukiOS display monitor"));
+  uint8_t narrow[424] = {0};
+  w32_put32(narrow, sizeof(narrow));
+  CHECK(EnumDisplayDevicesA(0, 0, narrow, 0) &&
+        !strcmp((char *)narrow + 36, "Matrox Electronics Systems MGA G400/G450") &&
+        !strcmp((char *)narrow + 168, "PCI\\VEN_102B&DEV_0525"));
+  UINT rows = 0;
+  for (UINT i = 0; i < sizeof(gl_adapter_names) / sizeof(*gl_adapter_names); i++) {
+    display_identity_set(gl_adapter_names[i].vendor, gl_adapter_names[i].device, 3, "Firmware product");
+    rows += EnumDisplayDevicesW(0, 0, dd, 0) && display_wide_is(dd, 68, gl_adapter_names[i].name);
+  }
+  CHECK(rows == sizeof(gl_adapter_names) / sizeof(*gl_adapter_names) && rows > 500);
+  display_identity_set(0x102b, 0xfffe, 3, "VBE product\001tail"); /* not in the table */
+  CHECK(EnumDisplayDevicesW(0, 0, dd, 0) && display_wide_is(dd, 68, "VBE product?tail") &&
+        display_wide_is(dd, 328, "PCI\\VEN_102B&DEV_FFFE"));
+  /* Round 4: a Latin-1/CP437 byte, DEL and CR LF are each one '?'; the A form narrows the same text. */
+  display_identity_set(0x102b, 0xfffe, 3, "Caf\351 \177VGA\r\n");
+  CHECK(EnumDisplayDevicesW(0, 0, dd, 0) && display_wide_is(dd, 68, "Caf? ?VGA??"));
+  memset(narrow, 0, sizeof(narrow));
+  w32_put32(narrow, sizeof(narrow));
+  CHECK(EnumDisplayDevicesA(0, 0, narrow, 0) && !strcmp((char *)narrow + 36, "Caf? ?VGA??"));
+  display_identity_set(0x102b, 0x0525, 4, "Multimedia function"); /* not display class */
+  CHECK(EnumDisplayDevicesW(0, 0, dd, 0) && display_wide_is(dd, 68, "Multimedia function"));
+  display_identity_set(0xffff, 0x0525, 3, "No PCI function");
+  CHECK(EnumDisplayDevicesW(0, 0, dd, 0) && display_wide_is(dd, 68, "No PCI function") &&
+        display_wide_is(dd, 328, "CIUKIOS\\DISPLAY1"));
+  char full[65];
+  memset(full, 'A', 64); full[64] = 0;
+  display_identity_set(0, 0, 0, full); /* 64 bytes, unterminated in the record */
+  CHECK(EnumDisplayDevicesW(0, 0, dd, 0) && display_wide_is(dd, 68, full));
+  full[0] = (char)0xff; /* 64 bytes, the first not ASCII: all kept */
+  display_identity_set(0, 0, 0, full);
+  full[0] = '?';
+  CHECK(EnumDisplayDevicesW(0, 0, dd, 0) && display_wide_is(dd, 68, full));
+  display_identity_set(0, 0, 0, "\001control"); /* round 3 gave the generic name here */
+  CHECK(EnumDisplayDevicesW(0, 0, dd, 0) && display_wide_is(dd, 68, "?control"));
+  memset(&display_identity, 0, sizeof(display_identity));
+  puts("TRACE fx-d3d89 round 3 EnumDisplayDevices DeviceString uses the adapter_names.inc table");
+  puts("TRACE fx-d3d89 round 4 DeviceString gives the whole product string, ASCII-safe");
+}
 static void test_quake3(void) {
   BOOL saved = host_modules;
   host_modules = 1;
@@ -4387,6 +5107,7 @@ static void test_quake3(void) {
     w32_put32(dd, 839); CHECK(!EnumDisplayDevicesW(0, 0, dd, 0) && GetLastError() == 87);
     w32_put32(dd, 840); CHECK(!EnumDisplayDevicesW(0, 0, dd, 2) && GetLastError() == 87);
     CHECK(!EnumDisplayDevicesW(0, 0, dd, 1) && GetLastError() == 50);
+    test_display_device_string(dd, name);
     memset(wide, 0x55, sizeof(wide)); w32_put16(wide + 68, 220);
     CHECK(EnumDisplaySettingsExW(name, 0xffffffffu, wide, 0));
     CHECK(w32_u32(wide + 168) == 32 && w32_u32(wide + 172) == 800 &&
@@ -4423,20 +5144,26 @@ static void test_quake3(void) {
   CHECK(ChangeDisplaySettingsA(dm, 2 /* CDS_TEST */) == 0 && !w32_user_display_mode(mode));
   CHECK(ChangeDisplaySettingsA(dm, 4 /* CDS_FULLSCREEN */) == 0);
   CHECK(w32_user_display_mode(mode) && mode[0] == 640 && mode[1] == 480 && mode[2] == 32);
+  DWORD unpainted_frames=frames_seen;
+  u32_flush_now(); ui_kernel_pause(400); u32_flush_now();
+  CHECK(frames_seen==unpainted_frames && u32_display_gdi_due()==UINT32_MAX);
+  puts("PASS fx-fslife CDS preflight: an offscreen carrier and expired grace timer are not a rendered frame");
   UINT leases = sent_count(DESK_V3_LEASE);
   CHECK(ChangeDisplaySettingsA(dm, 4) == 0 && sent_count(DESK_V3_LEASE) == leases);
   /* A mode RPC remains in flight past both the ordinary 2 s UI timeout and
    * the kernel's 5 s prepare bound. Consume one answer, never duplicate it. */
   DWORD wait_start=GetTickCount();lease_hold_ms=6200;
+  DWORD pending_refused=frames_refused;
   CHECK(ChangeDisplaySettingsA(dm,4|0x40000000u)==0);
-  CHECK(GetTickCount()-wait_start>=6200 && sent_count(DESK_V3_LEASE)==leases+2);
+  CHECK(GetTickCount()-wait_start>=6200 && sent_count(DESK_V3_LEASE)==leases+1);
+  CHECK(frames_refused==pending_refused); /* no old-token GDI frames during the unlocked mode wait */
   /* Definitive prepare/busy/interrupted replies are safe to retry; waits
    * release USER. Permanent I/O failures below retain their typed failure. */
   const int transient_errors[]={-110,-11,-4,-16};
   for(UINT i=0;i<4;i++) {
     leases=sent_count(DESK_V3_LEASE);lease_retry_count=2;lease_retry_error=transient_errors[i];
     CHECK(ChangeDisplaySettingsA(dm,4|0x40000000u)==0 && !lease_retry_count);
-    CHECK(sent_count(DESK_V3_LEASE)==leases+4);
+    CHECK(sent_count(DESK_V3_LEASE)==leases+3);
   }
   lease_release_retries=2;leases=sent_count(DESK_V3_LEASE);
   CHECK(ChangeDisplaySettingsA(0,0)==0 && !lease_release_retries);
@@ -4446,7 +5173,7 @@ static void test_quake3(void) {
   /* An explicit reset must consult the driver even for the current mode. */
   lease_eio = 1;
   CHECK(ChangeDisplaySettingsA(dm, 4 | 0x40000000u /* CDS_RESET */) == -1);
-  CHECK(!w32_user_display_mode(mode));
+  CHECK(w32_user_display_mode(mode) && mode[0]==640 && mode[1]==480 && mode[2]==32);
   lease_eio = 0;
   CHECK(ChangeDisplaySettingsA(dm, 4) == 0);
   HWND borrower=CreateWindowExA(0,"USER fixture","borrower",WS_POPUP|WS_VISIBLE,
@@ -4596,7 +5323,7 @@ static void test_quake3(void) {
     CHECK(SetForegroundWindow(game));
     CHECK(!w32_user_display_lease((uintptr_t)game,640,480,16,&drawn));
     CHECK(drawn.active && drawn.token==granted.token && drawn.generation==granted.generation &&
-        sent_count(DESK_V3_LEASE)==requests+1);
+        sent_count(DESK_V3_LEASE)==requests+2); /* carrier grant plus borrower association */
     CHECK(ChangeDisplaySettingsA(0,0)==0 && !IsWindow(carrier));
     w32_user_display_poll((uintptr_t)game,&drawn);
     CHECK(!drawn.active && !w32_user_display_mode(0));
@@ -4635,7 +5362,7 @@ static void test_gl_failure(void) {
   UINT q3requests=sent_count(DESK_V3_LEASE);
   CHECK(ChangeDisplaySettingsA(dm,4)==0);
   CHECK(SetForegroundWindow(q3) && ui_gl_frame(U32_PTR(q3dc)));
-  CHECK(sent_count(DESK_V3_LEASE)==q3requests+1);
+  CHECK(sent_count(DESK_V3_LEASE)==q3requests+2); /* one grant, one association */
   struct dd_lease q3lease={0};w32_user_display_poll((uintptr_t)q3,&q3lease);
   CHECK(q3lease.active && q3lease.bpp==16 && q3lease.pitch==1280);
   ui_gl_close();
@@ -4680,7 +5407,7 @@ static void test_gl_failure(void) {
   CHECK(good);
   HDC good_dc=GetDC(good);
   CHECK(good_dc && ui_gl_frame(U32_PTR(good_dc)) && ui_gl_frame(U32_PTR(good_dc)));
-  CHECK(sent_count(DESK_V3_LEASE)==before+1);
+  CHECK(sent_count(DESK_V3_LEASE)==before+2); /* repeated swaps do not repeat association */
   HWND carrier=0;
   for (UINT i=0;i<U32_WINDOWS;i++)
     if (u32_windows[i].handle && u32_windows[i].lease_wanted && u32_windows[i].lease.active)
@@ -4711,20 +5438,43 @@ static void test_gl_failure(void) {
   CHECK(DestroyWindow(carrier) && !w32_user_display_mode(0));
   CHECK(ChangeDisplaySettingsA(0,0)==0);
   CHECK(ReleaseDC(good,good_dc) && DestroyWindow(good));
+  for (UINT painted=0;painted<2;painted++) {
   HWND w = CreateWindowExA(0,"USER fixture","GL failure",WS_POPUP|WS_VISIBLE,
                            0,0,640,480,0,0,0,0);
   CHECK(w);
   HDC dc=GetDC(w);
   CHECK(dc);
+  /* Keep the original unpainted startup, then a completed GDI snapshot. */
+  if(painted) {
+  DWORD(W32API *gl_brush)(DWORD)=host_gdi_proc("CreateSolidBrush");
+  BOOL(W32API *gl_delete)(DWORD)=host_gdi_proc("DeleteObject");
+  DWORD background=gl_brush(0x00ff00);RECT full={0,0,640,480};
+  CHECK(background && FillRect(dc,&full,(HBRUSH)(uintptr_t)background) && gl_delete(background));
+  CHECK(ValidateRect(w,0));u32_flush_now();
+  CHECK((w32_u32(u32_window(w)->surface.pixels)&0xffffff)==0x00ff00);
+  }
   before=sent_count(DESK_V3_LEASE);
   lease_eio=1;
   CHECK(!ui_gl_frame(U32_PTR(dc)));
   CHECK(sent_count(DESK_V3_LEASE)==before+1);
-  for (UINT i=0;i<3;i++) CHECK(ui_gl_frame(U32_PTR(dc)));
+  if(painted) {
+    CHECK((w32_u32(u32_window(w)->surface.pixels)&0xffffff)==0x00ff00);
+    /* A completed GL client does not complete an open GDI paint. */
+    CHECK(InvalidateRect(w,0,0));PAINTSTRUCT pending={0};
+    CHECK(BeginPaint(w,&pending) && ui_gl_frame(U32_PTR(dc)));
+    CHECK((w32_u32(u32_window(w)->surface.pixels)&0xffffff)==0x00ff00);
+    CHECK(EndPaint(w,&pending));u32_flush_now();
+    CHECK((w32_u32(u32_window(w)->surface.pixels)&0xffffff)==0xff0000);
+  }
+  for (UINT i=0;i<3;i++) {
+    CHECK(ui_gl_frame(U32_PTR(dc)));
+    CHECK((w32_u32(u32_window(w)->surface.pixels)&0xffffff)==0xff0000);
+  }
   CHECK(sent_count(DESK_V3_LEASE)==before+1);
   struct u32_window *window=u32_window(w);
   CHECK(window->lease_failed && !window->lease.active);
   CHECK((w32_u32(window->surface.pixels)&0xffffff)==0xff0000);
+  if(!painted)CHECK(GetUpdateRect(w,0,0)); /* SwapBuffers did not validate WM_PAINT. */
   /* A sibling program still receives input while this drawable composes. */
   CHECK(PostMessageA(windows[0],WM_USER+83,42,0));
   MSG m;
@@ -4732,6 +5482,7 @@ static void test_gl_failure(void) {
   ui_gl_close();
   lease_eio=0;
   CHECK(ReleaseDC(w,dc) && DestroyWindow(w));
+  }
   host_modules=real_gdi=0;
   u32_set_gdi(&test_gdi);
   puts("TRACE fx-q3hang production GL: EIO once, three composed red frames, sibling queue responsive");
@@ -4787,19 +5538,17 @@ static void test_alttab_gl(void) {
   puts("PASS fx-alttab GL (Quake III): CDS carrier request without KEEP_WINDOW; Alt+Tab gives WM_ACTIVATE(WA_INACTIVE), WM_ACTIVATEAPP(FALSE), then SIZE_MINIMIZED; the taskbar button restores, activates and the next SwapBuffers presents with the regranted token");
 }
 #endif
-/* fx-hlplay: Half-Life's launcher thread polls PeekMessage (upd12a: 2,700
- * empty peeks a second, ten W32 calls each, three of them the session
- * service, 300-650 ms/s of a CPU beside the engine thread). An empty
- * PeekMessage now polls the session service once and yields the processor
- * unless PM_NOYIELD (ReactOS co_IntGetPeekMessage; Wine 10.0
- * NtUserPeekMessage). USER's own loops (GetMessage) do not yield. */
+/* fx-hlaccel: a public empty poll does not yield or advance the clock.
+ * PM_NOYIELD still controls input-idle publication (test_input_idle). */
 static unsigned peek_yields, peek_sessions;
 static int32_t (*peek_forward)(void *, DWORD);
 static void peek_yield(void) { peek_yields++; }
-static unsigned peek_calls;
+static unsigned peek_calls, peek_launch_idle;
 static int32_t peek_call(void *record, DWORD bytes) {
   const struct ciuki_w32_header *h = record;
   peek_calls++;
+  if (h->operation == W32_SYSTEM && ((const struct ciuki_w32_system_args *)record)->action == W32_S_LAUNCH_IDLE)
+    peek_launch_idle++;
   if (h->operation == W32_SERVICE &&
       ((const struct ciuki_w32_service_args *)record)->action == W32_SVC_SESSION)
     peek_sessions++;
@@ -4817,27 +5566,47 @@ static void test_peek_yield(void) {
   /* fx-q3msg: with the queue status page showing no session latch the
    * empty peek makes no session call at all; without the page, one. */
   CHECK(!PeekMessageA(&m, 0, 0, 0, PM_NOREMOVE));
-  CHECK(peek_yields == 1 && peek_sessions == 0);
+  CHECK(peek_yields == 0 && peek_sessions == 0);
   CHECK(!PeekMessageA(&m, 0, 0, 0, PM_REMOVE | 2 /* PM_NOYIELD */));
-  CHECK(peek_yields == 1 && peek_sessions == 0);
+  CHECK(peek_yields == 0 && peek_sessions == 0);
   const volatile struct ciuki_w32_queue_status *(*page)(void) = u32_backend.queue_status;
   u32_backend.queue_status = 0;
   CHECK(!PeekMessageA(&m, 0, 0, 0, PM_NOREMOVE));
-  CHECK(peek_yields == 2 && peek_sessions == 1);
+  CHECK(peek_yields == 0 && peek_sessions == 1);
   CHECK(!PeekMessageA(&m, 0, 0, 0, PM_REMOVE | 2 /* PM_NOYIELD */));
-  CHECK(peek_yields == 2 && peek_sessions == 2);
+  CHECK(peek_yields == 0 && peek_sessions == 2);
   u32_backend.queue_status = page;
-  peek_yields = 1;
+  peek_yields = 0;
   extern BOOL W32API PeekMessageW(MSG *, HWND, UINT, UINT, UINT);
   CHECK(!PeekMessageW(&m, 0, 0, 0, PM_REMOVE));
-  CHECK(peek_yields == 2);
+  CHECK(peek_yields == 0);
   /* A message is found: no yield. */
   CHECK(PostMessageA(windows[0], WM_USER + 77, 0, 0));
   CHECK(PeekMessageA(&m, 0, 0, 0, PM_REMOVE) && m.message == WM_USER + 77);
-  CHECK(peek_yields == 2);
+  CHECK(peek_yields == 0);
   /* GetMessage's own peek does not yield before it blocks. */
   CHECK(PostMessageA(windows[0], WM_USER + 78, 0, 0));
-  CHECK(GetMessageA(&m, 0, 0, 0) && m.message == WM_USER + 78 && peek_yields == 2);
+  CHECK(GetMessageA(&m, 0, 0, 0) && m.message == WM_USER + 78 && peek_yields == 0);
+  /* Launch feedback is process-wide and ends once. Repeated retrievals
+   * must not issue another W32_S_LAUNCH_IDLE call. */
+  unsigned launch_idle_before = peek_launch_idle;
+  CHECK(PostMessageA(windows[0], WM_USER + 79, 0, 0));
+  CHECK(GetMessageA(&m, 0, 0, 0) && m.message == WM_USER + 79);
+  CHECK(peek_launch_idle == launch_idle_before);
+  puts("PASS fx-hlaccel GetMessage: launch feedback published once; queued retrieval never yields");
+  {
+    struct timespec begin, end;
+    DWORD ticks = GetTickCount(), tid = GetCurrentThreadId();
+    timespec_get(&begin, TIME_UTC);
+    for (unsigned i = 0; i < 2000; i++) {
+      CHECK(PostThreadMessageA(tid, WM_USER + 80, i, 0));
+      CHECK(GetMessageA(&m, 0, 0, 0) && m.message == WM_USER + 80 && m.wParam == i);
+    }
+    timespec_get(&end, TIME_UTC);
+    double ns = ((end.tv_sec - begin.tv_sec) * 1e9 + end.tv_nsec - begin.tv_nsec) / 2000;
+    CHECK(peek_launch_idle == launch_idle_before && !peek_yields && GetTickCount() == ticks);
+    printf("COST fx-hlaccel PostThreadMessage/GetMessage round trip: host_ns=%.0f yields=0 sleeps=0\n", ns);
+  }
   /* fx-gamesquit round 2 item 4: Half-Life's launcher menu is an MFC idle
    * loop (CWinThread::Run: PeekMessage(PM_NOREMOVE) and OnIdle), about 2,400
    * empty peeks a second on the trial machine (W32_S_YIELD, upd12n boot 57).
@@ -4855,11 +5624,13 @@ static void test_peek_yield(void) {
     for (UINT i = 0; i < U32_WINDOWS; i++)
       mine += u32_windows[i].handle && u32_windows[i].tid == GetCurrentThreadId();
     unsigned calls = peek_calls, yields = peek_yields, n = 2000;
+    DWORD poll_start = GetTickCount();
     struct timespec t0, t1;
     timespec_get(&t0, TIME_UTC);
     for (unsigned i = 0; i < n; i++)
       CHECK(!PeekMessageA(&m, 0, 0, 0, PM_NOREMOVE));
     timespec_get(&t1, TIME_UTC);
+    CHECK(GetTickCount() == poll_start); /* neither a sleep nor a timed wait */
     double ns = ((t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec)) / n;
     printf("COST fx-gamesquit empty PeekMessage: windows=%u kernel_calls_per_peek=%.2f yields_per_peek=%.2f host_ns=%.0f\n",
            mine, (double)(peek_calls - calls) / n, (double)(peek_yields - yields) / n, ns);
@@ -4869,7 +5640,7 @@ static void test_peek_yield(void) {
     for (UINT i = 0; i < U32_WINDOWS; i++)
       if (u32_windows[i].handle) used = i + 1;
     CHECK(u32_window_end >= used && u32_window_end < U32_WINDOWS);
-    CHECK(peek_yields - yields == n);
+    CHECK(peek_yields - yields == 0);
     /* The same peeks with the loops run over all 512 slots (before). */
     UINT bounded = u32_window_end;
     u32_window_end = U32_WINDOWS;
@@ -4905,7 +5676,7 @@ static void test_peek_yield(void) {
         CHECK(!PeekMessageA(&m, 0, 0, 0, PM_NOREMOVE));
       timespec_get(&t1, TIME_UTC);
       double now_ns = ((t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec)) / n;
-      CHECK(peek_yields - before_yields == n);
+      CHECK(peek_yields - before_yields == 0);
       printf("COST fx-turncost empty PeekMessage: windows=%u kernel_calls_per_peek=%.2f yields_per_peek=%.2f host_ns=%.0f\n",
              mine, (double)(peek_calls - before_calls) / n, (double)(peek_yields - before_yields) / n, now_ns);
       /* The per-process record: a 2 s window of 300 empty PeekMessage calls
@@ -4917,7 +5688,155 @@ static void test_peek_yield(void) {
         CHECK(!PeekMessageA(&m, 0, 0, 0, i & 1 ? PM_REMOVE : PM_NOREMOVE));
       ui_kernel_pause(2000);
       CHECK(!PeekMessageA(&m, 0, 0, 0, PM_NOREMOVE | 2 /* PM_NOYIELD */));
-      printf("TRACE fx-turncost empty-peek record written above (300 + 1 empty PeekMessage calls, 1 without a yield)\n");
+      printf("TRACE fx-turncost empty-peek record written above (301 empty PeekMessage calls, no yield)\n");
+    }
+    /* fx-hlperf3 item 3: window lookups. On the T23 (boot 197) Half-Life's
+     * level transitions spent 16.7% of their samples in USER32, led by
+     * u32_root and u32_window (a slot-by-slot handle search from the first
+     * of 512 records) and by u32_display_cache's pass over all 512 slots.
+     * Windows finds a window from its handle in O(1) (Wine 10.0
+     * get_user_handle_ptr). Index entries examined per lookup and per
+     * u32_display_cache (runtime.c's handle index, fx-hlfps, the one lookup
+     * since fx-hlfpsmerge), and slots compared with the scans of before
+     * (every slot from the first, the cache pass over all 512). */
+    {
+      extern UINT u32_window_probes;
+      extern BOOL u32_window_hint_off;
+      struct u32_window *last = 0;
+      for (UINT i = 0; i < U32_WINDOWS; i++)
+        if (u32_windows[i].handle && u32_windows[i].tid == GetCurrentThreadId() && u32_windows[i].parent == launcher)
+          last = &u32_windows[i];
+      struct u32_window *top = u32_window(launcher);
+      CHECK(last && top);
+      HWND child = last->handle, foreign = (HWND)(uintptr_t)0x7ffef;
+      CHECK(!u32_window(foreign));
+      struct { double hit, miss, root, cache, cache_ns, visible_ns; } cost[2];
+      UINT bounded = u32_window_end;
+      for (unsigned before = 0; before < 2; before++) {
+        u32_window_hint_off = before != 0;
+        if (before)
+          u32_window_end = U32_WINDOWS;
+        CHECK(u32_window(child) == last && !u32_window(foreign));
+        unsigned k = 1000;
+        UINT p = u32_window_probes;
+        for (unsigned i = 0; i < k; i++)
+          CHECK(u32_window(child) == last);
+        cost[before].hit = (double)(u32_window_probes - p) / k;
+        p = u32_window_probes;
+        for (unsigned i = 0; i < k; i++)
+          CHECK(!u32_window(foreign));
+        cost[before].miss = (double)(u32_window_probes - p) / k;
+        p = u32_window_probes;
+        for (unsigned i = 0; i < k; i++)
+          CHECK(u32_root(last) == top);
+        cost[before].root = (double)(u32_window_probes - p) / k;
+        p = u32_window_probes;
+        u32_display_cache();
+        cost[before].cache = (double)(u32_window_probes - p);
+        timespec_get(&t0, TIME_UTC);
+        for (unsigned i = 0; i < 200; i++)
+          u32_display_cache();
+        timespec_get(&t1, TIME_UTC);
+        cost[before].cache_ns = ((t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec)) / 200;
+        timespec_get(&t0, TIME_UTC);
+        for (unsigned i = 0; i < k; i++)
+          CHECK(IsWindowVisible(child));
+        timespec_get(&t1, TIME_UTC);
+        cost[before].visible_ns = ((t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec)) / k;
+      }
+      u32_window_hint_off = 0;
+      u32_window_end = bounded;
+      UINT slot = (UINT)(last - u32_windows);
+      printf("COST fx-hlperf3 window lookups (%u windows, highest slot %u, end %u): slots compared per lookup of the "
+             "child in the highest slot %.0f (before %.0f), of a handle not in the process %.0f (before %.0f), "
+             "per u32_root of the child %.0f (before %.0f); per u32_display_cache %.0f (before %.0f), "
+             "host_ns=%.0f (before %.0f); IsWindowVisible host_ns=%.0f (before %.0f)\n",
+             mine, slot, bounded, cost[0].hit, cost[1].hit, cost[0].miss, cost[1].miss, cost[0].root, cost[1].root,
+             cost[0].cache, cost[1].cache, cost[0].cache_ns, cost[1].cache_ns, cost[0].visible_ns, cost[1].visible_ns);
+      /* Before: the slot index plus one, all 512 for a miss. Now: one index
+       * entry for a window's handle, at most the used slots for a miss (one
+       * when its home entry is empty), one lookup (the parent) per u32_root
+       * of a child. */
+      CHECK(cost[1].hit == slot + 1 && cost[1].miss == U32_WINDOWS);
+      CHECK(cost[0].hit == 1 && cost[0].miss <= bounded + 1 && cost[0].root == 1);
+      CHECK(cost[0].cache * 4 < cost[1].cache);
+    }
+    /* fx-hlperf3 review r1 item 4: a window destroyed, and its slot then
+     * reused by another window. u32_destroy removes the handle from the
+     * index before it clears the slot (fx-hlfps), so the old handle misses
+     * at the first empty probe; the probe's handle compare would reject a
+     * stale entry too. A new window takes the first free slot (windows.c),
+     * so B lands in A's; handles are never reused (apps/w32srv/directory.c
+     * wr_new_id), so B's handle differs. The marker keeps fx-hlperf3's
+     * wording ("window hints"). */
+    {
+      extern UINT u32_window_probes;
+      HWND a = CreateWindowExA(0, "Static", "a", WS_CHILD, 0, 0, 8, 8, launcher, 0, 0, 0);
+      CHECK(a);
+      struct u32_window *slot = u32_window(a);
+      CHECK(slot);
+      UINT p = u32_window_probes;
+      CHECK(u32_window(a) == slot && u32_window_probes == p + 1); /* found at its index entry */
+      CHECK(DestroyWindow(a));
+      CHECK(!slot->handle);
+      p = u32_window_probes;
+      CHECK(!u32_window(a) && !IsWindow(a));
+      UINT destroyed = u32_window_probes - p;
+      p = u32_window_probes;
+      CHECK(!u32_window(a));
+      UINT destroyed_miss = u32_window_probes - p;
+      CHECK(destroyed_miss <= u32_window_end + 1);
+      HWND b = CreateWindowExA(0, "Static", "b", WS_CHILD, 0, 0, 8, 8, launcher, 0, 0, 0);
+      CHECK(b && b != a && u32_window(b) == slot && slot->handle == b);
+      p = u32_window_probes;
+      CHECK(!u32_window(a));
+      UINT reused_miss = u32_window_probes - p;
+      CHECK(reused_miss <= u32_window_end + 1);
+      p = u32_window_probes;
+      CHECK(u32_window(b) == slot && u32_window_probes == p + 1);
+      CHECK(!IsWindow(a) && IsWindow(b) && GetParent(b) == launcher);
+      CHECK(DestroyWindow(b));
+      CHECK(!slot->handle && !u32_window(b) && !u32_window(a) && !IsWindow(b));
+      printf("PASS fx-hlperf3 review r1 USER window hints: a destroyed window's hint misses (%u slots compared, end %u; "
+             "%u with IsWindow), and after another window reused its slot (slot %u) the old handle misses (%u) while "
+             "the new one is found in 1\n", destroyed_miss, u32_window_end, destroyed, (UINT)(slot - u32_windows),
+             reused_miss);
+    }
+    /* fx-hlfpsmerge: a window destroyed in the highest slot in use. The end
+     * stays (runtime.c: fx-scperf round 2's mark), so the destroy's
+     * u32_display_cache, bounded by it (fx-hlperf3), clears the slot's
+     * published tuple: the poll of a pacing worker and the GL provider's
+     * clip find nothing for the destroyed handle. fx-hlfps lowered the end
+     * after a destroy, and the tuple (lease words included) outlived its
+     * window; placement_check, bounded the same way, kept its placed[]
+     * record and never exposed its area under a lease. */
+    {
+      static HWND below[U32_WINDOWS];
+      const int32_t no_clip = (int32_t)0x887602cdu; /* display.c DD_NOCLIP */
+      UINT end0 = u32_window_end, filled = 0;
+      HWND top = 0;
+      while (!top && filled < U32_WINDOWS) {
+        HWND h = CreateWindowExA(0, "Static", "top", WS_CHILD | WS_VISIBLE, 0, 0, 8, 8, launcher, 0, 0, 0);
+        CHECK(h && u32_window(h));
+        if ((UINT)(u32_window(h) - u32_windows) >= end0) top = h; /* the free slots below were taken first */
+        else below[filled++] = h;
+      }
+      CHECK(top && (UINT)(u32_window(top) - u32_windows) == end0 && u32_window_end == end0 + 1);
+      u32_display_cache();
+      DWORD n = 0;
+      struct dd_lease polled;
+      CHECK(w32_user_display_clip(U32_PTR(top), 0, &n) != no_clip); /* published */
+      CHECK(DestroyWindow(top));
+      CHECK(!u32_window(top));
+      n = 7;
+      memset(&polled, 0xa5, sizeof(polled));
+      w32_user_display_poll(U32_PTR(top), &polled);
+      CHECK(w32_user_display_clip(U32_PTR(top), 0, &n) == no_clip && !n && !polled.active && !polled.token);
+      CHECK(u32_window_end == end0 + 1); /* the cause: the end was not lowered */
+      for (UINT i = filled; i-- > 0;)
+        CHECK(DestroyWindow(below[i]));
+      printf("PASS fx-hlfpsmerge USER highest slot destroyed: slot %u (end %u, %u free slots below filled first), the end "
+             "stays, the destroyed handle's display tuple is cleared (no clip, empty poll)\n", end0, u32_window_end, filled);
     }
     CHECK(DestroyWindow(launcher));
     while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE)) {
@@ -4925,7 +5844,7 @@ static void test_peek_yield(void) {
   }
   u32_backend.yield = 0;
   u32_backend.call = peek_forward;
-  printf("TRACE fx-hlplay: empty PeekMessage yields once (not with PM_NOYIELD) and polls the session service once\n");
+  printf("TRACE fx-hlaccel: empty PeekMessage never yields or sleeps; PM_NOYIELD preserves input-idle semantics\n");
 }
 /* What GDI draws on W lands where W's DCs draw: its XRGB8888 window
  * surface, or (fx-hlplay round 2) the RGB565 screen copy of a 16-bit lease
@@ -4965,11 +5884,41 @@ static void test_gdi_lease_presenter(void) {
   struct dd_lease l;
   CHECK(w32_user_display_lease((uintptr_t)g, 640, 480, 16, &l) == 0 && l.active && l.bpp == 16 &&
         l.pitch == 1280);
+  /* The selected pixel-format slot is the one GDI SetPixelFormat shares
+   * with USER. A slow ICD has not swapped yet: timers and a held window
+   * surface must not invent a GDI game frame or redirect its DC. */
+  w->pixel_format=1;
+  DWORD startup_frames=frames_seen;
+  u32_flush_now(); ui_kernel_pause(600); u32_flush_now();
+  CHECK(frames_seen==startup_frames && !u32_display_primary(w));
+  CHECK(u32_display_gdi_due()==UINT32_MAX);
+  /* A real popup must not expose the GL window's patterned, unrendered
+   * backing allocation. Check every screen pixel, including outside damage. */
+  memset(w->surface.pixels,0x5a,w->surface.pitch*w->surface.height);
+  HWND warning=CreateWindowExA(0,"USER fixture","GL warning",WS_VISIBLE|WS_POPUP,
+                                80,70,60,40,g,0,0,0);
+  CHECK(warning);
+  struct u32_window *popup=u32_window(warning);
+  lease_fill(popup,(RECT){0,0,60,40},0xff0000);
+  u32_flush_now(); ui_kernel_pause(600); u32_flush_now();
+  CHECK(frames_seen>startup_frames && !u32_display_primary(w));
+  const uint8_t *startup=(const uint8_t *)(uintptr_t)frame_address;
+  for (unsigned y=0;y<480;y++) for (unsigned x=0;x<640;x++)
+    CHECK(w32_u16(startup+y*l.pitch+x*2)==(x>=80 && x<140 && y>=70 && y<110 ? 0xf800 : 0));
+  CHECK(DestroyWindow(warning)); u32_flush_now();
+  startup=(const uint8_t *)(uintptr_t)frame_address;
+  for (unsigned y=0;y<480;y++) for (unsigned x=0;x<640;x++) CHECK(!w32_u16(startup+y*l.pitch+x*2));
+  puts("PASS fx-fslife GL dialog: patterned GL backing excluded, painted popup over black, black after dismiss");
+  memset(w->surface.pixels,0,w->surface.pitch*w->surface.height);
+  w->pixel_format=0;
+  w32_user_display_release((uintptr_t)g); u32_flush_now();
+  CHECK(w32_user_display_lease((uintptr_t)g,640,480,16,&l)==0 && l.active);
+  puts("PASS fx-fslife GL startup: no timed GDI backing frame or primary DC redirection before the first app frame");
   lease_fill(w, (RECT){20, 30, 30, 40}, 0x00ff0000u);
   DWORD before = frames_seen;
-  u32_flush_now(); /* inside the grace period: the program may present first */
-  CHECK(frames_seen == before);
-  ui_kernel_pause(300); /* the grace period */
+  u32_flush_now(); /* fx-hlmenu5: completed GDI output has no 250 ms grace. */
+  CHECK(frames_seen == before + 1);
+  ui_kernel_pause(300);
   u32_flush_now();
   CHECK(frames_seen == before + 1 && frame_token == l.token && frame_generation == l.generation);
   CHECK(!frame_count); /* the complete composition */
@@ -5036,12 +5985,15 @@ static void test_hl_presenter(DWORD width, DWORD height, DWORD bpp) {
         l.bpp == bpp && l.width == width && l.height == height);
   DWORD pitch = l.pitch, before = frames_seen;
   hl_fill(w, (RECT){0, 0, (LONG)width, (LONG)height}, 0x203040);
-  u32_flush_now(); /* inside the grace period */
-  CHECK(frames_seen == before);
-  /* 1. The launcher then blocks in GetMessage: the grace composition must
-   * still come, bounded by the presenter's due time, not by the next event. */
+  u32_flush_now(); /* fx-hlmenu5: the completed GDI update is shown at once. */
+  CHECK(frames_seen == before + 1);
+  /* 1. The launcher can block with its completed first frame already shown. */
   CHECK(MsgWaitForMultipleObjects(0, 0, 0, 1000, QS_ALLINPUT) == W32_WAIT_TIMEOUT);
-  CHECK(frames_seen == before + 1 && !frame_count && frame_token == l.token);
+  CHECK(frames_seen == before + 1 && frame_token == l.token);
+  /* A retained picture can publish during the grant's pump. The explicit
+   * whole-window paint is then a whole-screen rectangle, rather than the
+   * first-frame marker; both carry all the pixels in this update. */
+  CHECK(!frame_count || (!frame_first && frame_count==(width | height<<16)));
   CHECK(hl_shadow(bpp, pitch, 5, 5) == hl_pack(bpp, 0x203040));
   /* 2. The animated logo: 30 partial frames, each exactly its rectangle,
    * all admitted by the kernel's validator. */
@@ -5102,8 +6054,8 @@ static void test_hl_presenter(DWORD width, DWORD height, DWORD bpp) {
   /* 4c. The next grant starts over with a complete composition. */
   w32_user_display_release((uintptr_t)g);
   u32_flush_now();
+  seen = frames_seen; /* fx-hlmenu5: the new GDI frame may publish during the grant's pump. */
   CHECK(w32_user_display_lease((uintptr_t)g, width, height, bpp, &l) == 0 && l.active);
-  seen = frames_seen;
   CHECK(MsgWaitForMultipleObjects(0, 0, 0, 1000, QS_ALLINPUT) == W32_WAIT_TIMEOUT);
   CHECK(frames_seen == seen + 1 && !frame_count && frame_token == l.token);
   CHECK(hl_shadow(bpp, pitch, (LONG)width / 2, (LONG)height / 2) == hl_pack(bpp, 0xc0c0c0));
@@ -5137,7 +6089,7 @@ static void test_hl_presenter(DWORD width, DWORD height, DWORD bpp) {
   host_modules = saved_modules;
   /* The refusals above were injected; later scenarios count their own. */
   __atomic_store_n(&frames_refused, refused_at_start, __ATOMIC_SEQ_CST);
-  printf("TRACE fx-hlfix GDI presenter %ux%ux%u: grace frame in a message wait, 30 logo frames, "
+  printf("TRACE fx-hlfix GDI presenter %ux%ux%u: first frame before a message wait, 30 logo frames, "
          "dialog, EBUSY retry, EINVAL bounded, regrant, EACCES drop, over program frames\n",
          (unsigned)width, (unsigned)height, (unsigned)bpp);
 }
@@ -5254,7 +6206,6 @@ static void hl_primary_run(DWORD bpp, BOOL x555) {
   /* FRAME reads the screen copy, never the buffer the game draws into. */
   CHECK(frame_address && frame_address != U32_PTR(back->pixels));
   const uint8_t *front = (const uint8_t *)(uintptr_t)frame_address;
-  uint32_t untouched = w32_u32((uint8_t *)w->surface.pixels + 100 * w->surface.pitch + 100 * 4);
   /* A game frame: one copy into the back buffer; the presenter copies it
    * into the screen copy and FRAMEs that. */
   ui_kernel_pause(20);
@@ -5267,8 +6218,10 @@ static void hl_primary_run(DWORD bpp, BOOL x555) {
   for (UINT y = 0; y < 480; y += 37)
     for (UINT x = 0; x < 640; x += 41)
       CHECK(hl_at(front, bpp, l.pitch, x, y) == hl_pixel(bits, bpp, y * 640 + x));
-  /* Not expanded into the window surface, not sent to the desktop. */
-  CHECK(w32_u32((uint8_t *)w->surface.pixels + 100 * w->surface.pitch + 100 * 4) == untouched);
+  /* A complete frame refreshes the retained desktop snapshot, without
+   * sending desktop damage while the leased presenter owns the screen. */
+  uint32_t snapshot=bpp==16 ? expand16((uint16_t)hl_pixel(bits,bpp,100*640+100)) : hl_pixel(bits,bpp,100*640+100);
+  CHECK((w32_u32((uint8_t *)w->surface.pixels+100*w->surface.pitch+100*4)&0xffffff)==snapshot);
   CHECK(sent_count(DESK_DAMAGE) == damages);
   /* No tearing: the game blits its next frame while FRAME reads this one.
    * The screen copy keeps one whole frame through the FRAME; the next frame
@@ -5297,7 +6250,7 @@ static void hl_primary_run(DWORD bpp, BOOL x555) {
   ValidateRect(dlg, 0);
   u32_pump();
   u32_flush_now();
-  CHECK(!u32_display_primary(w) && u32_display_target(w) == &w->surface);
+  CHECK(!u32_display_primary(w) && u32_display_target(w) == (w->paint_buffered ? &w->paint_surface : &w->surface));
   uint32_t want = bpp == 16 ? expand16((uint16_t)hl_pixel(bits, bpp, 100 * 640 + 100)) : hl_pixel(bits, bpp, 100 * 640 + 100);
   CHECK((w32_u32((uint8_t *)w->surface.pixels + 100 * w->surface.pitch + 100 * 4) & 0xffffff) == want);
   for (UINT k = 0; k < 640 * 480; k++) {
@@ -5327,7 +6280,7 @@ static void hl_primary_run(DWORD bpp, BOOL x555) {
   CHECK(blit(U32_PTR(held), 0, 0, 640, 480, memory, 0, 0, 0x00cc0020));
   w32_user_display_release((uintptr_t)g);
   u32_flush_now();
-  CHECK(!u32_display_primary(w) && u32_display_target(w) == &w->surface);
+  CHECK(!u32_display_primary(w) && u32_display_target(w) == (w->paint_buffered ? &w->paint_surface : &w->surface));
   CHECK((w32_u32((uint8_t *)w->surface.pixels + 300 * w->surface.pitch + 600 * 4) & 0xffffff) ==
         (bpp == 16 ? expand16(0xf81f) : 0xff00ffu));
   if (bpp == 16)
@@ -5335,6 +6288,7 @@ static void hl_primary_run(DWORD bpp, BOOL x555) {
   else
     ((uint32_t *)bits)[0] = 0x0000ff;
   CHECK(blit(U32_PTR(held), 0, 0, 1, 1, memory, 0, 0, 0x00cc0020));
+  u32_flush_now(); /* desktop snapshot follows the completed retained draw */
   CHECK((w32_u32((uint8_t *)w->surface.pixels) & 0xffffff) == 0x0000ff);
   select(memory, old_bitmap);
   CHECK(delete_object(frame) && delete_dc(memory) && ReleaseDC(g, held));
@@ -5457,6 +6411,26 @@ static void hl_menu_run(BOOL x555) {
 #include "ownerdraw_menu_test.inc"
 #include "redraw_order_test.inc"
 #include "gamemenus_test.inc"
+#include "glerror_test.inc"
+#include "q3load_test.inc"
+#include "resident_test.inc"
+#include "hlblack_test.inc"
+#include "hlblack2_test.inc"
+#include "hlblack3_test.inc"
+#include "hltrain_test.inc"
+#include "hlshell_test.inc" /* fx-hlshell round 2 */
+#include "hlmenu3_test.inc" /* fx-hlmenu3 */
+#include "hlmenu5_test.inc"
+#include "hlmenu6_bench.inc"
+#include "hlmenu6_test.inc"
+#include "hlmenu7_test.inc"
+#ifdef HLMENU9_REPLAY
+#include "hlmenu9_test.inc"
+#include "hlmenu9_r2_test.inc"
+#include "hlmenu9_r3_test.inc"
+#include "hlmenu9_r4_test.inc"
+#endif
+#include "hlmenu4_test.inc" /* fx-hlmenu4 */
 static void test_hl_primary_surface(void) {
   if (!host_gdi_proc)
     return; /* tests/host/win32/input reuses this harness without gdi32 */
@@ -5568,6 +6542,30 @@ static void test_display(void) {
     area += (r[i].right - r[i].left) * (r[i].bottom - r[i].top);
   }
   CHECK(area == 320 * 200 - 50 * 50);
+  {
+    /* fx-q3fps4: an unchanged USER state republishes no display-cache slot
+     * (Quake III's frames refreshed all 512 every call); a change still
+     * republishes the slots it alters, and readers see the new tuple. */
+    extern UINT u32_display_cache_writes;
+    u32_display_cache();
+    UINT before = u32_display_cache_writes;
+    u32_display_cache();
+    u32_display_cache();
+    CHECK(u32_display_cache_writes == before);
+    n = 8;
+    CHECK(w32_user_display_clip((uintptr_t)g, r, &n) == 0 && n == 4);
+    w32_user_display_poll((uintptr_t)g, &p);
+    CHECK(p.active && p.width == 320);
+    CHECK(SetWindowPos(cover, 0, 400, 300, 50, 50, SWP_NOZORDER | SWP_NOACTIVATE));
+    CHECK(u32_display_cache_writes > before);
+    n = 8;
+    CHECK(w32_user_display_clip((uintptr_t)g, r, &n) == 0 && n == 1 && r[0].right == 320 && r[0].bottom == 200);
+    before = u32_display_cache_writes;
+    CHECK(SetWindowPos(cover, 0, 100, 50, 50, 50, SWP_NOZORDER | SWP_NOACTIVATE));
+    CHECK(u32_display_cache_writes > before);
+    n = 8;
+    CHECK(w32_user_display_clip((uintptr_t)g, r, &n) == 0 && n == 4);
+  }
   CHECK(w32_user_display_clip((uintptr_t)g, r, 0) == SEAM_INVALID);
   CHECK(w32_user_display_clip(0x7777, r, &n) == SEAM_NOCLIP && !n);
   /* A child window's list is clipped by its parent's client area. */
@@ -6469,6 +7467,7 @@ HOST_WEAK void host_ddraw_native555(uintptr_t, const struct seam_hooks *, DWORD 
 HOST_WEAK void *host_ddraw_keep_exclusive(uintptr_t);
 HOST_WEAK void host_ddraw_replace_destroyed(void *,uintptr_t);
 HOST_WEAK void host_ddraw_alttab(uintptr_t, const struct seam_hooks *, int);
+HOST_WEAK void host_ddraw_installer(uintptr_t,const struct seam_hooks *,DWORD (*)(void));
 HOST_WEAK void host_ddraw_alttab_worms(uintptr_t, const struct seam_hooks *, RECT[3]);
 #include "wormsplay_test.inc" /* fx-wormsplay */
 #include "wormsmatch_test.inc" /* fx-wormsmatch */
@@ -6481,6 +7480,7 @@ static HWND alttab_dd;
  * kernel's display mode while away (the desktop's) and back (the lease's). */
 static RECT alttab_client = {0, 0, 320, 200};
 static DWORD alttab_mode[3] = {320, 200, 8}, alttab_desktop[3];
+#include "ddrawtop_test.inc" /* fx-ddrawtop */
 static void seam_alttab_leave(int keep) {
   const struct ciuki_message *request = last_sent(DESK_V3_LEASE);
   CHECK(request && desk_get32(request->data + 16) == (1u | (keep ? DESK_V3_LEASE_KEEP_WINDOW : 0u)));
@@ -6540,7 +7540,11 @@ static uintptr_t seam_cover(void) {
 }
 static uint32_t seam_pixel(uintptr_t h, int x, int y) {
   struct u32_window *w = u32_window((HWND)h);
-  return w32_u32((uint8_t *)w->surface.pixels + y * w->surface.pitch + x * 4) &
+  /* The DirectDraw seam uses a hidden window. Inspect its actual GDI
+   * target; exposing that live image through desktop backing is forbidden. */
+  const struct u32_surface *image=u32_display_target(w);
+  CHECK(image && image->format==U32_SURFACE_XRGB8888);
+  return w32_u32((uint8_t *)image->pixels + y * image->pitch + x * 4) &
          0xffffff;
 }
 /* 3x2 test image, top row first: red green blue / white black yellow. */
@@ -6622,7 +7626,9 @@ static void test_legacy_clipboard(void) {
   }
   puts("TRACE fx-os-dib Win32 CORE/RLE4/RLE8 -> shared store -> native decoder/encoder -> GDI independent pixels");
 }
+#include "stwin32_test.inc"
 static void test_cf_bitmap(void) {
+  test_stwin32_bitmaps();
   uint8_t b[256];
   /* 32 bpp top-down BI_RGB. */
   dib_header(b, -2, 32, 0, 0);
@@ -6928,11 +7934,15 @@ static void test_production_gdi(void) {
     GetClientRect(windows[0], &all);
     CHECK(FillRect(excluded, &all, (HBRUSH)9 /* COLOR_WINDOWTEXT + 1 */));
     CHECK(ReleaseDC(windows[0], excluded));
-    uint8_t *pixels = w->surface.pixels;
+    /* This window survived earlier leases. Its pending WM_PAINT keeps
+     * shared pixels complete; clipping is observed in the live target. */
+    const struct u32_surface *image=u32_display_target(w);
+    CHECK(image && image->format==U32_SURFACE_XRGB8888);
+    uint8_t *pixels = image->pixels;
     POINT origin = u32_origin(w), surface = u32_surface_origin(w);
     UINT x = (UINT)(origin.x - surface.x), y = (UINT)(origin.y - surface.y);
-    CHECK(w32_u32(pixels + (y + 5) * w->surface.pitch + (x + 5) * 4) == 0xc0c0c0);
-    CHECK(w32_u32(pixels + (y + 15) * w->surface.pitch + (x + 15) * 4) != 0xc0c0c0);
+    CHECK(w32_u32(pixels + (y + 5) * image->pitch + (x + 5) * 4) == 0xc0c0c0);
+    CHECK(w32_u32(pixels + (y + 15) * image->pitch + (x + 15) * 4) != 0xc0c0c0);
     CHECK(!ExcludeUpdateRgn(excluded, (HWND)(uintptr_t)0x7ff0) && GetLastError() == 1400);
     ValidateRect(windows[0], 0);
     puts("TRACE ExcludeUpdateRgn leaves the pending update region to WM_PAINT");
@@ -7001,6 +8011,7 @@ static void test_production_gdi(void) {
     select(memory, old_bitmap);
     CHECK(delete_object(frame) && delete_dc(memory) && ReleaseDC(windows[0], held));
     CHECK(InvalidateRect(windows[0], 0, 1) && UpdateWindow(windows[0])); /* the window's own paint again */
+    u32_flush_now(); /* observe the completed desktop snapshot after pacing */
     puts("TRACE fx-hlplay: a held window DC's blits reach the desktop without ReleaseDC");
   }
   HDC busy = GetDC(windows[0]);
@@ -7059,6 +8070,18 @@ static void test_production_gdi(void) {
                                    seam_alttab_leave, seam_alttab_back};
   host_ddraw_seam((uintptr_t)dd_window, &hooks);
   CHECK(!lease_retry_count && !lease_hold_ms);
+  alttab_dd=CreateWindowExA(0,"USER fixture","DirectDraw installer model",WS_POPUP|WS_VISIBLE,0,0,640,480,0,0,0,0);
+  CHECK(alttab_dd && host_ddraw_installer);
+  ValidateRect(alttab_dd,0);
+  alttab_client=(RECT){0,0,640,480};
+  alttab_mode[0]=640; alttab_mode[1]=480; alttab_mode[2]=16;
+  alttab_active(alttab_dd); /* the fixture desktop's activation notification */
+  host_ddraw_installer((uintptr_t)alttab_dd,&hooks,seam_frame_address);
+  CHECK(DestroyWindow(alttab_dd)); discard();
+  alttab_active(dd_window);
+  CHECK(ClipCursor(0));
+  alttab_client=(RECT){0,0,320,200};
+  alttab_mode[0]=320; alttab_mode[1]=200; alttab_mode[2]=8;
   {
     static const DWORD hl_modes[3][3] = {{640, 480, 16}, {800, 600, 16}, {800, 600, 32}};
     for (UINT i = 0; i < 3; i++) {
@@ -7123,6 +8146,12 @@ static void test_production_gdi(void) {
   test_wormsplay(); /* fx-wormsplay */
   test_wormsmatch(); /* fx-wormsmatch */
   test_wormsmouse(); /* fx-wormsmouse */
+  test_ddrawtop(&hooks); /* fx-ddrawtop */
+  test_ddrawtop_box(); /* fx-ddrawtop round 2 */
+  test_ddrawtop_glfront(); /* fx-ddrawtop round 3 */
+  test_ddrawtop_page(); /* fx-ddrawtop round 4 (review F1) */
+  test_ddrawtop_round4(); /* fx-ddrawtop round 4 (review F4, F5, F6) */
+  test_ddrawtop_popups(); /* fx-ddrawtop round 5 (review 2, N1) */
 #ifdef U32_TEST_GL
   test_alttab_worms_q3(&hooks); /* fx-alttab round 2 */
 #endif
@@ -7144,11 +8173,16 @@ static void test_production_gdi(void) {
 #include "w32r4_test.inc"
 #include "deactivate_test.inc"
 #include "instfocus_test.inc"
+#include "b4inst_test.inc" /* fx-b4inst */
+#include "hlfinish_test.inc" /* fx-hlfinish */
+#include "helppopup_test.inc" /* fx-hostred2c */
+#include "msgboxindirect_test.inc" /* fx-pointprint c33 */
 #include "bksp_test.inc" /* fx-bksp */
 #include "modkeys_test.inc"
 #include "xprocwin_test.inc" /* fx-xprocwin */
 #include "wormsmouse_foreign_test.inc" /* fx-wormsmouse round 3 */
 #include "hlnew_test.inc" /* fx-hlnew */
+#include "w32resize_test.inc" /* fx-w32resize */
 /* fx-exeicons: a captioned top-level window tells the desktop its icon
  * (DESK_V3_WINDOW_ICON, 32 then 16 px, one surface each): WM_SETICON, else
  * the class icon; WM_GETICON answers the WM_SETICON icons, ICON_SMALL2 the
@@ -7255,6 +8289,17 @@ static void test_tooltip_fade_style(void) {
   CHECK((u32_style(u32_window(bordered)) & DESK_V3_TIP) && (u32_style(u32_window(bordered)) & DESK_V3_TOPMOST));
   CHECK(!(u32_style(u32_window(nofade)) & DESK_V3_TIP) && (u32_style(u32_window(nofade)) & 3u) == DESK_V3_POPUP);
   CHECK(!(u32_style(u32_window(ordinary)) & DESK_V3_TIP));
+  /* The desktop must distinguish a serious system-modal error from an
+   * ordinary topmost notification when an exclusive drawable is live. */
+  struct u32_window *system_error=u32_window(ordinary);
+  system_error->style|=DS_SYSMODAL;
+  CHECK(!(u32_style(system_error)&DESK_V3_SYSTEM_MODAL));
+  system_error->modal_prompt=1;
+  CHECK(u32_style(system_error)&DESK_V3_SYSTEM_MODAL);
+  system_error->style&=~DS_SYSMODAL;
+  CHECK(!(u32_style(system_error)&DESK_V3_SYSTEM_MODAL));
+  system_error->modal_prompt=0;
+  puts("PASS fx-fglock USER: only DS_SYSMODAL dialogs carry the retained-lease error style");
   CHECK(!(u32_style(u32_window(captioned)) & DESK_V3_TIP) && (u32_style(u32_window(captioned)) & 3u) == DESK_V3_OVERLAPPED);
   CHECK(DestroyWindow(fading) && DestroyWindow(nofade) && DestroyWindow(bordered) && DestroyWindow(ordinary) && DestroyWindow(captioned));
   puts("PASS fx-followups1 tooltips_class32 carries DESK_V3_TIP (the desktop's fade) unless TTS_NOFADE; plain pop-ups and captioned windows do not");
@@ -7937,6 +8982,9 @@ static void test_scroll_hint(void)
   host_modules=real_gdi=1;u32_gdi=0;u32_gdi_ensure();
   HWND top=CreateWindowExA(0,"USER fixture","scroll hint",WS_VISIBLE|WS_CAPTION,40,60,300,200,0,0,0,0);
   CHECK(top);u32_pump();ui_kernel_pause(20);u32_flush_now();
+  /* fx-hlmenu7: establish the first complete windowed frame before this
+   * test writes authored rows directly into the shared desktop mapping. */
+  discard();mdi_repaint(top);ui_kernel_pause(20);u32_flush_now();
   struct u32_window *w=u32_window(top);
   POINT co=u32_origin(w),so=u32_surface_origin(w);
   RECT client;GetClientRect(top,&client);
@@ -8130,6 +9178,9 @@ static void test_association_dde(void) {
 }
 extern ATOM W32API RegisterClassW(const WNDCLASSW *);
 extern LPARAM W32API PackDDElParam(UINT,uintptr_t,uintptr_t);
+/* fx-w32gaps round 2 (raw WM_DDE in w32gaps_round2_test.inc) also unpacks and frees; declared here because
+ * ../shell/clients.inc, which declares them too, is left out of U32_TEST_EXTERNAL_MODULES builds (dialogs). */
+extern BOOL W32API UnpackDDElParam(UINT,LPARAM,uintptr_t *,uintptr_t *),FreeDDElParam(UINT,LPARAM);
 extern DWORD W32API GlobalSize(HANDLE);
 #include "w32gaps_test.inc"
 extern UINT W32API DdeGetLastError(DWORD);
@@ -8197,6 +9248,108 @@ static void test_raw_association_dde(void) {
   peer=1;
   CHECK(fm2_raw_executes==6 && fm2_raw_closes==2);
   puts("PASS FM-25 raw DDE: original WNDPROC INITIATE/EXECUTE/ACK/TERMINATE, copied cross-process payloads, server-local ANSI/Unicode HGLOBAL, refusal and timeout cleanup");
+}
+/* fx-w32user (win16beta review r1 F7): DDE lParam pairs. Wine 10.0
+ * dlls/user32/dde_misc.c packs only ACK/ADVISE/DATA/POKE (a GMEM_DDESHARE
+ * block whose every access the global heap serializes), EXECUTE as its
+ * HGLOBAL and every other message as two words; ReuseDDElParam keeps a pair
+ * reused for a pair message. A freed pair fails to unpack (Wine: GlobalLock
+ * of a freed block) and its lParam never names a later pair. Then four real
+ * host threads, each with its own USER thread id, pack, unpack, hand pairs
+ * to the next thread as a posted message's receiver would (it unpacks and
+ * frees) and check every value they read. */
+extern LPARAM W32API ReuseDDElParam(LPARAM,UINT,UINT,uintptr_t,uintptr_t);
+#define DDEP_THREADS 4u
+#define DDEP_ROUNDS 20000u
+static _Thread_local DWORD ddep_host_tid;
+static DWORD ddep_tid(void) { return ddep_host_tid ? ddep_host_tid : ui_kernel_tid(); }
+static void ddep_pause(DWORD n) { (void)n; sched_yield(); }
+static LPARAM ddep_box[DDEP_THREADS];      /* thread k's outbox, read by thread k+1; 0: empty */
+/* Per thread: [0] a live pair unpacked wrong or not at all, [1] a freed ACK
+ * pair unpacked (read as two atoms), [2] a freed ADVISE/DATA/POKE pair
+ * unpacked (its lParam names a later pair: ABA), [3] a failed unpack left its
+ * outputs. */
+#define DDEP_KINDS 4u
+static unsigned ddep_bad[DDEP_THREADS][DDEP_KINDS],ddep_handed[DDEP_THREADS];
+static void ddep_freed(UINT m,LPARAM lp,unsigned bad[DDEP_KINDS]) {
+  uintptr_t lo=1,hi=1;
+  if(UnpackDDElParam(m,lp,&lo,&hi))bad[m==0x3e4u?1:2]++;
+  else if(lo || hi)bad[3]++;   /* Wine: both outputs 0 */
+}
+static void ddep_take(LPARAM lp,unsigned sender,unsigned bad[DDEP_KINDS]) {
+  uintptr_t lo=1,hi=1;
+  if(!UnpackDDElParam(0x3e5u,lp,&lo,&hi) || lo>>24!=sender || hi!=(~lo&0xffffffffu)){bad[0]++;return;}
+  CHECK(FreeDDElParam(0x3e5u,lp));ddep_freed(0x3e5u,lp,bad);
+}
+static void *ddep_worker(void *arg) {
+  unsigned k=(unsigned)(uintptr_t)arg,from=(k+DDEP_THREADS-1)%DDEP_THREADS,bad[DDEP_KINDS]={0,0,0,0},handed=0;
+  static const UINT kinds[4]={0x3e2u,0x3e4u,0x3e5u,0x3e7u};
+  ddep_host_tid=0x7fff0100u+k;
+  for(unsigned i=0;i<DDEP_ROUNDS;i++) {
+    UINT m=kinds[i&3];uintptr_t value=((uintptr_t)k<<24)|i,lo=0,hi=0;
+    LPARAM lp=PackDDElParam(m,value,~value&0xffffffffu);
+    if(!lp || !UnpackDDElParam(m,lp,&lo,&hi) || lo!=value || hi!=(~value&0xffffffffu)){bad[0]++;if(lp)FreeDDElParam(m,lp);continue;}
+    LPARAM empty=0;
+    if((i&1) && __atomic_compare_exchange_n(&ddep_box[k],&empty,lp,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))handed++;
+    else {CHECK(FreeDDElParam(m,lp));ddep_freed(m,lp,bad);}
+    LPARAM got=__atomic_exchange_n(&ddep_box[from],0,__ATOMIC_ACQ_REL);
+    if(got)ddep_take(got,from,bad);
+  }
+  for(unsigned j=0;j<DDEP_KINDS;j++)ddep_bad[k][j]=bad[j];
+  ddep_handed[k]=handed;
+  return 0;
+}
+static void test_dde_pairs(void) {
+  /* Four threads with their own USER thread ids, first. */
+  DWORD (*saved_tid)(void)=u32_backend.tid;void (*saved_pause)(DWORD)=u32_backend.pause;
+  u32_backend.tid=ddep_tid;u32_backend.pause=ddep_pause;
+  pthread_t threads[DDEP_THREADS];
+  for(unsigned k=0;k<DDEP_THREADS;k++){ddep_box[k]=0;CHECK(!pthread_create(&threads[k],0,ddep_worker,(void *)(uintptr_t)k));}
+  for(unsigned k=0;k<DDEP_THREADS;k++)CHECK(!pthread_join(threads[k],0));
+  u32_backend.tid=saved_tid;u32_backend.pause=saved_pause;
+  unsigned bad[DDEP_KINDS]={0,0,0,0},handed=0;
+  for(unsigned k=0;k<DDEP_THREADS;k++) {
+    for(unsigned j=0;j<DDEP_KINDS;j++)bad[j]+=ddep_bad[k][j];
+    handed+=ddep_handed[k];
+    if(ddep_box[k]){ddep_take(ddep_box[k],k,bad);ddep_box[k]=0;}
+  }
+  printf("TRACE fx-w32user DDE pairs threads=%u rounds=%u handed=%u live_wrong=%u freed_ack_unpacked=%u freed_pair_unpacked=%u outputs_left=%u\n",
+         DDEP_THREADS,DDEP_ROUNDS,handed,bad[0],bad[1],bad[2],bad[3]);
+  CHECK(!bad[0] && !bad[1] && !bad[2] && !bad[3] && handed);
+  uintptr_t lo=0,hi=0;
+  /* Packing per message (Wine PackDDElParam/UnpackDDElParam). */
+  CHECK(PackDDElParam(0x3e8u,5,0x1234)==0x1234 && UnpackDDElParam(0x3e8u,0x1234,&lo,&hi) && !lo && hi==0x1234);
+  static const UINT words[]={0x3e0u,0x3e1u,0x3e3u,0x3e6u};
+  for(unsigned i=0;i<sizeof(words)/sizeof(words[0]);i++) {
+    LPARAM lp=PackDDElParam(words[i],1,0xc123);lo=hi=0;
+    CHECK(lp==(LPARAM)0xc1230001u && UnpackDDElParam(words[i],(LPARAM)0xc1230001u,&lo,&hi) && lo==1 && hi==0xc123);
+    CHECK(FreeDDElParam(words[i],lp) && UnpackDDElParam(words[i],lp,&lo,&hi) && lo==1 && hi==0xc123);
+  }
+  CHECK(!PackDDElParam(0x3e3u,0,0));   /* UNADVISE (0,0): every link of the conversation */
+  /* The ACK answering WM_DDE_INITIATE carries two atoms, never packed. */
+  CHECK(UnpackDDElParam(0x3e4u,(LPARAM)0xc002c001u,&lo,&hi) && lo==0xc001 && hi==0xc002);
+  /* A pair: full-width values, optional outputs, reuse in place. */
+  LPARAM pair=PackDDElParam(0x3e5u,0x89abcdefu,0x40000000u);
+  CHECK(pair && UnpackDDElParam(0x3e5u,pair,&lo,&hi) && lo==0x89abcdefu && hi==0x40000000u && UnpackDDElParam(0x3e5u,pair,0,0));
+  CHECK(ReuseDDElParam(pair,0x3e5u,0x3e4u,0x8000u,0xc777u)==pair && UnpackDDElParam(0x3e4u,pair,&lo,&hi) && lo==0x8000u && hi==0xc777u);
+  CHECK(ReuseDDElParam(pair,0x3e4u,0x3e8u,0,0x5555u)==0x5555);
+  lo=hi=1;CHECK(!UnpackDDElParam(0x3e4u,pair,&lo,&hi) && !lo && !hi && GetLastError()==87);
+  /* A freed ACK pair fails as Wine's GlobalLock of a freed block does; its
+   * words are no atoms to read. */
+  LPARAM ack=PackDDElParam(0x3e4u,0x8000u,0xc010u);CHECK(ack && FreeDDElParam(0x3e4u,ack));
+  lo=hi=1;CHECK(!UnpackDDElParam(0x3e4u,ack,&lo,&hi) && !lo && !hi);
+  /* No ABA: the slot of a freed pair is reused, its lParam never again. */
+  LPARAM stale=PackDDElParam(0x3e5u,1,2);CHECK(stale && FreeDDElParam(0x3e5u,stale));
+  for(unsigned i=0;i<4096;i++) {
+    LPARAM lp=PackDDElParam(0x3e5u,i,i);CHECK(lp && lp!=stale);
+    CHECK(!UnpackDDElParam(0x3e5u,stale,&lo,&hi));CHECK(FreeDDElParam(0x3e5u,lp));
+  }
+  /* Every slot came back: 64 pairs fit, the 65th fails with error 8. */
+  LPARAM all[64];
+  for(unsigned i=0;i<64;i++){all[i]=PackDDElParam(0x3e7u,i,i);CHECK(all[i]);}
+  CHECK(!PackDDElParam(0x3e7u,64,64) && GetLastError()==8);
+  for(unsigned i=0;i<64;i++)CHECK(FreeDDElParam(0x3e7u,all[i]));
+  puts("PASS fx-w32user DDE pairs: Wine packing per message, reuse in place, freed pairs fail without ABA, four threads pack/hand off/unpack/free under the USER lock");
 }
 
 #ifndef U32_TEST_EXTERNAL_MODULES
@@ -8420,6 +9573,54 @@ static void test_progress_notifications(void) {
   CHECK(DestroyWindow(h));discard();CHECK(UnregisterClassA(cls.lpszClassName,0));
   puts("PASS fx-instmore USER progress: 512 paints without pumping, zero notification tokens, subsequent request works");
 }
+/* fx-hlperf3 item 3: a resize carries the old bits to the top left of the
+ * new surface and lays the paper (here COLOR_BTNFACE: a class without a
+ * background brush) everywhere else; desktop.c surface_carry now writes the
+ * paper into at most two rows and copies it, instead of one call per pixel.
+ * The procedure erases nothing, so the surface shows what was carried. */
+static LRESULT W32API hlperf3_paper_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == WM_ERASEBKGND)
+    return 1;
+  return DefWindowProcA(h, msg, wp, lp);
+}
+static void test_hlperf3_resize_paper(void) {
+  WNDCLASSA cls = {.lpfnWndProc = hlperf3_paper_proc, .lpszClassName = "hlperf3 paper"};
+  CHECK(RegisterClassA(&cls));
+  static const struct { int w0, h0, w1, h1; } step[] = { { 64, 48, 200, 120 }, { 200, 120, 90, 160 }, { 90, 160, 40, 30 } };
+  HWND h = CreateWindowExA(0, "hlperf3 paper", "paper", WS_POPUP | WS_VISIBLE, 10, 10, step[0].w0, step[0].h0, 0, 0, 0, 0);
+  CHECK(h);
+  DWORD c = GetSysColor(15 /* COLOR_BTNFACE */);
+  uint32_t paper = (c & 0xff) << 16 | (c & 0xff00) | (c >> 16 & 0xff);
+  unsigned checked = 0;
+  wp_desktop_window = u32_window(h);
+  desk_reply_hook = wp_desktop; /* the desktop answers each placement (winpos_test.inc) */
+  discard();
+  for (unsigned k = 0; k < sizeof(step) / sizeof(step[0]); k++) {
+    struct u32_window *w = u32_window(h);
+    CHECK(w && w->surface.pixels && w->surface.format == U32_SURFACE_XRGB8888 &&
+          w->surface.width == (DWORD)step[k].w0 && w->surface.height == (DWORD)step[k].h0);
+    for (int y = 0; y < step[k].h0; y++)
+      for (int x = 0; x < step[k].w0; x++)
+        ((uint32_t *)w->surface.pixels)[y * (w->surface.pitch / 4) + x] = 0x800000u | (uint32_t)(k << 16) | (uint32_t)(y << 8) | (uint32_t)x;
+    CHECK(SetWindowPos(h, 0, 0, 0, step[k].w1, step[k].h1, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE));
+    w = u32_window(h);
+    CHECK(w && w->surface.pixels && w->surface.width == (DWORD)step[k].w1 && w->surface.height == (DWORD)step[k].h1);
+    for (int y = 0; y < step[k].h1; y++)
+      for (int x = 0; x < step[k].w1; x++) {
+        uint32_t px = ((const uint32_t *)w->surface.pixels)[y * (w->surface.pitch / 4) + x] & 0xffffffu;
+        BOOL kept = x < step[k].w0 && y < step[k].h0;
+        CHECK(px == (kept ? (0x800000u | (uint32_t)(k << 16) | (uint32_t)(y << 8) | (uint32_t)x) : paper));
+        checked++;
+      }
+  }
+  desk_reply_hook = 0;
+  wp_desktop_window = 0;
+  CHECK(DestroyWindow(h));
+  discard();
+  CHECK(UnregisterClassA("hlperf3 paper", 0));
+  printf("PASS fx-hlperf3 USER resize paper: %u pixels after three resizes (larger, taller and narrower, smaller) "
+         "hold the carried bits or the class paper\n", checked);
+}
 static void test_creation_round_trips(void) {
   enum { CONTROLS = 12 };
   static uint16_t words[1024];
@@ -8472,13 +9673,29 @@ static void test_creation_round_trips(void) {
   CHECK(!u32_sync_deferred);
   puts("PASS fx-w32first dialog creation: complete ALLOC records, one directory update per control before WM_INITDIALOG");
 }
+#include "modeseam_test.inc"
+#include "hlreturn_test.inc"
+#include "hlfps_test.inc" /* fx-hlfps */
+#ifdef HLMENU9_REPLAY
+extern void host_hm9_ddraw_release(void *);
+#include "hlmenu9_r5_test.inc"
+#ifdef HLPAINT3_USER
+#include "hlpaint3_test.inc"
+#endif
+#endif
 static void run(void) {
   win98_text_surface();
   puts("STEP init");
   ui_kernel_init();
   puts("STEP server");
   struct wr_io io;
-  char dir[] = "build/host/win32/user32/state-XXXXXX";
+  /* Server state directory. CIUKI_USER32_STATE_ROOT gives one invocation a private root, so that a caller
+     cleaning up after it cannot remove the live state of another USER fixture running beside it in the
+     parallel host sweep (test_fullscreen_startup removed test_hlmenu6_r12's state, 2026-12-24). */
+  char dir[200];
+  const char *state_root = getenv("CIUKI_USER32_STATE_ROOT");
+  CHECK(snprintf(dir, sizeof dir, "%s/state-XXXXXX",
+                 state_root && *state_root ? state_root : "build/host/win32/user32") < (int)sizeof dir);
   CHECK(mkdtemp(dir));
   wr_posix_io(&io, dir);
   CHECK(wr_init(&server, &io, 0));
@@ -8494,6 +9711,55 @@ static void run(void) {
     host_modules=1;u32_set_gdi(0);test_w16apps();wr_destroy(&server);
     for(unsigned i=0;i<2;i++){char path[256];snprintf(path,sizeof(path),"%s/SERVICE.CRS.%u",dir,i);unlink(path);}
     rmdir(dir);ui_kernel_finish();puts("PASS production Win16 application fixture");return;
+  }
+  if(getenv("CIUKI_HLMENU6_ONLY")){
+    test_hlmenu6(getenv("CIUKI_HLMENU6_ONLY"));
+    wr_destroy(&server);ui_kernel_finish();return;
+  }
+#ifdef HLMENU9_REPLAY
+  if(getenv("CIUKI_HLMENU9_ONLY")) {
+    const char *which=getenv("CIUKI_HLMENU9_ONLY");
+#ifdef HLPAINT3_USER
+    if(!strcmp(which,"paint3"))test_hlpaint3();
+    else
+#endif
+    if(!strncmp(which,"r5-",3))test_hlmenu9_r5(which);
+    else if(!strncmp(which,"r4-",3))test_hlmenu9_r4(which);
+    else if(!strncmp(which,"r3-",3))test_hlmenu9_r3(which);
+    else if(!strncmp(which,"r2-",3))test_hlmenu9_r2(which);
+    else test_hlmenu9(which);
+    wr_destroy(&server);ui_kernel_finish();return;
+  }
+#endif
+#ifdef HLMENU7_WORK
+  if(getenv("CIUKI_HLMENU7_ONLY")){
+    test_hlmenu7(getenv("CIUKI_HLMENU7_ONLY"));
+    wr_destroy(&server);ui_kernel_finish();return;
+  }
+#endif
+  if(getenv("CIUKI_HLRETURN_ONLY")){
+    test_hlreturn(getenv("CIUKI_HLRETURN_ONLY"));
+    wr_destroy(&server);ui_kernel_finish();return;
+  }
+  if(getenv("CIUKI_HLFPS_ONLY")){ /* fx-hlfps: the GoldSrc frame replay */
+    test_hlfps(getenv("CIUKI_HLFPS_ONLY"));
+    wr_destroy(&server);ui_kernel_finish();return;
+  }
+  if(getenv("CIUKI_HLMENU5_ONLY")){
+    test_hlmenu5(getenv("CIUKI_HLMENU5_ONLY"));
+    wr_destroy(&server);ui_kernel_finish();return;
+  }
+  if(getenv("CIUKI_MODESEAM_ONLY")){
+    /* fx-modeseam round 2: the USER cases alone (the round 1 comparison). */
+    const char *only=getenv("CIUKI_MODESEAM_ONLY");
+#ifdef MODESEAM_CHAIN
+    if(!strcmp(only,"chain"))test_modeseam_chain();
+#endif
+    if(!strcmp(only,"all") || !strcmp(only,"registry"))test_modeseam_registry();
+    if(!strcmp(only,"all") || !strcmp(only,"calls"))test_modeseam_calls();
+    if(!strcmp(only,"all") || !strcmp(only,"m3"))test_modeseam_revoked_cds();
+    if(!strcmp(only,"all") || !strcmp(only,"h2"))test_modeseam_refused_cds();
+    wr_destroy(&server);ui_kernel_finish();puts("PASS fx-modeseam USER only");return;
   }
   test_input_idle();
   test_queue_status();
@@ -8536,6 +9802,12 @@ static void run(void) {
     CHECK(RedrawWindow(windows[i], 0, 0, 0x808 /* RDW_VALIDATE | RDW_NOFRAME */));
   }
   ui_kernel_switch(0);
+  if(getenv("CIUKI_HLFINISH_ONLY")){   /* fx-hlfinish: the finish-page case alone */
+    test_hlfinish();
+    test_helppopup(); /* fx-hostred2c: the same fake window manager */
+    for(UINT i=0;i<3;i++){ui_kernel_switch(i);CHECK(DestroyWindow(windows[i]));}
+    ui_kernel_switch(0);wr_destroy(&server);ui_kernel_finish();return;
+  }
   {
     HWND previous=GetFocus();
     HWND message=CreateWindowExA(0,"USER fixture","",WS_VISIBLE,0,0,0,0,U32_MESSAGE,0,0,0);
@@ -8578,11 +9850,13 @@ static void run(void) {
   test_creation_typeahead();
   puts("STEP paint");
   test_paint();
+  test_uiperf_damage_wire();
   test_damage_before_wait();
   test_placement_directory_traffic();
   test_record_collision();
   puts("STEP clipboard");
   test_clipboard();
+  test_clip_render_waits();   /* fx-explorerperf round 5 */
   test_extras();
   test_cbt();
   test_child_paint_validates_parent();
@@ -8602,9 +9876,12 @@ static void run(void) {
   test_shell_folder();
   test_w32gaps();
   test_shell_about();
+#else
+  (void)test_w32gaps;   /* fx-integfix11: built here for wg2_schedule (raw association DDE), run by test_user32 only */
 #endif
   test_association_dde();
   test_raw_association_dde();
+  test_dde_pairs();   /* fx-w32user */
   test_hidden_create();
   test_tooltip_fade_style();
   test_window_icons();
@@ -8624,7 +9901,23 @@ static void run(void) {
   test_hl_presenter(800, 600, 16);
   test_hl_presenter(800, 600, 32);
   test_hl_primary_surface();
+  test_resident_overlapping_windows();
+  test_hlblack();
+  test_hlblack2();
+  test_hlblack3();
+  test_hltrain_sections();
+  test_hlshell_menu();
+  test_hlmenu3(); /* fx-hlmenu3 */
+  test_hlmenu4(); /* fx-hlmenu4 */
+  test_glerror();
+  test_startup_console_cost();
+  test_q3load_console();
+  test_modeseam_calls();
+  test_modeseam_revoked_cds();
+  test_modeseam_refused_cds();
   test_quake3();
+  test_hltrain();
+  test_demoshield_screen_dc();
   test_production_gdi();
   /* Optional adapter replay shares the production USER/GDI transports. */
   extern void test_w16ui(void) __attribute__((weak));
@@ -8639,6 +9932,7 @@ static void run(void) {
   if(getenv("CIUKI_REVFIX_CASE"))test_w98func2(); /* isolate review regressions before MDI */
   test_mdi();
   test_winpos();
+  test_w32resize(); /* fx-w32resize */
   test_xprocwin(); /* fx-xprocwin */
   test_wormsmouse_foreign(); /* fx-wormsmouse round 3 */
   test_wormsmouse_window_at(); /* fx-wormsmouse round 4 */
@@ -8688,6 +9982,10 @@ static void run(void) {
   test_imm();
   test_modal_prompt_wire();
   test_instfocus();
+  test_hlfinish(); /* fx-hlfinish */
+  test_helppopup(); /* fx-hostred2c */
+  test_b4inst_show_after_create(); /* fx-b4inst */
+  test_msgboxindirect(); /* fx-pointprint c33 */
   test_bksp(); /* fx-bksp */
   test_modkeys();
   test_lifecycle();
@@ -8702,6 +10000,7 @@ static void run(void) {
   HANDLE process_imm = ImmCreateContext();
   CHECK(process_imm);
   test_creation_round_trips();
+  test_hlperf3_resize_paper(); /* fx-hlperf3 */
   test_progress_notifications();
   test_process_exit_detach(); /* process teardown precedes broker teardown */
   CHECK(!ImmSetOpenStatus(process_imm,0));
@@ -8732,5 +10031,6 @@ int main(void) {
   makecontext(&low, run, 0);
   swapcontext(&current_context, &low);
   munmap(stack, 4 * 1024 * 1024);
+  if(fslife_client_finish)fslife_client_finish();
   return 0;
 }

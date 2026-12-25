@@ -14,13 +14,13 @@ OUT = ROOT / 'build/host/httpauth'
 
 def bearssl():
     """BearSSL headers and library of the pinned host build (the browser's TLS)."""
-    prefix = BASE / 'host-prefix'
-    if not (prefix / 'lib/libbearssl.a').exists():
-        spec = importlib.util.spec_from_file_location('netsurf_recipe', ROOT / 'sdk/netsurf/build.py')
-        recipe = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(recipe)
-        recipe.build(host=True)
-    return prefix
+    spec = importlib.util.spec_from_file_location('netsurf_recipe', ROOT / 'sdk/netsurf/build.py')
+    recipe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(recipe)
+    # The TLS library is installed in prefix, not the host-tools prefix.
+    # Take the recipe's shared stage lock even when the archive is cached.
+    recipe.build(host=True)
+    return BASE / 'prefix'
 
 
 class HttpAuth(unittest.TestCase):

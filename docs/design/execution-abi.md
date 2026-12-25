@@ -374,6 +374,42 @@ the worker moves from 404 ms (inherits 7) to 14 ms (inherits 9,
 `[sched] inherit ... level=9 reason=io`); a background process's thread
 still waits the 100 ms step.
 
+### fx-duke3dperf round 3 amendment — the foreground DOS VM's minimum time slice (2026-11-29)
+
+Supersedes, for a focused full-screen or exclusive-foreground DOS VM only,
+the 2-tick re-pick of a playing full-screen VM and the rule that input
+boosts, overdue normal dispatches and the desktop share take precedence over
+DOS preference at every dispatch decision.
+
+- Windows model: SYSTEM.INI `[386Enh] MinTimeSlice`, default 20, "the
+  minimum amount of time (in milliseconds) a virtual machine is allowed to run
+  before other virtual machines can take over" (KB Q83436, Windows 3.1
+  Resource Kit); `Set_Time_Slice_Granularity` sets "the minimum amount of time
+  the time-slice scheduler will allocate to a VM"; the focus VM runs with its
+  foreground priority (`Set_Execution_Focus`); the time slicer's
+  `Cur_Run_VM_Boost` is below every device boost (`Low_Pri_Device_Boost`,
+  `High_Pri_Device_Boost`, `Critical_Section_Boost`, `Time_Critical_Boost`,
+  which VPICD uses to simulate hardware interrupts) (Windows 3.0 DDK, Virtual
+  Device Adaptation Guide ch. 24-25, pcjs.org). The Windows 98 Resource Kit
+  (ch. 25, 28) gives no numeric values.
+- `task.h` `SCHED_FG_MIN_SLICE` (20 ticks of 1 ms) and `SCHED_FG_BACKGROUND`
+  (2 ticks). While the foreground VM is ready and its slice is open, `rq_pop`
+  takes only device service: urgent deadlines and service-level donation, the
+  VM's own SB IRQ edge, the device band (level 16 and above) and the VM's
+  presenter. Input/I/O/frame boosts at levels 10-15, the 100 ms starvation
+  dispatch and the desktop share wait for the background turn that follows
+  the slice. That turn lasts at most 2 ticks, and the VM ends it early when
+  nothing else is ready. Device work runs before the boosted tasks in that turn.
+- A VM that blocks gives its slice up. When it wakes, a new slice opens if it
+  slept at least 2 ticks, otherwise the old slice continues. A ready
+  foreground VM behind ordinary work gets the CPU back at the next tick.
+- The foreground share rate keeps 50 per mille. Its bank is one slice plus
+  its turn (1.1 ms instead of 1 ms), so the share stays 5 %.
+- Records: `group=vm_perf_preempt` (preemptions of the full-screen VM by the
+  scheduler's pick reason, `sched_pick_reason`; slice counters,
+  `sched_fg_snapshot`) and `group=vm_perf_preempt_by` (the four tasks that
+  preempted it most). Evidence: `docs/validation/fx-duke3dperf.md` Round 3.
+
 ### F0-46 interrupt and timer implementation
 
 Research checked 2026-10-19 before implementation: Microsoft DDK
@@ -401,7 +437,8 @@ priority policy and audio period/lead policy remain the existing contracts.
 queue and an intrusive due FIFO. Arm/cancel cost O(log timers); a PIT turn
 transfers at most two due entries and executes no owner callback. An idle
 tick only tests the earliest deadline, independently of the task population.
-Thread work completes one timer per turn, then requeues. Cancellation removes
+Thread work completes one timer per turn, then asks for its next turn (the
+request is the timer latch since Amendment 2 below). Cancellation removes
 both armed and due entries; cancellation during execution returns false and
 requires retaining storage until completion. Callbacks cannot block/yield.
 The generation address stays live through that fence; validation precedes
@@ -420,8 +457,10 @@ using the existing task runtime clock to exclude other tasks and IRQ CPU
 time. Device IRQ notifications capture only queue state; the worker checks
 one waiter per continuation, with unlink cancellation of its cursor. These
 notification queues have permanent driver storage. Ring exhaustion remains
-counted; timer and wait notifications retain a retry, and input polling
-retries captured raw bytes. Native i8042 decoding and the virtual DOS audio
+counted. The timer service does not take a ring slot (Amendment 2 below); a
+wait notification whose ring entry is refused retains its retry through the
+queue's own timer, and the input hand-offs are latches (fx-w32wake rounds 2
+and 3). Native i8042 decoding and the virtual DOS audio
 clock/shared Win32 clock publication execute in thread context. Hardware
 audio cursor/inhibit operations retain their existing immediate safety role.
 
@@ -452,6 +491,70 @@ the ring's saturating count, each continuation requeues and returns,
 and failed enqueue is retried by the next tick without losing elapsed time.
 The generic worker measures each returned callback's CPU service separately
 and yields between continuations. Physical qualification remains separate.
+
+F0-46 Amendment 2 (fx-irqchain, 2026-11-27; design
+`docs/design/irq-continuations.md`, evidence `docs/validation/fx-irqchain.md`):
+the timer service's request is a latch of the device work queue
+(`core/sync.c` `timer_latch`, `ciuki/work.h` `kwork_latch_raise`), no longer a
+ring entry. Before, `ktimer_tick` called `kwork_queue(timer_work, 0)` and
+ignored the result: with 64 other entries in the ring the request was
+refused, counted as lost and repeated only by the next tick, so every due
+timer (sleeps, wait deadlines, the `kwait_wake_irq` fallback) waited for the
+first tick that found a free slot. Now:
+
+- `ktimer_tick` raises the latch whenever the due FIFO is not empty. The
+  raise takes no ring slot, counts no loss and cannot be refused; raises
+  while the bit is set fold into it.
+- The worker serves the first due timer at its next turn, before the ring's
+  entries (only a ring entry that waited through a latch's turn goes first).
+- `timer_work` is unchanged: one timer a turn, then `ktimer_tick(now)`, which
+  transfers the next due entries (at most `KTIMER_IRQ_BATCH`) and raises the
+  latch again, a new turn. With the ring busy its turns alternate with ring
+  entries, so n due timers complete within n latch turns and at most n ring
+  callbacks, with no further tick.
+- A full ring therefore neither loses nor delays the timer service. A wait
+  notification refused by the ring (`kwait_wake_irq`) is armed for the
+  current tick and served after the next tick's transfer; its following
+  waiters are served by the service's own continuation, one a turn.
+- The `rearm_refused` record of a shut-down timer (fx-kmod KM10.4) is handed
+  over by a latch as well (`timer_refused_latch`): a timer is recorded once,
+  so a refused ring entry could leave the record unwritten.
+
+Linux runs expired timers from `TIMER_SOFTIRQ`, raised with a pending bit
+(`kernel/time/timer.c` v6.12 `run_local_timers`: `raise_softirq
+(TIMER_SOFTIRQ)`; `kernel/softirq.c` `__raise_softirq_irqoff`:
+`or_softirq_pending(1UL << nr)`). Host tests: `tests/host/kernel_sync_test.c`
+`test_timer_ring_full` and `tests/host/timer_audio_load_test.c`
+`pit_full_ring` (1000 due timers behind a full 64-entry ring).
+
+F0-46 Amendment 3 (fx-irqchain round 2, 2026-11-28; lead decisions 3 and 4,
+`docs/design/irq-continuations.md` section 9). It supersedes the fourth item
+of Amendment 2 ("served after the next tick's transfer"):
+
+- A wait notification refused by the ring (`kwait_wake_irq`, and the
+  continuation of a notification chain in `wait_irq_work`: one helper,
+  `core/sync.c` `wait_irq_request`) arms the queue's notification timer for
+  the current tick, as before, and raises the timer service's latch itself.
+  The interrupt does no timer-tree work beyond its own `ktimer_arm`: the
+  transfer to the due FIFO stays in the service.
+- `timer_work`, when its turn finds the due FIFO empty, first transfers
+  expired timers (at most `KTIMER_IRQ_BATCH`) and then serves one, so the
+  turn asked for by that raise serves the notification. It is still one
+  callback a turn, followed by `ktimer_tick(now)`.
+- A wait whose ring entry is refused is therefore served at the worker's
+  next turn (after at most one ring entry that was owed its turn), with no
+  dependence on the next 1 ms tick; the following waiters of the queue are
+  served one a turn by the service's continuation, as before.
+- The `[cpu] deferred` record prints the two fold counts apart:
+  `coalesced=` is again the ring's count alone (requests that found their
+  entry pending) and the new `latch_folds=` is the latches' (raises that
+  found the bit set). The per-millisecond reading of the trial analyses
+  (`docs/validation/fx-9-vm-clock-task.md`) is their sum, since the timer
+  service's per-tick request moved from the first to the second.
+
+Host test: `tests/host/kernel_sync_test.c` `test_timer_ring_full` (two
+waiters woken in three worker turns with the ring full and `g_ticks`
+unchanged; the interrupt transfers no timer).
 
 Amendment fx-9 (2026-10-23, `docs/validation/fx-9-vm-clock-task.md`): the
 VM clock no longer rides the shared `device-work` ring. On the T23 (trial
@@ -671,6 +774,16 @@ cumulative. All formatting/output happens on the cpustat task, never the IRQ.
 Sleeping mutexes and filesystem mutexes count automatic-preemption holds per
 task. Generic points defer under those holds; the existing audited `fs_service`
 blocking/yield path remains responsible for progress under filesystem locks.
+Graphics hardware waits have a separate audited boundary, `fbdev_hw_wait_point`
+(fx-kstall): with the presenter as the calling task's only hold, retain its
+mutex and drawing/generation/lease claims, lift just that hold around
+`kpreempt_point`, then restore it. Another display user blocks on the mutex;
+no partial mode or cache transfer is published. Nested holds and IF-clear
+sections remain excluded. Checked Savage DDX/owner accesses bound polling
+slices, including loops without delays. Runtime fence/final-idle waits spin
+briefly then sleep one tick through the existing claimed-job callback. See
+`docs/validation/fx-kstall.md`. Stretch records retain the active `udelay`
+caller's return address alongside EIP, including the peak across quiet windows.
 The UHCI schedule dump releases only its transfer mutex between records,
 retaining the per-controller general-transfer reservation. Address-map zeroing
 publishes a non-readable provisional extent before yielding: overlapping
@@ -1030,7 +1143,7 @@ exactly; process exit MUST use call 0 and MUST NOT receive a duplicate number.
 | 32 | `pread(B=fd,C=buffer*,D=bytes,S=off_lo,I=off_hi)` | Positioned read; description offset unchanged. | I | EBADF, EFAULT, EINVAL, EISDIR, EIO, ESPIPE, EINTR, ENOMEM |
 | 33 | `pwrite(B=fd,C=buffer*,D=bytes,S=off_lo,I=off_hi)` | Positioned write; ignores append status, offset unchanged. | D | EBADF, EFAULT, EINVAL, EISDIR, EIO, ESPIPE, EINTR, EFBIG, ENOSPC, EROFS, ENOMEM |
 | 34 | `lseek64(B=fd,C=off_lo,D=off_hi,S=whence,I=result*)` | 0 with resulting i64 offset; no file allocation. | N | EBADF, EFAULT, EINVAL, ESPIPE, EOVERFLOW |
-| 35 | `close(B=fd)` | 0; closes files and all object descriptors; fd released even on EIO; caught signals deferred throughout. | D | EBADF, EIO |
+| 35 | `close(B=fd)` | 0; only EBX is read, all other registers are ignored. Native transport teardown is deferred. fd released even on EIO; caught signals deferred throughout. | D | EBADF, EIO |
 | 36 | `fstat(B=fd,C=stat*)` | 0; coherent regular/directory/stream metadata. | D | EBADF, EFAULT, EIO, ENOMEM, EINTR, EOPNOTSUPP |
 | 37 | `stat(B=path*,C=stat*)` | 0; path lookup and same metadata layout. | D | PATH, EINTR |
 | 38 | `getdents(B=fd,C=records*,D=bytes)` | Bytes of complete dirent records; 0 at end. | I | EBADF, EFAULT, EINVAL, ENOTDIR, EIO, ENOMEM, EINTR |
@@ -1824,6 +1937,13 @@ READ right is required; device-provider directories answer EOPNOTSUPP, a
 non-directory ENOTDIR, no watch left ENOSPC. Once armed, the directory
 description is readable only while a change is pending (an unarmed one
 stays always readable). The watch ends at the description's final close.
+Arming a subtree watch reads the tree (at most `VFS_WATCH_DIRS`
+directories) inside the call; every `VFS_WATCH_SCAN_SERVICE` (16) entries
+the walk offers a preemption point with the namespace and the drive
+released, so other tasks and other users of the drive run during a long
+arming (fx-duke3dperf, `docs/validation/fx-duke3dperf.md`). A large walk
+is recorded as `[storage] vfs_watch_arm`. Two threads arming the same
+description at once keep one watch.
 
 ### F4-08 amendment: hardware observations
 
@@ -3269,6 +3389,13 @@ zero reserved fields; nested addresses are u32 user virtual addresses.
 Poll entries are eight bytes; timeout is signed milliseconds, -1 forever.
 Socket descriptions share NONBLOCK across dup/spawn; CLOEXEC remains per fd.
 Close invalidates the fd immediately and defers bounded transport teardown.
+For synchronous UDP port release, SOCKOPT operation
+`CIUKI_SOCKOPT_CLOSE_WAIT_UDP` (2) consumes a socket fd and waits for final
+IPv4 UDP endpoint deletion. Its level/name/value/length/reserved fields must
+be zero; operations 0/1 keep their get/set meanings. Other references retain
+the endpoint, other socket types keep deferred teardown, and non-sockets
+return ENOTSOCK without consuming the fd. EIO can follow descriptor release
+if endpoint deletion fails. No syscall number or record layout changes.
 Interruptible user waits run outside the serialized netconn worker. Outputs
 are pinned before receive/accept commits; user pointers never reach lwIP.
 Kernel lwIP and SDK timeval types remain separate (SDK time stays 64 bit).

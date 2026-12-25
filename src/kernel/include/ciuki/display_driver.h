@@ -4,11 +4,19 @@
 #include <stddef.h>   /* fx-glacc: display_attempt_panic_parse */
 #include <ciuki/accel.h>
 #include <ciuki/abi.h>
+#include <ciuki/display_kms.h>
 #include <ciuki/registry.h>
 #include <ciuki/ckm_export.h>   /* fx-kmod KM4: CKM_SCHEMA / CKM_COUNTED_BY (no-ops outside the export scan) */
 
 struct biosvm_regs;
 struct display_match { uint16_t vendor, device; uint8_t class_code, class_mask; };
+/* fx-m64true: one natively set desktop mode (display_mode_provider
+ * desktop_modes). fallback: the firmware (VBE) mode ID display.c sets when
+ * the native set fails (16 bpp at the same size when the BIOS has one). */
+#define DISPLAY_NATIVE_DESKTOP_MAX 16u
+struct display_native_desktop {
+    uint16_t id, width, height, bpp, pitch, fallback;
+};
 /* Kernel-only export, valid until provider end; no user ABI or RAM ownership.
  * A firmware banked lease reports geometry/VRAM bytes with physical=0 and
  * mapped=NULL. Copy through display_fullscreen_write; never borrow PTEs.
@@ -44,9 +52,13 @@ struct display_mode_provider {
     /* Actual component precision programmed and checked by begin for
      * indexed packed modes (6 or 8); unrelated to framebuffer bpp. */
     uint8_t indexed_dac_bits;
-    /* Reprogram an existing DOS lease without replacing its desktop snapshot. */
+    /* Reprogram an existing lease without replacing its desktop snapshot.
+     * For a published Win32 lease fbdev_change_begin has stopped the engine:
+     * reacquire only the current stopped framebuffer, then publish again. */
     int (*set_mode)(uint16_t);
-    /* The DDX makes its own firmware/native choice inside SwitchMode. */
+    /* Accept firmware-listed DOS packed tuples. The provider selects the
+     * actual native/firmware path (DDX SwitchMode or KMS probed timings).
+     * Legacy VGA modes still hand back to the firmware. */
     bool bios_modes;
     int (*set_timing)(uint16_t, const uint8_t crtc[59]);
     int (*vbe)(struct biosvm_regs *, void *, unsigned);
@@ -77,6 +89,54 @@ struct display_mode_provider {
      * loads the DAC (lease_palette) and copies the frame those entries
      * belong to, so both reach the screen in the same refresh. */
     int (*lease_vblank)(void);
+    /* Retained native-console sleep, inside an admitted framebuffer change.
+     * suspend drains/revokes all CPU/GL aliases and retains the device.
+     * resume also handles an aborted preflight: returns a fresh publication
+     * for fbdev_change_commit, never revives an old framebuffer grant. */
+    int (*suspend)(void);
+    int (*resume)(struct fb_device *);
+    /* fx-modeset round 2, optional: display.c calls return_open(true) just
+     * before the framebuffer stop of a native return (the transaction whose
+     * next provider call is end) and return_open(false) once that end ran or
+     * the transaction failed before it. Only while it is open may the
+     * provider let its own accelerator's stop leave the register restore to
+     * end. Never opened for a recovery ladder, a power stop, an accelerator
+     * fault recovery or a diagnostic. */
+    void (*return_open)(bool open);
+    /* fx-m64true, optional (all three or none): desktop modes the driver
+     * sets itself through its DDX's mode set (xf86-video-mach64 ATIModeSet,
+     * panel expansion by ATIMach64Calculate) because the video BIOS lists
+     * none at that depth, as the Windows 98 ATI driver offers True Color on
+     * a Rage Mobility whose VBE BIOS has no 32 bpp mode. display.c lists
+     * them beside the firmware inventory and routes their IDs here instead
+     * of INT 10h 4F02h.
+     * desktop_modes: read-only, no hardware access. Fills at most cap
+     *   entries (IDs outside the VBE and KMS ranges, stable for the boot),
+     *   omits a mode whose functional check failed this boot, and names in
+     *   *preferred the default desktop mode for a user with no choice (a
+     *   native or a firmware ID; 0: none).
+     * desktop_set: inside an admitted change whose begin stopped the engine.
+     *   0: the mode is programmed, its scanout read back and *out is the
+     *   frame to commit (the engine's next start attaches to it). Error:
+     *   LeaveVT gave the firmware's mode back (or none was set); the mode
+     *   is struck for the boot when its check failed, and the caller takes
+     *   the firmware path (fallback).
+     * desktop_leave: inside an admitted change, before any video BIOS call
+     *   (fx-q3vbe rule: a native set leaves the BIOS's view of the mode
+     *   stale): LeaveVT restores the firmware mode the native set replaced.
+     *   0 also when no native desktop is in force. */
+    unsigned (*desktop_modes)(struct display_native_desktop *, unsigned cap, uint16_t *preferred);
+    int (*desktop_set)(uint16_t id, struct fb_device *out);
+    int (*desktop_leave)(void);
+    /* fx-modeseam round 2, optional: may set_mode move the begun, published
+     * Win32 lease to id in place? The same qualification supported() and
+     * prepare()/lease_prepare() give id against desktop (the frame the
+     * session began from), for a provider whose supported() refuses its own
+     * begun session. Read-only, no hardware access, no state change. NULL:
+     * display.c asks supported(desktop, id), which must then not depend on
+     * the session. false: the service ends the session and the video BIOS
+     * sets id (display.c switch_leave). */
+    bool (*switch_supported)(const struct fb_device *desktop, uint16_t id);
 };
 struct display_selftest_result {
     unsigned tried, passed, skipped, timeouts, completed;
@@ -240,14 +300,20 @@ struct CKM_SCHEMA(CKM_DISPLAY) display_driver {
      * function 0 is master (a Voodoo5's slave VSA-100), so that selection
      * counts one display, not two? Grants nothing: probe still decides. */
     bool (*companion)(const struct pci_func *master, const struct pci_func *f);
-    /* fx-kmod K2 (KM10.7.1 "Convert"; last member: the schema root's layout
-     * version changes with it), optional, outside presenter, cached state
+    /* fx-kmod K2 (KM10.7.1 "Convert"; the schema root's layout version
+     * covers provider operations), optional, outside presenter, cached state
      * only, no wait and no file I/O: the driver's background 3D
      * qualification, written as copies into *out (zeroed by the caller).
      * An unlocked reader (the self-test) calls it between
      * display_driver_enter and display_driver_leave; NULL means the adapter
      * has no qualified-3D owner to report. */
     void (*qualification_report)(struct display_3d_report *out);
+    /* K2: after the class drains entries, stops the engines and detaches
+     * render3d/X clients, before it clears provider slots. Worker context,
+     * outside presenter: bounded deferred session persistence is allowed,
+     * never new hardware work. A nonzero answer retains the binding in quarantine:
+     * private backing or a durable boot refusal must survive module exit. */
+    int (*unbind_ready)(void);
 };
 #define DISPLAY_CHECK_CURSOR (1u << 4)
 /* Selection is read-only, before any activation. Ambiguous PCI ownership
@@ -269,6 +335,16 @@ const char *display_driver_mode_owner(const struct fb_device *);
  * ownership fails closed, rather than selecting firmware implicitly. */
 int display_driver_mode_bind(const struct fb_device *, const struct display_mode_provider **);
 CKM_EXPORT bool display_accel_disabled(const char **reason);
+/* fx-gpunv review r1 finding 1 (one rule for every family's integrated
+ * frame buffer, drivers/video/linuxdrm/stolen_kernel.c): 0 when the system
+ * RAM range [base, base + bytes) is the device's stolen memory (the boot
+ * E820 top-of-memory rule of linuxdrm/stolen_rule.h, every managed page
+ * reserved in the PMM, no cached kernel alias, no assigned PCI memory BAR)
+ * and is claimed in the resource registry for the boot ("stolen-memory";
+ * a reload of the same range reuses the claim). *reason names the class
+ * (e820_reserved, top_of_memory, reserved_to_top) or the first failed rule;
+ * -EACCES or -EBUSY refuse. Never called with interrupts off. */
+CKM_EXPORT int display_stolen_memory(uint64_t base, uint64_t bytes, const char **reason);
 void display_driver_software(const char *reason);
 void display_driver_record(void);
 void display_driver_desktop_presented(uint32_t generation);
@@ -339,8 +415,8 @@ bool display_driver_binding(struct display_binding_ref *out);
  * binding first and leaves it afterwards. A built-in driver, or none: true
  * with *token zeroed and nothing counted. A module binding that is stopping
  * refuses; the caller then gives its built-in answer. Never waits. */
-bool display_driver_enter(struct display_binding_ref *token);
-void display_driver_leave(const struct display_binding_ref *token);
+CKM_EXPORT bool display_driver_enter(struct display_binding_ref *token);
+CKM_EXPORT void display_driver_leave(const struct display_binding_ref *token);
 /* KM10.6 step 9 (registry part): the bound module is gone. `bound`, `owner`,
  * the table slot, the record cache (rule 3) and the cached snapshot are
  * cleared and the software reason becomes `module_unloaded`. */

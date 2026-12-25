@@ -13,6 +13,7 @@ static inline bool render3d_wire_valid(const struct ciuki_w32_render3d_args *a)
         /* fx-legacydrm round 5: or the record of earlier SDKs, without
          * flags (abi.h CIUKI_DRM_INFO_V1_BYTES). */
         case CIUKI_DRM_QUERY: case CIUKI_DRM_OPEN:
+        case CIUKI_DRM_BUFFERS:   /* fx-r300 c24 (abi.h): the same record as OPEN's */
             return a->bytes==sizeof(struct ciuki_drm_info) || a->bytes==CIUKI_DRM_INFO_V1_BYTES;
         /* fx-q3cpu round 5: PRESENT_PLANE carries no payload either (the
          * plane is the resource); drm_dispatch checks it as PRESENT. */
@@ -70,6 +71,19 @@ int render3d_transport_dispatch_staged(struct render3d_transport *, uint32_t,
 void render3d_wire_caps(const struct render3d_service *, struct ciuki_r3d_caps *);
 void render3d_filter_caps(const struct ciuki_r3d_caps *,
     const struct ciuki_w32_render3d_args *, struct ciuki_r3d_caps *);
+/* fx-d3d89 round 4 (lead decision 2): the system OpenGL's snapshot of a
+ * wire snapshot (render3d_backend.system_gl_caps), and the QUERY verdict
+ * that filters the snapshot its resource field names (abi.h
+ * CIUKI_R3D_QUERY_SYSTEM_GL: the system OpenGL's, otherwise the native
+ * encoder's). */
+void render3d_wire_system_gl(const struct render3d_service *, const struct ciuki_r3d_caps *,
+    struct ciuki_r3d_caps *);
+void render3d_filter_query(const struct ciuki_r3d_caps *, const struct ciuki_r3d_caps *,
+    const struct ciuki_w32_render3d_args *, struct ciuki_r3d_caps *);
 int render3d_upload(struct render3d_service *, uint32_t, uint32_t, uint32_t, const void *, size_t);
 void w32_render3d_poll(void);
+/* fx-q3submit: between polls, once a tick: the open DRM client's deferred
+ * command words that fit its engine now (drm.h drm_driver drain). Never
+ * waits. true while words still wait (call again next tick). */
+bool w32_render3d_drain(void);
 #endif

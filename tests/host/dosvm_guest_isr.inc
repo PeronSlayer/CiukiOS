@@ -15,7 +15,7 @@ static void isr_stats(const char *phase)
            c->irq_proofs, c->irq_proofs_skipped);
     for (unsigned irq = 0; irq < 16; irq++) {
         const struct dosvm_isr_cost *s = &gv->perf.isr[irq];
-        if (!s->count && irq != 0 && irq != 7) continue;
+        if (!s->count && irq != 0 && irq != gv->audio.sb.irq) continue; /* fx-sbirq5: the SB16's line */
         printf("isr_duration phase=%s irq=%u vector=%02x count=%u avg_us=%llu max_us=%u instruction_ms=%llu max_instruction_ms=%u bins=%u,%u,%u,%u,%u,%u,%u,%u\n",
                phase, irq, s->vector, s->count, (unsigned long long)(s->count ? s->us / s->count : 0), s->max_us,
                (unsigned long long)s->ms, s->max_ms, s->bins[0], s->bins[1], s->bins[2], s->bins[3],
@@ -61,7 +61,7 @@ static bool isr_replay(void)
     gv->audio.diag.next_cadence = g_ticks + 6000;
     uint64_t begin = g_ticks;
     uint32_t timer = gv->monitor.stats.delivered[0], reads = gv->kbd.reads;
-    uint32_t sb_irqs = gv->monitor.stats.delivered[7];
+    uint32_t sb_irqs = gv->monitor.stats.delivered[gv->audio.sb.irq & 15];
     uint32_t units = gv->audio.sb.units, edges = gv->audio.sb.irq_edges;
     uint32_t flips = gv->video_starts;
     window_key(0x1D, 1); /* hold fire; actual game, not title/menu */
@@ -81,10 +81,10 @@ static bool isr_replay(void)
     bool target = ms && sound && c->irq_entries && avg <= 2000 && c->if_clear * 20ull <= ms &&
         c->merged * 20ull <= c->blocks && gv->perf.if_clear_ms * 20 <= gv->perf.if_samples_ms &&
         (gv->monitor.stats.delivered[0] - timer) * 1000ull >= 135 * ms &&
-        (gv->monitor.stats.delivered[7] - sb_irqs) * 1000ull >= 80 * ms;
-    printf("isr_replay sound=%u progress=%u audio=%u ms=%llu irq0=%u irq7=%u keys=%u flips=%u dma_units=%u sb_edges=%u blocks=%u merged=%u entries=%u irq_latency_avg_us=%llu irq_latency_max_us=%u if_clear=%u descheduled=%u parked=%u target=%u\n",
+        (gv->monitor.stats.delivered[gv->audio.sb.irq & 15] - sb_irqs) * 1000ull >= 80 * ms;
+    printf("isr_replay sound=%u progress=%u audio=%u ms=%llu irq0=%u sb_irq=%u keys=%u flips=%u dma_units=%u sb_edges=%u blocks=%u merged=%u entries=%u irq_latency_avg_us=%llu irq_latency_max_us=%u if_clear=%u descheduled=%u parked=%u target=%u\n",
            sound, progress, audio, (unsigned long long)(g_ticks - begin), gv->monitor.stats.delivered[0] - timer,
-           gv->monitor.stats.delivered[7] - sb_irqs, gv->kbd.reads - reads, gv->video_starts - flips, gv->audio.sb.units - units, gv->audio.sb.irq_edges - edges,
+           gv->monitor.stats.delivered[gv->audio.sb.irq & 15] - sb_irqs, gv->kbd.reads - reads, gv->video_starts - flips, gv->audio.sb.units - units, gv->audio.sb.irq_edges - edges,
            c->blocks, c->merged, c->irq_entries, (unsigned long long)avg, c->irq_latency_max_us,
            c->if_clear, c->descheduled, c->parked,
            target);

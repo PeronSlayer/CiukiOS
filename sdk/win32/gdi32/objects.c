@@ -1,6 +1,7 @@
 /* Generational process-local objects, recursive serialization and DC state.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
+#include "paint.h"
 #include "../../../apps/desktop/appearance.h"
 #if defined(_WIN32) && !defined(W32_HOST_MODEL)
 #define G23_IMPORT __declspec(dllimport)
@@ -21,8 +22,11 @@ static struct {
 static struct object stocks[21];
 static uint8_t mono_pixel[2];
 static int initialized;
-static volatile DWORD lock_owner;
-static unsigned lock_depth;
+/* fx-safedisc round 7: GDI-internal globals, so the inline fast path of
+ * GDI_GUARD (gdi32/internal.h) reaches them; gdi_lock and gdi_unlock below are
+ * unchanged and run every contended acquisition and outermost release. */
+volatile DWORD gdi_lock_owner;
+unsigned gdi_lock_depth;
 static struct w32_dib desktop;
 /* fx-hlplay round 2: GDI's own memory (objects, region bands, saved DC
  * states, clip intersections, blit snapshots, font data, render3d requests)
@@ -136,34 +140,44 @@ void gdi_lock(void) {
   DWORD tid = s->thread_id ? s->thread_id(s->opaque) : 1;
   if (!tid)
     tid = 1;
-  if (__atomic_load_n(&lock_owner, __ATOMIC_ACQUIRE) == tid) {
-    lock_depth++;
+  if (__atomic_load_n(&gdi_lock_owner, __ATOMIC_ACQUIRE) == tid) {
+    gdi_lock_depth++;
     return;
   }
-  if (__sync_bool_compare_and_swap(&lock_owner, 0, tid)) {
-    lock_depth = 1;
+  if (__sync_bool_compare_and_swap(&gdi_lock_owner, 0, tid)) {
+    gdi_lock_depth = 1;
     return;
   }
   __atomic_add_fetch(&lock_waiters, 1, __ATOMIC_SEQ_CST);
   for (;;) {
-    DWORD owner = __sync_val_compare_and_swap(&lock_owner, 0, tid);
+    DWORD owner = __sync_val_compare_and_swap(&gdi_lock_owner, 0, tid);
     if (!owner)
       break;
     /* fx-exitproc: an owner other than the ExitProcess thread is dead. */
     if (owner != tid && w32_exit_takeover() &&
-        __sync_bool_compare_and_swap(&lock_owner, owner, tid))
+        __sync_bool_compare_and_swap(&gdi_lock_owner, owner, tid))
       break;
-    if (s->wait_word)
-      s->wait_word(s->opaque, &lock_owner, owner);
+    if (s->wait_word) {
+      gdi_defer_diagnostic(0,"wait");
+      s->wait_word(s->opaque, &gdi_lock_owner, owner);
+    }
   }
   __atomic_sub_fetch(&lock_waiters, 1, __ATOMIC_SEQ_CST);
-  lock_depth = 1;
+  gdi_lock_depth = 1;
 }
 /* fx-hlplay: Wine 10.0 dlls/win32u/dibdrv/dc.c unlock_surface flushes a
  * window surface from the drawing thread once the GDI call is done ("gdi_lock
  * should not be locked"). USER registers HOOK; it runs after the outermost
  * GDI call of a thread has released the GDI lock, so it may take USER's lock
  * without inverting the USER -> GDI order. */
+/* fx-hltrain: does the calling thread hold GDI's lock? A seam into USER
+ * must not be crossed while it does (pixelformat.c screen_depth); the host
+ * tests' USER stand-ins check it. */
+int gdi_lock_held(void) {
+  const struct w32_services *s = w32_get_services();
+  DWORD tid = s->thread_id ? s->thread_id(s->opaque) : 1;
+  return __atomic_load_n(&gdi_lock_owner, __ATOMIC_ACQUIRE) == (tid ? tid : 1);
+}
 static void(W32API *volatile unlock_hook)(void);
 void W32API w32_gdi_unlock_hook(void(W32API *hook)(void)) {
   __atomic_store_n(&unlock_hook, hook, __ATOMIC_SEQ_CST);
@@ -178,14 +192,24 @@ BOOL W32API w32_gdi_system_brush(HBRUSH h, COLORREF colour) {
   o->u.brush.log.lbColor = colour & 0xffffffu;
   return 1;
 }
-void gdi_unlock(int *unused) {
-  (void)unused;
-  if (--lock_depth)
-    return;
-  __atomic_exchange_n(&lock_owner, 0, __ATOMIC_SEQ_CST);
+static void release_gdi(void) {
+  __atomic_exchange_n(&gdi_lock_owner, 0, __ATOMIC_SEQ_CST);
   const struct w32_services *s = w32_get_services();
   if (s->wake_word && __atomic_load_n(&lock_waiters, __ATOMIC_SEQ_CST))
-    s->wake_word(s->opaque, &lock_owner);
+    s->wake_word(s->opaque, &gdi_lock_owner);
+}
+static __attribute__((noinline)) void release_gdi_output(void) {
+  struct gdi_output_batch batch;
+  gdi_output_take(&batch);
+  release_gdi();
+  gdi_output_emit(&batch);
+}
+void gdi_unlock(int *unused) {
+  (void)unused;
+  if (--gdi_lock_depth) return;
+  gdi_resident_end_call();
+  if (gdi_output_pending) release_gdi_output();
+  else release_gdi();
   void(W32API *hook)(void) = __atomic_load_n(&unlock_hook, __ATOMIC_SEQ_CST);
   if (hook)
     hook();
@@ -240,7 +264,166 @@ static void init(void) {
                                              .color_count = 2};
   stocks[20].u.bitmap.mono = 1;
 }
+/* fx-hltrain round 2: which requests reach the per-pixel engine, and what
+ * they cost. The trial's profile names pages of gdi32 ("[3d] prof ...
+ * 703b1000:91,703b2000:89"), never the request that made the engine run.
+ * Every entry into a pixel-by-pixel path counts under its reason; at most
+ * once a second (and only when something was counted) one line reports the
+ * window: per reason calls/pixels/thousands of TSC cycles, and the costliest
+ * request with its raster operation, stretch mode, sizes, depths and the
+ * destination surface (size and the DC's origin on it: which window).
+ *   [gdi32] slow window_ms=1012 calls=37 px=91200 kcyc=48211 key=0/0/0 ...
+ *   worst=rop:5a mode=1 size=196x26 from=196x26@8 to=640x480@16 at=50,180 kcyc=901
+ * Dividing kcyc by the machine's "tsc_per_ms" gives milliseconds. */
+#ifndef W32_HOST_MODEL
+#include <ciuki/abi.h>
+extern DWORD w32r_gate(DWORD, DWORD, DWORD, DWORD);
+#endif
+static const char *const slow_names[GDI_SLOW_COUNT] = {"key", "coverage", "mirror", "shrink", "halftone", "outside",
+    "overlap", "depth", "stretch-rop", "rop", "copy", "maskblt", "dibits", "brush"};
+static struct {
+  uint32_t calls[GDI_SLOW_COUNT], pixels[GDI_SLOW_COUNT];
+  uint64_t cycles[GDI_SLOW_COUNT];
+  unsigned total[GDI_SLOW_COUNT];
+  DWORD started;
+  int any;
+  uint64_t worst_cycles;
+  enum gdi_slow worst;
+  struct gdi_slow_request request;
+  unsigned to_width, to_height, to_bpp;
+  int at_x, at_y;
+} slow;
+uint64_t gdi_slow_begin(void) { return __builtin_ia32_rdtsc(); }
+unsigned gdi_slow_calls(enum gdi_slow reason) { return reason < GDI_SLOW_COUNT ? slow.total[reason] : 0; }
+static unsigned slow_text(char *out, unsigned at, unsigned cap, const char *s) {
+  while (*s && at + 1 < cap)
+    out[at++] = *s++;
+  return at;
+}
+static unsigned slow_number(char *out, unsigned at, unsigned cap, uint64_t v, unsigned base) {
+  char digits[24];
+  unsigned n = 0;
+  do {
+    unsigned k = (unsigned)(v % base);
+    digits[n++] = (char)(k < 10 ? '0' + k : 'a' + k - 10);
+    v /= base;
+  } while (v && n < sizeof(digits));
+  while (n && at + 1 < cap)
+    out[at++] = digits[--n];
+  return at;
+}
+static void slow_report(DWORD now) {
+  char line[420];
+  unsigned at = 0, cap = sizeof(line);
+  uint64_t calls = 0, pixels = 0, cycles = 0;
+  for (unsigned i = 0; i < GDI_SLOW_COUNT; i++)
+    calls += slow.calls[i], pixels += slow.pixels[i], cycles += slow.cycles[i];
+#define T(s) at = slow_text(line, at, cap, s)
+#define N(v) at = slow_number(line, at, cap, (uint64_t)(v), 10)
+  T("[gdi32] slow window_ms="); N(now - slow.started);
+  T(" calls="); N(calls); T(" px="); N(pixels); T(" kcyc="); N(cycles / 1000);
+  for (unsigned i = 0; i < GDI_SLOW_COUNT; i++) {
+    if (!slow.calls[i])
+      continue;
+    T(" "); T(slow_names[i]); T("="); N(slow.calls[i]); T("/"); N(slow.pixels[i]); T("/"); N(slow.cycles[i] / 1000);
+  }
+  T(" worst="); T(slow_names[slow.worst]); T(" rop="); at = slow_number(line, at, cap, slow.request.rop, 16);
+  T(" mode="); N(slow.request.mode);
+  T(" size="); N(slow.request.width < 0 ? -slow.request.width : slow.request.width); T("x");
+  N(slow.request.height < 0 ? -slow.request.height : slow.request.height);
+  T(" from="); N(slow.request.source_width < 0 ? -slow.request.source_width : slow.request.source_width); T("x");
+  N(slow.request.source_height < 0 ? -slow.request.source_height : slow.request.source_height); T("@"); N(slow.request.source_bpp);
+  T(" to="); N(slow.to_width); T("x"); N(slow.to_height); T("@"); N(slow.to_bpp);
+  T(" at="); if (slow.at_x < 0) T("-"); N(slow.at_x < 0 ? -slow.at_x : slow.at_x); T(",");
+  if (slow.at_y < 0) T("-"); N(slow.at_y < 0 ? -slow.at_y : slow.at_y);
+  T(" kcyc="); N(slow.worst_cycles / 1000);
+#undef T
+#undef N
+  line[at] = 0;
+  if (gdi_defer_diagnostic(line,0)) return;
+#ifdef W32_HOST_MODEL
+  const struct w32_services *s = w32_get_services();
+  if (s && s->diagnostic)
+    s->diagnostic(s->opaque, "info", "gdi32.dll", line);
+#else
+  (void)w32r_gate(CIUKI_SYS_DEBUG_WRITE, (DWORD)(uintptr_t)line, at, 0);
+#endif
+}
+void gdi_slow_note(enum gdi_slow reason, uint64_t began, struct dc *d, const struct gdi_slow_request *q) {
+  uint64_t cycles = __builtin_ia32_rdtsc() - began;
+  DWORD now = GetTickCount();
+  if (reason >= GDI_SLOW_COUNT)
+    return;
+  /* The window that ended before this request is reported first. */
+  if (slow.any && (DWORD)(now - slow.started) >= 1000u) {
+    slow_report(now);
+    w32_fill(slow.calls, 0, sizeof(slow.calls));
+    w32_fill(slow.pixels, 0, sizeof(slow.pixels));
+    w32_fill(slow.cycles, 0, sizeof(slow.cycles));
+    slow.any = 0;
+    slow.worst_cycles = 0;
+  }
+  if (!slow.any) {
+    slow.any = 1;
+    slow.started = now;
+  }
+  int64_t area = (int64_t)(q->width < 0 ? -q->width : q->width) * (q->height < 0 ? -q->height : q->height);
+  slow.calls[reason]++;
+  slow.total[reason]++;
+  slow.pixels[reason] += area > 0x7fffffff ? 0x7fffffffu : (uint32_t)area;
+  slow.cycles[reason] += cycles;
+  if (cycles >= slow.worst_cycles) {
+    const struct w32_dib *to = d ? gdi_target_raw(d) : 0;
+    slow.worst_cycles = cycles;
+    slow.worst = reason;
+    slow.request = *q;
+    slow.to_width = to ? to->width : 0;
+    slow.to_height = to ? to->height : 0;
+    slow.to_bpp = to ? to->bpp : 0;
+    slow.at_x = d ? d->origin.x : 0;
+    slow.at_y = d ? d->origin.y : 0;
+  }
+}
+/* fx-hltrain round 2: a first-use lookup through the loader (LoadLibraryA,
+ * GetProcAddress) runs with GDI's lock released. The loader's lock comes
+ * before GDI's (a DllMain runs under the loader's lock and may draw); a
+ * lookup made under GDI's lock is the inverse order, the same class as the
+ * GDI -> USER wait that stopped Half-Life's start. The lock is given up
+ * for the lookup only, once per table and process: no unlock hook and no
+ * end-of-call work run (the caller's GDI call is not over), and the nesting
+ * depth is restored. Another thread's GDI call may run meanwhile, as it may
+ * before any GDI call begins; the callers look up before they change state. */
+void gdi_outside_lock(void (*lookup)(void)) {
+  if (!gdi_lock_held()) {
+    lookup();
+    return;
+  }
+  unsigned depth = gdi_lock_depth;
+  struct ciuki_w32_paint_call interrupted=gdi_paint;
+  struct gdi_paint_interval saved_interval=gdi_interval;
+  gdi_paint.sequence=0;
+  gdi_lock_depth = 0;
+  if (gdi_output_pending) release_gdi_output();
+  else release_gdi();
+  lookup();
+  gdi_lock();
+  gdi_lock_depth = depth;
+  gdi_paint=interrupted;
+  gdi_interval=saved_interval;
+}
 static HGDIOBJ stock_handle(unsigned i) { return (1u << 12) | (i + 1); }
+/* fx-uiperf: the DC_BRUSH stock handle without GetStockObject's lock and
+ * init (gdi_brush_pixel asked for it for every pixel the per-pixel engine
+ * and the patterned fills drew: two nested lock round trips a pixel). The
+ * handle is a constant; no brush the caller holds can equal it before the
+ * stocks exist. */
+HGDIOBJ gdi_dc_brush_stock(void) { return stock_handle(DC_BRUSH); }
+/* fx-pointprint c35: the GetStockObject index of a stock object (the EMF recorder references it, metafile.c), -1 for any
+ * other object (a system-colour brush marked stock by w32_gdi_system_brush is not one). */
+int gdi_stock_index(HGDIOBJ h) {
+  struct object *o = gdi_object(h, 0);
+  return o && o >= stocks && o < stocks + 20 ? (int)(o - stocks) : -1;
+}
 struct object *gdi_object(HGDIOBJ h, unsigned type) {
   init();
   unsigned index = (h & 4095u);
@@ -278,7 +461,7 @@ struct dc *gdi_dc(HDC h) {
   struct object *o = gdi_object(h, 0);
   return o && (o->type == GDI_DC || o->type == GDI_MEMDC) ? &o->u.dc : 0;
 }
-struct w32_dib *gdi_target(struct dc *d) {
+struct w32_dib *gdi_target_raw(struct dc *d) {
   if (!d)
     return 0;
   if (!d->memory)
@@ -286,11 +469,16 @@ struct w32_dib *gdi_target(struct dc *d) {
   struct object *o = gdi_object(d->s.bitmap, GDI_BITMAP);
   return o ? &o->u.bitmap.dib : 0;
 }
+struct w32_dib *gdi_target(struct dc *d) {
+  struct w32_dib *s=gdi_target_raw(d);
+  return gdi_resident_read(s) ? s : 0;
+}
 DWORD gdi_color(COLORREF c) {
   return ((c & 255) << 16) | (c & 0xff00) | ((c >> 16) & 255);
 }
 DWORD gdi_device_bpp(struct dc *d) {
-  return d->printer ? gdi_target(d)->bpp : desktop.bpp ? desktop.bpp : gdi_target(d)->bpp;
+  struct w32_dib *s=gdi_target_raw(d);
+  return d && d->printer ? (s ? s->bpp : 0) : desktop.bpp ? desktop.bpp : s ? s->bpp : 0;
 }
 COLORREF gdi_colorref(DWORD c) { return gdi_color(c); }
 HGDIOBJ W32API GetStockObject(int n) {
@@ -349,23 +537,25 @@ HDC W32API CreateCompatibleDC(HDC ref) {
     return 0;
   return new_dc(1, 0);
 }
-/* fx-hlrun: USER's screen DC (GetDC(NULL), GetWindowDC of the desktop
- * window). A program has no access to the composed screen (f5-20B), so the
- * DC keeps a memory DC's empty target, but it is the display device for
- * everything that asks for the device: GetDeviceCaps reports the display
- * and CreateCompatibleBitmap/CreateDIBitmap make display-format bitmaps.
- * Windows: "the bitmap is compatible with the device identified by hdc"
- * (Microsoft CreateCompatibleBitmap); only a memory DC yields a bitmap in
- * the format of its selected bitmap, monochrome for its default 1x1 one
- * (Wine 10.0 dlls/win32u/bitmap.c NtGdiCreateCompatibleBitmap: the format
- * of the DC's device, the selected bitmap's for a memory DC). InstallShield 5
- * builds its dialog images with CreateCompatibleBitmap(GetDC(NULL)). */
+/* USER's screen DC and CreateDC(DISPLAY) are device DCs (Wine 10.0
+ * NtGdiOpenDCW). Logical clipping uses the display extent; raster work
+ * remains bounded by this private placeholder until screen access exists. */
 HDC W32API w32_gdi_display_dc(void) {
   GDI_GUARD;
-  HDC h = new_dc(1, 0);
+  HDC h = new_dc(0, 0);
   struct dc *d = gdi_dc(h);
-  if (d)
+  if (d) {
     d->display = 1;
+    /* A device DC's private placeholder has the device's pixel format,
+     * not the stock monochrome bitmap of a new memory DC. Its physical
+     * extent remains one pixel until screen access is bound; logical caps
+     * and compatible bitmap creation use the complete display extent. */
+    gdi_display_layout(&d->surface);
+    d->surface.width=d->surface.height=1;
+    d->surface.pitch=d->surface.size=sizeof(d->display_bits);
+    d->surface.top_down=1;
+    d->surface.bits=d->display_bits;
+  }
   return h;
 }
 static int surface_layout(struct w32_dib *out, const struct w32_dib *in) {
@@ -405,6 +595,13 @@ BOOL W32API w32_gdi_set_screen_origin(HDC h, POINT p) {
   d->screen_origin = p;
   return 1;
 }
+BOOL W32API w32_gdi_surface_write_hook(HDC h, void (*written)(void *, const RECT *)) {
+  GDI_GUARD;
+  struct dc *d=gdi_dc(h);
+  if (!d || d->memory) return 0;
+  d->written=written;
+  return 1;
+}
 BOOL W32API w32_gdi_bind_surface(HDC h, const struct w32_dib *s) {
   GDI_GUARD;
   struct dc *d = gdi_dc(h);
@@ -422,23 +619,31 @@ BOOL W32API w32_gdi_bind_surface(HDC h, const struct w32_dib *s) {
  * Both happen under the GDI lock, so a drawing thread's blit lands wholly
  * before the move (and is converted) or wholly after it (on TO). */
 BOOL W32API w32_gdi_move_surface(const struct w32_dib *from, const struct w32_dib *to) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_SURFACE);
   init();
   struct w32_dib a, b;
   if (!surface_layout(&a, from) || !surface_layout(&b, to) || a.width != b.width ||
       a.height != b.height || a.bits == b.bits)
     return 0;
   struct gdi_dib_copy copy;
+  gdi_paint_surface(&a,&b,(RECT){0,0,(LONG)b.width,(LONG)b.height});
+  if (!gdi_resident_read(&a)) return 0;
   if (!gdi_dib_copy_prepare(&copy, &b, 0, 0, (int)b.width, (int)b.height, &a, 0, 0,
                             (int)a.width, (int)a.height, 3 /* COLORONCOLOR */))
     return 0;
   gdi_dib_copy_rect(&copy, &(RECT){0, 0, (LONG)b.width, (LONG)b.height});
+  if (!gdi_resident_written(&b,&(RECT){0,0,(LONG)b.width,(LONG)b.height})) return 0;
   for (unsigned i = 21; i < SLOTS; i++) {
     struct object *o = slots[i].object;
     if (o && o->type == GDI_DC && !o->u.dc.memory && o->u.dc.surface.bits == a.bits)
       o->u.dc.surface = b;
   }
   return 1;
+}
+/* USER owns its outer lock for this complete, non-dispatching action. */
+BOOL W32API w32_gdi_surface_transaction(BOOL (*action)(void *), void *opaque) {
+  GDI_GUARD;
+  return action ? action(opaque) : 0;
 }
 /* fx-hlplay round 3: the back-to-front copy of a double-buffered primary
  * surface. AREA of FROM is converted into TO (same size) under the GDI lock,
@@ -447,7 +652,7 @@ BOOL W32API w32_gdi_move_surface(const struct w32_dib *from, const struct w32_di
  * dibdrv primitives.c copy_rect_16/copy_rect_32: memmove per row). */
 BOOL W32API w32_gdi_copy_surface(const struct w32_dib *from, const struct w32_dib *to,
                                  const RECT *area) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_SURFACE);
   init();
   struct w32_dib a, b;
   if (!area || !surface_layout(&a, from) || !surface_layout(&b, to) || a.width != b.width ||
@@ -459,11 +664,19 @@ BOOL W32API w32_gdi_copy_surface(const struct w32_dib *from, const struct w32_di
   if (r.left >= r.right || r.top >= r.bottom)
     return 1;
   struct gdi_dib_copy copy;
+  gdi_paint_surface(&a,&b,r);
+  if (!gdi_resident_read(&a)) return 0;
   if (!gdi_dib_copy_prepare(&copy, &b, 0, 0, (int)b.width, (int)b.height, &a, 0, 0,
                             (int)a.width, (int)a.height, 3 /* COLORONCOLOR */))
     return 0;
+  /* A complete opaque copy supersedes stale RAM. Only discard it
+   * after the converter accepted the layout and the source is current. */
+  DWORD mask=b.masks[0]|b.masks[1]|b.masks[2];
+  BOOL full=!r.left && !r.top && (DWORD)r.right==b.width && (DWORD)r.bottom==b.height &&
+      (b.bpp==8 || (b.bpp==16 && mask==0xffff) || (b.bpp==24 && mask==0xffffff));
+  if (!(full ? gdi_resident_overwrite(&b) : gdi_resident_read(&b))) return 0;
   gdi_dib_copy_rect(&copy, &r);
-  return 1;
+  return gdi_resident_written(&b,&r);
 }
 BOOL W32API w32_gdi_set_desktop(const struct w32_dib *s) {
   GDI_GUARD;
@@ -492,8 +705,14 @@ HDC W32API CreateDCA(const char *driver, const char *device, const char *output,
   GDI_GUARD;
   if (!display_driver(driver, device))
     return gdi_printer_create(driver, device, output, mode, 0);
-  if (output || !w32_dib_validate(&desktop))
+  if (output)
     return 0;
+  /* fx-demoshield: DISPLAY is a device, independent of application window
+   * surfaces (Microsoft CreateDC; Wine 10.0 NtGdiOpenDCW). Runtime USER
+   * never installs the host model's desktop DIB. Use its GetDC(NULL)
+   * display DC so compatible canvases take the display's colour format. */
+  if (!w32_dib_validate(&desktop))
+    return w32_gdi_display_dc();
   return new_dc(0, &desktop);
 }
 HDC W32API CreateDCW(const WCHAR *driver, const WCHAR *device,
@@ -660,13 +879,14 @@ __declspec(dllimport) BOOL W32API UnmapViewOfFile(const void *);
 extern BOOL W32API UnmapViewOfFile(const void *);
 #endif
 BOOL W32API DeleteObject(HGDIOBJ h) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_DELETE);
   struct object *o = gdi_object(h, 0);
   if (!o || o->refs || o->type == GDI_DC || o->type == GDI_MEMDC)
     return 0;
   if (o->stock)
     return 1;
   if (o->type == GDI_BITMAP) {
+    gdi_paint_bitmap(&o->u.bitmap,0,1);
     if (o->u.bitmap.section)
       UnmapViewOfFile(o->u.bitmap.allocation);
     else if (o->u.bitmap.dib_section)
@@ -710,7 +930,7 @@ void gdi_palette_targets(void) {
     if (!o || (o->type != GDI_DC && o->type != GDI_MEMDC))
       continue;
     struct dc *d = &o->u.dc;
-    struct w32_dib *s = gdi_target(d);
+    struct w32_dib *s = gdi_target_raw(d);
     if (!s || s->bpp != 8)
       continue;
     struct object *bitmap = d->memory ? gdi_object(d->s.bitmap, GDI_BITMAP) : 0;
@@ -744,6 +964,7 @@ void W32API w32_gdi_process_exit(void) {
   gdi_printer_exit();
   desktop = (struct w32_dib){0};
   gdi_palette_reset();
+  gdi_resident_reset();
 }
 /* fx-exitq3b: lpReserved non-NULL is ExitProcess. The other threads are
  * terminated, perhaps inside GDI with an object half updated. Microsoft,
@@ -756,7 +977,7 @@ void W32API w32_gdi_process_exit(void) {
  * half updated and nothing is touched. FreeLibrary (lpReserved NULL) still
  * releases everything. */
 static void gdi_process_terminate(void) {
-  if (__atomic_load_n(&lock_owner, __ATOMIC_ACQUIRE))
+  if (__atomic_load_n(&gdi_lock_owner, __ATOMIC_ACQUIRE))
     return;
   GDI_GUARD;
   gdi_printer_exit();
@@ -884,27 +1105,76 @@ int gdi_smoothing(void) { (void)display_dpi(); return !!(display_effects&AP_SMOO
  * as programs see the composed desktop); read at most every 250 ms. */
 #ifdef W32_HOST_MODEL
 extern BOOL W32API w32_user_display_caps(DWORD *) __attribute__((weak));
+extern BOOL W32API w32_user_display_format(DWORD *) __attribute__((weak));
 #else
 extern void *W32API GetModuleHandleA(const char *);
 extern void *W32API GetProcAddress(void *, const char *);
 #endif
-static int display_caps(DWORD *out) {
-  static DWORD cached[3], last;
+/* fx-hltrain: USER's two value-only display queries, registered by USER
+ * when it binds gdi32 (user32 gdi_bridge.c u32_gdi_ensure) and kept.
+ *
+ * GDI asks for them inside its own lock. Looking them up there on every
+ * call (GetModuleHandleA + GetProcAddress) took the loader's lock under
+ * GDI's, while a DllMain, which runs under the loader's lock, may call GDI
+ * (see user32 paint.c u32_held_drawn): the same inversion as GDI -> USER,
+ * open exactly while a program loads a DLL and another of its threads
+ * draws (Half-Life: hw.dll's load against the launcher's animation
+ * thread). Windows: a DLL finds another DLL's entry points once, through
+ * its import table at load, never per call. A process without USER's
+ * registration (a GDI-only program) still resolves them itself, once per
+ * query, and keeps the answer. */
+static BOOL(W32API *volatile user_caps)(DWORD *);
+static BOOL(W32API *volatile user_format)(DWORD *);
+void W32API w32_gdi_user_display(BOOL(W32API *caps)(DWORD *), BOOL(W32API *format)(DWORD *)) {
+  __atomic_store_n(&user_caps, caps, __ATOMIC_SEQ_CST);
+  __atomic_store_n(&user_format, format, __ATOMIC_SEQ_CST);
+}
+typedef BOOL(W32API *user_query)(DWORD *);
+#ifndef W32_HOST_MODEL
+/* Without USER's registration: both queries, once, outside GDI's lock. A
+ * process whose USER is not loaded yet asks again at the next call. */
+static void user_seam_lookup(void) {
+  void *m = GetModuleHandleA("user32.dll");
+  if (!m)
+    return;
+  user_query caps = (user_query)GetProcAddress(m, "w32_user_display_caps"),
+             format = (user_query)GetProcAddress(m, "w32_user_display_format");
+  if (caps && !__atomic_load_n(&user_caps, __ATOMIC_SEQ_CST))
+    __atomic_store_n(&user_caps, caps, __ATOMIC_SEQ_CST);
+  if (format && !__atomic_load_n(&user_format, __ATOMIC_SEQ_CST))
+    __atomic_store_n(&user_format, format, __ATOMIC_SEQ_CST);
+}
+#endif
+static user_query user_seam(user_query volatile *slot, const char *name) {
+  user_query f = __atomic_load_n(slot, __ATOMIC_SEQ_CST);
+  if (f)
+    return f;
+#ifdef W32_HOST_MODEL
+  (void)name;
+  f = slot == &user_caps ? w32_user_display_caps : w32_user_display_format;
+#else
+  (void)name;
+  gdi_outside_lock(user_seam_lookup);
+  f = __atomic_load_n(slot, __ATOMIC_SEQ_CST);
+#endif
+  return f;
+}
+/* Private USER query: width, height, bpp, red/green/blue masks. Keep the
+ * older three-value caps query as a fallback for older USER binaries. */
+static int display_format(DWORD *out, int fresh) {
+  static DWORD cached[6], last;
   static int valid;
   DWORD now = GetTickCount();
-  if (valid && (DWORD)(now - last) < 250) {
+  if (!fresh && valid && (DWORD)(now - last) < 250) {
     w32_copy(out, cached, sizeof(cached));
     return 1;
   }
-  BOOL(W32API * query)(DWORD *) = 0;
-#ifdef W32_HOST_MODEL
-  query = w32_user_display_caps;
-#else
-  void *m = GetModuleHandleA("user32.dll");
-  query = m ? GetProcAddress(m, "w32_user_display_caps") : 0;
-#endif
-  DWORD v[3] = {0, 0, 0};
-  if (!query || !query(v) || !v[0] || !v[1] || !v[2])
+  user_query query = user_seam(&user_caps, "w32_user_display_caps"),
+             format = user_seam(&user_format, "w32_user_display_format");
+  DWORD v[6] = {0};
+  if (!(format && format(v)) && !(query && query(v)))
+    return 0;
+  if (!v[0] || !v[1] || !v[2])
     return 0;
   w32_copy(cached, v, sizeof(v));
   last = now;
@@ -912,15 +1182,51 @@ static int display_caps(DWORD *out) {
   w32_copy(out, v, sizeof(v));
   return 1;
 }
-unsigned gdi_display_bpp(void) {
-  DWORD shown[3];
-  unsigned bpp = desktop.bpp ? desktop.bpp : display_caps(shown) ? shown[2] : 32;
-  return bpp <= 1 ? 1 : bpp <= 4 ? 4 : bpp <= 8 ? 8 : bpp <= 16 ? 16 : bpp <= 24 ? 24 : 32;
+static int display_caps(DWORD *out) {
+  DWORD shown[6];
+  if (!display_format(shown, 0)) return 0;
+  w32_copy(out, shown, 3 * sizeof(DWORD));
+  return 1;
+}
+void gdi_display_layout(struct w32_dib *out) {
+  DWORD shown[6] = {1, 1, 32, 0, 0, 0};
+  if (desktop.bpp) {
+    *out = desktop;
+    return;
+  }
+  /* A bitmap made immediately after a mode change must use that mode,
+   * even when a capabilities query populated the short-lived cache. */
+  (void)display_format(shown, 1);
+  unsigned bpp = shown[2];
+  bpp = bpp <= 1 ? 1 : bpp <= 4 ? 4 : bpp <= 8 ? 8 : bpp <= 16 ? 16 : bpp <= 24 ? 24 : 32;
+  *out = (struct w32_dib){.width = shown[0], .height = shown[1], .bpp = bpp};
+  if (bpp >= 16) {
+    out->masks[0] = shown[3] ? shown[3] : bpp == 16 ? 0x7c00 : 0xff0000;
+    out->masks[1] = shown[4] ? shown[4] : bpp == 16 ? 0x3e0 : 0xff00;
+    out->masks[2] = shown[5] ? shown[5] : bpp == 16 ? 0x1f : 0xff;
+  } else {
+    DWORD system[256];
+    gdi_system_palette(system);
+    out->color_count = 1u << bpp;
+    for (unsigned i = 0; i < out->color_count; i++)
+      out->colors[i] = bpp == 1 ? (i ? 0xffffff : 0) : system[i];
+  }
+}
+RECT gdi_dc_bounds(struct dc *d) {
+  if (d->display) {
+    if (desktop.width && desktop.height)
+      return (RECT){0, 0, (LONG)desktop.width, (LONG)desktop.height};
+    DWORD shown[6] = {1, 1, 32, 0, 0, 0};
+    (void)display_format(shown, 0);
+    return (RECT){0, 0, (LONG)shown[0], (LONG)shown[1]};
+  }
+  struct w32_dib *s = gdi_target_raw(d);
+  return s ? (RECT){0, 0, (LONG)s->width, (LONG)s->height} : (RECT){0};
 }
 int W32API GetDeviceCaps(HDC h, int cap) {
   GDI_GUARD;
   struct dc *d = gdi_dc(h);
-  struct w32_dib *s = gdi_target(d);
+  struct w32_dib *s = gdi_target_raw(d);
   if (!s)
     return 0;
   if (d->printer)
@@ -1048,7 +1354,7 @@ DWORD W32API SetBoundsRect(HDC h, const RECT *r, DWORD flags) {
 DWORD W32API GetBoundsRect(HDC h, RECT *r, DWORD flags) {
   GDI_GUARD;
   struct dc *d = gdi_dc(h);
-  struct w32_dib *s = gdi_target(d);
+  struct w32_dib *s = gdi_target_raw(d);
   if (!d)
     return 0;
   DWORD result = 0;
@@ -1086,16 +1392,34 @@ DWORD W32API GetBoundsRect(HDC h, RECT *r, DWORD flags) {
     d->bounds = (RECT){0, 0, 0, 0};
   return result;
 }
+static void resident_damage(void *s, const RECT *r) { gdi_resident_damage(s,r); }
+void gdi_damage_bounds(struct dc *d, RECT r) {
+  if (d && d->bounds_enabled) bounds_add(&d->bounds,r);
+}
+static void report_written(struct dc *d, RECT r, int cpu) {
+  if (!d || r.left>=r.right || r.top>=r.bottom) return;
+  struct w32_dib *target=gdi_target_raw(d);
+  if (cpu && target) gdi_resident_damage(target,&r);
+  gdi_damage_bounds(d,r);
+  if (d->written) d->written(d->opaque,&r);
+  if (d->damage) d->damage(d->opaque,&r);
+}
+void gdi_written(struct dc *d, RECT r) { report_written(d,r,1); }
+void gdi_native_written(struct dc *d, RECT r) { report_written(d,r,0); }
+void gdi_span_written(struct dc *d, RECT r) {
+  if (d && d->written && r.left<r.right && r.top<r.bottom) d->written(d->opaque,&r);
+}
 void gdi_damage(struct dc *d, RECT r) {
-  if (d && d->bounds_enabled)
-    bounds_add(&d->bounds, r);
+  struct w32_dib *target=gdi_target_raw(d);
+  if (target) gdi_clip_rects(d,r,resident_damage,target);
+  gdi_damage_bounds(d,r);
   /* Drawing cannot change pixels outside the DC clip. Palette changes
    * still use gdi_repaint: they can change the entire backing surface. */
   if (d && d->damage)
     gdi_clip_rects(d, r, d->damage, d->opaque);
 }
 void gdi_repaint(struct dc *d, RECT r) {
-  struct w32_dib *s = gdi_target(d);
+  struct w32_dib *s = gdi_target_raw(d);
   if (!s || !d->damage)
     return;
   if (r.left < 0)
@@ -1130,8 +1454,24 @@ void gdi_repaint(struct dc *d, RECT r) {
   }
 COLOR_ACCESS(BkColor, bk, 0x0201u)
 COLOR_ACCESS(TextColor, text, 0x0209u)
-COLOR_ACCESS(DCBrushColor, dcbrush, 0)
-COLOR_ACCESS(DCPenColor, dcpen, 0)
+/* fx-pointprint c36: on a metafile DC the call records (enhanced) or fails with CLR_INVALID (Windows metafile), metafile.c */
+#define DC_COLOR_ACCESS(Name, field, pen)                                    \
+  COLORREF W32API Set##Name(HDC h, COLORREF c) {                               \
+    GDI_GUARD;                                                                 \
+    struct dc *d = gdi_dc(h);                                                  \
+    if (!d || gdi_record_dc_color(d, pen, c) < 0)                              \
+      return CLR_INVALID;                                                      \
+    COLORREF old = d->s.field;                                                 \
+    d->s.field = c;                                                            \
+    return old;                                                                \
+  }                                                                            \
+  COLORREF W32API Get##Name(HDC h) {                                           \
+    GDI_GUARD;                                                                 \
+    struct dc *d = gdi_dc(h);                                                  \
+    return d ? d->s.field : CLR_INVALID;                                       \
+  }
+DC_COLOR_ACCESS(DCBrushColor, dcbrush, 0)
+DC_COLOR_ACCESS(DCPenColor, dcpen, 1)
 #define INT_ACCESS(Name, field, lo, hi, meta)                                \
   int W32API Set##Name(HDC h, int value) {                                     \
     GDI_GUARD;                                                                 \
@@ -1425,8 +1765,7 @@ DWORD W32API SetLayout(HDC h, DWORD layout) {
 static int transform_one(struct dc *d, POINT p, int reverse, POINT *out,
                          int buffer) {
   int rtl=(d->s.layout & 1)!=0;
-  struct w32_dib *target=gdi_target(d);
-  int64_t mirror=target ? (int64_t)target->width-1 : 0;
+  int64_t mirror=rtl ? (int64_t)gdi_dc_bounds(d).right-1 : 0;
   if (reverse && rtl) p.x=(LONG)(mirror-p.x);
   if (d->s.world && !reverse && !world_point(d, p, 0, &p))
     return 0;

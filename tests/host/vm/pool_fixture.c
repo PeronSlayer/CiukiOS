@@ -19,5 +19,10 @@ __attribute__((weak)) struct memp_desc memp_PPPOS_PCB = {.size=32,.num=2};
 void tcp_free_ooseq(struct tcp_pcb *pcb) { (void)pcb; abort(); }
 err_t tcpip_try_callback(tcpip_callback_fn fn, void *arg)
 { (void)fn; (void)arg; return ERR_MEM; }
+/* fx-bootmap3: kmain reserves the lwIP pools and sync backing
+ * (lwip_buffers_reserve, sys_arch.c) before the workspace; cu_arch_init
+ * refuses without them. Idempotent, so a fixture whose boot_buffers_fixture.h
+ * constructor ran first is unchanged. */
+int lwip_buffers_reserve(void);
 __attribute__((constructor)) void pool_fixture_start(void)
-{ if (cu_workspace_init()) abort(); mem_init(); memp_init(); }
+{ if (lwip_buffers_reserve() || cu_workspace_init()) abort(); mem_init(); memp_init(); }

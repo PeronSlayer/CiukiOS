@@ -62,6 +62,9 @@ void panic(const char *fmt, ...) { (void)fmt; abort(); }
 bool clock_fat_utc(uint16_t date, uint16_t time, int64_t *seconds)
 { (void)date; (void)time; *seconds=0; return false; }
 int fat_unmount(struct fat_volume *volume) { volume->mounted=false; return 0; }
+/* fx-cardbus (aa6a44cc6): vfs detach commits the FAT unmount; no FAT
+ * volume is mounted in this namespace model. */
+void fat_commit_unmount(struct fat_volume *volume) { (void)volume; }
 /* posixpath.c stamps ctime when a legacy entry changes (fx-diskmgmt2). */
 int file_clock_now(uint32_t clock, const struct process *p, struct ciuki_timespec *out)
 { (void)clock; (void)p; *out=(struct ciuki_timespec){0}; return 0; }
@@ -80,6 +83,15 @@ int main(void)
         space->drm->parent != space->dri || space->dri->kind != PX_DEV ||
         space->drm->kind != PX_DRM || strcmp(space->dri->entry.name,"dri") ||
         strcmp(space->drm->entry.name,"card0")) abort();
+    /* fx-isosata reserves all sixteen raw-disk identities, including absent
+     * devices. Verify their identity and count before testing teardown. */
+    for (unsigned i=0; i<CIUKI_DISK_SLOTS; i++) {
+        char name[16]; snprintf(name,sizeof(name),"ata%u",i);
+        struct px_node *disk=space->disks[i];
+        if (!disk || disk->parent!=space->dev || disk->kind!=PX_DISK ||
+            disk->drive!=i || strcmp(disk->entry.name,name)) abort();
+    }
+    if (before.nodes!=12+CIUKI_DISK_SLOTS) abort();
     /* Same node creation/reuse used by a file lookup in the gate; no open
      * references survive. Repeated lookups must reuse the named identity. */
     struct fat_entry entry = {.parent=2,.index=7};

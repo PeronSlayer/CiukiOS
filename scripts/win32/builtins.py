@@ -11,14 +11,27 @@ ROOT=Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path: sys.path.insert(0,str(ROOT))
 from scripts.win32 import stubs, kernel32, gdi32, user32, ddraw
 
-def build(out=None):
-    out=Path(out or ROOT/'build/apps/win32');out.mkdir(parents=True,exist_ok=True)
+def compile_flags():
+    """The clang flags of every authored builtin (also used by host tests
+    that build one builtin alone, e.g. tests/host/win32/test_wnaspi32.py)."""
+    return ['--target=i686-pc-windows-msvc','-march=pentiumpro','-ffreestanding','-fno-builtin',
+            '-fno-stack-protector','-fno-omit-frame-pointer','-mno-sse','-mno-sse2','-mno-mmx',
+            '-O1','-Wall','-Wextra','-Werror','-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
+            # fx-relaudit round 2: Wine's heap.c names its critical sections
+            # with __FILE__; map the build host's repository path to `.`.
+            f'-ffile-prefix-map={ROOT}=.']
+
+def build_ntdll(out,map_file=None):
+    """The first object defines the two fixed entry points of the XP shared page.
+    map_file (fx-gtasysinfo tests): where lld-link's symbol map goes (default
+    OUT/ntdll.map; fx-hlfps: its functions become the .csym table)."""
+    out=Path(out)
+    map_file=Path(map_file) if map_file else out/'ntdll.map'
+    out.mkdir(parents=True,exist_ok=True)
     core=ROOT/'sdk/win32'
-    flags=['--target=i686-pc-windows-msvc','-march=pentiumpro','-ffreestanding','-fno-builtin',
-           '-fno-stack-protector','-fno-omit-frame-pointer','-mno-sse','-mno-sse2','-mno-mmx',
-           '-O1','-Wall','-Wextra','-Werror','-I'+str(core/'include'),'-I'+str(ROOT/'src/kernel/include')]
+    flags=compile_flags()
     objects=[]
-    sources=sorted((core/'ldr').glob('*.c'))+sorted((core/'ntdll').glob('*.c'))+[
+    sources=[core/'ntdll/xp_calls.S']+sorted((core/'ldr').glob('*.c'))+sorted((core/'ntdll').glob('*.c'))+[
         core/'ntdll/context.S',core/'ntdll/runtime.S',core/'services/ciuki.c',core/'services/start.c',
         # fx-inst-dxredist: LZX cabinet folders through the pinned libmspack decoder (memory-only system).
         core/'services/cab_lzx.c',core/'lz32/mspack/lzxd.c']
@@ -38,13 +51,34 @@ def build(out=None):
     (out/'ntdll-version.rc').write_text(win98_versions.apply('ntdll.dll',(core/'ntdll/version.rc').read_text()))
     subprocess.run(['llvm-rc','/fo',str(out/'version.res'),str(out/'ntdll-version.rc')],check=True)
     subprocess.run(['lld-link','/machine:x86','/dll','/entry:CiukiDllMain@12','/nodefaultlib','/safeseh:no',
-        '/base:0x70000000','/subsystem:windows,4.0','/osversion:4.0','/timestamp:0','/incremental:no',
-        '/def:'+str(core/'ntdll/ntdll.def'),'/export:CiukiProcessStart=_CiukiProcessStart@4',
-        '/out:'+str(out/'ntdll.dll'),*objects,str(out/'version.res')],check=True)
-    raw=(out/'ntdll.dll').read_bytes();pe=struct.unpack_from('<I',raw,60)[0]
-    record={'name':'ntdll.dll','path':'ntdll.dll','base':0x70000000,
-        'size':struct.unpack_from('<I',raw,pe+80)[0],'sha256':hashlib.sha256(raw).hexdigest(),
+        '/base:0x70000000','/merge:.rdata=.text','/subsystem:windows,4.0','/osversion:4.0','/timestamp:0','/incremental:no',
+        '/def:'+str(core/'ntdll/ntdll.def'),'/export:CiukiProcessStart=_CiukiProcessStart@4,@1318',
+        '/out:'+str(out/'ntdll.dll'),*objects,str(out/'version.res'),'/map:'+str(map_file)],check=True)
+    from scripts.win32 import symtab  # fx-hlfps: the profiler's function names
+    symtab.embed(out/'ntdll.dll',map_file)
+    raw=(out/'ntdll.dll').read_bytes()
+    from scripts.win32.census import PE
+    image=PE(raw)
+    directory,size=image.dirs[0]
+    base,count,named,table,pointers,ordinals=image.words(directory,10)[4:]
+    if (base!=1 or directory%4096 or size>65536 or named>2048 or
+        any(rva<directory+40 or rva+n>directory+size for rva,n in
+            ((table,count*4),(pointers,named*4),(ordinals,named*2)))):
+        raise ValueError('ntdll export tables outside the loader observation bounds')
+    functions=image.words(table,count)
+    if functions[0] or named!=sum(bool(rva) for rva in functions):
+        raise ValueError('unexpected ntdll ordinal-only export')
+    names={name:functions[e['ordinal']-base] for e in image.exports() for name in e['names']}
+    if image.base!=0x70000000 or names.get('KiFastSystemCall')!=0x1000 or names.get('KiFastSystemCallRet')!=0x1010:
+        raise ValueError('ntdll does not match the fixed KUSER system call targets')
+    return {'name':'ntdll.dll','path':'ntdll.dll','base':0x70000000,
+        'size':image.size,'sha256':hashlib.sha256(raw).hexdigest(),
         'version':stubs.image_version(raw)}
+
+def build(out=None):
+    out=Path(out or ROOT/'build/apps/win32')
+    flags=compile_flags()
+    record=build_ntdll(out)
     # Keep core implementations authoritative if the census later adds ntdll.
     generated=out/'generated'
     from scripts.win32 import upper_dlls
@@ -176,6 +210,12 @@ def build(out=None):
     from scripts.win32 import msi
     msihnd_base=max(d['base']+((d['size']+65535)&~65535) for d in store['dlls'])
     store['dlls']=[d for d in store['dlls'] if d['name']!='msihnd.dll']+[msi.build_identity(out,msihnd_base,flags)]
+    # fx-safedisc: WNASPI32.DLL, ASPI for Win32 over the read-only CD
+    # pass-through; no census placeholder; appended last so that no earlier
+    # builtin base moves.
+    from scripts.win32 import wnaspi32
+    aspi_base=max(d['base']+((d['size']+65535)&~65535) for d in store['dlls'])
+    store['dlls']=[d for d in store['dlls'] if d['name']!='wnaspi32.dll']+[wnaspi32.build(out,aspi_base,flags)]
     if outgrown:
         offline_base=max(d['base']+((d['size']+65535)&~65535) for d in store['dlls'])
         store['dlls']=[d for d in store['dlls'] if d['name']!='wsock32.dll']+[kernel32.build_offline(out,offline_base,flags)]
@@ -188,6 +228,9 @@ def build(out=None):
     # fx-dosfromwin: the DOS agent the kernel starts for MS-DOS programs.
     from scripts.win32 import dosagent
     dosagent.build(out)
+    # fx-ndis round 13: the device co-installer helper Device Manager starts.
+    from scripts.win32 import ndhelper
+    ndhelper.build(out)
     binary=struct.pack('<II',1,len(store['dlls']))
     for dll in store['dlls']:
         binary+=struct.pack('<64s65s3xII4H',dll['name'].encode(),dll['sha256'].encode(),dll['base'],dll['size'],*dll['version'])
@@ -237,6 +280,9 @@ def build(out=None):
         hashes[image.name]=hashlib.sha256(image.read_bytes()).hexdigest()
     from scripts.win32 import cd_media
     for image in cd_media.build(fixture_source,out):
+        hashes[image.name]=hashlib.sha256(image.read_bytes()).hexdigest()
+    from scripts.win32 import stockapps
+    for image in stockapps.build(fixture_source,out):
         hashes[image.name]=hashlib.sha256(image.read_bytes()).hexdigest()
     # fx-tapi: Phone Dialer, the Telephony/Modems helper and the TAPI client.
     for image in telephony.build_programs(fixture_source,out):

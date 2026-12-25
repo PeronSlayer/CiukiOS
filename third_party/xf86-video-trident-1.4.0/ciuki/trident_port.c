@@ -6,6 +6,7 @@
 #undef free
 #include "xddx.h"
 #include "trident.h"
+#include "trident_regs.h"
 #include "trident_port.h"
 extern DriverRec TRIDENT;
 static bool driver_i2c(void) { return true; } /* shared xddx/i2c.c capability */
@@ -83,6 +84,25 @@ int trident_port_enter(struct xddx *p, const struct xddx_layout *l, const struct
 int trident_port_leave(struct xddx *p) { return xddx_leave(p); }
 int trident_port_close(struct xddx *p) { return xddx_close(p); }
 int trident_port_sync(struct xddx *p) { return xddx_sync(p); }
+int trident_port_restore2d(struct xddx *p)
+{
+    if (!p || p != xddx_current || p->state != XDDX_ACTIVE || !p->current ||
+        !p->current->open || !p->current->scrn || !p->current->scrn->driverPrivate)
+        return -22;
+    TRIDENTPtr t = TRIDENTPTR(p->current->scrn);
+    if ((p->pci.device != 0x8500 && p->pci.device != 0x9910) ||
+        !p->current->xaa || p->current->exa || t->AccelInfoRec != p->current->xaa ||
+        !t->InitializeAccelerator) return -95;
+    if (p->fault || p->engine_timeouts) return -5;
+    xddx_wait_begin();
+    /* The original initializer restores 2D pitch, bases and engine mode.
+     * Invoke its own clipping hook as well, keeping its software cache
+     * consistent. No outer stop/sync/DRI-close reentry. */
+    t->InitializeAccelerator(p->current->scrn);
+    if (p->current->xaa->DisableClipping)
+        p->current->xaa->DisableClipping(p->current->scrn);
+    return p->fault || p->engine_timeouts ? -5 : 0;
+}
 int trident_port_fill(struct xddx *p, int x, int y, int w, int h, uint32_t pixel) { return xddx_fill(p, x, y, w, h, pixel); }
 int trident_port_copy(struct xddx *p, int sx, int sy, int dx, int dy, int w, int h) { return xddx_copy(p, sx, sy, dx, dy, w, h); }
 int trident_port_pattern(struct xddx *p, int x, int y, int w, int h, const uint8_t pattern[8], uint32_t fg, uint32_t bg) { return xddx_pattern(p, x, y, w, h, pattern, fg, bg); }
@@ -116,6 +136,33 @@ void trident_port_info(const struct xddx *p, struct trident_info *out)
     out->panel_width = t->panelWidth; out->panel_height = t->panelHeight;
     if (!s->open) return;
     out->accel = s->xaa != NULL || s->exa != NULL; out->hw_cursor = s->cursor != NULL && !(t->MUX && s->layout.bpp == 8);
+    if (out->hw_cursor && t->FbBase) out->cursor_image = (const volatile unsigned char *)t->FbBase + t->CursorOffset;
     out->solid_fill = s->exa || (s->xaa && s->xaa->SetupForSolidFill && s->xaa->SubsequentSolidFillRect);
     out->pattern_fill = s->xaa && s->xaa->SetupForMono8x8PatternFill && s->xaa->SubsequentMono8x8PatternFillRect;
+}
+
+int trident_port_resident_rows(struct xddx *p, unsigned rows)
+{ return xddx_resident_rows(p, rows); }
+int trident_port_adjust_frame(struct xddx *p, unsigned row)
+{ return xddx_adjust_frame(p, row); }
+int trident_port_wait_vblank(struct xddx *p)
+{ return xddx_wait_vblank(p); }
+/* Address bits from the upstream AdjustFrame above. The fatal path cannot
+ * call that entry point: it may poll retrace or move a cursor. Direct owner
+ * services bypass the ordinary DDX fault latch and preserve unrelated bits. */
+void trident_port_home(struct xddx *p)
+{
+    if (!p || !p->current || !p->sv) return;
+    const struct xddx_services *sv = p->sv;
+    uint16_t cr = (sv->port_in(sv->ctx, 0x3cc) & 1) ? 0x3d4 : 0x3b4;
+    uint8_t previous = sv->port_in(sv->ctx, cr);
+    sv->port_out(sv->ctx, cr, 0x0c); sv->port_out(sv->ctx, cr + 1, 0);
+    sv->port_out(sv->ctx, cr, 0x0d); sv->port_out(sv->ctx, cr + 1, 0);
+    sv->port_out(sv->ctx, cr, CRTCModuleTest);
+    uint8_t value = sv->port_in(sv->ctx, cr + 1) & 0xdf;
+    sv->port_out(sv->ctx, cr + 1, value);
+    sv->port_out(sv->ctx, cr, CRTHiOrd);
+    value = sv->port_in(sv->ctx, cr + 1) & 0xf8;
+    sv->port_out(sv->ctx, cr + 1, value);
+    sv->port_out(sv->ctx, cr, previous);
 }

@@ -571,6 +571,21 @@ int kmod_bind(uint32_t provider, const struct kmod_device *dev, uint32_t context
         err->reason = KMOD_R_VOLUME_NOT_READY; err->error = -EAGAIN;
         return -EAGAIN;
     }
+    /* fx-commitwait round 2 (review F1): step 3's commitment is admitted
+     * before kmod_lock, where the admission may wait for the pagefile to
+     * grow (ciuki/commit.h) without stalling every bind, unbind and the
+     * worker behind the lock. Its size comes from the static manifest. The
+     * unlocked state read only decides whether a load is likely: a LIVE
+     * module is reused and needs none; a module that is not LIVE any more
+     * under the lock is admitted then, with the lock released, once. Every
+     * locked path that does not load releases it (at unlock). */
+    uint32_t need = (rec->file_size + PAGE - 1u) / PAGE + rec->ro_pages + rec->rw_pages, precommitted = 0;
+    bool commit_tried = false;
+    if (__atomic_load_n(&modules[m].state, __ATOMIC_RELAXED) != KMOD_LIVE) {
+        precommitted = kmod_plat_commit(need, true) ? need : 0;
+        commit_tried = true;
+    }
+relock:
     kmod_plat_lock();
     struct module *mod = &modules[m];
     char device[48];
@@ -584,6 +599,13 @@ int kmod_bind(uint32_t provider, const struct kmod_device *dev, uint32_t context
     if (!display && kmod_plat_attempt_held(manifest->providers[provider].id, dev)) {
         e = refuse(m, 1, err, KMOD_R_ASD_SKIPPED, -EPERM, 0);
         goto unlock;
+    }
+    /* Step 1 has no side effect on success: run it again after the wait. */
+    if (mod->state != KMOD_LIVE && !commit_tried) {
+        kmod_plat_unlock();
+        precommitted = kmod_plat_commit(need, true) ? need : 0;
+        commit_tried = true;
+        goto relock;
     }
     /* 2. Attempt: durable device-keyed BEGIN (display: its worker's DM8 BEGIN). */
     bool store = kmod_plat_store_writable(), attempt = false;
@@ -613,16 +635,18 @@ int kmod_bind(uint32_t provider, const struct kmod_device *dev, uint32_t context
     klog("[kmod] load name=%s class=%s provider=%s device=%s%s", mname(m), class_name(rec->class_id),
          manifest->providers[provider].id, device, display || store ? "" : " asd=unavailable");
     mod->state = KMOD_LOADING;
-    uint32_t file_pages = (rec->file_size + PAGE - 1u) / PAGE, committed = 0;
+    uint32_t file_pages = (rec->file_size + PAGE - 1u) / PAGE, committed = 0;  /* need = file + ro + rw */
     uint8_t *file = 0;
     uint32_t size = 0, ro_va = 0, ro_run = 0, rw_va = 0;
     bool reused = false;
     struct kmod_elf *elf = 0;
     enum kmod_reason why = KMOD_OK;
     unsigned step = 3;
-    /* 3. Commit. */
-    if (!kmod_plat_commit(file_pages + rec->ro_pages + rec->rw_pages)) { why = KMOD_R_MEMORY; e = -ENOMEM; goto rollback; }
-    committed = file_pages + rec->ro_pages + rec->rw_pages;
+    /* 3. Commit: admitted before the lock (above); a refused waiting
+     * admission gets one non-sleeping retry here. */
+    if (!precommitted && kmod_plat_commit(need, false)) precommitted = need;
+    if (!precommitted) { why = KMOD_R_MEMORY; e = -ENOMEM; goto rollback; }
+    committed = need; precommitted = 0;
     /* 4. Read: handle and table closed by the platform on every path. */
     step = 4;
     e = kmod_plat_read(rec->name, rec->file_size, rec->sha256, &file, &size, &why);
@@ -777,6 +801,7 @@ rollback:
     mod->state = mod->loads ? KMOD_RELEASED : KMOD_FREE;
     if (attempt) { kmod_plat_attempt_clear(manifest->providers[provider].id, dev); kmod_plat_class_bracket(rec->class_id, true); }
 unlock:
+    if (precommitted) kmod_plat_uncommit(precommitted);   /* reused, refused or lost the race: no load */
     kmod_plat_unlock();
     return e;
 }
@@ -996,11 +1021,16 @@ static int unbind_class(uint32_t cls, enum kmod_trigger trigger, struct kmod_err
 }
 
 /* ---- Control requests (KM13) ---- */
+extern int ndis_installed_kmod(const struct kmod_device *,bool) __attribute__((weak));
 int kmod_request_execute(uint32_t action, const struct kmod_device *dev, const char *name, struct kmod_error *err)
 {
     struct kmod_error local;
     if (!err) err = &local;
     __builtin_memset(err, 0, sizeof(*err));
+    if(ndis_installed_kmod && dev && (dev->kind==KMOD_DEVICE_PCI || dev->kind==KMOD_DEVICE_CM) && (action==3 || action==4)) {
+        int e=ndis_installed_kmod(dev,action==4);
+        if(e!=-ENODEV) { if(e) { err->reason=KMOD_R_BUSY;err->error=e; }return e; }
+    }
     if (!manifest) { err->reason = KMOD_R_UNKNOWN_MODULE; err->error = -ENOENT; return -ENOENT; }
     switch (action) {
     case 1: /* CIUKI_DRIVER_UNLOAD_MODULE */

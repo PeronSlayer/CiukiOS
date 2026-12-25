@@ -1875,6 +1875,7 @@ these rules replace a list that could again miss a slot:
   | `ktimer_arm` | the node, callback and owner | `ktimer_shutdown_sync` (10.4) |
   | `task_create_kernel` | entry and argument (`task.c:1170-1171`) | exit and join |
   | `kwork_queue` | the ring's `fn` and `arg` (`work.c:75-76`) | the new `kwork_cancel_matching` and `kwork_flush_matching` (below) |
+  | `kwork_latch_raise` (fx-irqchain round 2, 2026-11-28) | the latch node, its `fn` and its `arg`, while raised or running; table `kwork` (`kwork_references` counts both) | `kwork_latch_cancel_sync` (withdraws the raised latch, waits for a running callback, drops raises meanwhile); also `kwork_latch_cancel` and `kwork_latch_flush` (`ciuki/work.h`, `irq-continuations.md` section 9) |
   | `hangdiag_display_reporter` | the reporter | the same call with `NULL` |
   | `gameport_admit_borrowed` | the `io` callbacks and context (`gameport.c:220`) | `gameport_withdraw` (`gameport.c:246-248`) |
   | `dri1_kernel_bind` | `slots[].dev` (`dri1_irq_kernel.c:193`) | `dri1_kernel_bind(NULL)` |
@@ -1974,7 +1975,7 @@ re-read the cited lines.
 | `es137x_ops` and `trident_ops` (`drivers/es137x.c:20`, `drivers/trident.c:10`) | built-in tables made of audiotrident code (`AT_NATIVE_OPS`, `audiotrident/api.h:22`) | Moves: both shims move into the audiotrident module |
 | Direct calls from built-in code into family functions: `backend.c` (`*_match`, `*_resources`, `audioroute_native_release`, `audiomore_isapnp_init`, `audiomore_sb16_configure`, `audiomore_power_save`, `audiomore_awe_ready`, the `emu10k1_*` publish, prefetch, DMA mask, suspend and restore calls), `audio/lines.c:39`, 242, 373, 427, `audio_dev.c:883`, 885, `drivers/sb16.c` (`audiomore_awe_ready`) | link-time references | Convert: operations of `audio_backend_driver`, reached through the bound provider |
 | registry claim owners `"audiomore"`, `"isapnp"` (`audiomore/native.c:67`, `awe_native.c:83`, `pnp_port.c:49`) | module literals | Copy (shared row below) |
-| `kwork` ring (`work.c:75-76`), from `emu10k1/port.c:348` | module `fn` and module `arg` | `RETAINS` `kwork_queue`, with the new cancel and flush |
+| `kwork` ring (`work.c:75-76`), from `emu10k1/port.c:348` | module `fn` and module `arg` | `RETAINS` `kwork_queue`, with the new cancel and flush. Since fx-irqchain (2026-11-27, `irq-continuations.md` IC-7 and decision 2) the EMU10K1 hand-off is a work latch per context (`port.c` `work_latch[3]`), not a ring entry: a latch is static kernel storage with no cancel and `kwork_latch_raise` is not exported, so the step that builds `EMU10K1.CKM` needs a latch a module may own (exported raise, cancel and flush) or keeps the three latches built in. Round 2 (2026-11-28, lead decision 2) provides it: `kwork_latch_raise` is a `RETAINS` export of table `kwork` released by `kwork_latch_cancel_sync`, with `kwork_latch_cancel` and `kwork_latch_flush`; `port.c` `emu_linux_work_cancel` withdraws the raised latch and the release (`native.c` `emu10k1_restore` -> `emu_linux_work_shutdown`) leaves it neither raised nor running, so the three latches, `work_run` and the contexts can move into the module unchanged |
 | `gameport` `ports[].io` (`gameport.c:220`), from `audiomore/alsa.c:39` | module callbacks and context | `RETAINS`; `gameport_withdraw` (`alsa.c:47`) |
 
 **Network** (K4):
@@ -3314,7 +3315,7 @@ One module per family; each provider is the family's existing
 | `MATROX.CKM` | `matrox` | the mga DDX port |
 | `MACH64.CKM` | `mach64` | the mach64 DDX port, the DRI1 `mach64_dri1.o` |
 | `RAGE128.CKM` | `rage128` | the r128 DDX port |
-| `RADEON.CKM` | `radeon2d` | the DRI1 `radeon_dri1.o`, the R300/R4xx KMS staged object |
+| `RADEON.CKM` | `radeon2d` | the DRI1 `radeon_dri1.o`, the R300/R4xx KMS staged object; since fx-r300 continuation 18 the ATI 6.14.6 KMS DDX port (`radeon2d/build.py`, text 959,272 / data 37,432 / bss 1,884 bytes, its libdrm transport resolved inside the module; no size budget, lead decision 2026-11-28) |
 | `NVIDIA.CKM` | `nv2d` | the nouveau v3.3 `nouveau_drm.o`; the 6.1.100 port only with `NOUVEAU61_LINK` |
 | `SIS.CKM` | `sis300`, `sis315` | the SiS DDX port |
 | `UNICHROM.CKM` | `unichrome` | — |
@@ -3392,7 +3393,10 @@ the soft-float runtime visible to modules.
   globals a DDX reads and writes directly (`xf86Screens`, `screenInfo`,
   `serverGeneration`, `miEmptyBox`, `miEmptyData`, `noPanoramiXExtension`,
   `xf86CrtcConfigPrivateIndex`, `xf86ScreenKey`, `ConfiguredMonitor`,
-  `inputInfo`) and the server's current run `xddx_current`; the Linux
+  `inputInfo`; since fx-intelops round 6, for xf86-video-intel UXA and its
+  fb/mi layer in INTEL.CKM, `WindowTable`, `clientErrorValue`,
+  `miZeroLineScreenKey` and `xf86configptr`) and the server's current run
+  `xddx_current`; the Linux
   layer's `EXPORT_SYMBOL` data (`system_wq`, `system_highpri_wq`,
   `system_unbound_wq`, `__drm_debug`, `reservation_ww_class`, `ttm_glob`,
   `agp_find_bridge`). Anything else mutable fails the build.
@@ -3413,6 +3417,16 @@ the soft-float runtime visible to modules.
   | `linuxdrm_ciuki_register` (`linuxdrm/adapter.h`) | `linuxdrm` | `linuxdrm_ciuki_unregister` | `linuxdrm_references` (`linuxdrm/adapter.c`), plus the route records' `linuxdrm_kernel_references` and `linuxdrm_kernel_irq_references` |
   | `xddx_open` (library `xserver`, `xddx_port.h`; `kmod_exports.py LIBRARY_RETAINS`) | `xddx` | `xddx_destroy` | `xddx_references` (`xddx/xserver.c`) |
   | `hangdiag_display_reporter` (K1) | `hangdiag` | the same call with NULL | `hangdiag_references` (K1) |
+  | `ciuki_agp_i81x_handover_begin` (`agp/i81x_owner.h`, fx-intelops round 11) | `ciuki_agp_i81x` | `ciuki_agp_i81x_handover_end` | `ciuki_agp_i81x_references` (`agp/linux_port.c`: the owner's context and its `access`/`quiesce` callbacks while the handover is held) |
+
+  fx-intelops round 11 also exports, as plain code exports, the calls the
+  i810/i815 DDX owner in `INTEL.CKM` (`intelddx/owner.c`,
+  `i810/i8103d_owner.c`) makes and that retain nothing: fbdev's change
+  transaction, `fbdev_change_begin`, `fbdev_change_commit` and
+  `fbdev_change_end` (`ciuki/fbdev.h`, the interface the in-kernel display
+  families already use), and `i810_gtt_region` (`i810/driver.h`). The export
+  scanner reads every marked header under `src/kernel`, `agp/` and
+  `video/i810/` included.
 
   The X server's ScrnInfo private slots that a module allocated are dropped
   at release (`xddx_forget`, beside `ksync_order_forget`), and Savage's
@@ -3563,3 +3577,53 @@ are reviewed by name as upstream server globals: the former holds the
 DDX flush registration until NVCloseScreen/generation cleanup removes it;
 the latter is the server-owned DRI2 client identity. The callback manager
 and per-run registrations are reset before the root disappears.
+
+## 15. NV04-NV2x sub-owner stop proof (fx-nvvieux Round 9)
+
+NVIDIA.CKM includes nv2d's ROM borrower, v3.3 owner/platform and the
+55-unit nouveau/TTM/DRM combined object. The optional 6.1.100 port still
+uses its existing operations table; NOUVEAU61_LINK is unchanged.
+The provider declares its `accel-3d-nvvieux-10de-%04x.cfg` 3D attempt.
+
+The kernel-private display schema gains `unbind_ready`, an
+optional operation in worker context outside the presenter. It may retire
+bounded deferred session persistence after proved teardown; it starts no
+hardware work. KM10.4 calls it after task joining and
+render3d/X client teardown, before clearing provider slots. The bound
+provider supplies the operation even when 2D acceleration was withdrawn;
+task joining and X teardown use that same descriptor. A nonzero
+result follows the existing failed-stop quarantine path. A void exit
+cannot express this refusal. The NV04-NV2x sub-owner refuses pending,
+failed and retained ROM/AGP/backing/session state, even if every external
+client has closed. The generated layout/version changes with the schema.
+Clean exit alone unbinds AGP and releases the MMIO cookie and 2D windows.
+
+`linuxdrm_kernel_agp_bind` is a RETAINS export paired with
+`linuxdrm_kernel_agp_unbind`. The retained holder is scanned by
+`linuxdrm_kernel_agp_references` through `linuxdrm_kernel_references`.
+Failed/live acquisitions cannot be unbound or reset. `pci_bar_flags` is
+an exported read-only resource query used by the family ROM borrower.
+These are kernel-private interfaces; no public SDK or syscall ABI changes.
+The source rationale and evidence are in `../validation/fx-nvvieux.md`.
+
+## 16. Amendment: historical family packaging (fx-gpuhist round 13)
+
+The family boundary in 13.1 also covers recovered historical DRI code:
+S3.CKM carries the whole original ViRGE DRI DDX/DMA adapters and narrow
+verifier; TRIDENT.CKM carries the whole original Trident DRI DDX adapter,
+colour verifier and submission adapter. The original historical DRI server
+(`dri.c`, `xf86dri.c`, `drimodule.c`), its frontend/backend and common
+`dri1_dma.c`/`dri1_server.c` services join the kernel's one X server library.
+`historical/module_build.py` builds these with canonical kernel flags, no
+section GC of historical units, and explicit nm collision checks. The family
+objects import the shared services through K2 versions; the library interface
+hash also covers the generated historical and private DRM headers. Queue wait
+services resolve to the existing kernel DRI1 IRQ core, never another copy.
+RIVA128.CKM, INTEL.CKM (i740) and SIS.CKM retain their available DDX ports;
+no unavailable NV03 or i740/315/330 renderer is represented as recovered.
+
+The host historical gate packages the actual S3/TRIDENT CKMs and runs the
+production C ELF/manifest loader over them, including malformed metadata.
+This is host module-format evidence, not an image or GPU qualification.
+Packaging does not change provider capabilities: physical owner/full D5,
+SAREA synchronization and native/PE/WGL transport still gate historical 3D.

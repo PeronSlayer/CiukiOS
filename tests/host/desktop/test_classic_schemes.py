@@ -83,7 +83,7 @@ class ClassicSchemesTests(unittest.TestCase):
                         '-o', str(binary)], check=True)
         output = subprocess.run([binary], check=True, capture_output=True, text=True).stdout
         colours, standard, metrics = source_data()
-        seen, hc, contrasts = {}, {}, []
+        seen, hc, contrasts, tiers = {}, {}, [], {}
         for line in output.splitlines():
             fields = line.split('|')
             if fields[0] == 'HC':
@@ -96,18 +96,10 @@ class ClassicSchemesTests(unittest.TestCase):
                         for i, key in enumerate(COLOURS)]
             actual = [int(c, 16) for c in table.split(',')]
             self.assertEqual(actual, expected, name)
-            metric = metrics[metric_name(name)]
-            ncm, icon = metric['nonclientmetrics'], metric['iconmetrics']
-            number = lambda data, offset: int.from_bytes(data[offset:offset+4], 'little')
-            expected_sizes = ([number(ncm, o) for o in (4, 8, 20, 88, 156)]
-                              + [number(icon, o) for o in (4, 8)]
-                              + [number(ncm, o) for o in (12, 16, 84, 152)])
-            self.assertEqual(list(map(int, sizes.split(','))), expected_sizes, name)
-            expected_fonts = []
-            for data, off in [(ncm, 24), (ncm, 92), (ncm, 160), (ncm, 220), (ncm, 280), (icon, 16)]:
-                height = abs(struct.unpack_from('<i', data, off)[0])
-                expected_fonts += [(height * 3 + 2) // 4, (number(data, off+16) >= 700) | (bool(data[off+20]) << 1)]
-            self.assertEqual(list(map(int, fonts.split(','))), expected_fonts, name)
+            # fx-arcade (owner decision 2026-12-01 23:00, uniform themes): a supplied scheme brings its colours; its
+            # sizes and fonts are the skin's at the scheme's tier (settings.c scheme_skin_metrics), checked below.
+            tier = 2 if name.endswith('(extra large)') else 1 if name.endswith('(large)') else 0
+            tiers.setdefault(tier, []).append((name, list(map(int, sizes.split(','))), list(map(int, fonts.split(',')))))
             seen[name] = int(index)
             if name.startswith('High Contrast'):
                 pairs = [(8, 5), (7, 4), (9, 2), (14, 13), (18, 15), (23, 24), (17, 15), (19, 3), (26, 5)]
@@ -117,6 +109,18 @@ class ClassicSchemesTests(unittest.TestCase):
                 self.assertAlmostEqual(values[6], 1.37219 if sid == 7 else 15.304, places=3)
                 contrasts.append(name + '|' + '|'.join(f'{value:.3f}' for value in values))
         self.assertEqual(len(seen), 33)
+        # Every normal scheme has the same (the skin's) sizes and fonts; "(large)" is x3/2 and "(extra large)" x2 of
+        # the scrollbar, caption, small caption and menu sizes, the four dimensions and every font size; the border
+        # (3 px) and the icon spacing stay the skin's.
+        normal_sizes, normal_fonts = tiers[0][0][1], tiers[0][0][2]
+        self.assertEqual(normal_sizes[:3], [3, 16, 20], 'skin border, scrollbar and caption')
+        for tier, (num, den) in ((0, (1, 1)), (1, (3, 2)), (2, (2, 1))):
+            scale = lambda v: (v * num + den // 2) // den
+            want_sizes = [scale(v) if i in (1, 2, 3, 4) or i >= 7 else v for i, v in enumerate(normal_sizes)]
+            want_fonts = [scale(v) if i % 2 == 0 else v for i, v in enumerate(normal_fonts)]
+            for name, sizes, fonts in tiers[tier]:
+                self.assertEqual(sizes, want_sizes, name)
+                self.assertEqual(fonts, want_fonts, name)
         self.assertEqual(len(hc), 12)
         for name, index in hc.items():
             self.assertEqual(index, seen[name])

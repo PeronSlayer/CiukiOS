@@ -8,6 +8,17 @@
 #include "../../src/kernel/drivers/video/i810/i8103d_owner.c"
 /* fx-trust-hw: defined by i8103d.c in the kernel; this fixture links only the owner. */
 bool i8103d_precision_gate;
+/* fx-intelops round 4 item 3: the live i810 DRM module (drm_owner.c) as a
+ * model: its DRM lock for the kernel context, whether its LP ring is up. */
+static struct { int refuse; bool live_ring, held; unsigned begins, ends; uint32_t budget; } drm_module;
+int i810_drm_exclusive_begin(uint32_t budget_us)
+{
+    assert(!drm_module.held); drm_module.begins++; drm_module.budget=budget_us;
+    if (drm_module.refuse) return drm_module.refuse;
+    drm_module.held=true; return 0;
+}
+bool i810_drm_exclusive_ring(void) { return drm_module.held && drm_module.live_ring; }
+void i810_drm_exclusive_end(void) { assert(drm_module.held); drm_module.held=false; drm_module.ends++; }
 static uint32_t registers[0x80000/4];
 static struct i810_engine test_engine;
 static struct fb_device framebuffer;
@@ -211,6 +222,28 @@ int main(int argc,char **argv)
     for (unsigned i=0;i<8;i++) assert(!registers[(FENCE+i*4)/4]);
     for (unsigned i=0;i<65536;i++) assert(!test_engine.ring[i]);
     assert(!check2d(0) && check_calls==1); leave(0); assert(!depth);
+    assert(drm_module.begins==1 && drm_module.ends==1 && !drm_module.held && drm_module.budget==VIDEO_WAIT_US);
+    /* A client keeps the module's DRM lock: the borrow is refused untouched. */
+    drm_module.refuse=-EBUSY; before=register_writes;
+    assert(!enter(0,9) && begin(0)==-EBUSY && register_writes==before && !borrowed);
+    assert(!finish(0,flush,2) && drm_module.ends==1 && !drm_module.held); leave(0);
+    drm_module.refuse=-EIO;
+    assert(!enter(0,9) && begin(0)==-EIO && !finish(0,flush,2) && !drm_module.held); leave(0);
+    drm_module.refuse=0;
+    /* The module's LP ring is enabled: refused unless it is the module's,
+     * drained under its lock; then saved and restored exactly. */
+    static const uint32_t module_ring[4]={0x40,0x40,0x200000,0x1f001};
+    for (unsigned i=0;i<4;i++) registers[(LRING+i*4)/4]=module_ring[i];
+    assert(!enter(0,9) && begin(0)==-EIO && !borrowed && register_writes==before);
+    assert(!finish(0,flush,2) && !drm_module.held); leave(0);
+    drm_module.live_ring=true;
+    assert(!enter(0,9) && !begin(0) && borrowed && drm_module.held);
+    assert(registers[(LRING+8)/4]==reservation_first+4096u && registers[(LRING+12)/4]==0xf001);
+    assert(!submit(0,flush,2) && !finish(0,flush,2) && !drm_module.held && drm_module.ends==3);
+    for (unsigned i=0;i<4;i++) assert(registers[(LRING+i*4)/4]==module_ring[i]);
+    leave(0);
+    for (unsigned i=0;i<4;i++) registers[(LRING+i*4)/4]=0;
+    drm_module.live_ring=false;
     before=register_writes;
     registers[(GTT+device->heap.range.first/1024)/4]^=0x1000;
     assert(enter(0,9)==-EIO && !depth && register_writes==before);
@@ -220,6 +253,8 @@ int main(int argc,char **argv)
         assert(!enter(0,9) && !begin(0)); hang_ring=1;
         assert(submit(0,flush,2)==-ETIMEDOUT);
         assert(steps<5000 && finish(0,flush,2)==-EIO && borrowed);
+        assert(drm_module.held);                  /* an unproved writer keeps the module excluded */
+        drm_module.held=false; drm_excluded=false;
         assert(i8103d_owner_stop(engine)==-EIO);
         assert(check2d(0)==-EIO && !check_calls);
         leave(0); dispose();

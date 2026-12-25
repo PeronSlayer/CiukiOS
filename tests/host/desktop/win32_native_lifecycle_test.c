@@ -163,6 +163,9 @@ uint32_t desk_w32_record(void *record,uint32_t bytes)
     }assert(a->service==1);
     if(a->action==1){if(authorized)a->result=1;else a->error=5;}
     else if(a->action==W32_SVC_LISTEN){listens++;a->result=1;a->endpoint=62;} /* fx-acceptwake */
+    /* fx-u13stockapps round 2: this lifecycle fixture accepts ordinary
+     * Win32 links, with no kernel-authenticated native application identity. */
+    else if(a->action==W32_SVC_NATIVE_IDENTITY){assert(a->pid && a->endpoint);a->error=ENOENT;}
     else {
         assert(a->action==3);accept_calls++;
         if(accept_pending){a->result=1;a->endpoint=61;a->pid=autoplay_fixture ? autoplay_pid : 701;accept_pending=0;}
@@ -190,6 +193,14 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],co
 static unsigned kills;   /* review P2-7: the bounded shutdown's SIGKILL */
 int __wrap_kill(pid_t pid,int signo){assert(pid==(int)(100+starts) && (signo==SIGTERM || signo==SIGKILL));if(signo==SIGKILL)kills++;else signals++;return 0;}
 int desk_add_client(struct desktop *d,int fd){assert(fd==61);d->clients[1].channel=fd;return 1;}
+int desk_w32_accept_client(struct desktop *d,uint32_t pid,int fd,const struct ciuki_w32_native_identity *identity)
+{
+    assert(!identity && pid==(autoplay_fixture ? autoplay_pid : 701));
+    int i=desk_add_client(d,fd);
+    d->clients[i].pid=pid;d->clients[i].awaiting_frame=1;
+    d->clients[i].launch_feedback_remote=1;d->clients[i].w32_client=1;
+    return i;
+}
 int ciuki_channel_pair(int *fds)
 {
     if(watch_fixture && watch_fd<0){assert(!pipe(fds));watch_fd=fds[0];return 0;}
@@ -342,9 +353,47 @@ static void xprocwin_no_foreground(struct desktop *d)
     assert(d->launch_pid_granted(d,706) && !d->launch_pid_granted(d,705));
     autoplay_pid=707; denied_origin=DESK_LAUNCH_SCHEDULE;
     assert(!pthread_create(&worker,NULL,denied_launch_thread,&r)); assert(!pthread_join(worker,NULL));
-    desk_w32_poll(d); assert(!d->launch_pid_granted(d,707));
+    desk_w32_poll(d); assert(!d->launch_pid_granted(d,707) && d->launch_pid_origin(d,707)==DESK_LAUNCH_SCHEDULE);
+    autoplay_pid=870; denied_origin=DESK_LAUNCH_SELFTEST|DESK_LAUNCH_NO_FOREGROUND;
+    assert(!pthread_create(&worker,NULL,denied_launch_thread,&r)); assert(!pthread_join(worker,NULL));
+    desk_w32_poll(d);
+    assert(!d->launch_pid_granted(d,870) && d->launch_pid_origin(d,870)==DESK_LAUNCH_SELFTEST);
     autoplay_fixture=0;
     puts("PASS fx-xprocwin round 3 Win32 launches: a requester without the foreground right grants none, the shell's launch does, the flag never reaches the origin");
+}
+/* fx-areafix item 2 (trial boot 197): a PE the self-test launched connected
+ * before shell-launch reported its PID; its transport was accepted with the
+ * default DESK_LAUNCH_SHELL and kept it, so the desktop took the self-test's
+ * own rtfm-edit.exe and Worms for user sessions. Every PE launch now holds a
+ * transport of a PID without a record until its origin is published. */
+static void *selftest_launch_thread(void *arg)
+{
+    assert(desk_w32_launch_origin(DESK_W32_PE,arg,DESK_LAUNCH_SELFTEST)==(int)autoplay_pid);
+    return NULL;
+}
+static void selftest_handoff(struct desktop *d)
+{
+    struct desk_launch_record r={.label="rtfm-edit",.target="C:\\System\\Win32\\Fixtures\\rtfm-edit.exe",.show=1};
+    autoplay_fixture=1; autoplay_pid=880;
+    __atomic_store_n(&autoplay_spawned,0,__ATOMIC_RELEASE); __atomic_store_n(&autoplay_release,0,__ATOMIC_RELEASE);
+    pthread_t worker;
+    assert(!pthread_create(&worker,NULL,selftest_launch_thread,&r));
+    wait_for(&autoplay_spawned,1);
+    assert(d->launch_pid_origin(d,0));   /* an origin-recording launch is in flight */
+    desk_w32_poll(d);                    /* the PE's transport is accepted at once (no AutoPlay wait) ... */
+    struct desk_client *c=NULL;
+    for (unsigned i=0;i<DESK_CLIENTS;i++) if (d->clients[i].pid==880) c=&d->clients[i];
+    assert(!accept_pending && c);
+    /* ... and owes its origin: no record yet, so it is not taken as DESK_LAUNCH_SHELL */
+    assert(c->launch_origin_pending && d->launch_pid_pending(d,880));
+    __atomic_store_n(&autoplay_release,1,__ATOMIC_RELEASE); assert(!pthread_join(worker,NULL));
+    /* the worker recorded the PID before leaving the in-flight count: the origin resolves */
+    assert(!d->launch_pid_origin(d,0) && !d->launch_pid_pending(d,880));
+    assert(d->launch_pid_origin(d,880)==DESK_LAUNCH_SELFTEST && d->launch_pid_granted(d,880));
+    /* with nothing in flight an unrelated transport owes nothing */
+    assert(!d->launch_pid_pending(d,881));
+    autoplay_fixture=0; autoplay_pid=701;
+    puts("PASS fx-areafix Win32 self-test launch: a transport accepted before the launch's PID report waits for its origin (SELFTEST), not the default SHELL");
 }
 static void autoplay_handoff(struct desktop *d)
 {
@@ -498,6 +547,7 @@ int main(void)
     assert(session.clients[1].launched_ns==400000000000ull);
     autoplay_handoff(&session);
     xprocwin_no_foreground(&session);
+    selftest_handoff(&session);
     puts("PASS fx-acc-autoplay producer: LOGON server retains windowless awaiting_frame transport after remote startup feedback ends");
     /* fx-w32first2: an idle desktop turn makes neither the ACCEPT nor the
      * pending-start system call; a readable listener accepts at once, the

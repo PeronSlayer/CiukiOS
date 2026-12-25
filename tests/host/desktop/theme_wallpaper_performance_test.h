@@ -6,6 +6,7 @@ static uint64_t perf_max_turn;
 static struct desktop *perf_desktop;
 static uint32_t *perf_scanout;
 static unsigned perf_full_frames;
+static uint64_t perf_damage_px;
 static int perf_present(int display,int output,const struct ciuki_rect *r)
 {
     int result=fake_ops.present(display,output,r);
@@ -43,6 +44,7 @@ static void perf_turn(struct desktop *d)
     uint64_t elapsed=monotonic()-begin;
     if (elapsed>perf_max_turn) perf_max_turn=elapsed;
     assert(elapsed<100000000ull);
+    perf_damage_px+=d->frame_stats.damage_px;
     if (d->frame_stats.damage_px==1024u*768u) {
         assert(d->frame_stats.presents==1 && d->frame_stats.lfb_bytes==1024u*768u*4);
         perf_full_frames++;
@@ -55,7 +57,8 @@ static void perf_wait(struct desktop *d)
         perf_turn(d);
         assert(monotonic()<deadline);
         struct timespec pause={0,16000000}; nanosleep(&pause,NULL);
-    } while (settings_reload_pending || (d->sh.want_reload&1) || d->sh.wallpaper_pending);
+    } while (settings_reload_pending || (d->sh.want_reload&1) || d->sh.wallpaper_pending ||
+             d->damage.count || d->move_damage.count || d->present_damage.count || d->cursor_dirty);
     assert(!d->sh.image_failed && d->sh.wall_valid && d->scanout_valid);
 }
 static struct desk_frame_stats perf_window(struct desktop *d,const char *name)
@@ -148,13 +151,17 @@ static void test_theme_wallpaper_performance(const char *directory)
             snprintf(next.wallpaper,sizeof(next.wallpaper),"%s/assets/wallpapers/ciuki/Ciuk2.png",cwd); }
         else strcpy(next.wallpaper,change==3 ? "builtin:deepblue" : "ciuki");
         sequence_save(&next); sequence_reload(&d);
-        perf_full_frames=0;
+        perf_full_frames=0; perf_damage_px=0;
         uint64_t begin=monotonic(); perf_wait(&d);
-        printf("CHANGE phase=%s worker_window_ms=%llu prepare_us=%llu full_frames=%u chrome_rebuilds=%llu main_renders=%u decodes=%u scales=%u\n",names[change],
-            (unsigned long long)((monotonic()-begin)/1000000),(unsigned long long)(wallpaper_worker.prepare_ns/1000),
+        printf("CHANGE dmg=%llu phase=%s worker_window_ms=%llu prepare_us=%llu full_frames=%u chrome_rebuilds=%llu main_renders=%u decodes=%u scales=%u\n",
+            (unsigned long long)perf_damage_px,names[change],(unsigned long long)((monotonic()-begin)/1000000),(unsigned long long)(wallpaper_worker.prepare_ns/1000),
             perf_full_frames,(unsigned long long)d.chrome_rebuilds,perf_main_renders,perf_decodes,perf_scales);
-        if (!change) assert(perf_decodes==1 && perf_scales==1 && perf_full_frames==1);
-        if (change==1 || change>=3) assert(perf_full_frames==1);
+        /* A repaint is sliced into bounded frames (fx-animhw2 round 6), so one
+         * full-frame present is no longer the unit: the guard is that the
+         * change paints the screen once in total (not twice), plus the small
+         * per-turn probe damage and chrome repairs. */
+        assert(perf_damage_px>=1024u*768u && perf_damage_px<1024u*768u*11u/10u);
+        if (!change) assert(perf_decodes==1 && perf_scales==1);
         if (change==2) assert(perf_decodes==2 && perf_scales==2);
         perf_exact(&d,names[change]);
         begin=monotonic(); perf_turn(&d);
@@ -170,8 +177,19 @@ static void test_theme_wallpaper_performance(const char *directory)
     desk_damage_add(&d.damage,(struct desk_box){0,0,1024,768},1024,768);
     fake_fail_present=1; assert(desk_redraw(&d)==-1); fake_fail_present=0;
     assert(!d.scanout_valid && d.damage.count);
-    perf_turn(&d); perf_turn(&d);
-    assert(monotonic()-begin<1000000000ull && d.frame_stats.lfb_bytes==baseline.lfb_bytes/60);
+    /* The refused present left the whole scene owed; it is repaired in
+     * bounded frames, within one second and once (not twice) in total. */
+    perf_damage_px=0;
+    for (unsigned turns=0;;turns++) {
+        assert(turns<60);
+        perf_turn(&d);
+        if (d.scanout_valid && !d.damage.count && !d.move_damage.count && !d.present_damage.count && !d.cursor_dirty) break;
+        struct timespec pause={0,16000000}; nanosleep(&pause,NULL);
+    }
+    assert(monotonic()-begin<1000000000ull);
+    assert(perf_damage_px>=1024u*768u && perf_damage_px<1024u*768u*11u/10u);
+    perf_turn(&d);
+    assert(d.frame_stats.lfb_bytes==baseline.lfb_bytes/60 && d.frame_stats.presents==baseline.presents/60);
     perf_exact(&d,"recovered");
     footprint_wait_writer(); desk_wall_worker_stop(&wallpaper_worker); wallpaper_worker_started=0;
     cfg_writer_stop(&settings_writer); settings_writer_started=0;

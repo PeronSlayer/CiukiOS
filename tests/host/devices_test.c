@@ -157,12 +157,17 @@ static struct ciuki_resource_status user_resource;
 static struct ciuki_driver_catalog user_catalog;   /* fx-kmod K1 */
 #include <ciuki/ledger.h>
 #include <ciuki/desktop.h>
+#include "../../apps/desktop/low_resources.h"   /* fx-commitwait: the notice's rule */
 static struct mm_ledger resource_memory;
 static struct grants_console_state resource_console;
 static int64_t resource_commit;
 static bool resource_fullscreen, resource_present;
 void ledger_snapshot(struct mm_ledger *out) { *out=resource_memory; }
 int64_t ledger_commit_headroom(void) { return resource_commit; }
+/* fx-commitwait: the pages the pagefile can still grow by (core/pager.c). */
+static uint32_t resource_growable;
+#include <ciuki/pager.h>
+uint32_t pager_growable_pages(void) { return resource_growable; }
 void grants_console_snapshot(struct grants_console_state *out) { *out=resource_console; }
 bool display_fullscreen_active(void) { return resource_fullscreen; }
 bool display_present_active(void) { return resource_present; }
@@ -211,8 +216,41 @@ bool kmod_module_status(unsigned m, struct kmod_module_status *out)
 { if (m >= fake_header.module_count) return false; *out = fake_status[m]; return true; }
 uint32_t kmod_generation(void) { return fake_generation; }
 uint32_t kmod_request_completions(void) { return fake_completions; }
+
 const char *kmod_reason_name(enum kmod_reason r) { return r == KMOD_R_ASD_SKIPPED ? "asd_skipped" : r == KMOD_R_HASH ? "hash" : "other"; }
 #include "../../src/kernel/core/devices.c"
+static bool pccard_oom_visible;
+static unsigned pccard_ndis_row;
+int ndis_installed_isa_record(unsigned i,struct ciuki_device_record *out)
+{
+    if(pccard_ndis_row!=1 || i>=18) return 0;
+    memset(out,0,sizeof(*out));
+    if(i==17) *out=(struct ciuki_device_record){.id=CIUKI_ISA_DEVICE_BASE+i,.class_id=CIUKI_DEVICE_NETWORK,
+        .bus_type=CIUKI_BUS_PCMCIA,.bus=256,.state=CIUKI_DEVICE_READY,.name="Model PC Card NIC",.driver="modelpc"};
+    return 1;
+}
+int pccard_kernel_query(struct ciuki_pccard_info *out)
+{
+    memset(out, 0, sizeof(*out));
+    if(pccard_ndis_row) {
+        out->socket_count=1;out->sockets[0].number=1;out->sockets[0].flags=CIUKI_PCCARD_PRESENT;
+        out->sockets[0].function_count=1;
+        struct ciuki_pccard_function *f=&out->sockets[0].functions[0];
+        f->func_id=6;f->flags=CIUKI_PCCARD_FN_BOUND|CIUKI_PCCARD_FN_CONFIGURED;
+        strcpy(f->product,"PC Card NIC");strcpy(f->driver,pccard_ndis_row==1?"ciuki-ndis":"native-nic");return 0;
+    }
+    if (!pccard_oom_visible) return 0;
+    out->socket_count = 1;
+    out->sockets[0].number = 1;
+    out->sockets[0].flags = CIUKI_PCCARD_PRESENT | CIUKI_PCCARD_CARDBUS;
+    out->sockets[0].function_count = 2;
+    struct ciuki_pccard_function *f = &out->sockets[0].functions[0];
+    f->flags = CIUKI_PCCARD_FN_CARDBUS | CIUKI_PCCARD_FN_RESOURCE_FAILED;
+    f->manf_id = 0x10ec; f->card_id = 0x8139; f->func_id = 0x020000;
+    strcpy(f->product, "CardBus 10ec:8139");
+    out->sockets[0].functions[1].flags = CIUKI_PCCARD_FN_CARDBUS | CIUKI_PCCARD_FN_CONFIGURED;
+    return 0;
+}
 
 static unsigned changes;
 static void change_generation(void)
@@ -322,6 +360,28 @@ static void resource_query_test(void)
     assert(!devices_query(0x1000,sizeof(user_resource)));
     assert(user_resource.free_pages==1234 && user_resource.low_pages==1024 && user_resource.high_pages==2048);
     assert(user_resource.commit_available_pages==-12 && user_resource.pressure==1);
+    /* fx-commitwait: swap the pagefile can still grow by is available commit,
+     * as the Windows 98 dynamic swap file is (Resource Kit ch. 26), so the
+     * desktop's low-memory notice does not fire while the store can grow. */
+    resource_growable=6000;
+    assert(!devices_query(0x1000,sizeof(user_resource)) && user_resource.commit_available_pages==6000-12);
+    /* The desktop's own rule (apps/desktop/low_resources.h): without memory
+     * pressure and 100 pages of RAM headroom, the notice is raised only when
+     * the pagefile cannot grow. */
+    resource_memory.pressure=false; resource_commit=100;
+    struct lr_state notice={0};
+    resource_growable=0;
+    assert(!devices_query(0x1000,sizeof(user_resource)));
+    lr_memory_sample(&notice,&user_resource);
+    assert(notice.memory_pending);
+    notice=(struct lr_state){0};
+    resource_growable=6000;
+    assert(!devices_query(0x1000,sizeof(user_resource)) && user_resource.commit_available_pages==6100);
+    lr_memory_sample(&notice,&user_resource);
+    assert(!notice.memory_pending && !notice.memory_active);
+    resource_growable=0; resource_memory.pressure=true; resource_commit=-12;
+    puts("PASS fx-commitwait resource status: commit_available_pages counts the growable pagefile; "
+         "no low-memory notice while the pagefile can grow");
     assert(user_resource.reclaim_stalls==7 && user_resource.reclaim_episodes==9);
     assert(user_resource.interactive && !user_resource.fullscreen);
     resource_fullscreen=true; assert(!devices_query(0x1000,sizeof(user_resource)) && user_resource.fullscreen);
@@ -513,8 +573,67 @@ static void control_target_cases(void)
     devices_storage = keep;
     printf("PASS devices control target: %u records on every bus, boot-critical devices included, unknown ids -ENODEV\n", governed);
 }
+/* VirtualBox-shaped PIIX3/PIIX4 inventory, including kernel legacy rows.
+ * Hardware snapshots, not hand-authored ciuki_device_records. */
+static void virtualbox_inventory(struct ciuki_devices_info *out, unsigned link)
+{
+    static const struct pci_func rows[] = {
+        {.dev=0,.vendor=0x8086,.device=0x1237,.class_code=6},
+        {.dev=1,.vendor=0x8086,.device=0x7000,.class_code=6,.subclass=1},
+        {.dev=1,.fn=1,.vendor=0x8086,.device=0x7111,.class_code=1,.subclass=1},
+        {.dev=2,.vendor=0x15ad,.device=0x0405,.class_code=3},
+        {.dev=3,.vendor=0x8086,.device=0x100e,.class_code=2,.irq_line=9,.irq_pin=1},
+        {.dev=4,.vendor=0x80ee,.device=0xcafe,.class_code=8},
+        {.dev=6,.vendor=0x106b,.device=0x003f,.class_code=0x0c,.subclass=3,.prog_if=0x10},
+        {.dev=7,.vendor=0x8086,.device=0x7113,.class_code=6,.subclass=0x80}
+    };
+    static const struct netif_driver e1000 = {.name="e1000"};
+    nres=npci=0;inventory_truncated=false;fake_loader=false;
+    pccard_oom_visible=com_visible=lpt_visible=gameport_visible=floppy_visible=false;usb_hosts=0;
+    g_boot.flags=0;g_boot.options[0]=0;
+    disk=(struct ata_device){.identified=true,.channel=&channel};
+    framebuffer=(struct fb_device){.present=true,.width=640,.height=480,.bpp=32};
+    memset(&audio,0,sizeof(audio));memset(&ac97,0,sizeof(ac97));
+    uint32_t sizes[PCI_BAR_SLOTS]={0},barflags[PCI_BAR_SLOTS]={0};
+    for (unsigned i=0;i<ARRAY_SIZE(rows);i++) assert(registry_pci_add(&rows[i],sizes,barflags)>=0);
+    res[nres++] = (struct resource){RES_IRQ,0,1,"timer",1,RS_ACTIVE,false};
+    res[nres++] = (struct resource){RES_IRQ,8,9,"rtc",1,RS_ACTIVE,false};
+    res[nres++] = (struct resource){RES_PORT,0x20,0x22,"pic",1,RS_ACTIVE,false};
+    res[nres++] = (struct resource){RES_PORT,0x60,0x61,"firmware-input",1,RS_ACTIVE,false};
+    input_state=(struct i8042_stats){.active=true};
+    driver_state=(struct drivers_state){.initialized=true,.firmware=true};
+    nic_count=1;nic_context=(struct netif){.pci=rows[4],.driver=&e1000,
+        .ready=true,.running=true,.link=link,.reason="admission"};
+    devices_snapshot(out);
+    assert(!(out->flags&CIUKI_DEVICES_TRUNCATED) && out->count>ARRAY_SIZE(rows) && out->count<CIUKI_DEVICES_MAX);
+    unsigned found=0;
+    for(unsigned i=0;i<out->count;i++) {
+        const struct ciuki_device_record *d=&out->devices[i];
+        if(d->vendor!=0x8086 || d->device!=0x100e)continue;
+        assert(d->class_id==CIUKI_DEVICE_NETWORK && d->state==CIUKI_DEVICE_READY);
+        assert(!strcmp(d->driver,"e1000") && !strcmp(d->reason,"admission"));found++;
+    }
+    assert(found==1);
+}
 int main(void)
 {
+    pccard_oom_visible = true;
+    devices_snapshot(&snapshot);
+    const struct ciuki_device_record *failed_card = device(0x74010u);
+    assert(failed_card && failed_card->state == CIUKI_DEVICE_ABSENT && failed_card->class_id == CIUKI_DEVICE_NETWORK);
+    assert(failed_card->vendor == 0x10ec && failed_card->device == 0x8139 && !failed_card->driver[0] && !failed_card->resource_count);
+    assert(strstr(failed_card->reason, "not configured"));
+    for (unsigned i = 0; i < snapshot.count; i++) assert(snapshot.devices[i].id != 0x74011u);
+    pccard_oom_visible = false;
+    pccard_ndis_row=1;devices_snapshot(&snapshot);
+    for(unsigned i=0;i<snapshot.count;i++) assert(snapshot.devices[i].id!=0x73010u);
+    assert(device(CIUKI_ISA_DEVICE_BASE+17) && !strcmp(device(CIUKI_ISA_DEVICE_BASE+17)->name,"Model PC Card NIC"));
+    for(unsigned i=0;i<snapshot.count;i++) assert(snapshot.devices[i].id);
+    pccard_ndis_row=2;devices_snapshot(&snapshot);
+    const struct ciuki_device_record *native_card=device(0x73010u);
+    assert(native_card && native_card->bus_type==CIUKI_BUS_PCMCIA && native_card->bus==1 && native_card->function==0);
+    pccard_ndis_row=0;
+    puts("PASS PC Card Device Manager: NDIS has one package row, native function row preserved");
     struct devices_buffers *bootmap_backing=devices_storage;
     devices_storage=NULL;
     devices_snapshot(&snapshot);
@@ -544,7 +663,7 @@ int main(void)
     g_ticks = 123456; g_boot.flags = CBI_F_SERIAL_LOG; g_boot.input_policy = CBI_INPUT_FIRMWARE;
     strcpy(g_boot.options, "safe=0 serial=1 input=firmware");
     driver_state.initialized = true; driver_state.firmware = true; framebuffer.present = true;
-    disk.identified = true; disk.block.quarantined = true; disk.channel = &channel; disk.generation = 27; strcpy(disk.model, "Retained_disk");
+    disk.identified = true; disk.block.quarantined = true; disk.channel = &channel; disk.generation = 27; memcpy(disk.model, "  A_B=C\001\n  \0HIDDEN_\002                    ", 40);
     nres = 4; npci = 2; inventory_generation = 5;
     res[0] = (struct resource){RES_PORT, 0x60, 0x61, "firmware-input", 11, RS_ACTIVE, false};
     res[1] = (struct resource){RES_PORT, 0x64, 0x65, "firmware-input", 12, RS_ACTIVE, false};
@@ -580,7 +699,8 @@ int main(void)
     assert(device(0x10020)->resources[0].start == 0x112345000ull);
     assert(device(0x30002)->state == CIUKI_DEVICE_FIRMWARE_FIRST && device(0x30002)->activation_seq == 3);
     assert(device(0x30002)->generation == 12 && device(0x30002)->resource_count == 2);
-    assert(device(0x40100)->state == CIUKI_DEVICE_QUARANTINED && !strcmp(device(0x40100)->name, "Retained_disk"));
+    assert(!memcmp(disk.model,"  A_B=C\001\n  \0HIDDEN_\002                    ",40));
+    assert(device(0x40100)->state == CIUKI_DEVICE_QUARANTINED && !strcmp(device(0x40100)->name, "  A_B=C??"));
     assert(snapshot.drivers[9].bound_devices == 3 && snapshot.drivers[10].state == CIUKI_DEVICE_QUARANTINED);
     assert(!writes && flags == 0x200);
     /* f1-108 uses the existing v1 reason field; inventory cannot program
@@ -590,6 +710,17 @@ int main(void)
     channel.chipset.family=ATA_CHIP_PIIX; channel.native_irq=true;
     devices_snapshot(&snapshot);
     assert(strstr(device(0x40100)->reason,"UDMA5; PIIX/ICH rev 02; PCI native"));
+    /* fx-piixmwdma: a multiword DMA unit; round 2: a Linux ATA_QUIRK_NODMA
+     * unit names its own reason, not the channel's last negotiation. */
+    disk.mwdma = true; disk.udma_mode = 2; devices_snapshot(&snapshot);
+    assert(!strcmp(device(0x40100)->reason,"MWDMA2; PIIX/ICH rev 02; PCI native"));
+    static const struct ata_dma_ops bm_ops = {0};
+    disk.mwdma = false; disk.dma_enabled = false; disk.quirks = ATA_QUIRK_NODMA;
+    channel.dma.ops = &bm_ops; channel.chipset.reason = "identify_no_dma"; devices_snapshot(&snapshot);
+    assert(!strcmp(device(0x40100)->reason,"PIO; PIIX/ICH rev 02: nodma_quirk"));
+    disk.quirks = 0; devices_snapshot(&snapshot);
+    assert(!strcmp(device(0x40100)->reason,"PIO; PIIX/ICH rev 02: identify_no_dma"));
+    channel.dma.ops = 0; channel.chipset.reason = 0; disk.udma_mode = 5;
     disk.dma_enabled=false; disk.dma_quarantined=true; devices_snapshot(&snapshot);
     assert(strstr(device(0x40100)->reason,"PIO;")&&strstr(device(0x40100)->reason,"DMA quarantined"));
     assert(!writes && snapshot.version==CIUKI_DEVICES_VERSION && snapshot.size==sizeof(snapshot));
@@ -792,6 +923,9 @@ int main(void)
     res[nres++]=(struct resource){RES_PORT,0x920,0x923,"lpt1",91,RS_ACTIVE,false};
     res[nres++]=(struct resource){RES_DMA,1,2,"lpt1",92,RS_ACTIVE,false};
     res[nres++]=(struct resource){RES_IRQ,7,8,"lpt1",94,RS_ACTIVE,false};
+    /* fx-pirq: the lines PCI steering holds are one legacy row, as Windows 98 shows its holder. */
+    res[nres++]=(struct resource){RES_IRQ,10,11,"pci-steering",95,RS_CLAIMED,true};
+    res[nres++]=(struct resource){RES_IRQ,11,12,"pci-steering",96,RS_CLAIMED,true};
     lpt_record=(struct ciuki_lpt_status){.number=1,.base=0x378,.base_hi=0x920,.origin=CIUKI_LPT_PNP,
         .flags=CIUKI_LPT_READY|CIUKI_LPT_OPEN|CIUKI_LPT_VM|CIUKI_LPT_RAW,.generation=93,
         .capabilities=31,.owner_id=2,.owner_generation=9,.dma_channel=1};
@@ -803,6 +937,11 @@ int main(void)
     assert(lpt->resource_count==4 && lpt->resources[0].end==0x380 && lpt->resources[1].start==0x920);
     assert(lpt->resources[3].type==RES_IRQ && lpt->resources[3].start==7);
     assert(lpt->generation==93 && strstr(lpt->reason,"VM raw") && strstr(lpt->reason,"2:9"));
+    const struct ciuki_device_record *holder=device(0x20000u+4);
+    assert(!strcmp(holder->name,"IRQ holder for PCI steering") && !strcmp(holder->driver,"pci-inventory"));
+    assert(holder->bus_type==CIUKI_BUS_LEGACY && holder->state==CIUKI_DEVICE_READY && holder->resource_count==2);
+    assert(holder->resources[0].type==RES_IRQ && holder->resources[0].start==10 && holder->resources[1].start==11);
+    for (unsigned i=0;i<snapshot.count;i++) assert(snapshot.devices[i].id!=0x20000u+5); /* one row for both lines */
     bool driver=false;
     for (unsigned i=0;i<snapshot.driver_count;i++) if (!strcmp(snapshot.drivers[i].name,"lpt"))
         { assert(snapshot.drivers[i].bound_devices==1); driver=true; }
@@ -812,6 +951,9 @@ int main(void)
     puts("PASS devices LPT: separate extents, DMA, raw VM owner/generation, driver catalogue and quarantine");
     catalogue_cases();
     control_target_cases();
+    virtualbox_inventory(&snapshot,NET_LINK_UP);
+    printf("PASS VirtualBox-shaped inventory: %u/%u records, bound e1000 READY\n",snapshot.count,CIUKI_DEVICES_MAX);
+    virtualbox_inventory(&snapshot,NET_LINK_DOWN);
     assert(!writes);
     puts("PASS devices: retained registry, PCI/64-bit BARs, NIC binding/readiness/quarantine/failure, quarantine, firmware leases, CPUID, zeroed marshalling and bounds");
     fflush(stdout);

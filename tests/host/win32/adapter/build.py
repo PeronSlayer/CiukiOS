@@ -26,7 +26,8 @@ def build(out, main=None, windows=True, extra_sources=(), extra_flags=()):
     for target in targets:
         directory=out/target;directory.mkdir(exist_ok=True)
         objects=[]
-        for source in sources:
+        prefix=[] if target.endswith('linux-gnu') else [CORE/'ntdll/xp_calls.S']
+        for source in prefix+sources:
             obj=directory/(source.stem+'.o')
             # fx-q3cpu: Wine 10.0 heap.c through its glue (scripts/win32/builtins.py).
             heap=['-I'+str(CORE/'ntdll/wine_heap'),'-I'+str(CORE/'ntdll/wine_heap/pe'),
@@ -41,7 +42,7 @@ def build(out, main=None, windows=True, extra_sources=(), extra_flags=()):
         else:
             exports=CORE/'ntdll/ntdll.def'
             run(['llvm-rc','/fo',directory/'version.res',CORE/'ntdll/version.rc'])
-            run(['lld-link','/machine:x86','/dll','/noentry','/nodefaultlib','/safeseh:no','/base:0x70000000',
+            run(['lld-link','/machine:x86','/dll','/noentry','/nodefaultlib','/safeseh:no','/base:0x70000000','/merge:.rdata=.text',
                  '/subsystem:windows,4.0','/osversion:4.0','/timestamp:0','/incremental:no',
                  '/def:'+str(exports),
                  # fx-q3cpu: test-only, the stub transport's live heap regions (adapter main.c).
@@ -69,12 +70,14 @@ def build_shim(directory):
          directory/'kernel32_shim.obj',directory/'shim-ntdll.lib'])
     return directory/'kernel32.dll'
 
-def build_model(out,main=None):
+def build_model(out,main=None,substitute=None):
     out=Path(out);out.mkdir(parents=True,exist_ok=True)
     # The fail-closed transport stub: ntdll's NT native services (f5-20A)
     # reach CIUKI_SYS_W32, which the H0 model answers with ENOSYS, except
     # the heap's W32_VM records (fx-q3cpu, over the model's page services).
     sources=sorted((CORE/'ldr').glob('*.c'))+sorted((CORE/'ntdll').glob('*.c'))+[CORE/'services/ciuki_stub.c']
+    if substitute:
+        sources=[substitute.get(source,source) for source in sources]
     binary=out/'w32model'
     run(['clang','-DW32_HOST_MODEL','-ffreestanding','-fno-builtin','-fno-omit-frame-pointer',
          '-O1','-Wall','-Wextra','-Werror','-pthread','-I'+str(CORE/'include'),'-I'+str(ADAPTER),

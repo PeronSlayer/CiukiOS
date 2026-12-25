@@ -68,6 +68,13 @@ struct savage_ddx_config {
     unsigned bios_mode_id_count;
     const struct savage_ddx_bios_mode *bios_modes;
     unsigned bios_mode_count;
+    /* fx-hlshell: bios_modes is the catalogue SavageGetBIOSModes built for
+     * this depth (8, 15, 16 or 32) over the same 4F00h mode list in an
+     * earlier transaction of this boot (savage_ddx_catalogue), not a fixed
+     * table. 0: a fixed table (the earlier behaviour). Upstream X builds the
+     * catalogue once, at PreInit (savage_driver.c SavagePreInit ->
+     * SavageGetBIOSModes), and every later SwitchMode/EnterVT reuses it. */
+    unsigned bios_modes_depth;
 };
 enum savage_ddx_state {
     SAVAGE_DDX_NEW, SAVAGE_DDX_READY, SAVAGE_DDX_ACTIVE,
@@ -82,6 +89,11 @@ int savage_ddx_open(void *storage, size_t bytes, const struct savage_ddx_config 
 /* Attach acceleration to an already programmed scanout; runs the upstream
  * ScreenInit engine/GBD portion, preserving the firmware display mode. */
 int savage_ddx_attach(struct savage_ddx *, const struct savage_ddx_mode *, unsigned bpp, unsigned pitch);
+/* fx-modeset round 2: the same attach with upstream EnterVT's engine reset
+ * (SavageGEReset) after the snapshot and before the 2D engine set-up, for an
+ * engine whose last restore did not complete (owner.c handover_reset_owed). */
+int savage_ddx_attach_reset(struct savage_ddx *, const struct savage_ddx_mode *, unsigned bpp, unsigned pitch);
+/* `bpp` of these entries: 8, 16, 32, or 15 for depth 15 (RGB 5-5-5 at 16 bits per pixel, fx-gpuhist round 27). */
 int savage_ddx_screen_init(struct savage_ddx *, const struct savage_ddx_mode *, unsigned bpp);
 int savage_ddx_valid_mode(struct savage_ddx *, const struct savage_ddx_mode *, unsigned bpp);
 int savage_ddx_switch_mode(struct savage_ddx *, const struct savage_ddx_mode *, unsigned bpp);
@@ -94,7 +106,26 @@ enum savage_ddx_state savage_ddx_state(const struct savage_ddx *);
 /* Output of upstream SetGBD, not a second stride calculator. */
 uint32_t savage_ddx_pitch(const struct savage_ddx *);
 bool savage_ddx_tiled(const struct savage_ddx *);
+/* fx-biosfast round 2: the bytes a frame of this mode will cover at the
+ * pitch upstream SavageSetGBD will program (lDelta rounding, 16-row tiles
+ * when tiled); `bpp` as savage_ddx_screen_init takes it. 0 for no DDX or an
+ * invalid mode. Only for sizing a clear before the mode set: the live pitch
+ * stays savage_ddx_pitch. */
+uint32_t savage_ddx_frame_bytes(const struct savage_ddx *, unsigned width, unsigned height, unsigned bpp);
 int savage_ddx_panel(const struct savage_ddx *, unsigned *width, unsigned *height);
+/* fx-hlshell: the active flat panel of a mobile chip (Savage/MX, IX,
+ * SuperSavage: S3_SAVAGE_MOBILE_SERIES) as SavageGetPanelInfo found it;
+ * -ENODEV (-19) for a CRT, a TV, a DFP or another family. */
+int savage_ddx_panel_active(const struct savage_ddx *, unsigned *width, unsigned *height);
+/* fx-hlshell round 2 (H1): SR54-SR57 as SavageSave captured them at
+ * ScreenInit/EnterVT (psav->SavedReg.SR54[0..3]: the desktop's values, the
+ * ones upstream LeaveVT writes back through SavageWriteMode's register
+ * branch); -ENODEV without a complete snapshot or on another family. */
+int savage_ddx_saved_panel(const struct savage_ddx *, uint8_t out[4]);
+/* fx-hlshell: the BIOS catalogue in use (the depth it was built for and up
+ * to `capacity` entries); the count, 0 when none was enumerated. */
+unsigned savage_ddx_catalogue(const struct savage_ddx *, unsigned *depth, struct savage_ddx_bios_mode *out,
+                              unsigned capacity);
 /* Copy/invert ROPs are X11 GXcopy=3 and GXinvert=10. Full plane masks only. */
 int savage_ddx_fill(struct savage_ddx *, int x, int y, int w, int h, uint32_t color, bool invert);
 int savage_ddx_copy(struct savage_ddx *, int sx, int sy, int dx, int dy, int w, int h, int key);
@@ -134,6 +165,11 @@ int savage_ddx_wait_retrace(struct savage_ddx *);
 /* fx-deskaccel round 3: show the page at `row` (multiple of 32): engine
  * idle, upstream SavageAdjustFrame(0, row), then (wait) VerticalRetraceWait. */
 int savage_ddx_flip(struct savage_ddx *, uint32_t row, bool wait);
+/* fx-hlblack, diagnostic only: the primary stream's two frame-buffer address
+ * registers (MM81C0, MM81C4) as the chip returns them after a flip. Two
+ * reads, no write, no engine access; a read error is returned and never
+ * faults the DDX. */
+int savage_ddx_scanout_read(struct savage_ddx *, uint32_t address[2]);
 /* The display start back at row 0 (SavageAdjustFrame only: no engine access),
  * for a quarantine or a stop; nothing when the registers are not mapped. */
 void savage_ddx_scanout_home(struct savage_ddx *);

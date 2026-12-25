@@ -301,7 +301,7 @@ int main(void)
 {
     setvbuf(stdout,NULL,_IONBF,0);
 #if defined(CASE_CONTROL)
-    static const char *names[]={"Display","Mouse","Keyboard","Sounds","Date and Time","System","Devices","Drivers","Network","Power","Adapter","Fonts","Storage","Programs","Game controllers","Multimedia","Users","Passwords","Regional Settings","Internet Properties","Add New Hardware","Accessibility Options","Taskbar and Start Menu","Modems","Telephony","Notifications","Themes","Effects","Desktop on the Web","Printers","Performance","Default Programs","Accessibility Wizard"};
+    static const char *names[]={"Display","Mouse","Keyboard","Sounds","Date and Time","System","Devices","Drivers","Network","Power","Adapter","Fonts","Storage","Programs","Game controllers","Multimedia","Users","Passwords","Regional Settings","Internet Properties","Add New Hardware","Accessibility Options","Taskbar and Start Menu","Modems","Telephony","Notifications","Themes","Effects","Desktop on the Web","Printers","Performance","Default Programs","Accessibility Wizard","PC Card","CiukiOS Update"};
     _Static_assert(sizeof(names)/sizeof(names[0])==CP_PAGES,"every Control Panel page needs a budget name");
     for (page=CP_HOME;page<CP_PAGES;page++) { memset(&app,0,sizeof(app)); budgets(page<0 ? "Control Panel Home" : names[page]); }
 #elif defined(CASE_GFX)

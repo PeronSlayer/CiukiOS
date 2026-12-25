@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "terminal.h"
+#include "../desktop/test_program.h"
 #include "l10n.h"
 #include "../tasks/model.h"
 #include <errno.h>
@@ -109,9 +110,11 @@ __attribute__((noinline)) int term_path(struct terminal *t, const char *in, char
         for (char *p = raw; *p; p++) if (*p == '\\') *p = '/';
     }
     if (!raw[0]) { out[0] = 0; return 0; }
-    /* Preserve each mounted drive root when walking .. . */
-    size_t root = !strncmp(raw,"/mnt/",5) && lower((unsigned char)raw[5]) >= 'd' &&
-        lower((unsigned char)raw[5]) <= 'z' && (!raw[6] || raw[6]=='/') ? 6 : 1;
+    /* Preserve each mounted drive root when walking .. : /mnt/<letter> is drive A:, B: or D:-Z: (C: is /), and
+     * Windows never removes a parent past the root of a DOS path, the drive (fx-f9update round 3: A: and B:
+     * climbed to /mnt; "File path formats on Windows systems", Path normalization). */
+    unsigned letter = !strncmp(raw,"/mnt/",5) ? lower((unsigned char)raw[5]) : 0;
+    size_t root = letter >= 'a' && letter <= 'z' && letter != 'c' && (!raw[6] || raw[6]=='/') ? 6 : 1;
     memcpy(normalized,raw,root); normalized[root] = 0;
     size_t used = root; const char *p = raw + root;
     while (*p) {
@@ -158,6 +161,85 @@ static int expand(struct terminal *t, const char *arg, struct matches *m)
     m->parent=parent; m->pattern=fm_basename(path);
     r=t->host.fs.list(t->host.fs.ctx,parent,FM_LIST_SNIFF,collect,m);
     return r ? r : m->count ? 0 : -ENOENT;
+}
+/* fx-inuse round 2: REN with wildcards and case-only renames, as MS-DOS 7
+ * and cmd.exe. Sources: Microsoft "ren" (Windows Commands reference):
+ * "Filename1 can include wildcard characters (* and ?)", "Characters
+ * represented by wildcard characters in filename2 will be identical to the
+ * corresponding characters in filename1", "If filename2 matches an existing
+ * file name, the following message appears: Duplicate file name or file not
+ * found" (https://learn.microsoft.com/en-us/windows-server/administration/
+ * windows-commands/ren); Ralf Brown's Interrupt List, INT 21h AH=56h (the
+ * call COMMAND.COM's REN reaches through AX=5D00h): "(DOS 3.1+) wildcards
+ * are allowed if invoked via AX=5D00h", "Wildcards in the destination are
+ * replaced by the corresponding char of each source file being renamed"
+ * (https://fd.lod.bz/rbil/interrup/dos_kernel/2156.html); AH=17h (FCB
+ * rename): "the new filename ('?' wildcards OK, no drive) is stored in the
+ * 11 bytes beginning at offset 11h", "FFh no matching files, file is
+ * read-only, or new name already exists"
+ * (https://fd.lod.bz/rbil/interrup/dos_kernel/2117.html). The DOS template works per field
+ * of the 8.3 name (FCB name and extension): '?' keeps the source character
+ * at the same position of the same field, '*' keeps the rest of that field,
+ * any other character replaces it; a template without an extension gives a
+ * name without one. Here the fields are the long name's base and extension
+ * (split at the last dot), without the 8/3 limits. A wildcard source names
+ * files only (FCB searches with the normal attribute; ReactOS cmd skips
+ * directories when the target has wildcards). A new name that differs from
+ * the old one only in case renames that entry (the volume finds the "new"
+ * name as the old one itself), as REN a.txt A.TXT does on Windows. */
+static void ren_field(const char *src,size_t src_len,const char *mask,size_t mask_len,char *out,size_t *used,size_t cap)
+{
+    for(size_t i=0;i<mask_len;i++) {
+        if(mask[i]=='*') { for(size_t k=i;k<src_len && *used+1<cap;k++)out[(*used)++]=src[k]; return; }
+        if(mask[i]=='?') { if(i<src_len && *used+1<cap)out[(*used)++]=src[i]; continue; }
+        if(*used+1<cap)out[(*used)++]=mask[i];
+    }
+}
+int term_ren_name(const char *source,const char *mask,char *out,size_t cap)
+{
+    if(!cap)return -EINVAL;
+    const char *sd=strrchr(source,'.'),*md=strrchr(mask,'.');
+    if(sd==source)sd=NULL;   /* ".profile": all base */
+    size_t sb=sd ? (size_t)(sd-source) : strlen(source),mb=md ? (size_t)(md-mask) : strlen(mask),used=0;
+    ren_field(source,sb,mask,mb,out,&used,cap);
+    if(!used) { out[0]=0; return -EINVAL; }
+    if(md && used+1<cap) {
+        size_t dot=used; out[used++]='.';
+        const char *se=sd ? sd+1 : "";
+        ren_field(se,strlen(se),md+1,strlen(md+1),out,&used,cap);
+        if(used==dot+1)used=dot;   /* no extension left: no dot */
+    }
+    out[used]=0;
+    return used+1>=cap ? -ENAMETOOLONG : 0;
+}
+static __attribute__((noinline)) int ren_command(struct terminal *t,const struct matches *m,const char *pattern,const char *mask)
+{
+    int wild_source=strpbrk(pattern,"*?")!=NULL,wild_target=strpbrk(mask,"*?")!=NULL,several=wild_source || m->count!=1;
+    char *path=malloc(FM_PATH),*name=malloc(FM_PATH); int r=path && name ? 0 : -ENOMEM,failed=0;
+    unsigned files=0;
+    for(unsigned i=0;!r && i<m->count;i++) {
+        const char *source=m->paths[i]; struct fm_meta meta;
+        if(fm_drive_root(source)) { r=-EINVAL; break; }
+        if(wild_source && !t->host.fs.stat_path(t->host.fs.ctx,source,&meta) && meta.type==FM_DIR)continue;
+        files++;
+        const char *old=fm_basename(source);
+        int e=wild_target ? term_ren_name(old,mask,name,FM_PATH) : snprintf(name,FM_PATH,"%s",mask)>=FM_PATH ? -ENAMETOOLONG : 0;
+        if(!e && !strcmp(old,name))continue;   /* nothing changes */
+        if(!e)e=fm_parent(path,source);
+        if(!e)e=fm_join(path,path,name);
+        if(!e && !path[0])e=-EINVAL;
+        if(!e && equal(old,name))e=t->host.fs.rename(t->host.fs.ctx,source,path);   /* case only: the same entry */
+        else if(!e) { int s=t->host.fs.stat_path(t->host.fs.ctx,path,&meta); e=!s ? -EEXIST : s!=-ENOENT ? s : t->host.fs.rename(t->host.fs.ctx,source,path); }
+        if(e && !several)r=e;
+        else if(e) {   /* cmd.exe goes on with the next file; ERRORLEVEL 1 at the end */
+            if(e==-EEXIST || e==-ENOENT)term_write(t,_("Duplicate file name or file not found\n"));
+            else term_printf(t,_("%s: %s (error %d)\n"),old,term_strerror(-e),-e);
+            failed++;
+        }
+    }
+    free(path); free(name);
+    if(!r && wild_source && !files)r=-ENOENT;
+    return r ? r : failed ? 1 : 0;
 }
 #include "dir.inc"   /* fx-sshchk item 7: DIR as cmd.exe */
 static __attribute__((noinline)) int type_file(struct terminal *t,const char *path)
@@ -407,6 +489,7 @@ N_("DIR/ls [path]          CD/cd [path|Computer]\n"
 "COMPACT [/C | /U] [/S[:dir]] [/A] [/I] [/F] [/Q] [files]\n"
 "LABEL [d:] [text]      VOL [d:]            CHKDSK [d:] [/F] [/R]\n"
 "DISKPART [/S script]   DEFRAG d: [-a] [-f] [-v]   FSUTIL VOLUME DISKFREE d:\n"
+"IMGMOUNT path.iso | /LIST | /EJECT drive:\n"
 "FIND [/I /V /C /N] \"text\" [files]   SORT [/R]   MORE\n"
 "IPCONFIG [/ALL]        FORMAT drive: [/Q] [/FS:fs] [/V:label] YES\n"
 "cmd | cmd   cmd > file   cmd >> file   cmd < file   name.bat [args]\n"
@@ -424,7 +507,9 @@ N_("DIR/ls [path]          CD/cd [path|Computer]\n"
  * path for a name typed without a folder; a native program there has no
  * extension (C:\WINDOWS\COMMAND\ciuki-update, C:\Programs\calc), so the
  * bare name is tried first in a PATH folder. Without a PATH variable the
- * console searches t->search_path; the window searches nothing. */
+ * terminal searches t->search_path (the console and, since 2026-12-18, the
+ * window, as cmd.exe in its own window). A name typed with a folder and no
+ * extension runs as typed when it is a file (a native program by its path). */
 static int run_found(struct terminal *t,int n,char **a,const char *path)
 {
     char *argv[TERM_ARGS];for(int k=0;k<n && k<TERM_ARGS;k++)argv[k]=a[k];
@@ -436,11 +521,14 @@ static int program(struct terminal *t,int n,char **a,int unknown)
     if(dot && !equal(dot,".EXE") && !equal(dot,".COM"))return unknown;
     static const char *const suffix[]={"",".EXE",".COM"};
     char name[FM_PATH],path[FM_PATH];struct fm_meta meta;
-    for(unsigned i=dot ? 0 : 1;i<3;i++) {
+    for(unsigned i=(dot || strpbrk(a[0],"/\\:")) ? 0 : 1;i<3;i++) {
         if(snprintf(name,sizeof(name),"%s%s",a[0],suffix[i])>=(int)sizeof(name))return -ENAMETOOLONG;
         if(term_path(t,name,path) || !path[0] || t->host.fs.stat_path(t->host.fs.ctx,path,&meta) || meta.type!=FM_FILE)continue;
         return run_found(t,n,a,path);
     }
+    const char *helper=desk_test_program_path(a[0]);
+    if (helper && !t->host.fs.stat_path(t->host.fs.ctx,helper,&meta) && meta.type==FM_FILE)
+        return run_found(t,n,a,helper);
     const char *list=term_getenv(t,"PATH");
     if(!list)list=t->search_path;
     if(!list || strpbrk(a[0],"/\\:"))return unknown;
@@ -512,9 +600,13 @@ int term_command(struct terminal *t,const char *line)
     }
     else if(equal(a[0],"COPY") || equal(a[0],"cp") || equal(a[0],"MOVE") || equal(a[0],"mv") || equal(a[0],"REN")) {
         if(n!=3)r=-EINVAL; else { struct matches m={0}; r=expand(t,a[1],&m);
-            if(!r && equal(a[0],"REN")) { char path[FM_PATH]; r=term_path(t,a[2],path); struct fm_meta meta;
-                if(!r && (m.count!=1 || !path[0] || fm_drive_root(m.paths[0])))r=-EINVAL;
-                if(!r) { int s=t->host.fs.stat_path(t->host.fs.ctx,path,&meta); r=!s ? -EEXIST : s!=-ENOENT ? s : t->host.fs.rename(t->host.fs.ctx,m.paths[0],path); } }
+            /* fx-inuse addendum 1: REN's second argument is only a new name in
+             * the first one's folder; a drive or path there is refused with
+             * cmd.exe's text and ERRORLEVEL 1 (Microsoft, "ren": "you can't
+             * specify a new drive or path for your destination file"). It was
+             * resolved against the current directory and moved the item there. */
+            if(!r && equal(a[0],"REN") && strpbrk(a[2],"\\/:")) { term_write(t,_("The syntax of the command is incorrect.\n")); r=1; }
+            else if(!r && equal(a[0],"REN"))r=ren_command(t,&m,a[1],a[2]);
             else if(!r)r=transfer(t,equal(a[0],"MOVE") || equal(a[0],"mv"),&m,a[2]); release(&m); }
     }
     else if(equal(a[0],"START"))r=start_command(t,n,a);   /* fx-sshfix L6 */

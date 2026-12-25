@@ -1,5 +1,51 @@
 # Native printing and shared spool queue (G31)
 
+## Point and Print implementation status
+
+[fx-pointprint](printing-point-and-print.md) is accepted with the Round 2
+amendments. Session-bound NT spoolss/Windows 98 RAP discovery through
+`NET_PRINT_DISCOVER`, actual SMB driver-share copy/staging and signing-policy
+components have host coverage. `NET_PRINT_SOURCE` and the native download adapter
+now connect private read-only source descriptors to sealed user staging.
+Round 4 adds a bounded INF/model/media source-plan subset and a flat-file copy
+bridge. Round 5 connects full source plans to the native descriptor copier,
+with subdirectories, renames and bounded SZDD expansion. The next continuation
+adds INF-named source cabinets (NONE/MSZIP/standard LZX) and an INF/media-to-owned
+package snapshot through the real native source descriptors. Explicit local or
+mounted installation media now uses the same copy/inspection pipeline. Linked
+cabinet sets (split members/blocks located by link name) are decoded; interactive
+disk switching and the source-password answer exist in the wizard (see below).
+Round 6 adds typed HKR AddReg planning bound into the source-media manifest;
+these records are inert and do not register a driver or printer.
+Round 7 adds immutable PE/NE import/export and relocation-chain inspection, plus
+bounded dependency/forwarder resolution against a host-export oracle; production
+host binding and original printer DDI qualification remain open.
+Round 8 connects sealed local staging to owned complete-package snapshots,
+rechecks metadata/source binding and every file/manifest hash, and builds the
+inspection graph from those retained bytes. It grants no installation rights.
+The shared preparation controller now binds discovery, confirmation and native
+copy/media snapshots to revision tickets and cancellation. The real Printers
+worker performs discovery instead of assuming the server has no driver, then
+asks before copying. Model-only discovery now opens Have Disk and supports
+source Retry/Browse/Cancel with per-dialog replay protection. It creates no
+printer: protected installation, supported driver hosting, NetWare and the
+remaining wizard password/media-set/Keep/Replace
+flow remain open. The runtime exclusions below still apply. Component tests
+do not establish P1-P8 acceptance.
+
+The private local-source/controller interface also accepts explicit disk-ID
+roots for simultaneously mounted media. It binds the canonical root map,
+checks declared removable tags independently of per-file subdirectories, and
+separates same-named cabinets on different disks. This is byte preparation;
+the wizard still collects one INF root. Interactive media swapping, disk-set
+UI collection and native removal/namespace lifetime qualification remain open.
+
+The wizard now also covers Windows 98's "Insert Disk" situation (Retry, Browse,
+Cancel) over the disk-ID map, a plan disk table that locates continuation
+cabinets on other disks, KWAJ source files and the "Enter Network Password"
+answer for a denied share (continuation 15 of printing-point-and-print.md). Native
+removal/namespace lifetime qualification and the rest of P1/P3-P8 remain open.
+
 ## fx-bc review fixes
 
 Before the first delivery attempt the worker durably records the selected
@@ -117,6 +163,23 @@ the owner file is written requires manual stale-lock removal. The shared root
 is the writable Windows compatibility tree so the Win32 file service preserves
 its existing protection of `/System`. `cp_page` uses 1/72 inch points,
 Letter/A4/custom paper, orientation, margins, copies and inclusive page range.
+
+fx-u13uismall retains the 2988-byte version-1 configuration layout.
+`cp_printer.present` uses bit 0 for presence and bit 1 (`CP_PAPER_AUTO`) for
+a paper size inherited from Regional Settings. New native and Win32 printers
+carry presence and both paper bits. Readers resolve automatic dimensions for the current region;
+Properties and Win32 paper selections clear bit 1, including an explicit
+selection of the already displayed size. Orientation, margins and copies are
+preserved. Bit 2 (`CP_PAPER_KNOWN`) records migration/provenance. Per the
+continuation lead decision, unmarked legacy Letter inherits the regional
+paper; other legacy dimensions become explicit. The old Add Printer flow
+never asked for paper size, so its Letter was not the user's choice. Native
+and Win32 readers re-read under the configuration lease and persist the
+marker with the existing atomic replacement. Explicit later Letter retains
+bit 2 when bit 1 is cleared and is never remigrated. Read-only sessions resolve
+the default in memory and leave durable migration to a writable reader; they
+can still enumerate and use printers. See
+[the validation record](../validation/fx-u13uismall.md).
 
 There are 128 slots `/WINDOWS/SPOOL/j001` through `j128`. The producer reserves a
 slot using exclusive directory creation, writes `data`, closes it, then writes

@@ -68,9 +68,25 @@ static void bounded(const char *phase)
     /* Includes metadata, FAT copies, allocation, reads and hardware flushes,
      * not just userspace write calls. Fails with packet-sized store writes. */
     assert(requests<=256*mib+32);
-    /* One ordered pair per MiB (including the final partial batch), one
-     * completion sync and at most four fixed create/publication flushes. */
-    assert(flushes<=2*((payload+1024*1024-1)/(1024*1024))+5);
+    /* Device flushes, derived per checkpoint (fx-integfix11 round 2, lead
+     * decision D1 option B; fat-metadata-write-behind.md "Dirty-budget
+     * wakeup versus pressure").
+     * - Checkpoints: the 2 MiB cache's 256 KiB dirty budget only wakes the
+     *   writer (no writer runs here and the 512 KiB pressure boundary is not
+     *   reached), so cache_ordered_tick checkpoints at the 1 MiB initialized-
+     *   data boundary and the completion commit closes the partial tail:
+     *   at most ceil(payload/MiB) checkpoints.
+     * - Per checkpoint (fx-vcache phase split; "Empty phases issue no
+     *   flush"): DATA, detached CHAIN, live LINK, DIRECTORY sharing the final
+     *   flush with HINT = 4.
+     * - Once per download, the batch that publishes the entry adds its
+     *   publication phases: RETIRE and RECLAIM (a replaced name), NAMES (LFN
+     *   before the owning entry) and DIRECTORY flushed apart from HINT once
+     *   RECLAIM is used = at most 4 (measured 32 MiB receive: 8 = 4+4).
+     * - One completion sync when the payload ends on a checkpoint boundary.
+     * Measured: 1 MiB+7 receive 9 (5+4), 32 MiB receive 133 (8+31*4+1, the
+     * bound). A checkpoint at every 256 KiB budget wake gives 16 per MiB. */
+    assert(flushes<=4*((payload+1024*1024-1)/(1024*1024))+5);
     /* Conservative serial throughput model, no overlap credited: 100 Mbit/s
      * link, 40 ms RTT, negotiated window, 0.25 ms/device request, 5 ms/flush,
      * 100 MiB/s copy rate and four payload copies (pbuf/TLS/parser/store).

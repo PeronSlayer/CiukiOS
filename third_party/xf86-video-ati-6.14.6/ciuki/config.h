@@ -20,10 +20,26 @@
 #define RENDER 1
 #include <math.h>
 #endif
+#ifdef CIUKI_DDX_KMS
+#define XF86DRM_MODE 1
+#define RADEON_DRI2 1
+#define HAVE_XF86CRTCCLIPVIDEOHELPER 1
+#define DAMAGE 1
+#include "xddx_dri.h"
+/* This release uses scratch GCs only for the pixmap CopyArea operation:
+ * the shared server's GetScratchGC/ValidateGC/FreeScratchGC (xddx
+ * gc_copy.c, fx-gpumerge round 6), the one X.Org CopyArea path. */
+#include "xddx_gc.h"
+#include "xddx_events.h"
+#endif
 /* radeon_drm.h: BO domain used by the UMS memory allocator. */
 #define RADEON_GEM_DOMAIN_VRAM 0x4
 #define RADEON_GEM_DOMAIN_GTT 0x2
 #define HAVE_XF86MODEBANDWIDTH 1
+/* configure.ac 220-223: AC_CHECK_DECL(xf86RotateFreeShadow) against the
+ * server's xf86Crtc.h, which 1.7.7 declares (line 774) and the shared
+ * server now defines (xddx/rotate.c, fx-r300 continuation 20). */
+#define HAVE_FREE_SHADOW 1
 #define HAVE_XV_DRAWABLE_HELPER 1
 #include "xddx_dix.h"
 #include <stdlib.h>

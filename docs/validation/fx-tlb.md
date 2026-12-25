@@ -1,6 +1,6 @@
 # fx-tlb: global and 4 MiB kernel pages on the Pentium III
 
-Directive: [fx-tlb](../directives/fx-tlb.md). Worktree `wt/fx-tlb` from
+Directive: fx-tlb (`docs/directives/fx-tlb.md`, in git history). Worktree `wt/fx-tlb` from
 `wt/beta-img10` (`676a7b47d`). Host evidence only; no QEMU, no image.
 
 ## Sources

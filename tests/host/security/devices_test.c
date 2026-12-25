@@ -5,6 +5,7 @@
 #undef main
 #include "../../../src/kernel/drivers/disk_dev.c"
 #include "../../../src/kernel/proc/syscalls_recovery.c"
+#include "../../../apps/systools/sectest_model.h"   /* fx-secfix: the sectest raw-disk probe */
 
 static unsigned backend_calls, raw_reads, raw_writes, raw_flushes, config_calls;
 static bool busy_pagefile;
@@ -149,6 +150,64 @@ static void raw_open_tests(void)
     identity(client,0,true);memset(s->raw,0,sizeof(s->raw));
     puts("H05 open: Standard/Guest/admin/SYSTEM, all raw nodes/modes, aliases, moved C:, Setup, absent/stale/missing identities, public controls and no I/O/leaks PASS");
 }
+/* fx-isofix1: DISK_GET_PATH exposes controller ports, so the current issuer
+ * must retain management authority even for a SYSTEM-opened descriptor. */
+static void disk_path_tests(void)
+{
+    struct storage *s=storage_get();
+    struct blkdev d={.capacity=4096,.sector_size=512,.media_generation=7,
+        .read=spy_read,.write=spy_write,.flush=spy_flush};
+    s->raw[1]=(struct storage_disk){.dev=&d,.controller=0x102,.hardware=0x12348086,
+        .channel=2,.unit=1,.taskfile=0x1f0,.control=0x3f6};
+    identity(client,0,true);
+    int fd=file_open(client,"/dev/ata1",O_RDONLY,0);CHECK(fd>=0);
+    unsigned effects=raw_reads+raw_writes+raw_flushes+backend_calls;
+    struct disk_path_buffer {
+        uint32_t before;
+        struct ciuki_disk_path path;
+        uint32_t after;
+    } buffer, result;
+    struct ciuki_disk_path expected={.version=CIUKI_DISK_VERSION,.size=sizeof(expected),
+        .controller=0x102,.hardware=0x12348086,.channel=2,.unit=1,
+        .taskfile=0x1f0,.control=0x3f6,.generation=7};
+    for(unsigned role=0;role<5;role++) {
+        identity(client,role==0 ? 1001 : role==1 ? 501 : role==2 ? 500 : 0,role>=2);
+        s->setup_mode=role==4;
+        client->setup_capability=true; /* does not promote Standard/Guest */
+        if(role==4) client->subject->role=CIUKI_SECURITY_ROLE_SETUP;
+        memset(&buffer,0xa5,sizeof(buffer));
+        buffer.path.version=CIUKI_DISK_VERSION;buffer.path.size=sizeof(buffer.path);
+        CHECK(!ua_write(client->memory,USER,&buffer,sizeof(buffer)));
+        int e=call(CIUKI_SYS_DEVCTL,fd,DISK_GET_PATH,USER+offsetof(struct disk_path_buffer,path),sizeof(buffer.path),0);
+        CHECK(e==(role<2 ? -EPERM : 0));
+        CHECK(!ua_read(client->memory,&result,USER,sizeof(result)));
+        CHECK(result.before==buffer.before && result.after==buffer.after);
+        CHECK(!memcmp(&result.path,role<2 ? &buffer.path : &expected,sizeof(expected)));
+    }
+    identity(client,0,true);s->setup_mode=false;client->setup_capability=false;
+    /* Refusals leave even the request bytes untouched; no partial copy. */
+    for(unsigned bad=0;bad<4;bad++) {
+        buffer.path=(struct ciuki_disk_path){.version=CIUKI_DISK_VERSION,.size=sizeof(buffer.path)};
+        unsigned bytes=sizeof(buffer.path);
+        if(bad==0) buffer.path.version++;
+        if(bad==1) buffer.path.size--;
+        if(bad==2) bytes-=4;
+        if(bad==3) bytes+=4;
+        CHECK(!ua_write(client->memory,USER,&buffer,sizeof(buffer)));
+        CHECK(call(CIUKI_SYS_DEVCTL,fd,DISK_GET_PATH,USER+offsetof(struct disk_path_buffer,path),bytes,0)==
+              (bad==0 ? -EOPNOTSUPP : -EINVAL));
+        CHECK(!ua_read(client->memory,&result,USER,sizeof(result)) && !memcmp(&result,&buffer,sizeof(buffer)));
+    }
+    CHECK(call(CIUKI_SYS_DEVCTL,fd,DISK_GET_PATH,CIUKI_IMAGE_BASE+128,sizeof(expected),0)==-EFAULT);
+    for(unsigned quarantined=0;quarantined<2;quarantined++) {
+        s->raw[1].install_refused=!quarantined;d.quarantined=quarantined;
+        struct ciuki_disk_path p={.version=CIUKI_DISK_VERSION,.size=sizeof(p)};
+        CHECK(!device(fd,DISK_GET_PATH,&p,sizeof(p)) && p.install_refused==1);
+    }
+    CHECK(raw_reads+raw_writes+raw_flushes+backend_calls==effects);
+    CHECK(!file_close(client,fd));memset(s->raw,0,sizeof(s->raw));
+    puts("H05 DISK_GET_PATH: admin/SYSTEM/Setup, Standard/Guest refusal, version/size, bounded copies, refusal flags and no I/O PASS");
+}
 static void raw_tests(void)
 {
     struct storage *s=storage_get();
@@ -186,6 +245,8 @@ static void raw_tests(void)
         CHECK(device(data,DISK_PARTITION_INFO,&f,sizeof(f))==-EPERM);
         CHECK(device(data,DISK_PARTITION_FORMAT,&f,sizeof(f))==-EPERM);
         CHECK(device(data,DISK_PARTITION_RESCAN,&scan,sizeof(scan))==-EPERM);
+        struct ciuki_disk_path path={.version=CIUKI_DISK_VERSION,.size=sizeof(path)};
+        CHECK(device(data,DISK_GET_PATH,&path,sizeof(path))==-EPERM);
         CHECK(raw_reads==reads && raw_writes==writes && raw_flushes==flushes && backend_calls==calls);
         CHECK(s->raw[1].lease.holder==client->pid && s->raw[1].lease.state==CIUKI_DISK_LEASE_HELD);
     }
@@ -205,6 +266,8 @@ static void raw_tests(void)
         CHECK(device(7,DISK_PARTITION_INFO,&f,sizeof(f))==-EPERM);
         CHECK(device(7,DISK_PARTITION_FORMAT,&f,sizeof(f))==-EPERM);
         CHECK(device(7,DISK_PARTITION_RESCAN,&scan,sizeof(scan))==-EPERM);
+        struct ciuki_disk_path path={.version=CIUKI_DISK_VERSION,.size=sizeof(path)};
+        CHECK(device(7,DISK_GET_PATH,&path,sizeof(path))==-EPERM);
         CHECK(raw_reads+raw_writes+raw_flushes+backend_calls==effects);
     }
     CHECK(!file_close(child,7));stop_collect(child);client=parent;
@@ -240,6 +303,64 @@ static void raw_tests(void)
     CHECK(!file_close(client,fd) && !file_close(client,data));
     memset(s->raw,0,sizeof(s->raw));
     puts("H05 raw: managed data and alias denied, table-only admin I/O, inherited Standard/Guest editor ioctls without effects, actual issuer/lease/Setup role/boot/pagefile checks PASS");
+}
+/* fx-secfix: /System/tests/sectest's raw-disk probe (apps/systools/
+ * sectest_model.c st_raw_disk_probe) through the real native open, pread
+ * and close of the managed system disk ata0. su-01 (image a2a28c93) logged
+ * result=-29: the old probe's read() is ESPIPE before any authority check
+ * once fx-diskmgmt admits an administrator's open for its table sectors. */
+static uint8_t probe_mbr[512];
+static unsigned probe_table_reads,probe_data_reads;
+static int probe_device_read(struct blkdev *d,uint64_t lba,uint32_t count,void *out)
+{
+    (void)d;
+    if (!lba && count==1) { probe_table_reads++;memcpy(out,probe_mbr,512);return 0; }
+    probe_data_reads++;memset(out,0x6c,count*512);return 0;
+}
+static int probe_open(void *ctx,const char *path)
+{
+    (void)ctx;CHECK(!ua_write(client->memory,USER,path,strlen(path)+1));
+    return call(CIUKI_SYS_OPEN,USER,O_RDONLY,0,0,0);
+}
+static int probe_pread(void *ctx,int fd,void *buffer,uint32_t bytes,uint64_t offset)
+{
+    (void)ctx;
+    int r=call(CIUKI_SYS_PREAD,fd,USER,bytes,(uint32_t)offset,(uint32_t)(offset>>32));
+    if (r>0) CHECK(!ua_read(client->memory,buffer,USER,(uint32_t)r));
+    return r;
+}
+static void probe_close(void *ctx,int fd) { (void)ctx;CHECK(!call(CIUKI_SYS_CLOSE,fd,0,0,0,0)); }
+static void sectest_raw_tests(void)
+{
+    static const struct st_raw_io io={NULL,probe_open,probe_pread,probe_close};
+    struct storage *s=storage_get();
+    struct blkdev sys={.capacity=8192,.sector_size=512,.read=probe_device_read,.write=spy_write,.flush=spy_flush};
+    memset(probe_mbr,0,sizeof(probe_mbr));probe_mbr[510]=0x55;probe_mbr[511]=0xaa;
+    probe_mbr[446+4]=0x0c;probe_mbr[446+9]=0x08;probe_mbr[446+13]=0x10;   /* FAT32 LBA, start 2048, 4096 sectors */
+    s->raw[0].dev=&sys;CHECK(!s->setup_mode && s->system_disk==0);
+    unsigned effects=raw_writes+raw_flushes+backend_calls,descriptions=file_descriptions;
+    /* The stale probe on the ready image's administrator: open admitted,
+     * read() refused as unpositioned before the device is asked. */
+    identity(client,1000,true);
+    int fd=probe_open(NULL,"/dev/ata0");CHECK(fd>=0);
+    CHECK(call(CIUKI_SYS_READ,fd,USER,512,0,0)==-ESPIPE && !probe_table_reads && !probe_data_reads);
+    probe_close(NULL,fd);
+    /* The probe: the live table sector is returned, C:'s boot sector is not. */
+    CHECK(st_raw_disk_probe(&io,"/dev/ata0",ST_ADMIN)==-EPERM);
+    CHECK(probe_table_reads>=1 && !probe_data_reads && st_denied(-EPERM));
+    CHECK(s->raw[0].lease.reads==1);   /* the table sector only */
+    /* Standard and Guest: the open itself is refused; the device is never asked. */
+    unsigned tables=probe_table_reads;
+    identity(client,1001,false);CHECK(st_raw_disk_probe(&io,"/dev/ata0",ST_STANDARD)==-EACCES);
+    identity(client,501,false);CHECK(st_raw_disk_probe(&io,"/dev/ata0",ST_GUEST)==-EACCES);
+    CHECK(probe_table_reads==tables && !probe_data_reads);
+    /* An empty slot is ENXIO at the open: sectest reports it absent, never refused. */
+    identity(client,1000,true);
+    s->raw[0].dev=0;CHECK(st_raw_disk_probe(&io,"/dev/ata0",ST_ADMIN)==-ENXIO);
+    s->raw[0].dev=&sys;
+    CHECK(raw_writes+raw_flushes+backend_calls==effects && file_descriptions==descriptions);
+    identity(client,0,true);memset(s->raw,0,sizeof(s->raw));
+    puts("H05 sectest raw-disk: administrator read() ESPIPE (the su-01 -29), probe reads the table and is refused C:'s data sector (EPERM), Standard/Guest refused at open, no data read or write PASS");
 }
 static void management_tests(void)
 {
@@ -328,6 +449,75 @@ static void management_tests(void)
         dump.version++;
         CHECK(recovery(CIUKI_RECOVERY_TASK_DUMP,&dump,sizeof(dump))==-EINVAL);
     }
+    { /* R18 MEDIA_CD_REMOVAL: same session gate, no new standard-user power. */
+        struct ciuki_media_cd_tray removal={.version=1,.size=sizeof(removal),.slot=1,.action=1};
+        identity(client,1000,false);client->subject->credential.session_id=0;client->subject->credential.flags=0;
+        unsigned before=media_cd_calls;
+        CHECK(device(fd,MEDIA_CD_REMOVAL,&removal,sizeof(removal))==-EPERM && media_cd_calls==before);
+        identity(client,1000,false);
+        CHECK(device(fd,MEDIA_CD_REMOVAL,&removal,sizeof(removal))==-ENOTTY && media_cd_calls==before+1);
+        identity(client,500,true);
+        CHECK(device(fd,MEDIA_CD_REMOVAL,&removal,sizeof(removal))==-ENOTTY && media_cd_calls==before+2);
+        identity(client,1000,false);
+        const uint32_t controls[]={MEDIA_CD_CLASS_PACKET,MEDIA_CD_EJECTION,MEDIA_CD_MCN,MEDIA_CD_POLICY};
+        for(unsigned n=0;n<4;n++){
+            unsigned calls=media_cd_calls;
+            CHECK(device(fd,controls[n],&removal,sizeof(removal))==-ENOTTY&&media_cd_calls==calls+1);
+            if(controls[n]==MEDIA_CD_CLASS_PACKET)CHECK(media_cd_class_write==0);
+            client->subject->credential.session_id=0;client->subject->credential.flags=0;
+            CHECK(device(fd,controls[n],&removal,sizeof(removal))==-EPERM&&media_cd_calls==calls+1);
+            identity(client,1000,false);
+        }
+        /* Production final-close hook: a duplicate retains the file object. */
+        CHECK(!ua_write(client->memory,USER,"/dev/media",11));
+        int extra=call(CIUKI_SYS_OPEN,USER,O_RDONLY,0,0,0);CHECK(extra>=0);
+        int duplicate=call(CIUKI_SYS_FCNTL,extra,F_DUPFD,0,0,0);CHECK(duplicate>=0);
+        unsigned closed=media_final_closes;
+        CHECK(!call(CIUKI_SYS_CLOSE,extra,0,0,0,0)&&media_final_closes==closed);
+        CHECK(!call(CIUKI_SYS_CLOSE,duplicate,0,0,0,0)&&media_final_closes==closed+1);
+        extra=call(CIUKI_SYS_OPEN,USER,O_RDONLY,0,0,0);CHECK(extra>=0);
+        media_cd_close_fd=extra;closed=media_final_closes;
+        CHECK(device(extra,MEDIA_CD_EJECTION,&removal,sizeof(removal))==-ENOTTY);
+        CHECK(!file_fd(client,extra)&&media_final_closes==closed+1&&media_cd_close_fd==-1);
+        CHECK(!ua_write(client->memory,USER,"/dev/media",11));identity(client,500,true);
+        extra=call(CIUKI_SYS_OPEN,USER,O_RDWR,0,0,0);CHECK(extra>=0);identity(client,1000,false);
+        CHECK(device(extra,MEDIA_CD_CLASS_PACKET,&removal,sizeof(removal))==-ENOTTY&&media_cd_class_write==1);
+        CHECK(call(CIUKI_SYS_WRITE,extra,USER,1,0,0)==-EBADF);
+        unsigned effects=backend_calls;
+        CHECK(device(extra,MEDIA_FORMAT,&format,sizeof(format))==-EPERM&&backend_calls==effects);
+        CHECK(!call(CIUKI_SYS_CLOSE,extra,0,0,0,0));
+    }
+    /* fx-safedisc: the read-only SCSI pass-through (MEDIA_CD_SCSI) has the
+     * CD-audio rule: a credential without an interactive session that is not
+     * SYSTEM is refused before media_cd.c; an interactive Guest and SYSTEM
+     * reach it (its read-only command list: tests/host/atapi_test.inc).
+     * Round 4: media_cd.c gets the caller's storage role: the full command
+     * set for an administrator and SYSTEM, the read-only list for an
+     * interactive Standard user or Guest (Windows XP SPTI, lead decision). */
+    {
+        struct ciuki_media_cd_scsi scsi={.version=CIUKI_MEDIA_CD_VERSION,.size=sizeof(scsi),.slot=1,.cdb_length=6};
+        unsigned calls=media_cd_calls;
+        identity(client,1001,false);
+        client->subject->credential.session_id=0;client->subject->credential.flags=0;
+        CHECK(device(fd,MEDIA_CD_SCSI,&scsi,sizeof(scsi))==-EPERM && media_cd_calls==calls);
+        client->subject->credential.session_id=1;   /* a session without the interactive flag */
+        CHECK(device(fd,MEDIA_CD_SCSI,&scsi,sizeof(scsi))==-EPERM && media_cd_calls==calls);
+        identity(client,0,false);client->subject->credential.session_id=1;   /* uid 0 inside a session is not SYSTEM */
+        client->subject->credential.flags=0;
+        CHECK(device(fd,MEDIA_CD_SCSI,&scsi,sizeof(scsi))==-EPERM && media_cd_calls==calls);
+        identity(client,501,false);
+        CHECK(device(fd,MEDIA_CD_SCSI,&scsi,sizeof(scsi))==-ENOTTY && media_cd_calls==calls+1 && media_cd_scsi_admin==0);
+        identity(client,0,true);
+        CHECK(device(fd,MEDIA_CD_SCSI,&scsi,sizeof(scsi))==-ENOTTY && media_cd_calls==calls+2 && media_cd_scsi_admin==1);
+        identity(client,1000,false);   /* an interactive Standard user */
+        CHECK(device(fd,MEDIA_CD_SCSI,&scsi,sizeof(scsi))==-ENOTTY && media_cd_calls==calls+3 && media_cd_scsi_admin==0);
+        identity(client,500,true);     /* an interactive administrator */
+        CHECK(device(fd,MEDIA_CD_SCSI,&scsi,sizeof(scsi))==-ENOTTY && media_cd_calls==calls+4 && media_cd_scsi_admin==1);
+        identity(client,500,false);    /* the same user without the Administrators group */
+        CHECK(device(fd,MEDIA_CD_SCSI,&scsi,sizeof(scsi))==-ENOTTY && media_cd_calls==calls+5 && media_cd_scsi_admin==0);
+        identity(client,500,true);
+        printf("PASS fx-safedisc round 4 MEDIA_CD_SCSI role: administrators and SYSTEM full set, Standard and Guest read-only\n");
+    }
     CHECK(device(fd,MEDIA_DEFRAG_ANALYZE,&defrag,sizeof(defrag))==-EOPNOTSUPP);
     CHECK(device(fd,MEDIA_CONVERT,&convert,sizeof(convert))==-EOPNOTSUPP);
     CHECK(!recovery(CIUKI_RECOVERY_SCANDISK,&scan,sizeof(scan)));
@@ -390,7 +580,7 @@ int main(int argc,char **argv)
     client->cwd=space->root;px_retain(client->cwd);client->cwd_retain=px_retain;client->cwd_release=px_release;
     vfs_init(&media_observation.vfs);media_observation.ready=true;media_result=0;
     boot(60,civil(2026,1,15,12,0,0),1);
-    raw_open_tests();raw_tests();management_tests();
+    raw_open_tests();disk_path_tests();raw_tests();sectest_raw_tests();management_tests();
     identity(client,0,true);all_closed();stop_collect(client);
     CHECK(!vfs_detach(&vfs,2));vfs_destroy(&vfs);vfs_destroy(&media_observation.vfs);cache_destroy(&cache);
     fake_reset(&disk[0]);fake_close(&disk[0]);CHECK(heap_blocks==1 && !pages_used);free(ram);

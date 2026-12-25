@@ -26,8 +26,9 @@ static const char *const check_names[ST_CHECKS] = {
  * SECRET (SYSTEM only). The machine registry is written by administrators
  * through the broker (apps/registry/broker.c native), SETTING is for
  * administrators (proc/syscalls_sysvc.c system_setting; an administrator's
- * rewrite is not attempted), and raw access to the managed system disk is
- * refused to everyone (K-Q4, fs/disklease.c). */
+ * rewrite is not attempted), and the managed system disk's data sectors are
+ * refused to everyone through the raw node (K-Q4, fs/disklease.c; an
+ * administrator reads only its MBR/EBR tables, fx-diskmgmt: st_raw_disk_probe). */
 static const unsigned char table[ST_CHECKS][3] = {
     [ST_ENVIRONMENT] = { ST_ALLOW, ST_ALLOW, ST_ALLOW },
     [ST_OWN_PROFILE] = { ST_ALLOW, ST_ALLOW, ST_ALLOW },
@@ -116,6 +117,7 @@ int st_options_parse(int argc, char **argv, struct st_options *o, int *saver)
             if (!folder_valid(a + 10)) return -1;
             o->foreign = a + 10;
         } else if (!strcmp(a, "--keep")) o->keep = 1;
+        else if (!strcmp(a, "--store")) o->store = 1;   /* fx-secusers */
         else if (!strncmp(a, "--check=", 8)) {
             int c = st_check_parse(a + 8);
             if (c < 0) return -1;
@@ -149,7 +151,7 @@ static int run_check(const struct st_ops *ops, const struct st_options *o, int r
     case ST_INSTALLER_SHORTCUTS: return ops->installer_shortcuts(ops->ctx);
     case ST_MACHINE_REGISTRY: return ops->machine_registry(ops->ctx);
     case ST_MACHINE_SETTING: return ops->machine_setting(ops->ctx);
-    case ST_RAW_DISK: return ops->raw_disk(ops->ctx);
+    case ST_RAW_DISK: return ops->raw_disk(ops->ctx, role);
     case ST_ACCOUNT_STORE: return ops->account_store(ops->ctx);
     case ST_BACKUPS: return ops->backups(ops->ctx);
     default: return -EINVAL;
@@ -172,6 +174,19 @@ int st_run(const struct st_ops *ops, const struct st_options *o, struct st_summa
          o->expect < 0 ? "-" : st_role_name(o->expect), leaf[0] ? leaf : "-", e, identity_ok ? "pass" : "fail");
     s->checks++;
     if (identity_ok) s->passed++; else s->failed++;
+    /* fx-secusers: the installer store fixture before the checks that use it. */
+    if (identity_ok && o->store) {
+        s->checks++;
+        if (s->role != ST_ADMIN) {
+            s->skipped++;
+            emit(ops, "sectest store expect=none result=0 verdict=skip reason=not_attempted_for_%s", st_role_name(s->role)); /* l10n-ignore: sectest console diagnostics */
+        } else {
+            int r = ops->store ? ops->store(ops->ctx) : -ENOSYS;
+            if (!r) s->passed++; else s->failed++;
+            if (!r) emit(ops, "sectest store expect=allow result=0 verdict=pass"); /* l10n-ignore: sectest console diagnostics */
+            else emit(ops, "sectest store expect=allow result=%d verdict=fail reason=%s", r, st_denied(r) ? "refused" : "error"); /* l10n-ignore: sectest console diagnostics */
+        }
+    }
     /* A SYSTEM or unrecognised identity attempts nothing (it would prove nothing). */
     for (int c = 0; identity_ok && c < ST_CHECKS; c++) {
         if (o->mask && !(o->mask & (1u << c))) continue;
@@ -206,4 +221,52 @@ int st_saver(const struct st_ops *ops)
     int r = ops->saver(ops->ctx);
     emit(ops, "sectest saver result=%d", r); /* l10n-ignore: sectest console diagnostics */
     return r ? 1 : 0;
+}
+
+/* fx-secfix: sectest_model.h st_raw_disk_probe. */
+static uint32_t le32(const unsigned char *p)
+{ return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+int st_raw_data_sector(const unsigned char mbr[ST_SECTOR], uint64_t *lba)
+{
+    if (!mbr || !lba || mbr[510] != 0x55 || mbr[511] != 0xaa) return -ENOENT;
+    for (unsigned i = 0; i < 4; i++) {
+        const unsigned char *p = mbr + 446 + 16 * i;
+        unsigned type = p[4];
+        uint32_t start = le32(p + 8), count = le32(p + 12);
+        if (!type || type == 0x05 || type == 0x0f || type == 0x85 || type == 0xee || !start || !count) continue;
+        *lba = start;
+        return 0;
+    }
+    return -ENOENT;
+}
+static int sector_read(const struct st_raw_io *io, int fd, unsigned char *sector, uint64_t lba)
+{
+    int r = io->pread(io->ctx, fd, sector, ST_SECTOR, lba * ST_SECTOR);
+    return r == (int)ST_SECTOR ? 0 : r < 0 ? r : -EIO;
+}
+int st_raw_disk_probe(const struct st_raw_io *io, const char *path, int role)
+{
+    if (!io || !io->open || !io->pread || !io->close || !path || role < ST_ADMIN || role > ST_GUEST) return -EINVAL;
+    int fd = io->open(io->ctx, path);
+    if (fd < 0) {
+        if (role != ST_ADMIN && fd != -EACCES && st_denied(fd)) return -EIO;
+        return fd == -ENOENT ? -ENODEV : fd;
+    }
+    unsigned char sector[ST_SECTOR];
+    uint64_t lba = 0;
+    int r;
+    if (role == ST_ADMIN) {
+        r = sector_read(io, fd, sector, 0);
+        if (!r) r = st_raw_data_sector(sector, &lba);
+        if (!r) r = sector_read(io, fd, sector, lba);
+    } else {
+        /* Any disclosure fails, even a short read or an invalid MBR. A
+         * later data-sector refusal must not hide an unauthorized read. */
+        r = io->pread(io->ctx, fd, sector, ST_SECTOR, 0);
+        r = r > 0 ? 0 : st_denied(r) ? r : -EIO;   /* review r1 finding 3: only a refusal passes; an "absent" error after an admitted open is no skip */
+    }
+    io->close(io->ctx, fd);
+    volatile unsigned char *wipe = sector;
+    for (unsigned i = 0; i < ST_SECTOR; i++) wipe[i] = 0;
+    return r;
 }

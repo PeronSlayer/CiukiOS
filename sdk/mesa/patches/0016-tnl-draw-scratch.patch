@@ -1,0 +1,48 @@
+CiukiOS fx-gtaperf, Mesa 7.11.2. See third_party/mesa-7.11.2/CORE-PATCHES.md.
+
+--- a/src/mesa/tnl/t_draw.c
++++ b/src/mesa/tnl/t_draw.c
+@@ -41,4 +41,26 @@
++/* Short indexed draws typically convert a colour array and 16-bit
++ * indices. Keep these two small allocations with the context. Larger
++ * requests and further arrays still live for one pipeline run. */
++struct draw_scratch {
++   union { GLfloat color[256]; GLuint indices[256]; GLubyte bytes[1024]; } storage;
++   GLubyte *large;
++};
++
+ static GLubyte *get_space(struct gl_context *ctx, GLuint bytes)
+ {
+    TNLcontext *tnl = TNL_CONTEXT(ctx);
+-   GLubyte *space = malloc(bytes);
++   GLubyte *space;
++   if (tnl->nr_blocks < 2) {
++      GLubyte **slot = &tnl->block[tnl->nr_blocks++];
++      struct draw_scratch *scratch;
++      if (!*slot)
++         *slot = malloc(sizeof(*scratch));
++      scratch = (struct draw_scratch *) *slot;
++      if (!scratch)
++         return NULL;
++      scratch->large = NULL;
++      if (bytes <= sizeof(scratch->storage))
++         return scratch->storage.bytes;
++      return scratch->large = malloc(bytes);
++   }
++   space = malloc(bytes);
+@@ -53,6 +75,13 @@
+    TNLcontext *tnl = TNL_CONTEXT(ctx);
+    GLuint i;
+-   for (i = 0; i < tnl->nr_blocks; i++)
+-      free(tnl->block[i]);
++   for (i = 0; i < tnl->nr_blocks; i++) {
++      if (i < 2) {
++         struct draw_scratch *scratch = (struct draw_scratch *) tnl->block[i];
++         if (scratch && scratch->large)
++            free(scratch->large);
++      }
++      else
++         free(tnl->block[i]);
++   }
+    tnl->nr_blocks = 0;
+ }

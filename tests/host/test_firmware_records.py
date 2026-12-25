@@ -94,6 +94,8 @@ void biosvm_input_snapshot(struct biosvm_input_diag *out) { memset(out, 0, sizeo
         result = subprocess.run([
             'clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
             '-fsanitize=address,undefined', '-I', str(ROOT / 'src/kernel/include'),
+            # the copy's same-directory includes (fx-bootmap2: boot_buffers_fixture.h) resolve beside the original
+            '-I', str(ROOT / 'tests/host'),
             str(fixture), str(ROOT / 'tests/host/entropy/unavailable_stub.c'), '-o', str(cls.program),
         ], env=cls.env, capture_output=True, text=True, timeout=60)
         if result.returncode:
@@ -209,8 +211,6 @@ void biosvm_input_snapshot(struct biosvm_input_diag *out) { memset(out, 0, sizeo
         modes = {
             'input-translation': ('config_write', '-5', '60', None),
             'input-selftest-late': ('self_test', '-110', 'aa', 'none'),
-            'input-aux-badloop': ('iface_aux', '-5', 'a9', '00'),
-            'input-aux-missing': ('reset_aux', '-110', 'f5', 'none'),
             'input-stuck-obf': ('flush', '-110', 'ad', '00'),
             'input-final-obf': ('flush', '-110', '00', '00'),
             'input-enable-failed': ('enable', '-5', '20', None),
@@ -236,6 +236,26 @@ void biosvm_input_snapshot(struct biosvm_input_diag *out) { memset(out, 0, sizeo
             for case in self.input_cases:
                 with self.subTest(mode=mode, case=case['id']), self.assertRaises(EvidenceError):
                     parser.check(case['expected'])
+
+    def test_aux_failure_keeps_ready_keyboard_and_original_mouse_evidence(self):
+        for mode, step, error, command in (
+                ('input-aux-badloop', 'iface_aux', '-5', 'a9'),
+                ('input-aux-missing', 'reset_aux', '-110', 'f5')):
+            with self.subTest(mode=mode):
+                parser = self.records(mode)
+                # The combined keyboard+mouse stimulus correctly fails for
+                # a missing mouse, but activation and keyboard input succeed.
+                self.assertEqual(parser.terminal['reason'], 'stimulus_or_lease')
+                self.assertTrue(any(r['event'] == 'READY' for r in parser.records))
+                failed = [r for r in parser.records if r.get('step') == step and r.get('result') == error]
+                self.assertEqual(len(failed), 1)
+                self.assertEqual(failed[0]['command'], command)
+                counts = next(r for r in parser.records if r.get('case') == 'counts')
+                self.assertEqual(counts['characters'], '100')
+                self.assertEqual(counts['key_transitions'], '200')
+                self.assertEqual(counts['button_transitions'], '0')
+                lease = next(r for r in parser.records if r.get('case') == 'lease')
+                self.assertEqual((lease['active'], lease['quarantined']), ('1', '0'))
 
     def test_five_profiles_require_both_synthetic_subcases(self):
         profiles = {'qemu-min128', 'qemu-t23', 'qemu-e500',

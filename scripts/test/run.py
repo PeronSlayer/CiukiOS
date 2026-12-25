@@ -25,6 +25,7 @@ from evidence import Parser as RecordParser
 from loader_model import selector as base_selector, F1_PROBES
 from qmp import QMP, writes
 import resources as res
+import runner_lifetime as lifetime
 import fat_fixtures
 import iso_fixtures
 import ntfs_fixtures
@@ -39,7 +40,17 @@ import browser_wan
 import acceptance
 import acceptance_selftest
 import dos_games
+import quiesce
+import setup_cd
+import setup_install
+import iso_selftest
+import fault_arm
+import fixture_lineage
 from mount_fixtures import place_marker, WriteGate, classify_crash_checker, check_crash_files, check_recovered_fixture
+# fx-hostprereq: scripts/release_gates.py selects the host-sweep record (acceptance
+# already puts scripts/ on sys.path; appended here so no sibling shadows a module).
+if str(Path(__file__).resolve().parents[1]) not in sys.path: sys.path.append(str(Path(__file__).resolve().parents[1]))
+import release_gates
 
 ROOT=Path(__file__).resolve().parents[2]
 REGRESSION_SUITES = ('f0-smoke','f0-core','f0-panic','f0-runner',
@@ -338,7 +349,7 @@ def load_suite(name):
                 suite['browser_wan'] = part['browser_wan']
     for part_name in names:add(part_name, name != 'all')
     for case in suite['cases']:
-        case_kind(case)  # refuse a malformed normal-boot case before any boot
+        case_kind(case)  # validate all case kinds and drain policies before any boot
         if operator_confirmation_case(case):case['operator_confirmation'] = True
     return suite
 
@@ -460,11 +471,75 @@ def sha(path):
 
 def git_identity(root):
     try:
-        revision=subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()
-        dirty=bool(subprocess.check_output(['git','status','--porcelain'],cwd=root))
+        revision=lifetime.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()
+        # Clean as scripts/push_release.py clean_tree defines it: no tracked change and no
+        # untracked file outside .gitignore (ignored build outputs allowed); explicit, so a
+        # status.showUntrackedFiles setting cannot hide an untracked source.
+        dirty=bool(lifetime.check_output(['git','status','--porcelain','--untracked-files=normal'],cwd=root))
         return {'revision':revision,'dirty':dirty}
     except subprocess.CalledProcessError:
         return {'revision':'unknown','dirty':'unknown'}
+
+
+HOST_DISCOVERY_TIMEOUT=2400  # host discovery: 530 tests took about 15 min alone (2026-10-14), more under load
+HOST_SWEEP_ALTERNATIVE=('alternative: on a clean checkout of this commit run `nice -n 19 make test-host` once, record it with '
+                        '`python3 scripts/release_gates.py record --gate host-sweep --result PASS ...`, then rerun the suite')
+
+
+def git_hidden_state(root):
+    """fx-hostprereq review: what git status cannot show. The run root must be
+    the top of its own checkout, and no tracked file may be marked
+    assume-unchanged (lowercase tag of ls-files -v) or skip-worktree (S),
+    since an edit to such a file is invisible to the clean-tree check."""
+    try:
+        top=subprocess.run(['git','-C',str(root),'rev-parse','--show-toplevel'],capture_output=True,text=True,timeout=60)
+        tags=subprocess.run(['git','-C',str(root),'ls-files','-v'],capture_output=True,text=True,timeout=300)
+    except (OSError,subprocess.SubprocessError) as error:
+        return 'git unavailable: '+str(error)
+    if top.returncode or Path(top.stdout.strip()).resolve()!=Path(root).resolve():
+        return 'the run root is not the top of its own git checkout'
+    if tags.returncode or any(line[:1].islower() or line[:2]=='S ' for line in tags.stdout.splitlines()):
+        return 'a tracked file is marked assume-unchanged or skip-worktree'
+    return None
+
+
+def host_sweep_evidence(root):
+    """fx-hostprereq: host evidence from the PASS host-sweep record of a clean HEAD, or (None, reason).
+
+    The release gate host-sweep (`nice -n 19 make test-host`, bound to the
+    source commit) runs the same `unittest discover -s tests/host` and more.
+    Only a clean checkout (git_identity) of a full commit qualifies; the record
+    is the one scripts/release_gates.py report() selects for HEAD and the
+    current gate definition, so a later FAIL/INCOMPLETE, another commit, a
+    changed definition or any invalid record leaves the discovery path.
+    """
+    try:
+        identity=git_identity(root)
+    except OSError as error:
+        return None,'git unavailable: '+str(error)
+    commit=identity.get('revision')
+    if identity.get('dirty') is not False:
+        return None,'the checkout is not clean against HEAD (tracked change or untracked file)'
+    hidden=git_hidden_state(root)
+    if hidden:
+        return None,hidden
+    if not isinstance(commit,str) or not re.fullmatch('[0-9a-f]{40}',commit):
+        return None,'HEAD is unknown'
+    found,reason=release_gates.host_sweep_record(root,commit)
+    if found is None:
+        return None,reason
+    carried=found.get('carried_to')
+    if (carried or found['source_commit'])!=commit:
+        return None,'host-sweep record names another commit'
+    evidence={'outcome':'pass','source':'host-sweep record','record':found['path'],'record_sha256':found['sha256'],
+              'source_commit':commit,'recorded_at':found['recorded_at'],
+              'definition_sha256':found['definition_sha256']}
+    if carried:
+        # Owner decision 2026-12-25 (release_gates.CARRY): the PASS sweep of the
+        # parent release commit stands for this one; the evidence says so.
+        evidence.update(source='carried host-sweep record',swept_commit=found['source_commit'],
+                        carry=found['carry'],approval=found['approval'])
+    return evidence,None
 
 
 def dosvm_constants():
@@ -701,6 +776,9 @@ def patch_overlay(host,image,overlay,directory,patches):
 def blkdebug_config(case,directory):
     fault=case.get('fault')
     if not fault:return None
+    # fx-dosclose round 2: a fault armed after a serial marker is inserted by
+    # QMP at that moment (fault_arm.py); no blkdebug rule exists at open.
+    if fault_arm.armed(case):fault_arm.validate(case);return None
     if fault.get('layer')!='host-block-backend':raise res.Refusal('blkdebug fault layer must be host-block-backend')
     event=fault.get('event')
     if event not in ('read_aio','write_aio','flush_to_os','flush_to_disk') or type(fault.get('errno')) is not int or not 1<=fault['errno']<=4095:
@@ -1244,10 +1322,20 @@ def case_kind(case):
     stimulus, fixture, patch, fault, reboot sequence or device exception.
     Input topology (usb/i8042) may be declared as on a profile.
     """
+    # This must precede the ordinary probe return and every kind's validator:
+    # probe schemas otherwise allow arbitrary keys, including drain_policy.
+    quiesce.validate_drain_policy(case)
     kind = case.get('kind')
     if kind is None and case.get('probe') != NORMAL_BOOT_KIND:return 'probe'
+    if kind == setup_cd.KIND:return setup_cd.validate_case(case)
+    if kind == setup_install.KIND:return setup_install.validate_case(case)
+    if kind == iso_selftest.KIND:return iso_selftest.validate_case(case)
     if kind == acceptance.KIND:
         # fx-accept: a normal boot driven like a user, judged on serial lines.
+        if 'update' in case:
+            # fx-updatedist round 3: the CiukiOS Update scenarios (steps generated from the signed inputs).
+            import update_scenario
+            return update_scenario.validate_case(case,ROOT)
         if '_dos_gameplay' in case:
             import dos_gameplay
             return dos_gameplay.validate_case(case,ROOT)
@@ -1502,13 +1590,13 @@ class Host:
     """Production boundary; host tests substitute only this boundary."""
     def preflight(self,root): return res.preflight(root)
     def launch(self,args,cwd):
-        return subprocess.Popen(args,cwd=cwd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=True)
+        return lifetime.spawn(args,cwd=cwd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
     def verify(self,unit): return res.verify_scope(unit)
     def connect_qmp(self,path,log): return QMP(path,log)
     def unowned_qemu_count(self): return res.qemu_count()
     def own_qemu_count(self,unit): return res.qemu_count(unit)
     def kill_scope(self,unit,sig):
-        subprocess.run(['systemctl','--user','kill','--kill-whom=all','--signal='+sig,unit],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=3)
+        lifetime.run(['systemctl','--user','kill','--kill-whom=all','--signal='+sig,unit],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=3,_cleanup=True)
     def scope_pids(self,path):
         if path is None or not path.exists(): return []
         result=[]
@@ -1575,13 +1663,13 @@ class Host:
         # qemu-img dd opens its input read-only; export only the measured sectors.
         if type(lba) is not int or type(count) is not int or lba<0 or not 1<=count<=128:
             raise res.Refusal('invalid digest sector range')
-        info=json.loads(subprocess.check_output(['qemu-img','info','-f',fmt,'--output=json',str(image)],timeout=10))
+        info=json.loads(lifetime.check_output(['qemu-img','info','-f',fmt,'--output=json',str(image)],timeout=10))
         if (lba+count)*512>info['virtual-size']:raise res.Refusal('digest sector range outside image')
         target=directory/'digest-sectors.raw'
         try:
             view={'driver':'raw','offset':lba*512,'size':count*512,
                   'file':{'driver':fmt,'file':{'driver':'file','filename':str(image)}}}
-            subprocess.run(['qemu-img','dd','bs=512',f'count={count}',
+            lifetime.run(['qemu-img','dd','bs=512',f'count={count}',
                             'if=json:'+json.dumps(view,separators=(',',':')),'of='+str(target)],
                            check=True,capture_output=True,timeout=10)
             if target.stat().st_size!=count*512:raise res.Refusal('short digest sector export')
@@ -1593,8 +1681,7 @@ class Host:
         # a 32 MiB file, which the former 16 MiB RLIMIT_FSIZE copy reported as missing.
         import hashlib
         cap=256*1024**2; digest=hashlib.sha256(); size=0
-        proc=subprocess.Popen(['mtype','-i',str(volume),'::'+path],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
-        try:
+        with lifetime.managed_process(['mtype','-i',str(volume),'::'+path],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL) as proc:
             while True:
                 chunk=proc.stdout.read(1<<20)
                 if not chunk:break
@@ -1602,11 +1689,9 @@ class Host:
                 if size>cap:raise res.Refusal('digest file exceeds 256 MiB')
                 digest.update(chunk)
             if proc.wait(timeout=30)!=0:raise subprocess.CalledProcessError(proc.returncode,'mtype')
-        finally:
-            if proc.poll() is None:proc.kill();proc.wait()
         return {'size':size,'sha256':digest.hexdigest()}
     def overlay_read(self,overlay,offset,length):
-        output=subprocess.check_output(['qemu-io','-r','-f','qcow2','-c',f'read -v {offset} {length}',str(overlay)],text=True,timeout=10)
+        output=lifetime.check_output(['qemu-io','-r','-f','qcow2','-c',f'read -v {offset} {length}',str(overlay)],text=True,timeout=10)
         data=bytearray()
         for line in output.splitlines():
             if re.match(r'^[0-9a-fA-F]+:',line):
@@ -1615,7 +1700,7 @@ class Host:
         return bytes(data)
     def overlay_write(self,overlay,offset,payload,length):
         # qemu-io parses its -c string itself; use relative generated payload names.
-        subprocess.run(['qemu-io','-f','qcow2','-c',f'write -s {payload.name} {offset} {length}','-c','flush',str(overlay)],
+        lifetime.run(['qemu-io','-f','qcow2','-c',f'write -s {payload.name} {offset} {length}','-c','flush',str(overlay)],
                        cwd=payload.parent,check=True,stdout=subprocess.DEVNULL,timeout=10)
     @contextmanager
     def export_readonly(self,overlay,directory,offset,size):
@@ -1641,7 +1726,7 @@ class Host:
               'file':'overlay','offset':offset,'size':size,'read-only':not writable}),
               '--export',f'type=fuse,id=checker,node-name=volume,mountpoint={target},writable={"on,writethrough=on" if writable else "off"},allow-other=off']
         with (directory/'export.log').open('wb') as log:
-            process=subprocess.Popen(args,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+            process=lifetime.spawn(args,stdout=log,stderr=subprocess.STDOUT)
             try:
                 deadline=time.monotonic()+5
                 while target.stat().st_size!=size:
@@ -1656,7 +1741,7 @@ class Host:
         import resource
         def limits():resource.setrlimit(resource.RLIMIT_FSIZE,(res.LOG_CAP,res.LOG_CAP))
         with (directory/'checker.log').open('wb') as log:
-            checked=subprocess.run(args,stdout=log,stderr=subprocess.STDOUT,timeout=timeout,preexec_fn=limits)
+            checked=lifetime.run(args,stdout=log,stderr=subprocess.STDOUT,timeout=timeout,preexec_fn=limits)
         output=(directory/'checker.log').read_text(errors='replace')
         return {'arguments':args,'returncode':checked.returncode,'output':output,'output_sha256':sha(directory/'checker.log')}
 
@@ -1831,7 +1916,7 @@ def input_devices(profile,case):
 def require_i8042_off(executable,machine):
     """Probe the installed executable's properties, without starting a VM."""
     try:
-        help_result=subprocess.run([executable,'-machine',machine+',help'],
+        help_result=lifetime.run([executable,'-machine',machine+',help'],
                                    capture_output=True,text=True,timeout=5,check=False)
     except (OSError,subprocess.SubprocessError) as error:
         raise res.Refusal('cannot check QEMU i8042=off support: '+str(error)) from error
@@ -1895,15 +1980,17 @@ def browser_case(case):
     return 'browser_download' in case or case.get('probe')=='browser' and str(case.get('selector','')).startswith('f6:browser ')
 
 
-def qemu_args(executable,profile,case,run_id,overlay,firmware):
+def qemu_args(executable,profile,case,run_id,overlay,firmware,root=ROOT):
     if 'loader_options' in case:raise res.Refusal('loader_options are unsupported; use the selector')
     try:https_fixture.validate_certificate_case(case)
     except ValueError as e:raise res.Refusal(str(e)) from e
     inputs=input_devices(profile,case)
     serial_patterns(case.get('expected',{}))
     requested=None
-    accept=case_kind(case)==acceptance.KIND
-    normal=(case_kind(case)==NORMAL_BOOT_KIND or accept) and 'browser_download' not in case
+    install=case_kind(case) in (setup_install.KIND,iso_selftest.KIND)
+    if case_kind(case)==setup_install.KIND:setup_install.validate_profile(case,profile)
+    accept=case_kind(case)==acceptance.KIND or install
+    normal=(case_kind(case) in (NORMAL_BOOT_KIND,setup_cd.KIND) or accept) and 'browser_download' not in case
     if normal:
         # No fw_cfg item and no BOOT.CFG probe line: the loader menu times out
         # into a normal boot, as on a physical PC. A profile platform override
@@ -1937,22 +2024,30 @@ def qemu_args(executable,profile,case,run_id,overlay,firmware):
     if not inputs['i8042']:
         require_i8042_off(executable,machine)
         machine+=',i8042=off'
-    cache=case.get('disk_cache','writeback')
+    cache=case.get('disk_cache','writethrough' if install else 'writeback')
     if cache not in ('writeback','writethrough','none','directsync'):raise res.Refusal('unsafe/unknown disk cache mode forbidden')
     disk={'driver':'qcow2','file':{'driver':'file','filename':str(overlay)}}
-    read_fault=case.get('fault',{}).get('event')=='read_aio'
-    if read_fault:
+    # fx-dosclose round 2: armed later by QMP (fault_arm.py), never at open.
+    arm=fault_arm.validate(case) if fault_arm.armed(case) else None
+    if arm and arm['target']=='usb' and not fixture_usb_disks(case):raise res.Refusal('armed USB fault needs a USB fixture')
+    arm_boot=bool(arm) and arm['target']=='boot'
+    read_fault=not arm and case.get('fault',{}).get('event')=='read_aio'
+    if arm_boot:
+        boot_fmt,boot_lower,_=fault_arm.NODES['boot']
+        disk={'driver':'raw','node-name':boot_fmt,'file':{'driver':'qcow2','node-name':boot_lower,'file':disk['file']}}
+    elif read_fault:
         disk={'driver':'raw','file':{'driver':'blkdebug','config':str(overlay.parent/'blkdebug.conf'),'image':disk}}
-    elif case.get('fault'):
+    elif case.get('fault') and not arm:
         disk['file']={'driver':'blkdebug','config':str(overlay.parent/'blkdebug.conf'),
                       'image':{'driver':'file','filename':str(overlay)}}
-    disk_format='raw' if read_fault else 'qcow2'
+    disk_format='raw' if read_fault or arm_boot else 'qcow2'
     if case.get('crash_cut'):
         if cache!='writethrough' or case.get('fault'):raise res.Refusal('gated cut requires writethrough and no injected I/O error')
         disk={'driver':'blkdebug','node-name':'ciuki-cut','image':disk}
         disk_format='blkdebug'
-    drive='file='+('json:'+json.dumps(disk,separators=(',',':')) if case.get('fault') or case.get('crash_cut') else str(overlay))
-    drive_id=',id=ciuki-cut-drive' if case.get('crash_cut') else ''
+    json_drive=(case.get('fault') and (not arm or arm_boot)) or case.get('crash_cut')
+    drive='file='+('json:'+json.dumps(disk,separators=(',',':')) if json_drive else str(overlay))
+    drive_id=',id=ciuki-cut-drive' if case.get('crash_cut') else ',id='+fault_arm.NODES['boot'][2] if arm_boot else ''
     if not normal:selector(request,source,True)
     devices=case.get('device_exceptions',{})
     nic = case.get('devices',{}).get('network') if 'browser_download' in case else devices.get('network')
@@ -1974,6 +2069,11 @@ def qemu_args(executable,profile,case,run_id,overlay,firmware):
           '-monitor','none','-nic','none','-no-shutdown','-S',
           '-drive',drive.replace(',',',,')+',format='+disk_format+',if=ide,index=0,media=disk,cache='+cache+',rerror=report,werror=report'+drive_id,
           '-vga',devices.get('vga',profile['vga']),'-qmp','unix:q,server=on,wait=off']
+    if install:
+        # The install runner owns the target frontend. AHCI must not leave
+        # an implicit IDE system disk alongside the declared SATA disk.
+        position = args.index('-drive')
+        args[position:position + 2] = setup_install.target_args(case, drive, disk_format, cache)
     for index,usb in enumerate(inputs['usb']):
         controller='piix3-usb-uhci' if usb['controller']=='uhci' else 'pci-ohci'
         args+=['-device',f'{controller},id=usb{index}']
@@ -2029,8 +2129,10 @@ def qemu_args(executable,profile,case,run_id,overlay,firmware):
         iops=case['fixtures'][index].get('throttle_iops')
         if iops is not None and (type(iops) is not int or iops<1 or iops>100000):raise res.Refusal('throttle_iops must be an integer 1..100000')
         throttle=f',throttling.iops-total={iops}' if iops else ''
+        usb_drive=f'file=fixture-{index}.img,format=raw,if=none,id=ciuki-usb,cache='+cache
+        if arm and arm['target']=='usb':usb_drive=fault_arm.drive_graph('usb',f'fixture-{index}.img',cache)
         args+=['-device','piix3-usb-uhci,id=ciuki-storage-usb',
-               '-drive',f'file=fixture-{index}.img,format=raw,if=none,id=ciuki-usb,cache='+cache+throttle,
+               '-drive',usb_drive+throttle,
                '-device','usb-storage,id=ciuki-usb-storage,bus=ciuki-storage-usb.0,drive=ciuki-usb']
     for index,fixture in enumerate(case.get('fixtures',[])):
         if optical_fixture(fixture):
@@ -2042,7 +2144,9 @@ def qemu_args(executable,profile,case,run_id,overlay,firmware):
             # backend keeps the name QMP media actions address.
             args+=['-drive',f'file=fixture-{index}.iso,format=raw,if=none,readonly=on,id=ciuki-optical',
                    '-device','ide-cd,drive=ciuki-optical,bus=ide.1,unit=1']
-    if accept:args+=acceptance.qemu_args(case)
+    if accept and not install:args+=acceptance.qemu_args(case)
+    if install:args+=(iso_selftest if case_kind(case)==iso_selftest.KIND else setup_install).qemu_args(case,root,overlay)
+    if case_kind(case)==setup_cd.KIND:args+=setup_cd.optical_args(case,root)
     if case.get('crash_cut'):args=['stdbuf','-oL',*args]
     return args,request
 
@@ -2095,18 +2199,25 @@ def manifest_identity(image):
     return {'path':'unknown','sha256':'unknown','revision':'unknown','dirty':'unknown'}
 
 
+@lifetime.protected_boot
 def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=False,qemu_img='qemu-img',shared_overlay=None,retain_overlay=False,cancel_event=None,lan_sync=None,lan_index=0):
     """Caller holds the common lock. Every failure after creation has result.json."""
     if 'lan_fixture' in case and lan_sync is None:
         raise res.Refusal('authored LAN guest requires the group runner')
     case=json.loads(json.dumps(case))
+    if case_kind(case) in (setup_cd.KIND,setup_install.KIND,iso_selftest.KIND) and image.resolve()!=(root/case['iso']).resolve():
+        raise res.Refusal('Setup evidence must identify the canonical boot ISO')
     host=host or Host();runs=root/'build/test-runs';res.check_budget(runs)
     memory=host.preflight(runs)
     run_id=case.get('_run_id') or secrets.token_hex(4)
     directory=runs/suite/run_id
     if case.get('sweep'): directory /= 'boot-' + str(case.get('_sweep_boot', 1))
+    if case.get('_install_phase'): directory /= 'boot-' + str(case['_install_boot'])
+    if case.get('_iso_phase'): directory /= 'boot-' + str(case['_iso_boot'])
     overlay=shared_overlay or directory/'run.qcow2';fifo=directory/'serial.fifo';gate=directory/'gate'
     unit='ciuki-test-'+run_id+('-boot-'+str(case.get('_sweep_boot',1)) if case.get('sweep') else '')+'.scope';identity=git_identity(root)
+    if case.get('_install_phase'):unit='ciuki-test-'+run_id+'-boot-'+str(case['_install_boot'])+'.scope'
+    if case.get('_iso_phase'):unit='ciuki-test-'+run_id+'-boot-'+str(case['_iso_boot'])+'.scope'
     fixture_server=None;sites_absent=None
     if browser_case(case):
         # The fixture lives for this boot only; its ports enter the QEMU
@@ -2119,13 +2230,17 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             except https_fixture.SitesAbsent as e:sites_absent=str(e)
         fixture_server=https_fixture.FixtureServer(ROOT/'tests/suites/fixtures/f6-browser',sites=sites,
                                                  certificate=case.get('browser_certificate','trusted')).start()
+        lifetime.current_boot().close.append(fixture_server.stop)
         case={**case,'_browser_ports':(fixture_server.http_port,fixture_server.https_port)}
     try:
-        args,request=qemu_args(executable,profile,case,run_id,overlay,firmware)
+        args,request=qemu_args(executable,profile,case,run_id,overlay,firmware,root=root)
     except BaseException:
         if fixture_server:fixture_server.stop()
         raise
-    scoped=['systemd-run','--user','--scope','--unit='+unit,'-p','MemoryMax=1500M','-p','MemorySwapMax=0','--',
+    # 2026-11-28: RuntimeMaxSec ends a guest whose runner died (five acc-t23 guests ran orphaned for 9 hours after
+    # systemd-oomd killed the runner's parent); no single boot of any suite comes near 4 hours.
+    scoped=['systemd-run','--user','--scope','--unit='+unit,'-p','MemoryMax=1500M','-p','MemorySwapMax=0',
+            '-p','RuntimeMaxSec=14400','--',
             sys.executable,str(ROOT/'scripts/test/scope_exec.py'),str(gate),*args]
     result={'schema_version':1,'run_id':run_id,'suite':suite,'probe':case['probe'],'case':case.get('id',case['probe']),'attempt':case.get('attempt',1),'boot_kind':case.get('boot_kind','cold'),
             'utc_start':utc(),'utc_end':None,'outcome':'fail','reason':'incomplete',
@@ -2139,36 +2254,58 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                     'accelerator':profile['accelerator'],'ram_mib':profile['ram_mib'],'profile':profile,
                     'firmware_sha256':sha(firmware),'devices':{'ide':'PIIX',**input_devices(profile,case),'vga':case.get('device_exceptions',{}).get('vga',profile['vga']),
                         'com1':case.get('device_exceptions',{}).get('serial','file'),'audio':case.get('device_exceptions',{}).get('audio',profile.get('audio','none'))}}}
+    if case.get('base_image'):
+        fixture_lineage.attach(result['image'])
     result['build_git_revision']=result['build_manifest']['revision'];result['build_dirty']=result['build_manifest']['dirty']
     if case.get('sweep'):result['sweep_boot']=case.get('_sweep_boot',1)
     actions=Actions(case.get('actions',[]),input_devices(profile,case))
     write_gate=WriteGate(case['crash_cut']['index']) if case.get('crash_cut') else None
+    fault_watch=None   # fx-dosclose round 2: fault armed after a serial marker (fault_arm.py)
     result.update(stimulus={'sha256':digest_json(case.get('actions',[])),'declared':case.get('actions',[]),'observed':[]},
                   fixtures={'sha256':digest_json(case.get('fixtures',[])),'declared':case.get('fixtures',[])},
                   fault=case.get('fault'),cut_point=None,disk_cache_mode=case.get('disk_cache','writeback'),
                   checkers=[],durability_observations=[],patch_manifest=[],marker_manifest=[],digests=[])
     result['operator_confirmation'] = False
     result['operator_confirmation_required'] = case.get('operator_confirmation',False)
-    normal=case_kind(case)==NORMAL_BOOT_KIND
-    accept=case_kind(case)==acceptance.KIND;accept_session=None
+    setup=case_kind(case)==setup_cd.KIND
+    install=case_kind(case) in (setup_install.KIND,iso_selftest.KIND)
+    normal=case_kind(case)==NORMAL_BOOT_KIND or setup
+    accept=case_kind(case)==acceptance.KIND or install;accept_session=None
     win32=case_kind(case) in win32_runner.KINDS;session=None
     # Probe and sweep cases are judged on CIUKI_TEST records; a normal boot on
     # serial milestones and a screendump, with no test request at all.
     result['evidence_kind']=NORMAL_BOOT_KIND if normal else acceptance.KIND if accept else 'ciuki-test-records'
     if win32:result['win32']={'tier':win32_runner.KINDS[case['kind']],'workload':case['win32']['workload'],'scene':case['win32']['scene'],'verdict':None}
+    if setup:result['evidence_kind']=setup_cd.KIND
+    if install:
+        result['evidence_kind']=case_kind(case)
+        result['install_phase']=case.get('_iso_phase',case.get('_install_phase'))
+        result['disk_cache_mode']='writethrough'
     if normal:
         result['normal_boot']={'fw_cfg_request':None,'ciuki_test_records_required':False,
                                'settle_seconds':case['expected']['settle_seconds'],
                                'milestones_required':[name for name,_ in NORMAL_BOOT_MILESTONES],
                                'negative_kinds':sorted({name for name,_ in NORMAL_BOOT_NEGATIVE}|{'repeated_milestone'})}
+        if setup:
+            result['normal_boot']['milestones_required']=case['expected']['serial_contains']
+            result['normal_boot']['negative_kinds']=case['expected']['serial_absent']+['CIUKI_TEST ']
         # The case timeout runs from the loader's source selection.
         result['timeout'].update(basis='loader_source',loader_seconds=NORMAL_BOOT_LOADER_SECONDS,phase='loader')
     directory.mkdir(parents=True,exist_ok=False)
+    owner=lifetime.current_boot();owner.result=result;owner.directory=directory
     launched=None
     dos_capture=None
     process=qmp=cgroup=None;parser=(SweepParser if case.get('sweep') else NormalBootParser if normal else Parser)(run_id,case['probe']);fd=None;dirfd=None;logs=[]
+    if setup:parser=setup_cd.Parser(run_id,case['probe'],case['expected'])
     if accept:
-        if '_dos_gameplay' in case:
+        if install:
+            accept_session=(iso_selftest if case_kind(case)==iso_selftest.KIND else setup_install).Session(case,run_id,directory,root,read_ppm=read_ppm,
+                                                 observe_screen=observe_normal_boot_screen)
+        elif '_update' in case:
+            import update_scenario
+            accept_session=update_scenario.Session(case,run_id,directory,root,read_ppm=read_ppm,
+                                                   observe_screen=observe_normal_boot_screen)
+        elif '_dos_gameplay' in case:
             import dos_gameplay
             accept_session=dos_gameplay.Session(case,run_id,directory,root,read_ppm=read_ppm,
                                                 observe_screen=observe_normal_boot_screen,host=host,image=image,cancel_event=cancel_event)
@@ -2202,6 +2339,10 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
     fullscreen_arms = {}
     normal_shot = directory/'screen.ppm';desktop_at = failure_at = None
     restart_performed=False;expected_resets=0
+    # Disk verdicts require writeback drain, or the explicitly declared media
+    # refusal's absence of destination publication (scripts/test/quiesce.py).
+    drain=quiesce.Drain(case)
+    unexpected=False
     try:
         # f5-17B: pins still pending or an unregistered probe end the case as
         # not_run before an overlay or a fixture image is created.
@@ -2220,8 +2361,17 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             if request != 'f3:title run='+run_id+' title='+title['id']:raise res.Refusal('selector/title mismatch')
             dos_titles.ready(title,json.loads((ROOT/'config/dos-titles.json').read_text()),case['fixtures'][0].get('calibrate',False))
         if cancel_event is not None and cancel_event.is_set():raise EvidenceError('LAN peer failed before fixture staging')
-        if shared_overlay is None:
-            subprocess.run([qemu_img,'create','-f','qcow2','-b',str(image),'-F','raw',str(overlay)],check=True,stdout=subprocess.DEVNULL,timeout=10)
+        if install:
+            if shared_overlay is None:
+                setup_install.create_disk(qemu_img,overlay)
+                if case.get('variant')=='second-disk':setup_install.create_disk(qemu_img,directory/'untouched.qcow2')
+        elif setup:
+            if shared_overlay is not None:raise res.Refusal('Setup cannot share an overlay')
+            lifetime.run([qemu_img,'create','-f','qcow2',str(overlay),str(case['blank_disk_bytes'])],
+                           check=True,stdout=subprocess.DEVNULL,timeout=10)
+            result['blank_disk']={'index':0,'virtual_size':case['blank_disk_bytes'],'sha256_before':setup_cd.zero_sha(case['blank_disk_bytes'])}
+        elif shared_overlay is None:
+            lifetime.run([qemu_img,'create','-f','qcow2','-b',str(image),'-F','raw',str(overlay)],check=True,stdout=subprocess.DEVNULL,timeout=10)
         blkdebug_config(case,overlay.parent)
         if case.get('patches'):
             result['patch_manifest']=patch_overlay(host,image,overlay,directory,case['patches'])
@@ -2231,11 +2381,17 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             if shared_overlay is not None:raise res.Refusal('crash marker is placed only before the first boot')
             result['marker_manifest']=[place_marker(host,overlay,directory,image.stat().st_size,case['preboot_marker'])]
         result['overlay_path']=str(overlay)
+        if install:
+            result['installation_disk']={'path':str(overlay),'format':'qcow2','backing':None,
+                                         'virtual_size':case['blank_disk_bytes'],'sha256_before':sha(overlay)}
         if '_dos_calibrate' in case or '_dos_gameplay' in case or 'dos_install' in case:
             result['dos_calibration_fixture']=accept_session.stage(overlay)
         if case.get('dos_batchpause'):
             import dos_batchpause
             result['dos_batchpause_fixture'] = dos_batchpause.stage(host,image,overlay,directory,root)
+        if case.get('cfgloss'):
+            import cfgloss_fixture   # fx-cfgloss: C:\\CFGLOSS program and Half-Life-like files
+            result['cfgloss_fixture'] = cfgloss_fixture.stage(host,image,overlay,directory,root)
         if case.get('dos_extenders'):
             import dos_extender_matrix
             result['dos_extender_fixture']=dos_extender_matrix.stage(host,image,overlay,directory,root)
@@ -2251,7 +2407,20 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         if 'disk_resize' in case:
             import disk_resize
             result['disk_resize_fixture']=disk_resize.stage(host,case,image,overlay,directory,root,cancel_event)
+        if 'disk_grow' in case:
+            # fx-hlspace: the case's own larger disk (overlay grown, canonical C: extended by the
+            # production resizer) before the first boot; never on a shared overlay.
+            import disk_resize
+            if shared_overlay is not None:raise res.Refusal('disk_grow stages a new run overlay only')
+            result['disk_grow_fixture']=disk_resize.stage_grow(host,case,image,overlay,directory,root,cancel_event)
         result['fixtures']=prepare_fixtures(host,case,directory,image,result['image']['sha256'])
+        if fault_arm.armed(case):
+            spec=fault_arm.validate(case);sector=None
+            if spec['file']:
+                usb=fixture_usb_disks(case)
+                sector=fault_arm.fat_file_sector(fault_arm.image_reader(directory/f'fixture-{usb[0]}.img'),spec['file'])
+            fault_watch=fault_arm.FaultArm(spec,sector)
+            result['fault_arm']=fault_watch.evidence()
         if 'browser_download' in case:
             import browser_download
             result['download_fixture']=browser_download.stage(host,case,image,overlay,directory)
@@ -2266,9 +2435,12 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         if case.get('dos_game'):
             import dos_output
             dos_capture = dos_output.Capture(directory/'audio.fifo')
+            owner.close.append(dos_capture.close)
             accept_session.audio_capture = dos_capture
         os.mkfifo(fifo,0o600);fd=os.open(fifo,os.O_RDWR|os.O_NONBLOCK)
+        owner.close.append(lambda:os.close(fd) if fd is not None else None)
         serial=(directory/'serial.log').open('wb');stderr=(directory/'stderr.log').open('wb');qlog=(directory/'qmp.log').open('wb');logs=[serial,stderr,qlog]
+        owner.close.extend(log.close for log in logs)
         if cancel_event is not None and cancel_event.is_set():raise EvidenceError('LAN peer failed before launch')
         launched=time.monotonic()
         deadline=launched+(NORMAL_BOOT_LOADER_SECONDS if normal else case['timeout'])
@@ -2282,7 +2454,12 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             parser.guest_time.host_origin=launched
         if win32:
             parser.guest_time.host_origin=launched
-        process=host.launch(scoped,directory)
+        drain.guest_time.host_origin=launched
+        scope=[host,unit,None]
+        with lifetime.ownership():
+            owner.scopes.append(scope)
+            process=host.launch(scoped,directory)
+            if process not in owner.processes:owner.processes.append(process)
         os.set_blocking(process.stdout.fileno(),False)
         # The wrapper cannot exec QEMU until both systemd properties and kernel
         # cgroup files are verified. No unrestricted fallback is possible.
@@ -2291,15 +2468,18 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             if cancel_event is not None and cancel_event.is_set():raise EvidenceError('LAN peer failed during scope startup')
             if process.poll() is not None:break
             try:
-                properties,cgroup=host.verify(unit);result['host']['effective_limits']=properties;break
+                properties,cgroup=host.verify(unit);scope[2]=cgroup;result['host']['effective_limits']=properties;break
             except res.Refusal as e:last_error=e;time.sleep(.05)
         else:raise res.Refusal('scope verification deadline: '+str(last_error))
         if cgroup is None:raise res.Refusal('scope failed before limit verification')
         remaining=res.run_budget()-max(res.usage(runs).values())-32*1024**2
         if remaining <= 0:raise res.Refusal('insufficient remaining artifact budget')
         (directory/'file-limit').write_text(str(remaining))
-        gate.write_text('verified')
+        # The scope's waiter polls for the gate and reads it at once: publish it
+        # complete (rename), never as an empty file that is still being written.
+        staged=gate.with_name(gate.name+'.tmp');staged.write_text('verified');os.replace(staged,gate)
         dirfd=os.open(directory,os.O_RDONLY)
+        owner.close.append(lambda:os.close(dirfd) if dirfd is not None else None)
         def collect(source, observe_qmp=True):
             nonlocal pending, armed_stats
             chunk=os.read(source,65536)
@@ -2311,6 +2491,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                     line,pending=pending.split(b'\n',1);line+=b'\n'
                     # fx-hlacc3: a typed private input never reaches the timeline or serial.log.
                     if accept_session is not None and hasattr(accept_session,'redact'):line=accept_session.redact(line)
+                    if drain.needed:drain.observe(line.rstrip(b'\r\n').decode('ascii','backslashreplace'),time.monotonic()-launched)
                     try:record=parser.feed(line)
                     except EvidenceError:
                         # Retain the first malformed controller line for
@@ -2318,6 +2499,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                         serial.write(line[:max(0,serial_cap-serial.tell())]);serial.flush()
                         raise
                     actions.observe(line,record)
+                    if fault_watch:fault_watch.observe(line.decode('ascii','backslashreplace'),time.monotonic()-launched)
                     if session:session.observe(line,record,host_ms())
                     # Application frames are hashed/scanned in full and
                     # retained as bounded head/tail in result.json. The
@@ -2359,17 +2541,20 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
 
         guest_budget = accept or win32 and session.tier == 'titles'
         while True:
+            lifetime.checkpoint()
             now=time.monotonic()
             if cancel_event is not None and cancel_event.is_set():raise EvidenceError('LAN peer failed; stopping guest')
             if download_budget:
                 deadline=download_budget.observe(parser.lines,now,deadline,case['timeout'])
             # Give pending serial bytes one collection turn at the boundary;
             # only payload progress may renew a download's outer budget.
-            if now>=deadline and not download_budget and not guest_budget:
+            if install:setup_install.check_deadline(case,now)
+            if now>=deadline and not download_budget and not guest_budget and not drain.active:
                 result['timeout']['occurred']=True;raise EvidenceError('host monotonic deadline exceeded')
             res.check_budget(runs)
             ready,_,_=select.select([fd,process.stdout.fileno()],[],[],.025)
             for source in ready:collect(source)
+            if setup and qmp:parser.select_menu(qmp)
             if normal and result['timeout']['phase']=='loader' and 'loader_source' in parser.milestones:
                 # NORMAL_BOOT_LOADER_SECONDS: the case budget starts here.
                 loader_after=parser.milestones['loader_source']['host_elapsed_seconds']
@@ -2377,6 +2562,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                 result['normal_boot']['loader_source_after_seconds']=loader_after
             if qmp is None and (directory/'q').exists():
                 qmp=host.connect_qmp(Path('/proc/self/fd')/str(dirfd)/'q',qlog)
+                owner.close.append(qmp.close)
                 version=qmp.greeting['QMP']['version']
                 result['qemu']['version']=version
                 pinned=json.loads((ROOT/'config/toolchain.json').read_text())['qemu_major']
@@ -2391,6 +2577,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                 # Catch ARM received in the same batch before QMP connected.
                 if any(r['event']=='ARM' for r in parser.records) and armed_stats is None:
                     armed_stats=writes(qmp.command('query-blockstats'));result['observed_blockstats_armed']=armed_stats
+            if fault_watch and qmp and fault_watch.step(qmp):result['fault_arm']=fault_watch.evidence()
             # During timeout diagnostics only collect serial; a query-status
             # reply can itself wait ten seconds and overrun the dump window.
             if qmp and not (accept and getattr(accept_session, 'timeout_dump', None) is not None) and not (case.get('sweep') and process.poll() is not None):
@@ -2415,7 +2602,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                 guest_time=parser.guest_time
                 result['timeout'].update(basis='guest-serial-rate',guest_time=guest_time.summary(),
                     deadline_after_seconds=guest_time.deadline(deadline-case['timeout'],case['timeout'])-launched)
-            if expired and not (accept and getattr(accept_session, 'timeout_dump', None) is not None):
+            if expired and not (accept and getattr(accept_session, 'timeout_dump', None) is not None) and not drain.active:
                 result['timeout']['occurred']=True
                 if accept and qmp and not accept_session.done and not accept_session.failed:
                     accept_session.case_timeout(now,qmp)
@@ -2454,7 +2641,8 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                         qmp.command('screendump',{'filename':str(normal_shot)})
                         while select.select([fd],[],[],0)[0]:collect(fd)
                         parser.check(case['expected'])
-                        result['screen']=observe_normal_boot_screen(normal_shot,case['expected'].get('screen',{}))
+                        result['screen']=(setup_cd.observe_screen(normal_shot,case['expected']['screen'],root,read_ppm) if setup else
+                                          observe_normal_boot_screen(normal_shot,case['expected'].get('screen',{})))
                         result['normal_boot']['screendump_after_seconds']=round(time.monotonic()-launched,3)
                         if result['screen']['failures']:
                             raise EvidenceError('normal-boot screen heuristic failed: '+', '.join(result['screen']['failures']))
@@ -2468,6 +2656,12 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                         accept_session.abandon(parser.failure_reason());raise EvidenceError(parser.failure_reason())
                 elif qmp:
                     accept_session.tick(now,qmp)
+                    if install and accept_session.cut:
+                        parser.check(case['expected'])
+                        result['cut_point']=accept_session.cut
+                        host.kill_scope(unit,'SIGKILL')
+                        result['durability_observations'].append({'mode':'guest-termination','device_power_loss':False})
+                        break
                     if accept_session.failed:
                         # DOS InstallSession has no per-step state list (as with timeout_dump)
                         if any(s.get('failure_kind')=='timeout' for s in (getattr(accept_session,'state',None) or [])):
@@ -2476,7 +2670,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                     if accept_session.done:
                         while select.select([fd],[],[],0)[0]:collect(fd)
                         if parser.failure:raise EvidenceError(parser.failure_reason())
-                        break
+                        if drain.ready(now,qmp.events):break
             if case.get('window_screen') and qmp:
                 spec = case['window_screen']
                 arms = [r for r in parser.records if r.get('event')=='ARM' and r.get('action')==spec.get('action','window_screen')]
@@ -2571,7 +2765,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                         expected_resets+=1;qmp.command('system_reset')
                         parser=Parser(run_id,case['probe']);terminal_time=None
                         restart_performed=True;pending=b''
-                    else:
+                    elif drain.ready(now,qmp.events):
                         break
             if process.poll() is not None:
                 if case.get('sweep'):
@@ -2588,6 +2782,8 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             host_resets=sum(1 for e in qmp.events if e.get('event')=='RESET' and e.get('data',{}).get('reason')=='host-qmp-system-reset') if qmp else 0
             if host_resets!=expected_resets:
                 raise EvidenceError(f'host reset count {host_resets} differs from expected {expected_resets}')
+        if fault_watch:
+            result['fault_arm']=fault_watch.evidence();fault_watch.finish()
         if result['outcome']!='not_run':
             if case['expected'].get('serial_patterns'):
                 result['serial_matches']=check_serial_patterns(directory/'serial.log',case['expected'])
@@ -2613,7 +2809,13 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             result['reason']='fixtures_absent';result['fixtures_absent']=str(e)
         elif isinstance(e,win32_runner.Blocked):
             result['reason']=e.kind;result['win32']['blockers']=e.blockers
+    except BaseException:
+        unexpected=True
+        raise
     finally:
+        lifetime.checkpoint()
+        if unexpected:
+            raise  # The outer guard stops owned processes before writing evidence.
         # query-blockstats without query-nodes reports backend counters keyed
         # by device (the NTFS -drive id is ciuki-ntfs). Collect before quit even
         # when parser.check rejects END FAIL; fixture checks need both samples.
@@ -2670,8 +2872,8 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             result['cleanup']['clean']=False
         if qmp:qmp.close()
         if process and process.stdout:process.stdout.close()
-        if fd is not None:os.close(fd)
-        if dirfd is not None:os.close(dirfd)
+        if fd is not None:os.close(fd);fd=None
+        if dirfd is not None:os.close(dirfd);dirfd=None
         for log in logs:log.close()
         if not (directory/'serial.log').exists():(directory/'serial.log').touch()
         if not result['cleanup']['clean']:
@@ -2693,6 +2895,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         result['stimulus']['observed_sha256']=digest_json(actions.observed)
         result['durability_observations'].extend(r for r in parser.records if r.get('group') in ('durability','barrier','persisted'))
         result['observed']=parser.records
+        if drain.needed:result['quiesce']=drain.summary()
         if normal:result['normal_boot'].update(parser.summary())
         for fixture in result['fixtures'].get('manifest',[]):
             if fixture.get('generator')=='xorriso' and fixture.get('path'):
@@ -2775,6 +2978,13 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                     result['crash_overlay']=[{'lba':lba,**host.sector_digest(overlay,directory,lba,1,'qcow2')} for lba in sectors]
             except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as e:
                 result['outcome']='fail';result['reason']=str(e)
+        if setup and overlay.is_file():
+            try:
+                if not result['cleanup']['clean']:raise EvidenceError('Setup disk check requires verified teardown')
+                result['blank_disk']=setup_cd.verify_disk(host,overlay,directory,case['blank_disk_bytes'],qemu_img,sha)
+                if not result['blank_disk']['unchanged']:raise EvidenceError('Setup changed the blank destination disk')
+            except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as e:
+                result['outcome']='fail';result['reason']=str(e)
         if case.get('audio_expectations') and result['outcome'] == 'pass':
             try:
                 if not result['cleanup']['clean']: raise EvidenceError('QEMU must stop before WAV analysis')
@@ -2793,7 +3003,12 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                     if not overlay.is_file():raise EvidenceError('no overlay to inventory')
                     # fx-hlacc3 round 2: `image` is the disk the case ran on (its base_image when set);
                     # such a case is judged on that final disk, not on the run's delta.
-                    delta=win32_inventory.overlay_delta(host,image,overlay,directory,acceptance.disk_probe(case['disk'],case))
+                    # fx-hlspace: a grown run (disk_grow) reads its overlay's C: at the grown extent.
+                    grown=result.get('disk_grow_fixture');extent={}
+                    if grown:
+                        import disk_resize
+                        extent={'after':disk_resize.grown_extent(grown)}
+                    delta=win32_inventory.overlay_delta(host,image,overlay,directory,acceptance.disk_probe(case['disk'],case),**extent)
                 except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as e:
                     delta={'error':str(e)}
                 disk=acceptance.disk_check(case['disk'],delta,case)
@@ -2892,19 +3107,21 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             passing+=[p.name for p in directory.iterdir() if p.name.startswith(('ui-','screen-')) or p.name=='calibration.json']
         if any(f.get('generator')=='dos-title' and f.get('calibrate') for f in case.get('fixtures',[])):
             passing.append('title-captures')
-        if result['outcome']=='pass':
-            for p in directory.iterdir():
-                if p.name not in passing and not (retain_overlay and p==overlay):
-                    if p.is_dir():shutil.rmtree(p)
-                    else:p.unlink()
-            result['artifacts']={k:v for k,v in result['artifacts'].items() if k in passing or (retain_overlay and k=='run.qcow2')}
-        else:
-            for name in ('q','serial.fifo','gate','file-limit'):
-                (directory/name).unlink(missing_ok=True)
-        result['artifacts']={k:v for k,v in result['artifacts'].items() if (directory/k).is_file()}
-        result['retention']={'keep_requested':keep,'passing_files':['result.json',*passing]}
-        (directory/'result.json').write_text(json.dumps(result,indent=2)+'\n')
-        res.prune(directory.parent.parent if case.get('sweep') else directory.parent,max(5,case.get('_prune_keep',5)))
+        with lifetime.ownership():
+            if result['outcome']=='pass':
+                for p in directory.iterdir():
+                    if p.name not in passing and not (retain_overlay and (p==overlay or install and p.name=='untouched.qcow2')):
+                        if p.is_dir():shutil.rmtree(p)
+                        else:p.unlink()
+                result['artifacts']={k:v for k,v in result['artifacts'].items() if k in passing or (retain_overlay and k=='run.qcow2')}
+            else:
+                for name in ('q','serial.fifo','gate','file-limit'):
+                    (directory/name).unlink(missing_ok=True)
+            result['artifacts']={k:v for k,v in result['artifacts'].items() if (directory/k).is_file()}
+            result['retention']={'keep_requested':keep,'passing_files':['result.json',*passing]}
+            (directory/'result.json').write_text(json.dumps(result,indent=2)+'\n')
+            lifetime.complete_boot()
+        res.prune(directory.parent.parent if case.get('sweep') or install else directory.parent,max(5,case.get('_prune_keep',5)))
     return result,directory
 
 
@@ -3032,6 +3249,16 @@ def check_overlay(host,overlay,directory,checks,result):
 
 
 def run_case(root,suite,case,profile,image,executable,firmware,host=None,keep=False,qemu_img='qemu-img'):
+    if case_kind(case)==iso_selftest.KIND:
+        return iso_selftest.run_case(root,suite,case,profile,image,executable,firmware,
+                                    host or Host(),keep,qemu_img,_run_boot,sha)
+    if case_kind(case)==setup_install.KIND:
+        return setup_install.run_case(root,suite,case,profile,image,executable,firmware,
+                                      host or Host(),keep,qemu_img,_run_boot,sha)
+    if case_kind(case)==acceptance.KIND and 'update' in case and '_update' not in case:
+        import update_scenario
+        return update_scenario.run_case(root,suite,case,profile,image,executable,firmware,
+                                        host or Host(),keep,qemu_img,_run_boot,sha)
     if 'guests' in case:
         if 'lan_live' in case:
             import lan_live
@@ -3115,7 +3342,7 @@ def run_sweep(root, suite, case, profile, image, executable, firmware, host=None
     sequence = []; ended = False; number = 1; result = None
     directory = parent / 'boot-1'
     try:
-        subprocess.run([qemu_img,'create','-f','qcow2','-b',str(image),'-F','raw',str(shared)],
+        lifetime.run([qemu_img,'create','-f','qcow2','-b',str(image),'-F','raw',str(shared)],
                        check=True,stdout=subprocess.DEVNULL,timeout=10)
         for number in range(1, maximum + 1):
             selected = {**case, '_run_id':run_id, '_sweep_boot':number}
@@ -3161,14 +3388,15 @@ def select_cases(suite, identities):
     if not identities:
         return suite
     # fx-accept: any case of an acceptance suite (acc-t23) may be run alone.
-    if not suite.get('acceptance') and any(c.get('kind') not in win32_runner.KINDS for c in suite['cases'] if not c.get('_smoke')):
-        raise res.Refusal('--case currently supports only Win32 acceptance tiers and acceptance suites')
+    if not suite.get('acceptance') and any(c.get('kind') not in (*win32_runner.KINDS,setup_cd.KIND,setup_install.KIND,iso_selftest.KIND) for c in suite['cases'] if not c.get('_smoke')):
+        raise res.Refusal('--case currently supports only Win32 acceptance tiers, acceptance suites and real Setup')
     missing = set(identities) - {c.get('id') for c in suite['cases']}
     if missing:
         raise res.Refusal('unknown suite case: ' + ', '.join(sorted(missing)))
     return {**suite, 'cases': [c for c in suite['cases'] if c.get('_smoke') or c.get('id') in identities]}
 
 
+@lifetime.protected_main
 def main(argv=None):
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--physical-capture',type=Path,action='append',default=[])
@@ -3183,6 +3411,7 @@ def main(argv=None):
         if options.image_sha256 and (not options.physical_capture or not re.fullmatch('[0-9a-f]{64}',options.image_sha256)):
             raise res.Refusal('--image-sha256 requires physical capture and 64 lowercase hex digits')
         if not all(c.isalnum() or c in '-_' for c in options.suite):raise res.Refusal('invalid suite name')
+        lifetime.set_summary(ROOT/'build/test-runs'/options.suite/'summary.json',options.suite)
         suite=select_cases(load_suite(options.suite), options.case)
         if options.win32_play_reference:
             selected = [c for c in suite['cases'] if not c.get('_smoke')]
@@ -3223,16 +3452,29 @@ def main(argv=None):
                 return 0 if complete and all(r['outcome']=='pass' for r in summary) else 1
             host_evidence=None
             if suite.get('host_tests') or options.suite in ('all','f2-all') or options.suite.startswith(('f1-','f2-','f3-','f4-','f5-','f6-')):
-                started=time.monotonic()
-                checked=subprocess.run([sys.executable,'-m','unittest','discover','-s','tests/host','-v'],cwd=ROOT,capture_output=True,timeout=2400,  # host discovery: 530 tests take about 15 min alone (2026-10-14), more under load
-                                       env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1'})
-                output=checked.stdout+checked.stderr
-                if len(output)>res.LOG_CAP:raise res.Refusal('host fixture evidence exceeds log cap')
-                print(output.decode(errors='replace'),end='',flush=True)
-                host_evidence={'outcome':'pass' if checked.returncode==0 else 'fail','returncode':checked.returncode,
-                               'duration_seconds':time.monotonic()-started,'output_sha256':hashlib.sha256(output).hexdigest(),
-                               'fixture_outcomes':output.decode(errors='replace')}
-                if checked.returncode:raise res.Refusal('host runner prerequisite failed')
+                # fx-hostprereq: on a clean HEAD the PASS host-sweep record of that commit
+                # (`make test-host`, a superset of this discovery) is the host evidence.
+                host_evidence,unused=host_sweep_evidence(ROOT)
+                if host_evidence is not None:
+                    print('HOST: %s %s (sha256 %s, source commit %s, recorded %s%s) replaces unittest discovery'%(
+                          host_evidence['source'],host_evidence['record'],host_evidence['record_sha256'],host_evidence['source_commit'],
+                          host_evidence['recorded_at'],
+                          ', swept on %s, carry %s'%(host_evidence['swept_commit'],host_evidence['carry']) if 'carry' in host_evidence else ''),flush=True)
+                else:
+                    print('HOST: no usable host-sweep record ('+unused+'); running unittest discovery',flush=True)
+                    started=time.monotonic()
+                    try:
+                        checked=lifetime.run([sys.executable,'-m','unittest','discover','-s','tests/host','-v'],cwd=ROOT,capture_output=True,timeout=HOST_DISCOVERY_TIMEOUT,
+                                               env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1'})
+                    except subprocess.TimeoutExpired as error:
+                        raise res.Refusal(str(error)+'\n'+HOST_SWEEP_ALTERNATIVE) from error
+                    output=checked.stdout+checked.stderr
+                    if len(output)>res.LOG_CAP:raise res.Refusal('host fixture evidence exceeds log cap')
+                    print(output.decode(errors='replace'),end='',flush=True)
+                    host_evidence={'outcome':'pass' if checked.returncode==0 else 'fail','returncode':checked.returncode,
+                                   'duration_seconds':time.monotonic()-started,'output_sha256':hashlib.sha256(output).hexdigest(),
+                                   'fixture_outcomes':output.decode(errors='replace')}
+                    if checked.returncode:raise res.Refusal('host runner prerequisite failed')
             image=(options.image or ROOT/'build/f0/ciukios.img').resolve()
             if not image.is_file():raise res.Refusal('canonical image missing; QEMU/physical runner qualification not_run')
             executable=shutil.which('qemu-system-i386')
@@ -3256,6 +3498,9 @@ def main(argv=None):
                 if case.get('selector','').startswith(('f1:','f2:','f3:','f4:','f5:','f6:')) and profile.get('icount')!='shift=1,sleep=on':raise res.Refusal('F1/F2/F3/F4/F5/F6 evidence requires pinned icount profile')
                 if options.suite!='f0-smoke' and profile['accelerator']!='tcg' and not case.get('_smoke'):raise res.Refusal('CPU correctness evidence requires TCG')
                 case_image=image
+                if case_kind(case) in (setup_cd.KIND,setup_install.KIND,iso_selftest.KIND):
+                    case_image=(ROOT/case['iso']).resolve()
+                    if not case_image.is_file():raise res.Refusal('canonical Setup ISO missing')
                 if accept_suite and case.get('base_image'):
                     # fx-hlacc3: a case that starts from its own disk image (acc-hl-play:
                     # Half-Life installed); absent, the case is not run.

@@ -10,6 +10,16 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class UniChromeTests(unittest.TestCase):
+    def test_operational_ddx_lifecycle(self):
+        # Native register algorithms remain unit-tested below. Production
+        # activation moved to the complete DDX; exercise that real adapter,
+        # never a successful replacement callback in the legacy fixture.
+        import importlib.util
+        path=ROOT/'tests/host/test_openchrome_ddx.py'
+        spec=importlib.util.spec_from_file_location('openchrome_owner_tests',path)
+        module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+        module.OpenChromeDdxTests('test_kernel_owner').test_kernel_owner()
+
     def test_registers_and_lifecycle(self):
         folder = ROOT / 'build/host'
         folder.mkdir(parents=True, exist_ok=True)
@@ -55,7 +65,7 @@ class UniChromeTests(unittest.TestCase):
                     self.assertNotRegex(disassembly, r'\b(?:xmm\d|mm[0-7]|fld|fst|fadd|fmul|fdiv)\b')
             self.assertEqual(len(symbols), len(set(symbols)))
             self.assertEqual(set(symbols), {'uc_engine_init', 'uc_engine_quarantine',
-                                          'uc_engine_probe', 'uc_pci_supported', 'unichrome_driver',
+                                          'uc_engine_probe', 'uc_engine_quiesce', 'uc_pci_supported', 'unichrome_driver',
                                           'uc3d_chip_class', 'uc3d_framebuffer_format', 'uc3d_fixed_ieee', 'uc3d_surface_layout',
                                           'uc3d_texture_layout', 'uc3d_heap_candidate', 'uc3d_verify',
                                           'uc3d_target_packet', 'uc3d_texture_packet', 'uc3d_triangle_packet',
@@ -65,12 +75,15 @@ class UniChromeTests(unittest.TestCase):
                                           'uc3d_probe_minimum','uc3d_probe_precision','uc3d_probe_fullsize',
                                           'uc3d_boot_diagnostic','uc3d_desktop_presented','uc3d_owner_stop',
                                           'uc3d_owner_prepare','uc3d_owner_attach',
+                                          'uc3d_media_enter','uc3d_media_leave',  # same fbdev presenter without a Mesa heap
                                           'uc3d_owner_admission_pending',  # fx-glqual: render3d_backend.admission_pending
                                           'uc3d_mesa_call','uc3d_mesa_submit','uc3d_mesa_initialize','uc3d_mesa_retire',
                                           'uc3d_mesa_transfer','uc3d_mesa_present','uc3d_mesa_present_plane',
+                                          'uc3d_mesa_present_rects',  # fx-gpuhist round 24: mesa_owner.c present_window
                                           'uc3d_precision_gate',
                                           'unichrome_module_exit','unichrome3d_module_release',  # fx-kmod K2: exit
-                                          'uc3d_probe_join'})  # fx-kmod K2 (lane unbind): the probe worker's join
+                                          'uc3d_probe_join',  # fx-kmod K2 (lane unbind): the probe worker's join
+                                          'uc_engine_retrace'})  # fx-recland: one retrace wait, engine.c and ddx.c's failed-lifetime home
         builder = (ROOT / 'scripts/build_kernel.py').read_text()
         for name in ('unichrome/engine.c', 'unichrome/driver.c', 'unichrome/unichrome3d.c'):
             self.assertIn('"' + name + '"', builder)

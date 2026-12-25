@@ -215,12 +215,13 @@ static DWORD sample(const struct w32_dib *s, int sx, int sy, int sw, int sh,
   }
   return color;
 }
-BOOL gdi_dib_blt_covered(struct w32_dib *d, int dx, int dy, int dw, int dh,
+BOOL gdi_dib_blt_written(struct dc *owner, struct w32_dib *d, int dx, int dy, int dw, int dh,
                  const struct w32_dib *source, int sx, int sy, int sw, int sh,
                  unsigned rop, unsigned mode, const struct w32_dib *pattern,
                  POINT org, DWORD solid, int64_t transparent,
                  int (*clip)(void *, int, int), void *opaque,
                  const struct w32_dib *coverage) {
+  GDI_WRITE(owner);
   if (!w32_dib_validate(d) || mode < 1 || mode > 4 || rop > 255 ||
       !valid_extent(dx) || !valid_extent(dy) || !valid_extent(dw) ||
       !valid_extent(dh) || !valid_extent(sx) || !valid_extent(sy) ||
@@ -320,12 +321,23 @@ BOOL gdi_dib_blt_covered(struct w32_dib *d, int dx, int dy, int dw, int dh,
                       ? converted
                       : w32_gdi_rop3(rop, p, converted, w32_dib_raw(d, x, y));
       w32_dib_put(d, x, y, out);
+      gdi_write_pixel(&written,x,y);
     }
   if (snapshot)
     gdi_free(snapshot, s->size);
   if (pattern_snapshot)
     gdi_free(pattern_snapshot, pattern->size);
   return 1;
+}
+
+BOOL gdi_dib_blt_covered(struct w32_dib *d, int dx, int dy, int dw, int dh,
+                 const struct w32_dib *source, int sx, int sy, int sw, int sh,
+                 unsigned rop, unsigned mode, const struct w32_dib *pattern,
+                 POINT org, DWORD solid, int64_t transparent,
+                 int (*clip)(void *, int, int), void *opaque,
+                 const struct w32_dib *coverage) {
+  return gdi_dib_blt_written(0,d,dx,dy,dw,dh,source,sx,sy,sw,sh,rop,mode,
+      pattern,org,solid,transparent,clip,opaque,coverage);
 }
 
 BOOL w32_dib_blt(struct w32_dib *d, int dx, int dy, int dw, int dh,
@@ -455,22 +467,30 @@ static unsigned destination_layout(const struct w32_dib *d) {
  * every call site, so each instance is a straight loop. */
 static inline __attribute__((always_inline)) void
 copy_row(const struct gdi_dib_copy *c, int y, int left, int right, unsigned sl,
-         unsigned dl) {
+         unsigned dl, unsigned index_bits, int identity) {
   const struct w32_dib *s = c->s;
   struct w32_dib *d = c->d;
   int j = y - c->dy;
   int py = c->sy + (c->sh == c->dh ? j : j * c->sh / c->dh);
   const uint8_t *srow = row(s, py);
-  unsigned db = d->bpp / 8, sb = s->bpp / 8;
+  unsigned db = dl == D_565 || dl == D_555 ? 2 : dl == D_X8888 ? 4 : dl == D_888 ? 3 : d->bpp / 8;
+  unsigned sb = sl == S_565 || sl == S_555 ? 2 : sl == S_X888 ? 4 : sl == S_888 ? 3 : s->bpp / 8;
   uint8_t *dp = row(d, y) + (unsigned)left * db;
-  int identity = c->sw == c->dw;
-  int px = c->sx + (left - c->dx);
+  /* Exact nearest-neighbour mapping, including clipped starts. Divide once
+   * per row, then step the quotient/remainder. AVI stretching used to do
+   * an integer divide at every destination pixel (boot 176, tid 90). */
+  int offset = left - c->dx, step = 1, rem = 0, carry = 0;
+  int px = c->sx + offset;
+  if (!identity) {
+    step = c->sw / c->dw;
+    rem = c->sw % c->dw;
+    px = c->sx + offset * c->sw / c->dw;
+    carry = offset * c->sw % c->dw;
+  }
   for (int x = left; x < right; x++, dp += db) {
-    if (!identity)
-      px = c->sx + (x - c->dx) * c->sw / c->dw;
     DWORD v, rgb = 0;
     if (sl == S_INDEX) {
-      unsigned sbpp = s->bpp;
+      unsigned sbpp = index_bits ? index_bits : s->bpp;
       DWORD index = sbpp == 8   ? srow[px]
                     : sbpp == 4 ? (DWORD)(srow[px >> 1] >> ((1 - (px & 1)) * 4)) & 15
                                 : (DWORD)(srow[px >> 3] >> (7 - (px & 7))) & 1;
@@ -526,13 +546,32 @@ copy_row(const struct gdi_dib_copy *c, int y, int left, int right, unsigned sl,
       dp[0] = (uint8_t)v;
     else
       store_px(dp, d->bpp, v, c->mask);
-    px++;
+    px += step;
+    if (!identity) {
+      carry += rem;
+      if (carry >= c->dw) { carry -= c->dw; px++; }
+    }
   }
 }
 #define COPY_CASE(S, D)                                                       \
   case (S) * 8 + (D):                                                          \
-    for (int y = top; y < bottom; y++)                                         \
-      copy_row(c, y, left, right, (S), (D));                                   \
+    if (c->sw == c->dw) {                                                     \
+      for (int y = top; y < bottom; y++)                                      \
+        copy_row(c, y, left, right, (S), (D), 0, 1);                           \
+    } else {                                                                 \
+      for (int y = top; y < bottom; y++)                                      \
+        copy_row(c, y, left, right, (S), (D), 0, 0);                           \
+    }                                                                        \
+    return;
+#define COPY_INDEX_CASE(D)                                                    \
+  case S_INDEX * 8 + (D):                                                     \
+    if (c->s->bpp == 8 && c->sw == c->dw) {                                   \
+      for (int y = top; y < bottom; y++)                                      \
+        copy_row(c, y, left, right, S_INDEX, (D), 8, 1);                       \
+    } else {                                                                 \
+      for (int y = top; y < bottom; y++)                                      \
+        copy_row(c, y, left, right, S_INDEX, (D), 0, c->sw == c->dw);           \
+    }                                                                        \
     return;
 /* Copy the destination pixels of R (inside the prepared destination
  * rectangle and the destination surface). */
@@ -549,18 +588,74 @@ void gdi_dib_copy_rect(void *opaque, const RECT *r) {
   if (bottom > (int)d->height) bottom = (int)d->height;
   if (left >= right || top >= bottom)
     return;
+  int conversion __attribute__((cleanup(gdi_conversion_end))) =
+      (uint64_t)(right-left)*(bottom-top)>=4096 ? gdi_conversion_begin(0) : -1;
+  /* Fully packed, identical layouts need no channel decode or masked
+   * destination read. Keep XRGB8888's alpha and XRGB1555's reserved bit on
+   * the existing row path. prepare() already excluded overlapping storage.
+   * Wine 10.0 dibdrv/primitives.c copy_rect_16/copy_rect_24 does the same
+   * row transfer for an unstretched SRCCOPY. */
+  if (c->kind == 2 && c->dw == c->sw && c->dh == c->sh &&
+      ((d->bpp == 16 && c->mask == 0xffffu) ||
+       (d->bpp == 24 && c->mask == 0xffffffu))) {
+    unsigned bytes = d->bpp / 8;
+    for (int y = top; y < bottom; y++)
+      __builtin_memcpy(row(d,y)+(unsigned)left*bytes,
+          row(c->s,c->sy+y-c->dy)+(unsigned)(c->sx+left-c->dx)*bytes,
+          (unsigned)(right-left)*bytes);
+    return;
+  }
+  /* Wine 10 dibdrv convert_to_16, indexed input. Each high/low nibble
+   * pair selects two translated pixels. No masked bits or partial pairs. */
+  if (gdi_wine_engine && c->kind == 1 && c->s->bpp == 4 &&
+      d->bpp == 16 && c->mask == 0xffff && c->dw == c->sw && c->dh == c->sh &&
+      !((c->sx + left - c->dx) & 1) && !((right - left) & 1) &&
+      (uint64_t)(right - left) * (bottom - top) >= 4096) {
+    DWORD pairs[256];
+    for (unsigned i = 0; i < 256; i++)
+      pairs[i] = c->table[i >> 4] | (c->table[i & 15] << 16);
+    for (int y = top; y < bottom; y++) {
+      const uint8_t *in = row(c->s, c->sy + y - c->dy) + (c->sx + left - c->dx) / 2;
+      uint8_t *out = row(d, y) + left * 2;
+      for (int x = 0; x < (right - left) / 2; x++)
+        __builtin_memcpy(out + 4 * x, &pairs[in[x]], 4);
+    }
+    return;
+  }
+  if (gdi_wine_engine) {
+    struct wine_dib to = wine_of(d), from = wine_of(c->s);
+    struct wine_rect clip = {left, top, right, bottom};
+    /* Some indexed stretches re-encode duplicate palette entries. Only
+     * an identity translation may hand raw indices to stretch_row_8. */
+    unsigned i = 0;
+    if (to.bpp == 8 && from.bpp == 8)
+      while (i < 256 && c->table[i] == i) i++;
+    if ((to.bpp != 8 || i == 256) &&
+        wine_dib_copy(&to, &clip, c->dx, c->dy, c->dw, c->dh,
+                      &from, c->sx, c->sy, c->sw, c->sh))
+      return;
+  }
   unsigned sl = source_layout(c), dl = destination_layout(d);
   switch (sl * 8 + dl) {
-    COPY_CASE(S_INDEX, D_X8888)
-    COPY_CASE(S_INDEX, D_565)
-    COPY_CASE(S_INDEX, D_555)
-    COPY_CASE(S_INDEX, D_888)
-    COPY_CASE(S_INDEX, D_8)
+    COPY_INDEX_CASE(D_X8888)
+    COPY_INDEX_CASE(D_565)
+    COPY_INDEX_CASE(D_555)
+    COPY_INDEX_CASE(D_888)
+    COPY_INDEX_CASE(D_8)
     COPY_CASE(S_565, D_X8888)
     COPY_CASE(S_555, D_X8888)
     COPY_CASE(S_X888, D_565)
     COPY_CASE(S_X888, D_555)
     COPY_CASE(S_888, D_X8888)
+    /* fx-hltrain: 24-bit sources on a 16-bit screen (the launcher's intro
+     * videos and bitmaps on the RGB565 resident primary went through
+     * raw_rgb/w32_dib_encode calls per pixel: trial upd13h, "[3d] prof
+     * pid=26 ... 703b3000:225,703b1000:200" of 1067 samples a second while
+     * the intro played), and 16-bit sources on a 24-bit DIB. */
+    COPY_CASE(S_888, D_565)
+    COPY_CASE(S_888, D_555)
+    COPY_CASE(S_565, D_888)
+    COPY_CASE(S_555, D_888)
     COPY_CASE(S_X888, D_888)
     COPY_CASE(S_565, D_555)
     COPY_CASE(S_555, D_565)
@@ -571,8 +666,8 @@ void gdi_dib_copy_rect(void *opaque, const RECT *r) {
   default: /* exact, through raw_rgb/w32_dib_encode or the index table */
     for (int y = top; y < bottom; y++)
       if (sl == S_INDEX)
-        copy_row(c, y, left, right, S_INDEX, D_ANY);
+        copy_row(c, y, left, right, S_INDEX, D_ANY, 0, c->sw == c->dw);
       else
-        copy_row(c, y, left, right, S_ANY, D_ANY);
+        copy_row(c, y, left, right, S_ANY, D_ANY, 0, c->sw == c->dw);
   }
 }

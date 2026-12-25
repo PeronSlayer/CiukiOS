@@ -38,26 +38,26 @@ TEXTAREA_SCREENS = {
 # fx-redsui (2026-11-24): cn-open-root, cn-open-tests and cn-save-page re-pinned for fx-uismall's Look in text (Windows drive
 # path C:\ and C:\system\tests instead of / and /system/tests); pixel diff confined to the Look in field, reviewed.
 APP_SCREENS = {
-    'cn-about.xrgb': 'de423649ddeedb3807983783ba540cb28d6cc872194e40013dccc0fed252e061',
+    'cn-about.xrgb': '6c8798646ce2dcb8700bc25f1c036377f549b5b051e264e83fc160c572745d63',
     'cn-bold.xrgb': 'dbb6e00d030ec73460eb09788b033173f87782a6c1075aeeead4aec5d559f976',
-    'cn-context.xrgb': 'f94b8ed1d6e07a689eebf6b8e0570fd19558d99c463c63053b5f7a0044359e3c',
+    'cn-context.xrgb': '8df49737a9a6e98901ce671cb48bc3f8774593ffa8623bcf8086dd3ccbe9859e',
     'cn-empty.xrgb': 'b52ffcdab84e440cf0fbfa9bafcd0cdfa9c62d057bd4f843f234ddfe09e00c2b',
     'cn-find-bar.xrgb': 'a5af37d9af11844197747713e95dc76df37189379867e7d695e95092a4d3960e',
-    'cn-format-menu.xrgb': 'd19a5699eda567fe5560bc60dd68caf4c636a78756b2971ffc8c44990c2b6d4c',
-    'cn-help.xrgb': 'e89781b5f31fd40b0c90dde5bca927fcb4b4874995b10194b5ce31d57a2b5630',
-    'cn-limit.xrgb': '200981da8810de5f08368d9ec8990eb5c544fbb571cd4f8bbd0b001e70bff88d',
-    'cn-menu-edit.xrgb': '1e116d6bf0b76ed52d7f28cfd1bfcb01bb61e6685605e46c80f7b1ece428f962',
-    'cn-menu-file.xrgb': 'aa7f03af0d6eb8fcda0259fb26ad7964c968b1e5b340411c3ec033025bf25781',
-    'cn-open-root.xrgb': '61739471d3b904c74fc64861dcf28be5d5d6a19f48e406902ad113f8b9485f46',
-    'cn-open-tests.xrgb': 'b21ed5127904b0f4dc2ac509bd0a34f822375866ba0f0385a5a0513143c00be0',
-    'cn-prompt-changes.xrgb': '1dac23bc0dcb2c31e1361d83e7b411362324f26dae3a7e4f076b07e4a65168a2',
+    'cn-format-menu.xrgb': '21a695c029d5759197a2e6160d6cf33e4d5f2e043afe3c2b3bdaa4985b1193a1',
+    'cn-help.xrgb': 'ca1b2d2d40956cba20b9e83b606bb83361d5e51f5c66764a2f80fbf1bdad4d41',
+    'cn-limit.xrgb': '00b37d1d43a6ceae9ce6eb478e64a8112511754be0d37de3809b79d0b798e986',
+    'cn-menu-edit.xrgb': 'ffd6ab664ebcba947b10a8425ca7bbc90c1c99ea472333314b12fbafdf238c9f',
+    'cn-menu-file.xrgb': '12304c2f249788d01775e791ace4c43300737b557147e070c0a5abd46e737ac8',
+    'cn-open-root.xrgb': 'a535d70686a718674ac5a50f84a7b29e955859ff04952187f94af20dd487c109',
+    'cn-open-tests.xrgb': 'b7c8774e32fc243500de49ab7db9692ae22cc4a82efc128d322b4e8cbf25833f',
+    'cn-prompt-changes.xrgb': '2e170988347a237ac455c2c670e0c6a37df200b346cd646dff2d2467ff14b6b4',
     'cn-replace-bar.xrgb': 'e22438d04e292f8978f030a345f0d24c1c34eb43ed6e8986055d87312e52d912',
-    'cn-save-page.xrgb': '8455277e988de2f3eb30fa260c289124be8bf84394d2c2fa535e5b1ae41c1001',
+    'cn-save-page.xrgb': '3e4ab5db2794d44378cba99015a13f06f32ea2224149917ccc434f6290e973fc',
     'cn-saved.xrgb': 'c31ebaddb8dc2b5f791cee0cfc693a942fafa3e1e12902490bb1ceb7198da3a5',
     'cn-scrolled-bars.xrgb': '06804b6ef253b27c12cf0f48b6ab0ff63faa3d073d9b13cde8a9e938be7ab366',
     'cn-status-hidden.xrgb': '7b12865ddbc38c28518557e9b58151831dc6a27b5dd376c1443217dd7b2380ff',
     'cn-typed.xrgb': '0c9bfefa5c1cf6a2e6fd6c0f2016b8d8431f2fbf87d5f2ec0cb5cfb11ea03992',
-    'cn-wordpad-offer.xrgb': 'a4839957925d14584d1ab79d7ec79983fa85aa5753d3c42314c4a473457d05a6',
+    'cn-wordpad-offer.xrgb': 'c537127d82416db10e17fa04ce591005dbff52febb6c0cb4f701c3f096f07493',
     'cn-wrapped.xrgb': '945e6aed942540b9910e104d1a0888b9bc2effe444d7f18c0812e017ae3142cf',
 }
 # Digests the guest prints for the QEMU case (FNV-1a 32 of the 640x440 surface), derived on the
@@ -228,7 +228,7 @@ class CiuknoteTests(unittest.TestCase):
         # Disk Management belongs to the existing System Tools group, so it adds no Programs row.
         # areatest (fx-area-selftest, 04c07c1ae) is installed but hidden in shell.c: it adds no Programs row, and as
         # a program outside the known groups it would only count toward Developer, which other programs already show.
-        expected = ["areatest", "briefcase", "calc", "charmap", "ciukide", "ciuknote", "clipbrd", "clock", "control", "dcc", "demo", "diskmaint", "diskmgmt", "dosbox", "files", "freecell", "gfxdemo", "hearts", "hello", "help", "hwreport", "libc_smoke", "logview", "lua", "mail", "mines", "mixer", "mplayer", "msconfig", "music", "netshare", "paint", "printers", "quickview", "recorder", "regedit", "resmeter", "scandisk", "schedtask", "sectest", "serial", "solitaire", "sysinfo", "sysmon", "tasks", "tcc", "telnet", "terminal", "update", "viewer", "welcome", "wordpad"]
+        expected = ["areatest", "briefcase", "calc", "charmap", "ciukide", "ciuknote", "clipbrd", "clock", "control", "dcc", "diskmaint", "diskmgmt", "dosbox", "files", "freecell", "hearts", "help", "hwreport", "logview", "lua", "mail", "mines", "mixer", "mplayer", "msconfig", "music", "netshare", "paint", "printers", "quickview", "recorder", "regedit", "resmeter", "scandisk", "schedtask", "serial", "solitaire", "sysinfo", "sysmon", "tasks", "tcc", "telnet", "terminal", "update", "viewer", "welcome", "wordpad"]
         self.assertEqual(programs, expected,
                          "the image's /Programs changed: check the Programs submenu rows of the desktop cases")
         menu = load("note_shell_menu", ROOT / "tests/host/desktop/shell_menu.py")

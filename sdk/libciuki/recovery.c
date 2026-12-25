@@ -145,6 +145,32 @@ int ciuki_update(struct ciuki_update_job *job)
     job->version = CIUKI_UPDATE_VERSION; job->size = sizeof(*job);
     return call(CIUKI_RECOVERY_UPDATE, job, sizeof(*job));
 }
+/* fx-updatedist: the download cache (abi.h CIUKI_RECOVERY_UPDATE_CACHE). */
+int ciuki_update_cache(struct ciuki_update_cache *job)
+{
+    if (!job) { errno = EINVAL; return -1; }
+    job->version = CIUKI_UPDATE_CACHE_VERSION; job->size = sizeof(*job);
+    return call(CIUKI_RECOVERY_UPDATE_CACHE, job, sizeof(*job));
+}
+/* fx-updatedist round 7: a file of the SYSTEM-only C:\SYSTEM\UPDATE, read
+ * by the kernel (op UPDATE_CACHE READ). */
+int ciuki_update_read(const char *name, void *buffer, size_t capacity, size_t *got, uint32_t *total, uint32_t *written_utc)
+{
+    if (got) *got = 0;
+    if (total) *total = 0;
+    if (written_utc) *written_utc = 0;
+    struct ciuki_update_cache job;
+    memset(&job, 0, sizeof(job));
+    size_t n = name ? strlen(name) : sizeof(job.name);
+    if (n >= sizeof(job.name) || !buffer || !capacity || capacity > CIUKI_UPDATE_CACHE_FEED_MAX) { errno = EINVAL; return -1; }
+    memcpy(job.name, name, n + 1);
+    job.action = CIUKI_UPDATE_CACHE_READ; job.data = CU_PTR(buffer); job.length = (uint32_t)capacity;
+    if (ciuki_update_cache(&job)) return -1;
+    if (got) *got = job.held < capacity ? job.held : capacity;
+    if (total) *total = job.total;
+    if (written_utc) *written_utc = job.offset;
+    return 0;
+}
 int ciuki_sfc_restore(const char *path, const char *source)
 {
     struct ciuki_sfc_restore r;

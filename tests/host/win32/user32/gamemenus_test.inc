@@ -20,6 +20,7 @@
 static uint8_t gm_scanout[2048 * 4 * 768];
 static DWORD gm_scanout_pitch, gm_scanout_bpp, gm_scanout_w, gm_scanout_h;
 static UINT gm_scanout_frames;
+static void (*gm_frame_hook)(void); /* fx-hlmenu4: every applied FRAME */
 static void gm_scanout_frame(const struct ciuki_w32_display_args *r) {
   if (!gm_scanout_pitch || !r->address)
     return;
@@ -32,6 +33,8 @@ static void gm_scanout_frame(const struct ciuki_w32_display_args *r) {
     memcpy(gm_scanout + row * gm_scanout_pitch + x * (gm_scanout_bpp / 8),
            src + row * gm_scanout_pitch + x * (gm_scanout_bpp / 8), w * (gm_scanout_bpp / 8));
   gm_scanout_frames++;
+  if (gm_frame_hook)
+    gm_frame_hook();
 }
 static uint32_t gm_scan(LONG x, LONG y) {
   const uint8_t *p = gm_scanout + y * gm_scanout_pitch + x * (gm_scanout_bpp / 8);

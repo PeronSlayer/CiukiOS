@@ -96,6 +96,8 @@ static unsigned backend_failure_logs;
 static char backend_failure_record[256];
 static unsigned analog_warning_logs, response_warning_logs;
 static unsigned cold_reset_logs, qemu_reset_logs;
+/* fx-vmac97: the whole-source owner's probe-step and channel-reset records. */
+static char audioroute_probe_record[256], audioroute_reset_record[256];
 static bool slow_playback_log;
 static bool serial_is_buffered;
 void klog(const char *fmt, ...)
@@ -117,6 +119,8 @@ void klog(const char *fmt, ...)
     if(strstr(audio_log,"result=analog_warning_accepted"))response_warning_logs++;
     if(strstr(audio_log,"reset=cold "))cold_reset_logs++;
     if(strstr(audio_log,"reset=qemu_model "))qemu_reset_logs++;
+    if(!strncmp(audio_log,"[audio] audioroute probe ",25))strcpy(audioroute_probe_record,audio_log);
+    if(!strncmp(audio_log,"[audio] audioroute channel_reset ",33))strcpy(audioroute_reset_record,audio_log);
 }
 void klog_periodic(const char *fmt, ...)
 {
@@ -271,6 +275,11 @@ uint32_t pmm_alloc_dma_run(uint32_t pages,uint32_t alignment)
 }
 #include "../../../src/kernel/audio/stream.c"
 #include "../../../src/kernel/audio/mixer.c"
+/* The routing layer has its own machine models (tests/host/pci_irq_test.c,
+ * which also runs audio_pci.c on them). Here it knows no router, so the
+ * $PIR decoders of audio_pci.c are what is tested, unless a test sets it. */
+static bool routing_confirms;
+bool pci_irq_confirmed(const struct pci_func *p) { CHECK(p); return routing_confirms; }
 #include "../../../src/kernel/drivers/audio_pci.c"
 #include "../../../src/kernel/drivers/ac97_codec.c"
 #include "../../../src/kernel/drivers/ac97.c"
@@ -1798,6 +1807,35 @@ static void test_persistence(void)
     proc_discard(child);CHECK(!file_close(client,delegated));supervisor->cwd=0;
     puts("audio settings: defaults, public refusal/delegation, alternating durable records and applied-unsaved/last saved restoration PASS");
 }
+/* fx-isodevices: feed actual two-stream mixer output to each matrix
+ * transport. Keep the fixture's other sources/preferences outside this
+ * measurement and restore them before returning. */
+void isodevices_audio_mix(struct audio_frame *out)
+{
+    bool ready = audio.ready, vm = vm_nonzero_hook;
+    struct ciuki_mixer_master master = audio.master;
+    unsigned baseline = pages_used;
+    audio.ready = true; vm_nonzero_hook = false;
+    audio.master = (struct ciuki_mixer_master){.left=100,.right=100};
+    struct audio_stream *a, *b;
+    CHECK(!audio_stream_open(&a) && !audio_stream_open(&b));
+    a->rate = b->rate = audio_output_rate();
+    a->source = b->source = CIUKI_AUDIO_MIXED;
+    a->playback_endpoint = b->playback_endpoint = 0;
+    struct audio_frame first[AUDIO_QUANTUM], second_pcm[AUDIO_QUANTUM];
+    for (unsigned i=0;i<AUDIO_QUANTUM;i++) {
+        first[i]=(struct audio_frame){1000,-2000};
+        second_pcm[i]=(struct audio_frame){234,-345};
+    }
+    CHECK(audio_stream_enqueue(a,first,sizeof(first)) == sizeof(first));
+    CHECK(audio_stream_enqueue(b,second_pcm,sizeof(second_pcm)) == sizeof(second_pcm));
+    audio_mix_endpoint(out,AUDIO_QUANTUM,0,audio_output_rate(),0,false);
+    for (unsigned i=0;i<AUDIO_QUANTUM;i++) CHECK(out[i].left==1234 && out[i].right==-2345);
+    CHECK(a->consumed==AUDIO_QUANTUM && b->consumed==AUDIO_QUANTUM);
+    audio_stream_close(a); audio_stream_close(b);
+    CHECK(pages_used==baseline);
+    audio.ready=ready; audio.master=master; vm_nonzero_hook=vm;
+}
 #include "second_set_test.inc"
 #include "audioroute_test.inc"
 #include "ac97_qualification_test.inc"
@@ -2128,7 +2166,7 @@ int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
     setvbuf(stdout,NULL,_IOLBF,0);
     CHECK(argc==3);ram=aligned_alloc(16384,HOST_PAGES*PAGE_SIZE);CHECK(ram);memset(ram,0,HOST_PAGES*PAGE_SIZE);
     controller.state=T_RUNNING;g_current=&controller;proc_init();
-    if(getenv("CIUKI_AUDIOROUTE_ONLY")) {test_audioroute_backend();test_audioroute_ich_backend();test_audioroute_ich_irq();printf("Audioroute backend: %u checks PASS\n",checks);free(ram);return 0;}
+    if(getenv("CIUKI_AUDIOROUTE_ONLY")) {test_audioroute_backend();test_audioroute_ich_backend();test_audioroute_ich_irq();test_audioroute_vbox_ac97();printf("Audioroute backend: %u checks PASS\n",checks);free(ram);return 0;}
     if(getenv("CIUKI_AC97_ONLY")) { test_ac97_qualification(); printf("AC97 qualification: %u checks PASS\n",checks); free(ram);return 0; }
     if(getenv("CIUKI_AUDIO_COST")) { test_service_budget();test_cost_breakdown();test_cubic_cost();free(ram);return 0; }
     CHECK(!fake_open(&disk[0],argv[1])&&!fake_open(&disk[1],argv[2]));
@@ -2163,12 +2201,13 @@ int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
     test_voice_engines();
     test_vm_creation_lead();
     test_vm_paging_replay();
-    test_codec();test_physical_codec();test_diagnostic_records();test_cs4297a_codec();test_ich3_bringup();test_codec_power_policy();test_controller_reset_models();test_boot_transport();test_bdl();test_cursor_handoff();test_formats();test_shutdown();test_shutdown_lock_order();test_safe_mode_quiesce();test_codec_failure_release();test_idle_tail_drain();test_idle_tail_cursor_error();test_t23_cursor_replay();test_late_refill();test_exhausted_recovery();test_lead_hold_replay();test_publication_retry();test_recovery_failure_record();test_wide_failure_record();test_cheap_arithmetic();test_deferred_service_logs();test_fullscreen_refill_wait();test_service_budget();test_stream_syscalls();test_midi_syscalls();test_persistence();test_registry_master();test_thinkpad_ec();test_second_set();test_ymfpci();test_pipeline();
+    test_codec();test_physical_codec();test_diagnostic_records();test_cs4297a_codec();test_ich3_bringup();test_codec_power_policy();test_controller_reset_models();test_boot_transport();test_bdl();test_cursor_handoff();test_formats();test_shutdown();test_shutdown_lock_order();test_safe_mode_quiesce();test_codec_failure_release();test_idle_tail_drain();test_idle_tail_cursor_error();test_t23_cursor_replay();test_late_refill();test_exhausted_recovery();test_lead_hold_replay();test_lead_decay_running();test_publication_retry();test_recovery_failure_record();test_wide_failure_record();test_cheap_arithmetic();test_deferred_service_logs();test_fullscreen_refill_wait();test_service_budget();test_stream_syscalls();test_midi_syscalls();test_persistence();test_registry_master();test_thinkpad_ec();test_second_set();test_ymfpci();test_pipeline();
     test_maestro();
     test_refill_demand();
+    test_iso_silent_failures();
     test_producer_lead();
     test_ac97_qualification();
-    test_audioroute_backend();test_audioroute_ich_backend();test_audioroute_ich_irq();
+    test_audioroute_backend();test_audioroute_ich_backend();test_audioroute_ich_irq();test_audioroute_vbox_ac97();test_iso_native_silent_failures();
     emu10k1_model_test();
     test_multiple_audio_devices();
     crystal_model_test();

@@ -6,6 +6,7 @@
 #include <ciuki/w32_objects.h>
 #include <ciuki/files.h>
 #include <ciuki/security.h>
+#pragma weak px_retain /* core host fixtures omit the file namespace */
 extern void w32_snapshot_destroy(struct w32_object *);
 extern void w32_find_destroy(struct w32_object *) __attribute__((weak));
 extern void w32_change_destroy(struct w32_object *) __attribute__((weak));
@@ -19,6 +20,7 @@ struct w32_object *w32_objects;
 static struct w32_object *thread_objects;
 struct kwait w32_changed;
 static struct w32_process *w32_processes;
+#include "cpu_window.inc"
 #pragma weak w32_status_process
 #pragma weak w32_status_forget
 #pragma weak w32_status_unmap
@@ -133,6 +135,7 @@ static int w32_retire(struct w32_object *o)
         if (o->thread_next)
             o->thread_next->thread_prev = o->thread_prev;
     }
+    if (o->type == W32_OBJ_PROCESS) w32_free(o->u.process.info,sizeof(struct ciuki_w32_process_info));
     if (o->type == W32_OBJ_SNAPSHOT) w32_snapshot_destroy(o);
     if (o->type == W32_OBJ_FIND && w32_find_destroy) w32_find_destroy(o);
     if (o->type == W32_OBJ_CHANGE && w32_change_destroy) w32_change_destroy(o);
@@ -169,11 +172,21 @@ int w32_process_init(struct process *p)
         return -ENOMEM;
     }
     s->identity->id = p->pid;
+    s->identity->u.process.parent = p->creators[0];
+    s->identity->u.process.peb = p->w32_peb;
+    s->identity->u.process.priority = 8;
+    s->identity->u.process.info = w32_alloc(sizeof(struct ciuki_w32_process_info));
+    if (!s->identity->u.process.info) {
+        w32_release(s->identity);w32_free(s,sizeof(*s));return -ENOMEM;
+    }
+    s->identity->u.process.info->creation_time = w32_system_time();
     s->owner = p;
     s->priority_class=0x20;
+    s->cpu.start = (uint32_t)g_ticks;
     s->next = w32_processes;
     w32_processes = s;
     p->w32 = s;
+    w32_process_metadata(p,s->identity->u.process.info);
     w32_win16_process_init(p); /* f5-19b P6: membership from the spawner */
     return 0;
 }
@@ -192,6 +205,8 @@ int w32_thread_objects_init(struct proc_thread *t)
         return -ENOMEM;
     }
     s->identity->id = t->tid;
+    const struct ciuki_credential *creator=security_credential(t->process);
+    if (creator) s->identity->u.thread.creator=*creator;
     t->w32 = s;
     return 0;
 }
@@ -465,8 +480,13 @@ static uint32_t duplicate(struct proc_thread *t, struct ciuki_w32_object_args *a
     if (src == t->process && (a->handle == W32_CURRENT_PROCESS || a->handle == W32_CURRENT_THREAD))
         o = w32_lookup(t, a->handle, 0);
     uint32_t access = e ? e->access : UINT32_MAX, error = 0;
+    /* fx-w32files item 1: a file handle holds specific rights (W32_F_OPEN
+     * maps GENERIC_*); the requested access is mapped the same way before
+     * the subset check (Wine 10.0 server/handle.c duplicate_handle:
+     * "access = obj->ops->map_access( obj, access )"). */
+    uint32_t requested = o && o->type == W32_OBJ_FILE ? w32_file_map_access(a->access) : a->access;
     if (!o) error = 6;
-    else if (!(a->flags & W32_DUP_SAME_ACCESS) && (a->access & ~access)) return 5;
+    else if (!(a->flags & W32_DUP_SAME_ACCESS) && (requested & ~access)) return 5;
     else if (o->type == W32_OBJ_TOKEN && (src != dst || a->value)) return 5;
     else {
         w32_retain(o);
@@ -474,7 +494,7 @@ static uint32_t duplicate(struct proc_thread *t, struct ciuki_w32_object_args *a
             error = a->target ? 6 : (a->flags & W32_DUP_CLOSE_SOURCE ? 0 : 6);
         else
             error = w32_handle_install(
-                dst, o, (a->flags & W32_DUP_SAME_ACCESS) ? access : a->access, !!a->value, &a->result);
+                dst, o, (a->flags & W32_DUP_SAME_ACCESS) ? access : requested, !!a->value, &a->result);
         w32_release(o);
     }
     if (a->flags & W32_DUP_CLOSE_SOURCE)
@@ -544,20 +564,25 @@ uint32_t w32_object_call(struct proc_thread *t, struct ciuki_w32_object_args *a)
                 else {
                     o->u.file.description = d;
                     d->object.retain(&d->object);
-                    o->u.file.access = a->access;
+                    /* fx-w32files item 1: a file object holds specific
+                     * rights, as W32_F_OPEN stores them (the handle checks
+                     * test FILE_READ_DATA, FILE_WRITE_DATA...). */
+                    uint32_t rights = w32_file_map_access(a->access);
+                    o->u.file.access = rights;
                     o->u.file.share = a->maximum;
                     o->signalled = true;
-                    error = w32_handle_install(t->process, o, a->access, !!a->flags, &a->result);
+                    error = w32_handle_install(t->process, o, rights, !!a->flags, &a->result);
                     w32_release(o);
                 }
             }
         } else if (a->type == W32_OBJ_SECTION && a->action == W32_OBJ_OPEN) {
             /* fx-hlrun: OpenFileMapping. Sections are created and named by the
              * W32_SECTION record (CreateFileMapping); opening finds the named
-             * object in the one global namespace, as on Windows 98. A section
+             * object in the caller's security session, as creation does. A section
              * still being constructed is busy, as in w32_named_create. */
             for (struct w32_object *it = w32_objects; name[0] && it; it = it->next)
-                if (name_equal(it->name, flat_name(name))) {
+                if (it->security_session == security_credential(t->process)->session_id &&
+                    name_equal(it->name, flat_name(name))) {
                     o = it;
                     break;
                 }
@@ -617,6 +642,12 @@ uint32_t w32_object_call(struct proc_thread *t, struct ciuki_w32_object_args *a)
             goto done;
         }
         if(a->action==W32_OBJ_QUERY&&a->type==W32_OBJ_TOKEN&&o->type!=W32_OBJ_TOKEN){error=6;goto done;}
+        /* ntdll supplies a required object type. A mismatched release
+         * must never operate on a different kind of synchronizer. */
+        if (a->type && a->type != o->type &&
+            (a->action == W32_OBJ_SET || a->action == W32_OBJ_RESET ||
+             a->action == W32_OBJ_PULSE || a->action == W32_OBJ_RELEASE))
+            return 0xc0000024u; /* STATUS_OBJECT_TYPE_MISMATCH */
         uint32_t right = (a->action == W32_OBJ_SET || a->action == W32_OBJ_RESET ||
             a->action == W32_OBJ_PULSE || a->action == W32_OBJ_RELEASE ||
             a->action == W32_OBJ_TIMER_SET || a->action == W32_OBJ_TIMER_CANCEL) ?
@@ -630,6 +661,7 @@ uint32_t w32_object_call(struct proc_thread *t, struct ciuki_w32_object_args *a)
                 error = 6;
                 break;
             }
+            if (a->type) a->result = o->signalled;
             o->signalled = a->action != W32_OBJ_RESET;
             w32_wait_pump();
             if (a->action == W32_OBJ_PULSE)
@@ -641,6 +673,7 @@ uint32_t w32_object_call(struct proc_thread *t, struct ciuki_w32_object_args *a)
                     error = 288;
                     break;
                 }
+                if (a->type) a->result = 1u - o->u.mutex.recursion;
                 if (!--o->u.mutex.recursion) {
                     o->u.mutex.owner = 0;
                     w32_release(o);
@@ -804,17 +837,101 @@ void w32_thread_died(struct proc_thread *t)
     if (w32_fail_flush)
         w32_fail_flush(t->task);
     w32_messages_thread_died(t);
+    /* Retired threads keep contributing to ProcessTimes. Live queries skip
+     * ending threads, so this transfer is counted exactly once. */
+    uint32_t flags=irq_save();
+    if (t->process->w32 && t->task) {
+        struct ciuki_w32_process_info *info = t->process->w32->identity->u.process.info;
+        info->kernel_time += t->task->kernel_ticks * 10000u;
+        info->user_time += t->task->user_ticks * 10000u;
+    }
     t->w32->ending = true;
+    irq_restore(flags);
     thread_identity_end(t, t->value, false);
 }
+/* Snapshot the executable's NT object name before the source/cwd go away.
+ * Device numbers enumerate mounted volumes of each class in drive order,
+ * matching NT's volume-vs-CD namespace rather than returning a DOS alias.
+ * No traversal, disk I/O or scheduling occurs while reading this inventory. */
+void w32_process_metadata(struct process *p,struct ciuki_w32_process_info *info)
+{
+    if(info->image[0])return; /* Executable identity survives rename/unmount/exit. */
+    const char *source=p->w32_source_name,*tail=source,*prefix="";
+    char nt[sizeof(p->w32_source_name)+40];unsigned number=0;
+    if(source[0] && source[1]==':') {
+        unsigned d=(unsigned)((source[0]>='a'&&source[0]<='z'?source[0]-32:source[0])-'A');
+        struct px_node *cwd=px_retain&&p->cwd_retain==px_retain?p->cwd:0;
+        struct vfs *v=cwd&&cwd->space?cwd->space->vfs:0;
+        bool optical=false;
+        if(v&&d<26) {
+            struct fs_ro_volume *ro=v->ro_volumes[d];
+            optical=vfs_drive_slot(v,d)==VFS_SLOT_OPTICAL || (ro&&
+                (path_equal(ro->ops->name,"CDFS")||path_equal(ro->ops->name,"ISO9660")));
+            for(unsigned i=0;i<d;i++) {
+                ro=v->ro_volumes[i];
+                bool cd=vfs_drive_slot(v,i)==VFS_SLOT_OPTICAL || (ro&&
+                    (path_equal(ro->ops->name,"CDFS")||path_equal(ro->ops->name,"ISO9660")));
+                if(optical?cd:(!cd&&(v->volumes[i]||ro)))number++;
+            }
+        }
+        prefix=optical?"\\Device\\CdRom":"\\Device\\HarddiskVolume";
+        if(!optical)number++;
+        tail=source+2;
+    } else if(source[0]=='\\'&&source[1]=='\\') {prefix="\\Device\\Mup";tail=source+1;}
+    unsigned at=(unsigned)strlen(prefix);memcpy(nt,prefix,at);
+    if(tail==source+2){
+        char digits[10];unsigned n=0;do{digits[n++]=(char)('0'+number%10);number/=10;}while(number);
+        while(n)nt[at++]=digits[--n];
+    }
+    unsigned bytes=(unsigned)strlen(tail);memcpy(nt+at,tail,bytes+1);
+    for(unsigned i=0;i<at+bytes;i++)if(nt[i]=='/')nt[i]='\\';
+    memset(info->image,0,sizeof(info->image));
+    uint16_t image[288];unsigned chars=0;
+    if(!path_to_ucs2(nt,image,287,&chars)){image[chars]=0;memcpy(info->image,image,(chars+1)*2);}
+}
+/* fx-vcachefix: the process's last thread is gone and its teardown begins.
+ * Its process object is NOT signalled here: Windows signals it only after
+ * every handle of the process is closed and its address space (the EXE and
+ * DLL image views) is cleaned (Microsoft ExitProcess remarks, steps 6-8:
+ * handles closed, exit status set, then the object signalled; ReactOS
+ * PspExitThread: ObKillProcess, MmCleanProcessAddressSpace, KeSetProcess;
+ * Wine server process_killed: close_process_handles, free_mapped_views,
+ * wake_up). A waiter that deletes the program's EXE, a DLL or the folder it
+ * ran in (an installer's temporary tree) must find none of them in use. The
+ * signal used to be set here, before w32_views_cleanup, the handle table,
+ * the native descriptors, the current directories and ua_destroy; the woken
+ * installer ran at the reaper's first scheduling point (B6 image 2bcc4822:
+ * DeleteFile error 5, RemoveDirectory error 170 once fx-vcache let its
+ * preceding DeleteFile complete without a durability wait). The object is
+ * kept here and signalled by w32_process_ended at the end of the teardown. */
 void w32_process_died(struct process *p)
 {
     if (!p->w32)
         return;
+    p->w32->identity->u.process.peb = p->w32_peb;
+    p->w32->identity->u.process.priority = p->w32->priority_class == 0x40 ? 4 : p->w32->priority_class == 0x80 ? 13 : 8;
+    struct ciuki_w32_process_info *info = p->w32->identity->u.process.info;
+    if (!info->exit_time) info->exit_time = w32_system_time();
+    w32_process_metadata(p,info);
     w32_diagnostic_exit(p);
-    p->w32->identity->signalled = true;
-    p->w32->identity->exit_code = (uint32_t)p->raw_exit;
+    if (!p->w32_ending) {
+        p->w32_ending = p->w32->identity;
+        w32_retain(p->w32_ending);
+    }
+}
+/* fx-vcachefix: process.c, after close_resources and release_threads (every
+ * handle, view, descriptor, current directory and the address space are
+ * released): the exit status leaves STILL_ACTIVE and waiters are released. */
+void w32_process_ended(struct process *p)
+{
+    struct w32_object *o = p->w32_ending;
+    if (!o)
+        return;
+    p->w32_ending = 0;
+    o->exit_code = (uint32_t)p->raw_exit;
+    o->signalled = true;
     w32_changed_wake();
+    w32_release(o);
 }
 void w32_thread_objects_cleanup(struct proc_thread *t)
 {
@@ -837,6 +954,7 @@ void w32_thread_objects_cleanup(struct proc_thread *t)
     t->w32 = 0;
 }
 #pragma weak w32_image_cache_process_exit
+#pragma weak w32_file_load_exit
 void w32_process_cleanup(struct process *p)
 {
     if (!p->w32)
@@ -854,6 +972,13 @@ void w32_process_cleanup(struct process *p)
     w32_win16_process_cleanup(p); /* f5-19b P6: ledger, attached members, the LDT */
     w32_diagnostic_cleanup(p);
     for(unsigned d=0;d<26;d++)if(p->w32->drive_cwd[d]&&p->cwd_release)p->cwd_release(p->w32->drive_cwd[d]);
+    /* fx-w32files item 5: the logical current directory records. */
+    for (unsigned d = 0; d < 26; d++) {
+        struct w32_cwd_text *text = p->w32->cwd_text[d];
+        p->w32->cwd_text[d] = 0;
+        if (text && p->cwd_release) p->cwd_release(text->node);
+        if (text) w32_free(text, sizeof(*text));
+    }
     w32_services_cleanup(p);
     if (w32_image_cache_process_exit) w32_image_cache_process_exit(p); /* fx-dllcache: held headers */
     w32_views_cleanup(p);
@@ -866,6 +991,8 @@ void w32_process_cleanup(struct process *p)
             }
             w32_free(p->w32->chunks[c], 64 * sizeof(struct w32_handle_entry));
         }
+    if (w32_file_load_exit) w32_file_load_exit(p);
+    w32_cpu_drain(p->w32, 0);
     if (w32_status_unmap) w32_status_unmap(p);   /* fx-q3msg */
     struct w32_process **at = &w32_processes;
     while (*at && *at != p->w32)

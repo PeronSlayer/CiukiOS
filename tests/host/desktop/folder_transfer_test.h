@@ -48,7 +48,7 @@ static void folder_transfer_cases(struct fm_model *other)
         uint64_t elapsed=folder_clock(CLOCK_MONOTONIC)-at; if(elapsed>latency)latency=elapsed;
         struct timespec pause={.tv_sec=0,.tv_nsec=1000000}; nanosleep(&pause,NULL);
     }
-    assert(strstr(f->dialog->dialog.text,"Bytes:"));
+    assert(strstr(f->dialog->dialog.text,"Progress:"));   /* fx-winunits2: "Progress: <size> of <size> (n%)" */
     assert(latency<50000000ull && f->busy);
 #ifdef CLOCK_THREAD_CPUTIME_ID
     spent=folder_clock(CLOCK_THREAD_CPUTIME_ID)-spent; uint64_t elapsed=folder_clock(CLOCK_MONOTONIC)-begin;

@@ -508,10 +508,29 @@ int h1_installer_kernel(void *r,uint32_t size,int32_t *status){
     case W32_VM_QUERY:expected=sizeof(struct ciuki_w32_query);break;
     case W32_VM_ALLOC:case W32_VM_FREE:case W32_VM_PROTECT:expected=sizeof(struct ciuki_w32_vm);break;
     case W32_COUNTER:expected=sizeof(struct ciuki_w32_counter);break;
+    case W32_DIAGNOSTIC:expected=sizeof(struct ciuki_w32_diagnostic);break;
     default:break;
     }
     if(expected && size!=expected){*status=-22;return 1;}
     switch(h->operation){
+    case W32_DIAGNOSTIC:{
+        /* Current PE NTDLL sends its ordinary loader/heap diagnostics
+         * through the frozen 240-byte record. This local observation has
+         * no RPC pointers or reply payload, and must not become ENOSYS. */
+        const struct ciuki_w32_diagnostic *a=r;
+        if(a->kind<1 || a->kind>3)return 0; /* binary observers stay unsupported */
+        *status=-22;
+        if(a->pid || a->tid)return 1;
+        int terminated=0;
+        for(unsigned i=0;i<sizeof(a->payload);i++){
+            unsigned c=a->payload[i];
+            if(!c)terminated=1;
+            else if(terminated || c<32 || c>126)return 1;
+        }
+        if(!terminated)return 1;
+        if(host.services.diagnostic)
+            host.services.diagnostic(&host,"diagnostic","ntdll.dll",(const char *)a->payload);
+        *status=0;return 1;}
     case W32_OBJECT:{
         struct ciuki_w32_object_args *a=r;
         for(unsigned i=0;i<128;i++)if(sections[i].data && sections[i].handle && sections[i].handle==a->handle){
@@ -540,9 +559,46 @@ int h1_installer_kernel(void *r,uint32_t size,int32_t *status){
 static int (*original_open)(void *,const char *,struct w32_file *);
 static void (*original_close)(void *,struct w32_file *);
 static struct {void *data;uint32_t size;} snapshots[128];
-static const struct w32_builtin *providers;
+/* The trusted builtin table's names and host paths, copied: fx-oopcom
+ * renames the store's builtins to their image paths after registration
+ * (h1_installer_builtin_paths). */
+static const char *provider_name[W32_MAX_MODULES],*provider_path[W32_MAX_MODULES];
 static uint32_t provider_count;
-void h1_installer_providers(const struct w32_builtin *table,uint32_t count){providers=table;provider_count=count;}
+void h1_installer_providers(const struct w32_builtin *table,uint32_t count){
+    provider_count=0;
+    for(uint32_t i=0;i<count && provider_count<W32_MAX_MODULES;i++){
+        provider_name[provider_count]=table[i].name;provider_path[provider_count++]=table[i].path;}
+}
+/* fx-oopcom: the image's loader names a builtin "C:\System\Win32\<name>"
+ * (sdk/win32/services/start.c), and GetModuleFileName returns that name.
+ * InstallShield 6's IScript.dll retries a script's Win32 call with an "A"
+ * suffix (prototype KERNEL32.GetVersionEx) only when the base name of
+ * GetModuleFileNameA(module) is kernel32, user32 or gdi32 after the last
+ * backslash; the host path ".../build/apps/win32/kernel32.dll" failed that
+ * test, and the engine stopped with error 0x80040703 ("failed to find DLL
+ * function"), which the image does not do. The store is renamed in the
+ * installer modes only; such a name opens the trusted table's host file. */
+static const char builtin_directory[]="C:\\System\\Win32\\";
+static char ascii_upper(char c){return c>='a' && c<='z'?(char)(c-32):c;}
+static int same_builtin_name(const char *a,const char *b){
+    unsigned i=0;while(a[i] && ascii_upper(a[i])==ascii_upper(b[i]))i++;return ascii_upper(a[i])==ascii_upper(b[i]);
+}
+static const char *builtin_leaf(const char *name){
+    unsigned i=0;
+    for(;builtin_directory[i];i++)if(ascii_upper(name[i])!=ascii_upper(builtin_directory[i]))return 0;
+    for(unsigned j=i;name[j];j++)if(name[j]=='\\' || name[j]=='/' || name[j]==':')return 0;
+    return name[i]?name+i:0;
+}
+void h1_installer_builtin_paths(struct w32_builtin *table,uint32_t count){
+    static char paths[W32_MAX_MODULES][96];
+    for(uint32_t i=0;i<count && i<W32_MAX_MODULES;i++){
+        uint32_t n=table[i].name?w32_strlen(table[i].name):0;
+        if(!n || n+sizeof(builtin_directory)>sizeof(paths[i]))continue;
+        w32_copy(paths[i],builtin_directory,sizeof(builtin_directory)-1);
+        w32_copy(paths[i]+sizeof(builtin_directory)-1,table[i].name,n+1);
+        table[i].path=paths[i];
+    }
+}
 static int normalized_provider(const char *name,char out[1024]){
     /* Only fully qualified host paths from the trusted builtin table. Do
      * not turn a guest drive-less name into a host working-directory path. */
@@ -566,9 +622,13 @@ static int same_provider(const char *a,const char *b){
 static int fixture_open(void *o,const char *name,struct w32_file *file){
     char candidate[1024],allowed[1024];
     if(normalized_provider(name,candidate))for(unsigned i=0;i<provider_count;i++){
-        if(normalized_provider(providers[i].path,allowed) && same_provider(candidate,allowed))
+        if(normalized_provider(provider_path[i],allowed) && same_provider(candidate,allowed))
             return original_open(o,allowed,file);
     }
+    const char *leaf=builtin_leaf(name);
+    if(leaf)for(unsigned i=0;i<provider_count;i++)
+        if(provider_name[i] && same_builtin_name(provider_name[i],leaf) && normalized_provider(provider_path[i],allowed))
+            return original_open(o,allowed,file);
     struct ciuki_w32_file_args a={.header={1,sizeof(a),W32_FILE,0},.action=W32_F_OPEN,.path=PTR(name),.access=0x80000000u,.share=7,.disposition=3};
     if(record(&a,sizeof(a)) || a.error)return 0;uint32_t handle=a.result;
     struct ciuki_w32_file_info info;

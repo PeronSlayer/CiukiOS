@@ -43,4 +43,17 @@ struct radeon_kms_host_stats {
     uint32_t io_live, io_total, io_wc, io_refusals, io_peak_pages;
 };
 void radeon_kms_host_get_stats(struct radeon_kms_host_stats *);
+/* fx-r300 continuation 19 (design 21.30): after radeon_kms_host_start on
+ * the firmware frame radeon2d serves, the KMS scanout worker (kms_worker.h)
+ * registered with the display when the KMS module is selected, the layout
+ * is one ATI's KMS driver accepts and the scanout is admitted (pending the
+ * lead's decision). Idempotent. */
+void radeon_kms_host_worker_start(const struct fb_device *fb, const struct pci_func *pci);
+/* A read-only native qualification refusal, after releasing its claims.
+ * Nominate the independent KMS worker without a native engine or mapping.
+ * No rendering backend is selected until that worker supplies a provider. */
+int radeon_kms_host_nominate(const struct fb_device *, const struct pci_func *, uint32_t vram);
+/* RADEON.CKM's exit: 0, or -EBUSY while the scanout is attached. */
+int radeon_kms_host_worker_stop(void);
+const char *radeon_kms_host_worker_reason(void);
 #endif

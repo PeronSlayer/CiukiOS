@@ -56,7 +56,7 @@ class CandidateTests(unittest.TestCase):
             self.assertIn(marker, program)
         self.assertIn(b'/Programs/dosbox', files['/Windows/Start Menu/Programs/Games/Trial.lnk'])
 
-    def evaluate(self, early=None, duplicate=False, answer=True):
+    def evaluate(self, early=None, duplicate=False, answer=True, waited=None):
         session = acceptance.Session(self.case, '00000000', self.directory, ROOT)
         session.vars.update(bp_vm='1', bp_gen='2')
         rows = ['launch', 'pause', 'choice', 'invalid-key', 'choice-key']
@@ -67,17 +67,28 @@ class CandidateTests(unittest.TestCase):
         rows += [returned, cleaned]
         if duplicate:
             rows.append(returned)
+        def record(kind):
+            return returned if kind == 'return' else \
+                '[dosproof] vm=1 gen=2 fixture=BPANSWER result=pass' if kind == 'answer' else cleaned
         if early:
-            rows.insert(2, returned if early == 'return' else
-                        '[dosproof] vm=1 gen=2 fixture=BPANSWER result=pass' if early == 'answer' else cleaned)
+            rows.insert(2, record(early))
+        if waited:
+            # During the 5 s wait after the invalid key: inside invalid-key's window (acceptance._next).
+            rows.insert(rows.index('invalid-key') + 1, record(waited))
         for row in rows:
             session.parser.feed((row + '\n').encode())
         for row in session.state:
             if row['name'] == 'launch':
                 row.update(status='pass', first_line=0, last_line=1)
+            elif row['name'] == 'invalid-key':
+                boundary = rows.index('invalid-key') + 1 + (1 if waited else 0)
+                row.update(status='pass', first_line=rows.index('invalid-key'), last_line=boundary)
             elif row['name'] == 'choice-key':
-                boundary = rows.index('choice-key') + 1
-                row.update(status='pass', first_line=boundary - 1, last_line=boundary)
+                # A step's window holds the lines received until it finished (acceptance._next), so the
+                # answer to the key falls inside it (run f1feef01: BPANSWER line 999, last_line 1001).
+                start = rows.index('choice-key')
+                answered = [i for i, r in enumerate(rows) if 'BPANSWER' in r and i > start]
+                row.update(status='pass', first_line=start, last_line=answered[0] + 1 if answered else start + 1)
             elif row['name'] == 'desktop':
                 row.update(status='pass', first_line=len(rows), last_line=len(rows))
         return {r['name']: r['status'] for r in session.evaluate()['assertions']}
@@ -89,6 +100,11 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(self.evaluate('return')['no-early-return'], 'fail')
         self.assertEqual(self.evaluate('cleanup')['no-early-cleanup'], 'fail')
         self.assertEqual(self.evaluate('answer')['no-early-answer'], 'fail')
+
+    def test_record_during_invalid_key_wait_fails(self):
+        self.assertEqual(self.evaluate(waited='return')['no-early-return'], 'fail')
+        self.assertEqual(self.evaluate(waited='cleanup')['no-early-cleanup'], 'fail')
+        self.assertEqual(self.evaluate(waited='answer')['no-early-answer'], 'fail')
 
     def test_duplicate_return_or_missing_answer_fails(self):
         self.assertEqual(self.evaluate(duplicate=True)['one-return'], 'fail')

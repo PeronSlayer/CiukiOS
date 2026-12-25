@@ -26,7 +26,8 @@ static unsigned checks;
 static DWORD last_error;
 DWORD W32API GetLastError(void) { return last_error; }
 void W32API SetLastError(DWORD e) { last_error = e; }
-void *k32_alloc(DWORD n) { return calloc(1, n ? n : 1); }
+static unsigned k32_pages; /* fx-hlperf3: page mappings (W32_VM_ALLOC in production) */
+void *k32_alloc(DWORD n) { k32_pages++; return calloc(1, n ? n : 1); }
 void k32_free(void *p, DWORD n) {
   (void)n;
   free(p);
@@ -257,7 +258,10 @@ static void files_modules_objects(void) {
   CHECK(!GetVersionExW(&v) && last_error == 87);
   /* Environment: length, required size, missing variable. */
   WCHAR value[64];
-  CHECK(GetEnvironmentVariableW(W("path"), value, 64) == 16 &&
+  /* fx-hlperf3: no page for a value that fits the stack (before: 32 KiB
+   * mapped and released per call). */
+  unsigned pages = k32_pages;
+  CHECK(GetEnvironmentVariableW(W("path"), value, 64) == 16 && k32_pages == pages &&
         wide_equal(value, "C:\\WINDOWS;C:\\\xc0" "B") && value[14] == 0xc0);
   CHECK(GetEnvironmentVariableW(W("PATH"), value, 16) == 17);
   CHECK(GetEnvironmentVariableW(W("PATH"), 0, 0) == 17);

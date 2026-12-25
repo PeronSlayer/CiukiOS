@@ -45,6 +45,24 @@ UNICODE_STUBS=set()
 CDECL_EXPORTS=('k32wsprintfA','SSCall','_DebugOut','_DebugPrintf','dprintf')
 # BOOL-returning critical-section APIs are wrappers, including the BOOLEAN
 # to BOOL widening; VOID APIs can forward to the ntdll operations.
+def link_order(objects):
+    """A stable topological order: each object follows the objects that define the symbols it declares weak, so a
+    definition always precedes the MinGW weak externals (with their per-object default aliases) that name it.
+    A cycle falls back to the original order for the objects involved."""
+    weak={}; definer={}
+    for obj in objects:
+        nm=subprocess.run(['llvm-nm',obj],capture_output=True,text=True,check=True).stdout
+        for kind,name in re.findall(r'^[0-9a-fA-F ]{8,} ([WT]) (\S+)$',nm,re.M):
+            if kind=='W':weak.setdefault(obj,set()).add(name)
+            else:definer.setdefault(name,obj)
+    needs={o:{definer[n] for n in weak.get(o,()) if n in definer and definer[n]!=o} for o in objects}
+    done=[]; placed=set(); left=list(objects)
+    while left:
+        ready=next((o for o in left if needs[o]<=placed),left[0])
+        done.append(ready); placed.add(ready); left.remove(ready)
+    return done
+
+
 def build(out,base,flags):
     out=Path(out);core=ROOT/'sdk/win32';objects=[];exports={};wide=[]
     for source in sorted((core/'kernel32').glob('*.c'))+sorted((core/'kernel32').glob('*.S')):
@@ -101,9 +119,15 @@ def build(out,base,flags):
     resource=out/'kernel32-version.res'
     subprocess.run(['llvm-rc','/fo',str(resource),str(resource_source)],check=True)
     image=out/'kernel32.dll'
+    # 2026-12-20 (lead): a unit that defines a symbol other units only declare weak (MinGW weak externals with a
+    # per-object default alias, e.g. ndisdev.c's k32_ndisdev_handle declared weak in core.c and files.c) is linked
+    # before them; lld-link otherwise reports a duplicate symbol when two different weak defaults come first.
+    objects=link_order(objects)
     subprocess.run(['lld-link','/machine:x86','/dll','/noentry','/nodefaultlib','/safeseh:no','/timestamp:0',
         '/incremental:no','/fixed','/base:'+hex(base),'/def:'+str(definition),'/out:'+str(image),
-        *objects,str(resource),str(out/'ntdll.lib')],check=True)
+        '/map:'+str(out/'kernel32.map'),*objects,str(resource),str(out/'ntdll.lib')],check=True)
+    from scripts.win32 import symtab  # fx-hlfps: the profiler's function names
+    symtab.embed(image,out/'kernel32.map')
     raw=image.read_bytes();pe=struct.unpack_from('<I',raw,60)[0];size=struct.unpack_from('<I',raw,pe+80)[0]
     coverage=[]
     for name in sorted(imported):

@@ -5,8 +5,9 @@
  * dialogs all open it. The tester reads what is included and what is
  * removed, picks a destination (a USB stick, a floppy, another disk or a
  * mapped network drive, or Documents), sees the size estimate, saves, and
- * follows the progress. Nothing is uploaded. */
+ * follows the progress. Upload is confined to this open window. */
 #include "collect.h"
+#include "upload.h"
 #include "report_destination.h"
 #include "l10n.h"
 #include "../accessories/acc.h"
@@ -18,7 +19,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { C_DETAILS=1, C_DEST, C_SAVE, C_CLOSE, C_STATUS, C_SIZE, C_CONFIRM, C_SUMMARY=40 };
+enum { C_DETAILS=1, C_DEST, C_SAVE, C_CLOSE, C_STATUS, C_SIZE, C_CONFIRM,
+       C_SEND, C_DESCRIPTION, C_UPLOAD_RESULT, C_SUMMARY=40 };
 #define SUMMARY_LINES 11
 struct collect_app {
     struct du_window window;
@@ -34,9 +36,18 @@ struct collect_app {
     int prepared, saving, finished;
     volatile int cancel;
     unsigned progress_item, progress_percent; /* 32-bit: atomic on i686 */
+    unsigned uploading, phase;
+    unsigned progress_reported;
+    int send_checked;
+    char description[DU_TEXT_MAX];
+    struct hr_upload_result upload;
 };
 static void status(struct collect_app *a,const char *text)
-{ du_set_text(du_get(&a->ui,C_STATUS),text); du_invalidate_widget(&a->ui,C_STATUS); }
+{
+    struct du_widget *w=du_get(&a->ui,C_STATUS);
+    if (!strcmp(w->text,text)) return;
+    du_set_text(w,text); du_invalidate_widget(&a->ui,C_STATUS);
+}
 static void dest_names(struct collect_app *a)
 {
     for (unsigned i=0;i<a->c.dest_count;i++) {
@@ -52,7 +63,7 @@ static const char *boot_word(unsigned end)
     return end==HR_BOOT_CLEAN ? _("ended normally") : end==HR_BOOT_FAILED ? _("did not end normally") :
            end==HR_BOOT_RUNNING ? _("running now") : _("end not recorded");
 }
-/* The short summary: what is included, what is removed, nothing is sent. */
+/* The short summary: what is included, what is removed, upload consent. */
 static void summary(struct collect_app *a)
 {
     const struct hr_bundle_plan *p=&a->c.plan; unsigned n=0;
@@ -67,7 +78,7 @@ static void summary(struct collect_app *a)
     snprintf(a->summary[n++],sizeof(a->summary[0]),"%s",_("Removed before saving: user, computer and network names, user folders and"));
     snprintf(a->summary[n++],sizeof(a->summary[0]),"%s",_("personal file names, addresses, e-mail and chat names, typed text."));
     snprintf(a->summary[n++],sizeof(a->summary[0]),"%s",_("Program, module, symbol and shortcut names are kept, installed or portable."));
-    snprintf(a->summary[n++],sizeof(a->summary[0]),"%s",_("Nothing is sent automatically. Save the ZIP, then upload it yourself."));
+    snprintf(a->summary[n++],sizeof(a->summary[0]),"%s",_("Only this window sends the scrubbed ZIP, when the box below is checked."));
     snprintf(a->summary[n++],sizeof(a->summary[0]),_("Open %s; the report page is linked there."),CIUKI_REPORT_URL);
     snprintf(a->summary[n++],sizeof(a->summary[0]),"%s",_("Upload the ZIP by hand through the form, with a description of the problem."));
     snprintf(a->summary[n++],sizeof(a->summary[0]),"%s",_("You can use another computer with Internet access."));
@@ -119,6 +130,19 @@ static void prepare(void *ctx) { struct collect_app *a=ctx; hr_collect_prepare(&
 static void step(void *ctx,unsigned item,unsigned items,uint64_t done,uint64_t total)
 {
     struct collect_app *a=ctx;
+    if (item==HR_PROGRESS_FINALISING || item==HR_PROGRESS_SYNCING || item==HR_PROGRESS_PUBLISHING) {
+        unsigned previous=__atomic_exchange_n(&a->phase,item,__ATOMIC_RELAXED);
+        if (previous!=item) {
+            fprintf(stderr,"[collector] event=stage phase=%s\n", /* l10n-ignore: bounded diagnostic record */
+                    item==HR_PROGRESS_FINALISING ? "finalising" : item==HR_PROGRESS_SYNCING ? "syncing" : "publishing");
+            du_wake(&a->ui);
+        }
+        return;
+    }
+    if (!a->progress_reported) {
+        a->progress_reported=1;
+        fprintf(stderr,"[collector] event=progress item=%u\n",item); /* l10n-ignore: bounded diagnostic record */
+    }
     (void)items;
     unsigned percent=total ? (unsigned)(done*100u/total) : 0u;
     __atomic_store_n(&a->progress_item,item,__ATOMIC_RELAXED); __atomic_store_n(&a->progress_percent,percent>100u ? 100u : percent,__ATOMIC_RELAXED);
@@ -128,12 +152,20 @@ static void save(void *ctx)
 {
     struct collect_app *a=ctx;
     struct hr_bundle_progress p={a,step,&a->cancel};
-    (void)hr_collect_save(&a->c,&p);
+    if (!hr_collect_save(&a->c,&p)) {
+        if (a->send_checked) {
+            __atomic_store_n(&a->uploading,1,__ATOMIC_RELAXED); du_wake(&a->ui);
+            fprintf(stderr,"[collector] event=stage phase=uploading\n"); /* l10n-ignore: bounded diagnostic record */
+        }
+        hr_upload_file(a->c.saved_path,a->send_checked,a->description,&a->cancel,&a->upload);
+    }
 }
 static void buttons(struct collect_app *a)
 {
     du_get(&a->ui,C_SAVE)->disabled=!a->prepared || a->saving || !a->c.dest_count || a->c.plan_error;
     du_get(&a->ui,C_DEST)->disabled=!a->prepared || a->saving || a->c.dest_count<2;
+    du_get(&a->ui,C_SEND)->disabled=a->saving;
+    du_get(&a->ui,C_DESCRIPTION)->disabled=a->saving;
     du_set_text(du_get(&a->ui,C_CLOSE),a->saving ? C_("button:collect logs","&Cancel") : C_("button:collect logs","&Close"));
     du_invalidate(&a->ui,(struct du_rect){0,0,640,480});
 }
@@ -145,7 +177,7 @@ static void finished_status(struct collect_app *a)
     if (d->kind==HR_DEST_DOCUMENTS) snprintf(where,sizeof(where),_("Documents\\%s"),leaf);
     else snprintf(where,sizeof(where),"%c:\\%s",'A'+d->drive,leaf);
     int e=a->c.saved;
-    if (e==-ECANCELED) snprintf(text,sizeof(text),"%s",_("Cancelled. Nothing was saved."));
+    if (e==-ECANCELED) snprintf(text,sizeof(text),"%s",_("Canceled. Nothing was saved."));
     else if (e==-ENOSPC) snprintf(text,sizeof(text),_("Not enough space on %s. Nothing was saved: choose another destination."),a->dest_label[a->c.selected]);
     else if (e==-ENODEV) snprintf(text,sizeof(text),"%s",_("The medium was removed or changed. Nothing was saved."));
     else if (e) snprintf(text,sizeof(text),_("Saving failed: %s (%d). Nothing was saved."),ciuki_strerror(-e),-e);
@@ -162,9 +194,15 @@ static void idle(void *ctx)
     struct collect_app *a=ctx;
     if (a->saving && !du_job_ready(&a->job)) {
         unsigned percent=__atomic_load_n(&a->progress_percent,__ATOMIC_RELAXED), item=__atomic_load_n(&a->progress_item,__ATOMIC_RELAXED);
+        unsigned phase=__atomic_load_n(&a->phase,__ATOMIC_RELAXED);
         char text[160];
-        snprintf(text,sizeof(text),_("Collecting and saving: %u%% (%s). Keep the medium connected."),percent,
-                 item<a->c.plan.count ? a->c.plan.items[item].zip_name : "");
+        if (a->cancel) snprintf(text,sizeof(text),"%s",_("Canceling..."));
+        else if (__atomic_load_n(&a->uploading,__ATOMIC_RELAXED)) snprintf(text,sizeof(text),"%s",_("Sending the saved ZIP to ciukios.com... Cancel stops the upload."));
+        else if (phase==HR_PROGRESS_SYNCING) snprintf(text,sizeof(text),"%s",_("Syncing the ZIP. Keep the medium connected. Cancel stops saving."));
+        else if (phase==HR_PROGRESS_PUBLISHING) snprintf(text,sizeof(text),"%s",_("Publishing CIUKILOG.ZIP. Keep the medium connected."));
+        else if (phase==HR_PROGRESS_FINALISING || percent==100) snprintf(text,sizeof(text),"%s",_("Finalising the ZIP. Keep the medium connected. Cancel stops saving."));
+        else snprintf(text,sizeof(text),_("Collecting and saving: %u%% (%s). Keep the medium connected."),percent,
+                      item<a->c.plan.count ? a->c.plan.items[item].zip_name : "");
         status(a,text);
         return;
     }
@@ -183,9 +221,22 @@ static void idle(void *ctx)
         dest_names(a);
         if (a->c.dest_count) du_set_text(du_get(&a->ui,C_DEST),a->dest_label[a->c.selected]);
         summary(a); details(a); size_line(a);
+        if (a->c.dest_count) du_focus(&a->ui,C_DETAILS);
+        fprintf(stderr,"[collector] event=ready destinations=%u selected=%u kind=%u plan_error=%d\n", /* l10n-ignore: bounded diagnostic record */
+                a->c.dest_count,a->c.selected,a->c.dest_count ? a->c.dests[a->c.selected].kind : 0,a->c.plan_error);
     } else if (a->saving) {
         a->saving=0; a->finished=1;
         details(a); finished_status(a);
+        if (!a->c.saved) {
+            char text[700];
+            snprintf(text,sizeof(text),"%s %s\n\n%s",hr_upload_message(a->upload.status),a->upload.code,
+                     a->upload.status==HR_UPLOAD_OK ? "" : CIUKI_REPORT_URL);
+            du_message(&a->ui,C_UPLOAD_RESULT,_("Collect logs for CiukiOS"),text,
+                       a->upload.status==HR_UPLOAD_OK || a->upload.status==HR_UPLOAD_SKIPPED ? DU_DLG_ICON_INFO : DU_DLG_ICON_WARNING,
+                       NULL,0,0,0);
+        }
+        fprintf(stderr,"[collector] event=finished error=%d upload=%u code=%s\n", /* l10n-ignore: no paths, description or identities */
+                a->c.saved,(unsigned)a->upload.status,a->upload.code[0] ? a->upload.code : "-");
     }
     buttons(a);
 }
@@ -194,7 +245,7 @@ static void event(struct du_ui *ui,const struct du_event *e,void *ctx)
     struct collect_app *a=ctx;
     if (e->type!=DU_EV_ACTIVATE && e->type!=DU_EV_DIALOG) return;
     if (e->type==DU_EV_ACTIVATE && e->id==C_CLOSE) {
-        if (a->saving) { a->cancel=1; status(a,_("Cancelling...")); }
+        if (a->saving) { a->cancel=1; status(a,_("Canceling...")); }
         else du_window_close(&a->window);
         return;
     }
@@ -211,7 +262,10 @@ static void event(struct du_ui *ui,const struct du_event *e,void *ctx)
         du_message(ui,C_CONFIRM,_("Collect logs for CiukiOS"),text,DU_DLG_ICON_QUESTION,choices,2,0,1);
     }
     if (e->type==DU_EV_DIALOG && e->id==C_CONFIRM && e->index==0) {
-        a->cancel=0; a->saving=1; a->progress_percent=0; a->progress_item=0;
+        a->cancel=0; a->saving=1; a->progress_percent=0; a->progress_item=0; a->uploading=0; a->phase=0; a->progress_reported=0;
+        a->upload=(struct hr_upload_result){.status=HR_UPLOAD_SKIPPED};
+        a->send_checked=du_get(ui,C_SEND)->value;
+        snprintf(a->description,sizeof(a->description),"%s",du_get(ui,C_DESCRIPTION)->text);
         int error=du_job_start_ui(&a->job,save,a,&a->ui);
         if (error) { a->saving=0; status(a,_("Unable to start saving.")); }
         else status(a,_("Collecting and saving: 0%. Keep the medium connected."));
@@ -221,8 +275,11 @@ static void event(struct du_ui *ui,const struct du_event *e,void *ctx)
 static void build_widgets(struct collect_app *a)
 {
     for (unsigned i=0;i<SUMMARY_LINES;i++) du_add(&a->ui,DU_LABEL,C_SUMMARY+(int)i,(struct du_rect){12,8+16*(int)i,616,16},"");
-    struct du_widget *w=du_add(&a->ui,DU_TEXTAREA,C_DETAILS,(struct du_rect){12,190,616,180},"");
+    struct du_widget *w=du_add(&a->ui,DU_TEXTAREA,C_DETAILS,(struct du_rect){12,190,616,120},"");
     w->data=&a->details; a->details.readonly=1;
+    du_add(&a->ui,DU_CHECKBOX,C_SEND,(struct du_rect){12,318,616,20},_("Send to ciukios.com when connected"))->value=1;
+    du_add(&a->ui,DU_LABEL,13,(struct du_rect){12,347,184,20},_("Description (optional):"));
+    du_add(&a->ui,DU_EDIT,C_DESCRIPTION,(struct du_rect){200,342,428,24},"");
     du_add(&a->ui,DU_LABEL,12,(struct du_rect){12,383,90,20},_("Save on:"));
     du_add(&a->ui,DU_BUTTON,C_DEST,(struct du_rect){104,378,300,26},"")->disabled=1;
     du_add(&a->ui,DU_LABEL,C_SIZE,(struct du_rect){412,383,216,20},"");

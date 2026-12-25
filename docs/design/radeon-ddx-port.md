@@ -195,6 +195,14 @@ Software restoration is not hardware rollback. Desired-mode and single-mode
 dispatch retain the pinned closest-mode policy, while propagating faults and
 retaining previous mode records on failure. Whole-screen rollback remains a
 lifecycle admission requirement, including failures after another CRTC commits.
+Lead decision 2026-12-19 (fx-radeonops row 12) closes that requirement as the
+upstream behaviour, with no new contract: `xf86SetDesiredModes` stops at the
+first CRTC whose `xf86CrtcSetModeTransform` fails (pinned xorg-server 1.7.7
+`modes/xf86Crtc.c` 2608-2610), and the failing CRTC's software records (x, y,
+rotation, mode, transform) are restored by `xf86CrtcSetModeTransform` (377-385)
+and by the driver's `drmmode_set_mode_major` (xf86-video-ati 6.14.6
+`src/drmmode_display.c` 437-442). CRTCs committed before it keep their new
+mode, as on Linux/X.Org.
 Initialize CRTC gamma storage deterministically rather than upload uninitialized
 heap bytes. No public SDK change or alternative DRM owner is introduced.
 
@@ -737,3 +745,115 @@ with invented native values. radeon_dri2.c also unconditionally includes
 sys/stat.h and fcntl.h; their use must be checked when its source view is
 admitted. The source-only probe supplied no implementations, changed no
 tracked files and qualified none of the four KMS units.
+
+
+## fx-r300 Round 12: KMS ownership and the copy entry
+
+The lead's 2026-11-27 Round 12 decision supersedes any earlier open
+ownership question: a bound Radeon KMS module owns CRTCs and memory, and
+the ATI DDX must run drmmode over it. UMS is used only without a bound KMS
+module. This requires the real module display objects and master/VT
+lifecycle; merely setting XF86DRM_MODE cannot transfer ownership.
+
+The opt-in KMS composition now compiles all four upstream KMS files and
+exports a private radeon_ddx_present_pixmaps entry. It consumes existing,
+server-owned BO-backed EXA pixmaps, verifies KMS, active VT, master and
+front-BO identity, retains the BOs, invokes the original DRI2 FrontLeft
+CopyRegion/throttle and flushes the EXA CS. xddx supplies only a clipped
+pixmap-copy dispatch into the DDX callbacks. The source-stage dependencies
+are explicitly inventoried; no missing service returns fabricated success.
+The native radeon2d owner is not replaced by this source-stage library.
+
+Still needed before connecting Gallium PRESENT: upstream radeon display
+bring-up and PROVIDER policy, the actual DDX lifecycle on the unified
+server, native libdrm primary/BO/map/CS/mode/event transport, EXA-managed
+pixmap registration/migration and DRI2 buffer import/lifetimes. The pinned
+1.7.7 DRI2InfoRec is version 3: the release's scheduling functions guarded
+by USE_DRI2_SCHEDULING are absent while drmmode references their event
+handlers. No no-op event callbacks are supplied to hide that dependency.
+These are implementation dependencies, not an undecided owner policy.
+
+## fx-radeonops Round 2: R100/R200 KMS decision
+
+The lead selected the same KMS ownership for R100/R200 as R300/R4xx,
+superseding the older R100/R200 UMS-only paragraphs above. The existing
+ATI 6.14.6 drmmode/EXA/DRI2 source path runs unchanged over the extended
+Linux 6.1.100 provider on six additional discrete-chip host fixtures.
+They cover actual driver activation, BO-backed drawing/copy, DPMS/cursor,
+VT and display freeze/thaw. The complete production migration still needs
+the classic Mesa DRI2 drawable/context adapter, native renderer routing
+and connected WGL fullscreen/window present; the native host selector has
+not been changed ahead of that implementation. The complete source and
+remaining-obligation inventory is build/codex/radeonops-report.md.
+
+### fx-radeonops Round 2 continuation: shared KMS renderer routing
+
+Discrete R100/R200 now enter the same production KMS worker and ATI
+6.14.6 drmmode/EXA/DRI2 provider as R300/R4xx. Its private renderer identity
+is 23 (the existing classic Mesa library's new DRI2 loader), versus 11 for
+R300 Gallium and 7 for a failed-takeover DRI1 fallback. A pre-R300 device
+selects the KMS backend only after a provider is present. The native
+initial mapping retains its chip group's bounds; the worker independently
+acquires the full upstream register BAR. No public SDK/DRM record changes.
+
+The continuation runs real Mesa 7.11.2 contexts and libdrm 2.4.110 GEM/CS
+through the actual module's CS checker/CP and ATI PRESENT on six older
+synthetic boards. Scripted WGL separately exercises fullscreen/window
+routing, invalidation and retained cleanup. Neither test is a classic
+raster oracle or a connected WGL/scanout pixel result. See the continuation
+in `mesa-drm-port.md` and the implementation report for the generated-view
+patches and exact remaining admission work; no support level rises here.
+
+### fx-radeonops continuation: classic WGL through the activated ATI server
+
+The six classic-board fixtures connect production WGL to the complete
+Mesa 7.11.2 radeon/r200 drivers, actual Linux 6.1.100 GEM/CS and ATI 6.14.6
+PRESENT/PRESENT_WINDOW. They check fullscreen colour samples, two visible
+window boxes, an untouched gap and untouched outside pixels. One classic
+context also survives separate GPU reset and firmware freeze/thaw cycles
+on the same server/epoch. Capability queries use storage-free original
+Mesa objects and issue no kernel operation. The native LP64 DC/lease/wire
+facade is supplemental; the canonical-surface model is not a physical
+macrotiling/precision oracle. The missing full admission items and exact
+commands remain in the implementation report and `mesa-drm-port.md`.
+
+### fx-radeonops continuation: resized classic drawables on the ATI server
+
+Recorded 2026-12-03. Classic test storage now honors raw tiling using complete
+pinned Mesa 7.11.2 span helpers and independent address fixtures. The same
+classic window context can change dimensions without replacing its screen
+or GL context; original Mesa DRI2 invalidation consumes staged attachments,
+and the actual ATI DDX presents each resized frame. Allocation/query/import
+refusal and retry are covered separately. WGL routes resize through an
+optional private module operation; modules without it return EOPNOTSUPP.
+No public SDK/kernel ABI or ATI source byte changes. The connected model
+remains limited in raster state/precision and the whole-family/output
+admission rows remain open. Source records, exact host commands and lead
+reruns are in `mesa-drm-port.md` and the continuation report.
+
+
+### fx-radeonops continuation: frozen graph and raster boundary checks
+
+The native Linux provider now tracks each CRTC's retained primary pin and
+its suspended primary/cursor releases. Frozen CloseScreen retirement and
+retry consume the recorded release without thawing the chip; force-mode
+recovery/EnterVT reuse that CRTC's existing pin. The complete Linux source
+views, listed patch and independent lifetime checks are recorded in
+`f7-family-radeon-r300.md` and the Linux PATCHES/UPSTREAM ledger. Connected
+classic fixtures also cover numeric raster/depth boundaries, scissor,
+culling and flat shading through the original Mesa and ATI paths, as
+specified in `mesa-drm-port.md`. Full precision and the later admission
+rows remain open; this continuation raises no hardware-support tier.
+
+### fx-radeonops continuation: connected clipping and strip fixtures
+
+The classic connected gate now covers the original Mesa general vertex
+record, six canonical clip planes, a behind-eye provoking vertex, culled
+triangle-strip parity and clipped colour interpolation on all seven
+classic fixtures and four visuals. The independent packet model keeps
+homogeneous clipping before division and original flat colour across its
+generated polygon. Source decisions and exact host precision limits are
+in `mesa-drm-port.md`'s homogeneous-clipping continuation. The ATI/DDX and
+kernel provider code are unchanged; this is additional host evidence, not
+complete precision or whole-family operational admission. The later
+admission obligations retain their order in the continuation report.

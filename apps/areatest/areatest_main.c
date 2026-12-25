@@ -50,6 +50,9 @@
 #include "l10n.h"
 #include "../../sdk/private/machine_folders.h" /* fx-folderids */
 
+#ifndef CIUKI_DISPLAY_CAPTURE_ASLEEP
+#define CIUKI_DISPLAY_CAPTURE_ASLEEP ENXIO   /* fx-areafix: an SDK copy of abi.h older than the constant */
+#endif
 #define WIN_W 480
 #define WIN_H 196
 #define ROWS_MAX 128u
@@ -68,7 +71,10 @@ struct app {
     char run[16], build[48];
     uint64_t started_ns, started_unix;
     uint32_t serial, self;
-    int closed,cleaning;
+    int closed,cleaning,animation_trace;
+    /* fx-areafix item 4: why the run stopped early (the first cause), for
+     * the SUMMARY's aborted=1 aborted_by=<check> abort_reason=<why>. */
+    const char *stop;
     /* the pending request */
     uint32_t want, want_op; int got; int32_t result; unsigned payload_n; char payload[DESK_AT_PAYLOAD_MAX + 1];
     /* FRAMES answer */
@@ -135,7 +141,9 @@ static void on_message(struct du_window *w, const struct desk_packet *p, void *c
         if (a->list_received == a->list_count) a->list_done = 1;
     }
 }
-static int close_request(struct du_window *w, void *ctx) { (void)w; struct app *a=ctx;if(!a->cleaning)a->closed=1;return 1; }
+/* fx-areafix item 4: stops the run, keeping the first reason. */
+static void stop_run(struct app *a, const char *why) { if (!a->stop) a->stop = why; a->closed = 1; }
+static int close_request(struct du_window *w, void *ctx) { (void)w; struct app *a=ctx;if(!a->cleaning)stop_run(a,"window_closed");return 1; }
 
 typedef int (*done_fn)(struct app *);
 static int got_reply(struct app *a) { return a->got; }
@@ -159,16 +167,16 @@ static int cancelled(struct app *a, uint64_t now)
 static int pump(struct app *a, uint64_t deadline, done_fn done)
 {
     for (;;) {
-        if (!a->cleaning && !a->closed && cancelled(a, du_now())) { a->closed = 1; status(a, ID_STATUS, _("Cancelled over SSH.")); }
+        if (!a->cleaning && !a->closed && cancelled(a, du_now())) { stop_run(a, "cancelled"); status(a, ID_STATUS, _("Canceled over SSH.")); }
         if (a->closed) return 0;
         if (done && done(a)) return 1;
         uint64_t now = du_now();
         if (beat.active && now >= beat.next) heartbeat(now);
         if (now >= deadline) return 1;
-        if (du_window_turn(&a->window, now) <= 0) { a->closed = 1; return 0; }
+        if (du_window_turn(&a->window, now) <= 0) { stop_run(a, "desktop_gone"); return 0; }
         uint64_t next = now + 20 * MS;
         if (next > deadline) next = deadline;
-        if (du_window_wait(&a->window, next)) { a->closed = 1; return 0; }
+        if (du_window_wait(&a->window, next)) { stop_run(a, "desktop_gone"); return 0; }
     }
 }
 static void sleep_ms(struct app *a, unsigned ms) { (void)pump(a, du_now() + (uint64_t)ms * MS, NULL); }
@@ -205,16 +213,7 @@ static int windows(struct app *a)
     if (!a->list_done) return -ETIMEDOUT;
     return a->list_error < 0 ? a->list_error : (int)a->list_count;
 }
-static int launch(struct app *a, const char *program, const char *argument)
-{
-    struct ciuki_message m;
-    a->want = next_serial(a); a->want_op = DESK_LAUNCH; a->got = 0;
-    if (desk_launch_message(&m, a->want, program, argument && *argument ? argument : NULL)) return -EINVAL;
-    m.data[0] = DESK_SHELL_VERSION;
-    if (queue(a, &m)) return -EAGAIN;
-    pump(a, du_now() + 15000 * MS, got_reply);   /* a queued launch answers when its worker completes */
-    return a->got ? a->result : -ETIMEDOUT;
-}
+#include "launch.inc"
 static int end_task(struct app *a, uint32_t window, uint32_t pid)
 {
     struct ciuki_message m;
@@ -238,27 +237,7 @@ static int process_alive(uint32_t pid)
     for (int i = 0; i < n; i++) if (r[i].pid == pid) return 1;
     return 0;
 }
-static int family_has(const struct app *a, uint32_t pid)
-{
-    for (unsigned i = 0; pid && i < a->family_count; i++) if (a->family[i] == pid) return 1;
-    return 0;
-}
-/* Adds the running descendants of the family (a member, once seen, stays:
- * a child keeps belonging to the launch after its parent exits). Returns
- * the members still running, or -1 when the process list is unavailable. */
-static int family_refresh(struct app *a)
-{
-    int n; const struct ciuki_proc_record *r = process_list(&n);
-    if (n < 0) return -1;
-    for (int added = 1; added;) {
-        added = 0;
-        for (int i = 0; i < n && a->family_count < FAMILY_MAX; i++)
-            if (!family_has(a, r[i].pid) && family_has(a, r[i].ppid)) { a->family[a->family_count++] = r[i].pid; added = 1; }
-    }
-    int live = 0;
-    for (int i = 0; i < n; i++) live += family_has(a, r[i].pid);
-    return live;
-}
+#include "game_family.inc"
 static int find_window(const struct app *a, uint32_t id)
 {
     for (unsigned i = 0; i < a->list_count; i++) if (a->rows[i].id == id) return (int)i;
@@ -290,6 +269,7 @@ static struct {
     uint32_t serial;
     unsigned misses, off;                /* consecutive unanswered requests; 1 after AT_SHOT_MISS_LIMIT */
     unsigned acked, missing, failed;     /* of the running check */
+    unsigned asleep;                     /* fx-areafix item 1: of those failed, the monitor slept */
     unsigned total;                      /* pictures of the run */
     uint64_t spent_ms;                   /* of the running check */
     struct { char check[AT_ID_MAX]; char file[AT_SHOT_FILE_MAX]; } log[SHOT_LOG_MAX];
@@ -327,7 +307,7 @@ static int shot_logged(const char *file)
     for (unsigned i = 0; i < shots.count; i++) if (!strcmp(shots.log[i].file, file)) return 1;
     return 0;
 }
-static void shots_check_begin(void) { shots.acked = shots.missing = shots.failed = 0; shots.spent_ms = 0; }
+static void shots_check_begin(void) { shots.acked = shots.missing = shots.failed = shots.asleep = 0; shots.spent_ms = 0; }
 /* The figures of the finished check: shots=<n>, shot=none when a request got no ack, shot_error=<n> when the
  * waiter answered with a failure, shot_ms=<ms spent waiting>. */
 static void shots_check_figures(struct at_check *c)
@@ -335,6 +315,7 @@ static void shots_check_figures(struct at_check *c)
     if (shots.acked) at_figure_u(c->figures, sizeof(c->figures), "shots", shots.acked);
     if (shots.missing) at_figure(c->figures, sizeof(c->figures), "shot", "none");
     if (shots.failed) at_figure_u(c->figures, sizeof(c->figures), "shot_failed", shots.failed);
+    if (shots.asleep) at_figure(c->figures, sizeof(c->figures), "shot_error", "monitor_asleep");   /* fx-areafix item 1 */
     if (shots.spent_ms) at_figure_u(c->figures, sizeof(c->figures), "shot_ms", (unsigned long long)shots.spent_ms);
 }
 /* Asks for the picture <check>-<label> of `rect` (NULL: the whole screen). Returns 0 with the file listed in
@@ -390,6 +371,7 @@ static int take_shot(struct app *a, struct at_check *c, const char *label, const
         return result;
     }
     shots.misses = 0;   /* a waiter is there, even when its capture failed */
+    if (result == -CIUKI_DISPLAY_CAPTURE_ASLEEP) shots.asleep++;   /* fx-areafix item 1: not "no such device" */
     if (result) { shots.failed++; return result; }
     if (shots.count < SHOT_LOG_MAX) {
         snprintf(shots.log[shots.count].check, sizeof(shots.log[0].check), "%s", c->id);
@@ -430,7 +412,7 @@ static void write_report(struct app *a, const char *running)
 /* ---- checks --------------------------------------------------------------- */
 /* internal (fx-deskopen): a window of the desktop itself (About, Run, ...): its row names the desktop's pid,
  * which never exits when the window closes. */
-struct opened { uint32_t window, pid, launched; int reused, internal; unsigned open_ms; uint64_t since_ns; };
+struct opened { uint32_t window, pid, launched, launcher_window, launcher_pid; int reused, internal; unsigned open_ms; uint64_t since_ns; };
 /* Waits for the window of a launch: new since the snapshot (and of `pid`
  * when known), else an existing window of `pid` that the launch reused. */
 static int path_is(const char *path, const char *program)
@@ -506,7 +488,7 @@ static void check_cover(struct at_check *c, unsigned *status, const struct winst
     at_figure_u(c->figures, sizeof(c->figures), "overlapped", s->over);
     at_figure_u(c->figures, sizeof(c->figures), "over_window", s->over_id);
     at_figure_u(c->figures, sizeof(c->figures), "over_pid", s->over_pid);
-    if (*status == AT_PASS) { *status = AT_FAIL; at_set_reason(c, "overlapped"); }
+    if (*status == AT_PASS) { *status = AT_FAIL; at_fail_reason(c, "overlapped"); }
 }
 /* The picture of a window: its rectangle from the desktop, else the whole
  * screen; the same query checks that nothing unrelated covers it. */
@@ -579,6 +561,11 @@ static const char *dialog_via(uint32_t kind) { return kind == DESK_AT_HANG_DOS ?
  * ended_by=dialog_end_task). */
 static int close_program(struct app *a, struct at_check *c, const struct opened *o, unsigned bound_ms)
 {
+    /* fx-areafix item 3: a window the session's resident Files serves (as a
+     * Windows 98 folder window in Explorer's process) closes; its process
+     * stays for the next folder window: only the window is waited for. */
+    struct winstate ws = {0};
+    int resident = !o->internal && o->pid && !window_state(a, o->window, &ws) && (ws.flags & DESK_AT_WINDOW_RESIDENT);
     uint64_t t = du_now();
     int e = end_task(a, o->window, o->pid);
     if (e < 0 && e != -ESRCH) { at_figure_u(c->figures, sizeof(c->figures), "end_task_error", (unsigned long long)-e); return -EIO; }
@@ -601,6 +588,7 @@ static int close_program(struct app *a, struct at_check *c, const struct opened 
     }
     if (!gone || answered) return -ETIMEDOUT;
     if (o->reused || o->internal || !o->pid) return 0;
+    if (resident) { at_figure(c->figures, sizeof(c->figures), "resident", "1"); return 0; }
     /* fx-areafix1: the launched process too when the window is its child's
      * (Control Panel waits for telephon.exe, then ends). */
     uint32_t launched = o->launched && o->launched != o->pid ? o->launched : 0;
@@ -619,7 +607,7 @@ static int wait_exit(struct app *a, uint32_t window, uint32_t pid, uint64_t sinc
 }
 static void fail(struct at_check *c, unsigned *status, const char *reason, int error)
 {
-    *status = AT_FAIL; at_set_reason(c, reason);
+    *status = AT_FAIL; at_fail_reason(c, reason);   /* fx-areafix item 4: the first failure stays the reason */
     if (error) at_figure_u(c->figures, sizeof(c->figures), "errno", (unsigned long long)(error < 0 ? -error : error));
 }
 
@@ -1090,6 +1078,7 @@ static unsigned check_menu(struct app *a, struct at_check *c)
     at_figure_u(c->figures, sizeof(c->figures), "duplicates", census.duplicates);
     at_figure_u(c->figures, sizeof(c->figures), "missing_icons", census.missing);
     at_figure_u(c->figures, sizeof(c->figures), "generic_icons", census.generic);
+    if (census.shared) at_figure_u(c->figures, sizeof(c->figures), "shared_icons", census.shared);   /* fx-areafix item 6 */
     at_figure_u(c->figures, sizeof(c->figures), "passes", passes);
     if (!stable) at_figure(c->figures, sizeof(c->figures), "icons_stable", "0");
     if (census.same[0]) at_figure(c->figures, sizeof(c->figures), "same_icon", census.same);
@@ -1237,6 +1226,7 @@ static unsigned check_keys(struct app *a, struct at_check *c)
  * Win+E; chords separated by spaces), pressed and released through the desktop's own input entry. 0, -EINVAL for a
  * malformed chord, or the refused call's error; *keys counts the key presses. */
 static int text_refused;   /* fx-t23verify: the desktop takes no TEXT through INPUT */
+static unsigned chord_wakes;   /* fx-areafix item 5: presses the display's wake consumed (figure woke) */
 static int send_chords(struct app *a, const char *text, unsigned *keys)
 {
     char chords[AT_TEXT_MAX];
@@ -1250,9 +1240,22 @@ static int send_chords(struct app *a, const char *text, unsigned *keys)
             p = *end == '+' ? end + 1 : end;
             if (*end && *end != '+') return -EINVAL;
         }
-        for (unsigned k = 0; k < n; k++) {
+        for (unsigned k = 0, again = 0; k < n; k++) {
             int r = at_call(a, DESK_AT_INPUT, CIUKI_INPUT_KEY, code[k], 1, 2000);
             if (r < 0) return r;
+            /* fx-areafix item 5 (trial boot 197 shell.win_e): the press met a
+             * sleeping display, woke it and reached no program, and the
+             * desktop released every held key. No key of this chord is held
+             * any more, and none is released here: an unmatched Win release
+             * would open the Start menu. The chord is pressed again from its
+             * first key, at most twice. */
+            if (a->payload_n >= 4 && desk_get32((const uint8_t *)a->payload) == DESK_AT_INPUT_CONSUMED) {
+                chord_wakes++;
+                if (++again > 2) return -EAGAIN;
+                sleep_ms(a, 300);
+                k = (unsigned)-1;
+                continue;
+            }
             /* fx-t23verify: the TEXT a keyboard's press is followed by (i8042.c key_emit; model.c at_kernel_text):
              * without it a Win32/Win16 edit got no letters from the self-test. A desktop older than this refuses
              * the TEXT (-EINVAL): it is not sent again in this run. */
@@ -1271,7 +1274,9 @@ static unsigned check_input(struct app *a, struct at_check *c, uint64_t t0)
 {
     unsigned status = AT_PASS, keys = 0;
     take_snapshot(a);
+    chord_wakes = 0;
     int sent = send_chords(a, c->arg, &keys);
+    if (chord_wakes) at_figure_u(c->figures, sizeof(c->figures), "woke", chord_wakes);
     if (sent == -EINVAL) { fail(c, &status, "bad_chord", 0); return status; }
     if (sent < 0) { fail(c, &status, "input_refused", sent); return status; }
     at_figure_u(c->figures, sizeof(c->figures), "keys", keys);
@@ -1483,8 +1488,12 @@ static void run_check(struct app *a, struct at_check *c)
     }
     shots_check_figures(c);   /* fx-areashots: the check's own time excludes the shots' */
     at_check_finish(c, s, elapsed_ms(t0) > shots.spent_ms ? elapsed_ms(t0) - (unsigned)shots.spent_ms : 0);
+    /* Window/process disappearance precedes the desktop's closing motion.
+     * Keep the existing repaint grace inside the log slice, so its close
+     * record is judged with the check that caused it. Timing figures above
+     * still end at the same point; no delay or threshold is added. */
+    sleep_ms(a, 300);
     mark("end", c->id, extra);
-    sleep_ms(a, 300);   /* the desktop repaints what the program covered */
 }
 
 static int read_text(const char *path, char **out, size_t *length)
@@ -1553,16 +1562,26 @@ int main(int argc, char **argv)
     mark("start", a->run, started);
     (void)unlink(AT_SHOT_REQUEST_PATH); (void)unlink(AT_SHOT_ACK_PATH);   /* fx-areashots: no stale request or ack */
     shots.serial = at_fnv1a(a->run, strlen(a->run), AT_FNV_SEED) >> 1;
+    /* A capture armed from SSH tags only its own run. The ordinary check
+     * loop issues no extra per-check requests when tracing is disabled. */
+    if (!at_call(a,DESK_AT_OBSERVE,10,UINT32_MAX,0,3000) && a->payload_n==4)
+        a->animation_trace=desk_get32((const uint8_t *)a->payload)!=0;
     for (unsigned i = 0; i < a->m->check_count && !a->closed; i++) {
         struct at_check *c = &a->m->checks[i];
         if (c->kind == AT_KIND_KERNEL || c->kind == AT_KIND_LOGON || c->kind == AT_KIND_SESSION || c->status == AT_SKIP) continue;
+        if (a->animation_trace) (void)at_call(a,DESK_AT_OBSERVE,11,at_fnv1a(c->id,strlen(c->id),AT_FNV_SEED),0,3000);
         run_check(a, c);
+        if (a->closed) at_manifest_abort(a->m, c->id, a->stop ? a->stop : "stopped");   /* fx-areafix item 4 */
+        if (a->animation_trace) (void)at_call(a,DESK_AT_OBSERVE,11,at_fnv1a(c->id,strlen(c->id),AT_FNV_SEED),1,3000);
         struct at_counts k; at_counts(a->m, &k);
         char line[96]; snprintf(line, sizeof(line), _("%u passed, %u failed, %u skipped"), k.checks[AT_PASS], k.checks[AT_FAIL], k.checks[AT_SKIP]);
         status(a, ID_COUNTS, line);
     }
     write_report(a, NULL);
-    mark("finish", a->run, a->closed ? "aborted=1" : "aborted=0");
+    char finish[24 + AT_ID_MAX + AT_REASON_MAX];
+    if (a->m->aborted) snprintf(finish, sizeof(finish), "aborted=1,by=%s,reason=%s", a->m->aborted_by, a->m->abort_reason);
+    else snprintf(finish, sizeof(finish), "%s", a->closed ? "aborted=1" : "aborted=0");
+    mark("finish", a->run, finish);
     status(a, ID_STATUS, a->closed ? _("Stopped.") : _("Done. The report is in My Documents\\SelfTest\\AREATEST.LOG."));
     if (!a->closed) sleep_ms(a, 3000);
 out:

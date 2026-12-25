@@ -5,7 +5,9 @@
  * copy is listed in build/codex/f9-03-report.md for the lead. Layout follows
  * the artboards: 28 px wallpaper margin, the wizard frame with its title
  * bar, the 164 px Ciuki sidebar and a 376 px content column. */
+#include "../../src/shared/device_text.h"
 #include "setup.h"
+#include "../../sdk/private/setup_network.h"
 #include "../accounts/account_rules.h"
 #include "../libdeskui/internal.h"
 #include "../desktop/theme.h"
@@ -36,6 +38,7 @@
 #define H1 22
 #define LP 16
 #define LS 15
+#define COMP_LINE 13
 #define F_UI DESK_FONT_UI
 #define F_BOLD DESK_FONT_BOLD
 #define F_H1 DESK_FONT_TITLE
@@ -50,11 +53,11 @@
 #define MID "\xc2\xb7"
 
 /* ---- copy ---- */
-static const char *const steps[8] = {N_("Welcome"), N_("Licence"), N_("Hardware check"), N_("Destination disk"), N_("Components"),
+static const char *const steps[8] = {N_("Welcome"), N_("License"), N_("Hardware check"), N_("Destination disk"), N_("Components"),
                                      N_("User and computer"), N_("Network"), N_("Copy files")};          /* mockup */
 static const char F_KEYS[] = N_("F1 Help " "\xc2\xb7" " F3 Exit Setup " "\xc2\xb7" " F10 Continue");       /* mockup */
 static const char F_LOG[] = N_("Setup log kept in memory until installation");                        /* mockup */
-static const char F_COPY[] = N_("Cancelling now leaves the disk unbootable; Setup can be restarted from the CD."); /* mockup */
+static const char F_COPY[] = N_("Canceling now leaves the disk unbootable; Setup can be restarted from the CD."); /* mockup */
 static const char F_DONE[] = N_("Thank you for trying CiukiOS.");                                /* mockup */
 static const char F_STOP[] = N_("F1 Help · F10 Restart"); /* mockup */
 static const char F_MEMORY[] = N_("Setup log kept in memory only");                              /* mockup */
@@ -70,20 +73,20 @@ static const char W_P1[] = N_("Setup installs " "%s" " on this computer: the Ciu
 static const char W_P2[] = N_("The whole installation takes about 15 minutes on a 1998" "\xe2\x80\x93" "2004 PC. Setup will restart the computer once; remove the CD when asked.");
 static const char W_BOX[] = N_("\001" "Before you begin" "\001" "\n" "\xc2\xb7" " Back up any data on the destination disk.\n" "\xc2\xb7"
                             " Connect the network cable if you want LAN play and Internet.\n" "\xc2\xb7" " Keep the CD in the drive until Setup asks to remove it.");
-static const char L_H[] = N_("Licence agreements");
-static const char L_P[] = N_("CiukiOS is free software. Read the licences of the system and of the bundled components; Setup installs the full texts in \\System\\Licenses.");
+static const char L_H[] = N_("License agreements");
+static const char L_P[] = N_("CiukiOS is free software. Read the licenses of the system and of the bundled components; Setup installs the full texts in \\System\\Licenses.");
 static const char *const L_LINES[] = {
     N_("\001" "CiukiOS kernel, desktop and tools " "\xe2\x80\x94" " GNU GPL v2.0 only" "\001"),
     N_("Unified DOS kernel (FreeDOS 1.3 fork) " "\xe2\x80\x94" " GNU GPL v2.0 or later; source archive on the CD in \\SOURCES."),
     N_("lwIP 2.2.1 " "\xe2\x80\x94" " BSD-3-Clause " "\xc2\xb7" " NetSurf 3.11 " "\xe2\x80\x94" " GPL v2 with OpenSSL exception " "\xc2\xb7" " BearSSL " "\xe2\x80\x94" " MIT"),
     N_("FreeType " "\xe2\x80\x94" " FTL " "\xc2\xb7" " TinyGL " "\xe2\x80\x94" " BSD " "\xc2\xb7" " zlib, libpng " "\xe2\x80\x94" " zlib/libpng " "\xc2\xb7" " Tango icons " "\xe2\x80\x94" " Public Domain"),
     N_("Reused Wine DLLs " "\xe2\x80\x94" " LGPL v2.1 or later " "\xc2\xb7" " jitterentropy " "\xe2\x80\x94" " BSD-3-Clause"),
-    N_("Shareware games: DOOM, Quake, Wolfenstein 3D " "\xe2\x80\x94" " unchanged shareware packages; see each VENDOR.DOC / licence file.")
+    N_("Shareware games: DOOM, Quake, Wolfenstein 3D " "\xe2\x80\x94" " unchanged shareware packages; see each VENDOR.DOC / license file.")
 };
 static const char L_SOURCES[] = N_("Corresponding source on this CD: \\SOURCES\\CIUKIOS.ZIP (CiukiOS), \\SOURCES\\UNIDOS.ZIP (unified DOS kernel) and \\SOURCES\\WINE100.TXZ (Wine 10.0); \\LICENSES\\SOURCES.TXT says which archive belongs to which program.");
 static const char L_NOTICE[] = N_("CiukiOS comes with ABSOLUTELY NO WARRANTY. It is free software, and you are welcome to redistribute it under the terms of the GNU General Public License version 2.");
 static const char L_LIST[] = N_("Full texts (select a document and press Enter):");
-static const char L_ACCEPT[] = N_("I have read the licences and accept them.");
+static const char L_ACCEPT[] = N_("I have read the licenses and accept them.");
 static const char H_H[] = N_("Hardware check");
 static const char H_P[] = N_("Setup detected this hardware. Items marked with a warning still work with a fallback; a stop sign would prevent installation.");
 static const char H_LINK[] = N_("Save hardware report to USB\xe2\x80\xa6");
@@ -91,6 +94,7 @@ static const char D_H[] = N_("Where do you want to install CiukiOS?");
 static const char D_WHOLE[] = N_("\001" "Use the entire disk" "\001" " (recommended): MBR, one FAT32 system volume");
 static const char D_FREE[] = N_("\001" "Use the free space" "\001" " after the existing partitions (needs 2 GB free) " "\xe2\x80\x94" " Not available in this Beta");
 static const char D_ADV[] = N_("\001" "Advanced" "\001" ": choose or create a partition, keep NTFS read-only volumes " "\xe2\x80\x94" " Not available in this Beta");
+static const char D_ERASE[] = N_("Everything on this disk will be erased, including every partition and volume listed below.");
 static const char D_INCOMPLETE[] = N_("A previous installation did not complete.");
 static const char C_H[] = N_("Choose the components");
 static const char C_P[] = N_("The system itself is always installed. Everything here can be added or removed later from Control Panel \xe2\x80\xba Programs.");
@@ -167,11 +171,7 @@ static void wizard_buttons(struct st_app *a, const char *next, int back_disabled
 }
 static struct du_widget *add(struct st_app *a, enum du_kind k, int id, struct du_rect r, const char *text)
 { return du_add(a->ui, k, id, r, text ? text : ""); }
-static const struct st_disk *disk0(const struct st_app *a)
-{
-    for (int i = 0; i < a->disk_count; i++) if (a->disks[i].present && !a->disks[i].slot && !a->disks[i].unit) return &a->disks[i];
-    return NULL;
-}
+
 static uint64_t fat32_sectors(uint64_t sectors)
 {   /* Microsoft FAT specification: FAT32 FATSz for 8 sectors per cluster, 2 FATs. */
     uint64_t v1 = sectors - 160, v2 = (256u * 8u + 2u) / 2u;
@@ -179,7 +179,7 @@ static uint64_t fat32_sectors(uint64_t sectors)
 }
 static uint64_t available_bytes(const struct st_app *a)
 {
-    const struct st_disk *d = disk0(a);
+    const struct st_disk *d = st_selected_disk(a);
     if (!d) return 0;
     uint64_t part = st_partition_sectors(d->sectors);
     if (part < 160 + 2) return 0;
@@ -210,22 +210,22 @@ int st_page_primary(enum st_page p)
 const char *st_help(enum st_page p)
 {
     switch (p) {
-    case ST_PAGE_WELCOME: return _("Setup installs CiukiOS on ATA disk 0 (the primary master hard disk). Use Tab and Shift+Tab to move, Enter for the highlighted button, Esc to go back, F3 to exit and F10 for the primary action.");
-    case ST_PAGE_LICENCE: return _("Use the arrow keys to scroll the licences and Enter to read a full text. Select the check box with Space to accept the licences; Setup continues only after you accept them.");
-    case ST_PAGE_HARDWARE: return _("A warning means the device works with a fallback. Setup stops only when the display, ATA disk 0, the CD drive or the disk itself cannot be used. The report can be saved to a USB drive.");
-    case ST_PAGE_DISK: return _("This Beta installs only on the whole of ATA disk 0: every partition on it is erased. Nothing is written until you choose Install on the summary page.");
+    case ST_PAGE_WELCOME: return _("Setup installs CiukiOS on the selected hard disk. Use Tab and Shift+Tab to move, Enter for the highlighted button, Esc to go back, F3 to exit and F10 for the primary action.");
+    case ST_PAGE_LICENCE: return _("Use the arrow keys to scroll the licenses and Enter to read a full text. Select the check box with Space to accept the licenses; Setup continues only after you accept them.");
+    case ST_PAGE_HARDWARE: return _("A warning means the device works with a fallback. Setup stops only when the display, the selected disk, the CD drive or the disk itself cannot be used. The report can be saved to a USB drive.");
+    case ST_PAGE_DISK: return _("This Beta installs only on the whole of the selected disk: every partition on it is erased. Nothing is written until you choose Install on the summary page.");
     case ST_PAGE_COMPONENTS: return _("Select components with Space. The games need the DOS personality. Sizes include the space the FAT32 file system needs.");
     case ST_PAGE_USER: return _("Type your user name (up to 20 characters, spaces and accented letters allowed; it becomes the first administrator account) and a computer name for the LAN (letters, digits and hyphens, up to 15 characters). Use the arrow keys to choose the keyboard layout and the time zone. The clock is written to the RTC only while Setup copies the files.");
     case ST_PAGE_ACCOUNT: return _("Type each password twice. A password can have up to 127 characters, or none, and capitals count. Tab moves between the fields and Backspace deletes. Back clears the passwords; nothing is written to the disk until Install.");
     case ST_PAGE_REPAIR: return _("Choose the installation with the arrow keys or the mouse, type the new recovery password twice and choose Reset password. Setup asks for confirmation before it writes anything. Afterwards start CiukiOS in Safe Mode and sign in as CiukiAdministrator.");
     case ST_PAGE_RECOVERY: return _("Choose the recovery set and the installation with the arrow keys or the mouse, then choose Restore. Setup verifies the whole set before it writes anything and asks for confirmation. Logon stays closed until CiukiOS has finished the restore at its next start.");
     case ST_PAGE_NETWORK: return _("Choose Automatic (DHCP) when a router assigns addresses. Choose Manual for a crossover cable or a switch without a router; the gateway and the DNS server may be left empty.");
-    case ST_PAGE_SUMMARY: return _("Install erases ATA disk 0 and installs CiukiOS. Back returns to the previous pages; nothing has been written yet.");
+    case ST_PAGE_SUMMARY: return _("Install erases the selected disk and installs CiukiOS. Back returns to the previous pages; nothing has been written yet.");
     case ST_PAGE_COPY: return _("Setup is copying the files. Cancel stops at the next safe point and leaves the disk unbootable; restart Setup from the CD to install again.");
     case ST_PAGE_RESTART: return _("Remove the CD and restart. The first boot finishes the hardware setup.");
     case ST_PAGE_RESCUE: {
         static char help[1024];
-        snprintf(help,sizeof(help),_("The rescue console reads the disks without writing to them. Collect logs to USB shows the size, then saves CIUKILOG.ZIP on the first USB drive. Names, addresses and typed text are removed. Cancel or Esc stops it, saving nothing. Open %s; the report page is linked there. Upload the ZIP by hand through the form, with a description of the problem. Nothing is sent automatically."),CIUKI_REPORT_URL);
+        snprintf(help,sizeof(help),_("The rescue console reads the disks without writing to them. Collect logs to USB saves CIUKILOG.ZIP on the first USB drive after removing names, addresses and typed log text. The send box is checked by default. Only this open window with the box checked sends the scrubbed ZIP and your optional description over verified HTTPS after saving. Cancel or Esc stops collection or upload; a saved ZIP is kept. If offline or sending fails, open %s and upload the ZIP by hand through the form, with a description of the problem."),CIUKI_REPORT_URL);
         return help;
     }
     case ST_PAGE_TEXT: return _("Use the arrow keys, Page Up and Page Down to read the document. Esc closes it and returns to the previous page.");
@@ -273,6 +273,7 @@ static void build_licence(struct st_app *a)
     int check = BTN_Y - 10 - 17;
     a->r[2] = (struct du_rect){CX, y, CW, check - 10 - y};
     st_view_reset(&a->view, ST_ID_VIEW, a->r[2]);
+    if(a->licence_lines) { a->view.lines=a->licence_lines;a->view.capacity=a->licence_capacity+16; }
     for (unsigned i = 0; i < sizeof(L_LINES) / sizeof(L_LINES[0]); i++) st_view_add(&a->view, _(L_LINES[i]), 0, F_UI, DU_INK, 0);
     st_view_add(&a->view, _(L_SOURCES), 0, F_UI, DU_INK, 0);
     st_view_add(&a->view, _(L_NOTICE), 0, F_UI, DU_INK, 0);
@@ -312,24 +313,50 @@ static void build_hardware(struct st_app *a)
     du_focus(a->ui, ST_ID_VIEW);
 }
 
+/* The red paragraph above the list: what Next does to the selected disk, or
+ * why Setup refuses it (then nothing is erased and Next is disabled). */
+static const char D_REFUSED[] = N_("Setup cannot install on this disk: %s.");
+static const char *disk_notice(const struct st_disk *d)
+{
+    static char text[192];
+    if (!d) return "";
+    if (d->installable) return _(D_ERASE);
+    if (!d->refusal[0]) return st_refusal_text(d); /* the generic line, whole */
+    snprintf(text, sizeof(text), _(D_REFUSED), st_refusal_text(d));
+    return text;
+}
 static void build_disk(struct st_app *a)
 {
-    const struct st_disk *d=disk0(a);
+    const struct st_disk *d=st_selected_disk(a);
     int y=CY;
-    a->r[0]=(struct du_rect){CX,y,CW,H1};y+=H1+10;
+    a->r[0]=(struct du_rect){CX,y,CW,H1};y+=H1+6;
+    add(a,DU_BUTTON,ST_ID_DISK_PREV,(struct du_rect){CX,y,110,24},_("< Previous disk"));
+    add(a,DU_BUTTON,ST_ID_DISK_NEXT,(struct du_rect){CX+116,y,110,24},_("Next disk >")); y+=28;
+    /* fx-vmpolish: the notice is its own wrapped paragraph, above the
+     * list it speaks of. Inside the scrolling view a disk name of two lines
+     * pushed it half out of sight (rc17-vbox/s05.png). */
+    a->r[8]=(struct du_rect){CX,y,CW,d?para(F_BOLD,CW,LS,disk_notice(d)):0};
+    if(d)y+=a->r[8].h+4;
     const char *labels[3]={_(D_WHOLE),_(D_FREE),_(D_ADV)};
     int heights[3],group=20;
-    for(int i=0;i<3;i++){heights[i]=para(F_UI,CW-40,LS,labels[i]);group+=heights[i]+4;}
-    int group_y=BTN_Y-10-group;
+    for(int i=0;i<3;i++){heights[i]=para(F_UI,CW-40,COMP_LINE,labels[i]);group+=heights[i]+3;}
+    int group_y=BTN_Y-6-group;
     a->r[2]=(struct du_rect){CX,group_y,CW,group};
-    a->r[3]=(struct du_rect){CX,group_y-48,CW,40};
-    a->r[1]=(struct du_rect){CX,y,CW,a->r[3].y-8-y};
+    a->r[3]=(struct du_rect){CX,group_y-46,CW,40};
+    a->r[1]=(struct du_rect){CX,y,CW,a->r[3].y-6-y};
     st_view_reset(&a->view,ST_ID_VIEW,a->r[1]);
     if(d){
         char size[24];st_disk_size(size,sizeof(size),d->sectors*512);
-        st_view_add(&a->view,st_pool(a,_("\001ATA 0:0 %s\001, serial %s, %s"),d->model,d->serial,size),0,F_UI,DU_INK,0);
+        char model[41], serial[21];
+        device_text_display(model,sizeof(model),d->model,40);
+        device_text_display(serial,sizeof(serial),d->serial,20);
+        st_view_add(&a->view,st_pool(a,_("\001ATA %u:%u %s\001, serial %s, %s"),d->slot,d->unit,model,serial,size),0,F_UI,DU_INK,0);
+        if(d->controller) {
+            uint32_t bdf=d->controller-1;
+            st_view_add(&a->view,st_pool(a,_("PCI %02X:%02X.%u (%04X:%04X), port %u, device %u"),
+                bdf>>8,(bdf>>3)&31,bdf&7,d->hardware&65535,d->hardware>>16,d->channel,d->unit),0,F_UI,DU_INK,0);
+        } else st_view_add(&a->view,st_pool(a,_("Legacy IDE channel %u, device %u"),d->channel,d->unit),0,F_UI,DU_INK,0);
         if(d->install==ST_INSTALL_INCOMPLETE)st_view_add(&a->view,_(D_INCOMPLETE),0,F_BOLD,WARN_RED,0);
-        st_view_add(&a->view,_("Everything on this disk will be erased, including every partition and volume listed below."),0,F_BOLD,WARN_RED,0);
         if(!d->part_count)st_view_add(&a->view,_("The disk holds no partitions."),0,F_UI,DU_INK,0);
         for(unsigned i=0;i<d->part_count&&i<ST_PARTS;i++){
             const struct st_part *p=&d->parts[i];st_disk_size(size,sizeof(size),p->count*512);
@@ -342,7 +369,8 @@ static void build_disk(struct st_app *a)
     }
     for(int i=0;i<a->disk_count;i++)if(&a->disks[i]!=d){
         char size[24];st_disk_size(size,sizeof(size),a->disks[i].sectors*512);
-        st_view_add(&a->view,st_pool(a,_("ATA %u:%u %s, %s (not selected)"),a->disks[i].slot,a->disks[i].unit,a->disks[i].model,size),0,F_UI,GREY,0);
+        char model[41]; device_text_display(model,sizeof(model),a->disks[i].model,40);
+        st_view_add(&a->view,st_pool(a,_("ATA %u:%u %s, %s (not selected)"),a->disks[i].slot,a->disks[i].unit,model,size),0,F_UI,GREY,0);
     }
     for(int i=0;i<a->volume_count;i++)if(a->volumes[i].usb)
         st_view_add(&a->view,st_pool(a,_("USB %c: %s, %s (not selected)"),a->volumes[i].letter,a->volumes[i].label,a->volumes[i].fs),0,F_UI,GREY,0);
@@ -351,10 +379,10 @@ static void build_disk(struct st_app *a)
     for(int i=0;i<3;i++){
         a->r[5+i]=(struct du_rect){CX+28,fy,CW-40,heights[i]};
         struct du_widget *w=add(a,DU_RADIO,ST_ID_WHOLE+i,(struct du_rect){CX+10,fy,16,LS},NULL);
-        if(w){w->total=1;w->value=i==0;w->disabled=i!=0;}fy+=heights[i]+4;
+        if(w){w->total=1;w->value=i==0;w->disabled=i!=0;}fy+=heights[i]+3;
     }
     a->r[4]=(struct du_rect){CX,group_y+group,0,0};
-    wizard_buttons(a,_("Next >"),0,a->stop!=ST_STOP_NONE);du_focus(a->ui,ST_ID_VIEW);
+    wizard_buttons(a,_("Next >"),0,a->stop!=ST_STOP_NONE || !d || !d->installable);du_focus(a->ui,ST_ID_VIEW);
 }
 
 static int comp_label_width(void) { return CW - 4 - 8 - 16 - 8 - 8 - 56 - 8; }
@@ -363,9 +391,10 @@ static void build_components(struct st_app *a)
     int y = CY;
     a->r[0] = (struct du_rect){CX, y, CW, H1}; y += H1 + 10;
     int h = para(F_UI, CW, LP, _(C_P)); a->r[1] = (struct du_rect){CX, y, CW, h}; y += h + 10;
-    int line = BTN_Y - 10 - LS, ry = y + 4;
+    int line = BTN_Y - 8 - 2 * LS, ry = y + 4;
     for (unsigned i = 0; i < SETUP_COMP_COUNT; i++) {
-        int rh = para(F_UI, comp_label_width(), LS, _(st_components[i].label));
+        if(!(st_components_available(a)&st_components[i].bit))continue;
+        int rh = para(F_UI, comp_label_width(), COMP_LINE, _(st_components[i].label));
         if (rh < 19) rh = 19;
         struct du_widget *w = add(a, DU_CHECKBOX, ST_ID_COMP + (int)i, (struct du_rect){CX + 8, ry, 16, 17}, NULL);
         if (w) {
@@ -376,9 +405,11 @@ static void build_components(struct st_app *a)
         ry += rh;
     }
     a->r[2] = (struct du_rect){CX, y, CW, ry - y + 4};
-    a->r[3] = (struct du_rect){CX, line, CW, LS};
+    a->r[3] = (struct du_rect){CX, line, CW, 2 * LS};
     int lw = st_text_width(F_UI, _(C_DEFAULTS)) + 4;
-    add(a, DU_CANVAS, ST_ID_DEFAULTS, (struct du_rect){CX + CW - lw, line - 1, lw, LS + 2}, NULL);
+    /* Restore defaults shares the heading row, leaving the full footer
+     * width for the localized two-line space estimate. */
+    add(a, DU_CANVAS, ST_ID_DEFAULTS, (struct du_rect){CX + CW - lw, CY + 2, lw, LS + 2}, NULL);
     a->r[4] = (struct du_rect){CX, ry + 4, 0, 0};
     wizard_buttons(a, _("Next >"), 0, 0);
     du_focus(a->ui, ST_ID_COMP + 1);
@@ -435,24 +466,50 @@ static void build_user(struct st_app *a)
 
 static const char *adapter_sentence(struct st_app *a)
 {
-    const struct ciuki_device_record *nic = NULL;
-    for (unsigned i = 0; a->devices_ok && i < a->devices.count && i < CIUKI_DEVICES_MAX; i++)
-        if (a->devices.devices[i].class_id == CIUKI_DEVICE_NETWORK && a->devices.devices[i].state == CIUKI_DEVICE_READY) { nic = &a->devices.devices[i]; break; }
+    const struct ciuki_device_record *nic = a->devices_ok ? st_network_adapter(&a->devices) : NULL;
     if (!nic) return NULL;
     const char *cable = a->net_ok && a->net.link == CIUKI_NET_LINK_DOWN ? _(", cable not connected") :
                         a->net_ok && a->net.link == CIUKI_NET_LINK_UP ? _(", cable connected") : "";
-    return st_pool(a, _("Adapter found: \001%.60s\001%s. Choose how this computer gets its address."), nic->name, cable);
+    snprintf(a->adapter_text, sizeof(a->adapter_text), _("Adapter found: \001%.60s\001%s. Choose how this computer gets its address."), nic->name, cable);
+    return a->adapter_text;
+}
+
+void st_network_refresh(struct st_app *a)
+{
+    memset(&a->net, 0, sizeof(a->net));
+    a->net.version = CIUKI_NET_VERSION; a->net.size = sizeof(a->net);
+    a->net_ok = a->h.network && !a->h.network(a->h.ctx, &a->net);
+    memset(&a->devices, 0, sizeof(a->devices));
+    a->devices.version = CIUKI_DEVICES_VERSION; a->devices.size = sizeof(a->devices);
+    a->devices_ok = a->h.devices && !a->h.devices(a->h.ctx, &a->devices);
+    a->adapter = adapter_sentence(a);
+    a->adapter_none = !a->adapter;
+    if (!a->adapter) a->adapter = _(N_NONE);
+    /* Keep widgets, edits and focus; only their availability changes. */
+    for (int id = ST_ID_DHCP; id <= ST_ID_MANUAL; id++) {
+        struct du_widget *w = du_get(a->ui, id);
+        if (w) w->disabled = (uint8_t)a->adapter_none;
+    }
+    for (int i = 0; i < 4; i++) {
+        struct du_widget *w = du_get(a->ui, ST_ID_IP + i);
+        if (w) w->disabled = (uint8_t)(a->adapter_none || !a->net_manual);
+    }
+    a->ui->dirty = 1;
 }
 
 static void build_network(struct st_app *a)
 {
+    a->net_ok = a->h.network && !a->h.network(a->h.ctx, &a->net);
     const char *sentence = adapter_sentence(a);
     int none = !sentence;
     if (none) sentence = _(N_NONE);
     a->adapter = sentence; a->adapter_none = none;
     int y = CY;
     a->r[0] = (struct du_rect){CX, y, CW, H1}; y += H1 + 8;
-    int h = para(F_UI, CW, LP, sentence); a->r[1] = (struct du_rect){CX, y, CW, h}; y += h + 8;
+    /* Reserve the maximum sentence height for cable connect/disconnect. */
+    int h = para(F_UI, CW, LP, sentence);
+    if (h < 3 * LP) h = 3 * LP;
+    a->r[1] = (struct du_rect){CX, y, CW, h}; y += h + 8;
     int lw = CW - 22 - 18, fy = y + 16;
     const char *labels[2] = {_(N_DHCP), _(N_MANUAL)};
     for (int i = 0; i < 2; i++) {
@@ -506,12 +563,12 @@ static void build_summary(struct st_app *a)
     a->r[2] = (struct du_rect){CX, y, CW, BTN_Y - 10 - y};
     st_view_reset(&a->view, ST_ID_VIEW, a->r[2]);
     const struct setup_plan *p = &a->plan;
-    char size[24], size2[24], size3[24], size4[24], size5[24], fp[65], model[48];
-    snprintf(model, sizeof(model), "%s", p->disk.model);
-    for (size_t n = strlen(model); n && model[n - 1] == ' '; n--) model[n - 1] = 0;
+    char size[24], size2[24], size3[24], size4[24], size5[24], fp[65], model[48], serial[21];
+    device_text_display(model,sizeof(model),p->disk.model,40);
+    device_text_display(serial,sizeof(serial),p->disk.serial,20);
     st_disk_size(size, sizeof(size), p->disk.sectors * 512);
-    st_view_add(&a->view, st_pool(a, _("\001Disk:\001 ATA 0:0 %s, serial %.20s, %s (%llu sectors)"), model,
-                p->disk.serial[0] ? p->disk.serial : _("none"), size, (unsigned long long)p->disk.sectors), 0, F_UI, DU_INK, 0);
+    st_view_add(&a->view, st_pool(a, _("\001Disk:\001 ATA %u %s, serial %.20s, %s (%llu sectors)"), p->destination_disk, model,
+                serial[0] ? serial : _("none"), size, (unsigned long long)p->disk.sectors), 0, F_UI, DU_INK, 0);
     hex16(fp, p->disk.table_fingerprint);
     st_view_add(&a->view, st_pool(a, _("\001Partition table fingerprint:\001 %s (SHA-256)"), fp), 0, F_UI, DU_INK, 0);
     if (!p->erased_partitions) st_view_add(&a->view, st_pool(a, "%s", _("\001Erased:\001 nothing; the disk holds no partition")), 0, F_UI, DU_INK, 0);
@@ -674,6 +731,13 @@ static void build_rescue(struct st_app *a)
     int y = CY;
     a->r[0] = (struct du_rect){CX, y, CW, H1}; y += H1 + 8;
     int h = para(F_UI, CW, LP, _(RC_P)); a->r[1] = (struct du_rect){CX, y, CW, h}; y += h + 8;
+    struct du_widget *upload=add(a,DU_CHECKBOX,ST_ID_UPLOAD,(struct du_rect){CX,y,CW,19},_("Send to ciukios.com when connected"));
+    if (upload) { upload->value=!a->upload_disabled; upload->disabled=(uint8_t)a->collecting; }
+    y+=23;
+    add(a,DU_LABEL,ST_ID_UPLOAD_DESCRIPTION+1,(struct du_rect){CX,y,CW,17},_("Description (optional):")); y+=19;
+    upload=add(a,DU_EDIT,ST_ID_UPLOAD_DESCRIPTION,(struct du_rect){CX,y,CW,21},a->upload_description);
+    if (upload) upload->disabled=(uint8_t)a->collecting;
+    y+=27;
     a->r[3] = (struct du_rect){CX, BTN_Y - 10 - LS * 2, CW, LS * 2};
     a->r[4] = (struct du_rect){CX, a->r[3].y - 6 - LS - 2, du_label_width(_(RC_REPAIR)) + 8, LS + 2};  /* sec-user-02 */
     a->r[5] = (struct du_rect){CX, a->r[4].y - 2 - LS - 2, du_label_width(_(RC_RECOVERY)) + 8, LS + 2};  /* fx-bc-st2 */
@@ -682,8 +746,7 @@ static void build_rescue(struct st_app *a)
     char size[24], model[48];
     for (int i = 0; i < a->disk_count; i++) {
         const struct st_disk *d = &a->disks[i];
-        snprintf(model, sizeof(model), "%s", d->model);
-        for (size_t n = strlen(model); n && model[n - 1] == ' '; n--) model[n - 1] = 0;
+        device_text_display(model,sizeof(model),d->model,40);
         st_disk_size(size, sizeof(size), d->sectors * (d->sector_size ? d->sector_size : 512));
         st_view_add(&a->view, st_pool(a, ST_B "ATA %u:%u" ST_B " %s, %s%s", d->slot, d->unit, model, size, /* l10n-ignore */
                     d->install == ST_INSTALL_DONE ? _(", CiukiOS installed") : d->install == ST_INSTALL_INCOMPLETE ? _(", installation incomplete") : ""), 0, F_UI, DU_INK, 0);
@@ -786,7 +849,7 @@ void st_page_collect(struct st_app *a)
     case ST_PAGE_COMPONENTS: {
         uint32_t c = SETUP_COMP_SYSTEM;
         for (unsigned i = 1; i < SETUP_COMP_COUNT; i++) if (value_of(a, ST_ID_COMP + (int)i)) c |= st_components[i].bit;
-        s->components = c;
+        s->components = st_components_select(a,c);
         if (!(c & SETUP_COMP_WINDOWS)) s->lobby = 0;
         break;
     }
@@ -859,7 +922,7 @@ static void frame(struct st_app *a, struct du_canvas *c)
     const char *right = NULL; char step[24];
     int s = step_of(a);
     if (s >= 0) { snprintf(step, sizeof(step), _("Step %d of 8"), s + 1); right = step; }
-    else if (a->page == ST_PAGE_RESTART) right = "Finished";
+    else if (a->page == ST_PAGE_RESTART) right = _("Finished");
     else if (a->page == ST_PAGE_STOP) right = _("Setup cannot continue");
     else if (a->page == ST_PAGE_FAILED) right = _("Setup did not complete");
     else if (a->page == ST_PAGE_STATUS) right = _("Setup stopped");
@@ -900,11 +963,11 @@ static void frame(struct st_app *a, struct du_canvas *c)
     /* Footer on the wallpaper. */
     const char *left = _(F_KEYS), *log = _(F_LOG);
     if (a->page == ST_PAGE_COPY) left = _(F_COPY);
-    else if (a->page == ST_PAGE_RESTART) left = _(F_DONE);
+    else if (a->page == ST_PAGE_RESTART) { left = _(F_DONE); log = NULL; }
     else if (a->page == ST_PAGE_STOP || a->page == ST_PAGE_FAILED || a->page == ST_PAGE_STATUS) { left = _(F_STOP); log = _(F_MEMORY); }
     else if (a->page == ST_PAGE_RESCUE || a->page == ST_PAGE_REPAIR || a->page == ST_PAGE_RECOVERY || (a->page == ST_PAGE_TEXT && s < 0)) { left = _(F_RESCUE); log = _(F_MEMORY); }
     text_at(c, F_UI, FX, FOOT_Y, LS, left, SILVER);
-    right_text(c, F_UI, FX + FW, FOOT_Y + LS, LS, log, SILVER);
+    if (log) right_text(c, F_UI, FX + FW, FOOT_Y + LS, LS, log, SILVER);
 }
 
 static void heading(struct du_canvas *c, struct du_rect r, const char *s) { text_at(c, F_H1, r.x, r.y, r.h, s, DU_INK); }
@@ -929,6 +992,30 @@ static void paint_welcome(struct st_app *a, struct du_canvas *c)
     text_at(c, F_UI, a->r[7].x, a->r[7].y, LS, "Italiano", DU_INK);  /* l10n-ignore */
 }
 
+/* fx-itnames: the Stop page's "Everything else" line, as translatable text (index = row order Firmware, Hard disk,
+ * CD-ROM, Display, Input). Italian cannot be built from English "is"/"are" and lower-case words: the nouns have
+ * genders ("la scheda video è supportata", "i dispositivi di input sono supportati"). */
+static const char *stop_category_name(unsigned n)
+{
+    switch (n) {
+    case 0: return C_("hardware categories that passed", "firmware");
+    case 1: return C_("hardware categories that passed", "disk");
+    case 2: return C_("hardware categories that passed", "CD-ROM");
+    case 3: return C_("hardware categories that passed", "display");
+    default: return C_("hardware categories that passed", "input");
+    }
+}
+static const char *stop_category_supported(unsigned n)
+{
+    switch (n) {
+    case 0: return C_("hardware categories that passed", "Firmware is supported.");
+    case 1: return C_("hardware categories that passed", "Disk is supported.");
+    case 2: return C_("hardware categories that passed", "CD-ROM is supported.");
+    case 3: return C_("hardware categories that passed", "Display is supported.");
+    default: return C_("hardware categories that passed", "Input is supported.");
+    }
+}
+
 static void paint_hardware_rows(struct st_app *a, struct du_canvas *c, struct du_rect box, int name_w)
 {
     struct du_rect old = c->clip;
@@ -943,24 +1030,30 @@ static void paint_hardware_rows(struct st_app *a, struct du_canvas *c, struct du
         y += h < 18 ? 18 : h + 3;
     }
     if (a->page == ST_PAGE_STOP) {
-        /* "Everything else": the categories that passed. */
+        /* "Everything else": the categories that passed. fx-itnames: the whole sentence is translatable. One category gets
+         * its own sentence (gender and number agree in every language); two or more share "%s are supported." with the
+         * list joined by commas and a translatable last conjunction, headed by a capital letter. */
         char list[160] = ""; size_t k = 0;
         static const char *const names[] = {"Firmware", "Hard disk", "CD-ROM", "Display", "Input"};   /* l10n-ignore: row keys (hw.c) */
-        static const char *const lower[] = {"firmware", "disk", "CD-ROM", "display", "input"};
-        unsigned ok = 0, total = 0;
+        unsigned ok = 0, total = 0, only = 0;
         for (unsigned n = 0; n < 5; n++) for (unsigned i = 0; i < a->row_count; i++)
-            if (!strcmp(a->rows[i].name, names[n]) && a->rows[i].mark != ST_MARK_STOP) ok++;
+            if (!strcmp(a->rows[i].name, names[n]) && a->rows[i].mark != ST_MARK_STOP) { ok++; only = n; }
         for (unsigned n = 0; n < 5; n++) for (unsigned i = 0; i < a->row_count; i++) {
             if (strcmp(a->rows[i].name, names[n]) || a->rows[i].mark == ST_MARK_STOP) continue;
             total++;
-            int w = snprintf(list + k, sizeof(list) - k, "%s%s", total == 1 ? "" : total == ok ? " and " : ", ", lower[n]);
+            int w = snprintf(list + k, sizeof(list) - k, "%s%s", total == 1 ? "" : total == ok ? C_("hardware categories that passed", " and ") : ", ",
+                             stop_category_name(n));
             if (w > 0 && (size_t)w < sizeof(list) - k) k += (size_t)w;
         }
         if (k) {
-            list[0] = (char)(list[0] >= 'a' && list[0] <= 'z' ? list[0] - 32 : list[0]);
+            char line[200];
+            if (ok == 1) snprintf(line, sizeof(line), "%s", stop_category_supported(only));
+            else {
+                list[0] = (char)(list[0] >= 'a' && list[0] <= 'z' ? list[0] - 32 : list[0]);
+                snprintf(line, sizeof(line), C_("hardware categories that passed", "%s are supported."), list);
+            }
             st_mark_paint(c, box.x + 6, y + 3, 12, ST_MARK_OK);
             text_at(c, F_BOLD, box.x + 6 + 18 + 6, y, 18, _("Everything else"), DU_INK);
-            char line[200]; snprintf(line, sizeof(line), "%s %s supported.", list, ok == 1 ? "is" : "are");
             wrap(c, F_UI, (struct du_rect){box.x + 6 + 18 + 6 + name_w + 6, y + 1, tw, 0x7fff}, LS, line, DU_INK);
         }
     }
@@ -983,9 +1076,9 @@ static void paint_hardware(struct st_app *a, struct du_canvas *c)
 static void paint_disk(struct st_app *a, struct du_canvas *c)
 {
     heading(c,a->r[0],_(D_H));
-    const struct st_disk *d=disk0(a);struct du_rect l=a->r[3];well(c,l);
+    const struct st_disk *d=st_selected_disk(a);struct du_rect l=a->r[3];well(c,l);
     int x=l.x+8,y=l.y+3,w=l.w-16;
-    text_at(c,F_BOLD,x,y,LS,_("Resulting layout on ATA 0:0"),DU_INK);y+=LS+2;
+    text_at(c,F_BOLD,x,y,LS,_("Resulting layout on the selected disk"),DU_INK);y+=LS+2;
     uint64_t sectors=d?d->sectors:0,part=st_partition_sectors(sectors);
     int used=sectors>part+2048?(int)((uint64_t)(w-4)*(part+2048)/sectors):w-4;
     if(used<40)used=40;
@@ -999,7 +1092,18 @@ static void paint_disk(struct st_app *a, struct du_canvas *c)
     text_at(c,F_UI,x+7,y,14,bar,WHITE);c->clip=old;
     legend(c,a->r[2],_("Installation type"));
     const char *labels[3]={_(D_WHOLE),_(D_FREE),_(D_ADV)};
-    for(int i=0;i<3;i++)wrap(c,F_UI,a->r[5+i],LS,labels[i],i?GREY:DU_INK);
+    for(int i=0;i<3;i++)wrap(c,F_UI,a->r[5+i],COMP_LINE,labels[i],i?GREY:DU_INK);
+    if(a->r[8].h)wrap(c,F_BOLD,a->r[8],LS,disk_notice(st_selected_disk(a)),WARN_RED);
+}
+
+static void component_size(char *out, size_t cap, uint64_t bytes)
+{
+    /* A real component can consist of small files (the shared DOS image
+     * belongs to DOS). Do not truncate a nonzero installed size to 0 MB. */
+    if (bytes && bytes < (1u << 20)) {
+        if (bytes < 1024) snprintf(out, cap, "%" PRIu64 " B", bytes);
+        else snprintf(out, cap, "%" PRIu64 " KB", (bytes + 1023) / 1024);
+    } else st_disk_size(out, cap, bytes);
 }
 
 static void paint_components(struct st_app *a, struct du_canvas *c)
@@ -1010,13 +1114,14 @@ static void paint_components(struct st_app *a, struct du_canvas *c)
     uint32_t chosen = 0;
     for (unsigned i = 0; i < SETUP_COMP_COUNT; i++) {
         struct du_widget *w = du_get(a->ui, ST_ID_COMP + (int)i);
+        if(!w)continue;
         if (w && w->value) chosen |= st_components[i].bit;
         uint32_t ink = w && w->disabled ? GREY : DU_INK;
         struct du_rect r = a->r[8 + i];
-        wrap(c, F_UI, (struct du_rect){r.x, r.y + 1, r.w, r.h}, LS, _(st_components[i].label), ink);
+        wrap(c, F_UI, (struct du_rect){r.x, r.y + 1, r.w, r.h}, COMP_LINE, _(st_components[i].label), ink);
         if (a->sizes_ok && a->sizes[i].known) {
             char size[24];
-            st_disk_size(size, sizeof(size), a->sizes[i].alloc_bytes ? a->sizes[i].alloc_bytes : a->sizes[i].bytes);
+            component_size(size, sizeof(size), a->sizes[i].alloc_bytes ? a->sizes[i].alloc_bytes : a->sizes[i].bytes);
             right_text(c, F_UI, a->r[2].x + a->r[2].w - 8, r.y + 1, LS, size, ink);
         }
     }
@@ -1024,9 +1129,9 @@ static void paint_components(struct st_app *a, struct du_canvas *c)
     st_disk_size(avail, sizeof(avail), available_bytes(a));
     if (a->sizes_ok) {
         st_disk_size(need, sizeof(need), st_required_estimate(a, chosen | SETUP_COMP_SYSTEM));
-        snprintf(line, sizeof(line), _("Space required: \001%s\001 \xc2\xb7 available on disk 0: %s"), need, avail);
-    } else snprintf(line, sizeof(line), _("Space required: \001\xe2\x80\x94\001 \xc2\xb7 available on disk 0: %s"), avail);
-    text_at(c, F_UI, a->r[3].x, a->r[3].y, LS, line, DU_INK);
+        snprintf(line, sizeof(line), _("Space required: \001%s\001 \xc2\xb7 available on the selected disk: %s"), need, avail);
+    } else snprintf(line, sizeof(line), _("Space required: \001\xe2\x80\x94\001 \xc2\xb7 available on the selected disk: %s"), avail);
+    wrap(c, F_UI, a->r[3], LS, line, DU_INK);
 }
 
 static void paint_user(struct st_app *a, struct du_canvas *c)
@@ -1109,7 +1214,7 @@ static void paint_network(struct st_app *a, struct du_canvas *c)
     heading(c, a->r[0], _(N_H));
     wrap(c, F_UI, a->r[1], LP, a->adapter ? a->adapter : "", DU_INK);
     int none = a->adapter_none;
-    legend(c, a->r[2], "Address");
+    legend(c, a->r[2], _("Address"));
     wrap(c, F_UI, a->r[5], LS, _(N_DHCP), none ? GREY : DU_INK);
     wrap(c, F_UI, a->r[6], LS, _(N_MANUAL), none ? GREY : DU_INK);
     for (int i = 0; i < 4; i++) text_at(c, F_UI, a->r[10 + i].x, a->r[10 + i].y, 19, _(names[i]), a->net_manual && !none ? DU_INK : GREY);
@@ -1125,10 +1230,11 @@ static void paint_summary(struct st_app *a, struct du_canvas *c)
     wrap(c, F_UI, a->r[1], LP, _(S_P), DU_INK);
 }
 
-static const char *const copy_rows[6] = {
+static const char *const copy_rows[7] = {
     N_("Partition table written, system volume formatted FAT32 (8 sectors per cluster)"),
     N_("Copying system files"),
     N_("Copying programs and games"),
+    N_("Verifying copied files"),
     N_("Writing registry, user and network settings"),
     N_("Creating the pagefile and verifying the installation"),
     N_("Boot sector and Ciuki loader installed (LBA 1\xe2\x80\x93" "1023), verified by read-back"),
@@ -1139,10 +1245,15 @@ static enum st_mark copy_mark(const struct st_app *a, int row)
     enum setup_phase p = a->progress.phase;
     switch (row) {
     case 0: return p > SETUP_PHASE_FORMAT ? ST_MARK_OK : p >= SETUP_PHASE_PARTITION ? ST_MARK_ACTIVE : ST_MARK_PENDING;
-    case 1: return p > SETUP_PHASE_COPY ? ST_MARK_OK : p == SETUP_PHASE_COPY && a->copy_row_system ? ST_MARK_ACTIVE : ST_MARK_PENDING;
-    case 2: return p > SETUP_PHASE_COPY ? ST_MARK_OK : p == SETUP_PHASE_COPY && a->copy_row_programs ? ST_MARK_ACTIVE : ST_MARK_PENDING;
-    case 3: return p > SETUP_PHASE_CONFIGURE ? ST_MARK_OK : p == SETUP_PHASE_CONFIGURE ? ST_MARK_ACTIVE : ST_MARK_PENDING;
-    case 4: return p > SETUP_PHASE_PUBLISH ? ST_MARK_OK : p == SETUP_PHASE_PUBLISH ? ST_MARK_ACTIVE : ST_MARK_PENDING;
+    case 1: case 2: {
+        unsigned group = (unsigned)row - 1;
+        if (p == SETUP_PHASE_COPY && !a->copy.verifying && a->copy.active == group + 1) return ST_MARK_ACTIVE;
+        if (p > SETUP_PHASE_COPY || (p == SETUP_PHASE_COPY && a->copy.done[group] == a->copy.total[group])) return ST_MARK_OK;
+        return ST_MARK_PENDING;
+    }
+    case 3: return p > SETUP_PHASE_COPY ? ST_MARK_OK : p == SETUP_PHASE_COPY && a->copy.verifying ? ST_MARK_ACTIVE : ST_MARK_PENDING;
+    case 4: return p > SETUP_PHASE_CONFIGURE ? ST_MARK_OK : p == SETUP_PHASE_CONFIGURE ? ST_MARK_ACTIVE : ST_MARK_PENDING;
+    case 5: return p > SETUP_PHASE_PUBLISH ? ST_MARK_OK : p == SETUP_PHASE_PUBLISH ? ST_MARK_ACTIVE : ST_MARK_PENDING;
     default: return p == SETUP_PHASE_COMPLETE ? ST_MARK_OK : ST_MARK_PENDING;
     }
 }
@@ -1152,11 +1263,11 @@ static void paint_copy(struct st_app *a, struct du_canvas *c)
     int y = CY;
     heading(c, (struct du_rect){CX, y, CW, H1}, _(K_H)); y += H1 + 8;
     int tw = CW - 24;
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 7; i++) {
         enum st_mark m = copy_mark(a, i);
         const char *text = _(copy_rows[i]);
         char line[400];
-        if (m == ST_MARK_ACTIVE && (i == 1 || i == 2) && a->step[0]) {
+        if (m == ST_MARK_ACTIVE && (i == 1 || i == 2) && a->copy.active == (unsigned)i && a->step[0]) {
             snprintf(line, sizeof(line), ST_B "%s" ST_B " " EM " %s", _(copy_rows[i]), a->step);
             text = line;
         } else if (m == ST_MARK_ACTIVE) { snprintf(line, sizeof(line), ST_B "%s" ST_B, _(copy_rows[i])); text = line; }
@@ -1164,14 +1275,21 @@ static void paint_copy(struct st_app *a, struct du_canvas *c)
         y += wrap(c, F_UI, (struct du_rect){CX + 24, y, tw, 0x7fff}, 13, text, m == ST_MARK_PENDING ? SECONDARY : DU_INK) + 1;
     }
     y += 6;
-    const struct setup_progress *p = &a->progress;
+    struct setup_progress shown = a->progress;
+    int verifying = shown.phase == SETUP_PHASE_COPY && a->copy.verifying;
+    if (verifying) {
+        shown.bytes_done = a->copy.verified_bytes; shown.bytes_total = a->progress.bytes_total;
+        shown.files_done = a->copy.verified_files; shown.files_total = a->progress.files_total;
+        shown.eta_ms = 0;
+    }
+    const struct setup_progress *p = &shown;
     unsigned percent = p->bytes_total ? (unsigned)(p->bytes_done * 100 / p->bytes_total) : 0;
     char right[96], files_done[24], files_total[24], line[160], done[24], total[24];
     unsigned minutes = (p->eta_ms + 59999u) / 60000u;
-    if (!p->bytes_total || (!p->eta_ms && percent < 100)) snprintf(right, sizeof(right), "%u %%", percent);
+    if (verifying || !p->bytes_total || (!p->eta_ms && percent < 100)) snprintf(right, sizeof(right), "%u %%", percent);
     else if (minutes <= 1) snprintf(right, sizeof(right), _("%u %% \xc2\xb7 less than a minute left"), percent);
     else snprintf(right, sizeof(right), _("%u %% \xc2\xb7 about %u minutes left"), percent, minutes);
-    text_at(c, F_UI, CX, y, LS, _("Overall progress"), DU_INK);
+    text_at(c, F_UI, CX, y, LS, verifying ? _("Verification progress") : _("Overall progress"), DU_INK);
     right_text(c, F_UI, CX + CW, y, LS, right, DU_INK);
     y += LS + 3;
     struct du_rect bar = {CX, y, CW, 16};
@@ -1181,10 +1299,12 @@ static void paint_copy(struct st_app *a, struct du_canvas *c)
     y += 16 + 3;
     comma(files_done, sizeof(files_done), p->files_done); comma(files_total, sizeof(files_total), p->files_total);
     st_disk_size(done, sizeof(done), p->bytes_done); st_disk_size(total, sizeof(total), p->bytes_total);
-    snprintf(line, sizeof(line), "%s of %s files " MID " %s of %s", files_done, files_total, done, total);
+    if (verifying) snprintf(line, sizeof(line), _("%s of %s files verified"), files_done, files_total);
+    else snprintf(line, sizeof(line), _("%s of %s files \xc2\xb7 %s of %s"), files_done, files_total, done, total);
     text_at(c, F_UI, CX, y, LS, line, SECONDARY);
     unsigned s = p->elapsed_ms / 1000u;
-    snprintf(right, sizeof(right), _("CD %u.%u MB/s \xc2\xb7 elapsed %u:%02u"), p->throughput_kbps / 1000u, (p->throughput_kbps % 1000u) / 100u, s / 60u, s % 60u);
+    if (verifying) snprintf(right, sizeof(right), _("Elapsed %u:%02u"), s / 60u, s % 60u);
+    else snprintf(right, sizeof(right), _("CD %u.%u MB/s \xc2\xb7 elapsed %u:%02u"), p->throughput_kbps / 1000u, (p->throughput_kbps % 1000u) / 100u, s / 60u, s % 60u);
     right_text(c, F_UI, CX + CW, y, LS, right, SECONDARY);
     y += LS + 8;
     struct du_rect tip = {CX, y, CW, BTN_Y - 8 - y};
@@ -1204,8 +1324,8 @@ static void paint_restart(struct st_app *a, struct du_canvas *c)
     int y = CY;
     heading(c, (struct du_rect){CX, y, CW, H1}, _(R_H)); y += H1 + 12;
     char files[24], p[300];
-    comma(files, sizeof(files), a->progress.files_total);
-    snprintf(p, sizeof(p), _("CiukiOS 1.0 Beta has been installed on \001%c:\001 and the disk is bootable. The installation was verified: %s files read back with matching sizes and checksums."), a->dest_letter ? a->dest_letter : '?', files);
+    comma(files, sizeof(files), a->verified_files);
+    snprintf(p, sizeof(p), _("CiukiOS 1.0 Beta has been installed on \001%c:\001 and the disk is bootable. The installation was verified: %s files read back with matching sizes and checksums."), 'C', files);
     y += wrap(c, F_UI, (struct du_rect){CX, y, CW, 0x7fff}, LP, p, DU_INK) + 12;
     int h = 10;
     for (int i = 0; i < 3; i++) h += para(F_UI, CW - 24 - 28, 18, _(R_STEPS[i])) + 6;
@@ -1219,11 +1339,11 @@ static void paint_restart(struct st_app *a, struct du_canvas *c)
     }
     y += box.h + 12;
     char logs[240];
-    snprintf(logs, sizeof(logs), _("Setup log saved to %c:\\SYSTEM\\SETUP.LOG. A copy of the hardware report is in %c:\\SYSTEM\\HARDWARE.TXT."), a->dest_letter ? a->dest_letter : '?', a->dest_letter ? a->dest_letter : '?');
+    snprintf(logs, sizeof(logs), _("Setup log saved to %c:\\SYSTEM\\SETUP.LOG. A copy of the hardware report is in %c:\\SYSTEM\\HARDWARE.TXT."), 'C', 'C');
     wrap(c, F_UI, (struct du_rect){CX, y, CW, 0x7fff}, LS, logs, SECONDARY);
     char left[96];
     uint64_t now = a->now, left_s = a->countdown_deadline > now ? (a->countdown_deadline - now + 999999999ull) / 1000000000ull : 0;
-    if (a->restart_state == 0) snprintf(left, sizeof(left), _("Restarting automatically in \001%llu\001 seconds"), (unsigned long long)left_s);
+    if (a->restart_state == 0) snprintf(left, sizeof(left), P_("Restarting automatically in \001%llu\001 second", "Restarting automatically in \001%llu\001 seconds", left_s), (unsigned long long)left_s);
     else if (a->restart_state == 1) snprintf(left, sizeof(left), "%s", _("Remove the Setup CD from the drive."));
     else snprintf(left, sizeof(left), "%s", _("Restarting\xe2\x80\xa6"));
     text_at(c, F_UI, CX, BTN_Y, BTN_H, left, DU_INK);
@@ -1256,10 +1376,10 @@ static const char *status_text(struct st_app *a)
     if (!strcmp(r, SETUP_ST_VALUE)) return st_pool(a, _("The value of %s is not valid."), k);
     if (!strcmp(r, SETUP_ST_DEPENDENCY)) return _("The shareware games need the DOS personality: add dos to Components.");
     if (!strcmp(r, SETUP_ST_MISSING)) return st_pool(a, _("The answer file has no value for %s."), k);
-    if (!strcmp(r, SETUP_ST_CONSENT)) return _("ATA disk 0 is not empty: EraseDisk=yes is required before Setup erases it.");
-    if (!strcmp(r, SETUP_ST_AMBIGUOUS)) return "Disk=auto needs exactly one ATA disk; this computer has more. Use Disk=ata0 or the disk's model and serial.";
-    if (!strcmp(r, SETUP_ST_NOT_FOUND)) return _("The disk named by Disk= is not ATA disk 0 of this computer.");
-    if (!strcmp(r, SETUP_ST_INSTALLED)) return _("This CiukiOS release is already installed on ATA disk 0. Remove the CD and restart, or set Reinstall=yes to install it again.");
+    if (!strcmp(r, SETUP_ST_CONSENT)) return _("The selected disk is not empty: EraseDisk=yes is required before Setup erases it.");
+    if (!strcmp(r, SETUP_ST_AMBIGUOUS)) return "Disk=auto needs exactly one ATA disk; this computer has more. Use Disk=ataN or the disk's model and serial.";
+    if (!strcmp(r, SETUP_ST_NOT_FOUND)) return _("The disk named by Disk= was not found.");
+    if (!strcmp(r, SETUP_ST_INSTALLED)) return _("This CiukiOS release is already installed on the selected disk. Remove the CD and restart, or set Reinstall=yes to install it again.");
     if (!strcmp(r, SETUP_ST_TOO_LARGE)) return _("The answer file is larger than 16 KB.");
     if (!strcmp(r, SETUP_ST_READ)) return _("The answer file could not be read.");
     return _("The answer file cannot be used.");
@@ -1333,32 +1453,29 @@ static void paint_stop(struct st_app *a, struct du_canvas *c)
     wrap(c, F_UI, (struct du_rect){CX, y, CW, 0x7fff}, LS, a->status_line, SECONDARY);
 }
 
-/* A masked field: one '*' per typed character, never the text itself. */
-struct du_rect st_text_caret(struct du_ui *u,const struct du_widget *w,void *ctx)
+/* Plaintext stays in the wiped account store; libdeskui sees only stars. */
+static void masked_edit(struct st_app *a, const struct du_widget *w, struct du_widget *edit)
 {
-    (void)u;struct st_app *a=ctx;
-    unsigned field=(unsigned)(w->id-ST_ID_SECRET);
-    if(field>=ST_SECRET_FIELDS)return (struct du_rect){0};
-    size_t chars=0,n=secret_len(a->acct.secret[field]);
-    for(size_t i=0;i<n;i++)chars+=((unsigned char)a->acct.secret[field][i]&0xc0)!=0x80;
-    char stars[ST_SECRET_BYTES];memset(stars,'*',chars);stars[chars]=0;
-    return du_intersection((struct du_rect){w->box.x+3,w->box.y+3,w->box.w-6,w->box.h-6},
-        (struct du_rect){w->box.x+4+st_text_width(F_UI,stars),w->box.y+4,1,w->box.h-8});
-}
-static void paint_secret(struct st_app *a, struct du_canvas *c, const struct du_widget *w, int focused)
-{
+    *edit = *w; edit->kind = DU_EDIT;
     unsigned field = (unsigned)(w->id - ST_ID_SECRET);
-    size_t n = field < ST_SECRET_FIELDS ? secret_len(a->acct.secret[field]) : 0;
-    du_well(c, w->box, w->disabled ? DU_FACE : DU_WINDOW);
-    size_t chars = 0;
-    for (size_t i = 0; field < ST_SECRET_FIELDS && i < n; i++) chars += ((unsigned char)a->acct.secret[field][i] & 0xc0) != 0x80;
-    char stars[ST_SECRET_BYTES]; memset(stars, '*', chars); stars[chars] = 0;
-    struct du_rect text = {w->box.x + 3, w->box.y + 3, w->box.w - 6, w->box.h - 6};
-    struct du_rect old = c->clip;
-    c->clip = du_intersection(old, text);
-    int width = st_text_line(c, F_UI, text.x + 1, text.y, text.h, stars, DU_INK);
-    if (focused && a->ui->input_caret_on) du_vline(c, text.x + 1 + width, text.y + 1, text.h - 2, DU_INK);
-    c->clip = old;
+    size_t chars = 0, n = field < ST_SECRET_FIELDS ? secret_len(a->acct.secret[field]) : 0;
+    for (size_t i = 0; i < n; i++) chars += ((unsigned char)a->acct.secret[field][i] & 0xc0) != 0x80;
+    memset(edit->text, '*', chars); edit->text[chars] = 0;
+    edit->cursor = edit->anchor = (unsigned)chars;
+}
+struct du_rect st_text_caret(struct du_ui *u, const struct du_widget *w, void *ctx)
+{
+    (void)u;
+    if ((unsigned)(w->id - ST_ID_SECRET) >= ST_SECRET_FIELDS) return (struct du_rect){0};
+    struct du_widget edit; masked_edit(ctx, w, &edit);
+    return du_edit_caret(&edit);
+}
+static void paint_secret(struct st_app *a, struct du_canvas *c, struct du_widget *w, int focused)
+{
+    (void)c;
+    struct du_widget edit; masked_edit(a, w, &edit);
+    du_draw_widget(a->ui, &edit, focused);
+    w->offset = edit.offset;
 }
 
 static void paint_rescue(struct st_app *a, struct du_canvas *c)
@@ -1598,10 +1715,15 @@ static int canvas_key(struct st_app *a, int id, unsigned code)
 
 static void components_changed(struct st_app *a)
 {
-    struct du_widget *dos = du_get(a->ui, ST_ID_COMP + 1), *games = du_get(a->ui, ST_ID_COMP + 4);
-    if (dos && games) {
-        games->disabled = !dos->value;
-        if (!dos->value) games->value = 0;
+    uint32_t selected=SETUP_COMP_SYSTEM;
+    for(unsigned i=1;i<SETUP_COMP_COUNT;i++){
+        struct du_widget *w=du_get(a->ui,ST_ID_COMP+(int)i);
+        if(w && w->value)selected|=st_components[i].bit;
+    }
+    selected=st_components_select(a,selected);
+    for(unsigned i=1;i<SETUP_COMP_COUNT;i++){
+        struct du_widget *w=du_get(a->ui,ST_ID_COMP+(int)i);
+        if(w){w->disabled=!!(st_components[i].requires & ~selected);w->value=!!(selected&st_components[i].bit);}
     }
     a->ui->dirty = 1;
 }
@@ -1645,6 +1767,11 @@ int st_page_event(struct st_app *a, const struct du_event *e)
         }
         return 1;
     case DU_EV_CHANGE:
+        if (e->id==ST_ID_UPLOAD) { a->upload_disabled=!e->index; return 1; }
+        if (e->id==ST_ID_UPLOAD_DESCRIPTION) {
+            snprintf(a->upload_description,sizeof(a->upload_description),"%s",text_of(a,ST_ID_UPLOAD_DESCRIPTION));
+            return 1;
+        }
         if (e->id == ST_ID_ACCEPT) {
             a->answers.accept_licences = (uint8_t)e->index;
             struct du_widget *next = du_get(a->ui, ST_ID_NEXT);

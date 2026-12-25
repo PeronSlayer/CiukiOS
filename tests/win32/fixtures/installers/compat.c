@@ -75,9 +75,27 @@ static void arguments(char *to, const char *tag, const char *directory_suffix, c
   n = put(to, n, name); n = put(to, n, " \""); n = put(to, n, cwd_suffix); n = put(to, n, "\"");
   if (mode) { n = put(to, n, " "); put(to, n, mode); }
 }
+/* The bytes of a file another process wrote: -1 no such file, -2 its writer never closed it.
+ * fx-b4inst: the children write with dwShareMode 0 (compatchild.c), so from their CreateFile to their CloseHandle
+ * the file exists (GetFileAttributes answers, which is what the waits below poll) and nobody else can open it:
+ * Microsoft Learn, CreateFileA, dwShareMode, "If this parameter is zero and CreateFile succeeds, the file or device
+ * cannot be shared and cannot be opened again until the handle to the file or device is closed"; the refused open
+ * is ERROR_SHARING_VIOLATION (32). That is Windows' answer as much as ours: a reader that looks between the
+ * writer's two calls is refused. Acceptance run 7c9dd39a (image f0ef0899) read CC-four.TXT in that interval
+ * (error 32, "FAIL shellexec-dir exit=0 file=absent") while the child had judged itself right and ended with
+ * code 0. A program that reads what another one writes waits for the writer: the open is asked again while it is
+ * refused for sharing, for as long as the waits for the file itself (60 s). The verdict on the bytes is unchanged,
+ * and a file whose writer never lets go is still a failure ("file=locked"). */
+#define ERROR_SHARING_VIOLATION 32u
 static int read_file(const char *path, char *out, unsigned cap) {
-  HANDLE h = CreateFileA(path, 0x80000000u, 7, 0, 3, 0, 0); DWORD n = 0;
-  if (h == K32_INVALID) return -1;
+  HANDLE h; DWORD n = 0, begin = GetTickCount();
+  for (;;) {
+    h = CreateFileA(path, 0x80000000u, 7, 0, 3, 0, 0);
+    if (h != K32_INVALID) break;
+    if (GetLastError() != ERROR_SHARING_VIOLATION) return -1;
+    if (GetTickCount() - begin >= 60000) return -2;
+    Sleep(50);
+  }
   if (!ReadFile(h, out, cap - 1, &n, 0)) n = 0;
   CloseHandle(h); out[n] = 0; return (int)n;
 }
@@ -100,7 +118,7 @@ static void child_verdict(const char *check, const char *tag, int code) {
   int got = read_file(path, text, sizeof(text));
   if (code != 0 || got < 0 || !starts(text, want) || (unsigned)got != length(want)) {
     char detail[500]; unsigned k = put(detail, 0, "exit="); k = put(detail, k, code == 0 ? "0" : code == -1 ? "-1" : code == -2 ? "-2" : "n");
-    k = put(detail, k, " file="); put(detail, k, got < 0 ? "absent" : text);
+    k = put(detail, k, " file="); put(detail, k, got == -2 ? "locked" : got < 0 ? "absent" : text);
     verdict(check, 0, detail);
   } else verdict(check, 1, 0);
   forget(path);

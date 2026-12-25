@@ -290,3 +290,12 @@ explicit user settings and live resource/protocol checks still apply. See the
 status).
 
 SiS 300 uses live 2D/3D bring-up, memory guards and timeout quarantine; precision comparisons are diagnostic. SiS 315 remains software-only for 3D because that port is incomplete. This amendment does not turn its potential descriptor into a hardware provider.
+
+## fx-gpuhist round 26: conversion inside the family's copy
+
+A 16-bit R5G6B5 client on a 16 bpp desktop of the other layout (X1R5G5B5) is not blitted: the 2D engine's ROP copy
+(`sisCopyBuffer`) cannot convert. `sis3d.c sis3d_mesa_present_cpu` (called by `mesa_owner.c` with a `drm_convert_copy` sink) waits for the all-engine completion of an owner section
+(`wait_queue` completion, the counterpart of `SiSSync`), reads the plane through the owner's claimed linear window
+(`sis3d_device.view`, the mapping `memory.read/write` use) and calls `drm_convert_copy`; the screen is only written. The
+layout never reaches the owner in production (`sis_mode_supported` publishes 16 bpp as R5G6B5 only): the path closes the
+class. Record: `docs/validation/fx-gpuhist-r26-A2-convert.md`.

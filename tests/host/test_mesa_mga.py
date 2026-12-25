@@ -78,7 +78,8 @@ subprocess.run(['clang','-std=c17','-D_GNU_SOURCE','-D__user=','-O1','-g','-Wall
     '-Wno-unused-function','-fsanitize='+san,'-fno-sanitize-recover=undefined',
     '-I',str(ROOT),'-I',str(ROOT/'src/kernel/include'),'-I',str(ROOT/'third_party/linux-dri1-drm/mga'),
     '-I',str(ROOT/'third_party/libdrm-headers'),str(ROOT/'tests/host/mesa_mga_owner_test.c'),
-    *[str(ROOT/'src/kernel/drivers/video'/p) for p in ('matrox/mesa_drm.c','matrox/mesa_dma.c','matrox/matrox3d.c','matrox/engine.c','render3d.c','render3d_scalar.c','drm/dri1_irq.c')],
+    *[str(ROOT/'src/kernel/drivers/video'/p) for p in ('matrox/mesa_drm.c','matrox/mesa_dma.c','matrox/matrox3d.c','matrox/engine.c','render3d.c','render3d_scalar.c','drm/dri1_irq.c',
+        'drm/drm.c')],   # fx-gpuhist round 24: present_window's shared box admission (drm_window_boxes_check, drm_window_rects)
     '-lm','-o',str(owner)],check=True)
 subprocess.run([str(owner)],check=True)
 # fx-legacydrm round 2: the original mga_irq.c and fences on the shared DRI1 core.

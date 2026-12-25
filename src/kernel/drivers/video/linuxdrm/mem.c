@@ -56,7 +56,15 @@ static struct {
     /* maker: who made it (LDRM_IOMAP_*): the owner's whole-BAR mapping, the
      * owner's io_map (fx-r300 round 7; io_unmap ends it) or the platform's
      * ioremap (fx-r300 round 8, D24; iounmap ends it). */
-    struct { const volatile void *addr; size_t bytes; uint8_t maker; } iomaps[LDRM_MAX_IOMAPS];
+    struct {
+        const volatile void *addr;
+        size_t bytes;
+        const struct linuxdrm_device *device;
+        linuxdrm_u64 physical;
+        int applied;
+        int requested;
+        uint8_t maker;
+    } iomaps[LDRM_MAX_IOMAPS];
     struct { void *addr; unsigned int count; } vmaps[LDRM_MAX_VMAPS];
     struct list_head shrinkers;
     struct ldrm_fault_sink *sink;
@@ -205,6 +213,26 @@ static struct page *find_page(const void *v)
     return found;
 }
 
+/* Sparse page descriptors: file-cache pages need not have been allocated
+ * directly by a module. Look up their actual frame, never use descriptor
+ * pointer arithmetic across separate PMM runs. */
+struct page *ldrm_pfn_to_page(unsigned long pfn)
+{
+    struct ldrm_run *r;
+    struct page *page = NULL;
+    unsigned long flags = ldrm_irq_save();
+    ready();
+    list_for_each_entry(r, &mem.runs, node) {
+        unsigned long first = (unsigned long)(r->bus >> PAGE_SHIFT);
+        if (pfn >= first && pfn - first < (1UL << r->order)) {
+            page = &r->page[pfn - first];
+            break;
+        }
+    }
+    ldrm_irq_restore(flags);
+    return page;
+}
+
 int ldrm_pfn_caching(unsigned long pfn, int *caching)
 {
     struct ldrm_run *r;
@@ -302,6 +330,48 @@ int linuxdrm_pat_enabled(void)
     const struct linuxdrm_platform *p = ldrm.platform;
     /* (p->pat_enabled): the member, not the pat_enabled() macro. */
     return p && p->pat_enabled && (p->pat_enabled)(p->ctx) > 0;
+}
+/* fx-patwc: x86 arch_phys_wc_add/arch_phys_wc_del (v6.1 arch/x86/kernel/
+ * cpu/mtrr/mtrr.c 565-598): the platform's WC MTRR where the PAT gives no
+ * WC; without the members 0 and nothing (Linux without MTRRs answers 0).
+ * The answer is the module's handle, never interpreted here. */
+int linuxdrm_phys_wc_add(linuxdrm_u64 base, linuxdrm_u64 size)
+{
+    const struct linuxdrm_platform *p = ldrm.platform;
+    return p && p->phys_wc_add ? (p->phys_wc_add)(p->ctx, base, size) : 0;
+}
+void linuxdrm_phys_wc_del(int handle)
+{
+    const struct linuxdrm_platform *p = ldrm.platform;
+    if (handle >= 1 && p && p->phys_wc_del) (p->phys_wc_del)(p->ctx, handle);
+}
+/* fx-radeonops final round: power_supply_is_system_supplied (v6.1
+ * power_supply_core.c 334-366) through the platform (linuxdrm.h
+ * power_supplied); without the member, or with any answer other than 0 or
+ * 1, the no-supply answer 1 (mains). */
+int linuxdrm_power_supply_is_system_supplied(void)
+{
+    const struct linuxdrm_platform *p = ldrm.platform;
+    if (!p || !p->power_supplied) return 1;
+    return (p->power_supplied)(p->ctx) == 0 ? 0 : 1;
+}
+/* fx-radeonops round after the final round (lead decision 2026-12-19,
+ * row 4, shared with fx-nvops): one helper for every family's integrated
+ * frame buffer in system RAM (linuxdrm.h stolen_memory; the rule is
+ * stolen_rule.h). Upstream reads the range and trusts it; CiukiOS lets a
+ * module use it only after the platform proved it is never lent. */
+int linuxdrm_stolen_memory(const char *module, linuxdrm_u64 base, linuxdrm_u64 bytes)
+{
+    const struct linuxdrm_platform *p = ldrm.platform;
+    const char *reason = "no_platform_check";
+    int e = p && p->stolen_memory ? (p->stolen_memory)(p->ctx, base, bytes, &reason) : -ENODEV;
+    if (!reason) reason = "unknown";
+    if (e > 0) e = -EINVAL;   /* only 0 accepts */
+    if (e) ldrm_record("[linuxdrm] stolen memory refused module=%s base=0x%llx bytes=%llu reason=%s error=%d",
+                       module ? module : "?", base, bytes, reason, e);
+    else ldrm_record("[linuxdrm] stolen memory accepted module=%s base=0x%llx bytes=%llu class=%s",
+                     module ? module : "?", base, bytes, reason);
+    return e;
 }
 static void ldrm_request_caching(struct ldrm_run *r, int caching)
 {
@@ -424,7 +494,7 @@ void *ldrm_dma_alloc_attrs(struct device *d, size_t size, dma_addr_t *handle, gf
     struct ldrm_run *r = run_alloc(order, limit);
     if (!r) {
         if (!(attrs & DMA_ATTR_NO_WARN) && order)
-            ldrm_record("[linuxdrm] dma_alloc_attrs: no contiguous run of %zu bytes", size);
+            ldrm_record("[linuxdrm] dma_alloc_attrs: no contiguous run of %lu bytes", (unsigned long)size);
         return NULL;
     }
     /* dma_alloc_wc: the CPU view write-combined where the platform can
@@ -512,31 +582,70 @@ void __iomem *ldrm_ioremap(resource_size_t addr, size_t size, int caching)
         for (unsigned i = 0; i < LDRM_MAX_IOMAPS; i++) if (!mem.iomaps[i].addr) { slot = i; break; }
         if (slot == LDRM_MAX_IOMAPS) return NULL;
         void __iomem *v;
+        int applied = -1; /* unknown until the actual mapping owner attests it */
         if (maker == LDRM_IOMAP_BAR) {
             /* the owner mapped its BARs with their caching (fbdev WC, MMIO UC) */
             v = (char __iomem *)d->owner.bar_map[b] + (addr - base);
         } else if (maker == LDRM_IOMAP_OWNER) {
             v = d->owner.io_map(d->owner.io_ctx, b, (uint32_t)(addr - base), (uint32_t)size, caching);
             if (!v) {
-                ldrm_record("[linuxdrm] ioremap 0x%llx+0x%zx refused by the owner", (unsigned long long)addr, size);
+                ldrm_record("[linuxdrm] ioremap 0x%llx+0x%lx refused by the owner", (unsigned long long)addr,
+                            (unsigned long)size);
                 return NULL;
             }
         } else {
-            int applied = LINUXDRM_CACHING_UC;
             v = caching == LINUXDRM_CACHING_CACHED ? NULL : (p->ioremap)(p->ctx, addr, (uint32_t)size, caching, &applied)   /* ioremap is a macro here */;
             if (!v) {
-                ldrm_record("[linuxdrm] ioremap 0x%llx+0x%zx (caching %d) refused by the platform",
-                            (unsigned long long)addr, size, caching);
+                ldrm_record("[linuxdrm] ioremap 0x%llx+0x%lx (caching %d) refused by the platform",
+                            (unsigned long long)addr, (unsigned long)size, caching);
                 return NULL;
             }
         }
+        mem.iomaps[slot].device = d;
+        mem.iomaps[slot].physical = addr;
+        mem.iomaps[slot].applied = applied;
+        mem.iomaps[slot].requested = caching;
         mem.iomaps[slot].addr = v;
         mem.iomaps[slot].bytes = size;
         mem.iomaps[slot].maker = (uint8_t)maker;
         return v;
     }
-    ldrm_record("[linuxdrm] ioremap 0x%llx+0x%zx refused: outside the owner's BARs", (unsigned long long)addr, size);
+    /* Sizes as %lx/%lu: every src/kernel literal stays in fmt.c's set
+     * (tests/host/test_klog_formats.py); ldrm_vsnprintf prints them the same. */
+    ldrm_record("[linuxdrm] ioremap 0x%llx+0x%lx refused: outside the owner's BARs", (unsigned long long)addr,
+                (unsigned long)size);
     return NULL;
+}
+
+int linuxdrm_iomap_query(const void *address, linuxdrm_u64 bytes,
+                         linuxdrm_u64 *physical, int *applied)
+{
+    uintptr_t at = (uintptr_t)address;
+    const struct linuxdrm_device *d = owner_device();
+    if (!address || !bytes || !physical || !applied || bytes > UINTPTR_MAX - at) return -EINVAL;
+    if (!ldrm.frame || !d) return -ENODEV;
+    if (d->quarantined || d->owner_lost) return -EIO;
+    for (unsigned i = 0; i < LDRM_MAX_IOMAPS; i++) {
+        uintptr_t first = (uintptr_t)mem.iomaps[i].addr;
+        if (!first || mem.iomaps[i].device != d || at < first ||
+            at - first >= mem.iomaps[i].bytes || bytes > mem.iomaps[i].bytes - (at - first)) continue;
+        linuxdrm_u64 bus = mem.iomaps[i].physical + (at - first);
+        int type = mem.iomaps[i].applied;
+        if (mem.iomaps[i].maker != LDRM_IOMAP_PLATFORM) {
+            if (!d->owner.io_query || bytes > UINT32_MAX) return -EOPNOTSUPP;
+            linuxdrm_u64 actual = 0;
+            int e = d->owner.io_query(d->owner.io_ctx, address, (uint32_t)bytes, &actual, &type);
+            if (e) return e < 0 ? e : -EIO;
+            if (actual != bus) return -EIO;
+        }
+        if (d->quarantined || d->owner_lost) return -EIO;
+        if (type != LINUXDRM_CACHING_UC && type != LINUXDRM_CACHING_WC) return -EOPNOTSUPP;
+        if (mem.iomaps[i].requested == LINUXDRM_CACHING_UC && type != LINUXDRM_CACHING_UC) return -EIO;
+        *physical = bus;
+        *applied = type;
+        return 0;
+    }
+    return -ENOENT;
 }
 
 void ldrm_iounmap(const volatile void __iomem *v)
@@ -554,6 +663,9 @@ void ldrm_iounmap(const volatile void __iomem *v)
         }
         mem.iomaps[i].addr = NULL;
         mem.iomaps[i].bytes = 0;
+        mem.iomaps[i].device = NULL;
+        mem.iomaps[i].physical = 0;
+        mem.iomaps[i].applied = -1;
         mem.iomaps[i].maker = LDRM_IOMAP_BAR;
         return;
     }
@@ -760,7 +872,8 @@ static int user_invalidate(void *arg)
     struct mm_struct *mm = NULL, *it;
     list_for_each_entry(it, &user_mms, link_ciuki) if (it->pid_ciuki == a->pid) mm = it;
     if (!mm || list_empty(&mm->notifiers_ciuki)) return 0;
-    ldrm_set_pid(a->pid);
+    int ret = ldrm_set_pid(a->pid);
+    if (ret) return ret;
     /* fx-i915 round 9: exit_mmap runs in the exiting task (do_exit sets
      * PF_EXITING before exit_mm): a module does not wait for GPU work then. */
     unsigned int flags = ldrm.task.flags;

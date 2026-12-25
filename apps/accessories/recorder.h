@@ -32,6 +32,7 @@ struct recorder_app {
     char conversion_rate_text[32];
     unsigned file_frames;
     struct du_item rate_items[8];
+    struct du_item source_items[4]; unsigned source_map[4];   /* upd13b: the Source list, input of each row */
     char custom_rate[32];
     int recording, playing, dirty, closing, pending_action, after_save;
     char status[160], path[256];

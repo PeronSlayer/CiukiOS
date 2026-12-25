@@ -129,6 +129,7 @@ enum {
 #define VD_FBIINIT1_DEFAULT  0x00201102u
 
 #define VD_DRAM_BANKING_CONFIG (1u << 1)
+#define VD_EN_TRIPLE_BUFFERING (1u << 4) /* SST-1: the auxiliary slot becomes color 2 */
 #define VD_EN_FAST_RAS_READ  (1u << 5)
 #define VD_EN_FAST_RD_AHEAD_WR (1u << 7)
 #define VD_SWAP_ALGORITHM    (3u << 9)

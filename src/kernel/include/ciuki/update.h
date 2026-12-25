@@ -190,6 +190,9 @@ bool update_in_place(const char *path, uint32_t size);
 int update_boot_rollback(struct vfs_table *t, unsigned drive, struct update_result *out);
 /* SHA-256 hex of /System/SFC.LST ("none" when absent). */
 int update_identity(struct vfs_table *t, unsigned drive, char out[UPDATE_HEX]);
+/* fx-safedisc round 7: create `path` from `source` only when `path` is
+ * absent (never replaced). 0 created; 1 present or no source; < 0 error. */
+int update_seed_absent(struct vfs_table *t, unsigned drive, const char *path, const char *source);
 /* Trial settings file trial.cfg (key=value lines) in the SETTINGS folder,
  * placed by its folder ID (fx-folderids: system_settings_path, ciuki/
  * system_settings.h; C:\SYSTEM\SETTINGS\trial.cfg on a layout-0 volume). */
@@ -204,6 +207,118 @@ struct update_trial {
 /* Parses the text (every line key=value, LF); false on any malformed line. */
 bool update_trial_parse(const char *text, size_t n, struct update_trial *out);
 void update_trial_defaults(struct update_trial *out);
+
+/* ---- fx-updatedist: the download cache and the accepted feeds (fs/update_cache.c,
+ * docs/design/ciukios-update.md 14.5). Everything lives in the sealed
+ * C:\SYSTEM\UPDATE; the feed format is ciuki/update_feed.h. ---- */
+/* The cache paths (UPDATE_CACHE_*, UPDATE_FEED_TEXT...) are in ciuki/update_feed.h. */
+#define UPDATE_CACHE_WRITE_MAX 32768u                            /* bytes per write call */
+#define UPDATE_CACHE_RESERVE (16u << 20)                          /* free space left after a download */
+struct update_cache_state {
+    bool selected, complete;      /* a download is recorded; it is whole and verified */
+    uint32_t total, held;         /* declared size; bytes in PACKAGE.CUP */
+    uint32_t sequence;            /* the channel's highest accepted feed sequence (0: none); round 5: its floor */
+    char sha256[UPDATE_HEX];
+    char name[64];                /* the package's file name from the feed */
+    char channel[32];
+    bool damaged;                 /* round 5 (INFO): the channel's record needs REPAIR */
+    bool floor_unknown;           /* round 5 (INFO): its floor cannot be known; REPAIR needs the administrator's sequence
+                                   * (round 6: the same flag FEED, BEGIN and STAGE refuse with EIO) */
+};
+/* Round 5: sequence is the channel's floor, the highest of its record, the
+ * boot memory and an authentic FEED.TXT of the channel ("" the first row's
+ * channel); damaged/floor_unknown as REPAIR would find them. Round 6:
+ * -EBUSY when another program holds one of the files (the syscall also
+ * takes the update flag for INFO); never writes the boot memory, but
+ * remembers a FEED.TXT whose signature it verified. */
+int update_cache_info(struct vfs_table *, unsigned drive, const char *channel, struct update_cache_state *);
+/* Round 7 (review r6 finding 3): op UPDATE_CACHE READ. name "" or
+ * FEED.TXT (FEEDTXT.NEW when FEED.TXT is absent), APPLIED.TXT or BASE.TXT
+ * (any case), else -EINVAL: up to cap bytes into buf (*got), the file's size
+ * (*total) and its FAT write date and time (local time). -ENOENT when
+ * absent, -EBUSY for a sharing conflict, -EIO for a damaged entry. */
+int update_cache_read(struct vfs_table *, unsigned drive, const char *name, void *buf, size_t cap,
+                      uint32_t *total, size_t *got, uint16_t *write_date, uint16_t *write_time);
+/* message = the 22-byte domain prefix and the feed text; sig = feed.sig (DER).
+ * -EILSEQ bad signature; -ESTALE (116) older sequence, or the same sequence
+ * with other bytes; -EINVAL malformed, another channel, or a channel other
+ * than the configured one (update.cfg, round 2). Round 3: -EINVAL also for
+ * a feed whose expires is not after now_utc (UTC seconds; < 0 when the
+ * kernel's clock is not valid: no expiry check here, the client reports it).
+ * Round 4: a damaged line of FEEDSEQ.TXT counts only for its own channel:
+ * its readable sequence is that channel's floor (-ESTALE below it; the same
+ * sequence is accepted, its bytes being unknown); -EIO while the channel's
+ * floor is unknown (its sequence field damaged, or a line naming no channel
+ * and no row of its own) until update_cache_repair. Round 5: the floor is
+ * the highest of the channel's record, the boot memory and FEED.TXT when
+ * that is the channel's authentic feed (a readable row holds its SHA-256 or
+ * FEED.SIG verifies); a damaged line names a channel only with exactly two
+ * spaces; a list with no line but its header, or a missing list next to
+ * FEED.TXT, has lost its rows. The list is written before FEED.TXT.
+ * Round 6: the list is version 2 (rows "channel sequence sha256 check",
+ * header "rows=<n>"; a version 1 list is read and upgraded by its next
+ * write): only a checked row names a channel; a row holding the authentic
+ * FEED.TXT's SHA-256 with another channel or sequence is damage of
+ * FEED.TXT's channel at FEED.TXT's sequence; FEED.SIG or PACKAGE.INF next
+ * to a missing list mean lost rows; FEED.TXT and FEED.SIG are published as
+ * FEEDTXT.NEW and FEEDSIG.NEW, then renamed; -EBUSY when another program
+ * holds one of the files. */
+int update_cache_feed(struct vfs_table *, unsigned drive, const uint8_t *message, size_t bytes,
+                      const uint8_t *sig, size_t sig_len, const char *channel, int64_t now_utc, uint32_t *sequence,
+                      char reason[96]);
+/* Round 4: an administrator's repair of a damaged FEEDSEQ.TXT for channel
+ * ("" or NULL: the configured one): a row at the highest of its own
+ * readable sequences, the sequence the kernel saw for it in this boot and
+ * (round 5) its authentic FEED.TXT, with FEED.TXT's SHA-256 when that is the
+ * feed at the floor, else floor-only. Round 5: given (0: none) only when
+ * none of these is known, never above a known floor; -EINVAL when none is
+ * known and none given (the administrator must give it) or the name is not
+ * a channel. Lines naming no channel are removed only when repairing the
+ * configured channel or when its floor is known without them (-EINVAL
+ * otherwise: repair the configured channel first); other channels' damaged
+ * lines are kept. 0 also when the channel's record is not damaged (nothing
+ * written). */
+int update_cache_repair(struct vfs_table *, unsigned drive, const char *channel, uint32_t given, char reason[96]);
+/* Round 6 (finding 2): an administrator's reset of channel's floor ("" or
+ * NULL: the configured one) to exactly sequence (> 0; EINVAL otherwise),
+ * damaged record or not: a floor-only row (with FEED.TXT's SHA-256 when
+ * FEED.TXT is the channel's authentic feed at exactly that sequence), the
+ * boot memory set to it, and a FEED.TXT of the channel above it deleted
+ * after the record. Lines naming no channel are handled as by REPAIR. May
+ * be run again. */
+int update_cache_reset(struct vfs_table *, unsigned drive, const char *channel, uint32_t sequence, char reason[96]);
+/* Host tests: forget what this boot has seen (a new boot; round 6: and the
+ * verified FEED.TXT). */
+void update_cache_forget(void);
+/* Select a download (the same sha256, size and name resume it). Round 2:
+ * only the package the configured channel's accepted feed offers to this
+ * computer (identity and DOS image): -ESTALE (116) otherwise, -ENOENT
+ * without an accepted feed, -EINVAL another channel; the cache is left as
+ * it was. -ENOSPC. Round 4: -EIO while the channel's floor is unknown
+ * (update_cache_feed); -ENOENT while its row does not hold its floor with a
+ * feed's SHA-256 (until the next accepted feed). */
+int update_cache_begin(struct vfs_table *, unsigned drive, const char *channel, const char *sha256, uint32_t total,
+                       const char *name, struct update_cache_state *, char reason[96]);
+/* Append n bytes at offset (must equal held: -ERANGE (34) otherwise). The
+ * last write verifies the SHA-256 and the signature; -EILSEQ removes it. */
+int update_cache_write(struct vfs_table *, unsigned drive, uint32_t offset, const void *data, uint32_t n,
+                       struct update_cache_state *, char reason[96]);
+/* Round 2: a complete, verified download that is the expected package and
+ * that the configured channel's accepted feed still offers to this
+ * computer: 0. -ENOENT no complete download; -ESTALE (116) another package,
+ * one the feed no longer offers, no accepted feed (round 4), or (round 4)
+ * an accepted feed whose expires is not after now_utc (< 0: the kernel's
+ * clock is not valid, not checked); -EINVAL another channel; -EIO the
+ * channel's floor is unknown. Read-only; op UPDATE_CACHE STAGE runs it
+ * before staging. */
+int update_cache_admit(struct vfs_table *, unsigned drive, const char *channel, const char *expected_sha256, int64_t now_utc,
+                       struct update_cache_state *, char reason[96]);
+/* Remove the download. A non-administrator may remove a partial download or
+ * one the feed no longer offers, not a complete offered one (-EACCES).
+ * Round 6: "offered" is the stored FEED.TXT's word alone: authentic, the
+ * configured channel's feed at its floor, offering the package to this
+ * computer; -EBUSY when another program holds one of the files. */
+int update_cache_clear(struct vfs_table *, unsigned drive, bool administrator, char reason[96]);
 
 /* ---- kernel glue (fs/update_boot.c; every symbol weak for host harnesses) ---- */
 /* core/init.c, right after storage_init: trial settings, rollback or apply

@@ -114,7 +114,7 @@ class AppsItalianRenders(unittest.TestCase):
         t = load("l10n_wordpad", ROOT / "tests/host/desktop/test_wordpad.py")
         binary = self.folder / "wordpad"
         sources = [*t.CORE, *t.IMPORT, "apps/wordpad/app.c", "apps/wordpad/image.c", "apps/libdeskui/metafile.c", "apps/ciuknote/doc.c",
-                   *t.TOOLKIT, *t.CLIPBOARD, "apps/libprint/print.c", "apps/libprint/render.c"]
+                   *t.TOOLKIT, *t.CLIPBOARD, "apps/libprint/print.c", "tests/host/desktop/print_spawn_stub.c", "apps/libprint/render.c"]
         self.cc(*t.FLAGS[1:], *t.INCLUDES, "-I", str(ROOT / "tests/host/desktop"), *ICONS.defines(), "-DWP_UNDO_BYTES=(1u<<20)",
                 *(str(ROOT / s) for s in sources), str(HERE / "wordpad_capture.c"), "-lm", "-pthread", "-o", str(binary))
         self.base["WORDPAD_FIXTURES"] = str(self.folder)
@@ -150,6 +150,19 @@ class AppsItalianRenders(unittest.TestCase):
                 "-lm", "-o", str(binary))
         result = self.run_languages("mines", lambda out: [str(binary), str(out)])
         self.check("mines", result, ("menu-game", "best-times"))
+
+    def test_files_subtree_report(self):
+        binary = self.folder / "files-subtree-report"
+        self.cc("-std=c17", *BASE_FLAGS, "-D_POSIX_C_SOURCE=200809L",
+                "-I", str(ROOT / "src/kernel/include"),
+                str(ROOT / "tests/host/l10n/files_subtree_report.c"),
+                str(ROOT / "apps/files/model.c"), "-o", str(binary))
+        for language, extra in self.languages.items():
+            with self.subTest(language=language):
+                r = subprocess.run([str(binary), "it" if language == "it" else "en"],
+                                   env={**self.base, **extra}, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("PASS fx-isofollow transfer report", r.stdout)
 
     def test_files(self):
         include = self.folder / "files-include/ciuki"

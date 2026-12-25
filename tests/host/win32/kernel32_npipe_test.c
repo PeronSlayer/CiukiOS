@@ -43,7 +43,17 @@ int k32_status(int32_t s) { if (!s) return 1; SetLastError(87); return 0; }
 int32_t w32_ciuki_call(void *record, uint32_t bytes) { (void)record; (void)bytes; return -38; }
 void *k32_alloc(DWORD n) { return calloc(1, n); }
 void k32_free(void *p, DWORD n) { (void)n; free(p); }
-void W32API Sleep(DWORD ms) { struct timespec t = { ms / 1000, (long)(ms % 1000) * 1000000L }; nanosleep(&t, 0); }
+static DWORD tick_fake_ms;   /* fx-followups8 round 2: when non-zero GetTickCount runs this model clock (advanced by Sleep) */
+DWORD W32API GetTickCount(void) {
+  if (tick_fake_ms) return tick_fake_ms;
+  struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+  return (DWORD)(t.tv_sec * 1000UL + t.tv_nsec / 1000000UL);
+}
+static unsigned tick_sleeps;
+void W32API Sleep(DWORD ms) {
+  if (tick_fake_ms) { tick_sleeps++; tick_fake_ms += ms * 40; return; }   /* a loaded machine: each turn costs 40 ms */
+  struct timespec t = { ms / 1000, (long)(ms % 1000) * 1000000L }; nanosleep(&t, 0);
+}
 struct event { int magic, manual, set; pthread_mutex_t m; pthread_cond_t c; };
 #define EVENT_MAGIC 0x45564e54
 HANDLE W32API CreateEventA(SECURITY_ATTRIBUTES *sa, BOOL manual, BOOL initial, const char *name) {
@@ -83,6 +93,9 @@ static void *trampoline(void *p) {
   return 0;
 }
 #define THREAD_HANDLE ((HANDLE)(uintptr_t)0x7000)
+/* fx-oopcom: ExitProcess's DLL detach (ntdll RtlDllShutdownInProgress). */
+static volatile int shutting_down;
+BOOLEAN W32API RtlDllShutdownInProgress(void) { return (BOOLEAN)shutting_down; }
 HANDLE W32API CreateThread(SECURITY_ATTRIBUTES *sa, DWORD stack, DWORD(W32API *fn)(void *), void *arg, DWORD flags, DWORD *tid) {
   (void)sa; (void)stack; (void)flags;
   struct start *s = malloc(sizeof(*s)); s->fn = fn; s->arg = arg;
@@ -104,6 +117,7 @@ static void join_workers(void) {
   pthread_mutex_unlock(&threads_lock);
 }
 
+extern DWORD k32_npipe_shutdown_ms;   /* fx-followups8: npipe.c's bound on an overlapped call during DLL detach */
 /* --- tests ----------------------------------------------------------- */
 #define DUPLEX 3u
 #define MSG (4u | 2u) /* PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE */
@@ -320,10 +334,114 @@ static void overlapped(void) {
   puts("PASS kernel32 npipe overlapped connect/read/write/transact with events, GetOverlappedResult, CancelIo, CloseHandle cancellation");
 }
 
+/* fx-oopcom: during ExitProcess's DLL detach (the loader lock held, the
+ * other threads gone) an overlapped operation that would pend is performed
+ * by the calling thread and completes synchronously; no worker thread is
+ * created (it would wait for the loader lock in its DLL_THREAD_ATTACH).
+ * A listen is aborted. This is combase's detach revoking its class
+ * registrations at RPCSS through the ncalrpc pipe. */
+static HANDLE peer_pipe;
+static void *peer_echo(void *p) {
+  (void)p;
+  struct timespec wait = {0, 50000000L}; nanosleep(&wait, 0);   /* the caller is blocked by now */
+  char request[8]; DWORD n = 0;
+  CHECK(ReadFile(peer_pipe, request, sizeof(request), &n, 0) && n == 3 && !memcmp(request, "req", 3));
+  CHECK(WriteFile(peer_pipe, "rep", 3, &n, 0) && n == 3);
+  return 0;
+}
+static void *peer_write(void *p) {
+  (void)p;
+  struct timespec wait = {0, 50000000L}; nanosleep(&wait, 0);
+  DWORD n = 0; CHECK(WriteFile(peer_pipe, "late", 4, &n, 0) && n == 4);
+  return 0;
+}
+static void shutdown_io(void) {
+  HANDLE s = CreateNamedPipeA(NAME, DUPLEX | OVL, MSG, 2, 512, 512, 0, 0);
+  CHECK(s != K32_INVALID);
+  HANDLE event = CreateEventA(0, 1, 0, 0);
+  OVERLAPPED ov; memset(&ov, 0, sizeof(ov)); ov.event = event;
+  expect_error(ConnectNamedPipe(s, &ov), 997);
+  HANDLE c = CreateFileA(NAME, RW, 0, 0, 3, OVL, 0);
+  DWORD n = 0, mode = 2;
+  CHECK(c != K32_INVALID && GetOverlappedResult(s, &ov, &n, 1) && SetNamedPipeHandleState(c, &mode, 0, 0));
+  join_workers();
+  unsigned before = started_threads;
+  shutting_down = 1;
+  /* A transaction whose reply comes later: the caller waits for it. */
+  peer_pipe = s; pthread_t peer; CHECK(!pthread_create(&peer, 0, peer_echo, 0));
+  char reply[8] = {0};
+  OVERLAPPED tov; memset(&tov, 0, sizeof(tov)); tov.event = event; ResetEvent(event);
+  CHECK(TransactNamedPipe(c, "req", 3, reply, sizeof(reply), &n, &tov) && n == 3 && !memcmp(reply, "rep", 3));
+  CHECK(tov.internal == 0 && tov.internal_high == 3 && event_set(event));
+  CHECK(!pthread_join(peer, 0));
+  /* A read whose data comes later. */
+  peer_pipe = c; CHECK(!pthread_create(&peer, 0, peer_write, 0));
+  char buffer[8] = {0};
+  memset(&ov, 0, sizeof(ov)); ov.event = event; ResetEvent(event);
+  CHECK(ReadFile(s, buffer, sizeof(buffer), &n, &ov) && n == 4 && !memcmp(buffer, "late", 4) && event_set(event));
+  CHECK(GetOverlappedResult(s, &ov, &n, 0) && n == 4);
+  CHECK(!pthread_join(peer, 0));
+  /* fx-followups8 (fx-oopcom review finding 5): a peer that does not answer inside the bound leaves the call
+   * pending, as the timed wait of a detaching DLL saw it before: no unbounded wait, no worker, and nothing is
+   * consumed or sent twice. */
+  k32_npipe_shutdown_ms = 120;
+  struct timespec t0, t1;
+  memset(&ov, 0, sizeof(ov)); ov.event = event; ResetEvent(event);
+  clock_gettime(CLOCK_MONOTONIC, &t0);
+  expect_error(ReadFile(s, buffer, sizeof(buffer), &n, &ov), 997);
+  clock_gettime(CLOCK_MONOTONIC, &t1);
+  long waited_ms = (t1.tv_sec - t0.tv_sec) * 1000L + (t1.tv_nsec - t0.tv_nsec) / 1000000L;
+  CHECK(waited_ms >= 100 && waited_ms < 1500);
+  CHECK(ov.internal == 0x103 && !event_set(event) && WaitForSingleObject(event, 20) == 258);   /* STATUS_PENDING, a timed wait times out */
+  CHECK(WriteFile(c, "next", 4, &n, 0) && n == 4);
+  memset(&ov, 0, sizeof(ov)); ov.event = event; ResetEvent(event);
+  CHECK(ReadFile(s, buffer, sizeof(buffer), &n, &ov) && n == 4 && !memcmp(buffer, "next", 4));   /* nothing was consumed */
+  OVERLAPPED unanswered; memset(&unanswered, 0, sizeof(unanswered)); unanswered.event = event; ResetEvent(event);
+  expect_error(TransactNamedPipe(c, "req2", 4, reply, sizeof(reply), &n, &unanswered), 997);
+  CHECK(unanswered.internal == 0x103 && !event_set(event));
+  {
+    DWORD available = 0, left = 0;
+    CHECK(PeekNamedPipe(s, buffer, sizeof(buffer), &n, &available, &left) && n == 4 && available == 4 && !memcmp(buffer, "req2", 4));
+    CHECK(ReadFile(s, buffer, sizeof(buffer), &n, 0) && n == 4);
+    CHECK(PeekNamedPipe(s, buffer, sizeof(buffer), &n, &available, &left) && available == 0);     /* the request went out once */
+  }
+  {
+    /* Round 2 (review F3): the bound is milliseconds of the tick clock, not loop turns. A model clock where every
+     * Sleep(1) turn costs 40 ms gives up after about bound/40 turns (a turn count of 120 would have waited 4.8 s),
+     * and the difference is unsigned, so a bound that spans the wrap of the 32-bit tick still holds. */
+    DWORD starts[2] = { 1000, 0xFFFFFFC0u };
+    for (int i = 0; i < 2; i++) {
+      tick_fake_ms = starts[i]; tick_sleeps = 0;
+      memset(&ov, 0, sizeof(ov)); ov.event = event; ResetEvent(event);
+      expect_error(ReadFile(s, buffer, sizeof(buffer), &n, &ov), 997);
+      DWORD spent = tick_fake_ms - starts[i];
+      CHECK(tick_sleeps >= 2 && tick_sleeps <= 4 && spent >= 120 && spent < 120 + 40 + 1);
+      CHECK(ov.internal == 0x103 && !event_set(event));
+    }
+    tick_fake_ms = 0;
+  }
+  k32_npipe_shutdown_ms = 2000;
+  /* A listen on a free instance: aborted at once. */
+  HANDLE second = CreateNamedPipeA(NAME, DUPLEX | OVL, MSG, 2, 512, 512, 0, 0);
+  CHECK(second != K32_INVALID);
+  memset(&ov, 0, sizeof(ov)); ov.event = event; ResetEvent(event);
+  expect_error(ConnectNamedPipe(second, &ov), 995);
+  CHECK(ov.internal == (0xc0070000u | 995) && event_set(event));
+  CHECK(started_threads == before);
+  shutting_down = 0;
+  CHECK(CloseHandle(second) && CloseHandle(c) && CloseHandle(s));
+  join_workers();
+  event_free(event);
+  CHECK(!npg_live_ends && !npg_open_fds());
+  puts("PASS fx-oopcom kernel32 npipe during DLL detach: transact, read and listen complete on the caller, no worker thread");
+  puts("PASS fx-followups8 kernel32 npipe during DLL detach: a peer silent past the bound leaves the call pending, nothing consumed or sent twice, bound counted in tick-clock milliseconds across the wrap");
+}
+
 int main(void) {
   parameters();
   transactions();
   overlapped();
+  shutdown_io();
   join_workers();
   printf("PASS kernel32 npipe workers=%u\n", started_threads);
   return 0;

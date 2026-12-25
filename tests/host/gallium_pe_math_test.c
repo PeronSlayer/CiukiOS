@@ -27,7 +27,7 @@ long cg_lrintf(float); long long cg_llrint(double); long long cg_llrintf(float);
 double cg_fmax(double, double); double cg_fmin(double, double); float cg_fmaxf(float, float); float cg_fminf(float, float);
 double cg_log2(double); float cg_log2f(float); float cg_exp2f(float); float cg_fmaf(float, float, float);
 double cg_fma(double, double, double); short cg__dclass(double); short cg__fdclass(float); int cg__dsign(double);
-int cg__fdsign(float);
+int cg__fdsign(float); float cg__copysignf(float, float);
 
 static uint64_t bd(double x) { uint64_t u; memcpy(&u, &x, 8); return u; }
 static uint32_t bf(float x) { uint32_t u; memcpy(&u, &x, 4); return u; }
@@ -61,6 +61,10 @@ int main(int argc, char **argv) {
             assert(cg_llrint(x) == llrint(x) && cg_llrintf(f) == llrintf(f) && cg_llround(x) == llround(x));
         }
         assert(cg__dsign(x) == (signbit(x) != 0) && cg__fdsign(f) == (signbit(f) != 0));
+        /* fx-fixa: the i386 msvcrt.dll exports no _copysignf; every pair of the table. */
+        for (unsigned j = 0; j < sizeof(values) / sizeof(values[0]); j++)
+            assert(same_f(cg__copysignf(f, (float)values[j]), copysignf(f, (float)values[j])));
+        assert(same_f(cg__copysignf(NAN, f), NAN) && bf(cg__copysignf(f, -NAN)) >> 31 == 1 && bf(cg__copysignf(f, NAN)) >> 31 == 0);
     }
     assert(same_d(cg_trunc(NAN), NAN) && same_d(cg_round(NAN), NAN));
     assert(cg_fmax(NAN, 2.0) == 2.0 && cg_fmax(2.0, NAN) == 2.0 && cg_fmin(NAN, -1.0) == -1.0 && cg_fmax(1.0, 3.0) == 3.0);
@@ -90,6 +94,6 @@ int main(int argc, char **argv) {
         float z = ldexpf(1.0f, -40) * ((k & 1) ? 1.0f : -1.0f);
         assert(same_f(cg_fmaf(x, y, z), fmaf(x, y, z)));
     }
-    puts("PASS pe_math.c: rounding family, fmax/fmin, classification, log2/exp2f, fmaf (correctly rounded), fma");
+    puts("PASS pe_math.c: rounding family, fmax/fmin, classification, _copysignf, log2/exp2f, fmaf (correctly rounded), fma");
     return 0;
 }

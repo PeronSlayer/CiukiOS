@@ -1548,3 +1548,21 @@ Files: include/uapi/drm/nouveau_drm.h
 Files without their own notice (covered by the package licence above): drivers/gpu/drm/nouveau/dispnv04/cursor.c, drivers/gpu/drm/nouveau/dispnv04/nvreg.h, drivers/gpu/drm/nouveau/dispnv50/disp.h, drivers/gpu/drm/nouveau/include/nvif/disp.h, drivers/gpu/drm/nouveau/include/nvif/fifo.h, drivers/gpu/drm/nouveau/include/nvif/if0008.h, drivers/gpu/drm/nouveau/include/nvif/if000a.h, drivers/gpu/drm/nouveau/include/nvif/if000b.h, drivers/gpu/drm/nouveau/include/nvif/if000c.h, drivers/gpu/drm/nouveau/include/nvif/if000d.h, drivers/gpu/drm/nouveau/include/nvif/if500b.h, drivers/gpu/drm/nouveau/include/nvif/if500d.h, drivers/gpu/drm/nouveau/include/nvif/if900b.h, drivers/gpu/drm/nouveau/include/nvif/if900d.h, drivers/gpu/drm/nouveau/include/nvif/mem.h, drivers/gpu/drm/nouveau/include/nvif/mmu.h, drivers/gpu/drm/nouveau/include/nvif/push006c.h, drivers/gpu/drm/nouveau/include/nvif/push206e.h, drivers/gpu/drm/nouveau/include/nvif/timer.h, drivers/gpu/drm/nouveau/include/nvif/user.h, drivers/gpu/drm/nouveau/include/nvif/vmm.h, drivers/gpu/drm/nouveau/include/nvkm/core/falcon.h, drivers/gpu/drm/nouveau/include/nvkm/core/oclass.h, drivers/gpu/drm/nouveau/include/nvkm/subdev/fault.h, drivers/gpu/drm/nouveau/include/nvkm/subdev/gsp.h, drivers/gpu/drm/nouveau/nouveau_acpi.c, drivers/gpu/drm/nouveau/nouveau_mem.h, drivers/gpu/drm/nouveau/nouveau_sgdma.c, drivers/gpu/drm/nouveau/nouveau_svm.h, drivers/gpu/drm/nouveau/nouveau_ttm.c, drivers/gpu/drm/nouveau/nouveau_vga.c, drivers/gpu/drm/nouveau/nouveau_vmm.h, drivers/gpu/drm/nouveau/nvkm/engine/gr/nv20.c, drivers/gpu/drm/nouveau/nvkm/engine/gr/nv30.c, drivers/gpu/drm/nouveau/nvkm/engine/gr/nv34.c, drivers/gpu/drm/nouveau/nvkm/engine/gr/nv35.c, drivers/gpu/drm/nouveau/nvkm/subdev/mmu/mem.h, drivers/gpu/drm/nouveau/nvkm/subdev/mmu/umem.h, drivers/gpu/drm/nouveau/nvkm/subdev/mmu/ummu.h, drivers/gpu/drm/nouveau/nvkm/subdev/mmu/uvmm.h, drivers/gpu/drm/nouveau/nvkm/subdev/mmu/vmm.h, drivers/gpu/drm/nouveau/nvkm/subdev/therm/priv.h
 
 Round 8 (fx-nv30, directive "Round 8"): lib/rbtree.c, include/linux/rbtree.h, include/linux/rbtree_augmented.h, include/linux/rbtree_types.h and drivers/i2c/algos/i2c-algo-bit.c are no longer vendored here: they were byte-identical copies of the shared Linux DRM layer's third_party/linux-drm-6.1.100 files, whose notices and SHA-256 are recorded in that tree (NOTICE.txt, SHA256SUMS); the layer compiles them once for every module.
+
+Files: include/linux/hwmon.h (fx-nvops final round, 2026-12-19; SPDX GPL-2.0-only, COPYING and LICENSES/preferred/GPL-2.0)
+/*
+    hwmon.h - part of lm_sensors, Linux kernel modules for hardware monitoring
+
+    This file declares helper functions for the sysfs class "hwmon",
+    for use by sensors drivers.
+
+    Copyright (C) 2005 Mark M. Hoffman <mhoffman@lightlink.com>
+
+*/
+
+Files: include/linux/hwmon-sysfs.h (fx-nvops final round, 2026-12-19; SPDX GPL-2.0-or-later, COPYING and LICENSES/preferred/GPL-2.0)
+/*
+ *  hwmon-sysfs.h - hardware monitoring chip driver sysfs defines
+ *
+ *  Copyright (C) 2005 Yani Ioannou <yani.ioannou@gmail.com>
+ */

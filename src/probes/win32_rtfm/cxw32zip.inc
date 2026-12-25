@@ -172,6 +172,7 @@ static void run(void)
 {
     mode_name="fault";
     cx_class cls={0};cls.instance=GetModuleHandleA(0);cls.name="CiukiAreaFault";cls.proc=cx_window;
+    cls.brush=(HANDLE)6; /* COLOR_WINDOW+1: DefWindowProc paints a visible first frame. */
     report(0,!RegisterClassA(&cls));
     HANDLE window=CreateWindowExA(0,cls.name,"CiukiOS fault check",0x10cf0000u,180,140,340,240,0,0,cls.instance,0);
     report(1,!window);if(!window)return;

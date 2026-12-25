@@ -1,0 +1,8 @@
+Makefile
+unshared
+glxdecode.c
+glxdecode.h
+glxdecode_swapped.c
+glxdecode_swapped.h
+DONE
+.deps

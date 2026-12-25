@@ -24,7 +24,11 @@ STRICT = ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter']
 
 
 def run(argv, **kw):
-    return subprocess.run([str(c) for c in argv], check=True, **kw)
+    try:
+        return subprocess.run([str(c) for c in argv], check=True, **kw)
+    except subprocess.CalledProcessError as error:
+        if error.stderr: print(error.stderr,flush=True)
+        raise
 
 
 def is_port(source):
@@ -106,6 +110,14 @@ class TridentDdx(unittest.TestCase):
     def test_kernel_glue(self):
         binary = self.build('glue', 64, 'trident_glue_test.c', [VIDEO / 'trident/ddx.c'])
         run([binary])
+
+    def test_retained_restore2d(self):
+        run([self.build('restore2d', 64, 'trident_restore2d_test.c')])
+
+    def test_retained_restore2d_i386(self):
+        if os.environ.get('CIUKI_TRIDENT_I386') != '1':
+            self.skipTest('i386 H1 adapter execution needs CIUKI_TRIDENT_I386=1 outside sandbox')
+        run([self.build('restore2d-i386', 32, 'trident_restore2d_test.c')])
 
     def test_platform(self):
         binary = self.out / 'platform'

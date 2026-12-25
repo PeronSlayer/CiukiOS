@@ -45,7 +45,7 @@ no amendments or lead notes in the supplied file). Host evidence only.
 Decision: keep the existing panel refusal until a complete source-backed
 SuperSavage LCD recipe can be implemented and visibly qualified. Merely
 removing the guard reintroduces the failure already recorded in
-`docs/directives/fx-biosvm.md`, lead amendment 1: vertical colour bands
+`docs/directives/fx-biosvm.md` (in git history), lead amendment 1: vertical colour bands
 despite successful native register readback on this exact head. The new
 directive conditions panel admission on the sources allowing it; the
 checked sources do not establish that prerequisite. Add precise refusal

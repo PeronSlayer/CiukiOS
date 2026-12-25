@@ -13,11 +13,16 @@
 #include <ciuki/work.h>
 #include <ciuki/timing.h>
 #include <ciuki/irq_budget.h>
+/* fx-vmshake: fixtures without core/irq_budget.c keep the hardware policy. */
+#pragma weak irq_budget_virtualized
 #include <ciuki/init.h>
 #include <ciuki/boot_buffers.h>
 #include <ciuki/kpages.h>
 #ifndef ENOENT
 #define ENOENT 2   /* CiukiOS errno (abi.h): irq_chain_remove's "not a member", fx-legacydrm round 3 */
+#endif
+#ifndef EBUSY
+#define EBUSY 16  /* CiukiOS errno (abi.h): retained aperture views/conflicting replacement. */
 #endif
 
 #define MAX_RES 64
@@ -28,6 +33,15 @@ static unsigned nres;
 static uint32_t inventory_generation;
 static bool inventory_truncated;
 static bool idle_proven[MAX_RES];
+/* Contained aliases retain one aperture owner, never overlapping claims.
+ * The generation-checked table owns no module pointer or callback. */
+enum mmio_view_state { MMIO_VIEW_FREE, MMIO_VIEW_LIVE, MMIO_VIEW_DRAINING, MMIO_VIEW_RETAINED };
+struct mmio_view_slot {
+    struct registry_mmio_view view;
+    enum mmio_view_state state;
+};
+static struct mmio_view_slot *mmio_views;
+static unsigned mmio_view_pins[MAX_RES];
 /* fx-kmod KM10.7.1 rule 1 (copy on retain): claim owners, takeover successors
  * and IRQ members keep bounded copies of the names callers supply, so a
  * module's strings are never read after the call. resource.owner points at
@@ -64,6 +78,29 @@ static bool matches(int h, gen_t generation)
     return h >= 0 && (unsigned)h < nres && gen_matches(res[h].generation, generation);
 }
 
+/* fx-chromerec Part 9 (review r6 finding 5): the same quiet query for any
+ * resource type, so the video BIOS's guard also covers the A0000h-BFFFFh
+ * window (RES_MMIO) that claim_video claims beside the VGA ports. Defined
+ * first: registry_probe.c includes this file again with renamed exports. */
+bool registry_range_free(enum res_type t, uint32_t start, uint32_t end, const char *except)
+{
+    if (!res || end <= start) return false;
+    uint32_t f = irq_save();
+    bool free = true;
+    for (unsigned i = 0; i < nres && free; i++)
+        if (overlaps(&res[i], t, start, end) && !(except && same_owner(except, res[i].owner))) free = false;
+    irq_restore(f);
+    return free;
+}
+/* fx-e500vid round 2: no live reservation (any state but released: the
+ * boot-time firmware and discovered ones included) overlaps the I/O range,
+ * except those of `except` when it is not NULL. A quiet query, for the
+ * video BIOS's unclaimed-port rule: claim() logs every conflict. */
+bool registry_port_free(uint32_t start, uint32_t end, const char *except)
+{
+    return registry_range_free(RES_PORT, start, end, except);
+}
+
 bool registry_valid(int h, gen_t generation)
 {
     uint32_t f = irq_save();
@@ -95,6 +132,7 @@ static int claim(enum res_type type, uint32_t start, uint32_t end, const char *o
         if (shared && retained_irq && res[i].type == type) ksync_copy_text(retained_peer,sizeof(retained_peer),res[i].owner);
         if (overlaps(&res[i], type, start, end) && state == RS_CLAIMED && !share &&
             res[i].state == RS_QUARANTINED && takeover_owner[i][0] &&
+            !mmio_view_pins[i] &&
             same_owner(owner, takeover_owner[i]) && start == res[i].start && end == res[i].end) {
             slot = i;
             takeover = true;
@@ -183,6 +221,78 @@ int registry_activate(int h, gen_t generation)
     return 0;
 }
 
+int registry_mmio_partition(int h, gen_t generation, uint32_t first, uint32_t end, int pieces[3])
+{
+    if (!pieces || first>=end || ((first|end)&0xfffu)) return -EINVAL;
+    uint32_t f=irq_save();
+    if (!matches(h,generation) || res[h].type!=RES_MMIO || res[h].shareable ||
+        res[h].state!=RS_QUIESCING || !idle_proven[h] ||
+        first<res[h].start || end>res[h].end) { irq_restore(f); return -EINVAL; }
+    uint32_t starts[3]={res[h].start,first,end}, ends[3]={first,end,res[h].end};
+    int slots[3]={-1,-1,-1};
+    gen_t generations[3]={0,0,0};
+    unsigned count=0, high=nres;
+    for (unsigned i=0;i<3;i++) if (starts[i]<ends[i]) {
+        int slot=h;
+        if (count) {
+            slot=-1;
+            for (unsigned j=0;j<MAX_RES;j++) {
+                if ((int)j==h || (j<nres && res[j].state!=RS_RELEASED)) continue;
+                bool used=false;
+                for (unsigned k=0;k<i;k++) if (slots[k]==(int)j) used=true;
+                if (!used) { slot=(int)j; break; }
+            }
+        }
+        if (slot<0) { irq_restore(f); return -ENOMEM; }
+        slots[i]=slot;count++;
+        if ((unsigned)slot>=high) high=(unsigned)slot+1;
+        generations[i]=gen_alloc();
+        if (!generations[i]) { irq_restore(f); return -ENOSPC; }
+    }
+    char owner[OWNER_BYTES];
+    ksync_copy_text(owner,sizeof(owner),res[h].owner);
+    /* No release/reclaim gap: every byte remains held while slots and
+     * generations change under the same registry exclusion. */
+    for (unsigned i=0;i<3;i++) if (slots[i]>=0) {
+        unsigned slot=(unsigned)slots[i];
+        ksync_copy_text(res_owner[slot],OWNER_BYTES,owner);
+        res[slot]=(struct resource){RES_MMIO,starts[i],ends[i],res_owner[slot],generations[i],RS_CLAIMED,false};
+        idle_proven[slot]=false;takeover_owner[slot][0]=0;takeover_revision[slot]++;
+    }
+    nres=high;counters.releases++;counters.claims+=count;counters.live+=count-1;
+    inventory_generation++;
+    for (unsigned i=0;i<3;i++) pieces[i]=slots[i];
+    irq_restore(f);
+    return 0;
+}
+
+int registry_mmio_join(const int pieces[3],const gen_t generations[3],int *handle,gen_t *generation)
+{
+    if (!pieces || !generations || !handle || !generation) return -EINVAL;
+    uint32_t flags=irq_save(),start=0,end=0;int first=-1;unsigned count=0;
+    for (unsigned i=0;i<3;i++) if (pieces[i]>=0) {
+        int h=pieces[i];
+        if (!matches(h,generations[i]) || res[h].type!=RES_MMIO || res[h].shareable ||
+            res[h].state!=RS_QUIESCING || !idle_proven[h] || mmio_view_pins[h] ||
+            (count && (res[h].start!=end || !same_owner(res[h].owner,res[first].owner)))) {
+            irq_restore(flags);return -EINVAL;
+        }
+        if (!count) {first=h;start=res[h].start;}
+        end=res[h].end;count++;
+    }
+    if (!count) {irq_restore(flags);return -EINVAL;}
+    gen_t fresh=gen_alloc();
+    if (!fresh) {irq_restore(flags);return -ENOSPC;}
+    char owner[OWNER_BYTES];ksync_copy_text(owner,sizeof(owner),res[first].owner);
+    for (unsigned i=0;i<3;i++) if (pieces[i]>=0) {
+        unsigned h=(unsigned)pieces[i];res[h].state=RS_RELEASED;
+        idle_proven[h]=false;takeover_owner[h][0]=0;takeover_revision[h]++;
+    }
+    ksync_copy_text(res_owner[first],OWNER_BYTES,owner);
+    res[first]=(struct resource){RES_MMIO,start,end,res_owner[first],fresh,RS_CLAIMED,false};
+    counters.releases+=count;counters.claims++;counters.live-=count-1;inventory_generation++;
+    *handle=first;*generation=fresh;irq_restore(flags);return 0;
+}
 int registry_quarantine(int h, gen_t generation)
 {
     uint32_t f = irq_save();
@@ -215,6 +325,7 @@ int registry_offer_takeover(int h, gen_t generation, const char *successor,
         irq_restore(f);
         return -EINVAL;
     }
+    if (mmio_view_pins[h]) { irq_restore(f); return -EBUSY; }
     registry_quarantine(h, generation);
     uint32_t revision = takeover_revision[h];
     irq_restore(f);
@@ -250,6 +361,10 @@ int registry_quiesce(int h, gen_t generation, registry_idle_proof_fn proof)
         irq_restore(f);
         return quiesce_failure(h, generation, -EINVAL);
     }
+    if (mmio_view_pins[h]) {
+        irq_restore(f);
+        return quiesce_failure(h, generation, -EBUSY);
+    }
     res[h].state = RS_QUIESCING;
     inventory_generation++;
     irq_restore(f);
@@ -269,6 +384,22 @@ int registry_quiesce(int h, gen_t generation, registry_idle_proof_fn proof)
     return 0;
 }
 
+/* Cancel a successful, non-destructive quiesce reservation. The owner has
+ * retained its mappings and hardware lifetime; no release/takeover occurred. */
+int registry_quiesce_cancel(int h, gen_t generation)
+{
+    uint32_t f=irq_save();
+    int e=-EINVAL;
+    if (matches(h,generation) && res[h].state==RS_QUIESCING && idle_proven[h] && !mmio_view_pins[h]) {
+        res[h].state=RS_ACTIVE;
+        idle_proven[h]=false;
+        inventory_generation++;
+        e=0;
+    }
+    irq_restore(f);
+    return e;
+}
+
 /* Snapshot under exclusion; formatting/logging must not hold the IRQ lock. */
 static void release_failure(const struct resource *r, int h, gen_t generation,
                             const char *operation, int error)
@@ -285,6 +416,7 @@ int registry_release(int h, uint32_t generation)
     if (!matches(h, generation) ||
         (res[h].state != RS_CLAIMED &&
          (res[h].state != RS_QUIESCING || !idle_proven[h])) ||
+        mmio_view_pins[h] ||
         irq_claim_attached(h, generation)) {
         struct resource failed = slot ? res[h] : (struct resource){ .state = RS_RELEASED };
         irq_restore(f);
@@ -298,6 +430,123 @@ int registry_release(int h, uint32_t generation)
     counters.live--;
     irq_restore(f);
     return 0;
+}
+
+int registry_replace_mmio(int h, gen_t generation, uint32_t start, uint32_t end,
+                          const char *successor, gen_t *next_generation)
+{
+    if (!successor || !*successor || !next_generation || end <= start || !(read_eflags() & 0x200))
+        return -EINVAL;
+    uint32_t f = irq_save();
+    if (!matches(h, generation) || res[h].type != RES_MMIO || res[h].shareable ||
+        res[h].state != RS_QUIESCING || !idle_proven[h]) {
+        irq_restore(f);
+        return -EINVAL;
+    }
+    if (mmio_view_pins[h]) { irq_restore(f); return -EBUSY; }
+    for (unsigned i = 0; i < nres; i++) {
+        if ((int)i != h && overlaps(&res[i], RES_MMIO, start, end)) {
+            char wanted[OWNER_BYTES], held[OWNER_BYTES];
+            ksync_copy_text(wanted, sizeof(wanted), successor);
+            ksync_copy_text(held, sizeof(held), res[i].owner);
+            counters.conflicts++;
+            irq_restore(f);
+            klog("[registry] conflict: %s wants %u:%x-%x held by %s reason=overlap",
+                 wanted, (unsigned)RES_MMIO, start, end, held);
+            return -EBUSY;
+        }
+    }
+    gen_t next = gen_alloc();
+    if (!next) { irq_restore(f); return -ENOSPC; }
+    /* The successor may be the old slot's own bounded owner string. */
+    char name[OWNER_BYTES];
+    ksync_copy_text(name, sizeof(name), successor);
+    ksync_copy_text(res_owner[h], OWNER_BYTES, name);
+    res[h] = (struct resource){ RES_MMIO, start, end, res_owner[h], next, RS_CLAIMED, false };
+    idle_proven[h] = false;
+    takeover_owner[h][0] = 0;
+    takeover_revision[h]++;
+    counters.claims++;
+    counters.releases++;
+    inventory_generation++;
+    *next_generation = next;
+    irq_restore(f);
+    return 0;
+}
+
+static bool mmio_view_matches(const struct registry_mmio_view *v)
+{
+    if (!v || !mmio_views || v->slot < 0 || (unsigned)v->slot >= MAX_RES) return false;
+    const struct mmio_view_slot *s = &mmio_views[v->slot];
+    return s->state != MMIO_VIEW_FREE && gen_matches(s->view.generation, v->generation) &&
+        s->view.parent == v->parent && s->view.parent_generation == v->parent_generation &&
+        s->view.start == v->start && s->view.end == v->end;
+}
+
+int registry_mmio_view_open(int parent, gen_t generation, uint32_t start, uint32_t end,
+                            struct registry_mmio_view *out)
+{
+    if (!out || end <= start || !(read_eflags() & 0x200)) return -EINVAL;
+    uint32_t f = irq_save();
+    if (!mmio_views || !matches(parent, generation) || res[parent].type != RES_MMIO ||
+        res[parent].shareable || res[parent].state != RS_ACTIVE ||
+        start < res[parent].start || end > res[parent].end) {
+        irq_restore(f);
+        return -EINVAL;
+    }
+    unsigned slot = 0;
+    while (slot < MAX_RES && mmio_views[slot].state != MMIO_VIEW_FREE) slot++;
+    if (slot == MAX_RES) { irq_restore(f); return -ENOSPC; }
+    gen_t next = gen_alloc();
+    if (!next) { irq_restore(f); return -ENOSPC; }
+    struct registry_mmio_view v = { (int)slot, next, parent, generation, start, end };
+    mmio_views[slot].view = v;
+    mmio_views[slot].state = MMIO_VIEW_LIVE;
+    mmio_view_pins[parent]++;
+    inventory_generation++;
+    *out = v;
+    irq_restore(f);
+    return 0;
+}
+
+bool registry_mmio_view_valid(const struct registry_mmio_view *view)
+{
+    uint32_t f = irq_save();
+    bool valid = mmio_view_matches(view) && mmio_views[view->slot].state == MMIO_VIEW_LIVE &&
+        matches(view->parent, view->parent_generation) && res[view->parent].state == RS_ACTIVE;
+    irq_restore(f);
+    return valid;
+}
+
+int registry_mmio_view_close(const struct registry_mmio_view *view,
+                             registry_mmio_view_proof_fn proof, void *ctx)
+{
+    if (!proof || !(read_eflags() & 0x200)) return -EINVAL;
+    uint32_t f = irq_save();
+    if (!mmio_view_matches(view)) { irq_restore(f); return -EINVAL; }
+    struct registry_mmio_view v = *view; /* proof may change the caller's token */
+    struct mmio_view_slot *s = &mmio_views[v.slot];
+    if (s->state == MMIO_VIEW_DRAINING) { irq_restore(f); return -EBUSY; }
+    s->state = MMIO_VIEW_DRAINING;
+    inventory_generation++;
+    irq_restore(f);
+    bool idle = proof(ctx);
+    f = irq_save();
+    /* A pin forbids parent retirement/replacement; quarantine is allowed. */
+    if (!mmio_view_matches(&v) || s->state != MMIO_VIEW_DRAINING ||
+        !matches(v.parent, v.parent_generation)) { irq_restore(f); return -EINVAL; }
+    int e = 0;
+    if (idle) {
+        s->state = MMIO_VIEW_FREE;
+        mmio_view_pins[v.parent]--;
+    } else {
+        s->state = MMIO_VIEW_RETAINED;
+        registry_quarantine(v.parent, v.parent_generation);
+        e = -EFAULT;
+    }
+    inventory_generation++;
+    irq_restore(f);
+    return e;
 }
 
 unsigned registry_check_leaks(const char *owner)
@@ -360,6 +609,25 @@ static int pci_index(const struct pci_func *f)
     return -1;
 }
 
+bool pci_inventory_complete(void) { return !inventory_truncated; }
+
+/* fx-pirq: the line PCI interrupt steering resolved for a function (Linux
+ * dev->irq after pcibios_lookup_irq). Device Manager's view follows the
+ * inventory generation. */
+int registry_pci_set_irq_line(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t line)
+{
+    uint32_t f = irq_save();
+    for (unsigned i = 0; i < npci; i++)
+        if (pci[i].bus == bus && pci[i].dev == dev && pci[i].fn == fn && pci[i].vendor != 0xffff) {
+            pci[i].irq_line = line;
+            inventory_generation++;
+            irq_restore(f);
+            return 0;
+        }
+    irq_restore(f);
+    return -ENOENT;
+}
+
 uint32_t pci_bar_bytes(const struct pci_func *f, unsigned bar)
 {
     int i = pci_index(f);
@@ -372,6 +640,84 @@ uint32_t pci_bar_flags(const struct pci_func *f, unsigned bar)
     return i >= 0 && bar < PCI_BAR_SLOTS ? pci_bar_flag[i][bar] : 0;
 }
 
+/* fx-cardbus (docs/design/pccard-cardbus.md 7): the functions of a
+ * CardBus card come and go with the card. registry_pci_add publishes one
+ * after the PC Card port assigned its BARs and interrupt line (Linux
+ * drivers/pci/bus.c pci_bus_add_device); registry_pci_remove withdraws it
+ * after its driver was told to stop (remove.c pci_stop_and_remove_bus_
+ * device). A removed entry that is not the last becomes a tombstone (vendor
+ * 0xffff matches no driver, Device Manager skips it) so the indexes other
+ * owners hold stay valid; a later card reuses it. Each change moves the
+ * inventory generation, which Device Manager's view follows. Hotplug
+ * subscribers (the network layer, the NDIS host) learn of each change in
+ * task context: an addition after the entry exists, a removal before the
+ * entry goes, so a driver stops before its function disappears. */
+#define PCI_HOTPLUG_MAX 4u
+static registry_pci_hotplug_fn hotplug_fn[PCI_HOTPLUG_MAX];
+int registry_pci_hotplug_register(registry_pci_hotplug_fn fn)
+{
+    for (unsigned i = 0; i < PCI_HOTPLUG_MAX; i++) if (hotplug_fn[i] == fn) return 0;
+    for (unsigned i = 0; i < PCI_HOTPLUG_MAX; i++) if (!hotplug_fn[i]) { hotplug_fn[i] = fn; return 0; }
+    return -ENOSPC;
+}
+static void hotplug_notify(const struct pci_func *f, bool added)
+{
+    for (unsigned i = 0; i < PCI_HOTPLUG_MAX; i++) if (hotplug_fn[i]) hotplug_fn[i](f, added);
+}
+int registry_pci_add(const struct pci_func *f, const uint32_t size[PCI_BAR_SLOTS], const uint32_t flags[PCI_BAR_SLOTS])
+{
+    if (!pci || !f || f->vendor == 0xffff) return -EINVAL;
+    uint32_t irq = irq_save();
+    unsigned slot = npci;
+    for (unsigned i = 0; i < npci; i++) {
+        if (pci[i].bus == f->bus && pci[i].dev == f->dev && pci[i].fn == f->fn && pci[i].vendor != 0xffff) { irq_restore(irq); return -EINVAL; }
+        if (slot == npci && pci[i].vendor == 0xffff) slot = i;
+    }
+    if (slot == MAX_PCI) { inventory_truncated = true; irq_restore(irq); return -ENOSPC; }
+    pci[slot] = *f;
+    for (unsigned b = 0; b < PCI_BAR_SLOTS; b++) { pci_bar_size[slot][b] = size ? size[b] : 0; pci_bar_flag[slot][b] = flags ? flags[b] : 0; }
+    if (slot == npci) npci++;
+    inventory_generation++;
+    irq_restore(irq);
+    klog("[registry] pci-hotplug add %02x:%02x.%u %04x:%04x class %02x/%02x irq=%u slot=%u", f->bus, f->dev, f->fn,
+         f->vendor, f->device, f->class_code, f->subclass, f->irq_line, slot);
+    hotplug_notify(&pci[slot], true);
+    return (int)slot;
+}
+int registry_pci_remove(uint8_t bus, uint8_t dev, uint8_t fn)
+{
+    if (!pci) return -ENOENT;
+    for (unsigned i = 0; i < npci; i++) {
+        if (pci[i].bus != bus || pci[i].dev != dev || pci[i].fn != fn || pci[i].vendor == 0xffff) continue;
+        struct pci_func gone = pci[i];
+        hotplug_notify(&gone, false);
+        uint32_t irq = irq_save();
+        memset(&pci[i], 0, sizeof(pci[i]));
+        pci[i].vendor = pci[i].device = 0xffff;
+        pci[i].bus = bus; pci[i].dev = dev; pci[i].fn = fn;
+        memset(pci_bar_size[i], 0, sizeof(pci_bar_size[i]));
+        memset(pci_bar_flag[i], 0, sizeof(pci_bar_flag[i]));
+        while (npci && pci[npci - 1].vendor == 0xffff) npci--;
+        inventory_generation++;
+        irq_restore(irq);
+        klog("[registry] pci-hotplug remove %02x:%02x.%u %04x:%04x", bus, dev, fn, gone.vendor, gone.device);
+        return 0;
+    }
+    return -ENOENT;
+}
+void registry_pci_remove_bus(uint8_t first, uint8_t last)
+{
+    for (unsigned i = npci; pci && i--;)
+        if (pci[i].bus >= first && pci[i].bus <= last && pci[i].vendor != 0xffff)
+            (void)registry_pci_remove(pci[i].bus, pci[i].dev, pci[i].fn);
+}
+void registry_inventory_changed(void)
+{
+    uint32_t f = irq_save();
+    inventory_generation++;
+    irq_restore(f);
+}
+
 static uint32_t pci_read(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off)
 {
     uint32_t f = irq_save();
@@ -380,6 +726,17 @@ static uint32_t pci_read(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off)
     uint32_t v = inl(0xCFC);
     irq_restore(f);
     return v;
+}
+
+/* fx-intelops round 2: the secondary bus number (config 19h) of
+ * enumerated PCI-PCI bridge i (header type 1), as the enumeration above
+ * reads it; -1 for another function. The ACPI device nodes bind the
+ * children of a bridge's node to that bus (acpi/video.c fw_nodes_bind,
+ * Linux drivers/acpi/glue.c acpi_pci_find_companion). */
+int pci_bridge_secondary(unsigned i)
+{
+    if (i >= npci || (pci[i].header_type & 0x7f) != 1) return -1;
+    return (int)((pci_read(pci[i].bus, pci[i].dev, pci[i].fn, 0x18) >> 8) & 0xFF);
 }
 
 /* Configuration mechanism #1 dword and word writes (PCI Local Bus 3.0
@@ -581,8 +938,18 @@ bool registry_smi_snapshot(struct registry_smi *out)
 
 static void pci_scan(void)
 {
-    /* Bus 0 and firmware-configured secondary buses of PCI-PCI bridges. */
+    /* Bus 0 and firmware-configured secondary buses of PCI-PCI bridges.
+     * fx-ndis round 17: and the CardBus bus of each PCI-to-CardBus bridge
+     * (header type 2, class 06/07) whose CardBus bus number firmware set:
+     * a CardBus card's functions are PCI functions on that bus (Windows 98
+     * Resource Kit ch. 24/30: "CardBus brings ... the benefits of the PCI
+     * bus to the PC Card format"; Linux include/uapi/linux/pci_regs.h
+     * PCI_CB_PRIMARY_BUS 0x18, PCI_CB_CARD_BUS 0x19, PCI_CB_SUBORDINATE_BUS
+     * 0x1a). Their interrupt is the bridge's: the card's CINT# reaches the
+     * host through the bridge, so the inventory gives them the bridge's
+     * line (pci_irq_routed qualifies the bridge's route). */
     uint8_t buses[8] = { 0 };
+    int cardbus_parent[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };
     unsigned nb = 1;
     for (unsigned bi = 0; bi < nb; bi++) {
         uint8_t bus = buses[bi];
@@ -616,13 +983,40 @@ static void pci_scan(void)
                 pci_size_bars(p, pci_bar_size[p - pci], pci_bar_flag[p - pci]);
                 for (int b = 0; b < 6; b++) pci_bars_sized += pci_bar_size[p - pci][b] != 0;
                 pci_roms_sized += pci_bar_size[p - pci][PCI_BAR_ROM] != 0;
+                /* fx-pirq: the interrupt pin and line of every header type,
+                 * as Linux v6.12 drivers/pci/probe.c pci_setup_device calls
+                 * pci_read_irq for a normal function, a PCI-PCI bridge and
+                 * a CardBus bridge (3Ch/3Dh in all three layouts). A
+                 * CardBus bridge's pin was never read, so its line was 0
+                 * and yenta had "no PCI interrupts" on every machine. */
+                if ((p->header_type & 0x7F) <= 2) {
+                    uint32_t il = pci_read(bus, dev, fn, 0x3C);
+                    p->irq_line = il & 0xFF;
+                    p->irq_pin = (il >> 8) & 0xFF;
+                }
                 if ((p->header_type & 0x7F) == 0) {
                     uint32_t ss = pci_read(bus, dev, fn, 0x2C);
                     p->sub_vendor = ss & 0xFFFF;
                     p->sub_device = ss >> 16;
-                    uint32_t il = pci_read(bus, dev, fn, 0x3C);
-                    p->irq_line = il & 0xFF;
-                    p->irq_pin = (il >> 8) & 0xFF;
+                    /* fx-ndis round 17: a function on a CardBus card's bus
+                     * signals through the bridge's routed line. */
+                    if (cardbus_parent[bi] >= 0 && p->irq_pin) p->irq_line = pci[cardbus_parent[bi]].irq_line;
+                } else if ((p->header_type & 0x7F) == 2 && p->class_code == 6 && p->subclass == 7) {
+                    /* PCI_CB_SUBSYSTEM_VENDOR_ID 0x40; the interrupt line
+                     * and pin were read above for every header type. */
+                    uint32_t ss = pci_read(bus, dev, fn, 0x40);
+                    p->sub_vendor = ss & 0xFFFF;
+                    p->sub_device = ss >> 16;
+                    uint32_t numbers = pci_read(bus, dev, fn, 0x18);
+                    uint8_t card = (numbers >> 8) & 0xFF;
+                    bool seen = false;
+                    for (unsigned k = 0; k < nb; k++)
+                        if (buses[k] == card)
+                            seen = true;
+                    if (card && card > bus && (numbers & 0xFF) == bus && !seen) {
+                        if (nb < ARRAY_SIZE(buses)) { cardbus_parent[nb] = (int)(p - pci); buses[nb++] = card; }
+                        else inventory_truncated = true;
+                    }
                 } else if ((p->header_type & 0x7F) == 1) {
                     uint8_t sec = (pci_read(bus, dev, fn, 0x18) >> 8) & 0xFF;
                     bool seen = false;
@@ -657,6 +1051,8 @@ __attribute__((no_stack_protector)) void registry_init(void)
     stackprot_init();                 /* before any scheduler/task stack exists */
     dma_init();
     nres = 0;
+    memset(mmio_view_pins, 0, sizeof(mmio_view_pins));
+    if (mmio_views) memset(mmio_views, 0, sizeof(*mmio_views) * MAX_RES);
     npci = 0;
     pci_bars_sized = 0;
     pci_roms_sized = 0;
@@ -699,7 +1095,45 @@ __attribute__((no_stack_protector)) void registry_init(void)
 /* PCI 3.0 2.2.6 / ICH3-M 5.7.4.7-9: each level INTx member clears its
  * device-local source before trap.c's single EOI, with IF clear. A bounded
  * pass needs no PIC mask write. Only deferral/quarantine masks before EOI;
- * a healthy worker continuation unmasks once afterwards (usb-contract.md). */
+ * a healthy worker continuation unmasks once afterwards (usb-contract.md).
+ *
+ * fx-irqchain (docs/design/irq-continuations.md). A pass that cannot finish
+ * in the interrupt masks the line and hands the rest to the thread, as a
+ * Linux threaded handler on a oneshot line: every action of a shared line
+ * runs (kernel/irq/handle.c v6.12 __handle_irq_event_percpu,
+ * for_each_action_of_desc), the thread is asked for with a bit that is
+ * either set now or was already set (__irq_wake_thread: test_and_set_bit
+ * (IRQTF_RUNTHREAD), then wake_up_process; no failure path), the line stays
+ * masked while a thread owes its turn (kernel/irq/chip.c cond_unmask_irq:
+ * !desc->threads_oneshot) and the thread unmasks when it is done
+ * (kernel/irq/manage.c irq_finalize_oneshot -> unmask_threaded_irq). A line
+ * is disabled only by the unhandled-interrupt detector (kernel/irq/
+ * spurious.c note_interrupt), never because the deferral ran out of room;
+ * Windows queues the device's own DPC object, refused only when it is
+ * already queued (KeInsertQueueDpc, WdfDpcEnqueue). The continuation was a
+ * work-ring entry here, and a ring holding 64 other entries quarantined the
+ * line and every member's lease (a USB controller, the NIC and the audio
+ * device on it, until the next boot). It is one latch per line (work.h
+ * kwork_latch_raise): chain_latch[irq] carries chain_resume. The detached
+ * members' report, also a ring entry whose refusal waited for a pass that an
+ * idle line never makes, is detach_latch[irq]. Quarantine of a line remains
+ * for a corrupt member record (chain_service).
+ *
+ * Round 2 (lead decision 1): the stuck-line detector is Linux's, exactly
+ * (kernel/irq/spurious.c v6.12). chain_note is note_interrupt: the deferred
+ * judgement of a pass that only woke a thread (SPURIOUS_DEFERRED,
+ * threads_handled), the unhandled count restarted after HZ/10 without an
+ * unhandled interrupt, the window of 100,000 interrupts counted from the
+ * first unhandled one, the line disabled above 99,900 unhandled.
+ * chain_disable is its "Now kill the IRQ" branch (IRQS_SPURIOUS_DISABLED,
+ * irq_disable, mod_timer(&poll_spurious_irq_timer, jiffies +
+ * POLL_SPURIOUS_IRQ_INTERVAL)); chain_poll_work is poll_spurious_irqs
+ * (every HZ/10, for each disabled line: local_irq_disable(); try_one_irq
+ * (desc, true); local_irq_enable()), whose pass runs every action through
+ * the interrupt's own path (handle_irq_event) and is not judged
+ * (note_interrupt: IRQS_POLL_INPROGRESS). A disabled line keeps its members
+ * and their leases. It replaces 1000 consecutive unclaimed passes, which
+ * masked the line for the boot and quarantined every member's lease. */
 struct irq_member {
     irq_chain_handler_t handler;
     char owner[OWNER_BYTES];            /* copy, KM10.7.1 rule 1 */
@@ -712,7 +1146,17 @@ struct irq_chain {
     struct irq_member members[IRQ_CHAIN_MAX];
     struct irq_chain_stats stats;
     unsigned next;
-    bool servicing, claimed, pending, report, masked, detach_queued, budget_smi;
+    bool servicing, claimed, pending, report, masked, budget_smi;
+    /* Round 2, Linux spurious.c: polling is IRQS_POLL_INPROGRESS for the
+     * current pass; spurious_deferred and threads_handled_last are
+     * desc->threads_handled_last (its SPURIOUS_DEFERRED bit and its count,
+     * here stats.async_handled); last_unhandled is desc->last_unhandled in
+     * ticks; tripped is irqs_unhandled when the line was disabled, and
+     * report_poll says that the pending report is that trip's (the line may
+     * be enabled again by irq_chain_add before the worker writes it). */
+    bool polling, spurious_deferred, report_poll;
+    uint64_t threads_handled_last, last_unhandled;
+    unsigned tripped;
     int executing_slot;
     char budget_owner[32];
     char detached[IRQ_CHAIN_MAX][32];
@@ -720,13 +1164,34 @@ struct irq_chain {
     uint32_t budget_site;
 };
 static struct irq_chain *chains;
+/* fx-irqchain: the line's continuation and its detach report (header above).
+ * Static storage; the callbacks are set by irq_chain_add at the line's first
+ * member, before its handler is published. A static initialiser would make
+ * every unit that includes this file link the whole chain through these two
+ * arrays. Both are raised only for a line that has, or had, a member. */
+static struct kwork_latch chain_latch[16], detach_latch[16];
+static void chain_resume(void *arg);
+static void chain_detached_report(void *arg);
+/* Round 2: the poll of disabled lines (poll_spurious_irqs). One timer for
+ * every line, as Linux's poll_spurious_irq_timer; its callback (the timer
+ * service, which may not yield) raises the latch whose turn makes the
+ * passes. The latch gets its callback when the first line is disabled. */
+static struct ktimer chain_poll_timer;
+static uint32_t chain_poll_generation;
+static struct kwork_latch chain_poll_latch;
 int registry_buffers_reserve(void)
 {
     if (res) return 0;
-    struct registry_buffers {struct resource resources[MAX_RES];struct pci_func functions[MAX_PCI];struct irq_chain irq[16];};
+    struct registry_buffers {
+        struct resource resources[MAX_RES];
+        struct pci_func functions[MAX_PCI];
+        struct irq_chain irq[16];
+        struct mmio_view_slot views[MAX_RES];
+    };
     struct registry_buffers *storage=kpages_alloc(sizeof(*storage));
     if (!storage) return -ENOMEM;
     res=storage->resources;pci=storage->functions;chains=storage->irq;
+    mmio_views=storage->views;
     return 0;
 }
 
@@ -811,8 +1276,10 @@ static bool chain_threads_pending(const struct irq_chain *c)
 static void chain_thread_rearm(unsigned irq)
 {
     struct irq_chain *c = &chains[irq];
-    if (!c->servicing && !c->stats.deferred && !c->stats.quarantined && c->stats.participants &&
-        c->masked && !chain_threads_pending(c)) {
+    /* A disabled line stays masked (Linux kernel/irq/manage.c
+     * irq_finalize_oneshot: !irqd_irq_disabled(&desc->irq_data)). */
+    if (!c->servicing && !c->stats.deferred && !c->stats.quarantined && !c->stats.disabled &&
+        c->stats.participants && c->masked && !chain_threads_pending(c)) {
         pic_unmask(irq);
         c->masked = false;
     }
@@ -854,20 +1321,17 @@ static void chain_detached_report(void *arg)
     if (!chains) return;
     unsigned irq = (unsigned)(uintptr_t)arg;
     struct irq_chain *c = &chains[irq];
-    uint32_t f = irq_save();
-    c->detach_queued = false;
-    irq_restore(f);
     for (unsigned i = 0; i < IRQ_CHAIN_MAX; i++) {
         char owner[32];
-        f = irq_save();
+        uint32_t f = irq_save();
         memcpy(owner, c->detached[i], sizeof(owner));
         c->detached[i][0] = 0;
         irq_restore(f);
         if (!owner[0]) continue;
         klog("[irq] member_detached irq=%u owner=%s", irq, owner);
         if (c->stats.quarantined)
-            klog("[irq] quarantined irq=%u owner=%s unclaimed=%u", irq,
-                 owner, c->stats.consecutive_unclaimed);
+            klog("[irq] quarantined irq=%u owner=%s unclaimed=%u window=%u mode=%s", irq,
+                 owner, c->stats.irqs_unhandled, c->stats.irq_count, "masked");
     }
 }
 
@@ -886,12 +1350,10 @@ static void chain_detach(unsigned irq, unsigned slot)
     m->handler = 0;
     m->owner[0] = 0;
     c->stats.participants--;
-    /* Reporting never changes the PIC transaction. On a full work ring the
-     * retained names are retried by the next pass/continuation. */
-    /* A callback must not consume the final work slot with a log before
-     * this pass has reserved its required continuation. */
-    if (!c->servicing && !c->detach_queued)
-        c->detach_queued = kwork_queue(chain_detached_report, (void *)(uintptr_t)irq);
+    /* Reporting never changes the PIC transaction. The request is the
+     * line's latch (fx-irqchain): any context, never refused, no slot taken
+     * from the pass's own continuation; the name is the level it reads. */
+    kwork_latch_raise(&detach_latch[irq]);
 }
 
 static void chain_quarantine(unsigned irq)
@@ -957,7 +1419,17 @@ static void chain_service(unsigned irq, bool hard_irq)
         if ((read_eflags() ^ before) & 0x200)
             panic("irq: handler changed IF irq=%u owner=%s", irq, member.owner);
         struct irq_elapsed duration = irq_budget_elapsed(member_start);
-        if (hard_irq && m->handler && irq_budget_fault(&m->budget, duration, CRIT_BUDGET_US))
+        /* fx-vmshake (lead, 2026-12-23): under a hypervisor every register
+         * access of an emulated device exits to the host and that time lands
+         * here. VMware Workstation's ES1371 took 177-785 us per interrupt with
+         * no device fault; the third overrun quarantined its claim, the audio
+         * stopped for the session and its stop could not be proved at Shut
+         * Down, so the guest never powered off. Windows 98 and Linux never
+         * disable a device for interrupt latency (net.c already keeps a slow
+         * NIC since img34). The overrun is still recorded below; only
+         * hardware applies the three-strike quarantine. */
+        if (hard_irq && m->handler && irq_budget_fault(&m->budget, duration, CRIT_BUDGET_US) &&
+            !(irq_budget_virtualized && irq_budget_virtualized()))
             registry_quarantine(member.handle, member.generation);
         struct irq_elapsed elapsed = irq_budget_elapsed(start);
         if (hard_irq && elapsed.us >= CRIT_BUDGET_US) {
@@ -981,23 +1453,77 @@ static void chain_service(unsigned irq, bool hard_irq)
     c->servicing = false;
 }
 
+static void chain_poll_tick(void *owner, uint32_t generation, unsigned kind);
+/* Linux note_interrupt's "Now kill the IRQ" (header above). IRQs off. The
+ * members stay attached; the report and the first poll are the worker's. */
+static void chain_disable(unsigned irq)
+{
+    struct irq_chain *c = &chains[irq];
+    chain_mask(irq);
+    c->stats.disabled = true;
+    c->stats.disables++;
+    c->tripped = c->stats.irqs_unhandled;
+    c->report = true;
+    c->report_poll = true;
+    if (!chain_poll_generation) chain_poll_generation = 1;
+    ktimer_arm(&chain_poll_timer, deadline_after_ms(IRQ_CHAIN_POLL_MS), 0, &chain_poll_timer,
+               &chain_poll_generation, chain_poll_tick);
+}
+
+/* Linux v6.12 kernel/irq/spurious.c note_interrupt, line for line. The
+ * pass's result is the OR of its members' answers: claimed is IRQ_HANDLED,
+ * pending (a member published an asynchronous delivery or a thread hold) is
+ * IRQ_WAKE_THREAD, and stats.async_handled is desc->threads_handled (a
+ * delivery or thread completed as recognised). IRQs off. */
+static void chain_note(unsigned irq)
+{
+    struct irq_chain *c = &chains[irq];
+    if (c->polling) return;             /* IRQS_POLL_INPROGRESS: a poll pass is not judged */
+    bool handled = c->claimed;
+    if (c->pending) {                   /* action_ret & IRQ_WAKE_THREAD */
+        if (!handled) {                 /* action_ret == IRQ_WAKE_THREAD */
+            /* "in case a thread is woken, we just note the fact and defer
+             * the analysis to the next hardware interrupt" */
+            if (!c->spurious_deferred) { c->spurious_deferred = true; return; }
+            /* "Check whether one of the threaded handlers returned
+             * IRQ_HANDLED since the last interrupt happened"; the deferred
+             * bit stays set for the current interrupt. */
+            if (c->stats.async_handled != c->threads_handled_last) {
+                handled = true;
+                c->threads_handled_last = c->stats.async_handled;
+            }
+        } else c->spurious_deferred = false;   /* a primary handler handled it */
+    }
+    if (!handled) {
+        /* "If we are seeing only the odd spurious IRQ caused by bus
+         * asynchronicity then don't eventually trigger an error, otherwise
+         * the counter becomes a doomsday timer for otherwise working
+         * systems": time_after(jiffies, desc->last_unhandled + HZ/10). */
+        uint64_t now = deadline_after_ms(0);
+        if ((int64_t)(now - (c->last_unhandled + IRQ_CHAIN_GAP_MS)) > 0) c->stats.irqs_unhandled = 1;
+        else c->stats.irqs_unhandled++;
+        c->last_unhandled = now;
+    }
+    if (!c->stats.irqs_unhandled) return;
+    /* "Now getting into unhandled irq detection" */
+    if (++c->stats.irq_count < IRQ_CHAIN_WINDOW) return;
+    c->stats.irq_count = 0;
+    if (c->stats.irqs_unhandled > IRQ_CHAIN_UNHANDLED) chain_disable(irq);   /* "The interrupt is stuck" */
+    c->stats.irqs_unhandled = 0;
+}
+
 static void chain_finish(unsigned irq)
 {
     if (!chains) return;
     struct irq_chain *c = &chains[irq];
-    if(c->pending) {
+    if (c->polling) {                   /* a poll has its own count */
+        if (c->claimed) c->stats.poll_handled++;
+    } else if (c->pending) {
         c->stats.pending_passes++;
-        if(c->claimed) { c->stats.handled++; c->stats.consecutive_unclaimed=0; }
-        return;
-    }
-    if (c->claimed) {
-        c->stats.handled++;
-        c->stats.consecutive_unclaimed = 0;
-    } else {
-        c->stats.unclaimed++;
-        if (++c->stats.consecutive_unclaimed == IRQ_CHAIN_STUCK_PASSES)
-            chain_quarantine(irq);
-    }
+        if (c->claimed) c->stats.handled++;
+    } else if (c->claimed) c->stats.handled++;
+    else c->stats.unclaimed++;
+    chain_note(irq);                    /* handle_irq_event_percpu: note_interrupt(desc, retval) */
 }
 
 static void chain_resume(void *arg)
@@ -1007,7 +1533,12 @@ static void chain_resume(void *arg)
     struct irq_chain *c = &chains[irq];
     if (c->next < IRQ_CHAIN_MAX && !c->stats.quarantined) {
         chain_service(irq, false);
+        /* The judgement with IRQs off, as in the interrupt (note_interrupt
+         * runs under desc->lock): irq_chain_thread_complete and
+         * irq_chain_resolve_pending change async_handled from any context. */
+        uint32_t f = irq_save();
         chain_finish(irq);
+        irq_restore(f);
     }
     if (c->budget_owner[0]) {
         klog("[irq] budget exceeded irq=%u owner=%s us=%llu pending=%u smi_attributed=%u work_us=%llu firmware_us=%llu unclassified=%u site=%08x", irq,
@@ -1018,19 +1549,56 @@ static void chain_resume(void *arg)
     }
     chain_detached_report(arg);
     if (c->report) {
+        /* The record of Linux's "Disabling IRQ #%d" (mode=poll: the members
+         * below stay attached and are polled), with its numbers: unclaimed
+         * of the window's interrupts. A quarantined line (mode=masked) has
+         * detached its members, reported above. The mode is the event's
+         * (report_poll), not the line's state now: a member added between
+         * the trip and this turn has enabled the line again, and the trip
+         * is still what is reported. */
+        bool poll = c->report_poll;
         c->report = false;
+        c->report_poll = false;
         for (unsigned i = 0; i < IRQ_CHAIN_MAX; i++)
             if (c->members[i].handler)
-                klog("[irq] quarantined irq=%u owner=%s unclaimed=%u", irq,
-                     c->members[i].owner, c->stats.consecutive_unclaimed);
+                klog("[irq] quarantined irq=%u owner=%s unclaimed=%u window=%u mode=%s", irq,
+                     c->members[i].owner, poll ? c->tripped : c->stats.irqs_unhandled,
+                     poll ? IRQ_CHAIN_WINDOW : c->stats.irq_count, poll ? "poll" : "masked");
     }
     uint32_t f = irq_save();
     c->stats.deferred = false;
-    if (!c->stats.quarantined && c->stats.participants && c->masked && !chain_threads_pending(c)) {
+    if (!c->stats.quarantined && !c->stats.disabled && c->stats.participants && c->masked &&
+        !chain_threads_pending(c)) {
         pic_unmask(irq);
         c->masked = false;
     }
     irq_restore(f);
+}
+
+/* One pass over the line's members, IRQs off: the interrupt's (chain_irq),
+ * or a poll of a disabled line (chain_poll_work), which Linux also runs
+ * through the interrupt's own path (try_one_irq -> handle_irq_event). */
+static void chain_pass(unsigned irq, bool poll)
+{
+    struct irq_chain *c = &chains[irq];
+    if (poll) c->stats.polls++;
+    else c->stats.passes++;
+    c->polling = poll;
+    c->next = 0;
+    c->claimed = false;
+    c->pending = false;
+    chain_service(irq, true);
+    if (c->next == IRQ_CHAIN_MAX)
+        chain_finish(irq);
+    if (c->next == IRQ_CHAIN_MAX && !c->stats.quarantined && !c->budget_owner[0] && !c->report)
+        return;                         /* source acknowledged; dispatcher EOI suffices */
+    chain_mask(irq);                     /* defer remaining work/logging past EOI */
+    c->stats.deferred = true;
+    /* fx-irqchain: never refused. deferred is set and the latch raised in
+     * this one IF=0 section; chain_resume starts after it, finishes the
+     * pass and unmasks. While deferred is set chain_irq returns at once, so
+     * the latch is raised once per deferral. */
+    kwork_latch_raise(&chain_latch[irq]);
 }
 
 static void chain_irq(struct trap_frame *tf)
@@ -1038,30 +1606,48 @@ static void chain_irq(struct trap_frame *tf)
     if (!chains) return;
     unsigned irq = tf->vector - 0x20;
     struct irq_chain *c = &chains[irq];
-    if (c->stats.quarantined || c->stats.deferred)
+    /* disabled: an interrupt the PIC had latched before the mask. Linux
+     * handle_level_irq runs no action on a disabled line (kernel/irq/chip.c
+     * v6.12: irqd_irq_disabled -> IRQS_PENDING, out_unlock). */
+    if (c->stats.quarantined || c->stats.deferred || c->stats.disabled)
         return;
-    for (unsigned i = 0; i < IRQ_CHAIN_MAX; i++)
-        if (c->detached[i][0] && !c->detach_queued)
-            c->detach_queued = kwork_queue(chain_detached_report, (void *)(uintptr_t)irq);
-    c->stats.passes++;
-    c->next = 0;
-    c->claimed = false;
-    c->pending = false;
-    chain_service(irq, true);
-    if (c->next == IRQ_CHAIN_MAX)
-        chain_finish(irq);
-    if (c->next == IRQ_CHAIN_MAX && !c->stats.quarantined && !c->budget_owner[0]) {
-        for (unsigned i = 0; i < IRQ_CHAIN_MAX; i++)
-            if (c->detached[i][0] && !c->detach_queued)
-                c->detach_queued = kwork_queue(chain_detached_report, (void *)(uintptr_t)irq);
-        return;                         /* source acknowledged; dispatcher EOI suffices */
+    chain_pass(irq, false);
+}
+
+/* poll_spurious_irqs (header above). The timer's callback runs in the timer
+ * service and may not yield, so it only raises the latch; the latch's turn
+ * polls every disabled line, each pass with interrupts off as Linux makes
+ * it and as the members' handlers expect in an interrupt, and yields
+ * between lines. A pass that exceeds the interrupt budget continues in
+ * chain_resume like any other. The timer is armed again while a disabled
+ * line has a member (Linux re-arms it unconditionally once the first line
+ * is disabled; a line whose members are gone has nothing to call). */
+static void chain_poll_tick(void *owner, uint32_t generation, unsigned kind)
+{
+    (void)owner; (void)generation; (void)kind;
+    kwork_latch_raise(&chain_poll_latch);
+}
+static void chain_poll_work(void *arg)
+{
+    (void)arg;
+    if (!chains) return;
+    bool any = false;
+    for (unsigned irq = 0; irq < 16; irq++) {
+        struct irq_chain *c = &chains[irq];
+        if (!c->stats.disabled) continue;   /* "Racy but it doesn't matter" */
+        uint32_t f = irq_save();
+        if (c->stats.disabled && !c->stats.quarantined && !c->stats.deferred && !c->servicing &&
+            c->stats.participants)
+            chain_pass(irq, true);
+        /* A line with no member left to serve (all removed, or quarantined
+         * by this pass) needs no poll; irq_chain_add re-enables it. */
+        if (c->stats.disabled && !c->stats.quarantined && c->stats.participants) any = true;
+        irq_restore(f);
+        kwork_yield();
     }
-    chain_mask(irq);                     /* defer remaining work/logging past EOI */
-    c->stats.deferred = true;
-    if (!kwork_queue(chain_resume, (void *)(uintptr_t)irq)) {
-        c->stats.deferred = false;
-        chain_quarantine(irq);          /* no unsafe unmask when the ring is full */
-    }
+    if (any)
+        ktimer_arm(&chain_poll_timer, deadline_after_ms(IRQ_CHAIN_POLL_MS), 0, &chain_poll_timer,
+                   &chain_poll_generation, chain_poll_tick);
 }
 
 int irq_chain_add(unsigned irq, irq_chain_handler_t handler, const char *owner)
@@ -1095,6 +1681,12 @@ int irq_chain_add(unsigned irq, irq_chain_handler_t handler, const char *owner)
         irq_restore(f);
         return -EINVAL;
     }
+    if (!chain_latch[irq].fn) {          /* once per line; never a raised latch */
+        chain_latch[irq] = (struct kwork_latch)KWORK_LATCH(chain_resume, (void *)(uintptr_t)irq);
+        detach_latch[irq] = (struct kwork_latch)KWORK_LATCH(chain_detached_report, (void *)(uintptr_t)irq);
+    }
+    if (!chain_poll_latch.fn)            /* once; before any line can be disabled */
+        chain_poll_latch = (struct kwork_latch)KWORK_LATCH(chain_poll_work, 0);
     for (unsigned i = 0; i < IRQ_CHAIN_MAX; i++) {
         if (c->members[i].handler || c->detached[i][0])
             continue;
@@ -1103,10 +1695,19 @@ int irq_chain_add(unsigned irq, irq_chain_handler_t handler, const char *owner)
         ksync_copy_text(c->members[i].owner, OWNER_BYTES, owner);
         c->stats.participants++;
         irq_set_handler(irq, chain_irq);
+        /* Round 2, Linux v6.12 kernel/irq/manage.c __setup_irq: "Reset
+         * broken irq detection when installing new handler" (irq_count = 0,
+         * irqs_unhandled = 0) and, for a line the detector had disabled,
+         * "Reenable it and give it another chance" (IRQS_SPURIOUS_DISABLED
+         * cleared, __enable_irq). The poll stops with its last line. */
+        c->stats.irq_count = 0;
+        c->stats.irqs_unhandled = 0;
+        bool reenabled = c->stats.disabled;
+        c->stats.disabled = false;
         if (!c->stats.deferred && c->stats.participants == 1) {
             pic_unmask(irq);
             c->masked = false;
-        }
+        } else if (reenabled) chain_thread_rearm(irq);
         irq_restore(f);
         return 0;
     }

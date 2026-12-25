@@ -24,7 +24,11 @@ Programmed-bit patterns retain their existing path.
 is smaller than a framebuffer pixel (i740 passes 8 at all depths). The
 pinned `src/xf86Mode.c:1145,1220` defines this unit; validate the resulting
 fixed framebuffer pitch's bit alignment instead of requiring the increment
-to be a multiple of bits per pixel. Layout rounding remains refused.
+to be a multiple of bits per pixel. Without a driver pitch list the
+layout's pitch is kept and a pitch the increment does not divide is
+refused (deviation: 1.7.7 rounds it with `miScanLineWidth`). With a list
+the server follows 1.7.7 exactly since fx-intelops round 6 (lead decision
+R5-3; section "Round 6" at the end).
 
 ## Research and boundary
 
@@ -1347,3 +1351,356 @@ inputs and documenting the change in PATCHES.md. The online
 [DDX design](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
 is contextual (1.9.3), not the pinned ABI. Shared service resolution grants
 no Radeon/OpenChrome owner or DRM/KMS admission.
+
+**Screens without a Display `Virtual` line (fx-r300 c25, design
+f7-family-radeon-r300.md 21.45).** `struct xddx_hooks` gains the optional
+last member `virtual_from_mode` (`xddx_virtual_from_mode()`, default false).
+Every port so far gets `Virtual = layout.pitch_pixels`, as before. A port
+that sets the hook (ATI KMS) gets no `Virtual` line: `xddx_enter` leaves
+`DispPtr->virtualX/Y` at 0 and `crtc.c` `xf86InitialConfiguration` takes
+X.Org 1.7.7's branch for that case (xf86Crtc.c 2425-2466 with
+`xf86DefaultScreenLimits` 1028-1081: the enabled CRTC's desired mode, here
+the requested one, plus the probed modes when the driver cannot grow the
+screen, clamped to the size range; the screen's size range narrowed to it
+when the driver cannot grow). The driver then computes `displayWidth`
+itself, so the layout's `pitch_pixels` is that pitch and the screen keeps
+the mode's width.
+
+## fx-gpumerge round 3: one server service per X server function (2026-11-30)
+
+The installed line (fx-ddxnouveau: xf86-video-nouveau 1.0.1) and the fx-r300
+lane (xf86-video-ati 6.14.6 KMS) each added the same X server services to the
+shared server. The merge keeps one implementation of each, serving both DDX
+ports and the historical DRI server:
+
+| Service | One implementation | Source of the behaviour |
+| --- | --- | --- |
+| DRI2 (`dri2.c`, `include/dri2.h`) | one screen record and one refcounted drawable record; fx-r300's storage/present/window paths and fx-ddxnouveau's client drawables with queued swaps on it | xorg-server 1.7.7 `hw/xfree86/dri2/dri2.c`; the version-4 interface as xorg-server 1.9.0 `dri2.h` lays out `DRI2InfoRec` (ScheduleSwap, GetMSC, ScheduleWaitMSC, numDrivers, driverNames) and 1.9.0 `dri2.c` accepts it: `DRI2ScreenInit` takes version 3 or a version-4 record without a scheduler, `DRI2SwapBuffers` then blits ("Old DDX or no swap interval, just blit", CopyRegion + `DRI2SwapComplete(DRI2_BLIT_COMPLETE)`), "Driver too old: use the old-style driverName field". `DRI2INFOREC_VERSION` is 4: ATI's scheduler stays compiled out (it also needs `HAVE_LIST_H`), so it passes a version-4 record without one |
+| DRI2 file | the port's `dri2_master`/`dri2_auth` hooks when it has its own DRM transport (ATI), else a file of the server's libdrm personality (`drm.c`, nouveau); `DRI2Authenticate` without a hook is `drmAuthMagic` on that file (1.7.7 `dri2.c`) | |
+| Block/wakeup handlers, general sockets, dispatch (`events.c`) | fx-r300's `xddx_dispatch` (sockets, screen handlers, timers, owner per handler); the historical server's passes are `xddx_events_run`; `FlushCallback` runs at the start of each pass | 1.7.7 `dix/dixutils.c`, `os/WaitFor.c`; `dix/dispatch.c` + `os/io.c` `FlushAllOutput` (CallCallbacks(&FlushCallback)) end each request pass before the next WaitForSomething |
+| Wakeup read mask | `xddx_events.h struct xddx_fd_set` (descriptor tokens); ATI's generated drmmode and nouveau's `native_drmmode.c` wrapper read it through `xddx_fd_isset` | a provider's DRM file token is not a select bit |
+| `OSTimePtr`, `BlockHandlerProcPtr` | `struct timeval **`, declared once in `xddx_dix.h` | xproto `X11/Xdefs.h` |
+| EXA driver/mixed storage (`exa_pixmaps.c`) | fx-r300's storage; fx-ddxnouveau's parallel driver-pixmap layer in `exa.c` removed; its CPU-copy helpers (`xddx_exa_prepare_cpu`) use the storage's balanced access; a latched fault keeps a driver BO and its header (fx-ddxnouveau retention) | 1.7.7 `exa/exa_driver.c`, `exa_mixed.c` (`exaCreatePixmap_mixed` starts in system memory) |
+| `xf86CrtcRotate`, `PictureTransformPoint` | fx-r300's `rotate.c` and `transform.c`; the identity-only and integer copies removed | 1.7.7 `xf86Rotate.c`, `render/matrix.c` over pixman |
+
+Two scratch-GC CopyArea paths remain (`gc_copy.c`, upstream names, nouveau;
+`copy.c`, `xddx_copy_gc_*`, ATI through its `config.h`). They differ in the
+CPU fallback (fx-ddxnouveau: upstream `exaCopyNtoN` falls back to software;
+fx-r300: refuses for driver-backed objects) and in completion (per-box
+synchronous fence vs one `PrepareCopy` for the region); unifying them changes
+one port's tested contract and is left to the lead (round-3 report).
+
+fx-gpumerge round 4 (lead decision 5): the fault policy is one for both
+services. `DRI2CloseScreen` retains every DRI2 record and buffer while the
+owner's fault is latched, as EXA retains a faulted driver's BOs and headers
+(`exa_pixmaps.c destroy_pixmap`, `exa.c exaDriverFini`): the buffers are
+driver objects of an engine nothing has proved idle. The close after the
+owner's recovery (the server's `xddx_objects_screen_fini`) releases them;
+that teardown stops, latching `xddx_cleanup_with_dri2_retained` if nothing
+was latched, while DRI2 records still name the generation's pixmaps (as it
+stops during a CPU access). Before, DRI2 closed a screen after a loss.
+
+## fx-intelops round 3 (2026-12-19): what the Intel UXA composition adds to the server
+
+xf86-video-intel 2.21.15's UXA/DRI2 driver (`intelddx/uxa_build.py`) is the
+first port to call the X server's own GC, window and Render paths instead of
+only XAA/EXA driver hooks. The server gains, each from its pinned source:
+
+- Records: `BoxRec` is `struct pixman_box16` and `PictTransform`
+  `struct pixman_transform` (1.7.7 `regionstr.h`, `picture.h`), with the
+  bodies defined here only when `pixman.h` was not included first, and
+  `pict_f_transform` is `pixman_f_transform` (`picturestr.h` 59-60) then;
+  `WindowRec` gains `background`/`border` (`PixUnion`), `backgroundState`,
+  `borderIsPixel`, `borderClip`; `ScreenRec` gains `GetSpans`, `CreateGC`,
+  `ChangeWindowAttributes` (all last members, typed as 1.7.7); `ClientRec`
+  gains `devPrivates`; the Render screen slots `Glyphs`, `CompositeRects`,
+  `Trapezoids`, `Triangles`, `TriStrip`, `TriFan`, `RasterizeTrapezoid`,
+  `AddTriangles`, `AddTraps`, `RealizeGlyph`, `UnrealizeGlyph` are typed
+  (`picturestr.h` 250-334); `PictSolidFill` moves from `render.c` into
+  `xddx_render.h`; dri2proto 2.6's `DRI2BufferHiz` (10).
+- Services (`xserver.c`): `LogVMessageVerb`/`LogMessage` (os/log.c) on the
+  server's message sink; `xf86getBoolValue` (1.7.7 `xf86Option.c` 457-482
+  `GetBoolValue`, exported by later servers; the option parser's
+  `OPTV_BOOLEAN` now calls it); `SaveScreens` (dix/window.c 3125-3250 with
+  no XACE denial, no external saver, `PreferBlanking` and no saver window,
+  so a screen whose DDX refuses to blank is not saved; state in
+  `struct xddx`: `screen_saved` holds `screenIsSaved` + 1 so that the
+  zeroed record means `SCREEN_SAVER_OFF`, and `saver_blanked` holds the
+  `windowstr.h` 217-218 values, zero being `SCREEN_IS_BLANKED` as
+  upstream); `xf86LoadKernelModule`
+  answers 0 as a failed modprobe (modules load by PCI ID before the DDX
+  runs, KM7); `xddx_rand` (ISO C 7.22.2.2) and `xddx_qsort` (insertion
+  sort, as the nouveau port's private runtime); `xddx_no_file_write`,
+  `_stat`, `_access` (`EBADF`/`ENOENT`).
+- `dix_resources.c`: `dixLookupResourceByType` (dix/resource.c 857-885)
+  over the native database (exact id and type, `BadValue` when absent,
+  the client's `errorValue` set, XACE admitting).
+- `drm.c`: `xddx_poll`, poll(2) over libdrm descriptors as Linux `drm_poll`
+  (`POLLIN` while the provider has an event queued, `POLLNVAL` for an
+  unknown descriptor); the server waits only at its block-handler
+  boundary, so a nonzero timeout is `EINVAL`.
+- `gen/mode_helpers.c.inc`: `xf86ValidateModesSize` selected verbatim from
+  1.7.7 `xf86Modes.c` 359-378 (`generate.py` `MODE_HELPERS`). `generate.py
+  --check` leaves `gen/libdrm_legacy.c.inc` to its own generator
+  (`OTHER_GENERATORS`, `drm_legacy_generate.py`).
+- Freestanding libc headers: `include/libc/poll.h`, `sys/poll.h` and
+  `time.h` are new, and `sys/stat.h` now follows the same rule. Each one
+  defines its records only when `__STDC_HOSTED__` is 0 and otherwise
+  `#include_next`s the host header. The ASan/UBSan host builds of the
+  server put this directory on the path beside glibc, and without the rule
+  they redefined `struct timespec`, `struct pollfd` and `struct stat`.
+- `xddx_events.h` `M_ANY` and `DixWriteAccess` take the pinned values
+  (`pixmap.h` 65: -1, `dixaccess.h` 25), guarded so `include/dix.h` (the
+  UXA vocabulary: X.h, dixaccess.h, pixmap.h, render.h constants,
+  `CREATE_PIXMAP_USAGE_*`) can restate them; `dixLookupDrawable` ignores
+  the type mask, so no caller changes.
+
+Still missing for UXA at the start of round 3 (`uxa_build.SERVER_GAP`): 36
+fb/mi entry points of 1.7.7 (GC creation and validation,
+copy/image/span/point/line/segment/glyph/push paths, fb24_32 tiles, Render
+composite/traps, migc, polygons, filled arcs, rectangles, poly/image text
+and the mipict/mitrap/mitri bounds). The next section closes that gap.
+
+### The 1.7.7 fb/mi GC layer (fx-intelops round 3, 2026-12-19)
+
+`third_party/xorg-server-headers/ciuki/fbmi/` holds the 1.7.7 fb and mi
+units the UXA composition reaches, generated by `ciuki/fbmi_generate.py`
+from the pinned sources (`xorg-server-1.7.7.tar.bz2`, SHA-256 `54c4d32b…`,
+and the files listed in that directory's `UPSTREAM.json`). Whole units are
+included verbatim. Units that also define paths the native server owns
+(window tree, screen init, Render dispatch, fonts) contribute only the
+named functions, copied verbatim. Deviations G1-G12 are in
+`third_party/xorg-server-headers/PATCHES.md`; the font utilities come from
+libXfont 1.4.1 (`fontutil.c` `GetGlyphs`, `patcache.c` whole;
+`third_party/libXfont-1.4.1`) and the font records from fontsproto 2.1.0
+(`third_party/fontsproto-2.1.0`). `generate.py --check` also compares the
+file set.
+
+Link model (`xddx/build.py`):
+
+- `SHARED` gains the three screen units `fballpriv.c`, `fbscreen.c` and
+  `miscrinit.c` (`fbAllocatePrivates`, `fbQueryBestSize`,
+  `fbUnrealizeFont`, `miSetZeroLineBias`, which replaces the earlier no-op).
+- `FBMI` is the rest (40 units). Only compositions that call the fb GC
+  paths link it, today `intelddx/uxa_build.composition_sources()`. The
+  hosted ASan builds keep every instrumented global (for example
+  `fbGCOps`), so linking `FBMI` everywhere would pull the whole layer into
+  every port.
+- `fbScreenInit` installs `QueryBestSize` and `UnrealizeFont`. When the fb
+  GC layer is linked (weak `fbCreateGC`, `fbGetSpans`, `fbGetImage`,
+  `fbChangeWindowAttributes`), it also does the 1.7.7 `fbSetupScreen`
+  registrations: `fbAllocatePrivates` (so `fbCreateGC` finds its GC
+  private: 1.7.7 `dixLookupPrivate` on an unrequested key reads NULL),
+  `CreateGC`, `GetSpans`, `GetImage`, `ChangeWindowAttributes`, and the
+  zero-line bias `DEFAULTZEROLINEBIAS` (`mi/miline.h` 54). `CloseScreen`
+  frees the fb screen private, as `fbCloseScreen` 40-42 does. Screens
+  without the layer allocate nothing: the radeon unified EXA heap check
+  (`live == 0`) depends on that.
+- `ValidateGC` (`gc_copy.c`) is now 1.7.7 `dix/gc.c` 76-81: it calls the
+  GC's `funcs->ValidateGC` with the pending changes, then clears them and
+  records the drawable's serial number.
+- `render.c` exports `fbComposite`. `fbAddTraps` reaches pixman through
+  `xddx_pixman_add_traps` (`render_pixman.c`; `fbtrap.c` 36-52 ignores the
+  image offsets, as here).
+- `hypot` is newlib 4.5.0's `e_hypot.c` (`third_party/newlib-xddx-math`),
+  for the wide-line code.
+- `server_flags()` adds `-Werror=implicit-function-declaration` and
+  `-Werror=implicit-int`. `-Wno-everything` had hidden calls to
+  undeclared functions that then failed at the hosted link.
+
+Records added for the layer: `ScreenRec.UnrealizeFont` (last member);
+`FontRec`/`CharInfoRec` tags as in fontstruct.h; `WindowRec` gains
+`winSize`, `backStorage`, `realized` and `optional`. `include/miline.h`
+defines `DEFAULTZEROLINEBIAS`.
+
+Host evidence: `tests/host/test_intel_uxa.py` `test_fbmi_layer` builds the
+vendored pixman, the server and `FBMI` (ASan on upstream units, `-m32`) and
+runs `tests/host/xddx_fbmi_test.c` through the real `fbScreenInit`. That
+test checks 73 cases: registrations, scratch GCs, `ValidateGC`, solid and
+clipped fills, points, zero-width and wide lines, dashes, rectangles,
+convex and complex polygons, filled arcs, raster ops and planemask,
+Put/GetImage, GetSpans, CopyArea with graphics exposures, CopyPlane,
+PushPixels, stipples, tiles, `DoChangeGC` errors, and `FreeGC`/`CloseScreen`
+with no live allocation. `test_fbmi_views_current` keeps the generated
+views current and the `SHARED`/`FBMI` split exact.
+
+Open for the Intel composition (round 3 item 1): native DRI2 windows are
+bare `DrawableRec` shapes (`dri2.c`). `miDoCopy` reads `realized` and
+`miComputeCompositeClip` reads `clipList`, so a DRI2 window that reaches a
+UXA GC path needs a real `WindowRec`. The native `GetScratchGC` installs
+the native funcs/ops, so on a UXA screen scratch GCs must come from
+`screen->CreateGC` (`CreateScratchGC`/`FreeGC` are linked with `FBMI`).
+
+Closed in fx-intelops round 4: `dri2.c` builds DRI2 windows as `WindowRec`
+records (a child of the root at the window's position, realized and
+viewable, its clip list the visible boxes the caller presents), and `gc_copy.c` `GetScratchGC` takes the GC from
+`screen->CreateGC` on a screen whose port registers fb's GC layer (the
+`fb_layer` hook: the Intel UXA composition), as 1.7.7 `CreateScratchGC`
+does, so UXA's GC funcs and ops apply.
+Round 4 also changed `xf86LoaderCheckSymbol` (`DRI2Version`), `fbScreenInit`
+(the screen pixmap in `devPrivate`), `screen_for` (one configuration per
+device for a port with the `single_configuration` hook) and `drmClose`
+(release deferred to the last unmap):
+`third_party/xorg-server-headers/PATCHES.md` R4-1..R4-4.
+
+## DRI1 module whole (fx-intelops round 5, 2026-12-20)
+
+The server carries xorg-server 1.7.7 `hw/xfree86/dri` whole: `dri.c`
+(`xddx/dri.c`), `xf86dri.c` and `drimodule.c` (`xddx/dri_ext.c`), from
+`generate.py` views (patches L3-L7, `third_party/xorg-server-headers/
+PATCHES.md`). Their vocabulary is `include/xddx_dri.h` (xf86driproto
+2.1.0, the pristine `xf86Module.h`, the 1.7.7 `misc.h`/`dixstruct.h`/
+`protocol-versions.h` definitions they use). Server services added for
+them: `LookupClientResourceComplex` (dix/resource.c 697-724,
+`dix_resources.c`), `strtol`, `LocalClient`, `LoadExtension` with the
+per-generation `xddx_init_extensions` (after ScreenInit, before
+CreateScreenResources, as dix/main.c), the built-in `dri` module load
+(`xddx_dri_module_load`) and the crtc notify wrappers (`xf86Crtc.c`
+`xf86_wrap_crtc_notify`, `xf86_unwrap_crtc_notify`, `xf86_crtc_notify`,
+selected into `gen/xf86Crtc.c.inc`). `test_xddx.py`'s configuration
+comparator drops i386 REL addends into `.rodata.str*` and `.text` (unit
+layout, not record members); `DRIScreenInit` is configuration-dependent
+(its PANORAMIX branch). Details and the open i810 step:
+`docs/design/i810-drm-complete.md` section 10.
+
+## Round 6: line pitches, SIGIO, DRI request boundary (fx-intelops, 2026-12-20)
+
+Pitch lists (lead decision R5-3). `xf86ValidateModes` with a driver list
+follows xorg-server 1.7.7's line-pitch selection (xf86Mode.c 1216-1219, 1319-1343, 1366-1378,
+1592-1654): `xInc` defaults to 8, the virtual width rounds up to it, and
+the pitch is the first list member at least the virtual width that
+`miScanLineWidth` (mi/mibank.c, selected whole into `gen/mibank.c.inc`)
+keeps for the virtual size; without a fixed virtual height a taller mode
+revalidates the pitch; no member is `MODE_BAD_WIDTH`; the driver's
+`MODECHECK_FINAL` sees the proposed virtual geometry. The screen's
+`displayWidth` can then exceed the layout's pitch, and each port reports
+the DDX's pitch (the frame's). Ports that pass a list, with their mode
+suites rerun: Cirrus (`alp_driver.c` `GetAccelPitchValues` with
+acceleration, `lg_driver.c` `LgLinePitches`: a 641-pixel virtual width now
+has pitch 768), MGA (`mga_driver.c`/`mga_merge.c` `linePitches`), Trident
+(`GetAccelPitchValues` with acceleration) and i810 (DRI1 {512, 1024, 2048,
+4096}: 640 and 800 wide modes get `displayWidth` 1024). S3 ViRGE, i740,
+mach64, riva and tdfx pass `NULL` (min/max path, unchanged). Without a
+list the server keeps the layout's pitch and refuses one the increment does
+not divide, where 1.7.7 would round it: a recorded deviation, so a frame is
+never given a pitch the layout did not allocate.
+
+SIGIO. The platform delivers no signals. `events.c` keeps os-support/
+shared/sigio.c's handler table (`xf86InstallSIGIOHandler`,
+`xf86RemoveSIGIOHandler`; 16 entries; DRM file descriptors of this server
+only; each entry tagged with its allocation owner and dropped with it), and
+`xddx_dispatch` runs each handler whose DRM file has an event ready
+(`xddx_drm_ready`) before the wakeup handlers, where the kernel would raise
+SIGIO. `DRIScreenInit`'s `DRISigioHandler` install therefore succeeds
+(dri.c 498-509).
+
+DRI request boundary. Xorg runs every request between the DRI wakeup
+handler (`DRIDoWakeupHandler`: DRM lock, X context swapped in) and the
+block handler (`DRIDoBlockHandler`: X context out, unlock) of
+WaitForSomething (dri.c 1619-1691), so the server holds the DRM lock only
+while it dispatches; `DRIScreenInit` takes the lock once
+(`grabbedDRILock`, dri.c 525-526) and the first block handler releases it.
+The native server has no select loop, so `dri.c` `xddx_request_begin` and
+`xddx_request_end` bracket each outermost native call (`xddx_dispatch`,
+`xddx_extension_dispatch`, every `intel_port.c` entry; nested calls are
+counted). With a wrapped DRI screen `begin` first checks that the lock can
+be taken by the X context (`DRILock`, the SAREA lock word holds
+`DRM_LOCK_HELD` with `myContext`), then runs the wakeup handlers;
+`end` runs the block handlers. A client holding the DRM lock beyond the
+module's bounded lock wait refuses the request: `-EBUSY`, an extension
+request `BadAccess` (deviation: Xorg would sleep in `drmGetLock` until the
+client unlocks).
+
+Loader. The built-in `dri` module loads at `xddx_open` (1.7.7
+ModuleDefaults), and `xf86LoaderCheckSymbol("drmAvailable")` is TRUE while
+it is loaded with a DRM provider (`I810DRIScreenInit`, i810_dri.c 179).
+`GlxSetVisualConfigs` stays FALSE: Radeon UMS DRI1 stays gated (decision
+R5-4, accepted). xf86-video-nouveau keeps `xddx_kms_open_master` (decision
+R5-5, accepted).
+
+CRTC. `xf86DisableUnusedFunctions` destroys a disabled CRTC's rotation
+shadow and ends with `xf86_crtc_notify(pScrn->pScreen)` (xf86Crtc.c
+2817-2846), so a DRI1 screen on a RandR 1.2 DDX sees the change through
+its wrapped `dri_crtc_notify`. Byte records: `third_party/
+xorg-server-headers/PATCHES.md` R6-1 to R6-5.
+
+## Round 7: DRI/GLX platform lifetimes and recorded deviations (2026-12-20)
+
+Review findings 6 and 9 correct the scope of the Round 6 record. The
+native `xf86ValidateModes` is a platform adaptation, not the whole 1.7.7
+function. Its pitch-list selection follows xf86Mode.c; these differences
+remain explicit:
+
+- The native call passes `virtualX = layout pitch` with `virtualY = 0`;
+  upstream 1224-1227 refuses that call shape.
+- Native final virtual height rises to `minHeight`; upstream 1716-1721
+  refuses an insufficient height.
+- Native `MODE_BAD_WIDTH` precedes maxHeight and clock checks; upstream
+  1595-1606 orders those checks differently.
+- Native does not run `xf86CheckModeSize`/`MODE_MEM_VIRT`.
+- Proposed final geometry is installed for `MODECHECK_FINAL` only with a
+  pitch list. The no-list pitch behavior is recorded above.
+
+The original 1.7.7 DRI module runs whole. Its platform answers are:
+`xf86VGAarbiterAllowDRI = TRUE`, the non-libpciaccess-arbiter branch of
+xf86VGAarbiter.c 1105-1113, under the kernel's single VGA owner;
+`xf86ConfigDRI = {-1, 0, 0, NULL}`, xf86Config.c 2238-2248 with no DRI
+configuration section; `noXFree86DRIExtension = FALSE`, os/utils.c 173
+without the disabling switch; and the native loader refuses the DRI
+module without a DRM provider. `DRIQueryVersion`, `DRICreatePCIBusID`
+and `drmAvailable` are all visible only after that module loaded.
+`xf86configptr` is defined in xf86Globals.c 153; xf86Config.c assigns it.
+
+L8/L9 check `drmGetEntry` allocation failure in SIGIO install/remove.
+The native handler table now replaces an existing fd before looking for
+an empty slot (upstream sigio.c). Its 16 entries are a native platform
+limit; upstream uses MAXDEVICES+1. Delivery remains the event dispatch
+described above. The legacy libdrm generator's extracted functions start
+after their license blocks; the generated file retains the source notice.
+
+`glx_dri.c` supplies native per-client context/drawable records. Its
+mandatory core callbacks correspond to glx/glxdri.c 219-327 and 613-740:
+DRI context creation, provider creation, provider rollback before DRI
+destruction; drawable creation/destruction; bind/unbind and swap. This is
+a private native frontend interface, not the X socket GLX dispatcher or
+an in-kernel Mesa renderer. Calls require an authenticated DIX client,
+the bound screen visual and a real provider. Missing provider methods
+refuse creation. Sharing and binding require the same client generation,
+screen and provider identity. Busy destruction retains every record for
+retry. Disconnect destroys contexts before drawables and precedes DIX
+resource deletion; a live record refuses screen close. Window resolution
+uses the retained XID and pointer identity, including after DestroyWindow,
+without dereferencing freed window storage.
+
+Source: [xorg-server 1.7.7 archive](https://www.x.org/releases/individual/xserver/xorg-server-1.7.7.tar.bz2),
+checked against the pinned archive, including glx/glxdri.c. The native
+representation and refusal-on-busy extension are platform deviations;
+none of these callbacks claim to execute GL commands without a provider.
+
+These records retain the native provider's callback table, context and
+objects until destruction succeeds. The existing module-unload reference
+scan must therefore count those roots too, including a busy/refused close;
+it compares addresses without dereferencing provider objects. This follows
+the retained-root rule of the shared server's unload contract and Xorg
+1.7.7 `hw/xfree86/loader/loadmod.c` `UnloadModule`: a provider cannot leave
+while the server still holds its entry points. The pinned source archive
+and [X.Org DDX design](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+supply the lifecycle context; the native scanner is platform glue.
+## xf86-video-modesetting 0.9.0 on the native server (fx-chromeh6 part 3, 2026-12-21)
+
+The VIA Chrome9 presentation path (lead decision D2) hosts the whole
+xf86-video-modesetting 0.9.0 release (`third_party/xf86-video-modesetting-0.9.0/`,
+its `PATCHES.md`) on the Chrome9 module's KMS. The shared server gained the
+1.7.7 behaviour that release reaches; every addition serves any port:
+
+| Change | 1.7.7 source | Effect on existing ports |
+| --- | --- | --- |
+| `server.c driver_probe`: a driver with `PciProbe` is probed through its id table first; its legacy `Probe` runs when it has no `PciProbe` or the PCI probe found no screen | `common/xf86Init.c` 509-530 `xf86CallDriverProbe` | a driver with only one of the two is probed as before. Of the imported releases only modesetting has both on this path (VESA 2.3.0 has both but probes through `vesa/ddx.c`, which already calls `PciProbe`; every other release has only one of them, with `XSERVER_LIBPCIACCESS` selecting `PciProbe` where both are written) |
+| `xserver.c xf86ClaimFbSlot` (-1: the bound PCI function is claimed before any probe) and `xf86ConfigFbEntity` (returns the screen unchanged: the one entity is BUS_PCI) | `common/xf86fbBus.c` 51-75, `common/xf86Helper.c` 2422-2440 | new symbols only |
+| `xserver.c xf86FindOptionValue`: the configuration's option value, `""` for an option without a value | `common/xf86Option.c` 395-399 | fx-h6land: one definition with the one fx-intelops round 4 added (parser/Flags.c 315-347 over a parsed list, xf86-video-intel's `get_accel_method`); the native holders (a `GDevRec`'s NULL `options`, a screen's `options` set by `xf86CollectOptions`) answer from the port's options and the screen's extras |
+| `drm.c drmGetBusid`/`drmFreeBusid`: two `DRM_IOCTL_GET_UNIQUE` calls (length, then string) on the server's libdrm personality; bounded where upstream is not: at most 4095 bytes, and a length that changed between the calls answers NULL (upstream would write its terminator outside the buffer) | libdrm `xf86drm.c` 1417-1451 | new symbols only |
+| `include/libc/fcntl.h O_RDWR` (02) | Linux `asm-generic/fcntl.h` | fx-h6land: one definition with the `O_RDWR 2` fx-intelops round 3 added (same value) |
+| `cursors.c`: an accepted `UseHWCursor`/`UseHWCursorARGB` offer stores a cursor record (size and hotspot) in `xf86_config->cursor`, owned by the cursor registration and unlinked before it is freed | `xf86Cursors.c` `xf86_use_hw_cursor`/`xf86_use_hw_cursor_argb` store the offered cursor there; modesetting's `drmmode_show_cursor` reads its hotspot for `drmModeSetCursor2` | the field was NULL before (the shared fixture `tests/host/xddx_cursors_test.c`, run by `test_radeon_ddx.py`, asserted that; it now checks the copy, that a refused offer keeps it, and that `xf86_cursors_fini` and a head's detach clear it); no other imported release reads it. Still no X cursor resource is retained. Deviation: 1.7.7 stores the cursor before its size check, the native server only after the offer passes validation |
+
+Regression evidence for the existing ports is in
+`docs/validation/fx-chromeh6.md` (Part 3).

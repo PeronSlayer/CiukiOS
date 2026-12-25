@@ -4,6 +4,7 @@
   "paths": {
     "arch/x86/include/asm/agp.h": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/arch/x86/include/asm/agp.h?h=v6.1.100",
     "drivers/char/agp/agp.h": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/char/agp/agp.h?h=v6.1.100",
+    "drivers/char/agp/ati-agp.c": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/char/agp/ati-agp.c?h=v6.1.100",
     "drivers/char/agp/backend.c": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/char/agp/backend.c?h=v6.1.100",
     "drivers/char/agp/generic.c": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/char/agp/generic.c?h=v6.1.100",
     "drivers/char/agp/intel-agp.c": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/char/agp/intel-agp.c?h=v6.1.100",
@@ -23,6 +24,7 @@
   "original_files": {
     "arch/x86/include/asm/agp.h": "c0b96fa1391ad7625ac171126e5127f672e69852693dbc37a654f42b98b78a26",
     "drivers/char/agp/agp.h": "7c8e0a55c52c34f0565f37bf6731c1d3a4fa0496c4cf9bf0ab15c4e778d2df8b",
+    "drivers/char/agp/ati-agp.c": "408cd8152a448664581b5b03f77eb65b9a13155d3d7c4da780d735a23c201819",
     "drivers/char/agp/backend.c": "372fb95cf646a82ecf8068600d3ffaf0f9f3a88a5f9c99052c5a50b49583c20d",
     "drivers/char/agp/generic.c": "dfcaa501ade49423f2618298bc98dc2961df634d7d667d5d275c09622ac4e0f7",
     "drivers/char/agp/intel-agp.c": "5169501d2cee242e660b8d47e9110e5ba86fba7c353eaf3edc8da9bcc305598f",
@@ -41,12 +43,14 @@
   },
   "ciuki_changes": {
     "drivers/char/agp/nvidia-agp.c": "nvidia_tlbflush: after the upstream 3 s warning, CIUKI_AGP_PORT calls ciuki_agp_bug and leaves the loop (a write-back that never completes is a device fault, never a hang)",
-    "drivers/char/agp/intel-gtt.c": "fx-legacydrm round 6 (2026-11-25, docs/design/mesa-drm-port.md L.12.5), four CIUKI_AGP_PORT hunks for an integrated i81x requester: i810_setup keeps the firmware's live table (no alloc_gatt_pages, no PGETBL_CTL write; ciuki_agp_i81x_table checks it is enabled, S1); i810_cleanup neither clears PGETBL_CTL nor frees the table (S1); intel_fake_agp_insert_entries clears only the range the display owner gave (ciuki_agp_i81x_owned, S2). The desktop scans out the VBE framebuffer through the firmware's entries: CiukiOS has no i810 mode-setting DDX that would allocate its own front buffer in agpgart memory. Fourth hunk: intel_gtt_teardown_scratch_page clears intel_private.scratch_page after the free (an upstream double free contained: removing the fake AGP bridge runs intel_gtt_cleanup from agp_backend_cleanup, then intel_gmch_remove frees the scratch page again)."
+    "drivers/char/agp/intel-gtt.c": "fx-legacydrm round 6 (2026-11-25, docs/design/mesa-drm-port.md L.12.5), four CIUKI_AGP_PORT hunks for an integrated i81x requester: i810_setup keeps the firmware's live table (no alloc_gatt_pages, no PGETBL_CTL write; ciuki_agp_i81x_table checks it is enabled, S1); i810_cleanup neither clears PGETBL_CTL nor frees the table (S1); intel_fake_agp_insert_entries clears only the range the display owner gave (ciuki_agp_i81x_owned, S2). The desktop scans out the VBE framebuffer through the firmware's entries: CiukiOS has no i810 mode-setting DDX that would allocate its own front buffer in agpgart memory. Fourth hunk: intel_gtt_teardown_scratch_page clears intel_private.scratch_page after the free (an upstream double free contained: removing the fake AGP bridge runs intel_gtt_cleanup from agp_backend_cleanup, then intel_gmch_remove frees the scratch page again). fx-intelops (2026-12-03): alloc_agpphysmem_i8xx releases the one/four-page physical run if agp_create_memory fails, using intel_i810_free_by_type's original destroy paths (one CIUKI_AGP_PORT hunk)."
   },
   "not_ported": {
     "drivers/char/agp/frontend.c": "/dev/agpgart userspace interface (CONFIG_DRM_LEGACY frontend): CiukiOS exports no AGP mapping or ioctl to processes",
     "drivers/char/agp/compat_ioctl.c": "32-bit compat of the frontend",
-    "other chipset backends": "ali, amd-k7, amd64, ati, efficeon, i460, parisc, sis, sworks, uninorth, alpha, hp: not in docs/design/hardware-baseline.md"
+    "other chipset backends": "ali, amd-k7, amd64, efficeon, i460, parisc, sis, sworks, uninorth, alpha, hp: not in docs/design/hardware-baseline.md"
   },
-  "build": "src/kernel/drivers/agp/build.py compiles the upstream .c files unmodified (except the listed hunk) against src/kernel/drivers/agp/include (Linux service headers) and links them with linux_port.c into one object exporting only ciuki_agp_*; platform: src/kernel/drivers/agpgart.c"
+  "build": "src/kernel/drivers/agp/build.py compiles the upstream .c files unmodified (except the listed hunk) against src/kernel/drivers/agp/include (Linux service headers) and links them with linux_port.c into one object exporting only ciuki_agp_*; platform: src/kernel/drivers/agpgart.c",
+  "ati_agp": "fx-radeonops round after the final round (lead decision 2026-12-19, row 4: Radeon IGP RS100/RS200/RS300 as Linux radeon does): ati-agp.c compiled unmodified, after agpgart and before intel-agp as in drivers/char/agp/Makefile v6.1.100 lines 10-20. Its GATT is two-level (a page directory plus one GATT page per 4 MiB of aperture) and it hands the directory and every TLB flush to the bridge through the bridge's BAR1 registers (ATI_GART_BASE, ATI_GART_CACHE_CNTRL), not configuration cycles: linux_port.c publishes pending GATT writes before every write into a mapped bridge window as before every configuration write, and pins the directory and each GATT page",
+  "intelops_round3_continuation": "fx-intelops Round 3 continuation: platform-only whole-aperture i81x handover in drivers/agp/linux_port.c and private i81x_owner.h; original intel-gtt.c inserts/removes, complete firmware PTE preservation and checked restoration; original 2.21.15 DDX/provider shared-page fixture. No new upstream changes."
 }

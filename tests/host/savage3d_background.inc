@@ -42,7 +42,8 @@ static int background_slice3d(void *ctx,enum savage3d_probe_work_kind kind,bool 
         unsigned at=(unsigned)kind-1;
         background_slices3d[at]++;
         if (elapsed>background_max_slice3d[at]) background_max_slice3d[at]=elapsed;
-        FULL_CHECK(elapsed<SAVAGE3D_PROBE_PHASE_US);
+        /* fx-savprobe: only the stopped-bus model's refused window is longer. */
+        FULL_CHECK(elapsed<SAVAGE3D_PROBE_PHASE_US || read_delay3d>=SAVAGE3D_PROBE_PHASE_US/128);
         background_phase_start3d=m.us;
     }
     return 0;
@@ -77,7 +78,9 @@ static void background3d(unsigned slow)
     m.exact_clock=m.fifo_model=true; m.fifo_drain=8;
     test_engine.io.read32=read_pressure3d; pressure_reads3d=0;
     background_cpu3d=slow==1 ? 10000 : slow==2 ? SAVAGE3D_PROBE_TOTAL_US : 0;
-    read_delay3d=slow==0 ? 9 : slow==3 ? 7 : 0;
+    /* fx-savprobe: the broken bus stops answering (one window takes a whole
+     * phase allowance); a window late by IRQ/SMI time is not refused. */
+    read_delay3d=slow==0 ? SAVAGE3D_PROBE_PHASE_US/128+1 : slow==3 ? 7 : 0;
     background_frames3d=background_phases3d=0; background_total3d=false;
     background_start3d=background_phase_start3d=m.us;
     background_reset3d();
@@ -126,7 +129,7 @@ static void background_attachment3d(unsigned slow)
     gpu3d.fullsize_testing=false; gpu3d.consumer=&scratch3d;
     test_engine.io.write32=write_engine3d; m.exact_clock=true;
     background_cpu3d=slow==2 ? SAVAGE3D_PROBE_TOTAL_US : slow==3 ? 10000 : 0;
-    read_delay3d=slow==1 ? 9 : 0;
+    read_delay3d=slow==1 ? SAVAGE3D_PROBE_PHASE_US/64+1 : 0;
     background_frames3d=background_phases3d=0; background_total3d=false;
     background_start3d=background_phase_start3d=m.us;
     background_reset3d();

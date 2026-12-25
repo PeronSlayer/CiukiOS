@@ -764,6 +764,18 @@ static void query_caps(void *owner,struct ciuki_r3d_caps *out)
         }
     }
 }
+static int reserve_context(void *owner)
+{
+    struct radeon3d_device *d=owner;
+    if(radeon_mesa_owner_reserve)return radeon_mesa_owner_reserve(owner);
+    return d && d->reserve ? d->reserve(d->memory.ctx) : 0;
+}
+static void unreserve_context(void *owner)
+{
+    struct radeon3d_device *d=owner;
+    if(radeon_mesa_owner_unreserve)radeon_mesa_owner_unreserve(owner);
+    else if(d && d->unreserve)d->unreserve(d->memory.ctx);
+}
 static uint32_t texture_pool_bytes(void *owner)
 { const struct radeon3d_device *d=owner; return d && d->texture_bytes ? d->texture_bytes : RADEON3D_TEXTURE_MIN; }
 const struct render3d_backend *radeon3d_backend(void)
@@ -781,7 +793,7 @@ const struct render3d_backend *radeon3d_backend(void)
         .layout=layout,.validate=validate,.enter=enter,.leave=leave,.execute=execute,
         .idle=idle,.quarantine=quarantine,.attach=radeon3d_owner_attach,.max_size=64,.detach=detach,
         .texture_pool_bytes=texture_pool_bytes,.capabilities=&capabilities,.query_caps=query_caps,
-        .prepare=radeon_mesa_owner_prepare,.reserve=radeon_mesa_owner_reserve,.unreserve=radeon_mesa_owner_unreserve,
+        .prepare=radeon_mesa_owner_prepare,.reserve=reserve_context,.unreserve=unreserve_context,
         .resident_bytes=(sizeof(struct radeon3d_device)+4095u)&~4095u};
     return &backend;
 }

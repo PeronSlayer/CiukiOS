@@ -41,6 +41,9 @@ REQUIRED = {
     "program:tasks": "tango-task-manager", "program:dosbox": "tango-dos-prompt", "program:terminal": "utilities-terminal",
     "tool:defrag": "tango-defragmenter", "tool:cleanup": "tango-disk-cleanup", "tool:convert": "tango-drive-converter",
     "tool:backup": "tango-backup",
+    # fx-startcollect: the seeded Collect logs for CiukiOS shortcut (/Programs/hwreport --collect), not Hardware Report's
+    # picture and not package-x-generic (the Drivers applet's).
+    "tool:collect-logs": "document-save-as",
     "program:demo": None, "program:hello": None, "program:lua": None, "program:libc_smoke": None,
     "menu:settings": None, "menu:run": None, "menu:help": None, "menu:about": "ciuki", "menu:shutdown": None,
     "menu:restart": None, "menu:logout": None, "menu:start": "ciuki",
@@ -222,7 +225,7 @@ class IconStoreTests(unittest.TestCase):
         # fx-iconaudit: every programs[] row, its sixth field the seeded Start Menu group (NULL: no shortcut).
         programs = re.findall(r'\{"(\w+)", (?:N_\()?"[^"]+"\)?, "([a-z-]+)", "(?:programs|accessories|communications|entertainment|developer|system-tools|games|hidden)", (?:NULL|"[^"]*"), (?:NULL|"[^"]*")\}', shell)
         accessories = re.findall(r'\{"(\w+)", "[^"]+", "([a-z-]+)", [01], "[^"]*"\}', catalog)
-        self.assertEqual(len(set(programs)), 55)  # fx-area-selftest: hidden Area Self-Test row (one icon, program:areatest in icon_map.c); fx-iconaudit: every row (entertainment and hidden ones too, Sound Recorder and Network Neighborhood and Sharing added); fx-bc-ux1 Welcome; fx-bc-net7 Mail and News and Telnet; integration Programs, G27/G30 tools, Disk Management, Briefcase, Phone Dialer (fx-tapi) and Direct Cable Connection (fx-net-scope)
+        self.assertEqual(len(set(programs)), 54)  # fx-area-selftest: hidden Area Self-Test row (one icon, program:areatest in icon_map.c); fx-iconaudit: every row (entertainment and hidden ones too, Sound Recorder and Network Neighborhood and Sharing added); fx-bc-ux1 Welcome; fx-bc-net7 Mail and News and Telnet; integration Programs, G27/G30 tools, Disk Management, Briefcase, Phone Dialer (fx-tapi) and Direct Cable Connection (fx-net-scope)
         self.assertEqual(len(accessories), 37)  # fx-hosttriage: Mail and News and Telnet (fx-bc-net7); fx-bc-ux1 Update and Welcome; integration accessories, G27/G30 tools, Media Player, Quick View, Disk Management, Briefcase, Network Neighborhood and Direct Cable Connection
         for name, tango in programs + accessories:
             self.assertEqual(tango, table[f"program:{name}"], name)
@@ -247,7 +250,7 @@ class IconStoreTests(unittest.TestCase):
         settings=(ROOT / "apps/desktop/settings_catalog.h").read_text()
         applets=re.findall(r'\{CP_\w+, CP_CAT_\w+, "[^"]+", "([^"]+)", "([a-z-]+)"\}',settings)
         # sec-user-04: Users and Passwords merged into User Accounts (contract 7.1; "passwords" is a launch alias).
-        self.assertEqual(len(applets),31)  # fx-cpia/cpia3 (one topic per applet): Display, Desktop Themes, Visual Effects, Fonts, Printers, Accessibility Wizard, Desktop Web, Default Programs, Device Manager, Drivers and Performance join the 21 that follow: Display, Taskbar, Sounds, Multimedia, Keyboard, Mouse, Game controllers, Accessibility, Date/Time, Regional, Internet, Network, Modems, Telephony (fx-tapi), Power, Storage, Add Hardware, Add/Remove Programs, User Accounts, Notifications (fx-notify), System
+        self.assertEqual(len(applets),33)  # fx-updatedist: CiukiOS Update; fx-cardbus: PC Card (PCMCIA), Hardware and Sound; fx-cpia/cpia3 (one topic per applet): Display, Desktop Themes, Visual Effects, Fonts, Printers, Accessibility Wizard, Desktop Web, Default Programs, Device Manager, Drivers and Performance join the 21 that follow: Display, Taskbar, Sounds, Multimedia, Keyboard, Mouse, Game controllers, Accessibility, Date/Time, Regional, Internet, Network, Modems, Telephony (fx-tapi), Power, Storage, Add Hardware, Add/Remove Programs, User Accounts, Notifications (fx-notify), System
         rows.update(applets)
         objects = {"Programs": "menu:programs", "Documents": "menu:documents", "Settings": "menu:settings", "Help": "menu:help",
                    "Run...": "menu:run", "Shut Down...": "menu:shutdown", "Control Panel": "menu:control-panel", "My Documents": "place:home",
@@ -269,7 +272,10 @@ class IconStoreTests(unittest.TestCase):
             self.assertRegex(shell, r'(?s)if \(d->pictures_exists\) \{.*?icon_add\(d,\s*_\("Pictures"\),\s*"files",\s*path,\s*"folder"')   # G19: under the profile's Documents
         for label, obj in {"My Documents": "place:home", "Recycle Bin": "place:trash", "Network Neighborhood": "place:network"}.items():
             self.assertEqual(icons[label], table[obj], label)
-        self.assertIn('e->meta.type==FM_DIR ? "folder" : strlen(e->name)>4 && fm_same_path(e->name+strlen(e->name)-4,".lnk") ? "emblem-symbolic-link" : e->meta.exec ? du_icon_file(e->name,0,1) : desk_document_icon(e->name,cat)', shell)
+        # fx-regcase: the shortcut extension is found by the registry's folding (ciuki_reg_suffix); a
+        # name that is only ".lnk" is not a shortcut (lnk>e->name, the former strlen(e->name)>4).
+        self.assertIn('const char *lnk=ciuki_reg_suffix(e->name,".lnk");', shell)
+        self.assertIn('e->meta.type==FM_DIR ? "folder" : lnk && lnk>e->name ? "emblem-symbolic-link" : e->meta.exec ? du_icon_file(e->name,0,1) : desk_document_icon(e->name,cat)', shell)
         # fx-iconaudit: a document keeps its type's icon; only a type without one shows its default program's.
         self.assertIn('return cat && type==du_icon_name("type:unknown") ? cat->tango : type;', shell)
         self.assertEqual(icons["My Computer"], "ciuki-computer")    # identity: Tango computer with the approved portrait
@@ -461,7 +467,7 @@ class StartupIconTests(unittest.TestCase):
             '-Wl,--gc-sections', '-include', str(ROOT / 'tests/host/desktop/replay_base.h'),
             '-I', str(ROOT / 'src/kernel/include'), *cls.flags,
             str(ROOT / 'tests/host/desktop/startup_icons_test.c'), str(ROOT / 'apps/libdeskui/icons.c'),
-            str(ROOT / 'tests/host/desktop/icon_io.c'), '-Wl,--wrap=pread',
+            str(ROOT / 'tests/host/desktop/icon_io.c'), '-Wl,--wrap=pread,--wrap=calloc',
             '-o', str(cls.binary)], check=True)
 
     @classmethod
@@ -478,6 +484,14 @@ class StartupIconTests(unittest.TestCase):
     def setUp(self):
         self.atlas.write_bytes(self.data)
 
+    def test_warmed_atlas_survives_mailbox_allocation_failure(self):
+        for name, size in (('ciuki', 16), ('folder', 22)):
+            with self.subTest(name=name, size=size):
+                result = subprocess.run([str(self.binary), name, str(size)], capture_output=True, text=True,
+                    env={**self.env, 'ICONS_MAILBOX_FAILURE': '1'}, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+                self.assertIn('PASS fx-uiperf round 5 mailbox failure', result.stdout)
+
     def test_exact_pixels_and_read_budget(self):
         self.assertEqual(self.data, self.icons.startup_atlas())
         count = struct.unpack_from('<I', self.data, 12)[0]
@@ -490,9 +504,9 @@ class StartupIconTests(unittest.TestCase):
                 expected, _ = self.probe(name, size, legacy=True)
                 self.assertEqual(actual, expected)
                 self.assertEqual((stats['reads'], stats['portrait'], stats['decoded']), ('3', '0', '0'))
-                self.assertEqual(int(stats['bytes']), len(self.data))
+                self.assertEqual(int(stats['bytes']), struct.unpack_from('<I', self.data, 16)[0] + size*size*4)
                 self.assertLessEqual(int(stats['heap']), 256 * 1024)
-        print(f'PASS startup atlas: {count} exact legacy images, {len(self.data)} bytes, three Linux reads, warm hits issue no I/O')
+        print(f'PASS startup atlas: {count} exact legacy images, {len(self.data)} bytes total; three reads per requested image, warm hits issue no I/O')
 
     def test_guest_read_limit_and_miss_before_hit(self):
         directory = struct.unpack_from('<I', self.data, 16)[0]
@@ -500,7 +514,7 @@ class StartupIconTests(unittest.TestCase):
         actual, stats = self.probe('ciuki', 16, env={'ICONS_IO_LIMIT': '65536'})
         self.assertEqual(actual, expected)
         self.assertEqual((stats['reads'], int(stats['bytes']), stats['portrait'], stats['decoded']),
-                         ('5', len(self.data), '0', '0'))
+                         ('3', directory + 16*16*4, '0', '0'))
         # Both an absent name and an absent size must avoid pixel allocation/I/O.
         for name, size in (('applications-games', 32), ('folder', 48), ('places/folder', 16)):
             with self.subTest(name=name, size=size):
@@ -519,9 +533,9 @@ class StartupIconTests(unittest.TestCase):
         before = dict(pair.split('=') for pair in lines[1].split())
         after = dict(pair.split('=') for pair in lines[2].split())
         self.assertEqual(after['next'], self.probe('ciuki', 16, legacy=True)[0])
-        self.assertEqual(int(after['reads'])-int(before['reads']), 3)
-        self.assertEqual(int(after['bytes'])-int(before['bytes']), len(self.data)-directory)
-        self.assertEqual(int(after['heap'])-int(before['heap']), len(self.data)-directory)
+        self.assertEqual(int(after['reads'])-int(before['reads']), 1)
+        self.assertEqual(int(after['bytes'])-int(before['bytes']), 16*16*4)
+        self.assertEqual(int(after['heap'])-int(before['heap']), 16*16*4)
         self.assertEqual(after['decoded'], before['decoded'])
         result = subprocess.run([str(self.binary), 'applications-games', '32'], capture_output=True, text=True,
             env={**self.env, 'ICONS_IO_LIMIT': '65536', 'ICONS_NEXT_HIT': '1', 'ICONS_REMOVE_ATLAS': '1'}, timeout=10)
@@ -529,7 +543,7 @@ class StartupIconTests(unittest.TestCase):
         after = dict(pair.split('=') for pair in result.stdout.splitlines()[2].split())
         self.assertEqual(after['next'], self.probe('ciuki', 16, legacy=True)[0])
         self.assertEqual(after['portrait'], '262144')  # failed reopen uses original loader
-        print('PASS guest atlas: five 64 KiB-capped reads; misses retain only directory; later hit loads pixels once')
+        print('PASS guest atlas: one range per icon under the 64 KiB cap; misses retain only directory; later hit loads its pixels once')
 
     def test_missing_corrupt_and_uncached_fallbacks(self):
         expected, _ = self.probe('ciuki', 16, legacy=True)

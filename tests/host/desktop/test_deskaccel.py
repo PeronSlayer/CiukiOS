@@ -25,27 +25,69 @@ DESKUI = ["draw.c", "widgets.c", "list.c", "menu.c", "dialog.c", "controls.c", "
           "icon_map.c", "iconx.c", "fileicon.c"]
 
 
-def sources(test):
+def sources(test, root=ROOT):
     # Round 4: deskaccel_test.c runs batches through the kernel's validator and
     # software DIB executor (as commands_test.c does).
-    kernel = ([ROOT / "src/kernel/drivers/video/swdib.c", ROOT / "src/kernel/drivers/video/batch.c"]
+    kernel = ([root / "src/kernel/drivers/video/swdib.c", root / "src/kernel/drivers/video/batch.c"]
               if test == "deskaccel_test.c" else [])
-    return ([ROOT / "apps/desktop" / n for n in DESKTOP] + [ROOT / "apps/libdeskui" / n for n in DESKUI] +
-            [ROOT / "tests/host/desktop/fake.c", ROOT / "tests/host/desktop" / test] + kernel)
+    return ([root / "apps/desktop" / n for n in DESKTOP] + [root / "apps/libdeskui" / n for n in DESKUI] +
+            [root / "tests/host/desktop/fake.c", root / "tests/host/desktop" / test] + kernel)
 
 
 class DeskAccelTests(unittest.TestCase):
-    def build(self, folder, test, extra=()):
-        binary = Path(folder) / Path(test).stem
+    @classmethod
+    def setUpClass(cls):
+        # Each replay runs in a fresh process. Compile identical source/flag
+        # sets once per suite instead of rebuilding the same compositor for
+        # every case (especially the animation and recovery replays).
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        cls._compiled = tempfile.TemporaryDirectory(prefix="deskaccel-build-", dir=parent)
+        cls._binaries = {}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._compiled.cleanup()
+
+    def build(self, folder, test, extra=(), root=ROOT):
+        key = (str(root), test, tuple(extra))
+        if key in self._binaries:
+            return self._binaries[key]
+        binary = Path(self._compiled.name) / f"{len(self._binaries)}-{Path(test).stem}"
+        accounting = (["-include", str(ROOT / "tests/host/desktop/deskaccel_alloc.h")]
+                      if test == "deskaccel_test.c" else [])
         subprocess.run(["clang", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                         "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", *extra,
                         "-include", str(ROOT / "tests/host/desktop/replay_base.h"),
-                        "-I", str(ROOT / "src/kernel/include"), "-I", str(ROOT / "apps/desktop"),
-                        *map(str, sources(test)), "-o", str(binary)], check=True)
+                        *accounting,
+                        "-I", str(root / "src/kernel/include"), "-I", str(root / "apps/desktop"),
+                        *map(str, sources(test, root)), "-o", str(binary)], check=True)
+        self._binaries[key] = binary
         return binary
 
     def test_views_current(self):
         subprocess.run(["python3", "-B", str(ROOT / "third_party/xorg-server-headers/ciuki/generate.py"), "--check"], check=True)
+
+    def test_unpublished_first_paint_scroll(self):
+        binary = self.build(self._compiled.name, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+        for hinted in ('0', '1'):
+            with self.subTest(hinted=hinted):
+                result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=120,
+                    env={**os.environ, "DESKACCEL_ONLY": "unpublished-scroll", "DESKACCEL_SCROLL_HINT": hinted})
+                self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+                self.assertIn("refuses 3120 unpublished", result.stdout)
+                print(result.stdout, end="")
+
+    def test_savage_recovery(self):
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="deskaccel-recovery-", dir=parent) as folder:
+            binary = self.build(folder, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=120,
+                                    env={**os.environ, "DESKACCEL_ONLY": "savage-recovery"})
+            print(result.stdout, end="")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("PASS fx-savagehang desktop recovery", result.stdout)
 
     def test_stale_sdk_abi_fails_loudly(self):
         """An abi.h without CIUKI_ACCEL_VBLANK (an SDK sysroot built before
@@ -108,20 +150,61 @@ class DeskAccelTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
             self.assertIn("PASS fx-picfreeze refused engine", result.stdout)
             for record in ("engine-recover op=batch record=0 error=22 frame=refused action=reset",
-                           "engine-recover op=copy record=0 error=16 frame=refused action=cpu-frame",
                            "engine-recover op=batch record=0 error=16 frame=completed action=cpu",
-                           "engine-recover op=batch record=0 error=11 frame=refused action=cpu-frame"):
+                           "engine-recover op=batch record=0 error=11 frame=refused action=reset"):
                 self.assertIn(record, result.stderr)
+            # fx-uiperf round 2: the drag's move copy refused by the 3D claim. The
+            # desktop now takes its retrace anchor in idle turns (compositor.c
+            # desk_accel_cache_step), so the drag's first copy may already be the
+            # marked one (CIUKI_ACCEL_COPY_MARK, fx-deskmotion2) instead of the
+            # synchronous copy: either names the same refusal.
+            self.assertRegex(result.stderr, r"engine-recover op=copy(-mark)? record=0 error=16 frame=refused action=cpu-frame")
             # fx-gldemo2 merge: a claim held when the frames begin (ebusy-claim-held)
             # is met with CPU frames and no refusal: its record, not an engine-recover.
             self.assertRegex(result.stderr, r"\[desktop\] engine-busy window_ms=\d+ runs=\d+ cpu_frames=[1-9]\d* refusals=0 ")
             self.assertNotIn("error=9 ", result.stderr)
 
+    def test_deskselect(self):
+        """fx-deskselect (owner 2026-12-08, T23 upd13s boot 156: "if I select
+        several items on the desktop it starts to lag"; turns of 4,484 and
+        5,688 ms in the pause stage). The boot's eleven icons on the T23
+        profile at 16 bpp: a Ctrl+click writes only the changed icons' boxes
+        to the off-screen copy (the whole screen before), and a 4.5 s rubber
+        band of 200 Hz moves costing 6 ms each (the base: one 5.4 s turn)
+        draws a frame every turn, no turn over two refresh periods."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="deskaccel-deskselect-", dir=parent) as folder:
+            binary = self.build(folder, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=600,
+                                    env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0", "DESKACCEL_ONLY": "deskselect"})
+            print(result.stdout, end="")
+            self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+            self.assertIn("PASS fx-deskselect multi-selection", result.stdout)
+            self.assertRegex(result.stdout, r"deskselect band reports=900 handled=\d+ coalesced=[1-9]\d* cuts=[1-9]\d* ")
+
+    def test_cached_rows_refused(self):
+        """upd13c (owner 2026-12-02 10:53, trial machine boot 106): after a 3D
+        game only the batches that copy from the cached rows are refused
+        (EAGAIN) and every other frame is served; the first refusal learns
+        the caches again, the drag goes on with the engine."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="deskaccel-cachedrows-", dir=parent) as folder:
+            binary = self.build(folder, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=600,
+                                    env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0", "DESKACCEL_ONLY": "cachedrows"})
+            print(result.stdout, end="")
+            self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+            self.assertIn("PASS upd13c cached rows refused", result.stdout)
+            self.assertIn("engine-recover op=batch record=0 error=11 frame=refused action=reset", result.stderr)
+
     def test_anim3d(self):
         """fx-anim3d: maximised and 800x600 closes and minimises through the 3D
         engine (apps/desktop/anim3d.c over a T23-priced model of the Mesa
-        backend), every frame against the software scene; faults, yields and
-        refusals. The real Mesa stream is tests/host/mesa_anim3d_test.c."""
+        backend at XRGB8888), every frame against the software scene; faults,
+        yields and refusals.
+        The real Mesa stream is tests/host/mesa_anim3d_test.c."""
         parent = ROOT / "build/host"
         parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="deskaccel-anim3d-", dir=parent) as folder:
@@ -129,8 +212,25 @@ class DeskAccelTests(unittest.TestCase):
             result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=1800,
                                     env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0", "DESKACCEL_ONLY": "anim3d"})
             print(result.stdout, end="")
-            self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+            self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr)
             self.assertIn("PASS fx-anim3d maximised and 800x600", result.stdout)
+            # fx-uiperf round 3: review finding 2 (a repaint behind a 3D open) and finding 5 (the yield to the CPU path)
+            self.assertIn("PASS fx-uiperf round 3 repaint behind a 3D open", result.stdout)
+            self.assertIn("TABLE t23hw anim3d-unfocused-close-press-d1", result.stdout)
+            self.assertIn(" yielded=1", result.stdout)
+
+    def test_anim_warm_gates(self):
+        """fx-uiperf round 3 (review finding 7): the animation pool's idle refill
+        waits for a second without input and never runs under the memory notice."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="deskaccel-animwarm-", dir=parent) as folder:
+            binary = self.build(folder, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=600,
+                                    env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0", "DESKACCEL_ONLY": "anim-warm"})
+            print(result.stdout, end="")
+            self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+            self.assertIn("PASS fx-uiperf round 3 animation pool", result.stdout)
 
     def test_gldemo(self):
         """fx-gldemo2 (T23 upd12q boot 70): typing and pointer motions beside a
@@ -192,6 +292,101 @@ class DeskAccelTests(unittest.TestCase):
                                     env={**base, **trial, "SMOOTH_STRICT": ""})
             self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
             self.assertNotIn("animsmooth missed=0", result.stdout)
+
+    def test_u13anim(self):
+        """RGB565 T23 animation replay including cold preparation and poll rounding."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="deskaccel-u13anim-", dir=parent) as folder:
+            binary = self.build(folder, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=1800,
+                                    env={**os.environ, "DESKACCEL_ONLY": "u13anim", "DESKACCEL_BPP": "16"})
+            print(result.stdout, end="")
+            if os.environ.get("SMOOTH_DEBUG"):
+                print(result.stderr, end="")
+            self.assertEqual(result.returncode, 0, result.stdout[-8000:] + result.stderr[-4000:])
+            self.assertIn("PASS fx-u13anim RGB565 animation replay", result.stdout)
+            self.assertRegex(result.stdout, r"PASS fx-u13leak allocations: half=[1-9][0-9]*/[1-9][0-9]* state=[1-9][0-9]*/[1-9][0-9]* live_bytes=0")
+
+    def test_animhw2(self):
+        """Hardware-calibrated CPU image work and the native post-redraw wake."""
+        binary = self.build(None, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+        env = {**os.environ, "DESKACCEL_ONLY": "animhw2", "DESKACCEL_BPP": "32"}
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=1800, env=env)
+        print(result.stdout, end="")
+        self.assertEqual(result.returncode, 0, result.stdout[-8000:] + result.stderr[-4000:])
+        self.assertIn("u13anim missed=0", result.stdout)
+        self.assertIn("PASS fx-animhw2 XRGB8888 hardware-calibrated animation replay", result.stdout)
+        self.assertRegex(result.stdout, r"overdue=[1-9][0-9]*")
+        bad = subprocess.run([str(binary)], capture_output=True, text=True, timeout=1800,
+                             env={**env, "ANIMHW2_OLD_WAKE": "1"})
+        print(bad.stdout, end="")
+        self.assertNotEqual(bad.returncode, 0, "former wake policy must miss hardware-calibrated cadence")
+        self.assertIn("target=missed", bad.stdout)
+
+    def test_round11_scroll(self):
+        """fx-animhw2 round 11 (F1): frames that carry their damage by the engine teach the completion rate nothing."""
+        binary = self.build(None, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=600,
+                                env={**os.environ, "DESKACCEL_ONLY": "round11-scroll"})
+        print(result.stdout, end="")
+        self.assertEqual(result.returncode, 0, result.stdout[-8000:] + result.stderr[-4000:])
+        self.assertEqual(result.stdout.count("PASS fx-animhw2 round 11 scroll:"), 6)
+
+    def test_u13anim_reveal(self):
+        """The reveal budget is checked even when window cadence fails."""
+        binary = self.build(None, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=600,
+                                env={**os.environ, "DESKACCEL_ONLY": "reveal", "DESKACCEL_BPP": "16"})
+        print(result.stdout, end="")
+        self.assertEqual(result.returncode, 0, result.stdout[-8000:] + result.stderr[-4000:])
+        self.assertIn("over_refresh=0", result.stdout)
+
+    def test_u13anim_preparation(self):
+        """Sustained real producer damage shares the preparation budget."""
+        binary = self.build(None, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=600,
+                                env={**os.environ, "DESKACCEL_ONLY": "u13anim-preparation", "DESKACCEL_BPP": "16"})
+        print(result.stdout, end="")
+        self.assertEqual(result.returncode, 0, result.stdout[-8000:] + result.stderr[-4000:])
+        self.assertIn("REPAINT turns=", result.stdout)
+
+    def test_u13anim_recovery_budget(self):
+        """Fault/replacement frame cost has its own one-period gate."""
+        binary = self.build(None, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=600,
+                                env={**os.environ, "DESKACCEL_ONLY": "u13anim-fences", "DESKACCEL_BPP": "16", "U13_RECOVERY_GATE": "1"})
+        print(result.stdout, end="")
+        self.assertEqual(result.returncode, 0, result.stdout[-8000:] + result.stderr[-4000:])
+        self.assertIn("RECOVERY timing_misses=0", result.stdout)
+        self.assertIn("PASS fx-u13leak allocations:", result.stdout)
+
+    def test_u13anim_late_gpu_damage(self):
+        """The last GPU frame's late first paint also completes within a refresh."""
+        binary = self.build(None, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=600,
+                                env={**os.environ, "DESKACCEL_ONLY": "u13anim-fences", "DESKACCEL_BPP": "32",
+                                     "U13_RECOVERY_GATE": "1", "U13_LATE_DAMAGE": "1"})
+        print(result.stdout, end="")
+        self.assertEqual(result.returncode, 0, result.stdout[-8000:] + result.stderr[-4000:])
+        self.assertIn("RECOVERY timing_misses=0", result.stdout)
+        self.assertIn("PASS fx-u13leak allocations:", result.stdout)
+
+    def test_u13anim_fences(self):
+        """The scanout oracle distinguishes submission from completion."""
+        binary = self.build(None, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+        env = {**os.environ, "DESKACCEL_ONLY": "u13anim-fences", "DESKACCEL_BPP": "16"}
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=600, env=env)
+        print(result.stdout, end="")
+        self.assertEqual(result.returncode, 0, result.stdout[-8000:] + result.stderr[-4000:])
+        self.assertIn("PASS fx-u13anim completion ordering:", result.stdout)
+        self.assertIn("PASS fx-u13leak allocations:", result.stdout)
+        # A deliberately premature fake copy must fail the pixel assertion,
+        # even though its queue/fence state has not changed.
+        bad = subprocess.run([str(binary)], capture_output=True, text=True, timeout=600,
+                             env={**env, "U13_PREMATURE_COPY": "1"})
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("gpu_before_exact", bad.stderr)
 
     def test_visible_frames_with_backend(self):
         parent = ROOT / "build/host"

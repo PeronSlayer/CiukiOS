@@ -50,7 +50,7 @@ static void user_poll(struct cp_app *a)
     snprintf(a->user_note,sizeof(a->user_note),"%s",e==-EACCES ? _("The old password is incorrect, or this is not your account.") :
         e==-EINVAL ? _("Check the name and password confirmation.") : e==-EBUSY ? _("The account is in use or another change is running.") :
         e==-EEXIST ? _("That user already exists.") : e ? _("The change could not be confirmed. Refresh the user list before retrying.") :
-        a->user_operation==USERS_CHANGE ? _("Your Windows password was changed.") :
+        a->user_operation==USERS_CHANGE ? _("Your CiukiOS password was changed.") :
         a->user_operation==USERS_CREATE ? _("The user was created.") :
         a->user_operation==USERS_DELETE ? _("The user was removed. Profile files were kept.") :
         a->user_operation==USERS_POLICY ? _("Options saved. Profile choices apply at the next logon.") : _("User settings loaded."));
@@ -93,7 +93,7 @@ static void user_build(struct cp_app *a)
     if (!passwords) {
         add(a,DU_BUTTON,U_CREATE,218,208,140,24,_("New user"));
         add(a,DU_BUTTON,U_DELETE,366,208,142,24,_("Delete user..."));
-    } else add(a,DU_BUTTON,U_CHANGE,218,208,290,24,_("Change Windows password"));
+    } else add(a,DU_BUTTON,U_CHANGE,218,208,290,24,_("Change CiukiOS password"));
     add(a,DU_BUTTON,U_REFRESH,24,208,180,24,_("Refresh"));
     add(a,DU_CHECKBOX,U_LOGON,24,244,480,20,_("Show logon at startup"))->value=!!(a->users.flags&USERS_LOGON);
     add(a,DU_CHECKBOX,U_PROFILES,24,268,480,20,_("Separate Desktop, Start Menu, Documents and settings"))->value=!!(a->users.flags&USERS_PROFILES);

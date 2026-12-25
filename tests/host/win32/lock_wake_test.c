@@ -51,9 +51,36 @@ static unsigned abandonment_generation;
 #define w32_exit_takeover() 0
 static unsigned owner, depth;
 static volatile uint32_t mutex;
+/* fx-glfast: the extract keeps the fast-call records' revocation (gl_fast_revoke runs in every lock) and its
+ * unwound-call record line; fast.h declares the records, the line goes to the debug sink below. */
+#include "fast.h"
+void gl_debug_write(const char *text, unsigned size) { (void)text; (void)size; }
 #include "gl_lock.inc"
-static volatile DWORD lock_owner;
-static unsigned lock_depth;
+/* gl_lock_keep (the wglGetCurrentContext readers' lock) is static and used only through GL_GUARD_KEEP. */
+__attribute__((unused)) static void (*const gl_lock_keep_used)(void) = gl_lock_keep;
+/* fx-safedisc round 7: GDI's lock word and depth are gdi32-internal
+ * globals (gdi32/objects.c), read by GDI_GUARD's inline fast path. */
+static volatile DWORD gdi_lock_owner;
+static unsigned gdi_lock_depth;
+/* fx-fixa: gdi_unlock ends the resident surfaces' CPU snapshot (fx-hlaccel,
+ * gdi32/resident.c gdi_resident_end_call) before it releases the lock. The
+ * model checks that boundary: only at the outermost unlock, lock still held
+ * by the caller, so the shared count below is exclusive. */
+static unsigned long resident_ends;
+static void gdi_resident_end_call(void) {
+  CHECK(!gdi_lock_depth && __atomic_load_n(&gdi_lock_owner, __ATOMIC_SEQ_CST) == thread_id(0));
+  resident_ends++;
+}
+/* fx-hlpaint (rounds 1-2, gdi32/objects.c): the lock wait records a deferred
+ * diagnostic, and gdi_unlock hands buffered paint output to release_gdi_output
+ * when gdi_output_pending is set. The model has no deferred records and no
+ * buffered output, so the unlock always takes release_gdi, the wake path the
+ * test checks. */
+static int gdi_defer_diagnostic(const char *line, const char *phase) { (void)line; (void)phase; return 0; }
+static int gdi_output_pending;
+struct gdi_output_batch { int unused; };
+static void gdi_output_take(struct gdi_output_batch *b) { (void)b; }
+static void gdi_output_emit(struct gdi_output_batch *b) { (void)b; }
 #include "gdi_lock.inc"
 #define lock_owner dd_owner
 #define lock_depth dd_depth
@@ -113,6 +140,9 @@ int main(void) {
     for (unsigned i = 0; i < THREADS; i++) CHECK(!pthread_create(&t[i], 0, worker, &job));
     for (unsigned i = 0; i < THREADS; i++) CHECK(!pthread_join(t[i], 0));
     CHECK(shared_count == (unsigned long)THREADS * ROUNDS);
+    if (kind == KIND_GDI) { /* one end per outermost unlock: 100000 uncontended, then every exclusive entry */
+      take(kind); CHECK(resident_ends == 100000ul + shared_count); give(kind);
+    } else if (kind < KIND_GDI) CHECK(!resident_ends);
     if (kind == KIND_CS) CHECK(!section.OwningThread && section.LockCount == -1 && !section.RecursionCount);
     printf("%s: uncontended 0 wakes; contended %u waits, %u wakes, %lu exclusive entries\n",
            names[kind], waits - s0, wakes - w0, shared_count);

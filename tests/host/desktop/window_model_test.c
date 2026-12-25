@@ -330,6 +330,7 @@ static int vfs_list(void *ctx, const char *path, unsigned flags, fm_emit emit, v
     if (!strcmp(path,"/")) return emit("Documents",&dir,arg);
     if (!strcmp(path,"/Documents")) return emit("Desktop",&dir,arg);
     if (g19_drop_fixture && !strcmp(path,DESK_FOLDER)) {
+        if (g19_drop_fixture==2) { struct fm_meta zip={.type=FM_FILE}; return emit("archive.zip",&zip,arg); }   /* fx-explorerperf round 6 */
         struct fm_meta app={.type=FM_FILE,.exec=1}; return emit("launcher.exe",&app,arg);
     }
     return 0;
@@ -339,6 +340,7 @@ static int vfs_stat(void *ctx, const char *path, struct fm_meta *meta)
     (void)ctx;
     if (!strcmp(path,"/") || !strcmp(path,"/Documents") || !strcmp(path,"/Documents/Desktop")) { *meta=(struct fm_meta){.type=FM_DIR}; return 0; }
     if (g19_drop_fixture && !strcmp(path,DESK_FOLDER "/launcher.exe")) { *meta=(struct fm_meta){.type=FM_FILE,.exec=1}; return 0; }
+    if (g19_drop_fixture==2 && !strcmp(path,DESK_FOLDER "/archive.zip")) { *meta=(struct fm_meta){.type=FM_FILE}; return 0; }
     return -ENOENT;
 }
 static int vfs_refuse_path(void *ctx, const char *path) { (void)ctx; (void)path; return -EROFS; }
@@ -354,7 +356,7 @@ static int vfs_write(void *ctx, int fd, const void *in, unsigned n) { (void)ctx;
 static int vfs_fd(void *ctx, int fd) { (void)ctx; (void)fd; return 0; }
 static int vfs_metadata(void *ctx, const char *path, const struct fm_meta *meta) { (void)ctx; (void)path; (void)meta; return -EROFS; }
 static const struct fm_vfs wm_vfs={NULL,vfs_list,vfs_stat,vfs_refuse_path,vfs_refuse_rename,vfs_refuse_path,vfs_refuse_path,
-    vfs_open,vfs_read,vfs_write,vfs_fd,vfs_fd,vfs_metadata,NULL,NULL,NULL};
+    vfs_open,vfs_read,vfs_write,vfs_fd,vfs_fd,vfs_metadata,NULL,NULL,NULL,NULL, .link_target = NULL};
 /* ---- input as the hardware delivers it (desk_input) ---- */
 static void pointer_to(int x, int y)
 {
@@ -362,7 +364,11 @@ static void pointer_to(int x, int y)
     if (y<0) y=0;
     if (x>=(int)d.width) x=(int)d.width-1;
     if (y>=(int)d.height) y=(int)d.height-1;
-    struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.value=x-d.mouse_x,.value2=y-d.mouse_y,.monotonic_ns=d.now_ns};
+    /* fx-inuse round 2: screen-pixel destinations with the unscaled MouseKeys
+     * motion (desktop_test.c pointer()); since fx-mouseaccel a relative
+     * hardware count gets Windows 98 acceleration (speed 1: doubled past 6
+     * mickeys), so a one-event move overshot and the click missed its target. */
+    struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.source=DESK_ACCESS_SOURCE,.value=x-d.mouse_x,.value2=y-d.mouse_y,.monotonic_ns=d.now_ns};
     desk_input(&d,&e);
 }
 static void press(int code, int down)
@@ -1432,6 +1438,36 @@ static void row_saver(unsigned m)
     saver_monitor_error=-EOPNOTSUPP; d.saver_idle=d.now_ns-2000000000ull;
     desk_saver_tick(&d); assert(!d.monitor_off && d.monitor_failed);
     unsigned calls=saver_monitor_calls; desk_saver_tick(&d); assert(calls==saver_monitor_calls);
+    /* fx-followups8 (m64true review R4): a driver busy for a moment (-EBUSY) is asked again after a back-off of
+     * 1, 2, 4 and 8 seconds, the notice and the failed flag staying down; any other refusal is final. */
+    saver_monitor_error=0; d.monitor_failed=0; d.monitor_retries=0; d.monitor_retry_ns=0;
+    desk_input(&d,&motion); assert(!d.monitor_off);
+    d.saver_idle=d.now_ns-2000000000ull; saver_monitor_error=-EBUSY; calls=saver_monitor_calls;
+    desk_saver_tick(&d);
+    assert(saver_monitor_calls==calls+1 && !d.monitor_off && !d.monitor_failed && d.monitor_retries==1 &&
+           d.monitor_retry_ns==d.now_ns+1000000000ull);
+    desk_saver_tick(&d); assert(saver_monitor_calls==calls+1);                     /* inside the back-off: no call */
+    for (unsigned n=2;n<=DESK_MONITOR_RETRIES;n++) {
+        d.now_ns=d.monitor_retry_ns; unsigned c=saver_monitor_calls;
+        desk_saver_tick(&d);
+        assert(saver_monitor_calls==c+1 && !d.monitor_failed && d.monitor_retries==n &&
+               d.monitor_retry_ns==d.now_ns+(1000000000ull<<(n-1u)));
+    }
+    assert(d.monitor_retry_ns-d.now_ns==8000000000ull);
+    d.now_ns=d.monitor_retry_ns; desk_saver_tick(&d);                              /* the retries are spent */
+    assert(!d.monitor_off && d.monitor_failed);
+    desk_input(&d,&motion); assert(!d.monitor_failed && !d.monitor_retries && !d.monitor_retry_ns);
+    d.saver_idle=d.now_ns-2000000000ull; saver_monitor_error=-EBUSY; desk_saver_tick(&d);
+    assert(d.monitor_retries==1 && !d.monitor_off);
+    saver_monitor_error=0; d.now_ns=d.monitor_retry_ns; calls=saver_monitor_calls;     /* the driver is idle again */
+    desk_saver_tick(&d); assert(d.monitor_off && !d.monitor_failed && !d.monitor_retries && !d.monitor_retry_ns);
+    desk_input(&d,&motion); assert(!d.monitor_off);
+    d.saver_idle=d.now_ns-2000000000ull; saver_monitor_error=-EBUSY; desk_saver_tick(&d);
+    assert(d.monitor_retries==1);
+    saver_monitor_error=-EOPNOTSUPP; d.now_ns=d.monitor_retry_ns; desk_saver_tick(&d);
+    assert(d.monitor_failed && !d.monitor_off);                                    /* another error is final */
+    desk_input(&d,&motion); d.monitor_failed=0;
+    puts("PASS fx-followups8 monitor power-off retry: back-off 1, 2, 4, 8 s on -EBUSY, final on other errors");
     d.sh.cfg.monitor_seconds=0;
     d.screen_control=saver_control; memset(&saver_shared,0,sizeof(saver_shared));
     desk_saver_config(&d); assert(saver_shared.timeout==1 && !saver_shared.enabled);
@@ -1766,6 +1802,10 @@ static void warm_window_caches(void)
             struct ciuki_message pong; v3msg(&pong,DESK_PONG,4,c->v3_id,c->v3_generation);
             desk_put32(pong.data+16,c->serial); assert(!desk_v3_receive(&d,v3_root,&pong));
         }
+        /* Match the desktop turn: drain an owed animation/hold frame before
+         * idle caching. Advancing heartbeats alone can end the motion while
+         * leaving its final hold uncommitted, which is not an idle desktop. */
+        if (desk_frame_due(&d,wm_clock)) wm_frame("settle frame before idle cache warm");
         uint64_t before=d.stats.cache_check_px;
         desk_accel_cache_step(&d,wm_clock);
         assert(d.stats.cache_check_px-before<=65536);
@@ -2580,6 +2620,13 @@ static void row_run(unsigned m)
     tap(DU_KEY_ENTER); assert(d.sh.run->busy && !strcmp(d.sh.want_run,d.sh.run_text)); step("Run dispatches command");
     desk_run_result(&d,d.sh.want_run,-ENOENT); assert(d.sh.run && !d.sh.run->busy); step("missing program error retains command");
     desk_request_close(&d,d.focus); step("error dismissed");
+    /* fx-doslongpath round 2: a command refused for its MS-DOS folder keeps
+     * Run ready with the command and shows the given reason. */
+    desk_focus(&d,run); tap(DU_KEY_ENTER); assert(d.sh.run->busy); step("Run dispatches command again");
+    desk_run_result_text(&d,d.sh.want_run,"MS-DOS folder over 66 characters");
+    assert(d.sh.run && !d.sh.run->busy && !strcmp(d.sh.run_text,d.sh.want_run) &&
+           !strcmp(d.sh.message_text,"MS-DOS folder over 66 characters")); step("folder refusal retains command and shows its reason");
+    desk_request_close(&d,d.focus); step("reason dismissed");
     desk_focus(&d,run); desk_run_result(&d,d.sh.run_text,0); assert(!d.sh.run); step("accepted command closes Run");
     wm_end();
 }
@@ -3015,7 +3062,16 @@ static void row_icon_drop_targets(unsigned m)
     assert(files_drag_begin(files,2)); pointer_to(200,180); key(0x1d,1); key(0x2a,1);
     assert(d.sh.dnd.effect==FM_EFFECT_LINK); step("Ctrl Shift creates a shortcut cursor");
     press(CIUKI_BUTTON_RIGHT,0); step("right drag menu enables Create Shortcut(s) Here");
-    tap(DU_KEY_ESC); key(0x2a,0); key(0x1d,0); step("cancel link drop"); wm_end();
+    tap(DU_KEY_ESC); key(0x2a,0); key(0x1d,0); step("cancel link drop");
+    /* fx-explorerperf round 6: a compressed (zipped) folder's icon takes dropped items as a folder does (Windows XP): a
+     * move on its volume, Ctrl a copy, never a shortcut; the icon highlights (the drop hands the items to Files) */
+    g19_drop_fixture=2; d.sh.folder->command=DF_REFRESH; desk_folder_service(&d); turn(16666667ull);
+    assert(files_drag_begin(files,1)); icon_point(3,&x,&y); pointer_to(x,y); turn(16666667ull);
+    assert(d.sh.dnd.kind==SH_DROP_ZIP && d.sh.dnd.effect==FM_EFFECT_MOVE && d.sh.dnd.drop_index==3);
+    key(0x1d,1); turn(16666667ull); assert(d.sh.dnd.kind==SH_DROP_ZIP && d.sh.dnd.effect==FM_EFFECT_COPY);
+    key(0x2a,1); turn(16666667ull); assert(d.sh.dnd.effect==FM_EFFECT_NONE);   /* Ctrl+Shift: no shortcut in an archive */
+    tap(DU_KEY_ESC); key(0x2a,0); key(0x1d,0); turn(16666667ull); assert(!d.sh.dnd.active);
+    wm_end();
 }
 static void row_wallpaper_pattern(unsigned m)
 {

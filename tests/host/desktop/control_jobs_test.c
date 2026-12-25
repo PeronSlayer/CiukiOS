@@ -128,6 +128,10 @@ int ciuki_channel_recv(int fd,struct ciuki_message *msg,uint32_t flags)
 /* The font service's recovery syscall (fx-fontinstall) has no kernel on the host. */
 uint32_t ciuki_syscall(uint32_t n,uint32_t a,uint32_t b,uint32_t c,uint32_t d,uint32_t e,uint32_t f)
 { (void)n;(void)a;(void)b;(void)c;(void)d;(void)e;(void)f; return (uint32_t)-ENOSYS; }
+/* fx-uipolish (c71c92866): User Accounts reads the Safe Mode bit from the recovery status
+ * (syscall 99 STATUS); no kernel answers it on the host, so the page sees no Safe Mode. */
+int ciuki_recovery_status(struct ciuki_recovery_status *status)
+{ (void)status; errno=ENOSYS; return -1; }
 /* Win32 adapter seams used by the font install service: nothing on the host answers them. */
 uint32_t desk_w32_exchange(const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used)
 { (void)in;(void)n;(void)out;(void)cap; if (used) *used=0; return (uint32_t)-ENOSYS; }
@@ -258,7 +262,8 @@ static void idle_pages(void)
         /* f1-113: the Game controllers page samples live axes and save status once per second.
          * f1-110/f1-121: the Power page refreshes the cached ACPI/APM status once per second. */
         expected_timeout=m.app.page==CP_DATETIME || m.app.page==CP_SYSTEM || m.app.page==CP_SOUNDS ||
-            m.app.page==CP_JOYSTICK || m.app.page==CP_POWER || m.app.page==CP_ACCESS ? 1000 : -1;   /* G25: the Accessibility page samples its live status once per second */
+            m.app.page==CP_JOYSTICK || m.app.page==CP_POWER || m.app.page==CP_ACCESS ||
+            m.app.page==CP_PCCARD ? 1000 : -1;   /* G25: the Accessibility page samples its live status once per second; fx-cardbus: PC Card follows insertions */
         assert(!control_run(&m) && waits==1);
         finish_panel(&m);
     }

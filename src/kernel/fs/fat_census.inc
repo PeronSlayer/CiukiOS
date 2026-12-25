@@ -21,10 +21,12 @@ struct fat_background {
     uint32_t name_start;
     unsigned name_total, name_expected;
     uint8_t name_sum;
+    bool name_run; /* fx-fatrace: the slot before this one is a long-name slot */
     uint16_t name[260];
     uint32_t published, original_last, original_a, original_b, pos, log_zeros;
     uint32_t reclaim_first, reclaim_count;
     uint32_t growth_a, growth_b, growth_target, growth_sector;
+    uint32_t growth_tail, growth_probe, growth_probe_a, growth_probe_b, growth_next, growth_steps;
     uint32_t free_count, first_free;
     bool reclaim_loaded;
     bool repair, reclaim, root, directory, log_file, publish, turn_io, needs_repair;
@@ -69,7 +71,7 @@ static int background_pair(struct fat_volume *v,uint32_t c,uint32_t *a,uint32_t 
 static void background_tree(struct fat_volume *v,struct fat_background *b) {
     b->depth=1;b->stack[0]=(struct background_dir){.dir=v->root,.cluster=v->root};
     b->directory_loaded=b->loaded=UINT32_MAX;b->phase=BG_TREE;
-    b->name_total=b->name_expected=0;
+    b->name_total=b->name_expected=0;b->name_run=false;
     b->root=b->directory=true;b->cluster=b->anchor=v->root;
     b->length=b->distance=b->needed=0;b->power=1;b->phase=BG_CHAIN;
 }
@@ -92,12 +94,12 @@ static unsigned background_directory_run(struct fat_volume *v,struct fat_backgro
     }
     return count>limit ? limit : count;
 }
+/* fx-fatrace: long-name slots that end at a free slot, a label, another
+ * long name or the directory's end own nothing (next_entry in fat.c): an
+ * observation, never an error, under strict names too. */
 static int background_name_end(struct fat_volume *v,struct fat_background *b) {
-    if (b->name_total) {
-        v->lfn_orphans++;
-        if (v->strict_names) return -FS_EILSEQ;
-    }
-    b->name_expected=b->name_total=0;return 0;
+    if (b->name_total) v->lfn_orphans++;
+    b->name_expected=b->name_total=0;b->name_run=false;return 0;
 }
 static int background_next(struct fat_volume *v,struct fat_background *b) {
     if (!b->depth) {
@@ -133,9 +135,10 @@ static int background_next(struct fat_volume *v,struct fat_background *b) {
             b->name_total=b->name_expected=ord;b->name_sum=raw[13];b->name_start=index;
             memset(b->name,0xff,sizeof(b->name));
         }
+        b->name_run=true;
         if (!ord || ord>20 || ord!=b->name_expected || raw[0]&(0x80|0x20) ||
             raw[12] || fs_rd16(raw+26) || raw[13]!=b->name_sum) {
-            v->lfn_invalid++;if (v->strict_names) return -FS_EILSEQ;
+            v->lfn_invalid++; /* decided by the slot that ends the run */
             b->name_expected=b->name_total=0;return 0;
         }
         for (unsigned k=0;k<13;k++) b->name[(ord-1)*13+k]=fs_rd16(raw+lfn_offsets[k]);
@@ -159,11 +162,12 @@ static int background_next(struct fat_volume *v,struct fat_background *b) {
             v->lfn_invalid++;if (v->strict_names) return -FS_EILSEQ;
             memcpy(b->file.name,b->file.alias,strlen(b->file.alias)+1);
         }
-    } else if (b->name_total) {
-        if (b->name_expected) v->lfn_orphans++;else v->lfn_bad_checksum++;
+    } else if (b->name_run) {
+        /* Damaged long-name slots right before this entry. */
+        if (b->name_total) { if (b->name_expected) v->lfn_orphans++;else v->lfn_bad_checksum++; }
         if (v->strict_names) return -FS_EILSEQ;
     }
-    b->name_total=b->name_expected=0;
+    b->name_total=b->name_expected=0;b->name_run=false;
     if (path_equal(b->file.alias,".") || path_equal(b->file.alias,"..")) return 0;
     decode_entry(v,raw,&b->file);b->file.parent=d->dir;b->file.index=index;
     if (b->file.attr&0xc0) return corrupt(v,"directory_attributes",b->file.first);
@@ -242,6 +246,8 @@ static int background_chain(struct fat_volume *v,struct fat_background *b) {
         if (target) {
             b->needs_repair=true;
             b->growth_a=a;b->growth_b=other;b->growth_target=target;
+            b->growth_tail=c;b->growth_probe=target;
+            b->growth_probe_a=a;b->growth_probe_b=other;b->growth_steps=0;
             b->phase=BG_GROW_HEADER;return 0;
         }
     }
@@ -252,17 +258,22 @@ static int background_chain(struct fat_volume *v,struct fat_background *b) {
  * No intent write precedes the complete volume ownership proof. */
 static int background_growth(struct fat_volume *v,struct fat_background *b,unsigned budget) {
     int e=0;bool valid_intent=true;
-    uint32_t target=b->growth_target;
+    uint32_t target=b->growth_probe;
     switch (b->phase) {
     case BG_GROW_HEADER: {
         uint8_t record[512];e=census_read(v,cluster_sector(v,target),1,record);if (e) return e;
-        valid_intent=dir_growth_header(v,b->root ? v->root : b->file.first,b->cluster,
-                                      b->growth_a,b->growth_b,target,record);
+        valid_intent=dir_growth_header(v,b->root ? v->root : b->file.first,b->growth_tail,
+                                      b->growth_probe_a,b->growth_probe_b,target,record);
         b->phase=BG_GROW_FAT;break;
     }
     case BG_GROW_FAT: {
         uint32_t a,other;e=background_pair(v,target,&a,&other);if (e) return e;
-        valid_intent=a==mask(v) && other==mask(v);
+        b->growth_next=0;
+        if (a!=mask(v) || other!=mask(v)) {
+            b->growth_next=dir_growth_target(v,b->root ? v->root : b->file.first,target,a,other);
+            valid_intent=b->growth_next!=0;
+        }
+        b->growth_probe_a=a;b->growth_probe_b=other;
         b->growth_sector=1;b->phase=BG_GROW_DATA;break;
     }
     case BG_GROW_DATA: {
@@ -274,19 +285,22 @@ static int background_growth(struct fat_volume *v,struct fat_background *b,unsig
             b->growth_sector+=count;
         }
         if (b->growth_sector==v->spc && valid_intent) {
-            if (b->repair) b->phase=BG_GROW_LINK;
-            else { v->ro_reasons|=FAT_RO_DIRTY;return background_chain_advance(v,b,target,target); }
+            if (b->growth_next) {
+                if (++b->growth_steps>=v->clusters) { valid_intent=false;break; }
+                b->growth_tail=target;b->growth_probe=b->growth_next;b->phase=BG_GROW_HEADER;
+            } else if (b->repair) b->phase=BG_GROW_LINK;
+            else { v->ro_reasons|=FAT_RO_DIRTY;return background_chain_advance(v,b,b->growth_target,b->growth_target); }
         }
         break;
     }
     case BG_GROW_LINK:
-        e=publication_stage(v,FAT_P_LINK);if (!e) e=set_cluster(v,b->cluster,target);if (!e) e=barrier(v);
+        e=publication_stage(v,FAT_P_LINK);if (!e) e=set_cluster(v,b->cluster,b->growth_target);if (!e) e=barrier(v);
         if (!e) { v->repaired_copies++;b->loaded=UINT32_MAX;b->phase=BG_GROW_CLEAR; }
         break;
     case BG_GROW_CLEAR: {
         uint8_t zero[512]={0};e=publication_stage(v,FAT_P_DATA);
-        if (!e) e=writesec(v,cluster_sector(v,target),zero);if (!e) e=barrier(v);
-        if (!e) { b->directory_loaded=UINT32_MAX;return background_chain_advance(v,b,target,target); }
+        if (!e) e=writesec(v,cluster_sector(v,b->growth_target),zero);if (!e) e=barrier(v);
+        if (!e) { b->directory_loaded=UINT32_MAX;return background_chain_advance(v,b,b->growth_target,b->growth_target); }
         break;
     }
     default: return -FS_EINVAL;

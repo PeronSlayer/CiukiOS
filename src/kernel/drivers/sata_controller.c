@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include <ciuki/ata_chipset.h>
+#include <ciuki/ata_eh.h>
 #include "sata_controller.h"
 #include "../fs/fs_port.h"
 
@@ -47,6 +48,9 @@ static const struct sata_id sata_ids[] = {
     {0x8086,0x27c1,SATA_AHCI,4,"ahci"},
     {0x8086,0x27c5,SATA_AHCI,4,"ahci"},
 };
+/* Linux v6.12 drivers/ata/ahci.c, ahci_pci_tbl's final class entry.
+ * Chip-specific entries above retain their transport and quirks. */
+static const struct sata_id generic_ahci={0,0,SATA_AHCI,32,"ahci"};
 const struct sata_id *sata_id_at(unsigned n) {return n<ARRAY_SIZE(sata_ids) ? &sata_ids[n] : NULL;}
 const struct sata_id *sata_match(const struct pci_func *p)
 {
@@ -60,7 +64,7 @@ const struct sata_id *sata_match(const struct pci_func *p)
         if(id->kind!=SATA_AHCI && p->subclass!=1 && p->subclass!=4 && p->subclass!=0x80) continue;
         return id;
     }
-    return NULL;
+    return p->subclass==6 && p->prog_if==1 ? &generic_ahci : NULL;
 }
 static uint32_t rd(struct sata_host *h, unsigned b, unsigned r, unsigned w)
 { return h->io->read(h->ctx,b,r,w); }
@@ -82,13 +86,14 @@ int sata_host_plan(struct sata_host *h, const struct pci_func *p, const uint32_t
     const struct sata_id *id=sata_match(p);
     if(!h || !id || !sizes || !io || !io->read || !io->write || !io->now || !io->delay)
         return -FS_EINVAL;
-    *h=(struct sata_host){.pci=p,.id=id,.io=io,.ctx=ctx,.implemented=(1u<<id->ports)-1};
+    *h=(struct sata_host){.pci=p,.id=id,.io=io,.ctx=ctx,.ports=id->ports,
+        .implemented=UINT32_MAX>>(32-id->ports)};
     memcpy(h->bar_bytes,sizes,sizeof(h->bar_bytes));
     switch(id->kind) {
     case SATA_SIL: h->required[5]=id->ports==4 ? 0x400 : 0x200;break;
     case SATA_SVW: h->required[5]=0x400;break;
     case SATA_PDC: h->required[3]=0x1000;break;
-    case SATA_AHCI: h->required[5]=0x100+0x80*id->ports;break;
+    case SATA_AHCI: h->required[5]=id==&generic_ahci ? 0x180 : 0x100+0x80*id->ports;break;
     default:
         h->required[0]=8;h->required[1]=4;h->required[2]=8;h->required[3]=4;h->required[4]=16;
         if(id->kind==SATA_VIA) {
@@ -135,8 +140,8 @@ static const unsigned sil_regs[4][9]={
 
 int sata_port_layout(struct sata_port *p, struct sata_host *h, unsigned n)
 {
-    if(!p || !h || !h->id || n>=h->id->ports) return -FS_EINVAL;
-    *p=(struct sata_port){.host=h,.number=n,.units=1,.max_sectors=128};
+    if(!p || !h || !h->id || n>=h->ports) return -FS_EINVAL;
+    *p=(struct sata_port){.host=h,.number=n,.units=1,.max_sectors=128,.spd_limit=UINT32_MAX};
     unsigned bar=0,base=0,stride=1;
     p->scr=(struct sata_reg){SATA_CONFIG,0};
     switch(h->id->kind) {
@@ -190,17 +195,39 @@ int sata_port_layout(struct sata_port *p, struct sata_host *h, unsigned n)
     return 0;
 }
 
-static int wait_reg(struct sata_host *h, struct sata_reg r, unsigned w,
-                     uint32_t mask, uint32_t value, unsigned ms)
+static int wait_reg_until(struct sata_host *h, struct sata_reg r, unsigned w,
+                         uint32_t mask, uint32_t value, uint64_t end)
 {
-    uint64_t end=h->io->now(h->ctx)+ms;
-    do {
+    while(h->io->now(h->ctx)<end) {
         uint32_t v=rd(h,r.bar,r.offset,w);
         if(v==UINT32_MAX) return -FS_EIO;
         if((v&mask)==value) return 0;
         if(delay(h,1000))return -FS_EIO;
-    } while(h->io->now(h->ctx)<end);
+    }
     return SATA_TIMEOUT;
+}
+static int wait_reg(struct sata_host *h, struct sata_reg r, unsigned w,
+                    uint32_t mask, uint32_t value, unsigned ms)
+{return wait_reg_until(h,r,w,mask,value,h->io->now(h->ctx)+ms);}
+void sata_start_failed(struct sata_host *h,unsigned port,const char *step,int error,uint64_t started)
+{
+    if(!h || !h->id || !h->io || !h->io->now || h->id->kind!=SATA_AHCI || port>=32 || (h->start_reported&(1u<<port)))return;
+    h->start_reported|=1u<<port;
+    if(h->io->start_failed)h->io->start_failed(h->ctx,port,step,error,h->io->now(h->ctx)-started);
+}
+/* Linux v6.12 libahci.c ahci_enable_ahci: some HBAs need five writes.
+ * Verify AE before touching AHCI configuration or asserting HR. */
+static int ahci_enable(struct sata_host *h)
+{
+    uint32_t v=rd(h,5,4,4);
+    if(v==UINT32_MAX)return -FS_EIO;
+    for(unsigned i=0;!(v&0x80000000u) && i<5;i++) {
+        wr(h,5,4,4,v|0x80000000u);v=rd(h,5,4,4);
+        if(v==UINT32_MAX)return -FS_EIO;
+        if(v&0x80000000u)return 0;
+        if(delay(h,10000))return -FS_EIO;
+    }
+    return v&0x80000000u ? 0 : SATA_TIMEOUT;
 }
 static bool pdc_gen2(struct sata_host *h) { return (h->pci->device&0xf000)!=0x3000 || (h->pci->device&0x0f00)!=0x0300; }
 int sata_host_configure(struct sata_host *h)
@@ -208,6 +235,7 @@ int sata_host_configure(struct sata_host *h)
     if(!h || !h->id || h->failed) return -FS_EINVAL;
     if(h->configured)return 0;
     int e=0;
+    const char *step="enable-ae";uint64_t started=h->io->now(h->ctx);
     switch(h->id->kind) {
     case SATA_SIL: {
         unsigned cls=rd(h,SATA_CONFIG,0x0c,1);
@@ -263,23 +291,45 @@ int sata_host_configure(struct sata_host *h)
         break;
     }
     case SATA_AHCI: {
+        e=ahci_enable(h);if(e)break;
+        step="cap-pi";
         uint32_t cap=rd(h,5,0,4),pi=rd(h,5,0x0c,4);
-        if(cap==UINT32_MAX || pi==UINT32_MAX)return -FS_EIO;
+        if(cap==UINT32_MAX) {e=-FS_EIO;break;}
+        h->implemented=pi;
+        /* Linux v6.12 ahci.c ahci_init_one: CAP.NP and the highest PI
+         * bit both describe the register extent; PI need not be dense. */
+        h->ports=(cap&31)+1;
+        for(unsigned i=h->ports;i<32;i++)if(pi&(1u<<i))h->ports=i+1;
+        if(h->bar_bytes[5]<0x100+0x80*h->ports) {e=-FS_EINVAL;break;}
         /* Preserve firmware capability/port map across the HBA reset. */
-        wr(h,5,4,4,rd(h,5,4,4)|0x80000000u);
-        wr(h,5,4,4,rd(h,5,4,4)|1);
+        step="host-reset";started=h->io->now(h->ctx);
+        uint32_t ghc=rd(h,5,4,4);
+        if(!(ghc&1)) {wr(h,5,4,4,ghc|1);(void)rd(h,5,4,4);}
         e=wait_reg(h,(struct sata_reg){5,4},4,1,0,1000);
         if(e)break;
-        wr(h,5,4,4,0x80000000u);
+        step="enable-ae-after-reset";started=h->io->now(h->ctx);
+        e=ahci_enable(h);if(e)break;
+        wr(h,5,4,4,rd(h,5,4,4)&~2u); /* IRQs stay masked until ownership. */
         if(rd(h,5,0,4)!=cap)wr(h,5,0,4,cap);
         if(rd(h,5,0x0c,4)!=pi)wr(h,5,0x0c,4,pi);
         if(!pi) {pi=UINT32_MAX>>(31-(cap&31));wr(h,5,0x0c,4,pi);}
-        h->implemented=pi&((1u<<h->id->ports)-1);
+        h->implemented=pi;
+        /* Linux v6.12 ahci_pci_tbl assigns these two newly accepted IDs
+         * to board_ahci_pcs_quirk. ahci_intel_pcs_quirk enables PI in the
+         * PCI PCS_6 word, preserving all firmware bits; no vendor-wide
+         * quirk is applied to other generic AHCI matches. */
+        if(h->pci->vendor==0x8086 && (h->pci->device==0x2922 || h->pci->device==0x2829)) {
+            unsigned pcs=rd(h,SATA_CONFIG,0x92,2);
+            if((pcs&pi)!=pi)wr(h,SATA_CONFIG,0x92,2,pcs|pi);
+        }
         wr(h,5,8,4,rd(h,5,8,4));
         break;
     }
     default:break;
     }
+    if(e && h->id->kind==SATA_AHCI)for(unsigned i=0;i<h->ports;i++)
+        if((h->implemented&(1u<<i)) && h->bar_bytes[5]>=0x100+0x80*(i+1))
+            sata_start_failed(h,i,step,e,started);
     h->failed=e!=0;h->configured=!e;return e;
 }
 
@@ -317,7 +367,8 @@ static int wait_status(struct sata_port *p,unsigned set,unsigned clear,uint64_t 
     } while(h->io->now(h->ctx)<end);
     return SATA_TIMEOUT;
 }
-static int link_resume(struct sata_port *p,unsigned unit,bool hard)
+static unsigned fls32(uint32_t v) {unsigned n=0;while(v) {n++;v>>=1;}return n;}
+static int link_resume(struct sata_port *p,unsigned unit,bool hard,uint64_t deadline)
 {
     if(!has_scr(p))return 0;
     struct sata_host *h=p->host;
@@ -337,36 +388,119 @@ static int link_resume(struct sata_port *p,unsigned unit,bool hard)
         return (s&15)==3 ? 0 : SATA_NO_DEVICE;
     }
     uint32_t v=vt6420 ? 0x300 : (pr(p,ctl,4)&0x0f0)|0x300;
+    /* Linux v6.12 sata_link_hardreset/sata_set_spd: disable the PHY before
+     * changing SPD (required on ICH7); EH only records the desired limit. */
+    if(hard && kind(p)==SATA_AHCI && p->spd_limit!=UINT32_MAX) {
+        uint32_t limited=(v&~0xf0u)|((fls32(p->spd_limit)&15)<<4);
+        if(limited!=v) {
+            pw(p,ctl,4,v|4);(void)pr(p,ctl,4);
+            pw(p,ctl,4,limited|4);(void)pr(p,ctl,4);
+            v=limited;
+        }
+    }
     if(hard && kind(p)!=SATA_NV && kind(p)!=SATA_ULI) {
         pw(p,ctl,4,v|1);(void)pr(p,ctl,4);
         int e=delay(h,1000);if(e)return e;
     }
     pw(p,ctl,4,v);(void)pr(p,ctl,4);
+    if(kind(p)==SATA_AHCI && delay(h,200000))return -FS_EIO;
     uint64_t end=h->io->now(h->ctx)+5000;uint32_t last=UINT32_MAX;
+    if(kind(p)==SATA_AHCI && deadline<end)end=deadline;
     unsigned stable=0;
-    do {
-        if(delay(h,vt6420 ? 200000 : 5000))return -FS_EIO;
+    for(;;) {
+        uint64_t now=h->io->now(h->ctx);
+        if(now>=end)break;
+        unsigned us=vt6420 ? 200000 : 5000;
+        if(kind(p)==SATA_AHCI && end-now<5)us=(unsigned)(end-now)*1000;
+        if(delay(h,us))return -FS_EIO;
         uint32_t s=pr(p,sts,4)&15;
         if(vt6420) {if(s!=1)return s==3 ? 0 : SATA_NO_DEVICE;}
-        else {stable=s==last ? stable+5 : 0;last=s;if(stable>=100 && s!=1)return s==3 ? 0 : SATA_NO_DEVICE;}
-    } while(h->io->now(h->ctx)<end);
+        else {
+            stable=s==last ? stable+5 : 0;last=s;
+            /* fx-ataerr: the negotiated speed (libata link->sata_spd). */
+            if(stable>=100 && s==3)p->sata_spd=(uint8_t)((pr(p,sts,4)>>4)&15);
+            if(stable>=100 && s!=1) {
+                if(kind(p)==SATA_AHCI) {
+                    struct sata_reg er=scr_reg(p,1,unit);pw(p,er,4,pr(p,er,4));
+                }
+                return s==3 ? 0 : SATA_NO_DEVICE;
+            }
+        }
+    }
     return SATA_TIMEOUT;
 }
 
 static int ahci_command_stop(struct sata_port *p)
 {
     struct sata_host *h=p->host;unsigned b=0x100+0x80*p->number;
+    uint64_t started=h->io->now(h->ctx);
     uint32_t cmd=rd(h,5,b+0x18,4);
+    if(cmd==UINT32_MAX) {sata_start_failed(h,p->number,"stop-cr",-FS_EIO,started);return -FS_EIO;}
+    if(!(cmd&((1u<<15)|1)))return 0;
     wr(h,5,b+0x18,4,cmd&~1u);
-    return wait_reg(h,(struct sata_reg){5,b+0x18},4,1u<<15,0,500);
+    int e=wait_reg(h,(struct sata_reg){5,b+0x18},4,1u<<15,0,500);
+    if(e)sata_start_failed(h,p->number,"stop-cr",e,started);
+    return e;
 }
 static int ahci_engine_stop(struct sata_port *p)
 {
     struct sata_host *h=p->host;unsigned b=0x100+0x80*p->number;
     int e=ahci_command_stop(p);
     if(e)return e;
+    uint64_t started=h->io->now(h->ctx);
     wr(h,5,b+0x18,4,rd(h,5,b+0x18,4)&~0x10u);
-    return wait_reg(h,(struct sata_reg){5,b+0x18},4,1u<<14,0,1000);
+    e=wait_reg(h,(struct sata_reg){5,b+0x18},4,1u<<14,0,1000);
+    if(e)sata_start_failed(h,p->number,"stop-fr",e,started);
+    return e;
+}
+static void ahci_start_engine(struct sata_port *p)
+{
+    struct sata_host *h=p->host;unsigned b=0x100+0x80*p->number;
+    wr(h,5,b+0x18,4,rd(h,5,b+0x18,4)|1);(void)rd(h,5,b+0x18,4);
+}
+static void ahci_start_fis_rx(struct sata_port *p)
+{
+    struct sata_host *h=p->host;unsigned b=0x100+0x80*p->number;
+    wr(h,5,b+0x18,4,rd(h,5,b+0x18,4)|0x10);(void)rd(h,5,b+0x18,4);
+}
+/* Linux v6.12 ahci_port_clear_pending_irq: SError, port IS, host IS. */
+static void ahci_clear_pending(struct sata_port *p)
+{
+    struct sata_host *h=p->host;unsigned b=0x100+0x80*p->number;
+    wr(h,5,b+0x30,4,rd(h,5,b+0x30,4));
+    uint32_t is=rd(h,5,b+0x10,4);
+    if(is)wr(h,5,b+0x10,4,is);
+    wr(h,5,8,4,1u<<p->number);
+}
+/* Linux v6.12 ahci_do_hardreset + sata_link_hardreset/ata_wait_ready.
+ * Direct ATA link only: no PMP's follow-up SRST. Keep FRE throughout; DET=3
+ * precedes the initial D2H FIS and does not by itself permit IDENTIFY. */
+static int ahci_hardreset(struct sata_port *p,unsigned unit,uint64_t deadline)
+{
+    struct sata_host *h=p->host;unsigned b=0x100+0x80*p->number;
+    if(ahci_command_stop(p)) {p->stopped=true;return -FS_EIO;}
+    ahci_start_fis_rx(p);
+    uint8_t *fis=p->table+1024+0x40;
+    memset(fis,0,20);fis[0]=0x27;fis[2]=0x80;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    ahci_clear_pending(p);
+    /* libata-eh's absolute attempt budget includes the PHY wait; never
+     * start a fresh readiness timeout after COMRESET/debounce. */
+    uint64_t started=h->io->now(h->ctx);
+    int e=link_resume(p,unit,true,deadline);
+    if(e)sata_start_failed(h,p->number,"link-reset",e,started);
+    if(!e) {
+        started=h->io->now(h->ctx);
+        e=wait_reg_until(h,(struct sata_reg){5,b+0x20},4,0x88,0,deadline);
+        if(e)sata_start_failed(h,p->number,"tfd-ready",e,started);
+    }
+    ahci_start_engine(p);
+    /* libata-core.c ata_dev_classify: only LBA mid/high identify the class.
+     * Low signature bytes are unreliable; IDENTIFY validates the disk. */
+    if(!e && (rd(h,5,b+0x24,4)&0xffff0000u)) {
+        e=SATA_CHANGED;sata_start_failed(h,p->number,"signature",e,h->io->now(h->ctx));
+    }
+    return e;
 }
 
 bool sata_port_stop(struct sata_port *p)
@@ -411,24 +545,33 @@ int sata_port_start(struct sata_port *p,void *table,uint32_t table_phys,void *bo
     if(!p || !p->host || !p->host->configured || !table || !bounce || !table_phys || !bounce_phys ||
         (table_phys&4095) || (bounce_phys&1) ||
         (uint64_t)bounce_phys+SATA_DMA_BYTES>(1ull<<32) ||
-        (table_phys<(uint64_t)bounce_phys+SATA_DMA_BYTES && bounce_phys<(uint64_t)table_phys+SATA_TABLE_BYTES))return -FS_EINVAL;
+        (table_phys<(uint64_t)bounce_phys+SATA_DMA_BYTES && bounce_phys<(uint64_t)table_phys+SATA_TABLE_BYTES)) {
+        if(p && p->host && p->host->io && p->host->io->now)
+            sata_start_failed(p->host,p->number,"dma-buffers",-FS_EINVAL,p->host->io->now(p->host->ctx));
+        return -FS_EINVAL;
+    }
     if(!(p->host->implemented&(1u<<p->number)))return SATA_NO_DEVICE;
     if(!sata_port_stop(p)) {p->stopped=true;return -FS_EIO;}
     p->table=table;p->table_phys=table_phys;p->bounce=bounce;p->bounce_phys=bounce_phys;
+    p->starting=true;
     memset(table,0,SATA_TABLE_BYTES);
     if(kind(p)==SATA_PDC && !p->pata && pdc_gen2(p->host)) {
         struct sata_reg r=regadd(p->scr,0x14);pw(p,r,4,(pr(p,r,4)&~3u)|1);
     }
     if(kind(p)==SATA_AHCI) {
         struct sata_host *h=p->host;unsigned b=0x100+0x80*p->number;
-        wr(h,5,b,4,table_phys);wr(h,5,b+4,4,0);
-        wr(h,5,b+8,4,table_phys+1024);wr(h,5,b+12,4,0);
-        wr(h,5,b+0x10,4,rd(h,5,b+0x10,4));wr(h,5,b+0x30,4,rd(h,5,b+0x30,4));
-        /* FIS receive before command processing, libahci port resume. */
+        ahci_clear_pending(p);
+        /* Linux v6.12 ahci_port_resume: power up, then FIS RX, then ST. */
         uint32_t cmd=rd(h,5,b+0x18,4)&~(0xfu<<28);
-        if(rd(h,5,0,4)&(1u<<27))cmd|=2;
-        wr(h,5,b+0x18,4,cmd|0x10|4|(1u<<28));
-        wr(h,5,b+0x18,4,rd(h,5,b+0x18,4)|1);
+        uint32_t cap=rd(h,5,0,4);
+        if(cap&(1u<<27)) {cmd|=2;wr(h,5,b+0x18,4,cmd);}
+        wr(h,5,b+0x18,4,cmd|(1u<<28));
+        if(cap&(1u<<31))wr(h,5,b+4,4,0);
+        wr(h,5,b,4,table_phys);
+        if(cap&(1u<<31))wr(h,5,b+12,4,0);
+        wr(h,5,b+8,4,table_phys+1024);
+        ahci_start_fis_rx(p);
+        ahci_start_engine(p);
     }
     return 0;
 }
@@ -471,7 +614,10 @@ static bool port_irq(struct sata_port *p)
         if(!bits || bits==UINT32_MAX)return false;
         if(bits&((1u<<6)|(1u<<22)))p->gone=true;
         err=bits&0x78c00050u;
-        wr(h,5,b+0x10,4,bits);wr(h,5,8,4,1u<<p->number);
+        wr(h,5,b+0x10,4,bits);
+        /* ahci_error_intr: leaving SError latched can lock up the HBA. */
+        if(err)wr(h,5,b+0x30,4,rd(h,5,b+0x30,4));
+        wr(h,5,8,4,1u<<p->number);
     } else if(kind(p)==SATA_PDC) {
         unsigned hot=pdc_gen2(h) ? 0x60 : 0x6c;
         if(pdc_gen2(h)) {
@@ -683,30 +829,119 @@ static void ahci_command(struct sata_port *p,const struct sata_taskfile *tf,unsi
     (void)rd(p->host,5,0x138+0x80*p->number,4);
 }
 
+/* fx-ataerr: the libata class of a failed command, as the donor interrupt
+ * handlers record it (Linux v6.12): libahci.c ahci_error_intr (TF_ERR ->
+ * AC_ERR_DEV; UNK_FIS -> HSM, HBUS/HBUS_DATA -> HOST_BUS, IF_ERR -> ATA_BUS,
+ * each with ATA_EH_RESET; PORT_IRQ_FREEZE bits freeze), sata_promise.c
+ * pdc_error_intr, sata_sil.c sil_host_intr and libata-sff.c
+ * ata_bmdma_port_intr (BMDMA Error -> AC_ERR_HOST_BUS). A command deadline is
+ * AC_ERR_TIMEOUT and freezes the port (ata_scsi_timed_out -> EH); a lost
+ * device or PHY is a hotplug event. An error the device reported in its
+ * taskfile is left to ata_eh_analyze_tf (err_mask 0). */
+static void classify(struct sata_port *p,int e)
+{
+    uint32_t errors=p->errors;
+    p->err_mask=0;p->eh_reset=false;
+    if(!e || e==-FS_EINVAL)return;
+    if(e==SATA_TIMEOUT) {p->err_mask=ATA_AC_TIMEOUT;p->eh_reset=true;return;}
+    if(e==SATA_NO_DEVICE || p->gone) {p->err_mask=ATA_AC_HSM;p->eh_reset=true;return;}
+    if(kind(p)==SATA_AHCI && errors) {
+        if(errors&(1u<<30))p->err_mask|=ATA_AC_DEV;
+        if(errors&(1u<<4)) {p->err_mask|=ATA_AC_HSM;p->eh_reset=true;}
+        if(errors&((1u<<29)|(1u<<28))) {p->err_mask|=ATA_AC_HOST_BUS;p->eh_reset=true;}
+        if(errors&(1u<<27)) {p->err_mask|=ATA_AC_ATA_BUS;p->eh_reset=true;}
+        if(errors&((1u<<29)|(1u<<27)|(1u<<23)|(1u<<22)|(1u<<6)|(1u<<4)))p->eh_reset=true; /* PORT_IRQ_FREEZE */
+        return;
+    }
+    if(kind(p)==SATA_PDC && errors) {
+        if(errors&(1u<<21))p->err_mask|=ATA_AC_DEV;                       /* PDC_DRIVE_ERR */
+        if(errors&((1u<<19)|(1u<<20)))p->err_mask|=ATA_AC_OTHER;            /* OVERRUN/UNDERRUN */
+        if(errors&((1u<<13)|(1u<<14)))p->err_mask|=ATA_AC_ATA_BUS;          /* PDC2 HBA/DMA count */
+        if(errors&((1u<<8)|(1u<<9)|(1u<<10)|(1u<<12)|(1u<<22)|(1u<<23)))p->err_mask|=ATA_AC_HOST_BUS;
+        return;
+    }
+    if(errors&2) {p->err_mask=ATA_AC_HOST_BUS;return;}
+    if(p->status!=0xff && !(p->status&0x80) && (p->status&0x21))return;   /* device error */
+    p->err_mask=ATA_AC_HSM;p->eh_reset=true;
+}
+/* fx-ataerr round 2: the result taskfile's LBA (Linux v6.12 libata-core.c
+ * ata_tf_read_block; ATA/ATAPI-6 "Error outputs": the first sector in
+ * error). AHCI: libahci.c ahci_qc_fill_rtf takes it from the D2H Register
+ * FIS of the received FIS area (PxFB = table + 1024, RX_FIS_D2H_REG 0x40)
+ * through libata-sata.c ata_tf_from_fis; no NCQ is enabled, so there is no
+ * SDB FIS or NCQ Command Error log to read. SFF-style ports: libata-sff.c
+ * ata_sff_tf_read, the high bytes with HOB set in Device Control; ServerWorks:
+ * sata_svw.c k2_sata_tf_read, 16-bit registers with HOB in the high byte. */
+static uint64_t result_lba(struct sata_port *p,bool ext,uint8_t ctl)
+{
+    uint64_t lba;
+    if(kind(p)==SATA_AHCI) {
+        const uint8_t *fis=p->table+1024+0x40;
+        lba=fis[4]|(uint64_t)fis[5]<<8|(uint64_t)fis[6]<<16;
+        if(ext)return lba|(uint64_t)fis[8]<<24|(uint64_t)fis[9]<<32|(uint64_t)fis[10]<<40;
+        return lba|(uint64_t)(fis[7]&15)<<24;
+    }
+    if(kind(p)==SATA_SVW) {
+        uint32_t l=pr(p,p->tf[3],2),m=pr(p,p->tf[4],2),h=pr(p,p->tf[5],2);
+        lba=(l&255)|(uint64_t)(m&255)<<8|(uint64_t)(h&255)<<16;
+        if(ext)return lba|(uint64_t)(l>>8&255)<<24|(uint64_t)(m>>8&255)<<32|(uint64_t)(h>>8&255)<<40;
+        return lba|(uint64_t)(pr(p,p->tf[6],2)&15)<<24;
+    }
+    lba=pr(p,p->tf[3],1)|(uint64_t)pr(p,p->tf[4],1)<<8|(uint64_t)pr(p,p->tf[5],1)<<16;
+    if(!ext)return lba|(uint64_t)(pr(p,p->tf[6],1)&15)<<24;
+    pw(p,p->control,1,(uint8_t)(ctl|0x80));
+    lba|=(uint64_t)pr(p,p->tf[3],1)<<24|(uint64_t)pr(p,p->tf[4],1)<<32|(uint64_t)pr(p,p->tf[5],1)<<40;
+    pw(p,p->control,1,ctl);
+    return lba;
+}
+static bool read_command(uint8_t c) {return c==0x20 || c==0x24 || c==0xc8 || c==0x25;}
+/* Linux v6.12 ahci_qc_fill_rtf: successful PIO data-in ends in the PIO
+ * Setup FIS's E_Status, without a new D2H FIS. Failed commands use D2H;
+ * a timeout/pre-issue/host error has no reliable new result FIS. */
+static void ahci_result(struct sata_port *p,const struct sata_taskfile *tf,int e)
+{
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    const volatile uint8_t *fis=p->table+1024;
+    if(!e && (tf->command==0xec || (read_command(tf->command) && !tf->dma))) {
+        fis+=0x20;p->status=fis[15];p->error=fis[3];
+    } else if(!e || (p->errors&(1u<<30))) {
+        fis+=0x40;p->status=fis[2];p->error=fis[3];
+    } else {
+        uint32_t tfd=rd(p->host,5,0x120+0x80*p->number,4);
+        p->status=(uint8_t)tfd;p->error=(uint8_t)(tfd>>8);
+    }
+}
 static int execute(struct sata_port *p,unsigned unit,struct sata_taskfile *tf,
                     void *buffer,unsigned bytes,unsigned timeout)
 {
     if(!p || !p->host || !p->table || p->active || p->frozen || p->stopped || p->gone ||
         unit>1 || !(p->units&(1u<<unit)) || bytes>SATA_DMA_BYTES || (bytes && !buffer))return -FS_EINVAL;
     struct sata_host *h=p->host;bool packet=kind(p)==SATA_PDC && (tf->dma || !bytes);
-    bool hardware=kind(p)==SATA_AHCI || tf->dma || packet;
+    bool hardware=kind(p)==SATA_AHCI || tf->dma || packet,issued=false;
+    uint64_t started=h->io->now(h->ctx);
+    uint8_t ctl=hardware ? 0 : 2;
     p->active=true;p->dma=tf->dma;p->irq_status=p->errors=0;
+    p->command=tf->command;p->issued=false;p->status=p->error=0;
+    p->lba_valid=false;p->lba=0;p->moved=0;
     tf->low[6]=(uint8_t)(0xa0|(unit<<4)|(tf->low[6]&0x4f));
     if(hardware && bytes && tf->write)memcpy(p->bounce,buffer,bytes);
     int e=0;
     if(kind(p)!=SATA_AHCI) {
-        pw(p,p->control,1,hardware ? 0 : 2);
+        pw(p,p->control,1,ctl);
         /* VIA resets Device on a control/IEN transition, so always reload
          * Device after control, as svia_tf_load does. */
         pw(p,p->tf[6],1,tf->low[6]);if(delay(h,1))e=-FS_EIO;
         if(!e && (!status(p,false) || status(p,false)==0xff)) {e=SATA_NO_DEVICE;goto done;}
         /* Ignore the previous command's ERR bit before issuing a new one. */
         if(!e)e=wait_reg(h,p->control,1,0x88,0,30000);
-    } else e=wait_reg(h,(struct sata_reg){5,0x120+0x80*p->number},4,0x88,0,30000);
+    } else if(rd(h,5,0x138+0x80*p->number,4)&1)e=-FS_EIO;
+    /* libahci ahci_qc_issue: the previous PxCI completion is the idle
+     * proof. PxTFD can still contain the PIO Setup DRQ after a successful
+     * data-in, whose final status was E_Status, so do not poll it here. */
     if(e)goto done;
     uint64_t command_deadline=h->io->now(h->ctx)+timeout;
     (void)sata_port_irq(p);p->irq_status=p->errors=0;
-    p->command=tf->command;p->commands++;
+    p->commands++;p->issued=issued=true;
     if(kind(p)==SATA_AHCI)ahci_command(p,tf,bytes);
     else if(packet) {if(bytes)make_prd(p,bytes);pdc_packet(p,tf);}
     else {
@@ -729,30 +964,58 @@ static int execute(struct sata_port *p,unsigned unit,struct sata_taskfile *tf,
                 if(tf->write)pw(p,p->tf[0],2,fs_rd16(buf+at+2*w));
                 else fs_wr16(buf+at+2*w,(uint16_t)pr(p,p->tf[0],2));
             }
+            p->moved=at/512+1;                  /* fx-ataerr round 2: whole PIO blocks */
             if(delay(h,1))e=-FS_EIO;
         }
     }
     if(!e && hardware) {
         for(;;) {
             (void)sata_port_irq(p);
-            if(p->gone || p->errors) {e=-FS_EIO;break;}
+            if(p->gone || p->errors) {
+                e=-FS_EIO;
+                break;
+            }
             bool complete=kind(p)==SATA_AHCI ? !(rd(h,5,0x138+0x80*p->number,4)&1) : (p->irq_status&4)!=0;
             if(complete)break;
             if(h->io->now(h->ctx)>=command_deadline) {e=SATA_TIMEOUT;break;}
             if(delay(h,1000)) {e=-FS_EIO;break;}
         }
     }
-    if(!e)e=wait_status(p,0,8,command_deadline);
+    if(!e && kind(p)!=SATA_AHCI)e=wait_status(p,0,8,command_deadline);
 done:
+    if(kind(p)==SATA_AHCI) {
+        (void)sata_port_irq(p);
+        if(!e && (p->errors || p->gone))e=-FS_EIO;
+        ahci_result(p,tf,e);
+        /* Linux v6.12 ahci_qc_complete / ata_qc_complete: CI retirement
+         * and the error IRQ state decide success. qc_fill_rtf only saves
+         * the result; a PIO Setup E_Status may still describe DRQ. */
+        if(e && p->starting)sata_start_failed(h,p->number,tf->command==0xec ? "identify" : "probe-command",e,started);
+    }
     if(tf->dma && kind(p)!=SATA_AHCI && kind(p)!=SATA_PDC && !sata_port_stop(p)) {p->stopped=true;e=-FS_EIO;}
     if(e && hardware) {
         /* Retain all pinned DMA memory on an uncertain stop. */
-        if(!sata_port_stop(p))p->stopped=true;
+        if(kind(p)==SATA_AHCI ? ahci_command_stop(p)!=0 : !sata_port_stop(p))p->stopped=true;
     }
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
     if(!e && hardware && bytes && !tf->write)memcpy(buffer,p->bounce,bytes);
+    /* fx-ataerr round 2: the device's own error names its first bad sector
+     * (fill_result_tf -> qc_fill_rtf for every failed qc). The sectors of a
+     * failed hardware read before it are in the bounce: they are copied out
+     * now, before EH's commands reuse it, as a direct DMA would have left
+     * them in the caller's pages (partial completion, sd_completed_bytes). */
+    if(e==-FS_EIO && issued && !p->gone && p->status!=0xff && !(p->status&0x80) && (p->status&0x21)) {
+        p->lba=result_lba(p,tf->ext || tf->command==0xea,ctl);p->lba_valid=true;
+        if(hardware && bytes)p->moved=bytes/512;
+        uint64_t start=tf->low[3]|(uint64_t)tf->low[4]<<8|(uint64_t)tf->low[5]<<16|
+            (tf->ext ? (uint64_t)tf->high[3]<<24|(uint64_t)tf->high[4]<<32|(uint64_t)tf->high[5]<<40 :
+                       (uint64_t)(tf->low[6]&15)<<24);
+        if(hardware && bytes && read_command(tf->command) && !p->stopped && p->lba>start && p->lba-start<bytes/512)
+            memcpy(buffer,p->bounce,(size_t)(p->lba-start)*512);
+    }
     p->active=false;
     if(e && e!=SATA_NO_DEVICE)p->frozen=true;
+    classify(p,e);
     return e;
 }
 
@@ -769,43 +1032,39 @@ int sata_identify(struct sata_port *p,unsigned unit,uint8_t id[512])
 int sata_probe(struct sata_port *p,unsigned unit,uint8_t id[512])
 {
     if(!p || unit>1 || !(p->units&(1u<<unit)))return SATA_NO_DEVICE;
+    if(!p->host || !p->table || !id)return -FS_EINVAL;
     if(!(p->host->implemented&(1u<<p->number)))return SATA_NO_DEVICE;
-    int e=kind(p)==SATA_AHCI ? ahci_command_stop(p) : 0;
-    if(!e)e=link_resume(p,unit,kind(p)==SATA_AHCI);
-    if(kind(p)==SATA_AHCI) {
-        unsigned b=0x100+0x80*p->number;
-        wr(p->host,5,b+0x18,4,rd(p->host,5,b+0x18,4)|1);(void)rd(p->host,5,b+0x18,4);
-    }
+    int e=kind(p)==SATA_AHCI ? ahci_hardreset(p,unit,p->host->io->now(p->host->ctx)+30000) : link_resume(p,unit,false,0);
+    if(e==SATA_CHANGED)return -FS_EOPNOTSUPP;
     if(e)return e;
     if(!p->reset_done) {
         for(unsigned u=0;u<2;u++)if(p->units&(1u<<u)) {e=pata_pio0(p,u,false);if(e)return e;}
         e=softreset(p,unit);p->reset_done=true;
         if(e && e!=SATA_NO_DEVICE)return e;
     }
-    if(kind(p)==SATA_AHCI) {
-        unsigned b=0x100+0x80*p->number;
-        /* libahci's hardreset waits for ahci_check_ready before classifying
-         * the signature. DET=3 alone does not prove the D2H FIS arrived. */
-        e=wait_reg(p->host,(struct sata_reg){5,b+0x20},4,0x88,0,30000);
-        if(e)return e;
-        if(rd(p->host,5,b+0x24,4)!=0x101)return -FS_EOPNOTSUPP;
-    }
     /* Retire reset's own PHY/status edges while frozen, then thaw before
      * internal commands (notably Promise's sequence-engine SET FEATURES). */
     (void)sata_port_irq(p);p->gone=false;p->irq_status=p->errors=0;
     sata_port_interrupts(p,true);
     p->frozen=false;
-    return sata_identify(p,unit,id);
+    e=sata_identify(p,unit,id);p->starting=false;return e;
 }
 int sata_set_mode(struct sata_port *p,unsigned unit,const uint8_t id[512])
 {
     if(!p || !id)return -FS_EINVAL;
     if(!(fs_rd16(id+98)&0x100) || !(fs_rd16(id+106)&4))return -FS_EOPNOTSUPP;
-    unsigned mask=fs_rd16(id+176)&0x7f;
+    /* fx-ataerr: modes libata's speed-down took away (ata_down_xfermask_limit). */
+    unsigned mask=fs_rd16(id+176)&0x7f&~(unsigned)p->udma_off[unit&1];
     int mode=kind(p)==SATA_SIL ? 5 : 6;
     while(mode>=0 && !(mask&(1u<<mode)))mode--;
     if(mode<0)return -FS_EOPNOTSUPP;
     if(p->pata) {
+        /* Linux v6.12 ata_dev_xfermask clears MWDMA and UDMA for an
+         * ATA_QUIRK_NODMA device on every port, and ata_is_40wire applies
+         * ATA_QUIRK_IVB (review rv-piixmwdma-r2): a listed drive on a SATA
+         * controller's PATA port runs PIO, as on the PATA chipsets. */
+        unsigned quirks=ata_id_quirks(id);
+        if(quirks&ATA_QUIRK_NODMA)return -FS_EOPNOTSUPP;
         bool cable80=true;
         if(kind(p)==SATA_ICH) {
             if(mode>5)mode=5;
@@ -813,8 +1072,7 @@ int sata_set_mode(struct sata_port *p,unsigned unit,const uint8_t id[512])
         } else if(kind(p)==SATA_SIS)cable80=!(rd(p->host,SATA_CONFIG,0x50+2*p->number,2)&0x8000);
         else if(kind(p)==SATA_PDC)cable80=!(pr(p,regadd(p->tf[0],0x63),1)&1);
         else if(kind(p)==SATA_VIA)cable80=!(rd(p->host,SATA_CONFIG,0xb3,1)&0x10);
-        unsigned drive=fs_rd16(id+186);
-        if(!cable80 || (!ata_identify_is_sata(id) && (drive&0xe000)!=0x6000))if(mode>2)mode=2;
+        if(!cable80 || ata_is_40wire(id,quirks))if(mode>2)mode=2;
         int e=pata_pio0(p,unit,true);if(e)return e;
         e=pata_dma_timing(p,unit,(unsigned)mode);if(e)return e;
     }
@@ -863,9 +1121,9 @@ int sata_flush(struct sata_port *p,unsigned unit,bool extended)
     struct sata_taskfile tf={.command=extended ? 0xea : 0xe7};
     return execute(p,unit,&tf,NULL,0,60000);
 }
-int sata_recover(struct sata_port *p,unsigned unit,const uint8_t expected[512])
+int sata_recover(struct sata_port *p,unsigned unit,const uint8_t expected[512],uint64_t deadline)
 {
-    if(!p || !p->host || !expected || unit>1 || !(p->units&(1u<<unit)))return -FS_EINVAL;
+    if(!p || !p->host || !p->table || !expected || unit>1 || !(p->units&(1u<<unit)))return -FS_EINVAL;
     if(p->active || p->stopped)return -FS_EBUSY;
     p->frozen=true;
     sata_port_interrupts(p,false);
@@ -877,26 +1135,25 @@ int sata_recover(struct sata_port *p,unsigned unit,const uint8_t expected[512])
         if(delay(p->host,100))return -FS_EIO;
         wr(p->host,3,0x49,1,v|mask);(void)rd(p->host,3,0x49,1);
     }
-    if(!sata_port_stop(p)) {p->stopped=true;return -FS_EIO;}
-    if(kind(p)==SATA_AHCI) {
-        unsigned b=0x100+0x80*p->number;
-        wr(p->host,5,b+0x18,4,rd(p->host,5,b+0x18,4)|0x10);
-        (void)rd(p->host,5,b+0x18,4);
-    }
+    if(kind(p)!=SATA_AHCI && !sata_port_stop(p)) {p->stopped=true;return -FS_EIO;}
     /* Never touch VT6420 SCR after its controlled boot sequence. */
     bool vt6420=kind(p)==SATA_VIA && p->host->pci->device==0x3149;
-    int e=vt6420 ? 0 : link_resume(p,unit,true);
+    int e=kind(p)==SATA_AHCI ? ahci_hardreset(p,unit,deadline) : vt6420 ? 0 : link_resume(p,unit,true,0);
+    if(e && p->stopped)return -FS_EIO;
+    if(e==SATA_CHANGED)return e;
     if(!e)e=softreset(p,unit);
-    if(e)return e;
-    if(kind(p)==SATA_AHCI) {
-        unsigned b=0x100+0x80*p->number;
-        wr(p->host,5,b+0x30,4,rd(p->host,5,b+0x30,4));
-        wr(p->host,5,b+0x18,4,rd(p->host,5,b+0x18,4)|0x11);
-    }
+    if(e)return SATA_RESET_FAILED;              /* fx-ataerr round 2: ata_eh_reset failed */
+    if(kind(p)==SATA_AHCI)ahci_clear_pending(p);
     p->gone=false;p->frozen=false;
+    /* fx-ataerr round 2: libata-core.c ata_dev_revalidate. IDENTIFY that
+     * fails is -EIO; a packet signature where a disk was, or other serial,
+     * model, capacity or LBA48 size words, is another device
+     * (ata_dev_same_device, the n_sectors check: -ENODEV). */
     uint8_t id[512];e=sata_identify(p,unit,id);
+    if(e==SATA_PACKET)e=SATA_CHANGED;
+    else if(e)e=-FS_EIO;
     if(!e && (memcmp(id+20,expected+20,20) || memcmp(id+54,expected+54,40) ||
-        memcmp(id+120,expected+120,4) || memcmp(id+200,expected+200,8)))e=-FS_EIO;
+        memcmp(id+120,expected+120,4) || memcmp(id+200,expected+200,8)))e=SATA_CHANGED;
     if(!e) {
         int mode=sata_set_mode(p,unit,id);
         if(mode<0 && !(p->pata && mode==-FS_EOPNOTSUPP))e=-FS_EIO;
@@ -904,4 +1161,45 @@ int sata_recover(struct sata_port *p,unsigned unit,const uint8_t expected[512])
     if(e)p->frozen=true;
     else sata_port_interrupts(p,true);
     return e;
+}
+/* fx-ataerr: libahci.c ahci_error_handler for a port that is not frozen:
+ * "restart engine" (stop, then start, with PxSERR/PxIS acknowledged as
+ * ahci_error_intr and ahci_port_resume do), then ata_eh_thaw_port. Other
+ * controllers only need their latched status acknowledged; the failed
+ * command already stopped their bus master (execute). */
+int sata_thaw(struct sata_port *p)
+{
+    if(!p || !p->host || !p->table || p->active || p->stopped || p->gone)return -FS_EBUSY;
+    if(kind(p)==SATA_AHCI) {
+        if(ahci_command_stop(p)) {p->stopped=true;return -FS_EIO;}
+        ahci_clear_pending(p);
+        ahci_start_engine(p);
+    }
+    (void)status(p,true);
+    (void)sata_port_irq(p);p->irq_status=p->errors=0;
+    p->frozen=false;
+    sata_port_interrupts(p,true);
+    return 0;
+}
+/* fx-ataerr: libata-sata.c sata_down_spd_limit (spd_limit 0) and
+ * sata_set_spd: mask off the highest allowed speed and every speed at or
+ * above the current one. AHCI applies SPD with the PHY disabled at the next
+ * hardreset; the other transports retain their existing SCR update.
+ * No SCR access (ICH, PATA ports, VT6420 after its boot sequence): no link
+ * speed to lower, as sata_scr_valid fails in the donor. */
+int sata_down_spd_limit(struct sata_port *p,unsigned unit)
+{
+    if(!p || !p->host || !has_scr(p) || (kind(p)==SATA_VIA && p->host->pci->device==0x3149))return -FS_EOPNOTSUPP;
+    uint32_t sstatus=pr(p,scr_reg(p,0,unit),4),spd=(sstatus&15)==3 ? (sstatus>>4)&15 : p->sata_spd;
+    uint32_t mask=p->spd_limit;
+    if(mask<=1)return -FS_EINVAL;
+    mask&=~(1u<<(fls32(mask)-1));
+    if(spd>1)mask&=(1u<<(spd-1))-1;
+    else if(p->sata_spd)return -FS_EINVAL;
+    if(!mask)return -FS_EINVAL;
+    p->spd_limit=mask;
+    if(kind(p)==SATA_AHCI)return 0; /* sata_set_spd in the next hardreset */
+    struct sata_reg ctl=scr_reg(p,2,unit);
+    pw(p,ctl,4,(pr(p,ctl,4)&~0xf0u)|((fls32(mask)&15)<<4));(void)pr(p,ctl,4);
+    return 0;
 }

@@ -2,144 +2,345 @@
 ; Copyright 2026 CiukiOS contributors.
 LIBRARY ntdll.dll
 EXPORTS
-    RtlInitializeCriticalSection
-    RtlInitializeCriticalSectionAndSpinCount
-    RtlDeleteCriticalSection
-    RtlEnterCriticalSection
-    RtlLeaveCriticalSection
-    RtlTryEnterCriticalSection
-    RtlIsCriticalSectionLockedByThread
-    NtDelayExecution
-    NtWaitForSingleObject
-    RtlCreateHeap
-    RtlDestroyHeap
-    RtlAllocateHeap
-    RtlReAllocateHeap
-    RtlFreeHeap
-    RtlSizeHeap
-    RtlValidateHeap
-    RtlWalkHeap
-    RtlCompactHeap
-    RtlGetProcessHeaps
-    RtlQueryHeapInformation
-    RtlSetHeapInformation
-    RtlGetUserInfoHeap
-    RtlSetUserValueHeap
-    RtlSetUserFlagsHeap
-    RtlLockHeap
-    RtlUnlockHeap
-    RtlInitAnsiString
-    RtlInitUnicodeString
-    RtlIpv6StringToAddressW
-    RtlIpv6AddressToStringExW
-    RtlAnsiStringToUnicodeString
-    RtlUnicodeStringToAnsiString
-    RtlFreeAnsiString
-    RtlFreeUnicodeString
-    RtlCompareUnicodeString
-    RtlEqualUnicodeString
-    RtlAppendUnicodeStringToString
-    RtlUpcaseUnicodeString
-    RtlUpcaseUnicodeChar
-    RtlGetFullPathName_U
-    RtlDosPathNameToNtPathName_U
-    RtlNtStatusToDosError
-    RtlCaptureContext
-    RtlDispatchException
-    RtlRaiseException
-    RaiseException
-    RtlRaiseStatus
-    RtlUnwind
-    RtlFillMemory
-    RtlMoveMemory
-    RtlZeroMemory
-    KiUserExceptionDispatcher
-    LdrLoadDll
-    LdrUnloadDll
-    LdrGetDllHandle
-    LdrGetProcedureAddress
-    LdrDisableThreadCalloutsForDll
-    LdrLockLoaderLock
-    LdrUnlockLoaderLock
-    RtlDllShutdownInProgress
-    LdrFindResource_U
-    LdrFindResourceDirectory_U
-    NtQueryDefaultUILanguage
-    NtQueryInstallUILanguage
-    w32_set_ui_languages
-    LdrAccessResource
-    RtlImageNtHeader
-    RtlImageDirectoryEntryToData
-    NtCurrentTeb=w32_current_teb
-    w32_stub_hit
-    w32_shim_stub
-    w32_shim_w_stub
-    w32_shim_version
-    w32_shim_current
-    w32_report_refusal
-    w32_set_services PRIVATE
-    w32_ldr_bind PRIVATE
-    SetUnhandledExceptionFilter
-    UnhandledExceptionFilter
-    __wine_dbg_header
-    __wine_dbg_output
-    __wine_dbg_strdup
-    __wine_dbg_get_channel_flags
-    __wine_dbg_write
-    w32_ciuki_call
-    w32_get_services
-    w32_copy
-    w32_fill
-    w32_strlen
-    w32_strcmp
-    w32_stricmp
-    w32_copy_string
-    w32_put16
-    w32_put32
-    w32_diag
-    w32_builtin_version
-    w32_ldr_authored_ddraw
-    w32_terminate
-    memcpy
-    memset
-    CiukiThreadAttach
-    CiukiThreadDetach
-    CiukiProcessDetach
-    CiukiProcessExit
-    w32_server_exchange
-    w32_server_exchange_modal
+    ; Keep the EAT based at 1 even with leading holes. __ImageBase has
+    ; RVA zero, so ordinal 1 stays absent until PropertyLengthAsVariant.
+    __ImageBase @1 NONAME PRIVATE
+    RtlInitializeCriticalSection @640
+    RtlInitializeCriticalSectionAndSpinCount @641
+    RtlInitializeCriticalSectionEx @1323
+    RtlDeleteCriticalSection @496
+    RtlEnterCriticalSection @535
+    RtlLeaveCriticalSection @694
+    RtlTryEnterCriticalSection @835
+    RtlIsCriticalSectionLockedByThread @1324
+    NtDelayExecution @147
+    NtWaitForSingleObject @363
+    RtlCreateHeap @468
+    RtlDestroyHeap @513
+    RtlAllocateHeap @405
+    RtlReAllocateHeap @760
+    RtlFreeHeap @581
+    RtlSizeHeap @812
+    RtlValidateHeap @869
+    RtlWalkHeap @874
+    RtlCompactHeap @435
+    RtlGetProcessHeaps @615
+    RtlQueryHeapInformation @741
+    RtlSetHeapInformation @793
+    RtlGetUserInfoHeap @620
+    RtlSetUserValueHeap @811
+    RtlSetUserFlagsHeap @810
+    RtlLockHeap @700
+    RtlUnlockHeap @850
+    RtlInitAnsiString @629
+    RtlInitUnicodeString @635
+    RtlIpv6StringToAddressW @675
+    RtlIpv6AddressToStringExW @670
+    RtlAnsiStringToUnicodeString @408
+    RtlUnicodeStringToAnsiString @839
+    RtlFreeAnsiString @579
+    RtlFreeUnicodeString @586
+    RtlCompareUnicodeString @439
+    RtlEqualUnicodeString @548
+    RtlAppendUnicodeStringToString @412
+    RtlUpcaseUnicodeString @854
+    RtlUpcaseUnicodeChar @853
+    RtlGetFullPathName_U @602
+    RtlDosPathNameToNtPathName_U @521
+    RtlNtStatusToDosError @721
+    RtlCaptureContext @424
+    RtlDispatchException @1322
+    RtlRaiseException @756
+    RaiseException @1321
+    RtlRaiseStatus @757
+    RtlUnwind @852
+    RtlFillMemory @556
+    RtlMoveMemory @710
+    RtlZeroMemory @878
+    KiUserExceptionDispatcher @47
+    LdrLoadDll @70
+    LdrUnloadDll @80
+    LdrGetDllHandle @63
+    LdrGetProcedureAddress @65
+    LdrDisableThreadCalloutsForDll @54
+    LdrLockLoaderLock @71
+    LdrUnlockLoaderLock @81
+    RtlDllShutdownInProgress @517
+    LdrFindResource_U @61
+    LdrFindResourceDirectory_U @59
+    NtQueryDefaultUILanguage @233
+    NtQueryInstallUILanguage @246
+    NtQueryInformationProcess @243
+    ZwQueryInformationProcess @1052
+    NtQuerySystemInformation @263
+    ZwQuerySystemInformation @1072
+    NtSetInformationThread @320
+    ZwSetInformationThread @1129
+    w32_set_ui_languages @1350
+    LdrAccessResource @49
+    RtlImageNtHeader @625
+    RtlImageDirectoryEntryToData @624
+    NtCurrentTeb=w32_current_teb @144
+    w32_stub_hit @1358
+    w32_shim_stub @1352
+    w32_shim_w_stub @1354
+    w32_shim_version @1353
+    w32_shim_current @1351
+    w32_report_refusal @1346
+    w32_set_services @1349 PRIVATE
+    w32_ldr_bind @1340 PRIVATE
+    SetUnhandledExceptionFilter @1325
+    UnhandledExceptionFilter @1326
+    __wine_dbg_header @1328
+    __wine_dbg_output @1329
+    __wine_dbg_strdup @1330
+    __wine_dbg_get_channel_flags @1327
+    __wine_dbg_write @1331
+    w32_ciuki_call @1333
+    w32_get_services @1338
+    w32_copy @1334
+    w32_fill @1337
+    w32_strlen @1357
+    w32_strcmp @1355
+    w32_stricmp @1356
+    w32_copy_string @1335
+    w32_put16 @1341
+    w32_put32 @1342
+    w32_diag @1336
+    w32_trace_begin @1360
+    w32_trace_active @1361
+    w32_builtin_version @1332
+    w32_ldr_authored_ddraw @1339
+    w32_terminate @1359
+    memcpy @1267
+    memset @1269
+    CiukiThreadAttach @1319
+    CiukiThreadDetach @1320
+    CiukiProcessDetach @1316
+    CiukiProcessExit @1317
+    w32_server_exchange @1347
+    w32_server_exchange_modal @1348
     ; sec-user-05: per-install machine SID over the existing REGISTRY link
-    w32_registry_machine
+    w32_registry_machine @1345
     ; fx-xf5 round 3: a W32R_HIVE request with the open hive files handed over that link
-    w32_registry_hive_exchange
+    w32_registry_hive_exchange @1344
     ; f5-20A: NT native API and compiler helpers the reused Wine DLLs import
-    LdrAddRefDll
-    NtAllocateVirtualMemory
-    NtClose
-    NtCreateKey
-    NtDeleteKey
-    NtOpenKey
-    NtQueryInformationFile
-    NtQuerySystemTime
-    RtlAreBitsClear
-    RtlAreBitsSet
-    RtlCreateUnicodeStringFromAsciiz
-    RtlGUIDFromString
-    RtlImageRvaToVa
-    RtlInitializeBitMap
-    RtlIsTextUnicode
-    RtlComputeCrc32
-    RtlRandom
-    RtlSetBits
-    RtlTimeToSecondsSince1970
-    RtlUnicodeToMultiByteN
-    RtlUnicodeToMultiByteSize
-    _alldiv
+    LdrAddRefDll @50
+    NtAllocateVirtualMemory @103
+    NtClose @111
+    NtCreateKey @127
+    NtDeleteKey @151
+    NtOpenKey @207
+    NtQueryInformationFile @240
+    NtQuerySystemTime @264
+    RtlAreBitsClear @419
+    RtlAreBitsSet @420
+    RtlCreateUnicodeStringFromAsciiz @478
+    RtlGUIDFromString @588
+    RtlImageRvaToVa @627
+    RtlInitializeBitMap @638
+    RtlIsTextUnicode @682
+    RtlComputeCrc32 @441
+    RtlRandom @758
+    RtlSetBits @785
+    RtlTimeToSecondsSince1970 @824
+    RtlUnicodeToMultiByteN @845
+    RtlUnicodeToMultiByteSize @846
+    _alldiv @1189
     ; f5-15C: CRT formatters the reused shlwapi.dll resolves from NTDLL
-    _vsnprintf
-    _vsnwprintf
-    _allrem
-    _aulldiv
-    _aullrem
-    _chkstk
-    w32_registry_forget
+    _vsnprintf @1227
+    _vsnwprintf @1228
+    _allrem @1193
+    _aulldiv @1197
+    _aullrem @1199
+    _chkstk @1201
+    w32_registry_forget @1343
+    ; XP x86 additions. Ordinals 1..1315 follow the SP2 x86 export table.
+    KiFastSystemCall @41
+    KiFastSystemCallRet @42
+    KiIntSystemCall @43
+    ZwAllocateVirtualMemory @913
+    ZwClose @921
+    ZwCreateKey @937
+    ZwDelayExecution @956
+    ZwDeleteKey @960
+    NtFlushInstructionCache @166
+    ZwFlushInstructionCache @975
+    NtFlushWriteBuffer @169
+    ZwFlushWriteBuffer @978
+    NtFreeVirtualMemory @171
+    ZwFreeVirtualMemory @980
+    ZwOpenKey @1016
+    NtProtectVirtualMemory @226
+    ZwProtectVirtualMemory @1035
+    ZwQueryDefaultUILanguage @1042
+    ZwQueryInformationFile @1049
+    ZwQueryInstallUILanguage @1055
+    NtQueryPerformanceCounter @254
+    ZwQueryPerformanceCounter @1063
+    ZwQuerySystemTime @1073
+    NtQueryVirtualMemory @268
+    ZwQueryVirtualMemory @1077
+    NtSignalAndWaitForSingleObject @341
+    ZwSignalAndWaitForSingleObject @1150
+    NtWaitForMultipleObjects @362
+    ZwWaitForMultipleObjects @1171
+    ZwWaitForSingleObject @1172
+    NtYieldExecution @370
+    ZwYieldExecution @1179
+    NlsAnsiCodePage @83 DATA
+    NlsMbCodePageTag @84 DATA
+    NlsMbOemCodePageTag @85 DATA
+    _fltused @1202 DATA
+    RtlImageRvaToSection @626
+    RtlPcToFileHeader @731
+    LdrFindEntryForAddress @58
+    RtlGetCurrentPeb @596
+    RtlGetNtGlobalFlags @611
+    RtlGetLastWin32Error @605
+    RtlSetLastWin32Error @796
+    RtlRestoreLastWin32Error=RtlSetLastWin32Error @774
+    RtlCompareMemory @436
+    RtlCompareMemoryUlong @437
+    RtlFillMemoryUlong @557
+    RtlInitString=RtlInitAnsiString @634
+    RtlCopyString @460
+    RtlCopyUnicodeString @461
+    RtlClearBits @432
+    RtlClearAllBits @431
+    RtlSetAllBits @783
+    RtlNumberOfSetBits @726
+    RtlNumberOfClearBits @725
+    memmove @1268
+    strlen=w32_strlen @1281
+    strcmp=w32_strcmp @1278
+    _stricmp=w32_stricmp @1217
+    _strcmpi=w32_stricmp @1216
+    _alloca_probe=_chkstk @1192
+    NtClearEvent @110
+    ZwClearEvent @920
+    NtPulseEvent @227
+    ZwPulseEvent @1036
+    NtReleaseMutant @279
+    ZwReleaseMutant @1088
+    NtReleaseSemaphore @280
+    ZwReleaseSemaphore @1089
+    NtResetEvent @293
+    ZwResetEvent @1102
+    NtSetEvent @310
+    ZwSetEvent @1119
+    RtlTimeToSecondsSince1980 @825
+    RtlSecondsSince1970ToTime @778
+    RtlSecondsSince1980ToTime @779
+    RtlFindSetBits @572
+    RtlFindClearBits @562
+    RtlFindClearBitsAndSet @563
+    RtlFindSetBitsAndClear @573
+    RtlFindLeastSignificantBit @566
+    RtlFindMostSignificantBit @569
+    RtlUniform @848
+    RtlInitUnicodeStringEx @636
+    RtlCreateUnicodeString @477
+    RtlEraseUnicodeString @549
+    RtlAppendUnicodeToString @413
+    RtlAppendStringToString @411
+    RtlAppendAsciizToString @409
+    RtlUpperChar @862
+    RtlUpperString @863
+    RtlCompareString @438
+    RtlEqualString @547
+    RtlPrefixString @734
+    RtlPrefixUnicodeString @735
+    RtlHashUnicodeString @622
+    RtlAnsiStringToUnicodeSize @407
+    RtlUnicodeStringToAnsiSize @838
+    RtlAnsiCharToUnicodeChar @406
+    RtlMultiByteToUnicodeN @712
+    RtlMultiByteToUnicodeSize @713
+    RtlUpcaseUnicodeToMultiByteN @859
+    RtlxAnsiStringToUnicodeSize=RtlAnsiStringToUnicodeSize @891
+    RtlxUnicodeStringToAnsiSize=RtlUnicodeStringToAnsiSize @893
+    RtlFreeOemString=RtlFreeAnsiString @582
+    isupper=xp_isupper @1254
+    islower=xp_islower @1250
+    isdigit=xp_isdigit @1248
+    isspace=xp_isspace @1253
+    iscntrl=xp_iscntrl @1247
+    isalpha=xp_isalpha @1246
+    isalnum=xp_isalnum @1245
+    ispunct=xp_ispunct @1252
+    isgraph=xp_isgraph @1249
+    isprint=xp_isprint @1251
+    isxdigit=xp_isxdigit @1261
+    __isascii=xp_isascii @1185
+    __toascii=xp_toascii @1188
+    __iscsym=xp_iscsym @1186
+    __iscsymf=xp_iscsymf @1187
+    _tolower=xp_lower @1221
+    _toupper=xp_upper @1222
+    tolower=xp_tolower @1293
+    toupper=xp_toupper @1294
+    abs=xp_abs @1236
+    labs=xp_abs @1262
+    strcpy=xp_strcpy @1279
+    strncpy=xp_strncpy @1284
+    strcat=xp_strcat @1276
+    strncat=xp_strncat @1282
+    strncmp=xp_strncmp @1283
+    strchr=xp_strchr @1277
+    strrchr=xp_strrchr @1286
+    strspn=xp_strspn @1287
+    strcspn=xp_strcspn @1280
+    strpbrk=xp_strpbrk @1285
+    strstr=xp_strstr @1288
+    wcscpy=xp_wcscpy @1303
+    wcsncpy=xp_wcsncpy @1308
+    wcscat=xp_wcscat @1300
+    wcsncat=xp_wcsncat @1306
+    wcsncmp=xp_wcsncmp @1307
+    wcschr=xp_wcschr @1301
+    wcsrchr=xp_wcsrchr @1310
+    wcsspn=xp_wcsspn @1311
+    wcscspn=xp_wcscspn @1304
+    wcspbrk=xp_wcspbrk @1309
+    wcsstr=xp_wcsstr @1312
+    wcslen=xp_wcslen @1305
+    wcscmp=xp_wcscmp @1302
+    _strlwr=xp_strlwr @1218
+    _strupr=xp_strupr @1220
+    _strnicmp=xp_strnicmp @1219
+    memcmp=xp_memcmp @1266
+    _memicmp=xp_memicmp @1212
+    memchr=xp_memchr @1265
+    _memccpy=xp_memccpy @1211
+    atoi=xp_atoi @1238
+    atol=xp_atoi @1239
+    _wtoi=xp_wtoi @1233
+    _wtol=xp_wtoi @1235
+    _atoi64=xp_atoi64 @1196
+    _wtoi64=xp_wtoi64 @1234
+    _itoa=xp_itoa @1206
+    _ltoa=xp_itoa @1209
+    _itow=xp_itow @1207
+    _ltow=xp_itow @1210
+    _ultoa=xp_ultoa @1225
+    _ultow=xp_ultow @1226
+    _i64toa=xp_i64toa @1204
+    _i64tow=xp_i64tow @1205
+    _ui64toa=xp_ui64toa @1223
+    _ui64tow=xp_ui64tow @1224
+    RtlConvertLongToLargeInteger @446
+    RtlConvertUlongToLargeInteger @451
+    RtlEnlargedIntegerMultiply @532
+    RtlEnlargedUnsignedMultiply @534
+    RtlExtendedIntegerMultiply @553
+    RtlLargeIntegerAdd @686
+    RtlLargeIntegerSubtract @692
+    RtlLargeIntegerNegate @689
+    RtlLargeIntegerShiftLeft @690
+    RtlLargeIntegerShiftRight @691
+    RtlLargeIntegerArithmeticShift @687
+    RtlLargeIntegerDivide @688
+    RtlEnlargedUnsignedDivide @533
+    RtlExtendedLargeIntegerDivide @554
+    RtlExtendedMagicDivide @555

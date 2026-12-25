@@ -22,6 +22,19 @@ void dosvm_netbios_detach(struct dosvm *) __attribute__((weak)); /* fx-bc-nw3: o
 void dosvm_audio_close(struct dosvm *v) { (void)v; }
 int dosvm_floppy_close(struct dosvm *v) { (void)v; return 0; }
 void dosvm_perf_dump(struct dosvm *v) { (void)v; }
+/* fx-u13integ2 / fx-stuckfire: this storage fixture injects no input.
+ * Keep the new telemetry lifecycle at the peripheral seam, asserting that
+ * it cannot hide queued keys or held buttons. */
+void dosvm_input_audit_end(struct dosvm *v)
+{
+    assert(v==durability_provider_vm() && !v->kbd.count && !v->kbd.ahead_count && !v->mouse.buttons);
+    v->input_audit.ended=true;
+}
+void dosvm_input_audit_report(struct dosvm *v)
+{
+    dosvm_input_audit_end(v);
+    v->input_audit.reported=true;
+}
 void dosvm_present_notify(struct dosvm *v) { (void)v; }
 void dosvm_fullscreen_stopping(struct dosvm *v) { (void)v; }
 bool dosvm_fullscreen_pinned(const struct dosvm *v) { (void)v; return false; }

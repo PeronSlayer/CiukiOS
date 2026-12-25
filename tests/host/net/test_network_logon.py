@@ -137,7 +137,7 @@ class NetworkLogonTests(unittest.TestCase):
         kernel = importlib.util.module_from_spec(spec); spec.loader.exec_module(kernel)
         objects = []
         for source in ('src/kernel/fs/network_provider.c', 'src/kernel/fs/network_smb.c',
-                       'src/kernel/fs/network_runtime.c', 'src/kernel/drivers/net_dev.c', 'src/kernel/proc/security.c',
+                       'src/kernel/fs/network_runtime.c', 'src/kernel/fs/pwl_crypt.c', 'src/kernel/drivers/net_dev.c', 'src/kernel/proc/security.c',
                        'src/kernel/net/smb_protocol.c'):
             objects.append(OUT/(Path(source).stem+'-kernel.o'))
             run(['clang', *kernel.CFLAGS, '-I'+str(ROOT/'src/kernel/include'), '-c', source,

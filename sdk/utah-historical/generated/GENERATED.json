@@ -1,0 +1,18 @@
+{
+  "generator": "servGL/serverglx/gendecode.tcl of the pinned Debian cvs-20010702 archive, run as `tclsh gendecode.tcl genGL.tcl`",
+  "tclsh_patchlevel": "8.6.16",
+  "tclsh_note": "Tcl 8.6.16 (Debian/Arch tclsh8.6); the output is deterministic (no timestamps) and was identical across two runs",
+  "inputs": {
+    "gendecode.tcl": "5d46599e68dec73a4c3d7eb6dd2eb3e3e1ef1923dbbfc329602d52eeb97cd8a1",
+    "genGL.tcl": "6c1006b9c78200646f3d1877ea3f6400b8f387951739aec3817a72fe71dc9030",
+    "glxcommon.c": "d727c3086f365fa2d252ed54e02dc3fc5c6289ee9b3d12a74164f4fd755e1241",
+    "glxcommon.h": "2414c00573c5f72d1dc8011754a1b0677d0c6d50b70079774d0d07193f5e18e1"
+  },
+  "outputs": {
+    "glxdecode.c": "89500a046fc48828dda055aabf5db344fadec1e94ebcd671bb55efc14e2210a4",
+    "glxdecode.h": "028f3deea56f57eb7ba35d98495dcced0066ddca60713719dfc119f8fc50af11",
+    "glxdecode_swapped.c": "16280f96599e3ea020b0994cbb8f8ee721ae6f82ddba618918bcb106c4bcbf13",
+    "glxdecode_swapped.h": "e2b5c26ad54b94fbafa0f520d39e10816a19156d54ee3a3160c68e0eeeb85c28"
+  },
+  "policy": "build.py compiles these committed files after checking the hashes; tests/host/test_gpuhist_utah.py regenerates them with tclsh and compares; a build host without tclsh still builds"
+}

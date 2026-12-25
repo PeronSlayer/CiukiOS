@@ -36,7 +36,7 @@ static void test_service_records(void)
      * rejects 10 even though the handler implements it and the ABI lists it. */
     const uint32_t actions[]={W32_SVC_REGISTER,W32_SVC_CONNECT,W32_SVC_ACCEPT,
         W32_SVC_PRIORITY,W32_SVC_FOCUS,W32_SVC_INPUT,W32_SVC_WAIT,
-        W32_SVC_NOTIFY,W32_SVC_SESSION,W32_SVC_LISTEN,W32_SVC_RECONNECT};
+        W32_SVC_NOTIFY,W32_SVC_SESSION,W32_SVC_LISTEN,W32_SVC_RECONNECT,W32_SVC_NATIVE_IDENTITY};
     for (unsigned i=0;i<ARRAY_SIZE(actions);i++) {
         struct ciuki_w32_service_args a={.header={1,sizeof(a),W32_SERVICE,0},
             .action=actions[i],.service=W32_SERVICE_DESKTOP};
@@ -45,13 +45,13 @@ static void test_service_records(void)
         a.result=1; CHECK(w32_record_validate(&a,sizeof(a),false)==-EINVAL);
         a.result=0; a.error=5; CHECK(w32_record_validate(&a,sizeof(a),false)==-EINVAL);
     }
-    const uint32_t invalid[]={0,12,UINT32_MAX};
+    const uint32_t invalid[]={0,W32_SVC_NATIVE_IDENTITY+1,UINT32_MAX};
     for (unsigned i=0;i<ARRAY_SIZE(invalid);i++) {
         struct ciuki_w32_service_args a={.header={1,sizeof(a),W32_SERVICE,0},.action=invalid[i]};
         CHECK(w32_record_validate(&a,sizeof(a),false)==-EINVAL);
         CHECK(w32_record_validate(&a,sizeof(a),true)==-EINVAL);
     }
-    puts("W32 service records: all eleven actions admitted; unknown and output fields refused PASS");
+    puts("W32 service records: all twelve actions admitted; unknown and output fields refused PASS");
 }
 static struct proc_thread *reconnect_publisher;
 static unsigned reconnect_sleeps;

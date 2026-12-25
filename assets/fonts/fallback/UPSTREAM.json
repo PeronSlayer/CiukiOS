@@ -1,4 +1,13 @@
 {
+  "fonttools": {
+    "path": "build/downloads/fonttools-4.68.0-py3-none-any.whl",
+    "size": 1248357,
+    "sha256": "d76f8fdcb6936f5e1045a0c9dd721a4bf11112e60d1e243bfa1d39f06a8b3104",
+    "url": "https://files.pythonhosted.org/packages/35/74/4ea331ecc65ba05a58b1e4e8ccd604c8a15565f876dfbf93fc2a2ea2e22b/fonttools-4.68.0-py3-none-any.whl",
+    "license": "MIT",
+    "license_url": "https://github.com/fonttools/fonttools/blob/4.68.0/LICENSE",
+    "hash_reference": "https://pypi.org/pypi/fonttools/4.68.0/json"
+  },
   "wine_source": "https://github.com/wine-mirror/wine/tree/wine-11.20/fonts; unmodified Symbol and historical Wingdings SFD sources",
   "wine_binary_source": "Installed Wine 11.20-1.1 package; symbol.ttf unchanged; wingding.ttf superseded by OFL replacement",
   "dejavu_source": "assets/fonts/upstream/dejavu; unchanged",

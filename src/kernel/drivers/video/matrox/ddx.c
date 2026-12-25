@@ -137,7 +137,7 @@ static int cursor_result(struct matrox_engine *s,int e)
 static int sync_op(void *ctx)
 { struct matrox_engine *s=ctx;if(!s->active || s->quarantined)return matrox_engine_prove(s);return result(s,mga_port_sync(port)); }
 static bool inside(const struct matrox_engine *s,const struct fb_rect *r)
-{ return r && r->x>=0 && r->y>=0 && r->width>=0 && r->height>=0 && (uint64_t)r->x+r->width<=s->fb.width && (uint64_t)r->y+r->height<=s->fb.height; }
+{ return r && r->x>=0 && r->y>=0 && r->width>=0 && r->height>=0 && (uint64_t)r->x+r->width<=s->fb.width && ((uint64_t)r->y+r->height<=s->fb.height || (s->resident_end && (uint32_t)r->y>=s->resident_first && (uint64_t)r->y+r->height<=s->resident_end)); }
 static int fill(void *ctx,const struct fb_rect *r,uint32_t colour)
 { struct matrox_engine *s=ctx;if(!s->active || s->quarantined)return -ENODEV;if(!inside(s,r))return -EOPNOTSUPP;if(!r->width || !r->height)return 0;s->cpu_safe=false;return result(s,mga_port_fill(port,r->x,r->y,r->width,r->height,colour)); }
 static int copy(void *ctx,const struct fb_rect *r,int32_t x,int32_t y)
@@ -165,6 +165,40 @@ static int dpms(void *ctx,int mode){struct matrox_engine *s=ctx;return s->active
 static unsigned capabilities(void *ctx){struct matrox_engine *s=ctx;return s->active&&!s->quarantined?3u:0;}
 static bool cpu_ready(void *ctx){return ((struct matrox_engine *)ctx)->cpu_safe;}
 static void set_pause(void *ctx,int (*fn)(void *),void *arg){struct matrox_engine *s=ctx;s->pause=fn;s->pause_arg=arg;}
+int matrox_ddx_resident_rows(struct matrox_engine *s,uint32_t first,uint32_t end)
+{
+    if(s!=owner || !s->active || s->quarantined || !port)return -EOPNOTSUPP;
+    int e=mga_port_resident_rows(port,end);
+    if(!e){s->resident_first=first;s->resident_end=end;}return e;
+}
+static int wait_vblank(void *ctx)
+{
+    struct matrox_engine *s=ctx;
+    return s==owner && s->active && !s->quarantined?mga_port_wait_vblank(port):-EOPNOTSUPP;
+}
+static int flip(void *ctx,uint32_t row,bool wait)
+{
+    struct matrox_engine *s=ctx;
+    if(s!=owner || !s->active || s->quarantined)return -EOPNOTSUPP;
+    if(row && (!s->resident_end || row<s->resident_first ||
+        (uint64_t)row+s->fb.height>s->resident_end))return -EINVAL;
+    if(row)s->resident_scanout=true;
+    int e=mga_port_adjust_frame(port,row);if(!e)s->scanout_row=row;
+    if(!e && wait)e=wait_vblank(s);return e;
+}
+static void panic_home(void *ctx)
+{
+    struct matrox_engine *s=ctx;
+    if(!s || !s->touched || !s->io.write8 || !s->io.read8)return;
+    /* MGAAdjustFrame, linear frame at YDstOrg 0: clear start low/high
+     * and CRTCEXT0 address bits, preserving the pitch bits. No retrace wait. */
+    s->io.write8(s->io.ctx,0x1fd4,0x0c);s->io.write8(s->io.ctx,0x1fd5,0);
+    s->io.write8(s->io.ctx,0x1fd4,0x0d);s->io.write8(s->io.ctx,0x1fd5,0);
+    s->io.write8(s->io.ctx,0x1fde,0);
+    uint8_t ext=s->io.read8(s->io.ctx,0x1fdf);
+    s->io.write8(s->io.ctx,0x1fdf,ext&0xf0u);s->scanout_row=0;
+}
+
 static int restore(struct matrox_engine *s)
 {if(s!=owner || !s->active || detached || s->dma_pending || s->quarantined || !s->cpu_safe)return -EIO;return result(s,mga_port_restore(port));}
 static int video_acquire(void)
@@ -271,7 +305,7 @@ int matrox_ddx_start(struct matrox_engine *s,const struct fb_device *f,const str
     if(e){s->active=false;(void)matrox_ddx_stop(s);return e;}
     s->cursor_offset=info.cursor_offset;s->pitch=l.pitch_pixels;s->maccess=info.maccess;
     s->ops=(struct accel_ops){.ctx=s,.sync=sync_op,.fill_rect=fill,.copy_rect=copy,.cursor_set=cursor_set,.cursor_move=cursor_move,
-        .cursor_show=cursor_show,.cursor_off=cursor_off,.dpms=dpms,.capabilities=capabilities,.cpu_ready=cpu_ready,.set_pause=set_pause};
+        .cursor_show=cursor_show,.cursor_off=cursor_off,.dpms=dpms,.capabilities=capabilities,.cpu_ready=cpu_ready,.set_pause=set_pause,.flip=flip,.wait_vblank=wait_vblank,.panic_home=panic_home};
     s->active=true;s->cpu_safe=true;s->ddx_restore=restore;s->reason="xddx_ready";return 0;
 }
 
@@ -395,6 +429,25 @@ static int mode_end(void)
 }
 static int mode_set(uint16_t number)
 {
+    if(published && detached && port){
+        /* Rebind the retained DDX under fresh claims, without LeaveVT. */
+        const struct fb_device *f=fbdev_get();
+        const struct resource *r=f && f->handle>=0 ? registry_get((unsigned)f->handle) : 0;
+        if(!f || f->present || f->phys!=frame_phys || !r || r->generation!=f->generation ||
+           r->type!=RES_MMIO || r->state!=RS_QUIESCING || r->start!=frame_phys ||
+           r->end-r->start<DOS_VBE_LEGACY_BYTES)return -EOPNOTSUPP;
+        frame_claim=f->handle;frame_gen=f->generation;
+        owner=&mode_engine;mode_engine.io=mode_io;mode_engine.cpu_safe=true;mode_engine.cursor_hidden=true;
+        int e=mode_release();
+        if(!e)e=video_release();
+        if(!e)e=mode_acquire();
+        if(!e){pci=mode_pci;regs=mode_regs;cursor=mode_cursor;cursor_page=mode_ram-4096;ram=mode_ram;e=video_acquire();}
+        if(!e)e=mga_port_rebind(port,(void *)regs,(void *)((uintptr_t)cursor-cursor_page),(void *)vga);
+        if(e)return e;
+        linear=vmm_replace_framebuffer(linear_window,DOS_VBE_LEGACY_BYTES,frame_phys,DOS_VBE_LEGACY_BYTES);
+        if(!linear)return -ENOMEM;
+        detached=published=false;mode_engine.ddx_restore=restore;mode_engine.active=true;
+    }
     const struct dos_video_mode *m=dos_video_mode(number);
     if(published || !current_mode || !linear || detached || !mode_engine.active || mode_engine.quarantined ||
        !port || owner!=&mode_engine || !frame_borrowed() || !m || !dos_video_native_legacy(number))return -EOPNOTSUPP;
@@ -402,6 +455,7 @@ static int mode_set(uint16_t number)
     /* A frame the DDX's pitch rules refuse stays with the firmware path,
      * without tearing down the active mode (fx-xddxinteg). */
     if(mga_port_mode_valid(mode_pci ? mode_pci->device : 0,&l,&mode,(unsigned)(mode_ram/1024)))return -EOPNOTSUPP;
+    indexed_lease=m->bpp==8;
     current_mode=0;
     int e=mga_port_enter(port,&l,&mode);if(e){mode_strikes++;return e;}
     struct mga_info info;mga_port_info(port,&info);

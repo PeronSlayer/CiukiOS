@@ -39,12 +39,14 @@ import re
 import shlex
 import shutil
 import subprocess
+import runner_lifetime as lifetime
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import acceptance  # noqa: E402
 import dos_fixtures  # noqa: E402
 import dos_game_extract as extract  # noqa: E402
+import dos_keys  # noqa: E402
 import dos_games as games  # noqa: E402
 import dos_titles  # noqa: E402
 import resources as res  # noqa: E402
@@ -109,6 +111,21 @@ DOSVM_EXIT = 0          # enum dosvm_reason (src/kernel/include/ciuki/dosvm.h): 
 # the cleanup record (src/kernel/vm/dosvm.c), so the step waits for both.
 CLOSE_ACTIONS = ({'text': 'EXIT'}, {'keys': ['ret']})
 # CP437 0x01-0x1F and 0x7F are glyphs on a VGA text screen, not controls.
+# fx-upd12xfails round 2 (lead decision 1): the host holds a key 0.2 s, and
+# under TCG the guest can read its make after the release (the make and
+# break reach the VM in one batch); a game that samples a key-state table then
+# never sees it (acc-install-wolf3d 1ca73a63 `y`, 6c526b60 `down`). The
+# harness presses again only the key of a single-key step whose exposure
+# record proves that (dos_keys.NEVER_SEEN) and whose screen has not left the
+# previous step's final states; the product's key delivery is unchanged
+# (docs/validation/fx-dukekeys.md). Each re-press is recorded with its record.
+REPRESS_MAX = 2         # re-presses per step
+# The VM prints a key's record at its next report, one DOSVM_SERIAL_INTERVAL
+# (2 s of guest time) at most after the release: 3.1-6.3 s of host time at the
+# measured guest/host rates 0.32-0.65. A passing settle waits for it this long.
+REPRESS_RECORD_WAIT = 15.0
+# A key the game saw changes the screen within this much host time (two samples).
+REPRESS_LOOK = 2 * SAMPLE_PERIOD
 CP437_LOW = ' ☺☻♥♦♣♠•◘○◙♂♀♪♫☼►◄↕‼¶§▬↨↑↓→←∟↔▲▼'
 
 
@@ -140,7 +157,7 @@ def write_json(path, value):
 
 def utc_now():
     # Owner rule: the date comes from the system clock, never from memory.
-    return subprocess.check_output(['date', '-u', '+%Y-%m-%dT%H:%M:%SZ'], text=True).strip()
+    return lifetime.check_output(['date', '-u', '+%Y-%m-%dT%H:%M:%SZ'], text=True).strip()
 
 
 # ---- step files ------------------------------------------------------------------
@@ -534,6 +551,49 @@ class Settle:
         return set(recent or [v for _, v in self.samples[-1:]])
 
 
+def repress_code(step):
+    """The set-1 code of a step made of one plain key (no modifier, no text),
+    the only kind of step whose key can be pressed again without reordering
+    its input; None for every other step."""
+    actions = step['actions']
+    if len(actions) != 1 or set(actions[0]) - {'keys', 'pause', 'hold'}:
+        return None
+    keys = actions[0]['keys']
+    keys = keys if isinstance(keys, list) else [keys]
+    if len(keys) != 1:
+        return None
+    try:
+        chord = acceptance.chord(keys[0])
+    except ValueError:
+        return None
+    return dos_keys.SET1.get(chord[0]) if len(chord) == 1 else None
+
+
+class KeyWatch:
+    """The exposure record of one press of a single-key step: the first
+    record of the calibration VM with the key's code printed after the press.
+    Records are consumed in serial order, so a record already attributed to an
+    earlier press (`after_seq`) is never taken again."""
+    def __init__(self, code, line, now, after_seq=-1):
+        self.code = code; self.scanned = line; self.start = now; self.after_seq = after_seq
+        self.record = None; self.line = None
+
+    def scan(self, lines, vm):
+        for row in lines[self.scanned:]:
+            self.scanned += 1
+            found = dos_keys.exposure(row['text'])
+            if (found and (found['vm'], found['gen']) == vm and found['code'] == self.code
+                    and found['seq'] > self.after_seq):
+                self.record = found; self.line = row['i'] + 1
+                return
+
+    def expired(self, now):
+        return self.record is None and now - self.start >= REPRESS_RECORD_WAIT
+
+    def never_seen(self):
+        return self.record is not None and self.record['why'] in dos_keys.NEVER_SEEN
+
+
 # ---- the runner session -----------------------------------------------------------------
 
 def bootstrap(identity, text_records=False, optical=False):
@@ -594,6 +654,8 @@ class Session:
         self.frames = TextFrames(); self.video = VideoWatch(); self.vm = None; self.vm_stopped = None; self.scanned = 0
         self.vm_stop = None; self.vm_cleanup = None; self.closed = None   # the orderly close of the final EXIT step
         self.idle = IdleWatch()
+        self.key_seq = -1       # the last exposure record attributed to a press (KeyWatch)
+        self.key_records = 0    # exposure records of the calibration VM so far
         self.pid = None; self.focus = None
         self.overlay = None; self.staged = None; self.prepared = False
         self.output = local(self.root, OUTPUT + '/' + self.identity)
@@ -659,14 +721,20 @@ class Session:
         if self.phase == 'start':
             self.boot.state.append({'name': step['name'], 'check': 'calibrate', 'status': 'pending', 'required': False})
             self.boot.index = len(self.boot.state) - 1
-            self.ctx = {'started': now, 'serial_from': len(self.parser.lines), 'queue': self.boot._expand(step['actions']), 'due': now}
+            self.ctx = {'started': now, 'serial_from': len(self.parser.lines), 'queue': self.boot._expand(step['actions']), 'due': now,
+                        'code': None if closing else repress_code(step), 'watch': None, 'represses': []}
             self.phase = 'actions'
         ctx = self.ctx
         if self.phase == 'actions':
             if now < ctx['due']:
                 return
             if ctx['queue']:
+                line = len(self.parser.lines)
                 ctx['due'] = now + self.boot._perform(ctx['queue'].pop(0), qmp, now)
+                # Only a VM that prints exposure records can prove a key unseen (an
+                # image before fx-dosreg, or a scripted fake, never holds a settle).
+                if ctx['code'] is not None and not ctx['queue'] and self.key_records:
+                    ctx['watch'] = KeyWatch(ctx['code'], line, now, self.key_seq)
                 return
             ctx['settle'] = Settle(step, now, self.baseline, len(self.idle.records)); ctx['next_sample'] = now
             self.phase = 'settle'
@@ -681,6 +749,10 @@ class Session:
             status = ctx['settle'].poll(now, text, sample, self.idle, self.video.text_phases())
             if status is None and self.vm_stopped:
                 status = 'unmatched'
+            if self._repress(step, status, now):
+                return
+            if ctx['watch'] is not None and ctx['watch'].record is None and not ctx['watch'].expired(now) and status != 'unmatched':
+                status = None       # a passing settle waits for the key's record
         if status is None:
             return
         self._capture(step, status, now, qmp)
@@ -691,12 +763,41 @@ class Session:
         if self.index == len(self.value['steps']):
             self.done = True
 
+    def _repress(self, step, status, now):
+        """fx-upd12xfails round 2: press a single-key step's key again when its
+        record proves the game never saw it and the screen did not move.
+        Returns True when the key was queued again (the step's settle restarts)."""
+        ctx = self.ctx; watch = ctx['watch']
+        if watch is None or self.vm_stopped:
+            return False
+        if watch.record is None:
+            watch.scan(self.parser.lines, self.vm)
+            if watch.record is not None:
+                self.key_seq = watch.record['seq']
+        if watch.record is None or now - ctx['settle'].start < REPRESS_LOOK and status is None:
+            return False
+        ctx['watch'] = None
+        if not watch.never_seen() or ctx['settle'].changed or len(ctx['represses']) >= REPRESS_MAX:
+            return False
+        record = watch.record
+        ctx['represses'].append({'t': self.boot._rel(now), 'key': step['actions'][0]['keys'] if isinstance(step['actions'][0]['keys'], str)
+                                 else step['actions'][0]['keys'][0], 'line': watch.line, 'seq': record['seq'],
+                                 'why': record['why'], 'us': record['us']})
+        self.boot.state[self.boot.index]['represses'] = ctx['represses']
+        ctx['queue'] = self.boot._expand(step['actions']); ctx['due'] = now
+        self.phase = 'actions'
+        return True
+
     def _observe(self):
         lines = self.parser.lines
         for row in lines[self.scanned:]:
             self.frames.feed(row['text'], self.vm)
             self.video.feed(row['text'], self.vm)
             self.idle.feed(row['text'], self.vm)
+            if row['text'].startswith('[dosvm] key '):
+                found = dos_keys.exposure(row['text'])
+                if found and (found['vm'], found['gen']) == self.vm:
+                    self.key_records += 1
             focus = acceptance.FOCUS_RECORD.match(row['text'])
             if focus:
                 self.focus = {'dos_box': int(focus['pid']) == self.pid, 'record': row['text'][:160]}
@@ -754,6 +855,8 @@ class Session:
                'elapsed': round(now - self.ctx['started'], 3), 'actions': step['actions'], 'settle': step['settle'],
                'expectation': step['expectation'], 'text_source': 'records' if text is not None else 'unavailable',
                'video': self.video.latest, 'focus': self.focus, 'stimuli': self.boot.state[self.boot.index].get('stimuli', [])}
+        if self.ctx.get('represses'):
+            row['represses'] = self.ctx['represses']
         try:
             # QAPI screendump `format` (since QEMU 7.1); a .png name alone writes PPM.
             qmp.command('screendump', {'filename': str(png), 'format': 'png'})

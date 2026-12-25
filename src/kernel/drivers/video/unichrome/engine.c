@@ -62,7 +62,11 @@ static int cursor_off(void *ctx)
 }
 void uc_engine_quarantine(struct uc_engine *e, const char *reason)
 {
+    if (!e->quarantined) {
+        e->recovery_resident_first=e->resident_first;e->recovery_resident_end=e->resident_end;
+    }
     e->quarantined=true; e->active=false; e->verified_write=false;
+    e->resident_first=e->resident_end=0;
     e->reason=reason ? reason : "engine_fault";
     /* Hiding is independent of engine completion. Neither action is an idle
      * proof. A failed cursor disable also forbids CPU/software ownership. */
@@ -109,6 +113,7 @@ static int sync_engine(void *ctx)
     return err;
 }
 static bool cpu_ready(void *ctx) { return ((struct uc_engine *)ctx)->cpu_safe; }
+int uc_engine_quiesce(struct uc_engine *e) { return sync_engine(e); }
 static unsigned caps(void *ctx)
 {
     struct uc_engine *e=ctx;
@@ -123,7 +128,9 @@ static bool rect(struct uc_engine *e, const struct fb_rect *r)
 {
     return r && r->x>=0 && r->y>=0 && r->width>=0 && r->height>=0 &&
         (uint64_t)(uint32_t)r->x+(uint32_t)r->width<=e->fb->width &&
-        (uint64_t)(uint32_t)r->y+(uint32_t)r->height<=e->fb->height;
+        ((uint64_t)(uint32_t)r->y+(uint32_t)r->height<=e->fb->height ||
+         (e->resident_end && (uint32_t)r->y>=e->resident_first &&
+          (uint64_t)(uint32_t)r->y+(uint32_t)r->height<=e->resident_end));
 }
 static uint32_t xy(unsigned x, unsigned y) { return x | (y<<16); }
 static int mode(struct uc_engine *e)
@@ -251,6 +258,51 @@ static int stop(void *ctx)
     }
     return 0;
 }
+/* OpenChrome viaIGA1SetFBStartingAddress: 2-byte units; CR34 fires last.
+ * CLE266 AX has no CR48 high bits (via_regs.h CLE266_REV_IS_AX). */
+static void scanout(struct uc_engine *e,uint32_t row)
+{
+    if(!e->fb || !e->io.indexed_write)return;
+    uint32_t base=row*e->fb->pitch/2;
+    e->io.indexed_write(e->io.ctx,false,0x0d,(uint8_t)base);
+    e->io.indexed_write(e->io.ctx,false,0x0c,(uint8_t)(base>>8));
+    if(!e->early_cle266) {
+        uint8_t old=e->io.indexed(e->io.ctx,false,0x48);
+        e->io.indexed_write(e->io.ctx,false,0x48,(old&0xe0u)|((base>>24)&31u));
+    }
+    e->io.indexed_write(e->io.ctx,false,0x34,(uint8_t)(base>>16));
+}
+static void scanout_home(void *ctx) { scanout(ctx,0); }
+/* fx-recland: shared with ddx.c's failed-lifetime home (stop_failed_home);
+ * one retrace wait for both callers. */
+int uc_engine_retrace(const struct uc_io *io)
+{
+    uint64_t start=io->now(io->ctx);bool outside=false;
+    for(unsigned i=0;i<UC_POLL_LIMIT;i++) {
+        uint8_t value=io->input_status(io->ctx);
+        if(value==255)return -EIO;
+        if(!(value&8u))outside=true;else if(outside)return 0;
+        if(io->now(io->ctx)-start>=80000)return -ETIMEDOUT;
+    }
+    return -ETIMEDOUT;
+}
+static int wait_vblank(void *ctx)
+{
+    struct uc_engine *e=ctx;
+    if(!e->active || e->quarantined || !e->io.input_status)return -EOPNOTSUPP;
+    return uc_engine_retrace(&e->io);
+}
+static int flip(void *ctx,uint32_t row,bool wait)
+{
+    struct uc_engine *e=ctx;
+    if(!e->active || e->quarantined || !valid(e))return -EIO;
+    uint64_t base=(uint64_t)row*e->fb->pitch;
+    if((base&1u) || base>=(e->early_cle266 ? 0x2000000ull : 0x40000000ull) ||
+       (row && (row<e->resident_first || (uint64_t)row+e->fb->height>e->resident_end)))return -EINVAL;
+    int err=sync_engine(e);if(err)return err;
+    scanout(e,row);
+    return wait?wait_vblank(e):0;
+}
 int uc_engine_init(struct uc_engine *e, const struct fb_device *fb, const struct uc_io *io,
                    uint8_t *scratch, uint32_t offset)
 {
@@ -260,7 +312,8 @@ int uc_engine_init(struct uc_engine *e, const struct fb_device *fb, const struct
     *e=(struct uc_engine){.io=*io,.fb=fb,.generation=fb->generation,.reason="pending"};
     e->ops=(struct accel_ops){.ctx=e,.sync=sync_engine,.copy_rect=copy,.fill_rect=fill,
         .cursor_set=cursor_set,.cursor_move=cursor_move,.cursor_show=cursor_show,
-        .stop=stop,.capabilities=caps,.cpu_ready=cpu_ready,.set_pause=set_pause,.cursor_off=cursor_off};
+        .stop=stop,.capabilities=caps,.cpu_ready=cpu_ready,.set_pause=set_pause,.cursor_off=cursor_off,
+        .flip=flip,.wait_vblank=wait_vblank,.panic_home=scanout_home};
     if (!valid(e)) return -ENODEV;
     if (!fb->present || !fb->mapped || (fb->bpp!=16 && fb->bpp!=32) ||
         !fb->width || !fb->height || fb->width>4096 || fb->height>4096 ||

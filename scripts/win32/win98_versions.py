@@ -7,8 +7,9 @@ advpack check, DirectX checks of ddraw.dll). The CiukiOS builtins carried
 0.0.0.0, so every installer saw an absent or ancient system and tried to
 replace protected files. Each builtin now carries the version Windows 98
 Second Edition (4.10.2222 A) reports for that file, with DirectX at the
-level CiukiOS implements (7.0a, 4.07.00.0716, the value of
-HKLM\\Software\\Microsoft\\DirectX\\Version, sdk/win32/upper/dsetup.c).
+level CiukiOS implements (sdk/win32/include/w32/dxlevel.h, the value of
+HKLM\\Software\\Microsoft\\DirectX\\Version and DirectXSetupGetVersion;
+7.0a, 4.07.00.0716, when this table was written).
 These are compatibility numbers, like GetVersionEx's 4.10.2222; the product
 identity in the string table stays CiukiOS (CompanyName/ProductName are
 never changed here).
@@ -35,8 +36,13 @@ A DLL that is not in the table keeps its builder's own version.
 # SPDX-License-Identifier: LGPL-2.1-or-later
 import re
 
+from scripts.win32 import dx_level
+
 W98SE = (4, 10, 0, 2222)
-DIRECTX = (4, 7, 0, 716)          # DirectX 7.0a, the level CiukiOS implements
+# fx-d3d89: the DirectX level CiukiOS implements, from its one definition
+# (sdk/win32/include/w32/dxlevel.h, read by dx_level.py): the DirectX DLLs'
+# versions follow the declared level instead of a second copy of it.
+DIRECTX = tuple(dx_level.level()[k] for k in ('major', 'minor', 'build', 'revision'))
 IE5 = (5, 0, 2614, 3500)          # Internet Explorer 5.0 as shipped with 98 SE
 MULTIMEDIA = (4, 3, 0, 1998)
 

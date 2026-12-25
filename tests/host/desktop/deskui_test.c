@@ -338,6 +338,11 @@ int main(int argc, char **argv)
     list->view = DU_LIST; assert(du_list_page(list) == 8);
     list->active = 2; assert(du_list_target(list, DU_KEY_RIGHT) == 10 && du_list_target(list, DU_KEY_END) == 11);
     list->view = DU_DETAILS; list->active = 0;
+    /* fx-explorerkeys round 2: Details has no item left or right and an empty list has none at all, so those keys are
+     * not the list's: du_list_key leaves them to the application (DU_EV_KEY), as before the round 1 navigation rules.
+     * An edge key that has an item to keep (Up on the first row) stays the list's. */
+    assert(du_list_target(list, DU_KEY_LEFT) == -1 && du_list_target(list, DU_KEY_RIGHT) == -1 && du_list_target(list, DU_KEY_UP) == 0);
+    list->count = 0; assert(du_list_target(list, DU_KEY_DOWN) == -1 && du_list_target(list, DU_KEY_END) == -1); list->count = 12;
 
     /* Button: press/release inside activates; release outside does not. */
     click(20, 40, 1); assert(last()->type == DU_EV_ACTIVATE && last()->id == 1);

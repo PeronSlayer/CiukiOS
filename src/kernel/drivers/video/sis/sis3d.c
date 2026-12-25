@@ -71,11 +71,19 @@ uint32_t sis3d_texture_bytes(const struct render3d_resource *r)
     if (!r || !r->levels || sis3d_mip_layout(r,r->levels-1,&l)) return 0;
     return (l.offset+l.pitch*l.height+4095)&~4095u;
 }
+/* fx-gpuhist round 25 (lead decision 3): every desktop sis_mode_supported
+ * admits, R5G6B5 at 16 bpp and XRGB8888 at 32 bpp, as Mesa 7.11.2 sis
+ * (sis_screen.c sisInitScreen -> sisFillInModes(psp, bytesPerPixel * 8):
+ * GL_UNSIGNED_SHORT_5_6_5 visuals at 16 bpp, 8888 otherwise; sis_context.c
+ * sisCreateContext "support ARGB8888 and RGB565") and xf86-video-sis 0.12.0
+ * sis_dri.c (bytesPerPixel = (bitsPerPixel + 7) / 8) drive the 300 at either
+ * depth. The required bytes stay those of the ARGB8888 qualification
+ * surfaces, the larger of the two. */
 int sis3d_mode_heap(const struct sis_engine *s,const struct fb_device *fb,uint32_t vram,
                     struct render3d_extent *heap,uint32_t *required)
 {
     if (!s || !fb || !heap || !required || s->generation!=SIS_300 || !sis_mode_supported(fb) ||
-        fb->bpp!=32 || fb->width>1024 || fb->height>1024 || fb->width<64 || fb->height<64 ||
+        fb->width>1024 || fb->height>1024 || fb->width<64 || fb->height<64 ||
         !vram || s->cursor_offset>vram || s->cursor_offset<4096) return -EOPNOTSUPP;
     uint32_t first=(fb->size+4095u)&~4095u,end=s->cursor_offset&~4095u;
     if (fb->size>UINT32_MAX-4095u || first>=end) return -ENOMEM;
@@ -532,13 +540,17 @@ static int execute(void *owner,const struct render3d_request *q,struct render3d_
     if (!e) d->failed_phase=0;
     return e;
 }
+/* fx-gpuhist round 25 (lead decision 3): the desktop's depth is 16 (R5G6B5)
+ * or 32 (XRGB8888), whichever sis_mode_supported admitted (a 5:5:5 desktop
+ * never reaches this owner: the SiS display driver refuses it, and upstream
+ * Mesa sis builds no 5:5:5 visual). */
 static bool qualified(void *owner,uint32_t generation)
 {
     const struct sis3d_device *d=owner;
     return d && d->qualified && d->minimum_passed && d->fullsize_qualified && d->perspective_qualified &&
         !d->lost && d->generation==generation && d->engine && d->engine->generation==SIS_300 &&
         d->engine->fb.generation==generation && d->engine->active && !d->engine->quarantined &&
-        sis_mode_supported(&d->engine->fb) && d->engine->fb.bpp==32 &&
+        sis_mode_supported(&d->engine->fb) &&
         d->mode_width==d->engine->fb.width && d->mode_height==d->engine->fb.height;
 }
 static int enter(void *owner)
@@ -557,6 +569,10 @@ static int idle(void *owner)
 { struct sis3d_device *d=owner; return !d->lost && d->engine->cpu_safe && !d->engine->quarantined ? 0 : -EIO; }
 static void detach(struct render3d_service *s,void *owner)
 { struct sis3d_device *d=owner; if (d && d->consumer==s) d->consumer=0; }
+static int reserve_context(void *owner)
+{ struct sis3d_device *d=owner; return d && d->reserve ? d->reserve(d->memory.ctx) : 0; }
+static void unreserve_context(void *owner)
+{ struct sis3d_device *d=owner; if (d && d->unreserve) d->unreserve(d->memory.ctx); }
 static uint32_t texture_pool_bytes(void *owner)
 { const struct sis3d_device *d=owner; return d ? d->texture_bytes : 0; }
 static void query_caps(void *owner,struct ciuki_r3d_caps *out)
@@ -581,7 +597,7 @@ const struct render3d_backend *sis3d_backend(void)
         .depth_functions=255,.alpha_functions=255,.blend_factors=15,.combine_modes=11,.filters=31,.max_pixel_work=4096};
     static const struct render3d_backend b={.drm=&sis_mesa_drm_driver,.features=SIS3D_FEATURES,.qualified=qualified,.layout=layout,
         .validate=validate,.enter=enter,.leave=leave,.execute=execute,.idle=idle,.quarantine=quarantine,
-        .attach=sis3d_owner_attach,.max_size=64,.detach=detach,.texture_pool_bytes=texture_pool_bytes,
+        .attach=sis3d_owner_attach,.reserve=reserve_context,.unreserve=unreserve_context,.max_size=64,.detach=detach,.texture_pool_bytes=texture_pool_bytes,
         .capabilities=&caps,.query_caps=query_caps,.resident_bytes=(sizeof(struct sis3d_device)+4095)&~4095u};
     return &b;
 }
@@ -1011,33 +1027,120 @@ int sis3d_mesa_transfer(struct sis3d_device *d,const struct sis_mesa_config *c,u
     uint32_t offset,void *data,uint32_t bytes,bool write)
 {
     if(!d || !qualified(d,d->generation) || !data || !bytes || bytes>65536) return -EINVAL;
-    uint32_t base,size;
+    /* fx-gpuhist round 25 (lead decision 3): a plane's offset is linear in
+     * the rows' pixel bytes (row = width * cpp, the client's view, sdk/mesa
+     * device.c spans_planes), the plane's rows are `pitch` apart. At 32 bpp
+     * and for a 4-aligned row they coincide; at 16 bpp an odd width pads each
+     * row by two bytes (Mesa 7.11.2 sis_alloc.c ALIGNMENT(w * cpp, 4)), so
+     * the address is mapped row by row (as the Unichrome owner does). */
+    uint32_t base,size,row=0,pitch=0;
     switch(region) {
     case CIUKI_DRM_TEXTURE:base=c->texture;size=c->texture_bytes;break;
-    case CIUKI_DRM_FRONT:base=c->front;size=c->color_pitch*c->height;break;
-    case CIUKI_DRM_BACK:base=c->back;size=c->color_pitch*c->height;break;
-    case CIUKI_DRM_DEPTH:base=c->depth;size=c->depth_pitch*c->height;break;
+    case CIUKI_DRM_FRONT:base=c->front;row=c->width*(c->color_bits/8);pitch=c->color_pitch;size=row*c->height;break;
+    case CIUKI_DRM_BACK:base=c->back;row=c->width*(c->color_bits/8);pitch=c->color_pitch;size=row*c->height;break;
+    case CIUKI_DRM_DEPTH:base=c->depth;row=c->width*(c->depth_bits==16?2:4);pitch=c->depth_pitch;size=row*c->height;break;
     default:return -EINVAL;
     }
     if(offset>size || bytes>size-offset) return -EINVAL;
     int e=enter(d);if(e) return e;e=wait_queue(d,0,true);d->unproved=e!=0;
     for(unsigned i=0;!e && i<bytes;) {
-        unsigned size=((offset+i)&3) || bytes-i<4?1:4;uint32_t value=0;
-        if(write) { memcpy(&value,(uint8_t *)data+i,size);d->memory.write(d->memory.ctx,base+offset+i,value,size); }
-        else { value=d->memory.read(d->memory.ctx,base+offset+i,size);memcpy((uint8_t *)data+i,&value,size); }
+        uint32_t lin=offset+i,at=base+(row?lin/row*pitch+lin%row:lin);
+        uint32_t room=row?row-lin%row:bytes-i;
+        unsigned size=(at&3) || bytes-i<4 || room<4?1:4;uint32_t value=0;
+        if(write) { memcpy(&value,(uint8_t *)data+i,size);d->memory.write(d->memory.ctx,at,value,size); }
+        else { value=d->memory.read(d->memory.ctx,at,size);memcpy((uint8_t *)data+i,&value,size); }
         i+=size;
     }
     d->engine->io.drain(d->engine->io.ctx);if(e) quarantine(d);leave(d);return e;
+}
+/* fx-gpuhist round 24 (lead decision 4): the owner's 2D copy of a client
+ * plane to the scanout, one blit per rectangle rect[i] = {source x, y in the
+ * plane, destination x, y on the screen, width, height}. The register form
+ * is Mesa 7.11.2 sis_screen.c sisCopyBuffer's per-cliprect loop (REG_SRC_ADDR,
+ * REG_SRC_PITCH with BLIT_DEPTH_16/32, REG_SRC_X_Y and REG_DST_X_Y as
+ * x << 16 | y, REG_DST_ADDR, REG_DST_PITCH_HEIGHT, REG_WIDTH_HEIGHT as
+ * h << 16 | w, REG_BLIT_CMD X/Y increment with ROP_SRC, REG_CommandQueue -1;
+ * the same fields as xf86-video-sis 0.12.0 sis300_accel.h SiSSetupSRCXY /
+ * SiSSetupDSTXY / SiSSetupRect). Here the destination is the scanout at
+ * offset 0 (DRI1's front buffer), so the source carries the window offset
+ * and the destination the screen position. The whole-surface present is the
+ * single rectangle at 0,0. count 0 is the idle and guard proof alone. */
+/* fx-gpuhist round 26 (lead decision 2): the 2D engine's blit cannot convert 16-bit layouts, so a frame of the other
+ * layout than the desktop's (mesa_owner.c decides, drm.h drm_frame_conversion) is read by the CPU and written
+ * converted onto the screen by `copy` (the owner passes drm_convert_copy with the same rectangles) instead of
+ * blitted. The CPU may read the plane only when the engine has finished rendering into it: the all-engine
+ * completion wait of every owner section (wait_queue completion, three consecutive idle reads of the 0x8240 command
+ * queue), the SiS counterpart of the X server's sync before CPU access (xorg-server 1.7.7 exa/exa.c
+ * ExaDoPrepareAccess -> exaWaitSync; xf86-video-sis 0.12.0 sis_accel.c SiSSync = sisBLTSync). A wait that fails is
+ * the engine copy's fault: unproved and quarantined. The plane is the client's private plane at `offset`,
+ * color_pitch apart (sisCopyBuffer's source), read through the owner's linear window (sis3d_device.view); the screen
+ * is only written. The same refusals as the engine copy come first (-EACCES another generation or format, -EINVAL
+ * an offset that is not a colour plane, -EOPNOTSUPP a rectangle outside the plane or the screen). */
+int sis3d_mesa_present_cpu(struct sis3d_device *d,const struct sis_mesa_config *c,const struct fb_device *fb,
+    uint32_t offset,const uint32_t (*rect)[6],unsigned count,sis3d_cpu_copy copy,void *ctx)
+{
+    if(!d || !c || !fb || !copy || fb->generation!=d->generation || fb->bpp!=c->color_bits) return -EACCES;
+    if(offset!=c->front && offset!=c->back) return -EINVAL;
+    if(!count || count>R3D_WINDOW_BOXES || !rect) return -EINVAL;
+    for(unsigned i=0;i<count;i++) {
+        const uint32_t *r=rect[i];
+        if(!r[4] || !r[5] || r[0]>c->width || r[4]>c->width-r[0] || r[1]>c->height || r[5]>c->height-r[1] ||
+           r[2]>fb->width || r[4]>fb->width-r[2] || r[3]>fb->height || r[5]>fb->height-r[3]) return -EOPNOTSUPP;
+    }
+    uint64_t bytes=(uint64_t)c->color_pitch*c->height;
+    if(!d->view || bytes>UINT32_MAX || !qualified(d,d->generation)) return -EOPNOTSUPP;
+    int e=enter(d);if(e) return e;
+    d->unproved=false;
+    e=wait_queue(d,0,true);
+    if(e) { d->unproved=true;quarantine(d);leave(d);return e; }
+    const volatile void *plane=d->view(d->memory.ctx,offset,(uint32_t)bytes);
+    e=plane ? copy(ctx,plane,c->color_pitch,bytes) : -EOPNOTSUPP;
+    d->engine->io.drain(d->engine->io.ctx);
+    leave(d);return e;
+}
+static int present_rects(struct sis3d_device *d,const struct sis_mesa_config *c,const struct fb_device *fb,
+    uint32_t offset,const uint32_t (*rect)[6],unsigned count)
+{
+    if(count>R3D_WINDOW_BOXES || (count && !rect)) return -EINVAL;
+    if(fb->pitch>65535u || fb->height>2048u || fb->width>2048u) return -EOPNOTSUPP;
+    for(unsigned i=0;i<count;i++) {
+        const uint32_t *r=rect[i];
+        if(!r[4] || !r[5] || r[0]>c->width || r[4]>c->width-r[0] || r[1]>c->height || r[5]>c->height-r[1] ||
+           r[2]>fb->width || r[4]>fb->width-r[2] || r[3]>fb->height || r[5]>fb->height-r[3]) return -EOPNOTSUPP;
+    }
+    int e=sis3d_mesa_memory(d,c,false,false);if(e || !count) return e;
+    /* Only this authenticated present builds a visible framebuffer address. */
+    struct cm_sis_pair p[R3D_WINDOW_BOXES*9];unsigned n=0;
+    for(unsigned i=0;i<count;i++) {
+        const uint32_t *r=rect[i];
+        p[n++]=(struct cm_sis_pair){0x8200,offset};
+        p[n++]=(struct cm_sis_pair){0x8204,c->color_pitch|(c->color_bits==32?0xc0000000u:0x80000000u)};
+        p[n++]=(struct cm_sis_pair){0x8208,(r[0]<<16)|r[1]};
+        p[n++]=(struct cm_sis_pair){0x820c,(r[2]<<16)|r[3]};
+        p[n++]=(struct cm_sis_pair){0x8210,0};
+        p[n++]=(struct cm_sis_pair){0x8214,(fb->height<<16)|fb->pitch};
+        p[n++]=(struct cm_sis_pair){0x8218,(r[5]<<16)|r[4]};
+        p[n++]=(struct cm_sis_pair){0x823c,0x3cc00};
+        p[n++]=(struct cm_sis_pair){0x8240,UINT32_MAX};
+    }
+    return sis3d_mesa_submit(d,p,n);
 }
 int sis3d_mesa_present(struct sis3d_device *d,const struct sis_mesa_config *c,const struct fb_device *fb)
 {
     if(!d || !fb || fb->generation!=d->generation || fb->bpp!=c->color_bits ||
         fb->width<c->width || fb->height<c->height) return -EINVAL;
-    int e=sis3d_mesa_memory(d,c,false,false);if(e) return e;
-    /* Only this authenticated present builds a visible framebuffer address. */
-    struct cm_sis_pair p[]={
-        {0x8200,c->front},{0x8204,c->color_pitch|(c->color_bits==32?0xc0000000u:0x80000000u)},
-        {0x8208,0},{0x820c,0},{0x8210,0},{0x8214,(fb->height<<16)|fb->pitch},
-        {0x8218,(c->height<<16)|c->width},{0x823c,0x3cc00},{0x8240,UINT32_MAX}};
-    return sis3d_mesa_submit(d,p,ARRAY_SIZE(p));
+    const uint32_t rect[1][6]={{0,0,0,0,c->width,c->height}};
+    return present_rects(d,c,fb,c->front,rect,1);
+}
+/* fx-gpuhist round 24: the windowed swap's copy (mesa_owner.c present_window
+ * admits the boxes, drm_window_boxes_check, and translates them,
+ * drm_window_rects). A screen of another generation or format is refused
+ * before any access (-EACCES), an offset that is not the client's front or
+ * back plane too (-EINVAL). */
+int sis3d_mesa_present_rects(struct sis3d_device *d,const struct sis_mesa_config *c,const struct fb_device *fb,
+    uint32_t offset,const uint32_t (*rect)[6],unsigned count)
+{
+    if(!d || !c || !fb || fb->generation!=d->generation || fb->bpp!=c->color_bits) return -EACCES;
+    if(offset!=c->front && offset!=c->back) return -EINVAL;
+    return present_rects(d,c,fb,offset,rect,count);
 }

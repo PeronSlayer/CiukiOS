@@ -10,10 +10,12 @@
  * the Install action of the "Ready to install" page (st_install). */
 #ifndef CIUKI_SETUP_APP_H
 #define CIUKI_SETUP_APP_H
+#include "../../sdk/private/setup_copy.h"
 #include "../libdeskui/deskui.h"
 #include "../libdeskui/textarea.h"
 #include "setup_txn.h"
 #include "report_link.h"
+#include "../hwreport/upload.h"
 #include <ciuki/abi.h>
 #include <ciuki/tzdata.h>
 #include <ciuki/tzdefault.h>
@@ -27,7 +29,6 @@ struct acct_io; /* apps/accounts/adapter.h: protected store I/O of the repair ta
 #define ST_BACKGROUND 0x0a3d62u        /* mockup wallpaper colour */
 #define ST_SIDEBAR 0x1b2a5au
 #define ST_PORTRAIT 132                /* sidebar portrait (nearest-neighbour from 256) */
-#define ST_LICENCES_MAX 256
 #define ST_TEXT_BYTES (256u * 1024u)   /* licence/report viewer buffer, allocated once */
 #define ST_FILE_BYTES (64u * 1024u)    /* answer file, INDEX.TXT, rescue copies */
 #define ST_REPORT_BYTES 8192u
@@ -63,6 +64,7 @@ struct st_disk {
     uint8_t fingerprint[32];
     unsigned part_count; struct st_part parts[ST_PARTS];
     uint8_t occupied;                     /* any partition or filesystem, including an unpartitioned volume */
+    uint32_t controller, hardware, channel;
     uint8_t installable; char refusal[64]; /* libdisk's reason when not installable */
     uint8_t install; char release[65];    /* SETUP.STATE on its first volume */
 };
@@ -70,8 +72,15 @@ struct st_volume { char letter; uint8_t usb, writable; char label[33], fs[8]; };
 struct st_cd { uint8_t present, ready, slot, unit; char model[41]; uint32_t generation; };
 struct st_size { uint64_t bytes, alloc_bytes; uint32_t files; uint8_t known; };
 
-/* fx-testerlogs round 4: progress and Cancel of a publication (publish_file). */
-struct st_write_progress { void *ctx; void (*step)(void *, uint64_t done, uint64_t total); volatile int *cancel; };
+/* Publication progress runs on the calling/input thread, including repeated
+ * steps during final I/O waits. Cancel before the rename keeps the old ZIP;
+ * a rename already started returns its actual commit result. */
+enum st_write_stage { ST_WRITE_SAVING, ST_WRITE_SYNCING, ST_WRITE_PUBLISHING };
+struct st_write_progress {
+    void *ctx;
+    void (*step)(void *, enum st_write_stage, uint64_t done, uint64_t total);
+    volatile int *cancel;
+};
 struct st_host {
     void *ctx;
     uint64_t (*monotonic)(void *);                                        /* ns */
@@ -90,9 +99,12 @@ struct st_host {
     int (*catalogue)(void *, struct st_size sizes[SETUP_COMP_COUNT]);
     int (*release)(void *, char *out, size_t cap);
     int (*read_file)(void *, const char *path, char *buf, size_t cap, size_t *length); /* -EFBIG: too big */
+    int (*file_status)(void *, const char *path); /* stat: 0 exists, negative errno otherwise */
     int (*write_file)(void *, const char *path, const char *buf, size_t length);      /* USB only */
     /* fx-testerlogs round 3: copy_file and make_dir (the raw dated rescue
      * copy's) are retired with st_rescue_copy; no unfiltered log export. */
+    /* names=NULL, cap=0 counts entries; otherwise returns the complete list
+     * or -EOVERFLOW, never a successful truncated inventory. */
     int (*list_dir)(void *, const char *path, char (*names)[64], unsigned cap);
     /* Runs /Programs/hwreport headless (--rescue --text-fd=3) and returns the
      * report text it produced (report_link.h). 0 with the text in buffer and
@@ -105,7 +117,7 @@ struct st_host {
     int (*reboot)(void *);
     int (*power_off)(void *);
     int (*power_status)(void *, struct ciuki_power_status *);            /* call 73 STATUS, read-only */
-    char (*dest_letter)(void *);                                          /* published destination */
+    char (*dest_letter)(void *, unsigned disk);                                          /* published destination */
     const uint32_t *portrait;                                             /* 256x256 XRGB or NULL */
     /* sec-user-02: kernel entropy (all bytes or -errno, never a fallback) for
      * password salts, and the protected /System/Security store of an
@@ -134,6 +146,9 @@ struct st_host {
     /* fx-testerlogs round 2 (review finding 9): read-only raw sectors of
      * ATA disk `disk` (slot * 2 + unit), absolute LBA; never writes. */
     int (*read_sectors)(void *, unsigned disk, uint64_t lba, uint32_t count, void *buf);
+    /* Open Rescue collector only, after successful USB publication. */
+    void (*upload_log)(void *, const void *, size_t, const char *, volatile int *,
+                       void (*tick)(void *), void *, struct hr_upload_result *);
 };
 /* fx-bc-st2: System Recovery (recovery.c; engine apps/sysrecovery/recovery_offline.c). */
 struct st_recovery_set { char letter; char path[SR_PATH]; struct sr_manifest manifest; uint64_t bytes; int64_t modified; };
@@ -173,7 +188,7 @@ struct st_repair {
 
 struct st_hw_row { uint8_t mark; char name[20]; char text[200]; char shown[240]; };   /* fx-l10n: text stays English for the report, shown is the UI language */
 struct st_line { const char *text; uint8_t entry, font, mark; uint32_t ink; int y, h; };
-struct st_view { struct st_line lines[384]; unsigned count; int scroll, content, selected, dragging, grab; struct du_rect box; int id; };
+struct st_view { struct st_line local[384], *lines; unsigned count, capacity; int scroll, content, selected, dragging, grab; struct du_rect box; int id; };
 
 struct st_app {
     struct du_ui *ui;
@@ -197,8 +212,10 @@ struct st_app {
     struct ciuki_display_info display; int display_ok;
     unsigned fb_w, fb_h, fb_bpp; int fb_ok;
     struct ciuki_net_state net; int net_ok;
+    uint64_t net_refresh_at;
     uint64_t mem_kib; int mem_ok;
-    struct st_disk disks[4]; int disk_count;
+    struct st_disk disks[16]; int disk_count;
+    unsigned selected_disk;
     struct st_volume volumes[26]; int volume_count;
     struct st_cd cd; int cd_ok;
     struct st_size sizes[SETUP_COMP_COUNT]; int sizes_ok;
@@ -211,14 +228,17 @@ struct st_app {
     int tz_chosen;                      /* G1: the user picked the zone (no locale default) */
     char clock_text[24]; int clock_edited; int64_t clock_shown;
     char status_line[96];
-    char licence_names[ST_LICENCES_MAX][64]; char licence_labels[ST_LICENCES_MAX][96]; unsigned licence_count;
+    char (*licence_names)[64], (*licence_labels)[96]; unsigned licence_count, licence_capacity;
+    struct st_line *licence_lines; /* inventory-sized storage for the licence page */
     struct st_view view;                    /* licence, summary, rescue, report lists */
     char pool[ST_POOL_BYTES]; size_t pool_used;
     struct du_textarea text; int text_ready; char text_title[96];
     char *file;                             /* ST_FILE_BYTES, allocated once */
     /* copy */
     struct setup_progress progress; char step[260];
-    unsigned execute_calls; int executing, cancel, cancel_asked, copy_row_system, copy_row_programs;
+    uint32_t verified_files;
+    struct st_copy_status copy;
+    unsigned execute_calls; int executing, cancel, cancel_asked;
     struct setup_error error; int error_valid; int failed_class;
     unsigned tip; uint64_t tip_deadline, last_frame;
     /* modal callbacks during execute */
@@ -226,6 +246,7 @@ struct st_app {
     /* layout of the current page (pages.c) and the open drop-down list */
     struct du_rect r[24];
     const char *warning, *adapter; int adapter_none;
+    char adapter_text[320];
     int popup, popup_sel, popup_top;
     /* restart */
     uint64_t countdown_deadline, eject_deadline; int restart_state;
@@ -239,6 +260,9 @@ struct st_app {
     /* fx-testerlogs round 3 (P2-12): a Rescue log collection is running
      * (the page's Collect button reads Cancel, Esc cancels too). */
     int collecting; volatile int collect_cancel;
+    int upload_disabled, upload_requested, upload_result_valid;
+    char upload_description[DU_TEXT_MAX];
+    struct hr_upload_result upload_result;
 };
 
 /* app.c */
@@ -268,7 +292,9 @@ enum {
     ST_ID_LANG_EN = 90, ST_ID_LANG_IT,     /* fx-l10n: the Welcome page language choice */
     ST_ID_RECOVERY = 92, ST_ID_RECOVERY_RUN, /* fx-bc-st2: System Recovery */
     ST_ID_RECOVERY_SET = 110,              /* + set index (4) */
+    ST_ID_DISK_PREV = 120, ST_ID_DISK_NEXT,
     ST_ID_RECOVERY_TARGET = 114,           /* + installation index (4) */
+    ST_ID_UPLOAD = 118, ST_ID_UPLOAD_DESCRIPTION,
     ST_DLG_EXIT = 100, ST_DLG_HELP, ST_DLG_ERROR, ST_DLG_CANCEL, ST_DLG_MESSAGE, ST_DLG_PREPARE, ST_DLG_SHUTDOWN,
     ST_DLG_POWER, ST_DLG_REPAIR, ST_DLG_RECOVERY, ST_DLG_COLLECT
 };
@@ -291,9 +317,14 @@ void st_components_defaults(struct st_app *);
 void st_inventory(struct st_app *);
 void st_hw_evaluate(struct st_app *);
 const char *st_stop_code(enum st_stop);
+const struct st_disk *st_selected_disk(const struct st_app *);
 void st_disk_size(char *out, size_t cap, uint64_t bytes);
+/* fx-vmpolish round 2: why Setup refuses the disk, in the chosen language
+ * (libdisk's reason is English; HARDWARE.TXT keeps it as is). Never empty. */
+const char *st_refusal_text(const struct st_disk *);
 const char *st_part_name(uint8_t type);
 void st_disk_contents(const struct st_disk *, char *out, size_t cap);
+void st_network_refresh(struct st_app *);
 /* catalog.c */
 struct st_component { uint32_t bit; const char *id, *label; uint32_t requires; };
 extern const struct st_component st_components[SETUP_COMP_COUNT];
@@ -312,6 +343,8 @@ int64_t st_clock_basis(struct st_app *, int64_t utc);
 extern const char *const st_tips[]; extern const unsigned st_tip_count;
 int st_zone_index(int minutes);   /* first bundled zone with this standard offset */
 uint64_t st_required_estimate(const struct st_app *, uint32_t components);
+uint32_t st_components_available(const struct st_app *);
+uint32_t st_components_select(const struct st_app *, uint32_t);
 uint64_t st_partition_sectors(uint64_t capacity);
 const char *st_error_title(enum setup_error_class);
 const char *st_error_text(enum setup_error_class);
@@ -349,6 +382,7 @@ void st_rescue_free(struct st_rescue_job *);
 int st_rescue_collect(struct st_app *, char *result, size_t cap);
 /* Show a complete, partial or failed collection result; no disk/network I/O. */
 void st_rescue_result(struct st_app *, const char *result, int error);
+void st_rescue_upload(struct st_app *, const void *, size_t);
 /* The f9-07 Hardware Report of this computer into a->link_text (0), or a
  * negative errno with `reason` and a->link_length 0 (report_link.h reasons). */
 int st_rescue_report_fetch(struct st_app *, char reason[ST_LINK_REASON]);

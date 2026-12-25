@@ -23,6 +23,37 @@
 #define CHAINCACHE_PATHS
 #include "../win32/kernel32_files.c"
 #include <time.h>
+#include <errno.h>
+#include <stdatomic.h>
+#include <ciuki/system_settings.h>
+static struct system_perf vcache_policy;
+const struct system_perf *system_performance(void) { return &vcache_policy; }
+static uint64_t foreground_barriers;
+void cache_barrier_observer(uint32_t ms,uint64_t bytes,int error) {
+    (void)ms; (void)bytes; (void)error; foreground_barriers++;
+}
+static atomic_bool writer_stop;
+static _Thread_local bool measuring_worker;
+static atomic_uint worker_checkpoints;
+static int (*model_write)(struct blkdev *,uint64_t,uint32_t,const void *);
+static int (*model_flush)(struct blkdev *);
+static void model_wait(uint64_t ns) {
+    struct timespec left={(time_t)(ns/1000000000u),(long)(ns%1000000000u)};
+    while (nanosleep(&left,&left)) CHECK(errno==EINTR);
+}
+static int timed_write(struct blkdev *d,uint64_t lba,uint32_t count,const void *buf) {
+    model_wait((uint64_t)count*10000u); return model_write(d,lba,count,buf);
+}
+static int timed_flush(struct blkdev *d) { model_wait(2000000u); return model_flush(d); }
+void cache_checkpoint_observer(void) { if (measuring_worker) atomic_fetch_add(&worker_checkpoints,1); }
+static void *lazy_writer(void *unused) {
+    (void)unused; measuring_worker=true;
+    while (!atomic_load(&writer_stop)) {
+        CHECK(!cache_writeback_tick(&cache,fs_now_ms()));
+        cache_writer_wait(&cache,10);
+    }
+    return 0;
+}
 /* Directory sectors read: one per 16 slots of a pass (walk_read), one per
  * slot a mutation reads or rewrites (dir_read, dir_write). */
 static uint64_t dir_reads;
@@ -145,7 +176,19 @@ static void wise_pattern(uint32_t user) {
           !path_request(dir_path, W32_F_MKDIR));
     uint32_t dir = directory_of("PYTHON22\\Doc\\lib");
     unsigned first = model_count; uint8_t body[300];
-    uint64_t total = 0, worst = 0, worst_sectors = 0, pass_total = 0; unsigned worst_at = 0; double start = now_ms(), move_ms = 0;
+    CHECK(!fat_commit(&volumes[0]));
+    bool timed=getenv("VCACHE_IO_MODEL") && !strcmp(getenv("VCACHE_IO_MODEL"),"timed");
+    if (timed) {
+        model_write=disk[0].dev.write;model_flush=disk[0].dev.flush;
+        disk[0].dev.write=timed_write;disk[0].dev.flush=timed_flush;
+    }
+    uint64_t barriers_before=foreground_barriers, checkpoints_before=0;
+    for (unsigned i=0;i<CACHE_DEVICES;i++) checkpoints_before+=cache.devices[i].checkpoints;
+    unsigned writes_before=disk[0].writes, flushes_before=disk[0].flush_calls;
+    pthread_t worker; atomic_store(&writer_stop,false); cache.writer_online=true;
+    CHECK(!pthread_create(&worker,0,lazy_writer,0));
+    uint64_t total = 0, worst = 0, worst_sectors = 0, pass_total = 0, rename_barriers = 0;
+    unsigned worst_at = 0, fenced_moves = 0; double start = now_ms(), move_ms = 0;
     for (unsigned i = 0; i < DOC_FILES; i++) {
         char name[64], from[160], to[160]; doc_name(i, name);
         snprintf(from, sizeof(from), "%s\\~GLH%04x.TMP", dir_path, i + 2);
@@ -155,12 +198,38 @@ static void wise_pattern(uint32_t user) {
         for (unsigned k = 0; k < sizeof(body); k++) body[k] = (uint8_t)(i * 13u + k);
         CHECK(!ua_write(client->memory, user, body, sizeof(body)));
         CHECK(w32((struct ciuki_w32_file_args){.action = W32_F_WRITE, .handle = a.result, .buffer = user, .bytes = sizeof(body)}).result == sizeof(body));
+        struct ciuki_w32_file_info stamp={.write_date=0x5d7b,.write_time=0x6000};
+        CHECK(!ua_write(client->memory,user,&stamp,sizeof(stamp)));
+        CHECK(!w32((struct ciuki_w32_file_args){.action=W32_F_TIMES,.handle=a.result,.flags=4,
+                    .buffer=user,.bytes=sizeof(stamp)}).error);
+        put_path(USER,from);
+        CHECK(!w32((struct ciuki_w32_file_args){.action=W32_F_ATTR,.path=USER,.flags=0x20}).error);
         close_handle(a.result);
         struct model *m = model_add(name, 0);
-        uint64_t sectors = directory_sectors(dir), before = dir_reads; double t = now_ms();
+        struct fat_entry journal;
+        int journal_status=fat_lookup(&volumes[0],volumes[0].root,"CIUKIDF.LOG",&journal);
+        CHECK(!journal_status || journal_status==-FS_ENOENT);
+        bool journal_missing=journal_status==-FS_ENOENT;
+        uint64_t sectors = directory_sectors(dir), before = dir_reads, barriers = foreground_barriers; double t = now_ms();
         CHECK(!move_request(from, to));
+        uint64_t fences=foreground_barriers-barriers; rename_barriers+=fences;
+        if (fences) {
+            fenced_moves++;
+            /* R2 old-or-new recovery requires hard redo fences for a
+             * multi-sector ownership move. Bound that work, including the
+             * first fixed-size log allocation, without permitting ordinary
+             * create/write/close to become synchronous. */
+            /* In write-through mode even in-place moves have a fence, so
+             * the first fenced move need not allocate the redo log. */
+            if (!baseline) CHECK(fences<=(journal_missing ? 128u : 32u));
+        }
         move_ms += now_ms() - t;
         uint64_t cost = dir_reads - before;
+        if (!baseline && fences>32u) {
+            CHECK(journal_missing);
+            CHECK(!fat_lookup(&volumes[0],volumes[0].root,"CIUKIDF.LOG",&journal));
+            CHECK(journal.size==11u*512u);
+        }
         total += cost; pass_total += sectors;
         /* worst in directory passes, not in absolute reads */
         if (cost * worst_sectors >= worst * sectors) { worst = cost; worst_sectors = sectors; worst_at = i; }
@@ -170,14 +239,43 @@ static void wise_pattern(uint32_t user) {
             CHECK(!"fx-instwin32: MoveFile reads more than a constant number of directory passes");
         }
     }
+    CHECK(!fat_commit(&volumes[0]));
+    atomic_store(&writer_stop,true); cache_writer_kick(&cache); CHECK(!pthread_join(worker,0));
+    cache.writer_online=false;
     double elapsed = now_ms() - start;
+    if (timed) { disk[0].dev.write=model_write;disk[0].dev.flush=model_flush; }
+    uint64_t checkpoints=0;
+    for (unsigned i=0;i<CACHE_DEVICES;i++) checkpoints+=cache.devices[i].checkpoints;
+    checkpoints-=checkpoints_before;
+    printf("VCACHE wise files=%u mode=%s io_model=%s foreground_barriers=%llu checkpoints=%llu flush_commands=%u "
+           "worker_checkpoints=%u transport_bytes=%llu dirty_peak=%u phase_peak=%u data_bytes=%u pool_bytes=%u hash_bytes=%u dirty_budget=%u modeled_ms=%.2f wall_ms=%.2f\n",
+           DOC_FILES,baseline ? "before" : vcache_policy.disable_write_behind ? "disabled" : "enabled",
+           timed ? "timed" : "counted",
+           (unsigned long long)(foreground_barriers-barriers_before),(unsigned long long)checkpoints,
+           disk[0].flush_calls-flushes_before,atomic_load(&worker_checkpoints),(unsigned long long)(disk[0].writes-writes_before)*512,
+           cache.dirty_peak,cache.phase_peak,cache.data_pages*4096,(cache.data_pages+cache.meta_pages+cache.workspace_pages+cache.writeback_pages)*4096,
+           cache.hash_pages*4096,cache.dirty_budget,(disk[0].flush_calls-flushes_before)*2.0+(disk[0].writes-writes_before)*0.01,elapsed);
+    printf("VCACHE namespace redo fenced_moves=%u rename_barriers=%llu ordinary_barriers=%llu\n",
+           fenced_moves,(unsigned long long)rename_barriers,
+           (unsigned long long)(foreground_barriers-barriers_before-rename_barriers));
+    if (!baseline && !vcache_policy.disable_write_behind) CHECK(foreground_barriers-barriers_before-rename_barriers==1);
+    CHECK(!cache.phase_bytes && !cache.dirty_bytes);
+    /* Discard volatile device/cache state: check all aliases and all bytes
+     * against the model after the explicit frontier, never via dirty hits. */
+    fake_power_loss(&disk[0]); cache_invalidate(&cache,&disk[0].dev,false);
     printf("W32ALIAS pattern=wise-temp-rename files=%u directory_sectors=%u move_dir_sector_reads=%llu passes_per_move=%.2f "
            "worst_move=%u worst_move_passes=%.1f move_ms=%.0f elapsed_ms=%.0f\n",
            DOC_FILES, directory_sectors(dir), (unsigned long long)total, (double)total / (double)pass_total, worst_at,
            (double)worst / (double)worst_sectors, move_ms, elapsed);
     if (!baseline) CHECK(total <= (uint64_t)MOVE_PASSES * pass_total);
     /* Every file under its long name, with the modelled alias and its bytes. */
-    for (unsigned i = first; i < model_count; i++) expect_alias(dir, &model[i]);
+    for (unsigned i = first; i < model_count; i++) {
+        expect_alias(dir,&model[i]);
+        struct fat_entry entry; size_t got; uint8_t bytes[300];
+        CHECK(!fat_lookup(&volumes[0],dir,model[i].name,&entry));
+        CHECK(!fat_read(&volumes[0],&entry,0,bytes,sizeof(bytes),&got) && got==sizeof(bytes));
+        for (unsigned k=0;k<sizeof(bytes);k++) CHECK(bytes[k]==(uint8_t)((i-first)*13u+k));
+    }
     char last[64], path[160]; doc_name(DOC_FILES - 1, last); snprintf(path, sizeof(path), "%s\\%s", dir_path, last);
     struct ciuki_w32_file_args a = open_request(path, 0x80000000u, 7, 3); CHECK(a.result && !a.error);
     CHECK(w32((struct ciuki_w32_file_args){.action = W32_F_READ, .handle = a.result, .buffer = user, .bytes = 4096}).result == sizeof(body));
@@ -275,8 +373,10 @@ static void many_tails(unsigned held, unsigned gap) {
 }
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
-    CHECK(argc == 4 || (argc == 5 && !strcmp(argv[4], "--baseline")));
-    baseline = argc == 5; /* report only: the code before fx-instwin32 exceeds the bounds */
+    CHECK(argc == 4 || (argc == 5 && (!strcmp(argv[4],"--baseline") || !strcmp(argv[4],"--write-through"))));
+    baseline = argc == 5 && !strcmp(argv[4],"--baseline");
+    vcache_policy=system_perf_default();
+    vcache_policy.disable_write_behind=argc==5 && !strcmp(argv[4],"--write-through"); /* report only: the code before fx-instwin32 exceeds the bounds */
     unsigned held = (unsigned)strtoul(argv[2], 0, 10), gap = (unsigned)strtoul(argv[3], 0, 10);
     ram = calloc(HOST_PAGES, PAGE_SIZE); CHECK(ram); controller.state = T_RUNNING; g_current = &controller; proc_init();
     CHECK(!fake_open(&disk[0], argv[1])); CHECK(!cache_init(&cache, 32u * 1024u * 1024u)); vfs_init(&vfs);

@@ -11,6 +11,26 @@
 #define LDRM_LOCK_DEPTH 64u
 #define LDRM_RECORDS 512u
 
+/* Firmware snapshot established before probe and retained through remove
+ * and every quarantined callback. A failed allocation refuses binding. */
+int ldrm_dmi_setup(void);
+void ldrm_dmi_release(void);
+/* fx-intelops final round (acpi.c): one queued ACPI event through the
+ * modules' notifier chain (false: none queued); what a module left at its
+ * unbind (firmware mappings, notifiers); the queue's counters. */
+bool ldrm_acpi_deliver(void);
+void ldrm_acpi_release(void);
+void ldrm_acpi_stats(unsigned *queued, unsigned *delivered, unsigned *dropped, unsigned *vetoed);
+/* fx-intelops round 2, addendum 2 (backlight.c): the queued brightness
+ * request on the published class device (false: none applied; run_deferred,
+ * no lock held); a binding quarantined or lost (its published device takes
+ * no more requests); what a module left registered at its unbind; the
+ * counters. */
+bool ldrm_backlight_apply(void);
+void ldrm_backlight_lost(const struct linuxdrm_device *);
+void ldrm_backlight_release(const struct linuxdrm_device *);
+void ldrm_backlight_stats(unsigned *applied, unsigned *replaced);
+
 /* An entry frame (linuxdrm.h header comment). The seam function keeps it
  * on its stack and calls __builtin_setjmp(frame.jmp) right after
  * ldrm_enter; BUG() and a hung untimed wait unwind to the innermost frame,
@@ -28,6 +48,8 @@ struct ldrm_frame {
     uintptr_t arg_user;
     void *arg_kernel;
     uint32_t arg_bytes;
+    struct linuxdrm_file *implicit_file;
+    const struct linuxdrm_file_mapper *file_mapper;
     /* Round 3: an interrupt frame (linuxdrm_irq, a polled handler run):
      * its leave runs only the irq work it queued, never timers, work
      * items or RCU callbacks, and its unwind keeps the thread's state. */
@@ -35,6 +57,10 @@ struct ldrm_frame {
     int saved_running_deferred, saved_running_irq_work;
     void (*operation_end)(void *, int);
     void *operation_ctx;
+    /* fx-gpunv A9 (linuxdrm_wait_vblank): 1 or 2 while this frame runs a
+     * WGL client's DRM_IOCTL_WAIT_VBLANK whose caller sleeps outside the
+     * service reservation (ldrm_wait_restart). 0 for every other frame. */
+    int restart;
 };
 
 struct linuxdrm_device {
@@ -71,6 +97,11 @@ int ldrm_kms_bind(struct linuxdrm_device *);
 int ldrm_kms_ioctl_refused(const struct linuxdrm_device *, uint32_t cmd, const void *argument);
 void ldrm_kms_unbind(struct linuxdrm_device *);
 void ldrm_kms_hotplug(struct drm_device *, uint32_t connector_id);
+/* fx-gpunv A9 (kms.c): drm_wait_vblank_ioctl on the in-kernel display
+ * client's file, in one frame with the given restart mode
+ * (linuxdrm_wait_vblank); -ENODEV without that client. */
+union drm_wait_vblank;
+int ldrm_kms_wait_vblank(struct linuxdrm_device *, union drm_wait_vblank *, int restart);
 
 struct linuxdrm_file {
     struct linuxdrm_device *device;
@@ -78,6 +109,9 @@ struct linuxdrm_file {
     struct file file;
     struct inode inode;
     unsigned mappings;                  /* round 4: live linuxdrm_map mappings (each holds the file) */
+    /* fx-drmrender: opened with LINUXDRM_OPEN_RENDER_ONLY (linuxdrm.h): a
+     * CiukiOS render client, answered by the upstream permission alone. */
+    int render_only;
 };
 
 struct ldrm_state {
@@ -91,6 +125,8 @@ struct ldrm_state {
     uintptr_t arg_user;
     void *arg_kernel;
     uint32_t arg_bytes;
+    struct linuxdrm_file *implicit_file;
+    const struct linuxdrm_file_mapper *file_mapper;
     /* Held locks, innermost last (the unwind releases the frame's). */
     struct spinlock *locks[LDRM_LOCK_DEPTH];
     unsigned nlocks;
@@ -127,9 +163,11 @@ void ldrm_leave(struct ldrm_frame *);
 void ldrm_leave_quiet(struct ldrm_frame *);
 bool ldrm_callbacks_pending(void);
 bool ldrm_memory_callbacks_pending(void);
+unsigned ldrm_i2c_references(uint32_t lo, uint32_t hi);
+bool ldrm_i2c_callbacks_pending(void);
 int ldrm_unwound(struct ldrm_frame *);
 void ldrm_set_window(const struct linuxdrm_user *, uintptr_t arg_user, void *arg_kernel, uint32_t arg_bytes);
-void ldrm_set_pid(uint32_t pid);
+int ldrm_set_pid(uint32_t pid);
 /* fx-i915 round 8 (mem.c): the process record of `pid` (current->mm), or
  * NULL: a record exists only while the process has interval notifiers. */
 struct mm_struct *ldrm_mm_of(uint32_t pid);
@@ -164,6 +202,8 @@ int ldrm_pfn_request_caching(unsigned long pfn, int caching, int *applied);
 uint32_t ldrm_mem_converted(void);
 void ldrm_mem_unbind_check(void);
 int ldrm_revoke_mappings(struct linuxdrm_device *);
+void ldrm_revoke_file_mappings(struct address_space *, u64 offset, u64 bytes);
+bool ldrm_file_range_mapped(const struct address_space *, u64 offset, u64 bytes);
 int ldrm_agp_aperture(u64 address, size_t bytes);
 /* irq.c, firmware.c: statistics. */
 void ldrm_irq_stats(const struct linuxdrm_device *, struct linuxdrm_stats *);

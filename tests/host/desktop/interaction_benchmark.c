@@ -160,16 +160,18 @@ static void setup(struct desktop *d, const char *portrait, const char *store, co
     assert(d->hw_cursor && d->accel_caps == 3 && d->vram_first == 768 && d->vram_end == 2048);
 }
 
-/* The main loop's idle turns between frames (desktop.c: desk_accel_cache_step
- * while nothing is due), here for `ms` milliseconds of turns 1 ms apart. */
+/* Drive the main loop, including frames that finish pending composition,
+ * before using its otherwise-idle turns for offscreen-cache maintenance. */
 struct turns { uint64_t cycles, max_cycles, turns, check_px, write_px; };
 static void idle_turns(struct desktop *d, unsigned ms, struct turns *t)
 {
     for (unsigned k = 0; k < ms; k++) {
         clock_ns += 1000000ull; d->now_ns = clock_ns;
-        if (d->damage.count || d->move_damage.count || d->present_damage.count) break;
         uint64_t before_px = d->stats.cache_check_px, before_write = eng.write_px, start = ticks();
-        (void)desk_accel_cache_step(d, d->now_ns);
+        desk_animation_tick(d);
+        if (desk_frame_due(d, d->now_ns)) assert(!desk_redraw(d));
+        else if (!d->damage.count && !d->move_damage.count && !d->present_damage.count)
+            (void)desk_accel_cache_step(d, d->now_ns);
         uint64_t spent = ticks() - start;
         if (t) {
             t->cycles += spent; t->turns++;
@@ -229,9 +231,11 @@ static void report_turns(const char *theme, const char *name, const struct turns
            (unsigned long long)(model / 1000000u), (unsigned long long)(model / 10000u % 100u));
 }
 
+/* fx-integfix11: every caller passes pixel offsets (destinations, 6/3 drag steps, 22-pixel menu rows);
+ * unscaled MouseKeys motion, since fx-mouseaccel scales relative hardware counts. */
 static void motion(struct desktop *d, int dx, int dy)
 {
-    struct ciuki_input_event e = {.type = CIUKI_INPUT_MOTION, .value = dx, .value2 = dy};
+    struct ciuki_input_event e = {.type = CIUKI_INPUT_MOTION, .source = DESK_ACCESS_SOURCE, .value = dx, .value2 = dy};
     desk_input(d, &e);
 }
 static void button(struct desktop *d, int down)

@@ -27,7 +27,13 @@
  *  - a failed post frees the copy made for it (the poster keeps its block);
  *  - a 16-bit GlobalFree of an original frees its copy; a TERMINATE
  *    consumed by a 16-bit window frees the guest copies its partner left;
- *    host teardown frees every native copy still held.
+ *    host teardown frees every native copy still held;
+ *  - a message's receiver rules apply only to transfers that existed when
+ *    the message was converted (fx-hostfix round 2). A window procedure can
+ *    free the block it received (the server's hOptions after a positive ACK
+ *    to ADVISE) and post new DATA whose copy the native heap places at the
+ *    freed copy's address; matched by that address when the procedure
+ *    returns, the new DATA's copy was freed before its receiver got it.
  * WM_DROPFILES converts DROPFILES and DROPFILESTRUCT16 (Wine 10.0
  * dlls/shell.dll16/shell.c); the receiver frees with DragFinish.
  * SPDX-License-Identifier: MIT */
@@ -243,12 +249,19 @@ static void retire(struct w16ui *c,int i,int which) {
 }
 static int by_guest(struct w16ui *c,uint16_t g){for(int i=0;i<W16UI_TRANSFERS;i++)if(c->transfers[i].live && c->transfers[i].guest==g)return i;return -1;}
 static int by_native(struct w16ui *c,uintptr_t n){for(int i=0;i<W16UI_TRANSFERS;i++)if(c->transfers[i].live && c->transfers[i].native==n)return i;return -1;}
+/* Recorded at or before serial `bound` (modulo 2^32). */
+static int recorded_by(const struct w16ui_transfer *t,uint32_t bound){return (int32_t)(bound-t->serial)>=0;}
+static int by_native_bound(struct w16ui *c,uintptr_t n,uint32_t bound){
+    for(int i=0;i<W16UI_TRANSFERS;i++)if(c->transfers[i].live && c->transfers[i].native==n && recorded_by(&c->transfers[i],bound))return i;
+    return -1;
+}
 static int record(struct w16ui *c,unsigned origin,unsigned message,uint16_t guest,uintptr_t native,uintptr_t sender,uintptr_t receiver,uint16_t item,unsigned flags,struct w16ui_transfer *resources) {
     int i=slot_new(c);
     if(i<0){graphic_free(c,resources,origin==ORIGIN_GUEST);if(origin==ORIGIN_GUEST)w16ui_native_free(c,native);else w16ui_guest_free(c,guest);return w16ui_fail(c,8,"win16-transfer-ledger");}
     c->transfers[i]=*resources;
     struct w16ui_transfer *t=&c->transfers[i];t->native=native;t->sender=sender;t->receiver=receiver;t->guest=guest;t->item=item;
     t->message=(uint16_t)message;t->live=1;t->origin=(uint8_t)origin;t->flags=(uint8_t)flags;t->remote=(uint8_t)native_receiver(c,receiver);
+    t->serial=++c->dde_serial;
     return i+1;
 }
 /* Only a message crossing back to its original world keeps identity.
@@ -287,10 +300,10 @@ static int guest_handle(struct w16ui *c,uint16_t value) {
     c->ops.global_unlock(c->opaque,value);return bytes!=0;
 }
 /* The ACK of a DATA, POKE or ADVISE closes the matching transfer. */
-static int ack_match(struct w16ui *c,unsigned origin,uintptr_t sender,uintptr_t receiver,uint16_t item) {
+static int ack_match(struct w16ui *c,unsigned origin,uintptr_t sender,uintptr_t receiver,uint16_t item,uint32_t bound) {
     for(int i=0;i<W16UI_TRANSFERS;i++) {
         const struct w16ui_transfer *t=&c->transfers[i];
-        if(t->live && t->origin==origin && t->sender==sender && t->receiver==receiver && t->item==item &&
+        if(t->live && recorded_by(t,bound) && t->origin==origin && t->sender==sender && t->receiver==receiver && t->item==item &&
            (t->message==0x3e2 || t->message==0x3e5 || t->message==0x3e7))return i;
     }
     return -1;
@@ -332,7 +345,7 @@ int w16ui_dde32(struct w16ui *c,const struct w16ui_message *m,struct w16ui_call 
     if(i>=0 && c->transfers[i].message==0x3e8) {
         value=c->transfers[i].native;
         if(c->transfers[i].origin==ORIGIN_NATIVE)c->dde_ack=i+1;   /* server's ACK: copy freed once posted */
-    } else if((i=ack_match(c,ORIGIN_NATIVE,(uintptr_t)out->hwnd,sender,hi))>=0) {
+    } else if((i=ack_match(c,ORIGIN_NATIVE,(uintptr_t)out->hwnd,sender,hi,c->dde_serial))>=0) {
         c->dde_ack=i+1;c->dde_ack_status=lo;
     } else if(hi && !atom(c,hi) && guest_handle(c,hi)) {
         /* Wine: a value that is a handle and not an atom is a command block. */
@@ -399,17 +412,18 @@ int w16ui_dde16(struct w16ui *c,const struct w16ui_call *a,struct w16ui_message 
     m->lparam=(lo&65535)|((uint32_t)(hi&65535)<<16);return 1;
 }
 /* A 16-bit window consumed a native DDE message (GetMessage removal or the
- * return of its window procedure): the receiver-side rules. */
-static void consumed(struct w16ui *c,const struct w16ui_call *a) {
+ * return of its window procedure): the receiver-side rules, for the
+ * transfers recorded by `bound` (the message's conversion). */
+static void consumed(struct w16ui *c,const struct w16ui_call *a,uint32_t bound) {
     unsigned msg=(unsigned)a->message;
     if(msg==0x233) {
-        int i=by_native(c,a->wparam);if(i<0)return;
+        int i=by_native_bound(c,a->wparam,bound);if(i<0)return;
         retire(c,i,c->transfers[i].origin==ORIGIN_GUEST?FREE_COPY:FREE_ORIGINAL);return;
     }
     if(msg==0x3e1) {
         for(int i=0;i<W16UI_TRANSFERS;i++) {
             const struct w16ui_transfer *t=&c->transfers[i];
-            if(t->live && t->origin==ORIGIN_NATIVE && t->sender==a->wparam && t->receiver==(uintptr_t)a->hwnd)retire(c,i,FREE_COPY);
+            if(t->live && recorded_by(t,bound) && t->origin==ORIGIN_NATIVE && t->sender==a->wparam && t->receiver==(uintptr_t)a->hwnd)retire(c,i,FREE_COPY);
         }
         return;
     }
@@ -419,12 +433,12 @@ static void consumed(struct w16ui *c,const struct w16ui_call *a) {
     uintptr_t lo=0,hi=0,f=function(c,"user32.dll","UnpackDDElParam");
     if(!f || !((int(W32API *)(unsigned,intptr_t,uintptr_t *,uintptr_t *))f)(msg,a->lparam,&lo,&hi))return;
     if(msg==0x3e4) {
-        int i=hi?by_native(c,hi):-1;
+        int i=hi?by_native_bound(c,hi,bound):-1;
         if(i>=0 && c->transfers[i].message==0x3e8){if(c->transfers[i].origin==ORIGIN_GUEST)retire(c,i,FREE_COPY);return;}
-        if((i=ack_match(c,ORIGIN_GUEST,(uintptr_t)a->hwnd,a->wparam,(uint16_t)hi))>=0)ack_close(c,i,(unsigned)lo);
+        if((i=ack_match(c,ORIGIN_GUEST,(uintptr_t)a->hwnd,a->wparam,(uint16_t)hi,bound))>=0)ack_close(c,i,(unsigned)lo);
         return;
     }
-    int i=lo?by_native(c,lo):-1;if(i<0)return;
+    int i=lo?by_native_bound(c,lo,bound):-1;if(i<0)return;
     struct w16ui_transfer *t=&c->transfers[i];
     if(t->origin==ORIGIN_GUEST)retire(c,i,FREE_COPY);
     else if(msg==0x3e5 && !(t->flags&FLAG_ACKREQ) && (t->flags&FLAG_RELEASE))retire(c,i,FREE_ORIGINAL);
@@ -435,13 +449,14 @@ static void free_param(struct w16ui *c,const struct w16ui_call *a) {
     uintptr_t f=function(c,"user32.dll","FreeDDElParam");
     if(f)((int(W32API *)(unsigned,intptr_t))f)(msg,a->lparam);
 }
-void w16ui_dde_finish(struct w16ui *c,const struct w16ui_call *a) {
+void w16ui_dde_finish(struct w16ui *c,const struct w16ui_call *a,uint32_t bound) {
     if(a->message!=0x233 && (a->message<0x3e0 || a->message>0x3e8))return;
-    consumed(c,a);free_param(c,a);
+    consumed(c,a,bound);free_param(c,a);
 }
+/* GetMessage converts and removes with no guest code between: every transfer counts. */
 void w16ui_dde_dequeue(struct w16ui *c,const struct w16ui_call *a) {
     if(a->message!=0x233 && (a->message<0x3e0 || a->message>0x3e8))return;
-    consumed(c,a);free_param(c,a);
+    consumed(c,a,c->dde_serial);free_param(c,a);
 }
 /* KERNEL.GlobalFree of a 16-bit original: its native copy goes with it. */
 void w16ui_dde_guest_freed(struct w16ui *c,uint16_t guest) {

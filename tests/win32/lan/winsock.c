@@ -62,7 +62,9 @@ static void options(void)
     const int options[]={SO_SNDBUF,SO_RCVBUF,SO_KEEPALIVE};
     for(unsigned i=0;i<3;i++) {
         int v=i==2?1:8192,n=sizeof(v);require(!setsockopt(s,SOL_SOCKET,options[i],(char *)&v,n),"FAIL game option set\r\n");
-        v=0;require(!getsockopt(s,SOL_SOCKET,options[i],(char *)&v,&n) && v==(i==2?1:11680),"FAIL effective option budget\r\n");
+        /* The fixed effective budgets (src/kernel/net/lwip/sockets.c): SO_SNDBUF is TCP_SND_BUF (11680),
+         * SO_RCVBUF the receive window TCP_WND (65535 since fx-acc26), as tests/host/lwip/winsock_suite.inc. */
+        v=0;require(!getsockopt(s,SOL_SOCKET,options[i],(char *)&v,&n) && v==(i==2?1:i==0?11680:65535),"FAIL effective option budget\r\n");
     }
     struct linger a={1,1},b={0};int n=sizeof(b);
     require(!setsockopt(s,SOL_SOCKET,SO_LINGER,(char *)&a,sizeof(a)) && !getsockopt(s,SOL_SOCKET,SO_LINGER,(char *)&b,&n) &&

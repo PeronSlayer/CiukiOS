@@ -65,6 +65,8 @@ int __wrap_closedir(DIR *d)
     }
     return r;
 }
+/* fx-pointprint c21: a provider thread's wake-up of the worker (spool.c provider_ring); no provider thread exists in this test. */
+int ciuki_wake_word(uint32_t *w, uint32_t count) { (void)w; (void)count; return 0; }
 int ciuki_wait_word(uint32_t *w, uint32_t expected, const struct ciuki_timespec *deadline, int clock)
 {
     (void)clock;

@@ -27,6 +27,7 @@
 #include "port.h"
 #include "display/intel_display_types.h"
 #include "display/intel_fbdev.h"
+#include <drm/drm_auth.h>     /* drm_is_current_master (fx-intelops round 4) */
 #include <drm/drm_connector.h>
 #include <drm/drm_crtc.h>
 #include <drm/drm_fb_helper.h>
@@ -225,6 +226,111 @@ int i915_port_console(struct i915_port *p, struct i915_port_console *out)
 {
     if (!out) return -EINVAL;
     return console_run(p, console_fn, out);
+}
+static void flush_commit_cleanup(void);
+static int console_restore_fn(void *arg)
+{
+    struct i915_port *p = arg;
+    struct drm_device *dev = &p->i915->drm;
+    if (!dev->fb_helper || p->display_suspended) return -ENODEV;
+    if (!drm_master_internal_acquire(dev)) return -EBUSY;
+    drm_master_internal_release(dev);
+    int e = drm_fb_helper_restore_fbdev_mode_unlocked(dev->fb_helper);
+    flush_commit_cleanup();
+    return e;
+}
+int i915_port_console_restore(struct i915_port *p)
+{
+    return console_run(p, console_restore_fn, p);
+}
+/* fx-intelops round 4 (i915_port.h i915_port_scanout): the master's front
+ * as the planes scan it out, read under the mode-setting locks as
+ * console_fn reads the console's (one layer operation: no commit runs in
+ * between, the owner republishes after every operation). */
+struct scanout_args { struct linuxdrm_file *f; u32 handle; struct i915_port_scanout *out; };
+static int scanout_fn(void *arg)
+{
+    struct scanout_args *a = arg;
+    struct i915_port *p = ciuki_i915_current;
+    struct drm_device *dev = &p->i915->drm;
+    struct i915_port_scanout *out = a->out;
+    if (!p->display_registered || p->display_suspended) return -ENODEV;
+    struct drm_file *file = linuxdrm_drm_file(a->f);
+    struct drm_i915_gem_object *obj = file ? i915_gem_object_lookup(file, a->handle) : NULL;
+    if (!obj) return -ENOENT;
+    int ret = 0;
+    struct drm_crtc *crtc;
+    u32 pipes = 0, lines[ARRAY_SIZE(p->server_lines)] = { 0 };
+    memset(out, 0, sizeof(*out));
+    drm_modeset_lock_all(dev);
+    drm_for_each_crtc(crtc, dev) {
+        /* Every configured CRTC (drm_crtc_state.enable), powered or not:
+         * the master's DPMS off (drm_atomic_connector_commit_dpms) clears
+         * only `active`, and the plane keeps its framebuffer and pinned
+         * GGTT view (intel_plane_copy_uapi_to_hw_state copies uapi.fb
+         * whatever the CRTC's power; intel_prepare_plane_fb pins it), so a
+         * blanked screen's front stays the one published. */
+        if (!crtc->state || !crtc->state->enable) continue;
+        struct drm_plane_state *ps = crtc->primary ? crtc->primary->state : NULL;
+        struct drm_framebuffer *fb = ps ? ps->fb : NULL;
+        struct i915_vma *vma = ps ? to_intel_plane_state(ps)->ggtt_vma : NULL;
+        if (!fb || intel_fb_obj(fb) != obj || !vma) { ret = -EBUSY; break; }
+        u32 tiling = i915_gem_object_get_tiling(obj);
+        u32 offset = i915_ggtt_offset(vma);
+        /* One object, one GGTT view: every plane shares the pinned vma. */
+        if (out->crtcs && (out->offset != offset || out->pitch != fb->pitches[0])) { ret = -EINVAL; break; }
+        if (fb->offsets[0] || (tiling != I915_TILING_NONE && !vma->fence) ||
+            (fb->format->format != DRM_FORMAT_XRGB8888 && fb->format->format != DRM_FORMAT_RGB565)) {
+            ret = -EINVAL; break;
+        }
+        bool x = fb->format->format == DRM_FORMAT_XRGB8888;
+        *out = (struct i915_port_scanout){ .offset = offset, .physical = (u32)(p->cfg.aperture_bus + offset),
+            .bytes = (u32)obj->base.size, .pitch = fb->pitches[0], .width = fb->width, .height = fb->height,
+            .bpp = fb->format->cpp[0] * 8u, .depth = fb->format->depth, .tiling = tiling,
+            .crtcs = out->crtcs + 1u,
+            .red_offset = x ? 16 : 11, .red_length = x ? 8 : 5, .green_offset = x ? 8 : 5,
+            .green_length = x ? 8 : 6, .blue_offset = 0, .blue_length = x ? 8 : 5 };
+        /* A powered pipe on this front: the scan-line window the server's
+         * DRI2 copy may wait for (intel_covering_crtc takes only CRTCs that
+         * are on, intel_dri.c I830DRI2CopyRegion; a wait on a pipe that is
+         * off would never end). */
+        enum pipe pipe = to_intel_crtc(crtc)->pipe;
+        if (crtc->state->active && pipe >= 0 && (unsigned)pipe < ARRAY_SIZE(lines)) {
+            pipes |= 1u << pipe;
+            lines[pipe] = min_t(u32, fb->height, (u32)crtc->state->mode.vdisplay);
+        }
+    }
+    drm_modeset_unlock_all(dev);
+    i915_gem_object_put(obj);
+    if (!ret && !out->crtcs) ret = -ENOENT;
+    if (ret) memset(out, 0, sizeof(*out));
+    /* The published front's file is the owner's X server while it is the
+     * master (i915_port.h i915_port_scanout); a failed read admits nothing. */
+    p->server_drm_file = !ret && drm_is_current_master(file) ? file : NULL;
+    p->server_pipes = p->server_drm_file ? pipes : 0;
+    memcpy(p->server_lines, lines, sizeof(lines));
+    return ret;
+}
+static int server_clear_fn(void *arg)
+{
+    struct i915_port *p = arg;
+    p->server_drm_file = NULL;
+    p->server_pipes = 0;
+    return 0;
+}
+void i915_port_server_clear(struct i915_port *p)
+{
+    if (!p) return;
+    /* Inside the layer, between the module's operations; a port that no
+     * longer runs operations (abandoned, quarantined) is cleared directly. */
+    if (p->ldev && !p->abandoned && !linuxdrm_quarantined(p->ldev) && !linuxdrm_call(server_clear_fn, p)) return;
+    (void)server_clear_fn(p);
+}
+int i915_port_scanout(struct i915_port *p, struct linuxdrm_file *f, uint32_t handle, struct i915_port_scanout *out)
+{
+    if (!f || !out) return -EINVAL;
+    struct scanout_args a = { .f = f, .handle = handle, .out = out };
+    return console_run(p, scanout_fn, &a);
 }
 int i915_port_console_blank(struct i915_port *p, int blank)
 {

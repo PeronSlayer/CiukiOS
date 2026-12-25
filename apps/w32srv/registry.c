@@ -5,21 +5,15 @@
 #include "../desktop/session_profile.h"
 #include <stdlib.h>
 #include <string.h>
-#include "../../sdk/libreg/casefold.h"
+#include "../../sdk/libreg/upcase.h"   /* fx-regcase: names compare as Windows (RtlUpcaseUnicodeChar) */
+#include "../../sdk/private/registry_names.h"
 #include "console_impl.h"
+static int driver_disown(struct wr_server *,struct wr_key *,const char *,int);
+static void changed(struct wr_server *s) { if(s->mutation!=UINT64_MAX) s->mutation++; }
 
 static uint32_t scalar(const char **p)
 {
-    const unsigned char *s = (const unsigned char *)*p;
-    uint32_t c = *s++, min; unsigned n;
-    if (c < 128) { *p = (const char *)s; return c; }
-    if (c >= 0xc2 && c <= 0xdf) { c &= 31; n = 1; min = 128; }
-    else if (c >= 0xe0 && c <= 0xef) { c &= 15; n = 2; min = 2048; }
-    else if (c >= 0xf0 && c <= 0xf4) { c &= 7; n = 3; min = 65536; }
-    else return UINT32_MAX;
-    while (n--) { if ((*s & 192) != 128) return UINT32_MAX; c = (c << 6) | (*s++ & 63); }
-    if (c < min || c > 0x10ffff || (c >= 0xd800 && c <= 0xdfff)) return UINT32_MAX;
-    *p = (const char *)s; return c;
+    return ciuki_reg_scalar(p,0);
 }
 int wr_name(const char *s)
 {
@@ -28,25 +22,11 @@ int wr_name(const char *s)
     while (*s) if (scalar(&s) == UINT32_MAX || ++count > 255) return 0;
     return 1;
 }
-struct cursor { const char *s; uint32_t pending[3]; unsigned at; };
-static uint32_t fold(struct cursor *f)
-{
-    if (f->at < 3 && f->pending[f->at]) return f->pending[f->at++];
-    if (!*f->s) return 0;
-    uint32_t c = scalar(&f->s);
-    if (c == UINT32_MAX) { f->s = ""; return c; }
-    size_t lo = 0, hi = sizeof(folds) / sizeof(*folds);
-    while (lo < hi) { size_t m = (lo + hi) / 2; if (folds[m].from < c) lo = m + 1; else hi = m; }
-    memset(f->pending, 0, sizeof(f->pending)); f->at = 1;
-    if (lo < sizeof(folds) / sizeof(*folds) && folds[lo].from == c) {
-        memcpy(f->pending, folds[lo].to, sizeof(f->pending)); return f->pending[0];
-    }
-    return c;
-}
+/* fx-regcase: one UTF-16 unit at a time after the Windows XP uppercase table
+ * (sdk/libreg/upcase.h), as the NT registry compares key and value names. */
 int wr_equal(const char *a, const char *b)
 {
-    struct cursor x = {.s = a}, y = {.s = b};
-    for (;;) { uint32_t c = fold(&x), d = fold(&y); if (c != d || c == UINT32_MAX) return 0; if (!c) return 1; }
+    return ciuki_reg_name_same(a, b);
 }
 uint32_t wr_crc(const void *v, size_t n)
 {
@@ -128,7 +108,7 @@ struct wr_key *wr_add_key(struct wr_server *s, struct wr_key *parent, const char
     k->parent = parent; k->hive = h;
     struct wr_key **tail = &s->keys; while (*tail) tail = &(*tail)->next; *tail = k;
     if (state) state->text += cost;
-    dirty(s, h); return k;
+    dirty(s, h); changed(s); return k;
 }
 static struct wr_value *value(struct wr_key *k, const char *name)
 {
@@ -145,15 +125,24 @@ static uint32_t characters(const char *text, int wide)
 uint32_t wr_put(struct wr_server *s, struct wr_key *k, const char *name, uint32_t type, const void *data, uint32_t n)
 {
     if (!wr_name(name) || n > W32R_DATA || (!data && n)) return 87;
-    if (type != 0 && type != 1 && type != 2 && type != 3 && type != 4 && type != 7) return 87;
-    if (type == 4 && n != 4) return 87;
+    /* INF numeric types persist through the same hive grammar as other raw
+     * values. fx-ndis round 15: REG_LINK (6) is stored as data, as Windows
+     * stores it in a key not created with REG_OPTION_CREATE_LINK (this
+     * server has no link keys, as Windows 98's registry has none). */
+    if (type > UINT16_MAX) return 87;
+    if ((type == 4 || type == 5) && n != 4) return 87;
+    if (type == 11 && n != 8) return 87;
     struct wr_value *v = value(k, name);
     size_t cost = escaped(name) + 11 + (size_t)n * 2, old = v ? value_cost(v) : 0;
     struct wr_hive *state = WR_PERSISTENT(k->hive) ? wr_hive_at(s, k->hive) : NULL;
     if (state && state->text - old + cost > W32R_TEXT) return 8;
     /* fx-netshare-io: rewriting a value with the same type and data is not a
      * change; it must not mark the hive dirty (a 2 s commit with syncs). */
-    if (v && v->type == type && v->bytes == n && (!n || !memcmp(v->data, data, n))) return 0;
+    if (v && v->type == type && v->bytes == n && (!n || !memcmp(v->data, data, n))) {
+        int disowned=driver_disown(s,k,name,0);if(disowned<0) return 1016;
+        if(disowned) changed(s);
+        return 0;
+    }
     uint8_t *copy = malloc(n ? n : 1);
     if (!copy) return 8;
     if (n) memcpy(copy, data, n);
@@ -162,11 +151,13 @@ uint32_t wr_put(struct wr_server *s, struct wr_key *k, const char *name, uint32_
         if (!v) { free(copy); return 8; }
         v->name = strdup(name);
         if (!v->name) { free(v); free(copy); return 8; }
-        struct wr_value **tail = &k->values; while (*tail) tail = &(*tail)->next; *tail = v;
     }
+    int disowned=driver_disown(s,k,name,0);
+    if(disowned<0) { if(!value(k,name)) { free(v->name);free(v); }free(copy);return 1016; }
+    if(!value(k,name)) { struct wr_value **tail=&k->values;while(*tail) tail=&(*tail)->next;*tail=v; }
     free(v->data); v->data = copy; v->type = type; v->bytes = n;
     if (state) state->text = state->text - old + cost;
-    dirty(s, k->hive); return 0;
+    dirty(s, k->hive); changed(s); return 0;
 }
 static void free_values(struct wr_value *v)
 {
@@ -177,8 +168,9 @@ uint32_t wr_remove_value(struct wr_server *s, struct wr_key *k, const char *name
     if (!WR_PERSISTENT(k->hive)) return 5;
     struct wr_value **at = &k->values; while (*at && !wr_equal((*at)->name, name)) at = &(*at)->next;
     if (!*at) return 2;
+    if(driver_disown(s,k,name,0)<0) return 1016;
     struct wr_value *v = *at; *at = v->next; struct wr_hive *state = wr_hive_at(s, k->hive); if (state) state->text -= value_cost(v); v->next = NULL; free_values(v); dirty(s, k->hive);
-    return 0;
+    changed(s);return 0;
 }
 struct wr_key *wr_walk(struct wr_server *s, unsigned hive, const char *path)
 {
@@ -221,7 +213,7 @@ int wr_init(struct wr_server *s, const struct wr_io *io, uint64_t now)
 {
     memset(s, 0, sizeof(*s)); s->io = *io; s->now = now;
     if (!wr_load(s) || !wr_directory_init(s)) { wr_destroy(s); return 0; }
-    return 1;
+    s->ownership_active=1;return 1;
 }
 int wr_init_secure_at(struct wr_server *s,const struct wr_io *io,uint64_t now,uint32_t boot)
 {
@@ -229,7 +221,7 @@ int wr_init_secure_at(struct wr_server *s,const struct wr_io *io,uint64_t now,ui
     s->boot_epoch=boot;   /* fx-xf5 round 3: LOADED.CRG's boot check (wr_loaded_restore) */
     strcpy(s->user_branch,".DEFAULT"); /* SYSTEM logon/template context only */
     if(!wr_load(s)){wr_destroy(s);return 0;}
-    return 1;
+    s->ownership_active=1;return 1;
 }
 int wr_init_secure(struct wr_server *s,const struct wr_io *io,uint64_t now){return wr_init_secure_at(s,io,now,0);}
 /* fx-sshchk round 3: hive state by index; mounts keep theirs in the record. */
@@ -294,10 +286,12 @@ uint32_t wr_tick(struct wr_server *s, uint64_t now)
     return d;
 }
 static void collect_deleted(struct wr_server *);
+static void pc_exit(struct wr_server *, uint32_t pid);
 uint32_t wr_exit(struct wr_server *s, uint32_t pid)
 {
     wc_exit(s,pid);
     if (s->profile_owner==pid) s->profile_owner=0;
+    pc_exit(s,pid);
     if (s->shell_exit) s->shell_exit(s->shell, pid);
     /* A requester that dies before the desktop consumes its request still
      * ends the session: Windows proceeds once ExitWindowsEx has returned,
@@ -336,14 +330,15 @@ static int wr_administrator(const struct wr_server *s)
  * HKCU/HKLM keys and the deletion of their ancestors). */
 int wr_reserved_key(const struct wr_key *k)
 {
-    static const char *const parts[]={"Software","CiukiOS","Restart"};
+    static const char *const parts[]={"Software","CiukiOS"};
     if(!k||WR_FILE_HIVE(k->hive)||!WR_PERSISTENT(k->hive))return 0;
     const struct wr_key *top[4]={0};unsigned count=0;   /* top[i%4]: the i-th key from k upward, the last four kept */
     for(const struct wr_key *p=k;p&&p->parent;p=p->parent)top[count++%4]=p;
     unsigned skip=k->hive?1u:0u;   /* below HKEY_USERS: the user branch first */
     if(count<skip+3)return 0;
-    for(unsigned i=0;i<3;i++)if(!wr_equal(top[(count-1-skip-i)%4]->name,parts[i]))return 0;
-    return 1;
+    for(unsigned i=0;i<2;i++)if(!wr_equal(top[(count-1-skip-i)%4]->name,parts[i]))return 0;
+    const char *leaf=top[(count-3-skip)%4]->name;
+    return wr_equal(leaf,"Restart")||wr_equal(leaf,"DriverPacks");
 }
 static int descendant(struct wr_key *k, struct wr_key *root);
 /* DELETE_KEY of k would take a reserved key with it (k itself, or an
@@ -354,6 +349,16 @@ static int reserved_subtree(struct wr_server *s,struct wr_key *k)
     for(unsigned l=0;l<2;l++)
         for(struct wr_key *x=l?stash_of(s,k):s->keys;x;x=x->next)
             if(!x->deleted&&wr_reserved_key(x)&&descendant(x,k))return 1;
+    return 0;
+}
+/* fx-safedisc round 2 (D3): a key holding a volatile key below it (the
+ * Configuration Manager keys hardware.inc publishes under HKLM\Enum) is not
+ * deleted: the published keys are read-only for every caller, and deleting
+ * an ancestor would delete them. */
+static int volatile_subtree(struct wr_server *s,struct wr_key *k)
+{
+    for(struct wr_key *x=s->keys;x;x=x->next)
+        if(!x->deleted&&!WR_PERSISTENT(x->hive)&&x!=k&&descendant(x,k))return 1;
     return 0;
 }
 uint32_t wr_key_policy(struct wr_server *s,struct wr_key *k,uint32_t access)
@@ -447,6 +452,7 @@ static void collect_deleted(struct wr_server *s)
         else { *at = k->next; free_values(k->values); free(k->name); free(k); }
     }
 }
+#include "driver_pack.inc"
 /* The keys the predefined handles name (HKLM, HKU, HKCU, HKCR, HKCC, HKDD). */
 static int predefined(struct wr_server *s, struct wr_key *k)
 {
@@ -523,6 +529,7 @@ static uint32_t shutdown_call(struct wr_server *s, uint32_t pid, const struct w3
     if (a->index < W32R_SHUTDOWN_STATUS || a->index > W32R_SHUTDOWN_END) return 87;
     return s->shell_call ? s->shell_call(s->shell, pid, a, path, "", r, bytes, cap) : 120;
 }
+#include "printconn.inc"   /* fx-pointprint c19: the winspool relay */
 #include "hive.inc"   /* fx-xf5: W32R_HIVE (RegLoadKey/RegUnLoadKey/RegSaveKey/RegReplaceKey) */
 uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_t n, void *output, size_t cap, size_t *used)
 {
@@ -602,6 +609,7 @@ uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_
         r.error = s->shell_call ? s->shell_call(s->shell, pid, &a, path, name, &r, bytes, cap - sizeof(r)) : 120;
         goto done;
     }
+    if (a.op == W32R_PRINT_CONNECT) { r.error = pc_call(s, pid, &a, path, name, &r, bytes, cap - sizeof(r)); goto done; }
     if (a.op == W32R_SHUTDOWN) { r.error = shutdown_call(s, pid, &a, path, &r, bytes, cap - sizeof(r)); goto done; }
     if (a.op == W32R_HIVE) { r.error = *name ? 87 : wr_hive_call(s, pid, &a, path, data, &r, bytes, cap - sizeof(r)); goto done; }
     if (a.op >= W32R_ATOM_ADD) {
@@ -623,10 +631,18 @@ uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_
      * take the parent with get_hkey_obj(handle, 0)); Windows 9x checks
      * nothing. wr_key_policy still decides every new or opened key for the
      * subject. Wine's MSI walks Registry-table paths one component at a time
-     * with KEY_QUERY_VALUE|KEY_SET_VALUE handles (dlls/msi/action.c open_key). */
+     * with KEY_QUERY_VALUE|KEY_SET_VALUE handles (dlls/msi/action.c open_key).
+     * fx-oopcom: the same holds for deleting a named subkey. Wine 10.0
+     * kernelbase RegDeleteKeyExW opens the subkey with DELETE and calls
+     * NtDeleteKey on that new handle (server/registry.c delete_key checks
+     * DELETE on it), so DELETE is checked on the target below, never on the
+     * parent handle. Wine's UnRegisterTypeLib deletes "0\\win32", "0",
+     * "FLAGS" and "HELPDIR" through a KEY_READ|KEY_WRITE handle; it used to
+     * get 5 here and left the TypeLib tree behind. An empty name is
+     * NtDeleteKey on the handle itself and still needs DELETE on it. */
     uint32_t required = a.op == W32R_SET || a.op == W32R_DELETE_VALUE ? 2 :
                         a.op == W32R_QUERY || a.op == W32R_ENUM_VALUE || a.op == W32R_INFO ? 1 :
-                        a.op == W32R_ENUM_KEY ? 8 : a.op == W32R_DELETE_KEY ? 0x10000 : 0;
+                        a.op == W32R_ENUM_KEY ? 8 : a.op == W32R_DELETE_KEY ? (*path ? 0 : 0x10000) : 0;
     if (a.op == W32R_CLOSE) {
         if (a.key & 0x80000000u) { r.error = resolve(s, pid, a.key, 0, &k); goto done; }
         struct wr_handle **at = &s->handles;
@@ -636,7 +652,22 @@ uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_
         goto done;
     }
     r.error = resolve(s, pid, a.key, required, &k); if (r.error) goto done;
-    if(s->secured&&k==s->roots[1]&&a.op!=W32R_OPEN&&a.op!=W32R_CREATE&&required&~0x20019u){r.error=5;goto done;}
+    /* fx-followups8 (fx-oopcom finding 4): a name made only of separators names no subkey. Wine 10.0 opens it
+     * relative to the handle and server/object.c lookup_named_object refuses a path that starts with a backslash
+     * under a root (STATUS_OBJECT_PATH_SYNTAX_BAD, ERROR_BAD_PATHNAME 161): nothing is deleted. Before, walk()
+     * skipped the one separator and "\\" was the handle's own key, deleted without DELETE on the handle, and
+     * a root constant (HKEY_LOCAL_MACHINE, HKEY_CLASSES_ROOT) was wiped in the normal mode. The only exception is
+     * Wine's: kernelbase RegOpenKeyExW drops one leading backslash for HKEY_CLASSES_ROOT, which makes "\\" the
+     * empty name, a predefined key that is never deleted (5, as for the empty name below). */
+    if (a.op == W32R_DELETE_KEY && *path) {
+        const char *rest = path;
+        while (*rest == '\\') rest++;
+        if (!*rest) {
+            r.error = a.key == 0x80000000u && path[0] == '\\' && !path[1] ? 5 : 161;
+            goto done;
+        }
+    }
+    if(s->secured&&k==s->roots[1]&&a.op!=W32R_OPEN&&a.op!=W32R_CREATE&&(required&~0x20019u||a.op==W32R_DELETE_KEY)){r.error=5;goto done;}
     if((s->secured ? !wr_administrator(s) : pid!=s->compat_writer_pid) &&
        (a.op==W32R_CREATE||a.op==W32R_SET||a.op==W32R_DELETE_VALUE||a.op==W32R_DELETE_KEY)&&
        compat_protected(s,k,(a.op==W32R_CREATE||a.op==W32R_DELETE_KEY)?path:"",a.op==W32R_DELETE_KEY)){
@@ -675,6 +706,11 @@ uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_
          * handle opened on the key a root names) is never deleted. */
         if ((!*path && ((a.key & 0x80000000u) || predefined(s, k))) || !WR_PERSISTENT(k->hive)) { r.error = 5; goto done; }
         uint32_t d; r.error = walk(s, k, path, 0, &k, &d); if (r.error) goto done;
+        r.error = wr_key_policy(s, k, 0x10000); if (r.error) goto done;   /* DELETE on the target */
+        /* fx-safedisc round 2 (D3): a volatile key, or a key above one, is
+         * the system's (every mode; the secured policy already refuses the
+         * volatile target itself) */
+        if(!WR_PERSISTENT(k->hive)||volatile_subtree(s,k)){r.error=5;goto done;}
         if(s->secured&&predefined(s,k)){r.error=5;goto done;}
         /* fx-instacc round 6: never the broker's subtree, nor an ancestor holding it */
         if(reserved_subtree(s,k)){r.error=5;goto done;}
@@ -684,6 +720,7 @@ uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_
          * handle held across a logon) takes its stash subkeys with it; they
          * stay there marked deleted (never written) until the hive unloads. */
         struct wr_key *stash = stash_of(s, k);
+        if(driver_disown(s,k,NULL,1)<0) { r.error=1016;goto done; }
         for (unsigned l = 0; l < 2; l++)
         for (struct wr_key *x = l ? stash : s->keys; x; x = x->next) if (!x->deleted && descendant(x, k)) {
             struct wr_hive *state = wr_hive_at(s, x->hive);
@@ -693,7 +730,7 @@ uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_
             }
             x->deleted = 1;
         }
-        dirty(s, k->hive); collect_deleted(s);
+        dirty(s, k->hive); changed(s); collect_deleted(s);
     } else if (a.op == W32R_ENUM_KEY) {
         struct wr_key *found = NULL; uint32_t i = 0;
         for (unsigned l = 0; l < 2 && !found; l++)

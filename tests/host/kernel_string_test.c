@@ -47,6 +47,26 @@ static __attribute__((noinline)) void *old_memmove(void *d, const void *s, size_
 static __attribute__((noinline)) void *old_memset(void *d, int c, size_t n)
 { unsigned char *dp = d; while (n--) *dp++ = (unsigned char)c; return d; }
 
+/* fx-q3dm17: the fx-q3io round 2 copy (three string instructions for every
+ * copy of 32 bytes or more, whatever their counts), kept as the cost
+ * reference, and the string instructions each version executes. */
+static __attribute__((noinline)) void *q3io_memcpy(void *dv, const void *sv, size_t n)
+{
+    unsigned char *d = dv; const unsigned char *s = sv;
+    if (n < 32u) return old_memcpy(dv, sv, n);
+    size_t head = (0u - (uintptr_t)d) & 3u, words;
+    n -= head; words = n >> 2; n &= 3u;
+    __asm__ volatile("cld\n\trep movsb" : "+D"(d), "+S"(s), "+c"(head) : : "memory", "cc");
+    __asm__ volatile("rep movsl" : "+D"(d), "+S"(s), "+c"(words) : : "memory", "cc");
+    __asm__ volatile("rep movsb" : "+D"(d), "+S"(s), "+c"(n) : : "memory", "cc");
+    return dv;
+}
+static unsigned string_ops(int q3io, uintptr_t d, size_t n)
+{
+    if (n < 32u) return 0;
+    size_t head = (0u - d) & 3u, tail = (n - head) & 3u;
+    return q3io ? 3u : 1u + (head != 0) + (tail != 0);
+}
 static int df_set(void)
 {
     uint32_t flags;
@@ -144,6 +164,41 @@ int main(int argc, char **argv)
     for (unsigned i = 0; i < sizeof(far) / sizeof(far[0]); i++)
         for (unsigned j = 0; j < 2; j++) overlap_case(far[i] < 0 ? 8192u : 0u, far[i], large[j] - 8192u - 64u, seed++);
     printf("PASS kernel string ops: overlapping memmove (both directions, deltas -9..9, far, 0..300 and large) and memcpy overlap identical to the byte loops\n");
+    /* fx-q3dm17: the Savage verifier's DMA_COPY (savage_drv.h) copies one
+     * vertex of vb_stride dwords per index into the faked-DMA page: 28-40
+     * aligned bytes, about 17,000 a frame on the T23 q3dm17 segment. The
+     * string instructions executed per copy (a REP with ECX = 0 still pays
+     * its microcode start): */
+    {
+        unsigned long q3io = 0, now = 0;
+        for (size_t n = 32; n <= 64; n += 4) { q3io += string_ops(1, 0x1000u, n); now += string_ops(0, 0x1000u, n); }
+        CHECK(q3io == 3u * 9u && now == 9u);
+        CHECK(string_ops(0, 0x1001u, 40) == 3u && string_ops(0, 0x1001u, 39) == 2u && string_ops(0, 0x1000u, 41) == 2u);
+        for (uintptr_t d = 0; d < 8; d++) for (size_t n = 0; n <= 300; n++) CHECK(string_ops(0, d, n) <= string_ops(1, d, n));
+        /* the reference copy itself is still exact */
+        for (size_t n = 32; n <= 300; n++) {
+            fill(a, n + 8, (uint32_t)n); memset(b, 0, n + 8);
+            CHECK(q3io_memcpy(b + 1, a, n) == b + 1 && !memcmp(b + 1, a, n) && !df_set());
+        }
+        printf("COST fx-q3dm17 string_ops_per_aligned_vertex_copy (32..64 bytes) before=3 after=1 "
+               "misaligned_dst_40=3 dword_size_dst_aligned=1\n");
+    }
+    if (bench) {
+        unsigned rounds = 200000u;
+        for (size_t n = 36; n <= 40; n += 4) {
+            uint64_t best[2] = {UINT64_MAX, UINT64_MAX};
+            copy_fn f[2] = {q3io_memcpy, kernel_memcpy};
+            for (unsigned k = 0; k < 7; k++) for (unsigned v = 0; v < 2; v++) {
+                uint64_t t0 = now_ns();
+                for (unsigned r = 0; r < rounds; r++) { f[v](a + (r & 63u) * 64u, pattern + (r & 255u) * 40u, n); __asm__ volatile("" ::: "memory"); }
+                uint64_t t = (now_ns() - t0) * 1000u / rounds;
+                if (t < best[v]) best[v] = t;
+            }
+            printf("BENCH fx-q3dm17 vertex_copy bytes=%zu aligned q3io_ns=%llu.%03llu now_ns=%llu.%03llu (host i386 user mode, not a Pentium III)\n", n,
+                   (unsigned long long)(best[0] / 1000), (unsigned long long)(best[0] % 1000),
+                   (unsigned long long)(best[1] / 1000), (unsigned long long)(best[1] % 1000));
+        }
+    }
     /* --bench (an unsanitized build): host micro-benchmark, i386 user mode
      * on this host (not TCG and not a Pentium III), ns per call, the old
      * byte loops against the new routines. */

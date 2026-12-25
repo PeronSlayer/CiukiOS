@@ -94,6 +94,15 @@ line and that is still running (`[win32] start pid= exe=` and `[win32] exit
 pid=`): the installer and the processes started after it, never the Welcome
 window, Files or another program that happens to hold the focus; every
 logged press names the pid and image it went to.
+fx-b4inst: `owned` (with `programs`) presses only while the focused window of
+such a process has an owner in the desktop's `window pid= window= owner=`
+record: the installer's dialogs and pages, not the main or backdrop window
+they belong to. A positional `keys` list answers pages in order; a key
+pressed on the backdrop while the first page is still being built is spent
+on nothing and shifts every later answer by one (acc-installer-ghost-studio,
+run 447c5901: six keys on the backdrop window, the licence check box never
+ticked). The polls held back are `wizard_wait.blocked` `focus on an unowned
+window`.
 A `close_programs` step does what a user does before Shut Down: it closes the
 programs an installer started and left open. It follows the same Win32
 processes (`since`, an earlier step; the whole boot without it) and their
@@ -135,11 +144,17 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+# scripts/ (private_payloads) is appended, as run.py does for release_gates: put first, its
+# l10n.py shadowed the tests/host/l10n package in a process that imports this module (unittest
+# discovery imports it through the first-boot host test). No name in scripts/ is also in
+# scripts/test or the standard library, so the runner resolves every module as before.
+if str(Path(__file__).resolve().parents[1]) not in sys.path:
+    sys.path.append(str(Path(__file__).resolve().parents[1]))
 import resources as res  # noqa: E402
 from evidence import EvidenceError, EvidenceNotRun  # noqa: E402
 from guest_time import GuestTime, GUEST_RATE_MIN, GUEST_RATE_MAX, GUEST_MS  # noqa: E402
 import iso_fixtures  # noqa: E402
+import media_integrity  # noqa: E402
 import dos_games  # noqa: E402
 import dos_output  # noqa: E402
 import dos_keys  # noqa: E402
@@ -152,8 +167,9 @@ ROOT = Path(__file__).resolve().parents[2]
 KIND = 'acceptance'
 CASE_KEYS = {'id', 'kind', 'probe', 'profile', 'timeout', 'expected', 'item', 'items', 'title', 'gate', 'devices',
              'media', 'resets', 'forbid', 'steps', 'assertions', 'figures', 'disk', 'pending', 'note',
-             'browser_download', '_browser_ports', 'blocking', '_run_id', '_prune_keep', 'dos_game', 'dos_install', 'guests', '_lan', 'lan_fixture', 'winsock_probe', 'disk_resize', 'selftest', 'dos_extenders', 'play_gate',
-             'base_image', 'serial_log_bytes', 'private_payloads', 'dos_batchpause'}
+             'browser_download', '_browser_ports', 'blocking', '_run_id', '_prune_keep', 'dos_game', 'dos_install', 'guests', '_lan', 'lan_fixture', 'winsock_probe', 'disk_resize', 'disk_grow', 'selftest', 'dos_extenders', 'play_gate',
+             'base_image', 'serial_log_bytes', 'private_payloads', 'dos_batchpause', 'cfgloss', 'fixtures', 'fault',
+             'update', '_update', '_update_ports', '_update_usb'}   # fx-updatedist round 3 (update_scenario.py)
 STEP_KEYS = {'name', 'check', 'wait', 'fail', 'since', 'timeout', 'wait_event', 'settle', 'actions',
              'screen_settle', 'screen', 'required', 'on_fail', 'known_failure', 'requires', 'unless', 'fallback',
              'arm', 'note', 'wizard', 'dismiss_low_resources', 'when', 'close_programs'}
@@ -168,7 +184,7 @@ ASSERTION_KEYS = {'name', 'check', 'pattern', 'from', 'to', 'min', 'max', 'requi
 FIGURE_KEYS = {'name', 'check', 'pattern', 'from', 'to', 'reducer', 'page'}
 WIZARD_KEYS = {'keys', 'then', 'idle', 'max', 'focus', 'press_when', 'close_when', 'close_keys', 'max_closes',
                'focus_stable', 'small_px', 'small_backoff',
-               'region', 'start_after', 'pid', 'pages', 'page_timeout', 'retry', 'max_retries', 'programs'}
+               'region', 'start_after', 'pid', 'pages', 'page_timeout', 'retry', 'max_retries', 'programs', 'owned'}
 # fx-endsession round 2: the step that closes what an installer left open.
 CLOSE_KEYS = {'since', 'keys', 'idle', 'max', 'quiet', 'grace', 'front_max', 'focus_stable', 'small_px', 'region'}
 CLOSE_IDLE = 3        # seconds of still screen before a key
@@ -192,6 +208,13 @@ WIZARD_SMALL_PX = 16384   # fx-idlework: a caret (1-2 x 16 px) or a progress bar
 WIZARD_SEEN = 8          # fx-b2acc: pictures remembered since the last large change (a caret has two)
 PACE_FILE = 'pace.ppm'
 PLACEHOLDER = re.compile(r'<<([a-z][a-z0-9_]{0,31})>>')
+# fx-secusers2: the host tests a pending case names (pending.host_tests) and the
+# recorded release gates it also needs (pending.evidence_gates). The release
+# gate (scripts/release_gates.py HOST_TEST, the same pattern) counts a not-run
+# pending case only through them; the runner itself never reads them.
+PENDING_HOST_TEST = re.compile(r'tests/host/(?:[a-z0-9_]+/)*test[a-z0-9_]*\.py'
+                               r'(?:::[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?)?')
+PENDING_GATE = re.compile(r'[a-z0-9][a-z0-9-]*')
 GROUP = re.compile(r'\(\?P<([a-z][a-z0-9_]{0,31})>')
 BOOT_LINE = re.compile(r'L:CPU signature=')
 # Lines that end any acceptance case at once: run.NORMAL_BOOT_NEGATIVE minus
@@ -595,6 +618,10 @@ def validate_wizard(spec, where):
                where + ': wizard programs is the name of an earlier step')
         refuse('focus' in spec and 'pages' not in spec,
                where + ': wizard programs needs a focus pattern (pages name their process with pid)')
+    if 'owned' in spec:
+        # fx-b4inst: only the dialogs of the installer's processes, never the window that owns them.
+        refuse(spec['owned'] is True and 'programs' in spec and 'pages' not in spec,
+               where + ': wizard owned is true and needs programs (pages already follow owned windows)')
     pages = spec.get('pages')
     if pages is not None:
         # fx-acc1: page-driven wizard. Each shown window of the installer's
@@ -702,9 +729,25 @@ def validate_case(case, root=ROOT):
     # explorations must equal that generated recipe (checked below and in
     # dos_calibrate.validate_case), and the stager writes the file.
     refuse(devices.get('network') in NICS, 'devices.network: ' + ', '.join(n for n in NICS if n))
+    if 'fixtures' in case or 'fault' in case:
+        # fx-dosclose round 2: one generated USB stick and, on it, a block-
+        # backend fault armed after a serial marker (fault_arm.py); a fault
+        # armed at open would fire during the boot.
+        fixtures = case.get('fixtures')
+        refuse(isinstance(fixtures, list) and len(fixtures) == 1 and isinstance(fixtures[0], dict) and
+               fixtures[0].get('generator') == 'mkfs.fat' and fixtures[0].get('transport') == 'usb',
+               'fixtures: exactly one USB mkfs.fat stick')
+        if 'fault' in case:
+            import fault_arm
+            refuse(fault_arm.armed(case), 'fault: only a fault armed after a serial marker')
+            refuse(fault_arm.validate(case)['target'] == 'usb', 'fault: the USB stick')
     if 'dos_batchpause' in case:
         refuse(case['dos_batchpause'] is True and case.get('profile') == 'qemu-t23',
                'dos_batchpause requires true and qemu-t23')
+    # fx-cfgloss: the Win32 rewrite-and-restart fixture (scripts/test/cfgloss_fixture.py).
+    if 'cfgloss' in case:
+        refuse(case['cfgloss'] is True and case.get('profile') == 'qemu-t23',
+               'cfgloss requires true and qemu-t23')
     if 'dos_extenders' in case:
         refuse({k:v for k,v in case.items() if k not in ('_run_id','_prune_keep')} == dos_extender_matrix.cases()[0],
                'DOS extenders require the complete pinned probe recipe')
@@ -750,6 +793,10 @@ def validate_case(case, root=ROOT):
     if 'disk_resize' in case:
         import disk_resize
         disk_resize.validate(case)
+    if 'disk_grow' in case:
+        # fx-hlspace: the run's own larger disk, staged before the first boot (disk_resize.stage_grow).
+        import disk_resize
+        disk_resize.validate_grow(case)
     media = case.get('media', {})
     refuse(isinstance(media, dict) and len(media) <= 6, 'media: at most 6 generated images')
     for name, spec in media.items():
@@ -789,9 +836,26 @@ def validate_case(case, root=ROOT):
             all(32 <= ord(c) <= 126 and c not in '\\:*?"<>|' for c in p) for p in payloads),
             'private_payloads: nonempty list of absolute /Programs/ file paths')
     if pending is not None:
-        refuse(isinstance(pending, dict) and set(pending) <= {'directive', 'requires', 'reason', 'blocking'} and pending.get('reason')
+        refuse(isinstance(pending, dict) and set(pending) <= {'directive', 'requires', 'reason', 'blocking', 'intact',
+                                                              'host_tests', 'evidence_gates'} and pending.get('reason')
                and isinstance(pending.get('requires', []), list), 'pending: directive, requires (paths), reason')
         refuse(type(pending.get('blocking', False)) is bool, 'pending.blocking: boolean')
+        # fx-secusers2: named evidence, never for a required (blocking) pending case.
+        if 'host_tests' in pending or 'evidence_gates' in pending:
+            tests, gates = pending.get('host_tests'), pending.get('evidence_gates', [])
+            refuse(isinstance(tests, list) and bool(tests) and len(set(map(str, tests))) == len(tests) and
+                   all(isinstance(t, str) and PENDING_HOST_TEST.fullmatch(t) for t in tests),
+                   'pending.host_tests: unique tests/host/<dir>/test_<name>.py[::Class[.method]]')
+            refuse(isinstance(gates, list) and len(set(map(str, gates))) == len(gates) and
+                   all(isinstance(g, str) and PENDING_GATE.fullmatch(g) and g != 'host-sweep' for g in gates),
+                   'pending.evidence_gates: unique release gate ids (host-sweep is implied)')
+            refuse(not pending.get('blocking', False), 'pending.host_tests: a blocking pending case is never counted through evidence')
+        # fx-scstart: required private files whose structure is checked before the run.
+        intact = pending.get('intact', [])
+        refuse(isinstance(intact, list) and all(
+            isinstance(entry, dict) and set(entry) == {'path', 'format'} and entry['path'] in pending.get('requires', [])
+            and entry['format'] in media_integrity.FORMATS for entry in intact),
+            'pending.intact: [{"path": one of pending.requires, "format": %s}]' % '|'.join(media_integrity.FORMATS))
     base = case.get('base_image')
     if base is not None:
         # fx-hlacc3: a relative image path (never a workstation path in a
@@ -1053,6 +1117,10 @@ def qemu_args(case):
             network = case['_lan']
             netdev = lan_runner.netdev(network)
             mac = network['mac']
+        elif '_update' in case:
+            # fx-updatedist round 3: the same restricted network with the update fixture's two relays.
+            import update_scenario
+            netdev, mac = update_scenario.netdev(case), '52:54:00:12:34:56'
         else:
             netdev, mac = 'user,id=ciuknet0,restrict=on', '52:54:00:12:34:56'
         args += ['-netdev', netdev, '-device', devices['network'] + ',netdev=ciuknet0,mac=' + mac + ',romfile=']
@@ -1070,6 +1138,9 @@ def qemu_args(case):
         import dos_games
         args += ['-drive', 'file=' + dos_games.INSTALL_MEDIA_ISO + ',format=raw,if=none,readonly=on,id=ciuki-optical',
                  '-device', 'ide-cd,drive=ciuki-optical,bus=ide.1,unit=0']
+    if '_update' in case:
+        import update_scenario
+        args += update_scenario.qemu_args(case)
     return args
 
 
@@ -1207,6 +1278,19 @@ def responsiveness_gap(hit, lines):
 
 
 DUMP_HOST_SECONDS = 10.0
+# fx-hlfinish: the task-dump request is QMP send-key Alt+SysRq+T with a hold-time of
+# SYSRQ_HOLD_MS. QEMU ui/input.c qmp_send_key queues every press and release behind a
+# delay of hold-time each, timed on QEMU_CLOCK_VIRTUAL (kbd_timer), while input-send-event,
+# which sends every other key of this runner, bypasses that queue. Under -icount the virtual
+# clock follows the guest's instructions (0.65 x host time in acc-hl 79aafa7d), so a fallback
+# Enter sent 0.72 s after the request reached the guest between the Alt make QEMU re-sends
+# when Print is released (hw/input/ps2.c: d4 b8 38) and the final Alt break. That Alt+Enter is
+# the desktop's full-screen shortcut for a Win32 window (apps/desktop/shell.c desk_shell_key),
+# so the installer's finish page never saw the key. Later stimuli wait until 2 x keys x
+# hold-time of guest time has passed, with a margin for the rate estimate.
+SYSRQ_KEYS = ('alt', 'print', 't')
+SYSRQ_HOLD_MS = 100
+SYSRQ_QUEUE_GUEST_SECONDS = 2 * len(SYSRQ_KEYS) * SYSRQ_HOLD_MS / 1000 + 0.4
 
 
 class Timeline:
@@ -1416,6 +1500,7 @@ class Session:
         # ends the screendump hold, and the QMP client holding it.
         self._private_values = set(); self.private_until = None; self._private_qmp = None
         self.timeout_dump = None
+        self.sysrq_hold = None   # fx-hlfinish: a task-dump request whose queued keys may still be pending
         self.case_timeout_reason = None
         self.programs = Programs()   # fx-endsession round 2: scanned only by the steps that name programs
 
@@ -1460,11 +1545,10 @@ class Session:
                 raise EvidenceNotRun('required sustained-play gate: ' + str(error)) from error
         if 'dos_game' in self.case:
             title, _, _ = dos_games.precheck(self.case['dos_game'], self.root)
-            role = self.case['dos_game']['role']
             # The placeholder screen cannot pass without a reviewed calibration.
             for step in self.steps:
                 if step['name'] == 'gameplay':
-                    step['screen'] = {'desktop': False, **title['calibration'][role]}
+                    step['screen'] = {'desktop': False, **dos_games.gameplay_checkpoint(title, self.case['dos_game'])}
         pending = self.case.get('pending')
         if pending:
             # fx-inst-acceptance: private media of the main tree count from a worktree too.
@@ -1474,6 +1558,18 @@ class Session:
                 prefix = 'required pending' if pending.get('blocking') else 'pending'
                 raise EvidenceNotRun('%s %s: %s%s' % (prefix, pending.get('directive', '-'), pending['reason'],
                                                             ' (missing %s)' % ', '.join(missing) if missing else ''))
+            # fx-scstart: a private copy that is present but damaged (the
+            # owner's StarCraft INSTALL.EXE: one sector repeated over its
+            # last 266 MB, MoPaQ tables lost) cannot produce evidence. It is
+            # never a quiet pending: the case is required-pending whatever
+            # `blocking` says, so the run is not ACCEPTED and its release
+            # gate stays open until the copy is replaced.
+            for entry in pending.get('intact', []):
+                path = self.root / entry['path'] if (self.root / entry['path']).exists() else main / entry['path']
+                reason = media_integrity.check(path, entry['format'])
+                if reason:
+                    raise EvidenceNotRun('required pending %s: damaged private copy %s (%s): %s' % (
+                        pending.get('directive', '-'), entry['path'], entry['format'], reason))
 
     def prepare(self):
         """Generate the case's ISO images in the run directory (never real media)."""
@@ -1580,6 +1676,13 @@ class Session:
         if self.timeout_dump is not None:
             self._poll_timeout_dump(now, qmp)
             return
+        if self.sysrq_hold is not None:
+            # fx-hlfinish: no stimulus overtakes the task-dump request's queued releases.
+            hold = self.sysrq_hold
+            if not self._expired(hold['requested'] + SYSRQ_QUEUE_GUEST_SECONDS, SYSRQ_QUEUE_GUEST_SECONDS, now):
+                return
+            hold['record']['input_resumed'] = self._rel(now)
+            self.sysrq_hold = None
         try:
             self.events(qmp.events)
         except StepFailure as failure:
@@ -2427,7 +2530,11 @@ class Session:
         target = family.get(focused['pid']) if focused else None
         own = family is None or target is not None
         selective = bool(spec.get('press_when')) or family is not None
-        matched = own and (bool(press and press.match(text)) if spec.get('press_when') else family is not None)
+        # fx-b4inst: with `owned`, only a window of theirs that has an owner
+        # (a dialog or page); the window record precedes the focus record.
+        shown = target['windows'].get(focused['window']) if target and spec.get('owned') else None
+        unowned = bool(spec.get('owned')) and target is not None and (shown is None or shown['owner'] == '0')
+        matched = own and not unowned and (bool(press and press.match(text)) if spec.get('press_when') else family is not None)
         # The small-change rule needs a focus record that names the target.
         scale = self._small_scale(w, spec, text)
         rule = self._wizard_ready(w, spec, now, closing or matched, scale)
@@ -2443,6 +2550,7 @@ class Session:
         else:
             self._wizard_block('presses used up' if w['presses'] >= spec.get('max', 12) else
                                'focus on another program' if text and not own else
+                               'focus on an unowned window' if text and unowned else
                                'focus not matched' if text else 'no focus record', w, now, text)
             return
         if self._wizard_cancel_only(w, text, keys):
@@ -2602,10 +2710,11 @@ class Session:
         self.state[self.index].setdefault('timeout_dumps', []).append(record)
         self.timeout_dump = {'record': record, 'from': len(self.parser.lines), 'seq': None,
                              'deadline': now + DUMP_HOST_SECONDS, 'reason': reason,
-                             'kind': kind, 'fallback': fallback}
+                             'kind': kind, 'fallback': fallback, 'requested': now, 'queued': False}
         try:
-            qmp.command('send-key', {'keys': [{'type': 'qcode', 'data': k} for k in ('alt', 'print', 't')],
-                                     'hold-time': 100})
+            qmp.command('send-key', {'keys': [{'type': 'qcode', 'data': k} for k in SYSRQ_KEYS],
+                                     'hold-time': SYSRQ_HOLD_MS})
+            self.timeout_dump['queued'] = True
         except (OSError, RuntimeError, ValueError, TimeoutError) as error:
             record.update(status='qmp-error', error=str(error))
         self._poll_timeout_dump(now, qmp)
@@ -2633,6 +2742,8 @@ class Session:
             record['status'] = 'timeout'
         record['finished'] = self._rel(now)
         self.timeout_dump = None
+        if pending['queued']:
+            self.sysrq_hold = {'requested': pending['requested'], 'record': record}
         if pending['fallback']:
             step = self.steps[self.index]; ctx = self.ctx; fallback = step['fallback']
             ctx['fallback'] = True

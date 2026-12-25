@@ -5,7 +5,9 @@
 #include "../../../apps/desktop/run_model.h"
 #include "../../../apps/desktop/download_policy.h"
 #include "../../../apps/w32srv/registry.h"
+#include "../launch_switch.h"
 #include <assert.h>
+#include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,6 +30,14 @@ static void finish(struct fm_job *j)
     }
     if(j->state!=FM_DONE) fprintf(stderr,"job failed error=%d state=%d\n",j->error,j->state);
     assert(j->state==FM_DONE); assert(!j->undo_error);
+}
+/* fx-isofollow (418b7d720, docs/validation/fx-isofollow.md): a copy counts its sources
+ * before it takes the Undo lock, so a copy refused by the count pass never creates the lock.
+ * Run that pass, which must not hold the lock; the next step is the one that takes it. */
+static void count_pass(struct fm_job *j)
+{
+    for(unsigned i=0;j->state==FM_RUNNING && j->counting;i++) { assert(i<30000 && !j->undo_locked); fm_job_step(j); }
+    assert(j->state==FM_RUNNING && !j->counting && !j->undo_locked);
 }
 static void undo(struct fm_job *j)
 { fm_job_destroy(j); int e=fm_undo_start(j,&fake_vfs); if(e)fprintf(stderr,"undo start=%d\n",e); assert(!e); finish(j); fm_job_destroy(j); assert(fake_lookup(FM_UNDO_FILE)<0); }
@@ -140,15 +150,15 @@ static void partial_and_concurrent_undo_tests(void)
     fake_nodes[fake_lookup("/dest/a.txt")].live=0;
     assert(!fm_job_start(a,&fake_vfs,FM_COPY,paths,1,"/dest"));a->record_undo=1;
     assert(!fm_job_start(b,&fake_vfs,FM_COPY,paths+1,1,"/dest"));b->record_undo=1;
-    fm_job_step(a);assert(a->undo_locked);
-    fm_job_step(b);assert(!b->undo_locked && fake_lookup("/dest/b.txt")<0);
+    count_pass(a);fm_job_step(a);assert(a->undo_locked);
+    count_pass(b);fm_job_step(b);assert(!b->undo_locked && fake_lookup("/dest/b.txt")<0);
     fm_job_cancel(b);fm_job_step(b);assert(b->state==FM_CANCELLED && a->undo_locked);
     fm_job_destroy(b);
     assert(!fm_job_start(b,&fake_vfs,FM_COPY,paths+1,1,"/dest"));b->record_undo=1;
     assert(fm_undo_start(inverse,&fake_vfs)==-EBUSY);
     finish(a);assert(!a->undo_locked);
     assert(!fm_undo_start(inverse,&fake_vfs));
-    fm_job_step(b);assert(!b->undo_locked && fake_lookup("/dest/b.txt")<0);
+    count_pass(b);fm_job_step(b);assert(!b->undo_locked && fake_lookup("/dest/b.txt")<0);
     finish(inverse);fm_job_destroy(inverse);assert(fake_lookup("/dest/a.txt")<0);
     finish(b);undo(b);assert(fake_lookup("/dest/b.txt")<0 && fake_lookup("/work/b.txt")>=0);
     fm_job_destroy(a);
@@ -356,13 +366,15 @@ static void abandoned_undo_tests(void)
         assert(fake_lookup("/dest/a.txt")>=0 && fake_lookup("/dest/b.txt")<0);
     }
     baseline(); owner_self=41;owner_status=0;
-    assert(!fm_job_start(a,&fake_vfs,FM_COPY,paths,1,"/dest"));a->record_undo=1;fm_job_step(a);
+    assert(!fm_job_start(a,&fake_vfs,FM_COPY,paths,1,"/dest"));a->record_undo=1;
+    count_pass(a);assert(fake_lookup(FM_UNDO_LOCK_FILE)<0);fm_job_step(a);
     int lock=fake_lookup(FM_UNDO_LOCK_FILE);assert(lock>=0);
     fake_nodes[lock].meta.modified=1; /* arbitrarily old: never a stealing criterion */
     owner_self=42;owner_status=-EIO;
     assert(fm_undo_start(b,&fake_vfs)==-EIO && fake_lookup(FM_UNDO_LOCK_FILE)==lock);
     owner_status=2; /* another process sees the live copy's original start identity */
     assert(!fm_job_start(b,&fake_vfs,FM_COPY,paths+1,1,"/dest"));b->record_undo=1;
+    count_pass(b);
     for (unsigned i=0;i<3;i++) {
         fm_job_step(b);assert(!b->undo_locked && a->undo_locked);
         assert(fake_lookup(FM_UNDO_LOCK_FILE)==lock && fake_lookup("/dest/b.txt")<0);
@@ -380,7 +392,7 @@ static void abandoned_undo_tests(void)
     /* Restart preserves a surviving client's lock AND its previous journal. */
     baseline();
     assert(!fm_job_start(a,&fake_vfs,FM_COPY,paths,1,"/dest"));a->record_undo=1;finish(a);fm_job_destroy(a);
-    assert(!fm_job_start(a,&fake_vfs,FM_COPY,paths+1,1,"/dest"));a->record_undo=1;fm_job_step(a);
+    assert(!fm_job_start(a,&fake_vfs,FM_COPY,paths+1,1,"/dest"));a->record_undo=1;count_pass(a);fm_job_step(a);
     lock=fake_lookup(FM_UNDO_LOCK_FILE);assert(lock>=0 && a->undo_locked);
     int journal=fake_lookup(FM_UNDO_FILE);assert(journal>=0);
     unsigned char saved[2048];size_t bytes=fake_nodes[journal].meta.size;assert(bytes<=sizeof(saved));
@@ -765,6 +777,22 @@ static __attribute__((noinline)) void run_resolver_tests(void)
     }
     assert(!desk_run_resolve(&fake_vfs,"  C:\\work\\game  ",run_env,NULL,r) && !strcmp(r->target,"/work/game.exe"));
     assert(!desk_run_resolve(&fake_vfs,"HTTPS://example.com/ciuki",run_env,NULL,r) && !strcmp(r->target,"/Programs/netsurf"));
+    /* fx-stockapps: Run finds the Windows-path launcher without an explicit
+     * suffix and preserves the document argument for its CreateProcess. */
+    assert(fake_create("/WINDOWS",FM_DIR)>=0);
+    int note=fake_file("/WINDOWS/notepad.exe",4,0);memcpy(fake_nodes[note].data,"MZ\0\0",4);
+    int write=fake_file("/WINDOWS/write.exe",4,0);memcpy(fake_nodes[write].data,"MZ\0\0",4);
+    assert(!desk_run_resolve(&fake_vfs,"notepad readme.txt",run_env,NULL,r));
+    assert(!strcmp(r->target,"/WINDOWS/notepad.exe") && !strcmp(r->arguments,"readme.txt"));
+    struct desk_launch_record readme={.show=1};
+    strcpy(readme.label,"Read Me");strcpy(readme.target,"C:\\WINDOWS\\write.exe");
+    strcpy(readme.arguments,"\"c:\\Team17\\Worms Armageddon\\readme.rtf\"");
+    int shortcut=fake_file("/work/Read Me.lnk",DESK_LINK_BYTES,0);
+    fake_nodes[shortcut].meta.size=desk_link_encode(&readme,fake_nodes[shortcut].data,FAKE_DATA);
+    assert(fake_nodes[shortcut].meta.size);
+    assert(!desk_run_resolve(&fake_vfs,"\"C:\\work\\Read Me.lnk\"",run_env,NULL,r));
+    assert(!strcmp(r->target,"/WINDOWS/write.exe") && !strcmp(r->arguments,readme.arguments));
+    puts("PASS fx-stockapps Run notepad readme.txt and Worms CIUKLNK3 Read Me launch resolution");
     assert(desk_run_resolve(&fake_vfs,"missing",run_env,NULL,r)==-ENOENT);
     assert(desk_run_resolve(&fake_vfs,"%unknown%/missing",run_env,NULL,r)==-ENOENT);
     assert(desk_run_resolve(&fake_vfs,"\"unfinished",run_env,NULL,r)==-EINVAL);
@@ -774,6 +802,208 @@ static __attribute__((noinline)) void run_resolver_tests(void)
     assert(desk_run_resolve(&fake_vfs,over,run_env,NULL,r)==-E2BIG);
     free(r); fake_assert_clean(); puts("PASS G9 Run resolution: paths/spaces/quotes, documents/folders/URLs, DOS/Win32/native, PATH/suffixes, environment and errors");
 }
+/* fx-openwith: the command line a registered verb gives a program. Windows 98's shell expands %1/%L/%0 to the
+ * document's full Win32 path (Resource Kit ch. 31; KB Q142275; Wine 10.0 shlexec.c SHELL_ArgifyW); owner session
+ * 2026-11-28: WinRAR printed " Games/DUKE2/Duke_Nukem_II_(DOS).zip  opzione sconosciuta" for a POSIX path. */
+static void write_program(const char *directory,const char *name,const unsigned char *bytes,size_t n,char out[300])
+{
+    snprintf(out,300,"%s/%s",directory,name); FILE *f=fopen(out,"wb"); assert(f && fwrite(bytes,1,n,f)==n && !fclose(f));
+}
+/* FAT metadata model: the alias the volume keeps for a name (never ~1 invented by the launcher). A name that is
+ * already 8.3 and made of letters, digits and '_' is its own alias, upper-cased; any other name becomes its first six
+ * letters/digits, "~1" and the first three characters of the extension. short_names=0: a volume without aliases. */
+static int short_names=1;
+static void fake_alias(const char *name,char out[13])
+{
+    const char *dot=strrchr(name,'.'); size_t length=dot && dot!=name ? (size_t)(dot-name) : strlen(name);
+    char base[64],ext[4]; unsigned b=0,e=0;
+    for (size_t i=0;i<length && b<63;i++) if (isalnum((unsigned char)name[i]) || name[i]=='_') base[b++]=(char)toupper((unsigned char)name[i]);
+    if (dot && dot!=name) for (const char *q=dot+1;*q && e<3;q++) if (isalnum((unsigned char)*q)) ext[e++]=(char)toupper((unsigned char)*q);
+    int plain=b==length && b<=8 && (!dot || (strlen(dot+1)==e && e<=3));
+    if (!plain) { if (b>6) b=6; memcpy(base+b,"~1",2); b+=2; }
+    base[b]=0; ext[e]=0; snprintf(out,13,"%s%s%s",base,e ? "." : "",ext);
+}
+int ciuki_file_info_get(const char *path,struct ciuki_file_info *out)
+{
+    if (!short_names || !strncmp(path,"//",2)) { errno=ENOENT; return -1; }
+    memset(out,0,sizeof(*out)); out->mask=CIUKI_FILE_INFO_SHORT_NAME;
+    const char *leaf=strrchr(path,'/'); fake_alias(leaf ? leaf+1 : path,out->short_name); return 0;
+}
+/* The Windows short path of a Windows path as the model above keeps it. */
+static void expect_short(const char *windows,char *out)
+{
+    size_t at=snprintf(out,300,"%.3s",windows); char name[260]; const char *p=windows+3;
+    while (*p) {
+        size_t n=strcspn(p,"\\"); memcpy(name,p,n); name[n]=0; char alias[13]; fake_alias(name,alias);
+        if (at>3) out[at++]='\\'; at+=(size_t)snprintf(out+at,300-at,"%s",alias);
+        p+=n; if (*p) p++;
+    }
+}
+static const char *doc_of(const struct desk_launch_record *r,unsigned k) { return desk_launch_document(r,k); }   /* NULL past the last */
+static __attribute__((noinline)) void open_with_tests(const char *directory)
+{
+    struct desk_launch_record *r=calloc(1,sizeof(*r)); assert(r);
+    unsigned char pe[0x80]={0},mz[0x40]={0},ne[0x80]={0},ne95[0x80]={0},elf[16]={0x7f,'E','L','F'};
+    pe[0]='M';pe[1]='Z';pe[60]=0x40;memcpy(pe+0x40,"PE\0\0",4);mz[0]='M';mz[1]='Z';
+    ne[0]='M';ne[1]='Z';ne[60]=0x40;ne[0x40]='N';ne[0x41]='E';ne[0x40+0x36]=2;ne[0x40+0x3e]=0x0a;ne[0x40+0x3f]=0x03;   /* Windows 3.10 */
+    memcpy(ne95,ne,sizeof(ne));ne95[0x40+0x3e]=0;ne95[0x40+0x3f]=4;                                                  /* marked Windows 4.0 */
+    char win[300],dos[300],nat[300],w16[300],w95[300],command[700],expect[1100],shortp[300];
+    write_program(directory,"archiver.exe",pe,sizeof(pe),win);write_program(directory,"dosedit.exe",mz,sizeof(mz),dos);
+    write_program(directory,"nativeapp",elf,sizeof(elf),nat);write_program(directory,"old16.exe",ne,sizeof(ne),w16);
+    write_program(directory,"new16.exe",ne95,sizeof(ne95),w95);
+    assert(lp_target_kind(win)==LP_WIN32 && lp_target_kind(dos)==LP_DOS && lp_target_kind(nat)==LP_NATIVE);
+    assert(lp_target_kind(w16)==LP_WIN16 && lp_target_kind(w95)==LP_WIN32);   /* Windows 95-compatible 16-bit programs get long names */
+    assert(lp_target_kind("/System/Win32/sendmail.exe")==LP_NATIVE && lp_target_kind("/Programs/files")==LP_NATIVE);
+    assert(lp_target_kind("C:\\Missing\\x.exe")==LP_WIN32 && lp_target_kind("/missing/x.com")==LP_DOS);
+    const char *files[]={
+        "/Games/DUKE2/Duke_Nukem_II_(DOS).zip",                                   /* the owner's boot-90 file */
+        "/Games/Jeux d'\xc3\xa9t\xc3\xa9/Niveau 2 (caf\xc3\xa9)/tr\xc3\xa8s long dossier/Fichier \xc3\xa0 lire & plus.zip",
+        "/mnt/d/Install Disk/setup (1).zip",
+        "//server/share name/dir/f (2).zip",
+        "/a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/r/s/t/u/v/w/x/y/z/deep (0).zip"};
+    const char *windows[]={
+        "C:\\Games\\DUKE2\\Duke_Nukem_II_(DOS).zip",
+        "C:\\Games\\Jeux d'\xc3\xa9t\xc3\xa9\\Niveau 2 (caf\xc3\xa9)\\tr\xc3\xa8s long dossier\\Fichier \xc3\xa0 lire & plus.zip",
+        "D:\\Install Disk\\setup (1).zip",
+        "\\\\server\\share name\\dir\\f (2).zip",
+        "C:\\a\\b\\c\\d\\e\\f\\g\\h\\i\\j\\k\\l\\m\\n\\o\\p\\q\\r\\s\\t\\u\\v\\w\\x\\y\\z\\deep (0).zip"};
+    for (unsigned i=0;i<sizeof(files)/sizeof(*files);i++) {
+        int unc=windows[i][0]=='\\';
+        /* the registered default: "<program>" "%1": a quoted %1 is the long name (KB Q142275) */
+        snprintf(command,sizeof(command),"\"%s\" \"%%1\"",win);
+        assert(!fm_command_record(command,files[i],r) && !strcmp(r->target,win));
+        snprintf(expect,sizeof(expect),"\"%s\"",windows[i]); assert(!strcmp(r->arguments,expect));
+        snprintf(command,sizeof(command),"\"%s\" %s",win,r->arguments);
+        assert(ls_switches(command)==0);                    /* never a switch for a WinRAR-style parser */
+        struct ls_line line; assert(ls_split(command,&line)==2 && !strcmp(line.argv[1],windows[i]));
+        /* an unquoted %1 / %L / %0 is the short (8.3) path as Windows 98 passes it; a network name has no alias:
+         * the long name, quoted so that it stays one argument */
+        if (unc) strcpy(shortp,expect); else expect_short(windows[i],shortp);
+        const char *forms[]={"%1","%L","%0"};
+        for (unsigned f=0;f<3;f++) {
+            snprintf(command,sizeof(command),"\"%s\" %s",win,forms[f]);
+            assert(!fm_command_record(command,files[i],r) && !strcmp(r->arguments,shortp));
+            assert(unc || (!strchr(r->arguments,' ') && !strchr(r->arguments,'(') && !strchr(r->arguments,'/')));
+            snprintf(command,sizeof(command),"\"%s\" /v \"%s\" %%* %%2",win,forms[f]);
+            assert(!fm_command_record(command,files[i],r));
+            snprintf(command,sizeof(command),"/v \"%s\"  ",windows[i]); assert(!strcmp(r->arguments,command));   /* %* and %2 are empty */
+        }
+        /* a volume that keeps no aliases: the long path, quoted */
+        short_names=0; snprintf(command,sizeof(command),"\"%s\" %%1",win);
+        assert(!fm_command_record(command,files[i],r)); snprintf(expect,sizeof(expect),"\"%s\"",windows[i]); assert(!strcmp(r->arguments,expect));
+        short_names=1;
+        /* a Windows 16-bit program not marked Windows 95-compatible gets the short path even inside the template's quotes;
+         * a marked one the long name */
+        snprintf(command,sizeof(command),"\"%s\" \"%%1\"",w16);
+        assert(!fm_command_record(command,files[i],r));
+        if (unc) snprintf(expect,sizeof(expect),"\"%s\"",windows[i]); else snprintf(expect,sizeof(expect),"\"%s\"",shortp);   /* the template's quotes stay */
+        assert(!strcmp(r->arguments,expect));
+        snprintf(command,sizeof(command),"\"%s\" \"%%1\"",w95);
+        assert(!fm_command_record(command,files[i],r)); snprintf(expect,sizeof(expect),"\"%s\"",windows[i]); assert(!strcmp(r->arguments,expect));
+        /* the same document for a native program, and a bundled /System/Win32 helper */
+        snprintf(command,sizeof(command),"\"%s\" \"%%1\"",nat);
+        assert(!fm_command_record(command,files[i],r)); snprintf(expect,sizeof(expect),"\"%s\"",files[i]); assert(!strcmp(r->arguments,expect));
+        assert(!fm_command_record("\"/System/Win32/sendmail.exe\" \"%1\"",files[i],r));
+        snprintf(expect,sizeof(expect),"\"%s\"",files[i]); assert(!strcmp(r->arguments,expect));
+        /* an MS-DOS program: the document is a structured field of the record, never text in the arguments; the
+         * text around %1 is the template's own and the offset says where the document goes */
+        snprintf(command,sizeof(command),"\"%s\" /f %%1 /x \"%%L\"",dos);
+        if (files[i][0]=='/' && files[i][1]!='/') {
+            assert(!fm_command_record(command,files[i],r) && !strcmp(r->arguments,"/f  /x \"\""));
+            assert(r->document_count==2 && !strcmp(doc_of(r,0),files[i]) && !strcmp(doc_of(r,1),files[i]));
+            assert(r->document_at[0]==3 && r->document_at[1]==8 && !doc_of(r,2));
+            assert(desk_launch_valid(r));
+            uint8_t bytes[DESK_LINK_BYTES]; unsigned n=desk_link_encode_handoff(r,bytes,sizeof(bytes)); assert(n);
+            struct desk_launch_record *back=calloc(1,sizeof(*back)); assert(back && desk_link_decode_handoff(bytes,n,back) && !memcmp(back,r,sizeof(*r)) && !desk_link_decode(bytes,n,back));
+            free(back);
+        }
+    }
+    /* bare names: the short path has no blanks; a drive path in Windows spelling stays Windows */
+    snprintf(command,sizeof(command),"\"%s\" %%1",win);
+    assert(!fm_command_record(command,"/Games/a.zip",r) && !strcmp(r->arguments,"C:\\GAMES\\A.ZIP"));
+    assert(!fm_command_record(command,"D:/x/y.zip",r) && !strcmp(r->arguments,"D:\\X\\Y.ZIP"));
+    /* a URL or a virtual folder is not a file name; it is passed as given */
+    snprintf(command,sizeof(command),"\"%s\" \"%%1\"",win);
+    assert(!fm_command_record(command,"https://ciuki.example/a b?c=1&d=2",r) && !strcmp(r->arguments,"\"https://ciuki.example/a b?c=1&d=2\""));
+    /* a name holding a quote cannot be quoted: refused, never truncated */
+    assert(fm_command_record(command,"/work/a\"b.zip",r)==-EINVAL);
+    /* %2..%9 without further parameters are empty, a stray %q is refused */
+    snprintf(command,sizeof(command),"\"%s\" %%2%%9 \"%%1\"",win);
+    assert(!fm_command_record(command,"/work/a.zip",r) && !strcmp(r->arguments," \"C:\\work\\a.zip\""));
+    snprintf(command,sizeof(command),"\"%s\" %%q",win); assert(fm_command_record(command,"/work/a.zip",r)==-EINVAL);
+    /* nothing a user types is a document: an argument text that looks like the old marker is just text, and the
+     * DOS command tail of a record without documents is the text unchanged */
+    snprintf(command,sizeof(command),"\"%s\" /m \"%%[/etc/passwd%%]\"",dos);
+    assert(fm_command_record(command,"/work/a.zip",r)==-EINVAL);           /* a literal % in a template is refused as before */
+    memset(r,0,sizeof(*r)); r->show=1; strcpy(r->label,"x"); strcpy(r->target,"/Games/x.com"); strcpy(r->arguments,"%[/etc/passwd%]");
+    assert(desk_launch_valid(r) && !r->document_count);
+    /* Open With / drop: one quoted Win32 path per file for a Win32 program; a root keeps its closing quote */
+    memset(r,0,sizeof(*r)); r->show=1; strcpy(r->label,"x"); strcpy(r->target,"/Games/x.exe");
+    assert(!lp_append_document(r,LP_WIN32,"/Games/a (1).zip") && !lp_append_document(r,LP_WIN32,"/mnt/d/") && !lp_append_document(r,LP_WIN32,"/"));
+    assert(!strcmp(r->arguments,"\"C:\\Games\\a (1).zip\" \"D:\\\\\" \"C:\\\\\"") && !r->document_count);
+    struct ls_line line; assert(ls_split("\"x.exe\" \"C:\\Games\\a (1).zip\" \"D:\\\\\" \"C:\\\\\"",&line)==4 && !strcmp(line.argv[2],"D:\\") && !strcmp(line.argv[3],"C:\\"));
+    memset(r->arguments,0,sizeof(r->arguments)); assert(!lp_append_document(r,LP_NATIVE,"/Games/a (1).zip") && !strcmp(r->arguments,"\"/Games/a (1).zip\""));
+    /* a Win16 program: the short path, one argument */
+    memset(r->arguments,0,sizeof(r->arguments)); assert(!lp_append_document(r,LP_WIN16,"/Games/a (1).zip") && !strcmp(r->arguments,"C:\\GAMES\\A1~1.ZIP"));
+    /* an MS-DOS program: documents, separated by blanks, each at its own offset */
+    memset(r,0,sizeof(*r)); r->show=1; strcpy(r->label,"x"); strcpy(r->target,"/Games/x.com"); strcpy(r->arguments,"/s");
+    assert(!lp_append_document(r,LP_DOS,"/Games/a.zip") && !lp_append_document(r,LP_DOS,"D:/b c/d.zip"));
+    assert(!strcmp(r->arguments,"/s  ") && r->document_count==2 && !strcmp(doc_of(r,0),"/Games/a.zip") && !strcmp(doc_of(r,1),"/mnt/d/b c/d.zip"));
+    assert(r->document_at[0]==3 && r->document_at[1]==4 && desk_launch_valid(r));
+    assert(lp_append_document(r,LP_WIN32,"/a\"b")==-EINVAL);
+    for (unsigned i=r->document_count;i<DESK_LAUNCH_DOCS;i++) assert(!lp_append_document(r,LP_DOS,"/Games/more.zip"));
+    assert(lp_append_document(r,LP_DOS,"/Games/one more.zip")==-E2BIG);
+    /* the document field is validated: offsets inside the arguments and never decreasing, absolute paths, zeros elsewhere */
+    struct desk_launch_record *bad=calloc(1,sizeof(*bad)); assert(bad);
+    *bad=*r; bad->document_at[0]=999; assert(!desk_launch_valid(bad));
+    *bad=*r; bad->document_at[1]=bad->document_at[0]-1; assert(!desk_launch_valid(bad));
+    *bad=*r; bad->documents[0]='x'; assert(!desk_launch_valid(bad));
+    *bad=*r; bad->documents[DESK_LAUNCH_DOC_BYTES-1]='z'; assert(!desk_launch_valid(bad));
+    *bad=*r; bad->document_count=DESK_LAUNCH_DOCS+1; assert(!desk_launch_valid(bad));
+    free(bad);
+    struct desk_launch_record *tiny=calloc(1,sizeof(*tiny)); assert(tiny);
+    strcpy(tiny->target,"/x.exe"); tiny->show=1; memset(tiny->arguments,'a',sizeof(tiny->arguments)-3);
+    assert(lp_append_document(tiny,LP_WIN32,"/Games/a.zip")==-E2BIG); free(tiny);
+    char text[64]; assert(!lp_windows_path("/mnt/z",text,sizeof(text)) && !strcmp(text,"Z:\\") && !lp_windows_path("/",text,sizeof(text)) && !strcmp(text,"C:\\"));
+    assert(lp_windows_path("relative",text,sizeof(text))==-EINVAL && lp_windows_path("/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",text,sizeof(text))==-ENAMETOOLONG);
+    /* end to end: an association whose program is the Win32 archiver, resolved from a real document */
+    fake_file("/Games/DUKE2/Duke_Nukem_II_(DOS).owx",1,0);
+    snprintf(command,sizeof(command),"\"%s\" \"%%1\"",win);
+    assert(!fm_registry_set(".owx","","OWX.Archive") && !fm_registry_set("OWX.Archive\\shell\\open\\command","",command));
+    assert(!fm_launch_resolve(&fake_vfs,"/Games/DUKE2/Duke_Nukem_II_(DOS).owx",NULL,r) && !strcmp(r->target,win));
+    assert(!strcmp(r->arguments,"\"C:\\Games\\DUKE2\\Duke_Nukem_II_(DOS).owx\""));
+    /* a registered DOS program gets the document as a field; the same extension for a native program, the POSIX path */
+    snprintf(command,sizeof(command),"\"%s\" %%1",dos);
+    assert(!fm_registry_set("OWX.Archive\\shell\\open\\command","",command));
+    assert(!fm_launch_resolve(&fake_vfs,"/Games/DUKE2/Duke_Nukem_II_(DOS).owx",NULL,r) && !r->arguments[0]);
+    assert(r->document_count==1 && r->document_at[0]==0 && !strcmp(doc_of(r,0),"/Games/DUKE2/Duke_Nukem_II_(DOS).owx"));
+    /* Start > Run appends the typed arguments after the document: a blank separates them from the document's place */
+    assert(!desk_run_resolve(&fake_vfs,"/Games/DUKE2/Duke_Nukem_II_(DOS).owx /x",run_env,NULL,r));
+    assert(!strcmp(r->arguments," /x") && r->document_count==1 && r->document_at[0]==0 && desk_launch_valid(r));
+    /* fx-openwith round 3: the document list exists only in the session's transient hand-off file (open-<pid>-<n>.lnk in the
+     * machine or a profile's Settings folder). The stored-shortcut encoder, which every writer of a .lnk uses, refuses such a record,
+     * and every other path (any .lnk Files reads) goes through the decoder that refuses bit 18. */
+    {
+        uint8_t bytes[DESK_LINK_BYTES]; struct desk_launch_record *back=calloc(1,sizeof(*back)); assert(back && r->document_count==1);
+        assert(!desk_link_encode(r,bytes,sizeof(bytes)));
+        unsigned n=desk_link_encode_handoff(r,bytes,sizeof(bytes)); assert(n && (desk_link_get32(bytes+36)&(1u<<18)));
+        assert(!fm_link_decode(bytes,n,"/system/settings/open-12-3.lnk",back) && !memcmp(back,r,sizeof(*r)));
+        assert(!fm_link_decode(bytes,n,"/Windows/Profiles/ciuki/Settings/open-12-3.lnk",back) && back->document_count==1);
+        assert(!fm_link_decode(bytes,n,"/CiukiOS/Users/ciuki/Settings/OPEN-12-3.lnk",back) && back->document_count==1);
+        const char *stored[]={"/Games/open-12-3.lnk","/Windows/Profiles/ciuki/Settings/other.lnk","/Windows/Profiles/ciuki/Desktop/open-12-3.lnk",
+                              "/Windows/Profiles/ciuki/Settings/sub/open-12-3.lnk","/system/settings/sub/open-12-3.lnk","/Desktop/Duke.lnk"};
+        for (unsigned i=0;i<sizeof(stored)/sizeof(*stored);i++) assert(fm_link_decode(bytes,n,stored[i],back)==-EINVAL);
+        struct desk_launch_record plain=*r; desk_launch_clear_documents(&plain); strcpy(plain.arguments," /x");
+        unsigned m=desk_link_encode(&plain,bytes,sizeof(bytes)); assert(m && !(desk_link_get32(bytes+36)&(1u<<18)));
+        assert(!fm_link_decode(bytes,m,"/Games/Duke.lnk",back) && !back->document_count && !fm_link_decode(bytes,m,"/system/settings/open-1-1.lnk",back));
+        free(back);
+    }
+    snprintf(command,sizeof(command),"\"%s\" \"%%1\"",nat);
+    assert(!fm_registry_set("OWX.Archive\\shell\\open\\command","",command));
+    assert(!fm_launch_resolve(&fake_vfs,"/Games/DUKE2/Duke_Nukem_II_(DOS).owx",NULL,r) && !strcmp(r->arguments,"\"/Games/DUKE2/Duke_Nukem_II_(DOS).owx\""));
+    free(r); fake_assert_clean();
+    puts("PASS fx-openwith round 2: a quoted \"%1\" is the full long Win32 path and a bare %1 the short one (no alias: quoted long), Win16 programs get short paths, DOS documents are a structured field (link round trip, validation), native programs the POSIX path; never a switch");
+}
 static __attribute__((noinline)) void association_tests(const char *directory)
 {
     struct wr_io io; wr_posix_io(&io,directory); assert(wr_init(&registry,&io,0)); fm_registry_exchange=exchange;
@@ -781,12 +1011,32 @@ static __attribute__((noinline)) void association_tests(const char *directory)
     struct desk_launch_record builtin;
     fake_file("/work/space script.js",23,11);fake_file("/work/a.vbs",23,11);
     assert(!fm_launch_resolve(&fake_vfs,"/work/space script.js",NULL,&builtin));
-    assert(!strcmp(builtin.target,"/WINDOWS/WSCRIPT.EXE")&&strstr(builtin.arguments,"\"/work/space script.js\"")==builtin.arguments);
+    assert(!strcmp(builtin.target,"/WINDOWS/WSCRIPT.EXE")&&strstr(builtin.arguments,"\"C:\\work\\space script.js\"")==builtin.arguments);   /* fx-openwith: a Win32 program gets the full Win32 path */
     assert(!fm_launch_resolve(&fake_vfs,"/work/a.vbs","Open2",&builtin)&&!strcmp(builtin.target,"/WINDOWS/COMMAND/CSCRIPT.EXE"));
     assert(!fm_launch_resolve(&fake_vfs,"/work/a.vbs","Edit",&builtin)&&!strcmp(builtin.target,"/Programs/ciuknote"));
     puts("PASS AX-14 native script associations: WScript, CScript, Edit and quoted paths");fflush(stdout);
     assert(!fm_association("/work/picture.bmp",NULL,&builtin) && !strcmp(builtin.target,"/Programs/viewer"));
     assert(!fm_association("/work/sound.wav",NULL,&builtin) && !strcmp(builtin.target,"/Programs/music"));
+    /* fx-zipopen: default CompressedFolder and a normal WinRAR installer takeover
+     * feed the same resolver used by desktop shortcuts and Run. */
+    fake_file("/work/a file.zip",1,0);
+    assert(!fm_registry_get(".zip","",(char[64]){0},64));
+    assert(!fm_launch_resolve(&fake_vfs,"/work/a file.zip",NULL,&builtin));
+    assert(!strcmp(builtin.target,"/Programs/files") && !strcmp(builtin.arguments,"\"zip:/work/a file.zip|\""));
+    assert(!desk_run_resolve(&fake_vfs,"\"C:\\work\\a file.zip\"",run_env,NULL,&builtin));
+    assert(!strcmp(builtin.target,"/Programs/files") && !strcmp(builtin.arguments,"\"zip:/work/a file.zip|\""));
+    assert(!fm_registry_set(".zip","","WinRAR.ZIP"));
+    assert(!fm_registry_set("WinRAR.ZIP","","Archivio WinRAR ZIP"));
+    assert(!fm_registry_set("WinRAR.ZIP\\shell\\open\\command","","\"C:\\Program Files\\WinRAR\\WinRAR.exe\" \"%1\""));
+    assert(!fm_launch_resolve(&fake_vfs,"/work/a file.zip",NULL,&builtin));
+    assert(!strcmp(builtin.target,"/Program Files/WinRAR/WinRAR.exe") && !strcmp(builtin.arguments,"\"C:\\work\\a file.zip\""));
+    assert(!desk_run_resolve(&fake_vfs,"\"C:\\work\\a file.zip\"",run_env,NULL,&builtin));
+    assert(!strcmp(builtin.target,"/Program Files/WinRAR/WinRAR.exe"));
+    assert(!fm_registry_set("WinRAR.ZIP\\shell","","extract"));
+    assert(!fm_registry_set("WinRAR.ZIP\\shell\\extract\\command","","\"C:\\Program Files\\WinRAR\\WinRAR.exe\" x \"%1\""));
+    assert(!fm_launch_resolve(&fake_vfs,"/work/a file.zip",NULL,&builtin));
+    assert(!strcmp(builtin.arguments,"x \"C:\\work\\a file.zip\""));
+    puts("PASS fx-zipopen default CompressedFolder, WinRAR HKCR layout, desktop resolver and Run default verb");
     /* fx-rtfm round 4: a registration file merges through the Registry Editor (its default verb, shown Mer&ge, which
      * asks first: apps/regedit/cmdline.c), and Edit opens it as text. */
     assert(!fm_association("/work/merge.reg",NULL,&builtin) && !strcmp(builtin.target,"/Programs/regedit") &&
@@ -926,7 +1176,9 @@ static __attribute__((noinline)) void association_tests(const char *directory)
     run_history_tests();
     assert(!registry.handles); assert(calls>40);
     assert(!wr_flush(&registry)); wr_destroy(&registry); assert(wr_init(&registry,&io,0));
+    char zip_class[64]; assert(!fm_registry_get(".zip","",zip_class,sizeof(zip_class)) && !strcmp(zip_class,"WinRAR.ZIP"));
     char persisted[32]; assert(!fm_registry_root_get(W32R_HKCU,DESK_RUN_KEY,"MRUList",persisted,sizeof(persisted)) && !strcmp(persisted,"aab!z"));
+    open_with_tests(directory);   /* fx-openwith: on the same registry */
     fm_destroy(m); free(m); free(t); free(r); wr_destroy(&registry); fm_registry_exchange=NULL; fake_assert_clean();
     puts("PASS G8 HKCR: production service, shared native/Win32 data, Always use, verbs/default/icon/description/EditFlags, ShellNew templates and NullFile");
 }

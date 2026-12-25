@@ -41,6 +41,118 @@
      wined3d_mutex_lock();
 
      wined3d_streaming_buffer_cleanup(&device->vertex_buffer);
+@@ -3483,12 +3507,84 @@
+     return D3D_OK;
+ }
+
++/* CiukiOS (fx-gtatexconv): the device calls that decide whether a program's
++ * textures load and its frames reach the screen (a RenderWare texture
++ * dictionary is created as managed textures, written through LockRect and
++ * read back through LockRect on its way to a converted image; every frame is
++ * BeginScene and Present, with TestCooperativeLevel and Reset around a lost
++ * device). Each failure, and each answer of TestCooperativeLevel that is not
++ * D3D_OK, is one bounded record (directx.c d3d8_ciuki_device_failure);
++ * successful calls are not recorded. */
++static DWORD d3d8_ciuki_size(UINT width, UINT height)
++{
++    return (width > 0xffff ? 0xffff : width) << 16 | (height > 0xffff ? 0xffff : height);
++}
++
++static HRESULT WINAPI d3d8_ciuki_TestCooperativeLevel(IDirect3DDevice8 *iface)
++{
++    struct d3d8_device *device = impl_from_IDirect3DDevice8(iface);
++    HRESULT hr = d3d8_device_TestCooperativeLevel(iface);
++
++    if (hr != D3D_OK)
++        d3d8_ciuki_device_failure("TestCooperativeLevel", device->adapter_ordinal, 0, 0, 0, hr,
++                device->device_state, 0, 0, 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d8_ciuki_Reset(IDirect3DDevice8 *iface, D3DPRESENT_PARAMETERS *present_parameters)
++{
++    struct d3d8_device *device = impl_from_IDirect3DDevice8(iface);
++    HRESULT hr = d3d8_device_Reset(iface, present_parameters);
++    const D3DPRESENT_PARAMETERS *p = present_parameters;
++
++    if (FAILED(hr))
++        d3d8_ciuki_device_failure("Reset", device->adapter_ordinal,
++                p ? d3d8_ciuki_size(p->BackBufferWidth, p->BackBufferHeight) : 0, p ? p->BackBufferFormat : 0,
++                p ? (DWORD)p->Windowed << 16 | (p->SwapEffect & 0xffff) : 0, hr,
++                p ? p->AutoDepthStencilFormat : 0, p ? p->BackBufferCount : 0, device->device_state, 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d8_ciuki_Present(IDirect3DDevice8 *iface, const RECT *src_rect,
++        const RECT *dst_rect, HWND dst_window_override, const RGNDATA *dirty_region)
++{
++    struct d3d8_device *device = impl_from_IDirect3DDevice8(iface);
++    HRESULT hr = d3d8_device_Present(iface, src_rect, dst_rect, dst_window_override, dirty_region);
++
++    if (FAILED(hr))
++        d3d8_ciuki_device_failure("Present", device->adapter_ordinal, !!src_rect, !!dst_rect,
++                !!dst_window_override, hr, device->device_state, 0, 0, 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d8_ciuki_CreateTexture(IDirect3DDevice8 *iface, UINT width, UINT height, UINT levels,
++        DWORD usage, D3DFORMAT format, D3DPOOL pool, IDirect3DTexture8 **texture)
++{
++    struct d3d8_device *device = impl_from_IDirect3DDevice8(iface);
++    HRESULT hr = d3d8_device_CreateTexture(iface, width, height, levels, usage, format, pool, texture);
++
++    if (FAILED(hr))
++        d3d8_ciuki_device_failure("CreateTexture", device->adapter_ordinal, d3d8_ciuki_size(width, height),
++                levels, format, hr, usage, pool, device->device_state, 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d8_ciuki_BeginScene(IDirect3DDevice8 *iface)
++{
++    struct d3d8_device *device = impl_from_IDirect3DDevice8(iface);
++    HRESULT hr = d3d8_device_BeginScene(iface);
++
++    if (FAILED(hr))
++        d3d8_ciuki_device_failure("BeginScene", device->adapter_ordinal, 0, 0, 0, hr, device->device_state, 0, 0, 0);
++    return hr;
++}
++
+ static const struct IDirect3DDevice8Vtbl d3d8_device_vtbl =
+ {
+     d3d8_device_QueryInterface,
+     d3d8_device_AddRef,
+     d3d8_device_Release,
+-    d3d8_device_TestCooperativeLevel,
++    d3d8_ciuki_TestCooperativeLevel, /* CiukiOS (fx-gtatexconv) */
+     d3d8_device_GetAvailableTextureMem,
+     d3d8_device_ResourceManagerDiscardBytes,
+     d3d8_device_GetDirect3D,
+@@ -3499,13 +3595,13 @@
+     d3d8_device_SetCursorPosition,
+     d3d8_device_ShowCursor,
+     d3d8_device_CreateAdditionalSwapChain,
+-    d3d8_device_Reset,
+-    d3d8_device_Present,
++    d3d8_ciuki_Reset, /* CiukiOS (fx-gtatexconv) */
++    d3d8_ciuki_Present, /* CiukiOS (fx-gtatexconv) */
+     d3d8_device_GetBackBuffer,
+     d3d8_device_GetRasterStatus,
+     d3d8_device_SetGammaRamp,
+     d3d8_device_GetGammaRamp,
+-    d3d8_device_CreateTexture,
++    d3d8_ciuki_CreateTexture, /* CiukiOS (fx-gtatexconv) */
+     d3d8_device_CreateVolumeTexture,
+     d3d8_device_CreateCubeTexture,
+     d3d8_device_CreateVertexBuffer,
+@@ -3519,7 +3615,7 @@
+     d3d8_device_SetRenderTarget,
+     d3d8_device_GetRenderTarget,
+     d3d8_device_GetDepthStencilSurface,
+-    d3d8_device_BeginScene,
++    d3d8_ciuki_BeginScene, /* CiukiOS (fx-gtatexconv) */
+     d3d8_device_EndScene,
+     d3d8_device_Clear,
+     d3d8_device_SetTransform,
 --- a/dlls/d3d8/swapchain.c
 +++ b/dlls/d3d8/swapchain.c
 @@ -97,8 +97,13 @@
@@ -70,7 +182,31 @@
  	buffer.c \
 --- a/dlls/d3d9/device.c
 +++ b/dlls/d3d9/device.c
-@@ -1076,6 +1076,28 @@
+@@ -1029,14 +1029,21 @@
+ static HRESULT d3d9_device_get_swapchains(struct d3d9_device *device)
+ {
+     UINT i, new_swapchain_count = wined3d_device_get_swapchain_count(device->wined3d_device);
++    struct wined3d_swapchain **swapchains;
+
+-    if (!(device->implicit_swapchains = malloc(new_swapchain_count * sizeof(*device->implicit_swapchains))))
++    /* CiukiOS (fx-i740 round 8): d3d9_device_reset() calls this before and
++     * after wined3d_device_reset(); upstream overwrote the array without
++     * freeing it (one array leaked per Reset). The new array replaces the
++     * previous one, which stays valid if the allocation fails. */
++    if (!(swapchains = malloc(new_swapchain_count * sizeof(*swapchains))))
+         return E_OUTOFMEMORY;
+
+     for (i = 0; i < new_swapchain_count; ++i)
+     {
+-        device->implicit_swapchains[i] = wined3d_device_get_swapchain(device->wined3d_device, i);
++        swapchains[i] = wined3d_device_get_swapchain(device->wined3d_device, i);
+     }
++    free(device->implicit_swapchains);
++    device->implicit_swapchains = swapchains;
+     device->implicit_swapchain_count = new_swapchain_count;
+
+     return D3D_OK;
+@@ -1076,6 +1083,28 @@
          return D3DERR_INVALIDCALL;
      swapchain_desc.flags |= WINED3D_SWAPCHAIN_IMPLICIT;
 
@@ -99,7 +235,16 @@
      wined3d_mutex_lock();
 
      wined3d_streaming_buffer_cleanup(&device->vertex_buffer);
-@@ -1185,6 +1207,7 @@
+@@ -1137,8 +1166,6 @@
+     {
+         struct d3d9_surface *surface;
+
+-        free(device->implicit_swapchains);
+-
+         if (!extended)
+         {
+             device->auto_mipmaps = 0;
+@@ -1185,6 +1212,7 @@
                      surface->parent_device = &device->IDirect3DDevice9Ex_iface;
              }
 
@@ -107,7 +252,7 @@
              device->device_state = D3D9_DEVICE_STATE_OK;
 
              if (extended)
-@@ -1271,6 +1294,13 @@
+@@ -1271,6 +1299,13 @@
          if (FAILED(hr = wined3d_swapchain_present(swapchain->wined3d_swapchain,
                  src_rect, dst_rect, dst_window_override, swapchain->swap_interval, 0)))
          {
@@ -121,7 +266,7 @@
              wined3d_mutex_unlock();
              return hr;
          }
-@@ -1800,6 +1830,13 @@
+@@ -1800,6 +1835,13 @@
          return D3DERR_INVALIDCALL;
      }
 
@@ -135,7 +280,7 @@
      if (src_rect)
          wined3d_box_set(&src_box, src_rect->left, src_rect->top, src_rect->right, src_rect->bottom, 0, 1);
      else
-@@ -3176,7 +3213,7 @@
+@@ -3176,7 +3218,7 @@
              wined3d_primitive_type_from_d3d(primitive_type), 0);
 
      /* Instancing is ignored for non-indexed draws. */
@@ -144,7 +289,7 @@
 
      d3d9_rts_flag_auto_gen_mipmap(device);
      wined3d_mutex_unlock();
-@@ -3274,7 +3311,7 @@
+@@ -3274,7 +3316,7 @@
      wined3d_device_apply_stateblock(device->wined3d_device, device->state);
 
      /* Instancing is ignored for non-indexed draws. */
@@ -808,7 +953,8 @@
 @@ -5076,6 +5414,8 @@
      ddraw->ref7 = 1;
 
-     flags |= DDRAW_WINED3D_FLAGS;
+-    flags |= DDRAW_WINED3D_FLAGS;
++    flags |= DDRAW_WINED3D_FLAGS | WINED3D_CIUKI_LOCAL_VIDMEM;
 +    if (ddraw->ciuki_borrowed_display)
 +        flags &= ~(WINED3D_RESTORE_MODE_ON_ACTIVATE | WINED3D_FOCUS_MESSAGES);
      if (!(ddraw->wined3d = wined3d_create(flags)))
@@ -832,7 +978,7 @@
      }
 
      if (!(ddraw->wined3d_output = wined3d_adapter_get_output(ddraw->wined3d_adapter, 0)))
-@@ -5136,3 +5478,394 @@
+@@ -5136,3 +5478,401 @@
 
      return DD_OK;
  }
@@ -855,6 +1001,15 @@
 +        free(ddraw);
 +        return hr;
 +    }
++    /* Private roots must not escape through public surface/DC enumeration. */
++    list_init(&ddraw->ddraw_list_entry);
++    /* A private NO3D root must not enumerate Wine's synthetic HAL devices.
++     * Let the authored public Direct3D object take its no-HAL fallback. */
++    if (ddraw->flags & DDRAW_NO3D)
++    {
++        IDirectDraw7_Release(&ddraw->IDirectDraw7_iface);
++        return DDERR_UNSUPPORTED;
++    }
 +    wined3d_mutex_lock();
 +    if (!wined3d_device_ciuki_accounting(ddraw->wined3d_device, budget->account, budget->context))
 +    {
@@ -862,8 +1017,6 @@
 +        wined3d_mutex_unlock();
 +        return E_FAIL;
 +    }
-+    /* Private roots must not escape through public surface/DC enumeration. */
-+    list_init(&ddraw->ddraw_list_entry);
 +    wined3d_mutex_unlock();
 +    *out = &ddraw->IDirectDraw7_iface;
 +    return S_OK;
@@ -2045,19 +2198,54 @@
  }
 
  /* This is slow, of course. Also, in case of locks, we can't prevent other
-@@ -106,6 +172,29 @@
-             ddraw->frames = 0;
+@@ -107,6 +173,65 @@
          }
      }
-+
+
 +    /* CiukiOS (fx-d3dsav round 8): nothing is presented through a parked
 +     * swapchain (ddraw.c ddraw_ciuki_park_swapchain); the normal level's
-+     * route below is the one without a swapchain. */
++     * route below is the one without a swapchain.
++     * fx-d3d89 round 3: a flip chain the drawable does not hold (the family
++     * presents no selected plane, abi.h CIUKI_DRM_INFO_PRESENT_PLANE, so
++     * opengl32 refused wined3d_swapchain_bind_drawable; or a chain of another
++     * shape) is presented as Wine presents a Flip without page flipping: the
++     * new front surface copied into the swapchain's back buffer, then the
++     * swapchain's present (upstream's route below). A swap interval of 0
++     * (DDFLIP_NOVSYNC) presents without waiting too: upstream's copy into
++     * the front buffer instead would stay in the drawable's private front
++     * plane, which only a present shows on CiukiOS. The present is
++     * synchronous here (wined3d_swapchain_present returns the GL present's
++     * result); a lost one is DirectDraw's lost surface, as on the bound
++     * route. The whole surface is copied and presented, also for an update
++     * of part of it: a partial present is refused (swapchain_gl_present). */
++    if (!read && surface->ddraw->d3ddevice && (surface->surface_desc.ddsCaps.dwCaps & DDSCAPS_FLIP)
++            && !ddraw->ciuki_swapchain_parked && !ddraw->d3ddevice->ciuki_drawable)
++    {
++        static LONG recorded;
++
++        if (!InterlockedExchange(&recorded, 1))
++            ddraw_ciuki_diag("direct3d:flip-blit");
++        SetRect(&r, 0, 0, surface->surface_desc.dwWidth, surface->surface_desc.dwHeight);
++        rect = &r;
++        dst_texture = wined3d_swapchain_get_back_buffer(ddraw->wined3d_swapchain, 0);
++        if (SUCCEEDED(hr = wined3d_device_context_blt(ddraw->immediate_context, dst_texture, 0, rect,
++                ddraw_surface_get_any_texture(surface, DDRAW_SURFACE_READ), surface->sub_resource_idx, rect, 0,
++                NULL, WINED3D_TEXF_POINT)))
++        {
++            hr = wined3d_swapchain_present(ddraw->wined3d_swapchain, rect, rect, NULL, swap_interval, 0);
++            ddraw->flags |= DDRAW_SWAPPED;
++        }
++        if (hr == (HRESULT)0x88760868 /* D3DERR_DEVICELOST */)
++        {
++            InterlockedCompareExchange(&ddraw->device_state, DDRAW_DEVICE_STATE_NOT_RESTORED,
++                    DDRAW_DEVICE_STATE_OK);
++            return DDERR_SURFACELOST;
++        }
++        return hr;
++    }
 +    if (!read && surface->ddraw->d3ddevice && (surface->surface_desc.ddsCaps.dwCaps & DDSCAPS_FLIP)
 +            && !ddraw->ciuki_swapchain_parked)
 +    {
-+        if (!ddraw->d3ddevice->ciuki_drawable)
-+            return DDERR_UNSUPPORTED;
 +        hr = wined3d_swapchain_present_drawable(ddraw->wined3d_swapchain,
 +                ddraw_surface_get_draw_texture(surface, DDRAW_SURFACE_READ), swap_interval);
 +        if (hr == (HRESULT)0x88760868 /* D3DERR_DEVICELOST */)
@@ -2072,10 +2260,11 @@
 +    /* CiukiOS (fx-d3dsav round 10): the primary while the swapchain is parked. */
 +    if (ddraw->ciuki_swapchain_parked)
 +        return ddraw_ciuki_parked_present(surface, x, y, w, h, read);
-
++
      /* The interaction between ddraw and GDI drawing is not all that well
       * documented, and somewhat arcane. In ddraw exclusive mode, GDI draws
-@@ -121,7 +210,16 @@
+      * seemingly go to the *original* frontbuffer/primary surface, while ddraw
+@@ -121,7 +246,16 @@
       *
       * This affects the "Deer Hunter" demo, which uses a popup window and GDI
       * draws to draw part of the user interface. See also the "fswindow"
@@ -2093,7 +2282,7 @@
      if (ddraw->swapchain_window && (!(ddraw->cooperative_level & DDSCL_EXCLUSIVE)
              || ddraw->swapchain_window == GetForegroundWindow() || ddraw_gdi_is_front(ddraw)))
      {
-@@ -546,8 +644,10 @@
+@@ -546,8 +680,10 @@
              prev->flags &= ~DDPCAPS_PRIMARYSURFACE;
          if (palette_impl)
              palette_impl->flags |= DDPCAPS_PRIMARYSURFACE;
@@ -2106,7 +2295,7 @@
          ddraw_surface_update_frontbuffer(surface, NULL, FALSE, 0);
      }
      if (palette_impl)
-@@ -639,6 +739,9 @@
+@@ -639,6 +775,9 @@
              wined3d_mutex_unlock();
              return iface_count;
          }
@@ -2116,12 +2305,10 @@
          ddraw_surface_cleanup(This);
          wined3d_mutex_unlock();
 
-@@ -1366,6 +1469,30 @@
-     dst_surface->draw_texture = draw_texture;
-
+@@ -1368,6 +1507,30 @@
      dst_texture->texture_memory = texture_memory;
-+}
-+
+ }
+
 +/* Private explicit views keep their COM objects while exchanging resources,
 + * exactly as the public Flip path below. Roll back a rejected present. */
 +static void ciuki_exchange(struct ddraw_surface *front, struct ddraw_surface *back)
@@ -2144,10 +2331,12 @@
 +            ddraw_surface_get_draw_texture(front, DDRAW_SURFACE_READ), interval);
 +    if (hr != S_OK) ciuki_exchange(front, back);
 +    return hr == (HRESULT)0x88760868 ? DDERR_SURFACELOST : hr;
- }
-
++}
++
  /* FRAPS hooks IDirectDrawSurface::Flip and expects the version 1 method to be called when the
-@@ -1542,6 +1669,8 @@
+  * game uses later interfaces. */
+ static HRESULT WINAPI DECLSPEC_HOTPATCH ddraw_surface1_Flip(IDirectDrawSurface *iface,
+@@ -1542,6 +1705,8 @@
 
      if (flags & DDBLT_COLORFILL)
      {
@@ -2156,7 +2345,7 @@
          wined3d_flags = WINED3DCLEAR_TARGET;
          if (!(flags & DDBLT_ASYNC))
              wined3d_flags |= WINED3DCLEAR_SYNCHRONOUS;
-@@ -1550,8 +1679,13 @@
+@@ -1550,8 +1715,13 @@
                  dst_surface->palette, fill_colour, &colour))
              return DDERR_INVALIDPARAMS;
 
@@ -2171,12 +2360,10 @@
          return wined3d_device_context_clear_rendertarget_view(ddraw->immediate_context,
                  ddraw_surface_get_rendertarget_view(dst_surface),
                  dst_rect, wined3d_flags, &colour, 0.0f, 0);
-@@ -1588,6 +1722,51 @@
-             ddraw_surface_get_any_texture(dst_surface, DDRAW_SURFACE_RW), dst_surface->sub_resource_idx, dst_rect,
-             ddraw_surface_get_any_texture(src_surface, DDRAW_SURFACE_READ), src_surface->sub_resource_idx, src_rect,
+@@ -1590,6 +1760,51 @@
              wined3d_flags, fx, filter);
-+}
-+
+ }
+
 +/* CiukiOS (fx-d3dsav round 4): the windowed present of the DirectX 7 SDK
 + * framework (d3dframe.cpp ShowFrame): Blt(primary, client rectangle in
 + * screen coordinates, render target, NULL, DDBLT_WAIT), the primary clipped
@@ -2220,20 +2407,22 @@
 +    if (!InterlockedExchange(&recorded, 1))
 +        ddraw_ciuki_diag("direct3d:window-present");
 +    return TRUE;
- }
-
++}
++
  static HRESULT ddraw_surface_blt_clipped(struct ddraw_surface *dst_surface, const RECT *dst_rect_in,
-@@ -1626,6 +1805,9 @@
-     {
+         struct ddraw_surface *src_surface, const RECT *src_rect_in, DWORD flags, DWORD fill_colour,
+         const struct wined3d_blt_fx *fx, enum wined3d_texture_filter_type filter)
+@@ -1627,6 +1842,9 @@
          SetRectEmpty(&src_rect);
      }
-+
+
 +    if (src_surface && ddraw_surface_window_present(dst_surface, &dst_rect, src_surface, &src_rect, flags, fx))
 +        return DD_OK;
-
++
      if (!dst_surface->clipper)
      {
-@@ -3817,7 +3999,11 @@
+         if (src_surface && src_surface->surface_desc.ddsCaps.dwCaps & DDSCAPS_PRIMARYSURFACE)
+@@ -3817,7 +4035,11 @@
          struct wined3d_display_mode mode;
          HRESULT hr;
 
@@ -2246,7 +2435,7 @@
          {
              WARN("Failed to get display mode, hr %#lx.\n", hr);
              return hr;
-@@ -4606,7 +4792,9 @@
+@@ -4606,7 +4828,9 @@
      if (old_clipper && ddraw_clipper_is_valid(old_clipper))
          IDirectDrawClipper_Release(&old_clipper->IDirectDrawClipper_iface);
 
@@ -2257,7 +2446,7 @@
      {
          clipWindow = NULL;
          if(clipper) {
-@@ -6286,7 +6474,19 @@
+@@ -6286,7 +6510,19 @@
 
          if (FAILED(hr = wined3d_texture_create(wined3d_device, &draw_texture_desc, layers,
                  levels, 0, NULL, texture, &ddraw_texture_wined3d_parent_ops, &draw_texture)))
@@ -2278,7 +2467,7 @@
      }
 
      /* Some applications assume surfaces will always be mapped at the same
-@@ -6489,15 +6689,17 @@
+@@ -6489,15 +6725,17 @@
 
  fail:
      if (draw_texture)
@@ -2303,21 +2492,20 @@
      return hr;
  }
 
-@@ -6730,8 +6932,11 @@
+@@ -6730,8 +6968,11 @@
          /* The first surface is a front buffer, the back buffers are created
           * afterwards. */
          desc->ddsCaps.dwCaps |= DDSCAPS_VISIBLE;
 -        if (ddraw->cooperative_level & DDSCL_EXCLUSIVE)
--        {
 +        /* CiukiOS (fx-d3dsav round 9): no swapchain to reset after a failed
 +         * creation at SetCooperativeLevel. */
 +        if ((ddraw->cooperative_level & DDSCL_EXCLUSIVE) && ddraw->wined3d_swapchain)
-+        {
+         {
 +            struct wined3d_rendertarget_view *rtv = NULL, *dsv = NULL;
              struct wined3d_swapchain_desc swapchain_desc;
 
              wined3d_swapchain_get_desc(ddraw->wined3d_swapchain, &swapchain_desc);
-@@ -6739,25 +6944,60 @@
+@@ -6739,25 +6980,60 @@
              swapchain_desc.backbuffer_height = mode.height;
              swapchain_desc.backbuffer_format = mode.format_id;
 
@@ -2386,7 +2574,7 @@
          }
      }
 
-@@ -6808,11 +7048,19 @@
+@@ -6808,11 +7084,19 @@
      {
          if (!(desc->ddsCaps.dwCaps2 & (DDSCAPS2_TEXTUREMANAGE | DDSCAPS2_D3DTEXTUREMANAGE)))
          {
@@ -2407,7 +2595,7 @@
              if (desc->ddsCaps.dwCaps & DDSCAPS_ZBUFFER)
                  bind_flags |= WINED3D_BIND_DEPTH_STENCIL;
              else if (desc->ddsCaps.dwCaps & DDSCAPS_3DDEVICE)
-@@ -6926,8 +7174,15 @@
+@@ -6926,8 +7210,15 @@
      if (desc->ddsCaps.dwCaps2 & DDSCAPS2_CUBEMAP)
          layers = 6;
 
@@ -2435,7 +2623,51 @@
  SOURCES = \
 --- a/dlls/wined3d/stateblock.c
 +++ b/dlls/wined3d/stateblock.c
-@@ -2640,7 +2640,7 @@
+@@ -71,6 +71,9 @@
+     struct wined3d_device *device;
+
+     struct wined3d_saved_states changed;
++    /* Non-owning identities of the last successfully bound ordinary
++     * samplers. The device sampler tree retains the objects. */
++    struct wined3d_sampler *ordinary_sampler[WINED3D_MAX_COMBINED_SAMPLERS];
+
+     struct wined3d_stateblock_state stateblock_state;
+     struct wined3d_light_state light_state;
+@@ -428,6 +431,8 @@
+     struct wined3d_unordered_access_view *uav;
+     struct wined3d_shader_resource_view *srv;
+     struct wined3d_vertex_declaration *decl;
++    struct wined3d_depth_stencil_state *depth_stencil_state;
++    struct wined3d_rasterizer_state *rasterizer_state;
+     struct wined3d_blend_state *blend_state;
+     struct wined3d_rendertarget_view *rtv;
+     struct wined3d_sampler *sampler;
+@@ -520,6 +525,24 @@
+         wined3d_blend_state_decref(blend_state);
+     }
+
++    /* CiukiOS (fx-integfix11 / fx-i740 round 8): wined3d_device_context_set_rasterizer_state()
++     * and set_depth_stencil_state() take a reference for the context state,
++     * as set_blend_state() does, but only the blend state was released here.
++     * uninit_3d() and reset then dropped the device's state caches with the
++     * bound objects still referenced: leaked at every device destruction
++     * (LeakSanitizer, tests/host/win32/d3d9 public bridge/presentation). */
++    if ((rasterizer_state = state->rasterizer_state))
++    {
++        state->rasterizer_state = NULL;
++        wined3d_rasterizer_state_decref(rasterizer_state);
++    }
++
++    if ((depth_stencil_state = state->depth_stencil_state))
++    {
++        state->depth_stencil_state = NULL;
++        wined3d_depth_stencil_state_decref(depth_stencil_state);
++    }
++
+     for (i = 0; i < ARRAY_SIZE(state->fb.render_targets); ++i)
+     {
+         if ((rtv = state->fb.render_targets[i]))
+@@ -2640,7 +2663,7 @@
          desc->mip_base_level = min(max(sampler_states[WINED3D_SAMP_MAX_MIP_LEVEL], texture->lod), texture->level_count - 1);
 
      desc->max_anisotropy = sampler_states[WINED3D_SAMP_MAX_ANISOTROPY];
@@ -2444,6 +2676,64 @@
                  && sampler_states[WINED3D_SAMP_MIN_FILTER] != WINED3D_TEXF_ANISOTROPIC
                  && sampler_states[WINED3D_SAMP_MIP_FILTER] != WINED3D_TEXF_ANISOTROPIC)
              || (texture->flags & WINED3D_TEXTURE_COND_NP2))
+@@ -3230,15 +3253,16 @@
+         struct wined3d_sampler *sampler;
+         unsigned int bind_index = i;
+         struct wine_rb_entry *entry;
++        bool ordinary;
+
+         if (!changed->samplerState[i] && !(changed->textures & (1u << i)))
+             continue;
+
+         if (!(texture = state->textures[i]))
++        {
++            stateblock->ordinary_sampler[i] = NULL;
+             continue;
+-
+-        memset(&desc, 0, sizeof(desc));
+-        sampler_desc_from_sampler_states(&desc, state->sampler_states[i], texture);
++        }
+
+         if (i >= WINED3D_VERTEX_SAMPLER_OFFSET)
+         {
+@@ -3246,6 +3270,22 @@
+             bind_index -= WINED3D_VERTEX_SAMPLER_OFFSET;
+         }
+
++        /* With unchanged sampler states these textures all produce the
++         * same desc. Exclude every texture-dependent override above,
++         * including SetLOD (which can change the bound texture in place). */
++        ordinary = !(texture->resource.usage & WINED3DUSAGE_LEGACY_CUBEMAP)
++                && !(texture->flags & WINED3D_TEXTURE_COND_NP2)
++                && (texture->resource.format_caps & (WINED3D_FORMAT_CAP_FILTERING | WINED3D_FORMAT_CAP_SHADOW))
++                == WINED3D_FORMAT_CAP_FILTERING
++                && !texture->lod && !state->sampler_states[i][WINED3D_SAMP_MAX_MIP_LEVEL];
++        if (ordinary && !changed->samplerState[i] && stateblock->ordinary_sampler[i]
++                && stateblock->ordinary_sampler[i] == context->state->sampler[shader_type][bind_index])
++            continue;
++
++        stateblock->ordinary_sampler[i] = NULL;
++        memset(&desc, 0, sizeof(desc));
++        sampler_desc_from_sampler_states(&desc, state->sampler_states[i], texture);
++
+         if ((entry = wine_rb_get(&device->samplers, &desc)))
+         {
+             sampler = WINE_RB_ENTRY_VALUE(entry, struct wined3d_sampler, entry);
+@@ -3260,8 +3300,14 @@
+             {
+                 ERR("Failed to insert sampler.\n");
+                 wined3d_sampler_decref(sampler);
++                continue;
+             }
+         }
++        else
++            continue;
++
++        if (ordinary)
++            stateblock->ordinary_sampler[i] = sampler;
+     }
+
+     if (changed->transforms)
 --- a/dlls/wined3d/adapter_gl.c
 +++ b/dlls/wined3d/adapter_gl.c
 @@ -134,6 +134,8 @@
@@ -2455,7 +2745,15 @@
      {"GL_ARB_texture_env_combine",          ARB_TEXTURE_ENV_COMBINE       },
      {"GL_ARB_texture_env_dot3",             ARB_TEXTURE_ENV_DOT3          },
      {"GL_ARB_texture_filter_anisotropic",   ARB_TEXTURE_FILTER_ANISOTROPIC},
-@@ -319,7 +321,8 @@
+@@ -216,6 +218,7 @@
+     {"GL_EXT_vertex_array_bgra",            ARB_VERTEX_ARRAY_BGRA         },
+
+     /* NV */
++    {"GL_NV_blend_square",                  NV_BLEND_SQUARE               },
+     {"GL_NV_fence",                         NV_FENCE                      },
+     {"GL_NV_fog_distance",                  NV_FOG_DISTANCE               },
+     {"GL_NV_fragment_program",              NV_FRAGMENT_PROGRAM           },
+@@ -319,7 +322,8 @@
 
      /* We need a fake window as a hdc retrieved using GetDC(0) can't be used for much GL purposes. */
      ctx->wnd = CreateWindowA(WINED3D_OPENGL_WINDOW_CLASS_NAME, "WineD3D fake window",
@@ -2465,7 +2763,7 @@
      if (!ctx->wnd)
      {
          ERR("Failed to create a window.\n");
-@@ -339,7 +342,8 @@
+@@ -339,7 +343,8 @@
      pfd.nVersion = 1;
      pfd.dwFlags = PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER | PFD_DRAW_TO_WINDOW; /* PFD_GENERIC_ACCELERATED */
      pfd.iPixelType = PFD_TYPE_RGBA;
@@ -2475,7 +2773,7 @@
      pfd.iLayerType = PFD_MAIN_PLANE;
 
      if (!(iPixelFormat = ChoosePixelFormat(ctx->dc, &pfd)))
-@@ -351,8 +355,13 @@
+@@ -351,8 +356,13 @@
      DescribePixelFormat(ctx->dc, iPixelFormat, sizeof(pfd), &pfd);
      SetPixelFormat(ctx->dc, iPixelFormat, &pfd);
 
@@ -2491,7 +2789,60 @@
      {
          WARN("Failed to create default context for capabilities initialization.\n");
          goto fail;
-@@ -3269,6 +3278,7 @@
+@@ -1648,6 +1658,9 @@
+     {"845G",                        CARD_INTEL_845G},
+     {"855GM",                       CARD_INTEL_855GM},
+     {"830M",                        CARD_INTEL_830M},
++    /* CiukiOS (fx-i740 round 6): the Mesa 6.5.3 Intel740 renderer
++     * ("Mesa DRI Intel740 (CiukiOS)") */
++    {"Intel740",                    CARD_INTEL_I740},
+ },
+ /* 20101109 - These are never returned by current Gallium radeon
+  * drivers: R700, RV790, R680, RV535, RV516, R410, RS485, RV360, RV351. */
+@@ -3253,6 +3266,42 @@
+ }
+
+ /* Context activation is done by the caller. */
++/* CiukiOS (fx-d3dbeta W12): classic Mesa 7.11.2 renderers below OpenGL 1.4
++ * whose blender has a hardware constant colour (W3 hides BLENDFACTOR from
++ * the others). nouveau, renderer "Mesa DRI nv%02X" (nouveau_driver.c
++ * nouveau_get_string): NV1x and NV2x emit NV10_3D_BLEND_COLOR
++ * (nv10_state_raster.c nv10_emit_blend_color, also nv20_context.c) and map
++ * GL_CONSTANT_* to hardware factors (nouveau_gldefs.h nvgl_blend_func); NV04
++ * and NV05 have no constant factors (nv04_state_raster.c get_blend_func).
++ * Intel gen2, the i830 context of the i915 driver (intel_context.c
++ * intelGetString; the 854 has no name there and reports "Unknown Intel
++ * Chipset", and gen3 and later report OpenGL 1.4 or above):
++ * i830_state.c i830BlendColor -> _3DSTATE_CONST_BLEND_COLOR_CMD, and
++ * intel_state.c intel_translate_blend_factor -> BLENDFACT_CONST_COLOR. */
++static BOOL ciuki_hardware_blend_color(const char *renderer)
++{
++    static const char * const intel_gen2[] =
++    {
++        "Mesa DRI Intel(R) 830M",
++        "Mesa DRI Intel(R) 845G",
++        "Mesa DRI Intel(R) 852GM/855GM",
++        "Mesa DRI Intel(R) 865G",
++        "Mesa DRI Unknown Intel Chipset",
++    };
++    unsigned int i;
++
++    /* "%02X": the second digit is 0-9 or A-F. */
++    if (!strncmp(renderer, "Mesa DRI nv", 11) && (renderer[11] == '1' || renderer[11] == '2')
++            && ((renderer[12] >= '0' && renderer[12] <= '9') || (renderer[12] >= 'A' && renderer[12] <= 'F')))
++        return TRUE;
++    for (i = 0; i < ARRAY_SIZE(intel_gen2); ++i)
++    {
++        if (!strncmp(renderer, intel_gen2[i], strlen(intel_gen2[i])))
++            return TRUE;
++    }
++    return FALSE;
++}
++
+ static BOOL wined3d_adapter_init_gl_caps(struct wined3d_adapter_gl *adapter_gl,
+         struct wined3d_caps_gl_ctx *caps_gl_ctx, unsigned int wined3d_creation_flags)
+ {
+@@ -3269,6 +3318,7 @@
          {ARB_TEXTURE_BORDER_CLAMP,         MAKEDWORD_VERSION(1, 3)},
          {ARB_TEXTURE_COMPRESSION,          MAKEDWORD_VERSION(1, 3)},
          {ARB_TEXTURE_CUBE_MAP,             MAKEDWORD_VERSION(1, 3)},
@@ -2499,17 +2850,76 @@
          {ARB_DEPTH_TEXTURE,                MAKEDWORD_VERSION(1, 4)},
          {ARB_POINT_PARAMETERS,             MAKEDWORD_VERSION(1, 4)},
          {ARB_SHADOW,                       MAKEDWORD_VERSION(1, 4)},
-@@ -3436,6 +3446,9 @@
+@@ -3277,6 +3327,7 @@
+         {EXT_BLEND_FUNC_SEPARATE,          MAKEDWORD_VERSION(1, 4)},
+         {EXT_BLEND_MINMAX,                 MAKEDWORD_VERSION(1, 4)},
+         {EXT_BLEND_SUBTRACT,               MAKEDWORD_VERSION(1, 4)},
++        {NV_BLEND_SQUARE,                  MAKEDWORD_VERSION(1, 4)},
+         {EXT_STENCIL_WRAP,                 MAKEDWORD_VERSION(1, 4)},
+         {NV_POINT_SPRITE,                  MAKEDWORD_VERSION(1, 4)},
+         {ARB_OCCLUSION_QUERY,              MAKEDWORD_VERSION(1, 5)},
+@@ -3436,6 +3487,42 @@
          return FALSE;
      }
      gl_version = wined3d_parse_gl_version(gl_version_str);
++    /* CiukiOS (fx-d3d89): below OpenGL 1.4 (constant blend colour core) a
++     * classic Mesa driver gets GL_EXT_blend_color from Mesa's imaging subset
++     * (dri/common/utils.c driInitExtensions -> _mesa_enable_imaging_extensions)
++     * whether or not its blender has a constant colour: Mesa 7.11.2 i810,
++     * unichrome and radeon (R100) take the software path for GL_CONSTANT_*,
++     * mga, sis, tdfx, savage, mach64 and r128 have no case for them.
++     * fx-d3d89 round 2: the renderers whose blender has a hardware constant
++     * colour below OpenGL 1.4 keep it: r200 (r200_state.c blend_factor ->
++     * R200_BLEND_GL_CONST_COLOR, r200BlendColor -> RB3D_BLENDCOLOR; renderer
++     * "Mesa DRI R200 (...)", radeon_common_context.c); fx-d3dbeta W12: and
++     * NV1x/NV2x nouveau and Intel gen2 (ciuki_hardware_blend_color). */
++    gl_info->ciuki_imaging_blend_color = gl_version < MAKEDWORD_VERSION(1, 4)
++            && !strstr(gl_renderer_str, "Mesa DRI R200 ")
++            && !ciuki_hardware_blend_color(gl_renderer_str);
 +    /* The original Savage driver lacks same-color factors and SRCALPHASAT.
 +     * Keep this tied to the queried renderer, not Wine's guessed PCI identity. */
 +    gl_info->legacy_savage = strstr(gl_renderer_str, "Savage") != NULL;
++    /* CiukiOS (fx-i740 round 6): Intel's i740 HAL (PV4.0 gfxdd32.dll, D3DPRIMCAPS
++     * at 0xB0115B04) reports SrcBlendCaps = DestBlendCaps = 0x1B3F: no DESTALPHA,
++     * INVDESTALPHA or SRCALPHASAT (the chip has no destination alpha). */
++    gl_info->legacy_i740 = strstr(gl_renderer_str, "Intel740") != NULL;
++    /* CiukiOS (fx-d3d89): Mesa 7.11.2 unichrome via_state.c viaBlendFunc takes
++     * the software path for GL_SRC_ALPHA_SATURATE as source factor. */
++    gl_info->ciuki_no_alpha_saturate = strstr(gl_renderer_str, "UniChrome") != NULL;
++    /* CiukiOS (fx-d3d89): Mesa 7.11.2 mga mgastate.c mgaDDBlendFuncSeparate:
++     * GL_SRC_ALPHA_SATURATE with GL_ZERO is MGA_FALLBACK_BLEND (software). */
++    gl_info->ciuki_mga_blend = strstr(gl_renderer_str, "Mesa DRI G200") || strstr(gl_renderer_str, "Mesa DRI G400");
++    /* CiukiOS (fx-d3dbeta W13): Mesa runs ARB vertex programs with undefined
++     * result registers, as GL_ARB_vertex_program allows (issue 16: "it was
++     * decided to leave these values uninitalized"): Mesa 7.11.2
++     * tnl/t_vb_program.c init_machine sets (0,0,0,1) only for NV programs,
++     * while its classic drivers also export GL_NV_vertex_program (mga:
++     * driconf nv_vertex_program). The ARB backend's output initialisation
++     * therefore does not depend on GL_NV_vertex_program here
++     * (arb_program_shader.c shader_arb_generate_vshader). */
++    gl_info->ciuki_arb_results_undefined = strstr(gl_version_str, "Mesa") != NULL;
 
      load_gl_funcs(gl_info);
 
-@@ -4209,6 +4222,10 @@
+@@ -3834,7 +3921,16 @@
+     gl_vendor = wined3d_guess_gl_vendor(gl_info, gl_vendor_str, gl_renderer_str, gl_version_str);
+     TRACE("Guessed GL vendor %#x.\n", gl_vendor);
+
+-    if (!(caps_gl_ctx->gpu_description = query_gpu_description(gl_info, &caps_gl_ctx->vram_bytes)))
++    /* CiukiOS (fx-d3d89 round 2): the primary adapter is the display adapter
++     * the kernel reports (directx.c wined3d_ciuki_gpu_description); the 3D
++     * add-in board's adapter takes the board's identity below
++     * (wined3d_adapter_gl_init, gl_board_query). */
++    if (!adapter_gl->a.ciuki_board
++            && (caps_gl_ctx->gpu_description = wined3d_ciuki_gpu_description(&caps_gl_ctx->vram_bytes)))
++        TRACE("Display adapter %04x:%04x \"%s\", 0x%s bytes of video memory.\n",
++                caps_gl_ctx->gpu_description->vendor, caps_gl_ctx->gpu_description->device,
++                caps_gl_ctx->gpu_description->description, wine_dbgstr_longlong(caps_gl_ctx->vram_bytes));
++    else if (!(caps_gl_ctx->gpu_description = query_gpu_description(gl_info, &caps_gl_ctx->vram_bytes)))
+     {
+         enum wined3d_feature_level feature_level;
+         struct fragment_caps fragment_caps;
+@@ -4209,6 +4305,10 @@
 
              if (!DescribePixelFormat(dc, format_id, sizeof(pfd), &pfd))
                  continue;
@@ -2520,7 +2930,7 @@
 
              /* We only want HW acceleration using an OpenGL ICD driver.
               * PFD_GENERIC_FORMAT = slow OpenGL 1.1 GDI software rendering.
-@@ -4263,6 +4280,11 @@
+@@ -4263,6 +4363,11 @@
      struct wined3d_device_gl *device_gl;
      HRESULT hr;
 
@@ -2532,7 +2942,7 @@
      if (!(device_gl = heap_alloc_zero(sizeof(*device_gl))))
          return E_OUTOFMEMORY;
 
-@@ -4279,6 +4301,20 @@
+@@ -4279,6 +4384,20 @@
 
      wined3d_lock_init(&device_gl->allocator_cs, "wined3d_device_gl.allocator_cs");
 
@@ -2553,7 +2963,7 @@
      *device = &device_gl->d;
      return WINED3D_OK;
  }
-@@ -4286,9 +4322,14 @@
+@@ -4286,9 +4405,14 @@
  static void adapter_gl_destroy_device(struct wined3d_device *device)
  {
      struct wined3d_device_gl *device_gl = wined3d_device_gl(device);
@@ -2568,7 +2978,7 @@
 
      heap_free(device_gl->retired_blocks);
      heap_free(device_gl);
-@@ -4297,11 +4338,26 @@
+@@ -4297,11 +4421,26 @@
  static struct wined3d_context *adapter_gl_acquire_context(struct wined3d_device *device,
          struct wined3d_texture *texture, unsigned int sub_resource_idx)
  {
@@ -2595,7 +3005,37 @@
      return wined3d_context_gl_release(wined3d_context_gl(context));
  }
 
-@@ -4472,6 +4528,20 @@
+@@ -4355,6 +4494,29 @@
+         caps->DestBlendCaps |= WINED3DPBLENDCAPS_BLENDFACTOR;
+     }
+
++    /* CiukiOS (fx-d3d89): OpenGL 1.2 and 1.3 take GL_SRC_COLOR and
++     * GL_ONE_MINUS_SRC_COLOR as source factors, and GL_DST_COLOR and
++     * GL_ONE_MINUS_DST_COLOR as destination factors, only with
++     * GL_NV_blend_square (core in OpenGL 1.4); without it glBlendFunc fails
++     * with GL_INVALID_ENUM and the previous factors stay (Mesa 7.11.2
++     * main/blend.c legal_src_factor/legal_dst_factor: the classic Mach64,
++     * Matrox and Savage drivers, Voodoo3's tdfx). Such factors are not
++     * advertised; ValidateDevice refuses them (device.c). */
++    if (!gl_info->supported[NV_BLEND_SQUARE])
++    {
++        caps->SrcBlendCaps &= ~(WINED3DPBLENDCAPS_SRCCOLOR | WINED3DPBLENDCAPS_INVSRCCOLOR);
++        caps->DestBlendCaps &= ~(WINED3DPBLENDCAPS_DESTCOLOR | WINED3DPBLENDCAPS_INVDESTCOLOR);
++    }
++    /* CiukiOS (fx-d3d89): the factors the family's blender cannot do
++     * (gl_info flags above; ValidateDevice in device.c). */
++    if (gl_info->ciuki_no_alpha_saturate)
++        caps->SrcBlendCaps &= ~WINED3DPBLENDCAPS_SRCALPHASAT;
++    if (gl_info->ciuki_imaging_blend_color)
++    {
++        caps->SrcBlendCaps &= ~WINED3DPBLENDCAPS_BLENDFACTOR;
++        caps->DestBlendCaps &= ~WINED3DPBLENDCAPS_BLENDFACTOR;
++    }
++
+     if (gl_info->supported[EXT_TEXTURE3D])
+     {
+         caps->TextureCaps |= WINED3DPTEXTURECAPS_VOLUMEMAP
+@@ -4472,6 +4634,27 @@
      {
          caps->PS20Caps.temp_count = max(caps->PS20Caps.temp_count, gl_info->limits.arb_ps_temps);
      }
@@ -2612,11 +3052,18 @@
 +                    | WINED3DPBLENDCAPS_SRCALPHASAT);
 +            caps->DestBlendCaps &= ~(WINED3DPBLENDCAPS_DESTCOLOR | WINED3DPBLENDCAPS_INVDESTCOLOR);
 +        }
++        if (gl_info->legacy_i740)
++        {
++            caps->SrcBlendCaps &= ~(WINED3DPBLENDCAPS_DESTALPHA | WINED3DPBLENDCAPS_INVDESTALPHA
++                    | WINED3DPBLENDCAPS_SRCALPHASAT);
++            caps->DestBlendCaps &= ~(WINED3DPBLENDCAPS_DESTALPHA | WINED3DPBLENDCAPS_INVDESTALPHA
++                    | WINED3DPBLENDCAPS_SRCALPHASAT);
++        }
 +    }
  }
 
  static BOOL wined3d_check_pixel_format_color(const struct wined3d_pixel_format *cfg,
-@@ -4574,6 +4644,14 @@
+@@ -4574,11 +4757,34 @@
  {
      TRACE("device %p.\n", device);
 
@@ -2631,10 +3078,31 @@
      wined3d_cs_init_object(device->cs, wined3d_device_gl_create_primary_opengl_context_cs, wined3d_device_gl(device));
      wined3d_cs_finish(device->cs, WINED3D_CS_QUEUE_DEFAULT);
      if (!device->context_count)
-@@ -4586,20 +4664,45 @@
+         return E_FAIL;
+
++    /* CiukiOS (fx-gtamenu2): the capability probe has no AGP heap.
++     * Query after creation of the real context, also after a Reset.
++     * Keep the physical adapter's VRAM and explicit overrides intact. */
++    if (!(device->wined3d->flags & WINED3D_CIUKI_LOCAL_VIDMEM) && !device->adapter->ciuki_board && !wined3d_settings.emulated_textureram)
++    {
++        HMODULE opengl = GetModuleHandleA("opengl32.dll");
++        BOOL (WINAPI *query)(DWORD *, char *, DWORD);
++        char name[WINED3D_MAX_DEVICE_IDENTIFIER_LENGTH];
++        DWORD info[4] = {0};
++
++        if (opengl && (query = (void *)GetProcAddress(opengl, "gl_adapter_query"))
++                && query(info, name, sizeof(name)))
++            device->ciuki_agp_bytes = info[3];
++    }
++
+     return WINED3D_OK;
+ }
+
+@@ -4586,20 +4792,46 @@
  {
      TRACE("device %p.\n", device);
 
++    device->ciuki_agp_bytes = 0;
 +    if (device->ciuki_cpu_swapchain)
 +    {
 +        wined3d_cs_finish(device->cs, WINED3D_CS_QUEUE_DEFAULT);
@@ -2677,7 +3145,7 @@
      wined3d_context_gl_unmap_bo_address(wined3d_context_gl(context), data, range_count, ranges);
  }
 
-@@ -4607,12 +4710,27 @@
+@@ -4607,12 +4839,27 @@
          const struct wined3d_bo_address *dst, const struct wined3d_bo_address *src,
          unsigned int range_count, const struct wined3d_range *ranges, uint32_t map_flags)
  {
@@ -2705,7 +3173,7 @@
      wined3d_context_gl_flush_bo_address(wined3d_context_gl(context), data, size);
  }
 
-@@ -4627,6 +4745,11 @@
+@@ -4627,6 +4874,11 @@
      GLbitfield flags;
      GLsizeiptr size;
 
@@ -2717,7 +3185,7 @@
      wined3d_not_from_cs(device->cs);
      assert(device->context_count);
 
-@@ -4704,7 +4827,26 @@
+@@ -4704,7 +4956,26 @@
      if (!(swapchain_gl = heap_alloc_zero(sizeof(*swapchain_gl))))
          return E_OUTOFMEMORY;
 
@@ -2745,7 +3213,155 @@
      {
          WARN("Failed to initialise swapchain, hr %#lx.\n", hr);
          heap_free(swapchain_gl);
-@@ -5290,6 +5432,9 @@
+@@ -5267,8 +5538,146 @@
+     return -1.0f / 64.0f;
+ }
+
++/* CiukiOS (fx-d3dbeta, lead decision 2 of 2026-12-19): one GL capability
++ * probe per process and display generation. A capability context of a
++ * render-node family opens a kernel render client, and on families whose
++ * kernel module is not resident (i915 or radeon without a KMS provider,
++ * vmwgfx) the open loads and unloads the whole module. Upstream builds a new
++ * adapter, with its own capability context, for every wined3d object
++ * (wined3d_init: every Direct3DCreate8/9, DirectDrawCreate and
++ * DirectDrawEnumerate). On Windows the Direct3D and DirectDraw runtimes read
++ * the HAL capabilities the display driver reported (DrvGetDirectDrawInfo:
++ * DD_HALINFO, "the capabilities of the hardware and driver", with ddCaps
++ * and lpD3DGlobalDriverData, "the 3D capabilities of the driver and its
++ * device"; Microsoft Learn, winddi.h and ddrawint.h); no rendering context
++ * is created to answer. No Microsoft Learn page states when the driver is
++ * asked again; the answer is kept here per display mode and generation.
++ *
++ * Here the primary adapter's answer is kept per process: the GL capability
++ * state the probe produced (gl_info, d3d_info, driver_info, the pipes and
++ * backends, the pixel formats, the CiukiOS gamma and window answers) and the
++ * format tables of the front ends' creation-flag classes, all filled from
++ * one capability context, keyed by the display generation the kernel
++ * reports (opengl32 gl_caps_generation), the current display mode and the
++ * offscreen rendering mode. Each wined3d object still gets its own adapter
++ * (its own outputs, LUID, memory accounting and creation flags), copied from
++ * the kept answer. A refusal of the capability context is kept too when
++ * opengl32 reports it final (gl_caps_probes: one probe, CAPS_REFUSED; a
++ * refusal that may be transient, EBUSY, ETIMEDOUT or EAGAIN from the kernel,
++ * is asked again, as upstream asks at every adapter). An answer is kept only
++ * when the key is the same before and after the probe (a mode change during
++ * the probe, fx-gtad3d, leaves nothing behind). The 3D add-in board's
++ * adapter (ordinal 1) is not kept. */
++#define CIUKI_FORMAT_FLAGS (WINED3D_SRGB_READ_WRITE_CONTROL | WINED3D_LEGACY_UNBOUND_RESOURCE_COLOR \
++        | WINED3D_NORMALIZED_DEPTH_BIAS)
++/* The creation-flag bits format initialisation reads (utils.c
++ * init_format_texture_info, apply_format_fixups,
++ * init_format_depth_bias_scale), as the front ends set them. */
++static const uint32_t ciuki_format_classes[] =
++{
++    /* ddraw_private.h DDRAW_WINED3D_FLAGS; d3d8 directx.c d3d8_init. */
++    WINED3D_LEGACY_UNBOUND_RESOURCE_COLOR,
++    /* d3d9 directx.c d3d9_init. */
++    WINED3D_SRGB_READ_WRITE_CONTROL | WINED3D_LEGACY_UNBOUND_RESOURCE_COLOR | WINED3D_NORMALIZED_DEPTH_BIAS,
++};
++#define CIUKI_FORMAT_CLASSES (ARRAY_SIZE(ciuki_format_classes) + 1)
++
++struct ciuki_adapter_key
++{
++    DWORD generation;
++    DWORD width, height, bpp, frequency;
++    int orm;
++};
++
++struct ciuki_adapter_answer
++{
++    struct ciuki_adapter_key key;
++    /* NULL: the GL provider refused the adapter for this key. */
++    struct wined3d_adapter_gl *adapter;
++    unsigned int class_count;
++    uint32_t classes[CIUKI_FORMAT_CLASSES];
++    void *formats[CIUKI_FORMAT_CLASSES];
++};
++
++static struct ciuki_adapter_answer *ciuki_adapter_answer;
++
++static void ciuki_adapter_answer_free(struct ciuki_adapter_answer *answer)
++{
++    unsigned int i;
++
++    if (!answer)
++        return;
++    for (i = 0; i < answer->class_count; ++i)
++        heap_free(answer->formats[i]);
++    if (answer->adapter)
++        heap_free(answer->adapter->pixel_formats);
++    heap_free(answer->adapter);
++    heap_free(answer);
++}
++
++/* Takes formats. */
++static void ciuki_adapter_answer_add(struct ciuki_adapter_answer *answer, uint32_t flags, void *formats)
++{
++    if (answer->class_count == ARRAY_SIZE(answer->classes))
++    {
++        heap_free(formats);
++        return;
++    }
++    answer->classes[answer->class_count] = flags & CIUKI_FORMAT_FLAGS;
++    answer->formats[answer->class_count++] = formats;
++}
++
++static const void *ciuki_adapter_answer_formats(const struct ciuki_adapter_answer *answer, uint32_t flags)
++{
++    unsigned int i;
++
++    for (i = 0; i < answer->class_count; ++i)
++    {
++        if (answer->classes[i] == (flags & CIUKI_FORMAT_FLAGS))
++            return answer->formats[i];
++    }
++    return NULL;
++}
++
++static BOOL ciuki_adapter_key(struct ciuki_adapter_key *key)
++{
++    BOOL (WINAPI *generation)(DWORD *) = (void *)GetProcAddress(GetModuleHandleA("opengl32.dll"), "gl_caps_generation");
++    DEVMODEW mode;
++
++    memset(key, 0, sizeof(*key));
++    memset(&mode, 0, sizeof(mode));
++    mode.dmSize = sizeof(mode);
++    if (!generation || !generation(&key->generation)
++            || !EnumDisplaySettingsExW(NULL, ENUM_CURRENT_SETTINGS, &mode, 0))
++        return FALSE;
++    key->width = mode.dmPelsWidth;
++    key->height = mode.dmPelsHeight;
++    key->bpp = mode.dmBitsPerPel;
++    key->frequency = mode.dmDisplayFrequency;
++    key->orm = wined3d_settings.offscreen_rendering_mode;
++    return TRUE;
++}
++
++static BOOL ciuki_adapter_key_equal(const struct ciuki_adapter_key *a, const struct ciuki_adapter_key *b)
++{
++    return a->generation == b->generation && a->width == b->width && a->height == b->height
++            && a->bpp == b->bpp && a->frequency == b->frequency && a->orm == b->orm;
++}
++
++/* opengl32 mesa.c CAPS_REFUSED: the last probe's refusal is final. */
++#define CIUKI_CAPS_REFUSED 1
++
++static DWORD ciuki_caps_probes(DWORD *last)
++{
++    DWORD (WINAPI *probes)(DWORD *) = (void *)GetProcAddress(GetModuleHandleA("opengl32.dll"), "gl_caps_probes");
++
++    *last = 0;
++    return probes ? probes(last) : 0;
++}
++
+ static BOOL wined3d_adapter_gl_init(struct wined3d_adapter_gl *adapter_gl,
+-        unsigned int ordinal, unsigned int wined3d_creation_flags)
++        unsigned int ordinal, unsigned int wined3d_creation_flags,
++        struct ciuki_adapter_answer *answer)
+ {
+     static const unsigned int supported_gl_versions[] =
+     {
+@@ -5290,6 +5699,9 @@
 
      if (!wined3d_adapter_init(&adapter_gl->a, ordinal, luid, &wined3d_adapter_gl_ops))
          return FALSE;
@@ -2755,7 +3371,7 @@
 
      /* Dynamically load all GL core functions */
      {
-@@ -5340,6 +5485,16 @@
+@@ -5340,6 +5752,15 @@
          return FALSE;
      }
 
@@ -2765,14 +3381,13 @@
 +    if (!version || !strstr(version, "Mesa"))
 +    {
 +        wined3d_caps_gl_ctx_destroy(&caps_gl_ctx);
-+        wined3d_adapter_cleanup(&adapter_gl->a);
 +        return FALSE;
 +    }
 +
      gl_info->filling_convention_offset = wined3d_adapter_find_fill_offset(&caps_gl_ctx);
 
      wined3d_adapter_gl_init_d3d_info(adapter_gl, wined3d_creation_flags);
-@@ -5352,6 +5507,30 @@
+@@ -5352,6 +5773,32 @@
          gl_info->supported[ARB_TEXTURE_STORAGE] = FALSE;
      }
 
@@ -2794,7 +3409,9 @@
 +        board_description.vendor = 0x121a;
 +        board_description.device = info[0];
 +        board_description.description = info[0] == 1 ? "3dfx DirectX Driver" : "Voodoo2 DirectX 7 Driver";
-+        board_description.driver = DRIVER_UNKNOWN;
++        /* fx-d3d89 round 2: DRIVER_WINE (wined3d.dll); wined3d_driver_info_init
++         * has no version entry for DRIVER_UNKNOWN and refuses the adapter. */
++        board_description.driver = DRIVER_WINE;
 +        board_description.vidmem = (info[2] + info[3]) >> 20;
 +        caps_gl_ctx.gpu_description = &board_description;
 +        caps_gl_ctx.vram_bytes = (UINT64)info[2] + info[3];
@@ -2803,7 +3420,7 @@
      if (!wined3d_driver_info_init(driver_info, caps_gl_ctx.gpu_description, adapter_gl->a.d3d_info.feature_level,
              caps_gl_ctx.vram_bytes, 0))
      {
-@@ -5384,6 +5563,28 @@
+@@ -5384,6 +5831,50 @@
          return FALSE;
      }
 
@@ -2829,12 +3446,243 @@
 +        adapter_gl->a.ciuki_window_rendering = caps_window && caps_window(caps_gl_ctx.dc);
 +    }
 +
++    /* CiukiOS (fx-d3dbeta): the format tables of the other front ends'
++     * creation-flag classes, on the same capability context, for the kept
++     * answer. Format initialisation reads only gl_info, the context and
++     * d3d_info's creation flags. */
++    if (answer)
++    {
++        uint32_t flags = adapter_gl->a.d3d_info.wined3d_creation_flags;
++        void *formats = adapter_gl->a.formats;
++
++        for (i = 0; i < ARRAY_SIZE(ciuki_format_classes); ++i)
++        {
++            if (ciuki_format_classes[i] == (flags & CIUKI_FORMAT_FLAGS))
++                continue;
++            adapter_gl->a.formats = NULL;
++            adapter_gl->a.d3d_info.wined3d_creation_flags = (flags & ~CIUKI_FORMAT_FLAGS) | ciuki_format_classes[i];
++            if (wined3d_adapter_gl_init_format_info(&adapter_gl->a, &caps_gl_ctx))
++                ciuki_adapter_answer_add(answer, ciuki_format_classes[i], adapter_gl->a.formats);
++        }
++        adapter_gl->a.formats = formats;
++        adapter_gl->a.d3d_info.wined3d_creation_flags = flags;
++    }
++
      wined3d_caps_gl_ctx_destroy(&caps_gl_ctx);
 
      wined3d_adapter_init_ffp_attrib_ops(adapter_gl);
+@@ -5391,19 +5882,160 @@
+     return TRUE;
+ }
+
++/* CiukiOS (fx-d3dbeta): a wined3d object's own adapter from the kept
++ * answer: wined3d_adapter_init gives it its outputs and identifiers, the
++ * answer everything the capability probe produced. */
++static struct wined3d_adapter_gl *ciuki_adapter_copy(const struct ciuki_adapter_answer *answer,
++        const void *formats, unsigned int ordinal, unsigned int wined3d_creation_flags)
++{
++    const struct wined3d_adapter_gl *kept = answer->adapter;
++    size_t format_bytes = wined3d_adapter_format_table_size(&kept->a);
++    struct wined3d_adapter_gl *adapter;
++    LUID primary_luid, *luid = NULL;
++
++    if (!(adapter = heap_alloc(sizeof(*adapter))))
++        return NULL;
++    *adapter = *kept;
++    adapter->a.formats = NULL;
++    adapter->pixel_formats = NULL;
++
++    if (ordinal == 0 && wined3d_get_primary_adapter_luid(&primary_luid))
++        luid = &primary_luid;
++    if (!wined3d_adapter_init(&adapter->a, ordinal, luid, &wined3d_adapter_gl_ops))
++        goto fail;
++    /* wined3d_adapter_init clears them; the GL caps may have set them. */
++    adapter->a.driver_uuid = kept->a.driver_uuid;
++    adapter->a.device_uuid = kept->a.device_uuid;
++    adapter->a.d3d_info.wined3d_creation_flags = wined3d_creation_flags;
++    if (!(adapter->a.formats = heap_alloc(format_bytes))
++            || !(adapter->pixel_formats = heap_calloc(kept->pixel_format_count, sizeof(*adapter->pixel_formats))))
++        goto fail;
++    memcpy(adapter->a.formats, formats, format_bytes);
++    memcpy(adapter->pixel_formats, kept->pixel_formats, kept->pixel_format_count * sizeof(*adapter->pixel_formats));
++    return adapter;
++
++fail:
++    heap_free(adapter->pixel_formats);
++    wined3d_adapter_cleanup(&adapter->a);
++    heap_free(adapter);
++    return NULL;
++}
++
++/* CiukiOS (fx-d3dbeta): the answer of a successful probe, kept apart from the
++ * adapter handed out (which its wined3d object frees). Takes nothing from
++ * adapter; answer already holds the other classes' format tables. */
++static BOOL ciuki_adapter_answer_keep(struct ciuki_adapter_answer *answer, const struct wined3d_adapter_gl *adapter)
++{
++    size_t format_bytes = wined3d_adapter_format_table_size(&adapter->a);
++    struct wined3d_adapter_gl *kept;
++    void *formats;
++
++    if (!(kept = heap_alloc(sizeof(*kept))))
++        return FALSE;
++    *kept = *adapter;
++    kept->a.outputs = NULL;
++    kept->a.output_count = kept->a.outputs_size = 0;
++    kept->a.formats = NULL;
++    if (!(kept->pixel_formats = heap_calloc(adapter->pixel_format_count, sizeof(*kept->pixel_formats))))
++    {
++        heap_free(kept);
++        return FALSE;
++    }
++    memcpy(kept->pixel_formats, adapter->pixel_formats, adapter->pixel_format_count * sizeof(*kept->pixel_formats));
++    answer->adapter = kept;
++    if (!(formats = heap_alloc(format_bytes)))
++        return FALSE;
++    memcpy(formats, adapter->a.formats, format_bytes);
++    ciuki_adapter_answer_add(answer, adapter->a.d3d_info.wined3d_creation_flags, formats);
++    return TRUE;
++}
++
+ struct wined3d_adapter *wined3d_adapter_gl_create(unsigned int ordinal, unsigned int wined3d_creation_flags)
+ {
++    struct ciuki_adapter_answer *answer = NULL;
++    DWORD probes = 0, last = 0;
++    struct ciuki_adapter_key key, after;
+     struct wined3d_adapter_gl *adapter;
++    BOOL keyed = FALSE;
++    const void *formats;
++
++    /* CiukiOS (fx-d3dbeta): the primary adapter's kept answer. */
++    if (ordinal == 0)
++    {
++        wined3d_mutex_lock();
++        keyed = ciuki_adapter_key(&key);
++        if (keyed && ciuki_adapter_answer && ciuki_adapter_key_equal(&ciuki_adapter_answer->key, &key))
++        {
++            if (!ciuki_adapter_answer->adapter)
++            {
++                TRACE("The GL provider refused this display generation.\n");
++                wined3d_mutex_unlock();
++                return NULL;
++            }
++            if ((formats = ciuki_adapter_answer_formats(ciuki_adapter_answer, wined3d_creation_flags)))
++            {
++                adapter = ciuki_adapter_copy(ciuki_adapter_answer, formats, ordinal, wined3d_creation_flags);
++                wined3d_mutex_unlock();
++                TRACE("Created adapter %p from the kept answer.\n", adapter);
++                return adapter ? &adapter->a : NULL;
++            }
++        }
++        if (keyed && (answer = heap_alloc_zero(sizeof(*answer))))
++        {
++            answer->key = key;
++            probes = ciuki_caps_probes(&last);
++        }
++    }
+
+     if (!(adapter = heap_alloc_zero(sizeof(*adapter))))
++    {
++        heap_free(answer);
++        if (ordinal == 0)
++            wined3d_mutex_unlock();
+         return NULL;
++    }
+
+-    if (!wined3d_adapter_gl_init(adapter, ordinal, wined3d_creation_flags))
++    if (!wined3d_adapter_gl_init(adapter, ordinal, wined3d_creation_flags, answer))
+     {
++        /* CiukiOS fx-triwin32: upstream leaked the output and mode lists of
++         * every adapter refused after wined3d_adapter_init, on each root
++         * created without a GL provider. */
++        wined3d_adapter_cleanup(&adapter->a);
+         heap_free(adapter);
+-        return NULL;
++        adapter = NULL;
+     }
+
++    if (answer)
++    {
++        /* Kept only when the probe answered for one display generation and
++         * mode throughout, under the offscreen rendering mode it left:
++         * wined3d_adapter_init_gl_caps may lower it, and the fill offset and
++         * the format tables were tested under the lowered one. */
++        BOOL same = ciuki_adapter_key(&after);
++
++        if (same)
++        {
++            key.orm = after.orm;
++            answer->key = after;
++            same = ciuki_adapter_key_equal(&after, &key);
++        }
++        if (same && (adapter ? ciuki_adapter_answer_keep(answer, adapter)
++                : ciuki_caps_probes(&last) == probes + 1 && last == CIUKI_CAPS_REFUSED))
++        {
++            ciuki_adapter_answer_free(ciuki_adapter_answer);
++            ciuki_adapter_answer = answer;
++        }
++        else
++        {
++            ciuki_adapter_answer_free(answer);
++        }
++    }
++    if (ordinal == 0)
++        wined3d_mutex_unlock();
++
++    if (!adapter)
++        return NULL;
++
+     TRACE("Created adapter %p.\n", adapter);
+
+     return &adapter->a;
 --- a/dlls/wined3d/arb_program_shader.c
 +++ b/dlls/wined3d/arb_program_shader.c
-@@ -4902,6 +4902,7 @@
+@@ -309,7 +309,7 @@
+         const struct wined3d_shader_reg_maps *reg_maps, const struct wined3d_gl_info *gl_info)
+ {
+     if (need_rel_addr_const(shader_data, reg_maps, gl_info)) return TRUE;
+-    if (!gl_info->supported[NV_VERTEX_PROGRAM]) return TRUE; /* Need to init colors. */
++    if (!gl_info->supported[NV_VERTEX_PROGRAM] || gl_info->ciuki_arb_results_undefined) return TRUE; /* Need to init colors. */
+     if (gl_info->quirks & WINED3D_QUIRK_ARB_VS_OFFSET_LIMIT) return TRUE; /* Load the immval offset. */
+     if (!use_nv_clip(gl_info)) return TRUE; /* Init the clip texcoord */
+     if (reg_maps->usesnrm) return TRUE; /* 0.0 */
+@@ -4242,11 +4242,35 @@
+      * coords, we have a flag in the opengl caps. Many cards do not require the texcoord being set, and
+      * this can eat a number of instructions, so skip it unless this cap is set as well
+      */
+-    if (!gl_info->supported[NV_VERTEX_PROGRAM])
++    if (!gl_info->supported[NV_VERTEX_PROGRAM] || gl_info->ciuki_arb_results_undefined)
+     {
+         const char *color_init = arb_get_helper_value(WINED3D_SHADER_TYPE_VERTEX, ARB_0001);
+         shader_addline(buffer, "MOV result.color.secondary, %s;\n", color_init);
+     }
++    /* CiukiOS (fx-d3dbeta W13): where the GL leaves ARB results undefined
++     * (Mesa), defined values for the primary colour and every texture
++     * coordinate the shader does not write completely. Direct3D draws an
++     * unwritten oD0 as 1.0 (d3d9 tests/visual.c test_uninitialized_varyings:
++     * 0xffffffff for a vs_1_1 that writes oPos only, 0xff7fffff after
++     * "mov oD0.x, 0.5"; glsl_shader.c writes vec4(1.0) there) and unwritten
++     * texture coordinate components as 0.0. q is 1.0: the GL fixed-function
++     * lookup divides s, t and r by q (OpenGL 1.2.1 section 3.8), which a
++     * Direct3D lookup without D3DTTFF_PROJECTED does not do, so a vs_1_1
++     * coordinate written in .xy needs q = 1; an undefined q drew NaN
++     * coordinates. */
++    if (gl_info->ciuki_arb_results_undefined)
++    {
++        const char *init = arb_get_helper_value(WINED3D_SHADER_TYPE_VERTEX, ARB_0001);
++
++        shader_addline(buffer, "MOV result.color.primary, %s;\n",
++                arb_get_helper_value(WINED3D_SHADER_TYPE_VERTEX, ARB_ONE));
++        for (i = 0; i < min(gl_info->limits.texture_coords, MAX_REG_TEXCRD); ++i)
++        {
++            if (reg_maps->shader_version.major < 3 && reg_maps->u.texcoord_mask[i] == WINED3DSP_WRITEMASK_ALL)
++                continue;
++            shader_addline(buffer, "MOV result.texcoord[%u], %s;\n", i, init);
++        }
++    }
+
+     /* The shader starts with the main function */
+     priv_ctx.in_main_func = TRUE;
+@@ -4902,6 +4926,7 @@
      priv->fragment_pipe->free_private(device, context);
      priv->vertex_pipe->vp_free(device, context);
      heap_free(device->shader_priv);
@@ -2842,7 +3690,7 @@
  }
 
  static BOOL shader_arb_allocate_context_data(struct wined3d_context *context)
-@@ -4914,7 +4915,7 @@
+@@ -4914,7 +4939,7 @@
      struct shader_arb_priv *priv;
 
      priv = context->device->shader_priv;
@@ -2952,7 +3800,16 @@
              stream_info->elements[idx].stride = stream->stride;
              stream_info->elements[idx].stream_idx = element->input_slot;
              if (stream->flags & WINED3DSTREAMSOURCE_INSTANCEDATA)
-@@ -296,7 +300,7 @@
+@@ -267,7 +271,7 @@
+     const struct wined3d_d3d_info *d3d_info = context->d3d_info;
+     DWORD prev_all_vbo = stream_info->all_vbo;
+     unsigned int i;
+-    uint32_t map;
++    uint32_t map, loaded = 0;
+
+     wined3d_stream_info_from_declaration(stream_info, state, d3d_info);
+
+@@ -296,16 +300,22 @@
              WARN_(d3d_perf)("load_base_vertex_index is < 0 (%d), not using VBOs.\n",
                      state->load_base_vertex_index);
              element->data.buffer_object = 0;
@@ -2961,8 +3818,16 @@
              if ((UINT_PTR)element->data.addr < -state->load_base_vertex_index * element->stride)
                  FIXME("System memory vertex data load offset is negative!\n");
          }
-@@ -305,7 +309,7 @@
-             wined3d_buffer_load(buffer, context, state);
+         else
+         {
+-            wined3d_buffer_load(buffer, context, state);
++            /* buffer_find_decl considers every element of this stream.
++             * Load it once, retaining the individual attribute offsets. */
++            if (!(loaded & (1u << element->stream_idx)))
++            {
++                wined3d_buffer_load(buffer, context, state);
++                loaded |= 1u << element->stream_idx;
++            }
              wined3d_buffer_get_memory(buffer, context, &data);
              element->data.buffer_object = data.buffer_object;
 -            element->data.addr += (ULONG_PTR)data.addr;
@@ -2995,18 +3860,43 @@
      context_gl->needs_set = 0;
 
      return TRUE;
-@@ -1779,6 +1788,10 @@
+@@ -1702,6 +1711,17 @@
+             device, hdc, debug_d3dformat(color_format->id), debug_d3dformat(ds_format->id),
+             aux_buffers, swap_effect_copy);
+
++    /* CiukiOS (fx-d3d89 round 3, W11): opengl32 admits a drawable format for
++     * this DC now (gl_screen_format: the family's DRM QUERY, gl_caps_format,
++     * at the screen's current colour depth, on every family). The adapter's
++     * list was read once, at adapter creation on the desktop, with both
++     * depths; a full-screen device sets its mode afterwards
++     * (wined3d_swapchain_init), and a CiukiOS mode change changes the screen
++     * depth, which an X screen never does. So every candidate is admitted
++     * again here, and the drawable matches the screen depth. */
++    BOOL (WINAPI *caps_format)(HDC, int) = (void *)GetProcAddress(GetModuleHandleA("opengl32.dll"),
++            device->adapter->ciuki_board ? "gl_caps_format_board" : "gl_screen_format");
++
+     current_value = 0;
+     for (i = 0; i < cfg_count; ++i)
+     {
+@@ -1730,6 +1750,8 @@
+         /* Check multisampling support. */
+         if (cfg->numSamples)
+             continue;
++        if (!caps_format || !caps_format(hdc, cfg->iPixelFormat))
++            continue;
+
+         value = 1;
+         if (swap_effect_copy && cfg->swap_method == WGL_SWAP_COPY_ARB)
+@@ -1779,6 +1801,8 @@
              ERR("Can't find a suitable pixel format.\n");
              return 0;
          }
-+        BOOL (WINAPI *caps_format)(HDC, int) = (void *)GetProcAddress(GetModuleHandleA("opengl32.dll"),
-+                device->adapter->ciuki_board ? "gl_caps_format_board" : "gl_caps_format");
 +        if (!caps_format || !caps_format(hdc, iPixelFormat))
 +            iPixelFormat = 0;
      }
 
      TRACE("Found iPixelFormat=%d for ColorFormat=%s, DepthStencilFormat=%s.\n",
-@@ -2063,7 +2076,13 @@
+@@ -2063,7 +2087,13 @@
      }
      else
      {
@@ -3021,7 +3911,24 @@
          {
              ERR("Failed to create a WGL context.\n");
              context_release(context);
-@@ -2227,7 +2246,8 @@
+@@ -2220,6 +2250,16 @@
+     if (gl_info->supported[WINED3D_GL_LEGACY_CONTEXT])
+         gl_info->gl_ops.gl.p_glGetIntegerv(GL_AUX_BUFFERS, &context_gl->aux_buffers);
+
++    /* CiukiOS (fx-d3d89 round 3, W10): this context's texture limit
++     * (wined3d_texture_ciuki_exceeds_texture_size). */
++    {
++        GLint max_texture = 0;
++
++        gl_info->gl_ops.gl.p_glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_texture);
++        if (max_texture > 0)
++            device->ciuki_gl_texture_size = max_texture;
++    }
++
+     TRACE("Setting up the screen\n");
+
+     if (gl_info->supported[WINED3D_GL_LEGACY_CONTEXT])
+@@ -2227,7 +2267,8 @@
          gl_info->gl_ops.gl.p_glLightModeli(GL_LIGHT_MODEL_LOCAL_VIEWER, GL_TRUE);
          checkGLcall("glLightModeli(GL_LIGHT_MODEL_LOCAL_VIEWER, GL_TRUE);");
 
@@ -3031,7 +3938,7 @@
          checkGLcall("glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE_EXT);");
 
          gl_info->gl_ops.gl.p_glLightModeli(GL_LIGHT_MODEL_COLOR_CONTROL, GL_SEPARATE_SPECULAR_COLOR);
-@@ -2432,11 +2452,20 @@
+@@ -2432,11 +2473,20 @@
 
      if (rt->swapchain)
      {
@@ -3056,7 +3963,66 @@
 
          return;
      }
-@@ -4520,10 +4549,39 @@
+@@ -4291,7 +4341,8 @@
+     const struct wined3d_gl_info *gl_info = context_gl->gl_info;
+     const struct wined3d_fb_state *fb = &state->fb;
+     unsigned int i, base;
+-    uint32_t map;
++    uint32_t map, loaded = 0;
++    BOOL streams_updated = FALSE;
+
+     context->uses_fbo_attached_resources = 0;
+
+@@ -4322,8 +4373,11 @@
+             || isStateDirty(context, STATE_SHADER(WINED3D_SHADER_TYPE_VERTEX)))
+     {
+         context_update_stream_info(context, state);
++        streams_updated = TRUE;
+     }
+
++    /* A refreshed declaration already loaded every non-negative stream.
++     * Preserve BO invalidation, including for other contexts. */
+     map = context->stream_info.use_map;
+     while (map)
+     {
+@@ -4331,15 +4385,18 @@
+         struct wined3d_buffer *buffer;
+
+         e = &context->stream_info.elements[wined3d_bit_scan(&map)];
++        if (loaded & (1u << e->stream_idx))
++            continue;
++        loaded |= 1u << e->stream_idx;
+         buffer = state->streams[e->stream_idx].buffer;
+
+         if (!buffer->bo_user.valid)
+             device_invalidate_state(device, STATE_STREAMSRC);
+-        else
++        else if (!streams_updated || state->load_base_vertex_index < 0)
+             wined3d_buffer_load(buffer, context, state);
+     }
+-    /* Loading the buffers above may have invalidated the stream info. */
+-    if (wined3d_context_is_graphics_state_dirty(context, STATE_STREAMSRC))
++    if ((!streams_updated || state->load_base_vertex_index < 0)
++            && wined3d_context_is_graphics_state_dirty(context, STATE_STREAMSRC))
+         context_update_stream_info(context, state);
+
+     map = context->stream_info.use_map;
+@@ -4371,6 +4428,14 @@
+         }
+     }
+
++    /* The legacy RGB-only draw path depends on the consumers of alpha.
++     * COLORKEYENABLE shares ALPHATESTENABLE's representative. */
++    if (wined3d_ffp_legacy_texenv(context_gl->gl_info)
++            && (isStateDirty(context, STATE_RENDER(WINED3D_RS_ALPHATESTENABLE))
++            || isStateDirty(context, STATE_BLEND) || isStateDirty(context, STATE_FRAMEBUFFER)
++            || isStateDirty(context, STATE_TEXTURESTAGE(1, WINED3D_TSS_COLOR_OP))))
++        context_invalidate_state(context, STATE_TEXTURESTAGE(0, WINED3D_TSS_COLOR_OP));
++
+     for (i = 0, base = 0; i < ARRAY_SIZE(context->dirty_graphics_states); ++i)
+     {
+         uint32_t dirty_mask = context->dirty_graphics_states[i];
+@@ -4520,10 +4585,48 @@
          wined3d_context_gl_end_transform_feedback(context_gl);
  }
 
@@ -3072,18 +4038,27 @@
 + * GPU (blitter_use_cpu_clear clears a DirectDraw surface's pinned system
 + * memory when that copy is current). It is read as the context's render
 + * target, so the read uses this context's drawable without a nested
-+ * acquisition. */
++ * acquisition.
++ * CiukiOS (fx-d3d89 W10): a target above the GL texture limit (Voodoo3:
++ * 256 texels, a 320x240 target is 512x256 without NPOT textures) has no GL
++ * texture (wined3d_texture_ciuki_exceeds_texture_size): it is read into its
++ * map binding only, which keeps its contents until wined3d_texture_load_drawable
++ * writes them back. */
 +static void wined3d_context_gl_save_window_target(struct wined3d_context_gl *context_gl,
 +        struct wined3d_texture *window)
 +{
 +    struct wined3d_texture *current = context_gl->c.current_rt.texture;
 +    unsigned int current_idx = context_gl->c.current_rt.sub_resource_idx;
++    uint32_t location = WINED3D_LOCATION_TEXTURE_RGB;
 +
++    if (wined3d_texture_ciuki_exceeds_texture_size(window))
++        location = window->resource.map_binding;
 +    context_gl->c.current_rt.texture = window;
 +    context_gl->c.current_rt.sub_resource_idx = 0;
-+    if (wined3d_texture_load_location(window, 0, &context_gl->c, WINED3D_LOCATION_TEXTURE_RGB))
++    if (wined3d_texture_load_location(window, 0, &context_gl->c, location))
 +        wined3d_texture_invalidate_location(window, 0, WINED3D_LOCATION_DRAWABLE
-+                | (window->sub_resources[0].map_count ? 0 : window->resource.map_binding));
++                | (location == window->resource.map_binding || window->sub_resources[0].map_count
++                ? 0 : window->resource.map_binding));
 +    context_gl->c.current_rt.texture = current;
 +    context_gl->c.current_rt.sub_resource_idx = current_idx;
 +}
@@ -3096,7 +4071,7 @@
 
      render_offscreen = wined3d_resource_is_offscreen(&texture->resource);
      if (context_gl->c.current_rt.texture == texture
-@@ -4531,6 +4589,13 @@
+@@ -4531,6 +4634,13 @@
              && render_offscreen == old_render_offscreen)
          return;
 
@@ -3110,7 +4085,34 @@
      /* To compensate the lack of format switching with some offscreen rendering methods and on onscreen buffers
       * the alpha blend state changes with different render target formats. */
      if (!context_gl->c.current_rt.texture)
-@@ -5153,7 +5218,7 @@
+@@ -4564,11 +4674,26 @@
+             struct wined3d_texture_gl *prev_texture = wined3d_texture_gl(context_gl->c.current_rt.texture);
+             unsigned int prev_sub_resource_idx = context_gl->c.current_rt.sub_resource_idx;
+
++            /* CiukiOS (fx-d3d89 round 3, with W10): a target above the GL
++             * texture limit has no texture to read into; it is read into
++             * its map binding (the upstream onscreen read), as
++             * wined3d_context_gl_save_window_target does, and keeps its
++             * contents there. */
++            if (wined3d_texture_ciuki_exceeds_texture_size(&prev_texture->t))
++            {
++                if (wined3d_texture_load_location(&prev_texture->t, prev_sub_resource_idx, &context_gl->c,
++                        prev_texture->t.resource.map_binding))
++                    wined3d_texture_invalidate_location(&prev_texture->t, prev_sub_resource_idx,
++                            WINED3D_LOCATION_DRAWABLE);
++            }
++            else
++            {
+             /* Read the back buffer of the old drawable into the destination texture. */
+             if (prev_texture->texture_srgb.name)
+                 wined3d_texture_load(&prev_texture->t, &context_gl->c, TRUE);
+             wined3d_texture_load(&prev_texture->t, &context_gl->c, FALSE);
+             wined3d_texture_invalidate_location(&prev_texture->t, prev_sub_resource_idx, WINED3D_LOCATION_DRAWABLE);
++            }
+         }
+     }
+
+@@ -5153,7 +5278,7 @@
          {
              struct wined3d_buffer *vb = state->streams[e->stream_idx].buffer;
              e->data.buffer_object = 0;
@@ -3119,7 +4121,23 @@
          }
      }
  }
-@@ -6046,7 +6111,8 @@
+@@ -5449,11 +5574,13 @@
+ static const void *get_vertex_attrib_pointer(const struct wined3d_stream_info_element *element,
+         const struct wined3d_state *state)
+ {
+-    const uint8_t *offset = element->data.addr + state->load_base_vertex_index * element->stride;
++    /* A VBO attribute may start at byte zero. Do the address arithmetic
++     * as offsets, including the signed base vertex of a client array. */
++    uintptr_t offset = (uintptr_t)element->data.addr + (uintptr_t)state->load_base_vertex_index * element->stride;
+
+     if (element->data.buffer_object)
+         offset += element->data.buffer_object->buffer_offset;
+-    return offset;
++    return (const void *)offset;
+ }
+
+ void wined3d_context_gl_load_tex_coords(const struct wined3d_context_gl *context_gl,
+@@ -6046,7 +6173,8 @@
      level = sub_resource_idx % texture_gl->t.level_count;
      wined3d_context_gl_bind_texture(context_gl, info.bind_target, texture_gl->texture_rgb.name);
      apply_texture_blit_state(gl_info, &texture_gl->texture_rgb, info.bind_target, level, filter);
@@ -3129,7 +4147,7 @@
 
      wined3d_context_gl_pause_transform_feedback(context_gl, FALSE);
 
-@@ -6108,7 +6174,8 @@
+@@ -6108,7 +6236,8 @@
      }
      checkGLcall("draw");
 
@@ -3139,7 +4157,16 @@
      wined3d_context_gl_bind_texture(context_gl, info.bind_target, 0);
  }
 
-@@ -6129,7 +6196,8 @@
+@@ -6119,7 +6248,7 @@
+ {
+     const struct wined3d_gl_info *gl_info = context_gl->gl_info;
+     struct wined3d_blt_info info;
+-    unsigned int level;
++    unsigned int level, i;
+
+     texture2d_get_blt_info(texture_gl, sub_resource_idx, src_rect, &info);
+
+@@ -6129,7 +6258,8 @@
      level = sub_resource_idx % texture_gl->t.level_count;
      wined3d_context_gl_bind_texture(context_gl, info.bind_target, texture_gl->texture_rgb.name);
      apply_texture_blit_state(gl_info, &texture_gl->texture_rgb, info.bind_target, level, filter);
@@ -3149,8 +4176,37 @@
      gl_info->gl_ops.gl.p_glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
      checkGLcall("glTexEnvi");
 
-@@ -6150,6 +6218,7 @@
-     gl_info->gl_ops.gl.p_glVertex2i(dst_rect->right, dst_rect->bottom);
+@@ -6137,19 +6267,25 @@
+
+     /* Draw a quad. */
+     gl_info->gl_ops.gl.p_glBegin(GL_TRIANGLE_STRIP);
+-    gl_info->gl_ops.gl.p_glTexCoord3fv(&info.texcoords[0].x);
+-    gl_info->gl_ops.gl.p_glVertex2i(dst_rect->left, dst_rect->top);
+-
+-    gl_info->gl_ops.gl.p_glTexCoord3fv(&info.texcoords[1].x);
+-    gl_info->gl_ops.gl.p_glVertex2i(dst_rect->right, dst_rect->top);
+-
+-    gl_info->gl_ops.gl.p_glTexCoord3fv(&info.texcoords[2].x);
+-    gl_info->gl_ops.gl.p_glVertex2i(dst_rect->left, dst_rect->bottom);
+-
+-    gl_info->gl_ops.gl.p_glTexCoord3fv(&info.texcoords[3].x);
+-    gl_info->gl_ops.gl.p_glVertex2i(dst_rect->right, dst_rect->bottom);
++    /* CiukiOS (fx-d3d89 round 2): two coordinates for a 2D or rectangle
++     * target. TexCoord2 sets r = 0 and q = 1 (OpenGL 1.2.1, 2.7), r is unused
++     * by these targets and the blit state loads an identity texture matrix,
++     * so the result is unchanged; a three-component coordinate makes Mesa's
++     * Rage 128 and SiS drivers take their projective-texture software
++     * fallback for every blit (r128_tris.c R128_FALLBACK_PROJTEX, sis_tris.c
++     * SIS_FALLBACK_TEXTURE: attribute size > 2). */
++    for (i = 0; i < ARRAY_SIZE(info.texcoords); ++i)
++    {
++        if (info.bind_target == GL_TEXTURE_2D || info.bind_target == GL_TEXTURE_RECTANGLE_ARB)
++            gl_info->gl_ops.gl.p_glTexCoord2fv(&info.texcoords[i].x);
++        else
++            gl_info->gl_ops.gl.p_glTexCoord3fv(&info.texcoords[i].x);
++        gl_info->gl_ops.gl.p_glVertex2i(i & 1 ? dst_rect->right : dst_rect->left,
++                i & 2 ? dst_rect->bottom : dst_rect->top);
++    }
      gl_info->gl_ops.gl.p_glEnd();
 
 -    gl_info->gl_ops.gl.p_glTexParameteri(info.bind_target, GL_TEXTURE_MAX_LEVEL, texture_gl->t.level_count - 1);
@@ -3396,13 +4452,62 @@
 
      device->adapter->adapter_ops->adapter_uninit_3d(device);
      device->d3d_initialized = FALSE;
-@@ -3730,6 +3735,47 @@
+@@ -1516,18 +1521,14 @@
+
+ UINT CDECL wined3d_device_get_available_texture_mem(const struct wined3d_device *device)
+ {
+-    const struct wined3d_driver_info *driver_info;
+-
+-    TRACE("device %p.\n", device);
+-
+-    driver_info = &device->adapter->driver_info;
++    UINT64 budget = device->adapter->driver_info.vram_bytes + device->ciuki_agp_bytes;
++    UINT64 used = device->adapter->vram_bytes_used;
+
+-    TRACE("Emulating 0x%s bytes. 0x%s used, returning 0x%s left.\n",
+-            wine_dbgstr_longlong(driver_info->vram_bytes),
+-            wine_dbgstr_longlong(device->adapter->vram_bytes_used),
+-            wine_dbgstr_longlong(driver_info->vram_bytes - device->adapter->vram_bytes_used));
++    TRACE("device %p, texture budget 0x%s bytes, 0x%s used.\n", device,
++            wine_dbgstr_longlong(budget), wine_dbgstr_longlong(used));
+
+-    return min(UINT_MAX, driver_info->vram_bytes) - device->adapter->vram_bytes_used;
++    /* A reset can lose the nonlocal heap with default resources still charged. */
++    return used < budget ? min(UINT_MAX, budget - used) : 0;
+ }
+
+ struct wined3d_buffer * CDECL wined3d_device_context_get_stream_output(struct wined3d_device_context *context,
+@@ -3730,6 +3731,74 @@
 
      TRACE("device %p, num_passes %p.\n", device, num_passes);
 
 +    if (device->adapter->fragment_pipe == &ffp_fragment_pipeline)
 +    {
 +        const struct wined3d_gl_info *gl_info = &wined3d_adapter_gl_const(device->adapter)->gl_info;
++        /* CiukiOS (fx-d3d89): the same-colour factors GL refuses without
++         * GL_NV_blend_square (adapter_gl_get_wined3d_caps). The BOTH* source
++         * factors override DESTBLEND. */
++        if (!gl_info->supported[NV_BLEND_SQUARE] && state->rs[WINED3D_RS_ALPHABLENDENABLE])
++        {
++            DWORD src = state->rs[WINED3D_RS_SRCBLEND], dst = state->rs[WINED3D_RS_DESTBLEND];
++            if (src == WINED3D_BLEND_SRCCOLOR || src == WINED3D_BLEND_INVSRCCOLOR
++                    || (src != WINED3D_BLEND_BOTHSRCALPHA && src != WINED3D_BLEND_BOTHINVSRCALPHA
++                    && (dst == WINED3D_BLEND_DESTCOLOR || dst == WINED3D_BLEND_INVDESTCOLOR)))
++                return WINED3DERR_CONFLICTINGRENDERSTATE;
++        }
++        /* CiukiOS (fx-d3d89): the factors and pairs the family's blender
++         * takes to software (adapter_gl.c gl_info flags). */
++        if (state->rs[WINED3D_RS_ALPHABLENDENABLE])
++        {
++            DWORD src = state->rs[WINED3D_RS_SRCBLEND], dst = state->rs[WINED3D_RS_DESTBLEND];
++            BOOL both = src == WINED3D_BLEND_BOTHSRCALPHA || src == WINED3D_BLEND_BOTHINVSRCALPHA;
++            if ((gl_info->ciuki_no_alpha_saturate && src == WINED3D_BLEND_SRCALPHASAT)
++                    || (gl_info->ciuki_mga_blend && src == WINED3D_BLEND_SRCALPHASAT && dst == WINED3D_BLEND_ZERO)
++                    || (gl_info->ciuki_imaging_blend_color && (src == WINED3D_BLEND_BLENDFACTOR
++                    || src == WINED3D_BLEND_INVBLENDFACTOR || (!both && (dst == WINED3D_BLEND_BLENDFACTOR
++                    || dst == WINED3D_BLEND_INVBLENDFACTOR)))))
++                return WINED3DERR_CONFLICTINGRENDERSTATE;
++        }
 +        if (wined3d_ffp_legacy_texenv(gl_info) && !device_state->shader[WINED3D_SHADER_TYPE_PIXEL])
 +        {
 +            GLenum mode;
@@ -3426,7 +4531,10 @@
 +                        || src > WINED3D_BLEND_SRCALPHASAT || dst > WINED3D_BLEND_INVDESTCOLOR
 +                        || (gl_info->legacy_savage && (src == WINED3D_BLEND_SRCCOLOR
 +                                || src == WINED3D_BLEND_INVSRCCOLOR || src == WINED3D_BLEND_SRCALPHASAT
-+                                || dst == WINED3D_BLEND_DESTCOLOR || dst == WINED3D_BLEND_INVDESTCOLOR)))
++                                || dst == WINED3D_BLEND_DESTCOLOR || dst == WINED3D_BLEND_INVDESTCOLOR))
++                        || (gl_info->legacy_i740 && (src == WINED3D_BLEND_DESTALPHA
++                                || src == WINED3D_BLEND_INVDESTALPHA || src == WINED3D_BLEND_SRCALPHASAT
++                                || dst == WINED3D_BLEND_DESTALPHA || dst == WINED3D_BLEND_INVDESTALPHA)))
 +                    return WINED3DERR_CONFLICTINGRENDERSTATE;
 +            }
 +            for (i = 0; i < WINED3D_MAX_FFP_TEXTURES; ++i)
@@ -3444,7 +4552,7 @@
      for (i = 0; i < WINED3D_MAX_COMBINED_SAMPLERS; ++i)
      {
          if (state->sampler_states[i][WINED3D_SAMP_MIN_FILTER] == WINED3D_TEXF_NONE)
-@@ -4980,6 +5026,8 @@
+@@ -4980,6 +5049,8 @@
      if (reset_state)
      {
          TRACE("Resetting state.\n");
@@ -3453,7 +4561,7 @@
          wined3d_device_context_emit_reset_state(&device->cs->c, false);
          state_cleanup(state);
 
-@@ -5132,14 +5180,14 @@
+@@ -5132,14 +5203,14 @@
          case WINED3D_RTYPE_BUFFER:
              for (i = 0; i < WINED3D_MAX_STREAMS; ++i)
              {
@@ -3472,7 +4580,7 @@
                  state->index_buffer =  NULL;
 --- a/dlls/wined3d/directx.c
 +++ b/dlls/wined3d/directx.c
-@@ -76,84 +76,43 @@
+@@ -76,84 +76,49 @@
 
  void CDECL wined3d_output_release_ownership(const struct wined3d_output *output)
  {
@@ -3528,9 +4636,14 @@
 -    D3DKMT_DESTROYDEVICE destroy_device_desc;
 -
      TRACE("output %p.\n", output);
--
+
 -    destroy_device_desc.hDevice = output->kmt_device;
 -    D3DKMTDestroyDevice(&destroy_device_desc);
++    /* CiukiOS fx-d3d89 W4: the cached display-mode list
++     * (wined3d_output_update_modes) belongs to the output. Upstream never
++     * frees it, so each released IDirect3D8/9 or DirectDraw object leaked
++     * it. */
++    heap_free(output->modes);
  }
 
 +
@@ -3571,7 +4684,7 @@
  /* Adjust the amount of used texture memory */
  UINT64 adapter_adjust_memory(struct wined3d_adapter *adapter, INT64 amount)
  {
-@@ -175,15 +134,12 @@
+@@ -175,15 +140,12 @@
 
  void wined3d_adapter_cleanup(struct wined3d_adapter *adapter)
  {
@@ -3587,7 +4700,70 @@
  }
 
  ULONG CDECL wined3d_incref(struct wined3d *wined3d)
-@@ -1020,9 +976,7 @@
+@@ -295,6 +257,8 @@
+      * The drivers are unified but not all versions support all GPUs. At some point the 2k/xp
+      * drivers used ialmrnt5.dll for GMA800/GMA900 but at some point the file was renamed to
+      * igxprd32.dll but the GMA800 driver was never updated. */
++    /* CiukiOS (fx-i740 round 6): Intel740 Win9x PV4.0, gfxdrv.drv 4.11.01.2719 (gfx.inf) */
++    {DRIVER_INTEL_I740,         DRIVER_MODEL_WIN9X, "gfxdrv.drv",       1, 2719},
+     {DRIVER_INTEL_GMA800,       DRIVER_MODEL_NT5X,  "ialmrnt5.dll",    10, 3889},
+     {DRIVER_INTEL_GMA900,       DRIVER_MODEL_NT5X,  "igxprd32.dll",    10, 4764},
+     {DRIVER_INTEL_GMA950,       DRIVER_MODEL_NT5X,  "igxprd32.dll",    10, 4926},
+@@ -554,6 +518,9 @@
+     {HW_VENDOR_VMWARE,     CARD_VMWARE_SVGA3D,             "VMware SVGA 3D (Microsoft Corporation - WDDM)",             DRIVER_VMWARE,        1024},
+
+     /* Intel cards */
++    /* CiukiOS (fx-i740 round 6): the device description of Intel's PV4.0 gfx.inf;
++     * 8 MiB, the local memory of every sized board XFree86's i740 README lists */
++    {HW_VENDOR_INTEL,      CARD_INTEL_I740,                "Intel740 Win9x PV4.0",                                      DRIVER_INTEL_I740,     8 },
+     {HW_VENDOR_INTEL,      CARD_INTEL_830M,                "Intel(R) 82830M Graphics Controller",                       DRIVER_INTEL_GMA800,  32 },
+     {HW_VENDOR_INTEL,      CARD_INTEL_855GM,               "Intel(R) 82852/82855 GM/GME Graphics Controller",           DRIVER_INTEL_GMA800,  32 },
+     {HW_VENDOR_INTEL,      CARD_INTEL_845G,                "Intel(R) 845G",                                             DRIVER_INTEL_GMA800,  32 },
+@@ -698,6 +665,43 @@
+     return gpu_desc;
+ }
+
++/* CiukiOS (fx-d3d89 round 2): the primary display adapter's own identity
++ * rather than a card guessed from the GL strings (for the DRI1 families an
++ * NVIDIA card by feature level, wined3d_gpu_from_feature_level). opengl32's
++ * private gl_adapter_query answers from the kernel's display record
++ * (CIUKI_DISPLAY_QUERY, the record DirectDraw's video-memory budget and
++ * user32's EnumDisplayDevices read): out[0] PCI vendor, out[1] PCI device,
++ * out[2] video memory in bytes, and the adapter's description. A card this
++ * table knows keeps its entry (description, driver file and version, as the
++ * i740's, fx-i740 round 6); another card is described as reported, driven
++ * by WineD3D (DRIVER_WINE: no Windows 9x display driver file exists on
++ * CiukiOS). The video memory is always the kernel's. NULL without an answer:
++ * Wine's own selection then applies. */
++const struct wined3d_gpu_description *wined3d_ciuki_gpu_description(UINT64 *vram_bytes)
++{
++    static struct wined3d_gpu_description description;
++    static char name[WINED3D_MAX_DEVICE_IDENTIFIER_LENGTH];
++    const struct wined3d_gpu_description *known;
++    BOOL (WINAPI *query)(DWORD *, char *, DWORD);
++    HMODULE opengl = GetModuleHandleA("opengl32.dll");
++    DWORD info[4] = {0};
++
++    if (!opengl || !(query = (void *)GetProcAddress(opengl, "gl_adapter_query"))
++            || !query(info, name, sizeof(name)) || !info[0] || info[0] == 0xffff || !name[0])
++        return NULL;
++    *vram_bytes = info[2];
++    /* The user's VideoPciVendorID/VideoPciDeviceID override still applies. */
++    if ((known = wined3d_get_user_override_gpu_description(info[0], info[1]))
++            || (known = wined3d_get_gpu_description(info[0], info[1])))
++        return known;
++    description.vendor = info[0];
++    description.device = info[1];
++    description.description = name;
++    description.driver = DRIVER_WINE;
++    description.vidmem = info[2] >> 20;
++    return &description;
++}
++
+ static void wined3d_copy_name(char *dst, const char *src, unsigned int dst_size)
+ {
+     size_t len;
+@@ -1020,9 +1024,7 @@
          struct wined3d_video_memory_info *info)
  {
      static unsigned int once;
@@ -3597,7 +4773,7 @@
      HRESULT hr;
 
      TRACE("adapter %p, node_idx %u, group %d, info %p.\n", adapter, node_idx, group, info);
-@@ -1033,20 +987,6 @@
+@@ -1033,20 +1035,6 @@
          return E_INVALIDARG;
      }
 
@@ -3618,7 +4794,7 @@
      /* D3DKMTQueryVideoMemoryInfo() failed, fallback to fake memory info */
      if (!once++)
          FIXME("Returning fake video memory info.\n");
-@@ -1080,7 +1020,7 @@
+@@ -1080,7 +1068,7 @@
      struct wined3d_video_memory_info info;
      HRESULT hr;
 
@@ -3627,7 +4803,7 @@
 
      while (TRUE)
      {
-@@ -2100,7 +2040,9 @@
+@@ -2100,7 +2088,9 @@
      if (usage & WINED3DUSAGE_QUERY_LEGACYBUMPMAP)
          format_attrs |= WINED3D_FORMAT_ATTR_BUMPMAP;
 
@@ -3638,7 +4814,7 @@
      {
          TRACE("Requested texturing support, but wined3d was created with WINED3D_NO3D.\n");
          return WINED3DERR_NOTAVAILABLE;
-@@ -2181,12 +2123,45 @@
+@@ -2181,12 +2171,45 @@
  }
 
  HRESULT CDECL wined3d_check_device_format_conversion(const struct wined3d_output *output,
@@ -3689,7 +4865,7 @@
 
      return WINED3D_OK;
  }
-@@ -2218,6 +2193,17 @@
+@@ -2218,6 +2241,17 @@
          return WINED3DERR_NOTAVAILABLE;
      }
 
@@ -3707,7 +4883,7 @@
      if (!windowed)
      {
          /* If the requested display format is not available, don't continue. */
-@@ -2320,9 +2306,18 @@
+@@ -2320,9 +2354,18 @@
      caps->DeviceType = (device_type == WINED3D_DEVICE_TYPE_HAL) ? WINED3D_DEVICE_TYPE_HAL : WINED3D_DEVICE_TYPE_REF;
 
      caps->Caps                     = 0;
@@ -3729,7 +4905,7 @@
 
      caps->Caps3                    = WINED3DCAPS3_ALPHA_FULLSCREEN_FLIP_OR_DISCARD |
                                       WINED3DCAPS3_COPY_TO_VIDMEM                   |
-@@ -2684,9 +2679,13 @@
+@@ -2684,9 +2727,13 @@
                                          blit_caps;
      caps->ddraw_caps.caps2 =            WINEDDCAPS2_CERTIFIED               |
                                          WINEDDCAPS2_NOPAGELOCKREQUIRED      |
@@ -3746,7 +4922,30 @@
      caps->ddraw_caps.color_key_caps = ckey_caps;
      caps->ddraw_caps.fx_caps = fx_caps;
      caps->ddraw_caps.svb_caps = blit_caps;
-@@ -3367,6 +3366,9 @@
+@@ -3332,6 +3379,8 @@
+     {
+         HW_VENDOR_SOFTWARE, CARD_WINE, "WineD3D DirectDraw Emulation", DRIVER_WINE, 128,
+     };
++    const struct wined3d_gpu_description *ciuki_description = NULL;
++    UINT64 ciuki_vram_bytes = 0;
+
+     TRACE("ordinal %u, wined3d_creation_flags %#x.\n", ordinal, wined3d_creation_flags);
+
+@@ -3354,7 +3403,12 @@
+         return NULL;
+     }
+
+-    if (!wined3d_driver_info_init(&adapter->driver_info, &gpu_description, WINED3D_FEATURE_LEVEL_NONE, 0, 0))
++    /* CiukiOS (fx-d3d89 round 2): the primary display adapter without 3D is
++     * still the board the kernel reports (wined3d_ciuki_gpu_description). */
++    if (!ordinal)
++        ciuki_description = wined3d_ciuki_gpu_description(&ciuki_vram_bytes);
++    if (!wined3d_driver_info_init(&adapter->driver_info, ciuki_description ? ciuki_description : &gpu_description,
++            WINED3D_FEATURE_LEVEL_NONE, ciuki_description ? ciuki_vram_bytes : 0, 0))
+     {
+         wined3d_adapter_cleanup(adapter);
+         heap_free(adapter);
+@@ -3367,6 +3421,9 @@
      adapter->fragment_pipe = &none_fragment_pipe;
      adapter->misc_state_template = misc_state_template_no3d;
      adapter->shader_backend = &none_shader_backend;
@@ -3756,7 +4955,7 @@
 
      wined3d_adapter_no3d_init_d3d_info(adapter, wined3d_creation_flags);
 
-@@ -3398,9 +3400,7 @@
+@@ -3398,9 +3455,7 @@
  BOOL wined3d_adapter_init(struct wined3d_adapter *adapter, unsigned int ordinal, const LUID *luid,
          const struct wined3d_adapter_ops *adapter_ops)
  {
@@ -3766,7 +4965,7 @@
      DISPLAY_DEVICEW display_device;
      BOOL ret = FALSE;
 
-@@ -3408,25 +3408,16 @@
+@@ -3408,25 +3463,16 @@
      adapter->output_count = 0;
      adapter->outputs = NULL;
 
@@ -3801,7 +5000,7 @@
 
      display_device.cb = sizeof(display_device);
      while (EnumDisplayDevicesW(NULL, output_idx++, &display_device, 0))
-@@ -3443,6 +3434,9 @@
+@@ -3443,6 +3489,9 @@
      }
      TRACE("Initialised %Iu outputs for adapter %p.\n", adapter->output_count, adapter);
 
@@ -3811,16 +5010,19 @@
      /* Make the primary output first */
      if (primary_idx)
      {
-@@ -3465,8 +3459,6 @@
+@@ -3465,8 +3514,9 @@
          for (output_idx = 0; output_idx < adapter->output_count; ++output_idx)
              wined3d_output_cleanup(&adapter->outputs[output_idx]);
          heap_free(adapter->outputs);
 -        close_adapter_desc.hAdapter = adapter->kmt_adapter;
 -        D3DKMTCloseAdapter(&close_adapter_desc);
++        /* CiukiOS fx-triwin32: the creator cleans a refused adapter up. */
++        adapter->outputs = NULL;
++        adapter->output_count = 0;
      }
      return ret;
  }
-@@ -3489,8 +3481,36 @@
+@@ -3489,8 +3539,36 @@
      wined3d_null_wined3d_object_destroyed,
  };
 
@@ -3857,7 +5059,7 @@
      wined3d->ref = 1;
      wined3d->flags = flags;
 
-@@ -3498,10 +3518,39 @@
+@@ -3498,10 +3576,39 @@
 
      if (!(wined3d->adapters[0] = wined3d_adapter_create(0, flags)))
      {
@@ -3898,6 +5100,36 @@
 
      return WINED3D_OK;
  }
+--- a/dlls/wined3d/glsl_shader.c
++++ b/dlls/wined3d/glsl_shader.c
+@@ -419,9 +419,24 @@
+ static unsigned int shader_glsl_full_ffp_varyings(const struct wined3d_gl_info *gl_info)
+ {
+     /* On core profile we have to also count diffuse and specular colours and
+-     * the fog coordinate. */
+-    return gl_info->limits.glsl_varyings >= (gl_info->supported[WINED3D_GL_LEGACY_CONTEXT]
+-            ? WINED3D_MAX_FFP_TEXTURES * 4 : (WINED3D_MAX_FFP_TEXTURES + 2) * 4 + 1);
++     * the fog coordinate.
++     *
++     * CiukiOS (fx-d3dbeta round 2, W16): on a legacy context too. The
++     * built-in varyings the legacy-syntax pipeline writes and reads
++     * (gl_TexCoord[], gl_FrontColor/gl_Color, gl_FrontSecondaryColor/
++     * gl_SecondaryColor, gl_FogFragCoord) are varying variables: "all
++     * components of any varying variable written by a vertex shader, or read
++     * by a fragment shader, will count against this limit" (OpenGL 2.1
++     * section 2.15.3, MAX_VARYING_FLOATS), and Mesa counts them (7.11.2
++     * linker.cpp assign_varying_locations; 21.3.9 link_varyings.cpp
++     * var_counts_against_varying_limit excludes only the position, the
++     * facing and the point coordinate). Mesa 7.11.2's i915 reports
++     * MAX_VARYING_FLOATS 32 (MaxVarying = I915_TEX_UNITS); eight texture
++     * coordinates and the colours did not link there ("shader uses too many
++     * varying components (40 > 32)"), and no draw rendered. Below the full
++     * count, the pipeline writes only the coordinates in use, as it does on
++     * a core context. */
++    return gl_info->limits.glsl_varyings >= (WINED3D_MAX_FFP_TEXTURES + 2) * 4 + 1;
+ }
+
+ static void shader_glsl_append_imm_vec(struct wined3d_string_buffer *buffer,
 --- a/dlls/wined3d/resource.c
 +++ b/dlls/wined3d/resource.c
 @@ -51,6 +51,23 @@
@@ -3938,7 +5170,19 @@
          break;
      }
 
-@@ -211,12 +235,21 @@
+@@ -194,6 +218,11 @@
+         resource->format_caps = format->caps[gl_type];
+     resource->multisample_type = multisample_type;
+     resource->multisample_quality = multisample_quality;
++    /* CiukiOS (fx-gtamenu2): managed draw copies are evictable, even
++     * those with GPU-only access. Keep admission, resize and cleanup in
++     * agreement by dropping the accounting bit before storing usage. */
++    if (usage & WINED3DUSAGE_MANAGED)
++        usage &= ~WINED3DUSAGE_VIDMEM_ACCOUNTING;
+     resource->usage = usage;
+     resource->bind_flags = bind_flags;
+     if (resource->format_attrs & WINED3D_FORMAT_ATTR_MAPPABLE)
+@@ -211,12 +240,21 @@
      resource->heap_pointer = NULL;
      resource->heap_memory = NULL;
 
@@ -3960,7 +5204,7 @@
              return WINED3DERR_OUTOFVIDEOMEMORY;
          }
          adapter_adjust_memory(device->adapter, size);
-@@ -235,6 +268,11 @@
+@@ -235,6 +273,11 @@
      TRACE("resource %p.\n", resource);
 
      wined3d_resource_free_sysmem(resource);
@@ -3972,7 +5216,7 @@
      context_resource_released(resource->device, resource);
  }
 
-@@ -339,8 +377,10 @@
+@@ -339,8 +382,10 @@
      static const SIZE_T align = RESOURCE_ALIGNMENT;
      void *mem;
 
@@ -3983,7 +5227,7 @@
          ERR("Failed to allocate system memory.\n");
          return FALSE;
      }
-@@ -367,6 +407,7 @@
+@@ -367,6 +412,7 @@
 
      heap_free(resource->heap_pointer);
      resource->heap_pointer = NULL;
@@ -3991,6 +5235,36 @@
  }
 
  GLbitfield wined3d_resource_gl_storage_flags(const struct wined3d_resource *resource)
+--- a/dlls/wined3d/sampler.c
++++ b/dlls/wined3d/sampler.c
+@@ -112,10 +112,23 @@
+     GL_EXTCALL(glSamplerParameterf(name, GL_TEXTURE_MAX_LOD, desc->max_lod));
+     if (gl_info->supported[ARB_TEXTURE_FILTER_ANISOTROPIC])
+         GL_EXTCALL(glSamplerParameteri(name, GL_TEXTURE_MAX_ANISOTROPY, desc->max_anisotropy));
+-    if (desc->compare)
+-        GL_EXTCALL(glSamplerParameteri(name, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_R_TO_TEXTURE));
+-    GL_EXTCALL(glSamplerParameteri(name, GL_TEXTURE_COMPARE_FUNC,
+-            wined3d_gl_compare_func(desc->comparison_func)));
++    /* CiukiOS (fx-d3dbeta round 2, W15): the depth comparison parameters
++     * exist with GL_ARB_shadow (OpenGL 1.4). GL_ARB_sampler_objects does not
++     * imply it: Mesa 7.11.2's i830 context exports sampler objects without
++     * GL_ARB_shadow (intel_extensions.c card_extensions; i915_extensions only
++     * on gen3) and refuses both pnames there with GL_INVALID_ENUM
++     * (samplerobj.c set_sampler_compare_mode/func). Without ARB_shadow no
++     * format has WINED3D_FORMAT_CAP_SHADOW (utils.c), so desc->compare is
++     * never set and the function is unused, as on the texture path
++     * (texture.c wined3d_texture_gl_apply_sampler_desc), which never sets
++     * the function. */
++    if (gl_info->supported[ARB_SHADOW])
++    {
++        if (desc->compare)
++            GL_EXTCALL(glSamplerParameteri(name, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_R_TO_TEXTURE));
++        GL_EXTCALL(glSamplerParameteri(name, GL_TEXTURE_COMPARE_FUNC,
++                wined3d_gl_compare_func(desc->comparison_func)));
++    }
+     if ((context->d3d_info->wined3d_creation_flags & WINED3D_SRGB_READ_WRITE_CONTROL)
+             && gl_info->supported[EXT_TEXTURE_SRGB_DECODE] && !desc->srgb_decode)
+         GL_EXTCALL(glSamplerParameteri(name, GL_TEXTURE_SRGB_DECODE_EXT, GL_SKIP_DECODE_EXT));
 --- a/dlls/wined3d/surface.c
 +++ b/dlls/wined3d/surface.c
 @@ -255,7 +255,9 @@
@@ -4225,7 +5499,20 @@
      src_swapchain = src_texture->swapchain;
      dst_swapchain = dst_texture->swapchain;
 
-@@ -1653,6 +1703,16 @@
+@@ -1559,6 +1609,12 @@
+             TRACE("Not doing upload because of format conversion.\n");
+         else if (dst_texture->resource.format->conv_byte_count)
+             TRACE("Not doing upload because the destination format needs conversion.\n");
++        /* CiukiOS (fx-d3d89 round 3, with W10): the upload goes through the
++         * destination's GL texture, which a texture above the limit does not
++         * have (the swapchain's back buffer on Voodoo3); the CPU blitter
++         * copies, and the drawable load writes it with glDrawPixels. */
++        else if (wined3d_texture_ciuki_exceeds_texture_size(dst_texture))
++            TRACE("Not doing upload because the destination exceeds the texture size.\n");
+         else
+         {
+             wined3d_texture_upload_from_texture(dst_texture, dst_sub_resource_idx, dst_box->left,
+@@ -1653,6 +1709,16 @@
      return WINED3D_OK;
 
  cpu:
@@ -4273,7 +5560,7 @@
      RECT s, d;
 
      TRACE("swapchain %p, src_rect %s, dst_rect %s, dst_window_override %p, swap_interval %u, flags %#x.\n",
-@@ -213,23 +219,28 @@
+@@ -213,23 +219,29 @@
 
      if (!src_rect)
      {
@@ -4299,6 +5586,7 @@
 
 +    wined3d_cs_finish(swapchain->device->cs, WINED3D_CS_QUEUE_DEFAULT);
 +    HRESULT result = swapchain->present_result;
++    ciuki_texture_report(swapchain->device);
      wined3d_mutex_unlock();
 
 -    return WINED3D_OK;
@@ -4306,7 +5594,7 @@
  }
 
  HRESULT CDECL wined3d_swapchain_get_front_buffer_data(const struct wined3d_swapchain *swapchain,
-@@ -400,68 +411,54 @@
+@@ -400,68 +412,54 @@
          struct wined3d_context *context, const RECT *src_rect, const RECT *dst_rect)
  {
      struct wined3d_texture *back_buffer = swapchain->back_buffers[0];
@@ -4415,7 +5703,7 @@
  /* A GL context is provided by the caller */
  static void swapchain_blit(const struct wined3d_swapchain *swapchain,
          struct wined3d_context *context, const RECT *src_rect, const RECT *dst_rect)
-@@ -562,19 +559,28 @@
+@@ -562,50 +560,78 @@
  static bool swapchain_present_is_partial_copy(struct wined3d_swapchain *swapchain, const RECT *dst_rect)
  {
      enum wined3d_swap_effect swap_effect = swapchain->state.desc.swap_effect;
@@ -4451,7 +5739,29 @@
          return true;
 
      return false;
-@@ -589,11 +595,13 @@
+ }
+
++/* ChoosePixelFormat returns a one-based WGL ID. The adapter stores a
++ * compact list which can also omit formats. Full presents do not need
++ * the swap method at all. */
++static bool swapchain_gl_can_copy(const struct wined3d_adapter_gl *adapter, int format)
++{
++    unsigned int i;
++
++    for (i = 0; i < adapter->pixel_format_count; ++i)
++    {
++        if (adapter->pixel_formats[i].iPixelFormat == format)
++            return adapter->pixel_formats[i].swap_method == WGL_SWAP_COPY_ARB;
++    }
++    return false;
++}
++
+ static void swapchain_gl_present(struct wined3d_swapchain *swapchain,
+         const RECT *src_rect, const RECT *dst_rect, unsigned int swap_interval, uint32_t flags)
+ {
+     struct wined3d_texture *back_buffer = swapchain->back_buffers[0];
+-    const struct wined3d_pixel_format *pixel_format;
+     const struct wined3d_gl_info *gl_info;
      struct wined3d_context_gl *context_gl;
      struct wined3d_context *context;
 
@@ -4466,9 +5776,15 @@
          WARN("Invalid context, skipping present.\n");
          return;
      }
-@@ -605,7 +613,11 @@
-             || (pixel_format->swap_method != WGL_SWAP_COPY_ARB
-             && swapchain_present_is_partial_copy(swapchain, dst_rect)))
+
+     TRACE("Presenting DC %p.\n", context_gl->dc);
+
+-    pixel_format = &wined3d_adapter_gl(swapchain->device->adapter)->pixel_formats[context_gl->pixel_format];
+     if (context_gl->dc == wined3d_device_gl(swapchain->device)->backup_dc
+-            || (pixel_format->swap_method != WGL_SWAP_COPY_ARB
+-            && swapchain_present_is_partial_copy(swapchain, dst_rect)))
++            || (swapchain_present_is_partial_copy(swapchain, dst_rect)
++            && !swapchain_gl_can_copy(wined3d_adapter_gl(swapchain->device->adapter), context_gl->pixel_format)))
      {
 -        swapchain_blit_gdi(swapchain, context, src_rect, dst_rect);
 +        /* CiukiOS GL presentation requires the authenticated GPU presenter.
@@ -4479,7 +5795,7 @@
      }
      else
      {
-@@ -613,10 +625,28 @@
+@@ -613,10 +639,28 @@
 
          swapchain_gl_set_swap_interval(swapchain, context_gl, swap_interval);
 
@@ -4512,7 +5828,7 @@
 
          if (swapchain->device->context_count > 1)
          {
-@@ -625,12 +655,31 @@
+@@ -625,12 +669,31 @@
          }
 
          /* call wglSwapBuffers through the gl table to avoid confusing the Steam overlay */
@@ -4545,7 +5861,7 @@
      wined3d_swapchain_gl_rotate(swapchain, context);
 
      TRACE("SwapBuffers called, Starting new frame\n");
-@@ -658,6 +707,227 @@
+@@ -658,6 +721,227 @@
      swapchain_frontbuffer_updated,
  };
 
@@ -4773,7 +6089,7 @@
  static bool wined3d_swapchain_vk_present_mode_supported(struct wined3d_swapchain_vk *swapchain_vk,
          VkPresentModeKHR vk_present_mode)
  {
-@@ -1454,6 +1724,16 @@
+@@ -1454,6 +1738,16 @@
      return hr;
  }
 
@@ -4790,7 +6106,7 @@
  static HRESULT swapchain_create_texture(struct wined3d_swapchain *swapchain,
          bool front, bool depth, struct wined3d_texture **texture)
  {
-@@ -1468,9 +1748,9 @@
+@@ -1468,9 +1762,9 @@
      texture_desc.multisample_type = swapchain_desc->multisample_type;
      texture_desc.multisample_quality = swapchain_desc->multisample_quality;
      texture_desc.usage = 0;
@@ -4802,7 +6118,7 @@
          texture_desc.access = WINED3D_RESOURCE_ACCESS_CPU;
      else
          texture_desc.access = WINED3D_RESOURCE_ACCESS_GPU;
-@@ -1570,7 +1850,7 @@
+@@ -1570,7 +1864,7 @@
          goto err;
      }
 
@@ -4811,7 +6127,7 @@
      {
          wined3d_texture_validate_location(swapchain->front_buffer, 0, WINED3D_LOCATION_DRAWABLE);
          wined3d_texture_invalidate_location(swapchain->front_buffer, 0, ~WINED3D_LOCATION_DRAWABLE);
-@@ -1694,6 +1974,20 @@
+@@ -1694,6 +1988,20 @@
              &swapchain_no3d_ops);
  }
 
@@ -4832,7 +6148,7 @@
  HRESULT wined3d_swapchain_gl_init(struct wined3d_swapchain_gl *swapchain_gl, struct wined3d_device *device,
          const struct wined3d_swapchain_desc *desc, struct wined3d_swapchain_state_parent *state_parent,
          void *parent, const struct wined3d_parent_ops *parent_ops)
-@@ -1701,6 +1995,16 @@
+@@ -1701,6 +2009,16 @@
      TRACE("swapchain_gl %p, device %p, desc %p, state_parent %p, parent %p, parent_ops %p.\n",
              swapchain_gl, device, desc, state_parent, parent, parent_ops);
 
@@ -4849,7 +6165,7 @@
      return wined3d_swapchain_init(&swapchain_gl->s, device, desc, state_parent, parent,
              parent_ops, &swapchain_gl_ops);
  }
-@@ -2004,7 +2308,7 @@
+@@ -2004,7 +2322,7 @@
              ERR("Something's still holding the front buffer (%p).\n", swapchain->front_buffer);
          swapchain->front_buffer = new_texture;
 
@@ -4858,7 +6174,7 @@
          {
              wined3d_texture_validate_location(swapchain->front_buffer, 0, WINED3D_LOCATION_DRAWABLE);
              wined3d_texture_invalidate_location(swapchain->front_buffer, 0, ~WINED3D_LOCATION_DRAWABLE);
-@@ -2214,7 +2518,7 @@
+@@ -2214,7 +2532,7 @@
      }
      else if ((thread = CreateThread(NULL, 0, set_window_state_thread, s, 0, NULL)))
      {
@@ -4869,7 +6185,15 @@
      else
 --- a/dlls/wined3d/texture.c
 +++ b/dlls/wined3d/texture.c
-@@ -91,12 +91,13 @@
+@@ -23,6 +23,7 @@
+ #include "wined3d_private.h"
+ #include "wined3d_gl.h"
+ #include "wined3d_vk.h"
++#include "d3d9types.h"
+
+ WINE_DEFAULT_DEBUG_CHANNEL(d3d);
+ WINE_DECLARE_DEBUG_CHANNEL(d3d_perf);
+@@ -91,12 +92,13 @@
   * origin, while D3D has a top-left origin. */
  void wined3d_texture_translate_drawable_coords(const struct wined3d_texture *texture, HWND window, RECT *rect)
  {
@@ -4884,7 +6208,7 @@
 
      if (texture == texture->swapchain->front_buffer)
      {
-@@ -104,8 +105,14 @@
+@@ -104,8 +106,14 @@
          OffsetRect(rect, offset.x, offset.y);
      }
 
@@ -4901,7 +6225,7 @@
 
      rect->top = drawable_height - rect->top;
      rect->bottom = drawable_height - rect->bottom;
-@@ -117,6 +124,9 @@
+@@ -117,6 +125,9 @@
 
      TRACE("texture %p.\n", texture);
 
@@ -4911,7 +6235,7 @@
      if (!swapchain)
      {
          ERR("Texture %p is not part of a swapchain.\n", texture);
-@@ -719,6 +729,14 @@
+@@ -719,6 +730,14 @@
      TRACE("texture %p, sub_resource_idx %u, location %s.\n",
              texture, sub_resource_idx, wined3d_debug_location(location));
 
@@ -4926,7 +6250,7 @@
      if (location & (WINED3D_LOCATION_TEXTURE_RGB | WINED3D_LOCATION_TEXTURE_SRGB))
          wined3d_texture_set_dirty(texture);
 
-@@ -1137,7 +1155,7 @@
+@@ -1137,7 +1156,7 @@
      }
  }
 
@@ -4935,7 +6259,7 @@
  {
      const struct wined3d_texture_idx *idx = object;
      struct wined3d_context *context = NULL;
-@@ -1225,6 +1243,19 @@
+@@ -1225,6 +1244,19 @@
      TRACE("Created DC %p, bitmap %p for texture %p, %u.\n", dc_info->dc, dc_info->bitmap, texture, sub_resource_idx);
  }
 
@@ -4955,7 +6279,128 @@
  static void wined3d_texture_destroy_dc(void *object)
  {
      const struct wined3d_texture_idx *idx = object;
-@@ -3477,13 +3508,96 @@
+@@ -2991,6 +3023,102 @@
+     return FALSE;
+ }
+
++/* CiukiOS (fx-d3d89 W10): a texture bound to a drawable buffer that has no
++ * GL texture (wined3d_texture_ciuki_exceeds_texture_size) is written from
++ * its map binding into that buffer with glDrawPixels, as WineD3D wrote system
++ * memory into the drawable up to Wine 1.7.0 (surface.c
++ * flush_to_framebuffer_drawpixels, removed by ac54753e7c9f "Get rid of
++ * RTL_READDRAW" in favour of the texture route, which this texture cannot
++ * take). The inverse of texture2d_read_from_framebuffer for an onscreen
++ * buffer: the map binding's first row is the buffer's top row, so the image
++ * is drawn downwards from the top edge (glPixelZoom(1, -1), as the removed
++ * function did onscreen). The raster position is set at the blit
++ * projection's origin, inside the view volume, and glBitmap moves it to the
++ * top edge without a clip test. Context activation is done by the caller;
++ * like texture2d_read_from_framebuffer, this may switch to the texture's
++ * context and restores the caller's target. */
++static BOOL wined3d_texture_gl_ciuki_draw_pixels(struct wined3d_texture *texture,
++        unsigned int sub_resource_idx, struct wined3d_context *context)
++{
++    const struct wined3d_format_gl *format_gl = wined3d_format_gl(texture->resource.format);
++    unsigned int level, width, height, row_pitch, slice_pitch, restore_idx;
++    struct wined3d_device *device = texture->resource.device;
++    uint32_t location = texture->resource.map_binding;
++    struct wined3d_texture *restore_texture;
++    const struct wined3d_gl_info *gl_info;
++    struct wined3d_context_gl *context_gl;
++    struct wined3d_bo_address data;
++    BOOL ret = FALSE;
++    uint8_t *offset;
++    RECT r;
++
++    TRACE("texture %p, sub_resource_idx %u, context %p.\n", texture, sub_resource_idx, context);
++
++    if (!wined3d_texture_load_location(texture, sub_resource_idx, context, location))
++        return FALSE;
++    wined3d_texture_get_bo_address(texture, sub_resource_idx, &data, location);
++    offset = data.addr;
++    level = sub_resource_idx % texture->level_count;
++    width = wined3d_texture_get_level_width(texture, level);
++    height = wined3d_texture_get_level_height(texture, level);
++    wined3d_texture_get_pitch(texture, level, &row_pitch, &slice_pitch);
++
++    restore_texture = context->current_rt.texture;
++    restore_idx = context->current_rt.sub_resource_idx;
++    if (restore_texture != texture || restore_idx != sub_resource_idx)
++        context = context_acquire(device, texture, sub_resource_idx);
++    else
++        restore_texture = NULL;
++    context_gl = wined3d_context_gl(context);
++    gl_info = context_gl->gl_info;
++    if (!context_gl->valid)
++    {
++        WARN("Invalid context, skipping the drawable load.\n");
++        goto done;
++    }
++
++    context_gl_apply_texture_draw_state(context_gl, texture, sub_resource_idx, WINED3D_LOCATION_DRAWABLE);
++    wined3d_context_gl_apply_ffp_blit_state(context_gl, device);
++
++    SetRect(&r, 0, 0, width, height);
++    wined3d_texture_translate_drawable_coords(texture, context_gl->window, &r);
++    gl_info->gl_ops.gl.p_glRasterPos2i(0, 0);
++    gl_info->gl_ops.gl.p_glBitmap(0, 0, 0.0f, 0.0f, (GLfloat)r.left, (GLfloat)r.top, NULL);
++    gl_info->gl_ops.gl.p_glPixelZoom(1.0f, -1.0f);
++    checkGLcall("raster position");
++
++    if (data.buffer_object)
++    {
++        GL_EXTCALL(glBindBuffer(GL_PIXEL_UNPACK_BUFFER, wined3d_bo_gl(data.buffer_object)->id));
++        checkGLcall("glBindBuffer");
++        offset = (uint8_t *)((uintptr_t)offset + data.buffer_object->buffer_offset);
++    }
++    gl_info->gl_ops.gl.p_glPixelStorei(GL_UNPACK_ROW_LENGTH, row_pitch / format_gl->f.byte_count);
++    gl_info->gl_ops.gl.p_glDrawPixels(width, height, format_gl->format, format_gl->type, offset);
++    checkGLcall("glDrawPixels");
++    gl_info->gl_ops.gl.p_glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
++    gl_info->gl_ops.gl.p_glPixelZoom(1.0f, 1.0f);
++    checkGLcall("pixel store reset");
++    if (data.buffer_object)
++    {
++        GL_EXTCALL(glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0));
++        wined3d_context_gl_reference_bo(context_gl, wined3d_bo_gl(data.buffer_object));
++        checkGLcall("glBindBuffer");
++    }
++    /* fx-d3d89 round 3: as the removed function ended (ac54753e7c9f, there
++     * also under the since removed strict_draw_ordering) and as
++     * ffp_blitter_blit does: a swapchain's front buffer is flushed, which is
++     * what presents a window drawable's front plane on CiukiOS. */
++    if (texture->swapchain && texture->swapchain->front_buffer == texture)
++        gl_info->gl_ops.gl.p_glFlush();
++    ret = TRUE;
++
++done:
++    if (restore_texture)
++        context_restore(context, restore_texture, restore_idx);
++    return ret;
++}
++
+ static BOOL wined3d_texture_load_drawable(struct wined3d_texture *texture,
+         unsigned int sub_resource_idx, struct wined3d_context *context)
+ {
+@@ -3013,6 +3141,17 @@
+         return FALSE;
+     }
+
++    /* CiukiOS (fx-d3d89 W10): the route below loads TEXTURE_RGB first.
++     * fx-d3d89 round 3: every texture above the limit that is loaded into a
++     * drawable: besides a bound plane, a swapchain's buffer (the back buffer
++     * that DirectDraw's Flip without a selected plane fills by the CPU
++     * blitter, ddraw_surface_update_frontbuffer) and an offscreen target,
++     * which ORM_BACKBUFFER draws in the drawable's back buffer. The route
++     * below would ask the CPU blitter (ffp_blit_supported refuses such a
++     * source), which loads this location again. */
++    if (wined3d_texture_ciuki_exceeds_texture_size(texture))
++        return wined3d_texture_gl_ciuki_draw_pixels(texture, sub_resource_idx, context);
++
+     device = texture->resource.device;
+     level = sub_resource_idx % texture->level_count;
+     SetRect(&r, 0, 0, wined3d_texture_get_level_width(texture, level),
+@@ -3477,13 +3616,96 @@
      }
  }
 
@@ -5057,7 +6502,7 @@
  };
 
  struct wined3d_texture * __cdecl wined3d_texture_from_resource(struct wined3d_resource *resource)
-@@ -3522,8 +3636,9 @@
+@@ -3522,8 +3744,9 @@
      TRACE("resource %p.\n", resource);
 
      /* D3D is not initialised, so no GPU locations should currently exist.
@@ -5069,7 +6514,7 @@
          return;
 
      context = context_acquire(device, NULL, 0);
-@@ -3534,6 +3649,34 @@
+@@ -3534,6 +3757,34 @@
      sub_count = texture->level_count * texture->layer_count;
      for (i = 0; i < sub_count; ++i)
      {
@@ -5104,7 +6549,7 @@
          if (resource->access & WINED3D_RESOURCE_ACCESS_CPU
                  && wined3d_texture_load_location(texture, i, context, location))
          {
-@@ -3545,6 +3688,17 @@
+@@ -3545,6 +3796,17 @@
                  ERR("Discarding %s %p sub-resource %u with resource access %s.\n",
                          debug_d3dresourcetype(resource->type), resource, i,
                          wined3d_debug_resource_access(resource->access));
@@ -5122,7 +6567,7 @@
              wined3d_texture_validate_location(texture, i, WINED3D_LOCATION_DISCARDED);
              wined3d_texture_invalidate_location(texture, i, ~WINED3D_LOCATION_DISCARDED);
          }
-@@ -3751,6 +3905,29 @@
+@@ -3751,6 +4013,29 @@
      return WINED3D_OK;
  }
 
@@ -5152,7 +6597,7 @@
  static const struct wined3d_resource_ops texture_resource_ops =
  {
      texture_resource_incref,
-@@ -3759,8 +3936,8 @@
+@@ -3759,8 +4044,8 @@
      texture_resource_unload,
      texture_resource_sub_resource_get_desc,
      texture_resource_sub_resource_get_map_pitch,
@@ -5163,7 +6608,7 @@
  };
 
  static HRESULT wined3d_texture_init(struct wined3d_texture *texture, const struct wined3d_resource_desc *desc,
-@@ -3954,6 +4131,11 @@
+@@ -3954,6 +4239,11 @@
              wined3d_texture_cleanup_sync(texture);
              return E_OUTOFMEMORY;
          }
@@ -5175,7 +6620,7 @@
          for (i = 0; i < texture->layer_count; ++i)
              wined3d_texture_dirty_region_add(texture, i, NULL);
      }
-@@ -4011,7 +4193,10 @@
+@@ -4011,7 +4301,10 @@
          struct wined3d_texture_sub_resource *sub_resource;
 
          sub_resource = &texture->sub_resources[i];
@@ -5187,7 +6632,153 @@
 
          if (FAILED(hr = device_parent->ops->texture_sub_resource_created(device_parent,
                  desc->resource_type, texture, i, &sub_resource->parent, &sub_resource->parent_ops)))
-@@ -6113,6 +6298,22 @@
+@@ -4351,6 +4644,114 @@
+     return WINED3D_OK;
+ }
+
++/* CiukiOS fx-gtaperf. The existing diagnostic transport accepts bounded
++ * tokens. Send only fixed-width hex words, with no user strings. */
++void ciuki_texture_diag(const char *event, const uint32_t *values, unsigned int count)
++{
++    static void *cached;
++    void (__cdecl *diag)(const char *, const char *, const char *);
++    char detail[15 * 9], *p = detail;
++    unsigned int i, j;
++
++    if (!count || count > 15) return;
++    if (!(diag = InterlockedCompareExchangePointer(&cached, NULL, NULL)))
++    {
++        if (!(diag = (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "w32_diag"))) return;
++        InterlockedExchangePointer(&cached, (void *)diag);
++    }
++    for (i = 0; i < count; ++i)
++    {
++        if (i) *p++ = ':';
++        for (j = 8; j; --j)
++            *p++ = "0123456789abcdef"[(values[i] >> ((j - 1) * 4)) & 15];
++    }
++    *p = 0;
++    diag(event, "wined3d.dll", detail);
++}
++
++/* Same translation as Wine 9.0 d3d9/device.c d3dformat_from_wined3dformat.
++ * The enum in the resource descriptor is NOT the application's D3DFORMAT. */
++uint32_t ciuki_d3dformat(enum wined3d_format_id id)
++{
++    static const uint32_t formats[WINED3DFMT_BC7_UNORM_SRGB + 1] =
++    {
++        [WINED3DFMT_UNKNOWN] = D3DFMT_UNKNOWN,
++        [WINED3DFMT_B8G8R8_UNORM] = D3DFMT_R8G8B8,
++        [WINED3DFMT_B8G8R8A8_UNORM] = D3DFMT_A8R8G8B8,
++        [WINED3DFMT_B8G8R8X8_UNORM] = D3DFMT_X8R8G8B8,
++        [WINED3DFMT_B5G6R5_UNORM] = D3DFMT_R5G6B5,
++        [WINED3DFMT_B5G5R5X1_UNORM] = D3DFMT_X1R5G5B5,
++        [WINED3DFMT_B5G5R5A1_UNORM] = D3DFMT_A1R5G5B5,
++        [WINED3DFMT_B4G4R4A4_UNORM] = D3DFMT_A4R4G4B4,
++        [WINED3DFMT_B2G3R3_UNORM] = D3DFMT_R3G3B2,
++        [WINED3DFMT_A8_UNORM] = D3DFMT_A8,
++        [WINED3DFMT_B2G3R3A8_UNORM] = D3DFMT_A8R3G3B2,
++        [WINED3DFMT_B4G4R4X4_UNORM] = D3DFMT_X4R4G4B4,
++        [WINED3DFMT_R10G10B10A2_UNORM] = D3DFMT_A2B10G10R10,
++        [WINED3DFMT_R8G8B8A8_UNORM] = D3DFMT_A8B8G8R8,
++        [WINED3DFMT_R8G8B8X8_UNORM] = D3DFMT_X8B8G8R8,
++        [WINED3DFMT_R16G16_UNORM] = D3DFMT_G16R16,
++        [WINED3DFMT_B10G10R10A2_UNORM] = D3DFMT_A2R10G10B10,
++        [WINED3DFMT_R16G16B16A16_UNORM] = D3DFMT_A16B16G16R16,
++        [WINED3DFMT_P8_UINT_A8_UNORM] = D3DFMT_A8P8,
++        [WINED3DFMT_P8_UINT] = D3DFMT_P8,
++        [WINED3DFMT_L8_UNORM] = D3DFMT_L8,
++        [WINED3DFMT_L8A8_UNORM] = D3DFMT_A8L8,
++        [WINED3DFMT_L4A4_UNORM] = D3DFMT_A4L4,
++        [WINED3DFMT_R8G8_SNORM] = D3DFMT_V8U8,
++        [WINED3DFMT_R5G5_SNORM_L6_UNORM] = D3DFMT_L6V5U5,
++        [WINED3DFMT_R8G8_SNORM_L8X8_UNORM] = D3DFMT_X8L8V8U8,
++        [WINED3DFMT_R8G8B8A8_SNORM] = D3DFMT_Q8W8V8U8,
++        [WINED3DFMT_R16G16_SNORM] = D3DFMT_V16U16,
++        [WINED3DFMT_R10G10B10_SNORM_A2_UNORM] = D3DFMT_A2W10V10U10,
++        [WINED3DFMT_D16_LOCKABLE] = D3DFMT_D16_LOCKABLE,
++        [WINED3DFMT_D32_UNORM] = D3DFMT_D32,
++        [WINED3DFMT_S1_UINT_D15_UNORM] = D3DFMT_D15S1,
++        [WINED3DFMT_D24_UNORM_S8_UINT] = D3DFMT_D24S8,
++        [WINED3DFMT_X8D24_UNORM] = D3DFMT_D24X8,
++        [WINED3DFMT_S4X4_UINT_D24_UNORM] = D3DFMT_D24X4S4,
++        [WINED3DFMT_D16_UNORM] = D3DFMT_D16,
++        [WINED3DFMT_L16_UNORM] = D3DFMT_L16,
++        [WINED3DFMT_D32_FLOAT] = D3DFMT_D32F_LOCKABLE,
++        [WINED3DFMT_S8_UINT_D24_FLOAT] = D3DFMT_D24FS8,
++        [WINED3DFMT_R16_UINT] = D3DFMT_INDEX16,
++        [WINED3DFMT_R32_UINT] = D3DFMT_INDEX32,
++        [WINED3DFMT_R16G16B16A16_SNORM] = D3DFMT_Q16W16V16U16,
++        [WINED3DFMT_R16_FLOAT] = D3DFMT_R16F,
++        [WINED3DFMT_R16G16_FLOAT] = D3DFMT_G16R16F,
++        [WINED3DFMT_R16G16B16A16_FLOAT] = D3DFMT_A16B16G16R16F,
++        [WINED3DFMT_R32_FLOAT] = D3DFMT_R32F,
++        [WINED3DFMT_R32G32_FLOAT] = D3DFMT_G32R32F,
++        [WINED3DFMT_R32G32B32A32_FLOAT] = D3DFMT_A32B32G32R32F,
++        [WINED3DFMT_R8G8_SNORM_Cx] = D3DFMT_CxV8U8,
++    };
++    return (unsigned int)id < ARRAY_SIZE(formats) ? formats[id] : (uint32_t)id;
++}
++
++/* Called under the WineD3D mutex, including during loading without a
++ * Present. Report an empty bin for an interval with no creations. */
++void ciuki_texture_report(struct wined3d_device *device)
++{
++    DWORD now = GetTickCount(), elapsed = now - device->ciuki_start;
++    unsigned int i;
++
++    if (device->ciuki_started)
++    {
++        if (elapsed < 1000) return;
++        for (i = 0; i < max(1u, device->ciuki_formats); ++i)
++        {
++            uint64_t bytes = device->ciuki_created[i].bytes;
++            const uint32_t v[] = {elapsed, device->ciuki_created[i].format,
++                    device->ciuki_created[i].count, bytes, bytes >> 32};
++            ciuki_texture_diag("d3d-created", v, ARRAY_SIZE(v));
++        }
++        memset(device->ciuki_created, 0, device->ciuki_formats * sizeof(*device->ciuki_created));
++        device->ciuki_formats = 0;
++    }
++    device->ciuki_start = now;
++    device->ciuki_started = TRUE;
++}
++
+ HRESULT CDECL wined3d_texture_create(struct wined3d_device *device, const struct wined3d_resource_desc *desc,
+         UINT layer_count, UINT level_count, uint32_t flags, const struct wined3d_sub_resource_data *data,
+         void *parent, const struct wined3d_parent_ops *parent_ops, struct wined3d_texture **texture)
+@@ -4432,6 +4833,17 @@
+     }
+
+     TRACE("Created texture %p.\n", *texture);
++    if (desc->bind_flags & WINED3D_BIND_SHADER_RESOURCE)
++    {
++        uint32_t format = ciuki_d3dformat(desc->format);
++        ciuki_texture_report(device);
++        for (i = 0; i < device->ciuki_formats && device->ciuki_created[i].format != format; ++i) {}
++        if (i == ARRAY_SIZE(device->ciuki_created)) return WINED3D_OK;
++        if (i == device->ciuki_formats) ++device->ciuki_formats;
++        device->ciuki_created[i].format = format;
++        ++device->ciuki_created[i].count;
++        device->ciuki_created[i].bytes += (*texture)->resource.size;
++    }
+
+     return WINED3D_OK;
+ }
+@@ -5786,6 +6198,12 @@
+
+     if (src_resource->type != WINED3D_RTYPE_TEXTURE_2D)
+         return false;
++    /* CiukiOS (fx-d3d89 round 3, with W10): a source above the GL texture
++     * limit has no GL texture to draw from ("we should never use this
++     * surface in combination with OpenGL"); the next blitter, the CPU one,
++     * copies its map binding. */
++    if (wined3d_texture_ciuki_exceeds_texture_size(texture_from_resource((struct wined3d_resource *)src_resource)))
++        return false;
+
+     decompress = (src_format->attrs & WINED3D_FORMAT_ATTR_COMPRESSED)
+             && !(dst_format->attrs & WINED3D_FORMAT_ATTR_COMPRESSED);
+@@ -6113,6 +6531,34 @@
 
      texture = texture_from_resource(resource);
      locations = texture->sub_resources[view->sub_resource_idx].locations;
@@ -5207,12 +6798,38 @@
 +    if (texture->ciuki_drawable_lost && (locations & WINED3D_LOCATION_DISCARDED)
 +            && resource->draw_binding == WINED3D_LOCATION_DRAWABLE)
 +        return false;
++    /* CiukiOS (fx-d3d89 W10): a drawable-bound target without a GL texture
++     * is current in its map binding while another target draws in its buffer
++     * (wined3d_context_gl_save_window_target). The GPU clear reaches the
++     * buffer itself (a full clear without a load, a partial one after the
++     * glDrawPixels load), as the other targets' saves keep it on the GPU,
++     * instead of filling the pinned copy for the next draw to write back. */
++    if (!resource->device->ciuki_cpu_scope && !wined3d_device_ciuki_parked(resource->device)
++            && texture->ciuki_drawable_buffer && resource->draw_binding == WINED3D_LOCATION_DRAWABLE
++            && (resource->access & WINED3D_RESOURCE_ACCESS_GPU) && (locations & resource->map_binding)
++            && !texture->sub_resources[view->sub_resource_idx].map_count
++            && wined3d_texture_ciuki_exceeds_texture_size(texture))
++        return false;
      if (locations & (resource->map_binding | WINED3D_LOCATION_DISCARDED))
          return !(resource->access & WINED3D_RESOURCE_ACCESS_GPU)
                  || texture->resource.pin_sysmem;
 --- a/dlls/wined3d/utils.c
 +++ b/dlls/wined3d/utils.c
-@@ -5995,21 +5995,15 @@
+@@ -4216,6 +4216,13 @@
+ }
+
+ /* Context activation is done by the caller. */
++/* CiukiOS (fx-d3dbeta): the bytes of an adapter's format table, for the
++ * per-process adapter cache of adapter_gl.c. */
++size_t wined3d_adapter_format_table_size(const struct wined3d_adapter *adapter)
++{
++    return (WINED3D_FORMAT_COUNT + ARRAY_SIZE(typeless_depth_stencil_formats)) * adapter->format_size;
++}
++
+ BOOL wined3d_adapter_gl_init_format_info(struct wined3d_adapter *adapter, struct wined3d_caps_gl_ctx *ctx)
+ {
+     struct wined3d_gl_info *gl_info = &wined3d_adapter_gl(adapter)->gl_info;
+@@ -5995,21 +6002,15 @@
 
  BOOL wined3d_get_primary_adapter_luid(LUID *luid)
  {
@@ -5239,7 +6856,7 @@
  uint32_t wined3d_format_pack(const struct wined3d_format *format, const struct wined3d_uvec4 *value)
  {
      uint32_t p = 0;
-@@ -6232,7 +6226,7 @@
+@@ -6232,7 +6233,7 @@
  void wined3d_format_get_float_color_key(const struct wined3d_format *format,
          const struct wined3d_color_key *key, struct wined3d_color *float_colors)
  {
@@ -5248,7 +6865,7 @@
 
      switch (format->id)
      {
-@@ -6254,10 +6248,14 @@
+@@ -6254,10 +6255,14 @@
          case WINED3DFMT_R8G8B8X8_UNORM:
          case WINED3DFMT_R16G16_UNORM:
          case WINED3DFMT_B10G10R10A2_UNORM:
@@ -5267,37 +6884,20 @@
 
              float_colors[0].r = color_to_float(key->color_space_low_value, format->red_size, format->red_offset)
                      - slop.r;
-@@ -6808,10 +6806,30 @@
+@@ -6808,10 +6813,14 @@
          return;
      if (sampler >= context->lowest_disabled_stage)
          return;
 -    if (isStateDirty(context, STATE_TEXTURESTAGE(sampler, WINED3D_TSS_COLOR_OP)))
--        return;
--
--    wined3d_context_gl_active_texture(context_gl, context_gl->gl_info, sampler);
 +    /* tex_colorop defers dimension activation to dirty samplers. Do not
 +     * mutually defer when both are dirty on a newly created legacy context. */
 +    wined3d_context_gl_active_texture(context_gl, context_gl->gl_info, mapped_stage);
-+    /* CiukiOS (fx-d3dsav round 3): a legacy environment samples the stage's
-+     * texture only when its mode does (wined3d_ffp_legacy_texenv_mode, as
-+     * set_tex_op applies it). When a blit has dirtied this sampler and the
-+     * stage's colour operation in the same draw, this handler runs after
-+     * tex_colorop disabled the unit; enabling GL_TEXTURE_2D here would apply
-+     * the previous environment to an operation that ignores the texture. */
 +    if (wined3d_ffp_legacy_texenv(context_gl->gl_info))
 +    {
-+        const struct wined3d_gl_info *gl_info = context_gl->gl_info;
-+        GLenum mode;
-+
-+        if (FAILED(wined3d_ffp_legacy_texenv_mode(gl_info, state->texture_states[sampler],
-+                wined3d_state_get_ffp_texture(state, sampler), sampler,
-+                state->render_states[WINED3D_RS_COLORKEYENABLE],
-+                state->blend_state && state->blend_state->desc.rt[0].enable, &mode)) || !mode)
-+        {
-+            gl_info->gl_ops.gl.p_glDisable(GL_TEXTURE_2D);
-+            checkGLcall("disable legacy texture environment");
-+            return;
-+        }
++        wined3d_apply_legacy_texenv(context_gl->gl_info, state, sampler);
+         return;
+-
+-    wined3d_context_gl_active_texture(context_gl, context_gl->gl_info, sampler);
 +    }
      texture_activate_dimensions(wined3d_state_get_ffp_texture(state, sampler), context_gl->gl_info);
  }
@@ -5375,17 +6975,42 @@
  extern const struct wined3d_fragment_pipe_ops atifs_fragment_pipeline;
  extern const struct wined3d_fragment_pipe_ops arbfp_fragment_pipeline;
  extern const struct wined3d_fragment_pipe_ops nvts_fragment_pipeline;
-@@ -2088,6 +2095,9 @@
-
+@@ -2089,6 +2096,9 @@
  struct wined3d_blitter *wined3d_cpu_blitter_create(void);
  void wined3d_vk_blitter_create(struct wined3d_blitter **next);
-+
+
 +void cpu_blitter_clear_texture(struct wined3d_texture *texture, unsigned int sub_resource_idx,
 +        const struct wined3d_box *box, const struct wined3d_color *colour);
-
++
  BOOL wined3d_clip_blit(const RECT *clip_rect, RECT *clipped, RECT *other);
 
-@@ -2641,6 +2651,10 @@
+ void context_invalidate_compute_state(struct wined3d_context *context, DWORD state_id);
+@@ -2368,6 +2378,7 @@
+
+     CARD_VMWARE_SVGA3D              = 0x0405,
+
++    CARD_INTEL_I740                 = 0x7800,
+     CARD_INTEL_830M                 = 0x3577,
+     CARD_INTEL_855GM                = 0x3582,
+     CARD_INTEL_845G                 = 0x2562,
+@@ -2460,6 +2471,7 @@
+     DRIVER_AMD_R300,
+     DRIVER_AMD_R600,
+     DRIVER_AMD_RX,
++    DRIVER_INTEL_I740,
+     DRIVER_INTEL_GMA800,
+     DRIVER_INTEL_GMA900,
+     DRIVER_INTEL_GMA950,
+@@ -2491,6 +2503,8 @@
+         enum wined3d_pci_device device);
+ const struct wined3d_gpu_description *wined3d_get_user_override_gpu_description(enum wined3d_pci_vendor vendor,
+         enum wined3d_pci_device device);
++/* CiukiOS (fx-d3d89 round 2): the display adapter the kernel reports (directx.c). */
++const struct wined3d_gpu_description *wined3d_ciuki_gpu_description(UINT64 *vram_bytes);
+ enum wined3d_pci_device wined3d_gpu_from_feature_level(enum wined3d_pci_vendor *vendor,
+         enum wined3d_feature_level feature_level);
+
+@@ -2641,6 +2655,10 @@
      const struct wined3d_state_entry_template *misc_state_template;
      const struct wined3d_shader_backend_ops *shader_backend;
      const struct wined3d_adapter_ops *adapter_ops;
@@ -5396,31 +7021,47 @@
  };
 
  BOOL wined3d_adapter_init(struct wined3d_adapter *adapter, unsigned int ordinal, const LUID *luid,
-@@ -2779,8 +2793,12 @@
+@@ -2779,8 +2797,12 @@
      LONG ref;
      unsigned int flags;
      unsigned int adapter_count;
 -    struct wined3d_adapter *adapters[1];
--};
 +    /* CiukiOS (fx-voodoo12 round 3): the primary adapter and the 3D add-in
 +     * board's (WINED3D_CIUKI_BOARD_ORDINAL). */
 +    struct wined3d_adapter *adapters[2];
-+};
+ };
 +#define WINED3D_CIUKI_BOARD_ORDINAL 1u
 +BOOL wined3d_adapter_is_no3d(const struct wined3d_adapter *adapter);
 
  BOOL wined3d_filter_messages(HWND window, BOOL filter);
  HRESULT wined3d_init(struct wined3d *wined3d, uint32_t flags);
-@@ -2946,6 +2964,8 @@
+@@ -2940,12 +2962,25 @@
+     struct wined3d_stream_output_element elements[1];
+ };
+
++void ciuki_texture_diag(const char *event, const uint32_t *values, unsigned int count);
++uint32_t ciuki_d3dformat(enum wined3d_format_id id);
++void ciuki_texture_report(struct wined3d_device *device);
++
+ struct wined3d_device
+ {
+     LONG ref;
 
      /* WineD3D Information  */
      struct wined3d_device_parent *device_parent;
 +    int32_t (WINAPI *ciuki_account)(void *, uint32_t, uint64_t, uint32_t);
 +    void *ciuki_account_context;
++    UINT ciuki_agp_bytes; /* Nonlocal texture storage of the open GL device. */
++    /* Successful shader-readable texture allocations, per device and
++     * D3DFORMAT. Enough slots for the D3D8/9 formats including FOURCCs. */
++    struct { uint32_t format, count; uint64_t bytes; } ciuki_created[80];
++    unsigned int ciuki_formats;
++    DWORD ciuki_start;
++    BOOL ciuki_started;
      struct wined3d *wined3d;
      struct wined3d_adapter *adapter;
 
-@@ -3012,7 +3032,31 @@
+@@ -3012,7 +3047,34 @@
      UINT context_count;
 
      CRITICAL_SECTION bo_map_lock;
@@ -5439,6 +7080,9 @@
 +     * ciuki_park); the device's own draws keep their GL context. */
 +    unsigned int ciuki_cpu_scope;
 +    BOOL ciuki_parked_unload; /* CiukiOS (fx-d3dsav round 10): texture_resource_unload */
++    /* CiukiOS (fx-d3d89 round 3, W10): GL_MAX_TEXTURE_SIZE of the device's
++     * last created GL context (wined3d_context_gl_init), 0 before the first. */
++    unsigned int ciuki_gl_texture_size;
 +};
 +
 +/* CiukiOS (fx-d3dsav round 9): the device runs WineD3D's CPU path: no GL
@@ -5453,7 +7097,7 @@
 
  void wined3d_device_cleanup(struct wined3d_device *device);
  BOOL device_context_add(struct wined3d_device *device, struct wined3d_context *context);
-@@ -3201,6 +3245,7 @@
+@@ -3201,6 +3263,7 @@
      unsigned int priority;
      void *heap_pointer;
      void *heap_memory;
@@ -5461,7 +7105,7 @@
 
      uint32_t pin_sysmem : 1;
 
-@@ -3319,6 +3364,8 @@
+@@ -3319,6 +3382,8 @@
      struct wined3d_resource resource;
      const struct wined3d_texture_ops *texture_ops;
      struct wined3d_swapchain *swapchain;
@@ -5470,7 +7114,38 @@
      unsigned int pow2_width;
      unsigned int pow2_height;
      UINT layer_count;
-@@ -4020,6 +4067,9 @@
+@@ -3443,6 +3508,30 @@
+     return max(1, texture->pow2_height >> level);
+ }
+
++/* CiukiOS (fx-d3d89 W10): the size test of wined3d_texture_init(), which
++ * refuses a GPU shader resource above the GL texture limit
++ * (WINED3DERR_NOTAVAILABLE; upstream since 604caf0caae8). A texture created
++ * without WINED3D_BIND_SHADER_RESOURCE may exceed it (DirectDraw's retry in
++ * ddraw_texture_init), and "we should never use this surface in combination
++ * with OpenGL": it never gets a GL texture.
++ * fx-d3d89 round 3: the limit is the device's GL context's when it has one.
++ * The adapter's limit is GL_MAX_TEXTURE_SIZE of the context WineD3D's adapter
++ * creation used; a DRI1 driver derives that value from the layout of that
++ * context (Mesa 7.11.2 savage_xmesa.c 428, driCalculateMaxTextureLevels over the
++ * texture heaps), and the device's context in its own mode may take larger
++ * textures (Savage: 512 at adapter creation, 1024 for a 640x480 device).
++ * Upstream then gives the surface a GL texture, which that context accepts;
++ * only a texture above the context's own limit fails (glTexImage2D
++ * GL_INVALID_VALUE), and only that one takes this route. */
++static inline BOOL wined3d_texture_ciuki_exceeds_texture_size(const struct wined3d_texture *texture)
++{
++    const struct wined3d_device *device = texture->resource.device;
++    unsigned int limit = device->ciuki_gl_texture_size ? device->ciuki_gl_texture_size
++            : device->adapter->d3d_info.limits.texture_size;
++
++    return texture->pow2_width > limit || texture->pow2_height > limit;
++}
++
+ static inline void wined3d_texture_get_level_box(const struct wined3d_texture *texture,
+         unsigned int level, struct wined3d_box *box)
+ {
+@@ -4020,6 +4109,9 @@
      const struct wined3d_swapchain_ops *swapchain_ops;
      struct wined3d_device *device;
 
@@ -5480,14 +7155,13 @@
      struct wined3d_texture **back_buffers;
      struct wined3d_texture *front_buffer;
      struct wined3d_gamma_ramp orig_gamma;
-@@ -4036,7 +4086,32 @@
+@@ -4036,8 +4128,33 @@
 
      struct wined3d_swapchain_state state;
      HWND win_handle;
--};
 +    BOOL ciuki_parked; /* CiukiOS (fx-d3dsav round 10): wined3d_swapchain_ciuki_park. */
-+};
-+
+ };
+
 +/* CiukiOS (fx-d3dsav round 10): the device's implicit swapchain is a
 + * full-screen one DirectDraw keeps for a live Direct3D device at the normal
 + * level (parked, ddraw.c ddraw_ciuki_park_swapchain): its GL context has no
@@ -5511,10 +7185,11 @@
 +    if (entered)
 +        --device->ciuki_cpu_scope;
 +}
-
++
  void wined3d_swapchain_activate(struct wined3d_swapchain *swapchain, BOOL activate);
  void wined3d_swapchain_cleanup(struct wined3d_swapchain *swapchain);
-@@ -4049,6 +4124,10 @@
+ struct wined3d_output * wined3d_swapchain_get_output(const struct wined3d_swapchain *swapchain);
+@@ -4049,6 +4166,10 @@
          struct wined3d_device *device, const struct wined3d_swapchain_desc *desc,
          struct wined3d_swapchain_state_parent *state_parent, void *parent,
          const struct wined3d_parent_ops *parent_ops);
@@ -5556,17 +7231,19 @@
 
  #define WINED3DDP_MAXTEXCOORD                                   8
 
-@@ -1333,6 +1338,9 @@
+@@ -1333,6 +1338,11 @@
  #define WINED3D_LEGACY_CUBEMAP_FILTERING                        0x00001000
  #define WINED3D_NORMALIZED_DEPTH_BIAS                           0x00002000
  #define WINED3D_NO_DRAW_INDIRECT                                0x00004000
 +/* CiukiOS (fx-voodoo12 round 3): the primary adapter alone, without the 3D
 + * add-in board's second adapter (dlls/ddraw/main.c ddraw_ciuki_authored). */
 +#define WINED3D_CIUKI_NO_BOARD                                  0x00008000
++/* CiukiOS (fx-gtamenu2): DirectDraw compares free memory with the physical local total. */
++#define WINED3D_CIUKI_LOCAL_VIDMEM                              0x00010000
 
  #define WINED3D_RESZ_CODE                                       0x7fa05000
 
-@@ -2430,6 +2438,9 @@
+@@ -2430,6 +2440,9 @@
          struct wined3d_texture *dst_texture, unsigned int dst_sub_resource_idx, const RECT *dst_rect,
          struct wined3d_texture *src_texture, unsigned int src_sub_resource_idx, const RECT *src_rect,
          unsigned int flags, const struct wined3d_blt_fx *fx, enum wined3d_texture_filter_type filter);
@@ -5749,7 +7426,7 @@
          const struct hlsl_type *dst_type, const struct hlsl_ir_constant *src)
 --- a/dlls/wined3d/state.c
 +++ b/dlls/wined3d/state.c
-@@ -2005,6 +2005,171 @@
+@@ -2005,6 +2005,318 @@
      }
  }
 
@@ -5793,9 +7470,9 @@
 +    }
 +}
 +
-+HRESULT wined3d_ffp_legacy_texenv_mode(const struct wined3d_gl_info *gl_info,
++static HRESULT legacy_texenv_mode(const struct wined3d_gl_info *gl_info,
 +        const uint32_t *tss, const struct wined3d_texture *texture, unsigned int stage,
-+        BOOL color_key, BOOL alpha_blend, GLenum *mode)
++        BOOL color_key, BOOL alpha_blend, BOOL unused_alpha, GLenum *mode)
 +{
 +    DWORD color = tss[WINED3D_TSS_COLOR_OP], alpha = tss[WINED3D_TSS_ALPHA_OP];
 +    DWORD c1 = tss[WINED3D_TSS_COLOR_ARG1], c2 = tss[WINED3D_TSS_COLOR_ARG2];
@@ -5910,7 +7587,8 @@
 +     * same equation as preserving it, for every legacy environment. */
 +    if (!has_alpha && alpha_result == 2)
 +        alpha_result = 0;
-+    if ((*mode == GL_REPLACE && alpha_result == (has_alpha ? 1 : 0))
++    if ((unused_alpha && *mode == GL_MODULATE)
++            || (*mode == GL_REPLACE && alpha_result == (has_alpha ? 1 : 0))
 +            || ((*mode == GL_MODULATE || *mode == GL_ADD)
 +                    && (alpha_result == 2 || (!has_alpha && alpha_result == 0)))
 +            || ((*mode == GL_DECAL || !*mode) && alpha_result == 0))
@@ -5918,36 +7596,169 @@
 +    return WINED3DERR_UNSUPPORTEDALPHAOPERATION;
 +}
 +
++HRESULT wined3d_ffp_legacy_texenv_mode(const struct wined3d_gl_info *gl_info,
++        const uint32_t *tss, const struct wined3d_texture *texture, unsigned int stage,
++        BOOL color_key, BOOL alpha_blend, GLenum *mode)
++{
++    return legacy_texenv_mode(gl_info, tss, texture, stage, color_key, alpha_blend, FALSE, mode);
++}
++
++/* The texture-use rule of context_update_fixed_function_usage_map
++ * (context_gl.c): an equation reads the texture through an argument its
++ * operation consumes, modifiers aside. */
++static BOOL legacy_reads_texture(DWORD op, DWORD arg1, DWORD arg2, DWORD arg0)
++{
++    return op != WINED3D_TOP_DISABLE
++            && (((arg1 & WINED3DTA_SELECTMASK) == WINED3DTA_TEXTURE && op != WINED3D_TOP_SELECT_ARG2)
++            || ((arg2 & WINED3DTA_SELECTMASK) == WINED3DTA_TEXTURE && op != WINED3D_TOP_SELECT_ARG1)
++            || ((arg0 & WINED3DTA_SELECTMASK) == WINED3DTA_TEXTURE
++                    && (op == WINED3D_TOP_MULTIPLY_ADD || op == WINED3D_TOP_LERP)));
++}
++
++/* CiukiOS (fx-gtatexenv): the environment the draw applies. ValidateDevice
++ * keeps reporting a pair no legacy environment expresses exactly, but the
++ * draw never drops a texture an equation reads: upstream WineD3D on a GL
++ * without texture_env_combine keeps the texture enabled (tex_colorop) and
++ * GL's default GL_MODULATE (its combine calls fail). The nearest legacy
++ * environment follows the colour equation, GL_MODULATE where none matches.
++ * For MODULATE colour with the texture's alpha alone (Direct3D 5
++ * D3DTBLEND_MODULATE, RenderWare's alpha sprites) GL_MODULATE is exact
++ * whenever the diffuse alpha is 1. Returns 0 only when neither equation
++ * reads the texture, or none is bound (a pass-through stage). */
++static GLenum legacy_nearest_mode(const struct wined3d_gl_info *gl_info,
++        const uint32_t *tss, const struct wined3d_texture *texture)
++{
++    DWORD color = tss[WINED3D_TSS_COLOR_OP];
++    const struct wined3d_format *format;
++
++    if (!texture)
++        return 0;
++    if (!legacy_reads_texture(color, tss[WINED3D_TSS_COLOR_ARG1], tss[WINED3D_TSS_COLOR_ARG2],
++            tss[WINED3D_TSS_COLOR_ARG0]))
++        return legacy_reads_texture(tss[WINED3D_TSS_ALPHA_OP], tss[WINED3D_TSS_ALPHA_ARG1],
++                tss[WINED3D_TSS_ALPHA_ARG2], tss[WINED3D_TSS_ALPHA_ARG0]) ? GL_MODULATE : 0;
++    format = texture->resource.format;
++    switch (color)
++    {
++        case WINED3D_TOP_SELECT_ARG1:
++        case WINED3D_TOP_SELECT_ARG2:
++            return GL_REPLACE;
++        case WINED3D_TOP_ADD:
++            return gl_info->supported[ARB_TEXTURE_ENV_ADD] ? GL_ADD : GL_MODULATE;
++        case WINED3D_TOP_BLEND_TEXTURE_ALPHA:
++            /* GL 1.x defines DECAL for RGB and RGBA textures only. */
++            if (legacy_s3tc(format) || (format->red_size && format->green_size && format->blue_size))
++                return GL_DECAL;
++            return GL_MODULATE;
++        default:
++            return GL_MODULATE;
++    }
++}
++
++/* The draw's environment for STAGE in *MODE (0: texture disabled) and the
++ * validation result of the pair; a failed pair draws legacy_nearest_mode. */
++HRESULT wined3d_ffp_legacy_texenv_draw(const struct wined3d_gl_info *gl_info,
++        const uint32_t *tss, const struct wined3d_texture *texture, unsigned int stage,
++        BOOL color_key, BOOL alpha_blend, BOOL unused_alpha, GLenum *mode)
++{
++    HRESULT hr = legacy_texenv_mode(gl_info, tss, texture, stage, color_key, alpha_blend, unused_alpha, mode);
++
++    if (FAILED(hr))
++        *mode = legacy_nearest_mode(gl_info, tss, texture);
++    return hr;
++}
++
++/* The general Wine warning sink filters text and folds numeric variants.
++ * Mirror only the tuple below through ntdll's bounded numeric channel. */
++static void legacy_rejection(const uint32_t *tss, const struct wined3d_texture *texture,
++        unsigned int stage, BOOL key, BOOL blend, BOOL test, BOOL rt_alpha, HRESULT hr, GLenum applied)
++{
++    const struct wined3d_format *f = texture ? texture->resource.format : NULL;
++    /* fx-gtatexenv: the last word is the GL environment the draw applied
++     * (0: texture disabled). */
++    const uint32_t v[] = {stage, tss[WINED3D_TSS_COLOR_OP], tss[WINED3D_TSS_COLOR_ARG1],
++            tss[WINED3D_TSS_COLOR_ARG2], tss[WINED3D_TSS_ALPHA_OP], tss[WINED3D_TSS_ALPHA_ARG1],
++            tss[WINED3D_TSS_ALPHA_ARG2], f ? ciuki_d3dformat(f->id) : 0,
++            f && (f->alpha_size || legacy_s3tc(f)), !!key, !!blend, !!test, !!rt_alpha, hr, applied};
++    static uint32_t seen[32][ARRAY_SIZE(v)];
++    static LONG reserved, ready[ARRAY_SIZE(seen)];
++    unsigned int i, j, n;
++
++    /* Skip in-progress rows. Two devices may report a duplicate if one
++     * producer was preempted, but neither waits for the other. */
++    n = InterlockedCompareExchange(&reserved, 0, 0);
++    if (n >= ARRAY_SIZE(seen)) return;
++    for (i = 0; i < n; ++i)
++    {
++        if (!InterlockedCompareExchange(&ready[i], 0, 0)) continue;
++        for (j = 0; j < ARRAY_SIZE(v) && seen[i][j] == v[j]; ++j) {}
++        if (j == ARRAY_SIZE(v)) return;
++    }
++    n = InterlockedIncrement(&reserved) - 1;
++    if (n >= ARRAY_SIZE(seen)) return;
++    memcpy(seen[n], v, sizeof(v));
++    InterlockedExchange(&ready[n], 1);
++    WARN("Legacy texenv stage=%u color=%x:%x:%x alpha=%x:%x:%x d3dformat=%x has_alpha=%u "
++            "key=%u blend=%u test=%u rt_alpha=%u hr=%08x applied=%x.\n",
++            v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14]);
++    ciuki_texture_diag("d3d-texenv", v, ARRAY_SIZE(v));
++}
++
++/* CiukiOS (fx-gtaperf): the legacy unit has one enable and one mode for
++ * both equations. A change to either equation or the sampler alone can
++ * recover from a rejected pair. Always restore both on that transition. */
++void wined3d_apply_legacy_texenv(const struct wined3d_gl_info *gl_info,
++        const struct wined3d_state *state, unsigned int stage)
++{
++    struct wined3d_texture *texture = wined3d_state_get_ffp_texture(state, stage);
++    BOOL blend = state->blend_state && state->blend_state->desc.rt[0].enable;
++    BOOL key = state->render_states[WINED3D_RS_COLORKEYENABLE];
++    const struct wined3d_rendertarget_view *rt = state->fb.render_targets[0];
++    GLenum mode;
++
++    /* RGB modulation is exact even with SELECTARG1 alpha when nothing
++     * consumes fragment alpha. Keep ValidateDevice strict. The draw path
++     * invalidates stage zero on changes to these additional dependencies. */
++    BOOL unused_alpha = !stage && !key && !blend && !state->render_states[WINED3D_RS_ALPHATESTENABLE]
++            && (!state->blend_state || !state->blend_state->desc.alpha_to_coverage)
++            && state->texture_states[1][WINED3D_TSS_COLOR_OP] == WINED3D_TOP_DISABLE
++            && rt && !rt->format->alpha_size;
++
++    /* fx-gtatexenv: a rejected pair draws the nearest environment with its
++     * texture; only a stage whose equations read no texture disables it. */
++    HRESULT hr = wined3d_ffp_legacy_texenv_draw(gl_info, state->texture_states[stage], texture, stage,
++            key, blend, unused_alpha, &mode);
++    if (FAILED(hr))
++        legacy_rejection(state->texture_states[stage], texture, stage, key, blend,
++                state->render_states[WINED3D_RS_ALPHATESTENABLE], rt && rt->format->alpha_size, hr, mode);
++    if (!mode)
++    {
++        gl_info->gl_ops.gl.p_glDisable(GL_TEXTURE_2D);
++        checkGLcall("disable legacy texture environment");
++        return;
++    }
++    texture_activate_dimensions(texture, gl_info);
++    gl_info->gl_ops.gl.p_glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, mode);
++    checkGLcall("legacy texture environment");
++}
++
  /* Setup the texture operations texture stage states */
  static void set_tex_op(const struct wined3d_gl_info *gl_info, const struct wined3d_state *state,
          BOOL isAlpha, int Stage, enum wined3d_texture_op op, uint32_t arg1, uint32_t arg2, uint32_t arg3)
-@@ -2018,6 +2183,25 @@
+@@ -2018,6 +2330,12 @@
      GLenum opr=0, invopr, src3_target, opr3_target;
      BOOL Handled = FALSE;
 
 +    if (wined3d_ffp_legacy_texenv(gl_info))
 +    {
-+        GLenum mode;
-+        HRESULT hr = wined3d_ffp_legacy_texenv_mode(gl_info, state->texture_states[Stage],
-+                wined3d_state_get_ffp_texture(state, Stage), Stage,
-+                state->render_states[WINED3D_RS_COLORKEYENABLE],
-+                state->blend_state && state->blend_state->desc.rt[0].enable, &mode);
-+        if (FAILED(hr) || !mode)
-+        {
-+            /* An unsupported setup must not retain a previous texture op. */
-+            gl_info->gl_ops.gl.p_glDisable(GL_TEXTURE_2D);
-+            checkGLcall("disable legacy texture environment");
-+            return;
-+        }
-+        gl_info->gl_ops.gl.p_glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, mode);
-+        checkGLcall("legacy texture environment");
++        wined3d_apply_legacy_texenv(gl_info, state, Stage);
 +        return;
 +    }
 +
      TRACE("Alpha?(%d), Stage:%d Op(%s), a1(%d), a2(%d), a3(%d)\n", isAlpha, Stage, debug_d3dtop(op), arg1, arg2, arg3);
 
      /* Operations usually involve two args, src0 and src1 and are operations
-@@ -3072,6 +3256,8 @@
+@@ -3072,6 +3390,8 @@
 
      if (stage != mapped_stage) WARN("Using non 1:1 mapping: %d -> %d!\n", stage, mapped_stage);
 
@@ -5956,7 +7767,16 @@
      if (mapped_stage != WINED3D_UNMAPPED_STAGE)
      {
          if (tex_used && mapped_stage >= gl_info->limits.ffp_textures)
-@@ -3130,6 +3316,9 @@
+@@ -3109,7 +3429,7 @@
+
+     /* The sampler will also activate the correct texture dimensions, so no
+      * need to do it here if the sampler for this stage is dirty. */
+-    if (!isStateDirty(context, STATE_SAMPLER(stage)) && tex_used)
++    if (!wined3d_ffp_legacy_texenv(gl_info) && !isStateDirty(context, STATE_SAMPLER(stage)) && tex_used)
+         texture_activate_dimensions(wined3d_state_get_ffp_texture(state, stage), gl_info);
+
+     set_tex_op(gl_info, state, FALSE, stage,
+@@ -3130,6 +3450,9 @@
      DWORD op, arg1, arg2, arg0;
 
      TRACE("Setting alpha op for stage %d\n", stage);
@@ -5966,7 +7786,7 @@
      /* Do not care for enabled / disabled stages, just assign the settings. colorop disables / enables required stuff */
      if (mapped_stage != WINED3D_UNMAPPED_STAGE)
      {
-@@ -3639,6 +3828,8 @@
+@@ -3639,6 +3962,8 @@
      const struct wined3d_gl_info *gl_info = wined3d_context_gl(context)->gl_info;
      struct wined3d_matrix projection;
 
@@ -5975,7 +7795,7 @@
      gl_info->gl_ops.gl.p_glMatrixMode(GL_PROJECTION);
      checkGLcall("glMatrixMode(GL_PROJECTION)");
 
-@@ -3669,6 +3860,8 @@
+@@ -3669,6 +3994,8 @@
      BOOL wasrhw = context->last_was_rhw;
      unsigned int i;
 
@@ -5984,7 +7804,7 @@
      transformed = context->stream_info.position_transformed;
      if (transformed != context->last_was_rhw && !useVertexShaderFunction)
          updateFog = TRUE;
-@@ -3685,25 +3878,12 @@
+@@ -3685,25 +4012,12 @@
       * make sure they're properly set. */
      if (!useVertexShaderFunction)
      {
@@ -6013,7 +7833,7 @@
              transform_world(context, state, STATE_TRANSFORM(WINED3D_TS_WORLD_MATRIX(0)));
          if (!isStateDirty(context, STATE_RENDER(WINED3D_RS_COLORVERTEX)))
              context_apply_state(context, state, STATE_RENDER(WINED3D_RS_COLORVERTEX));
-@@ -3941,8 +4121,9 @@
+@@ -3941,8 +4255,9 @@
 
  static void viewport_vertexpart(struct wined3d_context *context, const struct wined3d_state *state, DWORD state_id)
  {
@@ -6025,7 +7845,7 @@
      if (!isStateDirty(context, STATE_RENDER(WINED3D_RS_POINTSCALEENABLE))
              && state->render_states[WINED3D_RS_POINTSCALEENABLE])
          state_pscale(context, state, STATE_RENDER(WINED3D_RS_POINTSCALEENABLE));
-@@ -5004,6 +5185,17 @@
+@@ -5004,6 +5319,17 @@
 
      memset(caps, 0, sizeof(*caps));
      caps->PrimitiveMiscCaps = 0;
@@ -6053,27 +7873,53 @@
      ARB_TEXTURE_ENV_COMBINE,
      ARB_TEXTURE_ENV_DOT3,
      ARB_TEXTURE_FILTER_ANISOTROPIC,
-@@ -346,6 +347,7 @@
+@@ -202,6 +203,7 @@
+     EXT_TEXTURE_SRGB,
+     EXT_TEXTURE_SRGB_DECODE,
+     /* NVIDIA */
++    NV_BLEND_SQUARE,
+     NV_FENCE,
+     NV_FOG_DISTANCE,
+     NV_FRAGMENT_PROGRAM,
+@@ -346,6 +348,12 @@
 
  struct wined3d_gl_info
  {
 +    BOOL legacy_savage;
++    BOOL legacy_i740;
++    BOOL ciuki_no_alpha_saturate;
++    BOOL ciuki_mga_blend;
++    BOOL ciuki_imaging_blend_color;
++    BOOL ciuki_arb_results_undefined;
      unsigned int selected_gl_version;
      unsigned int glsl_version;
      struct wined3d_gl_limits limits;
-@@ -366,6 +368,11 @@
+@@ -366,6 +374,16 @@
 
  void install_gl_compat_wrapper(struct wined3d_gl_info *gl_info, enum wined3d_gl_extension ext);
  void print_glsl_info_log(const struct wined3d_gl_info *gl_info, GLuint id, BOOL program);
 +BOOL wined3d_ffp_legacy_texenv(const struct wined3d_gl_info *gl_info);
++void wined3d_apply_legacy_texenv(const struct wined3d_gl_info *gl_info,
++        const struct wined3d_state *state, unsigned int stage);
 +HRESULT wined3d_ffp_legacy_texenv_mode(const struct wined3d_gl_info *gl_info,
 +        const uint32_t *tss, const struct wined3d_texture *texture, unsigned int stage,
 +        BOOL color_key, BOOL alpha_blend, GLenum *mode);
++HRESULT wined3d_ffp_legacy_texenv_draw(const struct wined3d_gl_info *gl_info,
++        const uint32_t *tss, const struct wined3d_texture *texture, unsigned int stage,
++        BOOL color_key, BOOL alpha_blend, BOOL unused_alpha, GLenum *mode);
 +
  void set_tex_op_nvrc(const struct wined3d_gl_info *gl_info, const struct wined3d_state *state,
          BOOL is_alpha, int stage, enum wined3d_texture_op op, uint32_t arg1, uint32_t arg2, uint32_t arg3,
          int texture_idx, DWORD dst);
-@@ -883,6 +890,9 @@
+@@ -832,6 +850,7 @@
+ }
+
+ BOOL wined3d_adapter_gl_init_format_info(struct wined3d_adapter *adapter, struct wined3d_caps_gl_ctx *ctx);
++size_t wined3d_adapter_format_table_size(const struct wined3d_adapter *adapter);
+
+ struct wined3d_allocator_chunk_gl
+ {
+@@ -883,6 +902,9 @@
 
      HWND backup_wnd;
      HDC backup_dc;
@@ -6145,8 +7991,257 @@
      if (!(object = calloc(1, sizeof(*object))))
          return E_OUTOFMEMORY;
 
-@@ -471,6 +489,23 @@
-     d3d8_CreateDevice,
+@@ -449,6 +467,223 @@
+     return D3D_OK;
+ }
+
++/* CiukiOS (fx-gtad3d round 2, review r1 finding 3): the answers a program
++ * got from IDirect3D8's adapter queries. GTA III on the T23 trial (boot 187)
++ * gave up on Direct3D 8 after a successful Direct3DCreate8 with no record
++ * of what it was told. One record per distinct answer (the query, its
++ * adapter and arguments, its result and up to four numbers of what it
++ * returned), at most D3D8_CIUKI_QUERIES per process; the kernel bounds them
++ * again (src/kernel/proc/win32/diagnostics.c "d3d-query"). Numbers only:
++ * an adapter's driver and description strings are never sent. The
++ * IDirect3D9Ex-only methods are not recorded. */
++#define D3D8_CIUKI_QUERIES 96
++/* fx-gtad3d round 3 (review r2 findings 1 and 3): the answers that decide a
++ * program's path (GetDeviceCaps, CreateDevice, a failed HRESULT, no adapter
++ * or no mode) keep D3D8_CIUKI_DECIDING slots of their own after the first
++ * D3D8_CIUKI_QUERIES, so a long enumeration cannot hide them. Each counter is claimed
++ * with a compare-exchange and never passes its cap. ntdll's w32_diag is
++ * resolved once, by d3d8_init, outside any lock: a query never takes the
++ * loader lock inside an IDirect3D8 method. */
++#define D3D8_CIUKI_DECIDING 16
++static LONG d3d8_ciuki_query_seen[D3D8_CIUKI_QUERIES + D3D8_CIUKI_DECIDING];
++static LONG d3d8_ciuki_query_used, d3d8_ciuki_query_deciding;
++static void *d3d8_ciuki_diag;
++
++/* One of CAP slots of *USED, or -1 when all are taken. */
++static LONG d3d8_ciuki_claim(LONG *used, LONG cap)
++{
++    LONG n = InterlockedCompareExchange(used, 0, 0), seen;
++
++    while (n < cap)
++    {
++        if ((seen = InterlockedCompareExchange(used, n + 1, n)) == n)
++            return n;
++        n = seen;
++    }
++    return -1;
++}
++
++static char *d3d8_ciuki_hex(char *out, DWORD value)
++{
++    static const char digits[] = "0123456789abcdef";
++    int shift = 28;
++
++    while (shift > 0 && !(value >> shift))
++        shift -= 4;
++    for (; shift >= 0; shift -= 4)
++        *out++ = digits[(value >> shift) & 15];
++    return out;
++}
++
++static void d3d8_ciuki_query(const char *api, BOOL deciding, UINT adapter, DWORD a0, DWORD a1, DWORD a2,
++        DWORD result, DWORD v0, DWORD v1, DWORD v2, DWORD v3)
++{
++    const DWORD values[] = {adapter, a0, a1, a2, result, v0, v1, v2, v3};
++    void (__cdecl *diag)(const char *, const char *, const char *) = d3d8_ciuki_diag;
++    DWORD hash = 2166136261u;
++    char detail[128], *p = detail;
++    unsigned int n;
++    LONG used, slot;
++
++    for (n = 0; api[n]; ++n)
++        hash = (hash ^ (BYTE)api[n]) * 16777619u;
++    for (n = 0; n < ARRAY_SIZE(values); ++n)
++        hash = (hash ^ values[n]) * 16777619u;
++    if (!diag)
++        return;
++    used = InterlockedCompareExchange(&d3d8_ciuki_query_used, 0, 0);
++    for (slot = 0; slot < used; ++slot)
++        if (d3d8_ciuki_query_seen[slot] == (LONG)hash)
++            return;
++    used = InterlockedCompareExchange(&d3d8_ciuki_query_deciding, 0, 0);
++    for (slot = 0; slot < used; ++slot)
++        if (d3d8_ciuki_query_seen[D3D8_CIUKI_QUERIES + slot] == (LONG)hash)
++            return;
++    if ((slot = d3d8_ciuki_claim(&d3d8_ciuki_query_used, D3D8_CIUKI_QUERIES)) < 0)
++    {
++        if (!deciding || (slot = d3d8_ciuki_claim(&d3d8_ciuki_query_deciding, D3D8_CIUKI_DECIDING)) < 0)
++            return;
++        slot += D3D8_CIUKI_QUERIES;
++    }
++    d3d8_ciuki_query_seen[slot] = (LONG)hash;
++    for (n = 0; api[n]; ++n)
++        *p++ = api[n];
++    for (n = 0; n < ARRAY_SIZE(values); ++n)
++    {
++        *p++ = ':';
++        p = d3d8_ciuki_hex(p, values[n]);
++    }
++    *p = 0;
++    diag("d3d-query", "d3d8.dll", detail);
++}
++
++/* CiukiOS (fx-gtatexconv): a failed device call, or a device that is not
++ * D3D_OK, in the same bounded records as a deciding adapter answer: once per
++ * distinct call, arguments and result (device.c, texture.c). GTA III's
++ * first-run texture conversion on the T23 (upd14j, boot 197) stopped
++ * partway with no record of the texture and frame calls that decide it. */
++void d3d8_ciuki_device_failure(const char *api, UINT adapter, DWORD a0, DWORD a1, DWORD a2, HRESULT hr,
++        DWORD v0, DWORD v1, DWORD v2, DWORD v3)
++{
++    d3d8_ciuki_query(api, TRUE, adapter, a0, a1, a2, hr, v0, v1, v2, v3);
++}
++
++static UINT WINAPI d3d8_ciuki_GetAdapterCount(IDirect3D8 *iface)
++{
++    UINT count = d3d8_GetAdapterCount(iface);
++
++    d3d8_ciuki_query("GetAdapterCount", !count, 0, 0, 0, 0, count, 0, 0, 0, 0);
++    return count;
++}
++
++static HRESULT WINAPI d3d8_ciuki_GetAdapterIdentifier(IDirect3D8 *iface, UINT adapter,
++        DWORD flags, D3DADAPTER_IDENTIFIER8 *identifier)
++{
++    HRESULT hr = d3d8_GetAdapterIdentifier(iface, adapter, flags, identifier);
++    BOOL ok = SUCCEEDED(hr) && identifier;
++
++    d3d8_ciuki_query("GetAdapterIdentifier", FAILED(hr), adapter, flags, 0, 0, hr,
++            ok ? identifier->VendorId << 16 | (identifier->DeviceId & 0xffff) : 0, ok ? identifier->SubSysId : 0,
++            ok ? (DWORD)(identifier->DriverVersion.QuadPart >> 32) : 0,
++            ok ? (DWORD)identifier->DriverVersion.QuadPart : 0);
++    return hr;
++}
++
++static UINT WINAPI d3d8_ciuki_GetAdapterModeCount(IDirect3D8 *iface, UINT adapter)
++{
++    UINT count = d3d8_GetAdapterModeCount(iface, adapter);
++
++    d3d8_ciuki_query("GetAdapterModeCount", !count, adapter, 0, 0, 0, count, 0, 0, 0, 0);
++    return count;
++}
++
++static HRESULT WINAPI d3d8_ciuki_EnumAdapterModes(IDirect3D8 *iface, UINT adapter, UINT mode_idx, D3DDISPLAYMODE *mode)
++{
++    HRESULT hr = d3d8_EnumAdapterModes(iface, adapter, mode_idx, mode);
++    BOOL ok = SUCCEEDED(hr) && mode;
++
++    d3d8_ciuki_query("EnumAdapterModes", FAILED(hr), adapter, mode_idx, 0, 0, hr, ok ? mode->Width : 0,
++            ok ? mode->Height : 0, ok ? mode->RefreshRate : 0, ok ? mode->Format : 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d8_ciuki_GetAdapterDisplayMode(IDirect3D8 *iface, UINT adapter, D3DDISPLAYMODE *mode)
++{
++    HRESULT hr = d3d8_GetAdapterDisplayMode(iface, adapter, mode);
++    BOOL ok = SUCCEEDED(hr) && mode;
++
++    d3d8_ciuki_query("GetAdapterDisplayMode", FAILED(hr), adapter, 0, 0, 0, hr, ok ? mode->Width : 0,
++            ok ? mode->Height : 0, ok ? mode->RefreshRate : 0, ok ? mode->Format : 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d8_ciuki_CheckDeviceType(IDirect3D8 *iface, UINT adapter, D3DDEVTYPE device_type,
++        D3DFORMAT display_format, D3DFORMAT backbuffer_format, BOOL windowed)
++{
++    HRESULT hr = d3d8_CheckDeviceType(iface, adapter, device_type, display_format, backbuffer_format, windowed);
++
++    d3d8_ciuki_query("CheckDeviceType", FAILED(hr), adapter, device_type, display_format, backbuffer_format, hr,
++            windowed, 0, 0, 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d8_ciuki_CheckDeviceFormat(IDirect3D8 *iface, UINT adapter, D3DDEVTYPE device_type,
++        D3DFORMAT adapter_format, DWORD usage, D3DRESOURCETYPE resource_type, D3DFORMAT format)
++{
++    HRESULT hr = d3d8_CheckDeviceFormat(iface, adapter, device_type, adapter_format, usage, resource_type, format);
++
++    d3d8_ciuki_query("CheckDeviceFormat", FAILED(hr), adapter, device_type, adapter_format, format, hr, usage,
++            resource_type, 0, 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d8_ciuki_CheckDeviceMultiSampleType(IDirect3D8 *iface, UINT adapter, D3DDEVTYPE device_type,
++        D3DFORMAT format, BOOL windowed, D3DMULTISAMPLE_TYPE multisample_type)
++{
++    HRESULT hr = d3d8_CheckDeviceMultiSampleType(iface, adapter, device_type, format, windowed, multisample_type);
++
++    d3d8_ciuki_query("CheckDeviceMultiSampleType", FAILED(hr), adapter, device_type, format, multisample_type, hr,
++            windowed,
++            0, 0, 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d8_ciuki_CheckDepthStencilMatch(IDirect3D8 *iface, UINT adapter, D3DDEVTYPE device_type,
++        D3DFORMAT adapter_format, D3DFORMAT rt_format, D3DFORMAT ds_format)
++{
++    HRESULT hr = d3d8_CheckDepthStencilMatch(iface, adapter, device_type, adapter_format, rt_format, ds_format);
++
++    d3d8_ciuki_query("CheckDepthStencilMatch", FAILED(hr), adapter, device_type, adapter_format, rt_format, hr,
++            ds_format, 0, 0, 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d8_ciuki_GetDeviceCaps(IDirect3D8 *iface, UINT adapter, D3DDEVTYPE device_type, D3DCAPS8 *caps)
++{
++    HRESULT hr = d3d8_GetDeviceCaps(iface, adapter, device_type, caps);
++    BOOL ok = SUCCEEDED(hr) && caps;
++
++    d3d8_ciuki_query("GetDeviceCaps", TRUE, adapter, device_type, 0, 0, hr, ok ? caps->DevCaps : 0,
++            ok ? caps->Caps2 : 0,
++            ok ? caps->MaxTextureWidth << 16 | (caps->MaxTextureHeight & 0xffff) : 0,
++            ok ? (caps->VertexShaderVersion & 0xffff) << 16 | (caps->PixelShaderVersion & 0xffff) : 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d8_ciuki_CreateDevice(IDirect3D8 *iface, UINT adapter,
++        D3DDEVTYPE device_type, HWND focus_window, DWORD flags, D3DPRESENT_PARAMETERS *parameters,
++        IDirect3DDevice8 **device)
++{
++    HRESULT hr = d3d8_CreateDevice(iface, adapter, device_type, focus_window, flags, parameters, device);
++    const D3DPRESENT_PARAMETERS *p = parameters;
++
++    d3d8_ciuki_query("CreateDevice", TRUE, adapter, device_type, flags, p ? p->BackBufferFormat : 0, hr,
++            p ? p->BackBufferWidth : 0, p ? p->BackBufferHeight : 0,
++            p ? (DWORD)p->Windowed << 16 | (p->SwapEffect & 0xffff) : 0,
++            p && p->EnableAutoDepthStencil ? p->AutoDepthStencilFormat : 0);
++    return hr;
++}
++
+ static const struct IDirect3D8Vtbl d3d8_vtbl =
+ {
+     /* IUnknown */
+@@ -457,20 +692,36 @@
+     d3d8_Release,
+     /* IDirect3D8 */
+     d3d8_RegisterSoftwareDevice,
+-    d3d8_GetAdapterCount,
+-    d3d8_GetAdapterIdentifier,
+-    d3d8_GetAdapterModeCount,
+-    d3d8_EnumAdapterModes,
+-    d3d8_GetAdapterDisplayMode,
+-    d3d8_CheckDeviceType,
+-    d3d8_CheckDeviceFormat,
+-    d3d8_CheckDeviceMultiSampleType,
+-    d3d8_CheckDepthStencilMatch,
+-    d3d8_GetDeviceCaps,
++    d3d8_ciuki_GetAdapterCount,
++    d3d8_ciuki_GetAdapterIdentifier,
++    d3d8_ciuki_GetAdapterModeCount,
++    d3d8_ciuki_EnumAdapterModes,
++    d3d8_ciuki_GetAdapterDisplayMode,
++    d3d8_ciuki_CheckDeviceType,
++    d3d8_ciuki_CheckDeviceFormat,
++    d3d8_ciuki_CheckDeviceMultiSampleType,
++    d3d8_ciuki_CheckDepthStencilMatch,
++    d3d8_ciuki_GetDeviceCaps,
+     d3d8_GetAdapterMonitor,
+-    d3d8_CreateDevice,
++    d3d8_ciuki_CreateDevice,
  };
 
 +/* CiukiOS (fx-d3dsav round 2, lead decision 2): when the GL provider refuses
@@ -6159,8 +8254,7 @@
 + * Wine returns NULL here. Recorded once through ntdll's diagnostics. */
 +static void d3d8_ciuki_record(const char *detail)
 +{
-+    void (__cdecl *diag)(const char *, const char *, const char *) =
-+            (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "w32_diag");
++    void (__cdecl *diag)(const char *, const char *, const char *) = d3d8_ciuki_diag;
 +
 +    if (diag)
 +        diag("load", "d3d8.dll", detail);
@@ -6169,8 +8263,13 @@
  BOOL d3d8_init(struct d3d8 *d3d8)
  {
      DWORD flags = WINED3D_LEGACY_DEPTH_BIAS | WINED3D_HANDLE_RESTORE
-@@ -485,6 +520,11 @@
+@@ -483,8 +734,16 @@
+     d3d8->IDirect3D8_iface.lpVtbl = &d3d8_vtbl;
+     d3d8->refcount = 1;
 
++    if (!InterlockedCompareExchangePointer(&d3d8_ciuki_diag, NULL, NULL))
++        InterlockedExchangePointer(&d3d8_ciuki_diag,
++                (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "w32_diag"));
      wined3d_mutex_lock();
      d3d8->wined3d = wined3d_create(flags);
 +    if (!d3d8->wined3d && (d3d8->wined3d = wined3d_create(flags | WINED3D_NO3D)))
@@ -6183,7 +8282,7 @@
          wined3d_mutex_unlock();
 --- a/dlls/d3d8/d3d8_private.h
 +++ b/dlls/d3d8/d3d8_private.h
-@@ -58,6 +58,7 @@
+@@ -58,9 +58,13 @@
      struct wined3d *wined3d;
      struct wined3d_output **wined3d_outputs;
      unsigned int wined3d_output_count;
@@ -6191,6 +8290,101 @@
  };
 
  BOOL d3d8_init(struct d3d8 *d3d8);
++/* CiukiOS (fx-gtatexconv): directx.c, the device calls' failure records. */
++void d3d8_ciuki_device_failure(const char *api, UINT adapter, DWORD a0, DWORD a1, DWORD a2, HRESULT hr,
++        DWORD v0, DWORD v1, DWORD v2, DWORD v3);
+
+ /*****************************************************************************
+  * IDirect3DDevice8 implementation structure
+--- a/dlls/d3d8/surface.c
++++ b/dlls/d3d8/surface.c
+@@ -76,6 +76,9 @@
+     return refcount;
+ }
+
++/* CiukiOS (fx-i740 round 8): see d3d8_surface_create(). */
++static void STDMETHODCALLTYPE surface_wined3d_object_destroyed(void *parent);
++
+ static ULONG WINAPI d3d8_surface_Release(IDirect3DSurface8 *iface)
+ {
+     struct d3d8_surface *surface = impl_from_IDirect3DSurface8(iface);
+@@ -101,14 +104,24 @@
+     if (!refcount)
+     {
+         IDirect3DDevice8 *parent_device = surface->parent_device;
++        BOOL orphan;
+
+         if (surface->wined3d_rtv)
+             wined3d_rendertarget_view_decref(surface->wined3d_rtv);
+         if (surface->swapchain)
+            wined3d_swapchain_decref(surface->swapchain);
++        /* CiukiOS (fx-i740 round 8): a surface that is no longer its
++         * texture's sub-resource parent (a Reset wrapped the unchanged back
++         * buffer in a new surface while this one was referenced) is not freed
++         * by the texture; free it here unless a render target view another
++         * owner still holds can call back into it. */
++        orphan = wined3d_texture_get_sub_resource_parent(surface->wined3d_texture,
++                surface->sub_resource_idx) != surface && !surface->wined3d_rtv;
+         /* Releasing the texture may free the d3d8 object, so do not access it
+          * after releasing the texture. */
+         wined3d_texture_decref(surface->wined3d_texture);
++        if (orphan)
++            surface_wined3d_object_destroyed(surface);
+
+         if (parent_device)
+             IDirect3DDevice8_Release(parent_device);
+@@ -319,7 +332,7 @@
+         unsigned int sub_resource_idx, IUnknown *container)
+ {
+     IDirect3DBaseTexture8 *texture;
+-    struct d3d8_surface *surface;
++    struct d3d8_surface *surface, *old;
+
+     if (!(surface = calloc(1, sizeof(*surface))))
+         return NULL;
+@@ -340,8 +353,19 @@
+         IDirect3DBaseTexture8_Release(texture);
+     }
+
++    /* CiukiOS (fx-i740 round 8): Reset wraps every back buffer (and the
++     * auto depth/stencil buffer) in a new surface, but wined3d keeps those
++     * textures when the size, format and multisampling are unchanged
++     * (wined3d_swapchain_resize_buffers()); upstream then replaced the
++     * previous surface as the sub-resource parent and nothing freed it. A
++     * 2D sub-resource parent is always a d3d8_surface (the device parent
++     * leaves it NULL). An unreferenced previous surface is freed here; a
++     * referenced one by d3d8_surface_Release(). */
++    old = wined3d_texture_get_sub_resource_parent(wined3d_texture, sub_resource_idx);
+     wined3d_texture_set_sub_resource_parent(wined3d_texture, sub_resource_idx,
+             surface, &d3d8_surface_wined3d_parent_ops);
++    if (old && !old->resource.refcount && !old->texture && !old->wined3d_rtv)
++        surface_wined3d_object_destroyed(old);
+
+     TRACE("Created surface %p.\n", surface);
+     return surface;
+--- a/dlls/d3d8/texture.c
++++ b/dlls/d3d8/texture.c
+@@ -325,6 +325,20 @@
+         hr = IDirect3DSurface8_LockRect(&surface_impl->IDirect3DSurface8_iface, locked_rect, rect, flags);
+     wined3d_mutex_unlock();
+
++    /* CiukiOS (fx-gtatexconv): a failed level lock, one bounded record
++     * (directx.c d3d8_ciuki_device_failure): the level, the flags, whether
++     * a rectangle was given, and the level's format, size, pool and usage
++     * (zero for a level that does not exist). */
++    if (FAILED(hr))
++    {
++        D3DSURFACE_DESC desc;
++
++        memset(&desc, 0, sizeof(desc));
++        IDirect3DTexture8_GetLevelDesc(iface, level, &desc);
++        d3d8_ciuki_device_failure("LockRect", texture->parent_device->adapter_ordinal, level, flags, !!rect, hr,
++                desc.Format, (desc.Width > 0xffff ? 0xffff : desc.Width) << 16
++                | (desc.Height > 0xffff ? 0xffff : desc.Height), desc.Pool, desc.Usage);
++    }
+     return hr;
+ }
+
 --- a/dlls/d3d9/directx.c
 +++ b/dlls/d3d9/directx.c
 @@ -260,6 +260,9 @@
@@ -6276,7 +8470,251 @@
      if (!(object = calloc(1, sizeof(*object))))
          return E_OUTOFMEMORY;
 
-@@ -680,6 +707,23 @@
+@@ -651,6 +678,212 @@
+     return hr;
+ }
+
++/* CiukiOS (fx-gtad3d round 2, review r1 finding 3): the answers a program
++ * got from IDirect3D9Ex's adapter queries. GTA III on the T23 trial (boot 187)
++ * gave up on Direct3D 8 after a successful Direct3DCreate8 with no record
++ * of what it was told. One record per distinct answer (the query, its
++ * adapter and arguments, its result and up to four numbers of what it
++ * returned), at most D3D9_CIUKI_QUERIES per process; the kernel bounds them
++ * again (src/kernel/proc/win32/diagnostics.c "d3d-query"). Numbers only:
++ * an adapter's driver and description strings are never sent. The
++ * IDirect3D9Ex-only methods are not recorded. */
++#define D3D9_CIUKI_QUERIES 96
++/* fx-gtad3d round 3 (review r2 findings 1 and 3): the answers that decide a
++ * program's path (GetDeviceCaps, CreateDevice, a failed HRESULT, no adapter
++ * or no mode) keep D3D9_CIUKI_DECIDING slots of their own after the first
++ * D3D9_CIUKI_QUERIES, so a long enumeration cannot hide them. Each counter is claimed
++ * with a compare-exchange and never passes its cap. ntdll's w32_diag is
++ * resolved once, by d3d9_init, outside any lock: a query never takes the
++ * loader lock inside an IDirect3D9 method. */
++#define D3D9_CIUKI_DECIDING 16
++static LONG d3d9_ciuki_query_seen[D3D9_CIUKI_QUERIES + D3D9_CIUKI_DECIDING];
++static LONG d3d9_ciuki_query_used, d3d9_ciuki_query_deciding;
++static void *d3d9_ciuki_diag;
++
++/* One of CAP slots of *USED, or -1 when all are taken. */
++static LONG d3d9_ciuki_claim(LONG *used, LONG cap)
++{
++    LONG n = InterlockedCompareExchange(used, 0, 0), seen;
++
++    while (n < cap)
++    {
++        if ((seen = InterlockedCompareExchange(used, n + 1, n)) == n)
++            return n;
++        n = seen;
++    }
++    return -1;
++}
++
++static char *d3d9_ciuki_hex(char *out, DWORD value)
++{
++    static const char digits[] = "0123456789abcdef";
++    int shift = 28;
++
++    while (shift > 0 && !(value >> shift))
++        shift -= 4;
++    for (; shift >= 0; shift -= 4)
++        *out++ = digits[(value >> shift) & 15];
++    return out;
++}
++
++static void d3d9_ciuki_query(const char *api, BOOL deciding, UINT adapter, DWORD a0, DWORD a1, DWORD a2,
++        DWORD result, DWORD v0, DWORD v1, DWORD v2, DWORD v3)
++{
++    const DWORD values[] = {adapter, a0, a1, a2, result, v0, v1, v2, v3};
++    void (__cdecl *diag)(const char *, const char *, const char *) = d3d9_ciuki_diag;
++    DWORD hash = 2166136261u;
++    char detail[128], *p = detail;
++    unsigned int n;
++    LONG used, slot;
++
++    for (n = 0; api[n]; ++n)
++        hash = (hash ^ (BYTE)api[n]) * 16777619u;
++    for (n = 0; n < ARRAY_SIZE(values); ++n)
++        hash = (hash ^ values[n]) * 16777619u;
++    if (!diag)
++        return;
++    used = InterlockedCompareExchange(&d3d9_ciuki_query_used, 0, 0);
++    for (slot = 0; slot < used; ++slot)
++        if (d3d9_ciuki_query_seen[slot] == (LONG)hash)
++            return;
++    used = InterlockedCompareExchange(&d3d9_ciuki_query_deciding, 0, 0);
++    for (slot = 0; slot < used; ++slot)
++        if (d3d9_ciuki_query_seen[D3D9_CIUKI_QUERIES + slot] == (LONG)hash)
++            return;
++    if ((slot = d3d9_ciuki_claim(&d3d9_ciuki_query_used, D3D9_CIUKI_QUERIES)) < 0)
++    {
++        if (!deciding || (slot = d3d9_ciuki_claim(&d3d9_ciuki_query_deciding, D3D9_CIUKI_DECIDING)) < 0)
++            return;
++        slot += D3D9_CIUKI_QUERIES;
++    }
++    d3d9_ciuki_query_seen[slot] = (LONG)hash;
++    for (n = 0; api[n]; ++n)
++        *p++ = api[n];
++    for (n = 0; n < ARRAY_SIZE(values); ++n)
++    {
++        *p++ = ':';
++        p = d3d9_ciuki_hex(p, values[n]);
++    }
++    *p = 0;
++    diag("d3d-query", "d3d9.dll", detail);
++}
++
++static UINT WINAPI d3d9_ciuki_GetAdapterCount(IDirect3D9Ex *iface)
++{
++    UINT count = d3d9_GetAdapterCount(iface);
++
++    d3d9_ciuki_query("GetAdapterCount", !count, 0, 0, 0, 0, count, 0, 0, 0, 0);
++    return count;
++}
++
++static HRESULT WINAPI d3d9_ciuki_GetAdapterIdentifier(IDirect3D9Ex *iface, UINT adapter,
++        DWORD flags, D3DADAPTER_IDENTIFIER9 *identifier)
++{
++    HRESULT hr = d3d9_GetAdapterIdentifier(iface, adapter, flags, identifier);
++    BOOL ok = SUCCEEDED(hr) && identifier;
++
++    d3d9_ciuki_query("GetAdapterIdentifier", FAILED(hr), adapter, flags, 0, 0, hr,
++            ok ? identifier->VendorId << 16 | (identifier->DeviceId & 0xffff) : 0, ok ? identifier->SubSysId : 0,
++            ok ? (DWORD)(identifier->DriverVersion.QuadPart >> 32) : 0,
++            ok ? (DWORD)identifier->DriverVersion.QuadPart : 0);
++    return hr;
++}
++
++static UINT WINAPI d3d9_ciuki_GetAdapterModeCount(IDirect3D9Ex *iface, UINT adapter, D3DFORMAT format)
++{
++    UINT count = d3d9_GetAdapterModeCount(iface, adapter, format);
++
++    d3d9_ciuki_query("GetAdapterModeCount", !count, adapter, format, 0, 0, count, 0, 0, 0, 0);
++    return count;
++}
++
++static HRESULT WINAPI d3d9_ciuki_EnumAdapterModes(IDirect3D9Ex *iface, UINT adapter, D3DFORMAT format, UINT mode_idx, D3DDISPLAYMODE *mode)
++{
++    HRESULT hr = d3d9_EnumAdapterModes(iface, adapter, format, mode_idx, mode);
++    BOOL ok = SUCCEEDED(hr) && mode;
++
++    d3d9_ciuki_query("EnumAdapterModes", FAILED(hr), adapter, format, mode_idx, 0, hr, ok ? mode->Width : 0,
++            ok ? mode->Height : 0, ok ? mode->RefreshRate : 0, ok ? mode->Format : 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d9_ciuki_GetAdapterDisplayMode(IDirect3D9Ex *iface, UINT adapter, D3DDISPLAYMODE *mode)
++{
++    HRESULT hr = d3d9_GetAdapterDisplayMode(iface, adapter, mode);
++    BOOL ok = SUCCEEDED(hr) && mode;
++
++    d3d9_ciuki_query("GetAdapterDisplayMode", FAILED(hr), adapter, 0, 0, 0, hr, ok ? mode->Width : 0,
++            ok ? mode->Height : 0, ok ? mode->RefreshRate : 0, ok ? mode->Format : 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d9_ciuki_CheckDeviceType(IDirect3D9Ex *iface, UINT adapter, D3DDEVTYPE device_type,
++        D3DFORMAT display_format, D3DFORMAT backbuffer_format, BOOL windowed)
++{
++    HRESULT hr = d3d9_CheckDeviceType(iface, adapter, device_type, display_format, backbuffer_format, windowed);
++
++    d3d9_ciuki_query("CheckDeviceType", FAILED(hr), adapter, device_type, display_format, backbuffer_format, hr,
++            windowed, 0, 0, 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d9_ciuki_CheckDeviceFormat(IDirect3D9Ex *iface, UINT adapter, D3DDEVTYPE device_type,
++        D3DFORMAT adapter_format, DWORD usage, D3DRESOURCETYPE resource_type, D3DFORMAT format)
++{
++    HRESULT hr = d3d9_CheckDeviceFormat(iface, adapter, device_type, adapter_format, usage, resource_type, format);
++
++    d3d9_ciuki_query("CheckDeviceFormat", FAILED(hr), adapter, device_type, adapter_format, format, hr, usage,
++            resource_type, 0, 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d9_ciuki_CheckDeviceMultiSampleType(IDirect3D9Ex *iface, UINT adapter, D3DDEVTYPE device_type,
++        D3DFORMAT format, BOOL windowed, D3DMULTISAMPLE_TYPE multisample_type, DWORD *levels)
++{
++    HRESULT hr = d3d9_CheckDeviceMultiSampleType(iface, adapter, device_type, format, windowed, multisample_type, levels);
++
++    d3d9_ciuki_query("CheckDeviceMultiSampleType", FAILED(hr), adapter, device_type, format, multisample_type, hr,
++            windowed,
++            SUCCEEDED(hr) && levels ? *levels : 0, 0, 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d9_ciuki_CheckDepthStencilMatch(IDirect3D9Ex *iface, UINT adapter, D3DDEVTYPE device_type,
++        D3DFORMAT adapter_format, D3DFORMAT rt_format, D3DFORMAT ds_format)
++{
++    HRESULT hr = d3d9_CheckDepthStencilMatch(iface, adapter, device_type, adapter_format, rt_format, ds_format);
++
++    d3d9_ciuki_query("CheckDepthStencilMatch", FAILED(hr), adapter, device_type, adapter_format, rt_format, hr,
++            ds_format, 0, 0, 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d9_ciuki_GetDeviceCaps(IDirect3D9Ex *iface, UINT adapter, D3DDEVTYPE device_type, D3DCAPS9 *caps)
++{
++    HRESULT hr = d3d9_GetDeviceCaps(iface, adapter, device_type, caps);
++    BOOL ok = SUCCEEDED(hr) && caps;
++
++    d3d9_ciuki_query("GetDeviceCaps", TRUE, adapter, device_type, 0, 0, hr, ok ? caps->DevCaps : 0,
++            ok ? caps->Caps2 : 0,
++            ok ? caps->MaxTextureWidth << 16 | (caps->MaxTextureHeight & 0xffff) : 0,
++            ok ? (caps->VertexShaderVersion & 0xffff) << 16 | (caps->PixelShaderVersion & 0xffff) : 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d9_ciuki_CreateDevice(IDirect3D9Ex *iface, UINT adapter,
++        D3DDEVTYPE device_type, HWND focus_window, DWORD flags, D3DPRESENT_PARAMETERS *parameters,
++        IDirect3DDevice9 **device)
++{
++    HRESULT hr = d3d9_CreateDevice(iface, adapter, device_type, focus_window, flags, parameters, device);
++    const D3DPRESENT_PARAMETERS *p = parameters;
++
++    d3d9_ciuki_query("CreateDevice", TRUE, adapter, device_type, flags, p ? p->BackBufferFormat : 0, hr,
++            p ? p->BackBufferWidth : 0, p ? p->BackBufferHeight : 0,
++            p ? (DWORD)p->Windowed << 16 | (p->SwapEffect & 0xffff) : 0,
++            p && p->EnableAutoDepthStencil ? p->AutoDepthStencilFormat : 0);
++    return hr;
++}
++
+ static const struct IDirect3D9ExVtbl d3d9_vtbl =
+ {
+     /* IUnknown */
+@@ -659,19 +892,19 @@
+     d3d9_Release,
+     /* IDirect3D9 */
+     d3d9_RegisterSoftwareDevice,
+-    d3d9_GetAdapterCount,
+-    d3d9_GetAdapterIdentifier,
+-    d3d9_GetAdapterModeCount,
+-    d3d9_EnumAdapterModes,
+-    d3d9_GetAdapterDisplayMode,
+-    d3d9_CheckDeviceType,
+-    d3d9_CheckDeviceFormat,
+-    d3d9_CheckDeviceMultiSampleType,
+-    d3d9_CheckDepthStencilMatch,
++    d3d9_ciuki_GetAdapterCount,
++    d3d9_ciuki_GetAdapterIdentifier,
++    d3d9_ciuki_GetAdapterModeCount,
++    d3d9_ciuki_EnumAdapterModes,
++    d3d9_ciuki_GetAdapterDisplayMode,
++    d3d9_ciuki_CheckDeviceType,
++    d3d9_ciuki_CheckDeviceFormat,
++    d3d9_ciuki_CheckDeviceMultiSampleType,
++    d3d9_ciuki_CheckDepthStencilMatch,
+     d3d9_CheckDeviceFormatConversion,
+-    d3d9_GetDeviceCaps,
++    d3d9_ciuki_GetDeviceCaps,
+     d3d9_GetAdapterMonitor,
+-    d3d9_CreateDevice,
++    d3d9_ciuki_CreateDevice,
+     /* IDirect3D9Ex */
+     d3d9_GetAdapterModeCountEx,
+     d3d9_EnumAdapterModesEx,
+@@ -680,6 +913,22 @@
      d3d9_GetAdapterLUID,
  };
 
@@ -6290,8 +8728,7 @@
 + * Wine returns NULL here. Recorded once through ntdll's diagnostics. */
 +static void d3d9_ciuki_record(const char *detail)
 +{
-+    void (__cdecl *diag)(const char *, const char *, const char *) =
-+            (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "w32_diag");
++    void (__cdecl *diag)(const char *, const char *, const char *) = d3d9_ciuki_diag;
 +
 +    if (diag)
 +        diag("load", "d3d9.dll", detail);
@@ -6300,8 +8737,13 @@
  BOOL d3d9_init(struct d3d9 *d3d9, BOOL extended)
  {
      DWORD flags = WINED3D_PRESENT_CONVERSION | WINED3D_HANDLE_RESTORE | WINED3D_PIXEL_CENTER_INTEGER
-@@ -697,6 +741,11 @@
+@@ -695,8 +944,16 @@
+     d3d9->IDirect3D9Ex_iface.lpVtbl = &d3d9_vtbl;
+     d3d9->refcount = 1;
 
++    if (!InterlockedCompareExchangePointer(&d3d9_ciuki_diag, NULL, NULL))
++        InterlockedExchangePointer(&d3d9_ciuki_diag,
++                (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "w32_diag"));
      wined3d_mutex_lock();
      d3d9->wined3d = wined3d_create(flags);
 +    if (!d3d9->wined3d && (d3d9->wined3d = wined3d_create(flags | WINED3D_NO3D)))
@@ -6322,6 +8764,72 @@
  };
 
  void d3d9_caps_from_wined3dcaps(const struct d3d9 *d3d9, unsigned int adapter_ordinal,
+--- a/dlls/d3d9/surface.c
++++ b/dlls/d3d9/surface.c
+@@ -77,6 +77,9 @@
+     return refcount;
+ }
+
++/* CiukiOS (fx-i740 round 8): see d3d9_surface_create(). */
++static void STDMETHODCALLTYPE surface_wined3d_object_destroyed(void *parent);
++
+ static ULONG WINAPI d3d9_surface_Release(IDirect3DSurface9 *iface)
+ {
+     struct d3d9_surface *surface = impl_from_IDirect3DSurface9(iface);
+@@ -102,14 +105,24 @@
+     if (!refcount)
+     {
+         IDirect3DDevice9Ex *parent_device = surface->parent_device;
++        BOOL orphan;
+
+         if (surface->wined3d_rtv)
+             wined3d_rendertarget_view_decref(surface->wined3d_rtv);
+         if (surface->swapchain)
+             wined3d_swapchain_decref(surface->swapchain);
++        /* CiukiOS (fx-i740 round 8): a surface that is no longer its
++         * texture's sub-resource parent (a Reset wrapped the unchanged back
++         * buffer in a new surface while this one was referenced) is not freed
++         * by the texture; free it here unless a render target view another
++         * owner still holds can call back into it. */
++        orphan = wined3d_texture_get_sub_resource_parent(surface->wined3d_texture,
++                surface->sub_resource_idx) != surface && !surface->wined3d_rtv;
+         /* Releasing the texture may free the d3d9 object, so do not access it
+          * after releasing the texture. */
+         wined3d_texture_decref(surface->wined3d_texture);
++        if (orphan)
++            surface_wined3d_object_destroyed(surface);
+
+         /* Release the device last, as it may cause the device to be destroyed. */
+         if (parent_device)
+@@ -357,7 +370,7 @@
+         unsigned int sub_resource_idx, IUnknown *container)
+ {
+     IDirect3DBaseTexture9 *texture;
+-    struct d3d9_surface *surface;
++    struct d3d9_surface *surface, *old;
+
+     if (!(surface = calloc(1, sizeof(*surface))))
+         return NULL;
+@@ -378,8 +391,19 @@
+         IDirect3DBaseTexture9_Release(texture);
+     }
+
++    /* CiukiOS (fx-i740 round 8): Reset wraps every back buffer (and the
++     * auto depth/stencil buffer) in a new surface, but wined3d keeps those
++     * textures when the size, format and multisampling are unchanged
++     * (wined3d_swapchain_resize_buffers()); upstream then replaced the
++     * previous surface as the sub-resource parent and nothing freed it. A
++     * 2D sub-resource parent is always a d3d9_surface (the device parent
++     * leaves it NULL). An unreferenced previous surface is freed here; a
++     * referenced one by d3d9_surface_Release(). */
++    old = wined3d_texture_get_sub_resource_parent(wined3d_texture, sub_resource_idx);
+     wined3d_texture_set_sub_resource_parent(wined3d_texture, sub_resource_idx,
+             surface, &d3d9_surface_wined3d_parent_ops);
++    if (old && !old->resource.refcount && !old->texture && !old->wined3d_rtv)
++        surface_wined3d_object_destroyed(old);
+
+     TRACE("Created surface %p.\n", surface);
+     return surface;
 --- a/dlls/d3d8/tests/device.c
 +++ b/dlls/d3d8/tests/device.c
 @@ -2174,6 +2174,19 @@

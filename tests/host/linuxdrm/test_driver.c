@@ -6,6 +6,7 @@
  * module is. Its "GPU" signals each fence after the given number of wait
  * steps (ciuki_test_gpu_step, called from the host platform's step). */
 #include <ciuki_linuxdrm.h>
+#include <linux/iosys-map.h>
 #include <linux/dma-fence.h>
 #include <linux/dma-resv.h>
 #include <drm/drm_drv.h>
@@ -19,7 +20,7 @@
 #include "linuxdrm.h"
 #include "ciukitest_drm.h"
 
-struct ciukitest_bo { struct drm_gem_object base; u64 tag; };
+struct ciukitest_bo { struct drm_gem_object base; u64 tag; u8 *mem; };
 struct ciukitest_fence { struct dma_fence base; struct list_head node; u32 due; };
 struct ciukitest_device { struct drm_device drm; int probed; };
 
@@ -28,6 +29,17 @@ static LIST_HEAD(pending);
 static u64 fence_context;
 static atomic64_t fence_seqno;
 unsigned ciuki_test_objects, ciuki_test_postcloses, ciuki_test_fences_released;
+unsigned ciuki_test_io_after;
+int ciuki_test_io_outside(void) { return ldrm_io_fault("unframed_io_error"); }
+int ciuki_test_io_fault(void *arg)
+{
+    struct drm_file *file = linuxdrm_drm_file(arg);
+    mutex_lock(&file->minor->dev->struct_mutex);
+    int ret = ldrm_io_fault("pci_config_read");
+    ciuki_test_io_after++;
+    mutex_unlock(&file->minor->dev->struct_mutex);
+    return ret;
+}
 
 /* Check the actual DRM core's identity references across client switches. */
 int ciuki_test_current_pid_is(void *arg)
@@ -46,11 +58,29 @@ static void bo_free(struct drm_gem_object *obj)
 {
     struct ciukitest_bo *bo = container_of(obj, struct ciukitest_bo, base);
     drm_gem_object_release(obj);
+    kfree(bo->mem);
     kfree(bo);
     ciuki_test_objects--;
 }
 
-static const struct drm_gem_object_funcs bo_funcs = { .free = bo_free };
+/* fx-gpuhist round 26: a kernel view of the object (a GEM .vmap as the drivers' TTM helper gives one): byte i of the
+ * object is CIUKI_TEST_PATTERN(tag, i), tests/host/linuxdrm/ciukitest_drm.h. */
+unsigned ciuki_test_vmaps, ciuki_test_vunmaps;
+static int bo_vmap(struct drm_gem_object *obj, struct iosys_map *map)
+{
+    struct ciukitest_bo *bo = container_of(obj, struct ciukitest_bo, base);
+    if (!bo->mem) {
+        bo->mem = kzalloc(obj->size, GFP_KERNEL);
+        if (!bo->mem) return -ENOMEM;
+        for (size_t i = 0; i < obj->size; i++) bo->mem[i] = CIUKI_TEST_PATTERN(bo->tag, i);
+    }
+    iosys_map_set_vaddr(map, bo->mem);
+    ciuki_test_vmaps++;
+    return 0;
+}
+static void bo_vunmap(struct drm_gem_object *obj, struct iosys_map *map) { (void)obj; (void)map; ciuki_test_vunmaps++; }
+
+static const struct drm_gem_object_funcs bo_funcs = { .free = bo_free, .vmap = bo_vmap, .vunmap = bo_vunmap };
 
 static int create_ioctl(struct drm_device *dev, void *data, struct drm_file *file)
 {

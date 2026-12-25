@@ -28,59 +28,45 @@ static void real_irq(void *arg, bool enable)
     if (enable) { irq_set_handler(6,physical_irq); pic_unmask(6); }
     else { pic_mask(6); irq_set_handler(6,0); }
 }
-static bool id(const struct ciuki_firmware_record *r)
+static uint16_t boot_equipment;
+static uint8_t boot_types;
+static int boot_discovery;
+static struct fdc_evidence boot_evidence;
+/* One record per boot on every outcome, absent controller included. */
+static void attach_record(int e, const struct fdc_evidence *ev)
 {
-    if (!strncmp(r->hid,"PNP0700",8)) return true;
-    for (unsigned i=0;i<r->cid_count && i<4;i++) if (!strncmp(r->cid[i],"PNP0700",8)) return true;
-    return false;
-}
-static void pnp_resources(struct fdc_evidence *e, const struct ciuki_firmware_record *r)
-{
-    bool main=false, dir=false, irq=false, dma=false;
-    for (unsigned i=0;i<r->resource_count && i<8;i++) {
-        const struct ciuki_firmware_resource *s=&r->resources[i];
-        if (s->flags || s->end<=s->start) continue;
-        if (s->type==CIUKI_RESOURCE_IO) {
-            if (s->start<=0x3f2 && s->end>=0x3f6) main=true;
-            if (s->start<=0x3f7 && s->end>=0x3f8) dir=true;
-        }
-        if (s->type==CIUKI_RESOURCE_IRQ && s->start==6 && s->end==7) irq=true;
-        if (s->type==CIUKI_RESOURCE_DMA && s->start==2 && s->end==3) dma=true;
-    }
-    e->pnp=true; e->routed=main && dir && irq && dma && !r->flags && r->state==CIUKI_FIRMWARE_DISCOVERED;
+    klog("[floppy] result=%d ready=%u pnp=%u drives=%02x reason=%s",e,controller.ready,ev->pnp,boot_types,
+         controller.reason ? controller.reason : "fdc_pin_failed");
 }
 static void attach_thread(void *arg)
 {
     (void)arg;
-    uint16_t equipment; memcpy(&equipment,P2V(0x410),2);
-    uint8_t types=fs_floppy_cmos_types();
-    struct fdc_evidence ev; int discovery=fdc_discover(&ev,equipment,types);
+    struct fdc_evidence ev=boot_evidence;
     struct ciuki_firmware_page page;
     bool found=false;
-    /* Firmware inventory runs on its own worker. No AML is evaluated here. */
-    for (unsigned wait=0;wait<3000;wait++) {
+    /* Firmware inventory runs on its own worker. No AML is evaluated here.
+     * fx-kstart: 10 ms steps, the same 3 s bound. */
+    for (unsigned wait=0;wait<300;wait++) {
         memset(&page,0,sizeof(page)); page.version=CIUKI_FIRMWARE_VERSION; page.size=sizeof(page);
         int e=firmware_inventory_page(&page);
         if (e || !(page.flags&CIUKI_FIRMWARE_PENDING)) break;
-        task_sleep_ms(1);
+        task_sleep_ms(10);
     }
     for (unsigned pages=0;pages<16;pages++) {
-        for (unsigned i=0;i<page.count && i<4;i++) if (id(&page.records[i])) {
-            if (found) ev.routed=false; /* ambiguous controllers are not probed */
-            else pnp_resources(&ev,&page.records[i]);
-            found=true;
-        }
+        for (unsigned i=0;i<page.count && i<4;i++)
+            if (fdc_firmware_record(&ev,&page.records[i],found)) found=true;
         if (!page.next) break;
         page.cursor=page.next;
         if (firmware_inventory_page(&page)) { ev.routed=false; break; }
     }
-    if ((!found && discovery) || !ev.routed || (inb(0x4d0)&0x40) || (!types) || (types>>4)>5 || (types&15)>5) {
-        controller.evidence=ev;
-        controller.reason=found ? "fdc_firmware_resources_unqualified" : "fdc_not_present"; return;
+    const char *refused=fdc_boot_gate(&ev,boot_discovery,found,(inb(0x4d0)&0x40)!=0,boot_types);
+    if (refused) {
+        controller.evidence=ev; controller.reason=refused;
+        attach_record(found ? -FS_EOPNOTSUPP : -FS_ENOENT,&ev); return;
     }
     controller.evidence=ev;
     uint32_t physical=pmm_alloc_dma_run(1,1);
-    if (!physical) { controller.reason="fdc_dma_memory_unavailable"; return; }
+    if (!physical) { controller.reason="fdc_dma_memory_unavailable"; attach_record(-FS_ENOMEM,&ev); return; }
     mm_claim(physical,1,MM_DMA);
     buffer_pin=(struct mm_pin){.generation=1,.first_pfn=physical/PAGE_SIZE,.pages=1,
         .address_mask=0xffffff,.alignment=PAGE_SIZE,.boundary=65536,.direction=MM_PIN_BIDIRECTIONAL};
@@ -96,8 +82,7 @@ static void attach_thread(void *arg)
         if (retired) mm_free(physical,MM_DMA);
         else { controller.quarantined=true; controller.reason="fdc_pin_retirement_failed"; }
     }
-    klog("[floppy] result=%d ready=%u pnp=%u drives=%02x reason=%s",e,controller.ready,ev.pnp,types,
-         controller.reason ? controller.reason : "fdc_pin_failed");
+    attach_record(e,&ev);
     if (e) return;
     /* fx-emptydrive: A:/B: belong to the drive whether or not a diskette is
      * in it (Win32 GetLogicalDrives/GetDriveType, "not ready" when empty). */
@@ -124,11 +109,24 @@ static void attach_thread(void *arg)
         }
     }
 }
+/* fx-kstart: the BDA equipment word and CMOS 10h are read here, so a machine
+ * without a configured drive costs that read and one record, no worker (Linux
+ * floppy.c config_types also takes the drive types from CMOS). The worker is
+ * started: before, task_create_kernel's T_BLOCKED task never ran. */
 void floppy_init(void)
 {
     if (initialized || (g_boot.flags&CBI_F_SAFE_MODE)) return;
     initialized=true;
-    if (!task_create_kernel("floppy",attach_thread,0,P_DEVICE)) controller.reason="fdc_worker_unavailable";
+    memcpy(&boot_equipment,P2V(0x410),2);
+    boot_types=fs_floppy_cmos_types();
+    boot_discovery=fdc_discover(&boot_evidence,boot_equipment,boot_types);
+    if (!(boot_types>>4) && !(boot_types&15)) {
+        controller.evidence=boot_evidence; controller.reason="fdc_not_present";
+        attach_record(-FS_ENOENT,&boot_evidence); return;
+    }
+    struct task *t=task_create_kernel("floppy",attach_thread,0,P_DEVICE);
+    if (!t) { controller.reason="fdc_worker_unavailable"; attach_record(-FS_ENOMEM,&boot_evidence); }
+    else task_start(t);
 }
 struct fdc *floppy_controller(void) { return controller.ready ? &controller : 0; }
 const struct fdc *floppy_inventory(void) { return &controller; }

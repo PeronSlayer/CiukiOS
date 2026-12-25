@@ -1,5 +1,12 @@
 # Windows 98 DOS Box long filenames (fx-lfn)
 
+## fx-doslongpath amendment (2026-11-28)
+
+Every 71xxh path input and output, 7160h CL=01h included, is limited by MAX_PATH
+(260 bytes with the NUL); the 67-byte CDS limits only 713Bh and SUBST creation; a path
+over its limit is DOS error 3 with the caller's buffer unchanged. Sources and evidence:
+[fx-doslongpath.md](fx-doslongpath.md).
+
 ## Amendment 5 investigation (2026-10-30)
 
 The [Microsoft LFN specification, section 6.1](https://www.karry.cz/download/longfilename.pdf)

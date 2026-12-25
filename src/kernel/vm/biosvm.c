@@ -24,8 +24,13 @@
 #include <ciuki/vbe_timing.h>
 #include <ciuki/sync.h>
 #include <ciuki/timing.h>
+#include <ciuki/kpages.h>
 #include "../fs/fs_port.h"
 #include "../arch/io_permissions.h"
+#include "../drivers/video/xddx/include/bios.h" /* fx-biosfast: struct xddx_bios_cost */
+#include "pnpbios.h"
+#include "../acpi/device.h"
+#include "../drivers/video/xddx/include/ddc_broker.h"
 
 extern void v86_enter(const struct v86_frame *f, uint32_t *continuation);
 extern void v86_leave(uint32_t continuation) __attribute__((noreturn));
@@ -55,11 +60,154 @@ int biosvm_input_power_pause(bool pause)
 }
 /* Execution faults are terminal for their service, not the shared broker.
  * quarantined above is reserved for invalid shared initialization/ownership. */
-enum bios_family { BIOS_INPUT, BIOS_APM, BIOS_VIDEO, BIOS_FAMILIES };
+enum bios_family { BIOS_INPUT, BIOS_APM, BIOS_VIDEO, BIOS_PNP, BIOS_FAMILIES };
 static bool family_quarantined[BIOS_FAMILIES];
 static bool video_resetting;
 static bool fullscreen_video;
 static bool fullscreen_io, video_direct_running, video_dispi;
+/* fx-biosfast (T23 boot 162): a borrowed Savage DDX call (biosvm_xddx_call)
+ * runs its driver's claimed VGA ports through the TSS I/O permission bitmap
+ * too, as the DOS full-screen client calls do since fx-dosvideo. Every VGA
+ * IN/OUT of the video BIOS trapped into the monitor before: the same S3
+ * BIOS's no-clear 4F02h took 781-986 ms there (panel-return records).
+ * That log has no per-call exit split: measure the native path on the next
+ * trial. The Windows VDD does not trap the ports of the VM that owns
+ * the display (Microsoft Q75008; Windows 95 DDK Disable_Local_Trapping);
+ * X's int10 forwards every port to the hardware (fx-e500vid sources);
+ * Intel SDM vol. 1, virtual-8086 I/O permission bitmap.
+ * Only the two VGA ranges the lease holds (xddx_leases_valid); the PIT,
+ * 61h, PIC and every other port stay with the monitor. */
+static bool xddx_native_io;
+/* fx-biosfast: the monitor's accounting of the running video call, read
+ * into the borrowed call's xddx_bios_cost (video_meter_end). Monitor and
+ * off-CPU time come from the exits (biosvm_trap), run time from the V86
+ * entries (run_vm_body), VGA exits from video_io_policy and the software
+ * interrupts from the INT observer (video_int_observer). */
+#define VIDEO_METER_INTS 4u
+static struct {
+    bool on, native_seen;
+    uint64_t start_us, run_us, monitor_us, off_us;
+    uint64_t io0, timer0, ints0, hlts0;
+    uint32_t exits, irqs, vga_traps, resched;
+    uint16_t int_ax[VIDEO_METER_INTS];
+    uint16_t int_cx[VIDEO_METER_INTS], int_dx[VIDEO_METER_INTS];
+    uint8_t int_vector[VIDEO_METER_INTS], int_count;
+} video_meter;
+/* fx-e500vid: the I/O BARs of the display adapter whose video BIOS runs in
+ * this VM, leased with the VGA ranges for every video transaction
+ * (claim_video, video_io_policy). The Compaq Armada E500's Rage Mobility
+ * BIOS reads its Mach64 block I/O register CONFIG_CHIP_ID at BAR1 + E0h
+ * (in ax,20E0h) inside INT 10h 4F00h; refusing it quarantined the whole
+ * video family (boot 138).
+ * Round 2 (lead decision): the video BIOS reaches every I/O port no other
+ * owner holds, as under Windows 9x and the X server. Windows 98's VMM passes
+ * every port no VxD traps to the hardware (IOPM clear at VMM init, Microsoft
+ * KB 100947; a trap is an explicit Install_IO_Handler, Win95 DDK). The X
+ * server's int10 (xorg-server 1.7.7 hw/xfree86/int10/helper_exec.c
+ * x_inb..x_outl) forwards every port to inb(ioBase + port) after iopl(3),
+ * except PIT channel 0 reads (emulated) and PCI configuration mechanism #1
+ * (pciCfg1in/pciCfg1out, emulated through libpciaccess). Here:
+ * - VGA ranges and the BIOS's own card's I/O BARs as in round 1;
+ * - any other port at or above 100h that no registry owner holds and no
+ *   other PCI function decodes in an I/O BAR, leased to firmware-video for
+ *   the transaction (video_free, at most VIDEO_FREE_RANGES ranges);
+ * - 0CF8h-0CFFh emulated as X does, real cycles only for the BIOS's own
+ *   card (video_pci_config);
+ * - ports below 100h keep the monitor's virtual devices: the motherboard
+ *   range (PIC, PIT, DMA, i8042, RTC, the APM SMI command port) belongs to
+ *   their owners, as Windows 9x's VPICD/VTD/VDMAD/VKD trap them.
+ * docs/validation/fx-e500vid.md. */
+#define VIDEO_BAR_RANGES 2u
+#define VIDEO_FREE_RANGES 8u
+static struct arch_io_range video_bars[VIDEO_BAR_RANGES];
+static unsigned video_bar_count;
+static struct arch_io_range video_free[VIDEO_FREE_RANGES];
+static unsigned video_free_count;
+/* The card whose BIOS runs (video_adapter), for its configuration cycles. */
+static struct { uint8_t bus, dev, fn; bool valid; } video_card;
+static uint32_t video_cfg_addr; /* X's PciCfg1Addr: the emulated CONFIG_ADDRESS */
+static unsigned video_cfg_logged;
+/* fx-e500vid containment: what the current full-screen entry did to the
+ * adapter: port writes that reached it, and whether a call ran with the
+ * native VGA bitmap (writes unseen). */
+static uint32_t video_hw_writes;
+static bool video_native_seen;
+static bool video_bar_port(uint16_t port, unsigned width)
+{
+    for (unsigned i=0;i<video_bar_count;i++)
+        if (port>=video_bars[i].first && (uint32_t)port+width<=video_bars[i].end) return true;
+    return false;
+}
+static bool video_free_port(uint16_t port, unsigned width)
+{
+    for (unsigned i=0;i<video_free_count;i++)
+        if (port>=video_free[i].first && (uint32_t)port+width<=video_free[i].end) return true;
+    return false;
+}
+/* fx-e500vid round 2, recovery: the prior value of every register a
+ * full-screen entry wrote, so that a failed entry can put the desktop's
+ * mode in force back natively (biosvm_video_fullscreen_reapply), without
+ * the BIOS. Only registers whose prior value reads back without side
+ * effects are journaled: the VGA index registers (3C4h, 3CEh, 3B4h/3D4h),
+ * the standard sequencer (SR00-04), graphics (GR00-08) and CRTC (CR00-18)
+ * data registers and the Miscellaneous Output register (written at 3C2h,
+ * read at 3CCh) (FreeVGA, http://www.osdever.net/FreeVGA/vga/vga.htm: the
+ * sequencer, graphics, CRT controller and external registers; the IBM VGA
+ * register set ends at SR04, GR08 and CR18). Any other write (attribute controller, DAC,
+ * extended indices, adapter BAR, unclaimed or configuration ports), a call
+ * with the native VGA bitmap or an overflow makes the entry
+ * non-reapplicable: the display then uses the firmware restore. */
+#define VIDEO_UNDO 48u
+enum { UNDO_INDEX, UNDO_DATA, UNDO_MISC };
+static struct { uint16_t port; uint8_t kind, index, value; } video_undo[VIDEO_UNDO];
+static unsigned video_undo_count;
+static bool video_journal;
+static uint16_t video_undo_port;
+static const char *video_undo_why;
+static void undo_lose(uint16_t port, const char *why)
+{
+    if (video_journal && !video_undo_why) { video_undo_why=why; video_undo_port=port; }
+}
+static bool undo_have(uint8_t kind, uint16_t port, uint8_t index)
+{
+    for (unsigned i=0;i<video_undo_count;i++)
+        if (video_undo[i].kind==kind && video_undo[i].port==port && video_undo[i].index==index) return true;
+    return false;
+}
+static void undo_add(uint8_t kind, uint16_t port, uint8_t index, uint8_t value)
+{
+    if (!video_journal || video_undo_why || undo_have(kind,port,index)) return;
+    if (video_undo_count==VIDEO_UNDO) { undo_lose(port,"overflow"); return; }
+    video_undo[video_undo_count++]=(__typeof__(video_undo[0])){port,kind,index,value};
+}
+static unsigned undo_standard_last(uint16_t data_port)
+{
+    return data_port==0x3C5 ? 0x04u : data_port==0x3CF ? 0x08u : 0x18u;
+}
+/* Before a write of width 1 or 2 to a VGA port reaches the adapter. */
+static void undo_note_vga(uint16_t port, unsigned width, uint32_t value)
+{
+    if (!video_journal || video_undo_why) return;
+    bool index_port=port==0x3C4 || port==0x3CE || port==0x3B4 || port==0x3D4;
+    if (index_port) {
+        undo_add(UNDO_INDEX,port,0,inb(port));
+        if (width==2) { /* out dx,ax: index in AL, data in AH */
+            uint8_t index=(uint8_t)value;
+            if (index>undo_standard_last(port+1)) { undo_lose(port,"extended"); return; }
+            if (!undo_have(UNDO_DATA,port+1,index)) { outb(port,index); undo_add(UNDO_DATA,port+1,index,inb(port+1)); }
+        }
+        return;
+    }
+    bool data_port=port==0x3C5 || port==0x3CF || port==0x3B5 || port==0x3D5;
+    if (data_port && width==1) {
+        uint8_t index=inb(port-1);
+        if (index>undo_standard_last(port)) { undo_lose(port,"extended"); return; }
+        if (!undo_have(UNDO_DATA,port,index)) undo_add(UNDO_DATA,port,index,inb(port));
+        return;
+    }
+    if (port==0x3C2 && width==1) { undo_add(UNDO_MISC,0x3C2,0,inb(0x3CC)); return; }
+    undo_lose(port,"register");
+}
 /* fx-apm2: the APM BIOS's software-SMI command ports run natively during an
  * APM call (apm_port_window_native): the SMI must save and return to the
  * BIOS's own V86 context, as on bare metal, under DOS with EMM386 and under
@@ -82,12 +230,19 @@ static bool apm_entered;
 void biosvm_task_switch(const struct task *t)
 {
     if (t!=vm_thread || (!video_direct_running && !apm_direct_running)) return;
-    struct arch_io_range ports[3+APM_NATIVE_PORTS];
+    struct arch_io_range ports[3+VIDEO_BAR_RANGES+APM_NATIVE_PORTS];
     unsigned n=0;
     if (video_direct_running) {
         ports[n++]=(struct arch_io_range){CIUKI_VGA_MONO_FIRST,CIUKI_VGA_MONO_END};
         ports[n++]=(struct arch_io_range){CIUKI_VGA_COLOR_FIRST,CIUKI_VGA_COLOR_END};
-        if (video_dispi) ports[n++]=(struct arch_io_range){0x1CE,0x1D2};
+        /* fx-biosfast: a borrowed DDX call holds only its driver's VGA
+         * leases; DISPI and the adapter's BARs belong to the broker's own
+         * full-screen transaction (claim_video). */
+        if (fullscreen_io) {
+            if (video_dispi) ports[n++]=(struct arch_io_range){0x1CE,0x1D2};
+            /* fx-e500vid: the adapter's own I/O BARs run natively too. */
+            for (unsigned i=0;i<video_bar_count;i++) ports[n++]=video_bars[i];
+        }
     }
     if (apm_direct_running)
         for (unsigned i=0;i<apm_native_count;i++)
@@ -125,6 +280,60 @@ static uint64_t firmware_clock_us(void)
     uint64_t c = ktime_cycles();
     return c / g_tsc_per_ms * 1000u + c % g_tsc_per_ms * 1000u / g_tsc_per_ms;
 }
+/* fx-biosfast: the software interrupts a metered video call makes (the
+ * T23 S3 BIOS's own INT 10h/15h/1Ah use, if any), observed only: -ENOSYS
+ * lets v86_emulate reflect it through the IVT exactly as before. */
+static int video_int_observer(void *arg, struct v86_frame *f, uint8_t vector)
+{
+    (void)arg;
+    if (!video_meter.on) return -ENOSYS;
+    uint16_t ax = (uint16_t)f->tf.eax;
+    for (unsigned i = 0; i < video_meter.int_count; i++)
+        if (video_meter.int_vector[i] == vector && video_meter.int_ax[i] == ax) return -ENOSYS;
+    if (video_meter.int_count < VIDEO_METER_INTS) {
+        video_meter.int_vector[video_meter.int_count] = vector;
+        video_meter.int_ax[video_meter.int_count] = ax;
+        video_meter.int_cx[video_meter.int_count] = (uint16_t)f->tf.ecx;
+        video_meter.int_dx[video_meter.int_count++] = (uint16_t)f->tf.edx;
+    }
+    return -ENOSYS;
+}
+/* Clamp a 64-bit count into a record field. */
+static uint32_t meter_u32(uint64_t v) { return v > UINT32_MAX ? UINT32_MAX : (uint32_t)v; }
+static void video_meter_begin(void)
+{
+    video_meter = (__typeof__(video_meter)){0};
+    video_meter.io0 = firmware.stats.insn[V86_IN] + firmware.stats.insn[V86_OUT] +
+        firmware.stats.insn[V86_INS] + firmware.stats.insn[V86_OUTS];
+    video_meter.timer0 = firmware.stats.io[V86_PIT];
+    video_meter.ints0 = firmware.stats.insn[V86_INT];
+    video_meter.hlts0 = firmware.stats.insn[V86_HLT];
+    video_meter.start_us = firmware_clock_us();
+    video_meter.on = true;
+}
+static void video_meter_end(struct xddx_bios_cost *out)
+{
+    video_meter.on = false;
+    if (!out) return;
+    uint64_t io = firmware.stats.insn[V86_IN] + firmware.stats.insn[V86_OUT] +
+        firmware.stats.insn[V86_INS] + firmware.stats.insn[V86_OUTS];
+    uint64_t overhead = video_meter.monitor_us + video_meter.off_us;
+    *out = (struct xddx_bios_cost){
+        .wall_us = meter_u32(firmware_clock_us() - video_meter.start_us),
+        .run_us = meter_u32(video_meter.run_us), .monitor_us = meter_u32(video_meter.monitor_us),
+        .guest_us = meter_u32(video_meter.run_us > overhead ? video_meter.run_us - overhead : 0),
+        .off_us = meter_u32(video_meter.off_us), .exits = video_meter.exits, .irqs = video_meter.irqs,
+        .io_traps = meter_u32(io - video_meter.io0), .vga_traps = video_meter.vga_traps,
+        .timer_io = meter_u32(firmware.stats.io[V86_PIT] - video_meter.timer0),
+        .ints = meter_u32(firmware.stats.insn[V86_INT] - video_meter.ints0),
+        .hlts = meter_u32(firmware.stats.insn[V86_HLT] - video_meter.hlts0),
+        .resched = video_meter.resched, .int_count = video_meter.int_count,
+        .native = video_meter.native_seen};
+    for (unsigned i = 0; i < video_meter.int_count && i < XDDX_BIOS_COST_INTS; i++) {
+        out->int_vector[i] = video_meter.int_vector[i]; out->int_ax[i] = video_meter.int_ax[i];
+        out->int_cx[i] = video_meter.int_cx[i]; out->int_dx[i] = video_meter.int_dx[i];
+    }
+}
 /* The kernel owns IRQ0, so firmware INT 08h never runs and 40:6C would stay
  * frozen for a BIOS that waits on it. During a call, every trap (the 1 ms
  * timer included) advances it per 65536 PIT clocks with the 40:70 midnight
@@ -140,7 +349,7 @@ static void bda_tick(void)
     if (count >= 0x1800B0u) { count %= 0x1800B0u; *(uint8_t *)P2V(0x470) = 1; }
     memcpy(P2V(0x46C), &count, 4);
 }
-static struct { int handle; gen_t generation; } video_leases[4];
+static struct { int handle; gen_t generation; } video_leases[4+VIDEO_BAR_RANGES+VIDEO_FREE_RANGES]; /* VGA, A0000h, DISPI, adapter I/O BARs, unclaimed ports */
 static unsigned video_lease_count;
 static bool request_pending, request_done;
 static unsigned request_test;
@@ -161,6 +370,8 @@ static struct kwait *input_wait;
 static uint64_t input_reflections;
 static struct biosvm_input_diag delivery;
 static int submit(struct biosvm_regs *regs, uint32_t ms, unsigned test);
+static unsigned video_cfg_check(void);   /* combined round, VID-4 */
+static void video_cfg_snapshot(void);
 
 static void notify_input(void)
 {
@@ -262,7 +473,7 @@ static void quarantine_family(enum bios_family family, const char *reason)
     if (family_quarantined[family]) return;
     family_quarantined[family] = true;
     klog("[biosvm] step=family_quarantine family=%s reason=%s",
-         family == BIOS_INPUT ? "input" : family == BIOS_APM ? "apm" : "video", reason);
+         family == BIOS_INPUT ? "input" : family == BIOS_APM ? "apm" : family==BIOS_PNP ? "pnp" : "video", reason);
     /* APM has no broker-owned hardware lease. Never reclaim an affected
      * input/video lease without reset, even though other services may run. */
     if (family == BIOS_INPUT)
@@ -315,6 +526,13 @@ void biosvm_trap(struct trap_frame *tf)
     if (g_current != vm_thread || !continuation)
         panic_frame(tf, "unowned_v86_frame");
     struct v86_frame *f = (struct v86_frame *)tf;
+    /* fx-biosfast: every exit of a metered video call (video_meter). */
+    bool metered = video_meter.on;
+    uint64_t meter_at = metered ? firmware_clock_us() : 0, meter_off = 0;
+    if (metered) {
+        video_meter.exits++;
+        if (tf->vector >= 0x20 && tf->vector < 0x30) video_meter.irqs++;
+    }
     /* isr.asm has already saved every register. All monitor work is
      * preemptible by physical IRQs; only the ring-3 return is scheduled. */
     crit_end();
@@ -352,15 +570,25 @@ void biosvm_trap(struct trap_frame *tf)
         rc = reflect_input_irq(f);
         if (rc < 0 || firmware.state != V86_HALTED)
             break;
+        uint64_t wait_at = metered ? firmware_clock_us() : 0;
         kwait_wait_until(&wake, vm_woken, 0, firmware.deadline);
+        if (metered) meter_off += firmware_clock_us() - wait_at;
+    }
+    if (metered) {
+        uint64_t spent = firmware_clock_us() - meter_at;
+        video_meter.off_us += meter_off;
+        video_meter.monitor_us += spent > meter_off ? spent - meter_off : 0;
     }
     if (rc < 0 || firmware.state == V86_DONE) {
         frame = *f;
         cli();
         v86_leave(continuation);
     }
-    if (g_need_resched)
+    if (g_need_resched) {
+        uint64_t at = metered ? firmware_clock_us() : 0;
         schedule();
+        if (metered) { video_meter.resched++; video_meter.off_us += firmware_clock_us() - at; }
+    }
     cli();
 }
 
@@ -442,6 +670,9 @@ static int map_firmware(void)
     return 0;
 }
 
+/* fx-e500in: weak so fixtures without the activation owner keep the rule. */
+extern bool drivers_input_handback(void) __attribute__((weak));
+
 static int claim_input(void)
 {
     static const struct { enum res_type type; uint32_t start; } wanted[] = {
@@ -477,15 +708,18 @@ static int claim_input(void)
             }
         }
     }
-    if (handles[0] < 0 || handles[1] < 0)
+    /* fx-e500in: a native-first attempt that failed released the transferred
+     * port reservations (i8042 handback); only then are they claimed anew. */
+    bool handback = drivers_input_handback && drivers_input_handback();
+    if ((handles[0] < 0 || handles[1] < 0) && !(handback && handles[0] < 0 && handles[1] < 0))
         return init_error("input_reservations_missing", -V86_EPERM);
     for (unsigned n = 0; n < ARRAY_SIZE(wanted); n++) {
         int h = handles[n], rc;
         if (h >= 0) {
             rc = registry_claim_reserved(h, generations[n], "firmware-input");
         } else {
-            unsigned irq = wanted[n].start;
-            h = registry_claim(RES_IRQ, irq, irq + 1, "firmware-input", false);
+            uint32_t start = wanted[n].start;
+            h = registry_claim(wanted[n].type, start, start + 1, "firmware-input", false);
             rc = h < 0 ? h : 0;
         }
         klog("[biosvm] step=lease_%s type=%u start=%x handle=%d old_generation=%u result=%d",
@@ -604,6 +838,8 @@ void biosvm_last_failure(struct biosvm_failure *out)
     if (out) *out = last_failure;
 }
 static void apm_fault_record(void);
+static uint8_t pnp_stub[40];
+static unsigned pnp_stub_bytes;
 static int run_vm_body(struct biosvm_regs *regs, uint32_t ms, unsigned test)
 {
     int entry_irq = -1;
@@ -632,8 +868,8 @@ static int run_vm_body(struct biosvm_regs *regs, uint32_t ms, unsigned test)
                                          0xB0, 0x36, 0xE6, 0x43, 0xCD, 0x1C, 0xCF};
         static const uint8_t denied[] = {0xB0, 0, 0xE6, 0x81, 0xCF};
         static const uint8_t timeout[] = {0xFA, 0xF4, 0xEB, 0xFD};
-        const uint8_t *code = test == 1 ? policy : test == 2 ? denied : timeout;
-        unsigned size = test == 1 ? sizeof(policy) : test == 2 ? sizeof(denied) : sizeof(timeout);
+        const uint8_t *code = test==4?pnp_stub:test == 1 ? policy : test == 2 ? denied : timeout;
+        unsigned size = test==4?pnp_stub_bytes:test == 1 ? sizeof(policy) : test == 2 ? sizeof(denied) : sizeof(timeout);
         memcpy(P2V(BIOSVM_SCRATCH + 0x200), code, size);
         uint8_t *stack = P2V(BIOSVM_STACK + PAGE_SIZE - 6);
         uint16_t initial[] = {0, BIOSVM_SCRATCH >> 4, 0x202};
@@ -658,11 +894,17 @@ static int run_vm_body(struct biosvm_regs *regs, uint32_t ms, unsigned test)
         arch_vme_install(0, false); /* firmware keeps its software-IF monitor */
         write_cr3(vm_as.pd_phys);
         cli();
-        video_direct_running=fullscreen_io && video_active && !synthetic;
+        /* fx-biosfast: a borrowed Savage DDX call too (xddx_native_io);
+         * the journal's "native" verdict stays the full-screen client's. */
+        video_direct_running=(fullscreen_io || xddx_native_io) && video_active && !synthetic;
+        if (video_direct_running && fullscreen_io) video_native_seen=true;
         apm_direct_running=apm_call_running && apm_native_count && !synthetic;
         biosvm_task_switch(vm_thread);
+        uint64_t entered = video_meter.on ? firmware_clock_us() : 0;
+        if (video_meter.on && video_direct_running) video_meter.native_seen=true;
         v86_enter(&frame, &continuation);
         cli();
+        if (video_meter.on) video_meter.run_us += firmware_clock_us() - entered;
         video_direct_running=false;
         apm_direct_running=false;
         arch_io_install(0,0);
@@ -762,6 +1004,7 @@ static void apm_note(uint16_t port, unsigned width, bool write, uint8_t kind)
     klog("[apm] io port=%04x width=%u write=%u fn=%04x kind=%s", port, width, (unsigned)write,
          apm_function, apm_port_kind_name(kind));
 }
+static uint8_t apm_cmos_upper_index;
 static int apm_io(void *arg, uint16_t port, unsigned width, bool write, uint32_t *value)
 {
     (void)arg;
@@ -779,6 +1022,18 @@ static int apm_io(void *arg, uint16_t port, unsigned width, bool write, uint32_t
             if (write) firmware.rtc_index = (uint8_t)*value;
             else *value = firmware.rtc_index;
         } else *value = fs_cmos_bios_data(firmware.rtc_index, write, (uint8_t)*value);
+        return 0;
+    }
+    /* fx-e500vid round 2: the upper CMOS bank (72h index, 73h data) through
+     * the same owner, with its own private firmware index. Compaq Armada
+     * E500 boot 138: INT 15h 5300h wrote 72h (F000:72B6) and the refusal
+     * quarantined APM (no battery status, no suspend). */
+    if (width == 1 && (port == 0x72 || port == 0x73)) {
+        firmware.stats.io[V86_RTC]++;
+        if (port == 0x72) {
+            if (write) apm_cmos_upper_index = (uint8_t)*value;
+            else *value = apm_cmos_upper_index;
+        } else *value = fs_cmos_bios_upper(apm_cmos_upper_index, write, (uint8_t)*value);
         return 0;
     }
     if (!delay_io(arg, port, width, write, value)) {
@@ -826,11 +1081,21 @@ static int apm_io(void *arg, uint16_t port, unsigned width, bool write, uint32_t
     return 0;
 }
 
+static int pnp_io(void *arg,uint16_t port,unsigned width,bool write,uint32_t *value)
+{
+    if(port==0x20 || port==0x21 || port==0xa0 || port==0xa1 ||
+       (port>=0x40 && port<=0x43) || port==0x61) return -ENOSYS; /* virtual PIC/PIT */
+    if(port==0x80) return delay_io(arg,port,width,write,value);
+    if(!fw_device_port(port,width*8u)) return -V86_EPERM;
+    if(write) { if(width==1) outb(port,*value);else if(width==2) cpu_outw(port,*value);else outl(port,*value); }
+    else *value=width==1?inb(port):width==2?cpu_inw(port):inl(port);
+    return 0;
+}
 static int run_vm(struct biosvm_regs *regs, uint32_t ms, unsigned test)
 {
     bool apm = regs->interrupt == 0x15 &&
                ((regs->eax >= 0x5300 && regs->eax <= 0x5310) || regs->eax == 0x5380);
-    enum bios_family family = apm ? BIOS_APM : video_active ? BIOS_VIDEO : BIOS_INPUT;
+    enum bios_family family = test==4?BIOS_PNP:apm ? BIOS_APM : video_active ? BIOS_VIDEO : BIOS_INPUT;
     if (family_disabled(family)) return -V86_EIO;
     if (apm && firmware.io) return -EBUSY;
     if (apm && apm_deadline_active) {
@@ -841,6 +1106,10 @@ static int run_vm(struct biosvm_regs *regs, uint32_t ms, unsigned test)
         if (left < ms) ms = (uint32_t)left;
     }
     uint32_t saved_limit = firmware.max_call_ms;
+    if(test==4) {
+        int scope=fw_device_ports_begin();if(scope) return scope;
+        firmware.io=pnp_io;firmware.max_call_ms=2000;
+    }
     if (apm) {
         apm_function = (uint16_t)regs->eax; firmware.io = apm_io;
         apm_call_running = true; apm_trace_head = apm_trace_total = 0;
@@ -881,6 +1150,7 @@ static int run_vm(struct biosvm_regs *regs, uint32_t ms, unsigned test)
         }
     }
     if (apm) { firmware.io = 0; firmware.max_call_ms = saved_limit; apm_call_running = false; }
+    if(test==4) { firmware.io=0;firmware.max_call_ms=saved_limit;fw_device_ports_end(!e); }
     return e;
 }
 
@@ -962,6 +1232,7 @@ static int biosvm_init_for(bool input)
     v86_init(&firmware, &ops);
     firmware.qemu_pmtimer = !!(g_boot.flags & CBI_F_SMBIOS_QEMU);
     firmware.clock_us = firmware_clock_us;
+    firmware.interrupt = video_int_observer; /* fx-biosfast: observes only */
     int rc = map_firmware();
     if (rc)
         goto failed;
@@ -1072,6 +1343,65 @@ int biosvm_apm_probe(struct biosvm_regs *out)
     return biosvm_apm_call(out, 100);
 }
 
+/* PnP BIOS 1.0A 4.1-4.3: real-mode far call, word arguments in C order,
+ * BIOS AX status, caller removes arguments. Reuse the reserved real-mode
+ * video work area only while request_mutex excludes every video sequence,
+ * and restore its bytes before releasing the broker. */
+int biosvm_pnp_call(const struct pnpbios_entry *entry,unsigned function,uint8_t *node,uint8_t *buffer,unsigned bytes,bool current)
+{
+    if(!entry || !buffer || function>4 || (!node && (function==1 || function==2)) ||
+       (!function && bytes<4) || (function>=3 && bytes<2)) return -EINVAL;
+    uint32_t address=(uint32_t)entry->segment*16u+entry->offset;
+    if(address<0xc0000 || address>=0x100000 || !g_current || !(read_eflags()&V86_IF)) return -V86_EPERM;
+    if(bytes>BIOSVM_VIDEO_STATE_SIZE) return -ENOMEM;
+    int e=biosvm_init_for(drivers_input_firmware());if(e) return e;
+    if(g_current==vm_thread || synthetic) return -EBUSY;
+    if(!kmutex_lock_until(&request_mutex,deadline_after_ms(2000))) return -EAGAIN;
+    if(family_disabled(BIOS_PNP) || firmware.io || video_claimed || fullscreen_video) { kmutex_unlock(&request_mutex);return -EBUSY; }
+    uint8_t *saved=kpages_alloc_owner(BIOSVM_VIDEO_STATE_SIZE,MM_NET);
+    if(!saved) { kmutex_unlock(&request_mutex);return -ENOMEM; }
+    memcpy(saved,P2V(BIOSVM_VIDEO_STATE),BIOSVM_VIDEO_STATE_SIZE);
+    memset(P2V(BIOSVM_VIDEO_STATE),0,BIOSVM_VIDEO_STATE_SIZE);
+    if(function==2) memcpy(P2V(BIOSVM_VIDEO_STATE),buffer,bytes);
+    uint16_t *value=P2V(BIOSVM_SCRATCH+0x600);value[0]=node?*node:0;value[1]=0;
+    uint16_t args[7];unsigned words;
+    if(!function) {
+        uint16_t init[]={0,0x600,BIOSVM_SCRATCH>>4,0x602,BIOSVM_SCRATCH>>4,entry->data_segment};
+        memcpy(args,init,sizeof(init));words=6;
+    } else if(function==1) {
+        uint16_t init[]={1,0x600,BIOSVM_SCRATCH>>4,0,BIOSVM_VIDEO_STATE>>4,current?1u:2u,entry->data_segment};
+        memcpy(args,init,sizeof(init));words=7;
+    } else if(function==2) {
+        uint16_t init[]={2,*node,0,BIOSVM_VIDEO_STATE>>4,current?1u:2u,entry->data_segment};
+        memcpy(args,init,sizeof(init));words=6;
+    } else if(function==3) {
+        uint16_t init[]={3,0x600,BIOSVM_SCRATCH>>4,entry->data_segment};
+        memcpy(args,init,sizeof(init));words=4;
+        value[0]=0xffff; /* AX may report event 4's reason while the message is valid. */
+    } else {
+        uint16_t message=(uint16_t)buffer[0]|((uint16_t)buffer[1]<<8);
+        uint16_t init[]={4,message,entry->data_segment};
+        memcpy(args,init,sizeof(init));words=3;
+    }
+    unsigned at=0;
+    for(unsigned i=words;i--;) { pnp_stub[at++]=0x68;memcpy(pnp_stub+at,&args[i],2);at+=2; }
+    pnp_stub[at++]=0x9a;memcpy(pnp_stub+at,&entry->offset,2);at+=2;memcpy(pnp_stub+at,&entry->segment,2);at+=2;
+    pnp_stub[at++]=0x83;pnp_stub[at++]=0xc4;pnp_stub[at++]=(uint8_t)(words*2);pnp_stub[at++]=0xcf;pnp_stub_bytes=at;
+    struct biosvm_regs regs={.ds=entry->data_segment};
+    e=submit(&regs,2000,4);
+    if(!e) {
+        e=(int)(regs.eax&65535u);
+        if(function==3) memcpy(buffer,value,2);
+        if(!e) {
+            if(!function) memcpy(buffer,value,4);
+            else if(function==1) { *node=(uint8_t)value[0];memcpy(buffer,P2V(BIOSVM_VIDEO_STATE),bytes); }
+        }
+    }
+    memcpy(P2V(BIOSVM_VIDEO_STATE),saved,BIOSVM_VIDEO_STATE_SIZE);
+    kpages_free_owner(saved,BIOSVM_VIDEO_STATE_SIZE,MM_NET);
+    kmutex_unlock(&request_mutex);return e;
+}
+
 static bool input_fallback_idle(int handle, gen_t generation)
 {
     (void)handle; (void)generation;
@@ -1130,6 +1460,7 @@ static int submit(struct biosvm_regs *regs, uint32_t ms, unsigned test)
     while (!kwait_wait_until(&completion, finished, 0, deadline_after_ms(1000)))
         ;
     *regs = request_regs;
+    if (video_active) (void)video_cfg_check(); /* combined round, VID-4 */
     return request_result;
 }
 
@@ -1388,18 +1719,158 @@ int biosvm_selftest(struct biosvm_selftest_report *r)
            r->disallowed == 1 && r->timeouts == 1 ? 0 : -EFAULT;
 }
 
+/* PCI configuration mechanism #1 (PCI Local Bus Specification 3.0,
+ * 3.2.2.3.2), one cycle with interrupts off as the kernel's other users
+ * do it (core/pci_rom.c config_read). */
+static uint32_t video_cfg_read(uint8_t bus, uint8_t dev, uint8_t fn, unsigned reg)
+{
+    uint32_t f = irq_save();
+    outl(0xCF8, 0x80000000u | (uint32_t)bus << 16 | (uint32_t)dev << 11 | (uint32_t)fn << 8 | (reg & 0xFCu));
+    uint32_t value = inl(0xCFC);
+    irq_restore(f);
+    return value;
+}
+/* Every PCI-PCI bridge between the function and the host forwards the
+ * legacy VGA ranges (Bridge Control bit 3, VGA Enable; PCI-to-PCI Bridge
+ * Architecture Specification 1.2, 3.2.5.18). */
+static bool video_vga_routed(const struct pci_func *p)
+{
+    unsigned bus = p->bus;
+    for (unsigned depth = 0; bus; depth++) {
+        if (depth == 8) return false;
+        const struct pci_func *parent = 0;
+        for (unsigned i = 0; i < pci_count(); i++) {
+            const struct pci_func *b = pci_get(i);
+            if (!b || b->vendor == 0xffff || (b->header_type & 0x7f) != 1) continue;
+            if (((video_cfg_read(b->bus, b->dev, b->fn, 0x18) >> 8) & 255u) == bus) { parent = b; break; }
+        }
+        if (!parent || parent->bus >= bus) return false;
+        uint32_t control = video_cfg_read(parent->bus, parent->dev, parent->fn, 0x3C);
+        if (control == UINT32_MAX || !(control & (8u << 16))) return false;
+        bus = parent->bus;
+    }
+    return true;
+}
+static bool video_framebuffer_bar(const struct pci_func *p)
+{
+    if (!g_boot.fb_phys || (g_boot.flags & CBI_F_TEXT_MODE)) return false;
+    for (unsigned b = 0; b < 6; b++) {
+        uint32_t bytes = pci_bar_bytes(p, b), flags = pci_bar_flags(p, b), base = p->bar[b] & ~15u;
+        if (!bytes || !(flags & PCI_RES_MEM) || (flags & (PCI_RES_DISABLED | PCI_RES_UNSET)) || (p->bar[b] & 1u)) continue;
+        if (base && g_boot.fb_phys >= base && (uint64_t)g_boot.fb_phys < (uint64_t)base + bytes) return true;
+    }
+    return false;
+}
+/* fx-e500vid: the adapter the video BIOS at C0000h belongs to, among the PCI
+ * VGA-compatible functions (class 03h subclass 00h, normal header) that
+ * decode I/O. One: that one. Round 2 (lead decision: follow the boot card,
+ * never refuse every port): with several, the boot VGA device as Linux's
+ * VGA arbiter picks it (drivers/pci/vgaarb.c v6.1 vga_is_boot_device): the
+ * firmware framebuffer's device first (vga_is_firmware_default: the boot
+ * framebuffer, here the loader's VBE linear frame buffer set by this BIOS,
+ * lies in one of its memory BARs), else the first legacy VGA device (I/O
+ * and memory decode on, every bridge above it with VGA Enable). None of
+ * them: no card is the BIOS's (no adapter BAR, no configuration cycles);
+ * the unclaimed-port rule still applies. */
+static const struct pci_func *video_adapter(unsigned *candidates, const char **how)
+{
+    const struct pci_func *only = 0, *legacy = 0, *firmware_fb = 0;
+    unsigned n = 0, fb = 0;
+    *how = "none";
+    for (unsigned i = 0; i < pci_count(); i++) {
+        const struct pci_func *p = pci_get(i);
+        if (!p || p->vendor == 0xffff || p->class_code != 3 || p->subclass != 0 ||
+            (p->header_type & 0x7f) || !(p->command & 1u)) continue;
+        only = p; n++;
+    }
+    *candidates = n;
+    if (n == 1) { *how = "unique"; return only; }
+    if (!n) return 0;
+    for (unsigned i = 0; i < pci_count(); i++) {
+        const struct pci_func *p = pci_get(i);
+        if (!p || p->vendor == 0xffff || p->class_code != 3 || p->subclass != 0 ||
+            (p->header_type & 0x7f) || !(p->command & 1u)) continue;
+        if (video_framebuffer_bar(p)) { firmware_fb = p; fb++; }
+        if (!legacy && (p->command & 3u) == 3u && video_vga_routed(p)) legacy = p;
+    }
+    if (fb == 1) { *how = "firmware_fb"; return firmware_fb; }
+    if (legacy) { *how = "legacy_vga"; return legacy; }
+    return 0;
+}
+static bool vga_range_overlap(uint32_t first, uint32_t end)
+{
+    return (first < CIUKI_VGA_MONO_END && end > CIUKI_VGA_MONO_FIRST) ||
+           (first < CIUKI_VGA_COLOR_END && end > CIUKI_VGA_COLOR_FIRST) || (first < 0x1D2 && end > 0x1CE);
+}
+/* Each I/O BAR the registry sized (Linux __pci_read_base: IORESOURCE_IO,
+ * neither disabled nor unset), exactly its decoded extent, above the
+ * motherboard range 0-FFh and away from the VGA ranges. A BAR another
+ * owner still holds (an accelerator's application-mode lease) is skipped:
+ * the BIOS then faults on it exactly as before, the family is not touched.
+ * An activation failure is a registry fault, quarantined like the VGA. */
+static void video_power_capture(void);
+static int claim_video_bars(void)
+{
+    video_bar_count = 0;
+    video_free_count = 0;
+    video_card.valid = false;
+    video_cfg_addr = 0; video_cfg_logged = 0;
+    video_power_capture(); /* combined round, VID-3 */
+    unsigned candidates = 0;
+    const char *how;
+    const struct pci_func *p = video_adapter(&candidates, &how);
+    if (!p) {
+        if (candidates > 1) klog("[biosvm] step=adapter_io adapters=%u result=ambiguous", candidates);
+        return 0;
+    }
+    video_card.bus = p->bus; video_card.dev = p->dev; video_card.fn = p->fn; video_card.valid = true;
+    video_cfg_snapshot(); /* combined round, VID-4 */
+    if (candidates > 1)
+        klog("[biosvm] step=adapter_io adapters=%u bdf=%02x:%02x.%u id=%04x:%04x result=boot_card how=%s",
+             candidates, p->bus, p->dev, p->fn, p->vendor, p->device, how);
+    for (unsigned b = 0; b < 6; b++) {
+        uint32_t flags = pci_bar_flags(p, b), bytes = pci_bar_bytes(p, b), base = p->bar[b] & ~3u;
+        if (!(flags & PCI_RES_IO) || (flags & (PCI_RES_DISABLED | PCI_RES_UNSET)) || !(p->bar[b] & 1u) || !bytes || !base)
+            continue;
+        uint32_t end = base + bytes;
+        const char *why = 0;
+        int h = -1;
+        if (base < 0x100 || end > 0x10000 || end <= base) why = "range";
+        else if (vga_range_overlap(base, end)) why = "vga_overlap";
+        else if (video_bar_count == VIDEO_BAR_RANGES || video_lease_count == ARRAY_SIZE(video_leases)) why = "limit";
+        else if ((h = registry_claim(RES_PORT, base, end, "firmware-video", false)) < 0) why = "busy";
+        if (!why) {
+            gen_t gen = registry_get((unsigned)h)->generation;
+            video_leases[video_lease_count].handle = h;
+            video_leases[video_lease_count++].generation = gen;
+            if (registry_activate(h, gen)) { quarantine_family(BIOS_VIDEO, "video_lease_claim"); return -V86_EIO; }
+            video_bars[video_bar_count++] = (struct arch_io_range){base, end};
+        }
+        klog("[biosvm] step=adapter_io bdf=%02x:%02x.%u id=%04x:%04x bar=%u port=%04x-%04x result=%s",
+             p->bus, p->dev, p->fn, p->vendor, p->device, b, base, end - 1, why ? why : "leased");
+    }
+    return 0;
+}
 /* Runtime video gets exclusive leases only after fbdev stops acceleration.
  * Release after the serialized call and temporary aperture are inactive;
- * unexpected BAR/chipset I/O stays denied.
+ * other devices' BAR and chipset I/O stays denied (fx-e500vid: the
+ * adapter's own I/O BARs are leased, claim_video_bars).
  * QEMU std VGA uses Bochs DISPI index/data words at 1CEh/1CFh. */
-static int claim_video(void)
+/* fx-chromerec Part 9 (review r6 finding 5): the DISPI test claim_video
+ * uses, split out so the VGA guard checks the same ranges it claims. */
+static bool dispi_present(void)
 {
-    if (video_claimed) return 0;
     for (unsigned i = 0; i < pci_count(); i++) {
         const struct pci_func *p = pci_get(i);
         if (p && p->class_code == 3 && p->vendor == 0x1234 && p->device == 0x1111 &&
-            (g_boot.flags & CBI_F_SMBIOS_QEMU)) video_dispi = true;
+            (g_boot.flags & CBI_F_SMBIOS_QEMU)) return true;
     }
+    return false;
+}
+static int claim_video(void)
+{
+    if (video_claimed) return 0;
+    if (dispi_present()) video_dispi = true;
     /* VGA I/O as two ranges (Windows assignment): 3BCh-3BFh is a parallel port. */
     const enum res_type types[] = {RES_PORT, RES_PORT, RES_MMIO, RES_PORT};
     const uint32_t start[] = {CIUKI_VGA_MONO_FIRST, CIUKI_VGA_COLOR_FIRST, 0xA0000, 0x1CE};
@@ -1412,6 +1883,8 @@ static int claim_video(void)
         video_leases[video_lease_count++].generation = gen;
         if (registry_activate(h, gen)) { quarantine_family(BIOS_VIDEO, "video_lease_claim"); return -V86_EIO; }
     }
+    int e = claim_video_bars();
+    if (e) return e;
     video_claimed = true;
     return 0;
 }
@@ -1481,6 +1954,9 @@ static int release_video(void)
     }
     video_claimed = false;
     video_lease_count = 0;
+    video_bar_count = 0;
+    video_free_count = 0;
+    video_card.valid = false;
     return 0;
 }
 
@@ -1508,7 +1984,7 @@ int biosvm_video_reset(const char *successor, int (*reset)(void), bool *reset_do
     if (quarantined || synthetic || fullscreen_video || video_resetting || !video_reset_idle(0,0)) { e=-EBUSY; goto done_reset; }
     if (video_hardware_resets>=2) { e=-EAGAIN; goto done_reset; }
     /* Check every retained generation before transferring any access. */
-    struct resource saved[4];
+    struct resource saved[ARRAY_SIZE(video_leases)];
     for (unsigned i=0;i<video_lease_count;i++) {
         const struct resource *r=registry_get(video_leases[i].handle);
         if (!r || r->generation!=video_leases[i].generation || !r->owner ||
@@ -1591,6 +2067,214 @@ static int video_finish(int e, bool recovery)
 }
 
 static int video_io_policy(void *arg, uint16_t port, unsigned width, bool write, uint32_t *value);
+/* fx-e500vid round 2: a port at or above 100h that no registry owner holds
+ * (firmware, discovered and driver reservations alike) and no other PCI
+ * function decodes in a sized I/O BAR. The 4-port block around the access
+ * is leased when it is free as a whole (Trident's 43C6h-43C9h, S3's
+ * 42E8h-42EBh one lease each), else the access alone; the lease ends with
+ * the transaction's other leases (release_video). Returns 0 when the access
+ * may reach the hardware. */
+static bool video_other_bar(uint32_t first, uint32_t end)
+{
+    for (unsigned i = 0; i < pci_count(); i++) {
+        const struct pci_func *f = pci_get(i);
+        if (!f || f->vendor == 0xffff || (f->header_type & 0x7f)) continue;
+        if (video_card.valid && f->bus == video_card.bus && f->dev == video_card.dev && f->fn == video_card.fn) continue;
+        for (unsigned b = 0; b < 6; b++) {
+            uint32_t bytes = pci_bar_bytes(f, b), flags = pci_bar_flags(f, b), base = f->bar[b] & ~3u;
+            if (!(f->bar[b] & 1u) || !bytes || !base || !(flags & PCI_RES_IO)) continue;
+            if (first < base + bytes && base < end) return true;
+        }
+    }
+    return false;
+}
+/* Combined round (review VID-3): the power owner's ports are never "free"
+ * for the video BIOS, whether or not ACPI has claimed them yet (ACPI claims
+ * its ports lazily, acpi/platform.c claim_port; on an APM machine nothing
+ * claims them at all). The window is the APM broker's own (core/apm_ports.c,
+ * fx-18: PM1 event/control, PM2, PM_TMR, GPE, the FADT SMI_CMD, the
+ * qualified chipset PMBASE block and SMI_EN), built from the same sources
+ * when APM has not installed it: the inventory's FADT blocks
+ * (acpi_pm_blocks), else the power code's own FADT read (once per boot),
+ * and the chipset SMI snapshot. ELCR 4D0h-4D1h (the PIC edge/level
+ * registers, written by pci_irq.c and arch/sleep.c) is never lent either.
+ * A software SMI raised by a trapped OUT to an SMI command port at or above
+ * 100h (VIA 686/8235: PMBASE+2Fh) would let the SMM handler read and write
+ * the kernel's save state (fx-apm2). Snapshot at each claim_video, in task
+ * context, before any BIOS instruction runs. */
+int acpi_pm_blocks(struct apm_pm_blocks *) __attribute__((weak));
+int power_firmware_pm_blocks(struct apm_pm_blocks *) __attribute__((weak));
+static struct apm_port_window video_power;
+static struct apm_pm_blocks video_power_fadt;
+static bool video_power_fadt_read, video_power_fadt_valid;
+static void video_power_capture(void)
+{
+    uint32_t f = irq_save();
+    bool apm = apm_window_set;
+    if (apm) video_power = apm_window;
+    irq_restore(f);
+    if (apm) return;
+    struct apm_pm_blocks blocks;
+    bool fadt = acpi_pm_blocks && !acpi_pm_blocks(&blocks);
+    if (!fadt && !video_power_fadt_read) {
+        video_power_fadt_read = true;
+        video_power_fadt_valid = power_firmware_pm_blocks && !power_firmware_pm_blocks(&video_power_fadt);
+    }
+    if (!fadt && video_power_fadt_valid) { blocks = video_power_fadt; fadt = true; }
+    struct registry_smi chip;
+    bool have_chip = registry_smi_snapshot(&chip) && chip.decoded && chip.base;
+    apm_port_window_build(&video_power, fadt ? &blocks : NULL, have_chip ? chip.base : 0, have_chip ? 128 : 0);
+    if (have_chip) apm_port_window_smi_en(&video_power, chip.base, chip.smi_en);
+}
+static bool video_power_port(uint32_t first, uint32_t end)
+{
+    if (first < 0x4D2 && end > 0x4D0) return true; /* ELCR */
+    for (unsigned i = 0; i < video_power.count && i < APM_PORT_RANGES; i++) {
+        const struct apm_port_range *r = &video_power.ranges[i];
+        if (r->kind == APM_PORT_DELAY) continue;
+        if (first <= r->last && r->first < end) return true;
+    }
+    return false;
+}
+static bool video_free_candidate(uint32_t first, uint32_t end)
+{
+    return first >= 0x100 && end <= 0x10000 && !vga_range_overlap(first, end) &&
+           registry_port_free(first, end, 0) && !video_other_bar(first, end) && !video_power_port(first, end);
+}
+static int video_free_claim(uint16_t port, unsigned width)
+{
+    if (!video_claimed) return -V86_EPERM;
+    uint32_t first = port & ~3u, end = first + 4u;
+    if ((uint32_t)port + width > end || !video_free_candidate(first, end)) { first = port; end = (uint32_t)port + width; }
+    const char *why = 0;
+    int h = -1;
+    if (first < 0x100 || end > 0x10000 || vga_range_overlap(first, end)) why = "range";
+    else if (video_power_port(first, end)) why = "power";
+    else if (!registry_port_free(first, end, 0)) why = "claimed";
+    else if (video_other_bar(first, end)) why = "pci_bar";
+    else if (video_free_count == VIDEO_FREE_RANGES || video_lease_count == ARRAY_SIZE(video_leases)) why = "limit";
+    else if ((h = registry_claim(RES_PORT, first, end, "firmware-video", false)) < 0) why = "claimed";
+    if (!why) {
+        gen_t gen = registry_get((unsigned)h)->generation;
+        video_leases[video_lease_count].handle = h;
+        video_leases[video_lease_count++].generation = gen;
+        if (registry_activate(h, gen)) { quarantine_family(BIOS_VIDEO, "video_lease_claim"); return -V86_EIO; }
+        video_free[video_free_count++] = (struct arch_io_range){first, end};
+    }
+    klog("[biosvm] step=free_io port=%04x-%04x result=%s", first, end - 1, why ? why : "leased");
+    return why ? -V86_EPERM : 0;
+}
+static uint32_t video_port_in(uint16_t port, unsigned width)
+{ return width == 1 ? inb(port) : width == 2 ? cpu_inw(port) : inl(port); }
+static void video_port_out(uint16_t port, unsigned width, uint32_t value)
+{
+    if (width == 1) outb(port, (uint8_t)value);
+    else if (width == 2) cpu_outw(port, (uint16_t)value);
+    else outl(port, value);
+}
+/* fx-e500vid round 2: PCI configuration mechanism #1 for the video BIOS,
+ * emulated as the X server's int10 does it (helper_exec.c pciCfg1in,
+ * pciCfg1out and their byte/word forms): 0CF8h-0CFBh are a private copy of
+ * CONFIG_ADDRESS that any width updates, never the chipset's (so a byte
+ * write to 0CF9h, the reset control register of Intel chipsets, resets
+ * nothing); 0CFCh-0CFFh reach the configuration space of the addressed
+ * function. CiukiOS issues the real cycle only for the BIOS's own card
+ * (directive), with interrupts off, and answers any other function as an
+ * absent device: reads all ones, writes dropped (PCI 3.0 3.2.2.3.2: a
+ * master abort returns all ones).
+ * Combined round (lead decision VID-4): reads reach every function the
+ * PCI inventory holds, as X's int10 reaches every existing function
+ * (xserver hw/xfree86/int10/helper_exec.c pci_device_for_cfg_address):
+ * integrated-graphics BIOSes of the 1998-2004 targets read the host bridge
+ * (i810/i815/i830 GMCH stolen-memory control, SiS 630/730, VIA). Writes
+ * reach only the BIOS's own card. Its command register, BARs and ROM BAR
+ * are snapshot when the transaction claims the card and put back after any
+ * BIOS call that wrote one of them, so the frame buffer and register
+ * apertures under the kernel's mappings and leases cannot move; every
+ * difference is logged (step=pci_config_restored). Functions absent from
+ * the inventory still read as all ones, with no cycle. */
+static const uint8_t video_cfg_regs[8] = {0x04, 0x10, 0x14, 0x18, 0x1C, 0x20, 0x24, 0x30};
+static uint32_t video_cfg_saved[8];
+static bool video_cfg_snapshot_valid, video_cfg_dirty;
+static void video_cfg_write(uint8_t bus, uint8_t dev, uint8_t fn, unsigned reg, unsigned width, uint32_t value)
+{
+    uint32_t f = irq_save();
+    outl(0xCF8, 0x80000000u | (uint32_t)bus << 16 | (uint32_t)dev << 11 | (uint32_t)fn << 8 | (reg & 0xFCu));
+    if (width == 2) cpu_outw((uint16_t)(0xCFC + (reg & 2u)), (uint16_t)value);
+    else outl(0xCFC, value);
+    irq_restore(f);
+}
+static void video_cfg_snapshot(void)
+{
+    video_cfg_dirty = false;
+    video_cfg_snapshot_valid = video_card.valid;
+    for (unsigned i = 0; video_card.valid && i < 8; i++)
+        video_cfg_saved[i] = video_cfg_read(video_card.bus, video_card.dev, video_card.fn, video_cfg_regs[i]);
+}
+/* After a BIOS call (submit), request_mutex held, the VM not running. */
+static unsigned video_cfg_check(void)
+{
+    if (!video_cfg_dirty) return 0;
+    video_cfg_dirty = false;
+    if (!video_cfg_snapshot_valid || !video_card.valid) return 0;
+    unsigned restored = 0;
+    for (unsigned i = 0; i < 8; i++) {
+        unsigned reg = video_cfg_regs[i];
+        uint32_t now = video_cfg_read(video_card.bus, video_card.dev, video_card.fn, reg);
+        uint32_t mask = reg == 0x04 ? 0xFFFFu : ~0u; /* 06h status is write-one-to-clear: never written back */
+        if ((now & mask) == (video_cfg_saved[i] & mask)) continue;
+        video_cfg_write(video_card.bus, video_card.dev, video_card.fn, reg, reg == 0x04 ? 2u : 4u, video_cfg_saved[i] & mask);
+        uint32_t back = video_cfg_read(video_card.bus, video_card.dev, video_card.fn, reg);
+        restored++;
+        klog("[biosvm] step=pci_config_restored bdf=%02x:%02x.%u reg=%02x was=%08x bios=%08x now=%08x result=%s",
+             video_card.bus, video_card.dev, video_card.fn, reg, video_cfg_saved[i] & mask, now & mask, back & mask,
+             (back & mask) == (video_cfg_saved[i] & mask) ? "restored" : "mismatch");
+    }
+    return restored;
+}
+static bool video_cfg_present(uint8_t bus, uint8_t dev, uint8_t fn)
+{
+    for (unsigned i = 0; i < pci_count(); i++) {
+        const struct pci_func *f = pci_get(i);
+        if (f && f->vendor != 0xffff && f->bus == bus && f->dev == dev && f->fn == fn) return true;
+    }
+    return false;
+}
+static int video_pci_config(uint16_t port, unsigned width, bool write, uint32_t *value)
+{
+    unsigned off = port & 3u;
+    if (off + width > 4u) return -ENOSYS;
+    uint32_t mask = width == 4 ? ~0u : ((1u << (8 * width)) - 1u);
+    if (port < 0xCFC) {
+        if (write) video_cfg_addr = (video_cfg_addr & ~(mask << (8 * off))) | ((*value & mask) << (8 * off));
+        else *value = (video_cfg_addr >> (8 * off)) & mask;
+        return 0;
+    }
+    uint32_t a = video_cfg_addr;
+    uint8_t bus = (uint8_t)(a >> 16), dev = (uint8_t)(a >> 11 & 31u), fn = (uint8_t)(a >> 8 & 7u);
+    bool own = (a & 0x80000000u) && video_card.valid && bus == video_card.bus && dev == video_card.dev && fn == video_card.fn;
+    bool present = own || ((a & 0x80000000u) && video_cfg_present(bus, dev, fn));
+    const char *result = own ? "own" : !present ? "absent" : write ? "dropped" : "read";
+    if (own || (present && !write)) {
+        uint32_t f = irq_save();
+        outl(0xCF8, (a & 0x80FFFFFCu));
+        if (write) video_port_out((uint16_t)(0xCFC + off), width, *value);
+        else *value = video_port_in((uint16_t)(0xCFC + off), width);
+        irq_restore(f);
+        if (write) {
+            unsigned reg = (a & 0xFCu) + off;
+            video_hw_writes++; undo_lose(port, "config");
+            if ((reg < 0x08 && reg + width > 0x04) || (reg < 0x28 && reg + width > 0x10) || (reg < 0x34 && reg + width > 0x30))
+                video_cfg_dirty = true;
+        }
+    } else if (!write) *value = mask;
+    if ((write || !own) && video_cfg_logged < 4) {
+        video_cfg_logged++;
+        klog("[biosvm] step=pci_config bdf=%02x:%02x.%u reg=%02x width=%u write=%u value=%08x result=%s",
+             bus, dev, fn, (unsigned)((a & 0xFCu) + off), width, (unsigned)write, *value & mask, result);
+    }
+    return 0;
+}
 static int video_io(void *arg, uint16_t port, unsigned width, bool write, uint32_t *value)
 {
     int rc = video_io_policy(arg, port, width, write, value);
@@ -1607,9 +2291,31 @@ static int video_io_policy(void *arg, uint16_t port, unsigned width, bool write,
     bool vga = width <= 2 && ciuki_vga_port_span(port, width);
     bool dispi = video_dispi && (port == 0x1CE || port == 0x1CF || port == 0x1D0) && width == 2;
     if (vga || dispi) {
+        if (video_meter.on && vga) video_meter.vga_traps++;
         if (write) {
+            if (vga) undo_note_vga(port, width, *value); else undo_lose(port, "register");
             if (width == 1) outb(port, (uint8_t)*value); else cpu_outw(port, (uint16_t)*value);
+            video_hw_writes++;
         } else *value = width == 1 ? inb(port) : cpu_inw(port);
+        return 0;
+    }
+    bool sized = width == 1 || width == 2 || width == 4;
+    /* fx-e500vid round 2: configuration mechanism #1, emulated (X int10),
+     * in the broker's own video transactions (a borrowed Savage DDX call
+     * runs on that driver's leases and keeps the old refusal). */
+    if (sized && video_claimed && port >= 0xCF8 && (uint32_t)port + width <= 0xD00) {
+        int rc = video_pci_config(port, width, write, value);
+        if (rc != -ENOSYS) return rc;
+    }
+    /* fx-e500vid: the adapter's own I/O BARs, any width, whole access inside;
+     * round 2: any port no other owner holds (video_free_claim). */
+    if (sized && (video_bar_port(port, width) || video_free_port(port, width) ||
+                  (port >= 0x100 && (uint32_t)port + width <= 0x10000 && !video_free_claim(port, width)))) {
+        if (write) {
+            undo_lose(port, "register");
+            video_port_out(port, width, *value);
+            video_hw_writes++;
+        } else *value = video_port_in(port, width);
         return 0;
     }
     /* Native input remains its sole consumer, even during INT10. */
@@ -1692,11 +2398,27 @@ static void ddx_leave(void)
     video_aperture(false);
     ddx_budget=0; ddx_logged=false; ddx_panel_phase=0; ddx_panel_resume=false;
 }
+/* fx-duke3dperf round 2: the firmware work of one DOS full-screen entry or
+ * return, for its summary record (biosvm_video_fullscreen_begin/_end):
+ * every video BIOS call, the mode sets among them (ciuki_panel_mode_call:
+ * 4F02h, AH=00h, 4F04h DL=02h) made for the desktop driver, the S3 panel
+ * calls (4F14h) and the client's own mode sets (fullscreen_call). */
+static struct { uint32_t calls, desktop_sets, panel, client_sets; } video_tx;
+static void video_tx_count(const struct biosvm_regs *r, bool client)
+{
+    uint16_t ax=(uint16_t)r->eax;
+    video_tx.calls++;
+    if (ax==CIUKI_PANEL_S3_EXTBIOS) video_tx.panel++;
+    else if (ciuki_panel_mode_call(r->interrupt,ax,(uint16_t)r->edx)) {
+        if (client) video_tx.client_sets++; else video_tx.desktop_sets++;
+    }
+}
 /* One BIOS call against the transaction budget. Negative errno. */
 static int video_call(struct biosvm_regs *r, bool durable)
 {
     int e=0;
     if (!video_active) return -V86_EIO;
+    video_tx_count(r,false);
     if (durable) {
         if (!(g_boot.flags&CBI_F_SMBIOS_QEMU)) log_regs("fullscreen","in",r);
         e=display_fullscreen_checkpoint("bios-call",0);
@@ -1726,7 +2448,7 @@ static int video_call(struct biosvm_regs *r, bool durable)
  * register when the BIOS refuses; a panel that was dark before the call is
  * left alone. */
 static uint8_t panel_port_in(void *ctx, uint16_t port) { (void)ctx; return inb(port); }
-static void panel_port_out(void *ctx, uint16_t port, uint8_t value) { (void)ctx; outb(port,value); }
+static void panel_port_out(void *ctx, uint16_t port, uint8_t value) { (void)ctx; undo_note_vga(port,1,value); outb(port,value); }
 static int panel_s3(void *ctx, uint16_t function, uint16_t *cx, uint16_t *ax)
 {
     (void)ctx;
@@ -1746,11 +2468,34 @@ static bool panel_guarded(unsigned interrupt, uint16_t ax, uint16_t dx)
  * sees a failed firmware call exactly as for the mode set itself (the VESA
  * driver's failed request and vesa_ddx_forget, the Savage DDX's borrowed
  * executed-error quarantine, video_finish's recovery/quarantine). */
+/* fx-duke3dperf round 2: the BIOS route is probed once and its answer kept.
+ * T23 boot 93 recorded it seven times out of seven (boot sync, two Savage
+ * DDX leases, three DOS full-screen entries, two returns): 4F14h/0003h
+ * returned 004Fh with the LCD already in the BIOS's device set (devices
+ * 02->02) and SR31 bit 4 was clear after it (bios_error=-5), so the SR31
+ * register lit the panel every time; and each try cost 360-540 ms of panel
+ * sequencing between the mode set's return and the transaction's next step
+ * (s1 2074842->2075224, s2 2148294->2148710 and 2380516->2381052). Linux
+ * savagefb_blank lights a panel by SR31 alone, no BIOS call (fx-panelbios
+ * sources). Once this boot's BIOS has answered 004Fh and left SR31 dark, the
+ * repairs that follow use the register at once (method=register,
+ * bios_error=-95: no firmware service asked). A resume asks the BIOS again
+ * (its panel state may differ after the power transition). */
+static bool panel_bios_dark;
+static void panel_bios_learn(const struct ciuki_panel_fix *f, const char *phase)
+{
+    if (panel_bios_dark || f->transport_error || f->bios_ax!=0x004F || f->bios_error!=-5) return;
+    panel_bios_dark=true;
+    klog("[display] panel_route bios=dark phase=%s sr31=%02x->%02x devices=%02x->%02x method=%s",
+         phase ? phase : "-",f->power.sr31,f->power.sr31_after,f->devices_old,f->devices_new,
+         ciuki_panel_method_name(f->method));
+}
 static int panel_restore(const struct ciuki_panel_guard *g, bool bios, const char *phase)
 {
     struct ciuki_panel_fix fix;
     const struct ciuki_panel_bios s3={0,panel_s3};
-    unsigned action=ciuki_panel_guard_end(&panel_io,bios ? &s3 : 0,g,&fix);
+    unsigned action=ciuki_panel_guard_end(&panel_io,bios && !panel_bios_dark ? &s3 : 0,g,&fix);
+    panel_bios_learn(&fix,phase);
     if (ciuki_panel_guard_changed(g,action)) display_panel_record(phase ? phase : "vbe",&fix);
     return fix.transport_error;
 }
@@ -1820,6 +2565,7 @@ static int ddx_port_write(void *ctx, uint16_t port, uint8_t value)
 {
     (void)ctx;
     if (!video_active || !ciuki_vga_port_span(port,1)) return -V86_EPERM;
+    undo_note_vga(port,1,value); /* fx-e500vid round 2: the driver's own writes too */
     outb(port,value);
     return 0;
 }
@@ -1974,8 +2720,19 @@ static int ddx_park_window(void)
 static int ddx_desktop(uint16_t mode, const uint8_t *crtc, unsigned mask, struct vesa_ddx_result *result)
 {
     int e=ddx_mode(mode,crtc,result);
-    /* A windowed mode is set and read back without D14. */
-    if (!e && (result->current&mask)!=(mode|(result->linear ? 0x4000u : 0u))) e=-V86_EIO;
+    /* fx-vmvbe: VBox's BIOS stores BX & 01FFh and 4F03h returns that
+     * BDA word without D14. Keep the flag check for every other BIOS and
+     * every other readback mismatch. 4F02h and the mode decoder still
+     * have to succeed, with a linear ModeInfoBlock. */
+    bool vbox = g_boot.display.vbe_version == 0x200 &&
+        (g_boot.vbe_ctrl[20] | (unsigned)g_boot.vbe_ctrl[21] << 8) == 3 &&
+        !memcmp(g_boot.display.oem,"VirtualBox VESA BIOS",sizeof("VirtualBox VESA BIOS"));
+    if (!e) {
+        /* A windowed mode is set and read back without D14. */
+        unsigned expected=mode|(result->linear ? 0x4000u : 0u);
+        if (vbox && result->linear && result->current == mode) expected=mode;
+        if ((result->current&mask)!=expected) e=-V86_EIO;
+    }
     if (!e && !result->linear) ddx_window_stale=true; /* the adapter's memory no longer matches the shadow */
     if (!e && result->info[25]==8) {
         ciuki_indexed_palette(ddx_palette);
@@ -2141,6 +2898,7 @@ int biosvm_video_panel_sync(bool stale, struct ciuki_panel_fix *out)
     ddx_enter(false,false); ddx_panel_phase="boot-bios";
     const struct ciuki_panel_bios s3={0,panel_s3};
     (void)ciuki_panel_savage_sync(&panel_io,&s3,stale,out);
+    panel_bios_learn(out,"boot-bios"); /* fx-duke3dperf round 2 */
     ddx_leave();
     ddx_hardware_changed(); /* the VESA driver re-reads the screen at its next use */
     /* fx-panelbios round 2: a 4F14h call that did not complete (fault,
@@ -2283,6 +3041,7 @@ int biosvm_video_power_state(bool restore)
         struct vesa_ddx_result result;
         uint16_t mode=ddx_desktop_mode ? ddx_desktop_mode : g_boot.vbe_mode;
         ddx_panel_resume=true; /* fx-panelbios round 2 (ddx_int10) */
+        panel_bios_dark=false; /* fx-duke3dperf round 2: ask the BIOS again after the power transition */
         e=ddx_desktop(mode,ddx_desktop_timed ? ddx_desktop_crtc : 0,0x77FF,&result);
         power_video_left=false;
     }
@@ -2302,8 +3061,9 @@ void biosvm_video_state_snapshot(struct biosvm_video_state *out)
 /* f3-20/fx-biosvm2: persistent display ownership for an exclusive client,
  * no guest forwarding. The VGA leases stay claimed between begin and end. */
 /* DOS inventory and mode setting are separate from the desktop driver's
- * filtered X screen. The DDX leaves/restores the desktop once per lease;
- * subsequent DOS modes retain that snapshot and the existing VGA claims. */
+ * filtered X screen. The DDX leaves the desktop once per lease (no restore:
+ * ddx_hand_over) and EnterVT sets it again at the end; DOS modes in between
+ * retain its snapshot and the existing VGA claims. */
 static bool fullscreen_known(uint16_t mode, bool *packed)
 {
     bool standard=mode<=3 || mode==0x0D || mode==0x0E || mode==0x10 || mode==0x11 || mode==0x12 || mode==0x13;
@@ -2329,6 +3089,7 @@ static int fullscreen_call(struct biosvm_regs *r, bool vbe)
     uint64_t io=firmware.stats.insn[V86_IN]+firmware.stats.insn[V86_OUT]+
         firmware.stats.insn[V86_INS]+firmware.stats.insn[V86_OUTS];
     unsigned function=(uint16_t)r->eax;
+    video_tx_count(r,true);
     e=submit(r,ddx_budget<DDX_CALL_MS ? ddx_budget : DDX_CALL_MS,0);
     uint64_t elapsed=deadline_after_ms(0)-begin;
     ddx_budget=elapsed>=ddx_budget ? 0 : ddx_budget-(uint32_t)elapsed;
@@ -2337,6 +3098,28 @@ static int fullscreen_call(struct biosvm_regs *r, bool vbe)
     klog("[biosvm] fullscreen_exec fn=%04x elapsed_ms=%llu io_traps=%llu result=%d",function,elapsed,
         firmware.stats.insn[V86_IN]+firmware.stats.insn[V86_OUT]+
         firmware.stats.insn[V86_INS]+firmware.stats.insn[V86_OUTS]-io,e);
+    /* fx-duke3dperf round 2: which ports the BIOS trapped on (VGA ports are
+     * lent and never trap): virtual PIT/61h delay loops or other devices.
+     * Boot 93: 633 traps in mode 13h's 462 ms, 558 in 4F02h 103h's 1111 ms,
+     * not named. The three most trapped of the call's first VIDEO_PORTS
+     * distinct ports (port, r/w, count; 0000-0: none). */
+    if (elapsed>=100 && video_port_count) {
+        unsigned top[3]={VIDEO_PORTS,VIDEO_PORTS,VIDEO_PORTS};
+        for (unsigned i=0;i<video_port_count;i++)
+            for (unsigned k=0;k<3;k++)
+                if (top[k]==VIDEO_PORTS || video_ports[i].count>video_ports[top[k]].count) {
+                    for (unsigned j=2;j>k;j--) top[j]=top[j-1];
+                    top[k]=i; break;
+                }
+        uint16_t p[3]; char w[3]; uint32_t n[3];
+        for (unsigned k=0;k<3;k++) {
+            bool on=top[k]<VIDEO_PORTS;
+            p[k]=on ? video_ports[top[k]].port : 0; n[k]=on ? video_ports[top[k]].count : 0;
+            w[k]=!on ? '-' : video_ports[top[k]].write ? 'w' : 'r';
+        }
+        klog("[biosvm] fullscreen_ports fn=%04x distinct=%u dropped=%u top=%04x%c%u,%04x%c%u,%04x%c%u",function,
+             video_port_count,video_port_dropped,p[0],w[0],n[0],p[1],w[1],n[1],p[2],w[2],n[2]);
+    }
     int logged=retained ? display_fullscreen_record("bios-return",e) : display_fullscreen_checkpoint("bios-return",e);
     return e ? e : logged;
 }
@@ -2385,6 +3168,112 @@ static int fullscreen_set_mode(uint16_t mode, bool packed, const uint8_t crtc[59
     }
     return e;
 }
+/* fx-duke3dperf round 2: the desktop screen's part of a DOS full-screen
+ * entry. Windows 98 disables the display driver and lets the DOS VM's own
+ * INT 10h set its mode (Windows 3.1 DDK Virtual Device Adaptation Guide:
+ * the VDD saves the VM's video state and the display driver repaints at
+ * the return); the X server's VT switch (VESALeaveVT) instead restores the
+ * console state ScreenInit saved, here the desktop mode itself, with a
+ * 4F04h DL=02h and a second 4F02h of mode 118h that the client's mode set
+ * overwrites in the next call: T23 boot 93 s2, 42 + 457 ms of BIOS time
+ * and 416 ms of panel repair before mode 3. The screen now leaves without
+ * that restore (vesa_ddx_release, no hardware access); the return's
+ * EnterVT sets the desktop mode as before. A screen not initialized yet
+ * (the first entry of a boot: the loader set the boot mode, the boot's
+ * panel sync forgot the driver's screen) still runs ScreenInit, which
+ * takes the desktop snapshot that suspend (VESALeaveVT) and CloseScreen
+ * restore. Returns which: "init", "kept" or "away" (already released). */
+static int ddx_hand_over(const char **screen)
+{
+    struct vesa_ddx_status st;
+    *screen="-";
+    if (ddx_open()) return -V86_EIO;
+    vesa_ddx_status(&st);
+    if (st.state==VESA_DDX_AWAY) { *screen="away"; return 0; }
+    *screen=st.state==VESA_DDX_ACTIVE ? "kept" : "init";
+    int e=st.state==VESA_DDX_ACTIVE ? 0 : ddx_ensure();
+    if (!e && vesa_ddx_release()) e=-V86_EIO;
+    return e;
+}
+/* fx-e500vid containment: the last full-screen entry failed and left the
+ * adapter exactly as the desktop had it: no mode set, state restore or
+ * panel call was issued (video_tx), no port write reached the adapter
+ * (video_io_policy) and no call ran with the native VGA bitmap. The mode in
+ * force is then still the desktop's.
+ * Round 2 (lead decision: the decisive criterion is that the mode in force
+ * can be re-applied through the native path): a failed entry whose every
+ * write is in the journal (undo_note_vga) gets its registers put back by
+ * the kernel itself, newest first (so a CR11 protection bit or a Misc
+ * Output I/O-select change is undone after the registers written under
+ * it), then read back. fullscreen_failed: the last entry failed and its
+ * record has not been consumed. */
+static bool fullscreen_untouched, fullscreen_failed;
+static int undo_replay(void)
+{
+    for (unsigned i=video_undo_count;i--;) {
+        uint16_t port=video_undo[i].port;
+        if (video_undo[i].kind==UNDO_DATA) { outb((uint16_t)(port-1),video_undo[i].index); outb(port,video_undo[i].value); }
+        else outb(port,video_undo[i].value);
+    }
+    bool colour=inb(0x3CC)&1u;
+    int e=0;
+    for (unsigned i=0;i<video_undo_count && !e;i++) {
+        uint16_t port=video_undo[i].port;
+        if (video_undo[i].kind==UNDO_MISC) { if (inb(0x3CC)!=video_undo[i].value) e=-EIO; continue; }
+        if (video_undo[i].kind!=UNDO_DATA || (port==0x3B5 && colour) || (port==0x3D5 && !colour)) continue;
+        outb((uint16_t)(port-1),video_undo[i].index);
+        if (inb(port)!=video_undo[i].value) e=-EIO;
+    }
+    for (unsigned i=video_undo_count;i--;) /* the read-back moved the index registers */
+        if (video_undo[i].kind==UNDO_INDEX) outb(video_undo[i].port,video_undo[i].value);
+    return e;
+}
+/* Every VGA range is free or still held by firmware-video (its leases,
+ * quarantined ones included): nobody else programs the adapter yet. */
+static bool undo_owner_clear(void)
+{
+    return registry_port_free(CIUKI_VGA_MONO_FIRST,CIUKI_VGA_MONO_END,"firmware-video") &&
+           registry_port_free(CIUKI_VGA_COLOR_FIRST,CIUKI_VGA_COLOR_END,"firmware-video");
+}
+/* fx-chromerec Part 8 (review r5 finding 2): claim_video quarantines the
+ * video family for the boot when another owner still holds a VGA range.
+ * A caller that may run beside such an owner (the held DOS session's text
+ * step and its firmware return) asks first and keeps the family usable.
+ * Part 9 (review r6 finding 5): every range claim_video claims, so also the
+ * A0000h-BFFFFh window and, under QEMU, the Bochs DISPI ports 1CEh-1D1h.
+ * undo_owner_clear (the ports only) stays the mode-in-force rule. */
+bool biosvm_video_vga_free(void)
+{
+    return undo_owner_clear() && registry_range_free(RES_MMIO,0xA0000,0xC0000,"firmware-video") &&
+           (!dispi_present() || registry_range_free(RES_PORT,0x1CE,0x1D2,"firmware-video"));
+}
+int biosvm_video_fullscreen_reapply(void)
+{
+    /* Combined round (review VID-1): the same bound as the DOS return
+     * (fx-q3lease item 6). The display calls this right after
+     * biosvm_video_fullscreen_end failed; when a holder never releases the
+     * broker, an unbounded wait here froze the display thread before its
+     * restore() fallback. On timeout the step is skipped and logged. */
+    if (!kmutex_lock_until(&request_mutex,deadline_after_ms(FULLSCREEN_END_LOCK_MS))) {
+        struct task *holder=request_mutex.owner;
+        klog("[biosvm] step=mode_in_force state=broker-timeout error=%d bound_ms=%u holder=%s",
+             -V86_ETIMEDOUT,FULLSCREEN_END_LOCK_MS,holder ? holder->name : "-");
+        return -V86_ETIMEDOUT;
+    }
+    int e=-EIO;
+    const char *how;
+    if (!fullscreen_failed || fullscreen_video) { e=-EINVAL; how="no_failed_entry"; }
+    else if (fullscreen_untouched) { e=0; how="untouched"; }
+    else if (video_undo_why) how=video_undo_why;
+    else if (!undo_owner_clear()) how="vga_owner";
+    else { e=undo_replay(); how=e ? "readback" : "replayed"; }
+    klog("[biosvm] step=mode_in_force writes=%u journal=%u port=%04x reason=%s result=%d",
+         video_hw_writes,video_undo_count,video_undo_why ? video_undo_port : 0,how,e);
+    fullscreen_failed=fullscreen_untouched=false;
+    video_undo_count=0; video_undo_why=0;
+    kmutex_unlock(&request_mutex);
+    return e;
+}
 int biosvm_video_fullscreen_begin(uint16_t mode, uint8_t info[256])
 {
     bool packed;
@@ -2392,23 +3281,37 @@ int biosvm_video_fullscreen_begin(uint16_t mode, uint8_t info[256])
     int e=biosvm_video_prepare();
     if (e) return e;
     kmutex_lock(&request_mutex);
+    const char *screen="-";
+    uint64_t began=g_ticks;
+    memset(&video_tx,0,sizeof(video_tx));
+    video_hw_writes=0; video_native_seen=false; fullscreen_untouched=false; fullscreen_failed=false;
+    video_undo_count=0; video_undo_why=0; video_undo_port=0;
     if (fullscreen_video || video_claimed || family_disabled(BIOS_VIDEO)) { e=-EBUSY; goto done_fs; }
     if ((e=video_owner("fullscreen_begin"))) goto done_fs;
     if ((e=display_fullscreen_checkpoint("video-claim",0))) goto done_fs;
     if ((e=claim_video())) goto done_fs;
+    video_journal=true; /* fx-e500vid round 2: every write of this entry */
     ddx_enter(true,false); ddx_panel_phase="dos-fullscreen";
-    /* Save/leave the desktop for VGA and VBE clients alike. No guest mode
+    /* Leave the desktop for VGA and VBE clients alike. No guest mode
      * becomes a driver screen or overwrites its desktop snapshot. */
-    e=ddx_ensure();
-    if (!e) e=ddx_leave_vt();
+    e=ddx_hand_over(&screen);
     if (!e) {
         e=fullscreen_set_mode(mode,packed,NULL,info);
     }
-    /* Driver initialization/VT leave can touch hardware too. Retain the
-     * same claims for rollback after any recoverable entry failure. */
+    /* Driver initialization can touch hardware too. Retain the same
+     * claims for rollback after any recoverable entry failure. */
     fullscreen_video=!family_disabled(BIOS_VIDEO);
     ddx_leave();
     if (!fullscreen_video && !family_disabled(BIOS_VIDEO) && release_video()) e=-V86_EIO;
+    if (video_native_seen) undo_lose(0,"native");
+    video_journal=false;
+    fullscreen_untouched=e && !video_tx.desktop_sets && !video_tx.client_sets && !video_tx.panel &&
+        !video_hw_writes && !video_native_seen;
+    fullscreen_failed=e!=0;
+    klog("[biosvm] fullscreen_begin mode=%x screen=%s ms=%llu bios_calls=%u desktop_sets=%u panel_calls=%u client_sets=%u panel_bios=%s result=%d port_writes=%u untouched=%u journal=%u reapply=%s",
+         mode,screen,g_ticks-began,video_tx.calls,video_tx.desktop_sets,video_tx.panel,video_tx.client_sets,
+         panel_bios_dark ? "dark" : "asked",e,video_hw_writes,(unsigned)fullscreen_untouched,video_undo_count,
+         video_undo_why ? video_undo_why : "yes");
 done_fs:
     kmutex_unlock(&request_mutex);
     return e;
@@ -2563,12 +3466,21 @@ int biosvm_xddx_quarantine(const struct xddx_bios_lease *lease)
 }
 static int biosvm_xddx_call(const struct xddx_bios_lease *lease,struct biosvm_regs *r,void *data,unsigned bytes)
 {
+    uint64_t requested=firmware_clock_us();
+    if (lease && lease->cost) *lease->cost=(struct xddx_bios_cost){0};
     if (!xddx_bios_request(r,bytes) || (bytes && !data) || !g_current ||
         g_current==vm_thread || !(read_eflags()&V86_IF) || !initialized ||
         !xddx_leases_valid(lease)) return -EINVAL;
     uint64_t now=deadline_after_ms(0);
     if (lease->deadline_ms<=now || lease->deadline_ms-now>5000) return -V86_ETIMEDOUT;
-    if (!kmutex_lock_until(&request_mutex,lease->deadline_ms)) return -V86_ETIMEDOUT;
+    if (!kmutex_lock_until(&request_mutex,lease->deadline_ms)) {
+        if (lease->cost) {
+            lease->cost->wall_us=meter_u32(firmware_clock_us()-requested);
+            lease->cost->queue_us=lease->cost->wall_us;
+        }
+        return -V86_ETIMEDOUT;
+    }
+    uint32_t queue_us=meter_u32(firmware_clock_us()-requested);
     int e=-V86_EIO;
     if (fullscreen_video || video_claimed || video_active || family_disabled(BIOS_VIDEO) ||
         video_recovering || !xddx_leases_valid(lease)) goto xddx_done;
@@ -2589,7 +3501,11 @@ static int biosvm_xddx_call(const struct xddx_bios_lease *lease,struct biosvm_re
         uint64_t left=lease->deadline_ms-now;
         executed=true;ddx_budget=(uint32_t)(left>2000 ? 2000 : left);
         struct xddx_regs x={.num=call.interrupt,.ax=call.eax,.bx=call.ebx,.cx=call.ecx,.dx=call.edx,.si=call.esi,.di=call.edi,.es=call.es};
+        /* fx-biosfast: the leased VGA ports run natively for this call
+         * (xddx_native_io), and its cost is metered for the caller. */
+        xddx_native_io=true; video_meter_begin();
         e=ddx_int10(NULL,&x);
+        video_meter_end(lease->cost); xddx_native_io=false;
         call.eax=x.ax;call.ebx=x.bx;call.ecx=x.cx;call.edx=x.dx;call.esi=x.si;call.edi=x.di;call.es=x.es;
     }
     ddx_leave();
@@ -2619,6 +3535,10 @@ static int biosvm_xddx_call(const struct xddx_bios_lease *lease,struct biosvm_re
         for (unsigned i=0;i<XDDX_BIOS_LEASES;i++) registry_quarantine(lease->handles[i],lease->generations[i]);
     }
 xddx_done:
+    if (lease->cost) {
+        lease->cost->wall_us=meter_u32(firmware_clock_us()-requested);
+        lease->cost->queue_us=queue_us;
+    }
     kmutex_unlock(&request_mutex);
     return e;
 }
@@ -2636,6 +3556,29 @@ static int ddx_borrowed_int10(void *ctx,struct xddx_regs *x)
 { return ddx_borrowed_data(ctx,x,NULL,0); }
 void biosvm_xddx_services(const struct xddx_bios_lease *lease,struct xddx_services *out)
 { *out=(struct xddx_services){.ctx=(void *)lease,.int10=ddx_borrowed_int10,.int10_data=ddx_borrowed_data}; }
+
+/* Native VBEExtendedInit/vbeDoEDID use a retained real-mode page. Marshal
+ * only their read-only queries through the normalized borrowed broker;
+ * firmware pointers are never exposed to the DDX. */
+static void *ddx_ddc_page(void *ctx,uint32_t linear,unsigned bytes)
+{
+    (void)ctx;
+    if (!bytes || bytes>PAGE_SIZE || linear<BIOSVM_VIDEO_STATE || linear>=BIOSVM_VIDEO_STATE+DDX_PAGES*PAGE_SIZE ||
+        (linear&4095) || !(ddx_pages&(1u<<((linear-BIOSVM_VIDEO_STATE)/PAGE_SIZE)))) return NULL;
+    return P2V(linear);
+}
+static int ddx_ddc_int10(void *ctx,struct xddx_regs *x)
+{ return xddx_ddc_broker(ctx,x,ddx_borrowed_data,ddx_ddc_page); }
+static const void *ddx_ddc_view(void *ctx,uint32_t linear)
+{
+    const uint8_t *base=ddx_ddc_page(ctx,linear&~4095u,PAGE_SIZE);
+    return base ? base+(linear&4095u) : NULL;
+}
+void biosvm_xddx_ddc_services(const struct xddx_bios_lease *lease,struct xddx_services *out)
+{
+    *out=(struct xddx_services){.ctx=(void *)lease,.int10=ddx_ddc_int10,
+        .real_alloc=ddx_real_alloc,.real_free=ddx_real_free,.real_view=ddx_ddc_view};
+}
 
 /* Return to the desktop through VESAEnterVT after the client lease. */
 int biosvm_video_fullscreen_end(uint16_t mode, uint8_t info[256])
@@ -2659,12 +3602,28 @@ int biosvm_video_fullscreen_end(uint16_t mode, uint8_t info[256])
     memset(&fullscreen_window,0,sizeof(fullscreen_window));
     bool recovery=video_recovering;
     struct vesa_ddx_result result;
+    uint64_t began=g_ticks;
+    /* Combined round (review VID-2): a failed entry that left the family
+     * enabled is followed by this BIOS desktop mode set (EnterVT), whose
+     * writes are not journaled. From here on the entry's journal no longer
+     * describes the adapter and the "untouched" verdict no longer holds: a
+     * replay could read back the standard registers and report a verified
+     * mode in force over the return's own writes, skipping the display's
+     * mediated restore() fallback. Refuse that replay (reason=end). */
+    if (fullscreen_failed) {
+        fullscreen_untouched=false;
+        if (!video_undo_why) { video_undo_why="end"; video_undo_port=0; }
+    }
+    memset(&video_tx,0,sizeof(video_tx));
     ddx_enter(true,true); ddx_panel_phase="dos-return";
     e=ddx_desktop(mode,ddx_desktop_timed && mode==ddx_desktop_mode ? ddx_desktop_crtc : 0,0x7FFF,&result);
     if (!e) memcpy(info,result.info,256);
     ddx_leave();
     fullscreen_video=false;
     e=video_finish(e,recovery);
+    /* fx-duke3dperf round 2: the return's firmware work (EnterVT: one 4F02h). */
+    klog("[biosvm] fullscreen_end mode=%x ms=%llu bios_calls=%u desktop_sets=%u panel_calls=%u panel_bios=%s result=%d",
+         mode,g_ticks-began,video_tx.calls,video_tx.desktop_sets,video_tx.panel,panel_bios_dark ? "dark" : "asked",e);
 done_restore:
     kmutex_unlock(&request_mutex);
     return e;

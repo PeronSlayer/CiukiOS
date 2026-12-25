@@ -5,6 +5,7 @@
  * The model kernel evaluates the zone rule with src/kernel/lib/tzrule.c.
  * usage: datetime_control_test portrait.xrgb renders-dir
  * SPDX-License-Identifier: MIT */
+#include "present_stub.h"
 #include "control.h"
 #include "acc_test.h"
 #include <ciuki/tzrule.h>
@@ -82,6 +83,29 @@ static void type_time(const char *s)
     struct du_widget *w = du_get(&ui, 1607); assert(w && w->kind == DU_EDIT);
     du_set_text(w, s); du_post(&ui, DU_EV_CHANGE, 1607, 0);
 }
+static void regional_calendar(void)
+{
+    struct regional saved=app.cfg.regional;
+    static const char *const heads[]={"Su","Mo","Tu","We","Th","Fr","Sa"};
+    for(unsigned first=0;first<7;first++) {
+        reg_defaults(&app.cfg.regional,first==0); /* Italian Monday, US Sunday. */
+        app.cfg.regional.value[REG_FIRSTDAY][0]=(char)('0'+first);
+        du_invalidate(&ui,(struct du_rect){0,0,CP_WIDTH,CP_HEIGHT});du_render(&ui);
+        uint32_t expected[32*14];struct du_canvas canvas={.pixels=expected,.width=32,.height=14,.clip={0,0,32,14}};
+        du_fill(&canvas,canvas.clip,DU_SELECT);
+        const char *head=heads[(first+1)%7];
+        du_text(&canvas,(32-du_text_width(head))/2,4,head,DU_SELECT_INK);
+        for(int y=0;y<14;y++)assert(!memcmp(expected+y*32,pixels+(90+y)*CP_WIDTH+36,32*4));
+        int lead=(3+7-(int)(first+1)%7)%7; /* July 1 2026 is Wednesday. */
+        at_click(&ui,36+lead*32+16,106+11);assert(app.dt_day==1);
+        at_click(&ui,36+(lead+14)%7*32+16,106+(lead+14)/7*22+11);assert(app.dt_day==15);
+        /* Blank cells before day 1 are inert. */
+        if(lead){at_click(&ui,36+16,106+11);assert(app.dt_day==15);}
+    }
+    app.cfg.regional=saved;app.dt_day=1;app.dt_date_dirty=0;
+    du_invalidate(&ui,(struct du_rect){0,0,CP_WIDTH,CP_HEIGHT});
+    puts("PASS regional calendar: all seven week starts, heading pixels and matching day/blank hit tests; Italian Monday, US Sunday");
+}
 
 int main(int argc, char **argv)
 {
@@ -101,6 +125,7 @@ int main(int argc, char **argv)
     assert(strstr(app.clock_line, "12:00") && app.dt_year == 2026 && app.dt_month == 7 && app.dt_day == 1);
     assert(du_get(&ui, 1610)->disabled); /* Apply becomes available after an edit. */
     render(renders, "control-datetime-date");
+    regional_calendar();cp_open(&app,CP_DATETIME);
     /* A second later the clock follows; an unedited time edit follows too. */
     utc++; cp_tick(&app);
     assert(!strcmp(label(1607), "12:00:01"));

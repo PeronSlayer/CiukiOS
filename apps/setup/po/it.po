@@ -10,7 +10,7 @@ msgstr ""
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
 #: apps/setup/app.c
-msgid "Licence files and origin mapping (INDEX.TXT)"
+msgid "License files and origin mapping (INDEX.TXT)"
 msgstr "File di licenza e corrispondenza delle origini (INDEX.TXT)"
 
 #: apps/setup/app.c
@@ -215,6 +215,18 @@ msgid "CiukiOS is not installed. Nothing has been written to the disk.\n\nExit S
 msgstr "CiukiOS non è installato. Sul disco non è stato scritto nulla.\n\nUscire dall'installazione e riavviare il computer?"
 
 #: apps/setup/app.c
+msgid "Finalising the ZIP. Esc cancels."
+msgstr "Completamento dello ZIP. Esc annulla."
+
+#: apps/setup/app.c
+msgid "Syncing the ZIP. Keep the medium connected. Cancel stops saving."
+msgstr "Sincronizzazione dello ZIP. Lascia collegato il supporto. Annulla interrompe il salvataggio."
+
+#: apps/setup/app.c
+msgid "Publishing CIUKILOG.ZIP. Keep the medium connected."
+msgstr "Pubblicazione di CIUKILOG.ZIP. Lascia collegato il supporto."
+
+#: apps/setup/app.c
 #, c-format
 msgid "Saving CIUKILOG.ZIP on the USB drive: %u%%. Esc cancels."
 msgstr "Salvataggio di CIUKILOG.ZIP sull'unità USB: %u%%. Esc annulla."
@@ -225,30 +237,34 @@ msgid "Collecting logs: %u%%, part %u of %u. Esc cancels."
 msgstr "Raccolta dei registri: %u%%, parte %u di %u. Esc annulla."
 
 #: apps/setup/app.c
-msgid "Preparing the log collection..."
-msgstr "Preparazione della raccolta dei registri..."
+#, c-format
+msgid "\n\nOpen %s; the report page is linked there. Upload the ZIP by hand through the form, with a description of the problem. You can use another computer with Internet access. Only the checked box in this window allows sending."
+msgstr "\n\nAprire %s: contiene il collegamento alla pagina delle segnalazioni. Inviare lo ZIP tramite il modulo, con una descrizione del problema. È possibile usare un altro computer con accesso a Internet. Solo la casella selezionata in questa finestra consente l’invio."
 
 #: apps/setup/app.c apps/setup/pages.c
 msgid "Collect logs to USB"
 msgstr "Raccogli registri su USB"
 
 #: apps/setup/app.c
+msgid "Sending the saved ZIP to ciukios.com... Cancel stops the upload."
+msgstr "Invio dello ZIP salvato a ciukios.com... Annulla interrompe l’invio."
+
+#: apps/setup/app.c
+msgid "Preparing the log collection..."
+msgstr "Preparazione della raccolta dei registri..."
+
+#: apps/setup/app.c
 #, c-format
-msgid "CIUKILOG.ZIP will hold the logs of the installed system, its hardware report and Setup's records. User and computer names, addresses, file names in user folders and anything typed are removed first. Nothing is sent anywhere.\n\nEstimated size: about %u KB (at most %u KB) on %c:.\n\nCollect the logs now?"
-msgstr "CIUKILOG.ZIP conterrà i registri del sistema installato, il suo rapporto hardware e i registri dell'installazione. Prima vengono rimossi nomi di utenti e computer, indirizzi, nomi dei file nelle cartelle degli utenti e tutto ciò che è stato digitato. Nulla viene inviato.\n\nDimensione prevista: circa %u KB (al massimo %u KB) su %c:.\n\nRaccogliere i registri ora?"
+msgid "CIUKILOG.ZIP will hold the logs of the installed system, its hardware report and Setup's records. User and computer names, addresses, file names in user folders and anything typed are removed first. Only the checked box in this window allows sending the scrubbed ZIP and your description to ciukios.com.\n\nEstimated size: about %u KB (at most %u KB) on %c:.\n\nCollect the logs now?"
+msgstr "CIUKILOG.ZIP conterrà i registri del sistema installato, il rapporto hardware e i registri di Setup. Nomi di utenti e computer, indirizzi, nomi di file nelle cartelle utente e testo digitato sono rimossi prima del salvataggio. Solo la casella selezionata in questa finestra consente l’invio dello ZIP filtrato e della descrizione a ciukios.com.\n\nDimensione stimata: circa %u KB (al massimo %u KB) su %c:.\n\nRaccogliere i registri ora?"
 
 #: apps/setup/app.c
 msgid "Collect"
 msgstr "Raccogli"
 
 #: apps/setup/app.c apps/setup/rescue.c
-msgid "Collection cancelled: nothing was saved on the USB drive."
+msgid "Collection canceled: nothing was saved on the USB drive."
 msgstr "Raccolta annullata: sull'unità USB non è stato salvato nulla."
-
-#: apps/setup/app.c
-#, c-format
-msgid "\n\nOpen %s; the report page is linked there. Upload the ZIP by hand through the form, with a description of the problem. You can use another computer with Internet access. Nothing is sent automatically."
-msgstr "\n\nAprire %s e seguire il link alla pagina delle segnalazioni. Caricare lo ZIP di persona tramite il modulo, con una descrizione del problema. Si può usare un altro computer con accesso a Internet. Nulla viene inviato automaticamente."
 
 #: apps/setup/app.c
 msgid "Cancel installation"
@@ -351,7 +367,7 @@ msgid "The disk has changed"
 msgstr "Il disco è cambiato"
 
 #: apps/setup/catalog.c
-msgid "Setup was cancelled"
+msgid "Setup was canceled"
 msgstr "Installazione annullata"
 
 #: apps/setup/catalog.c
@@ -399,7 +415,7 @@ msgid "The check of the new system volume found errors."
 msgstr "La verifica del nuovo volume di sistema ha rilevato errori."
 
 #: apps/setup/catalog.c
-msgid "Setup was cancelled before the installation was complete."
+msgid "Setup was canceled before the installation was complete."
 msgstr "L'installazione è stata annullata prima del completamento."
 
 #: apps/setup/catalog.c
@@ -412,11 +428,11 @@ msgstr "L'installazione si è interrotta per un errore interno."
 
 #: apps/setup/catalog.c
 msgid "(GMT-12:00) International Date Line West"
-msgstr "(GMT-12:00) Linea cambiamento data occidentale"
+msgstr "(GMT-12:00) Eniwetok, Kwajalein"
 
 #: apps/setup/catalog.c
 msgid "(GMT-11:00) Midway Island, Samoa"
-msgstr "(GMT-11:00) Isole Midway, Samoa"
+msgstr "(GMT-11:00) Is. Midway, Samoa"
 
 #: apps/setup/catalog.c
 msgid "(GMT-10:00) Hawaii"
@@ -432,7 +448,7 @@ msgstr "(GMT-09:00) Alaska"
 
 #: apps/setup/catalog.c
 msgid "(GMT-08:00) Pacific Time (US and Canada)"
-msgstr "(GMT-08:00) Ora del Pacifico (USA e Canada)"
+msgstr "(GMT-08:00) Pacifico (USA e Canada)"
 
 #: apps/setup/catalog.c
 msgid "(GMT-07:00) Arizona"
@@ -440,11 +456,11 @@ msgstr "(GMT-07:00) Arizona"
 
 #: apps/setup/catalog.c
 msgid "(GMT-07:00) Mountain Time (US and Canada)"
-msgstr "(GMT-07:00) Ora Mountain (USA e Canada)"
+msgstr "(GMT-07:00) Fuso occ. (USA e Canada)"
 
 #: apps/setup/catalog.c
 msgid "(GMT-06:00) Central Time (US and Canada)"
-msgstr "(GMT-06:00) Ora centrale (USA e Canada)"
+msgstr "(GMT-06:00) Fuso cen. (USA e Canada)"
 
 #: apps/setup/catalog.c
 msgid "(GMT-06:00) Mexico City"
@@ -456,15 +472,15 @@ msgstr "(GMT-06:00) Saskatchewan"
 
 #: apps/setup/catalog.c
 msgid "(GMT-05:00) Eastern Time (US and Canada)"
-msgstr "(GMT-05:00) Ora orientale (USA e Canada)"
+msgstr "(GMT-05:00) Fuso or. (USA e Canada)"
 
 #: apps/setup/catalog.c
 msgid "(GMT-05:00) Bogota, Lima, Quito"
-msgstr "(GMT-05:00) Bogotá, Lima, Quito"
+msgstr "(GMT-05:00) Bogotà, Lima, Quito"
 
 #: apps/setup/catalog.c
 msgid "(GMT-04:00) Atlantic Time (Canada)"
-msgstr "(GMT-04:00) Ora atlantica (Canada)"
+msgstr "(GMT-04:00) Atlantico (Canada)"
 
 #: apps/setup/catalog.c
 msgid "(GMT-04:00) Caracas, La Paz"
@@ -484,7 +500,7 @@ msgstr "(GMT-03:00) Buenos Aires"
 
 #: apps/setup/catalog.c
 msgid "(GMT-02:00) Mid-Atlantic"
-msgstr "(GMT-02:00) Medio Atlantico"
+msgstr "(GMT-02:00) Medioatlantico"
 
 #: apps/setup/catalog.c
 msgid "(GMT-01:00) Azores"
@@ -492,7 +508,7 @@ msgstr "(GMT-01:00) Azzorre"
 
 #: apps/setup/catalog.c
 msgid "(GMT-01:00) Cape Verde Islands"
-msgstr "(GMT-01:00) Isole di Capo Verde"
+msgstr "(GMT-01:00) Is. di Capo Verde"
 
 #: apps/setup/catalog.c
 msgid "(GMT) Coordinated Universal Time"
@@ -500,7 +516,7 @@ msgstr "(GMT) Ora universale coordinata"
 
 #: apps/setup/catalog.c
 msgid "(GMT) Dublin, Edinburgh, Lisbon, London"
-msgstr "(GMT) Dublino, Edimburgo, Lisbona, Londra"
+msgstr "(GMT) Ora di Greenwich; Dublino, Edimburgo, Lisbona, Londra"
 
 #: apps/setup/catalog.c
 msgid "(GMT+01:00) Amsterdam, Berlin, Bern, Rome, Stockholm, Vienna"
@@ -520,11 +536,11 @@ msgstr "(GMT+02:00) Atene, Bucarest"
 
 #: apps/setup/catalog.c
 msgid "(GMT+02:00) Helsinki, Kyiv, Riga, Sofia, Tallinn, Vilnius"
-msgstr "(GMT+02:00) Helsinki, Kiev, Riga, Sofia, Tallinn, Vilnius"
+msgstr "(GMT+02:00) Helsinki, Kiev, Riga, Sofia, Tallinn, Vilna"
 
 #: apps/setup/catalog.c
 msgid "(GMT+02:00) Cairo"
-msgstr "(GMT+02:00) Il Cairo"
+msgstr "(GMT+02:00) Cairo"
 
 #: apps/setup/catalog.c
 msgid "(GMT+02:00) Jerusalem"
@@ -536,7 +552,7 @@ msgstr "(GMT+02:00) Harare, Pretoria"
 
 #: apps/setup/catalog.c
 msgid "(GMT+03:00) Moscow, St. Petersburg"
-msgstr "(GMT+03:00) Mosca, San Pietroburgo"
+msgstr "(GMT+03:00) Mosca, S. Pietroburgo"
 
 #: apps/setup/catalog.c
 msgid "(GMT+03:00) Istanbul"
@@ -552,7 +568,7 @@ msgstr "(GMT+03:30) Teheran"
 
 #: apps/setup/catalog.c
 msgid "(GMT+04:00) Abu Dhabi, Muscat"
-msgstr "(GMT+04:00) Abu Dhabi, Mascate"
+msgstr "(GMT+04:00) Abu Dhabi, Muscat"
 
 #: apps/setup/catalog.c
 msgid "(GMT+04:00) Baku"
@@ -572,7 +588,7 @@ msgstr "(GMT+05:00) Tashkent"
 
 #: apps/setup/catalog.c
 msgid "(GMT+05:30) Chennai, Kolkata, Mumbai, New Delhi"
-msgstr "(GMT+05:30) Chennai, Calcutta, Mumbai, Nuova Delhi"
+msgstr "(GMT+05:30) Bombay, Calcutta, Madras, Delhi"
 
 #: apps/setup/catalog.c
 msgid "(GMT+05:45) Kathmandu"
@@ -592,7 +608,7 @@ msgstr "(GMT+07:00) Bangkok, Hanoi, Giacarta"
 
 #: apps/setup/catalog.c
 msgid "(GMT+08:00) Beijing, Chongqing, Hong Kong, Urumqi"
-msgstr "(GMT+08:00) Pechino, Chongqing, Hong Kong, Urumqi"
+msgstr "(GMT+08:00) Pechino, Chongqing, Hong Kong, Urumchi"
 
 #: apps/setup/catalog.c
 msgid "(GMT+08:00) Kuala Lumpur, Singapore"
@@ -608,7 +624,7 @@ msgstr "(GMT+09:00) Osaka, Sapporo, Tokyo"
 
 #: apps/setup/catalog.c
 msgid "(GMT+09:00) Seoul"
-msgstr "(GMT+09:00) Seul"
+msgstr "(GMT+09:00) Seoul"
 
 #: apps/setup/catalog.c
 msgid "(GMT+09:30) Adelaide"
@@ -632,7 +648,7 @@ msgstr "(GMT+10:00) Guam, Port Moresby"
 
 #: apps/setup/catalog.c
 msgid "(GMT+11:00) Solomon Is., New Caledonia"
-msgstr "(GMT+11:00) Isole Salomone, Nuova Caledonia"
+msgstr "(GMT+11:00) Is. Salomone, Nuova Caledonia"
 
 #: apps/setup/catalog.c
 msgid "(GMT+12:00) Auckland, Wellington"
@@ -649,6 +665,46 @@ msgstr "(GMT+13:00) Nuku'alofa"
 #: apps/setup/catalog.c
 msgid "(GMT+14:00) Kiritimati Island"
 msgstr "(GMT+14:00) Isola Kiritimati"
+
+#: apps/setup/hw.c
+msgid "no ATA disk in this slot"
+msgstr "nessun disco ATA in questa posizione"
+
+#: apps/setup/hw.c
+msgid "reserved refusal"
+msgstr "rifiuto riservato"
+
+#: apps/setup/hw.c
+msgid "unsafe controller or RAID member"
+msgstr "controller non sicuro o membro di un RAID"
+
+#: apps/setup/hw.c
+msgid "sectors are not 512 bytes"
+msgstr "i settori non sono di 512 byte"
+
+#: apps/setup/hw.c
+msgid "smaller than 1 GB"
+msgstr "più piccolo di 1 GB"
+
+#: apps/setup/hw.c
+msgid "GPT (non-MBR) partition scheme"
+msgstr "schema di partizioni GPT (non MBR)"
+
+#: apps/setup/hw.c
+msgid "disk overlay software installed"
+msgstr "software di overlay del disco installato"
+
+#: apps/setup/hw.c
+msgid "sector 0 cannot be read"
+msgstr "impossibile leggere il settore 0"
+
+#: apps/setup/hw.c
+msgid "the disk cannot confirm writes"
+msgstr "il disco non conferma le scritture"
+
+#: apps/setup/hw.c
+msgid "Setup cannot install on this disk."
+msgstr "Impossibile installare CiukiOS su questo disco."
 
 #: apps/setup/hw.c
 msgid "Processor"
@@ -685,23 +741,23 @@ msgid "Hard disk"
 msgstr "Disco rigido"
 
 #: apps/setup/hw.c
-msgid "No hard disk on ATA 0:0 (primary master). This Beta installs only to that disk."
-msgstr "Nessun disco rigido su ATA 0:0 (master primario). Questa Beta si installa solo su quel disco."
+msgid "No supported installation hard disk was found."
+msgstr "Non è stato trovato un disco rigido supportato per l’installazione."
 
 #: apps/setup/hw.c
 #, c-format
-msgid "ATA 0:0 %s, %s: %s"
-msgstr "ATA 0:0 %s, %s: %s"
+msgid "Selected disk %s, %s: %s"
+msgstr "Disco selezionato %s, %s: %s"
 
 #: apps/setup/hw.c
 #, c-format
-msgid "ATA 0:0 %s, %s%s%s; CiukiOS uses the first 128 GB"
-msgstr "ATA 0:0 %s, %s%s%s; CiukiOS usa i primi 128 GB"
+msgid "Selected disk %s, %s%s%s; CiukiOS uses the first 128 GB"
+msgstr "Disco selezionato %s, %s%s%s; CiukiOS usa i primi 128 GB"
 
 #: apps/setup/hw.c
 #, c-format
-msgid "ATA 0:0 %s, %s%s%s"
-msgstr "ATA 0:0 %s, %s%s%s"
+msgid "Selected disk %s, %s%s%s"
+msgstr "Disco selezionato %s, %s%s%s"
 
 #: apps/setup/hw.c
 msgid "CD-ROM"
@@ -718,11 +774,11 @@ msgstr "Nessuna unità ATAPI con il CD di installazione di CiukiOS trovata."
 
 #: apps/setup/hw.c
 msgid "Display"
-msgstr "Schermo"
+msgstr "Scheda video"
 
 #: apps/setup/hw.c
 #, c-format
-msgid "%.60s, %ux%ux%u: Setup needs a VBE 2.0 linear frame buffer of at least 640x480 with 15-bit colour"
+msgid "%.60s, %ux%ux%u: Setup needs a VBE 2.0 linear frame buffer of at least 640x480 with 15-bit color"
 msgstr "%.60s, %ux%ux%u: l'installazione richiede un frame buffer lineare VBE 2.0 di almeno 640x480 a 15 bit di colore"
 
 #: apps/setup/hw.c
@@ -802,7 +858,7 @@ msgid "Welcome"
 msgstr "Benvenuto"
 
 #: apps/setup/pages.c
-msgid "Licence"
+msgid "License"
 msgstr "Licenza"
 
 #: apps/setup/pages.c
@@ -834,7 +890,7 @@ msgid "Setup log kept in memory until installation"
 msgstr "Registro dell'installazione in memoria fino alla copia"
 
 #: apps/setup/pages.c
-msgid "Cancelling now leaves the disk unbootable; Setup can be restarted from the CD."
+msgid "Canceling now leaves the disk unbootable; Setup can be restarted from the CD."
 msgstr "Annullando ora il disco non sarà avviabile; l'installazione può essere riavviata dal CD."
 
 #: apps/setup/pages.c
@@ -871,11 +927,11 @@ msgid "Before you begin\n· Back up any data on the destination disk.\n· Conn
 msgstr "Prima di iniziare\n· Eseguire il backup dei dati del disco di destinazione.\n· Collegare il cavo di rete per il gioco in LAN e Internet.\n· Lasciare il CD nell'unità finché non viene chiesto di rimuoverlo."
 
 #: apps/setup/pages.c
-msgid "Licence agreements"
+msgid "License agreements"
 msgstr "Contratti di licenza"
 
 #: apps/setup/pages.c
-msgid "CiukiOS is free software. Read the licences of the system and of the bundled components; Setup installs the full texts in \\System\\Licenses."
+msgid "CiukiOS is free software. Read the licenses of the system and of the bundled components; Setup installs the full texts in \\System\\Licenses."
 msgstr "CiukiOS è software libero. Leggere le licenze del sistema e dei componenti inclusi; i testi completi vengono installati in \\System\\Licenses."
 
 #: apps/setup/pages.c
@@ -899,7 +955,7 @@ msgid "Reused Wine DLLs — LGPL v2.1 or later · jitterentropy — BSD-3-Clause
 msgstr "DLL di Wine riutilizzate — LGPL v2.1 o successiva · jitterentropy — BSD-3-Clause"
 
 #: apps/setup/pages.c
-msgid "Shareware games: DOOM, Quake, Wolfenstein 3D — unchanged shareware packages; see each VENDOR.DOC / licence file."
+msgid "Shareware games: DOOM, Quake, Wolfenstein 3D — unchanged shareware packages; see each VENDOR.DOC / license file."
 msgstr "Giochi shareware: DOOM, Quake, Wolfenstein 3D — pacchetti shareware invariati; vedere il file VENDOR.DOC o di licenza di ciascuno."
 
 #: apps/setup/pages.c
@@ -915,7 +971,7 @@ msgid "Full texts (select a document and press Enter):"
 msgstr "Testi completi (selezionare un documento e premere Invio):"
 
 #: apps/setup/pages.c
-msgid "I have read the licences and accept them."
+msgid "I have read the licenses and accept them."
 msgstr "Ho letto le licenze e le accetto."
 
 #: apps/setup/pages.c
@@ -943,6 +999,10 @@ msgid "Advanced: choose or create a partition, keep NTFS read-only volumes —
 msgstr "Avanzate: scegliere o creare una partizione, mantenere i volumi NTFS in sola lettura — Non disponibile in questa Beta"
 
 #: apps/setup/pages.c
+msgid "Everything on this disk will be erased, including every partition and volume listed below."
+msgstr "Tutto il contenuto del disco verrà cancellato, comprese tutte le partizioni e i volumi elencati di seguito."
+
+#: apps/setup/pages.c
 msgid "A previous installation did not complete."
 msgstr "Un'installazione precedente non è stata completata."
 
@@ -956,7 +1016,7 @@ msgstr "Il sistema viene sempre installato. Tutto il resto può essere aggiunto 
 
 #: apps/setup/pages.c
 msgid "Restore defaults"
-msgstr "Ripristina predefiniti"
+msgstr "Ripristina impostazioni predefinite"
 
 #: apps/setup/pages.c
 msgid "The computer name identifies this PC to the other players on the LAN. The keyboard layout and clock apply to the whole system."
@@ -1135,20 +1195,20 @@ msgid "Exit"
 msgstr "Esci"
 
 #: apps/setup/pages.c
-msgid "Setup installs CiukiOS on ATA disk 0 (the primary master hard disk). Use Tab and Shift+Tab to move, Enter for the highlighted button, Esc to go back, F3 to exit and F10 for the primary action."
-msgstr "CiukiOS viene installato sul disco ATA 0 (il disco rigido master primario). Usare TAB e MAIUSC+TAB per spostarsi, INVIO per il pulsante evidenziato, ESC per tornare indietro, F3 per uscire e F10 per l'azione principale."
+msgid "Setup installs CiukiOS on the selected hard disk. Use Tab and Shift+Tab to move, Enter for the highlighted button, Esc to go back, F3 to exit and F10 for the primary action."
+msgstr "CiukiOS viene installato sul disco rigido selezionato. Usare TAB e MAIUSC+TAB per spostarsi, INVIO per il pulsante evidenziato, ESC per tornare indietro, F3 per uscire e F10 per l'azione principale."
 
 #: apps/setup/pages.c
-msgid "Use the arrow keys to scroll the licences and Enter to read a full text. Select the check box with Space to accept the licences; Setup continues only after you accept them."
+msgid "Use the arrow keys to scroll the licenses and Enter to read a full text. Select the check box with Space to accept the licenses; Setup continues only after you accept them."
 msgstr "Usare i tasti di direzione per scorrere le licenze e INVIO per leggere un testo completo. Selezionare la casella di controllo con la BARRA SPAZIATRICE per accettare le licenze; l'installazione prosegue solo dopo l'accettazione."
 
 #: apps/setup/pages.c
-msgid "A warning means the device works with a fallback. Setup stops only when the display, ATA disk 0, the CD drive or the disk itself cannot be used. The report can be saved to a USB drive."
-msgstr "Un avviso indica che la periferica funziona con una soluzione alternativa. L'installazione si ferma solo se non è possibile usare lo schermo, il disco ATA 0, l'unità CD o il disco stesso. Il rapporto può essere salvato su un'unità USB."
+msgid "A warning means the device works with a fallback. Setup stops only when the display, the selected disk, the CD drive or the disk itself cannot be used. The report can be saved to a USB drive."
+msgstr "Un avviso indica che la periferica funziona con una soluzione alternativa. L'installazione si ferma solo se non è possibile usare lo schermo, il disco selezionato, l'unità CD o il disco stesso. Il rapporto può essere salvato su un'unità USB."
 
 #: apps/setup/pages.c
-msgid "This Beta installs only on the whole of ATA disk 0: every partition on it is erased. Nothing is written until you choose Install on the summary page."
-msgstr "Questa Beta si installa solo sull'intero disco ATA 0: tutte le sue partizioni vengono cancellate. Non viene scritto nulla finché non si sceglie Installa nella pagina di riepilogo."
+msgid "This Beta installs only on the whole of the selected disk: every partition on it is erased. Nothing is written until you choose Install on the summary page."
+msgstr "Questa Beta si installa solo sull'intero disco selezionato: tutte le sue partizioni vengono cancellate. Non viene scritto nulla finché non si sceglie Installa nella pagina di riepilogo."
 
 #: apps/setup/pages.c
 msgid "Select components with Space. The games need the DOS personality. Sizes include the space the FAT32 file system needs."
@@ -1175,8 +1235,8 @@ msgid "Choose Automatic (DHCP) when a router assigns addresses. Choose Manual fo
 msgstr "Scegliere Automatica (DHCP) se gli indirizzi sono assegnati da un router. Scegliere Manuale per un cavo incrociato o uno switch senza router; gateway e server DNS possono restare vuoti."
 
 #: apps/setup/pages.c
-msgid "Install erases ATA disk 0 and installs CiukiOS. Back returns to the previous pages; nothing has been written yet."
-msgstr "Installa cancella il disco ATA 0 e installa CiukiOS. Indietro torna alle pagine precedenti; non è stato ancora scritto nulla."
+msgid "Install erases the selected disk and installs CiukiOS. Back returns to the previous pages; nothing has been written yet."
+msgstr "Installa cancella il disco selezionato e installa CiukiOS. Indietro torna alle pagine precedenti; non è stato ancora scritto nulla."
 
 #: apps/setup/pages.c
 msgid "Setup is copying the files. Cancel stops at the next safe point and leaves the disk unbootable; restart Setup from the CD to install again."
@@ -1188,8 +1248,8 @@ msgstr "Rimuovere il CD e riavviare. Il primo avvio completa la configurazione d
 
 #: apps/setup/pages.c
 #, c-format
-msgid "The rescue console reads the disks without writing to them. Collect logs to USB shows the size, then saves CIUKILOG.ZIP on the first USB drive. Names, addresses and typed text are removed. Cancel or Esc stops it, saving nothing. Open %s; the report page is linked there. Upload the ZIP by hand through the form, with a description of the problem. Nothing is sent automatically."
-msgstr "La console di ripristino legge i dischi senza scriverli. Raccogli registri su USB mostra la dimensione, poi salva CIUKILOG.ZIP sulla prima unità USB. Nomi, indirizzi e testo digitato vengono rimossi. Annulla o Esc interrompe senza salvare nulla. Aprire %s e seguire il link alla pagina delle segnalazioni. Caricare lo ZIP di persona tramite il modulo, con una descrizione del problema. Nulla viene inviato automaticamente."
+msgid "The rescue console reads the disks without writing to them. Collect logs to USB saves CIUKILOG.ZIP on the first USB drive after removing names, addresses and typed log text. The send box is checked by default. Only this open window with the box checked sends the scrubbed ZIP and your optional description over verified HTTPS after saving. Cancel or Esc stops collection or upload; a saved ZIP is kept. If offline or sending fails, open %s and upload the ZIP by hand through the form, with a description of the problem."
+msgstr "La console di ripristino legge i dischi senza scriverli. Raccolta registri su USB salva CIUKILOG.ZIP sulla prima unità USB dopo aver rimosso nomi, indirizzi e testo digitato nei registri. La casella di invio è selezionata inizialmente. Solo questa finestra aperta con la casella selezionata invia lo ZIP filtrato e la descrizione facoltativa tramite HTTPS verificato dopo il salvataggio. Annulla o Esc interrompe la raccolta o l’invio; lo ZIP salvato è conservato. Se non connesso o se l’invio fallisce, aprire %s e inviare lo ZIP tramite il modulo, con una descrizione del problema."
 
 #: apps/setup/pages.c
 msgid "Use the arrow keys, Page Up and Page Down to read the document. Esc closes it and returns to the previous page."
@@ -1221,12 +1281,31 @@ msgstr "Ripristino"
 
 #: apps/setup/pages.c
 #, c-format
-msgid "ATA 0:0 %s, serial %s, %s"
-msgstr "ATA 0:0 %s, numero di serie %s, %s"
+msgid "Setup cannot install on this disk: %s."
+msgstr "Impossibile installare CiukiOS su questo disco: %s."
 
 #: apps/setup/pages.c
-msgid "Everything on this disk will be erased, including every partition and volume listed below."
-msgstr "Tutto il contenuto del disco verrà cancellato, comprese tutte le partizioni e i volumi elencati di seguito."
+msgid "< Previous disk"
+msgstr "< Disco prec."
+
+#: apps/setup/pages.c
+msgid "Next disk >"
+msgstr "Disco succ. >"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "ATA %u:%u %s, serial %s, %s"
+msgstr "ATA %u:%u %s, numero di serie %s, %s"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "PCI %02X:%02X.%u (%04X:%04X), port %u, device %u"
+msgstr "PCI %02X:%02X.%u (%04X:%04X), porta %u, dispositivo %u"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "Legacy IDE channel %u, device %u"
+msgstr "Canale IDE legacy %u, dispositivo %u"
 
 #: apps/setup/pages.c
 msgid "The disk holds no partitions."
@@ -1275,8 +1354,8 @@ msgstr "Scheda trovata: %.60s%s. Scegliere come il computer ottiene l'indirizz
 
 #: apps/setup/pages.c
 #, c-format
-msgid "Disk: ATA 0:0 %s, serial %.20s, %s (%llu sectors)"
-msgstr "Disco: ATA 0:0 %s, numero di serie %.20s, %s (%llu settori)"
+msgid "Disk: ATA %u %s, serial %.20s, %s (%llu sectors)"
+msgstr "Disco: ATA %u %s, numero di serie %.20s, %s (%llu settori)"
 
 #: apps/setup/pages.c
 msgid "none"
@@ -1418,6 +1497,14 @@ msgid "Restore"
 msgstr "Ripristina"
 
 #: apps/setup/pages.c
+msgid "Send to ciukios.com when connected"
+msgstr "Invia a ciukios.com quando connesso"
+
+#: apps/setup/pages.c
+msgid "Description (optional):"
+msgstr "Descrizione (facoltativa):"
+
+#: apps/setup/pages.c
 msgid ", CiukiOS installed"
 msgstr ", CiukiOS installato"
 
@@ -1459,6 +1546,10 @@ msgid "Step %d of 8"
 msgstr "Passaggio %d di 8"
 
 #: apps/setup/pages.c
+msgid "Finished"
+msgstr "Completata"
+
+#: apps/setup/pages.c
 msgid "Setup cannot continue"
 msgstr "Impossibile proseguire l'installazione"
 
@@ -1467,12 +1558,73 @@ msgid "Account repair"
 msgstr "Ripristino account"
 
 #: apps/setup/pages.c
+msgctxt "hardware categories that passed"
+msgid "firmware"
+msgstr "firmware"
+
+#: apps/setup/pages.c
+msgctxt "hardware categories that passed"
+msgid "disk"
+msgstr "disco rigido"
+
+#: apps/setup/pages.c
+msgctxt "hardware categories that passed"
+msgid "CD-ROM"
+msgstr "CD-ROM"
+
+#: apps/setup/pages.c
+msgctxt "hardware categories that passed"
+msgid "display"
+msgstr "scheda video"
+
+#: apps/setup/pages.c
+msgctxt "hardware categories that passed"
+msgid "input"
+msgstr "dispositivi di input"
+
+#: apps/setup/pages.c
+msgctxt "hardware categories that passed"
+msgid "Firmware is supported."
+msgstr "Il firmware è supportato."
+
+#: apps/setup/pages.c
+msgctxt "hardware categories that passed"
+msgid "Disk is supported."
+msgstr "Il disco rigido è supportato."
+
+#: apps/setup/pages.c
+msgctxt "hardware categories that passed"
+msgid "CD-ROM is supported."
+msgstr "Il CD-ROM è supportato."
+
+#: apps/setup/pages.c
+msgctxt "hardware categories that passed"
+msgid "Display is supported."
+msgstr "La scheda video è supportata."
+
+#: apps/setup/pages.c
+msgctxt "hardware categories that passed"
+msgid "Input is supported."
+msgstr "I dispositivi di input sono supportati."
+
+#: apps/setup/pages.c
+msgctxt "hardware categories that passed"
+msgid " and "
+msgstr " e "
+
+#: apps/setup/pages.c
+#, c-format
+msgctxt "hardware categories that passed"
+msgid "%s are supported."
+msgstr "%s sono supportati."
+
+#: apps/setup/pages.c
 msgid "Everything else"
 msgstr "Tutto il resto"
 
 #: apps/setup/pages.c
-msgid "Resulting layout on ATA 0:0"
-msgstr "Struttura risultante su ATA 0:0"
+msgid "Resulting layout on the selected disk"
+msgstr "Struttura risultante sul disco selezionato"
 
 #: apps/setup/pages.c
 msgid "Installation type"
@@ -1480,13 +1632,13 @@ msgstr "Tipo di installazione"
 
 #: apps/setup/pages.c
 #, c-format
-msgid "Space required: %s · available on disk 0: %s"
-msgstr "Richiesti: %s · liberi sul disco 0: %s"
+msgid "Space required: %s · available on the selected disk: %s"
+msgstr "Richiesti: %s · liberi sul disco selezionato: %s"
 
 #: apps/setup/pages.c
 #, c-format
-msgid "Space required: — · available on disk 0: %s"
-msgstr "Richiesti: — · liberi sul disco 0: %s"
+msgid "Space required: — · available on the selected disk: %s"
+msgstr "Richiesti: — · liberi sul disco selezionato: %s"
 
 #: apps/setup/pages.c
 msgid "Your name"
@@ -1544,6 +1696,10 @@ msgid "DNS server"
 msgstr "Server DNS"
 
 #: apps/setup/pages.c
+msgid "Address"
+msgstr "Indirizzo"
+
+#: apps/setup/pages.c
 msgid "Games on the LAN"
 msgstr "Giochi in LAN"
 
@@ -1560,8 +1716,12 @@ msgid "Copying programs and games"
 msgstr "Copia di programmi e giochi"
 
 #: apps/setup/pages.c
+msgid "Verifying copied files"
+msgstr "Verifica dei file copiati"
+
+#: apps/setup/pages.c
 msgid "Writing registry, user and network settings"
-msgstr "Scrittura del Registro di sistema e delle impostazioni di utente e rete"
+msgstr "Scrittura del Registro di configurazione e delle impostazioni di utente e rete"
 
 #: apps/setup/pages.c
 msgid "Creating the pagefile and verifying the installation"
@@ -1582,13 +1742,32 @@ msgid "%u %% · about %u minutes left"
 msgstr "%u %% · circa %u minuti rimanenti"
 
 #: apps/setup/pages.c
+msgid "Verification progress"
+msgstr "Avanzamento della verifica"
+
+#: apps/setup/pages.c
 msgid "Overall progress"
 msgstr "Avanzamento complessivo"
 
 #: apps/setup/pages.c
 #, c-format
+msgid "%s of %s files verified"
+msgstr "%s di %s file verificati"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "%s of %s files · %s of %s"
+msgstr "%s di %s file · %s di %s"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "Elapsed %u:%02u"
+msgstr "Trascorso %u:%02u"
+
+#: apps/setup/pages.c
+#, c-format
 msgid "CD %u.%u MB/s · elapsed %u:%02u"
-msgstr "CD %u.%u MB/s · trascorso %u:%02u"
+msgstr "CD %u,%u MB/s · trascorso %u:%02u"
 
 #: apps/setup/pages.c
 msgid "Did you know?"
@@ -1606,8 +1785,10 @@ msgstr "Registro dell'installazione salvato in %c:\\SYSTEM\\SETUP.LOG. Una copia
 
 #: apps/setup/pages.c
 #, c-format
-msgid "Restarting automatically in %llu seconds"
-msgstr "Riavvio automatico tra %llu secondi"
+msgid "Restarting automatically in %llu second"
+msgid_plural "Restarting automatically in %llu seconds"
+msgstr[0] "Riavvio automatico tra %llu secondo"
+msgstr[1] "Riavvio automatico tra %llu secondi"
 
 #: apps/setup/pages.c
 msgid "Restarting…"
@@ -1656,16 +1837,16 @@ msgid "The answer file has no value for %s."
 msgstr "Il file di risposte non contiene un valore per %s."
 
 #: apps/setup/pages.c
-msgid "ATA disk 0 is not empty: EraseDisk=yes is required before Setup erases it."
-msgstr "Il disco ATA 0 non è vuoto: per cancellarlo è necessario EraseDisk=yes."
+msgid "The selected disk is not empty: EraseDisk=yes is required before Setup erases it."
+msgstr "Il disco selezionato non è vuoto: per cancellarlo è necessario EraseDisk=yes."
 
 #: apps/setup/pages.c
-msgid "The disk named by Disk= is not ATA disk 0 of this computer."
-msgstr "Il disco indicato da Disk= non è il disco ATA 0 di questo computer."
+msgid "The disk named by Disk= was not found."
+msgstr "Il disco indicato da Disk= non è stato trovato."
 
 #: apps/setup/pages.c
-msgid "This CiukiOS release is already installed on ATA disk 0. Remove the CD and restart, or set Reinstall=yes to install it again."
-msgstr "Questa versione di CiukiOS è già installata sul disco ATA 0. Rimuovere il CD e riavviare, oppure impostare Reinstall=yes per installarla di nuovo."
+msgid "This CiukiOS release is already installed on the selected disk. Remove the CD and restart, or set Reinstall=yes to install it again."
+msgstr "Questa versione di CiukiOS è già installata sul disco selezionato. Rimuovere il CD e riavviare, oppure impostare Reinstall=yes per installarla di nuovo."
 
 #: apps/setup/pages.c
 msgid "The answer file is larger than 16 KB."
@@ -1751,7 +1932,7 @@ msgid "System Recovery is complete. Restart the computer: CiukiOS finishes resto
 msgstr "Ripristino del sistema completato. Riavviare il computer: CiukiOS completa il ripristino degli account e dei profili prima che compaia la schermata di accesso."
 
 #: apps/setup/recovery.c
-msgid "The unfinished System Recovery import was cancelled. The installation keeps its current accounts and the logon screen appears at the next start."
+msgid "The unfinished System Recovery import was canceled. The installation keeps its current accounts and the logon screen appears at the next start."
 msgstr "L'importazione incompleta del Ripristino del sistema è stata annullata. L'installazione mantiene gli account attuali e la schermata di accesso compare all'avvio successivo."
 
 #: apps/setup/recovery.c

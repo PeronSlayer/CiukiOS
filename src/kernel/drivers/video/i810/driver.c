@@ -74,6 +74,7 @@ static const struct render3d_family render_family = {
 static struct i810_engine *engine;
 static const struct video_native engine_template={.id="i810",.name="Intel i810/i815",
     .marker="accel-i810.cfg",.reason="pending",.cpu_safe=true};
+static int resident_release(void *);
 static const char *bind_refusal;
 static struct i810_engine *engine_bind(void)
 {
@@ -81,6 +82,7 @@ static struct i810_engine *engine_bind(void)
         struct i810_engine *e=kpages_alloc(sizeof(*e));
         if (!e) { bind_refusal="driver_memory"; return 0; }
         e->native=engine_template;
+        e->resident_backing_claim=-1;
         engine=e;
     }
     return engine;
@@ -95,6 +97,7 @@ void i810_module_release(void)
 {
     if (i8103d_module_release) i8103d_module_release();
     if (!engine || engine->native.access_count || engine->native.touched || engine->dma_phys) return;
+    resident_heap_destroy(&engine->resident);
     kpages_free(engine,sizeof(*engine));
     engine=0;
 }
@@ -113,6 +116,8 @@ static bool owned_live(struct i810_engine *e)
             registry_get((unsigned)a->handle)->state!=RS_ACTIVE) return false;
     }
     if (video_read(s,32,PGTBL_CTL)!=e->gtt_root) return false;
+    for(unsigned i=0;i<e->resident_gtt_modified;i++)
+        if(video_read(s,32,GTT+(e->resident_gtt_first+i)*4)!=((e->resident_phys+i*4096u)|1u))return false;
     for (unsigned i=0;i<e->gtt_modified;i++)
         if (video_read(s,32,GTT+(e->gtt_first+i)*4)!=((e->dma_phys+i*4096u)|1u)) return false;
     return true;
@@ -149,6 +154,7 @@ static int hide(struct video_native *s)
 static int restore(struct video_native *s)
 {
     struct i810_engine *e=(struct i810_engine *)s;
+    if (resident_release(s)) return -EIO;
     if (i8103d_owner_stop && i8103d_owner_stop(e)) return -EIO;
     if (e->ring_started) {
         uint32_t control=video_read(s,32,IRING+12);
@@ -218,10 +224,17 @@ static int emit(struct i810_engine *e, const uint32_t packet[6])
 }
 static uint32_t depth(struct video_native *s)
 { return s->fb.bpp==16 ? 1u<<24 : 2u<<24; }
+static bool resident_rect(const struct i810_engine *e,const struct fb_rect *r)
+{
+    const struct video_native *s=&e->native;
+    return r && r->x>=0 && r->y>=0 && r->width>0 && r->height>0 &&
+        (uint64_t)(uint32_t)r->x+(uint32_t)r->width<=s->fb.width &&
+        resident_heap_band(&e->resident,r->y,r->height,s->fb.height);
+}
 static int fill(void *ctx, const struct fb_rect *r, uint32_t colour)
 {
     struct i810_engine *e=ctx; struct video_native *s=&e->native;
-    if (!video_rect(s,r)) return -EOPNOTSUPP;
+    if (!resident_rect(e,r)) return -EOPNOTSUPP;
     uint32_t packet[6]={0x50000003,0x80000000u|(1u<<26)|depth(s)|(0xf0u<<16)|s->fb.pitch,
         (uint32_t)r->height<<16 | (uint32_t)r->width*(s->fb.bpp/8),
         s->fb.phys+(uint32_t)r->y*s->fb.pitch+(uint32_t)r->x*(s->fb.bpp/8),colour,0};
@@ -231,7 +244,7 @@ static int copy(void *ctx, const struct fb_rect *r, int32_t x, int32_t y)
 {
     struct i810_engine *e=ctx; struct video_native *s=&e->native;
     struct fb_rect dst={x,y,r ? r->width : 0,r ? r->height : 0};
-    if (!video_rect(s,r) || !video_rect(s,&dst)) return -EOPNOTSUPP;
+    if (!resident_rect(e,r) || !resident_rect(e,&dst)) return -EOPNOTSUPP;
     uint32_t bytes=s->fb.bpp/8, width=(uint32_t)r->width*bytes;
     uint32_t sx=(uint32_t)r->x*bytes, dx=(uint32_t)x*bytes, sy=r->y, dy=y;
     uint32_t pitch=s->fb.pitch, dir=0;
@@ -248,8 +261,8 @@ static int copy(void *ctx, const struct fb_rect *r, int32_t x, int32_t y)
  * progress, then for the next one (Input Status 1 bit 3). The DDX reads ST01
  * through the MMIO VGA window (vgaHWSetMmioFuncs(hwp, MMIOBase, 0)) at the
  * base vgaHWGetIOBase chose from Miscellaneous Output bit 0. Upstream spins
- * without bound; here the wait ends after I810_VBLANK_US and continues, as
- * other DDXs do after their watchdog. All-ones Miscellaneous Output (bit 4
+ * without bound; this callback reports a deadline/frozen-clock timeout
+ * rather than claiming that a retrace occurred. All-ones Miscellaneous Output (bit 4
  * is reserved zero) is a lost register window and quarantines. */
 #define I810_VBLANK_US 80000u
 static int wait_vblank(void *ctx)
@@ -259,13 +272,15 @@ static int wait_vblank(void *ctx)
     uint32_t misc=video_read(s,8,MSR_READ);
     if (misc==255u) return video_fault(s,"vblank_read_failed",-EIO);
     uint32_t st01=(misc&1u) ? ST01_CGA : ST01_MDA;
-    uint64_t start=s->io.now(s->io.ctx), slice=start;
+    uint64_t start=s->io.now(s->io.ctx), slice=start,last=start;
+    unsigned stalled=0;
     for (int phase=0;phase<2;phase++)
         for (;;) {
             uint32_t v=video_read(s,8,st01);
             if (((v&0x08u)!=0)!=(phase==0)) break;
             uint64_t now=s->io.now(s->io.ctx);
-            if (now-start>=I810_VBLANK_US) return 0;
+            if (now-start>=I810_VBLANK_US || (now<=last && ++stalled>=4096)) return -ETIMEDOUT;
+            if(now>last){last=now;stalled=0;}
             if (s->pause && now-slice>=1000) {
                 int e=s->pause(s->pause_arg);
                 if (e) return e;
@@ -273,6 +288,194 @@ static int wait_vblank(void *ctx)
             }
         }
     return 0;
+}
+static bool resident_backing_idle(int claim,gen_t generation)
+{(void)claim;(void)generation;return true; /* caller proved both queues idle */}
+static void panic_home(void *ctx)
+{
+    struct i810_engine *e=ctx;struct video_native *s=&e->native;
+    if(s->io.write)video_write(s,32,DPLYBASE,e->saved_display_base);
+}
+static int resident_release(void *ctx)
+{
+    struct i810_engine *e=ctx;struct video_native *s=&e->native;
+    if(!e->resident.initialized || e->resident.claim<0)return 0;
+    int error=video_sync(s);if(error)return error;
+    panic_home(ctx);
+    if(e->resident_scanout) {
+        error=wait_vblank(s);if(error)return error;
+        if(video_read(s,32,DPLYBASE)!=e->saved_display_base)return -EIO;
+        e->resident_scanout=false;
+    }
+    if(e->resident.mapping) {
+        vmm_revoke_mmio(e->resident.window,e->resident.capacity);e->resident.mapping=NULL;
+    }
+    if(e->resident_gtt_modified) {
+        /* Stop using the surface before restoring every original PTE, then
+         * publish cache/GTT changes before unpinning or returning backing. */
+        i810_dma_publish();
+        for(unsigned i=0;i<e->resident_gtt_modified;i++) {
+            video_write(s,32,GTT+(e->resident_gtt_first+i)*4,e->resident_saved_pte[i]);
+            if(video_read(s,32,GTT+(e->resident_gtt_first+i)*4)!=e->resident_saved_pte[i])return -EIO;
+        }
+        i810_dma_publish();e->resident_gtt_modified=0;
+    }
+    if(e->resident_pin.ticket && (!mm_unpin || mm_unpin(&e->resident_pin,e->resident_pin.generation)))return -EIO;
+    memset(&e->resident_pin,0,sizeof(e->resident_pin));
+    if(e->resident_ram) {
+        i810_resident_free(e->resident_phys,e->resident_pages);
+        e->resident_ram=NULL;e->resident_phys=0;
+    }
+    if(e->resident_saved_pte) {
+        kpages_free(e->resident_saved_pte,e->resident_pages*sizeof(uint32_t));e->resident_saved_pte=NULL;
+    }
+    e->resident_pages=0;
+    error=resident_heap_release(&e->resident,s->cpu_safe);
+    if(error)return error;
+    if(e->resident_backing_claim>=0) {
+        error=registry_quiesce(e->resident_backing_claim,e->resident_backing_generation,resident_backing_idle);
+        if(!error)error=registry_release(e->resident_backing_claim,e->resident_backing_generation);
+        if(error) {registry_quarantine(e->resident_backing_claim,e->resident_backing_generation);return error;}
+        e->resident_backing_claim=-1;
+    }
+    return 0;
+}
+static uint32_t resident_fresh(struct i810_engine *e,uint32_t *first)
+{
+    struct video_native *s=&e->native;
+    if(!i810_resident_allocate || !i810_resident_free || !mm_pin || !mm_unpin || video_sync(s))return 0;
+    uint32_t align=resident_heap_align(s->fb.pitch);
+    if(!align)return 0;
+    uint64_t begin=((uint64_t)s->fb.size+align-1)/align*align;
+    /* A flip chain needs two additional complete frames. This is a bounded
+     * owner allocation, returned at stop/3D takeover; never the full aperture. */
+    uint64_t limit=(begin+(uint64_t)s->fb.size*2+4095u)&~4095ull;
+    if(limit>(uint64_t)e->gtt_first*4096u || limit>UINT32_MAX)return 0;
+    resident_heap_init(&e->resident,&s->fb,(uint32_t)limit,65535,s->id);
+    uint32_t end=resident_heap_rows(&e->resident,first);
+    if(!end)return 0;
+    e->resident_gtt_first=e->resident.first*s->fb.pitch/4096u;
+    e->resident_pages=e->resident.bytes/4096u;
+    for(unsigned i=0;i<e->resident_pages;i++)
+        if(video_read(s,32,GTT+(e->resident_gtt_first+i)*4)&1u)goto refuse;
+    e->resident_saved_pte=kpages_alloc(e->resident_pages*sizeof(uint32_t));
+    if(!e->resident_saved_pte)goto refuse;
+    e->resident_ram=i810_resident_allocate(e->resident_pages,&e->resident_phys);
+    if(!e->resident_ram || !e->resident_phys || (e->resident_phys&4095u) ||
+        (uint64_t)e->resident_phys+e->resident.bytes>0x20000000u)goto refuse;
+    e->resident_pin=(struct mm_pin){.generation=s->fb.generation,.first_pfn=e->resident_phys/4096u,
+        .pages=e->resident_pages,.address_mask=0x1fffffffu,.alignment=4096,
+        .direction=MM_PIN_BIDIRECTIONAL};
+    if(mm_pin(&e->resident_pin)) {memset(&e->resident_pin,0,sizeof(e->resident_pin));goto refuse;}
+    memset(e->resident_ram,0,e->resident.bytes);
+    for(unsigned i=0;i<e->resident_pages;i++)e->resident_saved_pte[i]=video_read(s,32,GTT+(e->resident_gtt_first+i)*4);
+    i810_dma_publish();
+    for(unsigned i=0;i<e->resident_pages;i++) {
+        uint32_t value=(e->resident_phys+i*4096u)|1u;
+        video_write(s,32,GTT+(e->resident_gtt_first+i)*4,value);
+        e->resident_gtt_modified=i+1;
+        if(video_read(s,32,GTT+(e->resident_gtt_first+i)*4)!=value) {
+            (void)video_fault(s,"resident_gtt_readback",-EIO);goto refuse;
+        }
+    }
+    i810_dma_publish();return end;
+refuse:
+    /* A failed PTE readback retains all pinned backing and its aperture
+     * lease. No CPU/engine writer sees this unproved heap. */
+    if(e->resident_gtt_modified) {
+        (void)registry_quarantine(e->resident.claim,e->resident.generation);
+        return 0;
+    }
+    (void)resident_release(e);
+    if(first)*first=0;
+    return 0;
+}
+static uint32_t offscreen(void *ctx,uint32_t *first)
+{
+    struct i810_engine *e=ctx;struct video_native *s=&e->native;
+    if(first)*first=0;
+    if(!s->ready || s->quarantined || !e->dma_phys || !owned_live(e))return 0;
+    if(resident_heap_live(&e->resident))return resident_heap_rows(&e->resident,first);
+    if(e->resident.initialized && e->resident.claim>=0)return 0;
+    /* Existing firmware-backed GTT pages only. A free aperture address has
+     * no storage until its valid, unique, reserved physical backing is proved.
+     * Never map a hole or borrow the private ring/cursor allocation. */
+    uint32_t begin=PAGE_ALIGN_UP(s->fb.size),limit=begin,backing=0;
+    for(unsigned i=begin/4096u;i<e->gtt_first;i++) {
+        uint32_t pte=video_read(s,32,GTT+i*4),physical=pte&~4095u;
+        if((pte&0xfffu)!=1u)break;
+        if(i==begin/4096u)backing=physical;
+        else if(physical!=(uint64_t)backing+(i-begin/4096u)*4096u)break;
+        limit=(i+1)*4096u;
+    }
+    resident_heap_init(&e->resident,&s->fb,limit,65535,s->id);
+    uint32_t end=resident_heap_rows(&e->resident,first);
+    if(!end)return resident_fresh(e,first);
+    uint32_t offset=e->resident.first*s->fb.pitch;
+    if(!i810_gtt_region(e,offset,e->resident.bytes,&backing))goto refuse;
+    int claim=registry_claim(RES_MMIO,backing,backing+e->resident.bytes,s->id,false);
+    if(claim<0)goto refuse;
+    e->resident_backing_claim=claim;
+    e->resident_backing_generation=registry_get((unsigned)claim)->generation;
+    if(registry_activate(claim,e->resident_backing_generation)) {
+        registry_quarantine(claim,e->resident_backing_generation);goto refuse;
+    }
+    return end;
+refuse:
+    (void)resident_heap_release(&e->resident,s->cpu_safe);
+    if(first)*first=0;
+    return 0;
+}
+static uint8_t *offscreen_cpu(void *ctx,uint32_t *first,uint32_t *end,uint32_t *pitch)
+{
+    struct i810_engine *e=ctx;
+    if(!offscreen(ctx,first))return NULL;
+    return resident_heap_cpu(&e->resident,first,end,pitch);
+}
+static int write_rect(void *ctx,const struct fb_rect *dst,const struct fb_rect *clip,const void *rows,uint32_t stride)
+{
+    struct i810_engine *e=ctx;struct video_native *s=&e->native;
+    if(!s->ready || s->quarantined)return -EIO;
+    if(!rows || !resident_rect(e,dst) || !resident_rect(e,clip) || clip->x<dst->x || clip->y<dst->y ||
+        (uint64_t)(uint32_t)clip->x+(uint32_t)clip->width>(uint32_t)dst->x+(uint32_t)dst->width ||
+        (uint64_t)(uint32_t)clip->y+(uint32_t)clip->height>(uint32_t)dst->y+(uint32_t)dst->height ||
+        stride<(uint64_t)(uint32_t)dst->width*(s->fb.bpp/8))return -EOPNOTSUPP;
+    uint32_t first=0;
+    uint8_t *map=s->fb.mapped;
+    bool offscreen=clip->y>=(int32_t)s->fb.height;
+    if(offscreen) {
+        if(!e->resident_ram)return -EOPNOTSUPP;
+        map=e->resident_ram;first=e->resident.first;
+    }
+    int error=video_sync(s);if(error)return error;
+    /* The directly mapped RAM alias is WB. Invalidate stale CPU cache lines
+     * after GPU writes, then publish the application's changed bytes before
+     * the 2D engine/scanout reads them. The WC aperture fast path stays in
+     * offscreen_cpu; this is only its correct fallback. */
+    if(offscreen)i810_dma_publish();
+    for(int32_t y=0;y<clip->height;y++)
+        memcpy(map+(size_t)(clip->y-(int32_t)first+y)*s->fb.pitch+(size_t)clip->x*(s->fb.bpp/8),
+            (const uint8_t *)rows+(size_t)(clip->y-dst->y+y)*stride+(size_t)(clip->x-dst->x)*(s->fb.bpp/8),
+            (size_t)clip->width*(s->fb.bpp/8));
+    if(offscreen)i810_dma_publish();else s->io.drain(s->io.ctx);
+    return 0;
+}
+static int flip(void *ctx,uint32_t row,bool wait)
+{
+    struct i810_engine *e=ctx;struct video_native *s=&e->native;
+    if(!s->ready || s->quarantined)return -EIO;
+    if(row && (!resident_heap_band(&e->resident,(int32_t)row,(int32_t)s->fb.height,0) ||
+        ((uint64_t)row*s->fb.pitch&7u)))return -EINVAL;
+    uint64_t address=(uint64_t)s->fb.phys+(uint64_t)row*s->fb.pitch;
+    if(address>UINT32_MAX)return -EINVAL;
+    int error=video_sync(s);if(error)return error;
+    uint32_t value=(e->saved_display_base&~0x03fffffcu)|((uint32_t)address&0x03fffffcu);
+    /* A register readback alone does not retire the previous scanout. Keep
+     * the backing until a waited home succeeds, including timeout retries. */
+    if(row)e->resident_scanout=true;
+    video_write(s,32,DPLYBASE,value);
+    if(video_read(s,32,DPLYBASE)!=value)return video_fault(s,"display_start_readback",-EIO);
+    return wait?wait_vblank(ctx):0;
 }
 static int cursor_show(void *ctx, bool show)
 {
@@ -355,11 +558,13 @@ int i810_engine_prepare(struct i810_engine *e)
         video_write(s,8,PIXCONF1,palette|1); video_palette_save(s);
         video_write(s,8,PIXCONF1,palette);
     }
+    e->saved_display_base=video_read(s,32,DPLYBASE);
     s->cursor_available=e->cursor_saved_valid;
     s->ops=(struct accel_ops){.ctx=s,.sync=video_sync,.copy_rect=copy,.fill_rect=fill,
         .cursor_set=cursor_set,.cursor_move=cursor_move,.cursor_show=cursor_show,
         .stop=video_stop,.capabilities=video_capabilities,.cpu_ready=video_cpu_ready,.set_pause=video_pause,
-        .wait_vblank=wait_vblank};
+        .wait_vblank=wait_vblank,.offscreen=offscreen,.offscreen_cpu=offscreen_cpu,.write_rect=write_rect,
+        .flip=flip,.panic_home=panic_home,.resident_release=resident_release};
     if (e->dma_phys) {
         /* Revalidate every firmware mapping under the drawing claim before
          * exposing any kernel page. Valid firmware entries are never replaced. */
@@ -394,34 +599,8 @@ int i810_engine_prepare(struct i810_engine *e)
     s->ready=true; s->cpu_safe=true; return 0;
 }
 
-/* Existing system-memory GTT pages only. A valid PTE is not an ownership
- * proof: reserved E820 backing, no table/status/kernel alias and uniqueness
- * throughout the complete 64-KiB GTT are required as well. */
-bool i810_gtt_region(struct i810_engine *e, uint32_t offset, uint32_t bytes, uint32_t *physical)
-{
-    struct video_native *s=&e->native;
-    if (!bytes || (offset&4095) || (bytes&4095) || (uint64_t)offset+bytes>GTT_ENTRIES*4096u) return false;
-    uint32_t root=video_read(s,32,PGTBL_CTL), first=0;
-    if (root==UINT32_MAX || !(root&1) || !video_reserved(root&~4095u,65536)) return false;
-    for (unsigned n=0;n<bytes/4096;n++) {
-        uint32_t entry=video_read(s,32,GTT+(offset/4096+n)*4), p=entry&~4095u;
-        if ((entry&0xfff)!=1 || !video_reserved(p,4096) ||
-            !video_disjoint(p,4096,root&~4095u,65536) ||
-            !video_disjoint(p,4096,video_read(s,32,HWS_PGA)&~4095u,4096) ||
-            !video_disjoint(p,4096,s->fb.phys,s->fb.size)) return false;
-        if (!n) first=p;
-        else if (p!=(uint64_t)first+n*4096) return false;
-    }
-    /* Contiguous backing makes the complete-table alias proof linear. This
-     * covers aliases within the run as well as outside it without one full
-     * 16K-entry scan per page of a full-size 3D reservation. */
-    for (unsigned i=0;i<GTT_ENTRIES;i++) {
-        uint32_t other=video_read(s,32,GTT+i*4),p=other&~4095u;
-        if ((other&1u) && p>=first && (uint64_t)p<(uint64_t)first+bytes &&
-            i!=offset/4096+(p-first)/4096) return false;
-    }
-    *physical=first; return true;
-}
+/* i810_gtt_region lives in gtt_region.c: VMM.ELF exports it to INTEL.CKM
+ * (driver.h CKM_EXPORT), and this retired native driver is no longer built. */
 static const struct display_match matches[]={{0x8086,0x7121,3,255},{0x8086,0x7123,3,255},
     {0x8086,0x7125,3,255},{0x8086,0x1132,3,255}};
 static bool probe(const struct pci_func *p)

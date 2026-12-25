@@ -1,7 +1,109 @@
 /* Sierra-era public GDI helpers. SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
+#include "paint.h"
 #include "../../../apps/libdeskui/dibparse.h"
 #include <w32/printing.h>
+#include <ciuki/abi.h>
+#if defined(_WIN32) && !defined(W32_HOST_MODEL)
+__declspec(dllimport) DWORD W32API GetLastError(void);
+#else
+extern DWORD W32API GetLastError(void);
+#endif
+extern DWORD w32r_gate(DWORD,DWORD,DWORD,DWORD);
+/* USER installs this optional, non-locking sink once at bind time. Never
+ * look up a module or take USER while GDI is locked. */
+typedef BOOL(W32API *diagnostic_sink)(const char *,const char *);
+static diagnostic_sink volatile sink;
+static struct gdi_output_batch output;
+static BOOL conversion_flush;
+BOOL gdi_output_pending;
+BOOL W32API w32_gdi_defer_output(void(W32API *emit)(const void *),const void *data,DWORD size) {
+  if (!gdi_lock_held()) return 0;
+  gdi_output_pending=1;
+  /* The zero-payload control hook starts USER's presenter. Diagnostic
+   * overflow must never discard that independent publication mechanism. */
+  if (!size) {output.after_unlock=emit;return 1;}
+  if (size>GDI_OUTPUT_BYTES || output.count==GDI_OUTPUT_MAX) {output.dropped++;return 1;}
+  struct gdi_output *r=&output.records[output.count++];
+  r->emit=emit;
+  w32_copy(r->data.bytes,data,size);
+  return 1;
+}
+void gdi_output_take(struct gdi_output_batch *batch) {
+  batch->count=output.count;batch->dropped=output.dropped;
+  batch->after_unlock=output.after_unlock;output.after_unlock=0;
+  for (unsigned i=0;i<output.count;i++) batch->records[i]=output.records[i];
+  output.count=output.dropped=0;gdi_output_pending=conversion_flush=0;
+}
+struct diagnostic_output { BOOL phase; char text[CIUKI_DEBUG_WRITE_MAX+1]; };
+static void W32API emit_diagnostic(const void *data) {
+  const struct diagnostic_output *r=data;
+  diagnostic_sink hook=__atomic_load_n(&sink,__ATOMIC_ACQUIRE);
+  if (hook && hook(r->phase ? 0 : r->text,r->phase ? r->text : 0)) return;
+  const struct w32_services *s=w32_get_services();
+  if (s && s->diagnostic) s->diagnostic(s->opaque,r->phase ? "gdi-cpu" : "info","gdi32.dll",r->text);
+#ifndef W32_HOST_MODEL
+  else if (!r->phase) w32r_gate(CIUKI_SYS_DEBUG_WRITE,(DWORD)(uintptr_t)r->text,w32_strlen(r->text),0);
+#endif
+}
+void gdi_output_emit(const struct gdi_output_batch *batch) {
+  DWORD saved=GetLastError();
+  if (batch->after_unlock) batch->after_unlock(0);
+  for (unsigned i=0;i<batch->count;i++) batch->records[i].emit(batch->records[i].data.bytes);
+  if (batch->dropped) {
+    /* A fixed summary keeps overflow bounded even during serial pressure. */
+    const struct diagnostic_output r={.text="[gdi32] diagnostics suppressed"};
+    emit_diagnostic(&r);
+  }
+  SetLastError(saved);
+}
+void W32API w32_gdi_diagnostic_hook(diagnostic_sink hook) {
+  __atomic_store_n(&sink,hook,__ATOMIC_RELEASE);
+}
+BOOL gdi_defer_diagnostic(const char *line,const char *phase) {
+  if (gdi_lock_held()) {
+    struct diagnostic_output r={.phase=!line};
+    const char *text=line ? line : phase;
+    /* held:* closes the CPU interval at the blit; only the frozen report
+     * is drained later. These kernel markers never enter serial output. */
+    if (phase && phase[0]=='h' && phase[1]=='e' && phase[2]=='l' && phase[3]=='d' && phase[4]==':') {
+      diagnostic_sink hook=__atomic_load_n(&sink,__ATOMIC_ACQUIRE);
+      BOOL handled=hook ? hook(0,phase) : 0;
+      /* 1: the kernel interval closed, with no report or with USER owning
+       * its drain. 2: a report is due on this GDI-only drawing thread. */
+      if (handled==1) return 1;
+      if (!handled) {
+        const struct w32_services *s=w32_get_services();
+        if (s && s->diagnostic) s->diagnostic(s->opaque,"gdi-cpu","gdi32.dll",phase);
+      }
+      if (conversion_flush) return 1;
+      conversion_flush=1;
+      text="flush";
+    }
+    unsigned n=0;
+    while (text && text[n] && n+1<sizeof(r.text)) {r.text[n]=text[n];n++;}
+    r.text[n]=0;
+    return w32_gdi_defer_output(emit_diagnostic,&r,sizeof(r));
+  }
+  diagnostic_sink hook=__atomic_load_n(&sink,__ATOMIC_ACQUIRE);
+  return hook && hook(line,phase);
+}
+/* Private conversion CPU attribution through the existing diagnostic
+ * service. The kernel supplies the task's CPU accounting; no clock or
+ * counter state is shared between drawing threads here. */
+int gdi_conversion_begin(unsigned path) {
+  static const char *const names[]={"begin:rows","begin:mono","begin:expand","begin:rop16"};
+  const struct w32_services *s=w32_get_services();
+  if (path<4 && s && s->diagnostic) s->diagnostic(s->opaque,"gdi-cpu","gdi32.dll",names[path]);
+  return (int)path;
+}
+void gdi_conversion_end(int *path) {
+  static const char *const names[]={"end:rows","end:mono","end:expand","end:rop16"};
+  static const char *const held[]={"held:rows","held:mono","held:expand","held:rop16"};
+  const struct w32_services *s=w32_get_services();
+  if ((unsigned)*path<4 && s && s->diagnostic && !gdi_defer_diagnostic(0,held[*path]))
+    s->diagnostic(s->opaque,"gdi-cpu","gdi32.dll",names[*path]);
+}
 HBITMAP W32API CreateDiscardableBitmap(HDC h,int w,int height) {return CreateCompatibleBitmap(h,w,height);}
 BOOL W32API FloodFill(HDC h,int x,int y,COLORREF c) {return ExtFloodFill(h,x,y,c,0);}
 BOOL W32API GetAspectRatioFilterEx(HDC h,SIZE *p) {
@@ -65,7 +167,7 @@ BOOL W32API SetTextJustification(HDC h,int extra,int breaks) {
 }
 BOOL W32API UpdateColors(HDC h) {
   GDI_GUARD;struct dc *d=gdi_dc(h);if(!d) return 0;
-  RealizePalette(h);struct w32_dib *s=gdi_target(d);
+  RealizePalette(h);struct w32_dib *s=gdi_target_raw(d);
   if(s) gdi_repaint(d,(RECT){0,0,(LONG)s->width,(LONG)s->height});return 1;
 }
 static uint32_t float_integer(int64_t n) {
@@ -136,7 +238,8 @@ int W32API SetAbortProc(HDC h,int(W32API *proc)(HDC,int)) {
   d->abort_proc=proc;return 1;
 }
 BOOL W32API PlgBlt(HDC h,const POINT *p,HDC source,int sx,int sy,int w,int height,HBITMAP mask,int mx,int my) {
-  GDI_GUARD;struct dc *d=gdi_dc(h),*s=gdi_dc(source);
+  GDI_GUARD_OP(CIUKI_W32_GDI_MASK);struct dc *d=gdi_dc(h),*s=gdi_dc(source);
+  GDI_WRITE(d);
   struct object *m=mask ? gdi_object(mask,GDI_BITMAP) : 0;
   if(!d || !s || !p || w<=0 || height<=0 || w>8192 || height>8192 ||
       sx< -GDI_LIMIT || sx>GDI_LIMIT || sy< -GDI_LIMIT || sy>GDI_LIMIT ||
@@ -151,6 +254,7 @@ BOOL W32API PlgBlt(HDC h,const POINT *p,HDC source,int sx,int sy,int w,int heigh
     if(a.x<r.left) r.left=a.x;if(a.x>r.right) r.right=a.x;
     if(a.y<r.top) r.top=a.y;if(a.y>r.bottom) r.bottom=a.y;
   }
+  if (gdi_paint.sequence) gdi_paint_raster(d,r,s,0,w,height,SRCCOPY,0);
   struct w32_dib *dst=gdi_target(d),*src=gdi_target(s);
   if(!dst || !src) return 0;
   if(r.left<0) r.left=0;if(r.top<0) r.top=0;
@@ -175,6 +279,7 @@ BOOL W32API PlgBlt(HDC h,const POINT *p,HDC source,int sx,int sy,int w,int heigh
       if(maskx<0 || masky<0 || maskx>=(LONG)m->u.bitmap.dib.width || masky>=(LONG)m->u.bitmap.dib.height || !w32_dib_raw(&m->u.bitmap.dib,maskx,masky)) continue;
     }
     w32_dib_put(dst,x,y,w32_dib_encode(dst,copy[yy*w+xx]));
+    gdi_write_pixel(&written,x,y);
   }
   gdi_free(copy,bytes);gdi_damage(d,r);return 1;
 }

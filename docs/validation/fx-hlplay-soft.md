@@ -1,6 +1,6 @@
 # fx-hlplay Lane B (fx-hlplay-soft): Half-Life software renderer and system load
 
-Directive: `docs/directives/fx-hlplay.md`, Lane B. Status: round 1 host-tested on
+Directive: `docs/directives/fx-hlplay.md` (in git history), Lane B. Status: round 1 host-tested on
 2026-11-18, round 2 (frame copies, allocations), round 3 (no tearing, VM commit/decommit,
 direct present for every layout) and round 4 (page flip at the vertical retrace, native
 16-bit lease format, kept pages under memory pressure, odd pitches and scales, reserved bits)

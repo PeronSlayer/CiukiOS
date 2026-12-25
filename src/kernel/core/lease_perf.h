@@ -2,6 +2,10 @@
 #ifndef CIUKI_LEASE_PERF_H
 #define CIUKI_LEASE_PERF_H
 #include <stdint.h>
+#include <stdbool.h>
+struct uaddr;
+bool ua_profile_word(struct uaddr *,uint32_t,uint32_t *) __attribute__((weak));
+uint32_t w32_profile_crt(uint32_t pid) __attribute__((weak));
 void lease_perf_begin(uint32_t,uint32_t,uint32_t,uint32_t) __attribute__((weak));
 void lease_perf_end(uint32_t) __attribute__((weak));
 void lease_perf_syscall(uint32_t,uint64_t,uint32_t,uint32_t) __attribute__((weak));

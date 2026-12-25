@@ -2,6 +2,7 @@
  * are selected only inside the common lock. SPDX-License-Identifier:
  * LGPL-2.1-or-later */
 #include "internal.h"
+#include "fast.h"
 #include "mesa.h"
 static struct gl_context *contexts[16];
 static unsigned serial, owner, depth;
@@ -10,8 +11,177 @@ static volatile uint32_t mutex;
  * Keep this generation even after the exit thread releases the lock. */
 static uint32_t abandonment_generation;
 static unsigned tid(void) {
+#ifdef W32_HOST_MODEL
   const struct w32_services *s = w32_get_services();
   return s->thread_id(s->opaque);
+#else
+  /* fx-glfast: TEB.ClientId.UniqueThread, the value the thread_id service
+   * returns (sdk/win32/services/ciuki.c tid), without the two calls into
+   * ntdll that each GL call paid for it. */
+  return *(const uint32_t __seg_fs *)0x24u;
+#endif
+}
+/* fx-glfast (fast.h): the fast-call records, one per thread that was ever
+ * armed, and the one that is armed. `armed`, the records' tables and their
+ * owner words change only under the lock. */
+#ifdef W32_HOST_MODEL
+_Thread_local uintptr_t gl_fast_thread;
+#else
+#include <w32/ntdll.h>
+_Static_assert(offsetof(struct w32_teb, glTable) == GL_FAST_TEB_TABLE, "fast.h: TEB.glTable");
+_Static_assert(offsetof(struct w32_teb, ClientId.UniqueThread) == GL_FAST_TEB_THREAD, "fast.h: TEB thread id");
+#endif
+_Static_assert(!(GL_FAST_RECORDS & (GL_FAST_RECORDS - 1)), "fast.h masks the token");
+struct gl_fast gl_fast_records[GL_FAST_RECORDS];
+static struct gl_fast *armed;
+/* fx-hlfps3 (fast.h gl_fast_mark): set at DLL_PROCESS_ATTACH, before any GL
+ * call of the process; zero (the locked exchanges) until then. */
+uint32_t gl_fast_uniprocessor;
+void gl_fast_wake(struct gl_fast *f) {
+  const struct w32_services *s = w32_get_services();
+  s->wake_word(s->opaque, &f->inside);
+}
+/* Round 2 (F4): a fault that the program's own handler unwound out of a
+ * fast call left "inside" set. On the base commit the same fault left the
+ * lock held by the faulting thread, which went on at full speed (the lock
+ * recurses) while every other thread waited for good. Here the owner, back
+ * at an entry point whose frame is at or above the lost call's, takes its
+ * mark back: it is not inside Mesa, so a waiting revoker may go on, and the
+ * thread locks and arms again like any other. The context is as half
+ * updated as a dead lock owner's: the next lock holder counts it as an
+ * abandonment (no census at exit) and writes the record. Called without the
+ * lock, by the record's owner only. */
+static volatile uint32_t unwound_pending;
+static uint32_t unwound_total;
+void gl_fast_unwound(struct gl_fast *f) {
+  f->nested = 0;
+  (void)__atomic_fetch_add(&unwound_pending, 1, __ATOMIC_SEQ_CST);
+  (void)__atomic_exchange_n(&f->inside, 0, __ATOMIC_SEQ_CST);
+  gl_fast_wake(f);
+}
+/* One line at the 1st, 2nd, 4th, 8th... unwound call of the process: at
+ * most 32 lines however often a program faults inside GL. The text and its
+ * one key are what scripts/gen_log_schema.py declares for the log filter. */
+static void unwound_record(uint32_t total) {
+  char line[48];
+  unsigned at = 0;
+  for (const char *t = "[gl] fast-call unwound count="; *t; t++)
+    line[at++] = *t;
+  char digits[10];
+  unsigned count = 0;
+  do {
+    digits[count++] = (char)('0' + total % 10u);
+    total /= 10u;
+  } while (total);
+  while (count)
+    line[at++] = digits[--count];
+  line[at++] = '\n';
+  line[at] = 0;
+  gl_debug_write(line, at);
+}
+static void unwound_note(void) {
+  uint32_t n = __atomic_exchange_n(&unwound_pending, 0, __ATOMIC_SEQ_CST);
+  if (!n)
+    return;
+  if (!++abandonment_generation)
+    abandonment_generation = 1;
+  uint32_t before = unwound_total;
+  unwound_total += n;
+  if (unwound_total < before)
+    unwound_total = 0xffffffffu;
+  /* A power of two lies in (before, total]. */
+  uint32_t top = unwound_total;
+  while (top & (top - 1))
+    top &= top - 1;
+  if (top > before)
+    unwound_record(unwound_total);
+}
+/* The caller holds the lock (depth 1). No other thread may be inside Mesa
+ * while it does: the armed thread loses its table and, when it is inside a
+ * call, is waited for. keep: the caller touches neither Mesa nor the
+ * current-context mapping, so its own armed state survives. */
+static void gl_fast_revoke(int keep) {
+  struct gl_fast *mine = gl_fast_mine(), *f = armed;
+  if (__atomic_load_n(&unwound_pending, __ATOMIC_RELAXED))
+    unwound_note();
+  /* A token that names no record of this thread (an earlier load of this
+   * DLL wrote it) is dropped; gl_fast_mine never trusted it. */
+  if (!mine && GL_FAST_TOKEN())
+    GL_FAST_SET(0);
+  if (keep && f && f == mine)
+    return;
+  if (!f)
+    return;
+  armed = 0;
+  (void)__atomic_exchange_n(&f->table, 0, __ATOMIC_SEQ_CST);
+  if (f == mine)
+    return; /* this thread is not inside a fast call: it is here */
+  while (__atomic_load_n(&f->inside, __ATOMIC_SEQ_CST)) {
+    /* fx-exitq3b: ExitProcess terminated the armed thread inside its
+     * call. Its context is half updated, like a dead lock owner's. */
+    if (w32_exit_takeover()) {
+      if (!++abandonment_generation)
+        abandonment_generation = 1;
+      break;
+    }
+    const struct w32_services *s = w32_get_services();
+    s->wait_word(s->opaque, &f->inside, 1);
+  }
+}
+/* The calling thread's record, taking a free one the first time (lock
+ * held). A record stays its thread's until CiukiGlThreadExit: no other
+ * thread is ever given a record whose owner may still hold its token. A
+ * thread that ended without that call leaves its record taken; a later
+ * thread with the same id finds it again. NULL: all taken (the thread
+ * stays on the locked path). */
+static struct gl_fast *fast_hold(void) {
+  struct gl_fast *f = gl_fast_mine();
+  if (f)
+    return f;
+  const uintptr_t self = GL_FAST_SELF();
+  struct gl_fast *spare = 0;
+  for (unsigned i = 0; i < GL_FAST_RECORDS && !f; i++) {
+    uintptr_t holder = __atomic_load_n(&gl_fast_records[i].owner, __ATOMIC_RELAXED);
+    if (holder == self)
+      f = &gl_fast_records[i];
+    else if (!holder && !spare)
+      spare = &gl_fast_records[i];
+  }
+  if (!f)
+    f = spare;
+  /* "inside" set in a record nobody is armed on: its thread was terminated
+   * inside a call (the exit takeover got past it). Not reused. */
+  if (!f || __atomic_load_n(&f->inside, __ATOMIC_ACQUIRE))
+    return 0;
+  f->nested = 0;
+  f->frame = 0;
+  __atomic_store_n(&f->owner, self, __ATOMIC_RELEASE);
+  GL_FAST_SET((uintptr_t)(f - gl_fast_records) + 1);
+  return f;
+}
+/* CiukiGlThreadExit, under the lock (which revoked the caller). */
+static void fast_release(void) {
+  struct gl_fast *f = gl_fast_mine();
+  GL_FAST_SET(0);
+  if (f && !__atomic_load_n(&f->inside, __ATOMIC_ACQUIRE))
+    __atomic_store_n(&f->owner, 0, __ATOMIC_RELEASE);
+}
+void gl_fast_arm(struct gl_context *c, unsigned index, void *entry) {
+  unsigned t = tid();
+  /* Only the outermost locked call of the context's own thread arms: a
+   * bridge function that issues GL calls of its own (fonts, list replay)
+   * may change Mesa's current context after them. */
+  if (!c || !entry || depth != 1 || __atomic_load_n(&owner, __ATOMIC_ACQUIRE) != t ||
+      c->tid != t || !c->mesa_private || c->capability)
+    return;
+  /* Round 2 (F2): NULL when the module boundary is not on C's module. */
+  void **entries = gl_mesa_fast_entries(c);
+  struct gl_fast *f = entries ? fast_hold() : 0;
+  if (!f)
+    return;
+  entries[index] = entry;
+  __atomic_store_n(&f->table, (void *const *)entries, __ATOMIC_SEQ_CST);
+  armed = f;
 }
 /* fx-q3mesa: the lock word is 0 free, 1 held, 2 held with possible waiters
  * (Drepper, "Futexes Are Tricky", 2011, mutex3). An uncontended unlock no
@@ -19,7 +189,21 @@ static unsigned tid(void) {
  * frame and each one ended in an int 0x80 wake with nobody waiting. A
  * waiter publishes 2 before it sleeps on that value, so the unlock that
  * replaces 2 by 0 is the one that must wake. */
-void gl_lock(void) {
+static void lock(int keep) {
+  /* fx-glfast: a locked call made from inside this thread's own fast call
+   * (a Mesa callback into the bridge). The thread is the only one inside
+   * Mesa and every other locker waits for it in gl_fast_revoke, so it must
+   * not wait for the lock word; as before, such a call nests. */
+  struct gl_fast *mine = gl_fast_mine();
+  if (mine && mine->inside) {
+    /* Round 2 (F4): below the fast call's frame this is a call from inside
+     * it; at or above it, that call was unwound (gl_fast_unwound). */
+    if ((uintptr_t)__builtin_frame_address(0) < mine->frame) {
+      mine->nested++;
+      return;
+    }
+    gl_fast_unwound(mine);
+  }
   unsigned t = tid();
   if (__atomic_load_n(&owner, __ATOMIC_ACQUIRE) == t) {
     depth++;
@@ -46,9 +230,20 @@ void gl_lock(void) {
   }
   depth = 1;
   __atomic_store_n(&owner, t, __ATOMIC_RELEASE);
+  gl_fast_revoke(keep);
 }
+void gl_lock(void) { lock(0); }
+/* Readers of the current-context mapping only (wglGetCurrentContext,
+ * wglGetCurrentDC): WineD3D asks at every context acquisition. */
+static void gl_lock_keep(void) { lock(1); }
+#define GL_GUARD_KEEP int guard __attribute__((cleanup(gl_unlock))) = (gl_lock_keep(), 0)
 void gl_unlock(int *unused) {
   (void)unused;
+  struct gl_fast *mine = gl_fast_mine();
+  if (mine && mine->nested) {
+    mine->nested--;
+    return;
+  }
   if (--depth)
     return;
   __atomic_store_n(&owner, 0, __ATOMIC_RELEASE);
@@ -57,9 +252,84 @@ void gl_unlock(int *unused) {
     s->wake_word(s->opaque, &mutex);
   }
 }
+/* fx-glcost: opengl32's own memory (contexts, the TinyGL engine's state and
+ * buffers, texture images, display lists, staging copies) comes from a
+ * private growable heap made once per process, as Wine 10.0's opengl32
+ * allocates with malloc/calloc/free (dlls/opengl32/wgl.c, unix_wgl.c) and
+ * the msvcrt.dll it links keeps its blocks in its own HeapCreate(0, 0, 0)
+ * heap (dlls/msvcrt/heap.c msvcrt_init_heap, _MSVCR_VER <= 100). Before,
+ * every gl_alloc was a W32_VM_ALLOC system call (services map, top-down
+ * reserve+commit of whole pages, `[3d] vm runtime=`) and every gl_dealloc a
+ * W32_VM_FREE, with a demand-zero fault per touched page. The heap is
+ * Wine 10.0's (ntdll/heap.c since fx-q3cpu): freed blocks are reused inside
+ * committed subheaps without entering the kernel, and blocks of
+ * HEAP_MIN_LARGE_BLOCK_SIZE (about 508 KiB) and more are mapped privately,
+ * as Windows' heap does above its VirtualMemoryThreshold. gdi32 does the
+ * same since fx-hlplay round 2 (objects.c gdi_heap). Blocks stay 16-byte
+ * aligned (the services pages gave 16 bytes past a page start; the packed
+ * SSE worker's MOVAPS depends on it) and zeroed (HEAP_ZERO_MEMORY). The
+ * allocator is chosen once per process, so a block is always freed by the
+ * allocator that made it; a host model without HeapCreate keeps the
+ * services allocator, whose fixtures count and fail allocations. */
+#if defined(_WIN32) && !defined(W32_HOST_MODEL)
+__declspec(dllimport) void *W32API HeapCreate(DWORD, DWORD, DWORD);
+__declspec(dllimport) BOOL W32API HeapDestroy(void *);
+__declspec(dllimport) void *W32API HeapAlloc(void *, DWORD, DWORD);
+__declspec(dllimport) BOOL W32API HeapFree(void *, DWORD, void *);
+#define GL_HEAP_LINKED 1
+#else
+extern void *W32API HeapCreate(DWORD, DWORD, DWORD) __attribute__((weak));
+extern BOOL W32API HeapDestroy(void *) __attribute__((weak));
+extern void *W32API HeapAlloc(void *, DWORD, DWORD) __attribute__((weak));
+extern BOOL W32API HeapFree(void *, DWORD, void *) __attribute__((weak));
+#define GL_HEAP_LINKED (HeapCreate && HeapDestroy && HeapAlloc && HeapFree)
+#endif
+static void *volatile gl_heap_handle;
+static volatile LONG gl_heap_mode; /* 0 undecided, 1 heap, 2 services */
+static volatile LONG gl_heap_live; /* blocks of the heap not freed yet */
+static void *gl_heap(void) {
+  LONG mode = __atomic_load_n(&gl_heap_mode, __ATOMIC_ACQUIRE);
+  if (!mode) {
+    void *heap = GL_HEAP_LINKED ? HeapCreate(0, 0, 0) : 0, *none = 0;
+    if (heap && !__atomic_compare_exchange_n(&gl_heap_handle, &none, heap, 0,
+                                             __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+      HeapDestroy(heap); /* another thread's heap won */
+    LONG expected = 0;
+    __atomic_compare_exchange_n(&gl_heap_mode, &expected,
+                                __atomic_load_n(&gl_heap_handle, __ATOMIC_ACQUIRE) ? 1 : 2, 0,
+                                __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    mode = __atomic_load_n(&gl_heap_mode, __ATOMIC_ACQUIRE);
+  }
+  return mode == 1 ? __atomic_load_n(&gl_heap_handle, __ATOMIC_ACQUIRE) : 0;
+}
+/* FreeLibrary (DllMain detach, lpReserved NULL) after every context is
+ * deleted: the heap goes with the DLL when none of its blocks is live (as
+ * gdi32's gdi_heap_release), and a later load makes a new one. A block
+ * still live (a TinyGL global, a leaked list) keeps it: its owner may still
+ * free it. Process termination reclaims everything (Microsoft Learn,
+ * DllMain). */
+static void gl_heap_release(void) {
+  if (__atomic_load_n(&gl_heap_mode, __ATOMIC_ACQUIRE) != 1 ||
+      __atomic_load_n(&gl_heap_live, __ATOMIC_ACQUIRE))
+    return;
+  void *heap = __atomic_exchange_n(&gl_heap_handle, (void *)0, __ATOMIC_ACQ_REL);
+  __atomic_store_n(&gl_heap_mode, 0, __ATOMIC_RELEASE);
+  if (heap && GL_HEAP_LINKED)
+    HeapDestroy(heap);
+}
 void *gl_alloc(unsigned n) {
   if (!n || n > 64 * 1024 * 1024)
     return 0;
+  void *heap = gl_heap();
+  if (heap) {
+    uint8_t *raw = HeapAlloc(heap, 8 /* HEAP_ZERO_MEMORY */, n + 32);
+    if (!raw)
+      return 0;
+    uint8_t *v = (uint8_t *)(((uintptr_t)raw + 31) & ~(uintptr_t)15);
+    ((void **)v)[-1] = raw;
+    __atomic_fetch_add(&gl_heap_live, 1, __ATOMIC_RELAXED);
+    return v;
+  }
   const struct w32_services *s = w32_get_services();
   unsigned *p = s->alloc(s->opaque, n + 16);
   if (!p)
@@ -69,11 +339,17 @@ void *gl_alloc(unsigned n) {
   return p + 4;
 }
 void gl_dealloc(void *v) {
-  if (v) {
-    unsigned *p = (unsigned *)v - 4;
-    const struct w32_services *s = w32_get_services();
-    s->free(s->opaque, p, *p);
+  if (!v)
+    return;
+  void *heap = gl_heap();
+  if (heap) {
+    HeapFree(heap, 0, ((void **)v)[-1]);
+    __atomic_fetch_sub(&gl_heap_live, 1, __ATOMIC_RELAXED);
+    return;
   }
+  unsigned *p = (unsigned *)v - 4;
+  const struct w32_services *s = w32_get_services();
+  s->free(s->opaque, p, *p);
 }
 struct gl_context *gl_current(void) {
   unsigned t = tid();
@@ -332,12 +608,12 @@ void *gl_mesa_share_peer(struct gl_context *c) {
   return 0;
 }
 HGLRC W32API wglGetCurrentContext(void) {
-  GL_GUARD;
+  GL_GUARD_KEEP;
   struct gl_context *c = gl_current();
   return c ? c->handle : 0;
 }
 HDC W32API wglGetCurrentDC(void) {
-  GL_GUARD;
+  GL_GUARD_KEEP;
   struct gl_context *c = gl_current();
   return c ? c->dc : 0;
 }
@@ -458,6 +734,15 @@ BOOL W32API w32_gl_present_source(HDC dc, unsigned source) {
       return 0;
     if (!source)
       return 1;
+  } else if (!gl_mesa_present_planes(c)) {
+    /* fx-d3d89 round 3: a full-screen context whose family presents no
+     * selected plane (abi.h CIUKI_DRM_INFO_PRESENT_PLANE absent: Rage 128,
+     * SiS, Mach64, Radeon, tdfx) refuses the selection and WineD3D's probe
+     * (source 0, wined3d_swapchain_bind_drawable). DirectDraw's flip chain
+     * then stays unbound and Wine presents each Flip as it does without page
+     * flipping: a copy of the new front surface into the swapchain's back
+     * buffer and the ordinary swap (ddraw_surface_update_frontbuffer). */
+    return 0;
   }
   c->mesa_independent_planes = 1;
   c->mesa_present_source = source;
@@ -505,6 +790,7 @@ void W32API CiukiGlThreadExit(void) {
     gl_mesa_unbind(c);
     c->tid = 0;
   }
+  fast_release(); /* fx-glfast round 2: the thread's fast-call record */
 }
 /* fx-exitq3b: lpReserved non-NULL is ExitProcess. The other threads are
  * terminated, perhaps inside GL with a context half updated. Microsoft,
@@ -520,8 +806,34 @@ void W32API CiukiGlThreadExit(void) {
  * NULL) still deletes every context. */
 BOOL W32API GlDllMain(void *m, DWORD why, void *reserved) {
   (void)m;
+#ifndef W32_HOST_MODEL
+  if (why == 1) {
+    /* fx-hlfps3: the processor count, through the module's existing
+     * kernel32 lookups (no new import). */
+    extern void *W32API GetModuleHandleA(const char *);
+    extern void *W32API GetProcAddress(void *, const char *);
+    void *kernel = GetModuleHandleA("kernel32.dll");
+    /* Microsoft, SYSTEM_INFO: dwOemId, dwPageSize, lpMinimumApplicationAddress,
+     * lpMaximumApplicationAddress, dwActiveProcessorMask, dwNumberOfProcessors,
+     * dwProcessorType, dwAllocationGranularity, wProcessorLevel,
+     * wProcessorRevision (36 bytes on x86; <w32/kernel32.h> collides with
+     * TinyGL's X/Y macros here). */
+    struct { DWORD oem, page; void *minimum, *maximum; DWORD mask, processors, type, granularity; uint16_t level, revision; } system = {0};
+    _Static_assert(sizeof(system) == 36 && offsetof(__typeof__(system), processors) == 20, "SYSTEM_INFO");
+    void (W32API *info)(void *) = kernel ? (void (W32API *)(void *))GetProcAddress(kernel, "GetSystemInfo") : 0;
+    if (info)
+      info(&system);
+    gl_fast_uniprocessor = system.processors == 1;
+    return 1;
+  }
+#endif
   if (why == 0 && reserved) {
-    if (__atomic_load_n(&mutex, __ATOMIC_ACQUIRE) || abandonment_generation)
+    /* fx-glfast: a thread inside a lock-free call when the process ended
+     * (terminated there, or this very thread: Mesa's own exit()) held the
+     * lock before; its context is as half updated now. */
+    struct gl_fast *busy = armed;
+    if (__atomic_load_n(&mutex, __ATOMIC_ACQUIRE) || abandonment_generation ||
+        (busy && __atomic_load_n(&busy->inside, __ATOMIC_ACQUIRE)))
       return 1;
     GL_GUARD;
     if (abandonment_generation)
@@ -540,6 +852,8 @@ BOOL W32API GlDllMain(void *m, DWORD why, void *reserved) {
       }
     gl_mesa_shutdown();
     gl_swap_shutdown();
+    gl_present_copy_release();
+    gl_heap_release();
   }
   return 1;
 }

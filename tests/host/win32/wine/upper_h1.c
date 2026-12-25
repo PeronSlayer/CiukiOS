@@ -442,6 +442,9 @@ static int gate_page(void) {
     hooks[0] = (void *)h1_kernel;
     hooks[1] = (void *)h1_server;
     hooks[2] = (void *)h1_hive;   /* fx-xf5 round 3 */
+    struct ciuki_w32_kuser *k = (void *)CIUKI_W32_SHARED;
+    k->system_call = CIUKI_W32_NT_GATE;
+    k->system_call_return = CIUKI_W32_NT_RETURN;
     if (host_syscall(125, 0x7ffe0000u, 4096, 5, 0, 0, 0))
         return 0;
     /* fx-q3msg: production USER reads the queue status page at
@@ -826,6 +829,9 @@ int host_main(int argc, char **argv) {
     if ((installer_exec && !h1_installer_init(argv[argc - 1])) ||
         (installer_fixture && !h1_installer_init(argv[2])))
         return 9;
+    /* fx-oopcom: GetModuleFileName names a builtin as the image does. */
+    if (installer_exec || installer_fixture)
+        h1_installer_builtin_paths(h1_store, sizeof(h1_store) / sizeof(h1_store[0]));
     host.services.report = installer_report;
     if (game_exec) {
         h1_game_init(h1_kernel);

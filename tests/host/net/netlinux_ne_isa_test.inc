@@ -57,6 +57,16 @@ static void ni_setup(void)
     const u8 mac[6]={0x52,0x54,0,0x12,0x34,0x56};
     for(unsigned i=0;i<6;i++)ni.ram[2*i]=ni.ram[2*i+1]=mac[i];
     ni.ram[28]=ni.ram[29]=ni.ram[30]=ni.ram[31]=0x57;
+    /* QEMU's NE2000 powers on with CR = 0x00 and ISR = RST: idle. A running chip as lib8390 leaves it
+     * (CR = 0x20, RST clear), STA without STP, TXP, or page 1 (register 7 is CURR) is activity. */
+    ni.command=0x00;ni.status=0x80;T(nlc_native_idle(&device));
+    ni.status=0;T(!nlc_native_idle(&device));
+    ni.command=0x20;T(!nlc_native_idle(&device));
+    ni.status=0x90;T(!nlc_native_idle(&device));ni.status=0;
+    ni.command=0x22;ni.status=0x80;T(!nlc_native_idle(&device));
+    ni.command=0x25;T(!nlc_native_idle(&device));
+    ni.command=0x40;T(!nlc_native_idle(&device));
+    ni.command=0x21;ni.status=0;
     T(nlc_native_idle(&device));T(!nlc_native_init(&device));T(!memcmp(device.address,mac,6));
     T(!nlc_native_start(&device));device.running=device.ready=true;
     T(!ni.mask);nlc_native_irq_enable(&device,true);T(ni.mask);

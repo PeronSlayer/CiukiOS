@@ -148,9 +148,14 @@ static void compare_with_reference(struct dosvm *v, uint64_t tick)
     CHECK(dosvm_vga_present(v, capture_row, frame_buffer, tick, &d) == 1 && !d.dst_y && d.height == DOSVM_VIDEO_HEIGHT);
     cvga_geometry g;
     CHECK(cvga_get_geometry(&v->vga, &g) && g.width && g.height);
-    unsigned scale = DOSVM_VIDEO_WIDTH / g.width < DOSVM_VIDEO_HEIGHT / g.height ?
-                     DOSVM_VIDEO_WIDTH / g.width : DOSVM_VIDEO_HEIGHT / g.height;
-    unsigned w = g.width * scale, h = g.height * scale;
+    /* fx-egavideo round 3: nine-dot text wider than the window (720 dots,
+     * which a full-screen return brings back) is drawn with eight dots per
+     * cell. The reference presenter's nearest-dot map (x * width / window)
+     * leaves out exactly the ninth dot of each cell of an unpanned row. */
+    unsigned gw = g.text && g.char_width == 9 && g.width > DOSVM_VIDEO_WIDTH ? g.width / 9 * 8 : g.width;
+    unsigned scale = DOSVM_VIDEO_WIDTH / gw < DOSVM_VIDEO_HEIGHT / g.height ?
+                     DOSVM_VIDEO_WIDTH / gw : DOSVM_VIDEO_HEIGHT / g.height;
+    unsigned w = gw * scale, h = g.height * scale;
     unsigned left = (DOSVM_VIDEO_WIDTH - w) / 2, top = (DOSVM_VIDEO_HEIGHT - h) / 2;
     cvp_format format = {DOSVM_VIDEO_WIDTH * 4, DOSVM_VIDEO_WIDTH, DOSVM_VIDEO_HEIGHT, 4, 8, 16, 8, 8, 8, 0, 0};
     cvp_request q;

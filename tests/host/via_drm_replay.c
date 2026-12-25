@@ -48,6 +48,8 @@ int uc_replay_command(unsigned command,void *data,size_t bytes)
     uint32_t wire_record[4]={0};void *record=wire_record;uint32_t n=0,address=0,data_n=0;
     uint32_t prologue[2048];int pn=0;
     switch(command) {
+    case 0xc0086420u: case 0x4008642au: case 0x4008642bu:
+        return uc_via_wire(replay.client,command,data,(uint32_t)bytes,0,0,NULL);
     case CIUKI_DRM_IOCTL_MAP: {
         assert(bytes==sizeof(struct ciuki_drm_map) && !mapped);
         struct ciuki_drm_map *m=data;assert(!m->offset && m->bytes==8192 && m->prot==3);
@@ -148,3 +150,76 @@ int uc_replay_owner_stop(void)
     assert(!agp_phase && !H.allocations && !H.pages && !H.pins && !H.nregions && !H.line_attached);
     free(H.exec);H.exec=NULL;free(expected);expected=NULL;expected_cap=expected_n=0;return 0;
 }
+int uc_replay_native_command(unsigned command,void *data)
+{ return uc_via_ioctl(replay.d->master_file,command,data); }
+struct uc_via_master *uc_replay_native_master(void) { return owner; }
+void uc_replay_native_fail_allocation(unsigned countdown) { H.fail_allocation=countdown; }
+void uc_replay_recovery_hang(bool recover_on_start)
+{ H.dead=true;H.running=true;H.stalled=false;H.recover_on_start=recover_on_start; }
+void uc_replay_recovery_drop_marker(bool drop) { H.drop_marker=drop; }
+static bool park_pin_obstruction;
+void uc_replay_park_obstruction(unsigned kind)
+{
+    assert(kind<=2);
+    if (kind==1) {assert(!park_pin_obstruction);replay.d->stats.pinned_pages++;park_pin_obstruction=true;}
+    else if (!kind && park_pin_obstruction) {
+        assert(replay.d->stats.pinned_pages);replay.d->stats.pinned_pages--;park_pin_obstruction=false;
+    }
+    detach_refusal=kind==2 ? -EBUSY : 0;
+}
+void uc_replay_ensure_irq(void)
+{
+    if (!replay.d->dev.irq_enabled) assert(!uc_via_irq_install(replay.d->master_file,11));
+    assert(replay.d->dev.irq_enabled && replay.d->irq_line && H.line_attached);
+}
+void *uc_replay_native_alloc(size_t bytes) { return p_alloc(&H,bytes); }
+void uc_replay_native_free(void *p) { p_free(&H,p); }
+void *uc_replay_native_vram(void) { return H.vram; }
+uint64_t uc_replay_native_now(void) { return H.now_us; }
+void uc_replay_sleep_hook(void (*hook)(void)) { provider_sleep_hook=hook; }
+void uc_replay_native_drain(void)
+{
+    for(unsigned i=0;i<4;i++){tick(5000);uc_via_poll(replay.d);}
+    assert(!H.pins && !H.pages && !replay.d->staging);
+}
+int uc_replay_native_ring_ready(void) { return uc_via_ring_ready(replay.d); }
+struct uc_via_device *uc_replay_display_start(uint16_t device,uint32_t fb_bus,
+    uint32_t mmio_bus,uint32_t vram,uint32_t first,uint32_t bytes)
+{
+    assert(!owner && vram<=VRAM_BYTES);
+    model_reset();expected_n=0;use_agp=use_irq=H.line_mode=1;H.execute_2d=true;
+    if(device==0x3118)H.reader_reg=0x40c; /* actual VT3259 regulator read pointer */
+    struct uc_via_platform p=platform_template;
+    p.mmio=H.mmio;p.mmio_bus=mmio_bus;p.mmio_bytes=MMIO_BYTES;
+    p.fb_bus=fb_bus;p.fb_bytes=vram;
+    struct uc_via_master_config c={.platform=p,.device=device,.heap_first=first,.heap_bytes=bytes,.defer_engine=true,
+        .irq=11,.agp={NULL,acquire_agp,release_agp,agp_info,enable_agp,alloc_agp,bind_agp,unbind_agp,free_agp}};
+    owner=uc_via_master_start(&c);assert(owner);
+    memset(&replay,0,sizeof(replay));replay.d=uc_via_master_device(owner);assert(replay.d);
+    H.exec_n=0;H.vblank_on=true;H.next_vblank_us=H.now_us+16667;
+    return replay.d;
+}
+void uc_replay_client_open(const struct uc_mesa_config *c)
+{
+    assert(owner && !replay.client && !replay.pio);
+    struct uc_mesa_host host={replay.d,o_alloc,o_free,o_submit};
+    replay.pio=uc_mesa_create(&host,c);assert(replay.pio);
+    replay.client=uc_via_open(replay.d,replay.pio);assert(replay.client);
+}
+void uc_replay_client_close(void)
+{
+    assert(!mapped && replay.client);
+    assert(!uc_via_close(replay.client));replay.client=NULL;
+    uc_mesa_destroy(replay.pio);replay.pio=NULL;
+}
+uint32_t uc_replay_register_read(uint32_t reg) { return model_read(reg); }
+void uc_replay_register_write(uint32_t reg,uint32_t value) { model_write(reg,value); }
+void uc_replay_progress(unsigned microseconds) { tick(microseconds); }
+/* Hardware only: the production via_platform.c creates its own master. */
+void uc_replay_platform_init(void) { model_reset(); }
+void uc_replay_platform_memory(void *ptr,size_t bytes,uint32_t bus)
+{
+    assert(H.nregions<ARRAY_SIZE(H.regions));
+    H.regions[H.nregions++]=(struct region){ptr,bytes,bus};
+}
+void uc_replay_platform_finish(void) { free(H.exec);H.exec=NULL;H.exec_n=H.exec_cap=0; }

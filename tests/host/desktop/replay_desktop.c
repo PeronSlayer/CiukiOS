@@ -11,6 +11,7 @@
 #define close rp_close
 #define munmap rp_munmap
 #include "replay_display.h"
+#include "recovery_status_fixture.h"   /* fx-followups9: desktop.c reads the boot number */
 #include "../../../apps/desktop/desktop.c"
 #undef desk_init
 #undef main
@@ -41,6 +42,12 @@ int ap_preference_set(const char *dir,const char *id,const char *label,int actio
 
 /* This desktop fixture has no installed SETUP.STATE. */
 int desk_firstboot(struct desktop *d) { (void)d; return 0; }
+/* fx-isofix3 (1e3410c48): the links scan registers the bundled games
+ * (firstboot_games.c, on libreg). The replay links no registry: the
+ * call answers ENOENT, as a missing games hive does (desktop.c logs
+ * game-registration error=2 and the scan goes on). */
+int desk_register_games(const char *directory,int (*query)(void *,unsigned,int,uint32_t *),void *ctx,unsigned *removed,char *text,size_t cap)
+{ (void)directory; (void)query; (void)ctx; (void)removed; if (cap) snprintf(text,cap,"no registry in the app replay"); return -ENOENT; }
 /* The app replay does not start the scheduled-tasks service: desktop.c
  * supplies the weak desk_schedsvc_exited default. */
 /* fx-glwindow: the replay has no Win32 display transport; a GPU window region

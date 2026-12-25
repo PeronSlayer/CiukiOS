@@ -26,7 +26,10 @@ enum w16ui_control {
     W16UI_SCROLLBAR, W16UI_COMBOLBOX,
     W16UI_CONTROLS
 };
-enum w16ui_procedure_kind { W16UI_PROC_WINDOW, W16UI_PROC_DIALOG, W16UI_PROC_TIMER, W16UI_PROC_WORDBREAK, W16UI_PROC_ABORT };
+/* fx-pointprint c34: W16UI_PROC_HELP, a Win16 MSGBOXCALLBACK (void CALLBACK MsgBoxCallback(LPHELPINFO), FAR PASCAL)
+ * entered from USER32's message box with a native HELPINFO (procedures.c w16ui_help16). */
+enum w16ui_procedure_kind { W16UI_PROC_WINDOW, W16UI_PROC_DIALOG, W16UI_PROC_TIMER, W16UI_PROC_WORDBREAK, W16UI_PROC_ABORT,
+                            W16UI_PROC_HELP };
 /* win16fix: W16UI_DEPTH bounds nested 32->16 callback levels (window, dialog,
  * timer and word-break procedures entered from native USER), the contract's
  * 32 levels per task (win16-subsystem-contract.md "Bounds"), counted in
@@ -69,6 +72,8 @@ struct w16ui_transfer {
     uintptr_t native, sender, receiver;
     uint16_t guest, item, message;
     uint8_t live, origin, flags, remote;
+    /* fx-hostfix round 2: the order of creation (dde_serial when recorded). */
+    uint32_t serial;
     /* CF_METAFILEPICT nested ownership follows the outer DDE block. */
     uintptr_t native_pict;
     uint32_t native_mf;
@@ -93,6 +98,7 @@ struct w16ui_resource_scope {
  * produce an executable ANSI thunk on the task's owning worker. A NULL hook
  * is a named failure, never a fake-success implementation. The runtime
  * supplies these hooks over P9; temporary buffers stay live across reentry. */
+struct w16ui_dos_regs { uint16_t ax, bx, cx, dx, si, di, ds, es, flags; };   /* fx-win16beta: one INT 21h frame */
 struct w16ui_ops {
     int (*read)(void *, uint32_t, void *, uint32_t);
     int (*write)(void *, uint32_t, const void *, uint32_t);
@@ -139,11 +145,24 @@ struct w16ui_ops {
     int (*poll)(void *);
     /* fx-inst-win16: whether INSTANCE is the instance or module handle of a loaded library (DLL). */
     int (*library_instance)(void *,uint16_t);
+    /* fx-win16beta: INT 21h for the calling task on its own DOS session (the current directories, search handles
+     * and name space its _lopen and DOS3Call use); 1 when the call ran (CF in flags), 0 when it could not. */
+    int (*task_dos)(void *,struct w16ui_dos_regs *);
+    /* fx-win16beta: the calling task's DOS environment block (KERNEL.GetDOSEnvironment), 0 for none. */
+    uint32_t (*task_environment)(void *);
+    /* fx-win16beta: the 16-bit entry (the stub GetProcAddress gives) of a builtin module's export, for the OLECLI
+     * object vtable; 1 with *far set, 0 when the module or ordinal is not builtin. */
+    int (*builtin_proc)(void *,const char *,uint16_t,uint32_t *);
+    /* fx-win16beta: USER.OpenDriver's LoadLibrary16 + GetProcAddress16("DRIVERPROC") on the calling task, the driver
+     * list owning the module use: 0 with *module and *proc set, else a load error (127: no DRIVERPROC). driver_free is
+     * CloseDriver's FreeLibrary16 of that use. */
+    uint32_t (*driver_load)(void *,const char *,uint16_t *,uint32_t *);
+    uint32_t (*driver_free)(void *,uint16_t);
 };
 #define W16UI_WAKE_MESSAGE 0x7ff0u
 #define W16UI_WAKE_PARAM 0x57313601u
 struct w16ui {
-    struct {char name[256],menu[256];uint16_t atom,instance,menu_id;} class_menus[64];
+    struct {char name[256],menu[256];uint16_t atom,instance,menu_id;uint32_t menu_far;} class_menus[64];   /* menu_far: fx-win16beta GCL_MENUNAME */
     /* fx-inst-win16 round 3: the string-named classes a guest module registered, to unregister a library's when it is
      * freed (Windows frees a module's window classes with it; a native class of instance 0 would otherwise outlive the
      * library and make the next load of the same DLL fail RegisterClass in its LibMain: OC25.DLL's AfxWnd). */
@@ -152,6 +171,8 @@ struct w16ui {
     struct w16ui_transfer transfers[W16UI_TRANSFERS];
     int dde_fresh,dde_ack,dde_dispatch;
     unsigned dde_ack_status;
+    /* fx-hostfix round 2: the serial of the last transfer recorded. */
+    uint32_t dde_serial;
     /* 16-bit clipboard blocks owned by the clipboard (transfer.c). */
     struct {uintptr_t native;uint16_t format,guest;uint8_t live;} clipboard[32];
     uint32_t clipboard_sequence;
@@ -293,6 +314,12 @@ int w16ui_version_query(const uint8_t *,uint32_t,const char *,uint32_t *,uint16_
 int w16ui_version_ansi(const uint8_t *,uint32_t,uint8_t *,uint32_t,uint32_t *);
 int w16ui_ne_resource(const uint8_t *,uint32_t,unsigned,unsigned,const uint8_t **,uint32_t *);
 int w16ui_dialog_template(const uint8_t *,uint32_t,uint8_t *,uint32_t,uint32_t *);
+int w16ui_module_image32(struct w16ui *,uint16_t module,uint32_t name,unsigned type,uintptr_t *native);   /* c33: images.c */
+int w16ui_help16(struct w16ui *,uint32_t proc,uint16_t instance,const HELPINFO *);   /* c34: procedures.c */
+/* fx-pointprint c35 (records.c): the 18-byte Win16 HELPINFO of WM_HELP and of MSGBOXCALLBACK, both directions. */
+enum { W16UI_HELPINFO16 = 18 };
+int w16ui_helpinfo16(struct w16ui *,const HELPINFO *,uint8_t guest[W16UI_HELPINFO16]);
+int w16ui_helpinfo32(struct w16ui *,const uint8_t guest[W16UI_HELPINFO16],HELPINFO *);
 int w16ui_menu_template(const uint8_t *,uint32_t,uint8_t *,uint32_t,uint32_t *);
 int w16ui_template_handle(struct w16ui *,struct w16ui_scope *,uint16_t,uint32_t,int,uintptr_t *);
 int w16ui_get_message(struct w16ui *, uint32_t, uint16_t, uint16_t, uint16_t, unsigned, int, void (*)(void *), int *);
@@ -312,9 +339,31 @@ int w16ui_transfer_export(struct w16ui *,const struct w16ui_export *,const uint3
 int w16ui_transfer_owned(const struct w16ui_export *);
 /* fx-is5win16 (compat31.c): Windows 3.1 setup-stub USER/GDI exports. */
 int w16ui_compat_owned(const struct w16ui_export *);
+int w16ui_win98_owned(const struct w16ui_export *);   /* fx-win16beta: win98api.c */
+int w16ui_win98_export(struct w16ui *,const struct w16ui_export *,const uint32_t *,struct w16ui_scope *,uintptr_t *);
+int w16ui_win31_owned(const struct w16ui_export *);   /* fx-win16beta: win31api.c */
+int w16ui_comm_owned(const struct w16ui_export *);    /* fx-win16beta: comm16.c, USER.200-215/245 */
+int w16ui_comm_export(struct w16ui *,const struct w16ui_export *,const uint32_t *,struct w16ui_scope *,uintptr_t *);
+int w16ui_comm_poll(struct w16ui *);
+void w16ui_comm_shutdown(struct w16ui *);
+extern void (*w16ui_comm_shutdown_hook)(struct w16ui *);
+extern int (*w16ui_comm_poll_hook)(struct w16ui *);
+int w16ui_win31_export(struct w16ui *,const struct w16ui_export *,const uint32_t *,struct w16ui_scope *,uintptr_t *);
+void w16ui_win31_shutdown(struct w16ui *);   /* fx-win16beta round 2: the installable-driver list's storage */
+extern void (*w16ui_win31_shutdown_hook)(struct w16ui *);   /* set by win31api.c when the list holds storage */
+/* fx-win16beta: DefWindowProc's WM_QUERYDROPOBJECT/WM_DROPOBJECT answers (win31api.c, used by DefWindowProc16). */
+int w16ui_drag_default(struct w16ui *,uintptr_t,unsigned,uint32_t *);
+int w16ui_module_string(struct w16ui *,uint16_t,unsigned,char *,unsigned);   /* special.c: LoadString16 into a host buffer */
+void w16ui_win98_shutdown(struct w16ui *);
+extern void (*w16ui_win98_shutdown_hook)(struct w16ui *);
+int w16ui_ole1_export(struct w16ui *,const struct w16ui_export *,const uint32_t *,struct w16ui_scope *,uintptr_t *);   /* fx-win16beta: ole1.c */
+void w16ui_ole1_shutdown(struct w16ui *);
+extern void (*w16ui_ole1_shutdown_hook)(struct w16ui *);
+int w16ui_registry16(struct w16ui *,const struct w16ui_export *,const uint32_t *,struct w16ui_scope *,uintptr_t *);
 int w16ui_compat_export(struct w16ui *,const struct w16ui_export *,const uint32_t *,struct w16ui_scope *,uintptr_t *);
 int w16ui_dde16(struct w16ui *,const struct w16ui_call *,struct w16ui_message *);
-void w16ui_dde_finish(struct w16ui *,const struct w16ui_call *);
+/* bound: dde_serial right after the callback converted the message (callback.c). */
+void w16ui_dde_finish(struct w16ui *,const struct w16ui_call *,uint32_t bound);
 void w16ui_dde_shutdown(struct w16ui *);
 void w16ui_dde_dequeue(struct w16ui *,const struct w16ui_call *);
 #endif

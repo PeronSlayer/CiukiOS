@@ -42,7 +42,7 @@ class HelpFormatTests(unittest.TestCase):
             chm=out/'rich.chm'; chm.write_bytes(fixtures.chm(rich=True))
             sources=[*accessories.TESTS['help'],*accessories.TOOLKIT,'apps/accessories/acc.c',
                      'apps/libdeskui/client.c','apps/desktop/protocol.c','tests/host/desktop/help_back_job_test.c',
-                     'apps/libprint/print.c','apps/libprint/render.c','apps/libprint/dialog.c']
+                     'apps/libprint/print.c', 'tests/host/desktop/print_spawn_stub.c','apps/libprint/render.c','apps/libprint/dialog.c']
             binary=out/'help-back'
             subprocess.run([*accessories.FLAGS,*accessories.INCLUDES,*icons.defines(),
                             '-include',str(HERE/'replay_base.h'),'-I',str(out/'include'),
@@ -76,15 +76,26 @@ class HelpFormatTests(unittest.TestCase):
         flags=['clang','--target=i386-unknown-linux-gnu','-std=c17','-O1','-Wall','-Wextra','-Werror',
                '-ffreestanding','-fno-builtin','-fno-pic','-fno-pie','-fno-stack-protector','-mstackrealign',
                '-ffunction-sections','-fdata-sections','-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include')]
+        # fx-integ13v: this Linux host seam supplies stand-in USER locks,
+        # not a Windows TEB for SafeDisc's inline lock. Load the real ABI
+        # first: defining W32_HOST_MODEL before base.h would erase stdcall
+        # and break the authored PE's WinHelpA@16 call boundary.
+        host=out/'host-lock.h'
+        host.write_text('#include <w32/base.h>\n#define W32_HOST_MODEL 1\n'
+                        '_Static_assert(__builtin_types_compatible_p(void (W32API *)(int), '
+                        'void (__attribute__((stdcall)) *)(int)), "PE32 stdcall must survive host lock seams");\n')
         sources=[ROOT/'tests/host/desktop/help_pe_bridge.c',ROOT/'sdk/win32/user32/help.c',
                  ROOT/'sdk/win32/services/bytes.c',ROOT/'sdk/pe/pe.c',startup]
         objects=[]
         for i,path in enumerate(sources):
             obj=out/f'pe-bridge-{i}.o'; objects.append(str(obj))
-            subprocess.run([*flags,'-c',str(path),'-o',str(obj)],check=True)
+            host_flags=['-include',str(host)] if path.suffix=='.c' else []
+            subprocess.run([*flags,*host_flags,'-c',str(path),'-o',str(obj)],check=True)
         binary=out/'pe-help'
         subprocess.run(['ld.lld','-m','elf_i386','-static','--gc-sections','--entry=_start',
                         '--image-base=0x60000000','-o',str(binary),*objects],check=True)
+        if os.environ.get('CIUKI_SKIP_I386')=='1' or os.environ.get('CIUKI_SKIP_H1')=='1':
+            self.skipTest('authored PE32 bridge compiled/linked; i386 execution deferred by sandbox flag')
         result=subprocess.run([str(binary),str(pe)],capture_output=True,text=True,timeout=20)
         if result.returncode==-signal.SIGSYS:
             self.skipTest('sandbox rejects Linux i386 syscalls (SIGSYS); authored PE32 execution needs lead rerun')

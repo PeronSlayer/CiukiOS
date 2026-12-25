@@ -1,7 +1,7 @@
 # fx-accfix5 acceptance corrections
 
 Research and implementation decisions for the four defects in
-`docs/directives/fx-accfix5.md`.
+`docs/directives/fx-accfix5.md` (in git history).
 
 - Microsoft's [MCI open command](https://learn.microsoft.com/en-us/windows/win32/multimedia/open)
   initializes the drive; [status](https://learn.microsoft.com/en-us/windows/win32/multimedia/status)

@@ -9,6 +9,7 @@
  *   context_menu_test frame <w> <h> <out.xrgb> <page|link-image|text|edge>
  *
  * The language comes from the environment (LC_MESSAGES, CIUKI_LOCALE_DIR). */
+#include "../desktop/present_stub.h"
 #include <assert.h>
 #include <ctype.h>
 #include <stdio.h>

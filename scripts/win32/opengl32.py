@@ -9,7 +9,8 @@ import subprocess
 from scripts.win32 import stubs
 ROOT=Path(__file__).resolve().parents[2]
 HERE=ROOT/'sdk/win32/opengl32'
-FLAGS=['--target=i686-pc-windows-msvc','-march=pentiumpro','-O2','-ffreestanding','-fno-builtin','-fno-stack-protector','-ffp-contract=off','-fno-strict-aliasing','-mno-sse','-mno-sse2','-mno-mmx','-fno-vectorize','-fno-slp-vectorize','-Wall','-Wextra','-Werror','-Wno-unused-function']
+# fx-relaudit round 2: -ffile-prefix-map (no build-host path in __FILE__).
+FLAGS=['--target=i686-pc-windows-msvc','-march=pentiumpro','-O2',f'-ffile-prefix-map={ROOT}=.','-ffreestanding','-fno-builtin','-fno-stack-protector','-ffp-contract=off','-fno-strict-aliasing','-mno-sse','-mno-sse2','-mno-mmx','-fno-vectorize','-fno-slp-vectorize','-Wall','-Wextra','-Werror','-Wno-unused-function']
 # Keep the retained TinyGL allocator/math boundary distinct from Mesa's
 # imported Wine CRT. Import-library thunks must never collide with it.
 FLAGS += ['-D'+n+'=gl_rt_'+n for n in 'malloc calloc free memcpy memset memmove memcmp strlen exit fabs floor sqrt sin cos exp pow'.split()]
@@ -133,13 +134,15 @@ def build(out,base=0x76000000,flags=None):
  for obj in sorted((objdir/'mesa').glob('*.o')):
   try:audit_object(subprocess.check_output(['llvm-objdump','-d','--no-show-raw-insn',str(obj)],text=True),mesa_asm=obj.name.endswith('.S.o'))
   except ValueError as e:raise ValueError(f'Mesa ISA {obj.name}: {e}') from e
- libraries=[imports(objdir,'kernel32',['GetModuleHandleA@4','GetProcAddress@8','GetTickCount@0','Sleep@4','SetLastError@4']),imports(objdir,'ntdll',['w32_get_services','w32_strcmp','w32_shim_current','w32_diag']),imports(objdir,'gdi32',['ChoosePixelFormat@8','SetPixelFormat@12','GetPixelFormat@4','DescribePixelFormat@16','GetDeviceCaps@8','w32_gdi_gl_size@12','StretchDIBits@52','CreateDIBSection@24','DeleteObject@4','w32_gdi_gl_glyph@24'])]
+ libraries=[imports(objdir,'kernel32',['GetModuleHandleA@4','GetProcAddress@8','GetTickCount@0','Sleep@4','SetLastError@4','HeapCreate@12','HeapDestroy@4','HeapAlloc@12','HeapFree@12']),imports(objdir,'ntdll',['w32_get_services','w32_strcmp','w32_shim_current','w32_diag']),imports(objdir,'gdi32',['ChoosePixelFormat@8','SetPixelFormat@12','GetPixelFormat@4','DescribePixelFormat@16','GetDeviceCaps@8','w32_gdi_gl_size@12','StretchDIBits@52','CreateDIBSection@24','DeleteObject@4','w32_gdi_gl_glyph@24'])]
  libraries.append(crt)
  definition=out/'opengl32.def';definition.write_text('LIBRARY opengl32.dll\nEXPORTS\n'+''.join(f' {name}={value}\n' for name,value in sorted(exports.items())))
  from scripts.win32 import win98_versions  # fx-inst-sysfacts
  rc=objdir/'version.rc';rc.write_text(win98_versions.apply('opengl32.dll','1 VERSIONINFO\nFILEVERSION 0,0,0,0\nPRODUCTVERSION 0,0,0,0\nFILEFLAGSMASK 0x3f\nFILEFLAGS 0\nFILEOS 0x40004\nFILETYPE 2\nBEGIN\nBLOCK "StringFileInfo"\nBEGIN\nBLOCK "040904E4"\nBEGIN\nVALUE "FileDescription", "CiukiOS OpenGL (Mesa and TinyGL)\\0"\nEND\nEND\nEND\n'));res=rc.with_suffix('.res');subprocess.run(['llvm-rc','/fo',str(res),str(rc)],check=True)
  image=out/'opengl32.dll';subprocess.run(['lld-link','/machine:x86','/dll','/entry:GlDllMain@12','/nodefaultlib','/safeseh:no','/timestamp:0','/incremental:no','/base:'+hex(base),'/subsystem:windows,4.0','/osversion:4.0','/def:'+str(definition),'/out:'+str(image),'/map:'+str(objdir/'opengl32.map'),*objects,str(res),*libraries],check=True)
  linked_map=(objdir/'opengl32.map').read_text()
+ from scripts.win32 import symtab  # fx-hlfps: the profiler's function names
+ symtab.embed(image,objdir/'opengl32.map')
  kept=[n for n in UNREFERENCED_SIMD if re.search(r'\s'+re.escape(n)+r'\s',linked_map)]
  if kept:raise ValueError('OpenGL unreferenced upstream SIMD code was linked: '+str(kept))
  dis=subprocess.check_output(['llvm-objdump','-d','--no-show-raw-insn',str(image)],text=True)

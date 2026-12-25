@@ -180,11 +180,35 @@ int desktop_fcntl(struct process *p, int32_t fd, uint32_t cmd, uint32_t arg)
     }
 }
 
+/* Low bit is private metadata: the reserved frame has not been cleared.
+ * It is never returned to uaddr or a kernel reader in that state. */
+#define SURFACE_UNZEROED 1u
+static uint32_t *surface_slot(struct surface *s, uint32_t index)
+{
+    if (index>=s->info.allocation_bytes/PAGE_SIZE) return 0;
+    uint32_t list=s->page_lists[index/(PAGE_SIZE/sizeof(uint32_t))];
+    return list ? &((uint32_t *)P2V(list))[index%(PAGE_SIZE/sizeof(uint32_t))] : 0;
+}
 static uint32_t surface_page(void *object, uint32_t index)
 {
-    struct surface *s = object;
-    uint32_t list = s->page_lists[index / (PAGE_SIZE / sizeof(uint32_t))];
-    return list ? ((uint32_t *)P2V(list))[index % (PAGE_SIZE / sizeof(uint32_t))] : 0;
+    uint32_t *slot=surface_slot(object,index);
+    return slot && !(*slot&SURFACE_UNZEROED) ? *slot : 0;
+}
+int surface_shared_fault(void *object, uint32_t index, uint32_t *frame);
+int surface_shared_fault(void *object, uint32_t index, uint32_t *frame)
+{
+    struct surface *s=object;
+    uint32_t *slot=surface_slot(s,index);
+    if (!slot || !*slot) return -EFAULT;
+    /* One page, IRQ-atomic publication. Another mapping or kernel writer
+     * cannot observe or overwrite a partially cleared page. No allocation,
+     * sleeping or preemption while this short critical section is held. */
+    uint32_t flags=irq_save();
+    uint32_t phys=*slot&~SURFACE_UNZEROED;
+    if (*slot&SURFACE_UNZEROED) { memset(P2V(phys),0,PAGE_SIZE); *slot=phys; }
+    *frame=phys;
+    irq_restore(flags);
+    return 0;
 }
 
 void surface_retain(struct surface *s) { s->references++; }
@@ -198,8 +222,10 @@ void surface_release(struct surface *s)
         desktop_objects.pages-=s->info.allocation_bytes/PAGE_SIZE;
         desktop_objects.surfaces--; kfree(s); return;
     }
-    for (unsigned i = 0; i < s->info.allocation_bytes / PAGE_SIZE; i++)
-        if (surface_page(s, i)) { mm_free(surface_page(s, i),MM_USER_SHARED); if (ledger_promise) ledger_promise(MM_USER_SHARED,0,-1); desktop_objects.pages--; }
+    for (unsigned i = 0; i < s->info.allocation_bytes / PAGE_SIZE; i++) {
+        uint32_t *slot=surface_slot(s,i), phys=slot ? *slot&~SURFACE_UNZEROED : 0;
+        if (phys) { mm_free(phys,MM_USER_SHARED); if (ledger_promise) ledger_promise(MM_USER_SHARED,0,-1); desktop_objects.pages--; }
+    }
     for (unsigned i = 0; i < ARRAY_SIZE(s->page_lists); i++)
         if (s->page_lists[i]) pmm_free(s->page_lists[i]);
     desktop_objects.surfaces--;
@@ -246,9 +272,10 @@ int surface_create(struct process *p, uint32_t width, uint32_t height, uint32_t 
         if (!phys) { surface_release(s); return -ENOMEM; }
         mm_claim(phys,1,MM_USER_SHARED);
         if (ledger_promise) ledger_promise(MM_USER_SHARED,0,1);
-        ((uint32_t *)P2V(s->page_lists[table]))[slot] = phys;
+        ((uint32_t *)P2V(s->page_lists[table]))[slot] = phys|SURFACE_UNZEROED;
         desktop_objects.pages++;
-        memset(P2V(phys), 0, PAGE_SIZE);
+        /* The frame and ledger charge are reserved as before. Clearing is
+         * paid only by its first reader/writer, never by surface creation. */
     }
     struct desktop_description *d = desktop_description_new(DESKTOP_SURFACE, O_RDWR);
     if (!d) { surface_release(s); return -ENOMEM; }
@@ -302,7 +329,9 @@ int surface_read(struct surface *s, uint32_t offset, void *out, uint32_t bytes)
     while (bytes) {
         uint32_t n = PAGE_SIZE - offset % PAGE_SIZE;
         if (n > bytes) n = bytes;
-        memcpy(dst, (uint8_t *)P2V(surface_page(s, offset / PAGE_SIZE)) + offset % PAGE_SIZE, n);
+        uint32_t phys; int e=surface_shared_fault(s,offset/PAGE_SIZE,&phys);
+        if (e) return e;
+        memcpy(dst, (uint8_t *)P2V(phys) + offset % PAGE_SIZE, n);
         dst += n; offset += n; bytes -= n;
     }
     return 0;
@@ -317,7 +346,9 @@ int surface_write(struct surface *s, uint32_t offset, const void *data, uint32_t
     while (bytes) {
         unsigned n = PAGE_SIZE - offset % PAGE_SIZE;
         if (n > bytes) n = bytes;
-        memcpy((uint8_t *)P2V(surface_page(s, offset / PAGE_SIZE)) + offset % PAGE_SIZE, src, n);
+        uint32_t phys; int e=surface_shared_fault(s,offset/PAGE_SIZE,&phys);
+        if (e) return e;
+        memcpy((uint8_t *)P2V(phys) + offset % PAGE_SIZE, src, n);
         src += n; offset += n; bytes -= n;
     }
     return 0;
@@ -356,7 +387,8 @@ int32_t surface_map(struct process *p, int32_t fd, uint32_t prot)
     struct surface *s = d->u.surface;
     if (s->managed) return -EACCES;
     const struct ua_shared shared = { .object = s, .retain = surface_mapping_retain,
-                                      .release = surface_mapping_release, .page = surface_page };
+                                      .release = surface_mapping_release, .page = surface_page,
+                                      .fault = surface_shared_fault };
     return ua_map_shared(p->memory, s->info.allocation_bytes, prot, d->maximum, &shared);
 }
 

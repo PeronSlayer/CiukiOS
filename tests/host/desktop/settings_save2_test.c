@@ -37,7 +37,7 @@ static int v_read(void *c, int fd, void *b, unsigned n) { (void)c; ssize_t r=rea
 static int v_write(void *c, int fd, const void *b, unsigned n) { (void)c; ssize_t r=write(fd,b,n); return r<0 ? -errno : (int)r; }
 static int v_sync(void *c, int fd) { (void)c; return fsync(fd) ? -errno : 0; }
 static int v_close(void *c, int fd) { (void)c; return close(fd) ? -errno : 0; }
-static const struct fm_vfs posix={NULL,NULL,v_stat,v_mkdir,v_rename,v_unlink,NULL,v_open,v_read,v_write,v_sync,v_close,NULL,NULL,NULL,NULL};
+static const struct fm_vfs posix={NULL,NULL,v_stat,v_mkdir,v_rename,v_unlink,NULL,v_open,v_read,v_write,v_sync,v_close,NULL,NULL,NULL,NULL,NULL, .link_target = NULL};
 
 static char work[512];
 static int text_is(const char *path, const char *want)

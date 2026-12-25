@@ -67,7 +67,7 @@ void st_recovery_status(const struct st_app *a, char *out, size_t cap)
     const struct st_recovery *r = &a->recovery; int e = r->error;
     const char *text = "";
     if (r->state == 1) text = _("System Recovery is complete. Restart the computer: CiukiOS finishes restoring the accounts and the profiles before the logon screen appears.");
-    else if (r->state == 4) text = _("The unfinished System Recovery import was cancelled. The installation keeps its current accounts and the logon screen appears at the next start.");
+    else if (r->state == 4) text = _("The unfinished System Recovery import was canceled. The installation keeps its current accounts and the logon screen appears at the next start.");
     else if (r->state == 3 && e == -EXDEV) text = _("This System Recovery set was made on another CiukiOS installation. Setup restores a set only onto the installation it was made from. Nothing was changed.");
     else if (r->state == 2) text = _("The interrupted System Recovery had not been decided: Setup removed the partial copy. The installation is unchanged; start the recovery again.");
     else if (r->state == 3 && (e == -EILSEQ || e == -EAGAIN)) text = _("The recovery set is damaged or was changed while it was read. Nothing was changed on the installation.");

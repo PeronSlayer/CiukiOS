@@ -114,7 +114,9 @@ static void seed(const char *image) {
     struct fat_entry system=mkdir_at(volume.root,"System"),update=mkdir_at(system.first,"Update");
     struct fat_entry windows=mkdir_at(volume.root,"Windows");old_parent=mkdir_at(windows.first,"Profiles");
     struct fat_entry native=mkdir_at(volume.root,"CiukiOS");target=mkdir_at(native.first,"Users");
-    for(unsigned i=0;i<12;i++) {
+    /* fx-fatalias: uppercase FILL names now take one slot. Retain the
+     * original 24-slot padding so both relocation LFN sets cross sectors. */
+    for(unsigned i=0;i<24;i++) {
         char name[20];snprintf(name,sizeof(name),"FILL%u",i);put(old_parent.first,name,"",0);put(target.first,name,"",0);
     }
     source=mkdir_at(old_parent.first,source_name);original_first=source.first;

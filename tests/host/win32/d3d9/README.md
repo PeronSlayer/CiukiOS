@@ -10,7 +10,35 @@ nice -n 19 python3 -m tests.host.win32.d3d9.build --driver mga --ubsan
 ```
 
 `--driver` selects `savage` (default), `mga`, `i810`, `unichrome`, `sis` or
-`r128`; `--mga` remains an alias. By default the runner executes versions 7, 8 and
+`r128`; `--mga` remains an alias. fx-i740 round 7: `i740`, `riva128`,
+`sis315`, `s3v` and `trident` are GL module families (`module_family.py`):
+their GL is a separate DLL behind the cm_* boundary that the production
+opengl32 selects from the DRM QUERY's family and loads by name. The runner
+links the family's own host build of that module (its recipe's
+`build_host_module`), packaged as one relocatable object whose only globals
+are the cm_* names, renamed `<family>_host_cm_*` beside the classic core
+opengl32 always contains, and handed to opengl32 through its loader hooks
+(`module_loader.inc`: `gl_test_module_load/symbol/free`). A family needs its
+recipe, `mesa_<family>_boundary.c` (its DRM fixture over its production
+kernel units, `D3D_MODULE_DLL`, `D3D_MODULE_SYMBOL`, `D3D_TEXTURE_UNITS`,
+`D3D_LEGACY_TEXENV`, `D3D_TEXENV_ADD`) and its `gl_module_dll` entry; only
+`i740` has all three in the fx-i740 lane, the others raise an error naming
+their lane until they add them. A one-unit family (`D3D_TEXTURE_UNITS 1`:
+the i740, no `GL_ARB_multitexture`) expects one texture stage in the caps,
+runs the alpha frame on one stage, and has the multitexture frame and the
+CURRENT-only stage before a sampled second stage refused by ValidateDevice
+(D3DERR_TOOMANYOPERATIONS) instead of drawn. Wine 9 binds buffer objects
+unconditionally, so a module GL must export `GL_ARB_vertex_buffer_object`.
+
+After the lead's Wine 9 tree is prepared and requalified (the commands
+above, then `make -C build/win32/d3d9/objects -j2 include/all` and the four
+`libs/vkd3d/libs/vkd3d-shader/{hlsl,preproc}.tab.{c,h}` and `.yy.c` targets
+if only `prepare` ran), the i740 acceptance is:
+
+```sh
+nice -n 19 python3 -B -m tests.host.win32.d3d9.build --driver i740
+nice -n 19 python3 -B -m unittest tests.host.win32.d3d9.test_module_family -v
+``` By default the runner executes versions 7, 8 and
 9 sequentially and fails if any version fails. It does not turn unsupported
 families into expected-success cases. `--ubsan` is an independent tier;
 `--sanitize` still enables ASan, UBSan and default LeakSanitizer behavior.
@@ -76,9 +104,19 @@ transport failure, SURFACELOST/Restore and successful recovery are exercised.
 The private selector rejects capability contexts and invalid inputs and is
 consumed on failed SwapBuffers. The independent default gate still rejects all
 attachment reads and writes. Application Lock stays in its separate gate.
-Direct binary option `7 --unbound-flip` constructs a two-backbuffer chain and
-requires UNSUPPORTED with zero presentation/attachment transfers, so an
-unsupported allocation layout cannot silently re-enter the legacy copy path.
+Direct binary option `7 --unbound-flip` constructs a two-backbuffer chain,
+which no selected plane can present. Until fx-d3d89 round 3 it required
+UNSUPPORTED; it now requires Wine's copy (Wine 9 patch W9,
+`third_party/wine9-d3d/README.md`): one ordinary present, no selected-plane
+present, the `direct3d:flip-blit` record, and the copy's attachment bytes
+counted inside its own `flip_blit` scope (`flip_scoped()`), never in the
+default gate's. The same copy presents every Direct3D 7 full-screen Flip on
+a family whose kernel driver presents no selected plane
+(`CIUKI_DRM_INFO_PRESENT_PLANE` absent: Rage 128, SiS, Mach64, Radeon,
+tdfx; their boundaries define `D3D_SELECTED_PLANES 0`). There the scene
+checks one ordinary present per Flip and prints each Flip's copy cost
+(`D3D_MESA flip_blit`); `d3d_scene_cost` checks that every software span is
+the application's read or a Flip copy.
 
 The owner fixtures additionally verify the actual selected source in Matrox's
 GPU blit and i810's RGB565 ring packet. VIA's independent engine model copies
@@ -173,3 +211,18 @@ windowed-rendering question (`sdk/win32/ddraw/glcaps.c`) over the family's
 production opengl32 and compares it with Wine's DirectDraw caps.
 `conformance.py` builds the Wine 9 ddraw/d3d8/d3d9 conformance programs in a
 separate test build; `test_conformance.py` runs their units on H1.
+
+fx-gtad3d: `--caps-mode-change context|formats` (Savage only; it adds
+`--mode=1024x768`) reproduces the T23 trial's GTA III start (boot 187).
+WineD3D's capability window keeps the 1018x741 client it was created with on
+the 1024x768 desktop (`platform.c`). Another program then sets 640x480,
+either right after the capability context is created (`context`) or when
+WineD3D reads the board, before its pixel-format enumeration (`formats`, the
+trial's order; `mesa_common.inc`). The Savage boundary's QUERY plans the
+requested extent, as `savage3d_owner.c mesa_open` does. D3D7, D3D8 and D3D9
+must keep their HAL and draw and present at 640x480 (`scene.c`). On the base
+opengl32 every run fails as the trial did:
+`load d3d8.dll direct3d8:no-hal-gl-refused` and
+`load d3d9.dll direct3d9:no-hal-gl-refused`. For D3D7, Wine's DirectDraw
+hands over to the authored DirectDraw
+(`load wineddraw.dll direct3d:authored-fallback-gl-refused`).

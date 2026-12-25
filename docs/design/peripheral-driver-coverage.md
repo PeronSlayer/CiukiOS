@@ -650,7 +650,8 @@ Refuse changes with an active command, armed/started DMA, stopped/quiescing
 channel, or either PCI master active/START. Read-modify-write plans preserve
 PIO/command timings, peer fields, cable evidence and reserved bits. Thus the
 shared PIO timings and firmware PCI clock remain unchanged; only independent
-UDMA timing fields are negotiated. No MWDMA/SWDMA or ATAPI DMA is introduced.
+UDMA timing fields are negotiated. No MWDMA/SWDMA or ATAPI DMA is introduced
+(superseded for PIIX/ICH multiword DMA by fx-piixmwdma below).
 The VIA/NVIDIA encodings use the donor's 33.333 MHz PCI assumption; physical
 qualification must confirm a standard, non-overclocked clock. Unsupported
 clock/firmware setup retains PIO rather than inventing timing values.
@@ -658,8 +659,8 @@ clock/firmware setup retains PIO rather than inventing timing values.
 The selected UDMA is the intersection of valid IDENTIFY words 49/53/88,
 controller/revision ceiling, host cable evidence and valid drive word 93.
 Unknown/40-wire cable is capped at UDMA2. NVIDIA additionally limits high
-modes to the saved BIOS timing per drive (no ACPI optimism). PIIX3 stays
-PIO; PIIX4 caps at UDMA2; ICH0/ICH/ICH2+ cap at 2/4/5. Intel 450NX
+modes to the saved BIOS timing per drive (no ACPI optimism). PIIX3 has no
+UDMA (multiword DMA, fx-piixmwdma below); PIIX4 caps at UDMA2; ICH0/ICH/ICH2+ cap at 2/4/5. Intel 450NX
 errata disable DMA, and ICH3 native mode is refused. VIA uses the ISA bridge
 revision, rejects unsafe FIFO/clock setup and the 586/TS64GSSD25-M pair;
 bad-AST parts preserve address timing. SiS uses the visible host bridge's
@@ -670,7 +671,8 @@ PIO for LBA48 disks (this transport always uses EXT commands for them);
 C5+ supports LBA48 DMA. ALi cable detection must
 already be enabled. No short-cable/DMI override raises a cable limit.
 
-Every plan is checked by masked PCI readback before SET FEATURES 03h/40h+n.
+Every plan is checked by masked PCI readback before SET FEATURES 03h/40h+n
+(the PIIX/ICH exception below supersedes refusal on a mismatch).
 Then IDENTIFY must confirm exactly the selected mode, support/cable and disk
 identity before DMA is enabled. A programming/readback mismatch or uncertain
 issued command quarantines the channel. Cleanly unsupported negotiation
@@ -678,6 +680,237 @@ records `mode=pio reason=...`; it leaves the safe firmware PIO timing intact.
 Existing stop/revoke/pin/quarantine rules remain binding; no BIOS retry and
 no new panic path. Record family, PCI revision, resource mode, cable/mode
 and fallback reason through existing DISK diagnostics.
+
+### PIIX/ICH multiword DMA (fx-piixmwdma)
+
+fx-piixmwdma, 2026-12-23. QEMU pc-i440fx's PIIX3 (8086:7010) ran PIO
+(`reason=piix3_no_udma`). This section supersedes, for PIIX/ICH only, the
+f1-108 statements that PIIX3 stays PIO and that no MWDMA is introduced.
+
+Donors, pinned in `third_party/linux-sata/UPSTREAM.json` (Linux **v6.12**;
+`libata-pata-timings.c` is the copy pinned in `third_party/linux-pata-amd`):
+[`ata_piix.c`](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/ata_piix.c)
+`piix_port_info[].mwdma_mask` (PIIX3 `piix_pata_mwdma` and every PATA
+PIIX4/ICH entry `ATA_MWDMA12_ONLY`; ICH7 27DFh/269Eh
+`ich_pata_100_nomwdma1` `ATA_MWDMA2_ONLY`), `piix_check_450nx_errata` (clears
+MWDMA and UDMA on both ports, PIIX3 included), `piix_set_timings` and the
+MWDMA branch of `do_pata_set_dmamode` ("MWDMA is driven by the PIO timings",
+`needed_pio[] = { XFER_PIO_0, XFER_PIO_3, XFER_PIO_4 }`);
+[`libata-core.c`](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/libata-core.c)
+`ata_id_xfermask` (word 63 bits 2:0), `ata_dev_xfermask`,
+`ata_xfer_mask2mode` (UDMA above MWDMA), `ata_do_set_mode` (host PIO, host
+DMA, then SET FEATURES 03h with 20h+n), `ata_down_xfermask_limit` and
+`ata_verify_xfer`;
+[`libata-pata-timings.c`](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/libata-pata-timings.c)
+(PIO/MWDMA cycles, word 65 rule of `ata_timing_compute`). Intel
+[82371FB/SB PIIX/PIIX3 datasheet 290550-001](https://bitsavers.mirrorservice.org/components/intel/pci/290550-001_82371FB_82371SB_PCI_ISA_IDE_Xcelerator_199605.pdf)
+section 2.3.10 (IDETIM: ISP 5/4/3/2 and RTC 4/3/2/1 PCI clocks; DTE enables
+the fast timing for DMA data transfers only, PIO data stays on compatible
+timing). [T13 ATA-6 d1410r3a](https://www.read.seas.harvard.edu/~kohler/class/04f-aos/ref/hardware/ATA-d1410r3a.pdf)
+8.15 (words 49, 53, 63, 65, 88) and 8.46 (SET FEATURES 03h). The owner's
+Resource Kit `wrkc10_6.htm` (bus-master chipsets such as Intel Triton; the
+drive must report DMA in its ID data) and `wrkc26_11.htm` (the DMA check box
+needs multiword DMA; its manual test writes 22h for MWDMA2, 21h for MWDMA1
+with SET FEATURES EFh) agree.
+
+Rules, each sequence cited beside its code in `ata_piix.c`/`ata_chipset.c`:
+
+- MWDMA is used only on a PIIX/ICH port that has it, and only when no
+  usable UDMA mode results from the existing UDMA negotiation. The existing
+  IDENTIFY word 49 bit 8 requirement applies to both (Linux has no such
+  check). The 450NX erratum, channel-disabled refusal, fx-vmdma readback
+  diagnostic and its demotion, rollback and the idle proof are unchanged.
+- Mode: the highest bit of word 63 bits 2:0 and the port mask. CiukiOS
+  adaptation, the rule `piix_pio_mode` already applies to words 67/68: when
+  word 53 bit 1 validates words 64-70, a mode whose programmed cycle (the
+  `needed_pio` PIO0/3/4 timing: 600/180/120 ns) is shorter than word 65 is
+  skipped. Linux's `ata_piix` programs `needed_pio[]` regardless; QEMU's
+  CD-ROM (word 65 = 180 ns) therefore runs MWDMA1, its disk MWDMA2.
+- Programming: the unit's PIO plan, then `piix_set_timings` with the MWDMA
+  PIO timing (DTE when the drive's PIO mode is slower), as one masked plan;
+  then SET FEATURES 03h 20h+n by polling; IDENTIFY (PACKET) must report
+  exactly that mode selected in word 63 bits 10:8 and no UDMA selected in
+  word 88. Data moves through the same SFF-8038i bus master.
+- A SET FEATURES ABRT falls back to PIO (`set_features_refused`) without
+  quarantine, as for UDMA: `piix_pio_enable` keeps the PIO plan already
+  programmed with the DMA plan, so the MWDMA host timing stays until the
+  next replay of the saved PIO plan; with DTE set, PIO data cycles keep
+  compatible timing.
+- EH: `struct ata_eh_xfer` gains `mwdma_mask`. `ATA_DNXFER_DMA` lowers
+  MWDMA2 to MWDMA1 (MWDMA0 is outside every PIIX mask), `ATA_DNXFER_40C`
+  changes nothing, FALLBACK_TO_PIO clears both masks. As in Linux, a unit
+  running UDMA never steps down to MWDMA: `ATA_DNXFER_DMA` lowers UDMA while
+  any mode is left and refuses to empty it.
+- Records: `[ataN] dma mode=mwdmaN`, chipset `mode=mwdma reason=negotiated`,
+  packet `mode=mwdmaN`, EH `mode=mwdmaN was=mwdmaN`, self-test `mwdma=N` and
+  `disk0_mwdma=N`, Device Manager `MWDMAn`. A port with MWDMA whose drive
+  fits no mode records `reason=identify_no_dma`.
+
+Not covered: SWDMA, MWDMA0, other PATA families, SATA, physical PIIX3/PIIX4
+qualification. Host evidence: [fx-piixmwdma](../validation/fx-piixmwdma.md).
+
+#### Device quirks (fx-piixmwdma round 2)
+
+Review rv-piixmwdma (2026-12-23) found that the MWDMA path skipped a step of
+libata's mode selection: `ata_dev_xfermask` (pinned
+[`libata-core.c`](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/libata-core.c)
+line 4361) clears MWDMA and UDMA when `ata_dev_nodma()` is true, that is for
+a device with `ATA_QUIRK_NODMA` from the `__ata_dev_quirks` table (lines
+3947-4218). The rows are mostly 1996-1999 MWDMA-only disks and CD-ROMs that
+PIIX/ICH had run in PIO before fx-piixmwdma. The UDMA path had the same gap.
+
+Sources: the pinned `libata-core.c` v6.12 (`__ata_dev_quirks`;
+`ata_dev_quirks()` lines 4220-4242: the first matching row wins, its model
+and optional firmware revision glob-matched against `ata_id_c_string()` of
+IDENTIFY words 27-46 and 23-26, lines 1108-1119: trailing spaces removed,
+leading ones kept; `ata_dev_configure` line 2821; `ata_dev_nodma` line 4244;
+`ata_is_40wire` line 4265); `include/linux/libata.h` (`__ATA_QUIRK_NODMA` = 1,
+`__ATA_QUIRK_IVB` = 7); `include/linux/ata.h` `ata_drive_40wire` and
+`ata_drive_40wire_relaxed`; and
+[`lib/glob.c`](https://github.com/torvalds/linux/blob/v6.12/lib/glob.c)
+`glob_match()` (v6.12, sha256 `eca9323d...fa73cfe0`, "Dual MIT/GPL"; fetched
+for this port, not pinned).
+
+Rules (`src/kernel/drivers/ata_quirks.c`, `ata_chipset.c`, `ata.c`):
+
+- `ata_glob_match` is `glob_match` transcribed whole (`?`, `*`, classes with
+  ranges and a leading `!`, `\` escapes, a malformed `[` literal; the whole
+  string must match). `ata_id_quirks` decodes words 27-46 and 23-26 as
+  `ata_id_c_string` does and returns the quirks of the first matching row.
+- Ported rows, in Linux order and spelling: the 30 `ATA_QUIRK_NODMA` rows
+  (lines 3949-3978) and the 2 `ATA_QUIRK_IVB` rows (lines 4064 and 4066).
+  First-match equivalence holds because no unported row before a ported one
+  can match the same device (the donor oracle checks the 36 rows between the
+  two groups).
+- `chipset_plan` refuses DMA for an `ATA_QUIRK_NODMA` device on every
+  family and port, after the host-side refusals and before UDMA and MWDMA
+  (`reason=nodma_quirk`). The firmware-restore path (no chipset plan) does
+  not restore the firmware's UDMA mode for it either. ATAPI units use the
+  same planner. The unit runs the best PIO mode as before.
+- `ATA_QUIRK_IVB`: the drive-side word 93 check of the planner, of the
+  IDENTIFY verification after SET FEATURES (disk, packet and EH) and of the
+  `cable80=` record follows libata's `ata_is_40wire`, which decodes an IVB
+  device's word 93 by bit 13 alone. Linux consults the drive side only when
+  the host cable report is unknown; CiukiOS always requires both, so IVB
+  matters here whenever the host reports an 80-conductor cable. Not applied
+  on the firmware-restore path (`ata_dma_restore_mode`, no CiukiOS planner):
+  there an IVB unit keeps the strict word 93 decoding and, above UDMA2, runs
+  PIO (the safe direction).
+- SATA controllers' PATA ports (ICH5-ICH7 combined mode, Promise PDC2037x
+  PATA port, VIA VT6421 port 2, SiS combined mode; `sata_set_mode`) apply the
+  same `ATA_QUIRK_NODMA` refusal (PIO) and `ata_is_40wire` with the unit's
+  quirks (lead fix at merge, review rv-piixmwdma-r2; host case in
+  `sata_controller_test.c`). Native SATA ports do not: AHCI and the SATA
+  FIS transports have no PIO fallback in CiukiOS, and no listed model is a
+  native SATA device.
+- `ata_dev_nodma`'s other clause (`ATA_FLAG_PIO_POLLING` with a CDB-interrupt
+  ATAPI unit) needs a port flag that none of the ported families sets.
+  CiukiOS's ATAPI DMA is PIIX/ICH only.
+- Records: chipset `mode=pio reason=nodma_quirk`, `[ataN] unit=U kind=ata
+  mode=pioN reason=nodma_quirk` and the ATAPI record with the same reason;
+  self-test detail `nodma_quirk=1`; Device Manager `PIO; <chip> rev NN:
+  nodma_quirk`, from the unit's own quirks rather than the channel's last
+  negotiation reason. On PIIX3 a drive without IDENTIFY word 49 bit 8 now
+  records `identify_no_dma`.
+
+Class audit of the other v6.12 rows. Each one is left out, for the reason
+given:
+
+| Quirk (rows) | Effect in Linux | Why it is left out |
+| --- | --- | --- |
+| `ATA_QUIRK_DISABLE` ("Config  Disk", "ASMT109x- Config") | the device is disabled | SATA port-multiplier pseudo-devices; never on a PATA port |
+| `ATA_QUIRK_MAX_SEC_128` (TORiSAN DVD-ROM DRD-N216) | at most 128 sectors (64 KiB) per command | already satisfied: every CiukiOS ATAPI transfer is at most `ATAPI_MAX_BYTES` = 64 KiB (`atapi_read` takes at most 32 blocks; pass-through is capped) |
+| `ATA_QUIRK_ATAPI_MOD16_DMA` (QUANTUM DAT DAT72-000) | exempts the device from `atapi_check_dma`'s multiple-of-16 rule | a tape drive: CiukiOS drives packet type 5 only, and `packet_uses_dma` keeps the 16-byte rule for every device |
+| `ATA_QUIRK_MAX_SEC_LBA48` (Slimtype DVD A DS8A8SH/DS8A9SH) | raises the limit to 65535 sectors | no per-device limit in CiukiOS; it raises a limit and does not select a mode; SATA drives |
+| `ATA_QUIRK_MAX_SEC_1024` (ST380013AS, LITEON CX1/EP1) | at most 1024 sectors per command | already satisfied: an ATA DMA command moves at most `ATA_DMA_BYTES` = 128 KiB (256 sectors); SATA devices |
+| `ATA_QUIRK_NONCQ`, `BROKEN_FPDMA_AA`, `NO_NCQ_TRIM`, `NO_NCQ_ON_ATI`, `FIRMWARE_WARN` | NCQ limits and a warning | PATA has no NCQ; native SATA is out of this directive's scope |
+| `ATA_QUIRK_BROKEN_HPA`, `HPA_SIZE` | Host Protected Area handling | CiukiOS issues no READ NATIVE MAX or SET MAX |
+| `ATA_QUIRK_BRIDGE_OK` | exempts the device from `ata_dev_knobble` (UDMA5/200-sector limits) | `ata_dev_knobble` applies only on a SATA port (`ATA_CBL_SATA`) |
+| `ATA_QUIRK_NOSETXFER` (Pioneer DVD-RW) | skips SET FEATURES XFER | only with a SATA port and a SATA device (`ata_dev_set_mode`); on PATA Linux still sends it |
+| `ATA_QUIRK_1_5_GBPS`, `NOLPM`, `WD_BROKEN_LPM` | SATA link speed and power management | SATA links only |
+| `ATA_QUIRK_ZERO_AFTER_TRIM`, `NOTRIM`, `MAX_TRIM_128M`; the `0` row "INTEL*SSDSC2MH*" | TRIM behaviour | CiukiOS issues no DATA SET MANAGEMENT; the `0` row only shadows TRIM rows |
+| `ATA_QUIRK_NO_DMA_LOG`, `NO_ID_DEV_LOG`, `NO_LOG_DIR` | how log pages are read | CiukiOS reads no general-purpose log |
+| `ATA_QUIRK_NO_FUA` | no FUA writes | CiukiOS issues no FUA write |
+
+The table also has no `ATA_QUIRK_DIAGNOSTIC`, `STUCK_ERR`, `ATAPI_DMADIR` or
+`DUMP_ID` rows in v6.12. The SATA controllers' PATA ports
+(`sata_controller.c`) and native SATA (`sata_native.c`) do not apply the
+quirks yet; they are outside this directive.
+
+### PIIX/ICH emulation timing readback (fx-vmdma)
+
+Linux **v6.12** [ata_piix.c](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/ata_piix.c)
+`piix_set_timings`, `piix_set_piomode` and `do_pata_set_dmamode` use masked
+read-modify-write of IDETIM (40h/42h), SIDETIM (44h), UDMACTL (48h),
+UDMATIM (4Ah/4Bh), and ICH IDE_CONFIG (54h), without readback refusal.
+[libata-core.c](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/libata-core.c)
+`ata_do_set_mode` always prepares host PIO timing before host DMA timing,
+then sets the device's final mode. Follow that sequence for supported
+PIIX/ICH devices. Preserve peer/reserved bits, enable SITRE, and enable
+prefetch/posting only for ATA disks. Select up to PIO4 from valid IDENTIFY
+word 64 (word 51 for older devices); words 67/68 conservatively limit the
+cycle time when valid. PIO3/4 require IORDY.
+
+A PIIX/ICH timing readback mismatch records the existing diagnostic with
+`policy=continue` once per channel and finishes the plan without rollback.
+SET FEATURES and IDENTIFY verification still decide whether DMA is enabled.
+On a functional DMA failure after such a mismatch use the existing f1-92
+stop-and-PIO containment, including its busy/missing-device fences, rather
+than libata's ordinary host-bus-error DMA retry. Retain the prepared best
+PIO timing for fallback and power replay, with an explicit reason.
+[libata-eh.c](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/libata-eh.c)
+remains the donor for ordinary per-request recovery and speed-down; this
+first functional test of unlatched timing is a CiukiOS emulation policy.
+An idle-proven failed disk chunk repeats once by PIO within the existing
+request budget, before returning an error to the volume; cancellation and
+read-ahead failfast still prevent that repeat. Packet reads retain their
+existing f1-92 PIO repeat.
+The exact VMware 8086:7111/15ad:1976 DMA_ERR mask is unchanged.
+
+The existing peer-busy PIIX4 recovery retains firmware PIO without changing
+shared registers while a peer engine is live. A DMA buffer/PRD allocation
+failure still permits best PIO: the PIO-only entry reads the validated PCI
+BM I/O ports through the port adapter, without allocating or starting DMA.
+Without validated status ports, firmware PIO is retained: best-mode
+programming requires the existing idle proof. Busy, absent, ERR/DF and
+stuck-DRQ observations never become timing-readback exceptions. A clean
+UDMA SET FEATURES ABRT can fall back to PIO; PIO SET FEATURES failures and
+other device errors retain containment.
+
+PIO mode and its independent saved host plan also feed optical diagnostics
+and context-loss resume. An idle-proven unlatched-timing DMA demotion clears
+the stale software `started` flag and the EH DMA mask; resume replays only
+PIO timing and, when IORDY is needed, SET FEATURES PIO.
+
+Round 2 (2026-12-17): Linux v6.12
+[`libata-eh.c`, `ata_eh_reset`, lines 2509–2525](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/libata-eh.c#L2509-L2525)
+sets host PIO0 before reset because the device can lose its negotiated
+timing. For units with a saved PIIX/ICH PIO plan, install PIO0 before EH
+reset or revalidation, then restore host PIO, host DMA when still enabled,
+and the device transfer mode before data I/O. Preserve the negotiated plan
+separately from this temporary timing, including on latching PIIX4. Only
+EH under its channel mutex with a stopped bus master may install this
+reset timing while the device is busy or reports an error; no data command
+is authorized by that write. Missing devices and ownership/engine fences
+still refuse it. Ordinary timing programming retains its idle proof.
+[`libata-core.c`, `ata_dev_set_xfermode`, lines 4146–4171](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/libata-core.c#L4146-L4171)
+uses `ATA_TFLAG_POLLING` for SET FEATURES XFER because controllers and
+ATAPI devices may omit its interrupt. Boot, EH and context replay use the
+existing bounded status polling and error containment with nIEN set for
+this command; other non-data commands retain their interrupt waits.
+Host fixtures check reset-time mode loss, interrupt-free mode setting,
+partial DMA replay payloads (direct and bounced), command LBA order and
+completion accounting across command boundaries.
+
+The other existing family donors were checked: v6.12
+[`pata_via.c`](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/pata_via.c),
+[`pata_sis.c`](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/pata_sis.c),
+[`pata_ali.c`](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/pata_ali.c),
+[`pata_amd.c`](https://github.com/torvalds/linux/blob/v6.12/drivers/ata/pata_amd.c)
+(also NVIDIA). Their timing setters also write without a readback gate;
+their existing CiukiOS rollback policy is retained for this PIIX/ICH fix.
+Windows 98 Resource Kit chapter 10, local `wrkc10_6.htm`, describes IDE DMA
+qualification through drive ID data; it does not specify these PCI timings.
 
 Sources checked against the existing firmware-only `ata_dma.c` / `identify`
 path: Linux **v6.12**

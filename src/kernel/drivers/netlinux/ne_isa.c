@@ -64,8 +64,17 @@ static void nlc_ne_write(u8 value,unsigned long port)
     }
     nlc_isa_write(port,value,1);
 }
+/* As net_ne2000.c ne_idle: STP is idle, STA without STP or TXP is activity, and neither STA nor STP
+ * is idle only with ISR.RST set (QEMU's NE2000 powers on with CR = 0x00, ISR = RST). Register 7
+ * is the ISR only in page 0 (CURR in page 1). */
 static bool nlc_ne_idle(struct netif *d)
-{u32 cmd=net_read(d,0,1);return cmd!=255 && (cmd&1) && !(cmd&4);}
+{
+    u32 cmd=net_read(d,0,1);
+    if(cmd==255 || (cmd&4))return false;
+    if(cmd&1)return true;
+    if((cmd&2) || (cmd&0xc0))return false;
+    u32 isr=net_read(d,7,1);return isr!=255 && (isr&0x90)==0x80;   /* RST with OVW: an overflowed running chip */
+}
 static int nlc_ne_probe(struct nlc_linux *c)
 {
     struct net_device *n=alloc_eip_netdev();if(!n)return -ENOMEM;

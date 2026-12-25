@@ -39,6 +39,7 @@ class WSHTests(unittest.TestCase):
         out=ROOT/'build/host/win32/wsh';inc=out/'inc';inc.mkdir(parents=True,exist_ok=True)
         import shutil
         shutil.copyfile(ROOT/'sdk/win32/wsh_ini.h',inc/'ciuki_wsh_ini.h')
+        shutil.copyfile(ROOT/'sdk/libreg/extfold.h',inc/'ciuki_extfold.h')   # fx-regcase
         binary=out/'wsh_settings'
         subprocess.run(['clang','-std=c17','-fshort-wchar','-O1','-g','-Wall','-Wextra','-Werror','-Wno-unused-function',
                         '-fsanitize=address,undefined','-fno-sanitize-recover=all','-I',str(inc),
@@ -89,13 +90,18 @@ class WSHTests(unittest.TestCase):
         for marker in ('#include "ciuki_settings.inc"','if(!filename)return ciuki_no_script();',
                        '#include "ciuki_wsf.inc"','int ciuki_result = ciuki_wsf_main(filename);',
                        'if(ciuki_hr!=TYPE_E_ELEMENTNOTFOUND)return ciuki_hr;',
-                       'if(!ciuki_wsh_redirect(&filename, &filepart))return 1;','ciuki_host_register(ciuki_default_host)'):
+                       'if(!ciuki_wsh_redirect(&filename, &filepart))return 1;','ciuki_host_register(ciuki_default_host)',
+                       # fx-regcase (review r5 finding 2): .wsh/.wsf dispatch by the registry's rule
+                       'if(ext && ciuki_reg_name_is_u16((const uint16_t *)ext + 1, "wsh")) {',
+                       'if(ext && ciuki_reg_name_is_u16((const uint16_t *)ext + 1, "wsf")) {'):
             self.assertIn(marker,main)
         self.assertLess(main.index('if(ciuki_usage)'),main.index('if(!filename)return ciuki_no_script();'))
         self.assertIn('.wsh settings files',host['changes'][-2])
         self.assertIn('.wsf',host['changes'][-1])
         self.assertIn('if(ciuki_unicode_output) {',(out/'programs/wscript/host.c').read_text())
         self.assertTrue((out/'programs/wscript/ciuki_wsf.inc').is_file())
+        self.assertTrue((out/'programs/wscript/ciuki_extfold.h').is_file())
+        self.assertNotIn('wcsicmp(ext, L".ws',main)
         headers=Path('/usr/include/wine/windows')
         if not (shutil.which('widl') and shutil.which('clang') and (headers/'windows.h').is_file()):
             return
@@ -293,10 +299,13 @@ class WSHTests(unittest.TestCase):
                     self.assertIn(f'CIUKI WSH {marker} PASS {answer}',result.stdout)
                     self.assertNotIn('CiukiOS Windows Script Host',result.stdout)
                     script=script.with_name('wsh_timeout.'+ext)
+                    # The limit only catches a host that never ends (the script loops for ever):
+                    # under the parallel host sweep one Wine start took 6.6-12.9 s before the
+                    # script's own 1 s timeout, so 12 s failed a working host (2026-12-24).
                     for setting,args in (('//T:0',[]),('//T:1',['cli'])):
                         result=run(['wine',cscript,'//nologo',setting,
                                     'Z:'+str(script).replace('/','\\'),*args],
-                                   expected_exit=1,timeout=12)
+                                   expected_exit=1,timeout=60)
                         self.assertIn(f'CIUKI WSH {marker} TIMEOUT ARMED',result.stdout)
                         self.assertIn('script execution time exceeded',result.stderr)
                         self.assertGreaterEqual(ledger[-1]['elapsed'],0.8)

@@ -7,11 +7,35 @@
 #include <ciuki/biosvm.h>
 #include "services.h"
 #define XDDX_BIOS_LEASES 4u
+/* fx-biosfast: what one borrowed firmware call cost, filled by the broker
+ * (biosvm_xddx_call) when the lease names a record. wall_us: request to
+ * answer, panel repair calls of the guard included; queue_us: waiting for
+ * the request mutex; run_us: inclusive wall time inside V86 entries;
+ * guest_us: run_us minus monitor_us and off_us; monitor_us: monitor time on
+ * exits (emulation, IRQ bookkeeping), off_us: the worker's time preempted
+ * by other tasks inside them. exits: every return to the monitor; irqs:
+ * those for a hardware interrupt; io_traps: trapped IN/OUT/INS/OUTS;
+ * vga_traps: those to the VGA ports; timer_io: the virtual PIT and 61h;
+ * ints: software INT n the BIOS issued, the first four distinct ones in
+ * int_vector/int_ax, with CX:DX for INT 15h/AH=86h wait requests;
+ * hlts: HLT; resched: preemptions. native: the VGA
+ * ports ran through the TSS I/O bitmap (no exit per access). */
+#define XDDX_BIOS_COST_INTS 4u
+struct xddx_bios_cost {
+    uint32_t wall_us, queue_us, run_us, guest_us, monitor_us, off_us;
+    uint32_t exits, irqs, io_traps, vga_traps, timer_io, ints, hlts, resched;
+    uint16_t int_ax[XDDX_BIOS_COST_INTS];
+    uint16_t int_cx[XDDX_BIOS_COST_INTS], int_dx[XDDX_BIOS_COST_INTS];
+    uint8_t int_vector[XDDX_BIOS_COST_INTS], int_count;
+    bool native;
+};
 struct xddx_bios_lease {
     int handles[XDDX_BIOS_LEASES];
     gen_t generations[XDDX_BIOS_LEASES];
     /* One transaction deadline, including queueing and all firmware calls. */
     uint64_t deadline_ms;
+    /* fx-biosfast: optional, the cost of the last call (see above). */
+    struct xddx_bios_cost *cost;
 };
 /* 4F00 returns 512 byte info with far pointers scrubbed, followed by up to
  * 256 mode IDs and FFFF sentinel in the caller's 1026-byte kernel buffer. */
@@ -47,7 +71,8 @@ static inline bool xddx_bios_request(const struct biosvm_regs *r,unsigned bytes)
     case 0x4f02: return !bytes && (bx&0x3fff)<0x200;
     case 0x4f03: return !bytes;
     case 0x4f10: return !bytes && (bx&255)<=1 && (bx>>8)<=4;
-    case 0x4f15: return bytes==128 && (bx&255)==1 && !r->edx;
+    case 0x4f15: return !r->edx &&
+        ((!bx && !r->ecx && !bytes) || ((bx&255)==1 && bytes==128));
     case 0x4f14:
         if (bytes) return false;
         switch (bx) {
@@ -72,4 +97,6 @@ static inline bool xddx_bios_request(const struct biosvm_regs *r,unsigned bytes)
 }
 CKM_EXPORT int biosvm_xddx_quarantine(const struct xddx_bios_lease *);
 CKM_EXPORT void biosvm_xddx_services(const struct xddx_bios_lease *,struct xddx_services *);
+/* Read-only native VBE/DDC adapter; uses the same broker and lease checks. */
+CKM_EXPORT void biosvm_xddx_ddc_services(const struct xddx_bios_lease *,struct xddx_services *);
 #endif

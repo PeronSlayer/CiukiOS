@@ -28,7 +28,7 @@ int main(int argc,char **argv)
     setvbuf(stdout,NULL,_IONBF,0);assert(argc==2);snprintf(root,sizeof(root),"%s/roots",argv[1]);assert(!mkdir(root,0700));
     app.host=(struct cp_host){.cert_begin=start,.cert_poll=poll_result};
     du_init(&ui,pixels,CP_WIDTH,CP_HEIGHT);ui.focused_window=1;assert(!cp_attach(&app,&ui,CP_INTERNET));
-    du_post(&ui,DU_EV_ACTIVATE,1725,0);assert(du_get(&ui,CP_CERT_OPEN));
+    du_post(&ui,DU_EV_SELECT,1769,5);assert(du_get(&ui,CP_CERT_OPEN));   /* upd13b: the Content tab of the strip */
     at_click_widget(&ui,CP_CERT_OPEN);ready();assert(!app.certificates.count);
     const char *lifecycle=getenv("CIUKI_CERT_LIFECYCLE_CASE");
     if(lifecycle) {

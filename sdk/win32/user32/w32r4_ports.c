@@ -80,7 +80,7 @@ BOOL W32API GetGUIThreadInfo(DWORD id, U32GUITHREADINFO *info) {
   struct u32_window *a = u32_window(t->input->active), *f = u32_window(t->input->focus);
   info->hwndActive = a ? t->input->active : 0;
   info->hwndFocus = f ? t->input->focus : 0;
-  struct u32_window *c = u32_window(u32_capture);
+  struct u32_window *c = u32_window(u32_capture_of(t));   /* fx-deskfocus round 3: the thread input's own capture */
   if (c && u32_input_attached(c->tid, id))
     info->hwndCapture = c->handle;
   struct u32_window *menu = u32_window(u32_menu_owner_tracking());
@@ -162,10 +162,10 @@ BOOL W32API GetScrollBarInfo(HWND h, LONG id, U32SCROLLBARINFO *info) {
   return u32_scroll_bar_info(h, id == U32_OBJID_HSCROLL ? SB_HORZ : SB_VERT, info);
 }
 
-/* Wine 10.0 win32u/window.c NtUserFlashWindowEx ("semi-stub"): validation,
- * then one flash or its end. CiukiOS flashes through the desktop's caption
- * and taskbar button (FlashWindow, DESK_V3_FLASH); FLASHW_STOP (0) stops it.
- * Returns the state before the call, as FlashWindow. */
+/* Microsoft FLASHWINFO: the desktop owns the count/period and continuous
+ * timers, so a busy application need not pump messages to keep flashing.
+ * Its reply carries the caption state before this request. Wine's
+ * NtUserFlashWindowEx forwards the record to its driver but is partial. */
 BOOL W32API FlashWindowEx(U32FLASHWINFO *info) {
   U32_GUARD;
   if (!info)
@@ -177,7 +177,13 @@ BOOL W32API FlashWindowEx(U32FLASHWINFO *info) {
     return u32_fail(87);
   if (w->parent) /* a child window has no caption on the desktop */
     return 0;
-  return FlashWindow(info->hwnd, info->dwFlags != 0);
+  if ((info->dwFlags & ~DESK_FLASH_MASK) ||
+      ((info->dwFlags & 8u) && !(info->dwFlags & DESK_FLASH_TIMER)))
+    return u32_fail(87);
+  uint8_t b[12];
+  desk_put32(b,info->dwFlags); desk_put32(b+4,info->uCount); desk_put32(b+8,info->dwTimeout);
+  BOOL reply=u32_wire(w,DESK_V3_FLASH,b,sizeof(b),-1);
+  return reply ? reply-1 : 0;
 }
 
 /* ---- messages ------------------------------------------------------------- */
@@ -983,7 +989,7 @@ int W32API LookupIconIdFromDirectory(const uint8_t *dir, BOOL icon) {
  * GdiConvertToDevmodeW): DEVMODEA widened to DEVMODEW (the device and form
  * names convert, the rest moves by 32 and 64 bytes), then the Unicode call.
  * A DEVMODEA shorter than dmFields cannot convert and reports success. */
-LONG W32API ChangeDisplaySettingsExA(const char *device, void *mode, HWND h, DWORD flags, void *param) {
+static LONG change_ex_a(const char *device, void *mode, HWND h, DWORD flags, void *param) {
   WCHAR name[64];
   if (device)
     u32_to_wide(name, 64, device, -1);
@@ -1019,6 +1025,21 @@ LONG W32API ChangeDisplaySettingsExA(const char *device, void *mode, HWND h, DWO
     w32_copy(w + wide_size, a + size, extra);
   LONG r = ChangeDisplaySettingsExW(device ? name : 0, w, h, flags, param);
   u32_free(w);
+  return r;
+}
+/* fx-modeseam round 2 (review L6): the ANSI entry records its own return,
+ * including the early success of a DEVMODEA too short to convert. */
+LONG W32API ChangeDisplaySettingsExA(const char *device, void *mode, HWND h, DWORD flags, void *param) {
+  extern int wsprintfA(char *,const char *,...);
+  char record[192];DWORD saved=GetLastError(),caller=(DWORD)(uintptr_t)__builtin_return_address(0);
+  wsprintfA(record,"[user32] display-call api=ChangeDisplaySettingsExA flags=%u null=%u caller=%u tick_ms=%u phase=request",
+      flags,!mode,caller,GetTickCount());
+  u32_debug_line(record);SetLastError(saved);
+  LONG r=change_ex_a(device,mode,h,flags,param);
+  saved=GetLastError();
+  wsprintfA(record,"[user32] display-call api=ChangeDisplaySettingsExA flags=%u null=%u caller=%u result=%d tick_ms=%u phase=return",
+      flags,!mode,caller,r,GetTickCount());
+  u32_debug_line(record);SetLastError(saved);
   return r;
 }
 /* Wine 10.0 user32/sysparams.c EnumDisplaySettingsExA: the DEVMODEW answer

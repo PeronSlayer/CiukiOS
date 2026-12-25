@@ -22,6 +22,24 @@ static const char *const gate_setup_checks[] = {
     "", "sigpipe", "display", "geometry", "memory", "portrait", "output",
     "input", "control", "survivor"
 };
+/* Gate scenarios hold the scripted input while a program the desktop launched
+ * has not sent its first frame (desktop.c scenario_hold), then replay it with
+ * its recorded spacing shifted by the whole wait: an event read at event_ns is
+ * due at event_ns + shift, where shift sums the held time. The part of a
+ * recorded pause that had not elapsed when a hold began elapses after it
+ * (fx-taskend: restarting the clock at the first held event dropped that part,
+ * so Task Manager's End Task arrived before its list showed the new program). */
+struct gate_hold_clock { uint64_t begin, shift; int holding; };
+static inline void gate_hold_update(struct gate_hold_clock *c, int hold, uint64_t now)
+{
+    if (hold && !c->holding) { c->holding = 1; c->begin = now; }
+    else if (!hold && c->holding) { c->holding = 0; c->shift += now - c->begin; }
+}
+static inline int gate_input_due(const struct gate_hold_clock *c, uint64_t event_ns, uint64_t now)
+{
+    /* Unshifted input (no hold yet) keeps its arrival order without a wait. */
+    return !c->holding && (!c->shift || (int64_t)(now - event_ns) >= (int64_t)c->shift);
+}
 static const char *const gate_faults[] = {
     "bad-pointer", "closed-peer", "forged-fd", "grant-fd", "handler-fault"
 };

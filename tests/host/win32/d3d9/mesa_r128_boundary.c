@@ -24,6 +24,7 @@ static struct {
     unsigned char *texture;
 } model;
 static HDC extra_dc[16];
+static unsigned open_w,open_h; /* fx-d3dbeta: the last open client's size */
 static void *extra_pixels[16];
 static const struct ciuki_w32_compat empty_compat;
 const struct ciuki_w32_compat *w32_shim_current(void) { return &empty_compat; }
@@ -32,10 +33,10 @@ void w32_diag(const char *event,const char *module,const char *detail) { (void)e
 #include "window_family.inc"
 BOOL w32_user_gl_target(DWORD dc,DWORD *v) {
     if(dc!=model.dc) { unsigned i;for(i=0;i<16;i++)if(extra_dc[i]==dc)break;if(i==16)return 0; }
-    v[0]=320;v[1]=240;v[2]=7;v[3]=!d3d_windowed;return 1; /* fx-d3dsav round 6: a captioned window */
+    v[0]=d3d_mode_w;v[1]=d3d_mode_h;v[2]=7;v[3]=!d3d_windowed;return 1; /* fx-d3dsav round 6: a captioned window; fx-d3dbeta: the current mode */
 }
 BOOL w32_user_gl_damage(DWORD dc) { return dc==model.dc; }
-BOOL w32_user_display_mode(DWORD *v) { v[0]=320;v[1]=240;v[2]=32;return 1; }
+BOOL w32_user_display_mode(DWORD *v) { v[0]=d3d_mode_w;v[1]=d3d_mode_h;v[2]=32;return 1; }
 extern DWORD W32API w32_gdi_gamma_presenter(BOOL);
 /* q3gl16: USER's real lease tuple (8 words, surface format last). */
 #include <w32/display_lease.h>
@@ -48,15 +49,19 @@ static bool qualified(void *ctx,uint32_t generation) { (void)ctx;return model.qu
 static int open_device(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,struct ciuki_drm_info *i,void **p) {
     (void)s; if(a->format!=32 || (a->levels!=16 && a->levels!=24)) return -95;
     struct r128_mesa_config c=layout();
-    c.width=320;c.height=240;c.color_pitch=1280;c.depth_bits=a->levels;c.depth_pitch=a->levels==16?640:1280;
+    /* fx-d3dbeta: as src/kernel/drivers/video/rage128/mesa_owner.c open: the client is the lease's size, at most
+     * the current mode, with the owner's pitches; the mock's planes hold 640x480. */
+    if(!a->width || !a->height || a->width>d3d_mode_w || a->height>d3d_mode_h) return -95;
+    assert(a->width<=c.width && a->height<=c.height);
+    c.width=a->width;c.height=a->height;c.color_pitch=(c.width*4u+31u)&~31u;c.depth_bits=a->levels;c.depth_pitch=(c.width*(a->levels==16?2u:4u)+31u)&~31u;
     *i=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=6,.chipset=c.chipset,.generation=model.generation,
-        .width=320,.height=240,.color_bits=32,.depth_bits=c.depth_bits,.heap_first=c.heap_first,.heap_bytes=c.heap_bytes,
+        .width=c.width,.height=c.height,.color_bits=32,.depth_bits=c.depth_bits,.heap_first=c.heap_first,.heap_bytes=c.heap_bytes,
         .front=c.front,.back=c.back,.depth=c.depth,.color_pitch=c.color_pitch,.depth_pitch=c.depth_pitch,
         .texture=c.texture,.texture_bytes=c.texture_bytes,.aperture_pitch=8192};
     if(a->kind==CIUKI_DRM_QUERY) { *p=NULL;return 0; }
-    attachment_depth_bits=a->levels;
+    attachment_depth_bits=a->levels;open_w=c.width;open_h=c.height;
     model.gpu.config=c;model.gpu.memory=model.texture;
-    if(!model.gpu.depth_pixels) { model.gpu.depth_pixels=calloc(320*240,4);assert(model.gpu.depth_pixels); }
+    if(!model.gpu.depth_pixels) { model.gpu.depth_pixels=calloc(640*480,4);assert(model.gpu.depth_pixels); } /* fx-d3dbeta: the largest client */
     struct r128_mesa_host h={.ctx=&model.gpu,.alloc=allocate,.free=deallocate,.submit=submit,.idle=idle,.memory=memory_transfer};
     model.gpu.drm=r128_mesa_create(&h,&c);assert(model.gpu.drm);
     model.opens++; *p=&model.gpu;return 0;
@@ -74,7 +79,7 @@ static int transfer(void *p,uint32_t region,uint32_t at,void *data,uint32_t byte
 }
 static int present(void *p,const struct fb_device *fb) { (void)p;assert(fb->generation==model.generation);model.presents++;return 0; }
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
-    struct fb_device fb={.width=320,.height=240,.generation=model.generation};
+    struct fb_device fb={.width=d3d_mode_w,.height=d3d_mode_h,.bpp=d3d_native_color_bits(),.generation=model.generation};
     int lease=a->token==model.token && a->generation==model.generation;
     int e=family_window_exchange(a,&lease); /* fx-d3dsav round 6 */
     if(e<=0) return e;
@@ -88,4 +93,24 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
 #define D3D_REJECTED 0u
 #define D3D_TEXTURE_UPLOADS (unsigned)model.gpu.uploaded
 #define D3D_TRIANGLES model.gpu.draws
+/* fx-d3d89 round 2: the DRI1 swap of a window drawable (the driver's
+ * CopyBuffer: back plane into front plane), counted and its planes recorded
+ * by the mock, for D3D7's windowed Blt (mesa_common.inc d3d_native_window_blt). */
+#define D3D_SWAPS model.gpu.swaps
+#define D3D_SWAP_PLANES(destination,source) (*(destination)=model.gpu.swap_destination,*(source)=model.gpu.swap_source)
+#define D3D_SWAP_LAYOUT 1
+/* fx-d3d89 round 2: the board the kernel reports (mesa_common.inc gl_host_display_query): Rage 128 Pro (chipset 0x5046). */
+#define D3D_PCI_VENDOR 0x1002u
+#define D3D_PCI_DEVICE 0x5046u
+#define D3D_VRAM_BYTES (16u<<20)
+#define D3D_ADAPTER_NAME "AMD/ATI Rage 4 Rage 128 PRO AGP 4X"
+/* fx-d3d89 round 3: the production owner has no present_plane, so its OPEN
+ * reply has no CIUKI_DRM_INFO_PRESENT_PLANE (abi.h): opengl32 selects no plane
+ * and a Direct3D 7 Flip is Wine's blit into the back buffer and the swap
+ * (mesa_common.inc d3d_native_check_flip). */
+#define D3D_SELECTED_PLANES 0
+/* fx-d3dbeta: the owner sizes the client from the lease (d3d_mode_w/h), so
+ * the scene's mode-change Reset runs here (mesa_common.inc D3D_MODE_CHANGES). */
+#define D3D_MODE_CHANGES 1
+#define D3D_OPEN_SIZE(w,h) (*(w)=open_w,*(h)=open_h)
 #include "mesa_common.inc"

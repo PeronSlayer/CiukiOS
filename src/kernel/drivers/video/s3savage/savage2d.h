@@ -4,6 +4,7 @@
 #define CIUKI_SAVAGE2D_H
 #include <ciuki/accel.h>
 #include "ddx.h"
+#include "../drm/submitq.h"
 /* Private source compatibility for the frozen legacy snapshot. */
 #define CIUKI_ACCEL_DRIVER_SAVAGE CIUKI_ACCEL_DRIVER_LEGACY_NATIVE
 const struct accel_ops *savage2d_init(const struct fb_device *, struct vfs *);
@@ -47,6 +48,18 @@ struct savage_io {
      * page) as the DDX's 2D waits read it; NULL: a plain volatile load.
      * The host model sets it to give the read its bus time. */
     uint32_t (*read_status)(void *, const volatile uint32_t *);
+    /* Optional bulk PIO: same ascending volatile BCI writes as write32,
+     * only inside FIFO credit already proved by the owner. */
+    void (*write_bci)(void *, const uint32_t *, unsigned);
+};
+/* fx-bciwc: the word-order qualification's target, a linear 32-bit row the
+ * caller owns exclusively: `width` pixels at VRAM offset `base` with the
+ * destination descriptor `bd` (the Mesa clear's explicit PBD), and how the
+ * CPU reads pixel x of it back once the engine is idle. */
+struct savage_bciwc_target {
+    uint32_t base, bd, width;
+    uint32_t (*read)(void *ctx, uint32_t x);
+    void *ctx;
 };
 struct savage2d {
     struct savage_ddx *ddx;
@@ -63,11 +76,15 @@ struct savage2d {
     uint64_t marked;   /* fx-deskmotion2: copies returned before the engine finished (copy_mark) */
     bool mark_pending;   /* fx-deskmotion2: a marked copy may still run (owner.c settle_marked) */
     uint64_t reset_us, poll_us;
+    /* fx-modeset round 2 (F4): the next attach (engine_ddx.c) runs upstream
+     * EnterVT's SavageGEReset before the 2D engine set-up. */
+    bool attach_reset;
     /* f2-92: engine-only rows [offscreen_first, rows) beyond the visible
      * height (rows == height without an offscreen lease), service counters
      * and the display service's slice hook. */
     uint32_t rows, offscreen_first;
     uint32_t scanout_row;   /* fx-deskaccel round 3: the page shown (0: the visible frame) */
+    uint32_t flip_reported; /* fx-hlblack: the page whose display-start record was written */
     uint64_t writes, write_words, pauses, fifo_waits;
     uint64_t fifo_wait_us,fifo_used_sum,fifo_samples;
     unsigned fifo_used_last,fifo_used_max,drm_high_water;
@@ -96,6 +113,8 @@ struct savage2d {
     unsigned drm_head, drm_count;
     uint16_t drm_observed;
     uint64_t drm_tail, drm_done;
+    /* Older MMIO/shadow observations never retire a ticket or renew its bound. */
+    uint64_t drm_stale_events;
     /* fx-q3cpu round 4: words queued by savage2d_drm_queue_more, which a
      * later fence covers (counter only, for records and tests). */
     uint64_t drm_unfenced;
@@ -107,6 +126,91 @@ struct savage2d {
      * offscreen-only proof for such a ring. The 3D owner sets it to
      * drm_tail+1 before it queues the copy. */
     uint64_t drm_visible;
+    /* fx-q3submit (docs/validation/fx-q3submit.md): the words of the Mesa
+     * stream the engine had no room for (../drm/submitq.h), in submission
+     * order, while a runtime client with one frame in flight (drm_overlap)
+     * owns the ring and the 3D owner gave the queue its storage
+     * (savage2d_drm_defer_attach). The submission returns instead of
+     * sleeping for FIFO credit; the words follow without a wait at every
+     * later entry of the transport (queue, poll, savage2d_drm_drain) and
+     * with the old bounded waits where the caller needs them in the engine
+     * (a full queue, savage2d_drm_wait for a ticket still here,
+     * savage2d_drm_finish). drm_tail counts every ticket issued, also for
+     * a fence still in this queue (the queue's fences hold the newest
+     * tickets). A hang or an engine restart drops the queue: its tickets
+     * never complete, like the ring's after a reset.
+     * Counters: nonblocking hand-overs that wrote words and their words,
+     * blocking ones (back-pressure: a full queue, a wait, a finish),
+     * entries that found the engine idle and empty while words waited
+     * (dry: the engine ran out of work, of defer_checks status reads), and
+     * submissions that returned with words left here. */
+    struct drm_submitq defer;
+    bool defer_blocked;
+    uint64_t defer_blocked_since;
+    uint64_t defer_drains, defer_drained_words, defer_backpressure, defer_dry, defer_checks, defer_returns;
+    /* fx-q3cpu3: the cost of BCI stores where they are written (owner.c
+     * store_sample): the direct feed, the deferred queue's hand-overs that
+     * do not wait, and those that wait; exact_reads / exact_blocked:
+     * MM48C60 credit reads of the feed that does not wait, and those that
+     * found no room for a burst. The 3D owner prints and clears them every
+     * second. */
+#define SAVAGE_STORE_DIRECT 0u
+#define SAVAGE_STORE_QUEUE 1u
+#define SAVAGE_STORE_QUEUE_WAIT 2u
+    struct savage_store_stats { uint64_t words, us, max_us; uint32_t bursts, slow, stalled; } store[3];
+    uint64_t exact_reads, exact_blocked;
+    /* fx-bciwc (owner.c savage2d_bciwc_qualify, docs/validation/fx-bciwc.md):
+     * state 0 = not decided this boot, 1 = the WC path is on (the
+     * qualification passed on this machine), -1 = uncached for the boot
+     * (reason). mapped: the WC alias is live (it goes with the register
+     * mapping at a stop and comes back at the next activation); testing:
+     * the qualification's own WC bursts. method/line_words: the mapping and
+     * the CPU's WC buffer line. bursts/mismatches/control_bursts: the last
+     * qualification's WC bursts, their wrong pixels, and the uncached
+     * control bursts before them. wc_words/uc_words: BCI words of the feed
+     * by path, cleared by the 3D owner every second ([3d] store). */
+    struct savage_bciwc {
+        /* The transport, set by the production init (hw_bciwc_map,
+         * hw_write_bci_wc) or a host model; NULL: no write-combining path.
+         * map: on = a second, write-combining mapping of the BCI window
+         * beside the uncached registers; returns the method (BCI_WC_PAT,
+         * BCI_WC_MTRR), 0 when the machine has none, or a negative error,
+         * and the words of one WC buffer line; off = that mapping revoked.
+         * write: the same ascending words as io.write_bci; the whole buffer
+         * lines go through the WC mapping, each drained by its fence before
+         * the next store, the rest through the uncached one; returns the
+         * words that went write-combined. No word is left in a WC buffer
+         * when it returns. Both take io.ctx. */
+        int (*map)(void *, bool on, unsigned *line_words);
+        unsigned (*write)(void *, const uint32_t *, unsigned);
+        /* fx-bciwc round 2 (review F6): give back what map(on) took beyond
+         * the page tables (the one device MTRR pair of the MTRR method),
+         * once the path is refused for the boot. NULL: nothing to give. */
+        void (*release)(void *);
+        int state;
+        bool mapped, testing;
+        int method;
+        unsigned line_words;
+        const char *reason;
+        uint32_t bursts, mismatches, control_bursts;
+        uint64_t test_us, test_words;
+        uint64_t wc_words, uc_words;
+        /* fx-bciwc round 2: cpu = CPUID.1:EAX of the machine (the PAT
+         * erratum decision, review F2), set by map(on); wc_total = words
+         * sent write-combined this boot (never cleared); fault = the
+         * runtime reason that switched a qualified machine to uncached
+         * (review F3: a hang or fault with WC words this boot), the 3D
+         * owner keeps the durable attempt for it; nmi_in_line = NMIs taken
+         * between the first store and the fence of a WC line this boot
+         * (review F4, hw_write_bci_wc). */
+        uint32_t cpu;
+        uint64_t wc_total;
+        const char *fault;
+        uint32_t nmi_in_line;
+        /* fx-q3fps4: the fence that ends every WC line, set by map(on):
+         * true = SFENCE (CPUID SSE), false = a locked add (bci_wc.h). */
+        bool sfence;
+    } bciwc;
     /* fx-agpport Part B switch (display3d.cfg present_overlap=1), set by the
      * 3D owner per Mesa client. Off: the ring deadlines of before Part B
      * (a batch inherits the oldest pending batch's deadline, no renewal on
@@ -142,23 +246,15 @@ struct savage2d {
      * proved the engine idle again (render3d_reset), the busy status that
      * timed out and the reset's error. Cleared by the next activation. */
     bool render3d_hang, render3d_reset;
+    bool hang_shadow;
     uint32_t hang_status;
     int hang_reset_error;
-    /* fx-t30 review H1/H2: the 3D engine reset of the hang path (RE046-B
-     * p. 77 CR3F bit 3, gated by CR6F bit 0, p. 93; Linux savagefb
-     * savage_init_hw) and the raw MM48C60 at each step: before the resets,
-     * after the CR66 (2D) pulse, after the CR3F (3D) pulse, after the idle
-     * check. reset3d_error: 0 applied with readback, else why not. */
+    /* The hang reset uses upstream SavageGEReset (CR66 bit 1).
+     * raw: before reset, after reset (two retained samples), final idle read. */
     bool reset3d_done;
     int reset3d_error;
-    /* review: the step that failed ("none", "cr3f_other_resets", "delay",
-     * "cr3f_assert", "cr3f_clear"), CR39 before the A5h unlock, the CR6F
-     * and CR3F values read, and the four readback bytes (CR6F gated, CR3F
-     * asserted, CR3F cleared, CR6F restored); only the CR3F readbacks
-     * decide, the CR6F bytes are diagnostics. */
+    uint8_t reset_cr66_before, reset_cr66_after;
     const char *reset3d_step;
-    uint8_t reset3d_cr3f, reset3d_cr6f, reset3d_cr39;
-    uint8_t reset3d_bytes[4];
     uint32_t reset_raw[4];
     /* Set by the 3D owner around one job: gives back the MMIO registers the
      * job borrowed once the reset proved idle, before fault() hands the
@@ -379,6 +475,7 @@ void savage2d_quarantine(const char *reason);
 void savage2d_render3d_fault(struct savage2d *, bool locked);
 /* Display-driver recovery hooks (display_driver.h), presenter held. */
 bool savage2d_recoverable(const char *trigger, const char **why);
+uint32_t savage2d_recovery_epoch(const struct savage2d *);
 int savage2d_recover(const char **why);
 int savage2d_display_reset(const struct fb_device *);
 /* fx-selftest2: display_driver.evidence (cursor read-back, stop resets). */
@@ -410,6 +507,19 @@ int savage2d_drm_validate_chip(const struct savage2d *,const uint32_t *,unsigned
 int savage2d_drm_wait(struct savage2d *,uint64_t);
 int savage2d_drm_poll(struct savage2d *);
 int savage2d_drm_finish(struct savage2d *);
+/* fx-q3submit: the deferred queue's storage (`words` 32-bit entries; the
+ * caller keeps it allocated until it detaches with NULL/0). New storage is
+ * refused -EBUSY while words wait; detaching drops them (the client's end:
+ * after its idle proof none are left). Without storage every submission
+ * waits for its own FIFO credit as before. */
+int savage2d_drm_defer_attach(struct savage2d *,uint32_t *storage,uint32_t words,uint32_t chunk_words,unsigned chunks);
+/* fx-q3net2: with chunks (chunk_words each, at the end of the storage; at
+ * most half of it) the verifier writes its faked-DMA words into the chunk
+ * savage2d_drm_defer_buffer returns, and a batch the FIFO has no room for
+ * is lent to the queue instead of copied (submitq.h drm_submitq_lend). The
+ * chunk returned is valid until the next submission or poll returns; NULL
+ * when `storage` is not the attached queue's. */
+uint32_t *savage2d_drm_defer_buffer(struct savage2d *,const uint32_t *storage);
 /* fx-savage16: closes the proven/pending GPU intervals at `now` for a
  * per-second record; open intervals continue from there. */
 void savage2d_gpu_split(struct savage2d *,uint64_t now);
@@ -424,6 +534,16 @@ int savage2d_render3d_batch(struct savage2d *, const uint32_t *, unsigned);
  * may continue in a new window); an error only for an unproven completion
  * (render3d_hang) or a refused/invalid request. */
 int savage2d_render3d_stream(struct savage2d *, const uint32_t *, unsigned, unsigned *consumed);
+/* fx-bciwc (owner.c; docs/validation/fx-bciwc.md): the word-order
+ * qualification of the write-combining BCI path, once a boot, inside the 3D
+ * owner's presenter section with 3D qualified and nothing in flight. 0 with
+ * bciwc.state decided (1 on, -1 off and bciwc.reason), -EBUSY with nothing
+ * decided, or the engine's fault after a burst that did not complete
+ * (contained by the stream's hang path; the caller withdraws 3D).
+ * savage2d_bciwc_switch: the boot option, -1 "bciwc=0" (uncached), 1
+ * "bciwc=1" (qualify again over a retained attempt marker), else 0. */
+int savage2d_bciwc_qualify(struct savage2d *, const struct savage_bciwc_target *);
+int savage2d_bciwc_switch(void);
 /* A disjoint driver-owned 128 KiB VRAM COB: required on early chips and
  * Savage2000, the upstream default on Savage4-class parts (fx-savagecob).
  * Zero means none. No register access on invalid family/geometry/reservation. */

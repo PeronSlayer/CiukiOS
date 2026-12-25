@@ -2,6 +2,7 @@
  * CiukiOS Log Viewer window: log list, read-only text pane, status bar. */
 #include "logview.h"
 #include "l10n.h"
+#include "../../sdk/sysroot-overlay/include/ciuki/sizefmt.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -61,8 +62,10 @@ void lv_show(struct lv_app *a, int index)
         snprintf(a->status, sizeof(a->status), _("%s (not available)"), e->title);
     } else {
         set_text(a, bytes, length);
-        if (total > length) snprintf(a->status, sizeof(a->status), _("%s (read-only): last %u of %lu bytes"), e->title, (unsigned)length, total);
-        else snprintf(a->status, sizeof(a->status), _("%s (read-only): %lu bytes"), e->title, total);
+        char shown[32], whole[32];   /* fx-winunits2: sizes as Windows prints them (StrFormatByteSize) */
+        ciuki_format_size_as(shown, sizeof(shown), length, _("%llu bytes")); ciuki_format_size_as(whole, sizeof(whole), total, _("%llu bytes"));
+        if (total > length) snprintf(a->status, sizeof(a->status), _("%s (read-only): last %s of %s"), e->title, shown, whole);
+        else snprintf(a->status, sizeof(a->status), _("%s (read-only): %s"), e->title, whole);
     }
     free(bytes);
     status(a, a->status);

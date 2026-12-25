@@ -9,15 +9,49 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # gates when the lead requests the sandbox subset. Never change sanitizer
 # defaults in the tests themselves.
 skip_h1=false
-if [[ ${1:-} == --skip-h1 ]]; then
-    skip_h1=true; shift
+if [[ ${CIUKI_SKIP_H1:-0} == 1 || ${CIUKI_SKIP_I386:-0} == 1 ]]; then
+    skip_h1=true
     export CIUKI_SKIP_H1=1 CIUKI_SKIP_I386=1
 fi
-if (($#)); then printf 'usage: %s [--skip-h1]\n' "$0" >&2; exit 2; fi
+# fx-r300 c24 (lead decision 4 of 2026-11-29 10:52; the script's owner fx-kmod
+# is merged and gone): --group PATTERN (repeatable; a bash glob on the group
+# name, e.g. 'k2-unbind-*') runs only the matching groups, so a lane can run
+# its groups through this script within the 15-minute bound; --list prints
+# every group name and runs nothing. A pattern that matches no group fails
+# (exit 2). Without either option the whole suite runs, as before.
+kmod_patterns=() kmod_list=false
+while (($#)); do
+    case $1 in
+        --skip-h1) skip_h1=true; export CIUKI_SKIP_H1=1 CIUKI_SKIP_I386=1; shift ;;
+        --group) (($# >= 2)) || { printf 'usage: %s [--skip-h1] [--list] [--group PATTERN]...\n' "$0" >&2; exit 2; }
+                 kmod_patterns+=("$2"); shift 2 ;;
+        --group=*) kmod_patterns+=("${1#--group=}"); shift ;;
+        --list) kmod_list=true; shift ;;
+        *) printf 'usage: %s [--skip-h1] [--list] [--group PATTERN]...\n' "$0" >&2; exit 2 ;;
+    esac
+done
 out="$root/build/host/kmod"
 mkdir -p "$out"
 export TMPDIR="$out" PYTHONDONTWRITEBYTECODE=1
 source "$root/tests/host/runner.sh"
+if $kmod_list || ((${#kmod_patterns[@]})); then
+    # Every group still goes through runner.sh's host_run_group (unchanged);
+    # this wrapper only decides whether it runs.
+    eval "$(declare -f host_run_group | sed '1s/^host_run_group/kmod_run_selected_group/')"
+    kmod_matched=()
+    host_run_group() {
+        local name=$1 pattern
+        if $kmod_list; then printf '%s\n' "$name"; return 0; fi
+        for pattern in "${kmod_patterns[@]}"; do
+            # shellcheck disable=SC2053 # the pattern is a glob on purpose
+            if [[ $name == $pattern ]]; then
+                kmod_matched+=("$pattern")
+                kmod_run_selected_group "$@"
+                return 0
+            fi
+        done
+    }
+fi
 SAN=(-fsanitize=address,undefined -fno-sanitize-recover=undefined)
 CC=(clang -std=c17 -O1 -g -Wall -Wextra -Werror "${SAN[@]}" -I "$root/src/kernel/include")
 
@@ -253,6 +287,14 @@ for suite in test_chipshiqv test_neomagic test_riva128 test_trident_ddx test_s3l
 done
 # ---- END lane k2-families ----
 
+# fx-chromeh6: source integrity, matching UAPI and complete upstream shader
+# tests (test_chrome9.py). The ported H6 stack has its own suites: the module
+# (test_chrome9_port.py), the owner and DDX (test_chrome9_owner.py,
+# test_chrome9_ddx.py) and the Gallium driver (test_gallium_chrome9_e2e.py,
+# test_chrome9_nir26.py), registered in host_kernel_tests.sh.
+k2_unichrome_chrome9_sources() { nice -n 19 python3 -B "$root/tests/host/test_chrome9.py"; }
+host_run_group k2-families-unichrome-chrome9-source k2_unichrome_chrome9_sources
+
 # ---- BEGIN lane k2-unbind (3D service, probe workers, shared layers, report3d, reporter, links) ----
 # KM10.4/KM10.7/KM10.7.1 at a display module's unbind (docs/validation/fx-kmod-k2-unbind.md).
 mkdir -p "$out/k2-unbind"
@@ -271,6 +313,24 @@ k2u_render3d() {
         ASAN_OPTIONS=detect_leaks=0 "$out/k2-unbind/render3d_test")
 }
 host_run_group k2-unbind-render3d k2u_render3d
+# fx-r300 c23 (docs/design/f7-family-radeon-r300.md 21.37): a Win32 GL client kept across a display
+# generation change by its device's lease epoch, through the real transport, drm.c and opengl32's back-off.
+k2u_lease_epoch() {
+    (cd "$root" && "${CC[@]}" -ffunction-sections -fdata-sections -Wl,--gc-sections -I tests/host -I . \
+        tests/host/render3d_lease_epoch_test.c tests/host/render3d_no_drm_lease.c "$SRC_VIDEO/render3d.c" \
+        "$SRC_VIDEO/render3d_scalar.c" "$SRC_VIDEO/render3d_transport.c" -lm -o "$out/k2-unbind/lease_epoch_test" &&
+        "$out/k2-unbind/lease_epoch_test")
+}
+host_run_group c23-lease-epoch k2u_lease_epoch
+# fx-chromerec Part 7 (review r4 finding 1): the DRI1 lock holder's own UNLOCK through the real transport
+# and drm.c, admitted by file identity ahead of every lease, pause, generation and qualification gate.
+k2u_holder_unlock() {
+    (cd "$root" && "${CC[@]}" -ffunction-sections -fdata-sections -Wl,--gc-sections -I tests/host -I . \
+        tests/host/render3d_unlock_test.c "$SRC_VIDEO/render3d.c" \
+        "$SRC_VIDEO/render3d_scalar.c" "$SRC_VIDEO/render3d_transport.c" -lm -o "$out/k2-unbind/holder_unlock_test" &&
+        "$out/k2-unbind/holder_unlock_test")
+}
+host_run_group chromerec-holder-unlock k2u_holder_unlock
 # The probe worker's exit request (stop path), withdrawal by the next frame, bounded join (render3d_probe_worker.h).
 k2u_probe_worker() {
     "${CC[@]}" "$root/tests/host/kmod_probe_worker_test.c" -o "$out/k2-unbind/probe_worker_test"
@@ -356,4 +416,10 @@ k2_addin() {
 }
 host_run_group k2-addin-lifecycle k2_addin
 
+if $kmod_list; then exit 0; fi
+for pattern in "${kmod_patterns[@]}"; do
+    found=false
+    for used in "${kmod_matched[@]}"; do [[ $used == "$pattern" ]] && found=true; done
+    if ! $found; then printf 'host_kmod_tests.sh: --group %s matches no group (see --list)\n' "$pattern" >&2; exit 2; fi
+done
 host_summary kmod

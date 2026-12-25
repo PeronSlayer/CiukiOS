@@ -226,6 +226,10 @@ msgid "ciuki-shell: too many arguments\n"
 msgstr "ciuki-shell: troppi argomenti\n"
 
 #: apps/sshd/shell/main.c
+msgid "ciuki-shell: invalid quoting or too many arguments\n"
+msgstr "ciuki-shell: virgolette non valide o troppi argomenti\n"
+
+#: apps/sshd/shell/main.c
 msgid "ciuki-shell: must run under the authenticated administrator's credential\n"
 msgstr "ciuki-shell: deve essere eseguita con le credenziali dell'amministratore autenticato\n"
 
@@ -269,11 +273,6 @@ msgstr "comando o programma installato inesistente"
 #: apps/sshd/shell/run.c
 msgid "invalid program name"
 msgstr "nome di programma non valido"
-
-#: apps/sshd/shell/run.c
-#, c-format
-msgid "%s opens a window: it takes at most one file argument.\n"
-msgstr "%s apre una finestra: accetta al massimo un argomento file.\n"
 
 #: apps/sshd/shell/run.c
 #, c-format
@@ -356,6 +355,11 @@ msgstr "ciuki-stop: SIGTERM inviato al pid %lu\n"
 #, c-format
 msgid "%s: capture query: %s\n"
 msgstr "%s: richiesta di acquisizione: %s\n"
+
+#: apps/sshd/shell/screenshot.c
+#, c-format
+msgid "%s: monitor asleep (power saving): nothing to capture until the display wakes\n"
+msgstr "%s: monitor in sospensione (risparmio energia): nulla da acquisire finché lo schermo non si riattiva\n"
 
 #: apps/sshd/shell/screenshot.c
 #, c-format

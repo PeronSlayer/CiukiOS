@@ -110,8 +110,11 @@ static int floppy_dma(void *ctx, void *p, unsigned bytes, bool to_guest)
     v->memory.pool.dma_dirty=true;
     return 0;
 }
-static void floppy_virtual_irq(void *ctx)
-{ struct dosvm *v=ctx; (void)dosvm_irq_raise(v->info.key,6); }
+/* fx-dukeirq r2: IRQ 6 follows the FDC's INT pin, a level source
+ * (floppy_model.c): Sense Interrupt Status, the first result byte and a
+ * reset withdraw a request the guest has not yet taken. */
+static void floppy_virtual_irq(void *ctx, bool high)
+{ struct dosvm *v=ctx; dosvm_irq_line(v,6,DOSVM_IRQ_FDC,high); }
 static int floppy_port(struct dosvm *v, uint16_t port, unsigned width, bool write, uint32_t *value, void *arg)
 {
     (void)arg;
@@ -208,6 +211,10 @@ int dosvm_floppy_close(struct dosvm *v)
         if (!r || (b->file && vfs_handle_stat(&v->disk_table,b->image,0,0)==-FS_EBADF)) {
             memset(b,0,sizeof(*b)); v->floppy.model.present[unit]=false;
         }
+    }
+    if (v->floppy.model.interrupt) { /* the controller leaves the VM */
+        v->floppy.model.interrupt=v->floppy.model.result_irq=false;
+        dosvm_irq_line(v,6,DOSVM_IRQ_FDC,false);
     }
     return e;
 }

@@ -606,8 +606,17 @@ static void list_reply(struct lgn *g, int status, const uint8_t *p, size_t n, in
     g->unavailable_since=0; g->error=0; g->preparing_at=0;
     /* Only the ready image's sole enabled CiukiUser (uid 1000) can qualify;
      * ACCOUNT validates the whole tuple. Skipping other installs avoids a
-     * refused challenge and its 1 s authentication delay at Welcome. */
-    g->autologon_candidate=a32(p+4)==1 && a32(p+16)==1000 && acct_name_equal((const char *)p+32,"CiukiUser");
+     * refused challenge and its 1 s authentication delay at Welcome.
+     * fx-secusers: and only while ACCOUNT marks the store's ready-image
+     * exception as unretired (LIST's ACCT_PUBLIC_AUTOLOGON, given to LOGON
+     * alone): a password set in User Accounts retires it for good (contract
+     * 4.2), even if it is removed again later. Windows XP logs on
+     * automatically only to the sole account without a password and shows
+     * the Welcome screen otherwise; here an owner with a password got
+     * "automatic logon requested" and a refused challenge on every normal
+     * boot (sec-users su-13 run 7f0a440f, su-12). */
+    g->autologon_candidate=a32(p+4)==1 && a32(p+16)==1000 && acct_name_equal((const char *)p+32,"CiukiUser") &&
+                           (a32(p+24)&ACCT_PUBLIC_AUTOLOGON);
     struct lgn_session *s=&g->session;
     if (s->phase && !s->name[0])
         for (uint32_t i=0;i<a32(p+4);i++) if (a32(p+16+144*i)==s->uid) memcpy(s->name,p+16+144*i+16,31);
@@ -655,7 +664,16 @@ void lgn_auth_reply(struct lgn *g, const struct lgn_auth_request *q, int status,
             return;
         }
         if (!link_waiting(g,q->link,q->attempt)) return;
-        if (e) (void)lgn_reply(g,q->link,e,NULL,0);
+        if (e) {
+            /* fx-secfix: ACCOUNT refuses an unknown or disabled name here,
+             * at the challenge (contract 4.1 step 2: generic EACCES, no
+             * attempt), before any outcome. The interactive attempt gets
+             * the same sec-user-06 record as a wrong password's outcome:
+             * BEGIN_AUTH's action (kept on the link: the relayed body is
+             * wiped once sent) and the status, never the typed name. */
+            lgn_note(g,"[logon] authentication refused action=%u status=%d",g->links[q->link].auth_action,e);
+            (void)lgn_reply(g,q->link,e,NULL,0);
+        }
         else (void)lgn_reply(g,q->link,0,body,64);
         return;
     }
@@ -729,7 +747,7 @@ static void begin_auth(struct lgn *g, unsigned i)
     if (!e) e=lgn_auth_queue(g,LGN_AUTH_CHALLENGE,0,relay,128,LGN_PURPOSE_CHALLENGE,i,attempt);
     lgn_wipe(relay,sizeof(relay));
     if (e) { (void)lgn_reply(g,i,e,NULL,0); return; }
-    l->attempt=attempt;
+    l->attempt=attempt; l->auth_action=action;
 }
 static void submit_auth(struct lgn *g, unsigned i)
 {

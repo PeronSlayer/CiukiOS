@@ -67,6 +67,7 @@
 #include <ciuki/shell_probe.h>
 #include "gate.h"
 #include "fake_vfs.h"
+#include "../../../apps/desktop/test_program.h"
 #include "../../../apps/ciuknote/doc.h"
 /* f4-18: desktop.c saves the master volume preference through libreg (sound_storage.c);
  * the replay exercises the application contracts, so the harness supplies the hook. */
@@ -509,7 +510,7 @@ ciuki_pid_t ciuki_spawn(const char *path, char *const argv[], char *const env[],
                         uint32_t count, uint32_t flags)
 {
     static const struct { const char *path; int (*entry)(int, char **); } programs[] = {
-        {"/Programs/files", files_main}, {"/Programs/ciuknote", ciuknote_main}, {"/Programs/tasks", tasks_main}, {"/Programs/demo", demo_main}};
+        {"/Programs/files", files_main}, {"/Programs/ciuknote", ciuknote_main}, {"/Programs/tasks", tasks_main}, {"/System/tests/demo", demo_main}};
     int (*entry)(int, char **) = NULL;
     for (unsigned i = 0; i < sizeof(programs) / sizeof(programs[0]); i++) if (!strcmp(path, programs[i].path)) entry = programs[i].entry;
     if (!entry) {
@@ -523,11 +524,11 @@ ciuki_pid_t ciuki_spawn(const char *path, char *const argv[], char *const env[],
         if (!o || cur->fd[mapping[i].source].cloexec || mapping[i].target < 0 || mapping[i].target >= MAX_FDS) { errno = EBADF; return -1; }
     }
     int argn = 0; while (argv && argv[argn]) argn++;
-    int survivor = !strcmp(path, "/Programs/demo") && argn == 4 && !strcmp(argv[3], "--test=crash-isolation");
+    int survivor = !strcmp(path, "/System/tests/demo") && argn == 4 && !strcmp(argv[3], "--test=crash-isolation");
     /* Separate objects preserve the processes' separate static protocol
      * versions (v1 survivor, v2 launched demo) inside this threaded replay. */
     if (survivor) entry = survivor_demo_main;
-    struct proc *p = proc_create(path + sizeof("/Programs/") - 1, entry, argv, env, cur->pid, flags & CIUKI_SPAWN_NEW_GROUP ? 0 : cur->pgid,
+    struct proc *p = proc_create(strrchr(path,'/')+1, entry, argv, env, cur->pid, flags & CIUKI_SPAWN_NEW_GROUP ? 0 : cur->pgid,
                                  cur->pid == desktop_pid && !survivor ? app_cost_ns : 2 * MS, survivor ? 0 : start_delay_ns);
     if (!p) return -1;
     for (uint32_t i = 0; i < count; i++) {
@@ -594,6 +595,7 @@ int ciuki_power_status(struct ciuki_power_status *out) { (void)out; errno=ENOSYS
 /* G11: the EVENTS and POLICY records (no kernel in these scenarios). */
 int ciuki_power_events(struct ciuki_power_events *out) { (void)out; errno=ENOSYS; return -1; }
 int ciuki_power_policy(struct ciuki_power_policy *out) { (void)out; errno=ENOSYS; return -1; }
+int ciuki_power_policy2(struct ciuki_power_policy2 *out) { (void)out; errno=ENOSYS; return -1; }   /* fx-ndis round 11 */
 int ciuki_backlight_get(struct ciuki_backlight *out) { (void)out; errno=ENOSYS; return -1; }   /* fx-powerdisp */
 int ciuki_backlight_set(struct ciuki_backlight *out, uint32_t level) { (void)out; (void)level; errno=ENOSYS; return -1; }
 /* fx-sshfix round 2/3: the system power request (call 73 SYSTEM); no kernel here: EINVAL, as an old kernel. */
@@ -854,7 +856,9 @@ DIR *rp_opendir(const char *path)
     if (strcmp(path, "/Programs")) { errno = ENOENT; return NULL; }
     struct rp_dir *d = calloc(1, sizeof(*d)); assert(d);
     char list[512]; snprintf(list, sizeof(list), "%s", bin_list);
-    for (char *s = strtok(list, ","); s && d->count < DESK_MENU_MAX + 1; s = strtok(NULL, ",")) snprintf(d->names[d->count++], 64, "%s", s);
+    for (char *s = strtok(list, ","); s && d->count < DESK_MENU_MAX + 1; s = strtok(NULL, ",")) {
+        if (!desk_test_program_path(s)) snprintf(d->names[d->count++], 64, "%s", s);
+    }
     return (DIR *)d;
 }
 struct dirent *rp_readdir(DIR *dir)
@@ -868,6 +872,7 @@ struct dirent *rp_readdir(DIR *dir)
 int rp_closedir(DIR *dir) { free(dir); return 0; }
 static int in_bin(const char *path)
 {
+    if (desk_test_program_name(path)) return 1;
     if (strncmp(path, "/Programs/", sizeof("/Programs/") - 1)) return 0;
     char name[80], list[520]; snprintf(name, sizeof(name), ",%s,", path + sizeof("/Programs/") - 1); snprintf(list, sizeof(list), ",%s,", bin_list);
     return strstr(list, name) != NULL;
@@ -924,6 +929,10 @@ int ciuki_set_attributes(const char *path,uint32_t attributes)
  * replay's volumes are FAT, which has no compression (as the kernel answers there). */
 int ciuki_compression_step(const char *path,struct ciuki_compression_step *step)
 { (void)path; (void)step; errno=EOPNOTSUPP; return -1; }
+/* fx-ntfsreparse (apps/files/files.c native_link, the Properties sheet's link
+ * section): the replay's FAT volumes hold no junctions or symbolic links. */
+int ciuki_file_link(const char *path,struct ciuki_file_link *out)
+{ (void)path; (void)out; errno=ENOSYS; return -1; }
 
 static int cn_stat(void *ctx, const char *path, struct cn_stat *st)
 {
@@ -1340,6 +1349,7 @@ int main(int argc, char **argv)
 int ciuki_display_query(struct ciuki_display_info *i) { (void)i; return -ENOSYS; }
 int ciuki_display_recovery_query(struct ciuki_display_recovery *r) { (void)r; return -ENOSYS; }
 int ciuki_display_recovery_retry(struct ciuki_display_recovery *r) { (void)r; return -ENOSYS; }
+int ciuki_display_language(unsigned language) { (void)language; return -ENOSYS; }   /* fx-chromerec Part 10 */
 /* fx-bc-nw1: the SMB redirector lives in apps/files/vfs.c, which this replay
  * replaces with fake_vfs.c; Files sees no network provider here. */
 struct files_network_request;
@@ -1357,5 +1367,9 @@ int ciuki_display_batch(int fd,const void *blob,uint32_t bytes,struct ciuki_batc
 int ciuki_display_fence(int fd,uint64_t fence,uint16_t action,uint32_t timeout,struct ciuki_batch_reply *out) { (void)fd;(void)fence;(void)action;(void)timeout;(void)out;return -ENOSYS; }
 
 /* The replay has no Win32 registry service: Files' shared HKCR requests fail like an absent server. */
+/* This in-process server has no kernel-protected publication stamp.
+ * Model the documented uncacheable case; cache coherence has its own
+ * transport/controller fixture in files_registry_transport/Files idle. */
+uint64_t files_registry_revision(void) { return 0; }
 uint32_t files_registry_exchange(const void *input,uint32_t bytes,void *output,uint32_t capacity,uint32_t *used)
 { (void)input; (void)bytes; (void)output; (void)capacity; if (used) *used=0; return 1; }

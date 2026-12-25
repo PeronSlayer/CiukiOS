@@ -5,6 +5,10 @@
 #include "sdk/netsurf/port/advisor.h"
 #include "sdk/netsurf/port/net.h"
 #include "sdk/netsurf/port/l10n.h" /* fx-l10n: the extracted fetch_ciuki.c bodies mark their messages */
+/* fx-netgaps round 1 (46969c12a): the record carries the PAC route list and the offline cache
+ * (resolved through the frontends/framebuffer/ciuki overlay the test makes over sdk/netsurf/port). */
+#include "frontends/framebuffer/ciuki/pac.h"
+#include "frontends/framebuffer/ciuki/offline_cache.h"
 #include "utils/errors.h"
 #include "utils/nsurl.h"
 #include "content/fetch.h"
@@ -43,6 +47,20 @@ enum nsurl_scheme_type nsurl_get_scheme_type(const nsurl *u) { (void)u;return NS
 void nsurl_unref(nsurl *u) { (void)u; }
 lwc_string *nsurl_get_component(const nsurl *u,nsurl_component p) { (void)u;(void)p;return NULL; }
 static bool trim_cookies(void) { return true; }
+/* fx-netgaps round 1: fetch_policy.inc's queue steps. These fixtures are direct fetches: no PAC route
+ * (routed false), not waiting for one, no offline copy and no cache writer, so start, proxy_job and the
+ * offline cache entry points are never reached; offline_poll returns at once as production does without
+ * an offline copy. cache_checked_url records the completed URL (Internet Options "every time you start"). */
+static bool start(void *context) { (void)context; assert(0); return false; }
+static bool proxy_job(struct ciuki_fetch *f,const struct cp_internet_options *o) { (void)f;(void)o; assert(0); return false; }
+static void offline_poll(struct ciuki_fetch *f) { assert(!f->offline); }
+static unsigned checked_urls;
+static bool cache_checked_url(const char *u,bool add) { assert(!strcmp(u,url) && add); checked_urls++; return false; }
+void ciuki_offline_header(struct ciuki_offline_cache *c,const void *b,size_t n) { (void)c;(void)b;(void)n; assert(0); }
+void ciuki_offline_data(struct ciuki_offline_cache *c,const void *b,size_t n) { (void)c;(void)b;(void)n; assert(0); }
+void ciuki_offline_finish(struct ciuki_offline_cache *c,int ok) { (void)c;(void)ok; assert(0); }
+bool ciuki_net_start(struct ciuki_net *n,struct ciuki_job *j) { (void)n;(void)j; assert(0); return false; }
+void ciuki_net_job_free(struct ciuki_job *j) { (void)j; assert(0); }
 static void observe(struct ciuki_fetch *f) { assert(f->delivered==delivered); }
 #include "fetch_notify.inc"
 #include "fetch_event.inc"
@@ -53,13 +71,15 @@ static void response(lwc_string *scheme,const char *body,const char *extra,unsig
     struct ciuki_fetch f={.job=&job,.parent=(struct fetch *)&job,.url=(nsurl *)&job,.active=true,.terminal=FETCH_FINISHED,
         .advisor={.enabled=1,.unrated=unrated,.html=1,.rating=-1,.limits={1,2,3,4}}};
     if(custom.service) { f.advisor.custom[0]=custom;f.advisor.custom_count=1; }
+    unsigned checked_before=checked_urls;
     jobs=&f;delivered=finished=errors=freed=0;ciuki_http_init(&http,false,http_event,&f);
     char headers[2048];int n=snprintf(headers,sizeof(headers),"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %zu\r\n%s\r\n",strlen(body),extra);
     int accepted=1;for(int i=0;accepted && i<n;i++)accepted=ciuki_http_feed(&http,headers+i,1);
     for(size_t i=0;accepted && i<strlen(body);i++)accepted=ciuki_http_feed(&http,body+i,1);
     assert(delivered==0); /* no scripts/content can run before classification */
     job.finished=true;poll_fetch(scheme);assert(freed==1);
-    if(allow)assert(!errors && finished==1 && delivered==strlen(body));else assert(errors==1 && !finished && !delivered);
+    if(allow)assert(!errors && finished==1 && delivered==strlen(body) && checked_urls==checked_before+1);   /* a delivered page is recorded once as checked (fx-netgaps) */
+    else assert(errors==1 && !finished && !delivered);
     ciuki_http_destroy(&http);
 }
 int main(void)

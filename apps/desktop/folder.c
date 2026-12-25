@@ -18,6 +18,7 @@
 #include <string.h>
 #include <strings.h>
 #include <pthread.h>
+#include <time.h>
 #include "../control/job.h"
 #include "l10n.h"   /* fx-l10n */
 struct folder_command;
@@ -579,10 +580,28 @@ int desk_folder_link_create(struct desktop *d, const char *directory, const char
                             const struct desk_launch_record *record)
 { return d->sh.folder ? folder_link_create(folder_physical_fs(d->sh.folder),directory,name,record) : -EINVAL; }
 enum { F_PROGRESS=850, F_REPLACE, F_RETRY };
+/* fx-explorerperf round 3: the clipboard holds a promise (apps/files/model.h fm_clipboard_promise: a copy out of a
+ * compressed folder still being extracted). The paste waits for its files, in the job's "Preparing" phase and with
+ * its Cancel, as a paste of a delayed-rendered format waits for its owner; at most an hour, polled every 100 ms. */
+#define FOLDER_PROMISE_POLL_NS 100000000L
+#define FOLDER_PROMISE_POLLS 36000u
+static int transfer_cancelled(struct desk_folder *f)
+{
+    struct files_transfer *w=f->transfer; if (!w) return 1;
+    pthread_mutex_lock(&w->lock); int c=w->cancel || w->stopping; pthread_mutex_unlock(&w->lock); return c;
+}
 static int transfer_prepare(void *arg)
 {
     struct desk_folder *f=arg;
-    if (f->clipboard_job>0) { int r=fm_clipboard_load(&f->clipboard_io); if (r) return r; }
+    if (f->clipboard_job>0) {
+        int r=fm_clipboard_load(&f->clipboard_io);
+        for (unsigned polls=0;r==-EINPROGRESS && polls<FOLDER_PROMISE_POLLS && !transfer_cancelled(f);polls++) {
+            struct timespec pause; memset(&pause,0,sizeof(pause)); pause.tv_nsec=FOLDER_PROMISE_POLL_NS; nanosleep(&pause,NULL);
+            r=fm_clipboard_load(&f->clipboard_io);
+        }
+        if (r==-EINPROGRESS && transfer_cancelled(f)) r=-ECANCELED;
+        if (r) return r;
+    }
     for (unsigned i=0;i<f->expected_count;i++) {
         if (f->clipboard_job>0 && i<f->expected_sources) {
             unsigned k=0;
@@ -705,11 +724,16 @@ static void prompt_open(struct desktop *d, struct transfer_view *v)
     }
     window_fit(d,i,f->prompt);
 }
+uint64_t desk_folder_progress_delay_ns;
 static void dialog_update(struct desktop *d, struct transfer_view *v)
 {
     struct desk_folder *f=d->sh.folder; struct du_ui *u=f->dialog;
     if (!u) return;
     int prompt=v->retry_error || v->state==FM_REPLACE;
+    /* fx-extractprogress: Explorer opens its progress window only after the operation has run for about a second
+     * (50 ms of slack for the service period); a prompt, or a window already open, is never delayed. */
+    if (!prompt && f->dialog_window<0 && desk_folder_progress_delay_ns && d->now_ns &&
+        d->now_ns-f->job_started_ns+50000000ull<desk_folder_progress_delay_ns) return;
     /* Below a prompt the Copying window keeps what it showed (the view's
      * names are rewritten for display by fm_progress_dialog). */
     if (!prompt || !u->dialog.kind) fm_progress_dialog(u,F_PROGRESS,f->display_kind,f->destination,v,f->transfer->started_at);
@@ -813,13 +837,13 @@ static int job_launch(struct desktop *d, const char *to)
 {
     struct desk_folder *f=d->sh.folder;
     snprintf(f->destination,sizeof(f->destination),"%s",to ? to : "");
-    f->busy=1; f->revision++; f->progress_ns=d->now_ns;
+    f->busy=1; f->revision++; f->progress_ns=f->job_started_ns=d->now_ns;
     /* Initialize the visible dialog before handing ownership to the worker. */
     struct transfer_view *view=&f->transfer->ui_view;
     memset(view,0,sizeof(*view)); view->state=FM_RUNNING; view->counting=view->preparing=1;
     snprintf(view->source,sizeof(view->source),"%s",f->job.sources[0]);
     fm_transfer_reset(f->transfer); dialog_update(d,view);
-    if (f->dialog_window<0) { f->busy=0; fm_job_destroy(&f->job); return -ENOMEM; }
+    if (f->dialog_window<0 && !desk_folder_progress_delay_ns) { f->busy=0; fm_job_destroy(&f->job); return -ENOMEM; }
     fm_transfer_submit(f->transfer); return 0;
 }
 /* Transfer guards are copied from the accepted request, never reconstructed
@@ -1063,7 +1087,15 @@ void desk_folder_drop(struct desktop *d, int source, int copy)
 int desk_folder_drag_save(struct desktop *d, char *const *paths, const char *types, unsigned count)
 { return d->sh.folder ? fm_drag_save(folder_physical_fs(d->sh.folder),paths,types,count) : -ENODEV; }
 int desk_folder_drag_load(struct desktop *d, char ***paths, char **types, unsigned *count)
-{ *paths=NULL; *types=NULL; *count=0; return d->sh.folder ? fm_drag_load(folder_physical_fs(d->sh.folder),paths,types,count) : -ENODEV; }
+{
+    *paths=NULL; *types=NULL; *count=0;
+    if (!d->sh.folder) return -ENODEV;
+    const struct fm_vfs *fs=folder_physical_fs(d->sh.folder);
+    int r=fm_drag_load(fs,paths,types,count);
+    /* fx-explorerperf round 4: a promise's items (shell.h DESK_DRAG_PROMISED) */
+    if (r==-EINPROGRESS && !fm_drag_load_promise(fs,paths,types,count)) r=DESK_DRAG_PROMISED;
+    return r;
+}
 int desk_folder_transfer(struct desktop *d, char *const *paths, unsigned count, const char *destination,
                          unsigned effect, int trash, int place, int32_t x, int32_t y)
 {

@@ -270,7 +270,8 @@ static void test_touchpad_protocols(void)
         CHECK(native_storage->touchpad.info.fallback_error == -I8042_ETIMEDOUT);
     }
     reset_native(); hw.touchpad_kind = 1; hw.syn_major = 7; hw.rollback_bad = true;
-    CHECK(i8042_init() == -I8042_EPROTO && native_storage->stats.quarantined && !native_storage->stats.active && !hw.resets);
+    CHECK(!i8042_init() && native_storage->aux_disabled && !hw.resets);
+    aux_failure(I8042_INIT_RESET_AUX, -I8042_EPROTO);
     struct ciuki_touchpad_settings pref={.version=1,.size=sizeof(pref)};
     CHECK(!input_touchpad_settings(&pref,true));
     touchpad_boot(1,1);

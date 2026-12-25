@@ -799,6 +799,7 @@ static int service_start(void)
     struct task *reader = task_create_kernel("vm-cdread", reader_main, 0, P_NORMAL);
     struct task *t = reader ? task_create_kernel("vm-cdaudio", service_main, 0, P_NORMAL) : 0;
     if (t) { svc.reader = reader; task_start(reader); task_start(t); }
+    else if (reader) { task_kill(reader, -ENOMEM); task_reap(reader); } /* fx-kstart: never started */
     f = irq_save(); svc.task = t; svc.creating = false; irq_restore(f);
     return t ? 0 : -ENOMEM;
 }

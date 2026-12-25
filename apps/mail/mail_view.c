@@ -47,7 +47,7 @@ static const char *error_text(struct mail_app *a, int e, char *out, size_t cap)
         e == -EOPNOTSUPP ? _("The server does not offer the authentication or the secure connection this account requires.") :
         e == -ECONNABORTED ? _("A secure connection (SSL) to the server could not be established.") :
         e == -EDESTADDRREQ ? _("The message has no recipients.") : e == -EINPROGRESS ? _("The connection was lost after the article was sent. It may have been posted; check the newsgroup before posting it again.") :
-        e == -ECANCELED ? _("The operation was cancelled.") : ciuki_strerror(-e);
+        e == -ECANCELED ? _("The operation was canceled.") : ciuki_strerror(-e);
     snprintf(out, cap, a->job_message[0] ? "%s\n\n%s" : "%s", what, a->job_message);
     return out;
 }
@@ -237,8 +237,12 @@ static void layout(struct mail_app *a)
     struct du_rect pv = du_get(u, MV_PREVIEW)->box;                 /* round 2: the HTML view and its bar share the preview pane */
     du_get(u, MV_HTML_BAR)->box = (struct du_rect){pv.x, pv.y, pv.w, BAR_H};
     du_get(u, MV_HTML)->box = a->html_bar ? (struct du_rect){pv.x, pv.y + BAR_H, pv.w, pv.h - BAR_H} : pv;
-    if (a->html && mail_html_running(a->html) && ((unsigned)du_get(u, MV_HTML)->box.w != a->html->width || (unsigned)du_get(u, MV_HTML)->box.h != a->html->height))
-        (void)mail_html_resize(a->html, (unsigned)du_get(u, MV_HTML)->box.w, (unsigned)du_get(u, MV_HTML)->box.h);
+    /* fx-resize round 2 (review F3): compared with the size the helper was given (mail_html_limit), so a layout pass
+     * that changes nothing resends nothing. */
+    struct du_rect hv = du_get(u, MV_HTML)->box;
+    if (a->html && mail_html_running(a->html) && hv.w > 0 && hv.h > 0 &&
+        (mail_html_limit((unsigned)hv.w) != a->html->width || mail_html_limit((unsigned)hv.h) != a->html->height))
+        (void)mail_html_resize(a->html, (unsigned)hv.w, (unsigned)hv.h);
     static const int buttons[] = {MV_C_SEND, MV_C_DRAFT, MV_C_ATTACH, MV_C_CHECK, MV_C_CANCEL};
     for (int i = 0; i < 5; i++) du_get(u, buttons[i])->box = (struct du_rect){4 + i * 104, MENU_H + 2, 100, 26};
     du_get(u, MV_C_FROM)->box = (struct du_rect){8, MENU_H + 34, W - 16, 18};
@@ -257,6 +261,9 @@ static void layout(struct mail_app *a)
     du_get(u, MV_A_LIST)->box = (struct du_rect){4, MENU_H + 86, W - 8, H - MENU_H - 86 - 22};
     du_get(u, MV_STATUS)->box = (struct du_rect){0, H - 20, W, 20};
 }
+/* fx-resize: WM_SIZE. Outlook Express keeps the folder tree's width and the message list's height (the splitters
+ * stay where they are) while the preview, the composer's body and the address book's list take the new space. */
+static void resize_layout(struct du_ui *u, void *user) { (void)u; layout(user); }
 /* round 2: which of the text preview, the HTML view and its bar show. */
 static void html_widgets(struct mail_app *a)
 {
@@ -1040,17 +1047,38 @@ static __attribute__((noinline)) void add_sender(struct mail_app *a)
 }
 static __attribute__((noinline)) void save_attachments(struct mail_app *a, const char *folder)
 {
-    unsigned saved = 0; int e = 0;
+    unsigned saved = 0; int e = 0, too_long = 0;
     for (int i = 0; i < a->part_count && !e; i++) {
         if (!a->parts[i].attachment) continue;
-        const char *name = a->parts[i].name[0] ? a->parts[i].name : "attachment.bin";   /* l10n-ignore */
-        if (strchr(name, '/') || !strcmp(name, "..") || name[0] == '.') name = "attachment.bin";   /* l10n-ignore */
-        char path[700]; snprintf(path, sizeof(path), "%s/%s", folder, name);
+        /* fx-f9update round 3 (review r2 Low 2): the received name with the characters Windows forbids replaced
+         * by '_' and trailing dots and spaces removed ("Meeting 10:30.pdf" -> "Meeting 10_30.pdf"; empty:
+         * attachment.bin), numbered "name (2).ext" when the folder already has it, so one name never stops
+         * the other attachments (attachment_open.h). The file is still created exclusively ("wx").
+         * Round 5 (review r4 finding 3): a name that makes the path too long (this buffer or the kernel's
+         * path limit) loses characters at the end of its base name, keeping its extension, and is tried
+         * again; when even one character and the extension do not fit, that attachment is skipped, the others
+         * are saved and the error is reported at the end. */
+        char clean[sizeof(a->parts[i].name)], name[sizeof(clean) + 16], path[700];
+        mail_attachment_clean_name(a->parts[i].name, clean, sizeof(clean));
         char *data; size_t n; if ((e = mime_decode(a->message, &a->parts[i], &data, &n))) break;
-        FILE *f = fopen(path, "wx"); if (!f) e = -errno;
-        else { if (fwrite(data, 1, n, f) != n) e = -EIO; if (fclose(f) && !e) e = -errno; if (e) remove(path); else saved++; }
+        FILE *f = NULL;
+        for (unsigned k = 1; !f && k < 1000; k++) {
+            if ((e = mail_attachment_numbered(clean, k, name, sizeof(name)))) break;
+            int w = snprintf(path, sizeof(path), "%s/%s", folder, name);
+            if (w < 0 || (size_t)w >= sizeof(path)) e = -ENAMETOOLONG;
+            else { f = fopen(path, "wx"); e = f ? 0 : -errno; }
+            if (e == -ENAMETOOLONG) {
+                size_t len = strlen(clean);
+                if (len > 1 && !mail_attachment_shorten(clean, len - 1)) { k--; continue; }   /* the same number again */
+                break;
+            }
+            if (e && e != -EEXIST) break;
+        }
+        if (e == -ENAMETOOLONG) { too_long = 1; e = 0; }
+        if (f) { if (fwrite(data, 1, n, f) != n) e = -EIO; if (fclose(f) && !e) e = -errno; if (e) remove(path); else saved++; }
         free(data);
     }
+    if (!e && too_long) e = -ENAMETOOLONG;
     char text[300];
     if (e) info(a, error_text(a, e, text, sizeof(text)), DU_DLG_ICON_ERROR);
     else { snprintf(text, sizeof(text), P_("%u attachment saved.", "%u attachments saved.", saved), saved); status(a, text); }
@@ -1060,10 +1088,21 @@ static void command_open(struct mail_app *a, int index);
 int mail_open_attachment(struct mail_app *a, int index)
 {
     if (!a->message || index < 0 || index >= a->part_count || !a->parts[index].attachment) return -EINVAL;
-    const char *name = a->parts[index].name[0] ? a->parts[index].name : "attachment.bin";   /* l10n-ignore */
-    if (strchr(name, '/') || name[0] == '.') return -EINVAL;
+    /* fx-f9update round 4 (review r3 Low 1 and 2): the temporary copy gets the same cleaned name as File > Save
+     * Attachments (attachment_open.h: forbidden characters become '_', reserved device names get '_' in front),
+     * as Outlook Express saves the part before it opens it, so a name Save accepts is also opened. The program
+     * and script rule is applied to the name that is written and opened, not to the received text. The launch
+     * admission (client.c) takes no name that starts with a dot, so that one is refused here, before anything is written. */
+    char name[sizeof(a->parts[index].name)];
+    mail_attachment_clean_name(a->parts[index].name, name, sizeof(name));
+    if (name[0] == '.') return -EINVAL;
     if (mail_attachment_blocked(name)) return -EPERM;
     if (!a->temp || !a->temp[0] || !a->open_file) return -ENOSYS;
+    /* Round 5 (review r4 finding 3): a name too long for the temporary path is shortened as Save does
+     * (extension kept, so the rule above still holds for it). */
+    size_t dir_bytes = strlen(a->temp) + sizeof(MAIL_OPEN_STEM) - 1 + 6;
+    if (dir_bytes + 1 >= MAIL_OPEN_PATH_MAX || mail_attachment_shorten(name, MAIL_OPEN_PATH_MAX - dir_bytes - 1)) return -ENAMETOOLONG;
+    if (mail_attachment_blocked(name)) return -EPERM;
     char dir[160], path[MAIL_OPEN_PATH_MAX + 2];
     int k = snprintf(dir, sizeof(dir), "%s%sXXXXXX", a->temp, MAIL_OPEN_STEM);
     if (k < 0 || (size_t)k >= sizeof(dir) || !mkdtemp(dir)) return k < 0 || (size_t)k >= sizeof(dir) ? -ENAMETOOLONG : -errno;
@@ -1393,7 +1432,16 @@ int mail_open(struct mail_app *a, const char *root, const char *book_dir)
 static void html_paint(struct du_ui *u, void *user)
 {
     struct mail_app *a = user;
-    if (a->html && a->html_shown && a->mode == MAIL_BROWSE) mail_html_paint(a->html, &u->canvas, du_get(u, MV_HTML)->box);
+    if (!a->html || !a->html_shown || a->mode != MAIL_BROWSE) return;
+    struct du_rect box = du_get(u, MV_HTML)->box;
+    /* fx-resize round 2 (review F3): until the view answers a new size (or past its limit) the part of the pane its
+     * surface does not cover shows the view's background, not what was drawn there before. */
+    if (a->html->ready && a->html->pixels) {
+        int gw = (int)a->html->geometry.width, gh = (int)a->html->geometry.height;
+        if (gw < box.w) du_fill(&u->canvas, (struct du_rect){box.x + gw, box.y, box.w - gw, box.h}, DU_WINDOW);
+        if (gh < box.h) du_fill(&u->canvas, (struct du_rect){box.x, box.y + gh, gw < box.w ? gw : box.w, box.h - gh}, DU_WINDOW);
+    }
+    mail_html_paint(a->html, &u->canvas, box);
 }
 static int pct(int c) { return c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : -1; }
 static void url_decode(const char *in, size_t n, char *out, size_t cap)
@@ -1454,7 +1502,7 @@ void mail_service(struct mail_app *a)
 }
 void mail_attach(struct mail_app *a, struct du_ui *u)
 {
-    a->ui = u; u->event = mail_event; u->user = a; u->paint = html_paint;
+    a->ui = u; u->event = mail_event; u->user = a; u->paint = html_paint; u->layout = resize_layout;
     memcpy(a->file_items, file_template, sizeof(file_template)); memcpy(a->edit_items, edit_template, sizeof(edit_template));
     memcpy(a->view_items, view_template, sizeof(view_template)); memcpy(a->tools_items, tools_template, sizeof(tools_template));
     memcpy(a->message_items, message_template, sizeof(message_template)); memcpy(a->help_items, help_template, sizeof(help_template));

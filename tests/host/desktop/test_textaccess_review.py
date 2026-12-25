@@ -34,7 +34,7 @@ class TextAccessReviewTests(unittest.TestCase):
                 'autoplay_content','folder','settings','power_policy','wallpaper','keymap','clipboard')),
             'apps/files/model.c','apps/files/transfer.c',*CORE,*IMPORT,'apps/wordpad/app.c','apps/ciuknote/doc.c',
             'apps/wordpad/image.c','apps/libdeskui/metafile.c','apps/libdeskui/mediaobj.c',
-            'apps/libprint/print.c','apps/libprint/render.c','apps/libdeskui/recent.c','apps/libdeskui/keymap.c',
+            'apps/libprint/print.c', 'tests/host/desktop/print_spawn_stub.c','apps/libprint/render.c','apps/libdeskui/recent.c','apps/libdeskui/keymap.c',
             'tests/host/desktop/wordpad_caret_test.c'])
 
     def test_ciuknote_font_discovery_after_first_frame(self):

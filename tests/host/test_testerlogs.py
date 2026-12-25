@@ -69,6 +69,19 @@ def numeric_pattern_matcher(patterns):
 
 
 class TesterLogs(unittest.TestCase):
+    def test_numeric_finalisation_budget(self):
+        parent=ROOT / "build/host"
+        parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="isocollect-filter-",dir=parent) as temp:
+            binary=Path(temp) / "filter"
+            subprocess.run(["clang","-std=c17","-O1","-g","-Wall","-Wextra","-Werror",*SAN,
+                            "-I",str(ROOT / "src/kernel/include"),
+                            str(ROOT / "tests/host/isocollect_filter_test.c"),
+                            str(ROOT / "apps/hwreport/bundle.c"),str(ROOT / "apps/hwreport/archive.c"),
+                            "-o",str(binary)],check=True)
+            result=subprocess.run([binary],capture_output=True,text=True,timeout=5)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
     def test_bundle_filter_and_zip(self):
         parent = ROOT / "build/host"
         parent.mkdir(parents=True, exist_ok=True)
@@ -193,6 +206,479 @@ class TesterLogs(unittest.TestCase):
         result = subprocess.run(["nice", "-n", "19", sys.executable, "-B", str(ROOT / "scripts/gen_log_schema.py"), "--check"],
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_gtad3d_wine_text_records_survive_the_filter(self):
+        """fx-gtad3d round 2 (review r1 finding 1): a wine-text record is a line of the kernel's WineD3D message
+        table and its numbers (diagnostics.c wine_text_lines), so the bundle keeps it whole; a forged message, or
+        the round-1 form that carried the received text, keeps no program or user text."""
+        lines = [
+            "[win32] wine-text pid=28 tid=79 class=warn channel=d3d function=wined3d_adapter_gl_init "
+            "message=No_suitable_pixel_formats_found. values=0:0:0",
+            "[win32] wine-text pid=28 tid=79 class=err channel=winediag function=wined3d_adapter_gl_init "
+            "message=You_are_using_the_backbuffer_for_offscreen_rendering._This_is_unsupported_and_will_be_removed_in_a_"
+            "future_version. values=0:0:0",
+            "[win32] wine-text pid=28 tid=79 class=err channel=d3d function=wined3d_driver_info_init "
+            "message=No_driver_version_info_found_for_device_$_$_driver_model_$. values=8086:3582:5",
+            "[win32] wine-text pid=28 tid=79 class=err channel=d3d function=wined3d_adapter_create_output "
+            "message=Failed_to_initialise_output*hr_$. values=80004005:0:0",
+            "[win32] wine-text pid=28 tid=79 class=err channel=d3d function=wined3d_adapter_gl_init message=unlisted values=0:0:0",
+            "[win32] wine-text pid=28 suppressed",
+        ]
+        forged = [
+            "[win32] wine-text pid=28 tid=79 class=err channel=d3d function=wined3d_adapter_gl_init "
+            "message=C_Users_Mario_FotoVacanze_mare.jpg values=0:0:0",
+            "[win32] wine-text pid=28 tid=79 class=err channel=d3d function=wined3d_adapter_gl_init "
+            "text=C_Users_Mario_segreto_lettera",
+            "[win32] wine-text pid=28 tid=79 class=Mario channel=Giulia function=wined3d_init message=unlisted values=0:0:0",
+        ]
+        # (function= falls back to the [win32] tag's symbol class, fx-oopcom's wine record: an identifier-shaped word
+        # survives there in any forged line; the kernel prints only wine_text_lines' function names.)
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-gtad3d-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines + forged) + "\n", capture_output=True,
+                                    text=True, env={**os.environ, "TMPDIR": temp}, check=True)
+        out = result.stdout.split("\n")
+        self.assertEqual(out[:len(lines)], lines)
+        rest = "\n".join(out[len(lines):]).encode()
+        for secret in SECRETS:
+            self.assertNotIn(secret, rest)
+
+    def test_gtad3d_query_and_handover_records_survive_the_filter(self):
+        """fx-gtad3d round 2 (review r1 finding 3): IDirect3D8/9 answers (the kernel's API names and numbers) and
+        the protection trace's hand-over line (the kernel's module names) reach the lead whole."""
+        lines = [
+            "[win32] d3d-query pid=28 tid=79 version=8 api=GetAdapterModeCount adapter=0 args=0:0:0 result=00000014 "
+            "values=0:0:0:0",
+            "[win32] d3d-query pid=28 tid=79 version=8 api=EnumAdapterModes adapter=0 args=5:0:0 result=00000000 "
+            "values=280:1e0:3c:16",
+            "[win32] d3d-query pid=28 tid=79 version=8 api=GetDeviceCaps adapter=0 args=1:0:0 result=8876086a "
+            "values=0:0:0:0",
+            "[win32] d3d-query pid=28 tid=79 version=9 api=CreateDevice adapter=0 args=1:20:16 result=00000000 "
+            "values=280:1e0:1:50",
+            "[win32] d3d-query pid=28 suppressed",
+            "[win32] trace pid=28 tid=79 event=handover module=ddraw.dll",
+            "[win32] trace pid=28 tid=79 event=handover module=ciukigl",
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-gtad3d-q-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True,
+                                    text=True, env={**os.environ, "TMPDIR": temp}, check=True)
+        self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
+
+    def test_gtatexconv_pattern_and_device_records_survive_the_filter(self):
+        """fx-gtatexconv: where a file's reads landed in an interval (one block read again or a scan) and the
+        IDirect3DDevice8 failures (the kernel's API names and numbers) reach the lead whole."""
+        lines = [
+            "[win32] file-load-pattern pid=50 file=12 seq=7 last=8390656 last_bytes=239616 last_reads=880 prev=0 "
+            "prev_bytes=0 prev_reads=0",
+            "[win32] file-load-pattern pid=4294967295 file=4294967295 seq=4294967295 last=18446744073709551615 "
+            "last_bytes=4294967295 last_reads=4294967295 prev=18446744073709551615 prev_bytes=4294967295 "
+            "prev_reads=4294967295",
+            "[win32] d3d-query pid=50 tid=79 version=8 api=CreateTexture adapter=0 args=1000100:9:15 result=8007000e "
+            "values=0:1:0:0",
+            "[win32] d3d-query pid=50 tid=79 version=8 api=LockRect adapter=0 args=2:10:0 result=8876086c "
+            "values=15:400040:1:0",
+            "[win32] d3d-query pid=50 tid=79 version=8 api=TestCooperativeLevel adapter=0 args=0:0:0 result=88760868 "
+            "values=1:0:0:0",
+            "[win32] d3d-query pid=50 tid=79 version=8 api=BeginScene adapter=0 args=0:0:0 result=8876086c "
+            "values=0:0:0:0",
+            "[win32] d3d-query pid=50 tid=79 version=8 api=Present adapter=0 args=0:0:0 result=88760868 "
+            "values=1:0:0:0",
+            "[win32] d3d-query pid=50 tid=79 version=8 api=Reset adapter=0 args=28001e0:17:2 result=88760868 "
+            "values=50:1:1:0",
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-gtatexconv-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True,
+                                    text=True, env={**os.environ, "TMPDIR": temp}, check=True)
+        self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
+
+    def test_gtatexconv_round2_create_and_eof_records_survive_the_filter(self):
+        """fx-gtatexconv round 2: the files a program created in its own folder (file-create, its limit record) and
+        a positioned read at the end of a file (file-fail error=38) reach the lead whole; a path in a user's
+        documents is still scrubbed."""
+        kept = [
+            '[win32] file-create pid=50 tid=79 handle=1c disposition=2 existed=0 creates=1 '
+            'path="C:\\Programs\\Rockstar Games\\GTAIII\\MODELS\\TXD.IMG"',
+            '[win32] file-create pid=4294967295 tid=4294967295 handle=ffffffff disposition=5 existed=1 '
+            'creates=4294967295 path="C:\\PROGRAMS\\GTAIII\\DATA\\CAPS.DAT"',
+            "[win32] file-create-limit pid=50 tid=79 paths=16",
+            '[win32] file-fail pid=50 tid=81 api=ReadFile action=2 error=38 '
+            'path="C:\\Programs\\Rockstar Games\\GTAIII\\MODELS\\GTA3.IMG" handle=4 id=f9dd618c',
+        ]
+        private = ('[win32] file-create pid=50 tid=79 handle=1c disposition=2 existed=0 creates=1 '
+                   'path="C:\\Users\\alice\\Documents\\letter.doc"')
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-gtatexconv-r2-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join([*kept, private]) + "\n",
+                                    capture_output=True, text=True, env={**os.environ, "TMPDIR": temp}, check=True)
+        out = result.stdout.split("\n")
+        self.assertEqual(out[:len(kept)], kept)
+        self.assertTrue(out[len(kept)].startswith("[win32] file-create pid=50 tid=79 handle=1c disposition=2 "))
+        self.assertNotIn("alice", out[len(kept)])
+        self.assertNotIn("letter", out[len(kept)])
+
+    def test_gtad3d_round3_stop_records_survive_the_filter(self):
+        """fx-gtad3d round 3 (items 2 and 3): why the watchdog ended a lease, the calls an ended process's threads
+        were in, and the Savage stop's waits (the kernel's cause, call, wait and task names and numbers) reach the
+        lead whole."""
+        lines = [
+            "[display] present_lease=revoke-cause pid=50 token=7 cause=first-frame granted_ms=10001",
+            "[display] present_lease=revoke-cause pid=50 token=7 cause=holder-exit granted_ms=2",
+            "[win32] stop-thread pid=50 tid=164 task=213 state=blocked call=Wait:257:0 call_ms=61234 wait=thread "
+            "timeout=4294967295 args=00000001:0000012c:00000000:00000000 holder=none#0",
+            "[win32] stop-thread pid=50 tid=172 task=221 state=ready call=Render3D:514:12 call_ms=8203 wait=none "
+            "timeout=0 args=00000000:00000000:00000000:00000000 holder=display-watchdo#41",
+            "[win32] stop-thread pid=50 omitted=3",
+            "[accel] savage stop-cost us=80213 sync_us=12 render3d_us=40 engine_us=80011 release_us=150 leave_vt=none "
+            "delays=4 delay_us=80000 wait_us=0 level=15",
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-gtad3d-r3-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True,
+                                    text=True, env={**os.environ, "TMPDIR": temp}, check=True)
+        self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
+
+    def test_gtad3d_round4_stop_sites_survive_the_filter(self):
+        """fx-gtad3d round 4 (item 3): an ended process's threads outside a call, the module and offset of each
+        thread's code and waited address, and a waited critical section's owner reach the lead whole; so does
+        kernel32's record of a thread that ended at its DLL thread attach (item 1)."""
+        lines = [
+            "[win32] warning check=thread-attach-failed module=kernel32.dll pid=46 tid=92",
+            "[win32] stop-thread pid=46 tid=90 task=120 state=user call=none",
+            "[win32] stop-site pid=46 tid=90 kind=eip module=mciavi32.dll base=70cf0000 offset=1a2b",
+            "[win32] stop-site pid=46 tid=83 kind=return module=quartz.dll base=70d00000 offset=4c1",
+            "[win32] stop-site pid=46 tid=86 kind=wait module=user32.dll base=70490000 offset=24dee0",
+            "[win32] stop-site pid=46 tid=88 kind=wait module=private base=00a30000 offset=10c",
+            "[win32] stop-site pid=46 tid=89 kind=wait module=unmapped base=00000000 offset=10",
+            "[win32] stop-lock pid=46 tid=88 lock=00a30100 owner_tid=90 state=user recursion=1 verified=1",
+            "[win32] stop-lock pid=46 tid=88 lock=00a30100 owner_tid=91 state=exited recursion=2 verified=0",
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-gtad3d-r4-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True,
+                                    text=True, env={**os.environ, "TMPDIR": temp}, check=True)
+        self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
+
+    def test_hlfps_hot_list_records_survive_the_filter(self):
+        """fx-hlfps: the lease profiler's 10-second hot list (header, a bucket named from a .csym table, a
+        decorated C++ name cut to the table's 47 bytes, a module without a table, an address outside every
+        module) reaches the lead whole; its sample count is user_samples=, not user= (a personal key)."""
+        lines = [
+            "[prof-hot] pid=62 tid=109 window_ms=10000 samples=1100 user_samples=1100 thread=1000 replaced=0 shown=5",
+            "[prof-hot] pid=62 tid=109 rank=1 samples=500 module=ntdll.dll rva=000372c0 function=w32_ciuki_call+0x0",
+            "[prof-hot] pid=62 tid=109 rank=2 samples=300 module=user32.dll rva=00012000 function=u32_root+0x1c",
+            "[prof-hot] pid=62 tid=109 rank=3 samples=80 module=opengl32.dll rva=0001a2b0 "
+            "function=?as_assignment@ir_instruction@@UAEPAVir_assignm+0x4",
+            "[prof-hot] pid=62 tid=109 rank=4 samples=200 module=hl.exe rva=00012340 function=-",
+            "[prof-hot] pid=62 tid=109 rank=5 samples=9 module=unmapped rva=00420000 function=-",
+            "[prof-hot] pid=62 crt=748f0000 window_ms=1000 hits=79 missed=4",
+            "[prof-hot] pid=62 crt=00000000 window_ms=1000 hits=0 missed=0",
+            "[win32] cpu-window pid=62 start_ms=1000 end_ms=2000 call=DB.0.0 count=3 us=6 "
+            "call=Diagnostic.11.5 count=36 us=410",
+            "[win32] cpu-window pid=62 start_ms=1000 end_ms=2000 call=DeviceControl.2147483648.69 count=1 us=25",
+            "[prof-hot] pid=62 rank=1 caller=00412345 samples=24 memmove=20 memcpy=2 memcmp=2 module=hl.exe rva=00012345",
+            "[win32] texenv pid=62 class=warn stage=0 color=4:2:1 alpha=2:2:1 d3dformat=31545844 "
+            "has_alpha=1 key=0 blend=0 test=1 rt_alpha=0 hr=8876081e applied=2100",
+            "[win32] texture-created pid=62 ms=1000 d3dformat=00000015 count=16 bytes=22369600",
+            "[3d] textures ms=1000 textured=384 untextured=0 lru=9 mru=99 nonalloc=6 parameters=6",
+            "[3d] texture-heap heap=0 size=13037568 used=12589056 largest=448512 placeholder=0",
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-hlfps-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True,
+                                    text=True, env={**os.environ, "TMPDIR": temp}, check=True)
+        self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
+
+    def test_hlslow_upload_records_survive_the_filter(self):
+        lines = [
+            "[3d] driver-upload pid=77 upload_waits=19 upload_tail_waits=4 upload_wait_us=3000 texture_upload_bytes=38912 texture_uploads=19",
+            "[3d] calls pid=77 calls_query=1 calls_open=1 calls_close=0 calls_control=0 calls_upload=19 calls_read=0 calls_present=1",
+            "[3d] calls-more pid=77 calls_present_plane=0 calls_present_window=0 calls_control_ref=38 calls_present_boxes=0 calls_wait_vblank=0 calls_ages=1 calls_buffers=0",
+            "[3d] worker pid=77 worker_upload_us=4200 worker_present_us=1000",
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-hlslow-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True,
+                                    text=True, env={**os.environ, "TMPDIR": temp}, check=True)
+        self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
+
+    def test_hllight_stage_records_survive_the_filter(self):
+        """fx-hllight: the GPU-ordered upload records (per second and at close; Part 2: the fold's
+        folded/flushed/dropped and the waits by cause), the client's staging ring in the heaps record, and
+        the AGP heap's evictable placeholder apart from used."""
+        lines = [
+            "[3d] driver-stage pid=77 staged=31 staged_bytes=158720 folded=30 flushed=1 ring_bytes=524288 ring_live=3",
+            "[3d] driver-stage-wait pid=77 stage_full=0 stage_skip=1 stage_unaligned=0",
+            "[3d] mesa stage state=close ring_bytes=524288 staged=9120 staged_bytes=46694400 full=2 skip=3 unaligned=0",
+            "[3d] mesa stage-fold state=close folded=9101 flushed=19 dropped=0 retired=9117",
+            "[3d] mesa heaps width=1024 height=768 color=16 depth=16 card_bytes=7340032 agp_bytes=16777216 "
+            "agp_texture=e0000000 agp=on agp_switch=1 present_overlap=1 stage_bytes=524288",
+            "[3d] texture-heap heap=1 size=16777216 used=0 largest=0 placeholder=16777216",
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-hllight-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True,
+                                    text=True, env={**os.environ, "TMPDIR": temp}, check=True)
+        self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
+
+    def test_setupshow_first_frame_records_survive_the_filter(self):
+        lines = [
+            "[setup] first-frame elapsed_ms=1234 result=0",
+            "[console] [setup] first-frame elapsed_ms=1234 result=-16",
+            "[display] legacy-first-present pid=2 target=home row=0 generation=1 result=0",
+            "[display] legacy-first-present pid=3 target=home row=0 generation=2 result=-16",
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-setupshow-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True, text=True,
+                                    env={**os.environ, "TMPDIR": temp}, check=True)
+        self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
+
+    def test_isofix2_query_and_component_records_survive_the_filter(self):
+        lines = [
+            "[firstboot] games game_id=1 errno=16",
+            "[console] [firstboot] games game_id=2 errno=5",
+            "[setup] components unavailable=0x40 selected=0x1f",
+            "[console] [setup] components unavailable=0x10 selected=0x4f",
+            "[firstboot] games result_code=-5 detail=Bundled game 1 query failed (error 5).",
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-isofix2-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True, text=True,
+                                    env={**os.environ, "TMPDIR": temp}, check=True)
+        output = result.stdout.split("\n")[:len(lines)]
+        self.assertEqual(output[:-1], lines[:-1])
+        self.assertTrue(output[-1].startswith("[firstboot] games result_code=-5 detail="), output[-1])
+
+    def test_setup_transaction_errors_survive_the_filter(self):
+        lines = [
+            "[console] [setup] error class=2 errno=0 phase=0 attempt=0 lba=0 count=0 retryable=0 path=System",
+            "[console] [setup] error class=2 errno=22 phase=0 attempt=0 lba=0 count=0 retryable=0 path=BOOT.CFG%20template",
+            "[console] [setup] error class=1 errno=5 phase=3 attempt=5 lba=0 count=0 retryable=1 path=System/VMM.ELF",
+            "[console] [setup] error class=10 errno=0 phase=3 attempt=0 lba=0 count=0 retryable=0 path=-",
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-setup-errors-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True, text=True,
+                                    env={**os.environ, "TMPDIR": temp}, check=True)
+        # Collection retains the diagnostic fields and applies the existing
+        # path privacy policy; the original path remains in raw serial.log.
+        expected = [line.rsplit(' path=', 1)[0] + ' path=' + path
+                    for line, path in zip(lines, ('<name>', '<name>', '<path>', '-'))]
+        self.assertEqual(result.stdout.split("\n")[:len(lines)], expected)
+
+    def test_isosata_unassigned_ports_survive_the_filter(self):
+        lines = [
+            "[ata] pci=15ad:07e0 bus=0 device=16 function=0 port=29 present=1 reason=channel_capacity limit=8",
+            "[ata] pci=15ad:07e0 bus=0 device=16 function=0 port=28 present=0 reason=channel_capacity limit=8",
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-isosata-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True, text=True,
+                                    env={**os.environ, "TMPDIR": temp}, check=True)
+        self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
+
+    # fx-irqchain round 3: the records the shared-IRQ-chain work writes. The
+    # schema is an allow-list, so a record of a format it does not declare
+    # is stripped from the testers' bundles (the trial's analysers would
+    # then read no line-disabled record at all).
+    IRQCHAIN_RECORDS = (
+        "[irq] quarantined irq=11 owner=usb-1694 unclaimed=99998 window=100000 mode=poll",
+        "[irq] quarantined irq=11 owner=net-1690 unclaimed=100000 window=100000 mode=poll",
+        "[irq] quarantined irq=11 owner=ac97 unclaimed=2 window=2 mode=masked",
+        "[irq] member_detached irq=11 owner=ac97",
+        "[cpu] deferred max_turn_us=812 max_service_us=420 coalesced=3 latch_folds=17 turn_violations=0 service_violations=0",
+        "CIUKI_TEST v=1 run=00000000 seq=000412 probe=registry event=DATA case=stuck_irq owner=fixture-b window=100000 threshold=99900 restarts=3 passes=100000 "
+        "unclaimed=100000 counted=99998 disabled=1 quarantined=0 masked=1 eois=100000 ok=1",
+        "CIUKI_TEST v=1 run=00000000 seq=000413 probe=registry event=DATA case=stuck_irq_poll owner=fixture-b gap_ms=100 poll_ms=100 lease_active=1 reported=1 "
+        "polls=3 claimed=1 callbacks_if0=3 callbacks_b=100004 rearmed=3 reenabled=1 ok=1",
+    )
+
+    def test_irqchain_records_survive_the_filter(self):
+        lines = list(self.IRQCHAIN_RECORDS)
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-irq-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True, text=True,
+                                    env={**os.environ, "TMPDIR": temp}, check=True)
+        self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
+
+    def test_safedisc_round10_records_survive_the_filter(self):
+        """Numeric clock samples survive collection's existing text redaction."""
+        lines = [
+            "[win32] protect pid=29 tid=103 site=secdrv-ioctl detail=code-ef002407:cmd-3e:in-514:out-c18:error-0:written-1:answer-5278d11b tick_ms=2000 shared_ms=1999 tsc=1234567890",
+            "[win32] protect pid=29 tid=103 site=exception detail=vector-14:error-6:code-c0000005:eip-00401000:address-00a1b2c4 tick_ms=2001 shared_ms=2000 tsc=1235567890",
+            "[win32] protect pid=29 category=access suppressed",
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-safedisc-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True, text=True,
+                                    env={**os.environ, "TMPDIR": temp}, check=True)
+        filtered = result.stdout.split("\n")[:len(lines)]
+        for before, after in zip(lines[:2], filtered[:2]):
+            self.assertTrue(after.startswith("[win32] protect pid=29 tid=103 "), after)
+            self.assertTrue(after.endswith(before[before.index(" tick_ms="):]), after)
+            self.assertIn("detail=<text>", after)
+        self.assertEqual(filtered[2], lines[2])
+
+    def test_safedisc_round12_trace_survives_the_filter(self):
+        """The bounded trace's metadata and numeric tuples reach the lead."""
+        lines=[
+            "[win32] trace pid=34 tid=120 seq=12 event=leave id=8 module=kernel32.dll function=QueryPerformanceCounter args=1:00409000:00000000:00000000:00000000 ecx=00000000 edx=00000000 result=00000000:00000001 error=2 caller=00401000 target=70012345 known=1 entry_only=0 tick_ms=2000 delta_ms=1 kuser=1999 delta_kuser=0 kuser_valid=1 clock=2 valid=1 prior=1 value=9876543210 delta=17",
+            "[win32] trace pid=34 tid=120 seq=13 event=handler code=80000004 address=00401234 module=engine.tmp offset=00001234 eip=00401236 handler=00404000 result=00000000 changed=10001 regs=00000001:00000000:00000000:00000000:00000000:00000000:00000000:00409000:00000302 debug=00000000:00000000:00000000:00000000:00000000:00000400 context=0001003f tick_ms=2001 delta_ms=1 kuser=2000 delta_kuser=1 kuser_valid=1",
+            "[win32] trace pid=34 tid=120 seq=14 event=gap reason=2 tick_ms=2002 delta_ms=1 kuser=2001 delta_kuser=1 kuser_valid=1",
+            "[win32] trace pid=34 event=limit records=4096",
+            "[win32] trace pid=34 event=ring records=4094 overwritten=7312 hot=1 reason=end",
+            "[win32] trace pid=34 event=count module=ntdll.dll function=memcpy calls=5000",
+            "[win32] trace pid=34 event=unavailable reason=memory",
+        ]
+        parent=ROOT/'build/host';parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='testerlogs-trace-',dir=parent) as temp:
+            binary=Path(temp)/'review4';build(temp,ROOT/'tests/host/testerlogs_review4_test.c',binary)
+            result=subprocess.run([str(binary),'--filter'],input='\n'.join(lines)+'\n',capture_output=True,text=True,
+                env={**os.environ,'TMPDIR':temp},check=True)
+        filtered=result.stdout.split('\n')[:len(lines)]
+        # Existing collector policy redacts non-module extensions such as
+        # .tmp; the private raw trace still holds the actual module name.
+        expected=[lines[0],lines[1].replace('module=engine.tmp','module=<program>.tmp'),*lines[2:]]
+        self.assertEqual(filtered,expected)
+
+    def test_safedisc_round18_checkpoints_survive_the_filter(self):
+        lines=[f"[win32] trace pid=28 event=ring records=511 overwritten=5000 hot=0 reason={reason}"
+               for reason in ('child','unload','nonzero-exit')]
+        lines.extend([
+            '[win32] nt-cdrom-ioctl pid=28 code=00024000 in=0 out=804 result=0 tick_ms=2000',
+            '[win32] nt-cdrom-ioctl-unsupported pid=24 code=12345678',
+            '[win32] trace pid=24 event=operation device=cdrom code=0002402c command=ffffffff in=2 out=24 result=0 tick_ms=2000',
+            '[win32] trace pid=24 event=operation device=secdrv code=ef002407 command=0000003f in=1300 out=3096 result=0 tick_ms=2001',
+        ])
+        parent=ROOT/'build/host';parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='testerlogs-trace18-',dir=parent) as temp:
+            binary=Path(temp)/'review4';build(temp,ROOT/'tests/host/testerlogs_review4_test.c',binary)
+            result=subprocess.run([str(binary),'--filter'],input='\n'.join(lines)+'\n',capture_output=True,text=True,
+                env={**os.environ,'TMPDIR':temp},check=True)
+        self.assertEqual(result.stdout.split('\n')[:len(lines)],lines)
+
+    def test_safedisc_round27_history_survives_the_filter(self):
+        lines=[
+            '[win32] trace pid=28 tid=70 event=loader-window lookup_seq=36658 failure_seq=36659 samples=1 missed=0 dropped=0',
+            '[win32] trace pid=28 tid=70 event=loader-read lookup_seq=36658 structure=NTDLL_ENTRY offset=00000044',
+            '[win32] trace pid=28 tid=70 event=loader-window lookup_seq=36660 failure_seq=36663 samples=1 missed=0 dropped=0 excluded=1',
+            '[win32] trace pid=28 tid=70 event=loader-read lookup_seq=36660 structure=NTDLL_NAME offset=00000002 index=17',
+            '[win32] trace pid=28 tid=70 event=loader-batch lookup_seq=36660 count=2 reads=000d0011:00000002:000a0003:00000001:00000000:00000000:00000000:00000000:00000000:00000000:00000000:00000000:00000000:00000000:00000000:00000000',
+            '[win32] trace pid=28 tid=70 seq=36656 event=proc-address api=LdrGetProcedureAddress module=ntdll.dll function=NtQueryInformationProcess handle=70000000 address=70010000 status=00000000 error=123 ordinal=0 name_flags=0 caller=10010000 tick_ms=133333',
+            '[win32] trace pid=28 tid=70 seq=36657 event=proc-address api=LdrGetProcedureAddress module=ntdll.dll function=#4096 handle=70000000 address=00000000 status=c0000139 error=123 ordinal=4096 name_flags=1 caller=10010000 tick_ms=133333',
+            '[win32] nt-cdrom-ioctl pid=28 code=00024000 in=0 out=804 result=0 tick_ms=133329 raw_tick=133350',
+            '[win32] trace pid=28 event=operation device=secdrv code=ef002407 command=00000043 in=1300 out=3096 result=0 tick_ms=133329 tid=70 handle=00000000 bytes=0 ms=0 written=1 driver_value=00000000 raw_tick=133350',
+            '[win32] trace pid=28 event=optical-file tid=73 api=ReadFile handle=00000120 drive=3 file_id=77 offset=0 requested=65536 bytes=65536 result=0 ms=2787 tick_ms=133329 raw_tick=133350',
+            '[win32] trace pid=28 tid=70 seq=36658 event=enter id=57 module=kernel32.dll function=HeapAlloc args=7:00400200:00000000:6f8756d0:00000000 error=71 caller=10001040 target=70001234 known=1 entry_only=1 tick_ms=133333 regs=00000001:00000002:00000003:00000004:00000005:00000006:0012ef00:0012eee0:00000246 live_seq=0 depth=2 returns=10001060:10001080:00000000:00000000 code_start=10001000 code_bytes=64 code_hex=90909090:90909090:90909090:90909090:90909090:90909090:90909090:90909090:90909090:90909090:90909090:90909090:9090908b:4ef8516a:0052ff15:10200010',
+            '[win32] trace pid=28 tid=70 seq=36659 event=leave id=0 module=kernel32.dll function=HeapAlloc args=7:00400200:00000000:00400600:00000000 result=00000000:00000000 error=8 caller=10040432 known=1 entry_only=0 tick_ms=133333 peb=00400300 history_wrapped=0 alloc_seq=2 alloc_ptr=00400600 alloc_bytes=00000f70 released_seq=5',
+            '[win32] trace pid=28 tid=70 seq=36660 event=enter id=0 module=kernel32.dll function=HeapFree args=7:00400200:00000000:00400600:00000000 result=00000000:00000000 error=8 caller=10040335 known=1 entry_only=1 tick_ms=133334 peb=00400300 history_wrapped=0 alloc_seq=0 alloc_ptr=00000000 alloc_bytes=00000000 released_seq=0',
+            '[win32] trace pid=28 tid=70 seq=36658 event=module-handle api=GetModuleHandleA module=provider.dll name_ptr=00001234 handle=70000000 status=00000000 error=0 name_flags=0 header_state=5 lfanew=00000080 image_base=70000000 image_size=00004000 headers=00000200 sections=2 export_rva=00002200 export_size=00000100 section_align=00001000 entry_rva=00001000 directories=16 tick_ms=133333',
+            '[win32] trace pid=28 tid=70 seq=36657 event=module-handle api=LdrGetDllHandle module=missing.dll name_ptr=00005678 handle=00000000 status=c0000135 error=123 name_flags=0 header_state=0 lfanew=00000000 image_base=00000000 image_size=00000000 headers=00000000 sections=0 export_rva=00000000 export_size=00000000 section_align=00000000 entry_rva=00000000 directories=0 tick_ms=133333',
+            '[optical] file-read session=0 file_id=37021 offset=4294964736 requested=1024 bytes=1024 first_lba=4697150 last_lba=4800000 steps=2 result=0 start_tick=1500 end_tick=1800 elapsed_ticks=300',
+            '[optical] file-read session=0 file_id=31 offset=0 requested=4 bytes=4 first_lba=41 last_lba=41 steps=1 result=0 start_tick=1500 end_tick=1800 elapsed_ticks=300 window=1 block_ticks=300 copy_ticks=0 lookups=12 lookup_ticks=5 view_builds=1',
+            '[optical] file-read session=0 file_id=37022 offset=0 requested=1 bytes=0 first_lba=18446744073709551615 last_lba=18446744073709551615 steps=0 result=-2 start_tick=1800 end_tick=1800 elapsed_ticks=0',
+            '[optical] trace-summary family=file-read dropped=92 total_dropped=193 window_tick=1000',
+            '[optical] trace-summary family=read-result dropped=92 total_dropped=193 window_tick=1000',
+            '[win32] trace pid=28 event=ring records=16 overwritten=5 hot=0 reason=end module_records=16 module_dropped=92 cd_dropped=4 secdrv_dropped=3 file_dropped=5',
+            '[win32] trace pid=28 event=ring records=16 overwritten=5 hot=0 reason=end module_records=0 module_dropped=2 heap_records=16 heap_dropped=6 cd_dropped=4 secdrv_dropped=3 file_dropped=5',
+            '[optical] trace-summary family=file-read dropped=100 total_dropped=192 window_tick=4294967280',
+            '[optical] trace-summary family=read-result dropped=100 total_dropped=192 window_tick=4294967280',
+            '[win32] trace pid=28 event=operation device=cdrom code=0004100c command=ffffffff in=0 out=4096 result=1 tick_ms=2000 tid=73 handle=50000008 bytes=0 ms=7 written=0 driver_value=00000000',
+            '[win32] trace pid=28 event=operation device=secdrv code=ef002407 command=00000043 in=1300 out=3096 result=0 tick_ms=2001 tid=73 handle=00000000 bytes=0 ms=0 written=1 driver_value=12345678',
+            '[win32] trace pid=28 event=optical-file tid=73 api=ReadFile handle=00000120 drive=3 file_id=77 offset=4294967335 requested=65536 bytes=65536 result=0 ms=2787 tick_ms=2002',
+            '[win32] trace pid=28 event=optical-file tid=73 api=SetFilePointer handle=50000008 drive=26 file_id=0 offset=4294967296 requested=0 bytes=0 result=0 ms=0 tick_ms=2003',
+            '[win32] file-load-position pid=28 file=0 seq=0 seek_bytes=0 high=66614 drive=3 file_id=77',
+            '[optical] read-result channel=1 unit=0 opcode=28 address=12345 bytes=65536 done=65536 ms=2787 commands=1 deadline_ms=30000 result=0 key=00 asc=00 ascq=00 sense_valid=0',
+            '[optical] read-result channel=1 unit=0 opcode=28 address=41 bytes=2048 done=2048 ms=300 commands=1 deadline_ms=30000 result=0 key=00 asc=00 ascq=00 sense_valid=0 start_tick=1500 end_tick=1800 channel_ms=0 poll_busy=0 polls=10 deferred=1 forced=1 dma=1 irqs=1 irq_ms=300',
+            '[optical] read-result channel=1 unit=0 opcode=a8 address=7 bytes=2048 done=0 ms=30000 commands=1 deadline_ms=30000 result=-5 key=00 asc=00 ascq=00 sense_valid=0',
+            '[win32] trace pid=28 event=operation device=cdrom code=0002403e command=ffffffff in=16 out=4704 result=0 tick_ms=2000 tid=73 handle=50000008 bytes=4704 ms=7 offset=34816 sectors=2 requested=0 transferred=0 scsi_status=ffffffff sense_bytes=0 key=00 asc=00 ascq=00',
+            '[win32] trace pid=28 event=operation device=cdrom code=0004d004 command=00000028 in=4780 out=4780 result=0 tick_ms=2000 tid=73 handle=50000008 bytes=62 ms=0 offset=18446744073709551615 sectors=0 requested=2048 transferred=0 scsi_status=00000002 sense_bytes=18 key=03 asc=11 ascq=05',
+        ]
+        parent=ROOT/'build/host';parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='testerlogs-trace27-',dir=parent) as temp:
+            binary=Path(temp)/'review4';build(temp,ROOT/'tests/host/testerlogs_review4_test.c',binary)
+            result=subprocess.run([str(binary),'--filter'],input='\n'.join(lines)+'\n',capture_output=True,text=True,
+                env={**os.environ,'TMPDIR':temp},check=True)
+        self.assertEqual(result.stdout.split('\n')[:len(lines)],lines)
+
+    def test_irqchain_record_formats_are_the_sources(self):
+        """The records above are the ones the kernel writes: the format
+        strings of registry.c and cpustat.c, with %u/%s filled in."""
+        registry = (ROOT / "src/kernel/core/registry.c").read_text()
+        self.assertEqual(registry.count('klog("[irq] quarantined irq=%u owner=%s unclaimed=%u window=%u mode=%s"'), 2)
+        self.assertIn('poll ? "poll" : "masked"', registry)
+        self.assertIn('klog("[irq] member_detached irq=%u owner=%s"', registry)
+        cpustat = (ROOT / "src/kernel/core/cpustat.c").read_text()
+        self.assertIn("[cpu] deferred max_turn_us=%llu max_service_us=%llu coalesced=%llu latch_folds=%llu "
+                      "turn_violations=%llu service_violations=%llu", cpustat)
+
+    def test_biosfast_records_survive_the_filter(self):
+        """The lead must receive each firmware call's split and screen state."""
+        lines = [
+            "[savage-ddx] step=bios-call mode=273 fn=4f02 bx=8111 cx=0000 dx=0000 si=0000 di=0000 es=0000 ax=004f error=0 ms=140",
+            "[savage-ddx] step=bios-time mode=273 fn=4f02 bx=8111 wall_us=143 queue_us=0 run_us=143 guest_us=128 monitor_us=10 off_us=5 native=1",
+            "[savage-ddx] step=bios-screen mode=273 fn=4f02 bx=8111 sr01=00->00 sr31=10->10 sr54=1f1f1f7f->1f1f1f7f sr58=00600076->00600076",
+            "[savage-ddx] step=bios-exits mode=273 fn=4f02 bx=8111 exits=5 irqs=0 io_traps=2 vga_traps=0 timer_io=2",
+            "[savage-ddx] step=bios-waits mode=273 fn=4f02 bx=8111 ints=1 hlt=0 resched=1",
+            "[savage-ddx] step=bios-int mode=273 fn=4f02 bx=8111 vector=15 ax=8600 cx=0001 dx=2345",
+            "[savage-ddx] step=blank mode=273 where=begin bytes=3145728 wanted=3145728 error=0 ms=2",
+            "[savage-ddx] step=leave_vt mode=273 error=0 state=5 waited_us=40100 points=41 ms=80 delay_us=40100 poll_us=30000",
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-biosfast-", dir=parent) as temp:
+            binary = Path(temp) / "filter"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True, text=True,
+                                    env={**os.environ, "TMPDIR": temp}, check=True)
+        self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
 
     def test_schema_classes_match(self):
         """The value classes of scrub.c (enum ls_class) are the generator's, in order."""
@@ -368,13 +854,15 @@ class TesterLogs(unittest.TestCase):
                   str(ROOT / "apps/hwreport/report.c")))
             root = Path(temp) / "root"
             root.mkdir()
+            # Includes 24 publication-cancellation cases over the real builder.
             result = subprocess.run([str(binary), str(root)], capture_output=True, text=True,
-                                    env={**os.environ, "TMPDIR": temp})
+                                    env={**os.environ, "TMPDIR": temp}, timeout=60)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("PASS collect adapter", result.stdout)
             self.assertIn("PASS collect adapter round 2", result.stdout)
             self.assertIn("PASS collect adapter round 3", result.stdout)
             self.assertIn("PASS collect adapter round 4", result.stdout)
+            self.assertIn("PASS isocollect round 3", result.stdout)
             archive = root / "mnt/f/CIUKILOG.ZIP"
             with zipfile.ZipFile(archive) as z:
                 self.assertIsNone(z.testzip())

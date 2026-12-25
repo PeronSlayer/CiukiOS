@@ -45,7 +45,7 @@ static void audio_deadlines(void)
     struct dosvm *v = dospic_vm(0);
     v->started = true; v->ticks = g_ticks;
     v->owner_pid = 1; v->window_input = true;
-    device_out(v, 0x21, 0x7F); /* DSP only */
+    device_out(v, 0x21, 0xDF); /* DSP only (IRQ 5, fx-sbirq5) */
     v->audio.diag.next_cadence = g_ticks + 100000;
     struct task background = {.id=101, .state=T_READY, .prio=P_DEVICE};
     scheduler_idle = (struct task){.id=100, .state=T_RUNNING, .prio=P_IDLE};

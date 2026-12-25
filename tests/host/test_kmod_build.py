@@ -19,8 +19,10 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch as mock_patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.dont_write_bytecode = True
@@ -710,6 +712,9 @@ class UpdateSteps(unittest.TestCase):
         self.assertEqual(self.mu.INCLUDE, self.bi.SFC_INCLUDE)
         self.assertIn("/system/modules/", self.mu.INCLUDE)
         self.assertIn("/system/modules/", self.mu.UPDATE_INCLUDE)
+        self.assertIn("/system/fatresz", self.mu.INCLUDE)
+        self.assertFalse("/System/fatresz".casefold().startswith(self.mu.DEFERRABLE))
+        self.assertTrue(self.mu.restart_path("/System/fatresz"))
         self.assertNotIn("/system/modules/", self.mu.DEFERRABLE)
         self.assertFalse("/system/modules/CIRRUS.CKM".casefold().startswith(self.mu.DEFERRABLE))
         self.assertTrue(self.mu.restart_path("/System/Modules/CIRRUS.CKM"))
@@ -740,18 +745,21 @@ class UpdateSteps(unittest.TestCase):
     def test_the_splitter_keeps_the_kernel_and_its_modules_together(self):
         def entry(path):
             return ("replace", 10, "x" * 64, path)
-        changes = [entry("/System/VMM.ELF"), entry("/system/Modules/CIRRUS.CKM"), entry("/System/Fonts/a.ttf"),
+        changes = [entry("/System/VMM.ELF"), entry("/system/Modules/CIRRUS.CKM"), entry("/System/fatresz"), entry("/System/Fonts/a.ttf"),
                    entry("/System/DOS/UNIFIED.IMG"), entry("/System/Wallpapers/w.png")]
         core, pool = self.mu.split_core_pool(changes)
         self.assertEqual([e[3] for e in core][:2], ["/System/VMM.ELF", "/system/Modules/CIRRUS.CKM"])
+        self.assertIn("/System/fatresz", [e[3] for e in core])
         self.assertEqual({e[3] for e in pool}, {"/System/Fonts/a.ttf", "/System/DOS/UNIFIED.IMG", "/System/Wallpapers/w.png"})
         # even a deferrable prefix that would swallow the modules cannot move them
         old = self.mu.DEFERRABLE
         try:
-            self.mu.DEFERRABLE = old + ("/system/modules/",)
+            self.mu.DEFERRABLE = old + ("/system/modules/", "/system/fatresz")
             core, pool = self.mu.split_core_pool(changes)
             self.assertIn("/system/Modules/CIRRUS.CKM", [e[3] for e in core])
             self.assertNotIn("/system/Modules/CIRRUS.CKM", [e[3] for e in pool])
+            self.assertIn("/System/fatresz", [e[3] for e in core])
+            self.assertNotIn("/System/fatresz", [e[3] for e in pool])
         finally:
             self.mu.DEFERRABLE = old
 
@@ -761,6 +769,47 @@ class UpdateSteps(unittest.TestCase):
         old_module_files = {"/system/Modules/GOLD.CKM": ("e" * 64, 99)}
         mixed = {"/System/VMM.ELF": new_kernel_files["/System/VMM.ELF"], **old_module_files}
         self.assertTrue(self.errors(mixed))
+
+    def test_manual_defer_rejects_partial_atomic_group_before_reading_the_image(self):
+        kernel, module, helper = "/System/VMM.ELF", "/system/Modules/GOLD.CKM", "/System/fatresz"
+        old = {kernel: ("a" * 64, 10), module: ("b" * 64, 20), helper: ("c" * 64, 30)}
+        new = {kernel: ("d" * 64, 11), module: ("e" * 64, 21), helper: ("f" * 64, 31)}
+        # Both review directions, module-only and every complementary subset.
+        for defer in ((helper,), (kernel,), (module,), (kernel, module), (kernel, helper), (module, helper)):
+            with self.subTest(defer=defer), mock_patch.object(self.mu, "mcopy_out") as read:
+                overrides = {}
+                with self.assertRaisesRegex(SystemExit, "--defer splits the atomic kernel/modules/FATRESZ group") as c:
+                    self.mu.defer_files(Path("unused.img"), new, old, defer, overrides)
+                for path in (kernel, module, helper):
+                    self.assertIn(path, str(c.exception))
+                read.assert_not_called()
+                self.assertEqual(overrides, {})
+        # Membership includes removed and newly added files, not just replacements.
+        for path in (kernel, module, helper):
+            for before, after in (({p: r for p, r in old.items() if p != path}, new),
+                                  (old, {p: r for p, r in new.items() if p != path})):
+                with self.subTest(path=path, present=path in after):
+                    with self.assertRaisesRegex(SystemExit, "atomic kernel/modules/FATRESZ group"):
+                        self.mu.defer_files(Path("unused.img"), after, before, (path.swapcase(),), {})
+
+    def test_manual_defer_accepts_all_or_no_changed_members(self):
+        kernel, module, helper = "/System/VMM.ELF", "/system/Modules/GOLD.CKM", "/System/fatresz"
+        old = {kernel: ("a" * 64, 10), module: ("b" * 64, 20), helper: ("c" * 64, 30)}
+        new = {kernel: ("d" * 64, 11), module: ("e" * 64, 21), helper: ("f" * 64, 31)}
+        # A broad prefix or multiple case-insensitive prefixes select the whole group.
+        for defer in (("/sYsTeM/",), (kernel.swapcase(), "/SYSTEM/MODULES/", helper.swapcase()),
+                      ("/System/Fonts/",), (helper,)):
+            target = new if defer != (helper,) else {**old, helper: new[helper]}
+            sfc = self.mu.sfc_list_text(target).encode("ascii")
+            target = {**target, "/System/SFC.LST": (hashlib.sha256(sfc).hexdigest(), len(sfc))}
+            with self.subTest(defer=defer), mock_patch.object(self.mu, "mcopy_out", return_value=sfc):
+                overrides = {}
+                result = self.mu.defer_files(Path("unused.img"), target, old, defer, overrides)
+                expected = new if defer == ("/System/Fonts/",) else old
+                for path in old:
+                    self.assertEqual(result[path], expected[path])
+                self.assertEqual(overrides["/System/SFC.LST"].split(b"; partial update ", 1)[0],
+                                 self.mu.sfc_list_text(result).encode("ascii"))
 
     # -- build_image ---------------------------------------------------------
     def image_fixture(self, where, kernel_bytes, modules):
@@ -898,14 +947,30 @@ class KernelBuildWiring(unittest.TestCase):
                          {"drivers/video/cirrus/build.py", "drivers/video/trident/build.py", "drivers/video/riva128/build.py",
                           "drivers/video/s3virge/build.py", "drivers/video/s3savage/build.py", "drivers/video/matrox/build.py",
                           "drivers/video/mach64/build.py", "drivers/video/rage128/build.py", "drivers/video/sis/build.py",
-                      "drivers/video/tdfx/build.py", "drivers/video/i740/build.py", "drivers/video/vmwaresvga/ddx/build.py",
-                      "drivers/video/nv2d/ddx/build.py"})
+                          "drivers/video/tdfx/build.py", "drivers/video/i740/build.py", "drivers/video/vmwaresvga/ddx/build.py",
+                          "drivers/video/nv2d/ddx/build.py", "drivers/video/intelddx/build.py",
+                          "drivers/video/unichrome/build.py",
+                          "drivers/video/radeon2d/build.py",    # fx-r300 continuation 18: the ATI 6.14.6 KMS composition
+                          "drivers/video/unichrome/msddx/build.py"})   # fx-chromeh6 part 3: modesetting 0.9.0 for Chrome9
         # The combined DRI1/Linux objects and the staged whole modules join their family's module.
         self.assertEqual({k for m in BK["MODULES"] for k in m.get("prebuilt", ())},
                          {"mach64_dri1", "radeon_dri1", "radeon_kms", "nouveau_drm", "nouveau61", "tdfx_linux", "i915", "vmwgfx",
-                          "via_drm", "via_ddx"})
+                          "via_drm", "via_ddx", "historical_s3v", "historical_trident",
+                          "intel_uxa", "i810_drm",   # fx-intelops round 4: UXA and the Linux v6.1.100 i810 DRM module
+                          "chrome9"})                # fx-chromeh6 part 3: the staged Chrome9 module
+        intel = next(m for m in BK["MODULES"] if m["name"] == "INTEL.CKM")
+        self.assertEqual(intel["prebuilt"], ["i915", "intel_uxa", "i810_drm"])
+        self.assertIn("drivers/video/intelddx/build.py", intel["recipes"])
+        self.assertTrue({"drivers/video/intelddx/driver.c", "drivers/video/intelddx/owner.c"} <= set(intel["sources"]))
+        self.assertNotIn("drivers/video/i810/driver.c", intel["sources"])
         via = next(m for m in BK["MODULES"] if m["name"] == "UNICHROM.CKM")
-        self.assertEqual(via["prebuilt"], ["via_drm", "via_ddx"])
+        # fx-chromeh6 part 3: the staged Chrome9 module with its kernel owner (CHROME9_LINK).
+        self.assertTrue(BK["CHROME9_LINK"])
+        self.assertEqual(via["prebuilt"], ["via_drm", "via_ddx", "chrome9"])
+        self.assertIn("drivers/video/unichrome/chrome9_owner.c", via["sources"])
+        # fx-chromeh6 part 3 (D2): OpenChrome's port and the Chrome9 owner's modesetting DDX.
+        self.assertEqual(via["recipes"], ["drivers/video/unichrome/build.py", "drivers/video/unichrome/msddx/build.py"])
+        self.assertIn("drivers/video/unichrome/ddx.c", via["sources"])
         text = (ROOT / "scripts/build_kernel.py").read_text()
         self.assertIn("if xddx_ports:", text)                     # a native port built in fails the build
         self.assertIn('kmod["libraries"].get("xserver", [])', text)   # the one X server, exported
@@ -933,8 +998,46 @@ class KernelBuildWiring(unittest.TestCase):
             BK["check_weak_resolved"](bad, [user, hidden], {"scan"})
         self.assertIn("scan", str(c.exception))
         text = (ROOT / "scripts/build_kernel.py").read_text()
-        self.assertIn("(kernel_undefined(objs) - kernel_defined_symbols(objs)) & xddx_recipe[\"server_globals\"](server_objects)", text)
+        # fx-vialand (review r1 finding 6): one llvm-nm pass feeds the guard and the kept set.
+        self.assertIn("server_defined = xddx_recipe[\"server_globals\"](server_objects)", text)
+        self.assertIn("kernel_defined = kernel_defined_symbols(objs)", text)
+        self.assertIn("(kernel_undefined(objs) - kernel_defined) & server_defined", text)
         self.assertLess(text.index("server_keep = set("), text.index("kmod_build.check_weak_references(kernel_weak_undefined(objs)"))
+
+    def test_a_name_defined_by_the_kernel_and_the_server_fails(self):
+        """fx-vialand (review r1 finding 6): link_server keeps the kernel's global and localizes the server's
+        copy, so a name both define binds two definitions (xddx_dri1_resume did). Only the reviewed
+        strcmp/strncmp pair may be defined twice, and DRI's weak provider check must bind to xddx/drm.c."""
+        self.assertEqual(BK["SERVER_KERNEL_SHARED"], frozenset({"strcmp", "strncmp"}))
+        self.assertEqual(BK["SERVER_DRM_PROVIDER"], ("xddx_drm_available", "xddxsrv_xddx_drm.o"))
+        kernel = cc("int strcmp(const char *a, const char *b) { return a != b; }\n"
+                    "int twice(int x) { return x + 1; }\n", "guard_kernel")
+        drm = cc("int xddx_drm_available(void) { return 1; }\n"
+                 "int strcmp(const char *a, const char *b) { return a == b; }\n", "xddxsrv_xddx_drm")
+        server = cc("int twice(int x) { return x + 2; }\n", "guard_server_twice")
+        other = cc("int xddx_drm_available(void) { return 0; }\n", "guard_server_provider")
+        user = cc("extern int xddx_drm_available(void) __attribute__((weak));\n"
+                  "int provider(void) { return xddx_drm_available ? xddx_drm_available() : 0; }\n", "guard_server_user")
+        check, glob = BK["check_server_link_names"], BK["kernel_defined_symbols"]
+        check(glob([kernel]) - {"twice"}, glob([drm, user]), [drm, user])   # strcmp twice: the reviewed pair
+        with self.assertRaises(SystemExit) as c:
+            check(glob([kernel]), glob([drm, user, server]), [drm, user, server])
+        self.assertIn("twice", str(c.exception))
+        for objects in ([user], [user, other], [drm, user, other]):   # absent, elsewhere, defined twice
+            with self.assertRaises(SystemExit) as c:
+                check(set(), glob(objects), objects)
+            self.assertIn("xddx_drm_available", str(c.exception))
+        linked, unlinked = OUT / "src/guard_linked.o", OUT / "src/guard_unlinked.o"
+        sh("ld.lld", "-m", "elf_i386", "-r", "-o", linked, user, drm)
+        sh("ld.lld", "-m", "elf_i386", "-r", "-o", unlinked, user)
+        BK["check_server_provider_linked"](linked)
+        with self.assertRaises(SystemExit) as c:
+            BK["check_server_provider_linked"](unlinked)
+        self.assertIn("xddx_drm_available", str(c.exception))
+        text = (ROOT / "scripts/build_kernel.py").read_text()
+        self.assertLess(text.index("check_server_link_names(kernel_defined, server_defined, server_objects)"),
+                        text.index("server_keep = set("))
+        self.assertLess(text.index("check_server_provider_linked(server_obj)"), text.index("objs.append(server_obj)"))
 
     def test_private_output_directory_option(self):
         help_text = sh(sys.executable, "-B", ROOT / "scripts/build_kernel.py", "--help").stdout
@@ -1116,7 +1219,23 @@ class LoaderAgreement(unittest.TestCase):
 
 
 class RealModuleStage(unittest.TestCase):
-    """When lane display's drivers/video/cirrus/module.c exists, the whole module stage runs on it."""
+    """The real display and add-in descriptors through the complete module stage."""
+
+    def test_voodoo_private_initialization(self):
+        # Exercise the actual module stage, not only the private library
+        # helper: missing recipe integration would leave hardware/math
+        # imports unresolved here. Reuse this class's server object cache.
+        OUT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='voodoo-stage-', dir=OUT) as folder:
+            out = Path(folder)
+            spec = [m for m in BK['MODULES'] if m['name'] == 'VOODOO.CKM']
+            BK['build_modules'](out, OUT / 'real_stage/obj',
+                {'id':'t', 'hex':'00000000', 'version':'0.0.0', 'full':'0.0.0',
+                 'epoch':0, 'number':0, 'dirty':1}, modules=spec)
+            manifest = B.parse_manifest((out / 'modules/manifest.bin').read_bytes())
+            self.assertEqual([(m['name'], m['class_id']) for m in manifest['modules']], [('VOODOO.CKM', 4)])
+            names = subprocess.check_output(['llvm-nm', '-g', '--defined-only', out / 'modules/VOODOO.CKM'], text=True)
+            self.assertEqual([line.split()[-1] for line in names.splitlines()], ['ckm_module'])
 
     @unittest.skipUnless((SRC / "drivers/video/cirrus/module.c").is_file(), "drivers/video/cirrus/module.c not written yet")
     def test_real_descriptor(self):

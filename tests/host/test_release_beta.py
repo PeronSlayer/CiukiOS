@@ -65,7 +65,8 @@ class CandidateDryRunTests(unittest.TestCase):
         for name, value in (("command", transport),
                             ("git_bytes", lambda root, commit, name: self.blobs_now[name]),
                             ("source_files", lambda *args: deepcopy(self.source_files)),
-                            ("tracked_imports", lambda *args: list(self.imports))):
+                            ("tracked_imports", lambda *args: list(self.imports)),
+                            ("verify_source_closure", lambda *args: {"required_files": len(self.source_files), "findings": []})):
             mock = patch.object(release, name, value)
             mock.start()
             self.addCleanup(mock.stop)
@@ -97,11 +98,16 @@ class CandidateDryRunTests(unittest.TestCase):
         printed = self.dry_run(manifest_out=target)
         self.assertFalse(self.network)
         self.assertFalse((self.root / "build/releases").exists())
+
         self.assertIn("candidate: owner approval still required", printed)
         self.assertIn("publication commands: refused", printed)
         manifest = json.loads(target.read_text())
         self.assertTrue(manifest["mode"].startswith("candidate"))
         self.assertEqual(manifest["findings"], [])
+        self.assertTrue(manifest["release_gates"]["ready"])
+        self.assertEqual(manifest["release_gates"]["hashes"], release.release_gates.identity(
+            self.disk["image_sha256"], self.cd["iso"]["sha256"], stable.COMMIT))
+        self.assertEqual(manifest["signing"], {"key_id": "B" * 40, "configured": True})
         self.assertEqual(manifest["inputs"]["base_image"]["sha256"], self.disk["image_sha256"])
         self.assertEqual(manifest["inputs"]["games_image"]["sha256"], self.games["image_sha256"])
         rows = {r["artifact"]: r for r in manifest["artifacts"]}
@@ -118,14 +124,24 @@ class CandidateDryRunTests(unittest.TestCase):
         readme = hashlib.sha256(self.blobs[release.TESTER_README]).hexdigest()
         for edition in groups:
             self.assertEqual(rows[f"{stem}-{edition}-TESTERS.md"]["sha256"], readme)
-            self.assertIsNone(rows[f"{stem}-{edition}-NOTES.md"]["sha256"])   # needs the approval record
+            self.assertRegex(rows[f"{stem}-{edition}-NOTES.md"]["sha256"], r"^[0-9a-f]{64}$")
             sources = {m["name"] for m in rows[f"{stem}-{edition}-sources.zip"]["members"]}
             self.assertEqual(sources, {"SOURCES/CIUKIOS.TXZ", "SOURCES/WINE100.TXZ"})
         qemu = {m["name"]: m for m in rows[stem + "-vm-qemu.zip"]["members"]}
-        self.assertIsNone(qemu["ciukios.qcow2"]["sha256"])
+        self.assertRegex(qemu["ciukios.qcow2"]["sha256"], r"^[0-9a-f]{64}$")
         self.assertEqual(qemu["run-qemu.sh"]["sha256"], hashlib.sha256(release.qemu_launchers()[0].encode()).hexdigest())
         self.assertEqual({r["status"] for r in manifest["corresponding_source"]}, {"ok"})
         self.assertFalse(list((self.root / "build/codex").glob("stable-audit-*")))
+
+    def test_test_key_allowlist_comes_from_built_revision(self):
+        # This built fixture has no exceptions. A newer local configuration
+        # must neither grant an exception nor affect its source audit.
+        path = self.root / release.PUBLIC_TEST_KEYS
+        path.write_text("invalid newer working-tree allowlist")
+        self.addCleanup(path.unlink)
+        info = self.audit()
+        self.assertEqual(info["findings"], [])
+        self.assertEqual(info["public_test_key_hits"], [])
 
     def test_candidate_never_publishes_and_cli_needs_both_hashes(self):
         with self.assertRaisesRegex(release.Refusal, "owner's approval"):
@@ -147,6 +163,32 @@ class CandidateDryRunTests(unittest.TestCase):
         with self.assertRaisesRegex(release.Refusal, "build/releases"):
             self.dry_run(manifest_out=self.root / "build/releases/manifest.json")
 
+    def test_blocked_gates_and_missing_key_still_preview_all_editions(self):
+        target = self.root / "build/codex/blocked-manifest.json"
+        config = self.root / "config/release-signing.json"
+        original = config.read_bytes()
+        self.addCleanup(config.write_bytes, original)
+        stable.write_json(config, {"schema_version": 1, "key_id": None})
+        inventory = deepcopy(stable.FIXTURE_GATES)
+        inventory["gates"][0]["id"] = "not-yet-run"
+        self.blobs_now[release.release_gates.INVENTORY] = json.dumps(inventory).encode()
+        with patch.object(release.release_signing, "sign", wraps=release.release_signing.sign) as sign:
+            printed = self.dry_run(manifest_out=target)
+        manifest = json.loads(target.read_text())
+        self.assertIn("NOT RUN", printed)
+        self.assertFalse(manifest["release_gates"]["ready"])
+        self.assertEqual(manifest["signing"], {"key_id": None, "configured": False})
+        self.assertEqual(manifest["selected_editions"], ["base", "games", "vm"])
+        self.assertEqual(manifest["findings"], [])
+        self.assertTrue(manifest["source_closure"])
+        self.assertTrue(manifest["prepared_files"])
+        self.assertTrue(manifest["signature_steps"])
+        self.assertTrue(all(s["status"] == "planned" for s in manifest["signature_steps"]))
+        self.assertTrue(all(c.kwargs == {"keyring_directory": release.release_signing.keyring_directory(self.root)}
+                            and c.args[1:3] == (None, True) for c in sign.call_args_list))
+        self.assertFalse(self.network)
+        self.assertFalse((self.root / "build/releases").exists())
+
     def test_conversions_fill_vm_member_hashes(self):
         target = self.root / "build/codex/relbeta-converted.json"
         self.dry_run(manifest_out=target, conversions=True)
@@ -158,6 +200,39 @@ class CandidateDryRunTests(unittest.TestCase):
             self.assertRegex(members[member]["sha256"], r"^[0-9a-f]{64}$", suffix)
         self.assertIn("ciukios.ovf", {m["name"] for m in rows[stem + "-vm-appliance.ova"]["members"]})
         self.assertFalse(list((self.root / "build/codex").glob("stable-audit-*")))
+
+    def test_selected_previews_work_without_games_output_but_publication_requires_all(self):
+        image = self.root / "build/games-edition/ciukios.img"
+        hidden = image.with_suffix(".fixture-hidden")
+        image.rename(hidden)
+        try:
+            with self.assertRaisesRegex(release.Refusal, "Games edition needs"):
+                self.dry_run()
+            for editions in (("base",), ("vm",), ("base", "vm")):
+                target = self.root / "build/codex/partial.json"
+                self.dry_run(editions=editions, manifest_out=target)
+                manifest = json.loads(target.read_text())
+                self.assertEqual(set(manifest["selected_editions"]), set(editions))
+                self.assertEqual(manifest["required_publication_editions"], ["base", "games", "vm"])
+                self.assertIsNone(manifest["inputs"]["games_image"])
+                self.assertTrue(all(s["status"] == "planned" for s in manifest["signature_steps"]))
+                self.assertFalse(any(f["name"].endswith(".asc") for f in manifest["prepared_files"]))
+        finally:
+            hidden.rename(image)
+        with self.assertRaisesRegex(release.Refusal, "publication requires all three"):
+            release.release(self.root, VERSION, self.disk["image_sha256"], False, editions=("base",))
+
+    def test_games_preview_alone(self):
+        target = self.root / "build/codex/games-only.json"
+        self.dry_run(editions=("games",), manifest_out=target)
+        manifest = json.loads(target.read_text())
+        self.assertEqual(manifest["selected_editions"], ["games"])
+        self.assertEqual({row["edition"] for row in manifest["artifacts"]}, {"games"})
+
+    def test_static_archive_inferences_are_advisory(self):
+        closure = {"findings": ["unresolved expression"], "build_archives": [{"archives": ["MISSING.TGZ"]}]}
+        with patch.object(release, "verify_source_closure", return_value=closure):
+            self.audit()
 
     def test_corresponding_source_and_notice_findings(self):
         cases = {
@@ -287,7 +362,7 @@ class PrivateDataScanTests(unittest.TestCase):
         self.assertEqual(sha, hashlib.sha256(data).hexdigest())
         self.assertEqual(kinds, {"private key"})
 
-    def test_nested_archives_label_and_source_exemption(self):
+    def test_nested_archives_label_and_source_key_guard(self):
         archive = self.work / "inner.zip"
         with zipfile.ZipFile(archive, "w") as stream:
             stream.writestr("keys/id_rsa", b"-----BEGIN RSA PRIVATE KEY-----\nMIIB\n" + b"z" * 64,
@@ -296,20 +371,33 @@ class PrivateDataScanTests(unittest.TestCase):
         audit.file(archive, "Programs/app/BUNDLE.ZIP", self.work)
         self.assertEqual(audit.findings, ["private key in installed file: Programs/app/BUNDLE.ZIP:keys/id_rsa",
                                           "private key file name: Programs/app/BUNDLE.ZIP:keys/id_rsa"])
-        # Upstream source archives are public: their test keys are not findings.
+        # Source text is exempt from host-path/log checks, never private blocks.
         sources = release.PayloadAudit(self.work, [], set())
-        sources.file(archive, "SOURCES/UPSTREAM.ZIP", self.work, scan=False)
+        with self.assertRaisesRegex(release.Refusal, "private key in source archive"):
+            sources.file(archive, "SOURCES/UPSTREAM.ZIP", self.work, scan=False)
         self.assertEqual(sources.findings, [])
         self.assertEqual(sources.installed, set())
 
     def test_pinned_and_allowed_bytes_are_exempt(self):
         data = b"documentation example /home/user/ path\n" + b"." * 64
         sha = hashlib.sha256(data).hexdigest()
-        for audit in (release.PayloadAudit(self.work, [], {sha}),
-                      release.PayloadAudit(self.work, [], set(), {sha})):
-            audit.file(self.write("Games/X/HARDWARE.TXT", data), "Games/X/HARDWARE.TXT", self.work)
-            self.assertEqual(audit.findings, [])
-            self.assertIn(sha, audit.installed)
+        pinned = release.PayloadAudit(self.work, [], {sha})
+        pinned.file(self.write("Games/X/HARDWARE.TXT", data), "Games/X/HARDWARE.TXT", self.work)
+        self.assertEqual(pinned.findings, [])
+        self.assertIn(sha, pinned.installed)
+        # fx-relaudit round 2 (lead decision 5): allowed host text is bound to
+        # its exact installed path and SHA-256, not to the digest alone, and it
+        # excuses only the host-path kind.
+        allowed = release.PayloadAudit(self.work, [], set(), {"games/x/notice.txt": sha})
+        allowed.file(self.write("Games/X/NOTICE.TXT", data), "Games/X/NOTICE.TXT", self.work)
+        self.assertEqual(allowed.findings, [])
+        self.assertIn(sha, allowed.installed)
+        elsewhere = release.PayloadAudit(self.work, [], set(), {"games/x/notice.txt": sha})
+        elsewhere.file(self.write("Games/Y/NOTICE.TXT", data), "Games/Y/NOTICE.TXT", self.work)
+        self.assertEqual(elsewhere.findings, ["build-host home path in installed file: Games/Y/NOTICE.TXT"])
+        owner = release.PayloadAudit(self.work, [], set(), {"games/x/hardware.txt": sha})
+        owner.file(self.write("Games/X/HARDWARE.TXT", data), "Games/X/HARDWARE.TXT", self.work)
+        self.assertEqual(owner.findings, ["owner log on the media: Games/X/HARDWARE.TXT"])
 
 
 class TesterReadmeTests(unittest.TestCase):
@@ -333,8 +421,8 @@ class TesterReadmeTests(unittest.TestCase):
         cases = {
             "placeholder": (text + "\n[REPORT-DESTINATION: pending]", "unresolved report destination placeholder"),
             "destination": (text.replace(release.report_destination.report_url(), "https://invalid.test/"), "manual report destination"),
-            "manual": (text.replace("by hand", ""), "manual report destination"),
-            "form": (text.replace("through the form", ""), "manual report destination"),
+            "manual": (text.replace("Report a problem page", "page"), "manual report destination"),
+            "form": (text.replace("through its form", ""), "manual report destination"),
             "e-mail": (text + "\ntester@example.org",
                        "e-mail address"),
             "pc model": (text + "\nTested on a ThinkPad.\n", "specific PC model"),
@@ -374,23 +462,41 @@ class RepositoryInventoryTests(unittest.TestCase):
 
     def test_named_new_imports(self):
         vendored = self.inventory["vendored"]
-        self.assertEqual(vendored["mesa-21.3.9"]["shipped"], "no")        # host-only Gallium oracle today
+        # fx-gpuhist round 18: the Gallium family modules and the Utah-GLX Riva 128 module are staged
+        # in the image (scripts/win32/glmodules.py), so their sources ship.
+        for name in ("mesa-21.3.9", "utah-glx-historical", "xorg-client-headers"):
+            self.assertEqual((vendored[name]["shipped"], vendored[name]["source"]), ("binary", "CIUKIOS.TXZ"), name)
         for name in ("linux-agpgart", "linux-savage-drm", "linux-dri1-drm"):
             self.assertIn("6.1.100", vendored[name]["licence"])
             self.assertEqual(vendored[name]["source"], "CIUKIOS.TXZ")
         for name in [n for n in vendored if n.startswith("xf86-video-")] + ["xorg-server-headers"]:
-            if name in ("xf86-video-intel-2.21.15", "xf86-video-ati-6.14.6"):
+            if name == "xf86-video-ati-6.14.6":  # xf86-video-intel ships in INTEL.CKM since fx-intelops
                 self.assertEqual(vendored[name]["shipped"], "no")
                 self.assertIn("admission", vendored[name]["reason"])
                 continue
             self.assertEqual((vendored[name]["shipped"], vendored[name]["source"]), ("binary", "CIUKIOS.TXZ"))
+        for name in ("historical-dri1-ddx", "historical-dri1-drm", "mesa-6.5.3-historical"):
+            self.assertEqual((vendored[name]["shipped"], vendored[name]["source"]), ("binary", "CIUKIOS.TXZ"))
+        # Protocol headers ship; the matching Mesa client/core still does
+        # not. Do not turn kernel-family packaging into a GL client claim.
+        self.assertIn("protocol headers only", " ".join(vendored["mesa-6.5.3-historical"]["in"]))
+        # fx-tridentxp round 3: the trident client ships in its GL module like the s3v one (it was "host modules"
+        # before); both remain host-model evidence, no silicon claim.
+        reason = vendored["mesa-6.5.3-historical"]["reason"]
+        self.assertIn("ciukigl-trident.dll", reason)
+        # fx-gpumerge round 4: the i740 module (fx-i740 round 3) is the third, under the same claim
+        self.assertIn("ciukigl-i740.dll", reason)
+        # fx-gpumerge round 5: the SiS 315/330 module (fx-sis315 round 3) is the fourth, under the same claim
+        self.assertIn("ciukigl-sis315.dll", reason)
+        self.assertEqual(reason.count("host-model evidence only, no silicon run"), 4)
 
-    def test_intel_sources_and_installed_notices(self):
+    def test_intel_and_pointprint_sources_and_installed_notices(self):
         import build_image
         installed = set(build_image.desktop_license_payloads().values())
-        for name in ("libdrm-intel", "linux-i915-6.1.100"):
+        for name in ("libdrm-intel", "linux-i915-6.1.100", "pointprint-roots"):
             row = self.inventory["vendored"][name]
-            self.assertEqual((row["shipped"], row["source"]), ("binary", "CIUKIOS.TXZ"))
+            self.assertEqual((row["shipped"], row["source"]),
+                             ("data" if name == "pointprint-roots" else "binary", "CIUKIOS.TXZ"))
             for notice in row["notices"]:
                 self.assertIn(ROOT / notice, installed)
 

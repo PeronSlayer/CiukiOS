@@ -45,6 +45,15 @@ static inline unsigned audio_gap_lead(unsigned gap_us, unsigned rate)
  * after a long idle keeps the f4-31/f4-32 nominal latency. Returns the kept
  * lead, or 0 for "nominal". 32-bit constant divisions only (i686 helpers). */
 #define AUDIO_LEAD_HOLD_MS 30000u
+/* upd13c (owner 2026-12-02 "l'audio lagga nel menu di gioco", Quake III retail on the trial machine, boot 107):
+ * one 90 ms service gap grew the lead to 28 periods (149 ms) and a running session never gave it back, so every
+ * sound of the game stayed 107 ms later than with the nominal lead. As PulseAudio's timer-scheduled ALSA sink
+ * lowers its watermark again after a quiet time without underruns (src/modules/alsa/alsa-sink.c:
+ * TSCHED_WATERMARK_VERIFY_AFTER_USEC 20 s, decrease_watermark), a running session whose services stay on time
+ * for AUDIO_LEAD_VERIFY_MS gives back AUDIO_LEAD_DECAY_STEP periods every AUDIO_LEAD_DECAY_MS down to the
+ * nominal lead (28 -> 8 periods: 20 s + 50 s); a late service or an underrun starts the wait again. Fewer
+ * periods are published until the queue meets the smaller lead: the queued periods keep playing, no gap. */
+#define AUDIO_LEAD_VERIFY_MS 20000u
 #define AUDIO_LEAD_DECAY_MS 5000u
 #define AUDIO_LEAD_DECAY_STEP 2u
 static inline unsigned audio_held_lead(unsigned lead, unsigned nominal, uint32_t idle_ms)

@@ -387,6 +387,29 @@ Mesa contexts on one device share this mapping and unmap it once at the
 last context's destruction. Legacy PIO providers can still refuse mapping;
 a real mapping/allocation failure ends context creation.
 
+Since fx-chromefin Part 14 (accepted by the lead in Part 15, 2026-12-22), a
+client the kernel retires while its process lives (a recovery or mode stop,
+`drm_close_excluded`) no longer loses its original area: close revokes the
+intact view to zeroed pages allocated at MAP (one per SAREA page, 8 KiB per
+map), so the live process does not fault on the lock word or the driver
+area. The record and its pages live until the view's last reference (the
+process's UNMAP through a later record of the same service, or its exit), as
+Linux v6.1.100 `ttm_bo_vm_dummy_page` (`ttm_bo_vm.c:289-338`) and
+`drm_vm_shm_close` (`drm_vm.c:230-283`) do. Aliases still keep close busy.
+Since Part 16 the UNMAP of a context destroyed while its device was lost is
+queued by the loader and sent through the process's next live client (the
+next context's device, a reopen, or a device's final close while its client
+lives); a process that opens no other client keeps those views (8 KiB each,
+one per such destroy) until it exits. Since Part 17 a kept UNMAP is never
+sent for an address a live view of the process maps again: the kernel can
+run an UNMAP and still answer EACCES (`display_present_drm_control` checks
+the lease again after the dispatch), and `uaddr.c` `first_fit` gives the
+released address to the next view. A FREEMEM the device sets aside during a
+pause or a composed period is sent again after the resume on the same
+client, and dropped with its client on a reopen and with the device.
+`via_mem_free` (both builds) frees only a block on the caller's own owner
+list: a CiukiOS security-model addition (kernel-enforced isolation between clients, lead decision 2026-12-22); Linux via_mm.c has none (v2.6.39, v5.19, v6.1.100). Details: `openchrome-ddx-port.md`, Parts 14 to 17.
+
 The mapped DRI hardware-lock word spans several Mesa ioctls. The copied
 ioctl entry saves and restores that word while enforcing its own file and
 device exclusion; clearing it after a call breaks Mesa's next batch. Decoder
@@ -417,3 +440,453 @@ kernel mapping record. This applies the Linux 6.1
 [reference-lifetime rule](https://www.kernel.org/doc/html/v6.1/core-api/kref.html):
 an object stays alive through its last release operation, including work
 performed after the count reaches zero.
+
+## fx-chromeops Round 2 offscreen continuation
+
+The master wrapper now includes the complete generated OpenChrome 0.6.0
+`via_dri.c` view, using the same generated VIARec as the operational DDX.
+This supersedes the earlier statement that it includes the pristine unit
+directly; archive/extraction bytes stay unchanged. PATCHES item 33 documents
+the aligned offscreen restore, fallible snapshot/map lifetime, bounded
+DMA_BLIT/BLIT_SYNC retries and retention of ring-active state after a failed
+STOP. No new master/file or public ABI is introduced.
+
+`openchrome_dri_offscreen_test.c` reaches the actual existing master,
+Linux 6.1.100 VIA module and independent DMA model from the whole release
+save/restore functions. It does not replace DRIScreenInit/XvMC refusal with
+a successful fixture callback and does not establish a complete DRI1 screen
+or HAVE_DRI VT transaction. The production master/Mesa replay remains a
+separate regression. Linux's aborted-blit-as-complete behavior, documented
+in section 10a, also remains a qualification constraint: BLIT_SYNC success
+by itself is not evidence that an aborted transfer copied the bytes.
+
+Research: the [Linux v6.1.100 VIA source](https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/via/via_dri1.c)
+was checked online through the connector, including `via_wait_idle` and
+`via_cmdbuf_reset`. The latter still emits STOP and waits idle, without a
+complete hung-device/display/client restore algorithm. The
+[DRM ownership documentation](https://docs.kernel.org/6.1/gpu/drm-internals.html#managing-ownership-of-the-framebuffer-aperture)
+and the read-only Resource Kit sections cited above do not supply that
+missing device sequence. No recovery or expanded hardware tier is claimed.
+
+## fx-chromeops pinned DDX snapshot backing
+
+The private kernel VIA platform now lends its existing pinned runs to the
+DDX's DMA snapshots, with exact size/provenance and the captured display
+generation. The DDX never converts an arbitrary kpages pointer to a DMA
+address. Outstanding module pins/staging, loss, quarantine, stale ownership
+and refused unpin retain the allocation; master stop refuses while any DDX
+run remains. The ordinary master allocator cannot free a DDX run. Complete
+OpenChrome save/restore functions consume paired shared-server DMA hooks;
+CPU-only snapshots keep their original allocator. This closes the backing
+provenance gap, not the absent DRI1 screen provider or full XvMC frontend.
+
+The existing master and module remain the sole DRM owner. Complete actual
+HAVE_DRI entry-point tests use the shared server's genuine missing-provider
+refusal, preserving all engine/front/VT resources before any I/O. Original
+Linux aborted-blit completion semantics and full same-owner WGL/DOS
+qualification remain open; no hang-reset or board evidence is inferred.
+
+## fx-chromeops shared XvMC resource continuation
+
+The single xddx server now compiles the complete pinned xorg-server 1.7.7
+`Xext/xvmc.c` and `hw/xfree86/common/xf86xvmc.c`. Native glue binds an
+explicit display-generation authority to the existing XVideo ports and
+the shared DIX resources/copied dispatcher. Original context/child reference
+counts and all protocol handlers are retained, with checked native resource
+reservation, reply rollback and screen teardown. Shared-server sources,
+hashes and adaptations are recorded in its UPSTREAM/PATCHES MC1–MC3 and
+the OpenChrome design. Positive common-service fixtures model only the DDX
+decoder callbacks; they do not supply a successful DRI1 provider.
+
+No VIA master/file/map policy is changed. The actual complete VIA DRI1
+screen/VT transaction, checked XvMC device callbacks and secure decoder
+frontend still need to bind this service to the existing master and owned
+SAREA. The client frontend's raw framebuffer/MMIO mapping contract remains
+incompatible with the native authenticated mapper and is not enabled.
+
+## fx-chromeops continuation: borrowed native libdrm transport
+
+The shared libdrm core needs a provider for the existing VIA master before
+the complete DRI1 screen can be connected. Bind a generation-authorized,
+kernel-only descriptor to that master; never open another module/master.
+Keep the master alive until every borrowed descriptor and SAREA view is
+returned. A stale generation refuses operations and retirement, retaining
+the descriptor and its backing for the owner. Native commands use the actual
+upstream ioctl descriptors, argument sizes and module handlers; malformed
+directions/sizes must fail before any hardware access. Core commands with no
+implementation return errors. Do not claim a DRI1 screen from this transport.
+
+The source contracts are the retained Linux v6.1.100 VIA module and
+[DRM primary-file ownership](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication),
+OpenChrome 0.6.0 `via_dri.c`, and the retained libdrm 2.4.110 wrappers.
+Compare the actual native descriptor sizes, including pointer-sized fields,
+with the upstream table rather than forwarding arbitrary command numbers.
+Only the existing SAREA allocation may be mapped by this provider. MMIO,
+framebuffer and AGP/ring tokens remain refused; this does not implement the
+secure XvMC decoder frontend. The Resource Kit display overview and graphics
+compatibility sections supply no substitute VIA reset/rotation algorithms.
+
+## fx-chromeops continuation: positive borrowed DRI screen and VT
+
+The shared server now uses whole pinned X.Org 1.7.7 DRI screen/entity and
+context functions, with explicit native owner authority. Its libdrm core
+borrows the original master's existing context (one borrower), keeps tags
+per descriptor, enumerates DRM_KERNEL_CONTEXT, and uses checked native
+lock/unlock operations over the same SAREA word. Native map names describe
+only the existing owner maps; naming a framebuffer/register map does not
+make it mappable by a client. A sole-module-file check prevents new DDX
+attachment while clients already use that allocation. No master, map or
+underlying module context is created by the attachment.
+
+The DDX borrows the actual original master results through its generated
+VIARec, including the already-running ring and IRQ. Its complete original
+DRI1 ScreenInit/FinishScreenInit and EnterVT/LeaveVT/CloseScreen now execute
+on this binding in a host fixture. The fixture invokes the original IGA2
+save/restore callbacks and restores a guarded offscreen extent through the
+whole DMA module. It runs three generations with clean reverse teardown.
+FinishScreenInit preserves the borrowed installed IRQ. A fourth generation
+refuses IRQ uninstall: the actual CloseScreen returns failure and retains
+the DRI info, file and SAREA across clearing the generic transport fault.
+Fixture disposal requires an independent module IRQ/engine stop; it is not
+a production recovery path.
+The shared fixture also covers initialization allocation cuts, absent/stale
+authority, nested locks, wrapper restoration and blocked arena destruction.
+These are screen/lifetime results; the canonical kernel still nominates the
+qualified UMS 2D recipe, and a complete secure Mesa/XvMC-client/WGL/DOS
+composition has not been established by this fixture.
+
+The source contracts remain OpenChrome 0.6.0 and Linux v6.1.100. Native lock
+semantics were compared online with
+[drm_lock.c](https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/drm_lock.c)
+and the [primary-file contract](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication).
+The [pinned DRI source](https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/hw/xfree86/dri/dri.c)
+controls actual screen ordering. Preserve the existing master's AGP
+allocation through DDX close; the original master owns its final release.
+The original Linux STOP/idle/reset functions still do not supply a complete
+hung-device/client/display restore algorithm. The secure XvMC decoder
+frontend, upstream rotation qualification and combined WGL/DOS evidence
+remain implementation work, independent of sandbox-only LSan/H1 reruns.
+
+## Canonical DRI binding continuation
+
+The kernel platform lends its original master to the canonical DDX before
+PreInit. The master defers IRQ/ring setup to the DDX's complete original
+FinishScreenInit, preserving its firmware-snapshot ordering. A live DDX
+binding retains the master after a Mesa client closes. Display teardown
+closes the DDX and returns the borrowed transport before stopping the
+module; live client files, DMA pins or staging refuse retirement first.
+Only the exact visible framebuffer allocation is borrowed for scanout.
+Other DDX BOs obtain registry claims before publication, and the existing
+Mesa heap planner excludes those claims. The copied Mesa ABI is unchanged.
+
+The combined fixture reached actual Mesa drawing and live-client VT save
+on this binding. ASan then found both forward and reverse descriptor-page
+array overreads in the retained Linux v6.1.100 `via_map_blit_for_device`
+and `via_unmap_blit_from_device` loops when the descriptor count exactly
+fills a page. Reverse cleanup also began at the next descriptor for a
+nonmultiple count. Guarded bounds/index corrections retain the whole
+upstream functions and chain/register order; PATCHES records both original
+and corrected paths. Adjacent/exact one- and two-page descriptor counts
+have explicit regression fixtures. These corrections are memory-safety
+fixes, not a VIA reset algorithm.
+
+Sources: [Linux v6.1.100 VIA module](https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/via/via_dri1.c),
+[primary-file ownership](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication),
+OpenChrome 0.6.0 and the pinned X.Org 1.7.7 screen lifetime. The online
+individual-source endpoint failed; authenticated retained source controls
+the exact loops. The full XvMC client/copied decoder boundary, upstream
+rotation and whole-device hang recovery are not supplied by these fixes.
+
+The canonical DDX/master composition now also has a host-only explicit XvMC
+resource binding. It exercises the real complete VIA context/surface/
+subpicture callbacks through the shared copied protocol, including their
+allocator/map failures, foreign-client rejection and live-resource retention.
+MPEG accesses use the existing checked MMIO service; compose waits preserve
+the upstream predicate with bounded failure and retained BO/private state.
+The actual client still cannot map MMIO or the framebuffer. This does not
+port `viaXvMC.c`/`viaLowLevel.c`/`viaLowLevelPro.c`, supply transactional
+failed-destructor cleanup, or establish a usable secure decoder client.
+See the actual-resource continuation in openchrome-ddx-port.md and PATCHES
+item 36 for the complete evidence boundary. The canonical Mesa fixture's
+reverse BLT register-model arithmetic was corrected: unsigned loop indices
+must be widened before multiplying by a negative step. The driver stream is
+unchanged; its actual live-client VT/ring/SAREA composition now passes.
+
+## Continuation: retained XvMC clients and full-size Mesa layouts
+
+The shared pinned X.Org 1.7.7 MC4 guard now runs the original device
+destructors before DIX unlinks their names. Actual VIA compose-timeout
+failure retains the child/context records, references and closing client
+identity across transport-fault clearing. Its existing private quarantine
+and owner stop proof still control retirement. After an independent module
+stop, fixture disposal uses ordinary FreeClientResources and the original
+callbacks; no manual private-record free is substituted. Completion of a
+child is remembered if final context destruction subsequently refuses.
+This changes native lifetime glue, not the module's decoder ABI or registers.
+
+The same canonical K8M800 master/DDX fixture now runs actual full Mesa
+640x480 drawing and swaps at RGB565/Z16 and XRGB8888/Z24. Its texture extent
+follows the production remaining-heap plan after exact DDX claims, rather
+than assuming a fixed 1 MiB. Three generations at each depth preserve a
+live client across the original VT callbacks and balance reverse teardown.
+This closes the earlier small-layout-only evidence limit. Complete secure
+XvMC decode, H6 AGP/IRQ, combined WGL/DOS, upstream rotation and whole-device
+hang recovery remain independent work; no module/master/map policy changes.
+
+The additional canonical WGL fixture now routes the production WGL frontend
+and complete Mesa library through the real copied DRM dispatcher, kernel
+unichrome_mesa_drm_driver and native presenter on the same DDX/master. It
+executes the original native HC baseline encoder/restore and one-pixel check,
+full/window presentation with every copied/clipped pixel checked, native
+2D coexistence, live-client VT and busy close over three generations at
+16/32 bpp. Prequalified-device and authority inputs are modeled, and no
+triangle raster or board qualification is inferred. The real DOS broker
+is still absent from the composition; source/client/decoder/recovery and
+H6 AGP/IRQ obligations remain as recorded above.
+
+## Continuation: composed DOS handback and H6 module boundary
+
+The canonical existing-master/WGL fixture now composes the actual display,
+framebuffer and BIOS broker services with the existing VESA DDX and one
+production resource registry. Live client files refuse the display change
+before firmware. After client closure the original DDX stops, the broker
+claims VGA exclusively for mode 13h, and native restart is refused while
+the claims remain. Actual mode readback and framebuffer publication return
+a new generation; the next canonical DDX/WGL iteration uses it. Three
+generations at both 16/32 bpp preserve the system's original reservations.
+The BIOS/CPU and physical hardware are host models. This does not retain a
+live WGL context across DOS or qualify a board.
+
+The Linux v6.1.100 [VIA PCI table](https://github.com/gregkh/linux/blob/v6.1.100/include/drm/drm_pciids.h#L771)
+does not contain OpenChrome's H6 VX800/855/900 IDs 1122/5122/7122. The real
+module-create fixture now proves refusal before allocations or PCI master
+access for all three. Its 3230 VIA_DX9_0 path also explicitly refuses AGP
+DMA. Therefore the retained H6 marker correction/register fixture cannot
+establish H6 AGP regulator/IRQ qualification; a source-qualified upstream
+module for the actual H6 device is missing. No PCI identity or command
+grammar is relabeled to conceal that gap. This is negative qualification
+evidence, not a feature implementation or new hardware tier.
+
+## Continuation: XvMC owned-storage prerequisite
+
+The canonical existing-master resource fixture now also exercises private
+typed, client-owned surface/subpicture copies. The shared server resolves
+the original XvMC/DIX child, excludes resource reentry and checks the captured
+owner before the VIA callback uses the original BO layouts. Complete 0.6.0
+client MPEG and normal/Pro HQV wait functions run with checked transport and
+bounded monotonic polling before CPU access. Bounds exclude allocator padding;
+failed owner/map/wait/error/deadline checks retain resources and private VT
+quarantine. Both desktop depths and repeated generations pass the fixture.
+The production mapper still exposes no raw MMIO/framebuffer/AGP map, and no
+decoder packet is submitted by this new storage path. It is not the complete
+`chromeXvMC`/`chromeXvMCPro` client binding. The source pins, exact functions,
+additional DRM-source audit and remaining H6/rotation/recovery boundaries
+are recorded in openchrome-ddx-port.md and the continuation report.
+
+## Continuation: native MPEG frame and PM800 lifecycle
+
+The private frame binding now ports complete original OpenChrome 0.6.0
+begin/slice/flush/sync functions and both MPEG packet encoders, on the same
+actual master/module. Shared XvMC resolves all owned target/past/future IDs
+under one parent and native resource exclusion. Exact original `useAGP`
+selection, original EXA fences, MPEG/HQV waits, copied ioctls and retained
+quarantine control the transaction. K8M800 normal PCI and actual-ID PM800
+Pro AGP host compositions run at 16/32 bpp over three generations, including
+real Mesa drawing/VT and reverse teardown. The regulator model executes
+counted header-5/6 register payloads; MPEG pixels remain unmodeled. The full
+application/Xlib frontend and complete low-level libraries remain open.
+
+The borrowed transport now supplies the original DDX's IRQ-by-BDF request
+against its existing owner's exact PCI identity and routed/polled service.
+Negative IRQs refuse before platform dispatch. Completed asynchronous DMA
+cleanup is polled through the module's existing bounded work service before
+retirement statistics are examined; hardware completion alone cannot free
+still-pinned pages. The Linux v6.1.100 primary references and exact additional
+H6-source findings are in the OpenChrome design and UPSTREAM/PATCHES records.
+No PCI table, command grammar, public ABI or missing recovery result changes.
+
+## Part 2: copied subpicture clear and composition
+
+The native resource boundary now also binds complete pinned 0.6.0 client
+`XvMCClearSubpicture`/`XvMCCompositeSubpicture`, its clipping helper and both
+whole `viaBlit` definitions. Clear submits original eight-bit packets through
+the same actual master/module, then completes the existing marker and real
+decoder/HQV waits. Composite borrows only the resolved BO, copies a checked
+staged IA44/AI44 image and completes the WC barrier. Shared backing validation
+preserves the original allocation pitch for smaller subpictures. The design
+and import's PATCHES item 40 record source URLs/hashes and bounds/UB changes.
+
+Canonical normal PCI K8M800 and Pro AGP PM800 models check every clipped
+clear/composite pixel at 16/32 desktop bpp, with independent packet/rectangle
+oracles, source exact-end/padding, short extremes, ownership/type/map/OOM and
+wait/submission retention. The physical model dispatches real PCI writes and
+executed AGP packets through the same H2 effects, including eight-bit mode.
+This is subpicture pixel evidence, not MPEG decoded pixels or full frontend
+admission. Rotation, whole hang recovery, positive H6 and live-context DOS
+handback remain open; no missing provider returns fabricated success.
+
+## Part 3: original subpicture palette and blend transport
+
+The private native resource binding now also executes complete pinned 0.6.0
+palette, Blend/Blend2 and status functions. Both complete original
+viaVideoSubPictureLocked encoders reach the same borrowed master/module,
+normal PCI header-1 and Pro AGP header-6 with the original secondary-HQV
+offsets. Original wait flags, EXA fences and complete MPEG/HQV waits control
+completion. An empty normal PCI flush cannot consume a pending MPEG wait.
+Pro's original syncDMA edge requires a real checked native idle callback.
+
+Canonical actual-ID K8M800/PM800 fixtures at both desktop depths compare
+palette/control/address words and every original YV12/NV12 plane-copy byte.
+Typed mixed children require one original parent and owner. Native deferred
+associations use DIX names; successful retirement clears them before reuse,
+while failed BO release retains them. Successful BeginSurface clears its
+original target association after the synchronous frame completes. Allocation,
+ownership and submission refusal retain backing/quarantine. Status publishes
+actual SAREA state only after the outer owner check. This adds neither a raw
+client map nor a second master/public ABI. Exact functions, hashes, primary
+source links and bounds/UB adaptations are in the OpenChrome design and
+UPSTREAM/PATCHES 41. Complete application frontend/PutSurface, decoded pixels,
+rotation, hang recovery, positive H6 and live-context DOS remain open.
+
+## Part 4: original native XvMC presentation
+
+The private native boundary now runs complete original OpenChrome 0.6.0
+PutSurface/hide and context query/set/get attribute functions, complete
+normal/Pro flip encoders and whole Pro HQV shadow helpers on the same
+master/module. Actual typed surface/subpicture/context access, BO claims,
+original waits and shared XVideo provide the storage/ownership boundary.
+No raw client map, new master or public ABI is introduced. Exact source
+URLs/hashes/functions and integer/lifetime adaptations are in the OpenChrome
+design and UPSTREAM/PATCHES 42. Original DDX attribute callback errors are
+propagated; failed submissions retain DIX/BO/client/quarantine state.
+
+Canonical actual-ID K8M800/PM800 at both desktop depths exercise overlay/hide,
+attributes, SAREA and original plane words, with repeated generations,
+OOM/identity/stale/bounds refusal and failure retention. The model supplies
+HQV status, not decoded pixels or overlay rasterization. Separate literal
+normal/Pro packet tests preserve all field/progressive, triple-buffer and
+deblock behavior. The full application/Xlib/DRI/drawable bridge, remaining
+low-level services, MPEG data path, rotation, whole hang recovery, positive
+H6 and live-context DOS remain incomplete. No hardware tier is promoted.
+
+The continuation also retains whole original descriptor setup/release and
+matrix-loading helpers. Descriptor records come from the actual adaptor,
+with per-request owned names and complete allocation-failure cleanup;
+normal/Pro matrix loading uses the same encoder's private context and
+original loaded flags. These change no master, file, map or module policy.
+See OpenChrome PATCHES 42 for the exact functions and literal/OOM oracles.
+
+## Part 5: retained native decoder matrices
+
+Actual native XvMC contexts now retain the original four quantizer tables
+between synchronous frames. Whole pinned 0.6.0 defaults/load functions and
+the unchanged normal/Pro BeginPicture encoders supply their contents and
+packet behavior. An explicit typed-context load changes CPU state only;
+the next frame rehydrates its temporary encoder and invalidates the original
+luma loaded flags after decoder ownership was relinquished. Inline updates
+and target metadata publish after the shared final client/VT/owner check.
+Late authority refusal retains old context state even when the real module
+has already completed the new batch. Failed waits/submissions retain the
+existing quarantine and backing. No module/master/file/map policy changes.
+
+Source contracts and hashes are OpenChrome PATCHES 43 / UPSTREAM and
+openchrome-ddx-port.md Part 5. Canonical K8M800/PM800 16/32-bpp fixtures
+check selective loads, actual module words, context alternation, child-held
+parent state, name reuse, VT persistence and allocation/authority/transport
+refusal. The full application/Xlib/DRI/drawable bridge and decoded pixels
+are still incomplete. Rotation, complete hung-device recovery, positive H6
+and live-context DOS handback remain independent implementation gaps.
+
+## Part 6: frontend CPU publication after owner checks
+
+The actual native palette, blend association, attributes and presentation
+adapters now stage inline CPU metadata until the shared final client/VT/
+owner/fault check passes. Mixed typed children borrow one original context
+under the same resource exclusion through commit. The whole original 0.6.0
+frontend functions, normal/Pro packet encoders, actual master and module
+remain unchanged. Host fixtures inject final authority refusal after real
+module/overlay completion and check retained metadata, backing and retry;
+they do not roll back completed hardware/SAREA effects or supply recovery.
+Source URL/hash and the platform adaptation are OpenChrome PATCHES 44 and
+openchrome-ddx-port.md Part 6. No module/master/file/map or public ABI change.
+The full application frontend and rotation/hang/H6/live-context DOS paths
+remain incomplete.
+
+## Part 7: media application ownership
+
+The same master serves a copied native application channel under the
+existing authenticated logical DRM file. Each file owns its DIX identity
+and local names. Original XvMC discovery/lifecycle handlers, decoder
+functions and video callbacks supply the work. Only staged records/payloads
+cross the boundary; private creation replies and device maps stay private.
+Failed retirement retains client/resources and blocks display teardown
+before resident/VGA changes. Window presentation consumes the actual shared
+drawable's locked clip snapshot; fullscreen lease authority is captured at
+OPEN. A media-only OPEN claims no Mesa planes/heap; requests still hold the
+ordinary fbdev presenter. Normal clients retain their original reservation.
+
+Fragmentation exposed the DRI1 allocator's missing leading alignment gap.
+The complete generated allocator now reserves it before publishing the
+logical interval. Last-session close returns the original video cache
+through complete StopVideo/destruction, retaining failed BOs and remembering
+successful frees. This is allocation/lifetime glue, with no new registers,
+master, module ioctl policy, hardware identity or device algorithm.
+
+OpenChrome PATCHES 45 and its Part 7 design record sources, hashes, ABI/API
+changes and evidence. The pinned constructor/server and allocator sources
+were rechecked through GitHub against
+[DRM primary ownership](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication)
+and the [DDX lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt).
+The complete original Xlib/DRI client-library lifecycle, remaining whole
+low-level services, MPEG decoded pixels, rotation, hang recovery, positive
+H6 and live-context DOS remain incomplete; admission tiers are unchanged.
+
+## Part 8: original client lifetime on the existing master
+
+The whole original OpenChrome 0.6.0 normal/Pro client compositions now include
+viaXvMC.c, xf86dri.c, driDrawable.c and both complete low-level libraries.
+Their actual constructors/destructors serve copied application contexts and
+children. Private Xlib/DRI request bytes borrow this same authenticated
+master/context and exact live kernel aliases; they create no second device,
+master or application hardware mapping. Original low-level timestamp/Pro
+scale storage uses the complete DDX BO allocator with real registry claims.
+Original parent references retain library state after name deletion, and
+the existing pre-unlink guard retains failed retirement stages and backing.
+Native operation/CPU-publication guards remain unchanged.
+
+Exact sources, hashes, platform adaptations, rotation source evidence and
+host qualification boundaries are in openchrome-ddx-port.md Part 8 and
+OpenChrome UPSTREAM/PATCHES 46. The full client/lifetime source work is
+distinct from physical MPEG/overlay qualification. Rotation is closed for
+this lane by the directive's source-finding rule, without a local device
+implementation or a runtime-support claim. Parallel lanes own H6, hang
+recovery and live-context DOS; no module/master ioctl policy changes here.
+
+## Part 9: XF86DRI connection files on the master transport (2026-12-21)
+
+Review r1 finding 4 (`build/codex/evidence/chromefin-review-r1.md`) routes
+the original client's XF86DRI requests through the compiled X.Org 1.7.7
+`dri.c` functions (openchrome-ddx-port.md Part 9). The master transport
+(`via_drm/ddx.c`) therefore serves several files with the Linux v6.1.100
+core rules (pinned `third_party/linux-drm-6.1.100`; `drm_context.c` and
+`drm_vm.c` from the stable tree, hashes in OpenChrome UPSTREAM
+`chromefin_part9_review`):
+
+| Linux v6.1.100 | Transport |
+| --- | --- |
+| `drm_file_alloc` + `drm_master_open` (`drm_file.c` 162-163, `drm_auth.c` 165-185, 333-352) | The first file opened while no master exists is the master and is authenticated; every other file starts unauthenticated. |
+| `drm_getmagic` (`drm_auth.c` 94-112) | The lowest free magic names the file once; the name stays reserved until the file closes. |
+| `drm_authmagic` (`drm_auth.c` 114-131), `AUTH_MAGIC` `DRM_MASTER` | Only the master authenticates; a magic authenticates once (`-EINVAL` after). |
+| `drm_ioctl_permit` (`drm_ioctl.c` 531-552) with `drm_ioctls[]` (571-644) | `transport_flags`/`transport_permit` for the core ioctls served: `ADD_CTX` `DRM_AUTH\|DRM_ROOT_ONLY`, `RM_CTX`/`MOD_CTX`/`ADD_MAP`/`CONTROL` `DRM_AUTH\|DRM_MASTER\|DRM_ROOT_ONLY`, `IRQ_BUSID` `DRM_MASTER\|DRM_ROOT_ONLY`, `LOCK`/`UNLOCK`/`GET_CTX`/`RES_CTX`/`RM_MAP` `DRM_AUTH`. `CAP_SYS_ADMIN` is the display owner's master file alone. |
+| `via_ioctls[]` flags | `uc_via_ioctl_permit` (`module.c`) applies the module's own table to transport files. |
+| `drm_legacy_addctx`/`drm_legacy_rmctx` (`drm_context.c` 366-519) | The first context is the owner's; every further context (`DRICreateContext` for an XF86DRI client) comes from `uc_via_context_add`, tagged to its file, and is removed by `RM_CTX` or `uc_via_context_remove`. |
+| `drm_file_free` (`drm_file.c` 278-281): `drm_legacy_ctxbitmap_flush`, `drm_master_release` | Closing a file removes its further contexts first, then its magic; a closing master drops the master. A context the module cannot remove keeps the file open. The owner context's file stays open until its context is removed (`-EBUSY`). |
+| `drm_mmap_locked` (`drm_vm.c` 534) | A mapping needs an authenticated file. |
+
+`stats.contexts` counts further contexts; every unbind requires it at zero.
+`tests/host/openchrome_master_transport_test.c` (authentication and
+contexts) and `tests/host/openchrome_platform_test.c` (the real
+`via_platform.c` with the real module, master and transport: bind, both
+files, magic, refused client `AUTH_MAGIC`/`ADD_CTX`, owner and further
+context, DMA allocation and free with wrong generation and size, close
+order, stale and real unbind, two cycles) cover these rules.

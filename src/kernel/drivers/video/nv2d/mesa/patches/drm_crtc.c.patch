@@ -1,0 +1,334 @@
+--- a/drivers/gpu/drm/drm_crtc.c
++++ b/drivers/gpu/drm/drm_crtc.c
+@@ -240,6 +240,8 @@
+ 	mutex_unlock(&dev->mode_config.idr_mutex);
+ 	if (ret == -EAGAIN)
+ 		goto again;
++	if (ret)
++		return ret;
+ 
+ 	obj->id = new_id;
+ 	obj->type = obj_type;
+@@ -378,7 +380,8 @@
+ 	crtc->funcs = funcs;
+ 
+ 	mutex_lock(&dev->mode_config.mutex);
+-	drm_mode_object_get(dev, &crtc->base, DRM_MODE_OBJECT_CRTC);
++	if (drm_mode_object_get(dev, &crtc->base, DRM_MODE_OBJECT_CRTC))
++		dev->kms_init_error = -ENOMEM;
+ 
+ 	list_add_tail(&crtc->head, &dev->mode_config.crtc_list);
+ 	dev->mode_config.num_crtc++;
+@@ -468,7 +471,8 @@
+ 
+ 	connector->dev = dev;
+ 	connector->funcs = funcs;
+-	drm_mode_object_get(dev, &connector->base, DRM_MODE_OBJECT_CONNECTOR);
++	if (drm_mode_object_get(dev, &connector->base, DRM_MODE_OBJECT_CONNECTOR))
++		dev->kms_init_error = -ENOMEM;
+ 	connector->connector_type = connector_type;
+ 	connector->connector_type_id =
+ 		++drm_connector_enum_list[connector_type].count; /* TODO */
+@@ -532,7 +536,8 @@
+ 
+ 	encoder->dev = dev;
+ 
+-	drm_mode_object_get(dev, &encoder->base, DRM_MODE_OBJECT_ENCODER);
++	if (drm_mode_object_get(dev, &encoder->base, DRM_MODE_OBJECT_ENCODER))
++		dev->kms_init_error = -ENOMEM;
+ 	encoder->encoder_type = encoder_type;
+ 	encoder->funcs = funcs;
+ 
+@@ -563,7 +568,10 @@
+ 	mutex_lock(&dev->mode_config.mutex);
+ 
+ 	plane->dev = dev;
+-	drm_mode_object_get(dev, &plane->base, DRM_MODE_OBJECT_PLANE);
++	if (drm_mode_object_get(dev, &plane->base, DRM_MODE_OBJECT_PLANE)) {
++		mutex_unlock(&dev->mode_config.mutex);
++		return -ENOMEM;
++	}
+ 	plane->funcs = funcs;
+ 	plane->format_types = kmalloc(sizeof(uint32_t) * format_count,
+ 				      GFP_KERNEL);
+@@ -631,7 +639,10 @@
+ 	if (!nmode)
+ 		return NULL;
+ 
+-	drm_mode_object_get(dev, &nmode->base, DRM_MODE_OBJECT_MODE);
++	if (drm_mode_object_get(dev, &nmode->base, DRM_MODE_OBJECT_MODE)) {
++		kfree(nmode);
++		return NULL;
++	}
+ 	return nmode;
+ }
+ EXPORT_SYMBOL(drm_mode_create);
+@@ -666,13 +677,18 @@
+ 	edid = drm_property_create(dev, DRM_MODE_PROP_BLOB |
+ 				   DRM_MODE_PROP_IMMUTABLE,
+ 				   "EDID", 0);
++	if (!edid)
++		return -ENOMEM;
+ 	dev->mode_config.edid_property = edid;
+ 
+ 	dpms = drm_property_create(dev, DRM_MODE_PROP_ENUM,
+ 				   "DPMS", ARRAY_SIZE(drm_dpms_enum_list));
++	if (!dpms)
++		return -ENOMEM;
+ 	for (i = 0; i < ARRAY_SIZE(drm_dpms_enum_list); i++)
+-		drm_property_add_enum(dpms, i, drm_dpms_enum_list[i].type,
+-				      drm_dpms_enum_list[i].name);
++		if (drm_property_add_enum(dpms, i, drm_dpms_enum_list[i].type,
++				      drm_dpms_enum_list[i].name))
++			return -ENOMEM;
+ 	dev->mode_config.dpms_property = dpms;
+ 
+ 	return 0;
+@@ -697,10 +713,13 @@
+ 		drm_property_create(dev, DRM_MODE_PROP_ENUM,
+ 				    "select subconnector",
+ 				    ARRAY_SIZE(drm_dvi_i_select_enum_list));
++	if (!dvi_i_selector)
++		return -ENOMEM;
+ 	for (i = 0; i < ARRAY_SIZE(drm_dvi_i_select_enum_list); i++)
+-		drm_property_add_enum(dvi_i_selector, i,
++		if (drm_property_add_enum(dvi_i_selector, i,
+ 				      drm_dvi_i_select_enum_list[i].type,
+-				      drm_dvi_i_select_enum_list[i].name);
++				      drm_dvi_i_select_enum_list[i].name))
++			return -ENOMEM;
+ 	dev->mode_config.dvi_i_select_subconnector_property = dvi_i_selector;
+ 
+ 	dvi_i_subconnector =
+@@ -708,10 +727,13 @@
+ 				    DRM_MODE_PROP_IMMUTABLE,
+ 				    "subconnector",
+ 				    ARRAY_SIZE(drm_dvi_i_subconnector_enum_list));
++	if (!dvi_i_subconnector)
++		return -ENOMEM;
+ 	for (i = 0; i < ARRAY_SIZE(drm_dvi_i_subconnector_enum_list); i++)
+-		drm_property_add_enum(dvi_i_subconnector, i,
++		if (drm_property_add_enum(dvi_i_subconnector, i,
+ 				      drm_dvi_i_subconnector_enum_list[i].type,
+-				      drm_dvi_i_subconnector_enum_list[i].name);
++				      drm_dvi_i_subconnector_enum_list[i].name))
++			return -ENOMEM;
+ 	dev->mode_config.dvi_i_subconnector_property = dvi_i_subconnector;
+ 
+ 	return 0;
+@@ -745,20 +767,26 @@
+ 	tv_selector = drm_property_create(dev, DRM_MODE_PROP_ENUM,
+ 					  "select subconnector",
+ 					  ARRAY_SIZE(drm_tv_select_enum_list));
++	if (!tv_selector)
++		return -ENOMEM;
+ 	for (i = 0; i < ARRAY_SIZE(drm_tv_select_enum_list); i++)
+-		drm_property_add_enum(tv_selector, i,
++		if (drm_property_add_enum(tv_selector, i,
+ 				      drm_tv_select_enum_list[i].type,
+-				      drm_tv_select_enum_list[i].name);
++				      drm_tv_select_enum_list[i].name))
++			return -ENOMEM;
+ 	dev->mode_config.tv_select_subconnector_property = tv_selector;
+ 
+ 	tv_subconnector =
+ 		drm_property_create(dev, DRM_MODE_PROP_ENUM |
+ 				    DRM_MODE_PROP_IMMUTABLE, "subconnector",
+ 				    ARRAY_SIZE(drm_tv_subconnector_enum_list));
++	if (!tv_subconnector)
++		return -ENOMEM;
+ 	for (i = 0; i < ARRAY_SIZE(drm_tv_subconnector_enum_list); i++)
+-		drm_property_add_enum(tv_subconnector, i,
++		if (drm_property_add_enum(tv_subconnector, i,
+ 				      drm_tv_subconnector_enum_list[i].type,
+-				      drm_tv_subconnector_enum_list[i].name);
++				      drm_tv_subconnector_enum_list[i].name))
++			return -ENOMEM;
+ 	dev->mode_config.tv_subconnector_property = tv_subconnector;
+ 
+ 	/*
+@@ -767,67 +795,90 @@
+ 	dev->mode_config.tv_left_margin_property =
+ 		drm_property_create(dev, DRM_MODE_PROP_RANGE,
+ 				    "left margin", 2);
++	if (!dev->mode_config.tv_left_margin_property)
++		return -ENOMEM;
+ 	dev->mode_config.tv_left_margin_property->values[0] = 0;
+ 	dev->mode_config.tv_left_margin_property->values[1] = 100;
+ 
+ 	dev->mode_config.tv_right_margin_property =
+ 		drm_property_create(dev, DRM_MODE_PROP_RANGE,
+ 				    "right margin", 2);
++	if (!dev->mode_config.tv_right_margin_property)
++		return -ENOMEM;
+ 	dev->mode_config.tv_right_margin_property->values[0] = 0;
+ 	dev->mode_config.tv_right_margin_property->values[1] = 100;
+ 
+ 	dev->mode_config.tv_top_margin_property =
+ 		drm_property_create(dev, DRM_MODE_PROP_RANGE,
+ 				    "top margin", 2);
++	if (!dev->mode_config.tv_top_margin_property)
++		return -ENOMEM;
+ 	dev->mode_config.tv_top_margin_property->values[0] = 0;
+ 	dev->mode_config.tv_top_margin_property->values[1] = 100;
+ 
+ 	dev->mode_config.tv_bottom_margin_property =
+ 		drm_property_create(dev, DRM_MODE_PROP_RANGE,
+ 				    "bottom margin", 2);
++	if (!dev->mode_config.tv_bottom_margin_property)
++		return -ENOMEM;
+ 	dev->mode_config.tv_bottom_margin_property->values[0] = 0;
+ 	dev->mode_config.tv_bottom_margin_property->values[1] = 100;
+ 
+ 	dev->mode_config.tv_mode_property =
+ 		drm_property_create(dev, DRM_MODE_PROP_ENUM,
+ 				    "mode", num_modes);
++	if (!dev->mode_config.tv_mode_property)
++		return -ENOMEM;
+ 	for (i = 0; i < num_modes; i++)
+-		drm_property_add_enum(dev->mode_config.tv_mode_property, i,
+-				      i, modes[i]);
++		if (drm_property_add_enum(dev->mode_config.tv_mode_property, i,
++				      i, modes[i]))
++			return -ENOMEM;
+ 
+ 	dev->mode_config.tv_brightness_property =
+ 		drm_property_create(dev, DRM_MODE_PROP_RANGE,
+ 				    "brightness", 2);
++	if (!dev->mode_config.tv_brightness_property)
++		return -ENOMEM;
+ 	dev->mode_config.tv_brightness_property->values[0] = 0;
+ 	dev->mode_config.tv_brightness_property->values[1] = 100;
+ 
+ 	dev->mode_config.tv_contrast_property =
+ 		drm_property_create(dev, DRM_MODE_PROP_RANGE,
+ 				    "contrast", 2);
++	if (!dev->mode_config.tv_contrast_property)
++		return -ENOMEM;
+ 	dev->mode_config.tv_contrast_property->values[0] = 0;
+ 	dev->mode_config.tv_contrast_property->values[1] = 100;
+ 
+ 	dev->mode_config.tv_flicker_reduction_property =
+ 		drm_property_create(dev, DRM_MODE_PROP_RANGE,
+ 				    "flicker reduction", 2);
++	if (!dev->mode_config.tv_flicker_reduction_property)
++		return -ENOMEM;
+ 	dev->mode_config.tv_flicker_reduction_property->values[0] = 0;
+ 	dev->mode_config.tv_flicker_reduction_property->values[1] = 100;
+ 
+ 	dev->mode_config.tv_overscan_property =
+ 		drm_property_create(dev, DRM_MODE_PROP_RANGE,
+ 				    "overscan", 2);
++	if (!dev->mode_config.tv_overscan_property)
++		return -ENOMEM;
+ 	dev->mode_config.tv_overscan_property->values[0] = 0;
+ 	dev->mode_config.tv_overscan_property->values[1] = 100;
+ 
+ 	dev->mode_config.tv_saturation_property =
+ 		drm_property_create(dev, DRM_MODE_PROP_RANGE,
+ 				    "saturation", 2);
++	if (!dev->mode_config.tv_saturation_property)
++		return -ENOMEM;
+ 	dev->mode_config.tv_saturation_property->values[0] = 0;
+ 	dev->mode_config.tv_saturation_property->values[1] = 100;
+ 
+ 	dev->mode_config.tv_hue_property =
+ 		drm_property_create(dev, DRM_MODE_PROP_RANGE,
+ 				    "hue", 2);
++	if (!dev->mode_config.tv_hue_property)
++		return -ENOMEM;
+ 	dev->mode_config.tv_hue_property->values[0] = 0;
+ 	dev->mode_config.tv_hue_property->values[1] = 100;
+ 
+@@ -853,10 +904,13 @@
+ 	scaling_mode =
+ 		drm_property_create(dev, DRM_MODE_PROP_ENUM, "scaling mode",
+ 				    ARRAY_SIZE(drm_scaling_mode_enum_list));
++	if (!scaling_mode)
++		return -ENOMEM;
+ 	for (i = 0; i < ARRAY_SIZE(drm_scaling_mode_enum_list); i++)
+-		drm_property_add_enum(scaling_mode, i,
++		if (drm_property_add_enum(scaling_mode, i,
+ 				      drm_scaling_mode_enum_list[i].type,
+-				      drm_scaling_mode_enum_list[i].name);
++				      drm_scaling_mode_enum_list[i].name))
++			return -ENOMEM;
+ 
+ 	dev->mode_config.scaling_mode_property = scaling_mode;
+ 
+@@ -882,10 +936,13 @@
+ 	dithering_mode =
+ 		drm_property_create(dev, DRM_MODE_PROP_ENUM, "dithering",
+ 				    ARRAY_SIZE(drm_dithering_mode_enum_list));
++	if (!dithering_mode)
++		return -ENOMEM;
+ 	for (i = 0; i < ARRAY_SIZE(drm_dithering_mode_enum_list); i++)
+-		drm_property_add_enum(dithering_mode, i,
++		if (drm_property_add_enum(dithering_mode, i,
+ 				      drm_dithering_mode_enum_list[i].type,
+-				      drm_dithering_mode_enum_list[i].name);
++				      drm_dithering_mode_enum_list[i].name))
++			return -ENOMEM;
+ 	dev->mode_config.dithering_mode_property = dithering_mode;
+ 
+ 	return 0;
+@@ -912,10 +969,13 @@
+ 				    DRM_MODE_PROP_IMMUTABLE,
+ 				    "dirty",
+ 				    ARRAY_SIZE(drm_dirty_info_enum_list));
++	if (!dirty_info)
++		return -ENOMEM;
+ 	for (i = 0; i < ARRAY_SIZE(drm_dirty_info_enum_list); i++)
+-		drm_property_add_enum(dirty_info, i,
++		if (drm_property_add_enum(dirty_info, i,
+ 				      drm_dirty_info_enum_list[i].type,
+-				      drm_dirty_info_enum_list[i].name);
++				      drm_dirty_info_enum_list[i].name))
++			return -ENOMEM;
+ 	dev->mode_config.dirty_info_property = dirty_info;
+ 
+ 	return 0;
+@@ -946,7 +1006,7 @@
+ 	idr_init(&dev->mode_config.crtc_idr);
+ 
+ 	mutex_lock(&dev->mode_config.mutex);
+-	drm_mode_create_standard_connector_properties(dev);
++	dev->kms_init_error = drm_mode_create_standard_connector_properties(dev);
+ 	mutex_unlock(&dev->mode_config.mutex);
+ 
+ 	/* Just to be sure */
+@@ -2599,7 +2659,10 @@
+ 			goto fail;
+ 	}
+ 
+-	drm_mode_object_get(dev, &property->base, DRM_MODE_OBJECT_PROPERTY);
++	if (drm_mode_object_get(dev, &property->base, DRM_MODE_OBJECT_PROPERTY)) {
++		kfree(property->values);
++		goto fail;
++	}
+ 	property->flags = flags;
+ 	property->num_values = num_values;
+ 	INIT_LIST_HEAD(&property->enum_blob_list);
+@@ -2841,7 +2904,10 @@
+ 
+ 	memcpy(blob->data, data, length);
+ 
+-	drm_mode_object_get(dev, &blob->base, DRM_MODE_OBJECT_BLOB);
++	if (drm_mode_object_get(dev, &blob->base, DRM_MODE_OBJECT_BLOB)) {
++		kfree(blob);
++		return NULL;
++	}
+ 
+ 	list_add_tail(&blob->head, &dev->mode_config.property_blob_list);
+ 	return blob;
+@@ -2909,6 +2975,10 @@
+ 	connector->edid_blob_ptr = drm_property_create_blob(connector->dev,
+ 							    size, edid);
+ 
++	if (!connector->edid_blob_ptr) {
++		drm_connector_property_set_value(connector, dev->mode_config.edid_property, 0);
++		return -ENOMEM;
++	}
+ 	ret = drm_connector_property_set_value(connector,
+ 					       dev->mode_config.edid_property,
+ 					       connector->edid_blob_ptr->base.id);

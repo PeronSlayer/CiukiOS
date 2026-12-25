@@ -2,6 +2,13 @@ import os, json, struct, subprocess, hashlib, shutil
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[3]
 OUT=ROOT/"build/host/win16/apps"
+def owned_run(*args, **kwargs):
+    """Use runner ownership when imported for an in-process fixture build."""
+    import sys
+    lifetime = sys.modules.get('runner_lifetime') or sys.modules.get('scripts.test.runner_lifetime')
+    return (lifetime.run if lifetime is not None else subprocess.run)(*args, **kwargs)
+
+
 def env():
     OUT.mkdir(parents=True,exist_ok=True)
     return dict(os.environ,TMPDIR=str(OUT))
@@ -39,7 +46,7 @@ def watcom():
     if archive is None:
         return None
     tools.mkdir(parents=True, exist_ok=True)
-    subprocess.run(['nice', '-n', '19', 'unzip', '-q', '-o', str(archive), 'binl/wcc', 'binl/wcl', 'binl/wlink',
+    owned_run(['nice', '-n', '19', 'unzip', '-q', '-o', str(archive), 'binl/wcc', 'binl/wcl', 'binl/wlink',
                     'binl/wrc', 'binl/*.lnk', 'h/*', 'lib286/*', '-x', 'h/os2/*', 'h/nt/*', 'h/os21x/*',
                     'lib286/os2/*'], cwd=tools, check=True, timeout=300)
     for tool in (tools / 'binl').iterdir():
@@ -58,11 +65,14 @@ def build_app(tools, name, libs=(), rc=None):
     exe = out / f'{name}.exe'
     environment = dict(env(), WATCOM=str(tools), INCLUDE=f"{tools / 'h'}:{tools / 'h/win'}",
                        PATH=f"{tools / 'binl'}:{os.environ['PATH']}")
-    subprocess.run(['nice', '-n', '19', str(tools / 'binl/wcl'), '-q', '-bt=windows', '-l=windows', '-ms', '-0', '-zW',
-                    f'-i={APPS}', f'-fe={exe}', str(APPS / f'{name}.c'), *libs], cwd=out, env=environment,
+    # wlink writes the output name it is given into the NE's non-resident name table (the module
+    # description): a relative name (wcl runs in OUT) keeps the image, and ne_sha256, the same in every
+    # worktree; an absolute path made the digest depend on where the tree lives (fx-integfix11).
+    owned_run(['nice', '-n', '19', str(tools / 'binl/wcl'), '-q', '-bt=windows', '-l=windows', '-ms', '-0', '-zW',
+                    f'-i={APPS}', f'-fe={exe.name}', str(APPS / f'{name}.c'), *libs], cwd=out, env=environment,
                    check=True, timeout=120)
     if rc:
-        subprocess.run(['nice', '-n', '19', str(tools / 'binl/wrc'), '-q', '-bt=windows', f'-i={APPS}',
+        owned_run(['nice', '-n', '19', str(tools / 'binl/wrc'), '-q', '-bt=windows', f'-i={APPS}',
                         f"-i={tools / 'h/win'}", str(APPS / rc), str(exe)], cwd=out, env=environment,
                        check=True, timeout=120)
     return exe
@@ -121,7 +131,7 @@ def watcom386():
     if archive is None:
         return None
     tools.mkdir(parents=True, exist_ok=True)
-    subprocess.run(['nice', '-n', '19', 'unzip', '-q', '-o', str(archive), 'binl/wcc386', 'binl/wlink', 'binl/wbind',
+    owned_run(['nice', '-n', '19', 'unzip', '-q', '-o', str(archive), 'binl/wcc386', 'binl/wlink', 'binl/wbind',
                     'binl/wrc', 'binl/*.lnk', 'h/*', 'lib386/win/*', 'binw/win386.ext', 'binw/w386dll.ext',
                     'samples/win/generic/*', 'samples/dll/*',
                     '-x', 'h/os2/*', 'h/nt/*', 'h/os21x/*'], cwd=tools, check=True, timeout=300)
@@ -141,7 +151,7 @@ def build_win386(tools):
                        PATH=f"{tools / 'binl'}:{os.environ['PATH']}")
     generic = tools / 'samples/win/generic'
     def run(*command):
-        subprocess.run(['nice', '-n', '19', *map(str, command)], cwd=out, env=environment, check=True, timeout=120)
+        owned_run(['nice', '-n', '19', *map(str, command)], cwd=out, env=environment, check=True, timeout=120)
     run(tools / 'binl/wcc386', '-q', '-zW', '-bt=windows', f'-i={APPS}', APPS / 'w386demo.c', '-fo=w386demo.obj')
     run(tools / 'binl/wlink', 'op', 'q', 'system', 'win386', 'file', 'w386demo.obj', 'name', 'w386demo.rex')
     run(tools / 'binl/wbind', 'w386demo', '-q', '-n', '-s', tools / 'binw/win386.ext')
@@ -163,21 +173,21 @@ def build_thunk_dll(tools):
     if not wasm.exists():
         archive = installer()
         if archive is not None:
-            subprocess.run(['nice', '-n', '19', 'unzip', '-q', '-o', str(archive), 'binl/wasm'], cwd=tools,
+            owned_run(['nice', '-n', '19', 'unzip', '-q', '-o', str(archive), 'binl/wasm'], cwd=tools,
                            check=True, timeout=300)
         wasm.chmod(0o755)
     out = OUT / 'apps'
     out.mkdir(parents=True, exist_ok=True)
     environment = dict(env(), WATCOM=str(tools), PATH=f"{tools / 'binl'}:{os.environ['PATH']}")
     obj, dll = out / 'thkdll16.obj', out / 'THKDLL16.DLL'
-    subprocess.run(['nice', '-n', '19', str(wasm), '-q', f'-fo={obj}', str(APPS / 'thkdll16.asm')], cwd=out,
+    owned_run(['nice', '-n', '19', str(wasm), '-q', f'-fo={obj}', str(APPS / 'thkdll16.asm')], cwd=out,
                    env=environment, check=True, timeout=120)
     directives = out / 'thkdll16.lnk'
     directives.write_text('format windows dll\nname ' + str(dll) + '\nfile ' + str(obj) + '\n'
                           'option quiet\noption caseexact\n'
                           'export DllEntryPoint, ThkAdd, ThkNeg, ThkConnected, ThkLs, THK_THUNKDATA16, THK_THUNKDATA16LS\n'
                           'import ThunkConnect16 KERNEL.651\nimport C16ThkSL01 KERNEL.631\n')
-    subprocess.run(['nice', '-n', '19', str(tools / 'binl/wlink'), f'@{directives}'], cwd=out, env=environment,
+    owned_run(['nice', '-n', '19', str(tools / 'binl/wlink'), f'@{directives}'], cwd=out, env=environment,
                    check=True, timeout=120)
     image = bytearray(dll.read_bytes())
     ne = struct.unpack_from('<I', image, 0x3c)[0]
@@ -200,7 +210,7 @@ def build_win386_dll(tools16, tools386):
     def run(tools, *command):
         environment = dict(env(), WATCOM=str(tools), INCLUDE=f"{tools / 'h'}:{tools / 'h/win'}",
                            PATH=f"{tools / 'binl'}:{os.environ['PATH']}")
-        subprocess.run(['nice', '-n', '19', *map(str, command)], cwd=out, env=environment, check=True, timeout=120)
+        owned_run(['nice', '-n', '19', *map(str, command)], cwd=out, env=environment, check=True, timeout=120)
     run(tools16, tools16 / 'binl/wcc', '-q', '-mc', '-zu', '-bd', '-zc', '-bt=windows', sample / 'dll16.c', '-fo=dll16.obj')
     run(tools16, tools16 / 'binl/wlink', 'op', 'q', 'system', 'windows', 'dll', 'initinstance', 'memory', 'file', 'dll16.obj',
         'option', 'oneautodata', 'option', 'heapsize=32K', 'libfile', tools16 / 'lib286/win/libentry.obj',

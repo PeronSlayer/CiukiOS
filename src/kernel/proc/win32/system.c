@@ -6,6 +6,7 @@
 #include <ciuki/security.h>
 #include <ciuki/security_device.h>
 extern int joystick_control(struct ciuki_joystick_control *) __attribute__((weak));
+extern void gameport_demand(void) __attribute__((weak));
 extern int joystick_identity_query(struct ciuki_joystick_identity *) __attribute__((weak));
 extern int joystick_hid_query(uint32_t, void *) __attribute__((weak));
 extern int joystick_settings_select(struct process *) __attribute__((weak));
@@ -138,12 +139,163 @@ static void exit_threads(struct proc_thread *t, struct ciuki_w32_system_args *a)
          t->process->pid, t->tid, terminated, a->extra, (uint32_t)(w32_now() - start));
 }
 extern int usb_force_control(struct process *, struct ciuki_force_control *) __attribute__((weak));
+/* fx-safedisc round 8 (M1): Windows NT's KERNEL32 WriteProcessMemory makes
+ * the destination PAGE_EXECUTE_READWRITE when its first region is committed
+ * PAGE_EXECUTE or PAGE_EXECUTE_READ, writes with NtWriteVirtualMemory and
+ * restores the protection (ReactOS dll/win32/kernel32/client/proc.c, Wine
+ * dlls/kernelbase/memory.c). An NT-version process gets that result from the
+ * kernel without the window: the bytes of that first region are written
+ * through private frames whose PTEs keep the protection (uaddr.h
+ * ua_pin_private). Returns those bytes, 0 for the ordinary path. A guard
+ * page keeps the ordinary refusal. */
+static uint32_t nt_exec_span(const struct uaddr *u, uint32_t address, uint32_t bytes)
+{
+  struct ciuki_w32_memory_info m;
+  if (w32_vm_query(u, address, &m) || m.state != W32_MEM_COMMIT) return 0;
+  uint32_t protect = m.protect & ~W32_PAGE_NOCACHE;
+  if (protect != W32_PAGE_EXECUTE && protect != W32_PAGE_EXECUTE_READ) return 0;
+  uint32_t left = m.base + m.region_size - address;
+  return left < bytes ? left : bytes;
+}
+/* Stores TAKE bytes at destination offset OFFSET: below OWN through the
+ * private pin, above it through the ordinary write pin's user mapping. */
+static int nt_store(struct uaddr *u, const struct ua_pin *own_pin, uint32_t own, uint32_t base,
+  uint32_t offset, const uint8_t *buffer, uint32_t take)
+{
+  uint32_t first = offset < own ? (own - offset < take ? own - offset : take) : 0;
+  if (first && ua_pin_store(u, own_pin, base + offset, buffer, first)) return -EFAULT;
+  if (take > first && copy_to_user(base + offset + first, buffer + first, take - first)) return -EFAULT;
+  return 0;
+}
+
+/* fx-w32user: W32_S_HANDLES (w32_core.h). Wine 10.0 server/handle.c
+ * enum_handles reports, per handle, the owner, the handle value, the type,
+ * the access and OBJ_INHERIT; the kernel object address stays out, as
+ * Wine leaves Object 0. Rows are gathered with interrupts off, at most a
+ * batch at a time, and copied out with them on: a table that changes
+ * between batches gives the rows of the moment each batch was read. A
+ * process being torn down (closing) has no table to report. */
+#define W32_HANDLE_BATCH 16u
+/* Slots scanned with interrupts off per batch, rows or not (review
+ * rv-w32user finding 3): a count-only call or a full array still ends a
+ * batch after this many slots. */
+#define W32_HANDLE_SCAN 256u
+/* Review rv-w32user finding 1 (user-security-kernel.md): the rows of a
+ * process are reported only where security_query_process would answer for
+ * it: SYSTEM sees every process; nobody else sees SYSTEM's; an
+ * administrator sees every other user's; any other caller only its own
+ * user's processes in its own session. Plain field reads: safe with
+ * interrupts off. */
+bool w32_handles_visible(const struct process *caller, const struct process *target) {
+  const struct ciuki_credential *a = security_credential(caller), *b = security_credential(target);
+  if (!a || !b) return false;
+  if (security_system(caller)) return true;
+  if (security_system(target)) return false;
+  return security_admin(caller) || (a->uid == b->uid && a->session_id == b->session_id);
+}
+static void handles_call(struct proc_thread *t, struct ciuki_w32_system_args *a) {
+  struct ciuki_w32_handle_entry batch[W32_HANDLE_BATCH];
+  uint32_t total = 0, written = 0;
+  if (!security_process_live(t->process)) { a->error = 5; return; }
+  for (unsigned i = 0; i < CIUKI_PROCESS_MAX; i++) {
+    unsigned slot = 0;
+    while (slot < 64u * 64u) {
+      unsigned n = 0;
+      uint32_t irq = irq_save();
+      struct process *p = proc_at_slot(i);
+      struct w32_process *w = p ? p->w32 : 0;
+      /* An unpublished process (still being created) is not reported
+       * (review rv-w32user finding 2; w32_core.h "published"). */
+      if (!w || w->closing || !p->published || !w32_handles_visible(t->process, p)) slot = 64u * 64u;
+      for (unsigned scanned = 0; slot < 64u * 64u && n < W32_HANDLE_BATCH && scanned < W32_HANDLE_SCAN;
+           slot++, scanned++) {
+        const struct w32_handle_entry *chunk = w->chunks[slot / 64u];
+        if (!chunk) { slot |= 63u; continue; }
+        const struct w32_handle_entry *e = &chunk[slot % 64u];
+        if (!e->object) continue;
+        if (written + n < a->extra)   /* handle value: objects.c handle_value */
+          batch[n++] = (struct ciuki_w32_handle_entry){.pid = p->pid, .handle = (slot + 1u) << 2,
+              .type = e->object->type, .access = e->access, .attributes = e->inherit ? 2u : 0u};
+        total++;
+      }
+      irq_restore(irq);
+      if (n && copy_to_user(a->low + written * (uint32_t)sizeof(batch[0]), batch, n * sizeof(batch[0]))) {
+        a->error = 998;
+        return;
+      }
+      written += n;
+    }
+  }
+  a->value = written;
+  a->result = total;
+}
+
 uint32_t w32_system_call(struct proc_thread *t,
                          struct ciuki_w32_system_args *a) {
-  if (a->action == W32_S_JOYSTICK) {
+  if (a->action == W32_S_PROCESS_BASIC) {
+    struct w32_object *o = w32_lookup(t, a->handle, W32_OBJ_PROCESS);
+    if (!security_process_live(t->process)) a->error = 5;
+    else if (!o) a->error = 6;
+    else if (!w32_handle_access(t, a->handle, 0x400u)) a->error = 5;
+    else {
+      struct process *p = proc_find(o->id);
+      a->value = o->id;
+      a->low = o->u.process.parent;
+      a->high = o->u.process.peb;
+      a->extra = o->exit_code;
+      a->result = (uint32_t)o->u.process.priority;
+      if (p && p->w32 && p->w32->identity == o) {
+        a->high = p->w32_peb;
+        /* NT base priority, distinct from CiukiOS scheduler levels. */
+        a->result = p->w32->priority_class == 0x40 ? 4 : p->w32->priority_class == 0x80 ? 13 : 8;
+      }
+    }
+    if (w32_protect_traced(t->process)) {
+      char detail[100];
+      ksnprintf(detail,sizeof(detail),"pid_hex-%x:parent_hex-%x:error-%u",a->value,a->low,a->error);
+      w32_protect_note(t,false,"ProcessBasicInformation",detail);
+    }
+  } else if (a->action == W32_S_PROCESS_INFO) {
+    struct w32_object *o = w32_lookup(t, a->handle, W32_OBJ_PROCESS);
+    if (!security_process_live(t->process)) a->error = 5;
+    else if (!o) a->error = 6;
+    else if (!w32_handle_access(t, a->handle, 0x400u)) a->error = 5;
+    else if (a->extra != sizeof(struct ciuki_w32_process_info)) a->error = 87;
+    else {
+      struct ciuki_w32_process_info info = *o->u.process.info;
+      struct process *p = proc_find(o->id);
+      if (p && p->w32 && p->w32->identity == o && !o->signalled) {
+        info.handles = p->w32->handles;
+        w32_process_metadata(p,&info);
+        uint32_t flags = irq_save();
+        for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++) {
+          struct proc_thread *v = proc_thread_slot(i);
+          if (v && v->process == p && v->w32 && !v->w32->ending && v->task) {
+            info.kernel_time += v->task->kernel_ticks * 10000u;
+            info.user_time += v->task->user_ticks * 10000u;
+          }
+        }
+        irq_restore(flags);
+      }
+      if (copy_to_user(a->low, &info, sizeof(info))) a->error = 998;
+      else a->result = 1;
+    }
+  } else if (a->action == W32_S_THREAD_HIDE) {
+    struct w32_object *o = w32_lookup(t, a->handle, W32_OBJ_THREAD);
+    if (!security_process_live(t->process)) a->error = 5;
+    else if (!o) a->error = 6;
+    else if (!w32_handle_access(t, a->handle, 0x20u)) a->error = 5;
+    else {
+      const struct ciuki_credential *caller=security_credential(t->process);
+      if (!caller || memcmp(caller,&o->u.thread.creator,sizeof(*caller))) a->error = 5;
+      else { o->u.thread.debug_hidden = true; a->result = 1; }
+    }
+  } else if (a->action == W32_S_JOYSTICK) {
     struct ciuki_joystick_control q;
-    if(!security_process_live(t->process) ||
-       (!security_device_session(t->process) && !security_device_system(t->process))) a->error=5;
+    bool allowed=security_process_live(t->process) &&
+       (security_device_session(t->process) || security_device_system(t->process));
+    if(allowed && gameport_demand) gameport_demand(); /* fx-kstart: a joystick client read */
+    if(!allowed) a->error=5;
     else if(a->value==CIUKI_JOY_IDENTITY_QUERY) {
       struct ciuki_joystick_identity id;
       if(a->extra!=sizeof(id) || copy_from_user(&id,a->low,sizeof(id))) a->error=998;
@@ -230,11 +382,31 @@ uint32_t w32_system_call(struct proc_thread *t,
         a->action==W32_S_READ_MEMORY?0x10u:0x28u)) { a->error=5; return 0; }
     /* low = source, high = destination, extra = byte count, for both APIs.
      * Pin both complete spans before copying; failures publish no bytes. */
-    struct ua_pin src,dst;
-    int e=a->extra ? ua_pin(t->process->memory,&src,a->low,a->extra,false) : 0;
-    if (e) { a->error=299; return 0; }
-    e=a->extra ? ua_pin(t->process->memory,&dst,a->high,a->extra,true) : 0;
-    if (e) { if (a->extra) ua_unpin(t->process->memory,&src); a->error=299; return 0; }
+    struct uaddr *u=t->process->memory;
+    struct ua_pin src,dst,tail;
+    /* fx-safedisc round 8 (M1, nt_exec_span): the private destination span
+     * is pinned first, so a source on the same page reads its private copy;
+     * a protection change between the query and the pin refuses. */
+    uint32_t own=a->action==W32_S_WRITE_MEMORY && a->extra && t->process->w32 &&
+      t->process->w32->nt_version ? nt_exec_span(u,a->high,a->extra) : 0;
+    int e=0;
+    if (own) {
+      e=ua_pin_private(u,&dst,a->high,own);
+      if (!e && nt_exec_span(u,a->high,a->extra)!=own) { ua_unpin(u,&dst); e=-EFAULT; }
+      if (!e && own<a->extra) {
+        e=ua_pin(u,&tail,a->high+own,a->extra-own,true);
+        if (e) ua_unpin(u,&dst);
+      }
+      if (e) { a->error=299; return 0; }
+    }
+    e=a->extra ? ua_pin(u,&src,a->low,a->extra,false) : 0;
+    if (e) {
+      if (own && own<a->extra) ua_unpin(u,&tail);
+      if (own) ua_unpin(u,&dst);
+      a->error=299; return 0;
+    }
+    e=a->extra && !own ? ua_pin(u,&dst,a->high,a->extra,true) : 0;
+    if (e) { if (a->extra) ua_unpin(u,&src); a->error=299; return 0; }
     uint32_t n=a->extra<PAGE_SIZE ? a->extra : PAGE_SIZE;
     void *buffer=n ? w32_alloc(n) : 0;
     if (n && !buffer) a->error=8;
@@ -242,12 +414,15 @@ uint32_t w32_system_call(struct proc_thread *t,
     for (uint32_t at=0;!a->error && at<a->extra;) {
       uint32_t take=a->extra-at; if (take>n) take=n;
       uint32_t offset=backwards ? a->extra-at-take : at;
-      if (copy_from_user(buffer,a->low+offset,take) || copy_to_user(a->high+offset,buffer,take)) a->error=299;
+      if (copy_from_user(buffer,a->low+offset,take) ||
+          (own ? nt_store(u,&dst,own,a->high,offset,buffer,take) : copy_to_user(a->high+offset,buffer,take)))
+        a->error=299;
       at+=take;
     }
     if (!a->error) a->result=a->extra;
     w32_free(buffer,n);
-    if (a->extra) { ua_unpin(t->process->memory,&dst); ua_unpin(t->process->memory,&src); }
+    if (own && own<a->extra) ua_unpin(u,&tail);
+    if (a->extra) { ua_unpin(u,&dst); ua_unpin(u,&src); }
   } else if (a->action == W32_S_TIME) {
     uint64_t n = w32_system_time();
     a->low = (uint32_t)n;
@@ -287,6 +462,10 @@ uint32_t w32_system_call(struct proc_thread *t,
       task_yield_process();
     } else
       task_yield();
+  }
+  else if (a->action == W32_S_THREAD_BACKGROUND) {
+    t->background=true;
+    proc_check_last_application_thread(t->process);
   }
   else if (a->action == W32_S_THREAD_EXIT)
     proc_thread_exit(a->value);
@@ -381,7 +560,9 @@ uint32_t w32_system_call(struct proc_thread *t,
           priority_apply(v);
       }
     }
-  } else
+  } else if (a->action == W32_S_HANDLES)
+    handles_call(t, a);
+  else
     a->error = 120;
   return 0;
 }

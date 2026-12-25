@@ -106,7 +106,10 @@ Obligations that come with distributing these PEs: the LGPL-2.1 text
 SOURCE-OFFER.txt are in the image as `/system/licenses/WINE-*`; the
 bundled musl and zlib notices (`musl-COPYRIGHT.txt`, `zlib-NOTICE.txt`, copied
 from the hash-pinned Wine archive) accompany the reused MSVCRT and CABINET
-under their upstream terms. The
+under their upstream terms; FluidSynth's notices (`fluidsynth-AUTHORS.txt`,
+`fluidsynth-COPYING.md`, copied from the same archive's `libs/fluidsynth`)
+accompany dmsynth.dll of the DirectX 8.1 lane (fx-d3d89, `config/wine-dx81.json`).
+The
 corresponding source (the exact archive named by `config/wine-pin.json`, the
 patches in `patches/`, the complete recipe and helpers in `scripts/win32/`,
 the pin and `config/wine-upper.json`) must accompany any published copy of the

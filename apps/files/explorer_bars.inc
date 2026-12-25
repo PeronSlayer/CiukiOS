@@ -10,6 +10,7 @@
  * the cascade, popup, bar or toolbar that shows it. The two dialogs act on
  * the user's explicit command and use the VFS directly, as the Copy To and
  * New Shortcut dialogs do. */
+#include "../../sdk/libreg/extfold.h"   /* fx-f9update round 5: extensions by the registry's folding */
 
 enum { BAR_ROOT=1, BAR_ENTRY, BAR_INFO, BAR_DAY, BAR_SITE, BAR_VISIT, BAR_MORE };
 enum { D_FAV_ORGANIZE=231, D_FAV_NEWFOLDER, D_FAV_RENAME, D_FAV_MOVE, D_FAV_DELETE, D_FAV_CREATE_IN, D_FAV_ERROR };
@@ -44,7 +45,8 @@ static int favorite_entry(const char *name,const struct fm_meta *meta)
 {
     size_t n=strlen(name);
     if (!strcmp(name,".") || !strcmp(name,"..") || n>=FM_NAME) return 0;
-    return meta->type==FM_DIR || (meta->type==FM_FILE && n>4 && !strcasecmp(name+n-4,".lnk"));
+    const char *lnk=ciuki_reg_suffix(name,".lnk");
+    return meta->type==FM_DIR || (meta->type==FM_FILE && lnk && lnk>name);
 }
 static int favent_order(const void *x,const void *y)
 {

@@ -179,6 +179,7 @@ static void layout(void)
         "/System/Win32","/System/Security","/OLDGAME",
         /* fx-ota ssh: the kernel-protected names of the remote-session regressions */
         "/System/Logs","/System/Settings","/System/Drivers",ALICE_HOME "/Settings",ALICE_HOME "/Settings/Registry",
+        "/System/PrintDrivers","/System/PrintDrivers/package",
         ADMIN_HOME,ADMIN_HOME "/Documents",BOB_HOME "/Documents","/RECYCLED"};
     for(unsigned i=0;i<sizeof(dirs)/sizeof(*dirs);i++) { int e=make_dir(dirs[i]); CHECK(!e || e==-EEXIST); }
     kernel_file("C:" ALICE_HOME "/private.txt","alice private data");
@@ -189,6 +190,7 @@ static void layout(void)
     kernel_file("C:/Documents/shared.txt","shared data");
     kernel_file("C:/System/Win32/kernel32.dll","builtin");
     kernel_file("C:/System/other.dat","machine data");
+    kernel_file("C:/System/PrintDrivers/package/driver.drv","immutable driver bytes");
     kernel_file("C:/System/Security/secret.dat","secret");
     kernel_file("C:/OLDGAME/data.dat","unowned public root data");
     kernel_file("D:/disk.txt","fixed unmanaged volume");
@@ -370,6 +372,112 @@ static void test_creator_roots(void)
     CHECK(sys_open(&alice,"/GAMEX/after-crash.txt",O_WRONLY)==-EACCES);
     puts("H04 creator roots: Standard mkdir/create commit OWNER records, other Users read, Guest read-only, owner/admin rename transaction, open-entry EBUSY, retire, tombstone, slot reuse unowned, interrupted create/rename reconciled PASS");
 }
+static void test_printer_store(void)
+{
+    const char *driver="/System/PrintDrivers/package/driver.drv";
+    kernel_file("C:/Documents/pointprint-input.dat","input");
+    struct vfs_table kernel;struct fat_entry entry;
+    CHECK(!vfs_table_init(&vfs,&kernel,2));CHECK(!vfs_stat(&kernel,"C:/System/PrintDrivers",&entry));
+    vfs_table_destroy(&kernel);
+    char alias[128];ksnprintf(alias,sizeof(alias),"/System/%s/package/driver.drv",entry.alias);
+    struct actor *clients[]={&admin,&alice,&bob,&guest,&remote,&member};
+    for(unsigned i=0;i<sizeof(clients)/sizeof(*clients);i++) {
+        struct actor *a=clients[i];int fd=sys_open(a,driver,O_RDONLY);CHECK(fd>=0);CHECK(!sys_close(a,fd));
+        fd=sys_open(a,alias,O_RDONLY);CHECK(fd>=0);CHECK(!sys_close(a,fd));
+        CHECK(sys_open(a,driver,O_WRONLY|O_TRUNC)==-EACCES);
+        CHECK(sys_open(a,alias,O_RDWR)==-EACCES);
+        CHECK(sys_open(a,"/System/PrintDrivers/new.drv",O_CREAT|O_WRONLY)==-EACCES);
+        CHECK(sys1(a,CIUKI_SYS_UNLINK,driver,0,0)==-EACCES);
+        CHECK(sys1(a,CIUKI_SYS_MKDIR,"/System/PrintDrivers/new",0777,0)==-EACCES);
+        CHECK(sys1(a,CIUKI_SYS_RMDIR,"/System/PrintDrivers/package",0,0)==-EACCES);
+        CHECK(sys_rename(a,driver,"/Documents/stolen.drv")==-EACCES);
+        CHECK(sys_rename(a,"/Documents/pointprint-input.dat","/System/PrintDrivers/incoming.drv")==-EACCES);
+        CHECK(sys_rename(a,"/System/PrintDrivers","/System/OtherDrivers")==-EACCES);
+        CHECK(sys_info_set(a,driver,CIUKI_FILE_INFO_ATTRIBUTES,0)==-EACCES);
+        CHECK(w32(a,W32_F_OPEN,"C:/System/PrintDrivers/package/driver.drv",0x40000000u,3,NULL)==5);
+        CHECK(w32(a,W32_F_OPEN,"C:/System/PrintDrivers/new.drv",0x40000000u,2,NULL)==5);
+        CHECK(w32(a,W32_F_DELETE,"C:/System/PrintDrivers/package/driver.drv",0,0,NULL)==5);
+        struct vfs_table dos;CHECK(!vfs_table_init_subject(&vfs,&dos,2,a->p->subject));
+        as(a);
+        CHECK(vfs_open(&dos,"C:/System/PrintDrivers/package/driver.drv",VFS_WRITE,VFS_DENY_NONE,0)==-FS_EACCES);
+        CHECK(vfs_delete(&dos,"C:/System/PrintDrivers/package/driver.drv")==-FS_EACCES);
+        CHECK(vfs_rename(&dos,"C:/System/PrintDrivers/package/driver.drv","C:/Documents/stolen.drv")==-FS_EACCES);
+        vfs_table_destroy(&dos);
+    }
+    CHECK(kernel_size("C:/System/PrintDrivers/package/driver.drv")==22);
+    CHECK(kernel_exists("C:/Documents/pointprint-input.dat") && !kernel_exists("C:/System/PrintDrivers/new.drv"));
+    int fd=sys_open(&systemp,"/System/PrintDrivers/broker.drv",O_CREAT|O_WRONLY);CHECK(fd>=0);
+    CHECK(sys_rw(&systemp,fd,true,"broker",6)==6);CHECK(!sys_close(&systemp,fd));
+    CHECK(!sys1(&systemp,CIUKI_SYS_UNLINK,"/System/PrintDrivers/broker.drv",0,0));
+    puts("H04 Point and Print store: SYSTEM writes; Administrator/Standard/Guest/REMOTE native, Win32, DOS and resolved alias mutations denied PASS");
+}
+/* fx-pointprint continuation 18 (decisions 3-5): the paths of apps/printbroker/main.c under the production path
+ * policy. The SYSTEM role (uid 0, session 0) creates the SECRET journal tree and the SEALED store, and reads the
+ * staging directory the consenting user made in the profile string the kernel's consent CHECK returns
+ * (security_session_profile: the same string the session's USERPROFILE carries); no other subject touches them. */
+static void test_printer_broker_paths(void)
+{
+    const char *stage=ALICE_HOME "/Temp/pp-0123456789abcdef", *state="/System/Security/PrintDrivers";
+    CHECK(!sys1(&alice,CIUKI_SYS_MKDIR,ALICE_HOME "/Temp",0777,0));
+    CHECK(!sys1(&alice,CIUKI_SYS_MKDIR,stage,0777,0));
+    int fd=sys_open(&alice,ALICE_HOME "/Temp/pp-0123456789abcdef/manifest.pp",O_CREAT|O_WRONLY);CHECK(fd>=0);
+    CHECK(sys_rw(&alice,fd,true,"MANIFEST",8)==8);CHECK(!sys_close(&alice,fd));
+    /* SYSTEM's view of the user's profile: the string is opened as given; reading is allowed, other users' stages too
+     * (the broker's own pps_stage_allowed refuses a stage outside the consenting profile, tested in the channel test). */
+    fd=sys_open(&systemp,ALICE_HOME "/Temp/pp-0123456789abcdef/manifest.pp",O_RDONLY);CHECK(fd>=0);
+    CHECK(sys_rw(&systemp,fd,false,0,8)==8);
+    uint8_t got[8];CHECK(!ua_read(systemp.p->memory,got,DATA,8));CHECK(!memcmp(got,"MANIFEST",8));CHECK(!sys_close(&systemp,fd));
+    CHECK(sys_open(&bob,ALICE_HOME "/Temp/pp-0123456789abcdef/manifest.pp",O_RDONLY)==-EACCES);
+    /* The broker's state root: SYSTEM creates, replaces and removes; nobody else can even open it. */
+    CHECK(!sys1(&systemp,CIUKI_SYS_MKDIR,state,0700,0));
+    CHECK(!sys1(&systemp,CIUKI_SYS_MKDIR,"/System/Security/PrintDrivers/refs",0700,0));
+    fd=sys_open(&systemp,"/System/Security/PrintDrivers/journal.new",O_CREAT|O_WRONLY);CHECK(fd>=0);
+    CHECK(sys_rw(&systemp,fd,true,"JOURNAL",7)==7);CHECK(!sys_close(&systemp,fd));
+    CHECK(!sys_rename(&systemp,"/System/Security/PrintDrivers/journal.new","/System/Security/PrintDrivers/journal"));
+    struct actor *others[]={&admin,&alice,&bob,&guest,&remote,&member};
+    for(unsigned i=0;i<sizeof(others)/sizeof(*others);i++) {
+        struct actor *a=others[i];
+        CHECK(sys_open(a,"/System/Security/PrintDrivers/journal",O_RDONLY)==-EACCES);
+        CHECK(sys_open(a,"/System/Security/PrintDrivers/journal",O_WRONLY|O_TRUNC)==-EACCES);
+        CHECK(sys_open(a,"/System/Security/PrintDrivers/new",O_CREAT|O_WRONLY)==-EACCES);
+        CHECK(sys1(a,CIUKI_SYS_MKDIR,"/System/Security/PrintDrivers/mine",0777,0)==-EACCES);
+        CHECK(sys1(a,CIUKI_SYS_UNLINK,"/System/Security/PrintDrivers/journal",0,0)==-EACCES);
+        CHECK(sys_rename(a,"/System/Security/PrintDrivers/journal","/Documents/stolen.jnl")==-EACCES);
+        CHECK(w32(a,W32_F_OPEN,"C:/System/Security/PrintDrivers/journal",0x80000000u,3,NULL)==5);
+    }
+    /* The sealed store: SYSTEM builds a generation directory, every subject reads it, none changes it. */
+    CHECK(!sys1(&systemp,CIUKI_SYS_MKDIR,"/System/PrintDrivers/store",0755,0));
+    CHECK(!sys1(&systemp,CIUKI_SYS_MKDIR,"/System/PrintDrivers/store/g-0001",0755,0));
+    fd=sys_open(&systemp,"/System/PrintDrivers/store/g-0001/UNIDRV.DLL",O_CREAT|O_WRONLY);CHECK(fd>=0);
+    CHECK(sys_rw(&systemp,fd,true,"unidrv",6)==6);CHECK(!sys_close(&systemp,fd));
+    for(unsigned i=0;i<sizeof(others)/sizeof(*others);i++) {
+        struct actor *a=others[i];
+        fd=sys_open(a,"/System/PrintDrivers/store/g-0001/UNIDRV.DLL",O_RDONLY);CHECK(fd>=0);CHECK(!sys_close(a,fd));
+        CHECK(sys_open(a,"/System/PrintDrivers/store/g-0001/UNIDRV.DLL",O_WRONLY|O_TRUNC)==-EACCES);
+        CHECK(sys1(a,CIUKI_SYS_MKDIR,"/System/PrintDrivers/store/g-0002",0777,0)==-EACCES);
+        CHECK(sys1(a,CIUKI_SYS_UNLINK,"/System/PrintDrivers/store/g-0001/UNIDRV.DLL",0,0)==-EACCES);
+    }
+    CHECK(!sys1(&systemp,CIUKI_SYS_UNLINK,"/System/PrintDrivers/store/g-0001/UNIDRV.DLL",0,0));
+    CHECK(!sys1(&systemp,CIUKI_SYS_RMDIR,"/System/PrintDrivers/store/g-0001",0,0));
+    CHECK(!sys1(&systemp,CIUKI_SYS_RMDIR,"/System/PrintDrivers/store",0,0));
+    CHECK(!sys1(&systemp,CIUKI_SYS_UNLINK,"/System/Security/PrintDrivers/journal",0,0));
+    CHECK(!sys1(&systemp,CIUKI_SYS_RMDIR,"/System/Security/PrintDrivers/refs",0,0));
+    CHECK(!sys1(&systemp,CIUKI_SYS_RMDIR,state,0,0));
+    CHECK(!sys1(&alice,CIUKI_SYS_UNLINK,ALICE_HOME "/Temp/pp-0123456789abcdef/manifest.pp",0,0));
+    CHECK(!sys1(&alice,CIUKI_SYS_RMDIR,stage,0,0));CHECK(!sys1(&alice,CIUKI_SYS_RMDIR,ALICE_HOME "/Temp",0,0));
+    /* The printer configuration is the machine's C:\WINDOWS\SPOOL\printers (apps/libprint/print.c config_base); the path policy
+     * lets only an administrator or SYSTEM change it, as its comment says. Recorded for the lead (continuation 18, decision 2):
+     * a Standard user's own Printers process cannot create or change it, so the user-side printer creation of the Point and
+     * Print commit and the printer deletion need a per-user printer configuration or an administrator. */
+    CHECK(!sys1(&admin,CIUKI_SYS_MKDIR,"/Windows/SPOOL",0755,0));
+    fd=sys_open(&admin,"/Windows/SPOOL/printers",O_CREAT|O_WRONLY);CHECK(fd>=0);CHECK(sys_rw(&admin,fd,true,"cfg",3)==3);CHECK(!sys_close(&admin,fd));
+    CHECK(sys_open(&alice,"/Windows/SPOOL/printers",O_WRONLY|O_TRUNC)==-EACCES);
+    CHECK(sys_open(&alice,"/Windows/SPOOL/printers.tmp",O_CREAT|O_WRONLY)==-EACCES);
+    CHECK(sys_open(&alice,"/Windows/SPOOL/config.lock",O_CREAT|O_WRONLY)==-EACCES);
+    fd=sys_open(&alice,"/Windows/SPOOL/printers",O_RDONLY);CHECK(fd>=0);CHECK(!sys_close(&alice,fd));
+    CHECK(!sys1(&admin,CIUKI_SYS_UNLINK,"/Windows/SPOOL/printers",0,0));CHECK(!sys1(&admin,CIUKI_SYS_RMDIR,"/Windows/SPOOL",0,0));
+    puts("H04 Point and Print broker paths: SYSTEM creates /System/Security/PrintDrivers and the sealed store, reads the consenting user's staging directory; no other subject opens the state or changes the store PASS");
+}
 static void test_moves(void)
 {
     CHECK(sys_rename(&alice,ALICE_HOME "/a.txt","/Documents/a.txt")==-EACCES);
@@ -390,6 +498,152 @@ static void test_moves(void)
     CHECK(sys_rename(&admin,BOB_HOME "/moved","/Documents/moved")==-EBUSY); /* admin cwd inside */
     CHECK(!sys1(&admin,CIUKI_SYS_CHDIR,"/",0,0));
     puts("H04 rename endpoints: source/destination/name rules, cross-root move Standard EACCES, administrator EBUSY unchanged while open or cwd PASS");
+}
+/* ---- fx-inuse: what keeps a folder "in use" -------------------------------
+ * The trial machine (boot 90): a 3,993-file archive extracted into the
+ * administrator's Documents, a DOS program run with its current directory in
+ * GAMES\DUKE3D, the extracting Files process ended from Task Manager, then
+ * every Cut/Paste of a folder from the profile to C:\ refused "in use" -
+ * also a folder nothing had touched, while renames inside the profile
+ * worked. The kernel's boot log keeps a file open through a kernel VFS table
+ * for the whole session; such a node has no native identity and used to
+ * make every folder of the volume busy for a move across the profile
+ * boundary. Windows refuses only open files and current directories inside
+ * the folder (fastfat FatSetRenameInfo / FatIsHandleCountZero), and its
+ * change notifications hold nothing. */
+#define INUSE_GAMES ADMIN_HOME "/Documents/Retro/Games"
+#define INUSE_DUKE INUSE_GAMES "/DUKE3D"
+#define INUSE_SKY INUSE_GAMES "/SKYROADS"
+static struct actor files24;
+static int32_t sys_holder(struct actor *a,const char *path,struct ciuki_file_holder *out)
+{
+    as(a); aput(a,USER,path);
+    struct ciuki_file_holder h={.version=CIUKI_FILE_INFO_VERSION,.size=sizeof(h),.operation=CIUKI_FILE_INFO_HOLDER,.kind=99,.pid=99};
+    CHECK(!ua_write(a->p->memory,DATA,&h,sizeof(h)));
+    int32_t r=call(CIUKI_SYS_FILE_INFO,USER,DATA,sizeof(h),0,0);
+    CHECK(!ua_read(a->p->memory,out,DATA,sizeof(*out)));
+    return r;
+}
+static void holder_is(struct actor *a,const char *path,unsigned kind,unsigned owner,const char *object)
+{
+    struct ciuki_file_holder h; int32_t r=sys_holder(a,path,&h);
+    if(r || h.kind!=kind || h.owner!=owner || (object && strcmp(h.object,object)))
+        printf("holder %s: r=%d kind=%u owner=%u pid=%u process=%s object=%s\n",path,r,h.kind,h.owner,h.pid,h.process,h.object);
+    CHECK(!r && h.kind==kind && h.owner==owner && (!object || !strcmp(h.object,object)));
+}
+static void inuse_file(const char *path,const char *data)
+{
+    int32_t fd=sys_open(&admin,path,O_CREAT|O_RDWR); CHECK(fd>=0);
+    CHECK(sys_rw(&admin,fd,true,data,(uint32_t)strlen(data))==(int32_t)strlen(data)); CHECK(!sys_close(&admin,fd));
+}
+static void move_round_trip(const char *from,const char *to)
+{
+    int32_t r=sys_rename(&admin,from,to);
+    if(r) printf("move %s -> %s: %d\n",from,to,r);
+    CHECK(!r); CHECK(!sys_rename(&admin,to,from));
+}
+static void test_inuse(void)
+{
+    const char *dirs[]={ADMIN_HOME "/Documents/Retro",INUSE_GAMES,INUSE_DUKE,INUSE_SKY};
+    for(unsigned i=0;i<4;i++) CHECK(!sys1(&admin,CIUKI_SYS_MKDIR,dirs[i],0777,0));
+    inuse_file(INUSE_DUKE "/DUKE3D.EXE","MZ duke"); inuse_file(INUSE_DUKE "/DUKE3D.GRP","group");
+    inuse_file(INUSE_SKY "/SKYROADS.EXE","MZ sky");
+    /* The boot log: a kernel table keeps its file open for the session. */
+    kernel_file("C:/System/Logs/INUSE.LOG","boot log");
+    struct vfs_table bootlog; as(&admin); CHECK(!vfs_table_init(&vfs,&bootlog,2));
+    int log=vfs_open(&bootlog,"C:/System/Logs/INUSE.LOG",VFS_READ|VFS_WRITE,VFS_DENY_WRITE,0); CHECK(log>=0);
+#ifdef INUSE_BEFORE_FIX
+    printf("INUSE-BEFORE unrelated folder move=%d\n",sys_rename(&admin,INUSE_SKY,"/SKYROADS"));
+    printf("INUSE-BEFORE DUKE3D move=%d\n",sys_rename(&admin,INUSE_DUKE,"/DUKE3D"));
+    CHECK(!vfs_close(&bootlog,log)); vfs_table_destroy(&bootlog);
+    printf("INUSE-BEFORE unrelated folder move without the open kernel file=%d\n",sys_rename(&admin,INUSE_SKY,"/SKYROADS"));
+    exit(0);
+#endif
+    /* Addendum 1: an unrelated folder (and DUKE3D itself) moves to C:\ and
+     * back while the boot log stays open; nothing holds them. */
+    holder_is(&admin,INUSE_SKY,CIUKI_HOLDER_NONE,CIUKI_HOLDER_OWNER_UNKNOWN,"");
+    move_round_trip(INUSE_SKY,"/SKYROADS"); move_round_trip(INUSE_DUKE,"/DUKE3D");
+    move_round_trip(INUSE_GAMES,"/Games");   /* the whole extracted tree */
+    /* Files pid 24: an open file and its current directory inside DUKE3D
+     * refuse the move, as Windows does, and name the holder ... */
+    identity(&files24,"files",1000,2,544,545);
+    int32_t fd=sys_open(&files24,INUSE_DUKE "/DUKE3D.GRP",O_RDWR); CHECK(fd>=0);
+    CHECK(!sys1(&files24,CIUKI_SYS_CHDIR,INUSE_DUKE,0,0));
+    CHECK(sys_rename(&admin,INUSE_DUKE,"/DUKE3D")==-EBUSY);
+    CHECK(sys_rename(&admin,INUSE_GAMES,"/Games")==-EBUSY);       /* an ancestor of the open file too */
+    holder_is(&admin,INUSE_DUKE,CIUKI_HOLDER_OPEN,CIUKI_HOLDER_OWNER_NATIVE,"DUKE3D.GRP");
+    CHECK(!sys_close(&files24,fd));
+    CHECK(sys_rename(&admin,INUSE_DUKE,"/DUKE3D")==-EBUSY);
+    struct ciuki_file_holder h; CHECK(!sys_holder(&admin,INUSE_DUKE,&h));
+    CHECK(h.kind==CIUKI_HOLDER_CWD && h.pid==files24.p->pid && !strcmp(h.process,files24.p->name) && !strcmp(h.object,"DUKE3D"));
+    /* ... while the sibling folder stays free. */
+    move_round_trip(INUSE_SKY,"/SKYROADS");
+    /* End Task with the file open and the directory current: process
+     * teardown closes both, and the folder moves. */
+    fd=sys_open(&files24,INUSE_DUKE "/DUKE3D.GRP",O_RDWR); CHECK(fd>=0);
+    stop_collect(files24.p);
+    holder_is(&admin,INUSE_DUKE,CIUKI_HOLDER_NONE,CIUKI_HOLDER_OWNER_UNKNOWN,"");
+    move_round_trip(INUSE_DUKE,"/DUKE3D");
+    /* The DOS VM: its subject table's current directory, then an open file,
+     * hold the folder; the VM's end (table teardown with both) frees it. */
+    struct vfs_table dos; CHECK(!vfs_table_init_subject(&vfs,&dos,2,admin.p->subject));
+    CHECK(!vfs_table_set_owner(&dos,VFS_OWNER_DOS,1));
+    as(&admin); CHECK(!vfs_chdir(&dos,"C:" INUSE_DUKE));
+    CHECK(sys_rename(&admin,INUSE_DUKE,"/DUKE3D")==-EBUSY);
+    holder_is(&admin,INUSE_DUKE,CIUKI_HOLDER_LEGACY_CWD,CIUKI_HOLDER_OWNER_DOS,"DUKE3D");
+    move_round_trip(INUSE_SKY,"/SKYROADS");
+    as(&admin); CHECK(!vfs_chdir(&dos,"C:/"));
+    int exe=vfs_open(&dos,"C:" INUSE_DUKE "/DUKE3D.EXE",VFS_READ,VFS_DENY_NONE,0); CHECK(exe>=0);
+    CHECK(sys_rename(&admin,INUSE_DUKE,"/DUKE3D")==-EBUSY);
+    holder_is(&admin,INUSE_DUKE,CIUKI_HOLDER_LEGACY,CIUKI_HOLDER_OWNER_DOS,"DUKE3D.EXE");
+    as(&admin); CHECK(!vfs_chdir(&dos,"C:" INUSE_DUKE));
+    vfs_table_destroy(&dos);
+    move_round_trip(INUSE_DUKE,"/DUKE3D");
+    /* A kernel-table file without any native identity inside the folder is
+     * located on disk and holds it; the boot log outside never does. */
+    kernel_file("C:" INUSE_DUKE "/LEGACY.DAT","kernel data");
+    struct vfs_table kernel; as(&admin); CHECK(!vfs_table_init(&vfs,&kernel,2));
+    int held=vfs_open(&kernel,"C:" INUSE_DUKE "/LEGACY.DAT",VFS_READ,VFS_DENY_NONE,0); CHECK(held>=0);
+    CHECK(sys_rename(&admin,INUSE_DUKE,"/DUKE3D")==-EBUSY);
+    CHECK(sys_rename(&admin,INUSE_GAMES,"/Games")==-EBUSY);
+    holder_is(&admin,INUSE_GAMES,CIUKI_HOLDER_LEGACY,CIUKI_HOLDER_OWNER_KERNEL,"LEGACY.DAT");
+    move_round_trip(INUSE_SKY,"/SKYROADS");
+    as(&admin); CHECK(!vfs_close(&kernel,held)); vfs_table_destroy(&kernel);
+    move_round_trip(INUSE_DUKE,"/DUKE3D");
+    /* An open directory handle holds the folder; once it only carries a
+     * change notification (Explorer's folder watch) it does not, and the
+     * watch follows the moved folder. */
+    fd=sys_open(&admin,INUSE_DUKE,O_RDONLY|O_DIRECTORY); CHECK(fd>=0);
+    CHECK(sys_rename(&admin,INUSE_DUKE,"/DUKE3D")==-EBUSY);
+    holder_is(&admin,INUSE_DUKE,CIUKI_HOLDER_OPEN,CIUKI_HOLDER_OWNER_NATIVE,"DUKE3D");
+    struct ciuki_dir_watch w={.version=CIUKI_DIR_WATCH_VERSION,.size=sizeof(w),
+        .filter=CIUKI_DIR_NOTIFY_FILE_NAME|CIUKI_DIR_NOTIFY_DIR_NAME,.subtree=1};
+    as(&admin); CHECK(!ua_write(admin.p->memory,DATA,&w,sizeof(w)));
+    CHECK(!call(CIUKI_SYS_DEVCTL,(uint32_t)fd,CIUKI_DIR_WATCH,DATA,sizeof(w),0));
+    CHECK(!sys_rename(&admin,INUSE_DUKE,"/DUKE3D"));
+    struct file_description *watched=file_fd(admin.p,fd); CHECK(watched && watched->dir_watch && !file_dir_watch_events(watched));
+    inuse_file("/DUKE3D/NEW.TXT","new"); CHECK(file_dir_watch_events(watched)==POLLIN);
+    CHECK(!sys1(&admin,CIUKI_SYS_UNLINK,"/DUKE3D/NEW.TXT",0,0));
+    CHECK(!sys_rename(&admin,"/DUKE3D",INUSE_DUKE)); CHECK(!sys_close(&admin,fd));
+    /* The holder's identity is the same user's or an administrator's to
+     * see: Bob learns that a current directory holds the public folder, not
+     * whose. */
+    CHECK(!sys_rename(&admin,INUSE_DUKE,"/DUKE3D"));
+    CHECK(!sys1(&admin,CIUKI_SYS_CHDIR,"/DUKE3D",0,0));
+    CHECK(!sys_holder(&bob,"/DUKE3D",&h) && h.kind==CIUKI_HOLDER_CWD && !h.pid && !h.process[0] && !strcmp(h.object,"DUKE3D"));
+    CHECK(!sys_holder(&admin,"/DUKE3D",&h) && h.kind==CIUKI_HOLDER_CWD && h.pid==admin.p->pid);
+    CHECK(!sys1(&admin,CIUKI_SYS_CHDIR,"/",0,0));
+    CHECK(!sys_rename(&admin,"/DUKE3D",INUSE_DUKE));
+    /* A malformed record is refused before the path is resolved. */
+    struct ciuki_file_holder bad={.version=CIUKI_FILE_INFO_VERSION,.size=sizeof(bad)-4,.operation=CIUKI_FILE_INFO_HOLDER};
+    as(&admin); aput(&admin,USER,INUSE_DUKE); CHECK(!ua_write(admin.p->memory,DATA,&bad,sizeof(bad)));
+    CHECK(call(CIUKI_SYS_FILE_INFO,USER,DATA,sizeof(bad),0,0)==-EINVAL);
+    CHECK(sys_holder(&admin,INUSE_GAMES "/MISSING",&h)==-ENOENT);
+    as(&admin); CHECK(!vfs_close(&bootlog,log)); vfs_table_destroy(&bootlog);
+    puts("H04 fx-inuse: an open kernel-table file elsewhere (the boot log) no longer holds every folder; open files, current "
+         "directories, DOS VM current directory and handles, and kernel files located on disk inside hold it and are named; "
+         "End Task and the VM's end free it; a change notification does not hold it and follows the move; holder identity "
+         "same-user/administrator only PASS");
 }
 static void test_unmanaged_and_guest(void)
 {
@@ -885,6 +1139,227 @@ static void test_path_check(void)
     puts("H04 fx-instacc round 6 restart pins: an absent destination pins its directory only, a removed recovery source "
          "is answered absent, one check's pins all or none with one free entry (ENOSPC, nothing installed) PASS");
 }
+/* fx-inuse round 2: the restart pins are keyed on the object. A pin left on
+ * a slot that now holds another entry (a slot rewritten outside the
+ * namespace's transactions) blocks nothing and goes with the next allowed
+ * change.
+ * fx-inuse round 3 (lead decisions 2026-11-29): defragmentation leaves a
+ * pinned file and the directory trees holding a pinned folder or the folder
+ * of a pinned entry where they are (their identities, which a pending
+ * restart job binds, are unchanged), while unpinned files and folders
+ * beside them still move; once the pins are released the same objects
+ * move. The native layout migration's relocation (an entry published at
+ * another slot outside the namespace's transactions) carries the pins of
+ * the relocated folder: the folder and the file in it keep their
+ * identities and stay fenced at the new place, and a stale pin on the slot
+ * the folder now occupies goes. The path check walks C: (the namespace
+ * root volume); a pinned_dir hook keeps every other directory tree of C: in
+ * place, so only the test's directories can relocate. */
+static uint32_t pin_test_dirs[2];
+static bool pin_test_keep(void *ctx,const struct fat_volume *v,uint32_t first)
+{ (void)ctx; (void)v; return first!=pin_test_dirs[0] && first!=pin_test_dirs[1]; }
+static struct fat_entry d_stat(const char *path)
+{
+    struct vfs_table t; CHECK(!vfs_table_init(&vfs,&t,2)); struct fat_entry e; memset(&e,0,sizeof(e));
+    CHECK(!vfs_stat(&t,path,&e)); vfs_table_destroy(&t); return e;
+}
+static uint32_t pins_held(void) { uint32_t n=0; CHECK(!pins_call(&systemp,CIUKI_SECURITY_PATH_PINS_BEGIN,&n)); return n; }
+static void pins_clear(void)
+{ uint32_t n=0; CHECK(!pins_call(&systemp,CIUKI_SECURITY_PATH_PINS_BEGIN,&n)); CHECK(!pins_call(&systemp,CIUKI_SECURITY_PATH_PINS_COMMIT,&n) && !n); }
+/* One whole defragmentation pass as storage_defrag runs it, a step at a
+ * time; recorded: the most pins one step's record held. */
+static unsigned defrag_pass(unsigned *recorded)
+{
+    unsigned moves=0; *recorded=0;
+    vfs_lock(&vfs,0); vfs_reserve_locked(&vfs,vfs_drive_mask(2));
+    /* storage_defrag's preconditions */
+    CHECK(!px_volume_busy(&vfs,&volumes[0]) && !vfs_identity_busy(&vfs,&volumes[0]) && !vfs_chains_pinned_locked(&vfs,&volumes[0]));
+    for(unsigned i=0;i<VFS_TABLES;i++) CHECK(!vfs.tables[i] || !vfs.tables[i]->cwd_cluster[2]);
+    for(uint32_t ordinal=0;ordinal<4096;ordinal++) {
+        bool moved=false; CHECK(vfs_relocation_locked(&vfs,&volumes[0],true));
+        if(volumes[0].pin_slots && volumes[0].pin_slot_count>*recorded) *recorded=volumes[0].pin_slot_count;
+        int e=VFS_IO(&vfs,fat_defrag_step(&volumes[0],ordinal,volumes[0].mutation_sequence,&moved));
+        if(moved) vfs_chains_moved_locked(&vfs,&volumes[0]);
+        CHECK(vfs_relocation_locked(&vfs,&volumes[0],false) && !volumes[0].pin_slots);
+        if(e==1) break;
+        CHECK(!e);
+        moves+=moved;
+    }
+    vfs_unlock(&vfs);
+    return moves;
+}
+static void file_is(const char *path,unsigned clusters,char base)
+{
+    uint32_t cluster=(uint32_t)volumes[0].spc*512u; char *chunk=malloc(cluster); CHECK(chunk);
+    struct vfs_table t; CHECK(!vfs_table_init(&vfs,&t,2)); int fd=vfs_open(&t,path,VFS_READ,VFS_DENY_NONE,0); CHECK(fd>=0);
+    for(unsigned i=0;i<clusters;i++) { size_t n=0; CHECK(!vfs_read(&t,fd,chunk,cluster,&n) && n==cluster);
+        for(uint32_t k=0;k<cluster;k++) if(chunk[k]!=base+(int)i) { CHECK(0); break; } }
+    CHECK(!vfs_close(&t,fd)); vfs_table_destroy(&t); free(chunk);
+}
+static void test_pin_identity(void)
+{
+    uint32_t saved=systemp.p->subject->role; systemp.p->subject->role=CIUKI_SECURITY_ROLE_REGISTRY;
+    struct security_subject *adm=path_subject(1000,2,544,545);
+    pins_clear();
+    /* 1. a reused slot is not blocked */
+    CHECK(!sys1(&admin,CIUKI_SYS_MKDIR,"/Documents/PINS",0777,0));
+    kernel_file("C:/Documents/PINS/OLD.DAT","pinned object data");
+    CHECK(!path_ask(adm,"/Documents/PINS/OLD.DAT",CIUKI_PATH_ACCESS_REMOVE,0,CIUKI_SECURITY_PATH_CHECK_PIN).result);
+    CHECK(sys1(&admin,CIUKI_SYS_UNLINK,"/Documents/PINS/OLD.DAT",0,0)==-EBUSY);
+    struct fat_entry old=d_stat("C:/Documents/PINS/OLD.DAT");
+    vfs_lock(&vfs,0); vfs_reserve_locked(&vfs,vfs_drive_mask(2));   /* outside the namespace's transactions */
+    CHECK(!VFS_IO(&vfs,fat_remove(&volumes[0],&old,false)));
+    vfs_chains_moved_locked(&vfs,&volumes[0]);
+    vfs_unlock(&vfs);
+    kernel_file("C:/Documents/PINS/NEW.DAT","");                                   /* empty: no first cluster */
+    struct fat_entry reused=d_stat("C:/Documents/PINS/NEW.DAT");
+    printf("pins: stale pin slot %u/%u first %u, new entry slot %u/%u first %u\n",old.parent,old.index,old.first,
+           reused.parent,reused.index,reused.first);
+    CHECK(reused.parent==old.parent && reused.index==old.index && reused.first!=old.first);
+    uint32_t before=pins_held();
+    struct ciuki_security_path_check st=path_ask(adm,"/Documents/PINS/NEW.DAT",0,0,0);
+    CHECK(!st.result && !(st.state&CIUKI_PATH_STATE_OBJECT_PINNED));
+    struct ciuki_file_holder h; memset(&h,0,sizeof(h));
+    CHECK(!sys_holder(&admin,"/Documents/PINS/NEW.DAT",&h) && h.kind==CIUKI_HOLDER_NONE);
+    int32_t renamed=sys_rename(&admin,"/Documents/PINS/NEW.DAT","/Documents/PINS/MOVED.DAT");
+    uint32_t after=pins_held();
+    printf("pins: rename of the entry a stale pin's slot holds result=%d, pins %u -> %u\n",renamed,before,after);
+    CHECK(!renamed && before==1 && after==0);                            /* allowed; the stale pin went with it */
+    CHECK(!sys1(&admin,CIUKI_SYS_UNLINK,"/Documents/PINS/MOVED.DAT",0,0));
+    /* 2. defragmentation leaves the pinned file and its pinned folder in place (identities unchanged, still
+     * fenced) and moves the unpinned file beside them and an unpinned folder */
+    CHECK(!sys1(&admin,CIUKI_SYS_MKDIR,"/Documents/PINS/DIR",0777,0) && !sys1(&admin,CIUKI_SYS_MKDIR,"/Documents/PINS/DIR2",0777,0));
+    uint32_t cluster=(uint32_t)volumes[0].spc*512u; char *chunk=malloc(cluster); CHECK(chunk);
+    struct vfs_table t; CHECK(!vfs_table_init(&vfs,&t,2));
+    int keep=vfs_open(&t,"C:/Documents/PINS/DIR/KEEP.DAT",VFS_CREATE|VFS_WRITE|VFS_TRUNCATE,VFS_DENY_NONE,0);
+    int other=vfs_open(&t,"C:/Documents/PINS/DIR/OTHER.DAT",VFS_CREATE|VFS_WRITE|VFS_TRUNCATE,VFS_DENY_NONE,0);
+    int fill=vfs_open(&t,"C:/Documents/FILL.DAT",VFS_CREATE|VFS_WRITE|VFS_TRUNCATE,VFS_DENY_NONE,0); CHECK(keep>=0 && other>=0 && fill>=0);
+    size_t n;
+    for(unsigned i=0;i<6;i++) {                                         /* interleaved: KEEP.DAT and OTHER.DAT are fragmented */
+        memset(chunk,'A'+(int)i,cluster); CHECK(!vfs_write(&t,keep,chunk,cluster,&n) && n==cluster);
+        memset(chunk,'a'+(int)i,cluster); CHECK(!vfs_write(&t,other,chunk,cluster,&n) && n==cluster);
+        memset(chunk,'f',cluster); CHECK(!vfs_write(&t,fill,chunk,cluster,&n) && n==cluster);
+    }
+    unsigned per_cluster=cluster/32u;
+    for(unsigned i=0;i<per_cluster+8;i++) {                             /* both directories grow past one cluster, fragmented */
+        char name[40]; snprintf(name,sizeof(name),"C:/Documents/PINS/DIR/F%03u.DAT",i); kernel_file(name,"");
+        CHECK(!vfs_write(&t,fill,chunk,cluster,&n) && n==cluster);
+        snprintf(name,sizeof(name),"C:/Documents/PINS/DIR2/G%03u.DAT",i); kernel_file(name,"");
+        CHECK(!vfs_write(&t,fill,chunk,cluster,&n) && n==cluster);
+    }
+    CHECK(!vfs_close(&t,keep) && !vfs_close(&t,other) && !vfs_close(&t,fill)); vfs_table_destroy(&t);
+    CHECK(!path_ask(adm,"/Documents/PINS/DIR",CIUKI_PATH_ACCESS_REMOVE,0,CIUKI_SECURITY_PATH_CHECK_PIN).result);
+    CHECK(!path_ask(adm,"/Documents/PINS/DIR/KEEP.DAT",CIUKI_PATH_ACCESS_REMOVE,0,CIUKI_SECURITY_PATH_CHECK_PIN|CIUKI_SECURITY_PATH_CHECK_PIN_PARENT).result);
+    CHECK(pins_held()==2);
+    struct ciuki_security_path_check id_dir=path_ask(adm,"/Documents/PINS/DIR",0,0,0),id_keep=path_ask(adm,"/Documents/PINS/DIR/KEEP.DAT",0,0,0);
+    struct fat_entry dir0=d_stat("C:/Documents/PINS/DIR"),keep0=d_stat("C:/Documents/PINS/DIR/KEEP.DAT"),
+                     other0=d_stat("C:/Documents/PINS/DIR/OTHER.DAT"),dir20=d_stat("C:/Documents/PINS/DIR2");
+    pin_test_dirs[0]=dir0.first; pin_test_dirs[1]=dir20.first; volumes[0].pinned_dir=pin_test_keep; volumes[0].pinned_ctx=0;
+    unsigned recorded=0,moves=defrag_pass(&recorded);
+    struct fat_entry dir1=d_stat("C:/Documents/PINS/DIR"),keep1=d_stat("C:/Documents/PINS/DIR/KEEP.DAT"),
+                     other1=d_stat("C:/Documents/PINS/DIR/OTHER.DAT"),dir21=d_stat("C:/Documents/PINS/DIR2");
+    printf("pins: defragmentation with pins recorded=%u moves=%u DIR first %u -> %u, KEEP.DAT first %u -> %u, "
+           "OTHER.DAT first %u -> %u, DIR2 first %u -> %u\n",recorded,moves,dir0.first,dir1.first,keep0.first,keep1.first,
+           other0.first,other1.first,dir20.first,dir21.first);
+    CHECK(recorded==2 && moves>=2);
+    CHECK(dir1.first==dir0.first && keep1.first==keep0.first && keep1.parent==keep0.parent && keep1.index==keep0.index);
+    CHECK(other1.first!=other0.first && dir21.first!=dir20.first);   /* the unpinned neighbours did move */
+    st=path_ask(adm,"/Documents/PINS/DIR",0,0,0);
+    CHECK(!st.result && (st.state&CIUKI_PATH_STATE_OBJECT_PINNED) && !memcmp(st.object,id_dir.object,32));
+    st=path_ask(adm,"/Documents/PINS/DIR/KEEP.DAT",0,0,0);
+    CHECK(!st.result && (st.state&CIUKI_PATH_STATE_OBJECT_PINNED) && (st.state&CIUKI_PATH_STATE_PARENT_PINNED));
+    CHECK(!memcmp(st.object,id_keep.object,32) && !memcmp(st.parent,id_keep.parent,32));   /* the bound identity survives */
+    int32_t gone=sys1(&admin,CIUKI_SYS_UNLINK,"/Documents/PINS/DIR/KEEP.DAT",0,0);
+    int32_t away=sys_rename(&admin,"/Documents/PINS/DIR","/Documents/PINS/DIR3");
+    printf("pins: after defragmentation unlink KEEP.DAT=%d rename DIR=%d\n",gone,away);
+    CHECK(gone==-EBUSY && away==-EBUSY);
+    CHECK(sys_rename(&admin,"/Documents/PINS/DIR/KEEP.DAT","/Documents/PINS/DIR/K2.DAT")==-EBUSY);
+    as(&admin); CHECK(!vfs_table_init(&vfs,&t,2)); CHECK(vfs_delete(&t,"C:/Documents/PINS/DIR/KEEP.DAT")!=0); vfs_table_destroy(&t);
+    memset(&h,0,sizeof(h));
+    CHECK(!sys_holder(&admin,"/Documents/PINS/DIR/KEEP.DAT",&h) && h.kind==CIUKI_HOLDER_PIN);
+    file_is("C:/Documents/PINS/DIR/KEEP.DAT",6,'A'); file_is("C:/Documents/PINS/DIR/OTHER.DAT",6,'a');
+    /* 3. released, the same objects move: the pins alone kept them in place */
+    CHECK(pins_held()==2); pins_clear();
+    moves=defrag_pass(&recorded);
+    struct fat_entry dir2=d_stat("C:/Documents/PINS/DIR"),keep2=d_stat("C:/Documents/PINS/DIR/KEEP.DAT");
+    printf("pins: defragmentation without pins recorded=%u moves=%u DIR first %u -> %u, KEEP.DAT first %u -> %u parent %u -> %u\n",
+           recorded,moves,dir1.first,dir2.first,keep1.first,keep2.first,keep1.parent,keep2.parent);
+    CHECK(!recorded && dir2.first!=dir1.first && keep2.first!=keep1.first && keep2.parent==dir2.first);
+    file_is("C:/Documents/PINS/DIR/KEEP.DAT",6,'A');
+    volumes[0].pinned_dir=0;
+    CHECK(!sys1(&admin,CIUKI_SYS_UNLINK,"/Documents/PINS/DIR/KEEP.DAT",0,0) && !sys1(&admin,CIUKI_SYS_UNLINK,"/Documents/PINS/DIR/OTHER.DAT",0,0));
+    for(unsigned i=0;i<per_cluster+8;i++) {
+        char name[48]; snprintf(name,sizeof(name),"/Documents/PINS/DIR/F%03u.DAT",i); CHECK(!sys1(&admin,CIUKI_SYS_UNLINK,name,0,0));
+        snprintf(name,sizeof(name),"/Documents/PINS/DIR2/G%03u.DAT",i); CHECK(!sys1(&admin,CIUKI_SYS_UNLINK,name,0,0));
+    }
+    CHECK(!sys1(&admin,CIUKI_SYS_UNLINK,"/Documents/FILL.DAT",0,0));
+    CHECK(!sys1(&admin,CIUKI_SYS_RMDIR,"/Documents/PINS/DIR",0,0) && !sys1(&admin,CIUKI_SYS_RMDIR,"/Documents/PINS/DIR2",0,0));
+    /* 4. the layout migration's relocation carries the pins of the folder it moves */
+    CHECK(!sys1(&admin,CIUKI_SYS_MKDIR,"/Documents/PINS/MIG",0777,0) && !sys1(&admin,CIUKI_SYS_MKDIR,"/Documents/PINS/TO",0777,0));
+    kernel_file("C:/Documents/PINS/MIG/F.DAT","bound by a restart job");
+    kernel_file("C:/Documents/PINS/Z.DAT","unpinned, relocated too");
+    struct fat_entry to=d_stat("C:/Documents/PINS/TO"),q;
+    /* a folder renamed into TO under the destination's name: the relocated entry takes the same slot (a
+     * folder: the namespace caches a node per slot and keeps its kind, see the round 3 record) */
+    CHECK(!sys1(&admin,CIUKI_SYS_MKDIR,"/Documents/PINS/MIGNEW",0777,0)); q=d_stat("C:/Documents/PINS/MIGNEW");
+    vfs_lock(&vfs,0); vfs_reserve_locked(&vfs,vfs_drive_mask(2));
+    CHECK(!VFS_IO(&vfs,fat_rename(&volumes[0],&q,to.first,"MIGNEW")) && !VFS_IO(&vfs,fat_commit(&volumes[0])));
+    vfs_chains_moved_locked(&vfs,&volumes[0]); vfs_lookup_changed_locked(&vfs);
+    vfs_unlock(&vfs);
+    CHECK(!path_ask(adm,"/Documents/PINS/TO/MIGNEW",CIUKI_PATH_ACCESS_REMOVE,0,CIUKI_SECURITY_PATH_CHECK_PIN).result);
+    vfs_lock(&vfs,0); vfs_reserve_locked(&vfs,vfs_drive_mask(2));   /* it goes outside the transactions: its pin is stale */
+    CHECK(!VFS_IO(&vfs,fat_remove(&volumes[0],&q,true)) && !VFS_IO(&vfs,fat_commit(&volumes[0])));
+    vfs_chains_moved_locked(&vfs,&volumes[0]);
+    vfs_unlock(&vfs);
+    CHECK(!path_ask(adm,"/Documents/PINS/MIG",CIUKI_PATH_ACCESS_REMOVE,0,CIUKI_SECURITY_PATH_CHECK_PIN).result);
+    CHECK(!path_ask(adm,"/Documents/PINS/MIG/F.DAT",CIUKI_PATH_ACCESS_REMOVE,0,CIUKI_SECURITY_PATH_CHECK_PIN|CIUKI_SECURITY_PATH_CHECK_PIN_PARENT).result);
+    CHECK(pins_held()==3);
+    struct ciuki_security_path_check id_mig=path_ask(adm,"/Documents/PINS/MIG",0,0,0),id_f=path_ask(adm,"/Documents/PINS/MIG/F.DAT",0,0,0);
+    struct fat_entry mig=d_stat("C:/Documents/PINS/MIG"),z=d_stat("C:/Documents/PINS/Z.DAT");
+    struct fat_entry mig_before=mig,z_before=z;
+    vfs_lock(&vfs,0); vfs_reserve_locked(&vfs,vfs_drive_mask(2));   /* as native_executor.c locked_run and relocate */
+    CHECK(vfs_relocation_locked(&vfs,&volumes[0],true) && volumes[0].pin_slots && volumes[0].pin_slot_count==3);
+    CHECK(!VFS_IO(&vfs,fat_rename(&volumes[0],&mig,to.first,"MIGNEW")) && !VFS_IO(&vfs,fat_commit(&volumes[0])));
+    fat_pin_moved(&volumes[0],&mig_before,&mig);
+    CHECK(!VFS_IO(&vfs,fat_rename(&volumes[0],&z,to.first,"Z.DAT")) && !VFS_IO(&vfs,fat_commit(&volumes[0])));
+    fat_pin_moved(&volumes[0],&z_before,&z);
+    vfs_chains_moved_locked(&vfs,&volumes[0]); vfs_lookup_changed_locked(&vfs);
+    CHECK(vfs_relocation_locked(&vfs,&volumes[0],false) && !volumes[0].pin_slots);
+    vfs_unlock(&vfs);
+    printf("pins: migration relocation MIG slot %u/%u -> %u/%u first %u -> %u (stale pin slot %u/%u), pins held %u\n",
+           mig_before.parent,mig_before.index,mig.parent,mig.index,mig_before.first,mig.first,q.parent,q.index,pins_held());
+    CHECK(mig.first==mig_before.first && mig.parent==q.parent && mig.index==q.index);   /* it took the stale pin's slot */
+    CHECK(pins_held()==2);                                                          /* carried; the stale pin went; Z.DAT none */
+    st=path_ask(adm,"/Documents/PINS/TO/MIGNEW",0,0,0);
+    printf("pins: MIGNEW result=%d state=%#x identity %s\n",(int)st.result,(unsigned)st.state,memcmp(st.object,id_mig.object,32)?"changed":"kept");
+    CHECK(!st.result && (st.state&CIUKI_PATH_STATE_OBJECT_PINNED) && !memcmp(st.object,id_mig.object,32));
+    st=path_ask(adm,"/Documents/PINS/TO/MIGNEW/F.DAT",0,0,0);
+    CHECK(!st.result && (st.state&CIUKI_PATH_STATE_OBJECT_PINNED) && (st.state&CIUKI_PATH_STATE_PARENT_PINNED));
+    CHECK(!memcmp(st.object,id_f.object,32) && !memcmp(st.parent,id_f.parent,32));   /* a job bound to F.DAT stays valid */
+    st=path_ask(adm,"/Documents/PINS/TO/Z.DAT",0,0,0); CHECK(!st.result && !(st.state&CIUKI_PATH_STATE_OBJECT_PINNED));
+    gone=sys1(&admin,CIUKI_SYS_UNLINK,"/Documents/PINS/TO/MIGNEW/F.DAT",0,0);
+    away=sys_rename(&admin,"/Documents/PINS/TO/MIGNEW","/Documents/PINS/MIG2");
+    printf("pins: after the relocation unlink F.DAT=%d rename MIGNEW=%d\n",gone,away);
+    CHECK(gone==-EBUSY && away==-EBUSY);
+    CHECK(!sys_holder(&admin,"/Documents/PINS/TO/MIGNEW",&h) && h.kind==CIUKI_HOLDER_PIN);
+    pins_clear();
+    CHECK(!sys1(&admin,CIUKI_SYS_UNLINK,"/Documents/PINS/TO/MIGNEW/F.DAT",0,0) && !sys1(&admin,CIUKI_SYS_UNLINK,"/Documents/PINS/TO/Z.DAT",0,0));
+    CHECK(!sys1(&admin,CIUKI_SYS_RMDIR,"/Documents/PINS/TO/MIGNEW",0,0) && !sys1(&admin,CIUKI_SYS_RMDIR,"/Documents/PINS/TO",0,0));
+    CHECK(!sys1(&admin,CIUKI_SYS_RMDIR,"/Documents/PINS",0,0));
+    pins_clear();
+    free(chunk); kfree(adm);
+    systemp.p->subject->role=saved;
+    puts("H04 fx-inuse round 2 restart pins: a stale pin on a reused slot blocks nothing and goes with the allowed change PASS");
+    puts("H04 fx-inuse round 3 restart pins: defragmentation leaves a pinned file and its pinned folder in place (identities "
+         "unchanged, still fenced, content intact) while the unpinned file beside them and an unpinned folder move, and moves "
+         "them once released; the layout migration's relocation carries the pins of the folder it moves (folder and file keep "
+         "their identities and stay fenced, the stale pin of the slot it took goes, an unpinned neighbour gets none) PASS");
+}
+#ifdef CIUKI_ISORESIZE_TEST
+#define RESIZE_PHYSICAL "/System/fatresz"
+#define RESIZE_LEGACY_LAYOUT
+#include "resize_helper_test.inc"
+#endif
 int main(int argc,char **argv)
 {
     /* fx-deskbasics: argv[3] "--desktop-standard" / "--desktop-administrator"
@@ -912,12 +1387,17 @@ int main(int argc,char **argv)
     } else {
     test_unbound_win32_ban();
     bind_policy();
+#ifdef CIUKI_ISORESIZE_TEST
+    test_resize_helper();
+#endif
     test_files_profile_operations();
     test_private_recycle();
-    test_profiles_native(); test_descriptions(); test_creator_roots(); test_moves(); test_unmanaged_and_guest();
+    test_profiles_native(); test_descriptions(); test_creator_roots(); test_moves(); test_inuse(); test_unmanaged_and_guest();
+    test_printer_store(); test_printer_broker_paths();
     test_win32(); test_legacy_tables(); test_lease(); test_missing_subject(); test_remote_administrator();
     test_remote_session_member();
     test_path_check();   /* fx-instacc round 4 */
+    test_pin_identity();   /* fx-inuse round 2 */
     }
     struct actor *all[]={&alice,&bob,&admin,&guest,&systemp,&remote,&member};
     for(unsigned i=0;i<7;i++) { as(all[i]); for(int fd=0;fd<CIUKI_OPEN_MAX;fd++) if(all[i]->p->fds[fd].object) file_close(all[i]->p,fd); stop_collect(all[i]->p); }

@@ -183,13 +183,40 @@ static int transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_t byt
     return e;
 }
 static int present(void *ctx,const struct fb_device *fb) {
-    struct client *c=ctx;int e=section(c->owner);if(e) return e;
+    struct client *c=ctx;
+    /* fx-d3d89 round 4 (lead decision 3): a screen of another depth than the client's plane is refused before
+     * the section, touching nothing: a request error, not a device fault (driver rule 1), so it does not
+     * quarantine the service (drm.c refuses the pair at OPEN; a later mode is a new generation). */
+    if(fb && !drm_depth_matches(fb,c->config.color_bits)) return -EACCES;
+    int e=section(c->owner);if(e) return e;
     /* fx-legacydrm round 6: the frame's bus-master run drained and the 2D
      * context back before the 2D blit to the scanout (L.8.1). */
     e=drop(c->owner);
     if(!e) e=proof(c);
     if(!e) e=c->owner->present(c->owner->ctx,&c->config,fb);
     if(e) quarantine(c,"present",e);
+    unsection(c->owner);
+    return e;
+}
+/* fx-gpuhist round 24 (lead decision 4): PRESENT_WINDOW of a window
+ * drawable's client (drm.c drm_present_window, boxes placed and clipped by
+ * core/display_drawable.c): the same section, bus-master drain and idle /
+ * guard proof as present, then the owner's per-box copy of the named plane.
+ * No box: the proof alone (the desktop's finish). A refused box set touched
+ * nothing; an engine failure quarantines as present does. */
+static int present_window(void *ctx,const struct fb_device *fb,uint32_t plane,const struct render3d_window *w) {
+    struct client *c=ctx;
+    if(!c->owner->present_window) return -EOPNOTSUPP;
+    if(plane!=CIUKI_DRM_FRONT && plane!=CIUKI_DRM_BACK) return -EINVAL;
+    if(!fb || drm_window_boxes_check(w,fb,c->config.width,c->config.height)) return -EINVAL;
+    int e=section(c->owner);if(e) return e;
+    e=drop(c->owner);
+    if(!e) e=proof(c);
+    if(!e) e=c->owner->present_window(c->owner->ctx,&c->config,fb,plane==CIUKI_DRM_BACK?c->config.back:c->config.front,w);
+    /* A refusal before the copy (format or generation of the screen, a
+     * pitch the blitter cannot address) touched nothing: that request fails
+     * alone (round 23 decision 4); everything else is a fault. */
+    if(e && e!=-EINVAL && e!=-EACCES && e!=-EOPNOTSUPP) quarantine(c,"present_window",e);
     unsection(c->owner);
     return e;
 }
@@ -209,4 +236,6 @@ static int poll(void *ctx) {
     struct client *c=ctx;
     return c && c->owner->poll?c->owner->poll(c->owner->ctx):0;
 }
-const struct drm_driver mach64_mesa_drm_driver={MACH64_MESA_DRIVER_ID,open_device,close_device,control,transfer,present,NULL,poll,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */,wait_vblank, NULL /* fx-legacydrm round 5 ages */};
+const struct drm_driver mach64_mesa_drm_driver={.id = MACH64_MESA_DRIVER_ID, .open = open_device,
+    .close = close_device, .control = control, .transfer = transfer, .present = present, .poll = poll,
+    .present_window = present_window, .wait_vblank = wait_vblank};

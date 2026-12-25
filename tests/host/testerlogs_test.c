@@ -125,6 +125,9 @@ static const char fixture[]=
     "[storage] shutdown busy drive=C holder=files pid=9 process=files owner=Mario file=/CiukiOS/Users/Mario/Documents/lettera per Giulia.doc result=-16\n"
     "[usb-storage] volume drive=E part=1 fs=FAT32 mode=rw label=MARIO_USB error=0 reason=ok\n"
     "[desktop] window title=\"Lettera a Giulia - WordPad\" pid=40\n"
+    "[setup] answers path=D:\\SETUP.INF result=-2\n"
+    "[setup] source path=D:\\LICENSES\\INDEX.TXT result=-13\n"
+    "[setup] source_open path=/mnt/d/CDMANIFE.JSN result=-13\n"
     "[setup] computer=STUDIO-MARIO workgroup=ROSSI user=Mario\n"
     "[mail] account mario.rossi@example.it server=mail.example.it\n"
     "[netsurf] account mario.rossi@example.it\n"
@@ -160,6 +163,9 @@ static void test_scrub(void)
     assert(!hr_scrub_text(&id,fixture,sizeof(fixture)-1,out,sizeof(out),&n,&c));
     out[n]=0;
     no_secret(out,n,"fixture");
+    const char *opened=strstr(out,"[setup] source_open path=");
+    const char *opened_errno=opened?strstr(opened," result=-13"):NULL;
+    assert(opened&&strchr(opened,'\n')&&opened_errno&&opened_errno<strchr(opened,'\n'));
     /* Round 4 (review-testerlogs-3): the filter is an allow-list by schema.
      * The real record formats keep their declared keys with values of their
      * class; the lines no source writes keep only their tag (and declared
@@ -167,7 +173,7 @@ static void test_scrub(void)
     static const char *const kept[]={"[ata] count=2 error=-5 status=0x51","ip=<lan-ip> gw=<lan-ip> dns=<ip> server=<host>",
         "local=<lan-ip>:49152 peer=<ip>:443","mac=<mac>","sntp server=<host> offset_ms=12","exe=<path>/hl.exe pe=00400000:0001",
         "process=files owner=<program> file=<path> result=-16","label=<text> error=0","title=<text> pid=40","[setup] <key>=<value>",
-        "[mail] <3 fields>","fetch url=http://<url>","[netlog] <text>","mask=255.255.255.0","name=quake3.exe vector=14",
+        "[setup] answers path=","[setup] source path=","[setup] source_open path=","result=-13","[mail] <3 fields>","fetch url=http://<url>","[netlog] <text>","mask=255.255.255.0","name=quake3.exe vector=14",
         "name=alice_diary.exe vector=14","[login] <4 fields>","[pci] master device=00:1e.0 command=0147 bridge=none",
         "shell user=<user> peer=<lan-ip> admin=1","[blackbox] [power] shutdown stage=disk kind=off","[areatest] report",0};
     for (unsigned i=0;kept[i];i++) if (!strstr(out,kept[i])) { fprintf(stderr,"missing '%s' in:\n%s",kept[i],out); assert(!"scrub output"); }
@@ -245,7 +251,7 @@ struct progress { unsigned calls; int cancel_after; volatile int cancel; };
 static void step(void *ctx,unsigned item,unsigned items,uint64_t done,uint64_t total)
 {
     struct progress *p=ctx; p->calls++;
-    assert(item<items && done<=total);
+    assert((item<items || item==HR_PROGRESS_FINALISING) && done<=total);
     if (p->cancel_after && (int)p->calls>=p->cancel_after) p->cancel=1;
 }
 static const char boot0_head[]=
@@ -351,7 +357,7 @@ static void test_bundle(const char *zip_path)
     assert(strstr(man->data,"mode=desktop") && strstr(man->data,"boot 2 BOOT2.LOG end=failed kept=1") && strstr(man->data,"boot 1 BOOT1.LOG end=clean kept=1"));
     assert(strstr(man->data,"partial  LOGS/SFC.LOG") && strstr(man->data,"missing  SYSTEM/BASE.TXT") && strstr(man->data,"failed   LOGS/SETUP.LOG"));
     assert(strstr(man->data,"cannot be read (error -13)") && strstr(man->data,"collected=2025-11-24 23:32 UTC"));
-    const struct entry *readme=find(e,n,"README.TXT"); assert(strstr(readme->data,"How to report a problem") && strstr(readme->data,"Nothing was sent anywhere"));
+    const struct entry *readme=find(e,n,"README.TXT"); assert(strstr(readme->data,"How to report a problem") && strstr(readme->data,"with its send box checked") && strstr(readme->data,"saved file is kept"));
     FILE *out=fopen(zip_path,"wb"); assert(out && fwrite(s.p,1,s.n,out)==s.n && !fclose(out));
     free_entries(e,n); free(s.p);
 

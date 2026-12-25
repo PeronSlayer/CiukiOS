@@ -8,6 +8,7 @@ list and SCons/config.py defaults (recorded in build.json).
 """
 # SPDX-License-Identifier: MIT
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -21,6 +22,13 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 PIN = ROOT / 'config/nsis.json'
 OUT = ROOT / 'build/tools/nsis'
+
+
+def owned_run(*args, **kwargs):
+    """Use runner ownership when imported for an in-process fixture build."""
+    import sys
+    lifetime = sys.modules.get('runner_lifetime') or sys.modules.get('scripts.test.runner_lifetime')
+    return (lifetime.run if lifetime is not None else subprocess.run)(*args, **kwargs)
 
 
 def sha(path):
@@ -93,12 +101,21 @@ def extract_data(archive_path, folder):
 
 
 def build(out=OUT):
+    """Build or verify the tool in `out`, one process at a time per folder: parallel host-sweep
+    units share the default folder, and a cold or invalid cache would otherwise be rebuilt by
+    several of them at once, each deleting the others' data/ (rv-rcfix2 L2, 2026-12-24)."""
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
+    with open(out / '.build.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _build(out)
+
+
+def _build(out):
     pin, files = archives()
     key = {k: pin[k]['sha256'] for k in files}
     key['recipe'] = sha(__file__)
-    compiler = subprocess.run(['g++', '--version'], check=True, capture_output=True, text=True).stdout.splitlines()[0]
+    compiler = owned_run(['g++', '--version'], check=True, capture_output=True, text=True).stdout.splitlines()[0]
     key['compiler'] = compiler
     record = out / 'build.json'
     program = out / 'makensis'
@@ -173,11 +190,11 @@ def build(out=OUT):
         command = ['g++', '-std=gnu++98'] if unit.endswith('.cpp') else ['gcc']
         if unit.endswith('.cpp'):
             command += ['-include', 'unistd.h', '-include', 'stdint.h']
-        subprocess.run([*command, *flags, *(['-DCOMPRESS_MF_BT'] if unit.startswith('7zip/') else []),
+        owned_run([*command, *flags, *(['-DCOMPRESS_MF_BT'] if unit.startswith('7zip/') else []),
                         '-c', str(source / 'Source' / unit), '-o', str(obj)], check=True)
         built.append(obj)
-    subprocess.run(['g++', '-o', str(program), *map(str, built), '-pthread'], check=True)
-    version = subprocess.run([program, '-VERSION'], env=dict(os.environ, NSISDIR=str(data)),
+    owned_run(['g++', '-o', str(program), *map(str, built), '-pthread'], check=True)
+    version = owned_run([program, '-VERSION'], env=dict(os.environ, NSISDIR=str(data)),
                              check=True, capture_output=True, text=True).stdout.strip()
     if version != 'v2.51':
         raise ValueError(f'wrong compiler version: {version}')

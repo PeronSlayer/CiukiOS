@@ -96,7 +96,8 @@ static int clipboard_rpc(void *ctx,struct desk_clip_wire *w,const void *data,
     }
     struct ciuki_message m;
     if(!error)error=desk_clip_message(&m,DESK_V3_VERSION,1,w,fd);
-    uint64_t now=clip_now(),deadline=now+3000000000ull;
+    /* fx-explorerperf round 5: a GET may wait for an owner's render (DESK_CLIP_RENDER_NS, Windows' 30 s) */
+    uint64_t now=clip_now(),deadline=now+(w->op==DESK_CLIP_GET || w->op==DESK_CLIP_DISPLAY ? DESK_CLIP_GET_REPLY_NS : DESK_CLIP_REPLY_NS);
     if(!now)error=-EIO;
     clip_waiting=true;
     while(!error && s->ops.transport.send(s->connection.channel,&m,DONTWAIT)) {
@@ -115,6 +116,8 @@ static int clipboard_rpc(void *ctx,struct desk_clip_wire *w,const void *data,
         if(got!=1) { ciuki_browser_mark_closed(s,"clipboard-channel",got?errno:0);error=-EIO;break; }
         if(p.opcode==DESK_V3_CLIPBOARD_EVENT) {
             du_clip_observe(p.clip.sequence);
+            /* fx-explorerperf round 4: the owner renders asynchronously: wait for it without the 3 s limit */
+            if(p.clip.kind==DESK_CLIP_WAIT && p.clip.serial==w->serial)deadline=UINT64_MAX;
             if(p.clip.kind==DESK_CLIP_REPLY && p.clip.serial==w->serial) {
                 *reply=p.clip;done=1;error=reply->result;
                 if(reply->op!=w->op)error=-EIO;
@@ -363,7 +366,8 @@ static int geometry(nsfb_t *fb,int w,int h,enum nsfb_format_e format)
     (void)format;
     if(fb->surface_priv) { bind_surface(fb,fb->surface_priv);return 0; }
     if(w>0)fb->width=w; if(h>0)fb->height=h;
-    if(fb->width<(ciuki_browser_embedded()?1:300) || fb->width>1024 || fb->height<(ciuki_browser_embedded()?1:200) || fb->height>(ciuki_browser_embedded()?768:710))return -1;
+    if(fb->width<(ciuki_browser_embedded()?1:300) || fb->width>(ciuki_browser_embedded()?CIUKI_HELP_VIEW_MAX:1024) ||
+       fb->height<(ciuki_browser_embedded()?1:200) || fb->height>(ciuki_browser_embedded()?CIUKI_HELP_VIEW_MAX:710))return -1;   /* fx-resize round 2 */
     fb->format=NSFB_FMT_XRGB8888;select_plotters(fb);fb->linelen=fb->width*4;return 0;
 }
 static bool input(nsfb_t *fb,nsfb_event_t *event,int timeout)

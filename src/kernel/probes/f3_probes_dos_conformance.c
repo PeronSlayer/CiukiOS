@@ -91,9 +91,11 @@ static int d51_run(void)
     char message[160];
     ksnprintf(message,sizeof(message),"D48 BEGIN run=%s guest=%s\n",selected.run,guest); d51_line(message);
     struct storage *storage=storage_get();
-    /* Selected probes start read-only and without the normal storage writer.
-     * Open only the canonical overlay's existing write gate; log draining is
-     * owned/joined by this controller, never by the VM or an IRQ callback. */
+    /* Selected probes start read-only and without the normal storage writer;
+     * the write gate starts it for the cache's write-behind (fx-quiesce2),
+     * but a probe boot's writer drains no boot log. Open only the canonical
+     * overlay's existing write gate; log draining is owned/joined by this
+     * controller, never by the VM or an IRQ callback. */
     int error=!storage || !storage->ready ? -V86_EIO : storage_enable_write(storage,2);
     if (!error) error=vfs_table_open(&storage->vfs, &plan_table,2);
     int amount=0;

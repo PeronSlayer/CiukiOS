@@ -456,17 +456,23 @@ static int generate(struct fs_ro_view *v, uint32_t ref)
 {
     struct ro_rec *n = rec_at(v, ref);
     const char *text=n->name,*dot=0;
-    for (const char *p=text;*p;p++) if (*p=='.') dot=p;
+    /* Match FAT's Win98 basis: leading dots do not make an empty stem,
+     * trailing dots do not hide the preceding extension. */
+    while (*text==' ' || *text=='.') text++;
+    const char *end=text+strlen(text);
+    while (end>text && (end[-1]==' ' || end[-1]=='.')) end--;
+    for (const char *p=text;p<end;p++) if (*p=='.') dot=p;
     uint16_t base[8],ext[3]; unsigned nb=0,ne=0;
-    while (*text && text!=dot) {
+    while (text<end && text!=dot) {
         uint16_t ch; path_decode(&text,&ch); ch=upper437(ch);
         if (ch==' ' || ch=='.') continue;
         if (nb<8) base[nb++]=short_character(ch) ? ch : '_';
     }
     if (!nb) base[nb++]='_';
-    text=dot ? dot+1 : "";
-    while (*text && ne<3) {
+    text=dot ? dot+1 : end;
+    while (text<end && ne<3) {
         uint16_t ch; path_decode(&text,&ch); ch=upper437(ch);
+        if (ch==' ' || ch=='.') continue;
         ext[ne++]=short_character(ch) ? ch : '_';
     }
     struct ro_stem *stem; int e = stem_find(v, base, nb, ext, ne, &stem); if (e) return e;
@@ -538,12 +544,12 @@ static int view(struct fs_ro_volume *vol, uint64_t dir, struct fs_ro_view **out)
     if (!e) e = generated_aliases(v);
     if (!e) e = fs_ro_check(vol);
     if (e) { view_free(v); return e; }
-    v->next = vol->views; vol->views = v; vol->view_count++;
+    v->next = vol->views; vol->views = v; vol->view_count++; vol->view_builds++;
     views_trim(vol, FS_RO_VIEW_CACHE);
     *out = v; return 0;
 }
 static void parent_note(struct fs_ro_volume *, uint64_t, uint64_t);
-int fs_ro_lookup(struct fs_ro_volume *v, uint64_t dir, const char *name, struct fs_ro_node *out)
+static int lookup_view(struct fs_ro_volume *v, uint64_t dir, const char *name, struct fs_ro_node *out, bool entry)
 {
     if (!name || !out) return -FS_EINVAL;
     if (v && v->ops && (v->ops->flags & FS_RO_STREAM_SYNTAX)) {
@@ -555,18 +561,31 @@ int fs_ro_lookup(struct fs_ro_volume *v, uint64_t dir, const char *name, struct 
     if (!hit && (v->ops->flags & FS_RO_DRIVER_COLLATION)) {
         /* The volume's own folding (NTFS $UpCase) may equate names the VFS
          * does not. The driver answers with an id; the view entry carries
-         * the names, alias and status. Valid only while the media is live. */
-        struct fs_ro_node found;
+         * the names, alias and status. Valid only while the media is live.
+         * fx-ntfsbeta: a driver answers EOPNOTSUPP with the id set for a
+         * name whose node it does not open; an entry lookup maps it too. */
+        struct fs_ro_node found; memset(&found, 0, sizeof(found));
         e = v->ops->lookup(v, dir, name, &found);
-        if (e) return e;
+        if (e && !(entry && e == -FS_EOPNOTSUPP && found.id)) return e;
         hit = view_id(names, found.id, 0);
         if (!hit) return -FS_ENOENT;
     }
     if (!hit) return -FS_ENOENT;
-    if (hit->status) return hit->status;
+    if (hit->status && !(entry && hit->status == -FS_EOPNOTSUPP)) return hit->status;
     if (v->changed) parent_note(v, hit->id, dir); /* fx-gap61 w32r4 */
     rec_node(hit, out); return 0;
 }
+static int timed_lookup(struct fs_ro_volume *v, uint64_t dir, const char *name, struct fs_ro_node *out, bool entry)
+{
+    uint32_t start=fs_now_ms();
+    int e=lookup_view(v, dir, name, out, entry);
+    if (v) { v->lookups++; v->lookup_ticks+=fs_now_ms()-start; }
+    return e;
+}
+int fs_ro_lookup(struct fs_ro_volume *v, uint64_t dir, const char *name, struct fs_ro_node *out)
+{ return timed_lookup(v, dir, name, out, false); }
+int fs_ro_lookup_entry(struct fs_ro_volume *v, uint64_t dir, const char *name, struct fs_ro_node *out)
+{ return timed_lookup(v, dir, name, out, true); }
 int fs_ro_next(struct fs_ro_volume *v, uint64_t dir, uint32_t *cursor, struct fs_ro_node *out)
 {
     struct fs_ro_view *names; int e = view(v, dir, &names); if (e) return e;
@@ -776,6 +795,18 @@ int fs_ro_set_compression(struct fs_ro_volume *v, uint64_t id, bool compressed, 
     if (!e && (first || step->done)) report_data(v, &p, id, FS_RO_CHANGE_ATTRIBUTES);
     return e ? e : fs_ro_check(v);
 }
+/* fx-ntfsbeta round 2: SetVolumeLabel / LABEL on a writable volume. No
+ * name changes, so views and watches are untouched (a label is not a
+ * FILE_NOTIFY_CHANGE_* event). */
+int fs_ro_set_label(struct fs_ro_volume *v, const char *label)
+{
+    int e = fs_ro_writable(v); if (e) return e;
+    if (!label) return -FS_EINVAL;
+    if (!v->ops->write->set_label) return -FS_EROFS;
+    e = v->ops->write->set_label(v, label);
+    v->mutations++;
+    return e ? e : fs_ro_check(v);
+}
 int fs_ro_sync(struct fs_ro_volume *v)
 {
     int e = fs_ro_check(v); if (e) return e;
@@ -794,4 +825,122 @@ int fs_ro_refresh(struct fs_ro_volume *v, uint64_t id, struct fs_ro_node *out)
 {
     int e = fs_ro_check(v); if (e) return e;
     return v->ops->metadata(v, id, out);
+}
+int fs_ro_refresh_entry(struct fs_ro_volume *v, uint64_t id, struct fs_ro_node *out)
+{
+    int e = fs_ro_check(v); if (e) return e;
+    memset(out, 0, sizeof(*out));
+    e = v->ops->metadata(v, id, out);
+    return e == -FS_EOPNOTSUPP && out->status == -FS_EOPNOTSUPP && out->id == id ? 0 : e;
+}
+
+/* ---- fx-ntfsreparse: junctions and symbolic links (fs_ro.h) --------------
+ * Layout (Microsoft Learn "REPARSE_DATA_BUFFER", Linux v6.12 fs/ntfs3/ntfs.h
+ * struct REPARSE_DATA_BUFFER): tag (4), ReparseDataLength (2), reserved (2);
+ * then SubstituteNameOffset, SubstituteNameLength, PrintNameOffset,
+ * PrintNameLength (2 each, bytes into PathBuffer), and for a symbolic link
+ * Flags (4, SYMLINK_FLAG_RELATIVE = 1); PathBuffer follows (offset 16 for a
+ * mount point, 20 for a symbolic link). A Microsoft tag carries no GUID, so
+ * ReparseDataLength + 8 is the whole value (libntfs-3g valid_reparse_data).
+ * The substitute name is what the I/O manager reparses: "\??\C:\dir" (a
+ * drive), "\??\Volume{GUID}\" (a volume mount point; the mount manager's
+ * QueryVolumeName drops the final separator before it looks the name up),
+ * "\??\UNC\server\share" (a remote symbolic link) or, with
+ * SYMLINK_FLAG_RELATIVE, a path from the link's folder ("..\x") or, when it
+ * starts with '\', from the root of the link's volume (Microsoft Learn
+ * CreateSymbolicLinkW: relative links "are determined relative to where
+ * relative-link specifiers are in a specified path"). */
+static int link_utf8(const uint8_t *p, uint32_t bytes, char *out, size_t cap, bool slashes)
+{
+    size_t j = 0;
+    if (bytes & 1u) return -FS_EINVAL;
+    for (uint32_t i = 0; i < bytes / 2u; i++) {
+        uint32_t c = fs_rd16(p + i * 2u);
+        if (c >= 0xd800 && c <= 0xdbff) {
+            if (i + 1 >= bytes / 2u) return -FS_EINVAL;
+            uint32_t lo = fs_rd16(p + (i + 1) * 2u);
+            if (lo < 0xdc00 || lo > 0xdfff) return -FS_EINVAL;
+            c = 0x10000u + ((c - 0xd800u) << 10) + lo - 0xdc00u; i++;
+        } else if (c >= 0xdc00 && c <= 0xdfff) return -FS_EINVAL;
+        if (!c) { if (i + 1 == bytes / 2u) break; return -FS_EINVAL; } /* a counted terminator only */
+        if (slashes) { if (c == '/') return -FS_EOPNOTSUPP; if (c == '\\') c = '/'; }
+        size_t need = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+        if (j + need >= cap) return -FS_ENAMETOOLONG;
+        if (need == 1) out[j++] = (char)c;
+        else if (need == 2) { out[j++] = (char)(0xc0 | (c >> 6)); out[j++] = (char)(0x80 | (c & 63)); }
+        else if (need == 3) { out[j++] = (char)(0xe0 | (c >> 12)); out[j++] = (char)(0x80 | ((c >> 6) & 63)); out[j++] = (char)(0x80 | (c & 63)); }
+        else { out[j++] = (char)(0xf0 | (c >> 18)); out[j++] = (char)(0x80 | ((c >> 12) & 63));
+               out[j++] = (char)(0x80 | ((c >> 6) & 63)); out[j++] = (char)(0x80 | (c & 63)); }
+    }
+    out[j] = 0; return 0;
+}
+static bool link_hex(char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
+/* "Volume{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}" at s (case-insensitive). */
+static bool link_volume_name(const char *s)
+{
+    static const char head[] = "volume{";
+    for (unsigned i = 0; i < 7; i++) if ((s[i] | 0x20) != head[i]) return false;
+    for (unsigned i = 0; i < 36; i++) {
+        char c = s[7 + i];
+        if (i == 8 || i == 13 || i == 18 || i == 23) { if (c != '-') return false; }
+        else if (!link_hex(c)) return false;
+    }
+    return s[43] == '}';
+}
+int fs_ro_link_parse(const void *data, size_t length, struct fs_ro_link *out)
+{
+    const uint8_t *b = data;
+    if (!b || !out) return -FS_EINVAL;
+    memset(out, 0, sizeof(*out));
+    if (length < 8 || length > FS_RO_REPARSE_BYTES) return -FS_EINVAL;
+    out->tag = fs_rd32(b);
+    if (out->tag != FS_RO_TAG_MOUNT_POINT && out->tag != FS_RO_TAG_SYMLINK) return -FS_EOPNOTSUPP;
+    uint32_t head = out->tag == FS_RO_TAG_SYMLINK ? 20u : 16u;
+    if ((size_t)fs_rd16(b + 4) + 8u != length || length < head) return -FS_EINVAL;
+    uint32_t so = fs_rd16(b + 8), sl = fs_rd16(b + 10), po = fs_rd16(b + 12), pl = fs_rd16(b + 14);
+    uint32_t flags = out->tag == FS_RO_TAG_SYMLINK ? fs_rd32(b + 16) : 0;
+    if (!sl || head + so + sl > length || head + po + pl > length || (so & 1u) || (po & 1u)) return -FS_EINVAL;
+    char *s = out->path; /* the substitute name first, '\' kept */
+    int e = link_utf8(b + head + so, sl, s, sizeof(out->path), false); if (e) return e;
+    if (pl) { e = link_utf8(b + head + po, pl, out->print, sizeof(out->print), false); if (e) return e; }
+    const char *rest;
+    if (s[0] == '\\' && s[1] == '?' && s[2] == '?' && s[3] == '\\') {
+        const char *t = s + 4;
+        if (((t[0] | 0x20) >= 'a' && (t[0] | 0x20) <= 'z') && t[1] == ':' && (!t[2] || t[2] == '\\')) {
+            out->kind = FS_RO_LINK_DRIVE; out->drive = (uint8_t)((t[0] | 0x20) - 'a'); rest = t + 2;
+        } else if (link_volume_name(t) && (!t[44] || t[44] == '\\')) {
+            out->kind = FS_RO_LINK_VOLUME;
+            memcpy(out->volume, s, 48); out->volume[48] = 0; rest = t + 44;
+        } else if (out->tag == FS_RO_TAG_SYMLINK && (t[0] | 0x20) == 'u' && (t[1] | 0x20) == 'n' &&
+                   (t[2] | 0x20) == 'c' && t[3] == '\\' && t[4] && t[4] != '\\') {
+            out->kind = FS_RO_LINK_UNC; rest = t + 3;
+        } else return -FS_EOPNOTSUPP;  /* \??\GLOBALROOT, devices, ... */
+        if (!out->print[0]) { size_t n = strlen(t); if (n >= sizeof(out->print)) n = sizeof(out->print) - 1;
+                              memcpy(out->print, t, n); out->print[n] = 0; }
+    } else if (out->tag == FS_RO_TAG_SYMLINK && (flags & FS_RO_SYMLINK_RELATIVE)) {
+        out->kind = s[0] == '\\' ? FS_RO_LINK_ROOTED : FS_RO_LINK_RELATIVE; rest = s;
+        if (!out->print[0]) memcpy(out->print, s, strlen(s) + 1);
+    } else return -FS_EOPNOTSUPP;      /* a junction or absolute link must be \??\-qualified */
+    /* The path past the prefix, '/' separated, from the parsed copy. */
+    char tail[FS_PATH_BYTES]; size_t n = strlen(rest);
+    memcpy(tail, rest, n + 1);
+    for (size_t i = 0; i < n; i++) { if (tail[i] == '/') return -FS_EOPNOTSUPP; if (tail[i] == '\\') tail[i] = '/'; }
+    if (out->kind == FS_RO_LINK_RELATIVE) { if (!n) return -FS_EINVAL; memcpy(out->path, tail, n + 1); }
+    else if (!n) memcpy(out->path, "/", 2);
+    else memcpy(out->path, tail, n + 1);
+    return 0;
+}
+int fs_ro_link(struct fs_ro_volume *v, uint64_t id, struct fs_ro_link *out)
+{
+    if (!out) return -FS_EINVAL;
+    memset(out, 0, sizeof(*out));
+    int e = fs_ro_check(v); if (e) return e;
+    if (!v->ops->reparse) return -FS_EOPNOTSUPP;
+    uint8_t *buf = spine_alloc(FS_RO_REPARSE_BYTES); if (!buf) return -FS_ENOMEM;
+    size_t length = 0;
+    e = v->ops->reparse(v, id, buf, FS_RO_REPARSE_BYTES, &length);
+    if (!e) e = fs_ro_link_parse(buf, length, out);
+    if (e && e != -FS_EOPNOTSUPP) out->tag = 0;
+    spine_free(buf, FS_RO_REPARSE_BYTES);
+    return e ? e : fs_ro_check(v);
 }

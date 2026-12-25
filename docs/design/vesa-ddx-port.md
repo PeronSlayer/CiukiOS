@@ -52,7 +52,7 @@ release retains its exact byte count, and logging retains its va_list.
 | First mode change of a colour depth | any below | `VESAPciProbe`, `VESAPreInit` (VBE info, depths, PanelID or DDC, mode pool, validation) |
 | Desktop mode set | `biosvm_video_switch[_timing]` | `VESAScreenInit` the first time (state save, mode set, viewport); then `VESASwitchMode` + `VESAAdjustFrame` |
 | Application mode change (Win32 `ChangeDisplaySettings`, DirectDraw, DOS VBE mode) | `biosvm_video_switch`, `biosvm_video_fullscreen_begin/_timing` with a packed mode | `VESASwitchMode` within the depth; for another depth the server regenerates: `VESACloseScreen`, `VESAScreenInit` |
-| Exclusive lease in a standard VGA mode | `biosvm_video_fullscreen_begin/_timing` | `VESALeaveVT`; the client's own INT 10h AH=00h follows |
+| Exclusive lease in a standard VGA mode | `biosvm_video_fullscreen_begin/_timing` | `VESAScreenInit` only if no screen is initialized yet, then the VT switch without `VESALeaveVT`'s restore (`vesa_ddx_release`, fx-duke3dperf round 2); the client's own INT 10h AH=00h follows |
 | Return from a lease | `biosvm_video_fullscreen_end` | `VESAEnterVT` after a VT leave, `VESASwitchMode` or regeneration after a packed mode |
 | Suspend, resume | `biosvm_video_power_state` | `VESALeaveVT`, `VESAEnterVT` |
 | Monitor power | `biosvm_video_dpms` | `VESADisplayPowerManagementSet` |
@@ -238,6 +238,16 @@ Validated DOS VGA/VBE IDs, private CRTC blocks and read-back then go directly
 to firmware under the retained lease, using the existing 2 s firmware budget
 and native VGA I/O policy. They do not become X screens, filter through the
 DDX mode pool, or overwrite the saved desktop. Return uses VESAEnterVT.
+
+fx-duke3dperf round 2 (T23 boot 93): the DOS lease no longer runs
+`VESALeaveVT`. Upstream `VESALeaveVT` is `VESASaveRestore(MODE_RESTORE)`
+alone (xf86-video-vesa 2.3.0 `vesa.c`): VBE 4F04h DL=02h and a 4F02h of the
+saved mode, the desktop mode itself here, which the client's own mode set
+overwrites in the next call (boot 93 s2: 42 + 457 ms of BIOS time and 416 ms
+of panel repair before mode 3). The screen leaves the VT as `xf86VTSwitch`
+does (`vtSema` off, no hardware access); `VESAEnterVT` (`VESASetMode` of the
+current mode, `VESAAdjustFrame`) needs nothing from the restore. Suspend and
+`VESACloseScreen` keep the upstream restore of the ScreenInit snapshot.
 
 The loader copies the full DOS inventory before desktop validation. A
 separate desktop-linear flag selects the windowed validation pass; inventory

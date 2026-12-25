@@ -393,9 +393,10 @@ void drm_legacy_ioremap(struct drm_local_map *map, struct drm_device *dev)
 void drm_legacy_ioremapfree(struct drm_local_map *map, struct drm_device *dev)
 {
     (void)dev;
-    /* A STOP wait that expired cannot release the aperture underneath a
-     * regulator which may still fetch it. The owner retains the AGP bind. */
-    if (CUR && (CUR->req.expired || CUR->lost)) return;
+    /* Ordinary failed teardown retains its mapping. The explicit recovery
+     * STOP may unmap this CPU alias exactly as Linux does: it retains the
+     * independent AGP allocation/binding that the device can still fetch. */
+    if (CUR && (CUR->req.expired || CUR->lost) && !CUR->recovering) return;
     if (map->handle && CUR && P->iounmap) P->iounmap(P->ctx, map->handle, (uint32_t)map->size);
     map->handle = NULL;
 }
@@ -571,7 +572,7 @@ int ciuki_via_wait_vblank_ioctl(struct drm_device *dev, union drm_wait_vblank *v
 int ciuki_via_irq_install(struct drm_device *dev, int irq)   /* drm_irq.c:69 */
 {
     struct uc_via_device *d = dev->ciuki;
-    if (irq == 0) return -EINVAL;
+    if (irq <= 0) return -EINVAL;
     if (dev->irq_enabled) return -EBUSY;
     dev->irq_enabled = true;
     if (dev->driver->irq_preinstall) dev->driver->irq_preinstall(dev);

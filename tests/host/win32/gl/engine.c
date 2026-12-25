@@ -114,11 +114,11 @@ static void fragment_oracles(void) {
 static void pixel_formats(void) {
   PIXELFORMATDESCRIPTOR p;
   assert(sizeof(p) == 40);
-  static const int depths[] = {16,16,16,16,24,24,16,16,24,24};
-  for (int n = 1; n <= 10; n++) {
-    assert(DescribePixelFormat(dc, n, 40, &p) == 10);
+  static const int depths[] = {16,16,16,16,24,24,16,16,24,24,24,24,16,16,24,24};
+  for (int n = 1; n <= 16; n++) {
+    assert(DescribePixelFormat(dc, n, 40, &p) == 16);
     assert(!(p.dwFlags & PFD_GENERIC_FORMAT));
-    assert(p.cDepthBits == depths[n-1] && p.cStencilBits == (n >= 7 ? 8 : 0));
+    assert(p.cDepthBits == depths[n-1] && p.cStencilBits == ((n > 10 ? n - 6 : n) >= 7 ? 8 : 0));
     assert(!p.cAccumBits && !p.cAlphaBits);
     assert(p.cColorBits == (n & 1 ? 32 : 16));
     assert(p.cRedBits == (n & 1 ? 8 : 5));
@@ -126,7 +126,7 @@ static void pixel_formats(void) {
     assert(p.cBlueBits == (n & 1 ? 8 : 5));
     assert(p.cRedShift == (n & 1 ? 16 : 11));
     assert(p.cGreenShift == (n & 1 ? 8 : 5) && !p.cBlueShift);
-    int doublebuffer = n != 3 && n != 4;
+    int doublebuffer = n != 3 && n != 4 && n <= 10; /* 11-16: single-buffered (R5-2) */
     assert(!!(p.dwFlags & PFD_DOUBLEBUFFER) == doublebuffer);
     assert(!!(p.dwFlags & PFD_SWAP_COPY) == doublebuffer);
     assert(ChoosePixelFormat(dc, &p) == n);
@@ -158,7 +158,7 @@ static void pixel_formats(void) {
     assert(DeleteDC(target));
   }
   assert(!DescribePixelFormat(dc, 0, 40, &p));
-  assert(!DescribePixelFormat(dc, 11, 40, &p));
+  assert(!DescribePixelFormat(dc, 17, 40, &p));
   assert(!DescribePixelFormat(dc, 1, 39, &p));
   p = (PIXELFORMATDESCRIPTOR){.nSize = 40,
                               .nVersion = 1,

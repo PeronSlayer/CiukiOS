@@ -25,11 +25,11 @@ class ControlJobsTests(unittest.TestCase):
         icons = module("control_jobs_icons", ROOT / "tests/host/desktop/icon_assets.py")
         ft = module("control_jobs_ft", ROOT / "sdk/freetype/build.py")
         library = ft.host()
-        sources = ["tests/host/desktop/control_jobs_test.c", "apps/control/app.c", "apps/desktop/power_policy.c", "apps/systools/devctl.c", "apps/systools/profiles.c", "apps/control/driver_pack_ui.c", "apps/control/display.c", "apps/control/fonts.c",
+        sources = ["tests/host/desktop/control_jobs_test.c", "apps/control/app.c", "apps/libprint/netware_config.c", "apps/libprint/pointprint_nds_name.c", "apps/desktop/power_policy.c", "apps/systools/devctl.c", "apps/systools/profiles.c", "apps/control/driver_pack_ui.c", "apps/control/display.c", "apps/control/fonts.c",
                    "sdk/libfont/font.c", "apps/libdeskui/text_ttf.c", "apps/desktop/protocol.c",
                    # fx-uaccounts: main.c's User Accounts glue is compiled on the host too.
                    "apps/control/accounts_client.c", "apps/control/components.c", "apps/logon/logon_proto.c", "src/kernel/lib/sha256.c",
-                   "apps/control/printing.c", "apps/control/provider.c", "apps/libprint/print.c", "apps/libprint/render.c", "apps/libprint/dialog.c",
+                   "apps/control/printing.c", "apps/control/provider.c", "apps/libprint/print.c", "tests/host/desktop/print_spawn_stub.c", "apps/libprint/render.c", "apps/libprint/dialog.c",
                    *(f"apps/desktop/{n}.c" for n in ("settings", "settings_io", "sounds", "wallpaper", "image", "compositor", "theme")),
                    *(f"apps/libdeskui/{n}.c" for n in ("draw", "widgets", "list", "menu", "dialog", "controls", "commdlg", "textarea", "icons", "icon_map", "iconx", "fileicon"))]
         sources += ['apps/control/certificates.c', 'third_party/bearssl/src/x509/x509_decoder.c', 'third_party/bearssl/src/codec/pemdec.c', 'third_party/bearssl/src/codec/dec32be.c', 'third_party/bearssl/src/codec/enc32be.c', 'third_party/bearssl/src/hash/sha2small.c']

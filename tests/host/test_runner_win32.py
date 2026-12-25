@@ -331,7 +331,10 @@ class RunnerIntegrationTests(unittest.TestCase):
                                  'media': 'iso', 'path': str(path), 'sha256': runner.sha(path)}]}
         with patch.object(runner, 'ROOT', fixture.root), patch.object(runner, 'prepare_fixtures', side_effect=prepare), \
                 patch.object(runner.win32_inventory, 'overlay_delta', return_value=HOST_DELTA):
-            result, directory = self.run_fake(records=records[:4], screens=screens, after_inputs={
+            # fx-quiesce (0dbbd59d8): the installed inventory is read from the disk after the hard quit, so the
+            # runner waits for the guest writer's drained record after the last line; the installer's lines come
+            # after the initial records, so the fake guest's storage writer publishes it (fake_qemu.py 'writer').
+            result, directory = self.run_fake(records=records[:4], screens=screens, writer=True, after_inputs={
                 '1': [*records[4:], '[win32] start exe=fixture pid=7', '[win32] exit pid=7 code=00000000']})
         self.assertEqual(result['outcome'], 'pass', result['reason'])
         self.assertEqual(result['win32']['verdict']['outcome'], 'pass')

@@ -15,7 +15,7 @@ recorded in `docs/validation/fx-dlgdir.md` and the implementer's report.
 ## fx-winhelp viewer port
 
 `scripts/win32/wine_help.py` applies the existing upper patches and patches
-0026–0038 and 0048 to the pinned Wine 10.0 archive. It compiles every upstream
+0026–0038, 0048, 0058 and 0059 to the pinned Wine 10.0 archive. It compiles every upstream
 implementation unit in WINHLP32, HHCTRL, ITSS, HH, URLMON, PROPSYS and WININET;
 no substitute HLP/CHM parser replaces them. All seven PEs use
 the system MSVCRT. WININET retains patch 0016's explicit TLS failure.
@@ -58,6 +58,15 @@ the system MSVCRT. WININET retains patch 0016's explicit TLS failure.
   for NULL, and freed the NULL kwdata instead). LeakSanitizer on the complete
   Wine reader (tests/host/win32/wine/test_wine_help.py) exposed the leak.
   Number 0047 is fx-sshchk's shell32/comdlg32 Folder Options patch.
+- 0058 (fx-triwin32) calls the procedure HHCTRL saved from the Search edit
+  through CallWindowProcW. GetWindowLongPtr's documentation allows a handle
+  there; CiukiOS USER returns one for an ANSI control asked by a Unicode
+  caller, and the direct call (Wine 10.0 dlls/hhctrl.ocx/help.c
+  EditChild_WndProc) ended every CHM window with a Search tab in an access
+  violation.
+- 0059 (fx-triwin32) keeps the tab identifiers when a command reuses an open
+  help window (help.c CreateHelpViewer reset them to -1), so the Contents,
+  Index and Search commands and later clicks on the tabs select a tab.
 
 Canonical private glue under `sdk/win32/help/` is copied into the isolated
 Wine source extraction; every copied input and patch is hashed. The small
@@ -592,6 +601,9 @@ Patch 0001, every change:
 
 - each file includes `dibdrv_ciukios.h` instead of `<assert.h>`,
   `"ntgdi_private.h"`, `"dibdrv.h"` and `"wine/*.h"`;
+- `primitives.c` enables the existing x86 `memset_16` and `memset_32`
+  assembly with Clang, whose Windows MSVC target omits `__GNUC__`.
+  Both inline assembly blocks declare their memory writes.
 - `primitives.c`: the eight `halftone_*` functions and their helpers (float
   bilinear filtering) are `#if 0`, their table entries point at
   `halftone_null`: gdi32 is built without the FPU (`-mno-80387`), and HALFTONE
@@ -620,3 +632,106 @@ Patch 0001, every change:
   x = 3 takes pattern column x - 6, PATCOPY column x; area3d validation
   record). Found by `tests/host/win32/gdi32/wineblt_test.c`, which compares
   every ROP3 with gdi32's per-pixel engine.
+
+## fx-comclean: references of an ended client process (2026-12-08)
+
+Change made by CiukiOS on 2026-12-08 (rounds 1 and 2), under
+LGPL-2.1-or-later. `patches/0054-combase-client-rundown.patch` applies after
+0053 to `include/wine/irpcss.idl`, `dlls/combase/combase_private.h`,
+`dlls/combase/marshal.c`, `dlls/combase/rpc.c` and
+`programs/rpcss/rpcss_main.c`. Wine 10.0 has no OXID resolver and no
+pinging, so a client process that ended while it held references on another
+process's objects (killed, crashed, or ended without Release) kept that
+server alive for the rest of the session. Windows reclaims them when the
+client's pings stop ([MS-DCOM] 3.2.6.1, 3.2.2, 3.1.2.6, 3.1.1.6.2); on one
+machine the end of the process is seen directly:
+
+- `irpcss.idl`: `irpcss_refs_note(pid, oxid, IRemUnknown IPID, IPID,
+  delta)`, appended to the interface (no earlier procedure number moves);
+- `marshal.c` `ifproxy_note_refs`: combase notes at RPCSS every change of the
+  public references an interface proxy holds, except its own process's
+  objects, the IRemUnknown proxies and SORF_NOPING references ([MS-DCOM]
+  2.2.18.2). Gains are noted after they are made (an existing proxy's under
+  its `remoting_mutex`, as its releases are). A loss is noted before the
+  server sees it and reaches the server only if RPCSS applied the note:
+  otherwise `ifproxy_release_public_refs` keeps the references (RPCSS gives
+  them back when the process ends) and `Proxy_MarshalInterface` hands no
+  references over (the new proxy gets its own with RemAddRef). A failed
+  RemRelease is not noted back, since the server may have run it;
+- `rpc.c` `rpcss_note_refs`: no lock, never starts RPCSS. A failed loss note
+  lets the loss go ahead only when RPCSS holds nothing of this process (no
+  gain note was applied or failed after it was sent: each one failed to
+  connect or was refused by RPCSS, as for a client RPCSS cannot open; and
+  none is on its way);
+- `rpcss_main.c`: one set per client process, holding a signed count per
+  (OXID, IPID) with no clamp, so the order of the notes of a process's
+  threads does not matter and a negative balance releases nothing. RPCSS
+  opens a SYNCHRONIZE handle to the process (`OpenProcess`; the Windows 98
+  model has no `GetNamedPipeClientProcessId`, and where rpcrt4 can name the
+  caller a note for another process is refused), and one thread waits on all
+  of them with `WaitForMultipleObjects`. When a process ends, its set leaves
+  the list and its positive counts are given back with
+  IRemUnknown::RemRelease (opnum 5, [MS-DCOM] 3.1.1.5.6.1.3) on the server
+  apartment's endpoint, one OXID after the other on a thread of their own;
+  a server that does not answer within 5 s is left to its thread (at most 16
+  such threads). The call is built as combase's client channel builds one
+  (interface version 0.0, empty transfer syntax, the ORPCTHIS prefix of
+  [MS-DCOM] 2.2.13.3), since combase registers COM interfaces without the NDR
+  transfer syntax a MIDL client stub binds with. Bounds: a note or a balance
+  of at most 0x10000 references either way, 4096 interfaces per process, 63
+  watched processes.
+
+Sources, decisions and evidence: `docs/validation/fx-comclean.md`.
+
+## fx-d3d89 round 2: the DirectX 8.1 runtime lane (2026-12-08)
+
+Changes made by CiukiOS on 2026-12-08, under LGPL-2.1-or-later.
+`scripts/win32/wine_dx81.py` builds DirectPlay 8 (`dpnet`, `dpnaddr`,
+`dpnhpast`, `dpnhupnp`, `dpnlobby`, `dpvoice`), DirectMusic (`dmusic`,
+`dmusic32`, `dmime`, `dmloader`, `dmstyle`, `dmsynth`, `dmband`, `dmcompos`,
+`dswave`, `dmscript`), the DirectSound effect DMOs (`dsdmo`), Direct3D
+Retained Mode and its X file loader (`d3drm`, `d3dxof`), DirectDraw Ex
+(`ddrawex`) and the DxDiag provider (`dxdiagn`) from the pinned Wine 10.0
+archive with the upper patches and these two, at fixed bases in
+0x75400000-0x75800000 (record `config/wine-dx81.json`). Every upstream
+implementation unit of these modules is compiled.
+
+- `patches/0055-directx81-msvcrt.patch` adds `msvcrt` to the `IMPORTS` of
+  the 21 modules and of `libs/fluidsynth` (the static FluidSynth library
+  dmsynth links), so they link the one system MSVCRT as 0004 and 0019 do,
+  and gives `dlls/dmime/performance.c` the exact half-away-from-zero
+  `round()` helper 0004 gives shlwapi (msvcrt.dll exports no C99 `round`).
+- `patches/0056-directx81-win98-kernel32.patch` keeps the lane on the
+  Windows 98 KERNEL32 surface of the CiukiOS core: FluidSynth's GLib shim
+  (`libs/fluidsynth/glib.h`) uses a critical section created on first use
+  instead of a slim reader/writer lock (a zeroed mutex, `FLUID_MUTEX_INIT`,
+  stays unlocked) and `SleepConditionVariableCS` for its condition wait;
+  `dlls/dxdiagn/provider.c` finds a running `conf.exe` (NetMeeting) with
+  Toolhelp (`CreateToolhelp32Snapshot`, `Process32First`/`Next`) instead of
+  PSAPI; `dlls/dmime/performance.c` and `dlls/dmsynth/synthsink.c` no longer
+  set the NT-only diagnostic thread name, as 0038 does for WININET.
+
+Sources, the DirectX 8.1 file list and evidence:
+`docs/validation/fx-d3d89-dx81.md`.
+
+## Animate frame masks (fx-hlmenu8)
+
+`patches/0057-comctl32-animate-frames.patch` changes Wine 10.0
+`dlls/comctl32/animate.c`. The control retains its monochrome bitmap and
+compares a snapshot of the decoded frame bytes, header and palette before
+reusing its contents. The key and destination channel precision are part
+of the comparison. Pointer identity and frame index never qualify a hit.
+Indexed destinations, unsupported layouts and allocation failure regenerate
+the mask. Snapshot reads are bounded by the decoded buffer capacity. Failed
+snapshot preparation invalidates cache eligibility independently of a
+successful uncached mask draw; A, B-fallback, A always regenerates A's mask.
+Failed private-frame preparation is discarded before the window copy, and failed
+window copies are excluded from frame counts. The existing control critical
+section protects this state; stream close frees it after stopping the worker.
+
+One numeric summary per stream per second, plus its final summary, counts
+frames, total/maximum drawing milliseconds and mask hits. It uses the
+existing `__wine_dbg_output` boundary with a private numeric prefix; NTDLL
+validates that prefix before forwarding it as a `frames` diagnostic. Ordinary
+Wine debug text remains disabled. Host evidence and the remaining boot 176
+acceptance work are described in `docs/validation/fx-hlmenu8.md`.

@@ -42,6 +42,9 @@ struct com_port {
     uint8_t event_char, xon_char, xoff_char;
     /* fx-gap61 w32r4: COM_CANCEL epoch; a change ends COM_TRANSFER and event waits once. */
     uint32_t cancel_epoch;
+    /* fx-cardbus round 2: a PC Card UART: on the socket's PCI line (chain),
+     * suspended with its card, removed while an owner held it open. */
+    bool pccard_pci, suspended, removed;
 };
 static struct com_port ports[CIUKI_COM_MAX];
 static const char *const names[CIUKI_COM_MAX] = {
@@ -68,7 +71,7 @@ static bool leases_valid(struct com_port *p)
     for (unsigned i=0;i<registry_count();i++) {
         const struct resource *r=registry_get(i);
         if (r && r->type==RES_IRQ && r->start==p->resource.irq && r->end==r->start+1 &&
-            (!strncmp(r->owner,"uart",5) || !strncmp(r->owner,"com-isa",8)) &&
+            (!strncmp(r->owner,"uart",5) || !strncmp(r->owner,"com-isa",8) || !strncmp(r->owner,"com-pcc",8)) &&
             registry_valid((int)i,r->generation)) return true;
     }
     return false;
@@ -147,10 +150,37 @@ static void quarantine(struct com_port *p, const char *reason)
     mouse_release(p);
     wr(p,1,0); p->status.flags&=~CIUKI_COM_READY;
     p->status.flags|=CIUKI_COM_QUARANTINED; p->reason=reason;
-    if (p->claim>=0) registry_quarantine(p->claim,p->claim_generation);
+    /* a PC Card UART's port lease is the PC Card port's (borrowed) */
+    if (p->claim>=0 && p->resource.origin!=CIUKI_COM_PCCARD) registry_quarantine(p->claim,p->claim_generation);
     kwait_wake_irq(&p->wait,false);
 }
 static void service_deferred(void *arg);
+/* fx-w32wake round 3: the continuation of a serviced interrupt is a latch of
+ * the device work queue (work.h kwork_latch_raise), one per port, not a ring
+ * entry. service() masks the UART (IER=0) and leaves the drain and the
+ * re-arm to the thread; kwork_queue refused that entry when its 64-slot ring
+ * was full or the worker did not exist yet, and the only safe answer to a
+ * UART that would stay masked was to quarantine the port: a serial mouse or
+ * a modem was lost until the next boot for a full ring at one interrupt. A
+ * raise cannot be refused, so that failure is gone. p->deferred stays the
+ * driver's own state (set here, cleared when service_deferred starts): the
+ * worker clears the raised bit before the callback, so service_deferred's
+ * raise of its own latch for a longer drain is a new turn. Linux 8250
+ * drains in the interrupt and defers the rest through the port's own work
+ * item (drivers/tty/serial/8250/8250_port.c v6.12 serial8250_handle_irq ->
+ * serial8250_rx_chars -> tty_flip_buffer_push -> queue_work, "%false if
+ * @work was already on a queue"); Microsoft's serial driver queues the
+ * device's own DPC objects from SerialISR (Windows-driver-samples serial/
+ * serial isr.c, utils.c SerialInsertQueueDpc -> WdfDpcEnqueue, FALSE only
+ * for an object already queued). Neither can run out of room for the
+ * continuation. ports[] is static kernel storage, as a latch requires (no
+ * cancel). */
+#define PORT_LATCH(i) KWORK_LATCH(service_deferred, &ports[i])
+static struct kwork_latch continuation[CIUKI_COM_MAX] = {
+    PORT_LATCH(0), PORT_LATCH(1), PORT_LATCH(2), PORT_LATCH(3),
+    PORT_LATCH(4), PORT_LATCH(5), PORT_LATCH(6), PORT_LATCH(7),
+};
+_Static_assert(CIUKI_COM_MAX == 8, "one continuation latch per COM port");
 static void mouse_packet(struct com_port *p, const struct serial_mouse_packet *packet)
 {
     if (packet->dx) input_serial_event(INPUT_REL,INPUT_X,packet->dx,p->status.generation,g_ticks);
@@ -228,7 +258,7 @@ static void transmit(struct com_port *p)
 }
 static bool service(struct com_port *p)
 {
-    if (!live(p,p->status.generation) || p->deferred) return false;
+    if (!live(p,p->status.generation) || p->deferred || p->suspended) return false;
     uint8_t iir=rd(p,2);
     if (iir==0xff) { quarantine(p,"UART stopped responding; resources retained."); return true; }
     if (iir&1) return false;
@@ -253,7 +283,7 @@ static bool service(struct com_port *p)
      * asserted. Mask this UART and finish in a bounded worker, then rearm. */
     if (p->status.flags&CIUKI_COM_READY) {
         wr(p,1,0); p->deferred=true; p->deferred_generation=p->status.generation;
-        if (!kwork_queue(service_deferred,p)) { p->deferred=false; quarantine(p,"IRQ continuation unavailable; resources retained."); }
+        kwork_latch_raise(&continuation[p-ports]);   /* never refused: the masked UART is always re-armed */
     }
     kwait_wake_irq(&p->wait,true);
     return true;
@@ -278,7 +308,7 @@ static void service_deferred(void *arg)
         if ((p->status.flags&CIUKI_COM_READY) && p->status.tx_queued && (rd(p,5)&0x20)) transmit(p);
         if (n==16) {
             p->deferred=true;
-            if (!kwork_queue(service_deferred,p)) { p->deferred=false; quarantine(p,"RX continuation unavailable; resources retained."); }
+            kwork_latch_raise(&continuation[p-ports]);   /* a new turn: the bit was cleared before this callback */
         } else if (p->status.flags&CIUKI_COM_READY) {
             output_flow(p);
             wr(p,1,p->ier);
@@ -293,7 +323,8 @@ static void legacy_irq(struct trap_frame *tf)
     if (irq!=3 && irq!=4) return;
     if (log_handler[irq-3]) log_handler[irq-3](tf);
     for (unsigned i=0;i<CIUKI_COM_MAX;i++)
-        if (ports[i].present && ports[i].resource.origin!=CIUKI_COM_PCI && ports[i].resource.irq==irq)
+        if (ports[i].present && ports[i].resource.origin!=CIUKI_COM_PCI &&
+            ports[i].resource.origin!=CIUKI_COM_PCCARD && ports[i].resource.irq==irq)
             (void)service(&ports[i]);
 }
 bool com_legacy_attach(unsigned irq, irq_handler_t logger)
@@ -307,8 +338,8 @@ static bool pci_irq(unsigned irq, const char *owner)
 {
     bool handled=false;
     for (unsigned i=0;i<CIUKI_COM_MAX;i++)
-        if (ports[i].present && ports[i].resource.origin==CIUKI_COM_PCI && ports[i].resource.irq==irq &&
-            !strncmp(names[i],owner,5)) handled=service(&ports[i]) || handled;
+        if (ports[i].present && (ports[i].resource.origin==CIUKI_COM_PCI || ports[i].pccard_pci) &&
+            ports[i].resource.irq==irq && !strncmp(names[i],owner,5)) handled=service(&ports[i]) || handled;
     return handled;
 }
 static int reserve_route(struct com_port *p, unsigned index)
@@ -454,6 +485,134 @@ int com_admit(const struct com_resource *r, const struct com_io *io)
     }
     p->status.flags=CIUKI_COM_READY; p->reason="Qualified UART; exclusive native COM available.";
     return (int)index;
+}
+static bool program(struct com_port *p, bool reset_fifos);
+/* ------------------------------------------- fx-cardbus round 2: PC Card */
+/* A PC Card UART's ISA line: one exclusive claim ("com-pcc") and this
+ * handler while any PC Card UART uses it (Linux 8250: the UARTs of a
+ * multiport card share their line, UPF_SHARE_IRQ), unmasked with the first
+ * user and masked with the last (request_irq/free_irq). */
+static int pccard_line_claim[16];
+static gen_t pccard_line_generation[16];
+static unsigned pccard_line_users[16];
+static void pccard_irq(struct trap_frame *tf)
+{
+    unsigned irq=tf->vector-0x20;
+    for (unsigned i=0;i<CIUKI_COM_MAX;i++)
+        if (ports[i].present && ports[i].resource.origin==CIUKI_COM_PCCARD && !ports[i].pccard_pci &&
+            ports[i].resource.irq==irq) (void)service(&ports[i]);
+}
+static bool pccard_idle(int handle, gen_t generation) { (void)handle; (void)generation; return true; }
+static int pccard_line_attach(unsigned irq)
+{
+    if (pccard_line_users[irq]) { pccard_line_users[irq]++; return 0; }
+    if (irq_handler_present(irq)) return -EBUSY;
+    int h=registry_claim(RES_IRQ,irq,irq+1,"com-pcc",false);
+    if (h<0) return -EBUSY;
+    gen_t g=registry_get((unsigned)h)->generation;
+    if (registry_activate(h,g)) { (void)registry_release(h,g); return -EBUSY; }
+    pccard_line_claim[irq]=h; pccard_line_generation[irq]=g; pccard_line_users[irq]=1;
+    irq_set_handler(irq,pccard_irq);
+    pic_unmask(irq);
+    return 0;
+}
+static void pccard_line_detach(unsigned irq)
+{
+    if (!pccard_line_users[irq] || --pccard_line_users[irq]) return;
+    uint32_t f=irq_save(); pic_mask(irq); irq_set_handler(irq,0); irq_restore(f);
+    int h=pccard_line_claim[irq]; gen_t g=pccard_line_generation[irq];
+    if (registry_quiesce(h,g,pccard_idle) || registry_release(h,g)) registry_quarantine(h,g);
+}
+int com_pccard_add(uint32_t base, unsigned irq, bool pci, uint32_t clock, int lease, gen_t lease_generation)
+{
+    if (!base || base<0x100 || base>0xfff8 || !clock || !irq || irq>=16 || irq==2) return -EINVAL;
+    unsigned index=CIUKI_COM_MAX;
+    for (unsigned i=0;i<CIUKI_COM_MAX;i++) {
+        if (ports[i].present && base<ports[i].resource.base+8 && ports[i].resource.base<base+8) return -EBUSY;
+        if (!ports[i].present && index==CIUKI_COM_MAX) index=i;
+    }
+    if (index==CIUKI_COM_MAX) return -ENOSPC;
+    struct com_port *p=&ports[index];
+    memset(p,0,sizeof(*p));
+    p->present=true; p->io=real_io; p->irq_claim=-1; p->pccard_pci=pci;
+    p->resource=(struct com_resource){index+1,base,irq,CIUKI_COM_PCCARD,clock,1,true};
+    p->claim=lease; p->claim_generation=lease_generation;
+    p->status=(struct ciuki_com_status){.version=1,.size=sizeof(p->status),.number=index+1,
+        .base=base,.irq=irq,.origin=CIUKI_COM_PCCARD,.rx_capacity=CIUKI_COM_QUEUE,.tx_capacity=CIUKI_COM_QUEUE};
+    kwait_init(&p->wait);
+    if (!system_admit(0x70000u + index, "uart")) { p->claim=-1; p->reason="Disabled by hardware profile; no UART probe."; return (int)index; }
+    if (lease<0 || !registry_valid(lease,lease_generation)) { p->claim=-1; p->reason="PC Card I/O window not held; no UART probe performed."; return (int)index; }
+    int e=probe(p);
+    if (e) {
+        p->status.flags=e==-ENODEV ? 0 : CIUKI_COM_QUARANTINED;
+        p->reason=e==-ENODEV ? "UART register probe failed; registers restored." : "Inherited or unproved UART state; resources retained.";
+        return (int)index;
+    }
+    if (pci) {
+        int h=registry_claim(RES_IRQ,irq,irq+1,names[index],true);
+        if (h>=0) {
+            p->irq_claim=h; p->irq_generation=registry_get((unsigned)h)->generation;
+            if (registry_activate(h,p->irq_generation) || irq_chain_add(irq,pci_irq,names[index])) {
+                if (registry_quiesce(h,p->irq_generation,pccard_idle) || registry_release(h,p->irq_generation))
+                    registry_quarantine(h,p->irq_generation);
+                p->irq_claim=-1; h=-1;
+            }
+        }
+        if (h<0) { p->status.flags=CIUKI_COM_QUARANTINED; p->reason="IRQ dispatcher unavailable; resources retained."; return (int)index; }
+    } else {
+        if (pccard_line_attach(irq)) { p->status.flags=CIUKI_COM_QUARANTINED; p->reason="IRQ claim conflict; no UART service."; return (int)index; }
+        p->irq_claim=pccard_line_claim[irq]; p->irq_generation=pccard_line_generation[irq];
+    }
+    p->status.flags=CIUKI_COM_READY; p->reason="PC Card UART; exclusive native COM available.";
+    return (int)index;
+}
+void com_pccard_remove(unsigned i)
+{
+    if (i>=CIUKI_COM_MAX || !ports[i].present || ports[i].resource.origin!=CIUKI_COM_PCCARD) return;
+    struct com_port *p=&ports[i];
+    bool attached=(p->status.flags&CIUKI_COM_READY) || p->irq_claim>=0;
+    uint32_t f=irq_save();
+    mouse_release(p);
+    p->status.flags&=~(CIUKI_COM_READY|CIUKI_COM_QUARANTINED);
+    p->reason="The PC Card was removed.";
+    p->claim=-1;                                  /* the PC Card port's lease, never this driver's */
+    kwait_wake_irq(&p->wait,false);
+    irq_restore(f);
+    if (attached && p->irq_claim>=0) {
+        if (p->pccard_pci) {
+            int e=irq_chain_remove(p->resource.irq,pci_irq,names[i]);
+            if (!e || e==-ENOENT) {
+                if (registry_quiesce(p->irq_claim,p->irq_generation,pccard_idle) || registry_release(p->irq_claim,p->irq_generation))
+                    registry_quarantine(p->irq_claim,p->irq_generation);
+            } else registry_quarantine(p->irq_claim,p->irq_generation);
+        } else pccard_line_detach(p->resource.irq);
+        p->irq_claim=-1;
+    }
+    f=irq_save();
+    if (p->queues || p->closing) p->removed=true;   /* com_close frees the slot */
+    else memset(p,0,sizeof(*p));
+    irq_restore(f);
+}
+void com_pccard_suspend(unsigned i)
+{
+    if (i>=CIUKI_COM_MAX || !ports[i].present || ports[i].resource.origin!=CIUKI_COM_PCCARD) return;
+    uint32_t f=irq_save(); struct com_port *p=&ports[i];
+    if (p->queues && (p->status.flags&CIUKI_COM_READY)) wr(p,1,0);
+    p->suspended=true;
+    irq_restore(f);
+}
+int com_pccard_resume(unsigned i)
+{
+    if (i>=CIUKI_COM_MAX || !ports[i].present || ports[i].resource.origin!=CIUKI_COM_PCCARD) return -ENODEV;
+    uint32_t f=irq_save(); struct com_port *p=&ports[i];
+    p->suspended=false;
+    bool ok=true;
+    /* the card lost power: an open port gets its line settings back */
+    if (p->queues && (p->status.flags&CIUKI_COM_READY)) ok=program(p,true);
+    if (ok && p->queues) p->status.modem=rd(p,6);
+    kwait_wake_irq(&p->wait,true);
+    irq_restore(f);
+    return ok ? 0 : -EIO;
 }
 void com_bda_discover(const uint16_t bases[4])
 {
@@ -605,24 +764,34 @@ void com_close(unsigned i, uint32_t generation)
     struct com_port *p=&ports[i]; uint32_t f=irq_save();
     if (!p->queues || p->status.generation!=generation) { irq_restore(f); return; }
     mouse_release(p);
-    wr(p,1,0); p->ier=0; wr(p,3,p->lcr&~0x40u); wr(p,4,0);
+    /* A removed PC Card's old ports may already decode another card. */
+    if (!p->removed) { wr(p,1,0); wr(p,3,p->lcr&~0x40u); wr(p,4,0); }
+    p->ier=0;
     uint8_t *queues=p->queues; p->queues=0; p->status.flags&=~CIUKI_COM_OPEN;
     p->closing=true;
     p->status.generation=0; p->status.rx_queued=p->status.tx_queued=0;
     /* FIFO reset discards holding bytes, not the shift register. Wait in
      * thread context for that last character, never with IRQs excluded. */
-    wr(p,3,0x80); wr(p,2,p->fcr|6); wr(p,2,0); wr(p,3,p->lcr&~0x40u);
-    uint8_t lsr=rd(p,5);
-    bool idle=lsr!=0xff && (lsr&0x40);
+    bool idle=p->removed;
+    uint8_t lsr=0;
+    if (!p->removed) {
+        wr(p,3,0x80); wr(p,2,p->fcr|6); wr(p,2,0); wr(p,3,p->lcr&~0x40u);
+        lsr=rd(p,5); idle=lsr!=0xff && (lsr&0x40);
+    }
     irq_restore(f);
     for (unsigned n=0;!idle && n<20 && (f&0x200);n++) {
         p->io.pause(p->io.context);
-        uint32_t saved=irq_save(); lsr=rd(p,5); idle=lsr!=0xff && (lsr&0x40); irq_restore(saved);
+        uint32_t saved=irq_save();
+        if (p->removed) idle=true;
+        else { lsr=rd(p,5); idle=lsr!=0xff && (lsr&0x40); }
+        irq_restore(saved);
     }
     f=irq_save();
     if (!idle) quarantine(p,"Close idle timeout; resources retained.");
     p->closing=false;
     p->owner=p->owner_id=0;
+    /* fx-cardbus round 2: the PC Card left while this owner held the port */
+    if (p->removed) memset(p,0,sizeof(*p));
     kwait_wake_irq(&p->wait,false); irq_restore(f); desktop_buffer_free(queues,2*CIUKI_COM_QUEUE,MM_IO_REQUEST);
 }
 int com_transfer(unsigned i, uint32_t g, void *data, unsigned bytes, bool write)

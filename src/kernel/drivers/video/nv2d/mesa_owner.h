@@ -36,6 +36,41 @@ struct nv_mesa_owner {
      * NULL only in fixtures whose caller already serialises. */
     int (*enter)(void *);
     void (*leave)(void *);
+    /* Private provisional-session policy. BEGIN runs before entering the
+     * presenter or touching hardware. END follows proved teardown; inside
+     * an owner stop it must defer persistence until outside the presenter.
+     * checked is notification only: no disk I/O, bound to this DRM client. */
+    int (*session_begin)(void *);
+    int (*session_end)(void *, int success);
+    void (*checked)(void *, int result);
+    /* Native display retains the device. A borrowed client owns only a
+     * fresh drawable/file; return_device drains it without restoring KMS.
+     * NULL for the ordinary independently loaded rendering lifetime. */
+    int (*borrow)(void *, struct nv_mesa_config *, struct nv_mesa **);
+    int (*return_device)(void *, struct nv_mesa *);
+    /* fx-gpunv render minor (drm.h open_render): the device a render
+     * client's file opens on, the one the owner retains (the native
+     * display's), inside the client's presenter section. A render client
+     * never loads, borrows or hands over a device. NULL: no retained device,
+     * so no render node (OPEN with CIUKI_DRM_RENDER_TOKEN answers
+     * EOPNOTSUPP); -ENODEV while none is published. */
+    int (*render_device)(void *, struct nv_mesa **);
+    /* fx-gpunv A9: one scheduler tick outside the presenter section while
+     * a WGL vblank wait (drm.h wait_vblank) is pending; DRM_WAIT_ON sleeps
+     * on the queue the CRTC interrupt wakes. NULL: no wait_vblank
+     * (EOPNOTSUPP), as for a family without an interrupt. */
+    void (*pause)(void *);
 };
 extern const struct drm_driver nv_mesa_drm_driver;
+/* K2 sub-owner teardown, after provider entries have been drained and the
+ * render3d service detached. The family loader serializes both calls with
+ * every attach/probe/OPEN/stop. Retained resources veto unload even when
+ * the Linux port itself has already unloaded cleanly. fini releases only
+ * this sub-owner's retired AGP binding and reserved MMIO cookie; nv2d and
+ * nv61 have their own exits. */
+int nv2d_mesa_unload_ready(void);
+int nv2d_mesa_fini(void);
+struct vfs;
+void nv2d_mesa_bind_vfs(struct vfs *);
+void nv2d_mesa_maintain(void);
 #endif

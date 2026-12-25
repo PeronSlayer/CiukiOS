@@ -172,6 +172,92 @@ static int vbe_hardware_call(struct dosvm *v,unsigned ax,unsigned bx,uint32_t cx
     if (!e && out) *out=r;
     return e ? e : (uint16_t)r.eax==0x004F ? 0 : -EOPNOTSUPP;
 }
+/* fx-e500dos: the firmware's answer to one service of the restore below,
+ * whether it ends the full screen or not. The Armada E500 trial (upd13r,
+ * boot 152) ended Duke Nukem 3D's 800x600x8 full screen with
+ * cause=present-error and no record of the refused function. ax=0000: the
+ * firmware was not asked or did not answer. The names are a table so that
+ * the hardware-report schema keeps them (scripts/gen_log_schema.py). */
+enum vbe_restore_decision {
+    VBE_RESTORE_FAULT,VBE_RESTORE_FIXED_DAC,VBE_RESTORE_ADAPTER_WIDTH,
+    VBE_RESTORE_MODE_SET_WIDTH,VBE_RESTORE_MODE_SET_START,VBE_RESTORE_QUERIED_WIDTH
+};
+static const char *const vbe_restore_decisions[]={
+    "fault","fixed-dac","adapter-width","mode-set-width","mode-set-start","queried-width"
+};
+static void vbe_restore_record(const struct dosvm *v,unsigned fn,const struct biosvm_regs *r,int e,enum vbe_restore_decision decision)
+{
+    klog("[dosvm] vbe_restore vm=%u generation=%u mode=%x fn=%04x ax=%04x bx=%04x error=%d decision=%s",
+        v->info.key.id,v->info.key.generation,v->vbe_mode,fn,(unsigned)(uint16_t)r->eax,
+        (unsigned)(uint16_t)r->ebx,e,vbe_restore_decisions[decision]);
+}
+/* fx-e500dos round 2 (review F2): a refused 4F08h set is followed by the
+ * 4F08h get (BL=01); the record carries both answers and the width the
+ * palette loads then use. get ax=0000: no firmware answer to the get. */
+static void vbe_restore_dac_record(const struct dosvm *v,const struct biosvm_regs *set,int e,
+    const struct biosvm_regs *get,int ge,unsigned width,enum vbe_restore_decision decision)
+{
+    klog("[dosvm] vbe_restore vm=%u generation=%u mode=%x fn=%04x ax=%04x bx=%04x error=%d get_ax=%04x get_bx=%04x get_error=%d width=%u decision=%s",
+        v->info.key.id,v->info.key.generation,v->vbe_mode,0x4F08u,(unsigned)(uint16_t)set->eax,
+        (unsigned)(uint16_t)set->ebx,e,(unsigned)(uint16_t)get->eax,(unsigned)(uint16_t)get->ebx,ge,width,
+        vbe_restore_decisions[decision]);
+}
+/* VBE 3.0 Function 08h (p. 53) and VbeInfoBlock Capabilities D0 (p. 26):
+ * a mode set returns the DAC to 6 bits per primary, D0=0 means a DAC fixed
+ * at 6 bits, and a controller that cannot give the requested width selects
+ * the next lower one it can. X.Org vesa asks 4F08h only when D0 is set
+ * (vesa.c VESASetMode) and ignores its answer. The restore asks the guest's
+ * width as before, except of a fixed DAC; a narrower answer, or a refusal
+ * followed by the width the firmware reports (4F08h BL=01), keeps the width
+ * the adapter has (still 6 or 8) and the palette is loaded converted to it
+ * (dosvm_fullscreen.c dac_native, and vbe_dac_hardware below for the
+ * guest's 4F09h and 4F0Ah palette entries). Only a transport fault or a
+ * width outside 6/8 ends the full screen. */
+static int vbe_restore_dac(struct dosvm *v)
+{
+    unsigned want=v->vga.dac_bits==8 ? 8 : 6, have=display_fullscreen_dac_bits();
+    struct biosvm_regs r={.ebx=want<<8}; /* ax=0000 in a record: no firmware answer */
+    if (have==6 && (g_boot.flags&CBI_F_VBE_CTRL_VALID) && !(g_boot.vbe_ctrl[10]&1)) {
+        if (want!=6) vbe_restore_record(v,0x4F08,&r,0,VBE_RESTORE_FIXED_DAC);
+        return 0;
+    }
+    int e=vbe_hardware_call(v,0x4F08,want<<8,0,0,NULL,0,&r);
+    /* A refusal is the firmware's status in AX; anything else is a fault. */
+    if (e && (e!=-EOPNOTSUPP || !(uint16_t)r.eax)) { vbe_restore_record(v,0x4F08,&r,e,VBE_RESTORE_FAULT); return e; }
+    if (e) {
+        /* Review F2: a firmware that refuses the set (with D0=1 already
+         * outside VBE 3.0) need not have reset its DAC at the mode set,
+         * e.g. an 8-bit DAC kept from a 24 bpp desktop. Ask the width it
+         * has (Function 08h BL=01, VBE 3.0 p. 53); display.c records a
+         * 004Fh answer's BH. Only a refused get falls back to the mode
+         * set's 6 bits (VBE 3.0 p. 26), which display.c already holds. */
+        struct biosvm_regs get={.ebx=1};
+        int ge=vbe_hardware_call(v,0x4F08,1,0,0,NULL,0,&get);
+        have=display_fullscreen_dac_bits();
+        if (ge && (ge!=-EOPNOTSUPP || !(uint16_t)get.eax)) {
+            vbe_restore_dac_record(v,&r,e,&get,ge,have,VBE_RESTORE_FAULT); return ge;
+        }
+        if (have!=6 && have!=8) { vbe_restore_dac_record(v,&r,e,&get,ge,have,VBE_RESTORE_FAULT); return -EOPNOTSUPP; }
+        vbe_restore_dac_record(v,&r,e,&get,ge,have,ge ? VBE_RESTORE_MODE_SET_WIDTH : VBE_RESTORE_QUERIED_WIDTH);
+        return 0;
+    }
+    have=display_fullscreen_dac_bits();
+    if (have!=6 && have!=8) { vbe_restore_record(v,0x4F08,&r,-EOPNOTSUPP,VBE_RESTORE_FAULT); return -EOPNOTSUPP; }
+    if (have!=want) vbe_restore_record(v,0x4F08,&r,e,VBE_RESTORE_ADAPTER_WIDTH);
+    return 0;
+}
+/* The guest's palette entries at the adapter's DAC width (6 or 8). */
+static bool vbe_dac_hardware(const struct dosvm *v,uint8_t *palette,unsigned count)
+{
+    unsigned have=display_fullscreen_dac_bits(), want=v->vga.dac_bits==8 ? 8 : 6;
+    if ((have!=6 && have!=8) || have==want) return false;
+    for (unsigned i=0;i<count;i++)
+        for (unsigned k=0;k<3;k++) {
+            uint8_t c=palette[4*i+k];
+            palette[4*i+k]=want==8 ? (uint8_t)(c>>2) : (uint8_t)((c&63)<<2|(c&63)>>4);
+        }
+    return true;
+}
 /* Reconstitute a retained VDD image after mode setting or Alt+Enter. The
  * bank window remains VM RAM; physical scanout uses identical byte offsets.
  * The broker retains the original desktop snapshot across every call. */
@@ -183,8 +269,9 @@ int dosvm_vbe_fullscreen_restore(struct dosvm *v,bool restore_crtc)
     struct display_lfb lfb;
     int e=display_fullscreen_lfb(&lfb);
     if (e) return e;
-    e=vbe_hardware_call(v,0x4F01,0,v->vbe_mode,0,v->vbe_hw_info,256,NULL);
-    if (e) return e;
+    struct biosvm_regs r={.ecx=v->vbe_mode};
+    e=vbe_hardware_call(v,0x4F01,0,v->vbe_mode,0,v->vbe_hw_info,256,&r);
+    if (e) { vbe_restore_record(v,0x4F01,&r,e,VBE_RESTORE_FAULT); return e; }
     v->vbe_hw_bytes=lfb.bytes<v->vbe_bytes ? lfb.bytes : v->vbe_bytes;
     v->vbe_hw_bytes&=~65535u;
     const struct dos_video_mode *m=dos_video_mode(v->vbe_mode);
@@ -195,20 +282,29 @@ int dosvm_vbe_fullscreen_restore(struct dosvm *v,bool restore_crtc)
         if (e) return e;
     }
     if (v->vbe_pitch!=m->pitch) {
-        struct biosvm_regs r;
+        r=(struct biosvm_regs){.ebx=2};
         e=vbe_hardware_call(v,0x4F06,2,v->vbe_pitch,0,NULL,0,&r);
-        if (e || (uint16_t)r.ebx!=v->vbe_pitch) return e ? e : -EOPNOTSUPP;
+        if (e || (uint16_t)r.ebx!=v->vbe_pitch) {
+            vbe_restore_record(v,0x4F06,&r,e ? e : -EOPNOTSUPP,VBE_RESTORE_FAULT);
+            return e ? e : -EOPNOTSUPP;
+        }
     }
-    if (m->bpp==8) {
-        struct biosvm_regs r;
-        e=vbe_hardware_call(v,0x4F08,(unsigned)v->vga.dac_bits<<8,0,0,NULL,0,&r);
-        if (e || ((r.ebx>>8)&255)!=v->vga.dac_bits) return e ? e : -EOPNOTSUPP;
-    }
+    if (m->bpp==8 && (e=vbe_restore_dac(v))) return e;
     v->vbe_hardware=true; v->vbe_copy_scanout=false;
     e=dosvm_vbe_flush(v,true);
     if (e<0) return e;
     unsigned pixel=(m->bpp+7u)/8u;
-    e=vbe_hardware_call(v,0x4F07,0,(v->vbe_start%v->vbe_pitch)/pixel,v->vbe_start/v->vbe_pitch,NULL,0,NULL);
+    r=(struct biosvm_regs){0};
+    e=vbe_hardware_call(v,0x4F07,0,(v->vbe_start%v->vbe_pitch)/pixel,v->vbe_start/v->vbe_pitch,NULL,0,&r);
+    /* fx-e500dos: the mode set just made by the firmware starts its scanout
+     * at offset 0 (the BIOS loads CRTC start address 0Ch/0Dh with the mode's
+     * table, IBM VGA Technical Reference). A firmware that refuses 4F07h then
+     * already shows the guest's page 0; the guest's own later 4F07h receives
+     * the firmware's answer, as on the bare machine. */
+    if (e==-EOPNOTSUPP && (uint16_t)r.eax && !v->vbe_start && !v->vbe_stereo) {
+        vbe_restore_record(v,0x4F07,&r,e,VBE_RESTORE_MODE_SET_START);
+        e=0;
+    } else if (e) vbe_restore_record(v,0x4F07,&r,e,VBE_RESTORE_FAULT);
     if (!e && v->vbe_stereo) {
         e=vbe_hardware_call(v,0x4F07,0x83,v->vbe_start,v->vbe_right_start,NULL,0,NULL);
         if (!e) e=vbe_hardware_call(v,0x4F07,5,0,0,NULL,0,NULL);
@@ -339,9 +435,19 @@ int dosvm_vbe_pm_palette(struct dosvm *v,struct v86_frame *f)
     uint8_t palette[1024];
     if (dosvm_read(v,address,palette,cx*4)) return -EFAULT;
     if (v->fullscreen) dosvm_fullscreen_linear_reclaim(v); /* fx-dosvesa: model first */
-    if (v->fullscreen && v->vbe_hardware) {
+    /* fx-e500dos round 3 (review 2 N1): under the 3C8h/3C9h fallback for a
+     * firmware without Function 09h, this entry (CiukiOS's own, with no
+     * status for the client) updates the model, which the worker loads
+     * through the DAC ports; a call the firmware refuses first does the
+     * same when the fallback applies. It no longer drops the palette. */
+    if (v->fullscreen && v->vbe_hardware && !dosvm_fullscreen_palette_ports(v,false)) {
+        /* fx-e500dos round 2 (review F3): entries at the adapter's width,
+         * as the real-mode 4F09h below; the shadow keeps the guest's own
+         * values, read again. */
+        bool converted=vbe_dac_hardware(v,palette,cx);
         int e=vbe_hardware_call(v,0x4F09,bl,cx,dx,palette,cx*4,NULL);
-        if (e) return e==-EOPNOTSUPP ? 0 : e;
+        if (e && !(e==-EOPNOTSUPP && dosvm_fullscreen_palette_ports(v,true))) return e==-EOPNOTSUPP ? 0 : e;
+        if (converted && dosvm_read(v,address,palette,cx*4)) return -EFAULT;
     } else if (bl==0x80 && m) vbe_wait_retrace(vbe_next_retrace(v));
     for (unsigned i=0;i<cx;i++) for (unsigned k=0;k<3;k++)
         v->vga.dac[dx+i][k]=palette[4*i+2-k]&(v->vga.dac_bits==8 ? 255 : 63);
@@ -890,7 +996,12 @@ static int vbe_bios(struct dosvm *v,struct v86_frame *f)
         if (!read && dosvm_read(v,at,palette,bytes)) return -EFAULT;
         if (!read && v->fullscreen && v->vbe_hardware) {
             struct biosvm_regs r={.eax=ax,.ebx=bx,.ecx=cx,.edx=dx};
+            /* fx-e500dos: a guest at a width the adapter could not take
+             * (vbe_restore_dac) has its entries converted for the firmware;
+             * the shadow below keeps the guest's own values, read again. */
+            bool converted=vbe_dac_hardware(v,palette,cx);
             int e=display_fullscreen_vbe(&r,palette,bytes); if (e) return e;
+            if (converted && dosvm_read(v,at,palette,bytes)) return -EFAULT;
             if ((uint16_t)r.eax!=0x004F) { vm_low(&f->tf.eax,(uint16_t)r.eax);return 0; }
         } else if (bl==0x80) vbe_wait_retrace(vbe_next_retrace(v));
         for (unsigned i=0;i<cx;i++) {
@@ -1309,6 +1420,7 @@ static int vbe_render(struct dosvm *v,int (*row)(void *,unsigned,const void *,un
     bool coverage=m->width==800 && m->height==600 && (m->bpp==8 || m->bpp==16);
     uint8_t *pixels=v->vbe_pixels;
     unsigned first=DOSVM_VIDEO_HEIGHT,last=0,converted=UINT32_MAX;
+    v->vbe_cover_row[0]=v->vbe_cover_row[1]=-1;   /* fx-doswin: rows of this present only */
     for (unsigned y=0;y<DOSVM_VIDEO_HEIGHT;y++) {
         if (!(y&3)) kpreempt_point();
         /* A mode change may release/reallocate the linear buffer. Never
@@ -1323,15 +1435,29 @@ static int vbe_render(struct dosvm *v,int (*row)(void *,unsigned,const void *,un
         if (!row_dirty && ((!full) || (palette_only && !palette_changed))) continue;
         bool proven=false;
         if (coverage) {
-            if (dosvm_read(v,base+start+sy*pitch,pixels,row_bytes) ||
-                dosvm_read(v,base+start+(sy+1)*pitch,pixels+row_bytes,row_bytes)) {
-                v->video_presented=false;v->perf.present_cycles+=dosvm_perf_task_clock()-begin;return -EFAULT;
+            /* fx-doswin: each source row is read and filtered horizontally
+             * once per present; output rows y and y+1 share row sy+1 unless
+             * y+1 is a multiple of 4 (vbe_coverage_h, exact). */
+            unsigned slot[2];
+            for (unsigned k=0;k<2;k++) {
+                int32_t row=(int32_t)(sy+k);
+                if (v->vbe_cover_row[0]==row) { slot[k]=0; continue; }
+                if (v->vbe_cover_row[1]==row) { slot[k]=1; continue; }
+                /* Keep the slot holding the bottom row (top: sy+1) or the top row. */
+                slot[k]=k ? 1u-slot[0] : v->vbe_cover_row[0]==row+1 ? 1u : 0u;
+                if (dosvm_read(v,base+start+(uint32_t)row*pitch,pixels,row_bytes)) {
+                    v->vbe_cover_row[0]=v->vbe_cover_row[1]=-1;
+                    v->video_presented=false;v->perf.present_cycles+=dosvm_perf_task_clock()-begin;return -EFAULT;
+                }
+                vbe_coverage_h(v->vbe_cover_rb[slot[k]],v->vbe_cover_g[slot[k]],pixels,bpp,mask,v->video_lut);
+                v->vbe_cover_row[slot[k]]=row;
+                v->perf.converted_bytes+=row_bytes;
             }
-            vbe_coverage_row(v->video_pixels,pixels,pixels+row_bytes,bpp,mask,v->video_lut,4-(y&3));
+            vbe_coverage_v(v->video_pixels,v->vbe_cover_rb[slot[0]],v->vbe_cover_g[slot[0]],
+                           v->vbe_cover_rb[slot[1]],v->vbe_cover_g[slot[1]],4-(y&3));
             /* Every index in both source rows contributes. The 640-column
              * sampled-index cache cannot prove this row unchanged: let the
              * writer compare RGB, including after DAC-only changes. */
-            v->perf.converted_bytes+=2*row_bytes;
         } else if (sy!=converted) {
             if (dosvm_read(v,base+start+sy*pitch,pixels,row_bytes)) {
                 v->video_presented=false;v->perf.present_cycles+=dosvm_perf_task_clock()-begin;return -EFAULT;

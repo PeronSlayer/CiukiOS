@@ -33,18 +33,18 @@
     "kernel/kernel.asm": "6f2c55df1793f1e2527e22c03f8439cf749394dbf6e125a5bda3d1869a00dd65",
     "kernel/main.c": "eca11700903f6223dacc0b41770ddc34b1129b106464b68eb164f619e3cb6e75",
     "kernel/makefile": "fe365882e8092df9c6d23a50fdb0aa25af0cea2fc9d6bf52a37c1813ea37a2d1",
-    "kernel/newstuff.c": "000df84791f5488fd4512bbb055eb263444e1a7ba4b77c7828ed25d4c58a85f8",
+    "kernel/newstuff.c": "a705943a26e681b2ae138fc295aa96d1e8c37dda39cef0982e24eca27ba4ab97",
     "kernel/nls.c": "f4db271c771b091c725601604f842c3f54bf12539a2b169bc44f4b3968c598b9",
     "kernel/nls_hc.asm": "e9a4d236a5eae16006587a690cf4fe16c1a6f47dc38716bb2dc689ef13b04df8",
     "kernel/proto.h": "0f833d9ec5db5ee5b70ddd801c3efb4feb1ae9fc7df99421ec84caa98f06aa7a",
-    "kernel/task.c": "0398ccfa44dcec9c4334beb413aef00f5e47adb9e29e7a6687ee1ef5a731d464"
+    "kernel/task.c": "0612695975bd00c3fc81875729ea83bd62d28a7943357a3409aabc10282a56d4"
   },
   "identity": "CIUKIDOS K2043 3",
   "license": "GPL-2.0-or-later",
   "modification": "CiukiDOS fork: patch 0001 (reproducible date), patch 0002 (DFV2 binding, lifecycle, FCB, NLS and native layout views) and added fork files",
   "patch": {
     "path": "ciuki/patches/0002-ciukidos-dfv2-binding.patch",
-    "sha256": "7bdcca00c30520a8197f29609e1b508e97313519f43bf677765ea980b0a7e384"
+    "sha256": "b72f43cf120c16f9f923312b6b6f304915342e9fb0b8fb6c55c134401325100c"
   },
   "schema": 1
 }

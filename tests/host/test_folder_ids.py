@@ -52,13 +52,32 @@ RETAINED = {
                                                   'the Control Panel\'s layout-0 literals; it spells the latter '
                                                   'with sdk/private/machine_folders.h at its I/O sites (round 2)',
     'src/kernel/include/ciuki/update.h': 'update package and pinned-anchor spellings (see fs/update)',
+    'src/kernel/include/ciuki/update_feed.h': 'fx-updatedist: the download cache and the accepted feeds live in the '
+                                              'Update folder, a pinned bootstrap anchor (see fs/update)',
     'src/kernel/include/ciuki/win32.h': 'the guest-visible dosagent image path (a Win32 command line)',
     'src/kernel/ndis/package.h': 'the input-path grammar of a driver image handed to the NDIS loader',
+    # fx-ndis (final-round merge): NT object-manager registry key names, not folders. A miniport's
+    # NdisOpenProtocolConfiguration/IoOpenDeviceRegistryKey/ZwOpenKey path is
+    # \Registry\Machine\System\CurrentControlSet\Services\<name> (Microsoft "Registry Key Object
+    # Routines"; the HKLM\SYSTEM hive root), which the folder regex matches by its "\System\" segment.
+    'src/kernel/ndis/binding.c': 'NT registry key names: a protocol\'s ...\\Services\\<protocol>\\Parameters\\Adapters\\<key>',
+    'src/kernel/ndis/bus.c': 'NT registry key names: the \\Registry\\Machine\\System\\CurrentControlSet\\Services\\ '
+                             'prefix of a bus driver\'s service key',
+    'src/kernel/ndis/installed.c': 'NT registry key names: an installed driver\'s and its service\'s '
+                                   '\\Registry\\Machine\\System\\CurrentControlSet\\Services\\<name> key',
+    'src/kernel/ndis/nt_services.c': 'NT registry key names: the upper-case services root a driver\'s ZwOpenKey is '
+                                     'compared with (object names are case-insensitive)',
     'src/kernel/proc/security.c': 'role images are compared with the spawn path as given',
+    'src/kernel/proc/resize_program.c': 'the sealed resize helper is located through raw FAT before the layout '
+                                      'namespace binds, probing both physical spellings; its mounted lookup '
+                                      'uses the existing compatibility view (also classified retain)',
     'src/kernel/proc/supervisor.c': 'a Lua test-suite path of the supervisor self-test',
     'src/kernel/proc/syscalls_sysvc.c': 'a comment naming an SFC list path',
     'src/kernel/proc/win32/': 'Win32 compatibility: guest-visible spellings, builtin image keys and lexical guards',
     'src/kernel/probes/': 'kernel self-test probes: their expected paths are the QEMU runner contract',
+    'src/kernel/drivers/video/s3savage/capture.h': 'fx-u13savage explicitly pins the opt-in CQ3F diagnostic '
+                                                 'capture to C:/CiukiOS/Logs for the host replay contract; '
+                                                 'this is not a general machine-folder consumer',
     'src/kernel/vm/dos': 'DOS VM: /System/DOS is the pinned physical anchor (UNIFIED.IMG, SAVES, BASES) and the '
                          'base path is a persisted identity string',
 }
@@ -105,6 +124,8 @@ USER = {
     'apps/control/rating_storage.h': ('retain', 'PICS service files: persisted identity strings (see rating_service.h)'),
     'apps/desktop/areatest_desk.c': ('helper', ['apps/desktop/areatest_desk.c']),
     'apps/desktop/desktop.c': ('helper', ['apps/desktop/desktop.c']),
+    'apps/desktop/customize_io.h': ('helper', ['apps/desktop/customize_io.h', 'apps/desktop/customize_runtime.inc']),
+    'apps/desktop/display_default.h': ('helper', ['apps/desktop/settings_io.c', 'apps/desktop/desktop.c']),
     'apps/desktop/firstboot_native.c': ('retain', 'paths below an explicit volume root (FB_ROOT), whose layout is that '
                                                   'volume\'s, not the session\'s'),
     'apps/desktop/folder.c': ('retain', 'a placeholder string of the clipboard job, never opened'),
@@ -126,6 +147,8 @@ USER = {
     'apps/files/maintenance_settings.inc': PROFILE_LESS,
     'apps/files/navigation.inc': PROFILE_LESS,
     'apps/files/network_objects.inc': ('helper', ['apps/files/network_objects.inc']),
+    # fx-testerlogs: Collect logs reads the machine LOGS folder through ciuki_logs_path (file_path, list_files).
+    'apps/hwreport/collect.c': ('helper', ['apps/hwreport/collect.c']),
     'apps/hwreport/native.c': ('helper', ['apps/hwreport/native.c']),
     'apps/libdeskui/widgets.c': ('retain', 'the default clipboard of a profile-less process; a session sets its '
                                            'own path (du_clipboard_path)'),
@@ -144,11 +167,15 @@ USER = {
     # fx-uismall: DISPLAY3D/WATCHDOG usage text shows the settings file through ciuki_machine_folder.
     'apps/terminal/admin.c': ('helper', ['apps/terminal/admin.c']),
     'apps/terminal/admin_system_native.c': ('helper', ['apps/terminal/admin_system_native.c']),
+    # fx-updatedist: update.cfg through ciuki_settings_path at its read site.
+    'apps/update/ota_native.c': ('helper', ['apps/update/ota_native.c']),
     'apps/update/update_main.c': ('helper', ['apps/update/update_main.c']),
     'apps/wordpad/app.h': PROFILE_LESS,
     'sdk/libciuki/names.c': ('helper', ['sdk/libciuki/names.c']),
     'sdk/libciuki/netdb.c': ('helper', ['sdk/libciuki/netdb.c']),
     'sdk/libciuki/regional_model.h': ('helper', ['sdk/libciuki/regional_file.h']),
+    # fx-updatedist round 3: the machine trust store through ciuki_settings_path (ciuki_trust_machine_path).
+    'sdk/netsurf/port/trust_store.h': ('helper', ['sdk/netsurf/port/trust_store.h']),
     'sdk/netsurf/port/chrome.c': ('retain', 'an older kernel\'s fallback of a profile-less browser; the user log goes '
                                             'through call 99 or the profile'),
     'sdk/sysroot-overlay/include/ciuki/intl.h': ('helper', ['sdk/libciuki/intl_runtime.h']),

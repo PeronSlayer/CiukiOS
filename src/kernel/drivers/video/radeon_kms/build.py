@@ -1,8 +1,9 @@
-"""fx-r300 rounds 1-4: the Linux stable v6.1.100 radeon KMS units for
-R300/R350/RV350/RV380 and R420/R423/RV410 (docs/design/f7-family-radeon-r300.md).
+"""The Linux stable v6.1.100 radeon KMS units for discrete R100/R200 and
+R300/R350/RV350/RV380/R420/R423/RV410 (docs/design/f7-family-radeon-r300.md).
 
-The upstream files in third_party/linux-radeon-6.1.100 are compiled
-unmodified. Round 3: against the shared Linux DRM layer's headers
+The pinned upstream files remain unchanged; listed error-unwind patches
+are applied to generated copies. Round 13 compiles the display units on
+the shared KMS/DDC services and the exact upstream pitch and GCD helpers. Round 3: against the shared Linux DRM layer's headers
 (src/kernel/drivers/video/linuxdrm/include, <ciuki_linuxdrm.h>, and the
 vendored upstream DRM/dma-fence headers of third_party/linux-drm-6.1.100)
 with the family overlay include/ (ciuki_radeon_kms_ldrm.h: PCI, the lent
@@ -33,7 +34,9 @@ drm_gem_ttm_helper.c (Linux's drm_ttm_helper) is the layer's since the
 gpuplat round-6 merge (compiled once for every TTM module); CONFIG_AGP is the layer's,
 so radeon_agp.c compiles with its upstream body. UNIT_DEFINES lists the
 call-site interpositions (no upstream byte changes; PATCHES.md rounds 4
-and 5)."""
+and 5). fx-radeonops final round: radeon_pm.c compiles whole (the profile
+power-management path of the pre-R600 boards, PM_METHOD_PROFILE; its device
+files reach port.c's registry through UNIT_DEFINES)."""
 # SPDX-License-Identifier: GPL-2.0-only
 from pathlib import Path
 import re
@@ -53,12 +56,20 @@ UPSTREAM_UNITS = ("r100.c", "r200.c", "r300.c", "r420.c", "radeon_asic.c", "rade
                   # round 2: memory manager and GEM front end, KMS core, BIOS tables (D4), AGP stubs
                   "radeon_object.c", "radeon_ttm.c", "radeon_gem.c", "radeon_prime.c", "radeon_kms.c",
                   "radeon_bios.c", "radeon_combios.c", "radeon_atombios.c", "atom.c", "radeon_clocks.c",
-                  "radeon_agp.c", "radeon_mn.c")
+                  "radeon_agp.c", "radeon_mn.c", "radeon_benchmark.c", "radeon_test.c",
+                  # fx-radeonops final round: the power-management unit, whole
+                  "radeon_pm.c")
+# Round 13: actual display and DDC implementation on the shared KMS core.
+DISPLAY_UNITS = ("radeon_display.c", "radeon_connectors.c", "radeon_encoders.c",
+                 "radeon_i2c.c", "radeon_legacy_crtc.c", "radeon_legacy_encoders.c",
+                 "radeon_legacy_tv.c", "atombios_crtc.c", "atombios_encoders.c",
+                 "atombios_i2c.c", "radeon_cursor.c", "atombios_dp.c")
 # Round 4 compiled drivers/gpu/drm/drm_gem_ttm_helper.c (drm_ttm_helper-y
 # of drivers/gpu/drm/Makefile) here; since the gpuplat round-6 merge the
 # shared layer compiles it once for every TTM module (its TTM_HELPER_UNITS).
 HELPER_UNITS = ()
-GLUE_UNITS = ("port.c", "excluded.c", "device.c")
+BASE_HELPER_UNITS = ("lib/math/gcd.c",)
+GLUE_UNITS = ("port.c", "excluded.c", "device.c", "ddx_transport.c", "front.c")
 # Glue that includes an upstream unit (device.c: radeon_drv.c) compiles with
 # the upstream warning set of flags().
 GLUE_WITH_UPSTREAM = ("device.c",)
@@ -86,23 +97,32 @@ UNIT_DEFINES = {
     # rptr_save_reg before masking it (radeon_ring.c 304-330), and a lost
     # device reads 0xffffffff.
     "radeon_cs.c": ["-Dradeon_gpu_reset=ciuki_radeon_kms_gpu_reset"],
+    "radeon_object.c": ["-Dradeon_ttm_init=ciuki_radeon_kms_ttm_init"],
     "radeon_gem.c": ["-Dradeon_gpu_reset=ciuki_radeon_kms_gpu_reset"],
     # Round 6 (directive item 3): the R420-family CP errata pair of the
     # upstream suspend/resume (r420.c 206-240, static) reached by device.c's
     # CP park/unpark through two wrappers the forced first line declares
     # (include/ciuki_radeon_kms_r420.h); r420.c itself is unchanged.
     "r420.c": ["-include", str(HERE / "include/ciuki_radeon_kms_r420.h")],
+    # fx-radeonops final round: radeon_pm.c's power_profile/power_method
+    # device files (radeon_pm_late_init) reach port.c's per-device registry
+    # instead of the layer's accepted-and-never-shown files, so the native
+    # owner reads and writes them (device.c radeon_kms_device_file); the
+    # forced first line declares the registry and lib/kstrtox.c's two
+    # parsers the sysfs store handlers use.
+    "radeon_pm.c": ["-Ddevice_create_file=ciuki_radeon_kms_device_create_file",
+                    "-Ddevice_remove_file=ciuki_radeon_kms_device_remove_file",
+                    "-include", str(HERE / "include/ciuki_radeon_kms_pm.h")],
 }
 
 # Every undefined symbol of the compiled units belongs to exactly one class
 # (classify() fails on anything else, so nothing is bound silently):
 #  - excluded: functions of the ASIC families/blocks outside the frozen list
 #    that radeon_asic.c's tables name; bound to ciuki_radeon_kms_excluded.
-#  - not_admitted: paths that are not admitted (round 2): the display path
-#    of decision D4 (modeset, connectors, encoders, I2C, backlight, vblank,
-#    fbdev), power-management clock changes, the module's self-test options
-#    and the GEM_USERPTR helpers (upstream refuses registration without an MMU notifier);
-#    bound to ciuki_radeon_kms_not_admitted.
+#  - not_admitted: Linux PCI/aperture registration and IGP cache changes.
+#    Display, power management (radeon_pm.c since the fx-radeonops final
+#    round), diagnostics and USERPTR entry points must resolve to real
+#    module/shared implementations.
 #  - shared: the names the shared Linux DRM layer defines (its combined
 #    object's renamed globals, scripts/linuxdrm_combine.py library_symbols,
 #    passed to classify() as `shared`) and its seam (linuxdrm_*).
@@ -110,18 +130,25 @@ UNIT_DEFINES = {
 EXCLUDED_FAMILY = re.compile(r"^(r600|rv6xx|rv730|rv740|rv770|r520|rv515|rs400|rs600|rs690|rs780|evergreen|cayman|ni_|"
                              r"si_|cik|ci_|kv_|sumo|trinity|btc_|cypress|uvd_v|vce_v|tn_|dce3_|dce4_|dce6_|dce8_|"
                              r"avivo_|radeon_uvd_|radeon_vce_|radeon_vm_)")
+# DP/AUX and the RV515 TV scaler are absent from the frozen R300/R4xx
+# silicon. Their references in generic connector/ATOM tables remain traps.
+EXCLUDED_DISPLAY = frozenset("""
+atom_rv515_force_tv_scaler radeon_dp_aux_transfer_native
+""".split()) | frozenset("""
+drm_dp_aux_register drm_dp_aux_unregister drm_dp_bw_code_to_link_rate
+drm_dp_channel_eq_ok drm_dp_clock_recovery_ok drm_dp_dpcd_read
+drm_dp_dpcd_read_link_status drm_dp_dpcd_write drm_dp_get_adjust_request_pre_emphasis
+drm_dp_get_adjust_request_voltage drm_dp_link_rate_to_bw_code
+drm_dp_link_train_channel_eq_delay drm_dp_link_train_clock_recovery_delay
+""".split())
+# fx-radeonops final round: radeon_pm.c's hwmon sensors register only for
+# the RV6XX-and-later thermal controllers (radeon_hwmon_init: THERMAL_TYPE_
+# RV6XX..KV); R100-R4xx report THERMAL_TYPE_NONE, so both calls are traps.
+EXCLUDED_SENSOR = frozenset("""
+hwmon_device_register_with_groups hwmon_device_unregister
+""".split())
 NOT_ADMITTED = frozenset("""
-atombios_get_backlight_level atombios_set_backlight_level radeon_legacy_get_backlight_level
-radeon_legacy_set_backlight_level radeon_benchmark radeon_test_moves radeon_test_syncing
-radeon_connector_hotplug radeon_crtc_handle_vblank radeon_update_display_priority radeon_fbdev_robj_is_fb
-radeon_fbdev_set_suspend radeon_pm_compute_clocks
-radeon_modeset_init radeon_modeset_fini radeon_add_atom_connector radeon_add_atom_encoder radeon_add_legacy_connector
-radeon_add_legacy_encoder radeon_link_encoder_connector radeon_get_encoder_enum radeon_align_pitch
-radeon_get_crtc_scanoutpos radeon_i2c_add radeon_i2c_create radeon_i2c_lookup radeon_i2c_put_byte
-drm_edid_is_valid drm_mode_set_crtcinfo drm_fb_helper_lastclose
-drm_aperture_remove_conflicting_pci_framebuffers drm_mode_config_cleanup drm_crtc_vblank_get drm_crtc_vblank_put
-drm_crtc_send_vblank_event drm_crtc_vblank_count drm_crtc_handle_vblank drm_handle_vblank
-pci_register_driver pci_unregister_driver
+drm_aperture_remove_conflicting_pci_framebuffers pci_register_driver pci_unregister_driver
 set_memory_uc set_memory_wb
 """.split())
 # Round 3: the shared services are the layer's (classify's `shared`).
@@ -143,7 +170,7 @@ def classify(undefined, shared=()):
             out[s] = "shared"
         elif s in NOT_ADMITTED:
             out[s] = "not_admitted"
-        elif EXCLUDED_FAMILY.match(s):
+        elif s in EXCLUDED_DISPLAY or s in EXCLUDED_SENSOR or EXCLUDED_FAMILY.match(s):
             out[s] = "excluded"
         else:
             unknown.append(s)
@@ -157,30 +184,76 @@ def trap_symbols(undefined, shared=()):
     return {s: TRAPS[c] for s, c in classify(undefined, shared).items() if c in TRAPS}
 
 
+# Listed source patches (third_party/linux-radeon-6.1.100/PATCHES.md): each
+# applies with --fuzz=0 to generated copies under build/external; a patch
+# may span several units (0003: the predicate in atombios_encoders.c and
+# its one caller in radeon_connectors.c).
+PATCHES = {"0001-userptr-pin-error.patch": ("radeon_ttm.c",),
+           "0002-modeset-errors.patch": ("radeon_display.c",),
+           "0003-coherent-encoder-kind.patch": ("atombios_encoders.c", "radeon_connectors.c"),
+           "0004-pll-update-deadline.patch": ("radeon_legacy_crtc.c",),
+           "0005-suspended-display-pins.patch": ("radeon_device.c", "radeon_legacy_crtc.c", "radeon_cursor.c", "radeon_display.c"),
+           "0006-gart-map-lifetime.patch": ("radeon_gart.c",),
+           "0007-diagnostic-cleanup.patch": ("radeon_benchmark.c", "radeon_test.c"),
+           # fx-radeonops final round: the power states' clock modes are
+           # released (radeon_pm_fini_old, the COMBIOS unused/failed states,
+           # the ATOM 1-3 table without a valid mode); upstream master
+           # still leaks them (PATCHES.md).
+           "0008-pm-clock-info-release.patch": ("radeon_pm.c", "radeon_combios.c", "radeon_atombios.c")}
+PATCHED_UNITS = {unit: tuple(name for name, units in PATCHES.items() if unit in units)
+                 for units in PATCHES.values() for unit in units}
+
+
+def patch_part(patch_text, rel):
+    """The hunks of one file of a unified diff (from its '--- a/<rel>' line
+    to the next file header)."""
+    lines = patch_text.splitlines(keepends=True)
+    start = lines.index(f"--- a/{rel}\n")
+    end = next((i for i in range(start + 2, len(lines)) if lines[i].startswith("--- a/")), len(lines))
+    return "".join(lines[start:end])
+
+
 def patched(source):
-    """Listed USERPTR error/ownership fix, leaving pinned source bytes intact."""
+    """Listed source patches; pinned source bytes stay intact."""
     import hashlib
     import shutil
-    patch = HERE / "patches/0001-userptr-pin-error.patch"
+    patches = [HERE / "patches" / name for name in PATCHED_UNITS[Path(source).name]]
     rel = Path(source).relative_to(LINUX)
-    dest = ROOT / "build/external/linux-radeon-6.1.100-ciuki" / rel
-    digest = hashlib.sha256(Path(source).read_bytes() + patch.read_bytes()).hexdigest()
+    base = ROOT / "build/external/linux-radeon-6.1.100-ciuki"
+    dest = base / rel
+    parts = [patch_part(patch.read_text(), rel.as_posix()) for patch in patches]
+    digest = hashlib.sha256(Path(source).read_bytes() + "".join(parts).encode()).hexdigest()
     stamp = dest.with_suffix('.stamp')
     if not dest.exists() or not stamp.exists() or stamp.read_text() != digest:
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, dest)
-        subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "-i", str(patch)],
-                       cwd=ROOT / "build/external/linux-radeon-6.1.100-ciuki", check=True, capture_output=True)
+        for part in parts:
+            subprocess.run(["patch", "--batch", "--fuzz=0", "-p1"], input=part.encode(),
+                           cwd=base, check=True, capture_output=True)
         stamp.write_text(digest)
     return dest
 
 
 def upstream_sources():
-    files = [RADEON / n for n in UPSTREAM_UNITS] + [DRM / n for n in HELPER_UNITS]
+    files = ([RADEON / n for n in (*UPSTREAM_UNITS, *DISPLAY_UNITS)] +
+             [DRM / n for n in HELPER_UNITS] + [LINUX / n for n in BASE_HELPER_UNITS])
     missing = [str(f) for f in files if not f.is_file()]
     if missing:
         raise SystemExit(f"radeon KMS port: missing {missing}")
-    return [patched(f) if f.name == "radeon_ttm.c" else f for f in files]
+    # radeon_align_pitch is shared by fbdev and KMS dumb buffers. Only this
+    # exact function is needed without a Linux fbcon provider.
+    fb = (RADEON / "radeon_fb.c").read_text()
+    marker = "int radeon_align_pitch(struct radeon_device *rdev, int width, int cpp, bool tiled)\n{"
+    if fb.count(marker) != 1:
+        raise SystemExit("radeon_fb.c: unexpected pitch helper signature")
+    start = fb.index(marker)
+    end = fb.index("\n}\n", start) + 3
+    target = ROOT / "build/external/linux-radeon-6.1.100-ciuki/radeon_pitch.c"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    generated = fb[:fb.index("#include")] + '#include "radeon.h"\n' + fb[start:end]
+    if not target.exists() or target.read_text() != generated:
+        target.write_text(generated)
+    return [patched(f) if f.name in PATCHED_UNITS else f for f in files] + [target]
 
 
 def glue_sources():
@@ -258,6 +331,10 @@ def flags():
 # address radeon_cs_ib_vm_chunk (radeon_cs.c 551-552) and
 # radeon_gem_object_open/close (radeon_gem.c 203, 233) form from the NULL
 # driver_priv of a pre-Cayman file is never used.
+# radeon_connectors.c needs no exemption since Continuation 17: the upstream
+# "coherent" type confusion on R4xx boards with legacy encoders
+# (radeon_connectors.c 538-557 against radeon_legacy_encoders.c 1784-1788)
+# is fixed by the listed patch 0003 (f7-family-radeon-r300 21.26).
 HOST_SANITIZER_EXEMPTIONS = {"radeon_cs.c": ["-fno-sanitize=null"], "radeon_gem.c": ["-fno-sanitize=null"]}
 
 

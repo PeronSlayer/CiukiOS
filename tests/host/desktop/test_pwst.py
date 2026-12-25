@@ -49,6 +49,7 @@ class PwstTests(unittest.TestCase):
                     review.capture(frame.stem, frame.read_bytes(), 420, 318)
             print(result.stdout, end="")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return result
 
     def test_jobs(self):
         self.build_run("jobs", ["tests/host/desktop/pwst_jobs_test.c", "tests/host/desktop/fake_vfs.c",
@@ -63,7 +64,10 @@ class PwstTests(unittest.TestCase):
         self.build_run("scan-ui", ["tests/host/desktop/pwst_scandisk_test.c", "apps/accessories/scandisk_view.c"], toolkit=True)
 
     def test_menu_seed(self):
-        self.build_run("menu",["tests/host/desktop/pwst_menu_test.c","apps/desktop/protocol.c","apps/desktop/settings_io.c"])
+        # fx-gta3: the seed records sit beside each session's desktop.cfg, never in its Programs folder, and an
+        # earlier release's ".fx-bc-disk-tools" marker is migrated and removed.
+        result=self.build_run("menu",["tests/host/desktop/pwst_menu_test.c","apps/desktop/protocol.c","apps/desktop/settings_io.c"])
+        self.assertIn("PASS fx-gta3 seed record:", result.stdout)
 
     def test_i686_browser_units(self):
         cc=ROOT/"build/tools/ciuki-sdk/bin/ciuki-cc"
@@ -103,7 +107,10 @@ class PwstTests(unittest.TestCase):
                                 "-o", str(Path(tmp) / (Path(source).stem + ".o"))], check=True)
             sources=["apps/files/maintenance_main.c","apps/files/maintenance_job.c","apps/files/model.c",
                      "apps/files/transfer.c","apps/files/clipboard.c","apps/files/vfs.c"]
+            # fx-integfix11: the same tree headers as the units above (the installed SDK may be a shared
+            # copy built from an older tree; fx-inuse added ciuki_file_holder to fileinfo.h and abi.h).
             subprocess.run([str(cc),"-O2","-Wall","-Wextra","-Werror","-I",str(ROOT/"sdk/win32/include"),
+                            "-I",str(Path(tmp)/"include"),"-I",str(ROOT/"sdk/sysroot-overlay/include"),
                             "-idirafter"+str(ROOT/"src/kernel/include"),*(str(ROOT/s) for s in sources),
                             "-o",str(Path(tmp)/"diskmaint")],check=True)
             flags=runpy.run_path(str(ROOT/"scripts/build_kernel.py"))["CFLAGS"]

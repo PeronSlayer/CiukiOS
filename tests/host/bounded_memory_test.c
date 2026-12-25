@@ -92,7 +92,7 @@ int main(void)
             if (site==2) protect_pages(&u,0,CIUKI_MAIN_STACK_LIMIT,PROT_READ);
             if (site==3) {
                 /* Existing backing used to skip all reserve checkpoints. */
-                CHECK(!reserve_pages(&u,0,counts[count]*4096));
+                CHECK(!reserve_pages(&u,0,counts[count]*4096,0));
             }
             boundary();
             if (!enabled) { before=maximum; oldtotal=total; }

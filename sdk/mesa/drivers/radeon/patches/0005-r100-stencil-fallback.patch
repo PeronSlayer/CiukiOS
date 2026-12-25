@@ -1,0 +1,54 @@
+--- a/radeon_state.c
++++ b/radeon_state.c
+@@ -1251,6 +1251,32 @@
+       ((ctx->Stencil.WriteMask[0] & 0xff) << RADEON_STENCIL_WRITEMASK_SHIFT);
+ }
+ 
++/* Original R100 cannot encode saturating DECR or INCR_WRAP correctly
++ * (the opcode erratum is documented below). Preserve the GL operations
++ * through the complete existing swrast path, under the same BO/span locks.
++ * Re-evaluate on operation, enable and framebuffer changes. */
++static void radeonUpdateStencilFallback(struct gl_context *ctx)
++{
++   r100ContextPtr rmesa = R100_CONTEXT(ctx);
++   struct radeon_renderbuffer *rb = ctx->DrawBuffer ?
++      radeon_get_renderbuffer(ctx->DrawBuffer, BUFFER_STENCIL) : NULL;
++   GLboolean broken_op = GL_FALSE;
++   if (rmesa->radeon.radeonScreen->chip_flags & RADEON_CHIPSET_BROKEN_STENCIL) {
++      unsigned face;
++      for (face = 0; face < 3; face++) {
++         if (ctx->Stencil.FailFunc[face] == GL_DECR ||
++             ctx->Stencil.FailFunc[face] == GL_INCR_WRAP ||
++             ctx->Stencil.ZFailFunc[face] == GL_DECR ||
++             ctx->Stencil.ZFailFunc[face] == GL_INCR_WRAP ||
++             ctx->Stencil.ZPassFunc[face] == GL_DECR ||
++             ctx->Stencil.ZPassFunc[face] == GL_INCR_WRAP)
++            broken_op = GL_TRUE;
++      }
++   }
++   FALLBACK(rmesa, RADEON_FALLBACK_STENCIL,
++            ctx->Stencil.Enabled && (!rb || !rb->bo || broken_op));
++}
++
+ static void radeonStencilOpSeparate( struct gl_context *ctx, GLenum face, GLenum fail,
+                                      GLenum zfail, GLenum zpass )
+ {
+@@ -1369,6 +1395,7 @@
+       rmesa->hw.ctx.cmd[CTX_RB3D_ZSTENCILCNTL] |= RADEON_STENCIL_ZPASS_INVERT;
+       break;
+    }
++   radeonUpdateStencilFallback(ctx);
+ }
+ 
+ static void radeonClearStencil( struct gl_context *ctx, GLint s )
+@@ -1836,9 +1863,8 @@
+ 	    } else {
+ 	       rmesa->hw.ctx.cmd[CTX_RB3D_CNTL] &= ~RADEON_STENCIL_ENABLE;
+ 	    }
+-	 } else {
+-	    FALLBACK( rmesa, RADEON_FALLBACK_STENCIL, state );
+ 	 }
++         radeonUpdateStencilFallback(ctx);
+       }
+       break;
+ 

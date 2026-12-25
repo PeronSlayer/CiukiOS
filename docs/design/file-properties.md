@@ -202,3 +202,72 @@ persistence location for the shell objects described by Microsoft's
 [Shell Links](https://learn.microsoft.com/en-us/windows/win32/shell/links),
 not a new PIF or link format. Existing native and installed Start-menu link
 paths retain their physical source identity.
+
+
+## fx-deskprops: desktop sheets and resident Find Target
+
+Research before implementation: the local Windows 98 Resource Kit
+`wrkappg_1.htm` (ALT+ENTER) and `wrkc27_3.htm` (MS-DOS-based Programs)
+direct Properties to the selected object's sheet. Microsoft's
+[Property Sheets](https://learn.microsoft.com/en-us/windows/win32/controls/property-sheets)
+defines that sheet as a dialog, not a folder-open operation.
+[IShellLink::GetPath](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ishelllinka-getpath)
+retrieves the target separately from arguments; a raw target need not exist.
+[IShellLink::Resolve](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ishelllinka-resolve)
+distinguishes finding the target from simply reading its stored path.
+[SHOpenFolderAndSelectItems](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shopenfolderandselectitems)
+documents opening the parent and selecting the object; that API is XP-era,
+so it is a description of the outcome, not a Windows 98 API dependency.
+Wine 10.0's upstream [shelllink.c](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/shell32/shelllink.c)
+provides the independent IShellLink/target-resolution reference.
+ReactOS's upstream [CShellLink::OnCommand, IDC_SHORTCUT_FIND](https://github.com/reactos/reactos/blob/master/dll/win32/shell32/CShellLink.cpp)
+calls folder-and-selection opening directly; its DoOpenFileLocation route
+uses Explorer's `/select` argument. These are implementation references,
+not evidence for the exact Windows 98 error text. No upstream code is imported.
+
+Repository comparison: desktop resident admission already excludes
+`--properties=`, `--find-target=`, Find and Recycle Bin policy requests.
+Files nevertheless creates a normal folder window for standalone sheets.
+Its Find Target callback sends `files --select=<absolute target>` but the
+desktop's Files-client allowlist omits that request. DOS property page
+switches also reuse controls, so Find Target must read the stored draft
+unless the Shortcut page is actually active.
+
+Use the existing detached-owner mechanism for standalone Properties:
+only the owned sheet is visible and listed, and its process exits after
+the sheet and any child error close. Keep folder requests on the resident
+route and special requests on their existing independent route. Admit only
+Files' absolute `--select=/...` request. Check target existence on the
+existing Files worker before requesting the new window; errors retain the
+sheet and its draft. No shortcut repair, deletion or program execution is
+implied by Find Target.
+
+## fx-u13deskprops: asynchronous ownership and fallback
+
+The primary sources above were rechecked against the integrated implementation:
+Microsoft's Resolve documentation explicitly gives the shell an owner for any
+resolution prompt, Property Sheets describes editable dialog pages, and ReactOS
+`CShellLink::OnCommand(IDC_SHORTCUT_FIND)` opens the folder with selection.
+The local Windows 98 Resource Kit `wrkappg_1.htm` (ALT+ENTER),
+`wrkc27_3.htm` (Program properties) and `wrkc25_1.htm` (Start In) retain
+the same sheet/target distinction. Exact Windows 98 missing-target wording
+remains unmeasured; the modern SHOpenFolderAndSelectItems API is outcome
+documentation, not a claimed Windows 98 dependency.
+
+The queued launch is not acceptance. Keep the sheet serial and launch serial
+until TASK_RESULT, retain drafts on failure, and close a temporary context
+sheet only after acceptance. A sheet below Change Icon is still alive: defer
+worker and launch completion until it becomes current. A cancelled/replaced
+sheet cannot consume a completion or open a late target.
+
+Use a Files-only FOLDER_SELECT request with FOLDER_OPEN's ordered canonical-path
+chunks and TASK_RESULT ownership. The desktop constructs the selection argument
+after assembly and passes it through the ordinary authorized resident launcher;
+it never permits arbitrary programs or arguments through this request. Keep the
+existing short --select allowlist and every other lane's authorization intact.
+
+Standalone Properties opts into dialog-only rendering. If a separate owned
+window cannot be created or the desktop refuses it, show the transport owner
+with only its embedded sheet and child dialogs, no Files browser controls.
+Retry visibility publication under queue pressure. Ordinary Files and detached
+progress windows retain their existing fallback behavior.

@@ -15,7 +15,9 @@
 /* Integer row painter in compositor.c, also linked into libdeskui. */
 extern void desk_shadow_rows(struct desk_paint *, int, int, int, int, int, uint32_t);
 
-int du_text_wrap(struct du_canvas *c, struct du_rect box, const char *text, uint32_t ink)
+/* The wrapped text; mark >= 0 is the byte offset in text of a mnemonic's
+ * cluster, underlined where its line puts it (du_label_wrap). */
+static int wrap_text(struct du_canvas *c, struct du_rect box, const char *text, uint32_t ink, long mark)
 {
     int lines = 0, pitch = desk_font_line(desk_theme->font_ui) + 1;
     const char *s = text ? text : "";
@@ -49,7 +51,16 @@ int du_text_wrap(struct du_canvas *c, struct du_rect box, const char *text, uint
                     *tab=0; du_text(c,box.x,y,line,ink);
                     int col=du_text_width(line)+8; if (col<84) col=84;
                     du_text_fit(c,box.x+col,y,box.w-col,tab+1,ink);
-                } else du_text(c,box.x,y,line,ink);
+                } else {
+                    du_text(c,box.x,y,line,ink);
+                    long at=mark-(long)(start-text);
+                    if (mark>=0 && at>=0 && at<(long)n) {
+                        /* the mnemonic's cluster on this line: underlined as du_label does */
+                        char prefix[512]; memcpy(prefix,line,(size_t)at); prefix[at]=0;
+                        size_t used; int w=desk_text_cluster_advance(desk_theme->font_ui,line+at,&used)-1;
+                        du_hline(c,box.x+du_text_width(prefix),y+DU_GLYPH_H+2,w>1 ? w : 1,ink);
+                    }
+                }
             }
         }
         lines++;
@@ -59,6 +70,8 @@ int du_text_wrap(struct du_canvas *c, struct du_rect box, const char *text, uint
     if (c) c->clip = old;
     return lines;
 }
+int du_text_wrap(struct du_canvas *c, struct du_rect box, const char *text, uint32_t ink)
+{ return wrap_text(c, box, text, ink, -1); }
 
 void du_message_size(const char *text, int icon, unsigned buttons, int max_width, int *w, int *h)
 {
@@ -589,6 +602,26 @@ static void strip_mnemonic(const char *s, char *plain, size_t size, int *mark)
 
 int du_label_width(const char *s)
 { char plain[256]; int mark; strip_mnemonic(s, plain, sizeof(plain), &mark); return du_text_width(plain); }
+
+void du_button_text_at(struct du_rect b, const char *text, int icon, int *x, int *y)
+{
+    int iw = icon ? icon + 4 : 0;
+    *x = b.x + (b.w - du_label_width(text) - iw) / 2 + iw;
+    *y = b.y + (b.h - DU_GLYPH_H) / 2;
+}
+
+int du_label_wrap(struct du_canvas *c, struct du_rect box, const char *s, uint32_t colour, int underline)
+{
+    char plain[256]; int mark;
+    strip_mnemonic(s, plain, sizeof(plain), &mark);
+    long at = -1;
+    if (underline && mark >= 0) {
+        size_t skip = 0;
+        for (int k = 0; k < mark && plain[skip]; k++) skip = du_utf8_next(plain, skip);
+        if (plain[skip]) at = (long)skip;
+    }
+    return wrap_text(c, box, plain, colour, at);
+}
 
 void du_label(struct du_canvas *c, int x, int y, const char *s, uint32_t colour, int underline)
 {

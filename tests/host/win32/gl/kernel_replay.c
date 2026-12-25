@@ -187,19 +187,24 @@ static void default_formats(int qualified) {
   request.cStencilBits=0;
   assert(ChoosePixelFormat(dc,&request)==(qualified==2 ? 2 : qualified ? 1 : 6));
   request.cStencilBits=8;
+  /* fx-intelops round 6 (R5-2): the single-buffered 32/24/8 format 15 is
+   * the exact match where it is accelerated (or nothing is); a driver that
+   * accelerates only D16 keeps the accelerated single-buffered format 3. */
   request.cColorBits=32; request.dwFlags&=~PFD_DOUBLEBUFFER;
-  assert(ChoosePixelFormat(dc,&request)==3);
+  int single=qualified==1 ? 3 : 15;
+  assert(ChoosePixelFormat(dc,&request)==single);
   request.dwFlags|=PFD_SUPPORT_GDI; assert(!ChoosePixelFormat(dc,&request)); request.dwFlags&=~PFD_SUPPORT_GDI;
   request.dwFlags|=PFD_STEREO; assert(!ChoosePixelFormat(dc,&request)); request.dwFlags|=0x80000000u;
-  assert(ChoosePixelFormat(dc,&request)==3);
-  for (int n=1;n<=10;n++) {
-    PIXELFORMATDESCRIPTOR p; assert(DescribePixelFormat(dc,n,40,&p)==10);
-    int generic=qualified && !(n==1 || n==3 || (qualified==2 && (n==2 || n==4 || n==5 || n==9)));
+  assert(ChoosePixelFormat(dc,&request)==single);
+  for (int n=1;n<=16;n++) {
+    PIXELFORMATDESCRIPTOR p; assert(DescribePixelFormat(dc,n,40,&p)==16);
+    int m=n>10 ? n-6 : n; /* 11-16: the single-buffered twins of 5-10 */
+    int generic=qualified && !(m==1 || m==3 || (qualified==2 && (m==2 || m==4 || m==5 || m==9)));
     assert(!!(p.dwFlags&PFD_GENERIC_FORMAT)==generic);
   }
   assert(gl_kernel_writes()==writes);
   assert(DeleteDC(dc));
-  printf("PASS default pixel formats qualification=%d: class before precision, 16/32 colour, explicit ten indices, ignored generic input, buffering/stereo/GDI rules, zero writes\n",qualified);
+  printf("PASS default pixel formats qualification=%d: class before precision, 16/32 colour, explicit sixteen indices, ignored generic input, buffering/stereo/GDI rules, zero writes\n",qualified);
 }
 /* fx-hlplay-gl round 2 (lead decision 4): the colour depth of the
  * full-screen mode the process set (USER's w32_user_display_mode); 0 means
@@ -220,9 +225,10 @@ static void mode_formats(HDC dc) {
     .iPixelType=PFD_TYPE_RGBA,.cColorBits=24,.cDepthBits=32};
   for (unsigned bpp=16;bpp<=32;bpp+=16) {
     replay_mode_bpp=bpp;
-    for (int n=1;n<=10;n++) {
-      PIXELFORMATDESCRIPTOR p; assert(DescribePixelFormat(dc,n,40,&p)==10);
-      int offered=bpp==16 ? (n==2 || n==4) : (n==1 || n==3 || n==5 || n==9);
+    for (int n=1;n<=16;n++) {
+      PIXELFORMATDESCRIPTOR p; assert(DescribePixelFormat(dc,n,40,&p)==16);
+      int m=n>10 ? n-6 : n;
+      int offered=bpp==16 ? (m==2 || m==4) : (m==1 || m==3 || m==5 || m==9);
       assert(!!(p.dwFlags&PFD_GENERIC_FORMAT)==!offered);
     }
     PIXELFORMATDESCRIPTOR got; int n=ChoosePixelFormat(dc,&hl);

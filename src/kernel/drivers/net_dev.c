@@ -7,6 +7,8 @@
 #include <ciuki/setup_mode.h>
 #include "../fs/network_runtime.h"
 #pragma weak network_mapping_user
+#pragma weak network_print_user
+#pragma weak network_print_source_user
 #pragma weak network_logon_user
 #pragma weak network_admin_user
 #include "../net/netbios_runtime.h"
@@ -17,6 +19,10 @@
 #include "../ndis/native.h"
 #pragma weak ndis_qualified_package
 #pragma weak ndis_package_busy
+/* fx-ndis round 33 (lead decision 7): network component packages. */
+extern bool ndis_installed_component_restart(const uint8_t image_hash[32]) __attribute__((weak));
+extern bool ndis_installed_components_busy(void) __attribute__((weak));
+extern int ndis_installed_nonpci(const struct ndp_device *,bool *) __attribute__((weak));
 
 static int driver_pack_query(uint32_t address,uint32_t bytes)
 {
@@ -25,11 +31,26 @@ static int driver_pack_query(uint32_t address,uint32_t bytes)
     int err=copy_from_user(&q,address,sizeof(q)); if(err) return err;
     if(q.version!=CIUKI_DRIVER_PACK_VERSION) return -EOPNOTSUPP;
     if(q.size!=sizeof(q) || q.qualified || q.busy || q.reserved[0] || q.reserved[1] ||
-       q.bus>255 || q.slot>31 || q.function>7 || q.vendor>65535 || q.device>65535 ||
+       (q.bus!=NDP_DEVICE_NONPCI && (q.bus>255 || q.slot>31 || q.function>7)) || q.vendor>65535 || q.device>65535 ||
        q.sub_vendor>65535 || q.sub_device>65535 || q.revision>255) return -EINVAL;
+    if(q.bus==NDP_DEVICE_NONPCI) {
+        const struct ndp_device d={q.bus,q.slot,q.function,q.vendor,q.device,q.sub_vendor,q.sub_device,q.revision};
+        if(!ndp_device_valid(&d)) return -EINVAL;
+        bool busy=true;q.qualified=ndis_installed_nonpci && ndis_installed_nonpci(&d,&busy);q.busy=q.qualified && busy;
+        return copy_to_user(address,&q,sizeof(q));
+    }
+    /* fx-ndis round 33 (lead decision 7): the all-zero device names a network
+     * component package (abi.h CIUKI_DRIVER_PACK_BUSY_RESTART). */
+    if(!q.bus && !q.slot && !q.function && !q.vendor && !q.device && !q.sub_vendor && !q.sub_device && !q.revision) {
+        q.qualified=1;
+        q.busy=ndis_installed_component_restart && ndis_installed_component_restart(q.binary_hash)?CIUKI_DRIVER_PACK_BUSY_RESTART:
+               ndis_installed_components_busy && ndis_installed_components_busy()?1u:0u;
+        return copy_to_user(address,&q,sizeof(q));
+    }
     for(unsigned i=0;i<pci_count();i++) {
         const struct pci_func *p=pci_get(i);
-        if(!p || p->class_code!=2 || p->subclass!=0 || p->bus!=q.bus || p->dev!=q.slot || p->fn!=q.function ||
+        /* fx-ndis round 27: any class (a bus package's function); admission keeps the per-kind rules. */
+        if(!p || p->bus!=q.bus || p->dev!=q.slot || p->fn!=q.function ||
            p->vendor!=q.vendor || p->device!=q.device || p->sub_vendor!=q.sub_vendor || p->sub_device!=q.sub_device || p->revision!=q.revision) continue;
         q.qualified=ndis_qualified_package && ndis_qualified_package(q.binary_hash,p,q.package_seal);
         q.busy=ndis_package_busy && ndis_package_busy(p);
@@ -57,6 +78,10 @@ int net_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, uin
         return network_logon_user ? network_logon_user(p,d->node->space->vfs,address,bytes) : -ENODEV;
     if(op==NET_PROVIDER_CONTROL)
         return network_mapping_user ? network_mapping_user(p,d->node->space->vfs,address,bytes) : -ENODEV;
+    if(op==NET_PRINT_DISCOVER)
+        return network_print_user ? network_print_user(p,d->node->space->vfs,address,bytes) : -ENODEV;
+    if(op==NET_PRINT_SOURCE)
+        return network_print_source_user ? network_print_source_user(p,d->node->space->vfs,address,bytes) : -ENODEV;
     if(op==NET_GET_COUNTERS) {
         if(bytes!=sizeof(struct ciuki_net_counters))return -EINVAL;
         struct ciuki_net_counters q;int e=copy_from_user(&q,address,sizeof(q));if(e)return e;

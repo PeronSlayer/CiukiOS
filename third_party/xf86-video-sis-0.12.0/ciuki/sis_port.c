@@ -6,6 +6,7 @@
 #undef free
 #include "xddx.h"
 #include "sis.h"
+#include "sis_regs.h"
 #include "sis_port.h"
 extern DriverRec SIS;
 extern void SISWaitRetraceCRT1(ScrnInfoPtr);
@@ -65,6 +66,48 @@ void sis_port_fault_clear(struct xddx *p) { xddx_fault_clear(p); }
 int sis_port_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mode *m) { return lent ? -16 : xddx_enter(p, l, m); }
 int sis_port_leave(struct xddx *p) { return lent ? -16 : xddx_leave(p); }
 int sis_port_close(struct xddx *p) { return lent ? -16 : xddx_close(p); }
+int sis_port_resident_rows(struct xddx *p,unsigned rows) { return lent && rows ? -16 : xddx_resident_rows(p,rows); }
+int sis_port_adjust_frame(struct xddx *p,unsigned row)
+{
+    if(lent)return -16;
+    if(!p || !p->current || !p->current->scrn)return -19;
+    SISPtr t=SISPTR(p->current->scrn);
+    if(!t || t->UseVESA)return -95; /* firmware-only address programming */
+    return xddx_adjust_frame(p,row);
+}
+/* Register-only display reclaim. SISSetStartAddressCRT1/CRT2 and
+ * SiS_UnLockCRT2 provide the packing; bypass xddx scopes and their waits. */
+static uint8_t home_read(struct xddx *p,uint16_t port,uint8_t index)
+{
+    uint8_t old=p->sv->port_in(p->sv->ctx,port);
+    p->sv->port_out(p->sv->ctx,port,index);
+    uint8_t value=p->sv->port_in(p->sv->ctx,port+1);
+    p->sv->port_out(p->sv->ctx,port,old);return value;
+}
+static void home_write(struct xddx *p,uint16_t port,uint8_t index,uint8_t value)
+{
+    uint8_t old=p->sv->port_in(p->sv->ctx,port);
+    p->sv->port_out(p->sv->ctx,port,index);p->sv->port_out(p->sv->ctx,port+1,value);
+    p->sv->port_out(p->sv->ctx,port,old);
+}
+void sis_port_scanout_home(struct xddx *p)
+{
+    if(!p || !p->current || !p->current->scrn || !p->sv->port_in || !p->sv->port_out)return;
+    SISPtr t=SISPTR(p->current->scrn);if(!t || t->UseVESA)return;
+    uint16_t cr=(uint16_t)(t->RelIO+CROFFSET),sr=(uint16_t)(t->RelIO+SROFFSET);
+    uint8_t lock=home_read(p,cr,0x11);home_write(p,cr,0x11,lock&0x7f);
+    home_write(p,cr,0x0d,0);home_write(p,cr,0x0c,0);home_write(p,sr,0x0d,0);
+    if(t->VGAEngine==SIS_315_VGA)home_write(p,sr,0x37,home_read(p,sr,0x37)&0xfe);
+    home_write(p,cr,0x11,lock);
+    if(t->VBFlags & CRT2_ENABLE) {
+        uint16_t part=(uint16_t)(t->RelIO+PART1OFFSET);
+        uint8_t reg=t->VGAEngine==SIS_315_VGA?0x2f:0x24;
+        lock=home_read(p,part,reg);home_write(p,part,reg,lock|1);
+        home_write(p,part,0x06,0);home_write(p,part,0x05,0);home_write(p,part,0x04,0);
+        if(t->VGAEngine==SIS_315_VGA)home_write(p,part,0x02,home_read(p,part,0x02)&0x7f);
+        home_write(p,part,reg,lock);
+    }
+}
 int sis_port_sync(struct xddx *p) { return xddx_sync(p); }
 int sis_port_fill(struct xddx *p, int x, int y, int w, int h, uint32_t pixel) { return lent ? -16 : xddx_fill(p, x, y, w, h, pixel); }
 int sis_port_copy(struct xddx *p, int sx, int sy, int dx, int dy, int w, int h) { return lent ? -16 : xddx_copy(p, sx, sy, dx, dy, w, h); }
@@ -147,6 +190,116 @@ int sis_port_lend(struct xddx *p,bool take)
     if (t->cmdQueueLenPtr) *t->cmdQueueLenPtr=0;
     lent=take;
     return 0;
+}
+
+/* fx-sis315 round 2: the 3D owner's queue writer. The verified 3D stream
+ * (src/kernel/drivers/video/sis/sis315_3d_*.c) enters the same VRAM command
+ * queue as the DDX's 2D commands, through the upstream SISVRAMQ macros
+ * (sis310_accel.h: SIS_WQINDEX, SiSUpdateQueue, SiSSetSwWP, SiSSyncWP), so the
+ * shared write pointer stays the DDX's own. Whole 128-bit groups only. */
+#include "sis_regs.h"
+#include "sis310_accel.h"
+extern CARD32 dummybuf;
+int sis_port_queue3d(struct xddx *p,const uint32_t *words,unsigned count)
+{
+    if (p && (p->framebuffer_owner || p->mapping_callbacks)) return -16;
+    if (!p || p!=xddx_current || p->state!=XDDX_ACTIVE || !p->current || !words || !count || (count&3u)) return -22;
+    if (lent) return -16;
+    if (p->fault) return -5;
+    ScrnInfoPtr pScrn=p->current->scrn;
+    SISPtr pSiS=SISPTR(pScrn);
+    if (pSiS->VGAEngine!=SIS_315_VGA || !pSiS->cmdQueueBase || !pSiS->cmdQ_SharedWritePort) return -95;
+    xddx_wait_begin();
+    for (unsigned i=0;i<count;i+=4) {
+        CARD32 ttt=SiSGetSwWP();
+        pointer tt=(char *)pSiS->cmdQueueBase+ttt;
+        SIS_WQINDEX(0)=(CARD32)words[i];
+        SIS_WQINDEX(1)=(CARD32)words[i+1];
+        SIS_WQINDEX(2)=(CARD32)words[i+2];
+        SIS_WQINDEX(3)=(CARD32)words[i+3];
+        SiSUpdateQueue
+        SiSSetSwWP(ttt);
+        if (p->fault) return -5;
+    }
+    SiSSyncWP;
+    return p->fault ? -5 : 0;
+}
+
+/* fx-sis315win: the 3D session's plane copy (the window present and the
+ * whole-surface swap). The queue sequence is upstream's EXA copy for the
+ * 315/330 series, xf86-video-sis 0.12.0 src/sis310_accel.c SiSPrepareCopy
+ * (lines 1754-1801) once, then SiSCopy (lines 1803-1812) per rectangle, built
+ * from the unchanged SISVRAMQ macros of src/sis310_accel.h (SiSSetupDSTColorDepth,
+ * SiSSetupSRCPitchDSTRect, SiSSetupROP, SiSSetupSRCDSTBase, SiSSyncWP,
+ * SiSSetupSRCDSTXY, SiSSetRectDoCMD): the same words through the same shared
+ * write pointer as every 2D operation of this DDX. The pixmaps are the
+ * session's back plane (source) and the screen or another plane
+ * (destination); `src` and `dst` are their offsets from the start of video
+ * memory, which is what SiSPrepareCopy computes as exaGetPixmapOffset() +
+ * FBOFFSET (pSiS->dhmOffset converts EXA's FbBase-relative offset to the
+ * "hardware pointer settings relative to VideoRAM start", sis_driver.c). The
+ * alu is GXcopy and the planemask all ones (the swap's copy). rect[i] =
+ * {source x, y, destination x, y, width, height}. Upstream's own TODO (no
+ * overlapping blits: the direction logic fails with distinct bases) is a
+ * refusal here: every source rectangle's bytes must be disjoint from every
+ * destination rectangle's. Every argument is checked before the first queue
+ * write. No sync: the caller proves idle (sis_port_sync, SiSIdle), as for
+ * sis_port_queue3d. 0, -22, -16 (busy/lent), -95, -5. */
+extern UChar SiSGetCopyROP(int rop);
+#define SIS_PORT_DEV_HEIGHT 0xfff   /* sis310_accel.c DEV_HEIGHT, "Device height of destination bitmap" */
+static bool copy_span(uint32_t base,uint32_t pitch,uint32_t x,uint32_t y,uint32_t w,uint32_t h,unsigned bytes,
+                      uint64_t vram,uint64_t *first,uint64_t *end)
+{
+    *first=(uint64_t)base+(uint64_t)y*pitch+(uint64_t)x*bytes;
+    *end=(uint64_t)base+(uint64_t)(y+h-1u)*pitch+(uint64_t)(x+w)*bytes;
+    return *end<=vram;
+}
+int sis_port_copy3d(struct xddx *p,uint32_t src,uint32_t src_pitch,uint32_t dst,uint32_t dst_pitch,unsigned bpp,
+                    const uint32_t (*rect)[6],unsigned count)
+{
+    if (p && (p->framebuffer_owner || p->mapping_callbacks)) return -16;
+    if (!p || p!=xddx_current || p->state!=XDDX_ACTIVE || !p->current || (count && !rect) || count>32) return -22;
+    if (lent) return -16;
+    if (p->fault) return -5;
+    ScrnInfoPtr pScrn=p->current->scrn;
+    SISPtr pSiS=SISPTR(pScrn);
+    if (pSiS->VGAEngine!=SIS_315_VGA || !pSiS->cmdQueueBase || !pSiS->cmdQ_SharedWritePort) return -95;
+    /* SiSPrepareCopy's own refusals: 8/16/32 bpp, pitches multiples of 4. The
+     * session's planes are 16 or 32 bpp; the registers hold 16-bit pitches
+     * and coordinates, the destination at most DEV_HEIGHT rows. */
+    if ((bpp!=16 && bpp!=32) || !src_pitch || !dst_pitch || (src_pitch&3u) || (dst_pitch&3u) ||
+        src_pitch>0xffffu || dst_pitch>0xffffu) return -22;
+    uint64_t vram=(uint64_t)pScrn->videoRam*1024u, sf[32], se[32], df[32], de[32];
+    unsigned bytes=bpp/8u;
+    for (unsigned i=0;i<count;i++) {
+        const uint32_t *r=rect[i];
+        if (!r[4] || !r[5] || r[0]>0xffffu || r[1]>0xffffu || r[2]>0xffffu || r[3]>0xffffu || r[4]>0xffffu ||
+            r[5]>0xffffu || (uint64_t)r[3]+r[5]>SIS_PORT_DEV_HEIGHT ||
+            (uint64_t)r[0]+r[4]>src_pitch/bytes || (uint64_t)r[2]+r[4]>dst_pitch/bytes ||
+            !copy_span(src,src_pitch,r[0],r[1],r[4],r[5],bytes,vram,&sf[i],&se[i]) ||
+            !copy_span(dst,dst_pitch,r[2],r[3],r[4],r[5],bytes,vram,&df[i],&de[i])) return -22;
+    }
+    for (unsigned i=0;i<count;i++)
+        for (unsigned j=0;j<count;j++)
+            if (sf[i]<de[j] && df[j]<se[i]) return -22;
+    if (!count) return 0;
+    CARD32 saved=pSiS->CommandReg;   /* the DDX's software shadow: every XAA setup rewrites it first anyway */
+    xddx_wait_begin();
+    /* SiSPrepareCopy (sis310_accel.c 1754-1801, SISVRAMQ) */
+    SiSSetupDSTColorDepth((bpp >> 4) << 16);
+    SiSCheckQueue(16 * 3);
+    SiSSetupSRCPitchDSTRect(src_pitch, dst_pitch, SIS_PORT_DEV_HEIGHT)
+    SiSSetupROP(SiSGetCopyROP(GXcopy))
+    SiSSetupSRCDSTBase(src, dst)
+    SiSSyncWP
+    /* SiSCopy (sis310_accel.c 1803-1812), once per rectangle */
+    for (unsigned i=0;i<count && !p->fault;i++) {
+        SiSCheckQueue(16 * 2);
+        SiSSetupSRCDSTXY(rect[i][0], rect[i][1], rect[i][2], rect[i][3])
+        SiSSetRectDoCMD(rect[i][4], rect[i][5])
+    }
+    pSiS->CommandReg=saved;
+    return p->fault ? -5 : 0;
 }
 
 void sis_port_subsystem(struct xddx *p,uint16_t vendor,uint16_t device)

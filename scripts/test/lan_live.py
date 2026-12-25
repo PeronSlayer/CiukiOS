@@ -1,6 +1,7 @@
 """Authored Win32 LAN acceptance; runtime overlay fixtures and 2--3 guests."""
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
+import runner_lifetime as lifetime
 import copy
 import hashlib
 import json
@@ -320,7 +321,7 @@ def run_group(root, suite, case, profile, image, executable, firmware, host, kee
                 finally:
                     # A leaving guest's "lan-hold" ends when every other run has.
                     sync.finished[index].set()
-            with ThreadPoolExecutor(max_workers=count, thread_name_prefix='ciuki-lan') as pool:
+            with ThreadPoolExecutor(max_workers=count, thread_name_prefix='ciuki-lan') as pool, lifetime.worker_guard():
                 futures = {pool.submit(boot, i, g): (i, g) for i, g in enumerate(case['guests'])}
                 try:
                     for future in as_completed(futures):
@@ -331,7 +332,7 @@ def run_group(root, suite, case, profile, image, executable, firmware, host, kee
                                              'slot': slots[index], 'directory': str(path), 'evidence': evidence})
                             if evidence['outcome'] != 'pass' or not evidence.get('cleanup', {}).get('clean'):
                                 cancelled.set()
-                        except BaseException as error:
+                        except Exception as error:
                             cancelled.set(); errors.append(guest['id'] + ': ' + (str(error) or type(error).__name__))
                 except BaseException:
                     cancelled.set()
@@ -351,10 +352,11 @@ def run_group(root, suite, case, profile, image, executable, firmware, host, kee
                 result['reason'] = '; '.join(errors) or 'LAN guest did not complete'
     except EvidenceNotRun as error:
         result.update(outcome='not_run', reason=str(error))
-    except (Exception, KeyboardInterrupt) as error:
+    except Exception as error:
         cancelled.set(); result['reason'] = str(error) or type(error).__name__
     finally:
         result['utc_end'] = utc()
+        lifetime.refresh_interruption(result)
         result['cleanup'] = {'clean': len(children) == len(attempted) and
                              all(c['evidence'].get('cleanup', {}).get('clean') for c in children)}
         result['acceptance'] = {'item': case['item'], 'title': case['title'], 'blocking': case.get('blocking', True),

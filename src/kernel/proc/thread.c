@@ -6,9 +6,11 @@
 #include <ciuki/security.h>
 #include <ciuki/security_device.h>
 #include <ciuki/signal.h>
+#include <ciuki/user_trap.h>
 
 extern int w32_thread_init(struct proc_thread *, bool) __attribute__((weak));
 extern void w32_thread_cleanup(struct proc_thread *) __attribute__((weak));
+extern int w32_map_system(struct uaddr *, uint32_t, uint32_t, uint32_t *) __attribute__((weak));
 /* f5-19b P1: Win16 host thread limit and the task's host record (proc/win32/win16.c). */
 extern bool w32_win16_host(const struct process *) __attribute__((weak));
 extern bool w32_win16_thread_limit(const struct process *) __attribute__((weak));
@@ -32,14 +34,24 @@ struct proc_thread *proc_thread_slot(unsigned slot)
     return slot < CIUKI_THREAD_MAX ? threads[slot] : 0;
 }
 
+/* fx-q3fps4: the slot a task's thread is published in, kept in the task
+ * (task->proc_thread) from t->task's assignment to the thread's
+ * unpublication or the task's reap, whichever comes first. The scan of all
+ * CIUKI_THREAD_MAX slots it replaces ran on every system call (w32_syscall,
+ * the native call paths): about 500 IRQ0 samples of Quake III's 233 play
+ * seconds on the T23 (boot 141). The checks keep the scan's answer: only a
+ * published thread that still names this task. */
 struct proc_thread *proc_thread_for(const struct task *task)
 {
     if (!task)
         return 0;
-    for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++)
-        if (threads[i] && threads[i]->task == task)
-            return threads[i];
-    return 0;
+    struct proc_thread *t = task->proc_thread;
+    return t && t->task == task && t->slot < CIUKI_THREAD_MAX && threads[t->slot] == t ? t : 0;
+}
+static void thread_task_unlink(struct proc_thread *t)
+{
+    if (t->task && t->task->proc_thread == t)
+        t->task->proc_thread = 0;
 }
 
 struct proc_thread *proc_thread_find(struct process *p, uint32_t tid)
@@ -68,6 +80,66 @@ static int allocate_tls(struct proc_thread *t)
     int err = ua_pin(u, &t->tls_pin, t->tls, CIUKI_TLS_SIZE, true);
     t->tls_pin.task = 0;               /* explicit owner, not the creating task */
     return err;
+}
+
+/* fx-tdfxfin Part 12 (ciuki/user_trap.h): the current thread's single-step
+ * record and its scratch (the copy's code page, the operand's page and the
+ * page an operand may continue into), private memory of the process owned
+ * by the thread like its TLS or TEB, so ua_release_owner frees it with the
+ * thread's other extents: an anonymous mapping, or in a Win32 space (which
+ * takes no POSIX mapping) a locked allocation like the TEB's
+ * (proc/win32/memory.c w32_map_system: the program cannot free it).
+ * Read/write: without PAE the pages are executable as well (Intel SDM
+ * Vol. 3A 4.3: 32-bit paging has no execute-disable bit). */
+struct user_trap_step *arch_user_step(bool create)
+{
+    struct task *k = g_current;
+    if (!k || !create)
+        return k ? k->trap_step : 0;
+    struct proc_thread *t = proc_thread_for(k);
+    if (!t || !t->process || !t->process->memory)
+        return 0;
+    struct uaddr *u = t->process->memory;
+    struct user_trap_step *s = k->trap_step;
+    if (s && s->armed)
+        return s;
+    if (s && s->scratch && s->space == u) {
+        /* the same extent, still the thread's: the program may have
+         * unmapped or replaced the range, an exec replaced the space */
+        const struct ua_extent *e = ua_find(u, s->scratch);
+        if (e && e->base == s->scratch && e->end - e->base >= USER_TRAP_SCRATCH && e->owner == t->tid &&
+            e->generation == s->generation && (e->kind == UA_ANON || e->kind == UA_W32))
+            return s;
+    }
+    if (!s && !(s = kzalloc(sizeof(*s))))
+        return 0;
+    k->trap_step = s;
+    s->scratch = 0;
+    s->space = 0;
+    uint32_t base = 0;
+    if (u->win32) {
+        if (!w32_map_system || w32_map_system(u, USER_TRAP_SCRATCH, t->tid, &base))
+            return s;                  /* no scratch: the instruction is refused */
+    } else {
+        struct ciuki_mmap_args a = { .size = sizeof(a), .length = USER_TRAP_SCRATCH,
+            .prot = PROT_READ | PROT_WRITE, .flags = MAP_PRIVATE | MAP_ANONYMOUS, .fd = -1 };
+        int32_t result = ua_mmap(u, &a);
+        if ((uint32_t)result >= (uint32_t)-CIUKI_SYSCALL_ERROR_MAX)
+            return s;
+        base = (uint32_t)result;
+    }
+    struct ua_extent *e = ua_find(u, base);
+    if (!e || e->base != base || e->end - e->base < USER_TRAP_SCRATCH) {
+        /* not one extent: never kept (each fault would leave one behind) */
+        if (u->win32) ua_w32_release(u, base, true);
+        else ua_munmap(u, base, USER_TRAP_SCRATCH);
+        return s;
+    }
+    e->owner = t->tid;                 /* released by ua_release_owner with the thread */
+    s->scratch = base;
+    s->space = u;
+    s->generation = e->generation;
+    return s;
 }
 
 static int allocate_stack(struct proc_thread *t, bool main)
@@ -240,6 +312,8 @@ int proc_thread_prepare(struct process *p, uint32_t entry, uint32_t argument,
     }
     if (!err && !(t->task = task_create_native(p, entry, esp)))
         err = -ENOMEM;
+    if (t->task)
+        t->task->proc_thread = t;   /* fx-q3fps4: proc_thread_for */
     if (!err && p->personality != PROC_WIN32) {
         /* fx-threadprio: a new thread starts at its creator's nice value
          * (Linux/NPTL inherits the creating thread's nice); a main thread
@@ -307,6 +381,7 @@ void proc_thread_discard(struct proc_thread *t)
     if (t->task) {
         fpu_task_release(t->task);
         memset(&t->task->as, 0, sizeof(t->task->as));
+        thread_task_unlink(t);
         task_reap(t->task);
     }
     if (!t->stopped)
@@ -332,6 +407,7 @@ void proc_thread_collect(struct proc_thread *t)
     fpu_task_release(t->task);
     ua_release_owner(u, t->tid);
     memset(&t->task->as, 0, sizeof(t->task->as));
+    thread_task_unlink(t);
     task_reap(t->task);
     t->task = 0;
     t->tls = t->stack_base = t->stack_bytes = 0;

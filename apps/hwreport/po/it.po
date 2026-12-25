@@ -83,15 +83,15 @@ msgstr "Rimossi prima del salvataggio: nomi di utenti, computer e reti, cartelle
 
 #: apps/hwreport/collect_ui.c
 msgid "personal file names, addresses, e-mail and chat names, typed text."
-msgstr "nomi di file personali, indirizzi, nomi e-mail e chat, testo digitato."
+msgstr "nomi di file personali, indirizzi postali e di posta elettronica, nomi di chat, testo digitato."
 
 #: apps/hwreport/collect_ui.c
 msgid "Program, module, symbol and shortcut names are kept, installed or portable."
 msgstr "Restano i nomi di programmi, moduli, simboli e collegamenti, anche portabili."
 
 #: apps/hwreport/collect_ui.c
-msgid "Nothing is sent automatically. Save the ZIP, then upload it yourself."
-msgstr "Nulla viene inviato automaticamente. Salvare lo ZIP, poi caricarlo di persona."
+msgid "Only this window sends the scrubbed ZIP, when the box below is checked."
+msgstr "Solo questa finestra invia lo ZIP filtrato, se la casella sotto è selezionata."
 
 #: apps/hwreport/collect_ui.c
 #, c-format
@@ -172,7 +172,7 @@ msgid "Documents\\%s"
 msgstr "Documenti\\%s"
 
 #: apps/hwreport/collect_ui.c
-msgid "Cancelled. Nothing was saved."
+msgid "Canceled. Nothing was saved."
 msgstr "Annullato. Non è stato salvato nulla."
 
 #: apps/hwreport/collect_ui.c
@@ -200,6 +200,10 @@ msgid "Saved %s (%s)."
 msgstr "Salvato %s (%s)."
 
 #: apps/hwreport/collect_ui.c
+msgid "Sending the saved ZIP to ciukios.com... Cancel stops the upload."
+msgstr "Invio dello ZIP salvato a ciukios.com... Annulla interrompe l’invio."
+
+#: apps/hwreport/collect_ui.c
 #, c-format
 msgid "Collecting and saving: %u%% (%s). Keep the medium connected."
 msgstr "Raccolta e salvataggio: %u%% (%s). Lasciare collegato il supporto."
@@ -221,7 +225,11 @@ msgid "Review the list, choose where to save, then click Save."
 msgstr "Controllare l'elenco, scegliere dove salvare, poi fare clic su Salva."
 
 #: apps/hwreport/collect_ui.c
-msgid "Cancelling..."
+msgid "Collect logs for CiukiOS"
+msgstr "Raccogli i registri per CiukiOS"
+
+#: apps/hwreport/collect_ui.c
+msgid "Canceling..."
 msgstr "Annullamento in corso..."
 
 #: apps/hwreport/collect_ui.c
@@ -240,16 +248,20 @@ msgid "Save CIUKILOG.ZIP on %s?\nAn earlier CIUKILOG.ZIP is replaced only by a c
 msgstr "Salvare CIUKILOG.ZIP su %s?\nUn CIUKILOG.ZIP già presente viene sostituito solo da un nuovo file completo; dove ciò non è sicuro il nuovo file si chiama CIUKIL01.ZIP o il nome libero successivo."
 
 #: apps/hwreport/collect_ui.c
-msgid "Collect logs for CiukiOS"
-msgstr "Raccogli i registri per CiukiOS"
-
-#: apps/hwreport/collect_ui.c
 msgid "Unable to start saving."
 msgstr "Impossibile avviare il salvataggio."
 
 #: apps/hwreport/collect_ui.c
 msgid "Collecting and saving: 0%. Keep the medium connected."
 msgstr "Raccolta e salvataggio: 0%. Lasciare collegato il supporto."
+
+#: apps/hwreport/collect_ui.c
+msgid "Send to ciukios.com when connected"
+msgstr "Invia a ciukios.com quando connesso"
+
+#: apps/hwreport/collect_ui.c
+msgid "Description (optional):"
+msgstr "Descrizione (facoltativa):"
 
 #: apps/hwreport/collect_ui.c
 msgid "Save on:"
@@ -419,8 +431,8 @@ msgid "CPU and memory map; SMBIOS and BIOS; PCI and USB; ACPI/PnP;\ndisplay and 
 msgstr "CPU e mappa della memoria; SMBIOS e BIOS; PCI e USB; ACPI/PnP;\nschermo e modalità; audio, rete e archiviazione; alimentazione (CA, batterie);\nidentità della build;\nregistro di avvio filtrato per la privacy, record recenti su disco e record del kernel in sospeso."
 
 #: apps/hwreport/report.c
-msgid "Saved locally only. No user files, network addresses, host names,\nserial numbers, volume labels or boot options. Log payloads are\nredacted except numeric hardware counters. Review the exact text below."
-msgstr "Salvato solo in locale. Nessun file dell'utente, indirizzo di rete, nome host,\nnumero di serie, etichetta di volume o opzione di avvio. I contenuti dei registri\nsono oscurati, tranne i contatori numerici dell'hardware. Controllare il testo esatto qui sotto."
+msgid "No user files, addresses, host names, serial numbers or volume labels.\nLog payloads are redacted. Review the exact text below. Only Collect logs\nsends the scrubbed ZIP, from its open window with the send box checked."
+msgstr "Niente file utente, indirizzi, nomi host, numeri di serie o etichette dei volumi.\nRegistri filtrati: controllare il testo sotto. Solo Raccolta registri invia\nlo ZIP filtrato, dalla finestra aperta con la casella di invio selezionata."
 
 #: apps/hwreport/report.c
 msgid "unavailable"
@@ -579,7 +591,7 @@ msgstr "Marchio: "
 
 #: apps/hwreport/report.c
 msgid "Device inventory unavailable\n"
-msgstr "Inventario dei dispositivi non disponibile\n"
+msgstr "Inventario delle periferiche non disponibile\n"
 
 #: apps/hwreport/report.c
 msgid "CPUID feature flags unavailable\n"
@@ -657,7 +669,7 @@ msgstr "compatibilità"
 
 #: apps/hwreport/report.c
 msgid "No devices reported\n"
-msgstr "Nessun dispositivo segnalato\n"
+msgstr "Nessuna periferica segnalata\n"
 
 #: apps/hwreport/report.c
 #, c-format
@@ -723,7 +735,7 @@ msgstr "Interrogazione del motore 2D non disponibile; vedere le associazioni\n"
 
 #: apps/hwreport/report.c
 msgid "Device: "
-msgstr "Dispositivo: "
+msgstr "Periferica: "
 
 #: apps/hwreport/report.c
 msgid "Network interface driver/type: "
@@ -744,3 +756,88 @@ msgstr "SHA-256 dell'immagine: non memorizzato nell'immagine (un'immagine non pu
 #: apps/hwreport/report.c
 msgid "No pending records\n"
 msgstr "Nessun record in sospeso\n"
+
+#: apps/hwreport/upload.c
+msgid "Sent to ciukios.com. Report code:"
+msgstr "Inviato a ciukios.com. Codice della segnalazione:"
+
+#: apps/hwreport/upload.c
+msgid "Upload disabled. The ZIP is saved."
+msgstr "Invio disattivato. Lo ZIP è salvato."
+
+#: apps/hwreport/upload.c
+msgid "Offline: no Internet route. The ZIP is saved."
+msgstr "Non connesso: nessuna rotta Internet. Lo ZIP è salvato."
+
+#: apps/hwreport/upload.c
+msgid "Upload timed out. The ZIP is saved."
+msgstr "Tempo di invio scaduto. Lo ZIP è salvato."
+
+#: apps/hwreport/upload.c
+msgid "TLS or certificate verification failed. Check the system clock. The ZIP is saved."
+msgstr "Verifica TLS o del certificato non riuscita. Controllare l’orologio. Lo ZIP è salvato."
+
+#: apps/hwreport/upload.c
+msgid "Connection failed. The ZIP is saved."
+msgstr "Connessione non riuscita. Lo ZIP è salvato."
+
+#: apps/hwreport/upload.c
+msgid "Upload canceled. The ZIP is saved."
+msgstr "Invio annullato. Lo ZIP è salvato."
+
+#: apps/hwreport/upload.c
+msgid "The saved ZIP could not be read for upload."
+msgstr "Impossibile leggere lo ZIP salvato per l’invio."
+
+#: apps/hwreport/upload.c
+msgid "The upload exceeds the 32 MB limit. The ZIP is saved."
+msgstr "L’invio supera il limite di 32 MB. Lo ZIP è salvato."
+
+#: apps/hwreport/upload.c
+msgid "The server received no file. The ZIP is saved."
+msgstr "Il server non ha ricevuto alcun file. Lo ZIP è salvato."
+
+#: apps/hwreport/upload.c
+msgid "The server refused the ZIP format. The ZIP is saved."
+msgstr "Il server ha rifiutato il formato ZIP. Lo ZIP è salvato."
+
+#: apps/hwreport/upload.c
+msgid "The server could not find MANIFEST.TXT. The ZIP is saved."
+msgstr "Il server non ha trovato MANIFEST.TXT. Lo ZIP è salvato."
+
+#: apps/hwreport/upload.c
+msgid "The server refused the contact field. The ZIP is saved."
+msgstr "Il server ha rifiutato il campo di contatto. Lo ZIP è salvato."
+
+#: apps/hwreport/upload.c
+msgid "Server upload limit reached. Try the report page later. The ZIP is saved."
+msgstr "Limite di invii raggiunto. Riprovare più tardi dalla pagina. Lo ZIP è salvato."
+
+#: apps/hwreport/upload.c
+msgid "The report server failed. The ZIP is saved."
+msgstr "Errore del server delle segnalazioni. Lo ZIP è salvato."
+
+#: apps/hwreport/upload.c
+msgid "The server refused the upload. The ZIP is saved."
+msgstr "Il server ha rifiutato l’invio. Lo ZIP è salvato."
+
+#: apps/hwreport/upload.c
+msgid "Invalid upload description or build version. The ZIP is saved."
+msgstr "Descrizione o versione della build non valida. Lo ZIP è salvato."
+
+#: apps/hwreport/upload.c
+msgid "Unable to start the upload. The ZIP is saved."
+msgstr "Impossibile avviare l’invio. Lo ZIP è salvato."
+
+#: apps/hwreport/upload.c
+msgid "Invalid reply from the report server. The ZIP is saved."
+msgstr "Risposta del server delle segnalazioni non valida. Lo ZIP è salvato."
+
+msgid "Syncing the ZIP. Keep the medium connected. Cancel stops saving."
+msgstr "Sincronizzazione dello ZIP. Lascia collegato il supporto. Annulla interrompe il salvataggio."
+
+msgid "Publishing CIUKILOG.ZIP. Keep the medium connected."
+msgstr "Pubblicazione di CIUKILOG.ZIP. Lascia collegato il supporto."
+
+msgid "Finalising the ZIP. Keep the medium connected. Cancel stops saving."
+msgstr "Completamento dello ZIP. Lascia collegato il supporto. Annulla interrompe il salvataggio."

@@ -423,7 +423,7 @@ def validate_files(files):
 def validate_calibration(c):
     fields = {'image_sha256', 'profile', 'reviewer', 'single', 'host', 'join'}
     provenance = {'run_id', 'when', 'steps_identity', 'captures'}
-    require(isinstance(c, dict) and set(c) in (fields, fields | provenance, fields | {'roles'}, fields | provenance | {'roles'}), 'calibration fields')
+    require(isinstance(c, dict) and set(c) - {'svga'} in (fields, fields | provenance, fields | {'roles'}, fields | provenance | {'roles'}), 'calibration fields')
     if 'run_id' in c:
         import dos_gameplay
         dos_gameplay.validate_provenance(c)
@@ -436,6 +436,20 @@ def validate_calibration(c):
         region = screen['region']
         require(isinstance(region, list) and len(region) == 4 and all(type(v) is int and 0 <= v <= 2048 for v in region) and min(region[2:]) > 0, 'nonempty gameplay region')
         require(isinstance(screen['sha256'], str) and dos_titles.SHA.fullmatch(screen['sha256']), 'gameplay hash')
+    if 'svga' in c:
+        # Lead-reviewed SVGA checkpoints (fx-dosvesa qualification, 2026-12-23): the
+        # mode 13h region of 'single' lies on the 3D view in SVGA frames, so each
+        # VESA recipe carries its own region/hash, keyed by mode, from a reviewed run.
+        modes = {'%dx%d' % m for m in SVGA_MODES}
+        require(isinstance(c['svga'], dict) and c['svga'] and set(c['svga']) <= modes, 'SVGA checkpoint modes')
+        for key, screen in c['svga'].items():
+            width, height = (int(n) for n in key.split('x'))
+            require(isinstance(screen, dict) and set(screen) == {'region', 'sha256', 'run_id'}, 'SVGA checkpoint fields')
+            region = screen['region']
+            require(isinstance(region, list) and len(region) == 4 and all(type(v) is int and v >= 0 for v in region) and min(region[2:]) > 0
+                    and region[0] + region[2] <= width and region[1] + region[3] <= height, 'SVGA checkpoint region inside ' + key)
+            require(isinstance(screen['sha256'], str) and dos_titles.SHA.fullmatch(screen['sha256']), 'SVGA checkpoint hash')
+            require(isinstance(screen['run_id'], str) and re.fullmatch(r'[0-9a-f]{8}', screen['run_id']), 'SVGA checkpoint run')
     if 'roles' in c:
         import dos_gameplay
         require(isinstance(c['roles'], dict) and c['roles'] and set(c['roles']) <= {'host', 'join'}, 'role calibrations')
@@ -485,6 +499,15 @@ def payload(title, pin, root=ROOT):
 SVGA_MODES = ((640, 480), (800, 600), (1024, 768))
 
 
+def gameplay_checkpoint(title, spec):
+    """The reviewed region/hash for a case: per SVGA mode, else per role."""
+    mode = spec.get('video_mode')
+    if mode is not None:
+        screen = title['calibration']['svga']['%dx%d' % tuple(mode)]
+        return {'region': screen['region'], 'sha256': screen['sha256']}
+    return title['calibration'][spec['role']]
+
+
 def video_mode(spec):
     require(isinstance(spec, dict) and set(spec) in ({'title', 'role'}, {'title', 'role', 'video_mode'}), 'fixture title/role/video_mode')
     mode = spec.get('video_mode')
@@ -512,6 +535,99 @@ def svga_config(source, mode):
     return text[:section.start(1)] + block + text[section.end(1):]
 
 
+# fx-irq5fix: the installed trees were measured (fx-games20) while the DOS VM's Sound
+# Blaster 16 was on IRQ 7 (BLASTER=A220 I7 ...), so every SETUP that stores the IRQ
+# saved 7. Since fx-sbirq5 the card is on its factory IRQ 5; a game still configured
+# for 7 opens IR7, the card's request waits masked on IR5 and the sound test fails,
+# exactly as on an SB16 at 5 (upd12y acc-dos-duke3d: irq_wait irq=5 imr=ff78, DPMI
+# exit 4c01). The private staged copy gets the value the same SETUP writes on the
+# current image, in that SETUP's own field only; the measured pins stay as they are
+# and an already re-measured tree (value 5) passes unchanged.
+# docs/validation/fx-irq5fix.md lists the sources of each field.
+def sb_factory_irq():
+    """DOSVM_SB_IRQ of the VM model (this source tree, whatever data root a caller
+    stages from), the IRQ CiukiDOS's BLASTER names."""
+    text = (ROOT / 'src/kernel/vm/dosvm_audio_state.h').read_text()
+    found = re.findall(r'(?m)^#define DOSVM_SB_IRQ (\d+)u\b', text)
+    require(len(found) == 1, 'DOSVM_SB_IRQ not found once in dosvm_audio_state.h')
+    return int(found[0])
+
+
+def _text_irq(key, separator, count, sections=None):
+    return {'kind': 'text', 'count': count, 'sections': sections,
+            'pattern': rb'(?m)^(' + key + separator + rb')([0-9]+)(?=[ \t]*\r?$)'}
+
+
+SAVED_SB_IRQ = {
+    # Build CONFIG.C/config.c: SCRIPT_GetNumber("Sound Setup", "BlasterInterrupt").
+    'duke3d': {'DUKE3D.CFG': _text_irq(rb'BlasterInterrupt', rb'[ \t]*=[ \t]*', 1, (b'Sound Setup',))},
+    'shadowwarrior': {'SW.CFG': _text_irq(rb'BlasterInterrupt', rb'[ \t]*=[ \t]*', 1, (b'Sound Setup',))},
+    # DMX defaults table (Heretic/Hexen M_MISC.C {"snd_sbirq", &snd_SBirq}); DOOM's is the same.
+    'doom': {'DEFAULT.CFG': _text_irq(rb'snd_sbirq', rb'[ \t]+', 1)},
+    'heretic': {'HERETIC.CFG': _text_irq(rb'snd_sbirq', rb'[ \t]+', 1)},
+    'hexen': {'HEXEN.CFG': _text_irq(rb'snd_sbirq', rb'[ \t]+', 1)},
+    # RT_CFG.C ReadUnsigned("SBIrq", &SBSettings.Interrupt) from SOUND.ROT.
+    'rott': {'SOUND.ROT': _text_irq(rb'SBIrq', rb'[ \t]+', 1)},
+    # MAIN/CONFIG.C "DigiIrq" (decimal) from descent.cfg -> HMI SOS wIRQ.
+    'descent': {'DESCENT.CFG': _text_irq(rb'DigiIrq', rb'=', 1)},
+    'descent2': {'DESCENT.CFG': _text_irq(rb'DigiIrq', rb'=', 1)},
+    # SETUP.INI: the [Music] and [SoundFX] cards share the SB16 line.
+    'raptor': {'SETUP.INI': _text_irq(rb'Irq', rb'=', 2, (b'Music', b'SoundFX'))},
+    # DIGPAK (DIGPKAPI.DOC): file offset 108h is the IRQ word a setup program pokes;
+    # SETUP copies SB16.COM (FFFFh there) to SOUNDRV.COM and writes the detected IRQ.
+    'terminal': {'SOUNDRV.COM': {'kind': 'word', 'offset': 0x108, 'pristine': 'SB16.COM'}},
+}
+
+
+def _section_of(text, offset):
+    heads = list(re.finditer(rb'(?m)^\[([^\]\r\n]+)\]', text[:offset]))
+    return heads[-1].group(1) if heads else None
+
+
+def factory_sb_irq(title_id, files):
+    """{path: bytes} for the staged files whose saved Sound Blaster IRQ must follow the
+    VM's factory line; {} when the title or its tree stores none (no saved file: the
+    game asks BLASTER or its defaults) or the tree already says so. The old VM line
+    (7) is the only value rewritten; any other value refuses."""
+    spec = SAVED_SB_IRQ.get(title_id)
+    if not spec:
+        return {}
+    want, old = sb_factory_irq(), 7
+    changed = {}
+    for path, rule in spec.items():
+        if path not in files:
+            continue
+        source = files[path]
+        data = source if isinstance(source, bytes) else Path(source).read_bytes()
+        if rule['kind'] == 'word':
+            off = rule['offset']
+            require(len(data) >= off + 2, title_id + ': ' + path + ' too short for its IRQ word')
+            pristine = files.get(rule['pristine'])
+            if pristine is not None:
+                base = pristine if isinstance(pristine, bytes) else Path(pristine).read_bytes()
+                require(len(base) == len(data) and base[:off] == data[:off] and base[off + 2:] == data[off + 2:],
+                        title_id + ': ' + path + ' differs from ' + rule['pristine'] + ' outside the IRQ word')
+            value = struct.unpack_from('<H', data, off)[0]
+            require(value in (old, want), title_id + ': ' + path + ' IRQ word %04Xh' % value)
+            if value == old:
+                changed[path] = data[:off] + struct.pack('<H', want) + data[off + 2:]
+            continue
+        matches = list(re.finditer(rule['pattern'], data))
+        require(len(matches) == rule['count'], title_id + ': ' + path + ' IRQ entries: %d' % len(matches))
+        if rule['sections'] is not None:
+            require(sorted(_section_of(data, m.start()) or b'' for m in matches) == sorted(rule['sections']),
+                    title_id + ': ' + path + ' IRQ entries outside their sections')
+        values = {int(m.group(2)) for m in matches}
+        require(values <= {old, want} and len(values) == 1, title_id + ': ' + path + ' IRQ values %s' % sorted(values))
+        if values == {old}:
+            out, last = [], 0
+            for m in matches:
+                out += [data[last:m.start(2)], str(want).encode('ascii')]
+                last = m.end(2)
+            changed[path] = b''.join(out) + data[last:]
+    return changed
+
+
 def precheck(spec, root=ROOT, image_sha256=None):
     video_mode(spec)
     require(spec['role'] in ('single', 'host', 'join'), 'fixture role')
@@ -520,6 +636,9 @@ def precheck(spec, root=ROOT, image_sha256=None):
     c = title['calibration']
     if c is None or c[spec['role']] is None:
         raise EvidenceNotRun('gameplay_calibration_pending: ' + title['id'] + '/' + spec['role'])
+    mode = spec.get('video_mode')
+    if mode is not None and '%dx%d' % tuple(mode) not in c.get('svga', {}):
+        raise EvidenceNotRun('gameplay_calibration_pending: %s/svga-%dx%d' % (title['id'], *mode))
     # Lead decision 2026-11-08 (owner: calibrate once, not per image): a reviewed calibration is the
     # recipe plus its checkpoint; the gameplay step compares the live frame with that checkpoint on
     # every image, so the calibration is no longer bound to the image it was recorded on. Recalibrate
@@ -996,6 +1115,7 @@ def stage(host, spec, image, overlay, directory, root=ROOT, identity=None, cance
     require('G20RUN.BAT' not in files, 'reserved fixture batch name')
     folder = MEDIA + title['target']
     files = {**files, **network_setup(title, spec['role'], files)}
+    files.update(factory_sb_irq(title['id'], files))   # fx-irq5fix
     mode = video_mode(spec)
     if mode is not None:
         require('DUKE3D.CFG' in files, 'Duke3D installed configuration absent')
@@ -1102,6 +1222,16 @@ def fetch(title, pin, root=ROOT, lead_pin=False):
     return {'id': title['id'], 'size': total, 'sha256': digest, 'path': str(target)}
 
 
+# fx-stuckfire r2 (lead decision 1): the DOS VM's input record
+# ([dosvm] input-audit, src/kernel/vm/dosvm_kbd.c, written at each focus loss,
+# full-screen return and at the end) fails a game case when a mouse-button
+# release was refused, a key break was dropped by a full keyboard, or a key or
+# button stayed held that the device no longer holds (a lost release).
+INPUT_AUDIT_FORBID = [
+    r'^\[dosvm\] input-audit vm=\d+ gen=\d+ at=\w+ part=mouse .* refused=(?!0/0/0 )',
+    r'^\[dosvm\] input-audit vm=\d+ gen=\d+ at=\w+ part=keyloss forced=\S+ dropped=(?!0/0/0 )',
+    r'^\[dosvm\] input-audit vm=\d+ gen=\d+ at=\w+ part=(?:mouse|keyloss) .* held_end=[1-9]',
+]
 GAME_HOLD = 0.2   # seconds a game key stays down (acceptance KEY_HOLD is 0.06)
 GAME_PAUSE = 1    # seconds after each game key
 MAX_WAIT = 120    # one timed pause with no key
@@ -1130,7 +1260,7 @@ def acceptance_case(title, role='single', mode=None):
         base['devices'] = {'network': 'i82559er'}
     fail = [r'^\[dosvm\] create refused ', r'^\[launch\] name=dosbox pid=\d+ error=',
             r'^\[dosvm\] fullscreen_(?:refused|transport_fault) vm=\d+ ',
-            r'^\[dosvm\] lifecycle stage=stop vm=\d+ generation=\d+ reason=[234] ']
+            r'^\[dosvm\] lifecycle stage=stop vm=\d+ generation=\d+ reason=[234] ', *INPUT_AUDIT_FORBID]
     if mode is not None:
         video_mode({'title': ident, 'role': role, 'video_mode': mode})
         base['id'] += '-svga-%dx%d' % tuple(mode)

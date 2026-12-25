@@ -32,7 +32,8 @@
 #define CPA_NAME_CHARS 20u
 #define CPA_ENABLED 1u                 /* public record flags */
 #define CPA_ADMIN 2u
-#define CPA_BLANK 4u                   /* fx-accounts2: the account has no password */
+#define CPA_BLANK 4u                   /* fx-accounts2: the account has the empty password */
+#define CPA_NO_PASSWORD 16u            /* fx-uipolish: the account has no password at all (never set) */
 #define CPA_GROUP_ADMINS 544u
 #define CPA_GROUP_USERS 545u
 #define CPA_GROUP_GUESTS 546u
@@ -108,6 +109,12 @@ static inline int cpa_allowed(const struct cpa_view *v, unsigned action, const s
     default: return 0;
     }
 }
+/* fx-uipolish: the account has a password that Remove Password can take
+ * away: neither the empty one (CPA_BLANK) nor none at all (CPA_NO_PASSWORD,
+ * the ready image's CiukiAdministrator and Guest). Windows XP's User
+ * Accounts offers "Remove the password" only for such an account. */
+static inline int cpa_has_password(const struct cpa_record *t)
+{ return t && !(t->flags&(CPA_BLANK|CPA_NO_PASSWORD)); }
 /* fx-accounts2: the name check of a new or renamed account, before any
  * request: 0, -EINVAL empty, -ENAMETOOLONG over 20 characters or 31
  * bytes, -EILSEQ a character a name cannot hold (control, " / \ [ ] : | < > + = ; ? , *),

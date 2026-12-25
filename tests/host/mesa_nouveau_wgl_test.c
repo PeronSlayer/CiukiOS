@@ -26,6 +26,7 @@ static struct {
     int gpu_live;
     struct render3d_service *service;
     unsigned presents,plane_presents,opens,closes,queries;
+    unsigned gpu_width,gpu_height;   /* fx-gpuhist round 24: the open client's DRI2 buffer size */
     unsigned token,generation;
     int qualified,no_lease;
     HDC dc;
@@ -34,13 +35,15 @@ static const struct ciuki_w32_compat empty_compat;
 const struct ciuki_w32_compat *w32_shim_current(void) { return &empty_compat; }
 int w32_strcmp(const char *a,const char *b) { return strcmp(a,b); }
 void w32_diag(const char *event,const char *module,const char *detail) { (void)event;(void)module;(void)detail; }
-BOOL w32_user_gl_target(DWORD dc,DWORD *v) {
+#include "mesa_caps_extent.h" /* fx-gtad3d */
+BOOL w32_user_gl_target(DWORD dc,DWORD *v) { if (caps_extent_target(dc, v)) return 1;
     if(dc!=model.dc) return 0;
     v[0]=640;v[1]=480;v[2]=7;v[3]=!window_model.on;return 1;
 }
 BOOL w32_user_gl_damage(DWORD dc) { if (window_model.on && dc == model.dc) window_model.damage++; return dc == model.dc; }
 BOOL w32_user_display_mode(DWORD *v) { v[0]=640;v[1]=480;v[2]=32;return 1; }
 #include <w32/display_lease.h>
+#include "mesa_open_sequence.h" /* fx-i740 round 6 */
 int32_t w32_user_display_lease(uintptr_t window,DWORD w,DWORD h,DWORD bpp,struct dd_lease *l) {
     assert(window==7); *l=(struct dd_lease){!model.no_lease,model.token,model.generation,w,h,bpp,w*(bpp/8),bpp==32?1u:bpp==16?2u:4u};return 0;
 }
@@ -60,7 +63,8 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
         .texture=0x800000,.texture_bytes=0x800000,.aperture_pitch=a->width*4};
     if(a->kind==CIUKI_DRM_QUERY) { model.queries++;*out=NULL;return 0; }
     assert(!model.gpu_live);
-    nvm_init(&model.gpu,0x11,0x0110,a->width,a->height,cpp,zcpp);model.gpu_live=1;
+    nvm_init(&model.gpu,0x11,0x0110,a->width,a->height,cpp,zcpp);model.gpu_live=1;model.gpu.raster_enabled=1;
+    model.gpu_width=a->width;model.gpu_height=a->height;
     model.opens++;*out=&model.gpu;return 0;
 }
 static int close_device(void *ctx) {
@@ -78,12 +82,24 @@ static int present(void *ctx,const struct fb_device *fb) { (void)ctx;assert(fb->
 static int present_plane(void *ctx,const struct fb_device *fb,uint32_t plane) {
     (void)ctx;(void)plane;assert(fb->generation==model.generation);model.plane_presents++;return 0;
 }
-static const struct drm_driver nouveau_test_driver={CM_NOUVEAU_DRIVER_ID,open_device,close_device,control,transfer,present,present_plane,NULL,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */};
+/* fx-gpuhist round 24: the kernel owner's windowed swap (nv2d/mesa_owner.c present_window, the X server's DRI2
+ * copy region per clip box): the front DRI2 buffer into the drawable's boxes, admitted against the window. */
+static unsigned window_copies;
+static int present_window(void *ctx,const struct fb_device *fb,uint32_t plane,const struct render3d_window *w) {
+    assert(ctx==&model.gpu && model.gpu_live && fb->generation==model.generation && plane==CIUKI_DRM_FRONT);
+    assert(w->x==100 && w->y==50 && w->count==2 && !drm_window_boxes_check(w,fb,model.gpu_width,model.gpu_height));
+    window_copies+=w->count;return 0;
+}
+static const struct drm_driver nouveau_test_driver={.id = CM_NOUVEAU_DRIVER_ID, .open = open_device,
+    .close = close_device, .control = control, .transfer = transfer, .present = present,
+    .present_plane = present_plane, .present_window = present_window};
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
-    int window_refused = window_model_open(a); /* fx-d3dsav round 5 */
-    if (window_refused) return window_refused;
-    struct fb_device fb={.width=640,.height=480,.generation=model.generation};
-    int lease=a->token==model.token && a->generation==model.generation;
+    open_sequence_note(a); /* fx-i740 round 6 */
+    /* fx-d3d89 round 4: the screen at the depth the client opens with (drm.c refuses another drawable depth at OPEN). */
+    struct fb_device fb={.width=640,.height=480,.bpp=32,.generation=model.generation};
+    int window_result; /* fx-d3dsav round 5; fx-gpuhist round 24: the window drawable's side */
+    if (window_model_request(a, &fb, &window_result)) return window_result;
+    int lease=(a->token==model.token && a->generation==model.generation) || window_model_lease(a);
     int e=drm_dispatch(model.service,10,a,data,a->bytes,&fb,lease);
     if(e) fprintf(stderr,"DRM kind=%u command=%u bytes=%u error=%d\n",a->kind,a->resource,a->bytes,e);
     return e;
@@ -109,8 +125,15 @@ int main(void) {
         .iPixelType=PFD_TYPE_RGBA,.cColorBits=32,.cDepthBits=24,.cStencilBits=8};
     int format=ChoosePixelFormat(model.dc,&pfd); assert(format && SetPixelFormat(model.dc,format,&pfd));
     window_model_case("nouveau", model.dc, model.service, &model.opens, 0); /* fx-d3dsav round 5 */
+    /* fx-gpuhist round 24: two swaps of two boxes each reached the mirrored table's present_window; the window's
+     * client was opened and closed once, nothing went through the full-screen present. */
+    assert(window_copies==4 && model.opens==1 && model.closes==1 && !model.presents && !model.plane_presents && !model.gpu_live);
+    model.opens=model.closes=0;
     HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
+    open_sequence_first("nouveau", "QOCO"); /* fx-gpumerge round 4: the window context OPEN/CLOSE */ /* fx-i740 round 6 */
     assert(gl_current()->mesa_private && model.opens==1 && model.gpu.channels_live==1);
+    assert(model.gpu.triangles>=2 && model.gpu.fragments && !model.gpu.raster_errors);
+    model.gpu.raster_enabled=0;
     GLint viewport[4]={0};w32_glGetIntegerv(GL_VIEWPORT,viewport);assert(viewport[2]==640 && viewport[3]==480);
     GLint stencil=-1;w32_glGetIntegerv(GL_STENCIL_BITS,&stencil);assert(stencil==8);
     printf("Mesa vendor=%s renderer=%s\n",w32_glGetString(GL_VENDOR),w32_glGetString(GL_RENDERER));
@@ -164,12 +187,15 @@ int main(void) {
     rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
     if(!gl_current()->mesa_private || model.opens!=2) fprintf(stderr,"single buffer: mesa=%p opens=%u closes=%u depth=%u stencil=%u alpha=%u double=%d\n",gl_current()->mesa_private,model.opens,model.closes,gl_current()->depth_bits,gl_current()->stencil_bits,gl_current()->alpha_bits,gl_current()->doublebuffer);
     assert(gl_current()->mesa_private && model.opens==2);
+    assert(model.gpu.triangles>=2 && !model.gpu.raster_errors);
+    model.gpu.raster_enabled=0;
     GLboolean double_buffer=1;w32_glGetBooleanv(GL_DOUBLEBUFFER,&double_buffer);assert(!double_buffer);
     unsigned presents=model.presents+model.plane_presents,swaps=model.gpu.swaps;
     w32_glViewport(0,0,640,480);triangle();w32_glFlush();assert(w32_glGetError()==GL_NO_ERROR);
     assert(model.presents+model.plane_presents>presents && model.gpu.swaps==swaps);
     puts("WGL nouveau single buffer: front flush presents without a back copy PASS");
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && !model.service->drm);
+    caps_extent_case_flags("nouveau",32,model.service,CAPS_EXTENT_NO_CAPS_CONTEXT); /* fx-gtad3d item 3 */
     /* Without qualification the software provider remains. */
     model.qualified=0;rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
     assert(!gl_current()->mesa_private);

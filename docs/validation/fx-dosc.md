@@ -20,7 +20,7 @@ capacity rejection also drains with no supervisor service and completes a
 6 MiB file. See [fx-dosperf](fx-dosperf.md#amendment-5-investigation) for the
 measurements and sanitizer/fixture-setup limitations.
 
-Directive: `docs/directives/fx-dosc.md`. Decision, Windows 98 sources and limits:
+Directive: `docs/directives/fx-dosc.md` (in git history). Decision, Windows 98 sources and limits:
 [unified-dos-contract.md, "Persistent managed C: of a desktop DOS Box"](../design/unified-dos-contract.md#persistent-managed-c-of-a-desktop-dos-box-fx-dosc-2026-10-29).
 This is host evidence only. No QEMU run, image or hardware result is claimed.
 

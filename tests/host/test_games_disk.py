@@ -582,8 +582,8 @@ class Warcraft2DemoTests(unittest.TestCase):
         self.assertEqual([line.split()[0] for line in dig[1:7]], ["DEVICE", "DRIVER", "IO_ADDR", "IRQ", "DMA_8_BIT", "DMA_16_BIT"])
         self.assertIn("DRIVER      SB16.DIG", dig)
         self.assertIn("DRIVER      SBPRO2.MDI", files["/WAR2/MDI.INI"].decode("ascii"))
-        for text in (files["/WAR2/DIG.INI"], files["/WAR2/MDI.INI"]):       # BLASTER A220 I7 D1 H5
-            for line in ("IO_ADDR     220h", "IRQ         7", "DMA_8_BIT   1", "DMA_16_BIT  5"):
+        for text in (files["/WAR2/DIG.INI"], files["/WAR2/MDI.INI"]):       # BLASTER A220 I5 D1 H5
+            for line in ("IO_ADDR     220h", "IRQ         5", "DMA_8_BIT   1", "DMA_16_BIT  5"):
                 self.assertIn(line.encode(), text)
         # war2vbe: the VM's VBE BIOS replaces UNIVBE.DRV; no UVCONFIG dialog at start.
         self.assertEqual(files["/WAR2/WAR2.BAT"], b"@ECHO OFF\r\nWAR2.EXE\r\n")
@@ -659,7 +659,8 @@ class Duke3DSharewareTests(unittest.TestCase):
         self.assertEqual(int(cfg["Sound Setup"]["BlasterAddress"], 0), 0x220)
         batch = files["/DUKE3D/DUKE3D.BAT"]
         self.assertIn(b"DUKESB.COM 5\r\nSET BLASTER=A220 I5 D1 H5 T6\r\nDUKE3D.EXE\r\n", batch)
-        self.assertTrue(batch.endswith(b"DUKESB.COM 7\r\nSET BLASTER=A220 I7 D1 H5 T6\r\n"))
+        self.assertTrue(batch.endswith(b"DUKE3D.EXE\r\n"))        # fx-sbirq5: nothing restores IRQ 7
+        self.assertNotIn(b"I7", batch)
         self.assertTrue(files["/DUKE3D/DUKESB.COM"].endswith(b"\xb8\x00\x4c\xcd\x21"))
         self.assertEqual([f for f in games.PACKAGES if f.startswith("duke")], ["duke3d-shareware"])
         component = next(c for c in json.loads((ROOT / "config/cd-components.json").read_text())["components"]
@@ -671,10 +672,6 @@ class Duke3DSharewareTests(unittest.TestCase):
 # builder copied the pinned members and DOOM's CIUKI.CFG only, so C:\WAR2 had
 # no WAR2.BAT, DIG.INI or MDI.INI ("File not found" in QEMU) while the games
 # disk tests, run against a prebuilt image, passed.
-@unittest.skipUnless((ROOT / "build/unified-dos/fork-qualified.json").is_file(),
-                     "run tests/host/dos/run_unified_file.sh first (fork qualification)")
-@unittest.skipUnless(shutil.which("mcopy") and shutil.which("nasm") and (dos.WATCOM / "binl64/wcl386").is_file(),
-                     "requires mtools, nasm and Open Watcom")
 def build_flip_model(screen_mode, fps, refresh_hz, seconds=2.0):
     """fx-duke-t23: frames drawn into the page the CRTC is scanning out.
 
@@ -714,6 +711,12 @@ def build_flip_model(screen_mode, fps, refresh_hz, seconds=2.0):
     return bad
 
 
+# The image assembly needs qualified binaries and build tools. The pure
+# page-flip model above must run even when those prerequisites are absent.
+@unittest.skipUnless((ROOT / "build/unified-dos/fork-qualified.json").is_file(),
+                     "run tests/host/dos/run_unified_file.sh first (fork qualification)")
+@unittest.skipUnless(shutil.which("mcopy") and shutil.which("nasm") and (dos.WATCOM / "binl64/wcl386").is_file(),
+                     "requires mtools, nasm and Open Watcom")
 class DosImageAssemblyTests(unittest.TestCase):
     """Runs the real scripts/build_dos_image.py build() (system payloads,
     unified install, FAT writer) into a temporary directory, never the

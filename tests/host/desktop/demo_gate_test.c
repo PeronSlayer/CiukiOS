@@ -2,6 +2,7 @@
  * Syscall fakes never claim guest qualification. SPDX-License-Identifier: MIT */
 #define _POSIX_C_SOURCE 200809L
 #define _DEFAULT_SOURCE 1
+#include "present_stub.h"
 #include "desktop.h"
 #include "gate.h"
 #include <stdbool.h>

@@ -12,9 +12,10 @@
  *   - virtual memory: NtAllocateVirtualMemory / NtFreeVirtualMemory of the
  *     CiukiOS ntdll (native.c, W32_VM_ALLOC / W32_VM_FREE reserve, commit,
  *     decommit and release of the calling process);
- *   - locking: the core's RTL_CRITICAL_SECTION; RtlInitializeCriticalSectionEx
- *     with RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO allocates the debug block
- *     as kernel32 InitializeCriticalSectionEx does (W32_CS_DEBUG_OWNED);
+ *   - locking: the core's RTL_CRITICAL_SECTION and its
+ *     RtlInitializeCriticalSectionEx (critical.c: with
+ *     RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO it allocates the owned debug
+ *     block, W32_CS_DEBUG_OWNED, as Wine 10.0's ntdll does);
  *   - Interlocked*, ReadNoFence/ReadAcquire/WriteRelease, BitScan*: compiler
  *     atomics with the documented semantics;
  *   - the SList (Low Fragmentation Heap group lists): Wine 10.0 sync.c
@@ -336,14 +337,12 @@ _Static_assert(sizeof(wine_heap_cs) == sizeof(RTL_CRITICAL_SECTION) &&
 _Static_assert(sizeof(wine_heap_cs_debug) == sizeof(RTL_CRITICAL_SECTION_DEBUG) &&
                    offsetof(wine_heap_cs_debug, Spare) == offsetof(RTL_CRITICAL_SECTION_DEBUG, Spare),
                "the heap's view of RTL_CRITICAL_SECTION_DEBUG");
-static void *wine_heap_debug_block(void);
+/* fx-d3d89 round 4: the core's RtlInitializeCriticalSectionEx with Wine's
+ * flags (a private heap passes FORCE_DEBUG_INFO and names the section
+ * through DebugInfo->Spare[0]; the core never leaves a forced DebugInfo
+ * NULL). */
 static inline NTSTATUS wine_heap_cs_init(wine_heap_cs *cs, ULONG spin, ULONG flags) {
-    NTSTATUS status = RtlInitializeCriticalSectionAndSpinCount((void *)cs, spin);
-    if (!status && (flags & RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO))
-        cs->DebugInfo = wine_heap_debug_block();
-    if (!status && cs->DebugInfo)
-        cs->DebugInfo->CriticalSection = cs;
-    return status;
+    return RtlInitializeCriticalSectionEx((void *)cs, spin, flags);
 }
 #define RTL_CRITICAL_SECTION wine_heap_cs
 #define RTL_CRITICAL_SECTION_DEBUG wine_heap_cs_debug

@@ -234,6 +234,8 @@ static unsigned status_logs;
 static char last_ports_log[256], last_sr_log[256]; /* fx-t30-dosvga: fullscreen_ports, fullscreen_sr_restore */
 static unsigned sr_logs;
 static char last_panel_log[256], last_scanout_log[256]; /* fx-dosblack: fullscreen_panel, fullscreen_scanout */
+static char last_firmware_log[256]; /* fx-egavideo: fullscreen_firmware */
+static char last_firmware_guest_log[256]; /* fx-egavideo round 2: fullscreen_firmware_guest */
 static unsigned panel_logs, scanout_logs;
 static unsigned destroy_display_failures; /* fx-22 */
 static char last_disk_log[256], last_launch_log[256];
@@ -309,14 +311,25 @@ void klog_wire(const char *fmt, ...)
 }
 
 static unsigned boot_cancel_logs; /* fx-sessionr3 A: "[dosvm] boot cancelled" */
+static char input_audit_log[4][256]; /* fx-stuckfire: mouse, keys, keyloss, release */
+static unsigned input_audit_logs;
 static char area_runtime_log[256], area_proof_log[256];
 /* fx-vbefull: the two records acc-dos-extenders waits for at gw-vesa and
  * pmw-vesa (scripts/test/dos_extender_matrix.py), in order of emission. */
 static char fs_mode_records[8][96];
 static unsigned fs_mode_record_count;
+/* fx-e500dos: the restore's firmware decisions (dosvm_vga_vbe.c vbe_restore_record). */
+static char vbe_restore_log[256];
+static unsigned vbe_restore_logs;
 void klog(const char *fmt, ...)
 {
     log_sequence++;
+    if (!strncmp(fmt,"[dosvm] vbe_restore ",20)) {
+        va_list ap;va_start(ap,fmt);
+        int n=vsnprintf(vbe_restore_log,sizeof(vbe_restore_log),fmt,ap);va_end(ap);
+        CHECK(n>0 && n<(int)sizeof(vbe_restore_log)); vbe_restore_logs++;
+        if (getenv("CIUKI_VM_E500DOS_TRACE")) puts(vbe_restore_log);
+    }
     if (!strncmp(fmt,"[dosvm] fullscreen=1 vm=",24) || !strncmp(fmt,"[dosvm] fullscreen_mode vm=",27)) {
         va_list ap;va_start(ap,fmt);
         int n=vsnprintf(fs_mode_records[fs_mode_record_count++%ARRAY_SIZE(fs_mode_records)],96,fmt,ap);va_end(ap);
@@ -420,7 +433,14 @@ void klog(const char *fmt, ...)
     if (strstr(last_dosvm_log,"fullscreen_sr_restore ")) { strcpy(last_sr_log,last_dosvm_log); sr_logs++; }
     if (strstr(last_dosvm_log,"fullscreen_panel ")) { strcpy(last_panel_log,last_dosvm_log); panel_logs++; }
     if (strstr(last_dosvm_log,"fullscreen_scanout ")) { strcpy(last_scanout_log,last_dosvm_log); scanout_logs++; }
+    if (strstr(last_dosvm_log,"fullscreen_firmware ")) strcpy(last_firmware_log,last_dosvm_log); /* fx-egavideo */
+    if (strstr(last_dosvm_log,"fullscreen_firmware_guest ")) strcpy(last_firmware_guest_log,last_dosvm_log);
     if (strstr(last_dosvm_log,"failure stage=destroy-display")) destroy_display_failures++;
+    if (strstr(last_dosvm_log,"[dosvm] input-audit ")) {   /* fx-stuckfire */
+        unsigned part=strstr(last_dosvm_log,"part=mouse ") ? 0 : strstr(last_dosvm_log,"part=keys ") ? 1 :
+            strstr(last_dosvm_log,"part=keyloss ") ? 2 : 3;
+        strcpy(input_audit_log[part],last_dosvm_log); input_audit_logs++;
+    }
     if (!strncmp(fmt,"[dosvm] create refused",22)) {
         strcpy(last_refusal_log,last_dosvm_log); refusal_logs++; refusal_sequence=log_sequence;
     }
@@ -1534,7 +1554,11 @@ static void test_t23dosperf(void) {}
 #include "dosvm_101_video_test.inc"
 #include "dosvm_vbe_window_test.inc"  /* war2vbe: windowed VBE without a native provider */
 #include "dosvm_edid_test.inc"
+#ifdef E500DOS_BASELINE /* fx-e500dos reproduction against the source before the fix */
+static bool linear_palette_ports;
+#endif
 #include "dosvm_dosvesa_test.inc"
+#include "dosvm_e500dos_test.inc"
 #include "dosvm_dosvga_test.inc"
 #include "dosvm_101_revoke_race_test.inc"
 #include "dosvm_101_native_test.inc"
@@ -1550,11 +1574,16 @@ static void test_t23dosperf(void) {}
 #include "dosvm_rottirq_test.inc"
 #include "dosvm_hocusvga_test.inc"
 #include "dosvm_egablank_test.inc"  /* fx-egablank: full-screen BIOS services keep the display */
+#include "dosvm_egavideo_test.inc"  /* fx-egavideo: EGA 16-colour window/full-screen class against a reference */
 #include "dosvm_modex_test.inc"     /* fx-modex: Mode X scrolling, QEMU transfers, PM INT 10h pointers */
 #include "dosvm_dpmiconf_test.inc"
 #include "dosvm_kbdloss_test.inc"
+#include "dosvm_dukeirq_test.inc"   /* fx-dukeirq: device lines withdraw requests; DOS/4GW passup replay */
+#include "dosvm_sbirq5_test.inc"    /* fx-sbirq5: the SB16 on IRQ 5, mixer 80h lines, a title configured for 7 */
+#include "dosvm_irq5fix_test.inc"   /* fx-irq5fix: Apogee IRQ 5/7 sound test in PM, guest IN/OUT 21h, IR5 masked only by the guest */
 #include "dosvm_keyhold_test.inc"
 #include "dosvm_dukekeys_test.inc"
+#include "dosvm_stuckfire_test.inc"  /* fx-stuckfire: releases reach the game in order */
 #include "dosvm_livekey_test.inc"
 #include "dosvm_keycollapse_test.inc"
 #include "dosvm_acc19_test.inc"
@@ -1631,8 +1660,9 @@ int main(void)
         test_dossched_pit(); test_dossched_sb();
         free(ram); fflush(stdout); return 0;
     }
+    if (getenv("CIUKI_VM_STUCKFIRE")) { test_stuckfire(); printf("fx-stuckfire checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_KEYBOARD")) {
-        test_dukekeys(); test_dukekeys_boundaries(); test_dukekeys_fullscreen(); test_dukekeys_overflow();
+        test_dukekeys(); test_dukekeys_boundaries(); test_dukekeys_fullscreen(); test_dukekeys_overflow(); test_stuckfire();
         test_device_input(); test_italian_keyboard(); test_device_irq_delivery(); test_kbdloss(); test_typeahead();
         test_keyhold(); test_livekey(); test_keycollapse(); test_keycollapse_live(); test_keycollapse_worker(); test_keycollapse_returns(); test_key_exposure(); test_acc19_idle_keyboard(); test_wackyesc(); test_raptorkbd();
         printf("DOS VM keyboard checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0;
@@ -1643,7 +1673,8 @@ int main(void)
     }
     if (getenv("CIUKI_VM_VESA_BANKED")) { setvbuf(stdout,NULL,_IOLBF,0); test_vesa_banked_transport(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DOSFSMODE")) { setvbuf(stdout,NULL,_IOLBF,0); test_fullscreen_vbe(); test_fullscreen_dosfull(); free(ram); fflush(stdout); return 0; }
-    if (getenv("CIUKI_VM_DOSVESA")) { setvbuf(stdout,NULL,_IOLBF,0); test_dosvesa(); test_edid_vbe(); test_vbe_window(); test_fullscreen_vbe(); test_101_native(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_E500DOS")) { setvbuf(stdout,NULL,_IOLBF,0); test_e500dos(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_DOSVESA")) { setvbuf(stdout,NULL,_IOLBF,0); test_dosvesa(); test_edid_vbe(); test_vbe_window(); test_fullscreen_vbe(); test_101_native(); test_e500dos(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_EDID")) { setvbuf(stdout,NULL,_IOLBF,0); test_edid_vbe(); test_vbe_window(); test_vbe_coverage(); test_fullscreen_vbe(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DOSVGA")) { test_dosvga_all(); test_acc19_vga(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_T30DOSVGA")) { test_t30dosvga(); printf("fx-t30-dosvga checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
@@ -1667,6 +1698,10 @@ int main(void)
         if (strcmp(only, "transport")) test_egablank();
         printf("fx-egablank checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0;
     }
+    if (getenv("CIUKI_VM_EGAVIDEO")) { /* fx-egavideo: 1/all, window, latch, service, dac, clock or firmware */
+        setvbuf(stdout,NULL,_IOLBF,0); test_egavideo(getenv("CIUKI_VM_EGAVIDEO"));
+        printf("fx-egavideo checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0;
+    }
     if (getenv("CIUKI_VM_MODEX")) { test_modex(getenv("CIUKI_VM_MODEX")); printf("fx-modex checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_IRQ0POLL")) { test_irq0poll(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DUKET23")) { test_duke_t23(); printf("fx-duke-t23 checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
@@ -1686,6 +1721,9 @@ int main(void)
     if (getenv("CIUKI_VM_DPMI10")) { test_dpmi_msdos(); test_dpmi_page_probes(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DPMICONF")) { test_dpmiconf(); printf("fx-dpmiconf checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DPMI_MEMORY")) { test_dpmi_memory(); printf("DPMI memory checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_SBIRQ5")) { test_sbirq5(getenv("CIUKI_VM_SBIRQ5")); printf("fx-sbirq5 checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_IRQ5FIX")) { test_irq5fix(getenv("CIUKI_VM_IRQ5FIX")); printf("fx-irq5fix checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_DUKEIRQ")) { test_dukeirq(getenv("CIUKI_VM_DUKEIRQ")); printf("fx-dukeirq checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_ROTTIRQ")) { test_rottirq(); printf("fx-rottirq checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_CP437")) { test_cp437(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_CP850")) { test_italian_keyboard(); test_cp850(); free(ram); fflush(stdout); return 0; }
@@ -1698,7 +1736,7 @@ int main(void)
     if (getenv("CIUKI_VM_101_REVOKE_RACE")) { test_101_revoke_races(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_101_BENCH")) { bench_101_video(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_101_VIDEO")) { test_101_video(); free(ram); fflush(stdout); return 0; }
-    if (getenv("CIUKI_VM_VBE_WINDOW")) { test_vbe_coverage(); test_vbe_window(); test_vbe_native_war2_t23(); test_vbe_native_lease_fast_paths(); test_fullscreen_vbe(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_VBE_WINDOW")) { test_vbe_coverage(); test_vbe_game_frames(); test_vbe_window(); test_vbe_native_war2_t23(); test_vbe_native_lease_fast_paths(); test_fullscreen_vbe(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_WAR2_FULLSCREEN")) { test_vbe_native_war2_t23(); test_vbe_native_lease_fast_paths(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_101_NATIVE")) { test_101_native(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_MPU")) {
@@ -1794,6 +1832,7 @@ int main(void)
     test_video();
     test_hocusvga();
     test_egablank();
+    test_egavideo("all");   /* fx-egavideo */
     test_modex("");
     test_programmatic_clipboard();
     test_wait_present();
@@ -1810,6 +1849,9 @@ int main(void)
     test_fx16();
     test_dospic();
     test_rottirq();
+    test_dukeirq("all");
+    test_sbirq5("all");
+    test_irq5fix("all");
     test_menu();
     test_irq_stall();
     test_isr_recovery_boundary(); test_isr_nested_hardware();
@@ -1830,7 +1872,7 @@ int main(void)
     test_kbdloss();
     test_typeahead();
     test_keyhold();
-    test_dukekeys(); test_dukekeys_boundaries(); test_dukekeys_fullscreen(); test_dukekeys_overflow();
+    test_dukekeys(); test_dukekeys_boundaries(); test_dukekeys_fullscreen(); test_dukekeys_overflow(); test_stuckfire();
     test_livekey();
     test_keycollapse();
     test_keycollapse_live();
@@ -1875,10 +1917,12 @@ int main(void)
     test_fullscreen_dosfull();
     test_fullscreen_snapshot();
     test_dosvesa();
+    test_e500dos(); /* fx-e500dos */
     test_edid_vbe();
     test_fullscreen_vbe();
     test_vbe_window();
     test_vbe_coverage();
+    test_vbe_game_frames();
     test_vbe_native_war2_t23();
     test_vbe_native_lease_fast_paths();
     test_war2ret("1");

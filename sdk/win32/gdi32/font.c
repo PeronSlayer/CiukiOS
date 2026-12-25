@@ -164,6 +164,7 @@ static struct {
       install_win32[PATH_MAX_W32], install_native[PATH_MAX_W32];
   const struct w32_gdi_face_backend *backend;
   struct gentry *cache;
+  unsigned last_pin;
   int heads[256];
   struct realized *live;
   struct w32_gdi_font_stats stats;
@@ -331,10 +332,7 @@ static const char FONTS_KEY[] = "Software\\Microsoft\\Windows\\CurrentVersion\\F
 static const char ORIGIN_KEY[] = "Software\\CiukiOS\\Win32\\Fonts";
 static const char SUBST_KEY[] =
     "Software\\Microsoft\\Windows NT\\CurrentVersion\\FontSubstitutes";
-static void registry(void) {
-  if (R.tried)
-    return;
-  R.tried = 1;
+static void registry_lookup(void) {
   void *a = LoadLibraryA("advapi32.dll");
   if (a) {
     *(void **)&R.open = GetProcAddress(a, "RegOpenKeyExA");
@@ -352,6 +350,11 @@ static void registry(void) {
     *(void **)&R.find_next = GetProcAddress(k, "FindNextFileA");
     *(void **)&R.find_close = GetProcAddress(k, "FindClose");
   }
+  R.tried = 1;
+}
+static void registry(void) {
+  if (!R.tried)
+    gdi_outside_lock(registry_lookup); /* fx-hltrain round 2 */
 }
 static void *key_open(const char *path, int create) {
   registry();
@@ -1672,23 +1675,22 @@ static int p_raster(void *o, unsigned em, DWORD cp, int index,
   if (!e)
     return 0;
   e->pins++;
+  S.last_pin=(unsigned)(e-S.cache);
   *g = e->g;
   return 1;
 }
 static void p_free(void *o, struct w32_gdi_glyph *g) {
   (void)o;
-  if (g->coverage && S.cache)
-    for (unsigned i = 0; i < GLYPH_SLOTS; i++)
-      if (S.cache[i].used && S.cache[i].pins &&
-          S.cache[i].g.coverage == g->coverage) {
-        S.cache[i].pins--;
-        break;
-      }
-  for (unsigned i = 0; S.cache && !g->coverage && i < GLYPH_SLOTS; i++)
-    if (S.cache[i].used && S.cache[i].pins && !S.cache[i].g.coverage) {
-      S.cache[i].pins--;
-      break;
+  /* text.c usually releases the glyph it just fetched. The cache is
+   * protected by the GDI lock. Recheck the slot for nested providers. */
+  if (S.cache) {
+    struct gentry *e=&S.cache[S.last_pin];
+    if (e->used && e->pins && e->g.coverage==g->coverage) e->pins--;
+    else for (unsigned i=0;i<GLYPH_SLOTS;i++) {
+      e=&S.cache[i];
+      if (e->used && e->pins && e->g.coverage==g->coverage) {e->pins--;break;}
     }
+  }
   g->coverage = 0;
 }
 static void p_retain(void *o) {
@@ -2621,20 +2623,32 @@ static void finish_remove(struct face *f) {
 }
 
 /* ---- stock objects and process teardown -------------------------------- */
+/* fx-pointprint c34: the stock fonts' LOGFONTs are Windows 98 SE's, as its GDI.EXE creates them at boot for the 96-dpi
+ * display (read from the owner's Windows 98 SE media in round c33; the same table as sdk/win16/host/prndrv.c
+ * stock_fonts, where each value is traced to GDI.EXE's code and data):
+ *   OEM_FIXED_FONT 12x8 "Terminal" OEM_CHARSET, ANSI_FIXED_FONT 12x9 "Courier", ANSI_VAR_FONT 12x9 "MS Sans Serif":
+ *     GDI.EXE segment 11 26AAh/26C5h/26DFh: weight 0, clip precision 2, quality 2, FIXED_PITCH / FIXED_PITCH /
+ *     VARIABLE_PITCH without a family; the two ANSI ones take the system's default charset (ANSI on Western builds);
+ *   SYSTEM_FONT 16x7 "System" weight 700, SYSTEM_FIXED_FONT 15x8 "Fixedsys" weight 400: from the 96-dpi system font
+ *     files' headers (VGASYS.FON, VGAFIX.FON; segment 11 1DB8h): out precision 1, clip 2, quality 2, pitch and family
+ *     from dfPitchAndFamily (22h, 31h);
+ *   DEVICE_DEFAULT_FONT: FIXED_PITCH "Courier New", every other field 0 (segment 11 268Ch);
+ *   DEFAULT_GUI_FONT: -11 (8 points at 96 dpi), weight 400, "MS Sans Serif", every other field 0 (strings 200-204).
+ * Before c34 the table followed an older model (ANSI_FIXED/ANSI_VAR 13 high with width 0, DEVICE_DEFAULT_FONT the
+ * System font, FF_ families and weight 400 everywhere, no precision or quality). lfWidth does not change how CiukiOS
+ * realizes a font; GetObject and the metafile records carry it as Windows does. */
 static const struct {
-  int height;
+  int16_t height, width, weight;
   const char *face;
-  uint8_t charset, pitch;
-  int weight;
+  uint8_t charset, out, clip, quality, pitch;
 } stock_specs[7] = {
-    {12, "Terminal", OEM_CHARSET, FF_MODERN | FIXED_PITCH, FW_NORMAL},
-    {13, "Courier", ANSI_CHARSET, FF_MODERN | FIXED_PITCH, FW_NORMAL},
-    {13, "MS Sans Serif", ANSI_CHARSET, FF_SWISS | VARIABLE_PITCH, FW_NORMAL},
-    {16, "System", ANSI_CHARSET, FF_SWISS | VARIABLE_PITCH, FW_BOLD},
-    {16, "System", ANSI_CHARSET, FF_SWISS | VARIABLE_PITCH, FW_BOLD},
-    {15, "Fixedsys", ANSI_CHARSET, FF_MODERN | FIXED_PITCH, FW_NORMAL},
-    {-11, "MS Sans Serif", ANSI_CHARSET, FF_SWISS | VARIABLE_PITCH,
-     FW_NORMAL},
+    {12, 8, 0, "Terminal", OEM_CHARSET, 0, 2, 2, FIXED_PITCH},
+    {12, 9, 0, "Courier", ANSI_CHARSET, 0, 2, 2, FIXED_PITCH},
+    {12, 9, 0, "MS Sans Serif", ANSI_CHARSET, 0, 2, 2, VARIABLE_PITCH},
+    {16, 7, FW_BOLD, "System", ANSI_CHARSET, 1, 2, 2, FF_SWISS | VARIABLE_PITCH},
+    {0, 0, 0, "Courier New", ANSI_CHARSET, 0, 0, 0, FIXED_PITCH},
+    {15, 8, FW_NORMAL, "Fixedsys", ANSI_CHARSET, 1, 2, 2, FF_MODERN | FIXED_PITCH},
+    {-11, 0, FW_NORMAL, "MS Sans Serif", ANSI_CHARSET, 0, 0, 0, DEFAULT_PITCH},
 };
 void gdi_font_stock(unsigned index, struct font *out) {
   for (unsigned i = 0; i < 7; i++) {
@@ -2644,8 +2658,12 @@ void gdi_font_stock(unsigned index, struct font *out) {
     w32_fill(r, 0, sizeof(*r));
     r->stock = 1;
     r->lf.lfHeight = stock_specs[i].height;
+    r->lf.lfWidth = stock_specs[i].width;
     r->lf.lfWeight = stock_specs[i].weight;
     r->lf.lfCharSet = stock_specs[i].charset;
+    r->lf.lfOutPrecision = stock_specs[i].out;
+    r->lf.lfClipPrecision = stock_specs[i].clip;
+    r->lf.lfQuality = stock_specs[i].quality;
     r->lf.lfPitchAndFamily = stock_specs[i].pitch;
     copy(r->lf.lfFaceName, LF_FACESIZE, stock_specs[i].face);
     *out = (struct font){provider, r, 16 * 64};

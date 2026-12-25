@@ -110,6 +110,15 @@ struct netif {
     int (*power_suspend)(struct netif *);
     int (*power_resume)(struct netif *);
     void (*external_fault)(struct netif *,const char *);
+    /* fx-cardbus round 2: a 16-bit PC Card NIC (netif_attach_pccard). Its
+     * I/O window and interrupt line are the PC Card port's (borrowed, never
+     * claimed here; base is set when the driver's pcmcia_request_io
+     * succeeds); pccard_irq attaches/detaches the interrupt member through
+     * the port. vacant: the card left; the slot stays listed, is skipped by
+     * standby and is reused by the next insertion. */
+    void *pccard;
+    int (*pccard_irq)(struct netif *,bool attach);
+    bool vacant;
 };
 int net_e100_media(struct netif *, unsigned, unsigned);
 int net_e1000_media(struct netif *, unsigned, unsigned);
@@ -131,11 +140,28 @@ int netif_attach(struct netif *, const struct pci_func *, const struct net_io *)
  * donor stop and IRQ revocation, before any lease is released. */
 int netif_attach_isa(struct netif *,const struct netif_driver *,unsigned,unsigned,
                      const struct net_io *,void *,int (*)(void *),int (*)(void *));
+/* fx-cardbus round 2: a 16-bit PC Card NIC (src/kernel/drivers/netlinux/
+ * pccard.c, the PC Card port's client bridge, whose net_io is the port's
+ * port I/O and clock). net_pccard_add takes a free or vacant slot and attaches it as netif_attach_isa does, without port or
+ * IRQ claims: init runs the Linux driver's probe, which configures the card
+ * through the port; net_pccard_remove stops the interface when its card is
+ * stopped or removed (task context, the PC Card thread) and leaves the slot
+ * vacant. Standby: the interface is masked and kept; the card's own
+ * suspend/resume run in the PC Card stage (Linux PM), net_power_resume
+ * unmasks it again. */
+int netif_attach_pccard(struct netif *,const struct netif_driver *,unsigned irq,const struct net_io *,
+                        void *pccard,int (*pccard_irq)(struct netif *,bool));
+int net_pccard_add(const struct netif_driver *,const struct net_io *,unsigned irq,void *pccard,
+                   int (*pccard_irq)(struct netif *,bool),struct netif **out);
+void net_pccard_remove(struct netif *);
 struct netif *netif_publish_sibling(struct netif *,const struct netif_driver *,
                                    const uint8_t[6],void (*)(struct netif *,const char *));
 int netif_transmit(struct netif *, gen_t, const void *, unsigned length);
 int netif_promiscuous(struct netif *, gen_t, bool);
 int netif_stop(struct netif *);
+/* Kernel owner after a completed external-driver stop. Detaches its exact
+ * context/generation, leaving a vacant stable row; never clears a fault. */
+bool netif_retire_external(struct netif *,void *context,gen_t generation);
 void netif_quarantine(struct netif *, const char *reason);
 bool netif_irq(struct netif *);
 bool netif_poll(struct netif *); /* true: one frame was received */
@@ -165,6 +191,10 @@ struct netif *net_get(unsigned);
 struct netif *netif_publish_external(const struct pci_func *,const struct netif_driver *,
                                       void *context,const uint8_t mac[6],gen_t,bool carrier,
                                       void (*fault)(struct netif *,const char *));
+/* Non-PCI external owner, keyed by its enumerator's stable instance path. */
+struct netif *netif_publish_external_isa(const char *instance,unsigned irq,const struct netif_driver *,
+                                        void *context,const uint8_t mac[6],gen_t,bool carrier,
+                                        void (*fault)(struct netif *,const char *));
 /* fx-11: the net-input worker sleeps until an interrupt, a transmit, a
  * shutdown or a deadline. One pass returns the milliseconds to wait before
  * the next one: 0 = a frame was received; NET_WORKER_IDLE_MS when every

@@ -1,6 +1,17 @@
 # fx-mesanv: NVIDIA NV04-NV2x 3D port (Mesa nouveau_vieux + libdrm_nouveau + Linux nouveau DRM)
 
-Directive: [fx-gap61](../directives/fx-gap61.md) group G5 (GPU families),
+**Current continuation:** [fx-nvvieux](fx-nvvieux.md) adds upstream
+VBIOS/clock/GPIO/I2C and fault containment. Its directive supersedes the
+historical requirement to wait for a tester/physical probe in this record.
+The shared native/PE client now automatically checks a disposable GL context
+and WGL falls back to software on failure. Round 5 implements client-bound
+kernel provisional admission/PRESENT gating and the durable session attempt
+with boot-wide refusal, removing the separate probe prerequisite. Whole-platform
+paths and K2 integration remain open. Round 6 adds the original v3.3 TTM
+AGP backend through listed lifetime wrappers and a private shared-service
+bridge; requester/aperture binding remains production integration work.
+
+Directive: fx-gap61 (`docs/directives/fx-gap61.md`, in git history) group G5 (GPU families),
 method [fx-areas](../directives/fx-areas.md) and AGENTS.md driver method
 rule 3 (owner decision 2026-11-14): the complete Mesa driver of the chip and
 its complete Linux DRM module, ported whole on the shared Mesa core and DRM

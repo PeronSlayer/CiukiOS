@@ -55,6 +55,91 @@ void ciuki_r3_fail(const char *what, int line);
 #define T(c) do { if (!(c)) { ciuki_r3_fail(#c, __LINE__); return -EINVAL; } } while (0)
 #define TE(e) do { int __e = (e); if (__e) { ciuki_r3_fail(#e, __LINE__); return __e < 0 ? __e : -EINVAL; } } while (0)
 
+/* Fixed-size resident files: the graphics module sees the same cached
+ * page after dropping its pin. Cache removal and last fput drop only
+ * their own references, including when a reader outlives the inode. */
+int ciuki_r3_shmem(void *unused)
+{
+    (void)unused;
+    struct file *file = shmem_file_setup("gem-test", 4 * PAGE_SIZE + 17, VM_NORESERVE);
+    struct page *first = NULL, *again = NULL, *last = NULL;
+    int ret = -ENOMEM;
+    if (IS_ERR(file)) return PTR_ERR(file);
+    struct address_space *m = file->f_mapping;
+    T(PTR_ERR(shmem_read_mapping_page(NULL, 0)) == -EINVAL);
+    T(file_inode(file)->i_mapping == m && m->host == file_inode(file));
+    T(IS_ERR(shmem_read_mapping_page(m, 5)) && PTR_ERR(shmem_read_mapping_page(m, 5)) == -EINVAL);
+    T(!find_lock_page(m, 0));
+    first = shmem_read_mapping_page(m, 0);
+    if (IS_ERR(first)) { ret = PTR_ERR(first); first = NULL; goto out; }
+    T(ldrm_pfn_to_page(page_to_pfn(first)) == first);
+    for (unsigned i = 0; i < PAGE_SIZE; i++) T(!((unsigned char *)page_address(first))[i]);
+    memset(page_address(first), 0x7b, PAGE_SIZE);
+    again = shmem_read_mapping_page(m, 0);
+    if (IS_ERR(again)) { ret = PTR_ERR(again); again = NULL; goto out; }
+    T(again == first && first->shmem_refs_ciuki == 3);
+    put_page(again); again = NULL;
+    struct writeback_control wbc = {.for_reclaim = 1};
+    T(m->a_ops->writepage(first, &wbc) == AOP_WRITEPAGE_ACTIVATE);
+    T(clear_page_dirty_for_io(first) && !clear_page_dirty_for_io(first));
+    wbc.for_reclaim = 0;
+    T(!m->a_ops->writepage(first, &wbc) && clear_page_dirty_for_io(first));
+    T(m->a_ops->writepage(first, NULL) == -EINVAL);
+    mapping_set_unevictable(m); T(m->unevictable_ciuki);
+    mapping_clear_unevictable(m); T(!m->unevictable_ciuki);
+    shmem_truncate_range(file_inode(file), 7, 12);
+    T(((unsigned char *)page_address(first))[6] == 0x7b && !((unsigned char *)page_address(first))[7] &&
+      !((unsigned char *)page_address(first))[12] && ((unsigned char *)page_address(first))[13] == 0x7b);
+    shmem_truncate_range(file_inode(file), 0, PAGE_SIZE - 1);
+    T(first->shmem_refs_ciuki == 1 && !find_lock_page(m, 0));
+    again = shmem_read_mapping_page(m, 0);
+    if (IS_ERR(again)) { ret = PTR_ERR(again); again = NULL; goto out; }
+    T(again != first && !((unsigned char *)page_address(again))[6]);
+    last = shmem_read_mapping_page(m, 4);
+    if (IS_ERR(last)) { ret = PTR_ERR(last); last = NULL; goto out; }
+    struct page *written = NULL;
+    void *data = NULL;
+    T(!m->a_ops->write_begin(file, m, 4 * PAGE_SIZE + 3, 14, &written, &data));
+    T(written == last);
+    memset((char *)page_address(written) + 3, 0x9c, 14);
+    T(m->a_ops->write_end(file, m, 4 * PAGE_SIZE + 3, 14, 14, written, data) == 14);
+    T(m->a_ops->write_begin(file, m, 4 * PAGE_SIZE + 17, 1, &written, &data) == -EINVAL);
+    /* mm/truncate.c invalidate_mapping_pages (fx-h6land): only a clean page
+     * that nobody else holds leaves the cache; a dirty page and the held
+     * pages 0 and 4 stay, and an empty range or a NULL mapping drops nothing. */
+    struct page *clean = shmem_read_mapping_page(m, 2), *kept = NULL;
+    if (IS_ERR(clean)) { ret = PTR_ERR(clean); goto out; }
+    memset(page_address(clean), 0x5a, PAGE_SIZE);
+    put_page(clean); clean = NULL;
+    kept = shmem_read_mapping_page(m, 3);
+    if (IS_ERR(kept)) { ret = PTR_ERR(kept); goto out; }
+    set_page_dirty(kept);
+    put_page(kept); kept = NULL;
+    T(!invalidate_mapping_pages(m, 3, 2) && !invalidate_mapping_pages(NULL, 0, 0));
+    T(invalidate_mapping_pages(m, 0, (pgoff_t)-1) == 1);
+    T(!find_lock_page(m, 2));
+    kept = find_lock_page(m, 3);
+    T(kept && kept->shmem_refs_ciuki == 2 && (kept->flags & LDRM_PAGE_DIRTY));
+    put_page(kept); kept = NULL;
+    T(again->shmem_refs_ciuki == 2 && last->shmem_refs_ciuki == 2);
+    clean = shmem_read_mapping_page(m, 2);
+    if (IS_ERR(clean)) { ret = PTR_ERR(clean); goto out; }
+    T(!((unsigned char *)page_address(clean))[0]);
+    put_page(clean); clean = NULL;
+    get_file(file); fput(file);
+    T(last->shmem_refs_ciuki == 2);
+    fput(file); file = NULL;
+    T(last->shmem_refs_ciuki == 1 && ((unsigned char *)page_address(last))[16] == 0x9c);
+    T(first->shmem_refs_ciuki == 1 && ((unsigned char *)page_address(first))[13] == 0x7b);
+    ret = 0;
+out:
+    if (file) fput(file);
+    if (first) put_page(first);
+    if (again) put_page(again);
+    if (last) put_page(last);
+    return ret;
+}
+
 /* ======================================================================
  * ciukittm
  * ==================================================================== */
@@ -619,6 +704,118 @@ int ciuki_r3_ttm_limits(void *arg)
     iounmap(io);
     T(!ioremap_cache(r3->owner->bar[1], PAGE_SIZE));
     T(!ioremap_wc(r3->owner->bar[1] + r3->owner->bar_bytes[1] - 16, 64));
+    return 0;
+}
+
+/* Actual I/O-map metadata, separate from TTM's requested bus.caching. */
+static unsigned char query_area[256];
+static struct { linuxdrm_u64 bus; unsigned bytes; int type, fault, live, unmaps; } query_owner;
+static void *query_map(void *ctx, u32 bar, u32 offset, u32 bytes, int caching)
+{
+    (void)ctx;
+    if (bar != 1 || query_owner.live || bytes > sizeof(query_area)) return NULL;
+    query_owner.bus = ldrm.bound->owner.bar[bar] + (linuxdrm_u64)offset;
+    query_owner.bytes = bytes;
+    query_owner.type = caching == LINUXDRM_CACHING_WC ? LINUXDRM_CACHING_UC : caching;
+    query_owner.live = 1;
+    return query_area;
+}
+static void query_unmap(void *ctx, void *address, u32 bytes)
+{
+    (void)ctx;
+    if (address != query_area || !query_owner.live || bytes != query_owner.bytes)
+        ciuki_r3_fail("query owner unmap mismatch", __LINE__);
+    query_owner.live = 0;
+    query_owner.unmaps++;
+}
+static int query_metadata(void *ctx, const void *address, u32 bytes, linuxdrm_u64 *physical, int *applied)
+{
+    (void)ctx;
+    uintptr_t at = (uintptr_t)address, first = (uintptr_t)query_area;
+    if (query_owner.live && at >= first && at - first < query_owner.bytes &&
+        bytes <= query_owner.bytes - (at - first)) {
+        *physical = query_owner.bus + (at - first);
+        *applied = query_owner.type;
+    } else {
+        first = (uintptr_t)ldrm.bound->owner.bar_map[0];
+        if (at < first || at - first >= ldrm.bound->owner.bar_bytes[0] ||
+            bytes > ldrm.bound->owner.bar_bytes[0] - (at - first)) return -ENOENT;
+        *physical = ldrm.bound->owner.bar[0] + (at - first);
+        *applied = LINUXDRM_CACHING_UC;
+    }
+    switch (query_owner.fault) {
+    case 1: (*physical)++; break;
+    case 2: *applied = LINUXDRM_CACHING_CACHED; break;
+    case 3: return -EACCES; /* outputs deliberately written before error */
+    case 4: return 1;
+    case 5: ldrm.bound->owner_lost = 1; break;
+    case 6: *applied = 99; break;
+    case 7: *applied = LINUXDRM_CACHING_WC; break;
+    }
+    return 0;
+}
+int ciuki_r3_iomap_queries(void *arg)
+{
+    (void)arg;
+    linuxdrm_u64 bus = 99;
+    int type = 99;
+    struct linuxdrm_device *d = ldrm.bound;
+    T(d);
+    /* Whole-BAR aliases require their actual owner's metadata. */
+    void *io = ioremap(d->owner.bar[0] + PAGE_SIZE, 64);
+    T(io && linuxdrm_iomap_query(io, 64, &bus, &type) == -EOPNOTSUPP && bus == 99 && type == 99);
+    d->owner.io_query = query_metadata;
+    TE(linuxdrm_iomap_query((char *)io + 3, 61, &bus, &type));
+    T(bus == d->owner.bar[0] + PAGE_SIZE + 3 && type == LINUXDRM_CACHING_UC);
+    bus = 99; type = 99;
+    T(linuxdrm_iomap_query((char *)io + 63, 2, &bus, &type) == -ENOENT && bus == 99 && type == 99);
+    for (unsigned fault = 1; fault <= 7; fault++) {
+        const int errors[] = {0, -EIO, -EOPNOTSUPP, -EACCES, -EIO, -EIO, -EOPNOTSUPP, -EIO};
+        query_owner.fault = fault;
+        T(linuxdrm_iomap_query(io, 64, &bus, &type) == errors[fault] && bus == 99 && type == 99);
+        d->owner_lost = 0;
+    }
+    query_owner.fault = 0;
+    d->quarantined = 1;
+    T(linuxdrm_iomap_query(io, 64, &bus, &type) == -EIO && bus == 99 && type == 99);
+    d->quarantined = 0;
+    iounmap(io);
+    T(linuxdrm_iomap_query(io, 1, &bus, &type) == -ENOENT && bus == 99 && type == 99);
+    d->owner.io_query = NULL;
+    /* Platform WC, UC, WC strengthened to UC, WB and unknown result. */
+    for (unsigned n = 1; n <= 5; n++) {
+        io = ioremap_wc(d->owner.bar[1] + n * PAGE_SIZE + 16, 64);
+        T(io);
+        int e = linuxdrm_iomap_query((char *)io + 1, 63, &bus, &type);
+        if (n < 4) {
+            T(!e && bus == d->owner.bar[1] + n * PAGE_SIZE + 17 &&
+              type == (n == 3 ? LINUXDRM_CACHING_UC : LINUXDRM_CACHING_WC));
+        } else T(e == -EOPNOTSUPP && bus == 99 && type == 99);
+        iounmap(io);
+        bus = 99; type = 99;
+        T(linuxdrm_iomap_query(io, 1, &bus, &type) == -ENOENT && bus == 99 && type == 99);
+    }
+    d->owner.io_map = query_map;
+    d->owner.io_unmap = query_unmap;
+    io = ioremap_wc(d->owner.bar[1] + PAGE_SIZE + 11, 64);
+    T(io && linuxdrm_iomap_query(io, 64, &bus, &type) == -EOPNOTSUPP && bus == 99 && type == 99);
+    d->owner.io_query = query_metadata;
+    TE(linuxdrm_iomap_query((char *)io + 1, 63, &bus, &type));
+    T(bus == d->owner.bar[1] + PAGE_SIZE + 12 && type == LINUXDRM_CACHING_UC);
+    bus = 99; type = 99;
+    T(linuxdrm_iomap_query(io, 0, &bus, &type) == -EINVAL && bus == 99 && type == 99);
+    T(linuxdrm_iomap_query(NULL, 1, &bus, &type) == -EINVAL && bus == 99 && type == 99);
+    T(linuxdrm_iomap_query(io, 1, NULL, &type) == -EINVAL && type == 99);
+    T(linuxdrm_iomap_query(io, 1, &bus, NULL) == -EINVAL && bus == 99);
+    T(linuxdrm_iomap_query((void *)(UINTPTR_MAX - 1), 4, &bus, &type) == -EINVAL && bus == 99 && type == 99);
+    T(linuxdrm_iomap_query(io, ~0ull, &bus, &type) == -EINVAL && bus == 99 && type == 99);
+    T(linuxdrm_iomap_query((char *)io + 64, 1, &bus, &type) == -ENOENT && bus == 99 && type == 99);
+    iounmap(io);
+    T(!query_owner.live && query_owner.unmaps == 1);
+    T(linuxdrm_iomap_query(io, 64, &bus, &type) == -ENOENT && bus == 99 && type == 99);
+    d->owner.io_map = NULL;
+    d->owner.io_unmap = NULL;
+    d->owner.io_query = NULL;
     return 0;
 }
 

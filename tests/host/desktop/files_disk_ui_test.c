@@ -132,6 +132,7 @@ static void format_progress_tests(const char *frames)
         assert(!files_setup(a,u,&fake_vfs,"/Documents")); disk_test_settle();
         assert(!files_disk_open(a,4,1)); disk_test_settle();
         du_set_text(&u->dialog.items[8],"GAMES"); entered=released=0;
+        a->format_result=FM_FORMAT_DONE;   /* not the outcome of a cancelled run */
         disk_test_accept(0); disk_test_accept(0); wait_entered();
         u->service(u,a);
         assert(du_dialog_id(u)==215 && !u->dialog.items[0].disabled && u->dialog.progress==250 && u->dialog.progress_total==1000);
@@ -143,13 +144,83 @@ static void format_progress_tests(const char *frames)
         disk_test_settle();
         if (close) assert(closed==before+1);
         else {
-            assert(du_dialog_id(u)==219 && strstr(u->dialog.text,"Format cancelled") && !strstr(u->dialog.text,"Format complete"));
+            assert(du_dialog_id(u)==219 && strstr(u->dialog.text,"Format canceled") && !strstr(u->dialog.text,"Format complete"));
+            assert(a->format_result==FM_FORMAT_CANCEL);   /* fx-win16beta round 3: a cancelled run is SHFMT_CANCEL */
             disk_test_frame(frames ? review_frame : NULL,"format cancelled",(void *)frames);
         }
         files_destroy(a); du_release(u); free(pixels); free(a); free(u); fake_assert_clean();
         disk_test_app=NULL; disk_test_ui=NULL;
     }
     puts("PASS fx-bc fm2 Format UI: sector progress, Cancel and close wait for cooperative worker completion, cancelled summary");
+}
+/* fx-win16beta round 3: --format=X: (SHELL.400 SHFormatDrive, disk_tools.h). The request opens its drive's Format
+ * dialog once the window is idle, presets it from SHFormatDrive's options and records the outcome the process exits
+ * with: a completed format, a cancelled one, a drive that cannot be formatted, or an error. */
+static int shell_format_mode;   /* 1: the format itself fails, 2: no file system fits the disk */
+static int shell_format(int write,struct ciuki_media_format *r)
+{
+    if (r->drive==0) {   /* a 1.44 MB diskette, only offered */
+        assert(!write && !pthread_equal(pthread_self(),disk_test_main));
+        r->filesystem=12; r->sectors=r->total_sectors=2880; r->cluster_bytes=512; r->supported_filesystems=CIUKI_FORMAT_FAT12;
+        return 0;
+    }
+    if (write && shell_format_mode==1) { assert(!pthread_equal(pthread_self(),disk_test_main)); return -EIO; }
+    int e=disk_test_format(write,r);
+    if (!e && shell_format_mode==2) r->supported_filesystems=0;
+    return e;
+}
+static void format_request(struct files_app *a,int drive,unsigned options)
+{
+    a->format_request=1; a->format_drive=drive; a->format_options=options; a->format_result=FM_FORMAT_CANCEL;
+    disk_test_settle(); assert(!a->format_request);
+}
+static void shell_format_requests(void (*present)(struct du_ui *,const char *,void *),void *ctx)
+{
+    fake_image_tree(); fake_create("/mnt/e",FM_DIR); disk_test_main=pthread_self();
+    disk_test_queries=disk_test_formats=disk_test_flags=0; disk_test_error=shell_format_mode=0;
+    disk_test_app=calloc(1,sizeof(*disk_test_app)); disk_test_ui=calloc(1,sizeof(*disk_test_ui));
+    uint32_t *pixels=calloc(560*400,4); assert(disk_test_app && disk_test_ui && pixels);
+    struct files_app *a=disk_test_app; struct du_ui *u=disk_test_ui;
+    du_init(u,pixels,560,400); a->media_format=shell_format; a->media_image=copy_image;
+    a->media.type[0]=CIUKI_MEDIA_FLOPPY; a->media.type[4]=CIUKI_MEDIA_USB; a->media.generation[4]=17;
+    assert(!files_setup(a,u,&fake_vfs,FM_COMPUTER));
+    /* SHFMT_OPT_FULL clears Quick; the request waits for the first listing, then a completed format answers 0 */
+    format_request(a,4,FM_FORMAT_FULL|FM_FORMAT_SYSONLY);
+    assert(du_dialog_id(u)==216 && !u->dialog.items[9].value && u->dialog.items[10].disabled && !u->dialog.items[10].value);
+    assert(!a->format_options && a->format_result==FM_FORMAT_CANCEL);
+    disk_test_frame(present,"shell format full",ctx);
+    du_set_text(&u->dialog.items[8],"GAMES"); disk_test_accept(0); assert(du_dialog_id(u)==217);
+    disk_test_accept(0); disk_test_settle();
+    assert(disk_test_formats==1 && disk_test_flags==CIUKI_FORMAT_LONG_LABEL && du_dialog_id(u)==219 && a->format_result==FM_FORMAT_DONE);
+    disk_test_press(DU_KEY_ESC);
+    /* Without options Quick stays on; Cancel in the dialog, or No at the confirmation, answers SHFMT_CANCEL */
+    format_request(a,4,0); assert(du_dialog_id(u)==216 && u->dialog.items[9].value);
+    disk_test_press(DU_KEY_ESC); assert(!du_dialog_id(u) && a->format_result==FM_FORMAT_CANCEL && disk_test_formats==1);
+    format_request(a,4,0); du_set_text(&u->dialog.items[8],"GAMES"); disk_test_accept(0); disk_test_accept(1);
+    assert(!du_dialog_id(u) && a->format_result==FM_FORMAT_CANCEL && disk_test_formats==1);
+    /* SHFMT_OPT_SYSONLY selects Copy system files where the dialog offers it, a diskette */
+    format_request(a,0,FM_FORMAT_SYSONLY);
+    assert(du_dialog_id(u)==216 && !u->dialog.items[10].disabled && u->dialog.items[10].value && u->dialog.items[9].value);
+    disk_test_press(DU_KEY_ESC); assert(a->format_result==FM_FORMAT_CANCEL);
+    /* C:, a fixed drive, and a letter without a removable disk cannot be formatted: no dialog, SHFMT_NOFORMAT */
+    format_request(a,2,0); assert(!du_dialog_id(u) && a->format_result==FM_FORMAT_NOFORMAT);
+    format_request(a,25,0); assert(!du_dialog_id(u) && a->format_result==FM_FORMAT_NOFORMAT);
+    /* A disk no file system fits: the dialog's own error, then SHFMT_NOFORMAT */
+    shell_format_mode=2; format_request(a,4,0);
+    assert(du_dialog_id(u)==202 && a->format_result==FM_FORMAT_NOFORMAT); disk_test_press(DU_KEY_ESC);
+    /* The disk information cannot be read, or the format fails: SHFMT_ERROR */
+    shell_format_mode=0; disk_test_error=-EBUSY; format_request(a,4,0);
+    assert(du_dialog_id(u)==202 && a->format_result==FM_FORMAT_ERROR); disk_test_press(DU_KEY_ESC); disk_test_error=0;
+    shell_format_mode=1; format_request(a,4,0); du_set_text(&u->dialog.items[8],"GAMES"); disk_test_accept(0); disk_test_accept(0);
+    disk_test_settle(); assert(du_dialog_id(u)==202 && a->format_result==FM_FORMAT_ERROR); disk_test_press(DU_KEY_ESC);
+    /* A busy window holds the request until it is idle */
+    shell_format_mode=0; assert(!files_disk_open(a,4,1)); disk_test_settle(); assert(du_dialog_id(u)==216);
+    a->format_request=1; a->format_drive=4; a->format_result=FM_FORMAT_CANCEL; a->ui->service(a->ui,a);
+    assert(a->format_request && du_dialog_id(u)==216); disk_test_press(DU_KEY_ESC);
+    disk_test_settle(); assert(!a->format_request && du_dialog_id(u)==216); disk_test_press(DU_KEY_ESC);
+    files_destroy(a); du_dialog_close(u); fake_assert_clean(); free(pixels); free(a); free(u);
+    disk_test_app=NULL; disk_test_ui=NULL; shell_format_mode=0;
+    puts("PASS fx-win16beta Format request: idle start, Full/system-files presets, completed/cancelled/no-format/error outcomes");
 }
 static int internet_cache(void *ctx,char path[FM_PATH])
 { (void)ctx;return snprintf(path,FM_PATH,"/InternetCache")>=FM_PATH ? -ENAMETOOLONG : 0; }
@@ -190,6 +261,7 @@ int main(int argc,char **argv)
     lifetimes();
     format_progress_tests(argc==2 ? argv[1] : NULL);
     tool_entries(argc==2 ? review_frame : NULL,argc==2 ? argv[1] : NULL);
+    shell_format_requests(argc==2 ? review_frame : NULL,argc==2 ? argv[1] : NULL);
     copy_disk_scenario(argc==2 ? review_frame : NULL,argc==2 ? argv[1] : NULL);
     backup_ui_scenario(argc==2 ? review_frame : NULL,argc==2 ? argv[1] : NULL);
     blank_ui_scenario(argc==2 ? review_frame : NULL,argc==2 ? argv[1] : NULL);

@@ -793,8 +793,8 @@ class UpdateSizePlannerTests(unittest.TestCase):
                         self.assertEqual(len(build(100 << 20)),2)
 
     def test_free_bytes_cli_is_forwarded(self):
-        with patch.object(make,"build_packages") as build:
-            self.assertEqual(make.main(["build","--base","old.json","--free-bytes","123456"]),0)
+        with patch.object(make,"build_packages") as build:   # --key: any existing file (round 2 checks it first)
+            self.assertEqual(make.main(["build","--base","old.json","--free-bytes","123456","--key",str(MAKE)]),0)
             self.assertEqual(build.call_args.kwargs["free_bytes"],123456)
 
     def test_deploy_parts_order_and_stop(self):

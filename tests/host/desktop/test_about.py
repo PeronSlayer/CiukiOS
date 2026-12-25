@@ -42,81 +42,90 @@ ROOT = Path(__file__).resolve().parents[3]
 # X.Org nouveau DDX and private libdrm rows (NOUVEAU61_LINK=True).
 # Nine list/scrollbar hashes updated; reviewed English list frames at the
 # three DPIs, every General/program frame and all other hashes unchanged.
+# fx-relaudit round 4 (2026-12-19): the 36 Credits and Licences frames re-pinned (CIUKI_RECORD_ABOUT_GOLDENS=1) for the
+# XCDROM 2.2 and SHSUCDX 3.08a rows of credits.inc (DOS group). The SHSUCDX name is now the widest, so the Version/License
+# column starts 29 px further right (31 px at 120 DPI, 45 px at 144 DPI). Old/new pixel diff: only the list's column header
+# and rows change; the 37 General, program About and focus frames keep their pins. A sweep of every list position in all
+# 32 list variants found no ellipsized row.
+# fx-hostred (2026-12-23): the four 144 DPI Credits and Licences frames (en, it) re-pinned for the nine credits.inc
+# rows added since (a6fb973b9, the Chrome9 landing 6f240df21/53bb97a3d/97ab31e1f, 0462bbc03). Old/new pixel diff: only
+# the list's scrollbar thumb (882,215)-(896,230), 159 pixels, is 1 px shorter; the other 69 frames keep their pins,
+# and with credits.inc as of 0b0e0e020 all 73 frames match the earlier pins.
 GOLDENS = {
     # fx-mail round 3: the 36 Credits and Licences frames repinned after review (one more row: RISC OS !Unicode tables)
-    "en-1024x768-about-app": "c3f424da486755f0234bf171c25b9aa57ba596c26bd65fa51a8d850e999c6ca2",
-    "en-1024x768-about-app-dpi144": "63e8b612f4ce1f95a13455e2d23b14a6265c1cda3a89d64cbd399a81dc2a5d70",
-    "en-1024x768-about-app-icon": "fdffe4ce5a386130824c1b9200bb644d3d67c8f364c5ba6acfe7bd2a92a3f0e1",
-    "en-1024x768-about-credits": "b09bc67dbdfb9e66acd73d011fe9bbe6649bff9073744004c481fb62c74b0ea4",
-    "en-1024x768-about-credits-dpi144": "c4ce9a63a53f20d04de0f970c96ecc8ffc9bdb97c8991760d8eba9e1ecd7b01c",
-    "en-1024x768-about-general": "ac664e262472d903abd9c2284a43a7c1dc218f5e8d8f9b68a5915d1b91c03082",
-    "en-1024x768-about-general-dpi144": "5939043f62aae10357649a2adfc993f6dcb0a973e3a7ae53c56d06accd9cfe14",
-    "en-1024x768-about-licences": "d5305a7d1162523e88274cb6a1913a900c57161046ee47345b11485991e06b80",
-    "en-1024x768-about-licences-dpi144": "94e2b1bacc6c66ffc915dd2a37bbc83999c0ca186585852dddee551f08b27bd1",
-    "en-640x480-about-app": "510347f06862b04d1727c4adda2d79b58dc7348e5d2f1ff5ff7d70c7a208e7a1",
-    "en-640x480-about-app-icon": "05110806357d9e93b4f82e578b610e4509ddb762ea6d5b5ace077383846c3c8d",
-    "en-640x480-about-credits": "f3a41a845e4dd9a123a473e3cf0b02dfe0b96ef3364abd5793d90a8ccf4e5a62",
-    "en-640x480-about-general": "93794a02d537618888e1bfcbbddc1c2762bff193dcf3269dbcdb46a8f6d209af",
-    "en-640x480-about-licences": "21dff8914e3f4b03a211ab8d2896f69257141cbfdfaf3345c16794e0e65ec5e5",
-    "en-800x600-about-app": "fac6a046906e031d81a6954dd1706988af15ca816a37974efc99ec24da42c30d",
-    "en-800x600-about-app-dpi120": "198fe6bc0358b57a2d578b6ed31439f2f172864c2f6a4650e118d4fc8e5653ca",
-    "en-800x600-about-app-high-contrast-black": "217ef02cc4ed8be4951c5524b18baea7f1b62cfd209bdf1501d20e3f3260a5ef",
-    "en-800x600-about-app-icon": "e34c268fd22b89a360b3c5e7ab79bf02b789bda23604bd17a4842cc774e75251",
-    "en-800x600-about-app-icon-high-contrast-black": "f30b44fced150f0c1f8689cc138e77842ea0e68cad89b8318caaf5fcbce36eea",
-    "en-800x600-about-app-icon-windows-standard": "b6571ce95cb3b216ef3c390ae9bd340aa6e45246603f1e6d5fc971e7d4b9b923",
-    "en-800x600-about-app-windows-standard": "4395067e6848e8ccd439b9bbaf01dfcabdd514780de09975c5d65088f4a6297b",
-    "en-800x600-about-credits": "fa6e4e352753db67fdf287fb07e764ce75a31b28f8aa1fe2f4d38d05507645d5",
-    "en-800x600-about-credits-dpi120": "d9fbeb3f5897b794df1266c35819e92596fe72898c27e2a874e9df97938e0715",
-    "en-800x600-about-credits-end": "1e4af8b0da2f9c63f720259915d43f07994ea5e15e3960afcdaf0fe4b00dd57d",
-    "en-800x600-about-credits-high-contrast-black": "3fd8e24d00f9b6292f8ca5ea137723c4b79f1bf15302e1f6ab86bea0c19a97d2",
-    "en-800x600-about-credits-pgdn": "b5b230d8ff6773af20b784ec52f436a839f38fae39e21acf14b1bad190d5979f",
-    "en-800x600-about-credits-platinum": "ec8890990f43188468ee6d9c3fb577fabc311c4f2e5f8a272a86dc66ab75848d",
-    "en-800x600-about-credits-wheel": "435ad417ecff79afef3130edb869a739ab17f211e56829ca182c79e3753c73a3",
-    "en-800x600-about-credits-windows-standard": "2b2486a1ec87fb48821b68c2584df58c32193e6e0531c1a0cc0c5471f7ba99a6",
-    "en-800x600-about-focus": "d32af2205bf7f29c5016ae2312da5d0d89a5949abb31c6c6b725048592fa9e45",
-    "en-800x600-about-general": "ba74db5fbb0fc97b8b9fac5b6957737f53a97682591b5dec4c8fae27fe97174d",
-    "en-800x600-about-general-dpi120": "f0531d404e6e8dd087d555330b2c1b2c3cb37e44009e208af5e78e1c928b5cbb",
-    "en-800x600-about-general-high-contrast-black": "3099249b0068a75b68014900139fcdf603c5a16ea597ed9a06df141bcbf45a52",
-    "en-800x600-about-general-platinum": "ddcb20bdeb14de325d4072a03dfc71b6824dc1dd322482996a54cf4122c1f973",
-    "en-800x600-about-general-windows-standard": "c1890d132f62e03fb8f1a9c79001ec2b5b164c8d71fc56849133c2bad2443f80",
-    "en-800x600-about-licences": "5cfd05176c79be65f7704f72309bcf66bff1edbcde0d2cb2935f954585883d63",
-    "en-800x600-about-licences-dpi120": "c94fb2aeaf0ace58f1ef1a57755f70a1bd019cd5c676e5b09d5e68de81a0c300",
-    "en-800x600-about-licences-end": "e7ee89eb5eb9ebeb4b5d73e613f7243591ffd4b04773314628c306a99c64a687",
-    "en-800x600-about-licences-high-contrast-black": "332502f961f04b3d2482be07790c2e36e4070483c7222a0cf60ed1b4ba34560f",
-    "en-800x600-about-licences-platinum": "8a77bff529ef52f3a78d7815cf753886787a7a51ced3adede174a2609f46a6f3",
-    "en-800x600-about-licences-windows-standard": "4b3ccb7667944cf3c60663dad3d5372bff79ce923ff77ba70b35469cf281e1a8",
-    "en-800x600-about-long": "3928a3040d11fa3b6bfd7c8219620d04c7c7a7ef4e0b6d0cf68c367c61978783",
-    "it-1024x768-about-app": "12001e83f511326a246f77e4d2b366e7c9054720b1754b34736fde97c511b8ae",
-    "it-1024x768-about-app-icon": "9c0e537108754092ba3b563751649f2591b1fcf0af342b4728162a9cb157dbc5",
-    "it-1024x768-about-credits": "cc05b30ef099c21e5054ede8eb645f3ee3847b3c8b71fa90b486f416d5fe46e1",
-    "it-1024x768-about-credits-dpi144": "473640bbe192fd40876bd24b7572e204d7e0b83e4f6e1b75ded96cc57fbd28ee",
-    "it-1024x768-about-focus": "7e03273c4ab37011aee74ed697793734d84cba4dafe8d390c88178e6cb7e9522",
-    "it-1024x768-about-general": "48605c0630c11fa670d2d6e95c19c12da35608ddffaf090f89b0f6cd29f88b51",
-    "it-1024x768-about-general-dpi144": "2047cc520c9d724832b7967ac002c674b7553c65b6786b9d02be401a836b4fd6",
-    "it-1024x768-about-licences": "f84af05bd0d66cdbed8784a99add940f362f8df279dd1709ce42502c4de0ac89",
-    "it-1024x768-about-licences-dpi144": "b0a60cd805645bb0071dc008f3c3055df06a4a98c6bbd387400a7364d7375a80",
-    "it-640x480-about-app": "00558dd5c1e3011f22e8d8cb3b3343bf47c80f480b2630902ae603c2cb0782ba",
-    "it-640x480-about-app-icon": "3440dd9d28514af43e8e91a4e90a5ab3553671655a018c1332f2fb32a946656e",
-    "it-640x480-about-credits": "d6e5fcba8a92d8a14d7f826b4390ec323c53cb94c4d6a3cca0baab37ace1b8f1",
-    "it-640x480-about-general": "2302c2a2d31fe0eb72dd0afe66564863c26668843945772a88c7593b3069ff93",
-    "it-640x480-about-licences": "77cfdf2cc8f460d89f906d668e97b0f6af6457ecec12058346aedda9a016ca41",
-    "it-800x600-about-app": "1fd163b28d623bfabce6ad1849a8f8109111d0ec38cdaf97eaec15ef13695b4a",
-    "it-800x600-about-app-icon": "05908dbabe61c6bd72e79500a0c3f262a81cdabcf0a5c104334170514d5c2119",
-    "it-800x600-about-credits": "5f455bab046006fad6738a76551af37a33a04250461240da547043b6b40d7906",
-    "it-800x600-about-credits-dpi120": "c13c6cae442558e5a0b753c3c9892b9f55d4ca4e5d5a55c930869467a8a61505",
-    "it-800x600-about-credits-high-contrast-black": "c1ed56eca880e1a79e297c4ba6e77d66ad4998a7aace86ff2c1ca27d63412cf3",
-    "it-800x600-about-credits-platinum": "951a8a808b67b54020e74d59d5ca44ffa7995b7d63f84dc44bd58966380215dd",
-    "it-800x600-about-credits-windows-standard": "737bac5de079c268351edfb3ad1758d04f6f169967545ebb4f5cd81d6b025d2f",
-    "it-800x600-about-general": "0391ca646aa9a39168cbacec721391a658a8bcdb3f71d9a4c195599efe9f8e51",
-    "it-800x600-about-general-dpi120": "421175e5ed0b9073f93f8861b9c8e976786c3615abec43e94d2888cc92bf5054",
-    "it-800x600-about-general-high-contrast-black": "e340e0b3ac9e39cac80bf3c3ff2d57a2ca3ff382f63922434581e782d403f2f7",
-    "it-800x600-about-general-platinum": "03326bdd984ea964f8e502dc02edc4deaa15c80b0cd73714b5b37a94d99b5a25",
-    "it-800x600-about-general-windows-standard": "38ab3c05c12443f6008aad0d13a07f625e18d002743378fd9705326853afdb32",
-    "it-800x600-about-licences": "ea5a55be3a28d99a2f17d5e6944161dff2dd50693a91be121af2d88847c9f0d6",
-    "it-800x600-about-licences-dpi120": "6dd0aef931559e78849d7b9354d103296b7f0582669511c175fc1ae468cbc3db",
-    "it-800x600-about-licences-high-contrast-black": "e99a1899186af190362c618b7d9051b3222d4adb07486f866ae2b790f4aac9fd",
-    "it-800x600-about-licences-platinum": "9f614434f3173a587fb2a7cdc72412fc88e92483b3c2463085a1862e5a1600b6",
-    "it-800x600-about-licences-windows-standard": "ba450facea72ac45290bd2d4a2c8afe722468e00f9c196ec5589e4c83b0c4d5d",
+    "en-1024x768-about-app": "43bc0683c56d2dfd8e1774e06ed433c8ff27f68fd0ef320bd130de73e84bd1a2",
+    "en-1024x768-about-app-dpi144": "032fd655eeb281f14cc6ae8dc41a641e3a7a0c6b721d07152722884c985fdf2e",
+    "en-1024x768-about-app-icon": "b81374d0be7b9ded2ad18b1981c52f3aa4ebee74a56ded8f3697571c9321ea33",
+    "en-1024x768-about-credits": "f40b2c18f20daf3134d3aa30b69f6cf90d5964a01ed3e58a88dbf1a27e18441b",
+    "en-1024x768-about-credits-dpi144": "3da665237441218b301a1bf463b06c23b5d2f80b9691b2150c42d1fb952e8825",
+    "en-1024x768-about-general": "e54607b558838cd327981c69dede8a79aaa73897b65fc82b7356a551102a5566",
+    "en-1024x768-about-general-dpi144": "13c39da8c3529276c7b0808fa268daefb1ef026c973ca13964671a3ee8fc6d6e",
+    "en-1024x768-about-licences": "91701cd02ff2dd1ca985636561872ff548be84866bb3081dfbe5cefaa09f5b45",
+    "en-1024x768-about-licences-dpi144": "4e0230cedc161eee3259f6cf9620017eec9ad75c0f18f634909cf71f63fede69",
+    "en-640x480-about-app": "5f885c044ca36e2fef4373abd577ea8cffb6064a7b130cb4458713bf9084318d",
+    "en-640x480-about-app-icon": "349e35abae4d7a13cce332dbfe50ec1725cb8227a3284b034772c59f8db4b288",
+    "en-640x480-about-credits": "0aa52f6f7fed520500b0c93691ac44fb467fa518022031be8a47e7dda2672625",
+    "en-640x480-about-general": "1723ebb5ff95c78c8a09843d190bead832dd48955bf83c91cfb32ea246c09bb7",
+    "en-640x480-about-licences": "7ebbaa298817aaebcaac69aeb439444157f0e847d3c1c72d4408c4700a7415d1",
+    "en-800x600-about-app": "ee64e88222447f301cbb93da5fdde6ad986f8c5eb4e93f15dce9fbd2a2c96dac",
+    "en-800x600-about-app-dpi120": "e3299ddbececb109bffb67344e6cb5f79793425e780c1fe78010594b504709ee",
+    "en-800x600-about-app-high-contrast-black": "37b8b1116ff66ff2af9ad460bf4bea41b69510d73ab3579a1d25d3fe99b17b77",
+    "en-800x600-about-app-icon": "7a83e929a89e9581698f37213323ebbb7a1b582061252118ed8f6c93ee0534e2",
+    "en-800x600-about-app-icon-high-contrast-black": "f7ed1e970af0f7f35f1c27b9a4475cbd9b8a407fc67a4e8b8178d737cd912f76",
+    "en-800x600-about-app-icon-windows-standard": "6577773ea2613d7beddd57033877eb7d5f4dc3eb9d397c9420780f8d3a09a3b8",
+    "en-800x600-about-app-windows-standard": "681cb7c82e46dcb80568672af551c76c2af809249b45c5f5f720f339bb33daf4",
+    "en-800x600-about-credits": "a44c8299a33bf2538fcc6e7eafdb6af581111c708142def99cb90708d452b2db",
+    "en-800x600-about-credits-dpi120": "7070fffcd4660c3da6d3c7b3411e15ce9b4f769f9b1006c734583371bc27a828",
+    "en-800x600-about-credits-end": "91206bf7056318ae04df1bd636caec26b5a35ef8c90dcfb46b4002c306bbeb43",
+    "en-800x600-about-credits-high-contrast-black": "8661b167053256f108ec904a26035a8a94ad4d9f9cc5fa4f3d3a3b8d9d60c23c",
+    "en-800x600-about-credits-pgdn": "ef90f13cf7a8582d0aade9c7736e41ebeb12fc5abd8f608faa70412d9f9ca719",
+    "en-800x600-about-credits-platinum": "392126db131c1e0679433a5192eec494ccb02268b91559e023f22d1a336c3457",
+    "en-800x600-about-credits-wheel": "afc2f1dda655616ed8b7de885fcac8469c4a360ffbf6fb1c6b8b024255f77560",
+    "en-800x600-about-credits-windows-standard": "3d8c1d41fe59fe45377a653f84f5f3620782efe9c82c132bb0e2d92e4c7d5aa0",
+    "en-800x600-about-focus": "5b6897d7e20ecce09f75e5bc4dbb54045ad71776b39b8f16ec23169ea90954bd",
+    "en-800x600-about-general": "65eccdcbaec32aea0cd0e0fc986e709db85e112fb98bcd3b18df23e83400ee31",
+    "en-800x600-about-general-dpi120": "b42da05c58a7d29c0627c1dd3803cbc05a84a8adbd990645cdb59965a9f04733",
+    "en-800x600-about-general-high-contrast-black": "21f3dece826d4ff3697adc038ec83460fb5569cdec942a79fdfac199ec99a676",
+    "en-800x600-about-general-platinum": "000b206da41b103261f6b9b073fe70cf74fb6154f3e0cb36ac060887f63062de",
+    "en-800x600-about-general-windows-standard": "2edbf142488631f28f82c8ee98f4216758b20235a962516c4deba79e3aa9fe42",
+    "en-800x600-about-licences": "338b5bef38428509e929eb32a664c44181d2ae56721776e6521422774939527b",
+    "en-800x600-about-licences-dpi120": "aa8974ad0af13da86bcf1e8e81802514161afa630129c737cdb4e7b05a292fac",
+    "en-800x600-about-licences-end": "8996e820b1a0ab820abe56bbc04e0bcfd20ddb626824f847239445dd88085adc",
+    "en-800x600-about-licences-high-contrast-black": "7fc3470845ed77f2b3322a491677ba1b284116c2f6c86bc2b62ca11e08224143",
+    "en-800x600-about-licences-platinum": "9df655f7a1244f91cb9c21b28bd1717e5d360fc035cdcc6861a1c0e8e9d77219",
+    "en-800x600-about-licences-windows-standard": "fbc77538d8d66992180ea993758762a854c0a331b56d562c18c7eabaa48c18da",
+    "en-800x600-about-long": "3158231712464a2edb1d98e3393ee1c968bf31bc2d8fec39b50f961e5ebee46a",
+    "it-1024x768-about-app": "72fcb9a7bba467fc1294956e9e6dac95f3da22d2b02df550a9d7f6280cb23e5e",
+    "it-1024x768-about-app-icon": "f22facc32696db7bfed9b62e649eda93aadaf901e916d18a1cf40afe5cefae40",
+    "it-1024x768-about-credits": "d1ac5878358f0374ae305f83d1dccd7fd8d8b9e5826c0ec0f957172dda9a8e13",
+    "it-1024x768-about-credits-dpi144": "00ae00ca4d4cd48fc4e335ffbe0f1416a0ce894e85c2b1045bb5ef265b84185c",
+    "it-1024x768-about-focus": "5cb8eb317d6dbfcced3826ad0476ed93cfd6a91b584cff0a4f6b5399900fd9dc",
+    "it-1024x768-about-general": "518df4f34343ed1bf8c93840ea996790b067fd21282068d73f2a5193f2dcdd5a",
+    "it-1024x768-about-general-dpi144": "eeb105556182180a956c0bc9e0c9135394837ead0f0ae1db39bf2de570426518",
+    "it-1024x768-about-licences": "c8803251819175cc4f9580f79183d0254fb438934b8b3ca8c6abb2ee28e20906",
+    "it-1024x768-about-licences-dpi144": "b639202b0539563f5b3e1c24aac3359377b3f158865d59acdcf5bb5ed9725113",
+    "it-640x480-about-app": "a6983b7c8ac5057568144d27a753a0a4a123b648e56eae73bd5f71f86ce38a06",
+    "it-640x480-about-app-icon": "17b4ca05302ae68e3e4da32cd7f290f82572e14ca39a15d61f03ce6a1e67dde1",
+    "it-640x480-about-credits": "e372d1e4b157c18ed73de598ddd6236f8432050b44dfd82a5456f4888e92e914",
+    "it-640x480-about-general": "130157d164e9f442205e7c0ceb64870fde09c4c23a95c59148512868e5553233",
+    "it-640x480-about-licences": "df9ef66f5f0cdef8b48374d1da5f41a60598af11fefbc88230149001b54bf7d9",
+    "it-800x600-about-app": "79f559775e0f28712cdd7ca8847efdcc354dca91b158717ed6aec11c73944baf",
+    "it-800x600-about-app-icon": "8842b6e72d513cb5711e544c3036a25c693a4e0c301e045c1c334deccdff2c9b",
+    "it-800x600-about-credits": "1ce095df4bc8d431073d0d8a4518d917cb85e4da6d28bf2276b48a17a77f3539",
+    "it-800x600-about-credits-dpi120": "02af16599ee7ee2746c601f5fbaf245489e052f1aabc77bf9e50a66c958ed5b5",
+    "it-800x600-about-credits-high-contrast-black": "871912be6680dacb318a593af799f874dda7f95b068151cc9aead0c46f6c8707",
+    "it-800x600-about-credits-platinum": "12c3935bbe3e6b4d0dea5407bf9e83bfb2ba1b71cedfd21ab1c96ba2d436afe2",
+    "it-800x600-about-credits-windows-standard": "53cf9999a770c16d91701b2bb96cf5be138cd84cdcc257d1c152f20c32c2cdcf",
+    "it-800x600-about-general": "79b67b38be0a444d82ed5abff075a478e9ad340c9c49d00ce86db31c7441b1dd",
+    "it-800x600-about-general-dpi120": "6ab9df2b8da8626418c29dde0c77b78772529e4ccc9d55310fbc3fe122f4dd90",
+    "it-800x600-about-general-high-contrast-black": "87f3d3ef1c4e0463207afb0e7387a59aa9db39e00b3126d08e0e1730f957341d",
+    "it-800x600-about-general-platinum": "095dd00d8516522966621dc1440c95a10fe349bd1a2965127d64ad18f12ab70a",
+    "it-800x600-about-general-windows-standard": "b22f9b821196adedee549581a5b16505fe4719ced79420fd4ec377c537527838",
+    "it-800x600-about-licences": "ca6d23a42b383a6eafa258c2a8fd8c5cc7519575871d9c9841c304b704491c98",
+    "it-800x600-about-licences-dpi120": "50d2b0daa3ae911b2323fe38564bef4c1f4b96bc2cd5f352324dc52dc6c5cfd8",
+    "it-800x600-about-licences-high-contrast-black": "9dcaa363438af34fa141961055e9ba53acf09ab507dd19edc248524d8ae7fd0c",
+    "it-800x600-about-licences-platinum": "110faa2a50801582995db6a94cc956f6197652999ed8a3fa7bc10ee56d1d0bf9",
+    "it-800x600-about-licences-windows-standard": "c610f8ba70c9660c1a126bd5d659eea003f0d13895a26035012e6d1a8964f5f9",
 }
 SIZES = ("640x480", "800x600", "1024x768")
 PAGES = ("about-general", "about-credits", "about-licences")
@@ -225,6 +234,14 @@ class AboutTests(unittest.TestCase):
 
     def test_golden_frames(self):
         digests = {name: hashlib.sha256(data).hexdigest() for name, data in self.frames().items()}
+        if os.environ.get("CIUKI_RECORD_ABOUT_GOLDENS") == "1":
+            path = Path(__file__)
+            text = path.read_text()
+            for name, digest in digests.items():
+                text = re.sub(r'("' + re.escape(name) + r'": ")[a-f0-9]{64}(?=")',
+                              lambda m: m[1] + digest, text)
+            path.write_text(text)
+            GOLDENS.update(digests)
         self.assertEqual(digests, GOLDENS)
 
     def test_languages_and_pages_differ(self):
@@ -248,7 +265,7 @@ class AboutTests(unittest.TestCase):
         binary = self.build("about_ui", [ROOT / "tests/host/desktop/fake.c", ROOT / "tests/host/desktop/about_ui_test.c"])
         result = subprocess.run([str(binary)], env=self.env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        for passed in ("About keyboard", "About lists", "About actions", "About placement", "About protocol", "About program", "About v3 wire"):
+        for passed in ("About keyboard", "About lists", "About actions", "About focus damage", "About placement", "About protocol", "About program", "About v3 wire"):
             self.assertIn("PASS " + passed, result.stdout)
 
     def test_summary_model(self):
@@ -274,7 +291,7 @@ class AboutTests(unittest.TestCase):
         self.assertTrue(text.startswith("CiukiOS 1.0.0 Beta 1\nBuild number: 5768\nBuild: "), text)
         for line in ("Processor: Mobile Intel Pentium III Processor-M (family 6, model 11, stepping 1, signature 000006B1, brand 6)",
                      "Cache: L1 16 KB data + 16 KB instruction, L2 512 KB", "Memory: 512 MB, 402 MB free",
-                     "Display adapter: S3 Graphics SuperSavage/IXC 1014", "Screen mode: 800 x 600, 32-bit colour",
+                     "Display adapter: S3 Graphics SuperSavage/IXC 1014", "Screen mode: 800 x 600, 32-bit color",
                      "Sound: Intel 82801CA/CAM AC97 Audio Controller", "Network: Intel PRO/100 Network Connection", "Disk C: 4.3 GB free of 6.0 GB", "Up time: 0:12:34"):
             self.assertIn(line + "\n", text)
 
@@ -294,7 +311,7 @@ class AboutTests(unittest.TestCase):
         ui = (ROOT / "apps/desktop/about_ui.inc").read_text()
         self.assertIn("/system/licenses", ui)          # every notice stays reachable: the Licence files button
         self.assertIn("#include \"credits.inc\"", ui)
-        self.assertIsNone(re.search(r"MIT licence", ui))
+        self.assertIsNone(re.search(r"MIT license", ui))
 
     def test_help_entries_open_the_one_window(self):
         """Help > About CiukiOS and the About topic send DESK_LAUNCH "about" (no argument) instead of drawing a second About."""

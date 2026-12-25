@@ -11,7 +11,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[3]
 FRAMES = {
     "briefcase-current": "ca0506fa896624847bc940bc4885e060d236d2436cee52e968d4019b513bbe8d",
-    "briefcase-conflict": "823a386667da3d2d87623e87ed116d8f42174c06fc294f055c5a146db6d42568",
+    "briefcase-conflict": "8e8e16667dfcfb55b939c470ddfc93adca86c59ae7df5c9fb9386716c93af854",
 }
 
 
@@ -37,7 +37,10 @@ class BriefcaseTests(unittest.TestCase):
             (folder / "disk").mkdir()
             (folder / "frames").mkdir()
             binary = folder / "briefcase"
-            subprocess.run([*harness.FLAGS, *icons.defines(), *harness.INCLUDES,
+            # vfs.c asks for _DEFAULT_SOURCE (realpath, fx-isofollow 418b7d720); the forced replay header includes the
+            # host headers before it. _XOPEN_SOURCE=700 declares realpath (realpath(3)) and, unlike _DEFAULT_SOURCE on glibc
+            # 2.44, leaves _POSIX_C_SOURCE at the 200809L that model.c and transfer.c define themselves.
+            subprocess.run([*harness.FLAGS, *icons.defines(), *harness.INCLUDES, "-D_XOPEN_SOURCE=700",
                             "-Wno-macro-redefined", "-include", str(ROOT / "tests/host/desktop/replay_base.h"),
                             *(str(ROOT / s) for s in sources), "-lm", "-pthread", "-o", str(binary)], check=True)
             result = subprocess.run([str(binary), str(folder / "disk"), str(folder / "frames")],

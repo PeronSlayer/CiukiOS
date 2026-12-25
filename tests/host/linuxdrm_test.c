@@ -43,6 +43,9 @@ const char *ciuki_dmabuf_filter(void);
 int ciuki_adapter_tests(struct linuxdrm_device *);
 int ciuki_workqueue_tests(void);
 int ciuki_test_kmod_callbacks(void);
+int ciuki_test_io_fault(void *);
+int ciuki_test_io_outside(void);
+extern unsigned ciuki_test_io_after;
 int ciuki_test_current_pid_is(void *);
 int ciuki_test_same_pid(void *);
 
@@ -52,10 +55,42 @@ int ciuki_test_same_pid(void *);
 static uint64_t clock_ns = 1000000000ull;
 static uint64_t steps;
 static char last_log[256];
+const char *ciuki_last_log(void);
+const char *ciuki_last_log(void) { return last_log; }
 static unsigned logs;
 static unsigned fail_alloc;
+unsigned ciuki_dmi_alloc_count, ciuki_dmi_fail_at;
+int ciuki_dmi_tests(void);
+int ciuki_dmi_read(void *, linuxdrm_u64, void *, size_t);
+/* fx-intelops final round: firmware memremap and the ACPI video facts
+ * (linuxdrm/acpi_test.c). */
+int ciuki_acpi_tests(void);
+void *ciuki_fw_map(void *, linuxdrm_u64, size_t);
+void ciuki_fw_unmap(void *, void *, size_t);
+unsigned ciuki_acpi_video(void *);
+/* fx-intelops round 2: the kernel's ACPI device nodes, WMI blocks,
+ * evaluation and PCI functions (linuxdrm/acpi_test.c fixtures); modes
+ * acpi-none (never settled) and acpi-quirk (video_detect.c DMI table). */
+int ciuki_acpi_node_tests(void), ciuki_acpi_none_tests(void), ciuki_acpi_quirk_tests(void);
+int ciuki_acpi_nodes(void *, unsigned *, unsigned *);
+int ciuki_acpi_node(void *, unsigned, struct linuxdrm_acpi_node *);
+int ciuki_acpi_wmi(void *, unsigned, struct linuxdrm_acpi_wmi *);
+int ciuki_acpi_evaluate(void *, unsigned, const char[4], const void *, size_t, unsigned, size_t, void *, size_t, size_t *,
+                        uint32_t *);
+int ciuki_pci_function(void *, unsigned, struct linuxdrm_pci_function *);
+/* fx-intelops round 2, addendum 2: the layer's backlight class and its
+ * publication (linuxdrm/backlight_test.c). */
+int ciuki_backlight_tests(void);
+int ciuki_bl_publish(void *, uint32_t, uint32_t, uint32_t);
+void ciuki_bl_report(void *, uint32_t, uint32_t, int);
+void ciuki_bl_withdraw(void *);
 static void *p_alloc(void *c, size_t n)
-{ (void)c; if (fail_alloc) { fail_alloc--; return NULL; } return malloc(n); }
+{
+    (void)c;
+    if (++ciuki_dmi_alloc_count == ciuki_dmi_fail_at) return NULL;
+    if (fail_alloc) { fail_alloc--; return NULL; }
+    return malloc(n);
+}
 static void p_free(void *c, void *p) { (void)c; free(p); }
 static linuxdrm_u64 p_now(void *c) { (void)c; return clock_ns; }
 static void p_delay(void *c, unsigned us) { (void)c; clock_ns += us * 1000ull; }
@@ -72,8 +107,34 @@ static void p_log(void *c, const char *line)
         strstr(line, "failed"))
         printf("  [layer] %s\n", line);
 }
+/* fx-patwc: x86 arch_phys_wc_add/del through the platform. */
+static unsigned wc_adds, wc_dels;
+static int wc_deleted;
+static int p_phys_wc_add(void *c, linuxdrm_u64 base, linuxdrm_u64 size)
+{ (void)c; wc_adds++; return base == 0xa0000000u && size == (64u << 20) ? 1002 : -28; }
+static void p_phys_wc_del(void *c, int handle) { (void)c; wc_dels++; wc_deleted = handle; }
+/* fx-radeonops row 4: the IGP stolen-memory proof through the platform. */
+static int stolen_answer;
+static const char *stolen_reason;
+static unsigned stolen_calls;
+static linuxdrm_u64 stolen_base, stolen_bytes;
+static int p_stolen_memory(void *c, linuxdrm_u64 base, linuxdrm_u64 bytes, const char **reason)
+{
+    (void)c;
+    stolen_calls++;
+    stolen_base = base;
+    stolen_bytes = bytes;
+    *reason = stolen_reason;
+    return stolen_answer;
+}
 static const struct linuxdrm_platform platform = {
     .alloc = p_alloc, .free = p_free, .now_ns = p_now, .delay_us = p_delay, .step = p_step, .log = p_log,
+    .dmi_read = ciuki_dmi_read,
+    .phys_wc_add = p_phys_wc_add, .phys_wc_del = p_phys_wc_del, .stolen_memory = p_stolen_memory,
+    .firmware_map = ciuki_fw_map, .firmware_unmap = ciuki_fw_unmap, .acpi_video = ciuki_acpi_video,
+    .acpi_nodes = ciuki_acpi_nodes, .acpi_node = ciuki_acpi_node, .acpi_wmi = ciuki_acpi_wmi,
+    .acpi_evaluate = ciuki_acpi_evaluate, .pci_function = ciuki_pci_function,
+    .backlight_publish = ciuki_bl_publish, .backlight_report = ciuki_bl_report, .backlight_withdraw = ciuki_bl_withdraw,
 };
 
 /* ---- the calling process's memory (the transport's ua_read/ua_write) ----- */
@@ -264,9 +325,26 @@ static void generic_device(void)
     ((struct drm_set_client_cap *)uptr(sa))->capability = DRM_CLIENT_CAP_UNIVERSAL_PLANES;
     ((struct drm_set_client_cap *)uptr(sa))->value = 1;
     CHECK(XIOCTL(primary, DRM_IOCTL_SET_CLIENT_CAP, sa) == -95 && last_out == 0);
-    CHECK(XIOCTL(render, DRM_IOCTL_SET_CLIENT_CAP, sa) == -13 && last_out == 0);
-    printf("GET_CAP/SET_CLIENT_CAP: monotonic 1, PRIME 0, syncobj 0, primary KMS caps -EOPNOTSUPP, "
-           "render SET_CLIENT_CAP -EACCES (reply copied after the error) PASS\n");
+    /* fx-gpuhist round 24, Linux v6.1 drm_ioctl.c: on a primary file of a
+     * driver without DRIVER_MODESET drm_setclientcap answers -EOPNOTSUPP
+     * for every cap, before its switch (unknown caps included); on the
+     * render minor drm_ioctl_permit refuses first, -EACCES for every cap
+     * (DRM_IOCTL_SET_CLIENT_CAP is declared with flags 0, no
+     * DRM_RENDER_ALLOW). */
+    static const uint64_t client_caps[] = {
+        DRM_CLIENT_CAP_STEREO_3D, DRM_CLIENT_CAP_UNIVERSAL_PLANES, DRM_CLIENT_CAP_ATOMIC,
+        DRM_CLIENT_CAP_ASPECT_RATIO, DRM_CLIENT_CAP_WRITEBACK_CONNECTORS, 0x7f,
+    };
+    for (unsigned n = 0; n < sizeof(client_caps) / sizeof(client_caps[0]); n++)
+        for (uint64_t value = 0; value <= 3; value++) {
+            ((struct drm_set_client_cap *)uptr(sa))->capability = client_caps[n];
+            ((struct drm_set_client_cap *)uptr(sa))->value = value;
+            CHECK(XIOCTL(primary, DRM_IOCTL_SET_CLIENT_CAP, sa) == -95 && last_out == 0);
+            CHECK(XIOCTL(second, DRM_IOCTL_SET_CLIENT_CAP, sa) == -95 && last_out == 0);
+            CHECK(XIOCTL(render, DRM_IOCTL_SET_CLIENT_CAP, sa) == -13 && last_out == 0);
+        }
+    printf("GET_CAP/SET_CLIENT_CAP: monotonic 1, PRIME 0, syncobj 0, KMS caps -EOPNOTSUPP (reply copied after the error); "
+           "SET_CLIENT_CAP every cap -EOPNOTSUPP on primary files of a non-modeset driver, -EACCES on its render minor PASS\n");
 
     /* GEM objects, handles, mmap offsets. */
     uint32_t h1 = create(primary, 4096), h2 = create(primary, 5000);
@@ -458,6 +536,24 @@ static void hang_path(void)
            (unsigned long long)(waited / 1000000ull));
 }
 
+static void io_fault_path(void)
+{
+    CHECK(ciuki_test_io_outside() == -5); /* no entry frame: error, no trap */
+    CHECK(!linuxdrm_bind(&ciuki_test_module,
+                        &(struct linuxdrm_owner){.size = sizeof(struct linuxdrm_owner)}, &dev));
+    struct linuxdrm_file *f;
+    CHECK(!linuxdrm_open(dev, 60, 0, &f));
+    (void)create(f, 4096);
+    CHECK(linuxdrm_call(ciuki_test_io_fault, f) == -5);
+    struct linuxdrm_stats st = stats();
+    CHECK(!st.bugs && !st.hangs && st.quarantined == 1 && linuxdrm_quarantined(dev));
+    CHECK(!ciuki_test_io_after && ciuki_test_objects == 1 && strstr(st.last_bug, "pci_config_read"));
+    CHECK(linuxdrm_poll(dev) == -5 && linuxdrm_close(f) == -5 && linuxdrm_unbind(dev) == -16);
+    unsigned passed, failed;
+    CHECK(!ciuki_run_kunit(&passed, &failed) && passed == 19);
+    puts("I/O fault: non-panicking EIO unwind, no continued driver access, locks released, backing retained PASS");
+}
+
 int main(int argc, char **argv)
 {
     const char *mode = argc > 1 ? argv[1] : "main";
@@ -472,15 +568,72 @@ int main(int argc, char **argv)
      * clock to a jiffy before the existing exact 10 s hang measurement. */
     clock_ns=(clock_ns+999999)/1000000*1000000;
     puts("layer callbacks: queued/active scans, sync cancellation, no-rearm shutdown, device lifetime PASS");
+    /* fx-patwc: the modules' arch_phys_wc_add/del reach the platform; del
+     * forwards only handles >= 1 (Linux: 0 and errors do nothing). */
+    CHECK(linuxdrm_phys_wc_add(0xa0000000u, 64u << 20) == 1002 && linuxdrm_phys_wc_add(0xa0100000u, 4096) == -28);
+    linuxdrm_phys_wc_del(0); linuxdrm_phys_wc_del(-28);
+    CHECK(wc_adds == 2 && wc_dels == 0);
+    linuxdrm_phys_wc_del(1002);
+    CHECK(wc_dels == 1 && wc_deleted == 1002);
+    puts("layer arch_phys_wc_add/del (fx-patwc): forwarded, 0 and errors not deleted PASS");
+    /* fx-radeonops row 4: linuxdrm_stolen_memory forwards the range, records
+     * the class or the reason, and accepts only a 0 answer. */
+    stolen_answer = 0; stolen_reason = "e820_reserved";
+    CHECK(linuxdrm_stolen_memory("radeon", 0x0c000000u, 64u << 20) == 0 && stolen_calls == 1 &&
+          stolen_base == 0x0c000000u && stolen_bytes == (64u << 20) &&
+          !strcmp(last_log, "[linuxdrm] stolen memory accepted module=radeon base=0xc000000 bytes=67108864 "
+                            "class=e820_reserved"));
+    stolen_answer = -13; stolen_reason = "e820_ram";
+    CHECK(linuxdrm_stolen_memory("nouveau", 0x1c000000u, 32u << 20) == -13 && stolen_calls == 2 &&
+          !strcmp(last_log, "[linuxdrm] stolen memory refused module=nouveau base=0x1c000000 bytes=33554432 "
+                            "reason=e820_ram error=-13"));
+    stolen_answer = 1; stolen_reason = NULL;
+    CHECK(linuxdrm_stolen_memory(NULL, 0x0c000000u, 4096) == -22 && stolen_calls == 3 &&
+          !strcmp(last_log, "[linuxdrm] stolen memory refused module=? base=0xc000000 bytes=4096 "
+                            "reason=unknown error=-22"));
+    puts("layer stolen memory (fx-radeonops row 4): range forwarded, class/reason recorded, positive answers "
+         "refused -EINVAL PASS");
     if (!strcmp(mode, "main")) {
+        int dmi_result = ciuki_dmi_tests();
+        if (dmi_result) fprintf(stderr, "DMI fixture failed at line %d\n", -dmi_result);
+        CHECK(!dmi_result);
+        int acpi_result = ciuki_acpi_tests();
+        if (acpi_result) fprintf(stderr, "ACPI services failed at line %d\n", -acpi_result);
+        CHECK(!acpi_result);
+        puts("layer ACPI (fx-intelops): firmware memremap, notifier chain order/stop/queue bound PASS");
+        acpi_result = ciuki_acpi_node_tests();
+        if (acpi_result) fprintf(stderr, "ACPI device nodes failed at line %d\n", -acpi_result);
+        CHECK(!acpi_result);
+        puts("layer ACPI nodes (fx-intelops round 2): AcpiWalkNamespace order/depth/terminate/refusals, acpi_device ids "
+             "and LNXVIDEO, PCI companions (_STA scoring, root-bus _HID, behind a bridge), video_detect.c video/native, "
+             "_DSM and WMI evaluation with relocation PASS");
+        int bl_result = ciuki_backlight_tests();
+        if (bl_result) fprintf(stderr, "backlight class failed at line %d\n", -bl_result);
+        CHECK(!bl_result);
+        puts("layer backlight class (fx-intelops round 2, addendum 2): register/notifier/get_by_name/get_by_type, first "
+             "device published, requests applied at the owner's deferred work (newest wins, held binding waits, no held "
+             "mutex), range answer, force_update report, unregister publishes the next, refused publication, "
+             "quarantine -EIO, release of module leftovers PASS");
         upstream_suites();
         bind_refusals();
         generic_device();
         devm_device();
+    } else if (!strcmp(mode, "acpi-none")) {
+        int r = ciuki_acpi_none_tests();
+        if (r) fprintf(stderr, "ACPI acpi-none failed at line %d\n", -r);
+        CHECK(!r);
+        puts("layer ACPI nodes never settled: empty namespace recorded once, video_detect.c vendor then native PASS");
+    } else if (!strcmp(mode, "acpi-quirk")) {
+        int r = ciuki_acpi_quirk_tests();
+        if (r) fprintf(stderr, "ACPI acpi-quirk failed at line %d\n", -r);
+        CHECK(!r);
+        puts("layer ACPI video_detect.c DMI quirk (force vendor) over ACPI video and Windows 8 PASS");
     } else if (!strcmp(mode, "bug")) {
         bug_path();
     } else if (!strcmp(mode, "hang")) {
         hang_path();
+    } else if (!strcmp(mode, "iofault")) {
+        io_fault_path();
     } else {
         fprintf(stderr, "unknown mode %s\n", mode);
         return 2;

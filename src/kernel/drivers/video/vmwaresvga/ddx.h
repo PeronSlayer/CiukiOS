@@ -67,10 +67,26 @@ enum vmsvga_ddx_fifo {
     VMSVGA_DDX_FIFO_3D,         /* lent to the 3D owner (vmw_port_create .. vmw_port_destroy) */
 };
 
-/* What the owner did, for the measurement and the boot record. */
+/* What the owner did, for the measurement and the boot record. resynced:
+ * releases whose FIFO the first legacy sync left not empty (PATCHES.md
+ * item 12). */
 struct vmsvga_ddx_cost {
     uint32_t windows, window_failures, cursor_images, updates, moves, shows;
-    uint32_t lends, reclaims;
+    uint32_t lends, reclaims, resynced;
+};
+
+/* fx-vmsvga: the first port call since the last start that failed with an
+ * error that reaches the device (not -EOPNOTSUPP, -EINVAL or -EBUSY), so the
+ * owner's record names the failing operation, the port's latched fault and
+ * the FIFO registers of the last release. */
+struct vmsvga_ddx_failure {
+    const char *op;            /* NULL: none since start; else "fifo_reclaim", "fifo_release",
+                                * "cursor_colors", "cursor_image", "cursor_move", "cursor_show",
+                                * "damage", "update_all", "attach", "leave" */
+    const char *fault;         /* vmware_port_fault after the call (NULL: none latched) */
+    int error;                 /* the port's negative errno */
+    uint32_t count;            /* such failures since start */
+    struct vmware_drain drain; /* the last vmware_port_fifo_release's drain at that moment */
 };
 
 struct vmsvga_ddx {
@@ -92,6 +108,8 @@ struct vmsvga_ddx {
     int (*fifo_returned)(void *);
     void *fifo_ctx;
     struct vmsvga_ddx_cost cost;
+    struct vmsvga_ddx_failure failure; /* cleared by vmsvga_ddx_start */
+    struct vmware_drain resync;        /* the last release that needed more than one sync */
     uint8_t source[512], mask[512];
 };
 /* The SVGA II id of upstream VMwareDeviceMatch the kernel driver owns

@@ -35,7 +35,21 @@ def audit_code(path,m):
         if re.search(r'%(?:xmm|ymm|zmm|mm)[0-9]+',ins[2]):bad.append(line)
     assert not bad,'SSE/MMX audit: '+str(bad[:8])
 
-OPTIONAL_WEAK={'reg_open_root','reg_get_binary','reg_close_root'}
+def repository_path(path):
+    """ROOT-relative POSIX path of a file under the checkout, else the path as given."""
+    for candidate in (Path(os.path.normpath(os.path.abspath(path))),Path(path).resolve()):
+        if candidate.is_relative_to(ROOT):return candidate.relative_to(ROOT).as_posix()
+    return str(path)
+
+# apps/control/driver_pack.c (fx-ndis rounds 33-34): the Configuration Manager parser and the LE VxD check are linked
+# into the Control Panel only; a program built without them (the registry service) records LogConfig sections and VxD
+# drivers unchecked, and the kernel checks them again.
+OPTIONAL_WEAK={'reg_open_root','reg_get_binary','reg_close_root',
+               'ndis_cm_requirements_init','ndis_cm_config_begin','ndis_cm_config_line','ndis_isa_root_identity',
+               'ndis_isa_device_key','vxd_check','ndis_exports','ndis_export_find',
+               # fx-restoreframe: the compositor's restore-frame record asks desktop.c for the time outside its
+               # frames; LOGON links the compositor without desktop.c, and both calls are guarded (compositor.c).
+               'desk_restore_outside_collect','desk_restore_outside_line'}
 def inspect(path):
     b=path.read_bytes();h=struct.unpack_from('<16sHHIIIIIHHHHHH',b)
     assert h[0][:9]==b'\x7fELF\x01\x01\x01\x00\x00' and h[1]==2 and h[2]==3 and h[3]==1 and h[7]==0 and h[8]==52,'ELF32/i386 static ABI'
@@ -61,7 +75,10 @@ def inspect(path):
     sections=run([readelf,'--sections',path]);assert not re.search(r'\b(?:DYNAMIC|DYNSYM)\b',sections)
     audit_code(path,m)
     size=run([m['tools']['llvm-size']['path'],path]);print(size.strip())
-    return {'sha256':hashlib.sha256(b).hexdigest(),'file_bytes':len(b),'size_output':size.strip(),'load_memory_bytes':sum(z-a for a,z in loads)}
+    # The evidence names the ELF by its repository-relative path, so build-manifest.json
+    # carries no build-host directory (fx-relaudit round 2).
+    size=size.strip().replace(str(path),repository_path(path))
+    return {'sha256':hashlib.sha256(b).hexdigest(),'file_bytes':len(b),'size_output':size,'load_memory_bytes':sum(z-a for a,z in loads)}
 
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--self-test',action='store_true');args=parser.parse_args()

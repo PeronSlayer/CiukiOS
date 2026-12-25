@@ -1348,20 +1348,174 @@ static void benchmark(void) {
  * pixel formats and device gamma ramps. USER's value-only queries are the
  * weak seams of the host model; they answer only while a case enables them. */
 #include <w32/pixelformat.h>
-static DWORD q3_display[3], q3_mode[3];
+static DWORD q3_display[3], q3_mode[3], q3_masks[3];
 static int q3_display_on, q3_mode_on;
+void drm_rank_extent(unsigned width, unsigned height);
+void drm_rank_extent(unsigned width, unsigned height) {
+  q3_display_on = width && height;
+  q3_display[0] = width; q3_display[1] = height; q3_display[2] = 32;
+}
 BOOL W32API w32_user_display_caps(DWORD *out) {
   if (!q3_display_on)
     return 0;
   memcpy(out, q3_display, sizeof(q3_display));
   return 1;
 }
+BOOL W32API w32_user_display_format(DWORD *out) {
+  if (!w32_user_display_caps(out))
+    return 0;
+  memcpy(out + 3, q3_masks, sizeof(q3_masks));
+  return 1;
+}
+/* fx-hltrain: USER's mode query is never made under GDI's lock (USER's
+ * order is USER -> GDI: Half-Life's ChoosePixelFormat deadlocked with the
+ * launcher's animation thread on the trial machine). */
+extern int gdi_lock_held(void);
+static unsigned q3_mode_queries, q3_mode_queries_locked;
 BOOL W32API w32_user_display_mode(DWORD *out) {
+  q3_mode_queries++;
+  if (gdi_lock_held())
+    q3_mode_queries_locked++;
   if (!q3_mode_on)
     return 0;
   if (out)
     memcpy(out, q3_mode, sizeof(q3_mode));
   return 1;
+}
+/* fx-hltrain: the queries USER registers with GDI (w32_gdi_user_display)
+ * answer in place of a lookup through the loader. */
+static unsigned hltrain_registered_calls;
+static BOOL W32API hltrain_registered_format(DWORD *out) {
+  hltrain_registered_calls++;
+  out[0] = 800, out[1] = 600, out[2] = 16, out[3] = 0xf800, out[4] = 0x7e0, out[5] = 0x1f;
+  return 1;
+}
+static BOOL W32API hltrain_registered_caps(DWORD *out) {
+  hltrain_registered_calls++;
+  out[0] = 800, out[1] = 600, out[2] = 16;
+  return 1;
+}
+static void demoshield(unsigned depth, int rgb565) {
+  /* Runtime USER never calls w32_gdi_set_desktop. The old state test did,
+   * hiding CreateDC(DISPLAY)'s rejection of a normal application. */
+  q3_display_on = 1;
+  q3_display[0] = 1024, q3_display[1] = 768, q3_display[2] = depth;
+  q3_masks[0] = depth == 16 ? (rgb565 ? 0xf800 : 0x7c00) : 0xff0000;
+  q3_masks[1] = depth == 16 ? (rgb565 ? 0x7e0 : 0x3e0) : 0xff00;
+  q3_masks[2] = depth == 16 ? 0x1f : 0xff;
+  static const WCHAR display_w[] = {'D','I','S','P','L','A','Y',0};
+  extern HDC W32API w32_gdi_display_dc(void);
+  extern DWORD W32API SetLayout(HDC, DWORD);
+  for (unsigned api = 0; api < 6; api++) {
+    HDC display = api == 0 ? CreateDCA("DISPLAY", 0, 0, 0)
+        : api == 1 ? CreateDCW(display_w, 0, 0, 0)
+        : api == 2 ? CreateDCA("\\\\.\\DISPLAY1", "\\\\.\\DISPLAY1", 0, 0)
+        : api == 3 ? CreateICA("DISPLAY", 0, 0, 0)
+        : api == 4 ? CreateICW(display_w, 0, 0, 0) : w32_gdi_display_dc();
+    assert(display);
+    assert(GetObjectType(display) == 3); /* OBJ_DC, never OBJ_MEMDC */
+    assert(GetDeviceCaps(display, 8) == 1024 && GetDeviceCaps(display, 10) == 768);
+    assert(GetDeviceCaps(display, 12) == (int)depth);
+    RECT box;
+    assert(GetClipBox(display, &box) == SIMPLEREGION);
+    assert(box.left == 0 && box.top == 0 && box.right == 1024 && box.bottom == 768);
+    assert(PtVisible(display, 500, 300) && !PtVisible(display, 1024, 300));
+    int saved = SaveDC(display);
+    assert(saved && IntersectClipRect(display, 10, 20, 700, 500) == SIMPLEREGION);
+    assert(GetClipBox(display, &box) == SIMPLEREGION);
+    assert(box.left == 10 && box.top == 20 && box.right == 700 && box.bottom == 500);
+    assert(RestoreDC(display, saved));
+    assert(GetClipBox(display, &box) == SIMPLEREGION && box.right == 1024 && box.bottom == 768);
+    saved = SaveDC(display);
+    assert(saved && ExcludeClipRect(display, 0, 0, 10, 768) == SIMPLEREGION);
+    assert(GetClipBox(display, &box) == SIMPLEREGION && box.left == 10 && box.right == 1024);
+    assert(!PtVisible(display, 5, 300) && PtVisible(display, 500, 300));
+    assert(RestoreDC(display, saved));
+    assert(SetLayout(display, 1) == 0);
+    POINT p = {0, 0};
+    assert(LPtoDP(display, &p, 1) && p.x == 1023 && p.y == 0);
+    assert(GetClipBox(display, &box) == SIMPLEREGION && box.left == 0 && box.right == 1024);
+    assert(SetLayout(display, 0) == 1);
+    HDC memory = CreateCompatibleDC(display);
+    HBITMAP canvas = CreateCompatibleBitmap(display, 4, 2);
+    HBITMAP mono = CreateCompatibleBitmap(memory, 4, 2);
+    BITMAP bm;
+    assert(memory && canvas && mono);
+    assert(GetObjectType(memory) == 10);
+    assert(GetClipBox(memory, &box) == SIMPLEREGION && box.right == 1 && box.bottom == 1);
+    HGDIOBJ original = GetCurrentObject(display, 7);
+    assert(!SelectObject(display, canvas) && GetCurrentObject(display, 7) == original);
+    assert(GetObjectA(canvas, sizeof(bm), &bm) && bm.bmBitsPixel == depth);
+    assert(GetObjectA(mono, sizeof(bm), &bm) && bm.bmBitsPixel == 1);
+    HBITMAP empty = CreateCompatibleBitmap(display, 0, 8);
+    assert(empty && GetObjectA(empty, sizeof(bm), &bm));
+    assert(bm.bmWidth == 1 && bm.bmHeight == 1 && bm.bmBitsPixel == 1 && DeleteObject(empty));
+    HGDIOBJ old = SelectObject(memory, canvas);
+    assert(old);
+    if (depth == 16) {
+      /* Intermediate green distinguishes 5:5:5 from 5:6:5; saturated
+       * primaries round-trip identically through either layout. */
+      uint16_t raw[8] = {0};
+      extern LONG W32API GetBitmapBits(HBITMAP, LONG, void *);
+      SetPixel(memory, 0, 0, RGB(0,128,0));
+      assert(GetPixel(memory, 0, 0) == RGB(0,rgb565 ? 130 : 132,0));
+      assert(GetBitmapBits(canvas, sizeof(raw), raw) == sizeof(raw));
+      assert(raw[0] == (rgb565 ? 0x400 : 0x200));
+      HBITMAP copy = CreateCompatibleBitmap(memory, 4, 2);
+      assert(copy && SelectObject(memory, copy) == canvas);
+      SetPixel(memory, 0, 0, RGB(0,128,0));
+      assert(GetBitmapBits(copy, sizeof(raw), raw) == sizeof(raw));
+      assert(raw[0] == (rgb565 ? 0x400 : 0x200));
+      assert(SelectObject(memory, canvas) == copy && DeleteObject(copy));
+      /* Refresh after a mode switch even inside GetDeviceCaps' cache
+       * interval. Already-created bitmaps retain their original format. */
+      q3_masks[0] = rgb565 ? 0x7c00 : 0xf800;
+      q3_masks[1] = rgb565 ? 0x3e0 : 0x7e0;
+      copy = CreateCompatibleBitmap(display, 4, 2);
+      assert(copy && SelectObject(memory, copy) == canvas);
+      SetPixel(memory, 0, 0, RGB(0,128,0));
+      assert(GetBitmapBits(copy, sizeof(raw), raw) == sizeof(raw));
+      assert(raw[0] == (rgb565 ? 0x200 : 0x400));
+      assert(SelectObject(memory, canvas) == copy && DeleteObject(copy));
+      q3_masks[0] = rgb565 ? 0xf800 : 0x7c00;
+      q3_masks[1] = rgb565 ? 0x7e0 : 0x3e0;
+    }
+    struct {
+      BITMAPINFOHEADER header;
+      RGBQUAD colors[2];
+    } info = {{40, 4, 2, 1, 8, BI_RGB, 8, 0, 0, 2, 0},
+              {{0,0,255,0}, {0,255,0,0}}};
+    uint8_t bits[8] = {0,1,0,1, 1,0,1,0};
+    HBITMAP image = CreateDIBitmap(display, &info.header, CBM_INIT, bits,
+                                   (BITMAPINFO *)&info, DIB_RGB_COLORS);
+    assert(image && GetObjectA(image, sizeof(bm), &bm) && bm.bmBitsPixel == depth);
+    HDC image_dc = CreateCompatibleDC(display);
+    assert(image_dc);
+    HGDIOBJ image_old = SelectObject(image_dc, image);
+    assert(image_old && BitBlt(memory, 0, 0, 4, 2, image_dc, 0, 0, SRCCOPY));
+    assert(GetPixel(memory, 0, 0) == RGB(0,255,0) && GetPixel(memory, 1, 0) == RGB(255,0,0));
+    assert(SelectObject(image_dc, image_old) == image);
+    assert(DeleteObject(image) && DeleteDC(image_dc));
+    assert(StretchDIBits(memory, 0, 0, 4, 2, 0, 0, 4, 2, bits,
+                         (BITMAPINFO *)&info, DIB_RGB_COLORS, SRCCOPY) == 2);
+    uint32_t pixels[8] = {0};
+    struct w32_dib surface = test_dib(pixels, 4, 2, 32, 0, 1);
+    HDC window = dc_for(&surface);
+    assert(BitBlt(window, 0, 0, 4, 2, memory, 0, 0, SRCCOPY));
+    for (unsigned i = 0; i < 8; i++)
+      assert(pixels[i] == ((i % 4 + i / 4) % 2 ? 0xff0000u : 0x00ff00u));
+    assert(SelectObject(memory, old) == canvas);
+    assert(DeleteObject(canvas) && DeleteObject(mono));
+    assert(DeleteDC(memory) && DeleteDC(display) && DeleteDC(window));
+    test_reset();
+  }
+  /* Refusal is recoverable and leaves no object behind. */
+  test_fail_after = 0;
+  assert(!CreateDCA("DISPLAY", 0, 0, 0));
+  test_fail_after = -1;
+  test_reset();
+  q3_display_on = 0;
+  puts("PASS demoshield DISPLAY DC without desktop DIB, compatible canvas and exact indexed pixels, A/W/device name and OOM");
 }
 static void quake3(void) {
   /* Screen DC of GetDC(NULL) is a memory DC: before the fix it reported its
@@ -1447,19 +1601,21 @@ static void quake3(void) {
    * PFD_GENERIC_FORMAT, depth of at least 15 bits (Quake III GLW_ChoosePFD
    * keeps them and takes format 9 for its 32/24/8 request). */
   PIXELFORMATDESCRIPTOR pfd;
-  assert(DescribePixelFormat(window, 0, 0, NULL) == 10);
-  assert(DescribePixelFormat(window, -1, 0, NULL) == 10);
-  assert(DescribePixelFormat(window, 11, 1, NULL) == 10);
+  /* fx-intelops round 6 (R5-2): 11-16 are the single-buffered twins of 5-10. */
+  assert(DescribePixelFormat(window, 0, 0, NULL) == 16);
+  assert(DescribePixelFormat(window, -1, 0, NULL) == 16);
+  assert(DescribePixelFormat(window, 17, 1, NULL) == 16);
   assert(DescribePixelFormat(0, 0, 0, NULL) == 0);
   assert(DescribePixelFormat(window, 0, 40, &pfd) == 0);
-  assert(DescribePixelFormat(window, 11, 40, &pfd) == 0);
-  assert(DescribePixelFormat(window, 1, 40, &pfd) == 10);
-  for (int n = 1; n <= 10; n++) {
-    assert(DescribePixelFormat(window, n, 40, &pfd) == 10);
+  assert(DescribePixelFormat(window, 17, 40, &pfd) == 0);
+  assert(DescribePixelFormat(window, 1, 40, &pfd) == 16);
+  for (int n = 1; n <= 16; n++) {
+    int m = n > 10 ? n - 6 : n;
+    assert(DescribePixelFormat(window, n, 40, &pfd) == 16);
     assert(!(pfd.dwFlags & PFD_GENERIC_FORMAT) && pfd.iPixelType == PFD_TYPE_RGBA);
     assert(pfd.cDepthBits >= 15 && (pfd.dwFlags & PFD_SUPPORT_OPENGL));
-    assert(!!(pfd.dwFlags & PFD_DOUBLEBUFFER) == (n != 3 && n != 4));
-    assert(pfd.cColorBits == (n & 1 ? 32 : 16) && pfd.cStencilBits == (n >= 7 ? 8 : 0));
+    assert(!!(pfd.dwFlags & PFD_DOUBLEBUFFER) == (n != 3 && n != 4 && n <= 10));
+    assert(pfd.cColorBits == (n & 1 ? 32 : 16) && pfd.cStencilBits == (m >= 7 ? 8 : 0));
   }
   PIXELFORMATDESCRIPTOR want = {.nSize = 40, .nVersion = 1, .iPixelType = PFD_TYPE_RGBA,
                                 .dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER,
@@ -1488,9 +1644,30 @@ static void quake3(void) {
   assert(w32_gdi_gamma_presenter(0) == 0);
   assert(!GetDeviceGammaRamp(screen, ramp) && !SetDeviceGammaRamp(screen, set));
   q3_mode_on = 0;
+  assert(q3_mode_queries >= 4 && !q3_mode_queries_locked);
+  {
+    extern void W32API w32_gdi_user_display(BOOL(W32API *)(DWORD *), BOOL(W32API *)(DWORD *));
+    extern HDC W32API w32_gdi_display_dc(void);
+    HDC display = w32_gdi_display_dc();
+    BITMAP info;
+    q3_display_on = 1;
+    q3_display[0] = 1024, q3_display[1] = 768, q3_display[2] = 32;
+    HBITMAP before = CreateCompatibleBitmap(display, 4, 4);
+    assert(before && GetObjectA(before, sizeof(info), &info) && info.bmBitsPixel == 32);
+    w32_gdi_user_display(hltrain_registered_caps, hltrain_registered_format);
+    HBITMAP registered = CreateCompatibleBitmap(display, 4, 4);
+    assert(registered && GetObjectA(registered, sizeof(info), &info) && info.bmBitsPixel == 16 && hltrain_registered_calls);
+    w32_gdi_user_display(0, 0);
+    HBITMAP after = CreateCompatibleBitmap(display, 4, 4);
+    assert(after && GetObjectA(after, sizeof(info), &info) && info.bmBitsPixel == 32);
+    assert(DeleteObject(before) && DeleteObject(registered) && DeleteObject(after));
+    q3_display_on = 0;
+  }
   DeleteDC(window);
   DeleteDC(screen);
   puts("PASS quake3 display caps, driver pixel formats, device gamma ramps");
+  puts("PASS fx-hltrain GDI: ChoosePixelFormat, DescribePixelFormat and the device gamma ramps ask USER for the full-screen mode before GDI's lock; "
+       "the display queries USER registers answer without a loader lookup");
 }
 extern HGDIOBJ W32API CreateMetaFileA(const char *);
 extern HGDIOBJ W32API CloseMetaFile(HDC);
@@ -1502,6 +1679,8 @@ static int W32API enum_play(HDC dc,HGDIOBJ *handles,const void *record,int count
   (*(unsigned *)user)++;
   return PlayMetaFileRecord(dc,handles,record,(unsigned)count);
 }
+/* fx-intelops round 6 (lead decision R5-2): drm_rank_test.c. */
+extern void drm_rank(void);
 extern HGDIOBJ W32API SetEnhMetaFileBits(DWORD, const uint8_t *);
 extern HGDIOBJ W32API SetMetaFileBitsEx(DWORD, const uint8_t *);
 extern BOOL W32API PlayMetaFile(HDC, HGDIOBJ);
@@ -1799,9 +1978,12 @@ static void legacy_dib(void) {
   puts("PASS fx-os-dib GDI CORE/RLE independent pixels, DDB and pattern input, truncated streams atomic and OOM");
 }
 #include "layout_test.inc"
+#include "resident_test.inc"
 int main(int argc, char **argv) {
   assert(argc >= 2);
-  if (!strcmp(argv[1], "rtl-layout"))
+  if (!strcmp(argv[1], "resident"))
+    resident_gdi_test();
+  else if (!strcmp(argv[1], "rtl-layout"))
     rtl_layout();
   else if (!strcmp(argv[1], "rle-skips"))
     rle_review(0);
@@ -1839,6 +2021,16 @@ int main(int argc, char **argv) {
     faults();
   else if (!strcmp(argv[1], "quake3"))
     quake3();
+  else if (!strcmp(argv[1], "drm-rank"))
+    drm_rank();
+  else if (!strcmp(argv[1], "demoshield"))
+    demoshield(32, 0);
+  else if (!strcmp(argv[1], "demoshield-16"))
+    demoshield(16, 0);
+  else if (!strcmp(argv[1], "demoshield-565"))
+    demoshield(16, 1);
+  else if (!strcmp(argv[1], "demoshield-8"))
+    demoshield(8, 0);
   else if (!strcmp(argv[1], "text")) {
     assert(argc == 3);
     text(argv[2]);

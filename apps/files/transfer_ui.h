@@ -5,6 +5,7 @@
 #include "transfer.h"
 #include "../libdeskui/deskui.h"
 #include "../../sdk/sysroot-overlay/include/ciuki/intl.h"   /* D_() */
+#include "../../sdk/sysroot-overlay/include/ciuki/sizefmt.h"   /* Windows StrFormatByteSize */
 #include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -24,6 +25,12 @@ static inline void fm_progress_animation(struct du_ui *ui)
     if (folder) { du_icon_blit(&ui->canvas,x,y,folder,16,DU_ICON_NORMAL); du_icon_blit(&ui->canvas,x+width,y,folder,16,DU_ICON_NORMAL); }
     int offset=(int)((ui->now/50000000ull)%20u)*(width-32)/19;
     if (paper) du_icon_blit(&ui->canvas,x+16+offset,y,paper,16,DU_ICON_NORMAL);
+}
+/* Sizes in the progress text as Windows prints them (StrFormatByteSize: "12,3 MB"); the exact byte count
+ * appears only in Properties, grouped (fx-winunits2). */
+static inline void fm_progress_size(char *out, size_t n, uint64_t bytes)
+{
+    ciuki_format_size_as(out,n,bytes,D_("files", N_("%llu bytes")));
 }
 static inline void fm_progress_dialog(struct du_ui *ui, int id, enum fm_job_kind kind,
     const char *destination, struct transfer_view *v, uint64_t started_at)
@@ -49,13 +56,18 @@ static inline void fm_progress_dialog(struct du_ui *ui, int id, enum fm_job_kind
     if (kind==FM_PROPERTIES) snprintf(text,sizeof(text),D_("files", N_("Counting: %.200s\n%llu files, %llu folders")),name,(unsigned long long)v->files,(unsigned long long)v->folders);
     else if (kind==FM_DELETE) snprintf(text,sizeof(text),v->counting ? D_("files", N_("Counting: %.70s\nFrom: %.70s\nItems: %u of %u\nElapsed: %llu s")) : D_("files", N_("Deleting: %.70s\nFrom: %.70s\nItems: %u of %u\nElapsed: %llu s")),name,v->source,v->items,v->count,(unsigned long long)(v->elapsed/1000000000ull));
     else {
-        char rate[100];
+        char rate[100], done[32], total[32], file_done[32], file_total[32], speed[32];
         snprintf(rate,sizeof(rate),"%s",D_("files", N_("Rate: calculating...   Remaining: calculating...")));
-        if (v->rate) snprintf(rate,sizeof(rate),D_("files", N_("Rate: %llu KB/s   Remaining: %llu s")),(unsigned long long)(v->rate/1024),(unsigned long long)((v->total>v->bytes ? v->total-v->bytes : 0)/v->rate));
-        const char *format=v->counting ? D_("files", N_("Counting: %.65s\nFrom: %.65s\nTo: %.65s\nBytes: %llu of %llu (%u%%)\nFile: %llu of %llu bytes\nItems: %u of %u   Elapsed: %llu s\n%s")) :
-            kind==FM_COPY ? D_("files", N_("Copying: %.65s\nFrom: %.65s\nTo: %.65s\nBytes: %llu of %llu (%u%%)\nFile: %llu of %llu bytes\nItems: %u of %u   Elapsed: %llu s\n%s")) :
-            D_("files", N_("Moving: %.65s\nFrom: %.65s\nTo: %.65s\nBytes: %llu of %llu (%u%%)\nFile: %llu of %llu bytes\nItems: %u of %u   Elapsed: %llu s\n%s"));
-        snprintf(text,sizeof(text),format,name,v->source,v->target,(unsigned long long)v->bytes,(unsigned long long)v->total,percent,(unsigned long long)v->file_bytes,(unsigned long long)v->file_total,v->items,v->count,(unsigned long long)(v->elapsed/1000000000ull),rate);
+        if (v->rate) {
+            fm_progress_size(speed,sizeof(speed),v->rate);
+            snprintf(rate,sizeof(rate),D_("files", N_("Rate: %s/s   Remaining: %llu s")),speed,(unsigned long long)((v->total>v->bytes ? v->total-v->bytes : 0)/v->rate));
+        }
+        fm_progress_size(done,sizeof(done),v->bytes); fm_progress_size(total,sizeof(total),v->total);
+        fm_progress_size(file_done,sizeof(file_done),v->file_bytes); fm_progress_size(file_total,sizeof(file_total),v->file_total);
+        const char *format=v->counting ? D_("files", N_("Counting: %.65s\nFrom: %.65s\nTo: %.65s\nProgress: %s of %s (%u%%)\nFile: %s of %s\nItems: %u of %u   Elapsed: %llu s\n%s")) :
+            kind==FM_COPY ? D_("files", N_("Copying: %.65s\nFrom: %.65s\nTo: %.65s\nProgress: %s of %s (%u%%)\nFile: %s of %s\nItems: %u of %u   Elapsed: %llu s\n%s")) :
+            D_("files", N_("Moving: %.65s\nFrom: %.65s\nTo: %.65s\nProgress: %s of %s (%u%%)\nFile: %s of %s\nItems: %u of %u   Elapsed: %llu s\n%s"));
+        snprintf(text,sizeof(text),format,name,v->source,v->target,done,total,percent,file_done,file_total,v->items,v->count,(unsigned long long)(v->elapsed/1000000000ull),rate);
     }
     unsigned value=kind==FM_DELETE ? v->items : percent, total=kind==FM_DELETE ? v->count : 100;
     if (kind==FM_COPY || kind==FM_MOVE) {
@@ -68,6 +80,40 @@ static inline void fm_progress_dialog(struct du_ui *ui, int id, enum fm_job_kind
         if (du_dialog_id(ui)==id) ui->dialog.on_draw=NULL;
         du_progress(ui,id,title,text,value,total);
     }
+}
+/* fx-extractprogress: the Extract All progress, in the copy dialog's layout. Windows XP's Extraction
+ * Wizard and SHFileOperation show a file name, a bar, the time remaining and Cancel
+ * (learn.microsoft.com IProgressDialog; SetLine line 3 is the time remaining). */
+static inline void fm_extract_progress_dialog(struct du_ui *ui,int id,const char *archive,const char *destination,
+    const char *file,unsigned files,unsigned total_files,uint64_t bytes,uint64_t total,uint64_t elapsed)
+{
+    const char *title=D_("files", N_("Extracting..."));
+    /* Static: UI-thread only, and on the stack they pushed the callers past the 4 KiB frame limit of the i686 build. */
+    static char text[DU_DIALOG_TEXT], animated[DU_DIALOG_TEXT], from[FM_PATH], to[FM_PATH];
+    char left[64], done[32], whole[32];
+    if (!total_files && !file[0]) {
+        du_progress(ui,id,title,D_("files", N_("\n\nPreparing the selected items...")),0,100);
+    } else {
+        snprintf(from,sizeof(from),"%s",archive); fm_display_path(from,from);
+        snprintf(to,sizeof(to),"%s",destination); fm_display_path(to,to);
+        unsigned percent=total ? (unsigned)((bytes>total ? total : bytes)*100/total) : 0;
+        if (percent==100) percent=99;   /* 100 % only when the worker has ended */
+        uint64_t seconds=elapsed/1000000000ull, rate=seconds&&bytes ? bytes/seconds : 0;
+        if (!rate || elapsed<2000000000ull) snprintf(left,sizeof(left),"%s",D_("files", N_("Time remaining: calculating...")));
+        else {
+            uint64_t remaining=(total>bytes ? total-bytes : 0)/rate;
+            if (remaining>=60) snprintf(left,sizeof(left),D_("files", N_("Time remaining: about %llu min %02llu s")),(unsigned long long)(remaining/60),(unsigned long long)(remaining%60));
+            else snprintf(left,sizeof(left),D_("files", N_("Time remaining: about %llu s")),(unsigned long long)remaining);
+        }
+        fm_progress_size(done,sizeof(done),bytes); fm_progress_size(whole,sizeof(whole),total);
+        snprintf(text,sizeof(text),D_("files", N_("Extracting: %.65s\nFrom: %.65s\nTo: %.65s\nProgress: %s of %s (%u%%)\nFiles: %u of %u   Elapsed: %llu s\n%s")),
+            file,from,to,done,whole,percent,files,total_files,(unsigned long long)seconds,left);
+        snprintf(animated,sizeof(animated),"\n\n%.*s",(int)sizeof(animated)-3,text);
+        du_progress(ui,id,title,animated,percent,100);
+    }
+    if (du_dialog_id(ui)!=id) return;
+    ui->dialog.on_draw=fm_progress_animation;
+    du_invalidate(ui,ui->dialog.box);
 }
 /* Explorer wording for errno values (Files and the desktop folder share it). */
 static inline const char *fm_error_reason(int error)
@@ -128,6 +174,12 @@ static inline int fm_job_report(const struct fm_job *j, char *title, size_t titl
         const char *source = j->depth ? j->frames[j->depth - 1].source : j->next ? j->sources[j->next - 1] : j->count ? j->sources[0] : "";
         fm_report_text(title, title_size, "%s", j->kind == FM_COPY ? D_("files", N_("Error Copying File or Folder")) : j->kind == FM_MOVE ? D_("files", N_("Error Moving File or Folder")) :
                  j->kind == FM_DELETE ? D_("files", N_("Error Deleting File or Folder")) : D_("files", N_("Error Reading File or Folder")));
+        if (j->subtree) {
+            /* Review r1 finding 2: name the item the user selected, not a link met inside it. */
+            const char *selected = j->depth ? j->frames[0].source : source;
+            fm_report_text(text, size, D_("files", N_("Cannot copy %s: The destination folder is a subfolder of the source folder.")), fm_basename(selected));
+            *icon = DU_DLG_ICON_ERROR; return 1;
+        }
         char done[96] = "";
         if (j->completed) fm_report_text(done, sizeof(done), D_("files", N_("\n\n%u of %u item(s) were completed before the error.")), j->completed, j->count);
         const char *cleanup = j->kind == FM_DELETE ? "" : j->cleanup_error ? D_("files", N_("\nAn incomplete .ciuki-copy file may remain on the destination.")) :

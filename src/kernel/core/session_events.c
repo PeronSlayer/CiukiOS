@@ -15,18 +15,21 @@
 #include <ciuki/uaddr.h>
 #include <ciuki/session_events.h>
 
-extern void net_input_changed(void) __attribute__((weak));
+/* fx-pollherd round 2: /dev/session's own poll head (ciuki/pollwait.h). */
+#include <ciuki/pollwait.h>
+static struct poll_head session_poll;
+struct poll_head *session_poll_head(void) { return &session_poll; }
 static uint32_t serials[SESSION_SOURCES];
 
 void session_event_signal(enum session_source source)
 {
     if ((unsigned)source >= SESSION_SOURCES) return;
     __atomic_add_fetch(&serials[source], 1u, __ATOMIC_RELEASE);
-    if (net_input_changed) net_input_changed();
+    if (net_poll_publish) net_poll_publish(&session_poll, POLLIN);
 }
 void session_event_recheck(void)
 {
-    if (net_input_changed) net_input_changed();
+    if (net_poll_publish) net_poll_publish(&session_poll, POLLIN);
 }
 void session_events_snapshot(struct ciuki_session_events *out)
 {

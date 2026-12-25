@@ -214,7 +214,7 @@ int desk_w32_console_fd(void)
  * console change read while the end-session poll looks for its event (or
  * the reverse) is kept for its own consumer. A closed channel counts as a
  * console change (re-enumerate) and as a session event (poll once). */
-static int watch_console_pending,watch_session_pending;
+static int watch_console_pending,watch_session_pending,watch_printconn_pending;   /* c20: W32C_WATCH_PRINTCONN */
 static void watch_drain(void)
 {
     int fd=console_watch;
@@ -222,12 +222,20 @@ static void watch_drain(void)
     for(unsigned i=0;i<64;i++){
         struct ciuki_message m;int n=ciuki_channel_recv(fd,&m,DONTWAIT);
         if(n<0 && (errno==EAGAIN || errno==EINTR))break;
-        if(n<=0){close(fd);console_watch=-1;watch_console_pending=watch_session_pending=1;return;}
+        if(n<=0){close(fd);console_watch=-1;watch_console_pending=watch_session_pending=watch_printconn_pending=1;return;}
         for(unsigned j=0;j<m.fd_count;j++)close(m.fds[j]);
         uint32_t magic=0;if(m.length==4)memcpy(&magic,m.data,4);
         if(magic==W32C_WATCH_MAGIC)watch_console_pending=1;
         else if(magic==W32C_WATCH_SESSION)watch_session_pending=1;
+        else if(magic==W32C_WATCH_PRINTCONN)watch_printconn_pending=1;
     }
+}
+/* fx-pointprint c20: a Win32 program's AddPrinterConnection waits for the desktop (printconn.c takes it). One answer per event;
+ * a lost channel counts as one (look once, the worker's slow safety look covers the rest). */
+int desk_w32_printconn_event(void)
+{
+    watch_drain();
+    int event=watch_printconn_pending;watch_printconn_pending=0;return event;
 }
 int desk_w32_console_ready(void)
 {
@@ -320,6 +328,14 @@ static struct launch_mailbox pending;
  * wait on the sleeping launch worker, and no origin inferred from focus. */
 static unsigned autoplay_inflight;
 static uint32_t autoplay_pids[CIUKI_PROCESS_MAX];
+/* fx-areafix item 2: every PE launch records its PID's origin
+ * (foreground_record) only once shell-launch has reported the PID, and the
+ * new program's transport may be accepted before that (trial boot 197: the
+ * self-test's own rtfm-edit.exe and Worms kept DESK_LAUNCH_SHELL and were
+ * taken for user sessions). Counted from the request to the record; a
+ * transport of a PID without a record waits while one is in flight
+ * (launch_pid_pending). AutoPlay keeps its stricter admission wait above. */
+static unsigned origin_inflight;
 static void autoplay_reap_origins(void)
 {
     /* PE children belong to the shell helper/broker, so their exits need not
@@ -346,17 +362,19 @@ static void autoplay_reap_origins(void)
  * process (client.c desk_fg_allowed). The launch worker learns the PID from
  * shell-launch; the frame thread reads the record when the program asks.
  * Round 3: a launch a program asked for while it could not set the
- * foreground itself (DESK_LAUNCH_NO_FOREGROUND) records nothing. */
-static struct { uint32_t pid; uint64_t ns; } foreground_pids[CIUKI_PROCESS_MAX];
+ * foreground itself (DESK_LAUNCH_NO_FOREGROUND) records no grant. Keep its
+ * origin separately, so a test/scheduled child remains identifiable. */
+static struct { uint32_t pid; uint64_t ns; unsigned origin; } foreground_pids[CIUKI_PROCESS_MAX];
 static unsigned foreground_next;
 static pthread_mutex_t foreground_lock=PTHREAD_MUTEX_INITIALIZER;
 static void foreground_record(uint32_t pid,unsigned origin,int foreground)
 {
-    if (!pid || origin==DESK_LAUNCH_SCHEDULE || !foreground) return;
-    uint64_t now=clock_ns();
+    if (!pid) return;
+    uint64_t now=origin!=DESK_LAUNCH_SCHEDULE && foreground ? clock_ns() : 0;
     pthread_mutex_lock(&foreground_lock);
     unsigned slot=foreground_next++%CIUKI_PROCESS_MAX;
     foreground_pids[slot].pid=pid; foreground_pids[slot].ns=now;
+    foreground_pids[slot].origin=origin;
     pthread_mutex_unlock(&foreground_lock);
 }
 static uint64_t launch_pid_granted(struct desktop *d,uint32_t pid)
@@ -369,13 +387,41 @@ static uint64_t launch_pid_granted(struct desktop *d,uint32_t pid)
     pthread_mutex_unlock(&foreground_lock);
     return newest;
 }
+static int launch_pid_recorded(uint32_t pid)
+{
+    int found=0;
+    pthread_mutex_lock(&foreground_lock);
+    for (unsigned i=0;pid && !found && i<CIUKI_PROCESS_MAX;i++) found=foreground_pids[i].pid==pid;
+    pthread_mutex_unlock(&foreground_lock);
+    for (unsigned i=0;pid && !found && i<CIUKI_PROCESS_MAX;i++) found=__atomic_load_n(&autoplay_pids[i],__ATOMIC_ACQUIRE)==pid;
+    return found;
+}
+/* fx-areafix item 2: 1 while `pid`'s launch origin may still be published:
+ * an AutoPlay launch is in flight, or another origin-recording launch is and
+ * the PID has no record yet. A record written before the in-flight count
+ * drops is seen here, so a transport resolves as soon as its own launch has
+ * reported, and an unrelated one (no record) once no launch is in flight. */
+static int launch_pid_pending(struct desktop *d,uint32_t pid)
+{
+    (void)d;
+    if (__atomic_load_n(&autoplay_inflight,__ATOMIC_ACQUIRE)) return 1;
+    if (!__atomic_load_n(&origin_inflight,__ATOMIC_ACQUIRE)) return 0;
+    return !launch_pid_recorded(pid);
+}
 static unsigned launch_pid_origin(struct desktop *d,uint32_t pid)
 {
     (void)d;
-    if (!pid) return __atomic_load_n(&autoplay_inflight,__ATOMIC_ACQUIRE);
+    if (!pid) return __atomic_load_n(&autoplay_inflight,__ATOMIC_ACQUIRE)+__atomic_load_n(&origin_inflight,__ATOMIC_ACQUIRE);
+    unsigned origin=DESK_LAUNCH_SHELL;
+    pthread_mutex_lock(&foreground_lock);
+    for (unsigned i=0;i<CIUKI_PROCESS_MAX;i++)
+        if (foreground_pids[i].pid==pid) origin=foreground_pids[i].origin;
+    pthread_mutex_unlock(&foreground_lock);
     for (unsigned i=0;i<CIUKI_PROCESS_MAX;i++)
         if (__atomic_load_n(&autoplay_pids[i],__ATOMIC_ACQUIRE)==pid) return DESK_LAUNCH_AUTOPLAY;
-    return DESK_LAUNCH_SHELL;
+    /* AutoPlay's live set is retired by launch_origin_reap; keep its
+     * existing lifetime instead of resurrecting it from the grant table. */
+    return origin==DESK_LAUNCH_AUTOPLAY ? DESK_LAUNCH_SHELL : origin;
 }
 static int launch_execute(enum desk_w32_kind kind,const struct desk_launch_record *r,int wait,unsigned origin,int foreground)
 {
@@ -456,7 +502,7 @@ static int launch_execute(enum desk_w32_kind kind,const struct desk_launch_recor
     }
     if (result>0 && origin_slot<CIUKI_PROCESS_MAX)
         __atomic_store_n(&autoplay_pids[origin_slot],(uint32_t)result,__ATOMIC_RELEASE);
-    if (result>0 && kind==DESK_W32_PE) foreground_record((uint32_t)result,origin,foreground);
+    if (result>0) foreground_record((uint32_t)result,origin,foreground);
     if(result>0 && pair[0]>=0){
         pending.ready=1;pending.fd=pair[0];pending.pid=result;pending.kind=kind;pending.show=r->show;
         pending.origin=origin;pending.foreground=foreground;
@@ -480,13 +526,14 @@ int desk_w32_launch_origin(enum desk_w32_kind kind,const struct desk_launch_reco
     int foreground=!(origin&DESK_LAUNCH_NO_FOREGROUND);
     origin&=~DESK_LAUNCH_NO_FOREGROUND;
     if (origin==DESK_LAUNCH_AUTOPLAY) __atomic_add_fetch(&autoplay_inflight,1,__ATOMIC_RELEASE);
+    if (kind==DESK_W32_PE) __atomic_add_fetch(&origin_inflight,1,__ATOMIC_RELEASE);   /* fx-areafix item 2 */
     __atomic_add_fetch(&launch_inflight,1,__ATOMIC_RELEASE);
     int result=launch_execute(kind,r,0,origin,foreground);
     __atomic_sub_fetch(&launch_inflight,1,__ATOMIC_RELEASE);
-    if (origin==DESK_LAUNCH_AUTOPLAY) {
-        __atomic_sub_fetch(&autoplay_inflight,1,__ATOMIC_RELEASE);
-        if (owner) desk_wake(owner);
-    }
+    if (kind==DESK_W32_PE) __atomic_sub_fetch(&origin_inflight,1,__ATOMIC_RELEASE);
+    if (origin==DESK_LAUNCH_AUTOPLAY) __atomic_sub_fetch(&autoplay_inflight,1,__ATOMIC_RELEASE);
+    /* a transport waiting for this origin (launch_origin_pending) resolves on the next turn */
+    if ((origin==DESK_LAUNCH_AUTOPLAY || kind==DESK_W32_PE) && owner) desk_wake(owner);
     return result;
 }
 int desk_w32_launch_wait(enum desk_w32_kind kind,const struct desk_launch_record *r)
@@ -1315,7 +1362,7 @@ int desk_w32_start(struct desktop *d)
 {
     struct w32r_service a;uint32_t e=service(1,1,&a);
     if(e || !a.result){fprintf(stderr,"[win32] desktop endpoint unavailable error=%u\n",e ? e : 1062);return -EAGAIN;}
-    owner=d;d->launch_pid_origin=launch_pid_origin;d->launch_pid_granted=launch_pid_granted;
+    owner=d;d->launch_pid_origin=launch_pid_origin;d->launch_pid_granted=launch_pid_granted;d->launch_pid_pending=launch_pid_pending;
     role_server=d->logon_session;
     restart.secured=role_server?1u:0u;journal_started_ms=clock_ns()/1000000;   /* fx-instacc round 2 */
     restart.launch_image=restart_launch_image;   /* fx-instacc round 4 (finding 4): the bound image */
@@ -1391,12 +1438,16 @@ void desk_w32_poll(struct desktop *d)
     for(unsigned k=0;accept_now && !__atomic_load_n(&autoplay_inflight,__ATOMIC_ACQUIRE) && k<DESK_CLIENTS;k++){
         if(service(3,1,&a) || !a.result)break;
         accepted++;
-        int i=desk_add_client(d,(int)a.endpoint);
+        struct ciuki_w32_native_identity identity={0};
+        struct w32r_service query={.version=1,.size=sizeof(query),.operation=0x200,
+            .action=W32_SVC_NATIVE_IDENTITY,.service=1,.pid=a.pid,.endpoint=(uint32_t)(uintptr_t)&identity};
+        int native=!desk_w32_record(&query,sizeof(query)) && !query.error && query.result;
+        int i=desk_w32_accept_client(d,a.pid,(int)a.endpoint,native?&identity:NULL);
         if(i<0)close((int)a.endpoint);else {
             struct desk_client *c=&d->clients[i];
-            c->pid=a.pid; c->awaiting_frame=1; c->launch_feedback_remote=1; c->w32_client=1;
             c->launch_origin=launch_pid_origin(d,a.pid);
-            c->launch_origin_pending=!!launch_pid_origin(d,0);
+            c->fg_grant_ns=launch_pid_granted(d,a.pid);
+            c->launch_origin_pending=launch_pid_pending(d,a.pid);
             c->launched_ns=now;
         }
     }
@@ -1430,6 +1481,7 @@ void desk_w32_poll(struct desktop *d)
             else{
                 d->clients[i].pid=(uint32_t)complete.pid;d->clients[i].awaiting_frame=1;
                 d->clients[i].launch_origin=complete.origin;
+                d->clients[i].fg_grant_ns=launch_pid_granted(d,(uint32_t)complete.pid);
                 snprintf(d->clients[i].application,sizeof(d->clients[i].application),"%s",complete.title);
                 /* fx-notify: the module the desktop launched names this sender. */
                 const char *module=complete.record.target, *slash=strrchr(module,'\\'), *fwd=strrchr(module,'/');

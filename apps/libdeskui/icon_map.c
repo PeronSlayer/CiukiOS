@@ -88,6 +88,11 @@ const struct du_icon_map du_icon_map[] = {
     {"tool:cleanup", "tango-disk-cleanup"},
     {"tool:convert", "tango-drive-converter"},
     {"tool:backup", "tango-backup"},
+    /* fx-startcollect: Collect logs for CiukiOS, the seeded System Tools shortcut to
+     * /Programs/hwreport --collect: its own picture, never Hardware Report's, and not
+     * package-x-generic, which the Drivers applet shows (fx-iconaudit census). It saves
+     * one ZIP where the tester chooses: Tango's Save As. */
+    {"tool:collect-logs", "document-save-as"},
 
     /* Start menu */
     {"menu:*", "application-x-executable"},
@@ -257,6 +262,7 @@ const struct du_icon_map du_icon_map[] = {
     {"type:.chr", "font-x-generic"},
     {"type:.img", "media-floppy"}, {"type:.ima", "media-floppy"}, {"type:.vfd", "media-floppy"},
     {"type:.dsk", "media-floppy"}, {"type:.iso", "media-optical"}, {"type:.cue", "media-optical"},
+    {"type:.cup", "system-software-update"},   /* fx-updatedist: a CiukiOS update package, CiukiOS Update's own picture */
     {"type:.vhd", "drive-harddisk"}, {"type:.qcow2", "drive-harddisk"},
     {"type:.doc", "x-office-document"}, {"type:.rtf", "x-office-document"}, {"type:.wri", "x-office-document"},
     {"type:.odt", "x-office-document"}, {"type:.pdf", "x-office-document"}, {"type:.ps", "x-office-document"},
@@ -308,6 +314,7 @@ const struct du_icon_map du_icon_map[] = {
     {"device:floppy", "media-floppy"},
     {"device:cdrom", "drive-optical"},
     {"device:flash", "media-flash"},
+    {"device:pccard", "media-flash"},     /* fx-cardbus: PC Card sockets and cards (no Tango PC Card icon) */
     {"device:keyboard", "input-keyboard"},
     {"device:mouse", "input-mouse"},
     {"device:joystick", "input-gaming"},
@@ -469,6 +476,11 @@ const char *du_icon_disk_tool(const char *arguments, char *object, size_t size)
     memcpy(object + 5, at, n);
     object[5 + n] = 0;
     return exact(object) ? object : NULL;
+}
+
+const char *du_icon_collect_logs(const char *native, const char *arguments)
+{
+    return native && arguments && !strcmp(native, "/Programs/hwreport") && !strcmp(arguments, "--collect") ? "tool:collect-logs" : NULL;
 }
 
 const struct du_icon *du_icon_for(const char *object, unsigned size)

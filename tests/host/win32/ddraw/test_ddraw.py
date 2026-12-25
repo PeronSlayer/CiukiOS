@@ -126,6 +126,13 @@ def is5_extract(cab, wanted, root):
         written.append(wanted[key])
     return written
 
+def one_image_flags(source):
+    """ddraw.dll and gdi32.dll each define the MSVC float marker _fltused (ddraw/d3dbridge.c since fx-d3dquery
+    round 2, 9fefc6aa5; gdi32/path.c): separate images in production. These replays link both into one EXE, so
+    gdi32's definition is renamed; compiler references to _fltused resolve to ddraw's (fx-integfix11)."""
+    return ['-D_fltused=gdi32_replay_fltused'] if Path(source).parent.name == 'gdi32' else []
+
+
 class DirectDrawTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -148,6 +155,7 @@ class DirectDrawTests(unittest.TestCase):
     def test_com_classes_initialization_and_lifetime(self):self.execute('com')
     def test_public_direct3d_bridge_and_stateblock_identity(self):self.execute('public-bridge')
     def test_private_provider_resource_bridge(self):self.execute('provider-resources')
+    def test_direct3d_process_records(self):self.execute('direct3d-records')  # fx-d3dctx
     def test_private_provider_inflight_lifetime_and_detach_wait(self):self.execute('provider-concurrency')
     def test_factory_direct3d_families(self):self.execute('d3d-families')
     def test_creation_interface_surface_parent_and_release_order(self):self.execute('surface-parents')
@@ -183,6 +191,19 @@ class DirectDrawTests(unittest.TestCase):
         out=self.execute('window-caps')
         self.assertIn('PASS fx-d3dsav authored DDCAPS2_CANRENDERWINDOWED',out)
         self.assertEqual(len(re.findall(r'^GLCAPS ',out,re.M)),7)
+    def test_authored_caps_once_per_generation(self):
+        # fx-d3dbeta (lead decision 2 of 2026-12-19): one capability probe per process, display
+        # generation and depth; opengl32's record answers without a probe; transient refusals
+        # and a generation change during the probe keep nothing.
+        out=self.execute('window-caps-generation')
+        self.assertIn('PASS fx-d3dbeta authored DDCAPS2_CANRENDERWINDOWED once per process',out)
+        self.assertEqual(len(re.findall(r'^GLCAPS-GENERATION ',out,re.M)),18)
+    def test_authored_adapter_identity(self):
+        # fx-d3d89 round 2 item 3: the display adapter's PCI ids and name (opengl32
+        # gl_adapter_query, the kernel's display record), the generic name without it.
+        out=self.execute('adapter-identity')
+        self.assertIn('PASS fx-d3d89 authored GetDeviceIdentifier',out)
+        self.assertEqual(len(re.findall(r'^ADAPTER ',out,re.M)),5)
     def test_direct3d_decided_at_queryinterface(self):
         # fx-wormsdd: a 2D session (Worms Armageddon's DirectX2D.dll sequence) never reaches Wine's
         # DirectDraw; QueryInterface(IID_IDirect3D*) on a pristine object hands it over.
@@ -220,6 +241,7 @@ class DirectDrawTests(unittest.TestCase):
         out=self.execute('damage')
         self.assertIn('PASS fx-scperf primary damage',out)
         self.assertIn('PASS fx-scperf frame without the DirectDraw lock',out)
+    def test_resident_primary_driver(self):self.execute('resident')
     def test_pacing_on_the_kernel_grid(self):
         # fx-scperf round 2: ddraw's slot grid is the kernel FRAME's own
         # (cvp_present_deadline, from the completion tick), so no FRAME call
@@ -233,6 +255,14 @@ class DirectDrawTests(unittest.TestCase):
         out=self.execute('worker')
         self.assertIn('PASS fx-wormsmatch pacing worker:',out)
         self.assertIn('TRACE fx-wormsmatch pacing worker, nothing to present for 10 s:',out)
+    def test_waiting_calls_wait_for_the_workers_windowed_present(self):
+        # fx-d3dsav2d: acc-d3dsav-d3d7-2d (chain20) got DDERR_SURFACEBUSY from a DDBLT_WAIT Blt
+        # of the windowed primary while the pacing worker presented it; Microsoft's Blt/Lock
+        # documentation: WAIT waits for a busy bitbltter, DONOTWAIT answers DDERR_WASSTILLDRAWING.
+        out=self.execute('busy-wait')
+        self.assertIn('PASS fx-d3dsav2d windowed primary during the worker',out)
+        self.assertIn('source Blt DDBLT_WAIT during the worker\'s present: hr=00000000 waited=1',out)
+        self.assertIn('reentrant Blt DDBLT_WAIT from the presenting thread: hr=887601ae',out)
     def test_process_exit_detach_never_calls_application_iunknown(self):self.execute('exit-private')
     def test_process_termination_detach_touches_no_state(self):self.execute('exit-terminate')
     def test_windowed_and_555_shims(self):self.execute('shims')
@@ -322,7 +352,7 @@ class DirectDrawTests(unittest.TestCase):
             objects = []
             for i, source in enumerate(sources):
                 obj = out/f'{i}.obj'
-                subprocess.run(['clang', *gdi32.FLAGS, '-ffunction-sections', '-fdata-sections',
+                subprocess.run(['clang', *gdi32.FLAGS, '-ffunction-sections', '-fdata-sections', *one_image_flags(source),
                                 '-I'+str(ROOT/'sdk/win32/include'), '-I'+str(ROOT/'src/kernel/include'),
                                 '-c', str(source), '-o', str(obj)], check=True)
                 objects.append(str(obj))
@@ -364,7 +394,7 @@ class DirectDrawTests(unittest.TestCase):
         objects=[]
         for i,source in enumerate(sources):
             obj=out/f'{i}.obj'
-            subprocess.run(['clang',*gdi32.FLAGS,'-ffunction-sections','-fdata-sections',
+            subprocess.run(['clang',*gdi32.FLAGS,'-ffunction-sections','-fdata-sections',*one_image_flags(source),
                             '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
                             '-c',str(source),'-o',str(obj)],check=True)
             objects.append(str(obj))

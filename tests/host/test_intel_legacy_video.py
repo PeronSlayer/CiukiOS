@@ -26,7 +26,8 @@ class IntelLegacyTests(unittest.TestCase):
         folder=ROOT/'build/host'
         folder.mkdir(parents=True,exist_ok=True)
         sources=['tests/host/intel_legacy_video_test.c','src/kernel/drivers/video/native.c',
-                 'src/kernel/drivers/video/i810/driver.c','src/kernel/drivers/video/i740/driver.c',
+                 'src/kernel/drivers/video/i810/driver.c','src/kernel/drivers/video/i810/gtt_region.c',
+                 'src/kernel/drivers/video/i740/driver.c',
                  'src/kernel/drivers/video/registry.c','src/kernel/drivers/video/swdib.c']
         with tempfile.TemporaryDirectory(prefix='intel-legacy-',dir=folder) as tmp:
             binary=Path(tmp)/'test'
@@ -41,7 +42,7 @@ class IntelLegacyTests(unittest.TestCase):
                    'cancel','dead','submitted','cursor-fault','slow','legacy-marker','own-marker',
                    'read-marker','commit-marker','close-marker','short-marker','readonly-marker']
             for chip in ['i810','i740']:
-                for case in cases+(['reservation','ring-refusal','gtt-visible-refusal','gtt-alias-refusal','fence-refusal','master-refusal','full-gtt-refusal','beyond-aperture-refusal','alloc-refusal','pin-refusal','aperture-refusal','aperture32','firmware-ring-free','restore-refusal','lease-loss','vblank'] if chip=='i810' else []):
+                for case in cases+(['reservation','ring-refusal','gtt-visible-refusal','gtt-alias-refusal','fence-refusal','master-refusal','full-gtt-refusal','beyond-aperture-refusal','alloc-refusal','pin-refusal','aperture-refusal','aperture32','firmware-ring-free','restore-refusal','lease-loss','vblank','resident'] if chip=='i810' else []):
                     with self.subTest(chip=chip,case=case):
                         subprocess.run([str(binary),chip,case],check=True)
 

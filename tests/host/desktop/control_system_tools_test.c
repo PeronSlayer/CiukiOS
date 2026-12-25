@@ -1,6 +1,7 @@
 /* G30 Control Panel: Device Manager actions, Add New Hardware, System Properties Performance and
  * Hardware Profiles tabs, driven through the production widgets with synthetic input.
  * SPDX-License-Identifier: MIT */
+#include "present_stub.h"
 #include "control.h"
 #include "acc_test.h"
 #include "device_fixture.h"
@@ -56,6 +57,24 @@ static int settings_load(void *c, char *s, size_t cap, size_t *n)
 
 static struct du_widget *find(enum du_kind k, const char *label)
 { for (unsigned i = 0; i < ui.count; i++) if (ui.widgets[i].kind == k && !strcmp(ui.widgets[i].text, label)) return &ui.widgets[i]; return NULL; }
+static int wrapped_label(const char *text)
+{
+    /* hw_lines may wrap a sentence across successive label widgets. Check
+     * the complete copy, independently of the current font's line breaks. */
+    for (unsigned i = 0; i < ui.count; i++) {
+        const char *rest = text;
+        for (unsigned j = i; j < ui.count && *rest; j++) {
+            const struct du_widget *w = &ui.widgets[j];
+            if (w->kind != DU_LABEL || !w->text[0]) break;
+            size_t n = strlen(w->text);
+            if (strncmp(rest, w->text, n)) break;
+            rest += n;
+            if (!*rest) return 1;
+            if (*rest++ != ' ') break;
+        }
+    }
+    return 0;
+}
 static struct du_widget *kind(enum du_kind k)
 { for (unsigned i = 0; i < ui.count; i++) if (ui.widgets[i].kind == k) return &ui.widgets[i]; return NULL; }
 static void click_at(const char *label, int line)
@@ -168,7 +187,10 @@ static void add_hardware(void)
     assert(cp_page_index("addhw") == CP_ADDHW);
     cp_open(&app, CP_ADDHW); assert(find(DU_LABEL, "Add New Hardware Wizard") && find(DU_BUTTON, "< Back")->disabled);
     render("g30-addhw-welcome");
-    click("Next >"); assert(find(DU_LABEL, "Do you want Windows to search for your new hardware?") && find(DU_RADIO, "&Yes (Recommended)")->value);
+    /* upd13c: the wizard explains the actual driver search. */
+    click("Next >"); assert(find(DU_LABEL, "Do you want CiukiOS to search for your new hardware?") &&
+        wrapped_label("When you click Next, the system looks for devices that have no working driver. This can take a moment.") &&
+        find(DU_RADIO, "&Yes (Recommended)")->value);
     render("g30-addhw-search");
     click("Next >"); assert(app.aw_searching && kind(DU_PROGRESS) && find(DU_BUTTON, "Next >")->disabled); render("g30-addhw-searching");
     for (unsigned i = 0; i < 5; i++) du_tick(&ui, ui.now + 150000001ull);
@@ -234,8 +256,22 @@ static void performance(void)
     assert(find(DU_LABEL, "Changes to these settings take effect after restarting the computer."));
     render("g30-performance");
     click("File System..."); assert(ui.dialog.kind != DU_DLG_NONE && ui.dialog.sheet); render("g30-performance-filesystem");
+    struct du_event cache_tab={.id=ui.dialog.items[3].id,.type=DU_EV_SELECT,.index=1};
+    ui.dialog.items[3].active=1;
+    ui.dialog.changed(&ui,&cache_tab,ui.dialog.sheet_ctx);
+    assert(!ui.dialog.items[8].hidden && ui.dialog.items[9].hidden && ui.dialog.items[4].hidden);
+    render("g30-performance-removable");
+    ui.dialog.items[8].value=1;
+    ui.dialog.items[3].active=2;
+    cache_tab.index=2; ui.dialog.changed(&ui,&cache_tab,ui.dialog.sheet_ctx);
+    assert(ui.dialog.items[8].hidden && !ui.dialog.items[9].hidden);
+    render("g30-performance-troubleshooting");
+    ui.dialog.items[9].value=1;
+    ui.dialog.items[3].active=0;
+    cache_tab.index=0; ui.dialog.changed(&ui,&cache_tab,ui.dialog.sheet_ctx);
+    assert(ui.dialog.items[8].hidden && ui.dialog.items[9].hidden && !ui.dialog.items[4].hidden);
     ui.dialog.items[4].value = 0; ui.dialog.items[5].value = 1; ui.dialog.items[7].value = 0;
-    assert(ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx) == 0 && perf_saved.role == 1 && !perf_saved.read_ahead);
+    assert(ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx) == 0 && perf_saved.role == 1 && !perf_saved.read_ahead && perf_saved.disable_write_behind && perf_saved.removable_write_behind);
     at_tap(&ui, DU_KEY_ESC);
     click("Graphics..."); render("g30-performance-graphics"); ui.dialog.items[4].value = 0;
     assert(ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx) == 0 && !perf_saved.graphics);
@@ -484,6 +520,31 @@ static void reboot_state(void)
     assert(!hp_copy(&hp,0,"Docked")); n=hp_save(&hp,file,sizeof(file)); assert(n>0);
     strcpy(sample.boot_options,"hwprofile=1"); attach(CP_DEVICES); assert(app.hp.active==1);
 }
+static unsigned live_controls;
+static int live_control(void *ctx,const struct ciuki_device_record *d,int enabled)
+{ (void)ctx;assert(d->class_id==CIUKI_DEVICE_NETWORK);assert(enabled==(live_controls==1));live_controls++;return -EINPROGRESS; }
+static int installed_files(void *ctx,const struct ndp_device *d,struct ndp_manifest *m)
+{ (void)ctx;(void)d;memset(m,0,sizeof(*m));m->file_count=2;strcpy(m->files[0].name,"synthetic.inf");strcpy(m->files[1].name,"mini.sys");return 0; }
+static void ndis_controls(void)
+{
+    device_fixture(&sample);reset_file();attach(CP_DEVICES);
+    app.host.pack_control=live_control;app.host.pack_details=installed_files;live_controls=0;
+    select_device(7);click("Driver files...");assert(strstr(ui.dialog.text,"synthetic.inf") && strstr(ui.dialog.text,"mini.sys"));
+    at_tap(&ui,DU_KEY_ESC);assert(!du_dialog_id(&ui));
+    select_device(7);click("Disable");dialog_button(0);
+    assert(live_controls==1 && strstr(ui.dialog.text,"Driver change requested") && !strstr(ui.dialog.text,"Restart the computer"));
+    at_tap(&ui,DU_KEY_ESC);select_device(7);click("Enable");
+    assert(live_controls==2 && strstr(ui.dialog.text,"Driver change requested"));at_tap(&ui,DU_KEY_ESC);
+    /* A previous-boot skip has no disabled hardware-profile entry. The
+     * problem state must still offer the user's explicit retry. */
+    for(unsigned i=0;i<app.devices.count;i++) if(app.devices.devices[i].class_id==CIUKI_DEVICE_NETWORK)
+        app.devices.devices[i].state=CIUKI_DEVICE_QUARANTINED;
+    live_controls=1;select_device(7);click("Driver files...");
+    assert(strstr(ui.dialog.text,"mini.sys"));at_tap(&ui,DU_KEY_ESC);assert(!du_dialog_id(&ui));
+    select_device(7);click("Enable");
+    assert(live_controls==2 && strstr(ui.dialog.text,"Driver change requested"));at_tap(&ui,DU_KEY_ESC);
+    free(app.pack);app.pack=NULL;cp_detach(&app);
+}
 int main(int argc, char **argv)
 {
     assert(argc == 2); renders = argv[1];
@@ -491,7 +552,7 @@ int main(int argc, char **argv)
     device_actions(); update_driver(); add_hardware(); add_hardware_more(); performance(); profiles(); reboot_state(); display_acceleration(); web_properties(); hibernate_properties();
     device_fixture(&sample);reset_file();attach(CP_SYSTEM);
     render("g30-disk-management");click("Disk Management...");assert(disk_launches==1);
-    cp_detach(&app);
+    cp_detach(&app);ndis_controls();
     puts("PASS G30 control: device actions, update driver, Add New Hardware, Performance and Hardware Profiles");
     return 0;
 }

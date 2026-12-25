@@ -87,39 +87,47 @@ static int counter(struct ciuki_w32_counter *a) {
  * III (Sys_Milliseconds) and the WinMM mixer pass issue it many times per
  * frame. The value is the counter's at the last tick boundary:
  * ticks * W32_PIT_DIVISOR * 1000 / W32_PIT_HZ, never above the W32_COUNTER
- * value (QueryPerformanceCounter) and less than one tick behind it. The page
- * is written with IRQs off on this uniprocessor kernel; a reader interrupted
- * between its loads sees a new sequence and retries. Sequence 0 (no tick
- * published yet) and the host models without the page keep the call. */
+ * value (QueryPerformanceCounter) and less than one tick behind it.
+ * fx-safedisc round 6: the page has Windows XP's layout (abi.h struct
+ * ciuki_w32_kuser) and GetTickCount reads it as Windows does: TickCount at
+ * 0x320, a KSYSTEM_TIME read high1, low, high2 and taken when the two high
+ * parts agree (Wine 10.0 kernelbase/sync.c GetTickCount64), converted with
+ * TickCountMultiplier and a shift right by 24 (Geoff Chappell,
+ * "KUSER_SHARED_DATA"). The kernel publishes the millisecond count with the
+ * multiplier 1 << 24, so the conversion returns it unchanged, and code that
+ * reads TickCountLow or TickCount with the multiplier gets the same value.
+ * A page not yet published (multiplier 0), a value that keeps changing
+ * under the reader and the host models without the page keep the call. */
 #ifdef W32_HOST_MODEL
-const volatile struct ciuki_w32_shared *k32_shared_page __attribute__((weak));
+const volatile uint8_t *k32_shared_page __attribute__((weak));
 #define K32_SHARED k32_shared_page
 #else
-#define K32_SHARED                                                             \
-  ((const volatile struct ciuki_w32_shared *)(uintptr_t)CIUKI_W32_SHARED)
+#define K32_SHARED ((const volatile uint8_t *)(uintptr_t)CIUKI_W32_SHARED)
 #endif
-static int shared_ticks(uint64_t *ticks) {
-  const volatile struct ciuki_w32_shared *s = K32_SHARED;
-  if (!s)
+static int shared_ticks(DWORD *ms) {
+  const volatile uint8_t *base = K32_SHARED;
+  if (!base)
+    return 0;
+  const volatile struct ciuki_w32_kuser *k = (const volatile struct ciuki_w32_kuser *)base;
+  uint32_t multiplier = k->tick_count_multiplier;
+  if (!multiplier)
     return 0;
   for (unsigned tries = 0; tries < 16; tries++) {
-    uint32_t sequence = s->sequence;
+    int32_t high = k->tick_count.high1;
     __asm__ volatile("" ::: "memory");
-    uint32_t low = s->interrupt_lo, high = s->interrupt_hi;
+    uint32_t low = k->tick_count.low;
     __asm__ volatile("" ::: "memory");
-    if (!sequence)
-      return 0;
-    if (!(sequence & 1) && s->sequence == sequence) {
-      *ticks = (((uint64_t)high << 32) | low) / 10000u;
+    if (high == k->tick_count.high2) {
+      *ms = (DWORD)((((uint64_t)low * multiplier) >> 24) + (((uint64_t)(uint32_t)high * multiplier) << 8));
       return 1;
     }
   }
   return 0;
 }
 DWORD W32API GetTickCount(void) {
-  uint64_t ticks;
-  if (shared_ticks(&ticks))
-    return (DWORD)(ticks * W32_PIT_DIVISOR * 1000u / W32_PIT_HZ);
+  DWORD ms;
+  if (shared_ticks(&ms))
+    return ms;
   struct ciuki_w32_counter a;
   if (!counter(&a))
     return 0;
@@ -224,63 +232,26 @@ void W32API GetLocalTime(SYSTEMTIME *s) {
     SetLastError(last);
   FileTimeToSystemTime(&f, s);
 }
-static void k32_wide(WCHAR *out, const char *in) {
-  unsigned i = 0;
-  for (; in && in[i] && i < 31; i++)
-    out[i] = (uint8_t)in[i];
-  out[i] = 0;
-}
-/* TIME_ZONE_INFORMATION transition: wDay is the week (5 = last), wDayOfWeek
- * the weekday, local wall time of the change (Microsoft,
- * TIME_ZONE_INFORMATION). POSIX Mm.w.d maps one to one; a time past 24:00
- * (Egypt's "M10.5.4/24") is written as 23:59:59.999, as Windows does. */
-static SYSTEMTIME k32_when(const struct tzr_when *w) {
-  SYSTEMTIME s = {0, 0, 0, 0, 0, 0, 0, 0};
-  if (w->kind != TZR_DATE_M)
-    return s;
-  int32_t sec = w->seconds;
-  s.month = w->month;
-  s.weekday = w->wday;
-  s.day = w->week;
-  if (sec < 0)
-    sec = 0;
-  if (sec >= 86400) {
-    s.hour = 23; s.minute = 59; s.second = 59; s.milliseconds = 999;
-  } else {
-    s.hour = (uint16_t)(sec / 3600);
-    s.minute = (uint16_t)(sec / 60 % 60);
-    s.second = (uint16_t)(sec % 60);
-  }
-  return s;
-}
+/* fx-w32user: the record itself is built by tzinfo.inc, which ntdll's
+ * SystemCurrentTimeZoneInformation (class 44) shares. */
+#include "tzinfo.inc"
 DWORD W32API GetTimeZoneInformation(TIME_ZONE_INFORMATION *t) {
   if (!t) {
     SetLastError(87);
     return ~0u;
   }
-  w32_fill(t, 0, sizeof(*t));
   struct ciuki_time_zone z;
   struct tzr r;
   DWORD last = GetLastError();
   if (!k32_zone(&z, CIUKI_TIME_GET) || !tzr_parse(z.rule, &r)) {
     SetLastError(last);
-    k32_wide(t->standard_name, "Coordinated Universal Time");
+    tzi_utc(t);
     return 0;
   }
   static volatile ULONG once;
   if (!__atomic_exchange_n(&once, 1, __ATOMIC_RELAXED))
     w32_diag("load", "kernel32.dll", z.zone[0] ? z.zone : z.rule);
-  int index = ciuki_tz_find(z.zone);
-  const struct ciuki_tz_zone *row = index >= 0 ? &ciuki_tz_zones[index] : 0;
-  t->bias = -z.standard_minutes;
-  k32_wide(t->standard_name, row ? row->standard : z.standard_name);
-  k32_wide(t->daylight_name, row && row->daylight[0] ? row->daylight : z.daylight_name[0] ? z.daylight_name : (row ? row->standard : z.standard_name));
-  if (!r.has_dst || !(z.flags & CIUKI_TIME_AUTO_DST))
-    return 0; /* TIME_ZONE_ID_UNKNOWN: no daylight time is applied */
-  t->daylight_bias = -(r.dst_offset - r.std_offset) / 60;
-  t->daylight_date = k32_when(&r.start);
-  t->standard_date = k32_when(&r.end);
-  return (z.flags & CIUKI_TIME_DAYLIGHT) ? 2 : 1;
+  return tzi_fill(&z, &r, t);
 }
 /* Microsoft TIME_ZONE_INFORMATION: transition wall clocks use the bias of
  * the phase BEFORE the change. Work in milliseconds so even the sum of
@@ -533,7 +504,7 @@ BOOL W32API SetTimeZoneInformation(const TIME_ZONE_INFORMATION *z) {
         z->bias + z->standard_bias != -r.std_offset / 60)
       continue;
     if (has_dst) {
-      SYSTEMTIME start = k32_when(&r.start), end = k32_when(&r.end);
+      SYSTEMTIME start = tzi_when(&r.start), end = tzi_when(&r.end);
       if (!r.has_dst || z->daylight_bias + z->bias != -r.dst_offset / 60 ||
           !k32_time_equal(&z->daylight_date, &start) || !k32_time_equal(&z->standard_date, &end))
         continue;

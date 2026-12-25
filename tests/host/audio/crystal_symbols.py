@@ -5,7 +5,8 @@ import re
 import runpy
 import subprocess
 import sys
-from symbol_namespace import defined_symbols
+from symbol_namespace import (defined_symbols, foreign_hits, foreign_objects, foreign_roots,
+                              own_object_filter)
 out = Path(sys.argv[1])
 root = Path(__file__).resolve().parents[3]
 recipe = runpy.run_path(str(root / 'src/kernel/drivers/crystal/build.py'))
@@ -28,11 +29,11 @@ assert not {k: v for k, v in own.items() if len(v) > 1}
 assert all(name.startswith(('crystal', 'snd_cs46xx_', 'cs46xx_')) for name in own), sorted(own)
 # Include every available compiled library/object in both host and kernel
 # outputs; an empty canonical output does not count as a kernel link pass.
-linked = [p for base in (out, out.parent / 'f0/obj') for pattern in ('*.o', '*.a')
-          for p in base.rglob(pattern)]
-linked = [p for p in linked if not p.name.startswith('crystal_')]
-others, skipped = defined_symbols(linked, foreign=True)
-assert not (own.keys() & others.keys()), sorted(own.keys() & others.keys())
+linked = foreign_objects(foreign_roots(root, out),
+                         is_own=own_object_filter('crystal', [p.stem for p in sources],
+                                                  extra_names=('crystal_test.o',)))
+others, skipped = foreign_hits(linked, own.keys())
+assert not others, {name: paths[:3] for name, paths in sorted(others.items())}
 undefined = set()
 for path in objects:
     for line in subprocess.check_output(['nm', '-u', str(path)], text=True).splitlines():

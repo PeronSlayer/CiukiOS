@@ -1,6 +1,6 @@
 # fx-winerecord: Wine upper set re-recorded and requalified (patches 0039, 0047, link maps)
 
-Directive `docs/directives/fx-winerecord.md`. Base `wt/beta-img53L` at `301c6f2cb`, worktree
+Directive `docs/directives/fx-winerecord.md` (in git history). Base `wt/beta-img53L` at `301c6f2cb`, worktree
 `wt/winerecord`, host work only, 2026-11-22. Method as fx-inst-ikernel item 6, fx-beta-dplay and
 fx-t31-ddraw: SDK and Win32 core built in the worktree, the upper set built twice identically,
 `record`, the H0 binding and H1 DllMain evidence rerun, `record-evidence`, the upstream conformance

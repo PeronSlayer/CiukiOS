@@ -28,7 +28,7 @@ static void region(struct dm_snapshot *s, struct dm_region r) { s->region[s->cou
 static int collect(struct dm_snapshot *s)
 {
     collects++; memset(s, 0, sizeof(*s));
-    s->disk[0].present = true; s->disk[0].id.sectors = 8388608u; strcpy(s->disk[0].id.model, "CIUKI TEST DISK");
+    s->disk[0].present = true; s->disk[0].id.sectors = 8388608u; memcpy(s->disk[0].id.model, "  A_B=C\001\n  \0HIDDEN_\002                    ", 40);
     strcpy(s->disk[0].id.serial, "SN1"); strcpy(s->disk[0].id.firmware, "1.0");
     struct dm_region used[3]; unsigned n = 0;
     used[n++] = (struct dm_region){.disk = 0, .number = 1, .filesystem = 32, .start = disk.c_start, .sectors = disk.c_sectors, .mounted = 1, .system = 1, .active = 1, .letter = 'C', .label = "CIUKIOS", .available = 500u << 20, .space_known = 1};
@@ -114,9 +114,27 @@ static int space(unsigned drive, uint64_t *total, uint64_t *free_bytes, uint32_t
     return 0;
 }
 static int serial(unsigned drive, uint32_t *s) { *s = drive == 2 ? 0x1234abcdu : 0; return 0; }
+static int image_mounted,image_error;
+static const char *image_expected="/Documents/disc image.iso";
+static int image(uint32_t op,struct ciuki_media_image *r)
+{
+    if (image_error) return image_error;
+    if (op==MEDIA_IMAGE_MOUNT) {
+        assert(!strcmp(r->path,image_expected));
+        if (image_mounted) return -EBUSY;
+        image_mounted=1; r->drive=4; r->generation=99; strcpy(r->label,"FIXTURE"); return 0;
+    }
+    if (op==MEDIA_IMAGE_LIST) {
+        if (!image_mounted || r->drive>4) return -ENOENT;
+        r->drive=4; r->generation=99; strcpy(r->label,"FIXTURE"); strcpy(r->path,"C:/Documents/disc image.iso"); return 0;
+    }
+    assert(op==MEDIA_SAFE_REMOVE && r->drive==4 && r->generation==99 && image_mounted);
+    image_mounted=0; return 0;
+}
 static const struct term_disk_ops fake_ops = {
     .collect = collect, .execute = execute, .resize = resize, .resize_status = resize_status, .administrator = 1,
     .scandisk = scandisk, .defrag = defrag, .generation = generation, .space = space, .serial = serial,
+    .image = image,
 };
 const struct term_disk_ops term_disk_native_ops = { .administrator = 0 };
 
@@ -142,6 +160,12 @@ static void has(const char *line, int expected, const char *const *parts)
 {
     char *out = run(line, expected);
     for (; *parts; parts++) if (!strstr(out, *parts)) { fprintf(stderr, "[%s] missing [%s] in (%zu bytes):\n%s\n", line, *parts, strlen(out), out); abort(); }
+    if(!strcmp(line,"DISKPART /S grow.txt")){
+        const char *first=strstr(out,"  A_B=C??");assert(first);
+        const char *second=strstr(first+9,"  A_B=C??");assert(second);
+        assert(!strstr(second+9,"  A_B=C??")); /* list and detail each convert */
+    }
+    assert(!strstr(out,"HIDDEN_")&&!strstr(out,"A B=C")&&!strstr(out,"A_B=C\001"));
     free(out);
 }
 #define HAS(line, expected, ...) has(line, expected, (const char *const[]){__VA_ARGS__, NULL})
@@ -173,8 +197,8 @@ static void diskpart(void)
 {
     reset_disk();
     /* Script file: the trial machine's end-to-end request (move D:'s start right, extend C:). */
-    file("/Documents/grow.txt", "rem grow C: into the space freed before D:\r\nlist disk\nselect volume d\nresize before=512\nselect volume C\nextend size=512\ndetail volume\nexit\n");
-    HAS("DISKPART /S grow.txt", 0, "Disk 0", "CIUKI TEST DISK", "4096 MB", "Volume 1 is the selected volume.",
+    file("/Documents/grow.txt", "rem grow C: into the space freed before D:\r\nlist disk\nselect disk 0\ndetail disk\nselect volume d\nresize before=512\nselect volume C\nextend size=512\ndetail volume\nexit\n");
+    HAS("DISKPART /S grow.txt", 0, "Disk 0", "  A_B=C??", "4096 MB", "Volume 1 is the selected volume.",
         "DiskPart successfully resized the volume.", "Volume 0 is the selected volume.", "C: is the system volume: the change is scheduled.",
         "Type REBOOT", "Resize request : scheduled at the next start", "System  : Yes");
     assert(disk.d_start == 2048 + 2560 * MB && disk.d_sectors == 1024 * MB);        /* D: moved 512 MB right, same size */
@@ -273,9 +297,9 @@ static void defrag_and_space(void)
     HAS("FSUTIL FSINFO DRIVES", -EINVAL, "Invalid parameter - FSINFO");
     /* fx-sshchk item 7: cmd's header (label, serial), size column with separators, summary */
     HAS("DIR /Documents", 0, " Volume in drive C is CIUKIOS\n Volume Serial Number is 1234-ABCD\n\n Directory of C:\\Documents\n\n",
-        "                 6 one.txt\n", "  14 File(s)            671 bytes", "   0 Dir(s)       1,234,567 bytes free");
+        "                 6 one.txt\n", "  14 File(s)            697 bytes", "   0 Dir(s)       1,234,567 bytes free");
     HAS("DIR /Documents/one.txt", 0, "   1 File(s)              6 bytes");
-    HAS("DIR /-C /Documents", 0, "   0 Dir(s)         1234567 bytes free", "  14 File(s)            671 bytes");
+    HAS("DIR /-C /Documents", 0, "   0 Dir(s)         1234567 bytes free", "  14 File(s)            697 bytes");
     HAS("VOL", 0, " Volume in drive C is CIUKIOS", " Volume Serial Number is 1234-ABCD");
     lacks("VOL D:", 0, "Serial Number");
     puts("terminal-disk DEFRAG/FSUTIL/DIR/VOL: PASS analyze/run/progress/ALL, diskfree exact and counting, DIR footer, VOL serial");
@@ -289,6 +313,22 @@ int main(void)
     strcpy(app.cwd, "/Documents");
     term_disk_set_ops(&fake_ops);
     units(); diskpart(); chkdsk(); defrag_and_space();
+    HAS("IMGMOUNT /LIST",0,"No disc images are mounted.");
+    HAS("IMGMOUNT \"disc image.iso\"",0,"Mounted as CD-ROM E: (FIXTURE).");
+    HAS("IMGMOUNT /LIST",0,"E:  FIXTURE  C:/Documents/disc image.iso");
+    HAS("IMGMOUNT \"disc image.iso\"",-EBUSY,"image or drive is in use");
+    HAS("IMGMOUNT /EJECT E:",0,"Drive E: ejected.");
+    HAS("IMGMOUNT /EJECT E:",-ENOENT,"No such file or directory");
+    image_error=-EINVAL; HAS("IMGMOUNT \"disc image.iso\"",-EINVAL,"not a supported ISO 9660");
+    image_error=-ENOSPC; HAS("IMGMOUNT \"disc image.iso\"",-ENOSPC,"No drive letter or image slot");
+    image_error=0; HAS("IMGMOUNT /?",0,"IMGMOUNT path.iso | /LIST | /EJECT drive:");
+    HAS("HELP",0,"IMGMOUNT path.iso | /LIST | /EJECT drive:");
+    image_expected="/mnt/e/disc.iso";
+    HAS("IMGMOUNT /mnt/e/disc.iso",0,"Mounted as CD-ROM E: (FIXTURE).");
+    HAS("IMGMOUNT /EJECT E:",0,"Drive E: ejected.");
+    HAS("IMGMOUNT E:/disc.iso",0,"Mounted as CD-ROM E: (FIXTURE).");
+    HAS("IMGMOUNT /EJECT E:",0,"Drive E: ejected.");
+    puts("PASS IMGMOUNT Terminal/SSH: quoted relative path, mount/list/eject, sharing/format/capacity refusals and HELP");
     term_detach(&app); du_release(&ui);
     puts("terminal-disk: PASS");
     return 0;

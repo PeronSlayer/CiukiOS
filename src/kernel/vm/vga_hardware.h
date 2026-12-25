@@ -32,6 +32,19 @@ uint16_t vga_hardware_capture_service(cvga_state *, const struct vga_hardware_bu
  * indexes, attribute address/flip-flop and DAC cursor from the adapter),
  * reading the 256 DAC entries only when `dac` (the service returns them). */
 uint16_t vga_hardware_capture_owner(cvga_state *, const struct vga_hardware_bus *, uint16_t pages, bool palette, bool dac);
+/* fx-egavideo: the registers alone (read_registers: no plane page, no
+ * latch-loading read, the guest's latches stay in the adapter), for a
+ * full-screen BIOS service that touches no video memory. shadow and dac as
+ * capture_shadow/capture_owner. */
+void vga_hardware_capture_registers(cvga_state *, const struct vga_hardware_bus *, bool palette, bool shadow, bool dac);
+/* fx-egavideo: the selected plane pages alone (as capture_pages reads them,
+ * without the registers or the latch-loading read), under the model's
+ * registers, which are restored afterwards with the indexes. */
+void vga_hardware_read_pages(cvga_state *, const struct vga_hardware_bus *, uint16_t pages);
+/* fx-egavideo: DAC entries first..first+count-1 from the adapter into the
+ * model (six or eight bits as the model's dac_bits), then the indexes and
+ * the DAC cursor as the model holds them. */
+void vga_hardware_read_dac(cvga_state *, const struct vga_hardware_bus *, unsigned first, unsigned count);
 /* The DOS owner traps AC/status and DAC transactions: its model holds the
  * exact unreadable flip-flop and component cursor. Never infer them from
  * destructive hardware reads. Native providers use the unshadowed API. */
@@ -86,7 +99,100 @@ struct vga_hardware_regs {
     uint8_t misc, feature, seq[5], gc[9], crtc[25], attr[21];
     uint8_t dac_mask, dac[256][3], latch[4];
 };
-void vga_hardware_regs_save(struct vga_hardware_regs *, const cvga_state *);
+/* Inline (fx-egavideo round 2): the DOS VM's window paths use it without
+ * the transport (host guest-CPU runner tests/host/dosvm_guest.c). */
+static inline void vga_hardware_regs_save(struct vga_hardware_regs *r, const cvga_state *v)
+{
+    r->misc=v->misc; r->feature=v->feature; r->dac_mask=v->dac_mask;
+    for (unsigned i=0;i<5;i++) r->seq[i]=v->seq[i];
+    for (unsigned i=0;i<9;i++) r->gc[i]=v->gc[i];
+    for (unsigned i=0;i<25;i++) r->crtc[i]=v->crtc[i];
+    for (unsigned i=0;i<21;i++) r->attr[i]=v->attr[i];
+    for (unsigned i=0;i<256;i++) for (unsigned k=0;k<3;k++) r->dac[i][k]=v->dac[i][k];
+    for (unsigned p=0;p<4;p++) r->latch[p]=v->latch[p];
+}
+/* fx-egavideo: the mode registers a firmware mode set left (Miscellaneous,
+ * feature, SR00-SR04, GR00-GR08, CR00-CR18, AR10h-AR14h read with the
+ * Palette Address Source set, DAC mask); the internal palette and the DAC
+ * are not read (attr[0..15] are zero). The attribute flip-flop is left in
+ * its index state with the source set. Diagnostics before a load. */
+void vga_hardware_read_mode(struct vga_hardware_regs *, const struct vga_hardware_bus *);
+/* fx-egavideo round 2 (lead decision 2026-11-29, driver rule 1): the
+ * standard register bits a guest programmed since its last BIOS mode set,
+ * so a full-screen entry keeps what the real BIOS's mode set left in every
+ * other bit, as Windows 98 runs such a game on the hardware the BIOS set
+ * up. One mask byte per register (bit n: that register bit), one bit per
+ * DAC entry. vga_written_port is called BEFORE cvga_write_port with the
+ * same port and byte and marks the bits that write stores (a CRTC write
+ * under the CR11 protect bit stores CR07 bit 4 only; an internal palette
+ * write with the Palette Address Source set stores nothing; a DAC entry
+ * when its third component commits). vga_written_changes marks the bits
+ * that differ between `before` and the model: a synthetic BIOS service
+ * (which writes the model directly) or a capture of an adapter the guest
+ * programmed directly. */
+struct vga_written {
+    uint8_t misc, feature, dac_mask, seq[5], gc[9], crtc[25], attr[21];
+    uint32_t dac[8];
+};
+/* The bits each standard register stores (the model's masks: virtual_vga.c
+ * seq_mask/gc_mask and cvga_write_port's attribute, Miscellaneous Output and
+ * feature masks). Inline, as vga_hardware_regs_save. */
+static inline uint8_t vga_written_seq_mask(unsigned i) { return i<4 ? (uint8_t)(0x3f0f3d03UL>>(i*8)) : 0x0e; }
+static inline uint8_t vga_written_gc_mask(unsigned i)
+{ return i<4 ? (uint8_t)(0x1f0f0f0fUL>>(i*8)) : i<8 ? (uint8_t)(0x0f0f7b03UL>>((i-4)*8)) : 0xff; }
+static inline uint8_t vga_written_attr_mask(unsigned i)
+{ return i<16 || i==18 ? 0x3F : i==16 ? 0xEF : i==17 ? 0xFF : 0x0F; }
+static inline void vga_written_port(struct vga_written *w, const cvga_state *v, uint16_t port, uint8_t value)
+{
+    (void)value;
+    if (((port&0xFFF0)==0x3B0 && (v->misc&1)) || ((port&0xFFF0)==0x3D0 && !(v->misc&1))) return;
+    switch (port) {
+    case 0x3C0:
+        if (v->attr_data_phase) {
+            unsigned i=v->attr_index&31;
+            if (i<21 && (i>=16 || !(v->attr_index&32))) w->attr[i]|=vga_written_attr_mask(i);
+        }
+        break;
+    case 0x3C2: w->misc|=0xEF; break;
+    case 0x3C5: if (v->seq_index<5) w->seq[v->seq_index]|=vga_written_seq_mask(v->seq_index); break;
+    case 0x3C6: w->dac_mask=0xFF; break;
+    case 0x3C9: if (v->dac_component==2) w->dac[v->dac_index>>5]|=1u<<(v->dac_index&31); break;
+    case 0x3CF: if (v->gc_index<9) w->gc[v->gc_index]|=vga_written_gc_mask(v->gc_index); break;
+    case 0x3B5: case 0x3D5:
+        if (v->crtc_index<25) {
+            /* IBM VGA CR11 bit 7 protects CR00-CR07 except CR07 bit 4. */
+            if ((v->crtc[0x11]&0x80) && v->crtc_index<8) { if (v->crtc_index==7) w->crtc[7]|=0x10; }
+            else w->crtc[v->crtc_index]=0xFF;
+        }
+        break;
+    case 0x3BA: case 0x3DA: w->feature|=0x0B; break;
+    default: break;
+    }
+}
+static inline void vga_written_changes(struct vga_written *w, const struct vga_hardware_regs *r, const cvga_state *v)
+{
+    w->misc|=r->misc^v->misc; w->feature|=r->feature^v->feature; w->dac_mask|=r->dac_mask^v->dac_mask;
+    for (unsigned i=0;i<5;i++) w->seq[i]|=r->seq[i]^v->seq[i];
+    for (unsigned i=0;i<9;i++) w->gc[i]|=r->gc[i]^v->gc[i];
+    for (unsigned i=0;i<25;i++) w->crtc[i]|=r->crtc[i]^v->crtc[i];
+    for (unsigned i=0;i<21;i++) w->attr[i]|=r->attr[i]^v->attr[i];
+    for (unsigned i=0;i<256;i++)
+        if (r->dac[i][0]!=v->dac[i][0] || r->dac[i][1]!=v->dac[i][1] || r->dac[i][2]!=v->dac[i][2])
+            w->dac[i>>5]|=1u<<(i&31);
+}
+/* After the firmware's mode set (`firmware`: vga_hardware_read_mode of the
+ * adapter): every register bit the guest did not program takes the
+ * firmware's value in the model (within the bits the model stores; SR00
+ * and SR01 bit 5, the display controls, always stay the model's), the
+ * internal palette registers 00h-0Fh and the DAC entries the guest did not
+ * program are read from the adapter (the palette with the display disabled,
+ * which the full load that follows ends). The load then writes the
+ * firmware's values back unchanged and the guest's own over them. Returns
+ * bit 0 when a CRTC/sequencer/GC/attribute/misc/feature/DAC-mask value the
+ * model held changed, bit 1 an internal palette register, bit 2 a DAC
+ * entry. */
+unsigned vga_written_adopt(cvga_state *, const struct vga_written *, const struct vga_hardware_regs *firmware,
+                           const struct vga_hardware_bus *);
 /* What a synthetic VGA BIOS service changed since `was`, written as the
  * service writes it on a real VGA: only changed registers, each attribute
  * register behind its own Palette Address Source gap, and only the plane

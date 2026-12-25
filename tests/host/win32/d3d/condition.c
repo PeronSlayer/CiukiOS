@@ -58,6 +58,9 @@ static const struct w32_services services = {.thread_id = tid, .wait_word = wait
     .wake_word = wake_word, .process_exit = process_exit};
 const struct w32_services *w32_get_services(void) { return &services; }
 void *w32_fill(void *p, uint8_t v, uint32_t n) { return memset(p, v, n); }
+/* No process heap in this model (w32_model_teb is NULL): the core gives a
+ * forced section its shared debug block and never allocates or frees one. */
+void *W32API RtlAllocateHeap(void *h, ULONG f, uint32_t n) { (void)h; (void)f; (void)n; abort(); }
 BOOLEAN W32API RtlFreeHeap(void *h, ULONG f, void *p) { (void)h; (void)f; (void)p; abort(); }
 int k32_status(int32_t s) { assert(!s); return 1; }
 struct event { pthread_mutex_t lock; pthread_cond_t cond; int set; };

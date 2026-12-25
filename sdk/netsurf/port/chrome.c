@@ -18,6 +18,13 @@
 #include "../../../src/shared/native_locations.h"
 #endif
 #include "src/shared/caret_clock.h"
+#if __has_include(<ciuki/sizefmt.h>)   /* fx-winunits2: Windows StrFormatByteSize */
+#include <ciuki/sizefmt.h>
+#elif __has_include("sdk/sysroot-overlay/include/ciuki/sizefmt.h")
+#include "sdk/sysroot-overlay/include/ciuki/sizefmt.h"
+#else
+#include "../../sysroot-overlay/include/ciuki/sizefmt.h"
+#endif
 #include <limits.h>
 #include <unistd.h>
 #include <libnsfb.h>
@@ -73,6 +80,7 @@ static int download_confirm_on_worker(const char *path)
 #include "surface.h"
 void ciuki_font_prefetch(void); /* font.c (fx-15) */
 #include "profile.h"
+#include "profile_argument.h"
 #include "js_memory.h"
 #include "docmem_query.h"
 #include "content/handlers/html/html.h"
@@ -283,9 +291,11 @@ static void select_user_paths(void)
     snprintf(user_profile_path,sizeof(user_profile_path),"%s%s/NetSurf",root,nl_name_profile_suffix(16,native));
     snprintf(user_log_dir,sizeof(user_log_dir),"%s%s",root,nl_name_profile_suffix(19,native));
     snprintf(user_log_path,sizeof(user_log_path),"%s/NETSURF.LOG",user_log_dir);
-    profile_path=user_profile_path;
     ciuki_netsurf_log_path=user_log_path;
-    (void)ensure_tree(user_profile_path);
+    if(!profile_requested) {
+        profile_path=user_profile_path;
+        (void)ensure_tree(user_profile_path);
+    }
 }
 #endif
 const char *ciuki_chrome_choices(void)
@@ -1698,7 +1708,7 @@ static void event_body(struct du_ui *u,const struct du_event *e,void *unused)
                 (void)framebuffer_schedule(10,download_tick,NULL);
             }
         } else if(d) {
-            ciuki_chrome_status(_("Download cancelled."));
+            ciuki_chrome_status(_("Download canceled."));
             download_record(d->store.name,"",d->store.bytes,CIUKI_DL_CANCELLED);download_release(d);
             ciuki_log_line("[netsurf] download event=cancel phase=save");
         }
@@ -2565,7 +2575,7 @@ static void download_cancel(struct gui_download_window *d)
         ciuki_download_task_cancel(d->task);d->cancelling=true;
     } else { if(d->context)download_context_abort(d->context);download_record(d->store.name,"",d->store.bytes,CIUKI_DL_CANCELLED);download_release(d); }
     ciuki_log_line("[netsurf] download event=cancel phase=progress");
-    ciuki_chrome_status(pending ? _("Cancelling download...") : _("Download cancelled."));
+    ciuki_chrome_status(pending ? _("Canceling download...") : _("Download canceled."));
     if(active)fbtk_request_redraw(fbtk);
 }
 static const char *download_directory(void)
@@ -2655,7 +2665,7 @@ static void downloads_poll(void)
             fbtk_request_redraw(fbtk);
         }
         if(error==ECANCELED) {
-            ciuki_chrome_status(_("Download cancelled."));download_record(d->store.name,"",d->store.bytes,CIUKI_DL_CANCELLED);download_release(d);
+            ciuki_chrome_status(_("Download canceled."));download_record(d->store.name,"",d->store.bytes,CIUKI_DL_CANCELLED);download_release(d);
         } else if(error) {
             ciuki_chrome_status(error==EEXIST ? _("That file already exists. Choose another name.") : _("Unable to save the download. Choose another location."));
             if(!d->save_task) { download_record(d->store.name,"",d->store.bytes,CIUKI_DL_FAILED);download_release(d); }
@@ -2686,12 +2696,17 @@ static void downloads_poll(void)
     if(progress_download && ui.dialog.id==DOWNLOAD_PROGRESS) {
         struct gui_download_window *d=progress_download;char message[256];
         if(d->task) {
-            snprintf(message,sizeof(message),_("%s\n%s (%zu of %zu bytes copied)"),d->store.name,
-                     d->cancelling ? _("Cancelling...") : d->save_task ? _("Saving and flushing...") : _("Flushing..."),d->progress,d->store.bytes);
+            char done[32],whole[32];   /* fx-winunits2: Internet Explorer's "(1.25 MB of 4.50 MB copied)", StrFormatByteSize */
+            ciuki_format_size_as(done,sizeof(done),d->progress,_("%llu bytes"));ciuki_format_size_as(whole,sizeof(whole),d->store.bytes,_("%llu bytes"));
+            snprintf(message,sizeof(message),_("%s\n%s (%s of %s copied)"),d->store.name,
+                     d->cancelling ? _("Canceling...") : d->save_task ? _("Saving and flushing...") : _("Flushing..."),done,whole);
             unsigned value=d->store.bytes?(unsigned)((uint64_t)d->progress*1000/d->store.bytes):0;
             du_progress(&ui,DOWNLOAD_PROGRESS,_("File Download"),message,value,d->store.bytes?1000:0);
         } else {
-            snprintf(message,sizeof(message),_("%s\n%llu of %llu bytes received (limit %zu MB)"),d->store.name,(unsigned long long)d->store.bytes,(unsigned long long)d->total,d->store.quota/(1024u*1024u));
+            char done[32],whole[32],limit[32];
+            ciuki_format_size_as(done,sizeof(done),d->store.bytes,_("%llu bytes"));ciuki_format_size_as(whole,sizeof(whole),d->total,_("%llu bytes"));
+            ciuki_format_size_as(limit,sizeof(limit),d->store.quota,_("%llu bytes"));
+            snprintf(message,sizeof(message),_("%s\n%s of %s received (limit %s)"),d->store.name,done,whole,limit);
             unsigned value=d->total?(unsigned)((uint64_t)d->store.bytes*1000/d->total):0;if(value>1000)value=1000;
             du_progress(&ui,DOWNLOAD_PROGRESS,_("File Download"),message,value,d->total?1000:0);
         }
@@ -2875,9 +2890,14 @@ int ciuki_chrome_arguments(int *argc,char **argv)
             ciuki_browser_channel=n;consumed=true;
         }
         else if(!strcmp(a,"--test=browser")) { test_requested=true;consumed=true; }
+        /* The native printing witness needs a private writable browser
+         * profile too. Consume it before upstream getopt sees it. */
+        else if(!strncmp(a,"--ciuki-profile=",16)) {
+            if(ciuki_profile_argument(a,&profile_path)<0) {exit_reason="bad-arguments";return -1;}
+            profile_requested=true;consumed=true;
+        }
 #ifdef CIUKI_HOST
         else if(!strncmp(a,"--ciuki-resources=",18)) { ciuki_resource_path=a+18;consumed=true; }
-        else if(!strncmp(a,"--ciuki-profile=",16)) { profile_path=a+16;profile_requested=true;consumed=true; }
         else if(!strncmp(a,"--ciuki-capture=",16)) { ciuki_capture_path=a+16;consumed=true; }
         else if(!strncmp(a,"--ciuki-capture-wait=",21)) { ciuki_capture_wait_ms=atoi(a+21);consumed=true; }
         else if(!strncmp(a,"--ciuki-capture-scroll=",23)) { ciuki_capture_scroll=atoi(a+23);consumed=true; }
@@ -2898,7 +2918,7 @@ int ciuki_chrome_arguments(int *argc,char **argv)
         if(consumed) { memmove(argv+i,argv+i+1,(size_t)(*argc-i)*sizeof(*argv));(*argc)--; } else i++;
     }
 #ifndef CIUKI_HOST
-    select_user_paths(); /* sec-user-05 */
+    select_user_paths(); /* logs follow USERPROFILE even with an explicit browser profile */
 #endif
     /* Before netsurf_init registers the fetchers, which create the network
      * with the trust anchors the profile selects. */

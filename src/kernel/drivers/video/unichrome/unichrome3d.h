@@ -108,6 +108,11 @@ struct uc3d_device {
     uint32_t mesa_chipset;
     bool qualified, fullsize_qualified, perspective_qualified, probing, locked, lost;
     bool mesa_transaction;
+    unsigned recovery_qualified;
+    /* Copied by the shared drawable service before this file's CONTROL.
+     * The drawable lock/presenter reservation spans the complete request. */
+    struct render3d_window xvmc_window;
+    bool xvmc_clip_valid;
     struct render3d_service *consumer;
     void (*lost_notify)(void *);
     void (*probe_record)(void *, unsigned, unsigned, unsigned, unsigned, uint64_t, int);
@@ -175,6 +180,10 @@ int uc3d_owner_stop(struct uc_engine *);
 int uc3d_owner_prepare(uint32_t);
 int uc3d_owner_attach(struct render3d_service *, const struct render3d_host *, uint32_t);
 bool uc3d_owner_admission_pending(uint32_t);   /* fx-glqual: read-only, render3d_backend.admission_pending */
+/* Media requests borrow fbdev's same generation-checked presenter without
+ * requiring a mapped Mesa heap. Paired, module-private platform services. */
+int uc3d_media_enter(uint32_t);
+void uc3d_media_leave(void);
 struct uc_mesa_config;
 int uc3d_mesa_call(struct uc3d_device *, const struct uc_mesa_config *, int (*)(void *), void *);
 int uc3d_mesa_submit(struct uc3d_device *,const struct uc_mesa_config *,const uint32_t *,unsigned);
@@ -183,4 +192,9 @@ int uc3d_mesa_retire(struct uc3d_device *,const struct uc_mesa_config *);
 int uc3d_mesa_transfer(struct uc3d_device *,const struct uc_mesa_config *,unsigned,uint32_t,void *,uint32_t,bool);
 int uc3d_mesa_present(struct uc3d_device *,const struct uc_mesa_config *,const struct fb_device *);
 int uc3d_mesa_present_plane(struct uc3d_device *,const struct uc_mesa_config *,const struct fb_device *,uint32_t);
+/* fx-gpuhist round 24: the windowed swap, one 2D copy per rectangle rect[i] = {sx, sy in the plane at `offset` (the
+ * config's front or back), dx, dy on the scanout, width, height} (Mesa 7.11.2 via_ioctl.c viaDoSwapBuffers per
+ * cliprect); count 0 proves the guards and the engine idle. */
+int uc3d_mesa_present_rects(struct uc3d_device *,const struct uc_mesa_config *,const struct fb_device *,uint32_t,
+                            const uint32_t (*)[6],unsigned);
 #endif

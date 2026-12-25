@@ -10,6 +10,7 @@
  * QUERY/APPLY/SCHEDULE/CANCEL sequence; a system or busy volume is scheduled
  * for the next start (CIUKI_RESIZE_RESTART).
  * SPDX-License-Identifier: MIT */
+#include "../../src/shared/device_text.h"
 #include "diskcmds.h"
 #include "l10n.h"
 #include <ctype.h>
@@ -106,9 +107,10 @@ static void list_disk(struct dp *p)
         if (!e->present) continue;
         uint64_t unallocated = 0;
         for (unsigned i = 0; i < p->s->count; i++) if (p->s->region[i].disk == d && p->s->region[i].free && !p->s->region[i].logical) unallocated += p->s->region[i].sectors;
+        char model[41]; device_text_display(model,sizeof(model),e->id.model,40);
         char size[24], left[24]; size_text(e->id.sectors, size); size_text(unallocated, left);
         term_printf(p->t, "%c Disk %-3u  %-10s  %7s  %7s  %.20s\n", (int)d == p->disk ? '*' : ' ', d,
-                    e->table_error ? _("Error") : _("Online"), size, left, e->id.model);
+                    e->table_error ? _("Error") : _("Online"), size, left, model);
     }
 }
 static void volume_row(struct dp *p, unsigned number, const struct dm_region *r)
@@ -180,9 +182,13 @@ static int detail(struct dp *p, int n, char **a)
     if (!strcasecmp(a[1], "DISK")) {
         if (need_disk(p)) return -EINVAL;
         const struct disk_entry *e = &p->s->disk[p->disk];
+        char model[41], serial[21], firmware[9];
+        device_text_display(model,sizeof(model),e->id.model,40);
+        device_text_display(serial,sizeof(serial),e->id.serial,20);
+        device_text_display(firmware,sizeof(firmware),e->id.firmware,8);
         char size[24]; size_text(e->id.sectors, size);
         term_printf(p->t, _("%s\nDisk %d  Size: %s  Serial: %s  Firmware: %s\nType    : ATA  Partition table: MBR%s\n"),
-                    e->id.model, p->disk, size, e->id.serial, e->id.firmware, e->table_error ? _(" (damaged)") : "");
+                    model, p->disk, size, serial, firmware, e->table_error ? _(" (damaged)") : "");
         unsigned number = 0;
         term_write(p->t, "\n");
         for (unsigned i = 0; i < p->s->count; i++) if (volume_region(&p->s->region[i])) {

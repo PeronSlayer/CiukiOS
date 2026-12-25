@@ -21,10 +21,35 @@
 #define PAGER_IN_REQUESTS 4u                           /* reserved demand page-in records */
 #define PAGER_OUT_REQUESTS 1u                          /* reserved page-out record */
 #define PAGER_PREWRITE_QUEUE 8u                        /* speculative queue entries */
-#define PAGER_GROW_STEP (256u << 10)                   /* bytes per volume reservation */
+#define PAGER_GROW_STEP (1u << 20)                     /* bytes per volume reservation (cache-accepted) */
 #define PAGER_SHRINK_STEP (1u << 20)                   /* trailing bytes released per reservation */
 #define PAGER_MAP_STEP 256u                            /* clusters mapped per reservation */
-#define PAGER_COMMIT_WAIT_MS 10000u                    /* growth wait for a commit */
+/* Wake the manager a quarter of an extent above the clean-copy floor.
+ * No disk allocation for a charge alone. */
+#define PAGER_SLOT_LOW (PAGER_EXTENT_SLOTS / 4u)
+#define GROW_RETRY_MS 30000u /* disk backoff and hard limit on a committed frame wait */
+/* fx-hlperf3: reserve at most this many extents per barrier.
+ * Why 7: one extent's FAT update with 4 KiB clusters is
+ * 32-33 sectors in each of two FATs, and each sector is held in eight
+ * ordered phases (CACHE_HINT), 256-264 KiB of the cache's ordered write
+ * limit, which is twice its dirty budget (an eighth of the cache, at most
+ * 1 MiB: fs/cache.c). Seven extents (1.75-1.85 MiB) fit that limit, so the
+ * reservation's one barrier drains them, only when all of these hold: the
+ * dirty budget is at its 1 MiB cap (a cache of 8 MiB or more: it starts at
+ * 8 MiB and adapts between 2 and 32 MiB, fs/cache.h), the clusters are 4 KiB
+ * or larger (smaller ones multiply the FAT sectors per extent) and the cache
+ * holds no other dirty, phased or reserved data. Otherwise the cache drains
+ * at its limit during the reservation: more flushes, the same order and
+ * durability (the barrier still precedes every map). Measured (tests/host/fs/test_pagergrow.c):
+ * 16 MiB cache, 3 flushes for 7 extents (one extent: 3); 2 MiB cache, 12
+ * flushes for 7 in one reservation, 21 in reservations of 2 (the cap that
+ * cache's live budget gives) and 21 in seven one-extent growths, so the cap
+ * stays a constant rather than following the live budget. Windows 98's swap
+ * file "can shrink or grow based on the operations performed on the system"
+ * with no documented step (Resource Kit ch. 26). */
+#define PAGER_GROW_MAX_EXTENTS 7u
+#define PAGER_SPACE_SAMPLE_MS 10000u                   /* disk free sample for growable commit */
+#define PAGER_SPACE_RETRY_MS 1000u                     /* same, while the free count is not final */
 #define PAGER_PREWRITE_GAP_MS 50u                      /* between idle prewrite slices */
 #define PAGER_DEMAND_QUIET_MS 100u                     /* no prewrite after demand I/O */
 
@@ -69,13 +94,30 @@ struct pager_io {
  * only and never allocate, evict cache, take the VFS namespace or FAT locks.
  * submit returns -PAGER_EAGAIN when the reservation is momentarily
  * exhausted. grow ensures extent exists (allocated and flushed) and maps
- * it; for an existing extent it only maps. */
+ * it; for an existing extent it only maps. fx-hlperf3: reserve makes the
+ * file hold `extents` extents (clamped to the configured maximum), all of
+ * them durable behind one barrier, and maps nothing; grow then only maps
+ * each of them. A failed reserve or grow may leave part of the reservation
+ * in the file (never mapped before it is durable: a later grow takes the
+ * barrier first); review r1: an active store then calls shrink with its
+ * published extents. Shrink leaves published extents alone. Even on
+ * failure it may have released part of the tail, so discard retired maps
+ * and call grow again before reusing those slots. fx-hllows: after a
+ * failed shrink or release an idle active store calls shrink again with
+ * the same extents, at most once per GROW_RETRY_MS, until it succeeds; a
+ * shrink to the length the file already has succeeds and changes nothing.
+ * With reserve NULL each growth takes one extent behind its own barrier. */
 struct pager_backend {
     int (*open)(void *ctx, uint32_t *existing_extents);
     int (*grow)(void *ctx, uint32_t extent, struct pager_map *out);
+    int (*reserve)(void *ctx, uint32_t extents);
     int (*shrink)(void *ctx, uint32_t extents);
     int (*space)(void *ctx, uint64_t *free_bytes, uint64_t *capacity_bytes);
     uint32_t (*allocation_unit)(void *ctx); /* disk clusters; NULL means page granularity */
+    /* fx-commitwait round 2: space() answered the volume's final free count,
+     * not an upper bound while the filesystem still counts its free clusters
+     * (FAT after mount). NULL means always exact. */
+    bool (*space_exact)(void *ctx);
     int (*submit)(void *ctx, struct pager_io *);
     int (*wait)(void *ctx, struct pager_io *);
     bool (*cancel)(void *ctx, struct pager_io *);
@@ -93,6 +135,17 @@ struct pager_stats {
     uint64_t pageouts, pageins, prewrites, clean_discards, redirtied, deferred, cancelled;
     uint64_t write_errors, read_errors, grows, grow_failures, shrinks, shrink_failures;
     uint64_t out_us, in_us, commit_waits, commit_growths;
+    uint64_t anticipations; /* fx-commitwait: manager wakes by pager_anticipate */
+    /* Retain the old commit wait and grow-ahead counters for log readers.
+     * With page-out driven growth these stay zero. Growth times include
+     * the reservation, durability barrier and maps on the manager. */
+    uint64_t ahead_grows;
+    uint32_t max_grow_ms, last_grow_ms, max_wait_ms;
+    uint64_t waits_unneeded;
+    /* fx-hlperf3: extents all growths added (grows counts the growths,
+     * one barrier each) and the extents of the last one. */
+    uint64_t grown_extents;
+    uint32_t last_grow_extents;
     int sticky;
     bool grow_blocked;
 };
@@ -114,15 +167,25 @@ bool pager_slot_commit(uint32_t slot) __attribute__((weak)); /* reserved -> used
 void pager_slot_free(uint32_t slot) __attribute__((weak));   /* failed slots stay failed */
 bool pager_can_reserve(void) __attribute__((weak));
 bool pager_online(void) __attribute__((weak));
+/* Growth is running, ready, or delayed by backend ENOMEM with low slots.
+ * The query never waits. */
+bool pager_growth_pending(void) __attribute__((weak));
 /* A paged-in frame keeps its slot as a clean copy only while free slots
  * stay above max(capacity/8, 2 batches): resident pages never hoard swap. */
 bool pager_keep_copy(void) __attribute__((weak));
 /* Demand page-in into an unpublished frame. Caller holds PAGER_ORDER_OBJECT.
  * Never fabricates data: any failure is -PAGER_EIO for containment. */
 int pager_page_in(uint32_t slot, void *buffer) __attribute__((weak));
-/* Commit admission helpers. pager_commit_wait sleeps (task context, no
- * object/pager levels held) until growth covers pages or fails. */
+/* Nonblocking capacity recheck after releasing a caller's locks. */
 bool pager_commit_wait(uint32_t pages) __attribute__((weak));
+/* Wake the extent manager only under real slot pressure. */
+void pager_anticipate(void) __attribute__((weak));
+/* fx-commitwait: swap pages the store can still add (whole extents up to
+ * the maximum that fit the last sampled disk free space above the reserve);
+ * 0 when the store is off, failed or its growth was refused, and (round 2)
+ * while the volume's free count is not final yet (space_exact). Reads only
+ * pager state: any context, also with interrupts disabled. */
+uint32_t pager_growable_pages(void) __attribute__((weak));
 void pager_wake(void) __attribute__((weak));     /* nonblocking, any context */
 void pager_demand(void) __attribute__((weak));   /* cancel queued speculative writes */
 /* Volume dependency (storage_shutdown/removal of the pagefile volume). */

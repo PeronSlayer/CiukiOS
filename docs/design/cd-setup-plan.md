@@ -1,5 +1,31 @@
 # CiukiOS Setup from CD — plan for the 1.0 Beta distribution
 
+> **fx-isosata amendment (2026-12-14):** the lead's directive
+> `docs/directives/fx-isosata.md` supersedes this plan's disk-0-only limits.
+> Setup enumerates all 16 driven ATA slots. The wizard selects a destination;
+> `Disk=ata0` remains supported and `Disk=ata1` through `Disk=ata15` select an
+> explicit slot. `Disk=auto` requires exactly one present disk; model/serial
+> selection requires exactly one match across all slots. The prepared plan
+> (interface version 3) appends `destination_disk`. Controller BDF/hardware,
+> controller-local channel, unit, taskfile, media generation, IDENTIFY strings,
+> capacity and table fingerprint are checked under the exclusive lease before
+> partitioning. Identity is checked again for later destructive steps, and the
+> transport re-reads IDENTIFY under its write lock. Existing P1/P2/P5 ordering,
+> read-back verification, barriers and final-MBR publication stay in force.
+> The fresh MBR signature, FAT volume ID and partition extent join this verified
+> destination to the boot loader's v4 handoff; the kernel binds C: by a unique
+> match, independently of BIOS drive and ATA slot numbers. The old-loader path
+> remains compatible. Research and host evidence: `docs/validation/fx-isosata.md`.
+>
+> Round 2: Setup mounts committed FAT conversions through a validated,
+> read-only redo view. Unselected disks receive no replay writes. On the
+> selected disk, acquisition detaches the view; after libdisk verifies the
+> original table fingerprint, the first authorized raw write completes the
+> existing physical replay under the lease before writing any new layout.
+> Guarded flushes reread live IDENTIFY just as data writes do. Boot binding
+> reads the same committed BPB as the loader, including an interrupted
+> conversion whose physical locator has bytes-per-sector set to zero.
+
 Status: plan approved by the owner on 2026-10-21 (dev diary 2026-10-21-06), then
 reworked on 2026-10-21 after the Codex plan review (`build/f9-plan-review.md`,
 15 findings, verdict rework) under the lead's fourteen binding decisions in
@@ -248,8 +274,73 @@ The unified DOS image (`/System/dos/UNIFIED.IMG`) occupies one data
 range on the CD, inside `CIUKBOOT.IMG`. Its `COMPONEN/F*.BIN` ISO directory
 entry addresses those same blocks, with the original file length. These are
 ordinary ISO files, without symlinks, compression or a runtime format change.
-Other component sources, including the full optional GM bank, keep their
-existing storage. The boot-image planner retains its 5% reserve and geometry.
+Other identical component and licence files now use the same mechanism as
+described below. Distinct sources, including the full optional GM bank, keep
+their existing storage. The boot geometry is unchanged.
+
+#### Read-only boot-volume sizing and additional aliases
+
+The Setup boot volume has no runtime allocation consumer. Evidence in the
+implementation:
+
+- `src/kernel/fs/cdview.c:81` binds a device with no write or flush callback;
+  `src/kernel/fs/mount.c:3854` mounts that view read-only as `C:`. The volume
+  wrapper cannot supply callbacks absent from its parent (`refresh_volume`).
+- `src/kernel/include/ciuki/storage.h:227` disables the writer, write enable
+  and boot logging in Setup mode. `storage_boot_services_start` and
+  `storage_boot_services_service` in `mount.c` return in Setup mode, preventing
+  disk logs and the pagefile. The blackbox ring is initialized at build time;
+  it is not bound to a writable boot-volume sink in this mode.
+- `sdk/libsetup/txn.c` opens source files read-only (`source_open`), obtains
+  `T.dest` from `disk_execute_p2`, and directs configuration, `SETUP.STATE`,
+  `SETUP.LOG` and copied files to that destination. Its pending log is a
+  memory ring. Destination growth and swap reservations do not belong to
+  the CD boot volume.
+- `apps/setup/rescue.c` holds the collected ZIP and session records in memory.
+  `apps/setup/native.c:98` refuses export to letters before `E:` and requires
+  current USB FAT provenance. `write_file` and `publish_file` enforce this
+  check; publication temporaries are siblings of the USB destination. Rescue
+  reads installed logs without writing their source. Recovery likewise skips
+  `C:` and `D:` when choosing an installed destination.
+
+[El Torito 1.0, section 1.3 item 6 and sections 3 to 4.1](https://www.ardent-tool.com/storage/specscdrom.pdf)
+describes the emulated hard disk as write protected and derives addressing
+and geometry from the image. It does not specify a writable overlay or a
+free-space percentage. [SeaBIOS 1.16.3 `cdemu_process_op`](https://raw.githubusercontent.com/coreboot/seabios/rel-1.16.3/src/cdrom.c)
+explicitly rejects write and format commands with write-protect. This is
+implementation evidence, not a claim that every BIOS uses that error code.
+The native read-only device boundary is independent of BIOS behaviour.
+
+The runtime reserve of zero clusters replaces the earlier flat 5% reserve.
+The deterministic planner
+counts rounded file allocations and conservative short/long directory entries
+including directory growth, then requires at least 65,525 data clusters.
+It selects the smallest image in whole 255 by 63 cylinders and whole CD blocks
+that meets that count after normal formatting. Its arithmetic follows
+[dosfstools 4.2 `setup_tables`](https://raw.githubusercontent.com/dosfstools/dosfstools/v4.2/src/mkfs.fat.c):
+round the partition down to a track, account for 160 reserved sectors and
+two FATs aligned to eight sectors, then compute usable clusters. Only the
+FAT32 minimum and geometry rounding can leave free space; no percentage is
+added. The manifest records the required and predicted clusters, minimum
+padding, FAT size and unused track tail. The actual formatted BPB must still
+meet the minimum, FAT capacity and planned allocation checks. A formatter
+change cannot silently reduce that bound. The loader contract of section 3.1
+is unchanged; its illustrative minimum-image numbers are not a fixed size
+for larger payloads.
+
+All nonempty ISO files whose size and SHA-256 match a boot file use the same
+verified-extent mechanism, including component binaries, `COMPONEN/SETUP.LST`
+and the loose `LICENSES` notices. Selection and the choice among equal boot
+files are path-sorted. Placeholder replacement unlinks the staged file first
+because a component may be a hard link to its source. Boot files and catalogue
+bytes are preserved. Repeated aliases of one boot file reuse its verified
+range; fragmentation, alignment, length or hash errors still refuse the build.
+The boot image, boot catalogue and CD manifest cannot themselves be aliases.
+[ECMA-119 section 6.5.1](https://www.ecma-international.org/wp-content/uploads/ECMA-119_4th_edition_june_2019.pdf)
+permits multiple directory records to identify one file section, including
+records in different directories. Existing primary ISO readers need no new
+format. Source archive references remain governed by the release process;
+pinned compressed archives and their internal notices are not rewritten.
 
 The owner directive fx-cdfit removes the Quake III demo from the disk and CD.
 The optional full GM bank now uses SF3 (Vorbis quality 0.6); the reduced SF2
@@ -263,8 +354,8 @@ FATs and data region to CD blocks while keeping the 160 reserved sectors and
 eight-sector clusters. Explicit `-g 255/63` pins the BPB geometry. Normal
 formatting rounds the filesystem length down to a track; fewer than 63 trailing
 partition sectors may lie outside the filesystem. This is within the loader's
-existing BPB-total ≤ partition-total rule. The planner budgets aligned FATs and
-up to 62 tail sectors before image rounding, preserving the planned reserve.
+existing BPB-total ≤ partition-total rule. The planner accounts for aligned
+FATs and the unused track tail when selecting the smallest permitted image.
 After population, `mshowfat` must report one contiguous
 cluster range of exactly the required length for each selected file. Its
 physical native-layout path, when present, is used. The builder checks bounds,
@@ -658,7 +749,7 @@ inserted (section 12).
   spawns the desktop normally, and the desktop runs the first-boot wizard
   (screen 11) before the ordinary session. Each finishing step is
   idempotent and records its own line in `SETUP.STATE` (`step=<name>
-  result=<ok|skipped|failed>`), `fsync` after each; the wizard resumes at the
+  result=<ok|skipped|failed|deferred>`), `fsync` after each; the wizard resumes at the
   first step without a result.
 - Accelerator: the kernel's own marker (`accel=attempt` in
   `C:/system/settings/accel.cfg`, written and committed before the engine
@@ -668,7 +759,16 @@ inserted (section 12).
   rendering is in use; retry from Control Panel") and offers the retry that
   Control Panel already provides. No `accel=0` edit of `BOOT.CFG` is made.
 - Sound and network checks are bounded (≤ 10 s each) and never block
-  completion; bundled game registration is idempotent; entropy collection
+  completion; bundled game registration is idempotent and waits up to ten
+  minutes for a busy catalogue, showing elapsed waiting time. Only expiry of
+  that wizard deadline is recorded as deferred; service errors retain their
+  explanation and failed result. The desktop worker completes registration,
+  retrying busy scans after two seconds. See
+  [verification and timing basis](../validation/setup-install-followup.md).
+  The shared private timing contract is `apps/desktop/firstboot_limits.def`;
+  installation runners allow the sum of automatic step limits plus 60 s for
+  transitions, scheduling, rendering and delivery of the summary record.
+  Entropy collection
   reports the `[entropy]` readiness.
 - RTC: the Copy phase's configuration step writes the RTC from the answers
   (local or UTC convention, `Clock=`), and first boot shows the resulting
@@ -688,6 +788,24 @@ in `config/cd-components.json` (new; f9-01 creates it from the catalogue) is
 not written to the ISO. Each row: component id, payload paths, licence class
 (`free`, `copyleft`, `bundled-shareware`), licence texts, source archives
 required, and the decision reference.
+
+The optional boolean `system_component` in each eligibility row marks payloads
+that install with the mandatory System selection. The CD builder copies this
+property (default `false`) into each boot-image file/directory record in
+`CDMANIFE.JSN`, in both logical and native layouts. Setup's space accounting
+and libsetup's copy selection read the boolean; they do not recognize mandatory
+dependencies by component id. A true value selects System regardless of JSON
+member order. An absent/false value retains the existing selectable-component
+mapping; unknown unmarked ids and malformed/duplicate booleans are refused.
+The System row, kernel runtime notices and system firmware carry this flag.
+
+Research for fx-isofix1 Round 3: Windows 98 Resource Kit chapter 3,
+`wrkc03_2.htm`, "[NoChoice]" (read in place from the lead's `build/rskt`),
+describes mandatory installation choices as configuration data. This supports
+keeping this property in the existing component catalogue. JSON boolean and
+unordered-object semantics follow [RFC 8259 §§3–4](https://www.rfc-editor.org/rfc/rfc8259#section-3).
+This is installation selection metadata; it changes no SEALED path, SFC hash
+or role policy from `ciukios-update.md` §2 and `user-security-contract.md`.
 
 | Component | Class | Conditions recorded |
 | --- | --- | --- |

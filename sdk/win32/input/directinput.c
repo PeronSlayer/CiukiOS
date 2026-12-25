@@ -55,6 +55,13 @@ struct device {
   DWORD coop, bytes, mode, requested, capacity, head, count;
   BOOL acquired, lost, overflow, formatted;
   UINT noted;   /* overflow diagnostic already written */
+  /* fx-gtamenu: the dinput records (di_record): calls per API, the
+   * distinct results recorded per API (at most four), the APIs recorded at
+   * least once. */
+  DWORD rec_calls[9];
+  HRESULT rec_results[9][4];
+  uint8_t rec_count[9];
+  UINT rec_seen;
   HANDLE event;
   DWORD offsets[MAX_OBJECTS];
   uint8_t keys[256], buttons[8];
@@ -282,6 +289,53 @@ static int object_id(struct device *d, DWORD obj, DWORD how) {
 }
 static DWORD play_family(const struct device *d);
 static void play_input_notify(const struct device *, const char *, DWORD, DWORD, DWORD);
+/* fx-gtamenu (directive item 4): numeric records of each device's calls, so
+ * a trial log shows whether a program created, set up, acquired and read
+ * its devices and what each answered. One record per device, API and
+ * distinct result, at most four results per API (a result repeated by
+ * every frame, or two that alternate, are recorded once each), plus the
+ * first read that carried input; the kernel bounds them again
+ * (src/kernel/proc/win32/diagnostics.c "dinput"). Fields: the API, the
+ * device (1 mouse, 2 keyboard, 3 joystick), an argument (flags, format
+ * size, bytes), the HRESULT, the device's calls of that API so far, and an
+ * extra number. No handle, input value or program data. */
+enum { DI_CREATE, DI_FORMAT, DI_COOP, DI_ACQUIRE, DI_UNACQUIRE, DI_STATE, DI_DATA, DI_INPUT, DI_POINTER, DI_RECORDS };
+#define DI_POINTER_RECORDS 8u
+static const char *const di_record_names[DI_RECORDS] = {"CreateDevice", "SetDataFormat", "SetCooperativeLevel",
+    "Acquire", "Unacquire", "GetDeviceState", "GetDeviceData", "FirstInput", "Pointer"};
+static DWORD di_kind(const struct device *d) { return !d ? 0 : d->keyboard ? 2 : d->joystick ? 3 : 1; }
+static void di_send(UINT api, DWORD kind, DWORD arg, HRESULT hr, DWORD calls, DWORD extra) {
+#ifdef W32_HOST_MODEL
+  if (!w32_diag)
+    return;
+#endif
+  char detail[80];
+  UINT at = 0;
+  for (const char *n = di_record_names[api]; *n;)
+    detail[at++] = *n++;
+  DWORD values[] = {kind, arg, (DWORD)hr, calls, extra};
+  for (UINT i = 0; i < 5; i++) {
+    detail[at++] = ':';
+    int shift = 28;
+    while (shift > 0 && !((values[i] >> shift) & 15))
+      shift -= 4;
+    for (; shift >= 0; shift -= 4)
+      detail[at++] = "0123456789abcdef"[(values[i] >> shift) & 15];
+  }
+  detail[at] = 0;
+  w32_diag("dinput", "dinput.dll", detail);
+}
+static void di_record(struct device *d, UINT api, DWORD arg, HRESULT hr, DWORD extra) {
+  DWORD calls = ++d->rec_calls[api];
+  for (UINT i = 0; i < d->rec_count[api]; i++)
+    if (d->rec_results[api][i] == hr)
+      return;
+  if (d->rec_count[api] >= 4)
+    return;
+  d->rec_results[api][d->rec_count[api]++] = hr;
+  d->rec_seen |= 1u << api;
+  di_send(api, di_kind(d), arg, hr, calls, extra);
+}
 static void clear(struct device *d) {
   play_input_notify(d,"clear",play_family(d),0,0);
   w32_fill(d->keys, 0, 256);
@@ -307,7 +361,21 @@ static BOOL pointer(void) {
       window = d->window;
       flags = 1;
     }
-  return CiukiUserInputPointer(window, flags);
+  BOOL ok = CiukiUserInputPointer(window, flags);
+  /* fx-gtamenu: the USER pointer mode DirectInput asks for (0 none, 1
+   * relative, 3 exclusive), once per change of mode or answer. Round 2
+   * (review r1 L3): bounded here too, like this DLL's other records: the
+   * process's first DI_POINTER_RECORDS changes (a program that acquires
+   * and loses its mouse every frame changes the mode twice a frame). */
+  static UINT last = ~0u;
+  UINT now = flags << 1 | (ok ? 1u : 0u);
+  if (now != last) {
+    static DWORD changes;
+    last = now;
+    if (changes < DI_POINTER_RECORDS)
+      di_send(DI_POINTER, 1, flags, ok ? DI_OK : DIERR_OTHERAPPHASPRIO, ++changes, window ? 1u : 0u);
+  }
+  return ok;
 }
 static HRESULT status(struct device *d) {
   if (d->lost)
@@ -604,8 +672,8 @@ static ULONG W32API drelease(IDirectInputDevice *p) {
   }
   return refs;
 }
-static HRESULT W32API create_ex(IDirectInput *p, const GUID *guid,
-                                const GUID *iid, void **out, void *outer) {
+static HRESULT create_device(IDirectInput *p, const GUID *guid,
+                             const GUID *iid, void **out, void *outer) {
   GUARD;
   if (!out)
     return DIERR_INVALIDPARAM;
@@ -657,6 +725,22 @@ static HRESULT W32API create_ex(IDirectInput *p, const GUID *guid,
   live++;
   *out = &d->views[index];
   return DI_OK;
+}
+/* fx-gtamenu: CreateDevice's record (di_record): the kind its GUID names,
+ * the factory's version, the answer. */
+static HRESULT W32API create_ex(IDirectInput *p, const GUID *guid,
+                                const GUID *iid, void **out, void *outer) {
+  HRESULT hr = create_device(p, guid, iid, out, outer);
+  DWORD kind = !guid ? 0 : same(guid, &GUID_SysKeyboard) ? 2 : same(guid, &GUID_SysMouse) ? 1 : 3;
+  if (hr == DI_OK && out && *out) {
+    GUARD;
+    di_record(((struct device_view *)*out)->owner, DI_CREATE, iv(p)->owner->version, hr, 0);
+  } else {
+    static UINT failures;
+    if (failures++ < 4)
+      di_send(DI_CREATE, kind, iv(p)->owner->version, hr, failures, 0);
+  }
+  return hr;
 }
 static HRESULT W32API create(IDirectInput *p, const GUID *guid,
                              IDirectInputDevice **out, void *outer) {
@@ -921,7 +1005,7 @@ static HRESULT W32API get_info(IDirectInputDevice *p, void *out) {
   GUARD;
   return instance(dv(p)->owner, out, dv(p)->index & 1);
 }
-static HRESULT W32API format(IDirectInputDevice *p, const DIDATAFORMAT *f) {
+static HRESULT format_call(IDirectInputDevice *p, const DIDATAFORMAT *f) {
   GUARD;
   struct device *d = dv(p)->owner;
   if (d->acquired)
@@ -1094,8 +1178,8 @@ static HRESULT W32API set_property(IDirectInputDevice *p, const GUID *prop,
   w32_copy(copy, h, h->dwSize);
   return property(dv(p)->owner, prop, (void *)copy, 1);
 }
-static HRESULT W32API cooperative(IDirectInputDevice *p, HWND window,
-                                  DWORD flags) {
+static HRESULT cooperative_call(IDirectInputDevice *p, HWND window,
+                                 DWORD flags) {
   GUARD;
   struct device *d = dv(p)->owner;
   if (d->acquired)
@@ -1118,7 +1202,7 @@ static HRESULT W32API cooperative(IDirectInputDevice *p, HWND window,
   d->coop = flags;
   return DI_OK;
 }
-static HRESULT W32API acquire(IDirectInputDevice *p) {
+static HRESULT acquire_call(IDirectInputDevice *p, DWORD *why) {
   GUARD;
   struct device *d = dv(p)->owner;
   if (!d->formatted || !d->coop)
@@ -1127,15 +1211,19 @@ static HRESULT W32API acquire(IDirectInputDevice *p) {
     return DI_NOEFFECT;
   struct w32_input_snapshot state;
   CiukiUserInputSnapshot(&state);
-  if (!IsWindow(d->window) ||
-      ((d->coop & DISCL_FOREGROUND) && state.foreground != d->window))
-    return DIERR_OTHERAPPHASPRIO;
+  /* fx-gtamenu: why an acquisition is refused, for its record: 1 the
+   * window is gone, 2 the foreground is not the window, 3 another device
+   * holds it exclusively, 4 USER refused the pointer mode. */
+  if (!IsWindow(d->window))
+    return *why = 1, DIERR_OTHERAPPHASPRIO;
+  if ((d->coop & DISCL_FOREGROUND) && state.foreground != d->window)
+    return *why = 2, DIERR_OTHERAPPHASPRIO;
   for (struct device *other = devices; other; other = other->next)
     if (other != d && other->acquired && other->keyboard == d->keyboard &&
         other->joystick == d->joystick &&
         (!d->joystick || same(&other->guid, &d->guid)) &&
         ((other->coop | d->coop) & DISCL_EXCLUSIVE))
-      return DIERR_OTHERAPPHASPRIO;
+      return *why = 3, DIERR_OTHERAPPHASPRIO;
   clear(d);
   w32_copy(d->keys, state.keys, 256);
   w32_copy(d->buttons, state.buttons, 8);
@@ -1150,6 +1238,7 @@ static HRESULT W32API acquire(IDirectInputDevice *p) {
   d->refs++;
   BOOL ok = pointer();
   if (!ok) {
+    *why = 4;
     force_release(d);
     d->acquired = 0;
     clear(d);
@@ -1160,7 +1249,7 @@ static HRESULT W32API acquire(IDirectInputDevice *p) {
   drelease(p);
   return hr;
 }
-static HRESULT W32API unacquire(IDirectInputDevice *p) {
+static HRESULT unacquire_call(IDirectInputDevice *p) {
   GUARD;
   struct device *d = dv(p)->owner;
   BOOL acquired = d->acquired;
@@ -1170,7 +1259,7 @@ static HRESULT W32API unacquire(IDirectInputDevice *p) {
   pointer();
   return acquired ? DI_OK : DI_NOEFFECT;
 }
-static HRESULT W32API get_state(IDirectInputDevice *p, DWORD bytes, void *out) {
+static HRESULT get_state_call(IDirectInputDevice *p, DWORD bytes, void *out) {
   GUARD;
   struct device *d = dv(p)->owner;
   /* The pump may dispatch application callbacks; retain this interface. */
@@ -1201,6 +1290,18 @@ static HRESULT W32API get_state(IDirectInputDevice *p, DWORD bytes, void *out) {
           *target = d->buttons[id - 3];
       }
     play_input_notify(d,"state",play_family(d),0,0);
+    /* fx-gtamenu: the first state that carried input (1 axes, 2 buttons
+     * or keys), once per device. */
+    if (!(d->rec_seen & (1u << DI_INPUT)) && !d->joystick) {
+      DWORD seen = 0;
+      if (!d->keyboard && (d->axes[0] || d->axes[1] || d->axes[2]))
+        seen |= 1;
+      for (UINT i = 0; i < (d->keyboard ? 256u : 8u); i++)
+        if ((d->keyboard ? d->keys[i] : d->buttons[i]) & 0x80)
+          seen |= 2;
+      if (seen)
+        di_record(d, DI_INPUT, 1, DI_OK, seen);
+    }
     if (!d->keyboard && d->mode == DIPROPAXISMODE_REL)
       w32_fill(d->axes, 0, sizeof(d->axes));
     if (d->joystick && d->mode == DIPROPAXISMODE_REL)
@@ -1210,8 +1311,8 @@ static HRESULT W32API get_state(IDirectInputDevice *p, DWORD bytes, void *out) {
   drelease(p);
   return hr;
 }
-static HRESULT W32API get_data(IDirectInputDevice *p, DWORD size, void *out,
-                               DWORD *count, DWORD flags) {
+static HRESULT get_data_call(IDirectInputDevice *p, DWORD size, void *out,
+                              DWORD *count, DWORD flags) {
   GUARD;
   struct device *d = dv(p)->owner;
   if (!count || (size != 16 && (size != 20 || d->version < 0x800)) ||
@@ -1241,6 +1342,8 @@ static HRESULT W32API get_data(IDirectInputDevice *p, DWORD size, void *out,
                  &d->buffer[(d->head + i) % d->capacity], size);
     *count = n;
     hr = d->overflow ? DI_BUFFEROVERFLOW : DI_OK;
+    if (n && !(d->rec_seen & (1u << DI_INPUT)))   /* fx-gtamenu: the first buffered input */
+      di_record(d, DI_INPUT, 2, DI_OK, n);
     if (!(flags & DIGDD_PEEK)) {
       if (out) for (UINT i=0; i<n; i++) {
         const DIDEVICEOBJECTDATA *receipt=&d->buffer[(d->head+i)%d->capacity];
@@ -1254,6 +1357,55 @@ static HRESULT W32API get_data(IDirectInputDevice *p, DWORD size, void *out,
     *count = 0;
   drelease(p);
   return hr;
+}
+/* fx-gtamenu: the device API entries with their records (di_record). The
+ * entry holds a reference across the call (a pump may run the program's
+ * callbacks, which may release the device) and takes the input lock only
+ * around its own bookkeeping. */
+static struct device *di_hold(IDirectInputDevice *p) {
+  GUARD;
+  struct device *d = dv(p)->owner;
+  d->refs++;
+  return d;
+}
+static HRESULT di_done(IDirectInputDevice *p, struct device *d, UINT api, DWORD arg, HRESULT hr, DWORD extra) {
+  {
+    GUARD;
+    di_record(d, api, arg, hr, extra);
+  }
+  drelease(p);
+  return hr;
+}
+static HRESULT W32API format(IDirectInputDevice *p, const DIDATAFORMAT *f) {
+  struct device *d = di_hold(p);
+  HRESULT hr = format_call(p, f);
+  return di_done(p, d, DI_FORMAT, f && hr == DI_OK ? f->dwDataSize : 0, hr, 0);
+}
+static HRESULT W32API cooperative(IDirectInputDevice *p, HWND window, DWORD flags) {
+  struct device *d = di_hold(p);
+  HRESULT hr = cooperative_call(p, window, flags);
+  return di_done(p, d, DI_COOP, flags, hr, 0);
+}
+static HRESULT W32API acquire(IDirectInputDevice *p) {
+  DWORD why = 0;
+  struct device *d = di_hold(p);
+  HRESULT hr = acquire_call(p, &why);
+  return di_done(p, d, DI_ACQUIRE, d->coop, hr, why);
+}
+static HRESULT W32API unacquire(IDirectInputDevice *p) {
+  struct device *d = di_hold(p);
+  HRESULT hr = unacquire_call(p);
+  return di_done(p, d, DI_UNACQUIRE, 0, hr, 0);
+}
+static HRESULT W32API get_state(IDirectInputDevice *p, DWORD bytes, void *out) {
+  struct device *d = di_hold(p);
+  HRESULT hr = get_state_call(p, bytes, out);
+  return di_done(p, d, DI_STATE, bytes, hr, 0);
+}
+static HRESULT W32API get_data(IDirectInputDevice *p, DWORD size, void *out, DWORD *count, DWORD flags) {
+  struct device *d = di_hold(p);
+  HRESULT hr = get_data_call(p, size, out, count, flags);
+  return di_done(p, d, DI_DATA, size, hr, count ? *count : 0);
 }
 static HRESULT W32API notification(IDirectInputDevice *p, HANDLE event) {
   GUARD;

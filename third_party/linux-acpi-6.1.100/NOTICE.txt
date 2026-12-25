@@ -1,0 +1,21 @@
+Linux stable v6.1.100: the ACPI backlight-type detection (drivers/acpi/video_detect.c) and the
+headers it includes that the shared Linux DRM layer of CiukiOS does not provide
+(include/acpi/video.h, include/linux/apple-gmux.h,
+include/linux/platform_data/x86/nvidia-wmi-ec-backlight.h), compiled or included unchanged by
+src/kernel/drivers/video/linuxdrm. The Linux kernel is provided under GPL-2.0 WITH
+Linux-syscall-note (COPYING, LICENSES/); individual files carry the notices below, retained
+verbatim in the files themselves.
+
+Files: drivers/acpi/video_detect.c
+  Copyright (C) 2015 Red Hat Inc., Hans de Goede <hdegoede@redhat.com>
+  Copyright (C) 2008 SuSE Linux Products GmbH, Thomas Renninger <trenn@suse.de>
+  May be copied or modified under the terms of the GNU General Public License.
+
+Files: include/acpi/video.h
+  SPDX-License-Identifier: GPL-2.0
+
+Files: include/linux/apple-gmux.h
+  SPDX-License-Identifier: GPL-2.0-only; Copyright (C) 2015 Lukas Wunner <lukas@wunner.de>
+
+Files: include/linux/platform_data/x86/nvidia-wmi-ec-backlight.h
+  SPDX-License-Identifier: GPL-2.0-only; Copyright (c) 2020, NVIDIA CORPORATION.  All rights reserved.

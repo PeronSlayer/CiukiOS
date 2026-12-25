@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <inttypes.h>
 #include <stdarg.h>
+#include <time.h>
 static char ifs_failure_log[256];
 static unsigned ifs_failure_logs;
 void klog(const char *fmt,...) {
@@ -24,12 +25,12 @@ void *__real_malloc(size_t);
 void *__real_calloc(size_t,size_t);
 void *__real_aligned_alloc(size_t,size_t);
 void __real_free(void *);
-static bool allocation_fault(void) { return ++allocation_calls==allocation_fail; }
-void *__wrap_malloc(size_t n) { if (allocation_fault()) return 0; void *p=__real_malloc(n); if (p) allocations_live++; return p; }
-void *__wrap_calloc(size_t n,size_t m) { if (allocation_fault()) return 0; void *p=__real_calloc(n,m); if (p) allocations_live++; return p; }
-void *__wrap_aligned_alloc(size_t align,size_t n) { if (allocation_fault()) return 0; void *p=__real_aligned_alloc(align,n); if (p) allocations_live++; return p; }
-void __wrap_free(void *p) { if (p) { assert(allocations_live); allocations_live--; } __real_free(p); }
-#define CHECK(x) do { checks++; if (!(x)) { fprintf(stderr,"FAIL line %u: %s\n",__LINE__,#x); exit(1); } } while (0)
+static bool allocation_fault(void) { return __atomic_add_fetch(&allocation_calls,1,__ATOMIC_RELAXED)==allocation_fail; }
+void *__wrap_malloc(size_t n) { if (allocation_fault()) return 0; void *p=__real_malloc(n); if (p) __atomic_add_fetch(&allocations_live,1,__ATOMIC_RELAXED); return p; }
+void *__wrap_calloc(size_t n,size_t m) { if (allocation_fault()) return 0; void *p=__real_calloc(n,m); if (p) __atomic_add_fetch(&allocations_live,1,__ATOMIC_RELAXED); return p; }
+void *__wrap_aligned_alloc(size_t align,size_t n) { if (allocation_fault()) return 0; void *p=__real_aligned_alloc(align,n); if (p) __atomic_add_fetch(&allocations_live,1,__ATOMIC_RELAXED); return p; }
+void __wrap_free(void *p) { if (p) { unsigned live=__atomic_fetch_sub(&allocations_live,1,__ATOMIC_RELAXED); assert(live); } __real_free(p); }
+#define CHECK(x) do { __atomic_add_fetch(&checks,1,__ATOMIC_RELAXED); if (!(x)) { fprintf(stderr,"FAIL line %u: %s\n",__LINE__,#x); exit(1); } } while (0)
 #define OK(x) CHECK((x)==0)
 static struct dos_file bridge;
 static struct vfs space;
@@ -41,12 +42,25 @@ static uint64_t wall_time,monitor_time;
 static unsigned reads,writes,barriers,fail_read,fail_write,callbacks,aborts,pins;
 static uint64_t callback_token;
 static uint32_t fail_lba;
+static uint64_t fail_write_lba=UINT64_MAX; /* fx-dosclose round 2: a sector that never takes a write */
+static bool setup_write_faults;            /* fx-dosclose round 2: the storage service's cache policy */
 static unsigned fixture_generation=48, resident_allocations;
 static bool cancel_request;
 static bool provider_revoked;
 static bool stop_on_read;
 static unsigned io_calls,io_fault,io_stop,flush_fault;
 static bool io_tracking,transport_hold,legacy_volume_claim;
+/* fx-fatalias: a power cut lands one whole sector, then the provider stays
+ * offline through DOS error handling. Reads resume only for cold recovery. */
+static unsigned rename_events,rename_cut_at;
+static bool rename_tracking,rename_power_lost;
+static void (*rename_live_write)(uint64_t);
+static int (*rename_stop_write)(uint64_t);
+static pthread_mutex_t disk_lock=PTHREAD_MUTEX_INITIALIZER;
+static int rename_event(void) {
+    if (rename_tracking && ++rename_events==rename_cut_at) { rename_power_lost=true; return -FS_EIO; }
+    return 0;
+}
 bool px_volume_busy(struct vfs *v,struct fat_volume *fat) { (void)v; (void)fat; return legacy_volume_claim; }
 static int fault_io(void) {
     if (!io_tracking) return 0;
@@ -55,7 +69,9 @@ static int fault_io(void) {
     return n==io_fault ? -FS_EIO : 0;
 }
 static int block_read(struct blkdev *dev,uint64_t lba,uint32_t count,void *buf) {
-    CHECK(!blkdev_range(dev,lba,count)); reads++; wall_time+=3; monitor_time++;
+    if (rename_power_lost) return -FS_EIO;
+    CHECK(!blkdev_range(dev,lba,count)); __atomic_add_fetch(&reads,1,__ATOMIC_RELAXED);
+    __atomic_add_fetch(&wall_time,3,__ATOMIC_RELAXED); __atomic_add_fetch(&monitor_time,1,__ATOMIC_RELAXED);
     if (fail_lba && lba<=fail_lba && count>fail_lba-lba) { fail_lba=0; return -FS_EIO; }
     if (transport_hold) {
         const struct vfs_request *r=fs_request_current(); CHECK(r);
@@ -64,18 +80,31 @@ static int block_read(struct blkdev *dev,uint64_t lba,uint32_t count,void *buf) 
     }
     int fault=fault_io(); if (fault) return fault;
     if (fail_read && !--fail_read) return -FS_EIO;
-    memcpy(buf,disk+lba*512,(size_t)count*512);
+    pthread_mutex_lock(&disk_lock); memcpy(buf,disk+lba*512,(size_t)count*512); pthread_mutex_unlock(&disk_lock);
     if (stop_on_read) { stop_on_read=false; cancel_request=true; }
     return 0;
 }
 static int block_write(struct blkdev *dev,uint64_t lba,uint32_t count,const void *buf) {
+    if (rename_power_lost) return -FS_EIO;
     if (provider_revoked) { writes++; return -FS_EACCES; }
-    CHECK(!blkdev_range(dev,lba,count)); writes++; wall_time+=3; monitor_time++;
+    CHECK(!blkdev_range(dev,lba,count)); __atomic_add_fetch(&writes,1,__ATOMIC_RELAXED);
+    __atomic_add_fetch(&wall_time,3,__ATOMIC_RELAXED); __atomic_add_fetch(&monitor_time,1,__ATOMIC_RELAXED);
     int fault=fault_io(); if (fault) return fault;
     if (fail_write && !--fail_write) return -FS_EIO;
-    memcpy(disk+lba*512,buf,(size_t)count*512); return 0;
+    if (lba<=fail_write_lba && count>fail_write_lba-lba) return -FS_EIO;
+    for (unsigned i=0;i<count;i++) {
+        pthread_mutex_lock(&disk_lock); memcpy(disk+(lba+i)*512,(const uint8_t *)buf+i*512,512); pthread_mutex_unlock(&disk_lock);
+        if (rename_live_write) rename_live_write(lba+i);
+        if (rename_stop_write) { int e=rename_stop_write(lba+i); if (e) return e; }
+        int e=rename_event(); if (e) return e;
+    }
+    return 0;
 }
-static int block_flush(struct blkdev *dev) { (void)dev; barriers++; int e=fault_io(); if (e) return e; return flush_fault && !--flush_fault ? -FS_EIO : 0; }
+static int block_flush(struct blkdev *dev) {
+    (void)dev; if (rename_power_lost) return -FS_EIO;
+    barriers++; int e=fault_io(); if (e) return e;
+    return flush_fault && !--flush_fault ? -FS_EIO : rename_event();
+}
 static struct blkdev device={.read=block_read,.write=block_write,.flush=block_flush,
     .capacity=8192,.sector_size=512,.write_cache_state=BLKDEV_CACHE_DISABLED,.logical=true};
 static bool memory_check(void *arg,uint32_t linear,size_t n,bool write) {
@@ -86,12 +115,17 @@ static bool memory_check(void *arg,uint32_t linear,size_t n,bool write) {
 static void memory_read(void *arg,uint32_t linear,void *buf,size_t n) { (void)arg; CHECK(linear+n<=sizeof(guest)); for (size_t i=0;i<n;i++) ((uint8_t *)buf)[i]=guest[bridge.a20 ? linear+i : (linear+i)&0xfffff]; }
 static void memory_write(void *arg,uint32_t linear,const void *buf,size_t n) { (void)arg; CHECK(linear+n<=sizeof(guest)); for (size_t i=0;i<n;i++) guest[bridge.a20 ? linear+i : (linear+i)&0xfffff]=((const uint8_t *)buf)[i]; }
 static void memory_release(void *arg) { (void)arg; pins=0; }
-static uint64_t wall(void *arg) { (void)arg; return wall_time; }
-static uint64_t monitor(void *arg) { (void)arg; return monitor_time; }
-static void pause_time(void *arg) { (void)arg; wall_time+=1000; }
+static uint64_t wall(void *arg) { (void)arg; return __atomic_load_n(&wall_time,__ATOMIC_RELAXED); }
+static uint64_t monitor(void *arg) { (void)arg; return __atomic_load_n(&monitor_time,__ATOMIC_RELAXED); }
+static void pause_time(void *arg) { (void)arg; __atomic_add_fetch(&wall_time,1000,__ATOMIC_RELAXED); }
+static uint8_t critical_flags_seen,critical_cause_seen;
+static bool critical_close_expected; /* fx-dosclose cases: Retry may be absent */
 static bool critical(void *arg,uint64_t token,const struct dos_file_frame *f,uint8_t flags,uint8_t cause) {
-    (void)arg; CHECK(f->ax && (flags&0x18)==0x18 && cause<18); CHECK(!pins);
-    CHECK(!space.active && !space.reserved); callback_token=token; callbacks++; return true;
+    /* Fail is always allowed; Retry too, except for a close that already
+     * released its handle (fx-dosclose). */
+    (void)arg; CHECK(f->ax && (flags&0x08) && ((flags&0x10) || critical_close_expected) && cause<18); CHECK(!pins);
+    CHECK(!space.active && !space.reserved); callback_token=token; callbacks++;
+    critical_flags_seen=flags; critical_cause_seen=cause; return true;
 }
 static void abort_process(void *arg,uint16_t psp) { (void)arg; CHECK(psp==bridge.owning); aborts++; }
 static bool fixture_stopped(void *arg) { (void)arg; return cancel_request; }
@@ -109,7 +143,13 @@ static void format(void) {
 static struct dos_file_far expanded(unsigned psp) { return (struct dos_file_far){0,(uint16_t)(psp+0x100)}; }
 static void setup(void) {
     format(); memset(guest,0xa7,sizeof(guest));
-    OK(cache_init(&cache,65536)); OK(fat_mount(&volume,&cache,&device,0,8192,true));
+    OK(cache_init(&cache,65536));
+#ifdef CACHE_WRITE_ATTEMPTS
+    cache.write_faults=setup_write_faults;
+#else
+    if (setup_write_faults) fprintf(stderr,"fx-dosclose round 2: no write-fault policy in these sources\n");
+#endif
+    OK(fat_mount(&volume,&cache,&device,0,8192,true));
     CHECK(volume.mounted && !volume.readonly && volume.type==16);
     vfs_init(&space); OK(vfs_attach(&space,2,&volume));
     OK(vfs_table_init(&space,&table,2)); OK(vfs_table_init(&space,&native_table,2));
@@ -269,6 +309,16 @@ static void mutation_tests(void) {
     path_set("C:/MUTATE.DAT"); strcpy((char *)guest+0x50200,"C:/DIR/MOVED.DAT");
     f=frame(0x5600); f.dx=0x100; f.di=0x200; f=call(f); CHECK(!(f.flags&1));
     OK(vfs_stat(&native_table,"C:/DIR/MOVED.DAT",&ent));
+    /* A fresh uppercase create has no LFN and occupies slot 2. INT 21h
+     * AH=56h must relocate when '..' blocks the required LFN prefix. */
+    f=path_call(0x3900,"C:/GROW"); CHECK(!(f.flags&1));
+    h=create_file("C:/GROW/README.TXT"); close_file(h);
+    OK(vfs_stat(&native_table,"C:/GROW/README.TXT",&ent)); CHECK(ent.index==2 && !ent.lfn_count);
+    path_set("C:/GROW/README.TXT"); strcpy((char *)guest+0x50200,"C:/GROW/Readme.txt");
+    f=frame(0x5600); f.dx=0x100; f.di=0x200; f=call(f); CHECK(!(f.flags&1));
+    OK(vfs_stat(&native_table,"C:/GROW/Readme.txt",&ent));
+    CHECK(ent.index!=2 && ent.lfn_count==1 && !strcmp(ent.name,"Readme.txt") && !strcmp(ent.alias,"README.TXT"));
+    OK(vfs_stat(&native_table,"C:/GROW/..",&ent));
     path_set("C:/EXTENDED.DAT"); f=frame(0x6c00); f.si=0x100; f.bx=0x42; f.cx=0; f.dx=0x11; f=call(f);
     CHECK(!(f.flags&1) && f.cx==2); close_file(f.ax);
     path_set("C:/EXTENDED.DAT"); f=frame(0x6c00); f.si=0x100; f.bx=0x42; f.cx=0; f.dx=0x11; f=call(f);
@@ -1009,6 +1059,15 @@ static void unified_drive_tests(bool devices_only) {
     if (!devices_only) layout_ifs_tests(&back);
     CHECK(fs_rd16(guest+0x94000)==0 && fs_rd16(guest+0x94002)==0x9700);
     CHECK(!memcmp(floppy,guest+0x97000,0x19) && !memcmp(floppy+0x1d,guest+0x9701d,61-0x1d));
+    /* Layout mutations can leave pending frees. DOS reports the native
+     * allocatable count, not the raw FAT count before those frees commit. */
+    uint64_t native_free_bytes=0; uint32_t native_cluster_bytes=0;
+    OK(vfs_free_space(&table,2,&native_free_bytes,&native_cluster_bytes));
+    CHECK(native_cluster_bytes==(uint32_t)volume.spc*512 &&
+          !(native_free_bytes%native_cluster_bytes));
+    uint64_t native_free=native_free_bytes/native_cluster_bytes;
+    CHECK(native_free<=volume.clusters && native_free<=0xfffe);
+    uint16_t dpb_free=vfs_free_space_known(&table,2) ? (uint16_t)native_free : 0xffff;
     for (unsigned drive=3;drive<=4;drive++) {
         const uint8_t *c=guest+0x90000+(drive-1)*88;
         CHECK(fs_rd16(c+0x43)==0x4000 && c[0x51]==2);
@@ -1027,7 +1086,7 @@ static void unified_drive_tests(bool devices_only) {
                 CHECK(!(k.ax&255) && dp[0]==drive-1 && fs_rd16(dp+2)==512 && dp[0x17]==0xf8);
                 CHECK(dp[4]==volume.spc-1 && dp[8]==volume.fats && fs_rd16(dp+6)==volume.reserved);
                 CHECK(fs_rd16(dp+0xb)==volume.data_sector && fs_rd16(dp+0xf)==volume.fat_sectors);
-                CHECK(fs_rd16(dp+0xd)==volume.clusters+1 && fs_rd16(dp+0x1f)==volume.free_clusters);
+                CHECK(fs_rd16(dp+0xd)==volume.clusters+1 && fs_rd16(dp+0x1f)==dpb_free);
                 CHECK(fs_rd16(c+0x45)==k.bx && fs_rd16(c+0x47)==k.ds);
             } else if (queries[i]==0x1c00) CHECK((k.ax&255)==volume.spc && k.cx==512 && guest[((uint32_t)k.ds<<4)+k.bx]==0xf8);
             else if (queries[i]==0x3600) CHECK(k.ax==volume.spc && k.cx==512 && k.bx<=k.dx);
@@ -1164,7 +1223,60 @@ static void protected_file_tests(void) {
     f=frame(0x4000);f.ds=0x87;f.dx=0x1fe;f.cx=5;f.bx=(uint16_t)handle;f=call(f);CHECK(f.flags&1);
     close_file(handle);teardown();puts("PASS Win16 protected-selector DOS create/write/seek/read, rights and limits");
 }
+/* fx-vcache: the same real DOS bridge over a shared physical FAT volume. */
+static void vcache_close_tests(void) {
+    device.logical=false; setup(); cache.writer_online=true;
+    unsigned h=create_file("C:/CACHED.DAT");
+    memset(guest+0x50400,0x63,16);
+    struct dos_file_frame f=transfer_file(0x4000,h,16); CHECK(!(f.flags&1) && f.ax==16);
+    close_file(h);
+    struct cache_completion state; OK(cache_completion(&cache,&device,&state));
+    CHECK(state.incomplete && state.accepted>state.durable);
+    struct fat_entry e; OK(vfs_stat(&native_table,"C:/CACHED.DAT",&e)); CHECK(e.size==16);
+    f=path_call(0x3d42,"C:/CACHED.DAT"); CHECK(!(f.flags&1)); h=f.ax;
+    f=frame(0x6800); f.bx=(uint16_t)h; f=call(f); CHECK(!(f.flags&1));
+    OK(cache_completion(&cache,&device,&state)); CHECK(!state.incomplete && state.accepted==state.durable);
+    close_file(h);
+    cache_invalidate(&cache,&device,false);
+    OK(vfs_stat(&native_table,"C:/CACHED.DAT",&e));
+    uint8_t bytes[16]; size_t got; OK(fat_read(&volume,&e,0,bytes,16,&got)); CHECK(got==16);
+    for (unsigned i=0;i<16;i++) CHECK(bytes[i]==0x63);
+    path_set("C:/SYNC.DAT"); f=frame(0x6c00); f.si=0x100; f.bx=0x4042; f.cx=0; f.dx=0x11;
+    f=call(f); CHECK(!(f.flags&1)); h=f.ax;
+    memset(guest+0x50400,0x73,16); f=transfer_file(0x4000,h,16); CHECK(!(f.flags&1) && f.ax==16);
+    OK(cache_completion(&cache,&device,&state)); CHECK(!state.incomplete);
+    close_file(h);
+    OK(cache_completion(&cache,&device,&state)); CHECK(!state.incomplete);
+    teardown(); device.logical=true;
+    puts("PASS VCACHE DOS physical close buffered; 68h and 6Ch auto-commit including close durable");
+}
+#include "dos/dosclose_test.inc"
+#include "dos/fatalias_test.inc"
 int main(int argc,char **argv) {
+    if (argc==2 && !strcmp(argv[1],"--fatalias")) {
+        fatalias_dos_tests(); fatalias_live_tests(); fatalias_early_tests(); assert(!blk_request_pool_host_cleanup()); assert(!allocations_live); return 0;
+    }
+    if (argc==2 && !strcmp(argv[1],"--fatalias-live")) {
+        fatalias_live_tests(); assert(!blk_request_pool_host_cleanup()); assert(!allocations_live); return 0;
+    }
+    if (argc==2 && !strcmp(argv[1],"--fatalias-early")) {
+        fatalias_early_tests(); assert(!blk_request_pool_host_cleanup()); assert(!allocations_live); return 0;
+    }
+    if (argc==2 && !strcmp(argv[1],"--vcache")) {
+        vcache_close_tests(); assert(!blk_request_pool_host_cleanup()); assert(!allocations_live); return 0;
+    }
+    /* fx-dosclose: --dosclose-owner closes the owner before the unrelated files. */
+    if (argc==2 && !strncmp(argv[1],"--dosclose",10)) {
+        const char *m=argv[1]+10;
+        if (!*m) dosclose_tests();
+        else if (!strcmp(m,"-owner")) dosclose_bridge_tests(true);
+        else if (!strcmp(m,"-unrelated")) dosclose_bridge_tests(false);
+        else if (!strcmp(m,"-ifs-owner")) dosclose_ifs_tests(true);
+        else if (!strcmp(m,"-ifs-unrelated")) dosclose_ifs_tests(false);
+        else if (!strcmp(m,"-ifs-write-through")) dosclose_ifs_write_through();   /* fx-dosclose4 */
+        else return 2;
+        assert(!blk_request_pool_host_cleanup()); assert(!allocations_live); return 0;
+    }
     if (argc==2 && !strcmp(argv[1],"--devices")) {
         unified_drive_tests(true); device.logical=false; unified_drive_tests(true);
         assert(!blk_request_pool_host_cleanup()); assert(!allocations_live); fflush(stdout); return 0;
@@ -1176,7 +1288,7 @@ int main(int argc,char **argv) {
         setup(); drive_control_tests(0); h50_nls(); h50_fcbs(); h50_internal(); teardown();
         setup(); h50_hook(); teardown();
         setup(); h50_partial_retry(); teardown();
-        write_protect_tests();
+        write_protect_tests(); vcache_close_tests(); dosclose_tests();
     }
     provider_tests(); managed_capacity_ifs_tests(); alias_tests(); failure_and_cycle_tests(); d48_fixture_tests();
     if (continuation) continuation_tests();
@@ -1186,6 +1298,7 @@ int main(int argc,char **argv) {
         /* LFN hints and replacement metadata must also cross physical FAT
          * transaction publication, beyond the private logical provider. */
         device.logical=false; unified_drive_tests(false); device.logical=true;
+        fatalias_dos_tests(); fatalias_live_tests(); fatalias_early_tests();
     }
     assert(!blk_request_pool_host_cleanup()); assert(!allocations_live);
     puts("PASS dos_file_api final cleanup: zero live allocations and transport requests");

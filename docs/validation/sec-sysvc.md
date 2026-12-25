@@ -1,6 +1,6 @@
 # sec-sysvc: SYSTEM services for administrator operations, logs, first-boot uid recovery
 
-Directive: `docs/directives/sec-sysvc.md`. Contracts: `docs/design/user-security-kernel.md`
+Directive: `docs/directives/sec-sysvc.md` (in git history). Contracts: `docs/design/user-security-kernel.md`
 rule table, "Owner metadata and consistency" and its amendment "SYSTEM services for
 administrator operations and logs (sec-sysvc amendment)"; `docs/design/user-security-contract.md`
 3.5 (first-boot uid recovery amendment), 6.1, 7.1/7.2 (recovery and driver authority),

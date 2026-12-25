@@ -3,7 +3,8 @@
  * (docs/design/f7-family-radeon-r300.md sections 3.2, 10 and 11). Kinds:
  *  - traps: the functions of excluded ASIC families (R500, R600 and later,
  *    the IGPs, UVD/VCE/VM/DPM blocks) that radeon_asic.c's tables name, and
- *    the display/PM/userptr paths that are not admitted (decision D4).
+ *    registration paths, the RV6XX+ hwmon sensors and display blocks absent
+ *    from R300/R4xx.
  *    build.py binds every such symbol to one of the two functions below
  *    (--defsym), never silently: an unclassified undefined symbol fails the
  *    build. A trap that runs records a fault (the owner quarantines the 3D
@@ -89,19 +90,8 @@ bool drm_need_swiotlb(int dma_bits) { (void)dma_bits; return false; }
  * radeon_module_init, which module_init never references). */
 bool drm_firmware_drivers_only(void) { return false; }
 
-/* radeon_pm.c (power management is not admitted, design 3.2): the engine
- * and memory clocks stay as the BIOS posted them; radeon_get_clock_info
- * (admitted, D4) still records them for RADEON_INFO. */
-int radeon_pm_init(struct radeon_device *rdev)
-{
-    (void)rdev;
-    pr_info("radeon-kms: power management not admitted, clocks as posted\n");
-    return 0;
-}
-void radeon_pm_fini(struct radeon_device *rdev) { (void)rdev; }
-void radeon_pm_suspend(struct radeon_device *rdev) { (void)rdev; }
-void radeon_pm_resume(struct radeon_device *rdev) { (void)rdev; }
-int radeon_pm_late_init(struct radeon_device *rdev) { (void)rdev; return 0; } /* DPM only */
+/* fx-radeonops final round: radeon_pm.c is compiled whole (build.py
+ * UPSTREAM_UNITS); its round-1 neutral answers here are gone. */
 
 /* radeon_uvd.c, radeon_vce.c: R300/R4xx have no UVD or VCE block, so the
  * upstream loops over the session handles never find one. */
@@ -126,18 +116,6 @@ void radeon_vm_bo_invalidate(struct radeon_device *rdev, struct radeon_bo *bo)
     if (!list_empty(&bo->va)) PRECONDITION_FAILED();
 }
 
-/* atombios_encoders.c, atombios_crtc.c (radeon_gpu_reset on ATOM boards):
- * no encoder object exists (radeon_modeset_init is not run, decision D4),
- * and the display engine PLL is a DCE4+ block. */
-void radeon_atom_encoder_init(struct radeon_device *rdev)
-{
-    if (!list_empty(&rdev->ddev->mode_config.encoder_list)) PRECONDITION_FAILED();
-}
-void radeon_atom_disp_eng_pll_init(struct radeon_device *rdev)
-{
-    if (ASIC_IS_DCE4(rdev)) PRECONDITION_FAILED();
-}
-
 /* ---- drm_prime.c: refused (no cross-process sharing, doc 4.2) ------------- */
 struct sg_table *drm_prime_pages_to_sg(struct drm_device *dev, struct page **pages, unsigned int nr_pages)
 { (void)dev; (void)pages; (void)nr_pages; return ERR_PTR(-EOPNOTSUPP); }
@@ -152,3 +130,46 @@ int drm_gem_prime_fd_to_handle(struct drm_device *dev, struct drm_file *file_pri
 { (void)dev; (void)file_priv; (void)prime_fd; (void)handle; return -EOPNOTSUPP; }
 int drm_gem_prime_mmap(struct drm_gem_object *obj, struct vm_area_struct *vma)
 { (void)obj; (void)vma; return -EOPNOTSUPP; }
+
+/* Round 13: no Linux fbcon on CiukiOS (CONFIG_DRM_FBDEV_EMULATION off).
+ * Do not allocate a competing console or disable the current scanout. */
+int radeon_fbdev_init(struct radeon_device *rdev) { (void)rdev; return 0; }
+void radeon_fbdev_fini(struct radeon_device *rdev)
+{ if (rdev->mode_info.rfbdev) PRECONDITION_FAILED(); }
+void radeon_fbdev_set_suspend(struct radeon_device *rdev, int state)
+{ (void)state; if (rdev->mode_info.rfbdev) PRECONDITION_FAILED(); }
+bool radeon_fbdev_robj_is_fb(struct radeon_device *rdev, struct radeon_bo *robj)
+{ (void)robj; if (rdev->mode_info.rfbdev) PRECONDITION_FAILED(); return false; }
+
+/* radeon_audio.c:233-236,376-385,696-713. No DCE2 audio on R300/R4xx. */
+#include "radeon_audio.h"
+void radeon_audio_detect(struct drm_connector *connector, struct drm_encoder *encoder,
+                         enum drm_connector_status status)
+{
+    struct radeon_device *rdev = connector->dev->dev_private;
+    (void)encoder; (void)status;
+    if (ASIC_IS_DCE2(rdev)) PRECONDITION_FAILED();
+}
+void radeon_audio_mode_set(struct drm_encoder *encoder, struct drm_display_mode *mode)
+{
+    (void)mode;
+    if (to_radeon_encoder(encoder)->audio) PRECONDITION_FAILED();
+}
+void radeon_audio_dpms(struct drm_encoder *encoder, int mode)
+{
+    (void)mode;
+    if (to_radeon_encoder(encoder)->audio) PRECONDITION_FAILED();
+}
+
+/* No Linux backlight class provider is registered in this port. Upstream
+ * encoder initialization handles the error and frees its private data.
+ * This is an explicit unsupported service, never a successful fake device. */
+#include <linux/backlight.h>
+struct backlight_device *backlight_device_register(const char *name, struct device *parent,
+    void *data, const struct backlight_ops *ops, const struct backlight_properties *props)
+{
+    (void)name; (void)parent; (void)data; (void)ops; (void)props;
+    return ERR_PTR(-EOPNOTSUPP);
+}
+void backlight_device_unregister(struct backlight_device *bd)
+{ if (bd) PRECONDITION_FAILED(); }

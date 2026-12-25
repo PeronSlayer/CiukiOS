@@ -117,7 +117,7 @@ static void test_sysinfo(void)
     tap(&si_ui, DU_KEY_RIGHT);                                   /* expand */
     assert(t->count == 10 && t->items[1].expanded && t->items[2].depth == 1);
     go("Conflicts/Sharing");
-    assert(l->count == 2 && row_of("I/O d0f0") >= 0 || row_of("IO d0f0") >= 0 || l->count == 2);
+    assert(l->count == 3 && row_of("I/O d000") >= 0); /* conflict plus both IRQ participants */
     int conflict = -1, shared = -1;
     for (unsigned i = 0; i < l->count; i++) { if (!strncmp(l->items[i].text[1], "Conflict:", 9)) conflict = (int)i; if (!strncmp(l->items[i].text[1], "IRQ shared:", 11)) shared = (int)i; }
     assert(conflict >= 0 && shared >= 0);

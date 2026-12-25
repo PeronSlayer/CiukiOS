@@ -14,6 +14,7 @@
 #include "nouveau_bo.h"
 #include "nouveau_gem.h"
 #include "nouveau_chan.h"
+#include "nouveau_hwmon.h"
 #include "../../linuxdrm/port.h"    /* the layer's struct linuxdrm_file and fault collector */
 #include "nv30_port_linux.h"
 
@@ -33,4 +34,22 @@ int nv30t_info_op(void *arg)
     info->kernel_push_vram = drm->channel && drm->channel->push.buffer->bo.resource->mem_type == TTM_PL_VRAM;
     info->fence_class = drm->fence ? 1 : 0;
     return 0;
+}
+
+/* fx-nvops final round: the hwmon registration's failure paths. */
+int nv30t_hwmon_cycle_op(void *arg)
+{
+    struct nv30t_hwmon_cycle *c = arg;
+    struct drm_device *dev = linuxdrm_drm_device(c->device);
+    struct nouveau_drm *drm = dev ? nouveau_drm(dev) : NULL;
+    int ret;
+    if (!drm)
+        return -ENODEV;
+    nouveau_hwmon_fini(dev);
+    if (c->point)
+        c->fail_after(c->point);
+    ret = nouveau_hwmon_init(dev);
+    c->fail_after(0);
+    c->registered = drm->hwmon && drm->hwmon->hwmon;
+    return ret;
 }

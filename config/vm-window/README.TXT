@@ -2,7 +2,7 @@ CiukiOS VM session for the DOS window  (C:\VM)
 ==============================================
 
 This directory runs original DOS programs inside the desktop DOS window
-with a virtual VGA, keyboard, mouse, Sound Blaster 16 (DSP 4.05, IRQ 7,
+with a virtual VGA, keyboard, mouse, Sound Blaster 16 (DSP 4.05, IRQ 5,
 DMA 1/5, port 220h) and OPL3 whose sound plays on the AC'97 card.
 DOS/4GW games (the original DOOM, doom-vanille) use the same devices through
 a session-bound protected-mode host.
@@ -23,7 +23,7 @@ the whole screen). Nothing needs to be typed. The files:
                 line tools and compatibility probes using the COM format.
 
 Sound needs an AC'97 card (QEMU: -device AC97). The games' DEFAULT.CFG must
-select Sound Blaster (port 220h, IRQ 7, DMA 1) for effects and OPL/Adlib or
+select Sound Blaster (port 220h, IRQ 5, DMA 1) for effects and OPL/Adlib or
 Sound Blaster for music. The default VMSTART options place upper memory at
 CD00-EBFF, which is free RAM on QEMU/SeaBIOS.
 

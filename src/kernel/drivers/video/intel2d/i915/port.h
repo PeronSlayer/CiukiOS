@@ -92,11 +92,12 @@ struct i915_port {
      * display.c), the owner's ROM image (io.rom) the VBT search reads
      * through the MMIO accessors, and the backlight class devices. */
     bool display_early, display_noirq, display_irq, display_nogem, display_init, display_registered;
+    bool irq_routed;
+    bool render_wedged;
     irq_handler_t upstream_irq;
     void *upstream_irq_arg;
     const u8 *rom;
     u32 rom_bytes;
-    struct list_head backlights;
     /* Round 11 (contract 22.2 P4.1a): with the display, the present client
      * is an internal DRM client (drm_client_init: a file on
      * dev->filelist_internal, no open count, never the master), released
@@ -107,6 +108,15 @@ struct i915_port {
      * into (contract 22.2 P4.10a): what the verifier admits the present
      * client's scan-line wait for (ciuki_i915_present_scanout). */
     u32 present_pipe, present_lines;
+    /* fx-intelops round 4: the owner's X server (xf86-video-intel 2.21.15
+     * UXA, intel2d/i915_uxa.inc): its primary file, recorded by
+     * i915_port_scanout while it is the DRM master and its front is
+     * published, and the pipes (bit per pipe) whose active CRTC scans that
+     * front out with their visible lines: what the verifier admits the
+     * server's scan-line wait for (I830DRI2CopyRegion, intel_dri.c
+     * 427-545). Forgotten by i915_port_server_clear (LeaveVT, CloseScreen). */
+    struct drm_file *server_drm_file;
+    u32 server_pipes, server_lines[2];
     /* Round 11 (contract 22.2 P4.7a): the display is handed to the
      * firmware (between i915_port_display_suspend and _resume); the VGA
      * plane state the firmware had before the module's first
@@ -175,6 +185,9 @@ void ciuki_i915_takeover_release(struct i915_port *);
 int ciuki_i915_present_open(struct i915_port *);
 void ciuki_i915_present_close(struct i915_port *);
 bool ciuki_i915_present_client(const struct drm_file *);
+/* fx-intelops round 4: whether a drm_file is the owner's X server's
+ * (server_drm_file) and still the current DRM master. */
+bool ciuki_i915_server_client(struct drm_file *);
 /* The pipe and visible lines the present client's scan-line wait may name:
  * the firmware plane's on the window lease (cfg.scan_*), the committed
  * scanout's of the running present with the display (round 11). */
@@ -200,6 +213,10 @@ int ciuki_i915_display_noirq(struct i915_port *);
 int ciuki_i915_display_irq(struct i915_port *);
 int ciuki_i915_display_nogem(struct i915_port *);
 int ciuki_i915_display_init(struct i915_port *);
+/* fx-intelops final round: intel_opregion_setup at i915_driver_hw_probe's
+ * place, and the teardown's last resort for an OpRegion still mapped. */
+void ciuki_i915_display_opregion(struct i915_port *);
+void ciuki_i915_display_opregion_fini(struct i915_port *);
 void ciuki_i915_display_register(struct i915_port *);
 void ciuki_i915_display_unregister(struct i915_port *);
 void ciuki_i915_display_remove(struct i915_port *);

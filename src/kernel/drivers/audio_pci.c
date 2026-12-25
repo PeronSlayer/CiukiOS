@@ -5,6 +5,7 @@
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
 #include <ciuki/audio_backend.h>
+#include <ciuki/registry.h>
 uint32_t audio_pci_read(const struct ac97_io *io, const struct pci_func *p, unsigned off)
 {
     uint32_t flags = irq_save();
@@ -96,6 +97,13 @@ bool audio_pci_routed(const struct ac97_io *io, const struct pci_func *p)
     /* FFh cannot be an ELCR image: fixed-edge IRQ bits read zero. A
      * floating bus must not qualify an otherwise plausible BIOS route. */
     if (elcr >= 0xff || !(elcr & (1u << (p->irq_line % 8)))) return false;
+    /* The routing layer found the router and reads this line back for the
+     * function's link: every router, bridge and table form it knows
+     * (docs/validation/fx-pirq.md), also a table whose "compatible router"
+     * is not the chip itself, as on VMware (8086:122e for a 8086:7110).
+     * What follows covers the rest: a QEMU without a table and south
+     * bridges outside Linux's router list, by exact identity. */
+    if (pci_irq_confirmed(p)) return true;
     if (!p->bus && (g_boot.flags & CBI_F_SMBIOS_QEMU)) {
         for (unsigned i = 0; i < pci_count(); i++) {
             const struct pci_func *r = pci_get(i);

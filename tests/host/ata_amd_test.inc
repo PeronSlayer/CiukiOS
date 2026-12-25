@@ -214,8 +214,10 @@ static void test_amd_transactions(void)
         if(fault==2)chip_model.drop_write=family==ATA_CHIP_AMD ? 1 : 2;
         if(fault==3)f.fault=DMA_MODE_ERROR;
         if(fault>=4){chip_corrupt_verify=false;chip_corrupt_mode=fault==5;command_hook=chip_command_fault;}
+        uint8_t before[256];memcpy(before,chip_model.regs[0],sizeof(before));
         int e=ata_channel_discover(&f.channel);command_hook=0;
         CHECK(e<0&&f.channel.stopped&&!f.channel.devices[0].dma_enabled);
+        if(fault<3) CHECK(!memcmp(before,chip_model.regs[0],sizeof(before)));
         if(fault<2)CHECK(!chip_model.writes);
     }
     /* Both disks may be present; the second plan may only lengthen shared

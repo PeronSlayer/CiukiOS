@@ -13,6 +13,11 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 GOLDENS = ROOT / "tests/host/desktop/interaction-goldens.json"
+# fx-resize (2026-12-09): 35 frames re-recorded (CIUKI_RECORD_INTERACTION=1) for the sizing border without a grip.
+# Old/new region review: every difference is the frame grip's ridges at a window's bottom right corner (11x11 boxes;
+# 24x21 in maximize-outline, where the animation scales the frame); docs/validation/fx-resize.md.
+# fx-u13integ2 / fx-u13anim: motion captures sample 75 ms of playback after
+# real preparation turns, rather than spending playback time on preparation.
 
 
 def replay(reference=False):
@@ -27,7 +32,7 @@ def replay(reference=False):
             archive = subprocess.run(["git", "archive", "HEAD", "apps/desktop", "apps/libdeskui", "apps/files", "apps/dosbox/autorun.h",
                                       "apps/control/job.h", "apps/control/profile_lock.h", "apps/w32srv/console_protocol.h",
                                       "apps/accessories/acc.h", "apps/accessories/briefcase.h", "apps/accessories/com_bridge.h",
-                                      "apps/logon/logon_proto.h", "sdk/libciuki", "sdk/libreg/casefold.h",
+                                      "apps/logon/logon_proto.h", "sdk/libciuki", "sdk/libreg",
                                       "sdk/sysroot-overlay/include/ciuki/intl.h", "sdk/win32/include/w32",
                                       "third_party/wine/clipboard/codepages.h", "third_party/pixman", "third_party/stb/stb_image.h", "assets/cursors",
                                       "tests/host/desktop/fake.c", "tests/host/desktop/fake.h",

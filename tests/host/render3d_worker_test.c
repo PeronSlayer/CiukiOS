@@ -91,13 +91,16 @@ void kwait_set_owner(struct kwait *q,struct task *owner) { q->owner=owner; if (q
 static struct task caller_task;
 struct task *g_current=&caller_task;
 static unsigned service_handover;
+static void (*after_user_read)(void),(*before_service_handover)(void),(*before_worker_poll)(void);
 unsigned service_waits; /* read by render3d_completion_test.c */
 /* The caller's memory: user_memory at address 1 (fx-q3cpu round 5: any
  * address inside it, for records that name several ranges). */
 int ua_read(const struct uaddr *u,void *out,uint32_t address,uint32_t n) {
     (void)u;
     if (fail_read || !address || address-1u>sizeof(user_memory) || n>sizeof(user_memory)-(address-1u)) return -EFAULT;
-    memcpy(out,user_memory+address-1u,n);return 0;
+    memcpy(out,user_memory+address-1u,n);
+    if (after_user_read) { void (*hook)(void)=after_user_read; after_user_read=0; hook(); }
+    return 0;
 }
 int ua_write(const struct uaddr *u,uint32_t address,const void *data,uint32_t n) {
     (void)u;
@@ -110,9 +113,13 @@ bool kwait_wait_until(struct kwait *q,kwait_cond_fn cond,void *arg,uint64_t dead
 {
     if (q==&service_waiters) {
         assert(service_handover && service_holder && service_holder!=g_current && q->owner==service_holder);
+        if (before_service_handover) { void (*hook)(void)=before_service_handover; before_service_handover=0; hook(); }
         service_handover--; service_waits++; service_holder=0; return true;
     }
-    if (!cond(arg) && !stop_worker) { dispatches++;w32_render3d_poll(); }
+    if (!cond(arg) && !stop_worker) {
+        if (before_worker_poll) { void (*hook)(void)=before_worker_poll; before_worker_poll=0; hook(); }
+        dispatches++;w32_render3d_poll();
+    }
     if (q==&job_completions && before_resume && cond(arg)) {
         void (*hook)(void)=before_resume; before_resume=0; hook();
     }
@@ -357,7 +364,101 @@ static void reservation_try_tests(void)
     assert(w32_render3d_try_locked(reservation_try_step,&calls)==23 && calls==2 && service_holder==g_current);
     service_leave();
 }
+/* fx-q3submit: the submit worker (render3d_transport.c w32_render3d_drain)
+ * with a family that keeps deferred command words (drm.h drm_driver drain). */
+static unsigned drain_calls; static int drain_reply;
+static bool drain_qualified(void *x,uint32_t g) { (void)x; (void)g; return true; }
+static int drain_reserve(void *x) { (void)x; return 0; }
+static void drain_unreserve(void *x) { (void)x; }
+static int drain_open(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,struct ciuki_drm_info *i,void **p)
+{
+    *p=s; *i=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=9,.generation=s->generation,.width=a->width,.height=a->height};
+    return 0;
+}
+static int drain_close(void *p) { (void)p; return 0; }
+static int drain_hook(void *p) { assert(p==service && service_holder==g_current); drain_calls++; return drain_reply; }
+static void drain_tests(void)
+{
+    static struct drm_driver driver={.id=9,.open=drain_open,.close=drain_close};
+    static struct render3d_backend backend;
+    backend=(struct render3d_backend){.drm=&driver,.qualified=drain_qualified,.reserve=drain_reserve,.unreserve=drain_unreserve};
+    const struct render3d_backend *saved_backend=service->backend; void *saved_device=service->device;
+    bool saved_admission=service->admission;
+    service->backend=&backend; service->device=service; service->admission=true;
+    struct ciuki_drm_info info;
+    struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=77,.generation=service->generation,
+        .width=8,.height=8,.bytes=sizeof(info)};
+    struct fb_device fb=device; fb.width=8; fb.height=8;
+    assert(!drm_dispatch(service,7,&a,&info,sizeof(info),&fb,true) && service->drm);
+    /* Nothing was deferred: the worker asks nobody. */
+    assert(!drain_wanted && !w32_render3d_drain() && !drain_calls);
+    /* A family without the hook: one look, then quiet. */
+    drain_wanted=true; assert(!w32_render3d_drain() && !drain_wanted && !drain_calls);
+    /* Words still wait: asked every tick, under the reservation, released after. */
+    driver.drain=drain_hook; drain_reply=1; drain_wanted=true;
+    assert(w32_render3d_drain() && w32_render3d_drain() && drain_calls==2 && drain_wanted && !service_holder);
+    /* A request holds the reservation (it hands its own words over): the
+     * driver is not entered, the worker asks again next tick, nobody waits. */
+    struct task other_holder={0}; unsigned waited=service_waits;
+    service_holder=&other_holder; service_waiters.owner=&other_holder;
+    assert(w32_render3d_drain() && drain_calls==2 && drain_wanted && service_waits==waited);
+    service_holder=0; service_waiters.owner=0;
+    /* A frame of another generation is the poll's business. */
+    device.generation++; assert(!w32_render3d_drain() && drain_calls==2 && !drain_wanted); device.generation--;
+    /* Nothing waits any more: quiet until the next control. */
+    drain_wanted=true; drain_reply=0;
+    assert(!w32_render3d_drain() && drain_calls==3 && !drain_wanted && !w32_render3d_drain() && drain_calls==3);
+    /* A fault the driver saw quarantines the service, as a failed poll. */
+    drain_wanted=true; drain_reply=-EIO;
+    assert(!w32_render3d_drain() && drain_calls==4 && !drain_wanted && service->quarantined && service->faulted && !service->admission);
+    service->quarantined=service->faulted=false; driver.drain=NULL;
+    assert(!drm_close_service(service) && !service->drm);
+    service->backend=saved_backend; service->device=saved_device; service->admission=saved_admission;
+    puts("PASS fx-q3submit submit worker: asks the family's drain once a tick only while words wait, never while a request holds the service, never waits; families without the hook untouched");
+}
+/* A recovered device needs a fresh service even when every QUERY uses the
+ * cached zero-cap path and no new OPEN has reached the worker yet. */
+static void retired_background_service(void)
+{
+    assert(service && !service->ram_bytes && !service->queued && !service->drm);
+    uint32_t generation=device.generation;
+    service->next_handle=50;service->sequence=75;
+    service->quarantined=service->faulted=true;service->admission=false;
+    service->backend=NULL;service->device=NULL;service->hardware_retired=true;
+    fail_alloc=true;w32_render3d_poll();assert(!service && !caps_snapshot.version);
+    fail_alloc=false;preparation=0;refresh_refusal=0;qualified=true;
+    w32_render3d_poll();
+    assert(service && !service->quarantined && service->generation==generation &&
+        service->next_handle==50 && service->sequence==75);
+    unsigned before=dispatches;
+    struct ciuki_w32_render3d_args a=query();w32_render3d_call(&thread,&a);
+    struct ciuki_r3d_caps c;memcpy(&c,user_memory,sizeof(c));
+    assert(!a.error && c.features==R3D_FEATURES && c.generation==generation && dispatches==before);
+    puts("PASS recovered service: idle worker publishes fresh cached caps without an OPEN; allocation retry preserves generation, handles and fences");
+    preparation=-ENODEV;service->backend=NULL;service->heap_first=service->heap_end=0;
+}
+static void drm_accounting_tests(void)
+{
+    memset(drm_step_pids,0,sizeof(drm_step_pids));
+    for(unsigned kind=CIUKI_DRM_QUERY;kind<=CIUKI_DRM_BUFFERS;kind++) drm_steps_call(7,kind);
+    drm_steps_call(7,UINT32_MAX);
+    struct drm_steps *stats=drm_steps_find(7,false);assert(stats);
+    for(unsigned kind=CIUKI_DRM_QUERY;kind<=CIUKI_DRM_BUFFERS;kind++) assert(stats->calls[kind]==1);
+    struct wire_job j={.process=7,.t_taken=100,.args={.action=CIUKI_R3D_DRM}};
+    for(unsigned kind=CIUKI_DRM_QUERY;kind<=CIUKI_DRM_BUFFERS;kind++) {
+        j.args.kind=kind; drm_steps_worker(&j,110);
+    }
+    assert(stats->upload_cycles==10 && stats->present_cycles==40 && !irq_depth);
+    j.process=8;drm_steps_worker(&j,120);
+    assert(stats->upload_cycles==10 && stats->present_cycles==40);
+    drm_steps_call(8,CIUKI_DRM_READ);
+    assert(drm_steps_find(8,false)->calls[CIUKI_DRM_READ]==1);
+    assert(stats->upload_cycles==10 && stats->present_cycles==40);
+    memset(drm_step_pids,0,sizeof(drm_step_pids));
+    puts("PASS per-kind DRM syscall counts and worker upload/present time, caller controls excluded, PID windows isolated");
+}
 int main(int argc,char **argv) {
+    drm_accounting_tests();
     reservation_try_tests();
     struct ciuki_w32_render3d_args a=query();
     assert(!w32_render3d_call(&thread,&a) && !a.error && a.result && dispatches==1);
@@ -564,6 +665,8 @@ done:
         assert(!w32_render3d_call(&thread,&a) && a.error==EINVAL);
         puts("PASS fx-anim3d desktop token: no authority without the desktop module, PRESENT_BOXES wire size checked");
     }
+    drain_tests();
+    retired_background_service();
     assert(!render3d_close(service));rfree(0,service);service=0;
     assert(allocation_calls && !allocations && !physical_bytes && !resident_bytes && !thread.cleanup && !thread.operation);
     assert(job_completions.owner==&worker_task && job_completions.owner_preemptible && owner_sets==1);

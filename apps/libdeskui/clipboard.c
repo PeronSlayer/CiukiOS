@@ -12,12 +12,27 @@
 static DU_PROCESS_LOCAL du_clip_producer producer;
 static DU_PROCESS_LOCAL void *producer_context;
 static DU_PROCESS_LOCAL unsigned rendering, promises[DESK_CLIP_FORMATS_MAX];
+/* fx-explorerperf round 5: the format a RENDER asks for, and whether the producer answered it (data, RENDERING) */
+static DU_PROCESS_LOCAL unsigned answering, answered;
+static void answer_note(unsigned f) { if (answering && f==answering) answered=1; }
 void du_clip_producer_bind(du_clip_producer fn, void *ctx) { producer=fn; producer_context=ctx; }
 void du_clip_event(const struct desk_clip_wire *w)
 {
     du_clip_observe(w->sequence);
-    if (w->kind==DESK_CLIP_RENDER && producer) {
-        rendering++; producer(producer_context,DESK_CLIP_RENDER,w->format); rendering--;
+    if (w->kind==DESK_CLIP_RENDER) {
+        unsigned outer_format=answering, outer_answered=answered;
+        answering=w->format; answered=0;
+        if (producer) { rendering++; producer(producer_context,DESK_CLIP_RENDER,w->format); rendering--; }
+        /* round 5 (lead decision 2): a producer that returns without rendering, or none, declines at once (a zero-byte
+         * RENDERED PUT), as GetClipboardData returns when WM_RENDERFORMAT returns without SetClipboardData; the reader
+         * does not wait DESK_CLIP_RENDER_NS for an answer that is not coming. Refused when this process no longer owns
+         * the clipboard (nothing to decline then). */
+        if (!answered && w->format) {
+            struct desk_clip_wire decline={.op=DESK_CLIP_PUT,.format=w->format,.flags=DESK_CLIP_RENDERED},r; void *out=NULL;
+            (void)du_clip_call(&decline,NULL,&r,&out);   /* round 6 (lead decision 3): the promise stays listed, as on Windows */
+            free(out);
+        }
+        answering=outer_format; answered=outer_answered;
     } else if (w->kind==DESK_CLIP_DESTROY) {
         memset(promises,0,sizeof(promises));
         if (producer) producer(producer_context,DESK_CLIP_DESTROY,0);
@@ -54,6 +69,13 @@ static int simple(unsigned op)
 int du_clip_open(void) { return simple(DESK_CLIP_OPEN); }
 int du_clip_close(void) { return simple(DESK_CLIP_CLOSE); }
 int du_clip_empty(void) { int e=simple(DESK_CLIP_EMPTY); if (!e) memset(promises,0,sizeof(promises)); return e; }
+int du_clip_empty_if(uint32_t sequence)
+{
+    struct desk_clip_wire w={.op=DESK_CLIP_EMPTY,.token=sequence},r; void *out=NULL;
+    int e=du_clip_call(&w,NULL,&r,&out); free(out);
+    if (!e) memset(promises,0,sizeof(promises));
+    return e;
+}
 int du_clip_delay(unsigned f)
 {
     if (!producer) return -EINVAL;
@@ -79,6 +101,27 @@ int du_clip_put(unsigned f, const void *data, uint32_t n)
     struct desk_clip_wire w={.op=DESK_CLIP_PUT,.format=f,.bytes=n,.flags=rendering ? DESK_CLIP_RENDERED : 0},r; void *out=NULL;
     int e=du_clip_call(&w,data,&r,&out); free(out);
     if (!e) for (unsigned i=0;i<DESK_CLIP_FORMATS_MAX;i++) if (promises[i]==f) promises[i]=0;
+    if (rendering) answer_note(f);
+    return e;
+}
+/* fx-explorerperf round 4: answers a RENDER (inside the producer callback) or later: the owner renders `f`
+ * asynchronously; its readers wait (DESK_CLIP_RENDERING). The promise stays. */
+int du_clip_render_later(unsigned f)
+{
+    struct desk_clip_wire w={.op=DESK_CLIP_PUT,.format=f,.flags=DESK_CLIP_RENDERING},r; void *out=NULL;
+    answer_note(f);   /* round 5: answered (asynchronously), no decline */
+    int e=du_clip_call(&w,NULL,&r,&out); free(out); return e;
+}
+/* fx-explorerperf round 4: the asynchronous render's result, without opening the clipboard (a reader may hold it
+ * open while it waits, as WM_RENDERFORMAT's SetClipboardData); zero bytes declines (round 6: the format stays listed). The clipboard
+ * sequence after it, or 0 on an error. */
+int du_clip_render_put(unsigned f, const void *data, uint32_t n, uint32_t *sequence)
+{
+    struct desk_clip_wire w={.op=DESK_CLIP_PUT,.format=f,.bytes=n,.flags=DESK_CLIP_RENDERED},r; void *out=NULL;
+    answer_note(f);
+    int e=du_clip_call(&w,data,&r,&out); free(out);
+    if (!e && n) for (unsigned i=0;i<DESK_CLIP_FORMATS_MAX;i++) if (promises[i]==f) promises[i]=0;   /* round 6: a decline keeps it */
+    if (sequence) *sequence=e ? 0 : r.sequence;
     return e;
 }
 int du_clip_get(unsigned f, void **data, uint32_t *n)

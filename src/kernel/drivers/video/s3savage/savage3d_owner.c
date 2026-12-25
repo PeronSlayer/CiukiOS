@@ -11,6 +11,7 @@
 #include "../../../fs/fs_port.h"
 #include <ciuki/selftest.h>
 #include "savage3d.h"
+#include "engine_ddx.h"
 #include "savage_family.h"
 #include <ciuki/kpages.h>
 #include <ciuki/system_settings.h>
@@ -41,6 +42,9 @@ static gen_t generations[2];
 static bool reported, marker_fresh, marker_retained, marker_unknown;
 static bool functional_seen;
 static bool fault_reported;
+static bool fault_epoch_valid;
+static uint32_t fault_epoch;
+#pragma weak savage2d_recovery_epoch
 static bool cache_borrowed, stopping, probe_active, revalidation_pending, cache_return_pending;
 /* fx-glqual: the mode generation whose cached admission was refused for a
  * reason that will not pass by waiting (savage3d_owner_admission_pending). */
@@ -169,9 +173,18 @@ static bool probe_ready;
 static bool client_wait_started, client_wait_timeout;
 static uint64_t client_wait_start;
 static unsigned client_wait_sleeps;
-/* fx-accellost: one deferred retry of a contended background attempt. */
+/* fx-accellost: one deferred retry of a contended background attempt.
+ * fx-savprobe2 (trial machine, upd13e boot 120): the counter was never
+ * reset, so one retry served the whole boot: the boot-time run deferred,
+ * its retry 10 s later overran its phase while sshd, the log reader and the
+ * desktop's link scan ran beside it at P_IDLE (639 ms, 370 ms of it in one
+ * register step) and was final, marker kept, for every later mode too. A
+ * contended overrun on a restored, idle engine is retried up to
+ * SAVAGE3D_PROBE_RETRIES times per worker (one worker per mode). */
 #define SAVAGE3D_PROBE_RETRY_MS 10000u
-static bool background_run, probe_deferred, probe_retried;
+#define SAVAGE3D_PROBE_RETRIES 6u
+static bool background_run, probe_deferred;
+static unsigned probe_retries;
 /* A read-only refusal is deterministic for the device: once per boot.
  * fx-savage3d2: so is a contained engine failure (3D refused, 2D kept). */
 static bool state_unreadable, refused_boot;
@@ -282,7 +295,12 @@ static int probe_check(void)
         if (reason && (auxiliary || revalidating)) { optional_reason=reason; optional_phase=phase; }
         else if (reason) {
             budget_reason=reason;
-            budget_contended=phase && phase_yield_us*2>=now-phase_started;
+            /* fx-savprobe2: time the probe did not run (yields, and
+             * preemption by any runnable task at P_IDLE, boot 120's 370 ms
+             * register step) is not the device's; whether the overrun is
+             * contention is decided at the end on the restored engine
+             * (engine_restored(), no hang, not lost or refused). */
+            budget_contended=phase;
         }
     }
     return budget_reason || optional_reason ? -ETIMEDOUT : 0;
@@ -432,6 +450,10 @@ static void log_costs(void)
     }
     klog("[3d] probe budget noncpu_us=%u cpu_us=%llu elapsed_us=%llu",SAVAGE3D_PROBE_TOTAL_US,
         cpu_credit,last_report.elapsed_us);
+    /* fx-savprobe: completed CPU windows that reached 1 ms of wall time
+     * (interrupt, SMI or bus work beside the reads); evidence only. */
+    klog("[3d] probe windows late=%u max_us=%llu limit_us=1000 refused_at_us=%u",device->late_windows,
+        (unsigned long long)device->late_window_us,SAVAGE3D_PROBE_PHASE_US);
 }
 /* The VFS request clock and deadline are microseconds; the block layer
  * converts the remainder to milliseconds itself (blkreq.c). */
@@ -478,6 +500,7 @@ void savage3d_bind_vfs(struct vfs *vfs) { marker_vfs=vfs; }
 static uint32_t memory_read(void *ctx,bool alias,uint32_t offset,unsigned bytes)
 {
     (void)ctx;
+    savage2d_wait_point(); /* Includes UC guard scans during serialized retirement. */
     volatile uint8_t *p=alias ? aperture+offset : linear+offset-heap_base;
     if (bytes==2) return *(volatile uint16_t *)p;
     return *(volatile uint32_t *)p;
@@ -498,9 +521,9 @@ static void memory_write(void *ctx,bool alias,uint32_t offset,uint32_t value,uns
  * savageUploadTexLevel stores the tiled texels through that map. Here the
  * client never maps video memory: the kernel's transfer of the client's
  * texture bytes (savage3d_mesa_transfer) is one CPU copy through this alias
- * after the engine is idle, drained before the next command can read it
- * (round 4's off-screen rows, owner.c offscreen_map, and EXA's
- * exaMemcpyBox after exaWaitSync, are the same sequence). The alias exists
+ * after mesa_drm_texture_ticket's last verified reader retires; unrelated
+ * work may keep running. Drain the alias before the next reader. Reads,
+ * planes and teardown retain the full barrier. The alias exists
  * only while the heap claim is held and the framebuffer's MTRR range covers
  * every byte of the heap (mtrr_framebuffer_extend); it is revoked before the
  * claim is quiesced. Weak like owner.c's: fixtures without them keep the
@@ -557,7 +580,20 @@ static int memory_write_block(void *ctx,uint32_t offset,const void *src,uint32_t
 }
 static int enter(void *ctx,uint32_t generation)
 { (void)ctx; return fbdev_render3d_enter(generation); }
-static void leave(void *ctx) { (void)ctx; fbdev_render3d_leave(); }
+/* fx-q3scanout: a Mesa client whose front buffer is the scanout queued a
+ * swap, or wrote its front buffer with the CPU, in the claim that now parks
+ * or ends (savage3d.h scanout_written, raised after drm_visible names the
+ * batch, so no proven park can come between): the lease's software pointer
+ * drops its saved pixels (render3d.h fbdev_render3d_scanout_written;
+ * presenter held, the claim's). Weak for the fixtures without fbdev. */
+extern void fbdev_render3d_scanout_written(void) __attribute__((weak));
+static void scanout_written_tell(void)
+{
+    if (!device || !device->scanout_written) return;
+    device->scanout_written=false;
+    if (fbdev_render3d_scanout_written) fbdev_render3d_scanout_written();
+}
+static void leave(void *ctx) { (void)ctx; scanout_written_tell(); fbdev_render3d_leave(); }
 static void job_yield(void *ctx) { (void)ctx; fbdev_render3d_yield(); }
 /* fx-q3disp: GPU backpressure waits sleep a tick (savage2d.h stream_sleep). */
 static int job_sleep(void *ctx) { (void)ctx; return fbdev_render3d_sleep(); }
@@ -576,6 +612,7 @@ extern void fbdev_render3d_park_screen(bool) __attribute__((weak));
 static void mesa_park(void *ctx)
 {
     (void)ctx;
+    scanout_written_tell();   /* fx-q3scanout */
     if (fbdev_render3d_park_screen)
         fbdev_render3d_park_screen(device && device->engine && !device->engine->quarantined && device->engine->drm_visible<=device->engine->drm_done);
     fbdev_render3d_park();
@@ -646,6 +683,9 @@ static int release_claims(void)
 static void lost_notify(void *ctx)
 {
     (void)ctx;
+    if (!fault_epoch_valid && savage2d_recovery_epoch) {
+        fault_epoch=savage2d_recovery_epoch(device->engine); fault_epoch_valid=true;
+    }
     for (unsigned i=0;i<2;i++) if (claims[i]>=0) registry_quarantine(claims[i],generations[i]);
 }
 /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 1): the takeover
@@ -713,7 +753,8 @@ static void return_heap(void *ctx)
 {
     (void)ctx;
     if (!cache_borrowed) { cache_return_pending=false; return; }
-    if (stopping || probe_active || device->lost) return;
+    if (stopping || probe_active || device->lost ||
+        (device->consumer && device->consumer->quarantined)) return;
     if (device->consumer && device->consumer->drm) return;
     if (device->consumer) for (unsigned i=0;i<R3D_CONTEXTS;i++)
         if (device->consumer->contexts[i].live && device->consumer->contexts[i].hardware) return;
@@ -812,6 +853,8 @@ static int reserve_heap(void *ctx)
 }
 static void probe_exit_request(void);
 static int savage3d_owner_stop_run(struct savage2d *engine);
+static int mesa_terminal_retire(struct savage2d *engine);
+static void fault_cleanup(struct savage2d *,const struct fb_device *);
 /* fx-kmod K2 (docs/design/kernel-modules.md KM10.4 step 4.3, KM10.7.1): a 3D
  * stop that settled (0, every path) asks the probe worker to leave its
  * deferred retry wait (probe_exit_request: a store and a wake, no wait; this
@@ -838,10 +881,10 @@ static int savage3d_owner_stop_run(struct savage2d *engine)
         if (savage2d_render3d_contained(engine)) { stopping=false; return 0; }
         device->ge_pending=false; device->lost=true; layout_key.valid=false; lost_notify(0);
     }
-    /* fx-accellost: a lost device keeps its claims quarantined and its
-     * service retained for the boot (render3d_device_lost). Once 2D idle is
-     * proven nothing of it can still write, so it never blocks the 2D stop;
-     * refusing here left the T23 desktop unaccelerated for the session. */
+    /* A lost device keeps its claims quarantined until full idle. VRAM
+     * retirement and retained AGP cleanup are independent. The failed
+     * service remains closed; fault_cleanup requires a new activation and
+     * complete cleanup before nominating a fresh qualification. */
     if (device->lost) {
         stopping=false; layout_key.valid=false;
         /* fx-t29: after a 3D hang whose vendor reset left the graphics engine
@@ -860,28 +903,36 @@ static int savage3d_owner_stop_run(struct savage2d *engine)
          * generation) and ends them as a CLAIMED rollback
          * (render3d_lease_retire): a device lost by a 3D fault never keeps
          * the next mode's framebuffer (the heap starts at the current mode's
-         * first off-screen byte). The service stays retained and 3D off for
-         * the boot. Round 3 (lead decision 2026-11-23 12:14 item 1): only the
+         * first off-screen byte). The failed service stays quarantined;
+         * only a separately qualified fresh service can run again. Round 3 (lead decision 2026-11-23 12:14 item 1): only the
          * full idle proof (CPU-safe, no event pending: lost_idle) releases;
          * under the 3D-only containment alone no takeover is offered and the
          * claims stay quarantined, as before, until a later stop proves the
          * engine idle. */
         if (device->consumer) device->consumer->admission=false;   /* as every family's lost stop */
         bool held=claims[0]>=0 || claims[1]>=0, idle=lost_idle(engine);
+        int agp=idle ? mesa_terminal_retire(engine) : 0;
         int retired=0;
+        /* An AGP allocation does not own either VRAM lease. Each idle-proven
+         * range must retire even when the independent GART free fails. */
         if (idle) for (int i=1;i>=0;i--) if (claims[i]>=0) {
             int e=render3d_lease_retire(&claims[i],&generations[i],"savage-3d",lost_proof);
             if (e) retired=e;
         }
         bool released=held && claims[0]<0 && claims[1]<0;
         if (released) cache_borrowed=cache_return_pending=false; /* 2D stop retires this cache. */
-        klog("[3d] stop state=%s generation=%u consumer=%u claims=%d/%d quarantined=%u retire_error=%d cpu_safe=%u event_pending=%u",
+        klog("[3d] stop state=%s generation=%u consumer=%u claims=%d/%d quarantined=%u retire_error=%d agp_error=%d cpu_safe=%u event_pending=%u",
             released ? "lost-released" : "lost-retained",
-            device->generation,device->consumer!=0,claims[0],claims[1],engine->quarantined,retired,
+            device->generation,device->consumer!=0,claims[0],claims[1],engine->quarantined,retired,agp,
             engine->cpu_safe,engine->event_pending);
-        return 0;
+        if (retired) return retired;
+        /* A contained, not fully idle engine may keep its offscreen leases.
+         * Full-idle success must never leave a conflicting range behind. */
+        return idle && (claims[0]>=0 || claims[1]>=0) ? -EIO : 0;
     }
     if (device->consumer) {
+        int retired=mesa_terminal_retire(engine);
+        if (retired) { stopping=false; return retired; }
         presenter_close=true;   /* fx-q3exit round 2: marker clears owed, not written here */
         int e=render3d_close(device->consumer);
         presenter_close=false;
@@ -893,7 +944,7 @@ static int savage3d_owner_stop_run(struct savage2d *engine)
          * is closed normally and the stop goes on as a clean one, so the
          * next mode qualifies 3D again. A real fault keeps the path below. */
         if (e && render3d_close_refused_only(device->consumer,e) && engine->cpu_safe && !engine->event_pending &&
-            !engine->quarantined && !engine->render3d_hang) {
+            !engine->quarantined && !engine->render3d_hang && !mesa_terminal_retire(engine)) {
             int closed=render3d_close_requalified(device->consumer);
             klog("[3d] stop state=refused-close-requalified close_error=%d error=%d generation=%u cpu_safe=%u event_pending=%u",
                 e,closed,device->generation,engine->cpu_safe,engine->event_pending);
@@ -1273,6 +1324,10 @@ int savage3d_owner_attach(struct render3d_service *s,const struct render3d_host 
  * prefixes and retained quarantine, under the existing render3d RAM ceiling.
  * Physical ownership is accounted by desktop_buffer_alloc to MM_IO_REQUEST. */
 static uint32_t probe_resident_bytes;
+/* A failed qualification owns this service through host_alloc, whereas an
+ * attached consumer belongs to the transport. Keep that ownership until its
+ * CPU storage has also been collected after physical retirement. */
+static struct render3d_service *retained_scratch;
 static void *host_alloc(void *ctx,size_t bytes)
 {
     (void)ctx;
@@ -1515,6 +1570,127 @@ void savage3d_qualification_report(struct display_3d_report *out)
         out->phases[i].us=r->phases[i].us; out->phases[i].error=r->phases[i].error;
     }
 }
+/* fx-bciwc (owner decision 2026-12-06 11:25, directive fx-bciwc,
+ * docs/validation/fx-bciwc.md; a deviation from upstream listed in
+ * docs/validation/fx-mesasavage.md): the write-combining mapping of the BCI
+ * command window is qualified here, as the last step of the 3D
+ * qualification of either admission (the SuperSavage's raster probe, the
+ * family's SavageScreenInit admission), while the claims and the linear
+ * mapping of the 3D heap are still the probe's and no client exists. The
+ * test and its rules are the 2D owner's (owner.c savage2d_bciwc_qualify,
+ * bci_wc.h); this step gives it a row of the heap (the first page: 32-bit
+ * linear, the descriptor of the heap's own fills) and the presenter's 3D
+ * section, and keeps the result as the probe keeps its own:
+ *   - for the boot in the engine (bciwc.state: later modes, cached
+ *     admissions and every client use it without a new test);
+ *   - across boots by a durable attempt, key "bciwc"
+ *     (accel-bciwc-<vendor>-<device>.cfg in the SETTINGS folder, like the
+ *     shadow page's): begun before the first word. A machine that froze in
+ *     the test, whose engine did not complete a burst of the test (combined,
+ *     control or the give-back: round 2, review F5) or that showed a wrong
+ *     pixel keeps the marker: the next boots use the uncached path without
+ *     testing (reason=previous_attempt) and keep 3D, so wrong words are
+ *     sent to that engine once, not at every boot. A refusal before any
+ *     write-combined word (no mapping, an unknown line, a control round
+ *     that does not hold, work in flight) ends it.
+ *   - round 2 (review F3): a pass keeps the attempt open while the
+ *     write-combining path runs (record marker=open). A runtime hang or
+ *     engine fault on that path (owner.c bciwc_contain) switches the boot
+ *     to uncached and keeps it, annotated outside the presenter
+ *     (bciwc_owed); a clean shutdown ends it, so the next boot tests again.
+ *     A boot that ends otherwise leaves it plain: the registry's recovery
+ *     (attempt.c, attempt_recovery.h) retries it only when the previous
+ *     boot shows no display fault, else the next boots stay uncached.
+ *   The boot option bciwc=1 tests again over a retained marker; bciwc=0
+ *   forces the uncached path.
+ * A burst that did not complete was contained by the stream's hang path;
+ * the engine's fault is returned and the caller withdraws 3D for the boot,
+ * as for any hang of the qualification. A step that could not start (the
+ * presenter's section, work in flight) decides nothing: the record says
+ * result=deferred and the boot stays uncached unless a later full
+ * admission runs the step again (the cached admission of a later mode does
+ * no hardware or marker I/O, by its own rule). */
+extern int savage2d_bciwc_qualify(struct savage2d *,const struct savage_bciwc_target *) __attribute__((weak));
+extern int savage2d_bciwc_switch(void) __attribute__((weak));
+#define SAVAGE_BCIWC_MARKER_US 2000000u
+#define SAVAGE_BCIWC_ROW_PIXELS 1024u
+/* The engine's clock: the step runs in the boot worker, the round-2 END
+ * and annotation in the display worker or the power task (bciwc_owed). */
+static uint64_t bciwc_marker_now(void *ctx) { struct savage2d *e=ctx; return e->io.now_us(e->io.ctx); }
+static int bciwc_marker(struct savage2d *engine,const struct pci_func *pci,bool clear,bool *previous,const char *note)
+{
+    if (!marker_vfs || !pci) return -ENODEV;
+    struct vfs_request request={.arg=engine,.deadline=bciwc_marker_now(engine)+SAVAGE_BCIWC_MARKER_US,
+        .now=bciwc_marker_now,.pause=marker_pause,.operation="bciwc-marker",.site="native",.background=true};
+    struct fs_request_scope scope;
+    fs_request_enter(&scope,&request);
+    int e=display_attempt_marker(marker_vfs,"bciwc",pci->vendor,pci->device,0,clear,previous,note);
+    fs_request_leave(&scope);
+    return e;
+}
+/* Round 2 (review F3): the step's attempt is held open while the
+ * write-combining path runs (a pass); bciwc_noted once its runtime fault is
+ * written into it. */
+static bool bciwc_open,bciwc_noted;
+static uint32_t bciwc_read(void *ctx,uint32_t x) { return memory_read(0,false,*(const uint32_t *)ctx+x*4u,4); }
+static const char *bciwc_method(const struct savage2d *engine)
+{ return engine->bciwc.method==1 ? "pat" : engine->bciwc.method==2 ? "mtrr" : "none"; }
+/* 0, or the engine's fault (3D is to be withdrawn). */
+static int bciwc_step(struct savage2d *engine,const struct fb_device *fb,const struct pci_func *pci)
+{
+    struct savage_bciwc *b=&engine->bciwc;
+    if (!savage2d_bciwc_qualify || !savage2d_bciwc_switch || b->state) return 0;
+    /* No transport (a host model of the engine alone): nothing to decide, no record. */
+    if (!b->map || !b->write) { b->state=-1; b->reason="no_transport"; return 0; }
+    const int sw=savage2d_bciwc_switch();
+    const char *marker="none";
+    bool begun=false,previous=false;
+    const char *undecided=0;   /* nothing decided this time (state stays 0): uncached until a later full admission */
+    int e=0;
+    if (sw<0) { b->state=-1; b->reason="switch_off"; }   /* no word, no attempt */
+    else {
+        int m=bciwc_marker(engine,pci,false,&previous,0);
+        if (m) { b->state=-1; b->reason="marker_store"; marker="error"; }
+        else if (previous && sw<=0) { b->state=-1; b->reason="previous_attempt"; marker="retained"; }
+        else begun=true;
+    }
+    if (!b->state) {
+        uint32_t base=device->heap.first;
+        const struct savage_bciwc_target target={.base=base,.bd=0x10200000u|SAVAGE_BCIWC_ROW_PIXELS,
+            .width=SAVAGE_BCIWC_ROW_PIXELS,.read=bciwc_read,.ctx=&base};
+        e=enter(0,fb->generation);
+        if (!e) { e=savage2d_bciwc_qualify(engine,&target); leave(0); }
+        else undecided="enter";   /* the presenter's 3D section was not to be had: nothing sent */
+        if (!b->state && !undecided) undecided=e==-EBUSY ? "busy" : "refused";
+    }
+    /* The attempt is kept for a wrong pixel and for every reason that
+     * returns an engine error (round 2, review F5: a hung control round or
+     * give-back no longer ends it, so such a machine keeps 3D on the next
+     * boots), and held open while the path runs (round 2, review F3). */
+    const bool keep=b->state<0 && b->reason && (!strncmp(b->reason,"word_order",11) || !strncmp(b->reason,"timeout",8) ||
+        !strncmp(b->reason,"control_engine",15) || !strncmp(b->reason,"restore",8));
+    if (begun && b->state>0) { bciwc_open=true; bciwc_noted=false; marker="open"; }
+    else if (begun && !keep) {
+        int m=bciwc_marker(engine,pci,true,0,0);
+        marker=m ? "end_error" : "clear";
+    } else if (begun) marker="retained";
+    /* cpu: CPUID.1:EAX (family, model, stepping), which the mapping method
+     * depends on (round 2, review F2: PAT is not used on the erratum parts). */
+    /* fx-q3fps4: fence = the instruction that ended every line the
+     * qualification streamed (bci_wc.h rule 4), the one production uses. */
+    klog("[3d] bciwc result=%s reason=%s method=%s line=%u bursts=%u mismatches=%u control=%u words=%llu us=%llu switch=%s marker=%s cpu=%x error=%d fence=%s",
+        b->state>0 ? "on" : b->state<0 ? "off" : "deferred",
+        b->state ? (b->reason ? b->reason : "none") : undecided ? undecided : "none",
+        bciwc_method(engine),b->line_words,b->bursts,b->mismatches,b->control_bursts,
+        (unsigned long long)b->test_words,(unsigned long long)b->test_us,
+        sw<0 ? "0" : sw>0 ? "1" : "auto",marker,b->cpu,e,b->sfence ? "sfence" : "lock");
+    /* Only a burst that did not complete is the caller's to act on (the
+     * stream's hang path ran): in a combined round, in the control round,
+     * or the give-back of the shared 2D state after them. */
+    const bool hung=e && b->state<0 && b->reason &&
+        (!strncmp(b->reason,"timeout",8) || !strncmp(b->reason,"control_engine",15) || !strncmp(b->reason,"restore",8));
+    return hung ? e : 0;
+}
 static void qualification(void)
 {
     struct savage2d *engine=pending_engine;
@@ -1530,6 +1706,7 @@ static void qualification(void)
     device->hang_gate=0; device->optional_hang=false; /* fx-t26: this attempt's only */
     cpu_credit=0; cpu_active=false; probe_cancelled=false;
     probe_cost_count=0;
+    device->late_windows=0; device->late_window_us=0; device->window_refused=false;   /* fx-savprobe, fx-savprobe3 */
     last_report=(struct render3d_qualification_report){.scheduled=true};
     optional_gate=optional_stop=false; optional_reason=0; phase_deadline=UINT64_MAX;
     probe_started=probe_now();
@@ -1748,16 +1925,30 @@ static void qualification(void)
      * still keeps the durable marker. */
     bool hang_boot_only=device->hang_gate && !device->guard_offset;
     /* fx-t34: a contended overrun on a restored, idle engine clears the
-     * marker (nothing went wrong in the hardware) and is retried once by the
-     * background worker, like a pre-marker overrun (fx-accellost). */
-    bool contended=budget_contended && budget_reason && background_run && !probe_retried &&
+     * marker (nothing went wrong in the hardware) and is retried by the
+     * background worker, like a pre-marker overrun (fx-accellost).
+     * fx-savprobe2: the marker is cleared whether or not a retry is left
+     * (the code ran to here on an idle, restored engine: no freeze, no
+     * hang), and a BEGIN kept by an earlier attempt is cleared by an
+     * attempt that qualifies or is contended on a restored engine; a marker
+     * left behind after a clean outcome would refuse 3D on every later boot
+     * (marker_retryable). */
+    /* fx-savprobe3: a CPU window refused at the phase allowance (cpu_window)
+     * is preemption of the probe task, like a budget_phase overrun, not a
+     * device timeout (driver rule 1: only the device's own faults refuse).
+     * Trial upd13h boot 128: the second attempt's window was 749 ms late, the
+     * attempt ended engine_probe -110 and 3D stayed off for the boot. */
+    if (e==-ETIMEDOUT && device->window_refused && !budget_reason) { budget_reason="budget_window"; budget_contended=true; }
+    bool contended=budget_contended && budget_reason && background_run &&
         !device->lost && !device->refused && !device->hang_gate && engine_restored();
-    if (contended) klog("[3d] probe phase=contended reason=%s marker=clear retry=1",budget_reason);
-    if (marker_fresh && (!device->lost || hang_boot_only) && (!budget_reason || contended)) {
+    if (contended) klog("[3d] probe phase=contended reason=%s marker=clear retry=%u",budget_reason,
+        probe_retries<SAVAGE3D_PROBE_RETRIES ? probe_retries+1 : 0u);
+    bool retained_clean=marker_retained && !device->lost && (contended || (!e && device->qualified));
+    if ((marker_fresh && (!device->lost || hang_boot_only) && (!budget_reason || contended)) || retained_clean) {
         /* Every hardware write is over here: the total budget was checked
          * above and is not charged for a slow CLEAR (fx-savage3d). */
         int clear=probe_marker(pci,true,0,0);
-        if (!clear) marker_fresh=false;
+        if (!clear) marker_fresh=marker_retained=false;
         else if (background_run && marker_retryable(clear)) clear_pending=clear;
         else klog("[3d] diagnostic reason=marker_clear error=%d marker=retained admission=unchanged",clear);
         if (e) device->qualified=device->fullsize_qualified=device->perspective_qualified=
@@ -1767,11 +1958,21 @@ static void qualification(void)
         if (device->lost) {
             /* Retain shadows/metadata too: a possibly running writer is not
              * an excuse to recycle any referenced object. */
-            device->consumer=scratch; render3d_device_lost(scratch);
+            device->consumer=retained_scratch=scratch; render3d_device_lost(scratch);
             scratch->contexts[0].hardware=true;
         } else { (void)render3d_close(scratch); host_free(0,scratch); }
     }
     engine->render3d_qualified=device->qualified && !e;
+    /* fx-bciwc: the write-combining BCI path is qualified on the engine the
+     * probe just admitted, before the claims go back. A burst that hung
+     * withdraws 3D for the boot like any qualification hang. */
+    if (engine->render3d_qualified && !device->lost && bciwc_step(engine,fb,pci)) {
+        e=-EIO; reason="bciwc_hang"; layout_key.valid=false;
+        device->qualified=device->fullsize_qualified=device->perspective_qualified=
+            device->depth24_qualified=device->color565_qualified=false;
+        engine->render3d_qualified=false;
+        device->refused=false; savage3d_backend()->quarantine(device); device->lost=true;
+    }
     /* fx-t29: a ge_pending hang keeps its claims and the borrowed cache
      * until the re-initialised engine proves idle (ge_cleanup). */
     if (!device->lost && device->engine && !device->ge_pending) {
@@ -1801,7 +2002,7 @@ static void qualification(void)
     }
     if (clear_pending) {
         int clear=retry_clear(pci,clear_pending);
-        if (!clear) marker_fresh=false;
+        if (!clear) marker_fresh=marker_retained=false;
         else klog("[3d] diagnostic reason=marker_clear error=%d marker=retained admission=unchanged",clear);
         if (e) device->qualified=device->fullsize_qualified=device->perspective_qualified=
             device->depth24_qualified=device->color565_qualified=false;
@@ -1817,7 +2018,7 @@ static void qualification(void)
     /* fx-accellost: a budget overrun before any marker or hardware command
      * is boot contention (T23: 500 ms preflight), not a result. The
      * background worker retries it once (probe_main). */
-    probe_deferred=background_run && !probe_retried && e==-ETIMEDOUT && budget_reason && !device->lost &&
+    probe_deferred=background_run && probe_retries<SAVAGE3D_PROBE_RETRIES && e==-ETIMEDOUT && budget_reason && !device->lost &&
         ((!marker_fresh && !marker_retained && !marker_unknown && !device->packets) || (contended && !marker_fresh));
     /* fx-savage3d2: refused = a contained engine failure; the marker is
      * cleared like any clean refusal and the next boot probes again. */
@@ -1857,11 +2058,10 @@ static void qualification(void)
             marker_fresh || marker_retained ? "retained" : marker_unknown ? "unknown" : "clear",
             !engine->reset3d_done ? "none" : engine->reset3d_error ? "failed" : "ok");
     /* Review: the 3D reset's own record (under the klog line length). */
-    if (device->hang_gate && engine->reset3d_done)
-        klog("[3d] engine_hang_reset3d step=%s error=%d cr39=%02x cr3f=%02x cr6f=%02x bytes=%02x/%02x/%02x/%02x raw=%08x/%08x/%08x/%08x",
-            engine->reset3d_step ? engine->reset3d_step : "none",engine->reset3d_error,engine->reset3d_cr39,
-            engine->reset3d_cr3f,engine->reset3d_cr6f,engine->reset3d_bytes[0],engine->reset3d_bytes[1],
-            engine->reset3d_bytes[2],engine->reset3d_bytes[3],
+    if (device->hang_gate)
+        klog("[3d] engine_hang_reset3d step=%s error=%d cr66=%02x/%02x cpu_safe=%u event_pending=%u raw=%08x/%08x/%08x/%08x",
+            engine->reset3d_step ? engine->reset3d_step : "none",engine->reset3d_error,
+            engine->reset_cr66_before,engine->reset_cr66_after,engine->cpu_safe,engine->event_pending,
             engine->reset_raw[0],engine->reset_raw[1],engine->reset_raw[2],engine->reset_raw[3]);
     /* fx-t29 trial evidence: how the first multi-window, refused or hung
      * triangle stream of this attempt ended. words/total: submitted whole
@@ -1953,6 +2153,12 @@ static void family_admission(void)
         layout_key.lfb=fb->phys; layout_key.alias=alias; layout_key.vram=bootinfo_get()->display.vram_bytes;
         layout_key.cursor=engine->cursor_offset; layout_key.cob=engine->cob_offset; layout_key.generation++;
         layout_key.valid=true;
+        /* fx-bciwc: as the SuperSavage's probe, before the claims go back. */
+        if (bciwc_step(engine,fb,pci)) {
+            e=-EIO; reason="bciwc_hang"; layout_key.valid=false;
+            device->qualified=engine->render3d_qualified=false;
+            savage3d_backend()->quarantine(device); device->lost=true;
+        }
     } else device->qualified=engine->render3d_qualified=false;
     if (device->engine==engine && !device->lost) {
         int released=release_claims();
@@ -2007,11 +2213,12 @@ static void probe_main(void *ctx)
         __atomic_store_n(&probe_finished,true,__ATOMIC_RELEASE);
         return;
     }
+    probe_retries=0;   /* fx-savprobe2: per worker, one worker per mode */
     qualification();
-    if (probe_deferred) {
-        /* Once, past the start-up burst and inside the self-test's 60 s 3D
-         * check; a new mode gets its own probe after this worker is reaped. */
-        probe_retried=true; probe_deferred=false;
+    while (probe_deferred) {
+        /* Past the start-up burst, up to SAVAGE3D_PROBE_RETRIES times; a new
+         * mode gets its own probe after this worker is reaped. */
+        probe_retries++; probe_deferred=false;
         klog("[3d] probe phase=deferred reason=%s retry_ms=%u generation=%u",
             last_report.reason,SAVAGE3D_PROBE_RETRY_MS,pending_fb.generation);
         /* fx-kmod K2 (KM10.4 step 4.3, KM10.7.1): a stop's exit request
@@ -2095,6 +2302,7 @@ void savage3d_boot_diagnostic(struct savage2d *engine,const struct fb_device *fb
     }
     reap_probe();
     ge_cleanup(engine,fb);
+    fault_cleanup(engine,fb);
     if (device->ge_pending) return;
     if (cache_return_pending) return_heap(0);
     const struct pci_func *pci=display_driver_owner();
@@ -2135,6 +2343,7 @@ void savage3d_boot_diagnostic(struct savage2d *engine,const struct fb_device *fb
 /* Complete Mesa driver device-control adapter. The framework supplies the
  * existing qualified owner and authenticates a live display lease per call. */
 #include "mesa_drm.h"
+#include "texture_stage.h"
 #include "../xddx/include/dri1.h"
 #include "../drm/drm.h"
 #include "../drm/frame_perf.h"
@@ -2149,6 +2358,7 @@ struct savage_mesa_client {
     bool async_ready;
     /* fx-q3mesa2 diagnostics (rate-limited records, no per-frame output). */
     uint64_t frames,control_errors,scanouts_at_open,idle_at_open,poll_at_open;
+    uint64_t refusals_seen,refusals_logged;   /* fx-hlstep: mesa_drm refusal records seen and offered to the log */
     /* fx-anim3d round 2: the device's texture upload counters at OPEN. */
     uint64_t wc_at_open,uc_at_open;
     /* fx-anim3d round 2 (lead decision 2026-11-22 item 4): a client whose
@@ -2173,6 +2383,25 @@ struct savage_mesa_client {
     uint64_t submit_us,transfer_us,present_us,submit_jobs;
     struct drm_frame_perf perf;
     uint64_t control_us,read_bytes,upload_bytes;
+    /* Per-second ordered texture uploads, both card and AGP heaps. */
+    uint64_t upload_waits,upload_tail_waits,upload_wait_us;
+    uint64_t texture_upload_bytes,texture_uploads;
+    /* fx-hllight (owner decision 2026-12-22, texture_stage.h): the client's
+     * staging ring in card memory (after its card texture heap's guard
+     * page; none for the CIUKI_DRM_DESKTOP_TOKEN client) and, per second,
+     * the uploads it took as GPU-ordered copies (no wait), their bytes,
+     * and the uploads with a reader in flight that waited as before: no
+     * room (stage_full), no claim, a lost engine or stale pages
+     * (stage_skip), a range the copy cannot take (stage_unaligned).
+     * Part 2 (the fold): copies emitted in front of a control's words
+     * (folded) and as their own batch (flushed); stage_emitted: this
+     * control's first submission carried the pending prefix (aged at the
+     * control's end); stream_open: the control's last submission was
+     * unfenced. */
+    struct savage_stage stage;
+    uint64_t upload_staged,upload_staged_bytes,upload_stage_full;
+    uint64_t upload_stage_skip,upload_stage_unaligned,upload_folded,upload_flushed;
+    bool stage_emitted,stream_open;
     uint64_t submit_base,transfer_base,present_base,poll_base,fifo_base,stall_base;
     /* fx-savage16: control_us split (event waits inside controls, number of
      * controls) and the engine's GPU busy bases for the [3d] gpu record. */
@@ -2188,23 +2417,205 @@ struct savage_mesa_client {
     uint32_t agp_handle;
     const char *agp_reason;
     uint64_t agp_upload_bytes;
+    uint64_t agp_upload_base; /* fx-gtamenu: agp_upload_bytes at the window start */
     /* fx-savageagp: this client began the durable AGP attempt (cleared only
      * by its clean close), and the fetch gate's refusals. fx-q3cpu round 6:
      * the same for the shadow status page (savage_shadow_client). */
-    bool agp_marker, shadow_marker;
+    bool agp_marker, shadow_marker, agp_fallback;
     uint64_t agp_refused;
     /* fx-savagefam: this client began the family session attempt. */
     bool family_marker;
+    uint8_t *capture_data;
+    uint32_t capture_used,capture_records,capture_frames,capture_target;
+    /* fx-q3scanout (drm.h "exclusive full-screen front buffer"; owner
+     * decision 2026-12-04). screen_lease: the common admission at OPEN.
+     * scanout_front: SAVAGE_CMD_SWAP's destination is the scanout (entered
+     * at a swap of the whole drawable, proven again at every swap), the
+     * private front plane is unused and PRESENT copies nothing.
+     * scanout_refused: the client's 3D engine rendered into its front
+     * buffer (it keeps the private plane and both copies for the next
+     * SAVAGE_SCANOUT_RETRY_SWAPS frames) or, scanout_changed, the proof
+     * failed (until it closes). scanout_dirty: words that write the scanout
+     * wait in the verifier's faked DMA for the next flush. scanout_bd: the
+     * destination descriptor in use. */
+    bool screen_lease,scanout_front,scanout_refused,scanout_dirty,scanout_changed;
+    /* fx-q3submit: the storage of the engine's deferred queue for this
+     * client (savage2d.h `defer`; NULL: every submission waits for its own
+     * FIFO credit) and the queue's counters at the window start. */
+    uint32_t *defer_storage;
+    uint64_t defer_words_base,defer_returns_base,defer_drains_base,defer_drained_base;
+    uint64_t defer_copied_base,defer_lent_base;   /* fx-q3net2 */
+    uint64_t defer_back_base,defer_dry_base,defer_checks_base;
+    /* scanout_clean: whole-drawable swaps since the client's 3D engine last
+     * rendered into its front buffer; SAVAGE_SCANOUT_RETRY_SWAPS of them let
+     * a client that left for such a draw (never one whose scanout changed)
+     * enter again, so one front draw (a loading icon) does not cost the
+     * second copy for the rest of the session, and a client that draws into
+     * its front buffer regularly pays at most one capture per that many
+     * frames. */
+    uint32_t scanout_clean,scanout_enters;
+    uint32_t scanout_bd;
+    uint64_t scanout_swaps,scanout_frames,scanout_reads,scanout_writes;
+    const char *scanout_reason;
 };
+/* Only one hardware client can own this device. File/verifier storage is
+ * destroyed on a terminal close; these GPU obligations outlive the file. */
+static struct {
+    bool pending, agp, shadow, family, fault;
+    uint32_t agp_handle;
+    struct mesa_drm_config config;
+} terminal_cleanup;
+/* Transport counters share this driver window; weak for owner-only fixtures. */
+extern void w32_render3d_drm_report(uint32_t) __attribute__((weak));
 static uint64_t mesa_clock(const struct savage_mesa_client *m)
 { return m->device->engine->io.now_us(m->device->engine->io.ctx); }
+/* fx-q3submit (docs/validation/fx-q3submit.md): an application client with
+ * one frame in flight gets the deferred queue: kernel memory for the words
+ * the FIFO has no room for, which stands for the command DMA pages the
+ * SuperSavage cannot use (owner.c defer_drain). SAVAGE_DEFER_WORDS bounds
+ * it: four times the engine's own 32 + 32768 entries, twice the words one
+ * control may emit (mesa_drm.c CM_OUTPUT_WORDS); a full queue waits as
+ * before. Charged to the service's ledger like every client allocation; a
+ * refused allocation only leaves the old waits. The desktop's own client
+ * (animation frames of a few hundred words) keeps them. owner.c is absent
+ * from the backend-only fixtures (weak).
+ * fx-q3net2: the same storage holds SAVAGE_DEFER_CHUNKS faked-DMA buffers
+ * (MESA_DRM_DMA_WORDS each, half of it) the verifier emits into
+ * (mesa_dma_buffer); a batch the FIFO has no room for is lent to the queue
+ * in its buffer instead of copied into the ring (submitq.h). Words waiting
+ * at most: the ring's 131072 (other sources, or no free buffer) plus 31
+ * lent buffers. */
+#define SAVAGE_DEFER_WORDS 262144u
+#define SAVAGE_DEFER_CHUNKS 32u
+_Static_assert(SAVAGE_DEFER_CHUNKS*MESA_DRM_DMA_WORDS*2u==SAVAGE_DEFER_WORDS,"half of the queue storage is lendable buffers");
+extern int savage2d_drm_defer_attach(struct savage2d *,uint32_t *,uint32_t,uint32_t,unsigned) __attribute__((weak));
+extern uint32_t *savage2d_drm_defer_buffer(struct savage2d *,const uint32_t *) __attribute__((weak));
+static void mesa_defer_bases(struct savage_mesa_client *m)
+{
+    const struct savage2d *s=m->device->engine;
+    m->defer_words_base=s->defer.accepted_words; m->defer_returns_base=s->defer_returns;
+    m->defer_drains_base=s->defer_drains; m->defer_drained_base=s->defer_drained_words;
+    m->defer_back_base=s->defer_backpressure; m->defer_dry_base=s->defer_dry; m->defer_checks_base=s->defer_checks;
+    m->defer_copied_base=s->defer.copied_words; m->defer_lent_base=s->defer.lent_total;
+}
+static void mesa_defer_begin(struct savage_mesa_client *m,bool desktop)
+{
+    struct savage3d_device *d=m->device;
+    m->defer_storage=0;
+    if (!desktop && d->present_overlap && savage2d_drm_defer_attach) {
+        m->defer_storage=m->service->host.alloc(m->service->host.ctx,SAVAGE_DEFER_WORDS*sizeof(uint32_t));
+        if (m->defer_storage && savage2d_drm_defer_attach(d->engine,m->defer_storage,SAVAGE_DEFER_WORDS,MESA_DRM_DMA_WORDS,SAVAGE_DEFER_CHUNKS)) {
+            m->service->host.free(m->service->host.ctx,m->defer_storage); m->defer_storage=0;
+        }
+    }
+    mesa_defer_bases(m);
+    klog("[3d] mesa defer state=open capacity_words=%u fences=%u overlap=%u desktop=%u buffers=%u",
+        m->defer_storage ? SAVAGE_DEFER_WORDS : 0u,m->defer_storage ? DRM_SUBMITQ_BATCHES : 0u,
+        d->present_overlap ? 1u : 0u,desktop ? 1u : 0u,m->defer_storage ? d->engine->defer.chunk_count : 0u);
+}
+/* The client's end (after its idle proof the queue is empty; on a lost
+ * engine what waited is dropped with it). */
+static void mesa_defer_end(struct savage_mesa_client *m)
+{
+    if (!m->defer_storage) return;
+    const struct savage2d *s=m->device->engine;
+    klog("[3d] mesa defer state=close words=%llu fences=%llu refused=%llu dropped_words=%u copied=%llu lent=%llu",
+        s->defer.accepted_words,s->defer.accepted_fences,s->defer.refused,drm_submitq_words(&s->defer),
+        s->defer.copied_words,s->defer.lent_total);
+    if (savage2d_drm_defer_attach) (void)savage2d_drm_defer_attach(m->device->engine,0,0,0,0);
+    m->service->host.free(m->service->host.ctx,m->defer_storage); m->defer_storage=0;
+}
+/* fx-q3net2 (mesa_drm.h mesa_drm_set_dma_buffer): this client's queue's emitter
+ * buffer; NULL (the verifier's own buffer) without a queue of its own. Only
+ * the client's control thread changes the emitter (a lend inside its
+ * submission), so reading it here needs no claim. */
+static uint32_t *mesa_dma_buffer(void *ctx)
+{
+    struct savage_mesa_client *m=ctx;
+    return m->defer_storage && savage2d_drm_defer_buffer ? savage2d_drm_defer_buffer(m->device->engine,m->defer_storage) : 0;
+}
+/* fx-hllight Part 2 (review r1 section 6; Mesa 7.11.2 i915
+ * intel_tex_subimage.c 66-176, intel_blit.c 140-207): the client's staged
+ * copies (texture_stage.h) are a pending prefix until the engine gets them:
+ * in front of the client's next control's first submission (the fold, as
+ * intelEmitCopyBlit writes the blit first into the batch after
+ * intel_flush), or as their own fenced batch when something needs them
+ * before a control comes (mesa_stage_flush). Once emitted at `ticket`, the
+ * pages they write age to it (mesa_drm_texture_written), as a verified
+ * reader's do: a later CPU write of those pages waits for the copy or is
+ * staged behind it, never stored under it. A failed transport leaves the
+ * client refused (mesa_drm failed), so a refused age changes nothing. */
+static void mesa_stage_emitted(struct savage_mesa_client *m,uint64_t ticket,bool folded)
+{
+    struct savage_stage *s=&m->stage;
+    for(unsigned i=0;i<s->pending;i++)
+        (void)mesa_drm_texture_written(m->drm,false,s->range[i].at,s->range[i].bytes,ticket);
+    unsigned n=savage_stage_emit(s,ticket);
+    if(folded) { s->folded+=n; m->upload_folded+=n; } else { s->flushed+=n; m->upload_flushed+=n; }
+}
+/* The pending copies as their own fenced batch (steps 6a-6f): their words
+ * are the owner's (savage_stage_words: the ring and the client's own heap),
+ * the leading BCI_CMD_WAIT|WAIT_2D|WAIT_3D orders them after every reader,
+ * and the batch's fence after them. A lost or quarantined engine, or a
+ * refused submission, drops them (step 6g): nothing executes them, and the
+ * ring's memory stays the client's. */
+static int mesa_stage_flush(struct savage_mesa_client *m)
+{
+    struct savage_stage *s=&m->stage;
+    if(!s->pending) return 0;
+    struct savage3d_device *d=m->device;
+    if(d->lost || d->engine->quarantined || !m->async_ready) { savage_stage_drop(s); return -EIO; }
+    uint64_t ticket=0;
+    unsigned n=savage_stage_prefix(s,false);
+    int e=n ? savage3d_mesa_queue_prefixed(d,&m->config,0,0,s->prefix,n,true,&ticket) : -EIO;
+    if(e) { savage_stage_drop(s); return e; }
+    mesa_stage_emitted(m,ticket,false);
+    return 0;
+}
+/* Close (step 6f): on the retained claim the copies are sent (the close's
+ * sync then proves them done); without one (given back at a sync or the
+ * hold, or never taken) a new claim is not entered for a closing client:
+ * they are dropped, as on a lost engine. Nothing reads the heap after the
+ * client: its pages are zeroed before their next owner's first use. */
+static void mesa_stage_close(struct savage_mesa_client *m)
+{
+    if(!m->stage.pending) return;
+    if(m->device->mesa_active && m->async_ready) (void)mesa_stage_flush(m);
+    else (void)savage_stage_drop(&m->stage);
+}
+/* The pending prefix for this control's first submission, if any (step 4):
+ * fed in front of its words under the same claim; *pre stays 0 otherwise. */
+static unsigned mesa_stage_prefix(struct savage_mesa_client *m,const uint32_t **pre)
+{
+    *pre=0;
+    if(!m->async_ready || m->stage_emitted || !m->stage.pending) return 0;
+    unsigned n=savage_stage_prefix(&m->stage,true);
+    if(n) *pre=m->stage.prefix;
+    return n;
+}
+/* After that submission: the prefix is on the ring (aged at the control's
+ * end, mesa_control_run), or the submission failed and it never will be. */
+static void mesa_stage_fed(struct savage_mesa_client *m,unsigned np,int e)
+{
+    if(!np) return;
+    if(!e) m->stage_emitted=true;
+    else (void)savage_stage_drop(&m->stage);
+}
 static int mesa_submit(void *ctx,const uint32_t *words,unsigned count)
 {
     struct savage_mesa_client *m=ctx;
     uint64_t start=mesa_clock(m);
     m->submit_jobs++;
-    int e=m->async_ready ? savage3d_mesa_queue(m->device,&m->config,words,count) :
+    /* fx-q3scanout: a flush that holds a swap to the scanout is the
+     * engine's visible batch and the presentation's ticket. */
+    bool visible=m->scanout_dirty && m->async_ready;
+    const uint32_t *pre; unsigned np=mesa_stage_prefix(m,&pre);
+    int e=visible ? savage3d_mesa_queue_scanout_prefixed(m->device,&m->config,pre,np,words,count,true) :
+        m->async_ready ? savage3d_mesa_queue_prefixed(m->device,&m->config,pre,np,words,count,true,0) :
         savage3d_mesa_submit(m->device,&m->config,words,count);
+    mesa_stage_fed(m,np,e);
+    if(!e) m->stream_open=false;
+    if(visible && !e) m->scanout_dirty=false;
     m->submit_us+=mesa_clock(m)-start;return e;
 }
 /* fx-q3cpu round 4: a faked-DMA flush that the control continues; the
@@ -2214,8 +2625,15 @@ static int mesa_submit_more(void *ctx,const uint32_t *words,unsigned count)
     struct savage_mesa_client *m=ctx;
     uint64_t start=mesa_clock(m);
     m->submit_jobs++;
-    int e=m->async_ready ? savage3d_mesa_queue_more(m->device,&m->config,words,count) :
+    /* fx-q3scanout: unfenced words that write the scanout; the control's
+     * fence (mesa_submit) covers them and takes the flag. */
+    bool visible=m->scanout_dirty && m->async_ready;
+    const uint32_t *pre; unsigned np=mesa_stage_prefix(m,&pre);
+    int e=visible ? savage3d_mesa_queue_scanout_prefixed(m->device,&m->config,pre,np,words,count,false) :
+        m->async_ready ? savage3d_mesa_queue_prefixed(m->device,&m->config,pre,np,words,count,false,0) :
         savage3d_mesa_submit(m->device,&m->config,words,count);
+    mesa_stage_fed(m,np,e);
+    if(!e && m->async_ready) m->stream_open=true;
     m->submit_us+=mesa_clock(m)-start;return e;
 }
 static uint64_t mesa_tail(void *ctx)
@@ -2241,11 +2659,29 @@ static void mesa_perf_emit(struct savage_mesa_client *m)
      * contains their PIO submission (control_submit_us, of which the FIFO
      * credit wait is GPU backpressure) and the Linux EVENT_WAITs Mesa makes
      * (event_wait_us: savageSwapBuffers limits the lag to one frame,
-     * texture uploads wait for idle); verify_us is the remainder, the
+     * ordered texture writes instead wait in mesa_transfer for the last
+     * verified card/AGP reader while unrelated work runs; reads, planes and
+     * teardown keep full barriers); verify_us is the remainder, the
      * pinned Linux verifier and its re-emission of the command stream. */
     klog_periodic("[3d] driver pid=%u control_us=%llu submit_us=%llu transfer_us=%llu present_us=%llu fence_poll_us=%llu fifo_wait_us=%llu",
         pid,m->control_us,m->submit_us-m->submit_base,m->transfer_us-m->transfer_base,
         m->present_us-m->present_base,s->poll_us-m->poll_base,s->fifo_wait_us-m->fifo_base);
+    /* A separate bounded continuation of [3d] driver (254-byte records). */
+    klog_periodic("[3d] driver-upload pid=%u upload_waits=%llu upload_tail_waits=%llu upload_wait_us=%llu texture_upload_bytes=%llu texture_uploads=%llu",
+        pid,m->upload_waits,m->upload_tail_waits,m->upload_wait_us,m->texture_upload_bytes,m->texture_uploads);
+    /* fx-hllight: the GPU-ordered part of those uploads (a second bounded
+     * continuation): staged copies stored without a wait, their bytes, and
+     * (Part 2, the fold) the copies emitted in front of a control's words
+     * and as their own fenced batch; the ring's size and live slots. */
+    klog_periodic("[3d] driver-stage pid=%u staged=%llu staged_bytes=%llu folded=%llu flushed=%llu ring_bytes=%u ring_live=%u",
+        pid,m->upload_staged,m->upload_staged_bytes,m->upload_folded,m->upload_flushed,m->stage.bytes,m->stage.count);
+    /* Part 2 (review r1 finding 3): the uploads with a reader in flight (or
+     * a pending copy) that waited instead, by cause (each counted in
+     * upload_waits too when the reader had not finished): no ring room or
+     * slot, no claim/lost engine/stale pages, a range the copy cannot take. */
+    klog_periodic("[3d] driver-stage-wait pid=%u stage_full=%llu stage_skip=%llu stage_unaligned=%llu",
+        pid,m->upload_stage_full,m->upload_stage_skip,m->upload_stage_unaligned);
+    if(w32_render3d_drm_report) w32_render3d_drm_report(pid);
     uint64_t own=m->control_submit_us+m->event_wait_us;
     klog_periodic("[3d] control pid=%u controls=%llu control_us=%llu submit_us=%llu event_wait_us=%llu verify_us=%llu",
         pid,m->controls,m->control_us,m->control_submit_us,m->event_wait_us,m->control_us>own ? m->control_us-own : 0);
@@ -2257,10 +2693,45 @@ static void mesa_perf_emit(struct savage_mesa_client *m)
      * (xf86-video-savage savage_driver.c 1598-1602, commit 4629f97: "both
      * command and vertex DMA on SuperSavages lock up the engine"; Mesa
      * savage_xmesa.c 506-507), so dma=0. */
-    klog_periodic("[3d] queue pid=%u transport=fake-dma ring=%u ring_max=%u fifo_last=%u fifo_avg=%llu fifo_max=%u fifo_samples=%llu stalls=%llu dma=0 upload_bytes=%llu read_bytes=%llu cob_entries=%u",
+    /* fx-gtamenu: agp_upload_bytes separates the window's writes into the
+     * client's AGP heap. upload_bytes counts all successful writes, including
+     * planes; driver-upload counts card+AGP texture bytes alone. */
+    klog_periodic("[3d] queue pid=%u transport=fake-dma ring=%u ring_max=%u fifo_last=%u fifo_avg=%llu fifo_max=%u fifo_samples=%llu stalls=%llu dma=0 upload_bytes=%llu read_bytes=%llu cob_entries=%u agp_upload_bytes=%llu",
         pid,s->drm_count,s->drm_high_water,s->fifo_used_last,
         s->fifo_samples ? s->fifo_used_sum/s->fifo_samples : 0,s->fifo_used_max,
-        s->fifo_samples,s->fifo_waits-m->stall_base,m->upload_bytes,m->read_bytes,s->cob_entries);
+        s->fifo_samples,s->fifo_waits-m->stall_base,m->upload_bytes,m->read_bytes,s->cob_entries,
+        m->agp_upload_bytes-m->agp_upload_base);
+    /* fx-gtamenu (directive item 4): the texture units the GPU was told to
+     * sample in the window, as the verifier saw them (mesa_drm.h struct
+     * mesa_drm_textures), numbers only. Round 2 (review r1 L1, M2): a
+     * record is at most 254 characters (klog_periodic's 256-byte line)
+     * and the tester-log filter keeps only declared values, so the kinds
+     * are not a composed text: [3d] tex counts them, and [3d] tex-kinds
+     * prints all MESA_DRM_TEX_KINDS slots in one fixed numeric format
+     * (at most 179 characters), slot = kind:validations, the kind packed
+     * one hexadecimal digit per field: unit, format, log2 width, log2
+     * height, highest level (levels-1), heap (0 card, 1 AGP); an empty
+     * slot is 000000:0. */
+    if (m->drm) {
+        struct mesa_drm_textures tx;
+        mesa_drm_take_textures(m->drm,&tx);
+        uint32_t kind[MESA_DRM_TEX_KINDS],count[MESA_DRM_TEX_KINDS]; unsigned kinds=0;
+        for (unsigned i=0;i<MESA_DRM_TEX_KINDS;i++) {
+            const struct mesa_drm_tex_kind *k=&tx.kinds[i];
+            kind[i]=count[i]=0;
+            if (!k->count) continue;
+            kind[i]=(uint32_t)(k->unit&15u)<<20|(uint32_t)(k->format&15u)<<16|(uint32_t)(k->wlog&15u)<<12|
+                (uint32_t)(k->hlog&15u)<<8|(uint32_t)((k->levels ? k->levels-1u : 0u)&15u)<<4|(k->heap&15u);
+            count[i]=k->count; kinds++;
+        }
+        klog_periodic("[3d] tex pid=%u checks=%u none=%u unit0=%u unit1=%u refused=%u other=%u kinds=%u",
+            pid,tx.checks,tx.none,tx.unit[0],tx.unit[1],tx.refused,tx.other,kinds);
+        _Static_assert(MESA_DRM_TEX_KINDS==8u,"the kinds record prints eight slots");
+        if (kinds)
+            klog_periodic("[3d] tex-kinds pid=%u slots=%06x:%u:%06x:%u:%06x:%u:%06x:%u:%06x:%u:%06x:%u:%06x:%u:%06x:%u",
+                pid,kind[0],count[0],kind[1],count[1],kind[2],count[2],kind[3],count[3],
+                kind[4],count[4],kind[5],count[5],kind[6],count[6],kind[7],count[7]);
+    }
     /* fx-savage16: busy_us is time the engine provably held work (a lower
      * bound of GPU busy), pending_us adds the observation latency, which
      * depends on how often the worker polls (savage2d.h); wait_us is the
@@ -2312,6 +2783,64 @@ static void mesa_perf_emit(struct savage_mesa_client *m)
         s->drain_peak_wpms>s->drain_prev_wpms ? s->drain_peak_wpms : s->drain_prev_wpms,s->sleep_tick_us,
         s->frozen_stops-m->frozen_base,side,s->shadow_on ? 1u : 0u,s->shadow_reads-m->shadow_reads_base,
         s->mmio_reads-m->mmio_reads_base,s->shadow_waits-m->shadow_waits_base);
+    /* fx-q3submit: the deferred queue's second (savage2d.h). words/fences:
+     * accepted into the queue instead of a FIFO wait in the caller;
+     * returns: submissions that returned with words left there; drains /
+     * drained_words: hand-overs without a wait (a later control, a wait's
+     * iterations, the display worker) and their words; backpressure: the
+     * bounded waits kept (a full queue, a ticket still queued, a finish);
+     * dry of checks: status reads at a hand-over that found the engine
+     * idle and empty while words waited (the engine ran out of work);
+     * queued/high: words waiting now and at most in this second.
+     * fx-q3net2: copied / lent: of `words`, those copied into the ring and
+     * those lent in the verifier's buffer (no copy). */
+    if (m->defer_storage) {
+        klog_periodic("[3d] defer pid=%u words=%llu returns=%llu drains=%llu drained_words=%llu backpressure=%llu dry=%llu checks=%llu queued=%u high=%u fences=%u capacity=%u copied=%llu lent=%llu",
+            pid,s->defer.accepted_words-m->defer_words_base,s->defer_returns-m->defer_returns_base,
+            s->defer_drains-m->defer_drains_base,s->defer_drained_words-m->defer_drained_base,
+            s->defer_backpressure-m->defer_back_base,s->defer_dry-m->defer_dry_base,s->defer_checks-m->defer_checks_base,
+            drm_submitq_words(&s->defer),s->defer.high_water,drm_submitq_fences(&s->defer),s->defer.capacity,
+            s->defer.copied_words-m->defer_copied_base,s->defer.lent_total-m->defer_lent_base);
+        mesa_defer_bases(m); s->defer.high_water=drm_submitq_words(&s->defer);
+    }
+    /* fx-q3cpu3: the BCI stores' cost where they were written (owner.c
+     * store_sample; bursts of 256 words or more). direct: the feed in front
+     * of an empty queue; queue: the deferred queue's hand-overs that do not
+     * wait; wait: its hand-overs that wait (a ticket, a finish, a full
+     * queue). words/us: the timed words and their time; slow: bursts at
+     * 100 ns a word or more; stalled: at 400 ns or more (the chip holding
+     * the bus, or the writer preempted at its safe point: compare the
+     * classes). exact_reads: MM48C60 credit reads of the feed that does not
+     * wait (part of [3d] feed mmio_reads); exact_blocked: those that found
+     * no room for a burst. */
+    {
+        const struct savage_store_stats *d=&s->store[SAVAGE_STORE_DIRECT],*q=&s->store[SAVAGE_STORE_QUEUE],
+            *w=&s->store[SAVAGE_STORE_QUEUE_WAIT];
+        uint64_t max=d->max_us>q->max_us ? d->max_us : q->max_us; if (w->max_us>max) max=w->max_us;
+        klog_periodic("[3d] store pid=%u direct_words=%llu direct_us=%llu direct_slow=%u direct_stalled=%u queue_words=%llu queue_us=%llu queue_slow=%u queue_stalled=%u wait_words=%llu wait_us=%llu wait_slow=%u wait_stalled=%u bursts=%u max_us=%llu exact_reads=%llu exact_blocked=%llu",
+            pid,d->words,d->us,d->slow,d->stalled,q->words,q->us,q->slow,q->stalled,
+            w->words,w->us,w->slow,w->stalled,d->bursts+q->bursts+w->bursts,max,s->exact_reads,s->exact_blocked);
+        /* fx-bciwc: which path the words of [3d] store took, on a machine
+         * that passed the qualification ([3d] bciwc result=on; every other
+         * machine writes uncached and has no such record: the store record
+         * is at its length limit). path=wc: the whole buffer lines of every
+         * burst through the write-combining alias, the rest uncached;
+         * path=uc: the alias is not mapped. wc_words / uc_words: every BCI
+         * word of the feed this second by path, the short bursts too. */
+        /* Round 2 (review F4): nmi_in_line = the boot's NMIs that landed
+         * between the first store and the fence of a write-combined line
+         * (owner.c hw_write_bci_wc); a machine contained after a runtime
+         * fault (review F3) shows path=uc and keeps the record for the
+         * boot. */
+        if (s->bciwc.state>0 || s->bciwc.fault)
+            klog_periodic("[3d] store-path pid=%u path=%s method=%s line=%u wc_words=%llu uc_words=%llu nmi_in_line=%u fence=%s",
+                pid,s->bciwc.mapped ? "wc" : "uc",s->bciwc.method==1 ? "pat" : s->bciwc.method==2 ? "mtrr" : "none",
+                s->bciwc.line_words,s->bciwc.wc_words,s->bciwc.uc_words,s->bciwc.nmi_in_line,
+                s->bciwc.sfence ? "sfence" : "lock");   /* fx-q3fps4: bci_wc.h rule 4 */
+    }
+    for (unsigned i=0;i<3;i++) s->store[i]=(struct savage_store_stats){0};
+    s->exact_reads=s->exact_blocked=0;
+    s->bciwc.wc_words=s->bciwc.uc_words=0;
     m->shadow_reads_base=s->shadow_reads; m->mmio_reads_base=s->mmio_reads; m->shadow_waits_base=s->shadow_waits;
     m->feed_busy_base=s->feed_busy; m->feed_queued_base=s->feed_queued; m->feed_idle_base=s->feed_idle;
     m->fed_base=s->fed_sleeps; m->starved_base=s->starved_sleeps; m->starve_us_base=s->starve_sleep_us;
@@ -2321,6 +2850,11 @@ static void mesa_perf_emit(struct savage_mesa_client *m)
     m->busy_base=s->gpu_busy_us; m->pending_base=s->gpu_pending_us;
     drm_frame_perf_reset(&m->perf,now);
     m->control_us=m->upload_bytes=m->read_bytes=0;
+    m->upload_waits=m->upload_tail_waits=m->upload_wait_us=0;
+    m->texture_upload_bytes=m->texture_uploads=0;
+    m->upload_staged=m->upload_staged_bytes=m->upload_stage_full=0;
+    m->upload_stage_skip=m->upload_stage_unaligned=m->upload_folded=m->upload_flushed=0;
+    m->agp_upload_base=m->agp_upload_bytes;
     m->controls=m->control_submit_us=m->event_wait_us=0;
     m->submit_base=m->submit_us; m->transfer_base=m->transfer_us; m->present_base=m->present_us;
     m->poll_base=s->poll_us; m->fifo_base=s->fifo_wait_us; m->stall_base=s->fifo_waits;
@@ -2329,8 +2863,18 @@ static void mesa_perf_emit(struct savage_mesa_client *m)
 static int mesa_poll(void *ctx)
 {
     struct savage_mesa_client *m=ctx;
-    int e=savage3d_mesa_poll(m->device);
+    /* fx-hllight Part 2 (review r1 section 6 step 6e): at the claim's hold
+     * expiry the pending staged copies go out first (their batch starts a
+     * new hold), instead of the claim being given back with them unsent. */
+    int e=savage3d_mesa_poll_held(m->device,m->stage.pending!=0);
+    if(e==1) e=mesa_stage_flush(m);
     mesa_perf_emit(m); return e;
+}
+/* fx-q3submit: drm.h drm_driver drain. */
+static int mesa_drain(void *ctx)
+{
+    struct savage_mesa_client *m=ctx;
+    return m->defer_storage ? savage3d_mesa_drain(m->device) : 0;
 }
 static void *mesa_alloc(void *ctx,size_t bytes)
 {
@@ -2420,6 +2964,19 @@ static int lazy_use(struct savage_mesa_client *m,uint32_t at,uint32_t bytes,bool
     if(!m->stale_pages[3]) return 0;
     return lazy_range(m,at,end,covered ? at : 0,covered ? end : 0);
 }
+/* fx-hllight: no page of [at, at + bytes) of the card texture heap waits
+ * for its first use, so lazy_use would write nothing. A GPU-ordered upload
+ * needs that: a stale page with a reader in flight (only after a failed
+ * upload, lazy_stale) must be retired before the CPU zeroes it. */
+static bool lazy_clean(const struct savage_mesa_client *m,uint32_t at,uint32_t bytes)
+{
+    const struct mesa_drm_config *c=&m->config;
+    if(!m->lazy || !bytes || !m->stale_pages[3]) return true;
+    if(at<c->texture || (uint64_t)at+bytes>(uint64_t)c->texture+c->texture_bytes) return false;
+    for(uint32_t page=(at-c->heap_first)/4096u;(uint64_t)c->heap_first+(uint64_t)page*4096u<(uint64_t)at+bytes;page++)
+        if(m->stale[page/32u]&(1u<<(page%32u))) return false;
+    return true;
+}
 /* An upload that failed after lazy_use: its pages are stale again (the
  * covered part was never written); a later use zeroes them whole. */
 static void lazy_stale(struct savage_mesa_client *m,uint32_t at,uint32_t bytes)
@@ -2471,13 +3028,138 @@ static int mesa_plane_use(void *ctx,unsigned plane,int32_t x1,int32_t y1,int32_t
     }
     return 0;
 }
+/* fx-q3cpu2 (mesa_drm.h mesa_drm_set_plane_pending): mesa_plane_use returns 0
+ * without an effect unless the client is lazy and the plane it names has a
+ * stale page: the tests at its head, repeated here with its plane mapping.
+ * Per plane: the private front plane of a client that draws to its back
+ * plane and swaps to the scanout is never used and stays stale. */
+static int mesa_plane_pending(void *ctx,unsigned plane)
+{
+    const struct savage_mesa_client *m=ctx;
+    if(!m->lazy) return 0;
+    if(plane==CIUKI_DRM_BACK && m->config.back==m->config.front) plane=CIUKI_DRM_FRONT;
+    unsigned r=plane==CIUKI_DRM_FRONT ? 0 : plane==CIUKI_DRM_BACK ? 1 : plane==CIUKI_DRM_DEPTH ? 2 : 4;
+    return r>2 || m->stale_pages[r]!=0;   /* (an unknown plane: let mesa_plane_use refuse it) */
+}
+/* fx-q3scanout (owner decision 2026-12-04; drm.h "exclusive full-screen
+ * front buffer"; docs/validation/fx-q3scanout.md). The front buffer of the
+ * client of an exclusive full-screen lease is the scanout, as upstream's
+ * front buffer is the screen (xf86-video-savage 2.3.9 savage_accel.c 1322
+ * frontOffset = pScrn->fbOffset; Linux v6.1.100 savage_state.c
+ * savage_dispatch_swap copies the back buffer to BCI_CMD_DEST_GBD). Mesa is
+ * unchanged: it queues SAVAGE_CMD_SWAP and calls the presentation.
+ *
+ * mesa_front2d (mesa_drm.h mesa_drm_front_hooks.front2d): a SWAP (kind 2: its box is the
+ * whole drawable; 1: partial) or a front CLEAR (0) is about to be emitted.
+ * - not yet on the scanout: a whole swap of an admitted client
+ *   (screen_lease, never refused) whose scanout is proven
+ *   (savage3d_mesa_scanout_front) enters: the swap overwrites every pixel
+ *   of the scanout, so nothing has to be moved, and from this command on
+ *   the verifier's front_offset/front_bd are the presentation copy's
+ *   destination words.
+ *   A client that left because its 3D engine drew into the front buffer
+ *   enters again after SAVAGE_SCANOUT_RETRY_SWAPS whole swaps without such
+ *   a draw.
+ * - on the scanout: the proof again, with the same descriptor. A failed
+ *   proof (the mode or generation changed under a client whose requests the
+ *   common layer is about to refuse) names the private plane again without
+ *   a capture (the scanout is no longer this client's to read); the pages
+ *   of that plane are stale and zeroed at their first use.
+ * The engine's scanout pointer is the lease's own: the 3D claim's enter
+ * homes the scanout to row 0 (fbdev.c scanout_home_locked), the offset the
+ * presentation copy writes. */
+#define SAVAGE_SCANOUT_RETRY_SWAPS 120u
+static void scanout_front_end(struct savage_mesa_client *m,const char *reason)
+{
+    mesa_drm_front_target(m->drm,0,0);
+    /* (scanout_dirty stays: words that write the scanout may still wait for
+     * their fence; the next fenced flush takes the flag) */
+    m->scanout_front=false; m->scanout_refused=true; m->scanout_reason=reason; m->scanout_clean=0;
+    /* (the first leaves and every 64th: a client that alternates is named, not logged every time) */
+    if(m->scanout_enters<=4 || !(m->scanout_enters&63u))
+        klog("[3d] mesa scanout-front state=leave reason=%s enters=%u frames=%llu swaps=%llu reads=%llu writes=%llu captures=%llu",
+            reason,m->scanout_enters,m->scanout_frames,m->scanout_swaps,m->scanout_reads,m->scanout_writes,m->device->front_captures);
+}
+static void scanout_front_stale(struct savage_mesa_client *m)
+{
+    const struct mesa_drm_config *c=&m->config;
+    if(!m->lazy) return;
+    uint32_t color=c->color_pitch*((c->height+15u)&~15u);
+    for(uint32_t at=c->front&~4095u;at<c->front+color;at+=4096u) {
+        uint32_t page=(at-c->heap_first)/4096u;
+        if(lazy_region(c,at)!=0 || (m->stale[page/32u]&(1u<<(page%32u)))) continue;
+        m->stale[page/32u]|=1u<<(page%32u); m->stale_pages[0]++;
+    }
+}
+static int mesa_front2d(void *ctx,int kind)
+{
+    struct savage_mesa_client *m=ctx;
+    struct savage3d_device *d=m->device;
+    const struct fb_device *fb=d->engine->fb;
+    uint32_t offset=0,bd=0;
+    /* (kind 3: a draw into the private front plane; the scanout is never
+     * named while one is in hand, mesa_front_leave came first) */
+    if(kind==3) { m->scanout_clean=0; return 0; }
+    if(m->scanout_front) {
+        if(savage3d_mesa_scanout_front(d,&m->config,fb,&offset,&bd) || bd!=m->scanout_bd) {
+            scanout_front_stale(m);
+            scanout_front_end(m,"scanout_changed");
+            m->scanout_changed=true;
+            return 0;
+        }
+    } else {
+        if(kind!=2 || !m->screen_lease || m->scanout_changed || !m->async_ready || !m->drm) return 0;
+        if(m->scanout_refused && ++m->scanout_clean<SAVAGE_SCANOUT_RETRY_SWAPS) return 0;
+        if(savage3d_mesa_scanout_front(d,&m->config,fb,&offset,&bd)) return 0;
+        mesa_drm_front_target(m->drm,offset,bd);
+        m->scanout_front=true; m->scanout_refused=false; m->scanout_bd=bd; m->scanout_enters++;
+        if(m->scanout_enters<=4 || !(m->scanout_enters&63u))
+            klog("[3d] mesa scanout-front state=enter enters=%u width=%u height=%u color=%u offset=%08x bd=%08x back=%08x frame=%llu",
+                m->scanout_enters,m->config.width,m->config.height,m->config.color_bits,offset,bd,m->config.back,m->frames+1);
+    }
+    m->scanout_dirty=true;
+    if(kind) { m->scanout_swaps++; d->scanout_swaps++; d->copies++; d->scanouts++; }
+    return 0;
+}
+/* mesa_drm.h mesa_drm_front_hooks.front_leave: a draw renders into the
+ * front buffer with the 3D engine, whose destination is a tiled plane. The verifier has handed
+ * over everything emitted before the draw (a swap to the scanout among it,
+ * mesa_submit_more); the scanout's pixels are copied into the private front
+ * plane behind it (savage3d_mesa_capture: every pixel of the plane, so the
+ * tiles wholly inside need no zeroing) and the client keeps that plane. */
+static int mesa_front_leave(void *ctx)
+{
+    struct savage_mesa_client *m=ctx;
+    if(!m->scanout_front) return 0;
+    const struct mesa_drm_config *c=&m->config;
+    int e=mesa_plane_use(m,CIUKI_DRM_FRONT,0,0,(int32_t)c->width,(int32_t)c->height,1);
+    if(!e) e=savage3d_mesa_capture(m->device,c,m->device->engine->fb);
+    if(e==-EOPNOTSUPP) {
+        /* The scanout is no longer this client's (mesa_front2d's failed
+         * proof): nothing is read from it; the draw goes to the private
+         * plane, whose pages are zeroed at their first use. */
+        scanout_front_stale(m);
+        scanout_front_end(m,"scanout_changed");
+        m->scanout_changed=true;
+        return 0;
+    }
+    if(e) return e;
+    scanout_front_end(m,"front_draw");
+    return 0;
+}
 /* X.Org DRI1 screen hooks are backed by the same verified Linux DRM
  * instance and authenticated display generation. No raw X client maps. */
 static int dri_screen(void *ctx)
 {
     struct savage_mesa_client *m=ctx;
     struct mesa_drm_host host={m,mesa_alloc,mesa_free,mesa_submit,mesa_tail,mesa_wait,mesa_submit_more,mesa_use,mesa_plane_use};
-    m->drm=mesa_drm_create(&host,&m->config);return m->drm?0:-ENOMEM;
+    m->drm=mesa_drm_create(&host,&m->config);
+    /* fx-q3scanout: the front-plane hooks (mesa_front2d, mesa_front_leave). */
+    const struct mesa_drm_front_hooks front={mesa_front2d,mesa_front_leave};
+    if(m->drm) mesa_drm_set_front(m->drm,&front);
+    if(m->drm) mesa_drm_set_plane_pending(m->drm,mesa_plane_pending);   /* fx-q3cpu2 */
+    if(m->drm) mesa_drm_set_dma_buffer(m->drm,mesa_dma_buffer);         /* fx-q3net2 */
+    return m->drm?0:-ENOMEM;
 }
 static int dri_finish(void *ctx)
 { return mesa_drm_start(((struct savage_mesa_client *)ctx)->drm); }
@@ -2574,116 +3256,19 @@ static const char *savage_agp_screen(void)
  * (accel-agp-<vendor>-<device>.cfg in the SETTINGS folder, the path
  * savage_settings_path gives and the record names): begun before the
  * first bridge or GART access of the client, cleared only by the client's
- * clean close (idle proof, heap freed). A marker an earlier client left
- * (a freeze, a reset, a refused close) turns AGP off: this boot keeps the
- * card heap, display3d.cfg is rewritten with agp=0 (present_overlap kept,
- * a comment says why), the marker is cleared (the decision now lives in
- * display3d.cfg) and [agp] fallback says so. `ciuki-update display3d agp=1`
- * re-enables it. Marker I/O runs here in the display worker with no
- * presenter held (VFS locks never nest under the presenter, fbdev.c),
+ * clean close (idle proof, heap freed). fx-q3fps: a marker backed by
+ * fault evidence temporarily keeps this client on the card heap. The
+ * setting stays user-owned; a healthy fallback close ends the marker and
+ * permits retry. Reset attribution lives in attempt.c. Marker I/O runs
+ * without a presenter held (VFS locks never nest under the presenter, fbdev.c),
  * bounded like the 3D probe's marker. A marker that cannot be written
  * keeps AGP off for that client (fail closed, as the 2D attempt). */
 #define SAVAGE_AGP_MARKER_US 2000000u
-/* fx-q3cpu round 7: fs/sysvc.h sysvc_system_edit (weak: fixtures without
- * the SYSTEM services). */
-extern int sysvc_system_edit(const char *,size_t,size_t (*)(void *,const char *,size_t,bool,char *,size_t),
-                             void *,char *,size_t) __attribute__((weak));
-static bool savage_agp_fallen;   /* this boot found an unfinished attempt */
+/* fx-q3fps: containment lasts until a healthy fallback session closes;
+ * user-selected acceleration is never rewritten by attempt history. */
+static bool savage_agp_fallen, savage_shadow_fallen;
 static uint64_t agp_marker_now(void *ctx) { struct savage2d *e=ctx; return e->io.now_us(e->io.ctx); }
 static void agp_marker_pause(void *ctx) { (void)ctx; task_sleep_ms(1); }
-static bool savage_shadow_fallen;   /* fx-q3cpu round 6: the same for the shadow page */
-static bool savage_area_fallen;     /* fx-q3cpu round 8: and for the shadow=1 status area (owner.c) */
-/* fx-q3cpu round 8 (lead decision 2026-11-22 10:26 item 1): the area's
- * fallback takes shadow one notch down, 1 -> auto, as the Resource Kit's
- * hardware acceleration slider is lowered one notch at a time; auto and 0
- * stay as they are (a fallback never raises a switch). */
-static unsigned savage_area_notch(unsigned shadow)
-{
-    return shadow == SYSTEM_SHADOW_ON ? SYSTEM_SHADOW_AUTO : shadow;
-}
-/* fx-q3cpu round 6: display3d.cfg as this boot now runs it: the switches read
- * at boot, with what a fallback of this boot turned off (the page's: shadow=0;
- * the area's alone: one notch down). Since round 7 only the base of a rewrite
- * whose file cannot be read back (below). */
-static struct system_display3d savage_display3d_now(void)
-{
-    unsigned shadow=system_shadow_switch();
-    if (savage_shadow_fallen) shadow=SYSTEM_SHADOW_OFF;
-    else if (savage_area_fallen) shadow=savage_area_notch(shadow);
-    struct system_display3d d={system_agp_switch() && !savage_agp_fallen,system_present_overlap_switch(),shadow};
-    return d;
-}
-/* fx-q3cpu round 7 (lead decision 2026-11-22 04:38 item 2): a fallback
- * changes only its own key of display3d.cfg as the file says it now. The
- * file is read back under the rewrite's own deny-write handle
- * (sysvc_system_edit), so a DISPLAY3D change made earlier in this boot (the
- * SYSTEM setting service, which writes the same file the same way) keeps its
- * keys, and so does the other fallback's decision, which is in the file
- * already. A file that cannot be read back or does not parse (the boot reader
- * then takes the defaults) gets this boot's switches with the fallback's key,
- * round 6's text. The read buffer is 1023 bytes: the boot reader takes a
- * longer valid file than the 127 bytes the setting service writes. */
-#define SAVAGE_DISPLAY3D_READ 1023u
-struct savage_display3d_edit {
-    const char *comment, *source;
-    bool agp_off, shadow_off, area_off;
-    struct system_display3d next;
-};
-static size_t savage_display3d_apply(void *ctx,const char *current,size_t length,bool readable,char *out,size_t size)
-{
-    struct savage_display3d_edit *e=ctx;
-    struct system_display3d d,check;
-    if (readable && system_display3d_parse(current,length,&d)) e->source=length ? "file" : "empty";
-    else { d=savage_display3d_now(); e->source=readable ? "invalid" : "unreadable"; }
-    if (e->agp_off) d.agp=false;
-    if (e->shadow_off) d.shadow=SYSTEM_SHADOW_OFF;
-    if (e->area_off) d.shadow=savage_area_notch(d.shadow);
-    size_t n=system_display3d_format(&d,e->comment,true,out,size);
-    if (!n || n>127 || !system_display3d_parse(out,n,&check) || check.agp!=d.agp ||
-        check.present_overlap!=d.present_overlap || check.shadow!=d.shadow) { e->source="format"; return 0; }
-    e->next=d;
-    return n;
-}
-/* The SYSTEM rewrite of display3d.cfg with a comment line; 0 or the error,
- * -ENODEV without the service. Record (fx-q3cpu round 7): `[3d] display3d
- * rewrite op=<agp-fallback|shadow-fallback|area-fallback> read=<file|empty|
- * invalid|unreadable|format|none> agp= present_overlap= shadow= error=`, read= what
- * the file held (none: not read), then the switches written (on error=0)
- * or that would have been. */
-static int savage_display3d_rewrite(struct savage2d *engine,const char *operation,struct savage_display3d_edit *e,
-                                    char settings[96])
-{
-    char text[192];
-    e->source="none"; e->next=savage_display3d_now();
-    if (savage_settings_path(settings,96,false,SYSTEM_DISPLAY3D_FILE)) return -ENAMETOOLONG;
-    if (!sysvc_system_edit) return -ENODEV;   /* no record: nothing was read */
-    struct vfs_request request={.arg=engine,.deadline=agp_marker_now(engine)+SAVAGE_AGP_MARKER_US,
-        .now=agp_marker_now,.pause=agp_marker_pause,.operation=operation,.site="native",.background=true};
-    struct fs_request_scope scope;
-    fs_request_enter(&scope,&request);
-    int written=sysvc_system_edit(settings,SAVAGE_DISPLAY3D_READ,savage_display3d_apply,e,text,sizeof(text));
-    fs_request_leave(&scope);
-    klog("[3d] display3d rewrite op=%s read=%s agp=%u present_overlap=%u shadow=%s error=%d",operation,e->source,
-        e->next.agp ? 1u : 0u,e->next.present_overlap ? 1u : 0u,system_shadow_name(e->next.shadow),written);
-    return written;
-}
-/* fx-q3cpu round 8 (lead decision 2026-11-22 08:21 item 2): the shadow=1
- * status area's fallback (owner.c area_fallback, the display marker worker,
- * no presenter) rewrites display3d.cfg with the page fallback's edit: only
- * the shadow key changes, the others as the file has them (op=area-fallback
- * in the record). Lead decision 2026-11-22 10:26 item 1: the value is
- * shadow=auto, one notch down (savage_area_notch: 1 -> auto; auto and 0 as
- * the file has them), so only the area goes and the DRI page keeps its own
- * attempt; auto is written as no shadow line (system_display3d_format).
- * 0 or the error; settings gets the file's path for the caller's record. */
-int savage3d_area_fallback_edit(struct savage2d *engine,char settings[96])
-{
-    savage_area_fallen=true;
-    struct savage_display3d_edit edit={.comment="shadow=auto written by CiukiOS: a shadow status area attempt did not finish (fx-q3cpu)",
-        .area_off=true};
-    return savage_display3d_rewrite(engine,"area-fallback",&edit,settings);
-}
-
 static int savage_agp_marker(struct savage2d *engine,bool clear,bool *previous)
 {
     const struct pci_func *pci=display_driver_owner();
@@ -2694,6 +3279,10 @@ static int savage_agp_marker(struct savage2d *engine,bool clear,bool *previous)
     fs_request_enter(&scope,&request);
     int e=display_attempt_marker(marker_vfs,"agp",pci->vendor,pci->device,0,clear,previous,0);
     fs_request_leave(&scope);
+    if (!e && clear && savage_agp_fallen) {
+        savage_agp_fallen=false;
+        klog("[agp] recovery decision=retry reason=clean_session display3d=unchanged");
+    }
     char leaf[32],path[96];
     ksnprintf(leaf,sizeof(leaf),"accel-agp-%04x-%04x.cfg",pci->vendor,pci->device);
     (void)savage_settings_path(path,sizeof(path),true,leaf);
@@ -2725,20 +3314,12 @@ static int savage_family_marker(struct savage2d *engine,bool clear,bool *previou
         pci->vendor,pci->device,savage_family_class(engine->chip),previous && *previous ? 1u : 0u,e);
     return e;
 }
-/* The fallback: AGP off now, display3d.cfg agp=0 for the next boots (the
- * other keys as the file has them, savage_display3d_rewrite). */
+/* A contained session, with END still owed until its healthy close. */
 static const char *savage_agp_fallback(struct savage_mesa_client *m)
 {
     savage_agp_fallen=true;
-    const bool overlap=system_present_overlap_switch();
-    char settings[96];
-    struct savage_display3d_edit edit={.comment="agp=0 written by CiukiOS: an AGP attempt did not finish (fx-savageagp)",
-        .agp_off=true};
-    int written=savage_display3d_rewrite(m->device->engine,"agp-fallback",&edit,settings);
-    /* The marker is cleared only once display3d.cfg carries the decision. */
-    int cleared=written ? -EAGAIN : savage_agp_marker(m->device->engine,true,0);
-    klog("[agp] fallback agp=0 reason=previous_attempt display3d=%s error=%d marker_cleared=%u present_overlap=%u retry=\"ciuki-update display3d agp=1\" path=C:%s",
-        written ? "unchanged" : "agp=0",written,cleared ? 0u : 1u,overlap ? 1u : 0u,settings);
+    m->agp_marker=true; m->agp_fallback=true;
+    klog("[agp] fallback agp=0 reason=previous_attempt display3d=unchanged marker=retained retry=clean_session");
     return "previous_attempt";
 }
 static void savage_agp_client(struct savage_mesa_client *m)
@@ -2746,7 +3327,7 @@ static void savage_agp_client(struct savage_mesa_client *m)
     struct mesa_drm_config *c=&m->config;
     /* agp=0: no marker I/O and no agpgart call (fx-agpport variant 73). */
     if (!system_agp_switch()) { m->agp_reason=savage_agp_screen(); return; }
-    if (savage_agp_fallen) { m->agp_reason="previous_attempt"; return; }
+    if (savage_agp_fallen) { m->agp_reason="previous_attempt"; m->agp_marker=m->agp_fallback=true; return; }
     bool previous=false;
     int marker=savage_agp_marker(m->device->engine,false,&previous);
     if (!marker && previous) { m->agp_reason=savage_agp_fallback(m); return; }
@@ -2809,10 +3390,9 @@ static int savage_agp_release(struct savage_mesa_client *m)
  * in the SETTINGS folder), with the AGP attempt's rules (savage_agp_client):
  * begun before the page is programmed (or before the client runs on a page
  * an earlier client programmed), cleared by the client's clean close; a
- * marker an earlier client left (a freeze, a reset, a refused close) turns
- * the page off for the boot (upstream's off program if it is on) and writes
- * shadow=0 into display3d.cfg (the other keys kept), then clears the marker;
- * a marker that cannot be written keeps the page off (fail closed). */
+ * marker backed by fault evidence uses upstream's off program for one
+ * contained session. Its healthy close permits retry; display3d.cfg is
+ * unchanged. A marker that cannot be written keeps the page off. */
 static struct {
     bool tried, platform_done, logged_off;
     const char *reason;
@@ -2895,6 +3475,16 @@ static int savage_shadow_marker(struct savage2d *engine,bool clear,bool *previou
     fs_request_enter(&scope,&request);
     int e=display_attempt_marker(marker_vfs,"shadow",pci->vendor,pci->device,0,clear,previous,0);
     fs_request_leave(&scope);
+    if (!e && clear && savage_shadow_fallen) {
+        /* Disabling a working page for containment uses shadow_off's
+         * refusal latch. A healthy fallback close permits that page to be
+         * qualified again; genuine qualification refusals keep their latch. */
+        if (!engine->shadow_on && engine->shadow_reason &&
+            !strncmp(engine->shadow_reason,"previous_attempt",sizeof("previous_attempt")))
+            engine->shadow_refused=0;
+        savage_shadow_fallen=false;
+        klog("[3d] shadow recovery decision=retry reason=clean_session display3d=unchanged");
+    }
     char leaf[32],path[96];
     ksnprintf(leaf,sizeof(leaf),"accel-shadow-%04x-%04x.cfg",pci->vendor,pci->device);
     (void)savage_settings_path(path,sizeof(path),true,leaf);
@@ -2916,9 +3506,9 @@ static int savage_shadow_marker(struct savage2d *engine,bool clear,bool *previou
  * (savage2d_attempt_settle). Each END keeps its meaning: written only for a
  * clean close, before any later BEGIN of the same key. A crash or power loss
  * between the stop and the END leaves the marker on disk: the next boot's
- * first game client reads it as an unfinished attempt and falls back
- * (display3d.cfg agp=0 / shadow=0, savage_agp_fallback,
- * savage_shadow_fallback): one conservative fallback, never a missed one
+ * first game client attributes it using the previous-boot evidence
+ * (attempt.c); a contained fallback preserves the user switches and ends
+ * only after its own healthy close
  * (docs/validation/fx-q3exit.md section 6). A failed END stays owed. */
 static bool owed_agp_end, owed_shadow_end, owed_family_end;
 static void attempt_end_owe(bool agp,bool shadow)
@@ -2927,10 +3517,47 @@ static void attempt_end_owe(bool agp,bool shadow)
     if (shadow) __atomic_store_n(&owed_shadow_end,true,__ATOMIC_RELEASE);
     klog("[3d] mesa attempt_end deferred agp=%u shadow=%u reason=accelerator_stop",agp ? 1u : 0u,shadow ? 1u : 0u);
 }
+/* fx-bciwc round 2 (review F3, F6): the write-combining path's open
+ * attempt, outside the presenter. After a runtime containment (owner.c
+ * bciwc_contain) the device MTRR pair goes back and the attempt is
+ * annotated with the reason (a diagnostic payload is never retried by the
+ * registry's recovery, attempt.c marker_resettable), once; it stays on
+ * disk. Without a fault, a clean shutdown ends it (the next boot tests
+ * again); an activation leaves it open. No device fault may end it. */
+static int bciwc_owed(struct savage2d *engine,bool shutdown)
+{
+    if (!bciwc_open) return 0;
+    struct savage_bciwc *b=&engine->bciwc;
+    const struct pci_func *pci=display_driver_owner();
+    if (b->fault) {
+        if (b->release) b->release(engine->io.ctx);
+        if (bciwc_noted) return 0;
+        char note[48];
+        ksnprintf(note,sizeof(note),"accel=attempt\nbciwc=%s\n",b->fault);
+        int e=bciwc_marker(engine,pci,false,0,note);
+        if (!e) bciwc_noted=true;
+        klog("[3d] bciwc attempt fault reason=%s why=%s marker=retained annotated=%u error=%d",
+            b->fault,shutdown ? "shutdown" : "activation",e ? 0u : 1u,e);
+        return e==-EBUSY ? -EBUSY : 0;
+    }
+    if (!shutdown) return 0;
+    if (engine->quarantined || (device && device->lost)) {
+        bciwc_open=false;
+        klog("[3d] bciwc attempt kept why=shutdown reason=%s marker=retained",engine->reason ? engine->reason : "engine_fault");
+        return 0;
+    }
+    int e=bciwc_marker(engine,pci,true,0,0);
+    if (!e) bciwc_open=false;
+    klog("[3d] bciwc attempt end why=shutdown wc_words=%llu nmi_in_line=%u marker=%s error=%d",
+        (unsigned long long)b->wc_total,b->nmi_in_line,e ? "end_error" : "clear",e);
+    return e==-EBUSY ? -EBUSY : 0;
+}
 /* No presenter. 0, or -EBUSY when an END found the attempt store busy (it
  * stays owed; the power settle calls again within its bound). */
 static int attempt_end_owed(struct savage2d *engine,const char *why)
 {
+    /* fx-bciwc round 2: the write-combining path's attempt first. */
+    const int bciwc=bciwc_owed(engine,!strncmp(why,"shutdown",9));
     /* fx-savagefam: the family session's END, owed the same way. */
     if (__atomic_exchange_n(&owed_family_end,false,__ATOMIC_ACQ_REL)) {
         int family=savage_family_marker(engine,true,0);
@@ -2940,14 +3567,14 @@ static int attempt_end_owed(struct savage2d *engine,const char *why)
     }
     bool agp=__atomic_exchange_n(&owed_agp_end,false,__ATOMIC_ACQ_REL);
     bool shadow=__atomic_exchange_n(&owed_shadow_end,false,__ATOMIC_ACQ_REL);
-    if (!agp && !shadow) return 0;
+    if (!agp && !shadow) return bciwc;
     int agp_error=agp ? savage_agp_marker(engine,true,0) : 0;
     int shadow_error=shadow ? savage_shadow_marker(engine,true,0) : 0;
     if (agp_error) __atomic_store_n(&owed_agp_end,true,__ATOMIC_RELEASE);
     if (shadow_error) __atomic_store_n(&owed_shadow_end,true,__ATOMIC_RELEASE);
     klog("[3d] mesa attempt_end owed why=%s agp=%u agp_error=%d shadow=%u shadow_error=%d",
         why,agp ? 1u : 0u,agp_error,shadow ? 1u : 0u,shadow_error);
-    return agp_error==-EBUSY || shadow_error==-EBUSY ? -EBUSY : 0;
+    return agp_error==-EBUSY || shadow_error==-EBUSY || bciwc==-EBUSY ? -EBUSY : 0;
 }
 /* owner.c savage2d_attempt_retire (shutdown=false) and savage2d_attempt_settle
  * (shutdown=true): display marker worker or power task, no presenter. */
@@ -2967,19 +3594,14 @@ static int savage_shadow_drop(struct savage_mesa_client *m,const char *reason)
     klog("[3d] shadow off reason=%s on=%u error=%d",reason,engine->shadow_on ? 1u : 0u,e);
     return e;
 }
-/* A marker an earlier client left: the page off now, display3d.cfg
- * shadow=0 for the next boots (the other keys as the file has them). */
+/* Keep the user's switch; the idle/close proof ends this fallback. */
 static void savage_shadow_fallback(struct savage_mesa_client *m)
 {
     savage_shadow_fallen=true;
+    m->shadow_marker=true;
     int dropped=savage_shadow_drop(m,"previous_attempt");
-    char settings[96];
-    struct savage_display3d_edit edit={.comment="shadow=0 written by CiukiOS: a shadow status attempt did not finish (fx-q3cpu)",
-        .shadow_off=true};
-    int written=savage_display3d_rewrite(m->device->engine,"shadow-fallback",&edit,settings);
-    int cleared=written ? -EAGAIN : savage_shadow_marker(m->device->engine,true,0);
-    klog("[3d] shadow fallback shadow=0 reason=previous_attempt display3d=%s error=%d marker_cleared=%u page=%s retry=\"ciuki-update display3d shadow=auto\" path=C:%s",
-        written ? "unchanged" : "shadow=0",written,cleared ? 0u : 1u,dropped==-EBUSY ? "busy" : dropped ? "error" : "off",settings);
+    klog("[3d] shadow fallback shadow=0 reason=previous_attempt display3d=unchanged marker=retained page=%s retry=clean_session",
+        dropped==-EBUSY ? "busy" : dropped ? "error" : "off");
 }
 /* The DRI screen part: the platform once per boot, then the owner's
  * program and qualification (a busy engine tries again on the next client). */
@@ -3035,6 +3657,88 @@ static void savage_shadow_client(struct savage_mesa_client *m)
      * client runs on the registers; its attempt ends now. */
     if (!engine->shadow_on && !savage_shadow_marker(m->device->engine,true,0)) m->shadow_marker=false;
 }
+/* A refused close can requalify only after fresh full idle and guard proof.
+ * Faulted clients keep their attempt records; unsafe GPU allocations stay pinned. */
+static int mesa_terminal_retire(struct savage2d *engine)
+{
+    if (!terminal_cleanup.pending) return 0;
+    if (!lost_idle(engine)) return -EIO;
+    bool fault=terminal_cleanup.fault || device->lost || engine->quarantined || engine->render3d_hang ||
+               (device->consumer && device->consumer->faulted);
+    if (!fault) {
+        int e=savage3d_mesa_retire(device,&terminal_cleanup.config);
+        if (e) return e;
+    }
+    if (terminal_cleanup.agp_handle) {
+        int e=ciuki_agp_drm_free(terminal_cleanup.agp_handle);
+        if (e) return e;
+        engine->agp_heap=false;
+    }
+    if (!fault) {
+        attempt_end_owe(terminal_cleanup.agp,terminal_cleanup.shadow);
+        if (terminal_cleanup.family) __atomic_store_n(&owed_family_end,true,__ATOMIC_RELEASE);
+    }
+    memset(&terminal_cleanup,0,sizeof(terminal_cleanup));
+    return 0;
+}
+/* Record runs outside the presenter, after activation or a later terminal
+ * close. Take a fresh pin/idle proof; never resurrect the failed service.
+ * Transport CPU storage is collected after the retired publication; scratch
+ * storage belongs to this owner and must be freed here through host_free.
+ * Qualification below then builds a new device on the ordinary probe path. */
+static void fault_cleanup(struct savage2d *engine,const struct fb_device *fb)
+{
+    if (!device->lost || engine!=device->engine || !fb ||
+        !fault_epoch_valid || !savage2d_recovery_epoch || savage2d_recovery_epoch(engine)==fault_epoch ||
+        !engine->active || engine->quarantined || !lost_idle(engine) || probe_task) return;
+    struct render3d_service *s=device->consumer;
+    if (s && !render3d_drm_exclude(s)) return;
+    bool idle=!s || (!s->drm && !s->busy && !s->queued && !__atomic_load_n(&s->drm_users,__ATOMIC_SEQ_CST));
+    int e=idle ? fbdev_render3d_prepare(fb->generation) : -EBUSY;
+    if (!e) {
+        e=mesa_terminal_retire(engine);
+        int retired=0;
+        for (int i=1;i>=0;i--) if (claims[i]>=0) {
+            int r=render3d_lease_retire(&claims[i],&generations[i],"savage-3d",lost_proof);
+            if (r) retired=r;
+        }
+        if (!e) e=retired;
+        /* A completed mode transition already retired the old 2D cache.
+         * Never return it through an obsolete generation or touch the new
+         * mode's cache. The GPU leases above still use their original gens. */
+        if (!e && fb->generation!=device->generation)
+            cache_borrowed=cache_return_pending=false;
+        if (!e && cache_borrowed) e=cache_transfer(false);
+        if (!e) {
+            if (s) {
+                s->admission=false; s->backend=NULL; s->device=NULL;
+                if (s==retained_scratch) {
+                    /* Private readiness only: no transport can collect this
+                     * allocation. close needs the retirement proof to collect
+                     * quarantined hardware shadows and resource arrays. */
+                    s->hardware_retired=true;
+                    render3d_drm_unexclude(s);
+                    e=render3d_close(s);
+                    if (!e) {
+                        host_free(0,s); retained_scratch=NULL;
+                        device->consumer=NULL;
+                    }
+                    s=NULL; /* close released exclusion (or storage is freed) */
+                } else __atomic_store_n(&s->hardware_retired,true,__ATOMIC_RELEASE);
+            }
+        }
+        if (!e) {
+            device->consumer=NULL;
+            device->lost=false; device->qualified=false;
+            layout_key.valid=false; reported=false; scheduled_generation=0;
+            fault_reported=false; fault_epoch_valid=false; admission_refused_generation=0;
+            klog("[3d] recovery state=retired generation=%u next=fresh_qualification markers=retained",fb->generation);
+        }
+        fbdev_render3d_prepared();
+    }
+    if (s) render3d_drm_unexclude(s);
+}
+#include "capture.h"
 static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,
     struct ciuki_drm_info *info,void **out)
 {
@@ -3101,11 +3805,25 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
     if(!c->texture_bytes || c->texture_bytes<SAVAGE3D_TEXTURE_MIN) {
         s->host.free(s->host.ctx,m); return -ENOMEM;
     }
+    /* fx-hllight (owner decision 2026-12-22, texture_stage.h): an
+     * application client's staging ring for GPU-ordered texture uploads is
+     * the end of what its planes leave: [texture heap][guard page][ring]
+     * [the heap's last page]. The ring is never in the client's heaps (the
+     * verifier bounds every texture footprint and upload to [texture,
+     * texture + texture_bytes)), so only the owner's copies read it. An
+     * eighth of the card heap, at most 512 KiB, only while the heap keeps
+     * SAVAGE3D_TEXTURE_MIN; the animation client (CIUKI_DRM_DESKTOP_TOKEN)
+     * keeps its whole heap (it uploads only at window changes). */
+    uint32_t stage_bytes=a->token==CIUKI_DRM_DESKTOP_TOKEN ? 0 : savage_stage_size(c->texture_bytes,SAVAGE3D_TEXTURE_MIN);
+    if(stage_bytes) c->texture_bytes-=stage_bytes+4096u;
+    savage_stage_init(&m->stage,c->texture+c->texture_bytes+4096u,stage_bytes);
     *info=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=1,.chipset=c->chipset,.generation=s->generation,
         .width=c->width,.height=c->height,.color_bits=c->color_bits,.depth_bits=c->depth_bits,
         .heap_first=c->heap_first,.heap_bytes=c->heap_bytes,.front=c->front,.back=c->back,.depth=c->depth,
         .color_pitch=c->color_pitch,.depth_pitch=c->depth_pitch,.texture=c->texture,.texture_bytes=c->texture_bytes,
-        .aperture_pitch=8192};
+        .aperture_pitch=8192,
+        /* fx-d3d89 round 3 (abi.h CIUKI_DRM_INFO_PRESENT_PLANE): mesa_present_plane serves PRESENT_PLANE. */
+        .flags=CIUKI_DRM_INFO_PRESENT_PLANE};
     if(a->kind==CIUKI_DRM_QUERY) { *out=0; s->host.free(s->host.ctx,m); return 0; }
     if(upstream) {
         bool previous=false;
@@ -3170,6 +3888,9 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
      * written by savage3d_mesa_guards below, so they are never stale. The
      * fill loop stays for a client with no lazy rule (none today). */
     m->lazy=true;
+    /* fx-q3scanout: the common admission (drm.c drm_screen_lease), read
+     * while the OPEN holds it. */
+    m->screen_lease=s->screen_lease;
     uint32_t fill_end=m->lazy ? c->heap_first : c->heap_first+c->heap_bytes;
     if(m->lazy) {
         uint32_t pages=c->heap_bytes/4096u;
@@ -3195,7 +3916,14 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
         if(m->dri1.state)(void)xddx_dri1_close_screen(&m->dri1);
         /* No AGP fetch was ever queued: only the heap clear and guards ran. */
         if(savage_agp_release(m)) { klog("[3d] mesa agp release_failed handle=%u",m->agp_handle); }
-        else { d->engine->agp_heap=false; if(m->agp_marker) (void)savage_agp_marker(m->device->engine,true,0); }
+        else {
+            d->engine->agp_heap=false;
+            if(m->agp_marker && !m->agp_fallback && !d->lost && !d->engine->quarantined &&
+               !d->engine->render3d_hang && !s->quarantined)
+                (void)savage_agp_marker(m->device->engine,true,0);
+            else if(m->agp_marker)
+                klog("[agp] fault reason=open_failed marker=retained next=agp_off");
+        }
         /* fx-q3cpu round 6: an engine fault keeps the shadow attempt (as a
          * refused close); any other open failure ends it. */
         if(m->shadow_marker) {
@@ -3213,6 +3941,8 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
         }
         s->host.free(s->host.ctx,m); return e;
     }
+    if (a->token!=CIUKI_DRM_DESKTOP_TOKEN) capture_begin(m);
+    mesa_defer_begin(m,a->token==CIUKI_DRM_DESKTOP_TOKEN);   /* fx-q3submit */
     m->async_ready=true;
     m->scanouts_at_open=d->scanouts;
     m->wc_at_open=d->texture_wc_bytes; m->uc_at_open=d->texture_uc_bytes;
@@ -3245,9 +3975,14 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
         m->lazy ? 1u : 0u,c->texture_bytes,m->lazy ? 1u : 0u);
     /* fx-agpport: the texture heaps Mesa gets at this mode (savage_xmesa.c
      * textureSize[SAVAGE_CARD_HEAP] and [SAVAGE_AGP_HEAP]). */
-    klog("[3d] mesa heaps width=%u height=%u color=%u depth=%u card_bytes=%u agp_bytes=%u agp_texture=%08x agp=%s agp_switch=%u present_overlap=%u",
+    klog("[3d] mesa heaps width=%u height=%u color=%u depth=%u card_bytes=%u agp_bytes=%u agp_texture=%08x agp=%s agp_switch=%u present_overlap=%u stage_bytes=%u",
         c->width,c->height,c->color_bits,c->depth_bits,c->texture_bytes,c->agp_texture_bytes,c->agp_texture,
-        m->agp_reason ? m->agp_reason : "off",system_agp_switch() ? 1u : 0u,d->present_overlap ? 1u : 0u);
+        m->agp_reason ? m->agp_reason : "off",system_agp_switch() ? 1u : 0u,d->present_overlap ? 1u : 0u,m->stage.bytes);
+    /* fx-q3scanout: whether this client's front buffer may be the scanout
+     * (it becomes so at its first swap of the whole drawable). */
+    klog("[3d] mesa scanout-front state=open admitted=%u route=%u width=%u height=%u color=%u",
+        m->screen_lease ? 1u : 0u,
+        m->screen_lease && !savage3d_mesa_scanout_front(d,c,d->engine->fb,0,0) ? 1u : 0u,c->width,c->height,c->color_bits);
     *out=m; return 0;
 }
 static void mesa_totals(const struct savage_mesa_client *m,const char *state,int error)
@@ -3258,9 +3993,16 @@ static void mesa_totals(const struct savage_mesa_client *m,const char *state,int
      * fx-q3cpu round 4: flushes/fences (faked-DMA flushes, of which fenced:
      * one per control that emitted words) and partial (refused command
      * buffers whose prefix reached the engine, as Linux). */
-    klog("[3d] mesa %s frames=%llu submissions=%llu words=%llu draws=%llu rejected=%llu control_errors=%llu last_command=%u last_error=%d scanouts=%llu error=%d vertex_checks=%llu target_checks=%llu flushes=%llu fences=%llu partial=%llu",
+    klog("[3d] mesa %s frames=%llu submissions=%llu words=%llu draws=%llu rejected=%llu control_errors=%llu last_command=%u last_error=%d scanouts=%llu error=%d vertex_checks=%llu target_checks=%llu flushes=%llu fences=%llu partial=%llu bounds=%llu bounds_skipped=%llu",
         state,m->frames,t.submissions,t.words,t.draws,t.rejected,m->control_errors,m->last_command,m->last_error,
-        m->device->scanouts-m->scanouts_at_open,error,t.vertex_checks,t.target_checks,t.flushes,t.fences,t.partial);
+        m->device->scanouts-m->scanouts_at_open,error,t.vertex_checks,t.target_checks,t.flushes,t.fences,t.partial,
+        t.bounds,t.bounds_skipped);   /* fx-q3cpu2: draws with and without a pixel-bounds walk */
+    /* fx-q3scanout: frames presented without a copy (the swap wrote the
+     * scanout), swaps to the scanout, CPU front accesses served from it,
+     * and why the client left that state (none: it never did). */
+    klog("[3d] mesa scanout-front state=%s admitted=%u active=%u enters=%u frames=%llu swaps=%llu reads=%llu writes=%llu left=%s",
+        state,m->screen_lease ? 1u : 0u,m->scanout_front ? 1u : 0u,m->scanout_enters,m->scanout_frames,m->scanout_swaps,
+        m->scanout_reads,m->scanout_writes,m->scanout_reason ? m->scanout_reason : "none");
     klog("[3d] mesa cost transport=fake-dma submit_us=%llu transfer_us=%llu present_us=%llu idle_waits=%llu poll_us=%llu submit_jobs=%llu",
         m->submit_us,m->transfer_us,m->present_us,m->device->engine->idle_waits-m->idle_at_open,
         m->device->engine->poll_us-m->poll_at_open,m->submit_jobs);
@@ -3268,41 +4010,78 @@ static void mesa_totals(const struct savage_mesa_client *m,const char *state,int
      * write-combined alias (wc_bytes) and word by word (uc_bytes: no MTRR
      * range over the heap); lazy_zeroed_bytes, the stale texture-heap bytes
      * zeroed at their first use (lazy_use). */
-    klog("[3d] mesa texture wc_bytes=%llu uc_bytes=%llu lazy_zeroed_bytes=%llu lazy=%u plane_zeroed_bytes=%llu",
+    /* fx-q3cpu2 round 2 (the close record has no room left): vertex_bytes,
+     * the vertex data the command buffers named, and vertex_skipped, its
+     * unnamed leading part that was not copied (mesa_drm.c stage_copy). */
+    klog("[3d] mesa texture wc_bytes=%llu uc_bytes=%llu lazy_zeroed_bytes=%llu lazy=%u plane_zeroed_bytes=%llu vertex_bytes=%llu vertex_skipped=%llu",
         m->device->texture_wc_bytes-m->wc_at_open,m->device->texture_uc_bytes-m->uc_at_open,m->lazy_zeroed,m->lazy ? 1u : 0u,
-        m->plane_zeroed);
+        m->plane_zeroed,t.vertex_bytes,t.vertex_skipped);
+    /* fx-hllight: the client's GPU-ordered uploads (texture_stage.h): copies
+     * stored, their bytes, and the uploads that waited instead by cause (no
+     * room, skipped, a range the copy cannot take; review r1 finding 3). */
+    klog("[3d] mesa stage state=%s ring_bytes=%u staged=%llu staged_bytes=%llu full=%llu skip=%llu unaligned=%llu",
+        state,m->stage.bytes,m->stage.staged,m->stage.staged_bytes,m->stage.full,m->stage.skip,m->stage.unaligned);
+    /* Part 2 (the fold): copies emitted in front of a control's words,
+     * as their own batch, never (dropped), and slots retired. */
+    klog("[3d] mesa stage-fold state=%s folded=%llu flushed=%llu dropped=%llu retired=%llu",
+        state,m->stage.folded,m->stage.flushed,m->stage.dropped,m->stage.retired);
 }
 static int mesa_close(void *ctx)
 {
     if(!ctx) return 0;
     struct savage_mesa_client *m=ctx;
     if(m->service->busy || m->service->queued) return -EBUSY;
-    int e=savage3d_mesa_sync(m->device);
+    if (m->capture_data) klog("[3d] capture result=incomplete frames=%u requested=%u",m->capture_frames,m->capture_target);
+    capture_discard(m);
+    /* fx-hllight Part 2 (review r1 section 6 step 6f): the pending staged
+     * copies go out before the sync below proves the engine idle. */
+    mesa_stage_close(m);
+    /* A lost file closes once, independently of GPU health. Its verifier
+     * and DRI1 screen are CPU objects, never command/DMA targets. The owner
+     * keeps the lost device's VRAM claims, and any bound AGP heap stays
+     * pinned; only its existing idle-proof teardown may return GPU memory.
+     * Do not retry sync/retire on a permanently lost device at every reap. */
+    int e=m->device->mesa_active ? savage3d_mesa_sync(m->device) :
+        m->device->lost || m->device->engine->quarantined ? -EIO : savage3d_mesa_sync(m->device);
+    if(!e && m->service->faulted) e=-EIO;
     if(!e) e=m->service->backend->idle(m->device);
     if(!e) e=savage3d_mesa_retire(m->device,&m->config);
     if(e) {
-        mesa_totals(m,"close_refused",e);
-        /* fx-agpport: the engine faulted with this client's AGP heap bound:
-         * no later client starts on AGP this boot. The heap stays bound
-         * until a later close proves the engine idle. */
-        if(m->agp_handle && (m->device->lost || m->device->engine->quarantined) && ciuki_agp_disable) {
-            ciuki_agp_disable("savage_fault");
-            /* fx-savageagp: the attempt marker stays: the next client or
-             * boot falls back to agp=0 (savage_agp_fallback). */
-            klog("[agp] fault reason=%s status=%08x frozen_stops=%llu marker=retained next=agp_off",
-                m->device->engine->reason ? m->device->engine->reason : "engine_fault",
-                m->device->engine->hang_status,(unsigned long long)m->device->engine->frozen_stops);
+        bool lost=m->device->lost || m->device->engine->quarantined;
+        if (e==-EBUSY || e==-EAGAIN || e==-EINTR) return e;
+        /* Nontransient file-close failure is terminal even when only the
+         * service has been quarantined. No repeated sync/retire on reaps. */
+        m->service->quarantined=true; m->service->admission=false;
+        m->service->close_refused=true;
+        terminal_cleanup.pending=true;
+        terminal_cleanup.fault=lost || m->service->faulted;
+        terminal_cleanup.config=m->config;
+        terminal_cleanup.agp_handle=m->agp_handle;
+        terminal_cleanup.agp=m->agp_marker;
+        terminal_cleanup.shadow=m->shadow_marker;
+        terminal_cleanup.family=m->family_marker;
+        if (lost || m->service->faulted) {
+            /* Also closes admission when a 2D fault reached us before the
+             * service's next poll. unreserve then keeps the lost heap. */
+            if (!m->device->lost) m->service->backend->quarantine(m->device);
+            render3d_device_lost(m->service);
+            if (m->agp_handle && ciuki_agp_disable) ciuki_agp_disable("savage_fault");
+            /* fx-q3cpu round 6: the same for the shadow page: the attempt stays,
+             * so the next client or boot contains it until a healthy close. */
+            if(m->shadow_marker && (m->device->lost || m->device->engine->quarantined))
+                klog("[3d] shadow fault reason=%s shadow=%u marker=retained next=shadow_off",
+                    m->device->engine->reason ? m->device->engine->reason : "engine_fault",m->device->engine->shadow_on ? 1u : 0u);
+            /* fx-savagefam: the family session's attempt stays as well. */
+            if(m->family_marker && (m->device->lost || m->device->engine->quarantined))
+                klog("[3d] family fault reason=%s marker=retained next=software",
+                    m->device->engine->reason ? m->device->engine->reason : "engine_fault");
         }
-        /* fx-q3cpu round 6: the same for the shadow page: the attempt stays,
-         * so the next client or boot turns the page off (shadow=0). */
-        if(m->shadow_marker && (m->device->lost || m->device->engine->quarantined))
-            klog("[3d] shadow fault reason=%s shadow=%u marker=retained next=shadow_off",
-                m->device->engine->reason ? m->device->engine->reason : "engine_fault",m->device->engine->shadow_on ? 1u : 0u);
-        /* fx-savagefam: the family session's attempt stays as well. */
-        if(m->family_marker && (m->device->lost || m->device->engine->quarantined))
-            klog("[3d] family fault reason=%s marker=retained next=software",
-                m->device->engine->reason ? m->device->engine->reason : "engine_fault");
-        return e;
+        klog("[3d] mesa close_quarantined frames=%llu error=%d cpu_safe=%u event_pending=%u agp_handle=%u markers=retained gpu_memory=retained",
+            m->frames,e,m->device->engine->cpu_safe,m->device->engine->event_pending,m->agp_handle);
+        (void)xddx_dri1_close_screen(&m->dri1);
+        mesa_defer_end(m);
+        m->service->host.free(m->service->host.ctx,m);
+        return 0;
     }
     mesa_totals(m,"close",0);
     struct render3d_service *s=m->service;
@@ -3324,8 +4103,9 @@ static int mesa_close(void *ctx)
     bool agp_end=m->agp_marker && !m->agp_handle,shadow_end=m->shadow_marker;
     if(presenter_close && (agp_end || shadow_end)) attempt_end_owe(agp_end,shadow_end);
     else {
-        if(agp_end) (void)savage_agp_marker(m->device->engine,true,0);
-        if(shadow_end) (void)savage_shadow_marker(m->device->engine,true,0);
+        bool agp_owed=agp_end && savage_agp_marker(m->device->engine,true,0);
+        bool shadow_owed=shadow_end && savage_shadow_marker(m->device->engine,true,0);
+        if (agp_owed || shadow_owed) attempt_end_owe(agp_owed,shadow_owed);
     }
     /* fx-savagefam: a clean close ends the family session (owed inside the
      * accelerator stop, as the AGP and shadow ENDs). */
@@ -3335,6 +4115,7 @@ static int mesa_close(void *ctx)
             klog("[3d] mesa attempt_end deferred family=1 reason=accelerator_stop");
         } else (void)savage_family_marker(m->device->engine,true,0);
     }
+    mesa_defer_end(m);
     s->host.free(s->host.ctx,m); return 0;
 }
 /* fx-q3cpu round 3: CONTROL_REF's reader, the transport's copy_from_user. */
@@ -3365,6 +4146,23 @@ static int mesa_control_run(struct savage_mesa_client *m,struct ciuki_w32_render
     if(!e && ref) e=mesa_drm_wire_control_ref(m->drm,a->resource,a->format,a->bytes ? &ref->ref : NULL,
                                               mesa_user_read,(void *)ref->user,&a->sequence_lo);
     else if(!e) e=mesa_drm_wire_control(m->drm,a->resource,a->format,data,bytes,&a->sequence_lo);
+    /* fx-hllight Part 2 (review r1 section 6 step 5): the staged copies this
+     * control's first submission carried take its final ticket, the value
+     * the verifier gives its readers' pages (mesa_drm.c, the ioctl's end).
+     * A control whose stream stayed unfenced (a refused draw after an
+     * unfenced flush, review r1 finding 5) is closed first by a fenced
+     * BCI_CMD_WAIT|WAIT_2D|WAIT_3D, so the copy has a ticket of its own. */
+    if(m->stage_emitted) {
+        m->stage_emitted=false;
+        static const uint32_t close_words[]={SAVAGE_STAGE_WAIT};
+        uint64_t ticket=m->device->engine->drm_tail;
+        int closed=m->stream_open ? savage3d_mesa_queue_prefixed(m->device,&m->config,0,0,close_words,1,true,&ticket) : 0;
+        if(!closed) { m->stream_open=false; mesa_stage_emitted(m,ticket,true); }
+        else {
+            (void)savage_stage_drop(&m->stage);
+            if(!e) e=closed;
+        }
+    }
     m->control_us+=mesa_clock(m)-start;
     m->control_submit_us+=m->submit_us-submitted; m->controls++;
     if(e) {
@@ -3374,6 +4172,25 @@ static int mesa_control_run(struct savage_mesa_client *m,struct ciuki_w32_render
         if(!(m->control_errors++&1023u))
             klog("[3d] mesa control_error count=%llu command=%u flags=%u bytes=%u error=%d",
                 m->control_errors,a->resource,a->format,bytes,e);
+        /* fx-hlstep (diagnostic only): which check refused it, as Linux's
+         * DRM_ERROR names it in the kernel log (mesa_drm.h mesa_drm_refusal):
+         * the first four refused controls of a client and every 256th. The
+         * header is the refused command's drm_savage_cmd_header_t (decoded
+         * as a draw: cmd, prim, skip, count, start; a STATE reads global,
+         * count, start in the same places). No record: the refusal came
+         * before the verifier (the resume or the AGP check above). */
+        struct mesa_drm_refusal r={0};
+        if(m->drm) mesa_drm_get_refusal(m->drm,&r);
+        if(r.count!=m->refusals_seen && (m->refusals_logged<4u || !(m->refusals_logged&255u))) {
+            /* (two records: klog lines hold 254 characters) */
+            klog("[3d] mesa refusal count=%llu command=%u error=%d site=%s line=%u words=%u text=\"%s\"",
+                r.count,r.command,r.error,r.site ? r.site : "none",r.line,r.words,r.text);
+            klog("[3d] mesa refusal-buffer count=%llu at=%d header=%08x:%08x cmd=%u prim=%u skip=%04x count=%u start=%u size=%u vb_size=%u vb_stride=%u nbox=%u prefix=%u",
+                r.count,(int)r.at,r.header[0],r.header[1],
+                r.header[0]&255u,(r.header[0]>>8)&255u,r.header[0]>>16,r.header[1]&65535u,r.header[1]>>16,
+                r.size,r.vb_size,r.vb_stride,r.nbox,r.prefix);
+        }
+        if(r.count!=m->refusals_seen) { m->refusals_seen=r.count; m->refusals_logged++; }
     }
     return e;
 }
@@ -3381,20 +4198,55 @@ static int mesa_control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,u
 { return mesa_control_run(ctx,a,data,bytes,NULL); }
 static int mesa_control_ref(void *ctx,struct ciuki_w32_render3d_args *a,const struct drm_control_ref *ref)
 { return mesa_control_run(ctx,a,NULL,a->bytes,ref); }
+/* fx-hllight Part 2 (review r1 section 6 step 6c, finding 4): staging that
+ * finds the prefix full, or no ring room or slot after its own poll, sends
+ * the pending copies as their own batch and retries once (the retry polls
+ * and retires again); still no room: -EAGAIN and stage_full, the caller
+ * waits. Per-second skip/unaligned follow the ring's own counts. */
+static int mesa_stage_upload(struct savage_mesa_client *m,uint32_t at,const void *data,uint32_t bytes)
+{
+    struct savage_stage *s=&m->stage;
+    uint64_t skip=s->skip,unaligned=s->unaligned;
+    int e=savage3d_mesa_stage_upload(m->device,&m->config,s,at,data,bytes);
+    if(e==-ENOSPC && s->pending) {
+        e=mesa_stage_flush(m);
+        if(!e) e=savage3d_mesa_stage_upload(m->device,&m->config,s,at,data,bytes);
+    }
+    if(e==-ENOSPC) { s->full++; m->upload_stage_full++; e=-EAGAIN; }
+    m->upload_stage_skip+=s->skip-skip; m->upload_stage_unaligned+=s->unaligned-unaligned;
+    return e;
+}
+/* Snapshot dependency before the wait can advance done/tail. No status read
+ * or extra barrier for accounting. Duration is wall time nested in transfer_us. */
+static int mesa_upload_wait(struct savage_mesa_client *m,uint64_t ticket)
+{
+    struct savage2d *s=m->device->engine;
+    bool pending=ticket>s->drm_done;
+    if(pending) {
+        m->upload_waits++;
+        if(ticket==s->drm_tail) m->upload_tail_waits++;
+    }
+    uint64_t start=mesa_clock(m);
+    int e=savage3d_mesa_wait(m->device,ticket);
+    if(pending) m->upload_wait_us+=mesa_clock(m)-start;
+    return e;
+}
 static int mesa_transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_t bytes,bool write)
 {
     struct savage_mesa_client *m=ctx;
     uint64_t start=mesa_clock(m);
     int e;
     if(plane==CIUKI_DRM_AGP_TEXTURE) {
-        /* fx-agpport: the AGP heap is RAM the chip reads through the GART.
-         * As for the card heap, the engine is first proven idle (Mesa
-         * itself waits for idle before an upload, savagetex.c); then the
-         * kernel copies into the bound pages and writes the CPU caches
-         * back (ciuki_agp_write). No MMIO and no drawing claim. */
+        /* fx-hlslow: the same verified reader ages as the card heap.
+         * ciuki_agp_write still writes the bound pages' CPU caches back. */
         if(!m->agp_handle || !bytes || bytes>262144u) e=-EINVAL;
         else {
-            e=savage3d_mesa_sync(m->device);
+            uint64_t ticket=0;
+            /* fx-hllight Part 2 (review r1 section 6 step 6b): the client's
+             * pending staged copies go out first. */
+            e=mesa_stage_flush(m);
+            if(!e) e=write ? mesa_drm_texture_ticket(m->drm,true,at,bytes,&ticket) : 0;
+            if(!e) e=write ? mesa_upload_wait(m,ticket) : savage3d_mesa_sync(m->device);
             if(!e) e=write ? ciuki_agp_write(m->agp_handle,at,data,bytes) : ciuki_agp_read(m->agp_handle,at,data,bytes);
         }
         if(!e && write) m->agp_upload_bytes+=bytes;
@@ -3403,11 +4255,57 @@ static int mesa_transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_
          * the rest of the stale pages it writes into, a read the stale pages
          * it reads, before the transfer (lazy_use). */
         bool texture=plane==CIUKI_DRM_TEXTURE;
-        e=texture && (at>m->config.texture_bytes || bytes>m->config.texture_bytes-at || ((at|bytes)&3u)) ? -EINVAL :
-            texture ? lazy_use(m,m->config.texture+at,bytes,write) : 0;
+        uint64_t ticket=0;
+        e=texture && (at>m->config.texture_bytes || bytes>m->config.texture_bytes-at || ((at|bytes)&3u)) ? -EINVAL : 0;
+        /* fx-hllight Part 2 (review r1 section 6 step 6b): every transfer but
+         * a card texture upload (a read of any plane or of the texture heap,
+         * a plane upload) sends the client's pending staged copies first. */
+        if(!e && !(texture && write)) e=mesa_stage_flush(m);
+        if(!e && texture && write) e=mesa_drm_texture_ticket(m->drm,false,at,bytes,&ticket);
+        /* fx-hllight (owner decision 2026-12-22, texture_stage.h): a reader
+         * of these pages is still in flight, or (Part 2, step 6a) a pending
+         * staged copy writes them. Instead of waiting for the reader, the
+         * bytes go to the staging ring and the 2D copy into the texture
+         * joins the pending prefix, behind any earlier copy of the same
+         * pages; the pages age to the ticket of the batch that carries it
+         * (mesa_stage_emitted). Only pages already in use (none stale:
+         * nothing for lazy_use to zero). Otherwise the reader-ticket wait
+         * below, after the pending copies were sent if one writes these
+         * pages (so the direct store follows it). */
+        if(!e && texture && write && m->stage.bytes && m->async_ready) {
+            bool overlap=savage_stage_overlaps(&m->stage,at,bytes);
+            if(ticket>m->device->engine->drm_done || overlap) {
+                int staged=-EAGAIN;
+                if(!lazy_clean(m,m->config.texture+at,bytes)) { m->stage.skip++; m->upload_stage_skip++; }
+                else staged=mesa_stage_upload(m,at,data,bytes);
+                if(!staged) {
+                    m->upload_staged++; m->upload_staged_bytes+=bytes;
+                    m->upload_bytes+=bytes; m->texture_upload_bytes+=bytes; m->texture_uploads++;
+                    m->transfer_us+=mesa_clock(m)-start; return 0;
+                }
+                if(staged!=-EAGAIN) { m->transfer_us+=mesa_clock(m)-start; return staged; }
+                if(savage_stage_overlaps(&m->stage,at,bytes)) e=mesa_stage_flush(m);
+                /* fx-hllight Part 3 (review r2 finding 1): a flush here or
+                 * in mesa_stage_upload (6c, prefix cap or ring full) aged
+                 * these pages to its batch: wait for that ticket, not the
+                 * one read before staging, or the flushed copy overwrites
+                 * the direct store below. */
+                if(!e) e=mesa_drm_texture_ticket(m->drm,false,at,bytes,&ticket);
+            }
+        }
+        /* Retire the whole touched page before lazy_use can zero its
+         * unwritten bytes, including retry after a failed partial upload. */
+        if(!e && texture && write) e=mesa_upload_wait(m,ticket);
+        if(!e && texture) e=lazy_use(m,m->config.texture+at,bytes,write);
         /* fx-anim3d round 3: a plane's transfer (linear pixel rows through
          * the tiled aperture, savage3d_mesa_transfer) uses the whole rows it
          * touches; savage3d_mesa_transfer refuses a range outside the plane. */
+        /* fx-q3scanout: the front buffer is the scanout: its linear rows. */
+        if(!e && plane==CIUKI_DRM_FRONT && m->scanout_front) {
+            e=savage3d_mesa_transfer_scanout(m->device,&m->config,m->device->engine->fb,at,data,bytes,write);
+            if(!e) { if(write) { m->scanout_writes++; m->upload_bytes+=bytes; } else { m->scanout_reads++; m->read_bytes+=bytes; } }
+            m->transfer_us+=mesa_clock(m)-start; return e;
+        }
         if(!e && !texture && bytes && (plane==CIUKI_DRM_FRONT || plane==CIUKI_DRM_BACK || plane==CIUKI_DRM_DEPTH)) {
             const struct mesa_drm_config *c=&m->config;
             uint32_t bpp=plane==CIUKI_DRM_DEPTH ? (c->depth_bits==16 ? 2u : 4u) : c->color_bits/8u, row=c->width*bpp;
@@ -3415,12 +4313,27 @@ static int mesa_transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_
                 e=mesa_plane_use(m,plane,0,(int32_t)(at/row),(int32_t)c->width,(int32_t)((at+bytes-1u)/row+1u),0);
         }
         if(!e) {
-            e=savage3d_mesa_transfer(m->device,&m->config,plane,at,data,bytes,write);
+            if(texture && write) {
+                e=savage3d_mesa_upload(m->device,&m->config,at,data,bytes,ticket);
+            } else e=savage3d_mesa_transfer(m->device,&m->config,plane,at,data,bytes,write);
             if(e && texture && write) lazy_stale(m,m->config.texture+at,bytes);
         }
     }
-    if (!e) { if (write) m->upload_bytes+=bytes; else m->read_bytes+=bytes; }
+    if (!e) {
+        if (write) {
+            m->upload_bytes+=bytes;
+            if(plane==CIUKI_DRM_TEXTURE || plane==CIUKI_DRM_AGP_TEXTURE) {
+                m->texture_upload_bytes+=bytes; m->texture_uploads++;
+            }
+        } else m->read_bytes+=bytes;
+    }
     m->transfer_us+=mesa_clock(m)-start;return e;
+}
+struct convert_sink_context { const struct fb_device *fb; unsigned mode; };
+static int convert_sink(void *ctx,const volatile void *line,uint32_t bytes,const uint32_t rect[6])
+{
+    const struct convert_sink_context *v=ctx;
+    return drm_convert_copy(v->fb,line,bytes,bytes,(const uint32_t (*)[6])rect,1,v->mode);
 }
 /* `plane` is CIUKI_DRM_FRONT for the ordinary presentation (the private
  * front after Mesa's SWAP) or the plane named by CIUKI_DRM_PRESENT_PLANE;
@@ -3429,14 +4342,28 @@ static int mesa_present_source(void *ctx,const struct fb_device *fb,uint32_t pla
                                const struct render3d_window *w)
 {
     struct savage_mesa_client *m=ctx;
+    /* fx-hllight Part 2 (review r1 section 6 step 6d): the client's pending
+     * staged copies go out before the presentation (bounds their latency;
+     * the presented planes never depend on them). */
+    int flushed=mesa_stage_flush(m);
+    if(flushed) return flushed;
     /* fx-anim3d round 3: the desktop's finish (no box, render3d.h
      * R3D_WINDOW_FINISH) is no frame. */
     if(w && !w->count) return savage3d_mesa_present_window(m->device,&m->config,fb,plane,w);
     uint64_t start=mesa_clock(m);
+    /* fx-q3scanout: the front buffer is the scanout. The lease's
+     * presentation of it copies nothing (savage3d_mesa_publish: the swap
+     * wrote the screen); a window's copy of it first brings the pixels back
+     * into the private plane, which the client then keeps. */
+    if(m->scanout_front && w && plane==CIUKI_DRM_FRONT) {
+        int left=mesa_front_leave(m);
+        if(left) return left;
+    }
+    const bool direct=m->scanout_front && !w && plane==CIUKI_DRM_FRONT;
     /* fx-anim3d round 3: the presented boxes of the plane (all of it for a
      * lease's presentation) are read by the copy: their stale pages, if
      * any (a box nothing was drawn into), are zeroed first. */
-    {
+    if(!direct) {
         int used=0;
         if(w) for(unsigned i=0;i<w->count && !used;i++)
             used=mesa_plane_use(m,plane,w->box[i].x1-w->x,w->box[i].y1-w->y,w->box[i].x2-w->x,w->box[i].y2-w->y,0);
@@ -3449,7 +4376,14 @@ static int mesa_present_source(void *ctx,const struct fb_device *fb,uint32_t pla
      * lastSwap), samples every plane's guards at that proven moment and
      * queues this frame's copy behind its SWAP; present_us is that wait
      * plus the queueing, no longer the whole frame's GPU time. */
-    int e=w ? savage3d_mesa_present_window(m->device,&m->config,fb,plane,w) :
+    /* fx-gpuhist round 26 (lead decision 2): a 16-bit frame on a desktop of the other 16-bit layout is read by the
+     * CPU after the engine's barrier and converted onto the screen (drm.h drm_convert_copy) instead of copied by
+     * the 2D engine, which cannot convert (savage3d.c mesa_present_cpu); the same rectangles, guards and ordering. */
+    unsigned mode=m->config.color_bits==16 ? drm_frame_conversion(fb,false) : DRM_CONVERT_NONE;
+    struct convert_sink_context convert={fb,mode};
+    int e=direct ? savage3d_mesa_publish(m->device,&m->config,fb) :
+          mode ? savage3d_mesa_present_cpu(m->device,&m->config,fb,plane,w,convert_sink,&convert) :
+          w ? savage3d_mesa_present_window(m->device,&m->config,fb,plane,w) :
           named ? savage3d_mesa_present_plane(m->device,&m->config,fb,plane)
                 : savage3d_mesa_present(m->device,&m->config,fb);
     /* fx-anim3d round 3: 1, the desktop's copy queued (R3D_WINDOW_ASYNC). */
@@ -3458,9 +4392,20 @@ static int mesa_present_source(void *ctx,const struct fb_device *fb,uint32_t pla
     m->present_us+=mesa_clock(m)-start;
     if (!e) drm_frame_perf_present(&m->perf,mesa_clock(m));
     uint64_t frame=++m->frames;
+    if(direct && !e) m->scanout_frames++;
     if(e || frame<=2 || frame==60 || !(frame%600)) {
         uint32_t front=0,back=0,screen=0; int read=0;
-        if(!e) {
+        if(!e && direct) {
+            /* fx-q3scanout: the front buffer is the screen: one sample of
+             * the scanout's centre is both; the back plane as before. */
+            int32_t cx=(int32_t)m->config.width/2, cy=(int32_t)m->config.height/2;
+            unsigned bytes=fb->bpp/8;
+            read=mesa_plane_use(m,CIUKI_DRM_BACK,cx,cy,cx+1,cy+1,0);
+            if(!read) read=savage3d_mesa_pixel(m->device,&m->config,CIUKI_DRM_BACK,&back);
+            if(fb->mapped && (bytes==2 || bytes==4))
+                memcpy(&screen,fb->mapped+(size_t)cy*fb->pitch+(size_t)cx*bytes,bytes);
+            front=screen;
+        } else if(!e) {
             /* fx-anim3d round 3: the sampled centre pixels' pages are used
              * (a stale page is zeroed, never read into the record). */
             int32_t cx=(int32_t)m->config.width/2, cy=(int32_t)m->config.height/2;
@@ -3480,6 +4425,8 @@ static int mesa_present_source(void *ctx,const struct fb_device *fb,uint32_t pla
             frame,front,back,screen,read,t.submissions,t.words,t.draws,t.rejected,m->control_errors,e,w->x,w->y,w->count);
         else if(named) klog("[3d] mesa frame=%llu front=%08x back=%08x screen=%08x read=%d submissions=%llu words=%llu draws=%llu rejected=%llu control_errors=%llu error=%d plane=%s",
             frame,front,back,screen,read,t.submissions,t.words,t.draws,t.rejected,m->control_errors,e,plane==CIUKI_DRM_BACK ? "back" : "front");
+        else if(direct) klog("[3d] mesa frame=%llu front=%08x back=%08x screen=%08x read=%d submissions=%llu words=%llu draws=%llu rejected=%llu control_errors=%llu error=%d front=scanout",
+            frame,front,back,screen,read,t.submissions,t.words,t.draws,t.rejected,m->control_errors,e);
         else klog("[3d] mesa frame=%llu front=%08x back=%08x screen=%08x read=%d submissions=%llu words=%llu draws=%llu rejected=%llu control_errors=%llu error=%d",
             frame,front,back,screen,read,t.submissions,t.words,t.draws,t.rejected,m->control_errors,e);
     }
@@ -3495,7 +4442,7 @@ static int mesa_present_window(void *ctx,const struct fb_device *fb,uint32_t pla
 const struct drm_driver savage_mesa_drm_driver={.id=1,.open=mesa_open,.close=mesa_close,
     .control=mesa_control,.transfer=mesa_transfer,.present=mesa_present,
     .present_plane=mesa_present_plane,.poll=mesa_poll,.present_window=mesa_present_window,
-    .control_ref=mesa_control_ref};
+    .control_ref=mesa_control_ref,.drain=mesa_drain};
 /* fx-kmod K2 (KM10.5): SAVAGE.CKM's exit returns what the 3D owner kept for this load once its
  * claims are released: the kernel MMIO windows (heap alias, linear heap window, the Savage3D/MX
  * aperture window), the resident record (the device and the probe costs, resident_bind), and the

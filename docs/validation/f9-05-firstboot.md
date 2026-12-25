@@ -32,3 +32,7 @@ Control Panel Display has no acceleration retry action in this source state.
 The f9-07 application and its new inventory ABI have not been merged here.
 The manifest producer belongs to parallel f9-04b, so its integration must be
 coordinated rather than edited concurrently.
+
+## Button labels and portrait (fx-vmpolish, 2026-12-17)
+
+The page drew each label 8 pixels from the left and 7 from the top of its button. It now uses the toolkit's push button rule, `du_button_text_at` (extracted from `du_draw_button`, which uses it too). The portrait was never visible: the page skipped pixels whose high byte is zero, and the approved asset's conversion is XRGB with a zero high byte everywhere. It is now drawn opaque with the session screens' filter (`apps/logon/look.h`, `look_scale_portrait`) at 132 pixels in Setup's frame; the asset is unchanged. The 49 pinned frames differ only inside the portrait's frame and the three buttons.

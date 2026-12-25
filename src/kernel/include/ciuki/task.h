@@ -30,6 +30,7 @@ enum task_prio { P_DEVICE, P_INTERACTIVE, P_NORMAL, P_IDLE, P_HIGH, P_COUNT };
 #define KSTACK_CANARY   0xC1A0CA7Au /* lowest word of every kernel stack */
 #define KSTACK_FILL     0xA5u
 struct task;
+void w32_paint_clock_tick(struct task *) __attribute__((weak));
 struct kwait;
 struct process;
 struct sched_stats {
@@ -47,11 +48,15 @@ void task_stack_init(void *base);  /* unused stack only, before its first frame 
 unsigned task_stack_high_water(const struct task *t);
 unsigned task_canary_errors(void);
 unsigned task_present_guards(void);
+/* fx-kstart: diagnostic record of named kernel workers still blocked before
+ * their first run (created, never task_start) 30 s or more after boot. */
+void task_unstarted_report(uint64_t now_ms);
 extern uint64_t g_task_switches_other;   /* user -> user switches not caused by the timer */
 extern volatile bool g_measure_stop;     /* measured tasks are blocked once the target is reached */
 extern uint32_t g_starvation_boosts;
 
 struct cost_probe; /* fx-q3io: <ciuki/cost_probe.h> */
+struct fs_request_scope; /* fx-q3load: fs/fs_port.h */
 struct task {
     uint32_t id;
     uint32_t generation;
@@ -70,6 +75,12 @@ struct task {
      * owns the focused thread receives the foreground base (+2, task.c
      * priority_base), as the whole Win32 process's priority class does. */
     const struct process *process;
+    /* fx-q3fps4: the published proc_thread whose task this is (proc/
+     * thread.c sets it with t->task and clears it before the task is
+     * reaped or the thread unpublished), so proc_thread_for, which every
+     * Win32 and native system call makes, is a field read instead of a
+     * scan of the CIUKI_THREAD_MAX slots. Null for every other task. */
+    struct proc_thread *proc_thread;
     uint32_t device_worker_site; /* active deferred callback; zero outside it */
     uint64_t input_expiry, service_deadline;
     uint64_t frame_expiry;         /* fx-animsmooth: the tick the frame boost ends */
@@ -87,6 +98,7 @@ struct task {
     void *fpu_alloc;
     bool fpu_valid;
     bool win32;
+    bool w32_loader_reads; /* bounded user-return observation pending */
     /* fx-hlnew (trial upd12o, c000008f in hl.exe and opengl32.dll): the first
      * lazy-FPU save that found an unmasked x87 or SSE exception in this Win32
      * thread's state (g_ticks | 1; 0 = never) and that state (FCW in the low
@@ -147,6 +159,15 @@ struct task {
     /* Completed blocked intervals, independent of sampled CPU time. */
     uint64_t blocked_ticks, blocked_since;
     bool blocked_open;
+    /* User-address fault service, private diagnostic counters. Includes
+     * anonymous/COW faults as well as file page-in; not a disk-I/O count. */
+    uint32_t page_fault_count, page_fault_depth;
+    /* Disjoint resolved mapping classes. COW is a subset of those faults. */
+    struct task_fault_classes {
+        uint32_t image, mapped, shared, private_vm, stack, cow;
+    } page_fault_classes;
+    uint64_t page_fault_ticks, page_fault_blocked;
+    uint64_t page_fault_since, page_fault_blocked_start;
     /* fx-acc10: the part of blocked_ticks spent in a Win32 call that is a
      * declared wait (w32_deliberate_wait at the block: WaitFor*, Sleep, a
      * USER channel receive or poll, a service wait). Diagnostic only. */
@@ -155,11 +176,25 @@ struct task {
     uint32_t w32_wait_kind;
     bool w32_deliberate_wait; /* private latency policy, not a wire record */
     uint32_t w32_wait_timeout; /* W32_INFINITE or requested milliseconds */
+    uint32_t w32_paint_mask; /* active local paint clocks, never a user pointer */
     uint32_t w32_activity_pid, w32_activity_tid; /* private diagnostic identity */
     uint64_t w32_activity_start, w32_activity_user, w32_activity_kernel, w32_activity_blocked;
     uint64_t w32_activity_deliberate;  /* fx-acc10: deliberate_blocked_ticks at the window start */
     uint32_t w32_activity_long_op, w32_activity_long_action, w32_activity_long_ms; /* longest call ended in the window */
     uint32_t w32_call_peer, w32_activity_long_peer; /* fx-q3ping: pid at the other end of the call's channel (0: none) */
+    /* fx-gtad3d round 3 (item 2): the Win32 or native call in progress
+     * (W32 operation and action, its first four argument words, its start),
+     * named by [win32] stop-thread when the process is ended while the call
+     * still runs. Set and cleared by proc/win32/syscall.c; diagnostic only. */
+    uint32_t w32_call_op, w32_call_action, w32_call_words[4];
+    uint64_t w32_call_since;
+    /* fx-hlperf2: the thread's CPU clock (cpu_path_clock: TSC cycles it ran,
+     * no IRQ, no blocked time) at its last int 0x80 entry, stamped by
+     * cpu_trap_enter; cpu_call_end() moves it to the end of the call's body
+     * and sets syscall_tail until the return to user mode ("[3d] ops-cpu"). */
+    uint64_t syscall_cpu;
+    bool syscall_tail;
+    bool w32_in_call;
     uint64_t w32_slow_window;
     uint32_t w32_slow_count, w32_slow_suppressed, w32_slow_max;
     uint32_t w32_file_window, w32_file_count;
@@ -177,6 +212,9 @@ struct task {
     uint64_t firmware_credit;
     enum task_prio account_prio;
     uint32_t stretch_eip, active_stretch_eip;
+    /* fx-kstall: only the current udelay's caller, latched with the first
+     * stretch sample; retained after the delay/task has returned. */
+    uint32_t delay_caller, active_stretch_caller, stretch_caller;
     bool stretch_sampled;
     /* scheduler statistics */
     uint32_t dispatches, preempt_dispatches;
@@ -217,6 +255,14 @@ struct task {
     /* fx-q3io: this task's Win32 file calls in the current 4 s window. */
     uint32_t w32_sum_start, w32_sum_calls, w32_sum_ms, w32_sum_max, w32_sum_kernel;
     uint32_t w32_sum_steps, w32_sum_fat_reads, w32_sum_lookups, w32_sum_barriers;
+    /* fx-q3load: this task's innermost filesystem request scope (blkreq.c
+     * fs_request_enter/leave; read by fs_request_current without an IF-clear
+     * section). Scopes live on the task's own stack. */
+    struct fs_request_scope *fs_scope;
+    /* fx-tdfxfin Part 12: this thread's single-step executor record
+     * (ciuki/user_trap.h; proc/thread.c arch_user_step), freed with the
+     * task; its scratch pages are user memory owned by the thread. */
+    struct user_trap_step *trap_step;
 };
 
 extern struct task *g_current;
@@ -323,6 +369,34 @@ static inline unsigned task_donor_priority(const struct task *t)
         SCHED_BOOST_CAP : t->effective_priority;
 }
 void sched_snapshot(struct sched_stats *out);
+/* fx-duke3dperf round 3: Windows 98 time slicing of the focused full-screen
+ * (or exclusive-foreground) DOS VM, task.c. Its slice lasts at least
+ * SCHED_FG_MIN_SLICE ticks (1 ms each; SYSTEM.INI MinTimeSlice, default 20 ms:
+ * "the minimum amount of time ... a virtual machine is allowed to run before
+ * other virtual machines can take over", KB Q83436; Set_Time_Slice_Granularity,
+ * Windows 3.0 DDK ch. 25), during which only device service preempts it (the
+ * device band, urgent deadlines, service-level lock donation, the VM's own SB
+ * IRQ edge and presenter: the DDK's device boosts, High_Pri_Device_Boost to
+ * Time_Critical_Boost). Every other task (the System VM's share: the desktop,
+ * Win32 programs, ordinary kernel threads, their input/I/O boosts and the 100 ms
+ * starvation dispatch) runs in one background turn of at most
+ * SCHED_FG_BACKGROUND ticks at the end of each slice, or while the VM blocks. */
+#define SCHED_FG_MIN_SLICE 20u
+#define SCHED_FG_BACKGROUND 2u
+/* Why rq_pop chose the task that now runs (sched_pick_reason). */
+enum sched_pick {
+    SCHED_PICK_NONE, SCHED_PICK_SERVICE, SCHED_PICK_AUDIO_IRQ, SCHED_PICK_STARVED,
+    SCHED_PICK_DEVICE, SCHED_PICK_BOOST, SCHED_PICK_SHARE, SCHED_PICK_OVER_VM,
+    SCHED_PICK_PRESENT, SCHED_PICK_FOCUS, SCHED_PICK_FORWARD, SCHED_PICK_ORDER,
+    SCHED_PICK_IDLE, SCHED_PICKS
+};
+/* Since boot: slices granted, background turns, dispatch decisions in which
+ * the slice kept an ordinary task waiting, device-service dispatches inside a
+ * slice, the longest slice (ticks the VM kept the CPU against ordinary work). */
+struct sched_fg_stats { uint32_t slices, background_turns, deferred, device_turns, slice_max; };
+/* Weak: VM perf records read them; standalone scheduler fixtures may omit them. */
+unsigned sched_pick_reason(void) __attribute__((weak));
+void sched_fg_snapshot(struct sched_fg_stats *out) __attribute__((weak));
 /* cpustat charges actual execution at IRQ/switch boundaries. Tick accounting
  * remains a conservative fallback before a calibrated clock is available. */
 void sched_charge_runtime(struct task *t, uint64_t cycles, uint64_t cycles_per_ms);

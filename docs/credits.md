@@ -29,6 +29,8 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | Linux pata_ali.c algorithms | v6.12 | GPL (v2 selected) | `docs/licenses/ata-chipset-NOTICES.txt` | image |
 | Linux pata_amd.c algorithms | v6.12 | GPL-2.0-only | `docs/licenses/ata-chipset-NOTICES.txt` | image |
 | Linux libata-pata-timings.c algorithms | v6.12 | GPL-2.0-or-later | `docs/licenses/ata-chipset-NOTICES.txt` | image |
+| Linux libata-core.c device quirks | v6.12 | GPL-2.0-or-later | `docs/licenses/ata-chipset-NOTICES.txt` | image |
+| Linux lib/glob.c glob_match | v6.12 | Dual MIT/GPL | `docs/licenses/ata-chipset-NOTICES.txt` | image |
 | Linux pata_pdc202xx_old.c algorithms | v6.12 | GPL-2.0-only | `docs/licenses/ata-addin-NOTICES.txt` | image |
 | Linux pata_pdc2027x.c algorithms | v6.12 | GPL-2.0-or-later | `docs/licenses/ata-addin-NOTICES.txt` | image |
 | Linux pata_hpt366.c algorithms | v6.12 | GPL-2.0-only | `docs/licenses/ata-addin-NOTICES.txt` | image |
@@ -64,6 +66,7 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | Linux exFAT file system driver | Linux v6.12.118 | GPL-2.0-or-later; GPL-2.0 | `third_party/linux-exfat/NOTICE.txt` | image |
 | Linux usb-storage unusual-device table | Linux v6.12 | GPL-2.0+; GPL-2.0 | `third_party/linux-usb-storage/NOTICE.txt` | image |
 | Linux shared DRM services | Linux v6.1.100 | GPL-2.0; MIT-style grants | `third_party/linux-drm-6.1.100/NOTICE.txt` | image |
+| Linux ACPI video backlight detection | Linux v6.1.100 | GPL-2.0 | `third_party/linux-acpi-6.1.100/NOTICE.txt` | image |
 | Linux Radeon KMS module | Linux v6.1.100 | MIT; GPL-2.0; UAPI exception | `third_party/linux-radeon-6.1.100/NOTICE.txt` | image |
 | Linux vmwgfx module | Linux v6.1.100 | GPL-2.0 OR MIT; per file | `third_party/linux-vmwgfx-6.1.100/NOTICE.txt` | image |
 | X.Org VMware DDX | 13.4.0 | MIT/X11 | `third_party/xf86-video-vmware-13.4.0/NOTICE.txt` | image |
@@ -74,11 +77,28 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | Linux nouveau DRM (GeForce FX to 7) | Linux v6.1.100 | MIT; GPL-2.0 | `third_party/linux-nouveau-6.1.100/NOTICE.txt` | image |
 | X.Org nouveau DDX | 1.0.1 | MIT/X11 | `third_party/xf86-video-nouveau-1.0.1/NOTICE.txt` | image |
 | libdrm_nouveau (GeForce FX to 7) | 2.4.110 | MIT | `third_party/libdrm-2.4.110/NOTICE.txt` | image |
+| VIA Chrome9 HD DRM and Gallium drivers | f27a5925 | GPL-2.0-only; MIT | `third_party/via-chrome9-f27a5925/NOTICE.txt` | image |
+| Linux DRM helpers for Chrome9 | Linux v6.1.100 / v7.2 | GPL-2.0; MIT; per file | `third_party/linux-chrome9-support/README.md` | image |
+| X.Org modesetting DDX | 0.9.0 | MIT/X11 | `third_party/xf86-video-modesetting-0.9.0/NOTICE.txt` | image |
+| Mesa NIR passes for Chrome9 | 26.2.2 | MIT | `third_party/mesa-26.2.2-nir/NOTICE.txt` | image |
 | Matrox WARP microcode | linux-firmware | Matrox permissive | `third_party/linux-firmware/matrox/LICENSE.mga` | image |
 | ATI Rage 128 CCE microcode | linux-firmware | MIT | `third_party/linux-firmware/r128/COPYING.MIT` | image |
 | libdrm headers | 2.4.134 | MIT | `third_party/libdrm-headers/NOTICE.txt` | image |
 | libdrm_nouveau | 2.4.33 | MIT | `third_party/libdrm-nouveau/NOTICE.txt` | image |
 | Mesa DRI drivers and headers | 7.11.2 | MIT; GPL-3.0+ exception | `third_party/mesa-7.11.2/NOTICE.txt` | image |
+| Mesa Gallium core and drivers | 21.3.9 | MIT; BSD, BSL, Apache | `third_party/mesa-21.3.9/NOTICE.txt` | image |
+| Mesa historical DRI clients | 6.5.3 | MIT; per-driver notices | `third_party/mesa-6.5.3-historical/NOTICE.txt` | image |
+| Historical DRI protocol headers | 6.5.3 | MIT; per-file notices | `third_party/mesa-6.5.3-historical/NOTICE.txt` | image |
+| Historical S3 ViRGE DRM | b41983cae938 | Author-only; core MIT | `third_party/historical-dri1-drm/s3v/NOTICE.txt` | image |
+| Historical Trident DRM | 774076fdf655 | MIT-style | `third_party/historical-dri1-drm/trident/NOTICE.txt` | source only |
+| Historical S3 ViRGE DDX | a59290521463 | MIT; author-only 3D | `third_party/historical-dri1-ddx/s3v/NOTICE.txt` | image |
+| Historical Trident DDX | 531140293054 | MIT-style | `third_party/historical-dri1-ddx/trident/NOTICE.txt` | image |
+| Utah-GLX Riva 128 GLX driver | cvs-20010702 | NVIDIA grant; MIT/XFree86 | `third_party/utah-glx-historical/NOTICE.txt` | image |
+| X.Org client headers (Utah-GLX) | 2024.1 / 1.8.12 | MIT/X11 (Open Group) | `third_party/xorg-client-headers/NOTICE.txt` | image |
+| X.Org fontsproto (font records) | 2.1.0 | MIT/X11 | `third_party/fontsproto-2.1.0/COPYING` | image |
+| X.Org libXfont (glyphs, pattern cache) | 1.4.1 | MIT/X11 | `third_party/libXfont-1.4.1/COPYING` | image |
+| X.Org xf86driproto (DRI headers) | 2.1.0 | MIT/X11 | `third_party/xf86driproto-2.1.0/COPYING` | image |
+| X.Org videoproto (Xv and XvMC headers) | 2.3.2 | MIT/X11 | `third_party/videoproto-2.3.2/Xv.h` | image |
 | libtxc_dxtn S3TC/DXTn library | 1.0 (Mesa 21.3.9 copy) | MIT | `third_party/libtxc_dxtn/texcompress_s3tc_tmp.h` | image |
 | 3dfx Glide 3 library (glide3x h5) | sezero 2f226f0f | 3dfx Glide Source Code GPL | `third_party/glide3x/NOTICE.txt` | image |
 | 3dfx Glide 2 and 3 (Voodoo, Voodoo2) | sezero 2f226f0f | 3dfx Glide Source Code GPL | `third_party/glide3x/NOTICE.txt` | image |
@@ -89,9 +109,10 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | X.Org xf86-video-tdfx | 1.5.0 | MIT/X11 | `third_party/xf86-video-tdfx-1.5.0/NOTICE.txt` | image |
 | X.Org xf86-video-vesa | 2.3.0 | MIT | `third_party/xf86-video-vesa-2.3.0/upstream/COPYING` | image |
 | X.Org server headers (xaa, vgaHW) | 1.7.7 | MIT/X11 | `third_party/xorg-server-headers/COPYING` | image |
+| Linux MII definitions | Linux v6.12 | GPL-2.0 WITH syscall-note | `third_party/linux-net-6.12/README.md` | image |
+| Linux SATA controller sequences | Linux v6.12 | GPL-2.0 / GPL-2.0-or-later | `third_party/linux-sata/README.md` | image |
 | Linux i915 DRM module | Linux v6.1.100 | MIT; GPL-2.0 | `third_party/linux-i915-6.1.100/NOTICE.txt` | image |
 | libdrm_intel | 2.4.33 | MIT | `third_party/libdrm-intel/NOTICE.txt` | image |
-| Linux MII definitions | Linux v6.12 | GPL-2.0 WITH syscall-note | `third_party/linux-net-6.12/README.md` | image |
 
 | X.Org Intel DDX | 2.21.15 | MIT/X11 | `third_party/xf86-video-intel-2.21.15/NOTICE.txt` | build only |
 | X.Org i740 DDX | 1.3.6 | MIT/X11 | `third_party/xf86-video-i740-1.3.6/upstream/COPYING` | image |
@@ -100,11 +121,15 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | X.Org Rage 128 DDX | 6.12.1 | MIT/X11 | `third_party/xf86-video-r128-6.12.1/NOTICE.txt` | image |
 | X.Org Trident DDX | 1.4.0 | MIT/X11 | `third_party/xf86-video-trident-1.4.0/NOTICE.txt` | image |
 | newlib shared DDX math | 4.5.0.20241231 | Sun fdlibm / per-file grants | `third_party/newlib-xddx-math/upstream/COPYING.NEWLIB` | image |
-| Historical Mesa S3V and Trident | 6.5.3 | MIT / per-file grants | `third_party/mesa-6.5.3-historical/NOTICE.txt` | build only |
-| Historical Trident DRI DDX | 53114029 | Permissive / no-publicity | `third_party/historical-dri1-ddx/trident/NOTICE.txt` | build only |
-| Historical S3 ViRGE DRI DDX | a5929052 | Per-file; S3V unresolved | `third_party/historical-dri1-ddx/s3v/NOTICE.txt` | source only |
-| Historical Trident DRM | 774076fd | Permissive / per-file grants | `third_party/historical-dri1-drm/trident/NOTICE.txt` | build only |
-| Historical S3 ViRGE DRM | b41983ca | Per-file; S3V unresolved | `third_party/historical-dri1-drm/s3v/NOTICE.txt` | source only |
+| Historical Mesa S3V client | 6.5.3 | MIT / per-file grants | `third_party/mesa-6.5.3-historical/NOTICE.txt` | image |
+| Historical Mesa Trident client | 6.5.3 | MIT / per-file grants | `third_party/mesa-6.5.3-historical/NOTICE.txt` | build only |
+| Historical Trident DRI DDX | 53114029 | Permissive / no-publicity | `third_party/historical-dri1-ddx/trident/NOTICE.txt` | image |
+| Historical S3 ViRGE DRI DDX | a5929052 | Per-file; author-only S3V | `third_party/historical-dri1-ddx/s3v/NOTICE.txt` | image |
+| Trident DRM original branch | 774076fd | Permissive / per-file grants | `third_party/historical-dri1-drm/trident/NOTICE.txt` | source only |
+| S3 ViRGE DRM original branch | b41983ca | Per-file; author-only S3V | `third_party/historical-dri1-drm/s3v/NOTICE.txt` | image |
+
+Utah-GLX Riva 128 driver notice (required by its NVIDIA grant): Copyright 1993-1999 NVIDIA,
+Corporation. All rights reserved.
 
 ACPICA's audited sources are retained under `third_party/acpica/`; the serial
 mouse adaptation's exact upstream file and authors are in its notice above.
@@ -122,6 +147,16 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 | DOS Navigator | 1.51 | RIT BSD-style | `third_party/DOSNavigator/README.TXT` | source only |
 | VSBHDA and DBOPL (OPL3) | 75fa4bb | GPL-2.0-or-later | `third_party/vsbhda/LICENSE` | image |
 | DOSFSCK (Startup Disk checker) | 2.11.DOS3 | GPL-2.0-or-later | `third_party/dosfsck/NOTICE.txt` | image |
+| XCDROM (Startup Disk IDE CD-ROM driver) | 2.2 | GPL-2.0 | `third_party/xcdrom-2.2/COPYING` | image |
+| SHSUCDX (Startup Disk CD-ROM redirector) | 3.08a | Freeware | `third_party/freedos/1.3/rescue/shsucdx.zip` | image |
+
+The Startup Disk CD-ROM drivers come from public upstream archives since
+fx-relaudit (2026-12-19): XCDROM 2.2 is the upstream `xcdrom22.zip`, and
+SHSUCDX is the FreeDOS 1.3 package (version 3.08a), which replaces the
+SHSUCDX 3.02 binary taken before from the private `third_party/drivers`
+collection. SHSUCDX's freeware notice is `DOC/SHSUCDX/SHSUCDX.TXT` inside that
+package; the image installs it with the XCDROM manual and licence as
+`/System/Rescue/CDNOTICE.TXT`.
 
 ## Windows compatibility
 
@@ -152,6 +187,8 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 | BearSSL | 0.6 | MIT | `third_party/bearssl/LICENSE.txt` | image |
 | Mozilla CA bundle (via curl) | 2026-09-25 | MPL-2.0 | `third_party/cacert/MPL-2.0.txt` | image |
 | MicroQuickJS | 2026-10-04 snapshot | MIT | `third_party/jsvendor/LICENSE` | image |
+| ncpfs (NetWare login and signing) | 2.2.6-9 | GPL-2.0+; DDJ permission | `docs/licenses/ncpfs-2.2.6-9-NOTICES.txt` | image |
+| Point and Print trust anchors | NSS 3.4 + 2 Microsoft | MPL-1.1 or GPL-2.0+ | `third_party/pointprint-roots/README.md` | image |
 
 ## Media
 
@@ -163,6 +200,8 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 | ALSA Trident trident_main.c | Linux v6.12 | GPL-2.0-or-later | `docs/licenses/f1-120-alsa-NOTICES.txt` | image |
 | ALSA ALi ali5451.c | Linux v6.12 | GPL-2.0-or-later | `docs/licenses/f1-120-alsa-NOTICES.txt` | image |
 | Linux ALi PCI IRQ readback | Linux v6.12 | GPL-2.0 | `docs/licenses/f1-120-alsa-NOTICES.txt` | image |
+| IJG wallpaper decoder | 9f | IJG | `third_party/ijg-wallpaper/README` | image |
+| Wallpaper zlib inflate | 1.3.1 | zlib | `third_party/zlib-wallpaper/LICENSE` | image |
 | stb_image | 2.30 | MIT or Public Domain | `third_party/stb/LICENSE` | image |
 | Linux EMU10K1/Audigy/P16V/EMU10K1X | Linux v6.12 | GPL-2.0-or-later | `third_party/linux-emu10k1/NOTICE.txt` | image |
 | stb_vorbis and dr_libs | pinned | MIT or Unlicense | `third_party/audio/README.md` | image |
@@ -188,13 +227,55 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 
 ## Tools
 
-| Component | Version / pin | Licence | Notice | Status |
-| --- | --- | --- | --- | --- |
-| Tiny C Compiler | 0.9.27 | LGPL-2.1-or-later | `third_party/tcc/COPYING` | image |
-| Lua | 5.4.8 | MIT | `sdk/LICENSE` | image |
-| Open Watcom C/C++ | 1.9 | Watcom-1.0 | `config/openwatcom.json` | build only |
-| GNU parted FAT resizer | 3.6 | GPL-3.0-or-later | `third_party/parted-fatresize/COPYING` | image |
-| exfatprogs mkfs.exfat | 1.4.5 | GPL-2.0-or-later | `third_party/exfatprogs/NOTICE.txt` | image |
+| Component | Version / pin | Licence | Notice | Status | Description |
+| --- | --- | --- | --- | --- | --- |
+| Tiny C Compiler | 0.9.27 | LGPL-2.1-or-later | `third_party/tcc/COPYING` | image |  |
+| Lua | 5.4.8 | MIT | `sdk/LICENSE` | image |  |
+| Open Watcom C/C++ 1.9 | 1.9 | Watcom-1.0 | `config/openwatcom.json` | build only | Compiler and linker used to build DOS components. |
+| Open Watcom C/C++ 2.0 | 2.0, 2026-06-01-Build | Watcom-1.0 | `config/openwatcom-v2.json` | build only | Compiler and linker used to build DOS components. |
+| Open Watcom C runtime 1.9 | 1.9 | Watcom-1.0 | `third_party/dosfsck/OPENWATCOM-LICENSE.txt` | image | Linked into COMMAND.COM and DOSFSCK.EXE; corresponding sources are in OW19RT.TXZ. |
+| Open Watcom C runtime 2.0 | 2.0, 2026-06-01-Build | Watcom-1.0 | `third_party/dosfsck/OPENWATCOM-LICENSE.txt` | image | Linked into DPMI4GW.EXE; corresponding sources are in OW20RT.TXZ. |
+| CauseWay DOS extender | 1.9 | CauseWay notices | `third_party/dosfsck/CAUSEWAY-README.txt` | image | Embedded in DOSFSCK.EXE; corresponding sources are in UNIDOS.TXZ. |
+| DOS/4GW | 1.97 | Tenberry proprietary runtime | `docs/licenses/DOS4GW-REDISTRIBUTION.txt` | image | Distributed with DPMI4GW.EXE. |
+| GNU parted FAT resizer | 3.6 | GPL-3.0-or-later | `third_party/parted-fatresize/COPYING` | image | FAT resize utility. |
+| exfatprogs mkfs.exfat | 1.4.5 | GPL-2.0-or-later | `third_party/exfatprogs/NOTICE.txt` | image | exFAT format utility. |
+
+DOS/4GW redistribution: the following exact GML source text is from
+`OW19/docs/doc/gs/redist.gml`, lines 1-27, in the pinned 1.9 source release.
+The same grant is preserved in the pinned 2.0 source at
+[`docs/doc/gs/redist.gml`](https://github.com/open-watcom/open-watcom-v2/blob/2026-06-01-Build/docs/doc/gs/redist.gml).
+The GML definitions name the agreement and vendor; the conditions remain
+applicable. Both original files accompany the runtime sources on the CD.
+
+```text
+.sr licagr='Powersoft Language Products Software License Agreement'
+.sr liccmp='Powersoft'
+.*
+.chap Additional Redistribution Rights
+.*
+.np
+Please read carefully the information in the following sections if you
+plan to distribute your application to others.
+.*
+.section Redistributable Components
+.*
+.np
+Subject to the terms and conditions of the &licagr, in addition to any
+Redistribution Rights granted therein, you are hereby granted a
+non-exclusive, royalty-free right to reproduce and distribute the
+Components specified below provided that (a) it is distributed as part
+of and only with your software product; (b) you not suppress, alter or
+remove proprietary rights notices contained therein; and (c) you
+indemnify, hold harmless and defend &liccmp and its suppliers from
+and against any claims or lawsuits, including attorney's fees, that
+arise or result from the use or distribution of your software product.
+.np
+The Tenberry Software (formerly Rational Systems, Inc.)
+and &company Components are:
+.begbull
+.bull
+DOS4GW.EXE Copyright :SF font=7.~C:eSF. 1990-1994 Tenberry Software, Inc.
+```
 
 ## Icons
 
@@ -259,17 +340,21 @@ procfs, hwdep, sequencer and rawmidi endpoints are not published.
 
 The retained source inventory also includes `third_party/linux-crystal`,
 `third_party/linux-drm-6.1.100`, `third_party/linux-forcedeth`,
-`third_party/linux-pata-amd`, `third_party/linux-r8169-6.12`, `third_party/linux-sata`,
+`third_party/linux-pata-amd`, `third_party/linux-pcmcia-6.12` (the Linux v6.12 PC Card/CardBus core, yenta
+socket and 16-bit client drivers, CIS firmware and pcmciautils 018, GPL-2.0; see its `NOTICE.txt`),
+`third_party/linux-r8169-6.12`, `third_party/linux-sata`,
 `third_party/xf86-video-ati-6.14.6` (host-tested Radeon DDX, not yet in the image),
-`third_party/linux-sis900`, `third_party/mesa-21.3.9`,
-`third_party/python-mako` and `third_party/xf86-video-sis-0.12.0`; the
+`third_party/linux-sis900`,
+`third_party/python-mako` (the build-time generator of the Gallium modules) and `third_party/xf86-video-sis-0.12.0`; the
 GeForce FX to 7 stack, linked with accelerated X.Org nouveau DDX 2D in NVIDIA.CKM
 (`NOUVEAU61_LINK=True`, owner decision 2026-11-25), keeps `third_party/linux-nouveau-6.1.100` and
 `third_party/xf86-video-nouveau-1.0.1`, and its libdrm_nouveau subset is in
-`third_party/libdrm-2.4.110` beside the Radeon surface allocator. Its About
-row and image notices come with that switch (`scripts/build_kernel.py`
-`NOUVEAU61_CREDITS`, `NOUVEAU61_NOTICES`; checked by
-`tests/host/test_nv30_port.py`).
+`third_party/libdrm-2.4.110` beside the Radeon surface allocator. The Linux
+6.1.100 About row and notices follow that switch (`NOUVEAU61_CREDITS`,
+`NOUVEAU61_NOTICES`). Since fx-nvops the complete DDX/private libdrm also
+serve the retained v3.3 provider, so their existing About rows and four
+notices stay with NVIDIA.CKM independently (`NOUVEAU_DDX_CREDITS`,
+`NOUVEAU_DDX_NOTICES`; both cases checked by `tests/host/test_nv30_port.py`).
 Their original per-file grants and component notices remain in those trees;
 this source inventory does not confer runtime hardware qualification.
 
@@ -279,5 +364,6 @@ per-file grants are retained in each upstream/COPYING alongside NOTICE.txt.
 The i740 DDX is linked in the Intel graphics-family module; its source and
 COPYING accompany the release. The separate Intel DDX candidate remains a
 host build awaiting production admission.
-Historical S3V sources retain author-only notices where no grant was recovered;
-they are research material, excluded from release source archives.
+Historical S3V sources retain the owner-accepted author-only notices where no
+separate grant was recovered. Their source trees are retained in the release
+source inventory; historical rendering binaries await runtime admission.

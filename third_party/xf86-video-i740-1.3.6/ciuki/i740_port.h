@@ -15,6 +15,7 @@ int i740_port_suspend(struct xddx *);
 bool i740_port_suspended(const struct xddx *);
 int i740_port_resume(struct xddx *);
 unsigned i740_port_capabilities(const struct xddx *);
+uint32_t i740_port_offscreen_end(const struct xddx *);
 int i740_port_sync(struct xddx *);
 int i740_port_fill(struct xddx *, int, int, int, int, uint32_t);
 int i740_port_copy(struct xddx *, int, int, int, int, int, int);
@@ -30,4 +31,10 @@ const char *i740_port_fault(const struct xddx *);
 /* Only the display owner may clear a fault to perform a new idle/restore
  * proof. This never authorizes replay of a possibly submitted copy. */
 void i740_port_fault_clear(struct xddx *);
+/* Owner-admitted linear VRAM rows and upstream display-start programming. */
+int i740_port_resident_rows(struct xddx *, unsigned rows);
+int i740_port_resident_band(struct xddx *,unsigned *first,unsigned *end);
+int i740_port_adjust_frame(struct xddx *, unsigned row);
+int i740_port_wait_vblank(struct xddx *);
+void i740_port_home(struct xddx *); /* register-only, no wait, panic-safe */
 #endif

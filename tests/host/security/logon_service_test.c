@@ -30,6 +30,8 @@ void secure_test_native(bool firmware, gen_t generation);
 
 /* ---- boundary fakes (as H09) --------------------------------------------- */
 static int verbose;
+/* fx-secfix: the ACCOUNT service records (acct_sys_log) for a replayed suite case. */
+static int service_records;
 void klog(const char *fmt, ...)
 {
     char record[256]; va_list ap; va_start(ap, fmt);
@@ -113,6 +115,10 @@ static int b_security(void *ctx, struct ciuki_security_args *a, const void *in, 
     int e = proc_syscall(&tf);
     if (!e) {
         CHECK(!ua_read(p->memory, &c, U_ARGS, 64));
+        if (a->operation == CIUKI_SECURITY_SESSION_CREATE) {
+            uint64_t created;
+            CHECK(security_console_created(&created) && created == g_ticks);
+        }
         a->result = c.result; a->state = c.state;
         if (out) CHECK(!ua_read(p->memory, out, U_OUT, out_bytes));
     }
@@ -160,8 +166,23 @@ static int l_pids(void *ctx, uint32_t *pids, unsigned capacity)
 }
 static unsigned logon_logs;
 static char volume_failure[160];
+/* fx-secfix: LOGON's interactive refusal records (sec-user-06), by status. */
+static unsigned refused_eacces, refused_eagain, refused_other;
+#ifdef CIUKI_H12_ACCOUNTS
+/* fx-secusers: LOGON's automatic-logon decisions (sec-users su-01/12/13 match these records). */
+static unsigned autologon_requested, autologon_not_applicable;
+#endif
 static void l_log(void *ctx, const char *line) {
     (void)ctx; logon_logs++;
+#ifdef CIUKI_H12_ACCOUNTS
+    if (!strcmp(line, "[logon] automatic logon requested")) autologon_requested++;
+    if (!strncmp(line, "[logon] automatic logon not applicable ", 39)) autologon_not_applicable++;
+#endif
+    if (!strncmp(line, "[logon] authentication refused ", 31)) {
+        if (!strcmp(line, "[logon] authentication refused action=2 status=-13")) refused_eacces++;
+        else if (!strcmp(line, "[logon] authentication refused action=2 status=-11")) refused_eagain++;
+        else refused_other++;
+    }
     if (strstr(line,"session start failed:") && strstr(line,"C: read-only"))
         snprintf(volume_failure,sizeof(volume_failure),"%s",line);
     if (verbose) printf("  %s\n", line);
@@ -233,7 +254,7 @@ int acct_sys_boot_flags(uint32_t *flags) { *flags = boot_flags_value; return 0; 
 int acct_sys_bootstrap_material(uint64_t volume, void *buffer, size_t bytes)
 { if (!volume) return -EINVAL; return acct_sys_entropy(buffer,bytes); }
 int acct_sys_file_present(const char *path) { return strstr(path, "/System/Assets/AccountPictures/") != NULL; }
-void acct_sys_log(const char *line) { if (verbose) printf("  %s\n", line); }
+void acct_sys_log(const char *line) { if (verbose || service_records) printf("  %s\n", line); }
 static struct acct_server acct_srv;
 static struct fake fake;
 static void account_step(void)
@@ -835,9 +856,14 @@ static void scenario_ready(void)
     CHECK(ui_list(names) == 1 && !strcmp(names[0], "CiukiUser"));
     uint8_t challenge[64];
     /* Generic refusal; the account service then holds every authentication
-     * request for its bounded 1 s retry delay (contract 3.2). */
+     * request for its bounded 1 s retry delay (contract 3.2). fx-secfix
+     * (su-03): each refused interactive attempt writes LOGON's record, also
+     * when ACCOUNT refuses the name at the challenge (no outcome follows). */
+    refused_eacces = refused_eagain = refused_other = 0;
     CHECK(ui_begin(2, 0, "Guest", 0, 0, challenge) == -EACCES);
+    CHECK(refused_eacces == 1 && !refused_eagain && !refused_other);
     CHECK(ui_begin(2, 0, "CiukiUser", 0, 0, challenge) == -EAGAIN);
+    CHECK(refused_eacces == 1 && refused_eagain == 1 && !refused_other);
     g_ticks += 1000;
     CHECK(ui_begin(2, 0, "CiukiAdministrator", 0, 0, challenge) == -EACCES);
     g_ticks += 1000;
@@ -845,18 +871,24 @@ static void scenario_ready(void)
     g_ticks += 1000;
     CHECK(ui_begin(2, 501, NULL, 0, 0, challenge) == -EACCES);
     g_ticks += 1000;
+    CHECK(refused_eacces == 4 && refused_eagain == 1 && !refused_other);
     struct acct_begin bad = { .action = 2, .selector = 2 }; strcpy(bad.name, "bad/name"); uint8_t body[64];
     /* fx-accounts2: spaces are allowed in names; '/' never is (MS-SAMR). */
     CHECK(acct_begin_encode(&bad, 0, body, 64) == -EINVAL && !lgn_name_syntax("bad/name") && lgn_name_syntax("good name"));
     CHECK(!logon.session.phase && gate_trusted());
     p = authenticate(2, 1000, NULL, "wrongpassword");
     CHECK(p.disposition == LGN_FAILED && p.status == -EACCES && p.retry_after_ms == 1000 && !logon.session.phase);
+    CHECK(refused_eacces == 5 && !refused_other);   /* the wrong password: the outcome's record, once */
     CHECK(authenticate(2, 1000, NULL, "").status == -EAGAIN && !logon.session.phase);
     g_ticks += 1000;
     p = authenticate(2, 0, "ciukiuser", "");
     CHECK(p.disposition == LGN_AUTHENTICATED && !p.status);
     active();
     CHECK(logon.session.id == session + 1 && logon.session.blank && desktop_credential()->uid == 1000);
+    /* fx-vmpolish: the name typed as "ciukiuser" finds the account; the session,
+     * the Start menu's notice and the lock screen carry the stored spelling. */
+    CHECK(!strcmp(logon.session.name, "CiukiUser") && !strcmp(state().owner_name, "CiukiUser"));
+    CHECK(!strcmp(desk_event(LGN_NOTICE_QUERY).name, "CiukiUser"));
     /* The desktop crashes: trusted gate, session collected, notice. */
     desktop_exit();
     /* fx-logon-latency: LOGON_UI asks right after the kernel concealed the
@@ -869,7 +901,7 @@ static void scenario_ready(void)
     welcome();
     st = state(); CHECK(st.message == LGN_MSG_SESSION_ENDED);
     st = ui_state(LGN_CMD_ACKNOWLEDGE, 0, 0, NULL); CHECK(st.message == LGN_MSG_NONE);
-    puts("H10 Welcome: list hides disabled Guest/500, typed Guest/500/unknown names and uid 501 refused, wrong password bounded retry, typed name case-insensitive logon, desktop crash ends the session with a notice PASS");
+    puts("H10 Welcome: list hides disabled Guest/500, typed Guest/500/unknown names and uid 501 refused, wrong password bounded retry, typed name case-insensitive logon with the stored spelling shown, desktop crash ends the session with a notice PASS");
 
     /* Logon-screen power: fixed request, orderly path. A refusal returns to
      * Welcome with a notice; EBUSY (a storage flush in progress, nothing

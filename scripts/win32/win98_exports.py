@@ -101,7 +101,7 @@ KERNEL32_ALIASES = {'lstrcat': 'lstrcatA', 'lstrcmp': 'lstrcmpA', 'lstrcmpi': 'l
 
 KERNEL32 = _table([
     (IMPL, '''AddAtomA AddAtomW FindAtomA FindAtomW GetAtomNameA GetAtomNameW DeleteAtom InitAtomTable
-        AreFileApisANSI SetFileApisToANSI SetFileApisToOEM FlushInstructionCache IsDebuggerPresent
+        AreFileApisANSI SetFileApisToANSI SetFileApisToOEM FlushInstructionCache IsDebuggerPresent CheckRemoteDebuggerPresent
         FatalExit FatalAppExitA FatalAppExitW OpenMutexA OpenMutexW GetConsoleCP GetConsoleOutputCP
         GetErrorMode ConvertToGlobalHandle MakeCriticalSectionGlobal ReinitializeCriticalSection
         UninitializeCriticalSection RegisterServiceProcess GetProcessFlags OpenVxDHandle
@@ -152,7 +152,7 @@ KERNEL32 = _table([
         QueryDosDeviceA QueryDosDeviceW ReadDirectoryChangesW RequestDeviceWakeup
         RequestWakeupLatency CancelDeviceWakeupRequest SetCalendarInfoA SetCalendarInfoW
         SetConsoleCP SetConsoleOutputCP
-        SetVolumeLabelW SetProcessWorkingSetSize SetSystemPowerState
+        SetProcessWorkingSetSize SetSystemPowerState
         SetSystemTimeAdjustment SetThreadAffinityMask SetThreadLocale
         Toolhelp32ReadProcessMemory UpdateResourceA UpdateResourceW
         WaitForDebugEvent WriteConsoleInputW InvalidateNLSCache GetHandleContext SetHandleContext
@@ -171,6 +171,11 @@ KERNEL32 = _table([
     (IMPL, '''FindFirstChangeNotificationA FindFirstChangeNotificationW FindNextChangeNotification
         FindCloseChangeNotification CreateMailslotA CreateMailslotW GetMailslotInfo SetMailslotInfo
         GetCompressedFileSizeA GetCompressedFileSizeW'''),
+    # fx-scstart: SetVolumeLabelA/W (files.c, wide.c over W32_F_DISK and
+    # /dev/media MEDIA_SET_LABEL), formerly a W21 stub (A) and the Windows 98
+    # Unicode refusal (W); Storm's drive-ready probe needs ERROR_NOT_READY
+    # from an empty drive.
+    (IMPL, 'SetVolumeLabelA SetVolumeLabelW'),
     # Windows 95/98 internals (VxD, 16-bit thunks, Win32s, private string and
     # callback helpers) without a failure value: exported so that an importer
     # loads; a call stops with STATUS_NOT_IMPLEMENTED and one diagnostic.

@@ -42,6 +42,21 @@ static bool node_named(const struct policy_volume *v,uint16_t trie,const char *c
     if (!v->native_layout) return up==0;
     return up && up<v->count && v->rules[up].parent==0 && path_equal(v->rules[up].component,"CiukiOS");
 }
+/* fx-updatedist round 8 (review r7 finding 1): the update folder by its
+ * physical chain. Labels are computed on the physical chain
+ * (px_policy_label_locked); C:\SYSTEM\UPDATE is the physical folder on both
+ * layouts (layout 1 pins /System/Update and /CiukiOS/System/Update as views
+ * onto it, native_namespace.inc), so an Update node whose parent is the
+ * root-level System matches in both. The layout-1 table's
+ * /CiukiOS/System/Update node (node_named) keeps the same rule for that
+ * physical spelling, which no view reaches by name. */
+static bool update_folder(const struct policy_volume *v,uint16_t trie)
+{
+    if (trie>=v->count || !trie || !path_equal(v->rules[trie].component,"Update")) return false;
+    uint16_t up=v->rules[trie].parent;
+    if (up && up<v->count && v->rules[up].parent==0 && path_equal(v->rules[up].component,"System")) return true;
+    return node_named(v,trie,"Update","System");
+}
 static bool windows_backing(const struct policy_volume *v,uint16_t trie)
 {
     if (!v->native_layout) return node_named(v,trie,"Windows",0);
@@ -59,6 +74,7 @@ static bool boot_input(const struct policy_volume *v,const struct policy_label *
         path_equal(name,"SFC.PND") || path_equal(name,"SFC.PNT") || path_equal(name,"SFC.CPN");
     if (!node_named(v,p->trie,"Settings","System")) return false;
     return path_equal(name,"performance.cfg") || path_equal(name,"hwprofiles.cfg") || path_equal(name,"ipx.cfg") ||
+           path_wildcard("isa-*.ckcm",name) || /* privileged CM boot configuration, SYSTEM writes only */
            path_wildcard("accel*.cfg",name) || (display_attempt_file && display_attempt_file(name)) ||
            /* sec-k08: clock.cfg, the time zone store read at boot (S2-5), and
             * power.cfg, the machine power buttons every desktop reads (U4-6). */
@@ -120,6 +136,10 @@ int policy_init(struct policy_volume *v,uint64_t id,uint64_t mount,bool system,
         {"/Windows/Profiles/All Users",POLICY_PROGRAM},
         {"/System",POLICY_PROGRAM},{"/System/Security",POLICY_SECRET},
         {"/System/Services",POLICY_SEALED},{"/System/Drivers",POLICY_SEALED},{"/System/Registry",POLICY_SECRET},
+        /* fx-pointprint: SYSTEM owns driver-generation writes. The future
+         * installer broker must also check its operation/consent. Ordinary
+         * Administrator/Standard/Guest callbacks have read access only. */
+        {"/System/PrintDrivers",POLICY_SEALED},
         {"/System/Settings",POLICY_PROGRAM},{"/System/Logs",POLICY_SECRET},
         {"/System/Settings/Hardware",POLICY_SEALED},
         {"/System/Settings/ShellLinks",POLICY_SEALED},
@@ -127,6 +147,9 @@ int policy_init(struct policy_volume *v,uint64_t id,uint64_t mount,bool system,
         {"/System/Settings/users.lock",POLICY_SECRET},
         {"/Windows/USER.CRG",POLICY_SECRET},
         {"/System/PAGEFILE.SWP",POLICY_SECRET},{"/System/VMM.ELF",POLICY_SEALED},
+        {"/System/fatresz",POLICY_SEALED}, /* fixed system-launched executable */
+        /* Pre-mount loading accepts this physical name in either layout. */
+        {"/CiukiOS/System/fatresz",POLICY_SEALED},
         {"/System/BOOT.CFG",POLICY_SEALED},{"/Programs",POLICY_PROGRAM},{"/Programs/setup",POLICY_SEALED},
         {"/Program Files",POLICY_PROGRAM},{"/Documents",POLICY_SHARED},
         {"/Documents/Desktop",POLICY_SHARED},
@@ -241,6 +264,16 @@ int policy_child(const struct policy_volume *v,const struct policy_label *p,
         l.kind=POLICY_SECRET; l.anchor=1;
     }
     if (l.trie==UINT16_MAX && boot_input(v,p,name)) { l.kind=POLICY_SEALED; l.anchor=1; } /* sec-sysvc2 */
+    /* fx-updatedist round 7 (review r6 finding 3): every entry of
+     * C:\SYSTEM\UPDATE (the accepted feeds, the download cache, APPLIED.TXT,
+     * BASE.TXT, the staged package, PENDING, RECOVER...) is SYSTEM-only, so
+     * no session can hold one open against the kernel's writes; sessions
+     * read FEED.TXT, APPLIED.TXT and BASE.TXT through op UPDATE_CACHE READ.
+     * NATIVE.LAY, the native-layout marker DOSBox and account creation read
+     * as their user, stays SEALED; so does the folder (traversal to it).
+     * Round 8: the folder is matched by its physical chain (update_folder),
+     * on layout 1 too, where the table has a /System/Update node for it. */
+    if (update_folder(v,p->trie) && !path_equal(name,"NATIVE.LAY")) { l.kind=POLICY_SECRET; l.anchor=1; }
     /* Ownership never overrides a more specific service-only subtree. */
     if (p->kind==POLICY_PROFILE && p->anchor && p->trie!=POLICY_RULES && path_equal(name,"Settings")) { l.trie=POLICY_RULES; l.anchor=1; }
     if (p->trie==POLICY_RULES && (path_equal(name,"Registry") || path_equal(name,"Restart"))) {

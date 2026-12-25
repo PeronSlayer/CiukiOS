@@ -258,6 +258,42 @@ class ScanDiskTests(unittest.TestCase):
                 self.assertEqual(self.read(path, 'A.BIN'), pattern(1, 9000)[:2 * fat.cb])
                 self.assertEqual(self.read(path, 'C.TXT')[:700], pattern(3, 700))
 
+    def test_chain_into_a_free_cluster_is_truncated_and_the_tail_saved(self):
+        """fx-fatchain (trial machine boot 193): a lost update zeroed the
+        FAT entry of a live cluster in the active copy only, so the file's
+        chain ran into a free cluster. Windows 98 ScanDisk ends the chain at
+        the last valid cluster, fixes the size and saves the cut-off tail as
+        FOUND.nnn\\FILEnnnn.CHK; the mirror is rewritten from the active copy."""
+        for bits in (16, 32):
+            for copies, label in (([0], 'active copy only'), (None, 'both copies')):
+                with self.subTest(fat=bits, zeroed=label):
+                    path, fat = self.volume(bits, f'freelink-{bits}-{len(copies or [0, 1])}')
+                    image = fat.raw()
+                    a = fat.chain(image, fat.first(image, fat.find(image, b'A       BIN')))
+                    self.assertGreaterEqual(len(a), 5)
+                    fat.set(image, a[2], 0, copies=copies)      # a[2] is live but marked free
+                    path.write_bytes(image)
+                    preview = self.scan(path)
+                    self.assertEqual((preview['invalid_chains'], preview['writes']), (1, 0))
+                    self.assertTrue(preview['flags'] & 0x400)
+                    r = self.scan(path, 'fix')
+                    self.assertEqual(r['result'], 0)
+                    self.assertEqual((r['invalid_chains'], r['size_mismatches']), (1, 1))
+                    self.assertEqual((r['lost_chains'], r['lost_clusters'], r['salvaged_files']), (1, len(a) - 3, 1))
+                    self.assertEqual(r['fat_mismatches'], 1 if copies else 0)
+                    self.assertEqual(r['first_problem'], 'A.BIN')
+                    self.assertTrue(r['flags'] & 0x800)
+                    self.clean_after(path)
+                    keep = 3 * fat.cb
+                    self.assertEqual(self.read(path, 'A.BIN'), pattern(1, 9000)[:keep])
+                    tail = self.read(path, 'FOUND.000/FILE0000.CHK')
+                    self.assertEqual(len(tail), (len(a) - 3) * fat.cb)
+                    self.assertEqual(tail[:9000 - keep], pattern(1, 9000)[keep:])
+                    image = fat.raw()
+                    self.assertEqual(fat.get(a[2], copy=0, image=image), fat.mask)
+                    self.assertEqual(fat.get(a[2], copy=1, image=image), fat.mask)
+                    self.assertEqual(self.read(path, 'B.BIN'), pattern(2, 5000))
+
     def test_cross_linked_files_are_copied(self):
         for bits in (12, 16, 32):
             with self.subTest(fat=bits):

@@ -86,7 +86,10 @@ int main(int argc,char **argv)
     link_file("/Windows/Desktop/Native.lnk","Native shortcut","/Programs/UserNative","");
     link_file("/Documents/Desktop/Native.lnk","Native shortcut","/Programs/UserNative","");
     file("/Programs/UserNative","\177ELF",4);file("/Programs/control","\177ELF",4);file("/Programs/hwreport","\177ELF",4);
-    file("/Programs/sectest","\177ELF",4);
+    file("/System/tests/sectest","\177ELF",4);
+    file("/System/tests/demo","\177ELF",4);
+    file("/System/tests/gfxdemo","\177ELF",4);
+    file("/System/tests/libc_smoke","\177ELF",4);
     struct desk_uninstall_entry limited[4];
     assert(cp_program_list(&store,limited,4)==4 && limited[0].inventory_more);
     /* fx-sshchk decision 1: no CiukiOS system part is a row (they are CiukiOS
@@ -94,8 +97,13 @@ int main(int argc,char **argv)
     unsigned protected_rows=0;for(unsigned j=0;j<4;j++)protected_rows+=limited[j].system_component;assert(protected_rows==0);
     unsigned i=find("External DOS launch");assert(entries[i].kind==DESK_PROGRAM_DOS && entries[i].disk_bytes);
     int n=cp_program_list(&store,entries,96);assert(n>=10);
-    for(int j=0;j<n;j++)assert(strcasecmp(entries[j].name,"sectest"));
-    assert(exists("/Programs/sectest"));
+    for(int j=0;j<n;j++) {
+        assert(strcasecmp(entries[j].name,"sectest"));
+        assert(strcasecmp(entries[j].name,"demo"));
+        assert(strcasecmp(entries[j].name,"gfxdemo"));
+        assert(strcasecmp(entries[j].name,"libc_smoke"));
+    }
+    assert(exists("/System/tests/sectest"));
     for(int j=1;j<n;j++)assert(strcasecmp(entries[j-1].name,entries[j].name)<=0);
     /* fx-sshchk: in-box programs are Windows Setup components, never rows;
      * a forged row for one is still refused. */

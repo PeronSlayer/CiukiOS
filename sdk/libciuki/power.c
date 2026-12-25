@@ -38,6 +38,16 @@ int ciuki_power_policy(struct ciuki_power_policy *policy)
     if (error) { __getreent()->_errno = error; return -1; }
     return 0;
 }
+int ciuki_power_policy2(struct ciuki_power_policy2 *policy)
+{
+    if (!policy) { __getreent()->_errno = EINVAL; return -1; }
+    policy->policy.version = CIUKI_POWER_POLICY_VERSION2; policy->policy.size = sizeof(*policy);
+    policy->policy.reserved = 0; policy->reserved = 0;
+    uint32_t result = CU_CALL(POWER, CIUKI_POWER_POLICY, CU_PTR(policy), sizeof(*policy), 0, 0, 0);
+    int error = ciuki_error(result);
+    if (error) { __getreent()->_errno = error; return -1; }
+    return 0;
+}
 /* fx-powerdisp (docs/design/power-display.md): the panel backlight. */
 static int backlight_call(uint32_t action, struct ciuki_backlight *backlight, uint32_t level)
 {

@@ -305,7 +305,11 @@ def glide_archive(folder, profile, chip, jobs=4, sanitize=False, extra=()):
         obj = folder / 'obj' / ('glide-' + chip) / (src.relative_to(ROOT).as_posix().replace('/', '_') + '.o')
         obj.parent.mkdir(parents=True, exist_ok=True)
         upstream = list(extra) if src.parent != glue_dir else []
-        jobs_list.append((obj, ['clang', '-std=gnu99', '-O2', '-fno-strict-aliasing', *toolchain, *upstream,
+        # The private platform parser uses C11 max_align_t. Keep the
+        # original Glide profile; compile CiukiOS glue as C17 on both
+        # targets, including the host paths whose execution is skipped.
+        standard = '-std=gnu17' if src.parent == glue_dir else '-std=gnu99'
+        jobs_list.append((obj, ['clang', standard, '-O2', '-fno-strict-aliasing', *toolchain, *upstream,
                                 *recipe.flags(ROOT, chip, src), '-MMD', '-MF', str(obj.with_suffix('.d')), '-c', str(src),
                                 '-o', str(obj)]))
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:

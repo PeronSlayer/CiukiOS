@@ -197,3 +197,18 @@ cannot be used for clip-ID/depth/stencil/ZCULL work, and clip-ID clear refuses.
 CURIE retains the existing NULL-only policy. This is no authorization for
 arbitrary auxiliary reads/writes. The original verifier test and new negative
 cases cover refusal and rollback.
+
+## Transformed Rankine pictures
+
+Nouveau 1.0.1 `nv30_exa.c:295-317` emits sixteen texture-matrix words per
+unit for transformed Render pictures. Its pinned
+`hwdefs/nv30-40_3d.xml.h:542-544` defines the two-dimensional 8x16 stripe
+starting at 0x06c0, unit stride 0x40, coefficient stride 4. The generator
+expands both dimensions, rather than treating a two-index macro as an
+unknown method. The definitions and bounds also match upstream
+[envytools rnndb](https://raw.githubusercontent.com/envytools/envytools/master/rnndb/graph/nv30-40_3d.xml).
+Coefficients do not grant memory authority; existing texture, target,
+vertex, notifier and owned-program checks still run at launch. Negative
+tests cover every class, foreign objects and rollback of the complete
+live shadow. The full DDX rotation model checks interior and outside
+pixels using the actual matrix stream.

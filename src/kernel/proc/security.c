@@ -8,6 +8,7 @@
 #include <ciuki/boot_info.h>
 #include <ciuki/signal.h>
 #include <ciuki/setup_mode.h>
+#include <ciuki/print_consent.h>   /* fx-pointprint continuation 17 */
 #include "../fs/native_layout_names.h"
 #include "../../shared/profile_legacy.h"
 #pragma weak desktop_close
@@ -27,6 +28,7 @@ struct security_session {
     struct ciuki_credential credential;
     struct ciuki_security_profile profile;
     uint32_t state, refs;
+    uint64_t created_ms; /* internal console-session timing, never a credential */
     bool bootstrap, initial_activation, constructing;
     uint32_t generation;
     struct ciuki_security_console console;
@@ -49,6 +51,8 @@ struct security_subject {
     struct security_session *session;
     uint32_t refs;
     bool live;
+    bool session_resource;
+    bool resize_worker;
     uint32_t pid, process_generation, role, role_generation;
     struct security_peer peer; /* only endpoint-acquired worker leases */
     struct security_subject *origin;
@@ -62,7 +66,7 @@ static struct security_session security_sessions[CIUKI_SECURITY_SESSION_MAX];
 static struct security_subject system_subject;
 static struct proc_fd owner_endpoint_fds[CIUKI_OPEN_MAX];
 static uint32_t session_high_water, process_high_water = 1, launch_high_water;
-static uint32_t role_generations[CIUKI_SECURITY_ROLE_SSHD+1];
+static uint32_t role_generations[CIUKI_SECURITY_ROLE_PRINT+1];
 /* A sequence, not registry authority or data. Only the two sealed publishers
  * can change it. No scheduling points occur in these state transitions. */
 static uint32_t registry_cache_epoch = 1, registry_cache_ready, registry_cache_writing;
@@ -171,10 +175,12 @@ static bool remote_member_subject(const struct security_subject *s)
     return s && !s->session && !s->origin && s->credential.session_id && !(s->credential.flags & CIUKI_CRED_INTERACTIVE);
 }
 static bool remote_closing(uint32_t id);
+static bool remote_resource_live(uint32_t id);
 bool security_subject_live(const struct security_subject *s)
 { return s && s->live && (!s->session || s->session->state == CIUKI_SECURITY_SESSION_ACTIVE) &&
     (!remote_member_subject(s) || !remote_closing(s->credential.session_id)) &&
-    (!s->origin || (security_subject_live(s->origin) && channel_peer_live && channel_peer_live(&s->peer))); }
+    (!s->origin || (security_subject_live(s->origin) && channel_peer_live && channel_peer_live(&s->peer))) &&
+    (!s->session_resource || s->session || remote_resource_live(s->credential.session_id)); }
 bool security_process_live(const struct process *p)
 { return p && security_subject_live(p->subject); }
 bool security_subject_matches(const struct security_subject *s, const struct process *p)
@@ -220,12 +226,52 @@ int security_process_prepare(struct process *child, const struct process *parent
     s->pid = child->pid;
     s->process_generation = ++process_high_water;
     s->credential = *security_credential(parent);
+    s->resize_worker = parent->subject->resize_worker;
     s->session = parent->subject->session;
     s->refs = 1;
     s->live = true;
     if (s->session) s->session->refs++;
     child->subject = s;
     return 0;
+}
+int security_resize_prepare(struct process *p)
+{
+    if (!p || p->published || p->state != PROC_PREPARING || p->threads ||
+        !security_system(p) || !security_process_live(p) || p->subject->refs != 1 ||
+        p->subject->session || p->subject->role || p->subject->origin || !p->fds)
+        return -EACCES;
+    /* proc_prepare creates a fresh descriptor table. Refuse an unexpected
+     * inherited capability rather than silently carrying it into the worker. */
+    for (unsigned i = 0; i < CIUKI_OPEN_MAX; i++)
+        if (p->fds[i].object) return -EACCES;
+    p->subject->credential = (struct ciuki_credential){
+        .version = 1, .size = sizeof(struct ciuki_credential),
+        .uid = CIUKI_UID_GUEST, .primary_gid = CIUKI_GID_GUESTS,
+        .group_count = 1, .groups = { CIUKI_GID_GUESTS } };
+    p->subject->resize_worker = true;
+    void *cwd = p->cwd;
+    p->cwd = 0;
+    if (cwd && p->cwd_release) p->cwd_release(cwd);
+    p->cwd_retain = 0;
+    p->cwd_release = 0;
+    return 0;
+}
+bool security_syscall_permitted(const struct process *p, uint32_t nr)
+{
+    if (!p || !p->subject || !p->subject->resize_worker) return true;
+    if (!security_process_live(p)) return nr == CIUKI_SYS_EXIT;
+    switch (nr) {
+    case CIUKI_SYS_EXIT:
+    case CIUKI_SYS_BRK:
+    case CIUKI_SYS_MMAP:
+    case CIUKI_SYS_MUNMAP:
+    case CIUKI_SYS_WAIT_WORD:
+    case CIUKI_SYS_WAKE_WORD:
+    case CIUKI_SYS_BLOCK_JOB:
+        return true;
+    default:
+        return false;
+    }
 }
 void security_process_stopping(struct process *p)
 {
@@ -372,6 +418,26 @@ static bool remote_closing(uint32_t id)
     return r && r->state != CIUKI_SECURITY_SESSION_ACTIVE;
 }
 bool security_remote_session(uint32_t id) { return remote_find(id) != 0; }
+static bool remote_resource_live(uint32_t id)
+{
+    struct remote_session *r=remote_find(id);
+    return r && r->state==CIUKI_SECURITY_SESSION_ACTIVE;
+}
+int security_subject_session_copy(const struct security_subject *from, struct security_subject **out)
+{
+    if (!out) return -EINVAL;
+    *out=0;
+    if (!security_subject_live(from) || !from->credential.session_id ||
+        (!from->session && !remote_resource_live(from->credential.session_id))) return -EACCES;
+    struct security_subject *s=kzalloc(sizeof(*s)); if (!s) return -ENOMEM;
+    if (!security_subject_live(from) || (from->session && from->session->refs==UINT32_MAX)) {
+        kfree(s); return -EAGAIN;
+    }
+    s->credential=from->credential; s->session=from->session;
+    s->refs=1; s->live=true; s->session_resource=true;
+    if (s->session) s->session->refs++;
+    *out=s; return 0;
+}
 /* fx-sshfix L4: audit lines any process can cause (operation 19 and 20
  * refusals, service 7 refusals) are rate limited as Linux's printk_ratelimit
  * (lib/ratelimit.c ___ratelimit: a burst per interval, then one line with
@@ -422,6 +488,13 @@ static struct security_session *console_session_record(void)
     for (unsigned i = 0; i < CIUKI_SECURITY_SESSION_MAX; i++)
         if (security_sessions[i].state == CIUKI_SECURITY_SESSION_ACTIVE) return &security_sessions[i];
     return 0;
+}
+bool security_console_created(uint64_t *ms)
+{
+    struct security_session *s = console_session_record();
+    if (!s) return false;
+    *ms = s->created_ms;
+    return true;
 }
 static void console_session_active(uint32_t *id, uint32_t *uid)
 {
@@ -798,6 +871,7 @@ static int session_reserve(const struct ciuki_credential *c,
     slot->console.session_generation = 1;
     slot->console.authentication_required = 0;
     slot->initial_activation = true;
+    slot->created_ms = g_ticks;
     slot->state = CIUKI_SECURITY_SESSION_ACTIVE;
     *id = session_high_water;
     return 0;
@@ -1082,7 +1156,7 @@ const char *security_role_image(uint32_t role)
 {
     static const char *const paths[] = {0, "/System/Services/logon", "/System/Services/logon-ui",
         "/System/Services/accounts", 0, "/System/Services/registry", "/Programs/desktop",
-        "/System/Win32/w32srv", "/Programs/setup", "/System/Services/sshd"};
+        "/System/Win32/w32srv", "/Programs/setup", "/System/Services/sshd", "/System/Services/printbroker"};
     return role < ARRAY_SIZE(paths) ? paths[role] : 0;
 }
 static struct process *role_process(uint32_t role, uint32_t session, bool preparing)
@@ -1117,7 +1191,7 @@ int security_role_prepare(struct process *parent, struct process *child, uint32_
 }
 static uint32_t service_role(uint32_t service)
 {
-    static const uint32_t roles[]={0,3,3,4,5,1,7,6};
+    static const uint32_t roles[]={0,3,3,4,5,1,7,6,CIUKI_SECURITY_ROLE_PRINT};
     return service<ARRAY_SIZE(roles) ? roles[service] : 0;
 }
 /* fx-sshcmd: the console session the console bridge (SERVICE_DESKTOP) of
@@ -1175,6 +1249,12 @@ int security_service_allowed(const struct process *p, uint32_t service)
             klog("[security] console bridge refused: uid=%u session=%u pid=%u: %s",c->uid,c->session_id,p->pid,why);
         return -EACCES;
     }
+    case CIUKI_SECURITY_SERVICE_PRINT: {
+        /* fx-pointprint continuation 17: any live process of a console session. The broker itself refuses Guest from
+         * the kernel-retained credential; the consent record (operation 25) is what authorizes an installation. */
+        const struct ciuki_credential *c=security_credential(p);
+        return c->session_id && session_find(c->session_id) ? 0 : -EACCES;
+    }
     default: return -EINVAL;
     }
 }
@@ -1231,7 +1311,7 @@ int security_subject_check(const struct security_subject *s, uint32_t action, ui
         return -EPERM;
     }
     if (service==3 && r!=3 && r!=8) return -EPERM;
-    return service>=2 && service<=CIUKI_SECURITY_SERVICE_DESKTOP ? 0 : -EINVAL;
+    return service>=2 && service<=CIUKI_SECURITY_SERVICE_PRINT ? 0 : -EINVAL;
 }
 uint32_t security_session_generation(uint32_t id)
 { struct security_session *s=session_find(id); return s ? s->generation : remote_find(id) ? 1u : 0; }
@@ -1959,6 +2039,76 @@ static int path_pins_call(struct process *p, uint32_t args_va, struct ciuki_secu
     if (!err) { a->result = 0; err = copy_to_user(args_va, a, 64); }
     return err;
 }
+/* fx-pointprint continuation 17: operation 25, the Point and Print consent record (abi.h
+ * CIUKI_SECURITY_PRINT_CONSENT; the table logic is ciuki/print_consent.h). */
+static struct print_consent_table print_consents;
+static bool print_consent_live(void *ctx, const struct print_consent_subject *s)
+{
+    (void)ctx;
+    struct security_session *x = session_find(s->session);
+    return x && x->state == CIUKI_SECURITY_SESSION_ACTIVE && x->generation == s->session_generation;
+}
+static int print_consent_call(struct process *p, uint32_t args_va, struct ciuki_security_args *a)
+{
+    if (a->operation != CIUKI_SECURITY_PRINT_CONSENT) return -EINVAL;
+    if (!security_process_live(p)) return -EACCES;
+    const uint32_t bytes = sizeof(struct ciuki_security_print_consent);
+    if (a->flags || a->credential_address || a->session_id || a->target_pid || a->endpoint_fd || a->profile_address ||
+        !a->spawn_address || !a->output_address || a->output_bytes != bytes) return -EINVAL;
+    int err;
+    if ((err = security_span(a->spawn_address, bytes)) || (err = security_span(a->output_address, bytes))) return err;
+    if (security_overlap(args_va, 64, a->spawn_address, bytes) || security_overlap(args_va, 64, a->output_address, bytes) ||
+        security_overlap(a->spawn_address, bytes, a->output_address, bytes)) return -EINVAL;
+    struct ciuki_security_print_consent r;
+    if ((err = copy_from_user(&r, a->spawn_address, bytes))) return err;
+    if (r.version != CIUKI_SECURITY_PRINT_CONSENT_VERSION) return -EOPNOTSUPP;
+    bool terminated = false;
+    for (unsigned i = 0; i < sizeof(r.target); i++) if (!r.target[i]) { terminated = true; break; }
+    if (r.size != bytes || r.profile_bytes || !record_zero(r.profile, sizeof(r.profile)) || !terminated || !record_zero(&r.target[strlen(r.target)], sizeof(r.target) - strlen(r.target)) ||
+        r.action < CIUKI_PRINT_CONSENT_GRANT || r.action > CIUKI_PRINT_CONSENT_CHECK) return -EINVAL;
+    uint64_t ticket = (uint64_t)r.ticket_lo | (uint64_t)r.ticket_hi << 32;
+    struct print_consent_env env = { &g_ticks ? g_ticks : 0, print_consent_live, 0 };
+    if (r.action == CIUKI_PRINT_CONSENT_CHECK) {
+        if (r.flags & ~CIUKI_PRINT_CONSENT_CONSUME) return -EINVAL;
+        if (!security_system(p) || security_role(p) != CIUKI_SECURITY_ROLE_PRINT) return -EPERM;
+        if (!ticket || !print_consent_target_valid(r.target)) return -EINVAL;
+        struct security_peer peer = {0};
+        err = channel_peer_get ? channel_peer_get(p, r.endpoint_fd, &peer) : -EBADF;
+        if (err) return err;
+        if (!channel_peer_live(&peer) || channel_peer_service(&peer) != CIUKI_SECURITY_SERVICE_PRINT) err = -EACCES;
+        if (!err) {
+            const struct ciuki_credential *c = security_subject_credential(peer.subject);
+            struct print_consent_subject who = { c->uid, c->session_id, security_session_generation(c->session_id) };
+            err = c->session_id ? print_consent_check(&print_consents, &env, &who, ticket, r.target, r.manifest,
+                                                      (r.flags & CIUKI_PRINT_CONSENT_CONSUME) != 0) : -EACCES;
+            struct ciuki_security_profile profile;
+            if (!err) err = security_session_profile(c->session_id, &profile);
+            if (!err && (!profile.path_bytes || profile.path_bytes > sizeof(r.profile))) err = -EIO;
+            if (!err) { memcpy(r.profile, profile.path, profile.path_bytes); r.profile_bytes = profile.path_bytes; }
+        }
+        channel_peer_put(&peer);
+    } else {
+        if (r.flags || r.endpoint_fd) return -EINVAL;
+        const struct ciuki_credential *c = security_credential(p);
+        if (security_system(p) || !c->session_id || !(c->flags & CIUKI_CRED_INTERACTIVE) || c->uid == CIUKI_UID_GUEST ||
+            c->uid == CIUKI_UID_INVALID || c->primary_gid == CIUKI_GID_GUESTS) return -EACCES;
+        for (unsigned i = 0; i < c->group_count && i < CIUKI_SECURITY_GROUP_MAX; i++)
+            if (c->groups[i] == CIUKI_GID_GUESTS) return -EACCES;
+        struct print_consent_subject who = { c->uid, c->session_id, security_session_generation(c->session_id) };
+        if (!print_consent_live(0, &who)) return -EACCES;
+        if (r.action == CIUKI_PRINT_CONSENT_GRANT) {
+            if (ticket) return -EINVAL;
+            err = print_consent_grant(&print_consents, &env, &who, r.target, r.manifest, &ticket);
+            r.ticket_lo = (uint32_t)ticket; r.ticket_hi = (uint32_t)(ticket >> 32);
+        } else {
+            if (!ticket) return -EINVAL;
+            err = print_consent_revoke(&print_consents, &who, ticket);
+        }
+    }
+    if (!err) err = copy_to_user(a->output_address, &r, bytes);
+    if (!err) { a->result = 0; err = copy_to_user(args_va, a, 64); }
+    return err;
+}
 /* fx-ota ssh (second re-review): every refused SPAWN_REMOTE call leaves one
  * audit line, whichever step refused it (record, lineage, template, account,
  * spawn). */
@@ -1998,10 +2148,11 @@ static int security_call(struct trap_frame *tf, struct remote_audit *audit)
     audit->operation = a.operation;
     if (a.version != 1) return -EOPNOTSUPP;
     if (a.size != 64 || a.result || a.state || a.reserved[0] || a.reserved[1]) return -EINVAL;
-    if (a.operation < 1 || a.operation > CIUKI_SECURITY_PATH_PINS) return -EINVAL;
+    if (a.operation < 1 || a.operation > CIUKI_SECURITY_PRINT_CONSENT) return -EINVAL;
     if (a.operation == CIUKI_SECURITY_SERVICE_FILE) return service_file_call(p, tf->ebx, &a);   /* fx-xf5 round 3 */
     if (a.operation == CIUKI_SECURITY_PATH_CHECK) return path_check_call(p, tf->ebx, &a);   /* fx-instacc round 4 */
     if (a.operation == CIUKI_SECURITY_PATH_PINS) return path_pins_call(p, tf->ebx, &a);     /* fx-instacc round 5 */
+    if (a.operation == CIUKI_SECURITY_PRINT_CONSENT) return print_consent_call(p, tf->ebx, &a);   /* fx-pointprint c17 */
     if (a.operation >= CIUKI_SECURITY_REMOTE_SESSION_CREATE) return remote_session_call(p, tf->ebx, &a, audit);
     bool cache_query = a.operation == CIUKI_SECURITY_REGISTRY_CACHE_QUERY;
     bool cache_publish = a.operation == CIUKI_SECURITY_REGISTRY_CACHE_PUBLISH;
@@ -2067,7 +2218,7 @@ static int security_call(struct trap_frame *tf, struct remote_audit *audit)
                 memset(&output,0,sizeof(output)); output.link.version=1; output.link.size=64;
             }
         } else {
-            if (input.link.service<1 || input.link.service>CIUKI_SECURITY_SERVICE_DESKTOP) return -EINVAL;
+            if (input.link.service<1 || input.link.service>CIUKI_SECURITY_SERVICE_PRINT) return -EINVAL;
             output.link.service=0;
             if (a.operation==14) {
                 if (!(input.link.request_id_lo|input.link.request_id_hi) || !input.link.endpoint_generation) return -EINVAL;

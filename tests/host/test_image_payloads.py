@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -29,6 +30,41 @@ lua = load("lua_payload_build", ROOT / "apps/lua/build_lua.py")
 
 
 class ImagePayloadTests(unittest.TestCase):
+    @unittest.skipUnless(all(shutil.which(t) for t in ("mkfs.fat", "mmd", "mcopy")), "mtools required")
+    def test_wallpapers_use_epoch_instead_of_checkout_mtimes(self):
+        source = self.work / "wall.bin"
+        source.write_bytes(b"identical wallpaper bytes")
+        normal = self.work / "normal.bin"
+        normal.write_bytes(b"ordinary payload")
+        volumes = []
+        for index, mtime in enumerate((1609459200, 946684800)):
+            volume = self.work / f"timestamps-{index}.fat"
+            with volume.open("wb") as stream:
+                stream.truncate(4 * 1024 * 1024)
+            subprocess.run(["mkfs.fat", "--invariant", str(volume)], check=True, stdout=subprocess.DEVNULL)
+            os.utime(source, (mtime, mtime))
+            os.utime(normal, (mtime, mtime))
+            # Deliberately different host timezone, independent of both source
+            # mtimes. The production helper must force UTC for directories too.
+            with patch.dict(os.environ, SOURCE_DATE_EPOCH="1262347200", TZ="Pacific/Honolulu"):
+                image.populate_payloads(volume, {"/system/wallpapers/wall.bin": source, "/normal.bin": normal},
+                                        {"/system", "/system/wallpapers"})
+            self.assertEqual(source.stat().st_mtime, mtime)
+            self.assertEqual(normal.stat().st_mtime, mtime)
+            volumes.append(volume.read_bytes())
+        self.assertEqual(volumes[0], volumes[1])
+        # Inspect the on-disk short entries independently of mtools' listing:
+        # creation, access and write dates all carry the build epoch (UTC).
+        from datetime import datetime, timezone
+        stamp = datetime.fromtimestamp(1262347200, timezone.utc)
+        fat_date = ((stamp.year - 1980) << 9) | (stamp.month << 5) | stamp.day
+        fat_time = (stamp.hour << 11) | (stamp.minute << 5) | (stamp.second // 2)
+        for name in (b"WALL    BIN", b"NORMAL  BIN", b"SYSTEM     ", b"WALLPA~1   "):
+            offset = volumes[0].index(name)
+            entry = volumes[0][offset:offset + 32]
+            self.assertEqual(struct.unpack_from("<HHH", entry, 14), (fat_time, fat_date, fat_date))
+            self.assertEqual(struct.unpack_from("<HH", entry, 22), (fat_time, fat_date))
+
     def test_volume_serial_from_build_clock(self):
         """fx-sshchk: FORMAT's date/time serial from the build clock; mkfs.fat takes -i after --invariant."""
         # 2026-11-21 16:45:30 UTC: (11<<8|21)+(30<<8) = 0x2915, (16<<8|45)+2026 = 0x1817
@@ -93,6 +129,12 @@ class ImagePayloadTests(unittest.TestCase):
                 row.update(bytes=len(data),sha256=hashlib.sha256(data).hexdigest())
         (folder/'inventory.json').write_text(json.dumps(record))
         for name in ('LICENSE-FluidR3.txt','AUTHORS-FluidR3.txt'):(folder/name).write_text(name)
+        # fx-dxextras: the DirectMusic GM collection derived from the reduced bank.
+        reduced=next(b for b in record['banks'] if b['file']=='FluidR3_Ciuki.sf2')
+        dls=b'RIFF dls fixture';(folder/'FluidR3_Ciuki.dls').write_bytes(dls)
+        (folder/'dls.json').write_text(json.dumps(dict(schema=1,file='FluidR3_Ciuki.dls',license='MIT',
+            input_sha256=reduced['sha256'],archive_sha256=record['archive_sha256'],gm_programs=128,drum_kits=1,
+            bytes=len(dls),sha256=hashlib.sha256(dls).hexdigest())))
         return folder
 
     def test_soundfont_reduced_disk_and_pinned_optional_record(self):
@@ -113,6 +155,23 @@ class ImagePayloadTests(unittest.TestCase):
         inventory['banks'][0]['sha256']='0'*64
         (folder/'inventory.json').write_text(json.dumps(inventory))
         with self.assertRaisesRegex(ValueError,'full FluidR3 pin'):image.soundfont_optional_records(folder)
+
+    def test_dmusic_gm_collection_staged_and_checked(self):
+        """fx-dxextras: the DLS GM collection is a required system payload at
+        the path the registry's GMFilePath names; a changed file, a record of
+        another reduced bank or a missing record is refused."""
+        folder=self.soundfont_fixture()
+        sources,_=image.soundfont_payloads(folder)
+        self.assertEqual(sources[image.GM_COLLECTION],folder/'FluidR3_Ciuki.dls')
+        self.assertIn('/system/soundfonts/fluidr3_ciuki.dls',image.SFC_INCLUDE)
+        (folder/'FluidR3_Ciuki.dls').write_bytes(b'RIFF dls fixturX')
+        with self.assertRaisesRegex(ValueError,'GM collection size/hash'):image.soundfont_payloads(folder)
+        record=json.loads((folder/'dls.json').read_text());record['input_sha256']='0'*64
+        (folder/'dls.json').write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError,'GM collection record'):image.soundfont_payloads(folder)
+        (folder/'dls.json').unlink()
+        with self.assertRaisesRegex(ValueError,'GM collection missing'):image.soundfont_payloads(folder)
+        print('PASS DirectMusic GM collection: staged at /system/SoundFonts/FluidR3_Ciuki.dls (GMFilePath), in the SFC identity, changed bytes/record refused')
 
     def test_soundfont_required_bank_corruption_refused(self):
         folder=self.soundfont_fixture();(folder/'FluidR3_Ciuki.sf2').write_bytes(b'corrupt')
@@ -189,7 +248,7 @@ class ImagePayloadTests(unittest.TestCase):
         self.assertIn("Licence: MIT", whence)
         self.assertIn("Copyright 2000 Advanced Micro Devices, Inc.", whence)
         self.assertIn("Permission is hereby granted", sources["/System/firmware/r128-LICENSE.txt"].read_text())
-        self.assertEqual(len(record["files"]), 7)   # r128 (3) + fx-r300 round 5 R300/R420 (4)
+        self.assertEqual(len(record["files"]), 9)   # r128 (3) + fx-r300 round 5 R300/R420 (4) + fx-radeonops R100/R200 (2)
         image.stage_sfc(self.work / "sfc", sources)
         baseline = sources["/System/SFC.LST"].read_text()
         for row in record["files"]:
@@ -294,6 +353,13 @@ class ImagePayloadTests(unittest.TestCase):
         for name in ("linux-cmipci-v6.12-NOTICES.txt", "linux-cmipci-v6.12-GPL-2.0.txt"):
             self.assertEqual(sources[f"/system/licenses/{name}"], ROOT / "docs/licenses" / name)
             self.assertTrue(sources[f"/system/licenses/{name}"].is_file())
+
+    def test_ntfs3_fslog_notice_is_in_the_payload(self):
+        # fx-ntfslog: the kernel carries the Linux ntfs3 $LogFile replay (GPL-2.0).
+        sources = image.desktop_license_payloads()
+        name = "linux-ntfs3-fslog-v6.12-NOTICES.txt"
+        self.assertEqual(sources[f"/system/licenses/{name}"], ROOT / "docs/licenses" / name)
+        self.assertTrue(sources[f"/system/licenses/{name}"].is_file())
 
     def test_timezone_map_notices_are_in_the_payload(self):
         sources = image.desktop_license_payloads()
@@ -590,7 +656,7 @@ class ImagePayloadTests(unittest.TestCase):
                          image.TEST_PATH + "/libs/P1"}.issubset(directories))
         self.assertEqual(metadata["lua"]["archives"],
                          json.loads((ROOT / "config/sdk-pins.json").read_text())["lua"])
-        for name in ("/Programs/lua", "/Programs/hello", "/Programs/libc_smoke", "/system/tests/ciuki-f2.lua"):
+        for name in ("/Programs/lua", "/System/tests/libc_smoke", "/system/tests/ciuki-f2.lua"):
             self.assertIn(name, sources)
         self.assertIn(image.TEST_PATH + "/ciuki-f2.lua", sources)
         self.assertIn("/system/tests/app-gate.meta", sources)

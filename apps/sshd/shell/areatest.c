@@ -411,7 +411,10 @@ static int report(struct shell *s)
     at_rows_aggregate(&manifest);
     static char out[AT_CHECKS_MAX * AT_LINE_MAX + AT_ROWS_MAX * 160 + 1024];
     size_t w = (size_t)snprintf(out, sizeof(out), "%s\n", header);
-    w += (size_t)snprintf(out + w, sizeof(out) - w, "EVALUATED driver_complete=%d log_slices=%d kernel_checks=%d shots=%u\n", complete, slices, kernel, shots);  /* l10n-ignore: report grammar */
+    /* fx-areafix item 4: a run the driver stopped early says so, and after which check */
+    char stopped[24 + AT_ID_MAX + AT_REASON_MAX] = "";
+    if (manifest.aborted) snprintf(stopped, sizeof(stopped), " aborted=1 aborted_by=%s abort_reason=%s", manifest.aborted_by, manifest.abort_reason);  /* l10n-ignore: report grammar */
+    w += (size_t)snprintf(out + w, sizeof(out) - w, "EVALUATED driver_complete=%d log_slices=%d kernel_checks=%d shots=%u%s\n", complete, slices, kernel, shots, stopped);  /* l10n-ignore: report grammar */
     for (unsigned i = 0; i < manifest.check_count; i++) w += at_report_check(out + w, sizeof(out) - w, &manifest.checks[i]);
     if (shot_bytes && shot_bytes < sizeof(out) - w) { memcpy(out + w, shot_lines, shot_bytes); w += shot_bytes; }
     for (unsigned i = 0; i < manifest.row_count; i++) w += at_report_row(out + w, sizeof(out) - w, &manifest, i);
@@ -422,12 +425,15 @@ static int report(struct shell *s)
     for (unsigned i = 0; i < manifest.check_count; i++)
         if (manifest.checks[i].status == AT_FAIL)
             shell_printf(s, "FAIL %s reason=%s\n", manifest.checks[i].id, manifest.checks[i].reason);  /* l10n-ignore: report grammar */
+    if (manifest.aborted)
+        shell_printf(s, "ABORTED after=%s reason=%s pending=%u\n", manifest.aborted_by, manifest.abort_reason,  /* l10n-ignore: report grammar */
+                     k.checks[AT_PENDING] + k.checks[AT_UNCHECKED]);
     shell_printf(s, "checks pass=%u fail=%u skip=%u kernel=%u pending=%u | rows pass=%u fail=%u skip=%u kernel=%u unchecked=%u\n",  /* l10n-ignore */
                  k.checks[AT_PASS], k.checks[AT_FAIL], k.checks[AT_SKIP], k.checks[AT_KERNEL], k.checks[AT_PENDING] + k.checks[AT_UNCHECKED],
                  k.rows[AT_PASS], k.rows[AT_FAIL], k.rows[AT_SKIP], k.rows[AT_KERNEL], k.rows[AT_UNCHECKED] + k.rows[AT_PENDING]);
     shell_printf(s, _("Report: %s (scp it from %s)\n"), AT_FINAL_PATH, AT_REPORT_DIR);
     if (shots) shell_printf(s, "shots=%u in %s (scp -r it; area_selftest.py shots-index <dir> makes the contact sheet)\n", shots, AT_SHOT_DIR);  /* l10n-ignore */
-    return complete && !k.checks[AT_FAIL] && !k.rows[AT_FAIL] ? 0 : 1;
+    return complete && !manifest.aborted && !k.checks[AT_FAIL] && !k.rows[AT_FAIL] ? 0 : 1;
 }
 
 int shell_areatest(struct shell *s, int argc, char *argv[])

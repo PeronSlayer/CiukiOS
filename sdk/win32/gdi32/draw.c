@@ -1,6 +1,7 @@
 /* Scalar primitives, cosmetic strokes and 8x8 brushes.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
+#include "paint.h"
 #include "wine_dib.h"
 HPEN W32API CreatePen(int style, int width, COLORREF color) {
   GDI_GUARD;
@@ -99,7 +100,7 @@ int gdi_brush_pixel(struct dc *d, HBRUSH handle, int x, int y, DWORD *color) {
   struct brush *b = &o->u.brush;
   if (b->log.lbStyle == BS_NULL)
     return 0;
-  *color = handle == GetStockObject(DC_BRUSH) ? d->s.dcbrush : b->log.lbColor;
+  *color = handle == gdi_dc_brush_stock() ? d->s.dcbrush : b->log.lbColor;
   int xx = (int)(((int64_t)x - d->s.brush_org.x - d->origin.x) % 8),
       yy = (int)(((int64_t)y - d->s.brush_org.y - d->origin.y) % 8);
   if (xx < 0)
@@ -129,7 +130,9 @@ int gdi_brush_pixel(struct dc *d, HBRUSH handle, int x, int y, DWORD *color) {
   return 1;
 }
 void gdi_brush_pattern(struct dc *d, struct w32_dib *pattern, void *storage) {
-  *pattern = *gdi_target(d);
+  struct w32_dib *target=gdi_target_raw(d);
+  if (!target) { *pattern=(struct w32_dib){0}; return; }
+  *pattern = *target;
   pattern->bits = storage;
   pattern->width = pattern->height = 8;
   pattern->top_down = 1;
@@ -144,11 +147,12 @@ void gdi_brush_pattern(struct dc *d, struct w32_dib *pattern, void *storage) {
       w32_dib_put(pattern, x, y, gdi_encode_color(d, c));
     }
 }
-static void paint(struct dc *d, int x, int y, COLORREF color, int invert,
+static void paint(struct dc *d, struct gdi_write *written, int x, int y, COLORREF color, int invert,
                   int pen) {
   if (!gdi_visible(d, x, y))
     return;
   struct w32_dib *s = gdi_target(d);
+  if (!s) return;
   DWORD dst = w32_dib_raw(s, x, y);
   DWORD src = gdi_encode_color(d, color),
         value = invert ? ~dst
@@ -156,14 +160,35 @@ static void paint(struct dc *d, int x, int y, COLORREF color, int invert,
                     ? w32_gdi_rop3((unsigned)(d->s.rop2 - 1) * 17, 0, src, dst)
                     : src;
   w32_dib_put(s, x, y, value);
+  gdi_write_pixel(written,x,y);
 }
 struct solid_fill {
+  struct dc *dc;
   struct w32_dib *dib;
   DWORD value;
+  int failed;
 };
 static void solid_rect(void *opaque, const RECT *r) {
   struct solid_fill *fill = opaque;
   struct w32_dib *s = fill->dib;
+  int gpu=gdi_resident_fill(s,r,fill->value);
+  if (gpu) {
+    if (gpu<0) fill->failed=1;
+    else gdi_native_written(fill->dc,*r);
+    return;
+  }
+  /* A failed native fill can fall back to a complete opaque CPU store.
+   * Only a single full clip may discard stale pixels. X bits still need
+   * the previous destination, even when the colour covers the surface. */
+  DWORD mask = s->masks[0] | s->masks[1] | s->masks[2];
+  int full = !r->left && !r->top && (DWORD)r->right == s->width &&
+             (DWORD)r->bottom == s->height &&
+             (s->bpp == 8 || (s->bpp == 16 && mask == 0xffff) ||
+              (s->bpp == 24 && mask == 0xffffff));
+  if (!(full ? gdi_resident_overwrite(s) : gdi_resident_read(s))) {
+    fill->failed = 1;
+    return;
+  }
   /* USER surfaces are BGRX. Keep the unused byte exactly as w32_dib_put
    * does, and use byte stores for unaligned rows and odd pitches. Other
    * formats retain the pitch/mask-aware writer with one color conversion
@@ -181,20 +206,33 @@ static void solid_rect(void *opaque, const RECT *r) {
     }
   } else {
     /* area3d round 2: Wine 10.0 dibdrv solid_rects (wine_dibdrv.c). */
-    struct wine_dib target = {s->bits, (int)s->width, (int)s->height, (int)s->pitch, (int)s->top_down,
-                              (int)s->bpp, {s->masks[0], s->masks[1], s->masks[2]}, s->colors,
-                              s->color_count};
+    struct wine_dib target = wine_of(s);
     if (gdi_wine_engine && wine_dib_solid(&target, &(struct wine_rect){r->left, r->top, r->right, r->bottom}, 1,
-                       fill->value))
+                       fill->value)) {
+      gdi_written(fill->dc,*r);
       return;
+    }
     for (int y = r->top; y < r->bottom; y++)
       for (int x = r->left; x < r->right; x++)
         w32_dib_put(s, x, y, fill->value);
   }
+  gdi_written(fill->dc,*r);
+}
+/* fx-hltrain round 2: a solid fill in an already encoded colour through
+ * the DC's clip rectangles (the engine's fill on a resident surface, row
+ * fills otherwise), for text backgrounds. Successful pieces are reported even on failure. */
+int gdi_fill_value(struct dc *d, RECT r, DWORD value) {
+  struct w32_dib *s = gdi_target_raw(d);
+  if (!s)
+    return 0;
+  struct solid_fill fill = {d, s, value, 0};
+  gdi_clip_rects(d, r, solid_rect, &fill);
+  return !fill.failed;
 }
 int gdi_fill(struct dc *d, RECT r, HBRUSH b, int invert) {
-  struct w32_dib *s = gdi_target(d);
+  struct w32_dib *s = gdi_target_raw(d);
   struct object *brush = invert ? 0 : gdi_object(b, GDI_BRUSH);
+  if (gdi_paint.sequence) gdi_paint_raster(d,r,0,0,0,0,invert ? DSTINVERT : PATCOPY,b);
   if (!s || (!invert && !brush))
     return 0;
   if (r.left < 0)
@@ -206,28 +244,32 @@ int gdi_fill(struct dc *d, RECT r, HBRUSH b, int invert) {
   if (r.bottom > (LONG)s->height)
     r.bottom = (LONG)s->height;
   if (brush && brush->u.brush.log.lbStyle == BS_SOLID) {
-    COLORREF color = b == GetStockObject(DC_BRUSH) ? d->s.dcbrush : brush->u.brush.log.lbColor;
-    struct solid_fill fill = {s, gdi_encode_color(d, color)};
+    COLORREF color = b == gdi_dc_brush_stock() ? d->s.dcbrush : brush->u.brush.log.lbColor;
+    struct solid_fill fill = {d, s, gdi_encode_color(d, color),0};
     gdi_clip_rects(d, r, solid_rect, &fill);
-    gdi_damage(d, r);
-    return 1;
+    if (!fill.failed) gdi_damage_bounds(d,r);
+    return !fill.failed;
   }
+  if (!gdi_resident_read(s)) return 0;
+  GDI_WRITE(d);
+  uint64_t began = gdi_slow_begin(); /* fx-hltrain round 2 */
   for (int y = r.top; y < r.bottom; y++)
     for (int x = r.left; x < r.right; x++) {
       DWORD c = 0;
       if (invert || gdi_brush_pixel(d, b, x, y, &c))
-        paint(d, x, y, c, invert, 0);
+        paint(d, &written, x, y, c, invert, 0);
     }
+  gdi_slow_note(GDI_SLOW_BRUSH, began, d, &(struct gdi_slow_request){invert ? 0x55u : 0xf0u, 0, 0, r.right - r.left, r.bottom - r.top, 0, 0});
   gdi_damage(d, r);
   return 1;
 }
 int W32API FillRect(HDC h, const RECT *r, HBRUSH b) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_FILL);
   struct dc *d = gdi_dc(h);
   return d && r && gdi_fill(d, gdi_rect(d, *r), b, 0);
 }
 int W32API FrameRect(HDC h, const RECT *r, HBRUSH b) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_FILL);
   struct dc *d = gdi_dc(h);
   if (!d || !r)
     return 0;
@@ -244,21 +286,24 @@ int W32API FrameRect(HDC h, const RECT *r, HBRUSH b) {
                    0));
 }
 BOOL W32API InvertRect(HDC h, const RECT *r) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_FILL);
   struct dc *d = gdi_dc(h);
   return d && r && gdi_fill(d, gdi_rect(d, *r), 0, 1);
 }
 COLORREF W32API GetPixel(HDC h, int x, int y) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_PIXEL);
   struct dc *d = gdi_dc(h);
   POINT p = {x, y};
   if (!d || !gdi_transform(d, &p, 1, 0) || !gdi_visible(d, p.x, p.y))
     return CLR_INVALID;
-  return gdi_colorref(w32_dib_rgb(gdi_target(d), p.x, p.y));
+  if (gdi_paint.sequence) gdi_paint_raster(d,(RECT){p.x,p.y,p.x+1,p.y+1},0,0,0,0,0,0);
+  struct w32_dib *s=gdi_target(d);
+  return s ? gdi_colorref(w32_dib_rgb(s,p.x,p.y)) : CLR_INVALID;
 }
 COLORREF W32API SetPixel(HDC h, int x, int y, COLORREF c) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_PIXEL);
   struct dc *d = gdi_dc(h);
+  GDI_WRITE(d);
   if (d && d->record) { /* f5-20B metafile DC */
     int16_t v[4] = {(int16_t)(c & 0xffff), (int16_t)(c >> 16), (int16_t)y,
                     (int16_t)x};
@@ -268,9 +313,12 @@ COLORREF W32API SetPixel(HDC h, int x, int y, COLORREF c) {
   POINT p = {x, y};
   if (!d || !gdi_transform(d, &p, 1, 0) || !gdi_visible(d, p.x, p.y))
     return CLR_INVALID;
-  paint(d, p.x, p.y, c, 0, 0);
+  paint(d, &written, p.x, p.y, c, 0, 0);
   gdi_damage(d, (RECT){p.x, p.y, p.x + 1, p.y + 1});
-  return gdi_colorref(w32_dib_rgb(gdi_target(d), p.x, p.y));
+  if (!gdi_resident_flush(gdi_target_raw(d))) return CLR_INVALID;
+  if (gdi_paint.sequence) gdi_paint_raster(d,(RECT){p.x,p.y,p.x+1,p.y+1},0,0,0,0,0,0);
+  struct w32_dib *s=gdi_target(d);
+  return s ? gdi_colorref(w32_dib_rgb(s,p.x,p.y)) : CLR_INVALID;
 }
 BOOL W32API SetPixelV(HDC h, int x, int y, COLORREF c) {
   return SetPixel(h, x, y, c) != CLR_INVALID;
@@ -306,6 +354,7 @@ static int dash(unsigned style, unsigned step) {
 }
 static int stroke(struct dc *d, const POINT *points, unsigned count,
                   int close) {
+  GDI_WRITE(d);
   struct object *o = gdi_object(d->s.pen, GDI_PEN);
   struct w32_dib *s = gdi_target(d);
   if (!o || !s || count < 2 || count > 8192)
@@ -389,7 +438,7 @@ static int stroke(struct dc *d, const POINT *points, unsigned count,
   for (int yy = box.top; yy < box.bottom; yy++)
     for (int xx = box.left; xx < box.right; xx++)
       if (mask[(unsigned)(yy - box.top) * pitch + (unsigned)(xx - box.left)])
-        paint(d, xx, yy, color, 0, 1);
+        paint(d, &written, xx, yy, color, 0, 1);
   gdi_free(mask, bytes);
   gdi_damage(d, box);
   return 1;
@@ -516,7 +565,7 @@ BOOL W32API Polygon(HDC h, const POINT *p, int count) {
   return PolyPolygon(h, p, &count, 1);
 }
 BOOL W32API Rectangle(HDC h, int l, int t, int r, int b) {
-  GDI_GUARD;
+  GDI_GUARD_OP(CIUKI_W32_GDI_FILL);
   struct dc *d = gdi_dc(h);
   if (!d)
     return 0;
@@ -565,6 +614,7 @@ BOOL W32API Rectangle(HDC h, int l, int t, int r, int b) {
 }
 static int shape(HDC h, int l, int t, int r, int b, int rw, int rh) {
   struct dc *d = gdi_dc(h);
+  GDI_WRITE(d);
   if (!d)
     return 0;
   RECT q = gdi_rect(d, (RECT){l, t, r, b});
@@ -622,7 +672,7 @@ static int shape(HDC h, int l, int t, int r, int b, int rw, int rh) {
             !gdi_region_point(&o->u.region, x, y - width) ||
             !gdi_region_point(&o->u.region, x, y + width)) {
           if (dash(pen->u.pen.lopnStyle, (unsigned)(x + y)))
-            paint(d, x, y, color, 0, 1);
+            paint(d, &written, x, y, color, 0, 1);
         }
     }
   }
@@ -758,11 +808,13 @@ BOOL W32API ExtFloodFill(HDC h, int x, int y, COLORREF boundary,
                          unsigned mode) {
   GDI_GUARD;
   struct dc *d = gdi_dc(h);
+  GDI_WRITE(d);
   POINT p = {x, y};
   if (!d || mode > 1 || !gdi_transform(d, &p, 1, 0) ||
       !gdi_visible(d, p.x, p.y))
     return 0;
   struct w32_dib *s = gdi_target(d);
+  if (!s) return 0;
   DWORD color = gdi_resolve_color(d, boundary), seed = w32_dib_rgb(s, p.x, p.y);
   if ((!mode && seed == color) || (mode && seed != color))
     return 0;
@@ -785,7 +837,7 @@ BOOL W32API ExtFloodFill(HDC h, int x, int y, COLORREF boundary,
       continue;
     DWORD brush;
     if (gdi_brush_pixel(d, d->s.brush, px, py, &brush))
-      paint(d, px, py, brush, 0, 0);
+      paint(d, &written, px, py, brush, 0, 0);
     int dx[4] = {-1, 1, 0, 0}, dy[4] = {0, 0, -1, 1};
     for (unsigned k = 0; k < 4; k++) {
       int xx = px + dx[k], yy = py + dy[k];
@@ -809,6 +861,7 @@ BOOL W32API w32_gdi_draw_icon(HDC h, int x, int y, int w, int height,
   struct dc *d = gdi_dc(h);
   struct object *c = color ? gdi_object(color, GDI_BITMAP) : 0,
                 *m = mask ? gdi_object(mask, GDI_BITMAP) : 0;
+  GDI_WRITE(d);
   if (!d || (!c && !m) || (mask && (!m || m->u.bitmap.dib.bpp != 1)) ||
       w <= 0 || height <= 0 || (int64_t)x + w < -GDI_LIMIT ||
       (int64_t)x + w > GDI_LIMIT || (int64_t)y + height < -GDI_LIMIT ||
@@ -829,6 +882,7 @@ BOOL W32API w32_gdi_draw_icon(HDC h, int x, int y, int w, int height,
   }
   struct w32_dib *src = c ? &c->u.bitmap.dib : &m->u.bitmap.dib,
                  *dst = gdi_target(d);
+  if (!dst) return 0;
   RECT r = gdi_rect(d, (RECT){x, y, x + w, y + height});
   int dw = r.right - r.left, dh = r.bottom - r.top;
   if (!dw || !dh)
@@ -852,6 +906,7 @@ BOOL W32API w32_gdi_draw_icon(HDC h, int x, int y, int w, int height,
                                                                  : 0);
         w32_dib_put(dst, xx, yy,
                     (w32_dib_raw(dst, xx, yy) & a) ^ w32_dib_encode(dst, rgb));
+        gdi_write_pixel(&written,xx,yy);
       }
   gdi_damage(d, r);
   return 1;

@@ -34,10 +34,12 @@ Sources and decisions:
   (`BLASTER_Init`) installs the configured IRQ handler and resets the DSP;
   it does not configure the SB16 IRQ-select register. CiukiOS's existing
   `dosvm_sb16.c` accepts mixer 80h writes selecting IRQ 5 and mixer 81h
-  selecting DMA 1/5, but defaults to IRQ 7. A small original DOS helper
-  programs those existing registers before Duke starts, and restores IRQ 7
-  afterwards. Set BLASTER consistently in the batch. This avoids changing
-  the global VM default or adding any kernel dispatch or panic path.
+  selecting DMA 1/5, but defaulted to IRQ 7. A small original DOS helper
+  programmed those existing registers before Duke started and restored IRQ 7
+  afterwards. Since fx-sbirq5 (2026-11-29) the VM default is IRQ 5, Duke's own
+  preset, so the launcher repeats the factory selection (`DUKESB.COM 5`,
+  idempotent), sets BLASTER consistently and restores nothing
+  (docs/design/sb16-irq5.md). This avoids any kernel dispatch or panic path.
 
 Install under `\\DUKE3D` with a generated `DUKE3D.CFG`, `DUKE3D.BAT` and
 `DUKESB.COM`. Use 320x200 VGA, SB16 A220 I5 D1 H5 T6, stereo 16-bit PCM

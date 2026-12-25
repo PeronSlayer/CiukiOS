@@ -194,6 +194,16 @@ static void more_tests(unsigned family)
     T(nlc_native_link(&device)==(more_variant==2 ? NET_LINK_UNKNOWN : NET_LINK_DOWN));
     T(!nlc_native_stop(&device));T(!mapped() && !allocations && !device.driver_context);
     T(family==1 || more.acks>0);
+    if(family==0) {
+        /* QEMU's RTL8139C+ powers on with Cmd = CmdReset|RxBufEmpty (0x11), both engines off: not
+         * firmware activity. An enabled engine, legacy (RxOn/TxOn) or C+ (CpRxOn/CpTxOn), is. */
+        put(more.regs+0x37,0x11,1);put(more.regs+0xe0,0,2);T(nlc_native_idle(&device));
+        put(more.regs+0x37,0x19,1);T(!nlc_native_idle(&device));
+        put(more.regs+0x37,0x15,1);T(!nlc_native_idle(&device));
+        put(more.regs+0x37,0x01,1);put(more.regs+0xe0,2,2);T(!nlc_native_idle(&device));
+        put(more.regs+0xe0,1,2);T(!nlc_native_idle(&device));
+        put(more.regs+0xe0,0,2);T(nlc_native_idle(&device));
+    }
 }
 static void more_fault_tests(unsigned family,unsigned kind)
 {

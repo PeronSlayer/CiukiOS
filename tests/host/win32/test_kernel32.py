@@ -81,6 +81,7 @@ class Kernel32Files(unittest.TestCase):
             result=subprocess.run([program],capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             self.assertIn('PASS GetTickCount shared tick',result.stdout)
+            self.assertIn('PASS fx-safedisc round 6 GetTickCount from KUSER_SHARED_DATA',result.stdout)
 
     # fx-q3cpu round 2: the heap is Wine 10.0's heap.c; the host models the NT
     # virtual-memory services (heap_host_vm.c) and runs the production
@@ -109,6 +110,14 @@ class Kernel32Files(unittest.TestCase):
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             self.assertIn('PASS fx-q3cpu Wine 10.0 heap',result.stdout)
             print(result.stdout,end='')
+
+    def test_heap_publication_rollback(self):
+        program=self.build_heap('publication',('tests/host/win32/heap_publication_test.c',),
+            ['-O1','-g','-fsanitize=address,undefined','-fno-sanitize-recover=all',
+             '-Wl,--wrap=RtlLeaveCriticalSection'])
+        result=subprocess.run([program],capture_output=True,text=True,timeout=60)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS 64 concurrent heap destroys',result.stdout)
 
     def test_wine_heap_against_previous_heap(self):
         """fx-q3cpu: the previous heap (heap_oracle.c) as an oracle of behaviour; timing of both (heap_scale_test.c)."""
@@ -162,17 +171,24 @@ class Kernel32Files(unittest.TestCase):
             if skip:   # an unrelated function between the lock bodies, left out whole
                 i=body.index(skip[0]);j=body.index(skip[1],i);body=body[:i]+body[j:]
             (out/name).write_text(body)
-        extract('sdk/win32/opengl32/context.c','static unsigned tid(void) {','void *gl_alloc(','gl_lock.inc')
+        # fx-glfast (fast.h) added the per-thread fast-call records and their arming to the same span. The lock
+        # bodies keep them (gl_fast_revoke runs in every lock); fast_hold, fast_release and gl_fast_arm (the
+        # arming that needs a Mesa context) sit before the lock and are left out whole.
+        # fx-glcost (d594bd0ec) put opengl32's private heap (HeapCreate/HeapFree declarations, gl_heap) before
+        # gl_alloc, after gl_unlock: it is an allocator, not a lock body, so the extract ends at its comment.
+        extract('sdk/win32/opengl32/context.c','static unsigned tid(void) {',"/* fx-glcost: opengl32's own memory",'gl_lock.inc',
+                skip=('/* The calling thread\'s record, taking a free one','/* fx-q3mesa: the lock word'))
         # fx-syscolor's w32_gdi_system_brush sits between gdi_lock and gdi_unlock (it uses GDI objects).
+        # fx-hlpaint's release_gdi and release_gdi_output follow it and are part of the unlock body.
         extract('sdk/win32/gdi32/objects.c','static volatile uint32_t lock_waiters;','static void init(void) {','gdi_lock.inc',
-                skip=('BOOL W32API w32_gdi_system_brush(','void gdi_unlock(int *unused) {'))
+                skip=('BOOL W32API w32_gdi_system_brush(','static void release_gdi(void) {'))
         extract('sdk/win32/ddraw/objects.c','static volatile uint32_t lock_waiters;','void dd_resume(DWORD depth) {','dd_lock.inc')
         program=out/'lock'
         for sanitizer in ('thread','address,undefined'):
             subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-DW32_HOST_MODEL',
                 '-fsanitize='+sanitizer,'-fno-sanitize-recover=all','-I'+str(out),
                 '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
-                str(ROOT/'tests/host/win32/lock_wake_test.c'),str(ROOT/'sdk/win32/ntdll/critical.c'),
+                '-I'+str(ROOT/'sdk/win32/opengl32'),str(ROOT/'tests/host/win32/lock_wake_test.c'),str(ROOT/'sdk/win32/ntdll/critical.c'),
                 str(ROOT/'sdk/win32/services/bytes.c'),'-pthread','-o',str(program)],check=True)
             result=subprocess.run([program],capture_output=True,text=True,timeout=120,
                 env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
@@ -248,6 +264,7 @@ class Kernel32Files(unittest.TestCase):
             env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:detect_stack_use_after_return=0'))
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS file wrappers',result.stdout)
+        self.assertIn('PASS file wrappers fx-w32files items 1, 3 and 4',result.stdout)   # docs/directives/fx-w32files.md
 
     def test_offline_facade(self):
         # G26 replaces the former offline facade with a native socket bridge.
@@ -285,6 +302,49 @@ class Kernel32Files(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS profile processes writers=2 updates=200',result.stdout)
 
+    def test_win_ini_default(self):
+        """fx-safedisc round 6: C:\\WINDOWS\\WIN.INI exists as Windows 98 Setup leaves it (the sections of the
+        Windows 98 Resource Kit, chapter 31), with nothing that contradicts what CiukiOS reports live: its MCI
+        table is mci.c's, [Mail] does not claim MAPI (no MAPI32), [intl]/[Desktop]/[FontSubstitutes] and
+        [Compatibility] carry no values. The image seeds it (mutable, outside the SFC baseline) and keeps the
+        same default read-only in /System/Win32, which updates refresh and profile.c reads while it is absent."""
+        import json, re
+        data=(ROOT/'assets/win32/WIN.INI').read_bytes()
+        text=data.decode('ascii')
+        self.assertTrue(text.endswith('\r\n') and '\n' not in text.replace('\r\n',''))
+        sections,current={},None
+        for line in text.split('\r\n'):
+            if not line or line.startswith(';'):continue
+            if line.startswith('['):current=line[1:-1];sections[current]=[];continue
+            self.assertIsNotNone(current,line);sections[current].append(line)
+        self.assertEqual(list(sections),['windows','Desktop','intl','fonts','extensions','mci extensions','files','Mail',
+                                         'embedding','FontSubstitutes','Compatibility'])
+        self.assertNotIn('c-dilla', {name.lower() for name in sections})
+        self.assertEqual(sections['windows'],['load=','run=','NullPort=None'])
+        for empty in ('Desktop','intl','fonts','extensions','files','Mail','embedding','FontSubstitutes','Compatibility'):
+            self.assertEqual(sections[empty],[],empty)
+        mci=(ROOT/'sdk/win32/audio/mci.c').read_text()
+        table=mci[mci.index('} extensions[] = {'):]
+        table=table[:table.index('};')]
+        pairs=re.findall(r'\{"(\w+)", "(\w+)"\}',table)
+        self.assertGreaterEqual(len(pairs),4)
+        self.assertEqual(sections['mci extensions'],[f'{a}={b}' for a,b in pairs])
+        image=(ROOT/'scripts/build_image.py').read_text()
+        self.assertIn('"/WINDOWS/WIN.INI": ROOT / "assets/win32/WIN.INI"',image)
+        self.assertIn('"/System/Win32/WIN.INI": ROOT / "assets/win32/WIN.INI"',image)
+        sfc=re.search(r'SFC_INCLUDE = \((.*?)\) \+ tuple',image,re.S).group(1)
+        prefixes=re.findall(r'"([^"]+)"',sfc)
+        self.assertFalse(any('/windows/win.ini'.startswith(p) for p in prefixes))     # mutable, as on Windows
+        self.assertTrue(any('/system/win32/win.ini'.startswith(p) for p in prefixes))  # the default: updated
+        import importlib.util
+        spec=importlib.util.spec_from_file_location('k32_build_cd',ROOT/'scripts/build_cd.py')
+        build_cd=importlib.util.module_from_spec(spec);spec.loader.exec_module(build_cd)
+        config=json.loads((ROOT/'config/cd-components.json').read_text())
+        for path in ('/WINDOWS/WIN.INI','/System/Win32/WIN.INI'):
+            self.assertEqual(build_cd.assign(path,config['components'])['id'],'windows',path)
+            self.assertEqual(build_cd.assign(path,config['optional_components'])['id'],'windows',path)
+        self.assertIn('"C:\\\\System\\\\Win32\\\\WIN.INI"',(ROOT/'sdk/win32/kernel32/profile.c').read_text())
+
     def test_profile_parity_cases(self):
         out=ROOT/'build/host/win32/profile';out.mkdir(parents=True,exist_ok=True)
         program=out/'profile'
@@ -295,6 +355,11 @@ class Kernel32Files(unittest.TestCase):
         result=subprocess.run([program],capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS profile first-match',result.stdout)
+        # fx-hlperf3 item 2: profile buffers from the process heap, no page per call.
+        self.assertIn('PASS fx-hlperf3 profile buffers: process heap, no page mapping per call',result.stdout)
+        self.assertIn('PASS fx-safedisc round 6 profile records',result.stdout)
+        self.assertIn('PASS fx-safedisc round 6 WIN.INI default',result.stdout)
+        self.assertIn('PASS fx-safedisc round 10 C-DILLA profile defaults',result.stdout)
 
     def test_shell_save_final_close_publication_error(self):
         out=ROOT/'build/host/win32/close-save';out.mkdir(parents=True,exist_ok=True)
@@ -319,6 +384,10 @@ class Kernel32Files(unittest.TestCase):
                 self.skipTest('UBSan passed; LeakSanitizer unavailable under sandbox ptrace; leak detection remains enabled')
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             self.assertIn('PASS final-close publication:',result.stdout)
+            self.assertIn('PASS VCACHE native/Win32 delayed close errors:',result.stdout)
+            self.assertIn('PASS fx-vcachefix process end:',result.stdout)   # B6 acc-installer-cab-sfx/iexpress
+            self.assertIn('PASS fx-dosclose Win32/native:',result.stdout)   # one failed lazy write, owner-only report
+            self.assertIn('PASS fx-dosclose round 2 Win32/native:',result.stdout)   # volume survives: DeleteFile/MoveFile succeed
             print(result.stdout,end='')
 
     def test_drive_service_on_real_vfs(self):
@@ -334,14 +403,16 @@ class Kernel32Files(unittest.TestCase):
             'src/kernel/fs/fs_ro.c','src/kernel/fs/iso9660.c','tests/host/fs/fake.c','src/kernel/probes/f2_probes_files.c']
         program=out/'files'
         subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
-            '-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-Wl,--wrap=cache_reserve','-DFS_HOST','-D_POSIX_C_SOURCE=200809L','-pthread',
+            '-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-Wl,--wrap=cache_reserve','-Wl,--wrap=cache_reserve_ordered','-DFS_HOST','-D_POSIX_C_SOURCE=200809L','-pthread',
             '-I'+str(ROOT/'src/kernel/include'),'-I'+str(ROOT/'src/kernel/fs'),*[str(ROOT/s) for s in sources],'-o',str(program)],check=True,env=env)
         with tempfile.TemporaryDirectory(dir=out) as scratch:
             images=[iso_fixtures.generate({'joliet':joliet},scratch,i)['path'] for i,joliet in enumerate((False,True))]
             result=subprocess.run([program,out/'fat'/'fat32.img',out/'fat'/'fat16.img',*images],env=env,capture_output=True,text=True,timeout=60)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS kernel32 production VFS',result.stdout)
+        self.assertIn('PASS fx-tdfxfin Part 14 WriteFile/ReadFile through a trapped window',result.stdout)
         self.assertIn('PASS fx-emptydrive administrator and Standard user',result.stdout)
+        self.assertIn('PASS fx-safedisc round 5 secdrv.sys',result.stdout)
         self.assertIn('PASS fx-gap61 change notification',result.stdout)
         self.assertIn('PASS fx-scinst file-fail records',result.stdout)
         self.assertIn('PASS fx-scrun file-fail records',result.stdout)
@@ -350,6 +421,8 @@ class Kernel32Files(unittest.TestCase):
         self.assertIn('PASS fx-cxrevcd CD identity:',result.stdout)
         self.assertIn('PASS fx-q3resp sequential Win32',result.stdout)
         self.assertIn('PASS fx-q3shortcut warm Win32 read',result.stdout)
+        for item in ('item 1 access mask','item 2 SetFilePointer before the start','item 4 \\\\?\\ names'):
+            self.assertIn('PASS fx-w32files '+item,result.stdout)   # docs/directives/fx-w32files.md
         for line in result.stdout.splitlines():
             if line.startswith(('PASS fx-q3resp ', 'PASS fx-q3shortcut ')): print(line)
     def test_f7_hardware_64bit_division_helpers(self):
@@ -385,8 +458,11 @@ class Kernel32Files(unittest.TestCase):
     def test_f5_20a_kernel32_upper_entry_points(self):
         k32='sdk/win32/kernel32/'
         out=self._host('kernel32-upper',['tests/host/win32/kernel32_upper_test.c',
-            *[k32+n+'.c' for n in ('wide','paths','locale','message','upper','unsupported','console','text','time')]],
+            *[k32+n+'.c' for n in ('wide','paths','locale','message','upper','unsupported','console','text','time')],
+            'sdk/win32/ntdll/critical.c'],
             'PASS kernel32 upper checks=')
+        # fx-hlperf3 item 2: W string arguments and short results in the frame.
+        self.assertIn('PASS fx-hlperf3 W strings in the frame: profile, SearchPath and debug text map no page',out)
         for part in ('Unicode files paths profiles strings objects','SearchPath GetBinaryType ExpandEnvironmentStrings Win16 file API',
                      'NLS LCID names locale info code pages types dates times numbers','FormatMessage strings tables system inserts va_list allocation',
                      'fx-gap61 NLS enumerations dates times calendars locales code pages',
@@ -396,6 +472,39 @@ class Kernel32Files(unittest.TestCase):
         core=self._host('kernel32-core-upper',['tests/host/win32/kernel32_core_upper.c',k32+'core.c',k32+'wide.c',k32+'text.c'],
             'PASS kernel32 core f5-20A named semaphore event mapping records',extra=('-pthread',))
         self.assertIn('PASS fx-inst-engines CreateFileMapping: SEC_COMMIT/RESERVE/NOCACHE/WRITECOMBINE split off', core)
+        # fx-safedisc round 6: an ordinary process sends one protection record
+        # (answered UNTRACED) and none after it; the traced build names them.
+        self.assertIn('PASS fx-safedisc round 6 KERNEL32 protection records (untraced): one record, then none', core)
+        traced=self._host('kernel32-core-upper-traced',['tests/host/win32/kernel32_core_upper.c',k32+'core.c',k32+'wide.c',k32+'text.c'],
+            'PASS fx-safedisc round 6 KERNEL32 protection records (traced): mapping names, debug output, process, memory, context, invalid handle',
+            extra=('-pthread','-DK32_PROTECT_TRACED'))
+        self.assertIn('PASS kernel32 core f5-20A named semaphore event mapping records', traced)
+        # fx-safedisc round 7: NT-version processes get NT's OutputDebugString
+        # last error and WriteProcessMemory on their own execute pages.
+        for result in (core,traced):
+            self.assertIn('PASS fx-safedisc round 7 KERNEL32 NT version: OutputDebugString last error 2, WriteProcessMemory '
+                          'on own execute pages; Windows 98 answers kept', result)
+            # fx-safedisc round 8 (M1): the kernel writes those pages.
+            self.assertIn('PASS fx-safedisc round 8 KERNEL32 WriteProcessMemory: one kernel write, no protection query or change', result)
+
+    def test_fx_safedisc_r8_teb_thread_id(self):
+        """fx-safedisc round 8 (L4): the USER and GDI inline locks read the
+        thread id at FS:0x24 (w32/teb_thread.h); an i386 program compiles
+        w32/ntdll.h's offset asserts in target mode and runs those reads on
+        an FS-based TEB (an LDT descriptor, as i740_vendor/pe32.c)."""
+        out=ROOT/'build/host/win32/f5-20a';out.mkdir(parents=True,exist_ok=True)
+        program=out/'teb-thread'
+        subprocess.run(['clang','-m32','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+            '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
+            '-I'+str(ROOT/'apps/desktop'),'-I'+str(ROOT/'apps/libdeskui'),
+            str(ROOT/'tests/host/win32/teb_thread_test.c'),str(ROOT/'tests/host/win32/teb_thread_user32.c'),
+            '-o',str(program)],check=True)
+        result=subprocess.run([program],capture_output=True,text=True,timeout=60)
+        if result.returncode==77:
+            self.skipTest('no LDT on this host: '+result.stderr.strip())
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS fx-safedisc round 8 TEB thread id: offset 0x24 asserted, u32_self and gdi_self read '
+                      'TEB.ClientId.UniqueThread through FS',result.stdout)
 
     def test_fx_bc_w16c_thunk_connect32(self):
         """fx-bc-w16c round 2: ThunkConnect32 reaches the process's Win16
@@ -471,9 +580,29 @@ class Kernel32Files(unittest.TestCase):
 
     def test_f5_20a_ntdll_native_registry_strings(self):
         nt='sdk/win32/ntdll/'
+        dump=ROOT/'build/host/win32/f5-20a/ntdll-upcase.bin'
+        dump.unlink(missing_ok=True)
         out=self._host('ntdll-upper',['tests/host/win32/ntdll_upper_test.c',
-            *[nt+n+'.c' for n in ('native','registry','strings','path','divide')]],'PASS ntdll upper checks=',extra=('-pthread',))
+            *[nt+n+'.c' for n in ('native','sysinfo','timezone','registry','strings','path','divide','seh_try','exception','ldr_exports')]],'PASS ntdll upper checks=',extra=('-pthread',),
+            env={'CIUKI_UPCASE_DUMP':str(dump)})
+        # fx-w32user: RtlUpcaseUnicodeChar over all 65,536 units is XP's
+        # $UpCase table, MD5 as ntfs-3g libntfs-3g/unistr.c records it.
+        import hashlib
+        self.assertIn('PASS fx-w32user ntdll upcase:',out)
+        self.assertEqual(hashlib.md5(dump.read_bytes()).hexdigest(),'6fa3db2468275286210751e869d36373')
+        dump.unlink()
         self.assertIn('PASS ntdll upper NT registry paths access rights dispositions close routing',out)
+        self.assertIn('PASS XP native parameter probes before transport',out)
+        self.assertIn('PASS fx-w32user NtQueryInformationProcess classes 2 18 24 26',out)
+
+    def test_fx_safedisc_r11_process_identity(self):
+        k32='sdk/win32/kernel32/'
+        out=self._host('kernel32-identity',['tests/host/win32/kernel32_identity_test.c',
+            k32+'toolhelp.c',k32+'environment.c',k32+'text.c'],
+            'PASS fx-safedisc round 11 Toolhelp facade and process parameters:')
+        # fx-hlperf3 item 2: no page mapping per GetEnvironmentVariableA.
+        self.assertIn('PASS fx-hlperf3 GetEnvironmentVariableA: values in the stack, a long one in a buffer of its size',out)
+        print(out,end='')
 
     def test_d3d_condition_variables(self):
         out=self._host('d3d-condition',['tests/host/win32/d3d/condition.c',
@@ -481,6 +610,20 @@ class Kernel32Files(unittest.TestCase):
             'PASS D3D condition variables:',extra=('-pthread',))
         self.assertIn('PASS fx-cxstackrec condition: terminated wait and post-wake',out)
         self.assertIn('no leaked events',out)
+
+    def test_fx_hlperf2_wait_kernel_calls(self):
+        """fx-hlperf2: kernel calls per wait through the production core.c
+        (hlperf2_wait_test.c): one per non-alertable wait, as on Windows; no
+        W32_VM_ALLOC/W32_VM_FREE pair and no demand-zero fault around it (the
+        DirectSound mixer worker's pass made three calls and a fault)."""
+        out=self._host('hlperf2-wait',['tests/host/win32/hlperf2_wait_test.c','sdk/win32/kernel32/core.c',
+            'sdk/win32/kernel32/wide.c','sdk/win32/kernel32/text.c'],
+            'PASS fx-hlperf2 waits: one kernel call per non-alertable wait',extra=('-pthread',))
+        for op in ('mixer-pass(WaitForSingleObject)','WaitForSingleObjectEx(signalled)','WaitForMultipleObjects(3)',
+                   'WaitForMultipleObjectsEx(64)','SignalObjectAndWait','Sleep(2)'):
+            self.assertIn('HLPERF2 op='+op+' calls=1 waits=1 vm_alloc=0 vm_free=0 faults=0 other=0 windows_calls=1',out)
+        self.assertIn('HLPERF2 op=Sleep(0) calls=1 waits=0 vm_alloc=0 vm_free=0 faults=0 other=1 windows_calls=1',out)
+        print(out,end='')
 
     def test_f5_15c_ntdll_vsnprintf_wine_semantics(self):
         """f5-15C lead decision: ntdll!_vsnprintf/_vsnwprintf implemented with

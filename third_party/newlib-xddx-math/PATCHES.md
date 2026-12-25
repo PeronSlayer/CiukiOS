@@ -49,3 +49,84 @@ third_party/newlib-ddx-libm import and its include-rewriting views are retired;
 newlib-xddx-math is the only DDX math import and compiled library selection.
 The host oracle renames compiled definitions and references with objcopy,
 then compares the actual shared objects with the independent system libm.
+
+## pixman's compositor (fx-r300 continuation 17)
+
+Four more pristine members of the SAME retained archive supply the libm names
+pixman 0.46.4 calls (`atan2` in pixman-conical-gradient.c, `exp` in
+pixman-filter.c, `sqrtf` in pixman-combine-float.c; `sqrt`'s core e_sqrt.c
+was already imported): math/e_atan2.c, math/s_atan.c, math/e_exp.c and
+math/ef_sqrt.c (SHA256SUMS). Their IEEE cores are reached through
+`src/kernel/drivers/video/xddx/math/entries.c` (`sqrt`, `sqrtf`, `exp`,
+`atan2`, like math/pow.c and math/fmod.c; `atan` is s_atan.c's own public
+name), without the errno wrappers. No algorithm, constant or rounding policy
+changes. tests/host/xddx_libm_test.c compares the five functions with the host
+libm (sqrt and sqrtf bit-exact, the others within 4 ULP).
+
+## Native BO-library numeric services (fx-intelops Round 3 continuation)
+
+Seven more pristine members of the SAME retained archive supply complete
+binary64 parsing and decimal conversion: `newlib/libc/stdlib/{strtod.c,
+dtoa.c,mprec.c,gdtoa-gethex.c,gdtoa-hexnan.c,mprec.h,gdtoa.h}`. Original
+notices and source bytes are retained and hashed. The five complete C
+units compile once on the unified native server; no `.c` inclusion is added.
+
+`xddx/numeric_build.py` generates exact views: platform includes are replaced
+by `numeric_config.h`, quoted mprec/gdtoa includes stay, symbols are prefixed
+`xddx_num_`, and Newlib's `_REENT_ONLY` configuration selects its reentrant
+binary64 entry. The private reentrancy record stores its actual Bigint
+freelists/result/power cache for the duration of a conversion. Its C locale
+is '.', its default rounding is nearest/even, and allocations come from the
+same tracked server heap. A local allocation-failure unwind releases every
+temporary before returning ENOMEM; no process abort/panic is required.
+
+One exact source-expression adaptation replaces `(__int64_t)aadj` in
+strtod's integer-part test with `xddx_numeric_i64(aadj)`. Clang's i686
+no-x87 backend cannot lower that cast. The helper calls the existing exact
+`ciuki_sf_to_int64`, already used for the same compiler limitation in
+pixman. The subtraction and original stopping/rounding algorithm stay
+unchanged. All other arithmetic runs through the existing shared soft-float
+runtime. Original signed arithmetic is ASan checked; platform ownership and
+wrappers are ASan/UBSan checked. No source pin or math algorithm changes.
+
+`xddx/numeric.c` supplies the reentrancy/heap transport and expands dtoa's
+original mode-3 digit string into fixed decimal output. The shared native
+formatter uses it for the original Intel decoder's `%f` formats. Host tests
+compare it bit/string exactly with independent libc conversions, including
+hex input, subnormals, extreme exponents, ties, negative zero and every
+allocation failure. This does not change the kernel logger's own formatter.
+
+## The fb/mi GC layer's wide lines (fx-intelops round 3)
+
+One more pristine member of the SAME retained archive: math/e_hypot.c
+(SHA256SUMS), for `hypot` in xorg-server 1.7.7 mi/miwideline.c (miRoundCap,
+miLineArc and the wide-line joins of the fb/mi GC layer,
+third_party/xorg-server-headers/ciuki/fbmi). Its IEEE core is reached through
+`src/kernel/drivers/video/xddx/math/entries.c` (`hypot`, as `sqrt` and
+`atan2` are), without the errno wrapper w_hypot.c. No algorithm, constant or
+rounding policy changes. tests/host/xddx_libm_test.c compares it with the
+host libm.
+
+## Voodoo add-in initialization (fx-tdfxfin Part 5)
+
+`voodoo/build.py` also consumes complete private views of existing
+`e_pow.c`/`e_sqrt.c`, and pristine `s_scalbn.c`, with the existing IEEE pow entry and integer-only soft-float
+runtime. These are privately combined with the complete original Glide
+video/gamma/PLL functions in VOODOO.CKM; no generic math/runtime name escapes.
+Original upstream bytes and hashes remain unchanged. The native sanitized
+register oracle namespaces only library definitions/references, preserving
+instrumentation metadata and comparing results with the independent host
+libm. Canonical target objects retain the no-FPU/frame/symbol audits.
+
+The new sanitized consumer exposed signed negative exponent shifts in
+original `e_pow.c:315` and `e_sqrt.c:190`. C11 6.5.7 does not define those
+signed shifts. `ciuki/generate.py` verifies both pristine inputs against
+SHA256SUMS and retains their COMPLETE original bodies/notices in
+`ciuki/gen/{e_pow,e_sqrt}.c`, changing only the exponent operand to uint32_t
+before its 20-bit shift. This preserves the IEEE exponent-field bits with
+defined unsigned arithmetic; no new approximation or math algorithm.
+Generated views also normalize trailing whitespace, retaining all notices.
+Only `voodoo/build.py` consumes these views. Shared X server sources remain
+unchanged. The native production-fdlibm register oracle, including gamma 2.0
+to execute sqrt, runs with the existing address/undefined sanitizer checks;
+no sanitizer category is disabled.

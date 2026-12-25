@@ -19,5 +19,8 @@
 #define OCTANT6 (1 << (XDECREASING|YMAJOR))
 #define OCTANT7 (1 << (YMAJOR))
 #define OCTANT8 (1 << (0))
+/* mi/miline.h 54: the bias miScreenInit sets (mi/miscrinit.c 291). */
+#define DEFAULTZEROLINEBIAS (OCTANT2 | OCTANT3 | OCTANT4 | OCTANT5)
+/* The pinned mi/miscrinit.c 305-313 (ciuki/fbmi/miscrinit.c). */
 void miSetZeroLineBias(ScreenPtr pScreen, unsigned int bias);
 #endif

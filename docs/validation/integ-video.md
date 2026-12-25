@@ -57,7 +57,7 @@ items are recorded in `build/codex/integ-video-report.md`.
 ## Amendment 1: Riva 128 integration
 
 The lead approved the independent NV3 PIO transport behind DM9 in Amendment 1
-of `docs/directives/integ-video-family-integration.md`. Integrate the pinned
+of `docs/directives/integ-video-family-integration.md` (in git history). Integrate the pinned
 `wt/f2-120` implementation without changing its runtime files or weakening
 its ownership, marker, idle or saved-pixel activation proofs.
 

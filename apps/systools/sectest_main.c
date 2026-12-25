@@ -1,10 +1,16 @@
-/* sec-user-06: /Programs/sectest, the native binding of sectest_model.h.
+/* sec-user-06: /System/tests/sectest, the native binding of sectest_model.h.
  * Usage (from Start > Run, as the account under test):
- *   sectest [all] [--expect=admin|standard|guest] [--folder=NAME] [--foreign=NAME] [--keep] [--check=NAME]...
+ *   sectest [all] [--expect=admin|standard|guest] [--folder=NAME] [--foreign=NAME] [--keep] [--store] [--check=NAME]...
  *   sectest saver
  * Records go to the console, so the kernel copies each one to the serial
  * port and the boot log as "[console] sectest ...". Exit status 0 when every
  * attempted check met its expectation.
+ * --store is for a test overlay only (sec-users su-04 runs it on the QEMU
+ * run's copy-on-write overlay): as an administrator it leaves two empty
+ * folders, /Programs/Installers/Quake III Arena Demo and the shared desktop's
+ * /Documents/Desktop/Quake III Arena Demo, which every user then sees on the
+ * desktop. Never run it on an installation; the self-test boot does not
+ * launch sectest.
  * SPDX-License-Identifier: MIT */
 #include "sectest_model.h"
 #include "sectest_profile.h"
@@ -146,6 +152,34 @@ static int installer_shortcuts(void *ctx)
     if (stat("/Documents/Desktop/Quake III Arena Demo", &st)) return fail_errno();
     return scratch_file("/Documents/Desktop/Quake III Arena Demo/SECTEST.DLL");
 }
+/* fx-secusers: --store. The two folders where the kernel's policy protects
+ * an installer (src/kernel/fs/security_policy.c: /Programs is PROGRAM, so
+ * /Programs/Installers/<product> inherits it; /Documents/Desktop/Quake III
+ * Arena Demo is an anchored PROGRAM rule inside the SHARED desktop folder),
+ * named as scripts/q3a_demo.py lays out the bundled installer. An existing
+ * folder is kept; nothing else is written, and the later checks only create
+ * and remove their own file. The canonical image ships no installer since
+ * fx-cdfit (860e61dbf), so the acceptance run (sec-users su-04) creates the
+ * fixture on its copy-on-write overlay as the administrator. */
+static int folder_present(const char *path)
+{
+    if (!mkdir(path, 0755)) return 0;
+    if (errno != EEXIST) return fail_errno();
+    struct stat st;
+    if (stat(path, &st)) return fail_errno();
+    return S_ISDIR(st.st_mode) ? 0 : -ENOTDIR;
+}
+static int store(void *ctx)
+{
+    (void)ctx;
+    static const char *const folders[] = { "/Programs/Installers", "/Programs/Installers/Quake III Arena Demo",
+                                           "/Documents/Desktop", "/Documents/Desktop/Quake III Arena Demo" };
+    for (unsigned i = 0; i < sizeof(folders) / sizeof(folders[0]); i++) {
+        int e = folder_present(folders[i]);
+        if (e) return e;
+    }
+    return 0;
+}
 static int machine_registry(void *ctx)
 {
     (void)ctx;
@@ -160,17 +194,26 @@ static int machine_registry(void *ctx)
 /* The administrator check precedes any validation (syscalls_sysvc.c), so a
  * one-byte text proves the refusal without a valid performance record. */
 static int machine_setting(void *ctx) { (void)ctx; return ciuki_system_setting_set(CIUKI_SYSTEM_SETTING_PERFORMANCE, "x", 1) ? fail_errno() : 0; }
-static int raw_disk(void *ctx)
+/* fx-secfix: the raw node through the positioned read the kernel authorizes
+ * per request (sectest_model.h st_raw_disk_probe); read() is ESPIPE there. */
+static int raw_open(void *ctx, const char *path)
 {
     (void)ctx;
-    int fd = open("/dev/ata0", O_RDONLY);
-    if (fd < 0) return errno == ENOENT ? -ENODEV : fail_errno();
-    static unsigned char sector[512];
-    ssize_t n = read(fd, sector, sizeof(sector));
-    int e = n == (ssize_t)sizeof(sector) ? 0 : n < 0 ? fail_errno() : -EIO;
-    close(fd);
-    memset(sector, 0, sizeof(sector));
-    return e;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    return fd < 0 ? fail_errno() : fd;
+}
+static int raw_pread(void *ctx, int fd, void *buffer, uint32_t bytes, uint64_t offset)
+{
+    (void)ctx;
+    ssize_t n = pread(fd, buffer, bytes, (off_t)offset);
+    return n < 0 ? fail_errno() : (int)n;
+}
+static void raw_close(void *ctx, int fd) { (void)ctx; close(fd); }
+static int raw_disk(void *ctx, int role)
+{
+    (void)ctx;
+    static const struct st_raw_io io = { NULL, raw_open, raw_pread, raw_close };
+    return st_raw_disk_probe(&io, "/dev/ata0", role);
 }
 static int open_listing(const char *path)
 {
@@ -207,11 +250,11 @@ int main(int argc, char **argv)
 {
     static const struct st_ops ops = { NULL, identity, environment, own_profile, other_profile, programs, root_folder,
                                        foreign_folder, installer_store, installer_shortcuts, machine_registry,
-                                       machine_setting, raw_disk, account_store, backups, saver, line };
+                                       machine_setting, raw_disk, account_store, backups, saver, line, store };
     struct st_options o;
     int saver_only = 0;
     if (st_options_parse(argc - 1, argv + 1, &o, &saver_only)) {
-        static const char usage[] = "sectest usage: sectest [all] [--expect=admin|standard|guest] [--folder=NAME] [--foreign=NAME] [--keep] [--check=NAME] | saver"; /* l10n-ignore: sectest console diagnostics */
+        static const char usage[] = "sectest usage: sectest [all] [--expect=admin|standard|guest] [--folder=NAME] [--foreign=NAME] [--keep] [--store] [--check=NAME] | saver"; /* l10n-ignore: sectest console diagnostics */
         line(NULL, usage, sizeof(usage) - 1);
         return 2;
     }

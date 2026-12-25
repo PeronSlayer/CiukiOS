@@ -1,7 +1,7 @@
 # ddraw8b: 8-bpp DirectDraw, round 2
 
 Follows round 1 (`ddraw8`, Worms Armageddon black screen, T23 upd12f; merged as `c26b16f16`).
-Directive frame: `docs/directives/fx-hlplay.md` (generic fixes, no per-title shims). Host
+Directive frame: `docs/directives/fx-hlplay.md` (in git history) (generic fixes, no per-title shims). Host
 evidence only; no image has been built from this state yet.
 
 ## 1. Native Savage 8-bpp mode for Win32 present leases

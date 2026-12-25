@@ -161,8 +161,19 @@ int mm_pin(struct mm_pin *p)
 }
 int mm_unpin(struct mm_pin *p,uint32_t g)
 { assert(p->ticket==1 && p->generation==g && dma_pins && !dma_running); p->ticket=0; dma_pins--; return 0; }
+/* fx-kstart: lpt_init creates and starts the PnP worker. */
+static struct { const char *name; void (*fn)(void *); bool started; } fake_worker;
+static unsigned workers_created, workers_started;
+static bool fail_worker;
 struct task *task_create_kernel(const char *n,void (*f)(void *),void *a,enum task_prio p)
-{ (void)n; (void)f; (void)a; (void)p; return 0; }
+{
+    (void)a; assert(p==P_DEVICE);
+    if (fail_worker) return 0;
+    workers_created++; fake_worker.name=n; fake_worker.fn=f; fake_worker.started=false;
+    return (struct task *)&fake_worker;
+}
+void task_start(struct task *t)
+{ assert((void *)t==(void *)&fake_worker && !fake_worker.started); fake_worker.started=true; workers_started++; }
 unsigned pci_count(void) { return 0; }
 const struct pci_func *pci_get(unsigned i) { (void)i; return 0; }
 const struct resource *registry_get(unsigned i) { assert(i<nclaims); return &claims[i]; }
@@ -400,13 +411,51 @@ static void test_discovery(void)
     memcpy(fw_record.hid,"PNP0401",8);
     fw_record.resources[0]=(struct ciuki_firmware_resource){CIUKI_RESOURCE_IO,0,0x378,0x380};
     fw_record.resources[1]=(struct ciuki_firmware_resource){CIUKI_RESOURCE_IO,0,0x920,0x923};
-    fw_record.resources[2]=(struct ciuki_firmware_resource){CIUKI_RESOURCE_IRQ,0,7,8};
+    /* The inventory's IRQ descriptor flags: edge 1 | exclusive 2 | active-high 4. */
+    fw_record.resources[2]=(struct ciuki_firmware_resource){CIUKI_RESOURCE_IRQ,7,7,8};
     fw_record.resources[3]=(struct ciuki_firmware_resource){CIUKI_RESOURCE_DMA,0,1,2};
     fw_visible=true; fw_pending=2; lpt_firmware(0);
-    assert(g_ticks==2 && lpts[0].status.dma_channel==1 && lpts[0].status.capabilities==27 && !allocations);
+    assert(g_ticks==20 && lpts[0].status.dma_channel==1 && lpts[0].status.capabilities==27 && !allocations);
     before=writes; claims[lpts[0].claims[0]].state=RS_QUARANTINED;
     uint32_t g; assert(lpt_open(0,0,0,false,&g)==-ENODEV && writes==before);
     puts("PASS BDA three words/EBDA exclusion, assigned PnP upgrade, independent claims, exact PCI BAR pairs");
+}
+/* fx-kstart: the worker now runs at boot. Started by lpt_init; a level or
+ * shared IRQ form keeps the port polled without ECP DMA (it discarded the
+ * record before); a port the BIOS disabled floats and costs only the reads. */
+static void test_kstart_pnp(void)
+{
+    reset(); memset(P2V(0x408),0,6); lpt_initialized=false; workers_created=workers_started=0;
+    lpt_init();
+    assert(workers_created==1 && workers_started==1 && !strcmp(fake_worker.name,"lpt-pnp") &&
+           fake_worker.fn==lpt_firmware && fake_worker.started);
+    reset(); lpt_initialized=false; fail_worker=true; workers_created=0; lpt_init();
+    assert(!workers_created); fail_worker=false;
+    reset(); hw[0]=(struct model){.base=0x378,.high=0x778,.data=0x7a,.control=0x0c,
+        .caps=15,.depth=16,.ecr=0x15,.external=0x33};
+    fw_record=(struct ciuki_firmware_record){.state=CIUKI_FIRMWARE_ROUTING_UNQUALIFIED,.resource_count=4};
+    memcpy(fw_record.hid,"PNP0401",8);
+    fw_record.resources[0]=(struct ciuki_firmware_resource){CIUKI_RESOURCE_IO,0,0x378,0x380};
+    fw_record.resources[1]=(struct ciuki_firmware_resource){CIUKI_RESOURCE_IO,0,0x778,0x77b};
+    fw_record.resources[2]=(struct ciuki_firmware_resource){CIUKI_RESOURCE_IRQ,0,7,8}; /* level, shared, low */
+    fw_record.resources[3]=(struct ciuki_firmware_resource){CIUKI_RESOURCE_DMA,0,3,4};
+    fw_visible=true; lpt_firmware(0);
+    assert(lpts[0].present && (lpts[0].status.flags&CIUKI_LPT_READY) && lpts[0].status.base_hi==0x778);
+    assert(!(lpts[0].status.capabilities&CIUKI_LPT_CAP_DMA) && lpts[0].status.dma_channel==CIUKI_LPT_NO_DMA);
+    assert(!irq_masked[7] && !allocations);
+    /* A described port at a floating base: no write, claims released. */
+    reset(); hw[0]=(struct model){.base=0x278,.absent=true};
+    fw_record=(struct ciuki_firmware_record){.state=CIUKI_FIRMWARE_ROUTING_UNQUALIFIED,.resource_count=2};
+    memcpy(fw_record.hid,"PNP0400",8);
+    fw_record.resources[0]=(struct ciuki_firmware_resource){CIUKI_RESOURCE_IO,0,0x278,0x27b};
+    fw_record.resources[1]=(struct ciuki_firmware_resource){CIUKI_RESOURCE_IRQ,7,5,6};
+    fw_visible=true; unsigned w=writes; lpt_firmware(0);
+    assert(writes==w && !(lpts[0].status.flags&(CIUKI_LPT_READY|CIUKI_LPT_QUARANTINED)));
+    assert(!strcmp(lpts[0].reason,"Failed register probe; restored."));
+    for (unsigned i=0;i<nclaims;i++) assert(claims[i].state==RS_RELEASED);
+    /* Firmware without a parallel port record: nothing probed. */
+    reset(); fw_visible=false; unsigned r=reads; lpt_firmware(0); assert(reads==r && !lpts[0].present);
+    puts("PASS fx-kstart LPT PnP worker started; ISA and level IRQ forms; floating port released without writes");
 }
 static void test_native(void)
 {
@@ -531,7 +580,7 @@ int main(void)
 {
     security_fixture_identity(&user_process,1001,1,false,0);
     setvbuf(stdout,0,_IONBF,0);
-    test_spp(); test_modes(); test_dma(); test_discovery(); test_vga_coexistence(); test_native(); test_int17();
+    test_spp(); test_modes(); test_dma(); test_discovery(); test_kstart_pnp(); test_vga_coexistence(); test_native(); test_int17();
     printf("PASS LPT metadata=%zu VM_state=%zu native_operation=%zu bytes; no global limit increase\n",
            sizeof(lpts),sizeof(((struct dosvm *)0)->lpt),sizeof(struct lpt_operation));
     return 0;

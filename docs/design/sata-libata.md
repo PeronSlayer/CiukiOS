@@ -78,7 +78,7 @@ postdate Windows 98).
 
 | Donor operations | CiukiOS adaptation |
 | --- | --- |
-| PCI ID tables and libata port information | The closed 1998-2004 list `sata_ids`, with distinct PCI class gates for Intel IDE and AHCI; 38 match rows / 36 distinct identities. The existing eight-channel inventory limit is retained. |
+| PCI ID tables and libata port information | The 1998-2004 list `sata_ids`, with distinct PCI class gates for Intel IDE and AHCI; 38 match rows / 36 distinct identities. Per fx-isosata, the generic `01:06:01` entry follows these rows, as in Linux v6.12 `ahci_pci_tbl`. AHCI register extent uses CAP.NP and the highest PI bit under resource ownership. Lead decision 3 maps present implemented ports first, then empty implemented ports in physical order, into the existing free channels; each unassigned implemented port is logged, without rejecting the controller for its port count. |
 | `sil_port`, `sil_init_controller`, `sil_fill_sg`, `sil_bmdma_*`, `sil_host_intr`, `sil_freeze/thaw`, `sil_set_mode`, `sil_dev_config` | Exact register offsets, UDMA5 ceiling, large-block PRD length format, BMDMA2 engine control, FIFO/R_ERR/steering fixes, SError acknowledgement and mod15write model list. CiukiOS provides pinned contiguous bounce RAM. |
 | VIA `svia_configure`, `vt6420_prereset`, `svia_tf_load`, `vt6421_*` | BAR layouts, control-before-Device loading, boot-only VT6420 SCR sequence, no-op freeze acknowledgement, VT6421 PATA timing/cable tables and WD FIFO fix on the donor's SError value. |
 | NVIDIA `nv_nf2_*`, `nv_ck804_*`, `nv_host_intr`, `nv_hardreset` | SFF register transport, SATA-space enable, per-port interrupt nibbles and hotplug freeze. Occupied ports resume and use SRST; no COMRESET is issued to an occupied nForce port. The donor's default non-ADMA path is used. |
@@ -87,7 +87,7 @@ postdate Windows 98).
 | K2 `k2_sata_setup_port`, `k2_sata_tf_load`, `k2_stat_check_status`, `k2_bmdma_*` | Four-byte taskfile stride, 16-bit high/low loading, 32-bit Status reads, and bus-master start before issuing an ATA DMA command. |
 | Promise `pdc_host_init`, packet header/footer, `pdc_fill_sg`, `pdc_packet_start`, `pdc_interrupt`, reset/freeze/thaw helpers | Exact ATA packet encoding, 164-byte final-PRD workaround, sequence IDs, sequence mask acknowledgement, SATA/PATA optional port, Gen-II PHY/debug/FPDMA reset widths, hotplug and per-port hardreset ordering. The host oracle compiles the original packet helpers. |
 | Intel `ich5/6/6m_map_db`, `piix_init_pcs`, PATA timing helpers | Exact maps, reserved-map refusal, 150 ms PCS enable delay/readback, unit masks, combined PATA PIO0/UDMA timing fields and cable ceiling. Native/compatibility firmware mode is retained. |
-| `ahci_reset_controller`, command/FIS layout, start/stop engine, power-up, IRQ and hardreset operations | ICH6/6R/7 class-gated AHCI, capability/PI preservation, one command slot, 32-bit pinned command/FIS/bounce addresses, AHCI's STATUS/ERROR/CONTROL offset order, FIS reception before COMRESET and command restart, bounded readiness before signature classification, CR/FR stop proof, original interrupt masks and W1C order. |
+| `ahci_reset_controller`, `ahci_intel_pcs_quirk`, command/FIS layout, start/stop engine, power-up, IRQ and hardreset operations | ICH6/6R/7 and generic class-gated AHCI, capability/PI preservation, one command slot, 32-bit pinned command/FIS/bounce addresses, AHCI's STATUS/ERROR/CONTROL offset order, FIS reception before COMRESET and command restart, bounded readiness before signature classification, CR/FR stop proof, original interrupt masks and W1C order. For the reviewed `8086:2922` and `8086:2829` IDs only, Linux v6.12's `board_ahci_pcs_quirk` assignment enables the PI bits in the PCS_6 PCI word (`0x92`) before presence sampling. No vendor-wide quirk or SFF fallback is added. |
 | `hpt372_filter`, `hpt372n_filter` | Mask UDMA1/2/3 on bridge-capable HighPoint families. The pre-existing PATA transport selects no MWDMA. Older HPT366/370/370A keep their donor filters. |
 
 The common transport is a CiukiOS adapter, not a compiled Linux libata/SCSI
@@ -115,6 +115,31 @@ reset. The failed request is returned once; an uncertain write or flush is
 quarantined and never replayed as successful durability. A failed DMA stop
 retains all DMA pins/claims, verifies PCI bus-master/INTx revocation where
 possible, and reports failure without a new panic path.
+
+**Amendment fx-ataerr (2026-11-28).** The failed request is now handled per
+request as Linux v6.12 libata does ([ata-error-handling.md](ata-error-handling.md)):
+`execute()` records the donor interrupt handler's class, a device error
+(media, IDNF, ABRT) is revalidated after the libahci engine restart without a
+reset and fails that request only; a frozen port is reset with
+`ATA_EH_DEV_TRIES`; READ/WRITE are retried with sd's budget (writes too, so
+the sentence above about never replaying an uncertain write applies to a
+FLUSH only, which follows `ata_eh_maybe_retry_flush`); speed-down lowers the
+SATA link speed (SControl SPD), then the UDMA mode. A lost device and a
+master that cannot be stopped keep the containment above.
+
+**Correction fx-ahcieh (2026-12-16).** The
+[completion and engine audit](../validation/fx-ahcieh.md) records the Linux
+v6.12 sequences used for received taskfiles, ST-only recovery, reset readiness,
+pending IRQ retirement and deferred AHCI speed programming. Caller budgets
+end at command boundaries, as on PATA; issued native SATA I/O and EH keep
+their device deadlines. Full CR/FR stop proof remains the teardown boundary.
+
+The [fx-ahciqemu startup audit](../validation/fx-ahciqemu.md) adds the
+QEMU 11.1.4 reset/IDENTIFY register model and records the Linux v6.12
+completion rule: PxCI and error interrupts decide success; the saved PIO
+E_Status is a result, including a possible DRQ bit. It also documents AE
+verification, power/FIS sequencing, PCI mastering before receive DMA and
+the bounded per-port startup failure record.
 
 ## Integration and qualification boundary
 

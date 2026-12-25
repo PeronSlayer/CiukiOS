@@ -26,11 +26,17 @@ def validate_payloads():
     checker = lua.checker()
     files = {"/System/Win32/shell-launch": {"source": "build/apps/desktop/shell-launch",
              "sha256": desktop["files"]["shell-launch"], "elf": desktop["elf"]["shell-launch"]}}
-    for name in ("desktop", "demo", "gfxdemo", "dosbox", "files", "tasks", "ciuknote", "ciukide", "paint", "terminal", "hwreport", "resmeter", "schedtask", "sysinfo", "sysmon", "sectest", "netshare"):
+    for name in ("desktop", "dosbox", "files", "tasks", "ciuknote", "ciukide", "paint", "terminal", "hwreport", "resmeter", "schedtask", "sysinfo", "sysmon", "netshare"):
         files["/Programs/" + name] = {"source": "build/apps/desktop/" + name,
                                "sha256": desktop["files"][name], "elf": desktop["elf"][name]}
-    for name, source in (("lua", "build/apps/lua/lua"), ("hello", "build/tools/ciuki-sdk/tests/hello.elf"),
-                         ("libc_smoke", "build/tools/ciuki-sdk/tests/libc_smoke.elf")):
+    for name in ("demo", "gfxdemo", "sectest"):
+        files["/System/tests/" + name] = {"source": "build/apps/desktop/" + name,
+            "sha256": desktop["files"][name], "elf": desktop["elf"][name]}
+    source = "build/tools/ciuki-sdk/tests/libc_smoke.elf"
+    path = ROOT / source
+    files["/System/tests/libc_smoke"] = {"source": source,
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "elf": checker.inspect(path)}
+    for name, source in (("lua", "build/apps/lua/lua"),):
         path = ROOT / source
         files["/Programs/" + name] = {"source": source, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                                "elf": checker.inspect(path)}
@@ -46,6 +52,9 @@ def validate_payloads():
     registry = load("apps_registry", ROOT / "apps/registry/build_registry.py").validate_payloads()
     files[registry["image_path"]] = {"source": "build/apps/registry/registry", "sha256": registry["files"]["registry"], "elf": registry["elf"]}
     # end sec-k06
+    # fx-pointprint continuation 17: the sealed Point and Print installer broker (role CIUKI_SECURITY_ROLE_PRINT).
+    printbroker = load("apps_printbroker", ROOT / "apps/printbroker/build_printbroker.py").validate_payloads()
+    files[printbroker["image_path"]] = {"source": "build/apps/printbroker/printbroker", "sha256": printbroker["files"]["printbroker"], "elf": printbroker["elf"]}
     # sec-user-03: sealed LOGON and LOGON_UI service images.
     logon = load("apps_logon", ROOT / "apps/logon/build_logon.py").validate_payloads()
     for name, path in logon["image_paths"].items():
@@ -81,12 +90,16 @@ def main():
     # fx-voodoo12 round 4: the Voodoo Graphics/Voodoo2 GL modules and Glide
     # DLLs (build/apps/win32/voodoo, cached on their inputs; not builtins).
     load("win32_voodoo", ROOT / "scripts/win32/voodoo.py").build()
+    # fx-gpuhist round 18: the Gallium family modules (softpipe, svga, i915, nv30) and the Riva 128
+    # module opengl32 loads by name (build/apps/win32/glmodules, cached on their inputs).
+    load("win32_glmodules", ROOT / "scripts/win32/glmodules.py").build()
     load("apps_w32srv_build", ROOT / "apps/w32srv/build_w32srv.py").build()
     load("apps_netsurf_build", ROOT / "sdk/netsurf/build.py").build()
     load("apps_accounts_build", ROOT / "apps/accounts/build_accounts.py").build()
     # sec-k06
     load("apps_registry_build", ROOT / "apps/registry/build_registry.py").build()
     # end sec-k06
+    load("apps_printbroker_build", ROOT / "apps/printbroker/build_printbroker.py").build()   # fx-pointprint continuation 17
     load("apps_logon_build", ROOT / "apps/logon/build_logon.py").build()   # sec-user-03 (after the desktop: libdeskui)
     load("apps_sshd_build", ROOT / "apps/sshd/build_sshd.py").build()   # fx-ota ssh
     (ROOT / "build/apps/manifest.json").write_text(json.dumps(validate_payloads(), indent=2, sort_keys=True) + "\n")

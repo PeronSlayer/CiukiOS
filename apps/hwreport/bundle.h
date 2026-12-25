@@ -211,6 +211,11 @@ struct hr_bundle_plan {
 };
 /* Texts the caller generated (already formatted; filtered again here). */
 struct hr_bundle_extra { const char *zip_name, *text; size_t length; int error; };
+/* step's item argument after the input files; item == items remains Rescue's
+ * USB-copy progress. These are private callbacks, not SDK/ABI records. */
+#define HR_PROGRESS_FINALISING UINT32_MAX
+#define HR_PROGRESS_SYNCING (UINT32_MAX-1u)
+#define HR_PROGRESS_PUBLISHING (UINT32_MAX-2u)
 struct hr_bundle_progress {
     void *ctx;
     void (*step)(void *, unsigned item, unsigned items, uint64_t done, uint64_t total);

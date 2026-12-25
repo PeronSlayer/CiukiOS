@@ -7,6 +7,18 @@
 
 void ciuki_text_audit(const char *, const char *, size_t, int, int, int, int, int, int, int, int);
 void ciuki_layout_audit(const struct du_widget *, unsigned, struct du_rect);
+/* The shim (fit/clang) links this file into every instrumented harness, also one without the toolkit:
+ * l10n.test_apps' Files transfer report (fx-isofollow 418b7d720) links apps/files/model.c only. Only the
+ * toolkit (widgets.c, dialog.c) and the cpui_review.h harnesses, which link it, call ciuki_layout_audit,
+ * so its toolkit references are weak: unresolved only in a binary that never runs the audit. */
+#pragma weak desk_theme
+#pragma weak desk_font_line
+#pragma weak du_label_width
+#pragma weak du_list_body
+#pragma weak du_list_cell
+#pragma weak du_list_text_width
+#pragma weak du_text_width
+#pragma weak du_text_wrap
 
 static int contains(struct du_rect a, struct du_rect b)
 { return b.x >= a.x && b.y >= a.y && b.x+b.w <= a.x+a.w && b.y+b.h <= a.y+a.h; }
@@ -70,8 +82,13 @@ void ciuki_layout_audit(const struct du_widget *widgets, unsigned count, struct 
                  * Windows 98's Explorer: longer data is ellipsized and the user resizes or auto-fits the column;
                  * its headings must fit. Other lists keep fitting their data. */
                 int need=w->item_shown ? (w->columns[c].title ? du_text_width(w->columns[c].title) : 0) : du_list_text_width(w,c);
-                int shown=edge-x-(c ? 10 : 26);
-                if (have>shown)have=shown;
+                /* fx-u13integ2 / fx-u13uismall: scrollable Details columns
+                 * fit their logical width; the viewport intentionally clips
+                 * them until scrolled. Non-scrolling lists must still fit. */
+                if (!(w->list_options&DU_LIST_SCROLL_COLUMNS)) {
+                    int shown=edge-x-(c ? 10 : 26);
+                    if (have>shown)have=shown;
+                }
                 if(need>have)issue("layout:column",w,(int)c,need,have);
                 x+=w->columns[c].width;
             }

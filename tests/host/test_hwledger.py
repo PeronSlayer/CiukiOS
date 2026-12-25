@@ -167,6 +167,8 @@ class LedgerTests(unittest.TestCase):
         for name in ("opengl", "direct3d"):
             func = pcx["functions"][name]
             self.assertEqual(func["tier"], "runtime")
+            # UMA backing and whole accelerated DDX admission remain open
+            # in fx-nvops, including the bridge's resolved family.
             self.assertEqual(fams[func["runtime_families"]["NV1x-NV2x"]]["functions"][name]["tier"], "partial")
             self.assertEqual(fams[func["runtime_families"]["NV3x-NV4x"]]["functions"][name]["tier"],
                              "partial")

@@ -993,9 +993,23 @@ static void test_w32r4(void) {
   CHECK(!FlashWindowEx(&fi) && GetLastError() == 87);
   fi.cbSize = sizeof(fi);
   CHECK(!FlashWindowEx(&fi)); /* not flashing before */
-  CHECK(FlashWindowEx(&fi));  /* flashing now */
+  const struct ciuki_message *flashed=last_sent(DESK_V3_FLASH);
+  CHECK(flashed && flashed->length==DESK_V3_HEADER+12 &&
+        desk_get32(flashed->data+16)==fi.dwFlags && desk_get32(flashed->data+20)==3 &&
+        desk_get32(flashed->data+24)==200);
+  CHECK(!FlashWindowEx(&fi)); /* tray-only leaves the caption inactive */
   fi.dwFlags = 0;             /* FLASHW_STOP */
-  FlashWindowEx(&fi);
+  flash_fixture_previous=1;
+  CHECK(FlashWindowEx(&fi)); /* a positive state reply is success, not ERROR_INVALID_PARAMETER */
+  flash_fixture_previous=0;
+  fi.dwFlags=2|12; fi.uCount=0; fi.dwTimeout=0;
+  CHECK(!FlashWindowEx(&fi));
+  flashed=last_sent(DESK_V3_FLASH);
+  CHECK(flashed && desk_get32(flashed->data+16)==14 && !desk_get32(flashed->data+20) && !desk_get32(flashed->data+24));
+  fi.dwFlags=0; fi.uCount=3; fi.dwTimeout=200; CHECK(!FlashWindowEx(&fi));
+  fi.dwFlags=0x100;
+  CHECK(!FlashWindowEx(&fi) && GetLastError()==87);
+  fi.dwFlags=0;
   CHECK(fi.cbSize == sizeof(fi) && fi.hwnd == bare && fi.uCount == 3 && fi.dwTimeout == 200);
   CHECK(DestroyWindow(bare));
   CHECK(!FlashWindowEx(&fi) && GetLastError() == 87);

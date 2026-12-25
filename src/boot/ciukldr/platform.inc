@@ -26,7 +26,6 @@ cpu_minimum:
     ; Diagnostics stay outside frozen ciuki_boot_info v1 reserved fields.
     mov di, cpu_signature_text
     call cpu_hex
-    mov eax, [cpu_signature]
     mov ebx, eax
     shr ebx, 8
     and ebx, 15
@@ -82,8 +81,10 @@ cpu_hex:
     loop .digit
     popad
     ret
-cpu_signature dd 0
-cpu_features dd 0
+; CPUID writes these before reading them. The early diagnostic finishes
+; before hardware-profile parsing and video selection reuse this scratch.
+cpu_signature equ hw_line
+cpu_features equ hw_line+4
 cpu_hex_digits db '0123456789abcdef'
 cpu_diagnostic db 'L:CPU signature='
 cpu_signature_text db '00000000 family='

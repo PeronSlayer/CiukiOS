@@ -12,10 +12,20 @@
 #define NE_IRQS 0x1fu
 static bool ne_match(const struct pci_func *p)
 { return p->vendor == 0x10ec && p->device == 0x8029 && p->class_code == 2 && p->subclass == 0; }
+/* A DP8390 stops only on STP; STA=0 alone does not stop it (Linux lib8390 leaves a running chip at
+ * CR = 0x20). Neither STA nor STP is idle only in the reset state: ISR.RST is set when the NIC
+ * enters the reset state and cleared when it is started (DP8390D). QEMU's NE2000 powers on with
+ * CR = 0x00 and ISR = RST (QEMU v11.1.4 hw/net/ne2000.c, ne2000_reset never sets s->cmd).
+ * RST with OVW is an overflowed running chip. Reading the page-0 ISR acknowledges nothing. */
 static bool ne_idle(struct netif *d)
 {
     unsigned cr = net_read(d, 0, 1);
-    return cr != 0xff && (cr & 1) && !(cr & 4) && !(cr & 0xc0);
+    if (cr == 0xff || (cr & 0xc4)) return false;   /* TXP, or a page other than 0 */
+    if (cr & 1) return true;                        /* STP */
+    if (cr & 2) return false;                       /* STA without STP: running */
+    /* RST is also set on a receive-ring overflow (with OVW, 0x10) of a running chip. */
+    unsigned isr = net_read(d, 7, 1);
+    return isr != 0xff && (isr & 0x90) == 0x80;
 }
 static unsigned ne_control(struct netif *d) { return d->running ? 0x22 : 0x21; }
 static void ne_irq_enable(struct netif *d, bool enable) { net_write(d, 0x0f, enable ? NE_IRQS : 0, 1); }

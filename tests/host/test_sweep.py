@@ -79,13 +79,13 @@ class SweepTests(unittest.TestCase):
                 directory = root/'build/test-runs/sweep-smoke'/selected['_run_id']/('boot-'+str(selected['_sweep_boot']))
                 directory.mkdir(parents=True)
                 return {'outcome':'pass','reason':'observed',**sequence[len(seen)-1]}, directory
-            with patch.object(runner, '_run_boot', side_effect=boot), patch.object(runner.subprocess, 'run'), \
+            with patch.object(runner, '_run_boot', side_effect=boot), patch.object(runner.lifetime, 'run'), \
                  patch.object(runner.secrets, 'token_hex', return_value='12345678'):
                 result, _ = runner.run_sweep(root,'sweep-smoke',case,{},image,'qemu','bios',host)
             self.assertEqual(result['outcome'], 'pass');self.assertEqual(len(result['sweep_boots']),3)
             self.assertEqual(len(set(seen)),1);self.assertEqual(image.read_bytes(),b'canonical')
             seen.clear();sequence=[{'sweep_continue':True,'observed':[{'event':'SWEEP'}]}]*2
-            with patch.object(runner, '_run_boot', side_effect=boot), patch.object(runner.subprocess, 'run'), \
+            with patch.object(runner, '_run_boot', side_effect=boot), patch.object(runner.lifetime, 'run'), \
                  patch.object(runner.secrets, 'token_hex', return_value='87654321'):
                 result, _ = runner.run_sweep(root,'sweep-smoke',{**case,'max_boots':2},{},image,'qemu','bios',host)
             self.assertEqual(result['outcome'],'fail');self.assertIn('bounded',result['reason'])
@@ -98,7 +98,7 @@ class SweepTests(unittest.TestCase):
             host=type('Host',(),{'preflight':lambda self,path:None})()
             first={'outcome':'pass','sweep_continue':True,'observed':[{'event':'SWEEP'}]}
             with patch.object(runner,'_run_boot',side_effect=[(first,root/'first'),OSError(19,'No such device')]), \
-                 patch.object(runner.subprocess,'run'):
+                 patch.object(runner.lifetime,'run'):
                 result,directory=runner.run_sweep(root,'sweep-smoke',case,{},image,'qemu','bios',host)
             self.assertEqual(result['outcome'],'fail')
             self.assertEqual(result['sweep_boot'],2)

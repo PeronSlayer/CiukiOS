@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: MIT
  * fx-i915 round 2: <pthread.h> for libdrm 2.4.33 libdrm_intel, which
- * serialises its buffer manager with one pthread mutex. The CiukiOS PE
- * (opengl32.dll) profile builds the whole Mesa 7.11.2 core without
- * PTHREADS (sdk/mesa/build.py), so GL calls of one process are already
- * serialised by the caller there and the mutex is bookkeeping; every other
- * profile uses the C library's pthreads. */
+ * serialises its buffer manager with one pthread mutex. In the CiukiOS PE
+ * (opengl32.dll) profile GL calls of one process are already serialised by
+ * the caller and the mutex is bookkeeping; every other profile uses the C
+ * library's pthreads. fx-glfast: the PE profile now builds Mesa with
+ * PTHREADS on sdk/mesa/compat-pe/threads/pthread.h, which is found before
+ * this file there and defines the mutex the same way. */
 #ifndef CM_I915_PTHREAD_H
 #define CM_I915_PTHREAD_H
 #if defined(CIUKI_MESA_PE)

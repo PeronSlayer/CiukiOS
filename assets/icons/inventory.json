@@ -930,6 +930,18 @@
     "status": "retained"
   },
   {
+    "icon": "media-flash",
+    "label": "PC Card (PCMCIA)",
+    "object": "applet:pccard",
+    "previous": "media-flash",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
     "icon": "utilities-system-monitor",
     "label": "Performance",
     "object": "applet:performance",
@@ -1052,6 +1064,18 @@
     "label": "Desktop Themes",
     "object": "applet:themes",
     "previous": "preferences-desktop-theme",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "system-software-update",
+    "label": "CiukiOS Update",
+    "object": "applet:update",
+    "previous": "system-software-update",
     "previous_derived_sizes": [
       48
     ],
@@ -1751,6 +1775,17 @@
     "status": "retained"
   },
   {
+    "icon": "media-flash",
+    "object": "apps/desktop/settings_catalog.h:media-flash",
+    "previous": "media-flash",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
     "icon": "network-transmit-receive",
     "object": "apps/desktop/settings_catalog.h:network-transmit-receive",
     "previous": "network-transmit-receive",
@@ -1908,6 +1943,17 @@
     "icon": "system-installer",
     "object": "apps/desktop/settings_catalog.h:system-installer",
     "previous": "system-installer",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "system-software-update",
+    "object": "apps/desktop/settings_catalog.h:system-software-update",
+    "previous": "system-software-update",
     "previous_derived_sizes": [
       48
     ],
@@ -2311,6 +2357,17 @@
     "status": "retained"
   },
   {
+    "icon": "edit-clear",
+    "object": "apps/desktop/shell.c:edit-clear",
+    "previous": "edit-clear",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
     "icon": "edit-copy",
     "object": "apps/desktop/shell.c:edit-copy",
     "previous": "edit-copy",
@@ -2380,17 +2437,6 @@
     "icon": "emblem-symbolic-link",
     "object": "apps/desktop/shell.c:emblem-symbolic-link",
     "previous": "emblem-symbolic-link",
-    "previous_derived_sizes": [
-      48
-    ],
-    "previous_missing_runtime_sizes": [],
-    "source": "apps/desktop/shell.c",
-    "status": "retained"
-  },
-  {
-    "icon": "face-wink",
-    "object": "apps/desktop/shell.c:face-wink",
-    "previous": "face-wink",
     "previous_derived_sizes": [
       48
     ],
@@ -2530,6 +2576,17 @@
     "icon": "internet-web-browser",
     "object": "apps/desktop/shell.c:internet-web-browser",
     "previous": "internet-web-browser",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "media-flash",
+    "object": "apps/desktop/shell.c:media-flash",
+    "previous": "media-flash",
     "previous_derived_sizes": [
       48
     ],
@@ -2695,6 +2752,17 @@
     "icon": "process-stop",
     "object": "apps/desktop/shell.c:process-stop",
     "previous": "process-stop",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "software-update-available",
+    "object": "apps/desktop/shell.c:software-update-available",
+    "previous": "software-update-available",
     "previous_derived_sizes": [
       48
     ],
@@ -4071,6 +4139,17 @@
     "icon": "network-wired",
     "object": "device:network",
     "previous": "network-wired",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "retained"
+  },
+  {
+    "icon": "media-flash",
+    "object": "device:pccard",
+    "previous": "media-flash",
     "previous_derived_sizes": [
       48
     ],
@@ -5997,6 +6076,17 @@
     "status": "replaced stand-in"
   },
   {
+    "icon": "document-save-as",
+    "object": "tool:collect-logs",
+    "previous": "document-save-as",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "retained"
+  },
+  {
     "icon": "tango-drive-converter",
     "object": "tool:convert",
     "previous": "system-file-manager",
@@ -6319,6 +6409,17 @@
     "icon": "media-optical",
     "object": "type:.cue",
     "previous": "media-optical",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "retained"
+  },
+  {
+    "icon": "system-software-update",
+    "object": "type:.cup",
+    "previous": "system-software-update",
     "previous_derived_sizes": [
       48
     ],

@@ -95,8 +95,9 @@ Delayed CF_BITMAP retains its advertised format while rendering a DIB.
 Native producers receive RENDER/RENDERALL/DESTROY callbacks; normal window
 close renders promises before sending CLOSE while its channel remains live,
 with rendered
-PUT allowed while the requester owns the open lock. Registered names use
-the repository's Unicode case-fold table, shared with the registry.
+PUT allowed while the requester owns the open lock. Registered names are
+atoms and compare as the registry's names do (fx-regcase: one UTF-16 unit at a
+time after the Windows XP uppercase table, `sdk/libreg/upcase.h`).
 
 Full-screen DOS Print Screen publishes the visible BIOS text page as
 CF_OEMTEXT; graphics modes leave the clipboard unchanged (Amendment 1's
@@ -140,7 +141,24 @@ DISPLAY_REPLY plus DISPLAY_EVENT for bounded owner-display viewer messages. Payl
 encoded bytes, not C-structure layouts. Data use bounded XRGB8888
 surfaces; `desk_clip_dims` computes their geometry.
 
-A delayed GET sends RENDER to the owner and has a two-second deadline.
+A delayed GET sends RENDER to the owner and has a deadline (two seconds until fx-explorerperf round 5, now 30 s).
+fx-explorerperf round 4 (lead decision: a reader of a delayed format waits for its owner, as GetClipboardData with
+WM_RENDERFORMAT and IDataObject::GetData do): an owner that renders asynchronously answers RENDER with a PUT flagged
+`DESK_CLIP_RENDERING` (no bytes, no OPEN). Its GETs then wait with no deadline; the desktop tells each reader once with
+the event `DESK_CLIP_WAIT` (the GET's serial), on which the reader's runtime lifts its own 3 s reply limit (libdeskui,
+Win32 USER, the DOS window, NetSurf). The RENDERED data answers them; a zero-byte RENDERED answer to such a format
+declines it (the format is removed: -ENOENT); the owner's end drops it (-ENOENT). Files' promised CF_HDROP (a copy out
+of a compressed folder) is the user; see `docs/design/files-explorer-performance.md`, round 4.
+fx-explorerperf round 5 (lead decision 2: follow Windows): the deadline of an owner that does not answer RENDER is
+Windows' 30 s ("Thirty seconds is the longest the clipboard manager will wait for the clipboard data to be rendered",
+Raymond Chen, The Old New Thing, 2022-06-09): `DESK_CLIP_RENDER_NS`, no longer two seconds. Requesters keep a 3 s
+reply limit (`DESK_CLIP_REPLY_NS`) for what the desktop answers at once and wait `DESK_CLIP_GET_REPLY_NS` (33 s) for a
+GET or DISPLAY. A runtime whose owner returns without rendering declines at once with a zero-byte RENDERED PUT
+(libdeskui `du_clip_event` after the producer; Win32 USER after WM_RENDERFORMAT without SetClipboardData), as
+GetClipboardData returns NULL then; a declined format is removed (Windows keeps it listed and asks again on the next
+GetClipboardData). A native program blocked in a clipboard call answers the messages sent to it meanwhile (a RENDER
+through its producer, PING, DESTROY), as a thread blocked in SendMessage does, and queues posted ones up to Windows'
+10,000 per queue (PostMessage), coalescing pointer motion; beyond that a message is dropped, never failing the call.
 Text conversion can request the promised source first, then a promised
 CF_LOCALE, within that same deadline; conversion never reads an unrendered
 locale block. Native self-reads render their promised text/bitmap source
@@ -253,8 +271,8 @@ retaining a surface descriptor after a send attempt.
   Handles do not cross process boundaries. The desktop authenticates the
   answering owner and assigns a distinct request nonce, preventing late
   replies from matching a reused client slot.
-- Registered names remain bounded to 127 UTF-8 bytes. Case comparison uses
-  the existing Unicode full-fold table, without normalization. ANSI/OEM
+- Registered names remain bounded to 127 UTF-8 bytes. Case comparison is
+  the registry's (fx-regcase, `sdk/libreg/upcase.h`), without normalization. ANSI/OEM
   families beyond 1252/437/850 and RLE DIB decoding remain outside G5b.
 - DOS selection and full-screen text capture use BIOS geometry, rather than
   arbitrary custom CRTC text layouts. G17 supplies the DOS toolbar and

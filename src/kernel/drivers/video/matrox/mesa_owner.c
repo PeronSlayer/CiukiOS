@@ -339,17 +339,26 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     *info=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=2,.chipset=c.chipset,.generation=s->generation,
         .width=c.width,.height=c.height,.color_bits=c.color_bits,.depth_bits=c.depth_bits,.heap_first=c.heap_first,.heap_bytes=c.heap_bytes,
         .front=c.front,.back=c.back,.depth=c.depth,.color_pitch=c.color_pitch,.depth_pitch=c.depth_pitch,.texture=c.texture,.texture_bytes=c.texture_bytes,
-        .aperture_pitch=8192};
+        .aperture_pitch=8192,
+        /* fx-d3d89 round 3 (abi.h CIUKI_DRM_INFO_PRESENT_PLANE): present_plane serves PRESENT_PLANE. */
+        .flags=CIUKI_DRM_INFO_PRESENT_PLANE};
     *out=NULL;if(a->kind==CIUKI_DRM_QUERY) return 0;
-    struct mga_client *m=s->host.alloc(s->host.ctx,sizeof(*m));if(!m) return -ENOMEM;
+    int e=s->backend->reserve ? s->backend->reserve(d) : 0;
+    if(e) return e;
+    struct mga_client *m=s->host.alloc(s->host.ctx,sizeof(*m));
+    if(!m) { if(s->backend->unreserve) s->backend->unreserve(d);return -ENOMEM; }
     memset(m,0,sizeof(*m));m->service=s;m->device=d;m->config=c;
-    if(s->ram_bytes>R3D_RAM_LIMIT-DMA_BYTES) { s->host.free(s->host.ctx,m);return -ENOMEM; }
+    if(s->ram_bytes>R3D_RAM_LIMIT-DMA_BYTES) {
+        s->host.free(s->host.ctx,m);if(s->backend->unreserve) s->backend->unreserve(d);return -ENOMEM;
+    }
     m->physical=pmm_alloc_contig(DMA_PAGES);
-    if(!m->physical) { s->host.free(s->host.ctx,m);return -ENOMEM; }
+    if(!m->physical) {
+        s->host.free(s->host.ctx,m);if(s->backend->unreserve) s->backend->unreserve(d);return -ENOMEM;
+    }
     mm_claim(m->physical,DMA_PAGES,MM_DMA);s->ram_bytes+=DMA_BYTES;
     m->pin=(struct mm_pin){.generation=s->generation,.first_pfn=m->physical/4096,.pages=DMA_PAGES,
         .address_mask=UINT32_MAX,.alignment=256,.direction=MM_PIN_TO_DEVICE};
-    int e=mm_pin?mm_pin(&m->pin):0;
+    e=mm_pin?mm_pin(&m->pin):0;
     m->config.warp_bus=m->physical;m->config.vertex_bus=m->physical+BUFFERS_OFFSET;m->config.primary_bus=m->physical+RING_OFFSET;
     if(!e) {
         /* fx-legacydrm round 6 (L.12.2): the retained primary DMA over the
@@ -375,7 +384,11 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
         }
     }
     if(!e) e=matrox3d_mesa_guards(d,&c,true,false);
-    if(e) { if(m->attached) device_put();mga_mesa_destroy(m->module);mga_ring_destroy(m->ring);free_dma(m);s->host.free(s->host.ctx,m);return e; }
+    if(e) {
+        if(m->attached) device_put();mga_mesa_destroy(m->module);mga_ring_destroy(m->ring);
+        free_dma(m);s->host.free(s->host.ctx,m);
+        if(s->backend->unreserve) s->backend->unreserve(d);return e;
+    }
     *out=m;return 0;
 }
 static int close_device(void *p) {
@@ -391,7 +404,9 @@ static int close_device(void *p) {
     if(e) return e;
     mga_mesa_destroy(m->module);mga_ring_destroy(m->ring);
     if(m->attached) device_put();
-    free_dma(m);m->service->host.free(m->service->host.ctx,m);return 0;
+    struct render3d_service *s=m->service;struct matrox3d_device *d=m->device;
+    free_dma(m);s->host.free(s->host.ctx,m);
+    if(s->backend->unreserve) s->backend->unreserve(d);return 0;
 }
 static int control(void *p,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes) {
     struct mga_client *m=p;if(a->format || a->sequence_lo || a->sequence_hi) return -EINVAL;
@@ -429,6 +444,31 @@ static int present_plane(void *p,const struct fb_device *fb,uint32_t plane) {
     if(plane==CIUKI_DRM_BACK) { source.front=m->config.back;source.back=m->config.front; }
     return e?e:matrox3d_mesa_present(m->device,&source,fb);
 }
+/* fx-gpuhist round 24 (lead decision 4): PRESENT_WINDOW of a window
+ * drawable's client (drm.c drm_present_window, boxes placed and clipped by
+ * core/display_drawable.c): as present_plane, the retained ring given back
+ * first (drained, its idle proof, the 2D owner's state: nothing queued
+ * writes the scanout after the copy), the guards proven, then one BITBLT per
+ * visible box of the named plane (matrox3d_mesa_present_rects, Linux v6.1
+ * mga_state.c mga_dma_dispatch_swap per cliprect). No box: the ring's
+ * release and the engine's idle proof alone (the desktop's finish). The
+ * copy is synchronous, so R3D_WINDOW_RELEASE/ASYNC/REPAINT need nothing
+ * else (FRONT is intact). A refused box set, plane or screen touched
+ * nothing; an engine failure is the owner's fault (matrox3d.c fault), as
+ * for present. */
+static int present_window(void *p,const struct fb_device *fb,uint32_t plane,const struct render3d_window *w) {
+    struct mga_client *m=p;
+    if(plane!=CIUKI_DRM_FRONT && plane!=CIUKI_DRM_BACK) return -EINVAL;
+    if(!fb || drm_window_boxes_check(w,fb,m->config.width,m->config.height)) return -EINVAL;
+    if(fb->generation!=m->device->generation || (fb->bpp!=m->config.color_bits && !matrox3d_mesa_convert_mode(&m->config,fb))) return -EACCES;
+    int e=ring_drop(m);if(e) return e;
+    if(m->master) return -EBUSY;
+    e=matrox3d_mesa_guards(m->device,&m->config,false,false);
+    if(e) return e;
+    uint32_t rect[R3D_WINDOW_BOXES][6];
+    unsigned count=drm_window_rects(w,rect);
+    return matrox3d_mesa_present_rects(m->device,&m->config,fb,plane==CIUKI_DRM_BACK?m->config.back:m->config.front,rect,count);
+}
 /* fx-legacydrm: DRM_IOCTL_WAIT_VBLANK on the device's installed interrupt,
  * in the calling thread without the reservation (Linux DRM_UNLOCKED). */
 static int wait_vblank(void *p,struct ciuki_drm_wait_vblank *w) {
@@ -440,4 +480,4 @@ static int wait_vblank(void *p,struct ciuki_drm_wait_vblank *w) {
     return e;
 }
 const struct drm_driver matrox_mesa_drm_driver={.id=2,.open=open_device,.close=close_device,.control=control,.transfer=transfer,.present=present,.present_plane=present_plane,
-    .control_out=mga_mesa_reply_bytes,.wait_vblank=wait_vblank,.poll=poll};
+    .present_window=present_window /* fx-gpuhist round 24 */,.control_out=mga_mesa_reply_bytes,.wait_vblank=wait_vblank,.poll=poll};

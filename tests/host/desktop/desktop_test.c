@@ -1,3 +1,4 @@
+#include "test_program.h"
 /* SPDX-License-Identifier: MIT */
 #include "fake.h"
 #include "../../../apps/libdeskui/deskui.h"
@@ -319,13 +320,16 @@ static void test_resize_protocol(void)
     resize_create(&m,9);assert(desk_parse(&m,1,&s,&p) && p.min_width==200 && p.step_height==8);
     assert(!desk_parse(&m,0,&s,&p));
     for(unsigned k=0;k<7;k++) {
-        bad=m;desk_put32(bad.data+20+k*4,k==0?2:0);assert(!desk_parse(&bad,1,&s,&p));
+        bad=m;desk_put32(bad.data+20+k*4,k==0?4:0);assert(!desk_parse(&bad,1,&s,&p));
     }
     bad=m;desk_put32(bad.data+28,241);assert(!desk_parse(&bad,1,&s,&p));
     bad=m;desk_put32(bad.data+32,2049);assert(!desk_parse(&bad,1,&s,&p));
     bad=m;desk_put32(bad.data+40,7);assert(!desk_parse(&bad,1,&s,&p));
     for(unsigned n=0;n<28;n++) m.data[20+n]=0;
     assert(desk_parse(&m,1,&s,&p)); /* v2.1 fixed windows */
+    desk_put32(m.data+20,DESK_CREATE_FIRST_PAINT);
+    assert(desk_parse(&m,1,&s,&p) && p.flags==DESK_CREATE_FIRST_PAINT);
+    desk_put32(m.data+24,1); assert(!desk_parse(&m,1,&s,&p)); /* no resize constraints for fixed windows */
     for(unsigned op=DESK_CREATE_WINDOW;op<=DESK_CONFIGURE;op++) {
         if(op!=DESK_CREATE_WINDOW && op!=DESK_DAMAGE && op!=DESK_CONFIGURE) continue;
         int client=op!=DESK_CONFIGURE;
@@ -346,8 +350,15 @@ static void test_resize_protocol(void)
         bad=m;bad.fd_count=client?0:1;assert(!desk_parse(&bad,client,&s,&p));
         bad=m;bad.data[255]=1;assert(!desk_parse(&bad,client,&s,&p));
     }
-    desk_put32(m.data+16,2);assert(!desk_parse(&m,0,NULL,&p));
+    /* fx-resize: flag 2 is DESK_CONFIGURE_MAXIMIZED (a proposal while maximised); it never goes with COMMITTED, and
+     * other bits stay invalid. */
+    desk_put32(m.data+16,4);assert(!desk_parse(&m,0,NULL,&p));
+    desk_put32(m.data+16,DESK_CONFIGURE_COMMITTED|DESK_CONFIGURE_MAXIMIZED);assert(!desk_parse(&m,0,NULL,&p));
+    desk_put32(m.data+16,DESK_CONFIGURE_MAXIMIZED);assert(desk_parse(&m,0,NULL,&p)&&p.flags==DESK_CONFIGURE_MAXIMIZED);
     desk_put32(m.data+12,0);desk_put32(m.data+16,0);assert(!desk_parse(&m,0,NULL,&p));
+    desk_put32(m.data+16,DESK_CONFIGURE_COMMITTED|DESK_CONFIGURE_FIRST_PAINT);
+    assert(desk_parse(&m,0,NULL,&p));
+    desk_put32(m.data+12,1); assert(!desk_parse(&m,0,NULL,&p)); /* initial surface only */
     desk_put32(m.data+16,DESK_CONFIGURE_COMMITTED);assert(desk_parse(&m,0,NULL,&p));
     request(&m,DESK_DAMAGE,24);m.data[0]=2;m.data[2]=1;
     assert(desk_parse(&m,1,&s,&p));m.fd_count=1;m.fds[0]=9;assert(!desk_parse(&m,1,&s,&p));
@@ -459,6 +470,11 @@ static void test_resize(void)
     unsigned edges[8]={1,2,4,8,5,6,9,10};
     for(int k=0;k<8;k++) assert(desk_resize_hit(c,x[k],y[k])==edges[k] && desk_hit(&d,x[k],y[k])==i);
     assert(!desk_resize_hit(c,f.x+100,f.y+100));
+    /* fx-resize round 2 (review F5): the corner covers the whole 13 px status-bar grip inside the 3 px border, 16 px
+     * from the frame's corner (Wine STATUSBAR_WMNCHitTest: HTBOTTOMRIGHT across the grip); a pixel further in is
+     * client area. */
+    assert(desk_resize_hit(c,f.x+f.w-16,f.y+f.h-16)==10 && desk_hit(&d,f.x+f.w-16,f.y+f.h-16)==i);
+    assert(!desk_resize_hit(c,f.x+f.w-17,f.y+f.h-17) && !desk_resize_hit(c,f.x+f.w-17,f.y+f.h-16));
     pointer(f.x+f.w+2,f.y+f.h+2);event(CIUKI_INPUT_BUTTON,1,1,0);
     assert(d.drag==i && d.resize_edges==10 && !d.routed_buttons);
     pointer(d.mouse_x+83,d.mouse_y+51);event(CIUKI_INPUT_BUTTON,1,0,0);
@@ -495,10 +511,70 @@ static void test_resize(void)
         if(desk_get32(fake_messages[k].data+12)==serial && desk_get32(fake_messages[k].data+16)) commits++;
     }
     assert(n==1 && commits==1);cleanup();
+    /* fx-resize round 2 (review F1): a maximised proposal carries DESK_CONFIGURE_MAXIMIZED (2) in the flags word;
+     * only DESK_CONFIGURE_COMMITTED (1) makes a commit acknowledgement. A: the user maximises while the 64-message
+     * queue is full. The proposal stays pending as a proposal and reaches the program once, maximised, at the
+     * new serial; no commit is invented (libdeskui rejects a commit with no swap in flight and drops the window). */
+    for(int scenario=0;scenario<2;scenario++) {
+        setup(800,600);desk_shell_enable(&d);fake_channel(10);i=desk_add_client(&d,10);assert(i>=0);
+        request(&m,DESK_HELLO,4);m.data[0]=2;m.data[2]=1;desk_receive(&d,i,&m);
+        fake_surface(11,320,240,0x112233);resize_create(&m,11);desk_receive(&d,i,&m);flush_all();
+        c=&d.clients[i];uint32_t acked=0;
+        if(scenario==1) {
+            /* B: a commit acknowledgement is pending under backpressure when a slot opens and the user maximises. */
+            desk_resize(&d,i,desk_frame(400,288,20,52));flush_all();acked=c->resize_serial;
+            fake_block=1;desk_message(&m,DESK_PONG,8);for(int k=0;k<DESK_TX_MAX;k++) desk_queue(&d,i,&m);
+            fake_surface(12,400,288,0x445566);
+            request(&m,DESK_DAMAGE,24);m.data[0]=2;m.data[2]=1;m.fd_count=1;m.fds[0]=12;
+            desk_put32(m.data+12,400);desk_put32(m.data+16,288);desk_put32(m.data+20,acked);
+            desk_receive(&d,i,&m);assert(c->commit_pending && c->applied_serial==acked);
+            c->tx_head=(c->tx_head+1)%DESK_TX_MAX;c->tx_count--;
+        } else {
+            fake_block=1;desk_message(&m,DESK_PONG,8);for(int k=0;k<DESK_TX_MAX;k++) desk_queue(&d,i,&m);
+        }
+        unsigned from=fake_sent;
+        desk_zoom(&d,i);assert(c->zoomed);
+        if(scenario==0) assert(c->configure_pending && !c->commit_pending);
+        else assert(c->commit_pending && !c->configure_pending);   /* the proposal took the open slot; the ack still waits */
+        fake_block=0;flush_all();flush_all();
+        unsigned proposals=0,maximised=0,acks=0,wrong=0;
+        for(unsigned k=from;k<fake_sent;k++) if(fake_messages[k].data[1]==DESK_CONFIGURE && fake_messages[k].length==20) {
+            uint32_t flags=desk_get32(fake_messages[k].data+16),serial=desk_get32(fake_messages[k].data+12);
+            if(flags&DESK_CONFIGURE_COMMITTED) { if(serial==acked && scenario==1) acks++; else wrong++; }
+            else { proposals++; if(flags==DESK_CONFIGURE_MAXIMIZED && serial==c->resize_serial) maximised++; }
+        }
+        if(proposals!=1 || maximised!=1 || acks!=(unsigned)scenario || wrong)
+            fprintf(stderr,"resize F1 scenario %c: proposals=%u maximised=%u acks=%u wrong commits=%u\n",'A'+scenario,proposals,maximised,acks,wrong);
+        assert(proposals==1 && maximised==1 && acks==(unsigned)scenario && !wrong);
+        assert(!c->commit_pending && !c->configure_pending && d.clients[i].window);
+        cleanup();
+    }
+    /* fx-resize round 2 (review F6): maximising a window that already fills the work area keeps its frame, and the
+     * program still learns it is maximised (Windows: WM_SIZE SIZE_MAXIMIZED with SWP_STATECHANGED); restoring it
+     * tells it again. */
+    setup(800,600);desk_shell_enable(&d);fake_channel(10);i=desk_add_client(&d,10);assert(i>=0);
+    request(&m,DESK_HELLO,4);m.data[0]=2;m.data[2]=1;desk_receive(&d,i,&m);
+    fake_surface(11,320,240,0x112233);resize_create(&m,11);desk_receive(&d,i,&m);flush_all();
+    c=&d.clients[i];
+    {
+        struct desk_box work=desk_work_area(&d);desk_resize(&d,i,work);flush_all();
+        struct desk_box filled=c->frame;uint32_t serial=c->resize_serial;
+        for(int step=0;step<2;step++) {
+            unsigned from=fake_sent;desk_zoom(&d,i);flush_all();
+            assert(c->zoomed==!step && !memcmp(&filled,&c->frame,sizeof(filled)) && c->resize_serial==serial+1+(uint32_t)step);
+            unsigned told=0;
+            for(unsigned k=from;k<fake_sent;k++) if(fake_messages[k].data[1]==DESK_CONFIGURE && fake_messages[k].length==20 &&
+                desk_get32(fake_messages[k].data+12)==c->resize_serial &&
+                desk_get32(fake_messages[k].data+16)==(step ? 0u : DESK_CONFIGURE_MAXIMIZED)) told++;
+            if(told!=1) fprintf(stderr,"resize F6 step %d: %u proposals with the %s state\n",step,told,step ? "restored" : "maximised");
+            assert(told==1);
+        }
+    }
+    cleanup();
     /* Fixed old clients and internal windows cannot acquire resize/zoom. */
     setup(800,600);i=client(10,11,320,240,0x112233);f=d.clients[i].frame;
     desk_resize(&d,i,desk_frame(600,480,0,32));desk_zoom(&d,i);assert(!memcmp(&f,&d.clients[i].frame,sizeof(f)));
-    cleanup();puts("PASS resize WM: eight edges/margin/corner capture, live step limits, read-only swaps/cleanup, zoom restore/windowshade, backlog, fixed clients");
+    cleanup();puts("PASS resize WM: eight edges/margin/corner capture, live step limits, read-only swaps/cleanup, zoom restore/windowshade, backlog, maximised proposals under backpressure, maximise of a filled frame, fixed clients");
     for(int fault=0;fault<5;fault++) {
         setup(800,600);fake_channel(10);i=desk_add_client(&d,10);
         request(&m,DESK_HELLO,4);m.data[0]=2;m.data[2]=1;desk_receive(&d,i,&m);
@@ -662,12 +738,18 @@ static void test_modkeys(void)
 }
 static struct ciuki_message drain_backlog[17];
 static unsigned drain_at, drain_count;
-static int drain_fd, drain_interrupt;
+static int drain_fd, drain_interrupt, drain_start_motion;
+static uint64_t drain_clock_ns, drain_step_ns;
+static uint64_t drain_clock(void) { return drain_clock_ns; }
 static int receive_backlog(int fd, struct ciuki_message *m, uint32_t flags)
 {
     assert(flags==DONTWAIT);
     if (drain_interrupt) { errno=EINTR; return -1; }
-    if (fd==drain_fd && drain_at<drain_count) { *m=drain_backlog[drain_at++]; return 1; }
+    if (fd==drain_fd && drain_at<drain_count) {
+        *m=drain_backlog[drain_at++]; drain_clock_ns+=drain_step_ns;
+        if (drain_start_motion) d.animation.active=1;
+        return 1;
+    }
     errno=EAGAIN; return -1;
 }
 static void test_ping_receive_budget(void)
@@ -717,6 +799,36 @@ static void test_ping_receive_budget(void)
     desk_receive_turn(&d,target,receive_backlog);desk_heartbeat(&d,d.now_ns);
     assert(drain_at==16 && !c->unresponsive);
     desk_receive_turn(&d,target,receive_backlog);assert(!c->ping_pending);
+    /* A hardware-priced handler takes 1.5 ms. Stop between requests at
+     * the animation's time budget without falsely claiming EAGAIN. Keep
+     * the queued PONG alive until a later turn actually reads it. */
+    c->ping_owed=1; desk_heartbeat(&d,20000000000ull); flush_all();
+    assert(c->ping_pending && !c->ping_queued);
+    for (unsigned n=0;n<16;n++) request(&drain_backlog[n],DESK_PING,8);
+    request(&drain_backlog[16],DESK_PONG,8); desk_put32(drain_backlog[16].data+4,c->serial);
+    drain_at=0; drain_count=17; drain_clock_ns=25000000000ull; drain_step_ns=1500000ull;
+    d.time_ns=drain_clock; d.animation.active=1; d.next_frame_ns=drain_clock_ns+DESK_FRAME_NS;
+    desk_receive_turn(&d,target,receive_backlog);
+    assert(drain_at==2 && !c->rx_empty_ns && c->ping_pending && !c->unresponsive);
+    /* Inject a 51 ms receive to test severity, not attribution: N3953
+     * measures a frame, not a handler. A due frame admits no request. */
+    d.next_frame_ns=drain_clock_ns;
+    drain_step_ns=51091000ull;
+    desk_receive_turn(&d,target,receive_backlog);
+    assert(drain_at==2 && !c->rx_empty_ns && c->ping_pending && !c->unresponsive);
+    d.animation.active=0; drain_step_ns=0;
+    desk_receive_turn(&d,target,receive_backlog);
+    assert(drain_at==17 && !c->ping_pending && !c->unresponsive);
+    /* A request that starts a motion is already in progress when active
+     * changes. Its full synchronous cost must be reported, even though
+     * no animation existed at entry; never pretend the slice preempted it. */
+    d.animation.active=0; d.animation.stats.receive_max_ns=0;
+    drain_at=0; drain_count=2; drain_step_ns=25000000ull; drain_start_motion=1;
+    desk_receive_turn(&d,target,receive_backlog);
+    assert(drain_at==1 && d.animation.stats.receive_max_ns==25000000ull);
+    assert(d.animation.stats.receive_type==DESK_PING && !c->rx_empty_ns);
+    drain_start_motion=0; drain_step_ns=0; d.animation.active=0;
+    d.time_ns=NULL;
     cleanup();
     puts("PASS ping receive budget: queued PONG, channel isolation, EINTR, exact 5 s timeout and recovery");
 }
@@ -1014,9 +1126,11 @@ static void test_media_shell(void)
     int prompt=desk_internal_open(&d,DESK_INTERNAL_AUTOPLAY); assert(prompt>=0);
     d.sh.autoplay.open=1;
     struct desk_box content=desk_content(&d.clients[prompt]);
-    for (int action=AP_MUSIC;action<=AP_RUN;action++) {
-        assert(!desk_autoplay_enabled(&d,action));
-        desk_internal_click(&d,prompt,content.x+30,content.y+58+action*24+5);
+    for (int action=AP_MUSIC;action<=AP_RUN;action++) assert(!desk_autoplay_enabled(&d,action));
+    /* upd13c: unavailable actions are not listed (rows are compacted, Folder
+     * then Take no action); a click on the empty rows below changes nothing. */
+    for (int row=2;row<=AP_RUN;row++) {
+        desk_internal_click(&d,prompt,content.x+30,content.y+58+row*24+5);
         assert(d.sh.autoplay.selected==AP_FOLDER);
     }
     assert(desk_autoplay_enabled(&d,AP_NOTHING));
@@ -1028,13 +1142,19 @@ static void test_media_shell(void)
 }
 static void test_graphics_menu(void)
 {
-    setup(1024,768); strcpy(d.programs[0].name,"gfxdemo"); d.program_count=1; desk_shell_enable(&d);
-    assert(desk_program_graphical("gfxdemo"));
-    assert(!strcmp(desk_program_category("gfxdemo"),"accessories"));
-    assert(!strcmp(desk_program_icon_name("gfxdemo"),"tango-graphics-demo"));   /* fx-iconaudit: not the display device icon */
-    desk_menu_open(&d,SH_MENU_ACCESSORIES,4,32); int graphics=0;
-    for (int i=0;i<d.sh.menus[0].count;i++) graphics+=!strcmp(d.sh.menus[0].items[i].label,"Graphics Demo");
-    assert(graphics==1); cleanup(); puts("PASS Graphics Demo in Accessories");
+    setup(1024,768); strcpy(d.programs[0].name,"calc");
+    strcpy(d.programs[1].name,"gfxdemo"); strcpy(d.programs[1].path,"/System/tests/gfxdemo");
+    d.program_count=2; desk_shell_enable(&d);
+    assert(desk_program_graphical("calc") && desk_program_graphical("gfxdemo"));
+    assert(!strcmp(desk_program_category("calc"),"accessories"));
+    assert(!strcmp(desk_program_icon_name("calc"),"accessories-calculator"));
+    desk_menu_open(&d,SH_MENU_ACCESSORIES,4,32); int graphics=0,calculator=0;
+    for (int i=0;i<d.sh.menus[0].count;i++) {
+        graphics+=!strcmp(d.sh.menus[0].items[i].label,"Graphics Demo");
+        calculator+=!strcmp(d.sh.menus[0].items[i].label,"Calculator");
+    }
+    assert(!graphics && calculator==1);
+    cleanup(); puts("PASS Accessories keeps Calculator with the installed Graphics Demo hidden");
 }
 static unsigned graphics_samples;
 static int graphics_snapshot(int display,uint32_t generation,struct ciuki_accel_info *out)
@@ -1112,20 +1232,24 @@ static void test_native_lease(void)
     assert(lease_event(a,&p)==1 && p.flags==1 && !p.result && p.width==640 && p.height==480 && p.bpp==32);
     assert(p.lease.token==101 && p.lease.generation==7 && p.lease.surface.format==CIUKI_PRESENT_XRGB8888 && p.lease.surface.pitch==2560);
     assert(d.v3_lease_state==1 && d.v3_lease_window==d.clients[a].window_id && d.v3_lease_pid==42 && native_grants==1);
-    /* A second request and another window's release are refused. */
-    desk_receive(&d,a,&m); assert(lease_event(a,&p)==1 && p.flags==0 && p.result==-EBUSY);
+    /* fx-modeseam (directive item 2): the holder's next request goes from mode to mode. It is a replacement of
+     * the held lease (a new tuple, no revocation, no desktop between), not a refusal as before fx-modeseam.
+     * Another window's release is refused. */
+    desk_receive(&d,a,&m);
+    assert(lease_event(a,&p)==1 && p.flags==1 && !p.result && p.lease.token==102 && native_grants==2 && !native_revokes);
+    assert(d.v3_lease_state==1 && d.v3_lease_window==d.clients[a].window_id && d.v3_lease_pid==42);
     lease_message(&m,0,0,0,0); m.sender_pid=43; desk_receive(&d,b,&m); m.sender_pid=42;
     assert(!lease_event(b,&p) && d.v3_lease_state==1); /* fx-hlvideo: nothing to release is success, never a revocation */
     /* Focus loss revokes; refocus reactivates the wanted lease. */
     desk_focus(&d,b); assert(!d.v3_lease_state && native_revokes==1 && lease_event(a,&p)==1 && p.flags==3);
-    desk_focus(&d,a); assert(d.v3_lease_state==1 && native_grants==2 && lease_event(a,&p)==1 && p.flags==1 && p.lease.token==102);
+    desk_focus(&d,a); assert(d.v3_lease_state==1 && native_grants==3 && lease_event(a,&p)==1 && p.flags==1 && p.lease.token==103);
     /* The holder's release ends it and is not reactivated. */
     desk_receive(&d,a,&m); assert(!d.v3_lease_state && native_revokes==2 && lease_event(a,&p)==1 && p.flags==3);
-    desk_focus(&d,b); desk_focus(&d,a); assert(!d.v3_lease_state && native_grants==2);
+    desk_focus(&d,b); desk_focus(&d,a); assert(!d.v3_lease_state && native_grants==3);
     /* A kernel refusal reaches the client; a lost client loses the lease. */
     lease_message(&m,1,640,480,32); native_lease_error=-EBUSY; desk_receive(&d,a,&m);
     assert(lease_event(a,&p)==1 && p.flags==0 && p.result==-EBUSY && !d.v3_lease_state);
-    native_lease_error=0; desk_receive(&d,a,&m); assert(d.v3_lease_state==1 && native_grants==3);
+    native_lease_error=0; desk_receive(&d,a,&m); assert(d.v3_lease_state==1 && native_grants==4);
     desk_drop_client(&d,a); assert(!d.v3_lease_state && native_revokes==3);
     d.v3_lease=NULL;
     for (int i=0;i<DESK_CLIENTS;i++) desk_drop_client(&d,i);
@@ -1170,7 +1294,13 @@ static void test_menu(void)
     uint8_t elf[52]={0}; memcpy(elf,"\177ELF\1\1\1",7);
     elf[16]=2; elf[18]=3; elf[20]=1; elf[40]=52;
     assert(desk_program_add(&d,"lua",elf,sizeof(elf)));
-    assert(desk_program_add(&d,"demo",elf,sizeof(elf)) && !strcmp(d.programs[0].path,"/Programs/demo"));
+    assert(desk_program_add(&d,"demo",elf,sizeof(elf)) && !strcmp(d.programs[0].path,"/System/tests/demo"));
+    assert(!strcmp(desk_test_program_path("SECTEST"),"/System/tests/sectest"));
+    assert(!strcmp(desk_test_program_name("/SYSTEM/TESTS/SECTEST"),"sectest"));
+    assert(!desk_test_program_name("/Programs/sectest"));
+    assert(!strcmp(desk_test_program_path("GFXDEMO"),"/System/tests/gfxdemo"));
+    assert(!strcmp(desk_test_program_name("/SYSTEM/TESTS/GFXDEMO"),"gfxdemo"));
+    assert(!desk_test_program_name("/Programs/gfxdemo"));
     assert(!desk_program_add(&d,"demo",elf,sizeof(elf)));
     char longest[64]; memset(longest,'z',sizeof(longest)-1); longest[sizeof(longest)-1]=0;
     assert(desk_program_add(&d,longest,elf,sizeof(elf)));
@@ -2285,6 +2415,32 @@ static int folder_launch(struct desktop *desktop,const struct desk_program *prog
     if (folder_launch_mode==2) { desktop->launch_deferred=1; return 0; }
     return 701;
 }
+/* fx-filesresident (docs/design/files-explorer-performance.md round 7): the desktop's end of the resident Files' host
+ * connection (send only, no client slot) and of its spare window channels count against the descriptor budget; the
+ * resident process's exit closes them and the session forgets it. */
+static void test_files_host(void)
+{
+    setup(1024,768); desk_shell_enable(&d);
+    int base=desk_client_descriptors(&d);
+    fake_channel(90); d.files_host_on=1; d.files_host_fd=90; d.files_host_pid=77; d.files_host_env=0x1234;
+    for (unsigned k=0;k<DESK_FILES_SPARES;k++) { fake_channel(100+(int)k); d.files_spare[k]=100+(int)k; d.files_spare_free|=1u<<k; }
+    assert(desk_client_descriptors(&d)==base+1+(int)DESK_FILES_SPARES);
+    /* A spare taken by a routed window: its slot counts it now. */
+    d.files_spare_free&=~1u; int w=desk_add_client(&d,100); assert(w>=0);
+    assert(desk_client_descriptors(&d)==base+1+(int)DESK_FILES_SPARES);
+    desk_drop_client(&d,w);
+    /* Another process's exit changes nothing. */
+    desk_child_exited(&d,78,0);
+    assert(d.files_host_on && d.files_host_pid==77);
+    /* The resident process's exit: the host connection and every unused spare close. */
+    unsigned closed=fake_closed;
+    desk_child_exited(&d,77,0);
+    assert(!d.files_host_on && !d.files_host_pid && !d.files_spare_free);
+    assert(fake_closed==closed+1+(DESK_FILES_SPARES-1));
+    assert(desk_client_descriptors(&d)==base);
+    cleanup();
+    puts("PASS fx-filesresident host connection: send-only end and spares in the descriptor budget, closed when the resident process exits");
+}
 static void test_folder_windows(void)
 {
     setup(1024,768); desk_shell_enable(&d);
@@ -2633,13 +2789,52 @@ static void test_rclick(void)
     puts("PASS fx-usbhid: absolute pointer positions (USB tablet) scaled to the screen");
     puts("PASS fx-rclick: right button on the background, an icon (menu at release), the top bar, the taskbar and a window; middle and wheel hold nothing");
 }
+/* fx-stuckfire: a DOS window that received a press receives its release:
+ * an exclusive-mouse capture that ends while the button is held (a menu,
+ * the switcher) no longer strands the release, and a focus change releases
+ * a captured press. */
+static int dos_button_releases(int channel)
+{
+    int n=0;
+    for (unsigned k=0; k<fake_sent; k++) if (fake_destinations[k]==channel) {
+        struct desk_packet p; assert(desk_parse(&fake_messages[k],0,NULL,&p));
+        n+=p.opcode==DESK_BUTTON && p.event.type==CIUKI_INPUT_BUTTON && !p.event.value;
+    }
+    return n;
+}
+static void test_stuckfire_dos_release(void)
+{
+    setup(1024,768); desk_shell_enable(&d);
+    int a=client(10,11,640,480,0x123456), b=client(12,13,100,80,0x445566);
+    d.clients[a].dosbox=1; d.clients[a].dos_policy=1; d.clients[a].dos_flags=DESK_DOS_EXCLUSIVE;
+    desk_focus(&d,a); desk_dos_pointer(&d);
+    assert(d.focus==a && d.v3_pointer_window==a+1);
+    flush_all(); fake_sent=0;
+    event(CIUKI_INPUT_BUTTON,1,1,0); assert(d.routed_buttons==1);
+    desk_v3_pointer_release(&d); assert(!d.v3_pointer_window);
+    struct desk_box bb=desk_content(&d.clients[b]); pointer(bb.x+2,bb.y+2);   /* away from the DOS window */
+    event(CIUKI_INPUT_BUTTON,1,0,0); flush_all();
+    assert(!d.routed_buttons && dos_button_releases(10)==1 && !dos_button_releases(12));
+    /* Captured press, then the focus moves: release() delivers its release. */
+    desk_focus(&d,a); desk_dos_pointer(&d); assert(d.v3_pointer_window==a+1);
+    flush_all(); fake_sent=0;
+    event(CIUKI_INPUT_BUTTON,3,1,0); assert(d.routed_buttons==4);
+    desk_focus(&d,b); flush_all();
+    assert(!d.routed_buttons && dos_button_releases(10)==1);
+    event(CIUKI_INPUT_BUTTON,3,0,0); flush_all();
+    assert(dos_button_releases(10)==1);   /* the late physical release is not doubled */
+    cleanup();
+    puts("PASS fx-stuckfire desktop: DOS window releases after the exclusive capture ended and on focus change");
+}
 int main(void)
 {
     /* fx-powerdisp: DESKTOP_TEST_ONLY=power runs the power tests alone. */
     const char *only=getenv("DESKTOP_TEST_ONLY");
     if (only && !strcmp(only,"modkeys")) { test_modkeys(); fake_reset(); return 0; }
     if (only && !strcmp(only,"rclick")) { test_rclick(); fake_reset(); return 0; }
+    if (only && !strcmp(only,"stuckfire")) { test_stuckfire_dos_release(); fake_reset(); return 0; }   /* fx-stuckfire */
     if (only && !strcmp(only,"typeahead")) { test_icon_typeahead_run(); fake_reset(); return 0; }   /* fx-uninst32 */
+    if (only && !strcmp(only,"resize")) { test_resize(); fake_reset(); return 0; }   /* fx-resize round 2 */
     if (only && !strcmp(only,"power")) {
         test_power_status(); test_power_policy(); test_system_power(); test_native_power(); test_powerdisp(); test_scheme_monitor();
         fake_reset(); puts("PASS desktop power tests"); return 0;
@@ -2649,11 +2844,11 @@ int main(void)
     test_web_desktop_layer();
     test_creation_typeahead();
     test_joystick_broker();
-    test_protocol(); test_motion_profiles(); test_titles(); test_folder_windows(); test_cursor_requests(); test_resize_protocol(); test_damage();
+    test_protocol(); test_motion_profiles(); test_titles(); test_folder_windows(); test_files_host(); test_cursor_requests(); test_resize_protocol(); test_damage();
     test_resize(); test_resize_title_buttons(); test_input(); test_modkeys(); test_console_typing(); test_lifecycle(); test_ping_receive_budget();
     test_compositor(); test_icon_full_label(); test_icon_typeahead_run(); test_shell(); test_rclick(); test_media_shell(); test_graphics_menu();
     test_graphics_service(); test_native_lease(); test_menu(); test_ide_launch(); test_note_wordpad(); test_mail_send(); test_mail_url_open(); test_wordpad_media_launch(); test_sharing_launch(); test_terminal(); test_dos_pipe(); test_dos_run();
-    test_volume_steps(); test_hid_consumer(); test_dos_fullscreen_menu(); test_dos_fullscreen_restore_frame();
+    test_volume_steps(); test_hid_consumer(); test_dos_fullscreen_menu(); test_dos_fullscreen_restore_frame(); test_stuckfire_dos_release();
     test_game_data_properties();
     test_power_status();
     test_power_policy(); test_system_power(); test_native_power(); test_powerdisp(); test_scheme_monitor();

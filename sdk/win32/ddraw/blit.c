@@ -177,6 +177,16 @@ static BOOL blt_disjoint(const RECT *rects, DWORD n) {
         return 0;
   return 1;
 }
+/* fx-d3dsav2d review (Low 1): the source check may release the DirectDraw
+ * lock while it waits, so a worker present can start before this Blt's own
+ * present. dd_present then keeps the frame queued (device dirty) and answers
+ * DDERR_WASSTILLDRAWING; with DDBLT_WAIT the Blt itself is complete, and
+ * Microsoft's Blt documentation gives a waiting caller no busy result. */
+static DDRESULT dd_present_waited(struct dd_surface *d, DWORD flags) {
+  DDRESULT r = dd_present(d, 0, 1);
+  return r == DDERR_WASSTILLDRAWING && (flags & DDBLT_WAIT) ? 0 : r;
+}
+
 DDRESULT API dd_blt(DD *c, const RECT *dest, DD *source, const RECT *src,
                     DWORD flags, const DDFX *fx) {
   GUARD;
@@ -271,6 +281,16 @@ DDRESULT API dd_blt(DD *c, const RECT *dest, DD *source, const RECT *src,
   }
   if ((source_key && sk.low > sk.high) || (dest_key && dk.low > dk.high))
     { r = DDERR_INVALIDPARAMS; goto done; }
+  if (!source_key && !dest_key && !(flags&DDBLT_DDFX) && (fill || rop==0xcc) && !d->clipper) {
+    r=dd_resident_blt(d,&dr,s,&sr,fill,fill ? (DWORD)fx->fill : 0);
+    if (r!=1) {
+      if (!r) { d->uniqueness++; dd_damage(d,&dr); r=dd_present_waited(d,flags); }
+      goto done;
+    }
+  }
+  r=dd_resident_read(d);
+  if (!r && s) r=dd_resident_read(s);
+  if (r<0) goto done;
   struct w32_dib input = {0};
   void *snapshot = 0;
   if (s) {
@@ -356,7 +376,7 @@ DDRESULT API dd_blt(DD *c, const RECT *dest, DD *source, const RECT *src,
   if (d->device && d->device->primary == d)
     d->device->stats.front_blts++; /* fx-wormsmatch */
   dd_damage(d, &changed);
-  r = dd_present(d, 0, 1);
+  r = dd_present_waited(d, flags);
 done:
   if (clips != whole)
     dd_free(clips);

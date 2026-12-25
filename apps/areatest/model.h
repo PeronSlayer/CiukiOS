@@ -90,6 +90,7 @@ struct at_check {
     uint32_t pid;
     char figures[AT_FIGURES_MAX];
     char reason[AT_REASON_MAX];
+    unsigned reason_failed;          /* fx-areafix item 4: reason is the check's first failure (at_fail_reason) */
 };
 struct at_row {
     char id[AT_ROW_ID_MAX];
@@ -103,6 +104,13 @@ struct at_manifest {
     char area_name[AT_AREAS][72];
     struct at_check checks[AT_CHECKS_MAX];
     struct at_row rows[AT_ROWS_MAX];
+    /* fx-areafix item 4: the driver stopped before the end of the manifest
+     * (a failed cleanup left a fixture running, a cancel, the desktop gone):
+     * the check it stopped after and why (SUMMARY aborted=1 aborted_by=<id>
+     * abort_reason=<r>). */
+    unsigned aborted;
+    char aborted_by[AT_ID_MAX];
+    char abort_reason[AT_REASON_MAX];
 };
 
 const char *at_kind_name(unsigned kind);
@@ -134,13 +142,21 @@ size_t at_report_row(char *out, size_t cap, const struct at_manifest *, unsigned
 size_t at_report_summary(char *out, size_t cap, const struct at_manifest *, uint64_t ms);
 /* Reads the CHECK lines of a report back into the manifest (statuses,
  * figures, reason, pid). Returns the number of checks updated, -1 on a bad
- * header. Unknown ids are ignored. `complete` is set when SUMMARY is present. */
+ * header. Unknown ids are ignored. `complete` is set when SUMMARY is present;
+ * its aborted=1 aborted_by= abort_reason= fill the manifest's abort record. */
 int at_report_load(struct at_manifest *, const char *text, size_t length, char *run, size_t run_size, int *complete);
 
 /* key=value figure helpers (values: [A-Za-z0-9_:.,/+-], others become '_'). */
 void at_figure(char *figures, size_t cap, const char *key, const char *value);
 void at_figure_u(char *figures, size_t cap, const char *key, unsigned long long value);
 void at_set_reason(struct at_check *, const char *reason);
+/* fx-areafix item 4: a failure reason. The check keeps its first one (the
+ * cause; trial boot 197 reported input.backspace's fourth, after its step 1
+ * failed); each later different one is added as a figure then=<reason>. */
+void at_fail_reason(struct at_check *, const char *reason);
+/* Records that the driver stopped after check `id` for `reason` (the first
+ * call wins). */
+void at_manifest_abort(struct at_manifest *, const char *id, const char *reason);
 /* Final status of a check from its measured bound: a check that took longer
  * than its bound fails with deadline_exceeded=1. */
 void at_check_finish(struct at_check *, unsigned status, unsigned ms);
@@ -216,6 +232,11 @@ int at_run_adopt(struct at_run *, uint64_t now);
 enum at_watch_action { AT_WATCH_IDLE = 0, AT_WATCH_LAUNCH, AT_WATCH_REFUSE, AT_WATCH_CANCEL };
 int at_watch_decide(const struct at_run *, int running, const char *trial, size_t trial_length, const char *request,
                     size_t request_length, const char *cancel_id, uint64_t now, struct at_request *out);
+/* A request accepted while fresh may wait for a user session longer than
+ * the freshness window. A replacement discards that pending acceptance. */
+int at_watch_decide_pending(struct at_request *pending, const struct at_run *, int running,
+    const char *trial, size_t trial_length, const char *request, size_t request_length,
+    const char *cancel_id, uint64_t now, struct at_request *out);
 
 /* Kernel-log slice evaluation. Feed BOOT.LOG lines in order; the evaluator
  * follows "[areatest] begin <id> run=<run>", "[areatest] pid <id> <pid>" and
@@ -386,6 +407,7 @@ struct at_game_slice {
     uint8_t lk_seen, dk_seen;
     uint32_t lk_presses, lk_releases, lk_held, dk_released, dk_owed;
     uint16_t revokes, file_fails;   /* "[win32] display lease=revoke pid=<pid>", "[win32] file-fail" (any process) */
+    uint8_t disc_not_ready;        /* GetVolumeInformation error 21 on this check's prepared disc */
     int32_t revoke_result;          /* the last revoke's result= */
     char cd_track[8], cd_path[8];   /* the first "[winmm] cdaudio ... track=" of the slice */
     char box[40];                   /* scinstall: the first MessageBox text of any process of the slice */
@@ -595,6 +617,11 @@ int at_kernel_apply(struct at_manifest *, const char *text, size_t length);
  * - a row of class "generic" (an 8th field: the picture is the default
  *   program icon, which Windows 98 shows for every executable without an
  *   icon of its own) is counted apart (figure generic_icons), not compared;
+ * - fx-areafix item 6: two shortcuts whose pictures come from one icon
+ *   location (a 9th field: the hash of "<file>,<index>", the shortcut's
+ *   IconLocation or else its target's own icon) show one picture on Windows
+ *   98 too (Microsoft, Shell Links, "Shortcut icons": the shortcut's icon is
+ *   its object's): SHARED, counted apart (figure shared_icons), not compared;
  * - otherwise two entries whose 16 or 32 px pictures are equal (FNV-1a of the
  *   pixels; a size without a picture is never "equal") are a duplicate, and
  *   a launchable entry without any picture is missing. */
@@ -604,16 +631,17 @@ int at_kernel_apply(struct at_manifest *, const char *text, size_t length);
 #define AT_MENU_ITEM_SEPARATOR 1u        /* shell.h SH_ITEM_SEPARATOR */
 #define AT_MENU_ITEM_DISABLED 2u         /* shell.h SH_ITEM_DISABLED */
 #define AT_MENU_CLASS_ICONS {"tango-dos-game", "ciuki"}
-struct at_menu_entry { char label[44]; char icon[48]; uint32_t hash16, hash32; unsigned action; int arg; };
+struct at_menu_entry { char label[44]; char icon[48]; uint32_t hash16, hash32, source; unsigned action; int arg; };
 struct at_menu_census {
     unsigned entries, duplicates, missing, generic, count;
+    unsigned shared;                 /* fx-areafix item 6: rows sharing a shortcut's icon location (figure shared_icons) */
     char same[AT_FIGURES_MAX];       /* "a=b,..." pairs (figure same_icon) */
     char noicon[96];                 /* labels without a picture (figure no_icon) */
     struct at_menu_entry items[AT_MENU_ENTRIES_MAX];   /* the distinct entries */
 };
 enum { AT_MENU_ROW_IGNORED = 0, AT_MENU_ROW_SUBMENU, AT_MENU_ROW_DISTINCT, AT_MENU_ROW_REPEAT, AT_MENU_ROW_DUPLICATE,
-       AT_MENU_ROW_MISSING, AT_MENU_ROW_GENERIC, AT_MENU_ROW_BAD };
-#define AT_MENU_ROW_NAMES {"ignored", "submenu", "distinct", "repeat", "duplicate", "missing", "generic", "bad"}
+       AT_MENU_ROW_MISSING, AT_MENU_ROW_GENERIC, AT_MENU_ROW_BAD, AT_MENU_ROW_SHARED };
+#define AT_MENU_ROW_NAMES {"ignored", "submenu", "distinct", "repeat", "duplicate", "missing", "generic", "bad", "shared"}
 void at_menu_census_init(struct at_menu_census *);
 /* Applies one MENU row of menu `kind` (the row is split in place). Returns
  * an AT_MENU_ROW_* verdict; *submenu gets the SUBMENU's kind, *other the

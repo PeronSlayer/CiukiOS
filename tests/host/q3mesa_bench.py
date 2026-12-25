@@ -52,6 +52,7 @@ def run(name, extra):
              '-I' + str(ROOT / 'third_party/linux-savage-drm'), '-I' + str(ROOT / 'third_party/libdrm-headers')]
     units = [ROOT / 'tests/host/mesa_wgl_test.c', ROOT / 'src/kernel/drivers/video/drm/drm.c',
              ROOT / 'src/kernel/drivers/video/s3savage/mesa_drm.c']
+    units += [ROOT / 'src/kernel/vm' / n for n in ('vga_presenter.c', 'virtual_vga.c')]
     units += list((ROOT / 'sdk/win32/opengl32').glob('*.c'))
     units += [ROOT / 'sdk/win32/gdi32' / n for n in gdi32.SOURCES if n not in ('compiler.c', 'compiler.S')]
     units += [ROOT / 'sdk/win32/services/bytes.c', ROOT / 'tests/host/win32/gdi32/support.c',
@@ -59,7 +60,15 @@ def run(name, extra):
     tiny = module('tinygl_build', 'sdk/libgl/build.py')
     small = tiny.build_tinygl(out / 'tinygl', flags=tiny.host_flags(False) + extra)
     binary = out / 'bench'
-    cmd = ['clang', *flags, *map(str, units), str(lib), str(small), '-lm', '-pthread', '-o', str(binary)]
+    # fx-glfast: the presenter fixture mesa_wgl_test.c links since
+    # fx-u13integ2 (tests/host/test_mesa_wgl.py); without it this did not link.
+    presenter = out / 'presenter.o'
+    subprocess.run(['clang', '-std=c17', '-g', '-Wall', '-Wextra', *extra, '-ffunction-sections', '-fdata-sections',
+                    '-DMESA_PRESENT_FIXTURE', '-Dmain=presenter_baseline_main', '-I' + str(ROOT / 'src/kernel/include'),
+                    '-c', str(ROOT / 'tests/host/display_present_test.c'), '-o', str(presenter)], check=True)
+    # --gc-sections as in test_glfast.py (presenter.o's unused display_present.c paths; glcost_bench.py)
+    cmd = ['clang', *flags, *map(str, units), str(lib), str(small), str(presenter), '-Wl,--gc-sections', '-lm',
+           '-pthread', '-o', str(binary)]
     subprocess.run(cmd, check=True)
     best = None
     for _ in range(3):

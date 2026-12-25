@@ -7,6 +7,7 @@
  * holds the script's Windows spelling (C:\..., X:\... for /mnt/x).
  * Included by app.c. SPDX-License-Identifier: MIT */
 #include "../../sdk/win32/wsh_ini.h"
+#include "../../sdk/libreg/extfold.h"   /* fx-f9update round 5: extensions by the registry's folding */
 #define PROPERTY_SCRIPT 440               /* slots 8-12: Stop, Seconds label, seconds, logo, Reset */
 #define PROPERTY_SCRIPT_SLOT 8u
 #define PROPERTY_SCRIPT_LAST (PROPERTY_SCRIPT+4)
@@ -15,8 +16,9 @@ static struct du_item script_pages[] = {{.text={N_("General")}}, {.text={N_("Scr
 
 static int script_path(const char *path)
 {
-    const char *dot = strrchr(path, '.'), *slash = strrchr(path, '/');
-    return dot && (!slash || dot > slash) && (!strcasecmp(dot, ".vbs") || !strcasecmp(dot, ".js"));
+    /* fx-f9update round 5: the registry's folding (sdk/libreg/extfold.h), as HKCR\.vbs and HKCR\.js resolve it */
+    const char *ext = ciuki_reg_extension(path);
+    return ext && !strchr(ext, '\\') && (ciuki_reg_name_is(ext, "vbs") || ciuki_reg_name_is(ext, "js"));
 }
 /* The whole companion file through the Files VFS: 0 with *length bytes,
  * -ENOENT when there is none, or another -errno. */

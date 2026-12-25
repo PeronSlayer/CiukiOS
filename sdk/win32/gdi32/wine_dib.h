@@ -17,6 +17,15 @@ struct wine_dib {
 struct wine_rect {
   int left, top, right, bottom;
 };
+/* Optional destination-store observer, below ROP execution and its fallible
+ * temporary allocations. Does not report writes to intermediate bitmaps. */
+int wine_dib_rop_written(const struct wine_dib *, const struct wine_rect *,
+                        const struct wine_rect *, unsigned, const struct wine_dib *, int, int,
+                        const struct wine_dib *, int, int, unsigned,
+                        void (*)(void *, const struct wine_rect *), void *);
+int wine_dib_blend_written(const struct wine_dib *, const struct wine_rect *,
+                          const struct wine_rect *, unsigned, const struct wine_dib *, int, int, uint32_t,
+                          void (*)(void *, const struct wine_rect *), void *);
 /* Whether the engine handles this layout as a destination or a source:
  * 1, 4 and 8 bits with a colour table, 16 and 32 bits with any channel
  * masks, 24 bits as B,G,R bytes. */
@@ -38,6 +47,11 @@ int wine_dib_rop(const struct wine_dib *dst, const struct wine_rect *dst_rect,
 /* SRC_RECT of SRC converted into DST at (DX, DY) (SetDIBits, GetDIBits). */
 int wine_dib_convert(const struct wine_dib *dst, int dx, int dy,
                      const struct wine_dib *src, const struct wine_rect *src_rect);
+/* Nonoverlapping nearest SRCCOPY, restricted to CLIP. Zero leaves the
+ * operation untouched for the scalar fallback (including allocation failure). */
+int wine_dib_copy(const struct wine_dib *dst, const struct wine_rect *clip,
+                  int dx, int dy, int dw, int dh, const struct wine_dib *src,
+                  int sx, int sy, int sw, int sh);
 /* A colour source to a monochrome mask (BitBlt into a 1-bit bitmap): bits
  * of DST (1 bit, at least SRC's size, pitch a multiple of 4) are 1 where a
  * SRC pixel equals the background colour KEY (0x00RRGGBB) encoded in SRC's

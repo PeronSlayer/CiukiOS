@@ -139,7 +139,7 @@ int main(int argc,char **argv)
             {"/CiukiOS/Users/Alice/Desktop","Desktop"},{"/CiukiOS/Users/Alice/Documents","Documenti"},
             {"/CiukiOS/Users/Alice/Pictures","Immagini"},{"/CiukiOS/Users/Alice/Music","Musica"},{"/CiukiOS/Users/Alice/Videos","Video"},
             {"/CiukiOS/Users/Alice/Downloads","Download"},{"/CiukiOS/Users/Alice/Favorites","Preferiti"},
-            {"/CiukiOS/Users/Alice/Start Menu","Menu Start"},{"/CiukiOS/Users/Alice/Start Menu/Programs","Programmi"},
+            {"/CiukiOS/Users/Alice/Start Menu","Menu Avvio"},{"/CiukiOS/Users/Alice/Start Menu/Programs","Programmi"},
             {"/CiukiOS/Users/Alice/Documents/Saves","Salvataggi"},{"/CiukiOS/Users","Utenti"},{"/CiukiOS/Shared","Condivisi"},
             {"/CiukiOS/System","Sistema"},{"/CiukiOS/Shared/Documents","Documenti"},{"/Programs","Programmi"}};
         for(unsigned i=0;i<sizeof(italian)/sizeof(*italian);i++) CHECK(is(du_folder_label(profile_folder_id(italian[i].path)),italian[i].label));

@@ -25,6 +25,8 @@ int xddx_gc_set_clip_bitmap(GCPtr, PixmapPtr);
 int xddx_gc_set_clip_rects(GCPtr, int count, const xRectangle *, int ordering);
 int xddx_gc_copy_clip(GCPtr dst, GCPtr src);
 int xddx_gc_destroy(GCPtr);
+/* The record only, after FreeGC ran the GC's own funcs (gcstate.c). */
+int xddx_gc_release(GCPtr);
 void xddx_gc_screen_fini(ScreenPtr);
 int xddx_gc_prepare(PixmapPtr, const GC *);
 int xddx_gc_raw_composite(GCPtr, DrawablePtr);

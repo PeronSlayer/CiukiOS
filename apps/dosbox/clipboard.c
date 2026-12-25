@@ -54,7 +54,9 @@ static int rpc(void *ctx,struct desk_clip_wire *w,const void *data,struct desk_c
         if (!map || map==MAP_FAILED) { close(fd); return -ENOMEM; }
         memcpy(map,data,w->bytes); munmap(map,info.allocation_bytes);
     }
-    struct ciuki_message m; int e=desk_clip_message(&m,2,1,w,fd); uint64_t deadline=now()+3000000000ull;
+    /* fx-explorerperf round 5: a GET may wait for an owner's render (DESK_CLIP_RENDER_NS, Windows' 30 s) */
+    struct ciuki_message m; int e=desk_clip_message(&m,2,1,w,fd);
+    uint64_t deadline=now()+(w->op==DESK_CLIP_GET || w->op==DESK_CLIP_DISPLAY ? DESK_CLIP_GET_REPLY_NS : DESK_CLIP_REPLY_NS);
     if (!e) e=send(&m,deadline);
     if (fd>=0) close(fd);
     if (e) return e;
@@ -66,6 +68,7 @@ static int rpc(void *ctx,struct desk_clip_wire *w,const void *data,struct desk_c
         int valid=m.sender_pid && (!state.server || state.server==m.sender_pid) && desk_parse(&m,0,NULL,&p);
         if (!valid) { for (unsigned i=0;i<m.fd_count && i<4;i++) close(m.fds[i]); return -EIO; }
         if (p.opcode==DESK_CLIPBOARD_EVENT) {
+            if (p.clip.kind==DESK_CLIP_WAIT && p.clip.serial==w->serial) deadline=UINT64_MAX;   /* fx-explorerperf round 4: an asynchronous render */
             if (p.clip.kind==DESK_CLIP_REPLY && p.clip.serial==w->serial) {
                 *r=p.clip; *out=NULL;
                 if (m.fd_count) {

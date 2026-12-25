@@ -8,6 +8,7 @@
 #include "backup.h"
 #include "navigation.h"
 #include "network.h"
+#include "zip.h"
 #include <ciuki/abi.h>
 #include "../libdeskui/deskui.h"
 
@@ -22,6 +23,10 @@
 #define FILES_FAVDIR_MAX 256    /* entries kept per listing; more: "More..." opens the folder */
 #define FILES_FAV_SLOTS (DU_SUBMENU_DEPTH+1)   /* 0: a Links popup, k+1: cascade level k */
 #define FILES_LINKS 12          /* Links toolbar buttons; the rest go to the >> menu */
+/* fx-explorerkeys: keys held while a folder loads. The bound is Windows' own: a thread's message queue holds at most
+ * USERPostMessageLimit (10,000 by default) posted messages; the buffer grows on demand up to it (no smaller cap of
+ * ours, lead decision 2026-11-30). */
+#define FILES_HELD_KEYS 10000u
 #define FILES_BAR_OPEN 32       /* expanded Favorites bar folders */
 struct files_favent { char *name, *label; uint8_t dir; };
 struct files_favdir {
@@ -76,15 +81,18 @@ struct files_row { char *label;
                    uint64_t label_key; uint16_t label_width; uint8_t label_ok; };
 struct files_place { char name[64], path[FM_PATH]; };
 /* fx-bigfolders round 3: one files_update's decisions for its rows (row_refresh) */
-struct files_rows_pass { int computer, bin, cacheable, show_attributes, identity, labels_changed; uint64_t epoch; unsigned icon_generation, near_from, near_to; };
+struct files_rows_pass { int computer, bin, cacheable, show_attributes, identity, labels_changed; uint64_t epoch; unsigned icon_generation, near_from, near_to; int archive; };
 enum files_tree_kind { FILES_NODE_FOLDER, FILES_NODE_DESKTOP, FILES_NODE_COMPUTER, FILES_NODE_DRIVE, FILES_NODE_NETWORK, FILES_NODE_RECYCLE, FILES_NODE_CONTROL, FILES_NODE_PRINTERS,
                        FILES_NODE_SHELL /* fx-explorer: a namespace folder (Entire Network, a workgroup, a server) */ };
 struct files_node { char name[FM_NAME], path[FM_PATH]; unsigned depth, kind; uint32_t attributes; uint8_t expanded, children, branch; };
 struct files_tree_state { char path[FM_PATH]; uint64_t epoch; unsigned index; uint8_t branch, expanded; };
 
+/* fx-ntfsbeta round 2: a whole volume label with its NUL (an NTFS label of
+ * 32 UTF-16 units is up to 96 UTF-8 bytes; the kernel's long_label). */
+#define FILES_LABEL CIUKI_MEDIA_LABEL_TEXT
 /* Cheap label sources observed on media ticks, never selection/layout. */
 struct files_label_key {
-    char volume[33];
+    char volume[FILES_LABEL];
     uint64_t size, ino;
     int64_t modified;
     int inf_status;
@@ -97,7 +105,7 @@ struct files_drive_label {
      * pass. For fixed drives, a refresh is pending until the volume label
      * is read successfully or the drive is confirmed unmounted. */
     int provisional;
-    char text[33];
+    char text[FILES_LABEL];
     struct files_label_key key;
     /* fx-autorun: AUTORUN.INF open= names a program this drive's AutoPlay
      * verb starts (My Computer: bold AutoPlay item and double-click). */
@@ -118,19 +126,65 @@ struct files_type_icon {
  * re-reads it in the background (stale-while-revalidate: a change is merged by name,
  * an unchanged folder repaints nothing). */
 #define FILES_FOLDER_CACHE 6
-#define FILES_FOLDER_CACHE_ENTRIES 2400
+/* fx-explorerperf round 2: entries of all kept folders together (a folder of up to this many is kept: about 400 bytes
+ * an entry with its kept rows, so at most some 3.3 MB); 2,400 before, so a 4,000-row folder was read again on every
+ * revisit. */
+#define FILES_FOLDER_CACHE_ENTRIES 8192
 struct files_cached_folder {
     char path[FM_PATH]; struct fm_entry *entries; unsigned count, sort; int descending, show_hidden, hide_system; uint64_t used;
+    struct fm_shells shells;   /* fx-explorerperf round 2: a compressed folder's items (empty for a plain folder) */
     /* filesperf2: the folder's formatted rows (struct files_row, aligned with `entries`), kept with it so a
      * revisit formats nothing; `text_capacity` rows are allocated. NULL when the window had none to keep. */
     struct files_row *texts; unsigned text_capacity;
     struct files_row_text *ring; unsigned ring_capacity, ring_next;   /* fx-bigfolders round 2: the shown rows' texts */
     uint64_t label_key;   /* filesperf5: the metrics key of the rows' label widths (files_app.label_key) */
+    uint64_t identity;    /* fx-explorerperf round 3: the worker's identity print of these entries (0: unknown) */
 };
 struct files_app {
     /* XF-6: native ZIP provider. Host-only shell replays may omit the consumer. */
     int (*zip_list)(const char *, fm_shell_emit, void *);
-    int (*zip_extract)(const struct fm_vfs *, const char *, const char *);
+    int (*zip_extract)(const struct fm_vfs *, const char *, const char *, const struct files_zip_progress *);
+    /* fx-explorerperf: the kept member index (zip.h). A folder of an archive already read is shown from
+     * memory on the UI thread (zip_known, then the namespace provider with zip_memory set) and the worker
+     * revalidates it; zip_stats is what the worker's listing cost (the [files] folder-io record);
+     * zip_open_member extracts a member to the user's Temp folder to open it. NULL: the plain zip_list. */
+    int (*zip_list_ex)(const char *, fm_shell_emit, void *, unsigned, struct files_zip_stats *);
+    int (*zip_known)(const char *);
+    int (*zip_open_member)(const struct fm_vfs *, const char *, const char *, char *);
+    /* fx-explorerperf round 2: Copy, Copy To and drag out of a compressed folder (files_zip_stage, zip_ui.inc): the
+     * selection is extracted on a thread of its own to the Temp folder (a navigation never cancels it), then its
+     * paths go to the clipboard, Copy To or the drag; zip_stage_job is the request in flight (one at a time). */
+    int (*zip_stage)(const struct fm_vfs *, const char *, char *const *, unsigned, const char *, const struct files_zip_progress *, char ***, char **);
+    struct files_zip_stage_job *zip_stage_job;
+    /* fx-explorerperf round 3: a Paste (or a clipboard drop) made while the clipboard holds another window's promise
+     * (fm_clipboard_promise: a copy out of a compressed folder still being extracted) waits for its files; the
+     * destination and what to do (zip_stage.inc PASTE_WAIT_*), polled each 100 ms. */
+    char paste_wait[FM_PATH]; int paste_wait_kind;
+    /* fx-explorerperf round 4: a drag out of a compressed folder (zip_stage.inc): its data object names the items at
+     * once (fm_drag_save_promise) and nothing is extracted until the drop asks for the data (DRAG_END with an effect,
+     * files_drag_end); the folder and the item names are kept from the drag's start (zip_drag_names, count). */
+    uint32_t zip_drag_token; char zip_drag_location[FM_PATH]; char **zip_drag_names; unsigned zip_drag_count; int zip_drag_button, zip_drag_render;
+    struct files_zip_stats zip_stats; int zip_memory;
+    /* fx-explorerperf round 5: compressed folders are writable (files_zip_update, zip_edit.inc): Delete, Rename, New
+     * Folder, Paste and drops into an archive, Cut and Shift-drag out of it, Send To > Compressed (zipped) Folder. One
+     * change at a time (zip_edit_job); zip_delete_* for the
+     * delete confirmation's; zip_watch the copies of a Cut or a Shift-drag out (delete-on-paste); zip_drag_effect the
+     * effect the drop of this window's compressed-folder drag asked for. NULL zip_update: read-only, as before. */
+    int (*zip_update)(const struct fm_vfs *, const char *, struct files_zip_edit *, const struct files_zip_progress *);
+    struct files_zip_edit_job *zip_edit_job;
+    /* fx-explorerperf round 6 (zip_edit.inc): zip_password (files_zip_password) and zip_protected (files_zip_protected)
+     * are the protected-archive hooks (NULL: no File > Add a Password); zip_question is the worker's question shown
+     * (Explorer's replace question per item, Password Needed); zip_secret the password typed in a dialog (cleared once
+     * used); zip_password_for what that dialog was for, zip_password_target its archive or member. */
+    int (*zip_password)(const char *, const char *);
+    int (*zip_protected)(const char *);
+    struct files_zip_question *zip_question;
+    char zip_secret[FM_NAME]; int zip_password_for; char zip_password_target[FM_PATH];
+    char **zip_delete_names; unsigned zip_delete_count; char zip_delete_location[FM_PATH];
+    struct files_zip_watch *zip_watch; uint64_t zip_watch_at; unsigned zip_drag_effect;
+    /* fx-extractprogress: how long a job runs before its progress dialog appears (Explorer: about a second);
+     * 0 shows it at once. files.c sets one second for the program. */
+    uint64_t progress_delay_ns;
     struct files_zip_job *zip_job;
     char zip_source[FM_PATH];
     char infotip[256],summary_path[FM_PATH],summary_text[256];
@@ -198,12 +252,16 @@ struct files_app {
     uint64_t label_key;   /* filesperf5: the toolkit metrics key the rows' label_width values were measured with (0: none) */
     uint64_t rows_epoch; int rows_show_attributes, missing_from_launch;          /* filesperf3: what a pending row is formatted with (files_item_shown) */
     int navigation_lazy, undo_known, labels_loaded;           /* filesperf: deferred-save and first-scan flags */
+    int navigation_now;   /* fx-explorerperf: Folder Options changed: write the record now (behind), not at the close */
     struct du_widget *shadow; unsigned shadow_count, update_depth; uint64_t layout_sig, tree_sig;   /* filesperf: targeted damage */
+    /* fx-explorerperf round 3: the places panel is repainted when its items change (places_sig), the list not at all by
+     * the update that publishes an unchanged revalidation (list_kept: its rows are those already painted) */
+    uint64_t places_sig; int list_kept;
     struct files_cached_folder folder_cache[FILES_FOLDER_CACHE]; uint64_t folder_cache_clock; int folder_cache_on;
     /* fx-bigfolders: a large folder's first rows are shown from the worker's partial listings (files_partial) while
      * the rest is read. filling: the shown listing is partial (partial_revision is the scan that will complete it);
      * fill_resume: another request cancelled that scan, so the folder is read again when the worker is idle. */
-    int filling, fill_resume; unsigned partial_revision, partials_shown;
+    int filling, fill_resume; unsigned partial_revision, partials_shown, partials_at_click;   /* partials_at_click: fx-explorerperf round 3 (folder-io) */
     uint64_t icon_refresh_ns;                                    /* filesperf: when the icon pointers were last refreshed */
     uint64_t navigation_dirty_ns;                            /* filesperf: when the unsaved history/view record first changed */
     char open_path[FM_PATH];                                  /* filesperf2: the list item last launched (missing_item on ENOENT) */
@@ -228,6 +286,8 @@ struct files_app {
      * or RECYCLED, or the folder that will hold it) and is listed again when one signals; never on a timer */
     int bin_watch_fd[8]; unsigned bin_watch_count; int bin_watch_armed;
     int media_polled, poll_clipboard;
+    int details_owed;   /* fx-uiperf: the drive details wait for the first rows' SCAN_TREE (app.c files_apply) */
+    int rest_owed;      /* fx-uiperf round 3: the first rows' tree, Favorites and Undo still owed (a superseded or refused SCAN_TREE is submitted again) */
     int loading, reading, games_available, select_created, refresh_checkpoint, pending_command;
     int listed;   /* fx-menuhold: a folder listing has been shown (the window never stands on an unread folder) */
     char loading_path[FM_PATH];
@@ -276,6 +336,11 @@ struct files_app {
      * several turns (scan_poll, struct files_merge_task in app.c); NULL when none is in progress */
     struct files_merge_task *merge;
     uint64_t listing_fingerprint; const struct fm_entry *listing_fingerprint_entries; unsigned listing_fingerprint_count;   /* scan_listing */
+    /* fx-explorerperf round 3: the worker's identity print of the shown listing (listing_identity in app.c: names,
+     * metadata, file types, namespace items; order-independent), valid while the model still has these entries;
+     * a revalidation compares the folder read again with it on the worker. revalidated_unchanged counts the
+     * revalidations the worker found unchanged (the UI compared nothing and repainted nothing). */
+    uint64_t listing_identity; const struct fm_entry *listing_identity_entries; unsigned listing_identity_count, revalidated_unchanged;
     struct files_strings *type_texts;   /* fx-bigfolders: the rows' type names, one copy each (row_type_set) */
     uint8_t *cut_rows; unsigned cut_count, cut_capacity;   /* fx-bigfolders: rows of a Cut selection, marked per update (cut_marks) */
     char row_label[FM_PATH + 8], row_location[FM_PATH];   /* filesperf2: files_update's scratch for a row's label and search location */
@@ -311,8 +376,12 @@ struct files_app {
     struct files_operations *operations;
     int shell_action; char shell_action_path[FM_PATH];
     char **shell_paths; unsigned shell_count;
+    /* fx-explorerperf round 6: items dropped on a .zip icon of the desktop (files --zip-drop): compressed into the
+     * archive once its folder is shown (zip_drop_location: "zip:<archive>|"); move removes the originals. */
+    char **zip_drop_paths; unsigned zip_drop_count; int zip_drop_move; char zip_drop_location[FM_PATH + 8], zip_drop_name[FM_NAME];
     int (*shell_open)(struct files_app *, const char *);
     int (*folder_open)(struct files_app *, const char *);
+    /* Queued send returns -EINPROGRESS and retains property_launch_serial for TASK_RESULT. */
     int (*target_open)(struct files_app *, const char *);
     int (*shell_record)(struct files_app *, const struct desk_launch_record *);
     int (*spawn)(struct files_app *, const char *program, char *const argv[]);
@@ -325,7 +394,20 @@ struct files_app {
     /* fx-sshchk round 5: Folder Options were saved to the registry; the
      * desktop announces them to every program (WM_SETTINGCHANGE "ShellState"). */
     void (*shell_state)(struct files_app *);
+    int (*initial_ready)(struct files_app *);
+    void (*initial_failed)(struct files_app *, int error);
+    enum { FILES_INITIAL_NONE, FILES_INITIAL_WAITING, FILES_INITIAL_CONFIGURED,
+           FILES_INITIAL_FALLBACK, FILES_INITIAL_FAILED } initial_outcome;
+    uint64_t initial_deadline, initial_connection_deadline;
+    int initial_pending;
+    char initial_path[FM_PATH]; /* first scan waits for the desktop shell state */
     void (*close_declined)(struct files_app *);
+    /* fx-extractprogress round 2: a close asked for while a copy, move, delete or extraction runs detaches the window
+     * (Explorer: the folder window goes, the progress window stays): the program hides it (DU_WINDOW_DETACHED), the
+     * progress dialog becomes a top-level window with a task button and Cancel, and the program closes when the
+     * operation has ended or been cancelled (close_pending). NULL, or a nonzero result: the close question instead. */
+    int (*detach)(struct files_app *);
+    int detached;
     void (*checkpoint)(struct files_app *, int stage);
     int (*portrait)(uint32_t *pixels256);
     void (*drop)(struct files_app *, int x, int y, int copy);
@@ -334,6 +416,7 @@ struct files_app {
     int (*drag_begin)(struct files_app *, int button, unsigned count);
     void (*drag_status)(struct files_app *, uint32_t serial, unsigned effect, unsigned allowed);
     uint32_t drag_serial; char **drag_paths; char *drag_types; unsigned drag_count;
+    int drag_promised;   /* fx-explorerperf round 4: drag_paths are a promise's items (read again for the drop) */
     int drag_widget, drag_index; uint64_t drag_hover_ns, drag_refresh_until;
     int drag_hover_widget, drag_hover_opened;
     char drag_hover_path[FM_PATH];
@@ -344,17 +427,26 @@ struct files_app {
     struct files_drive_label drive_labels[26];
     char remote_drives[26][FM_PATH];
     struct files_space { uint64_t total, free; unsigned known; uint32_t generation; } volume_spaces[26];
+    /* fx-uiperf round 2: a scan's one volume enumeration (scan_volumes); a
+     * window's first rows hand theirs to the SCAN_TREE that follows them. */
+    struct fm_volume_set volumes; int volumes_valid, volumes_handoff;
+    /* fx-uiperf round 2: the subfolders of the directories a window's first
+     * rows listed (fm_canonical's ancestors, the folder itself), kept by the
+     * scan and handed to the SCAN_TREE after it (files_dirs_*, app.c). */
+    struct files_dirs *dirs, *dirs_handoff;
     int (*network_targets)(char [26][FM_PATH]);
-    int (*media_label)(unsigned drive, char out[33]);
+    int (*media_label)(unsigned drive, char out[FILES_LABEL]);
     /* fx-autorun: label plus AutoPlay verb (files.c: ap_drive_info); when
      * set, it replaces media_label for the drive label cache. */
-    int (*media_autoplay)(unsigned drive, char label[33], int *autoplay, struct desk_launch_record *);
+    int (*media_autoplay)(unsigned drive, char label[FILES_LABEL], int *autoplay, struct desk_launch_record *);
     int (*media_label_key)(unsigned drive, struct files_label_key *);
     int (*media_read)(struct ciuki_media_state *);
     int (*ntfs_status)(unsigned slot, struct ciuki_ntfs_status *);
     char ntfs_notice[DU_DIALOG_TEXT];
     int ntfs_notified;
+    int ntfs_refused; /* fx-ntfsbeta: the notice lists a refused volume, not only read-only ones */
     int (*media_remove)(unsigned drive, uint32_t generation);
+    int (*media_mount)(const char *path, unsigned *drive);
     int (*media_blockers)(unsigned drive, uint32_t generation, struct ciuki_media_blockers *);
     /* fx-ejectui: the Eject/Safely Remove request in flight on its own
      * thread (app.c removal_start); NULL when none. The window keeps
@@ -389,11 +481,19 @@ struct files_app {
     int global_resource_warnings; /* native desktop owns ER-6 session episodes */
     int disk_pending, disk_drive;
     int disk_tool_request, disk_tool_drive, disk_tool_active;
+    /* fx-win16beta round 3 (--format=X:, disk_tools.h): the Format dialog of format_drive opens once the window is idle,
+     * preset with format_options (FM_FORMAT_FULL, FM_FORMAT_SYSONLY); the process is that dialog alone and ends with
+     * format_result (FM_FORMAT_*), the outcome of its format. */
+    int format_request, format_drive, format_standalone, format_result;
+    unsigned format_options;
     struct du_item disk_tool_items[26];
     char disk_tool_labels[26][16];
     unsigned disk_tool_drives[26], disk_tool_count;
     uint32_t disk_low_seen;
     int (*file_info)(const char *, struct ciuki_file_info *);
+    /* fx-ntfsreparse: a junction's or symbolic link's target (call 98 LINK). */
+    int (*file_link)(const char *, struct ciuki_file_link *);
+    char property_reparse[260];
     int (*set_attributes)(const char *, uint32_t);
     int (*set_label)(unsigned, const char *);
     int (*version_info)(const char *, char *, size_t);
@@ -411,6 +511,10 @@ struct files_app {
     int property_source_media;
     int (*dos_command_settings)(struct files_app *,const char *);
     int property_have_link, property_have_owner, property_owner_page, property_find_pending;
+    unsigned property_target_serial, property_launch_serial;
+    /* State: 0 idle, 1 lookup complete, 2 launch pending, 3 launch complete, 4 lookup pending. */
+    int property_target_state, property_target_temporary, property_target_error;
+    char property_target_path[FM_PATH];
     char property_owner[256], property_opens[260];
     char property_target_kind[48], property_target_folder[FM_PATH];
     char property_general[11][260];
@@ -444,12 +548,13 @@ struct files_app {
     int property_have_dos;
     /* fx-bc-net7: a script's Script page (Timeout, DisplayLogo in script.wsh). */
     int property_have_script, property_script_logo; long property_script_timeout;
-    int (*volume_label)(unsigned, char out[33]);
+    int (*volume_label)(unsigned, char out[FILES_LABEL]);
     struct ciuki_file_info property_info;
     int property_attributes[4];
     int property_have_info, property_have_version;
     uint32_t property_common, property_either;
     int view_loaded;
+    int session_window;   /* fx-uiperf round 2: counted in app.c files_windows_open (files_setup .. files_destroy) */
     unsigned view_generation;   /* fx-sshchk round 5: du_setting_generation(SHELLSTATE) of the view loaded */
     unsigned column_keys[DU_COLUMNS];
     int options_reset, options_like;
@@ -463,10 +568,12 @@ struct files_app {
     char tree_target[FM_PATH]; unsigned tree_target_kind; int tree_pending;
     struct ciuki_media_space property_space;
     int property_drive, property_have_space, property_options, attribute_column;
-    char property_text[DU_DIALOG_TEXT], property_label[12], property_request[FM_PATH];
+    char property_text[DU_DIALOG_TEXT], property_label[FILES_LABEL], property_request[FM_PATH];
+    int property_standalone; /* fx-deskprops: the caller requested a sheet, without a folder window */
+    int (*target_stat)(const char *,struct fm_meta *); /* worker: native or private DOS target, independent of source folder */
     char select_request[FM_PATH];
     unsigned select_revision;
-    char property_rows[3][64]; /* drive General page: used, free, capacity as "N bytes M MB" */
+    char property_rows[3][64]; /* drive General page: used, free, capacity as "N bytes\t<size>" */
     char insert_path[1040]; int insert_drive;
     char recreate_path[1040];   /* fx-deskbasics: the missing profile folder offered for re-creation */
     char removal_label[96];
@@ -477,11 +584,19 @@ struct files_app {
     int bin_menu, bin_scope, delete_flags, show_bin_properties, bin_op,show_folder_options;
     int show_network_drive;   /* fx-bc-ux1 (DT-7): 1 Map, 2 Disconnect Network Drive from a desktop icon's menu */
     char **drop_paths; unsigned drop_count;   /* items dropped on the bin window, awaiting the confirmation */
+    /* fx-explorerkeys: keys for the rows pressed while a folder loads are held in order and fed back once its rows are
+     * shown (Windows keeps them in the thread's queue while Explorer fills the view); dropped when the load fails. */
+    struct files_held_key { uint16_t code; uint8_t modifiers, altgr, count; unsigned text[2]; } *held;
+    unsigned held_count, held_cap, held_dropped; int held_replaying;
+    int list_focused;     /* a row of this listing was chosen (keyboard or mouse): there is a focused item */
+    int f4_return;        /* the control F4 left for the address list: a second F4 returns there */
+    int tree_nav_pending; /* a keyboard move in the folder tree waiting to browse (T_TREE_NAV) */
     void *user;
 };
 /* G8 shell actions can be requested by desktop icons without duplicating UI. */
 
 void files_shell_action(struct files_app *, int action, const char *path);
+int files_zip_drop(struct files_app *, const char *archive, char **paths, unsigned count, int move);   /* round 6 */
 void files_open_document(struct files_app *,const char *);
 int files_select_target(struct files_app *,const char *);
 
@@ -520,6 +635,8 @@ void files_event(struct du_ui *, const struct du_event *, void *);
 int files_close_request(struct files_app *);
 /* The desktop refused or failed to start the program requested through LAUNCH (error is positive). */
 void files_find(struct files_app *);
+/* Returns one when this reply belongs to Find Target, including a cancelled sheet. */
+int files_target_launch_result(struct files_app *, unsigned serial, int result);
 void files_launch_failed(struct files_app *, int error);
 void files_layout(struct files_app *);
 void files_update(struct files_app *);
@@ -527,6 +644,7 @@ void files_desktop_icons_changed(struct files_app *);
 void files_window_title(const struct files_app *, char *, size_t);
 int files_display_path(const struct files_app *, char *, const char *);
 int files_navigate(struct files_app *, const char *);
+int files_mount_image(struct files_app *, const char *);
 void files_size_text(char *out, size_t n, uint64_t bytes);
 int files_maintenance_open(struct files_app *, unsigned drive, int convert);
 #endif

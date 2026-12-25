@@ -20,39 +20,87 @@ static ATOM atom_add(const char *name)
 {struct w32r_reply r;return u32_directory(W32R_ATOM_ADD,0,0,0,0,name,0,0,&r,0,0)?(ATOM)r.key:0;}
 static void atom_delete(ATOM atom)
 {struct w32r_reply r;u32_directory(W32R_ATOM_DELETE,(HWND)(uintptr_t)atom,0,0,0,"",0,0,&r,0,0);}
-struct dde_pair { uintptr_t lo,hi; };
-static struct dde_pair *pairs[64];
-static UINT pair_index(LPARAM lp) {for(UINT i=0;i<64;i++)if(lp && pairs[i]==(void *)lp)return i;return 64;}
-/* EXECUTE carries its original HGLOBAL directly; REQUEST/INITIATE are words.
- * Other messages need a pair because ACK's high value may be a full handle. */
+/* DDE lParam pairs (fx-w32user; win16beta review r1 F7). Wine 10.0
+ * dlls/user32/dde_misc.c keeps the two values of WM_DDE_ACK, WM_DDE_ADVISE,
+ * WM_DDE_DATA and WM_DDE_POKE in a GMEM_DDESHARE block: every pack, unpack,
+ * free and reuse goes through the global heap, which serializes them, and a
+ * freed lParam fails GlobalHandle/GlobalLock. EXECUTE carries its HGLOBAL as
+ * the lParam; every other message carries two words (MAKELONG/LOWORD/HIWORD).
+ * Here the pairs live in one table and every access holds the USER lock; a
+ * reader copies both values out before the lock is released, so nothing is
+ * read after FreeDDElParam. The lParam is a handle, never an address:
+ * tag 0x40000000 | generation << 6 | slot, with a 24-bit generation that each
+ * reuse of a slot advances and slots handed out in rotation, so the lParam of
+ * a freed pair never names a later pair (no ABA) and a stale or foreign value
+ * fails as Wine's GlobalLock of a freed block does. Handles stay below 2 GB:
+ * a 64-bit host model never sign-extends them. Under the USER lock only. */
+#define DDE_PAIRS 64u
+#define DDE_PAIR_TAG 0x40000000u
+#define DDE_PAIR_GENERATIONS 0x00ffffffu
+static struct { uintptr_t lo,hi; DWORD handle,generation; } pairs[DDE_PAIRS];  /* handle 0: free */
+static UINT pair_cursor;
+static BOOL dde_packed(UINT m) {return m==0x3e2 || m==0x3e4 || m==0x3e5 || m==0x3e7;}
+static UINT pair_find(LPARAM lp)
+{
+    uintptr_t v=(uintptr_t)lp;
+    if(v>0x7fffffffu || (v&0xc0000000u)!=DDE_PAIR_TAG)return DDE_PAIRS;
+    UINT i=(UINT)(v&(DDE_PAIRS-1));
+    return pairs[i].handle==(DWORD)v?i:DDE_PAIRS;
+}
+static LPARAM dde_words(uintptr_t lo,uintptr_t hi) {return (LPARAM)((lo&65535u)|((hi&65535u)<<16));}
 LPARAM W32API PackDDElParam(UINT m, uintptr_t lo, uintptr_t hi)
 {
     U32_GUARD;
-    if (m==0x3e6) return (LPARAM)((lo&65535u)|((hi&65535u)<<16));
-    if (m==0x3e0 || m==0x3e1) return (LPARAM)((lo&65535u)|((hi&65535u)<<16));
-    if (m==0x3e8) return (LPARAM)hi;
-    struct dde_pair *p=u32_alloc(sizeof(*p));if(!p)return 0;
-    for(UINT i=0;i<64;i++)if(!pairs[i]){pairs[i]=p;p->lo=lo;p->hi=hi;return (LPARAM)p;}
-    u32_free(p);return 0;
+    if(m==0x3e8)return (LPARAM)hi;
+    if(!dde_packed(m))return dde_words(lo,hi);
+    for(UINT n=0;n<DDE_PAIRS;n++){
+        UINT i=(pair_cursor+n)%DDE_PAIRS;
+        if(pairs[i].handle)continue;
+        DWORD generation=pairs[i].generation%DDE_PAIR_GENERATIONS+1;
+        pairs[i].generation=generation;pairs[i].lo=lo;pairs[i].hi=hi;
+        pairs[i].handle=DDE_PAIR_TAG|generation<<6|i;
+        pair_cursor=(i+1)%DDE_PAIRS;
+        return (LPARAM)pairs[i].handle;
+    }
+    return u32_fail(8);
 }
 BOOL W32API UnpackDDElParam(UINT m, LPARAM lp, uintptr_t *lo, uintptr_t *hi)
 {
-    if(!lo || !hi)return u32_fail(87);
-    if(m==0x3e8){*lo=0;*hi=(uintptr_t)lp;return 1;}
-    if(m==0x3e0 || m==0x3e1 || m==0x3e6){*lo=(uintptr_t)lp&65535u;*hi=((uintptr_t)lp>>16)&65535u;return 1;}
-    if(pair_index(lp)==64){
-        if(m==0x3e4){*lo=(uintptr_t)lp&65535u;*hi=((uintptr_t)lp>>16)&65535u;return 1;}
-        return u32_fail(87);
+    U32_GUARD;
+    uintptr_t a=0,b=0;BOOL ok=1;
+    if(m==0x3e8)b=(uintptr_t)lp;
+    else if(!dde_packed(m)){a=(uintptr_t)lp&65535u;b=((uintptr_t)lp>>16)&65535u;}
+    else {
+        UINT i=pair_find(lp);
+        if(i<DDE_PAIRS){a=pairs[i].lo;b=pairs[i].hi;}
+        /* The ACK a server sends to WM_DDE_INITIATE carries two atoms, unpacked. */
+        else if(m==0x3e4 && ((uintptr_t)lp>0x7fffffffu || ((uintptr_t)lp&0xc0000000u)!=DDE_PAIR_TAG))
+            {a=(uintptr_t)lp&65535u;b=((uintptr_t)lp>>16)&65535u;}
+        else ok=0;
     }
-    const struct dde_pair *p=(void *)lp;*lo=p->lo;*hi=p->hi;return 1;
+    if(lo)*lo=a;
+    if(hi)*hi=b;
+    return ok?1:u32_fail(87);
 }
 BOOL W32API FreeDDElParam(UINT m, LPARAM lp)
 {
-    if(m!=0x3e8 && m!=0x3e0 && m!=0x3e1 && m!=0x3e6){UINT i=pair_index(lp);if(i!=64){u32_free(pairs[i]);pairs[i]=0;}}
+    U32_GUARD;
+    if(dde_packed(m)){UINT i=pair_find(lp);if(i<DDE_PAIRS)pairs[i].handle=0;}
     return 1;
 }
+/* Wine: a pair reused for another pair message keeps its lParam; for any
+ * other message the pair is freed and the new lParam packed. A value that is
+ * no live pair is packed afresh. */
 LPARAM W32API ReuseDDElParam(LPARAM lp,UINT old,UINT next,uintptr_t lo,uintptr_t hi)
-{ FreeDDElParam(old,lp);return PackDDElParam(next,lo,hi); }
+{
+    U32_GUARD;
+    if(dde_packed(old)){
+        UINT i=pair_find(lp);
+        if(i<DDE_PAIRS && dde_packed(next)){pairs[i].lo=lo;pairs[i].hi=hi;return lp;}
+        if(i<DDE_PAIRS)pairs[i].handle=0;
+    }
+    return PackDDElParam(next,lo,hi);
+}
 /* Called only by ntdll when a nonblocking packet cannot progress. One
  * posted message per turn bounds starvation; sent messages and desktop pings
  * are serviced by PeekMessage on this owning thread. WM_QUIT stays queued. */
@@ -89,7 +137,7 @@ static void wait_record(const char *topic,DWORD elapsed,DWORD result)
     extern void u32_host_dde_log(const char *) __attribute__((weak));
     if(u32_host_dde_log)u32_host_dde_log(line);
 #else
-    u32_backend.gate(CIUKI_SYS_DEBUG_WRITE,U32_PTR(line),w32_strlen(line),0);
+    u32_debug_line(line);
 #endif
 }
 DWORD u32_progman_rpc(UINT op,DWORD id,const char *path,const char *name,
@@ -179,8 +227,14 @@ BOOL u32_progman_message(HWND h,UINT m,WPARAM wp,LPARAM lp,LRESULT *result)
     if(m==0x3e8){
         HANDLE block=(HANDLE)lp;DWORD n=GlobalSize(block);char *text=GlobalLock(block);DWORD ack=0;
         if(text && n && n<=W32R_PATH && text[n-1]==0){
-            char utf8[W32R_PATH];
-            if(u32_utf8(utf8,sizeof(utf8),text) && !u32_progman_rpc(W32R_PROGMAN_EXECUTE,raw[i].id,utf8,"",&r,0,0))ack=r.key;
+            /* fx-hostred2: W32R_PATH (4096) bytes alone reach ciuki-cc's 4 KiB
+             * frame limit, so the UTF-8 command comes from the USER heap, as
+             * DdeClientTransaction's XTYP_EXECUTE conversion does (dde.c).
+             * Without memory the command is refused (ack 0), as it already is
+             * when u32_progman_rpc cannot allocate its packets. */
+            char *utf8=u32_alloc(W32R_PATH);
+            if(utf8 && u32_utf8(utf8,W32R_PATH,text) && !u32_progman_rpc(W32R_PROGMAN_EXECUTE,raw[i].id,utf8,"",&r,0,0))ack=r.key;
+            u32_free(utf8);
         }
         if(text)GlobalUnlock(block);
         LPARAM answer=PackDDElParam(0x3e4,ack,(uintptr_t)block);
@@ -209,7 +263,8 @@ BOOL u32_progman_message(HWND h,UINT m,WPARAM wp,LPARAM lp,LRESULT *result)
 }
 void u32_progman_cleanup(DWORD tid)
 {
-    if(!tid)for(UINT i=0;i<64;i++)if(pairs[i]){u32_free(pairs[i]);pairs[i]=0;}
+    U32_GUARD;
+    if(!tid)for(UINT i=0;i<DDE_PAIRS;i++)pairs[i].handle=0;
     for(UINT i=0;i<16;i++)if(raw[i].server){struct u32_window *w=u32_window(raw[i].server);
         if(!tid || !w || w->tid==tid)raw_close(i);}
 }

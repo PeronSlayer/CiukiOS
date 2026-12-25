@@ -75,6 +75,7 @@ static int temp_file(struct w16ui *c,const struct w16ui_export *e,const uint32_t
 int w16ui_kernel_export(struct w16ui *c,const struct w16ui_export *e,const uint32_t *a,
                          struct w16ui_scope *s,uintptr_t *out) {
     const char *name=e->name;
+    if(e->ordinal>=216 && e->ordinal<=227)return w16ui_registry16(c,e,a,s,out);   /* fx-win16beta: shell.c */
     if(eq(name,"lstrcpy") || eq(name,"lstrcat") || eq(name,"lstrcpyn")) {
         int bounded=eq(name,"lstrcpyn");
         /* fx-inst-win16: a null (selector 0) destination or source: Wine 10.0 dlls/krnl386.exe16/kernel.c

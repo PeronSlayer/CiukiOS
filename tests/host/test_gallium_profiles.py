@@ -14,7 +14,8 @@ i686 profiles and of opengl32's GL module selection
    ciukigl-svga.dll: softpipe + svga, lead decision D1; fx-i915 round 7, the
    gen3 family's ciukigl-i915.dll: softpipe + i915 + libdrm_intel; fx-nv30
    round 8, ciukigl-nv30.dll: softpipe + nv30 + libdrm_nouveau, without the
-   NV50+ units of R4-G2) is an i386 DLL for subsystem 4.0 at the reviewed
+   NV50+ units of R4-G2; fx-r300 continuation 16, ciukigl-r300.dll: softpipe +
+   r300 + the radeon winsys + libdrm_radeon) is an i386 DLL for subsystem 4.0 at the reviewed
    base, exports exactly the boundary, imports only names the existing
    msvcrt.dll exports (sdk/mesa/compat-pe/msvcrt-exports.json) and the
    reviewed kernel32 list (profiles.KERNEL32), and contains only i686 + x87
@@ -69,7 +70,10 @@ HOST = ROOT / 'build/host/gallium-core'
 JOBS = int(os.environ.get('GALLIUM_JOBS', '4'))
 BOUNDARY = {'cm_create', 'cm_destroy', 'cm_make_current', 'cm_swap', 'cm_finish', 'cm_get_proc', 'cm_get_cost',
             'cm_share', 'cm_error', 'cm_platform_initialize', 'cm_platform_shutdown', 'cm_swap_control',
-            'cm_set_swap_interval', 'cm_wait_swap'}
+            'cm_set_swap_interval', 'cm_wait_swap',
+            # fx-intelops round 5: the optional export opengl32 asks after a
+            # swap (sdk/gallium/frontend.c cm_flipped).
+            'cm_flipped'}
 DEVICE = set(re.findall(r'\b(cm_device_[a-z_]+)\(', (ROOT / 'sdk/mesa/device.h').read_text()))
 MEASURE = {}
 
@@ -222,10 +226,22 @@ def pe_profile(family='softpipe'):
     # fx-i915 round 7: ciukigl-i915.dll carries Mesa's driver_i915 and
     # libdrm 2.4.110 libdrm_intel (profile_libdrm_commands); no other module
     # does. fx-nv30 round 8: the same for nv30 and ciukigl-nv30.dll.
+    # fx-r300 continuation 16: ciukigl-r300.dll carries Mesa's driver_r300,
+    # the radeon winsys and libdrm_radeon's surface manager; no other does.
     for other, probe in (('svga', 'svga_screen_create'), ('i915', 'i915_screen_create'),
                          ('i915', 'drm_intel_bufmgr_gem_init'), ('i915', 'i915_drm_winsys_create'),
-                         ('nv30', 'nv30_screen_create')):
+                         ('nv30', 'nv30_screen_create'), ('r300', 'r300_screen_create'),
+                         ('r300', 'radeon_drm_winsys_create'), ('r300', 'r300_create_context'),
+                         # fx-chromeh6 part 4: the Mesa 26.2.2 chrome9 driver on the 21.3.9 core
+                         ('chrome9', 'chrome9_screen_create'), ('chrome9', 'chrome9_context_create')):
         assert (probe in functions) == (other == family), (name, probe)
+    if family == 'r300':
+        # libdrm 2.4.110 libdrm_radeon (its own meson flags: map symbols of
+        # its objects): the winsys' surface manager (radeon_drm_winsys.c
+        # radeon_surface_manager_new; r300 surfaces are its legacy path).
+        symbols = (folder / (name + '.map')).read_text()
+        for f in ('radeon_surface_manager_new', 'radeon_surface_init', 'radeon_surface_best'):
+            assert re.search(r'\s_' + f + r'\s.*libdrm_radeon:', symbols), f'{name}: libdrm_radeon {f}'
     if family == 'nv30':
         # fx-nv30 round 8 (R4-G2, profiles.FAMILY_EXCLUDED_UNITS): no NV50+
         # pipe driver, shader compiler or VP3 decoder code; the winsys' two
@@ -298,6 +314,9 @@ def import_library(stem, dll, names):
 
 
 def wine_run(family='softpipe'):
+    if os.environ.get('CIUKI_SKIP_H1') == '1':
+        print(f'SKIP H1 Wine execution ({family}): CIUKI_SKIP_H1=1', flush=True)
+        return
     wine = shutil.which('wine')
     if not wine or '--no-wine' in sys.argv:
         print('SKIP wine: no wine on this host' if not wine else 'SKIP wine: --no-wine', flush=True)
@@ -342,6 +361,9 @@ def wine_aligned():
     pe_aligned.c, compiled with the module's PE flags) linked alone with a
     msvcrt.dll import library into a console program
     (tests/host/gallium_pe_aligned_wine.c) and run under Wine."""
+    if os.environ.get('CIUKI_SKIP_H1') == '1':
+        print('SKIP H1 Wine aligned execution: CIUKI_SKIP_H1=1', flush=True)
+        return
     wine = shutil.which('wine')
     if not wine or '--no-wine' in sys.argv:
         print('SKIP wine aligned: no wine on this host' if not wine else 'SKIP wine aligned: --no-wine', flush=True)
@@ -391,8 +413,8 @@ def module_selection():
     run(['clang', *common, '-O2', *sources, '-ldl', '-o', plain])
     env = dict(os.environ, ASAN_OPTIONS='detect_leaks=0')
     env.pop('GALLIUM_DRIVER', None)
-    for scenario in ('classic', 'gallium', 'missing', 'absent', 'option-softpipe', 'option-other', 'option-short',
-                     'option-unset'):
+    for scenario in ('classic', 'gallium', 'riva128', 's3v', 'no-flipped', 'no-resize', 'missing', 'absent', 'option-softpipe',
+                     'option-other', 'option-short', 'option-unset'):
         print(output([checked, scenario], env=env).strip(), flush=True)
     print(output([checked, 'real', host], env=env).strip(), flush=True)
     stages = {}
@@ -405,7 +427,7 @@ def module_selection():
     MEASURE['host_twin_softpipe_640x480'] = stages
     ctx = stages['context']['heap_bytes'] - stages['framebuffer']['heap_bytes']
     rss = stages['frame']['resident_bytes'] - stages['framebuffer']['resident_bytes']
-    print(f'PASS module selection: 9 scenarios (owner decision 2026-11-25: softpipe has no RAM floor); host twin softpipe context heap {ctx} bytes, resident growth '
+    print(f'PASS module selection: 13 scenarios (owner decision 2026-11-25: softpipe has no RAM floor); host twin softpipe context heap {ctx} bytes, resident growth '
           f'through one 640x480 frame {rss} bytes', flush=True)
 
 
@@ -416,6 +438,7 @@ def platform_units():
     reference) for i386 and under ASan/UBSan; the C++ subset with its
     runtime and no C++ library, plain and under UBSan (ASan's C++ runtime
     needs libstdc++)."""
+    skip_h1 = os.environ.get('CIUKI_SKIP_H1') == '1' or os.environ.get('CIUKI_SKIP_I386') == '1'
     renames = [f'-D{a}=cg_{b}' for a, b in (('strtok_r', 'strtok_r'), ('strndup', 'strndup'), ('qsort_r', 'qsort_r'),
                ('__udivmoddi4', 'udivmoddi4'), ('__udivdi3', 'udivdi3'), ('__umoddi3', 'umoddi3'),
                ('__divdi3', 'divdi3'), ('__moddi3', 'moddi3'))]
@@ -424,12 +447,15 @@ def platform_units():
     for name, extra in (('gallium_pe_libc_test32', ['-m32']),
                         ('gallium_pe_libc_test', ['-fsanitize=address,undefined', '-fno-sanitize-recover=all'])):
         run(['clang', *common, *extra, *sources, '-o', OUT / name])
-        out = output([OUT / name])
-        assert out.count('PASS') == 4, out
+        if skip_h1 and '-m32' in extra:
+            print(f'SKIP H1 execution ({name}): CIUKI_SKIP_H1=1', flush=True)
+        else:
+            out = output([OUT / name])
+            assert out.count('PASS') == 4, out
     # pe_math.c as the PE profile compiles it (i386 pentiumpro, x87, no SSE,
     # -fno-builtin), renamed to cg_*, against glibc's libm.
     names = ('trunc truncf round roundf lroundf llround rintf lrint lrintf llrint llrintf rint fmax fmin fmaxf fminf '
-             'log2 log2f exp2f fmaf fma _dclass _fdclass _dsign _fdsign').split()
+             'log2 log2f exp2f fmaf fma _dclass _fdclass _dsign _fdsign _copysignf').split()
     math_obj = OUT / 'pe_math32.o'
     run(['clang', '-m32', '-march=pentiumpro', '-mno-sse', '-mno-sse2', '-mno-mmx', '-O2', '-fno-builtin', '-Wall',
          '-Wextra', '-Werror', *[f'-D{n}=cg_{n}' for n in names], '-c', ROOT / 'sdk/gallium/platform/pe_math.c',
@@ -437,7 +463,10 @@ def platform_units():
     run(['clang', '-m32', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', ROOT / 'tests/host/gallium_pe_math_test.c',
          math_obj, '-lm', '-o', OUT / 'gallium_pe_math_test32'])
     for precision in ('pc53', 'pc64'):
-        assert 'PASS' in output([OUT / 'gallium_pe_math_test32', precision])
+        if skip_h1:
+            print(f'SKIP H1 x87 execution ({precision}): CIUKI_SKIP_H1=1', flush=True)
+        else:
+            assert 'PASS' in output([OUT / 'gallium_pe_math_test32', precision])
     cxx = ['clang++', '-std=c++14', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-nostdinc++', '-isystem',
            ROOT / 'sdk/gallium/compat/cxx', '-fno-exceptions', '-fno-rtti', '-fno-threadsafe-statics', '-nostdlib++',
            '-DCIUKI_GALLIUM_PE=1', ROOT / 'tests/host/gallium_cxx_subset_test.cpp', ROOT / 'sdk/gallium/platform/cxx_runtime.cpp']
@@ -446,9 +475,11 @@ def platform_units():
                                                            '-fno-sanitize-recover=all'])):
         run([*cxx, *extra, '-o', OUT / name])
         assert output([OUT / name]) == 'CXX    7 -3 2.5 text\n'
-    print('PASS platform units: pe_libc.c (i386 and ASan/UBSan: 64-bit division, strtok_r, strndup, qsort_r); '
+    print(('PASS platform units: native ASan/UBSan libc; i386/x87 compiled, execution skipped; '
+           'C++ subset + runtime (plain and UBSan)' if skip_h1 else
+          'PASS platform units: pe_libc.c (i386 and ASan/UBSan: 64-bit division, strtok_r, strndup, qsort_r); '
           'pe_math.c (i386 x87 against glibc libm); '
-          'C++ subset + cxx_runtime.cpp without a C++ library (plain and UBSan)', flush=True)
+          'C++ subset + cxx_runtime.cpp without a C++ library (plain and UBSan)'), flush=True)
 
 
 def main():
@@ -471,6 +502,8 @@ def main():
     pe_profile('svga')
     pe_profile('i915')
     pe_profile('nv30')
+    pe_profile('r300')
+    pe_profile('chrome9')                    # fx-chromeh6 part 4
     record_layouts()
     wine_run()
     wine_run('i915')

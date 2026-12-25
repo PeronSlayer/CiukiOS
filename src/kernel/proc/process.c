@@ -15,13 +15,15 @@
 
 extern void w32_process_cleanup(struct process *) __attribute__((weak));
 extern void w32_process_died(struct process *) __attribute__((weak));
+extern void w32_process_ended(struct process *) __attribute__((weak));
 extern void w32_thread_died(struct proc_thread *) __attribute__((weak));
 extern void w32_process_stopping(struct process *, uint32_t) __attribute__((weak));
-extern void net_fd_changed(struct process *, unsigned) __attribute__((weak));
+#include <ciuki/pollwait.h> /* fx-pollherd: net_poll_interrupt (weak) */
 extern void channel_fd_closed(struct process *, struct proc_object *) __attribute__((weak));
 extern int channel_process_prepare(struct process *) __attribute__((weak));
 extern void channel_process_publish(struct process *) __attribute__((weak));
 extern void channel_process_abort(struct process *) __attribute__((weak));
+extern void resize_program_stopping(struct process *) __attribute__((weak));
 
 static struct process *processes[CIUKI_PROCESS_MAX];
 static struct process supervisor;
@@ -52,6 +54,11 @@ struct process *proc_current(void)
 {
     struct proc_thread *t = proc_thread_for(g_current);
     return t ? t->process : 0;
+}
+bool proc_current_stopping(void)
+{
+    struct process *p = g_current ? proc_current() : 0;
+    return p && p->state == PROC_STOPPING;
 }
 
 void proc_snapshot(struct proc_ledger *out)
@@ -252,6 +259,20 @@ int proc_update_holders(const char *path,char names[256])
     }
     return result;
 }
+/* fx-inuse (vfs_hooks.h): which process keeps this namespace node as its
+ * current directory; a refused folder move names it. Ended processes
+ * released theirs in close_resources. */
+struct process *proc_cwd_holder(const void *cwd)
+{
+    if(!cwd)return 0;
+    struct process *sup=proc_supervisor();
+    if(sup && sup->cwd==cwd)return sup;
+    for(unsigned i=0;i<CIUKI_PROCESS_MAX;i++) {
+        struct process *p=processes[i];
+        if(p && p->state!=PROC_ZOMBIE && p->cwd==cwd)return p;
+    }
+    return 0;
+}
 /* Single-owner observer kept for process/lifecycle harnesses. */
 int proc_update_holder(const char *path,char name[32])
 {
@@ -315,6 +336,9 @@ void proc_publish(struct process *p, uint32_t flags)
     p->start_tick = g_ticks;
     p->state = PROC_LIVE;
     p->published = true;
+    /* fx-pollherd round 2: a role holder is a service server from now on
+     * (security.c role_process): listening polls re-test their role. */
+    if (security_role(p) && channel_service_roles_changed) channel_service_roles_changed();
     for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++) {
         struct proc_thread *t = proc_thread_slot(i);
         if (t && t->process == p && t->task)
@@ -338,9 +362,10 @@ void proc_interrupt(struct proc_thread *t)
     uint32_t flags = irq_save();
     t->interrupted = true;
     ww_interrupt(&t->word_wait, -EINTR);
-    /* A native poll waiter tests the shared sequence inside kwait. Merely
-     * making it runnable would leave that predicate false on resumption. */
-    if (net_fd_changed) net_fd_changed(0, 0);
+    /* A native poll waiter tests its own table inside kwait. Merely making
+     * it runnable would leave that predicate false on resumption: trigger
+     * this thread's polls (fx-pollherd: only them, not every poller). */
+    if (net_poll_interrupt && t->task) net_poll_interrupt(t->process, t->task);
     if (t->task && t->task->state == T_BLOCKED) {
         t->task->wake_tick = 0;
         task_start(t->task);
@@ -380,8 +405,11 @@ void proc_stop(struct process *p, int raw_code, uint32_t signal)
     p->state = PROC_STOPPING;            /* no new syscall/creation can publish */
     p->raw_exit = raw_code;
     p->status = signal ? (int32_t)(signal & 0x7f) : (raw_code & 0xff) << 8;
+    if (resize_program_stopping) resize_program_stopping(p);
     security_process_stopping(p);
-    if (net_fd_changed) net_fd_changed(0, 0);
+    /* fx-pollherd: every poll of this process scans again and sees
+     * PROC_STOPPING (its revoked channels already told their peers). */
+    if (net_poll_interrupt) net_poll_interrupt(p, 0);
     if (play_runtime_stopping) play_runtime_stopping(p);
     stop_threads(p, raw_code);
     proc_notify();
@@ -399,6 +427,17 @@ unsigned proc_stop_reinterrupt(struct process *p)
     return in_call;
 }
 
+void proc_check_last_application_thread(struct process *p)
+{
+    if (p->state != PROC_LIVE) return;
+    for (unsigned i=0;i<CIUKI_THREAD_MAX;i++) {
+        struct proc_thread *t=proc_thread_slot(i);
+        if (t && t->process==p && !t->stopped && !t->background) return;
+    }
+    proc_stop(p,0,0);
+}
+
+void ndis_device_thread_exit(struct proc_thread *) __attribute__((weak));  /* fx-ndis round 32: its control IRPs */
 bool proc_task_exiting(struct task *task, int code)
 {
     struct proc_thread *t = proc_thread_for(task);
@@ -421,6 +460,7 @@ bool proc_task_exiting(struct task *task, int code)
     if (!t->stopped) {
         if(!t->exiting)t->value = (uint32_t)code;
         if(w32_thread_died)w32_thread_died(t);
+        if (ndis_device_thread_exit) ndis_device_thread_exit(t);
         t->stopped = t->exiting = true;
         p->live_threads--;
         /* Cancellation cannot requeue a victim already removed by task_kill. */
@@ -428,8 +468,7 @@ bool proc_task_exiting(struct task *task, int code)
         ww_interrupt(&t->word_wait, -ECANCELED);
         task->wake_tick = 0;
     }
-    if (!p->live_threads && p->state == PROC_LIVE)
-        proc_stop(p, 0, 0);
+    proc_check_last_application_thread(p);
     proc_notify();
     return true;                        /* FPU release belongs to deferred teardown */
 }
@@ -439,6 +478,7 @@ void display_present_process_exit(struct process *) __attribute__((weak));
 void disk_process_exit(struct process *) __attribute__((weak));
 void net_resolve_process_exit(struct process *) __attribute__((weak));
 void display_addin_process_exit(struct process *) __attribute__((weak));  /* fx-voodoo12, fx-integfix6: ciuki/display_addin.h */
+void ndis_device_process_exit(struct process *) __attribute__((weak));  /* fx-ndis round 31: call 110 handles */
 static void close_resources(struct process *p)
 {
     /* Display ownership is process scoped for native and Win32 clients.
@@ -454,6 +494,7 @@ static void close_resources(struct process *p)
     if (usb_force_process_exit) usb_force_process_exit(p);
     if (disk_process_exit) disk_process_exit(p);
     if (net_resolve_process_exit) net_resolve_process_exit(p);
+    if (ndis_device_process_exit) ndis_device_process_exit(p);
     if (p->fds) {
         for (unsigned i = 0; i < CIUKI_OPEN_MAX; i++) {
             struct proc_object *o = p->fds[i].object;
@@ -510,6 +551,7 @@ void proc_discard(struct process *p)
     }
     close_resources(p);
     release_threads(p);
+    if (w32_process_ended) w32_process_ended(p); /* fx-vcachefix */
     processes[p->slot] = 0;
     security_process_release(p);
     kfree(p);
@@ -575,6 +617,10 @@ void proc_collect(void)
             }
             close_resources(p);
             release_threads(p);
+            /* fx-vcachefix: a Win32 waiter is released only now, when the
+             * process holds no handle, view, descriptor, current directory
+             * or address space (Microsoft ExitProcess, steps 6-8). */
+            if (w32_process_ended) w32_process_ended(p);
             /* Adopt both live children and zombies, before publishing exit. */
             for (unsigned j = 1; j < CIUKI_PROCESS_MAX; j++)
                 if (processes[j] && processes[j]->ppid == p->pid)
@@ -636,11 +682,15 @@ int proc_waitpid(int32_t pid, uint32_t status_va, uint32_t options)
 }
 
 extern void arch_w32_fs_switch(uint32_t base) __attribute__((weak));
+/* fx-ndis round 24: an NDIS driver host task (no proc_thread) has its own
+ * per-thread block for the drivers' SEH frames (ndis/userhost_kernel.c). */
+extern uint32_t ndis_user_tib(const struct task *) __attribute__((weak));
 void proc_task_switch(struct task *next)
 {
     struct proc_thread *t = proc_thread_for(next);
     arch_tls_switch(t ? t->tls : 0, t && t->process->personality == PROC_NATIVE);
-    if (arch_w32_fs_switch) arch_w32_fs_switch(t ? t->teb : 0);
+    if (arch_w32_fs_switch)
+        arch_w32_fs_switch(t ? t->teb : (ndis_user_tib ? ndis_user_tib(next) : 0));
 }
 
 /* fx-shutdownfix (T23 upd12f 9d1552db1, owner 2026-11-19 22:35: Shut Down
@@ -728,6 +778,7 @@ void proc_init(void)
 }
 
 extern void w32_shared_publish(void) __attribute__((weak));
+extern void w32_shared_zone(void) __attribute__((weak));
 void w32_shared_tick(void)
 {
     security_tick();
@@ -735,4 +786,6 @@ void w32_shared_tick(void)
      * once per tick by the PIT top half, not once per process; also here,
      * every 100 ticks, for callers outside the PIT. */
     if (w32_shared_publish) w32_shared_publish();
+    /* fx-safedisc round 6: KUSER_SHARED_DATA.TimeZoneBias, outside the PIT. */
+    if (w32_shared_zone) w32_shared_zone();
 }

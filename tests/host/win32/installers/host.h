@@ -17,6 +17,8 @@ extern char host_last_exe[260],host_last_command[32768];
 void host_sparse(const char *,uint64_t);
 void host_registry_expand(const char *,const char *);
 void host_put(const char *,const char *);
+void host_put_bytes(const char *,const void *,size_t);
+extern int host_short_names;   /* fx-openwith round 2: 0 = a volume without FAT aliases */
 void host_registry(const char *,const char *,const char *);
 void host_manifest(const char *);
 /* fx-q3vise: USER stand-ins for the shell's folder windows (execute.c). */

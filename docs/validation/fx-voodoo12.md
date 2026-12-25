@@ -438,6 +438,91 @@ final runs were 10:01-10:15 CET.
 
 Not run: the whole `scripts/test/host_kernel_tests.sh`; QEMU; an image build; any board.
 
+## fx-tdfxfin Part 10: copied individual accesses and paired origins
+
+The private aligned LFB access endpoint runs through the production copied
+add-in control route and its existing board reservation. It preserves
+individual admitted stores, including repeated additive stores and mixed
+16/32-bit overlap. Loads retain the read selector/swizzle controls and
+select the owned die for the physical row. The 16-bit copied load uses an
+aligned 32-bit device read plus extraction; it is not evidence of an exact
+16-bit bus transaction or of CPU pointer-instruction interception.
+
+The paired fixtures exposed the original per-die origin difference. OPEN
+now captures both protected origins; record/packet verification checks
+participating physical rows after origin subtraction. Native fixtures
+cover both chip families, both actual Glide client generations, reversed
+rows, monitor-selected physical masters, malformed/foreign requests and
+bounded hung-read loss. The model's raw read-origin and swizzle controls
+now follow the vendor specification. Sources and decisions are in the
+Part 10 sections of [the family contract](../design/f7-family-3dfx-voodoo.md)
+and [the port record](../design/tdfx-ddx-port.md).
+
+The sequential host invocation below passed (12 tests, two i386 skips;
+the scenario test includes the new individual-access cases):
+
+```bash
+env ASAN_OPTIONS=detect_leaks=0 CIUKI_SKIP_H1=1 CIUKI_SKIP_I386=1 CIUKI_DDX_NATIVE_ONLY=1 CIUKI_FSLIFE_FAMILIES=tdfx timeout 900 nice -n 19 python3 -B tests/host/test_voodoo.py
+```
+
+The complete Part 10 verification table and exact external reruns are in
+`build/codex/tdfxfin-report.md`. Returned-pointer instruction interception,
+explicit GL/WGL multisampling and inherited active VSA storage adoption
+remain code obligations. Native results do not establish original i386
+execution, H1, normal LeakSanitizer, an image or physical qualification.
+
+## fx-tdfxfin Part 11: trapped returned-pointer LFB accesses
+
+Native and i386 host evidence only. The differential test
+`tests/host/test_user_trap.py` runs 92 instruction cases on the host CPU
+and through `user_trap_execute` (via a SIGSEGV harness that converts the
+signal frame into a trap frame) and compares registers, defined flags,
+the FXSAVE image, memory and operand widths; it also compiles the kernel
+objects with the canonical flags and runs the module audit. The Glide2x
+and Glide3x sst1/cvg sessions and the Mesa 6.2.1 triangle/registry suites
+now reach the LFB only through trapped pointer instructions (fullscreen,
+windowed, triple, locks, region reads); the binding fixture covers trap
+registration, fault dispatch, foreign processes and refusals. The
+suites below ran without CIUKI_SKIP_I386, CIUKI_SKIP_H1 or disabled leak
+detection:
+
+```bash
+nice -n 19 timeout 900 python3 tests/host/test_user_trap.py
+nice -n 19 timeout 900 python3 tests/host/test_voodoo.py
+nice -n 19 timeout 900 python3 tests/host/test_voodoo_glide.py
+nice -n 19 timeout 900 python3 tests/host/test_voodoo_mesa.py
+```
+
+The complete verification table is in `build/codex/tdfxfin-report.md`.
+These results do not establish an image, QEMU or physical qualification.
+
+## fx-tdfxfin Part 12: every trapped instruction form
+
+Native and i386 host evidence only, image SHA-256 not applicable (no image
+was built). `tests/host/test_user_trap.py` now runs 267 differential cases:
+139 forms go through the single-step executor (MMX/SSE to SSE4.2, SSE4a,
+AES, PCLMULQDQ, SHA, GFNI, MOVBE, CRC32, ADX, VEX BMI1/BMI2, far CALL/JMP
+m16:16 and m16:32, VERR/VERW/LAR/LSL, ARPL) with registers, flags, the
+FXSAVE image, memory, vector and operand log equal to the processor's; data
+breakpoints (perf_event hardware breakpoint natively), TF, #AC, a non-flat
+LDT DS, the copy's own #GP/#XM and the return-path hide/show are compared
+too; the XSAVE family raises #UD with CR4.OSXSAVE reported clear; the
+copies of 3DNow! and MOVDIRI (absent on the host, AMD Zen 4) are unit
+checked; `arch_user_step` (cut from `proc/thread.c`) runs against an
+address-space double. The binding fixture covers the `user_step` dispatch.
+The Glide, Mesa, tdfx and kmod suites listed in the report pass with H1
+executed, including `test_mesa_tdfx_wgl.py --sli`, whose shared SLI
+fixture now checks each session's texture against its own layout.
+
+```bash
+nice -n 19 timeout 900 python3 tests/host/test_user_trap.py
+nice -n 19 timeout 900 python3 tests/host/test_voodoo.py
+nice -n 19 timeout 900 python3 tests/host/test_mesa_tdfx_wgl.py --sli
+```
+
+The complete verification table is in `build/codex/tdfxfin-report.md`.
+These results do not establish an image, QEMU or physical qualification.
+
 ## Round 5 (2026-11-26)
 
 Directive section "Round 5". Design record: `docs/design/f7-family-3dfx-voodoo.md` "fx-voodoo12 round 5". Host evidence

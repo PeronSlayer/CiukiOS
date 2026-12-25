@@ -3,7 +3,8 @@
  * ciuki-status prints key=value lines for scripts/ciuki_deploy.py:
  *   build=<kernel build id> (uname release)
  *   identity=<sha256 of /System/SFC.LST>  (the installed identity, update lane 2)
- *   base=<image sha256|unknown>            (/System/Update/BASE.TXT once an update ran)
+ *   base=<image sha256|unknown|busy|unreadable> (/System/Update/BASE.TXT once an update ran; read by the
+ *                                          kernel; busy: an update operation is running, try again)
  *   version=... from /System/BUILD.TXT
  *   uptime_ms=, uptime=, network=, ipv4=, account=, admin=
  * ciuki-logs prints BOOT.LOG of the LOGS folder (boot), BOOT1/BOOT2.LOG, SSH.LOG
@@ -20,7 +21,9 @@
  * service (system call 99 CIUKI_RECOVERY_LOG, MACHINE scope, LIST and READ;
  * src/kernel/fs/sysvc.c, user-security-kernel.md "SYSTEM services and logs").
  * Every ciuki-status source is readable by an administrator at the console
- * (SFC.LST and /System/Update are SEALED, BUILD.TXT is PROGRAM).
+ * (SFC.LST is SEALED, BUILD.TXT is PROGRAM); fx-updatedist round 7: the files
+ * of /System/Update are SYSTEM-only, and the kernel reads BASE.TXT for the
+ * session (op UPDATE_CACHE READ, ciuki_update_read).
  * SPDX-License-Identifier: MIT */
 #include "shell.h"
 #include "../port/text_utf8.h"
@@ -79,11 +82,15 @@ int shell_status(struct shell *s)
     char hex[65];
     if (file_sha256("/System/SFC.LST", hex) == 0) shell_printf(s, "identity=%s\n", hex);
     else shell_write(s, "identity=unknown\n");
-    FILE *f = fopen("/System/Update/BASE.TXT", "r");
-    char base[80] = "unknown";
-    if (f) {
-        if (fgets(base, sizeof(base), f)) { size_t n = strlen(base); while (n && (base[n - 1] == '\n' || base[n - 1] == '\r')) base[--n] = 0; }
-        fclose(f);
+    /* fx-updatedist round 8 (review r7 finding 2): the kernel's READ answers EBUSY after waiting two seconds for a
+     * running update operation: base=busy (try again), not base=unknown, which means that no update wrote
+     * BASE.TXT yet (ENOENT); any other error is base=unreadable. */
+    char base[80] = "unknown"; size_t base_n = 0;
+    if (!ciuki_update_read("BASE.TXT", base, sizeof(base) - 1, &base_n, NULL, NULL)) {
+        base[base_n] = 0; base[strcspn(base, "\r\n")] = 0;
+    } else {
+        int e = errno;
+        snprintf(base, sizeof(base), "%s", e == EBUSY ? "busy" : e == ENOENT ? "unknown" : "unreadable");
     }
     shell_printf(s, "base=%s\n", base[0] ? base : "unknown");
     print_file_lines(s, "/System/BUILD.TXT", "", 8);

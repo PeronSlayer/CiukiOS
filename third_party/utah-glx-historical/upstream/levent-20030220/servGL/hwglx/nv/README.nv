@@ -1,0 +1,221 @@
+  PHIL'S NOTES......
+ ....................
+
+KNOWN BUGS
+  alpha is.. erm.. needs improving
+  stencils are broken (crashes Xserver!)
+  fonts... are mysterious. 'drawf' doenst always draw cleanly, but
+     longer strings draw okay.
+     Yet... 'popup' strings, like tooltips and pulldown menus in blender,
+        are completely blank.
+     [need 'overlay' suport, maybe? dont think so, but need
+      blender source to find out.
+      Other programs with popup menus work okay. like, gloss.
+      But thats by-hand menuing stuff.]
+
+
+ TODO LIST for nv driver
+==============================
+
+ Implement nv-specific Driver.Color() override, perhaps?
+  (speed enhancement)
+
+ find out whether 16bit mode has builtin alpha, or
+   whether we always need to emulate in software
+ find out whether 24bit/32bit mode has builtin alpha, or
+   whether we need to emulate in software.
+   (or whether we can switch modes to use extra 8bits for depth or alpha, ...)
+
+ Supposedly, TNT and family has hardware alpha. AND depth mode)
+ But how do we USE THEM?!!!
+
+ Figure out why 'stencil' works for softwareonly, but crashes
+ server if in nv accelerated mode.
+
+ Figure out antialiasing. (some demos work, some dont)
+
+ Write Driver.WriteXXXPixels routines. (speed enhancement)
+   But first, find out if we can get away with RAW pixel blasting, or
+   whether have to do alpha if enabled?
+   Similarly for Driver.Bitmap(): can we ignore alpha blending?
+     
+
+
+ Check into what RivaUpdateState0[35]() does, and what should really be done
+ there, vs in RivaLoadTexture(). Why do we HAVE to reset function pointers?
+
+ Finish cleaning things up so that all routines that need it are
+ screen-number aware. (Thus allowing multi-head GLX!)
+
+
+RANDOM MUSINGS/GRIPES/yells for enlightenment
+
+ RivaUpdateState05 gets called a LOT. Like, every time we rotate the
+ damn teapot. That's just way too much.
+ At least, i think it does.
+ Is RivaUpdateState03 getting called sometimes also?? that would be bad.
+ And why does it have to reset all those ctx->Driver functions
+ so much?
+ Why do things HANG, if it does not?!!!
+
+
+ write_span_RGBA_xxx_ximage calls GLX_WRITE_PIXEL,
+   which is really GLXProcs.PutPixel
+   which is now RivaPutPixel()
+ This is only time RivaPutPixel gets called.
+
+  'VISUAL' notes..
+
+   the whole alpha flag thing puzzles me.
+   It SEEMS like XSMesaCreateVisual zeros out alpha,
+    if visual is type TrueColor or DirectColor
+     But arent they the only true RGB types??
+    and even if NOT truecolor or directcolor,
+    it STILL seems to zero out alpha_bits.
+    SO WHY HAVE IT??
+   [Erm.. well, I guess if you have real alpha,
+    you override GLXProcs.CreateVisual so that you call hardware
+     CreateVisual, instead of XSMesaCreateVisual,
+     and call gl_create_visual() yourself
+     Note that according to gl_create_visual, adding  'alpha flag'
+     says explicitly, "do alpha in SOFTWARE".
+     Not to be confused with 'alphaBits', which is summary
+     of actual HARDWARE alpha available]
+
+
+
+ Arrrg. Mesa tObjs are sometimes getting their DriverData private hook set
+ to stuff that I DID NOT SET!!!?? !!
+ Verify this still happens sometimes, and fix it somehow.
+
+ Old bug:  'gloss' demo is not having back faces culled.
+             They are showing through.
+	     Except not that doesnt seem to be a problem.. but
+	     it is much slower these days.
+
+
+  What is the 'overlay' for in xf4?! (?what was I saying?)
+
+
+QUICKIE NOTES:
+
+  SetSurfacesXd seems to be used highly in RivaSwapBuffers(). and other
+  'context' routines, but nowhere else. So, pretty much just in 
+    "set current front/back buffer" type routiines.
+  So... why not just use XAA for this?!! Because XAA isnt that advanced.
+  It just provides wrapper functions around certain graphics primitives.
+  It SHOULD, on the other hand, allow us to reserve video memory
+  entirely for our own use, for double-buffering, etc.
+
+
+============================================================
+  CARD FEATURE LIST
+Plain TNT
+   Supposedly has 24bit(or16bit if you want)Zbuffer [depth buffer]
+   and 8bit stencil buffer support.
+   Also allegedly HW anti-aliasing
+   http://lhd.datapower.com/db/dispproduct.php3?DISP?876 claims:
+     fog support. gouraud shading. alpha blending. bump mapping.
+     texture mapping. and a few other goodies I dont recognize/care about.
+
+============================================================
+Mappings for GLX-level API to entry points in hardware:
+
+  Generally speaking, there is a GLXProcs struct that initially starts with
+  all GLX operations in software.
+  The hardware card then chooses to replace one or more function hooks with
+  hardware-accelerated versions.
+  Current list, initialized in nvInitGLX()
+
+
+riva_glx.c:        GLXProcs.CreateContext      = RivaCreateContext;
+riva_glx.c:        GLXProcs.DestroyContext     = RivaDestroyContext;
+riva_glx.c:        GLXProcs.MakeCurrent        = RivaMakeCurrent;
+riva_glx.c:        GLXProcs.SwapBuffers        = RivaSwapBuffers;
+riva_glx.c:        GLXProcs.BindBuffer         = RivaBindBuffer;
+riva_glx.c:        GLXProcs.GetBackBuffer      = RivaGetBackBuffer;
+riva_glx.c:        GLXProcs.GetDepthBuffer     = RivaGetDepthBuffer;
+riva_glx.c:        GLXProcs.DestroyBuffer      = RivaDestroyBuffer;
+riva_glx.c:        GLXProcs.CreateImage        = RivaCreateImage;
+riva_glx.c:        GLXProcs.GetDepth           = RivaGetDepth;
+riva_glx.c:        GLXProcs.PutDepth           = RivaPutDepth;
+riva_glx.c:        GLXProcs.CreateDepthBuffer  = RivaCreateDepthBuffer;
+
+  We also, at a certain point, override these following ones with
+riva_glx.c:                GLXProcs.GetPixel = RivaGetPixel16;
+riva_glx.c:                GLXProcs.PutPixel = RivaPutPixel16;
+/* or */
+riva_glx.c:                GLXProcs.GetPixel = RivaGetPixel32;
+riva_glx.c:                GLXProcs.PutPixel = RivaPutPixel32;
+
+WHOAH! This 16/32 stuff should be by card, not global!?!!
+ Need to update whole utah-glx to have GLXScreen[x].GetPixel instead.
+
+============================================================
+
+README for hwglx/nv directory
+
+This directory is getting a new, cleaner outlook on life.
+We are going to let the nv driver compiled into the xfree server, do all
+the work for us. We are going to let it do all the nasty stuff like:
+   mmap of video ram	[Through NVMapMem()]
+   mmap of registers	[Through NVMapMem()]
+   		[ not to be confused with vgaHWMapMem()??]
+   setting up a PCITAG	[Through lower xfree internals]
+   
+We'll just piggyback via its "private" struct. See our riva_perscreen_info.
+
+The good news is... hopefully, that will make this code simpler.
+The bad news is...  This makes us really, REALLY bound to whichever version
+                    of xfree we compile against.. and also requires that
+		    we be running in the same process space as the server.
+		    Which I've decided isnt really an issue any more.
+
+
+More "Bad news": VT switching is disabled.
+Since we dont get to use that under solaris any more, I'm not too motivated 
+to add it back in, anyways. But in theory, it would be done by
+hooking into Scrn->EnterVT and Scrn->LeaveVT, I believe.
+
+
+
+  ------------------------------   OVERVIEW  ------------------------------
+
+Main GLX module first calls nvHookServerSymbols(), to get references to
+        xfree86 functions in the main server.
+	It does that, plus initializes an internal riva_sinfo[] struct
+	array, to hold hardware-specific info like size of memory, etc.
+
+Main GLX module calls nvInitGLX() to update the default software-based
+        GLXProcs.functions() with hardware accelerated ones, where appropriate
+
+Main GLX module calls nvInitVisuals() to create the allowable GLX-capable
+        Visuals. make multiple ones for each physical one, to allow for
+	different options like alpha blending, stencil support, blah blah.
+       
+From that point on, routines get called in here based on which GLX-protocol
+user call maps to which function in GLXProcs.xxxxx
+
+
+AGP NOTES:
+  Remember, AGP is separate from video memory mapping. AGP is really for
+  CPU->GPU. 
+
+
+  ------------------------------Direct Rendering Plan--------------------
+
+Future plan for direct rendering [for all drivers, not just nv stuff]
+
+  Initial steps:
+
+  1. reduce dependancy on server and 2d-driver privates
+  2. alter code so that we make our own GLX copies of the info on startup
+  3. Figure out how to get or fake that info when we are not actually
+     talking to the server (eg: in "direct" mode, as a client rather than
+      part of the server)
+     And/Or, we may take advantage of the touted "DGA" extension of XFree.
+     Research is needed on that subject.
+
+------------------------------------------------------------
+Philip Brown, Sept 2002
+

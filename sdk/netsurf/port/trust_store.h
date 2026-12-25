@@ -18,6 +18,12 @@
 #else
 #include "../../../src/shared/native_locations.h"
 #endif
+/* fx-updatedist round 3: the machine store's folder by its folder ID. */
+#if __has_include("sdk/private/machine_folders.h")
+#include "sdk/private/machine_folders.h"
+#else
+#include "../../private/machine_folders.h"
+#endif
 #define CIUKI_TRUST_MAX 16
 #define CIUKI_TRUST_DER 16384
 struct ciuki_trust_cert {
@@ -45,6 +51,26 @@ static inline int ciuki_trust_path(char out[256],int create)
     if(create && mkdir(out,0700) && errno!=EEXIST)return -errno;
     strcat(out,"/Trusted Roots");
     if(create && mkdir(out,0700) && errno!=EEXIST)return -errno;
+    return 0;
+}
+/* fx-updatedist round 3: the machine trust store, as Windows XP's Local
+ * Computer store that Automatic Updates (LocalSystem) uses: the roots an
+ * administrator installed for every user, in C:\SYSTEM\SETTINGS\Trusted Roots
+ * (folder ID 50, SETTINGS: machine_folders.h ciuki_settings_path gives the
+ * native folder on a native session and the layout-0 spelling otherwise,
+ * which the kernel's layout view resolves on a native volume). Every
+ * session reads it, only administrators write it (the SETTINGS policy).
+ * Intermediates live in its Intermediate folder, as in the personal store.
+ * CIUKI_HOST tests name a directory instead. */
+#define CIUKI_TRUST_MACHINE_ROOT "/System/Settings/Trusted Roots"
+static inline int ciuki_trust_machine_path(char out[256])
+{
+#ifdef CIUKI_HOST
+    const char *host=getenv("CIUKI_HOST_MACHINE_TRUST_DIR");
+    if(host && host[0]=='/' && strlen(host)<256) { strcpy(out,host);return 0; }
+#endif
+    const char *path=ciuki_settings_path(CIUKI_TRUST_MACHINE_ROOT,out,256);
+    if(path!=out)strcpy(out,path);   /* the layout-0 literal (shorter than 256) */
     return 0;
 }
 static inline void ciuki_trust_dn(void *ctx,const void *data,size_t n)

@@ -83,6 +83,9 @@ static bool lease_close_then_dead(uint32_t p,uint32_t t,uint32_t g) {
     lease_close_result=drm_close_service(lease_service); return false;
 }
 static int counted_poll(void *p) { (void)p; polls++; return 0; }
+/* fx-q3submit: a family's drain (drm.h drm_driver drain). */
+static unsigned drains; static int drain_answer;
+static int counted_drain(void *p) { (void)p; drains++; return drain_answer; }
 /* fx-q3exit round 3 (review finding 2): an owner whose heap is claimed and
  * mapped by the reserve and retired by the teardown's detach (Savage:
  * release_claims revokes the heap alias). The driver's open captures the
@@ -153,7 +156,8 @@ static int wait_op(void *p,struct ciuki_drm_wait_vblank *w) {
 }
 static void wait_vblank_tests(void) {
     struct model m={.qualified=true};
-    struct drm_driver d={1,open_device,close_device,control,transfer,present,NULL,NULL,NULL,NULL,NULL,NULL,NULL};
+    struct drm_driver d={.id = 1, .open = open_device, .close = close_device, .control = control,
+        .transfer = transfer, .present = present};
     const struct render3d_backend b={.drm=&d,.qualified=qualified,.reserve=reserve,.unreserve=unreserve};
     struct render3d_service *s=calloc(1,sizeof(*s)); assert(s);
     s->backend=&b; s->device=&m; s->generation=7; s->admission=true;
@@ -188,6 +192,15 @@ static void wait_vblank_tests(void) {
     s->drm_exclusive=false;
     a.kind=CIUKI_DRM_CLOSE; a.bytes=0; assert(!drm_dispatch(s,10,&a,NULL,0,&fb,true) && !s->drm);
     assert(drm_wait_vblank(s,10,&v,&w,unlocked,&unlocked_calls)==-EACCES && wait_calls==1);
+    /* A short-circuited pause/recovery error still releases the caller's
+     * service reservation exactly once, without entering the driver. */
+    unsigned before=unlocked_calls;
+    s->drm_paused=true;s->admission=false;
+    assert(drm_wait_vblank(s,10,&v,&w,unlocked,&unlocked_calls)==-EAGAIN && unlocked_calls==before+1 && wait_calls==1);
+    s->drm_paused=false;s->recovery_pending=s->recovery_attempting=true;
+    assert(drm_wait_vblank(s,10,&v,&w,unlocked,&unlocked_calls)==-EAGAIN && unlocked_calls==before+2 && wait_calls==1);
+    s->recovery_attempting=false;s->recovery_failed=true;
+    assert(drm_wait_vblank(s,10,&v,&w,unlocked,&unlocked_calls)==-EIO && unlocked_calls==before+3 && wait_calls==1);
     free(s);
     puts("fx-legacydrm DRM framework: WAIT_VBLANK on the caller's own client only, the reservation released before "
          "the wait, a close refused while the client waits, EOPNOTSUPP without the family's wait PASS");
@@ -205,7 +218,8 @@ static int ages_op(void *p,struct ciuki_drm_ages *g) {
 }
 static void ages_tests(void) {
     struct model m={.qualified=true};
-    struct drm_driver d={1,open_device,close_device,control,transfer,present,NULL,NULL,NULL,NULL,NULL,NULL,NULL};
+    struct drm_driver d={.id = 1, .open = open_device, .close = close_device, .control = control,
+        .transfer = transfer, .present = present};
     const struct render3d_backend b={.drm=&d,.qualified=qualified,.reserve=reserve,.unreserve=unreserve};
     struct render3d_service *s=calloc(1,sizeof(*s)); assert(s);
     s->backend=&b; s->device=&m; s->generation=7; s->admission=true;
@@ -242,11 +256,206 @@ static void ages_tests(void) {
          "count bounded, EOPNOTSUPP without the family's ages, one record on the wire PASS");
 }
 
+/* fx-gpuhist round 19 (decision 1): the window clip hand-over and the window_open marker of an OPEN. */
+static unsigned clip_hook_calls, clip_hook_count;
+static bool open_saw_window;
+static int clip_hook_result;
+static int window_open_device(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,struct ciuki_drm_info *i,void **p) {
+    open_saw_window=s->window_open;
+    return open_device(s,a,i,p);
+}
+static bool clip_wanted_xvmc(const struct ciuki_w32_render3d_args *a)
+{ return a->kind==CIUKI_DRM_CONTROL_REF && a->resource==CIUKI_DRM_IOCTL_XVMC; }
+static int clip_hook(void *p,const struct render3d_window *w) {
+    assert(p);
+    clip_hook_calls++; clip_hook_count=w->count; return clip_hook_result;
+}
+static void window_clip_tests(void) {
+    struct model m={.qualified=true};
+    struct drm_driver d={.id = 1, .open = window_open_device, .close = close_device, .control = control,
+        .transfer = transfer, .present = present};
+    struct render3d_backend b={.drm=&d,.qualified=qualified,.reserve=reserve,.unreserve=unreserve};
+    struct render3d_service *s=calloc(1,sizeof(*s)); assert(s);
+    s->backend=&b; s->device=&m; s->generation=7; s->admission=true;
+    s->host=(struct render3d_host){.alloc=allocate,.free=deallocate};
+    struct fb_device fb={.width=640,.height=480,.generation=7}; struct ciuki_drm_info info;
+    struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=4,
+        .generation=7,.width=320,.height=240,.bytes=sizeof(info)};
+    struct render3d_window w={.x=40,.y=30,.count=1,.box={{40,30,360,270}}};
+    assert(!drm_window_clip_wanted(s,NULL) && !drm_window_clip_wanted(NULL,NULL) && !drm_window_clip_wanted(s,&a));
+    /* a window drawable's OPEN (not the lease, not the desktop's token) marks itself; the lease's and the desktop's do not */
+    open_saw_window=false;
+    assert(!drm_dispatch(s,10,&a,&info,sizeof(info),&fb,true) && open_saw_window && !s->window_open);
+    assert(drm_window_clip(s,10,&a,&w)==-EOPNOTSUPP && !clip_hook_calls);             /* no hook */
+    b.drm_window_clip=clip_hook;
+    assert(drm_window_clip_wanted(s,NULL) && drm_window_clip_wanted(s,&a));
+    /* fx-chromefin part 9: a backend narrowing its clip to some requests (UniChrome: XvMC) */
+    b.drm_window_clip_wanted=clip_wanted_xvmc;
+    struct ciuki_w32_render3d_args control=a; control.kind=CIUKI_DRM_CONTROL_REF; control.resource=8;
+    assert(drm_window_clip_wanted(s,NULL) && !drm_window_clip_wanted(s,&control));
+    control.resource=CIUKI_DRM_IOCTL_XVMC; assert(drm_window_clip_wanted(s,&control));
+    control.kind=CIUKI_DRM_CONTROL; assert(!drm_window_clip_wanted(s,&control));
+    b.drm_window_clip_wanted=NULL;
+    assert(!drm_window_clip(s,10,&a,&w) && clip_hook_calls==1 && clip_hook_count==1);
+    w.count=0; assert(!drm_window_clip(s,10,&a,&w) && clip_hook_count==0); w.count=1;
+    assert(drm_window_clip(s,11,&a,&w)==-EACCES);                                      /* another process */
+    a.token=5; assert(drm_window_clip(s,10,&a,&w)==-EACCES); a.token=4;                /* another drawable */
+    a.context++; assert(drm_window_clip(s,10,&a,&w)==-EACCES); a.context--;           /* another client */
+    a.generation=8; assert(drm_window_clip(s,10,&a,&w)==-EACCES); a.generation=7;
+    a.token=CIUKI_DRM_DESKTOP_TOKEN; assert(drm_window_clip(s,10,&a,&w)==-EACCES); a.token=4;
+    assert(drm_window_clip(s,0,&a,&w)==-EACCES && drm_window_clip(s,10,&a,NULL)==-EACCES && drm_window_clip(NULL,10,&a,&w)==-EACCES);
+    s->quarantined=true; assert(drm_window_clip(s,10,&a,&w)==-EACCES); s->quarantined=false;
+    m.qualified=false; assert(drm_window_clip(s,10,&a,&w)==-EACCES); m.qualified=true;
+    assert(clip_hook_calls==2);                                                        /* none of the refusals reached the family */
+    clip_hook_result=-EINVAL; assert(drm_window_clip(s,10,&a,&w)==-EINVAL); clip_hook_result=0;   /* the family's refusal */
+    struct ciuki_w32_render3d_args c=a; c.kind=CIUKI_DRM_CLOSE; c.bytes=0;
+    assert(!drm_dispatch(s,10,&c,NULL,0,&fb,true) && !s->drm);
+    assert(drm_window_clip(s,10,&a,&w)==-EACCES);                                      /* no client */
+    /* the lease's OPEN (drm_dispatch_lease) is not a window's */
+    open_saw_window=true;
+    assert(!drm_dispatch_lease(s,10,&a,&info,sizeof(info),&fb) && !open_saw_window);
+    assert(a.context && !drm_window_clip(s,10,&a,&w));
+    c=a; c.kind=CIUKI_DRM_CLOSE; c.bytes=0; assert(!drm_dispatch(s,10,&c,NULL,0,&fb,true));
+    /* the desktop's own client is never a window: no hand-over */
+    struct ciuki_w32_render3d_args dk=a; dk.token=CIUKI_DRM_DESKTOP_TOKEN; dk.width=640; dk.height=480; dk.kind=CIUKI_DRM_OPEN;
+    open_saw_window=true;
+    assert(!drm_dispatch(s,2,&dk,&info,sizeof(info),&fb,true) && !open_saw_window && drm_client_desktop(s));
+    assert(dk.context && drm_window_clip(s,2,&dk,&w)==-EACCES);
+    assert(!drm_close_service(s));
+    free(s);
+    puts("fx-gpuhist round 19 DRM framework: window clip hand-over for the caller's own window client only, the "
+         "family's refusal propagated, window_open set for a drawable's OPEN and not for the lease's or the desktop's PASS");
+}
+
+/* fx-q3scanout (owner decision 2026-12-04; drm.h "exclusive full-screen front
+ * buffer"): the common admission every family reads during its client's OPEN.
+ * Only the present lease's own OPEN of a client that is exactly the leased
+ * mode, in its pixel format and 16-bit layout, on a scanout that is not a RAM
+ * shadow, gets screen_lease; a window drawable's client, the desktop's, a
+ * smaller mode, another depth and a frame the family would have to convert
+ * never do. The flag is the OPEN's alone, and a family that ignores it (this
+ * model: private planes, PRESENT copies) is not affected: its PRESENT still
+ * reaches the driver once per request. */
+static bool open_saw_screen, open_saw_flip;
+static int screen_open_device(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,struct ciuki_drm_info *i,void **p) {
+    open_saw_screen=s->screen_lease; open_saw_flip=s->flip_lease;
+    return open_device(s,a,i,p);
+}
+static bool screen_open(struct render3d_service *s,const struct fb_device *fb,uint32_t width,uint32_t height,uint32_t bits,
+                        uint32_t token,bool lease) {
+    struct ciuki_drm_info info;
+    struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=token,
+        .generation=7,.width=width,.height=height,.format=bits,.bytes=sizeof(info)};
+    open_saw_screen=open_saw_flip=false;
+    int e=lease ? drm_dispatch_lease(s,10,&a,&info,sizeof(info),fb) : drm_dispatch(s,10,&a,&info,sizeof(info),fb,true);
+    assert(!e && s->drm && !s->screen_lease && !s->flip_lease);    /* the flags are the OPEN's alone */
+    bool seen=open_saw_screen;
+    /* PRESENT reaches the family once whatever the admission. */
+    struct model *m=s->device; unsigned presents=m->presents;
+    struct ciuki_w32_render3d_args p=a; p.kind=CIUKI_DRM_PRESENT; p.bytes=0; p.format=0;
+    assert(!drm_dispatch(s,10,&p,NULL,0,fb,true) && m->presents==presents+1);
+    struct ciuki_w32_render3d_args c=a; c.kind=CIUKI_DRM_CLOSE; c.bytes=0;
+    assert(!drm_dispatch(s,10,&c,NULL,0,fb,true) && !s->drm);
+    return seen;
+}
+/* fx-d3d89 round 4 (lead decision 3, drm.h drm_depth_matches): an OPEN of another colour depth than the
+ * screen is refused by drm.c for every family, before the reserve and the driver's open, with -EOPNOTSUPP and
+ * without quarantine; the same OPEN at the screen's depth then succeeds. */
+static void depth_refused(struct render3d_service *s,const struct fb_device *fb,uint32_t width,uint32_t height,
+                          uint32_t bits,bool lease) {
+    struct model *m=s->device; unsigned opens=m->opens,queries=m->queries;
+    struct ciuki_drm_info info;
+    struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=4,
+        .generation=7,.width=width,.height=height,.format=bits,.bytes=sizeof(info)};
+    int e=lease ? drm_dispatch_lease(s,10,&a,&info,sizeof(info),fb) : drm_dispatch(s,10,&a,&info,sizeof(info),fb,true);
+    assert(e==-EOPNOTSUPP && !s->drm && m->opens==opens && !s->quarantined && s->admission && !s->faulted);
+    /* QUERY plans layouts for a mode not set yet (WineD3D reads its formats on the desktop): not refused */
+    struct ciuki_w32_render3d_args q=a; q.kind=CIUKI_DRM_QUERY;
+    assert(!drm_dispatch(s,10,&q,&info,sizeof(info),fb,true) && m->queries==queries+1);
+}
+static uint32_t reply_bits;
+static int reply_bits_open(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,struct ciuki_drm_info *i,void **p) {
+    int e=open_device(s,a,i,p); i->color_bits=reply_bits; return e;
+}
+static void screen_lease_tests(void) {
+    struct model m={.qualified=true};
+    struct drm_driver d={.id = 1, .open = screen_open_device, .close = close_device, .control = control,
+        .transfer = transfer, .present = present};
+    struct render3d_backend b={.drm=&d,.qualified=qualified,.reserve=reserve,.unreserve=unreserve};
+    struct render3d_service *s=calloc(1,sizeof(*s)); assert(s);
+    s->backend=&b; s->device=&m; s->generation=7; s->admission=true;
+    s->host=(struct render3d_host){.alloc=allocate,.free=deallocate};
+    struct fb_device fb={.present=true,.width=1024,.height=768,.pitch=2048,.bpp=16,.generation=7,
+        .red_size=5,.red_pos=11,.green_size=6,.green_pos=5,.blue_size=5};
+    /* the lease's client at the leased mode: admitted (and laid out for a flip where the family flips) */
+    assert(screen_open(s,&fb,1024,768,16,4,true) && open_saw_flip);
+    /* a window drawable's client of the same size: never */
+    assert(!screen_open(s,&fb,1024,768,16,4,false) && !open_saw_flip);
+    /* the desktop's own client: never, even through the lease's dispatch */
+    assert(!screen_open(s,&fb,1024,768,16,CIUKI_DRM_DESKTOP_TOKEN,true));
+    assert(!screen_open(s,&fb,1024,768,16,CIUKI_DRM_DESKTOP_TOKEN,false));
+    /* a client smaller than the mode (centred by PRESENT), another depth */
+    assert(!screen_open(s,&fb,800,600,16,4,true));
+    assert(!screen_open(s,&fb,1024,600,16,4,true));
+    depth_refused(s,&fb,1024,768,32,true);
+    depth_refused(s,&fb,1024,768,32,false);   /* a window drawable on the 16 bpp desktop too */
+    /* a RAM shadow is not a scanout */
+    struct fb_device shadow=fb; shadow.windowed=true;
+    assert(!screen_open(s,&shadow,1024,768,16,4,true));
+    /* a 16-bit desktop of the other layout: the family converts every frame, so its front is not the screen */
+    struct fb_device x555=fb; x555.red_pos=10; x555.green_size=5;
+    assert(drm_frame_conversion(&x555,false)!=DRM_CONVERT_NONE && !screen_open(s,&x555,1024,768,16,4,true));
+    b.drm_window_x1r5g5b5=true;                                   /* a family whose 16-bit frames are x1r5g5b5 */
+    assert(screen_open(s,&x555,1024,768,16,4,true) && !screen_open(s,&fb,1024,768,16,4,true));
+    b.drm_window_x1r5g5b5=false;
+    /* 32 bpp */
+    struct fb_device fb32={.present=true,.width=640,.height=480,.pitch=2560,.bpp=32,.generation=7,
+        .red_size=8,.red_pos=16,.green_size=8,.green_pos=8,.blue_size=8};
+    assert(screen_open(s,&fb32,640,480,32,4,true));
+    depth_refused(s,&fb32,640,480,16,true);
+    depth_refused(s,&fb32,640,480,16,false);
+    /* a 15 bpp (X1R5G5B5) screen is a 16-bit one: a 16-bit drawable opens, a 32-bit one is refused */
+    struct fb_device fb15=x555; fb15.bpp=15;
+    assert(!screen_open(s,&fb15,1024,768,16,4,false));
+    depth_refused(s,&fb15,1024,768,32,false);
+    assert(drm_depth_matches(&fb15,16) && !drm_depth_matches(&fb15,15) && drm_depth_matches(&fb32,32) &&
+        !drm_depth_matches(&fb32,24) && !drm_depth_matches(NULL,16));
+    /* the pure admission */
+    assert(drm_screen_lease(&fb,true,false,1024,768,16,false) && !drm_screen_lease(NULL,true,false,1024,768,16,false) &&
+        !drm_screen_lease(&fb,false,false,1024,768,16,false) && !drm_screen_lease(&fb,true,true,1024,768,16,false) &&
+        !drm_screen_lease(&fb,true,false,0,0,16,false));
+    /* fx-d3d89 round 4: an OPEN without a format takes the family's own layout, which must be at the screen's
+     * depth: a reply of another depth is closed and refused (-EOPNOTSUPP, no quarantine), one at the depth opens. */
+    d.open=reply_bits_open;
+    struct ciuki_drm_info info;
+    struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=4,
+        .generation=7,.width=640,.height=480,.bytes=sizeof(info)};
+    unsigned closes=m.closes;
+    reply_bits=16;
+    assert(drm_dispatch_lease(s,10,&a,&info,sizeof(info),&fb32)==-EOPNOTSUPP && !s->drm && m.closes==closes+1 &&
+        !s->quarantined && s->admission);
+    reply_bits=32;
+    assert(!drm_dispatch_lease(s,10,&a,&info,sizeof(info),&fb32) && s->drm && info.color_bits==32);
+    struct ciuki_w32_render3d_args c=a; c.kind=CIUKI_DRM_CLOSE; c.bytes=0;
+    assert(!drm_dispatch(s,10,&c,NULL,0,&fb32,true) && !s->drm);
+    d.open=screen_open_device;
+    free(s);
+    puts("fx-q3scanout DRM framework: screen_lease for the present lease's client at the leased mode, format and layout only "
+         "(never a window drawable, the desktop, a smaller mode, a RAM shadow or a converted frame), set for the OPEN alone, "
+         "PRESENT still one driver call PASS");
+    puts("fx-d3d89 round 4 DRM framework: an OPEN of another colour depth than the screen (lease or window; 15 bpp is "
+         "16-bit) refused -EOPNOTSUPP before the driver, without quarantine, QUERY still answered; a format-less OPEN "
+         "whose layout is of another depth closed and refused PASS");
+}
+
 int main(void) {
+    screen_lease_tests();
+    window_clip_tests();
     ages_tests();
     wait_vblank_tests();
     struct model m={.qualified=true};
-    struct drm_driver driver={1,open_device,close_device,control,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */};
+    struct drm_driver driver={.id = 1, .open = open_device, .close = close_device, .control = control,
+        .transfer = transfer, .present = present};
     const struct render3d_backend backend={.drm=&driver,.qualified=qualified,.reserve=reserve,.unreserve=unreserve};
     struct render3d_service *s=calloc(1,sizeof(*s)); assert(s);
     s->backend=&backend; s->device=&m; s->generation=7; s->admission=true;
@@ -427,7 +636,9 @@ int main(void) {
     /* fx-q3exit round 3 (review finding 2): the OPEN transaction and the
      * service teardown share the exclusion. */
     struct owner o={0};
-    const struct render3d_backend owned={.drm=&(struct drm_driver){1,owner_open,owner_close,control,transfer,present,NULL,NULL,NULL,NULL,NULL,NULL /* fx-legacydrm wait_vblank */,NULL /* fx-legacydrm round 5 ages */},
+    const struct render3d_backend owned={.drm=&(struct drm_driver){
+        .id=1,.open=owner_open,.close=owner_close,.control=control,
+        .transfer=transfer,.present=present},
         .qualified=owner_qualified,.reserve=owner_reserve,.unreserve=owner_unreserve,.detach=owner_detach};
     struct render3d_service *t=calloc(1,sizeof(*t)); assert(t);
     t->backend=&owned; t->device=&o; t->generation=7; t->admission=true;
@@ -544,8 +755,20 @@ int main(void) {
     assert(seen_live==1 && seen_started==started0+5 && !drm_transactions(NULL));
     /* (4) The reap's close of a dead lease, and drm_close_service. */
     a.context=0; assert(!drm_dispatch(u,10,&a,&info,sizeof(info),&fb,true) && u->drm);
+    uc.context=a.context; /* this file, not the earlier closed handle */
     during_close=observe; seen_live=99;
-    drm_reap(u,gone); assert(!u->drm && seen_live==1 && !drm_transactions(NULL));
+    u->recovery_pending=true;
+    assert(drm_dispatch(u,10,&uc,NULL,0,&fb,true)==-EAGAIN); /* pending before attempt */
+    u->recovery_attempting=true;
+    assert(drm_dispatch(u,10,&uc,NULL,0,&fb,true)==-EAGAIN);
+    drm_reap(u,gone);assert(u->drm); /* an executing attempt owns exclusion */
+    u->recovery_attempting=false;u->recovery_failed=true;
+    assert(drm_wait_vblank(u,10,&uc,&(struct ciuki_drm_wait_vblank){0},NULL,NULL)==-EIO);
+    u->admission=false;u->quarantined=true;m.qualified=false;
+    assert(drm_dispatch(u,11,&uc,NULL,0,NULL,false)==-EACCES && u->drm);
+    assert(!drm_dispatch(u,10,&uc,NULL,0,NULL,false) && !u->drm && seen_live==1 && !drm_transactions(NULL));
+    u->admission=true;u->quarantined=false;m.qualified=true;
+    u->recovery_pending=u->recovery_failed=false;
     a.context=0; assert(!drm_dispatch(u,10,&a,&info,sizeof(info),&fb,true) && u->drm);
     during_close=observe; seen_live=99;
     assert(!drm_close_service(u) && !u->drm && seen_live==1 && !drm_transactions(NULL));
@@ -566,6 +789,20 @@ int main(void) {
     driver.poll=counted_poll; polls=0;
     drm_reap(u,live); assert(polls==1 && u->drm && m.closes==closes);
     driver.poll=NULL;
+    /* fx-q3submit: the submit worker's drain. A family without the hook is
+     * never called and nothing of it changes (every family but the PIO-fed
+     * ones); with it the answer is "words still wait" or not; a holder of
+     * the lifetime exclusion (a close, an OPEN, a teardown) is left alone;
+     * a fault the driver saw quarantines the service as a failed poll. */
+    assert(!drm_drains(u) && !drm_drain(u) && !drm_drain(NULL) && !u->quarantined && u->admission);
+    driver.drain=counted_drain; drains=0; drain_answer=1;
+    assert(drm_drains(u) && drm_drain(u)==1 && drains==1 && !u->drm_users);
+    drain_answer=0; assert(!drm_drain(u) && drains==2 && !u->quarantined && u->admission);
+    u->drm_exclusive=true; drain_answer=1; assert(!drm_drain(u) && drains==2 && !u->drm_users); u->drm_exclusive=false;
+    drain_answer=-EIO; assert(!drm_drain(u) && drains==3 && u->quarantined && !u->admission && u->faulted);
+    drain_answer=1; assert(!drm_drain(u) && drains==3);   /* a quarantined service is not drained */
+    u->quarantined=false; u->admission=true; u->faulted=false; driver.drain=NULL;
+    assert(!drm_drains(u));
     /* The change's stop closes the client itself (render3d_close), once;
      * the reap after it finds nothing. */
     assert(!render3d_close(u) && !u->drm && !u->admission && m.closes==closes+1);

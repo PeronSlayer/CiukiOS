@@ -185,7 +185,7 @@ def build(out, base, flags):
         'GetTickCount':0,'GetProcessHeap':0,'HeapAlloc':12,'HeapFree':12,
         'GlobalAlloc':8,'GlobalFree':4,'GlobalLock':4,'GlobalUnlock':4,'GlobalSize':4,
         'MultiByteToWideChar':24,'WideCharToMultiByte':32,'GetOEMCP':0,
-        'CreateFileA':28,'ReadFile':20,'WriteFile':20,'FlushFileBuffers':4,'DeleteFileA':4,'GetFileSize':8,'CloseHandle':4,'FindResourceA':12,'FindResourceW':12,'LoadResource':8,'SizeofResource':8,'GetProcAddress':8,'GetModuleHandleA':4,'LoadLibraryA':4,
+        'CreateFileA':28,'ReadFile':20,'WriteFile':20,'FlushFileBuffers':4,'DeleteFileA':4,'GetFileSize':8,'CloseHandle':4,'FindResourceA':12,'FindResourceW':12,'LoadResource':8,'SizeofResource':8,'GetProcAddress':8,'GetModuleHandleA':4,'LoadLibraryA':4,'FreeLibrary':4,'CreateThread':24,
         'GetUserDefaultUILanguage':0,  # fx-l10n: USER's own texts (ui_text.h)
         'GetEnvironmentVariableA':12,  # fx-settings-save-2: the user's desktop.cfg (runtime.c)
         'IsDBCSLeadByteEx':8}  # fx-inst-sysfacts round 2: CharNextExA/CharPrevExA (text.c)
@@ -196,7 +196,9 @@ def build(out, base, flags):
     image=out/'user32.dll'
     subprocess.run(['lld-link','/machine:x86','/dll','/entry:UserDllMain@12','/nodefaultlib','/safeseh:no','/timestamp:0',
         '/incremental:no','/fixed','/base:'+hex(base),'/def:'+str(definition),'/out:'+str(image),
-        *objects,str(res),str(lib),str(out/'ntdll.lib')],check=True)
+        '/map:'+str(out/'user32.map'),*objects,str(res),str(lib),str(out/'ntdll.lib')],check=True)
+    from scripts.win32 import symtab  # fx-hlfps: the profiler's function names
+    symtab.embed(image,out/'user32.map')
     coverage=[{'name':name,'status':'implemented' if name in exports else 'W21 stub'} for name in sorted(names)]
     upper=[]
     for row in upper_decisions():

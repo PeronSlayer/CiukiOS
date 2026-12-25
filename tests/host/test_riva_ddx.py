@@ -58,7 +58,7 @@ class RivaDdx(unittest.TestCase):
             else:
                 flags=['-std=gnu99','-O1','-g',*includes,*defines,'-DHAVE_CONFIG_H','-DHAVE_XORG_CONFIG_H']
                 imported=('gen' in source.parts or 'xorg-server-headers' in source.parts or
-                          'newlib-xddx-math' in source.parts)
+                          'newlib-xddx-math' in source.parts or source in XDDX['NUMERIC'])
                 flags+=['-w','-fsanitize=address','-fno-omit-frame-pointer'] if imported else [
                     '-Wall','-Wextra','-Werror','-Wno-unused-parameter',*SAN]
             run(['clang',*flags,'-c',source,'-o',obj]);objects.append(obj)

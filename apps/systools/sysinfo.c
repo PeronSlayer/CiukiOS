@@ -18,7 +18,8 @@ static int add(struct si_tree *t, int parent, unsigned kind, const char *label, 
     return (int)t->count++;
 }
 static const char *const class_name[CIUKI_DEVICE_CLASSES] = {
-    N_("System devices"), N_("Display"), N_("Keyboard"), N_("Mouse"), N_("Disk drives"), "CD-ROM", N_("Sound"), N_("Network"), N_("Ports") };
+    N_("System devices"), N_("Display"), N_("Keyboard"), N_("Mouse"), N_("Disk drives"), "CD-ROM", N_("Sound"), N_("Network"), N_("Ports"),
+    N_("PCMCIA socket") };
 static const char *state_text(unsigned s)
 {
     return s == CIUKI_DEVICE_READY ? _("Working properly") : s == CIUKI_DEVICE_ABSENT ? _("Not present") :
@@ -28,8 +29,29 @@ static int overlap(const struct ciuki_device_resource *a, const struct ciuki_dev
 {
     if (a->type != b->type) return 0;
     if (a->type == CIUKI_RESOURCE_IRQ || a->type == CIUKI_RESOURCE_DMA) return a->start == b->start;
+    /* A retained BAR base without its extent cannot prove a conflict. */
+    if ((a->flags | b->flags) & CIUKI_RESOURCE_UNKNOWN_SIZE) return 0;
     uint64_t ae = a->end > a->start ? a->end : a->start + 1, be = b->end > b->start ? b->end : b->start + 1;
     return a->start < be && b->start < ae;
+}
+/* core/devices.c publishes the controller's leases on its logical children
+ * too. Those are views of one controller, not independent claimants. Use the
+ * inventory IDs and driver, never equal names or addresses as identity. */
+static unsigned controller(const struct ciuki_device_record *d)
+{
+    if (d->id >= 0x30001u && d->id <= 0x30003u &&
+        (!strcmp(d->driver,"i8042") || !strcmp(d->driver,"firmware-input"))) return 0x30001u;
+    if (!strcmp(d->driver,"ata-pio") || !strcmp(d->driver,"sata-libata")) {
+        if (d->id >= 0x40000u && d->id < 0x40010u) return d->id;
+        if (d->id >= 0x40100u && d->id < 0x40120u) return 0x40000u + (d->id-0x40100u)/2;
+    }
+    return 0;
+}
+static int same_owner(const struct ciuki_device_record *x, const struct ciuki_device_record *y)
+{
+    return (controller(x) && controller(x)==controller(y) && !strcmp(x->driver,y->driver)) ||
+        (x->vendor && x->vendor==y->vendor && x->device==y->device && x->bus==y->bus &&
+         x->slot==y->slot && x->function==y->function);
 }
 static const char *res_label(unsigned type)
 { return type == CIUKI_RESOURCE_IO ? "I/O" : type == CIUKI_RESOURCE_IRQ ? "IRQs" : type == CIUKI_RESOURCE_DMA ? "DMA" : _("Memory"); }
@@ -64,9 +86,7 @@ void si_build(struct si_tree *t, const struct si_input *in)
     for (unsigned i = 0; i < count; i++)
         for (unsigned j = i + 1; j < count; j++) {
             const struct ciuki_device_record *x = &d->devices[i], *y = &d->devices[j];
-            /* Two records of one PCI function (the bus entry and its driver's view) share its resources by design. */
-            if (x->vendor && x->vendor == y->vendor && x->device == y->device && x->bus == y->bus &&
-                x->slot == y->slot && x->function == y->function) continue;
+            if (same_owner(x,y)) continue;
             for (unsigned a = 0; a < d->devices[i].resource_count && a < CIUKI_DEVICE_RESOURCES; a++)
                 for (unsigned b = 0; b < d->devices[j].resource_count && b < CIUKI_DEVICE_RESOURCES; b++)
                     if (overlap(&d->devices[i].resources[a], &d->devices[j].resources[b])) {
@@ -74,17 +94,37 @@ void si_build(struct si_tree *t, const struct si_input *in)
                         snprintf(what, sizeof(what), "%s %llx", res_label(d->devices[i].resources[a].type),
                                  (unsigned long long)d->devices[i].resources[a].start);
                         if (d->devices[i].resources[a].type == CIUKI_RESOURCE_IRQ) {
-                            n_share++;
-                            add(t, conflicts, SI_ITEM, what, _("IRQ shared: %s / %s"), d->devices[i].name, d->devices[j].name);
+                            /* Emitted once per participant below, not once
+                             * for each pair (49 participants make 1176 pairs). */
                         } else {
                             n_conf++;
                             add(t, conflicts, SI_ITEM, what, _("Conflict: %s / %s"), d->devices[i].name, d->devices[j].name);
                         }
                     }
         }
+    for (unsigned i=0;i<count;i++)
+        for (unsigned a=0;a<d->devices[i].resource_count && a<CIUKI_DEVICE_RESOURCES;a++) {
+            const struct ciuki_device_resource *r=&d->devices[i].resources[a];
+            if (r->type!=CIUKI_RESOURCE_IRQ) continue;
+            int shared=0,first=1,alias=0;
+            for (unsigned j=0;j<count;j++)
+                for (unsigned b=0;b<d->devices[j].resource_count && b<CIUKI_DEVICE_RESOURCES;b++) {
+                    if (!overlap(r,&d->devices[j].resources[b])) continue;
+                    if (j==i || same_owner(&d->devices[i],&d->devices[j])) {
+                        if (j<i || (j==i && b<a)) alias=1;
+                    } else shared=1;
+                    if (j<i) first=0;
+                }
+            if (!shared || alias) continue;
+            char what[SI_LABEL]; snprintf(what,sizeof(what),_("IRQs %llu"),(unsigned long long)r->start);
+            add(t,conflicts,SI_ITEM,what,_("IRQ shared: %s"),d->devices[i].name);
+            if(first)n_share++;
+        }
     t->conflicts = n_conf;
-    if (!n_conf && !n_share) snprintf(t->n[conflicts].value, SI_VALUE, _("No conflicts"));
-    else snprintf(t->n[conflicts].value, SI_VALUE, _("%u conflict(s), %u shared IRQ(s)"), n_conf, n_share);
+    if (conflicts>=0) {
+        if (!n_conf && !n_share) snprintf(t->n[conflicts].value, SI_VALUE, _("No conflicts"));
+        else snprintf(t->n[conflicts].value, SI_VALUE, _("%u conflict(s), %u shared IRQ(s)"), n_conf, n_share);
+    }
     for (unsigned type = CIUKI_RESOURCE_IO; type <= CIUKI_RESOURCE_MEMORY; type++) {
         static const unsigned order[] = { CIUKI_RESOURCE_DMA, CIUKI_RESOURCE_IO, CIUKI_RESOURCE_IRQ, CIUKI_RESOURCE_MEMORY };
         unsigned ty = order[type];
@@ -118,7 +158,7 @@ void si_build(struct si_tree *t, const struct si_input *in)
             problems++;
             add(t, prob, SI_ITEM, d->devices[i].name, "%s", d->devices[i].reason[0] ? d->devices[i].reason : state_text(d->devices[i].state));
         }
-    snprintf(t->n[prob].value, SI_VALUE, problems ? P_("%u device(s)", "%u device(s)", problems) : _("No problems detected"), problems);
+    if (prob>=0) snprintf(t->n[prob].value, SI_VALUE, problems ? P_("%u device(s)", "%u device(s)", problems) : _("No problems detected"), problems);
     int soft = add(t, -1, SI_CATEGORY, _("Software Environment"), NULL);
     int drv = add(t, soft, SI_CATEGORY, _("System Drivers"), NULL);
     if (d)
@@ -153,4 +193,3 @@ size_t si_export(const struct si_tree *t, char *out, size_t cap)
     }
     return at;
 }
-

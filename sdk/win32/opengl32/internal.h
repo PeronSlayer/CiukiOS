@@ -57,9 +57,16 @@ struct gl_texgen {
   int enabled, mode;
   double object[4], eye[4];
 };
+/* fx-d3dbeta round 2: a GL_KHR_debug/GL_ARB_debug_output callback the
+ * application registered (APIENTRY GLDEBUGPROC: stdcall on x86), called by
+ * the Mesa module's cdecl trampoline (mesa_extensions.c). */
+typedef void (W32API *gl_debug_proc)(unsigned source, unsigned type, unsigned id, unsigned severity, int length,
+                                     const char *message, const void *user);
+struct gl_debug_callback { gl_debug_proc callback; const void *user; };
 struct gl_context {
   struct gl_census *census;
   void *mesa_private;
+  struct gl_debug_callback debug_callback;
   unsigned capability; /* Private, read-only driver capability context. */
   unsigned mesa_selected; /* Provider selection is permanent for this HGLRC. */
   /* fx-voodoo12 round 3: a context of WineD3D's second adapter, the 3D
@@ -163,6 +170,8 @@ struct gl_context {
   uint64_t losses;
 };
 int gl_target(HDC, unsigned *, unsigned *, unsigned *);
+/* fx-gpuhist round 21 (present.c): USER's desktop mode, width/height/bpp in out[0..2]; 0 when USER has none. */
+int gl_screen_mode(DWORD *out);
 void gl_census_open(struct gl_context *);
 void gl_wgl_record(const char *, const char *, HDC, HGLRC, unsigned);
 void gl_sw_record(const struct gl_context *, int);
@@ -191,6 +200,7 @@ int gl_window_coord(struct gl_context *, double, int);
 unsigned gl_read_color(struct gl_context *, int, int);
 void gl_render_size(unsigned *, unsigned *);
 void gl_release_present(struct gl_context *);
+void gl_present_copy_release(void);
 BOOL gl_present(struct gl_context *, int);
 struct gl_context *gl_current(void);
 void *gl_wgl_extension(const char *);

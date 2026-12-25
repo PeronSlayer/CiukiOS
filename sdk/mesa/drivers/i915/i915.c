@@ -389,6 +389,11 @@ static __DRIbuffer *buffers(__DRIdrawable *draw,int *width,int *height,unsigned 
     if(!c || count<0 || count>4) return NULL;
     const struct cm_display *s=&c->device->display;
     struct device *d=c->device;
+    /* fx-drmrender: a capability screen on a render client has no
+     * window-system buffers (a Linux render node has no DRI2 drawable);
+     * Mesa 7.11.2 intel_update_renderbuffers returns at a NULL getBuffers
+     * (intel_context.c 311-312) and the context renders nowhere. */
+    if(s->read_only) return NULL;
     for(int i=0;i<count;i++) {
         unsigned a=attachments[i*stride];
         int depth=a==__DRI_BUFFER_DEPTH || a==__DRI_BUFFER_DEPTH_STENCIL || a==__DRI_BUFFER_STENCIL;
@@ -450,9 +455,11 @@ static struct device *acquire_device(const struct cm_display *s) {
         .major=1,.minor=6,.patch=0};
     d->screen.fd=cm_dri_open(&d->platform);
     uint32_t zcpp=s->depth_bits==16?2:4;
-    if(d->screen.fd<0 || named_buffer(d,s->color_pitch*s->height,&d->front,&d->front_name) ||
-       named_buffer(d,s->color_pitch*s->height,&d->back,&d->back_name) ||
-       named_buffer(d,s->depth_pitch*s->height,&d->depth,&d->depth_name)) { (void)zcpp;release_device(d);return NULL; }
+    /* fx-drmrender: no DRI2 buffers for a capability screen (buffers()). */
+    if(d->screen.fd<0 || (!s->read_only &&
+       (named_buffer(d,s->color_pitch*s->height,&d->front,&d->front_name) ||
+        named_buffer(d,s->color_pitch*s->height,&d->back,&d->back_name) ||
+        named_buffer(d,s->depth_pitch*s->height,&d->depth,&d->depth_name)))) { (void)zcpp;release_device(d);return NULL; }
     d->screen.DriverAPI=driDriverAPI;d->screen.dri2.enabled=1;
     d->screen.dri2.loader=(__DRIdri2LoaderExtension *)&loader;
     d->screen.dri_version=(__DRIversion){4,0,0};d->screen.drm_version=(__DRIversion){1,6,0};
@@ -476,10 +483,16 @@ static struct device *acquire_device(const struct cm_display *s) {
 static void destroy(void *opaque);
 static void *create(const struct cm_display *s,void *sharing) {
     struct context *share=sharing;
-    if(!s || !s->ioctl || s->read_only || !s->width || !s->height || s->width>2048 || s->height>2048 ||
+    /* fx-drmrender: a read_only (capability) display is refused unless it
+     * is a render client's (sdk/mesa/device.c render_open), on which the
+     * screen is created as on a Linux render node. */
+    if(!s || !s->ioctl || (s->read_only && !s->render) || !s->width || !s->height || s->width>2048 || s->height>2048 ||
        /* intel_screen.c intelInitScreen2 configs: RGB565 and XRGB/ARGB8888 with Z16 or Z24S8 */
        (s->color_bits!=16 && s->color_bits!=32) || (s->depth_bits!=16 && s->depth_bits!=24) ||
        (s->stencil_bits && (s->stencil_bits!=8 || s->depth_bits!=24)) ||
+       /* fx-intelops round 6: Z24 only with S8 (intelCreateBuffer 424
+        * asserts it); a Z24 visual without stencil aborted the process. */
+       (s->depth_bits==24 && s->stencil_bits!=8) ||
        (s->alpha_bits && (s->alpha_bits!=8 || s->color_bits!=32)) ||
        s->color_pitch<s->width*(s->color_bits/8) || s->depth_pitch<s->width*(s->depth_bits==16?2:4) ||
        (s->color_pitch|s->depth_pitch)%64) return NULL;
@@ -551,7 +564,10 @@ static int swap(void *opaque) {
 /* Every swap and single-buffer flush shows its frame itself (the PRESENT
  * request above), so opengl32 sends no dispatcher PRESENT after it (the
  * cm_driver.flipped contract: the kernel's adapter has no present hook for
- * this family). */
+ * this family). fx-gpuhist round 24 (window_present below): for a window
+ * drawable that PRESENT names the window's picture (the kernel's linuxdrm
+ * adapter records it) and opengl32's PRESENT_WINDOW shows it in the window's
+ * visible boxes (linuxdrm/adapter.h). */
 static int flipped(void *opaque) { return opaque!=NULL; }
 static void cost(void *opaque,struct cm_cost *out) {
     struct context *c=opaque;*out=c->device->cost;
@@ -569,4 +585,5 @@ extern int cm_i915_wire_control(void *,cm_exchange,unsigned,void *,size_t);
 /* No rebound: GEM objects live in the kernel client. */
 const struct cm_driver cm_i915_driver={.id=CM_I915_DRIVER_ID,.create=create,.destroy=destroy,.make_current=make_current,
     .swap=swap,.finish=finish,.cost=cost,.wire_control=cm_i915_wire_control,.share=share,
-    .transfer_bytes=CM_I915_RANGE_BYTES,.rebound=NULL,.lease_gamma=0,.window_present=0,.flipped=flipped};
+    .transfer_bytes=CM_I915_RANGE_BYTES,.rebound=NULL,.lease_gamma=0,.window_present=1,.flipped=flipped,
+    .render_node=1};   /* fx-drmrender: the i915 port's render minor (DRIVER_RENDER) */

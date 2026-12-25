@@ -24,12 +24,12 @@
     {
       "name": "desktop-dosvm-2",
       "group": "desktop-dosvm",
-      "screen": "Plain desktop DOS Box (Run: dosbox), C:\\> prompt; BLASTER of the desktop VM (SB16 220h IRQ7 DMA1/5, MPU 330h)",
-      "instruction": "install20 desktop-dosvm goal; the desktop VM emulates the factory SB16 A220 I7 D1 H5 (src/kernel/vm/dosvm_audio_state.h DOSVM_SB_IRQ 7), so BLASTER names IRQ7, not the draft IRQ5",
+      "screen": "Plain desktop DOS Box (Run: dosbox), C:\\> prompt; BLASTER of the desktop VM (SB16 220h IRQ5 DMA1/5, MPU 330h)",
+      "instruction": "install20 desktop-dosvm goal; the desktop VM emulates the factory SB16 A220 I5 D1 H5 (src/kernel/vm/dosvm_audio_state.h DOSVM_SB_IRQ 5, fx-sbirq5), so BLASTER names IRQ5 as in the draft",
       "source_line": 450,
       "actions": [
         {
-          "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+          "text": "SET BLASTER=A220 I5 D1 H5 P330 T6"
         },
         {
           "keys": [

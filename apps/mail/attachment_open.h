@@ -20,12 +20,21 @@
  * Windows 98 driver and library types.
  * A name without an extension is refused as well, because the shell may run
  * a native program by its contents. Such files can still be saved with
- * File > Save Attachments. */
+ * File > Save Attachments.
+ * fx-f9update round 5 (review r4 finding 1): the shell resolves the name's
+ * extension through HKCR, so the list is compared by the registry's own rule
+ * (sdk/libreg/extfold.h). fx-regcase: that rule is Windows' (one UTF-16 unit
+ * at a time after the XP uppercase table): "x.JS" is a .js script, while
+ * "x.j<U+017F>" and "x.ln<U+212A>" are not .js or .lnk, there or here. */
 #ifndef CIUKI_MAIL_ATTACHMENT_OPEN_H
 #define CIUKI_MAIL_ATTACHMENT_OPEN_H
+#include <errno.h>
+#include <stdio.h>
 #include <string.h>
 #include <strings.h>
 #include "../desktop/protocol.h"   /* DESK_ARG_MAX */
+#include "../files/reserved_name.h"   /* ciuki_reserved_device_name */
+#include "../../sdk/libreg/extfold.h"   /* ciuki_reg_name_is: the registry's comparison */
 #define MAIL_OPEN_STEM "/ciuki-mail-"   /* l10n-ignore: file name */
 #define MAIL_OPEN_PATH_MAX 150          /* within DESK_ARG_MAX */
 /* 1 when the attachment name must not be opened from mail. */
@@ -41,8 +50,103 @@ static inline int mail_attachment_blocked(const char *name)
     if (!dot || dot == name || !dot[1]) return 1;
     /* Trailing dots and spaces are dropped by Windows file names ("a.exe " opens a.exe). */
     if (name[strlen(name) - 1] == ' ' || name[strlen(name) - 1] == '.') return 1;
-    for (unsigned i = 0; i < sizeof(blocked) / sizeof(blocked[0]); i++) if (!strcasecmp(dot + 1, blocked[i])) return 1;
+    for (unsigned i = 0; i < sizeof(blocked) / sizeof(blocked[0]); i++) if (ciuki_reg_name_is(dot + 1, blocked[i])) return 1;
     return 0;
+}
+/* fx-f9update round 3 (review r2 Low 2), round 4 (review r3 Low 1 and 2): the
+ * file name File > Save Attachments and File > Open Attachment write for a
+ * received name, as a Windows mail reader does. MS-OXCMAIL 2.2.3.4.1.1 "File
+ * Name": "MIME readers SHOULD sanitize the resulting file name by removing
+ * characters that are not legal but MAY instead replace illegal characters
+ * with an underscore "_" (U+005F)"
+ * (https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcmail/55f34e65-1955-4758-8f3a-ab1c64d74360).
+ * Each character Windows forbids in a name ('\\' '/' ':' '*' '?' '"' '<' '>'
+ * '|' and 1-31, "Naming Files, Paths, and Namespaces"), DEL and each byte of
+ * an ill-formed UTF-8 sequence (RFC 3629) becomes '_'. The kernel stores names
+ * in UCS-2 and refuses everything else with EILSEQ (path_decode in
+ * src/kernel/fs/path.c; "Invalid UTF-8, surrogate encodings and non-BMP
+ * characters MUST fail EILSEQ", docs/design/posix-subset.md), so a well-formed
+ * sequence of four bytes (U+10000 and above, such as an emoji) becomes one '_'
+ * and so do U+FFFE and U+FFFF: no character of a received name is refused by
+ * the kernel. (A name too long for the chosen folder is shortened by
+ * mail_attachment_shorten, round 5.)
+ * Leading spaces and trailing spaces and dots are removed, as the Windows
+ * Object Manager does when it creates a file (KB 2829981,
+ * https://learn.microsoft.com/en-us/troubleshoot/windows-client/shell-experience/file-folder-name-whitespace-characters;
+ * "Do not end a file or directory name with a space or a period", Naming
+ * Files), so "." and ".." become empty. An empty result is attachment.bin. A
+ * reserved device name (CON, PRN, AUX, NUL, COM1-9, LPT1-9, with or without
+ * an extension, apps/files/reserved_name.h; the rule of Files) gets '_' in
+ * front: "nul.txt" is "_nul.txt". A name is cut at a whole character to fit
+ * capacity (>= 16). */
+static inline void mail_attachment_clean_name(const char *name, char *out, size_t capacity)
+{
+    const unsigned char *s = (const unsigned char *)(name ? name : "");
+    size_t o = 0;
+    while (*s == ' ') s++;
+    while (*s && o + 1 < capacity) {
+        unsigned c = *s, k = c < 0x80 ? 1 : c >= 0xc2 && c <= 0xdf ? 2 : c >= 0xe0 && c <= 0xef ? 3 : c >= 0xf0 && c <= 0xf4 ? 4 : 0;
+        int ok = k != 0;
+        for (unsigned i = 1; ok && i < k; i++) if ((s[i] & 0xc0) != 0x80) ok = 0;   /* a NUL ends the check */
+        if (ok && k == 3 && ((c == 0xe0 && s[1] < 0xa0) || (c == 0xed && s[1] > 0x9f))) ok = 0;   /* overlong, surrogate */
+        if (ok && k == 4 && ((c == 0xf0 && s[1] < 0x90) || (c == 0xf4 && s[1] > 0x8f))) ok = 0;   /* overlong, above U+10FFFF */
+        if (!ok) { out[o++] = '_'; s++; continue; }
+        if (k == 4 || (k == 3 && c == 0xef && s[1] == 0xbf && s[2] >= 0xbe)) { out[o++] = '_'; s += k; continue; }   /* not UCS-2, U+FFFE, U+FFFF */
+        if (k == 1) { out[o++] = c < 32 || c == 127 || strchr("\\/:*?\"<>|", (int)c) ? '_' : (char)c; s++; continue; }
+        if (o + k >= capacity) break;
+        memcpy(out + o, s, k); o += k; s += k;
+    }
+    while (o && (out[o - 1] == '.' || out[o - 1] == ' ')) o--;
+    out[o] = 0;
+    if (!o) { snprintf(out, capacity, "%s", "attachment.bin"); return; }   /* l10n-ignore: file name */
+    if (ciuki_reserved_device_name(out)) {
+        while (o + 1 >= capacity) { o--; while (o && (out[o] & 0xc0) == 0x80) o--; }   /* room for '_': drop a whole character */
+        memmove(out + 1, out, o); out[0] = '_'; o++;
+        while (o && (out[o - 1] == '.' || out[o - 1] == ' ')) o--;
+        out[o] = 0;
+    }
+}
+/* The n-th candidate for a cleaned name: the name itself for n = 1, else
+ * "<base> (n)<extension>", the extension being the text from the last dot
+ * (none for a leading dot), as Files' fm_unique numbers "name (2)". 0 or
+ * -ENAMETOOLONG. */
+static inline int mail_attachment_numbered(const char *name, unsigned n, char *out, size_t capacity)
+{
+    const char *dot = strrchr(name, '.');
+    if (!dot || dot == name) dot = name + strlen(name);
+    int k = n <= 1 ? snprintf(out, capacity, "%s", name) : snprintf(out, capacity, "%.*s (%u)%s", (int)(dot - name), name, n, dot);
+    return k < 0 || (size_t)k >= capacity ? -ENAMETOOLONG : 0;
+}
+/* fx-f9update round 5 (review r4 finding 3): shortens a cleaned name to at most
+ * max_bytes bytes, as Windows shortens a name that does not fit MAX_PATH
+ * ("Maximum Path Length Limitation", Naming Files, Paths, and Namespaces):
+ * whole characters are removed from the end of the base name, the extension
+ * (from the last dot, none for a leading dot) is kept, so the type the shell
+ * resolves never changes. A name without an extension loses trailing dots
+ * and spaces exposed by the cut; a base that becomes a reserved device name
+ * ("console.txt" -> "con.txt") loses one more character. 0, or
+ * -ENAMETOOLONG when even one character of base and the extension do not
+ * fit (the name is unchanged then). */
+static inline int mail_attachment_shorten(char *name, size_t max_bytes)
+{
+    size_t n = strlen(name);
+    if (n <= max_bytes) return 0;
+    const char *dot = strrchr(name, '.');
+    size_t base = dot && dot != name ? (size_t)(dot - name) : n, ext = n - base;
+    if (ext >= max_bytes) return -ENAMETOOLONG;
+    size_t keep = max_bytes - ext;
+    while (keep && (name[keep] & 0xc0) == 0x80) keep--;   /* a whole character */
+    for (;;) {
+        size_t cut = keep;
+        if (!ext) while (cut && (name[cut - 1] == '.' || name[cut - 1] == ' ')) cut--;
+        if (!cut) return -ENAMETOOLONG;
+        char candidate[256];
+        if (cut + ext >= sizeof(candidate)) return -ENAMETOOLONG;
+        memcpy(candidate, name, cut); memcpy(candidate + cut, name + base, ext); candidate[cut + ext] = 0;
+        if (!ciuki_reserved_device_name(candidate)) { memcpy(name, candidate, cut + ext + 1); return 0; }
+        keep = cut - 1;
+        while (keep && (name[keep] & 0xc0) == 0x80) keep--;
+    }
 }
 /* 1 when path is <temp>/ciuki-mail-XXXXXX/<name>: six mkdtemp characters, one
  * file name component (no "/", control character, quote or leading dot) that

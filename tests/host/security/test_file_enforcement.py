@@ -105,6 +105,8 @@ class FileEnforcementTests(unittest.TestCase):
         self.assertIn('fx-ota ssh H04 remote administrator token:', result.stdout)
         self.assertIn('fx-sshfix H04 REMOTE session member:', result.stdout)
         self.assertIn('H04 fx-instacc round 6 restart pins:', result.stdout)   # third review, items 1 and 3
+        self.assertIn('H04 fx-inuse:', result.stdout)   # folder moves refused only by real holders
+        self.assertIn('H04 fx-inuse round 3 restart pins:', result.stdout)   # defrag skips pins, migration carries them
 
     def test_frontend_census(self):
         """User frontends reach files only through subject-attributed calls."""
@@ -141,12 +143,30 @@ class FileEnforcementTests(unittest.TestCase):
         for function in ('int vfs_find_first(', 'int vfs_find_first_at(', 'int vfs_find_first_scan('):
             body = vfs[vfs.index(function):]
             self.assertIn('return find_first_scan(', body[:body.index('}\n') + 1], function)
-        for function in ('static int open_claim(', 'int vfs_stat(', 'static int metadata(',
-                         'int find_first_scan(', 'static int remove_path(', 'int vfs_mkdir(',
-                         'static int rename_entry(', 'int vfs_chdir('):
+        # fx-ntfsreparse: an entry may first rewrite its path through NTFS junctions and symbolic links
+        # (reparse_rewrite); it then hands the rewritten path only to these functions, and each authorizes.
+        delegates = {'static int open_claim(': ('open_claim_path(',), 'int vfs_stat(': ('stat_path(',),
+                     'static int metadata(': ('metadata_path(',), 'int find_first_scan(': ('find_first_path(',),
+                     'static int remove_path(': ('remove_link_path(',), 'int vfs_mkdir(': ('mkdir_path(',),
+                     'static int rename_entry(': ('rename_path(',), 'int vfs_chdir(': ('chdir_link(', 'chdir_path(')}
+
+        def authorizes(body):
+            return 'table_authorize(' in body or 'px_table_rename_locked' in body
+
+        for function, inner in delegates.items():
             body = vfs[vfs.index(function):]
             body = body[:body.index('\n}\n')]
-            self.assertTrue('table_authorize(' in body or 'px_table_rename_locked' in body, function)
+            if 'reparse_rewrite(' not in body:
+                self.assertTrue(authorizes(body), function)
+                continue
+            calls = set(re.findall(r'\b(\w+_path|chdir_link)\(', body.split('\n', 1)[1]))
+            self.assertEqual(calls, {name[:-1] for name in inner}, function)
+            for name in inner:
+                found = re.search(r'^static (?:__attribute__\(\(noinline\)\) )?int ' + re.escape(name) + r'[^;{]*\{',
+                                  vfs, re.M)
+                self.assertIsNotNone(found, name)
+                definition = vfs[found.start():]
+                self.assertTrue(authorizes(definition[:definition.index('\n}\n')]), name)
 
 
 if __name__ == '__main__':

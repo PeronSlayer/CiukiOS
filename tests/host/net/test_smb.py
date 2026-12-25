@@ -152,6 +152,28 @@ class SMBTests(unittest.TestCase):
             subprocess.run(command, check=True)
             subprocess.run([OUT/name], check=True, env=dict(os.environ, ASAN_OPTIONS="detect_leaks=1"), timeout=60)
 
+    def test_threads_asan(self):
+        """fx-pointprint c22: the redirector used from several threads (the spooler's per-connection helpers), under ASan/UBSan."""
+        OUT.mkdir(parents=True, exist_ok=True)
+        command = ["clang", "-std=c17", "-DFS_HOST", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+                   "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-pthread", "-I"+str(ROOT/"src/kernel/include"),
+                   str(ROOT/"tests/host/net/network_threads_test.c"), str(ROOT/"tests/host/net/network_threads_logon_abi.c"), str(ROOT/"src/kernel/fs/network_provider.c"),
+                   str(ROOT/"src/kernel/fs/vfs_network.c"), "-o", str(OUT/"network-threads-test")]
+        print("COMMAND:", " ".join(command), flush=True)
+        subprocess.run(command, check=True)
+        subprocess.run([OUT/"network-threads-test"], check=True, env=dict(os.environ, ASAN_OPTIONS="detect_leaks=1"), timeout=60)
+
+    def test_threads_tsan(self):
+        """fx-pointprint c22: the same multi-thread redirector test under ThreadSanitizer."""
+        OUT.mkdir(parents=True, exist_ok=True)
+        command = ["clang", "-std=c17", "-DFS_HOST", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+                   "-fsanitize=thread", "-pthread", "-I"+str(ROOT/"src/kernel/include"),
+                   str(ROOT/"tests/host/net/network_threads_test.c"), str(ROOT/"tests/host/net/network_threads_logon_abi.c"), str(ROOT/"src/kernel/fs/network_provider.c"),
+                   str(ROOT/"src/kernel/fs/vfs_network.c"), "-o", str(OUT/"network-threads-tsan")]
+        print("COMMAND:", " ".join(command), flush=True)
+        subprocess.run(command, check=True)
+        subprocess.run([OUT/"network-threads-tsan"], check=True, timeout=60)
+
     def test_unc_regression(self):
         OUT.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="unc-baseline-", dir=OUT) as directory:

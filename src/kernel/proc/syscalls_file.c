@@ -215,7 +215,21 @@ static int byte_io(struct file_operation *op, const struct trap_frame *tf)
         op->buffer=fs_contig_alloc(bytes);
     } else op->buffer=fs_page_alloc();
     if (!op->buffer) return -ENOMEM;
-    if (write && (err = copy_from_user(op->buffer, tf->ecx, bytes))) return err;
+    /* fx-tdfxfin Part 13 (review r1 finding 5): a buffer in a display
+     * add-in's trapped window (ciuki/uaddr.h ua_trap_set) is copied through
+     * the board; a window that goes away mid-copy makes a short count of
+     * the bytes that arrived, as any partially accessible buffer would.
+     * Part 14 (review r2 findings 1 and 4): both copies run with no lock
+     * held (this one before the namespace lock, the read's after it), and
+     * only the window's own errors (-ENODEV, -EACCES) make a short count. */
+    uint32_t arrived = 0;
+    bool short_copy = false;
+    if (write && (err = copy_from_user_part(op->buffer, tf->ecx, bytes, &arrived))) {
+        if (!arrived || (err != -ENODEV && err != -EACCES)) return err;
+        bytes = arrived;
+        short_copy = true;
+        err = 0;
+    }
     struct vfs *v = d->node->space->vfs;
     vfs_lock(v,(write || d->node->ro) && (d->node->volume || d->node->ro) ? vfs_drive_mask(d->node->drive) : 0);
     vfs_tag_locked(v,write ? "write" : "read"); vfs_site_locked(v,"native");
@@ -238,12 +252,32 @@ static int byte_io(struct file_operation *op, const struct trap_frame *tf)
         err = err && err != -EINTR && err != -VFS_ECANCELLED ? -EIO : -EINTR;
         done = 0;
     }
-    if (!write && done) {
-        int copy = copy_to_user(tf->ecx, op->buffer, (uint32_t)done);
-        if (copy) { d->position = saved_position; done = 0; err = copy; }
-    }
-    if (write && d->node->kind == PX_NULL && !err) done = tf->edx;
+    if (write && d->node->kind == PX_NULL && !err) done = short_copy ? arrived : tf->edx;
     vfs_unlock(v);
+    /* Part 14 (review r2 finding 1): the read's copy-out runs after the
+     * namespace lock is released (op->buffer is this call's own and the
+     * output pin stays held), so a buffer in a trapped window, which the
+     * board serves an operand at a time with preemption points between its
+     * bounded runs, never holds the lock or the processor across the copy.
+     * A failed copy rewinds the file position under the lock again: to the
+     * bytes that reached a window before it went away (a short read), or to
+     * where the read started; a position another call moved meanwhile is
+     * left to it. */
+    if (!write && done) {
+        uint32_t copied = 0;
+        int copy = copy_to_user_part(tf->ecx, op->buffer, (uint32_t)done, &copied);
+        if (copy) {
+            if (copy != -ENODEV && copy != -EACCES) copied = 0;
+            if (!positioned) {
+                vfs_lock(v, 0);
+                vfs_tag_locked(v, "read"); vfs_site_locked(v, "native");
+                if (d->position == saved_position + done) d->position = saved_position + copied;
+                vfs_unlock(v);
+            }
+            done = copied;
+            err = copy;
+        }
+    }
     return done ? (int)done : err;
 }
 
@@ -354,6 +388,38 @@ static int file_info_call(struct file_operation *op, const struct trap_frame *tf
         vfs_unlock(s->vfs);
         return err;
     }
+    if (header[2] == CIUKI_FILE_INFO_HOLDER) {
+        /* fx-inuse: who keeps the object in use (pinned before the lock). */
+        struct ciuki_file_holder holder;
+        if (tf->edx != sizeof(holder) || header[0] != CIUKI_FILE_INFO_VERSION || header[1] != sizeof(holder)) return -EINVAL;
+        err = output_pin(op, tf->ecx, sizeof(holder), true);
+        if (err) return err;
+        memset(&holder, 0, sizeof(holder));
+        holder.version = header[0]; holder.size = header[1]; holder.operation = header[2];
+        struct px_namespace *s = op->cwd->space;
+        vfs_lock(s->vfs,0);
+        err = caught() ? -EINTR : px_file_holder_as_locked(s,op->cwd,op->path[0],&holder,px_process_subject(op->process));
+        if (!err) err = copy_to_user(tf->ecx, &holder, sizeof(holder));
+        vfs_unlock(s->vfs);
+        return err;
+    }
+    if (header[2] == CIUKI_FILE_INFO_LINK) {
+        /* fx-ntfsreparse: a junction's or symbolic link's target. */
+        if (tf->edx != sizeof(struct ciuki_file_link) || header[0] != CIUKI_FILE_INFO_VERSION ||
+            header[1] != sizeof(struct ciuki_file_link)) return -EINVAL;
+        err = output_pin(op, tf->ecx, sizeof(struct ciuki_file_link), true);
+        if (err) return err;
+        struct ciuki_file_link *link = kzalloc(sizeof(*link));
+        if (!link) return -ENOMEM;
+        link->version = header[0]; link->size = header[1]; link->operation = header[2];
+        struct px_namespace *s = op->cwd->space;
+        vfs_lock(s->vfs,0);
+        err = caught() ? -EINTR : px_file_link_as_locked(s,op->cwd,op->path[0],link,px_process_subject(op->process));
+        if (!err) err = copy_to_user(tf->ecx, link, sizeof(*link));
+        vfs_unlock(s->vfs);
+        kfree(link);
+        return err;
+    }
     if (tf->edx != sizeof(struct ciuki_file_info)) return -EINVAL;
     struct ciuki_file_info record;
     err = copy_from_user(&record, tf->ecx, sizeof(record));
@@ -369,7 +435,8 @@ static int file_info_call(struct file_operation *op, const struct trap_frame *tf
         err = px_remove_check_as_locked(s, op->cwd, op->path[0], false, px_process_subject(op->process));
     else {
         struct px_path result; /* sec-k03: READ through the subject's resolver */
-        err = px_resolve_as_locked(s, op->cwd, op->path[0], false, px_process_subject(op->process), &result);
+        /* fx-ntfsbeta: an entry's attributes (an EFS file, a reparse point). */
+        err = px_resolve_entry_as_locked(s, op->cwd, op->path[0], false, px_process_subject(op->process), &result);
         if (!err) err = px_file_info_get_locked(result.node, &record);
         if (!err && result.view) record.flags |= CIUKI_FILE_INFO_NAMESPACE_VIEW;
         if (!err) err = copy_to_user(tf->ecx, &record, sizeof(record));
@@ -404,7 +471,10 @@ static int pathname_call(struct file_operation *op, const struct trap_frame *tf)
     case CIUKI_SYS_RENAME: err = px_rename_as_locked(s, op->cwd, op->path[0], op->path[1], subject); break;
     case CIUKI_SYS_CHDIR: case CIUKI_SYS_STAT: {
         struct px_path result;
-        err = px_resolve_as_locked(s, op->cwd, op->path[0], false, subject, &result);
+        /* fx-ntfsbeta: stat names an entry (an EFS file, a reparse point is
+         * reported as Windows lists it); a directory is entered only as usual. */
+        err = tf->eax == CIUKI_SYS_STAT ? px_resolve_entry_as_locked(s, op->cwd, op->path[0], false, subject, &result) :
+                                          px_resolve_as_locked(s, op->cwd, op->path[0], false, subject, &result);
         if (!err && tf->eax == CIUKI_SYS_CHDIR) {
             if (result.node->kind != PX_DIRECTORY && result.node->kind != PX_MNT && result.node->kind != PX_DEV) err = -ENOTDIR;
             else if ((err = px_policy_check_locked(result.node, subject, POLICY_TRAVERSE))) { }
@@ -479,17 +549,20 @@ static int file_dispatch(struct process *p, struct trap_frame *tf)
             return lpt_devctl ? lpt_devctl(p,(int32_t)tf->ebx,tf->ecx,tf->edx,tf->esi) : -ENOTTY;
         if (d && d->node->kind==PX_COM)
             return com_devctl ? com_devctl(p,(int32_t)tf->ebx,tf->ecx,tf->edx,tf->esi) : -ENOTTY;
-        if (tf->ecx==CIUKI_SETUP_FAT_QUERY || tf->ecx==CIUKI_SETUP_FAT_ATTRIB) {
+        if (tf->ecx==CIUKI_SETUP_FAT_QUERY || tf->ecx==CIUKI_SETUP_FAT_ATTRIB ||
+            tf->ecx==CIUKI_SETUP_FAT_CREATE || tf->ecx==CIUKI_SETUP_FAT_VERIFY_ALIAS) {
             if (!d) return -EBADF;
             if (tf->esi!=sizeof(struct ciuki_setup_fat)) return -EINVAL;
             struct ciuki_setup_fat q;
             int e=copy_from_user(&q,tf->edx,sizeof(q));
             if (e) return e;
             d->object.retain(&d->object);
-            /* sec-k03: Setup FAT attrib is MODIFY_METADATA on the retained
-             * object (query: READ), checked before the Setup adapter. */
+            /* The adapter's boot-only SYSTEM Setup operation checks META
+             * on the retained object under its mutation reservation. Its
+             * read description identifies files/directories without granting
+             * general metadata or data writes (fx-isocopy). */
             vfs_lock(d->node->space->vfs,0);
-            e=file_description_authorize_locked(d,tf->ecx==CIUKI_SETUP_FAT_ATTRIB ? POLICY_META : POLICY_READ);
+            e=file_description_authorize_locked(d,POLICY_READ);
             vfs_unlock(d->node->space->vfs);
             if (!e) e=file_setup_fat ? file_setup_fat(p,d,tf->ecx,&q) : -ENOSYS;
             d->object.release(&d->object);
@@ -521,7 +594,9 @@ static int file_dispatch(struct process *p, struct trap_frame *tf)
     if (nr == CIUKI_SYS_OPEN) { int err = file_open_flags(tf->ecx, tf->edx); if (err) return err; }
     if (nr == CIUKI_SYS_MKDIR && (tf->ecx & ~0777u)) return -EINVAL;
     if (nr == CIUKI_SYS_FILE_INFO && ((tf->edx != sizeof(struct ciuki_file_info) && tf->edx != sizeof(struct ciuki_file_remove) &&
-                                       tf->edx != sizeof(struct ciuki_compression_step)) || tf->esi || tf->edi)) return -EINVAL;
+                                       tf->edx != sizeof(struct ciuki_compression_step) && tf->edx != sizeof(struct ciuki_file_holder) &&
+                                       tf->edx != sizeof(struct ciuki_file_link)) ||
+                                      tf->esi || tf->edi)) return -EINVAL;
     if ((nr == CIUKI_SYS_READ || nr == CIUKI_SYS_WRITE || nr == CIUKI_SYS_PREAD || nr == CIUKI_SYS_PWRITE) && tf->edx > CIUKI_IO_MAX) return -EINVAL;
     if (nr == CIUKI_SYS_GETDENTS && (tf->edx < CIUKI_GETDENTS_MIN || tf->edx > CIUKI_GETDENTS_MAX)) return -EINVAL;
     if (nr == CIUKI_SYS_LSEEK64 && tf->esi > SEEK_END) return -EINVAL;
@@ -606,6 +681,25 @@ bool file_syscall(struct trap_frame *tf)
         tf->eax != CIUKI_SYS_FILE_INFO) return false;
     struct process *p = proc_current();
     if(p&&channel_is_pipe&&desktop_fd_syscall&&channel_is_pipe(desktop_fd(p,(int32_t)tf->ebx))&&desktop_fd_syscall(tf))return true;
+    /* fx-hlquit: read() of the display descriptor is the mode-change counter
+     * (execution-abi.md, f1-23: "Reading exactly four bytes from the owner's
+     * display fd returns its current nonblocking u32 mode-change counter"),
+     * answered by the desktop descriptor layer (syscalls_desktop.c). This
+     * dispatcher claims every call of rows 29..51 first and file_dispatch
+     * knows no display descriptor: the read was -EBADF on every integrated
+     * kernel since f1-23, and the session desktop's display_poll returned at
+     * its first step on every turn. The desktop therefore never followed a
+     * mode it had not set itself: composing over a lease in another mode
+     * (trial upd13m, boot 137: "lease-compose-stall ... size_wait=71
+     * size=1024x768 fb=640x480 ... poll=read poll_error=9", Half-Life's quit
+     * confirmation never drawn; six of six such records in two boots). Only
+     * READ differs between the two layers for a display descriptor (close,
+     * dup and fcntl are the descriptor table's; every other row is an error
+     * in both). */
+    if(p&&tf->eax==CIUKI_SYS_READ&&desktop_fd_syscall){
+        const struct desktop_description *display=desktop_fd(p,(int32_t)tf->ebx);
+        if(display&&display->kind==DESKTOP_DISPLAY&&desktop_fd_syscall(tf))return true;
+    }
     tf->eax = (uint32_t)(p ? file_dispatch(p, tf) : -ENOSYS);
     return true;
 }

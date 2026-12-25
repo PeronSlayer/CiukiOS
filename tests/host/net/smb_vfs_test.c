@@ -80,6 +80,11 @@ int main(int argc,char **argv)
     char config[FM_PATH];net_profile_path(config,sizeof(config));FILE *f=fopen(config,"r");assert(f);char line[2048];assert(fgets(line,sizeof(line),f));fclose(f);
     assert(strstr(line,"127.0.0.1")&&strstr(line,"User")&&!strstr(line,"Password"));
     struct fm_meta info;const struct fm_vfs *fs=fm_native_vfs();assert(!fs->stat_path(NULL,"/mnt/z",&info)&&info.type==FM_DIR);
+    /* fx-isofollow: link preflight on redirected paths must stay with the
+     * provider; these ordinary folders do not exist on the host disk. */
+    char target[FM_PATH];
+    assert(fs->link_target(NULL,"/mnt/z",target)==-EINVAL);
+    assert(fs->link_target(NULL,"//127.0.0.1/Share",target)==-EINVAL);
     server.directory=0;assert(!fs->stat_path(NULL,"//127.0.0.1/Share/file",&info)&&info.size==5);
     int fd=fs->open(NULL,"/mnt/z/file",0);assert(fd>=NET_FD);
     q.disconnect=1;assert(fm_network_action(&q)==-EBUSY);
@@ -129,6 +134,17 @@ int main(int argc,char **argv)
     assert(!fs->metadata(NULL,local,&meta));struct stat st;assert(!stat(local,&st)&&st.st_mtime==1000000000&&!(st.st_mode&0200));
     meta.attributes=0x20;assert(!fs->metadata(NULL,local,&meta)&&!stat(local,&st)&&(st.st_mode&0200));
     char folder[FM_PATH];snprintf(folder,sizeof(folder),"%s/copied-folder",argv[1]);assert(!mkdir(folder,0777));
+    /* The host link adapter returns the final target, including relative
+     * chains, and propagates unreachable/cyclic targets without fallback. */
+    char first[FM_PATH],second[FM_PATH];
+    snprintf(first,sizeof(first),"%s/first-link",argv[1]);
+    snprintf(second,sizeof(second),"%s/second-link",argv[1]);
+    assert(!symlink("copied-folder",first)&&!symlink("first-link",second));
+    assert(!fs->link_target(NULL,second,target)&&!strcmp(target,folder));
+    assert(fs->link_target(NULL,folder,target)==-EINVAL);
+    assert(!unlink(first)&&fs->link_target(NULL,second,target)==-ENOENT);
+    assert(!symlink("second-link",first)&&fs->link_target(NULL,second,target)==-ELOOP);
+    assert(!unlink(first)&&!unlink(second));
     meta=(struct fm_meta){.type=FM_DIR,.modified=1,.attributes=0x11};time_t started=time(NULL);
     assert(!fs->metadata(NULL,folder,&meta)&&!stat(folder,&st)&&!(st.st_mode&0200)&&st.st_mtime>=started-5);
     meta.attributes=0x10;assert(!fs->metadata(NULL,folder,&meta));assert(!rmdir(folder)&&!unlink(local));

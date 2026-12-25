@@ -91,7 +91,7 @@ static int v_metadata(void *c, const char *path, const struct fm_meta *m)
 const struct fm_vfs *sr_files_vfs(void)
 {
     static const struct fm_vfs fs = {NULL, v_list, v_stat, v_mkdir, v_rename, v_unlink, v_rmdir, v_open,
-                                     v_read, v_write, v_sync, v_close, v_metadata, NULL, NULL, NULL};
+                                     v_read, v_write, v_sync, v_close, v_metadata, NULL, NULL, NULL, NULL, .link_target = NULL};
     return &fs;
 }
 

@@ -8,9 +8,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include "intel_port.h"
+#ifndef FB_PHYS
 #define FB_PHYS 0xe0000000u
+#endif
+#ifndef REG_PHYS
 #define REG_PHYS 0xf0000000u
+#endif
+#ifndef APERTURE
 #define APERTURE (16u << 20)
+#endif
 #define REGS 0x80000u
 struct model {
     uint8_t *fb, *regs, vga[65536];

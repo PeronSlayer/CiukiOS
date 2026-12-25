@@ -12,8 +12,16 @@ const struct ciuki_credential *security_credential(const struct process *p);
 bool security_system(const struct process *p);
 bool security_admin(const struct process *p);
 bool security_process_live(const struct process *p);
+/* Internal worker restrictions, checked before any native syscall dispatch. */
+bool security_syscall_permitted(const struct process *p, uint32_t nr);
+/* Kernel-only: strip ambient authority before the private resize worker has
+ * a thread. No public credential setter or new ABI is exposed. */
+int security_resize_prepare(struct process *p);
 bool security_same(const struct process *a, const struct process *b);
 int security_subject_get(struct security_subject *subject);
+/* A session-owned resource retains credentials beyond the mounting process,
+ * with no process role/endpoint authority; revoked when that session ends. */
+int security_subject_session_copy(const struct security_subject *, struct security_subject **);
 void security_subject_put(struct security_subject *subject);
 bool security_subject_live(const struct security_subject *subject);
 bool security_subject_matches(const struct security_subject *subject, const struct process *p);
@@ -21,6 +29,9 @@ const struct ciuki_credential *security_subject_credential(const struct security
 int security_query_process(struct process *caller, uint32_t pid, struct ciuki_credential *out);
 int security_session_create(const struct ciuki_credential *credential,
                             const struct ciuki_security_profile *profile, uint32_t *id);
+/* Kernel-only observation: creation time of the active console session.
+ * Remote sessions and the trusted logon screen do not satisfy this. */
+bool security_console_created(uint64_t *ms);
 int security_session_query(struct process *caller, uint32_t id, uint32_t *state);
 int security_session_end(uint32_t id, bool begin, uint32_t *state);
 /* fx-reboot-busy: the credential of an active or recently ended session. */
@@ -84,6 +95,10 @@ void channel_peer_put(struct security_peer *peer);
 void channel_fd_closed(struct process *p, struct proc_object *object);
 int channel_process_prepare(struct process *child);
 void channel_process_publish(struct process *child);
+/* fx-pollherd round 2 (proc/channel.c): who serves a service changed (a
+ * role holder became live, a Win32 registration); every listening
+ * descriptor's poll re-tests its role. Weak: fixtures without channels. */
+void channel_service_roles_changed(void) __attribute__((weak));
 void channel_process_abort(struct process *child);
 /* Internal role bootstrap. Only PID 1's fixed manifest uses this interface. */
 uint32_t security_role(const struct process *p);

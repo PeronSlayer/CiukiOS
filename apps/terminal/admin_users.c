@@ -42,7 +42,7 @@ const struct term_usage_row term_users_usage[] = {
     {"NET SHARE", N_("Lists, creates, changes and stops the shared folders and printers.\n\nNET SHARE\nNET SHARE sharename\nNET SHARE sharename=drive:path [/REMARK:\"text\"] [/GRANT:EVERYONE,{READ | FULL}]\n          [/READPASSWORD:{password | *}] [/FULLPASSWORD:{password | *}] [/NOPASSWORD]\nNET SHARE sharename /PRINTER:n [/REMARK:\"text\"]\nNET SHARE sharename [switches]\nNET SHARE sharename /CHANGEPASSWORD:{READ | FULL}\nNET SHARE sharename /DELETE\nA password switch makes the access depend on the password (Windows 98 share-level access).\nA share name ending in $ is hidden when browsing.\n")},   /* l10n-ignore: the command names of the /? table */
     {"NET CONFIG", N_("Shows or changes the network identity and the sharing services.\n\nNET CONFIG [SERVER | WORKSTATION]\nNET CONFIG SERVER [/SRVCOMMENT:\"text\"] [/HIDDEN:{YES | NO}] [/FILES:{YES | NO}]\n                  [/PRINTERS:{YES | NO}] [/REMOTEADMIN:{YES | NO} [/PASSWORD:{password | *}]]\nNET CONFIG WORKSTATION [/NAME:computername] [/WORKGROUP:name] [/WINS:{address[,address] | NONE}]\n")},   /* l10n-ignore: the command names of the /? table */
     {"PROGRAMS", N_("Lists, removes and repairs the installed programs (Add/Remove Programs).\n\nPROGRAMS [LIST]\nPROGRAMS UNINSTALL {name | number} [/Y]\nPROGRAMS REPAIR {name | number}\n  number  the program's number in PROGRAMS LIST\n  /Y      removes without asking\n")},
-    {"SETUP", N_("Adds or removes Windows components and makes a startup disk.\n\nSETUP COMPONENTS [LIST]\nSETUP COMPONENTS {INSTALL | REMOVE} id\nSETUP STARTDISK [A:] [/Y]\n")},
+    {"SETUP", N_("Adds or removes CiukiOS components and makes a startup disk.\n\nSETUP COMPONENTS [LIST]\nSETUP COMPONENTS {INSTALL | REMOVE} id\nSETUP STARTDISK [A:] [/Y]\n")},
     {"SC", N_("Shows and controls the CiukiOS services.\n\nSC QUERY [servicename | state= all]\nSC QC servicename\nSC START servicename\nSC STOP servicename\nSC CONFIG servicename start= {auto | demand | disabled}\n")},
     {"SCHTASKS", N_("Shows and changes the scheduled tasks.\n\nSCHTASKS [/QUERY] [/FO {TABLE | LIST | CSV}] [/NH] [/V] [/RU user]\nSCHTASKS /CREATE /TN taskname /TR program /SC {MINUTE | HOURLY | DAILY | WEEKLY | MONTHLY | ONCE |\n         ONSTART | ONLOGON | ONIDLE} [/MO modifier] [/D days] [/M months] [/ST hh:mm] [/I minutes]\n         [/RI minutes] [/ET hh:mm | /DU hhhh:mm] [/K] [/SD date] [/ED date] [/RU user] [/F]\nSCHTASKS /DELETE /TN taskname [/RU user] [/F]\nSCHTASKS /RUN /TN taskname\nSCHTASKS /CHANGE /TN taskname [/TR program] [/ST hh:mm] [/SD date] [/ED date] [/RI minutes]\n         [/ET hh:mm | /DU hhhh:mm] [/K] [/ENABLE | /DISABLE] [/RU user]\n  /MO  MINUTE 1-1439, HOURLY 1-23, DAILY 1-365 days, WEEKLY 1-52 weeks, MONTHLY 1-12 months or\n       FIRST | SECOND | THIRD | FOURTH | LAST (with /D weekday) or LASTDAY (with /M)\n  /RU  an administrator works on the task list of another user\n")},
     {NULL, NULL},
@@ -755,9 +755,9 @@ static void component_error(struct terminal *t, int e)
 {
     if (e == CP_COMPONENT_NO_CD) term_write(t, _("Insert the CiukiOS CD that contains this component, then run the command again.\n"));
     else if (e == CP_COMPONENT_WRONG_CD) term_write(t, _("The CD in the drive is not the CiukiOS CD this component comes from.\n"));
-    else if (e == -EPERM || e == -EACCES) term_write(t, _("Access is denied: Windows components are changed by an administrator.\n"));
-    else if (e == -ENOENT) term_write(t, _("No Windows component has that id. SETUP COMPONENTS LIST shows them.\n"));
-    else if (e == -ENOSYS) term_write(t, _("Windows Setup is not available.\n"));
+    else if (e == -EPERM || e == -EACCES) term_write(t, _("Access is denied: CiukiOS components are changed by an administrator.\n"));
+    else if (e == -ENOENT) term_write(t, _("No CiukiOS component has that id. SETUP COMPONENTS LIST shows them.\n"));
+    else if (e == -ENOSYS) term_write(t, _("CiukiOS Setup is not available.\n"));
     else term_printf(t, _("The component could not be changed: %s\n"), term_strerror(e < 0 ? -e : e));
 }
 static int u_programs_state(struct terminal *t)
@@ -825,7 +825,7 @@ static int program_repair(struct terminal *t, const char *what)
         struct desk_uninstall_entry *list; int more;
         int n = programs_load(t, &list, &more);
         int i = n > 0 ? program_select(t, list, n, what) : -1;
-        if (i >= 0) term_printf(t, _("%s is repaired by running its setup program again; only Windows components are repaired here.\n"), list[i].name);
+        if (i >= 0) term_printf(t, _("%s is repaired by running its setup program again; only CiukiOS components are repaired here.\n"), list[i].name);
         free(list);
         return 1;
     }
@@ -889,7 +889,7 @@ static int cmd_setup(struct terminal *t, int n, char **a)
             else if (!same(a[i], "A:")) { term_write(t, _("A startup disk is made in drive A:.\n")); return -EINVAL; }
         }
         const struct term_users_host *u = users(t);
-        if (!u || !u->startup_disk) { term_write(t, _("Windows Setup is not available.\n")); return 1; }
+        if (!u || !u->startup_disk) { term_write(t, _("CiukiOS Setup is not available.\n")); return 1; }
         if (!yes && !confirm(t, _("Insert a floppy disk in drive A:. All the data on it will be erased. Continue? (Y/N) "))) { term_write(t, _("No startup disk was made.\n")); return 1; }
         term_write(t, _("Making the startup disk...\n"));
         int e = u->startup_disk(t->host.ctx, 0);

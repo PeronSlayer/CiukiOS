@@ -1,0 +1,23 @@
+{
+  "project": "Linux",
+  "version": "stable v6.1.100",
+  "archive": "linux-6.1.100.tar.xz",
+  "archive_url": "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.1.100.tar.xz",
+  "archive_sha256": "b9aa6ec1a00f234d6c6f2d428fbb0a6bf459606c259263df978f86685b65a8b9",
+  "git": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tag/?h=v6.1.100",
+  "fetched": "2026-12-19",
+  "fetched_from": [
+    "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/acpi/video_detect.c?h=v6.1.100 (drivers/acpi/video_detect.c; the same SHA-256 as the mirror copy)",
+    "https://raw.githubusercontent.com/gregkh/linux/v6.1.100/<path> (every file; the stable tree's v6.1.100 tag)"
+  ],
+  "changes": "none: every file is byte-identical to the upstream v6.1.100 file of the same path (PATCHES.md lists the build-time adaptations, which live outside these files)",
+  "files": {
+    "COPYING": "fb5a425bd3b3cd6071a3a9aff9909a859e7c1158d54d32e07658398cd67eb6a0",
+    "drivers/acpi/video_detect.c": "a8dbc9e7c2dad03c634b478a4704ca73525f2aaa97da1a90b13d3abf2aa894ff",
+    "include/acpi/video.h": "362493b6522c68f99904d64ac43e99d776f73273e3f520a4dfeed02efd531843",
+    "include/linux/apple-gmux.h": "903022cf1095ab121bc84759cd503a06e597af6f77582304b90a234087beadad",
+    "include/linux/platform_data/x86/nvidia-wmi-ec-backlight.h": "e12e47d6c49d9576b9cc7f63525b9c537db76a8222e47b97f8b8b2754699f115",
+    "LICENSES/exceptions/Linux-syscall-note": "8e378ab93586eb55135d3bc119cce787f7324f48394777d00c34fa3d0be3303f",
+    "LICENSES/preferred/GPL-2.0": "f6b78c087c3ebdf0f3c13415070dd480a3f35d8fc76f3d02180a407c1c812f79"
+  }
+}

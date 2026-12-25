@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT))
 from sdk.freetype import build as freetype
 from scripts.win32 import gdi32, user32
+from tests.host.win32.user32.test_user32 import bitmap_header
 
 HERE = Path(__file__).resolve().parent
 EXERCISE = ROOT/'src/probes/win32_dialogs'
@@ -105,6 +106,7 @@ class DialogTests(unittest.TestCase):
             vectors.append('static const unsigned vk_'+key+'[]={'+','.join(map(str, session['virtual_keys'][key]))+'};')
         (OUT/'session.h').write_text('\n'.join(vectors)+'\n')
         user32.icon_header(OUT)
+        bitmap_header(OUT)
         # Deterministic conversions of the approved Tango family for the
         # authored directory-dialog application's WM_DRAWITEM handler.
         spec = importlib.util.spec_from_file_location('dlgdir_icons', ROOT/'apps/desktop/convert_icons.py')
@@ -212,7 +214,8 @@ class DialogTests(unittest.TestCase):
 
     def execute(self, mode):
         (OUT/'frames').mkdir(exist_ok=True)
-        log = OUT/(mode+'.log')
+        label = mode+'-'+self.env['CIUKI_HLMENU6_ONLY'] if mode == 'hlmenu6' else mode
+        log = OUT/(label+'.log')
         with log.open('w') as f:
             p = subprocess.run([str(self.program), mode], stdout=f, stderr=subprocess.STDOUT,
                                env=self.env, timeout=300)
@@ -220,6 +223,71 @@ class DialogTests(unittest.TestCase):
         self.assertEqual(p.returncode, 0, text[-6000:])
         self.assertIn('PASS '+mode, text)
         return text
+
+    def test_hlmenu6_harness_paths(self):
+        # Compile and execute every mechanism used by the shared schedules
+        # with this harness's external resource loader and FreeType GDI host.
+        cases = ['input', 'paint', 'paint-long', 'paint-native', 'paint-native-refused', 'modes', 'bench']
+        rounds = {
+            2: ('reset-refused', 'paint-sibling', 'paint-sibling-same', 'paint-sibling-open', 'paint-sibling-native'),
+            3: ('child-progress', 'hidden-deadline', 'reset-replaced', 'generated'),
+            4: ('primary', 'trees', 'trees-native', 'trees-refused', 'activation',
+                'generated-ram', 'generated-native', 'generated-refused',
+                'children-generated-native', 'children-generated-refused'),
+            5: ('desktop-primary', 'desktop-native', 'desktop-ram', 'desktop-primary-stopped',
+                'compose-primary', 'compose-native', 'primary-copy', 'primary-readback',
+                'hidden-primary', 'scroll-primary', 'resize-primary', 'destroy-primary',
+                'retire-idle-ram', 'alloc-ram', 'legacy-ram',
+                *('generated-'+transport+'-'+str(phase)
+                  for transport in ('primary', 'ram', 'native') for phase in range(3))),
+            6: ('held-ram', 'held-native', 'held-primary', 'allocation', 'regrant',
+                'harvest-native', 'harvest-primary', 'generated-handoff-native', 'generated-handoff-primary',
+                'generated-ram', 'generated-native', 'generated-primary'),
+            7: tuple(scenario+'-'+transport for transport in ('ram', 'native', 'primary')
+                     for scenario in ('generated-race', 'generated-retained', 'generated-compose-race'))+('rollback-ram',),
+            8: tuple('generated-'+transport for transport in ('ram', 'native', 'primary')),
+            9: tuple('generated-'+transport for transport in ('ram', 'native', 'primary'))+
+               tuple(scenario+'-native' for scenario in
+                     ('partial-fill', 'partial-copy', 'partial-fill-handoff', 'partial-copy-handoff')),
+        }
+        cases += ['r%d-%s' % (round_no, case) for round_no, names in rounds.items() for case in names]
+        for case in cases:
+            with self.subTest(case=case):
+                self.env['CIUKI_HLMENU6_ONLY'] = case
+                try:
+                    text = self.execute('hlmenu6')
+                finally:
+                    self.env.pop('CIUKI_HLMENU6_ONLY', None)
+                skips = [line for line in text.splitlines() if line.startswith('SKIP fx-hlmenu6')]
+                expected = ([f'SKIP fx-hlmenu6 r8 ddraw {case[3:]}: harness does not link the DirectDraw window-DC adapter']
+                            if case.startswith('r8-') else
+                            ['SKIP fx-hlmenu6 visibility work oracle: harness uses uninstrumented display.c']
+                            if case == 'bench' else [])
+                self.assertEqual(skips, expected)
+                print('PASS dialogs hlmenu6 '+case+(' ('+'; '.join(skips)+')' if skips else ''), flush=True)
+
+    def test_hlmenu6_round12_harness_paths(self):
+        for name in ('exposure', 'raster', 'summary', 'overwrite'):
+            with self.subTest(case=name):
+                self.env['CIUKI_HLMENU6_ONLY'] = 'r12-' + name
+                try:
+                    text = self.execute('hlmenu6')
+                finally:
+                    self.env.pop('CIUKI_HLMENU6_ONLY', None)
+                self.assertIn('PASS fx-hlmenu6 r12', text)
+                self.assertNotIn('SKIP fx-hlmenu6', text)
+
+    def test_hlmenu6_round13_harness_paths(self):
+        for name in ('siblings', 'owner', 'rectangles-ram', 'rectangles-native',
+                     'split-ram', 'split-native', 'composition'):
+            with self.subTest(case=name):
+                self.env['CIUKI_HLMENU6_ONLY'] = 'r13-' + name
+                try:
+                    text = self.execute('hlmenu6')
+                finally:
+                    self.env.pop('CIUKI_HLMENU6_ONLY', None)
+                self.assertIn('PASS fx-hlmenu6 r13', text)
+                self.assertNotIn('SKIP fx-hlmenu6', text)
 
     def test_orbz_installer_text(self):
         text = self.execute('orbz')

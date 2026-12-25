@@ -27,13 +27,14 @@ static int df_log(struct fat_volume *v,struct fat_entry *log,bool create)
         for(unsigned i=0;!e && i<DF_LOG_BYTES/512;i++){size_t done;e=fat_write(v,log,i*512,zeros,512,&done);if(!e && done!=512)e=-FS_EIO;}
         if(!e)e=fat_commit(v);
     }
-    if(!e && (log->size!=DF_LOG_BYTES || (log->attr&(FAT_ATTR_DIR|FAT_ATTR_HIDDEN|FAT_ATTR_SYSTEM))!=(FAT_ATTR_HIDDEN|FAT_ATTR_SYSTEM)))e=-FS_EIO;
+    if(!e && ((log->size<DF_LOG_BYTES || log->size>RN_LOG_BYTES || log->size%512) || (log->attr&(FAT_ATTR_DIR|FAT_ATTR_HIDDEN|FAT_ATTR_SYSTEM))!=(FAT_ATTR_HIDDEN|FAT_ATTR_SYSTEM)))e=-FS_EIO;
     return e;
 }
 static void defrag_redo_forget(struct fat_volume *v)
 {
     if(v->defrag_redo)fs_page_free(v->defrag_redo);
-    v->defrag_redo=0;v->defrag_redo_count=0;
+    if(v->defrag_redo_more)fs_page_free(v->defrag_redo_more);
+    v->defrag_redo=v->defrag_redo_more=0;v->defrag_redo_count=0;
     if(v->prepare_cache)memset(v->prepare_cache->count,0,sizeof(v->prepare_cache->count));
 }
 static int defrag_redo_apply(struct fat_volume *v)
@@ -43,7 +44,7 @@ static int defrag_redo_apply(struct fat_volume *v)
     bool readonly=v->readonly;v->readonly=false;
     int e=set_clean(v,false);
     for(unsigned i=0;!e && i<v->defrag_redo_count;i++)
-        e=writesec(v,v->defrag_redo_sector[i],v->defrag_redo+i*512u);
+        e=writesec(v,v->defrag_redo_sector[i],defrag_redo_image(v,i));
     if(!e)e=barrier(v);
     if(!e){uint8_t zero[512]={0};e=writesec(v,v->defrag_log_sector,zero);if(!e)e=barrier(v);}
     v->readonly=readonly;
@@ -60,10 +61,14 @@ static int defrag_compact_entry(struct fat_volume *v,const struct fat_entry *fou
         for(size_t i=0;i<got;i++)if(b[i])return -FS_EIO;
         return 0;
     }
-    if(log.size!=DF_LOG_BYTES)return -FS_EIO;
+    if(log.size>RN_LOG_BYTES || log.size%512)return -FS_EIO;
     uint8_t header[512];uint32_t hs;
     if((e=df_sector(v,&log,0,&hs)) || (e=readsec(v,hs,header)))return e;
     bool empty=true;for(unsigned i=0;i<512;i++)if(header[i])empty=false;if(empty)return 0;
+    if(!memcmp(header,"CFRLOG1",8)) {
+        e=rename_log_load(v,&log,header,hs);
+        return !e && write ? defrag_redo_apply(v) : e;
+    }
     uint32_t pred=fs_rd32(header+24),source=fs_rd32(header+28),dest=fs_rd32(header+32),next=fs_rd32(header+36);
     unsigned sectors=offset(v,pred)%512+(v->type==32 ? 4 : 2)>512 ? 2 : 1;
     unsigned records=sectors*v->fats;
@@ -102,8 +107,8 @@ static int defrag_compact_recover(struct fat_volume *v,bool write)
  * across census turns. A turn reads at most `budget` directory sectors in at
  * most three contiguous runs inside root clusters (plus their FAT links), in
  * the census window buffer. 0: searching, 1: done. Loading a found redo log
- * reads its header and at most four records once, only after an interrupted
- * compaction. */
+ * reads its header and bounded payload once: at most four compaction or ten
+ * namespace sectors, only after an interrupted operation. */
 static int census_read(struct fat_volume *,uint64_t,unsigned,void *);
 static int defrag_find_step(struct fat_volume *v,unsigned budget)
 {
@@ -124,7 +129,12 @@ static int defrag_find_step(struct fat_volume *v,unsigned budget)
             if(!raw[0]){v->defrag_find=false;return 1;}
             if(raw[0]==0xe5 || raw[11]==15 || (raw[11]&FAT_ATTR_VOLUME) || memcmp(raw,alias,11))continue;
             struct fat_entry log;memset(&log,0,sizeof(log));decode_entry(v,raw,&log);
-            v->defrag_find=false;e=defrag_compact_entry(v,&log,false);return e ? e : 1;
+            e=defrag_compact_entry(v,&log,false);
+            if(e) {
+                v->defrag_find=true;v->defrag_find_cluster=v->root;
+                v->defrag_find_sector=v->defrag_find_clusters=0;
+            } else v->defrag_find=false;
+            return e ? e : 1;
         }
     }
     return 0;

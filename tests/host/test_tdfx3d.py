@@ -29,6 +29,7 @@ class Tdfx3dTests(unittest.TestCase):
                             str(EXPERIMENT), str(SOURCE.with_name('tdfx3d_backend.c')), str(SOURCE.with_name('tdfx3d_probe.c')),
                             str(SOURCE.parent.parent / 'render3d.c'),
                             str(SOURCE.parent.parent / 'render3d_scalar.c'),
+                            str(SOURCE.parent.parent / 'render3d_transport.c'),
                             '-lm', '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
 
@@ -46,11 +47,15 @@ class Tdfx3dTests(unittest.TestCase):
                             *(str(SOURCE.with_name(n)) for n in ('tdfx3d.c', 'tdfx3d_experiment.c',
                               'tdfx3d_backend.c', 'tdfx3d_probe.c', 'tdfx3d_owner.c')),
                             str(SOURCE.parent.parent / 'render3d.c'),
-                            str(SOURCE.parent.parent / 'render3d_scalar.c'), '-lm', '-o', str(binary)], check=True)
+                            str(SOURCE.parent.parent / 'render3d_scalar.c'),
+                            str(SOURCE.parent.parent / 'render3d_transport.c'), '-lm', '-o', str(binary)], check=True)
             for scenario in ('h3-success', 'h5-success', 'h3-forced', 'h5-forced', 'h3-retained', 'h5-marker', 'h5-clear',
                              'h5-map', 'h5-activate', 'h5-pin', 'h5-inventory', 'h5-fault',
                              'h3-format', 'h5-noopt', 'h5-2dloss', 'h5-fifo', 'h5-delayed',
-                             'h5-pixels', 'h3-pixels', 'h5-ddx', 'h3-ddx', 'h5-v4', 'h5-v5', 'h5-banshee',
+                             'h5-pixels', 'h3-pixels', 'h5-ddx', 'h3-ddx', 'h5-v4', 'h5-v5', 'h5-reset',
+                             'h5-reset-recover', 'h5-reset-recover-ddx', 'h5-reset-restore', 'h5-banshee',
+                             'h3-reset-recover', 'h3-banshee-reset-recover',
+                             'h5-reset-parked', 'h3-reset-parked', 'h3-banshee-reset-parked',
                              'h3-banshee', 'h3-velocity'):
                 subprocess.run([str(binary), scenario], check=True)
 
@@ -73,7 +78,7 @@ class Tdfx3dTests(unittest.TestCase):
 
     def test_target_object(self):
         # Extract the flags without running the build script.
-        flags = {}
+        flags = {'ROOT': ROOT}
         for node in ast.parse((ROOT / 'scripts/build_kernel.py').read_text()).body:
             if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and
                     t.id in ('KERNEL_FRAME_LIMIT', 'CFLAGS') for t in node.targets):

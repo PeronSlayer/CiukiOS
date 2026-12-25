@@ -8,6 +8,7 @@
 #pragma weak np_handle_check
 #pragma weak np_lock_ex
 #pragma weak np_open
+#pragma weak np_source_open
 #pragma weak np_print_request
 #pragma weak np_close
 #pragma weak np_io
@@ -44,9 +45,16 @@ static int pn_path(struct px_namespace *s,struct px_node *cwd,const char *path,
     bool relative=cwd && cwd->network && path[0]!='/' && path[0]!='\\' && !(path[0] && path[1]==':');
     if(!unc && !mapped && !relative) return 0;
     int e=pn_identity(subject,id);
-    /* A trusted internal table has no session maps. Its local /mnt paths
-     * must keep working; an untrusted missing subject is never privileged. */
-    if(e) return subject==PX_KERNEL && !unc && !relative ? 0 : e;
+    /* Boot services (including Setup) have live credentials but no logon
+     * session or session drive maps. Let their drive spellings reach the
+     * local resolver and its normal object policy. UNC and network-relative
+     * paths still need a session; missing/revoked subjects still deny. */
+    if(e) {
+        const struct ciuki_credential *c=subject && subject!=PX_KERNEL &&
+            security_subject_live && security_subject_credential && security_subject_live(subject) ?
+            security_subject_credential(subject) : 0;
+        return !unc && !relative && (subject==PX_KERNEL || (c && !c->session_id)) ? 0 : e;
+    }
     int n=relative ? ksnprintf(display,NP_PATH,"%s/%s",cwd->network->display,path) : ksnprintf(display,NP_PATH,"%s",path);
     if(n<0 || (unsigned)n>=NP_PATH) return -ENAMETOOLONG;
     e=VFS_PROVIDER_IO(s->vfs,np_resolve(s->vfs->network,*id,display,out));
@@ -137,15 +145,19 @@ static int pn_open(struct px_namespace *s,struct px_node *cwd,const char *path,u
         struct np_info info;
         /* \\server\printer opened for writing is a print job: the
          * printer root has no directory to stat (Windows 98 redirector). */
-        bool print=np_print_request && np_print_request(names+NP_PATH,flags);
-        e=print ? 0 : VFS_PROVIDER_IO(s->vfs,np_stat(s->vfs->network,id,names+NP_PATH,&info));
-        if(!print && !e && (info.attributes&16)) {
+        bool source=!!(d->network_open_flags&NP_OPEN_SOURCE);
+        bool print=!source && np_print_request && np_print_request(names+NP_PATH,flags);
+        e=source || print ? 0 : VFS_PROVIDER_IO(s->vfs,np_stat(s->vfs->network,id,names+NP_PATH,&info));
+        if(!source && !print && !e && (info.attributes&16)) {
             if((flags&O_ACCMODE)!=O_RDONLY || (flags&(O_CREAT|O_TRUNC))) e=-EISDIR;
             else { e=VFS_PROVIDER_IO(s->vfs,np_open_directory(s->vfs->network,id,names+NP_PATH,&info));
                 if(e>0) { d->network_token=e; e=0; } }
         } else if(flags&O_DIRECTORY) e=e ? e : -ENOTDIR;
         else if(!e || (e==-ENOENT && (flags&O_CREAT))) {
-            e=VFS_PROVIDER_IO(s->vfs,np_open(s->vfs->network,id,names+NP_PATH,flags|NP_OPEN_SHARE_VALID|
+            if(source)e=np_source_open ? VFS_PROVIDER_IO(s->vfs,np_source_open(s->vfs->network,id,names+NP_PATH,&info)) : -EOPNOTSUPP;
+            /* fx-w32files: the kernel-internal open flags never reach the
+             * provider (PX_O_ENTRY shares its value with NP_OPEN_SOURCE). */
+            else e=VFS_PROVIDER_IO(s->vfs,np_open(s->vfs->network,id,names+NP_PATH,(flags&~(PX_O_ENTRY|PX_O_META))|NP_OPEN_SHARE_VALID|
                 ((7u&~d->deny)<<NP_OPEN_SHARE_SHIFT)|d->network_open_flags,&info));
             if(e>0) { d->network_token=e; e=0; }
         }

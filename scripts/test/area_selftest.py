@@ -252,7 +252,7 @@ def parse_steps(text: str) -> list:
                 raise ManifestError(f"step {number}: too many peers")
             peers += 1
         elif verb == "watch":
-            if watching or operand not in ("help", "files") or (operand == "files" and not scope):
+            if watching or operand not in ("help", "files", "control") or (operand == "files" and not scope):
                 raise ManifestError(f"step {number}: bad watch")
             watching = operand
         elif verb == "adopt":
@@ -263,6 +263,7 @@ def parse_steps(text: str) -> list:
         elif verb == "use":
             if not operand.isascii() or not operand.isdecimal() or int(operand) >= peers or dialog:
                 raise ManifestError(f"step {number}: unknown peer")
+            session = True
             remembered = False
             view_saved = False
         elif verb == "selected":
@@ -700,6 +701,12 @@ def summary_lines(manifest: Manifest, report: Report) -> tuple[list, int]:
     for r in manifest.rows.values():
         if r.status == "FAIL":
             worst = max(worst, 1)
+    # fx-areafix item 4: the driver stopped after a check (a failed cleanup, a cancel): the rest never ran.
+    if report.summary.get("aborted") == "1":
+        pending = sum(1 for c in manifest.checks.values() if c.status in ("PENDING", "UNCHECKED"))
+        lines.append(f"ABORTED after={report.summary.get('aborted_by', '-')} reason={report.summary.get('abort_reason', '-')}"
+                     f" pending={pending}")
+        worst = max(worst, 2)
     lines += shot_lines(report)
     return lines, worst
 
@@ -708,7 +715,10 @@ def shot_lines(report: Report) -> list:
     """The pictures of the run: how many, the checks that asked for one and got none, then one line each."""
     missing = sorted(cid for cid, data in report.checks.items() if data.get("shot") == "none")
     failed = sorted(cid for cid, data in report.checks.items() if int(data.get("shot_failed", "0") or 0) > 0)
+    asleep = sorted(cid for cid, data in report.checks.items() if data.get("shot_error") == "monitor_asleep")
     lines = [f"shots: {len(report.shots)} pictures, {len(missing)} checks without an answer, {len(failed)} with a failed capture"]
+    if asleep:   # fx-areafix item 1
+        lines.append("shots failed, monitor asleep: " + ",".join(asleep))
     if missing:
         lines.append("shots unanswered: " + ",".join(missing))
     if failed:
@@ -914,7 +924,9 @@ def main(argv=None) -> int:
     merge(manifest, report, kernel)
     lines, worst = summary_lines(manifest, report)
     if args.json:
-        print(json.dumps({"run": report.header.get("run"), "complete": report.complete,
+        aborted = {"after": report.summary.get("aborted_by", "-"), "reason": report.summary.get("abort_reason", "-")} \
+            if report.summary.get("aborted") == "1" else None   # fx-areafix item 4
+        print(json.dumps({"run": report.header.get("run"), "complete": report.complete, "aborted": aborted,
                           "checks": {c.id: {"status": c.status, "reason": c.reason, "area": c.area} for c in manifest.checks.values()},
                           "rows": {r.id: {"status": r.status, "area": r.area} for r in manifest.rows.values()},
                           "shots": [{"check": cid, "file": name} for cid, name in report.shots]}, indent=1))

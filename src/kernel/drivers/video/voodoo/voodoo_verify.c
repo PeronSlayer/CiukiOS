@@ -95,8 +95,9 @@ static unsigned write_reg(struct voodoo_verifier *v, uint32_t chip, uint32_t i, 
  * the aux buffer. Without an aux buffer (naux 0) such a store would land in
  * the pages after the colour buffers (memory/command FIFO): refused, as
  * check_draw refuses the same state for triangles. The pixel address is
- * inside the visible buffer in both modes (lfbMode and fbzMode Y origin
- * flip within the screen: fbiInit3 yOrigin = height - 1, voodoo_hw.c). */
+ * inside the visible buffer after the protected fbiInit3 origin is applied.
+ * Original CVG SLI uses height, so logical y=0 can reach the next physical
+ * row and logical y=height can reach row zero with origin reversal. */
 static int check_lfb(struct voodoo_verifier *v, uint32_t at, uint32_t bytes)
 {
     uint32_t mode = v->next[0][VR_LFBMODE], format = mode & VD_LFB_FORMAT, fbz = v->next[0][VR_FBZMODE];
@@ -114,7 +115,12 @@ static int check_lfb(struct voodoo_verifier *v, uint32_t at, uint32_t bytes)
     uint32_t pixels = wide ? 1u : bytes / 2u;
     if (wide && (at & 3u)) return refuse(v, "lfb_align");
     if (at >= (wide ? 0x400000u : 0x200000u)) return refuse(v, "lfb_range");
-    if (y >= v->l.height || x + pixels > v->l.width) return refuse(v, "lfb_range");
+    bool flip = pipe ? (fbz & (1u << 17)) != 0 : (mode & VD_LFB_YORIGIN) != 0;
+    uint32_t physical_y = flip ? (v->l.yorigin-y) & 1023u : y;
+    uint32_t peer_y = flip ? (v->l.peer_yorigin-y) & 1023u : y;
+    if ((physical_y >= v->l.height && (!v->l.sli || !(physical_y & 1u))) ||
+        (v->l.sli && peer_y >= v->l.height && (peer_y & 1u)) || x + pixels > v->l.width)
+        return refuse(v, "lfb_range");
     v->pending.lfb_words++;
     return 0;
 }
@@ -260,5 +266,7 @@ void voodoo_layout_of(const struct voodoo_board *b, struct voodoo_layout *l)
 {
     *l = (struct voodoo_layout){.chip = b->chip, .width = b->mode ? b->mode->width : 0u,
         .height = b->mode ? b->mode->height : 0u, .ncol = b->ncol, .naux = b->naux,
-        .mem_offset = b->mode ? b->mode->mem_offset : 0u, .tmus = b->tmus, .fifo_start = b->fifo_start};
+        .mem_offset = b->mode ? b->mode->mem_offset : 0u, .tmus = b->tmus, .fifo_start = b->fifo_start,
+        .yorigin = b->mode && b->mode->height ? b->mode->height-1u : 0u,
+        .peer_yorigin = b->mode && b->mode->height ? b->mode->height-1u : 0u, .sli = b->sli_enabled};
 }

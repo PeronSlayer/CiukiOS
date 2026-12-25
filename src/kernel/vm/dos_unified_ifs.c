@@ -439,6 +439,17 @@ static __attribute__((noinline)) int do_open(struct dfv2_ifs *s,struct dfv2_call
 static int apply_times(struct dfv2_ifs *s,struct dfv2_ifs_file *r,const struct sft *f) {
     if (!(u16(f->b+5)&SFT_FDATE)) return 0;
     if (s->view[r->guest].readonly) return -FS_EACCES;
+    /* fx-dosclose: FreeDOS FcbClose stamps the SFT with the FCB's date and
+     * time at every close (fcbfns.c DosSetFtimeSft before DosCloseSft); for
+     * a clean file on a shared volume they repeat the entry's own values.
+     * MS-DOS DOS_Close does not stamp a clean file ("File clean or device
+     * does not get stamped nor disk looked at", CLOSE.ASM), so that close
+     * publishes nothing and cannot fail on a volume whose device failed. */
+    if (!r->dirty && !dos_storage_private_close(r->table,r->handle)) {
+        struct fat_entry ent;
+        if (!vfs_handle_stat(r->table,r->handle,&ent,0) &&
+            ent.times.write_date==u16(f->b+0x0f) && ent.times.write_time==u16(f->b+0x0d)) return 0;
+    }
     int e=vfs_handle_times(r->table,r->handle,u16(f->b+0x0f),u16(f->b+0x0d));
     if (!e) r->dirty=true;
     return e;
@@ -455,26 +466,47 @@ static int do_close(struct dfv2_ifs *s,struct dfv2_call *k,bool commit_only) {
      * Keep the whole close in one storage request, including those barriers. */
     struct dos_storage_scope scope; dos_storage_table_enter(&scope,r->table,&s->request);
     int e=apply_times(s,r,&f);
+    /* fx-dosclose: a device failure on a shared physical volume whose
+     * device holds a recorded write error is final: no Retry can change
+     * it. As MS-DOS DOS_Close (SFT freed even when the directory update or
+     * the buffer flush fails) and FreeDOS DosClose (JFN freed before any
+     * critical error), the close completes and reports the error once. */
+    bool final_error=false;
     /* A refused timestamp (read-only view, denied) still closes and reports
      * the error; only a retryable storage failure keeps it for Retry. */
     if (e==-VFS_ETIMEOUT || e==-VFS_ECANCELLED || e==-FS_EAGAIN) goto out;
-    /* Native close retires a description, not its FAT buffers. Commit even
-     * a non-final DOS close, and never trust guest SFT_FCLEAN for durability.
-     * Preserve the description on failure so DOS can retry the commit. */
-    if (!e && (commit_only || r->dirty)) {
+    if (fs_error_device(e)) {
+        if (commit_only || !dos_storage_close_final(r->table,r->handle,e)) goto out;
+        final_error=true;
+    }
+    /* Ordinary physical close accepts metadata into the shared VCACHE.
+     * Explicit commit and private logical provider seals remain durable;
+     * a failed required commit keeps the description for critical-error Retry. */
+    if (!e && (commit_only || (r->dirty && ((u16(f.b+2)&O_SYNC) || r->unbuffered || dos_storage_private_close(r->table,r->handle))))) {
         e=vfs_commit(r->table,r->handle);
-        if (e) goto out;
-        r->dirty=false;
+        if (e && (commit_only || !fs_error_device(e) || !dos_storage_close_final(r->table,r->handle,e))) goto out;
+        if (e) final_error=true; else r->dirty=false;
+    }
+    /* Only this file's own unreported lazy-write loss is its close's error. */
+    if (!e && r->dirty) {
+        e=dos_storage_close_status(r->table,r->handle);
+        if (e && !fs_error_device(e)) goto out;
+        if (e) final_error=true;
     }
     if (commit_only) goto out;
     unsigned count=u16(f.b);
-    if (count>1) { w16(f.b,count-1); if (!sft_write(s,i,&f)) e=IFS_BAD_POINTER; goto out; }
+    if (count>1) {
+        w16(f.b,count-1);
+        if (!sft_write(s,i,&f)) e=IFS_BAD_POINTER; else if (final_error) s->close_report=true;
+        goto out;
+    }
     /* Last reference (RBIL 2F/1106h: the redirector decrements the count;
      * K2043 dosfns.c:700 does not). Close before publishing count 0. */
     int c=vfs_close(r->table,r->handle);
     if (c && r->table->handles[r->handle]) { e=c; goto out; }
     file_unbind(s,r); r->used=false; s->stats.closes++;
-    w16(f.b,0); if (!sft_write(s,i,&f)) e=IFS_BAD_POINTER;
+    w16(f.b,0);
+    if (!sft_write(s,i,&f)) e=IFS_BAD_POINTER; else if (final_error) s->close_report=true;
     if (!e) e=c;
 out:
     dos_storage_leave(&scope); return e;
@@ -1157,7 +1189,7 @@ static enum dos_file_result request(void *arg,unsigned role,struct dfv2_call *k,
         }
         s->stats.retries++;
     }
-    s->retry.armed=false;
+    s->retry.armed=false; s->close_report=false;
     bool mutation=lfn ? lfn_write : times_write || (durable && sub!=0x06 && sub!=0x07 && sub!=0x20);
     uint64_t start=now(s); uint64_t completed;
     uint32_t commits=s->write_progress ? s->write_progress(s->host.arg,&completed) : 0;
@@ -1201,6 +1233,7 @@ static enum dos_file_result request(void *arg,unsigned role,struct dfv2_call *k,
     s->stats.owned++;
     if (!e) { k->flags&=~1u; return DOS_FILE_DONE; }
     bool writing=lfn_write || times_write || (!direct && (sub==0x09 || sub==0x0e || sub==0x13 || sub==0x11 || sub==0x03 || sub==0x01 || sub==0x17));
+    writing|=s->close_report;   /* fx-dosclose: the lost write is a write fault (29) */
     unsigned code; *k=original; dos_error(k,e,writing,&code);
     if (lfn) lfn_extended_error(s,e,writing,code);
     struct dfv2_ifs_failure failure={.fn=original.ax,.error=k->ax};
@@ -1241,10 +1274,13 @@ static enum dos_file_result request(void *arg,unsigned role,struct dfv2_call *k,
             g=ah==0x1b || ah==0x1f || !drive ? current : drive-1;
         } else if (i>=0 && sft_read(s,(unsigned)i,&f) && (u16(f.b+5)&SFT_FSHARED)) g=u16(f.b+5)&0x3f;
         else { unsigned pg=2; int pe=path(s,DFV2_SDA_FN1,native,&pg); if (pe!=IFS_CHAIN && pe!=IFS_BAD_POINTER) g=pg; }
-        uint8_t flags=(uint8_t)(0x18|(writing ? 1 : 0));
+        /* fx-dosclose: a close that already released its SFT reports a write
+         * that cannot be repeated: Fail/Abort only (AH bit 4 clear); FreeDOS
+         * CriticalError turns a disallowed Retry into Fail. */
+        uint8_t flags=(uint8_t)((s->close_report ? 0x08 : 0x18)|(writing ? 1 : 0));
         c->ax=(uint16_t)(flags<<8|(g&0x1f)); c->di=(uint16_t)(code>=19 && code<=36 ? code-19 : 12);
         c->bp=layout(s)->driver_seg; c->si=0; c->raise=true;
-        s->retry.armed=true; s->retry.call=original; s->retry.call.retry=1;
+        if (!s->close_report) { s->retry.armed=true; s->retry.call=original; s->retry.call.retry=1; }
         s->stats.critical++;
     }
     return DOS_FILE_DONE;

@@ -87,13 +87,17 @@ bool m64ddx_describe(uint16_t device, const struct fb_device *f, uint32_t vram_b
 {
     if (!f || !f->present || !f->width || !f->height || !f->pitch || f->blue_pos) return false;
     /* Depths the CiukiOS presenter draws in, in the default PC channel order:
-     * 5-6-5, 5-5-5 and x8-8-8-8. (Packed 24 bpp is accelerated by the driver
-     * through its 3x pixel modifier, but has no colour expansion.) */
+     * 5-6-5, 5-5-5, x8-8-8-8 and packed 8-8-8. fx-e500vid: packed 24 bpp is
+     * depth 24 at 24 bits per pixel (Pix24Use24), which the driver
+     * accelerates through its 3x pixel modifier: fills, copies and 8x8
+     * patterns, no colour expansion (TRIPLE_BITS_24BPP) and no lines,
+     * offscreen pixmaps or pixmap cache (ATIMach64AccelInit). */
     if (f->bpp == 16 && f->blue_size == 5 && f->green_pos == 5 && f->red_size == 5 &&
         ((f->green_size == 6 && f->red_pos == 11) || (f->green_size == 5 && f->red_pos == 10)))
         *l = (struct xddx_layout){16, f->green_size == 6 ? 16u : 15u, f->pitch / 2};
-    else if (f->bpp == 32 && f->blue_size == 8 && f->green_size == 8 && f->green_pos == 8 && f->red_size == 8 && f->red_pos == 16)
-        *l = (struct xddx_layout){32, 24, f->pitch / 4};
+    else if ((f->bpp == 32 || f->bpp == 24) && f->blue_size == 8 && f->green_size == 8 && f->green_pos == 8 &&
+             f->red_size == 8 && f->red_pos == 16)
+        *l = (struct xddx_layout){f->bpp, 24, f->pitch / (f->bpp / 8)};
     else return false;
     if (f->pitch % (f->bpp / 8) || (uint64_t)f->pitch * f->height > f->size || (vram_bytes && f->size > vram_bytes)) return false;
     *m = (struct xddx_mode){f->width, f->height, 0};
@@ -182,7 +186,9 @@ static bool inside(const struct m64ddx *d, const struct fb_rect *r)
 {
     return r && r->x >= 0 && r->y >= 0 && r->width > 0 && r->height > 0 &&
         (uint64_t)(uint32_t)r->x + (uint32_t)r->width <= d->fb.width &&
-        (uint64_t)(uint32_t)r->y + (uint32_t)r->height <= d->fb.height;
+        ((uint64_t)(uint32_t)r->y + (uint32_t)r->height <= d->fb.height ||
+         (d->resident_end && (uint32_t)r->y>=d->resident_first &&
+          (uint64_t)(uint32_t)r->y+(uint32_t)r->height<=d->resident_end));
 }
 int m64ddx_sync(struct m64ddx *d) { return d && d->port && d->screen ? m64_port_sync(d->port) : -EIO; }
 int m64ddx_fill(struct m64ddx *d, const struct fb_rect *r, uint32_t pixel)
@@ -263,6 +269,20 @@ bool m64ddx_app_mode(uint16_t device, unsigned width, unsigned height, unsigned 
     *m = (struct xddx_mode){width, height, 0};
     return !m64_port_mode_valid(device, l, m, vram_bytes / 1024);
 }
+/* fx-m64true: a desktop mode the driver sets itself because the video BIOS
+ * lists none at that depth (Armada E500: no 32 bpp VBE mode). Depth 16
+ * (5-6-5) or depth 24 at 32 bits per pixel, the X server's DefaultDepth 24
+ * with DefaultFbBpp 32: ATIMach64Calculate programs CRTC_PIX_WIDTH 32BPP
+ * (atimach64.c 795-797) and the panel expansion of ATIModeCalculate
+ * (atimode.c 566-664), exactly as for an X server started at that depth. */
+bool m64ddx_desktop_mode(uint16_t device, unsigned width, unsigned height, unsigned bpp, unsigned pitch,
+                         uint32_t vram_bytes, struct xddx_layout *l, struct xddx_mode *m)
+{
+    if ((bpp != 16 && bpp != 32) || !pitch || pitch % (bpp / 8)) return false;
+    *l = (struct xddx_layout){bpp, bpp == 32 ? 24u : 16u, pitch / (bpp / 8)};
+    *m = (struct xddx_mode){width, height, 0};
+    return !m64_port_mode_valid(device, l, m, vram_bytes / 1024);
+}
 int m64ddx_lease_begin(struct m64ddx *d, const struct xddx_pci *pci, unsigned width, unsigned height,
                        unsigned bpp, unsigned pitch, uint32_t vram_bytes, bool cursor_page)
 {
@@ -270,7 +290,8 @@ int m64ddx_lease_begin(struct m64ddx *d, const struct xddx_pci *pci, unsigned wi
     struct xddx_mode m;
     if (!d || !pci || !d->services || d->screen) return -EBUSY;
     if (!m64ddx_device(pci->vendor, pci->device)) return -ENODEV;
-    if (!m64ddx_app_mode(pci->device, width, height, bpp, pitch, vram_bytes, &l, &m)) return -EOPNOTSUPP;
+    if (!m64ddx_app_mode(pci->device, width, height, bpp, pitch, vram_bytes, &l, &m) &&
+        !m64ddx_desktop_mode(pci->device, width, height, bpp, pitch, vram_bytes, &l, &m)) return -EOPNOTSUPP;
     int e = opened(d, pci, cursor_page);
     if (e) return e;
     /* An explicit mode change: the driver programs the application's mode
@@ -294,3 +315,15 @@ int m64ddx_lease_end(struct m64ddx *d)
     d->lease = false; d->screen = false; d->shape = false;
     return m64_port_leave(d->port);
 }
+
+int m64ddx_resident_rows(struct m64ddx *d,uint32_t first,uint32_t end)
+{
+    if(!d || !d->screen || !d->port)return -EOPNOTSUPP;
+    int e=m64_port_resident_rows(d->port,end);
+    if(!e){d->resident_first=first;d->resident_end=end;}
+    return e;
+}
+int m64ddx_adjust_frame(struct m64ddx *d,uint32_t row)
+{ return d && d->screen && d->port?m64_port_adjust_frame(d->port,row):-EOPNOTSUPP; }
+int m64ddx_wait_vblank(struct m64ddx *d)
+{ return d && d->screen && d->port?m64_port_wait_vblank(d->port):-EOPNOTSUPP; }

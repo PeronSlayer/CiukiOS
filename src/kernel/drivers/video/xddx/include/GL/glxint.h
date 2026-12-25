@@ -1,4 +1,4 @@
-/* Private consumed visual declaration; not a GLX provider. */
+/* Private visual vocabulary; no GL command dispatcher or socket provider. */
 /*
  * SGI FREE SOFTWARE LICENSE B (Version 2.0, Sept. 18, 2008)
  * Copyright (C) 1991-2000 Silicon Graphics, Inc. All Rights Reserved.
@@ -54,4 +54,21 @@ typedef struct __GLXvisualConfigRec {
     int visualSelectGroup;
 } __GLXvisualConfig;
 void GlxSetVisualConfigs(int, __GLXvisualConfig *, void **);
+typedef struct {
+    int numVisuals;
+    __GLXvisualConfig *pGlxVisual;
+    void **pVisualPriv;
+    int pending;
+    unsigned long generation;
+    struct xddx_glx_context *contexts;
+    struct xddx_glx_drawable *drawables;
+    int busy;
+    void *native_visuals, *previous_visuals;
+    int previous_visual_count;
+} xddx_glx_screen;
+/* The native window frontend supplies one actual visual ID per staged
+ * config, after it has installed those visuals on this same ScreenRec.
+ * IDs, masks, depths and classes are checked before publication. */
+Bool xddx_glx_bind(ScreenPtr, const VisualID *, unsigned count);
+void xddx_glx_release(unsigned long owner);
 #endif

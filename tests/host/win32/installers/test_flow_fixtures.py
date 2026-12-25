@@ -5,10 +5,13 @@ preflight. A fault after PE startup is a failure. Parser unit vectors are
 explicitly labelled as such and are never installer runtime evidence.
 """
 # SPDX-License-Identifier: MIT
+import atexit
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -196,6 +199,29 @@ def wsh_rows():
     return rows
 
 
+def private_folder(base, prefix):
+    """A build folder under base private to this process, removed at exit.
+    Parallel sweep units must not rebuild each other's programs and libraries
+    in one fixed folder (rv-rcfix4, rv-rcfix5). The name carries the process
+    ID: folders of processes that no longer run (a unit killed with SIGKILL at
+    the sweep's time limit skips atexit) are removed before a new one is made."""
+    base = Path(base)
+    base.mkdir(parents=True, exist_ok=True)
+    for old in base.glob(prefix + '-*-*'):
+        pid = old.name[len(prefix) + 1:].split('-', 1)[0]
+        if not pid.isdigit() or int(pid) == os.getpid():
+            continue
+        try:
+            os.kill(int(pid), 0)
+        except ProcessLookupError:
+            shutil.rmtree(old, ignore_errors=True)
+        except PermissionError:
+            pass
+    folder = Path(tempfile.mkdtemp(prefix=f'{prefix}-{os.getpid()}-', dir=base))
+    atexit.register(shutil.rmtree, folder, True)
+    return folder
+
+
 def h1_program(fixtures, test=None):
     """The H1 installer adapter (upper_h1.c + h1_services.c over the core
     outputs and the qualified reused PEs), built once per process. With a
@@ -212,8 +238,13 @@ def h1_program(fixtures, test=None):
     if not upper.local_build_matches():
         unavailable('reused PEs do not match the qualified f5-20D record; make CAP= upper')
     fixtures = Path(fixtures)
-    directory = OUT / 'h1'; directory.mkdir(parents=True, exist_ok=True)
     if _H1_PROGRAM is None:
+        # A private folder per process: many sweep units build the adapter at the same time
+        # (installers-root, the census groups, msi and the title drivers), and the shared
+        # build/host/win32/installers/h1 was relinked under programs that other units were
+        # running (rv-rcfix4, 2026-12-24). The program reads its ntdll from this folder at run
+        # time, so it stays until the process ends.
+        directory = private_folder(OUT, 'h1')
         reused = [n for n, r in upper.RECORD['dlls'].items() if r['qualified']]
         core = HERE.parents[3] / 'sdk/win32'
         # fx-inst-dxredist: LZX cabinet folders (services/cab_lzx.c over the pinned libmspack lzxd.c).

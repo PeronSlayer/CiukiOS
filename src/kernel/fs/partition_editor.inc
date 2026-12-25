@@ -207,7 +207,8 @@ static int editor_table_io(struct storage *s,unsigned disk,bool write,uint64_t l
             }
             if(!found)v->partition=0;
             if(!found && !v->fat.mounted && !s->vfs.volumes[d]) {
-                fat_census_end(&v->fat);cache_invalidate(&s->cache,&v->io,true);memset(v,0,sizeof(*v));
+                fat_census_end(&v->fat);cache_invalidate(&s->cache,&v->io,true);
+                fat_convert_view_close(v->conversion);memset(v,0,sizeof(*v));
             }
         }
         /* A failed device write may already be durable. Forget affected

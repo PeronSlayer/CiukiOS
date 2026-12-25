@@ -38,7 +38,7 @@ msgid "COM%u could not be set up"
 msgstr "Impossibile configurare COM%u"
 
 #: apps/serial/serial_model.c
-msgid "Call cancelled"
+msgid "Call canceled"
 msgstr "Chiamata annullata"
 
 #: apps/serial/serial_model.c
@@ -46,7 +46,7 @@ msgid "The modem did not accept the DTR hang-up"
 msgstr "Il modem non ha accettato la disconnessione tramite DTR"
 
 #: apps/serial/serial_model.c
-msgid "Transfer cancelled: the port was closed"
+msgid "Transfer canceled: the port was closed"
 msgstr "Trasferimento annullato: la porta è stata chiusa"
 
 #: apps/serial/serial_model.c
@@ -54,7 +54,7 @@ msgid "No modem is installed. Add one in Control Panel > Modems."
 msgstr "Nessun modem installato. Aggiungerne uno in Pannello di controllo > Modem."
 
 #: apps/serial/serial_model.c
-msgid "The number cannot be dialled with the current dialing properties"
+msgid "The number cannot be dialed with the current dialing properties"
 msgstr "Impossibile comporre il numero con le proprietà di composizione correnti"
 
 #: apps/serial/serial_model.c
@@ -67,7 +67,7 @@ msgstr "In attesa di chiamata"
 
 #: apps/serial/serial_model.c
 #, c-format
-msgid "Dialling %.80s"
+msgid "Dialing %.80s"
 msgstr "Composizione di %.80s"
 
 #: apps/serial/serial_model.c
@@ -127,7 +127,7 @@ msgstr "Trasferimento completato: %u byte"
 
 #: apps/serial/serial_model.c
 #, c-format
-msgid "Transfer cancelled: %u bytes"
+msgid "Transfer canceled: %u bytes"
 msgstr "Trasferimento annullato: %u byte"
 
 #: apps/serial/serial_model.c
@@ -144,8 +144,8 @@ msgstr[1] "Trasferimento completato: %u file"
 
 #: apps/serial/serial_model.c
 #, c-format
-msgid "Transfer cancelled: %u file"
-msgid_plural "Transfer cancelled: %u files"
+msgid "Transfer canceled: %u file"
+msgid_plural "Transfer canceled: %u files"
 msgstr[0] "Trasferimento annullato: %u file"
 msgstr[1] "Trasferimento annullato: %u file"
 
@@ -168,7 +168,7 @@ msgstr "Trasferimento completato: %s"
 
 #: apps/serial/serial_model.c
 #, c-format
-msgid "Transfer cancelled: %s"
+msgid "Transfer canceled: %s"
 msgstr "Trasferimento annullato: %s"
 
 #: apps/serial/serial_model.c
@@ -951,7 +951,7 @@ msgid "Waiting for peer"
 msgstr "In attesa dell'altro computer"
 
 #: apps/serial/transfer.c
-msgid "Cancelled by peer"
+msgid "Canceled by peer"
 msgstr "Annullato dall'altro computer"
 
 #: apps/serial/transfer.c
@@ -959,7 +959,7 @@ msgid "Peer timed out"
 msgstr "Tempo scaduto per l'altro computer"
 
 #: apps/serial/transfer.c
-msgid "Transfer cancelled"
+msgid "Transfer canceled"
 msgstr "Trasferimento annullato"
 
 #: apps/serial/xmodem.c
@@ -983,7 +983,7 @@ msgid "Too many errors: the transfer was abandoned"
 msgstr "Troppi errori: il trasferimento è stato interrotto"
 
 #: apps/serial/xmodem.c
-msgid "Cancelled by the receiver"
+msgid "Canceled by the receiver"
 msgstr "Annullato dal ricevente"
 
 #: apps/serial/xmodem.c
@@ -1010,7 +1010,7 @@ msgid "Receiving block %u"
 msgstr "Ricezione del blocco %u"
 
 #: apps/serial/xmodem.c
-msgid "Cancelled by the sender"
+msgid "Canceled by the sender"
 msgstr "Annullato dal mittente"
 
 #: apps/serial/xmodem.c
@@ -1027,5 +1027,5 @@ msgid "The sender did not answer"
 msgstr "Il mittente non ha risposto"
 
 #: apps/serial/xmodem.c
-msgid "Cancelled"
+msgid "Canceled"
 msgstr "Annullato"

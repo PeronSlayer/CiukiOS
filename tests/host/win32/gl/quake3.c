@@ -282,7 +282,7 @@ static void extended_coverage(void) {
       .cColorBits = 32, .cDepthBits = 24, .cStencilBits = 8};
   int selected = ChoosePixelFormat(dc, &p);
   assert(selected == 9 && SetPixelFormat(dc, selected, &p));
-  assert(DescribePixelFormat(dc, selected, sizeof(p), &p) == 10);
+  assert(DescribePixelFormat(dc, selected, sizeof(p), &p) == 16);
   assert(!(p.dwFlags & PFD_GENERIC_FORMAT));
   long allocations = test_allocations, bytes = test_bytes;
   for (int fail = 0; fail < 12; fail++) {
@@ -722,8 +722,8 @@ void gl_i810_positive(void) {
   gl_hardware_native(0); gl_kernel_mode(640,480);
   puts("RGB565 production GL positive PASS: native qualification, typed resources, two GPU triangles/lossless texture upload, scalar frame equality");
 }
-/* No mixed-clock replay in the i810 build either (as ea71bf23e for the other kernel families). */
-void gl_test_clock_pause(unsigned ms) { (void)ms; }
+/* No mixed-clock replay in the i810 build: the shared gl_test_clock_pause at the top
+ * of this file (fx-integfix1) is the hook, and mixed_clock_ms stays zero here. */
 
 #elif defined(GL_KERNEL_FAMILY_RAGE128)
 
@@ -782,8 +782,8 @@ void gl_quake3_rage128(void) {
 }
 
 void gl_quake3_savage(int default_format) { assert(!default_format); gl_quake3_rage128(); }
-/* No mixed-clock replay in the Rage 128 build either. */
-void gl_test_clock_pause(unsigned ms) { (void)ms; }
+/* No mixed-clock replay in the Rage 128 build: the shared gl_test_clock_pause at the top
+ * of this file (fx-integfix1) is the hook, and mixed_clock_ms stays zero here. */
 
 #else
 /* Complete H1 frames through production GL/GDI/wire and fake Savage packets.

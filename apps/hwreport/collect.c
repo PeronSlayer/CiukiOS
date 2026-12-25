@@ -46,9 +46,27 @@ static int service(const char *source,unsigned *scope,const char **name)
     if (!strncmp(source,"ulog:",5)) { *scope=CIUKI_SYSTEM_LOG_USER; *name=source+5; return 1; }
     return 0;
 }
+/* fx-updatedist round 7: "update:<name>", a file of C:\SYSTEM\UPDATE (BASE.TXT), which only SYSTEM opens; the
+ * kernel reads it for the session (op UPDATE_CACHE READ, from its start: offset+cap bytes at most 64 KB). */
+static int update_read(const char *name,uint64_t offset,void *buf,size_t cap,size_t *got,uint64_t *total)
+{
+    *got=0; *total=0;
+    if (offset>=CIUKI_UPDATE_CACHE_FEED_MAX && cap) return -EINVAL;
+    size_t want=(size_t)offset+cap; if (want>CIUKI_UPDATE_CACHE_FEED_MAX) want=CIUKI_UPDATE_CACHE_FEED_MAX; if (!want) want=1;
+    char *tmp=malloc(want); if (!tmp) return -ENOMEM;
+    size_t held=0; uint32_t size=0;
+    int e=ciuki_update_read(name,tmp,want,&held,&size,NULL) ? -errno : 0;
+    if (!e) {
+        *total=size;
+        if (cap && offset<held) { size_t n=held-(size_t)offset; if (n>cap) n=cap; memcpy(buf,tmp+offset,n); *got=n; }
+    }
+    free(tmp);
+    return e;
+}
 static int io_size(void *ctx,const char *source,uint64_t *bytes)
 {
     (void)ctx; unsigned scope; const char *name; *bytes=0;
+    if (!strncmp(source,"update:",7)) { size_t got=0; return update_read(source+7,0,NULL,0,&got,bytes); }
     if (service(source,&scope,&name)) {
         size_t got=0; uint32_t total=0; char probe;
         if (!ciuki_system_log_read(scope,name,0,&probe,0,&got,&total)) { *bytes=total; return 0; }
@@ -64,6 +82,7 @@ static int io_read(void *ctx,const char *source,uint64_t offset,void *buf,size_t
 {
     (void)ctx; unsigned scope; const char *name; *got=0;
     if (offset>UINT32_MAX) return -EINVAL;
+    if (!strncmp(source,"update:",7)) { uint64_t total=0; return update_read(source+7,offset,buf,cap,got,&total); }
     if (service(source,&scope,&name)) {
         size_t want=cap>CIUKI_SYSTEM_LOG_DATA_MAX ? CIUKI_SYSTEM_LOG_DATA_MAX : cap; uint32_t total=0;
         if (!ciuki_system_log_read(scope,name,(uint32_t)offset,buf,want,got,&total)) return 0;
@@ -434,20 +453,36 @@ static int fat_destination(const struct hr_dest *d)
     int fat=!ciuki_devctl(fd,MEDIA_GET_FILESYSTEM,&f,sizeof(f)) && !strncmp(f.name,"FAT",3);
     close(fd); return fat;
 }
-static int publish(const struct hr_dest *d,const char *temporary,char *final,size_t cap)
+static int publish(const struct hr_dest *d,const char *temporary,char *final,size_t cap,
+                   const struct hr_bundle_progress *progress)
 {
-    if (fat_destination(d)) {
+    int fat=fat_destination(d);
+    /* The media open/query/close may all wait. Cancel must still prevent
+     * publication after they return, including an unknown filesystem. */
+    if (progress && progress->cancel && *progress->cancel) return -ECANCELED;
+    if (fat) {
         if (snprintf(final,cap,"%s/" HR_BUNDLE_FILE,d->root)>=(int)cap) return -ENAMETOOLONG;
+        if (progress && progress->cancel && *progress->cancel) return -ECANCELED;
         return rename(temporary,final) ? -errno : 0;
     }
     for (unsigned k=0;k<100;k++) {
         int n=k ? snprintf(final,cap,"%s/CIUKIL%02u.ZIP",d->root,k) : snprintf(final,cap,"%s/" HR_BUNDLE_FILE,d->root);
         if (n<0 || n>=(int)cap) return -ENAMETOOLONG;
         int fd=open(final,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
-        if (fd<0) { if (errno==EEXIST) continue; return -errno; }   /* taken: the next number */
+        if (fd<0) {
+            int e=-errno;
+            if (progress && progress->cancel && *progress->cancel) return -ECANCELED;
+            if (e==-EEXIST) continue;   /* taken: the next number */
+            return e;
+        }
         close(fd);
-        if (!rename(temporary,final)) return 0;
-        int e=-errno; struct stat st;
+        /* Claim creation and close can also block. A cancellation here
+         * releases only our empty claim, using the failed-rename cleanup. */
+        int e;
+        if (progress && progress->cancel && *progress->cancel) e=-ECANCELED;
+        else if (!rename(temporary,final)) return 0;
+        else e=-errno;
+        struct stat st;
         if (!stat(final,&st) && S_ISREG(st.st_mode) && !st.st_size) (void)unlink(final);   /* still the empty claim */
         return e;
     }
@@ -495,12 +530,17 @@ int hr_collect_save(struct hr_collect *c,const struct hr_bundle_progress *progre
                                       {"STATE/STATE.TXT",c->state,c->state_length,c->state_error},
                                       {"HARDWARE/HWMANIFEST.JSON",c->manifest,c->manifest_length,c->manifest_error}};
     e=hr_bundle_write(&c->plan,&c->io,&c->id,extras,3,&zs,(int64_t)time(NULL),progress,&c->result);
+    if (!e && progress && progress->step) progress->step(progress->ctx,HR_PROGRESS_SYNCING,c->plan.count,0,0);
+    if (!e && progress && progress->cancel && *progress->cancel) e=-ECANCELED;
     if (!e && fsync(fd)) e=-errno;
     if (close(fd) && !e) e=-errno;
-    if (!e) e=same_medium(d);
     /* Cancel pressed while the archive was synced: still nothing published. */
     if (!e && progress && progress->cancel && *progress->cancel) e=-ECANCELED;
-    if (!e) e=publish(d,temporary,final,sizeof(final));
+    if (!e && progress && progress->step) progress->step(progress->ctx,HR_PROGRESS_PUBLISHING,c->plan.count,0,0);
+    if (!e && progress && progress->cancel && *progress->cancel) e=-ECANCELED;
+    if (!e) e=same_medium(d);
+    if (!e && progress && progress->cancel && *progress->cancel) e=-ECANCELED;
+    if (!e) e=publish(d,temporary,final,sizeof(final),progress);
     if (e) (void)unlink(temporary);
     else snprintf(c->saved_path,sizeof(c->saved_path),"%s",final);
     return c->saved=e;

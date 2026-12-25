@@ -94,6 +94,7 @@ IMPORT int W32API GetSystemMetrics(int);
 IMPORT int W32API AdjustWindowRect(struct mci_rect *, uint32_t, int);
 IMPORT int W32API InvalidateRect(uintptr_t, const struct mci_rect *, int);
 IMPORT int W32API PostMessageA(uintptr_t, uint32_t, uintptr_t, intptr_t);
+IMPORT void *W32API GetPropA(uintptr_t, const char *);
 IMPORT uint32_t W32API GetWindowThreadProcessId(uintptr_t, uint32_t *);
 IMPORT uint32_t W32API GetCurrentThreadId(void);
 IMPORT void *W32API GetModuleHandleA(const char *);
@@ -191,10 +192,42 @@ static struct avi *by_window(uintptr_t window) {
       return instances[i];
   return 0;
 }
+/* fx-d3d89 round 4: IVideoWindow::put_MessageDrain. "If Drain is not NULL,
+ * the video renderer forwards certain messages to the specified window, using
+ * the PostMessage function" (Microsoft Learn, IVideoWindow::put_MessageDrain);
+ * quartz keeps the drain as MCI_CIUKI_DRAIN_PROP of this window. The messages
+ * are those Wine 10.0's quartz video window posts to its drain and then
+ * consumes (dlls/quartz/window.c WndProcW): WM_KEYDOWN/UP, the client and
+ * non-client mouse moves and left, middle and right button messages, and
+ * WM_MOUSEACTIVATE. Not WM_CHAR, WM_SYSKEY*, the wheel or X buttons. */
+static int avi_drain(uintptr_t window, uint32_t msg, uintptr_t wp, intptr_t lp) {
+  switch (msg) {
+  case 0x0100: case 0x0101: /* WM_KEYDOWN, WM_KEYUP */
+  case 0x0021:              /* WM_MOUSEACTIVATE */
+  case 0x00A0:              /* WM_NCMOUSEMOVE */
+  case 0x00A1: case 0x00A2: case 0x00A3: /* WM_NCLBUTTONDOWN, UP, DBLCLK */
+  case 0x00A4: case 0x00A5: case 0x00A6: /* WM_NCRBUTTONDOWN, UP, DBLCLK */
+  case 0x00A7: case 0x00A8: case 0x00A9: /* WM_NCMBUTTONDOWN, UP, DBLCLK */
+  case 0x0200:              /* WM_MOUSEMOVE */
+  case 0x0201: case 0x0202: case 0x0203: /* WM_LBUTTONDOWN, UP, DBLCLK */
+  case 0x0204: case 0x0205: case 0x0206: /* WM_RBUTTONDOWN, UP, DBLCLK */
+  case 0x0207: case 0x0208: case 0x0209: /* WM_MBUTTONDOWN, UP, DBLCLK */
+    break;
+  default:
+    return 0;
+  }
+  uintptr_t drain = (uintptr_t)GetPropA(window, MCI_CIUKI_DRAIN_PROP);
+  if (!drain)
+    return 0;
+  PostMessageA(drain, msg, wp, lp); /* Wine returns 0 whether or not it posted */
+  return 1;
+}
 static void halt(struct mci_device *d, struct avi *a);
 static void restore_fullscreen(struct avi *a);
 static intptr_t W32API window_proc(uintptr_t window, uint32_t msg,
                                    uintptr_t wp, intptr_t lp) {
+  if (avi_drain(window, msg, wp, lp))
+    return 0;
   if (msg == 0x000F) { /* WM_PAINT */
     struct avi_paint ps;
     uintptr_t dc = BeginPaint(window, &ps);

@@ -20,9 +20,8 @@ glue.c implements the overlay (the lease: PCI functions, the MMIO gate, the
 GTT, the chipset flush page; CPU cache operations; the module's page
 record; hrtimers, address wait queues, library helpers); device.c is the
 seam (i915_port.h): the struct drm_driver, the struct linuxdrm_module and
-its probe/remove glue; probe.c, region.c, verifier.c and selftest.c are the
-platform glue (probe order on the owner's lease, the window-backed memory
-region, the CiukiOS batch verifier, the hardware probe); excluded.c holds
+its probe/remove glue; probe.c, verifier.c and selftest.c are the
+platform glue (probe order on the owner's lease, the CiukiOS batch verifier, the hardware probe); excluded.c holds
 the functions of units not compiled.
 
 combine(): scripts/linuxdrm_combine.py combine_module against the layer's
@@ -50,7 +49,7 @@ UPSTREAM_I915 = (
     "gt/intel_ggtt_fencing.c",
     # P2: GEM objects and the ioctls libdrm_intel 2.4.33 uses.
     "gem/i915_gem_object.c", "gem/i915_gem_internal.c", "gem/i915_gem_pages.c", "gem/i915_gem_domain.c",
-    "gem/i915_gem_region.c", "intel_memory_region.c", "gem/i915_gem_clflush.c", "i915_gem_ww.c",
+    "gem/i915_gem_region.c", "gem/i915_gem_shmem.c", "gem/i915_gemfs.c", "intel_memory_region.c", "gem/i915_gem_clflush.c", "i915_gem_ww.c",
     "gem/i915_gem_create.c", "gem/i915_gem_tiling.c", "gem/i915_gem_wait.c", "gem/i915_gem_busy.c",
     "gem/i915_gem_throttle.c", "gem/i915_gem_context.c", "gem/i915_gem_execbuffer.c", "i915_gem.c",
     "i915_getparam.c",
@@ -95,8 +94,12 @@ DISPLAY = (
     "display/intel_dvo.c",
     "display/dvo_ch7017.c", "display/dvo_ch7xxx.c", "display/dvo_ivch.c", "display/dvo_ns2501.c",
     "display/dvo_sil164.c", "display/dvo_tfp410.c", "display/intel_sdvo.c", "display/intel_tv.c",
-    "display/intel_panel.c", "display/intel_backlight.c", "display/intel_fbc.c",
-    "intel_pm.c", "i915_irq.c", "i915_suspend.c", "gem/i915_gem_phys.c", "gem/i915_gem_pm.c")
+    "display/intel_panel.c", "display/intel_backlight.c", "display/intel_fbc.c", "display/intel_overlay.c",
+    "intel_pm.c", "i915_irq.c", "i915_suspend.c", "gem/i915_gem_phys.c", "gem/i915_gem_pm.c",
+    # fx-intelops final round: i915-$(CONFIG_ACPI) (drivers/gpu/drm/i915/
+    # Makefile 263-265), the ACPI OpRegion (VBT, mailboxes, ASLE requests)
+    # and the _DSM/ACPI-ID helpers, with CONFIG_ACPI on (ciuki_i915_display.h).
+    "display/intel_acpi.c", "display/intel_opregion.c")
 UPSTREAM_I915 += DISPLAY
 # Round 11 (port plan P4b): upstream's fbdev emulation for this module
 # (drivers/gpu/drm/Makefile: drm_kms_helper-$(CONFIG_DRM_FBDEV_EMULATION) +=
@@ -104,12 +107,20 @@ UPSTREAM_I915 += DISPLAY
 # 13.2), compiled into the module's own namespace, with display/intel_fbdev.c.
 FBDEV = ("display/intel_fbdev.c",)
 UPSTREAM_I915 += FBDEV
+# fx-intelops round 2: the handlers of i915_driver.c's ioctl table
+# (v6.1.100 1883-1891) the port's table left without one: I915_REG_READ
+# (i915_ioctl.c), I915_PERF_OPEN/ADD_CONFIG/REMOVE_CONFIG (i915_perf.c, with
+# its init/register/fini and sysctl calls at upstream's places: probe.c,
+# device.c) and I915_QUERY (i915_query.c, which reads the SSEU topology of
+# gt/intel_sseu.c), all from drivers/gpu/drm/i915/Makefile i915-y.
+IOCTLS = ("i915_ioctl.c", "i915_query.c", "i915_perf.c", "gt/intel_sseu.c")
+UPSTREAM_I915 += IOCTLS
 UPSTREAM_OTHER = ("drivers/char/agp/intel-gtt.c", "drivers/gpu/drm/drm_fb_helper.c")
 # Round 4: lib/rbtree.c and drivers/gpu/drm/drm_mm.c are the layer's units
 # (linuxdrm/build.py CORE_UNITS/LIB_UNITS; byte-identical in both imports).
 # Round 11: display.c (the display stages, leases and interrupt wrapper),
 # excluded_display.c (what the display units reference in units not compiled).
-GLUE = ("glue.c", "device.c", "probe.c", "region.c", "verifier.c", "excluded.c", "selftest.c", "present.c",
+GLUE = ("glue.c", "device.c", "probe.c", "verifier.c", "excluded.c", "selftest.c", "present.c",
         "display.c", "excluded_display.c", "fbdev.c")
 EXPORTS = ("i915_port_*",)
 OVERLAY = HERE / "include/ciuki_i915_overlay.h"
@@ -133,7 +144,10 @@ def layer():
 # "Patches"; round 4): unified diffs against the vendored tree, applied
 # exactly (--fuzz=0) to a copy in build/external, as fx-svga's vmwgfx recipe
 # does; the vendored files stay byte-identical to the release archive.
-PATCHES = {"drivers/gpu/drm/i915/display/intel_fbdev.c": ("0003-fbdev-transaction-seam.patch",),
+PATCHES = {"drivers/gpu/drm/i915/gem/i915_gem_shmem.c": ("0005-shmem-release-partial-first-segment.patch",),
+           "drivers/gpu/drm/i915/gem/i915_gem_phys.c": ("0006-phys-free-sg-on-page-read-error.patch",),
+           "drivers/gpu/drm/i915/display/intel_overlay.c": ("0004-overlay-source-offset-overflow.patch",),
+           "drivers/gpu/drm/i915/display/intel_fbdev.c": ("0003-fbdev-transaction-seam.patch",),
            "drivers/char/agp/intel-gtt.c": ("0001-intel-gtt-scratch-page-teardown-once.patch",),
            # Round 11: i830_enable_pipe runs from intel_power_domains_init_hw
            # before any CRTC exists on an 830M whose firmware left a pipe off

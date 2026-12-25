@@ -118,6 +118,7 @@ void task_start(struct task *t) { (void)t; CHECK(false); }
 /* init.c's boot-log checkpoint polls in 1 ms sleeps (as runtime_init_test.c). */
 void task_sleep_ms(uint32_t ms) { CHECK(ms == 1); g_ticks += ms; }
 int ata_init(void) { ata_calls++; return 0; }
+bool ata_setup_install_allowed(const struct ata_device *d) { (void)d; CHECK(false); return false; }
 struct ata_device *ata_device_get(unsigned c, unsigned u)
 { CHECK(c < ATA_CHANNELS && u < 2); ata_lookups++; CHECK(!ata_calls); return 0; }
 int atapi_ready(struct ata_device *device) { (void)device; CHECK(false); return -FS_EIO; }
@@ -149,6 +150,8 @@ void rec_emit(const char *probe, const char *event, const char *fmt, ...)
 static void fixture_system_volume_settle(struct storage *s, struct storage_volume *v)
 { (void)s; (void)v; CHECK(false); }
 #include "src/kernel/core/init.c"
+/* fx-e500in: init.c reads the native result after a native-first failure. */
+void i8042_snapshot(struct i8042_stats *out) { *out = (struct i8042_stats){0}; } /* fx-e500in */
 ''' + mount[option:option_end] + r'''
 #define storage_system_volume_settle fixture_system_volume_settle
 ''' + mount[begin:end] + r'''
@@ -308,7 +311,11 @@ int main(int argc,char **argv) {
                         checked['output']=checked['output'].replace(boot['path'],str(directory/'check-volume.raw'))
                         checks=case['boots'][1]['checks']
                         classified=classify_crash_checker(checked,checks['interrupted_files'],checks['interrupted_patterns'],dirty=False)
-                        self.assertEqual(classified,{'dirty':False,'files':[{'path':'::/F109CUT.BIN','state':'orphan-lfn'}]})
+                        # fx-vcache (fbc4db30b, owner decision 2026-11-27): metadata is written behind and drained in
+                        # dependency order, so the cut leaves the create's directory sector whole (LFN slots with their
+                        # short owner): a declared empty file. Before it the cut left orphaned LFN slots. Both are
+                        # declared interrupted outcomes of mount-crash-reboot (classify_crash_checker); this probe is exact.
+                        self.assertEqual(classified,{'dirty':False,'files':[{'path':'::/F109CUT.BIN','state':'empty-file'}]})
 
 
 class CrashCheckerTests(unittest.TestCase):

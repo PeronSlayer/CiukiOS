@@ -2,6 +2,15 @@
  * Copyright 2026 CiukiOS contributors. Original x86 SEH implementation. */
 #include <w32/ldr.h>
 #include <w32/shims.h>
+#include "protect_trace.h"
+#ifdef W32_HOST_MODEL
+/* Standalone SEH fixtures intentionally link no loader/observer. */
+#pragma weak w32_trace_active
+#pragma weak w32_trace_seh
+#define trace_active() (w32_trace_active && w32_trace_active())
+#else
+#define trace_active() w32_trace_active()
+#endif
 #define END_CHAIN ((struct w32_seh *)~(uintptr_t)0)
 struct nested_frame {
     struct w32_seh registration;
@@ -23,18 +32,25 @@ static LONG nested_handler(struct w32_exception *r, struct w32_seh *f, struct w3
     *dispatch = n->protected;
     return unwind ? ExceptionCollidedUnwind : ExceptionNestedException;
 }
+static __attribute__((noinline)) LONG traced_handler(struct w32_exception *r,struct w32_seh *f,struct w32_context *c,struct w32_seh **dispatch){
+    struct w32_context before=*c;
+    w32_handler handler=f->Handler;
+    LONG result=handler(r,f,c,dispatch);
+    w32_trace_seh(CIUKI_W32_TRACE_HANDLER,r,c,&before,(uintptr_t)handler,(ULONG)result);
+    return result;
+}
 static LONG invoke(struct w32_exception *r, struct w32_seh *f, struct w32_context *c,
                    struct w32_seh **dispatch, int unwind) {
     struct w32_teb *t = NtCurrentTeb();
     struct nested_frame n = {{t->Tib.ExceptionList, nested_handler}, f, unwind};
     t->Tib.ExceptionList = &n.registration;
-    LONG result = f->Handler(r, f, c, dispatch);
+    LONG result = trace_active()?traced_handler(r,f,c,dispatch):f->Handler(r,f,c,dispatch);
     /* A collided unwind may have already removed the guard. */
     if (t->Tib.ExceptionList == &n.registration)
         t->Tib.ExceptionList = n.registration.Prev;
     return result;
 }
-NTSTATUS w32_dispatch_exception(struct w32_exception *r, struct w32_context *c) {
+static NTSTATUS dispatch_exception(struct w32_exception *r, struct w32_context *c) {
     if (!r || !c || r->NumberParameters > 15)
         return STATUS_INVALID_PARAMETER;
     struct w32_seh *f = NtCurrentTeb()->Tib.ExceptionList, *nested = 0;
@@ -74,6 +90,16 @@ NTSTATUS w32_dispatch_exception(struct w32_exception *r, struct w32_context *c) 
     if (f != END_CHAIN)
         return STATUS_BAD_STACK;
     return STATUS_UNHANDLED_EXCEPTION;
+}
+static __attribute__((noinline)) NTSTATUS traced_dispatch(struct w32_exception *r,struct w32_context *c){
+    struct w32_context before=*c;
+    w32_trace_seh(CIUKI_W32_TRACE_EXCEPTION,r,c,0,0,0);
+    NTSTATUS result=dispatch_exception(r,c);
+    w32_trace_seh(CIUKI_W32_TRACE_RESULT,r,c,&before,0,(ULONG)result);
+    return result;
+}
+NTSTATUS w32_dispatch_exception(struct w32_exception *r,struct w32_context *c){
+    return trace_active()&&r&&c&&r->NumberParameters<=15?traced_dispatch(r,c):dispatch_exception(r,c);
 }
 BOOLEAN W32API RtlDispatchException(struct w32_exception *r, struct w32_context *c) {
     return !w32_dispatch_exception(r, c);
@@ -126,6 +152,12 @@ static W32_NORETURN void resume(struct w32_context *c) {
     w32_terminate(STATUS_NOT_IMPLEMENTED);
 }
 static w32_top_filter top_filter;
+static __attribute__((noinline)) LONG traced_filter(w32_top_filter filter,struct w32_exception_pointers *p){
+    struct w32_context before=*p->ContextRecord;
+    LONG result=filter(p);
+    w32_trace_seh(CIUKI_W32_TRACE_HANDLER,p->ExceptionRecord,p->ContextRecord,&before,(uintptr_t)filter,(ULONG)result);
+    return result;
+}
 w32_top_filter W32API SetUnhandledExceptionFilter(w32_top_filter filter) {
     return __atomic_exchange_n(&top_filter, filter, __ATOMIC_ACQ_REL);
 }
@@ -149,7 +181,7 @@ LONG W32API UnhandledExceptionFilter(struct w32_exception_pointers *p) {
     if (!p || !p->ExceptionRecord || !p->ContextRecord || !filter || t->CoreFilterDepth)
         return 0;
     t->CoreFilterDepth++;
-    LONG result = filter(p);
+    LONG result = trace_active()?traced_filter(filter,p):filter(p);
     t->CoreFilterDepth--;
     return result;
 }
@@ -158,6 +190,7 @@ NTSTATUS w32_dispatch_user_exception(struct w32_exception *r, struct w32_context
     if (status == STATUS_UNHANDLED_EXCEPTION) {
         struct w32_exception_pointers p = {r, c};
         LONG result = UnhandledExceptionFilter(&p);
+        if(trace_active())w32_trace_seh(CIUKI_W32_TRACE_RESULT,r,c,0,(uintptr_t)UnhandledExceptionFilter,(ULONG)result);
         if (result == -1)
             return r->ExceptionFlags & EXCEPTION_NONCONTINUABLE ? STATUS_NONCONTINUABLE_EXCEPTION
                                                                 : 0;

@@ -37,9 +37,12 @@ THEMES = ("Platinum", "Ciuki Blue")
 # bisection from the 3eb7f1340 pin) gave Task Manager and Ciuki Demo their Tango composites (tango-task-manager,
 # tango-input-demo; docs/validation/fx-iconaudit.md rows 104/106): old/new differ only in those title-bar and
 # taskbar icons.
+# fx-resize (2026-12-09): both re-pinned for the sizing border without a grip (the size grip belongs to a status
+# bar, Windows Interface Guidelines 1995 chapter 6). Old/new differ only in the 11x11 box at 633,652, the frame's
+# bottom right corner.
 GOLDENS = {
-    "Ciuki Blue": "4505a6914581fe5e6c16c8965c8671744fbf5fe824a01d43ccb6a6ca3dae05eb",
-    "Platinum": "b522f01d908ec2cf29fa4fc1adf29dce4f577f80709932d73ec577cb1d5e3b1e"
+    "Ciuki Blue": "2d9604caf53cfd31b1ed1fa64daf0387a717beba72c29e63077dfe87d320ab53",
+    "Platinum": "2d1ddaffcb43fb11336ee66f5481562fe0ba1f943d75ab8ecb2e65114ff4931a"
 }
 SOURCES = ["apps/desktop/" + n + ".c" for n in
            ("client", "protocol", "input", "compositor", "theme", "shell", "autoplay", "autoplay_content", "settings", "power_policy",

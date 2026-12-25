@@ -146,8 +146,12 @@ CKM_EXPORT_RETAINS(irq_chain, dri1_irq_uninstall) int dri1_irq_install(struct dr
 CKM_EXPORT int dri1_irq_uninstall(struct dri1_device *);
 /* The retry of a free_irq refused during dri1_irq_uninstall (thread
  * context): 0 once nothing is attached, -EBUSY while the platform still
- * refuses or the module was never uninstalled. */
-int dri1_irq_detach(struct dri1_device *);
+ * refuses or the module was never uninstalled. fx-recland: exported, as the
+ * UniChrome module (UNICHROM.CKM, via_platform.c irq_detached, fx-chromerec
+ * Part 1) retries its own refused release before lending the device to
+ * firmware; it completes dri1_irq_install's paired release and stores no
+ * caller pointer. */
+CKM_EXPORT int dri1_irq_detach(struct dri1_device *);
 /* The chain callback (IRQ context): the module's irq_handler, until the
  * module's irq_uninstall ran. */
 bool dri1_irq_dispatch(struct dri1_device *);

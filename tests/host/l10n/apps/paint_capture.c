@@ -1,5 +1,6 @@
 /* fx-l10n apps: Paint screens (tool box, Image menu, Attributes) in the language of
  * the environment. SPDX-License-Identifier: MIT */
+#include "../../desktop/present_stub.h"
 #include "../../../apps/paint/paint.h"
 #include "../../../apps/libdeskui/clipboard.h"
 #include "../../../apps/libdeskui/clipstore.h"

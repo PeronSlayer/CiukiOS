@@ -370,6 +370,17 @@ static int prepare(struct w16ui *c, struct w16ui_scope *s, uintptr_t procedure, 
             cs->szTitle = string(c,s,title,1); if (title && !cs->szTitle) return 0;
         }
         s->result_kind = W16UI_WINDOW; break;
+    case 0x53: {
+        /* fx-pointprint c35: WM_HELP from 16-bit code (SendMessage16, DefWindowProc16, CallWindowProc16) carries the
+         * 18-byte Win16 HELPINFO (records.c w16ui_helpinfo32); USER32 gets a native HELPINFO for the call, so
+         * DefWindowProc passes it to the parent of a child window as Windows does. Nothing is copied back. */
+        if (!lp) break;
+        uint8_t guest[W16UI_HELPINFO16];
+        HELPINFO *hi = block(c,s,sizeof(*hi));
+        if (!hi || !read_guest(c,lp,guest,sizeof(guest)) || !w16ui_helpinfo32(c,guest,hi)) return 0;
+        s->primary = hi; a->lparam = (LPARAM)hi;
+        break;
+    }
     case 0x24: return record(c,s,W16UI_MINMAX,lp,1);
     case 0x46: case 0x47: return record(c,s,W16UI_WINDOWPOS,lp,1);
     case 0x2b: return record(c,s,W16UI_DRAWITEM,lp,0);

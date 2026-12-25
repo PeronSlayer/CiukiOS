@@ -10,8 +10,8 @@
 #define CM_NOUVEAU_WIRE_H
 #include <stdint.h>
 #include "nouveau_drm.h"
+#include "protocol.h"
 #define CM_NOUVEAU_DRIVER_ID 10u
-#define CM_NOUVEAU_WIRE_VERSION 1u
 /* DRM_NOUVEAU_* command indices (0x00-0x06, 0x40-0x44) travel unchanged.
  * Core DRM GEM ioctls and the CiukiOS data path use private indices. */
 #define CM_NOUVEAU_GEM_CLOSE 0x80u /* struct drm_gem_close */
@@ -29,12 +29,6 @@
 #define CM_NOUVEAU_NAME_DEPTH 3u
 #define CM_NOUVEAU_RANGE_BYTES 65536u
 #define CM_NOUVEAU_WIRE_LIMIT 327680u
-struct cm_nouveau_wire {
-    uint32_t version;
-    uint32_t command;
-    uint32_t bytes; /* payload bytes after this header */
-    uint32_t reserved;
-};
 struct cm_nouveau_bo_range {
     uint32_t handle;
     uint32_t offset;

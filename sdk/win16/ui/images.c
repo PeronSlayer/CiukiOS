@@ -2,6 +2,29 @@
 #include "internal.h"
 static unsigned word(const uint8_t *p){return p[0]|(unsigned)p[1]<<8;}
 static uint32_t dword(const uint8_t *p){return word(p)|(uint32_t)word(p+2)<<16;}
+/* An icon or cursor group (Windows 3.1 resource formats: the directory, then the image closest to 32x32) to a native
+ * handle through USER32 CreateIconFromResourceEx. */
+static int group_image32(struct w16ui *c,uint16_t module,unsigned type,const uint8_t *bytes,uint32_t size,uintptr_t *native) {
+    if(size<6 || word(bytes) || word(bytes+2)!=(type==14?1:2))return w16ui_fail(c,1814,"win16-icon-group-header");
+    unsigned count=word(bytes+4);
+    if(!count || count>(size-6)/14)return w16ui_fail(c,1814,"win16-icon-group-count");
+    unsigned selected=0,best=UINT32_MAX;
+    for(unsigned i=0;i<count;i++) {
+        const uint8_t *entry=bytes+6+i*14;
+        unsigned w=type==14?(entry[0]?entry[0]:256):word(entry);
+        unsigned h=type==14?(entry[1]?entry[1]:256):word(entry+2)/2;
+        unsigned distance=(w>32?w-32:32-w)+(h>32?h-32:32-h);
+        if(distance<best){best=distance;selected=i;}
+    }
+    unsigned id=word(bytes+6+selected*14+12);
+    if(!c->ops.resource(c->opaque,module,type==14?3:1,id,&bytes,&size) || size<40 || size>0x00ff0000u)
+        return w16ui_fail(c,1814,"win16-icon-image-resource");
+    uintptr_t address=c->ops.resolve(c->opaque,"user32.dll","CreateIconFromResourceEx");
+    if(!address)return w16ui_fail(c,127,"win16-icon-native-export");
+    typedef HANDLE (W32API *fn)(uint8_t *,uint32_t,int,uint32_t,int,int,unsigned);
+    *native=(uintptr_t)((fn)address)((uint8_t *)bytes,size,type==14,0x00030000,0,0,0);
+    return 1;
+}
 int w16ui_image_export(struct w16ui *c,const struct w16ui_export *e,const uint32_t *a,
                        struct w16ui_scope *scope,uintptr_t *out) {
     unsigned kind=e->ordinal==173?W16UI_CURSOR:e->ordinal==174?W16UI_ICON:W16UI_GDI;
@@ -42,28 +65,18 @@ int w16ui_image_export(struct w16ui *c,const struct w16ui_export *e,const uint32
             if(!address)return w16ui_fail(c,127,"win16-bitmap-native-export");
             typedef uint32_t (W32API *fn)(uint32_t,const void *,uint32_t,const void *,const void *,unsigned);
             native=((fn)address)(0,bytes,4,bytes+table,bytes,0);
-        } else {
-            if(size<6 || word(bytes) || word(bytes+2)!=(type==14?1:2))return w16ui_fail(c,1814,"win16-icon-group-header");
-            unsigned count=word(bytes+4);
-            if(!count || count>(size-6)/14)return w16ui_fail(c,1814,"win16-icon-group-count");
-            unsigned selected=0,best=UINT32_MAX;
-            for(unsigned i=0;i<count;i++) {
-                const uint8_t *entry=bytes+6+i*14;
-                unsigned w=type==14?(entry[0]?entry[0]:256):word(entry);
-                unsigned h=type==14?(entry[1]?entry[1]:256):word(entry+2)/2;
-                unsigned distance=(w>32?w-32:32-w)+(h>32?h-32:32-h);
-                if(distance<best){best=distance;selected=i;}
-            }
-            unsigned id=word(bytes+6+selected*14+12);
-            if(!c->ops.resource(c->opaque,(uint16_t)a[0],type==14?3:1,id,&bytes,&size) || size<40 || size>0x00ff0000u)
-                return w16ui_fail(c,1814,"win16-icon-image-resource");
-            uintptr_t address=c->ops.resolve(c->opaque,"user32.dll","CreateIconFromResourceEx");
-            if(!address)return w16ui_fail(c,127,"win16-icon-native-export");
-            typedef HANDLE (W32API *fn)(uint8_t *,uint32_t,int,uint32_t,int,int,unsigned);
-            native=(uintptr_t)((fn)address)((uint8_t *)bytes,size,type==14,0x00030000,0,0,0);
-        }
+        } else if(!group_image32(c,(uint16_t)a[0],type,bytes,size,&native))return 0;
     }
     uint16_t guest;
     if(!w16ui_handle16(c,kind,native,&guest))return 0;
     *out=guest;return 1;
+}
+/* fx-pointprint c33: a module's icon (type 14) or cursor (12) as a native handle, as LoadIcon16/LoadCursor16 find it
+ * (above); *native 0 when the module has no such resource. The caller owns the handle (DestroyIcon/DestroyCursor). */
+int w16ui_module_image32(struct w16ui *c,uint16_t module,uint32_t name,unsigned type,uintptr_t *native) {
+    const uint8_t *bytes;uint32_t size;
+    *native=0;
+    if(!c->ops.resource)return w16ui_fail(c,50,"win16-resource-manager-unbound");
+    if(!module || !c->ops.resource(c->opaque,module,type,name,&bytes,&size))return 1;
+    return group_image32(c,module,type,bytes,size,native);
 }

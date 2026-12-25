@@ -21,7 +21,9 @@
  * keeps PGETBL_CTL and every firmware/2D entry, clears and binds only the
  * range the display owner gave. Scenarios i810, i810-no-range, i810-gtt-off. */
 #include <ciuki/agp.h>
+#include "../../src/kernel/drivers/agp/i81x_owner.h"
 #include <ciuki/system_settings.h>
+#include "../../src/kernel/drivers/video/xddx/include/services.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,7 +41,10 @@ static unsigned char used[RAM_PAGES];
 static unsigned pins[RAM_PAGES], pinned_total, foreign_pins;
 static unsigned live_pages, live_allocs, flushes, alloc_calls;
 static int fail_contig, fail_after = -1;
+static int fail_heap_after = -1;
 static uint64_t clock_us;
+static int fail_i81x_map;
+static uint32_t *corrupt_on_flush;
 
 static uint32_t m_alloc_pages(void *ctx, unsigned count, bool zero)
 {
@@ -106,9 +111,29 @@ static void m_unpin(void *ctx, uint32_t phys, unsigned count)
     }
 }
 static bool page_pinned(uint32_t phys) { return phys >= RAM_BASE && phys < RAM_BASE + RAM_PAGES * 4096u && pins[(phys - RAM_BASE) / 4096u]; }
-static void *m_alloc(void *ctx, size_t bytes) { (void)ctx; live_allocs++; return calloc(1, bytes); }
+static void *m_alloc(void *ctx, size_t bytes)
+{
+    (void)ctx;
+    if (fail_heap_after == 0) return NULL;
+    if (fail_heap_after > 0) fail_heap_after--;
+    void *p = calloc(1, bytes);
+    if (p) live_allocs++;
+    return p;
+}
 static void m_free(void *ctx, void *p) { (void)ctx; if (p) { live_allocs--; free(p); } }
-static void m_flush(void *ctx) { (void)ctx; flushes++; memcpy(dev_ram, cpu_ram, (size_t)RAM_PAGES * 4096u); }
+/* fx-radeonops (row 4): the ATI host bridge's BAR1 registers (ati-agp.c
+ * ATI_GART_*). A write-back marks ATI_GART_CACHE_CNTRL, so a TLB flush
+ * request (1) still present after a bind proves no write-back followed it:
+ * the GATT was published before the bridge was told. */
+#define ATI_CACHE_CNTRL (0x0c / 4)
+#define ATI_WRITE_BACK_MARK 0xdeadu
+static uint32_t ati_regs[1024], ati_mmadr;
+static void m_flush(void *ctx)
+{
+    (void)ctx; flushes++; memcpy(dev_ram, cpu_ram, (size_t)RAM_PAGES * 4096u);
+    if (ati_mmadr) ati_regs[ATI_CACHE_CNTRL] = ATI_WRITE_BACK_MARK;
+    if (corrupt_on_flush) *corrupt_on_flush ^= 0x1000u;
+}
 static uint32_t dev_read32(uint32_t phys) { uint32_t v; memcpy(&v, dev_ram + (phys - RAM_BASE), 4); return v; }
 static uint32_t cpu_read32(uint32_t phys) { uint32_t v; memcpy(&v, cpu_ram + (phys - RAM_BASE), 4); return v; }
 
@@ -211,12 +236,14 @@ static void m_cfg_write(void *ctx, uint8_t bus, uint8_t devfn, uint16_t where, u
 }
 /* fx-legacydrm round 6: the i810 graphics device's MMIO (MMADR, BAR1):
  * registers and the 64 KiB PTE window of a 64 MiB aperture. */
-static uint32_t i810_mmio[0x20000 / 4], i810_mmadr;
+static uint32_t i810_mmio[0x80000 / 4], i810_mmadr;
 static void *m_ioremap(void *ctx, uint32_t phys, uint32_t bytes)
 {
     (void)ctx;
+    if (fail_i81x_map && bytes == 0x20000u) return NULL;
     if (i810_mmadr && phys >= i810_mmadr && (uint64_t)phys + bytes <= (uint64_t)i810_mmadr + sizeof(i810_mmio))
         return (unsigned char *)i810_mmio + (phys - i810_mmadr);
+    if (ati_mmadr && phys == ati_mmadr) { CHECK(bytes == sizeof(ati_regs)); return ati_regs; }
     CHECK(bytes <= sizeof(aperture_mmio)); return aperture_mmio;
 }
 static void m_iounmap(void *ctx, void *v, uint32_t bytes) { (void)ctx; (void)v; (void)bytes; }
@@ -421,6 +448,14 @@ static void scenario_t23(void)
     struct ciuki_agp_stats s; ciuki_agp_stats_get(&s);
     CHECK(s.allocs == 2 && s.frees == 2 && s.binds == 2 && s.unbinds == 2 && s.bound_pages == 0);
     CHECK(stale_gatt_writes == 0);
+    /* Repeat bring-up may only reuse this exact requester's singleton. */
+    CHECK(!ciuki_agp_bringup(&req, NULL));
+    struct ciuki_agp_pci other = req; other.fn ^= 1;
+    CHECK(ciuki_agp_bringup(&other, &st) == -16 && !st.up && !strcmp(st.reason, "requester_mismatch"));
+    other = req; other.device ^= 1;
+    CHECK(ciuki_agp_bringup(&other, NULL) == -16);
+    CHECK(ciuki_agp_bringup(NULL, NULL) == -16);
+    CHECK(!ciuki_agp_bringup(&req, NULL));
     gatt_watch_entries = 0;
     teardown_and_check_leaks();
     /* intel_8xx_cleanup: NBXCFG bit 9 off, previous aperture size. */
@@ -463,6 +498,47 @@ static void scenario_440bx(void)
     teardown_and_check_leaks();
     CHECK((b->cfg[0x51] & 2) == 0);
     puts("AGP 440BX: probe, intel_configure, tlbflush, bind/free, cleanup PASS");
+}
+/* fx-i740 round 4: an AGP Intel740 (8086:7800) on a 440BX. drm_agp_info carries
+ * the requester's own status (device_mode, the CiukiOS addition), and the
+ * command Intel's VGARTD.VXD programs (i740_agp_mode: 2x where both report it,
+ * SBA where both report it, the smaller RQ, no FW; tests/host/i740_3d_test.c)
+ * goes through upstream agp_generic_enable unchanged onto both functions. The
+ * owner commits its texture range in 1 MiB pieces bound at their place in the
+ * window (owner.c gl3d_agp_commit). The card's status is a model value. */
+static void scenario_440bx_i740(void)
+{
+    setup();
+    struct fn *b = add_fn(0, 0, 0, 0x8086, 0x7190, 0x06, 0x00, 0x00);
+    set_bar0(b, 0xe4000000u, 64u << 20);
+    add_agp_cap(b, 0xa0, 0x00100002u, 0x1f000203u);
+    b->cfg[0xb4] = 48;
+    add_fn(0, 1, 0, 0x8086, 0x7191, 0x06, 0x04, 0x01);
+    add_fn(0, 7, 0, 0x8086, 0x7110, 0x06, 0x01, 0x80);
+    struct fn *card = add_fn(1, 0, 0, 0x8086, 0x7800, 0x03, 0x00, 0x00);
+    add_agp_cap(card, 0x44, 0x00100002u, 0x07000203u);
+    struct ciuki_agp_pci req = requester_of(card);
+    struct ciuki_agp_status st;
+    CHECK(!ciuki_agp_bringup(&req, &st) && st.aperture_bytes == 64u << 20);
+    struct ciuki_agp_info info;
+    CHECK(!ciuki_agp_drm_acquire() && !ciuki_agp_drm_info(&info));
+    CHECK(info.mode == 0x1f000203u && info.device_mode == 0x07000203u && info.aperture_base == 0xe4000000u);
+    CHECK(!ciuki_agp_drm_enable(0x07000202u));          /* i740_agp_mode(info.mode, info.device_mode, false) */
+    CHECK(get32(b, 0xa8) == 0x07000302u && get32(card, 0x4c) == 0x07000302u);   /* 2x, SBA, enable, RQ 8 */
+    gatt_watch_base = st.gatt_phys; gatt_watch_entries = st.gatt_entries;
+    uint32_t h1, h3, bus1, bus3;
+    CHECK(!ciuki_agp_drm_alloc(1u << 20, &h1) && !ciuki_agp_drm_bind(h1, 1u << 20, &bus1) && bus1 == 0xe4100000u);
+    CHECK(!ciuki_agp_drm_alloc(1u << 20, &h3) && !ciuki_agp_drm_bind(h3, 3u << 20, &bus3) && bus3 == 0xe4300000u);
+    CHECK(!ciuki_agp_ready(h1) && !ciuki_agp_ready(h3));
+    static unsigned char piece[4096], back[4096];
+    for (unsigned i = 0; i < sizeof piece; i++) piece[i] = (unsigned char)(i * 7u + 3u);
+    CHECK(!ciuki_agp_write(h3, (1u << 20) - sizeof piece, piece, sizeof piece) &&
+          !ciuki_agp_read(h3, (1u << 20) - sizeof piece, back, sizeof back) && !memcmp(piece, back, sizeof back));
+    CHECK(!ciuki_agp_drm_free(h1) && !ciuki_agp_drm_free(h3) && !ciuki_agp_drm_release());
+    CHECK(stale_gatt_writes == 0);
+    gatt_watch_entries = 0;
+    teardown_and_check_leaks();
+    puts("AGP 440BX + i740: device status in drm_agp_info, VGARTD 2x/SBA command, 1 MiB pieces in place PASS");
 }
 static void scenario_i815(void)
 {
@@ -940,15 +1016,18 @@ static void scenario_linuxdrm_user(void)
          "pinned while bound, scratch at unbind, caller's pages kept, acquire required, freed at shutdown PASS");
 }
 
-/* display3d.cfg (system_settings.h): both switches default off; an unknown
- * key or a value other than 0/1 invalidates the whole file. */
+/* display3d.cfg (system_settings.h): AGP defaults to the family's auto
+ * policy, overlap defaults off; unknown keys/values invalidate the file. */
 static void scenario_switches(void)
 {
-    static const struct { const char *text; bool ok, agp, overlap; } cases[] = {
-        {"", true, false, false},
-        {"# fx-agpport switches\r\n", true, false, false},
+    static const struct { const char *text; bool ok; unsigned agp; bool overlap; } cases[] = {
+        {"", true, SYSTEM_AGP_AUTO, false},
+        {"# fx-agpport switches\r\n", true, SYSTEM_AGP_AUTO, false},
         {"agp=1\n", true, true, false},
-        {"present_overlap=1\n", true, false, true},
+        {"present_overlap=1\n", true, SYSTEM_AGP_AUTO, true},
+        {"agp=auto\n", true, SYSTEM_AGP_AUTO, false},
+        {"agp=0\nagp=auto\npresent_overlap=1\n", true, SYSTEM_AGP_AUTO, true},
+        {"agp=auto\nagp=0\n", true, false, false},
         {"agp=1\r\npresent_overlap=1\r\n", true, true, true},
         {"  agp=1  \n; comment\npresent_overlap=0\n", true, true, false},
         {"agp=1\npresent_overlap=0\nagp=0", true, false, false},
@@ -959,11 +1038,11 @@ static void scenario_switches(void)
         {"AGP=1\n", false, false, false},
     };
     for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        struct system_display3d d = {true, true, 7};
+        struct system_display3d d = {true, true, 7, 9, 5};
         bool ok = system_display3d_parse(cases[i].text, strlen(cases[i].text), &d);
         CHECK(ok == cases[i].ok);
         if (ok) CHECK(d.agp == cases[i].agp && d.present_overlap == cases[i].overlap && d.shadow == SYSTEM_SHADOW_AUTO);
-        else CHECK(d.agp && d.present_overlap && d.shadow == 7);  /* untouched: the caller keeps its defaults */
+        else CHECK(d.agp && d.present_overlap && d.shadow == 7 && d.agp_rate == 9);  /* untouched: the caller keeps its defaults */
     }
     /* fx-q3cpu round 6: shadow=auto|0|1 (X.Org Option "ShadowStatus"), auto by
      * default; any other value invalidates the file like the other keys. */
@@ -980,22 +1059,73 @@ static void scenario_switches(void)
         CHECK(ok == shadow_cases[i].ok);
         if (ok) CHECK(d.shadow == shadow_cases[i].shadow);
     }
-    /* The writers' text: shadow only when not auto, parsed back unchanged. */
-    for (unsigned bits = 0; bits < 12; bits++) {
-        struct system_display3d d = {(bits & 1) != 0, (bits & 2) != 0, bits >> 2}, back = {true, true, 7};
-        char text[160];
-        size_t n = system_display3d_format(&d, bits & 4 ? "written by a test" : NULL, bits & 8, text, sizeof(text));
-        CHECK(n == strlen(text) && n <= 127 && system_display3d_parse(text, n, &back));
-        CHECK(back.agp == d.agp && back.present_overlap == d.present_overlap && back.shadow == d.shadow);
-        CHECK((strstr(text, "shadow=") != NULL) == (d.shadow != SYSTEM_SHADOW_AUTO));
+    static const char *const capture_bad[]={"capture=121\n","capture=-1\n","capture=1x\n","capture=\n"};
+    struct system_display3d capture;
+    CHECK(system_display3d_parse("agp=0\n capture=120 \r\n",strlen("agp=0\n capture=120 \r\n"),&capture));
+    CHECK(system_capture_request("capture=120\n",12)==120);
+    CHECK(system_capture_request("capture=1\ncapture=0\n",20)==0);
+    for (unsigned i=0;i<sizeof(capture_bad)/sizeof(capture_bad[0]);i++)
+        CHECK(!system_display3d_parse(capture_bad[i],strlen(capture_bad[i]),&capture));
+    /* fx-upd13d: the trial capture request and Intel's rate override coexist. */
+    const char *combined = "agp=auto\npresent_overlap=1\nshadow=1\nagp_rate=1x\ncapture=120\n";
+    CHECK(system_display3d_parse(combined,strlen(combined),&capture));
+    CHECK(capture.agp==SYSTEM_AGP_AUTO && capture.present_overlap &&
+        capture.shadow==SYSTEM_SHADOW_ON && capture.agp_rate==SYSTEM_AGP_RATE_1X);
+    CHECK(system_capture_request(combined,strlen(combined))==120);
+    /* fx-i740 round 5: agp_rate=auto|1x (Intel's Force1XRate, vgartd.vxd),
+     * auto by default; any other value invalidates the file. */
+    static const struct { const char *text; bool ok; unsigned rate; } rate_cases[] = {
+        {"agp_rate=auto\n", true, SYSTEM_AGP_RATE_AUTO}, {"agp_rate=1x\r\n", true, SYSTEM_AGP_RATE_1X},
+        {"agp=auto\npresent_overlap=0\nshadow=1\nagp_rate=1x\n", true, SYSTEM_AGP_RATE_1X},
+        {"agp_rate=1x\nagp_rate=auto\n", true, SYSTEM_AGP_RATE_AUTO}, {"agp=1\n", true, SYSTEM_AGP_RATE_AUTO},
+        {"agp_rate=2x\n", false, 0}, {"agp_rate=1X\n", false, 0}, {"agp_rate=1\n", false, 0},
+        {"agp_rate=\n", false, 0}, {"agp_rate\n", false, 0}, {"AGP_RATE=1x\n", false, 0}, {"agp_rate=4x\n", false, 0},
+    };
+    for (unsigned i = 0; i < sizeof(rate_cases) / sizeof(rate_cases[0]); i++) {
+        struct system_display3d d = system_display3d_default();
+        bool ok = system_display3d_parse(rate_cases[i].text, strlen(rate_cases[i].text), &d);
+        CHECK(ok == rate_cases[i].ok);
+        if (ok) CHECK(d.agp_rate == rate_cases[i].rate);
     }
-    struct system_display3d off = {false, true, SYSTEM_SHADOW_OFF};
+    CHECK(system_display3d_default().agp_rate == SYSTEM_AGP_RATE_AUTO);
+    /* The writers' text: shadow and agp_rate only when not auto, parsed back unchanged. */
+    for (unsigned agp = 0; agp <= SYSTEM_AGP_AUTO; agp++)
+    for (unsigned bits = 0; bits < 12; bits++)
+    for (unsigned style = 0; style < 8; style++) {
+        struct system_display3d d = {agp, (bits & 1) != 0, (bits >> 1) % 3, bits / 6, style >> 2}, back = {true, true, 7, 9, 5};
+        char text[160];
+        size_t n = system_display3d_format(&d, style & 1 ? "written by a test" : NULL, style & 2, text, sizeof(text));
+        CHECK(n == strlen(text) && n <= 127 && system_display3d_parse(text, n, &back));
+        CHECK(back.agp == d.agp && back.present_overlap == d.present_overlap && back.shadow == d.shadow && back.agp_rate == d.agp_rate);
+        CHECK((strstr(text, "shadow=") != NULL) == (d.shadow != SYSTEM_SHADOW_AUTO));
+        CHECK((strstr(text, "agp_rate=") != NULL) == (d.agp_rate != SYSTEM_AGP_RATE_AUTO));
+        CHECK(back.panel == d.panel && (strstr(text, "panel=") != NULL) == (d.panel != SYSTEM_PANEL_EXPAND));
+    }
+    /* fx-hlshell: panel=expand|center, expand by default, anything else rejects the file. */
+    {
+        static const struct { const char *text; bool ok; unsigned panel; } panel_cases[] = {
+            {"", true, SYSTEM_PANEL_EXPAND}, {"panel=center\r\n", true, SYSTEM_PANEL_CENTER},
+            {"  panel=expand  \n", true, SYSTEM_PANEL_EXPAND}, {"agp=1\npanel=center\nshadow=0\n", true, SYSTEM_PANEL_CENTER},
+            {"panel=stretch\n", false, 0}, {"panel=\n", false, 0}, {"panel=1\n", false, 0},
+        };
+        for (size_t i = 0; i < sizeof(panel_cases) / sizeof(panel_cases[0]); i++) {
+            struct system_display3d d = system_display3d_default();
+            bool ok = system_display3d_parse(panel_cases[i].text, strlen(panel_cases[i].text), &d);
+            CHECK(ok == panel_cases[i].ok);
+            if (ok) CHECK(d.panel == panel_cases[i].panel);
+        }
+        CHECK(system_display3d_default().panel == SYSTEM_PANEL_EXPAND && !strcmp(system_panel_name(SYSTEM_PANEL_CENTER), "center"));
+    }
+    struct system_display3d off = {false, true, SYSTEM_SHADOW_OFF, SYSTEM_AGP_RATE_AUTO, SYSTEM_PANEL_EXPAND};
     char text[128];
     CHECK(system_display3d_format(&off, "x", true, text, sizeof(text)) && !strcmp(text, "# x\r\nagp=0\r\npresent_overlap=1\r\nshadow=0\r\n"));
     CHECK(!system_display3d_format(&off, NULL, false, text, 20) && !text[0]);   /* too small: empty */
     /* Without the kernel's settings (weak, absent): agp/present_overlap off, shadow auto. */
     CHECK(!system_agp_switch() && !system_present_overlap_switch() && system_shadow_switch() == SYSTEM_SHADOW_AUTO);
-    puts("display3d.cfg switches: defaults off/auto, agp/present_overlap 0|1, shadow auto|0|1, comments/CRLF, invalid file keeps the defaults, writers' text round-trips PASS");
+    CHECK(!system_agp_force_1x());   /* agp_rate auto without the kernel's settings */
+    CHECK(!system_panel_center_switch());   /* panel expand without the kernel's settings */
+    puts("display3d.cfg switches: AGP auto default, overlap off, agp/shadow auto|0|1, agp_rate auto|1x, comments/CRLF, invalid file keeps the defaults, all three AGP states round-trip PASS");
+    puts("fx-hlshell display3d.cfg panel=expand|center: expand default and absent, center round-trips, invalid values reject PASS");
 }
 /* --------------------------------- fx-legacydrm round 6: i810 GTT --- */
 #define I810_PGETBL 0x2020u
@@ -1091,6 +1221,138 @@ static void scenario_i810_no_range(void)
     teardown_and_check_leaks();
     puts("AGP i810 without its owner's range: refused before any probe, firmware GTT untouched PASS");
 }
+static void scenario_i810_typed(void)
+{
+    setup();
+    struct fn *igd = model_i810(true);
+    struct ciuki_agp_pci req = requester_of(igd);
+    struct ciuki_agp_status st;
+    CHECK(!ciuki_agp_i81x_range(I810_FB_ENTRIES, I810_2D_FIRST - I810_FB_ENTRIES));
+    CHECK(!ciuki_agp_bringup(&req, &st));
+    uint32_t key = 0xdeadbeefu, phys = 0xcafebabeu, bus = 0;
+    CHECK(ciuki_agp_drm_alloc_typed(4096, 2, &key, &phys) == -22); /* not acquired */
+    CHECK(key == 0xdeadbeefu && phys == 0xcafebabeu);
+    CHECK(!ciuki_agp_drm_acquire());
+    CHECK(ciuki_agp_drm_alloc_typed(0, 0, &key, &phys) == -22);
+    CHECK(ciuki_agp_drm_alloc_typed(UINT32_MAX, 0, &key, &phys) == -22);
+    CHECK(ciuki_agp_drm_alloc_typed(4096, 0, NULL, &phys) == -22);
+    CHECK(ciuki_agp_drm_alloc_typed(8192, 2, &key, &phys) == -12); /* upstream: 1 or 4 pages */
+    CHECK(ciuki_agp_drm_alloc_typed(4096, 1, &key, &phys) == -12); /* no local dcache */
+    CHECK(key == 0xdeadbeefu && phys == 0xcafebabeu);
+    CHECK(!ciuki_agp_drm_alloc_typed(4097, 0, &key, &phys) && !phys); /* DRM page rounding */
+    CHECK(!ciuki_agp_drm_free(key));
+    for (unsigned pages = 1; pages <= 4; pages += 3) {
+        /* Fail physical allocation, then each allocation inside DRM and
+         * agp_create_memory. Every failure must return the physical run. */
+        unsigned before_pages = live_pages, before_allocs = live_allocs;
+        fail_after = (int)alloc_calls;
+        CHECK(ciuki_agp_drm_alloc_typed(pages * 4096, 2, &key, &phys) == -12);
+        fail_after = -1;
+        CHECK(live_pages == before_pages && live_allocs == before_allocs);
+        for (int ordinal = 0; ordinal < 3; ordinal++) {
+            key = 0xdeadbeefu; phys = 0xcafebabeu;
+            fail_heap_after = ordinal;
+            CHECK(ciuki_agp_drm_alloc_typed(pages * 4096, 2, &key, &phys) == -12);
+            fail_heap_after = -1;
+            CHECK(key == 0xdeadbeefu && phys == 0xcafebabeu);
+            CHECK(live_pages == before_pages && live_allocs == before_allocs);
+        }
+        CHECK(!ciuki_agp_drm_alloc_typed(pages * 4096, 2, &key, &phys));
+        CHECK(key == 1u); /* the first DRM handle: failed allocations lost no AGP key */
+        CHECK(phys >= RAM_BASE && !(phys & 4095u) && live_pages == before_pages + pages);
+        CHECK(!ciuki_agp_drm_bind(key, I810_FB_ENTRIES * 4096u, &bus));
+        for (unsigned j = 0; j < pages; j++) {
+            CHECK(I810_PTE(I810_FB_ENTRIES + j) == ((phys + j * 4096u) | 1u));
+            CHECK(page_pinned(phys + j * 4096u));
+        }
+        uint32_t written = 0x739ab12eu, readback = 0;
+        CHECK(!ciuki_agp_write(key, pages * 4096u - 4u, &written, sizeof(written)));
+        CHECK(!ciuki_agp_read(key, pages * 4096u - 4u, &readback, sizeof(readback)) && readback == written);
+        struct ciuki_agp_stats pins_before, pins_after;
+        ciuki_agp_stats_get(&pins_before);
+        CHECK(ciuki_agp_drm_bind(key, 0, &bus) == -22); /* failed operation keeps pins */
+        ciuki_agp_stats_get(&pins_after);
+        CHECK(pins_before.pinned_pages == pins_after.pinned_pages);
+        CHECK(!ciuki_agp_drm_unbind(key));
+        CHECK(!ciuki_agp_drm_free(key));
+        CHECK(live_pages == before_pages && live_allocs == before_allocs);
+        i810_firmware_kept();
+    }
+    CHECK(!ciuki_agp_drm_release());
+    teardown_and_check_leaks();
+    puts("AGP i810 typed: normal rounding, upstream 1/4-page physical cursor allocation, exact contiguous PTEs, pins, every allocation failure and retry PASS");
+}
+static void scenario_i810_dcache(void)
+{
+    setup();
+    struct fn *igd = model_i810(true);
+    /* A provider lease covering a local-dcache mapping, with no inherited
+     * framebuffer there. Linux's i810_insert_dcache_entries only accepts
+     * the 1024-entry dcache interval. Entries outside it stay firmware-owned. */
+    i810_mmio[0x3000u / 4u] = 1; /* I810_DRAM_ROW_0_SDRAM */
+    for (unsigned j = 0; j < 1024; j++) I810_PTE(j) = 0;
+    struct ciuki_agp_pci req = requester_of(igd);
+    struct ciuki_agp_status st;
+    CHECK(!ciuki_agp_i81x_range(0, 1024));
+    CHECK(!ciuki_agp_bringup(&req, &st) && !ciuki_agp_drm_acquire());
+    uint32_t key = 0, phys = 1, bus = 0;
+    unsigned before_pages = live_pages;
+    CHECK(ciuki_agp_drm_alloc_typed(1023u * 4096u, 1, &key, &phys) == -12);
+    CHECK(!ciuki_agp_drm_alloc_typed(1024u * 4096u, 1, &key, &phys) && !phys);
+    CHECK(live_pages == before_pages); /* local memory, no PMM backing */
+    CHECK(!ciuki_agp_drm_bind(key, 0, &bus) && bus == 0xd0000000u);
+    CHECK(!ciuki_agp_ready(key)); /* local memory needs no system-page pin */
+    uint32_t sentinel = 0x16b329acu;
+    CHECK(ciuki_agp_read(key, 0, &sentinel, sizeof(sentinel)) == -95 && sentinel == 0x16b329acu);
+    CHECK(ciuki_agp_write(key, 0, &sentinel, sizeof(sentinel)) == -95);
+    for (unsigned j = 0; j < 1024; j++) CHECK(I810_PTE(j) == ((j << 12) | 3u));
+    for (unsigned j = 1024; j < I810_2D_FIRST; j++) CHECK(I810_PTE(j) == 0x5a5a5000u);
+    CHECK(!ciuki_agp_drm_unbind(key) && !ciuki_agp_drm_free(key) && !ciuki_agp_drm_release());
+    teardown_and_check_leaks();
+    puts("AGP i810 dcache: upstream local allocation without RAM pages, exact LOCAL PTEs inside the owner's lease PASS");
+}
+static void scenario_i810_xddx(void)
+{
+    setup();
+    struct xddx_services sv = {.ctx = (void *)(uintptr_t)0x83u};
+    struct xddx_services saved = sv;
+    CHECK(xddx_kernel_agp_services(NULL) == -22);
+    CHECK(xddx_kernel_agp_services(&sv) == -19 && !memcmp(&sv, &saved, sizeof(sv)));
+    struct fn *igd = model_i810(true);
+    struct ciuki_agp_pci req = requester_of(igd);
+    struct ciuki_agp_status st;
+    CHECK(!ciuki_agp_i81x_range(I810_FB_ENTRIES, I810_2D_FIRST - I810_FB_ENTRIES));
+    CHECK(!ciuki_agp_bringup(&req, &st));
+    struct ciuki_agp_info info;
+    CHECK(ciuki_agp_gart_info(NULL) == -22 && !ciuki_agp_gart_info(&info));
+    CHECK(ciuki_agp_drm_info(&info) == -22); /* the query did not acquire */
+    CHECK(!xddx_kernel_agp_services(&sv) && sv.ctx == saved.ctx);
+    saved = sv;
+    CHECK(xddx_kernel_agp_services(&sv) == -16 && !memcmp(&sv, &saved, sizeof(sv)));
+    struct xddx_services partial = {.ctx = sv.ctx, .agp_free = sv.agp_free}, old = partial;
+    CHECK(xddx_kernel_agp_services(&partial) == -16 && !memcmp(&partial, &old, sizeof(old)));
+    struct xddx_agp_info xinfo;
+    CHECK(sv.agp_info(sv.ctx, NULL) == -22);
+    CHECK(!sv.agp_info(sv.ctx, &xinfo));
+    CHECK(xinfo.bridge_id == 0x71208086u && xinfo.size == 64u << 20 && xinfo.base == 0xd0000000u &&
+          xinfo.total_pages == xinfo.system_pages && !xinfo.used_pages);
+    CHECK(!sv.agp_acquire(sv.ctx));
+    uint32_t physical = 0;
+    int key = sv.agp_alloc(sv.ctx, 4096, 2, &physical);
+    CHECK(key > 0 && physical >= RAM_BASE);
+    CHECK(!sv.agp_info(sv.ctx, &xinfo) && xinfo.used_pages == 1); /* live, not cached */
+    CHECK(sv.agp_bind(sv.ctx, key, I810_FB_ENTRIES * 4096u + 1u) == -22);
+    CHECK(sv.agp_bind(sv.ctx, -1, 0) == -22 && sv.agp_unbind(sv.ctx, -1) == -22 && sv.agp_free(sv.ctx, -1) == -22);
+    CHECK(!sv.agp_bind(sv.ctx, key, I810_FB_ENTRIES * 4096u));
+    CHECK(I810_PTE(I810_FB_ENTRIES) == (physical | 1u) && page_pinned(physical));
+    ciuki_agp_disable("typed_fixture_fault");
+    CHECK(sv.agp_info(sv.ctx, &xinfo) == -19 && sv.agp_alloc(sv.ctx, 4096, 2, &physical) == -19);
+    CHECK(page_pinned(physical)); /* no fault may recycle a possible writer */
+    CHECK(!sv.agp_unbind(sv.ctx, key) && !sv.agp_free(sv.ctx, key) && !sv.agp_release(sv.ctx));
+    i810_firmware_kept();
+    teardown_and_check_leaks();
+    puts("XDDX kernel AGP: all seven real-provider callbacks, read-only live info, atomic install/refusal, typed cursor, fault retention and cleanup PASS");
+}
 static void scenario_i810_gtt_off(void)
 {
     setup();
@@ -1109,10 +1371,190 @@ static void scenario_i810_gtt_off(void)
     teardown_and_check_leaks();
     puts("AGP i810 with the firmware's GTT disabled: refused, PGETBL_CTL and entries untouched PASS");
 }
+/* fx-radeonops (row 4, lead decision 2026-12-19): the Radeon IGP 340M
+ * (RS200M, 1002:4337) behind the ATI RS200 host bridge (1002:cab2), as
+ * Linux radeon runs it: RADEON_IS_AGP from the IGP's AGP capability
+ * (radeon_kms.c), the GART on the host bridge (ati-agp.c v6.1.100,
+ * unmodified). Two-level table: a directory page whose entry per 4 MiB of
+ * the aperture names a GATT page; ATI_GART_BASE (BAR1 + 4) receives the
+ * directory, ATI_GART_CACHE_CNTRL (BAR1 + 0x0c) flushes the TLB. */
+static uint32_t ati_dev_entry(uint32_t dir, uint32_t aperture, uint32_t page)
+{
+    uint32_t addr = aperture + page * 4096u, pde = dev_read32(dir + (addr >> 22) * 4u);
+    CHECK(pde & 1u);
+    return dev_read32((pde & ~0xfffu) + ((addr & 0x3ff000u) >> 12) * 4u);
+}
+static void scenario_ati_igp(void)
+{
+    setup();
+    memset(ati_regs, 0, sizeof(ati_regs));
+    struct fn *b = add_fn(0, 0, 0, 0x1002, 0xcab2, 0x06, 0x00, 0x00);
+    set_bar0(b, 0xe0000000u, 64u << 20);
+    ati_mmadr = 0xe8000000u; put32(b, 0x14, ati_mmadr);   /* BAR1: ATI_GART_MMBASE_BAR */
+    add_agp_cap(b, 0xa0, 0x00200002u, 0x1f000203u);
+    put32(b, 0xac, 0x2u);                /* ATI_RS100_APSIZE: ati_generic_sizes 64 MiB */
+    struct fn *p2p = add_fn(0, 1, 0, 0x1002, 0x700f, 0x06, 0x04, 0x01);
+    p2p->cfg[0x19] = 1; p2p->cfg[0x1a] = 1;
+    struct fn *igp = add_fn(1, 5, 0, 0x1002, 0x4337, 0x03, 0x00, 0x00);
+    add_agp_cap(igp, 0x58, 0x00200002u, 0x1f000203u);
+    struct ciuki_agp_pci req = requester_of(igp);
+    struct ciuki_agp_status st;
+    CHECK(!ciuki_agp_bringup(&req, &st));
+    CHECK(!strcmp(st.chipset, "ati-agp") && st.vendor == 0x1002 && st.device == 0xcab2);
+    CHECK(st.aperture_base == 0xe0000000u && st.aperture_bytes == 64u << 20 && st.gatt_entries == 16384u);
+    CHECK(logged("Ati IGP330/340/345/350/M chipset"));
+    /* ati_create_gatt_table: size | enable; ati_configure: IG_AGPMODE,
+     * FEATURE_ID, NB_STATUS error bit, the directory to ATI_GART_BASE. */
+    CHECK(writes_to(b, 0xac, 4, 0x3u) == 1 && writes_to(b, 0xb0, 4, 0x20000u) == 1);
+    CHECK(ati_regs[0] == 0x60000u && ati_regs[1] == st.gatt_phys && st.gatt_phys >= RAM_BASE);
+    /* The bridge's view: every directory entry of the aperture present,
+     * every entry the scratch page (agp_generic_mask_memory: phys | 1). */
+    uint32_t scratch = ati_dev_entry(st.gatt_phys, st.aperture_base, 0);
+    CHECK((scratch & 0xfffu) == 1u && used[((scratch & ~0xfffu) - RAM_BASE) / 4096u]);
+    for (uint32_t i = 0; i < st.gatt_entries; i++) CHECK(ati_dev_entry(st.gatt_phys, st.aperture_base, i) == scratch);
+    /* Pins: the directory, its sixteen GATT pages, the scratch page. */
+    CHECK(page_pinned(st.gatt_phys) && page_pinned(scratch & ~0xfffu) && pinned_total == 18);
+    for (uint32_t t = 0; t < 16; t++)
+        CHECK(page_pinned(dev_read32(st.gatt_phys + ((st.aperture_base >> 22) + t) * 4u) & ~0xfffu));
+    struct ciuki_agp_info info;
+    CHECK(!ciuki_agp_drm_acquire() && !ciuki_agp_drm_info(&info) && info.aperture_base == 0xe0000000u);
+    CHECK(!ciuki_agp_drm_enable((info.mode & ~7u) | 1u));
+    CHECK(!ciuki_agp_set_master());
+    uint32_t h, bus;
+    CHECK(!ciuki_agp_drm_alloc(1u << 20, &h));
+    unsigned f = flushes;
+    CHECK(!ciuki_agp_drm_bind(h, 4u << 20, &bus));   /* the second GATT page */
+    CHECK(bus == 0xe0000000u + (4u << 20) && flushes > f);
+    CHECK(ati_regs[ATI_CACHE_CNTRL] == 1u);           /* ati_tlbflush after the write-back */
+    for (uint32_t i = 0; i < 256; i++) {
+        uint32_t e = ati_dev_entry(st.gatt_phys, st.aperture_base, 1024u + i);
+        CHECK((e & 0xfffu) == 1u && e != scratch && used[((e & ~0xfffu) - RAM_BASE) / 4096u] && page_pinned(e & ~0xfffu));
+    }
+    CHECK(ati_dev_entry(st.gatt_phys, st.aperture_base, 1023u) == scratch);
+    CHECK(ati_dev_entry(st.gatt_phys, st.aperture_base, 1024u + 256u) == scratch);
+    CHECK(!ciuki_agp_drm_unbind(h));
+    CHECK(ati_regs[ATI_CACHE_CNTRL] == 1u);           /* ati_remove_memory's flush, after the write-back */
+    for (uint32_t i = 0; i < 256; i++) CHECK(ati_dev_entry(st.gatt_phys, st.aperture_base, 1024u + i) == scratch);
+    CHECK(!ciuki_agp_drm_free(h) && !ciuki_agp_drm_release());
+    teardown_and_check_leaks();
+    CHECK(writes_to(b, 0xac, 4, 0x2u) == 1);         /* ati_cleanup: the previous size, translation off */
+    ati_mmadr = 0;
+    puts("AGP ATI IGP 340M (RS200 host bridge, fx-radeonops row 4): ati-agp.c two-level GATT, ATI_GART_BASE and TLB flush through BAR1 after the write-back, directory and GATT pages pinned, cleanup PASS");
+}
+/* Review r2 finding 8: the same machine with the host bridge's BAR1
+ * (ATI_GART_MMBASE_BAR) left unassigned by the BIOS. ati_configure maps
+ * pci_resource_start(dev, 1) unchecked; the port's ioremap refuses an
+ * address below 1 MiB, so the bridge fails with -ENOMEM before IG_AGPMODE
+ * or any BAR1 store (Linux would store through physical 0), and the
+ * backend gives everything back. */
+static void scenario_ati_igp_no_bar1(void)
+{
+    setup();
+    memset(ati_regs, 0, sizeof(ati_regs));
+    struct fn *b = add_fn(0, 0, 0, 0x1002, 0xcab2, 0x06, 0x00, 0x00);
+    set_bar0(b, 0xe0000000u, 64u << 20);
+    ati_mmadr = 0; put32(b, 0x14, 0);
+    add_agp_cap(b, 0xa0, 0x00200002u, 0x1f000203u);
+    put32(b, 0xac, 0x2u);
+    struct fn *p2p = add_fn(0, 1, 0, 0x1002, 0x700f, 0x06, 0x04, 0x01);
+    p2p->cfg[0x19] = 1; p2p->cfg[0x1a] = 1;
+    struct fn *igp = add_fn(1, 5, 0, 0x1002, 0x4337, 0x03, 0x00, 0x00);
+    add_agp_cap(igp, 0x58, 0x00200002u, 0x1f000203u);
+    memset(aperture_mmio, 0, sizeof(aperture_mmio));
+    expect_disabled(igp, "no_bridge");
+    CHECK(logged("register window 0x0 bytes=4096 refused"));
+    CHECK(writes_to(b, 0xb0, 4, 0x20000u) == 0);    /* ati_configure stopped before IG_AGPMODE */
+    for (unsigned i = 0; i < sizeof(ati_regs) / sizeof(ati_regs[0]); i++) CHECK(!ati_regs[i]);
+    for (unsigned i = 0; i < sizeof(aperture_mmio); i++) CHECK(!aperture_mmio[i]);
+    CHECK(pinned_total == 0);
+    teardown_and_check_leaks();
+    puts("AGP ATI RS200 host bridge with BAR1 unassigned (review r2 finding 8): ioremap refused, -ENOMEM before "
+         "IG_AGPMODE or any register store, everything given back PASS");
+}
+
+static int handover_access_error, handover_stop_error;
+static unsigned handover_stops;
+static int handover_access(void *ctx) { CHECK(ctx == &handover_stops); return handover_access_error; }
+static int handover_stop(void *ctx) { CHECK(ctx == &handover_stops); handover_stops++; return handover_stop_error; }
+static void scenario_i81x_handover(void)
+{
+    setup();
+    struct fn *igd = model_i810(true);
+    struct ciuki_agp_pci req = requester_of(igd);
+    const struct ciuki_agp_i81x_owner owner = {
+        .ctx = &handover_stops, .access = handover_access, .quiesce = handover_stop
+    };
+    struct ciuki_agp_status st;
+    uint32_t saved[16384]; memcpy(saved, &I810_PTE(0), sizeof(saved));
+    CHECK(ciuki_agp_i81x_handover_end() == -19);
+    CHECK(ciuki_agp_i81x_handover_begin(&req, NULL, &st) == -22);
+    handover_access_error = -5;
+    CHECK(ciuki_agp_i81x_handover_begin(&req, &owner, &st) == -5 && !handover_stops);
+    handover_access_error = 0; handover_stop_error = -16;
+    CHECK(ciuki_agp_i81x_handover_begin(&req, &owner, &st) == -16);
+    handover_stop_error = 0;
+    fail_heap_after = 0;
+    CHECK(ciuki_agp_i81x_handover_begin(&req, &owner, &st) == -12 && !live_allocs);
+    fail_heap_after = -1; fail_i81x_map = 1;
+    CHECK(ciuki_agp_i81x_handover_begin(&req, &owner, &st) == -12 && !live_allocs);
+    fail_i81x_map = 0;
+    /* All four upstream IDs and both SMRAM aperture sizes, without a new
+     * provider or per-board policy. Repeated lifetimes restore ALL PTE bits. */
+    const uint16_t ids[] = {0x7121, 0x7123, 0x7125, 0x1132};
+    for (unsigned chip = 0; chip < 4; chip++) {
+        igd->cfg[2] = ids[chip] & 255; igd->cfg[3] = ids[chip] >> 8;
+        uint16_t bridge = chip == 3 ? 0x1130 : chip == 2 ? 0x7124 : chip == 1 ? 0x7122 : 0x7120;
+        fns[0].cfg[2] = bridge & 255; fns[0].cfg[3] = bridge >> 8;
+        unsigned aperture_mb = (chip & 1) ? 32 : 64;
+        put32(&fns[0], 0x70, aperture_mb == 32 ? 1u << 16 : 0);
+        set_bar0(igd, 0xd0000000u, aperture_mb << 20);
+        req = requester_of(igd);
+        CHECK(!ciuki_agp_i81x_handover_begin(&req, &owner, &st));
+        CHECK(st.up && st.aperture_bytes == aperture_mb << 20 && !claims);
+        CHECK(!memcmp(saved, &I810_PTE(0), sizeof(saved)));
+        CHECK(ciuki_agp_i81x_handover_begin(&req, &owner, &st) == -16);
+        CHECK(ciuki_agp_i81x_range(1, 2) == -16);
+        CHECK(!ciuki_agp_drm_acquire() && !ciuki_agp_drm_enable(0));
+        uint32_t front = 0, cursor = 0, physical = 0;
+        CHECK(!ciuki_agp_drm_alloc(1024u * 1024u, &front));
+        CHECK(!ciuki_agp_drm_bind(front, 0, NULL)); /* original DDX front */
+        CHECK(I810_PTE(0) != saved[0]);
+        CHECK(!ciuki_agp_drm_alloc_typed(4096, 2, &cursor, &physical));
+        CHECK(!ciuki_agp_drm_bind(cursor, (aperture_mb << 20) - 4096u, NULL));
+        CHECK(I810_PTE((aperture_mb << 8) - 1) == (physical | 1u));
+        CHECK(ciuki_agp_i81x_handover_end() == -16); /* DDX still owns objects */
+        unsigned pages = live_pages, heap = live_allocs, pins_before = pinned_total;
+        ciuki_agp_shutdown(); /* unchecked release retains everything */
+        CHECK(pages == live_pages && heap == live_allocs && pins_before == pinned_total);
+        handover_stop_error = -110;
+        CHECK(ciuki_agp_i81x_handover_end() == -110);
+        CHECK(pages == live_pages && heap == live_allocs && pins_before == pinned_total);
+        handover_stop_error = 0;
+        CHECK(!ciuki_agp_drm_unbind(front) && !ciuki_agp_drm_free(front));
+        CHECK(!ciuki_agp_drm_unbind(cursor) && !ciuki_agp_drm_free(cursor) && !ciuki_agp_drm_release());
+        handover_access_error = -5;
+        CHECK(ciuki_agp_i81x_handover_end() == -5);
+        handover_access_error = 0;
+        i810_mmio[I810_PGETBL / 4] ^= 0x10000u;
+        CHECK(ciuki_agp_i81x_handover_end() == -5);
+        i810_mmio[I810_PGETBL / 4] ^= 0x10000u;
+        pages = live_pages; heap = live_allocs; pins_before = pinned_total;
+        corrupt_on_flush = &I810_PTE(7);
+        CHECK(ciuki_agp_i81x_handover_end() == -5 && live_pages && live_allocs);
+        CHECK(pages == live_pages && heap == live_allocs && pins_before == pinned_total);
+        corrupt_on_flush = NULL;
+        CHECK(!ciuki_agp_i81x_handover_end());
+        CHECK(!memcmp(saved, &I810_PTE(0), sizeof(saved)));
+        CHECK(i810_mmio[I810_PGETBL / 4] == (I810_FW_TABLE | 1u));
+        CHECK(!live_pages && !live_allocs && !pinned_total);
+    }
+    teardown_and_check_leaks();
+    puts("i81x whole-display handover: four chips, 32/64 MiB, front at zero, final-page cursor, complete firmware GTT restore, failed stop/access/map/allocation/readback retention and repeated lifetime PASS");
+}
 int main(int argc, char **argv)
 {
     static const struct { const char *name; void (*run)(void); } cases[] = {
-        {"t23", scenario_t23}, {"440bx", scenario_440bx}, {"i815", scenario_i815}, {"i845", scenario_i845},
+        {"t23", scenario_t23}, {"440bx", scenario_440bx}, {"440bx-i740", scenario_440bx_i740}, {"i815", scenario_i815}, {"i845", scenario_i845},
         {"via", scenario_via}, {"nforce2", scenario_nforce2}, {"nforce2-stuck", scenario_nforce2_stuck},
         {"unknown", scenario_unknown_bridge}, {"bad-apsize", scenario_bad_apsize},
         {"no-gatt", scenario_no_gatt_memory}, {"no-scratch", scenario_no_scratch},
@@ -1124,6 +1566,10 @@ int main(int argc, char **argv)
         {"t23-pci-master", scenario_t23_pci_master}, {"pci-master-failed-bringup", scenario_pci_master_after_failed_bringup},
         {"linuxdrm-user", scenario_linuxdrm_user},
         {"i810", scenario_i810}, {"i810-no-range", scenario_i810_no_range}, {"i810-gtt-off", scenario_i810_gtt_off},
+        {"ati-igp", scenario_ati_igp}, {"ati-igp-no-bar1", scenario_ati_igp_no_bar1},
+        {"i810-typed", scenario_i810_typed}, {"i810-dcache", scenario_i810_dcache},
+        {"i810-xddx", scenario_i810_xddx},
+        {"i81x-handover", scenario_i81x_handover},
     };
     if (argc == 2 && !strcmp(argv[1], "list")) {
         for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) puts(cases[i].name);

@@ -95,6 +95,13 @@ void console_write(const char *s, size_t n);
 /* fx-sessionr3: VGA text only. Clears the screen, writes notice and reads
  * every cell back; 0 when the screen shows exactly that, else -EIO. */
 int console_text_neutral(const char *notice);
+/* fx-chromerec Part 10 (review r7 finding 2): the same notice drawn by the
+ * CPU into a linear frame (d->mapped, d->bpp, d->pitch) with the console
+ * font, grey on a black frame, every glyph row read back. Independent of
+ * the console kind and of the display grant. 0 when the frame shows the
+ * notice, -EINVAL for a frame it cannot hold, -EIO on a read-back mismatch. */
+struct fb_device;
+int console_frame_neutral(const struct fb_device *d, const char *notice);
 void console_worker_init(void);
 void console_service(void);               /* one bounded step of a coalesced repaint */
 void console_set_color(uint32_t fg, uint32_t bg);
@@ -146,6 +153,10 @@ static inline bool cpu_tsc_available(void) { return g_cpu_tsc; }
 CKM_EXPORT bool cpu_tsc_available(void);  /* g_cpu_tsc (fx-kmod K2 accessor) */
 #endif
 extern bool g_cpu_vme;
+/* CPUID leaf 1 ECX bit 31, the hypervisor-present bit: 0 on hardware (Intel
+ * SDM vol. 2A, CPUID; AMD APM vol. 3, CPUID Fn0000_0001_ECX), set by VMware,
+ * VirtualBox, KVM and QEMU (Linux X86_FEATURE_HYPERVISOR). */
+extern bool g_cpu_hypervisor;
 extern char g_cpu_vendor[13];
 extern uint32_t g_cpu_signature;
 void cpu_detect(void);

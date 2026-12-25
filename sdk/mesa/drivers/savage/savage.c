@@ -8,6 +8,7 @@
 #include "savage_dri.h"
 #include "glapi/glapi.h"
 #include "main/context.h"
+#include "main/extensions.h"
 #include "main/hash.h"
 #include <errno.h>
 #include <stdlib.h>
@@ -27,6 +28,7 @@ struct savage_loader_context {
     unsigned stamp,slot,probe_event;
     int screen_live,context_live,drawable_live;
     struct cm_cost cost;
+    unsigned texture_enabled,textured,untextured;
 };
 static void savage_loader_destroy(struct savage_loader_context *);
 static int savage_loader_make_current(struct savage_loader_context *);
@@ -36,6 +38,48 @@ static struct savage_loader_context *slots[16];
 static struct savage_loader_context *by_fd(int fd) {
     for(unsigned i=0;i<16;i++) if(slots[i] && slots[i]->screen.fd==fd) return slots[i];
     return NULL;
+}
+unsigned cm_savage_texture_frame(int fd) {
+    struct savage_loader_context *c=by_fd(fd);
+    return c ? cm_device_texture_frame(&c->display) : 0;
+}
+/* fx-q3cpu2 round 2: the leading bytes of a command buffer's vertex range
+ * that none of its draws names: everything below its lowest vertex.
+ * Mesa keeps the client vertex buffer across a flush while it still holds
+ * indexed vertices (savageFlushCmdBufLocked resets it only when
+ * !savageHaveIndexedVerts, and savage_run_render releases the last draw's
+ * only when the next draw starts), so the next draw's vertices land behind
+ * the dead ones and every command buffer names the buffer from its start.
+ * The kernel need not copy what no draw names (abi.h CONTROL_REF format).
+ * The walk is the one of Linux savage_bci_cmdbuf over Mesa's own commands;
+ * anything it does not know ends it with no prefix (everything copied).
+ * dma_idx (0 from Mesa: this port has no DMA buffers) carries the result
+ * to the wire (savage_wire.c). */
+static unsigned savage_vertex_skip(const drm_savage_cmdbuf_t *b) {
+    if(!b->vb_size || !b->vb_stride || !b->cmd_addr) return 0;
+    unsigned lowest=b->vb_size/(b->vb_stride*4u);   /* no draw: nothing is named */
+    for(unsigned at=0;at<b->size;) {
+        const drm_savage_cmd_header_t *h=b->cmd_addr+at++;
+        switch(h->cmd.cmd) {
+        case SAVAGE_CMD_STATE: at+=(h->state.count+1u)/2u; break;
+        case SAVAGE_CMD_CLEAR: at++; break;
+        case SAVAGE_CMD_SWAP: break;
+        case SAVAGE_CMD_VB_PRIM:
+            if(h->prim.count && h->prim.start<lowest) lowest=h->prim.start;
+            break;
+        case SAVAGE_CMD_VB_IDX: {
+            unsigned n=h->idx.count;
+            if(at+(n+3u)/4u>b->size) return 0;
+            const uint16_t *index=(const uint16_t *)(b->cmd_addr+at);
+            for(unsigned i=0;i<n;i++) if(index[i]<lowest) lowest=index[i];
+            at+=(n+3u)/4u;
+            break;
+        }
+        default: return 0;
+        }
+    }
+    uint64_t bytes=(uint64_t)lowest*b->vb_stride*4u;
+    return bytes<b->vb_size ? (unsigned)bytes : b->vb_size;
 }
 static int savage_command(void *ctx,unsigned command,void *data,size_t size) {
     struct savage_loader_context *c=ctx;
@@ -65,6 +109,8 @@ static int savage_command(void *ctx,unsigned command,void *data,size_t size) {
         if(s && trimmed.vb_addr==s->clientVtxBuf.buf &&
            s->clientVtxBuf.used<=trimmed.vb_size/4)
             trimmed.vb_size=s->clientVtxBuf.used*4;
+        /* fx-q3cpu2 round 2: the skipped prefix (savage_vertex_skip). */
+        trimmed.dma_idx=(int)savage_vertex_skip(&trimmed);
         data=&trimmed;
     }
     int e=c->display.ioctl(c->display.opaque,(unsigned)command,data,size);
@@ -73,13 +119,29 @@ static int savage_command(void *ctx,unsigned command,void *data,size_t size) {
         const drm_savage_cmdbuf_t *b=data;
         c->cost.submissions++; c->cost.command_bytes+=(uint64_t)b->size*8;
         c->cost.vertex_bytes+=b->vb_size;
+        /* Follow the actual STATE packets, including state inherited by
+         * later draws. The GL binding alone cannot tell us this. */
+        int s4=c->device.chipset>=S3_SAVAGE4;
+        unsigned reg=s4 ? SAVAGE_TEXDESCR_S4 : SAVAGE_TEXCTRL_S3D;
         for (unsigned at=0;at<b->size;) {
             const drm_savage_cmd_header_t *h=b->cmd_addr+at++;
             switch(h->cmd.cmd) {
-            case SAVAGE_CMD_STATE: at+=(h->state.count+1)/2; break;
+            case SAVAGE_CMD_STATE: {
+                unsigned i=reg-h->state.start;
+                if(i<h->state.count && i/2<b->size-at) {
+                    uint32_t word=((const uint32_t *)(b->cmd_addr+at))[i];
+                    c->texture_enabled=word & (s4 ? 0x06000000u : 0x00010000u);
+                }
+                at+=(h->state.count+1)/2;
+                break;
+            }
             case SAVAGE_CMD_CLEAR: at++; break;
-            case SAVAGE_CMD_VB_PRIM: c->cost.draws++; break;
-            case SAVAGE_CMD_VB_IDX: c->cost.draws++; at+=(h->idx.count+3)/4; break;
+            case SAVAGE_CMD_VB_IDX:
+            case SAVAGE_CMD_VB_PRIM:
+                c->cost.draws++;
+                if(c->texture_enabled) c->textured++; else c->untextured++;
+                if(h->cmd.cmd==SAVAGE_CMD_VB_IDX) at+=(h->idx.count+3)/4;
+                break;
             default: break;
             }
         }
@@ -137,14 +199,9 @@ static struct savage_loader_context *savage_loader_create(const struct cm_displa
     c->screen.DriverAPI=driDriverAPI;
     c->screen.ddx_version=(__DRIversion){2,0,0};
     c->screen.dri_version=(__DRIversion){4,0,0};
-    /* fx-q3mesa2: the PIO DRM completes every accepted submission before
-     * it returns, so Mesa's 32-bit event texture-heap aging (Savage DRM
-     * 2.3+: savageTimestampTextures emits an event and flushes the command
-     * buffer on every texture change, two kernel round trips per Quake III
-     * surface) has nothing to wait for. Report Savage DRM 2.2: ELTS and the
-     * fast path stay (savage_xmesa.c:498 needs minor >= 2), texture uploads
-     * take Mesa's own flush + wait-idle path (savagetex.c:1045), and draws
-     * batch until the command buffer fills, a scissor change or the swap. */
+    /* Keep ELTS and batching (2.3+ timestamps and flushes on every bind).
+     * The asynchronous owner ages verified texture reads with the existing
+     * command-buffer tickets. Mesa orders its unsubmitted draws below. */
     c->screen.drm_version=(__DRIversion){2,2,0};
     c->platform=(struct cm_dri_device){.display=&c->display,.private=c,.command=savage_command,
         .lock=&c->area->common.lock.lock,.major=2,.minor=2,.patch=0};
@@ -176,6 +233,9 @@ static struct savage_loader_context *savage_loader_create(const struct cm_displa
     c->context.driScreenPriv=&c->screen; c->context.hHWContext=slot+1;
     if (!driDriverAPI.CreateContext(API_OPENGL,&visual,&c->context,share?share->context.driverPrivate:NULL)) goto fail;
     c->context_live=1;
+    /* The software TNL path decodes normalised BGRA bytes in t_draw.c.
+     * Let Wine submit D3DCOLOR without converting the whole stream. */
+    _mesa_enable_extension(((savageContextPtr)c->context.driverPrivate)->glCtx,"GL_EXT_vertex_array_bgra");
     c->stamp=1; c->clip=(drm_clip_rect_t){0,0,d->width,d->height};
     c->drawable=(__DRIdrawable){.driScreenPriv=&c->screen,.driContextPriv=&c->context,
         .w=d->width,.h=d->height,.pStamp=&c->stamp,.lastStamp=1,
@@ -226,6 +286,42 @@ static void savage_loader_get_cost(struct savage_loader_context *c,struct cm_cos
     *cost=c->cost; cost->fallback_mask=((savageContextPtr)c->context.driverPrivate)->Fallback;
 }
 
+/* fx-hlslow: a resident object keeps its allocation. Before overwriting
+ * it, submit any buffered use of that address. savageEmitOldState saves
+ * all texture addresses at base, including those inherited from the last
+ * buffer. Count even disabled addresses conservatively. A fresh allocation
+ * may overlap part of an evicted object whose base differs, so the caller
+ * always submits before reuse. This is only Mesa's local ordering check.
+ * The DRM validates the actual stream and tracks the full footprints. */
+int cm_savage_pending_texture(savageContextPtr s,uint32_t address)
+{
+    const drm_savage_cmd_header_t *cmd=s->cmdBuf.base;
+    unsigned size=s->cmdBuf.write-s->cmdBuf.base;
+    unsigned first=s->savageScreen->chipset<S3_SAVAGE4 ? 0x1a : 0x22;
+    unsigned last=first==0x1a ? first : 0x23;
+    if(s->cmdBuf.write==s->cmdBuf.start) return 0;
+    for(unsigned at=0;at<size;) {
+        const drm_savage_cmd_header_t *h=cmd+at++;
+        switch(h->cmd.cmd) {
+        case SAVAGE_CMD_STATE: {
+            unsigned start=h->state.start,n=h->state.count;
+            if((n+1)/2>size-at) return 1;
+            const uint32_t *regs=(const uint32_t *)(h+1);
+            for(unsigned r=first;r<=last;r++)
+                if(r>=start && r-start<n && (regs[r-start]&~7u)==address) return 1;
+            at+=(n+1)/2;
+            break;
+        }
+        case SAVAGE_CMD_CLEAR: at++; break;
+        case SAVAGE_CMD_SWAP: case SAVAGE_CMD_VB_PRIM: break;
+        case SAVAGE_CMD_VB_IDX: at+=(h->idx.count+3u)/4u; break;
+        default: return 1;
+        }
+        if(at>size) return 1;
+    }
+    return 0;
+}
+
 void cm_texture_update(int fd,uint32_t offset,uint32_t bytes)
 {
     struct savage_loader_context *c=by_fd(fd);
@@ -258,6 +354,36 @@ static int make_current(void *p) { return savage_loader_make_current(p); }
 static int swap(void *p) { return savage_loader_swap(p); }
 static int finish(void *p) { return savage_loader_finish(p); }
 static void cost(void *p,struct cm_cost *out) { savage_loader_get_cost(p,out); }
+static void texture_stats(void *p,struct cm_texture_stats *out) {
+    struct savage_loader_context *c=p;
+    savageContextPtr s=c->context.driverPrivate;
+    *out=(struct cm_texture_stats){.textured=c->textured,.untextured=c->untextured};
+    for(unsigned i=0;i<2 && i<(unsigned)s->lastTexHeap;i++) {
+        const driTexHeap *h=s->textureHeaps[i];
+        if(!h) continue;
+        out->lru+=h->evicted_lru;
+        out->mru+=h->evicted_mru;
+        unsigned other=h->swapped-h->evicted_lru-h->evicted_mru;
+        out->nonalloc+=other;
+        /* On Savage, 0018 is the sole direct caller. The other
+         * non-allocation swaps are DRI invalidations (TexturesGone). */
+        out->parameters+=other-h->displaced;
+        out->heap[i].size=out->heap[i].used=h->size;
+        const struct mem_block *head=h->memory_heap;
+        for(const struct mem_block *b=head->next_free;b!=head;b=b->next_free) {
+            out->heap[i].used-=b->size;
+            if(b->size>out->heap[i].largest) out->heap[i].largest=b->size;
+        }
+        /* fx-hllight: an evictable placeholder (no texture, not reserved)
+         * is not texture memory in use: upstream's first contended lock on
+         * a zeroed SAREA leaves one over the whole heap (texmem.c
+         * driAgeTextures -> driTexturesGone(heap, 0, size, 0)), which the
+         * AGP heap keeps until the card heap is full. */
+        for(const driTextureObject *t=h->texture_objects.next;t!=&h->texture_objects;t=t->next)
+            if(!t->tObj && !t->reserved && t->memBlock) out->heap[i].placeholder+=t->memBlock->size;
+        out->heap[i].used-=out->heap[i].placeholder;
+    }
+}
 static int share(void *a,void *b) {
     struct savage_loader_context *d=a,*s=b;
     struct gl_context *dst=((savageContextPtr)d->context.driverPrivate)->glCtx;
@@ -268,21 +394,32 @@ static int share(void *a,void *b) {
     return _mesa_share_state(dst,src);
 }
 extern int cm_savage_wire_control(void *,cm_exchange,unsigned,void *,size_t);
-/* q3vid: the device was reopened on the program's next lease
- * (sdk/mesa/device.c cm_device_follow). The new kernel DRM numbers its
- * events from its own counter: savageSwapBuffers would wait for the last
- * swap event of the old device (savageWaitEvent: count beyond the issued
- * ones, EINVAL, exit(1)), so it starts again from "no swap pending", as
- * after savageCreateContext. The engine's register state belongs to the new
- * client: the next LOCK_HARDWARE is contended and re-emits all of it
- * (savageGetLock, ctxOwner != me). */
+/* q3vid: the device is admitted again (sdk/mesa/device.c): resumed on the
+ * client it kept after a paused lease, or reopened on a new client
+ * (cm_device_follow, after reopened below). Another user may have driven
+ * the engine meanwhile: the next LOCK_HARDWARE is contended and re-emits all
+ * of the register state (savageGetLock, ctxOwner != me). */
 static void rebound(void *device) {
     for(unsigned i=0;i<16;i++) {
         struct savage_loader_context *c=slots[i];
         if(!c || c->display.opaque!=device || c->display.read_only) continue;
         c->cost.error=0;
-        if(c->context_live) ((savageContextPtr)c->context.driverPrivate)->lastSwap=0;
         c->area->driver.ctxOwner=0; c->area->common.lock.lock=0;
+    }
+}
+/* fx-chromefin part 16 (review r7 finding 1): reopened on a new kernel
+ * client (cm_device_follow). The new kernel DRM numbers its events from its
+ * own counter (s3savage/mesa_drm.c event_counter, per client):
+ * savageSwapBuffers would wait for the last swap event of the old client
+ * (savageWaitEvent: count beyond the issued ones, EINVAL, exit(1)), so it
+ * starts again from "no swap pending", as after savageCreateContext. On a
+ * resume of the same client that event stays valid and the swap throttle
+ * (savageioctl.c savageSwapBuffers) keeps it. */
+static void reopened(void *device) {
+    for(unsigned i=0;i<16;i++) {
+        struct savage_loader_context *c=slots[i];
+        if(!c || c->display.opaque!=device || c->display.read_only || !c->context_live) continue;
+        ((savageContextPtr)c->context.driverPrivate)->lastSwap=0;
     }
 }
 /* fx-d3dsav round 2: lease_gamma=1. xf86-video-savage 2.3.9 enables the
@@ -298,4 +435,6 @@ static void rebound(void *device) {
  * one EXA copy per box, fx-glwindow), the DRI1 savage_dispatch_swap of
  * Linux drivers/gpu/drm/savage/savage_state.c; no other family's kernel
  * driver has a present_window. */
-const struct cm_driver cm_savage_driver={1,create,destroy,make_current,swap,finish,cost,cm_savage_wire_control,share,262144,rebound,1,1};
+const struct cm_driver cm_savage_driver={1,create,destroy,make_current,swap,finish,cost,cm_savage_wire_control,share,262144,rebound,1,1,
+    .texture_stats=texture_stats,
+    .reopened=reopened /* fx-chromefin part 16 */};

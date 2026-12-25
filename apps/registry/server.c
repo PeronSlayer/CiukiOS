@@ -33,7 +33,9 @@ int rb_server_init(struct rb_server *s,const struct rb_storage *storage,struct w
     if(!s||!account)return -EINVAL;memset(s,0,sizeof(*s));struct rb_authority a;
     int e=rb_kernel_init(&s->kernel,&a);if(e)return e;s->kernel.account=account;s->kernel.context=context;
     for(unsigned i=0;i<RB_LINK_MAX;i++)s->clients[i].fd=-1;
-    return rb_init(&s->broker,&a,storage,win32);
+    e=rb_init(&s->broker,&a,storage,win32);
+    if(!e) { rb_kernel_ndp_init(&s->kernel,&s->driver_store);s->broker.ndp=&s->driver_store; }
+    return e;
 }
 static int answer(struct rb_server *s,struct rb_client *c,int status,const uint8_t *body,size_t n)
 {
@@ -49,7 +51,11 @@ static int answer(struct rb_server *s,struct rb_client *c,int status,const uint8
         rb_put32(p+36,(uint32_t)take);rb_put32(p+48,(uint32_t)status);rb_put32(p+52,(uint32_t)n);rb_put32(p+56,(uint32_t)at);
         if(n>=32&&c->op<RB_WIN32)rb_put64(p+40,rb_get64(body+16));
         if(take)memcpy(p+64,body+at,take);m.length=(uint32_t)(64+take);
-        int e=acct_sys_channel_send(c->fd,&m);if(e)return e;at+=take;
+        int e=acct_sys_channel_send(c->fd,&m);
+        if(e){   /* fx-upd12xfails round 2: the link failed under the send (EPIPE once the
+                  * client's end closed; SIGPIPE is ignored, main.c); the caller closes it */
+            fprintf(stderr,"[registry] reply-failed op=%u endpoint=%u pid=%u error=%d\n",c->op,c->endpoint,c->pid,-e);return e;}
+        at+=take;
     }while(at<n);return 0;
 }
 /* fx-q3ping: a request that held the service for 100 ms or more names what

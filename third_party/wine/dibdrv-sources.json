@@ -51,13 +51,13 @@
     },
     "primitives.c": {
       "patched": true,
-      "sha256": "a472a96dfc7bc0dad61002f266bc61be3c6675c6a488e63a4f9943da1cdda93d",
+      "sha256": "e1fbb9a9bfc1ddb911fd3a4ef75495254e1ace89c0cab8db3f6c0e4a82153734",
       "upstream": "dlls/win32u/dibdrv/primitives.c",
       "upstream_sha256": "68528dac692d2aeccde99cc364dcd886a0334305b4c0c251e4963dfb244e650b"
     }
   },
   "patch": "third_party/wine/dibdrv/0001-dibdrv-ciukios.patch",
-  "patch_sha256": "9cd97011645f461233b38531e6fb99966e3e170d0f1da105f693030320de8966",
+  "patch_sha256": "20b87549e3e46fc3b942ffbad75cf95ea9e2b41a946540b6a5bc8fd6bd851628",
   "release": "10.0",
   "schema": 1
 }

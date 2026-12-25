@@ -1,6 +1,6 @@
 # fx-instpaint: installer painting
 
-Directive: `docs/directives/fx-instpaint.md`. Research and implementation started
+Directive: `docs/directives/fx-instpaint.md` (in git history). Research and implementation started
 2026-11-13. Host evidence only; the lead owns image and hardware validation.
 
 ## Sources and decision

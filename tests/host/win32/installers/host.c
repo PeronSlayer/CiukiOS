@@ -154,6 +154,51 @@ BOOL W32API CloseHandle(HANDLE h){
 }
 BOOL W32API ReadFile(HANDLE h,void *p,DWORD n,DWORD *done,OVERLAPPED *ov){(void)ov;ssize_t r=read((int)(intptr_t)h-16,p,n);*done=r<0?0:(DWORD)r;return r>=0?1:fail();}
 BOOL W32API WriteFile(HANDLE h,const void *p,DWORD n,DWORD *done,OVERLAPPED *ov){host_file_model_us+=500+(n+511)/512;(void)ov;if(host_full){*done=0;error=112;return 0;}ssize_t r=write((int)(intptr_t)h-16,p,n);*done=r<0?0:(DWORD)r;return r>=0?1:fail();}
+/* fx-openwith round 2: what the shell reads to decide between long and short names (KB Q142275). The host files are
+ * real, so the program's header is real: GetBinaryTypeA is kernel32's (sdk/win32/kernel32/paths.c) over them. The FAT
+ * alias model: a name that is already 8.3 (letters, digits, '_') is its own alias in upper case, any other name its
+ * first six letters/digits, "~1" and the first three of its extension. host_short_names=0: a volume without aliases. */
+int host_short_names=1;
+DWORD W32API SetFilePointer(HANDLE h,LONG distance,LONG *high,DWORD method){
+  (void)high;off_t r=lseek((int)(intptr_t)h-16,distance,method==0?SEEK_SET:method==1?SEEK_CUR:SEEK_END);
+  if(r<0){fail();return ~0u;}return (DWORD)r;
+}
+BOOL W32API GetBinaryTypeA(const char *name,DWORD *type){
+  HANDLE h=CreateFileA(name,0x80000000u,3,0,3,0,0);if(h==K32_INVALID)return 0;
+  uint8_t mz[64],header[64];DWORD got=0,more=0,kind=~0u;
+  BOOL ok=ReadFile(h,mz,sizeof(mz),&got,0);
+  if(ok && got>=2 && mz[0]=='M' && mz[1]=='Z'){
+    kind=1;DWORD at=got>=64?(DWORD)mz[60]|(DWORD)mz[61]<<8|(DWORD)mz[62]<<16|(DWORD)mz[63]<<24:0;
+    if(at>=64 && SetFilePointer(h,(LONG)at,0,0)==at && ReadFile(h,header,sizeof(header),&more,0) && more>=4){
+      if(!memcmp(header,"PE\0\0",4))kind=0;
+      else if(header[0]=='N' && header[1]=='E')kind=more>0x36 && header[0x36]==1?5:2;
+    }
+  }
+  CloseHandle(h);if(kind==~0u){error=193;return 0;}*type=kind;return 1;
+}
+static void host_alias(const char *name,char out[13]){
+  const char *dot=strrchr(name,'.');size_t length=dot && dot!=name?(size_t)(dot-name):strlen(name);
+  char base[64],ext[4];unsigned b=0,e=0;
+  for(size_t i=0;i<length && b<63;i++)if((name[i]>='a'&&name[i]<='z')||(name[i]>='A'&&name[i]<='Z')||(name[i]>='0'&&name[i]<='9')||name[i]=='_')base[b++]=(char)((name[i]>='a'&&name[i]<='z')?name[i]-32:name[i]);
+  if(dot && dot!=name)for(const char *q=dot+1;*q && e<3;q++)if((*q>='a'&&*q<='z')||(*q>='A'&&*q<='Z')||(*q>='0'&&*q<='9'))ext[e++]=(char)((*q>='a'&&*q<='z')?*q-32:*q);
+  int plain=b==length && b<=8 && (!dot || (strlen(dot+1)==e && e<=3));
+  if(!plain){if(b>6)b=6;memcpy(base+b,"~1",2);b+=2;}
+  base[b]=0;ext[e]=0;snprintf(out,13,"%s%s%s",base,e?".":"",ext);
+}
+DWORD W32API GetShortPathNameA(const char *w,char *out,DWORD cap){
+  char p[1400];struct stat st;
+  if(!host_short_names || !path(w,p) || stat(p,&st)){if(!host_short_names)error=50;else fail();return 0;}
+  char result[300];size_t at=snprintf(result,sizeof(result),"%.3s",w);char name[260];const char *q=w+3;
+  while(*q){
+    size_t n=strcspn(q,"\\/");if(n>=sizeof(name))return 0;memcpy(name,q,n);name[n]=0;
+    if(n){char alias[13];host_alias(name,alias);if(at>3)result[at++]='\\';at+=(size_t)snprintf(result+at,sizeof(result)-at,"%s",alias);}
+    q+=n;if(*q)q++;
+  }
+  if(at>=cap)return (DWORD)at+1;memcpy(out,result,at+1);return (DWORD)at;
+}
+DWORD W32API SearchPathA(const char *dir,const char *name,const char *ext,DWORD cap,char *out,char **part){
+  (void)dir;(void)name;(void)ext;(void)cap;(void)out;(void)part;error=2;return 0;
+}
 /* File transport for the production LZ32 provider used by VerInstallFile. */
 int32_t W32API _lopen(const char *name,int32_t flags){
   HANDLE h=CreateFileA(name,flags&3?0xc0000000u:0x80000000u,3,0,3,0,0);
@@ -365,6 +410,7 @@ void host_registry_reboot(void){host_finish();static struct wr_io io;wr_posix_io
 char *W32API GetEnvironmentStringsA(void){static const char env[]="PATH=C:\\WINDOWS;C:\\WINDOWS\\SYSTEM\0KEEP=unchanged\0\0";char *p=malloc(sizeof(env));assert(p);memcpy(p,env,sizeof(env));return p;}
 BOOL W32API FreeEnvironmentStringsA(char *p){free(p);return 1;}
 void host_sparse(const char *w,uint64_t size){char p[1400];assert(path(w,p));int fd=open(p,O_WRONLY|O_CREAT|O_TRUNC,0600);assert(fd>=0);assert(!ftruncate(fd,(off_t)size));assert(!close(fd));}
+void host_put_bytes(const char *w,const void *s,size_t n){char p[1400];assert(path(w,p));FILE *f=fopen(p,"wb");assert(f);assert(fwrite(s,1,n,f)==n);assert(!fclose(f));}
 void host_put(const char *w,const char *s){char p[1400];assert(path(w,p));FILE *f=fopen(p,"wb");assert(f);assert(fwrite(s,1,strlen(s),f)==strlen(s));assert(!fclose(f));}
 
 /* sec-user-05: a profile session's DOS-spelled USERPROFILE (Win32 startup

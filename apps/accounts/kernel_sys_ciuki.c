@@ -16,6 +16,17 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include "../../sdk/private/ndis_store.h"
+
+int acct_sys_driver_store(struct nds_request *r,const void *manifest,const void *sources,const char *root,void *out)
+{
+    if(!r) return -EINVAL;
+    r->manifest=manifest?CU_PTR(manifest):0;r->sources=sources?CU_PTR(sources):0;
+    r->root=root?CU_PTR(root):0;r->buffer=out?CU_PTR(out):0;
+    uint32_t result=CU_CALL(RECOVERY,CIUKI_RECOVERY_DRIVER_PACK,CU_PTR(r),sizeof(*r),0,0,0);
+    r->manifest=r->sources=r->root=r->buffer=0;
+    int e=ciuki_error(result);return e?-e:0;
+}
 
 int acct_sys_security(struct ciuki_security_args *a, const void *input, uint32_t input_bytes,
                       void *output, uint32_t output_bytes)
@@ -137,6 +148,29 @@ int acct_sys_network_logon(uint32_t uid,uint64_t attempt,const char *name,const 
     }
     if(!e && ciuki_devctl(fd,NET_LOGON_CONTROL,&q,sizeof(q)))e=-errno;
     if(!e && !cancel && (q.flags&CIUKI_NETWORK_LOGON_REQUIRE) && q.state!=CIUKI_NETWORK_LOGON_VALIDATED)e=-ENETUNREACH;
+    volatile unsigned char *p=(void *)&q;for(size_t i=0;i<sizeof(q);i++)p[i]=0;
+    close(fd);return e;
+}
+/* fx-pointprint c23: the key of the user's password list into the kernel's per-session key store (CIUKI_NETWORK_LOGON_KEY): same record as the PREPARE of
+ * this attempt, ACCOUNT only, before the session exists. */
+int acct_sys_network_key(uint32_t uid,uint64_t attempt,const uint8_t key[32])
+{
+    int fd=open("/dev/net",O_RDONLY);if(fd<0)return -errno;
+    struct ciuki_network_logon q={.version=1,.size=sizeof(q),.uid=uid,.attempt_lo=(uint32_t)attempt,.attempt_hi=(uint32_t)(attempt>>32),
+        .operation=CIUKI_NETWORK_LOGON_KEY,.length=CIUKI_NETWORK_LOGON_KEY_BYTES};
+    memcpy(q.data,key,CIUKI_NETWORK_LOGON_KEY_BYTES);
+    int e=ciuki_devctl(fd,NET_LOGON_CONTROL,&q,sizeof(q)) ? -errno : 0;
+    volatile unsigned char *p=(void *)&q;for(size_t i=0;i<sizeof(q);i++)p[i]=0;
+    close(fd);return e;
+}
+/* fx-pointprint c24/c25: re-seal the user's stored password list around their own password change (CIUKI_NETWORK_LOGON_REKEY): ACCOUNT only, session 0, the
+ * key of the old password in data[0..31] and of the new one in data[32..63]; phase is CIUKI_NETWORK_REKEY_PREPARE, _COMMIT or _ABANDON (the journalled re-key). */
+int acct_sys_network_rekey(uint32_t uid,unsigned phase,const uint8_t old_key[32],const uint8_t new_key[32])
+{
+    int fd=open("/dev/net",O_RDONLY);if(fd<0)return -errno;
+    struct ciuki_network_logon q={.version=1,.size=sizeof(q),.uid=uid,.operation=CIUKI_NETWORK_LOGON_REKEY,.flags=phase,.length=2*CIUKI_NETWORK_LOGON_KEY_BYTES};
+    memcpy(q.data,old_key,CIUKI_NETWORK_LOGON_KEY_BYTES);memcpy(q.data+CIUKI_NETWORK_LOGON_KEY_BYTES,new_key,CIUKI_NETWORK_LOGON_KEY_BYTES);
+    int e=ciuki_devctl(fd,NET_LOGON_CONTROL,&q,sizeof(q)) ? -errno : 0;
     volatile unsigned char *p=(void *)&q;for(size_t i=0;i<sizeof(q);i++)p[i]=0;
     close(fd);return e;
 }

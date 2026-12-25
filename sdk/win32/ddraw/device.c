@@ -4,6 +4,26 @@
 #include <ciuki/abi.h>
 #include <w32/shims.h>
 static struct dd_device *exclusive;
+/* API attribution, once per call, never in the presentation loop. */
+static void mode_call(struct dd_device *d,const char *api,DWORD w,DWORD h,DWORD bpp,
+                      DWORD flags,DWORD refresh,uintptr_t caller,uintptr_t window) {
+  const struct w32_services *s=w32_get_services();
+  if (!s || !s->diagnostic) return;
+  char line[240],*p=line;
+  const char *names[]={"[ddraw] display-call api=", " hwnd=", " width=", " height=", " bpp=",
+                       " flags=", " refresh=", " coop=", " caller="};
+  DWORD values[]={(DWORD)window,w,h,bpp,flags,refresh,d->coop,(DWORD)caller};
+  for (unsigned i=0;i<9;i++) {
+    for (const char *q=names[i];*q && p<line+sizeof(line)-1;q++) *p++=*q;
+    if (!i) { for (const char *q=api;*q && p<line+sizeof(line)-1;q++) *p++=*q; }
+    else {
+      char digits[10];unsigned n=0;DWORD v=values[i-1];
+      do {digits[n++]=(char)('0'+v%10);v/=10;} while(v);
+      while(n && p<line+sizeof(line)-1) *p++=digits[--n];
+    }
+  }
+  *p=0;s->diagnostic(s->opaque,"info","ddraw.dll",line);
+}
 static DDRESULT dd_com_board_initialize(struct dd_device *, const DDGUID *);
 /* fx-hlplay round 5: the 16-bit layout a lease of WxH gets. The ranks are
  * those of present_abi.h ciuki_present_choose_mode, the chooser the desktop
@@ -169,7 +189,11 @@ static DDRESULT API enum_modes(DD *c, DWORD flags, const DDDESC *filter,
     return DDERR_INVALIDPARAMS;
   /* Every detected size is also available through the composed presenter
    * at each supported guest depth. Include the running desktop explicitly. */
-  struct dd_mode modes[3*(DD_DISPLAY_MAX_MODES+9)];
+  /* fx-followups8: the mode list (about 6 KiB) is heap memory, not a local: ciuki-cc's 4 KiB frame limit. It
+   * stays per call because the callback may enumerate again (a nested EnumDisplayModes). */
+  struct dd_mode *modes = dd_alloc(3*(DD_DISPLAY_MAX_MODES+9) * sizeof(*modes));
+  if (!modes)
+    return DDERR_OUTOFMEMORY;
   DWORD count = 0;
   const DWORD sizes[][2] = {{320, 200}, {320, 240}, {400, 300}, {512, 384},
                             {640, 400}, {640, 480}, {800, 600}, {1024, 768}};
@@ -210,6 +234,7 @@ static DDRESULT API enum_modes(DD *c, DWORD flags, const DDDESC *filter,
       break;
     }
   }
+  dd_free(modes);
   if (dd_backend == &dd_native_backend)
     dd_native_record_modes(c->generation, flags,
                            filter && (filter->flags & DDSD_WIDTH) ? filter->width : 0,
@@ -431,6 +456,7 @@ static DDRESULT API restore_mode(DD *c) {
   GUARD;
   DEVICE_READY(c);
   struct dd_device *d = c->owner;
+  mode_call(d,"RestoreDisplayMode",0,0,0,0,0,(uintptr_t)__builtin_return_address(0),d->hwnd);
   if (!(d->coop & DDSCL_EXCLUSIVE))
     return DDERR_NOEXCLUSIVEMODE;
   if (dd_backend->release)
@@ -445,6 +471,7 @@ static DDRESULT API set_cooperative(DD *c, uintptr_t hwnd, DWORD flags) {
   GUARD;
   DEVICE_READY(c);
   struct dd_device *d = c->owner;
+  mode_call(d,"SetCooperativeLevel",0,0,0,flags,0,(uintptr_t)__builtin_return_address(0),hwnd);
   const DWORD allowed = DDSCL_FULLSCREEN | DDSCL_EXCLUSIVE | DDSCL_NORMAL |
                         DDSCL_ALLOWREBOOT | DDSCL_NOWINDOWCHANGES |
                         DDSCL_ALLOWMODEX | DDSCL_FPUSETUP | DDSCL_FPUPRESERVE;
@@ -453,10 +480,16 @@ static DDRESULT API set_cooperative(DD *c, uintptr_t hwnd, DWORD flags) {
   BOOL normal = !!(flags & DDSCL_NORMAL),
        full = (flags & (DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN)) ==
               (DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN);
-  if (normal == full || (!normal && !full) ||
-      ((flags & DDSCL_EXCLUSIVE) && !full) ||
-      ((flags & DDSCL_FULLSCREEN) && !full))
+  /* fx-d3dbeta: a level is DDSCL_NORMAL or DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN.
+   * DDSCL_NORMAL | DDSCL_FULLSCREEN "behaves the same as just DDSCL_NORMAL"
+   * (Wine 9 dlls/ddraw/tests/ddraw1.c 3494-3498 and ddraw2/4/7, which pass on
+   * Windows; ddraw.c ddraw_set_cooperative_level takes its non-exclusive
+   * branch); DDSCL_EXCLUSIVE needs DDSCL_FULLSCREEN, and DDSCL_FULLSCREEN
+   * alone is no level. */
+  if (normal == full || ((flags & DDSCL_EXCLUSIVE) && !full))
     return DDERR_INVALIDPARAMS;
+  if (!full)
+    flags &= ~(DWORD)DDSCL_FULLSCREEN;
   if (full && !hwnd)
     return DDERR_INVALIDPARAMS;
   /* USER's CLOSED already revoked the real lease. A surviving DirectDraw
@@ -470,10 +503,24 @@ static DDRESULT API set_cooperative(DD *c, uintptr_t hwnd, DWORD flags) {
   if (full && exclusive && exclusive != d)
     return DDERR_EXCLUSIVEMODEALREADYSET;
   if (full && dd_backend == &dd_native_backend) {
-    DDRESULT error = dd_native_exclusive_window(hwnd, !(flags & DDSCL_NOWINDOWCHANGES));
+    /* fx-ddrawtop round 4 (review F4): a title under the ddraw-windowed
+     * shim runs in a desktop window, so DirectDraw leaves its band alone
+     * (no WS_EX_TOPMOST, no restore timer); the activation policy stays. */
+    DDRESULT error = dd_native_exclusive_window(hwnd, !(flags & DDSCL_NOWINDOWCHANGES), !d->windowed_shim);
     if (error) return error;
+    /* fx-ddrawtop: the exclusive level moved to another window; the old one
+     * keeps its band, its restore timer ends (Wine 10.0 wined3d
+     * wined3d_swapchain_state_restore_from_fullscreen). */
+    if ((d->coop & DDSCL_EXCLUSIVE) && d->hwnd && d->hwnd != hwnd)
+      dd_native_exclusive_end(d->hwnd, 0, 0);
   }
   if (normal && (d->coop & DDSCL_EXCLUSIVE)) {
+    /* fx-ddrawtop: DDSCL_NORMAL from exclusive takes the window of this
+     * call out of the topmost band unless this call says NOWINDOWCHANGES,
+     * before the mode is restored (Wine 10.0 ddraw.c
+     * ddraw_set_cooperative_level; native.c dd_native_exclusive_end). */
+    if (dd_backend == &dd_native_backend)
+      dd_native_exclusive_end(d->hwnd, hwnd, !(flags & DDSCL_NOWINDOWCHANGES) && !d->windowed_shim);
     if (dd_backend->release)
       dd_backend->release(d->hwnd);
     dd_lose(d);
@@ -494,17 +541,32 @@ static DDRESULT API set_mode(DD *c, DWORD w, DWORD h, DWORD bpp, DWORD refresh,
   GUARD;
   DEVICE_READY(c);
   struct dd_device *d = c->owner;
+  mode_call(d,"SetDisplayMode",w,h,bpp,flags,refresh,(uintptr_t)__builtin_return_address(0),d->hwnd);
   if (!(d->coop & DDSCL_EXCLUSIVE))
     return DDERR_NOEXCLUSIVEMODE;
   if (flags || (refresh && refresh != 60) || !mode_supported(d, w, h, bpp))
     return DDERR_INVALIDMODE;
   struct dd_lease lease = {0};
-  DDRESULT result =
+  /* fx-hlreturn: a window the exclusive level left hidden takes the screen
+   * with this mode (native.c dd_native_exclusive_show). */
+  /* fx-hlreturn round 7 (review r6, finding 3): every return after the show
+   * ends what it holds off the desktop (native.c dd_native_exclusive_shown),
+   * for the window it showed, even when a handler moved the level meanwhile. */
+  uintptr_t shown = d->hwnd;
+  DDRESULT result = dd_backend == &dd_native_backend
+                        ? dd_native_exclusive_show(shown, !d->windowed_shim) : 0;
+  if (result) {
+    dd_native_exclusive_shown(shown);
+    return result;
+  }
+  result =
       d->windowed_shim    ? (dd_backend == &dd_native_backend
                                  ? dd_native_window_mode(d->hwnd, w, h)
                                  : 0)
       : dd_backend->lease ? dd_backend->lease(d->hwnd, w, h, bpp, &lease)
                           : DDERR_UNSUPPORTED;
+  if (dd_backend == &dd_native_backend)
+    dd_native_exclusive_shown(shown);
   if (result) {
     /* USER may have revoked the previous tuple before a replacement failed.
      * Reconcile it before the caller can lock or present an old primary. */
@@ -606,8 +668,16 @@ static DDRESULT API identifier(DD *c, void *out, DWORD flags) {
   if (!out || (flags & ~1u))
     return DDERR_INVALIDPARAMS;
   DDIDENT2 id = {0};
+  DWORD adapter[4] = {0};
   w32_copy(id.old.driver, "ciukiddraw", 11);
-  w32_copy(id.old.description, "CiukiOS DirectDraw", 18);
+  /* fx-d3d89 round 2: the display adapter's PCI identity and description,
+   * as Windows 9x reports the display driver's (and as WineD3D's adapter
+   * does after the Direct3D hand-over, glcaps.c dd_gl_adapter). */
+  if (dd_gl_adapter(adapter, id.old.description, sizeof(id.old.description))) {
+    id.old.vendor = adapter[0];
+    id.old.device = adapter[1];
+  } else
+    w32_copy(id.old.description, "CiukiOS DirectDraw", 18);
   id.old.version = 0x0007000000000000ull;
   id.old.guid = dd_iids[3];
   w32_copy(out, &id, c->generation == 7 ? sizeof(id) : sizeof(id.old));

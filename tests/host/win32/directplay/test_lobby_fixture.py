@@ -40,9 +40,10 @@ class LobbyFixture(unittest.TestCase):
         self.assertEqual(acceptance.validate_case(case, ROOT), acceptance.KIND)
         waits = {s['name']: s['wait'] for s in case['steps'] if 'wait' in s}
         self.assertIn('(?P<lobby_parent>', waits['parent-start'])
-        self.assertIn('(?P<lobby_child>', waits['child-pass'])
+        self.assertIn('(?P<lobby_child>', waits['child-start'])
         for role in ('parent', 'child'):
             self.assertIn('pid=<<lobby_' + role + '>> code=00000000 reason=normal ', waits[role + '-exit'])
-        self.assertIn('<<lobby_parent>>', waits['parent-pass'])
+            # [user N] carries the kernel thread id (syscall.c), never the Win32 pid.
+            self.assertTrue(waits[role + '-pass'].startswith('^\\[user \\d+\\] PASS Lobby channel ' + role))
         self.assertTrue(any('FAIL lobby' in p for p in case['forbid']))
         self.assertIn('lobby_fixture.build(fixture_source,out)', (ROOT / 'scripts/win32/builtins.py').read_text())

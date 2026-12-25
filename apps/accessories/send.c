@@ -12,12 +12,14 @@
 
 #define SEND_LAUNCH_SERIAL 0x53454e44u   /* "SEND": the request's token in the desktop's answer */
 
-/* An absolute path without control characters, quotes or "." and ".." components: what the desktop accepts. */
+/* An absolute path without control characters, quotes or "." and ".." components: what the desktop accepts.
+ * fx-f9update round 2 (review r1 finding 1): no backslash or colon either, so no component is split or respelled
+ * as a Windows path later (the same rule as client.c desk_mail_attach_argument). */
 static int send_path_ok(const char *p)
 {
     size_t n = p ? strlen(p) : 0;
     if (!n || n > ACC_SEND_PATH_MAX || p[0] != '/') return 0;
-    for (size_t i = 0; i < n; i++) if ((unsigned char)p[i] < 32 || p[i] == 127 || p[i] == '"') return 0;
+    for (size_t i = 0; i < n; i++) if ((unsigned char)p[i] < 32 || p[i] == 127 || p[i] == '"' || p[i] == '\\' || p[i] == ':') return 0;
     for (const char *c = p + 1;;) {                                        /* components: none empty, none "." or ".." */
         const char *e = strchr(c, '/'); size_t len = e ? (size_t)(e - c) : strlen(c);
         if (!len || (len == 1 && c[0] == '.') || (len == 2 && c[0] == '.' && c[1] == '.')) return 0;

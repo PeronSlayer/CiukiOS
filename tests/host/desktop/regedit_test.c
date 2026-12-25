@@ -9,6 +9,7 @@
 #include <stdarg.h>
 #include <sys/stat.h>
 #include "../../../apps/regedit/regedit.h"
+#include "../../../apps/regedit/windows.h"
 #include <ciuki/devices.h>
 #include "acc_test.h"
 #include "device_fixture.h"
@@ -318,6 +319,15 @@ int main(int argc, char **argv)
     for(unsigned i=0;i<2000 && a->startup;i++) { re_startup_poll(a);if(a->startup)nanosleep(&(struct timespec){.tv_nsec=1000000},NULL); }
     assert(!a->startup && a->count>=5 && a->roots[0] && device_calls>calls);du_render(u);re_destroy(a);
     memset(a,0,sizeof(*a));du_init(u,pixels,RE_WIDTH,RE_HEIGHT);assert(!re_attach_lazy(a,u,argv[1]));du_render(u);re_startup_poll(a);re_destroy(a); /* close during load */
+    du_release(u);du_init(u,pixels,RE_WIDTH,RE_HEIGHT);
+    struct re_windows *windows=re_windows_attach(u);assert(windows);
+    struct du_widget *hives=du_get(u,203);assert(hives&&hives->count==6);
+    assert(!strcmp(hives->items[0].text[0],"HKEY_CLASSES_ROOT")&&
+        !strcmp(hives->items[1].text[0],"HKEY_CURRENT_USER"));
+    du_render(u);re_windows_destroy(windows);du_release(u);
+    char *windows_argv[]={"regedit","--windows"};struct re_cmd windows_command;
+    assert(!re_cmd_parse(2,windows_argv,&windows_command)&&windows_command.windows_mode&&windows_command.action==RE_CMD_GUI);
+    puts("PASS Windows Registry Editor view: Windows hive roots, native GUI mode dispatch and toolkit render");
     cmdline_tests(argv[1]);
     box_tests(argv[1]);
     free(file); free(pixels); free(u); free(a);

@@ -69,8 +69,21 @@ static unsigned gate_progress, gate_victims, gate_restored, gate_interactions;
 static unsigned poll_handle_records;
 
 static struct resource desktop_resource = { .generation = 1, .state = RS_ACTIVE };
+#ifdef CIUKI_SETUP_NATIVE_HOST
+extern bool isodevices_setup_live(void) __attribute__((weak));
+extern bool iso_topology_read(struct input_event *) __attribute__((weak));
+extern void iso_topology_ps2(struct i8042_stats *) __attribute__((weak));
+extern void iso_topology_stats(struct input_stats *) __attribute__((weak));
+extern void iso_topology_devices(struct input_devices *) __attribute__((weak));
+static bool iso_live(void) {return isodevices_setup_live && isodevices_setup_live();}
+#endif
 static bool usb_ready;
-bool usb_input_ready(void) { return usb_ready; }
+bool usb_input_ready(void) {
+#ifdef CIUKI_SETUP_NATIVE_HOST
+    if(iso_live()) {struct input_devices d;iso_topology_devices(&d);return d.usb!=0;}
+#endif
+    return usb_ready;
+}
 static struct i8042_stats input_state = { .active = true, .generation = 1 };
 static struct input_stats input_status;
 static struct input_event input_events[CIUKI_INPUT_QUEUE_MAX];
@@ -181,10 +194,22 @@ int registry_activate(int handle, gen_t gen) { (void)handle; (void)gen; return 0
 int registry_quarantine(int handle, gen_t gen) { (void)handle; (void)gen; return 0; }
 void *vmm_map_framebuffer(uint32_t phys, uint32_t bytes) { (void)phys; (void)bytes; return 0; }
 #ifndef CIUKI_DESKTOP_REAL_INPUT
-void i8042_snapshot(struct i8042_stats *out) { *out = input_state; }
-void input_snapshot(struct input_stats *out) { *out = input_status; out->pending = input_count - input_at; }
+void i8042_snapshot(struct i8042_stats *out) {
+#ifdef CIUKI_SETUP_NATIVE_HOST
+    if(iso_live()) {iso_topology_ps2(out);return;}
+#endif
+    *out = input_state;
+}
+void input_snapshot(struct input_stats *out) {
+#ifdef CIUKI_SETUP_NATIVE_HOST
+    if(iso_live()) {iso_topology_stats(out);return;}
+#endif
+    *out = input_status; out->pending = input_count - input_at; }
 bool input_read(struct input_event *out)
 {
+#ifdef CIUKI_SETUP_NATIVE_HOST
+    if(iso_live())return iso_topology_read(out);
+#endif
     if (input_at == input_count) return false;
     *out = input_events[input_at++];
     return true;
@@ -198,6 +223,9 @@ int supervisor_spawn_standin(struct process *parent, struct process **out)
 #include "../../../src/kernel/drivers/video/batch.c"
 #include "../../../src/kernel/drivers/fbdev.c"
 #include "../display_driver_software_fixture.h"
+/* ASan retains fbdev's module hand-back table even in this software-only
+ * fixture. Binding and bound-owner lookup share its modeled adapter. */
+const struct display_driver *display_driver_bound(void) { return adapter_override; }
 #include "../../../src/kernel/proc/surface.c"
 #include "../../../src/kernel/proc/channel.c"
 #include "../../../src/kernel/proc/grants.c"
@@ -249,7 +277,8 @@ int vfs_flush_drive(struct vfs_table *t,unsigned drive)
 static int report_fixture_spawn(const char *path, const char *const argv[], const char *cwd,
                                 bool desktop, struct process **out)
 {
-    CHECK(libc_gate_calls == 1 && !libc_gate_error && !strcmp(path, "/Programs/libc_smoke"));
+    /* fx-isoclean places the controller payload with the other hidden tests. */
+    CHECK(libc_gate_calls == 1 && !libc_gate_error && !strcmp(path, "/System/tests/libc_smoke"));
     CHECK(argv && !strcmp(argv[0], "libc_smoke") && !argv[1] && !cwd && !desktop && out);
     libc_spawn_calls++; return -ENOENT;
 }
@@ -333,6 +362,11 @@ static void desktop_clean(struct process *p)
     struct desktop_ledger l; desktop_snapshot(&l);
     CHECK(!l.descriptions && !l.surfaces && !l.pages && !l.channels && !l.messages && !l.grants);
 }
+static uint32_t *test_surface_slot(struct surface *s,unsigned index)
+{
+    uint32_t table=s->page_lists[index/(PAGE_SIZE/sizeof(uint32_t))];
+    return table ? &((uint32_t *)P2V(table))[index%(PAGE_SIZE/sizeof(uint32_t))] : NULL;
+}
 static void test_desktop_surfaces(void)
 {
     struct process *p;
@@ -340,11 +374,50 @@ static void test_desktop_surfaces(void)
     CHECK(surface_create(p, 0, 1, 1) == -EINVAL);
     CHECK(surface_create(p, 1, 2049, 1) == -EINVAL);
     CHECK(surface_create(p, 1, 1, 0) == -EINVAL);
+    int animation_fd=surface_create(p,1024,768,CIUKI_SURFACE_XRGB8888); CHECK(animation_fd>=0);
+    struct surface *animation=desktop_fd(p,animation_fd)->u.surface;
+    CHECK(animation->info.allocation_bytes==3u*1024*1024);
+    uint32_t animation_map=(uint32_t)surface_map(p,animation_fd,PROT_READ|PROT_WRITE);
+    CHECK(animation_map<(uint32_t)-CIUKI_SYSCALL_ERROR_MAX);
+    unsigned untouched=0;
+    for (unsigned i=0;i<768;i++) untouched+=!surface_page(animation,i);
+    printf("SURFACE create+map bytes=3145728 uncleared_pages=%u/768\n",untouched); fflush(stdout);
+    CHECK(untouched==768);
+    for (unsigned i=0;i<768;i++) {
+        CHECK(!surface_page(animation,i));
+        CHECK(*(uint8_t *)P2V(*test_surface_slot(animation,i)&~1u)==0xa5);
+    }
+    CHECK(!ua_munmap(p->memory,animation_map,animation->info.allocation_bytes));
+    CHECK(!desktop_close(p,animation_fd));
     int fd = surface_create(p, 65, 65, CIUKI_SURFACE_XRGB8888); CHECK(fd >= 0);
     struct ciuki_surface_info info;
     CHECK(!surface_info(p, fd, &info));
     CHECK(info.width == 65 && info.height == 65 && info.stride == 260 && info.allocation_bytes == 20480);
     struct surface *s = desktop_fd(p, fd)->u.surface;
+    /* fx-uiperf round 4: allocator poisons recycled frames with a5. Create
+     * and map leave them private and untouched; first reads/writes clear
+     * only the accessed page, including its padding. */
+    for (unsigned i=0;i<info.allocation_bytes/PAGE_SIZE;i++) {
+        uint32_t *slot=test_surface_slot(s,i);
+        CHECK(slot && (*slot&1u) && !surface_page(s,i));
+        CHECK(*(uint8_t *)P2V(*slot&~1u)==0xa5);
+    }
+    uint32_t lazy=(uint32_t)surface_map(p,fd,PROT_READ|PROT_WRITE);
+    CHECK(lazy<(uint32_t)-CIUKI_SYSCALL_ERROR_MAX);
+    CHECK(!surface_page(s,0));
+    uint8_t first_read=0xff;
+    CHECK(!ua_read(p->memory,&first_read,lazy+3*PAGE_SIZE+100,1) && !first_read);
+    CHECK(surface_page(s,3) && !surface_page(s,0) && !surface_page(s,2));
+    uint8_t mark=0x63;
+    g_current->preempt_holds++;
+    CHECK(!ua_write(p->memory,lazy+PAGE_SIZE+17,&mark,1));
+    g_current->preempt_holds--;
+    CHECK(surface_page(s,1) && !surface_page(s,0) && !surface_page(s,2));
+    uint8_t check_page[PAGE_SIZE]; CHECK(!surface_read(s,PAGE_SIZE,check_page,PAGE_SIZE));
+    for (unsigned i=0;i<PAGE_SIZE;i++) CHECK(check_page[i]==(i==17 ? mark : 0));
+    mark=0; CHECK(!surface_write(s,PAGE_SIZE+17,&mark,1));
+    CHECK(!ua_munmap(p->memory,lazy,info.allocation_bytes));
+    puts("PASS fx-uiperf round 4: surfaces reserve poisoned frames; map is lazy; first touch clears one page before use");
     uint8_t bytes[200];
     for (unsigned off = 0; off < info.allocation_bytes; off += sizeof(bytes)) {
         unsigned n = info.allocation_bytes - off;
@@ -426,8 +499,18 @@ static void test_desktop_surfaces(void)
                 CHECK(!ua_munmap(p->memory, (uint32_t)mapped, CIUKI_SURFACE_MAX));
             CHECK(pages_used == pages && heap_blocks == heap);
         }
-        CHECK((uint32_t)surface_map(p, fd, PROT_READ) < (uint32_t)-CIUKI_SYSCALL_ERROR_MAX);
-        CHECK(!desktop_close(p, fd)); /* death releases final mapping */
+        uint32_t mapped=(uint32_t)surface_map(p,fd,PROT_READ);
+        CHECK(mapped<(uint32_t)-CIUKI_SYSCALL_ERROR_MAX);
+        /* An untouched page table beyond the TLS table must remain ready
+         * after a partial unmap. First read cannot need an allocation or
+         * sleep, even when the allocator refuses every new request. */
+        uint32_t hole=((mapped>>22)+1)<<22;
+        CHECK(hole+2*PAGE_SIZE<mapped+CIUKI_SURFACE_MAX);
+        CHECK(!ua_munmap(p->memory,hole,PAGE_SIZE));
+        uint8_t zero=0xff; g_current->preempt_holds++; alloc_fail=0;
+        CHECK(!ua_read(p->memory,&zero,hole+PAGE_SIZE,1) && !zero);
+        alloc_fail=-1; g_current->preempt_holds--;
+        CHECK(!desktop_close(p, fd)); /* death releases both remaining mappings */
     }
     desktop_clean(p);
     puts("desktop geometry, zero-fill, description rights and allocation rollback: PASS");
@@ -636,6 +719,8 @@ static void test_desktop_waits(void)
         CHECK(p->memory->pins == pins && !t->cleanup && !t->operation);
         t->interrupted = false;
         int32_t grants[2]; CHECK(!grants_install(p, grants));
+        /* Explicit blocking mode: direct GUI grants default to nonblocking. */
+        CHECK(!desktop_fcntl(p, grants[1], F_SETFL, 0));
         input_state.active=false; input_state.quarantined=true; usb_ready=false;
         input_count=input_at=0;
         on_schedule = desktop_interrupt_wait;
@@ -1058,7 +1143,7 @@ static void test_desktop_present(void)
     int fd = surface_create(p, 7, 5, 1); CHECK(fd >= 0);
     struct surface *s = desktop_fd(p, fd)->u.surface;
     uint32_t pixels[35]; for (unsigned i = 0; i < 35; i++) pixels[i] = 0xa5000000u | (i * 71111u);
-    memcpy(P2V(surface_page(s, 0)), pixels, sizeof(pixels));
+    CHECK(!surface_write(s,0,pixels,sizeof(pixels)));
     uint8_t target[9*8*4+32], expected[sizeof(target)];
     for (unsigned bytes = 3; bytes <= 4; bytes++) {
         device = (struct fb_device){ .present = true, .width = 9, .height = 8, .pitch = 9*bytes+1,
@@ -1182,7 +1267,7 @@ static void test_desktop_present(void)
         .green_size = 8, .green_pos = 8, .blue_size = 8, .blue_pos = 0, .handle = 0, .generation = 1 };
     for (unsigned i = 0; i < 4096; i++) {
         uint32_t value = 0xff000000u | (i*123);
-        memcpy((uint8_t *)P2V(surface_page(wide, i*4/PAGE_SIZE)) + i*4%PAGE_SIZE, &value, 4);
+        CHECK(!surface_write(wide,i*4,&value,4));
     }
     struct ciuki_rect whole = { 0, 0, 0, 0, 2048, 2 };
     unsigned acknowledged = display_frames;
@@ -1224,7 +1309,7 @@ static void test_desktop_present(void)
     struct surface *dos = desktop_fd(p, dos_fd)->u.surface;
     for (unsigned i = 0; i < 320u*200u; i++) {
         uint32_t value = 0xff000000u | (i*2654435761u >> 8);
-        memcpy((uint8_t *)P2V(surface_page(dos, i*4/PAGE_SIZE)) + i*4%PAGE_SIZE, &value, 4);
+        CHECK(!surface_write(dos,i*4,&value,4));
     }
     pitch = 1024*4; size = pitch*768;
     uint8_t *screen = malloc(size); CHECK(screen); memset(screen, 0x55, size);
@@ -1281,6 +1366,78 @@ static int setup_stdio(struct process *p)
     CHECK(!p->published && !p->setup_capability);
     return 0;
 }
+/* Setup's first turn is input, then paint. Use the actual grant, surface,
+ * fbdev and swdib paths with an empty queue, never a synthetic key wakeup. */
+enum first_present_case { FIRST_OK, FIRST_BAD_DISPLAY, FIRST_BAD_SURFACE, FIRST_FAULT,
+                          FIRST_DISPLAY_RIGHTS, FIRST_SURFACE_RIGHTS, FIRST_BUSY };
+static void test_direct_grant_frame(struct process *p, enum first_present_case which)
+{
+    int display = -1, input = -1;
+    for (unsigned i = 0; i < CIUKI_OPEN_MAX; i++) {
+        struct desktop_description *d = desktop_fd(p, (int32_t)i);
+        if (d && d->kind == DESKTOP_DISPLAY) display = (int)i;
+        if (d && d->kind == DESKTOP_INPUT) input = (int)i;
+    }
+    CHECK(display >= 0 && input >= 0 && console_owned);
+    /* Fails immediately on dc799d8ec, before its infinite empty read. */
+    CHECK(desktop_fcntl(p, input, F_GETFL, 0) == (O_RDONLY | O_NONBLOCK));
+    input_count = input_at = 0;
+    CHECK(grant_input_read(p, input, BUFFER, 1) == -EAGAIN);
+    uint32_t target[16], pixels[16];
+    for (unsigned i = 0; i < 16; i++) { target[i] = 0xabcdef; pixels[i] = 0x123400 + i; }
+    device = (struct fb_device){ .present = true, .width = 4, .height = 4, .pitch = 16,
+        .size = sizeof(target), .mapped = (uint8_t *)target, .bpp = 32,
+        .red_size = 8, .red_pos = 16, .green_size = 8, .green_pos = 8, .blue_size = 8,
+        .handle = 0, .generation = 1 };
+    initialized = true; kmutex_init(&presenter);
+    int fd = surface_create(p, 4, 4, CIUKI_SURFACE_XRGB8888); CHECK(fd >= 0);
+    CHECK(!surface_write(desktop_fd(p, fd)->u.surface, 0, pixels, sizeof(pixels)));
+    const struct ciuki_rect r = { .width = 4, .height = 4 };
+    CHECK(!ua_write(p->memory, BUFFER, &r, sizeof(r)));
+    struct trap_frame call = { .eax = CIUKI_SYS_PRESENT, .ebx = (uint32_t)display,
+        .ecx = (uint32_t)fd, .edx = BUFFER };
+    /* A kernel-internal present is not the owner's first syscall attempt. */
+#ifdef DESKTOP_TEST_KLOG_CAPTURE
+    unsigned before = klog_calls;
+#endif
+    CHECK(!grant_present(p, display, fd, &r));
+#ifdef DESKTOP_TEST_KLOG_CAPTURE
+    CHECK(klog_calls == before);
+#endif
+    for (unsigned i = 0; i < 16; i++) target[i] = 0xabcdef;
+    int expected = 0;
+    switch (which) {
+    case FIRST_BAD_DISPLAY: call.ebx = (uint32_t)input; call.edx = 1; expected = -EBADF; break;
+    case FIRST_BAD_SURFACE: call.ecx = CIUKI_OPEN_MAX; call.edx = 1; expected = -EBADF; break;
+    case FIRST_FAULT: call.edx = 1; desktop_fd(p, display)->maximum = 0; expected = -EFAULT; break;
+    case FIRST_DISPLAY_RIGHTS: desktop_fd(p, display)->maximum = 0; expected = -EACCES; break;
+    case FIRST_SURFACE_RIGHTS: desktop_fd(p, fd)->maximum = 0; expected = -EACCES; break;
+    case FIRST_BUSY: changing = true; expected = -EBUSY; break;
+    case FIRST_OK: break;
+    }
+    CHECK(desktop_syscall(&call) == expected);
+    if (expected) for (unsigned i = 0; i < 16; i++) CHECK(target[i] == 0xabcdef);
+    else CHECK(!memcmp(target, pixels, sizeof(pixels)));
+#ifdef DESKTOP_TEST_KLOG_CAPTURE
+    CHECK(klog_calls == before + 1);
+    CHECK(strstr(klog_last, "[display] legacy-first-present "));
+    unsigned pid, generation; int result;
+    CHECK(sscanf(klog_last, "[display] legacy-first-present pid=%u target=home row=0 generation=%u result=%d",
+                  &pid, &generation, &result) == 3);
+    CHECK(pid == p->pid && generation == 1 && result == expected);
+    unsigned records = klog_calls;
+#endif
+    changing = false;
+    desktop_fd(p, display)->maximum = PROT_WRITE;
+    desktop_fd(p, fd)->maximum = PROT_READ | PROT_WRITE;
+    call.ebx = (uint32_t)display; call.ecx = (uint32_t)fd; call.edx = BUFFER;
+    CHECK(!desktop_syscall(&call));
+    CHECK(!memcmp(target, pixels, sizeof(pixels)) && console_owned);
+#ifdef DESKTOP_TEST_KLOG_CAPTURE
+    CHECK(klog_calls == records); /* exactly once, including a failed first attempt */
+#endif
+    device = (struct fb_device){0}; initialized = false;
+}
 static void test_setup_bootstrap(void)
 {
     const struct ciuki_file_ops *saved_files = proc_get_file_ops();
@@ -1305,6 +1462,11 @@ static void test_setup_bootstrap(void)
     CHECK(setup_bootstrap(&p, &result) && result > 0 && p && p->published);
     CHECK(p->setup_capability && !p->share_group && desktop_objects.grants==2);
     CHECK(setup_opens == 1 && standin_attempts == fallback);
+    struct proc_thread *setup_thread = 0;
+    for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++)
+        if (proc_thread_slot(i) && proc_thread_slot(i)->process == p) setup_thread = proc_thread_slot(i);
+    CHECK(setup_thread); desktop_select(setup_thread);
+    test_direct_grant_frame(p, FIRST_OK);
     struct process *child = 0;
     CHECK(!proc_prepare(p, &child) && !child->setup_capability);
     child->setup_capability = true;
@@ -1325,6 +1487,14 @@ static void test_setup_bootstrap(void)
     setup_media_ready = false; setup_open_error = 0;
     g_boot = saved_boot;
     proc_set_file_ops(saved_files); supervisor_set_io_ops(saved_io);
+    /* The probe desktop receives the same legacy pair without Setup role. */
+    for (enum first_present_case which = FIRST_BAD_DISPLAY; which <= FIRST_BUSY; which++) {
+        struct proc_thread *t = make_process(proc_supervisor(), &p); desktop_select(t);
+        int32_t grants[2]; CHECK(!grants_install(p, grants));
+        test_direct_grant_frame(p, which);
+        desktop_clean(p);
+    }
+    puts("PASS fx-setupshow: supervisor Setup wake/grants/empty input/first home-page pixels; one syscall record per owner for success, EBADF, EFAULT, rights and EBUSY");
     puts("Setup bootstrap: missing media/diagnostics refuse spawn, capability before publication only, no inheritance/path grant, ENOENT fallback PASS");
 }
 static void test_pager_boot_fallback(void)
@@ -2007,7 +2177,7 @@ static struct test_object spawn_host_stdio[3];
 static int spawn_host_open(void *cwd, const char *path, struct ciuki_file *file)
 {
     (void)cwd;
-    CHECK(!strcmp(path,"/Programs/desktop") || !strcmp(path,"/Programs/demo"));
+    CHECK(!strcmp(path,"/Programs/desktop") || !strcmp(path,"/System/tests/demo"));
     *file=fixture_file(); return 0;
 }
 static int spawn_host_install_stdio(struct process *p)
@@ -2214,6 +2384,9 @@ void desktop_spawn_host_reap(int pid)
 }
 void desktop_spawn_host_finish(void)
 {
+    /* The fake scheduler must relinquish focus before its task is reaped.
+     * Setup's device matrix starts another cold-boot fixture afterwards. */
+    task_focus(NULL);
     g_current=&controller;
     for (unsigned i=1;i<CIUKI_PROCESS_MAX;i++) {
         struct process *p=processes[i];
@@ -2225,9 +2398,36 @@ void desktop_spawn_host_finish(void)
     CHECK(!desktop_objects.descriptions && !desktop_objects.channels && !desktop_objects.grants);
     CHECK(!spawn_host_node_refs);
     for (unsigned i=0;i<3;i++) CHECK(!object_refs[i]);
+    /* This fixture's simulated machine is gone. Its private PID1 task is
+     * the one remaining allocation, and must not leak into the next boot. */
+    supervisor_task->state=T_ZOMBIE;
+    task_reap(supervisor_task);supervisor_task=NULL;
+    CHECK(!heap_blocks);
     free(ram);
     puts("native desktop -> production channel_pair/fcntl/proc_spawn: CLOEXEC rejection, explicit fd 3, argv/env, new group, grants excluded, zero resources PASS");
 }
+#ifdef CIUKI_SETUP_NATIVE_HOST
+static void setup_native_input_wait(void)
+{
+    CHECK(!"Setup's empty non-blocking input grant must not sleep before its first frame");
+}
+void setup_native_host_begin(void)
+{
+    desktop_spawn_host_init(0);
+    input_count = input_at = 0;
+    input_state.active = true; input_state.quarantined = false;
+    on_schedule = setup_native_input_wait;
+}
+int setup_native_host_input(struct ciuki_input_event *events, uint32_t capacity)
+{
+    return desktop_spawn_host_read_input(desktop_spawn_host_input_fd(), events, capacity);
+}
+void setup_native_host_finish(void)
+{
+    on_schedule = 0;
+    desktop_spawn_host_finish();
+}
+#endif
 #define main desktop_kernel_fixture_main
 #endif
 #ifdef CIUKI_DESKTOP_REAL_INPUT

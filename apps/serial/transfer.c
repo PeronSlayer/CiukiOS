@@ -519,7 +519,7 @@ size_t transfer_input(struct transfer *t,const uint8_t *in,size_t n)
     while(at<n && t->state>=0 && sizeof(t->out)-t->out_length>=2400) {
         uint8_t c=in[at++];t->quiet=0;
         if(t->protocol!=TRANSFER_KERMIT) {
-            if(c==24 && (t->protocol==TRANSFER_ZMODEM || !t->used)) { if(++t->cans>=(t->protocol==TRANSFER_YMODEM || t->protocol==TRANSFER_YMODEMG ? 2u : 5u)) { t->state=-2;snprintf(t->message,sizeof(t->message),_("Cancelled by peer"));break; } }
+            if(c==24 && (t->protocol==TRANSFER_ZMODEM || !t->used)) { if(++t->cans>=(t->protocol==TRANSFER_YMODEM || t->protocol==TRANSFER_YMODEMG ? 2u : 5u)) { t->state=-2;snprintf(t->message,sizeof(t->message),_("Canceled by peer"));break; } }
             else t->cans=0;
         }
         if(t->protocol==TRANSFER_YMODEM || t->protocol==TRANSFER_YMODEMG)ybyte(t,c);
@@ -548,7 +548,7 @@ void transfer_cancel(struct transfer *t)
 {
     t->out_length=0;
     if(t->protocol==TRANSFER_KERMIT) {
-        static const uint8_t text[]="Transfer cancelled";   /* l10n-ignore: Kermit wire text */kpacket(t,t->seq,'E',text,sizeof(text)-1,0);
+        static const uint8_t text[]="Transfer cancelled";   /* l10n-ignore: Kermit wire text, unchanged by the US spelling pass (wire formats keep their bytes) */kpacket(t,t->seq,'E',text,sizeof(text)-1,0);
     } else for(unsigned i=0;i<8;i++)put(t,24);
-    t->state=-2;snprintf(t->message,sizeof(t->message),_("Transfer cancelled"));
+    t->state=-2;snprintf(t->message,sizeof(t->message),_("Transfer canceled"));
 }

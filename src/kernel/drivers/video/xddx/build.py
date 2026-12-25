@@ -18,6 +18,7 @@ point by accident. Per-port server behaviour is registered in each port's
 descriptor (xddx.h struct xddx_hooks), never by a global definition."""
 # SPDX-License-Identifier: GPL-2.0-only
 import subprocess
+import runpy
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -26,6 +27,7 @@ XSERVER = ROOT / "third_party/xorg-server-headers"
 # The one libm of the DDX ports (fx-xddxinteg round 2, lead decision): newlib
 # 4.5.0.20241231 fdlibm, imported once (third_party/newlib-xddx-math).
 MATH = ROOT / "third_party/newlib-xddx-math/upstream/newlib/libm"
+NUMERIC = runpy.run_path(str(HERE / 'numeric_build.py'))['sources']()
 # One instance of each X server module per port (fx-xddxinteg): the I2C
 # protocol, the DDC readers/EDID parser/printer/properties (ddc.c), the EDID,
 # CVT and GTF mode policy (monitor.c), CRTC/output dispatch (crtc.c), EXA
@@ -36,7 +38,10 @@ MATH = ROOT / "third_party/newlib-xddx-math/upstream/newlib/libm"
 # the native vgaHW view; see PATCHES.md for every generated adaptation.
 SHARED = (HERE / "xserver.c", HERE / "server.c", HERE / "softfloat.c", HERE / "crtc.c",
           HERE / "i2c.c", HERE / "ddc.c", HERE / "properties.c", HERE / "monitor.c",
-          HERE / "exa.c", HERE / "fbman.c", HERE / "agp.c", HERE / "native_ddc.c", HERE / "objects.c",
+          HERE / "exa.c", HERE / "exa_pixmaps.c", HERE / "fbman.c", HERE / "agp.c", HERE / "native_ddc.c", HERE / "objects.c",
+          HERE / "dix_resources.c",
+          HERE / "dix_legacy.c",
+          HERE / "glx.c", HERE / "glx_dri.c", HERE / "glx_remote.c",
           XSERVER / "ciuki/native_xvclip.c", XSERVER / "ciuki/native_regions.c", XSERVER / "ciuki/native_region16.c",
           XSERVER / "ciuki/native_privates.c", XSERVER / "ciuki/native_callbacks.c",
           XSERVER / "ciuki/native_pixmap.c", XSERVER / "ciuki/native_fbpixmap.c", XSERVER / "ciuki/native_mipixmap.c",
@@ -46,13 +51,38 @@ SHARED = (HERE / "xserver.c", HERE / "server.c", HERE / "softfloat.c", HERE / "c
                            ("fbsolid", "fbblt", "fbbltone", "fbtile", "fbstipple", "fbutil", "fbfillrect", "fbfillsp")],
           XSERVER / "ciuki/native_vbe.c",
           XSERVER / "ciuki/gen/vgaHW.c", XSERVER / "src/xaaROP.c",
-          HERE / "math/rint.c", HERE / "dri.c", HERE / "drm.c", HERE / "dri2.c", HERE / "cursors.c", HERE / "randr.c", HERE / "randr_core.c",
-          HERE / "regions.c", HERE / "damage.c", HERE / "shadow.c", HERE / "io.c", HERE / "timers.c", HERE / "events.c", HERE / "xv.c")
+          HERE / "math/rint.c", HERE / "dri.c", HERE / "dri_ext.c", HERE / "drm.c", HERE / "drm_legacy.c", HERE / "dri2.c", HERE / "cursors.c", HERE / "transform.c",
+          HERE / "randr.c", HERE / "randr_core.c",
+          HERE / "regions.c", HERE / "damage.c", HERE / "shadow.c", HERE / "io.c", HERE / "timers.c", HERE / "events.c",
+          HERE / "xv.c", HERE / "xvmc.c", HERE / "render.c", HERE / "rotate.c", HERE / "libdrm_runtime.c",
+          HERE / "numeric.c", *NUMERIC,
+          # fx-intelops round 3: the fb/mi units the server calls itself
+          # (fbScreenInit's fbAllocatePrivates, fbQueryBestSize and
+          # fbUnrealizeFont, miScreenInit's zero-line bias;
+          # third_party/xorg-server-headers/ciuki/fbmi_generate.py
+          # SCREEN_UNITS).
+          *(XSERVER / "ciuki/fbmi" / n for n in ("fballpriv.c", "fbscreen.c", "miscrinit.c")))
+# fx-intelops round 3: the xorg-server 1.7.7 fb/mi GC layer (dix/gc.c's
+# ChangeGC, fb's GC funcs and ops, the mi span/line/arc/polygon code and
+# libXfont's GetGlyphs; ciuki/fbmi_generate.py). A composition whose driver
+# calls fb/mi (xf86-video-intel's UXA, intelddx/uxa_build.py) links it
+# beside the server; no other port's link or hosted server build carries it.
+FBMI = tuple(p for p in sorted((XSERVER / "ciuki/fbmi").glob("*.c"))
+             if p.name not in ("fballpriv.c", "fbscreen.c", "miscrinit.c"))
 # What a driver's combined object may leave undefined: the kernel's C
 # library subset, 64-bit division and the stack protector.
+# fx-r300 continuation 20: render.c's weak reference to fbComposite's pixman
+# half (render_pixman.c), a server library unit (server_library_units) that
+# the kernel and module links add beside the server objects; a composition
+# without it composites nothing in software (design 21.31).
 ALLOWED_UNDEFINED = {"memcpy", "memmove", "memset", "memcmp", "strlen",
                      "__divdi3", "__udivdi3", "__moddi3", "__umoddi3",
-                     "__stack_chk_fail", "__stack_chk_guard"}
+                     "__stack_chk_fail", "__stack_chk_guard", "xddx_pixman_composite",
+                     "xddx_pixman_add_traps"}
+# fx-intelops round 4: fbScreenInit's fbSetupScreen registrations of the fb
+# GC layer (FBMI) come from the port's xddx_hooks fb_layer, not from weak
+# references (round 3's fbCreateGC/fbGetSpans/fbGetImage/
+# fbChangeWindowAttributes entries above are gone).
 
 
 def sources(driver_sources, shared=SHARED):
@@ -67,11 +97,14 @@ def sources(driver_sources, shared=SHARED):
 
 def libm():
     """pow, sin, cos and their newlib kernels (e_sqrt, e_rem_pio2, k_*,
-    s_floor, s_scalbn) for a port whose driver calls them (Trident, SiS).
+    s_floor, s_scalbn) for a port whose driver calls them (Trident, SiS);
+    sqrt, sqrtf, exp, atan and atan2 (math/entries.c over e_sqrt, ef_sqrt,
+    e_exp, e_atan2 and s_atan) for pixman's compositor (fx-r300 c17).
     rint is in SHARED; log is Intel's (math/e_log.c + xddx/math/log.c);
     fabs and copysign are the compiler's exact builtins (libc/math.h)."""
     return ([p for p in sorted((MATH / "math").glob("*.c")) if p.name not in ("s_fabs.c", "e_log.c")] +
-            [MATH / "common/s_scalbn.c", MATH / "common/s_lrint.c", HERE / "math/pow.c", HERE / "math/fmod.c"])
+            [MATH / "common/s_scalbn.c", MATH / "common/s_lrint.c", HERE / "math/pow.c", HERE / "math/fmod.c",
+             HERE / "math/entries.c"])
 
 
 def includes(driver_dirs, freestanding=True):
@@ -82,7 +115,10 @@ def includes(driver_dirs, freestanding=True):
     header is shadowed)."""
     dirs = [*driver_dirs] + ([HERE / "include/libc"] if freestanding else []) + [
         HERE / "include", XSERVER / "include", XSERVER / "ciuki", HERE, HERE / "math/include", MATH / "common",
-        ROOT / "third_party/libdrm-headers"]
+        ROOT / "third_party/libdrm-headers",
+        # fx-intelops round 4 item 3: <X11/dri/xf86driproto.h> of the DRI1
+        # screen (xorg-server 1.7.7 hw/xfree86/dri), byte for byte.
+        ROOT / "third_party/xf86driproto-2.1.0/include"]
     return [arg for d in dirs for arg in ("-I", str(d))]
 
 
@@ -123,7 +159,7 @@ SECTION_FLAGS = ("-ffunction-sections", "-fdata-sections")
 # (native_services.c), the SiS EDID copy entry (edid.c), the newlib
 # selection (libm) and Intel's log (math/e_log.c and math/log.c).
 EXTRA_SERVER = (HERE / "native_services.c", HERE / "edid.c", HERE / "media.c",
-                HERE / "native_helpers.c", HERE / "xvmc.c")
+                HERE / "native_helpers.c")
 LOG = (MATH / "math/e_log.c", HERE / "math/log.c")
 
 
@@ -131,6 +167,19 @@ def server_sources():
     """Every server source of the native profile, once: SHARED, the extra
     server units, the libm selection and log."""
     return sources([], [*SHARED, *EXTRA_SERVER, *libm(), *LOG])
+
+
+def server_library_units(frame_limit, folder):
+    """Server-side libraries that keep their own upstream configuration and
+    are compiled with the server, (source, arguments after the kernel's
+    CFLAGS) each: pixman 0.46.4's kernel profile, the Render compositor of
+    the server (fx-r300 continuation 17, f7-family-radeon-r300 21.27;
+    xddx/pixman_build.py kernel_units). folder receives the generated
+    configuration. What no exported entry reaches is dropped by
+    link_server/link_ports (--gc-sections), as for every server unit."""
+    import runpy
+    pixman = runpy.run_path(str(HERE / "pixman_build.py"))
+    return pixman["kernel_units"](frame_limit, Path(folder))
 
 
 def uses_server(files):
@@ -149,7 +198,12 @@ def driver_sources(files):
 
 
 def server_flags(frame_limit):
-    return [*flags(frame_limit), *SERVER_DEFINES, *SECTION_FLAGS]
+    """fx-intelops round 3: an undeclared call or implicit int is an error in
+    every server unit (after -Wno-everything, so the order matters): a
+    unit's missing declaration would otherwise compile into a call to an
+    undefined name that only the link of a composition reaching it reports."""
+    return [*flags(frame_limit), *SERVER_DEFINES, *SECTION_FLAGS,
+            "-Werror=implicit-function-declaration", "-Werror=implicit-int"]
 
 
 def server_includes(freestanding=True):

@@ -19,10 +19,17 @@ ROOT = Path(__file__).resolve().parents[1]
 RELEASE = ROOT / "third_party/freedos/1.3"
 OFFICIAL = "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/1.3/official/"
 CONFIG = b"DOS=LOW\r\nFILES=40\r\nBUFFERS=10\r\nLASTDRIVE=Z\r\nSHELL=C:\\COMMAND.COM C:\\ /P=C:\\FDAUTO.BAT /E:1024\r\n"
-AUTO = b"@echo off\r\nC:\\SHARE.COM\r\nSET PATH=C:\\SYSTEM;C:\\D48;C:\\\r\nSET BLASTER=A220 I7 D1 H5 T6\r\nC:\\DOSREADY.COM\r\n"
+AUTO = b"@echo off\r\nC:\\SHARE.COM\r\nSET PATH=C:\\SYSTEM;C:\\D48;C:\\\r\nSET BLASTER=A220 I5 D1 H5 T6\r\nC:\\DOSREADY.COM\r\n"
 PROFILE = dict(share=True, ansi=False, redirector=False, dpmi=True, xms=True,
                freedos_bridge=False, ciukidos_bridge=True, hardware="qemu-t23")
 REFERENCE_START = 63
+
+
+def owned_run(*args, **kwargs):
+    """Use runner ownership when imported for an in-process fixture build."""
+    import sys
+    lifetime = sys.modules.get('runner_lifetime') or sys.modules.get('scripts.test.runner_lifetime')
+    return (lifetime.run if lifetime is not None else subprocess.run)(*args, **kwargs)
 
 
 def reference_offset(data):
@@ -55,7 +62,7 @@ def probes(out):
            for row in manifest["cases"]+manifest["helpers"]}
     files["/D48/MANIFEST.JSN"]=(out/"manifest.json").read_bytes()
     # D48DONE executes only after the original COM returns to the shell.
-    subprocess.run(["nasm","-f","bin",str(ROOT/"tests/host/dos/shell_ready.asm"),
+    owned_run(["nasm","-f","bin",str(ROOT/"tests/host/dos/shell_ready.asm"),
                     "-o",str(out/"D48DONE.COM")],check=True)
     files["/D48/D48DONE.COM"]=(out/"D48DONE.COM").read_bytes()
     files["/D48/CONTROL.JSN"]=(json.dumps({"shell_ready_sha256":sha(files["/D48/D48DONE.COM"])},sort_keys=True)+"\n").encode()
@@ -155,7 +162,7 @@ def installed_boot(folder=RELEASE):
 
 
 def reference_mbr():
-    result=subprocess.run(["nasm","-f","bin",str(ROOT/"tests/host/dos/reference_mbr.asm"),"-o","/dev/stdout"],
+    result=owned_run(["nasm","-f","bin",str(ROOT/"tests/host/dos/reference_mbr.asm"),"-o","/dev/stdout"],
                           check=True,capture_output=True)
     reference_offset(result.stdout)
     return result.stdout
@@ -312,7 +319,7 @@ def build_reference(out, system_files, directories, games_files=None, folder=REL
     directories=(*directories,*sorted(guest_dirs-{d.strip("/").upper() for d in directories}))
     dos.write_fat16(out,bytes(boot),b"",files,directories=directories,
                     label="FREEDOS13",sectors=dos.SECTORS-REFERENCE_START)  # the pinned boot sector carries this label; a different root label fails fsck
-    subprocess.run(["fsck.fat","-n",str(out)],check=True,stdout=subprocess.DEVNULL)
+    owned_run(["fsck.fat","-n",str(out)],check=True,stdout=subprocess.DEVNULL)
     for path,data in files.items():
         if read_file(out,path)!=data: raise ValueError("FreeDOS read-back mismatch: "+path)
     # Trim only trailing unused zero sectors, as for the existing games base.

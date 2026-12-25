@@ -95,12 +95,13 @@ int registry_claim(enum res_type type,uint32_t first,uint32_t end,const char *ow
     assert(!sis_model.locks && prepared3 && type==RES_MMIO && !shared && !strcmp(owner,"sis-3d"));
     assert(first>=0xe0000000+sis_model.device.heap.first && end<=0xe0000000+sis_model.device.heap.first+sis_model.device.heap.bytes);
     if(variant3==9) return -EBUSY;
-    claimed3++;claim3=(struct resource){.type=type,.start=first,.end=end,.owner=owner,.generation=7,.state=RS_CLAIMED};return 0;
+    assert(!claimed3 || claim3.state==RS_RELEASED);
+    claimed3++;claim3=(struct resource){.type=type,.start=first,.end=end,.owner=owner,.generation=7+100*(claimed3-1),.state=RS_CLAIMED};return 0;
 }
 const struct resource *registry_get(unsigned i) {assert(!i && claimed3);return &claim3;}
-int registry_activate(int h,gen_t generation) {assert(!h && generation==7);claim3.state=RS_ACTIVE;return 0;}
+int registry_activate(int h,gen_t generation) {assert(!h && generation==claim3.generation);claim3.state=RS_ACTIVE;return 0;}
 int registry_quiesce(int h,gen_t generation,registry_idle_proof_fn proof) {
-    assert(!h && generation==7 && !sis_model.locks);if(!proof(h,generation)) return -EIO;claim3.state=RS_QUIESCING;return 0;
+    assert(!h && generation==claim3.generation && !sis_model.locks);if(!proof(h,generation)) return -EIO;claim3.state=RS_QUIESCING;return 0;
 }
 int registry_release(int h,gen_t generation) {assert(!h && generation==claim3.generation && (claim3.state==RS_QUIESCING || claim3.state==RS_CLAIMED));claim3.state=RS_RELEASED;released3++;return 0;}
 int registry_quarantine(int h,gen_t generation) {assert(!h && generation==claim3.generation);claim3.state=RS_QUARANTINED;quarantined3++;offered3=0;return 0;}
@@ -116,7 +117,7 @@ void vmm_release_mmio(void *p,uint32_t bytes) {assert(p==sis_model.vram && bytes
 int fbdev_render3d_prepare(uint32_t generation) {assert(generation==42 && !prepared3);prepared3=true;return 0;}
 void fbdev_render3d_prepared(void) {assert(prepared3 && !sis_model.locks);prepared3=false;}
 int fbdev_render3d_enter(uint32_t generation) {
-    assert(prepared3 && generation==42 && !opened && !table_open && !sis_model.locks);
+    assert((prepared3 || claim3.state==RS_ACTIVE) && generation==42 && !opened && !table_open && !sis_model.locks);
     if(variant3==6) return -EBUSY;
     sis_model.locks=1;return 0;
 }
@@ -157,11 +158,29 @@ int main(int argc,char **argv) {
         return 0;
     }
     if(variant3==2 || variant3==5 || variant3==12 || variant3==14 || variant3==11) {
-        assert(!attached && !size_of(THREE_KEY) && sis_model.draws && claimed3==1 && !released3 && !quarantined3);
+        assert(!attached && !size_of(THREE_KEY) && sis_model.draws && claimed3==1 && released3==1 && !quarantined3);
+        assert(claim3.state==RS_RELEASED); /* cached capability owns no idle VRAM */
+        struct ciuki_r3d_caps caps;render3d_backend_caps(consumer,&caps);assert(caps.features);
+        assert(claimed3==1 && released3==1); /* capability query never claims */
+        unsigned boot_variant=variant3;variant3=9;
+        uint32_t context=0;
+        assert(render3d_create_context(consumer,77,R3D_HARDWARE_REQUIRED,&context)==-EBUSY);
+        assert(claimed3==1 && released3==1 && !prepared3 && !context);
+        variant3=boot_variant;
+        assert(!render3d_create_context(consumer,77,R3D_HARDWARE_REQUIRED,&context) && context);
+        assert(claimed3==2 && released3==1 && claim3.state==RS_ACTIVE && claim3.generation==107);
+        uint32_t color=0;
+        assert(!render3d_create_resource(consumer,77,context,R3D_COLOR,16,16,NULL,0,&color) && color);
+        assert(consumer->ram_bytes); /* actual native resource metadata and canonical shadow */
+        assert(!render3d_destroy_context(consumer,77,context));
+        assert(!consumer->ram_bytes); /* collect frees resources before heap unreserve */
+        assert(claimed3==2 && released3==2 && claim3.state==RS_RELEASED && !prepared3);
+        assert(!render3d_create_context(consumer,77,R3D_HARDWARE_REQUIRED,&context));
+        assert(claimed3==3 && released3==2 && claim3.state==RS_ACTIVE && claim3.generation==207);
         /* fx-kmod K2 (KM10.5): the real SIS.CKM exit release. While the owner holds its heap claim
          * and alias nothing goes back; after the settled stop the window goes back once. */
         sis3d_module_release();assert(!window_releases3);
-        assert(!sis3d_owner_stop(&sis_model.engine) && !consumer->admission && !size_of(THREE_KEY));assert(released3==1);
+        assert(!sis3d_owner_stop(&sis_model.engine) && !consumer->admission && !size_of(THREE_KEY));assert(released3==3);
         assert(!sis3d_owner_stop(&sis_model.engine));
         sis3d_module_release();assert(window_reserves3==1 && window_releases3==1);
         sis3d_module_release();assert(window_releases3==window_reserves3);   /* nothing left to give back */

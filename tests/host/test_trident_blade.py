@@ -7,12 +7,19 @@ from pathlib import Path
 import importlib.util
 import json
 import os
+import runpy
 import subprocess
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+# fx-appwiz: Control Panel harnesses take the panel's include paths from one place
+# (the 3Dfx page reaches the registry through w32/server.h, fx-voodoo12 round 3).
+CONTROL_INCLUDES = runpy.run_path(str(ROOT / 'tests/host/control_host.py'))['INCLUDES']
 DRIVER = 'src/kernel/drivers/video/trident/'
+# fx-tridentxp round 4: the Control Panel sources (display.c -> voodoo_settings.inc -> <w32/server.h>) use the
+# shared panel include paths, as every other harness compiling them does.
+CONTROL_INCLUDES = runpy.run_path(str(ROOT / 'tests/host/control_host.py'))['INCLUDES']
 
 class TridentTests(unittest.TestCase):
     def run_host(self, test, sources=()):
@@ -26,7 +33,8 @@ class TridentTests(unittest.TestCase):
             subprocess.run(['clang', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                 '-fsanitize='+sanitizer, '-fno-sanitize-recover=all',
                 '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
-                '-I', str(ROOT/'src/kernel/include'), '-idirafter', str(ROOT/'sdk/sysroot-overlay/include'),
+                '-I', str(ROOT/'src/kernel/include'), *CONTROL_INCLUDES,
+                '-idirafter', str(ROOT/'sdk/sysroot-overlay/include'),
                 str(ROOT/'tests/host'/test),
                 str(ROOT/'src/kernel/drivers/video/swdib.c'),
                 *(str(ROOT/s) for s in sources), str(ROOT/'tests/host/display_driver_stubs.c'), '-o', str(binary)], check=True)
@@ -35,7 +43,7 @@ class TridentTests(unittest.TestCase):
     def test_device_manager_name(self):
         # app.c references the settings and sound tables; libdeskui is stubbed
         # in the test so an unexpected widget/dialog call fails.
-        self.run_host('trident_device_ui_test.c', ['apps/control/display.c',
+        self.run_host('trident_device_ui_test.c', ['apps/control/display.c', 'apps/libprint/netware_config.c', 'apps/libprint/pointprint_nds_name.c',
             'apps/desktop/settings.c', 'apps/desktop/theme.c', 'apps/desktop/power_policy.c', 'apps/desktop/sounds.c', 'apps/systools/devctl.c', 'apps/systools/profiles.c'])
 
     def test_packaged_notices(self):

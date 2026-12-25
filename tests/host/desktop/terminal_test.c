@@ -83,7 +83,7 @@ static void pump(void *ctx)
     }
 }
 /* G27 fakes: attribute bits on the fake nodes, volume labels and drive space. */
-static char labels[26][33]={"","","CIUKI"}; static int label_sets;
+static char labels[26][TERM_LABEL]={"","","CIUKI"}; static int label_sets;
 static int attributes(void *ctx,const char *path,uint32_t value)
 { (void)ctx; int n=fake_lookup(path); if(n<0)return -ENOENT; fake_nodes[n].meta.attributes=value; return 0; }
 /* fx-ntfswrite round 3: COMPACT's compression call on the fake nodes (a
@@ -97,7 +97,7 @@ static int compression(void *ctx,const char *path,int on,int force)
     m->attributes=on ? m->attributes|CIUKI_ATTR_COMPRESSED : m->attributes&~CIUKI_ATTR_COMPRESSED;
     m->allocated=on ? m->size/4 : m->size; m->allocated_known=1; return 0;
 }
-static int label_get(void *ctx,unsigned drive,char out[33]) { (void)ctx; if(drive>=26)return -EINVAL; strcpy(out,labels[drive]); return 0; }
+static int label_get(void *ctx,unsigned drive,char out[TERM_LABEL]) { (void)ctx; if(drive>=26)return -EINVAL; strcpy(out,labels[drive]); return 0; }
 static int label_set(void *ctx,unsigned drive,const char *label) { (void)ctx; if(drive>=26)return -EINVAL; strcpy(labels[drive],label); label_sets++; return 0; }
 static int space(void *ctx,unsigned drive,uint64_t *total,uint64_t *free_bytes) { (void)ctx; if(drive>=26)return -EINVAL; *total=1000000; *free_bytes=400000; return 0; }
 static void file(const char *path,const char *s)
@@ -251,6 +251,13 @@ static void scripting(void)
     exact("VOL",0," Volume in drive C is CIUKI\n"); exact("VOL D:",0," Volume in drive D has no label\n");
     exact("LABEL D: DATA DISK",0,""); exact("VOL D:",0," Volume in drive D is DATA DISK\n"); assert(label_sets==1);
     exact("LABEL",0," Volume in drive C is CIUKI\n"); command("LABEL Z: x",0,NULL); command("VOL 1",-EINVAL,NULL);
+    /* fx-ntfsbeta round 2: an NTFS label (32 characters, case kept) is set and
+     * shown whole; LABEL cut the text at 39 bytes. A text past the record's
+     * 127 bytes is refused whole, nothing set. */
+    exact("LABEL D: Giochi di Ciuki \xc3\xa8 1998-2004 NTFS",0,"");
+    exact("VOL D:",0," Volume in drive D is Giochi di Ciuki \xc3\xa8 1998-2004 NTFS\n"); assert(label_sets==3);
+    command("LABEL D: 0123456789012345678901234567890123456789 0123456789012345678901234567890123456789 0123456789012345678901234567890123456789 0123456789012345678901234567890123456789",-EINVAL,NULL);
+    assert(label_sets==3 && !strcmp(labels[3],"Giochi di Ciuki \xc3\xa8 1998-2004 NTFS"));
     /* fx-sshdisk: CHKDSK runs the ScanDisk engine (diskcmds.c, terminal_disk_test.c). */
     contains("IPCONFIG",0,"IP Address. . . . . . . . . : 0.0.0.0",1); contains("IPCONFIG",0,"Connected",1); contains("IPCONFIG /ALL",0,"52-00-00-00-00-AB",1);
     contains("IPCONFIG /ALL",0,"rtl8139",1); command("IPCONFIG /X",-EINVAL,NULL);
@@ -258,6 +265,47 @@ static void scripting(void)
     contains("HELP",0,"ATTRIB",1); contains("HELP",0,"IPCONFIG",1); contains("HELP",0,"COMPACT",1);
     /* Interrupting a long redirection and the capture limits stay clean. */
     fake_assert_clean();
+}
+/* fx-inuse round 2: REN as MS-DOS 7 and cmd.exe. The template rules per
+ * base/extension field (Microsoft "ren": characters represented by wildcards
+ * in filename2 are the corresponding characters of filename1; RBIL INT 21h
+ * AH=56h/AH=17h), several files with a wildcard source (files only), the
+ * documented duplicate message with ERRORLEVEL 1 when a target exists, and
+ * a case-only rename of the same entry. */
+static void ren_name(const char *source,const char *mask,int expected,const char *want)
+{
+    char out[64]; int r=term_ren_name(source,mask,out,sizeof(out));
+    if(r!=expected || (!r && strcmp(out,want))) { fprintf(stderr,"ren_name(%s,%s)=%d [%s] want %d [%s]\n",source,mask,r,out,expected,want); abort(); }
+}
+static void ren_rules(void)
+{
+    ren_name("a.txt","*.bak",0,"a.bak"); ren_name("report.txt","*.bak",0,"report.bak");
+    ren_name("abc.txt","x?y.*",0,"xby.txt"); ren_name("abc.txt","??.*",0,"ab.txt");
+    ren_name("abc.txt","ab*.doc",0,"abc.doc"); ren_name("abc.txt","q*",0,"qbc");         /* no extension in the template: none */
+    ren_name("abc.txt","*.",0,"abc"); ren_name("abc","*.?x",0,"abc.x");                  /* '?' past the source field: nothing */
+    ren_name("archive.tar.gz","*.old",0,"archive.tar.old");                              /* fields split at the last dot */
+    ren_name(".profile","*.bak",0,".profile.bak"); ren_name("abc.txt","?",0,"a");
+    ren_name("abc.txt",".*",-EINVAL,""); { char tiny[4]; assert(term_ren_name("abcdef","*",tiny,sizeof(tiny))==-ENAMETOOLONG); }
+    command("MD renwild",0,NULL); command("CD renwild",0,NULL);
+    file("/Documents/renwild/a.txt","a"); file("/Documents/renwild/b.txt","b"); file("/Documents/renwild/c.doc","c");
+    command("MD dir.txt",0,NULL);
+    command("REN *.txt *.bak",0,NULL);
+    assert(fake_lookup("/Documents/renwild/a.bak")>=0 && fake_lookup("/Documents/renwild/b.bak")>=0 && fake_lookup("/Documents/renwild/a.txt")<0);
+    assert(fake_lookup("/Documents/renwild/c.doc")>=0 && fake_lookup("/Documents/renwild/dir.txt")>=0);   /* a directory: not renamed */
+    command("REN ?.bak ?x.txt",0,NULL); assert(fake_lookup("/Documents/renwild/ax.txt")>=0 && fake_lookup("/Documents/renwild/bx.txt")>=0);
+    command("REN *.zip *.bak",-ENOENT,NULL);                                       /* nothing matches */
+    file("/Documents/renwild/ax.bak","x");
+    command("REN *.txt *.bak",1,"Duplicate file name or file not found");         /* ax.bak exists: skipped, bx renamed, ERRORLEVEL 1 */
+    assert(fake_lookup("/Documents/renwild/ax.txt")>=0 && fake_lookup("/Documents/renwild/bx.bak")>=0 && fake_lookup("/Documents/renwild/bx.txt")<0);
+    {   /* a case-only rename changes the case of the same entry */
+        command("REN ax.txt AX.TXT",0,NULL); int n=fake_lookup("/Documents/renwild/ax.txt"); assert(n>=0 && !strcmp(fake_nodes[n].path,"/Documents/renwild/AX.TXT"));
+        command("REN c.doc C.Doc",0,NULL); n=fake_lookup("/Documents/renwild/c.doc"); assert(n>=0 && !strcmp(fake_nodes[n].path,"/Documents/renwild/C.Doc"));
+        command("REN dir.txt DIR.TXT",0,NULL); n=fake_lookup("/Documents/renwild/dir.txt"); assert(n>=0 && !strcmp(fake_nodes[n].path,"/Documents/renwild/DIR.TXT"));
+        command("REN AX.TXT AX.TXT",0,NULL);                                        /* nothing changes */
+        command("REN AX.TXT bx.bak",-EEXIST,NULL);                                  /* another entry: refused */
+    }
+    command("CD ..",0,NULL);
+    command("RD renwild\\DIR.TXT",0,NULL); command("DEL renwild\\*.*",0,NULL); command("RD renwild",0,NULL);
 }
 static void builtins(void)
 {
@@ -268,6 +316,14 @@ static void builtins(void)
     command("CD ..",0,NULL); command("cd C:\\Documents\\sub\\..",0,NULL); assert(!strcmp(app.cwd,"/Documents"));
     command("CD Computer",0,NULL); command("DIR",0,"D:"); command("D:",0,NULL); assert(!strcmp(app.cwd,"/mnt/d"));
     command("cd ..",0,NULL); assert(!strcmp(app.cwd,"/mnt/d")); command("C:",0,NULL); command("cd ..",0,NULL); assert(!strcmp(app.cwd,"/"));
+    /* fx-f9update round 3 (review r2 Low 1): .. stops at the root of A: and B: too, never /mnt. */
+    { char p[FM_PATH], cwd[sizeof(app.cwd)]; snprintf(cwd,sizeof(cwd),"%s",app.cwd);
+      assert(!term_path(&app,"A:\\..\\x",p) && !strcmp(p,"/mnt/a/x")); assert(!term_path(&app,"b:/../..",p) && !strcmp(p,"/mnt/b"));
+      assert(!term_path(&app,"Z:\\..\\..\\y",p) && !strcmp(p,"/mnt/z/y")); assert(!term_path(&app,"/mnt/a/../x",p) && !strcmp(p,"/mnt/a/x"));
+      assert(!term_path(&app,"C:\\..\\x",p) && !strcmp(p,"/x")); assert(!term_path(&app,"/mnt/ab/../x",p) && !strcmp(p,"/mnt/x"));
+      snprintf(app.cwd,sizeof(app.cwd),"/mnt/a"); assert(!term_path(&app,"..",p) && !strcmp(p,"/mnt/a"));
+      assert(!term_path(&app,"..\\..\\x",p) && !strcmp(p,"/mnt/a/x")); assert(!term_path(&app,"\\..\\y",p) && !strcmp(p,"/mnt/a/y"));
+      snprintf(app.cwd,sizeof(app.cwd),"%s",cwd); }
     command("CD /Documents",0,NULL); command("cd C:Documents",-EINVAL,NULL); command("cd one.txt",-ENOTDIR,NULL);
     command("TYPE one.txt",0,"first\n"); command("cat \"space name.txt\"",0,"spaces\n");
     command("MD newdir",0,NULL); command("mkdir other",0,NULL); command("COPY *.txt newdir",0,NULL);
@@ -276,6 +332,20 @@ static void builtins(void)
     command("COPY one.txt renamed.txt",-EEXIST,NULL); command("COPY one.txt newdir",-EEXIST,NULL);
     command("MOVE renamed.txt other",0,NULL); command("mv other/renamed.txt moved.txt",0,NULL);
     command("REN moved.txt final.txt",0,NULL); command("REN final.txt one.txt",-EEXIST,NULL);
+    /* fx-inuse addendum 1: REN renames in the source's own folder, never into
+     * the current directory; a path or drive in the new name is a syntax
+     * error (cmd.exe text, ERRORLEVEL 1) and changes nothing. */
+    command("MD rendir",0,NULL); command("COPY one.txt rendir\\b.txt",0,NULL); command("MD rendir\\b",0,NULL);
+    command("REN C:\\Documents\\rendir\\b c",0,NULL);
+    assert(fake_lookup("/Documents/rendir/c")>=0 && fake_lookup("/Documents/rendir/b")<0 && fake_lookup("/Documents/c")<0);
+    command("REN rendir\\b.txt c.txt",0,NULL);
+    assert(fake_lookup("/Documents/rendir/c.txt")>=0 && fake_lookup("/Documents/c.txt")<0);
+    command("REN rendir\\c.txt other\\d.txt",1,"The syntax of the command is incorrect.");
+    command("REN rendir\\c.txt C:d.txt",1,"The syntax of the command is incorrect.");
+    command("REN rendir\\c.txt ..\\d.txt",1,"The syntax of the command is incorrect.");
+    assert(fake_lookup("/Documents/rendir/c.txt")>=0 && fake_lookup("/Documents/d.txt")<0);
+    command("DEL rendir\\c.txt",0,NULL); command("RD rendir\\c",0,NULL); command("RD rendir",0,NULL);
+    ren_rules();
     command("MOVE final.txt D:\\other-name.txt",0,NULL); assert(fake_lookup("/mnt/d/other-name.txt")>=0 && fake_lookup("/Documents/final.txt")<0);
     command("rm newdir/*.txt",0,NULL); command("RD newdir",0,NULL); command("rmdir other",0,NULL);
     command("DEL plain",0,NULL); command("RD sub",-ENOTEMPTY,NULL); command("DEL sub",-EISDIR,NULL);

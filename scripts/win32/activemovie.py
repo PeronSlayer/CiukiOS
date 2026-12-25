@@ -8,11 +8,12 @@ from scripts.win32 import census,stubs
 ROOT=Path(__file__).resolve().parents[2]
 IMPORTS={
  'kernel32.dll':{'GetProcessHeap':0,'HeapAlloc':12,'HeapFree':12,'CreateEventA':16,'SetEvent':4,
-   'ResetEvent':4,'WaitForSingleObject':8,'CloseHandle':4,'CreateThread':24,
+   'ResetEvent':4,'WaitForSingleObject':8,'WaitForMultipleObjects':16,'GetCurrentThreadId':0,'CloseHandle':4,'CreateThread':24,
    'InitializeCriticalSection':4,'EnterCriticalSection':4,'LeaveCriticalSection':4,
    'DeleteCriticalSection':4,'GetTickCount':0},
  'user32.dll':{'PostMessageA':16,'GetParent':4,'GetWindowLongA':8,'SetWindowLongA':12,'IsWindowVisible':4,'SetParent':8,'ShowWindow':8,'SetWindowPos':28,
-   'PeekMessageA':20,'TranslateMessage':4,'DispatchMessageA':4},
+   'SetPropA':12,'GetPropA':8,'RemovePropA':8,'PeekMessageA':20,'TranslateMessage':4,'DispatchMessageA':4,
+   'MsgWaitForMultipleObjects':20,'CreateWindowExA':48,'DestroyWindow':4},
  'winmm.dll':{'mciSendCommandW':16}}
 def build(out,base,flags):
     out=Path(out);out.mkdir(parents=True,exist_ok=True);libraries=[]

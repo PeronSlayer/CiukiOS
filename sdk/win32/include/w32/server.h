@@ -37,6 +37,21 @@ enum w32r_op {
      * and writes the hive through them. SAVE and REPLACE images travel
      * through a per-client stage. */
     W32R_HIVE = 28,
+    W32R_PRINT_CONNECT = 29, /* fx-pointprint c19: the winspool relay (W32R_PC_* below) */
+    /* fx-ndis round 13 (device co-installers): the SYSTEM REGISTRY
+     * participant's capture session for ndhelper.exe, the isolated process
+     * that runs an INF's CoInstallers32 DLLs. JOIN (index 1): data = the
+     * 16-byte capture token the installing administrator's Device Manager
+     * handed to the process; from then on this process's registry requests
+     * read and write the capture's detached view (the live registry with
+     * the device's Enum/Class keys and, after INSTALLDEVICE, the package's
+     * own effects), never the live hives. PHASE (index 2): type = the DIF
+     * code whose default handler runs now (DIF_REGISTER_COINSTALLERS,
+     * DIF_INSTALLINTERFACES, DIF_INSTALLDEVICE, DIF_REMOVE). Errors are
+     * Win32 codes: 5 refused (wrong token, user or state), 87 malformed,
+     * 1 no capture session. Final-round merge (2026-12-19): 29 is
+     * W32R_PRINT_CONNECT on main, so this request takes the next free 30. */
+    W32R_DRIVER_CAPTURE = 30,
     /* Ephemeral clipboard, copied data; key=HWND, index=TID, type=format.
      * Reply key=owner or prior viewer, type=head viewer, disposition=old owner.
      * OPEN/CLOSE are authenticated PID+TID locks, never persisted. */
@@ -87,6 +102,43 @@ enum w32r_op {
      * larger than the shared budget, 5 path outside the stores, 2 missing. */
     W32R_FONT_GLYPHS = 0x180, W32R_FONT_CMAP, W32R_FONT_STATS
 };
+/* fx-pointprint continuation 19 (W32R_PRINT_CONNECT = 29) (docs/design/printing-point-and-print.md, "Winspool relay"): AddPrinterConnection and
+     * AddPrinterDriver(Ex) reach the Point and Print installer through the session's desktop, which launches the Printers
+     * program (the consent, the media prompts and the SYSTEM broker are its business). index selects the action; version,
+     * key and the remaining words are zero unless stated, and a tail the action does not define is refused with 87.
+     * Win32 client (any admitted process; its own requests only, 5 otherwise):
+     *   CONNECT: path = "\\server\printer" (UTF-8, below 256 bytes; 1801 ERROR_INVALID_PRINTER_NAME when it is not one),
+     *     name = "". Reply key = token, disposition = W32R_PC_QUEUED.
+     *   DRIVER: path = the absolute directory of the driver's INF, name = the driver (model) name (1..63 bytes);
+     *     flags bit 0 = AddPrinterDriverEx. Reply as CONNECT.
+     *   STATUS: key = token. Reply disposition = W32R_PC_QUEUED, W32R_PC_LAUNCHED (the desktop took it) or
+     *     W32R_PC_FINISHED, whose type is the Win32 result (0 installed); a finished request is released by this reply.
+     *     87 unknown token.
+     *   CANCEL: key = token: a queued request is removed, a launched one finishes as 1223 (ERROR_CANCELLED).
+     * Desktop only (compat_writer_pid, else 5):
+     *   TAKE: the oldest queued request; reply key = token, type = 1 CONNECT / 2 DRIVER, disposition = the client PID,
+     *     data = path NUL name NUL; it is LAUNCHED. 259 (ERROR_NO_MORE_ITEMS) when none waits.
+     *   DONE: key = token, type = the Win32 result; a launched request finishes (87 otherwise).
+     *   POLL (continuation 21): key = token. Reply disposition = W32R_PC_LAUNCHED while the caller still waits for it, W32R_PC_FINISHED once the caller
+     *     cancelled it or exited (the desktop then closes the Printers window it opened); 87 when the service no longer has the token (the caller
+     *     collected its result or is gone: the same meaning). Not for a queued request (the desktop only polls what it took).
+     * At most W32R_PC_MAX requests in all and W32R_PC_PER_CLIENT per client (170 ERROR_BUSY); a client's exit drops its
+     * requests. */
+#define W32R_PC_CONNECT 1u
+#define W32R_PC_DRIVER 2u
+#define W32R_PC_STATUS 3u
+#define W32R_PC_CANCEL 4u
+#define W32R_PC_TAKE 5u
+#define W32R_PC_DONE 6u
+#define W32R_PC_POLL 7u      /* continuation 21: desktop only, is the caller of a taken request still waiting */
+#define W32R_PC_QUEUED 1u
+#define W32R_PC_LAUNCHED 2u
+#define W32R_PC_FINISHED 3u
+#define W32R_PC_EX 1u        /* DRIVER flags: AddPrinterDriverEx */
+#define W32R_PC_MAX 8u
+#define W32R_PC_PER_CLIENT 2u
+#define W32R_PC_PATH 256u    /* bytes with the NUL, as CP_PATH */
+#define W32R_PC_NAME 64u
 /* ENDSESSION: desktop BEGIN(index=1,flags=EWX), STATUS(4), RESET(5).
  * BEGIN may include <=128 little-endian HWND/PID pairs in compositor order;
  * the broker validates ownership and appends unranked hidden windows.
@@ -220,6 +272,12 @@ enum w32r_op {
 #define W32R_HIVE_SLOTS 2u  /* round 3: handed files, slot 0 the hive, slot 1 its log */
 #define W32R_HIVE_MAX (4u * 1024u * 1024u) /* WINREG_FILE_MAX */
 #define W32R_HIVE_STAGES 4u
+#define W32R_CAPTURE_JOIN 1u   /* fx-ndis round 13 */
+#define W32R_CAPTURE_PHASE 2u
+/* fx-ndis round 33: the component whose notify object runs from now on
+ * (data: its 16-byte NetCfg instance GUID; no data: the run's own). */
+#define W32R_CAPTURE_OWNER 3u
+#define W32R_CAPTURE_TOKEN 16u
 /* OPEN/CREATE reply type: the key lies in a RegLoadKey hive. ntdll must not
  * keep such a handle open after the program closes it (its read-only handle
  * cache), or the hive could never be unloaded. */

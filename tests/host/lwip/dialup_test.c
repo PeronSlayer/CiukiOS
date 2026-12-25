@@ -18,6 +18,7 @@
 #include <openssl/evp.h>
 #include <openssl/provider.h>
 #include "mppc_ref.h"
+#include <ciuki/boot_buffers.h>   /* lwip_buffers_reserve (fx-bootmap3) */
 static int entropy_unavailable;
 int entropy_get(void *p,size_t n) {return entropy_unavailable || getrandom(p,n,0)!=(ssize_t)n ? -EAGAIN : 0;}
 struct security_subject {struct ciuki_credential c;_Atomic int refs;_Atomic bool live;};
@@ -248,6 +249,7 @@ static void connect_now(void)
 int main(void)
 {
     OSSL_PROVIDER *normal=OSSL_PROVIDER_load(NULL,"default"),*legacy=OSSL_PROVIDER_load(NULL,"legacy");assert(normal && legacy);
+    assert(!lwip_buffers_reserve());   /* fx-bootmap3: kmain's lwIP pools/sync backing first */
     assert(sys_sem_new(&initialized,0)==ERR_OK);assert(!cu_workspace_init());tcpip_init(ready,NULL);assert(sys_arch_sem_wait(&initialized,2000)!=SYS_ARCH_TIMEOUT);sys_sem_free(&initialized);
     assert(tcpip_callback_wait(route_setup,NULL)==ERR_OK);assert(!net_dialup_init());struct ciuki_dialup r=get();r.port=1;r.baud=57600;strcpy(r.phone,"123\rATZ");assert(net_dialup_control(CIUKI_DUN_CONNECT,&r,&owner)==-EINVAL);
     entropy_unavailable=1;connect_now();r=wait_state(CIUKI_DUN_FAILED);assert(r.error==-EAGAIN && !lease && !owner.refs);entropy_unavailable=0;

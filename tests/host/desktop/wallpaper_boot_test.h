@@ -24,7 +24,7 @@ int __wrap_open(const char *path,int flags,...)
     mode_t mode=0;
     if (flags&O_CREAT) { va_list ap; va_start(ap,flags); mode=(mode_t)va_arg(ap,int); va_end(ap); }
     if (boot_cache_path(path) && (flags&(O_WRONLY|O_RDWR|O_CREAT))) {
-        boot_cache_opens++;
+        __atomic_fetch_add(&boot_cache_opens,1,__ATOMIC_RELAXED);
         if (boot_readonly) { errno=EROFS; return -1; }
     }
     return __real_open(path,flags,mode);
@@ -48,14 +48,14 @@ ssize_t __wrap_write(int fd,const void *data,size_t n)
         /* A short native write replaces the growing FAT file while holding
          * the shared VFS lock. One slow write suffices to expose the old
          * pre-publication dependency; no disk benchmark is claimed. */
-        if (!boot_writes++) { struct timespec delay={1,200000000}; nanosleep(&delay,NULL); }
+        if (!__atomic_fetch_add(&boot_writes,1,__ATOMIC_RELAXED)) { struct timespec delay={1,200000000}; nanosleep(&delay,NULL); }
         if (n>4096) n=4096;
     }
     return __real_write(fd,data,n);
 }
 int __real_fsync(int);
 int __wrap_fsync(int fd)
-{ if (boot_cache_fd(fd)) boot_syncs++; return __real_fsync(fd); }
+{ if (boot_cache_fd(fd)) __atomic_fetch_add(&boot_syncs,1,__ATOMIC_RELAXED); return __real_fsync(fd); }
 static void boot_turn(struct desktop *d)
 {
     int pending=d->sh.wallpaper_pending;
@@ -87,7 +87,7 @@ static void boot_wait(struct desktop *d,const char *name)
     assert(!d->damage.count && !d->present_damage.count);
     printf("BOOT phase=%s scaled_to_visible_us=%llu presents=%llu cache_writes=%u cache_fsyncs=%u\n",name,
         (unsigned long long)(scaled ? (monotonic()-scaled)/1000 : 0),
-        (unsigned long long)d->presents,boot_writes,boot_syncs); fflush(stdout);
+        (unsigned long long)d->presents,__atomic_load_n(&boot_writes,__ATOMIC_RELAXED),__atomic_load_n(&boot_syncs,__ATOMIC_RELAXED)); fflush(stdout);
 }
 static void boot_exact(struct desktop *d,const char *name)
 {
@@ -159,14 +159,31 @@ static void test_wallpaper_boot(const char *directory)
                 assert((d.sh.wall[(size_t)y*1024+x]&0xffffffu)==(wallpaper_request.colour&0xffffffu));
             free(seed);
         }
+        fake_presents=0;
         assert(!desk_redraw(&d)); startup_stage("first_frame_presented");
         if (seeded) {
-            /* Golden first frame: the work area right of the icons shows the seeded photograph, no placeholder. */
+            /* The first bounded repair publishes only some rows. Every
+             * published part right of the icons must already show the
+             * seeded photograph; boot_exact below checks the whole settled
+             * scanout, without allowing a placeholder or stale final row. */
             uint32_t *seed=NULL; int hit=0;
             assert(!desk_wall_prepare(&wallpaper_request,NULL,&seed,&hit,NULL));
             unsigned equal=0,total=0;
-            for (unsigned y=(unsigned)DESK_TOPBAR+8;y<(unsigned)(768-DESK_TASKBAR_H-8);y+=3) for (unsigned x=700;x<1000;x+=3) { total++; equal+=perf_scanout[(size_t)y*1024+x]==seed[(size_t)y*1024+x]; }
-            free(seed); assert(equal*100>=total*95);
+            for (unsigned turn=0;!total;turn++) {
+                assert(turn<60); /* first wallpaper rows within one second */
+                if (turn) { struct timespec pause={0,16000000}; nanosleep(&pause,NULL); boot_turn(&d); }
+                assert(fake_presents && fake_presents<=64);
+                for (unsigned y=(unsigned)DESK_TOPBAR+8;y<(unsigned)(768-DESK_TASKBAR_H-8);y+=3) for (unsigned x=700;x<1000;x+=3) {
+                    int published=0;
+                    for (unsigned k=0;k<fake_presents;k++) {
+                        const struct ciuki_rect *r=&fake_rects[k];
+                        if ((int)x>=r->dst_x && (int)y>=r->dst_y &&
+                            (int64_t)x<(int64_t)r->dst_x+r->width && (int64_t)y<(int64_t)r->dst_y+r->height) published=1;
+                    }
+                    if (published) { total++; equal+=perf_scanout[(size_t)y*1024+x]==seed[(size_t)y*1024+x]; }
+                }
+            }
+            free(seed); assert(total && equal*100>=total*95);
             assert(startup_us[3] && startup_us[7] && startup_us[7]<=startup_us[3]);
         }
         boot_wait(&d,name); assert(startup_us[7]);
@@ -187,10 +204,14 @@ static void test_wallpaper_boot(const char *directory)
             wallpaper_load(&d); boot_scaled=0;
             boot_wait(&d,"identical-unpresented"); boot_exact(&d,"identical-unpresented");
         }
-        assert(!boot_writes && !boot_syncs && !boot_cache_opens);
+        /* fx-wallcache: publication must beat even the 1.2 s cache write
+         * above. Writable profiles persist after publication; read-only
+         * cache failures remain optional. Join before inspecting counters. */
         __atomic_store_n(&desktop_watchdog.stop,1,__ATOMIC_RELEASE);
         assert(!pthread_join(desktop_watchdog.thread,NULL)); desktop_watchdog.live=0;
         desk_wall_worker_stop(&wallpaper_worker); wallpaper_worker_started=0;
+        if (boot_readonly) assert(!boot_writes && !boot_syncs);
+        else if (!seeded) assert(boot_writes && boot_syncs && boot_cache_opens);
         cfg_writer_stop(&settings_writer); settings_writer_started=0;
         desk_autoplay_stop(&d);
         observers_close(&d);
@@ -199,5 +220,5 @@ static void test_wallpaper_boot(const char *directory)
         boot_cache_directory=NULL; fake_reset();
     }
     alarm(0);
-    puts("PASS wallpaper boot: four cold cache/permission combinations, two seed hits, damage-only publication, theme and wallpaper changes, exact scanout, no runtime cache writes");
+    puts("PASS wallpaper boot: four cold cache/permission combinations, two seed hits, damage-only publication, theme and wallpaper changes, exact scanout, publication before slow cache persistence; read-only fallback");
 }

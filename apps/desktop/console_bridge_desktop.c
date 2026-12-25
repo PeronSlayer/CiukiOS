@@ -93,6 +93,22 @@ static void fonts(const struct desk_bridge_request *q, struct desk_bridge_reply 
     }
     free(list);
 }
+int desk_console_bridge_launch(struct desktop *d, const struct desk_bridge_request *q)
+{
+    int e = desk_bridge_validate(q);
+    if (e || q->op != DESK_BRIDGE_LAUNCH) return e ? e : -EINVAL;
+    if (!d->shell || d->sh.gate || d->sh.user_gate) return -EACCES;
+    if (d->power.state) return -EBUSY;
+    if (q->values[0] == DESK_BRIDGE_LAUNCH_ARGV) {
+        const char *args[DESK_BRIDGE_ARGC_MAX];
+        int n = desk_bridge_unpack_args(q, args, DESK_BRIDGE_ARGC_MAX);
+        if (n < 0) return n;
+        return n ? desk_task_launch_args(d, q->program, args, (unsigned)n) : desk_task_launch(d, q->program, NULL);
+    }
+    if (!strcmp(q->program, DESK_BRIDGE_SHELL_OPEN))
+        return d->open_path ? d->open_path(d, q->argument) : -ENOSYS;
+    return desk_task_launch(d, q->program, q->argument[0] ? q->argument : NULL);
+}
 static void apply(void *ctx, const struct desk_bridge_request *q, struct desk_bridge_reply *r)
 {
     struct desktop *d = ctx;
@@ -100,6 +116,9 @@ static void apply(void *ctx, const struct desk_bridge_request *q, struct desk_br
     /* fx-sshfix L5: also checked by available() before every request. */
     if (!d->shell || d->sh.gate || d->sh.user_gate) { r->result = -EACCES; return; }   /* logon screen or locked */
     switch (q->op) {
+    case DESK_BRIDGE_ANIMATION_TRACE:
+        r->result = desk_trace_arm(d,q->values[0]);
+        break;
     case DESK_BRIDGE_LAUNCH: {
         /* fx-sshfix L6: a registered program by the Start menu's path, or
          * any path by the double-click's shell open; the reply waits for
@@ -110,9 +129,7 @@ static void apply(void *ctx, const struct desk_bridge_request *q, struct desk_br
         d->launch_request.opcode = DESK_LAUNCH;
         snprintf(d->launch_request.argument, sizeof(d->launch_request.argument), "%s", q->argument);
         d->launch_deferred = 0;
-        int open = !strcmp(q->program, DESK_BRIDGE_SHELL_OPEN);
-        int result = open ? (d->open_path ? d->open_path(d, q->argument) : -ENOSYS) :
-            desk_task_launch(d, q->program, q->argument[0] ? q->argument : NULL);
+        int result = desk_console_bridge_launch(d, q);
         if (!result && d->launch_deferred) desk_bridge_defer(bridge);
         memset(&d->launch_request, 0, sizeof(d->launch_request)); d->launch_deferred = 0;
         r->result = result;

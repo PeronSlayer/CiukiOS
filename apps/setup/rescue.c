@@ -137,6 +137,13 @@ static int rescue_path(const struct rescue_io *r, const char *source, char *out,
     if (!strncmp(source,"log:",4)) { rest=source+4; prefix=r->native ? "CiukiOS\\System\\Logs\\" : "SYSTEM\\LOGS\\"; }
     else if (!strncasecmp(source,"file:/System/",13)) { rest=source+13; prefix=r->native ? "CiukiOS\\System\\" : "SYSTEM\\"; }
     else if (!strncasecmp(source,"file:/Documents/",16)) { rest=source+16; prefix=r->native ? "CiukiOS\\Shared\\Documents\\" : "Documents\\"; }
+    /* fx-updatedist round 8 (review r7 finding 3): "update:<name>", a file of the update folder (the running
+     * system reads it through the kernel, op UPDATE_CACHE READ): C:\SYSTEM\UPDATE on both layouts (layout 1 pins
+     * /System/Update and /CiukiOS/System/Update onto that physical folder). A plain name only. */
+    else if (!strncmp(source,"update:",7)) {
+        rest=source+7; prefix="SYSTEM\\UPDATE\\";
+        if (!*rest || strpbrk(rest,"/\\:")) return -ENOENT;
+    }
     else if (!strncmp(source,"plog:",5)) {
         char *end=NULL; unsigned long k=strtoul(source+5,&end,10);
         if (!end || *end!=':' || k>=(unsigned long)r->profile_count) return -ENOENT;
@@ -500,10 +507,11 @@ uint64_t st_rescue_estimate(const struct st_rescue_job *j, uint64_t *upper)
 }
 char st_rescue_drive(const struct st_rescue_job *j) { return j ? j->usb : 0; }
 struct write_ctx { const struct hr_bundle_progress *progress; unsigned items; };
-static void write_step(void *ctx, uint64_t done, uint64_t total)
+static void write_step(void *ctx, enum st_write_stage stage, uint64_t done, uint64_t total)
 {
     const struct write_ctx *w=ctx;
-    if (w->progress && w->progress->step) w->progress->step(w->progress->ctx,w->items,w->items,done,total);
+    unsigned item=stage==ST_WRITE_SYNCING ? HR_PROGRESS_SYNCING : stage==ST_WRITE_PUBLISHING ? HR_PROGRESS_PUBLISHING : w->items;
+    if (w->progress && w->progress->step) w->progress->step(w->progress->ctx,item,w->items,done,total);
 }
 /* Step 2: writes the archive (progress and Cancel through `progress`, which
  * may be NULL) and publishes it on the USB volume only when complete. */
@@ -534,8 +542,11 @@ int st_rescue_run(struct st_app *a, struct st_rescue_job *j, const struct hr_bun
         if (e) snprintf(result,cap,_("Cannot save %s on the USB drive (error %d)."),to,-e);
         else if (left) snprintf(result,cap,_("Logs collected in %s (%u KB); %u parts could not be read, see MANIFEST.TXT."),to,(unsigned)((sink.n+1023)/1024),left);
         else snprintf(result,cap,_("Logs collected in %s (%u KB)."),to,(unsigned)((sink.n+1023)/1024));
+        /* No headless caller, boot path or later retry can send this buffer.
+         * It contains exactly the bytes just published successfully on USB. */
+        if (!e && a->collecting && a->page==ST_PAGE_RESCUE && a->upload_requested) st_rescue_upload(a,sink.p,sink.n);
     }
-    if (e==-ECANCELED) snprintf(result,cap,_("Collection cancelled: nothing was saved on the USB drive."));
+    if (e==-ECANCELED) snprintf(result,cap,_("Collection canceled: nothing was saved on the USB drive."));
     else if (e && !attempted) snprintf(result,cap,e==-EFBIG ? _("The logs are too large for the rescue console (error %d).") : _("Collecting the logs failed (error %d)."),-e);
     free(sink.p);
     st_record(a,"[rescue] action=collect_logs result=%s error=%d",e ? (e==-ECANCELED ? "cancelled" : "failed") : "ok",e);

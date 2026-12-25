@@ -146,7 +146,21 @@ int mm_unpin(struct mm_pin *p,uint32_t generation) { assert(p->ticket && generat
 static atomic_uint allocations_atomic;
 void *desktop_buffer_alloc(uint32_t bytes,enum mm_owner owner) { assert(owner==MM_IO_REQUEST);void *p=malloc(bytes);if(p)allocations_atomic++;return p; }
 void desktop_buffer_free(void *p,uint32_t bytes,enum mm_owner owner) { assert(bytes && owner==MM_IO_REQUEST);allocations_atomic--;free(p); }
+/* A 2D resident allocation may cover the cached Mesa plan until prepare.
+ * Every registry claim must occur inside the prepared mode pin. */
+static bool preparation_model,refuse_preparation,refuse_heap_claim;
+static unsigned preparations,prepared_returns;
+int fbdev_render3d_prepare(uint32_t generation) {
+    assert(generation==GEN && !preparation_model && !claim_held);
+    if(refuse_preparation)return -EBUSY;
+    preparation_model=true;preparations++;return 0;
+}
+void fbdev_render3d_prepared(void) {
+    assert(preparation_model);preparation_model=false;prepared_returns++;
+}
 int registry_claim(enum res_type type,uint32_t first,uint32_t end,const char *owner,bool share) {
+    assert(preparation_model);
+    if(refuse_heap_claim)return -EBUSY;
     assert(type==RES_MMIO && !share && strstr(owner,"mesa") && resource_model.state==RS_RELEASED);
     resource_model=(struct resource){.start=first,.end=end,.generation=11,.state=RS_CLAIMED};return 1;
 }
@@ -253,6 +267,14 @@ static void setup(void) {
     struct render3d_host h={.alloc=allocate,.free=deallocate};
     assert(!r128_mesa_owner_attach(service,&h,GEN));
     me=9;
+    /* Admission and registry refusal both leave the mode pin balanced and
+     * the idle heap free; the following OPEN must be able to retry. */
+    refuse_preparation=true;
+    assert(r128_mesa_owner_reserve(NULL)==-EBUSY && !preparation_model && resource_model.state==RS_RELEASED);
+    refuse_preparation=false;refuse_heap_claim=true;
+    assert(r128_mesa_owner_reserve(NULL)==-EBUSY && !preparation_model && resource_model.state==RS_RELEASED);
+    refuse_heap_claim=false;
+    assert(preparations==prepared_returns);
     struct ciuki_drm_info info;
     struct ciuki_w32_render3d_args a=base;a.kind=CIUKI_DRM_OPEN;a.bytes=sizeof(info);
     assert(!drm_dispatch(service,10,&a,&info,sizeof(info),&fb,true) && platform.cce && a.context);
@@ -262,6 +284,7 @@ static void setup(void) {
 }
 static void teardown(void) {
     me=9;
+    assert(preparations && preparations==prepared_returns && !preparation_model);
     if(service->drm)assert(!drm_close_service(service));
     assert(!platform.cce && !held_pins && !held_pages && presenter_free() && !claim_held);
     assert(!r128_mesa_owner_stop());

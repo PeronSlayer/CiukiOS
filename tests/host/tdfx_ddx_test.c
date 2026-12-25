@@ -420,8 +420,60 @@ static void test_hang(void)
     digest("hang");
     finish();
 }
+static uint64_t stopped_clock(void *ctx) { (void)ctx; return 100; }
+static void test_reset(void)
+{
+    scenario = "upstream ResetFifo";
+    start(9, 0, 32u << 20, 1024, 768, 32);
+    struct xddx_layout l = {32, 24, 1024};
+    struct xddx_mode m = {1024, 768, 0};
+    CHECK_EQ(tdfx_port_attach(port, &l, &m), 0);
+    CHECK_EQ(tdfx_port_fill(port, 0, 0, 10, 10, 0x123456), 0);
+    struct chip_display before; chip_display(&chip, &before);
+    uint32_t saved[28]; memcpy(saved, chip.r2d, sizeof(saved));
+    chip.hang_engine = true; chip.recover_on_reset = true;
+    uint64_t elapsed = chip.now_us;
+    CHECK_EQ(tdfx_port_reset_fifo(port), 0);
+    CHECK(chip.now_us - elapsed >= 4000000u && chip.now_us - elapsed < 4100000u);
+    CHECK(!chip.hang_engine && !tdfx_port_fault(port));
+    CHECK(same_display(&before, "reset kept scanout"));
+    for (unsigned i = 2; i < 28; i++) CHECK_EQ(chip.r2d[i], saved[i]);
+    CHECK_EQ(tdfx_port_fill(port, 0, 0, 10, 10, 0x654321), 0);
+    CHECK_EQ(tdfx_port_sync(port), 0);
+    CHECK_EQ(*(uint32_t *)chip.vram, 0x654321);
+    /* A reset does not turn a persistent hang into an idle proof. */
+    chip.hang_engine = true; chip.recover_on_reset = false;
+    CHECK(tdfx_port_reset_fifo(port) != 0);
+    CHECK(tdfx_port_fault(port) != NULL);
+    chip.hang_engine = false;
+    tdfx_port_fault_clear(port);
+    services.now_us = stopped_clock;
+    unsigned delays = chip.delays;
+    CHECK_EQ(tdfx_port_reset_fifo(port), -110);
+    CHECK_EQ(chip.delays - delays, 4000);
+    services.now_us = sv_now;
+    tdfx_port_fault_clear(port);
+    chip.dead_misc = true;
+    unsigned events = chip.events;
+    CHECK_EQ(tdfx_port_reset_fifo(port), -5);
+    bool seen_fault = false;
+    for (unsigned i = events; i < chip.events; i++) {
+        const struct chip_event *event = chip.trace + i;
+        if (event->kind == T_MMIO_R && event->reg == R_MISCINIT0 && event->value == UINT32_MAX) seen_fault = true;
+        if (seen_fault) CHECK(event->kind != T_MMIO_W);
+    }
+    CHECK(seen_fault);
+    chip.dead_misc = false;
+    tdfx_port_fault_clear(port);
+    finish();
+}
 int main(int argc, char **argv)
 {
+    if (argc > 1 && !strcmp(argv[1], "--reset")) {
+        test_reset(); free(chip.vram); free(chip.trace);
+        fprintf(stderr, "tdfx original reset: %u checks, %u failures\n", checks, failures);
+        return failures ? 1 : 0;
+    }
     print_digests = argc > 1 && !strcmp(argv[1], "--digests");
     test_kept(5, 0x36, 16u << 20, 1024, 768, 16);   /* Voodoo3 2000 */
     test_kept(5, 0x3a, 16u << 20, 1024, 768, 32);   /* Voodoo3 3000 */
@@ -432,6 +484,7 @@ int main(int argc, char **argv)
     test_hang();
     free(chip.vram);
     free(chip.trace);
+    if (chip.regwin) munmap(chip.regwin, CHIP_REGWIN_BYTES);
     if (!print_digests) fprintf(stderr, "%u checks, %u failures\n", checks, failures);
     if (failures) return 1;
     if (!print_digests) fprintf(stderr, "tdfx DDX port: PASS\n");

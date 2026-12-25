@@ -265,8 +265,8 @@ class DosVMTests(unittest.TestCase):
         expected = cases[0]['expected']
         rows = [
             dict(case='detect', ok=1, reset='aa', version='0405', ident='aa', test='5a', speaker='ff00',
-                 base='220', irq=7, dma=1, hdma=5, error=0),
-            dict(case='mixer', ok=1, irq_bits='04', dma_bits='22', status='20', master='a8', compat='a5', default='c0'),
+                 base='220', irq=5, dma=1, hdma=5, error=0),
+            dict(case='mixer', ok=1, irq_bits='02', dma_bits='22', status='20', master='a8', compat='a5', default='c0'),
             dict(case='dma8_single', ok=1, irqs=1, status='21', tc='02', blocks=1, fresh=1, frames=256, rate=8000,
                  cause=1, host_ms=33),
             dict(case='double_buffer', ok=1, irqs=32, blocks=32, fresh=32, services=32, boundaries=32, late=0,

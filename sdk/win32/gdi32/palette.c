@@ -90,7 +90,7 @@ DWORD gdi_resolve_color(struct dc *d, COLORREF c) {
   return index >= 0 ? color(p->entries[index]) : 0;
 }
 DWORD gdi_encode_color(struct dc *d, COLORREF c) {
-  struct w32_dib *s = gdi_target(d);
+  struct w32_dib *s = gdi_target_raw(d);
   unsigned flags = c >> 24;
   if (s->bpp <= 8 && (flags == 1 || (flags == 2 && gdi_device_bpp(d) <= 8))) {
     struct palette *p = 0;
@@ -282,7 +282,7 @@ unsigned W32API GetNearestPaletteIndex(HPALETTE h, COLORREF c) {
 COLORREF W32API GetNearestColor(HDC h, COLORREF c) {
   GDI_GUARD;
   struct dc *d = gdi_dc(h);
-  struct w32_dib *s = gdi_target(d);
+  struct w32_dib *s = gdi_target_raw(d);
   if (!s)
     return CLR_INVALID;
   DWORD rgb = gdi_resolve_color(d, c);
@@ -315,7 +315,7 @@ unsigned W32API SetDIBColorTable(HDC h, unsigned first, unsigned count,
                                  const RGBQUAD *entries) {
   GDI_GUARD;
   struct dc *d = gdi_dc(h);
-  struct w32_dib *s = gdi_target(d);
+  struct w32_dib *s = gdi_target_raw(d);
   if (!s || s->bpp > 8 || !entries || first >= s->color_count)
     return 0;
   if (count > s->color_count - first)
@@ -331,7 +331,7 @@ unsigned W32API GetDIBColorTable(HDC h, unsigned first, unsigned count,
                                  RGBQUAD *entries) {
   GDI_GUARD;
   struct dc *d = gdi_dc(h);
-  struct w32_dib *s = gdi_target(d);
+  struct w32_dib *s = gdi_target_raw(d);
   if (!s || s->bpp > 8 || !entries || first >= s->color_count)
     return 0;
   if (count > s->color_count - first)

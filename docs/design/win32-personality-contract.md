@@ -84,6 +84,28 @@ directives **f5-02 to f5-18**. The lead MAY renumber them (question Q1).
   anti-cheat. Retail titles that require them are out of scope; the
   personality MUST fail such a request with a named diagnostic and MUST NOT
   emulate or bypass a protection scheme.
+  Amendment (owner decision 2026-12-08 14:55, directive fx-safedisc): SafeDisc 2
+  is supported through the operating-system services the protection uses
+  (ASPI for Win32, the Configuration Manager registry keys, the raw CD reads
+  and the step the protection takes at ring 0); it is never bypassed,
+  cracked or patched, and no game or protection file is modified. Which
+  operating-system path serves its ring-0 step (the emulated Windows 9x
+  path or the Windows NT path with a CiukiOS `secdrv` answer) is the owner's
+  open decision (fx-safedisc D1, D2, D4). The rest of N2 stands for every
+  other protection and driver.
+  Amendment (owner decision 2026-12-08 21:30, fx-safedisc round 4): path B,
+  the Windows NT route. A SafeDisc 2 title matched by its own shim entry
+  (SHIMS.INI, keyed on the protected executable and the SafeDisc 2 wrapper
+  signature, never global) is answered as Windows XP in its own process and
+  gets a CiukiOS user-mode `\\.\Secdrv` service that answers as Macrovision's
+  `secdrv.sys` 4.3.86 (no kernel code, no access to memory or ports), the
+  Service Control Manager's preinstalled `Secdrv` and the NT SCSI
+  pass-through on its optical drives (MEDIA_CD_SCSI with the WNASPI32
+  rules). D2 (Windows 98 VMM bytes) and D4 (the Win16 path) are not needed.
+  The pass-through's full command set is the administrators' (Windows XP
+  SPTI); other interactive users keep the read-only list
+  (`docs/design/user-security-kernel.md`). Records: `docs/validation/fx-safedisc.md`
+  section 9.
 - **N3.** Win16 (NE) executables, including 16-bit installer stubs, unless
   the owner answers question Q3 otherwise. DOS programs keep running in DOS
   windows (F3); starting them from a Win32 process is a MAY (f5-15).
@@ -335,7 +357,14 @@ CiukiOS PID and TID, so Task Manager, `[win32]` records and Toolhelp agree.
 `TerminateProcess`, `ExitProcess` (with `DLL_PROCESS_DETACH` notifications
 on the normal path only) and termination by Task Manager MUST converge on the
 existing idempotent teardown, then close every Win32 handle, release
-sections, leases, endpoints and audio streams. `ExitProcess` (and an
+sections, leases, endpoints and audio streams. The process object MUST
+become signalled, and `GetExitCodeProcess` MUST stop answering
+`STILL_ACTIVE`, only after that teardown has closed every Win32 handle and
+native descriptor, unmapped every image and view, released the process's
+current directories and destroyed its address space (fx-vcachefix,
+`docs/validation/fx-vcachefix.md`; Microsoft `ExitProcess` steps 6-8,
+ReactOS `PspExitThread`, Wine `process_killed`): a waiter may delete the
+program's EXE, its DLLs and the folder it ran in at once. `ExitProcess` (and an
 executable entry point that returns) MUST follow the Windows order
 (fx-exitproc, `docs/validation/fx-exitproc.md`): take the loader lock, have
 the kernel terminate every other thread of the process without
@@ -641,6 +670,7 @@ for the process:
 | `#AC` | `EXCEPTION_DATATYPE_MISALIGNMENT` `0x80000002` | — |
 
 **[F5]** The `CONTEXT` MUST be the i386 layout with `CONTEXT_FULL`,
+`CONTEXT_DEBUG_REGISTERS` (valid zero fields for an inactive thread),
 `CONTEXT_FLOATING_POINT` (108-byte x87 save area plus `Cr0NpxState`) and,
 when FXSR is present, `CONTEXT_EXTENDED_REGISTERS` (512-byte FXSAVE image).
 The kernel MUST deliver: the record and context on the user stack below the
@@ -652,7 +682,9 @@ dispatcher, not the kernel, MUST walk the handler chain, run unwinds,
 
 **[F5]** "Continue with context" MUST validate the context before restoring
 it: segment registers MUST equal the thread's user selectors (FS the TEB
-selector), EFLAGS may change only the arithmetic flags, TF, DF and AC, EIP and
+selector), EFLAGS may change only the arithmetic flags, TF, DF, AC, ID and RF,
+including the CPU-saved RF in a fault context (SafeDisc validation, Round 17).
+EIP and
 ESP MUST be user addresses below `0x7FFE0000` or in the builtin region, and
 x87/FXSAVE reserved fields and MXCSR reserved bits MUST be sanitized. An
 invalid context MUST terminate only that process. `RaiseException` MUST use
@@ -870,7 +902,21 @@ is read or written.
 **[F5]** Root keys MUST be `HKEY_CLASSES_ROOT` (alias of
 HKLM\Software\Classes), `HKEY_CURRENT_USER` (alias of HKU\.DEFAULT; one user),
 `HKEY_LOCAL_MACHINE`, `HKEY_USERS`, `HKEY_CURRENT_CONFIG` (synthesised
-display settings) and `HKEY_DYN_DATA` (empty, present as on Windows 98).
+display settings) and `HKEY_DYN_DATA` (present as on Windows 98; it holds
+only the Configuration Manager nodes of the CD-ROM drives, below).
+Amendment fx-safedisc round 2 (lead decision D3, 2026-12-08): the registry
+service MUST publish, at each of its starts, the Windows 98 SE
+Configuration Manager keys of every ATAPI CD-ROM drive, as Windows 98
+rebuilds its hardware tree in RAM at every start (Windows 98 Resource Kit
+ch. 31, "HKEY_DYN_DATA" and "Enum Subtree"; Microsoft KB 250568). These
+keys MUST be volatile (never written to a hive file, so a removed or moved
+drive leaves no key behind) and read-only for every caller, administrators
+included (`RegSetValue*`, `RegDeleteValue`, a key created below them and a
+`RegDeleteKey` of them or of a key that holds them return
+`ERROR_ACCESS_DENIED`). A persistent key an administrator made at a drive's
+name is left as it is and that drive is not published. Programs of the
+period (SafeDisc 2 among them) find a CD-ROM drive's letter and ASPI target
+this way, so the keys are not specific to one program.
 Value types `REG_SZ`, `REG_EXPAND_SZ`, `REG_BINARY`, `REG_DWORD`,
 `REG_MULTI_SZ` and `REG_NONE` MUST round-trip exactly. Limits: key names
 255 characters, value names 255, value data 64 KiB (above Windows 98's
@@ -893,6 +939,9 @@ from the image and its configuration, never from a Windows installation:
 | `HKLM\System\CurrentControlSet\Control\MediaResources`, `...\Services\Class\Display`, `HKCC\Display\Settings` | Synthesised audio and display device descriptions (`Resolution`, `BitsPerPixel`) from the active mode. |
 | `HKCU\Control Panel\Desktop`, `HKCU\Control Panel\International`, `HKCU\Control Panel\Mouse` | Defaults of an English (United States) Windows 98 installation. |
 | `HKLM\Software\CiukiOS\Win32` | Personality configuration and the user override layer of the shim database. |
+| `HKDD\Config Manager\Enum\<node>` (one per IDE channel with a CD-ROM drive and one per drive; eight hex digits) | Volatile, read-only (fx-safedisc D3): `HardWareKey` (the device key below, relative to `HKLM\Enum`), `Problem` = `00000000` (binary), `Status` = `0a600000` (binary: DN_DRIVER_LOADED, DN_STARTED, DN_DISABLEABLE, DN_REMOVABLE). |
+| `HKLM\Enum\BIOS\*PNP0600\<0F + channel>` | Volatile, read-only (round 5: its parents `Enum`, `Enum\BIOS`, `Enum\BIOS\*PNP0600`, like `Enum\SCSI` and `Enum\SCSI\<id>` below, are ordinary persistent HKLM keys, as in Windows 98's `SYSTEM.DAT`): the channel's IDE controller as ESDI_506 enumerates it: `Class` = `hdc`, `ClassGUID` = `{4d36e96a-e325-11ce-bfc1-08002be10318}`, `HardwareID` = `BIOS\*PNP0600,*PNP0600`, `DeviceDesc` = `Standard IDE/ESDI Hard Disk Controller`, `Mfg`, `Driver` = `hdc\000<channel>`, `Capabilities`, `ConfigFlags`. |
+| `HKLM\Enum\SCSI\<vendor 8><product 16><revision 1>\BIOS&*PNP0600&<controller><target><lun>` (blanks as `_`) | Volatile, read-only: the drive as the SCSI enumerator keys it after its INQUIRY data: `Class` = `CDROM`, `ClassGUID` = `{4d36e965-e325-11ce-bfc1-08002be10318}`, `SCSITargetID` = the unit (0 master, 1 slave: the WNASPI32 target), `SCSILUN` = `0`, `CurrentDriveLetterAssignment` = the drive's letter (absent when it has none), `Manufacturer`, `ProductId`, `RevisionLevel` (INQUIRY fields as sent), `DeviceDesc`, `HardwareID`, `DeviceType` = 05, `Removable` = 01, `IDEMaster`, `AutoInsertNotification`, `Driver` = `CDROM\<n>`, `Mfg`, `Capabilities`, `ConfigFlags`. Source: the registry service's 36-byte INQUIRY (`MEDIA_CD_SCSI`) and `MEDIA_CD_STATE`. |
 
 **[F5]** The profile APIs (`GetPrivateProfileString`, `…Int`, `…Section`,
 `…SectionNames`, `…Struct`, `WritePrivateProfile*` and the `WIN.INI`
@@ -1685,6 +1734,7 @@ may start after f5-05.
 - **Q9 (lead)** Time stays UTC in the kernel; a time-zone setting for all of CiukiOS (Control Panel Date & Time) is added with F5 and used by the Win32 time functions.
 - **Q10 (lead)** Open-licence metric-compatible fonts (Liberation family) rendered with FreeType are approved for the Win32 GDI text path.
 - **Q11 (lead)** Retail titles that need kernel-mode copy-protection drivers stay out of scope.
+  Amended by the owner on 2026-12-08 14:55 (directive fx-safedisc): SafeDisc 2 is supported through the operating-system services the protection uses; it is never bypassed, cracked or patched (see N2). Path B (the Windows NT route) decided on 2026-12-08 21:30 (N2).
 - **Q12 (lead)** Qualification at 128 MiB; the 64 MiB figure is measured and reported, not gated.
 - **Q13 (owner)** Yes: F6 provides Win32 IPX sockets for the LAN play of StarCraft, Diablo and Age of Empires.
 - **Q14 (lead)** The ten titles and the reserves are approved as listed; Quake III Arena and Tomb Raider move to the F7 gate.
@@ -2275,7 +2325,7 @@ they do not reopen settled owner decisions or authorize a scope change.
 | **Q8 CD audio** | Required as decided. Add a physical/track-aware-image transport contract and an authored MCI fixture regardless of which demos contain Red Book music. Prefer digital extraction into the existing mixed-audio path **if drive support and resource costs qualify**; otherwise qualify analog routing as an explicit backend. An ISO data mount alone cannot close this requirement. |
 | **Q9 local time** | UTC kernel and configured global timezone, as decided. Win32 `GetLocalTime`, conversion APIs and FAT local-time↔UTC FILETIME behavior must use the same setting. Define offset/DST rules, UTC fallback and persistence owner. Preserve F2 ABI/libc UTC behavior unless a separate amendment changes it. |
 | **Q10 fonts** | Keep Liberation and FreeType for validated Win32 GDI text. Select FreeType modules/configuration and FTL distribution path explicitly; preserve native fonts/backend. Add the missing MS Sans Serif/System/Tahoma-era metric/dialog-font plan and font-install lifecycle. [Fonts contract](../../docs/design/fonts-contract.md), [FreeType licensing](https://freetype.org/license.html). Liberation's Arial/Times/Courier metrics do not cover every installer face. |
-| **Q11 retail/protection** | Keep driver-dependent protection editions outside scope and do not bypass protection. Distinguish ordinary disc presence/file/volume/TOC checks from protection-driver behavior. Report exact edition/version/refused dependency, not a blanket assertion that every edition of a named title or brand needs a kernel driver. |
+| **Q11 retail/protection** | Keep driver-dependent protection editions outside scope and do not bypass protection. Exception (owner, 2026-12-08 14:55): SafeDisc 2 is supported through the operating-system services the protection uses, never bypassed, cracked or patched (N2 amendments; the ring-0 step: path B, owner decision 2026-12-08 21:30, the Windows NT route with a CiukiOS user-mode `Secdrv` service for the matched title only). Distinguish ordinary disc presence/file/volume/TOC checks from protection-driver behavior. Report exact edition/version/refused dependency, not a blanket assertion that every edition of a named title or brand needs a kernel driver. |
 | **Q12 RAM** | Keep 128 MiB qualification and report 64 MiB without gating, consistent with the hardware baseline. Measure actual kernel/desktop/reservations before limits; report peak installed-tree/runtime/synth/surface/queue/COW costs and graceful OOM. No image per machine and no unilateral raising of quotas. |
 | **Q13 IPX** | Honor owner approval in F6. Specify Windows `AF_IPX` layouts/endpoints/readiness/broadcast alongside DOS IPX wire semantics and a common Ethernet ownership bridge. Mock packet tests first, cross-personality and real LAN evidence later. This cannot be declared solved by lwIP IPv4 alone. |
 | **Q14 workloads** | Preserve approved ten/reserves and F7 placement of Quake III/Tomb Raider. Propose additional Quake II, 1996, 2000–2004, IS3/IS5/Win16 and CD-audio coverage without replacing existing titles. Label current results as a bounded demo matrix, not universal era compatibility. Keep payload rights/provenance distinct from free download availability. |
@@ -3633,6 +3683,10 @@ user and 7-12 kernel ms/s with no input and up to 97/21 with input, at
    hang-up, or the kernel cannot tell; `LEASE`: routed lease input waits;
    `IDLE`: input-idle latch set and launch feedback over). The program
    cannot write, protect, free or allocate over it.
+   The [routed cursor](f5-presenter-display.md#reading-the-routed-cursor-fx-cursorshm)
+   occupies a separate record after the thread array. Its sequence lock
+   covers the route window, coordinates and armed state independently of
+   the queue flags.
 2. The kernel writes a record before the wake of every change that sets
    a bit (enqueue, MARK, QUIT, the session latch sites), and after every
    W32_MESSAGE and W32_SVC_SESSION call of the thread; the process flags
@@ -4033,3 +4087,1557 @@ R6. **Error mode in the kernel.** `SetErrorMode`/`GetErrorMode` use
   removable FAT fixture in the host harness).
 
 Host evidence: `docs/validation/fx-peimage.md`, section "Round 2".
+
+## Amendment fx-w32wake (2026-11-27): channel traffic wakes only the waiters that read it
+
+Scope: the three kernel wait queues of the Win32 personality
+(`proc/win32/wait.c`, `service.c`, `message.c`, `system.c`,
+`diagnostics.c`) and the points of `proc/channel.c` that used to wake them.
+No record, syscall, message or ABI field changes; no user-mode change.
+
+### Evidence
+
+Trial machine, boot 086 of upd12v (`build/codex/evidence/boot-086-upd12v.log`),
+recorded by fx-w32resize (`docs/validation/fx-w32resize.md`, item 9):
+
+- 41 `[win32] syscall-slow pid=7 ... name=Service op=512 action=7` records
+  of w32srv between 5.9 s and 394.5 s of the boot. They are its
+  `W32_SVC_WAIT` idle wait (5 s timeout, `apps/w32srv/main.c` `wait_work`).
+  Together they cover 128,177 ms inside the wait, of which 33,948 ms (26.5 %)
+  were not blocked; single waits show 2,550 of 6,079 ms (start 9,067 ms),
+  2,312 of 4,047 ms and 1,860 of 5,038 ms (358-363 s, the WinRAR resize) not
+  blocked. 19 of the records, 20,087 ms not blocked of 81,020 ms, end before
+  the first Win32 program starts (`[win32] start pid=30`, 257.8 s): the
+  traffic that woke w32srv then was native programs and the desktop.
+- The wait itself returned nothing in those intervals: its predicate was
+  false. The non-blocked time is w32srv being made runnable, waiting for the
+  CPU, evaluating `service_work_ready` and blocking again.
+
+Cause in the code before this amendment:
+
+1. `proc/channel.c` called `w32_changed_wake()` after every queued message
+   (`channel_send`, both the ordinary and the framed-service branch), every
+   released end (`channel_release`, pipes included) and every kernel
+   notification (`channel_kernel_notify`), whatever the channel was.
+2. `w32_changed_wake()` evaluated every enrolled Win32 wait
+   (`w32_wait_pump`), rewrote the flags of every queue status page
+   (`w32_status_refresh`) and then called `kwait_wake_all(&w32_changed)`.
+   `kwait_wake_all` (`core/sync.c` `wait_wake`) makes every thread of the
+   queue runnable without looking at its predicate; the thread tests it only
+   after it has been scheduled, and blocks again when it is false.
+3. `w32_changed` was the queue of the service wait, of the reconnect wait
+   (`W32_SVC_RECONNECT`), of the SendMessage reply wait, of the ExitProcess
+   thread drain and of the hard-error and crash-dialog waits.
+
+So one message between a native program and the desktop made w32srv and
+every other sleeper of `w32_changed` runnable. fx-syswait had already moved
+the object waits to their own queue (`object_waits`, woken through the
+predicate); the other queue and the channel side were left.
+
+Two wake-ups that the predicates need were, on the other hand, published by
+nobody and happened only because of that traffic: a revoked end
+(`channel_end_closed` at the close of a descriptor, `channel_security_revoke`
+at the stop of a process) is the peer's hang-up (`channel_poll_events`
+POLLHUP), which both `service_work_ready` and `w32_service_ready` read, and
+neither function told the Win32 queues.
+
+### Sources
+
+- Wine 10.0 `server/thread.c`
+  (https://gitlab.winehq.org/wine/wine/-/blob/wine-10.0/server/thread.c;
+  read through raw.githubusercontent.com/wine-mirror/wine/wine-10.0):
+  `wake_up( struct object *obj, int max )` walks only `obj->wait_queue`, the
+  threads waiting on that object, and calls `wake_thread`, whose comment is
+  "return >0 if OK, 0 if the wait condition is still not satisfied and -1 on
+  error": it calls `check_wait( thread )` first and ends the wait
+  (`end_wait`, `send_thread_wakeup`) only when the condition holds. A change
+  to one object never makes the waiters of another object runnable, and a
+  waiter is never woken with an unsatisfied wait.
+- Wine 10.0 `server/queue.c`
+  (https://gitlab.winehq.org/wine/wine/-/blob/wine-10.0/server/queue.c):
+  `set_queue_bits` ends with `if (is_signaled( queue )) wake_up( &queue->obj, 0 );`
+  and `is_signaled` is `(wake_bits & wake_mask) || (changed_bits &
+  changed_mask)`: a new message wakes the queue's own thread, and only when
+  it is waiting for that class of message.
+- Linux v6.12 `kernel/sched/wait.c`
+  (https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/kernel/sched/wait.c?h=v6.12):
+  `__wake_up_common` calls each entry's wake function with the waker's
+  `key` (`ret = curr->func(curr, mode, wake_flags, key);`); the kernel-doc
+  of `__wake_up` says "@key: is directly passed to the wakeup function".
+  `fs/select.c` `pollwake`
+  (https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/select.c?h=v6.12):
+  `if (key && !(key_to_poll(key) & entry->key)) return 0;` before the task is
+  woken. The waker says what changed and a waiter that did not ask for it
+  stays asleep.
+- Microsoft, MsgWaitForMultipleObjects
+  (https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-msgwaitformultipleobjects):
+  "Waits until one or all of the specified objects are in the signaled state
+  or the time-out interval elapses"; the objects can include input of the
+  requested type in the calling thread's queue, and the Remarks say a later
+  call "will not return until new input of the specified type arrives". It
+  is the wait of the calling thread's own handles and queue; nothing in it
+  depends on other threads' queues.
+- Microsoft Windows 98 Resource Kit, chapter 25 (`wrkc25_5.htm`): "each
+  Win32-based application has its own message queue and, consequently, is
+  not affected by how other tasks access message queues"; chapter 28
+  (`wrkc28_8.htm`): the raw input thread "passes each message to the
+  appropriate message queue" and "each Win32-based thread can have its own
+  message queue". The Resource Kit does not describe the scheduler's wait
+  lists; Wine and Linux are the implementation references.
+
+### Which waiter reads what
+
+Every sleeper of the Win32 queues, the state its predicate reads and where
+that state is published. "General" is `w32_changed_wake()`.
+
+| Sleeper (queue) | Predicate reads | Published by |
+| --- | --- | --- |
+| `W32_SVC_WAIT` of a registered server: w32srv (`service_waits`) | a message or hang-up on the server end of one of its accepted links; a pending link; `service_pending`; a pending call-101 link for service W32SRV | the channel, for that end only (below); `connect_service` and call-101 CONNECT through `channel_service_offered` (general); `w32_services_cleanup` (general) |
+| USER's wait: GetMessage, MsgWaitForMultipleObjects, WaitMessage (`W32_WAIT_SERVICES`, `object_waits`) | the thread's queue bits; the session, font and shell latches; routed lease input; a message or hang-up on the process's desktop endpoint; the handles it names | `message.c`, `service.c`, `lease_input.c`, `objects.c` (general); the channel, for that end only |
+| session-only wait (`W32_WAIT_SESSION`, `object_waits`) | the three latches | `service.c` (general) |
+| WaitForSingleObject/MultipleObjects (`object_waits`) | process, thread, event, mutex, semaphore, timer, file and change objects; the thread's APCs | `objects.c`, `apc.c`, `files.c`, `wait.c` timer poll (general) |
+| SendMessage reply wait (`w32_changed`, 1 ms poll) | the reply; the sender's own sent-message bit | `message.c` (general) |
+| `W32_SVC_RECONNECT` (`w32_changed`) | the session desktop registered | `desktop_registered` (general) |
+| ExitProcess thread drain (`w32_changed`) | the change generation | every general wake |
+| hard-error and crash-dialog waits (`w32_changed`, 1 s loop) | the desktop's answer; the desktop gone | `diagnostics.c` (general) |
+
+No Win32 predicate reads any other channel: a native program's channel to
+the desktop, a framed security service (call 101), a kernel notification
+endpoint, an anonymous pipe, or the client end of a w32srv link (its client
+reads it with blocking channel calls, on the channel's own queues). The
+state of the waiting process itself (stop, kill, caught signal) reaches a
+blocked thread through `task_start` in `proc_stop` and `proc_interrupt`, not
+through a queue.
+
+### Decisions
+
+1. **Watched ends.** A channel side carries a watch (`w32_watch[side]`,
+   `w32_kind[side]`, `channel_w32_watch`): the Win32 service link whose
+   waiters read that side's readiness. `connect_service` watches the server
+   end of every link (kind server) and the client end of a desktop link
+   (kind client); `w32_services_cleanup` clears both when it removes the
+   link, before it drops the references that keep the ends alive, so a watch
+   never outlives its link.
+2. **The channel tells only the watched end.** Where the readiness of a
+   side changes (a message queued for it in `channel_send`, a kernel
+   notification, a release, and now also `channel_end_closed` and
+   `channel_security_revoke`), `channel_w32_changed(c, side)` calls
+   `w32_endpoint_changed(watch, kind)` when that side is watched and nothing
+   otherwise. The state is written before the call, as for `channel_wake`.
+   A channel without a watch runs no Win32 code.
+3. **Server end: the service wait's own queue.** `W32_SVC_WAIT` sleeps on
+   `service_waits`. A watched server end wakes it with
+   `kwait_wake_ready`: `service_work_ready` is evaluated in the waker's
+   context and the server becomes runnable only when it has work. Nothing
+   else is evaluated and the change generation is not advanced.
+4. **Client end of a desktop link: that process only.**
+   `w32_wait_endpoint(process)` evaluates the enrolled
+   `W32_WAIT_SERVICES` waits of that process (the only waits whose
+   `acquire` reads the endpoint), rewrites that process's queue status page
+   and wakes `object_waits` only if one of those waits ended. Same order as
+   the general wake: wait blocks, status page, wake. This replaces, for
+   channel traffic, the fx-q3msg rule "the process flags at every
+   `w32_changed_wake`": the flags still follow every general wake, and the
+   DESKTOP flag additionally follows every change of the process's own
+   desktop endpoint.
+5. **The general wake uses the predicates on all three queues.**
+   `w32_changed_wake()` keeps its publication order (generation, wait
+   blocks, status pages) and then wakes `object_waits`, `w32_changed` and
+   `service_waits` with `kwait_wake_ready`. `kwait_wait_until` re-tests its
+   predicate in a loop before every block (`core/sync.c` `wait_until`), so a
+   caller never observed a wake with a false predicate except as time; with
+   `kwait_wake_ready` that wake does not happen. The service queue stays in
+   the general wake because pending links, `service_pending` and the
+   call-101 link are published there.
+6. **Kept as general wakes**: `channel_service_offered` (a link was
+   published: rare), the named-pipe and mailslot changes
+   (`channel_npipe.inc`, `channel_mailslot.inc`: Win32 objects, rare), and
+   every wake inside `proc/win32/` and `proc/lease_input.c` (whose delivery
+   round 2 makes certain).
+7. **New publication, not only removal.** With decision 2 a client's
+   closed descriptor and a stopped process's revoked ends wake the server's
+   service wait and the client's USER wait at once (the hang-up). Before,
+   they waited for the next unrelated send or for the process's cleanup.
+
+No lost wake-up, by construction: every state a predicate reads is written
+before the wake that covers it; a wait enrols on its kwait queue and tests
+its predicate in one interrupts-off section; an enrolled Win32 wait keeps
+its result in its wait block, which the publication pass writes whether or
+not the thread has reached `kwait_wait_until` yet.
+
+The watch is read and used without a lock. Kernel code is rescheduled only
+at its own blocking and `kpreempt_point` calls (an interrupt taken in kernel
+mode returns to the interrupted code: `arch/trap.c` reschedules only on a
+return to user mode), and nothing between the read of `w32_watch[side]` and
+the end of `w32_endpoint_changed` reaches such a call: predicates, the
+acquisition pass and the status page write neither block, allocate nor log.
+`w32_services_cleanup` clears both watches right after it unlinks the link
+and before any call that can yield.
+
+### Dependencies that the old herd covered and this change does not add
+
+Found while tracing every predicate; none is a channel event. They were
+bounded before only because any channel send re-evaluated everything.
+
+- `lease_input.c` published routed input through device work
+  (`kwork_queue(wake_work)`); when the work ring was full the wake was
+  counted as lost (`[work] lost=`) and not retried. USER still makes every
+  call at least every 3 s (fx-q3msg decision 3), and the next general wake
+  or desktop message for that process evaluates the wait. Closed by round 2
+  (below): the route's wake is a latch that cannot be dropped.
+- Without session roles (before LOGON exists) `reconnect_desktop` also reads
+  the display grant, which no Win32 wake publishes. With roles (every normal
+  boot) it reads only the registration.
+- The hard-error and crash-dialog waits notice a vanished desktop through
+  `proc_find`; their own 1 s loop bounds it.
+
+### Round 2 (2026-11-27): the lease input wake cannot be dropped
+
+Scope: `core/work.c`, `include/ciuki/work.h`, `proc/lease_input.c`. No ABI,
+record, syscall, message number, log line or user-mode change.
+
+#### The defect
+
+`lease_input_divert` queues the routed mouse records with interrupts off
+(the merged input queue's exclusion: PS/2 bytes decoded by the input work,
+USB reports by `usb_hid.c`), so the Win32 publication cannot run there:
+`w32_changed_wake()` evaluates every enrolled wait and rewrites every queue
+status page. It was deferred as a ring entry,
+`if (!lease.wake_queued && kwork_queue(wake_work, 0)) lease.wake_queued = true;`,
+asked for only when the route's ring went from empty to non-empty
+(`was_empty`). `kwork_queue` returns false when the 64 slots of the work
+ring hold 64 distinct entries (`KWORK_CAPACITY`, `core/work.c`), counts the
+loss and nothing asks again: the route's ring is non-empty from then on, so
+`was_empty` is never true again until the program has read, and the program
+does not read, because both of its ways to learn of the records were that
+wake:
+
+- a thread blocked in GetMessage / MsgWaitForMultipleObjects / WaitMessage
+  (`W32_WAIT_SERVICES`) is ended by `acquire` -> `w32_service_ready` ->
+  `lease_input_pending`, which only a publication pass evaluates;
+- a program that polls PeekMessage reads the route only when its queue
+  status page shows `CIUKI_W32_QUEUE_LEASE`
+  (`sdk/win32/user32/desktop.c` `lease_input_drain`), which
+  `w32_status_process` writes in the same pass.
+
+The input then waited for the next Win32 change of any kind, a desktop
+message for that program, or USER's full call every 3 s
+(`sdk/win32/user32/messages.c`, `queue_bypass`). Before round 1 every
+channel send in the system repaired it within milliseconds; round 1 removed
+exactly that.
+
+Trial boot 086 (`build/codex/evidence/boot-086-upd12v.log`): one
+`[work] lost=4 pending=1` record at tick 103, before the worker existed
+(`kwork_queue` before `kwork_init` also counts a loss); the largest
+`pending` of any `[work]` record of that boot is 3 of 64. The ring was not
+seen full there. The change removes the failure, it does not answer a
+measured loss.
+
+#### Sources
+
+- Linux v6.12 `kernel/irq_work.c`
+  (https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/kernel/irq_work.c?h=v6.12;
+  read through raw.githubusercontent.com/torvalds/linux/v6.12): work queued
+  from interrupt context is the caller's own `struct irq_work` with a
+  PENDING flag. `irq_work_claim`: "If the work is already pending, no need
+  to raise the IPI"; `irq_work_queue`: "Only queue if not already pending";
+  `irq_work_single`: "Clear the PENDING bit, after this point the @work can
+  be re-used", before `work->func(work)`; `irq_work_queue_on`: "Can be
+  re-enqueued while the callback is still in progress." There is no queue
+  that can be full.
+- Linux v6.12 `include/linux/interrupt.h`
+  (https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/interrupt.h?h=v6.12),
+  tasklets: "If tasklet_schedule() is called, then tasklet is guaranteed to
+  be executed on some cpu at least once after this. If the tasklet is
+  already scheduled, but its execution is still not started, it will be
+  executed only once."; `tasklet_schedule` is
+  `if (!test_and_set_bit(TASKLET_STATE_SCHED, &t->state)) __tasklet_schedule(t);`
+  and `kernel/softirq.c` `tasklet_action_common` clears the bit
+  (`tasklet_clear_sched`) before it calls the function.
+- Microsoft, KeInsertQueueDpc
+  (https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-keinsertqueuedpc):
+  "If the specified DPC object is not currently in a DPC queue,
+  KeInsertQueueDpc queues the DPC and returns TRUE." The DPC object is the
+  driver's storage; the call has no out-of-resources result.
+- Microsoft Windows 98 Resource Kit, chapter 28 (`wrkc28_8.htm`): "As the
+  various input devices generate interrupts, the interrupt handler converts
+  these interrupts to messages and sends the messages to a raw input thread
+  area, which in turn passes each message to the appropriate message
+  queue." Input taken at interrupt time always reaches the queue of the
+  program it is for; the Resource Kit does not describe the deferral
+  mechanism, for which Linux and the NT DPC are the references.
+
+#### Decisions
+
+R2-1. **Latched work in the work queue** (`ciuki/work.h`
+   `struct kwork_latch`, `kwork_latch_raise`). A latch is the caller's
+   static storage: callback, argument, a raised bit and a link. Raising
+   sets the bit, appends the latch to the worker's raised list and wakes the
+   worker (the wake `kwork_queue` makes, under the same interrupt
+   exclusion). It needs no ring slot, allocates and logs nothing and has no
+   failure result; it is callable in any context, interrupts off included,
+   and before `kwork_init` (the worker's first turn finds the list). Raises
+   while the bit is set fold into it.
+R2-2. **The worker observes it at its next turn.** `kwork_run_one` takes a
+   raised latch before the ring's head. Only a ring entry that waited
+   through a latch's turn goes first, so the two alternate while both have
+   work and a latch that raises itself at every turn cannot keep the ring
+   waiting; the oldest raised latch therefore waits for at most one ring
+   callback (1 ms budget), whatever the ring holds (latches raised before it
+   take their turns first, in the order raised; the route's is the only
+   latch today). `has_work`, the predicate of the worker's own wait, is true
+   while a latch is raised.
+R2-3. **The bit is cleared before the callback.** A raise from then on,
+   also from the callback itself, is a new turn. State written before a
+   raise is therefore always seen by a callback that starts after it: the
+   level (here `lease.count`, `lease.cover`) is read by the publication,
+   the latch only says "look again".
+R2-4. **The route's wake is a latch.** `lease_input.c` `wake_locked()` is
+   `kwork_latch_raise(&wake_latch)`; `wake_work` calls `w32_changed_wake()`.
+   `lease.wake_queued` is gone (the raised bit is that state). All four
+   publications of the route use it: the first record of an empty ring
+   (`lease_input_divert`, `warp_locked`), the arm and a change of the
+   route's kind, the desktop's disarm of a COVER route.
+R2-5. **Kernel-internal.** `kwork_latch_raise` is not exported to modules
+   (no `CKM_EXPORT`): a latch has no cancel, so its storage must have kernel
+   lifetime. `kwork_references` counts raised latches all the same.
+   `struct kwork_stats` gains `latched`, `latch_coalesced`,
+   `latch_completed`, `latch_pending`; no log record prints them.
+R2-6. **The general wake stays the publication.** The route's kind and the
+   LEASE flag are process flags of the status page and the wait is ended by
+   the acquisition pass; a wake targeted at the holder alone would be a
+   further saving, not part of making the delivery certain. Not changed.
+
+No lost wake-up. The route's ring becomes non-empty only where the latch
+is raised in the same interrupts-off section (`lease_input_divert`,
+`warp_locked`). The raise finds the bit clear, and the worker is woken and
+starts a callback later, or set, and then no callback has started since it
+was set, because the worker clears it before it starts one. Either way a
+callback starts after the ring became non-empty, and it reads the level
+(`lease.count`), not the event, so it publishes the records unless the
+program has already read them. The ring becomes empty only by the holder's
+read, whose syscall exit rewrites its own status page, or by a disarm; the
+next record is then a new transition and a new raise. The worker itself
+cannot miss the raise: its wait enrols and tests `has_work` in one
+interrupts-off section (`core/sync.c` `wait_until`), and the raise sets the
+bit and wakes under the same exclusion.
+
+#### The other publishers
+
+Every publisher of the table above, checked for a deferred item that can be
+dropped or a wake that is only attempted.
+
+| Publisher | Context of the wake | Delivery | Can fail |
+| --- | --- | --- | --- |
+| `channel.c` watched end: send, close, revoke, release | the sender's or closer's thread, synchronous | `w32_endpoint_changed` -> `kwait_wake_ready` | no |
+| `channel_service_offered` (`connect_service`, call-101 CONNECT), named pipes, mailslots | calling thread, synchronous | `w32_changed_wake()` | no |
+| `service.c`: `w32_services_cleanup`, `desktop_registered`, `w32_fonts_changed`, `W32_SVC_NOTIFY` | calling thread (exit path, syscall), synchronous | `w32_changed_wake()` | no |
+| `message.c`: post, send, reply, quit, synthetic bits | the sender's syscall, synchronous | `w32_changed_wake()` | no |
+| `objects.c`: event, mutex, semaphore, timer set; thread and process end | syscall or the dying thread / PID 1, synchronous | `w32_changed_wake()` | no |
+| `apc.c`: QueueUserAPC, suspend/resume | syscall, synchronous | `w32_changed_wake()` | no |
+| `files.c` `change_signal` (directory watch) | the mutating task, synchronous | `w32_changed_wake()` | no |
+| `system.c`: ExitProcess admission, TerminateThread | syscall, synchronous | `w32_changed_wake()` | no |
+| `diagnostics.c` hard-error answer | the desktop's syscall, synchronous | `w32_changed_wake()` | no |
+| waitable timers (`wait.c` `w32_timer_poll`) | the waiting thread itself: its sleep ends at the earliest timer it reads | the waiter | no |
+| `lease_input.c` | interrupts off, deferred to the device worker | was a ring entry; now a latch | was yes; no |
+
+Nothing but the lease route published through a deferred item. No Win32
+queue is woken with `kwait_wake_irq`, and no other unit of the kernel calls
+`w32_changed_wake` from an interrupt or from device work. `pic_pit.c`
+queues `shared_tick_work` every 100 ticks as a ring entry and ignores a
+refusal: it runs `security_tick` and republishes the shared time page
+(which the tick itself publishes every millisecond); no Win32 wait depends
+on it and the next period asks again.
+
+The state the status page shows also falls without a wake, and the reader
+itself observes it: `win32/syscall.c` rewrites the calling process's flags
+at the exit of every `CIUKI_SYS_CHANNEL_RECV` and `CIUKI_SYS_INPUT_READ`,
+so `CIUKI_W32_QUEUE_LEASE` is cleared by the read that emptied the route's
+ring or found the route disarmed (`-ENODEV`). After a kernel-side disarm
+(secure attention, lease revoke) `CIUKI_W32_QUEUE_LEASE_COVER` can stay set
+until the next general wake; USER tests LEASE after it and makes no call on
+COVER alone, and the next route's arm publishes.
+
+Two waits of the table keep a bound of their own instead of a publisher
+(round 1, unchanged): the hard-error and crash-dialog waits look again
+every second for a vanished desktop, and `W32_SVC_RECONNECT` without
+session roles reads the display grant.
+
+### Round 3 (2026-11-27): the PS/2 and serial hand-offs cannot be dropped; the other input sources
+
+Scope: `drivers/i8042.c`, `drivers/com.c`. No ABI, record, syscall, message
+number, log line or user-mode change. Two quarantine reasons of a COM port
+("IRQ continuation unavailable; resources retained.", "RX continuation
+unavailable; resources retained.") no longer exist, because their cause
+cannot occur.
+
+#### The defect
+
+PS/2. `input_irq` only captures the byte: status, data, generation and tick
+go into `raw_input` (64 entries) with interrupts off, and the decoding
+(`capture_at`: set-2 scan codes, mouse and touchpad packets, command
+replies) is thread work, `input_work`, one byte a turn. The hand-off was a
+ring entry in three places, each with its result ignored:
+
+- `input_irq`: `kwork_queue(input_work, 0); /* coalesced; dispatcher owns EOI */`;
+- `input_work`, for the bytes behind the one it took: `if (more) kwork_queue(input_work, 0);`;
+- `input_retry` (called by `input_read` and `input_read_domain`):
+  `if (pending) kwork_queue(input_work, 0);`.
+
+`kwork_queue` returns false when the 64 slots of the work ring hold 64
+distinct entries and before the worker exists (`core/work.c`). After a
+refusal the byte stayed in `raw_input` until the next byte's interrupt
+asked again or until a reader called `input_read`. The readiness a reader
+polls counts decoded events only (`grant_input_readable` and the lwIP poll
+read `input_snapshot`'s `pending`), so a byte that is still raw makes
+nothing readable. The byte that ends an input had nothing behind it to
+repair the loss: the second byte of a key release (F0 xx), the third byte
+of a mouse packet, a button release.
+
+Serial. `com.c` `service()` reads and decodes up to 8 bytes in the
+interrupt (`receive_byte` -> `serial_mouse_byte` -> `input_serial_event`
+for a serial mouse), then masks the UART (IER = 0: an ISA line is
+edge-triggered and other causes may already hold it asserted) and leaves
+the rest of the drain and the re-arm to `service_deferred`. That
+continuation was a ring entry too, in two places, and here the refusal was
+handled, by the only safe answer to a UART that would stay masked:
+
+- `service()`: `if (!kwork_queue(service_deferred,p)) { p->deferred=false; quarantine(p,"IRQ continuation unavailable; resources retained."); }`;
+- `service_deferred`, for a drain longer than 16 bytes: the same with
+  "RX continuation unavailable; resources retained.".
+
+`quarantine` releases the held buttons of a serial mouse, clears
+`CIUKI_COM_READY`, sets `CIUKI_COM_QUARANTINED` and quarantines the port's
+registry claim; nothing brings the port back before the next boot. A full
+work ring at one serial interrupt cost the serial mouse, or the modem, for
+the session.
+
+As in round 2, the trial log does not show a full ring (boot 086: at most
+3 of 64 slots pending). The change removes two failures; it does not
+answer a measured loss.
+
+#### Sources
+
+- Linux v6.12 `drivers/input/serio/i8042.c` `i8042_interrupt`
+  (https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/input/serio/i8042.c?h=v6.12;
+  read through raw.githubusercontent.com/torvalds/linux/v6.12): the handler
+  reads status and data under `i8042_lock` and ends with
+  `if (likely(serio && !filtered)) serio_interrupt(serio, data, dfl);`.
+  `drivers/input/serio/serio.c` `serio_interrupt`:
+  `ret = serio->drv->interrupt(serio, data, dfl);` under `serio->lock`. The
+  byte reaches the keyboard or mouse driver inside the interrupt; there is
+  no hand-off to refuse.
+- ReactOS `drivers/input/i8042prt/keyboard.c`
+  (https://github.com/reactos/reactos/blob/master/drivers/input/i8042prt/keyboard.c;
+  an open implementation of the NT i8042prt driver model):
+  `i8042KbdInterruptService` reads the byte (`i8042ReadKeyboardData`) and
+  `i8042KbdQueuePacket` ends with
+  `KeInsertQueueDpc(&DeviceExtension->DpcKeyboard, NULL, NULL);`, the
+  device's own DPC object. Microsoft documents KeInsertQueueDpc as queueing
+  the object unless it is already queued (round 2). Microsoft's page for
+  the i8042prt ISR callback (learn.microsoft.com previous-versions
+  ff543289) answered 404; not cited.
+- Linux v6.12 `drivers/tty/serial/8250/8250_port.c`
+  (https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/tty/serial/8250/8250_port.c?h=v6.12):
+  `serial8250_handle_irq` calls `serial8250_rx_chars`, which reads up to
+  256 characters in the interrupt (`int max_count = 256;`) and then
+  `tty_flip_buffer_push(&port->state->port);`. `drivers/tty/tty_buffer.c`:
+  "Queue a push of the terminal flip buffers to the line discipline. Can be
+  called from IRQ/atomic context.", implemented as
+  `queue_work(system_unbound_wq, &buf->work);` on the port's own work item
+  (`INIT_WORK(&buf->work, flush_to_ldisc)`). `kernel/workqueue.c`
+  `queue_work_on`: "Return: %false if @work was already on a queue, %true
+  otherwise.", by
+  `test_and_set_bit(WORK_STRUCT_PENDING_BIT, work_data_bits(work))`. The
+  continuation is the port's storage with a pending bit; no ring to fill.
+- Microsoft, Windows-driver-samples `serial/serial/isr.c` and `utils.c`
+  (https://github.com/microsoft/Windows-driver-samples/tree/main/serial/serial):
+  `SerialISR` takes the byte in the ISR
+  (`ReceivedChar = READ_RECEIVE_BUFFER(Extension, Extension->Controller);`)
+  and queues the device's DPC objects (`SerialInsertQueueDpc(Extension->CommWaitDpc)`,
+  `SerialInsertQueueDpc(Extension->CompleteReadDpc)` in `SerialPutChar`).
+  `SerialInsertQueueDpc`: "If the specified DPC object is not currently in
+  the queue, WdfDpcEnqueue queues the DPC and returns TRUE.";
+  `return WdfDpcEnqueue(PDpc);`.
+- Microsoft, WdfDpcEnqueue
+  (https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdfdpc/nf-wdfdpc-wdfdpcenqueue):
+  "The WdfDpcEnqueue method adds the specified DPC object to the system's
+  DPC queue, if it is not already in the queue."
+- Microsoft Windows 98 Resource Kit, chapter 24 (`wrkc24_3.htm`): the
+  protected-mode mouse drivers support "multiple simultaneous devices, for
+  example, when using PS/2 and serial devices at the same time"; "Serial
+  ports designed for Windows 98 use the 16550A buffered UART, which has a
+  16-byte FIFO that gives the CPU more time to serve other processes and
+  that can serve multiple characters in a single interrupt routine."
+  Chapter 28 (`wrkc28_3.htm`), table 28.2: HID keyboards, mice and
+  joysticks feed the same core drivers as the legacy devices (Kbdhid.vxd ->
+  Vkd.vxd, Mouhid.vxd -> Vmouse.vxd, Joyhid.vxd -> Vjoyd.vxd). The Resource
+  Kit does not describe how those drivers defer work.
+
+#### Decisions
+
+R3-1. **The PS/2 hand-off is a latch** (`i8042.c`
+   `input_latch = KWORK_LATCH(input_work, 0)`). The three requests are
+   `kwork_latch_raise(&input_latch)`. The raised bit is the pending state:
+   while `raw_input` holds a byte or a counted loss (`raw_lost`), the latch
+   is raised or `input_work` is running and raises it before it returns.
+R3-2. **One byte a turn stays.** `input_work` takes one byte and raises the
+   latch for the rest; with the ring busy its turns alternate with ring
+   entries (R2-2), so n bytes are decoded within n latch turns and at most
+   n ring callbacks.
+R3-3. **`input_retry` stays** as the reader's own observation of the same
+   level. The interrupt's raise can no longer be refused, so it finds the
+   bit set and folds into it.
+R3-4. **The COM continuation is a latch, one per port** (`com.c`
+   `continuation[CIUKI_COM_MAX]`, `KWORK_LATCH(service_deferred, &ports[i])`;
+   `ports[]` is static kernel storage, as a latch without a cancel
+   requires). `service()` and `service_deferred` raise it; the two
+   quarantine branches are removed with their cause. `p->deferred` and
+   `p->deferred_generation` keep their meaning: set when the continuation
+   is asked for, cleared when it starts; open, close and re-admission still
+   refuse a port whose continuation is outstanding.
+R3-5. **USB HID, the gameport and the other producers are not changed**
+   (table below): none hands input over through an item whose refusal is
+   ignored.
+R3-6. **Two refusals outside the input sources are reported, not changed**:
+   the shared interrupt chain's continuation and the timer service's
+   request (below). fx-irqchain (2026-11-27) changed both, and four more
+   callers found by its audit: `docs/design/irq-continuations.md`.
+
+No lost input, PS/2. `raw_input` becomes non-empty only in `input_irq`,
+interrupts off, and the raise is in the same section. It finds the bit
+clear, and the worker is woken and starts a callback later, or set, and
+then no callback has started since it was set (the worker clears it before
+it starts one). Either way a callback starts after the byte was stored and
+reads the level (`raw_count`, `raw_lost`), not the event. A callback takes
+one byte under the same exclusion and notes whether more remain; a byte
+captured after that is its own interrupt's raise, which finds the bit clear
+(a new turn), and bytes that were already behind it are the callback's own
+raise before it returns. The FIFO's overflow is the same level: `raw_lost`
+is reported to the consumers (RESYNC) by the next callback. A stop or
+restart of the controller is unchanged: the first interrupt of a new
+generation resets the FIFO and a callback drops bytes of another
+generation.
+
+No lost continuation, serial. `p->deferred` is set and the latch raised in
+one interrupts-off section (`service()` runs in the interrupt;
+`service_deferred` holds the exclusion for its whole body). The callback
+clears `p->deferred`, drains from LSR, and either re-arms IER or, after 16
+bytes, sets `p->deferred` and raises its own latch, which is a new turn
+because the bit was cleared before the callback. While `p->deferred` is set
+`service()` returns at once, so a second raise of a raised latch does not
+occur; if it did it would fold.
+
+#### The input sources
+
+Every producer of the merged input queue and of the joystick state,
+checked for a hand-off that can be refused.
+
+| Source | In the interrupt | Hand-off to the thread | A refused ring entry | Round 3 |
+| --- | --- | --- | --- | --- |
+| PS/2 keyboard, mouse, TrackPoint, touchpad (`drivers/i8042.c`) | byte captured in `raw_input` | `input_work`: was a ring entry, three callers, result ignored | the byte waited for the next byte or the next read | latch |
+| Serial mouse, and every other use of a COM port (`drivers/com.c`) | up to 8 bytes read and decoded, UART masked | `service_deferred`: was a ring entry, two callers | the port was quarantined until the next boot | latch per port |
+| USB HID keyboard, mouse, tablet, gamepad (`usb/usb_core.c` `usb_host_irq`, thread "usb-hid", `usb/usb_hid.c`) | controller status acknowledged; levels `h->irq_pending`, `input_pending` set | `kwait_wake_irq(&input_changed)`, `kwait_wake_irq(&h->changed)`; the thread tests `hid_pending` under interrupt exclusion before it blocks | handled inside `kwait_wake_irq`: the queue's own timer is armed for the current tick and `ktimer_tick` asks for the timer service again at every tick while a timer is due | none |
+| Gameport joystick (`drivers/gameport.c`) | no interrupt | thread "gameport" samples every 20 ms and publishes with `input_hid_event` | no deferred item | none |
+| Firmware (BIOS) keyboard and mouse (`drivers/fwinput_adapter.c`) | BIOS VM reflection | thread "firmware-queue", woken by the reflection count, with a 10 ms poll bound | no deferred item | none |
+| Merged queue to its pollers (`i8042.c` `queue_event` -> `net_input_changed` -> `cu_changed_irq`) | `changes.sequence++` (the level a poller compares) | `kwait_wake_irq(&changes.queue)` | as USB HID | none |
+| Hardware pointer tracker (`drivers/pointer_track.c`) | `track.serial` (level) | `kwait_wake_irq(&changed)` | as USB HID | none |
+| Raw-input reader boost (`core/task.c` `task_input_raw`) | priority raised directly, bounded by the task's own timer | none | none | none |
+| Full-screen lease route (`proc/lease_input.c`) | records queued | latch (round 2) | none | none |
+| DOS full-screen input (`vm/dosvm_fullscreen.c` `dosvm_fullscreen_input`) | VM device state written under the queue's exclusion | none | none | none |
+| ThinkPad EC keys and volume (`drivers/thinkpad_ec.c`) | no interrupt | thread "thinkpad-volume", `kwait_wake_all` from thread context | no deferred item | none |
+
+USB HID is therefore bounded differently from PS/2 and serial: with the
+ring full its wake waits for the first tick (1 ms period) at which
+`kwork_queue(timer_work, 0)` finds a free slot, not for the worker's next
+turn. No input is left waiting for other input; the request is repeated by
+the tick while the timer is due.
+
+The other callers of `kwork_queue`, for the same question (none is an
+input source):
+
+| Caller | A refused ring entry |
+| --- | --- |
+| `core/registry.c` `chain_irq` -> `chain_resume` (a shared PCI line whose pass could not finish in the interrupt: line masked, continuation deferred) | `chain_quarantine(irq)` ("no unsafe unmask when the ring is full"): the line stays masked and every member's lease is quarantined, the USB controllers on that line with it (`usb_leases_valid` -> `usb_host_quarantine`) |
+| `core/registry.c` `chain_detached_report` | flag `detach_queued` is the result; the next pass asks again |
+| `core/sync.c` `ktimer_tick` -> `timer_work` | the next tick asks again while a timer is due |
+| `core/sync.c` `kwait_wake_irq`, `wait_irq_work` | the queue's `notification` timer |
+| `core/sync.c` `timer_rearm_refused` -> `timer_refused_work` | a diagnostic record; kept in its own ring until the next refusal asks again |
+| `arch/pic_pit.c` `shared_tick_work` | periodic, the next period asks again (round 2) |
+| `audio/vm_source.c` `output_log` | result checked, retried the next tick |
+| `drivers/emu10k1/port.c` `work_run` | result checked, the submit fails with `-EIO` |
+| `drivers/video/linuxdrm/irq_kernel.c` `lk_thread_worker` | result checked, `-ENOMEM`, the line stays held |
+
+`chain_resume` is the one that has the shape `com.c` had: a continuation
+that must run for a masked interrupt source, carried by an item the ring
+can refuse, with quarantine as the answer. A latch per interrupt line
+(16 static latches) would remove it the same way. It is the interrupt core
+of every PCI device, its boot probe (`probes/registry_probe.c` substitutes
+`kwork_queue`) can only be validated in QEMU, and it is not an input
+source: not changed in this lane. `timer_work` as a latch would make every
+`kwait_wake_irq` fallback independent of the ring; the timer service's
+full-ring behaviour is a contract of its own (f0-46) with its own tests:
+not changed either.
+
+Follow-up, fx-irqchain (2026-11-27, `docs/design/irq-continuations.md`): the
+two tables above describe the code of round 3. Since fx-irqchain the chain's
+continuation and its detach report are latches (one pair per line),
+`timer_work` and the `rearm_refused` record are latches, and so are the wake
+of a Linux DRM module's interrupt thread and the EMU10K1 work hand-off; a
+shared line is quarantined only by the unclaimed-pass detector or a corrupt
+member record. For USB HID, the merged queue's pollers and the pointer
+tracker (`kwait_wake_irq`) a full ring now costs at most the next 1 ms tick
+plus the worker's turn, not the wait for a tick that finds a free slot
+(`docs/design/execution-abi.md`, F0-46 Amendment 2). `shared_tick_work` and
+`output_log` remain ring entries.
+Round 2 of fx-irqchain (2026-11-28, `irq-continuations.md` section 9): that
+tick is gone as well (`kwait_wake_irq` with a full ring raises the timer
+service's latch itself, F0-46 Amendment 3), and a shared line is no longer
+quarantined by the detector: a stuck line is disabled by Linux
+`note_interrupt`'s rule and polled every 100 ms with its members attached.
+
+### Host evidence and measurement
+
+`docs/validation/fx-w32wake.md`: the sleeper model, the event list per
+waiter class, the mutation checks and the wakes per channel send before and
+after on a desktop + Win32 message storm; round 2: the latch with the work
+ring forced full (`tests/host/kernel_sync_test.c`), the route's
+publications through the production work queue with the ring full
+(`tests/host/lease_input_test.c`), the lease wake reason in the waiter
+class test; round 3: the PS/2 interrupt path through the production work
+queue with the ring full (`tests/host/lease_input_test.c`
+`test_ps2_ring_full`) and the COM continuation on the harness's model and
+on the production queue (`tests/host/com_test.c`
+`continuation_ring_full`, `tests/host/com_work_test.c`).
+
+### Expected trial-machine records
+
+- `[win32] syscall-slow pid=<w32srv> ... name=Service op=512 action=7`:
+  `ms - blocked_ms` falls from 0.5-2.5 s per 5 s wait to the scheduling
+  latency of the requests w32srv really serves; with no Win32 program
+  running the record disappears (a 5 s wait that is blocked for 5 s is not
+  slow).
+- cpustat context switches a second during a window drag or a message storm
+  fall by the wakes that had no work: two per channel send (w32srv in and
+  out) plus two for every other `w32_changed` sleeper.
+- Round 3: no new record. The COM status reasons "IRQ continuation
+  unavailable; resources retained." and "RX continuation unavailable;
+  resources retained." can no longer appear. `[work] lost=` still counts
+  refused ring entries of the remaining `kwork_queue` callers.
+
+## Amendment fx-deskfocus (2026-11-27): pointer state across activation changes follows the owning application
+
+Scope: `desk_focus` (`apps/desktop/input.c`) and the USER bridge's reading of
+`DESK_V3_POINTER_STATE` (`sdk/win32/user32/desktop.c`, `input.c`). No record,
+syscall, message or ABI field changes: no new number was taken.
+
+### Sources
+
+- Microsoft Learn, SetCapture
+  (https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setcapture):
+  "Only the foreground window can capture the mouse"; the thread that created
+  the window calls ReleaseCapture when it no longer needs the mouse; "even if
+  the foreground window has captured the mouse, the user can still click
+  another window, bringing it to the foreground"; capture cannot capture input
+  meant for another process. GetCapture: "NULL ... the current thread has not
+  captured the mouse", another thread may have. Capture belongs to a thread,
+  not to a window and not to the activation state.
+- Microsoft Learn, EnableWindow
+  (https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enablewindow):
+  disabling a window sends it WM_CANCELMODE before EnableWindow returns, whose
+  default processing releases the capture (Wine 10.0 `dlls/win32u/defwnd.c`
+  `case WM_CANCELMODE: if (get_capture() == hwnd) release_capture()`;
+  `window.c enable_window` sends it). A DialogBox/modal window disables its
+  owner, so the owner's capture ends as the dialog opens.
+- Microsoft Learn, WM_CAPTURECHANGED and WM_ACTIVATEAPP
+  (https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-capturechanged,
+  https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-activateapp):
+  WM_CAPTURECHANGED goes to the window losing the capture; WM_ACTIVATEAPP goes
+  to the windows of the application (thread) whose activation changes.
+- Microsoft Learn, ClipCursor
+  (https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-clipcursor):
+  the cursor is a shared resource; an application that confines it must
+  release it before relinquishing control to another application. ShowCursor:
+  an internal display counter (no activation clause).
+- Wine 10.0 (the implementation to follow): `server/queue.c`
+  `set_foreground_input` calls `set_clip_rectangle(desktop, NULL, ...)` when
+  the foreground thread input changes, and changes nothing else of the old
+  input's `shared->capture`; `find_hardware_message_window` honours the
+  capture only of the foreground input (`desktop->foreground_input`);
+  `set_capture_window` stores the capture in the calling thread's input;
+  `thread_input_cleanup_window` clears it when its window is destroyed;
+  `dlls/win32u/input.c set_active_window` sends WM_ACTIVATEAPP only when the
+  old and new active windows belong to different threads;
+  `set_capture_window` sends WM_CAPTURECHANGED to the previous capture window;
+  `dlls/win32u/sysparams.c display_mode_changed` resets the clip
+  (`NtUserClipCursor(NULL)`) when an application changed the display
+  settings. The DirectInput cooperative levels are per window: a
+  DISCL_FOREGROUND device is unacquired when its window loses the foreground
+  (`sdk/win32/input/directinput.c`, unchanged and already per window).
+
+### Model
+
+The desktop keeps one pointer state (`v3_pointer_window` + the window's
+`v3_pointer`: capture, clip, relative, hidden), set by `DESK_V3_POINTER`,
+which it accepts only while a window of the requesting process has the focus.
+The owning application is that process. `desk_focus` now decides with
+`pointer_survives(d, i)`:
+
+| Activation | Windows | Desktop before | Desktop now |
+| --- | --- | --- | --- |
+| another window of the holder's process (a second top-level, a launcher or options window, an MDI sibling, a window the capture opened, a menu/tip redirected to its owner) | capture, clip, hidden/relative pointer unchanged | released | kept; the window is not told |
+| a window of another process, an internal (shell) window, the desktop or taskbar (`i < 0`), Alt+Tab, Ctrl+Esc / Windows key (Start menu), Ctrl+Alt+Del, a secure-desktop switch | capture ends (WM_CAPTURECHANGED), clip reset | released | released (unchanged) |
+| a modal window of the same program that disables the holder (`desk_modal_target(holder) != holder`) | WM_CANCELMODE ends the owner's capture | released | released (explicit: USER has usually ended it first with EnableWindow) |
+| a modal window owned by another window of the program | holder untouched | released | kept |
+| DOS window exclusive mouse (`desk_dos_pointer`) | MS-DOS session policy | released | released (unchanged) |
+| lease grant to the focused program | none | kept | kept |
+| lease revoke by the holder (mode change) | capture, relative, hidden kept; clip reset | fx-wormsupd12u | unchanged |
+| lease revoke by Alt+Tab or another application | capture ends | released | released (unchanged) |
+| minimise / hide of the holder, activation moves to a sibling | no release in Win32 (Wine `window.c`) | released | kept; clicks still route to the holder |
+
+Round 1 used the client process as the unit. Round 2 (below) replaces it
+with the thread input, as Windows.
+
+USER bridge: when the desktop releases or reduces a window's pointer state
+itself (not in answer to the program's own request, `u32_pointer_changing`),
+`u32_pointer_state_lost` resets USER's records of that window: a state
+without CLIP resets `ClipCursor` (GetClipCursor reports the screen and no later
+request re-sends the old rectangle: a stale rectangle used to ride on the
+next unrelated SetCapture), a state without RELATIVE ends the relative and
+the exclusive (DirectInput) records. The capture is cleared and
+WM_CAPTURECHANGED sent as before when the state has no CAPTURE.
+
+### Round 2 (2026-11-27): the unit is the thread input, not the process
+
+Decision 1 of the lead: follow Windows exactly. The pointer state belongs to the
+thread input state of the window that set it. Sources: Microsoft Learn
+SetCapture (capture is per thread), AttachThreadInput ("a thread can share its
+input states (such as keyboard states and the current focus window) with
+another thread"; Wine shares focus, active, capture and keys), WM_CAPTURECHANGED; Wine 10.0 `server/queue.c`
+`thread_input` (capture, focus, active are fields of the shared input),
+`attach_thread_input` (attached threads use one `thread_input`; detaching gives
+the thread a fresh one that takes the focus, capture and active window of its own windows), `set_capture_window` (stored in the calling thread's
+input), `set_foreground_input` (the clip is reset when the foreground input
+changes) and `win32u/input.c set_active_window` (WM_ACTIVATEAPP only when the
+activated window's thread differs).
+
+The identity a window carries is its Win32 thread id, `v3_win32_tid`
+(DESK_V3_WIN32_HWND, already carried by the desktop and used for the keyboard
+layout and thread-input routing), and the attachment graph is the desktop's
+`desk_thread_inputs` (thread_input.h; REGISTER/ATTACH/DETACH from USER's
+AttachThreadInput, across processes since fx-w32gaps). No ABI record, syscall or
+message number is added or changed.
+
+`pointer_survives(d, i)` now uses `same_thread_input(holder, window)`:
+
+| Activation of window I while the holder H has the state | Result |
+| --- | --- |
+| same `v3_win32_tid` (and process) | kept; no message |
+| another thread of the same process, not attached | released: `DESK_V3_POINTER_STATE` 0, USER sends WM_CAPTURECHANGED, USER resets the clip |
+| a thread attached to H's thread by AttachThreadInput (the same process or another one: one group in `desk_thread_inputs`) | kept |
+| after DETACH of that attachment | the next activation releases it; a DETACH that ends the sharing while the focus is in the other thread's window releases the state at once (`desk_pointer_sharing_changed`: the foreground thread input differs from the holder's) |
+| a window of either side without a reported thread id yet (its DESK_V3_WIN32_HWND has not arrived), or a holder without one | falls back to the client process (the round 1 rule) |
+| everything else of the round 1 table | unchanged |
+
+USER bridge: `u32_activate_thread`'s deactivation of the window that has the
+thread's focus used to call `clear_input(0)` (capture and clip) whenever the
+activation stayed inside the application, whatever the thread, so USER undid
+what the desktop kept. It now does so only when the activated window's thread
+(`DESK_V3_ACTIVATE` index, 0 when unknown) is not the same thread input
+(`u32_input_attached`): the same thread and attached threads keep capture and
+clip. When the desktop releases the state it tells the holder first
+(`DESK_V3_POINTER_STATE` 0), which ends USER's records as before. The modal
+case stays with EnableWindow's WM_CANCELMODE (windows.c).
+
+Decision 2 of the lead (accepted): a hidden or minimised holder keeps its
+capture when focus moves to a sibling, as Wine.
+
+Not modelled: DirectDraw's lease and WM_ACTIVATEAPP `same application`
+(`desk_lease_same_app`) stay per process (DirectDraw's exclusive mode belongs
+to the application; the lead decides separately); the POINTER request is still
+admitted while any window of the requesting process has the focus, so a helper
+thread that captures while another thread's window is focused is accepted and
+its state is released at the next activation (Windows would keep that capture
+dormant in the background thread input).
+
+### Round 3 (2026-11-28): one pointer state per thread input, WM_ACTIVATEAPP and the lease follow the thread
+
+Decisions of the lead: (1) the pointer state is kept per thread input; a
+SetCapture from a thread whose input is not the foreground one is accepted and
+stays dormant until that input is the foreground one; (2) WM_ACTIVATEAPP and the
+DirectDraw lease "same application" check follow Wine's `set_active_window`.
+Sources re-read in the pinned Wine 10.0 tree (`build/external/wine-10.0`):
+
+| Wine 10.0 | What it does | CiukiOS |
+| --- | --- | --- |
+| `server/queue.c:3868 DECL_HANDLER(set_capture_window)` | stores the capture in `get_current_queue()->input`, the calling thread's input, whether or not that input is the foreground one; only a menu owner refuses it | the desktop accepts DESK_V3_POINTER from a window whose input is not the foreground one and keeps it in that client record (`v3_pointer`, `v3_clip`) |
+| `server/queue.c:1395 check_queue_input_window` | refuses (STATUS_ACCESS_DENIED) only a window of another thread input; never a background input | admission is "same thread input as the focus" or dormant; it is no longer refused (`desk_v3_receive`, `DESK_V3_POINTER`); SetCursorPos (WARP) keeps its focused-process admission |
+| `server/queue.c:1816-1842 find_hardware_message_window` | a mouse message uses `input_shm->capture` of the input it is processed for (the foreground input; the input of the window under the cursor otherwise) | the state is effective for the foreground input (`desk_pointer_wake` from `desk_focus`, and from an ATTACH); a press over a window of the holder's input activates it and wakes it. USER's `capture_for(root)` applies only the capture of that window's thread input |
+| `server/queue.c:650 set_foreground_input`, `:3815` | the clip is reset when the foreground input changes | a state woken for the new foreground input replaces the active one; the previous active state is released as in round 1 |
+| `dlls/win32u/input.c:1962-1985 set_active_window` | `old_thread = get_window_thread(previous)`, `new_thread = get_window_thread(hwnd)`; WM_ACTIVATEAPP(FALSE, new thread) to every top-level window of the old thread and WM_ACTIVATEAPP(TRUE, old thread) to those of the new one **only if `old_thread != new_thread`** | `desk_same_app_thread` (thread id, process fallback while the HWND report has not arrived) feeds DESK_V3_ACTIVATE's same-application word; USER keeps `app_active` per thread (`u32_thread`), so a window of another thread of the same process gets WM_ACTIVATEAPP as on Windows |
+| `dlls/wined3d/device.c:5599 device_process_message` | the DirectDraw/D3D device activates or deactivates its swap chains on WM_ACTIVATEAPP sent to its focus window; ddraw takes no other trigger | `lease_keeps_activation` (input.c): the lease survives an activation that stays in the holder window's thread and is revoked when it crosses to another thread; `c_lease_wanted` and `v3_revoke_keep_pointer` use the same thread rule |
+| `dlls/win32u/defwnd.c:2603` WM_CANCELMODE | a window that has the capture releases it on WM_CANCELMODE | unchanged (EnableWindow, windows.c) |
+
+Microsoft Learn SetCapture: "Only the foreground window can capture the mouse.
+When a background window attempts to do so, the window receives messages only
+for mouse events that occur when the cursor hot spot is within the visible
+portion of the window" (the call succeeds and returns the previous capture).
+
+Desktop (`apps/desktop/input.c`, `client.c`): `desk_pointer_input_foreground`,
+`desk_pointer_same_input`, `desk_pointer_wake`, `desk_same_app_thread`
+(declared in `desktop.h`; no ABI record, syscall or message number added). A
+request replaces the older state of the same thread input only: the other
+windows of that input are told `DESK_V3_POINTER_STATE` 0. A dormant state is
+woken by `desk_focus` (never while a modal window disables the holder, the
+power/logon gates or the switcher are up) and by an ATTACH that joins it to the
+foreground input; the clip is applied to the cursor at that moment.
+
+USER (`sdk/win32/user32/input.c`): `u32_thread.dormant_capture` and
+`u32_capture_of(thread)`: SetCapture from a thread whose input is not the
+foreground one (a foreground window of this process in a thread that does not
+share its input) sends the capture alone to the desktop, keeps the HWND dormant,
+returns the previous capture and is the thread's GetCapture / GetGUIThreadInfo /
+shared-input capture; `capture_wake` (called when that input is activated)
+makes it the live `u32_capture` and sends WM_CAPTURECHANGED to a capture the
+slot still held for the input that lost the foreground; ReleaseCapture, window
+destruction and a desktop drop (`u32_pointer_state_lost`) end a dormant capture
+(WM_CAPTURECHANGED on the drop). Without a known foreground window nothing is
+held back, as before.
+
+What changes where it was not before, and the tests that exercise it:
+
+- A lease is now revoked by an activation of a window of another thread of the
+  holder's process (before: kept, per process). Exercised by `hl_application_lease`,
+  `alt_tab_leaves_lease_holder`, `alttab_minimises_full_screen`,
+  `q3vid_lease_screen_test`, `lease_route_*`, `input_and_lease` (all windows of one
+  thread, all unchanged and green) and the new `deskfocus_round3`
+  (another thread revokes; same thread and attached threads keep). Whether the hl,
+  Quake III and Worms programs create all their windows from one thread is not verified on the guest (to confirm in the acceptance run).
+- A POINTER request from an unfocused window is now accepted (before: EPERM).
+
+Not modelled: the clip rectangle stored for a dormant state is computed from the
+window at request time and is not recomputed if the window moves before the
+state wakes (as for a kept state, round 1).
+
+### Host evidence
+
+`docs/validation/fx-deskfocus.md`; implementer report
+`build/codex/deskfocus-report.md`.
+
+## Amendment fx-pollherd (2026-11-27): native poll/select wakes only the waiters whose descriptors changed
+
+Scope: the native `poll()` of `lwip/sockets.c` (`select()` is `poll()` in
+the SDK, `sdk/libciuki/socket.c`), its wait in `lwip/sys_arch.c`, and the
+points of `proc/channel.c`, `channel_npipe.inc`, `channel_mailslot.inc`,
+`proc/process.c`, `net/ipx_runtime.c` and the socket adapter that used to
+wake it. New kernel header `ciuki/pollwait.h`. No record, syscall, message,
+constant or ABI field changes; no user-mode change.
+
+### Evidence and cause
+
+fx-w32wake removed the Win32 herd and left the native one
+(`docs/validation/fx-w32wake.md`). Before this amendment every channel
+send and receive (`channel_send`, `channel_recv`, `channel_pipe_rw`,
+`channel_pipe_kernel_rw`, `channel_kernel_notify`, `channel_owner_reply`),
+every release of an end, every named-pipe and mailslot change
+(`npipe_changed`, `mailslot_changed`), a published service link
+(`channel_service_offered`), a caught signal (`proc_interrupt`) and a
+stopping process (`proc_stop`) called `net_fd_changed(0, 0)`, whose lwIP
+definition was `cu_changed()`: the adapter's change sequence moved and
+`kwait_wake_all(&changes.queue)` made every sleeper of that one queue
+runnable. Every native `poll()` slept there (`cu_wait_change(seq,
+deadline)`), and so did every blocking socket call of the adapter (a
+request's completion, a blocking connect/send/receive/accept, the
+resolver, the control worker). The device publishers (`net_input_changed`:
+PS/2 and firmware input, `/dev/mixer`, `/dev/media`, `/dev/session`,
+`/dev/net`, directory watches, the console grant, IPX) did the same from
+interrupt context through `cu_changed_irq`. A desktop + Win32 message
+storm therefore made every native poller runnable twice per message (at
+the send and at the read), each scanning all its descriptors to find
+nothing; host measurement below: 5.0 poller wakes per channel send for
+three pollers, 4.571 of them with nothing ready.
+
+### Sources
+
+- Linux v6.12 `fs/select.c`
+  (https://raw.githubusercontent.com/torvalds/linux/v6.12/fs/select.c):
+  `__pollwait` adds one `poll_table_entry` per polled file to that file's
+  own wait queue head (`add_wait_queue(wait_address, &entry->wait)`) with
+  `entry->key = p->_key`; `do_pollfd` sets the key to
+  `demangle_poll(pollfd->events) | EPOLLERR | EPOLLHUP`; `pollwake` skips
+  an entry whose key has none of the woken events
+  (`if (key && !(key_to_poll(key) & entry->key)) return 0;`);
+  `__pollwake` sets `pwq->triggered = 1` and wakes `pwq->polling_task`;
+  `poll_schedule_timeout` sleeps only `if (!pwq->triggered)` and clears it
+  for the next pass; `do_poll` registers on its first pass only ("All
+  waiters have already been registered, so don't provide a
+  poll_table->_qproc to them on the next loop iteration"), stops
+  registering after a ready descriptor, and a zero timeout registers
+  nothing; `poll_freewait` removes every entry before the call returns.
+- Linux v6.12 `include/linux/poll.h` (`poll_wait`, `struct
+  poll_table_entry`, `struct poll_wqueues`: `polling_task`, `triggered`)
+  and `include/linux/wait.h` (`wake_up_poll(x, m)` is `__wake_up(x,
+  TASK_NORMAL, 1, poll_to_key(m))`; a NULL key wakes every entry).
+- Linux v6.12 `fs/pipe.c`: `pipe_write` wakes `rd_wait` with `EPOLLIN |
+  EPOLLRDNORM` when the pipe `was_empty`; `pipe_read` wakes `wr_wait` with
+  `EPOLLOUT | EPOLLWRNORM` only when it `was_full` ("We only wake up
+  writers if the pipe was full when we started reading in order to avoid
+  unnecessary wakeups"); `pipe_release` wakes both queues with no key.
+- lwIP 2.2.1 `src/api/sockets.c` (the pinned import,
+  `build/external/lwip-2.2.1`): `lwip_poll`/`lwip_select` link one
+  `lwip_select_cb` per call with its own semaphore (`select_cb_list`),
+  count `select_waiting` per socket and scan again after linking ("there
+  could have been events between the last scan (without us on the list)
+  and putting us on the list"); `event_callback` checks the waiters only
+  for `NETCONN_EVT_RCVPLUS`, `SENDPLUS` and `ERROR`, and
+  `select_check_waiters` / `lwip_poll_should_wake` signal only the calls
+  that poll that socket: POLLIN for a receive event, POLLOUT for a send
+  event, any call on an error.
+
+### Decisions
+
+1. **Heads** (`ciuki/pollwait.h` `struct poll_head`, the wait queue head):
+   each channel side (`struct channel` `poll[2]`; a named pipe instance's
+   two ends use its channel's), each mailslot (`struct mailslot` `poll`,
+   shared by the server and every client end), each socket
+   (`struct socket_object` `poll`), and two class heads: listening
+   descriptors (`channel.c` `listen_poll`) and the device class
+   (`sockets.c` `poll_devices`: `DESKTOP_INPUT`, `/dev/mixer`,
+   `/dev/media`, `/dev/session`, `/dev/net`, an armed directory watch, IPX
+   sockets). Plain files are always ready and register nothing.
+   `channel_poll_head` returns a channel, pipe, named pipe, mailslot or
+   listening descriptor's head.
+2. **Registration** (`poll_run`): the call's `struct poll_operation`
+   (`lwip/poll.h`, on the caller's stack) is also its `poll_wqueues`: one
+   `poll_entry` per descriptor, a `poll_table` and its own wait
+   (`cu_waiter`: a `kwait` of its own in the kernel). On the first pass of
+   a call with a nonzero timeout, before the descriptor's readiness is
+   tested and under the same exclusion, the entry joins the object's head
+   with the requested events | POLLERR | POLLHUP; registration stops after
+   a ready descriptor, never repeats, and a zero timeout registers
+   nothing. The call joins the list of blocked polls (`pollers`) before
+   its first pass, for descriptor and signal wakes.
+3. **Wake** (`poll_wake(head, events)`): with interrupts off, every entry
+   of that head whose key meets `events` (0: all, Linux's NULL key)
+   triggers its table; a table triggers once (`triggered`) until its call
+   clears it to scan again, so a poll on several changed objects is woken
+   once. The table's wake makes that one task runnable
+   (`cu_waiter_wake`: `kwait_wake_all` on the call's own queue). The poll
+   sleeps in `cu_waiter_wait` with the predicate `triggered`, tested once
+   under the protection, then again where `kwait_wait_until` enrols.
+4. **Who wakes what.** Channel send: the peer's head with POLLIN when its
+   inbox was empty (a poller of a non-empty inbox is not asleep); channel
+   receive: the peer's head with POLLOUT when this inbox was full; a
+   framed service frame, a kernel notification and an owner reply: the
+   peer's POLLIN; reading a service fragment: nothing. Anonymous pipe
+   (user and kernel copies): the read end's POLLIN when it was empty, the
+   write end's POLLOUT when it was full (Linux pipe). Release of an end:
+   the peer's head with no key; a revoked end (`channel_end_closed`,
+   `channel_security_revoke`, a service exchange's timeout or
+   cancellation): both heads with no key. Named pipe (`npipe_changed`):
+   both ends of that instance, POLLIN after a write, POLLOUT after a read,
+   no key for state changes. Mailslot (`mailslot_changed`): that
+   mailslot's head, POLLIN after a write, POLLOUT after a read, no key for
+   the server's close and the control calls. A published service link
+   (`channel_service_offered`): the listening class head, POLLIN.
+5. **Sockets** (lwIP's `event_callback` rule): `notify` wakes the
+   socket's own head with POLLIN for `RCVPLUS`, POLLOUT for `SENDPLUS`,
+   no key for `ERROR`, nothing for `RCVMINUS`/`SENDMINUS`; the adapter's
+   own state changes wake the socket's head too: the last reference
+   (`closing`), `shutdown()`, the control worker's close or half shutdown,
+   a connect or listen result at the worker's completion, a FIN found by
+   a read (POLLIN | POLLHUP), urgent data (POLLPRI | POLLIN), a lost
+   address. Each still calls `cu_changed()` for the adapter's own waits.
+6. **Descriptors and the process.** `net_fd_changed(p, fd)` moves the
+   generation as before and triggers only the polls of `p` that poll `fd`
+   (`CIUKI_OPEN_MAX`: every poll of `p`); a socket request of `p` on that
+   descriptor re-tests its cancellation (`cu_changed()` only then). A
+   received attachment installed over an existing descriptor now calls it
+   (the replaced descriptor's poll reports POLLNVAL; before, the global
+   wake did it). `proc_interrupt` triggers the polls of that thread's
+   task and `proc_stop` every poll of the process
+   (`net_poll_interrupt`); either wakes the adapter's waits only when a
+   socket request of theirs is in flight.
+7. **The device class.** `net_input_changed()` can run in an interrupt
+   and does not name its object. It moves `devices_sequence` at once (a
+   poll with a device-class descriptor also wakes on a moved sequence, so
+   a publication between its scan and its sleep is not lost) and defers
+   the walk of `poll_devices` to the device worker with a latch
+   (`ciuki/work.h`, fx-w32wake round 2; it cannot be refused). Before, it
+   was `cu_changed_irq()`: every poller and every adapter wait. IPX
+   endpoints publish through `net_ipx_changed()`: the device class and
+   `cu_changed_irq()` for the adapter's blocking IPX calls.
+8. **The adapter's queue stays.** `cu_changed`/`cu_wait_change` remain the
+   wait of the adapter's own blocking calls; no channel, pipe, mailslot,
+   process or device event reaches it any more, and no poll sleeps on it.
+9. **Frames.** `struct poll_operation` is 3,252 bytes on i686
+   (`tests/host/lwip/run.py --kernel`). The poll syscall's capture moved
+   to its own frame (`syscalls.c` `poll_captured`, which releases it
+   before returning) and an owned capture to `poll_owned`, each frame
+   below the 4 KiB kernel limit.
+
+No lost wake-up, by construction: a publisher writes the state, then walks
+the head with interrupts off; a poller joins the head and then tests the
+state, under the same exclusion; a wake before the join is seen by the
+test, one after it sets `triggered`, which `kwait_wait_until` tests in the
+section that enrols the sleeper. Every exit of a poll (return, timeout,
+signal, abandonment by `poll_abandon` or the syscall's `user_free`)
+removes its entries and its `pollers` link before its stack can go
+(`poll_free`, as `poll_freewait`).
+
+### Kept as class wakes (decisions needed or later work)
+
+- The device class is one head: an input event makes every poll with a
+  device-class descriptor scan (the desktop's input poll and, for
+  example, a mixer or session watcher), as before for those publishers.
+  Per-device heads need each publisher (`i8042.c`, `audio_dev.c`,
+  `media_dev.c`, `session_events.c`, `drivers/net.c`, `dirwatch.c`,
+  `grants.c`, `ipx_runtime.c`) to name its object.
+- Listening descriptors are one head: a published link makes every
+  listener scan once; only the one whose service has the link is ready
+  (the host test shows w32srv's listener scanning for a desktop link).
+- A listening descriptor's readiness also reads the caller's service role;
+  a role registered while a poll already waits is published by nobody
+  (the old herd covered it by chance).
+- The adapter's own blocking socket calls still share one queue among
+  themselves (socket events only).
+
+### Host evidence and measurement
+
+`docs/validation/fx-pollherd.md`.
+
+### Expected trial-machine records
+
+No new record. cpustat context switches a second during a window drag or
+a message storm fall by the poller wakes that had no work: two per
+channel message for every native program in `poll()` (and for the
+adapter's blocking socket calls), beside the targeted ones that remain.
+
+## Amendment fx-pollherd round 2 (2026-11-28): every pollable object has its own head; the adapter's blocking calls wait on their socket
+
+Lead decisions of 2026-11-27 23:45 (`docs/directives/fx-pollherd.md`, "Round 2"):
+the class heads of round 1 are split per object, a service role registered
+while a poll waits is published, the lwIP adapter's own blocking calls get
+per-socket waits, and the input wake latency through the device worker is
+measured under load. Kernel internal: no record, syscall, message, constant
+or ABI field changes; no user-mode change.
+
+### Sources (in addition to round 1's)
+
+- Linux v6.12 `drivers/input/evdev.c`
+  (https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/input/evdev.c):
+  `evdev_pass_values` ends with `wake_up_interruptible_poll(&client->wait,
+  EPOLLIN | EPOLLOUT | EPOLLRDNORM | EPOLLWRNORM)`; it runs inside the
+  device's event path, which `drivers/input/input.c` documents as "called
+  with dev->event_lock held and interrupts disabled" (`input_pass_values`;
+  `input_event` takes `spin_lock_irqsave(&dev->event_lock, flags)`). The
+  input device's readers are woken where the event is produced, from any
+  context, with no deferred walk. `evdev_poll` registers with
+  `poll_wait(file, &client->wait, wait)`.
+- Linux v6.12 `kernel/sched/wait.c`: `__wake_up` ->
+  `__wake_up_common_lock` takes `spin_lock_irqsave(&wq_head->lock, flags)`:
+  a wait queue head is woken from interrupt context.
+- Linux v6.12 `fs/notify/notification.c` `fsnotify_insert_event`: after
+  queueing, `wake_up(&group->notification_waitq)`: each notification group
+  (an inotify instance, our armed directory watch) has its own queue.
+- Linux v6.12 `net/core/sock.c`: `sock_def_readable` wakes the socket's own
+  queue (`wake_up_interruptible_sync_poll(&wq->wait, EPOLLIN | EPOLLPRI |
+  EPOLLRDNORM | EPOLLRDBAND)`, `wq = sk->sk_wq`), and `sk_wait_data`, the
+  blocking receive, sleeps on the same queue (`add_wait_queue(sk_sleep(sk),
+  &wait)`): poll() and the socket's blocking calls share one head per
+  socket, and a listening socket's arrivals wake that listener only (its
+  `sk_data_ready`).
+- lwIP 2.2.1 (`build/external/lwip-2.2.1`): `src/api/api_lib.c`
+  `netconn_apimsg` waits for its operation on its own semaphore
+  (`apimsg->op_completed_sem = LWIP_NETCONN_THREAD_SEM_GET()`,
+  `tcpip_send_msg_wait_sem(fn, apimsg, LWIP_API_MSG_SEM(apimsg))`);
+  `netconn_recv_data` blocks on the connection's own mailbox
+  (`sys_arch_mbox_fetch(&conn->recvmbox, &buf, conn->recv_timeout)`),
+  `netconn_accept` on `conn->acceptmbox`; `src/api/sockets.c` `lwip_select`
+  and `lwip_poll` sleep on their call's `select_cb.sem`
+  (`sys_arch_sem_wait(SELECT_SEM_PTR(select_cb.sem), msectimeout)`). No
+  blocking call of lwIP sleeps on a queue shared with other sockets.
+
+### Decisions
+
+1. **Per-object device heads** (decision 2 of the lead). The device class
+   head `poll_devices`, its sequence and its latch are gone. Each object
+   owns its head and its publisher names it (`ciuki/pollwait.h`):
+   - the native input queue: `drivers/i8042.c` `input_poll`
+     (`input_poll_head()`), published by `queue_event` (every producer:
+     the PS/2 decoder's work turn, USB HID, gameport, firmware input) and
+     by `proc/grants.c` `console_changed` (the console changes hands, the
+     input descriptor's readability changes): `DESKTOP_INPUT`
+     descriptors;
+   - `/dev/mixer`: `audio/audio_dev.c` `mixer_poll`
+     (`audio_sound_played`, `master_changed`);
+   - `/dev/media`: `drivers/media_dev.c` `media_poll`
+     (`media_state_changed`, `vfs_namespace_changed`);
+   - `/dev/session`: `core/session_events.c` `session_poll`
+     (`session_event_signal`, `session_event_recheck`);
+   - `/dev/net`: `drivers/net.c` `state_poll` (`net_state_changed`);
+   - an armed directory watch: `struct file_description` `dir_poll`
+     (`proc/dirwatch.c` `dir_signal`, whose context is the description;
+     a poll retains the description, so the head outlives its entries);
+   - an IPX socket: its socket's own head (below).
+   `readiness_head` returns these heads; a weak getter that is absent (a
+   harness without the module) registers nothing.
+2. **Publication from any context.** Publishers outside the adapter call
+   `net_poll_publish(head, events)` (`lwip/sockets.c`): under the short
+   protection it walks that head with `poll_wake_any`, whose table wake
+   is O(1) and interrupt-safe: `cu_waiter_wake_any` ->
+   `kwait_wake_direct` (`core/sync.c`), which makes the private queue's
+   waiter runnable with `task_start` and no predicate, I/O boost or
+   donation walk; the waiter re-tests its predicate and withdraws its own
+   donation edges when it resumes (`wait_until`, `channel_poll_depend`).
+   The f1-90 audio path of `kwait_wake_irq` and `wait_irq_work` (the
+   pre-fx-pollherd path of every input wake) wake the same way. Linux:
+   `wake_up_poll` from the producer, in an interrupt if that is where the
+   producer runs (sources above). Thread-context publishers of round 1
+   (channels, pipes, named pipes, mailslots, listeners, descriptors,
+   signals, socket events) keep `poll_wake` and the full wake.
+3. **No device worker hop.** An input event is published in the decoder's
+   own work turn: round 1's latch turn after it (the class walk) is gone.
+   Measurement below.
+4. **Listening descriptors per service.** `channel.c` keeps one head per
+   namespace and service (`listen_poll[2][CIUKI_SECURITY_SERVICE_DESKTOP +
+   1]`: native 1..7, Win32 1..2; index 0 takes an out-of-range number,
+   which no registered server has). `channel_service_offered(w32,
+   service)` wakes the head of the link's service only (callers: the
+   native CONNECT in `channel_security_link`, the Win32 `connect_service`).
+5. **Role registration is published.** A listening descriptor's
+   readiness reads the polling process's role (`security_service_server`,
+   the Win32 `accept_authorized`). `channel_service_roles_changed()` walks
+   every listener head (POLLIN) and is called where who serves a service
+   can change in a poller's favour: `proc_publish` of a process with a
+   security role (it becomes the server `role_process` returns) and
+   `W32_SVC_REGISTER` (the pre-LOGON `service_pid` registration). Rare
+   events; a role maps to several services and both namespaces, so every
+   listener head is walked. A session becoming ACTIVE happens once, at its
+   creation, before its role holders exist; a role or a registration that
+   ends only lowers readiness and needs no wake.
+6. **The adapter's blocking calls wait on their socket** (lwIP's model,
+   Linux's `sk_sleep`). Each `struct request` has its own wait
+   (`cu_waiter`, initialised once in `cu_sockets_init`, never cleared), a
+   poll table and an entry on its socket's head from `request_new` to
+   `request_free` (also removed by `abandon` and `reclaim_request`). The
+   table is triggered by (a) its completion (`socket_worker`: lwIP's
+   `op_completed` semaphore), (b) a change of what its cancellation reads
+   (`net_fd_changed`, `net_poll_interrupt`: `requests_trigger`, the
+   targeted replacement of `requests_of` + `cu_changed()`), and (c) its
+   socket's events that meet the entry's key: 0 (keyless changes only:
+   control hand-off end, close, shutdown, errors, connect/listen results)
+   while it only waits for completion; POLLIN | POLLPRI for a blocking
+   receive or accept and POLLOUT for a blocking send (`retry`), POLLOUT for
+   a blocking connect (lwIP `event_callback`: RCVPLUS, SENDPLUS, ERROR).
+   Each trigger moves the request's own sequence (`request_snapshot` /
+   `request_sleep` replace `cu_change_snapshot` / `cu_wait_change` with
+   the same semantics: a change during `submit` ends `retry`'s next wait).
+   The existing bounds stay (1 ms for the control hand-off, retry and
+   connect, 10 ms for completion): they also cover the refusals that are
+   not socket events (a full command mailbox, an IPX port held by a DOS
+   VM). The control worker has its own wait (`control_kick` where a close
+   or half shutdown may become due: last reference, request completion,
+   request end, abandonment, `net_socket_drop`, `shutdown()`, the last
+   watcher), still bounded at 10 ms. A synchronous resolver call waits on
+   its own `cu_waiter` (`dns_request.wake`, woken by `dns_done`). No
+   socket path calls `cu_changed()` any more; the shared queue keeps the
+   NetBIOS runtime's waits and the PPP, PPTP and stack status publishers.
+7. **IPX per endpoint.** `net/ipx_runtime.c` keeps what `ipx_events`
+   last reported per endpoint (`published[IPX_ENDPOINTS]`) and, after a
+   frame, a tick or any call, wakes only the sockets of the endpoints whose
+   events changed (`net_ipx_changed(token)`: that socket's head, keyless:
+   its polls and blocking calls). Before, every frame, tick and IPX call
+   woke the device class and every adapter wait (`cu_changed_irq`).
+
+No lost wake-up, by construction (round 1's argument, per head): each
+publisher writes its state, then walks its own head with interrupts off;
+each poller or request joins the head before testing the state, under the
+same exclusion. `kwait_wait_until` tests the predicate in the section that
+enrols the sleeper; `kwait_wake_direct` changes a T_BLOCKED waiter to READY
+in one interrupts-off section, so a wake between the predicate test and
+`schedule()` is kept (the waiter is READY when it reaches `schedule`).
+
+### Input wake latency under a busy device worker
+
+`tests/host/pollherd_latency_test.c` (`test_pollherd_latency.py`):
+production `core/work.c` and `core/sync.c` on one CPU, a modelled clock and
+the PIT tick. Turns are device worker callbacks from the i8042 interrupt
+to the desktop's poll being runnable; the decoder's own turn is the same
+in every variant.
+
+| Load (cost per callback) | Before (shared queue, `kwait_wake_irq`) | Round 1 (class latch) | Round 2 |
+| --- | --- | --- | --- |
+| idle worker, 1 poller | 2 turns | 2 turns | 1 turn (the decoder's) |
+| idle worker, 8 pollers | 9 turns | 2 turns | 1 turn |
+| 8 ring entries, 8 pollers (100 µs) | 73 turns, 6.4 ms | 3 turns, 0.14 ms | 1 turn, 0.02 ms |
+| 32 ring entries + 2 latches, 8 pollers (100 µs) | 533 turns, 52.4 ms | 12 turns, 1.04 ms | 6 turns, 0.52 ms |
+| same, 500 µs callbacks | 533 turns, 262 ms | 12 turns, 5.0 ms | 6 turns, 2.5 ms |
+| 63 ring entries + 2 latches, 24 pollers (100 µs) | 3,077 turns, 305 ms | 12 turns, 1.07 ms | 6 turns, 0.52 ms |
+| full ring (64) + 2 latches, 24 pollers (100 µs) | never in 2 s on this branch's `sync.c`; 154 turns, 12.9 ms with the integration's (fx-irqchain timer latch) | 12 turns, 1.07 ms | 6 turns, 0.52 ms |
+
+Round 1 was never later than before (its latch turn replaced a chain of
+ring continuations, one per waiter of the shared queue); round 2 removes
+that last worker turn as well, as Linux wakes from the producer. Under a
+full ring the pre-fx-pollherd path depended on `kwait_wake_irq`'s 3-tick
+timer fallback, whose service was itself a refusable ring entry before
+fx-irqchain.
+
+### Kept
+
+- The 1 ms / 10 ms bounds of the adapter's blocking calls and of the
+  control worker (decision 6).
+- The NetBIOS runtime (`net/netbios_runtime.c`) waits on the shared queue
+  (`cu_wait_change(seq, now + 100)`), woken by its own completions and by
+  the PPP/PPTP/stack status publishers; not a socket path.
+- Win32 named pipes and mailslots still call `w32_changed_wake()`
+  (fx-w32wake decision 6).
+
+### Host evidence
+
+`docs/validation/fx-pollherd.md`, "Round 2".
+
+## Amendment fx-gtasysinfo (2026-12-17): NtQuerySystemInformation answers as Windows XP SP2
+
+### Trial evidence (upd14f, boot 184)
+
+GTA III walks NTDLL's export name table to name index 204,
+`ZwQuerySystemInformation` (EAT[1071], ordinal 1072), and calls that address.
+It then asks `HeapAlloc` for a block whose size is a stale heap address and
+exits with 0xFEEDFACE. Before this amendment `NtQuerySystemInformation`
+answered only class 35; every other class returned STATUS_INVALID_INFO_CLASS
+and left ReturnLength unwritten, so a caller's probe-then-allocate sequence
+allocated whatever its variable held. The `[win32] protect` records did not
+stop at five per site: the per-process budget of 256 API records
+(`W32_PROTECT_RECORDS`) was spent on repeated `CreateFile` (111),
+`secdrv-ioctl` (53) and `secdrv-input` (53) records, and everything after it
+was suppressed, including the class of the failing call.
+
+### Sources
+
+- Microsoft Learn, `NtQuerySystemInformation`, `NtQueryInformationProcess`,
+  `NtQueryInformationThread` (winternl.h) and `NtQueryObject` (ntifs.h):
+  ReturnLength receives the required size when the buffer is too small.
+  <https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntquerysysteminformation>,
+  <https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntqueryinformationprocess>,
+  <https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntqueryinformationthread>,
+  <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-ntqueryobject>.
+- Geoff Chappell, "NtQuerySystemInformation"
+  (<https://www.geoffchappell.com/studies/windows/km/ntoskrnl/api/ex/sysinfo/query.htm>):
+  the classes valid in version 5.1, which need an exact buffer (0, 7, 9,
+  0x18, 0x1C, 0x3B, 0x3E) or at least a record (1, 0x13, 0x21, 0x23, 0x24,
+  0x25, 0x2C, 0x3A, 0x3F, 0x41), the trivial answers (4, 0xA, 0x19, 0x1D:
+  STATUS_NOT_IMPLEMENTED; 6: STATUS_NOT_SUPPORTED; 0xE, 0xF: ReturnLength 0
+  and STATUS_NOT_IMPLEMENTED), and the x86 layouts on the structure pages it
+  links (`api/ex/sysinfo/`: processor_performance, filecache, interrupt,
+  query_time_adjust, registry_quota, process, extended_thread, handle,
+  handle_table_entry; `api/ex/systime/rtl_time_zone_information.htm`).
+- Wine 10.0 `dlls/ntdll/unix/system.c` (NtQuerySystemInformation,
+  get_system_process_info, get_performance_info, get_cpuinfo),
+  `dlls/ntdll/unix/process.c` (NtQueryInformationProcess),
+  `dlls/ntdll/unix/virtual.c` (get_basic_memory_info), and the conformance
+  tests run on real Windows, `dlls/ntdll/tests/info.c` and
+  `dlls/kernel32/tests/environ.c`
+  (<https://gitlab.winehq.org/wine/wine/-/tree/wine-10.0/dlls/ntdll>).
+- ReactOS `ntoskrnl/ex/sysinfo.c` (NtQuerySystemInformation's probe order,
+  ExpQueryModuleInformation)
+  (<https://github.com/reactos/reactos/blob/master/ntoskrnl/ex/sysinfo.c>).
+
+### Decisions
+
+1. **Where.** `sdk/win32/ntdll/sysinfo.c` holds the service; native.c keeps
+   the other native queries. The numeric protect record helper is shared as
+   `w32_nt_note` (`xp_calls.h`). The XP x86 records are declared with 32-bit
+   pointer fields and `_Static_assert`ed sizes and offsets, so the 64-bit host
+   models check the i386 layouts.
+2. **Probe order (ReactOS, NT).** A non-empty buffer must be ULONG aligned
+   (BOOLEAN for class 35), else STATUS_DATATYPE_MISALIGNMENT; then every page
+   is probed (STATUS_ACCESS_VIOLATION, or the guard/in-page status); then
+   ReturnLength is probed (ULONG alignment) and zeroed. The class then answers
+   and ReturnLength receives the length it produced, on every path, as Wine's
+   `*ret_size = len` does. A fault while writing the answer returns the fault
+   status and leaves ReturnLength 0.
+3. **Classes answered** (the classes Wine 10.0 implements that XP 5.1 SP2
+   has, from data the kernel already provides):
+
+   | Class | Record (x86) | Buffer | ReturnLength on success / on mismatch | Data |
+   | --- | --- | --- | --- | --- |
+   | 0, 62 Basic | 0x2C | exact | 0x2C / 0x2C | page 4096, granularity 64 KB, user range 0x10000–0x7FFEFFFF, 1 processor, mask 1, TimerResolution 100000 (GetSystemTimeAdjustment); physical pages from W32_S_MEMORY with the MEMSTATUS shim cap, lowest page 1 |
+   | 1, 63 Processor | 0x0C | at least | 0x0C / 0x0C | architecture 0, level and revision as GetSystemInfo, feature bits mapped from CPUID as Wine's i386 get_cpuinfo (VME, X86, PGE base; PSE, TSC, PAE, CX8, SEP, MTRR, CMOV, PAT, MMX, FXSR, SSE, SSE2, SSE3, 3DNow!, NX) |
+   | 2 Performance | 0x138 | at least | 0x138 / 0x138 | idle time from call 70, disk read/write bytes, available/committed pages and commit limit as GlobalMemoryStatusEx (no paging file) |
+   | 3 TimeOfDay | 0x30 | up to 0x30 | the bytes filled / 0 (XP; Vista gives 0x30) | KUSER_SHARED_DATA SystemTime, BootTime = SystemTime − InterruptTime, TimeZoneBias, TimeZoneId |
+   | 5, 57 Process, ExtendedProcess | 0xB8 + threads (0x40 / 0x60) + name | variable | total / **0** (XP: Wine's test records that only Server 2003 and later return the size) | the Toolhelp snapshot's processes and threads (so the list agrees with CreateToolhelp32Snapshot), times and working set from call 70; the idle process (PID 0, one thread {0,0}, KernelTime = idle time) first, as XP lists it; whole records written while they fit, names 8-byte aligned |
+   | 8 ProcessorPerformance | 0x30 per CPU | at least one | 0x30 / 0 (Wine) | idle and kernel (including idle) time, interrupt count from call 70 |
+   | 11 Module | 4 + 0x11C per module | variable | needed / **needed** | a fixed Windows XP SP2 uniprocessor ACPI list (ntoskrnl.exe, hal.dll, KDCOM.DLL, BOOTVID.dll, the boot and system drivers, win32k.sys); `\SystemRoot\system32\DRIVERS\secdrv.sys` last when the process's Secdrv shim makes the SCM answer it as a running kernel driver; the count once 4 bytes fit and each whole entry that fits (ReactOS ExpQueryModuleInformation); MappedBase/Section/Flags 0, LoadCount 1, LoadOrderIndex sequential, InitOrderIndex 0, OffsetToFileName after the last backslash; bases and sizes are representative |
+   | 21 FileCache | 0x24 (0x0C original) | at least 0x0C | 0x0C or 0x24 / 0x0C | zero counters, as Wine |
+   | 23 Interrupt | 0x18 per CPU | at least | **0** (XP and 2003, Wine's test) / 0x18 | TimeIncrement 100000 |
+   | 28 TimeAdjustment | 0x0C | exact | **0** / **0** (XP, Wine's test) | 100000, 100000, adjustment disabled (as GetSystemTimeAdjustment) |
+   | 35 KernelDebugger | 2 | at least | 2 / 2 | not enabled, not present (unchanged) |
+   | 37 RegistryQuota | 0x0C | at least | 0x0C / 0x0C | Wine's 32 MB answer |
+   | 58 RecommendedSharedDataAlignment | 4 | at least | 4 / 4 | 64, as Wine |
+
+4. **XP's own answers.** 4, 10, 14, 15, 25, 29: STATUS_NOT_IMPLEMENTED; 6:
+   STATUS_NOT_SUPPORTED; ReturnLength 0.
+5. **Unknown classes** keep STATUS_INVALID_INFO_CLASS and now write
+   ReturnLength 0 (Wine; ReactOS zeroes it before dispatch). That includes
+   the classes Wine answers only for Vista and later (73, 76, 77, 83, 88,
+   102, 103, 105, 114, 149, 154, 175, 1000), which XP SP2 does not have.
+6. **No process-heap use.** The process list uses a static scratch area
+   (call 70's records, 64 processes, 256 threads) under a spin lock that
+   yields; a native service never allocates in the caller's heap.
+7. **NtQueryInformationProcess** is unchanged after the audit. Its fixed
+   classes leave ReturnLength untouched on a wrong length, a bad handle or
+   a null output (fx-safedisc round 14). Wine's conformance tests cannot
+   tell "untouched" from "the size" for classes 0, 4 and 20, because each
+   mismatch check follows a successful call that already stored the size;
+   for ProcessWow64Information (26) on real Windows they show it untouched
+   (0xdeadbeef), and for ProcessDebugPort and ProcessDebugObjectHandle Wine
+   itself returns before storing it. ProcessImageFileName (27) stores the
+   needed size on a mismatch, as it did. Unknown classes return
+   STATUS_INVALID_INFO_CLASS without a ReturnLength store.
+8. **Audit of the other length outputs.** NTDLL's remaining query services
+   (NtQueryVirtualMemory, NtQueryInformationFile, NtQuerySystemTime,
+   NtQueryPerformanceCounter, NtQueryDefault/InstallUILanguage) and KERNEL32's
+   length outputs (GetComputerNameA/W, GetComputerNameExA, GetCommConfig,
+   GetDefaultCommConfigA/W, DeviceIoControl including the Secdrv and CD-ROM
+   paths) store their length on every path the Windows evidence covers:
+   NtQueryVirtualMemory returns STATUS_INFO_LENGTH_MISMATCH before storing
+   it (as Wine's get_basic_memory_info); NtQueryInformationFile updates the
+   IO_STATUS_BLOCK only after parameter validation; DeviceIoControl stores 0
+   first and the device layer's `finish_status` the result. CiukiOS's NTDLL
+   exports neither NtQueryInformationThread nor NtQueryObject (XP ordinals
+   244/1053 and 252/1061), so there is no path of theirs to correct.
+9. **Protect records.** The kernel keeps NTDLL's information-class records
+   (`<service>:class-X:status-Y` from NtQuerySystemInformation,
+   NtQueryInformationProcess, NtSetInformationThread, and the future
+   NtQueryInformationThread/NtQueryObject) once per distinct service, class
+   and status in a 48-entry per-process table, outside the 256-record API
+   budget. The first occurrence is logged in the usual `[win32] protect`
+   format; repeats only count; the process exit prints one
+   `[win32] protect-class pid= site= class= status= count= first_ms= last_ms=`
+   line per entry before the exit line. A full table logs one `table=48 full`
+   line, sends new keys to the ordinary budget, and the exit summary gives
+   their number (`overflow=`). The table is kernel-internal (no ABI); the
+   per-process diagnostic state grows from 53,672 to 55,216 bytes on i686
+   (still 14 pages).
+10. **The export, the stub and the C body.** `test_xp_ntdll.py` checks on the
+    production PE that EAT[1071] (ordinal 1072, ZwQuerySystemInformation)
+    and NtQuerySystemInformation share the XP stub `mov eax,173;
+    mov edx,0x7FFE0300; call [edx]; ret 16`, that KiFastSystemCall jumps to
+    KiIntSystemCall, and that service slot 173 holds
+    `_xp_NtQuerySystemInformation@16` from `ntdll-sysinfo.obj` (lld-link's map),
+    the body the host models call directly; every other service slot is
+    checked against its own `_xp_Nt…` body the same way.
+
+### Not answered yet
+
+- Classes 16 and 64 (handle tables): the kernel has no handle enumeration for
+  another process; they stay STATUS_INVALID_INFO_CLASS until a W32 action
+  provides one.
+- Class 44 (RTL_TIME_ZONE_INFORMATION): the rule parser and the zone table
+  live in KERNEL32 (`time.c` includes `tzrule.c` and `tzdata.h`); NTDLL
+  does not carry them.
+- The other classes XP 5.1 SP2 has and Wine does not implement either
+  (Chappell's numbering: 7, 9, 0xC, 0xD, 0x11, 0x12, 0x13, 0x16, 0x18, 0x21,
+  0x24, 0x2A, 0x2B, 0x2D, 0x32, 0x33, 0x35, 0x38, 0x3B–0x3D, 0x40–0x42,
+  0x46, 0x47) stay STATUS_INVALID_INFO_CLASS with ReturnLength 0.
+
+### Host evidence
+
+`tests/host/win32/test_sysinfo.py` (per-class layouts, sizes, probes,
+statuses, records and the probe-then-allocate model, which fails for 15
+classes on the base tree), `tests/host/win32/test_xp_ntdll.py`
+(`test_export_stub_and_direct_call_reach_one_body`),
+`tests/host/win32/diagnostics/test_diagnostics.py`
+(`test_gtasysinfo_per_class_protect_records`), and the existing
+`test_debug_queries.py` and `test_kernel32.py` ntdll-upper checks, which now
+link `sysinfo.c`.
+
+## Amendment fx-w32user (2026-12-23): handle tables, time zone, process classes, DDE pairs and the XP upcase table
+
+This amendment follows fx-gtasysinfo. It answers that amendment's "Not
+answered yet" classes 16, 44 and 64 and supersedes its decision 7 for the
+NtQueryInformationProcess classes below; the rest of fx-gtasysinfo stands.
+
+### Sources
+
+- Wine 10.0 `dlls/ntdll/unix/system.c`: NtQuerySystemInformation
+  SystemHandleInformation (16, line 3193), SystemCurrentTimeZoneInformation
+  (44, line 3342), SystemExtendedHandleInformation (64, line 3413).
+- Wine 10.0 `dlls/ntdll/unix/process.c`: NtQueryInformationProcess
+  ProcessIoCounters (line 1189), ProcessVmCounters (1214),
+  ProcessSessionInformation (1418), ProcessWow64Information (1433),
+  ProcessPriorityClass (1489).
+- Wine 10.0 `server/handle.c` (`enum_handles`, line 833;
+  `get_system_handles`, line 867) and `server/directory.c` (`types[]`,
+  line 142, the object type indices).
+- Wine 10.0 `include/winternl.h`: RTL_TIME_ZONE_INFORMATION (line 111),
+  PROCESS_PRIOCLASS_* and PROCESS_PRIORITY_CLASS (2655–2665),
+  SYSTEM_HANDLE_ENTRY and SYSTEM_HANDLE_INFORMATION (2935–2946),
+  SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX and SYSTEM_HANDLE_INFORMATION_EX
+  (2949–2965), VM_COUNTERS_EX (3060).
+- Wine 10.0 `dlls/user32/dde_misc.c`: PackDDElParam (63),
+  UnpackDDElParam (105), FreeDDElParam (147), ReuseDDElParam (171).
+- Wine 10.0 `dlls/ntdll/locale.c`: RtlUpcaseUnicodeChar (692),
+  RtlUpcaseUnicodeString (701, STATUS_BUFFER_OVERFLOW for a short
+  destination).
+- Microsoft Learn: NtQueryInformationProcess
+  (https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntqueryinformationprocess:
+  ProcessWow64Information is a ULONG_PTR, nonzero only for a WOW64
+  process; ReturnLength is optional), PackDDElParam, UnpackDDElParam
+  ("nonzero" on success), FreeDDElParam ("only for posted DDE messages")
+  and ReuseDDElParam ("allocates or frees lParam parameters as needed")
+  (https://learn.microsoft.com/en-us/windows/win32/api/dde/), and
+  RtlUpcaseUnicodeChar
+  (https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-rtlupcaseunicodechar).
+- The XP upcase table `sdk/libreg/upcase.h` (`ciuki_reg_upcase`): 636
+  mappings; its 65,536-unit little-endian image has the MD5
+  6fa3db2468275286210751e869d36373 of the Windows XP `$UpCase` file that
+  ntfs-3g records.
+
+### Decisions
+
+1. **W32_S_HANDLES (W32 system action 23).** This is the next action after
+   W32_S_THREAD_BACKGROUND (22) on the base a4446a3dd
+   (`src/kernel/include/ciuki/w32_core.h`). It lists every handle of every
+   published Win32 process (the processes Toolhelp lists; a process whose
+   `closing` is set is skipped), in process slot order and then handle
+   order. Wine's server walks every process the same way (`enum_processes`
+   with `enum_handles`), and so does XP's handle table list. One row is
+   `struct ciuki_w32_handle_entry {pid, handle, type, access, attributes}`
+   (20 bytes): `handle` is the handle value, `(slot + 1) << 2`; `type` is
+   `enum w32_object_type`; `attributes` is OBJ_INHERIT (2) for an
+   inheritable handle. CiukiOS has no OBJ_PROTECT_CLOSE. In the record,
+   `low` is the row array and `extra` is its capacity, at most
+   W32_HANDLES_MAX (CIUKI_PROCESS_MAX × 4096); `low` 0 with `extra` 0 counts
+   only. Any other field set is -EINVAL (`records.c`). The outputs are
+   `value`, the rows written, and `result`, the handles found. The kernel
+   gathers up to 16 rows at a time with interrupts disabled and copies
+   them out after re-enabling them. A copy fault is error 998; a caller
+   whose security state is not live gets error 5. No kernel address is
+   reported.
+2. **Classes 16 and 64.** SYSTEM_HANDLE_INFORMATION is a 4-byte Count
+   followed by 16-byte SYSTEM_HANDLE_ENTRY rows: OwnerPid, ObjectType
+   (BYTE), HandleFlags (BYTE), HandleValue (USHORT), ObjectPointer,
+   AccessMask. SYSTEM_HANDLE_INFORMATION_EX is NumberOfHandles and
+   Reserved (ULONG_PTR each) followed by 28-byte rows: Object,
+   UniqueProcessId, HandleValue, GrantedAccess, CreatorBackTraceIndex,
+   ObjectTypeIndex, HandleAttributes, Reserved. As in Wine:
+   - a buffer smaller than the header plus one row returns
+     STATUS_INFO_LENGTH_MISMATCH with ReturnLength 0;
+   - a list that does not fit returns STATUS_INFO_LENGTH_MISMATCH with
+     ReturnLength = header + count × row, and nothing is written;
+   - otherwise the count and the rows are written and ReturnLength is
+     header + count × row;
+   - the object pointer is 0 (Wine's FIXME) and CreatorBackTraceIndex
+     is 0.
+
+   NTDLL reads the count first. It then reads the rows into scratch pages
+   (`pages_alloc`, never the caller's heap: fx-gtasysinfo decision 6),
+   with room for the count plus 16, and reads again (at most four times)
+   while handles opened in the meantime outgrow those rows. ObjectType
+   uses Wine's server type indices (`types[]`): Token 3, Process 5,
+   Thread 6, Event 8, Mutant 9, Semaphore 10, Timer 11, WindowStation 13,
+   File 17 (also find and change-notification handles, which are
+   directory File handles under NtOpenFile), Section 18 (also views and
+   Toolhelp snapshots, which kernel32's toolhelp maps as sections).
+   Windows numbers its types per build, so a caller resolves a type by
+   name through NtQueryObject (not exported by CiukiOS's NTDLL).
+3. **Class 44.** RTL_TIME_ZONE_INFORMATION has the 172-byte layout of
+   TIME_ZONE_INFORMATION. A buffer of at least 172 bytes is accepted, and
+   ReturnLength is 172 on every path (Wine). The record is the one
+   GetTimeZoneInformation reports: `sdk/win32/kernel32/tzinfo.inc` holds
+   the builder that moved out of `kernel32/time.c` unchanged (`tzi_fill`,
+   `tzi_utc`, `tzi_when`, `tzi_wide`). `sdk/win32/ntdll/timezone.c` feeds
+   it the same W32_S_TIME_ZONE CIUKI_TIME_GET answer and the same rule
+   evaluator (`src/kernel/lib/tzrule.c`), as Wine builds both answers from
+   `get_timezone_info`. Without the service, or with a rule that does not
+   parse, the record is UTC ("Coordinated Universal Time", bias 0). NTDLL
+   now carries the evaluator and the zone table: `ntdll-timezone.obj` has
+   11,775 bytes of code and 6,830 bytes of read-only data on i686. NTDLL's
+   copy of the evaluator has NTDLL-local names (`timezone.c`), because host
+   models link NTDLL and KERNEL32 into one program, and `divide.c` gives
+   the GNU i386 targets of the host adapter (Linux and MinGW) the libgcc
+   64-bit division helpers over `w32_divmod64`; the MSVC target keeps
+   `runtime.S`'s `_alldiv` family.
+4. **NtQueryInformationProcess classes** (superseding fx-gtasysinfo
+   decision 7 for these classes; the check order stays size, null output,
+   alignment, then the W32_S_PROCESS_BASIC handle check, and an error
+   leaves ReturnLength and the output untouched):
+
+   | Class | Size (x86) | Answer |
+   | --- | --- | --- |
+   | 2 IoCounters | 48, exact | zeros: Wine's FIXME, and CiukiOS keeps no per-process I/O counters |
+   | 3 VmCounters | 44 (VM_COUNTERS) or 48 (VM_COUNTERS_EX), exact | the resident set from call 70 × 4096 in PeakVirtualSize, VirtualSize, PeakWorkingSetSize, WorkingSetSize, PagefileUsage, PeakPagefileUsage and (48 only) PrivateUsage, as the class 5 records report it (Wine: PrivateUsage = PagefileUsage); PageFaultCount and the quota fields 0; ReturnLength is the size asked for |
+   | 18 PriorityClass | 2, exact, any alignment | Foreground FALSE (Wine does not track it); PriorityClass is PROCESS_PRIOCLASS_* of the class GetPriorityClass reports (W32_S_QUERY_PRIORITY value 2: IDLE 1, NORMAL 2, HIGH 3, REALTIME 4, BELOW_NORMAL 5, ABOVE_NORMAL 6); for a process that has ended, the class of its NT base priority (4, 8, 13, 24, 6, 10); a refusal (access denied) passes through |
+   | 24 SessionInformation | 4, exact | 0, as ProcessIdToSessionId reports (Windows 98 has a single session) |
+   | 26 Wow64Information | 4 (ULONG_PTR), exact | 0: a 32-bit system has no WOW64 process |
+
+5. **DDE lParam pairs** (`sdk/win32/user32/progman.c`; win16beta review r1
+   F7).
+   - Only WM_DDE_ACK, WM_DDE_ADVISE, WM_DDE_DATA and WM_DDE_POKE pack a
+     pair. WM_DDE_EXECUTE carries its HGLOBAL as the lParam. Every other
+     message carries two words, including TERMINATE and UNADVISE, where
+     (0,0) is valid (`dde_raw.inc`, `dde_wire.inc`). This matches Wine's
+     switch.
+   - The pairs live in one 64-entry table. Pack, Unpack, Free, Reuse and
+     the cleanup each hold the USER lock around every table access, and a
+     reader copies both values out before the lock is released, so
+     nothing is read after a free.
+   - The lParam is a handle, never an address:
+     `0x40000000 | generation << 6 | slot`, with a 24-bit generation that
+     advances each time a slot is reused. Slots are handed out in
+     rotation, so a freed lParam never names a later pair (no ABA). A
+     stale or foreign lParam fails, as Wine's GlobalLock of a freed block
+     does. The handles stay below 2 GB.
+   - Unpack zeroes the outputs it is given (both are optional) and returns
+     FALSE on failure, with last error 87. A full table makes Pack return
+     0 with last error 8.
+   - Reuse keeps the pair when both messages pack one, and otherwise frees
+     or packs as Microsoft documents.
+   - One deliberate difference from Wine: an ACK whose lParam is not
+     shaped like a pair handle is split into two words. The ACK a server
+     sends in answer to WM_DDE_INITIATE carries two atoms, unpacked
+     (MAKELPARAM), and CiukiOS's cross-process DDE wire
+     (`dde_wire.inc` `u32_dde_wire_send`) and the Win16 DDE bridge
+     (`sdk/win16/ui/dde.c`) pass every DDE message, that ACK included,
+     through UnpackDDElParam. Wine returns FALSE there (GlobalLock of a
+     non-handle).
+6. **The XP upcase table in NTDLL** (`sdk/win32/ntdll/strings.c`).
+   - RtlUpcaseUnicodeChar returns `ciuki_reg_upcase` for every UTF-16
+     unit: the XP `$UpCase` table (Wine maps every unit the same way,
+     through the uppercase table of its own l_intl.nls).
+     RtlUpcaseUnicodeString, RtlCompareUnicodeString,
+     RtlEqualUnicodeString, RtlPrefixUnicodeString, RtlHashUnicodeString,
+     RtlUpcaseUnicodeToMultiByteN and the drive-letter path of
+     RtlGetFullPathName_U all fold through it.
+   - No unit at or above U+0080 maps below U+0080, so ASCII comparisons
+     are unchanged. ß, dotless ı and long ſ stay unfolded, as in the XP
+     table.
+   - RtlUpperChar (the ANSI routine) stays ASCII.
+   - RtlUpcaseUnicodeString with a destination too short returns
+     STATUS_BUFFER_OVERFLOW (0x80000005), as Wine's locale.c does.
+   - USER32's CharUpperW/CharLowerW keep their own CP1252-plus-pair
+     tables (`user32/text.c`). XP has no lowercase counterpart of
+     `$UpCase` in the tree, and the two routines are not shared.
+   - FAT short-name mapping is not changed (U+017F to S needs an owner
+     decision).
+
+### Host evidence
+
+- `tests/host/win32/sysinfo_test.c` (`test_sysinfo.py`): classes 16, 64
+  and 44, and NtQueryInformationProcess class 3. It also runs the
+  probe-then-allocate model, which now covers 18 classes.
+- `tests/host/win32/ntdll_upper_test.c` (`test_kernel32.py`
+  ntdll-upper): classes 2, 18, 24 and 26 with every size, handle,
+  alignment and null case, and the PRIOCLASS mapping. It also checks the
+  upcase table: the full 65,536-unit loop, whose dump is checked against
+  the MD5 above, and the Compare, Equal, Prefix, Hash and overflow cases.
+- `tests/host/win32/kernel_core_test.c` (`test_kernel_core.py`):
+  W32_S_HANDLES, with rows, order, count-only, a short array, a closed
+  handle, error 998 and the record bounds.
+- `tests/host/abi_layout_test.c`: W32_S_HANDLES, W32_HANDLES_MAX and the
+  row layout.
+- `tests/host/win32/user32/user32_test.c` (`test_user32.py`): the DDE
+  pair table under 4 threads × 20,000 rounds, plus `test_apps`
+  `test_data_transfers` repeated under ASan.

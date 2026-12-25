@@ -2072,6 +2072,21 @@ static void savageDeleteTexture( struct gl_context *ctx, struct gl_texture_objec
       if (t->bound)
 	 savageTimestampTextures(imesa);
 
+      /* CiukiOS fx-gtamenu2: driDestroyTextureObject calls the heap's
+       * destroy hook (savageDestroyTexObj, which frees the dirty-tile
+       * vectors) only for a resident object (common/texmem.c:327-341).
+       * Free them here for an object swapped out or never uploaded. */
+      if (!t->memBlock) {
+	 savageTexObjPtr st = (savageTexObjPtr)t;
+	 GLuint i;
+	 for (i = 0; i < SAVAGE_TEX_MAXLEVELS; ++i) {
+	    if (st->image[i].nTiles) {
+	       free(st->image[i].dirtyTiles);
+	       st->image[i].dirtyTiles = NULL;
+	       st->image[i].nTiles = 0;
+	    }
+	 }
+      }
       driDestroyTextureObject(t);
    }
    /* Free mipmap images and the texture object itself */

@@ -43,6 +43,13 @@
 #define CONFIG_NOUVEAU_DEBUG_DEFAULT 3
 /* drivers/gpu/drm/nouveau/Kconfig: DRM_NOUVEAU_BACKLIGHT defaults to y; the
  * backlight units are round 4's display work (excluded until then). */
+/* fx-nvops final round: drivers/hwmon/Kconfig HWMON (Linux builds
+ * nouveau_hwmon.c with it on every distribution kernel). nouveau_hwmon.c
+ * (Kbuild nouveau-y) registers its original sensors with the module's
+ * hwmon class core (hwmon.c), whose attributes the owner reads
+ * (nv61_attribute_next/read). No other unit of the module or the layer
+ * tests this option. */
+#define CONFIG_HWMON 1
 
 /* ---- module parameters ----------------------------------------------------
  * Linux sets nouveau.<name>=<value> from the command line before the module
@@ -133,6 +140,31 @@ struct fb_ops;
  * CONFIG_DRM_NOUVEAU_SVM, NV60+ only) is not built; nouveau_svm.h embeds
  * the record in a structure that is never allocated. */
 struct mmu_notifier { const void *ops_ciuki; };
+/* include/linux/sysfs.h v6.1.100:84-92 and 101-106 (fx-nvops final round):
+ * the attribute groups and attribute initializer of nouveau_hwmon.c's
+ * SENSOR_DEVICE_ATTR tables (include/linux/hwmon-sysfs.h). The module's
+ * hwmon class core (hwmon.c) keeps them; there is no sysfs, the owner reads
+ * them through nv61_attribute_next/read. VERIFY_OCTAL_PERMISSIONS is
+ * include/linux/kernel.h's compile-time mode check, the mode itself. */
+struct bin_attribute;
+struct attribute_group {
+	const char		*name;
+	umode_t			(*is_visible)(struct kobject *,
+					      struct attribute *, int);
+	umode_t			(*is_bin_visible)(struct kobject *,
+						  struct bin_attribute *, int);
+	struct attribute	**attrs;
+	struct bin_attribute	**bin_attrs;
+};
+#ifndef VERIFY_OCTAL_PERMISSIONS
+#define VERIFY_OCTAL_PERMISSIONS(perms) (perms)
+#endif
+#define __ATTR(_name, _mode, _show, _store) {				\
+	.attr = {.name = __stringify(_name),				\
+		 .mode = VERIFY_OCTAL_PERMISSIONS(_mode) },		\
+	.show	= _show,						\
+	.store	= _store,						\
+}
 static inline void mmu_notifier_synchronize(void) { }
 /* include/linux/leds.h: the GeForce Titan logo LED (nouveau_led.c, NV100+)
  * is not built; nouveau_led.h embeds the record. */
@@ -336,24 +368,22 @@ void ciuki_nv61_pci_set_master(struct pci_dev *p);
 #define pci_enable_device(p) ciuki_nv61_pci_enable_device(p)
 #define pci_disable_device(p) ciuki_nv61_pci_disable_device(p)
 #define pci_set_master(p) ciuki_nv61_pci_set_master(p)
-static inline int pcie_capability_read_word(struct pci_dev *p, int pos, u16 *v) { (void)p; (void)pos; *v = 0; return -EINVAL; }
-static inline int pcie_capability_read_dword(struct pci_dev *p, int pos, u32 *v) { (void)p; (void)pos; *v = 0; return -EINVAL; }
-static inline int pcie_capability_write_word(struct pci_dev *p, int pos, u16 v) { (void)p; (void)pos; (void)v; return -EINVAL; }
+int pcie_capability_read_word(struct pci_dev *, int, u16 *);
+int pcie_capability_read_dword(struct pci_dev *, int, u32 *);
+int pcie_capability_write_word(struct pci_dev *, int, u16);
 static inline int pci_enable_msi(struct pci_dev *p) { (void)p; return -ENOSYS; }
 static inline void pci_disable_msi(struct pci_dev *p) { (void)p; }
 static inline struct pci_dev *pci_upstream_bridge(struct pci_dev *p) { (void)p; return NULL; }
 static inline void *pci_get_drvdata(struct pci_dev *p) { return p->dev.driver_data; }
 static inline void pci_set_drvdata(struct pci_dev *p, void *d) { p->dev.driver_data = d; }
-static inline int pci_bus_read_config_dword(struct pci_bus *b, unsigned int devfn, int w, u32 *v) { (void)b; (void)devfn; (void)w; *v = ~0u; return -ENODEV; }
-static inline struct pci_dev *pci_get_domain_bus_and_slot(int d, unsigned int b, unsigned int devfn) { (void)d; (void)b; (void)devfn; return NULL; }
-static inline void pci_dev_put(struct pci_dev *p) { (void)p; }
-/* Power management of the function: the owner keeps it in D0 (lead
- * decision 7); saving, restoring and D-state changes are recorded no-ops
- * (port.c counts them). */
+int pci_bus_read_config_dword(struct pci_bus *, unsigned int, int, u32 *);
+struct pci_dev *pci_get_domain_bus_and_slot(int, unsigned int, unsigned int);
+void pci_dev_put(struct pci_dev *);
+/* Native conventional PCI PM. No successful state-changing placeholder. */
 void ciuki_nv61_pm_call(const char *what);
-static inline int pci_save_state(struct pci_dev *p) { (void)p; ciuki_nv61_pm_call("pci_save_state"); return 0; }
-static inline void pci_restore_state(struct pci_dev *p) { (void)p; ciuki_nv61_pm_call("pci_restore_state"); }
-static inline int pci_set_power_state(struct pci_dev *p, pci_power_t s) { (void)p; (void)s; ciuki_nv61_pm_call("pci_set_power_state"); return 0; }
+int pci_save_state(struct pci_dev *);
+void pci_restore_state(struct pci_dev *);
+int pci_set_power_state(struct pci_dev *, pci_power_t);
 static inline void pci_ignore_hotplug(struct pci_dev *p) { (void)p; }
 static inline bool pci_is_thunderbolt_attached(struct pci_dev *p) { (void)p; return false; }
 /* drivers/pci/pci-driver.c: the driver is recorded; the owner's function is
@@ -406,22 +436,17 @@ struct dev_pm_ops {
 };
 struct dev_pm_domain { struct dev_pm_ops ops; };
 static inline void device_link_del(void *l) { (void)l; }
-/* include/linux/vga_switcheroo.h: no hybrid graphics on the baseline. */
-struct vga_switcheroo_client_ops;
-static inline bool vga_switcheroo_client_probe_defer(struct pci_dev *p) { (void)p; return false; }
-static inline int vga_switcheroo_register_client(struct pci_dev *p, const struct vga_switcheroo_client_ops *o, bool d)
-{ (void)p; (void)o; (void)d; return 0; }
-static inline void vga_switcheroo_unregister_client(struct pci_dev *p) { (void)p; }
-static inline void vga_switcheroo_init_domain_pm_ops(struct device *d, struct dev_pm_domain *dom) { (void)d; (void)dom; }
-static inline void vga_switcheroo_fini_domain_pm_ops(struct device *d) { (void)d; }
-static inline int vga_switcheroo_process_delayed_switch(void) { return -EINVAL; }
-static inline bool vga_switcheroo_handler_flags(void) { return false; }
-/* Round 9 (design 21.5): the display units' DDC switching
- * (nouveau_connector.c:435-447, 583-585) with CONFIG_VGA_SWITCHEROO off:
- * no handler flag is ever set, the DDC lock is refused. */
-#define VGA_SWITCHEROO_CAN_SWITCH_DDC (1 << 0)
-static inline int vga_switcheroo_lock_ddc(struct pci_dev *p) { (void)p; return -ENODEV; }
-static inline int vga_switcheroo_unlock_ddc(struct pci_dev *p) { (void)p; return -ENODEV; }
+/* include/linux/vga_switcheroo.h: no hybrid graphics on the baseline
+ * (CONFIG_VGA_SWITCHEROO off). fx-nvops final round: the module includes
+ * Linux v6.1.100's own header (third_party/linux-drm-6.1.100, vendored
+ * byte-identical by the shared layer), whose !CONFIG_VGA_SWITCHEROO inline
+ * functions replace the hand-written answers kept here before: the
+ * display units' DDC switching (nouveau_connector.c:435-447, 583-585) sees
+ * no handler flag and a refused DDC lock, nouveau_vga.c registers no
+ * client, and vga_switcheroo_process_delayed_switch returns 0 as upstream
+ * does (the earlier local answer was -EINVAL; nouveau_vga_lastclose
+ * ignores it). */
+#include <linux/vga_switcheroo.h>
 /* include/linux/platform_device.h: the module binds only to PCI. */
 struct platform_device { int id; struct device dev; };
 #define to_platform_device(d) container_of((d), struct platform_device, dev)
@@ -448,13 +473,11 @@ static inline int dmi_check_system(const struct dmi_system_id *list) { (void)lis
 /* ---- acpi (bios/shadowacpi.c without CONFIG_ACPI) ------------------------- */
 typedef void *acpi_handle;
 struct acpi_device;
-/* Round 9 (design 21.5): the display units without CONFIG_ACPI. acpi/video.h
- * is included by nouveau_display.c, which uses it only under CONFIG_ACPI
- * (nouveau_display.c:521-556); acpi/button.h's !CONFIG_ACPI_BUTTON form
- * (include/acpi/button.h:12-15, v6.1.100): the lid is open, so
- * nouveau_connector.c:727-728 keeps a panel's mode as on a machine without
- * the ACPI button driver. */
-static inline int acpi_lid_open(void) { return 1; }
+/* The original connector selects CONFIG_ACPI_BUTTON for its lid test.
+ * CONFIG_ACPI stays common to all units, preserving nouveau_drm layout.
+ * The kernel owns AML and the cached LCD/lid facts. */
+int ciuki_nv61_acpi_lid_open(void);
+static inline int acpi_lid_open(void) { return ciuki_nv61_acpi_lid_open(); }
 /* ---- lib/string_helpers.c (dispnv04/tvnv17.c:653 TV norm option) --------- */
 int match_string(const char *const *array, size_t n, const char *string);
 /* ---- linux/reboot.h (therm/temp.c critical temperature) ------------------- */
@@ -464,7 +487,8 @@ void ciuki_nv61_orderly_poweroff(bool force);
 #define request_module(...) (-ENOENT)
 #define request_module_nowait(...) (-ENOENT)
 /* ---- linux/power_supply.h -------------------------------------------------- */
-static inline bool power_supply_is_system_supplied(void) { return true; }
+int ciuki_nv61_system_supplied(void);
+#define power_supply_is_system_supplied ciuki_nv61_system_supplied
 
 /* ---- linux/i2c.h, linux/i2c-algo-bit.h ------------------------------------
  * Round 7: the I2C core is the layer's (fx-gpuplat round 4, ciuki_linuxdrm.h

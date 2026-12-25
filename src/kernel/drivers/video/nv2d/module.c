@@ -31,7 +31,8 @@ static const struct ckm_provider providers[] = {
 };
 
 CKM_PROVIDER(nv2d_driver, .index = 0, .class_id = CKM_DISPLAY, .framebuffer_bar = 1,
-    .id = "nv2d", .name = "NVIDIA TNT-GeForce6", .attempt_files = {"nv2d%04x.cfg"}, .attempt_3d_mask = 0);
+    .id = "nv2d", .name = "NVIDIA TNT-GeForce6",
+    .attempt_files = {"nv2d%04x.cfg", "accel-3d-nvvieux-10de-%04x.cfg"}, .attempt_3d_mask = 2u);
 CKM_PCI_IDS(nv2d_driver,
     CKM_PCI_ID(0, 0x10de, 0x0020, 3, 255),
     CKM_PCI_ID(0, 0x10de, 0x0028, 3, 255),

@@ -11,6 +11,59 @@ static Bool healthy(void)
 {
     return xddx_current && !xddx_current->fault;
 }
+Bool viaNativeDRIRetireReady(ScrnInfoPtr scrn)
+{
+    VIAPtr via=scrn ? VIAPTR(scrn) : NULL;
+    if (!via) return FALSE;
+    const struct xddx_services *sv=xddx_current ? xddx_current->sv : NULL;
+    return via->directRenderingType!=DRI_1 || (sv &&
+        (!sv->dri1_retire || !sv->dri1_retire(sv->drm_ctx)));
+}
+struct buffer_object *viaNativeFrontBo(ScrnInfoPtr scrn,unsigned bytes)
+{
+    struct buffer_object *bo=calloc(1,sizeof(*bo));
+    if (!bo) return NULL;
+    bo->domain=TTM_PL_FLAG_VRAM; bo->size=bytes;
+    if (!viaNativeBoClaim(scrn,bo)) { free(bo); return NULL; }
+    bo->native_front=TRUE; bo->native_claimed=TRUE;
+    return bo;
+}
+
+/* Resource authorization only. The complete upstream allocator still chooses
+ * offset/alignment/domain; the kernel prevents overlap with its 3D heap. */
+Bool viaNativeBoClaim(ScrnInfoPtr scrn, struct buffer_object *bo)
+{
+    (void)scrn;
+    const struct xddx_services *sv=xddx_current ? xddx_current->sv : NULL;
+    if(!sv || !bo)return FALSE;
+    if(!sv->vram_claim && !sv->vram_release)return TRUE;
+    return sv->vram_claim && sv->vram_release && bo->domain==TTM_PL_FLAG_VRAM &&
+        bo->offset<=UINT32_MAX && bo->size<=UINT32_MAX &&
+        !sv->vram_claim(sv->ctx,bo->offset,bo->size);
+}
+Bool viaNativeBoRelease(ScrnInfoPtr scrn, struct buffer_object *bo)
+{
+    (void)scrn;
+    const struct xddx_services *sv=xddx_current ? xddx_current->sv : NULL;
+    if(!sv || !bo)return FALSE;
+    if(!sv->vram_claim && !sv->vram_release)return TRUE;
+    if(!sv->vram_release || sv->vram_release(sv->ctx,bo->offset,bo->size)) {
+        if(!xddx_current->fault)xddx_current->fault="openchrome_bo_release_failed";
+        if (scrn && VIAPTR(scrn)) VIAPTR(scrn)->native_vt_failed=TRUE;
+        return FALSE;
+    }
+    return TRUE;
+}
+Bool viaNativeBoIdle(ScrnInfoPtr scrn)
+{
+    (void)scrn;
+    const struct xddx_services *sv=xddx_current ? xddx_current->sv : NULL;
+    if (sv && !sv->vram_claim && !sv->vram_release) return TRUE;
+    if (sv && sv->gpu_quiesce && !sv->gpu_quiesce(sv->ctx)) return TRUE;
+    if (xddx_current && !xddx_current->fault) xddx_current->fault="openchrome_bo_idle_failed";
+    if (scrn && VIAPTR(scrn)) VIAPTR(scrn)->native_vt_failed=TRUE;
+    return FALSE;
+}
 
 Bool viaNativeVideoFail(VIAPtr via, const char *reason)
 {
@@ -23,11 +76,13 @@ Bool viaNativeVideoFail(VIAPtr via, const char *reason)
 Bool viaNativeVideoReady(VIAPtr via)
 {
     if (!via || !healthy()) return viaNativeVideoFail(via, "openchrome_video_fault");
-    if (via->xv_surface_quarantined || via->resize_retained_bo || via->accel_quarantined)
+    if (via->resize_retained_bo || (!xddx_current->recovering &&
+        (via->xv_surface_quarantined || via->accel_quarantined || via->native_vt_failed)))
         return viaNativeVideoFail(via, "openchrome_video_quarantined");
     /* No operations during a foreign owner's lease. An incomplete native
      * ScreenInit may still program the original initialization sequence. */
-    if (xddx_current->state == XDDX_BORROWED_3D || xddx_current->state == XDDX_AWAY)
+    if (xddx_current->state == XDDX_BORROWED_3D ||
+        (xddx_current->state == XDDX_AWAY && !via->native_vt_entering))
         return FALSE;
     if (!via->MapBase || !xddx_current->driver || !xddx_current->sv ||
         !xddx_current->sv->now_us || !xddx_current->sv->physical_read ||
@@ -66,9 +121,15 @@ Bool viaNativeScreenReady(ScrnInfoPtr scrn)
 {
     VIAPtr via = scrn ? VIAPTR(scrn) : NULL;
     if (!via || !healthy()) return FALSE;
-    if (xddx_current->state == XDDX_AWAY || xddx_current->state == XDDX_BORROWED_3D)
+    if ((xddx_current->state == XDDX_AWAY && !via->native_vt_entering) ||
+        xddx_current->state == XDDX_BORROWED_3D)
         return FALSE;
-    if (via->resize_retained_bo || via->xv_surface_quarantined || via->accel_quarantined) {
+    if (via->native_vt_failed && !xddx_current->recovering) {
+        xddx_current->fault = "openchrome_vt_quarantined";
+        return FALSE;
+    }
+    if (via->resize_retained_bo || (!xddx_current->recovering &&
+        (via->xv_surface_quarantined || via->accel_quarantined))) {
         xddx_current->fault = via->accel_quarantined ? "openchrome_accel_quarantined" :
             (via->resize_retained_bo ? "openchrome_resize_restore_failed" : "openchrome_xv_surface_quarantined");
         return FALSE;

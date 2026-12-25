@@ -20,7 +20,7 @@
               "event": "READY"
             },
             "fields": {
-              "driver": "rtl8139",
+              "driver": "8139cp",
               "mac": "52:54:00:12:34:56",
               "mode": "intx"
             },
@@ -284,7 +284,7 @@
               "event": "READY"
             },
             "fields": {
-              "driver": "rtl8139",
+              "driver": "8139cp",
               "mac": "52:54:00:12:34:56",
               "mode": "intx"
             },
@@ -548,7 +548,7 @@
               "event": "READY"
             },
             "fields": {
-              "driver": "rtl8139",
+              "driver": "8139cp",
               "mac": "52:54:00:12:34:56",
               "mode": "intx"
             },
@@ -812,7 +812,7 @@
               "event": "READY"
             },
             "fields": {
-              "driver": "rtl8139",
+              "driver": "8139cp",
               "mac": "52:54:00:12:34:56",
               "mode": "intx"
             },

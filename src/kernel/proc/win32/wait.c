@@ -7,6 +7,7 @@
 #include <ciuki/w32_objects.h>
 #include <ciuki/security.h>
 #include <ciuki/lease_input.h>
+#include "paint_profile.h"
 #pragma weak lease_input_message_call /* fx-sclat */
 struct w32_wait {
     struct w32_wait *next;
@@ -102,6 +103,15 @@ uint32_t w32_changed_generation(void)
 }
 #pragma weak w32_status_refresh
 #pragma weak w32_status_process
+#pragma weak w32_service_wake /* fx-w32wake: service.c */
+/* The publication point of every Win32 state change (object, message, APC,
+ * timer, session latch, lease input, service link). fx-w32wake: each of the
+ * three wait queues is woken through its predicates, so a thread becomes
+ * runnable only when its own wait can end; kwait_wait_until re-tests the
+ * predicate before it blocks again, so no caller ever saw the difference
+ * except as non-blocked time. Channel traffic does not come here any more:
+ * a watched endpoint's change goes to w32_wait_endpoint or w32_service_wake
+ * (proc/channel.c channel_w32_changed), every other channel wakes nothing. */
 void w32_changed_wake(void)
 {
     w32_change_generation++;
@@ -111,7 +121,28 @@ void w32_changed_wake(void)
      * any waiter runs. */
     if (w32_status_refresh) w32_status_refresh();
     kwait_wake_ready(&object_waits);
-    kwait_wake_all(&w32_changed);
+    kwait_wake_ready(&w32_changed);
+    if (w32_service_wake) w32_service_wake();
+}
+/* fx-w32wake: the readiness of process p's desktop endpoint changed (a
+ * desktop message was queued for it, the desktop closed or was revoked).
+ * Of everything an enrolled wait tests, only w32_service_ready of a
+ * W32_WAIT_SERVICES wait of p reads that endpoint, and only p's queue status
+ * page shows it: those waits are evaluated, that page is rewritten and a
+ * waiter is woken only if one of them ended. Same publication order as
+ * w32_changed_wake: wait blocks, status page, then the wake. */
+void w32_wait_endpoint(struct process *p)
+{
+    bool ended = false;
+    uint32_t f = irq_save();
+    for (struct w32_wait *w = waiters; w; w = w->next)
+        if (w->result == W32_WAIT_PENDING && w->desktop && w->thread->process == p) {
+            w->result = acquire(w);
+            ended |= w->result != W32_WAIT_PENDING;
+        }
+    irq_restore(f);
+    if (w32_status_process) w32_status_process(p);
+    if (ended) kwait_wake_ready(&object_waits);
 }
 void w32_timer_changed(void)
 {
@@ -255,7 +286,26 @@ uint32_t w32_wait_call(struct proc_thread *t, struct ciuki_w32_wait_args *a)
         for (struct w32_object *o = w32_objects; o; o = o->next)
             if (o->type == W32_OBJ_TIMER && o->u.timer.armed && o->u.timer.due < wake && wait_timer(&w, o))
                 wake = o->u.timer.due;
+        /* Name each unresolved object when this wait actually sleeps. For
+         * wait-all, durations are dependencies and may overlap; for wait-any
+         * they are alternatives. Never invent an owner for an event. */
+        uint64_t wait_start=g_ticks,blocked_start=t->task->blocked_ticks;
+        struct w32_wait_observation observations[W32_WAIT_MAX+1];
+        unsigned count=0;
+        if (w.mask || !w.count)
+            observations[count++]=(struct w32_wait_observation){0,W32_OBJ_QUEUE,0,w.mask};
+        for (unsigned i=0;i<w.count;i++) {
+            struct w32_object *o=w.objects[i];
+            uint32_t owner=o->type==W32_OBJ_MUTEX ? o->u.mutex.owner : o->type==W32_OBJ_THREAD ? o->id : 0;
+            if (!object_ready(o,t->tid))
+                observations[count++]=(struct w32_wait_observation){handles[i],o->type,owner,w.all};
+        }
         kwait_wait_until(&object_waits, wait_ready, &w, wake);
+        uint32_t flags=irq_save();
+        uint64_t wait_end=g_ticks,blocked_end=t->task->blocked_ticks;
+        irq_restore(flags);
+        if (w32_paint_wait_batch)
+            w32_paint_wait_batch(t,W32_WAIT,observations,count,wait_start,blocked_start,wait_end,blocked_end);
         if (t->process->state != PROC_LIVE || t->stopped) {
             w.result = W32_WAIT_FAILED;
             a->error = 995;

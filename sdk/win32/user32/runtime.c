@@ -4,10 +4,124 @@
 #include "../../../apps/desktop/high_contrast.h"
 struct u32_window u32_windows[U32_WINDOWS];
 UINT u32_window_end;
+/* fx-hlfps: a window is found from its handle without a search, as Wine
+ * and ReactOS find it. Windows 98 moved USER's structures from the 16-bit
+ * heap to 32-bit heaps and raised the window and menu handle limit from
+ * about 299 to 32 K (Windows 98 Resource Kit, chapter 26, "System Resource
+ * Capacity in Windows 98", Table 26.1), a table that size is not searched;
+ * Wine 10.0 indexes its per-process handle table with
+ * the handle's low word (dlls/win32u/window.c USER_HANDLE_TO_INDEX,
+ * get_user_handle_ptr) and ReactOS its shared table the same way (user32
+ * misc.c GetUser32Handle, ValidateHwnd), each entry checked against the
+ * whole handle. Here the window server (w32srv) issues the handles, so the
+ * index is a hash of the handle: 1,024 slot numbers (2 KiB), linear
+ * probing at a load of at most one half, every probe checked against the
+ * window's own handle. u32_window searched all 512 slots of 5,704 bytes (the
+ * i686 record) for every lookup instead (2.9 MB, one cache line and about one
+ * 4 KB page per slot, against the T23's 512 KB L2): on the
+ * T23, Half-Life's main thread spent 6,750 profiler samples of boot 190 in
+ * that search (u32_root and u32_window). The live bits name the slots that
+ * hold a window, for the loops that run at every PeekMessage and present
+ * (u32_window_next); u32_window_serial changes whenever a slot gains or
+ * loses its window. */
+#define U32_INDEX 1024u
+static uint16_t window_index[U32_INDEX]; /* slot + 1; 0: empty */
+static UINT index_used;
+uint32_t u32_window_live[U32_WINDOWS / 32];
+UINT u32_window_serial = 1;
+#ifdef W32_HOST_MODEL
+/* Host fixtures: every lookup is compared with a search of the slots (on by
+ * default; a timing loop turns it off). u32_window_lookups counts the
+ * lookups, u32_window_probes the index entries they examined (fx-hlperf3's
+ * counter: with u32_window_hint_off, the slots the scan of every slot from
+ * the first compared, the lookup before fx-hlperf3; the name is
+ * fx-hlperf3's). One definition a line: tests/host/win32/user32/
+ * test_user32.py LATER_ENTRIES finds them by their text. */
+BOOL u32_window_index_verify = 1;
+UINT u32_window_lookups;
+UINT u32_window_probes;
+BOOL u32_window_hint_off;
+#endif
+static UINT index_home(HWND h) {
+  return (UINT)(((uint32_t)U32_PTR(h) * 2654435761u) >> 22); /* Fibonacci hashing, 10 bits */
+}
+static void index_put(UINT slot) {
+  UINT i = index_home(u32_windows[slot].handle);
+  while (window_index[i]) {
+    if (window_index[i] == slot + 1)
+      return;
+    i = (i + 1) & (U32_INDEX - 1);
+  }
+  window_index[i] = (uint16_t)(slot + 1);
+  index_used++;
+}
+static void index_rebuild(void) {
+  w32_fill(window_index, 0, sizeof(window_index));
+  w32_fill(u32_window_live, 0, sizeof(u32_window_live));
+  index_used = 0;
+  for (UINT i = 0; i < U32_WINDOWS; i++)
+    if (u32_windows[i].handle) {
+      index_put(i);
+      u32_window_live[i / 32] |= 1u << (i % 32);
+    }
+  u32_window_serial++;
+}
+void u32_window_index_add(struct u32_window *w) {
+  UINT slot = (UINT)(w - u32_windows);
+  if (slot >= U32_WINDOWS || !w->handle)
+    return;
+  /* At most U32_WINDOWS entries are live; more can only be entries of
+   * windows that went without u32_window_index_drop: start again. */
+  if (index_used >= U32_INDEX * 3 / 4)
+    index_rebuild();
+  index_put(slot);
+  u32_window_live[slot / 32] |= 1u << (slot % 32);
+  u32_window_serial++;
+  if (slot + 1 > u32_window_end)
+    u32_window_end = slot + 1;
+}
+/* Before the slot's handle is cleared. Backward-shift deletion (Knuth, TAOCP
+ * vol. 3, 6.4 algorithm R): no tombstones, every remaining window keeps an
+ * unbroken probe sequence from its home. */
+void u32_window_index_drop(struct u32_window *w) {
+  UINT slot = (UINT)(w - u32_windows);
+  if (slot >= U32_WINDOWS)
+    return;
+  u32_window_live[slot / 32] &= ~(1u << (slot % 32));
+  u32_window_serial++;
+  if (!w->handle)
+    return;
+  UINT gap = index_home(w->handle), n = 0;
+  for (; n < U32_INDEX && window_index[gap] && window_index[gap] != slot + 1; n++)
+    gap = (gap + 1) & (U32_INDEX - 1);
+  if (n == U32_INDEX || window_index[gap] != slot + 1)
+    return;
+  window_index[gap] = 0;
+  index_used--;
+  for (UINT j = (gap + 1) & (U32_INDEX - 1); window_index[j]; j = (j + 1) & (U32_INDEX - 1)) {
+    UINT home = index_home(u32_windows[window_index[j] - 1].handle);
+    /* The entry moves into the gap unless its home lies after the gap. */
+    if (((j - home) & (U32_INDEX - 1)) >= ((j - gap) & (U32_INDEX - 1))) {
+      window_index[gap] = window_index[j];
+      window_index[j] = 0;
+      gap = j;
+    }
+  }
+}
+/* fx-hlfpsmerge: u32_window_end is never lowered when a slot is emptied.
+ * It stays fx-scperf round 2's mark (no slot at or above it was ever used),
+ * which u32_display_cache and placement_check rely on (fx-hlperf3): they
+ * clear the cached[] tuple and the placed[] record of an emptied slot, and
+ * expose what its window covered, only below the end. fx-hlfps lowered it
+ * after each destroy; a window destroyed in the highest slot then kept its
+ * published tuple (w32_user_display_poll and _clip answered for a destroyed
+ * handle) and its area was never exposed under a lease. The loops over the
+ * windows skip emptied slots through the live bits whatever the end. */
 void u32_window_end_refresh(void) {
   for (UINT i = 0; i < U32_WINDOWS; i++)
     if (u32_windows[i].handle && i + 1 > u32_window_end)
       u32_window_end = i + 1;
+  index_rebuild(); /* fx-hlfps: host fixtures that fill slots directly */
 }
 struct u32_class u32_classes[U32_CLASSES];
 struct u32_timer u32_timers[U32_TIMERS];
@@ -15,6 +129,8 @@ static struct u32_thread threads[U32_THREADS];
 const struct u32_gdi *u32_gdi;
 struct du3_connection u32_desktop;
 HWND u32_capture, u32_foreground;
+/* fx-hlreturn round 4: the claimed foreground (internal.h u32_foreground_seen). */
+HWND u32_claimed;
 POINT u32_pointer;
 UINT u32_screen_w = 800, u32_screen_h = 600, u32_layout;
 static DWORD private_bytes;
@@ -60,9 +176,8 @@ static void release_descriptor(struct u32_surface *s) {
 static DWORD current_tid(void) { return GetCurrentThreadId(); }
 static DWORD current_pid(void) { return GetCurrentProcessId(); }
 static DWORD ticks(void) { return GetTickCount(); }
-/* fx-scperf round 2: PeekMessage's yield (u32_yield, its only caller) is
- * made only while a thread of this process is ready (kernel
- * task_yield_process); otherwise the program keeps its turn. */
+/* Legacy explicit process-local yield backend. Empty message polls no
+ * longer invoke this hook (fx-hlaccel). */
 static void yield_processor(void) {
   struct ciuki_w32_system_args a = {.action = W32_S_YIELD, .value = W32_S_YIELD_PROCESS};
   a.header = (struct ciuki_w32_header){1, sizeof(a), W32_SYSTEM, 0};
@@ -84,35 +199,313 @@ void u32_set_backend(const struct u32_backend *b) {
 void u32_set_gdi(const struct u32_gdi *g) {
   u32_gdi = g && g->version >= 1 && g->version <= 7 ? g : 0; /* q3exec4: v3 adds visible; fx-wormsauto: v4 retarget; fx-hlplay: v5 touched, v6 move, v7 copy */
 }
-static volatile DWORD owner;
-static UINT depth;
+/* fx-safedisc round 7: the lock word, the recursion depth and the count of
+ * waiters are USER-internal globals, so the header's inline fast path
+ * (internal.h u32_enter/u32_leave, the U32_GUARD of every export) reaches
+ * them; the bodies below still run every contended or handed-off
+ * acquisition. Release also drains the bounded diagnostic snapshots. */
+volatile DWORD u32_lock_owner;
+UINT u32_lock_depth;
+/* fx-hlblack3: the USER lock is handed to a thread that waits for it.
+ *
+ * A waiter polls the owner word every millisecond (pause). A holder that
+ * releases the lock and takes it again at once (a PeekMessage polling loop:
+ * the Half-Life launcher's idle loop calls ShowWindow twice and PeekMessage
+ * once about 4800 times a second) owns it at nearly every instant a waiter
+ * looks: the waiter loses for as long as the loop runs. Trial upd13g, the
+ * launcher's menu: CIUKI_SYS_SLEEP_MS 280-320 calls a second and 700-890 ms
+ * a second blocked ("[3d] ops ... 65535.4:286/747"), the animation thread
+ * (comctl32 SysAnimate32) at 1-76 ms of CPU a second, one frame presented
+ * every 0.5-2.6 s ("present-cadence ... avg_us=1658628"). Until package
+ * upd13c an empty PeekMessage yielded with USER released, which let the
+ * waiter in; fx-hlaccel removed that yield (a poll keeps its quantum).
+ *
+ * Windows: a thread blocked on a synchronisation object is made ready when
+ * the object is released and its priority is boosted, so it runs before a
+ * compute-bound releaser can take the object again (Microsoft Learn,
+ * "Priority Boosts": "when a wait condition for a blocked thread is
+ * satisfied, the scheduler boosts the priority of the thread";
+ * https://learn.microsoft.com/en-us/windows/win32/procthread/priority-boosts).
+ * Wine 10.0 keeps USER's state under a critical section whose waiters block
+ * in the kernel and are woken at the release (dlls/ntdll/sync.c
+ * RtlpWaitForCriticalSection / RtlpUnWaitCriticalSection).
+ *
+ * Here: a release with waiters stores U32_HANDOFF instead of 0 and counts
+ * the handoff. Only a thread that was already waiting takes a handed-off
+ * lock; a thread that arrives and finds this handoff pending (the releaser
+ * coming back) waits for the next one. Without waiters nothing changes: one
+ * atomic load at the release, so a single-threaded polling loop (Quake III)
+ * pays nothing and never yields. A waiter that died while it waited
+ * (TerminateThread) is outlived: after U32_HANDOFF_SPINS polls of the same
+ * pending handoff the arriving thread takes the lock and the count of
+ * waiters starts again. */
+#define U32_HANDOFF 0xffffffffu
+#define U32_HANDOFF_SPINS 16u
+volatile DWORD u32_lock_waiters;
+static volatile DWORD lock_handoffs;
+/* fx-hlmenu9 round 2: serial queue admission may sleep. Capture only values
+ * under USER; detach the entire bounded batch before releasing ownership.
+ * No window pointer survives output or a reentrant diagnostic callback. */
+#define U32_DEFERRED_MAX 4u
+struct deferred_record {
+  BOOL show;
+  DWORD object, tid, owner, start, end, visible, suppressed;
+};
+static struct deferred_record deferred[U32_DEFERRED_MAX];
+UINT u32_deferred_count;
+static void defer_record(struct deferred_record record) {
+  static struct { DWORD second; UINT records, dropped; } budget[2];
+  UINT type=!!record.show;
+  if ((DWORD)(record.end-record.start)<50) return;
+  if ((DWORD)(record.end-budget[type].second)>=1000) {
+    budget[type].second=record.end;
+    budget[type].records=0;
+  }
+  if (budget[type].records>=2 || u32_deferred_count>=U32_DEFERRED_MAX) {
+    budget[type].dropped++;
+    return;
+  }
+  record.suppressed=budget[type].dropped;
+  budget[type].dropped=0;
+  budget[type].records++;
+  deferred[u32_deferred_count++]=record;
+}
+void u32_defer_first_show(HWND h, DWORD tid, DWORD start, DWORD end, BOOL visible) {
+  defer_record((struct deferred_record){.show=1,.object=U32_PTR(h),.tid=tid,
+      .start=start,.end=end,.visible=!!visible});
+}
+/* Keep the lock/first-show rate budgets independent of ordinary output.
+ * The debug gate accepts at most 240 bytes. All payloads here are copies,
+ * including the class, title and dialog text of disappearing windows. */
+#define U32_OUTPUT_MAX 8u
+struct user_output {
+  enum { OUTPUT_LINE, OUTPUT_UI, OUTPUT_STUB, OUTPUT_WARNING, OUTPUT_PAINT, OUTPUT_GDI } type;
+  union { char line[CIUKI_DEBUG_WRITE_MAX+1]; struct ciuki_w32_ui_diagnostic ui; };
+};
+static struct user_output output[U32_OUTPUT_MAX];
+static UINT output_count,output_dropped;
+static volatile DWORD presenter_dropped;
+static BOOL paint_reports,gdi_reports;
+BOOL u32_output_pending;
+static BOOL owns_user(void) {
+  return __atomic_load_n(&u32_lock_owner,__ATOMIC_ACQUIRE)==u32_tid();
+}
+static struct user_output *reserve_output(void) {
+  if (output_count==U32_OUTPUT_MAX) {output_dropped++;return 0;}
+  u32_output_pending=1;
+  return &output[output_count++];
+}
+static void copy_output(struct user_output *r,const char *line) {
+  UINT n=0;
+  while (n+1<sizeof(r->line) && line[n]) {r->line[n]=line[n];n++;}
+  r->line[n]=0;
+}
+static void W32API emit_output(const void *);
+static BOOL defer_output(const struct user_output *record) {
+  /* A warning before acquisition (or output detached by GDI) has no USER
+   * queue protection. The presenter cannot wait for serial admission. */
+  if (u32_is_presenter() && !owns_user()) {
+    __atomic_add_fetch(&presenter_dropped,1,__ATOMIC_RELAXED);
+    return 1;
+  }
+  if (!owns_user()) return u32_gdi_defer_output(emit_output,record,sizeof(*record));
+  struct user_output *r=reserve_output();
+  if (r) *r=*record;
+  return 1;
+}
+BOOL u32_defer_line(const char *line) {
+  struct user_output r={.type=OUTPUT_LINE};
+  copy_output(&r,line);
+  return defer_output(&r);
+}
+void u32_notice(const char *event,const char *detail) {
+  struct user_output r={.type=event[0]=='s' ? OUTPUT_STUB : OUTPUT_WARNING};
+  copy_output(&r,detail);
+  if (!defer_output(&r)) w32_diag(event,"user32.dll",detail);
+}
+static void send_ui(const struct ciuki_w32_ui_diagnostic *ui) {
+  struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_UI};
+  w32_copy(a.payload,ui,sizeof(*ui));
+  u32_backend.call(&a,sizeof(a));
+}
+void u32_ui_record(const struct ciuki_w32_ui_diagnostic *ui) {
+  struct user_output r={.type=OUTPUT_UI,.ui=*ui};
+  if (!defer_output(&r)) send_ui(ui);
+}
+static void drain_paint(void) {
+  struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_PAINT};
+  w32_put32(a.payload,CIUKI_W32_PAINT_DRAIN);
+  u32_backend.call(&a,sizeof(a));
+}
+void u32_paint_report_pending(void) {
+  if (u32_is_presenter()) {
+    /* Kernel snapshots belong to their publishing thread. Retire this
+     * thread's bounded reports without entering the serial sink; the
+     * kernel counts each discard in the next paint summary. */
+    struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_PAINT};
+    w32_put32(a.payload,CIUKI_W32_PAINT_DISCARD);
+    u32_backend.call(&a,sizeof(a));
+    return;
+  }
+  if (owns_user()) u32_output_pending=paint_reports=1;
+  else {
+    const struct user_output r={.type=OUTPUT_PAINT};
+    if (!defer_output(&r)) drain_paint();
+  }
+}
+/* The callback runs on the drawing thread and may hold GDI. Only inspect
+ * ownership. A held end marker still closes the kernel's CPU interval now. */
+static BOOL gdi_marker(const char *phase) {
+  struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=1};
+  extern int wsprintfA(char *,const char *,...);
+  wsprintfA((char *)a.payload,"gdi-cpu check=%s module=gdi32.dll",phase);
+  return !u32_backend.call(&a,sizeof(a)) && a.status;
+}
+BOOL u32_gdi_diagnostic(const char *line,const char *phase) {
+  if (line) return u32_defer_line(line);
+  if (!owns_user()) {
+    if (u32_is_presenter() && !__builtin_strcmp(phase,"flush")) {
+      __atomic_add_fetch(&presenter_dropped,1,__ATOMIC_RELAXED);
+      return 1;
+    }
+    if (__builtin_strncmp(phase,"held:",5)) return 0;
+    DWORD saved=GetLastError();
+    BOOL ready=gdi_marker(phase);
+    SetLastError(saved);
+    return ready ? 2 : 1; /* GDI queues only an actual report, never a blit */
+  }
+  DWORD saved=GetLastError();
+  if (!__builtin_strcmp(phase,"flush") || gdi_marker(phase)) u32_output_pending=gdi_reports=1;
+  SetLastError(saved);
+  return 1;
+}
+static void W32API emit_output(const void *data) {
+  const struct user_output *r=data;
+  if (defer_output(r)) return;
+  if (r->type==OUTPUT_UI) send_ui(&r->ui);
+  else if (r->type==OUTPUT_PAINT) drain_paint();
+  else if (r->type==OUTPUT_GDI) gdi_marker("flush");
+  else if (r->type==OUTPUT_LINE) u32_debug_line(r->line);
+  else w32_diag(r->type==OUTPUT_STUB ? "stub" : "warning","user32.dll",r->line);
+}
+static void release_owner(void) {
+  BOOL present=u32_presentation_pending;
+  if (__atomic_exchange_n(&u32_drawing_pending,0,__ATOMIC_ACQ_REL)) present=1;
+  u32_presentation_pending=0;
+  if (__atomic_load_n(&u32_lock_waiters, __ATOMIC_ACQUIRE)) {
+    __atomic_add_fetch(&lock_handoffs, 1, __ATOMIC_ACQ_REL);
+    __atomic_store_n(&u32_lock_owner, U32_HANDOFF, __ATOMIC_RELEASE);
+  } else
+    __atomic_store_n(&u32_lock_owner, 0, __ATOMIC_RELEASE);
+  if (present) u32_presentation_start();
+}
+static __attribute__((noinline)) void release_with_output(void) {
+  struct deferred_record batch[U32_DEFERRED_MAX];
+  struct user_output lines[U32_OUTPUT_MAX];
+  UINT count=u32_deferred_count,n=output_count,
+      dropped=output_dropped+__atomic_exchange_n(&presenter_dropped,0,__ATOMIC_RELAXED);
+  BOOL drain=paint_reports,gdi=gdi_reports;
+  for (UINT i=0;i<count;i++) batch[i]=deferred[i];
+  for (UINT i=0;i<n;i++) lines[i]=output[i];
+  u32_deferred_count=output_count=output_dropped=0;
+  u32_output_pending=paint_reports=gdi_reports=0;
+  release_owner();
+  /* Ownership is gone on both release paths. A peer can acquire USER
+   * while admission sleeps. Reentry gets its own, independent batch. */
+  extern int wsprintfA(char *,const char *,...);
+  DWORD saved=GetLastError();
+  if (drain) {const struct user_output r={.type=OUTPUT_PAINT};emit_output(&r);}
+  if (gdi) {const struct user_output r={.type=OUTPUT_GDI};emit_output(&r);}
+  for (UINT i=0;i<n;i++) emit_output(&lines[i]);
+  if (dropped) {
+    char line[80];
+    wsprintfA(line,"[user32] diagnostics suppressed=%u",dropped);
+    u32_debug_line(line);
+  }
+  if (count) {
+    for (UINT i=0;i<count;i++) {
+      const struct deferred_record *r=&batch[i];
+      char line[224];
+      if (r->show)
+        wsprintfA(line,"[user32] first-show hwnd=%u tid=%u start_ms=%u end_ms=%u wall_ms=%u visible=%u suppressed=%u",
+            r->object,r->tid,r->start,r->end,r->end-r->start,r->visible,r->suppressed);
+      else
+        wsprintfA(line,"[user32] lock-wait tid=%u object=%08x first_owner=%u start_ms=%u end_ms=%u wall_ms=%u suppressed=%u",
+            r->tid,r->object,r->owner,r->start,r->end,r->end-r->start,r->suppressed);
+      u32_debug_line(line);
+    }
+  }
+  SetLastError(saved);
+}
+void u32_lock_release(void) {
+  /* Keep the queue for a releasing application thread. This covers every
+   * outer release and temporary USER suspension, not just the worker loop. */
+  if (u32_is_presenter()) {release_owner();return;}
+  if (u32_deferred_count || u32_output_pending) release_with_output();
+  else release_owner();
+}
+static void waiter_leave(void) {
+  DWORD n = __atomic_load_n(&u32_lock_waiters, __ATOMIC_ACQUIRE);
+  while (n && !__atomic_compare_exchange_n(&u32_lock_waiters, &n, n - 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+  }
+}
 void u32_lock(void) {
   DWORD tid = u32_tid();
-  if (__atomic_load_n(&owner, __ATOMIC_ACQUIRE) == tid) {
-    depth++;
+  if (__atomic_load_n(&u32_lock_owner, __ATOMIC_ACQUIRE) == tid) {
+    u32_lock_depth++;
+    return;
+  }
+  if (__sync_bool_compare_and_swap(&u32_lock_owner, 0, tid)) {
+    u32_lock_depth = 1;
     return;
   }
   /* fx-cdclose: a USER wait that lasts about a second is a lock-order
    * fault, never a busy window (a holder releases USER around every wait).
    * Name it once per acquisition instead of spinning silently. */
-  unsigned spins = 0;
-  while (!__sync_bool_compare_and_swap(&owner, 0, tid)) {
-    /* fx-exitproc: in DLL_PROCESS_DETACH after ExitProcess terminated the
-     * other threads, a held USER lock belongs to a dead thread. */
-    DWORD held = __atomic_load_n(&owner, __ATOMIC_ACQUIRE);
-    if (held && held != tid && w32_exit_takeover() &&
-        __sync_bool_compare_and_swap(&owner, held, tid))
+  unsigned spins = 0, pending = 0;
+  DWORD started=u32_ticks(),first_owner=__atomic_load_n(&u32_lock_owner,__ATOMIC_ACQUIRE);
+  /* The handoff this thread found pending when it arrived is not its own. */
+  BOOL arrived = __atomic_load_n(&u32_lock_owner, __ATOMIC_ACQUIRE) == U32_HANDOFF;
+  DWORD seen = __atomic_load_n(&lock_handoffs, __ATOMIC_ACQUIRE);
+  __atomic_add_fetch(&u32_lock_waiters, 1, __ATOMIC_ACQ_REL);
+  for (;;) {
+    DWORD held = __atomic_load_n(&u32_lock_owner, __ATOMIC_ACQUIRE);
+    if (held == U32_HANDOFF) {
+      BOOL later = __atomic_load_n(&lock_handoffs, __ATOMIC_ACQUIRE) != seen;
+      if (!arrived || later) {
+        if (__sync_bool_compare_and_swap(&u32_lock_owner, U32_HANDOFF, tid))
+          break;
+      } else if (++pending >= U32_HANDOFF_SPINS &&
+                 __sync_bool_compare_and_swap(&u32_lock_owner, U32_HANDOFF, tid)) {
+        __atomic_store_n(&u32_lock_waiters, 1, __ATOMIC_RELEASE); /* its waiters are gone */
+        break;
+      }
+    } else if (!held) {
+      if (__sync_bool_compare_and_swap(&u32_lock_owner, 0, tid))
+        break;
+    } else if (held != tid && w32_exit_takeover() &&
+               __sync_bool_compare_and_swap(&u32_lock_owner, held, tid)) {
+      /* fx-exitproc: in DLL_PROCESS_DETACH after ExitProcess terminated the
+       * other threads, a held USER lock belongs to a dead thread. */
       break;
+    }
     if (++spins == 1000)
-      w32_diag("warning", "user32.dll", "user-lock-wait");
+      u32_notice("warning", "user-lock-wait");
     u32_backend.pause(1);
   }
-  depth = 1;
+  waiter_leave();
+  u32_lock_depth = 1;
+  /* USER's polling wait is a Sleep in the kernel trace, not a WORD wait.
+   * Snapshot its identity after acquisition; output waits until release.
+   * FIRST is an observation, not an ownership history. */
+  DWORD ended=u32_ticks();
+  defer_record((struct deferred_record){.object=U32_PTR(&u32_lock_owner),.tid=tid,
+      .owner=first_owner,.start=started,.end=ended});
 }
 void u32_unlock(int *unused) {
   (void)unused;
-  if (!--depth)
-    __atomic_store_n(&owner, 0, __ATOMIC_RELEASE);
+  if (!--u32_lock_depth)
+    u32_lock_release();
 }
 /* fx-hlplay: the rest of this thread's quantum goes to another ready thread
  * (kernel task_yield through W32_S_YIELD, as SwitchToThread); USER stays
@@ -128,19 +521,19 @@ void u32_yield(void) {
  * it; released with u32_unlock. */
 BOOL u32_try_lock(void) {
   DWORD tid = u32_tid();
-  if (!__sync_bool_compare_and_swap(&owner, 0, tid))
+  if (!__sync_bool_compare_and_swap(&u32_lock_owner, 0, tid))
     return 0;
-  depth = 1;
+  u32_lock_depth = 1;
   return 1;
 }
 UINT u32_suspends;
 UINT u32_suspend(void) {
-  if (__atomic_load_n(&owner, __ATOMIC_ACQUIRE) != u32_tid())
+  if (__atomic_load_n(&u32_lock_owner, __ATOMIC_ACQUIRE) != u32_tid())
     return 0;
   u32_suspends++;   /* fx-turncost: under the lock, before its release */
-  UINT n = depth;
-  depth = 0;
-  __atomic_store_n(&owner, 0, __ATOMIC_RELEASE);
+  UINT n = u32_lock_depth;
+  u32_lock_depth = 0;
+  u32_lock_release(); /* fx-hlblack3: a waiter takes it before this thread's u32_resume */
   return n;
 }
 /* f5-19b P2 wait hooks (w/user_surface.h): called with the USER lock
@@ -162,7 +555,7 @@ void u32_block_end(const struct u32_wait_hooks *h) {
 void u32_resume(UINT n) {
   if (n) {
     u32_lock();
-    depth = n;
+    u32_lock_depth = n;
   }
 }
 BOOL u32_fail(DWORD e) {
@@ -232,6 +625,8 @@ void u32_shared_input_answer(const struct ciuki_user_input *r,DWORD token) {
     threads[i].input_reply=*r;
   struct u32_thread *t=u32_existing_thread(r->tid);
   if(!t)return;
+  /* fx-q3fps30: CHECK's mask is its result, not the group's state. */
+  if(r->action!=CIUKI_USER_INPUT_CHECK)t->input_private=!!(r->mask&CIUKI_USER_INPUT_PRIVATE);
   t->input->focus=(HWND)(uintptr_t)r->focus;
   t->input->focus_tid=r->focus_tid;
   t->input->active=(HWND)(uintptr_t)r->active;
@@ -251,32 +646,90 @@ static BOOL shared_input_request(struct u32_thread *t,UINT action,DWORD from,DWO
   if(!t || t->input_busy || u32_exiting)return 0;
   t->input_busy=1;
   t->input_target=from;
+  HWND own_capture=u32_capture_of(t);   /* fx-deskfocus round 3: this thread input's capture */
   struct ciuki_user_input q={.version=CIUKI_USER_INPUT_VERSION,.size=sizeof(q),
       .action=action,.tid=from,.peer_tid=peer,.mask=mask,
       .focus=U32_PTR(t->input->focus),.active=U32_PTR(t->input->active),
-      .background=U32_PTR(t->input->active_background),.capture=U32_PTR(u32_capture)};
+      .background=U32_PTR(t->input->active_background),.capture=U32_PTR(own_capture)};
   q.focus_tid=GetWindowThreadProcessId(t->input->focus,0);
   q.active_tid=GetWindowThreadProcessId(t->input->active,0);
-  q.capture_tid=GetWindowThreadProcessId(u32_capture,0);
+  q.capture_tid=GetWindowThreadProcessId(own_capture,0);
   for(UINT k=0;k<256;k++)q.keys[k/4]|=((t->input->keys[k]&1) | (t->input->keys[k]&128 ? 2 : 0))<<((k%4)*2);
   t->input_reply.action=0;
   t->input_token=0;
   BOOL ok=u32_wire_token(0,DESK_V3_THREAD_INPUT,&q,sizeof(q),-1,&t->input_token);
   t->input_busy=0;t->input_target=0;t->input_token=0;
   BOOL complete=ok && (action==CIUKI_USER_INPUT_REMOVE || t->input_reply.action==action);
+  /* fx-q3fps30: a refused or lost request leaves the local record unproven;
+   * the next read asks the desktop again. */
+  if(!complete && from==t->id)t->input_private=0;
   UINT pending=t->input_pending;t->input_pending=0;
   struct ciuki_user_input answer=t->input_reply;
-  if(complete && pending && action!=CIUKI_USER_INPUT_REMOVE) {
+  if(complete && pending && action!=CIUKI_USER_INPUT_REMOVE &&
+     !(t->input_private && pending==CIUKI_USER_INPUT_KEYS)) {
     shared_input_request(t,CIUKI_USER_INPUT_SET,t->id,0,pending);
     t->input_reply=answer;
   }
   return complete;
 }
+/* fx-q3fps30: on Windows a thread's input state (focus, active window,
+ * capture, key state) belongs to the thread's own input queue: the key state
+ * "changes as a thread reads key messages from its message queue" (GetKeyState)
+ * and is shared only between attached threads (AttachThreadInput), so reading
+ * it is no request to another process; Wine likewise reads it from the thread
+ * input's shared memory instead of its server (win32u NtUserGetKeyState; see
+ * docs/validation/fx-q3fps30.md). The desktop holds that record here
+ * because attached threads of several processes share one. While the desktop
+ * reports the thread alone in its group (input_private), nothing but the
+ * thread's own requests can change the record, so a GET would return what the
+ * thread already has: it is answered locally (returns 0: no reply was read).
+ * Before, every key message cost two round trips (GET, SET KEYS) and each
+ * one a turn of the desktop while a game held the display. */
+unsigned u32_input_local_reads, u32_input_local_keys, u32_input_round_trips;
 BOOL u32_shared_input(struct u32_thread *t,UINT action,DWORD peer,UINT mask) {
-  return t && shared_input_request(t,action,t->id,peer,mask);
+  if(!t)return 0;
+  if(action==CIUKI_USER_INPUT_GET && t->input_registered && t->input_private && !t->input_busy && !t->input_pending) {
+    u32_input_local_reads++;return 0;
+  }
+  u32_input_round_trips++;
+  return shared_input_request(t,action,t->id,peer,mask);
+}
+/* fx-q3load: GetFocus, GetActiveWindow, GetCapture and GetKeyState read the
+ * calling thread's input state. Windows keeps that state with the thread's
+ * message queue (Microsoft Learn, GetFocus: the window with the focus "if
+ * the window is attached to the calling thread's message queue"); Wine 10.0
+ * reads the key state from the thread's shared input object and asks its
+ * server only when that object says so (dlls/win32u/input.c
+ * NtUserGetKeyState). Every
+ * such call was a synchronous request to the desktop here, 2-4 ms each on the
+ * trial machine with the desktop turn it wakes: Quake III's console window
+ * made about 270 a second for 21 s of a map load (EDIT asks for the focus on
+ * every EM_REPLACESEL, EM_LINESCROLL and EM_SCROLLCARET). The desktop's copy
+ * of a thread's record changes only by that thread's own SET or by a member
+ * of its attachment group; it notifies every other member of each change,
+ * and says in every answer and notice whether the group has another member
+ * (CIUKI_USER_INPUT_PRIVATE, fx-q3fps30).
+ * A thread alone in its group therefore holds the current record already.
+ * A thread in a shared group (AttachThreadInput) still asks, as before. */
+#ifdef W32_HOST_MODEL
+BOOL u32_before_q3load;
+#endif
+BOOL u32_input_current(struct u32_thread *t) {
+  if(!t || !t->input_registered)return 0;
+#ifdef W32_HOST_MODEL
+  if(u32_before_q3load)return shared_input_request(t,CIUKI_USER_INPUT_GET,t->id,0,0);
+#endif
+  /* upd13g integration: fx-q3fps30's CIUKI_USER_INPUT_PRIVATE carries the
+   * group state (a thread counts as alone only after the desktop said so);
+   * u32_shared_input answers a private thread's GET locally. */
+  return u32_shared_input(t,CIUKI_USER_INPUT_GET,0,0);
 }
 void u32_shared_input_set(struct u32_thread *t,UINT mask) {
   if(t && t->input_busy) {t->pending_input=*t->input;t->input_pending|=mask;return;}
+  /* fx-q3fps30: the key state of a private input has no reader but its own
+   * thread (the desktop routes by focus, and an attach clears both groups'
+   * keys, as AttachThreadInput resets the key state on Windows). */
+  if(t && t->input_registered && t->input_private && mask==CIUKI_USER_INPUT_KEYS) { u32_input_local_keys++;return; }
   if(t && t->input_registered)u32_shared_input(t,CIUKI_USER_INPUT_SET,0,mask);
 }
 struct u32_thread *u32_existing_thread(DWORD id) {
@@ -293,6 +746,8 @@ BOOL u32_input_attached(DWORD a, DWORD b) {
   if(a==b)return 1;
   struct u32_thread *current=u32_existing_thread(u32_tid());
   if(current && current->input_registered && !current->input_busy) {
+    /* fx-q3fps30: a private input is attached to no other thread. */
+    if(current->input_private && (a==current->id || b==current->id))return 0;
     return shared_input_request(current,CIUKI_USER_INPUT_CHECK,a,b,0) && current->input_reply.mask;
   }
   struct u32_thread *x = u32_existing_thread(a), *y = u32_existing_thread(b);
@@ -375,11 +830,59 @@ void u32_keyboard_prune(UINT mask) {
     }
   }
 }
+/* fx-hlperf3: a window handle is found in O(1), as Windows finds it. On the
+ * T23 (boot 197) Half-Life's level transitions spent 16.7% of their samples
+ * in USER32, led by u32_root and u32_window: each lookup compared handles
+ * slot by slot from the first of the 512 (a 5.7 KB record each: a cache line
+ * and a TLB entry per slot), and a handle not in this process (an owner or
+ * parent elsewhere, a destroyed window) walked all 512. Wine 10.0 indexes
+ * its handle table by the handle's low word (dlls/win32u/window.c,
+ * get_user_handle_ptr: USER_HANDLE_TO_INDEX) and checks the full handle.
+ * fx-hlperf3 remembered the slot where a handle was last found (a
+ * direct-mapped hint, a miss scanning the slots up to u32_window_end);
+ * fx-hlfpsmerge keeps one design, fx-hlfps's exact index (window_index
+ * above, kept by u32_window_index_add/drop): a hit and a miss (a destroyed
+ * window, another process's handle, a slot reused by a newer window) both
+ * end at the first empty probe, and every probe is checked against the
+ * full handle. */
 struct u32_window *u32_window(HWND h) {
-  for (UINT i = 0; i < U32_WINDOWS; i++)
-    if (h && u32_windows[i].handle == h)
-      return &u32_windows[i];
-  return 0;
+  struct u32_window *found = 0;
+  if (!h)
+    return 0;
+#ifdef W32_HOST_MODEL
+  u32_window_lookups++;
+  if (u32_window_hint_off) {
+    for (UINT i = 0; i < U32_WINDOWS; i++) {
+      u32_window_probes++;
+      if (u32_windows[i].handle == h)
+        return &u32_windows[i];
+    }
+    return 0;
+  }
+#endif
+  for (UINT i = index_home(h), n = 0; n < U32_INDEX; n++, i = (i + 1) & (U32_INDEX - 1)) {
+    UINT e = window_index[i];
+#ifdef W32_HOST_MODEL
+    u32_window_probes++;
+#endif
+    if (!e)
+      break;
+    if (u32_windows[e - 1].handle == h) {
+      found = &u32_windows[e - 1];
+      break;
+    }
+  }
+#ifdef W32_HOST_MODEL
+  if (u32_window_index_verify) {
+    struct u32_window *scan = 0;
+    for (UINT i = 0; i < U32_WINDOWS && !scan; i++)
+      if (u32_windows[i].handle == h)
+        scan = &u32_windows[i];
+    if (scan != found)
+      __builtin_trap(); /* a slot's handle changed without u32_window_index_add/drop */
+  }
+#endif
+  return found;
 }
 struct u32_window *u32_root(struct u32_window *w) {
   for (UINT i = 0; w && w->parent && i < U32_WINDOWS; i++)
@@ -619,7 +1122,25 @@ void u32_sync_end(BOOL held) {
 UINT u32_sync_rpcs; /* host tests: WINDOW_SET round trips sent */
 #endif
 static BOOL sync_now(struct u32_window *w);
+/* Visibility owns these clocks, including descendants whose WS_VISIBLE
+ * stays set. Placement may already have cleared the root's hold marker. */
+void u32_paint_hidden(struct u32_window *hidden) {
+  if (!hidden->parent) u32_paint_page_end(hidden,0);
+  for (UINT i=0;i<u32_window_end;i++) {
+    struct u32_window *w=&u32_windows[i];
+    if (w==hidden || (w->handle && IsChild(hidden->handle,w->handle))) {
+      w->paint_wait_at=w->paint_wait_progress_at=w->paint_wait_paused_at=0;
+      __atomic_store_n(&w->paint_write_at,0,__ATOMIC_RELEASE);
+      w->paint_hold_at=w->paint_progress_at=0;
+      w->paint_hold_timed_out=0;
+      w->paint_first_busy=0;
+    }
+  }
+}
 BOOL u32_sync_window(struct u32_window *w) {
+  /* Style changes and desktop CONFIGURE can bypass ShowWindow. Apply the
+   * same lifetime before a deferred sync, not after a future publication. */
+  if (!(w->style&WS_VISIBLE) || (w->style&WS_MINIMIZE)) u32_paint_hidden(w);
   if (hold_depth && w->synced && hold_tid == u32_tid()) {
     if (!w->sync_deferred) {
       w->sync_deferred = 1;
@@ -1059,8 +1580,8 @@ void W32API w32_user_thread_cleanup(DWORD tid) {
   /* The admitted victim cannot resume user instructions. Its recursive USER
    * lock may have been abandoned at a syscall boundary. */
   DWORD expected = tid;
-  if (tid != u32_tid() && __atomic_compare_exchange_n(&owner, &expected, 0, 0,
-      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) depth = 0;
+  if (tid != u32_tid() && __atomic_compare_exchange_n(&u32_lock_owner, &expected, 0, 0,
+      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) u32_lock_depth = 0;
   U32_GUARD;
   cleanup_thread(tid, U32_VICTIM);
 }

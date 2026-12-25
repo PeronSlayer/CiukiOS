@@ -60,12 +60,38 @@ struct cm_display {
      * Display page's refresh, gamma and swap interval reach OpenGL programs
      * as they reach Glide games. Other families ignore it. */
     unsigned (*registry)(const char *path,const char *name,char *value,unsigned bytes);
+    /* fx-r300 c24 (abi.h CIUKI_DRM_BUFFERS; design f7-family-radeon-r300.md
+     * 21.42), optional (NULL: none), last as registry: a DRI2 client's
+     * DRI2GetBuffers after the display server's DRI2InvalidateBuffers. A
+     * request that named an invalidated buffer answered -ESTALE (the frame
+     * was not shown); this asks the open client's layout again at the
+     * drawable's current width x height and returns the new front, back and
+     * color_pitch (a back is imported by name again, as after OPEN). 0 or
+     * the kernel's negative errno. */
+    int (*buffers)(void *opaque,uint32_t width,uint32_t height,uint32_t *front,uint32_t *back,uint32_t *color_pitch);
+    /* fx-drmrender (abi.h CIUKI_DRM_RENDER_TOKEN), last as registry: a
+     * read_only (capability) display whose ioctl reaches a render client of
+     * the family's device, the file a Linux process opens on the render node
+     * (/dev/dri/renderD128). Its requests are the family's DRM_RENDER_ALLOW
+     * ioctls (the kernel answers EACCES for the rest); it presents nothing
+     * and has no upload or span path. The family creates its screen on it
+     * as upstream creates one on a render node. 0: no device requests at
+     * all (every ioctl answers EACCES). */
+    uint32_t render;
+    /* fx-chromefin part 16 (review r7 finding 4), optional (NULL: never),
+     * last as registry: nonzero while the device discards its lease-bound
+     * requests (sdk/mesa/device.c: the kernel retired its client, or the
+     * lease is paused). A request answered 0 while this is nonzero did not
+     * reach the kernel; the family asks after the request. */
+    int (*lost)(void *opaque);
 };
 void cm_platform_initialize(void);
 void cm_platform_shutdown(void);
 struct cm_context *cm_create(const struct cm_display *,struct cm_context *share);
 void cm_destroy(struct cm_context *);
 int cm_make_current(struct cm_context *);
+/* Private module boundary, not an installed SDK or OpenGL entry point. */
+int cm_resize(struct cm_context *,unsigned width,unsigned height);
 int cm_swap(struct cm_context *);
 int cm_finish(struct cm_context *);
 int cm_swap_control(struct cm_context *);
@@ -81,4 +107,17 @@ void cm_error(unsigned);
 /* Submission/driver accounting, no inferred hardware-pixel claims. */
 struct cm_cost { uint64_t submissions,command_bytes,vertex_bytes,draws,upload_bytes,software_spans; uint32_t fallback_mask; int error; };
 void cm_get_cost(struct cm_context *,struct cm_cost *);
+/* Classic module only. Sample the free list on the one-second boundary,
+ * never in cm_get_cost (also called from the dispatch path). */
+struct cm_texture_stats {
+    uint32_t textured,untextured,lru,mru,nonalloc,parameters;
+    /* used: bytes held by texture objects and reserved regions; largest:
+     * the largest free block. fx-hllight: placeholder, the bytes held by
+     * evictable placeholders (texmem.c driTexturesGone with in_use 0: no
+     * texture, not reserved; the whole heap after driAgeTextures resets an
+     * uninitialized SAREA LRU), which driAllocateTexture frees without an
+     * upload. */
+    struct { uint32_t size,used,largest,placeholder; } heap[2];
+};
+int cm_get_texture_stats(struct cm_context *,struct cm_texture_stats *);
 #endif

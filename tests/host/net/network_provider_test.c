@@ -99,7 +99,11 @@ int main(void)
     char data[4]; assert(np_io(r,other,fd,0,data,4,false)==-EBADF);
     assert(np_io(r,who,fd,0,data,4,false)==4 && !memcmp(data,"xxxx",4));
     assert(np_io(r,who,fd,UINT64_MAX,data,4,false)==-EOVERFLOW);
-    b.fail_write=1; assert(np_io(r,who,fd,0,data,4,true)==-EIO && b.writes==1); b.fail_write=0;
+    /* a handle opened read-only refuses writes in the router (no provider call); a writable handle reports the provider's failure
+     * (fx-pointprint c23: this assertion predated the writable-handle rule and failed at HEAD) */
+    assert(np_io(r,who,fd,0,data,4,true)==-EBADF && b.writes==0);
+    { int wfd=np_open(r,who,"Z:\\file",2,&info); assert(wfd>0);
+      b.fail_write=1; assert(np_io(r,who,wfd,0,data,4,true)==-EIO && b.writes==1); b.fail_write=0; assert(!np_close(r,who,wfd)); }
     assert(!np_flush(r,who,fd) && !np_truncate(r,who,fd,4) && !np_lock(r,who,fd,0,4,false));
     assert(np_lock(r,who,fd,UINT64_MAX,4,false)==-EINVAL);
     assert(!np_close(r,who,fd) && np_io(r,who,fd,0,data,4,false)==-EBADF);
@@ -172,6 +176,19 @@ int main(void)
     assert(np_cache_get(r,other,"game:room",2,secret)==-ENOENT);
     assert(!np_cache_forget(r,next,"GAME:ROOM",2) && stored_count==1);
     assert(!np_cache_forget(r,next,"",NP_CACHE_ANY) && stored_count==0 && cache_saves==4);  /* clear on request */
+    /* fx-pointprint c22: a session-only entry (the "Save this password" box unchecked) answers GET/ENUM in this logon but never reaches the stored list. */
+    {
+        unsigned saves=(unsigned)cache_saves; struct np_cached q;
+        assert(!np_cache_set(r,next,"NWNP32\\SRV",0x14|NP_CACHE_SESSION_ONLY,"ALICE","","sess") && stored_count==0);
+        assert(!np_cache_get(r,next,"nwnp32\\srv",0x14,secret) && !strcmp(secret,"sess"));
+        assert(np_cache_get(r,other,"nwnp32\\srv",0x14,secret)==-ENOENT);
+        assert(!np_cache_query(r,next,0,0x14,&q) && q.type==0x14 && !strcmp(q.user,"ALICE"));
+        assert(!np_cache_set(r,next,"NWNP32\\KEEP",0x14,"BOB","","kept") && stored_count==1);        /* a saved one beside it */
+        assert(!np_cache_set(r,next,"NWNP32\\KEEP",0x14|NP_CACHE_SESSION_ONLY,"BOB","","only") && stored_count==0);   /* replaced by a session-only one: drops from the list */
+        assert(np_cache_set(r,next,"X",0x400,"","","p")==-EINVAL);                                    /* no other modifier */
+        assert(!np_cache_forget(r,next,"NWNP32\\SRV",0x14) && np_cache_get(r,next,"nwnp32\\srv",0x14,secret)==-ENOENT);
+        assert(!np_cache_forget(r,next,"",NP_CACHE_ANY) && stored_count==0 && cache_saves>saves);
+    }
     np_logoff(r,next); np_logoff(r,third); np_logoff(r,later); b.require_password=0;
     vfs_network_destroy(v); assert(!v->network); free(v); assert(!allocations && b.connects==b.disconnects && b.opens>=b.closes);
     puts("PASS provider registration, session ownership, UNC/maps, atomic profile failure, lazy restore, busy/force, stale handles, no write replay and logoff");

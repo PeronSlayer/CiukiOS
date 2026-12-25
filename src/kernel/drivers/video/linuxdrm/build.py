@@ -41,7 +41,10 @@ DMABUF = LINUX / "drivers/dma-buf"
 CORE_UNITS = ("drm_drv.c", "drm_file.c", "drm_ioctl.c", "drm_auth.c", "drm_gem.c", "drm_vma_manager.c",
               "drm_mm.c", "drm_managed.c", "drm_print.c",
               # round 3 (doc 4.7): vblank counters, events and workers
-              "drm_vblank.c", "drm_vblank_work.c")
+              "drm_vblank.c", "drm_vblank_work.c",
+              # fx-chromeh6 part 3: drm-$(CONFIG_PCI) += drm_pci.o
+              # (drivers/gpu/drm/Makefile:30), drm_set_busid's PCI bus id
+              "drm_pci.c")
 # Round 3 (doc 4.4): TTM compiled once (drivers/gpu/drm/ttm/Makefile: ttm-y
 # plus ttm-$(CONFIG_AGP) += ttm_agp_backend.o).
 TTM_UNITS = ("ttm_tt.c", "ttm_bo.c", "ttm_bo_util.c", "ttm_bo_vm.c", "ttm_module.c", "ttm_execbuf_util.c",
@@ -83,9 +86,27 @@ KMS_EXTRA = ("drivers/video/hdmi.c", "lib/sort.c", "lib/list_sort.c", "lib/llist
 # layer compiles in place of the vendored file; the vendored files stay
 # byte-identical to the release archive. N8 (lead decision, round 5): an
 # object moved back into TT is bound into the GATT again.
-PATCHES = {"drivers/gpu/drm/ttm/ttm_agp_backend.c": ("0001-ttm-agp-rebind-after-unbind.patch",)}
+PATCHES = {"drivers/gpu/drm/ttm/ttm_agp_backend.c": ("0001-ttm-agp-rebind-after-unbind.patch",),
+           "drivers/gpu/drm/drm_encoder_slave.c": ("0002-encoder-init-unwind.patch",),
+           "drivers/gpu/drm/drm_drv.c": ("0002-drm-minor-failed-device.patch",)}
 PATCHED = ROOT / "build/external/linux-drm-6.1.100-ciuki"
-GLUE = ("port.c", "device.c", "excluded.c", "mem.c", "irq.c", "firmware.c", "agp.c", "map.c", "kms.c")
+GLUE = ("port.c", "device.c", "excluded.c", "mem.c", "irq.c", "firmware.c", "agp.c", "map.c", "kms.c", "shmem.c", "dmi.c", "acpi.c",
+        "backlight.c")
+# fx-intelops round 2 (lead decisions 4c and item 5): the ACPI backlight-type
+# detection, drivers/acpi/video_detect.c of Linux v6.1.100 with its DMI quirk
+# table, compiled whole (drivers/acpi/Makefile: video-objs += acpi_video.o
+# video_detect.o; acpi_video.c, the ACPI video bus driver, is the kernel's:
+# src/kernel/acpi/video.c) from third_party/linux-acpi-6.1.100, with that
+# package's headers (acpi/video.h, linux/apple-gmux.h,
+# linux/platform_data/x86/nvidia-wmi-ec-backlight.h) and the layer's ACPI
+# glue headers (acpi_include: linux/acpi.h, linux/pci.h, linux/pnp.h,
+# linux/backlight.h) ahead of the layer's include path for that unit only.
+# CONFIG_ACPI_VIDEO is set for it (DRM_I915 selects ACPI_VIDEO with ACPI:
+# drivers/gpu/drm/i915/Kconfig 22-29); CONFIG_APPLE_GMUX is not (no gmux
+# driver: apple-gmux.h's own !CONFIG_APPLE_GMUX branch answers false).
+LINUX_ACPI = ROOT / "third_party/linux-acpi-6.1.100"
+ACPI_UNITS = ("drivers/acpi/video_detect.c",)
+ACPI_INCLUDE = HERE / "acpi_include"
 SEAM = ("linuxdrm_*",)
 
 
@@ -118,16 +139,20 @@ def _vendored_upstream():
     return ([DRM / n for n in CORE_UNITS] + [DRM / "ttm" / n for n in TTM_UNITS] +
             [DRM / n for n in TTM_HELPER_UNITS] + [LINUX / "mm" / n for n in MM_UNITS] +
             [DMABUF / n for n in FENCE_UNITS] + [LINUX / "lib" / n for n in LIB_UNITS] +
-            [DRM / n for n in KMS_UNITS + KMS_HELPER_UNITS] + [LINUX / n for n in KMS_EXTRA])
+            [DRM / n for n in KMS_UNITS + KMS_HELPER_UNITS] + [LINUX / n for n in KMS_EXTRA] +
+            [LINUX_ACPI / n for n in ACPI_UNITS])
 
 
 def upstream():
     """The upstream units, a patched copy in place of each unit PATCHES
     lists."""
-    return [patched(f) if f.relative_to(LINUX).as_posix() in PATCHES else f for f in _vendored_upstream()]
+    return [patched(f) if f.is_relative_to(LINUX) and f.relative_to(LINUX).as_posix() in PATCHES else f
+            for f in _vendored_upstream()]
 
 
 def sources():
+    import runpy
+    runpy.run_path(str(HERE / 'dmi_generate.py'))['generate']()
     files = [HERE / n for n in GLUE] + upstream()
     missing = [str(f) for f in files if not f.is_file()]
     if missing:
@@ -136,7 +161,7 @@ def sources():
 
 
 def includes():
-    return ["-I", str(HERE / "include"), "-I", str(HERE), "-I", str(LINUX / "include"),
+    return ["-I", str(HERE / "include"), "-I", str(HERE), "-I", str(LINUX / "ciuki"), "-I", str(LINUX / "include"),
             "-I", str(LINUX / "include/uapi"), "-I", str(DRM)]
 
 
@@ -160,11 +185,19 @@ def flags(source=None):
     # that defines Linux's swap() macro (PATCHES.md).
     if source is not None and Path(source).name == "sort.c":
         out.append("-DCIUKI_LDRM_NO_SWAP")
+    if source is not None and Path(source).resolve().is_relative_to(LINUX_ACPI):
+        out += ["-I", str(ACPI_INCLUDE), "-I", str(LINUX_ACPI / "include"), "-DCONFIG_ACPI_VIDEO=1"]
     # Kbuild force-includes include/linux/compiler_types.h into every unit
     # (scripts/Makefile.lib c_flags); drm_atomic_uapi.c's first header,
     # drm_atomic_uapi.h, relies on it for __must_check.
     if source is not None and Path(source).name == "drm_atomic_uapi.c":
         out += ["-include", "linux/compiler_types.h"]
+    # fx-chromeh6 part 3: drm_pci.c reads PCI_SLOT/PCI_FUNC and
+    # pci_domain_nr (include/uapi/linux/pci.h, include/linux/pci.h), which
+    # each module port defines for itself; the layer header gives them to
+    # this unit only.
+    if source is not None and Path(source).name == "drm_pci.c":
+        out.append("-DCIUKI_LDRM_PCI_UNIT")
     return out + ["-Wno-sign-compare", "-Wno-unused-function", "-Wno-unused-variable",
                   "-Wno-missing-field-initializers", "-Wno-unused-but-set-variable",
                   "-Wno-unused-const-variable", "-Wno-unneeded-internal-declaration",

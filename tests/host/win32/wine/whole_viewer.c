@@ -12,7 +12,16 @@ static void log_line(const char *text)
     DWORD written; unsigned n=0; while(text[n])n++;
     WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),text,n,&written,NULL);
 }
-#define CHECK(c, text) do { if (!(c)) { log_line("FAIL " text "\r\n"); errors++; goto done; } } while (0)
+static void failure(const char *text, DWORD error)
+{
+    char number[9];
+    for(unsigned i=0;i<8;i++)number[i]="0123456789abcdef"[(error>>(28-4*i))&15];
+    number[8]=0;
+    log_line("FAIL ");log_line(text);log_line(" last_error=");log_line(number);log_line("\r\n");
+}
+#define CHECK(c, text) do { if (!(c)) { failure(text,GetLastError()); errors++; goto done; } } while (0)
+/* A failed count names what the control holds instead of the last error. */
+#define CHECK_COUNT(got, least, text) do { LONG n=(LONG)(got); SetLastError((DWORD)n); CHECK(n>=(least), text " (count)"); } while (0)
 static void pump(unsigned milliseconds)
 {
     DWORD start=GetTickCount(); MSG msg;
@@ -80,7 +89,7 @@ static void htmlhelp_test(void)
     html_a help=NULL; html_w helpw=NULL;
     HWND main=NULL,tree,index,container,search_edit,search_list,popup,body;
     HH_WINTYPEA type={0},*actual=NULL; HH_WINTYPEW *wide=NULL;
-    HH_FTS_QUERYA query={0}; HH_ALINKA link={0}; HH_POPUPA pop={0}; NMHDR enter={0};
+    HH_FTS_QUERYA query={0}; HH_ALINKA link={0}; HH_POPUPA pop={0};
     char text[128];DWORD cookie=0;
     const char *file="C:\\System\\Win32\\Fixtures\\Help\\authored.chm>accept";
     CHECK(module,"real HHCTRL load");
@@ -101,7 +110,8 @@ static void htmlhelp_test(void)
     CHECK(!lstrcmpA(actual->pszCaption,type.pszCaption) && actual->hwndHelp==main,"retained ANSI window definition");
     CHECK(helpw(owner,L"C:\\System\\Win32\\Fixtures\\Help\\authored.chm>accept",HH_GET_WIN_TYPE,(DWORD_PTR)&wide)==main && wide && wide->fUniCodeStrings,"Unicode window definition");
     tree=descendant(main,"SysTreeView32",NULL);
-    CHECK(tree && SendMessageA(tree,TVM_GETCOUNT,0,0)>=2,"real Contents tree populated");
+    CHECK(tree,"real Contents tree");
+    CHECK_COUNT(SendMessageA(tree,TVM_GETCOUNT,0,0),2,"Contents tree topics");
     body=descendant(main,"CiukiHtmlHelpNetSurfView",NULL);
     CHECK(body && IsWindowVisible(body),"embedded NetSurf child HWND");
     {
@@ -109,6 +119,7 @@ static void htmlhelp_test(void)
         for(unsigned i=0;i<100 && pixel!=RGB(0x12,0x34,0x56);i++) {
             HDC dc=GetDC(body);pixel=GetPixel(dc,20,100);ReleaseDC(body,dc);pump(20);
         }
+        SetLastError(pixel); /* a failure names the colour found */
         CHECK(pixel==RGB(0x12,0x34,0x56),"NetSurf painted the authored CHM CSS background");
     }
     CHECK(help(owner,file,HH_DISPLAY_INDEX,(DWORD_PTR)"Alpha")==main,"binary index selection");
@@ -123,13 +134,14 @@ static void htmlhelp_test(void)
     container=descendant(main,"HH Child",NULL);
     (void)container;
     /* Search edit is in the now visible tab container. Select by its actual
-     * query text, then send the control's normal Enter notification. */
+     * query text, then release Enter in it: HHCTRL's subclass of the edit
+     * notifies the navigation pane, which runs the search. */
     search_edit=descendant(main,"Edit","Related");
     CHECK(search_edit,"Search query populated");
+    CHECK(IsWindowVisible(search_edit) && !IsWindowVisible(index),"Search is the visible tab of the open window");
     search_list=descendant(GetParent(search_edit),"SysListView32",NULL);
     CHECK(search_list && !SendMessageA(search_list,LVM_GETITEMCOUNT,0,0),"HH_DISPLAY_SEARCH does not auto-execute");
-    enter.hwndFrom=search_edit;enter.idFrom=GetDlgCtrlID(search_edit);enter.code=NM_RETURN;
-    SendMessageA(GetParent(search_edit),WM_NOTIFY,enter.idFrom,(LPARAM)&enter);
+    SendMessageA(search_edit,WM_KEYUP,VK_RETURN,0);
     CHECK(SendMessageA(search_list,LVM_GETITEMCOUNT,0,0)>0,"real Wine full-text search produces results");
     pop.cbStruct=sizeof(pop);pop.pszText="Authored popup";pop.pt=(POINT){200,150};
     pop.clrForeground=(COLORREF)-1;pop.clrBackground=(COLORREF)-1;pop.rcMargins=(RECT){-1,-1,-1,-1};

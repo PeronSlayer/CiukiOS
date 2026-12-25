@@ -114,29 +114,29 @@ LATER = {
 # are the LATER[4] units whose service the nv2d owner keeps (their entry
 # points stay excluded_drm.c's recorded no-ops), each with its reason.
 DISPLAY_OWNER = {
-    "nouveau_fbcon.c": "fbdev emulation stays off: the owner keeps the console (gpu-platform-complete.md 13.2)",
+    # fx-nvops final round: Kbuild links it (nouveau-y), but its init runs
+    # drm_helper_disable_unused_functions (nouveau_fbcon.c:583) even with
+    # CONFIG_DRM_FBDEV_EMULATION off, which switches off every CRTC without
+    # a bound connector (drm_crtc_helper.c) -- the CRTC the owner scans out
+    # from at bind. The module never commits a mode (OBJECTS policy).
+    "nouveau_fbcon.c": "fbdev emulation stays off: the owner keeps the console and the scanout (gpu-platform-complete.md 13.2)",
     "nv04_fbcon.c": "the fbcon acceleration of nouveau_fbcon.c (fbdev emulation off)",
     "nouveau_backlight.c": "backlight class device (laptop panels): the owner's power interface",
-    "nouveau_acpi.c": "ACPI _DSM/_ROM/MXM and Optimus: CiukiOS's ACPI owner (no switcheroo)",
-    "nouveau_hwmon.c": "hwmon class device: nvkm therm keeps its own protection (therm/temp.c)",
-    "nouveau_vga.c": "VGA arbiter and vga_switcheroo: the owner decodes legacy VGA",
+    "nouveau_acpi.c": "ACPI _DSM/_ROM/MXM and Optimus: CiukiOS's ACPI owner (no switcheroo); LVDS EDID/lid calls use acpi.c owner adapters",
 }
+# fx-nvops final round: nouveau_hwmon.c (CONFIG_HWMON, the module's hwmon
+# class core hwmon.c) and nouveau_vga.c (CONFIG_VGA_ARB and
+# CONFIG_VGA_SWITCHEROO off: upstream's own inline stubs of vgaarb.h and
+# vga_switcheroo.h, as in the i915 port) are linked.
 DISPLAY = tuple(u for u in LATER[4] if u not in DISPLAY_OWNER)
-# The I2C encoder drivers dispnv04 binds through drm_encoder_slave
-# (dispnv04/dfp.c nv04_tmds_slave_init: SIL164; tvnv04.c: CH7006), outside
-# the nouveau directory (absolute paths). Other Linux modules, reached only
-# through the I2C core's driver match of an i2c_new_client_device, which the
-# layer refuses (-ENODEV: design 21.8-3, a request to fx-gpuplat): staged,
-# compiled unchanged with the kernel's flags and their references checked
-# (tests/host/test_nv30_port.py display_stage), not linked, until the layer
-# creates I2C client devices; dispnv04 then records the refused encoder and
-# drops the connector without one (dispnv04/disp.c:268-273).
+# Complete external encoder modules used by dispnv04. The shared layer
+# supplies explicit I2C device/driver lifetime; device.c registers these
+# original drivers before probe and unregisters them after display removal.
 DISPLAY_I2C = tuple(LINUX / "drivers/gpu/drm/i2c" / n for n in ("ch7006_drv.c", "ch7006_mode.c", "sil164_drv.c"))
 
 
 def display_sources():
-    """Round 9: the staged display units (the DISPLAY_I2C encoder drivers;
-    DISPLAY is linked, upstream())."""
+    """Original external encoder units, linked by upstream() and audited separately."""
     return list(DISPLAY_I2C)
 # lib/rbtree.c is the shared layer's (round 4: linked, never compiled twice);
 # round 7: so is drivers/i2c/algos/i2c-algo-bit.c (fx-gpuplat round 4 compiles
@@ -149,11 +149,12 @@ LAYER = ROOT / "src/kernel/drivers/video/linuxdrm"
 # Round 3: verify.c, the CiukiOS pushbuffer verifier (gpuplat D5; methods.h is
 # generated from the Mesa 21.3.9 rnndb headers by gen_methods.py).
 # Round 4: vpush.c, the verified submissions of listed changes 1 and 2.
-GLUE = ("port.c", "excluded.c", "excluded_drm.c", "device.c", "verify.c", "vpush.c")
+# Final round: hwmon.c, drivers/hwmon/hwmon.c's registration for nouveau_hwmon.c.
+GLUE = ("port.c", "pci.c", "excluded.c", "excluded_drm.c", "device.c", "verify.c", "vpush.c", "acpi.c", "hwmon.c")
 
 
 def upstream():
-    return [NOUVEAU / u for u in ROUND1 + ROUND2 + DRM_UNITS + DISPLAY] + list(LIB)
+    return [NOUVEAU / u for u in ROUND1 + ROUND2 + DRM_UNITS + DISPLAY] + list(DISPLAY_I2C) + list(LIB)
 
 
 # Round 4: the listed changes to upstream units
@@ -169,8 +170,11 @@ PATCHES = {
     "nvif/driver.c": "0003-nvif-driver-fini-optional.patch",
     # Round 5: engine objects created through NVIF on an abi16 channel.
     "nouveau_usif.c": "0004-usif-verifier-objects.patch",
+    # Owner services without changing CONFIG_ACPI-dependent DRM layouts.
+    "nouveau_connector.c": "0005-connector-owner-acpi.patch",
 }
 PATCHED = ROOT / "build/nouveau61-patched"
+ENCODER_PATCHES = {"drivers/gpu/drm/i2c/ch7006_drv.c": "0006-ch7006-allocation-failure.patch"}
 
 
 def apply_patch(text: str, patch: str) -> str:
@@ -232,7 +236,18 @@ def sources():
             unit = str(f.relative_to(NOUVEAU))
         except ValueError:
             unit = None
-        out.append(patched(unit) if unit in PATCHES else f)
+        if unit in PATCHES:
+            out.append(patched(unit))
+        elif f in DISPLAY_I2C and f.relative_to(LINUX).as_posix() in ENCODER_PATCHES:
+            rel = f.relative_to(LINUX).as_posix()
+            text = apply_patch(f.read_text(), (HERE / "patches" / ENCODER_PATCHES[rel]).read_text())
+            dst = PATCHED / rel
+            if not dst.is_file() or dst.read_text() != text:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_text(text)
+            out.append(dst)
+        else:
+            out.append(f)
     return out
 
 
@@ -248,6 +263,7 @@ def includes():
     return ["-I", str(HERE / "include"), "-I", str(HERE), *_layer().includes(), "-I", str(NOUVEAU / "include"),
             "-I", str(NOUVEAU / "include/nvkm"), "-I", str(NOUVEAU / "nvkm"), "-I", str(NOUVEAU),
             "-I", str(LINUX / "include"), "-I", str(LINUX / "include/uapi"),
+            "-I", str(LINUX / "drivers/gpu/drm/i2c"),
             # include/uapi/drm/nouveau_drm.h includes "drm.h" beside it
             # (Linux's uapi directory); the shared tree's copy is that file.
             "-idirafter", str(ROOT / "third_party/linux-drm-6.1.100/include/uapi/drm")]
@@ -305,7 +321,7 @@ def flags(source=None):
            "-Wno-unknown-pragmas", "-Wno-bitwise-instead-of-logical", "-Wno-enum-enum-conversion"]
     # Round 9: the drm/i2c encoder drivers are other Linux modules (their
     # module parameters keep their own namespace, ciuki_nv61_linux.h).
-    if source is not None and Path(source).parent == LINUX / "drivers/gpu/drm/i2c":
+    if source is not None and Path(source).parent in (LINUX / "drivers/gpu/drm/i2c", PATCHED / "drivers/gpu/drm/i2c"):
         out.append("-DCIUKI_NV61_OTHER_MODULE")
     # Round 9 (display linked): nouveau_bios.c's entry points are renamed in
     # that unit only (no source change; PATCHES.md "Build-time adaptations"),
@@ -313,6 +329,10 @@ def flags(source=None):
     # reservation in their slot and call them (BIOS_RENAMES).
     if source is not None and Path(source) == NOUVEAU / "nouveau_bios.c":
         out += [f"-D{old}={new}" for old, new in BIOS_RENAMES.items()]
+    # The original lid condition needs only BUTTON. CONFIG_ACPI changes
+    # nouveau_drm's layout and must stay consistent across every unit.
+    if source is not None and unit_name(source) == "nouveau_connector":
+        out += ["-DCONFIG_ACPI_BUTTON"]
     return out
 
 

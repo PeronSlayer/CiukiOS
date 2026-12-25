@@ -6,6 +6,7 @@
 #include <ciuki/cpu.h>
 #include <ciuki/signal.h>
 #include <ciuki/kpages.h>
+#include <ciuki/user_trap.h>
 
 /* Bounded sidecars use monotonically allocated IDs to reject slot reuse.
  * They own no allocations or user references and require no teardown order. */
@@ -305,6 +306,8 @@ void proc_signal_fault(struct trap_frame *tf, uint32_t cr2)
 }
 
 extern void w32_user_return(struct proc_thread *,struct trap_frame *) __attribute__((weak));
+extern void w32_loader_read_return(struct proc_thread *,struct trap_frame *) __attribute__((weak));
+extern bool w32_loader_read_trap(struct proc_thread *, struct trap_frame *, uint32_t) __attribute__((weak));
 extern void ndis_user_return(struct trap_frame *) __attribute__((weak));
 extern void w32_win16_resume(struct trap_frame *) __attribute__((weak));
 static void signal_return(struct trap_frame *tf);
@@ -315,7 +318,14 @@ static void signal_return(struct trap_frame *tf);
  * STALE_FRAME, never a kernel fault while restoring segments or on IRET. */
 void proc_signal_return_to_user(struct trap_frame *tf)
 {
+    /* fx-tdfxfin Part 12: while the return path looks at the frame (a
+     * signal handler, an APC, a suspension, a context read or write), an
+     * armed single-step copy is the original instruction (its EIP and
+     * EFLAGS); the copy resumes only from that unchanged frame
+     * (vm/user_trap.c user_trap_step_hide/show). */
+    bool step = g_current && g_current->trap_step && user_trap_step_hide(tf);
     signal_return(tf);
+    if (step) user_trap_step_show(tf);
     if ((tf->cs & 3) == 3 && g_current && g_current->w16_run && w32_win16_resume) w32_win16_resume(tf);
 }
 static void signal_return(struct trap_frame *tf)
@@ -335,6 +345,10 @@ static void signal_return(struct trap_frame *tf)
     struct proc_thread *t = proc_thread_for(g_current);
     if (!t)
         return;                        /* F0 */
+    /* A watchdog NMI bypasses trap_dispatch. Restore its interrupted
+     * user mapping before any signal or suspension work can schedule. */
+    if (tf->vector == 2 && g_current->w32_loader_reads && w32_loader_read_trap)
+        w32_loader_read_trap(t,tf,0);
     proc_signal_refresh(t->process);
     if (t->process->state == PROC_STOPPING)
         task_exit(t->process->raw_exit);
@@ -342,8 +356,11 @@ static void signal_return(struct trap_frame *tf)
     if(t->process->state==PROC_STOPPING)task_exit(t->process->raw_exit);
     bool from_process = false;
     uint32_t signo = proc_signal_next(t, &from_process);
-    if (!signo)
+    if (!signo) {
+        if (g_current->w32_loader_reads && w32_loader_read_return && !g_current->w16_run && !(tf->cs & 4))
+            w32_loader_read_return(t,tf);
         return;
+    }
     if (signo == SIGKILL || t->process->personality == PROC_WIN32 || t->process->actions[signo].handler == SIG_DFL)
         proc_signal_die(t, signo);
     struct ciuki_siginfo info = { .signo = (int32_t)signo,

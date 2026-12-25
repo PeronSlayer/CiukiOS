@@ -8,7 +8,8 @@ enum { I_HOME=1700,I_PROXY,I_PORT,I_CACHE,I_APPLY,I_DAYS,I_CLEAR,I_TRUSTED,I_RES
        I_PICTURES,I_ANIMATIONS,I_PRINT_BACK,I_ADDRESS_SEARCH,I_UNDERLINE,
        I_AUTOMATIC=1840,I_PAC,I_DIAL_ENTRY,I_AUTO_DIAL,I_WORK_OFFLINE,
        I_CACHE_SETTINGS,I_D_CACHE=18900,
-       I_D_COLORS=1810,I_D_FONTS,I_D_LANGUAGES,I_D_ACCESSIBILITY,I_D_LAN,I_D_RESET=1820,I_D_RESET_ZONE,I_D_RESET_LEVEL };
+       I_D_COLORS=1810,I_D_FONTS,I_D_LANGUAGES,I_D_ACCESSIBILITY,I_D_LAN,I_D_RESET=1820,I_D_RESET_ZONE,I_D_RESET_LEVEL,
+       I_TABS=1769 /* upd13b: the page tab strip (the sheet's C_TABS) */ };
 #define INTERNET_ADVANCED_TAB 9
 /* fx-bc-acc1: a row of buttons right-aligned at the page edge (x 532). Each keeps its English width unless
  * the translated label needs more (the layout_audit.h margin, as fit()); gaps[i] is the space left of
@@ -115,7 +116,7 @@ static void internet_colors_open(struct cp_app *a)
     du_form_dialog(a->ui,I_D_COLORS,_("Colors"),_("Colors used for pages that do not specify their own."),420,330,buttons,2,1);
     a->ui->dialog.accept=internet_colors_accept;a->ui->dialog.accept_ctx=a;
     const struct cp_internet_options *o=&a->internet;
-    du_property_control(a->ui,4,DU_CHECKBOX,1840,(struct du_rect){16,40,380,22},_("Use &Windows colors"))->value=(int)o->windows_colors;
+    du_property_control(a->ui,4,DU_CHECKBOX,1840,(struct du_rect){16,40,380,22},_("Use &CiukiOS colors"))->value=(int)o->windows_colors;
     du_property_control(a->ui,5,DU_CHECKBOX,1841,(struct du_rect){16,194,380,22},_("Use &hover color"))->value=(int)o->use_hover;
     const char *labels[]={_("&Text:"),_("&Background:"),_("&Visited links:"),_("&Unvisited links:"),_("Hover:")};
     unsigned values[]={o->text_color,o->background_color,o->visited_color,o->link_color,o->hover_color};
@@ -360,16 +361,15 @@ static void internet_build(struct cp_app *a)
     if(a->internet_tab==7) {dun_build(a);return;}
     char number[16];
     const char *const pages[]={_("General"),_("History"),_("Security"),_("Connections"),_("Programs"),_("Content"),_("Advanced")};
-    /* Seven IE 5 tabs across the 508-pixel page, each as wide as its label
-     * needs; the spare width is shared out, a shortfall taken evenly. */
-    int widths[7],total=0;
-    for(unsigned i=0;i<7;i++) { widths[i]=du_text_width(pages[i])+12;total+=widths[i]; }
-    int spare=508-total-6*2;
-    for(unsigned i=0,x=24;i<7;i++) {
-        int w=i<6?widths[i]+spare/7:532-(int)x; /* the last tab ends at the page edge */
-        add(a,DU_BUTTON,I_TAB0+(int)i,(int)x,40,w,24,pages[i])->value=(int)i==(a->internet_tab==INTERNET_ADVANCED_TAB?6:a->internet_tab);
-        x+=(unsigned)w+2;
-    }
+    /* upd13b: the seven IE 5 pages are the sheet's own tab strip, as the other multi-page applets (they were a row of
+     * push buttons above the page, upd13 self-test). The page content, laid out below that row, moves up 32 px. */
+    struct du_widget *strip=du_get(a->ui,C_TABS);
+    for(unsigned i=0;i<7;i++) a->internet_tabs[i]=(struct du_item){.text={pages[i]}};
+    if(strip) { strip->id=I_TABS; strip->items=a->internet_tabs; strip->count=7;
+                /* the sub-pages keep their tab selected: Certificates (6) and Ratings (8) are Content's, Dial-Up (7) Connections' */
+                strip->active=(unsigned)(a->internet_tab==INTERNET_ADVANCED_TAB ? 6 : a->internet_tab==6 || a->internet_tab==8 ? 5 :
+                                         a->internet_tab==7 ? 3 : a->internet_tab); }
+    unsigned first=a->ui->count;
     switch(a->internet_tab) {
     case 0:
         add(a,DU_LABEL,1740,24,78,508,18,_("Home page (http, https, file or about)"));
@@ -448,8 +448,9 @@ static void internet_build(struct cp_app *a)
         add(a,DU_BUTTON,CP_RATING_OPEN,24,282,376,24,_("Custom rating services (.rat)..."));
         break;
     case 6:
-        certificates_build(a);return;
-        break;
+        certificates_build(a);
+        for(unsigned i=first;i<a->ui->count;i++) a->ui->widgets[i].box.y-=32;
+        return;
     case INTERNET_ADVANCED_TAB: {
         /* IE 5 Advanced: Multimedia, Browsing, Printing and Search. */
         add(a,DU_LABEL,1740,24,78,508,18,_("Multimedia"));
@@ -466,12 +467,18 @@ static void internet_build(struct cp_app *a)
         break;
     }
     }
+    for(unsigned i=first;i<a->ui->count;i++) a->ui->widgets[i].box.y-=32;
     add(a,DU_LABEL,1749,24,334,508,18,_("Saved settings apply to new browser windows."));
     property_commands(a,I_APPLY);
     internet_sync(a);
 }
 static int internet_event(struct cp_app *a,const struct du_event *e)
 {
+    if(a->page==CP_INTERNET && e->type==DU_EV_SELECT && e->id==I_TABS && e->index>=0 && e->index<7) {
+        if(internet_capture(a))text(a,C_STATUS,_("Enter valid Internet settings before changing pages."));
+        else { a->internet_tab=e->index==6?INTERNET_ADVANCED_TAB:e->index;build(a); }
+        return 1;
+    }
     if(a->page!=CP_INTERNET || e->type!=DU_EV_ACTIVATE)return 0;
     if(e->id>=I_TAB0 && e->id<I_TAB0+7) {
         if(internet_capture(a))text(a,C_STATUS,_("Enter valid Internet settings before changing pages."));

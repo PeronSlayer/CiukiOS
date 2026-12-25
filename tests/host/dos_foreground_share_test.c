@@ -217,6 +217,139 @@ static void scanout_replay(void)
     puts("fx-war2cur full-screen copy transport: the scanout worker keeps its 10 ms cadence ahead of the foreground VM's preference; control reproduces the 100 ms starvation gap PASS");
 }
 
+/* fx-duke3dperf round 3: the boot 93 mix around Duke Nukem 3D in full screen
+ * (trial machine, update upd12x, s2 1840-1880): the VM (base 9, always ready
+ * but for a 0.2 ms HLT every 24 ms: blk=2524 in 60 s), the audio refill
+ * (audio class, every 5.33 ms for 0.28 ms: 53-57 permille), the shared device
+ * worker (every 3 ms for 0.1 ms: 30-37 permille), the desktop (share group,
+ * every 5 ms for 0.15 ms: desktop#53 35-40 permille), the display watchdog's
+ * 10 ms frame sampler at priority 7 and eight user threads at priority 7 that
+ * wake every 50 ms for 0.1 ms (with the sampler, about 87 starvation boosts a
+ * second: 175 per 2 s). Boot 93: the VM left the CPU 768 times a second while
+ * ready (vm_perf_sched pre=46091 in 60 s, 94 % under 1 ms). The control is the
+ * scheduler before the slice (fg_slicing off). */
+#define DK_USERS 8u
+static struct task dk_refill, dk_work, dk_watch, dk_users[DK_USERS];
+struct dk_load { struct task *t; unsigned period_us, run_us, phase_us, left, due_us; uint64_t ready_us, wait_max_us; };
+struct dk_result { unsigned pre, pre_device, pre_ordinary, wait_max_us, slices, turns, deferred, device_turns, boosts, share_turns;
+                   uint64_t vm_us, desktop_us, user_wait_max_us, refill_wait_max_us; };
+static void dk_run(bool slicing, struct dk_result *r)
+{
+    policy_reset(); foreground = true; audio_focus = &normal; fg_slicing = slicing;
+    task_set_base(&normal, P_NORMAL, SCHED_FOREGROUND);
+    task_set_share_group(&ui, true);
+    hog.state = T_BLOCKED;   /* unused here */
+    struct task *chain = &ui;
+    dk_refill = (struct task){.id = 20, .prio = P_DEVICE, .state = T_BLOCKED, .generation = 1}; strcpy(dk_refill.name, "audio-re");
+    dk_work = (struct task){.id = 21, .prio = P_DEVICE, .state = T_BLOCKED, .generation = 1}; strcpy(dk_work.name, "device-w");
+    dk_watch = (struct task){.id = 22, .prio = P_NORMAL, .state = T_BLOCKED, .generation = 1}; strcpy(dk_watch.name, "display-wd");
+    chain->all_next = &dk_refill; dk_refill.all_next = &dk_work; dk_work.all_next = &dk_watch; chain = &dk_watch;
+    for (unsigned i = 0; i < DK_USERS; i++) {
+        dk_users[i] = (struct task){.id = 30 + i, .prio = P_NORMAL, .state = T_BLOCKED, .generation = 1, .user = true};
+        snprintf(dk_users[i].name, sizeof(dk_users[i].name), "user%u", i);
+        chain->all_next = &dk_users[i]; chain = &dk_users[i];
+    }
+    task_set_audio_class(&dk_refill);
+    ui.state = T_BLOCKED;
+    struct dk_load load[4 + DK_USERS] = {
+        {&dk_refill, 5330, 280, 100, 0, 0, 0, 0}, {&dk_work, 3000, 100, 700, 0, 0, 0, 0},
+        {&ui, 5000, 150, 2300, 0, 0, 0, 0}, {&dk_watch, 10000, 50, 4100, 0, 0, 0, 0},
+    };
+    for (unsigned i = 0; i < DK_USERS; i++) load[4 + i] = (struct dk_load){&dk_users[i], 50000, 100, 1000 + i * 6170, 0, 0, 0, 0};
+    for (unsigned i = 0; i < 4 + DK_USERS; i++) load[i].due_us = load[i].phase_us;
+    rq_push(&normal); schedule();
+    CHECK(g_current == &normal);
+    memset(r, 0, sizeof(*r));
+    unsigned vm_hlt = 0, vm_wake_us = 24000;
+    uint64_t vm_out_us = 0; bool vm_out = false;
+    const unsigned total_us = 10000000;
+    for (unsigned us = 0; us < total_us; us += 10) {
+        for (unsigned i = 0; i < 4 + DK_USERS; i++) {
+            struct dk_load *l = &load[i];
+            if (us == l->due_us) {
+                l->due_us += l->period_us;
+                /* An event for a task that has not run yet queues its work (a
+                 * desktop handles every queued message in its next turn). */
+                if (l->t->state == T_BLOCKED) { l->left = l->run_us; l->ready_us = us; task_start(l->t); g_need_resched = true; }
+                else l->left += l->run_us;
+            }
+        }
+        /* Wakes go through kwait (sync.c wait_wake), which always asks for a reschedule. */
+        if (us == vm_wake_us && normal.state == T_BLOCKED) { task_start(&normal); g_need_resched = true; vm_wake_us += 24000; }
+        else if (us == vm_wake_us) vm_wake_us += 24000;
+        if (g_need_resched) schedule();
+        struct task *now = g_current;
+        /* VM preemptions: the VM left the CPU while still ready. */
+        if (now != &normal && normal.state == T_READY && !vm_out) {
+            vm_out = true; vm_out_us = us; r->pre++;
+            if (now->prio == P_DEVICE) r->pre_device++; else r->pre_ordinary++;
+        }
+        if (vm_out && (now == &normal || normal.state != T_READY)) {
+            if (now == &normal && us - vm_out_us > r->wait_max_us) r->wait_max_us = (unsigned)(us - vm_out_us);
+            vm_out = false;
+        }
+        if (now == &normal) {
+            r->vm_us += 10;
+            /* the HLT: 0.2 ms every 24 ms, woken by the virtual timer */
+            if (++vm_hlt == 2400 - 20) { vm_hlt = 0; normal.state = T_BLOCKED; vm_wake_us = us + 200; vm_wake_us -= vm_wake_us % 10; schedule(); }
+        } else if (now != &idle) {
+            struct dk_load *l = 0;
+            for (unsigned i = 0; i < 4 + DK_USERS; i++) if (load[i].t == now) l = &load[i];
+            CHECK(l);
+            if (now == &ui) r->desktop_us += 10;
+            if (l->ready_us != UINT64_MAX) {
+                uint64_t waited = us - l->ready_us;
+                if (now == &dk_refill && waited > r->refill_wait_max_us) r->refill_wait_max_us = waited;
+                if (now->prio == P_NORMAL && waited > r->user_wait_max_us) r->user_wait_max_us = waited;
+                l->ready_us = UINT64_MAX;
+            }
+            if (l->left > 10) l->left -= 10;
+            else { l->left = 0; now->state = T_BLOCKED; cycles += 10; cpu_account(); schedule(); goto ticked; }
+        }
+        cycles += 10; cpu_account();
+ticked:
+        if ((us + 10) % 1000 == 0) {
+            g_ticks++; sched_tick();
+            for (unsigned k = 0; deferred_fn && k < 1024; k++) { kwork_fn fn = deferred_fn; deferred_fn = 0; fn(deferred_arg); }
+        }
+    }
+    r->boosts = g_starvation_boosts; r->share_turns = share_stats.turns;
+    r->slices = fg_stats.slices; r->turns = fg_stats.background_turns;
+    r->deferred = fg_stats.deferred; r->device_turns = fg_stats.device_turns;
+    fg_slicing = true;
+    for (unsigned i = 0; i < DK_USERS; i++) { ktimer_cancel(&dk_users[i].ready_timer); if (rq_linked(&dk_users[i])) rq_remove(&dk_users[i]); }
+    ktimer_cancel(&dk_watch.ready_timer);
+}
+static void dk_print(const char *title, const struct dk_result *r)
+{
+    printf("fx-duke3dperf r3 %s: vm_pre_per_s=%u (device=%u ordinary=%u) vm_wait_max_us=%u vm_pm=%u desktop_pm=%u "
+           "user_wait_max_ms=%llu refill_wait_max_us=%llu boosts_per_2s=%u share_turns_per_s=%u slices=%u background_turns=%u deferred=%u device_turns=%u\n",
+           title, r->pre / 10, r->pre_device / 10, r->pre_ordinary / 10, r->wait_max_us,
+           (unsigned)(r->vm_us / 10000), (unsigned)(r->desktop_us / 10000),
+           (unsigned long long)(r->user_wait_max_us / 1000), (unsigned long long)r->refill_wait_max_us,
+           r->boosts / 5, r->share_turns / 10, r->slices, r->turns, r->deferred, r->device_turns);
+}
+static void duke_slice_replay(void)
+{
+    struct dk_result old, now;
+    dk_run(false, &old); dk_print("before (no slice)", &old);
+    dk_run(true, &now); dk_print("after (20 ms slice)", &now);
+    /* The control reproduces the trial's pattern: hundreds of preemptions a second, mostly ordinary work. */
+    CHECK(old.pre / 10 >= 400);
+    /* After: ordinary work leaves the VM's slice only at its end (at most one turn per 20 ms slice). */
+    CHECK(now.pre_ordinary / 10 <= 1000 / SCHED_FG_MIN_SLICE + 2);
+    CHECK(now.pre_device == old.pre_device || now.pre_device <= old.pre_device + old.pre_device / 10);
+    CHECK(now.pre_ordinary * 4 <= old.pre_ordinary && now.pre < old.pre);
+    /* Device service is as prompt as before; the desktop keeps its share; nothing starves. */
+    CHECK(now.refill_wait_max_us <= old.refill_wait_max_us && now.refill_wait_max_us <= 1000);
+    CHECK(now.desktop_us * 100 >= old.desktop_us * 90);
+    CHECK(now.user_wait_max_us <= old.user_wait_max_us + (SCHED_FG_MIN_SLICE + SCHED_FG_BACKGROUND) * 1000 * 2);
+    CHECK(now.vm_us * 1000 >= old.vm_us * 995);   /* CPU is conserved here: the model has no switch cost */
+    CHECK(now.wait_max_us <= (SCHED_FG_BACKGROUND + 1) * 1000);   /* the turn, then the tick that ends it */
+    CHECK(now.slices && now.turns && now.deferred);
+    puts("fx-duke3dperf r3 foreground slice: in the boot 93 mix ordinary work leaves the full-screen VM's 20 ms slice only at its end; device service, desktop share and the starvation bound kept PASS");
+}
+
 static void irqoff_population(void)
 {
     policy_reset();
@@ -248,10 +381,11 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--irqoff")) { irqoff_population(); return 0; }
     if (argc == 2 && !strcmp(argv[1], "--audio")) { irq_dispatch(); return 0; }
     if (argc == 2 && !strcmp(argv[1], "--scanout")) { scanout_replay(); return 0; }
+    if (argc == 2 && !strcmp(argv[1], "--fgslice")) { duke_slice_replay(); return 0; }
     mix("Duke-capacity", 20, 857, true);
     mix("Warcraft-capacity", 20, 338, true);
     mix("img18-Duke-device-band", 160, 857, false);
     mix("img18-Warcraft-device-band", 210, 338, false);
-    irq_dispatch(); scanout_replay(); irqoff_population();
+    irq_dispatch(); scanout_replay(); duke_slice_replay(); irqoff_population();
     return 0;
 }

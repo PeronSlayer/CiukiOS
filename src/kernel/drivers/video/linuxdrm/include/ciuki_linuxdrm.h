@@ -470,6 +470,9 @@ void ldrm_dev_printk(const struct device *, const char *level, const char *fmt, 
 
 /* ---- BUG/WARN: quarantine + unwind, record + continue (doc section 6) ---- */
 void ldrm_bug(const char *file, int line) __attribute__((noreturn));
+/* A revoked I/O authority is a device error, not a BUG. Quarantine and
+ * unwind an active driver entry; outside an entry return -EIO safely. */
+int ldrm_io_fault(const char *reason);
 int ldrm_warn(const char *file, int line, const char *what);
 #define BUG() ldrm_bug(__FILE__, __LINE__)
 #define BUG_ON(condition) do { if (unlikely(condition)) BUG(); } while (0)
@@ -915,10 +918,12 @@ size_t ldrm_ksize(const void *);
 #define kvfree(p) kfree(p)
 #define kvfree_sensitive(p, l) kfree(p)
 #define kvrealloc(p, o, n, f) krealloc(p, n, f)
-#define vmalloc(s) kmalloc(s, GFP_KERNEL)
-#define vzalloc(s) kzalloc(s, GFP_KERNEL)
-#define vmalloc_array(n, s) kmalloc_array(n, s, GFP_KERNEL)
-#define vcalloc(n, s) kcalloc(n, s, GFP_KERNEL)
+/* vmalloc family: page-aligned (port.c ldrm_vmalloc; fx-chromeh6). */
+void *ldrm_vmalloc(size_t, gfp_t);
+#define vmalloc(s) ldrm_vmalloc((s), GFP_KERNEL)
+#define vzalloc(s) ldrm_vmalloc((s), GFP_KERNEL | __GFP_ZERO)
+#define vmalloc_array(n, s) vmalloc(size_mul((n), (s)))
+#define vcalloc(n, s) vzalloc(size_mul((n), (s)))
 #define vfree(p) kfree(p)
 #define is_vmalloc_addr(p) false
 #define kmemleak_update_trace(p) do { } while (0)
@@ -1197,7 +1202,27 @@ void ldrm_wake_up(struct wait_queue_head *, unsigned int mode, int nr, void *key
 #define wait_event_timeout(wq, condition, timeout) \
     ((long)(timeout) >= (long)MAX_SCHEDULE_TIMEOUT ? ldrm_wait_cond(condition, LINUXDRM_UNBOUNDED_WAIT_MS, true) : \
      ldrm_wait_cond(condition, jiffies_to_msecs((unsigned long)(timeout)), false))
-#define wait_event_interruptible_timeout(wq, condition, timeout) wait_event_timeout(wq, condition, timeout)
+/* fx-gpunv A9: Linux ends an interruptible wait with -ERESTARTSYS when a
+ * signal is pending (prepare_to_wait_event after the first check), and
+ * drm_wait_vblank_ioctl then returns -EINTR with the request rewritten to
+ * the absolute target for the restart (libdrm drmWaitVBlank loops on
+ * EINTR). CiukiOS has no signals; ldrm_wait_restart answers 1 only for a
+ * vblank queue of the device inside linuxdrm_wait_vblank's restart frame,
+ * whose caller sleeps outside the service reservation and restarts: one
+ * wait step (the polled interrupt), one check, then -ERESTARTSYS. 2 is that
+ * caller's 3 s bound: the check, then a timed-out wait (0, upstream's
+ * -EBUSY with the reply). 0 everywhere else: the ordinary bounded wait. */
+int ldrm_wait_restart(const struct wait_queue_head *);
+#define wait_event_interruptible_timeout(wq, condition, timeout) ({                          \
+        int __restart = ldrm_wait_restart(&(wq));                                            \
+        long __waited;                                                                       \
+        if (!__restart) __waited = wait_event_timeout(wq, condition, timeout);              \
+        else if (condition) __waited = 1;                                                    \
+        else {                                                                               \
+            ldrm_wait_step();                                                                \
+            __waited = (condition) ? 1 : __restart > 1 ? 0 : -ERESTARTSYS;                   \
+        }                                                                                    \
+        __waited; })
 #define wait_event_lock_irq(wq, condition, lock) do { spin_unlock_irq(&(lock)); wait_event(wq, condition); spin_lock_irq(&(lock)); } while (0)
 #define wait_event_interruptible_locked(wq, condition) ({ wait_event(wq, condition); 0; })
 /* wait_bit.h: wait_var_event polls its condition like wait_event. */
@@ -1380,7 +1405,9 @@ static inline void *memdup_user(const void __user *src, size_t len)
 
 /* ---- files, inodes, poll, mm objects (the parts the DRM core reads) ------ */
 struct inode { dev_t i_rdev; void *i_private; struct address_space *i_mapping; };
-struct address_space { void *host; };
+struct address_space_operations;
+struct address_space { void *host; const struct address_space_operations *a_ops;
+    gfp_t gfp_mask; bool unevictable_ciuki; void *shmem_ciuki; };
 struct file_operations;
 struct file { void *private_data; unsigned int f_flags; fmode_t f_mode; loff_t f_pos;
               struct inode *f_inode; const struct file_operations *f_op; struct address_space *f_mapping;
@@ -1479,7 +1506,11 @@ struct device { const char *init_name; void *driver_data; struct device *parent;
                 /* fx-i915 round 11 (listed for fx-gpuplat): include/linux/pm.h
                  * dev_pm_info.is_suspended, which i915's display power code
                  * reads (no system suspend: always false) */
-                struct { bool is_suspended; } power; };
+                struct { bool is_suspended; } power;
+                void *platform_data;
+                /* fx-chromeh6 part 3: include/linux/device.h's bus type
+                 * (dev_is_pci); NULL unless a glue sets &pci_bus_type */
+                const struct bus_type *bus; };
 /* drivers/base/core.c reference counting: device_initialize takes the
  * first reference; the last put_device calls release. */
 void ldrm_device_initialize(struct device *);
@@ -1503,8 +1534,15 @@ struct device_attribute {
 };
 #define __ATTR_RO(_name) { .attr = { .name = __stringify(_name), .mode = 0444 }, .show = _name##_show }
 #define DEVICE_ATTR_RO(_name) struct device_attribute dev_attr_##_name = __ATTR_RO(_name)
+/* A module that publishes its device files to the native owner interposes
+ * the two calls for that unit only (its build.py UNIT_DEFINES); every other
+ * unit keeps the accepted-and-never-shown files (dmapool.c's "pools"). */
+#ifndef device_create_file
 #define device_create_file(d, a) ((void)(d), (void)(a), 0)
+#endif
+#ifndef device_remove_file
 #define device_remove_file(d, a) do { (void)(d); (void)(a); } while (0)
+#endif
 /* drivers/base/devres.c: resources released with the device's managed
  * actions (devm_add_action) at unbind, in reverse order of addition. */
 typedef void (*dr_release_t)(struct device *dev, void *res);
@@ -1612,7 +1650,23 @@ static inline void dev_set_drvdata(struct device *d, void *p) { d->driver_data =
 static inline const char *dev_name(const struct device *d) { return d && d->init_name ? d->init_name : "linuxdrm"; }
 #define get_device(d) ldrm_get_device(d)
 #define put_device(d) ldrm_put_device(d)
-#define dev_is_pci(d) false
+/* include/linux/pci.h (v6.1.100): dev_is_pci(d) ((d)->bus == &pci_bus_type).
+ * fx-chromeh6 part 3 (listed layer change): a module glue that presents its
+ * owner's function as the PCI core does (drivers/pci/probe.c
+ * pci_setup_device: dev->dev.bus = &pci_bus_type) makes drm_set_busid
+ * answer with drm_pci_set_busid (drm_pci.c), "pci:DDDD:BB:SS.F", as Linux;
+ * any other device keeps dev->unique. Defined once by the layer (device.c). */
+struct bus_type { const char *name; };
+extern const struct bus_type pci_bus_type;
+#define dev_is_pci(d) ((d)->bus == &pci_bus_type)
+#ifdef CIUKI_LDRM_PCI_UNIT
+/* include/uapi/linux/pci.h and arch/x86/include/asm/pci.h
+ * (CONFIG_PCI_DOMAINS: the root bus's segment, 0 on every CiukiOS target),
+ * for drm_pci.c only: each module port defines its own copies. */
+#define PCI_SLOT(devfn) (((devfn) >> 3) & 0x1f)
+#define PCI_FUNC(devfn) ((devfn) & 0x07)
+static inline int pci_domain_nr(struct pci_bus *bus) { (void)bus; return 0; }
+#endif
 #define compat_ptr(x) ((void __user *)(uintptr_t)(x))
 #define in_compat_syscall() false
 
@@ -1640,9 +1694,11 @@ enum dma_data_direction { DMA_BIDIRECTIONAL = 0, DMA_TO_DEVICE = 1, DMA_FROM_DEV
  * Declarations the GEM core compiles against. fx-nv30 round 4 (amendment 14
  * of gpu-platform-complete.md): shmem_file_setup gives drm_gem_object_init's
  * backing file to TTM modules that create their GEM objects with it
- * (nouveau); the file never holds a page (shmem_read_mapping_page refuses,
- * drm_gem_get_pages is no TTM module's path), so the page helpers below are
- * never reached with a page. */
+ * (nouveau). The file is the resident page cache of linuxdrm/shmem.c
+ * (fx-intelops round 3), which also serves a shmem-helper module's objects
+ * (fx-chromeh6: drm_gem_get_pages -> shmem_read_mapping_page): pages from
+ * the page service, held until shmem_truncate_range or the file's last
+ * fput; put_page/pagevec_release drop a reader's reference. */
 #define VM_NONE 0x00000000UL
 #define VM_READ 0x00000001UL
 #define VM_WRITE 0x00000002UL
@@ -1666,6 +1722,10 @@ typedef unsigned int vm_fault_t;
 struct vm_fault { struct vm_area_struct *vma; unsigned int flags; pgoff_t pgoff; unsigned long address; struct page *page; };
 struct vm_operations_struct { void (*open)(struct vm_area_struct *); void (*close)(struct vm_area_struct *);
     vm_fault_t (*fault)(struct vm_fault *); int (*access)(struct vm_area_struct *, unsigned long, void *, int, int); };
+unsigned long ldrm_vm_mmap(struct file *, unsigned long addr, unsigned long len, unsigned long prot,
+                           unsigned long flags, unsigned long offset);
+struct vm_area_struct *ldrm_find_vma(struct mm_struct *, unsigned long addr);
+int ldrm_mmap_write_lock_killable(struct mm_struct *);
 static inline unsigned long vma_pages(const struct vm_area_struct *vma) { return (vma->vm_end - vma->vm_start) >> PAGE_SHIFT; }
 static inline pgprot_t vm_get_page_prot(unsigned long vm_flags) { pgprot_t p = { vm_flags }; return p; }
 /* The caching of a mapping rides in two pgprot bits above the VM_* flags
@@ -1686,9 +1746,11 @@ static inline pgprot_t vm_get_page_prot(unsigned long vm_flags) { pgprot_t p = {
  * page is highmem. */
 struct ldrm_run;
 struct page { unsigned long flags; unsigned long private; struct list_head lru; void *virtual_ciuki;
-              dma_addr_t bus_ciuki; struct ldrm_run *run_ciuki; };
+              dma_addr_t bus_ciuki; struct ldrm_run *run_ciuki;
+              unsigned int shmem_refs_ciuki; };
 struct folio { struct page page; };
 unsigned long ldrm_page_to_pfn(const struct page *);
+struct page *ldrm_pfn_to_page(unsigned long);
 #define page_to_pfn(p) ldrm_page_to_pfn(p)
 #define page_to_phys(p) ((phys_addr_t)(p)->bus_ciuki)
 #define page_address(p) ((p)->virtual_ciuki)
@@ -1696,9 +1758,21 @@ unsigned long ldrm_page_to_pfn(const struct page *);
 #define set_page_private(p, v) ((p)->private = (unsigned long)(v))
 #define page_private(p) ((p)->private)
 #define put_page(p) ldrm_put_page(p)
-#define get_page(p) ((void)(p))
-#define set_page_dirty(p) ((void)(p))
-#define mark_page_accessed(p) ((void)(p))
+void ldrm_get_page(struct page *);
+#define get_page(p) ldrm_get_page(p)
+#define LDRM_PAGE_DIRTY (1UL << 0)
+#define LDRM_PAGE_ACCESSED (1UL << 1)
+#define LDRM_PAGE_RECLAIM (1UL << 2)
+#define set_page_dirty(p) ((p)->flags |= LDRM_PAGE_DIRTY)
+#define mark_page_accessed(p) ((p)->flags |= LDRM_PAGE_ACCESSED)
+static inline bool clear_page_dirty_for_io(struct page *p)
+{ bool dirty = !!(p->flags & LDRM_PAGE_DIRTY); p->flags &= ~LDRM_PAGE_DIRTY; return dirty; }
+#define SetPageReclaim(p) ((p)->flags |= LDRM_PAGE_RECLAIM)
+#define ClearPageReclaim(p) ((p)->flags &= ~LDRM_PAGE_RECLAIM)
+/* No swap I/O is outstanding on the resident platform. Pinned pages are
+ * conservatively in use and must not enter the no-swap writeback path. */
+#define PageWriteback(p) ((void)(p), false)
+#define page_mapped(p) ((p)->shmem_refs_ciuki > 1)
 /* fx-i915 round 8: the page lock (one operation at a time, doc 4.1: free). */
 #define trylock_page(p) ((void)(p), true)
 #define unlock_page(p) ((void)(p))
@@ -1714,16 +1788,39 @@ void ldrm_pagevec_release(struct pagevec *);
 #define __pagevec_release(pv) ldrm_pagevec_release(pv)
 #define pagevec_release(pv) ldrm_pagevec_release(pv)
 #define check_move_unevictable_pages(pv) ((void)(pv))
-#define mapping_set_unevictable(m) ((void)(m))
-#define mapping_clear_unevictable(m) ((void)(m))
-#define mapping_gfp_constraint(m, f) ((gfp_t)0 & (f))
-#define mapping_set_gfp_mask(m, f) ((void)(m))
-#define mapping_gfp_mask(m) GFP_KERNEL
+#define mapping_set_unevictable(m) ((m)->unevictable_ciuki = true)
+#define mapping_clear_unevictable(m) ((m)->unevictable_ciuki = false)
+#define mapping_gfp_constraint(m, f) (mapping_gfp_mask(m) & (f))
+#define mapping_set_gfp_mask(m, f) ((m)->gfp_mask = (f))
+#define mapping_gfp_mask(m) ((m)->gfp_mask ? (m)->gfp_mask : GFP_KERNEL)
 struct file *ldrm_shmem_file_setup(const char *name, loff_t size, unsigned long flags);
 struct page *ldrm_shmem_read_mapping_page(struct address_space *, pgoff_t);
+struct page *ldrm_shmem_read_mapping_page_gfp(struct address_space *, pgoff_t, gfp_t);
+struct page *ldrm_find_lock_page(struct address_space *, pgoff_t);
+void ldrm_shmem_truncate_range(struct inode *, loff_t, loff_t);
+void ldrm_shmem_fput(struct file *);
+struct vfsmount;
+static inline struct file *shmem_file_setup_with_mnt(struct vfsmount *mnt, const char *name, loff_t size,
+                                                   unsigned long flags)
+{ if (mnt) return (struct file *)(intptr_t)-EOPNOTSUPP; return ldrm_shmem_file_setup(name, size, flags); }
 #define shmem_file_setup(n, s, f) ldrm_shmem_file_setup((n), (s), (f))
 #define shmem_read_mapping_page(m, i) ldrm_shmem_read_mapping_page((m), (i))
-#define shmem_read_mapping_page_gfp(m, i, g) ldrm_shmem_read_mapping_page((m), (i))
+#define shmem_read_mapping_page_gfp(m, i, g) ldrm_shmem_read_mapping_page_gfp((m), (i), (g))
+#define find_lock_page(m, i) ldrm_find_lock_page((m), (i))
+#define shmem_truncate_range(n, s, e) ldrm_shmem_truncate_range((n), (s), (e))
+/* mm/truncate.c invalidate_mapping_pages (shmem.c; fx-chromeh6: the GEM
+ * shmem helper's drm_gem_shmem_purge_locked calls it after truncation). */
+unsigned long ldrm_invalidate_mapping_pages(struct address_space *, pgoff_t start, pgoff_t end);
+#define invalidate_mapping_pages(m, s, e) ldrm_invalidate_mapping_pages((m), (s), (e))
+#define WB_SYNC_NONE 0
+#define SWAP_CLUSTER_MAX 32
+#define AOP_WRITEPAGE_ACTIVATE 0x80000
+struct writeback_control { int sync_mode; long nr_to_write; loff_t range_start, range_end; int for_reclaim; };
+struct address_space_operations {
+    int (*writepage)(struct page *, struct writeback_control *);
+    int (*write_begin)(struct file *, struct address_space *, loff_t, unsigned int, struct page **, void **);
+    int (*write_end)(struct file *, struct address_space *, loff_t, unsigned int, unsigned int, struct page *, void *);
+};
 struct notifier_block { int (*notifier_call)(struct notifier_block *, unsigned long, void *); struct notifier_block *next; int priority; };
 struct device_node;
 struct fwnode_handle;
@@ -1763,6 +1860,15 @@ struct super_block { int unused; };
 struct vfsmount { struct super_block *mnt_sb; };
 struct fs_context;
 struct file_system_type { const char *name; struct module *owner; int (*init_fs_context)(struct fs_context *); void (*kill_sb)(struct super_block *); };
+/* No mountable tmpfs/THP filesystem: shmem_file_setup uses the resident
+ * platform service. i915_gemfs_init on gen2/gen3 returns before lookup. */
+#define SB_KERNMOUNT (1UL << 22)
+static inline struct file_system_type *get_fs_type(const char *name)
+{ (void)name; return NULL; }
+static inline struct vfsmount *vfs_kern_mount(struct file_system_type *type, int flags,
+                                            const char *name, void *data)
+{ (void)type; (void)flags; (void)name; (void)data; return (struct vfsmount *)(intptr_t)-ENODEV; }
+static inline void kern_unmount(struct vfsmount *mnt) { WARN_ON(mnt); }
 struct pseudo_fs_context { int unused; };
 int ldrm_simple_pin_fs(struct file_system_type *, struct vfsmount **, int *count);
 void ldrm_simple_release_fs(struct vfsmount **, int *count);
@@ -1952,8 +2058,16 @@ void ldrm_iounmap(const volatile void __iomem *);
 #define MEMREMAP_WB 1
 #define MEMREMAP_WT 2
 #define MEMREMAP_WC 4
-#define memremap(a, s, f) ((void *)ldrm_ioremap((a), (s), (f) == MEMREMAP_WB ? 0 : (f) == MEMREMAP_WC ? 1 : 2))
-#define memunmap(a) ldrm_iounmap(a)
+/* kernel/iomem.c memremap/memunmap (v6.1.100 71-160), acpi.c: a range
+ * inside the owner's BARs or the aperture is ldrm_ioremap's (as before);
+ * MEMREMAP_WB of any other range is arch_memremap_wb's (ioremap_cache of
+ * memory that is not RAM), the platform's firmware_map (linuxdrm.h), which
+ * maps only firmware-reserved memory; then MEMREMAP_WT and MEMREMAP_WC in
+ * upstream's order. memunmap gives back either kind. */
+void *ldrm_memremap(resource_size_t, size_t, unsigned long flags);
+void ldrm_memunmap(void *);
+#define memremap(a, s, f) ldrm_memremap((a), (s), (f))
+#define memunmap(a) ldrm_memunmap(a)
 struct io_mapping { resource_size_t base; unsigned long size; pgprot_t prot; void __iomem *iomem; };
 static inline struct io_mapping *io_mapping_init_wc(struct io_mapping *m, resource_size_t base, unsigned long size)
 { m->iomem = ldrm_ioremap(base, size, 1); if (!m->iomem) return NULL; m->base = base; m->size = size;
@@ -1969,8 +2083,18 @@ static inline void io_mapping_unmap(void __iomem *v) { (void)v; }
 #define io_mapping_unmap_local(v) io_mapping_unmap(v)
 #define io_mapping_map_atomic_wc(m, off) io_mapping_map_wc((m), (off), PAGE_SIZE)
 #define io_mapping_unmap_atomic(v) io_mapping_unmap(v)
-#define arch_phys_wc_add(base, size) 0
-#define arch_phys_wc_del(h) do { (void)(h); } while (0)
+/* fx-patwc: x86 arch_phys_wc_add/del (mtrr.c 565-598) through the
+ * platform (linuxdrm.h phys_wc_add): a WC MTRR where the PAT gives none
+ * (radeon_bo_init's VRAM aperture, radeon's AGP aperture, i915's GMADR). */
+int linuxdrm_phys_wc_add(unsigned long long base, unsigned long long size);
+void linuxdrm_phys_wc_del(int handle);
+#define arch_phys_wc_add(base, size) linuxdrm_phys_wc_add((base), (size))
+#define arch_phys_wc_del(h) linuxdrm_phys_wc_del(h)
+/* fx-radeonops final round: power_supply_is_system_supplied through the
+ * platform (linuxdrm.h power_supplied; 1 without a known supply). A module's
+ * include/linux/power_supply.h names it; no macro here, so a module with its
+ * own definition keeps it. */
+int linuxdrm_power_supply_is_system_supplied(void);
 #define arch_io_reserve_memtype_wc(b, s) 0
 #define arch_io_free_memtype_wc(b, s) do { } while (0)
 /* x86 cpuinfo: the CiukiOS baseline is i686 (family 6, doc
@@ -2227,6 +2351,27 @@ static inline void *memdup_array_user(const void __user *src, size_t n, size_t s
 #define oops_in_progress 0
 #define NOTIFY_DONE 0x0000
 #define NOTIFY_OK 0x0001
+/* include/linux/notifier.h 199-205: the stop bit and NOTIFY_BAD. */
+#define NOTIFY_STOP_MASK 0x8000
+#define NOTIFY_BAD 0x8002
+/* fx-intelops final round (acpi.c): drivers/acpi/event.c's chain
+ * (v6.1.100 25-50) on kernel/notifier.c's register/unregister/call
+ * (22-94), and include/acpi/acpi_bus.h 501-507's event record (the list
+ * node is the netlink queue's, unused by notifiers). The events come from
+ * the kernel's ACPI worker (linuxdrm_acpi_event) and are delivered at the
+ * owner's next deferred-work point, without a held lock (port.c). */
+typedef char acpi_device_class[20];
+typedef char acpi_bus_id[8];
+struct acpi_bus_event { struct list_head node; acpi_device_class device_class; acpi_bus_id bus_id; u32 type; u32 data; };
+int ldrm_register_acpi_notifier(struct notifier_block *);
+int ldrm_unregister_acpi_notifier(struct notifier_block *);
+#define register_acpi_notifier(nb) ldrm_register_acpi_notifier(nb)
+#define unregister_acpi_notifier(nb) ldrm_unregister_acpi_notifier(nb)
+/* fx-intelops round 2: the backlight type is upstream's
+ * __acpi_video_get_backlight_type (drivers/acpi/video_detect.c, compiled
+ * whole into the layer, build.py ACPI_UNITS) over the ACPI device
+ * interface of ciuki_linuxdrm_acpi.h; a module declares it through its
+ * acpi/video.h (include/acpi/video.h 71-82 with CONFIG_ACPI_VIDEO). */
 /* dynamic debug class maps (no CONFIG_DYNAMIC_DEBUG_CORE: empty). */
 #ifndef DECLARE_DYNDBG_CLASSMAP
 #define DECLARE_DYNDBG_CLASSMAP(...) struct ldrm_dyndbg_unused
@@ -2270,8 +2415,7 @@ struct work_struct *ldrm_current_work(void);
 #define request_module(...) (-ENOENT)
 /* i2c (drivers/i2c/i2c-core-base.c semantics, i2c.c): adapters a module
  * registers for DDC (i2c-algo-bit or its own algorithm) and i2c_transfer;
- * no i2c client devices or drivers are instantiated (encoder slaves such
- * as ch7006 are separate drivers: drm_i2c_encoder_init answers -ENODEV). */
+ * explicitly instantiated clients bind registered original drivers. */
 #include <uapi/linux/i2c.h>
 #define I2C_NAME_SIZE 20
 #define I2C_MODULE_PREFIX "i2c:"
@@ -2279,6 +2423,7 @@ struct work_struct *ldrm_current_work(void);
 #define I2C_CLASS_DDC (1 << 3)
 #define I2C_CLASS_SPD (1 << 7)
 #define I2C_CLIENT_TEN 0x10
+#define I2C_CLIENT_SLAVE 0x20
 #define I2C_LOCK_ROOT_ADAPTER 0x01
 #define I2C_LOCK_SEGMENT 0x02
 struct i2c_adapter;
@@ -2312,6 +2457,7 @@ struct i2c_adapter {
     char name[48];
     const struct i2c_adapter_quirks *quirks;
     struct list_head ldrm_node;        /* the layer's adapter list */
+    struct list_head ldrm_clients;
 };
 #define to_i2c_adapter(d) container_of(d, struct i2c_adapter, dev)
 struct i2c_client {
@@ -2320,6 +2466,7 @@ struct i2c_client {
     struct i2c_adapter *adapter;
     struct device dev;
     int init_irq, irq;
+    struct list_head ldrm_node;
 };
 #define to_i2c_client(d) container_of(d, struct i2c_client, dev)
 struct i2c_board_info {
@@ -2343,18 +2490,21 @@ struct i2c_driver {
     void (*shutdown)(struct i2c_client *client);
     struct device_driver driver;
     const struct i2c_device_id *id_table;
-    /* fx-nv30 amendment request 17 (doc section 21): Linux's detect
-     * callback (include/linux/i2c.h), which nouveau's
-     * nvkm/subdev/therm/ic.c:76 calls through to_i2c_driver; never reached
-     * here (i2c_new_client_device answers -ENODEV first). */
+    /* Explicit sensor candidates call the original detector through
+     * nvkm/subdev/therm/ic.c; no firmware-wide automatic I2C scan. */
     int (*detect)(struct i2c_client *client, struct i2c_board_info *info);
+    struct list_head ldrm_node;
 };
 #define to_i2c_driver(d) container_of(d, struct i2c_driver, driver)
 static inline void *i2c_get_adapdata(const struct i2c_adapter *a) { return dev_get_drvdata(&a->dev); }
 static inline void i2c_set_adapdata(struct i2c_adapter *a, void *data) { dev_set_drvdata(&a->dev, data); }
 static inline void *i2c_get_clientdata(const struct i2c_client *c) { return dev_get_drvdata(&c->dev); }
 static inline void i2c_set_clientdata(struct i2c_client *c, void *data) { dev_set_drvdata(&c->dev, data); }
-static inline bool i2c_client_has_driver(struct i2c_client *c) { (void)c; return false; }
+static inline bool i2c_client_has_driver(struct i2c_client *c)
+{
+    /* linux/err.h itself includes this service header through linux/types.h. */
+    return c && (uintptr_t)c < (uintptr_t)-4095 && c->dev.driver;
+}
 #define I2C_AQ_NO_CLK_STRETCH (1 << 4)
 #define I2C_AQ_NO_ZERO_LEN (I2C_AQ_NO_ZERO_LEN_READ | I2C_AQ_NO_ZERO_LEN_WRITE)
 #define I2C_AQ_NO_ZERO_LEN_READ (1 << 5)
@@ -2373,12 +2523,10 @@ int i2c_trylock_bus(struct i2c_adapter *adap, unsigned int flags);
 void i2c_unlock_bus(struct i2c_adapter *adap, unsigned int flags);
 static inline u32 i2c_get_functionality(struct i2c_adapter *a) { return a->algo->functionality(a); }
 static inline int i2c_check_functionality(struct i2c_adapter *a, u32 func) { return (func & i2c_get_functionality(a)) == func; }
-static inline struct i2c_client *i2c_new_client_device(struct i2c_adapter *a, struct i2c_board_info const *info)
-{ (void)a; (void)info; return (struct i2c_client *)(long)-ENODEV; }   /* ERR_PTR */
-static inline void i2c_unregister_device(struct i2c_client *c) { (void)c; }
-static inline int i2c_register_driver(struct module *owner, struct i2c_driver *driver)
-{ (void)owner; (void)driver; return -ENODEV; }
-static inline void i2c_del_driver(struct i2c_driver *driver) { (void)driver; }
+struct i2c_client *i2c_new_client_device(struct i2c_adapter *a, struct i2c_board_info const *info);
+void i2c_unregister_device(struct i2c_client *c);
+int i2c_register_driver(struct module *owner, struct i2c_driver *driver);
+void i2c_del_driver(struct i2c_driver *driver);
 #define i2c_add_driver(d) i2c_register_driver(THIS_MODULE, d)
 static inline int i2c_master_send(const struct i2c_client *c, const char *buf, int count)
 {

@@ -129,7 +129,11 @@ bool ciuki_tls_clock(uint32_t *days,uint32_t *seconds)
     if(clock_gettime(CLOCK_REALTIME,&now) || now.tv_sec<1767225600LL || now.tv_sec>253402300799LL)return false;
     *days=(uint32_t)(now.tv_sec/86400+719528);*seconds=(uint32_t)(now.tv_sec%86400);return true;
 }
-struct ciuki_tls *ciuki_tls_create(const char *host,const br_x509_trust_anchor *anchors,size_t count,enum ciuki_tls_error *error)
+/* machine (fx-updatedist round 3): the pinned anchors plus the machine
+ * trust store (ciuki_trust_machine_path) and its intermediates; never the
+ * user's personal roots, intermediates or identity. */
+static struct ciuki_tls *tls_create(const char *host,const br_x509_trust_anchor *anchors,size_t count,
+                                    enum ciuki_tls_error *error,bool client_identity,bool machine)
 {
     uint32_t days,seconds;struct in_addr numeric;
     *error=CIUKI_TLS_CLOCK;
@@ -149,7 +153,7 @@ struct ciuki_tls *ciuki_tls_create(const char *host,const br_x509_trust_anchor *
     if(t){
         if(!anchors) {
             char root[256];int e=0;
-            if(!ciuki_trust_path(root,0))e=ciuki_trust_load(root,t->roots,&t->root_count);
+            if(!(machine ? ciuki_trust_machine_path(root) : ciuki_trust_path(root,0)))e=ciuki_trust_load(root,t->roots,&t->root_count);
             /* A missing profile has no personal trust. A malformed existing
              * store refuses the handshake instead of accepting a partial set. */
             if(e) { ciuki_tls_free(t);erase(seed,sizeof(seed));*error=CIUKI_TLS_CERT;return NULL; }
@@ -162,7 +166,7 @@ struct ciuki_tls *ciuki_tls_create(const char *host,const br_x509_trust_anchor *
             }
         }
         char chain_root[256],chain_directory[512];int chain_error=0;
-        if(!ciuki_trust_path(chain_root,0)) {
+        if(!(machine ? ciuki_trust_machine_path(chain_root) : ciuki_trust_path(chain_root,0))) {
             if(snprintf(chain_directory,sizeof(chain_directory),"%s/Intermediate",chain_root)>=(int)sizeof(chain_directory))chain_error=-ENAMETOOLONG;
             else chain_error=ciuki_trust_load_kind(chain_directory,t->intermediates,&t->intermediate_count,1);
         }
@@ -171,7 +175,9 @@ struct ciuki_tls *ciuki_tls_create(const char *host,const br_x509_trust_anchor *
             BR_TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,BR_TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256};
         br_ssl_client_init_full(&t->client,&t->x509,anchors?anchors:ciuki_anchors,anchors?count:CIUKI_ANCHOR_COUNT);
         char identity_root[256];
-        int identity_error=ciuki_trust_path(identity_root,0) ? 0 : ciuki_identity_load(identity_root,host,&t->identity);
+        /* Reporting clients must not disclose a browser identity outside
+         * their scrubbed archive, even when the peer requests a certificate. */
+        int identity_error=!client_identity || machine || ciuki_trust_path(identity_root,0) ? 0 : ciuki_identity_load(identity_root,host,&t->identity);
         if(identity_error) {ciuki_tls_free(t);erase(seed,sizeof(seed));*error=CIUKI_TLS_CERT;return NULL;}
         if(t->identity) {
             struct ciuki_identity *id=t->identity;
@@ -198,6 +204,12 @@ struct ciuki_tls *ciuki_tls_create(const char *host,const br_x509_trust_anchor *
     erase(seed,sizeof(seed));
     return t;
 }
+struct ciuki_tls *ciuki_tls_create(const char *host,const br_x509_trust_anchor *anchors,size_t count,enum ciuki_tls_error *error)
+{ return tls_create(host,anchors,count,error,true,false); }
+struct ciuki_tls *ciuki_tls_create_anonymous(const char *host,const br_x509_trust_anchor *anchors,size_t count,enum ciuki_tls_error *error)
+{ return tls_create(host,anchors,count,error,false,false); }
+struct ciuki_tls *ciuki_tls_create_system(const char *host,enum ciuki_tls_error *error)
+{ return tls_create(host,NULL,0,error,false,true); }
 void ciuki_tls_free(struct ciuki_tls *t)
 { if(t){ciuki_identity_free(t->identity);for(unsigned i=0;i<t->root_count;i++)free(t->roots[i]);for(unsigned i=0;i<t->intermediate_count;i++)free(t->intermediates[i]);free(t->anchors);volatile unsigned char *p=(void *)t;for(size_t i=0;i<sizeof(*t);i++)p[i]=0;free(t);} }
 unsigned ciuki_tls_state(struct ciuki_tls *t) { return br_ssl_engine_current_state(&t->client.eng); }

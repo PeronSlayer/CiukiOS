@@ -18,4 +18,8 @@
 #ifndef __unix__
 #define __unix__ 1
 #endif
+/* Private original-source adapters, never installed in the Glide SDK. */
+unsigned int ciuki_glide_color_buffers(void);
+unsigned int ciuki_glide_aux_buffers(void);
+unsigned int ciuki_glide_front_buffer(void);
 #endif

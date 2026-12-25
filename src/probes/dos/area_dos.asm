@@ -210,7 +210,7 @@ wait_retrace:                   ; until the next vertical retrace starts
 parse_blaster:
     push es
     mov word [cs:sb_base], 220h
-    mov byte [cs:irq], 7
+    mov byte [cs:irq], 5
     mov byte [cs:dma8], 1
     mov es, [cs:2Ch]            ; environment segment of this PSP
     xor di, di
@@ -540,7 +540,7 @@ msg_missed  db " missed=$"
 msg_sticks  db " sb_ticks=$"
 msg_end     db 13, 10, "$"
 sb_base     dw 220h
-irq         db 7
+irq         db 5
 dma8        db 1
 sb          db 0
 dsp_major   db 0

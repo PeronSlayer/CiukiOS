@@ -61,7 +61,10 @@ static void pixels(void)
     assert(!xf86XVListGenericAdaptors(p->current->scrn, &adaptors) && !adaptors);
     assert(frame->drawable.pScreen == s && frame->drawable.width == 640);
     assert(frame->drawable.height == 480 && frame->drawable.depth == 16);
-    assert(frame->drawable.bitsPerPixel == 16 && frame->devKind == 1280);
+    /* fx-intelops round 6 (R5-3): i810 with HAVE_DRI1 gives a 640-wide
+     * screen the pitch 1024 of i810_pitches (xf86Mode.c 1366-1372). */
+    assert(intel_ddx_display_width(p) == 1024);
+    assert(frame->drawable.bitsPerPixel == 16 && frame->devKind == 2048);
     unsigned live = chip.live;
     const int depths[] = {1,4,8,15,16,24,32};
     for (unsigned n = 0; n < sizeof(depths)/sizeof(depths[0]); n++) {

@@ -93,8 +93,12 @@ uint32_t w32_image_section_resident(const struct w32_object *o);
 int w32_image_section_read(struct w32_object *o, uint32_t offset, void *dst, uint32_t bytes);
 /* A private copy of an image section's pages (protections, digest). */
 int w32_image_section_clone(struct w32_object *source, struct w32_object **out);
+/* fx-commitwait: a section commitment of the current task was refused (after
+ * the pagefile wait) since the counter read `before` (w32_commit_refusals). */
+extern uint32_t w32_commit_refusals;
+bool w32_commit_refused_since(uint32_t before);
 /* Apply the image's base relocations for base to a section no view other
- * than the caller's fresh one maps, and set its OptionalHeader.ImageBase:
+ * than the caller's fresh one maps. Keep the preferred OptionalHeader.ImageBase.
  * -ENOEXEC (nothing written) for relocation data the user loader would
  * refuse (sdk/pe/pe.c relocations), which then reports it as before. */
 int w32_image_section_relocate(struct w32_object *o, const struct w32_image *im, uint32_t base);

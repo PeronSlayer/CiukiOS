@@ -16,6 +16,9 @@ static DWORD position;
 static unsigned allocations;
 static unsigned lease;
 static const char *expected_path="C:\\WINDOWS\\test.ini";
+static const char *template_text;
+static unsigned template_opens;
+static DWORD template_position;
 DWORD W32API GetFullPathNameA(const char *s,DWORD n,char *out,char **part){(void)part;if(strlen(s)>=n)return (DWORD)strlen(s)+1;strcpy(out,s);return (DWORD)strlen(s);}
 DWORD W32API GetFileAttributesA(const char *s){(void)s;return 128;}
 void w32_diag(const char *a,const char *b,const char *c){(void)a;(void)b;(void)c;}
@@ -26,11 +29,21 @@ void w32_diag(const char *a,const char *b,const char *c){(void)a;(void)b;(void)c
       exit(1);                                                                 \
     }                                                                          \
   } while (0)
+/* fx-safedisc round 6: the protection records (core.c in production). */
+static int traced;
+static char protect_log[1024];
+int k32_protect_on(void) { return traced; }
+void k32_protect(const char *site, const char *detail) {
+  CHECK(strlen(protect_log) + strlen(site) + strlen(detail) + 3 < sizeof(protect_log));
+  strcat(protect_log, site); strcat(protect_log, ":"); strcat(protect_log, detail); strcat(protect_log, ";");
+}
 int k32_profile_begin(void) { CHECK(!lease);lease=1;return 1; }
 void k32_profile_end(void) { CHECK(lease);lease=0; }
 DWORD W32API GetLastError(void) { return error; }
 void W32API SetLastError(DWORD n) { error = n; }
+static unsigned allocated;
 void *k32_alloc(DWORD n) {
+  allocated++;
   void *p = malloc(n);
   if (p)
     allocations++;
@@ -42,6 +55,25 @@ void k32_free(void *p, DWORD n) {
     allocations--;
     free(p);
   }
+}
+/* fx-hlperf3: profile.c's per-call buffers come from the process heap
+ * (no kernel call); k32_alloc above is the page allocator (one W32_VM_ALLOC
+ * and one W32_VM_FREE in production). */
+static unsigned heap_allocated;
+HANDLE W32API GetProcessHeap(void) { return (HANDLE)&peb; }
+void *W32API HeapAlloc(HANDLE h, DWORD flags, DWORD n) {
+  CHECK(h == (HANDLE)&peb && !flags && n);
+  heap_allocated++;
+  void *p = malloc(n);
+  if (p)
+    allocations++;
+  return p;
+}
+BOOL W32API HeapFree(HANDLE h, DWORD flags, void *p) {
+  CHECK(h == (HANDLE)&peb && !flags && p);
+  allocations--;
+  free(p);
+  return 1;
 }
 void *w32_copy(void *d, const void *s, uint32_t n) { return memmove(d, s, n); }
 void *w32_fill(void *d, uint8_t c, uint32_t n) { return memset(d, c, n); }
@@ -68,6 +100,14 @@ HANDLE W32API CreateFileA(const char *path, DWORD access, DWORD share,
   (void)sa;
   (void)flags;
   (void)template;
+  /* fx-safedisc round 6: the read-only default in the system folder. */
+  if (!strcmp(path, "C:\\System\\Win32\\WIN.INI")) {
+    CHECK(disposition == 3 && access == 0x80000000u);
+    template_opens++;
+    if (!template_text) { SetLastError(2); return K32_INVALID; }
+    template_position = 0;
+    return (void *)8;
+  }
   CHECK(!strcmp(path, expected_path));
   position = 0;
   if (disposition == 3 && !exists) {
@@ -82,18 +122,25 @@ HANDLE W32API CreateFileA(const char *path, DWORD access, DWORD share,
   return (void *)4;
 }
 BOOL W32API CloseHandle(HANDLE h) {
-  CHECK(h == (void *)4);
+  CHECK(h == (void *)4 || h == (void *)8);
   return 1;
 }
 DWORD W32API GetFileSize(HANDLE h, DWORD *high) {
-  (void)h;
   if (high)
     *high = 0;
-  return disk_size;
+  return h == (void *)8 ? (DWORD)strlen(template_text) : disk_size;
 }
 BOOL W32API ReadFile(HANDLE h, void *p, DWORD n, DWORD *done, OVERLAPPED *ov) {
-  (void)h;
   (void)ov;
+  if (h == (void *)8) {
+    DWORD size = (DWORD)strlen(template_text);
+    if (n > size - template_position)
+      n = size - template_position;
+    memcpy(p, template_text + template_position, n);
+    template_position += n;
+    *done = n;
+    return 1;
+  }
   if (n > disk_size - position)
     n = disk_size - position;
   memcpy(p, disk + position, n);
@@ -280,6 +327,109 @@ int main(void) {
   expected_path="C:\\CiukiOS\\Users\\Alice\\AppData\\Roaming\\App\\app.ini";
   seed("[s]\r\nk=v\r\n");
   CHECK(GetPrivateProfileStringA("s", "k", "", ini, sizeof(ini), expected_path) == 1 && !strcmp(ini, "v"));
+  /* fx-safedisc round 6: in a traced process a WIN.INI or SYSTEM.INI read
+   * is recorded (file, section, key, the value's length; never the value),
+   * a private profile is not; the result and the last error are unchanged. */
+  CHECK(!protect_log[0]);
+  traced = 1;
+  CHECK(GetPrivateProfileStringA("s", "k", "", ini, sizeof(ini), expected_path) == 1 && !protect_log[0]);
+  expected_path="C:\\WINDOWS\\WIN.INI";
+  /* Boot 181: twelve small reads. An equal-length immediate edit must
+   * remain visible without allocating a full profile per query. */
+  traced = 0;
+  char short_ini[912] = "[s]\r\nk=1\r\n;";
+  memset(short_ini + 11, 'x', 900);
+  seed(short_ini);
+  unsigned small_before = allocated;
+  for (int i = 0; i < 12; i++) {
+    disk[7] = '0' + i % 10;
+    CHECK(GetProfileStringA("s", "k", "", ini, sizeof(ini)) == 1 && ini[0] == disk[7]);
+  }
+  CHECK(allocated == small_before && disk_size == 911);
+  /* fx-hlperf3: a WIN.INI of 4 KiB (installed programs add sections) is
+   * read into one heap block of its size per query, never a mapping; the
+   * writers' buffers too. Before: a 64 KiB k32_alloc per read, two per
+   * write. */
+  {
+    extern DWORD W32API GetProfileIntA(const char *, const char *, int);
+    extern BOOL W32API WritePrivateProfileStructA(const char *, const char *, const void *, DWORD, const char *);
+    extern BOOL W32API GetPrivateProfileStructA(const char *, const char *, void *, DWORD, const char *);
+    static char big_ini[4097];
+    memcpy(big_ini, "[s]\r\nk=7\r\n;", 11);
+    memset(big_ini + 11, 'y', sizeof(big_ini) - 12);
+    big_ini[sizeof(big_ini) - 1] = 0;
+    seed(big_ini);
+    unsigned pages = allocated, heap = heap_allocated;
+    for (int i = 0; i < 12; i++)
+      CHECK(GetProfileStringA("s", "k", "", ini, sizeof(ini)) == 1 && ini[0] == '7');
+    CHECK(GetProfileIntA("s", "k", 0) == 7);
+    CHECK(WriteProfileStringA("s", "k", "8") && GetProfileIntA("s", "k", 0) == 8);
+    CHECK(WritePrivateProfileStructA("t", "v", "ab", 2, 0) &&
+          GetPrivateProfileStructA("t", "v", short_ini, 2, 0) && !memcmp(short_ini, "ab", 2));
+    /* Before: one 64 KiB mapping per file read (15: twelve strings, two
+     * integers, the struct's text), two per write (2: the string and the
+     * struct's), the struct texts' own (3). */
+    unsigned heap_calls = heap_allocated - heap;
+    CHECK(allocated == pages && !allocations && heap_calls == 15 + 2 * 2 + 3);
+    printf("COST fx-hlperf3 profile: 15 reads and 2 writes of a %u-byte WIN.INI: page mappings 0 (before 22), "
+           "process-heap blocks %u\n", (unsigned)(sizeof(big_ini) - 1), heap_calls);
+    puts("PASS fx-hlperf3 profile buffers: process heap, no page mapping per call");
+  }
+  traced = 1;
+  seed("[windows]\r\ndevice=Printer,WINSPOOL,LPT1:\r\n[mci extensions]\r\nwav=waveaudio\r\n");
+  SetLastError(0x77);
+  CHECK(GetProfileStringA("windows", "device", "", ini, sizeof(ini)) == 22 && GetLastError() == 0x77);
+  CHECK(!strcmp(protect_log, "GetProfileString:file-WIN.INI:section-windows:key-device:length-16;"));
+  protect_log[0] = 0;
+  /* fx-safedisc round 10: the two boot 162 queries on a clean profile.
+   * Missing application keys return the caller's empty default, unchanged
+   * last error, and a length-only record. They are never invented by the OS. */
+  for (unsigned i = 0; i < 2; i++) {
+    const char *key = i ? "INTERACTIVE" : "TESTMESSAGES";
+    char expected[128];
+    ini[0] = 'x'; SetLastError(0x77);
+    CHECK(!GetProfileStringA("C-DILLA", key, "", ini, sizeof(ini)) && !ini[0] && GetLastError() == 0x77);
+    snprintf(expected, sizeof(expected), "GetProfileString:file-WIN.INI:section-C-DILLA:key-%s:length-0;", key);
+    CHECK(!strcmp(protect_log, expected));
+    protect_log[0] = 0;
+  }
+  puts("PASS fx-safedisc round 10 C-DILLA profile defaults: absent TESTMESSAGES/INTERACTIVE return empty, last error unchanged, lengths recorded");
+  expected_path="c:\\windows\\win.ini";   /* the file is named in any case */
+  CHECK(GetPrivateProfileStringA("mci extensions", 0, "", ini, sizeof(ini), expected_path) == 4);
+  CHECK(!strcmp(protect_log, "GetProfileString:file-WIN.INI:section-mci extensions:key--:length-4;"));
+  protect_log[0] = 0;
+  expected_path="C:\\WINDOWS\\system.ini";
+  seed("[boot]\r\nshell=progman.exe\r\n");
+  CHECK(GetPrivateProfileIntA("boot", "missing", 7, "system.ini") == 7);
+  CHECK(!strcmp(protect_log, "GetProfileString:file-SYSTEM.INI:section-boot:key-missing:length-0;"));
+  CHECK(!strstr(protect_log, "progman") && !strstr(protect_log, "Printer"));
+  protect_log[0] = 0;
+  traced = 0;
+  /* fx-safedisc round 6: while C:\\WINDOWS\\WIN.INI is absent, reads see
+   * the default in the system folder and the first write stores it with the
+   * change; SYSTEM.INI and private profiles have no default; without either
+   * file WIN.INI reads as empty, as before. */
+  template_text = "[windows]\r\nload=\r\nrun=\r\n[Mail]\r\nMAPI=1\r\n";
+  expected_path = "C:\\WINDOWS\\WIN.INI";
+  exists = 0;
+  disk_size = 0;
+  unsigned opens = template_opens;
+  CHECK(GetProfileStringA("Mail", "MAPI", "", ini, sizeof(ini)) == 1 && !strcmp(ini, "1") && template_opens == opens + 1);
+  expected_path = "c:/windows/win.ini";   /* the same file, however named */
+  CHECK(GetPrivateProfileStringA("Mail", "MAPI", "", ini, sizeof(ini), expected_path) == 1);
+  expected_path = "C:\\WINDOWS\\SYSTEM.INI";
+  CHECK(GetPrivateProfileStringA("Mail", "MAPI", "-", ini, sizeof(ini), "SYSTEM.INI") == 1 && !strcmp(ini, "-"));
+  CHECK(template_opens == opens + 2);
+  expected_path = "C:\\WINDOWS\\WIN.INI";
+  CHECK(WriteProfileStringA("windows", "run", "x"));
+  CHECK(exists && DISK_IS("[windows]\r\nload=\r\nrun=x\r\n[Mail]\r\nMAPI=1\r\n"));
+  opens = template_opens;
+  CHECK(GetProfileStringA("windows", "run", "", ini, sizeof(ini)) == 1 && !strcmp(ini, "x") && template_opens == opens);
+  template_text = 0;
+  exists = 0;
+  CHECK(!GetProfileStringA("Mail", "MAPI", "", ini, sizeof(ini)) && template_opens == opens + 1);
+  CHECK(!allocations);
+  puts("PASS fx-safedisc round 6 WIN.INI default: an absent C:\\WINDOWS\\WIN.INI reads the system folder's default, the first write stores it with the change");
   /* fx-installers: duplicate keys (WININIT.INI [rename] NUL= lines) keep
    * every entry but the first match, which is replaced or deleted. */
   expected_path="C:\\WINDOWS\\WININIT.INI";
@@ -289,7 +439,9 @@ int main(void) {
   CHECK(WritePrivateProfileStringA("rename", "NUL", 0, "WININIT.INI"));
   CHECK(DISK_IS("[rename]\r\nNUL=C:\\B.TMP\r\nC:\\X.DLL=C:\\X.NEW\r\n"));
   CHECK(!allocations);
+  CHECK(!protect_log[0]);
   puts("PASS fx-installers WININIT.INI duplicate NUL= keys: only the first match replaced or deleted");
+  puts("PASS fx-safedisc round 6 profile records: WIN.INI and SYSTEM.INI reads named (file, section, key, length) in a traced process, never the value or a private profile");
   puts("PASS profile fx-layout: WIN.INI, SYSTEM.INI and relative private profiles in C:\\WINDOWS, explicit paths as given");
   puts("PASS profile first-match quotes comments CR LF defaults enumeration "
        "deletion growth bounds");

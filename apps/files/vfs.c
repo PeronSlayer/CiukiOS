@@ -101,6 +101,7 @@ static int list(void *ctx, const char *path, unsigned flags, fm_emit emit, void 
          * in colour, Folder Options), also after a metadata stat. */
         if (entry->d_flags & CIUKI_DIRENT_COMPRESSED) meta.attributes |= CIUKI_ATTR_COMPRESSED;
         if (entry->d_flags & CIUKI_DIRENT_ENCRYPTED) meta.attributes |= CIUKI_ATTR_ENCRYPTED;
+        if (entry->d_flags & CIUKI_DIRENT_REPARSE) meta.attributes |= FM_ATTR_REPARSE;   /* fx-ntfsbeta */
 #endif
         if (fm_hidden(path, entry->d_name)) meta.attributes |= FM_ATTR_INTERNAL;   /* fx-sshchk item 7 */
         if (!r && (flags & FM_LIST_SNIFF) && meta.type == FM_FILE && meta.size >= 52 && !strchr(entry->d_name, '.') && sniffed < 128) {
@@ -135,6 +136,10 @@ static int copy_metadata(void *ctx, const char *path, const struct fm_meta *m)
     (void)ctx;
     int handled=0,network=net_metadata(path,m,&handled); if (handled) return network;
 #if defined(__ciuki__) || defined(__i386__)
+    if (m->time_mask&FM_TIME_ONLY_MODIFIED) {   /* ZIP extraction: the archive's last-write time, nothing else */
+        struct ciuki_file_info time_only={.version=CIUKI_FILE_INFO_VERSION,.size=sizeof(time_only),.modified=m->modified};
+        return ciuki_file_info_set(path,CIUKI_FILE_INFO_MODIFIED,&time_only) ? -errno : 0;
+    }
     struct ciuki_file_info info={.version=CIUKI_FILE_INFO_VERSION,.size=sizeof(info),.modified=m->modified,
         .attributes=m->type==FM_DIR ? m->attributes&(CIUKI_ATTR_READONLY|CIUKI_ATTR_HIDDEN|CIUKI_ATTR_SYSTEM) :
                     (m->attributes&(CIUKI_ATTR_READONLY|CIUKI_ATTR_HIDDEN|CIUKI_ATTR_SYSTEM))|CIUKI_ATTR_ARCHIVE};
@@ -142,6 +147,10 @@ static int copy_metadata(void *ctx, const char *path, const struct fm_meta *m)
     return ciuki_file_info_set(path,mask,&info) ? -errno : 0;
 #else
     struct stat s; if (stat(path,&s)) return -errno;
+    if (m->time_mask&FM_TIME_ONLY_MODIFIED) {
+        const struct timespec times[2]={{.tv_nsec=UTIME_OMIT},{.tv_sec=(time_t)m->modified}};
+        return utimensat(AT_FDCWD,path,times,0) ? -errno : 0;
+    }
     if (m->type==FM_FILE) {
         const struct timespec times[2]={{.tv_nsec=UTIME_OMIT},{.tv_sec=(time_t)m->modified}};
         if (utimensat(AT_FDCWD,path,times,0)) return -errno;
@@ -150,10 +159,59 @@ static int copy_metadata(void *ctx, const char *path, const struct fm_meta *m)
     return chmod(path,mode) ? -errno : 0;
 #endif
 }
+/* fx-inuse: the kernel's own answer for a refused move (call 98 HOLDER),
+ * so the job log names what keeps the folder in use. */
+int fm_holder_text(const char *path, char out[FM_HOLDER_TEXT])
+{
+    snprintf(out, FM_HOLDER_TEXT, "none/-/none");
+    if (!path || path[0] != '/' || !strncmp(path, "//", 2)) return -EINVAL;  /* network paths: the server decides */
+#if defined(__ciuki__) || defined(__i386__)
+    static const char *const kinds[] = {"none", "open", "cwd", "legacy", "legacy-cwd", "delete", "reference", "pin", "error"};
+    static const char *const owners[] = {"unknown", "native", "win32", "dos", "kernel"};
+    struct ciuki_file_holder h;
+    if (ciuki_file_holder(path, &h)) return -errno;
+    h.process[sizeof(h.process) - 1] = 0; h.object[sizeof(h.object) - 1] = 0;
+    for (char *c = h.process; *c; c++) if (*c == ' ' || (unsigned char)*c < 32) *c = '_';
+    for (char *c = h.object; *c; c++) if (*c == ' ' || (unsigned char)*c < 32) *c = '_';
+    snprintf(out, FM_HOLDER_TEXT, "%u/%s/%s owner=%s object=%s", h.pid, h.process[0] ? h.process : "-",
+             h.kind < sizeof(kinds) / sizeof(*kinds) ? kinds[h.kind] : "unknown",
+             h.owner < sizeof(owners) / sizeof(*owners) ? owners[h.owner] : "unknown", h.object[0] ? h.object : "-");
+    return 0;
+#else
+    return -ENOSYS;
+#endif
+}
+static int holder(void *ctx, const char *path, char out[FM_HOLDER_TEXT]) { (void)ctx; return fm_holder_text(path, out); }
+static int link_target(void *ctx, const char *path, char out[FM_PATH])
+{
+    (void)ctx;
+    /* Redirected drives and UNC shares belong to the SMB provider, not the
+     * kernel's local namespace. It cannot describe a remote link target. */
+    struct fm_meta meta;
+    int handled = 0, r = net_stat(path, &meta, &handled);
+    if (handled) return r ? r : (meta.attributes & FM_ATTR_REPARSE) ? -EOPNOTSUPP : -EINVAL;
+#if defined(__ciuki__) || defined(__i386__)
+    struct ciuki_file_link link;
+    if (ciuki_file_link(path, &link)) return -errno;
+    if (!(link.flags & CIUKI_LINK_REACHABLE)) return -EOPNOTSUPP;
+    snprintf(out, FM_PATH, "%s", link.path);
+    return 0;
+#else
+    struct stat s;
+    if (lstat(path, &s)) return -errno;
+    if (!S_ISLNK(s.st_mode)) return -EINVAL;
+    char *resolved = realpath(path, NULL);
+    if (!resolved) return -errno;
+    int n = snprintf(out, FM_PATH, "%s", resolved);
+    free(resolved);
+    return n >= FM_PATH ? -ENAMETOOLONG : 0;
+#endif
+}
 const struct fm_vfs *fm_native_vfs(void)
 {
     static const struct fm_vfs fs = {NULL, list, metadata_stat, make_dir, move, remove_file, remove_dir,
-                                     open_file, read_file, write_file, sync_file, close_file, copy_metadata, NULL, NULL, NULL};
+                                     open_file, read_file, write_file, sync_file, close_file, copy_metadata, NULL, NULL, NULL,
+                                     holder, link_target};
     return &fs;
 }
 
@@ -205,7 +263,8 @@ static int cleanup_internet_cache(void *ctx,char out[FM_PATH])
 const struct fm_vfs *fm_native_cleanup_vfs(void)
 {
     static const struct fm_vfs fs = {NULL, list, cleanup_metadata_stat, make_dir, move, remove_file, remove_dir,
-                                     open_file, read_file, write_file, sync_file, close_file, NULL, NULL, cleanup_remove_if, cleanup_internet_cache};
+                                     open_file, read_file, write_file, sync_file, close_file, NULL, NULL, cleanup_remove_if, cleanup_internet_cache,
+                                     holder, link_target};
     return &fs;
 }
 
@@ -223,7 +282,7 @@ static int backup_metadata(void *ctx,const char *path,const struct fm_meta *m)
 const struct fm_vfs *fm_native_backup_vfs(void)
 {
     static const struct fm_vfs fs={NULL,list,cleanup_metadata_stat,make_dir,move,remove_file,remove_dir,
-        open_file,read_file,write_file,sync_file,close_file,backup_metadata,NULL,NULL,NULL};
+        open_file,read_file,write_file,sync_file,close_file,backup_metadata,NULL,NULL,NULL,holder,link_target};
     return &fs;
 }
 

@@ -204,8 +204,13 @@ static unsigned print_connects,print_opens,print_closes;static uint32_t print_fi
 static int remote_connect(void *ctx,const struct np_mapping *m,const char *password,void **out)
 { unlocked(); CHECK(strstr(m->target,"server") && !strcmp(password,"")); if(m->flags&NP_PRINT) { CHECK(!m->letter && strstr(m->target,"laser"));print_connects++; } *out=ctx; return 0; }
 static void remote_disconnect(void *p) { (void)p; unlocked(); }
+/* fx-cfgloss round 2: freshfileN.txt does not exist on the share until an
+ * open with O_CREAT makes it (bit N of fresh_created). */
+static unsigned fresh_created;
+static int fresh_index(const char *name)
+{ const char *f=strstr(name,"freshfile");return f && f[9]>='0' && f[9]<='9' ? f[9]-'0' : -1; }
 static int remote_stat(void *p,const char *name,struct np_info *i)
-{ (void)p; unlocked(); *i=(struct np_info){.size=remote_size,.allocated=512,.modified=1000,.attributes=strstr(name,"file") ? 32 : 16}; return 0; }
+{ (void)p; unlocked(); if(fresh_index(name)>=0 && !(fresh_created&(1u<<fresh_index(name)))) return -ENOENT; *i=(struct np_info){.size=remote_size,.allocated=512,.modified=1000,.attributes=strstr(name,"file") ? 32 : 16}; return 0; }
 static int remote_list(void *p,const char *name,np_emit emit,void *arg)
 { (void)p;snprintf(listed_path,sizeof(listed_path),"%s",name);unlocked();struct np_info i={.size=remote_size,.attributes=32};
   if(remote_long_names)strcpy(i.alias,"LONGFI~1.TXT");return emit(arg,remote_long_names?"Long File.txt":"file",&i); }
@@ -213,6 +218,7 @@ static int remote_open(void *p,const char *name,unsigned flags,uint32_t *fid,str
 {
     unlocked(); remote_opened++; *fid=remote_opened;
     if(!strcmp(name,"\\") && (flags&O_ACCMODE)==O_WRONLY) { CHECK(remote_opened<32);print_opens++;print_fids|=1u<<remote_opened;remote_size=0;*i=(struct np_info){0};return 0; }
+    if(fresh_index(name)>=0 && (flags&O_CREAT)) fresh_created|=1u<<fresh_index(name);
     shares_seen|=1u<<((flags>>NP_OPEN_SHARE_SHIFT)&7u); return remote_stat(p,name,i);
 }
 static int remote_close(void *p,uint32_t fid)
@@ -367,6 +373,22 @@ int main(int argc,char **argv)
             CHECK(!vfs_write(table,legacy,"DOS",3,&done) && done==3);CHECK(!vfs_close(table,legacy));
             CHECK(print_connects==1 && print_opens==3 && print_closes==3 && !memcmp(remote_bytes,"DOS",3));
             vfs_table_destroy(table);free(table);
+            /* fx-cfgloss round 2 (review r1 #1): a UNC name written with
+             * forward slashes is never a DOS device name. //server/laser
+             * prints, and CREATE_ALWAYS, CREATE_NEW and OPEN_ALWAYS create
+             * new files under //server/share (round 1: error 2). */
+            w=open_request("//server/laser",0x40000000u,1,3);CHECK(!w.error && w.result);
+            printer=w.result;CHECK(!ua_write(client->memory,USER2,"FWD",3));
+            w=(struct ciuki_w32_file_args){.action=W32_F_WRITE,.handle=printer,.buffer=USER2,.bytes=3};
+            CHECK(!w32_file_call(client_thread,&w) && !w.error && w.result==3);close_handle(printer);
+            CHECK(print_opens==4 && print_closes==4 && !memcmp(remote_bytes,"FWD",3));
+            static const unsigned dispositions[]={2,1,4};
+            for(unsigned i=0;i<3;i++) {
+                char name[40];snprintf(name,sizeof(name),"//server/share/freshfile%u.txt",dispositions[i]);
+                w=open_request(name,0x40000000u,0,dispositions[i]);
+                fprintf(stderr,"cfgloss forward-slash %s disposition=%u result=%u error=%u\n",name,dispositions[i],w.result ? 1u : 0u,w.error);
+                CHECK(w.result && !w.error && (fresh_created&(1u<<dispositions[i])));close_handle(w.result);
+            }
             CHECK(!np_cancel_name(vfs.network,who,"\\\\server\\laser",0));
         } else if(!strcmp(argv[1],"times")) {
             /* fx-bc-nw4: SetFileTime through the open handle (the server's

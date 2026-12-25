@@ -6,6 +6,7 @@ from pathlib import Path
 import importlib.util
 import hashlib
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -61,7 +62,7 @@ class SvgaTests(unittest.TestCase):
                 '-I', str(ROOT), '-I', str(ROOT / 'src/kernel/include'), str(ROOT / 'tests/host/vmwgfx_owner_test.c'),
                 str(video / 'vmwaresvga/vmwgfx_owner.c'), str(video / 'linuxdrm/adapter.c'), str(video / 'drm/drm.c'),
                 str(video / 'render3d.c'), str(video / 'render3d_scalar.c'), '-o', str(binary)], check=True)
-            for mode in ([], ['lost-destroy'], ['lost-present']):
+            for mode in ([], ['lost-destroy'], ['lost-present'], ['window'], ['convert']):   # window: round 24; convert: round 26
                 subprocess.run([str(binary), *mode], check=True)
         # The family number the owner reports is the Gallium module's.
         gallium = (ROOT / 'sdk/gallium/ciuki_gallium.h').read_text()
@@ -108,8 +109,19 @@ class SvgaTests(unittest.TestCase):
         # owner in the direct list.
         self.assertIn('"drivers/video/linuxdrm/build.py"', builder)
         self.assertIn('"vmwaresvga/vmwgfx_owner.c"', builder)
-        # fx-gpuplat round 6: the kernel firmware hook (N6) beside them.
-        self.assertIn('("adapter.c", "kernel.c", "irq_kernel.c", "firmware_kernel.c", "agp_kernel.c")', builder)
+        # fx-gpuplat round 6: the kernel firmware hook (N6) beside them;
+        # fx-gpunv review r1: the shared stolen-memory answer (stolen_kernel.c).
+        # Each kernel file of the layer is checked in the direct list itself,
+        # so another lane's addition to the same list does not break the check.
+        direct = re.search(r'\[SRC / "drivers/video/linuxdrm" / name for name in \(([^)]*)\)\]', builder)
+        self.assertTrue(direct, 'the linuxdrm kernel files in the direct list')
+        for name in ('adapter.c', 'kernel.c', 'irq_kernel.c', 'firmware_kernel.c', 'agp_kernel.c', 'stolen_kernel.c',
+                     'native_ddx.c', 'native_vm_kernel.c'):
+            self.assertIn('"%s"' % name, direct.group(1))
+        # fx-intelops round 3: the kernel BO VM (native_vm_kernel.c) last.
+        self.assertLess(direct.group(1).index('"native_ddx.c"'),
+                        direct.group(1).index('"native_vm_kernel.c"'))
+        self.assertTrue(direct.group(1).rstrip().endswith('"native_vm_kernel.c"'))
 
 
 if __name__ == '__main__':

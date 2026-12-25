@@ -13,6 +13,7 @@
  * Bit fields: glide3x/h5/incsrc/h3defs.h; 2D command encoding:
  * xf86-video-tdfx 1.5.0 src/tdfxdefs.h and Glide gglide.c grDRIBufferSwap. */
 #include "mesa_drm.h"
+#include "mesa_texture.h"
 
 enum { R_DATA, R_DRAW, R_DROP, R_REFUSE };
 /* SstRegs word indices */
@@ -119,32 +120,45 @@ static unsigned tmus(const struct tdfx_mesa *m) { return m->config.device == 0x0
 static int texture_range(const struct tdfx_mesa *m, const uint32_t *t, uint64_t *first, uint64_t *end)
 {
     uint32_t mode = t[I_TEXMODE], lod = t[I_TLOD], base = t[I_TEXBASE];
-    if (base & 1u) return -1;                          /* SST_TEXTURE_IS_TILED */
-    if (lod & (1u << 24)) return -1;                   /* SST_TMULTIBASEADDR: Mesa never uses it */
-    if (mode & (1u << 31)) return -1;                  /* SST_COMPRESSED_TEXTURES */
-    unsigned format = (mode >> 8) & 15u, bits;
-    if (format <= 6u) bits = 8;
-    else if (format >= 8u && format <= 14u) bits = 16;
-    else if (format == 15u && tdfx_mesa_napalm(m->config.device)) bits = 32;
-    else return -1;
+    bool napalm = tdfx_mesa_napalm(m->config.device);
+    unsigned format = (mode >> 8) & 15u;
+    /* grTexSource's hardware format translation (gtex.c:2933-2968).
+     * DXT2/3 and DXT4/5 share storage and the same register code. */
+    if (mode & (1u << 31)) {
+        static const unsigned compressed[] = {17, 22, 24, 26};
+        if (!napalm || format >= 4) return -1;
+        format = compressed[format];
+    } else if (format == 15u && napalm) format = 18u;
+    else if (!(format <= 6u || (format >= 8u && format <= 14u))) return -1;
     bool big = (lod & (1u << 30)) && tdfx_mesa_napalm(m->config.device);
     unsigned top = big ? 11u : 8u;
     unsigned low = (lod & 63u) >> 2, high = (((lod >> 6) & 63u) + 3u) >> 2;
     if (low > top || high > top || low > high) return -1;
-    unsigned aspect = (lod >> 21) & 3u;
+    int aspect = (int)((lod >> 21) & 3u);
+    if (!(lod & (1u << 20))) aspect = -aspect;
     bool split = (lod >> 19) & 1u, odd = (lod >> 18) & 1u;
-    uint64_t address = (base & 0x01fffff0u) | ((uint64_t)(base & 2u) << 24);
-    uint64_t texels = 0, lo = UINT64_MAX, hi = 0;
-    for (unsigned level = 0; level <= high; level++) {
-        uint64_t major = 1ull << (top - level), minor = major >> aspect;
-        if (!minor) minor = 1;
-        if (split && (level & 1u) != (odd ? 1u : 0u)) continue;
-        if (level >= low) {
-            uint64_t at = address + ((texels * bits / 8u) & ~15ull);
+    unsigned parity = split ? (odd ? 2u : 1u) : 3u;
+    uint64_t lo = UINT64_MAX, hi = 0;
+    for (unsigned level = low; level <= high; level++) {
+        unsigned logical = top - level;
+        if (split && (logical & 1u) != (odd ? 1u : 0u)) continue;
+        unsigned bank = (lod & (1u << 24)) ? (level < 3 ? level : 3u) : 0;
+        base = t[I_TEXBASE + bank];
+        uint64_t address = (base & 0x01fffff0u) | ((uint64_t)(base & 2u) << 24);
+        if (base & 1u) {
+            uint64_t at, limit;
+            if (tdfx_texture_tiled_level((uint32_t)address, base >> 25, format, logical, aspect, parity,
+                                          &at, &limit)) return -1;
             if (at < lo) lo = at;
-            hi = address + (texels + major * minor) * bits / 8u + 15u;
+            if (limit > hi) hi = limit;
+            continue;
         }
-        texels += major * minor;
+        int32_t offset; uint32_t bytes;
+        if (tdfx_texture_level(format, logical, aspect, parity, &offset, &bytes)) return -1;
+        int64_t at = (int64_t)address + offset;
+        if (at < 0 || (uint64_t)at + bytes > 0x04000000u) return -1;
+        if ((uint64_t)at < lo) lo = (uint64_t)at;
+        if ((uint64_t)at + bytes > hi) hi = (uint64_t)at + bytes;
     }
     if (lo == UINT64_MAX) return -1;
     *first = lo;
@@ -176,7 +190,9 @@ static int check_render(const struct tdfx_mesa *m, const struct shadow *s)
     /* SST_RM_YORIGIN_SELECT: the renderMode Y origin replaces miscInit0's,
      * which the transport sets to height - 1 (linhwc.c hwcInitVideo). */
     if ((render & 4u) && ((render >> 3) & 0xfffu) != c->height - 1u) return -1;
-    if (f[I_SLICTRL] || f[I_AACTRL]) return -1;      /* single chip, no AA (owner policy) */
+    /* One virtual DRI screen. Physical SLI controls and row translation
+     * belong to mesa_sli.h, after complete logical-stream verification. */
+    if (f[I_SLICTRL] || f[I_AACTRL]) return -1;
     for (unsigned t = 0; t < tmus(m); t++) {
         uint64_t first, end;
         if (texture_range(m, s->chip[1 + t], &first, &end) || first < c->texture ||

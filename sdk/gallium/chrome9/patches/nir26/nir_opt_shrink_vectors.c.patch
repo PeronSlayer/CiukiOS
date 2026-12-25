@@ -1,0 +1,146 @@
+fx-chromeh6 part 5 (lead decision F3): The Mesa 26.2.2 NIR pass nir_opt_shrink_vectors.c back-ported onto the CiukiOS Mesa 21.3.9
+core. Every hunk is listed, with the Mesa 26.2.2 interface it replaces, in
+third_party/via-chrome9-f27a5925/PATCHES.md "fx-chromeh6 part 5".
+
+--- a/src/compiler/nir/nir_opt_shrink_vectors.c
++++ b/src/compiler/nir/nir_opt_shrink_vectors.c
+@@ -157,15 +157,15 @@
+ static bool
+ shrink_intrinsic_to_non_sparse(nir_intrinsic_instr *instr)
+ {
+-   unsigned mask = nir_def_components_read(&instr->def);
++   unsigned mask = nir_def_components_read(&instr->dest.ssa);
+    int last_bit = util_last_bit(mask);
+ 
+    /* If the sparse component is used, do nothing. */
+-   if (last_bit == instr->def.num_components)
++   if (last_bit == instr->dest.ssa.num_components)
+       return false;
+ 
+-   instr->def.num_components -= 1;
+-   instr->num_components = instr->def.num_components;
++   instr->dest.ssa.num_components -= 1;
++   instr->num_components = instr->dest.ssa.num_components;
+ 
+    /* Switch to the non-sparse intrinsic. */
+    switch (instr->intrinsic) {
+@@ -178,9 +178,6 @@
+    case nir_intrinsic_image_deref_sparse_load:
+       instr->intrinsic = nir_intrinsic_image_deref_load;
+       break;
+-   case nir_intrinsic_image_heap_sparse_load:
+-      instr->intrinsic = nir_intrinsic_image_heap_load;
+-      break;
+    default:
+       break;
+    }
+@@ -195,7 +192,7 @@
+    if (util_is_power_of_two_or_zero(mask))
+       return false;
+ 
+-   nir_def *def = &vec->def;
++   nir_def *def = &vec->dest.dest.ssa;
+    uint8_t reswizzle[NIR_MAX_VEC_COMPONENTS] = { 0 };
+    nir_scalar srcs[NIR_MAX_VEC_COMPONENTS] = { 0 };
+    unsigned num_components = 0;
+@@ -248,7 +245,7 @@
+    nir_component_mask_t use_masks[NIR_MAX_VEC_COMPONENTS] = { 0 };
+    unsigned use_mask_count = 0;
+ 
+-   nir_foreach_use_including_if(src, &vec->def) {
++   nir_foreach_use_including_if(src, &vec->dest.dest.ssa) {
+       /* don't remove any channels if used by non-ALU */
+       if (nir_src_is_if(src) || nir_src_use_instr(src)->type != nir_instr_type_alu)
+          return false;
+@@ -289,7 +286,7 @@
+ static bool
+ opt_shrink_vectors_alu(nir_builder *b, nir_alu_instr *instr)
+ {
+-   nir_def *def = &instr->def;
++   nir_def *def = &instr->dest.dest.ssa;
+ 
+    /* Nothing to shrink */
+    if (def->num_components == 1)
+@@ -358,6 +355,7 @@
+ 
+    /* update dest */
+    def->num_components = rounded;
++   instr->dest.write_mask = BITFIELD_MASK(rounded);
+ 
+    return progress;
+ }
+@@ -371,35 +369,30 @@
+    case nir_intrinsic_load_ubo:
+    case nir_intrinsic_load_ubo_vec4:
+    case nir_intrinsic_load_input:
+-   case nir_intrinsic_load_per_primitive_input:
+    case nir_intrinsic_load_input_vertex:
+    case nir_intrinsic_load_per_vertex_input:
+    case nir_intrinsic_load_interpolated_input:
+    case nir_intrinsic_load_ssbo:
+-   case nir_intrinsic_load_ssbo_intel:
+    case nir_intrinsic_load_push_constant:
+-   case nir_intrinsic_load_push_data_intel:
+    case nir_intrinsic_load_constant:
+    case nir_intrinsic_load_shared:
+    case nir_intrinsic_load_global:
+    case nir_intrinsic_load_global_constant:
+    case nir_intrinsic_load_kernel_input:
+-   case nir_intrinsic_load_scratch:
+-   case nir_intrinsic_load_attribute_pan: {
++   case nir_intrinsic_load_scratch: {
+       /* Must be a vectorized intrinsic that we can resize. */
+       assert(instr->num_components != 0);
+ 
+       /* Trim the dest to the used channels */
+-      if (!shrink_dest_to_read_mask(&instr->def, shrink_start))
++      if (!shrink_dest_to_read_mask(&instr->dest.ssa, shrink_start))
+          return false;
+ 
+-      instr->num_components = instr->def.num_components;
++      instr->num_components = instr->dest.ssa.num_components;
+       return true;
+    }
+    case nir_intrinsic_image_sparse_load:
+    case nir_intrinsic_bindless_image_sparse_load:
+    case nir_intrinsic_image_deref_sparse_load:
+-   case nir_intrinsic_image_heap_sparse_load:
+       return shrink_intrinsic_to_non_sparse(instr);
+    default:
+       return false;
+@@ -412,14 +405,14 @@
+    if (!tex->is_sparse)
+       return false;
+ 
+-   unsigned mask = nir_def_components_read(&tex->def);
++   unsigned mask = nir_def_components_read(&tex->dest.ssa);
+    int last_bit = util_last_bit(mask);
+ 
+    /* If the sparse component is used, do nothing. */
+-   if (last_bit == tex->def.num_components)
++   if (last_bit == tex->dest.ssa.num_components)
+       return false;
+ 
+-   tex->def.num_components -= 1;
++   tex->dest.ssa.num_components -= 1;
+    tex->is_sparse = false;
+ 
+    return true;
+@@ -492,7 +485,7 @@
+ static bool
+ opt_shrink_vectors_phi(nir_builder *b, nir_phi_instr *instr)
+ {
+-   nir_def *def = &instr->def;
++   nir_def *def = &instr->dest.ssa;
+ 
+    /* early out if there's nothing to do. */
+    if (def->num_components == 1)
+@@ -514,7 +507,7 @@
+       int src_idx = alu_src - &alu->src[0];
+       nir_component_mask_t src_read_mask = nir_alu_instr_src_read_mask(alu, src_idx);
+ 
+-      nir_def *alu_def = &alu->def;
++      nir_def *alu_def = &alu->dest.dest.ssa;
+ 
+       /* We don't mark the channels used if the only reader is the original phi.
+        * This can happen in the case of loops.

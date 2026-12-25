@@ -101,6 +101,11 @@ class Recipe(unittest.TestCase):
             self.assertIn('gdi32.dll', self.data['dlls'][name]['imports'])
 
     def test_2_reproducible_and_cached(self):
+        inputs = set(voodoo.inputs())
+        ini = ROOT / 'third_party/glide3x/ciuki'
+        for path in ('ini.c', 'ini.h', 'ini_platform.h', 'generate_ini.py',
+                     'gen/ini_sst1_upstream.h', 'gen/ini_cvg_upstream.h'):
+            self.assertIn(ini / path, inputs)
         second = Path(self.temp.name) / 'b'
         again = voodoo.build(second, log=lambda *_: None)
         self.assertEqual({k: v['sha256'] for k, v in again['dlls'].items()},

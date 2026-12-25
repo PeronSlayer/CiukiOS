@@ -42,7 +42,12 @@ struct w32_services {
     /* NULL executes actual i386 stdcall callbacks. Tests may install an
      * observer for structural-only synthetic fixture entry points. */
     int (*invoke)(void *, void *, void *, uint32_t, int);
-    void *(*image)(void *, const struct w32_file *, uint32_t, int, int);
+    /* fx-commitwait round 2: on failure (NULL), *status is the kernel's
+     * NTSTATUS for the image mapping: STATUS_NO_MEMORY (a commitment the
+     * pagefile could not cover) becomes ERROR_NOT_ENOUGH_MEMORY (8), as on
+     * Windows; any other status stays ERROR_BAD_EXE_FORMAT (193).
+     * On success *relocated indicates fixups for the returned address. */
+    void *(*image)(void *, const struct w32_file *, uint32_t, int, int, uint32_t *status, int *relocated);
     int (*raise)(void *, struct w32_exception *, struct w32_context *);
     int (*fingerprint)(void *, struct w32_shim_identity *);
     int (*compat_database)(void *, void *, uint32_t, uint32_t *);

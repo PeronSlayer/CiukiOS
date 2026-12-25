@@ -23,6 +23,7 @@
  *    and its reply collected later; the blocking poll is replayed first).
  */
 #define _DEFAULT_SOURCE 1
+#include "../desktop/present_stub.h"
 #include "../desktop/replay_base.h"
 #define main unused_logon_native_main
 #define LUI_ACCOUNT_PICTURE_SOURCE NULL
@@ -68,9 +69,11 @@ static uint64_t uploaded_px;
  * turn"). At level 13 (the high class, supervisor.c) it runs at once. */
 static unsigned replay_level, replay_uploads;
 static double frame_model_us(uint64_t box_px, uint64_t damage_px);
+static int upload_refused;   /* fx-vmshake: the display refuses every present */
 static int upload(int fd, int surface, const struct ciuki_rect *r)
 {
     (void)fd; (void)surface;
+    if (upload_refused) return -EIO;
     uint64_t px = (uint64_t)r->width * r->height;
     uploaded_px += px;
     if (replay_level) {
@@ -531,6 +534,24 @@ int main(void)
     printf("marquee: %u of 20 frames moved\n", moved);
     puts("progress screen: the marquee moves every 60 Hz frame and repaints only its track PASS");
 
+    /* ---- fx-vmshake: a change whose presents are refused is one record ---- */
+    {
+        unsigned before_refused = transitions;
+        int owed = 0;
+        upload_refused = 1;
+        lgn_mode = LGN_MODE_POWER; lgn_generation++; ui.next_query = 0;
+        /* The loop's owed repaint asks for the change again on every step. */
+        for (int i = 0; i < 50; i++) { clock_us_now += 20000; owed = step(NULL, 0, owed); }
+        CHECK(owed && transitions == before_refused);
+        upload_refused = 0;
+        clock_us_now += 20000; owed = step(NULL, 0, owed);
+        CHECK(!owed);
+        frames_until_still(40);
+        CHECK(transitions == before_refused + 1 && strstr(last_transition, "to=power/") &&
+              strstr(last_transition, " interrupted=0 "));
+        puts("refused presents: one change waits for its first frame, one record, no restart per attempt PASS");
+    }
+
     /* ---- the session runs: the logon hides; ENDING after the switch continues the desktop's card ---- */
     lgn_mode = LGN_MODE_HIDDEN; lgn_generation++; ui.next_query = 0;
     clock_us_now += 8000; (void)step(NULL, 0, 0);
@@ -587,7 +608,9 @@ int main(void)
                 owed = step(n ? NULL : &attention, n ? 0 : 1, owed);
                 if (n == 1 && prev_present) second[k] = clock_us_now - prev_present;
                 prev_present = clock_us_now;
-                if (clock_us_now < t0 + LUI_MOTION_FRAME_US) clock_us_now = t0 + LUI_MOTION_FRAME_US;   /* pause_ms */
+                /* The real native loop's millisecond sleep, including its
+                 * render-cost forecast and absolute presentation phase. */
+                clock_us_now += (uint64_t)pause_ms(owed,t0)*1000u;
             }
             replay_level = 0;
             (void)trigger;

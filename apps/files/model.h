@@ -39,8 +39,16 @@
 #define FM_DOS_ROOT "/dos-c"
 enum fm_type { FM_FILE, FM_DIR, FM_OTHER };
 enum fm_kind { FM_KIND_FOLDER, FM_KIND_TEXT, FM_KIND_APP, FM_KIND_IMAGE, FM_KIND_AUDIO, FM_KIND_SCRIPT, FM_KIND_FILE };
-enum { FM_TIME_CREATED = 1u, FM_TIME_ACCESSED = 2u };
+/* FM_TIME_ONLY_MODIFIED: a setter request (fm_vfs.metadata) that changes the
+ * last-write time of a file or folder and nothing else (ZIP extraction). */
+enum { FM_TIME_CREATED = 1u, FM_TIME_ACCESSED = 2u, FM_TIME_ONLY_MODIFIED = 4u };
 #define FM_ATTR_VIEW 0x80000000u /* enumeration/GET metadata, never set on FAT */
+/* fx-ntfsbeta: an NTFS reparse point (a junction, a symbolic link;
+ * CIUKI_FILE_ATTRIBUTE_REPARSE_POINT): a job renames, deletes or measures it
+ * as one item and never enters it; fx-ntfsreparse: a copy enters a junction
+ * (the kernel follows it) and copies its target's content. */
+#define FM_ATTR_REPARSE 0x400u
+#define FM_REPARSE_DIR(m) ((m)->type == FM_DIR && ((m)->attributes & FM_ATTR_REPARSE))
 struct fm_meta {
     enum fm_type type;
     uint64_t size, ino;
@@ -80,6 +88,7 @@ typedef int (*fm_emit)(const char *, const struct fm_meta *, void *);
  * Browser listings use NAMES_ONLY; transfer/counting passes use METADATA. */
 enum { FM_LIST_NAMES_ONLY = 0, FM_LIST_SNIFF = 1u, FM_LIST_METADATA = 2u };
 /* Every error is -errno; reads/writes return a positive short count or zero. */
+#define FM_HOLDER_TEXT 128
 struct fm_vfs {
     void *ctx;
     int (*list)(void *, const char *, unsigned flags, fm_emit, void *);
@@ -101,6 +110,14 @@ struct fm_vfs {
     /* Optional atomic snapshot comparison and unopened-file removal. */
     int (*remove_if)(void *, const char *, const struct fm_meta *);
     int (*internet_cache)(void *, char out[FM_PATH]); /* current user only, no creation */
+    /* fx-inuse, optional: what keeps path "in use", as log text
+     * "<pid>/<program>/<kind> owner=<class> object=<name>" ("none/-/none"
+     * when nothing holds it); 0 or -errno. */
+    int (*holder)(void *, const char *, char out[FM_HOLDER_TEXT]);
+    /* Optional for providers with directory links: the fully resolved
+     * native target of this link, or -EINVAL for an ordinary entry.
+     * An unreachable/unsupported link returns an error, never its spelling. */
+    int (*link_target)(void *, const char *, char out[FM_PATH]);
 };
 /* fx-explorer: the shell namespace folders Windows 98 Explorer shows beside
  * the file system (shell32 junction CLSIDs, like FM_RECYCLE): Control Panel,
@@ -127,6 +144,21 @@ struct fm_shell_item {
     unsigned folder;             /* target expands in the folder tree */
 };
 typedef int (*fm_shell_emit)(void *, const struct fm_shell_item *);
+/* fx-explorerperf round 2: the items behind a listing, kept compact. A struct fm_shell_item is 5,192 bytes; a
+ * compressed folder of 4,000 members kept 20 MB of them, copied them for every media scan and compared them at every
+ * revalidation. A listing stores one record per item (its texts as offsets into one pool; a text equal to the
+ * previous item's is shared, offset 0 is ""), and fm_entry_shell composes the item in a small ring of views. */
+enum { FM_SHELL_NAME, FM_SHELL_TARGET, FM_SHELL_PROGRAM, FM_SHELL_ARGUMENT, FM_SHELL_ICON = FM_SHELL_ARGUMENT + FM_SHELL_ARGS,
+       FM_SHELL_TYPE, FM_SHELL_COMMENT, FM_SHELL_TEXTS };
+struct fm_shell_record { uint32_t text[FM_SHELL_TEXTS]; unsigned rank, folder; };
+struct fm_shells { struct fm_shell_record *record; char *pool; unsigned count, capacity; uint32_t used, size, recent[FM_SHELL_TEXTS][2]; };
+#define FM_SHELL_VIEWS 4u
+struct fm_shell_views { unsigned next; struct fm_shell_item item[FM_SHELL_VIEWS]; };
+void fm_shells_free(struct fm_shells *);
+int fm_shells_add(struct fm_shells *, const struct fm_shell_item *);   /* 0 or -errno; the record is the last one */
+int fm_shells_dup(struct fm_shells *to, const struct fm_shells *from);
+int fm_shells_same(const struct fm_shells *, const struct fm_shells *);
+size_t fm_shells_bytes(const struct fm_shells *);
 /* One provider per virtual folder family. claims: 1 when list answers for
  * this location; augment: list adds items before the file system listing of
  * a real folder (the Desktop's My Computer, Network Neighborhood...). list
@@ -142,6 +174,8 @@ struct fm_model;
 int fm_is_namespace(const char *path); /* one of the junctions above, beneath one, or a "//NAME" server */
 int fm_namespace_claim(const struct fm_model *, const char *path, int *augment);
 const struct fm_shell_item *fm_entry_shell(const struct fm_model *, unsigned index);
+/* fx-explorerperf round 2: one text (FM_SHELL_NAME...) of an entry's item without composing it; NULL: not an item */
+const char *fm_entry_shell_text(const struct fm_model *, unsigned index, unsigned field);
 /* G7: private Files search criteria, never a public ABI record. */
 struct fm_search_query {
     char named[FM_NAME], containing[256], look_in[FM_PATH], type[80];
@@ -173,17 +207,31 @@ struct fm_model {
      * result_count slots, each NULL or owned; fm_result_paths_free releases them. */
     char **result_paths; unsigned result_count;
     uint32_t clipboard_sequence;
+    /* fx-explorerperf round 3: delayed rendering (a copy out of a compressed folder being extracted). pending: the
+     * clipboard holds such a promise (fm_clipboard_load answers -EINPROGRESS, the list is empty); promise: this
+     * model's own promise (the clipboard sequence it left, or the host file's token), 0 when none. */
+    int clipboard_pending; uint32_t clipboard_promise;
+    int clipboard_promise_move;   /* fx-explorerperf round 5: the promise is a Cut's (Preferred DropEffect: Move) */
+    /* fx-explorerperf round 4: render_asked: a program asked for the promised CF_HDROP itself (GetClipboardData, the
+     * Clipboard Viewer) and was answered DESK_CLIP_RENDERING: it waits for the files. finish: the files (or the
+     * decline) were rendered into a clipboard that reader held open; the promise's marker is removed when the
+     * clipboard can be opened again (fm_clipboard_finish), with this sequence as the token (0: nothing left);
+     * finish_withdraw: what is left is a withdrawal (empty), not the files. */
+    int clipboard_render_asked, clipboard_finish_withdraw; uint32_t clipboard_finish;
     uint32_t drive_slots; /* fx-17b: drives listed in Computer without a medium (floppies) */
+    const struct fm_volume_set *volumes; /* fx-uiperf round 2, optional: the scan's enumeration, for Computer */
     /* fx-explorer: installed namespace providers (none in other programs
      * sharing this model) and the items behind the current listing. */
     struct fm_namespace namespaces[FM_NAMESPACES]; unsigned namespace_count;
-    struct fm_shell_item *shell; unsigned shell_count;
+    struct fm_shells shells; unsigned shell_count;   /* fx-explorerperf round 2: compact; shell_count == shells.count */
+    struct fm_shell_views *shell_views;              /* fm_entry_shell's answers; allocated with the first items */
     /* fx-bigfolders: optional progress of a plain folder's listing (fm_navigate, fm_history, fm_refresh): called
      * once FM_PROGRESS_FIRST entries are read and again each time the count has grown FM_PROGRESS_GROWTH times,
      * with the entries read so far (directory order, hidden items included, valid during the call only). Files'
-     * worker shows a large folder's first rows from it while the rest is read (fill progressively); nonzero
+     * worker shows a large folder's first rows from it while the rest is read (fill progressively); negative
      * stops the listing with that error. NULL: none (fm_init). Round 3: the Recycle Bin's listing too; bin is then its
-     * records (entries[i].bin - 1 indexes it; NULL for a folder). */
+     * records (entries[i].bin - 1 indexes it; NULL for a folder). fx-explorerperf round 3: for a folder, a positive
+     * answer means "not yet": the callback is called again when the listing has that many entries. */
     int (*progress)(void *ctx, const char *path, const struct fm_entry *entries, unsigned count, const struct rb_item *bin);
     void *progress_ctx;
 };
@@ -219,7 +267,12 @@ struct fm_job {
     uint64_t file_bytes;
     unsigned total_items, items_done;
     int counting;
-    struct fm_totals { uint64_t bytes; unsigned items; } *totals;
+    /* fx-isofollow: count-pass preflight, before creating any copy output. */
+    char resolved_destination[FM_PATH];
+    int subtree;
+    int destination_unresolved;   /* fx-isofollow review r1: a remote link on the destination path the provider cannot resolve */
+    /* links: junctions inside a moved folder (fx-ntfsreparse, review L7). */
+    struct fm_totals { uint64_t bytes; unsigned items, links; } *totals;
     struct fm_meta property_meta;
     char created[FM_CREATED][FM_NAME]; unsigned created_count;
     /* fx-17: a move publishes the complete copy before removing its source.
@@ -278,6 +331,14 @@ int fm_internal_shown(int show_hidden, int hide_system);
 int fm_listing_hides(const char *parent, const char *name, uint32_t attributes, int show_hidden, int hide_system);
 int fm_volumes(const struct fm_vfs *, fm_emit, void *);
 int fm_volumes_slots(const struct fm_vfs *, uint32_t slots, fm_emit, void *);
+/* fx-uiperf round 2: one volume enumeration (a stat of "/" and a names-only
+ * listing of /mnt), emitted as fm_volumes_slots does without further I/O. A
+ * Files scan reads it once and hands it to its Computer rows, its drive
+ * labels and space, and its Folders tree (trial upd13t boot 159: 3 volume
+ * enumerations in the first Files window's scan). */
+struct fm_volume_set { struct fm_meta root; struct fm_meta meta[26]; uint32_t seen; };
+int fm_volumes_read(const struct fm_vfs *, struct fm_volume_set *);
+int fm_volumes_emit(const struct fm_volume_set *, uint32_t slots, fm_emit, void *);
 const char *fm_computer_program(const struct fm_model *, unsigned);
 void fm_result_paths_free(char **, unsigned);
 int fm_entry_path(const struct fm_model *, unsigned, char *out);
@@ -320,6 +381,10 @@ int fm_navigate(struct fm_model *, const char *);
 /* filesperf, the folder cache: the model adopts a kept listing (see model.c). */
 int fm_navigate_adopt(struct fm_model *, const char *canonical, struct fm_entry *entries, unsigned count, int sorted);
 int fm_history_adopt(struct fm_model *, int delta, struct fm_entry *entries, unsigned count, int sorted);
+/* fx-explorerperf round 2: the same for a kept compressed folder (zip:...): its items are taken too (shells is
+ * emptied; on failure the caller still owns entries and shells). */
+int fm_navigate_adopt_shells(struct fm_model *, const char *canonical, struct fm_entry *entries, unsigned count, struct fm_shells *shells, int sorted);
+int fm_history_adopt_shells(struct fm_model *, int delta, struct fm_entry *entries, unsigned count, struct fm_shells *shells, int sorted);
 /* fx-bigfolders round 3: the Recycle Bin's first records while the rest is read (Files' partial listing): the model
  * shows FM_RECYCLE with these entries and records (both taken: freed by the model), sorted by the model's column. */
 int fm_navigate_adopt_bin(struct fm_model *, struct fm_entry *entries, unsigned count, struct rb_item *bin, unsigned bin_count);
@@ -374,6 +439,20 @@ void fm_clipboard_clear(struct fm_model *);
 int fm_clipboard_consume(struct fm_model *);
 int fm_clipboard_save(struct fm_model *);
 int fm_clipboard_load(struct fm_model *);
+/* fx-explorerperf round 3: delayed rendering, as the Windows clipboard's (SetClipboardData with no data, rendered on
+ * request: WM_RENDERFORMAT) and the XP shell data object's. A Copy out of a compressed folder takes the clipboard at
+ * once with a promise: CF_HDROP delayed, Preferred DropEffect copy and FM_CLIP_PENDING (the host file: "P <token>").
+ * Every reader (fm_clipboard_load) then answers -EINPROGRESS without asking for the data, with m->clipboard_pending
+ * set and the list empty: a Paste waits for the files instead of pasting the previous clipboard. publish writes the
+ * files (m->clipboard) in place of the promise, -ESTALE when the clipboard changed meanwhile (nothing written);
+ * withdraw empties the clipboard when the promise is still there (a cancelled or failed copy). token: nonzero. */
+#define FM_CLIP_PENDING "CiukiOS Delayed File Copy"   /* l10n-ignore: registered clipboard format name */
+int fm_clipboard_promise(struct fm_model *, uint32_t token);
+int fm_clipboard_publish(struct fm_model *);
+int fm_clipboard_withdraw(struct fm_model *);
+/* fx-explorerperf round 4: what publish or withdraw left for later (m->clipboard_finish): 0 done or nothing to do,
+ * -EBUSY the clipboard is still held open (call again). */
+int fm_clipboard_finish(struct fm_model *);
 int fm_view_load(struct fm_model *, int *attributes);
 /* fx-sshchk round 5: fm_view_load that also says where the values came from:
  * *registry 1 when the user's registry answered (it held them, or files.view
@@ -393,6 +472,8 @@ void fm_job_answer(struct fm_job *, enum fm_replace);
 void fm_job_cancel(struct fm_job *);
 void fm_job_destroy(struct fm_job *);
 const struct fm_vfs *fm_native_vfs(void);
+/* fx-inuse: the native holder query as job-log text (see struct fm_vfs holder). */
+int fm_holder_text(const char *path, char out[FM_HOLDER_TEXT]);
 int fm_native_version(const char *, char *, size_t);
 /* fx-19 drag and drop: the one shared effect rule (Windows 95/98 Explorer,
  * DROPEFFECT values). Drag sources and drop targets, in Files and in the
@@ -425,6 +506,21 @@ int fm_drop_check(char *const *sources, unsigned count, const char *destination,
  * file, never the shared clipboard. types[i] is 'D' folder or 'F' other. */
 int fm_drag_save(const struct fm_vfs *, char *const *paths, const char *types, unsigned count);
 int fm_drag_load(const struct fm_vfs *, char ***paths, char **types, unsigned *count);
+/* fx-explorerperf round 3: the data object of a drag out of a compressed folder whose copies are still being
+ * extracted: "P <token>" until fm_drag_save replaces it with the items. fm_drag_load answers -EINPROGRESS for it (the
+ * desktop keeps the drag loading and reads it again; a drop made meanwhile is made when the items arrive).
+ * withdraw removes it when it is still that promise (a cancelled or failed copy: the drag ends). */
+int fm_drag_save_pending(const struct fm_vfs *, uint32_t token);
+/* fx-explorerperf round 4: a drag out of a compressed folder as Windows XP's: the data object is a promise that names
+ * its items ("P <token>", then "<D|F><path>" lines: the archive path and the member, as the drag shows them), so the
+ * desktop draws the drag at once and every target evaluates the drop; the extraction runs when the drop asks for the
+ * data (DRAG_END with an effect), then fm_drag_publish replaces the object with the copies. fm_drag_load still answers
+ * -EINPROGRESS for any promise; fm_drag_load_promise gives its items (-EINPROGRESS: a promise without items, -EALREADY:
+ * the object is already the copies). */
+int fm_drag_save_promise(const struct fm_vfs *, uint32_t token, char *const *paths, const char *types, unsigned count);
+int fm_drag_load_promise(const struct fm_vfs *, char ***paths, char **types, unsigned *count);
+int fm_drag_publish(const struct fm_vfs *, uint32_t token, char *const *paths, const char *types, unsigned count);   /* -ESTALE: no longer that promise */
+int fm_drag_withdraw(const struct fm_vfs *, uint32_t token);
 void fm_drag_free(char **paths, char *types, unsigned count);
 
 /* ---- G2: the Windows 98 Recycle Bin (recycle.inc, compiled into model.c) ----

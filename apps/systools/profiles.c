@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "l10n.h"
+#include "../../sdk/sysroot-overlay/include/ciuki/sizefmt.h"   /* CIUKI_SIZEFMT_DECIMAL */
 
 static int same_name(const char *a, const char *b)
 {
@@ -189,7 +190,8 @@ int hp_load(struct hp_store *s, const char *text)
 
 static void kib(char *out, size_t cap, uint64_t k)
 {
-    if (k >= 1024 * 10) snprintf(out, cap, "%llu.%llu MB", (unsigned long long)(k / 1024), (unsigned long long)(k % 1024 * 10 / 1024));
+    /* The user's decimal separator (Regional Settings), as Windows 98's "64,0 MB di RAM" (upd13 self-test: "510.9 MB"). */
+    if (k >= 1024 * 10) snprintf(out, cap, "%llu%s%llu MB", (unsigned long long)(k / 1024), CIUKI_SIZEFMT_DECIMAL(), (unsigned long long)(k % 1024 * 10 / 1024));
     else snprintf(out, cap, "%llu KB", (unsigned long long)k);
 }
 void pf_summarize(struct pf_status *o, const struct pf_input *in)

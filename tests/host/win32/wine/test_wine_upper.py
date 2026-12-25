@@ -4,8 +4,10 @@ SPDX-License-Identifier: LGPL-2.1-or-later
 Offline: the record checks need no build; build/audit/loader checks run only
 when the local outputs exist and match the record. No PE code is executed.
 """
+from concurrent.futures import ThreadPoolExecutor
 import copy
 import json
+import os
 from pathlib import Path
 import re
 import signal
@@ -556,6 +558,7 @@ def build_h1_ntdll(out):
     out.mkdir(parents=True, exist_ok=True)
     sources = [s for s in sorted((core / 'ldr').glob('*.c')) + sorted((core / 'ntdll').glob('*.c'))
                if s.name != 'server.c']
+    sources.insert(0, core / 'ntdll/xp_calls.S')
     sources += [core / 'ntdll/context.S', core / 'ntdll/runtime.S', Path(__file__).with_name('h1_transport.c')]
     flags = ['--target=i686-pc-windows-msvc', '-march=pentiumpro', '-ffreestanding', '-fno-builtin',
              '-fno-stack-protector', '-fno-omit-frame-pointer', '-mno-sse', '-mno-sse2', '-mno-mmx',
@@ -571,7 +574,7 @@ def build_h1_ntdll(out):
     subprocess.run(['llvm-rc', '/fo', str(out / 'version.res'), str(core / 'ntdll/version.rc')], check=True)
     image = out / 'ntdll.dll'
     subprocess.run(['lld-link', '/machine:x86', '/dll', '/noentry', '/nodefaultlib', '/safeseh:no',
-                    '/base:0x70000000', '/subsystem:windows,4.0', '/osversion:4.0', '/timestamp:0',
+                    '/base:0x70000000', '/merge:.rdata=.text', '/subsystem:windows,4.0', '/osversion:4.0', '/timestamp:0',
                     '/incremental:no', '/def:' + str(core / 'ntdll/ntdll.def'), '/out:' + str(image),
                     *objects, str(out / 'version.res')], check=True, timeout=120)
     return image
@@ -767,12 +770,18 @@ class LoadTests(unittest.TestCase):
             program, ntdll = build_h1(directory, reused)
             require_h1_sandbox(self, program)
             ntdll_sha = wu.sha(ntdll)
-            results = {}
+            runs = []
             for module, info in sorted(programs.items()):
                 exe = BUILD / 'tests-pe' / info['program']
                 self.assertEqual(wu.sha(exe), info['sha256'])
-                for unit in info['units']:
-                    results[f'{module}:{unit}'] = conformance_run(program, str(exe), unit)
+                runs += [(f'{module}:{unit}', str(exe), unit) for unit in info['units']]
+            # Every unit is its own process with its own 120 s limit, and the recorded units
+            # that never finish (7 of 44) each take that whole limit: run up to eight at a
+            # time (2026-12-24: 848 s in series, near the 900 s sweep bound). Same units,
+            # same records, same assertions.
+            with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
+                outcomes = pool.map(lambda run: conformance_run(program, run[1], run[2]), runs)
+                results = {key: outcome for (key, _, _), outcome in zip(runs, outcomes)}
         if all(r['outcome'] == 'refused' for r in results.values()):
             self.fail('no conformance program could bind: ' + repr(results))
         wu.dump(BUILD / 'conformance.json', {'pe_sha256': {n: RECORD['dlls'][n]['sha256'] for n in reused},

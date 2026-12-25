@@ -22,6 +22,10 @@ static unsigned failures, cases;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
 struct ciuki_boot_info g_boot;
 struct task *g_current;
+/* Cooperative scheduler boundary shared by isolated framebuffer fixtures. */
+#ifndef FBDEV_FIXTURE_EXTERNAL_PREEMPT
+void kpreempt_point(void) {}
+#endif
 static struct resource reservation;
 static uint8_t *fake_lfb;
 static unsigned map_calls, locks, ends, passes, data_records;
@@ -95,7 +99,16 @@ void klog(const char *fmt, ...)
 /* Scheduler and hardware ownership boundaries; all pixels run production
  * code. Transfer deliberately accepts exactly the states in registry.c. */
 void kmutex_init(struct kmutex *m) { memset(m, 0, sizeof(*m)); }
-void kmutex_lock(struct kmutex *m) { (void)m; CHECK(locks == 0); locks++; }
+/* fx-chromefin part 13 (review r5 finding 2): another task that holds the
+ * presenter while this caller waits for it. Asked before each lock; when it
+ * returns true it has run, complete, and is disarmed. NULL changes nothing. */
+static bool (*presenter_holder)(void);
+void kmutex_lock(struct kmutex *m)
+{
+    (void)m;
+    if (presenter_holder && presenter_holder()) presenter_holder = NULL;
+    CHECK(locks == 0); locks++;
+}
 void kmutex_unlock(struct kmutex *m) { (void)m; CHECK(locks == 1); locks--; }
 static struct task marker_worker;
 /* fx-vesaddx: fbdev_windowed_test.c drives a windowed adapter on this fixture. */
@@ -116,6 +129,8 @@ void task_sleep_ms(uint32_t ms) { CHECK(ms==1); g_ticks+=ms; if (sleep_hook) sle
 struct task *task_create_kernel(const char *name, void (*fn)(void *), void *arg, enum task_prio prio)
 {
     if (windowed_fixture && !strcmp(name, "display-window")) { CHECK(fn && !arg && prio == P_NORMAL && !locks); return fail_window_worker ? NULL : &window_worker; }
+    /* fx-r300 continuation 19: the shadow scanout's deferred-I/O task (fbdev_native_test.c). */
+    if (!strcmp(name, "display-scanout")) { CHECK(fn && !arg && prio == P_NORMAL && !locks); return &window_worker; }
     CHECK(!strcmp(name, "display-marker") && fn && !arg && prio == P_NORMAL && !locks);
     marker_worker_creates++;
     marker_worker.prio = prio;
@@ -200,18 +215,34 @@ void rec_emit(const char *probe, const char *event, const char *fmt, ...)
 #ifndef DISPLAY_MAPPING_FIXTURE_CUSTOM
 void *vmm_reserve_mmio(uint32_t capacity) { (void)capacity; return 0; }
 #endif
+#ifndef DISPLAY_REVOKE_FIXTURE_CUSTOM
 void vmm_revoke_mmio(void *p, uint32_t bytes) { (void)p; (void)bytes; }
+#endif
 #ifndef DISPLAY_MAPPING_FIXTURE_CUSTOM
 void *vmm_replace_framebuffer(void *p, uint32_t capacity, uint32_t phys, uint32_t bytes)
 { (void)p; (void)capacity; (void)phys; (void)bytes; return 0; }
 #endif
 #ifndef DISPLAY_REGISTRY_FIXTURE_REAL
+int registry_replace_mmio(int h, gen_t g, uint32_t s, uint32_t e, const char *o, gen_t *next)
+{ (void)h; (void)g; (void)s; (void)e; (void)o; (void)next; return -EINVAL; }
+/* Scoped native fronts use the real registry in fbdev_native_test.c. */
+gen_t gen_alloc(void) { return 0; }
+int registry_mmio_view_open(int h, gen_t g, uint32_t s, uint32_t e, struct registry_mmio_view *out)
+{ (void)h; (void)g; (void)s; (void)e; (void)out; return -EINVAL; }
+bool registry_mmio_view_valid(const struct registry_mmio_view *view) { (void)view; return false; }
+int registry_mmio_view_close(const struct registry_mmio_view *view, registry_mmio_view_proof_fn fn, void *ctx)
+{ (void)view; (void)fn; (void)ctx; return -EINVAL; }
 int registry_quiesce(int h, gen_t g, registry_idle_proof_fn proof)
 {
     if (!windowed_fixture) return -EINVAL;
     CHECK(h == 0 && g == reservation.generation && reservation.state == RS_ACTIVE);
     reservation.state = RS_QUIESCING;
     return proof(h, g) ? 0 : -EBUSY;
+}
+int registry_quiesce_cancel(int h, gen_t g)
+{
+    if (!windowed_fixture || h!=0 || g!=reservation.generation || reservation.state!=RS_QUIESCING) return -EINVAL;
+    reservation.state=RS_ACTIVE;return 0;
 }
 int registry_release(int h, uint32_t g)
 {
@@ -544,10 +575,22 @@ static void copy_fallback_tests(void)
 static unsigned power_stops, power_cancels;
 static int power_stop_result;
 static bool power_cancel_ends;
-static int power_stop_op(void *ctx) { (void)ctx; CHECK(locks == 1 && changing); power_stops++; return power_stop_result; }
+static int power_stop_op(void *ctx)
+{
+    (void)ctx; CHECK(locks == 1 && changing && mode_stop_task==g_current);
+    CHECK(fbdev_stop_task()==(g_current!=NULL));
+    power_stops++; return power_stop_result;
+}
 static void power_cancel(void) { power_cancels++; if (power_cancel_ends) render3d_preparing = false; }
 static void power_stop_tests(void)
 {
+    struct task stop_task={0},foreign_task={0};struct task *saved_task=g_current;
+    g_current=&stop_task;
+    CHECK(!fbdev_stop_task());
+    mode_stop_task=g_current;mode_stop=false;
+    CHECK(fbdev_stop_task() && !fbdev_change_stopping());
+    g_current=&foreign_task;CHECK(!fbdev_stop_task() && !fbdev_change_stopping());
+    g_current=&stop_task;mode_stop_task=NULL;
     initialized = false;
     CHECK(fbdev_power_stop(2000) == 0 && !fbdev_attempts_busy());
     fbdev_attempts_shutdown(true); CHECK(!render3d_shutdown);
@@ -556,21 +599,23 @@ static void power_stop_tests(void)
     reservation = (struct resource){.state = RS_ACTIVE, .generation = 7};
     struct accel_ops ops = {.stop = power_stop_op, .cpu_ready = copy_cpu_ready};
     /* The bound accelerator is stopped under the presenter; nothing re-arms it. */
-    acceleration = &ops; changing = false;
+    acceleration = &ops; changing = power_stopped = false;
     CHECK(!fbdev_power_stop(2000) && power_stops == 1 && !acceleration && changing && render3d_shutdown && !locks);
+    CHECK(!fbdev_stop_task() && !fbdev_change_stopping() && !mode_stop_task);
     /* A 3D preparation pin is cancelled first and its end awaited. */
-    changing = render3d_shutdown = false; acceleration = &ops; render3d_preparing = true;
+    changing = power_stopped = render3d_shutdown = false; acceleration = &ops; render3d_preparing = true;
     render3d_cancel_prepare = power_cancel; power_cancel_ends = true;
     CHECK(!fbdev_power_stop(2000) && power_cancels == 1 && power_stops == 2 && !acceleration);
     /* A pin that never ends is bounded: the stop is refused, not waited for. */
-    changing = false; acceleration = &ops; render3d_preparing = true; render3d_cancel_prepare = 0; g_ticks = 0;
+    changing = power_stopped = false; acceleration = &ops; render3d_preparing = true; render3d_cancel_prepare = 0; g_ticks = 0;
     CHECK(fbdev_power_stop(50) == -EBUSY && g_ticks == 50 && power_stops == 2 && acceleration == &ops && !locks);
     /* A failed stop is returned and the accelerator kept (the caller records it). */
-    render3d_preparing = false; changing = false; power_stop_result = -EIO;
+    render3d_preparing = false; changing = power_stopped = false; power_stop_result = -EIO;
     CHECK(fbdev_power_stop(10) == -EIO && acceleration == &ops && power_stops == 3);
+    CHECK(!fbdev_stop_task() && !fbdev_change_stopping() && !mode_stop_task);
     power_stop_result = 0;
     /* The settle: no new pin, the pin in progress cancelled; a refusal reopens. */
-    changing = render3d_shutdown = false; render3d_preparing = true; render3d_cancel_prepare = power_cancel;
+    changing = power_stopped = render3d_shutdown = false; render3d_preparing = true; render3d_cancel_prepare = power_cancel;
     power_cancel_ends = false; power_cancels = 0;
     fbdev_attempts_shutdown(true);
     CHECK(power_cancels == 1 && fbdev_render3d_interrupted() && fbdev_attempts_busy() && !locks);
@@ -590,8 +635,50 @@ static void power_stop_tests(void)
     accel_initializing = true; CHECK(!fbdev_render3d_mode_refused(7)); accel_initializing = false;
     acceleration = &ops; CHECK(!fbdev_render3d_mode_refused(7)); acceleration = 0;
     accel_blocked = false; CHECK(!fbdev_render3d_mode_refused(7) && !locks);
-    acceleration = 0; initialized = changing = render3d_shutdown = false;
+    acceleration = 0; initialized = changing = power_stopped = render3d_shutdown = false;
     memset(&device, 0, sizeof(device)); memset(&reservation, 0, sizeof(reservation));
+    g_current=saved_task;
+}
+
+static unsigned recovery_stops, recovery_calls;
+static int recovery_stop_result;
+static unsigned recovery_caps(void *ctx) { (void)ctx; return 0; }
+static bool recovery_allowed(const char *trigger, const char **why)
+{ CHECK(!strcmp(trigger,"chromefin_test")); *why=NULL; return true; }
+static int recovery_stop_op(void *ctx)
+{
+    (void)ctx;
+    CHECK(locks==1 && changing && !mode_stop && fbdev_stop_task());
+    CHECK(fbdev_render3d_enter(device.generation)==-EBUSY && locks==1);
+    recovery_stops++; return recovery_stop_result;
+}
+static int recovery_reinitialize(const char **why)
+{
+    CHECK(locks==1 && !changing && !mode_stop_task && !fbdev_stop_task());
+    recovery_calls++; *why="fixture_reinitialize_refused"; return -EIO;
+}
+static void quarantine_recovery_tests(void)
+{
+    struct task stop_task={0}; struct task *saved_task=g_current;
+    const struct display_driver *saved_adapter=adapter;
+    struct vfs *saved_vfs=accel_vfs;
+    struct display_driver driver={.id="recovery-fixture",.recoverable=recovery_allowed,.recover=recovery_reinitialize};
+    struct accel_ops ops={.stop=recovery_stop_op,.capabilities=recovery_caps};
+    device=(struct fb_device){.present=true,.handle=0,.generation=7};
+    reservation=(struct resource){.state=RS_ACTIVE,.generation=7};
+    /* No storage operation runs: recovery refuses before scheduling activation. */
+    initialized=true; changing=false; adapter=&driver; accel_vfs=(struct vfs *)&reservation; g_current=&stop_task;
+    for (unsigned fail=0;fail<2;fail++) {
+        acceleration=&ops; recovery_stop_result=fail ? -EBUSY : 0;
+        unsigned previous=recovery_calls;
+        CHECK(fbdev_accel_recover("chromefin_test")== (fail ? -EBUSY : -EIO));
+        CHECK(recovery_stops==fail+1 && recovery_calls==previous+!fail);
+        CHECK(acceleration==(fail ? &ops : NULL));
+        CHECK(!changing && !locks && !mode_stop_task && !fbdev_stop_task() && !fbdev_change_stopping());
+    }
+    acceleration=NULL; adapter=saved_adapter; accel_vfs=saved_vfs; g_current=saved_task; initialized=false;
+    memset(&device,0,sizeof(device)); memset(&reservation,0,sizeof(reservation));
+    puts("quarantine recovery: stop-task authority without re-locking the presenter; cleared after stop success/refusal PASS");
 }
 
 static void boot_fixture(bool vbe3)
@@ -996,6 +1083,35 @@ static void gldemo_desktop_tests(void)
            failures == before ? "PASS" : "FAIL");
 }
 #endif
+static unsigned reset_acks;
+static int reset_ack_result;
+static unsigned reset_stops;
+static int reset_ack(void *ctx) { (void)ctx; reset_acks++; return reset_ack_result; }
+static int reset_stop(void *ctx) { (void)ctx; reset_stops++; return 0; }
+static void batch_reset_tests(void)
+{
+    struct accel_ops ops = {.sync = copy_sync, .cpu_ready = copy_cpu_ready,
+        .capabilities = copy_capabilities, .recover_engine = reset_ack, .stop = reset_stop};
+    struct display_batch b = {0};
+    b.reply.flags = CIUKI_FENCE_PARTIAL_DIRTY;
+    acceleration = &ops; copy_caps = 1; accel_blocked = false;
+    uint32_t epoch = video_cache_epoch;
+    CHECK(batch_recovery(&b));
+    CHECK(reset_acks == 1 && !accel_blocked && acceleration == &ops);
+    CHECK(video_cache_epoch == epoch + 1);
+    CHECK(b.reply.flags == CIUKI_FENCE_PARTIAL_DIRTY); /* never replay/erase damage */
+    CHECK(!batch_recovery_active && !batch_recovery_task);
+    reset_ack_result = -EIO;
+    CHECK(batch_recovery(&b) && reset_acks == 2 && reset_stops == 1 && accel_blocked && !acceleration);
+    CHECK(b.reply.flags == CIUKI_FENCE_PARTIAL_DIRTY);
+    reset_ack_result = 0; accel_blocked = false;
+    acceleration = &ops; b.reply.flags = 0;
+    CHECK(batch_recovery(&b) && reset_acks == 2 && !accel_blocked && acceleration == &ops);
+    b.reply.flags = CIUKI_FENCE_PARTIAL_DIRTY;
+    acceleration = 0; copy_caps = 0;
+    CHECK(batch_recovery(&b) && accel_blocked); /* absent callback: old fallback */
+    accel_blocked = false;
+}
 int main(void)
 {
     if (fbdev_buffers_reserve()) return 1;
@@ -1015,7 +1131,9 @@ int main(void)
                     for (unsigned zero_x = 0; zero_x < 2; zero_x++)
                         fast_row_tests(format, pads[p], pads[sp], offset, format == 1 ? 2 : 0, zero_x != 0);
     copy_fallback_tests();
+    batch_reset_tests();
     power_stop_tests();
+    quarantine_recovery_tests();
 #ifndef FBDEV_FIXTURE_SLEEP
     render3d_drain_tests();
     parked_present_tests();

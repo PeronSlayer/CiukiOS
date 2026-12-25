@@ -46,7 +46,15 @@ static int p_read(void *c, int fd, void *b, unsigned n) { (void)c; int r = (int)
 static int p_write(void *c, int fd, const void *b, unsigned n) { (void)c; int r = (int)write(fd, b, n); return r < 0 ? -errno : r; }
 static int p_sync(void *c, int fd) { (void)c; return fsync(fd) ? -errno : 0; }
 static int p_close(void *c, int fd) { (void)c; return close(fd) ? -errno : 0; }
-static const struct fm_vfs posix = {NULL, p_list, p_stat, p_mkdir, p_rename, p_unlink, p_rmdir, p_open, p_read, p_write, p_sync, p_close, NULL, NULL, NULL, NULL};
+static const struct fm_vfs posix = {NULL, p_list, p_stat, p_mkdir, p_rename, p_unlink, p_rmdir, p_open, p_read, p_write, p_sync, p_close, NULL, NULL, NULL, NULL, NULL, .link_target = NULL};
+static int link_context;
+static char queried_link[FM_PATH];
+static int p_link_target(void *ctx, const char *path, char out[FM_PATH])
+{
+    CHECK(ctx == &link_context);
+    snprintf(queried_link, sizeof(queried_link), "%s", path);
+    strcpy(out, "/mnt/d/data"); return 0;
+}
 static void touch(const char *dir, const char *name)
 { char p[FM_PATH]; snprintf(p, sizeof(p), "%s/%s", dir, name); int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0600); CHECK(fd >= 0); close(fd); }
 static int present(const char *dir, const char *name)
@@ -69,7 +77,8 @@ int main(int argc, char **argv)
     snprintf(user, sizeof(user), "%s/Profiles/u00000003/Documents/Desktop", root);   /* not made yet */
 
     CHECK(!desk_union_create(&posix, shared, shared) && !desk_union_create(&posix, "relative", shared));
-    struct desk_union *u = desk_union_create(&posix, user, shared); CHECK(u);
+    struct fm_vfs base = posix; base.ctx = &link_context; base.link_target = p_link_target;
+    struct desk_union *u = desk_union_create(&base, user, shared); CHECK(u);
     struct fm_model m; fm_init(&m, &u->vfs);
     /* 1. Before the user's Desktop exists the view shows the All Users items
      * (folder.c refreshes the view's path when it cannot be navigated yet). */
@@ -84,10 +93,14 @@ int main(int argc, char **argv)
     CHECK(!fm_entry_path(&m, (unsigned)q, path) && !strcmp(path, want));   /* physical, for launches and clipboards */
     struct fm_meta meta; snprintf(path, sizeof(path), "%s/readme.txt", user);
     CHECK(!u->vfs.stat_path(u, path, &meta) && meta.type == FM_FILE);
+    char target[FM_PATH]; snprintf(want, sizeof(want), "%s/readme.txt", shared);
+    CHECK(!u->vfs.link_target(u, path, target) && !strcmp(queried_link, want) && !strcmp(target, "/mnt/d/data"));
     puts("H11 merged desktop: All Users items visible before the personal Desktop exists, physical entry paths PASS");
 
     /* 2. New items go to the user's own Desktop, made on first use. */
     CHECK(!fm_create(&m, "note.txt", 0) && present(user, "note.txt") && !present(shared, "note.txt"));
+    snprintf(path, sizeof(path), "%s/note.txt", user);
+    CHECK(!u->vfs.link_target(u, path, target) && !strcmp(queried_link, path));
     CHECK(!fm_create(&m, "Folder", 1) && present(user, "Folder") && !present(shared, "Folder"));
     snprintf(path, sizeof(path), "%s/Folder/inside.txt", user);
     int fd = u->vfs.open(u, path, 1); CHECK(fd >= 0 && !u->vfs.close(u, fd) && present(user, "Folder/inside.txt"));

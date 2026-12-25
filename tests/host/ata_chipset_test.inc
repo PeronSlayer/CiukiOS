@@ -4,7 +4,8 @@ _Static_assert(ATA_CHIPSET_ABI == 1u && ATA_TIMING_WRITES == 12u, "ATA boot cont
 _Static_assert(sizeof(struct ata_timing_write) == 3u, "bounded byte-register plan entry");
 static struct {
     uint8_t regs[4][256];
-    unsigned reads, writes, drop_write;
+    uint8_t readonly[256];
+    unsigned reads, writes, drop_write, drop_from;
     uint8_t peer_status, peer_command;
     bool pll_model, pll_fail;
 } chip_model;
@@ -23,7 +24,10 @@ static uint8_t chip_read(void *ctx, const struct pci_func *p, unsigned reg)
 static void chip_write(void *ctx, const struct pci_func *p, unsigned reg, uint8_t v)
 {
     (void)ctx; CHECK(reg < 256); chip_model.writes++;
-    if (chip_model.writes != chip_model.drop_write) chip_model.regs[chip_slot(p)][reg] = v;
+    if (chip_model.writes == chip_model.drop_write ||
+        (chip_model.drop_from && chip_model.writes >= chip_model.drop_from)) return;
+    uint8_t *r = &chip_model.regs[chip_slot(p)][reg];
+    *r = (uint8_t)((*r & chip_model.readonly[reg]) | (v & ~chip_model.readonly[reg]));
 }
 static const struct ata_config_ops chip_ops = {chip_read,chip_write};
 static uint8_t chip_bm_read(void *ctx, uint16_t port)
@@ -181,6 +185,12 @@ static void test_chip_errata(enum ata_family family)
     CHECK(!chip_model.writes);registry_init();
     printf("ATA chipset family=%u revision/firmware/errata refusals: PASS\n",family);
 }
+/* Keep the ATA resource gate independent of the native owner's mapping
+ * tests: even a wider reported inventory must not reject the whole HBA. */
+static bool wide_sata_test;
+bool sata_native_match(const struct pci_func *p)
+{return wide_sata_test && p && p->vendor==0x15ad && p->device==0x07e0;}
+unsigned sata_native_channels(const struct pci_func *p) {(void)p;return 30;}
 static void test_chip_resources(void)
 {
     struct pci_func p={.vendor=0x1106,.device=0x0571,.class_code=1,.subclass=1,.prog_if=0x85,.command=1,
@@ -204,6 +214,14 @@ static void test_chip_resources(void)
     pci[0].command=1;ata_test_route=true;CHECK(!ata_bind_resources(&f.channel,0)&&f.channel.native_irq&&f.channel.base==0xd000);
     npci=2;pci[1]=pci[0];CHECK(ata_bind_resources(&f.channel,0)==-FS_EBUSY);
     CHECK(!f.writes);registry_init();
+    npci=1;pci[0]=(struct pci_func){.vendor=0x15ad,.device=0x07e0,.class_code=1,.subclass=6,.prog_if=1};
+    wide_sata_test=true;
+    for(unsigned i=2;i<ATA_CHANNELS;i++) {
+        fresh(&f,false);CHECK(!ata_bind_resources(&f.channel,i));
+        CHECK(f.channel.pci==&pci[0] && f.channel.chipset.channel==i-2 && !f.writes);
+    }
+    wide_sata_test=false;npci=0;
+    puts("ATA wide SATA resource gate: available channels bind without rejecting the controller: PASS");
     puts("ATA native/mixed/legacy BAR, alias, decode, route, ambiguity, ICH3 resource matrix: PASS");
 }
 static void test_chip_layouts(enum ata_family family)
@@ -262,6 +280,38 @@ static void chip_command_fault(struct fake *f,uint8_t command)
     }
 }
 static bool chip_peer_irq(unsigned irq,const char *owner) { (void)irq;(void)owner;return false; }
+static void test_chip_rollback(void)
+{
+    unsigned cases=0;
+    for(unsigned family=ATA_CHIP_VIA;family<=ATA_CHIP_AMD;family++)
+    for(unsigned ch=0;ch<2;ch++)for(unsigned unit=0;unit<2;unit++)
+    for(unsigned step=0;step<ATA_TIMING_WRITES;step++) {
+        struct fake f;chip_fixture(&f,(enum ata_family)family,ch);
+        uint8_t id[512]={0};fs_wr16(id+98,0x100);fs_wr16(id+106,4);
+        fs_wr16(id+176,0x7f);fs_wr16(id+186,0x6000);
+        struct ata_timing_plan p;
+        CHECK(ata_chipset_plan(&f.channel.chipset,unit,id,&p)>=0);
+        if(step>=p.count)break;
+        uint8_t before[256],predicted[256];
+        memcpy(before,chip_model.regs[0],sizeof(before));memcpy(predicted,before,sizeof(predicted));
+        bool changes=false;
+        for(unsigned i=0;i<=step;i++) {
+            const struct ata_timing_write *w=&p.writes[i];
+            uint8_t value=(uint8_t)((predicted[w->reg]&~w->mask)|w->value);
+            if(i==step)changes=value!=predicted[w->reg];
+            predicted[w->reg]=value;
+        }
+        if(!changes)continue; /* Dropping a no-op cannot produce a refusal. */
+        chip_model.drop_write=step+1;
+        kmutex_lock(&f.channel.mutex);
+        CHECK(ata_chipset_program(&f.channel,&p)==-FS_EIO);
+        kmutex_unlock(&f.channel.mutex);
+        CHECK(!memcmp(before,chip_model.regs[0],sizeof(before)));
+        CHECK(!f.commands&&!f.channel.stopped&&!f.channel.dma.armed);
+        cases++;
+    }
+    printf("ATA chipset partial-write rollback: %u failed steps restore all original config bytes across five non-Intel families: PASS\n",cases);
+}
 static void test_chip_native_irq(void)
 {
     struct fake f;chip_fixture(&f,ATA_CHIP_PIIX,0);
@@ -329,7 +379,10 @@ static void test_chip_transactions(void)
         if(!failure) {
             CHECK(result==1&&f.channel.devices[0].dma_enabled&&f.channel.devices[0].udma_mode==5);
             CHECK(f.commands==4&&!f.dma_starts);
-        } else CHECK(result<0&&f.channel.stopped&&!f.channel.devices[0].dma_enabled);
+        } else if(failure==1) CHECK(result==1&&!f.channel.stopped&&f.channel.devices[0].dma_enabled&&f.channel.chipset.timing_unlatched);
+        else if(failure==2) CHECK(result==1&&!f.channel.stopped&&!f.channel.devices[0].dma_enabled&&
+                                 !strcmp(f.channel.chipset.reason,"set_features_refused"));
+        else CHECK(result<0&&f.channel.stopped&&!f.channel.devices[0].dma_enabled);
     }
     for(unsigned fallback=0;fallback<3;fallback++) {
         struct fake f;chip_fixture(&f,ATA_CHIP_PIIX,0);
@@ -341,7 +394,7 @@ static void test_chip_transactions(void)
         }
         CHECK(ata_channel_discover(&f.channel)==1&&!f.channel.stopped);
         CHECK(f.channel.devices[0].dma_enabled==(fallback==2));
-        CHECK(fallback==2 ? f.channel.devices[0].udma_mode==2 : !chip_model.writes&&f.commands==2);
+        CHECK(fallback==2 ? f.channel.devices[0].udma_mode==2 : chip_model.writes&&f.commands==2);
     }
     /* Real channel control path restores VIA Device/Head after IEN writes. */
     struct fake f;chip_fixture(&f,ATA_CHIP_VIA,0);reg_write(&f.channel,6,0xb0);
@@ -350,10 +403,12 @@ static void test_chip_transactions(void)
      * uncertain live command. The modeled IEN loss remains uncorrected. */
     f.channel.stopped=true;device_control(&f.channel,ATA_NIEN);CHECK(f.selected==0&&f.head==0xa0);
     registry_init();
+    test_chip_rollback();
     test_chip_native_irq();
     puts("ATA boot transaction: live-I/O refusal, PCI readback, SET FEATURES/IDENTIFY identity, VIA selection: PASS");
 }
 #include "ata_amd_test.inc"
+static void test_piix_mwdma(void);   /* fx-piixmwdma, ata_piix_mwdma_test.inc */
 static void test_ata_chipset(const char *name)
 {
     const char *names[]={"piix","via","sis","ali","nv","amd"};
@@ -361,6 +416,7 @@ static void test_ata_chipset(const char *name)
         test_chip_matrix((enum ata_family)(i+1));test_chip_errata((enum ata_family)(i+1));
         test_chip_layouts((enum ata_family)(i+1));
         if (i+1==ATA_CHIP_AMD) test_amd_admission();
+        if (i+1==ATA_CHIP_PIIX) test_piix_mwdma();
         return;
     }
     if(!strcmp(name,"amd-timing")){test_amd_timing();test_amd_transactions();}

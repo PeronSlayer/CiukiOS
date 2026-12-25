@@ -9,6 +9,7 @@
 #include <ciuki/mm.h>
 #include <ciuki/vga_ports.h>
 #include "src/kernel/drivers/video/xddx/include/bios.h"
+#include "src/kernel/drivers/video/xddx/include/ddc_broker.h"
 struct task *g_current;
 static struct task *vm_thread=(void *)2;
 static struct kmutex request_mutex;
@@ -18,6 +19,9 @@ static uint64_t now;
 static uint32_t low_pt=0x4000,ddx_budget;
 static uint8_t memory[0x100000];
 #define P2V(p) ((void *)(memory+(p)))
+static void *vm_memory(unsigned segment, uint32_t linear, uint32_t bytes, bool write)
+{ assert(!segment && !write); return linear <= sizeof(memory) && bytes <= sizeof(memory) - linear ? memory + linear : NULL; }
+#include "xddx_real.inc"
 static struct resource ledger[4];
 const struct resource *registry_get(unsigned h){return h<4?&ledger[h]:NULL;}
 int registry_quarantine(int h,gen_t g){assert(h>=0 && h<4);if(ledger[h].generation!=g)return -EINVAL;ledger[h].state=RS_QUARANTINED;return 0;}
@@ -32,9 +36,14 @@ static void ddx_enter(bool logged,bool lenient){assert(locked && !video_active &
 static void ddx_leave(void){assert(locked && video_active);video_active=false;ddx_budget=0;}
 static void ddx_hardware_changed(void){invalidations++;}
 static const char *ddx_panel_phase; /* fx-panelbios: the transaction's path for the panel record */
+static bool xddx_native_io;
+static struct v86 firmware;
+static uint64_t firmware_clock_us(void){return now*1000u;}
+#include "xddx_meter.inc"
 static int ddx_int10(void *ctx,struct xddx_regs *r)
 {
     assert(!ctx && locked && video_active && ddx_budget>0 && ddx_budget<=2000);calls++;
+    assert(xddx_native_io && video_meter.on);
     assert(ddx_panel_phase && !strcmp(ddx_panel_phase,"savage-ddx"));
     if(variant==1)return -V86_ETIMEDOUT;
     if(variant==2)ledger[3].generation++;
@@ -71,6 +80,7 @@ int main(void)
     assert(!services.int10_data(services.ctx,&r,info,sizeof(info)) && r.ax==0x4f && !r.es);
     uint16_t id;memcpy(&id,info+512,2);assert(id==0x101);uint32_t far;memcpy(&far,info+14,4);assert(!far);
     assert(calls==1 && !disabled && !video_active && !locked && invalidations==1);
+    assert(!xddx_native_io && !video_meter.on);
     r=(struct xddx_regs){.num=0x10,.ax=0x4f09,.cx=1};uint8_t palette[]={7,11,19,0};
     assert(!services.int10_data(services.ctx,&r,palette,sizeof(palette)));
     /* fx-q3native: xf86-video-savage SavageGetBIOSModes, verbatim register
@@ -96,5 +106,23 @@ int main(void)
         assert(!video_active && !locked);
     }
     reset();assert(!biosvm_xddx_quarantine(&lease) && disabled);
+    reset();biosvm_xddx_ddc_services(&lease,&services);
+    uint32_t linear=0;
+    uint8_t *page=services.real_alloc(services.ctx,1,&linear);
+    assert(page && linear==BIOSVM_VIDEO_STATE && ddx_pages);
+    assert(services.real_view(services.ctx,linear)==page);
+    assert(services.real_view(services.ctx,linear+4095)==page+4095);
+    assert(!services.real_view(services.ctx,linear+4096) && !services.real_view(services.ctx,0xc0000));
+    r=(struct xddx_regs){.num=0x10,.ax=0x4f00,.es=(uint16_t)(linear>>4)};
+    assert(!services.int10(services.ctx,&r) && r.ax==0x4f && r.es==linear>>4 && calls==1);
+    memcpy(&far,page+14,4);assert(!far); /* normalized broker scrubbed the mode-list pointer */
+    r=(struct xddx_regs){.num=0x10,.ax=0x4f15};
+    assert(!services.int10(services.ctx,&r) && r.ax==0x4f && calls==2);
+    r=(struct xddx_regs){.num=0x10,.ax=0x4f02};
+    assert(services.int10(services.ctx,&r)==-EINVAL && calls==2);
+    r=(struct xddx_regs){.num=0x10,.ax=0x4f00,.es=(uint16_t)(linear>>4),.di=1};
+    assert(services.int10(services.ctx,&r)==-EINVAL && calls==2);
+    services.real_free(services.ctx,page,1);assert(!ddx_pages);
+    assert(!services.real_view(services.ctx,linear));
     puts("Shared canonical firmware broker: exact leases, queue/transaction deadlines, scratch/palette, sanitized far pointers and executed-error quarantine PASS");
 }

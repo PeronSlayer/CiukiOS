@@ -137,7 +137,11 @@ class SisDdx(unittest.TestCase):
             glue.append(obj)
         run(['ld.lld','-m','elf_i386','-r',combined,*glue,'-o',out/'sis-glue.o'])
         unresolved=run(['llvm-nm','-u',out/'sis-glue.o'],capture_output=True,text=True).stdout
-        self.assertFalse(any(l.split()[-1].startswith(('sis_port_','xddx_')) for l in unresolved.splitlines()),unresolved)
+        # fx-r300 continuation 20: render.c's weak xddx_pixman_composite (fbComposite's pixman half) is
+        # resolved by the kernel and module links (xddx/build.py ALLOWED_UNDEFINED, design 21.31).
+        weak_allowed={l.split()[-1] for l in unresolved.splitlines() if l.split()[0]=='w' and l.split()[-1] in RECIPE['ALLOWED_UNDEFINED']}
+        self.assertFalse(any(l.split()[-1].startswith(('sis_port_','xddx_')) and l.split()[-1] not in weak_allowed
+                             for l in unresolved.splitlines()),unresolved)
         print(f'SiS target: {len(objects)} objects, private symbols, undefined and no-FPU audit PASS')
 
 if __name__=='__main__':

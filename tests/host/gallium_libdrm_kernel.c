@@ -65,7 +65,8 @@ static const struct drm_user_copy user = { NULL, u_read, u_write };
 #define PID 10u
 static struct render3d_service *service;
 static struct linuxdrm_device *device;
-static struct fb_device fb = { .width = 1024, .height = 768, .generation = 7 };
+/* fx-d3d89 round 4: the screen at the depth the client opens with (drm.c refuses another drawable depth at OPEN). */
+static struct fb_device fb = { .width = 1024, .height = 768, .bpp = 32, .generation = 7 };
 static uint32_t layout_driver, layout_heap;
 static unsigned controls;
 
@@ -111,6 +112,8 @@ unsigned kernel_files_open(void)
 unsigned kernel_objects(void) { return ciuki_test_objects; }
 unsigned kernel_controls(void) { return controls; }
 int kernel_client_open(void) { return service->drm != NULL; }
+/* fx-drmrender: the device's open render clients (drm.c client table). */
+unsigned kernel_render_clients(void) { return drm_render_count(service); }
 
 /* The display revokes the lease: the generation moves on (fbdev mode
  * change), so every later request of the old lease is refused. */
@@ -145,12 +148,19 @@ int kernel_transport(void *opaque, struct ciuki_w32_render3d_args *a, void *data
         free(k);
         return e;
     }
+    /* fx-drmrender: a render client's OPEN, CLOSE and requests go to
+     * drm_dispatch, as the transport's direct control and poll job do
+     * (render3d_transport.c, the render token's liveness instead of a lease). */
+    if (a->token == CIUKI_DRM_RENDER_TOKEN) return drm_dispatch(service, PID, a, data, a->bytes, &fb, true);
+    /* fx-gpuhist round 24: the client is a full-screen lease's (production: display_present_drm_control's
+     * drm_dispatch_lease); drm_dispatch's OPEN is a window drawable's (drm.c window_open). */
+    if (a->kind == CIUKI_DRM_OPEN) return drm_dispatch_lease(service, PID, a, data, a->bytes, &fb);
     return drm_dispatch(service, PID, a, data, a->bytes, &fb, a->kind != CIUKI_DRM_QUERY);
 }
 
 void kernel_down(void)
 {
-    CHECK(!service->drm && kernel_files_open() == 0);
+    CHECK(!service->drm && !drm_render_count(service) && kernel_files_open() == 0);
     linuxdrm_ciuki_unregister(&owner);
     struct linuxdrm_stats st;
     linuxdrm_get_stats(device, &st);

@@ -41,8 +41,15 @@ static size_t store_n;
 static unsigned store_writes;
 static int store_error;
 static int store_read_error;
+/* fx-e500boot: every read of the store, and those made while the caller
+ * holds the namespace lock (in the kernel that read takes the same lock: the
+ * task waits on itself; the host mutex would simply block the test). */
+static unsigned store_reads, store_reads_locked;
 static int mem_read(char *t, size_t cap, size_t *n)
 {
+    store_reads++;
+    if (pthread_mutex_trylock(&vfs.lock)) store_reads_locked++;
+    else pthread_mutex_unlock(&vfs.lock);
     if (store_read_error) return store_read_error;
     if (!store_n) return -ENOENT;
     CHECK(store_n <= cap); memcpy(t, store, store_n); *n = store_n; return 0;
@@ -461,16 +468,19 @@ static void test_sntp_discipline(void)
     CHECK(!timezone_discipline(120123));
     CHECK(!file_clock_now(CLOCK_REALTIME,client,&rt) && rt.tv_sec==start+619 && rt.tv_nsec==996000000);
     CHECK(rtc_get()+setup_rtc_hundredths/100==start+619+3600);
-    CHECK(!timezone_discipline(1000));
+    uint32_t generation=file_clock_generation(); /* fx-ndis round 11: slews do not step the clock */
+    CHECK(!timezone_discipline(1000) && file_clock_generation()==generation);
     g_ticks+=2000000;
     CHECK(!file_clock_now(CLOCK_REALTIME,client,&rt) && rt.tv_sec==start+2620 && rt.tv_nsec==996000000);
     file_clock_set_utc(start);
+    CHECK(file_clock_generation()==generation+1);
     CHECK(!file_clock_now(CLOCK_REALTIME,client,&rt) && rt.tv_sec==start && !rt.tv_nsec);
     store_error=-EIO;
     CHECK(timezone_discipline(60000)==-EIO && now()==start);
     store_error=0;
     transport_has_sample=true;transport_offset=-60000;service_step();
     CHECK(transport_state.result==CIUKI_SNTP_STEP && !transport_state.error && now()==start-60);
+    CHECK(file_clock_generation()==generation+2); /* an SNTP step is a set: \Callback\SetSystemTime */
     file_clock_set_utc(start);
     CHECK(timezone_discipline(-start*1000)==-EINVAL && now()==start);
     puts("PASS SNTP discipline: negative/positive 500ppm slew, millisecond steps, shared realtime deadlines, monotonic unchanged, local RTC and persistence failure");
@@ -557,6 +567,46 @@ static void test_fat(void)
     puts("localtime FAT: stamps in local time (CEST and CET), stat in UTC through the stamp's own rule PASS");
 }
 
+/* fx-e500boot: the trial disk in a Compaq Armada E500 (2026-12-04). With an
+ * invalid RTC sample the boot never loaded clock.cfg; the first path lookup
+ * converted a FAT stamp under the namespace lock, read the store there and
+ * waited for the namespace it held ("[sched] donation_cycle waiter=8
+ * owner=8", storage writer stalled, no desktop). The zone is loaded at boot
+ * whatever the RTC says, and no conversion ever reads the store. */
+static bool invalid_rtc(uint16_t *date, uint16_t *time, uint8_t *tenths)
+{ (void)date; (void)time; (void)tenths; return false; }
+static void test_invalid_rtc(void)
+{
+    time_test_authority(true);
+    boot(60, civil(2026, 12, 4, 21, 15, 0), 1);
+    int fd = file_open(client, "/e500.txt", O_CREAT | O_EXCL | O_RDWR, 0666); CHECK(fd >= 0);
+    CHECK(io(fd, "e", 1, true, true, 0) == 1 && !file_close(client, fd));
+    /* The next start: same disk and clock.cfg, an RTC that gives no sample. */
+    timezone_reset(); fs_set_timestamp_clock(0); fs_set_calendar_clock(invalid_rtc);
+    store_reads = store_reads_locked = 0;
+    /* Before the load a conversion answers UTC and leaves the store alone. */
+    CHECK(!timezone_offset_at(civil(2026, 12, 4, 20, 15, 0)) && !store_reads);
+    char env[64]; CHECK(timezone_env(env, sizeof(env)) && !strcmp(env, "TZ=UTC0") && !store_reads);
+    g_ticks = 9000; file_clock_start(42, true);
+    struct clock_seed seed; file_clock_snapshot(&seed);
+    CHECK(!seed.source && !seed.valid && seed.utc == 42);
+    CHECK(store_reads == 1 && !store_reads_locked);
+    /* The lookup and the stat convert the stamp under the namespace lock. */
+    fd = file_open(client, "/e500.txt", O_RDONLY, 0); CHECK(fd >= 0);
+    struct ciuki_stat st; CHECK(!locked_stat(file_fd(client, fd)->node, &st));
+    CHECK(store_reads == 1 && !store_reads_locked);
+    CHECK(st.st_mtim.tv_sec == civil(2026, 12, 4, 20, 15, 0));       /* Rome, from clock.cfg */
+    CHECK(timezone_env(env, sizeof(env)) && !strcmp(env, "TZ=" ROME));
+    struct ciuki_time_zone q = {0};
+    CHECK(!op(CIUKI_TIME_GET, &q) && !strcmp(q.zone, "Europe/Rome") && store_reads == 1 && !store_reads_locked);
+    CHECK(!file_close(client, fd));
+    all_closed();
+    CHECK(!remove_path_native("/e500.txt", false));
+    fs_set_timestamp_clock(0); fs_set_calendar_clock(0);
+    time_test_authority(false);
+    puts("localtime invalid RTC: clock.cfg loaded at boot, no store read under the namespace lock PASS");
+}
+
 #ifndef CIUKI_LOCALTIME_HOST_MAIN
 #define CIUKI_LOCALTIME_HOST_MAIN main
 #endif
@@ -577,7 +627,7 @@ int CIUKI_LOCALTIME_HOST_MAIN(int argc, char **argv)
     client_thread = make_process(proc_supervisor(), &client); g_current = client_thread->task; g_current->state = T_RUNNING;
     client->cwd = space->root; px_retain(client->cwd); client->cwd_retain = px_retain; client->cwd_release = px_release;
     time_test_authority(false);
-    test_default_migration(); test_boot_and_dst(); test_set(); test_sntp_control(); test_sntp_discipline(); test_sync_conventions(); test_fat();
+    test_default_migration(); test_boot_and_dst(); test_set(); test_sntp_control(); test_sntp_discipline(); test_sync_conventions(); test_fat(); test_invalid_rtc();
     all_closed(); stop_collect(client);
     for (unsigned i = 0; i < 2; i++) CHECK(!vfs_detach(&vfs, i + 2));
     vfs_destroy(&vfs); cache_destroy(&cache);

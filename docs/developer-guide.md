@@ -35,8 +35,11 @@ through `ciuki_spawn`, mmap, pthreads and synchronization. It uses pinned
 newlib 4.5.0.20241231, with full stdio, allocation, strings, character
 classification, integer conversion, locale/time facilities and libm. File
 operations remain subject to mounted filesystem capabilities and permissions.
-Fork, exec, POSIX pipe, dlopen, sockets/networking, poll/select and unsupported device
-operations are excluded or return ENOSYS/EOPNOTSUPP. `system` and `popen` do
+The SDK also provides byte-stream `pipe()`, IPv4 TCP/UDP sockets, DNS A
+lookup, `poll` and `select`. `getentropy` reads kernel entropy, up to 256
+bytes per call, and returns EAGAIN until the pool is seeded.
+Fork, exec, dlopen and unsupported device operations return
+ENOSYS/EOPNOTSUPP. `system` and `popen` do
 not provide a native shell. Consult `docs/sdk.md`, the installed headers and
 their error returns instead of assuming every POSIX facility is implemented.
 
@@ -69,11 +72,11 @@ libdeskui and libtcc1. `tcc-include` contains TCC's compiler-specific headers.
 built-in linker implements their static segment layout directly; it does not
 interpret the full GNU SECTIONS script.
 
-From a launcher or native program that can supply argv, the following command
+From Terminal, the following command runs the compiler as a native child and
 produces an executable in the current folder:
 
 ```sh
-/Programs/tcc -o hello hello.c -ldeskui
+RUN /Programs/tcc -o hello hello.c -ldeskui
 ```
 
 CiukIDE supplies argv without a shell. The desktop Run dialog can invoke tcc
@@ -177,8 +180,8 @@ free your allocations. The complete example is in Samples/HelloWindow/main.c.
 
 libdeskui owns the HELLO/CREATE/CONFIGURE handshake, surface mapping, event
 delivery and DAMAGE presentation. The desktop owns window chrome, movement,
-close routing and process launch. One channel corresponds to one window;
-dialogs are drawn inside that window. Programs without the desktop-owned
+close routing and process launch. A channel carries the main window and
+the toolkit's owned dialog and popup windows. Programs without the desktop-owned
 channel cannot open a graphical window merely by assuming fd 3 is valid.
 Resizing uses `du_window_open_resizable` and a `ui->layout` callback. Draw
 with the toolkit's integer canvas API and use the existing Tango icons and
@@ -187,8 +190,9 @@ Ciuki identity asset instead of introducing another system icon family.
 For process creation include `<ciuki/spawn.h>`. `ciuki_spawn(path, argv, envp,
 maps, count, flags)` returns a pid or -1 with errno. The ABI deliberately
 inherits only fd 0-2 plus explicit mappings; mapped sources must be open,
-inheritable and not FD_CLOEXEC. POSIX pipe currently returns ENOSYS.
-CiukIDE therefore creates two `ciuki_channel_pair` pairs, maps the compiler's
+inheritable and not FD_CLOEXEC. `ciuki_spawn_cwd` takes an additional working
+directory for the child without changing the parent's directory.
+CiukIDE creates two message-oriented `ciuki_channel_pair` pairs, maps the compiler's
 endpoints to child fd 1/2, and closes its own copies of those endpoints after
 spawn. The target TCC port frames its stdout/stderr bytes into channel
 messages through a private stdio adapter. Ordinary console/file output still
@@ -208,7 +212,7 @@ build-time image variants:
 ```sh
 make sdk SDK_ARGS='--jobs 1'
 make desktop
-make tcc
+make apps
 build/tools/ciuki-sdk/bin/ciuki-cc \
   -I build/apps/tcc/sdk/include \
   sdk/samples/HelloWindow/main.c \
@@ -236,4 +240,5 @@ The generated file has no timestamps or absolute machine paths. Builds also
 generate the installed per-header files from the same public header comments.
 Host coverage is in `tests/host/test_native_development.py` and the existing
 SDK/desktop harnesses. Guest and hardware qualification are recorded
-separately; a host PASS is not a claim about runtime behavior on a T23.
+separately. Host tests establish behavior in their harness; qualification on
+the target hardware requires its own trial.

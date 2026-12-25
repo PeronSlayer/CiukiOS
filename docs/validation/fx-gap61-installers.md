@@ -1,6 +1,6 @@
 # fx-gap61 G7 — installers (inventory rows W32-5 and W32-11)
 
-Directive: `docs/directives/fx-gap61.md` (owner 2026-11-19), group G7, continuing the open items of the `fx-inst-*`
+Directive: `docs/directives/fx-gap61.md` (in git history) (owner 2026-11-19), group G7, continuing the open items of the `fx-inst-*`
 lanes (`docs/validation/fx-instcensus.md`, `fx-inst-engines.md`, `fx-inst-ikernel.md`, `fx-inst-msi.md`,
 `fx-inst-dxredist.md`, `fx-inst-win16.md`, `fx-inst-shellreboot.md`). Host evidence only (the H1 adapter with the
 production DLLs of this tree); QEMU and hardware stay with the lead. This record concerns Windows 95/98 Win32

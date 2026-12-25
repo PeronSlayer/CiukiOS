@@ -79,8 +79,8 @@ BOOL TranslateMDISysAccel(HANDLE h,runtime_message *m) {
 BOOL GetMessageA(runtime_message *m,HANDLE h,UINT a,UINT b) {
     assert(!h && !a && !b);if(quit_flag)return 0;memset(m,0,sizeof(*m));m->window=runtime_frame;
     switch(event_index++) {
-    case 0:m->message=0x112;m->wp=0xf100;m->lp=' ';break;
-    case 1:m->message=0x112;m->wp=0xf100;m->lp='-';m->window=active;break;
+    case 0:m->message=0x117;m->wp=42;m->lp=1u<<16;break;
+    case 1:m->message=0x117;m->wp=43;m->lp=1u<<16;m->window=active;break;
     case 2:m->message=0x100;m->wp=0x75;break;
     case 3:m->message=0x100;m->wp=0x73;break;
     case 4:m->message=6;m->wp=1;m->window=mdi_peer;break;
@@ -88,8 +88,8 @@ BOOL GetMessageA(runtime_message *m,HANDLE h,UINT a,UINT b) {
     } return 1;
 }
 intptr_t DispatchMessageA(const runtime_message *m) {
-    if(m->lp=='-') {if(missing!=3)return mdi_child(m->window,m->message,m->wp,m->lp);return 0;}
-    if(m->lp==' ' && missing==4)return 0;
+    if(m->message==0x117 && m->window==active) {if(missing!=3)return mdi_child(m->window,m->message,m->wp,m->lp);return 0;}
+    if(m->message==0x117 && m->window==runtime_frame && missing==4)return 0;
     if(m->message==6 && missing==5)return 0;
     return runtime_window(m->window,m->message,m->wp,m->lp);
 }

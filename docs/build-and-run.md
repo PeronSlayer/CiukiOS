@@ -58,7 +58,7 @@ logs with **Collect logs for CiukiOS** and sending them.
 | --- | --- |
 | Kernel and loader | `clang`, `ld.lld`, `llvm-objdump`, `nasm` (majors pinned in `config/toolchain.json`) |
 | Image | `python3`, `mkfs.fat`, `fsck.fat`, `mtools`, `qemu-img` |
-| DOS image DPMI clients (f3-04) | Open Watcom 2.0 under `/opt/watcom` (`binl64/wcl386`, `binw/dos4gw.exe` with the SHA-256 pinned in `scripts/build_dos_image.py`) |
+| DOS image DPMI clients (f3-04) | Open Watcom 2.0 snapshot `2026-06-01-Build` under `/opt/watcom` (version, compiler, linker, headers and runtime SHA-256 pins in `config/openwatcom-v2.json`; the offline recipient rebuild installs its own verified snapshot) |
 | Network stack | lwIP 2.2.1 (archive size/hash recorded in [`src/kernel/net/lwip/import.json`](../src/kernel/net/lwip/import.json); offline build, no fallback) |
 | Kernel entropy | jitterentropy-library 3.7.0 (archive size/hash and imported units in [`config/jitterentropy.json`](../config/jitterentropy.json); offline extraction under `build/external/`, no fallback) |
 | NetSurf browser | NetSurf 3.11, zlib 1.3.1 and libpng 1.6.59 (archive hashes in `config/netsurf.json`; offline build, no fallback) |
@@ -75,7 +75,7 @@ user scope, sequentially with QEMU jobs.
 ```bash
 systemd-run --user --scope -p MemoryMax=3G -p MemorySwapMax=1G -- make build-full # kernel (build/f0/VMM.ELF), driver modules, apps, Wine DLLs, disk image and Setup CD with manifests
 make upper             # only the reused Wine DLLs (cached; needs make apps first)
-make test-host         # T0: kernel library, loader statics, runner, fixtures, loader model
+make test-host         # T0: every host test as bounded parallel units (scripts/test/host_sweep.py)
 python3 scripts/loader_budget.py   # loader bytes per section and free bytes in its fixed 48-sector extent
 make qemu-test-full    # T2: f0-smoke through scripts/test/run.py
 make qemu-acceptance   # before every hardware image: the owner's trial list (acc-t23), build/test-runs/acc-t23/summary.txt
@@ -83,6 +83,20 @@ python3 scripts/test/run.py f0-core    # T3: ten-boot matrix and the nine non-fa
 python3 scripts/test/run.py f0-panic   # T3: destructive panic cases
 make qemu-run-full     # interactive boot (scripts/run_f0.sh "f0:boot run=00000001" to pass a request)
 ```
+
+`make test-host` runs `host_kernel_tests.sh`, the loader statics, every module
+of `unittest discover -s tests/host` (the long ones as the groups of
+`tests/host/suite_groups.json`) and the font discovery as separate units,
+`CIUKI_HOST_JOBS` at a time (default `min(12, nproc - 2)`), each bounded by
+`CIUKI_HOST_TIMEOUT` seconds (default 900). It prints one line per unit and a
+summary, keeps each unit's output under `build/host/sweep/<UTC stamp>/` (the
+three newest runs; the units' `TMPDIR` is `build/host/sweep/t`, removed at the end),
+and exits 0 only when every unit passed. The script unit runs
+`host_kernel_tests.sh --without-suite-groups`, which skips the invocations that
+only repeat a sweep unit (its `sweep_unit` lines); run alone, without the flag,
+the script runs everything as before. `python3 scripts/test/host_sweep.py
+--list` shows the units and their chains (units that must not run at the same
+time); rules: [test architecture](design/test-architecture.md#parallel-host-sweep-fx-hostpar-2026-12-23).
 
 `scripts/test/run.py` takes the first free runner slot (`.qemu.slot0`/`.slot1`;
 `CIUKI_RUNNER_SLOTS`, default 2, max 4), refuses
@@ -277,6 +291,38 @@ records a verdict and one line per item in its suite directory under
 blocks the image. Rules and predicates:
 [test architecture](design/test-architecture.md#acceptance-cases-amendment-fx-accept-2026-10-27).
 
+### Release gate chain order
+
+Suites with `"host_tests": true` (and `all`, `f2-all`, `f1-*` to `f6-*`) need
+host evidence before their first boot. Run the host sweep once and record it
+before the QEMU suites, all from the same clean checkout of the release commit
+(no tracked change, no untracked file that git does not ignore):
+
+```bash
+H=$(git rev-parse HEAD)
+test -z "$(git status --porcelain --untracked-files=normal)" || exit 1   # clean before
+nice -n 19 make test-host > "$SWEEP_LOG" 2>&1; echo "exit $?"   # once for the commit
+test -z "$(git status --porcelain --untracked-files=normal)" && [ "$(git rev-parse HEAD)" = "$H" ] || exit 1
+# after exit 0 and a review of the log:
+python3 scripts/release_gates.py record --gate host-sweep --result PASS --by lead \
+  --disk-sha256 "$DISK_SHA" --iso-sha256 "$ISO_SHA" \
+  --source-commit "$H" --output "$SWEEP_LOG"
+python3 scripts/test/run.py f6-net          # then the QEMU suites, one at a time
+```
+
+Keep `$SWEEP_LOG` outside the working tree (or under an ignored path), or the
+tree is no longer clean.
+
+The runner then names that record as its host evidence (`HOST: host-sweep
+record ...`) and does not run `unittest discover` again. Without a usable
+record (dirty tree, another commit, a changed `host-sweep` definition, a later
+FAIL/INCOMPLETE/NOT RUN record, an invalid record) it runs discovery as before,
+bounded to 2400 s, which the current host tests exceed; its timeout refusal
+adds one line naming this order. A record is a claim of the recorder: the
+commands above check that the tree was clean and HEAD unchanged across the
+sweep before recording it. Rules:
+[test architecture](design/test-architecture.md#host-test-prerequisite-and-the-one-sweep-rule-fx-hostprereq-2026-12-23).
+
 ## SSH access for testing
 
 Trial images carry the SSH service (`/System/Services/sshd`, Dropbear 2026.94
@@ -335,16 +381,33 @@ scp -O -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23:/Documents/shot.b
 
 #### 3D hardware-path switches
 
-Three switches in `C:\SYSTEM\SETTINGS\display3d.cfg` (the SETTINGS folder,
+Five switches in `C:\SYSTEM\SETTINGS\display3d.cfg` (the SETTINGS folder,
 `C:\CiukiOS\System\Settings` on a native layout), read at boot
-(`[settings] display3d agp= present_overlap= shadow= source=`). `agp` and
-`present_overlap` are **off** by default (off is exactly the behaviour
-before fx-agpport); `shadow` is `auto`.
+(`[settings] display3d agp= present_overlap= shadow= agp_rate= panel= source=`). `agp` is
+`auto` by default: each family's own default, on for the R300/R4xx module
+and the Intel740, off for the Savage and the other classic Mesa clients
+(for those, off is exactly the behaviour before fx-agpport).
+`present_overlap` is off by default; `shadow` is `auto`.
 
 - `agp=1`: Linux agpgart brings up the AGP bridge at the first Mesa client.
-  Each client then gets a 16 MiB AGP texture heap. With `agp=0` the bridge
-  is never touched (`[agp] switch agp=0`, `[3d] mesa heaps ...
-  agp=switch_off`).
+  Each Savage client then gets a 16 MiB AGP texture heap. With `agp=0` the
+  bridge is never touched (`[agp] switch agp=0`, `[3d] mesa heaps ...
+  agp=switch_off`). `agp=auto` follows the family default.
+- Intel740 (fx-i740 round 4): with `agp=auto` or `agp=1` the first 3D client
+  brings up the bridge with the command Intel's VGARTD.VXD programs (2x
+  where the bridge and the card both report it, else 1x; sideband addressing
+  where both report it) and gets a texture range of Intel's budget: the
+  installed memory less 12 MB, at most the BIOS aperture size, at least
+  2 MB (`[3d] i740 agp mode= rate= ... texture_bytes=`). Pages are taken
+  1 MB at a time as textures are written and returned when the session
+  ends (`[3d] i740 agp release committed= peak=`). With `agp=0` the i740
+  draws without textures in hardware (`[3d] i740 session=... agp=switch_off`).
+- `agp_rate=auto|1x` (fx-i740 round 5): Intel's `Force1XRate`. `auto` (the
+  default, never written to the file) lets the family choose the fastest
+  rate both sides report; `1x` forces 1x on a board or bridge that fails at
+  2x (`[3d] i740 agp mode=... rate=1x agp_rate=1x`). Set it with
+  `ciuki-update display3d agp_rate=1x` or the terminal's
+  `DISPLAY3D AGP_RATE=1X`; `agp_rate=auto` removes it.
 - `present_overlap=1`: the 3D presentation keeps one frame in flight. With
   `present_overlap=0` it drains the engine every frame, as before.
 - `shadow=auto|0|1` (fx-q3cpu round 6): the Savage shadow status page,
@@ -370,9 +433,19 @@ before fx-agpport); `shadow` is `auto`.
   acceleration and the 3D page's own attempt kept (`[accel] savage shadow
   area fallback ...`, `[3d] display3d rewrite op=area-fallback ...`).
   `ciuki-update display3d shadow=1` enables it again.
+- `panel=expand|center` (fx-hlshell): a full-screen mode smaller than a
+  laptop's flat panel. `expand` (the default, never written to the file)
+  stretches it over the panel and centres it, as the Windows 98 S3 driver
+  does by default (its Center/Expand choice); `center` keeps the mode 1:1 in
+  the middle of the panel, with black borders. Today only the mobile Savage
+  (Savage/MX, IX, SuperSavage on an active LCD) uses it
+  (`[savage-ddx] step=panel-fit ... policy=`). During a full-screen program
+  this setting decides, not the ThinkPad's Fn+F8. Set it with
+  `ciuki-update display3d panel=center` or `DISPLAY3D PANEL=CENTER`;
+  `panel=expand` removes it.
 
 Set them over SSH as an administrator, with `ciuki-update display3d` or the
-command prompt's `DISPLAY3D` (no argument shows the three values). Both go
+command prompt's `DISPLAY3D` (no argument shows the values). Both go
 through the SYSTEM setting service. A key you do not name keeps its value.
 Changes take effect at the next boot.
 
@@ -488,6 +561,69 @@ python3 scripts/make_update.py build --base legacy/local/deploy/installed-manife
     # -> <version>-<identity8>.cup, or -1of2.cup, -2of2.cup with their .state.json
 python3 scripts/make_update.py inspect <file>.cup --base-image <installed ciukios.img>   # checks every patch
 ```
+
+Release tooling (fx-updatedist, `docs/design/ciukios-update.md` 14.2-14.4). The
+commands only write the local `--out` directory; nothing is uploaded. Each
+signing command first checks that the `--key` file exists.
+
+```sh
+# 1. A channel's first public ISO: a header-only signed feed, so its computers read "up to date".
+#    --first-release states that the channel never had a release (refused when <dir>/states/releases.json
+#    lists one, or when the channel already has a feed: then pass --previous-feed <published feed.txt>).
+python3 scripts/make_update.py feed-init --channel beta --out <dir> --sequence N --first-release
+# 2. Every later release: --previous-feed is the published feed.txt (or the feed-init one).
+python3 scripts/make_update.py release --release <release.json> --notes <notes.txt> --out <dir> \
+    --sequence N [--valid-days 90] --previous-feed <published feed.txt>   # one package per earlier release and edition,
+    # plus <dir>/updates/<channel>/{feed.txt,feed.sig,site.json,notes/} and <dir>/states/ (kept locally)
+# 3. Before a feed expires: renew validity and sequence, sign again.
+python3 scripts/make_update.py feed-resign --feed <dir>/updates/<channel>/feed.txt --sequence N
+```
+
+- The sequence must exceed every earlier feed of the channel (the
+  `--previous-feed` and a `feed.txt` already in `--out`); `--force` replaces a
+  feed in `--out` but never bypasses the sequence check.
+- `release` refuses, naming them, when a version the previous feed updated
+  computers to (`to_identity`), or offered a package from (`from_identity`,
+  round 3), has no package in the new release (and is not the new release's
+  own target): add its installed state to `earlier[]`. A refused release
+  leaves nothing in `--out`. Each release adds a row to
+  `<dir>/states/releases.json`, which `feed-init` reads.
+- Upload only `<dir>/updates/` to the site (`/updates/<channel>/...`).
+  `<dir>/states/` is the next release's input and is never published.
+- Test feeds use a non-public channel (`qemu`), set explicitly on the test
+  computer (`ciuki-update config channel=qemu`); the public channel's
+  sequences start above any test sequence, and test feeds and packages are
+  deleted after the test.
+
+QEMU update scenarios (fx-updatedist round 3, `docs/design/ciukios-update.md`
+14.12): the lead signs the inputs at run time into
+`build/test-runs/update-inputs/<scenario>/` (the runner reads only the signed
+files, never a key, and deletes them when the run passes), then runs one case
+at a time:
+
+```sh
+K=legacy/local/update-key/update-private.pem; I=build/test-runs/update-inputs
+python3 scripts/make_update.py feed-init --channel qemu --out $I/check --sequence 1 --first-release --key $K
+scripts/test/acceptance.sh --suite f9-update --case update-check     # also update-resume, update-install, update-rollback
+```
+
+On a CiukiOS machine an administrator installs a root for CiukiOS Update in
+the machine trust store with `ciuki-update trust add <root.cer>` (a
+drive-letter path such as `E:\ROOT.CER` or a native one; `trust list`,
+`trust remove <sha256>`); `ciuki-update stage <package.cup>` takes either
+spelling as well. CiukiOS Update never reads a user's personal
+Trusted Roots. `ciuki-update repair [channel=<name>] [sequence=<n>]`
+repairs a damaged record of accepted feeds for one channel (default: the
+configured one): it keeps the channel's last known feed sequence as a
+floor, the highest of the record itself, what the kernel saw since the last
+start and the stored last feed (`C:\SYSTEM\UPDATE\FEED.TXT`) when that is
+the channel's signed feed. It first prints what it recovers (`floor=<n>` or
+`floor=unknown`, `record=damaged|sound`). `sequence=` (the `sequence` line
+of the last feed published for the channel) is used only when the floor is
+unknown (`repair=refused` without it); it never raises a known floor
+(`given=<n> used=no`). A record line that names no channel is removed only
+by a repair of the configured channel, or while that channel's floor is
+known; otherwise the repair asks to repair the configured channel first.
 
 On CiukiOS (administrators): `ciuki-update stage <package.cup>` verifies the
 signature and every file hash and arms the apply for the next start;
@@ -619,6 +755,26 @@ with ntfs-3g (`ntfscat`, `ntfsls`, `ntfsinfo`, `ntfsresize --check`,
 `ntfsfix -n`, libntfs-3g). The power-cut test cuts every third write request
 by default (`NTFSW_CUT_STEP=1`: every request) in four loss modes. The group
 `ntfs-rw` of `host_fs_tests.sh` runs the suite.
+
+NTFS `$LogFile` replay (fx-ntfslog, `ntfs_fslog.h`, a port of Linux v6.12
+ntfs3 `log_replay`; decisions and every change to upstream in
+`docs/validation/fx-ntfslog.md`):
+
+```bash
+nice -n 19 python3 -B -m unittest tests.host.test_ntfs_fslog -v
+```
+
+It drives the write harness through a few transactions per scenario,
+writes the matching NTFS log with `tests/host/ntfs_logwriter.py` (a crash
+image at every durable log prefix, logged units at random versions, torn
+log tails), replays it with `tests/host/fs/ntfs_fslog_harness.c` (i686 data
+model, `-m32`, ASan/UBSan) and checks the result against the committed
+state, with `tests/host/ntfs_chkdsk.py`, ntfs-3g and a read-write mount. It
+also cuts power at every write and flush of the replay, fails every
+allocation and device request once, mutates restart areas, records and
+tables, and runs the production mount path
+(`tests/host/fs/ntfs_fslog_mount.c`). Work files go to
+`build/host/ntfslog/`; the group `ntfs-rw` runs it after `test_ntfs_rw`.
 
 NTFS writes through the VFS, DOS INT 21h and Win32 (round 2):
 
@@ -785,7 +941,7 @@ devices; use the guest's memory report for the current configuration.
 Quake's original `SLICNSE.TXT` and `LICINFO.TXT` also ship under
 `/system/licenses/quake-shareware-*`. The native DPMI server and existing
 24 MiB shared pool exceed the game's 8 MB minimum/16 MB recommendation.
-The default is VGA 320x200, INT 33h mouse and SB16 `A220 I7 D1 H5 T6`.
+The default is VGA 320x200, INT 33h mouse and SB16 `A220 I5 D1 H5 T6`.
 VBE discovery exposes the firmware mode list in windows and full screen;
 a VBE graphics mode set requests the full-screen display path. Research and
 requirements: [Quake shareware design](design/quake-shareware.md).

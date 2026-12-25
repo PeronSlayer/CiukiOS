@@ -83,6 +83,13 @@ int file_close(struct process *p,int32_t fd)
     struct proc_object *o=file_fd_object(p,fd); if (!o) return -EBADF;
     p->fds[fd]=(struct proc_fd){0}; net_fd_changed(p,(unsigned)fd); o->release(o); return 0;
 }
+int file_socket_close_wait_udp(struct process *p,int32_t fd)
+{
+    sys_prot_t f=sys_arch_protect();struct proc_object *o=file_fd_object(p,fd);
+    int error=!o?-EBADF:!net_socket_object(o)?-ENOTSOCK:0;
+    if(!error) { p->fds[fd]=(struct proc_fd){0};net_fd_changed(p,(unsigned)fd); }
+    sys_arch_unprotect(f);return error?error:net_socket_close_wait_udp(o);
+}
 void input_snapshot(struct input_stats *out) { memset(out,0,sizeof(*out)); }
 int copy_from_user(void *out,uint32_t pointer,uint32_t bytes) { (void)out;(void)pointer;(void)bytes; return -EFAULT; }
 int copy_to_user(uint32_t pointer,const void *in,uint32_t bytes) { (void)pointer;(void)in;(void)bytes; return -EFAULT; }
@@ -188,7 +195,9 @@ int32_t ws_native_model(uint32_t op,uintptr_t a,uintptr_t b,uintptr_t c,uintptr_
     if(op==CIUKI_SYS_BIND)return net_socket_bind(&client,(int)a,(void *)b,NULL);
     if(op==CIUKI_SYS_CONNECT)return net_socket_connect(&client,(int)a,(void *)b,NULL);
     if(op==CIUKI_SYS_SOCKOPT) {
-        struct ciuki_socket_option *q=(void *)a;unsigned n=q->operation?q->length:*(unsigned *)ws_test_pointer(q->length);
+        struct ciuki_socket_option *q=(void *)a;
+        if(q->operation==CIUKI_SOCKOPT_CLOSE_WAIT_UDP)return file_socket_close_wait_udp(&client,q->fd);
+        unsigned n=q->operation?q->length:*(unsigned *)ws_test_pointer(q->length);
         int r=net_socket_option(&client,q->fd,q->operation,q->level,q->name,ws_test_pointer(q->value),&n,NULL);
         if(!r && !q->operation)*(unsigned *)ws_test_pointer(q->length)=n;return r;
     }

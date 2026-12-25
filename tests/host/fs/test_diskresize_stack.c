@@ -130,13 +130,17 @@ int main(int argc,char **argv)
     q=region(2,d_start,d_count,0,1);q.new_start=d_start;q.sectors=d_count;
     OK(dm_execute_resize(&q,1,&answer,&restart));OK(fatresize_pending(&dev,&state,0,0));CHECK(!state);
     OK(vfs_close(&t,f));vfs_table_destroy(&t);
+    /* fx-vcache: the lease must drain closed ordinary metadata/data too. */
+    s->cache.writer_online=true;
+    put("D:/PENDING.BIN",19,700); CHECK(s->cache.phase_bytes && s->cache.dirty_bytes);
     /* 1. D: moves right online, offline only for the duration, same letter. */
     q=region(2,d_start,d_count,0,1);q.new_start=moved;q.sectors=total-moved;
     OK(dm_execute_resize(&q,1,&answer,&restart));CHECK(!restart && answer.drive==3);
     CHECK(s->volumes[3].present && s->vfs.volumes[3]==&s->volumes[3].fat);
     CHECK(s->volumes[3].part.start==moved && s->volumes[3].part.block.capacity==total-moved);
-    settle(3);get("D:/STACK.BIN",7,300000);put("D:/AFTER.BIN",13,5000);OK(fat_commit(&s->volumes[3].fat));
+    settle(3);get("D:/PENDING.BIN",19,700);get("D:/STACK.BIN",7,300000);put("D:/AFTER.BIN",13,5000);OK(fat_commit(&s->volumes[3].fat));
     printf("PASS stack: D: moved right online (%u -> %u), file kept, writable again as D:\n",d_start,moved);
+    put("C:/PENDING.BIN",23,700); CHECK(s->cache.phase_bytes && s->cache.dirty_bytes);
     /* 2. C: grows into the freed space: system volume, scheduled. */
     q=region(1,2048,d_start-2048,1,1);q.new_start=2048;q.sectors=moved-2048;
     OK(dm_execute_resize(&q,1,&answer,&restart));CHECK(restart);
@@ -147,7 +151,7 @@ int main(int argc,char **argv)
     start(path);
     CHECK(s->volumes[2].part.start==2048 && s->volumes[2].part.block.capacity==moved-2048);
     OK(fatresize_pending(&dev,&state,0,0));CHECK(!state);
-    get("C:/STACK.BIN",11,200000);get("D:/STACK.BIN",7,300000);get("D:/AFTER.BIN",13,5000);
+    get("C:/PENDING.BIN",23,700);get("D:/PENDING.BIN",19,700);get("C:/STACK.BIN",11,200000);get("D:/STACK.BIN",7,300000);get("D:/AFTER.BIN",13,5000);
     put("C:/AFTER.BIN",17,4096);OK(fat_commit(&s->volumes[2].fat));
     stop();
     puts("PASS stack: owner's trial layout through Disk Management, libdisk, the editor lease and a restart: C: 512 MiB -> 1 GiB");

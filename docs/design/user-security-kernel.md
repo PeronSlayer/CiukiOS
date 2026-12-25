@@ -796,6 +796,90 @@ Personal versus machine restart journals, v1 quarantine and authenticated replay
 are specified in main section 6.2; SYSTEM never executes queued caller commands. The main contract section 6.2 specifies the same split. Running
 the entire desktop/Win32 shell as SYSTEM to make old files writable is forbidden.
 
+### Point and Print broker exception (fx-pointprint, Round 2)
+
+The approved XP-class role rule permits a live Standard user or Administrator
+to install a server's Windows 95/98 printer package after explicit consent.
+Guest is refused. This is a narrow installer-broker operation, not permission
+for Standard clients to write protected files or arbitrary HKLM keys. The
+broker retains the authenticated channel subject and session, binds consent
+to one queue and metadata generation, revalidates installer-owned bytes and
+the signature policy, and rechecks session liveness at the commit fence.
+Neither forwarded uid bytes nor a user-writable staging manifest authorizes
+publication. A logoff, revoked subject, stale consent or generation mismatch
+aborts before publication.
+
+Only the broker writes package-owned files in the protected printer store and
+the Windows 4.0 driver registration under Control\\Print. It may not replace
+builtin DLLs, install arbitrary services/monitors, run INF commands, or grant
+device access. Printer associations, defaults and DOS captures remain scoped
+to the initiating profile. Download, driver initialization, configuration and
+rendering execute as the initiating user in the ordinary Win16/PE hosts;
+SYSTEM never executes a vendor callback or inherits a network password for it.
+Ordinary registry/file routes retain their existing administrator checks.
+
+The package root `/System/PrintDrivers` uses the kernel's SEALED policy:
+clients, including Administrator, may read but cannot mutate it or its
+descendants through native, Win32 or legacy file routes. Resolved 8.3 aliases
+carry the same policy. SYSTEM publication still requires the checked broker
+operation described above; the path policy alone grants no installation.
+
+This amendment specifies the authorized path; the Point and Print report
+must distinguish its tested private components from a connected production
+broker and from end-to-end acceptance.
+
+#### Point and Print broker channel (fx-pointprint continuation 17, 2026-11-28)
+
+The broker of the exception above is now a kernel role and a service; implementation record and tests in
+[printing-point-and-print.md](printing-point-and-print.md), "Continuation 17".
+
+- **Role and service.** `CIUKI_SECURITY_ROLE_PRINT` (10) is a sealed SYSTEM role image, `/System/Services/printbroker`,
+  started by PID 1 beside the registry broker (absent image: the boot goes on without it, `ENOENT`). Service
+  `CIUKI_SECURITY_SERVICE_PRINT` (8) is served by that role only (`SERVICE_LISTEN` from any other process is `EPERM`);
+  any process of a live console session may connect (`EACCES` without a session). The authority is not the connection:
+  the broker takes the subject from the kernel-retained peer credential (`QUERY_PEER`) and refuses Guest, SYSTEM,
+  sessionless and non-interactive peers itself.
+- **Consent record.** Call 101 operation `CIUKI_SECURITY_PRINT_CONSENT` (25), `struct ciuki_security_print_consent`
+  (256 bytes). `GRANT` by a live interactive Standard or Administrator session process (never SYSTEM, never Guest:
+  `EACCES`) records the user's confirmation for one queue and one manifest digest, bound by the kernel to the
+  caller's uid, session and session generation; it expires after ten minutes and with the session, is replaced by a
+  later GRANT of the same target and the table holds sixteen. `REVOKE` by the grantor only. `CHECK` only by the live
+  SYSTEM process with role PRINT, for the peer of one of its accepted links (`endpoint_fd`): the record must belong
+  to that peer and name the same target and digest (`EACCES`), must not be expired or of a session no longer live
+  (`ESTALE`, and the record is dropped), `ENOENT` for no such ticket; with `CIUKI_PRINT_CONSENT_CONSUME` a successful
+  CHECK spends it. A successful CHECK returns the peer's committed profile path, the only location the broker reads a
+  staged package from. The record is not a secret and not a capability: a ticket is useless to any other subject,
+  queue or digest. Windows XP's consent is policy, not an isolation boundary (a program of the same user can press
+  the same button); what the record guarantees is that the SYSTEM install can be reached only for a manifest the
+  user's session confirmed, and that nothing else of that session's authority is lent.
+- **What the broker does as SYSTEM.** Re-opens the staging directory itself, under the consenting user's own profile
+  Temp and nowhere else (canonical `pp-<32 hex>` attempt directory below the kernel-reported profile path), hashes
+  every byte into its own snapshot against the manifest chain bound to the consented digest, applies the
+  signature policy it reads from the registry, publishes into `/System/PrintDrivers/store` and writes exactly one
+  registry key, `Environments\Windows 4.0\Drivers\<model>`, through the registry broker. It writes no printer, no
+  default and no capture: the user's own process creates the printer in its own profile between the broker's two
+  replies, and the broker keeps the journal and the reference table in `/System/Security/PrintDrivers` (SYSTEM only).
+  It runs no vendor code.
+
+#### Server-less driver installation (fx-pointprint continuation 21, 2026-11-28)
+
+The same role and consent record carry the installation of a driver from the computer's own media (the Add Printer Wizard's Have Disk and `AddPrinterDriver`),
+which has no server: the target is the fixed `\\.\LOCAL` (`PP_LOCAL_TARGET`; a valid consent target because the grammar needs only a host part and a queue part,
+and never a network printer because `.` is refused as a server name everywhere else). Windows XP's own rule, which the owner's XP-class roles follow
+(user decision 2026-11-27 for Point and Print, here its complement): only Point and Print *from a server* lets a Standard user install a driver; installing one
+from local media, or creating a printer on a local port, is an administrator's act. So the service and the commit core refuse a request for `\\.\LOCAL`
+from any role but Administrator (`EACCES`, before the stage is read or anything is written; Guest has no consent at all), and a request that says
+`PPW_FLAG_DRIVER_ONLY` is accepted for that target only (`EINVAL` otherwise). A driver-only commit publishes the generation, registers
+`Environments\Windows 4.0\Drivers\<model>` and ends there: no printer, no FINISH, no reference, the consent is spent at once and the journal ends at
+`PP_PHASE_DRIVER_INSTALLED` (5), which recovery treats as complete. A local *printer* (not driver-only) still has the user's own process create it
+(machine list, which an administrator may write) after COMMIT/FINISH as for a connection; the port never crosses the wire. No new role, service, syscall
+or kernel record: the consent table already accepts the target.
+
+Continuation 22 (2026-11-28): Printers asks the role question *before* the confirmation dialog of a server-less install (the wizard's Have Disk Finish and the
+`AddPrinterDriver` relay): a Standard user or a guest is told "Only an administrator can install a printer driver from this computer's disks. Nothing was installed."
+and no broker link, consent question or file read happens (the caller of `AddPrinterDriver` gets `ERROR_ACCESS_DENIED`). The service and the commit core still refuse
+the request (defence in depth); the check in Printers is a courtesy of the same rule, read from the caller's own `ciuki_security_self` credential.
+
 ## Devices, administration and authority migration
 
 No identity gains direct port I/O, MMIO, physical memory mapping, arbitrary
@@ -1889,8 +1973,10 @@ checks, including accesses through poll, mmap/sections, dup and inheritance.
 | MEDIA_DEFRAG_ANALYZE, MEDIA_DEFRAG_STEP, CHECK/STARTUP options | /dev/media invokes volume engine; abi.h:1272–1275; drivers/media_dev.c:155–161 | administrator; SYSTEM startup maintenance; analyze is volume-wide, not a private-file reading bypass. |
 | MEDIA_CD_STATE, MEDIA_CD_INFO, MEDIA_CD_TOC, MEDIA_CD_POSITION | /dev/media, CD identity/generation; abi.h:1329–1331, :1336; drivers/media_dev.c:144 | anyone nonsecret media data. |
 | MEDIA_CD_READ_AUDIO | CD capability/extent checks; abi.h:1332; drivers/media_cd.c:152 | own-session audio use; data sectors still go through filesystem policy. |
+| MEDIA_CD_SCSI (fx-safedisc) | /dev/media, one packet per call, by PIO only, opcode allow-list `atapi_passthrough_allowed` (device-to-host or no data; START STOP UNIT only with byte 4 = 01h; no write, format, MODE SELECT, eject, stop, power condition, tray lock, analog audio transport, key exchange, firmware or vendor command); round 2: a command whose own transfer exceeds 64 KiB (the Maximum Transfer Length WNASPI32's host adapter inquiry declares) is refused (E2BIG), bytes beyond the buffer are drained within that transfer and reported as overrun; round 3 (lead decision, as Windows 98): no per-process channel-time budget, only the fair hand-off of the channel to queued requests (the system disk's among them) between two CD commands, and a read-only command is sent while the drive plays CD audio (the drive may end the play, as on Windows 98; the kernel's play record follows the drive); abi.h:3180; drivers/media_cd.c:180; drivers/media_dev.c:210 | live local interactive credential or SYSTEM (Guest admitted), as CD audio: the readable sectors of a data disc are public removable-media content already readable through the mounted volume; refused opcodes never reach the drive and are logged once per opcode and unit. The refusal of state-changing commands (eject, stop, tray lock, play/pause/stop of the analog audio, writes, format, MODE SELECT, power conditions, vendor and firmware commands) is the CiukiOS user-security rule for this pass-through (fx-safedisc round 3, lead decision): a caller that is not an administrator must not change another session's medium or drive state through it. Those actions have their own owners with their own authority (MEDIA_CD_TRAY, MEDIA_CD_PLAY, MEDIA_CD_PAUSE: own-session media owner, row below). Round 4 (lead decision 2026-12-08 19:10, directive fx-safedisc item 2, as Windows XP's SPTI lets administrators send any command): a caller that `security_storage_admin` admits (the Administrators group, or SYSTEM without a session) sends the full command set through the same call (`media_cd_scsi_devctl`, the role passed by media_dev.c): eject and load (also during CD audio play), stop, tray lock, the analog audio transport (the kernel's play record follows PLAY AUDIO (10)/(12)/MSF and STOP PLAY/SCAN), writes, format, MODE SELECT, vendor and firmware commands; the record's `direction` names a data-out phase, whose bytes are copied into the kernel bounce before the channel is taken; outside the read-only list the caller's buffer bounds the transfer (data-in drained beyond it up to 64 KiB, data-out beyond it a transport failure) and the deadline is the medium deadline (30 s); each opcode outside the list is logged once per unit (`stage=administrator`). Interactive Standard users and Guest keep the read-only list, and a DATA_OUT record from them is EPERM. Accepted risk, as on Windows XP: an administrator's program can eject a mounted disc under open files, leave the tray locked, change the drive's block size (the kernel's reads then fail until the disc is reinserted), end another session's CD audio, write a recordable disc or replace the drive's firmware. The SYSTEM registry broker sends one INQUIRY per drive at its start for the Configuration Manager keys (fx-safedisc D3). Round 5 (2026-12-09, review R2-1/R2-4/R2-6): a listed command's data-in bound follows Linux (its own transfer rounded up to even; every command but READ(10)/(12), READ CD and READ CD MSF may also receive the caller's buffer plus 16 KiB, drained), so a drive that pads an odd allocation or ignores a small one causes no channel reset; an administrator's `timeout_seconds` (SPTI's TimeOutValue) lengthens that command's deadline up to 30 hours (never shortens it), during which the command owns the drive's IDE channel (a system disk on the same channel waits for it, as on Windows XP), and above 30 hours the record is EINVAL for every caller; other callers keep the kernel's deadlines; an administrator's DATA_OUT record without a buffer is a command without data, as XP's SPTI treats DataTransferLength 0; the once-per-opcode log bitmaps are updated in a short irq_save section. |
 | MEDIA_CD_TRAY with CIUKI_CD_TRAY_OPEN/CIUKI_CD_TRAY_CLOSE; MEDIA_CD_PLAY, MEDIA_CD_PAUSE with CIUKI_CD_ACTION_PAUSE/CIUKI_CD_ACTION_RESUME/CIUKI_CD_ACTION_STOP | Media fd, serialized CD transport; abi.h:1333–1335, :1360–1366; drivers/media_dev.c:144 | own-session local media owner, no cross-session takeover; retain safe-removal blockers. |
 | DISK_GET_INFO, DISK_LEASE_STATE | Public raw node queries; abi.h:1477, :1482; fs/disklease.c:409–413 | anyone bounded geometry/state; no sector contents or security metadata. |
+| DISK_GET_PATH | Bounded controller/hardware/channel/unit, taskfile/control ports, media generation and install refusal; disklease.c | Live administrator or SYSTEM at each request, including inherited descriptors. Raw-node open already requires administrator, but an inherited handle conveys no continuing management authority. Setup (SYSTEM) and Disk Management (administrator) retain access; Standard/Guest holders now receive EPERM. Port numbers are controller-management details; querying them grants no port I/O. |
 | DISK_LEASE_ACQUIRE | Setup flag and idle disk; abi.h:1478; fs/disklease.c:221–246 | SYSTEM Setup only plus Setup boot and exclusive lease rules. |
 | DISK_PARTITION_ACQUIRE | Ordinary process on nonboot idle disk, no uid check; abi.h:1484; fs/disklease.c:224–227 | administrator on non-system disk plus exclusive lease; explicit migration requirement. |
 | DISK_LEASE_RELEASE, DISK_FLUSH (also raw fd fsync) | Caller lease authorization; abi.h:1479–1480; fs/disklease.c:76–80 and :258 | administrator authorized nonboot editor or SYSTEM Setup holder; no inherited authorization. |
@@ -2013,6 +2099,7 @@ uid/session security.
 | W32_SYSTEM: READ_MEMORY, WRITE_MEMORY | Handle must name self; w32_core.h:63–64; proc/win32/system.c:21–26; execution-abi.md:2665 | own-session self only; no new debugger or SYSTEM memory access. |
 | W32_SYSTEM: TIME_ZONE | Same call-97 time_capability check; w32_core.h:65–69; proc/win32/system.c:48–60 | anyone GET; administrator setters/acknowledge. |
 | W32_SYSTEM: ERROR_MODE (fx-peimage round 2) | Calling process only (SetErrorMode/GetErrorMode); documented SEM_* bits | own process self; a child inherits it at CreateProcess unless CREATE_DEFAULT_ERROR_MODE; no other process's mode. |
+| W32_SYSTEM: PROCESS_BASIC (fx-safedisc round 11) | Held process handle with PROCESS_QUERY_INFORMATION (0x400), or the caller's current-process pseudo handle; numeric PID, immutable creator PID, PEB address, exit status, NT base priority | No process opening or authority expansion. OpenProcess still checks security_query_process: SYSTEM targets denied to non-SYSTEM callers including administrators; same-credential ordinary native applications retain the existing grant; cross-credential opens retain the existing administrator/query/terminate/synchronize limits. Cross-process memory remains under its separate, narrower checks. |
 | W32_PROCESS (0x10B): CreateProcess/startup/inherit/suspended creation | Existing atomic PE preparation and handle inheritance; w32_core.h:8, :93–99; execution-abi.md:2427 | own-session inherited credential; all startup/image/cwd/handle fields checked as child; no elevation by EXE name. |
 | W32_SNAPSHOT (0x10C): create(1), first(2), next(3) | Held immutable Toolhelp snapshot, process/thread/module collection; w32_core.h:9, :100–110; proc/win32/records.c:128–131; proc/win32/snapshot.c:65 and :129 | anyone nonsecret process/thread summaries; module enumeration remains self-only (the existing narrower supported scope); private paths require own-session rights. Administrator status does not add unsupported remote module walking. Filter before storing snapshot. |
 | W32_COMPAT (0x10D): action 1 snapshot digest/identity, action 2 copied settings | Own original executable snapshot/shim settings; w32_diagnostics.h:5; execution-abi.md:2569 | own-session self; global AppCompat override writes administrator, immutable builtins SYSTEM. |
@@ -2161,3 +2248,81 @@ Kernel and applet secret copies are erased on completion/page change. Native
 machine policy uses the protected C:/system/settings tree and existing FAT
 commit/rename transaction. No new account bypass, impersonation interface,
 policy opcode or privileged descriptor is created.
+
+## Password list key (fx-pointprint c23)
+
+ACCOUNT derives a 32-byte key from the logon password it has just verified (PBKDF2-HMAC-SHA-256, its own salt, independent of the verifier) and hands it to the kernel with
+`NET_LOGON_CONTROL` operation `CIUKI_NETWORK_LOGON_KEY` (8): ACCOUNT role only, `session` 0, the `uid` and `attempt` of the staged logon (the same record `PREPARE` created). The key lives in that
+logon record, is bound to the session at BIND, is never returned to any caller and is wiped with the record at logoff, CANCEL or expiry. The kernel seals the user's stored password list
+(`/System/Security/PWL<uid>.PWL`, SYSTEM-only by path policy) with it (`src/kernel/fs/pwl_crypt.[ch]`); a session without a key keeps the list in memory only. Details and evidence:
+`docs/design/printing-point-and-print.md`, "Continuation 23".
+
+### Re-key on the user's own password change (fx-pointprint c24, journalled in c25)
+
+Windows 98's "Change Windows Password" opens the password list with the old password and locks it with the new one. When a user changes their own password (the old password is proved:
+`ACCT_PASSWORD` with `self`), ACCOUNT derives the key of the old password (from the old salt) and of the new one (from the new salt, which `acct_set_password` draws) and sends `NET_LOGON_CONTROL`
+operation `CIUKI_NETWORK_LOGON_REKEY` (9): ACCOUNT role only, `session` 0, `uid`, `length` 64, the old key in `data[0..31]` and the new one in `data[32..63]`. **c25: the call is journalled in three phases,
+chosen by `flags`**, because ACCOUNT cannot make "verifier committed" and "list re-sealed" one atomic step and a crash between them left the list sealed under a key nobody holds any more:
+
+| phase (`flags`) | when | kernel (`network_pwl_rekey_prepare`, `network_pwl_rekey`, `network_pwl_rekey_abandon`; all under the router lock, which serializes the list's saves) |
+| --- | --- | --- |
+| `CIUKI_NETWORK_REKEY_PREPARE` 1 | before the new verifier is written (`mutate`, as soon as both keys exist) | opens the list with the old key and seals a copy under the new key into the **journal** `PWL<uid>.RKY` (same atomic temporary-file/commit/rename path as every list write). The list and the live sessions are untouched. No list, or one that does not open under the old key: a stale journal is removed. |
+| `CIUKI_NETWORK_REKEY_COMMIT` 2 | after the verifier is durable (`commit_mutation`) | live sessions of the uid take the new key; the list is rewritten under it **from its current content** (a save of the live session between the phases is kept), then the journal is retired. If the list no longer opens under the old key: a list that opens under the new key stays (an earlier COMMIT finished), otherwise the journal becomes the list. |
+| `CIUKI_NETWORK_REKEY_ABANDON` 3 | the change is dropped before the verifier was written (validation failure, caller gone) | the journal is removed. A failed commit sends nothing: whether the verifier reached the disk is for the next logon to say. |
+
+**Recovery** (`pwl_open_recovering`, at every logon that has a key) needs no stored key: the key of the *current* password selects the file. The list opens under it: the change did not commit (or the
+rewrite finished) and the journal is stale, removed. It does not open but the journal does: the verifier was committed and the finishing rename was lost, the journal becomes the list (one atomic
+rename, so after it the list is the journal and a second logon finds nothing to repair). Neither opens: both are unreadable and the journal is removed (the user types the network passwords again).
+Crash points covered (host test on the real FAT volume, `network_profile_test.c`, `crash_points`): after PREPARE (before the commit), after the commit and before COMMIT, after COMMIT, after the list rewrite
+and before the journal is retired, a stale temporary file, a torn and a bit-flipped journal, a lost list, a repeated PREPARE or COMMIT, ABANDON, another user's files untouched. Not covered by the journal:
+a save by the live session in the milliseconds between PREPARE and the crash is lost on recovery (the journal is the list as of PREPARE); it needs a second session of the same user changing their own
+password while saving a network password. An administrator's reset has no old password and sends none: the list becomes unreadable, as after a reset in Windows 98. A Standard user's own change goes
+through the same path. Source of the behaviour: the Windows 98 Resource Kit's account chapter on the password list and "Change Windows Password"; the journal is this lane's design (write-ahead of the
+re-sealed copy under the new key; the commit point is the account database's own).
+
+### fx-safedisc Round 18: CD class requests
+
+The NT CD-ROM class wrappers use MEDIA_CD_CLASS_PACKET (Round 23), a
+closed kernel-validated optical command/payload set, for drive-backed queries
+and class operations. Arbitrary MEDIA_CD_SCSI packets retain their separate
+administrator/read-only policy.
+`MEDIA_CD_REMOVAL` (0x4d2a, existing ciuki_media_cd_tray layout, action 0/1)
+adds a counted class-driver PREVENT/ALLOW operation. The same live interactive
+session or SYSTEM gate applies. Round 23 follows XP class access rules:
+there is no administrator requirement for a class lock, DVD session/key,
+audio-volume or reservation command admitted by its device-handle rights. Counts belong to
+the physical optical slot. Each successful lock/unlock updates the simple
+count; only the zero-to-one and one-to-zero transitions issue PREVENT/ALLOW,
+and a failed command retains the prior count. Closing or duplicating a handle
+and changing the medium generation do not clear it. A different physical
+device resets the count. These are physical-device MEDIA_REMOVAL counts,
+not EJECTION_CONTROL's protected per-file counts; another admitted caller may
+release a simple lock. MEDIA_CD_EJECTION and MEDIA_CD_MCN keep protected
+counts tagged by native file description; duplicates/inherited descriptions
+share counts, unrelated unlocks are ignored, and final close releases only
+that description's counts. Simple and protected locks jointly control the
+physical PREVENT state; failed commands retain it and explicit counts. MCN
+accepts attribute-only Win32 opens and suspends the optical service's automatic
+polling until all owners re-enable it or close. Explicit I/O remains available. Ordinary SPTI
+remains literal and administrators retain its full command set. This adds no
+arbitrary raw disk, kernel memory or executable-driver access.
+
+
+### fx-safedisc Round 23: optical class commands
+
+MEDIA_CD_CLASS_PACKET uses the existing 84-byte packet record and the same
+local interactive/SYSTEM admission as native audio. It validates captured
+MODE SELECT data as one audio page without block descriptors, defined DVD key
+formats, read-ahead, reservations and streaming descriptors. Writes to sectors,
+firmware, vendor commands and other MODE SELECT pages are refused before ATA
+admission. Win32 checks the IOCTL access bits, DVD_SEND_KEY vs SEND_KEY2 types,
+and FILE_READ_ATTRIBUTES for protected locks. MEDIA_CD_POLICY persists only
+one validated DeviceHotplug bit per optical slot at a fixed machine Settings
+path. It has the same live-session/SYSTEM admission, and SET requires the
+native file description's write grant. It accepts no caller path, arbitrary
+configuration data or registry operation; the FAT/VFS commit reports failures.
+Byte writes to /dev/media remain refused, and writable control opens do not
+bypass the existing administrator check on disk formatting. No credential is
+promoted. No process receives
+kernel memory access or a driver-loading capability. Sources and regression
+evidence: docs/validation/fx-safedisc.md, Round 23.

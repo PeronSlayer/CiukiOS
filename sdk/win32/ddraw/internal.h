@@ -74,6 +74,12 @@ struct dd_surface {
   struct dd_device *device;
   DD *parent; /* DD4/DD7 creating interface; legacy surfaces use a storage pin. */
   DWORD count, implicit, caps, lost, locked, lock_flags, busy, uniqueness;
+  /* fx-d3dsav2d: busy is a normal-level present's (surface.c dd_present:
+   * USER/GDI read the primary with the DirectDraw lock released). busy_tid:
+   * the presenting thread; busy_waiters: callers that asked to wait for it
+   * (dd_surface_idle), woken when it ends. */
+  DWORD busy_tid;
+  volatile uint32_t busy_waiters;
   /* fx-wormsrun: an implicit surface whose complex root was destroyed while
    * the application still held a reference (GetAttachedSurface): storage
    * returned, unlinked from the device, lost until its last Release. */
@@ -93,6 +99,8 @@ struct dd_surface {
   struct dd_private *private_data;
   DDCOLOR color;
   DDGAMMA gamma;
+  DWORD resident_id, resident_token, resident_generation, resident_stale, resident_dc;
+  DWORD resident_ram, resident_ram_token, resident_ram_generation; /* fx-hlblack2: the lease during which CPU drawing reached this surface without resident storage */
 };
 struct dd_device {
   struct dd_object base;
@@ -176,6 +184,13 @@ struct dd_device {
   volatile uint32_t provider_waiters;
   uint64_t provider_serial;
   struct dd_provider_display provider_display;
+  /* fx-triwin32 round 2: the provider refused a root (a display without 3D,
+   * DDRAW_NO3D) for this display snapshot and driver. Later Direct3D calls
+   * return DDERR_UNSUPPORTED without a new GL adapter attempt or a resident
+   * readback; a mode set, cooperative change or driver change retries. */
+  DWORD provider_refused;
+  uintptr_t provider_refused_driver;
+  struct dd_provider_display provider_refused_display;
   struct dd_d3d_child *d3d_children;
   /* fx-d3dsav round 14 (glcaps.c): DDCAPS2_CANRENDERWINDOWED, asked of
    * opengl32 at the first GetCaps for the creation-time display depth. */
@@ -200,6 +215,10 @@ extern DWORD dd_direct3d_no_hal;
 /* Static supported-family QI; private Wine module export resolution. */
 DDRESULT dd_direct3d_query(DD *, unsigned index, const DDGUID *, void **);
 extern DWORD dd_direct3d_proven; /* explicit board diagnostic only */
+/* fx-d3dctx: process-use diagnostics, written once per process (direct3d.c
+ * direct3d:requested) and at each change of the provider choice
+ * (provider.c); host tests reset them between modelled processes. */
+extern DWORD dd_direct3d_requested, dd_provider_choice;
 extern void *(*dd_wine_proc)(const char *);
 /* provider.c: internal resource operations, called with the DD lock held.
  * Every call into Wine drops that lock. Views contain only private pointers. */
@@ -234,6 +253,9 @@ BOOL dd_gl_window_rendering(DWORD bits);
  * Voodoo2 (121a:0002), shared with the Wine 9 platform patch's DirectDraw
  * (CIUKI_VOODOO_DEVICE_GUID). */
 BOOL dd_gl_board(DWORD info[4]);
+/* fx-d3d89 round 2 (glcaps.c): the primary display adapter's identity
+ * (opengl32 gl_adapter_query): INFO PCI vendor, device, video memory bytes. */
+BOOL dd_gl_adapter(DWORD info[4], char *description, DWORD size);
 extern const DDGUID dd_voodoo_guids[2];
 extern void *(*dd_gl_proc)(const char *module, const char *name);
 extern void *(*dd_gl_load)(const char *module, BOOL *loaded);
@@ -272,9 +294,23 @@ void dd_device_finalized(struct dd_device *);
 void dd_native_start(void);
 void dd_native_stop(void);
 void dd_native_frame_release(void); /* fx-hlplay round 2 */
+BOOL dd_resident_ensure(struct dd_surface *);
+struct ciuki_present2d;
+DDRESULT dd_native_surface(const struct dd_lease *, struct ciuki_present2d *);
+void dd_native_presented(const struct dd_lease *);
+DDRESULT dd_resident_read(struct dd_surface *);
+DDRESULT dd_resident_write(struct dd_surface *, const RECT *);
+DDRESULT dd_resident_show(struct dd_surface *, DWORD);
+DDRESULT dd_resident_blt(struct dd_surface *, const RECT *, struct dd_surface *, const RECT *, BOOL, DWORD);
+void dd_resident_forget(struct dd_surface *);
+void dd_resident_dc(struct dd_surface *, BOOL);
 DDRESULT dd_native_window_mode(uintptr_t, DWORD, DWORD);
-DDRESULT dd_native_exclusive_window(uintptr_t, BOOL);
+DDRESULT dd_native_exclusive_window(uintptr_t, BOOL, BOOL); /* window, changes, band (fx-ddrawtop round 4) */
 DDRESULT dd_native_fullscreen_window(uintptr_t, DWORD, DWORD); /* fx-wormsplay */
+void dd_native_exclusive_end(uintptr_t, uintptr_t, BOOL); /* fx-ddrawtop */
+void dd_native_exclusive_primary(uintptr_t); /* fx-ddrawtop round 4 */
+DDRESULT dd_native_exclusive_show(uintptr_t, BOOL); /* fx-hlreturn: the deferred show; before a mode request */
+void dd_native_exclusive_shown(uintptr_t); /* fx-hlreturn round 7: SetDisplayMode returns; its mode show's hold ends */
 BOOL dd_native_window_live(uintptr_t);
 void dd_native_record_modes(DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD);
 /* fx-wormsmatch (surface.c): the window of D's lease-frames counters opens
@@ -330,6 +366,59 @@ void dd_surface_destroy(struct dd_surface *);
 void dd_surface_detach_private(struct dd_surface *);
 DDRESULT dd_description(DD *, DDDESC *, BOOL);
 DDRESULT dd_surface_ready(struct dd_surface *, DWORD, DWORD);
+/* fx-d3dsav2d: S is not lost, locked, in a DC or in a provider call, and no
+ * normal-level present reads it (busy, dd_present: USER's GetDC, GDI's
+ * StretchDIBits and ReleaseDC with the DirectDraw lock released, on the
+ * pacing worker or another program thread). That present is DirectDraw's
+ * own work on the surface, the busy bitbltter of Microsoft's
+ * IDirectDrawSurface7::Blt: DDBLT_WAIT "Postpones the DDERR_WASSTILLDRAWING
+ * return value if the bitbltter is busy, and returns as soon as the bitblt
+ * can be set up or another error occurs", DDBLT_DONOTWAIT "returns
+ * DDERR_WASSTILLDRAWING if the bitbltter is busy"; IDirectDrawSurface7::Lock
+ * with DDLOCK_WAIT (its default) "retries until a lock is obtained or another
+ * error occurs, such as DDERR_SURFACEBUSY". A caller with WAIT_FLAG in FLAGS
+ * therefore waits for the present's end and looks again; without it,
+ * DDERR_WASSTILLDRAWING. It answered DDERR_SURFACEBUSY to a waiting caller
+ * (f5-11, dbe7b8dd6): release suite acc-d3dsav-d3d7-2d on chain20
+ * (a4446a3dd), "RESULT fail stage=normal2d-primary-blt hr=887601ae", a
+ * DDBLT_WAIT Blt of the program thread while the worker's present was held
+ * by the window manager's open animation. Wine 10.0 has no such refusal: its
+ * front-buffer update (dlls/ddraw/surface.c
+ * ddraw_surface_update_frontbuffer) runs under the wined3d mutex the next
+ * Blt takes, and wined3d_texture_blt answers WINEDDERR_SURFACEBUSY only for
+ * a mapped sub-resource (Lock, GetDC), as here. Two callers never wait:
+ * the presenting thread itself (its USER/GDI calls may enter DirectDraw
+ * again: it would wait for itself) and ExitProcess's thread after the
+ * other threads were terminated (a present left busy never ends;
+ * dd_present_settle's rule); both keep DDERR_SURFACEBUSY. The caller holds
+ * the DirectDraw lock (GUARD). dd_surface_ready (surface.c) adds the
+ * provider read; provider.c calls this directly. Inline: the fixtures that
+ * link a historical surface.c with today's provider.c (test_hlreturn) need
+ * no stub. */
+static inline DDRESULT dd_surface_idle(struct dd_surface *s, DWORD flags, DWORD wait_flag) {
+  const struct w32_services *svc = w32_get_services();
+  for (;;) {
+    dd_sync(s->device);
+    if (s->lost)
+      return DDERR_SURFACELOST;
+    if (s->locked || s->dc || s->base.provider_busy || s->device->provider_busy)
+      return DDERR_SURFACEBUSY;
+    if (!__atomic_load_n(&s->busy, __ATOMIC_SEQ_CST))
+      return 0;
+    if (!(flags & wait_flag))
+      return DDERR_WASSTILLDRAWING;
+    if (s->busy_tid == svc->thread_id(svc->opaque) || w32_exit_takeover())
+      return DDERR_SURFACEBUSY;
+    dd_add(&s->base.interfaces[0]); /* the storage outlives the wait */
+    __atomic_add_fetch(&s->busy_waiters, 1, __ATOMIC_SEQ_CST);
+    DWORD depth = dd_suspend();
+    if (__atomic_load_n(&s->busy, __ATOMIC_SEQ_CST))
+      svc->wait_word(svc->opaque, (volatile uint32_t *)&s->busy, 1);
+    dd_resume(depth);
+    __atomic_sub_fetch(&s->busy_waiters, 1, __ATOMIC_SEQ_CST);
+    dd_release(&s->base.interfaces[0]);
+  }
+}
 BOOL dd_rect_valid(RECT, const struct w32_dib *);
 DDRESULT dd_clip_rects(struct dd_clipper *, RECT *, DWORD *);
 void dd_set_format(struct w32_dib *, DWORD);

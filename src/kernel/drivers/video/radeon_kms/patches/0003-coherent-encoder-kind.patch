@@ -1,0 +1,42 @@
+--- a/drivers/gpu/drm/radeon/atombios_encoders.c
++++ b/drivers/gpu/drm/radeon/atombios_encoders.c
+@@ -2618,6 +2618,16 @@
+ 	.destroy = radeon_enc_destroy,
+ };
+ 
++/* CiukiOS patch 0003: only encoders created by radeon_add_atom_encoder()
++ * carry radeon_atom_enc_funcs; their TMDS enc_priv is a
++ * struct radeon_encoder_atom_dig (radeon_atombios_set_dig_info). Legacy
++ * encoders on pre-AVIVO boards (radeon_add_legacy_encoder) keep a
++ * struct radeon_encoder_int_tmds/ext_tmds there. */
++bool radeon_encoder_is_atom(struct drm_encoder *encoder)
++{
++	return encoder->funcs == &radeon_atom_enc_funcs;
++}
++
+ static struct radeon_encoder_atom_dac *
+ radeon_atombios_set_dac_info(struct radeon_encoder *radeon_encoder)
+ {
+--- a/drivers/gpu/drm/radeon/radeon_connectors.c
++++ b/drivers/gpu/drm/radeon/radeon_connectors.c
+@@ -527,6 +527,8 @@
+ 	}
+ }
+ 
++bool radeon_encoder_is_atom(struct drm_encoder *encoder); /* CiukiOS patch 0003 (atombios_encoders.c) */
++
+ static int radeon_connector_set_property(struct drm_connector *connector, struct drm_property *property,
+ 				  uint64_t val)
+ {
+@@ -549,6 +551,11 @@
+ 		if (!radeon_encoder->enc_priv)
+ 			return 0;
+ 
++		/* CiukiOS patch 0003: a legacy TMDS encoder's enc_priv is not a
++		 * struct radeon_encoder_atom_dig; it has no coherent mode. */
++		if (!radeon_encoder_is_atom(encoder))
++			return 0;
++
+ 		dig = radeon_encoder->enc_priv;
+ 		new_coherent_mode = val ? true : false;
+ 		if (dig->coherent_mode != new_coherent_mode) {

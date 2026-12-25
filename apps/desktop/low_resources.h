@@ -81,10 +81,24 @@ static inline void lr_memory_sample(struct lr_state *s, const struct ciuki_resou
     if (m->version != CIUKI_RESOURCE_STATUS_VERSION || m->size != sizeof(*m) ||
         !m->low_pages || m->high_pages < m->low_pages) return;
     s->memory = *m;
-    int critical = m->pressure || m->commit_available_pages <= (int64_t)m->low_pages;
-    if (!m->pressure && m->commit_available_pages > (int64_t)m->high_pages) {
-        s->memory_active = s->memory_pending = 0;
-    } else if (critical && !s->memory_active) s->memory_active = s->memory_pending = 1;
+    /* fx-uiperf (Windows 98 model): the notice says the system cannot
+     * provide more memory. Windows 98 reports low memory only when the swap
+     * file cannot grow (Windows 98 Resource Kit, chapter 26, "Optimizing the
+     * Swap File"); the kernel's headroom counts the growth still possible
+     * (pager.c pager_growable_pages). Low free RAM (`pressure`, the ledger's
+     * watermark) only starts reclaim and page-out: it is no reason for the
+     * notice. A notice not yet shown is dropped by the first sample that is
+     * no longer critical (trial upd13t boot 159: one sample during a swap
+     * growth latched it until a game's crash dialog closed, and it opened
+     * with 275 MiB available). A dropped notice was never shown, so it also
+     * re-arms: the next critical sample raises it again (fx-uiperf round 3;
+     * otherwise a busy desktop at the first critical sample left `active`
+     * set and silenced every later one until headroom passed the high
+     * mark). A notice that was shown keeps the high-mark hysteresis. */
+    int critical = m->commit_available_pages <= (int64_t)m->low_pages;
+    if (!critical && s->memory_pending) s->memory_active = s->memory_pending = 0;
+    if (m->commit_available_pages > (int64_t)m->high_pages) s->memory_active = 0;
+    else if (critical && !s->memory_active) s->memory_active = s->memory_pending = 1;
 }
 static inline int lr_pending(const struct lr_state *s)
 {

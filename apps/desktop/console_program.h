@@ -20,9 +20,9 @@ struct desk_console_program { const char *name; unsigned keep_open; };
 /* keep_open: lua 0 (an interactive interpreter: its window goes when the
  * user leaves it, os.exit() or Ctrl+Z); tcc 1 (without arguments it prints
  * its usage, with arguments the compiler's messages must stay readable);
- * hello 1 (prints a line and ends at once); libc_smoke 1 (prints its report). */
+ * libc_smoke 1 (prints its report when launched explicitly). */
 static const struct desk_console_program desk_console_programs[]={
-    {"lua",0},{"tcc",1},{"hello",1},{"libc_smoke",1},
+    {"lua",0},{"tcc",1},{"libc_smoke",1},
 };
 static inline const struct desk_console_program *desk_console_program_find(const char *name)
 {

@@ -38,7 +38,7 @@ void u32_region_sub(struct u32_region *region, RECT cut) {
 /* hlmenu2: REGION less CUT when the difference fits in U32_RECTS pieces;
  * 0 and REGION unchanged otherwise (u32_region_sub would merge the pieces
  * into their bounding box, a larger area than REGION less CUT). */
-static BOOL region_sub_exact(struct u32_region *region, RECT cut) {
+BOOL u32_region_sub_exact(struct u32_region *region, RECT cut) {
   struct u32_region result = {0};
   for (UINT i = 0; i < region->n; i++) {
     RECT r = region->r[i], x;
@@ -63,17 +63,61 @@ static BOOL region_sub_exact(struct u32_region *region, RECT cut) {
   *region = result;
   return 1;
 }
+/* fx-uiperf: the pieces of ADD outside the region, subtracted in place in a
+ * local list. Before, every existing rectangle cost a whole struct
+ * u32_region (1 KB zeroed, then copied back, u32_region_sub): with the 64
+ * rectangles an installer's progress bar and text leave between two frames
+ * that was some 128 KB of memory traffic in every GDI call that published
+ * damage (trial upd13t boot 159, the Half-Life update's Wise installer). The
+ * result is the same set of pixels; an overflow takes the pieces' bounding
+ * box, as piece() did. */
 void u32_region_add(struct u32_region *r, RECT add) {
   if (IsRectEmpty(&add))
     return;
-  struct u32_region pending = {.r = {add}, .n = 1};
-  for (UINT i = 0; i < r->n && pending.n; i++)
-    u32_region_sub(&pending, r->r[i]);
-  for (UINT i = 0; i < pending.n; i++)
-    piece(r, pending.r[i]);
-  /* Merge only exact rectangular unions, never holes between damage. */
+  RECT pend[U32_RECTS];
+  UINT n = 1;
+  pend[0] = add;
+  for (UINT i = 0; i < r->n && n; i++) {
+    RECT cut = r->r[i], x;
+    for (UINT k = 0; k < n;) {
+      if (!IntersectRect(&x, &pend[k], &cut)) {
+        k++;
+        continue;
+      }
+      RECT p = pend[k];
+      RECT parts[4] = {{p.left, p.top, p.right, x.top},
+                       {p.left, x.bottom, p.right, p.bottom},
+                       {p.left, x.top, x.left, x.bottom},
+                       {x.right, x.top, p.right, x.bottom}};
+      pend[k] = pend[--n]; /* the pieces below are outside cut: not seen again for it */
+      BOOL boxed = 0;
+      for (UINT j = 0; j < 4; j++) {
+        if (IsRectEmpty(&parts[j]))
+          continue;
+        if (n < U32_RECTS) {
+          pend[n++] = parts[j];
+          continue;
+        }
+        RECT box = parts[j];
+        for (UINT m = 0; m < n; m++)
+          UnionRect(&box, &box, &pend[m]);
+        pend[0] = box;
+        n = 1;
+        boxed = 1;
+      }
+      if (boxed)
+        k = 0; /* the box may meet this cut again: every piece is seen anew */
+    }
+  }
+  UINT first = r->n;
+  for (UINT i = 0; i < n; i++)
+    piece(r, pend[i]);
+  if (r->n < first)
+    first = 0; /* piece() merged everything into one box */
+  /* Merge only exact rectangular unions, never holes between damage; the
+   * rectangles already there were merged when they came. */
   for (UINT i = 0; i < r->n; i++)
-    for (UINT j = i + 1; j < r->n;) {
+    for (UINT j = i < first ? (first > i + 1 ? first : i + 1) : i + 1; j < r->n;) {
       RECT a = r->r[i], b = r->r[j];
       BOOL merge = (a.left == b.left && a.right == b.right &&
                     (a.bottom == b.top || b.bottom == a.top)) ||
@@ -82,9 +126,70 @@ void u32_region_add(struct u32_region *r, RECT add) {
       if (merge) {
         UnionRect(&r->r[i], &a, &b);
         r->r[j] = r->r[--r->n];
+        if (i < first) {
+          first = 0; /* an old rectangle grew: it may now join the other old ones */
+          j = i + 1;
+        }
       } else
         j++;
     }
+}
+/* fx-uiperf: the rectangles a window publishes in one frame. Each costs the
+ * desktop one message (its receive, desk_client_damage and its row checks)
+ * and, as a box of its own, one present: trial upd13t boot 159 measured
+ * 1,500-1,750 DAMAGE messages per 2 s (0.33 ms each) and 18 presents per
+ * frame (0.57 ms each) while the Wise installer's progress bar and file
+ * names repainted, the desktop 73 % busy. Windows publishes one update
+ * region a paint (WM_PAINT is synthesized once for all invalidations,
+ * BeginPaint gets their union). Here at most U32_WIRE_RECTS rectangles
+ * leave per frame: beyond that the pair whose bounding box adds the fewest
+ * pixels is joined first. A few rectangles still leave exact. The union
+ * covers every damaged pixel.
+ * fx-uiperf round 2 (D5), the price of the constant on the trial machine:
+ * - a rectangle sent costs 0.33 ms (message) + 0.57 ms (its present), 0.90 ms;
+ * - a pixel composed and presented costs 132 ns (least-squares fit of
+ *   composite_ms + present_ms over the 292 turn-cost records of boot 159:
+ *   3.75 ms a frame + 132 ns a scene pixel);
+ * - so joining two rectangles pays while their bounding box adds fewer than
+ *   0.90 ms / 132 ns, about 6,800 pixels (the progress bar's 1x20 columns
+ *   and the file-name runs add a few hundred);
+ * - joining everything into one box would add whole dialogs (400 x 300 =
+ *   120,000 pixels, 15.8 ms) when the bar and the file name are far apart.
+ * Four bounds the per-frame cost of a window's damage at 3.6 ms of messages
+ * and presents (the 18 boxes a frame measured cost 16 ms) while the greedy
+ * join keeps the pixels added to the fewest. */
+#define U32_WIRE_RECTS 4u
+static long long rect_area(RECT r) { return (long long)(r.right - r.left) * (long long)(r.bottom - r.top); }
+void u32_region_coalesce(struct u32_region *r, UINT max) {
+  while (r->n > max && r->n > 1) {
+    UINT bi = 0, bj = 0;
+    long long best = -1;
+    for (UINT i = 0; i < r->n; i++)
+      for (UINT j = i + 1; j < r->n; j++) {
+        RECT u;
+        UnionRect(&u, &r->r[i], &r->r[j]);
+        long long extra = rect_area(u) - rect_area(r->r[i]) - rect_area(r->r[j]);
+        if (extra < 0)
+          extra = 0; /* overlapping (a bounding box from piece()) */
+        if (best < 0 || extra < best) {
+          best = extra;
+          bi = i;
+          bj = j;
+        }
+      }
+    UnionRect(&r->r[bi], &r->r[bi], &r->r[bj]);
+    r->r[bj] = r->r[--r->n];
+    /* The union may now cover others whole: they go with it. */
+    for (UINT k = 0; k < r->n;) {
+      RECT x;
+      if (k != bi && IntersectRect(&x, &r->r[k], &r->r[bi]) && EqualRect(&x, &r->r[k])) {
+        r->r[k] = r->r[--r->n];
+        if (bi == r->n)
+          bi = k;
+      } else
+        k++;
+    }
+  }
 }
 /* ---- fx-bc-w32q round 6: the non-client update region and WM_NCPAINT ----
  * Windows keeps one update region per window, frame included, and marks it
@@ -122,6 +227,46 @@ void u32_nc_invalidate(struct u32_window *w, const RECT *box) {
 void u32_invalidate_frame(HWND h) {
   InvalidateRect(h, 0, 1);
   u32_nc_invalidate(u32_window(h), 0);
+}
+/* fx-w32resize: a top-level window sized without a frame or state change.
+ * Windows preserves the old client area at the upper-left corner of the new
+ * one (Microsoft Learn, WM_NCCALCSIZE: "If wParam is TRUE and an application
+ * returns zero, the old client area is preserved and is aligned with the
+ * upper-left corner of the new client area") and invalidates only what is
+ * new, unless the class asks for the whole window: CS_HREDRAW "Redraws the
+ * entire window if a movement or size adjustment changes the width of the
+ * client area", CS_VREDRAW the same for the height (Microsoft Learn, Window
+ * Class Styles). The menu bar and scroll bars move with the edges: the
+ * non-client bands are repainted. A menu bar that changed height moves the
+ * client area inside the surface: the whole window then. Before, every size
+ * step invalidated and erased everything, so a program like WinRAR repainted
+ * its toolbar, list and status bar whole on each pointer motion. */
+void u32_invalidate_resized(struct u32_window *w, RECT old_window, RECT old_client) {
+  if (!w)
+    return;
+  HWND h = w->handle;
+  RECT now;
+  GetClientRect(h, &now);
+  LONG ow = old_client.right - old_client.left, oh = old_client.bottom - old_client.top;
+  UINT cs = w->cls ? w->cls->c.style : 0;
+  int top0, right0, bottom0, top1, right1, bottom1;
+  u32_nonclient_size(w, old_window.right - old_window.left, old_window.bottom - old_window.top, &top0, &right0,
+                     &bottom0);
+  u32_nonclient(w, &top1, &right1, &bottom1);
+  if ((now.right != ow && (cs & 2u /* CS_HREDRAW */)) || (now.bottom != oh && (cs & 1u /* CS_VREDRAW */)) ||
+      top0 != top1) {
+    u32_invalidate_frame(h);
+    return;
+  }
+  if (now.right > ow) {
+    RECT r = {ow > 0 ? ow : 0, 0, now.right, now.bottom};
+    InvalidateRect(h, &r, 1);
+  }
+  if (now.bottom > oh) {
+    RECT r = {0, oh > 0 ? oh : 0, now.right, now.bottom};
+    InvalidateRect(h, &r, 1);
+  }
+  u32_nc_invalidate(w, 0);
 }
 extern HANDLE W32API GetModuleHandleA(const char *);
 extern void *W32API GetProcAddress(HANDLE, const char *);
@@ -230,6 +375,7 @@ static void redraw_tree(HWND h, const RECT *rects, UINT n, BOOL whole, UINT flag
   POINT co = u32_origin(w);
   UINT count = whole ? 1 : n;
   if (flags & RDW_F_INVALIDATE) {
+    if (!depth) u32_paint_page_begin(w);
     for (UINT i = 0; i < count; i++) {
       RECT hit;
       if (IntersectRect(&hit, whole ? &client : &rects[i], &client))
@@ -330,6 +476,7 @@ BOOL W32API InvalidateRect(HWND h, const RECT *rect, BOOL erase) {
     return u32_fail(1400);
   /* Wine 10.0 NtUserInvalidateRect: RedrawWindow(RDW_INVALIDATE [| RDW_ERASE]). */
   redraw_tree(h, rect, rect ? 1 : 0, !rect, RDW_F_INVALIDATE | (erase ? RDW_F_ERASE : 0), 0);
+  u32_paint_page_invalidate(h,U32_PTR(__builtin_return_address(0)));
   u32_mark();
   return 1;
 }
@@ -339,6 +486,24 @@ void u32_invalidate_children(struct u32_window *w, RECT r, BOOL erase) {
   (void)erase; /* children are always erased (Wine redraw_window) */
   redraw_children(w->handle, &r, 1, 0, RDW_F_ALLCHILDREN | RDW_F_INVALIDATE, 0);
 }
+/* A temporary erase DC also counts as an open painter. Retrying while
+ * it is still live can promote a newly exposed window ahead of the
+ * queued sibling whose progress clock was paused for this callback. */
+static BOOL paint_finished(const struct u32_window *w) {
+  if (!w || w->paint_callback_depth) return 0;
+  for (UINT i=0; i<64; i++)
+    if (dcs[i].dc && dcs[i].hwnd==w->handle && dcs[i].paint) return 0;
+  return 1;
+}
+/* Validation can be the last outstanding work even without WM_PAINT
+ * (GetDC drawing followed by ValidateRect, for example). */
+static void validated(HWND h) {
+  struct u32_window *w=u32_window(h),*root=u32_root(w);
+  if (root && paint_finished(w) &&
+      (root->paint_hold_at || root->paint_first_show || root->paint_buffered || u32_display_leased()) &&
+      (root->damage.n || root->scroll_pending || root->dcs || root->paint_hold_at || root->paint_first_busy))
+    u32_flush_now();
+}
 BOOL W32API ValidateRect(HWND h, const RECT *rect) {
   U32_GUARD;
   if (!u32_window(h))
@@ -347,6 +512,7 @@ BOOL W32API ValidateRect(HWND h, const RECT *rect) {
    * validates the children of a parent without WS_CLIPCHILDREN. */
   redraw_tree(h, rect, rect ? 1 : 0, !rect, RDW_F_VALIDATE, 0);
   u32_mark();
+  validated(h);
   return 1;
 }
 BOOL W32API InvalidateRgn(HWND h, HRGN region, BOOL erase) {
@@ -365,6 +531,7 @@ BOOL W32API InvalidateRgn(HWND h, HRGN region, BOOL erase) {
     return 1;
   }
   redraw_tree(h, r, n, 0, RDW_F_INVALIDATE | (erase ? RDW_F_ERASE : 0), 0);
+  u32_paint_page_invalidate(h,U32_PTR(__builtin_return_address(0)));
   u32_mark();
   return 1;
 }
@@ -380,6 +547,7 @@ BOOL W32API ValidateRgn(HWND h, HRGN region) {
     return u32_fail(1400);
   redraw_tree(h, r, n, 0, RDW_F_VALIDATE, 0);
   u32_mark();
+  validated(h);
   return 1;
 }
 /* fx-wormsmatch round 2: Windows clips a window's update region to its
@@ -433,13 +601,18 @@ int W32API GetUpdateRgn(HWND h, HRGN region, BOOL erase) {
     GetUpdateRect(h, 0, 1);
   return w->update.n > 1 ? 3 : w->update.n ? 2 : 1;
 }
+/* fx-followups8: the exclusion rectangles of acquire(), one per window (8 KiB), live in the USER lock's data
+ * instead of the stack: ciuki-cc's 4 KiB frame limit rejected the 10 KiB frame they made. Only acquire() uses
+ * them, from its fill to the GDI call that copies them, with the USER lock held (every caller holds U32_GUARD,
+ * and nothing between the two releases it or calls acquire again). */
+static RECT acquire_exclude[U32_WINDOWS];
 static HDC acquire(HWND h, DWORD flags, const struct u32_region *paint) {
   BOOL frame = !!(flags & 1);
   u32_gdi_ensure();
   if (!h || h == U32_DESKTOP) {
     /* f5-20B: an application has no access to the composed screen; its
-     * screen DC (GetDC(NULL), the desktop window) is a memory DC with the
-     * display's device capabilities, for measuring and compatible bitmaps.
+     * screen DC (GetDC(NULL), the desktop window) is a device DC with the
+     * display's logical bounds and format, for measuring and compatible bitmaps.
      * Drawing on it is discarded. */
     const struct u32_graphics *g = u32_graphics();
     struct u32_dc *slot = 0;
@@ -558,27 +731,53 @@ static HDC acquire(HWND h, DWORD flags, const struct u32_region *paint) {
     IntersectRect(&intersection, &include.r[i], &bounds);
     include.r[i] = intersection;
   }
-  RECT exclude[U32_WINDOWS];
+  RECT *exclude = acquire_exclude;
   UINT n = 0;
-  for (UINT i = 0; i < U32_WINDOWS; i++) {
-    struct u32_window *q = &u32_windows[i];
-    if (!q->handle || !IsWindowVisible(q->handle))
-      continue;
-    if (q->exstyle & 0x20u /* WS_EX_TRANSPARENT */)
-      continue;
-    if (((flags & 0x8) && q->parent == h) ||
-        (((flags & 0x10) || (parent_clip && (parent_clip->style & WS_CLIPSIBLINGS))) &&
-         q->parent == clip_owner->parent && q->z > clip_owner->z)) {
-      RECT r;
-      GetWindowRect(q->handle, &r);
-      OffsetRect(&r, -ro.x, -ro.y);
-      exclude[n++] = r;
+  /* fx-ddrawtop round 4 (review F1): the composition order decides what
+   * covers the lease peer (display.c compose_peer): the desktop shows it
+   * above the lease holders and the program's other windows of their band
+   * (a Storm page owned by the topmost game), so none of those clips it. */
+  UINT peer_above = 0;
+  const struct u32_window *peer = clip_owner->parent ? 0 : u32_display_peer(&peer_above);
+  BOOL lease_peer = peer && peer == clip_owner;
+  /* fx-hlreturn round 3 (review r2, finding 3): a window that rose with the
+   * peer (a tool window or modeless dialog it owns) is clipped by what is
+   * above it in the composition order: a topmost lease holder is below it. */
+  BOOL risen = peer && !lease_peer && u32_display_risen(clip_owner, peer, peer_above);
+  uint64_t risen_key = 0;
+  {
+    U32_KEY_PASS(keys, risen); /* fx-hlreturn round 4: closed at this block's end */
+    if (risen)
+      risen_key = u32_display_key(clip_owner);
+    for (UINT i = 0; i < u32_window_end; i++) {
+      struct u32_window *q = &u32_windows[i];
+      if (!q->handle || !IsWindowVisible(q->handle))
+        continue;
+      if (q->exstyle & 0x20u /* WS_EX_TRANSPARENT */)
+        continue;
+      /* DESKTOP raises the foreground GDI peer above the retained drawable.
+       * Its local TOPMOST bit must not clip all of the console's DC away. */
+      if (lease_peer && !q->parent && q->z <= peer_above) continue;
+      if (risen && !q->parent && u32_display_key(q) < risen_key) continue;
+      if (((flags & 0x8) && q->parent == h) ||
+          (((flags & 0x10) || (parent_clip && (parent_clip->style & WS_CLIPSIBLINGS))) &&
+           q->parent == clip_owner->parent && q->z > clip_owner->z)) {
+        RECT r;
+        GetWindowRect(q->handle, &r);
+        OffsetRect(&r, -ro.x, -ro.y);
+        exclude[n++] = r;
+      }
     }
   }
   /* fx-hlplay round 2: the leased screen's RGB565 surface while ROOT is
    * the primary window (same size and origin as its own surface). */
-  HDC dc =
-      u32_gdi->acquire(u32_display_target(root), o, include.r, include.n, exclude, n);
+  /* A GDI paint on a GL drawable still owns an unfinished paint transaction.
+   * A completed SwapBuffers cannot publish it. Keep busy window DCs on
+   * private backing until the same EndPaint/deadline gate admits it. */
+  if (paint && (w->pixel_format || root->pixel_format)) root->paint_buffered=1;
+  const struct u32_surface *target=u32_display_target(root);
+  if (!target) {u32_fail(8);return 0;}
+  HDC dc = u32_window_dc(w, target, o, include.r, include.n, exclude, n);
   if (!dc)
     return 0;
   if (u32_gdi->version >= 2 && u32_gdi->window_pixel_format && !u32_gdi->window_pixel_format(dc, &w->pixel_format)) {
@@ -646,6 +845,15 @@ HDC W32API GetDCEx(HWND h, HRGN region, DWORD flags) {
       }
   return dc;
 }
+/* Legacy/synthetic adapters have no write callback. Production GDI records
+ * progress at the clipped write, never when damage is harvested/released. */
+static void paint_progress(struct u32_window *root, HWND hwnd) {
+  DWORD progress=u32_ticks();
+  if (root->paint_hold_at) root->paint_progress_at=progress ? progress : 1u;
+  struct u32_window *painted=u32_window(hwnd);
+  if (painted && painted->paint_wait_at)
+    painted->paint_wait_progress_at=progress ? progress : 1u;
+}
 int W32API ReleaseDC(HWND h, HDC dc) {
   U32_GUARD;
   for (UINT i = 0; i < 64; i++)
@@ -674,14 +882,22 @@ int W32API ReleaseDC(HWND h, HDC dc) {
         u32_region_add(&root->damage, touched[j]);
       if (root && root->dcs)
         root->dcs--;
+      /* Completion renews only this window's deadline. A sibling's paint
+       * cannot keep a stopped BeginPaint or another GUI thread waiting. */
+      if (root && n && !u32_gdi_tracks_writes()) paint_progress(root,dcs[i].hwnd);
       if (dcs[i].clip_region) {
         const struct u32_graphics *g = u32_graphics();
         if (g && g->delete_object) g->delete_object(U32_PTR(dcs[i].clip_region));
       }
+      BOOL paint=dcs[i].paint;
       w32_fill(&dcs[i], 0, sizeof(dcs[i]));
       if (root)
         u32_resize(root);
-      u32_flush();
+      /* An erase DC can outlive the callback, and BeginPaint may be
+       * called directly. Retiring the last DC is itself a paint turn. */
+      if (paint && paint_finished(u32_window(h)))
+        u32_flush_now();
+      else u32_flush();
       return 1;
     }
   return 0;
@@ -732,6 +948,7 @@ HDC W32API BeginPaint(HWND h, PAINTSTRUCT *ps) {
     u32_fail(87);
     return 0;
   }
+  u32_paint_show_ready(u32_root(w));
   struct u32_region snapshot = w->update;
   u32_caret_paint(h, 0);
   /* fx-bc-w32q round 6: the frame is DefWindowProc(WM_NCPAINT)'s, sent here
@@ -791,12 +1008,12 @@ HDC W32API BeginPaint(HWND h, PAINTSTRUCT *ps) {
     for (UINT i = 0; i < snapshot.n && fits; i++) {
       RECT r = snapshot.r[i];
       OffsetRect(&r, child_origin.x - po.x, child_origin.y - po.y);
-      fits = region_sub_exact(&next, r);
+      fits = u32_region_sub_exact(&next, r);
     }
     if (fits && full) {
       RECT frame = whole;
       OffsetRect(&frame, -po.x, -po.y);
-      fits = region_sub_exact(&next, frame);
+      fits = u32_region_sub_exact(&next, frame);
     }
     if (fits)
       p->update = next;
@@ -937,6 +1154,7 @@ static BOOL send_scroll(struct u32_window *w) {
         u32_region_sub(&rest, moved);
         for (UINT i = 0; i < rest.n; i++)
           u32_region_add(&w->damage, rest.r[i]);
+        u32_display_drawn(w, moved); /* fx-hltrain */
         u32_display_gdi_damage(w, moved);
         return 1;
       }
@@ -975,8 +1193,8 @@ static BOOL harvest_held(struct u32_window *root) {
     return 0;
   BOOL all = 1;
   for (UINT i = 0; i < 64; i++) {
-    if (!dcs[i].dc || dcs[i].root != root->handle || dcs[i].paint)
-      continue; /* BeginPaint's DC publishes at EndPaint, as before */
+    if (!dcs[i].dc || dcs[i].root != root->handle)
+      continue;
     RECT r[U32_RECTS];
     UINT n = u32_gdi->touched(dcs[i].dc, r, U32_RECTS, 0);
     if (n > U32_RECTS) {
@@ -985,15 +1203,515 @@ static BOOL harvest_held(struct u32_window *root) {
     }
     for (UINT k = 0; k < n; k++)
       u32_region_add(&root->damage, r[k]);
+    /* A long WM_PAINT can complete several blits before EndPaint. Harvest
+     * them into held damage, never the front, and renew only on new pixels. */
+    if (n && !u32_gdi_tracks_writes()) paint_progress(root,dcs[i].hwnd);
   }
   return all;
 }
+/* fx-w32resize: while a move/size step paints (u32_sizemove_step) nothing is
+ * published: the window's erase and its children's paints reach the desktop
+ * as one update, never a frame with the background erased and the controls
+ * not yet drawn. */
+UINT u32_flush_hold;
+/* fx-hlmenu4 (T23 upd13r boot 151, Half-Life's launcher under its
+ * 640x480x16 lease: "the menu flashes while it is drawn after a switch and
+ * while it is used"). A page of the launcher is a 640x480 dialog whose
+ * background, owner-drawn buttons (one WM_DRAWITEM each, loading their
+ * bitmaps: "[user32] resource module=... type=6" per button), list and
+ * scroll bar paint in separate WM_PAINT dispatches; a hovered button is
+ * erased (WM_ERASEBKGND, also outside BeginPaint: u32_erase_window) and
+ * painted in its own WM_PAINT. Each EndPaint or held DC published its piece
+ * at the next 17 ms frame, so the leased screen showed the page assembling
+ * piece by piece and a hovered button erased before it was drawn again.
+ * Windows 98 has no such intermediate picture worth a frame: the erase and
+ * the paint of one update run back to back in the application's thread
+ * (BeginPaint: "If the update region is marked for erasing, BeginPaint
+ * sends a WM_ERASEBKGND message to the window"; "BeginPaint sets the update
+ * region of a window to NULL"; "The system sends the message only if there
+ * are no other messages in the application message queue", so every
+ * pending paint of a window tree runs before the thread waits again:
+ * learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-beginpaint
+ * and .../win32/gdi/the-wm-paint-message). While this process holds the lease, a top-level window's
+ * pieces are therefore published once no visible window of its tree has
+ * an update region, an internal paint or a frame left to paint, so a whole
+ * update reaches the screen as one frame. A paint that makes no progress
+ * for PAINT_HOLD_MS still escapes (including an open, blocked BeginPaint).
+ * A page completing successive control paints keeps the previous picture. */
+#define PAINT_HOLD_MS 200u
+static UINT paint_hold_records, paint_stall_records;
+/* Holds that delayed a publication by at least one frame (17 ms), those that
+ * ran out, and the longest (host fixtures read them). */
+UINT u32_paint_holds, u32_paint_hold_expired, u32_paint_hold_max_ms;
+/* Tick zero uses 1 as the nonzero hold sentinel. Do not interpret that
+ * one-tick future value as a hold lasting UINT_MAX milliseconds. */
+static DWORD paint_hold_elapsed(DWORD now, DWORD start) {
+  DWORD elapsed=now-start;
+  return (int32_t)elapsed<0 ? 0 : elapsed;
+}
+/* fx-hlfps: whether some window may have a paint wait. Only
+ * tree_paint_pending starts one (paint_wait_at from zero; the progress and
+ * pause stamps are set only while it is nonzero, and every clear zeroes the
+ * three together); a pass that finds none left clears it. Without a wait,
+ * the clears and the deadline scans below have nothing to visit. */
+static BOOL paint_waits;
+static void paint_wait_clear(struct u32_window *root) {
+  /* fx-hlfps: only a window with a wait to clear needs its root (boot 190:
+   * u32_root was user32's largest bucket; every unpaintable top-level
+   * window ran this for every slot at every presenter pass). */
+  if (paint_waits) {
+    BOOL left=0;
+    U32_EACH_WINDOW(i) {
+      struct u32_window *w=&u32_windows[i];
+      if (!w->paint_wait_at && !w->paint_wait_progress_at && !w->paint_wait_paused_at) continue;
+      if (u32_root(w)==root) w->paint_wait_at=w->paint_wait_progress_at=w->paint_wait_paused_at=0;
+      else left=1;
+    }
+    paint_waits=left;
+  }
+  root->paint_build_since=0;
+}
+/* fx-hlreturn: a page under construction. A program can build a page inside
+ * one handler: it erases the background again (RedrawWindow with
+ * RDW_ERASENOW, outside WM_PAINT) for each control it shows and draws, and
+ * returns to its message loop only at the end. A control whose WM_PAINT is
+ * still queued then is not a stopped paint: its thread has not asked for a
+ * message yet, and what is on the surface under it was just replaced. Its
+ * 200 ms bound released that page in pieces for the 1.3 s the program still
+ * needed (trial hl184.log 1586-1812: paint-stall hwnd=77844 at hold 583 ms,
+ * complete at 1913 ms; background with empty bands, then row after row).
+ * The GDI primary of Windows 98 shows the same order of drawing, in a
+ * fraction of that time; the previous picture stays here, as it does for a
+ * page painted from the message loop.
+ * Only a window erased again while its tree still waits is being built: one
+ * erase (a show, an invalidation) leaves the 200 ms bound as it is. Each
+ * further erase keeps its queued descendants waiting PAINT_BUILD_MS, never
+ * longer than PAINT_BUILD_MAX_MS after the first one since the tree
+ * was complete (a control that is never painted under an animated
+ * background), and never an open BeginPaint, a window's own drawing or the
+ * absolute first-show bound (paint_hold). */
+#define PAINT_BUILD_MS 500u
+#define PAINT_BUILD_MAX_MS 3000u
+static void paint_build_mark(struct u32_window *w) {
+  struct u32_window *root=u32_root(w);
+  DWORD now=u32_ticks();
+  if (!root) return;
+  BOOL held=0;
+  for (UINT i=0;i<u32_window_end && !held;i++)
+    held=u32_windows[i].handle && u32_windows[i].paint_wait_at && u32_root(&u32_windows[i])==root;
+  if (!held || !root->paint_build_since) root->paint_build_since=now ? now : 1u;
+  w->paint_build_at=w->paint_build_seen==root->paint_build_since ? (now ? now : 1u) : 0;
+  w->paint_build_seen=root->paint_build_since;
+}
+/* Milliseconds the queued window W may still wait for its page, or 0. */
+static DWORD paint_build_left(const struct u32_window *w, DWORD now) {
+  const struct u32_window *root=u32_root((struct u32_window *)w);
+  if (!root || !root->paint_build_since) return 0;
+  DWORD total=paint_hold_elapsed(now,root->paint_build_since),left=0;
+  if (total>=PAINT_BUILD_MAX_MS) return 0;
+  for (const struct u32_window *p=u32_window(w->parent);p;p=u32_window(p->parent)) {
+    DWORD quiet=p->paint_build_at ? paint_hold_elapsed(now,p->paint_build_at) : PAINT_BUILD_MS;
+    if (quiet<PAINT_BUILD_MS && PAINT_BUILD_MS-quiet>left) left=PAINT_BUILD_MS-quiet;
+  }
+  return left<PAINT_BUILD_MAX_MS-total ? left : PAINT_BUILD_MAX_MS-total;
+}
+/* A GUI thread paints its page serially. Time spent queued behind its
+ * current paint is not a stalled control. Track every open paint and the
+ * first queued window of each GUI thread independently. All queued windows
+ * wait for an open paint on their own thread, including other top-level
+ * trees. Readiness is per tree, but scheduling belongs to the GUI thread.
+ * Advancing to the next window starts its bound; repainting a sibling
+ * never renews the window which already blocks that thread's page. */
+/* Scoped to a completed software-GL frame's GDI transaction below. The
+ * application's queued client WM_PAINT remains queued, but does not make
+ * that already-complete client image unfinished. */
+static const struct u32_window *gl_completed_frame;
+static BOOL tree_paint_pending(struct u32_window *root, DWORD now, BOOL *holding, BOOL *expired) {
+  /* These flags only hold 0/1. Keep scratch private to this invocation
+   * (including reentrant publication) without four DWORDs per window. */
+  uint8_t open[U32_WINDOWS], pending_window[U32_WINDOWS];
+  uint8_t waiting[U32_WINDOWS], paused[U32_WINDOWS];
+  struct { DWORD tid; UINT next; } threads[U32_THREADS];
+  UINT count=0;
+  /* fx-hlfps: the slots in use only (every index below is a live window's,
+   * under u32_window_end), and the loops visit live windows only. */
+  UINT used=u32_window_end<U32_WINDOWS ? u32_window_end : U32_WINDOWS;
+  w32_fill(open,0,used);w32_fill(pending_window,0,used);w32_fill(waiting,0,used);w32_fill(paused,0,used);
+  /* A synchronous erase often calls BeginPaint/EndPaint itself. Its
+   * complete lifetime must be visible even when no presenter ran while
+   * the DC was open, and until the callback has returned to USER. */
+  U32_EACH_WINDOW(i) {
+    struct u32_window *w=&u32_windows[i];
+    if (w->handle && w->paint_callback_depth && w->redraw && u32_paintable(w) && !IsIconic(w->handle)) open[i]=1;
+  }
+  for (UINT i=0;i<64;i++) if (dcs[i].dc && dcs[i].paint && dcs[i].root) {
+    struct u32_window *w=u32_window(dcs[i].hwnd);
+    if (w && w->redraw && u32_paintable(w) && !IsIconic(w->handle)) open[w-u32_windows]=1;
+  }
+  BOOL pending=0,any_open=0;
+  U32_EACH_WINDOW(i) any_open|=open[i];
+  U32_EACH_WINDOW(i) {
+    struct u32_window *w=&u32_windows[i];
+    if (!w->handle || w->destroying || !w->redraw || (!open[i] && !u32_needs_paint(w)) ||
+        !u32_paintable(w) || IsIconic(w->handle)) continue;
+    if (w==gl_completed_frame && !open[i]) {
+      RECT insets;u32_client_insets(w,&insets);
+      if (!w->nc_pending || (!insets.left && !insets.top && !insets.right && !insets.bottom)) continue;
+    }
+    pending_window[i]=1;
+    if (u32_root(w)==root) pending=1;
+    if (open[i]) {waiting[i]=1;continue;}
+    BOOL behind=0;
+    if (any_open)
+      U32_EACH_WINDOW(j)
+        if (open[j] && u32_windows[j].tid==w->tid) {behind=1;break;}
+    if (behind) {paused[i]=1;continue;}
+    UINT t=0;
+    while (t<count && threads[t].tid!=w->tid) t++;
+    if (t==count) {
+      if (count==U32_THREADS) {waiting[i]=1;continue;} /* still bounded for malformed identities */
+      threads[count].tid=w->tid;threads[count].next=i;count++;
+    } else if (w->paint_wait_at && !u32_windows[threads[t].next].paint_wait_at)
+      threads[t].next=i; /* a newly invalidated sibling cannot displace the stopped window */
+  }
+  for (UINT t=0;t<count;t++) waiting[threads[t].next]=1;
+  U32_EACH_WINDOW(i) {
+    struct u32_window *w=&u32_windows[i];
+    if (!w->handle) continue;
+    /* fx-hlfps: the exchange only when GDI wrote (a locked exchange per
+     * window per pass otherwise; a write after the load is taken by the next
+     * pass, as one after the exchange would be). */
+    DWORD written=__atomic_load_n(&w->paint_write_at,__ATOMIC_ACQUIRE) ?
+        __atomic_exchange_n(&w->paint_write_at,0,__ATOMIC_ACQ_REL) : 0;
+    if (written) {
+      struct u32_window *owner=u32_root(w);
+      if (owner && owner->paint_hold_at) owner->paint_progress_at=written;
+      if (w->paint_wait_at) w->paint_wait_progress_at=written;
+    }
+    if (paused[i]) {
+      if (w->paint_wait_at && !w->paint_wait_paused_at) w->paint_wait_paused_at=now ? now : 1u;
+      continue;
+    }
+    if (!waiting[i]) {
+      /* fx-hlfps: no store to a record with no wait (every window, every pass) */
+      if (w->paint_wait_at || w->paint_wait_progress_at || w->paint_wait_paused_at)
+        w->paint_wait_at=w->paint_wait_progress_at=w->paint_wait_paused_at=0;
+      continue;
+    }
+    if (w->paint_wait_paused_at) {
+      DWORD pause=paint_hold_elapsed(now,w->paint_wait_paused_at);
+      w->paint_wait_at+=pause;
+      if (!w->paint_wait_at) w->paint_wait_at=1u;
+      /* Harvest can already have seen new pixels from a paint which just
+       * resumed this thread. Those pixels start a fresh bound at NOW. */
+      if (w->paint_wait_progress_at &&
+          (int32_t)(w->paint_wait_progress_at-w->paint_wait_paused_at)<=0) {
+        w->paint_wait_progress_at+=pause;
+        if (!w->paint_wait_progress_at) w->paint_wait_progress_at=1u;
+      }
+      w->paint_wait_paused_at=0;
+    }
+    if (!w->paint_wait_at) {
+      w->paint_wait_at=now ? now : 1u;
+      paint_waits=1; /* fx-hlfps */
+      w->paint_wait_progress_at=0;
+    }
+  }
+  /* A queued page in another tree cannot run while this thread's painter
+   * runs. It inherits that scheduling dependency, never its deadline: once
+   * it can run, its own remaining no-progress bound resumes. Inspect every
+   * blocker so a stopped painter cannot release a progressing peer. */
+  if (pending) U32_EACH_WINDOW(i) {
+    struct u32_window *w=&u32_windows[i];
+    if (!pending_window[i] || u32_root(w)!=root) continue;
+    U32_EACH_WINDOW(j) {
+      struct u32_window *blocker=&u32_windows[j];
+      if (!waiting[j] || blocker->tid!=w->tid) continue;
+      DWORD idle=paint_hold_elapsed(now,blocker->paint_wait_progress_at ?
+          blocker->paint_wait_progress_at : blocker->paint_wait_at);
+      if (idle>=PAINT_HOLD_MS && !open[j] && paint_build_left(blocker,now)) {
+        *holding=1;
+      } else if (idle>=PAINT_HOLD_MS) {
+        if (!*expired && !root->paint_hold_timed_out && paint_stall_records<16) {
+          extern int wsprintfA(char *,const char *,...);
+          char line[160];paint_stall_records++;
+          wsprintfA(line,"[user32] paint-stall hwnd=%u root=%u tid=%u idle_ms=%u open=%u",
+              U32_PTR(blocker->handle),U32_PTR(root->handle),blocker->tid,idle,open[j] ? 1u : 0u);
+          u32_debug_line(line);
+        }
+        *expired=1;
+      } else *holding=1;
+    }
+  }
+  return pending;
+}
+/* Check both sides of synchronous paint calls. A queued sibling cannot
+ * run during them. Observing only ReleaseDC charged all of a short erase
+ * against that sibling, since the DC was already gone by then.
+ * On return retry publication after retiring the callback. EndPaint's
+ * own attempt still saw the callback, and the caller need never pump. */
+void u32_paint_callback(HWND h, BOOL enter) {
+  U32_GUARD;
+  struct u32_window *w=u32_window(h);
+  if (!w && enter) return;
+  /* A callback may destroy its own window. Its return still resumes
+   * eligible paints on the executing thread; the dead handle owns none. */
+  DWORD tid=w ? w->tid : u32_tid();
+  struct u32_window *root=u32_root(w);
+  if (enter) u32_paint_show_ready(root);
+  if (enter) w->paint_callback_depth++;
+  else if (w && w->paint_callback_depth) w->paint_callback_depth--;
+  DWORD now=u32_ticks();
+  BOOL active=0,open[U32_WINDOWS]={0};
+  U32_EACH_WINDOW(i)
+    if (u32_windows[i].handle && u32_windows[i].tid==tid && u32_windows[i].paint_callback_depth)
+      open[i]=active=1;
+  for (UINT i=0;i<64;i++) if (dcs[i].dc && dcs[i].paint) {
+    struct u32_window *p=u32_window(dcs[i].hwnd);
+    if (p && p->tid==tid) open[p-u32_windows]=active=1;
+  }
+  U32_EACH_WINDOW(i) {
+    struct u32_window *p=&u32_windows[i];
+    if (!paint_waits) break; /* fx-hlfps: no window waits */
+    if (!p->handle || p->tid!=tid || !p->paint_wait_at || open[i]) continue;
+    if (active) {
+      if (!p->paint_wait_paused_at) p->paint_wait_paused_at=now ? now : 1u;
+    } else if (p->paint_wait_paused_at) {
+      DWORD pause=paint_hold_elapsed(now,p->paint_wait_paused_at);
+      p->paint_wait_at+=pause;
+      if (!p->paint_wait_at) p->paint_wait_at=1u;
+      if (p->paint_wait_progress_at && (int32_t)(p->paint_wait_progress_at-p->paint_wait_paused_at)<=0) {
+        p->paint_wait_progress_at+=pause;
+        if (!p->paint_wait_progress_at) p->paint_wait_progress_at=1u;
+      }
+      p->paint_wait_paused_at=0;
+    }
+  }
+  if (!enter && (!w || !open[w-u32_windows]) &&
+      (!root || root->damage.n || root->scroll_pending || root->paint_hold_at || root->dcs || root->paint_first_busy)) {
+    DWORD saved=GetLastError();
+    u32_flush_now();
+    SetLastError(saved);
+  }
+}
+void u32_paint_show_ready(struct u32_window *w) {
+  if (!w || !w->paint_first_show || !(w->style&WS_VISIBLE)) return;
+  w->paint_show_ready=1;
+  if (!w->paint_first_show_at) {
+    DWORD now=u32_ticks();
+    w->paint_first_show_at=now ? now : 1u;
+  }
+  /* A paced flush may not run at all during this callback. Starting the
+   * eligible show itself schedules the independent deadline scan. */
+  DWORD elapsed=paint_hold_elapsed(u32_ticks(),w->paint_first_show_at);
+  u32_presentation_arm(elapsed<PAINT_HOLD_MS ? PAINT_HOLD_MS-elapsed : 0);
+}
+void u32_paint_show_done(HWND *h) {
+  struct u32_window *w=*h ? u32_window(*h) : 0;
+  *h=0; /* an explicit completion also disarms the scope cleanup */
+  if (!w) return;
+  DWORD now=u32_ticks(),start=w->paint_show_at;
+  w->paint_show_pending=0;
+  /* Freeze the scope before position/WinEvent callbacks, without renewing
+   * its paint deadline or performing serial admission under USER. */
+  u32_defer_first_show(w->handle,w->tid,start,now,!!(w->style&WS_VISIBLE));
+}
+static BOOL paint_hold(struct u32_window *root, DWORD now) {
+  BOOL first_due=root->paint_first_show && root->paint_first_show_at &&
+      paint_hold_elapsed(now,root->paint_first_show_at)>=PAINT_HOLD_MS;
+  if (!first_due && !root->paint_first_busy && root->paint_batch_depth &&
+      paint_hold_elapsed(now,root->paint_batch_at)<PAINT_HOLD_MS) {
+    u32_presentation_arm(PAINT_HOLD_MS-paint_hold_elapsed(now,root->paint_batch_at));
+    return 1;
+  }
+  BOOL expired=0, holding=0;
+  BOOL leased=u32_display_leased() || root->paint_buffered || root->paint_first_show;
+  /* A retained page can still depend on this thread's ordinary windows
+   * after CDS(NULL). They publish normally, but must not erase the queue
+   * scheduler's per-window selection while that page is waiting. */
+  if (!leased) return 0;
+  /* A placement pump can offer a surface before any update exists. Bound
+   * that hold from the first attempt too. No zero-clock early return and
+   * no charging the preceding desktop transaction to a queued child. */
+  BOOL setup=root->paint_first_show && root->paint_show_pending && !root->paint_show_ready;
+  /* Placement has not installed its initial update regions yet. There is
+   * no eligible paint turn to time. A nested show or actual paint entry
+   * sets readiness itself; a completed callback can never remain here.
+   * Do not charge a slow desktop RPC against the following first paint. */
+  if (setup) return 1;
+  BOOL pending=tree_paint_pending(root,now,&holding,&expired);
+  /* Wine 10.0 dce.c:748-764 also flushes a busy client. The desktop copy
+   * retires paint_first_show before the lease presenter checks readiness
+   * again. Let that same busy paint through until its tree drains, even
+   * if it writes again between the copy and the screen transfer. */
+  root->paint_first_busy=pending && (first_due || root->paint_first_busy) &&
+      (root->paint_buffered || u32_display_leased());
+  if (!pending || first_due || root->paint_first_busy) {
+    /* Publication does not validate the window. A sibling tree on this
+     * thread still waits behind the selected painter, including across
+     * lease release. Retire its queue position only when it drains. */
+    if (pending) root->paint_hold_timed_out=1;
+    else paint_wait_clear(root);
+    DWORD held = root->paint_hold_at ? paint_hold_elapsed(now,root->paint_hold_at) : 0;
+    BOOL expired = root->paint_hold_timed_out;
+    if (held >= 17) {
+      u32_paint_holds++;
+      if (expired) u32_paint_hold_expired++;
+      if (held > u32_paint_hold_max_ms) u32_paint_hold_max_ms = held;
+      /* Trial evidence, bounded: the first 16 holds, then only expired ones (16 more). */
+      if (paint_hold_records < 16 || (expired && paint_hold_records < 32)) {
+        paint_hold_records++;
+        extern int wsprintfA(char *, const char *, ...);
+        char line[160];
+        DWORD idle=paint_hold_elapsed(now,root->paint_progress_at ? root->paint_progress_at : root->paint_hold_at);
+        wsprintfA(line, "[user32] paint-hold hwnd=%u ms=%u expired=%u holds=%u idle_ms=%u", U32_PTR(root->handle), (UINT)held,
+                  expired ? 1u : 0u, u32_paint_holds,(UINT)idle);
+        u32_debug_line(line);
+      }
+    }
+    u32_paint_page_hold(root,held);
+    root->paint_hold_at = 0;
+    root->paint_progress_at = 0;
+    root->paint_hold_timed_out = 0;
+    return 0;
+  }
+  if (!root->paint_hold_at) {
+    root->paint_hold_at = now ? now : 1u;
+    root->paint_progress_at = 0;
+    root->paint_hold_timed_out = 0;
+  }
+  if (expired) root->paint_hold_timed_out=1;
+  /* A stopped window ceases to hold only itself. Another window can still
+   * be making progress, or have a fresh queued paint, in this same tree. */
+  if (holding) u32_presentation_arm(u32_paint_hold_due());
+  return holding;
+}
+/* Placement damage and another GUI thread can also invoke the presenter.
+ * They must not publish the live surface between erase and WM_PAINT.
+ * fx-hlmenu5 review H1: an open BeginPaint holds the presenter for at most
+ * PAINT_HOLD_MS too, like a pending update. A WM_PAINT handler that blocks
+ * between BeginPaint and EndPaint must not stop every other window of the
+ * process (an MCI video, a finished page) for good. The independent USER
+ * presenter and message waits share that deadline. */
+BOOL u32_paint_tree_ready(struct u32_window *w, DWORD now) {
+  if (!w->handle || w->parent || w->destroying) return 1;
+  if (!w->redraw || !u32_paintable(w) || IsIconic(w->handle)) {
+    paint_wait_clear(w);
+    w->paint_hold_at=0;
+    w->paint_progress_at=0;
+    w->paint_hold_timed_out=0;
+    w->paint_first_busy=0;
+    return 1;
+  }
+  /* A GDI thread can finish drawing while another thread owns USER, so its
+   * post-unlock flush cannot run. Harvest before inspecting deadlines, also
+   * for painters in other trees: their GUI thread may hold this tree too.
+   * This collects damage only; it neither publishes nor dispatches paint. */
+  U32_EACH_WINDOW(i) {
+    struct u32_window *p=&u32_windows[i];
+    if (p->handle && !p->parent && p->dcs && !harvest_held(p)) return 0;
+  }
+  return !paint_hold(w,now);
+}
+BOOL u32_paint_ready(void) {
+  DWORD now=u32_ticks();
+  BOOL ready=1;
+  /* fx-hlfps: one paint scan for the whole pass (display.c
+   * u32_display_obscured answers each top-level window once): the pass
+   * harvests GDI damage and times holds, it never places, restacks, shows
+   * or activates a window, releases USER or runs a window procedure, so
+   * no window is covered or uncovered while it lasts. Every child window
+   * of every tree asked again for its root before (boot 190, Half-Life:
+   * 2.2 million obscured tests in a host replay of 100,000 frames). */
+  BOOL scan=!u32_paint_scanning();
+  if (scan) u32_paint_scan(1);
+  U32_EACH_WINDOW(i) /* fx-hlfps: an empty slot is ready */
+    if (!u32_paint_tree_ready(&u32_windows[i],now)) ready=0;
+  if (scan) u32_paint_scan(0);
+  return ready;
+}
+/* Milliseconds until the first running hold runs out, or 0xffffffff when
+ * none runs. Both the independent presenter and message waits use this
+ * schedule. A busy or blocked painter needs no further GUI call. An expired
+ * window's wait no longer bounds the message wait; other live blockers in
+ * that tree still hold publication and contribute their own deadlines. */
+DWORD u32_paint_hold_due(void) {
+  DWORD now = u32_ticks(), due = 0xffffffffu;
+  U32_EACH_WINDOW(i) {
+    const struct u32_window *w=&u32_windows[i];
+    BOOL batch=w->paint_batch_depth && (w->damage.n || w->scroll_pending || w->dcs);
+    if (w->handle && batch && !w->destroying && IsWindowVisible(w->handle) && !IsIconic(w->handle)) {
+      DWORD elapsed=paint_hold_elapsed(now,w->paint_batch_at);
+      if (elapsed<PAINT_HOLD_MS && PAINT_HOLD_MS-elapsed<due) due=PAINT_HOLD_MS-elapsed;
+    }
+    if (!w->handle || w->parent || w->destroying || !w->paint_first_show ||
+        (!w->paint_hold_at && !batch) || !w->paint_first_show_at ||
+        !IsWindowVisible(w->handle) || IsIconic(w->handle)) continue;
+    DWORD elapsed=paint_hold_elapsed(now,w->paint_first_show_at);
+    DWORD remaining=elapsed>=PAINT_HOLD_MS ? 0 : PAINT_HOLD_MS-elapsed;
+    if (remaining<due) due=remaining;
+  }
+  U32_EACH_WINDOW(i) {
+    const struct u32_window *w = &u32_windows[i];
+    if (!paint_waits) break; /* fx-hlfps: no window waits */
+    if (!w->handle || w->destroying || !w->paint_wait_at || w->paint_wait_paused_at)
+      continue;
+    const struct u32_window *root=u32_root((struct u32_window *)w);
+    if (!root || !IsWindowVisible(w->handle) || IsIconic(root->handle)) continue;
+    DWORD held = paint_hold_elapsed(now,w->paint_wait_progress_at ? w->paint_wait_progress_at : w->paint_wait_at);
+    DWORD left = held >= PAINT_HOLD_MS ? paint_build_left(w,now) : PAINT_HOLD_MS - held;
+    if (left && left < due)
+      due = left;
+  }
+  return due;
+}
+DWORD u32_presentation_due(void) {
+  BOOL pending=0;
+  U32_EACH_WINDOW(i) {
+    const struct u32_window *w=&u32_windows[i];
+    if (w->handle && !w->parent && !w->destroying && w->redraw &&
+        !(w->paint_first_show && w->paint_show_pending && !w->paint_show_ready) &&
+        (w->damage.n || w->scroll_pending) &&
+        IsWindowVisible(w->handle) && !IsIconic(w->handle)) {pending=1;break;}
+  }
+  DWORD due=u32_paint_hold_due();
+  DWORD display=u32_display_gdi_due();
+  if (display<due) due=display;
+  if (!pending && due==0xffffffffu) return due;
+  /* Exact holds sleep until their boundary. GDI busy, a retained DC, a
+   * guarded backing-store replacement or failed transport retries at one
+   * frame, rather than losing its last notification or spinning at zero. */
+  return due==0xffffffffu ? 17u : due ? due : 1u;
+}
 static void flush(BOOL force) {
-  DWORD now = u32_ticks();
-  if (!force && (int32_t)(now - next_frame) < 0)
+  if (u32_flush_hold)
     return;
+  DWORD now = u32_ticks();
+  if (!force && (int32_t)(now - next_frame) < 0) {
+    /* A callback can EndPaint and then block before the next paced frame.
+     * Do not leave its first deadline unobserved until another GUI call. */
+    U32_EACH_WINDOW(i) {
+      const struct u32_window *w=&u32_windows[i];
+      if (w->handle && !w->parent && !w->destroying &&
+          !(w->paint_first_show && w->paint_show_pending && !w->paint_show_ready) &&
+          (w->damage.n || w->scroll_pending || w->dcs) && w->redraw &&
+          IsWindowVisible(w->handle) && !IsIconic(w->handle)) {
+        DWORD hold=u32_paint_hold_due(),frame=(DWORD)(next_frame-now);
+        u32_presentation_arm(hold<frame ? hold : frame);break;
+      }
+    }
+    return;
+  }
+  /* Observe queued work even when it has no damage yet. After CDS(NULL)
+   * there is no leased presenter to do this scan: a hide/show can otherwise
+   * lose an eligible wait behind another tree's open paint. */
+  U32_EACH_WINDOW(i) if (u32_windows[i].handle &&
+      (u32_windows[i].paint_buffered || u32_windows[i].paint_first_show)) {
+    (void)u32_paint_ready();
+    break;
+  }
   BOOL any = 0;
-  for (UINT i = 0; i < u32_window_end; i++) {
+  U32_EACH_WINDOW(i) {
     struct u32_window *w = &u32_windows[i];
     /* fx-turncost: a window with no update, no scroll and no DC (nothing to
      * harvest) sends nothing whatever its visibility; PeekMessage flushes
@@ -1007,17 +1725,23 @@ static void flush(BOOL force) {
     if (!w->handle || !w->wire || w->destroying || !w->redraw ||
         !IsWindowVisible(w->handle) || IsIconic(w->handle))
       continue;
-    /* fx-hlplay: a held DC no longer hides the window's updates; a DC in
-     * BeginPaint still does, until EndPaint. */
-    if (w->dcs && (!harvest_held(w) || painting(w)))
+    /* A leased BeginPaint is bounded by its own deadline below. Harvest
+     * first, so new pixels extend only that paint's bound; after expiry
+     * its damage must reach the presenter even while the DC stays open. */
+    if (w->dcs && (!harvest_held(w) || (!u32_display_leased() && !w->paint_buffered && !w->paint_first_show && painting(w))))
       continue;
+    if (paint_hold(w, now)) /* fx-hlmenu4: the tree's pending paints first */
+      continue;
+    if ((w->damage.n || w->scroll_pending) && !u32_display_publish(w)) continue;
     UINT sent = 0;
     if (w->scroll_pending && send_scroll(w))
       any = 1;
     /* fx-hlvideo: while this process holds the full-screen lease, the same
      * GDI updates also reach the leased screen (display.c). */
-    for (UINT k = 0; k < w->damage.n; k++)
+    for (UINT k = 0; k < w->damage.n; k++) {
+      u32_display_drawn(w, w->damage.r[k]); /* fx-hltrain */
       u32_display_gdi_damage(w, w->damage.r[k]);
+    }
     /* fx-hlplay round 2: a primary window draws on the screen copy, not on
      * its window surface; the desktop gets the whole surface when it stops
      * (display.c primary_leave). */
@@ -1025,8 +1749,12 @@ static void flush(BOOL force) {
       if (w->damage.n)
         any = 1; /* the same 17 ms pacing as a published frame */
       w->damage.n = 0;
+      if (!w->paint_hold_at && w->paint_first_show) {
+        w->paint_first_show=0;w->paint_first_show_at=0;(void)u32_display_target(w);
+      }
       continue;
     }
+    u32_region_coalesce(&w->damage, U32_WIRE_RECTS); /* fx-uiperf */
     for (; sent < w->damage.n; sent++) {
       RECT r = w->damage.r[sent];
       uint8_t data[16];
@@ -1042,11 +1770,19 @@ static void flush(BOOL force) {
       for (UINT j = sent; j < w->damage.n; j++)
         w->damage.r[j - sent] = w->damage.r[j];
       w->damage.n -= sent;
+      if (!w->damage.n) {
+        if (!w->paint_hold_at && w->paint_first_show) {
+          w->paint_first_show=0;w->paint_first_show_at=0;(void)u32_display_target(w);
+        }
+        u32_paint_page_desktop(w);
+      }
     }
   }
   if (any)
     next_frame = now + 17;
   u32_display_gdi_present();
+  DWORD due=u32_presentation_due();
+  if (due!=0xffffffffu) u32_presentation_arm(due);
 }
 void u32_flush(void) { flush(0); }
 void u32_flush_now(void) { flush(1); }
@@ -1058,11 +1794,23 @@ void u32_flush_now(void) { flush(1); }
 BOOL u32_held_drawn(void) {
   /* Any GDI caller runs this (a DllMain under the loader lock, a thread
    * another USER call waits for): take USER only if it is free. */
-  if (!u32_try_lock())
+  if (!u32_try_lock()) {
+    if (__atomic_load_n(&u32_lock_owner,__ATOMIC_ACQUIRE)!=u32_tid())
+      u32_presentation_drawn();
     return 0;
-  BOOL due = (int32_t)(u32_ticks() - next_frame) >= 0;
+  }
+  DWORD now=u32_ticks();
+  BOOL due = (int32_t)(now - next_frame) >= 0;
   if (due)
     flush(0);
+  else U32_EACH_WINDOW(i) {
+    const struct u32_window *w=&u32_windows[i];
+    if (w->handle && !w->parent && w->dcs && !w->destroying && w->redraw &&
+        IsWindowVisible(w->handle) && !IsIconic(w->handle)) {
+      DWORD hold=u32_paint_hold_due(),frame=(DWORD)(next_frame-now);
+      u32_presentation_arm(hold<frame ? hold : frame);break;
+    }
+  }
   u32_unlock(0);
   return due;
 }
@@ -1103,6 +1851,8 @@ void u32_erase_window(HWND h) {
     return;
   }
   BOOL handled = SendMessageA(h, WM_ERASEBKGND, (WPARAM)dc, 0) != 0;
+  if ((w = u32_window(h)))
+    paint_build_mark(w); /* fx-hlreturn: before the DC's release can publish */
   ReleaseDC(h, dc);
   /* area3d round 2: a WM_ERASEBKGND handler that called BeginPaint itself
    * (MFC programs) painted and validated the window here: it gets no
@@ -1150,7 +1900,7 @@ static void erase_tree(HWND h, UINT flags, UINT depth) {
   DWORD below = UINT32_MAX;
   for (UINT round = 0; round < U32_WINDOWS; round++) {
     struct u32_window *next = 0;
-    for (UINT i = 0; i < U32_WINDOWS; i++) {
+    for (UINT i = 0; i < u32_window_end; i++) {
       struct u32_window *c = &u32_windows[i];
       if (c->handle && c->parent == h && (c->style & WS_VISIBLE) && c->z < below && (!next || c->z > next->z))
         next = c;
@@ -1196,7 +1946,7 @@ static void update_now(HWND h, UINT flags, UINT depth) {
   DWORD below = UINT32_MAX;
   for (UINT round = 0; round < U32_WINDOWS; round++) {
     struct u32_window *next = 0;
-    for (UINT i = 0; i < U32_WINDOWS; i++) {
+    for (UINT i = 0; i < u32_window_end; i++) {
       struct u32_window *c = &u32_windows[i];
       if (c->handle && c->parent == h && (c->style & WS_VISIBLE) && c->z < below && (!next || c->z > next->z))
         next = c;
@@ -1234,8 +1984,42 @@ BOOL W32API UpdateWindow(HWND h) {
  * leased screen): Windows clips the update region to the visible region
  * (display.c u32_display_obscured). The update region is kept; the first
  * WM_PAINT follows what uncovers the window. */
+/* fx-hlfps: IsWindowVisible's walk over this process's own records, without
+ * the API's USER lock re-entry and its lookup of the window asked about
+ * (u32_paintable's callers hold USER: the obscured test below reads the
+ * window table unguarded). Every pass of the presenter and of the paint
+ * selection asks it for every window still to paint (a host replay of a
+ * GoldSrc frame with 26 hidden helper windows that keep their update
+ * regions: 416 of its 571 handle lookups and a USER lock entry each). A
+ * record whose handle is set is the one u32_window finds for it (runtime.c
+ * enters it in the index when CreateWindowEx sets the handle and removes it
+ * before u32_destroy clears it; host fixtures check that below). A parent
+ * that is not one of these records (another process's window, the desktop
+ * handle) is answered by the API itself, for the window asked about. */
+static BOOL record_visible(const struct u32_window *w) {
+  const struct u32_window *p = w;
+  for (UINT i = 0; i < U32_WINDOWS; i++) {
+    if (!(p->style & WS_VISIBLE))
+      return 0;
+    if (!p->parent)
+      return 1;
+    p = u32_window(p->parent);
+    if (!p)
+      break;
+  }
+  return IsWindowVisible(w->handle);
+}
 BOOL u32_paintable(struct u32_window *w) {
-  return IsWindowVisible(w->handle) && !u32_display_obscured(w);
+  if (!w->handle)
+    return 0; /* IsWindowVisible(NULL) */
+#ifdef W32_HOST_MODEL
+  {
+    extern BOOL u32_window_index_verify __attribute__((weak));
+    if (&u32_window_index_verify && u32_window_index_verify && u32_window(w->handle) != w)
+      __builtin_trap();
+  }
+#endif
+  return record_visible(w) && !u32_display_obscured(w);
 }
 /* Invalidate, in WINDOW's client coordinates, every visible child of
  * WINDOW but SKIP that meets R, and their children, whatever their parents'
@@ -1282,12 +2066,13 @@ BOOL u32_dcs_movable(struct u32_window *root) {
 }
 void u32_dcs_retarget(struct u32_window *root) {
   RECT bounds = {0, 0, (LONG)root->surface.width, (LONG)root->surface.height};
+  const struct u32_surface *target=root->paint_surface.pixels ? &root->paint_surface : &root->surface;
   POINT ro = u32_surface_origin(root);
   for (UINT i = 0; i < 64; i++) {
     if (!dcs[i].dc || dcs[i].root != root->handle)
       continue;
     struct u32_window *w = u32_window(dcs[i].hwnd);
-    u32_gdi->retarget(dcs[i].dc, &root->surface);
+    u32_gdi->retarget(dcs[i].dc, target);
     if (!w || (w->parent && !IsWindowVisible(w->handle))) { /* fx-wormsmatch: hidden, not covered */
       u32_gdi->visible(dcs[i].dc, 0, 0);
       continue;
@@ -1325,8 +2110,11 @@ static void hide_dcs(struct u32_window *w) {
 void u32_child_hidden(struct u32_window *w, RECT old, BOOL redraw) {
   struct u32_window *parent = u32_window(w->parent);
   if (parent && redraw) {
-    InvalidateRect(parent->handle, &old, 1);
-    expose_children(parent, old, w);
+    struct u32_region exposed=u32_child_old_visible(w,old);
+    for (UINT i=0;i<exposed.n;i++) {
+      InvalidateRect(parent->handle,&exposed.r[i],1);
+      expose_children(parent,exposed.r[i],w);
+    }
   }
   hide_dcs(w);
 }
@@ -1345,7 +2133,7 @@ void u32_child_moved(struct u32_window *w, RECT before) {
      * siblings under the old rectangle repaint, the window itself repaints
      * whole (USER does not move its bits). */
     RECT now = w->rect;
-    struct u32_region exposed = {.r = {before}, .n = 1};
+    struct u32_region exposed = w->paint_old_visible ? *w->paint_old_visible : u32_child_old_visible(w,before);
     u32_region_sub(&exposed, now);
     for (UINT i = 0; i < exposed.n; i++) {
       InvalidateRect(parent->handle, &exposed.r[i], 1);
@@ -1393,6 +2181,7 @@ BOOL W32API RedrawWindow(HWND h, const RECT *r, HRGN region, UINT flags) {
     } else
       whole = 1;
     redraw_tree(h, rects, n, whole, flags, 0);
+    if (flags&RDW_F_INVALIDATE) u32_paint_page_invalidate(h,U32_PTR(__builtin_return_address(0)));
   }
   if (!u32_window(h))
     return 1;
@@ -1404,6 +2193,7 @@ BOOL W32API RedrawWindow(HWND h, const RECT *r, HRGN region, UINT flags) {
   else if (flags & 512)
     u32_erase_now(h, flags);
   u32_mark();
+  if (flags & (RDW_F_VALIDATE | RDW_F_NOINTERNALPAINT)) validated(h);
   return 1;
 }
 BOOL W32API LockWindowUpdate(HWND h) {
@@ -1419,8 +2209,11 @@ int W32API ScrollWindowEx(HWND h, int dx, int dy, const RECT *scroll,
   struct u32_window *w = u32_window(h), *root = u32_root(w);
   if (!w || !root || !root->surface.pixels)
     return u32_fail(1400);
-  /* fx-hlplay round 2: the pixel move below works on the window surface. */
-  u32_display_primary_release(root);
+  /* The CPU move uses private backing, including a held private paint. A
+   * scroll inside WM_PAINT must work without exposing that paint. */
+  if (!u32_display_primary_release(root)) return u32_fail(31);
+  const struct u32_surface *image=u32_display_target(root);
+  if (!image) return u32_fail(8);
   RECT client, area;
   GetClientRect(h, &client);
   if (!IntersectRect(&area, scroll ? scroll : &client, clip ? clip : &client)) {
@@ -1456,24 +2249,19 @@ int W32API ScrollWindowEx(HWND h, int dx, int dy, const RECT *scroll,
     OffsetRect(&dest, dx, dy);
     IntersectRect(&dest, &dest, &area);
   }
-  uint8_t *pixels = root->surface.pixels;
+  uint8_t *pixels = image->pixels;
+  UINT bytes=image->format==U32_SURFACE_XRGB8888 ? 4u : 2u;
   int start = dy > 0 ? dest.bottom - 1 : dest.top,
       end = dy > 0 ? dest.top - 1 : dest.bottom, step = dy > 0 ? -1 : 1;
   for (int y = start; y != end; y += step) {
-    if (dx > 0) {
-      for (int x = dest.right - 1; x >= dest.left; x--) {
-        DWORD color = w32_u32(pixels + (y - dy + o.y) * root->surface.pitch +
-                              (x - dx + o.x) * 4);
-        w32_put32(pixels + (y + o.y) * root->surface.pitch + (x + o.x) * 4,
-                  color);
-      }
-    } else
-      for (int x = dest.left; x < dest.right; x++) {
-        DWORD color = w32_u32(pixels + (y - dy + o.y) * root->surface.pitch +
-                              (x - dx + o.x) * 4);
-        w32_put32(pixels + (y + o.y) * root->surface.pitch + (x + o.x) * 4,
-                  color);
-      }
+    __builtin_memmove(pixels+(y+o.y)*image->pitch+(dest.left+o.x)*bytes,
+        pixels+(y-dy+o.y)*image->pitch+(dest.left-dx+o.x)*bytes,
+        (UINT)(dest.right-dest.left)*bytes);
+  }
+  /* This CPU scroll is the one USER write outside the GDI raster engine. */
+  if (!IsRectEmpty(&dest)) {
+    DWORD now=u32_ticks();
+    __atomic_store_n(&w->paint_write_at,now ? now : 1u,__ATOMIC_RELEASE);
   }
   struct u32_region exposed = {.r = {area}, .n = 1};
   u32_region_sub(&exposed, dest);
@@ -1624,6 +2412,7 @@ BOOL W32API w32_user_gl_target(DWORD dc,DWORD *values) {
  if(!hwnd)return 0;
  struct u32_window *w=u32_window(hwnd);
  if(!w||!values||w->destroying)return -1;
+ if(w->pixel_format && !u32_display_gpu_handoff()) return -1;
  RECT r;GetClientRect(w->handle,&r);values[0]=r.right;values[1]=r.bottom;values[2]=U32_PTR(w->handle);
  /* fx-hlplay-gl: also the hidden window of the full-screen mode (display.c). */
  values[3]=u32_gl_lease_eligible(w,r.right,r.bottom);
@@ -1666,9 +2455,31 @@ int32_t W32API w32_user_gl_window(DWORD dc, DWORD action, DWORD *out) {
 }
 /* GL has finished its private frame before publishing damage. The desktop
  * clips the copied surface through the existing v3 compositor path. */
+struct gl_publication { struct u32_window *drawable, *root; BOOL held; };
+static BOOL gl_publish(void *opaque) {
+ struct gl_publication *frame=opaque;
+ const struct u32_window *previous=gl_completed_frame;
+ /* Swap completion belongs to this DC's drawable, never its ancestor. */
+ if(frame->drawable->pixel_format)gl_completed_frame=frame->drawable;
+ BOOL result=1;
+ if(!u32_paint_tree_ready(frame->root,u32_ticks())) {
+  /* The completed swap's GDI damage stays queued until the other paint
+   * completes or stalls. Deferral is a successful swap, not a GL error. */
+  frame->held=1;
+ } else result=u32_display_publish(frame->root);
+ gl_completed_frame=previous;
+ return result;
+}
 BOOL W32API w32_user_gl_damage(DWORD dc) {
- U32_GUARD;struct u32_window *w=u32_root(u32_window(u32_dc_window((HDC)(uintptr_t)dc)));
- if(!w||!w->wire||w->destroying)return 0;
+ U32_GUARD;struct u32_window *drawable=u32_window(u32_dc_window((HDC)(uintptr_t)dc));
+ struct u32_window *w=drawable ? u32_root(drawable) : 0;
+ if(!w||!w->wire||w->destroying||drawable->destroying)return 0;
+ /* The completed software swap can still target private GDI backing from
+  * an earlier lease. Publish it before telling the desktop to consume the
+  * shared surface, under the same drawing/publication transaction as GDI. */
+ struct gl_publication frame={drawable,w,0};
+ if(!u32_gdi_transaction(gl_publish,&frame))return 0;
+ if(frame.held)return 1;
  uint8_t b[16]={0};desk_put32(b+8,w->surface.width);desk_put32(b+12,w->surface.height);
  return u32_wire(w,DESK_V3_PRESENT,b,sizeof(b),-1);
 }

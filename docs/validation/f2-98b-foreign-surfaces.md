@@ -110,7 +110,7 @@ address calculation for both. A store at mode 13h offset 100 changes plane 0
 at 100, outside the comparison's incorrect first-row span 0..79.
 
 Keep the existing
-[F3-41 cadence contract](../directives/f3-41-bounded-kernel-stretches-presenter-compositor-present-cadence.md)
+F3-41 cadence contract (`docs/directives/f3-41-bounded-kernel-stretches-presenter-compositor-present-cadence.md`, in git history)
 (required item 2 and review amendment item 3): sample changing mode 13h at
 half the programmed refresh, with the existing fast-flip exception. F3-45
 preserved that test; [F3-52](f3-52-window-wait.md) preserved its fractional

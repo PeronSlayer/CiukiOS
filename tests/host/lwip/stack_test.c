@@ -75,11 +75,17 @@ struct desktop_description *desktop_fd(const struct process *p,int32_t fd) {
         channel_description && o==&channel_description->object ? channel_description : NULL;
 }
 uint32_t file_description_count(void) { return 0; }
-int file_close(struct process *p,int32_t fd)
+static int file_close_wait(struct process *p,int32_t fd,bool wait_udp)
 {
-    struct proc_object *o=file_fd_object(p,fd); if (!o) return -EBADF;
-    p->fds[fd]=(struct proc_fd){0}; net_fd_changed(p,(unsigned)fd); o->release(o); return 0;
+    sys_prot_t f=sys_arch_protect();
+    struct proc_object *o=file_fd_object(p,fd); if (!o) { sys_arch_unprotect(f);return -EBADF; }
+    if(wait_udp && !net_socket_object(o)) { sys_arch_unprotect(f);return -ENOTSOCK; }
+    p->fds[fd]=(struct proc_fd){0}; net_fd_changed(p,(unsigned)fd);
+    if(wait_udp) { sys_arch_unprotect(f);return net_socket_close_wait_udp(o); }
+    o->release(o);sys_arch_unprotect(f);return 0;
 }
+int file_close(struct process *p,int32_t fd) { return file_close_wait(p,fd,false); }
+int file_socket_close_wait_udp(struct process *p,int32_t fd) { return file_close_wait(p,fd,true); }
 void input_snapshot(struct input_stats *out) { memset(out,0,sizeof(*out));out->pending=input_pending; }
 static unsigned char user[65536];
 static void (*access_hook)(void);
@@ -151,17 +157,20 @@ static unsigned count_records(unsigned from,const char *prefix)
 }
 void net_stack_driver_counters(unsigned index,struct net_stack_counters *out)
 { CHECK(index<2);out->rx=41;out->tx=42;out->rx_errors=3;out->tx_errors=0;out->dropped=1; }
-static void udp_reply(const unsigned char *request,unsigned sport,unsigned dport,const void *data,unsigned bytes,bool broadcast)
+static void udp_reply_from(const unsigned char *request,unsigned sport,unsigned dport,const void *data,unsigned bytes,bool broadcast,uint32_t source)
 {
     unsigned char f[1514]={0};
     memcpy(f,broadcast ? (const unsigned char *)"\xff\xff\xff\xff\xff\xff" : request+6,6);
     memcpy(f+6,server_mac,6); put16(f+12,0x800); unsigned char *ip=f+14;
-    ip[0]=0x45; put16(ip+2,28+bytes); ip[8]=64; ip[9]=17; put32(ip+12,0xc0000201);
+    CHECK(bytes<=1472);
+    ip[0]=0x45; put16(ip+2,28+bytes); ip[8]=64; ip[9]=17; put32(ip+12,source);
     if (broadcast) put32(ip+16,0xffffffff); else memcpy(ip+16,request+26,4);
     uint16_t check=inet_chksum(ip,20); memcpy(ip+10,&check,2);
     unsigned char *udp=ip+20; put16(udp,sport); put16(udp+2,dport); put16(udp+4,8+bytes);
     memcpy(udp+8,data,bytes); net_stack_input(0,f,42+bytes);
 }
+static void udp_reply(const unsigned char *request,unsigned sport,unsigned dport,const void *data,unsigned bytes,bool broadcast)
+{ udp_reply_from(request,sport,dport,data,bytes,broadcast,0xc0000201); }
 static unsigned dhcp_type(const unsigned char *b,unsigned bytes)
 {
     unsigned i=240;
@@ -189,6 +198,7 @@ static void tcp_reply(const unsigned char *request,uint32_t sequence,uint32_t ac
     net_stack_input(0,f,34+h+bytes);
 }
 static int netlog_frame(const unsigned char *,unsigned);
+static bool q3net_wire(const unsigned char *,const unsigned char *,unsigned,unsigned);
 static _Atomic unsigned netlog_arp;
 int net_stack_transmit(unsigned index,const void *data,unsigned bytes)
 {
@@ -243,6 +253,7 @@ int net_stack_transmit(unsigned index,const void *data,unsigned bytes)
     unsigned port=get16(f+36), length=get16(f+38); if (length<8 || length>bytes-34) return 0;
     if (port==5514) return netlog_frame(f,bytes);
     const unsigned char *body=f+42; unsigned size=length-8;
+    if(q3net_wire(f,body,size,port))return 0;
     if (port==67 && size>=240) {
         unsigned type=dhcp_type(body,size); if(type==4)dhcp_declines++;if (type!=1 && type!=3) return 0;
         if (type==1) dhcp_discover++; else dhcp_request++;
@@ -735,7 +746,10 @@ static void cycles(void)
 #include "netctl.inc"
 #include "f624.inc"
 #include "winsock_suite.inc"
+#include "q3net_suite.inc"
 #include "poll_concurrency.inc"
+#include "pollherd.inc"
+#include "netsurf_poll.inc"
 #include "ppp.inc"
 #include "netlog.inc"
 #include "sntp.inc"
@@ -775,6 +789,9 @@ int main(int argc,char **argv)
         CHECK(!net_stack_attach(0,client_mac,true));check_address(PP_HTONL(0xc0000264));
         f624_tcp_tests();CHECK(!live_pins);cu_host_shutdown();return 0;
     }
+    if(argc==2 && !strcmp(argv[1],"--fx-pollherd")) {
+        pollherd_socket_tests();netsurf_poll_tests();CHECK(!live_pins);cu_host_shutdown();return 0;
+    }
     if(argc==2 && !strcmp(argv[1],"--fx-sntp")) {
         sntp_tests();CHECK(!live_pins);cu_host_shutdown();return 0;
     }
@@ -784,17 +801,23 @@ int main(int argc,char **argv)
     if(argc==2 && !strcmp(argv[1],"--f6-25")) {
         ipx_socket_tests();CHECK(!live_pins);cu_host_shutdown();return 0;
     }
+    if(argc==2 && !strcmp(argv[1],"--fx-q3net")) {
+        CHECK(!net_stack_attach(0,client_mac,true));check_address(PP_HTONL(0xc0000264));
+        winsock_udp_close_wait_tests();q3net_tests();CHECK(!live_pins);cu_host_shutdown();return 0;
+    }
     if(argc==2 && !strcmp(argv[1],"--fx-beta-winsock")) {
         CHECK(!net_stack_attach(0,client_mac,true));check_address(PP_HTONL(0xc0000264));
-        winsock_tests();CHECK(!live_pins);cu_host_shutdown();return 0;
+        winsock_udp_close_wait_tests();q3net_tests();winsock_tests();CHECK(!live_pins);cu_host_shutdown();return 0;
     }
     if(argc>1) {
         CHECK(!net_stack_attach(0,client_mac,true));retry_acquisition();netctl_tests();cu_host_shutdown();return 0;
     }
     concurrent_poll_tests();
-    raw_tests();refusal_tests();limits_tests();mixed_tests();udp_tests();tcp_tests();lifecycle_tests();
+    raw_tests();refusal_tests();limits_tests();mixed_tests();udp_tests();pollherd_socket_tests();tcp_tests();lifecycle_tests();
     preparation_races();queue_races();nonblocking_timeouts();connect_error_race();shutdown_close_tests();
-    cycles();dns_dhcp_tests();f624_tcp_tests();dos_bridge_pool_test();ipx_socket_tests();CHECK(!live_pins);
+    cycles();dns_dhcp_tests();f624_tcp_tests();dos_bridge_pool_test();ipx_socket_tests();
+    netsurf_poll_tests(); /* last: its 48 TCP connections hold lwIP PCBs in TIME-WAIT */
+    CHECK(!live_pins);
     extern unsigned cu_arch_bytes(void),cu_socket_bytes(void),cu_socket_object_bytes(void),cu_request_bytes(void);
     printf("MEASURE host pbuf=%zu tcp_pcb=%zu udp_pcb=%zu netconn=%zu socket=%u mbox=%u arch=%u socket_metadata=%u request=%u\n",
         sizeof(struct pbuf),sizeof(struct tcp_pcb),sizeof(struct udp_pcb),sizeof(struct netconn),cu_socket_object_bytes(),cu_mbox_bytes(),cu_arch_bytes(),cu_socket_bytes(),cu_request_bytes());

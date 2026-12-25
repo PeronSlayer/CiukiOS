@@ -129,6 +129,21 @@ LANE_TEST_FILES = {'r300': ['src/gallium/drivers/r300/compiler/tests/' + f for f
     'radeon_compiler_optimize_tests.c', 'radeon_compiler_regalloc_tests.c', 'radeon_compiler_util_tests.c',
     'rc_test_helpers.c', 'rc_test_helpers.h', 'regalloc_tex_1d_swizzle.test', 'unit_test.c', 'unit_test.h')]}
 ALL_LIBRARIES = list(dict.fromkeys(CORE_LIBRARIES + [lib for libs in LANE_LIBRARIES.values() for lib in libs]))
+# Recorded deviations from the oracle's selection, applied by derive() to
+# every manifest it writes, so a re-derivation reproduces them: {library:
+# [(unit, after)]}, `unit` compiled into `library` in the group of `after`
+# (its includes, defines and flags), right after it, and its file vendored.
+# fx-chromeh6 part 7 (review r2 finding 2, sdk/gallium/patches/0009):
+# src/gallium/auxiliary/nir/nir_to_tgsi_info.c, the draw module's scan of a
+# NIR shader (nir_tgsi_scan_shader), which meson compiles into libgallium
+# only under draw_with_llvm (Mesa 21.3.9 src/gallium/auxiliary/meson.build:
+# 343, the file at :422; 26.2.2 the same at :294 and :378). CiukiOS builds
+# without LLVM; without the scan draw_create_fragment_shader (draw_fs.c)
+# leaves a NIR fragment shader's inputs unknown, so draw's wide point stage
+# generates no sprite coordinate for i915 or Chrome9. Every distribution's
+# LLVM build of Mesa compiles it.
+DEVIATIONS = {'libgallium': [('src:src/gallium/auxiliary/nir/nir_to_tgsi_info.c',
+                              'src:src/gallium/auxiliary/nir/nir_to_tgsi.c')]}
 
 
 def ninja_edges(path):
@@ -393,14 +408,31 @@ def derive(oracle, source, libraries):
     for lane, libs in LANE_LIBRARIES.items():
         if set(libs) <= set(libraries):
             vendor.update(LANE_TEST_FILES.get(lane, ()))
-    return {
+    return apply_deviations({
         'upstream': 'mesa-21.3.9',
         'libraries': libraries,
         'host_profile': {'defines': sorted(config)},
         'units': result,
         'generators': [gens[k] for k in sorted(gens)],
         'vendor': sorted(vendor),
-    }
+    })
+
+
+def apply_deviations(manifest):
+    """Add DEVIATIONS to a derived manifest (in place); returns it."""
+    for lib, units in DEVIATIONS.items():
+        groups = manifest['units'].get(lib)
+        if groups is None:
+            continue  # a library outside this derivation
+        for unit, after in units:
+            group = next((g for g in groups if after in g['sources']), None)
+            if group is None:
+                raise SystemExit(f'deviation {unit}: {after} is not a {lib} unit of the oracle')
+            if unit in (s for g in groups for s in g['sources']):
+                raise SystemExit(f'deviation {unit}: the oracle already compiles it into {lib}')
+            group['sources'].insert(group['sources'].index(after) + 1, unit)
+            manifest['vendor'] = sorted(set(manifest['vendor']) | {unit.split(':', 1)[1]})
+    return manifest
 
 
 def core_identity(new, old):

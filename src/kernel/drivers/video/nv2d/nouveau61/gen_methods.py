@@ -170,6 +170,34 @@ def raw_ddx_methods(curie):
     return found
 
 
+def ddx_texture_matrices():
+    """The complete NV30 fixed-function texture matrix stripe.
+
+    The pinned DDX uploads 16 words at TEX_MATRIX(unit, 0) for a Render
+    transform. This is a two-dimensional array, unlike parse()'s single
+    index arrays. Its eight units follow TEX_MATRIX_ENABLE__LEN; the
+    sixteen coefficients follow TEX_MATRIX__LEN. NV40 uses its vertex
+    program instead (rnndb's stripe is NV30_3D-NV35_3D only).
+    """
+    folder = ROOT / 'third_party/xf86-video-nouveau-1.0.1/src'
+    header = (folder / 'hwdefs/nv30-40_3d.xml.h').read_text()
+    match = re.search(r'#define NV30_3D_TEX_MATRIX\(i0, i1\)\s+'
+                      r'\((0x[0-9a-f]+) \+ (0x[0-9a-f]+)\*\(i0\) \+ (0x[0-9a-f]+)\*\(i1\)\)', header)
+    if not match:
+        raise SystemExit('DDX: missing two-dimensional TEX_MATRIX definition')
+    counts = []
+    for name in ('NV30_3D_TEX_MATRIX_ENABLE__LEN', 'NV30_3D_TEX_MATRIX__LEN'):
+        count = re.search(r'#define ' + name + r'\s+(0x[0-9a-f]+)', header)
+        if not count:
+            raise SystemExit('DDX: missing ' + name)
+        counts.append(int(count[1], 16))
+    if 'BEGIN_NV04(push, NV30_3D(TEX_MATRIX(unit, 0)), 16);' not in (folder / 'nv30_exa.c').read_text():
+        raise SystemExit('DDX: missing original Render matrix upload')
+    base, unit_stride, word_stride = (int(value, 16) for value in match.groups())
+    return {(base + unit_stride * unit + word_stride * word, 'nv30_exa.c TEX_MATRIX')
+            for unit in range(counts[0]) for word in range(counts[1])}
+
+
 def fragment_samplers():
     """The fragment sampler count upstream reports for every nv30/nv40 3D
     class (nv30_screen.c:399-401, PIPE_SHADER_CAP_MAX_TEXTURE_SAMPLERS and
@@ -254,7 +282,7 @@ def build():
         rawn = 0
         if is3d:
             for off, _ in sorted(raw | raw_ddx_methods(cname == "NV61_VFY_CURIE") |
-                                 (units_curie if cname == "NV61_VFY_CURIE" else set())):
+                                 (units_curie if cname == "NV61_VFY_CURIE" else ddx_texture_matrices())):
                 if 0x100 <= off < LIMIT and not off % 4:
                     bits[off // 128] |= 1 << ((off // 4) % 32)
                     rawn += 1
@@ -293,6 +321,7 @@ def build():
             " *   raw SUBC_3D(0x....) methods of src/gallium/drivers/nouveau/nv30/nv30_*.c and",
             f" *   {WINSYS.relative_to(ROOT)} (scalar defines)",
             " *   raw SUBC_3D bursts of xf86-video-nouveau-1.0.1/src/nv30_exa.c and nv40_exa.c",
+            " *   TEX_MATRIX 8x16 stripe of xf86-video-nouveau-1.0.1/src/hwdefs/nv30-40_3d.xml.h",
             " */", "#ifndef CIUKI_NV61_METHODS_H", "#define CIUKI_NV61_METHODS_H",
             "#ifndef CIUKI_LINUXDRM_LINUX_H   /* the module side has the kernel's uintN_t (ciuki_linuxdrm.h) */",
             "#include <stdint.h>", "#endif",

@@ -62,7 +62,7 @@ msgstr "In&via a..."
 #: apps/files/app.c
 msgctxt "menu:files-file"
 msgid "&Briefcase Update Status..."
-msgstr "&Stato aggiornamento Valigetta..."
+msgstr "&Stato aggiornamento Sincronia file..."
 
 #: apps/files/app.c
 msgctxt "menu:files-file"
@@ -292,12 +292,12 @@ msgstr "&File o cartelle..."
 #: apps/files/app.c
 msgctxt "menu:files-find"
 msgid "&Computer..."
-msgstr "&Computer..."
+msgstr "C&omputer..."
 
 #: apps/files/app.c
 msgctxt "menu:files-find"
 msgid "&People..."
-msgstr "&Persone..."
+msgstr "&Contatti..."
 
 #: apps/files/app.c
 msgctxt "menu:files-go"
@@ -312,7 +312,7 @@ msgstr "&Avanti"
 #: apps/files/app.c
 msgctxt "menu:files-go"
 msgid "&Up One Level"
-msgstr "&Livello superiore"
+msgstr "Cartella s&uperiore"
 
 #: apps/files/app.c
 msgctxt "menu:files-go"
@@ -407,6 +407,38 @@ msgstr "&Sì"
 msgid "&No"
 msgstr "&No"
 
+#: apps/files/app.c
+msgid "Windows did not finish writing to this NTFS volume, so it is read-only. Start Windows and check this disk."
+msgstr "Windows non ha completato la scrittura su questo volume NTFS, quindi è di sola lettura. Avviare Windows e controllare questo disco."
+
+#: apps/files/app.c
+msgid "Windows is hibernated or was not shut down fully, so this NTFS volume is read-only. Start Windows and shut it down fully."
+msgstr "Windows è in ibernazione o non è stato arrestato completamente, quindi questo volume NTFS è di sola lettura. Avviare Windows e arrestarlo completamente."
+
+#: apps/files/app.c
+msgid "Windows marked this NTFS volume for a disk check, so it is read-only. Check it in Windows, then shut Windows down."
+msgstr "Windows ha segnato questo volume NTFS per un controllo del disco, quindi è di sola lettura. Controllarlo in Windows, poi arrestare Windows."
+
+#: apps/files/app.c
+msgid "This NTFS volume uses features CiukiOS cannot write, so it is read-only."
+msgstr "Questo volume NTFS usa funzionalità che CiukiOS non sa scrivere, quindi è di sola lettura."
+
+#: apps/files/app.c
+msgid "This disk cannot confirm that data reached it, so its NTFS volume is read-only."
+msgstr "Questo disco non può confermare che i dati siano stati scritti, quindi il suo volume NTFS è di sola lettura."
+
+#: apps/files/app.c
+msgid "This disk is write-protected, so its NTFS volume is read-only."
+msgstr "Questo disco è protetto da scrittura, quindi il suo volume NTFS è di sola lettura."
+
+#: apps/files/app.c
+msgid "This NTFS volume could not be opened for writing, so it is read-only."
+msgstr "Impossibile aprire questo volume NTFS in scrittura, quindi è di sola lettura."
+
+#: apps/files/app.c
+msgid "NTFS could not be opened safely. Check this disk in Windows."
+msgstr "Impossibile aprire NTFS in modo sicuro. Controllare questo disco in Windows."
+
 #: apps/files/app.c apps/files/transfer_ui.h
 #, c-format
 msgid "%llu bytes"
@@ -416,7 +448,7 @@ msgstr "%llu byte"
 msgid "&Retry"
 msgstr "&Riprova"
 
-#: apps/files/app.c apps/files/compress.inc apps/files/disk_ui.inc apps/files/explorer_bars.inc apps/files/folder_custom.inc apps/files/network_objects.inc apps/files/operations_ui.inc apps/files/search_ui.inc apps/files/shortcut_page.inc apps/files/transfer_ui.h
+#: apps/files/app.c apps/files/compress.inc apps/files/disk_ui.inc apps/files/explorer_bars.inc apps/files/folder_custom.inc apps/files/network_objects.inc apps/files/operations_ui.inc apps/files/search_ui.inc apps/files/shortcut_page.inc apps/files/transfer_ui.h apps/files/zip_ui.inc
 msgid "Cancel"
 msgstr "Annulla"
 
@@ -425,7 +457,7 @@ msgstr "Annulla"
 msgid "Please insert a disk into drive %c:"
 msgstr "Inserire un disco nell'unità %c:."
 
-#: apps/files/app.c apps/files/disk_ui.inc apps/files/operations.inc apps/files/operations_ui.inc
+#: apps/files/app.c apps/files/disk_ui.inc apps/files/operations.inc apps/files/operations_ui.inc apps/files/zip_stage.inc
 msgid "Files"
 msgstr "Files"
 
@@ -516,7 +548,7 @@ msgstr "Posizione originale"
 
 #: apps/files/app.c
 msgid "Date Deleted"
-msgstr "Data eliminazione"
+msgstr "Data di eliminazione"
 
 #: apps/files/app.c apps/files/folder_options.inc
 msgid "Type"
@@ -528,7 +560,7 @@ msgstr "Dimensione"
 
 #: apps/files/app.c apps/files/folder_options.inc
 msgid "Modified"
-msgstr "Data modifica"
+msgstr "Modificato"
 
 #: apps/files/app.c apps/files/folder_options.inc apps/files/people.c apps/files/sendto_ui.inc
 msgid "Name"
@@ -572,7 +604,7 @@ msgstr "Risorse di rete"
 
 #: apps/files/app.c apps/files/namespace.inc
 msgid "Entire Network"
-msgstr "Rete globale"
+msgstr "Intera rete"
 
 #: apps/files/app.c apps/files/search_ui.inc
 msgid "Find"
@@ -628,7 +660,7 @@ msgstr "Collegamento a cartella"
 
 #: apps/files/app.c
 msgid "3.5-Inch Floppy Disk"
-msgstr "Floppy da 3,5\""
+msgstr "Floppy da 3,5 pollici"
 
 #: apps/files/app.c
 msgid "CD-ROM Drive"
@@ -754,12 +786,12 @@ msgctxt "menu:files-file"
 msgid "&Eject disc %.32s%s%c:"
 msgstr "Espelli &disco %.32s%s%c:"
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/zip_edit.inc
 #, c-format
 msgid "Cannot rename %s:"
 msgstr "Impossibile rinominare %s:"
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/zip_edit.inc
 msgid "Error Renaming File or Folder"
 msgstr "Errore durante la ridenominazione del file o della cartella"
 
@@ -771,7 +803,7 @@ msgstr "Rinomina"
 msgid "You must type a filename."
 msgstr "È necessario digitare un nome di file."
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/zip_edit.inc
 msgid "Error Creating Folder"
 msgstr "Errore durante la creazione della cartella"
 
@@ -815,6 +847,16 @@ msgstr "P&referiti"
 #: apps/files/app.c
 msgid "Cannot open the favorite:"
 msgstr "Impossibile aprire il Preferito:"
+
+#: apps/files/app.c
+#, c-format
+msgid "Drive %c: %s\n"
+msgstr "Unità %c: %s\n"
+
+#: apps/files/app.c
+#, c-format
+msgid "Removable disk, partition %u: %s\n"
+msgstr "Disco rimovibile, partizione %u: %s\n"
 
 #: apps/files/app.c
 #, c-format
@@ -892,6 +934,26 @@ msgid "Cannot read the file:"
 msgstr "Impossibile leggere il file:"
 
 #: apps/files/app.c
+msgid "Mount disc image"
+msgstr "Monta immagine disco"
+
+#: apps/files/app.c
+msgid "The file is not a supported ISO 9660 disc image."
+msgstr "Il file non è un’immagine disco ISO 9660 supportata."
+
+#: apps/files/app.c
+msgid "The image or drive is in use. Close its files and try again."
+msgstr "L’immagine o l’unità è in uso. Chiudere i file aperti e riprovare."
+
+#: apps/files/app.c
+msgid "No drive letter or image slot is available."
+msgstr "Non è disponibile una lettera di unità o uno slot per immagini."
+
+#: apps/files/app.c
+msgid "Cannot mount the disc image:"
+msgstr "Impossibile montare l’immagine disco:"
+
+#: apps/files/app.c
 msgid "Cannot search this location:"
 msgstr "Impossibile eseguire la ricerca in questo percorso:"
 
@@ -908,10 +970,14 @@ msgid "Some NTFS volumes could not be opened"
 msgstr "Impossibile aprire alcuni volumi NTFS"
 
 #: apps/files/app.c
+msgid "Some NTFS volumes are read-only"
+msgstr "Alcuni volumi NTFS sono di sola lettura"
+
+#: apps/files/app.c
 msgid "Cannot start the application:"
 msgstr "Impossibile avviare l'applicazione:"
 
-#: apps/files/app.c apps/files/zip_ui.inc
+#: apps/files/app.c apps/files/operations_ui.inc apps/files/zip_ui.inc
 msgid "Compressed (zipped) Folders"
 msgstr "Cartelle compresse"
 
@@ -937,16 +1003,16 @@ msgstr "Impossibile avviare l'operazione sui file:"
 msgid "Cannot copy %s: The destination folder is a subfolder of the source folder."
 msgstr "Impossibile copiare %s: la cartella di destinazione è una sottocartella della cartella di origine."
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/zip_edit.inc
 #, c-format
 msgid "Cannot move %s: The destination folder is a subfolder of the source folder."
 msgstr "Impossibile spostare %s: la cartella di destinazione è una sottocartella della cartella di origine."
 
-#: apps/files/app.c apps/files/transfer_ui.h
+#: apps/files/app.c apps/files/transfer_ui.h apps/files/zip_edit.inc
 msgid "Error Copying File or Folder"
 msgstr "Errore durante la copia del file o della cartella"
 
-#: apps/files/app.c apps/files/transfer_ui.h
+#: apps/files/app.c apps/files/transfer_ui.h apps/files/zip_edit.inc
 msgid "Error Moving File or Folder"
 msgstr "Errore durante lo spostamento del file o della cartella"
 
@@ -985,7 +1051,7 @@ msgstr "Sconosciuto"
 #: apps/files/app.c
 #, c-format
 msgid "Owner ID:\t%u\nPermissions:\t%03o\n\nAccess is enforced by CiukiOS account and filesystem policy."
-msgstr "ID proprietario:\t%u\nPermessi:\t%03o\n\nL’accesso è regolato dai criteri degli account e del file system di CiukiOS."
+msgstr "ID proprietario:\t%u\nAutorizzazioni:\t%03o\n\nL’accesso è regolato dai criteri degli account e del file system di CiukiOS."
 
 #: apps/files/app.c apps/files/dos_page.inc
 msgid "MS-DOS program"
@@ -1010,12 +1076,12 @@ msgid "File and Printer Sharing for Microsoft Networks\n\nChoose Sharing... to s
 msgstr "Condivisione di file e stampanti per reti Microsoft\n\nScegliere Condivisione... per condividere questa unità o cartella,\nimpostarne il nome di condivisione, il commento, il tipo di accesso\ne le password, oppure per interrompere la condivisione.\n\nUn nome di condivisione che termina con $ non compare negli elenchi."
 
 #: apps/files/app.c
-msgid "Error-checking\nCheck Now checks this drive for errors with ScanDisk.\n\nBackup\n\n\nDefragmentation\nUse Defragment Now below."
-msgstr "Controllo errori\nControlla ora cerca errori in questa unità con ScanDisk.\n\nBackup\n\n\nDeframmentazione\nUsare Deframmenta ora qui sotto."
+msgid "Error-checking\nCheck Now checks this drive for errors with ScanDisk.\n\n\nBackup\nBackup Now copies the files of this drive with Backup.\n\n\nDefragmentation\nDefragment Now rearranges the files of this drive so they open faster."
+msgstr "Controllo errori\nControlla ora cerca errori in questa unità con ScanDisk.\n\n\nBackup\nBackup ora copia i file di questa unità con Backup.\n\n\nDeframmentazione\nDeframmenta ora riordina i file di questa unità perché si aprano più rapidamente."
 
 #: apps/files/app.c
-msgid "Error-checking\nCheck Now checks this drive for errors with ScanDisk.\n\nBackup\nBackup Now: Backup is not installed.\n\nDefragmentation\nUse Defragment Now below."
-msgstr "Controllo errori\nControlla ora cerca errori in questa unità con ScanDisk.\n\nBackup\nBackup ora: Backup non è installato.\n\nDeframmentazione\nUsare Deframmenta ora qui sotto."
+msgid "Error-checking\nCheck Now checks this drive for errors with ScanDisk.\n\n\nBackup\nBackup is not installed.\n\n\nDefragmentation\nDefragment Now rearranges the files of this drive so they open faster."
+msgstr "Controllo errori\nControlla ora cerca errori in questa unità con ScanDisk.\n\n\nBackup\nBackup non è installato.\n\n\nDeframmentazione\nDeframmenta ora riordina i file di questa unità perché si aprano più rapidamente."
 
 #: apps/files/app.c
 #, c-format
@@ -1041,7 +1107,7 @@ msgstr "Percorso:"
 
 #: apps/files/app.c
 msgid "Size:"
-msgstr "Dimensioni:"
+msgstr "Dimensione:"
 
 #: apps/files/app.c
 msgid "Size on disk:"
@@ -1049,7 +1115,7 @@ msgstr "Spazio su disco:"
 
 #: apps/files/app.c
 msgid "Contains:"
-msgstr "Contiene:"
+msgstr "Contenuto:"
 
 #: apps/files/app.c
 msgid "MS-DOS name:"
@@ -1057,15 +1123,15 @@ msgstr "Nome MS-DOS:"
 
 #: apps/files/app.c
 msgid "Created:"
-msgstr "Creato:"
+msgstr "Data creazione:"
 
 #: apps/files/app.c
 msgid "Modified:"
-msgstr "Modificato:"
+msgstr "Ultima modifica:"
 
 #: apps/files/app.c
 msgid "Accessed:"
-msgstr "Accesso:"
+msgstr "Ultimo accesso:"
 
 #: apps/files/app.c
 msgid "Local Disk"
@@ -1124,8 +1190,8 @@ msgstr "Proprietà di %.70s"
 
 #: apps/files/app.c
 #, c-format
-msgid "%.120s\nType:\t%s\nLocation:\t%.130s\nSize:\t%s (%llu bytes)\nSize on disk:\t%s\nContains:\t%llu Files, %llu Folders\nMS-DOS name:\t%s\nCreated:\t%s\nModified:\t%s\nAccessed:\t%s"
-msgstr "%.120s\nTipo:\t%s\nPercorso:\t%.130s\nDimensione:\t%s (%llu byte)\nSu disco:\t%s\nContiene:\t%llu file, %llu cartelle\nNome MS-DOS:\t%s\nData creazione:\t%s\nData modifica:\t%s\nUltimo accesso:\t%s"
+msgid "%.120s\nType:\t%s\nLocation:\t%.130s\nSize:\t%s (%s bytes)\nSize on disk:\t%s\nContains:\t%llu Files, %llu Folders\nMS-DOS name:\t%s\nCreated:\t%s\nModified:\t%s\nAccessed:\t%s"
+msgstr "%.120s\nTipo:\t%s\nPercorso:\t%.130s\nDimensione:\t%s (%s byte)\nSu disco:\t%s\nContenuto:\t%llu file, %llu cartelle\nNome MS-DOS:\t%s\nData creazione:\t%s\nUltima modifica:\t%s\nUltimo accesso:\t%s"
 
 #: apps/files/app.c
 msgid "Multiple items"
@@ -1133,8 +1199,8 @@ msgstr "Elementi multipli"
 
 #: apps/files/app.c
 #, c-format
-msgid "\nAllocated bytes:\t%llu bytes"
-msgstr "\nByte allocati:\t%llu byte"
+msgid "\nAllocated bytes:\t%s bytes"
+msgstr "\nByte allocati:\t%s byte"
 
 #: apps/files/app.c
 #, c-format
@@ -1143,8 +1209,22 @@ msgstr "\nApri con:\t%s"
 
 #: apps/files/app.c
 #, c-format
-msgid "%s (%llu bytes)"
-msgstr "%s (%llu byte)"
+msgid "\nTarget:\t%s"
+msgstr "\nDestinazione:\t%s"
+
+#: apps/files/app.c
+msgid "Target:"
+msgstr "Destinazione:"
+
+#: apps/files/app.c
+#, c-format
+msgid "Reparse point %08X"
+msgstr "Punto di reparse %08X"
+
+#: apps/files/app.c
+#, c-format
+msgid "%s (%s bytes)"
+msgstr "%s (%s byte)"
 
 #: apps/files/app.c
 #, c-format
@@ -1177,7 +1257,7 @@ msgstr "Condivisione"
 
 #: apps/files/app.c
 msgid "Permissions"
-msgstr "Permessi"
+msgstr "Autorizzazioni"
 
 #: apps/files/app.c
 msgctxt "dialog:files-prop-sharing"
@@ -1268,8 +1348,8 @@ msgstr "Errore durante la lettura del file o della cartella"
 
 #: apps/files/app.c
 #, c-format
-msgid "Cancelled; %u item(s) completed"
-msgid_plural "Cancelled; %u item(s) completed"
+msgid "Canceled; %u item(s) completed"
+msgid_plural "Canceled; %u item(s) completed"
 msgstr[0] "Annullato; completato %u elemento"
 msgstr[1] "Annullato; completati %u elementi"
 
@@ -1351,18 +1431,18 @@ msgstr ", alcuni ignorati"
 msgid " (dates not kept)"
 msgstr " (date non mantenute)"
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/zip_stage.inc
 msgid "Clipboard"
 msgstr "Appunti"
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/zip_stage.inc
 msgid "The file clipboard could not be read."
 msgstr "Impossibile leggere gli Appunti dei file."
 
 #: apps/files/app.c
 #, c-format
 msgid "%.200s\n---\nType:\t%s\nOriginal location:\t%.200s\nDeleted:\t%s\nSize:\t%s (%s bytes)\nModified:\t%s"
-msgstr "%.200s\n---\nTipo:\t%s\nPosizione originale:\t%.200s\nEliminato:\t%s\nDimensione:\t%s (%s byte)\nData modifica:\t%s"
+msgstr "%.200s\n---\nTipo:\t%s\nPosizione originale:\t%.200s\nEliminato:\t%s\nDimensione:\t%s (%s byte)\nUltima modifica:\t%s"
 
 #: apps/files/app.c
 #, c-format
@@ -1423,7 +1503,7 @@ msgstr "&Non spostare i file nel Cestino. Rimuovi i file subito dopo l'eliminazi
 msgid "Display &delete confirmation dialog"
 msgstr "Visualizza finestra di conferma &eliminazione"
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/zip_edit.inc
 msgid "Cannot create the folder:"
 msgstr "Impossibile creare la cartella:"
 
@@ -1431,7 +1511,7 @@ msgstr "Impossibile creare la cartella:"
 msgid "Cannot create the file:"
 msgstr "Impossibile creare il file:"
 
-#: apps/files/app.c apps/files/explorer_bars.inc
+#: apps/files/app.c apps/files/explorer_bars.inc apps/files/zip_edit.inc
 msgid "New Folder"
 msgstr "Nuova cartella"
 
@@ -1443,7 +1523,7 @@ msgstr "Nuovo documento di testo"
 msgid "New"
 msgstr "Nuovo"
 
-#: apps/files/app.c apps/files/operations_ui.inc
+#: apps/files/app.c apps/files/operations_ui.inc apps/files/zip_stage.inc
 msgid "Cannot complete the file operation:"
 msgstr "Impossibile completare l'operazione sui file:"
 
@@ -1480,6 +1560,26 @@ msgstr "&Apri"
 #: apps/files/app.c apps/files/zip_ui.inc
 msgid "Extract All..."
 msgstr "Estrai tutto..."
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "Cu&t"
+msgstr "&Taglia"
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "&Copy"
+msgstr "&Copia"
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "&Delete"
+msgstr "&Elimina"
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "Rena&me"
+msgstr "Rino&mina"
 
 #: apps/files/app.c
 msgctxt "files popup item"
@@ -1525,6 +1625,11 @@ msgstr "&Unisci"
 msgctxt "files popup item"
 msgid "&Open"
 msgstr "&Apri"
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "Mount"
+msgstr "Monta"
 
 #: apps/files/app.c
 msgid "Install SoundFont"
@@ -1609,7 +1714,7 @@ msgstr "Apri c&on..."
 #: apps/files/app.c
 msgctxt "files popup item"
 msgid "&Quick View"
-msgstr "Visuali&zzazione rapida"
+msgstr "A&nteprima"
 
 #: apps/files/app.c
 msgctxt "files popup item"
@@ -1620,16 +1725,6 @@ msgstr "Riproduci in M&usic Player"
 msgctxt "files popup item"
 msgid "Bac&kup / Restore..."
 msgstr "Bac&kup / Ripristino..."
-
-#: apps/files/app.c
-msgctxt "files popup item"
-msgid "Cu&t"
-msgstr "&Taglia"
-
-#: apps/files/app.c
-msgctxt "files popup item"
-msgid "&Copy"
-msgstr "&Copia"
 
 #: apps/files/app.c
 msgctxt "files popup item"
@@ -1655,16 +1750,6 @@ msgstr "Sposta in cartella..."
 msgctxt "files popup item"
 msgid "&Paste"
 msgstr "I&ncolla"
-
-#: apps/files/app.c
-msgctxt "files popup item"
-msgid "&Delete"
-msgstr "&Elimina"
-
-#: apps/files/app.c
-msgctxt "files popup item"
-msgid "Rena&me"
-msgstr "Rino&mina"
 
 #: apps/files/app.c
 msgctxt "menu:files-popup-bin"
@@ -1831,10 +1916,10 @@ msgstr "Guida di Files"
 
 #: apps/files/app.c
 msgid "Enter\tOpen the selection\nBackspace\tUp one level\nAlt+Left/Right\tBack and Forward\nAlt+D, F4, Ctrl+G\tAddress bar\nF6\tNext pane\nNum +, -, *\tExpand, collapse, expand all\nF2\tRename\nF5\tRefresh\nDel\tMove to the Recycle Bin\nShift+Del\tDelete permanently\nAlt+Enter\tProperties\nCtrl+C/X/V\tCopy, Cut, Paste\nCtrl+Z\tUndo (the last 10 operations)\nCtrl+A\tSelect all\n---\nType the first letters of a name to select it.\nCopies keep the modification date and the attributes."
-msgstr "Invio\tApre la selezione\nCanc. indietro\tLivello superiore\nAlt+Sinistra/Destra\tIndietro e Avanti\nAlt+D, F4, Ctrl+G\tBarra degli indirizzi\nF6\tRiquadro successivo\nNum +, -, *\tEspandi, comprimi, espandi tutto\nF2\tRinomina\nF5\tAggiorna\nCanc\tSposta nel Cestino\nMaiusc+Canc\tElimina definitivamente\nAlt+Invio\tProprietà\nCtrl+C/X/V\tCopia, Taglia, Incolla\nCtrl+Z\tAnnulla (le ultime 10 operazioni)\nCtrl+A\tSeleziona tutto\n---\nDigitare le prime lettere di un nome per selezionarlo.\nLe copie conservano la data di modifica e gli attributi."
+msgstr "Invio\tApre la selezione\nCanc. indietro\tCartella superiore\nAlt+Sinistra/Destra\tIndietro e Avanti\nAlt+D, F4, Ctrl+G\tBarra degli indirizzi\nF6\tRiquadro successivo\nNum +, -, *\tEspandi, comprimi, espandi tutto\nF2\tRinomina\nF5\tAggiorna\nCanc\tSposta nel Cestino\nMaiusc+Canc\tElimina definitivamente\nAlt+Invio\tProprietà\nCtrl+C/X/V\tCopia, Taglia, Incolla\nCtrl+Z\tAnnulla (le ultime 10 operazioni)\nCtrl+A\tSeleziona tutto\n---\nDigitare le prime lettere di un nome per selezionarlo.\nLe copie conservano la data di modifica e gli attributi."
 
 #: apps/files/app.c
-msgid "Browses disks and folders.\nlibdeskui and Files: MIT licence."
+msgid "Browses disks and folders.\nlibdeskui and Files: MIT license."
 msgstr "Esplora unità e cartelle.\nlibdeskui e Files: licenza MIT."
 
 #: apps/files/app.c
@@ -1842,10 +1927,10 @@ msgid "About Files"
 msgstr "Informazioni su Files"
 
 #: apps/files/app.c
-msgid "CiukiOS Files\nClassic computing, one woof at a time.\n---\nDedicated to Ciuki.\nTango 0.8.90 icons: Public Domain.\nCiuki portrait: separate project asset.\nlibdeskui and Files: MIT licence."
+msgid "CiukiOS Files\nClassic computing, one woof at a time.\n---\nDedicated to Ciuki.\nTango 0.8.90 icons: Public Domain.\nCiuki portrait: separate project asset.\nlibdeskui and Files: MIT license."
 msgstr "CiukiOS Files\nClassic computing, one woof at a time.\n---\nDedicato a Ciuki.\nIcone Tango 0.8.90: pubblico dominio.\nRitratto di Ciuki: risorsa separata del progetto.\nlibdeskui e Files: licenza MIT."
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/zip_stage.inc
 msgid "The selected files could not be copied to the clipboard."
 msgstr "Impossibile copiare i file selezionati negli Appunti."
 
@@ -1871,15 +1956,15 @@ msgstr "Il disco è stato espulso."
 
 #: apps/files/app.c
 msgid "It is safe to unplug the USB device."
-msgstr "È possibile scollegare il dispositivo USB."
+msgstr "È possibile scollegare la periferica USB."
 
 #: apps/files/app.c apps/files/files.c
 msgid "Find People"
-msgstr "Trova persone"
+msgstr "Trova contatti"
 
 #: apps/files/app.c
 msgid "Cannot open Find People:"
-msgstr "Impossibile aprire Trova persone:"
+msgstr "Impossibile aprire Trova contatti:"
 
 #: apps/files/app.c apps/files/folder_options.inc
 msgid "Folder Options"
@@ -1895,7 +1980,7 @@ msgstr "Impossibile aggiornare la cartella:"
 
 #: apps/files/app.c
 msgid "Cannot start Quick View:"
-msgstr "Impossibile avviare Visualizzazione rapida:"
+msgstr "Impossibile avviare Anteprima:"
 
 #: apps/files/app.c
 msgid "Cannot start Music Player:"
@@ -1933,13 +2018,28 @@ msgstr "Annullare l'operazione?"
 msgid "Cancel the current operation and close Files?"
 msgstr "Annullare l'operazione corrente e chiudere Files?"
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/zip_stage.inc
 msgid "Cannot start dragging the selection:"
 msgstr "Impossibile avviare il trascinamento della selezione:"
 
 #: apps/files/app.c
 msgid "Cannot read the dragged items:"
 msgstr "Impossibile leggere gli elementi trascinati:"
+
+#: apps/files/app.c
+msgctxt "menu:files-file"
+msgid "E&xtract All..."
+msgstr "Es&trai tutto..."
+
+#: apps/files/app.c
+msgctxt "menu:files-file"
+msgid "Add a &Password..."
+msgstr "A&ggiungi password..."
+
+#: apps/files/app.c
+msgctxt "menu:files-file"
+msgid "Remo&ve Password..."
+msgstr "Rim&uovi password..."
 
 #: apps/files/app.c
 msgctxt "menu:files-bar"
@@ -2016,7 +2116,7 @@ msgid "Cannot read the file clipboard:"
 msgstr "Impossibile leggere gli Appunti dei file:"
 
 #: apps/files/compress.inc
-msgid "Cancelling..."
+msgid "Canceling..."
 msgstr "Annullamento in corso..."
 
 #: apps/files/compress.inc
@@ -2270,7 +2370,7 @@ msgid "Enter absolute file or folder paths."
 msgstr "Digitare percorsi assoluti di file o cartelle."
 
 #: apps/files/disk_ui.inc
-msgid "Differential needs the full backup's catalogue."
+msgid "Differential needs the full backup's catalog."
 msgstr "Il backup differenziale richiede il catalogo del backup completo."
 
 #: apps/files/disk_ui.inc
@@ -2413,7 +2513,7 @@ msgid "Restore files using the selected overwrite policy?\nExisting files may be
 msgstr "Ripristinare i file con il criterio di sovrascrittura selezionato?\nI file esistenti potrebbero essere sostituiti. Una cartella di ripristino vuota indica i percorsi originali."
 
 #: apps/files/disk_ui.inc
-msgid "Verify the complete backup catalogue and every file checksum?"
+msgid "Verify the complete backup catalog and every file checksum?"
 msgstr "Verificare l'intero catalogo del backup e il checksum di ogni file?"
 
 #: apps/files/disk_ui.inc
@@ -2490,7 +2590,7 @@ msgid "%s\n%llu of %llu sectors%s"
 msgstr "%s\n%llu di %llu settori%s"
 
 #: apps/files/disk_ui.inc
-msgid "\nCancelling..."
+msgid "\nCanceling..."
 msgstr "\nAnnullamento in corso..."
 
 #: apps/files/disk_ui.inc
@@ -2499,13 +2599,13 @@ msgstr "\nCompletamento della pubblicazione del file system..."
 
 #: apps/files/disk_ui.inc
 #, c-format
-msgid "Files: %u    Folders: %u    Skipped: %u\nProcessed: %llu bytes"
-msgstr "File: %u    Cartelle: %u    Ignorati: %u\nElaborati: %llu byte"
+msgid "Files: %u    Folders: %u    Skipped: %u\nProcessed: %s bytes"
+msgstr "File: %u    Cartelle: %u    Ignorati: %u\nElaborati: %s byte"
 
 #: apps/files/disk_ui.inc
 #, c-format
-msgid "Deleted %u file(s), %llu bytes.\nSkipped: %u    Errors: %u"
-msgstr "Eliminati %u file, %llu byte.\nIgnorati: %u    Errori: %u"
+msgid "Deleted %u file(s), %s.\nSkipped: %u    Errors: %u"
+msgstr "Eliminati %u file, %s.\nIgnorati: %u    Errori: %u"
 
 #: apps/files/disk_ui.inc
 msgid "The operation could not be completed:"
@@ -2513,11 +2613,11 @@ msgstr "Impossibile completare l'operazione:"
 
 #: apps/files/disk_ui.inc
 #, c-format
-msgid "%s\nFiles: %u    Folders: %u    Skipped: %u\nProcessed: %llu bytes"
-msgstr "%s\nFile: %u    Cartelle: %u    Ignorati: %u\nElaborati: %llu byte"
+msgid "%s\nFiles: %u    Folders: %u    Skipped: %u\nProcessed: %s bytes"
+msgstr "%s\nFile: %u    Cartelle: %u    Ignorati: %u\nElaborati: %s byte"
 
 #: apps/files/disk_ui.inc
-msgid "Backup job cancelled."
+msgid "Backup job canceled."
 msgstr "Processo di backup annullato."
 
 #: apps/files/disk_ui.inc
@@ -2552,11 +2652,11 @@ msgstr "\nPrimo errore: %s"
 
 #: apps/files/disk_ui.inc
 #, c-format
-msgid "%s\nDeleted: %u file(s), %llu bytes\nSkipped: %u    Errors: %u%s"
-msgstr "%s\nEliminati: %u file, %llu byte\nIgnorati: %u    Errori: %u%s"
+msgid "%s\nDeleted: %u file(s), %s\nSkipped: %u    Errors: %u%s"
+msgstr "%s\nEliminati: %u file, %s\nIgnorati: %u    Errori: %u%s"
 
 #: apps/files/disk_ui.inc
-msgid "Disk Cleanup cancelled."
+msgid "Disk Cleanup canceled."
 msgstr "Pulitura disco annullata."
 
 #: apps/files/disk_ui.inc
@@ -2565,13 +2665,13 @@ msgstr "Pulitura disco completata."
 
 #: apps/files/disk_ui.inc
 #, c-format
-msgid "Format cancelled.\nCheck drive %c: before using it."
+msgid "Format canceled.\nCheck drive %c: before using it."
 msgstr "Formattazione annullata.\nControllare l'unità %c: prima di usarla."
 
 #: apps/files/disk_ui.inc
 #, c-format
-msgid "%s\nDrive %c:    exFAT\nCapacity: %llu bytes\nAllocation unit: %u bytes\nLabel: %s"
-msgstr "%s\nUnità %c:    exFAT\nCapacità: %llu byte\nUnità di allocazione: %u byte\nEtichetta: %s"
+msgid "%s\nDrive %c:    exFAT\nCapacity: %s bytes\nAllocation unit: %s bytes\nLabel: %s"
+msgstr "%s\nUnità %c:    exFAT\nCapacità: %s byte\nUnità di allocazione: %s byte\nEtichetta: %s"
 
 #: apps/files/disk_ui.inc
 msgid "Format complete."
@@ -2579,8 +2679,8 @@ msgstr "Formattazione completata."
 
 #: apps/files/disk_ui.inc
 #, c-format
-msgid "%s\nDrive %c:    FAT%u\nCapacity: %llu bytes\nAllocation unit: %u bytes\nLabel: %.11s%s"
-msgstr "%s\nUnità %c:    FAT%u\nCapacità: %llu byte\nUnità di allocazione: %u byte\nEtichetta: %.11s%s"
+msgid "%s\nDrive %c:    FAT%u\nCapacity: %s bytes\nAllocation unit: %s bytes\nLabel: %.11s%s"
+msgstr "%s\nUnità %c:    FAT%u\nCapacità: %s byte\nUnità di allocazione: %s byte\nEtichetta: %.11s%s"
 
 #: apps/files/disk_ui.inc
 msgid "System files copied and boot sector verified."
@@ -2777,7 +2877,7 @@ msgstr "Per creare una nuova cartella, fare clic su Crea cartella. Per rinominar
 #: apps/files/explorer_bars.inc
 msgctxt "dialog:files-organize"
 msgid "&Up One Level"
-msgstr "&Livello superiore"
+msgstr "Cartella s&uperiore"
 
 #: apps/files/explorer_bars.inc
 msgctxt "dialog:files-organize"
@@ -2828,16 +2928,16 @@ msgid "Cannot delete the item."
 msgstr "Impossibile eliminare l'elemento."
 
 #: apps/files/files.c
-msgid "ZIP extraction failed"
-msgstr "Estrazione ZIP non riuscita"
-
-#: apps/files/files.c
 #, c-format
 msgid "Files - %.*s"
 msgstr "Files - %.*s"
 
+#: apps/files/files.c
+msgid "ZIP extraction failed"
+msgstr "Estrazione ZIP non riuscita"
+
 #: apps/files/folder_custom.inc
-msgid "Type the text colour as 0x00BBGGRR, or leave it empty."
+msgid "Type the text color as 0x00BBGGRR, or leave it empty."
 msgstr "Digitare il colore del testo come 0x00BBGGRR o lasciarlo vuoto."
 
 #: apps/files/folder_custom.inc
@@ -2874,7 +2974,7 @@ msgid "Bro&wse..."
 msgstr "S&foglia..."
 
 #: apps/files/folder_custom.inc
-msgid "Icon caption &colour (0x00BBGGRR, empty for the default):"
+msgid "Icon caption &color (0x00BBGGRR, empty for the default):"
 msgstr "&Colore delle etichette (0x00BBGGRR, vuoto per il predefinito):"
 
 #: apps/files/folder_custom.inc
@@ -3105,7 +3205,7 @@ msgid "Conversion will run at the next start.\n"
 msgstr "La conversione verrà eseguita al prossimo avvio.\n"
 
 #: apps/files/maintenance_ui.inc
-msgid "Compatibility checks (catalogue 1):\n"
+msgid "Compatibility checks (catalog 1):\n"
 msgstr "Controlli di compatibilità (catalogo 1):\n"
 
 #: apps/files/maintenance_ui.inc
@@ -3265,6 +3365,10 @@ msgid "ZIP Archive"
 msgstr "Archivio ZIP"
 
 #: apps/files/model.c
+msgid "CiukiOS Update Package"
+msgstr "Pacchetto di aggiornamento di CiukiOS"
+
+#: apps/files/model.c
 msgid "Device"
 msgstr "Periferica"
 
@@ -3407,7 +3511,7 @@ msgstr "&Nome utente:"
 msgid "&Domain:"
 msgstr "&Dominio:"
 
-#: apps/files/network_objects.inc
+#: apps/files/network_objects.inc apps/files/zip_ui.inc
 msgid "&Password:"
 msgstr "&Password:"
 
@@ -3666,11 +3770,15 @@ msgstr "Impossibile avviare la richiesta di rete: %s"
 
 #: apps/files/network_ui.inc
 msgid "Enter Network Password"
-msgstr "Immissione password di rete"
+msgstr "Password di rete"
 
 #: apps/files/network_ui.inc
 msgid "Reconnect Network Drive"
 msgstr "Riconnetti unità di rete"
+
+#: apps/files/network_ui.inc
+msgid "Type the share or account password. Select Save to use it next time."
+msgstr "Digitare la password della condivisione o dell’account. Selezionare Salva per riutilizzarla."
 
 #: apps/files/network_ui.inc
 msgid "Password"
@@ -3958,7 +4066,7 @@ msgstr "Desktop (crea collegamento)"
 
 #: apps/files/operations_ui.inc
 msgid "Floppy (A:)"
-msgstr "Floppy da 3,5\" (A:)"
+msgstr "Floppy da 3,5 pollici (A:)"
 
 #: apps/files/operations_ui.inc apps/files/sendto_ui.inc
 msgid "Mail Recipient"
@@ -3966,7 +4074,11 @@ msgstr "Destinatario di posta"
 
 #: apps/files/operations_ui.inc apps/files/sendto_ui.inc
 msgid "Briefcase"
-msgstr "Valigetta"
+msgstr "Sincronia file"
+
+#: apps/files/operations_ui.inc
+msgid "Compressed (zipped) Folder"
+msgstr "Cartella compressa"
 
 #: apps/files/operations_ui.inc
 msgid "No additional document templates are registered."
@@ -3992,27 +4104,27 @@ msgctxt "menu:files-new"
 msgid "New &Bitmap Image"
 msgstr "Nuova immagine &bitmap"
 
-#: apps/files/operations_ui.inc
+#: apps/files/operations_ui.inc apps/files/zip_stage.inc
 msgid "Cannot open the file operation:"
 msgstr "Impossibile aprire l'operazione sui file:"
 
 #: apps/files/operations_ui.inc
 msgid "Cannot open the Briefcase:"
-msgstr "Impossibile aprire la Valigetta:"
+msgstr "Impossibile aprire la Sincronia file:"
 
 #: apps/files/operations_ui.inc
 msgid "New Bitmap Image"
 msgstr "Nuova immagine bitmap"
 
-#: apps/files/operations_ui.inc
+#: apps/files/operations_ui.inc apps/files/zip_stage.inc
 msgid "Copy To Folder"
 msgstr "Copia in cartella"
 
-#: apps/files/operations_ui.inc
+#: apps/files/operations_ui.inc apps/files/zip_stage.inc
 msgid "Move To Folder"
 msgstr "Sposta in cartella"
 
-#: apps/files/operations_ui.inc
+#: apps/files/operations_ui.inc apps/files/zip_stage.inc
 msgid "Select a destination folder:"
 msgstr "Selezionare una cartella di destinazione:"
 
@@ -4049,7 +4161,7 @@ msgstr "Per la Rubrica è necessario un profilo utente connesso."
 
 #: apps/files/people.c
 msgid "Contact is too long (name 95, e-mail 159, phone 63 bytes)."
-msgstr "Il contatto è troppo lungo (nome 95, e-mail 159, telefono 63 byte)."
+msgstr "Il contatto è troppo lungo (nome 95, posta elettronica 159, telefono 63 byte)."
 
 #: apps/files/people.c
 msgid "Contact changed in another window. Click Find Now and select it again."
@@ -4069,7 +4181,7 @@ msgstr "Impossibile salvare il contatto. I contatti memorizzati sono stati conse
 
 #: apps/files/people.c
 msgid "Find people in your local address book by name:"
-msgstr "Cercare le persone nella Rubrica locale per nome:"
+msgstr "Cercare i contatti nella Rubrica locale per nome:"
 
 #: apps/files/people.c
 msgid "Find Now"
@@ -4109,7 +4221,7 @@ msgstr "Nome file originale"
 msgid "\nLanguage:\t0x%04X"
 msgstr "\nLingua:\t0x%04X"
 
-#: apps/files/recycle.inc
+#: apps/files/recycle.inc apps/files/zip_edit.inc
 msgid "Confirm Multiple File Delete"
 msgstr "Conferma eliminazione di più file"
 
@@ -4127,7 +4239,7 @@ msgstr "Spostare questi %u elementi nel Cestino?"
 msgid "Are you sure you want to delete these %u items?"
 msgstr "Eliminare questi %u elementi?"
 
-#: apps/files/recycle.inc
+#: apps/files/recycle.inc apps/files/zip_edit.inc
 msgid "Confirm Folder Delete"
 msgstr "Conferma eliminazione cartella"
 
@@ -4141,7 +4253,7 @@ msgstr "Rimuovere la cartella '%.120s' e spostare tutto il suo contenuto nel Ces
 msgid "Are you sure you want to remove the folder '%.120s' and all its contents?"
 msgstr "Rimuovere la cartella '%.120s' e tutto il suo contenuto?"
 
-#: apps/files/recycle.inc
+#: apps/files/recycle.inc apps/files/zip_edit.inc
 msgid "Confirm File Delete"
 msgstr "Conferma eliminazione file"
 
@@ -4339,7 +4451,7 @@ msgstr "Aggiornato"
 
 #: apps/files/sendto.inc
 msgid "Update Briefcase copy"
-msgstr "Aggiorna copia nella Valigetta"
+msgstr "Aggiorna copia nella Sincronia file"
 
 #: apps/files/sendto.inc
 msgid "Update original"
@@ -4355,7 +4467,7 @@ msgstr "Originale non disponibile (orfano)"
 
 #: apps/files/sendto.inc
 msgid "Briefcase copy missing"
-msgstr "Copia nella Valigetta mancante"
+msgstr "Copia nella Sincronia file mancante"
 
 #: apps/files/sendto.inc
 msgid "Both copies missing"
@@ -4376,15 +4488,15 @@ msgstr "Il client di posta predefinito non dispone né di un comando nativo per 
 #: apps/files/sendto_ui.inc
 #, c-format
 msgid "%s. Updates copy changed files in either direction. When both changed, choose the original or Briefcase copy."
-msgstr "%s. Gli aggiornamenti copiano i file modificati in entrambe le direzioni. Se sono cambiati entrambi, scegliere la copia originale o quella della Valigetta."
+msgstr "%s. Gli aggiornamenti copiano i file modificati in entrambe le direzioni. Se sono cambiati entrambi, scegliere la copia originale o quella della Sincronia file."
 
 #: apps/files/sendto_ui.inc
 msgid "This Briefcase has no related files. Use Send To > Briefcase to add files or folders."
-msgstr "Questa Valigetta non contiene file correlati. Usare Invia a > Valigetta per aggiungere file o cartelle."
+msgstr "Questa Sincronia file non contiene file correlati. Usare Invia a > Sincronia file per aggiungere file o cartelle."
 
 #: apps/files/sendto_ui.inc
 msgid "Choose an absolute Briefcase folder."
-msgstr "Scegliere una cartella assoluta per la Valigetta."
+msgstr "Scegliere una cartella assoluta per la Sincronia file."
 
 #: apps/files/sendto_ui.inc
 msgid "&Update"
@@ -4400,7 +4512,7 @@ msgstr "Usa &originale"
 
 #: apps/files/sendto_ui.inc
 msgid "Use &Briefcase"
-msgstr "Usa &Valigetta"
+msgstr "Usa Si&ncronia file"
 
 #: apps/files/sendto_ui.inc
 msgid "&Split"
@@ -4412,15 +4524,15 @@ msgstr "&Trova originale"
 
 #: apps/files/sendto_ui.inc
 msgid "O&pen Briefcase"
-msgstr "A&pri Valigetta"
+msgstr "A&pri Sincronia file"
 
 #: apps/files/sendto_ui.inc
 msgid "Briefcase - Update Status"
-msgstr "Valigetta - Stato aggiornamento"
+msgstr "Sincronia file - Stato aggiornamento"
 
 #: apps/files/sendto_ui.inc
 msgid "Briefcase &folder:"
-msgstr "&Cartella Valigetta:"
+msgstr "&Cartella Sincronia file:"
 
 #: apps/files/sendto_ui.inc
 msgid "Update status"
@@ -4615,23 +4727,46 @@ msgstr "Velocità: calcolo in corso...   Tempo rimanente: calcolo in corso..."
 
 #: apps/files/transfer_ui.h
 #, c-format
-msgid "Rate: %llu KB/s   Remaining: %llu s"
-msgstr "Velocità: %llu KB/s   Tempo rimanente: %llu s"
+msgid "Rate: %s/s   Remaining: %llu s"
+msgstr "Velocità: %s/s   Tempo rimanente: %llu s"
 
 #: apps/files/transfer_ui.h
 #, c-format
-msgid "Counting: %.65s\nFrom: %.65s\nTo: %.65s\nBytes: %llu of %llu (%u%%)\nFile: %llu of %llu bytes\nItems: %u of %u   Elapsed: %llu s\n%s"
-msgstr "Conteggio: %.65s\nDa: %.65s\nA: %.65s\nByte: %llu di %llu (%u%%)\nFile: %llu di %llu byte\nElementi: %u di %u   Tempo trascorso: %llu s\n%s"
+msgid "Counting: %.65s\nFrom: %.65s\nTo: %.65s\nProgress: %s of %s (%u%%)\nFile: %s of %s\nItems: %u of %u   Elapsed: %llu s\n%s"
+msgstr "Conteggio: %.65s\nDa: %.65s\nA: %.65s\nAvanzamento: %s di %s (%u%%)\nFile: %s di %s\nElementi: %u di %u   Tempo trascorso: %llu s\n%s"
 
 #: apps/files/transfer_ui.h
 #, c-format
-msgid "Copying: %.65s\nFrom: %.65s\nTo: %.65s\nBytes: %llu of %llu (%u%%)\nFile: %llu of %llu bytes\nItems: %u of %u   Elapsed: %llu s\n%s"
-msgstr "Copia: %.65s\nDa: %.65s\nA: %.65s\nByte: %llu di %llu (%u%%)\nFile: %llu di %llu byte\nElementi: %u di %u   Tempo trascorso: %llu s\n%s"
+msgid "Copying: %.65s\nFrom: %.65s\nTo: %.65s\nProgress: %s of %s (%u%%)\nFile: %s of %s\nItems: %u of %u   Elapsed: %llu s\n%s"
+msgstr "Copia: %.65s\nDa: %.65s\nA: %.65s\nAvanzamento: %s di %s (%u%%)\nFile: %s di %s\nElementi: %u di %u   Tempo trascorso: %llu s\n%s"
 
 #: apps/files/transfer_ui.h
 #, c-format
-msgid "Moving: %.65s\nFrom: %.65s\nTo: %.65s\nBytes: %llu of %llu (%u%%)\nFile: %llu of %llu bytes\nItems: %u of %u   Elapsed: %llu s\n%s"
-msgstr "Spostamento: %.65s\nDa: %.65s\nA: %.65s\nByte: %llu di %llu (%u%%)\nFile: %llu di %llu byte\nElementi: %u di %u   Tempo trascorso: %llu s\n%s"
+msgid "Moving: %.65s\nFrom: %.65s\nTo: %.65s\nProgress: %s of %s (%u%%)\nFile: %s of %s\nItems: %u of %u   Elapsed: %llu s\n%s"
+msgstr "Spostamento: %.65s\nDa: %.65s\nA: %.65s\nAvanzamento: %s di %s (%u%%)\nFile: %s di %s\nElementi: %u di %u   Tempo trascorso: %llu s\n%s"
+
+#: apps/files/transfer_ui.h apps/files/zip_stage.inc
+msgid "Extracting..."
+msgstr "Estrazione in corso..."
+
+#: apps/files/transfer_ui.h
+msgid "Time remaining: calculating..."
+msgstr "Tempo rimanente: calcolo in corso..."
+
+#: apps/files/transfer_ui.h
+#, c-format
+msgid "Time remaining: about %llu min %02llu s"
+msgstr "Tempo rimanente: circa %llu min %02llu s"
+
+#: apps/files/transfer_ui.h
+#, c-format
+msgid "Time remaining: about %llu s"
+msgstr "Tempo rimanente: circa %llu s"
+
+#: apps/files/transfer_ui.h
+#, c-format
+msgid "Extracting: %.65s\nFrom: %.65s\nTo: %.65s\nProgress: %s of %s (%u%%)\nFiles: %u of %u   Elapsed: %llu s\n%s"
+msgstr "Estrazione: %.65s\nDa: %.65s\nA: %.65s\nAvanzamento: %s di %s (%u%%)\nFile: %u di %u   Tempo trascorso: %llu s\n%s"
 
 #: apps/files/transfer_ui.h
 msgid "A file or folder with the name you specified already exists.\nSpecify a different name."
@@ -4713,7 +4848,7 @@ msgstr "Il file o la cartella è cambiato dopo la selezione.\nPremere F5 per agg
 msgid "The operation failed."
 msgstr "Operazione non riuscita."
 
-#: apps/files/transfer_ui.h
+#: apps/files/transfer_ui.h apps/files/zip_edit.inc
 msgid "Error Deleting File or Folder"
 msgstr "Errore durante l'eliminazione del file o della cartella"
 
@@ -4842,9 +4977,88 @@ msgstr "File compresso"
 msgid "Read-only ZIP folder. Use Extract All... before opening files."
 msgstr "Cartella ZIP in sola lettura. Usare Estrai tutto... prima di aprire i file."
 
+#: apps/files/zip_edit.inc
+msgid "Cannot rename the item: A file with the name you specified already exists. Specify a different file name."
+msgstr "Impossibile rinominare l'elemento: esiste già un file con il nome specificato. Specificare un nome di file diverso."
+
+#: apps/files/zip_edit.inc
+#, c-format
+msgid "Cannot delete %s:"
+msgstr "Impossibile eliminare %s:"
+
+#: apps/files/zip_edit.inc
+#, c-format
+msgid "Cannot copy %s: A file and a folder cannot have the same name in one folder."
+msgstr "Impossibile copiare %s: un file e una cartella non possono avere lo stesso nome nella stessa cartella."
+
+#: apps/files/zip_edit.inc
+#, c-format
+msgid "Cannot copy %s: The compressed folder cannot contain itself."
+msgstr "Impossibile copiare %s: la cartella compressa non può contenere se stessa."
+
+#: apps/files/zip_edit.inc
+msgid "Remove Password"
+msgstr "Rimuovi password"
+
+#: apps/files/zip_edit.inc
+msgid "The password is not correct. The files are still protected."
+msgstr "La password non è corretta. I file sono ancora protetti."
+
+#: apps/files/zip_edit.inc
+msgid "Add Password"
+msgstr "Aggiungi password"
+
+#: apps/files/zip_edit.inc
+msgid "Files of this compressed (zipped) folder are protected by a password already. Remove the password first."
+msgstr "I file di questa cartella compressa sono già protetti da una password. Rimuovere prima la password."
+
+#: apps/files/zip_edit.inc
+#, c-format
+msgid "Delete these %u items from this compressed (zipped) folder?\n\nThey are removed for good: items of a compressed folder do not go to the Recycle Bin."
+msgstr "Eliminare questi %u elementi dalla cartella compressa?\n\nVerranno eliminati definitivamente: gli elementi di una cartella compressa non vengono spostati nel Cestino."
+
+#: apps/files/zip_edit.inc
+#, c-format
+msgid "Delete the folder '%.120s' and everything in it from this compressed (zipped) folder?\n\nIt is removed for good: items of a compressed folder do not go to the Recycle Bin."
+msgstr "Eliminare la cartella '%.120s' e tutto il suo contenuto dalla cartella compressa?\n\nVerrà eliminata definitivamente: gli elementi di una cartella compressa non vengono spostati nel Cestino."
+
+#: apps/files/zip_edit.inc
+#, c-format
+msgid "Delete '%.120s' from this compressed (zipped) folder?\n\nIt is removed for good: items of a compressed folder do not go to the Recycle Bin."
+msgstr "Eliminare '%.120s' dalla cartella compressa?\n\nVerrà eliminato definitivamente: gli elementi di una cartella compressa non vengono spostati nel Cestino."
+
+#: apps/files/zip_edit.inc
+msgid "Type a password for the files of this compressed (zipped) folder, then type it again to confirm it.\nFiles added to the folder later are not protected."
+msgstr "Digitare una password per i file di questa cartella compressa, quindi digitarla di nuovo per confermarla.\nI file aggiunti in seguito alla cartella non saranno protetti."
+
+#: apps/files/zip_edit.inc
+msgid "Type the password of this compressed (zipped) folder. Its files will then no longer be protected."
+msgstr "Digitare la password di questa cartella compressa. I suoi file non saranno più protetti."
+
 #: apps/files/zip_ui.inc
-msgid "Encrypted ZIP files cannot be opened or extracted."
-msgstr "I file ZIP crittografati non possono essere aperti o estratti."
+msgid "&Confirm Password:"
+msgstr "&Conferma password:"
+
+#: apps/files/zip_ui.inc
+msgid "Type a password."
+msgstr "Digitare una password."
+
+#: apps/files/zip_ui.inc
+msgid "The passwords you typed do not match. Type the same password in both boxes."
+msgstr "Le password digitate non corrispondono. Digitare la stessa password in entrambe le caselle."
+
+#: apps/files/zip_ui.inc
+#, c-format
+msgid "'%.100s' is protected by a password.\nType the password to go on."
+msgstr "'%.100s' è protetto da una password.\nDigitare la password per continuare."
+
+#: apps/files/zip_ui.inc
+msgid "Password Needed"
+msgstr "Password necessaria"
+
+#: apps/files/zip_ui.inc
+msgid "The password is not correct, or the compressed (zipped) folder uses an encryption method that is not supported."
+msgstr "La password non è corretta oppure la cartella compressa usa un metodo di crittografia non supportato."
 
 #: apps/files/zip_ui.inc
 msgid "The ZIP contains an unsafe filename, a link, or conflicting entries."
@@ -4855,8 +5069,16 @@ msgid "The ZIP uses an unsupported compression method."
 msgstr "Il file ZIP usa un metodo di compressione non supportato."
 
 #: apps/files/zip_ui.inc
-msgid "The ZIP exceeds the supported size or expansion limits."
-msgstr "Il file ZIP supera i limiti di dimensione o espansione supportati."
+msgid "There is not enough memory to open or extract the compressed folder."
+msgstr "Memoria insufficiente per aprire o estrarre la cartella compressa."
+
+#: apps/files/zip_ui.inc
+msgid "There is not enough disk space to extract the compressed folder."
+msgstr "Spazio su disco insufficiente per estrarre la cartella compressa."
+
+#: apps/files/zip_ui.inc
+msgid "The destination file system cannot store this file size."
+msgstr "Il file system di destinazione non supporta file di queste dimensioni."
 
 #: apps/files/zip_ui.inc
 msgid "The compressed (zipped) folder is invalid or corrupted."
@@ -4875,9 +5097,24 @@ msgid "Select a new destination folder for the extracted files:"
 msgstr "Selezionare una nuova cartella di destinazione per i file estratti:"
 
 #: apps/files/zip_ui.inc
-msgid "Extracting files..."
-msgstr "Estrazione dei file in corso..."
+#, c-format
+msgid "Canceled; %u item(s) extracted"
+msgid_plural "Canceled; %u item(s) extracted"
+msgstr[0] "Annullato; estratto %u elemento"
+msgstr[1] "Annullato; estratti %u elementi"
 
-#: apps/files/network_ui.inc
-msgid "Type the share or account password. Select Save to use it next time."
-msgstr "Digitare la password della condivisione o dell’account. Selezionare Salva per riutilizzarla."
+# fx-deskprops: Find Target keeps the shortcut sheet below the error.
+msgid "Cannot find the target: %s"
+msgstr "Impossibile trovare la destinazione: %s"
+
+msgid "Cannot open the target folder: %s"
+msgstr "Impossibile aprire la cartella di destinazione: %s"
+
+msgid "The item '%s' that this shortcut refers to has been changed or moved."
+msgstr "L'elemento '%s' a cui si riferisce questo collegamento è stato modificato o spostato."
+
+msgid "Windows did not finish writing to this NTFS volume, and CiukiOS cannot open it as it is. Start Windows and check this disk."
+msgstr "Windows non ha completato la scrittura su questo volume NTFS e CiukiOS non può aprirlo così com'è. Avviare Windows e controllare questo disco."
+
+msgid "Windows is hibernated or was not shut down fully, and CiukiOS cannot open this NTFS volume. Start Windows and shut it down fully."
+msgstr "Windows è in ibernazione o non è stato arrestato completamente e CiukiOS non può aprire questo volume NTFS. Avviare Windows e arrestarlo completamente."

@@ -57,6 +57,7 @@ void net_settings_get(unsigned, struct ciuki_net_config *) __attribute__((weak))
 /* sec-user-06: the security figures (a kernel without LOGON or the trusted
  * console reads as absent). */
 #pragma weak security_roles_active
+#pragma weak security_console_created
 extern int input_selftest_attention(void) __attribute__((weak));   /* drivers/i8042.c, ciuki/input.h */
 #pragma weak grants_console_timing
 #pragma weak selftest_request_registry_backup
@@ -296,23 +297,38 @@ static bool desktop_ready(void)
     if (display_selftest_info) display_selftest_info(&d);
     return supervisor_desktop_pid() && d.desktop_frames > 0;
 }
-/* The trusted logon screen draws first; the display and DOS checks need the
- * logon session's desktop, which owns the display after the logon (autologon
- * on a first boot). Without a session the display transactions are skipped. */
+/* The trusted logon screen draws first. It is not the user's desktop. */
 static bool session_display(void) { return grants_display_pid() != 0; }
 CHECK(check_desktop)
 {
     UNUSED;
-    uint64_t t0 = now();
-    bool ok = wait_for(desktop_ready, until, 200);
+    const uint64_t logon_limit = 600000, startup_limit = 90000;
+    uint64_t t0 = now(), created = 0;
+    bool logged_on = false;
+    /* Observe SESSION_CREATE, not display activation: launch time belongs
+     * to the 90 s startup budget. A late session cannot restart either clock. */
+    for (;;) {
+        if (security_console_created && security_console_created(&created)) {
+            logged_on = created <= t0 + logon_limit;
+            break;
+        }
+        if (now() >= t0 + logon_limit) break;
+        task_sleep_ms(10);
+    }
+    uint64_t logon_ms = logged_on ? (created > t0 ? created - t0 : 0) : logon_limit;
+    uint64_t began = now();
+    uint64_t deadline = created + startup_limit;
+    if (deadline > until) deadline = until;
+    bool ok = logged_on && now() < deadline && wait_for(desktop_ready, deadline, 200);
     uint64_t t1 = now();
-    bool session = ok && wait_for(session_display, until, 200);
+    bool session = ok && now() < deadline && wait_for(session_display, deadline, 200);
     struct display_selftest_info d = {0};
     if (display_selftest_info) display_selftest_info(&d);
-    selftest_figures(r, "pid=%u frames=%u wait_ms=%llu deaths=%u restarts=%u session=%u session_ms=%llu",
-                     supervisor_desktop_pid(), d.desktop_frames, (unsigned long long)(t1 - t0),
+    selftest_figures(r, "pid=%u frames=%u logon_ms=%llu wait_ms=%llu deaths=%u restarts=%u session=%u session_ms=%llu",
+                     supervisor_desktop_pid(), d.desktop_frames, (unsigned long long)logon_ms, (unsigned long long)(t1 - began),
                      supervisor_desktop_deaths(), supervisor_desktop_restarts(), session, (unsigned long long)(now() - t1));
-    if (ok) pass(r); else fail(r, supervisor_desktop_pid() ? "no_frame" : "no_desktop");
+    if (ok && session) pass(r);
+    else fail(r, !logged_on ? "no_logon" : !ok ? (supervisor_desktop_pid() ? "no_frame" : "no_desktop") : "no_session");
 }
 static bool desktop_up(void) { return supervisor_desktop_pid() != 0; }
 
@@ -974,14 +990,20 @@ CHECK(check_ata)
             model[k] = 0;
             char tokens[SELFTEST_FIGURES] = "";
             selftest_token(tokens, sizeof(tokens), "model", model);
-            selftest_detail(c->id, "channel=%u unit=%u atapi=%u lba48=%u dma=%u udma=%d firmware_udma=%d dma_quarantined=%u quarantined=%u multiple=%u commands=%llu dma_errors=%llu dma_retries=%u early_irqs=%u %s",
-                            ch, unit, d->atapi, d->lba48, d->dma_enabled, d->dma_enabled ? (int)d->udma_mode : -1,
+            /* fx-piixmwdma: udma= stays the Ultra DMA mode; a PIIX/ICH unit
+             * in multiword DMA reports it as mwdma= (-1 otherwise). */
+            int udma = d->dma_enabled && !d->mwdma ? (int)d->udma_mode : -1;
+            int mwdma = d->dma_enabled && d->mwdma ? (int)d->udma_mode : -1;
+            /* fx-piixmwdma round 2: nodma_quirk=1 names a Linux ATA_QUIRK_NODMA
+             * unit, which runs PIO on every controller. */
+            selftest_detail(c->id, "channel=%u unit=%u atapi=%u lba48=%u dma=%u udma=%d mwdma=%d nodma_quirk=%u firmware_udma=%d dma_quarantined=%u quarantined=%u multiple=%u commands=%llu dma_errors=%llu dma_retries=%u early_irqs=%u %s",
+                            ch, unit, d->atapi, d->lba48, d->dma_enabled, udma, mwdma, !!(d->quirks & ATA_QUIRK_NODMA),
                             d->firmware_udma, d->dma_quarantined, d->block.quarantined, d->multiple_sectors,
                             (unsigned long long)d->commands, (unsigned long long)d->dma_errors, d->dma_retries,
                             d->early_irqs, tokens);
             if (!d->atapi && disks == 1)
-                selftest_figures(r, "disk0_dma=%u disk0_udma=%d disk0_errors=%llu", d->dma_enabled,
-                                 d->dma_enabled ? (int)d->udma_mode : -1, (unsigned long long)d->dma_errors);
+                selftest_figures(r, "disk0_dma=%u disk0_udma=%d disk0_mwdma=%d disk0_errors=%llu", d->dma_enabled,
+                                 udma, mwdma, (unsigned long long)d->dma_errors);
         }
     selftest_figures(r, "disks=%u atapi=%u dma_devices=%u faulted=%u", disks, atapi, dma, bad);
     if (!disks && !atapi) skip(r, "no_ata_device");
@@ -1629,7 +1651,7 @@ const struct selftest_check selftest_phase1[] = {
 };
 const unsigned selftest_phase1_count = ARRAY_SIZE(selftest_phase1);
 const struct selftest_check selftest_phase2[] = {
-    { "desktop.start", 90000, check_desktop },
+    { "desktop.start", 690000, check_desktop },
     { "power.apm", 25000, check_apm },
     { "power.acpi_s5", 10000, check_acpi_s5 },
     { "power.thinkpad_ec", 3000, check_ec },

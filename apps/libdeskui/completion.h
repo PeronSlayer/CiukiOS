@@ -3,6 +3,7 @@
  * tokens only wake the consumer. Join producers before destroying this object. */
 #ifndef CIUKI_UI_COMPLETION_H
 #define CIUKI_UI_COMPLETION_H
+#include "wait_time.h"
 #include <ciuki/channel.h>
 #include <pthread.h>
 #include <errno.h>
@@ -60,12 +61,5 @@ static inline void du_completion_destroy(struct du_completion *c)
 {
     if (c->fd[0]>=0) close(c->fd[0]);
     if (c->fd[1]>=0) close(c->fd[1]);
-}
-static inline int du_wait_ms(uint64_t now,uint64_t deadline)
-{
-    if (deadline==UINT64_MAX) return -1;
-    if (deadline<=now) return 0;
-    uint64_t ns=deadline-now, ms=ns/1000000u+(ns%1000000u!=0);
-    return ms>INT_MAX ? INT_MAX : (int)ms;
 }
 #endif

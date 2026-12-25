@@ -31,6 +31,11 @@ const char *xddx_option_string(const struct xddx_option *, unsigned, const char 
 int xddx_option_clock(const struct xddx_option *, unsigned, const char *, unsigned *khz);
 int xddx_option_bool(const struct xddx_option *, unsigned, const char *, bool *);
 int xddx_option_int(const struct xddx_option *, unsigned, const char *, unsigned *);
+/* Install the existing kernel AGP provider's seven callbacks atomically.
+ * The serialized display owner must already have brought up that provider
+ * for its own PCI function/range. This neither brings it up nor acquires it.
+ * Existing callbacks are never overwritten; ctx remains the owner's. */
+CKM_EXPORT int xddx_kernel_agp_services(struct xddx_services *);
 /* Checked standard timings; EDID detailed timings take precedence. */
 CKM_EXPORT int xddx_resolve_mode(unsigned width, unsigned height, const uint8_t edid[128], struct xddx_crtc_mode *);
 CKM_EXPORT void xddx_vga_mode(const struct xddx_crtc_mode *, unsigned bpp, unsigned pitch, struct xddx_vga *);

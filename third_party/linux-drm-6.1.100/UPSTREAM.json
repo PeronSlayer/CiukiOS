@@ -25,6 +25,7 @@
     "drivers/dma-buf/st-dma-fence-unwrap.c": "5eed6e6f88273a92bb4bbcfc912ddce70c26c62092398301463cc6836cc2316b",
     "drivers/dma-buf/st-dma-fence.c": "071d6433fb0b8a7bfb24e58b3452efc3828b28892538258fdeffb6422898ca1d",
     "drivers/dma-buf/st-dma-resv.c": "8d7d22477644dcae09ad92f6a57e649f925f532efe662e8f47c7dbb9c604a2cf",
+    "drivers/firmware/dmi_scan.c": "a5be26ac70e40e63be447b8b404e5b1992811f38ac0b9fd203ec6a730a2e1564",
     "drivers/gpu/drm/drm_atomic.c": "d27af6ab2e774c17c4775a06d9ab139f3877952549de344bf6f80deba5b401e5",
     "drivers/gpu/drm/drm_atomic_helper.c": "d2d3e46f8be3014b841ba5c9605a63fd17ee151ad26b7297afe2041d65d77fe2",
     "drivers/gpu/drm/drm_atomic_state_helper.c": "b373a9d8d05501ab14190311c441d13e4327baf9aabd6a481c9a4deb15acee97",
@@ -69,6 +70,7 @@
     "drivers/gpu/drm/drm_modes.c": "7474ac76e8294e87b8696f64fcd216fc7cd1880c064a355455b79fe425310bfa",
     "drivers/gpu/drm/drm_modeset_helper.c": "42bb13e3676007e55b491fd0684c7aafdc53609e2e63aeca89dcb33455bccaad",
     "drivers/gpu/drm/drm_modeset_lock.c": "9e75ed1025052eb33edc4e19726b582dc451083a7b94685812c18f12a7e98e67",
+    "drivers/gpu/drm/drm_pci.c": "081079c3ce2fdcc3f5c3fb72a6975b05f148d575b61140c0ee79f139a4b60775",
     "drivers/gpu/drm/drm_plane.c": "e822c552ab5d02c5f2ff47da6a5131fa2ace08d9aad15d87a76aa06e1a277231",
     "drivers/gpu/drm/drm_plane_helper.c": "d7b6ed54bc8b1bf426123a3c92eecfa678bea43f1b399d980fd07b755cbed8a7",
     "drivers/gpu/drm/drm_print.c": "bd76d2a600ac2dc771d80e4052ead220caf3f17e2878ae049a4db4b19c6579eb",
@@ -237,6 +239,55 @@
     "lib/sort.c": "4f21a52bb807682c6634e52a2043b94987fc339a3c4c870e14fa38346ef72e71",
     "lib/test_xarray.c": "dc2deff6b559faafffca2cfb547cc8c52e533a1b50b51bf2789b487b1ff760c7",
     "lib/xarray.c": "f7aadc765c69c170df1108eda888e01cad2cd56eab57600d5b559919fc36b494",
-    "mm/dmapool.c": "cff26be904a94abceaecdd3f2c006f49f97bdc54dc6029587141279fa68952d5"
+    "mm/dmapool.c": "cff26be904a94abceaecdd3f2c006f49f97bdc54dc6029587141279fa68952d5",
+    "reference/dmi.h": "7ac204e4c1d9395936a2f55dc9e3e528e93d1a4e71b9e220b9290c8239b0ac83",
+    "reference/mod_devicetable.h": "0193f140c43f1ed8c175c30a68c01b884158dc5671734f7ed665dc80481c6d6f"
+  },
+  "intelops_round3_continuation": "fx-intelops Round 3 continuation: shared resident-file mmap/fault service, explicit linuxdrm_ioctl_mapped caller transport, saved entry-frame transport, VMA revocation and retained release/refusal; no source-byte or syscall/SDK ABI change. See PATCHES.md. Native WB aliases are revoked before a resident-file WC/UC conversion; refault uses the applied type. The original five-unit libdrm-intel caller is host-tested on ten models; production transport remains incomplete.",
+  "intelops_round3_native_ddx": "Native DDX platform glue only: native_ddx.c owns binding-specific opaque contexts and primary/display files, original master/auth/ioctl/event/poll transport and retained CPU/GTT alias records through linuxdrm_map_mapped. xddx/drm.c records implicit ioctl aliases before dispatch. Owner completion errors retain cleanup tokens without double release. No upstream bytes or syscall/SDK ABI change. Production kernel lazy VM and full UXA remain incomplete.",
+  "intelops_round3_dmi": {
+    "version": "v6.1.100",
+    "sources": {
+      "drivers/firmware/dmi_scan.c": "ac2a5d2d47463f121a4a13e2cc3b7894bce64d4c",
+      "reference/dmi.h": "927f8a8b7a1dddff8bec506bd14b970bd1691119",
+      "reference/mod_devicetable.h": "a18b7b43fbbbf551b774e29c056e4fcea3d7a497"
+    },
+    "source": "https://github.com/gregkh/linux/tree/v6.1.100",
+    "adaptations": "PATCHES.md: fx-intelops complete DMI driver services",
+    "boundary": "Complete BIOS scan/decoding/matching, device and memory APIs; sysfs publication is outside the native display personality. One binding snapshot retained through remove/quarantine. No i915 quirk algorithm change.",
+    "original_paths": {
+      "drivers/firmware/dmi_scan.c": "drivers/firmware/dmi_scan.c",
+      "reference/dmi.h": "include/linux/dmi.h",
+      "reference/mod_devicetable.h": "include/linux/mod_devicetable.h"
+    },
+    "listed_patch": "0002-drm-minor-failed-device.patch: drm_minor_alloc clears an error pointer before its managed put_device cleanup; full bind allocation sweep"
+  },
+  "intelops_round3_kernel_vm": {
+    "upstream_changes": "None; original files and hashes unchanged.",
+    "platform": "Shared native_vm_kernel.c/.h outside the Linux library; lazy supervisor aliases, original map_pages fault service, synchronous PTE revocation, checked release and task/IRQ-scoped native callback on an existing device. Existing DRM quarantine/unwind retains backing after a failed data fault.",
+    "owner": "intel_i915_ddx_services(services, NULL) selects the real kernel mapper; intel_i915_ddx_call supplies the guarded display/DRM callback.",
+    "evidence": "Ten-chip original i915 CPU/GTT VM model; production VMM page-table fixture; persistent owner default mapper/master/lastclose fixture; i386 fault return remains target/board execution evidence.",
+    "remaining": "Full freestanding original libdrm-intel, DRI1, selected UXA/DRI2/overlay composition, OpRegion mailboxes and operational admission.",
+    "record": "PATCHES.md; docs/design/intel-ddx-port.md"
+  },
+  "intelops_native_bo_invariants": "Platform glue only, no retained Linux source/pin change: native primary operations lend fatal BO-library invariants to the existing retained execution fault/quarantine boundary. Generic native-display execution diagnostic covers both library invariants and validated alias faults. File/VMA backing remains retained. Whole-library/default-mapper tests and source composition are in docs/design/intel-ddx-port.md.",
+  "intelops_round3_backlight_class": "CiukiOS layer, not an upstream copy (fx-intelops round 3, lead decision): src/kernel/drivers/video/linuxdrm/backlight.c and include/ciuki_linuxdrm_backlight.h are platform glue that restate drivers/video/backlight/backlight.c (v6.1.100, blob b788ff3d0f45ea0c1cd751a01b83762ad53a69d0) and include/linux/backlight.h without sysfs, with ldrm_ names; no file of them is in 'files' and none is byte-identical to Linux. The device they publish is the kernel's NATIVE brightness method, ranked as drivers/acpi/video_detect.c __acpi_video_get_backlight_type (src/kernel/core/backlight.c prefers). See PATCHES.md.",
+  "nvops_i2c_lifetime": {
+    "glue": [
+      "src/kernel/drivers/video/linuxdrm/kms.c",
+      "src/kernel/drivers/video/linuxdrm/port.c"
+    ],
+    "contract": "gpu-platform-complete.md section 23 and NVIDIA operational continuation",
+    "behavior": "Explicit I2C clients and drivers bind through original callbacks, retain device references, release managed actions on refusal/detach, distinguish 7/10-bit address ownership, and retire clients before their adapter. Retained and active callbacks join the module scanner. Derived-source patch 0002 clears encoder slave fields on failed initialization; original source bytes unchanged."
+  },
+  "chromeh6_pci_busid": {
+    "added": "drivers/gpu/drm/drm_pci.c (fx-chromeh6 part 3, 2026-12-21): streamed from archive_url, the stream's SHA-256 equal to archive_sha256, the member extracted unchanged",
+    "makefile": "drivers/gpu/drm/Makefile line 30: drm-$(CONFIG_PCI) += drm_pci.o (include/generated/autoconf.h sets CONFIG_PCI; CONFIG_DRM_LEGACY off leaves drm_get_pci_domain and drm_pci_set_busid)",
+    "glue": [
+      "src/kernel/drivers/video/linuxdrm/include/ciuki_linuxdrm.h",
+      "src/kernel/drivers/video/linuxdrm/device.c",
+      "src/kernel/drivers/video/linuxdrm/build.py"
+    ],
+    "behavior": "dev_is_pci is Linux's ((d)->bus == &pci_bus_type) (include/linux/pci.h); a module glue that presents its owner's function as the PCI core does (drivers/pci/probe.c pci_setup_device: dev->dev.bus = &pci_bus_type) gets drm_set_busid's drm_pci_set_busid answer pci:DDDD:BB:SS.F for DRM_IOCTL_GET_UNIQUE after SET_VERSION 1.1+, as Linux; other devices keep dev->unique. Original source bytes unchanged."
   }
 }

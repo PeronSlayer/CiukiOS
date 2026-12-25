@@ -69,6 +69,37 @@ def load(path, category=None):
                 walk(child, category)
     walk(ET.parse(path).getroot(), category)
 load(GLAPI / 'gen/gl_API.xml')
+# fx-d3dbeta round 2: the Gallium family modules (ciukigl-r300/nv30/svga/i915.dll, sdk/gallium) are
+# Mesa 21.3.9. WineD3D's procedures that Mesa 7.11.2's API lacks take their extension and core-version
+# categories from Mesa 21.3.9's API description, so a module context that advertises the extension or
+# the version returns them, as Wine's unix_wgl.c checks a procedure's extension and version; a classic
+# Mesa 7.11.2 context advertises neither and still refuses them. Before this those thunks had no
+# requirement: wglGetProcAddress refused them on every context, while WineD3D (Wine 9 adapter_gl.c
+# load_gl_funcs, then wined3d_adapter_init_gl_caps) found their extensions in a Mesa 21.3.9
+# GL_EXTENSIONS and called the NULL pointer (the Gallium i915 context: glGetInternalformativ in
+# utils.c query_format_cap, GL_ARB_internalformat_query).
+MODULE_GLAPI = ROOT / 'third_party/mesa-21.3.9/src/mapi/glapi'
+module_requirements = {}
+def load_module(path, seen=set()):
+    if path in seen:
+        return
+    seen.add(path)
+    def walk(node, category):
+        for child in node:
+            tag = child.tag.split('}')[-1]
+            if tag == 'include':
+                load_module(path.parent / child.get('href'))
+            elif tag == 'category':
+                walk(child, child.get('name'))
+            elif tag == 'function':
+                module_requirements.setdefault('gl' + child.get('name'), set()).add(category)
+            else:
+                walk(child, category)
+    walk(ET.parse(path).getroot(), None)
+load_module(MODULE_GLAPI / 'gen/gl_API.xml')
+for name in d3d - set(functions):
+    if name in module_requirements:
+        requirements[name] = module_requirements[name] - {None}
 def target(name):
     for _ in range(8):
         if name not in functions or not functions[name][1].get('alias'):
@@ -116,12 +147,65 @@ for name in order:
     for arg in args.split(',') if args != 'void' else []:
         values.append(re.search(r'(\w+)$', arg.strip())[1])
     rows.append((ret, name, args, values))
+# fx-sis315 round 12: entry points a classic family module answers through cm_get_proc outside
+# Mesa's glapi (the SiS 315/330 module: the extensions sisgl.dll advertises that Mesa 6.5.3 lacks,
+# docs/design/sis315-3d-commands.md 9.1). Shapes: GL_SGIS_multitexture as the OpenGL registry's
+# SGIS_multitexture.txt (MultiTexCoord<n><T>[v]SGIS(enum target, T coords); its revision 1.20 drops
+# MultiTexCoordPointerSGIS, which the vendor driver still exports with TexCoordPointer's parameters
+# after the target, and glMTexCoord2fSGIS, its alias of MultiTexCoord2fSGIS); GL_WIN_swap_hint as
+# Microsoft's glAddSwapHintRectWIN reference; GL_KTX_buffer_region as Kinetix's entry points (the
+# WGL_ARB_buffer_region specification's issues name them). A procedure is returned only when the
+# module resolves it and its extension is in the context's GL_EXTENSIONS (mesa_requirements).
+FAMILY = [('void', 'glSelectTextureSGIS', 'unsigned target', 'GL_SGIS_multitexture'),
+          ('void', 'glSelectTextureCoordSetSGIS', 'unsigned target', 'GL_SGIS_multitexture'),
+          ('void', 'glMultiTexCoordPointerSGIS',
+           'unsigned target, GLint size, unsigned type, GLsizei stride, const void *pointer', 'GL_SGIS_multitexture'),
+          ('void', 'glMTexCoord2fSGIS', 'unsigned target, GLfloat s, GLfloat t', 'GL_SGIS_multitexture'),
+          ('void', 'glAddSwapHintRectWIN', 'GLint x, GLint y, GLsizei width, GLsizei height', 'GL_WIN_swap_hint'),
+          ('GLuint', 'glBufferRegionEnabled', 'void', 'GL_KTX_buffer_region'),
+          ('GLuint', 'glNewBufferRegion', 'unsigned type', 'GL_KTX_buffer_region'),
+          ('void', 'glDeleteBufferRegion', 'unsigned region', 'GL_KTX_buffer_region'),
+          ('void', 'glReadBufferRegion', 'GLuint region, GLint x, GLint y, GLsizei width, GLsizei height',
+           'GL_KTX_buffer_region'),
+          ('void', 'glDrawBufferRegion',
+           'GLuint region, GLint x, GLint y, GLsizei width, GLsizei height, GLint xDest, GLint yDest',
+           'GL_KTX_buffer_region')]
+for n in '1234':
+    for t, ty in (('d', 'GLdouble'), ('f', 'GLfloat'), ('i', 'GLint'), ('s', 'GLshort')):
+        names = ['s', 't', 'r', 'q'][:int(n)]
+        FAMILY.append(('void', f'glMultiTexCoord{n}{t}SGIS', 'unsigned target, ' + ', '.join(f'{ty} {c}' for c in names),
+                       'GL_SGIS_multitexture'))
+        FAMILY.append(('void', f'glMultiTexCoord{n}{t}vSGIS', f'unsigned target, const {ty} *v', 'GL_SGIS_multitexture'))
+for ret, name, args, extension in FAMILY:
+    if name in functions or name in existing:
+        raise SystemExit('family entry point now in Mesa or the exports: ' + name)
+    values = [re.search(r'(\w+)$', a.strip())[1] for a in args.split(',')] if args != 'void' else []
+    rows.append((ret, name, args, values))
+    requirements[name] = {extension}
+    wanted.add(name)
+# fx-d3dbeta round 2: the debug-output callbacks (GL_KHR_debug glDebugMessageCallback, GL_ARB_debug_output
+# glDebugMessageCallbackARB; WineD3D registers wined3d_debug_callback when the context advertises either,
+# Wine 9 context_gl.c wined3d_context_gl_init). The application's GLDEBUGPROC is APIENTRY (stdcall on x86,
+# Khronos glext.h/wglext.h; the KHR_debug specification's callback), Mesa's is cdecl, so the thunk
+# registers a cdecl trampoline with the context's record as its user parameter, which calls the
+# application's callback with the application's user parameter, as Wine 9's opengl32 wraps it
+# (dlls/opengl32/unix_wgl.c wrap_glDebugMessageCallback and wrap_glDebugMessageCallbackARB: the context's
+# debug_callback/debug_user, Mesa given gl_debug_message_callback and the context; Mesa 21.3.9 has no
+# GL_AMD_debug_output, the third name Wine wraps). The
+# record lives in the WGL context (internal.h gl_context.debug_callback); both names set it, as both set
+# one Mesa state (Mesa 21.3.9 main/debug_output.c _mesa_DebugMessageCallback).
+DEBUG_CALLBACKS = ('glDebugMessageCallback', 'glDebugMessageCallbackARB')
+for name in DEBUG_CALLBACKS:
+    if name not in skipped or name not in module_requirements:
+        raise SystemExit('debug callback shape or requirement changed: ' + name)
+    skipped.remove(name)
+    requirements[name] = module_requirements[name] - {None}
 missing = sorted(static - existing - {n for n, _ in aliases} - {n for _, n, _, _ in rows})
 if missing:
     raise SystemExit('Mesa static entry points without a WGL procedure: ' + ', '.join(missing))
 
 out = ['/* Generated by sdk/mesa/generate_wgl_extensions.py; ABI forwarding only. */',
-       '#include "internal.h"', '#include "mesa.h"',
+       '#include "internal.h"', '#include "fast.h"', '#include "mesa.h"',
        '#if !defined(W32_HOST_MODEL) || defined(CIUKI_MESA_HOST)',
        '#include "../../mesa/ciuki_mesa.h"',
        'typedef float GLclampf; typedef double GLclampd;',
@@ -130,19 +214,71 @@ out = ['/* Generated by sdk/mesa/generate_wgl_extensions.py; ABI forwarding only
        'typedef intptr_t GLintptrARB; typedef intptr_t GLsizeiptrARB;',
        'typedef int64_t GLint64; typedef uint64_t GLuint64;',
        'typedef int64_t GLint64EXT; typedef uint64_t GLuint64EXT; typedef void *GLsync;']
-for ret, name, args, values in rows:
+# fx-glfast (opengl32 fast.h): one fast-call table per module slot, the
+# exports' ids first (ids.h), then these thunks in order. The armed thread's
+# thunk calls Mesa's entry point straight from its table; the locked path
+# below resolves it, calls it and arms the thread (context.c gl_fast_arm).
+out += [f'#define GL_FAST_ENTRIES (GL_FUNCTION_COUNT+{len(rows)})',
+        'static void *fast_entries[2][GL_FAST_ENTRIES];',
+        'void **gl_fast_entries(unsigned module_slot) { return module_slot<2?fast_entries[module_slot]:0; }']
+for number, (ret, name, args, values) in enumerate(rows):
     # Mesa's GLenum is unsigned; match its actual C function type.
     ret = re.sub(r'\bGLenum\b', 'unsigned', ret)
     args = re.sub(r'\bGLenum\b', 'unsigned', args)
-    out += [f'static {ret} W32API mesa_{name}({args}) {{', '    GL_GUARD;',
+    call = 'entry(' + ','.join(values) + ')'
+    index = f'GL_FUNCTION_COUNT+{number}'
+    out += [f'static {ret} W32API mesa_{name}({args}) {{',
+            '    struct gl_fast *fast_record;',
+            f'    {ret} (*entry)({args})=({ret} (*)({args}))gl_fast_enter({index},&fast_record);',
+            '    if(entry) { ' + (call + '; gl_fast_leave(fast_record); return; }' if ret == 'void' else
+                                 f'{ret} fast_result=' + call + '; gl_fast_leave(fast_record); return fast_result; }'),
+            '    GL_GUARD;',
             '    struct gl_context *c=gl_current();',
-            f'    {ret} (*entry)({args})=cm_get_proc("{name}");',
+            f'    entry=cm_get_proc("{name}");',
             '    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {',
             '        if(c)gl_error(c,GL_INVALID_OPERATION);',
             '        return' + (';' if ret == 'void' else ' 0;'), '    }',
             *(['    if(c->capability) { gl_error(c,GL_INVALID_OPERATION); return' + (';' if ret == 'void' else ' 0;') + ' }'] if name.startswith(('glDraw','glMultiDraw','glClearBuffer','glCopy','glBlit','glDispatch','glBegin')) else []),
-            '    ' + ('' if ret == 'void' else 'return ') + 'entry(' + ','.join(values) + ');', '}']
+            *(['    ' + call + ';', f'    gl_fast_arm(c,{index},(void *)entry);'] if ret == 'void' else
+              [f'    {ret} result=' + call + ';', f'    gl_fast_arm(c,{index},(void *)entry);', '    return result;']), '}']
 
+out += ['/* fx-d3dbeta round 2: the debug-output callbacks through a cdecl trampoline (generator comment). */',
+        'static void mesa_debug_trampoline(unsigned source, unsigned type, GLuint id, unsigned severity, GLsizei length,',
+        '                                  const GLchar *message, const void *record) {',
+        '    const struct gl_debug_callback *d=record;',
+        '    if(d && d->callback) d->callback(source,type,id,severity,length,message,d->user);',
+        '}']
+for name in DEBUG_CALLBACKS:
+    out += [f'static void W32API mesa_{name}(gl_debug_proc callback, const void *user) {{',
+            '    GL_GUARD;',
+            '    struct gl_context *c=gl_current();',
+            '    void (*entry)(void (*)(unsigned, unsigned, GLuint, unsigned, GLsizei, const GLchar *, const void *),'
+            ' const void *)=cm_get_proc("' + name + '");',
+            '    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {',
+            '        if(c)gl_error(c,GL_INVALID_OPERATION);',
+            '        return;',
+            '    }',
+            '    c->debug_callback.callback=callback;c->debug_callback.user=user;',
+            '    if(callback) entry(mesa_debug_trampoline,&c->debug_callback);',
+            '    else entry(0,0);',
+            '}']
+# fx-d3dbeta review r2 Low 1: three API-description category names are not extension strings, so a
+# context advertising the extension never matched them and wglGetProcAddress answered NULL. Mesa 21.3.9
+# EXT_external_objects.xml names its category EXT_external_objects (the strings are GL_EXT_memory_object
+# and GL_EXT_semaphore, main/extensions_table.h; Wine 10 dlls/opengl32/unix_thunks.c requires
+# "GL_EXT_memory_object GL_EXT_semaphore"); ARB_shader_storage_buffer_object.xml names it
+# GL_ARB_shader_storage_buffer (string GL_ARB_shader_storage_buffer_object); Mesa 7.11.2
+# NV_conditional_render.xml misspells GL_NV_condtitional_render (main/extensions.c advertises
+# GL_NV_conditional_render). Review Low 2: glPolygonOffsetClamp is also GL_ARB_polygon_offset_clamp,
+# as Wine's registry lists it.
+CATEGORY_EXTENSIONS = {'EXT_external_objects': {'GL_EXT_memory_object', 'GL_EXT_semaphore'},
+                       'GL_ARB_shader_storage_buffer': {'GL_ARB_shader_storage_buffer_object'},
+                       'GL_NV_condtitional_render': {'GL_NV_conditional_render'}}
+for name, categories in requirements.items():
+    if categories & CATEGORY_EXTENSIONS.keys():
+        requirements[name] = set().union(*(CATEGORY_EXTENSIONS.get(c, {c}) for c in categories))
+if 'glPolygonOffsetClamp' in requirements:
+    requirements['glPolygonOffsetClamp'] = requirements['glPolygonOffsetClamp'] | {'GL_ARB_polygon_offset_clamp'}
 # Wine unix_wgl.c checks extension/version support in addition to the
 # driver's global procedure namespace. Apply this also to existing thunks
 # and aliases of exports, before context.c chooses a procedure.
@@ -203,13 +339,20 @@ out += ['void *gl_mesa_extension_proc(const char *name) {',
         '    /* Upstream aliases of this DLL\'s exports (gl_API.xml alias=). */']
 out += [f'    if(!w32_strcmp(name,"{name}"))return (void *)w32_{core};' for name, core in aliases]
 out += [f'    if(!w32_strcmp(name,"{name}"))return (void *)mesa_{name};' for _, name, _, _ in rows]
+out += [f'    if(!w32_strcmp(name,"{name}"))return (void *)mesa_{name};' for name in DEBUG_CALLBACKS]
 out += ['    return 0;', '}', '#else',
-        'void *gl_mesa_extension_proc(const char *name) { (void)name;return 0; }', '#endif']
+        'void *gl_mesa_extension_proc(const char *name) { (void)name;return 0; }',
+        '/* No Mesa provider in this build: no thread is ever armed (fx-glfast). */',
+        'void **gl_fast_entries(unsigned module_slot) { (void)module_slot;return 0; }', '#endif']
 source = '\n'.join(out) + '\n'
 
 # Host conformance table: every static Mesa entry point outside the GL 1.1
 # exports, with its gl_API.xml category ("1.2"..."2.1" or the extension name).
-spaced = [f'    {{"{functions[n][0]}","{n}"}},' for n in sorted(static - abi, key=lambda n: (functions[n][0], n))]
+# The extension string of a misnamed category (CATEGORY_EXTENSIONS, one string each).
+def namespace_category(n):
+    mapped = CATEGORY_EXTENSIONS.get(functions[n][0], {functions[n][0]})
+    return next(iter(mapped)) if len(mapped) == 1 else functions[n][0]
+spaced = [f'    {{"{namespace_category(n)}","{n}"}},' for n in sorted(static - abi, key=lambda n: (namespace_category(n), n))]
 namespace = '\n'.join(['/* Generated by sdk/mesa/generate_wgl_extensions.py: Mesa 7.11.2 static',
                        ' * glapi entry points (glprocs.h) outside the GL 1.1 exports, by gl_API.xml',
                        ' * category. A Mesa context must resolve each one whose category it',

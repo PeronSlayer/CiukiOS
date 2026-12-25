@@ -24,6 +24,7 @@
 #include <ciuki/fbdev.h>
 #include <ciuki/present_abi.h>
 #include <ciuki/supervisor.h>
+#include <ciuki/security_device.h>
 #include "../drivers/video/render3d.h"
 #include "../drivers/video/drm/drm.h"
 
@@ -46,6 +47,7 @@ static uint32_t next_handle, next_stamp;
 /* Lock order: drawable -> framebuffer presenter (render3d enter). Never
  * nested with the lease lock. */
 static struct kmutex lock = KMUTEX_CLASS("display.drawable", KMUTEX_LEVEL_OUTER);
+extern int render3d_native_prepare(void) __attribute__((weak));
 
 static struct drawable *find(uint32_t handle)
 {
@@ -97,6 +99,14 @@ int display_drawable_call(struct process *desktop, struct ciuki_w32_display_args
     const struct fb_device *fb=fbdev_get();
     if (!fb->present || a->generation!=fb->generation) return -ENODEV;
     if ((e=ciuki_present_drawable_valid(&r,fb->width,fb->height))) return e;
+    /* A first native render owner may need exclusive POST before it can
+     * publish this drawable's authority. No token is created or retagged
+     * across that generation change; the desktop refreshes its grant. */
+    if (!a->token && render3d_native_prepare) {
+        e=render3d_native_prepare();
+        if (e==-EBUSY || e==-ETIMEDOUT) return e;
+        if (a->generation!=fbdev_get()->generation) return -ENODEV;
+    }
     kmutex_lock(&lock);
     struct drawable *d=0;
     bool created=false;
@@ -173,6 +183,21 @@ bool display_drawable_live(uint32_t pid, uint32_t handle, uint32_t generation)
     kmutex_unlock(&lock);
     return live;
 }
+/* fx-r300 c23 (docs/design/f7-family-radeon-r300.md 21.37): the caller's
+ * window region still exists, whatever its generation. While the display's
+ * device is away (a DOS full screen) and until the desktop publishes the
+ * region at the new generation, a DRM client kept across that change (its
+ * device's lease epoch, drm.h drm_carry) keeps its file instead of being
+ * reaped (render3d_transport.c reap_live); destroying the region or the
+ * owner's exit ends it as before. No side effect. */
+bool display_drawable_kept(uint32_t pid, uint32_t handle)
+{
+    kmutex_lock(&lock);
+    struct drawable *d=find(handle);
+    bool kept=d && d->owner==pid;
+    kmutex_unlock(&lock);
+    return kept;
+}
 /* DRM requests of a windowed client on the display worker. OPEN takes the
  * drawable's size (Mesa's DRI drawable: x/y 0 in its private buffers, the
  * kernel owns the screen position). Rendering requests touch only the
@@ -195,8 +220,27 @@ int display_drawable_drm_control(void *service, uint32_t pid, struct ciuki_w32_r
     struct drawable *d=find(r->token);
     int e=!d || d->owner!=pid ? -EACCES : d->generation!=r->generation ? -ENODEV : 0;
     if (!e && r->kind==CIUKI_DRM_OPEN && (r->width!=d->width || r->height!=d->height)) e=-EOPNOTSUPP;
+    /* fx-gpuhist round 25: a 16-bit window whose colour layout is not the desktop's (5:6:5 vs 5:5:5) is admitted:
+     * drm.c converts every present of it (round 24 refused it here). */
     bool no_window_present=!e && r->kind==CIUKI_DRM_OPEN && drm_window_open_refused(service);
     if (no_window_present) { e=-EOPNOTSUPP; d->refused++; }
+    /* fx-gpuhist round 19 (lead decision 1): a CONTROL of a family whose verifier enforces the window's boxes
+     * (render3d_backend drm_window_clip: ViRGE, Trident, Riva 128) runs under this lock, after the boxes of this very
+     * moment were handed to the family: the desktop cannot move or cover the window between the verification
+     * and the hardware write (DRI1 held the hardware lock for the same reason). The desktop's own drawable
+     * update waits for the request, which the family bounds (its drain deadlines). */
+    if (!e && (r->kind==CIUKI_DRM_CONTROL || r->kind==CIUKI_DRM_CONTROL_REF) && drm_window_clip_wanted(service,r)) {
+        struct render3d_window w; place(&w,d);
+        w.flags=0;
+        if (!d->count || !presentable(d)) w.count=0;   /* nothing of the window may be written */
+        e=drm_window_clip(service,pid,r,&w);
+        if (!e) {
+            struct fb_device f=*fbdev_get();
+            e=dispatch(service,pid,r,data,bytes,&f);
+        }
+        kmutex_unlock(&lock);
+        return e;
+    }
     if (e || r->kind!=CIUKI_DRM_PRESENT_WINDOW) {
         bool present_kind=r->kind==CIUKI_DRM_PRESENT || r->kind==CIUKI_DRM_PRESENT_PLANE;
         kmutex_unlock(&lock);
@@ -258,7 +302,7 @@ void display_drawable_repaint(void *service)
             /* The intact front plane holds the last swapped frame. */
             struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_PRESENT_WINDOW,
                 .context=d->context,.resource=CIUKI_DRM_FRONT,.generation=d->frame_generation,.token=d->handle};
-            w.flags=R3D_WINDOW_RELEASE;   /* fx-anim3d round 4: as the client's own swap */
+            w.flags=R3D_WINDOW_RELEASE|R3D_WINDOW_REPAINT;   /* fx-anim3d round 4: as the client's own swap; round 22: and named a repaint */
             if (!drm_present_window(service,d->owner,&a,&f,&w)) d->repaints++;
             continue;
         }
@@ -297,6 +341,24 @@ bool display_desktop_drm_live(uint32_t pid, uint32_t token, uint32_t generation)
     bool live=desktop_presentable(pid) && generation==fbdev_get()->generation;
     kmutex_unlock(&lock);
     return live;
+}
+/* fx-drmrender (abi.h CIUKI_DRM_RENDER_TOKEN; docs/directives/fx-drmrender.md
+ * item 3): a render client's authority. Linux v6.1.100 opens a render node
+ * (/dev/dri/renderD128, drm_drv.c DRM_MINOR_RENDER) for any process the
+ * node's file permission admits, without a master, lease or drawable; its
+ * files are released when the process exits. Here the node's permission is
+ * the device authority of the other user devices (com_native.c,
+ * media_dev.c): a live process of an interactive session, or a system
+ * process. The generation is the render3d service's, checked by drm.c; a
+ * full-screen lease, a revoke or a window's end does not change this
+ * answer, so the reap closes a render client only when its process is gone
+ * or has lost this authority. */
+bool display_render_drm_live(uint32_t pid, uint32_t token, uint32_t generation)
+{
+    (void)generation;
+    if (token!=CIUKI_DRM_RENDER_TOKEN || !pid) return false;
+    struct process *p=proc_find(pid);
+    return p && p->state==PROC_LIVE && (security_device_session(p) || security_device_system(p));
 }
 int display_desktop_drm_control(void *service, uint32_t pid, struct ciuki_w32_render3d_args *r,
     void *data, uint32_t bytes,

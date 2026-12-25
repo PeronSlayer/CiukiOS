@@ -41,6 +41,8 @@ static bool refuse_probe, unsafe, quarantined, start_fail, marker_fail, clear_fa
 static int refuse;
 static unsigned syncs, submissions, stops, hides, yields, cursor_checks;
 static bool native_cursor;
+static bool settle_stop_active;
+static bool power_stop_on_recovery_yield;
 static int (*pause_fn)(void *);
 static void *pause_ctx;
 unsigned pci_count(void) { return gpu_count; }
@@ -87,7 +89,15 @@ static int fake_write(void *ctx,const struct fb_rect *r,const struct fb_rect *c,
     if (refuse) return refuse;
     swdib_write(&device,r,c,rows,stride); return 0;
 }
-static int fake_stop(void *ctx) { (void)ctx; CHECK(locks==1); stops++; hides++; return stop_fail ? -EIO : 0; }
+static int fake_stop(void *ctx)
+{
+    (void)ctx; CHECK(locks==1);
+    if(batch_recovery_active || settle_stop_active) {
+        CHECK(!mode_stop && mode_stop_task==g_current && fbdev_stop_task()==(g_current!=NULL));
+        CHECK(changing && fbdev_render3d_enter(device.generation)==-EBUSY && locks==1);
+    }
+    stops++; hides++; return stop_fail ? -EIO : 0;
+}
 static uint32_t fake_rows(void *ctx,uint32_t *first) { (void)ctx; *first=32; return quarantined ? 0 : 48; }
 static void fake_pause(void *ctx,int (*pause)(void *),void *arg) { (void)ctx; pause_fn=pause; pause_ctx=arg; }
 /* fx-animfluid round 4: the driver's write-combined alias of off-screen rows
@@ -144,7 +154,7 @@ const struct display_driver s3savage_driver={
 };
 int display_attempt_prepare(struct vfs *vfs,const struct display_driver *d,const struct pci_func *p,bool recovered_2d,bool *retained)
 { (void)recovered_2d;
-    CHECK(!locks && !vfs && (d==&s3savage_driver || display_driver_is_stub(d)) && p==&gpu && retained);
+    CHECK(!locks && !vfs && (d==&s3savage_driver || d==display_driver_bound() || display_driver_is_stub(d)) && p==&gpu && retained);
     attempt_prepares++; *retained=attempt_retained_fixture; return attempt_status_fixture;
 }
 /* The fake loader below is part of this file's own build and of includers that
@@ -218,6 +228,11 @@ int display_attempt_marker(struct vfs *vfs,const char *id,uint16_t vendor,uint16
 void grants_display_yield(void)
 {
     CHECK(!locks && drawing==PRESENT_BUSY && accel_inflight); yields++;
+    if (power_stop_on_recovery_yield) {
+        power_stop_on_recovery_yield=false;
+        CHECK(batch_recovery_active && changing && mode_stop_task==g_current);
+        CHECK(fbdev_power_stop(0)==-EBUSY && changing && power_stopped);
+    }
     CHECK(!fbdev_console_begin());
     if (sliced) CHECK(fbdev_change_begin()==-EBUSY);
     if (batch_owner) {
@@ -254,7 +269,8 @@ static void setup(void)
     unsafe=quarantined=start_fail=marker_fail=clear_fail=stop_fail=sliced=corrupt=refuse_probe=false;
     syncs=submissions=stops=hides=yields=cursor_checks=0; native_cursor=false; refuse=0; pause_fn=NULL; pause_ctx=NULL;
     acceleration=NULL; adapter=NULL; bound=NULL; owner=NULL;
-    initialized=true; changing=accel_queued=accel_initializing=accel_inflight=accel_blocked=false;
+    initialized=true; changing=power_stopped=render3d_shutdown=accel_queued=accel_initializing=accel_inflight=accel_blocked=false;
+    power_stop_on_recovery_yield=false; presenter_holder=NULL;
     drawing=console_rows=0; locks=0; accel_marker_task=NULL; accel_marker_request=ACCEL_MARKER_IDLE;
     memset(native_count,0,sizeof(native_count)); memset(software_count,0,sizeof(software_count));
     memset(command_native_count,0,sizeof(command_native_count)); memset(command_software_count,0,sizeof(command_software_count));
@@ -345,6 +361,30 @@ static void lifecycle(void)
     q.operation=CIUKI_ACCEL_OFFSCREEN; CHECK(fbdev_accel_request(&q)==(48<<16 | 32));
     quarantined=true; CHECK(!fbdev_accel_request(&q) && accel_blocked);
     q.operation=CIUKI_ACCEL_COPY; q.rect=(struct ciuki_rect){0,32,0,0,4,4}; CHECK(fbdev_accel_request(&q)<0);
+}
+static void shutdown_settle_tests(void)
+{
+    struct task stop_task={0}; struct task *saved_task=g_current;
+    g_current=&stop_task;
+    for (unsigned fail=0;fail<2;fail++) for (unsigned pending=0;pending<2;pending++) {
+        setup(); activate();
+        /* The storage hook is absent in this fixture; only a volume token is needed. */
+        accel_vfs=(struct vfs *)&reservation; runtime_marker.owned=true;
+        runtime_marker.failed=runtime_marker.stopped=runtime_restart=false;
+        stop_fail=fail; changing=pending; settle_stop_active=true;
+        unsigned previous=stops;
+        fbdev_attempts_settle(true,100);
+        settle_stop_active=false;
+        CHECK(stops==previous+1 && changing==(pending!=0) && !locks);
+        CHECK(!mode_stop_task && !fbdev_stop_task() && !fbdev_change_stopping());
+        CHECK(runtime_marker.failed==(fail!=0) && runtime_marker.stopped==!fail);
+        CHECK(runtime_restart==!fail && acceleration==(fail ? &fake_ops : NULL));
+        CHECK(runtime_marker.owned==(fail!=0));
+        accel_vfs=NULL; runtime_restart=false; changing=false;
+        runtime_marker.owned=runtime_marker.failed=runtime_marker.stopped=false;
+    }
+    g_current=saved_task;
+    puts("shutdown settle: render3d refuses before taking the held presenter; stop authority/state restored on success and refusal PASS");
 }
 static void registry_status(void)
 {
@@ -475,6 +515,7 @@ int main(void)
 {
     selection(); lifecycle(); registry_status(); punting(); native_comparison(); graphics_restrictions();
     offscreen_cpu_writes();
+    shutdown_settle_tests();
 #ifdef DISPLAY_DRIVER_FAKE_LOADER
     /* every activation above loaded the stub through the worker: one keyed BEGIN per load, commit per bind */
     CHECK(module_binds>0 && module_binds==module_commits && keyed_begins==module_binds && keyed_clears<=keyed_begins);

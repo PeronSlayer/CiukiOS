@@ -109,7 +109,9 @@ static void walk(struct fs_ro_volume *ro, unsigned drive, uint64_t dir, const ch
         } else if (n.status) {
             printf("S\t%s\t%d\n", path, n.status);
             int h = vfs_open(&table, full, VFS_READ, VFS_DENY_NONE, 0); CHECK(h == n.status);
-            struct fat_entry st; CHECK(vfs_stat(&table, full, &st) == n.status);
+            /* fx-ntfsbeta round 2: an EFS file or a reparse point is named
+             * (stat, delete, rename) like on Windows; its content stays refused. */
+            struct fat_entry st; CHECK(vfs_stat(&table, full, &st) == (n.status == -FS_EOPNOTSUPP ? 0 : n.status));
         } else if (n.size > UINT32_MAX) printf("L\t%s\t%llu\n", path, (unsigned long long)n.size);
         else {
             uint64_t size; char hex[65], again[65];
@@ -328,7 +330,9 @@ static void check_unsupported(const char *file, int expected, const char *neighb
 {
     char p[FS_PATH_BYTES + 3]; struct fat_entry st; uint8_t data[64]; size_t got;
     CHECK(volume()->ro.mounted && !volume()->error);
-    CHECK(vfs_stat(&table, volume_path(p, file), &st) == expected);
+    /* fx-ntfsbeta round 2: stat names an EFS file or a reparse point
+     * (GetFileAttributes on Windows); opening its content is refused. */
+    CHECK(vfs_stat(&table, volume_path(p, file), &st) == (expected == -FS_EOPNOTSUPP ? 0 : expected));
     CHECK(vfs_open(&table, p, VFS_READ, VFS_DENY_NONE, 0) == expected);
     CHECK(vfs_open(&table, p, VFS_WRITE, VFS_DENY_NONE, 0) == expected || vfs_open(&table, p, VFS_WRITE, VFS_DENY_NONE, 0) == -FS_EROFS);
     /* Still listed, with the same status through the interface. */
@@ -608,6 +612,8 @@ static int mode_media(void)
 {
     rw_start(); struct storage_ntfs *n=volume();
     printf("M\t%d\t%u\t%s\n",n->error,n->ro.writable,n->ro.ro_reason ? n->ro.ro_reason : "none");
+    /* fx-ntfsbeta: GetVolumeInformation's flags and label of the mount. */
+    if (!n->error) printf("V\t%x\t%s\n",(unsigned)n->ro.filesystem_flags,n->ro.volume_label);
     zero_writes();
     if (!n->error) {
         tables();
@@ -714,6 +720,121 @@ static int mode_rw(const char *cut)
     stop(); return failures ? 1 : 0;
 }
 
+/* fx-ntfsbeta round 2: an EFS-encrypted file, a directory junction and a
+ * file symbolic link (the caller's fixture: test_ntfs_write_paths.py
+ * opaque_entries) through the VFS, the path of DOS INT 21h and the native
+ * callers. Their names answer (stat, find) without opening them; the EFS
+ * file's content does not (EOPNOTSUPP), while fx-ntfsreparse follows the
+ * symbolic link (open_link 0) and the junction, whose "E:" target is not
+ * mounted in this fixture (through_junction ENOTDIR, path not found); they are
+ * renamed by name and deleted (the junction with rmdir, its target kept), as
+ * Windows does without the key or the target. Fails on 1254b3c26 (every
+ * name operation stopped at the entry). */
+static int mode_opaque(void)
+{
+    rw_start(); struct storage_ntfs *n = volume();
+    if (n->error || !n->ro.writable) { stop(); return 3; }
+    OK(vfs_table_init(&storage->vfs, &table, 2));
+    char p[FS_PATH_BYTES + 3], q[FS_PATH_BYTES + 3]; struct fat_entry st;
+    CHECK(!vfs_stat(&table, volume_path(p, "/Opaque/secret.doc"), &st) && !(st.attr & FAT_ATTR_DIR));
+    CHECK(!vfs_stat(&table, volume_path(p, "/Opaque/Junction"), &st) && (st.attr & FAT_ATTR_DIR));
+    CHECK(!vfs_stat(&table, volume_path(p, "/Opaque/link.txt"), &st) && !(st.attr & FAT_ATTR_DIR));
+    struct vfs_find f; struct fat_entry found;
+    CHECK(!vfs_find_first(&table, volume_path(p, "/Opaque/*.*"), FAT_ATTR_DIR, &f, &found));
+    int e = vfs_open(&table, volume_path(p, "/Opaque/secret.doc"), VFS_READ, VFS_DENY_NONE, 0);
+    printf("O\topen_efs\t%d\n", e < 0 ? e : 0); if (e >= 0) vfs_close(&table, e);
+    e = vfs_open(&table, volume_path(p, "/Opaque/link.txt"), VFS_READ, VFS_DENY_NONE, 0);
+    printf("O\topen_link\t%d\n", e < 0 ? e : 0); if (e >= 0) vfs_close(&table, e);
+    e = vfs_stat(&table, volume_path(p, "/Opaque/Junction/inside.txt"), &st); printf("O\tthrough_junction\t%d\n", e);
+    e = vfs_rename(&table, volume_path(p, "/Opaque/secret.doc"), volume_path(q, "/Opaque/Target/Moved secret.doc")); printf("O\trename_efs\t%d\n", e);
+    e = vfs_rename(&table, volume_path(p, "/Opaque/link.txt"), volume_path(q, "/Opaque/Renamed link.txt")); printf("O\trename_link\t%d\n", e);
+    e = vfs_rename(&table, volume_path(p, "/Opaque/Junction"), volume_path(q, "/Opaque/Renamed Junction")); printf("O\trename_junction\t%d\n", e);
+    e = vfs_rename(&table, volume_path(p, "/Opaque/Target/kept.txt"), volume_path(q, "/Opaque/Renamed link.txt")); printf("O\trename_onto_link\t%d\n", e);
+    e = vfs_stat(&table, volume_path(p, "/Opaque/secret.doc"), &st); printf("O\told_name\t%d\n", e);
+    e = vfs_delete(&table, volume_path(p, "/Opaque/Renamed Junction")); printf("O\tdelete_junction\t%d\n", e);
+    e = vfs_delete(&table, volume_path(p, "/Opaque/Target/Moved secret.doc")); printf("O\tdelete_efs\t%d\n", e);
+    e = vfs_delete(&table, volume_path(p, "/Opaque/Renamed link.txt")); printf("O\tdelete_link\t%d\n", e);
+    e = vfs_rmdir(&table, volume_path(p, "/Opaque/Renamed Junction")); printf("O\trmdir_junction\t%d\n", e);
+    e = vfs_stat(&table, volume_path(p, "/Opaque/Target/kept.txt"), &st); printf("O\ttarget\t%d\t%u\n", e, (unsigned)st.size);
+    stop(); return failures ? 1 : 0;
+}
+/* fx-ntfsreparse: junctions and symbolic links followed by the legacy
+ * tables (vfs.c: DOS INT 21h, Win16, the kernel), on a disk of two NTFS
+ * partitions mounted by storage (D: the links, E: a hibernated volume,
+ * read-only with its reason). The caller's fixture
+ * (tests/host/test_ntfs_reparse.py) holds a junction on the same volume, one
+ * to E:, one to E:'s volume GUID through D:'s mount manager database (E:'s
+ * unique ID is the MBR signature and its partition offset, set by mount.c),
+ * absolute and relative symbolic links, a loop, a chain of 63 junctions and
+ * one of 64, a junction to an unmounted letter and one to an unknown GUID.
+ * Each row prints the error and, for content, the size and SHA-256. Fails on
+ * 25273361b: every link stopped the walk with EOPNOTSUPP (-95). */
+static void reparse_read(const char *name, const char *path)
+{
+    char p[FS_PATH_BYTES + 3]; snprintf(p, sizeof(p), "D:%s", path);
+    uint64_t size = 0; char hex[65] = "-"; int e = digest(p, &size, hex, 4096);
+    printf("L\t%s\t%d\t%llu\t%s\n", name, e, (unsigned long long)(e ? 0 : size), e ? "-" : hex);
+}
+static int mode_reparse(void)
+{
+    rw_start();
+    struct storage_ntfs *d = &storage->ntfs[0], *t = &storage->ntfs[1];
+    printf("M\t%c\t%d\t%d\t%c\t%d\t%d\t%s\n", 'A' + d->drive, d->error, d->ro.writable, 'A' + t->drive, t->error,
+           t->ro.writable, t->ro.ro_reason ? t->ro.ro_reason : "");
+    if (d->error || !d->ro.writable || d->drive != 3 || t->drive != 4) { stop(); return 3; }
+    OK(vfs_table_init(&storage->vfs, &table, 3));
+    reparse_read("junction_same", "/Junction/kept.txt");
+    reparse_read("junction_same_deep", "/Junction/Sub/deep.txt");
+    reparse_read("junction_other", "/Other/far.txt");
+    reparse_read("junction_guid", "/ByGuid/far.txt");
+    reparse_read("guid_unknown", "/BadGuid/far.txt");
+    reparse_read("unmounted", "/Gone/far.txt");
+    reparse_read("symlink_absolute", "/abs.txt");
+    reparse_read("symlink_relative", "/rel.txt");
+    reparse_read("symlink_dotdot", "/Target/Sub/up.txt");
+    reparse_read("symlink_dir", "/SubLink/deep.txt");
+    reparse_read("loop", "/Loop1/far.txt");
+    reparse_read("chain63", "/c01/kept.txt");
+    reparse_read("chain64", "/c00/kept.txt");
+    char p[FS_PATH_BYTES + 3], q[FS_PATH_BYTES + 3]; struct fat_entry st; int e;
+    /* Name operations act on the link itself. */
+    e = vfs_stat(&table, "D:/Junction", &st); printf("L\tstat_junction\t%d\t%u\n", e, e ? 0u : (unsigned)(st.attr & FAT_ATTR_DIR));
+    e = vfs_stat(&table, "D:/abs.txt", &st); printf("L\tstat_symlink\t%d\t%u\n", e, e ? 0u : (unsigned)st.size);
+    e = vfs_stat(&table, "D:/Junction/kept.txt", &st); printf("L\tstat_through\t%d\t%u\n", e, e ? 0u : (unsigned)st.size);
+    /* A search through a junction lists its target. */
+    struct vfs_find f; struct fat_entry fe; unsigned listed = 0;
+    for (e = vfs_find_first(&table, "D:/Junction/*", 0x37, &f, &fe); !e; e = vfs_find_next(&table, &f, &fe))
+        if (!strcmp(fe.name, "kept.txt") || !strcmp(fe.name, "Sub")) listed++;
+    printf("L\tfind_through\t%u\n", listed);
+    /* The current directory entered through a junction keeps its text; a
+     * relative name continues there (and '..' returns beside the link). */
+    e = vfs_chdir(&table, "D:/Junction/Sub"); printf("L\tchdir\t%d\n", e);
+    uint64_t size = 0; char hex[65];
+    e = digest("deep.txt", &size, hex, 4096); printf("L\tchdir_relative\t%d\t%llu\n", e, (unsigned long long)(e ? 0 : size));
+    e = digest("../kept.txt", &size, hex, 4096); printf("L\tchdir_parent\t%d\t%llu\n", e, (unsigned long long)(e ? 0 : size));
+    OK(vfs_chdir(&table, "D:/"));
+    /* The target volume keeps its read-only state through a link. */
+    e = vfs_open(&table, "D:/Other/new.txt", VFS_WRITE | VFS_CREATE, VFS_DENY_NONE, 0);
+    printf("L\tcreate_readonly_target\t%d\n", e < 0 ? e : 0); if (e >= 0) vfs_close(&table, e);
+    e = vfs_mkdir(&table, "D:/Other/New Folder", 0); printf("L\tmkdir_readonly_target\t%d\n", e);
+    /* A writable target through a junction: create and delete there. */
+    e = rw_put("/Junction/made.txt", VFS_WRITE | VFS_CREATE, 0, 900, 8, 512); printf("L\tcreate_through\t%d\n", e);
+    e = vfs_stat(&table, "D:/Target/made.txt", &st); printf("L\tcreated_in_target\t%d\t%u\n", e, e ? 0u : (unsigned)st.size);
+    e = vfs_delete(&table, "D:/Junction/made.txt"); printf("L\tdelete_through\t%d\n", e);
+    /* Rename and delete of the links never touch their targets. */
+    e = vfs_rename(&table, volume_path(p, "/rel.txt"), volume_path(q, "/renamed.txt")); printf("L\trename_symlink\t%d\n", e);
+    e = vfs_rename(&table, volume_path(p, "/Junction"), volume_path(q, "/Renamed Junction")); printf("L\trename_junction\t%d\n", e);
+    reparse_read("renamed_symlink", "/renamed.txt");
+    reparse_read("renamed_junction", "/Renamed Junction/kept.txt");
+    e = vfs_delete(&table, "D:/renamed.txt"); printf("L\tdelete_symlink\t%d\n", e);
+    e = vfs_delete(&table, "D:/abs.txt"); printf("L\tdelete_absolute\t%d\n", e);
+    e = vfs_rmdir(&table, "D:/Renamed Junction"); printf("L\trmdir_junction\t%d\n", e);
+    e = vfs_rmdir(&table, "D:/Other"); printf("L\trmdir_other\t%d\n", e);
+    reparse_read("target_kept", "/Target/kept.txt");
+    reparse_read("target_deep", "/Target/Sub/deep.txt");
+    e = vfs_stat(&table, "E:/Data/far.txt", &st); printf("L\tother_kept\t%d\t%u\n", e, e ? 0u : (unsigned)st.size);
+    stop(); return failures ? 1 : 0;
+}
 /* Round 3: 2048 appends of 512 bytes (1 MiB) through the VFS, as a DOS
  * program writes a file; device flushes and write requests are counted. */
 static int mode_appends(void)
@@ -864,6 +985,8 @@ int main(int argc, char **argv)
     if (!strcmp(argv[2], "media")) return mode_media();
     if (!strcmp(argv[2], "rw")) return mode_rw(argc == 4 ? argv[3] : 0);
     if (!strcmp(argv[2], "appends")) return mode_appends();
+    if (!strcmp(argv[2], "opaque")) return mode_opaque();
+    if (!strcmp(argv[2], "reparse")) return mode_reparse();
     if (!strcmp(argv[2], "bigdir") && argc == 4) return mode_bigdir(argv[3]);
     if (!strcmp(argv[2], "bigdir-rw") && argc == 4) return mode_bigdir_rw(argv[3]);
     return 2;

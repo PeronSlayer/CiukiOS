@@ -170,7 +170,7 @@ void desk_console_poll(struct desktop *d) {
   if (!changed && !d->console_dirty)
     return;
   d->console_dirty = 0;
-  uint32_t ids[16], revisions[16];
+  uint32_t ids[16], revisions[16], pids[16];
   unsigned count = 0;
   for (; count < 16; count++) {
     struct w32r_reply r = {0};
@@ -181,6 +181,7 @@ void desk_console_poll(struct desktop *d) {
       return;
     ids[count] = r.key;
     revisions[count] = r.type;
+    pids[count] = r.disposition;
   }
   for (int i = 0; i < DESK_CLIENTS; i++)
     if (d->clients[i].console_view) {
@@ -219,6 +220,7 @@ void desk_console_poll(struct desktop *d) {
       dc_geometry(d, index);
     }
     struct desk_console_view *v = d->clients[index].console_view;
+    d->clients[index].pid = pids[k];
     if (v->mark || v->revision == revisions[k]) {
       dc_paste_tick(v);
       continue;

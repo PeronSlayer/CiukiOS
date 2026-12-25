@@ -2628,3 +2628,151 @@ Window-handle arguments of USER calls follow Wine's WIN_Handle32: a handle
 that names no live window reaches USER32 and fails there (IsWindow FALSE),
 and a resource a module lacks is the API's 0 result, not a task fault.
 Evidence: `docs/validation/fx-is5win16.md`.
+
+## fx-pointprint round c28 — the printer-driver host (2026-11-29)
+
+Additive host surface for Win16 printer drivers (design and sources: `docs/design/printing-point-and-print.md`, "Round c28"):
+- GDI builtin exports 240-247 (OpenJob, WriteSpool, WriteDialog, CloseJob, DeleteJob, GetSpoolJob, StartSpoolPage, EndSpoolPage;
+  Wine 10.0 `gdi.exe16.spec` ordinals and argument words) in `w16_host_kernel_exports` (`run.c spool`), forwarded to the host's
+  `struct w16_spool_ops`; without them OpenJob answers SP_ERROR (-1).
+- `w16_host_service_task`/`w16_host_service_end` (`tasks.c`): a task without a program module, on the calling thread, holding the
+  token until it ends; `w16_host_load_library`/`w16_host_free_library` and `w16_host_far_call` (`run.c`): LoadLibrary/FreeLibrary for a
+  task and a host-to-16-bit far call with the 32->16 thunk frame rules (boundary, pinned frame, restored frame, escape = 1460).
+- `prndrv.c`: GDI's side of the DDI. `main.c`: the `/PRINTDRIVER` mode the spooler starts for an installed driver image.
+No kernel ABI, syscall or LDT rule changes; the containment rules of section 11 apply unchanged (a driver fault ends its host).
+
+## fx-pointprint round c29 — GDI's services to printer drivers (2026-11-29)
+
+Additive host surface (design and sources: `docs/design/printing-point-and-print.md`, "Round c29"):
+- GDI builtin exports QueryAbort 155 and the brute functions DMBITBLT 201, DMCOLORINFO 202, dmEnumDFonts 206, DMENUMOBJ 207,
+  DMOUTPUT 208, DMPIXEL 209, dmRealizeObject 210, DMSTRBLT 211, DMSCANLR 212, DMEXTTEXTOUT 214, DMGETCHARWIDTH 215 (Wine 10.0
+  `gdi.exe16.spec` ordinals and names; the arguments are the driver functions' of the Windows 3.1 DDK) in `w16_host_kernel_exports`
+  (`run.c brute` → `brute.c w16_brute`): a monochrome raster engine on the driver's memory BITMAP (bmType 0, one plane, one bit per
+  pixel; huge bitmaps through bmSegmentIndex/bmScanSegment), GDI's own physical pens and brushes, and text from the FONTINFO of GDI's
+  raster fonts (`w16_gdi_font_build`, from the CiukiOS .CFN faces). dmEnumObj calls the driver's callback with `w16_host_far_call`
+  from inside the builtin (the frame is restored before the builtin returns).
+- `struct w16_host` gains `print_dcs` (the hDC GDI gave a driver at SETABORTPROC and the job's cancellation flag that QueryAbort
+  reads) and `print_fonts` (the selectors of GDI-realized fonts and their FONTINFO layout: Windows 2.x, or 3.x with RC_BIGFONT).
+- `w16_host_pointer` (`run.c`): the host view of guest bytes through the LDT, the window and the probe.
+- `prndrv.c`: DEVMODE merge through ExtDeviceMode before Enable, SETABORTPROC, banding (NEXTBAND/BANDINFO), GDI raster fonts for a
+  driver that realizes none, SETTEXTALIGN, StretchDIBits simulated with BitBlt (RC_BITBLT), GETTECHNOLOGY, DeviceCapabilities.
+  `main.c /PRINTDRIVER` takes `/DEVMODE "<file>"` and `/POSTSCRIPT` (exit 3: not a PostScript driver).
+No kernel ABI, syscall or LDT rule changes; a fault in a driver still ends its host.
+## fx-pointprint round c30 — Printer Setup, italic simulation, the TrueType engine (2026-11-29)
+
+Additive host surface (design and sources: `docs/design/printing-point-and-print.md`, "Round c30"):
+- GDI builtin exports EngineEnumerateFont 300, EngineDeleteFont 301, EngineRealizeFont 302 (DX:AX), EngineGetCharWidth 303,
+  EngineSetFontContext 304, EngineGetGlyphBMP 305 (Windows 3.1 DDK prototypes; Wine 10.0 `gdi.exe16.spec` names and ordinals) through
+  `run.c brute` → `brute.c w16_brute` → `ttengine.c w16_tt_engine`; the rasterizer is gdi32 resolved at run time by `ops.resolve`
+  (no new import of win16host.exe). `struct w16_host` gains `tt_fonts` (engine fonts: selector, LOGFONT16, rotation).
+- `prndrv.c`: `w16prn_load`/`w16prn_setup`/`w16prn_unload` (ExtDeviceMode DM_COPY|DM_PROMPT[|DM_MODIFY] or DeviceMode without a DC),
+  GDI's TEXTXFORM for its raster fonts (italic simulation, TC_IA_ABLE, overhang), TrueType realization of GDI's fonts before the .CFN
+  faces. `brute.c` text: the italic shear (one pixel per two rows from the bottom). `main.c /PRINTERSETUP` (exit 0 OK, 2 Cancel,
+  1 failure).
+No kernel ABI, syscall or LDT rule changes; a fault in a driver still ends its host.
+
+### fx-pointprint c31 (2026-11-29): original Windows 98 printer drivers (additive)
+
+Recorded in `docs/design/printing-point-and-print.md` "Round c31". Additive changes to this contract's host and runtime:
+`NE_MAX_RESOURCES` is 1024 (Windows 98 SE's HPPCL.DRV has 393 resources) and the loader's per-module resource handle and usage
+arrays are allocated by the module's resource count (`struct w16_module` `res_handle`/`res_usage` are pointers; the frozen
+`abi16.h` records are unchanged); new builtin exports KERNEL.167 GetExpWinVer, KERNEL.230/231 GlobalSmartPageLock/Unlock,
+KERNEL.354 GetAppCompatFlags, USER.427 FindWindowEx, GDI.281/282 DrvSetPrinterData/DrvGetPrinterData, GDI.311 GetFontData,
+GDI.315-317 EngineRealizeFontExt/EngineGetCharWidthStr/EngineGetGlyphBmpExt; GDI.305 EngineGetGlyphBMP pops 22 bytes (the Windows
+9x form). The executable host's load policy is unchanged: USE32 (needed by Windows 98's DIBENG.DLL) is opted into only by the
+ignored-input qualification test.
+
+### fx-pointprint c32 (2026-11-29): DIBENG, engine fonts, three USER exports (additive)
+
+Recorded in `docs/design/printing-point-and-print.md` "Round c32". Additive changes to this contract's host and runtime: a new
+builtin module **DIBENG** (`sdk/win16/host/dibeng.c`; the DIB_* DDI of the Windows 95 DDK at Windows 98 SE's ordinals and
+argument widths), resident on the first `GetModuleHandle("DIBENG")` as Windows 9x keeps it from boot; when the user installed
+their own `DIBENG.DLL` in the Windows system directory, `GetModuleHandle`/`LoadLibrary("DIBENG")` load that file instead, with
+`W16_LDR_ALLOW_USE32` for that one load (the host's load policy is otherwise unchanged). `w16_host_pointer32` gives the host a
+16:32 view for the engine's 32-bit offsets. GDI.302/315 realize Windows 98's 211-byte engine FONTINFO (dfType 3; widths and glyphs
+kept by the host's engine; a zero lfHeight becomes 12 points and is written back) and GDI.305/317 answer wQueryType 2
+(FD_QUERY_OUTLINE) in GGO_NATIVE records. New USER typed adapters: USER.95 GetDlgItemInt, USER.609 SetForegroundWindow, USER.827
+MessageBoxIndirect (`exports.json`, generated tables regenerated). No kernel ABI, syscall, frozen `abi16.h` record or LDT rule
+changes.
+
+### fx-pointprint c33 (2026-11-29): engine-font private fields, stock LOGFONTs, USER.827 completed (additive)
+
+Recorded in `docs/design/printing-point-and-print.md` "Round c33". The engine FONTINFO GDI.302/315 realize now carries Windows 98
+SE GDI.EXE's private fields (34h-3Ah underline/strikeout offsets and sizes, 3Eh the em square, 48h/4Ah escapement/orientation,
+4Ch the horizontal scale 100h, 4Eh the em height; dfFace the relative offset 83h followed by the realized face name). The host's
+EMF playback gives stock fonts Windows 98's LOGFONTs (`w16prn_stock_font`). USER.827 MessageBoxIndirect takes string-table ids
+from the Win16 module, shows its MB_USERICON icon in USER32's box (a WH_CBT hook of the calling thread for the call puts the icon
+in the box's icon place) and passes dwContextHelpId and dwLanguageId; `w16ui_module_image32` (images.c) gives a module's icon as
+a native handle. No kernel ABI, syscall, frozen `abi16.h` record, LDT rule or `exports.json` change.
+
+### fx-pointprint c34 (2026-11-29): glyph-index engine fonts, the MSGBOXCALLBACK thunk kind (additive)
+
+Recorded in `docs/design/printing-point-and-print.md` "Round c34". GDI.302/315 realize Windows 98's glyph-index engine fonts
+(dfType 20h, the glyph count at 1Dh, the break glyph at 1Fh, the character range at 52h; byte 33h bit 2 when the printer's
+GDIINFO dpCaps1 has C1_GLYPH_INDEX and GDI.315's flags lack bit 0; otherwise the character form, range 1Fh-FFh); GDI.299
+EngineGetCharWidthEx is exported as GDI.303's entry point; GDI.303/299/305/316/317 take glyph indices in the glyph form; the host's
+text output gives such a driver glyph WORDs with ETO_GLYPH_INDEX; the builtin DIB engine's DIB_Enable answers dpCaps1 0110h.
+The UI bridge has a sixth procedure-thunk kind, `W16UI_PROC_HELP` (a one-argument stdcall entry, RET 4) for a Win16
+MSGBOXCALLBACK, entered by `w16ui_help16` with an 18-byte HELPINFO16 in a guest temporary. No kernel ABI, syscall, frozen
+`abi16.h` record, LDT rule or `exports.json` change.
+
+### fx-pointprint c35 (2026-11-29): WM_HELP with the 16-bit HELPINFO, DIBENG GDIINFO (additive)
+
+Recorded in `docs/design/printing-point-and-print.md` "Round c35". WM_HELP (53h) moves from DROP to POINTER in
+`sdk/win16/ui/messages.inc`: USER32 -> Win16 window/dialog procedures (callback.c) and the WH_CALLWNDPROC hook (inst16.c) pass a
+far pointer to the 18-byte Win16 HELPINFO in a guest temporary; Win16 SendMessage/DefWindowProc/CallWindowProc of it (messages.c)
+give USER32 a native HELPINFO for the call; posting it is refused (synchronous only). `records.c w16ui_helpinfo16/32` convert the
+record (shared with c34's MSGBOXCALLBACK). The builtin DIB engine's DIB_Enable answers DIBENG.DLL's GDIINFO word for word. No
+kernel ABI, syscall, frozen `abi16.h` record, LDT rule or `exports.json` change.
+
+## fx-win16beta amendment — 2026-12-19
+
+Owner decision 2026-12-19 15:15: Win16 enters the 1.0 Beta. Record: [fx-win16beta](../validation/fx-win16beta.md).
+
+- **NE segment flag 2000h** (supersedes the "Segment flag 2000h" research row and its `segment-32bit-unsupported`
+  default): a 32-bit (USE32) segment for every module, with no launch opt-in, as Windows 98's KRNL386 loads it.
+  Windows 98 SE's own GDI.EXE (segments 32, 36, 37, 39) and DIBENG.DLL carry the bit on code that decodes only as
+  32-bit instructions; Wine 10.0 `krnl386.exe16/ne_segment.c` NE_CreateSegment gives such a segment a 32-bit
+  descriptor. The bit selects the descriptor's D/B width, nothing else (`sdk/win16/host/tasks.c`).
+- **Groups**: every Win16 image started through CreateProcess (Explorer, the Run box, any Win32 program, including a
+  PE child of a Win16 program) starts a new group, as Wine's CreateProcessInternalW starts a new winevdm
+  (`dlls/kernelbase/process.c` create_vdm_process); WinExec/LoadModule between 16-bit tasks stays in the group. The
+  former `win16-member-launch` refusal is removed. Group or arena exhaustion fails CreateProcess with error 8.
+- **Builtins**: OLECLI and OLESVR join the builtin modules (Windows 3.1/9x SYSTEM libraries imported by Write,
+  Cardfile, Paintbrush, Sound Recorder and Packager). COMM's USER entries (200–215, 245) run on the KERNEL32 comm
+  functions; installable drivers (USER.250–257) load a 16-bit DRIVERPROC module through the host's LoadLibrary16;
+  DragObject delivers its messages straight to 16-bit window procedures.
+- **Closure rule**: the import-closure scan of Windows 3.1's and Windows 98 SE's own 16-bit programs is the
+  regression set for the bridge's export table; the record names what stays open.
+- **Sources (round 2, binding)**: Microsoft binaries are disassembled only to observe behaviour, and no code is
+  translated from them. Code comes from Wine and other upstream sources, and behaviour observed in Windows is
+  recorded as fact, marked "observed".
+- **TOOLHELP callbacks (round 2)**: NotifyRegister, InterruptRegister and TerminateApp (TOOLHELP.73–77) run in the
+  host (`sdk/win16/host/toolhelp16.inc`), because their callbacks run on a task's own 16-bit frame. A registration
+  sees the tasks of its own group only, one Win16 VM per group. The record lists the deviations from Windows 3.1
+  TOOLHELP.
+- **Shell dialogs from native programs (round 3, 2026-12-20)**: SHELL.400 SHFormatDrive and SHELL.401 SHCheckDrive
+  run CiukiOS's own Format dialog (`/Programs/files --format=X:`) and ScanDisk (`/Programs/scandisk`) as a child
+  process the bridge waits for as a modal dialog waits (owner disabled, caller's messages dispatched, the group's
+  wake polled, WM_QUIT posted again); the child's exit code is the answer (SHFMT_* values; the Windows 98 Resource
+  Kit's Table 10.7 for ScanDisk). The lead kept TOOLHELP's group scope and its registration refusals (round 3
+  decisions 2 and 3); both are recorded as deviations from Windows 3.1/9x, which have one shared Win16 address
+  space.
+
+### fx-hostfix round 2 (2026-12-20): DDE receiver rules bind to the message's own transfers (fix)
+
+Amends "Class 8 ownership (P5)" of the fx-bc-w16c round 4 amendments. Defect: the receiver rules a 16-bit window procedure's
+return applies (`w16ui_dde_finish`) looked the transfer up by the native block address alone. When the procedure frees the
+block it received, as Microsoft's [WM_DDE_ADVISE](https://learn.microsoft.com/en-us/windows/win32/dataxchg/wm-dde-advise)
+remarks require of a server after a positive ACK ("If the WM_DDE_ACK message is positive, the application should delete the
+global memory object"), KERNEL.GlobalFree retires that transfer and frees its native copy; when the procedure then posts DATA
+(the first hot-link update, as `tests/host/win16/apps/xfer16.c` does), the native heap can give the new copy the freed copy's
+address, and the return of the procedure freed the new DATA's copy before its receiver removed it
+([WM_DDE_DATA](https://learn.microsoft.com/en-us/windows/win32/dataxchg/wm-dde-data): the client frees hData after
+processing it). Rule: every ledger entry carries a creation serial (`w16ui_transfer.serial`, `w16ui.dde_serial`); a message's
+receiver rules (DATA/POKE/ADVISE copy or original, EXECUTE ACK, TERMINATE copies, drop block) apply only to entries recorded
+by the time the message was converted (`callback.c` passes the serial taken after the conversion; GetMessage converts and
+removes with no guest code between, so `w16ui_dde_dequeue` uses the current serial). No ABI, export, message table or
+ownership-rule change. Evidence: `tests/host/win16/ui_transfer_test.c` `recycled_copy` (a recycling, ASan-poisoned native
+heap) fails with use-after-poison in `graphics16` on the previous `dde.c` and passes after; `win16.test_apps.test_data_transfers`
+went from 19 failing runs of 200 (SEGV in `GlobalSize` from `graphics16`) to 0 of 400 on the production host fixture.

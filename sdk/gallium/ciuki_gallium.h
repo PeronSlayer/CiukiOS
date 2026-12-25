@@ -26,6 +26,7 @@ struct pipe_resource;
 #define CG_FAMILY_NV30     12u      /* fx-nv30: nv30 Gallium (sdk/gallium/nouveau/nv30_family.c) */
 #define CG_FAMILY_SVGA     13u      /* fx-svga-gallium (reserved) */
 #define CG_FAMILY_I915     14u      /* fx-i915, Gallium gen3 (915G/915GM/945G/945GM/945GME): i915.c */
+#define CG_FAMILY_CHROME9  24u      /* fx-chromeh6 part 4: VIA Chrome9 HD (VX900, 1106:7122): chrome9.c */
 #define CG_FAMILY_SOFTPIPE 0x8001u  /* softpipe on the CiukiOS software winsys */
 
 /* The display memory a software family presents into (cm_display fields):
@@ -49,6 +50,18 @@ struct cg_family {
      * shared/scanout buffer object and ask the kernel to present it. */
     int (*present)(const struct cm_display *, struct pipe_screen *, struct pipe_context *,
                    struct pipe_resource *color);
+    /* fx-gpunv A9: 1 when the family's kernel module answers
+     * DRM_IOCTL_WAIT_VBLANK (cm_display.wait_vblank, CIUKI_DRM_WAIT_VBLANK)
+     * for its lease: the frontend then offers WGL_EXT_swap_control and
+     * schedules each swap as the DRI2 server and the family's DDX do
+     * (frontend.c swap_wait). 0: no swap control from this module. */
+    int vblank;
+    /* fx-chromeh6 part 6: 1 for VIA Chrome9, whose upstream tree answers a
+     * mutable depth TexImage proxy at level 0 for that level only
+     * (mesa-st-depth-preflight.patch): the frontend installs
+     * st_TestProxyTexImage_depth_level0 (Mesa 21.3.9 core patch 0007) in
+     * each new context. 0: st_TestProxyTexImage as upstream Mesa. */
+    int proxy_depth_level0;
 };
 
 extern const struct cg_family *const cg_families[];
@@ -58,6 +71,8 @@ extern const struct cg_family cg_svga_family; /* fx-svga round 2 (svga.c) */
 extern const struct cg_family cg_i915_family; /* fx-i915 round 4 (i915.c) */
 /* fx-nv30: GeForce FX / GeForce 6 (sdk/gallium/nouveau/nv30_family.c). */
 extern const struct cg_family cg_nv30_family;
+/* fx-chromeh6 part 4: VIA Chrome9 HD (chrome9.c). */
+extern const struct cg_family cg_chrome9_family;
 
 /* The software winsys (winsys_sw.c): display targets in process memory; its
  * displaytarget_display copies into the cm_display passed as the context

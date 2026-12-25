@@ -39,30 +39,71 @@ def variables(path):
 # of a cache key."): _mesa_search_program_cache compared a cached key with
 # memcmp(.., keysize) of the caller's size, reading past a shorter cached
 # key (tests/host/test_mesa_prog_cache.py).
-CORE_PATCHES = {'src/mesa/program/prog_cache.c': ('0001-mesa-dont-memcmp-off-the-end-of-a-cache-key.patch',)}
-CORE_PATCHED = ROOT / 'build/external/mesa-7.11.2-core-ciuki'
+# fx-d3dbeta: tnl_dd/t_dd_vbtmp.h, the fake projective-texture clip
+# interpolation of the drivers without projective vertices (mga, i810): a
+# CiukiOS change, not a backport (CORE-PATCHES.md). A listed header is
+# found through includes(), whose patched roots precede MESA/src/mesa.
+# fx-d3dbeta round 2: main/texstate.c, matrix.c and get.c (0005-0007, one
+# change): no texture matrix stack, and INVALID_OPERATION from the matrix
+# commands and CURRENT_MATRIX queries, at a unit >= MaxTextureCoordUnits
+# (OpenGL 2.1 sections 2.11.2 and 6.1.2); a CiukiOS change (CORE-PATCHES.md).
+# fx-d3dbeta round 2: glsl/opt_copy_propagation.cpp,
+# opt_copy_propagation_elements.cpp and opt_constant_propagation.cpp
+# (0008-0010): the visitors' killed_all is initialised in the constructor,
+# as upstream Mesa does (21.3.9 opt_copy_propagation_elements.cpp,
+# opt_constant_propagation.cpp); sources() substitutes listed src/glsl units
+# as it does src/mesa ones.
+CORE_PATCHES = {'src/mesa/program/prog_cache.c': ('0001-mesa-dont-memcmp-off-the-end-of-a-cache-key.patch',),
+                'src/mesa/swrast_setup/ss_context.c': ('0002-swsetup-defined-member-offset.patch',),
+                'src/mesa/swrast/s_span.c': ('0003-swrast-clip-defined-interpolants.patch',),
+                'src/mesa/tnl_dd/t_dd_vbtmp.h': ('0004-tnl_dd-fake-projective-texture-clip-interpolation.patch',),
+                'src/mesa/main/texstate.c': ('0005-mesa-texture-matrix-stack-texstate.patch',),
+                'src/mesa/main/matrix.c': ('0006-mesa-texture-matrix-stack-matrix.patch',),
+                'src/mesa/main/get.c': ('0007-mesa-texture-matrix-stack-get.patch', '0013-mesa-bgra-array-size.patch'),
+                'src/mesa/main/api_arrayelt.c': ('0012-mesa-bgra-array-element.patch',),
+                'src/mesa/drivers/dri/savage/savagetex.c': ('0018-savage-active-mips.patch','0021-savage-dirty-texture-upload.patch'),
+                'src/mesa/drivers/dri/common/texmem.c': ('0019-dri-texture-eviction.patch',),
+                'src/mesa/drivers/dri/common/texmem.h': ('0019-dri-texture-eviction-header.patch',),
+                'src/mesa/main/texstore.c': ('0015-mesa-compressed-mip-rows.patch',),
+                'src/mesa/main/varray.c': ('0014-mesa-bgra-attribute.patch',),
+                'src/mesa/tnl/t_vb_light.c': ('0011-tnl-validate-changing-shininess.patch',),
+                'src/mesa/tnl/t_draw.c': ('0016-tnl-draw-scratch.patch',),
+                'src/mesa/tnl/t_context.c': ('0017-tnl-destroy-scratch.patch',),
+                'src/mesa/vbo/vbo_split_copy.c': ('0020-vbo-split-copy-keep-bgra.patch',),
+                'src/glsl/opt_copy_propagation.cpp': ('0008-glsl-copy-propagation-killed-all-initialized.patch',),
+                'src/glsl/opt_copy_propagation_elements.cpp':
+                    ('0009-glsl-copy-propagation-elements-killed-all-initialized.patch',),
+                'src/glsl/opt_constant_propagation.cpp': ('0010-glsl-constant-propagation-killed-all-initialized.patch',)}
+# A worktree may share a read-only build/external cache. Host checks can
+# generate new content-addressed views in their own writable cache instead.
+# Keep the logical worktree path: _build names objects relative to ROOT,
+# even when the shared cache is a symlink into another checkout.
+CORE_PATCHED = Path(os.environ.get('CIUKI_MESA_PATCHED_ROOT') or ROOT / 'build/external/mesa-7.11.2-core-ciuki').absolute()
+# normpath: a lexical check would accept $PWD/build/../../x; the symlink-preserving path stays.
+assert Path(os.path.normpath(CORE_PATCHED)).is_relative_to(ROOT)
 
 
 def core_patched(rel):
-    """The patched copy of a vendored core unit (CORE_PATCHES), rebuilt when
-    the vendored file or a patch changes."""
+    """The patched copy of a vendored core unit (CORE_PATCHES), content-addressed:
+    one directory per exact content of the vendored file and its patches, so a
+    path never changes content and worktrees sharing build/external never see
+    each other's copies (fx-d3dbeta review r1 finding 1)."""
     import hashlib
     import shutil
     src = MESA / rel
     patches = [HERE / 'patches' / n for n in CORE_PATCHES[rel]]
     key = hashlib.sha256(src.read_bytes() + b''.join(p.read_bytes() for p in patches)).hexdigest()
-    out = CORE_PATCHED / rel
-    stamp = out.with_name(out.name + '.stamp')
-    if out.is_file() and stamp.is_file() and json.loads(stamp.read_text()).get('key') == key:
+    out = CORE_PATCHED / key[:16] / rel
+    if out.is_file():
         return out
     out.parent.mkdir(parents=True, exist_ok=True)
-    staging = out.with_name(out.name + '.new')
+    # Builders of different archive folders may create the same copy.
+    staging = out.with_name(f'{out.name}.{os.getpid()}.new')
     shutil.copyfile(src, staging)
     for patch in patches:
         subprocess.run(['patch', '--batch', '--fuzz=0', '--no-backup-if-mismatch', '-i', str(patch), str(staging)],
                        check=True, stdout=subprocess.DEVNULL)
     os.replace(staging, out)
-    stamp.write_text(json.dumps({'key': key}) + '\n')
     return out
 
 
@@ -73,13 +114,15 @@ def sources():
     result = [core_patched('src/mesa/' + p) if 'src/mesa/' + p in CORE_PATCHES else MESA / 'src/mesa' / p
               for key in ('MESA_SOURCES', 'MESA_CXX_SOURCES') for p in mesa(key) if p != 'main/dlopen.c']
     glsl = variables(MESA / 'src/glsl/Makefile')
-    result += [MESA / 'src/glsl' / p for key in ('C_SOURCES', 'CXX_SOURCES') for p in glsl(key)]
+    result += [core_patched('src/glsl/' + p) if 'src/glsl/' + p in CORE_PATCHES else MESA / 'src/glsl' / p
+               for key in ('C_SOURCES', 'CXX_SOURCES') for p in glsl(key)]
     result += [MESA / 'src/glsl/builtin_function.cpp']
     api = variables(MESA / 'src/mapi/glapi/sources.mak')
     result += [MESA / 'src/mapi/glapi' / p for p in api('GLAPI_SOURCES') if p != 'glapi_gentable.c']  # dlopen-only API table
     util = variables(MESA / 'src/mapi/mapi/sources.mak')
     result += [MESA / 'src/mapi/mapi' / p for p in util('MAPI_UTIL_SOURCES')]
-    result += sorted((MESA / 'src/mesa/drivers/dri/savage').glob('*.c'))
+    result += [core_patched(str(p.relative_to(MESA))) if str(p.relative_to(MESA)) in CORE_PATCHES else p
+               for p in sorted((MESA / 'src/mesa/drivers/dri/savage').glob('*.c'))]
     result += [MESA / 'src/mesa/drivers/dri/mga' / p for p in variables(MESA / 'src/mesa/drivers/dri/mga/Makefile')('DRIVER_SOURCES')]
     result += [HERE / 'drivers/mga/mga.c', HERE / 'drivers/mga/mga_wire.c']
     result += sorted((MESA / 'src/mesa/drivers/dri/sis').glob('*.c'))
@@ -88,7 +131,8 @@ def sources():
     result += [HERE / "drivers/i810/i810.c", HERE / "drivers/i810/i810_wire.c"]
     result += [MESA / 'src/mesa/drivers/dri/unichrome' / p for p in variables(MESA / 'src/mesa/drivers/dri/unichrome/Makefile')('DRIVER_SOURCES')]
     result += [HERE / 'drivers/unichrome/unichrome.c', HERE / 'drivers/unichrome/unichrome_wire.c']
-    result += [MESA / 'src/mesa/drivers/dri/common' / p for p in ('utils.c','vblank.c','dri_util.c','texmem.c','drirenderbuffer.c')]
+    result += [MESA / 'src/mesa/drivers/dri/common' / p for p in ('utils.c','vblank.c','dri_util.c','drirenderbuffer.c')]
+    result.append(core_patched('src/mesa/drivers/dri/common/texmem.c'))
     return result + [s for f in FAMILIES for s in f['sources'](ROOT, variables)] + [HERE / "options.c", HERE / "dxtn.c", HERE / "cxx_runtime.cpp", HERE / "loader.c", HERE / "drivers/savage/savage.c", HERE / "drivers.c", HERE / "dri_platform.c", HERE / "device.c", HERE / "drivers/savage/savage_wire.c", HERE / "compositor.c"]
 
 
@@ -238,10 +282,20 @@ def adapt_asm(folder, src):
     return copy
 
 
+def core_headers():
+    """One root per listed core header (CORE_PATCHES), holding only that
+    header's patched copy. A unit's quoted include such as "tnl_dd/t_dd_vbtmp.h"
+    is not beside the unit, so the -I order decides: these roots precede
+    MESA/src/mesa in includes()."""
+    return [CORE_PATCHED / core_patched(rel).relative_to(CORE_PATCHED).parts[0] / 'src/mesa'
+            for rel in CORE_PATCHES if rel.endswith('.h')]
+
+
 def includes():
     return [str(p) for p in (HERE, HERE / 'compat', ROOT / 'third_party/libdrm-headers',
             ROOT / 'third_party/linux-savage-drm', ROOT / 'third_party/linux-dri1-drm/mga', MESA / 'src/mesa/drivers/dri/mga', MESA / 'src/mesa/drivers/dri/mga/server', MESA / 'include', MESA / 'src/mapi',
-            MESA / 'src/mesa', MESA / 'src/glsl', MESA / 'src/mesa/drivers/dri/common',
+            *core_headers(), MESA / 'src/mesa', MESA / 'src/glsl',
+            core_patched('src/mesa/drivers/dri/common/texmem.h').parent, MESA / 'src/mesa/drivers/dri/common',
             MESA / 'src/mesa/drivers/dri/sis', MESA / 'src/mesa/drivers/dri/sis/server',
             MESA / 'src/mesa/drivers/dri/savage', MESA / 'src/mesa/drivers/dri/savage/server',
             MESA / 'src/mesa/drivers/dri/i810', MESA / 'src/mesa/drivers/dri/i810/server',
@@ -270,7 +324,9 @@ def compile_flags(sdk=None, sanitize=False, pe=False, extra_flags=(), x86_asm=Fa
     for key in ('CPATH', 'C_INCLUDE_PATH', 'CPLUS_INCLUDE_PATH', 'LIBRARY_PATH'):
         env.pop(key, None)
     cc = 'clang'
-    flags = ['-O2','-g','-ffunction-sections','-fdata-sections','-fno-strict-aliasing',
+    # fx-relaudit round 2: -ffile-prefix-map keeps build-host paths out of
+    # __FILE__ (assert, _mesa_problem) and debug info; also for assembly.
+    flags = ['-O2','-g',f'-ffile-prefix-map={ROOT}=.','-ffunction-sections','-fdata-sections','-fno-strict-aliasing',
              '-ffp-contract=off','-DIN_DRI_DRIVER','-D__user=','-DUSE_MGL_NAMESPACE','-DMAPI_MODE_UTIL','-D_POSIX_C_SOURCE=200809L',
              '-D_DEFAULT_SOURCE','-D_XOPEN_SOURCE=700',
              '-DGLX_DIRECT_RENDERING','-DUSE_EXTERNAL_DXTN_LIB=1']
@@ -278,6 +334,11 @@ def compile_flags(sdk=None, sanitize=False, pe=False, extra_flags=(), x86_asm=Fa
         flags += ['--target=i686-pc-windows-msvc','-march=pentiumpro','-fgnuc-version=4.2.1',
                   '-ffreestanding','-fno-builtin','-fno-stack-protector','-mno-sse','-mno-sse2','-mno-mmx',
                   '-fno-vectorize','-fno-slp-vectorize','-fno-jump-tables','-U_WIN32','-U__WIN32__','-UWIN32','-DCIUKI_MESA_PE=1','-D__CIUKIOS__=1',
+                  # fx-glfast: Mesa's own thread support (u_thread.h PTHREADS:
+                  # per-thread current context and dispatch once a second
+                  # thread appears), on compat-pe/threads/pthread.h. No source
+                  # change.
+                  '-DPTHREADS','-I',str(HERE/'compat-pe/threads'),
                   '-I',str(HERE/'compat-pe'),'-include',str(HERE/'compat-pe/pe_config.h'),'-nostdinc','-isystem',str(ROOT/'third_party/wine/mesa-headers'),
                   '-isystem',subprocess.check_output([cc,'-print-resource-dir'],text=True).strip()+'/include']
     else:
@@ -331,7 +392,7 @@ def asm_flags(pe, flags, extra_flags, matypes_dir):
     result += [f for f in flags if f.startswith(('-D', '-U'))]
     # GCC's preprocessor defines __STDC__ for .S files and clang's does not;
     # without it assyntax.h (80-86) pastes names with x/**/y.
-    result += ['-D__STDC__=1', '-Wno-builtin-macro-redefined', '-I', str(matypes_dir)]
+    result += ['-D__STDC__=1', '-Wno-builtin-macro-redefined', f'-ffile-prefix-map={ROOT}=.', '-I', str(matypes_dir)]
     return result + [a for p in includes() for a in ('-I', p)]
 
 
@@ -339,7 +400,10 @@ def _build(folder, sdk, sanitize, pe, extra_flags=(), x86_asm=False):
     cc, flags, env = compile_flags(sdk, sanitize, pe, extra_flags, x86_asm)
     objs = []
     selected = sources()
-    if pe: selected.append(HERE / "pe_runtime.c")
+    # fx-glfast round 2: pe_threads.c (the PTHREADS platform side) is this
+    # recipe's alone; sdk/mesa-historical/target.py compiles pe_runtime.c for
+    # Mesa cores without thread support.
+    if pe: selected += [HERE / "pe_runtime.c", HERE / "pe_threads.c"]
     if x86_asm:
         assembler = asm_flags(pe, flags, extra_flags, matypes(folder, cc, flags + ['-std=gnu99'], env))
         selected += x86_sources()
@@ -348,6 +412,9 @@ def _build(folder, sdk, sanitize, pe, extra_flags=(), x86_asm=False):
         language = ['-std=gnu++98','-fno-exceptions','-fno-rtti','-fno-threadsafe-statics'] if src.suffix=='.cpp' else ['-std=gnu99']
         dep = obj.with_suffix('.d')
         extra = [a for f in FAMILIES for a in f['flags'](ROOT, src)]
+        if src.is_relative_to(CORE_PATCHED):
+            # the content-addressed copy lives under CORE_PATCHED/<key>/<rel> (core_patched)
+            extra += ['-I', str((MESA.joinpath(*src.relative_to(CORE_PATCHED).parts[1:])).parent)]
         if 'mga' in src.parts: extra += ['-DdriDriverAPI=cm_mga_DriverAPI', '-D__driConfigOptions=cm_mga_ConfigOptions', '-D__driDriverExtensions=cm_mga_DriverExtensions']
         if "sis" in src.parts and src.is_relative_to(MESA):
             extra += ["-DdriDriverAPI=cm_sis_driDriverAPI", "-D__driDriverExtensions=cm_sis_driDriverExtensions",
@@ -355,6 +422,27 @@ def _build(folder, sdk, sanitize, pe, extra_flags=(), x86_asm=False):
                       "-I", str(MESA / "src/mesa/drivers/dri/sis/server")]
         if pe and src.name in ('program_parse.tab.c','glcpp-parse.c'): extra += ['-Dmalloc=cm_parser_malloc','-Dfree=cm_parser_free']
         if pe and src.name in ('context.c','ralloc.c'): extra += ['-Datexit=cm_atexit']
+        # fx-d3d89 round 2: host sanitizer tier only. radeon_bo_legacy.c
+        # bo_free (412) passes &bo_legacy->tobj->base for a VRAM buffer never
+        # placed in a texture heap (tobj NULL; WineD3D's buffer probe frees
+        # one): base is the first member, so the address is NULL, and
+        # driDestroyTextureObject (texmem.c 326) ignores NULL. The unchanged
+        # upstream source stays; as with shift/pointer-overflow above, the
+        # host tier does not trap on that idiom in this one file.
+        if sanitize and src.name=='radeon_bo_legacy.c': extra += ['-fno-sanitize=null']
+        # fx-d3dbeta round 2: host sanitizer tier only. glsl_symbol_table.h
+        # registers its C++ destructor, which takes a glsl_symbol_table *,
+        # with ralloc_set_destructor through a cast to void (*)(void *), and
+        # ralloc.c unsafe_free calls it through that type (the one ralloc
+        # destructor of Mesa 7.11.2; reached when a GLSL shader compiles, as
+        # WineD3D's vertex pipe does on Intel gen2). The two pointer types
+        # share one representation on every target. Upstream later gave the
+        # destructor a void * parameter (Mesa 21.3.9 util/ralloc.h 491-496,
+        # DECLARE_ALLOC_CXX_OPERATORS_TEMPLATE). A patched copy of the
+        # header cannot take effect: src/glsl includes it by quote from its
+        # own directory. The unchanged source stays; the host tier does not
+        # trap on that call in this one file.
+        if sanitize and src==MESA/'src/glsl/ralloc.c': extra += ['-fno-sanitize=function']
         compile_src=src
         if src==MESA/'src/mesa/main/enums.c':
             # Keep vendored bytes pristine. C bsearch callbacks must have the

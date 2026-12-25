@@ -55,7 +55,7 @@ class Family:
         subprocess.run(['nice', '-n', '19', *command, *cls.extra, str(ROOT / 'tests/host' / cls.test),
                         *[str(VIDEO / u) for u in cls.units], '-o', str(cls.binary)], check=True)
 
-    def test_scenarios(self):
+    def run_scenarios(self):
         for scenario in self.scenarios:
             with self.subTest(scenario=scenario):
                 done = subprocess.run([str(self.binary), scenario], capture_output=True, text=True, timeout=300,
@@ -65,6 +65,9 @@ class Family:
 
 
 class Rage128(Family, unittest.TestCase):
+    def test_scenarios(self):
+        self.run_scenarios()
+
     name = 'r128'
     test = 'r128_mesa_lock_test.c'
     units = ('rage128/mesa_drm.c', 'rage128/mesa_owner.c', 'drm/drm.c', 'rage128/mesa_cce.c', 'drm/dri1_irq.c')
@@ -78,6 +81,9 @@ class Rage128(Family, unittest.TestCase):
 
 
 class Radeon(Family, unittest.TestCase):
+    def test_scenarios(self):
+        self.run_scenarios()
+
     name = 'radeon'
     test = 'radeon_mesa_lock_test.c'
     units = ('radeon2d/mesa_owner.c', 'drm/drm.c')
@@ -86,6 +92,9 @@ class Radeon(Family, unittest.TestCase):
 
 
 class Mach64(Family, unittest.TestCase):
+    def test_scenarios(self):
+        self.run_scenarios()
+
     name = 'mach64'
     test = 'mach64_mesa_lock_test.c'
     units = ('mach64/mesa_owner.c', 'drm/drm.c')
@@ -93,15 +102,36 @@ class Mach64(Family, unittest.TestCase):
 
 
 class Nouveau(Family, unittest.TestCase):
+    def test_scenarios(self):
+        self.run_scenarios()
+
     name = 'nv2d'
     test = 'nv2d_mesa_lock_test.c'
     # fx-nv30 round 6: the real render3d.c serves the owner stop's service close
-    units = ('nv2d/mesa_owner.c', 'drm/drm.c', 'render3d.c')
-    scenarios = ('concurrent', 'refused', 'probe', 'handoff', 'handoff_refused', 'handoff_lost')
+    units = ('nv2d/mesa_owner.c', 'drm/drm.c', 'render3d.c', 'linuxdrm/agp_kernel.c')
+    scenarios = ('concurrent', 'refused', 'probe', 'handoff', 'handoff_refused', 'handoff_lost',
+                 'bridge_identity', 'probe_teardown', 'probe_dma', 'open_cleanup', 'close_heap', 'close_unpin',
+                 'admission', 'admission_fail', 'admission_missing', 'marker_store', 'marker_previous',
+                 'marker_deferred', 'marker_deferred_fail', 'marker_end', 'marker_cancel', 'agp', 'agp_map_refused', 'agp_retained',
+                 'rom', 'rom_lost', 'native', 'native_load', 'native_nomode', 'native_restore', 'native_publish', 'native_reclaim',
+                 'native_gl', 'native_gl_stop', 'native_gl_refused', 'native_irq', 'native_render')
     # fx-nv30 round 6 (the DOS hand-off, design f7-family-nvidia-nv30.md
     # 18.1): one safeguard of mesa_platform.c taken out of a scratch copy;
     # the named scenario must fail.
     mutants = (
+        ('published mode replacement crosses the private scanout API',
+         'int e=nv2d_mesa_native_reclaim();',
+         'int e=nv2d_mesa_native_reclaim(); if (!e) e=nv_mesa_kms_cpu(native.nv,1,&native.scanout);',
+         'native_publish'),
+        ('probe discards teardown loss after request refusal',
+         'if (d) e = d; /* teardown loss outranks an earlier request refusal */', 'if (!e) e = d;', 'probe_teardown'),
+        ('failed PCI update discards possible DMA ownership',
+         'else { platform.master = true; platform.lost = true; }',
+         'else platform.master = false;', 'probe_dma'),
+        ('probe discards owner cleanup loss after request refusal',
+         'if (r) e = r;', 'if (!e) e = r;', 'probe_dma'),
+        ('end ignores a failed heap release or unpin',
+         'if (platform.lost) { e = -EIO; clean = false; }', '', 'close_heap'),
         ('close in the stop re-enters the presenter',
          '    if (platform.stopping) return 0;\n    return fbdev_render3d_enter', '    return fbdev_render3d_enter',
          'handoff_refused'),
@@ -115,6 +145,12 @@ class Nouveau(Family, unittest.TestCase):
         ('the heap claim kept after a clean unload', '    if (clean) release_heap();', '', 'probe'),
         ('the qualification survives the stop', '    platform.qualified = false;        /*',
          '    /*', 'handoff_refused'),
+        # fx-gpunv render minor: a render file only on the published native device.
+        ('a render file opens on an unpublished native device',
+         'static int native_render_device(void *ctx, struct nv_mesa **out)\n{\n    (void)ctx;\n'
+         '    if (!platform.native || !native.published ||',
+         'static int native_render_device(void *ctx, struct nv_mesa **out)\n{\n    (void)ctx;\n'
+         '    if (!platform.native ||', 'native_render'),
     )
 
     def test_mutants(self):

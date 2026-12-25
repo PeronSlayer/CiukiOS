@@ -378,7 +378,8 @@ static void test_programs_setup(void)
     RUN("SETUP COMPONENTS INSTALL games", 1);
     HAS(o, "Insert the CiukiOS CD");
     RUN("SETUP COMPONENTS INSTALL nope", 1);
-    HAS(o, "No Windows component has that id.");
+    /* upd13c lead wording: native Setup manages CiukiOS components. */
+    HAS(o, "No CiukiOS component has that id. SETUP COMPONENTS LIST shows them.");
     RUNIN("SETUP STARTDISK A:", "y\n", 0);
     HAS(o, "All the data on it will be erased."); HAS(o, "The startup disk is ready."); assert(startdisks == 1);
     RUN("SETUP STARTDISK B:", 2);

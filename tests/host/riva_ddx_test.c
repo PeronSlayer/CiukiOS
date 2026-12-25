@@ -47,6 +47,17 @@ static void pixels(unsigned depth)
         int sx=k&1?1:5,dx=k&1?5:1,sy=k&2?2:6,dy=k&2?6:2;
         CHECK(!riva_port_copy(port,sx,sy,dx,dy,12,8));
     }
+    CHECK(!riva_port_resident_rows(port,1024));chip.height=1024;
+    CHECK(!riva_port_fill(port,4,513,9,7,fg));CHECK(model_pixel(&chip,4,513)==fg);
+    CHECK(!riva_port_copy(port,4,513,4,30,9,7));CHECK(model_pixel(&chip,4,30)==fg);
+    CHECK(riva_port_fill(port,0,1023,2,2,0)==-22);
+    CHECK(!riva_port_adjust_frame(port,512));
+    uint32_t address=(uint32_t)chip.cr[0x0d]|(uint32_t)chip.cr[0x0c]<<8|
+        (uint32_t)(chip.cr[0x19]&31u)<<16|(uint32_t)(chip.cr[0x2d]&0x60u)<<16;
+    CHECK(address==512u*chip.pitch/4u);
+    CHECK(!riva_port_adjust_frame(port,0));CHECK(!chip.cr[0x0c] && !chip.cr[0x0d]);
+    CHECK(!riva_port_resident_rows(port,0));chip.height=480;
+    CHECK(riva_port_fill(port,0,513,2,2,0)==-22);
     uint8_t pat[8]={0x81,0x42,0x24,0x18,0xc3,0xa5,0x5a,0xff};
     uint32_t a=depth==24?0x112233:depth==15?0x1234:0x34,b=depth==24?0xaabbcc:depth==15?0x4567:0x67;
     CHECK(!riva_port_pattern(port,32,24,16,16,pat,a,b));
@@ -72,6 +83,30 @@ static void pixels(unsigned depth)
     CHECK(!riva_port_sync(port));
     fprintf(stderr,"depth=%u mode/2D/cursor/DPMS/VT digest=%016llx\n",depth,(unsigned long long)chip.digest);
     destroy();
+}
+static void resident_kept_restore(unsigned depth)
+{
+    open_model(depth);
+    uint8_t cr[25];memcpy(cr,chip.cr,sizeof(cr));
+    uint8_t extended=chip.cr[0x19],horiz=chip.cr[0x2d],pan=chip.attr[0x13];
+    uint32_t config=word(chip.reg+0x100200),pll=word(chip.reg+0x680508);
+    enter(depth,true);
+    CHECK(!riva_port_resident_rows(port,1024));
+    CHECK(!riva_port_adjust_frame(port,512));
+    CHECK(chip.cr[0x0c] || chip.cr[0x0d] || (chip.cr[0x19]&31u));
+    struct riva_port_info state;riva_port_info(port,&state);CHECK(state.kept);
+    CHECK(word(chip.reg+0x100200)==config && word(chip.reg+0x680508)==pll);
+    for(unsigned i=0;i<25;i++)if(i!=0x11 && i!=0x0c && i!=0x0d)CHECK(chip.cr[i]==cr[i]);
+    unsigned writes=chip.writes;
+    CHECK(riva_port_adjust_frame(port,1024)==-22 && chip.writes==writes);
+    /* Leave while the resident page is still visible: no prior home or
+     * DPMS call may mask a missing saved-scanout restoration. */
+    CHECK(!riva_port_leave(port));
+    CHECK(!memcmp(cr,chip.cr,sizeof(cr)));
+    CHECK(chip.cr[0x19]==extended && chip.cr[0x2d]==horiz && chip.attr[0x13]==pan);
+    CHECK(word(chip.reg+0x100200)==config && word(chip.reg+0x680508)==pll);
+    destroy();
+    fprintf(stderr,"NV03 resident kept restore depth=%u: viewport only, refused row untouched, LeaveVT restores saved scanout PASS\n",depth);
 }
 static void modes(void)
 {
@@ -375,6 +410,8 @@ static void scan_modes(void)
 }
 int main(void)
 {
-    pixels(8);pixels(15);pixels(24);modes();failures();edid();memory_sizes();expansion();transition_failures();failed_start_recovery();scan_modes();
+    pixels(8);pixels(15);pixels(24);
+    resident_kept_restore(8);resident_kept_restore(15);resident_kept_restore(24);
+    modes();failures();edid();memory_sizes();expansion();transition_failures();failed_start_recovery();scan_modes();
     fprintf(stderr,"Riva DDX: %u checks PASS\n",checks);return 0;
 }

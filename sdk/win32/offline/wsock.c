@@ -20,6 +20,8 @@ struct ws_slot {
     int errors[6];
     int connecting,listening,nonblocking,overlapped;
     unsigned send_ms,receive_ms;
+    uintptr_t close_owner,close_tid;
+    uint64_t close_serial;
 };
 static void async_cleanup(void);
 static unsigned async_pending(void);
@@ -142,6 +144,70 @@ static __attribute__((noinline)) int release(int fd) {
     (void)native(CIUKI_SYS_CLOSE,(uintptr_t)fd,0,0,0);leases[fd].used=0;unlock();return cancelled;
 }
 static __attribute__((noinline)) int finish(int fd,int r) { return release(fd)?-EINTR:r; }
+/* fx-q3net2 (wssync.inc ws_pin): the descriptor a call uses. HOLD_PIN: the
+ * call makes one native call that cannot wait, the socket's own descriptor
+ * is pinned (no native call). HOLD_TRANSFER: pinned when the socket is
+ * nonblocking (its transfer cannot wait), otherwise a duplicated lease.
+ * HOLD_LEASE: always the duplicated lease. A full pin table falls back to
+ * the lease, which is always correct. One guard section; the slot's type,
+ * family and blocking mode come with it. */
+enum { HOLD_LEASE, HOLD_PIN, HOLD_TRANSFER };
+struct ws_hold { int fd,pin,type,family,nonblocking; };
+static __attribute__((noinline)) int hold(uintptr_t socket_,struct ws_hold *h,int mode) {
+    int fd=-1,error=10038; lock();
+    *h=(struct ws_hold){.fd=-1,.pin=-1,.family=AF_INET};
+    if(!starts) error=10093;
+    else if(blocking_current())error=10036;
+    else for(unsigned i=0;i<WS_SLOTS;i++) if(sockets[i].handle && sockets[i].handle==socket_) {
+        /* A close in progress owns the descriptor (acquire). */
+        if(sockets[i].fd<0) { error=10035;break; }
+        h->type=sockets[i].type;h->family=sockets[i].family;h->nonblocking=sockets[i].nonblocking;
+        if(mode==HOLD_PIN || (mode==HOLD_TRANSFER && h->nonblocking)) {
+            for(unsigned p=0;p<WS_PINS;p++) if(!pins[p].used) {
+                pins[p]=(struct ws_pin){.owner=(uintptr_t)NtCurrentTeb(),.tid=(uintptr_t)NtCurrentTeb()->ClientId.UniqueThread,
+                    .socket=socket_,.generation=generation,.used=1};
+                h->pin=(int)p;fd=sockets[i].fd;break;
+            }
+#ifdef W32_HOST_MODEL
+            if(h->pin<0)pin_fallbacks++;
+            else { unsigned n=0;for(unsigned p=0;p<WS_PINS;p++)n+=pins[p].used;if(n>pin_peak)pin_peak=n; }
+#endif
+        }
+        if(h->pin<0) {
+            fd=native(CIUKI_SYS_FCNTL,(uintptr_t)sockets[i].fd,F_DUPFD_CLOEXEC,0,0);
+            if(fd<0) { error=win_error(-fd); fd=-1; }
+            else lease_add(fd,sockets[i].nonblocking,socket_);
+        }
+        break;
+    }
+    unlock(); if(fd<0) fail(error); h->fd=fd; return fd;
+}
+static __attribute__((noinline)) int hold_cancelled(const struct ws_hold *h) {
+    if(h->pin<0)return lease_cancelled(h->fd);
+    lock();int yes=!starts || pins[h->pin].cancelled || pins[h->pin].generation!=generation;unlock();
+    return yes;
+}
+/* The pin's or lease's end; nonzero: a close, cleanup or cancellation
+ * overtook the call (WSAEINTR). */
+static __attribute__((noinline)) int unhold(const struct ws_hold *h) {
+    if(h->pin<0)return release(h->fd);
+    lock();struct ws_pin *p=&pins[h->pin];
+    int cancelled=p->used && (p->cancelled || p->generation!=generation);
+    p->used=0;unlock();return cancelled;
+}
+static int hold_finish(const struct ws_hold *h,int r) { return unhold(h)?-EINTR:r; }
+/* closesocket and final WSACleanup: the descriptor of `socket_` (0: of
+ * every socket) is closed only after the pinned calls on it returned.
+ * Those calls make one nonblocking native call, so the wait is bounded by
+ * it; a terminated pinner is dropped by thread_cleanup. */
+static __attribute__((noinline)) void close_pins_wait(uintptr_t socket_) {
+    for(;;) {
+        lock();unsigned busy=0;
+        for(unsigned p=0;p<WS_PINS;p++)busy+=pins[p].used && (!socket_ || pins[p].socket==socket_);
+        unlock();if(!busy)return;
+        (void)native(CIUKI_SYS_SLEEP_MS,1,0,0,0);
+    }
+}
 static int create_native(int family,int type,int protocol) {
     lock();if(!starts) { unlock();return -EINTR; }creating++;unlock();
     int fd=native(CIUKI_SYS_SOCKET,(uintptr_t)family,(uintptr_t)type|SOCK_NONBLOCK,(uintptr_t)protocol,0);
@@ -150,7 +216,7 @@ static int create_native(int family,int type,int protocol) {
 static uintptr_t adopt(int fd,int type,int family) {
     uintptr_t handle=WS_INVALID; int error=10024; lock();
     if(!starts || (leases[fd].used && (leases[fd].cancelled || leases[fd].generation!=generation))) error=10004;
-    else if(next_handle<0x7fffffffU) for(unsigned i=0;i<WS_SLOTS;i++) if(!sockets[i].handle) {
+    else if(next_handle<0x7fffffffU) for(unsigned i=0;i<WS_SLOTS;i++) if(!sockets[i].handle && !sockets[i].close_serial) {
         handle=next_handle++; sockets[i]=(struct ws_slot){.handle=handle,.fd=fd,.type=type,.family=family,.overlapped=1};leases[fd].used=0;break;
     }
     unlock(); if(handle==WS_INVALID) { release(fd); fail(error); } return handle;
@@ -174,6 +240,7 @@ int W32API WSACleanup(void) {
     if(!--starts) {
         draining=1;
         for(unsigned i=0;i<CIUKI_OPEN_MAX;i++)if(leases[i].used)leases[i].cancelled=1;
+        for(unsigned i=0;i<WS_PINS;i++)if(pins[i].used)pins[i].cancelled=1;   /* fx-q3net2 */
         for(unsigned i=0;i<64;i++)if(threads[i])threads[i]->cancelled=1;
         /* ExitProcess has already terminated peers without thread detach.
          * Their private leases and cache references cannot unwind. */
@@ -181,7 +248,9 @@ int W32API WSACleanup(void) {
             for(unsigned i=0;i<CIUKI_OPEN_MAX;i++)if(leases[i].used) {
                 (void)native(CIUKI_SYS_CLOSE,i,0,0,0);leases[i].used=0;
             }
+            for(unsigned i=0;i<WS_PINS;i++)pins[i].used=0;
             for(unsigned i=0;i<64;i++)if(threads[i])threads[i]->resolving=threads[i]->blocked=0;
+            for(unsigned i=0;i<WS_SLOTS;i++)sockets[i].close_serial=0;
             creating=0;
         }
         async_cleanup();
@@ -191,7 +260,11 @@ int W32API WSACleanup(void) {
             sockets[i].handle=0;
         }
     } else { unlock();return 0; }
-    unlock(); for(unsigned i=0;i<count;i++) {
+    unlock();
+    /* fx-q3net2: no descriptor is closed under a pinned call (no new pin
+     * starts: starts is 0). */
+    close_pins_wait(0);
+    for(unsigned i=0;i<count;i++) {
         struct ciuki_socket_linger abortive={1,0};
         struct ciuki_socket_option q={.size=sizeof(q),.version=1,.fd=fds[i],.operation=1,.level=SOL_SOCKET,
             .name=SO_LINGER,.value=WP(&abortive),.length=sizeof(abortive)};
@@ -199,7 +272,9 @@ int W32API WSACleanup(void) {
     }
     for(;;) {
         lock();unsigned active=async_pending()+creating;
+        for(unsigned i=0;i<WS_SLOTS;i++)active+=sockets[i].close_serial!=0;
         for(unsigned i=0;i<CIUKI_OPEN_MAX;i++)active+=leases[i].used;
+        for(unsigned i=0;i<WS_PINS;i++)active+=pins[i].used;
         for(unsigned i=0;i<64;i++)if(threads[i])active+=threads[i]->resolving!=0;
         if(!active) { for(unsigned i=0;i<64;i++)if(threads[i])thread_free(i);draining=0;unlock();break; }
         unlock();(void)native(CIUKI_SYS_SLEEP_MS,1,0,0,0);
@@ -213,26 +288,50 @@ uintptr_t W32API socket(int family,int type,int protocol) {
     int fd=create_native(family,type,protocol);
     return fd<0 ? (uintptr_t)result(fd) : adopt(fd,type,family);
 }
-static __attribute__((noinline)) int close_finish(uintptr_t socket_,int fd,int r,int restore) {
+static __attribute__((noinline)) int close_finish(uintptr_t socket_,int fd,int r,int restore,int wait_udp) {
     lock();int cancelled=leases[fd].cancelled || leases[fd].generation!=generation;
+    uint32_t epoch=leases[fd].generation;uint64_t serial=leases[fd].serial;
+    struct ws_slot *closing_slot=0;
     /* Thread-local hook cancellation leaves an uncommitted close available
      * for retry. Process cleanup invalidates the generation/handle instead. */
     restore=restore && starts && leases[fd].generation==generation;
-    for(unsigned i=0;i<WS_SLOTS;i++)if(sockets[i].handle==socket_ && sockets[i].fd<0) {
-        if(restore)sockets[i].fd=fd;else sockets[i].handle=0;
+    for(unsigned i=0;i<WS_SLOTS;i++)if(sockets[i].close_serial==serial) {
+        if(restore) { sockets[i].fd=fd;sockets[i].close_serial=0; }
+        else {
+            sockets[i].handle=0;closing_slot=&sockets[i];
+        }
         break;
     }
     if(!restore) {
         for(unsigned i=0;i<CIUKI_OPEN_MAX;i++)if(leases[i].used && leases[i].socket==socket_ && i!=(unsigned)fd)leases[i].cancelled=1;
+        for(unsigned i=0;i<WS_PINS;i++)if(pins[i].used && pins[i].socket==socket_)pins[i].cancelled=1;   /* fx-q3net2 */
         if(cancelled) {
             struct ciuki_socket_linger abortive={1,0};
             struct ciuki_socket_option q={.size=sizeof(q),.version=1,.fd=fd,.operation=1,.level=SOL_SOCKET,
                 .name=SO_LINGER,.value=WP(&abortive),.length=sizeof(abortive)};
             (void)native(CIUKI_SYS_SOCKOPT,(uintptr_t)&q,0,0,0);
         }
-        int closed=native(CIUKI_SYS_CLOSE,(uintptr_t)fd,0,0,0);if(!r)r=closed;
+        unlock();
+        /* fx-q3net2: calls that pinned this descriptor return first; the
+         * handle is gone, so no new pin starts. */
+        close_pins_wait(socket_);
+        /* UDP deletion may sleep. Other handles must progress through the
+         * facade while the native fd can already be reused by their leases. */
+        int closed;
+        if(wait_udp) {
+            struct ciuki_socket_option q={.size=sizeof(q),.version=1,.fd=fd,
+                .operation=CIUKI_SOCKOPT_CLOSE_WAIT_UDP};
+            closed=native(CIUKI_SYS_SOCKOPT,(uintptr_t)&q,0,0,0);
+        } else closed=native(CIUKI_SYS_CLOSE,(uintptr_t)fd,0,0,0);
+        if(!r)r=closed;
+        lock();
+        cancelled|=!starts || epoch!=generation;
+        if(closing_slot && closing_slot->close_serial==serial)closing_slot->close_serial=0;
     }
-    leases[fd].used=0;unlock();return result(cancelled?-EINTR:r);
+    if(leases[fd].generation==epoch && leases[fd].serial==serial) {
+        cancelled|=leases[fd].cancelled;leases[fd].used=0;
+    }
+    unlock();return result(cancelled?-EINTR:r);
 }
 int W32API closesocket(uintptr_t socket_) {
     /* Transfer the table's fd, reserving the slot for a possible nonblocking
@@ -242,7 +341,8 @@ int W32API closesocket(uintptr_t socket_) {
     else if(blocking_current())error=10036;
     else for(unsigned i=0;i<WS_SLOTS;i++)if(sockets[i].handle==socket_ && socket_ && sockets[i].fd>=0) {
         fd=sockets[i].fd;type=sockets[i].type;ipv4=sockets[i].family==AF_INET;
-        lease_add(fd,sockets[i].nonblocking,socket_);sockets[i].fd=-1;break;
+        lease_add(fd,sockets[i].nonblocking,socket_);sockets[i].fd=-1;
+        sockets[i].close_serial=leases[fd].serial;sockets[i].close_owner=leases[fd].owner;sockets[i].close_tid=leases[fd].tid;break;
     }
     unlock();if(fd<0)return fail(error);
     if(ipv4 && type==SOCK_STREAM) {
@@ -254,17 +354,17 @@ int W32API closesocket(uintptr_t socket_) {
                 unsigned pending=0;bytes=4;q.name=SO_TX_BYTES;q.value=WP(&pending);
                 int r=native(CIUKI_SYS_SOCKOPT,(uintptr_t)&q,0,0,0);
                 if(r<0 || !pending)break;
-                if(leases[fd].nonblocking)return close_finish(socket_,fd,-EAGAIN,1);
+                if(leases[fd].nonblocking)return close_finish(socket_,fd,-EAGAIN,1,0);
                 r=sync_pause(fd,deadline);
                 if(r==-ETIMEDOUT) {
                     linger.seconds=0;q.name=SO_LINGER;q.value=WP(&linger);q.operation=1;q.length=sizeof(linger);
                     (void)native(CIUKI_SYS_SOCKOPT,(uintptr_t)&q,0,0,0);break;
                 }
-                if(r)return close_finish(socket_,fd,r,1);
+                if(r)return close_finish(socket_,fd,r,1,0);
             }
         }
     }
-    return close_finish(socket_,fd,0,0);
+    return close_finish(socket_,fd,0,0,ipv4 && type==SOCK_DGRAM);
 }
 static int family_of(uintptr_t s) {
     int family=AF_INET; lock();
@@ -274,8 +374,13 @@ static int family_of(uintptr_t s) {
 static int address_in(void *out,const void *address,int length,int family) {
     int need=family==AF_IPX?14:16;
     if(!address)return -EFAULT;
-    if(length<need || (family!=AF_IPX && length!=16))return -EINVAL;
-    w32_fill(out,0,16);w32_copy(out,address,(uint32_t)need);return 0;
+    if(length<need)return -EFAULT;
+    /* fx-q3net: Winsock's IPv4 sin_zero is padding, while the native ABI
+     * requires zero reserved bytes. Quake III's default-interface bind and
+     * SOCKS connect initialize only family/port/address. Convert those fields
+     * into a zeroed carrier; IPX has 14 meaningful bytes. Larger application
+     * buffers are allowed, but never copied past the family's address. */
+    w32_fill(out,0,16);w32_copy(out,address,family==AF_IPX?14:8);return 0;
 }
 static int addressed(uint32_t op,uintptr_t socket_,const void *address,int length) {
     int fd=acquire(socket_,0); if(fd<0) return -1;
@@ -294,7 +399,7 @@ static int addressed(uint32_t op,uintptr_t socket_,const void *address,int lengt
 }
 int W32API bind(uintptr_t s,const void *a,int n) { return addressed(CIUKI_SYS_BIND,s,a,n); }
 int W32API connect(uintptr_t s,const void *a,int n) { int r=addressed(CIUKI_SYS_CONNECT,s,a,n);async_connect(s,r);return r; }
-int W32API listen(uintptr_t s,int backlog) { int fd=acquire(s,0); if(fd<0)return -1; int r=native(CIUKI_SYS_LISTEN,(uintptr_t)fd,(uintptr_t)backlog,0,0); release(fd);if(r>=0) { lock();for(unsigned i=0;i<WS_SLOTS;i++)if(sockets[i].handle==s)sockets[i].listening=1;unlock(); }return result(r); }
+int W32API listen(uintptr_t s,int backlog) { struct ws_hold h;int fd=hold(s,&h,HOLD_PIN); if(fd<0)return -1; int r=native(CIUKI_SYS_LISTEN,(uintptr_t)fd,(uintptr_t)backlog,0,0); (void)unhold(&h);if(r>=0) { lock();for(unsigned i=0;i<WS_SLOTS;i++)if(sockets[i].handle==s)sockets[i].listening=1;unlock(); }return result(r); }
 uintptr_t W32API accept(uintptr_t s,void *a,int *n) {
     int type=0,fd=acquire(s,&type); if(fd<0)return WS_INVALID;
     int family=family_of(s),need=family==AF_IPX?14:16,cap=16;
@@ -316,43 +421,52 @@ uintptr_t W32API accept(uintptr_t s,void *a,int *n) {
     if(flags>=0)(void)native(CIUKI_SYS_FCNTL,(uintptr_t)r,F_SETFL,(unsigned)flags|O_NONBLOCK,0);
     uintptr_t child=adopt(r,type,family);if(child!=WS_INVALID)async_inherit(s,child);return child;
 }
-int W32API shutdown(uintptr_t s,int how) { int fd=acquire(s,0); if(fd<0)return -1; int r=native(CIUKI_SYS_SHUTDOWN,(uintptr_t)fd,(uintptr_t)how,0,0); release(fd); return result(r); }
+int W32API shutdown(uintptr_t s,int how) { struct ws_hold h;int fd=hold(s,&h,HOLD_PIN); if(fd<0)return -1; int r=native(CIUKI_SYS_SHUTDOWN,(uintptr_t)fd,(uintptr_t)how,0,0); (void)unhold(&h); return result(r); }
 static int name_call(uintptr_t s,int peer,void *a,int *n) {
-    int fd=acquire(s,0); if(fd<0)return -1;
-    int need=family_of(s)==AF_IPX?14:16,cap=16;struct ciuki_sockaddr_in carrier;
+    struct ws_hold h;int fd=hold(s,&h,HOLD_PIN); if(fd<0)return -1;
+    int need=h.family==AF_IPX?14:16,cap=16;struct ciuki_sockaddr_in carrier;
     int r=!a||!n||*n<need ? -EFAULT : native(CIUKI_SYS_SOCKNAME,(uintptr_t)fd,(uintptr_t)peer,(uintptr_t)&carrier,(uintptr_t)&cap);
     if(r>=0) { w32_copy(a,&carrier,(uint32_t)need);*n=need; }
-    release(fd); return result(r);
+    (void)unhold(&h); return result(r);
 }
 int W32API getsockname(uintptr_t s,void *a,int *n) { return name_call(s,0,a,n); }
 int W32API getpeername(uintptr_t s,void *a,int *n) { return name_call(s,1,a,n); }
 static int transfer_ex(uintptr_t s,void *data,int64_t n,int flags,void *address,intptr_t length,int sending,unsigned extra,unsigned *moved,unsigned *received_flags,const struct ws_buffer *buffers,unsigned count) {
-    int type=0,fd=acquire(s,&type); if(fd<0)return -1; int r;
-    int ipx=family_of(s)==AF_IPX,need=ipx?14:16,capacity=16; intptr_t original_length=length;
+    /* fx-q3net2: a transfer that cannot wait (nonblocking socket, or an
+     * overlapped worker's MSG_DONTWAIT attempt) pins the socket's descriptor:
+     * one native call, as Wine 10.0's sock_recv/sock_send use the cached
+     * unix fd (dlls/ntdll/unix/socket.c try_recv/try_send). */
+    struct ws_hold h;int fd=hold(s,&h,extra&MSG_DONTWAIT?HOLD_PIN:HOLD_TRANSFER); if(fd<0)return -1; int r;
+    int type=h.type,nonblocking=h.nonblocking;
+    int ipx=h.family==AF_IPX,need=ipx?14:16,capacity=16; intptr_t original_length=length;
     void *original_address=address;struct ciuki_sockaddr_in carrier;
     if(n<0) r=-EINVAL;
     else if(flags&~(sending?1:3)) r=-EOPNOTSUPP; /* MSG_OOB, MSG_PEEK */
     else if((n && !data)||(!address && length)||(address && !length)) r=-EFAULT;
-    else if(address && sending && (length<need || (!ipx && length!=16))) r=-EINVAL;
+    else if(address && sending && length<need) r=-EFAULT;
     else if(address && !sending && *(int *)length<need) r=-EFAULT;
     else if(sending && type!=SOCK_STREAM && (unsigned)n>CIUKI_SOCKET_IO_MAX) r=-EMSGSIZE;
     else {
-        if(ipx && address) {
-            if(sending) { w32_fill(&carrier,0,16);w32_copy(&carrier,address,14);length=16; }
-            else length=(intptr_t)&capacity;
+        if(address && sending) {
+            /* The same application/native conversion as bind and connect. */
+            r=address_in(&carrier,address,(int)length,ipx?AF_IPX:AF_INET);
+            if(r)return result(hold_finish(&h,r));
+            address=&carrier;length=16;
+        } else if(ipx && address) {
+            length=(intptr_t)&capacity;
             address=&carrier;
         }
         /* fx-cxwssend: blocking streams consume the complete buffer with one
          * lease and one deadline. Receives, datagrams, nonblocking calls and
          * overlapped worker attempts still perform one native transfer. */
         unsigned consumed=0;
-        int whole=sending && type==SOCK_STREAM && !(extra&MSG_DONTWAIT) && !leases[fd].nonblocking;
+        int whole=sending && type==SOCK_STREAM && !(extra&MSG_DONTWAIT) && !nonblocking;
         uint32_t output_flags=0;
         struct ciuki_socket_io io={.size=sizeof(io),.version=CIUKI_SOCKET_IO_V2,.fd=fd,.flags=(uint32_t)flags|(sending?MSG_NOSIGNAL:0)|extra,.address=WP(address),.address_length=sending?(uint32_t)length:WP((void *)length),.reserved={sending?0:WP(&output_flags),0}};
         io.flags|=MSG_DONTWAIT;
-        uint64_t deadline=sync_deadline(s,sending);
+        uint64_t deadline=h.pin<0?sync_deadline(s,sending):UINT64_MAX;
         for(;;) {
-            if(lease_cancelled(fd)) { r=-EINTR;break; }
+            if(hold_cancelled(&h)) { r=-EINTR;break; }
             if(whole && sync_now()>=deadline) { r=-ETIMEDOUT;break; }
             unsigned bytes=(unsigned)n-consumed;
             if(bytes>CIUKI_SOCKET_IO_MAX)bytes=CIUKI_SOCKET_IO_MAX;
@@ -376,7 +490,8 @@ static int transfer_ex(uintptr_t s,void *data,int64_t n,int flags,void *address,
                 /* No progress is a wait, never a successful short send. */
                 r=sync_pause(fd,deadline);if(r)break;continue;
             }
-            if(r!=-EAGAIN || extra&MSG_DONTWAIT || leases[fd].nonblocking)break;
+            /* (only a duplicated lease gets here: a pin is never blocking) */
+            if(r!=-EAGAIN || extra&MSG_DONTWAIT || nonblocking)break;
             r=sync_ready(fd,sending?POLLOUT:flags&MSG_OOB?POLLPRI:POLLIN,deadline);if(r)break;
         }
         if(r>=0 && ipx && original_address && !sending) {
@@ -386,7 +501,7 @@ static int transfer_ex(uintptr_t s,void *data,int64_t n,int flags,void *address,
         if(r>=0) { if(received_flags)*received_flags=output_flags;r=buffers?0:(int)consumed; }
         if(r>=0 && (output_flags&MSG_TRUNC))r=-EMSGSIZE;
     }
-    r=finish(fd,r);if(!sending)async_rearm(s,flags&MSG_OOB?4:1);else if(r==-EAGAIN)async_rearm(s,2);return result(r);
+    r=hold_finish(&h,r);if(!sending)async_rearm(s,flags&MSG_OOB?4:1);else if(r==-EAGAIN)async_rearm(s,2);return result(r);
 }
 static int transfer(uintptr_t s,void *data,int n,int flags,void *address,intptr_t length,int sending)
 { return transfer_ex(s,data,n,flags,address,length,sending,0,0,0,0,0); }
@@ -395,7 +510,9 @@ int W32API recv(uintptr_t s,char *p,int n,int f) { return transfer(s,p,n,f,0,0,0
 int W32API sendto(uintptr_t s,const char *p,int n,int f,const void *a,int len) { return transfer(s,(void *)p,n,f,(void *)a,len,1); }
 int W32API recvfrom(uintptr_t s,char *p,int n,int f,void *a,int *len) { return transfer(s,p,n,f,a,(intptr_t)len,0); }
 int W32API ioctlsocket(uintptr_t s,int command,ULONG *arg) {
-    int fd=acquire(s,0); if(fd<0)return -1; int r;
+    /* fx-q3net2: FIONBIO makes no native call, FIONREAD/SIOCATMARK one
+     * (Wine 10.0 IOCTL_AFD_WINE_FIONREAD: the cached fd and one ioctl). */
+    struct ws_hold h;int fd=hold(s,&h,HOLD_PIN); if(fd<0)return -1; int r;
     if(!arg) r=-EFAULT;
     else if((uint32_t)command==0x8004667eU && !*arg) {
         int selected=0;lock();for(unsigned i=0;i<WS_SLOTS;i++)if(sockets[i].handle==s && sockets[i].mask)selected=1;unlock();
@@ -414,7 +531,7 @@ int W32API ioctlsocket(uintptr_t s,int command,ULONG *arg) {
         if(mark) { if(r==-ENOPROTOOPT)r=-EINVAL;value=!value; }
         if(!r)*arg=value;
     } else r=-EOPNOTSUPP;
-    release(fd); return result(r);
+    (void)unhold(&h); return result(r);
 }
 static int option_map(int *level,int name) {
     if(*level==0xffff) { *level=SOL_SOCKET; switch(name) {
@@ -427,8 +544,8 @@ static int option_map(int *level,int name) {
     return -1;
 }
 static int socket_option(uintptr_t s,int level,int option,void *value,intptr_t length,int setting) {
-    int fd=acquire(s,0); if(fd<0)return -1;
-    if(family_of(s)==AF_IPX && (level==NSPROTO_IPX || level==NSPROTO_SPX)) {
+    struct ws_hold h;int fd=hold(s,&h,HOLD_PIN); if(fd<0)return -1;
+    if(h.family==AF_IPX && (level==NSPROTO_IPX || level==NSPROTO_SPX)) {
         int n=setting?(int)length:length?*(int *)length:0;
         unsigned need=option==IPX_ADDRESS?24:(option==IPX_GETNETINFO || option==IPX_GETNETINFO_NORIP)?20:4;
         int r;
@@ -439,7 +556,7 @@ static int socket_option(uintptr_t s,int level,int option,void *value,intptr_t l
                 .level=level,.name=option,.value=WP(value),.length=setting?(unsigned)n:WP(&cap)};
             r=native(CIUKI_SYS_SOCKOPT,(uintptr_t)&q,0,0,0);if(r>=0&&!setting)*(int *)length=(int)cap;
         }
-        release(fd);return result(r);
+        (void)unhold(&h);return result(r);
     }
     if(level==0xffff && option==0x80) {
         int n=setting?(int)length:length?*(int *)length:0,r;uint16_t shorts[2]={0};
@@ -452,7 +569,7 @@ static int socket_option(uintptr_t s,int level,int option,void *value,intptr_t l
             r=native(CIUKI_SYS_SOCKOPT,(uintptr_t)&q,0,0,0);
             if(r>=0&&!setting) { shorts[0]=(uint16_t)linger.on;shorts[1]=(uint16_t)linger.seconds;w32_copy(value,shorts,4);*(int *)length=4; }
         }
-        release(fd);return result(r);
+        (void)unhold(&h);return result(r);
     }
     int name=option_map(&level,option),r;
     int n=setting ? (int)length : length ? *(int *)length : 0;
@@ -480,7 +597,7 @@ static int socket_option(uintptr_t s,int level,int option,void *value,intptr_t l
             w32_copy(value,&v,4); *(int *)length=4;
         }
     }
-    release(fd); return result(r);
+    (void)unhold(&h); return result(r);
 }
 int W32API setsockopt(uintptr_t s,int l,int o,const char *v,int n) { return socket_option(s,l,o,(void *)v,n,1); }
 int W32API getsockopt(uintptr_t s,int l,int o,char *v,int *n) { return socket_option(s,l,o,v,(intptr_t)n,0); }
@@ -488,6 +605,7 @@ int W32API __WSAFDIsSet(uintptr_t s,const struct ws_set *set) { if(!set||set->co
 int W32API select(int ignored,struct ws_set *read,struct ws_set *write,struct ws_set *except,const struct ws_timeval *timeout) {
     (void)ignored; if(!initialized())return -1;
     struct ws_set *sets[3]={read,write,except}; struct ciuki_pollfd pollfds[WS_SLOTS]; uintptr_t handles[WS_SLOTS]; unsigned count=0; int ms=-1,error=0;
+    struct ws_hold holds[WS_SLOTS];
     if(timeout) {
         if(timeout->seconds<0||timeout->seconds>INT32_MAX/1000||timeout->microseconds<0||timeout->microseconds>=1000000)return fail(10022);
         int64_t value=(int64_t)timeout->seconds*1000+(timeout->microseconds+999)/1000;
@@ -499,7 +617,9 @@ int W32API select(int ignored,struct ws_set *read,struct ws_set *write,struct ws
             uintptr_t h=sets[set]->socket[i]; unsigned j=0; for(;j<count;j++)if(handles[j]==h)break;
             if(j==count) {
                 if(count==WS_SLOTS) { error=10055; break; }
-                int fd=acquire(h,0); if(fd<0) { error=WSAGetLastError(); break; }
+                /* fx-q3net2: a zero timeout polls once (pins); a select
+                 * that may wait keeps the duplicated leases it waits on. */
+                int fd=hold(h,&holds[count],ms?HOLD_LEASE:HOLD_PIN); if(fd<0) { error=WSAGetLastError(); break; }
                 handles[count]=h; pollfds[count++]=(struct ciuki_pollfd){.fd=fd};
             }
             pollfds[j].events|=(int16_t)(set==0?POLLIN:set==1?POLLOUT:POLLERR|POLLPRI);
@@ -508,9 +628,10 @@ int W32API select(int ignored,struct ws_set *read,struct ws_set *write,struct ws
     if(!error&&!count) error=10022;
     int ready=0;
     if(!error) {
-        uint64_t deadline=ms<0?UINT64_MAX:sync_now()+(unsigned)ms;
+        /* fx-q3net2: a zero timeout polls once and reads no clock. */
+        uint64_t deadline=ms<0?UINT64_MAX:!ms?0:sync_now()+(unsigned)ms;
         for(;;) {
-            int r=0;for(unsigned i=0;i<count;i++)if(lease_cancelled(pollfds[i].fd))r=-EINTR;
+            int r=0;for(unsigned i=0;i<count;i++)if(hold_cancelled(&holds[i]))r=-EINTR;
             if(!r)r=native(CIUKI_SYS_POLL,(uintptr_t)pollfds,count,0,0);
             if(r<0) { error=win_error(-r);break; }
             if(r || !ms || sync_now()>=deadline)break;
@@ -528,7 +649,7 @@ int W32API select(int ignored,struct ws_set *read,struct ws_set *write,struct ws
         }
         sets[set]->count=out;
     }
-    for(unsigned i=0;i<count;i++)if(release(pollfds[i].fd))error=10004;
+    for(unsigned i=0;i<count;i++)if(unhold(&holds[i]))error=10004;
     return error ? fail(error) : ready;
 }
 uint16_t W32API htons(uint16_t v) { return (uint16_t)((v<<8)|(v>>8)); }

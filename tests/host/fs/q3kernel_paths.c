@@ -175,13 +175,15 @@ static void bounds(void) {
     for (unsigned i = 0; i < sizeof(none) / sizeof(none[0]); i++) CHECK(!costs[none[i]].max_runs);
     CHECK(costs[K_READ].max_runs == 1 && costs[K_WRITE].max_runs == 1);         /* the relay only */
     static const enum kind named[] = {K_MKDIR, K_PROBE, K_OPEN, K_ATTR};
-    for (unsigned i = 0; i < sizeof(named) / sizeof(named[0]); i++) CHECK(costs[named[i]].max_runs == 1); /* names */
-    /* Barriers: none without a mutation; C2 sets otherwise. */
+    /* fx-hlperf4 split the per-call name buffers (input, pair, second pair)
+     * below KHEAP_MAX_REQUEST: a named call takes no contiguous run. */
+    for (unsigned i = 0; i < sizeof(named) / sizeof(named[0]); i++) CHECK(!costs[named[i]].max_runs);
+    /* Ordinary metadata is cache acceptance; only an explicit flush drains it. */
     static const enum kind clean[] = {K_MKDIR, K_PROBE, K_SEEK, K_READ, K_READ_SMALL, K_CLOSE};
     for (unsigned i = 0; i < sizeof(clean) / sizeof(clean[0]); i++) CHECK(!costs[clean[i]].max_barriers);
     CHECK(costs[K_FLUSH].max_barriers <= 1);                                   /* the commit request, nothing dirty */
     CHECK(costs[K_WRITE].max_barriers <= 5); /* ordinary writes may complete buffered */
-    CHECK(costs[K_TIMES].max_barriers >= 1 && costs[K_ATTR].max_barriers >= 1 && costs[K_OPEN].max_barriers >= 1);
+    CHECK(!costs[K_TIMES].max_barriers && !costs[K_ATTR].max_barriers && !costs[K_OPEN].max_barriers);
     /* A 2.6 KB read touches at most 7 sectors (two lookups each) and one FAT sector pair. */
     CHECK(costs[K_READ].max_lookups <= 2 * 7 + 2);
 }

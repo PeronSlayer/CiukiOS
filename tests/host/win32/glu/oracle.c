@@ -205,7 +205,13 @@ static void tessellation(void) {
   for(int n=0;n<160;n++) {
     t=new_tess();glu_fail_after=n;
     gluTessBeginPolygon(t,cookie);contour(t,outer,4);contour(t,hole,4);gluTessEndPolygon(t);
-    glu_fail_after=-1;gluDeleteTess(t);
+    glu_fail_after=-1;
+    /* A failed sweep must leave the same object reusable, not merely
+     * reclaimable by DeleteTess. */
+    last_error=callbacks=0;area=0;
+    gluTessBeginPolygon(t,cookie);contour(t,outer,4);gluTessEndPolygon(t);
+    assert(!last_error && callbacks==6);close_to(area,16,1e-8);
+    gluDeleteTess(t);
     if(glu_heap_live())fprintf(stderr,"tess fail allocation %d leaves %u blocks\n",n,glu_heap_live());
     assert(glu_heap_live()==0);
   }

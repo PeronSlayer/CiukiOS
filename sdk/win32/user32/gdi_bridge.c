@@ -35,6 +35,7 @@ struct region_header {
 static struct {
   DWORD(W32API *surface_dc)(const struct gdi_dib *, POINT,
                             void (*)(void *, const RECT *), void *);
+  BOOL(W32API *surface_write_hook)(DWORD, void (*)(void *, const RECT *));
   BOOL(W32API *window_pixel_format)(DWORD, int *);
   BOOL(W32API *visible)(DWORD, DWORD);
   DWORD(W32API *rect_region)(int, int, int, int);
@@ -57,7 +58,21 @@ static struct {
   BOOL(W32API *bind_surface)(DWORD, const struct gdi_dib *);
   BOOL(W32API *move_surface)(const struct gdi_dib *, const struct gdi_dib *);
   BOOL(W32API *copy_surface)(const struct gdi_dib *, const struct gdi_dib *, const RECT *);
+  BOOL(W32API *surface_transaction)(BOOL (*)(void *), void *);
+  BOOL(W32API *resident_surface)(const void *, u32_resident_call, void *);
 } g;
+typedef BOOL(W32API *output_sink)(void(W32API *)(const void *),const void *,DWORD);
+static output_sink volatile defer_output;
+BOOL u32_gdi_defer_output(void(W32API *emit)(const void *),const void *data,DWORD size) {
+  output_sink hook=__atomic_load_n(&defer_output,__ATOMIC_ACQUIRE);
+  return hook && hook(emit,data,size);
+}
+/* Only USER-owned, non-dispatching staging actions enter here. Synthetic
+ * adapters without a GDI engine serialize their own drawing. The production
+ * adapter resolves this seam before it installs any window DC callbacks. */
+BOOL u32_gdi_transaction(BOOL (*action)(void *), void *opaque) {
+  return g.surface_transaction ? g.surface_transaction(action,opaque) : action(opaque);
+}
 /* fx-hlplay round 2: a USER surface as GDI's DIB layout (XRGB8888 window
  * surfaces, the RGB565 or, round 4, XRGB1555 screen surface of a 16-bit
  * lease). */
@@ -67,15 +82,25 @@ static struct gdi_dib surface_dib(const struct u32_surface *s) {
                           .width = s->width,
                           .height = s->height,
                           .pitch = s->pitch,
-                          .size = s->pitch * s->height,
+                          /* Views can start inside a row. Include the last
+                           * pixel, not a trailing full stride that could
+                           * falsely overlap an adjacent allocation. */
+                          .size = s->height ? (s->height-1)*s->pitch+
+                              s->width*(rgb565 || x555 ? 2u : 4u) : 0,
                           .bpp = rgb565 || x555 ? 16 : 32,
                           .top_down = 1,
                           .masks = {rgb565 ? 0xf800 : x555 ? 0x7c00 : 0xff0000,
                                     rgb565 ? 0x7e0 : x555 ? 0x3e0 : 0xff00,
                                     rgb565 || x555 ? 0x1f : 0xff}};
 }
+BOOL u32_gdi_resident_surface(const struct u32_surface *s, u32_resident_call call, void *opaque) {
+  if (!g.resident_surface) return 0;
+  struct gdi_dib dib=surface_dib(s);
+  return g.resident_surface(&dib,call,opaque);
+}
 struct binding {
   DWORD dc;
+  struct u32_window *window; /* stable slot; DCs close before window destruction/reuse */
   struct u32_region touched;
   DWORD since; /* fx-hlplay: tick of the first unpublished drawing */
 };
@@ -87,9 +112,30 @@ static volatile LONG bindings_lock;
 static volatile LONG held_pending;
 static void bindings_enter(void) {
   while (__sync_lock_test_and_set(&bindings_lock, 1))
-    __builtin_ia32_pause();
+    /* The presenter can outrank the GDI writer holding this lock. Sleep
+     * gives that writer CPU time; a high-priority pure spin cannot. */
+    u32_backend.pause(1);
 }
 static void bindings_leave(void) { __sync_lock_release(&bindings_lock); }
+#ifdef W32_HOST_MODEL
+/* Test scheduler: preempt a writer at this real lock, without substituting
+ * either the lock or the presenter's acquisition path. */
+void u32_host_bindings_hold(void (*preempt)(void)) {
+  bindings_enter();preempt();bindings_leave();
+}
+#endif
+static void written(void *opaque, const RECT *r) {
+  struct binding *b = opaque;
+  (void)r;
+  /* The common post-write callback runs inside GDI's drawing lock, for
+   * every clipped write, including temporary nonclient/band DCs. Never
+   * acquire USER here: another thread may own it while waiting for GDI.
+   * Preserve the write's tick even if USER cannot harvest until later. */
+  if (b->window) {
+    DWORD now=u32_ticks();
+    __atomic_store_n(&b->window->paint_write_at,now ? now : 1u,__ATOMIC_RELEASE);
+  }
+}
 static void damage(void *opaque, const RECT *r) {
   struct binding *b = opaque;
   bindings_enter();
@@ -117,6 +163,7 @@ static DWORD region(const RECT *r, UINT n) {
 }
 static HDC acquire(const struct u32_surface *s, POINT origin, const RECT *r,
                    UINT n, const RECT *exclude, UINT excludes) {
+  if (!s || !s->pixels) return 0;
   struct binding *b = 0;
   for (UINT i = 0; i < 64; i++)
     if (!bindings[i].dc) {
@@ -141,14 +188,31 @@ static HDC acquire(const struct u32_surface *s, POINT origin, const RECT *r,
     g.delete_object(one);
   }
   b->touched.n = 0;
+  b->window = 0;
   b->dc = g.surface_dc(&dib, origin, damage, b);
-  if (!b->dc || !g.visible(b->dc, clip)) {
+  if (!b->dc || !g.surface_write_hook(b->dc,written) || !g.visible(b->dc, clip)) {
     if (b->dc)
       g.delete_dc(b->dc);
     b->dc = 0;
   }
   g.delete_object(clip);
   return (HDC)(uintptr_t)b->dc;
+}
+/* All USER window surfaces enter GDI here, whether the caller needs a
+ * client DC or an internal band. Ownership is independent of origin and
+ * survives surface moves/retargets. Clipboard/memory DCs have no owner. */
+HDC u32_window_dc(struct u32_window *w, const struct u32_surface *s, POINT origin,
+                  const RECT *r, UINT n, const RECT *exclude, UINT excludes) {
+  HDC dc=u32_gdi->acquire(s,origin,r,n,exclude,excludes);
+  if (dc && u32_gdi_tracks_writes())
+    for (UINT i=0;i<64;i++) if (bindings[i].dc==U32_PTR(dc)) {
+      bindings[i].window=w;
+      break;
+    }
+  return dc;
+}
+BOOL u32_gdi_tracks_writes(void) {
+  return u32_gdi && u32_gdi->acquire==acquire;
 }
 static UINT release(HDC dc, RECT *out, UINT cap) {
   for (UINT i = 0; i < 64; i++)
@@ -201,6 +265,10 @@ static void W32API drawn(void) {
   __atomic_store_n(&held_pending, 0, __ATOMIC_RELEASE);
   if (!u32_held_drawn())
     __atomic_store_n(&held_pending, 1, __ATOMIC_RELEASE);
+}
+const struct ciuki_w32_paint_batch *(W32API *u32_gdi_paint_page)(const struct ciuki_w32_paint *,DWORD);
+static BOOL W32API diagnostic(const char *line,const char *phase) {
+  return u32_gdi_diagnostic(line,phase);
 }
 static BOOL fill(HDC dc, const RECT *r, HBRUSH brush) {
   DWORD temporary = 0, h = U32_PTR(brush);
@@ -476,6 +544,8 @@ void u32_gdi_ensure(void) {
       return;                                                                  \
   } while (0)
   RESOLVE(surface_dc, "w32_gdi_surface_dc");
+  RESOLVE(surface_write_hook, "w32_gdi_surface_write_hook");
+  RESOLVE(surface_transaction, "w32_gdi_surface_transaction");
   RESOLVE(window_pixel_format, "w32_gdi_gl_window_format");
   RESOLVE(visible, "w32_gdi_set_visible_region");
   RESOLVE(rect_region, "CreateRectRgn");
@@ -502,6 +572,8 @@ void u32_gdi_ensure(void) {
    * its windows' XRGB8888 surfaces. */
   *(void **)(&g.move_surface) = GetProcAddress(module, "w32_gdi_move_surface");
   *(void **)(&g.copy_surface) = GetProcAddress(module, "w32_gdi_copy_surface");
+  *(void **)(&g.resident_surface) = GetProcAddress(module, "w32_gdi_resident_surface");
+  *(void **)(&u32_gdi_paint_page)=GetProcAddress(module,"w32_gdi_paint_page");
   u32_set_gdi(&adapter);
   g.palette_hook(palette_notify, 0);
   /* fx-hlplay, optional: without it a held DC's drawing is published at the
@@ -510,6 +582,18 @@ void u32_gdi_ensure(void) {
   *(void **)(&unlock_hook) = GetProcAddress(module, "w32_gdi_unlock_hook");
   if (unlock_hook)
     unlock_hook(drawn);
+  void(W32API *diagnostic_hook)(BOOL(W32API *)(const char *,const char *));
+  output_sink output;
+  *(void **)(&output)=GetProcAddress(module,"w32_gdi_defer_output");
+  __atomic_store_n(&defer_output,output,__ATOMIC_RELEASE);
+  *(void **)(&diagnostic_hook)=GetProcAddress(module,"w32_gdi_diagnostic_hook");
+  if (diagnostic_hook) diagnostic_hook(diagnostic);
+  /* fx-hltrain, optional: GDI gets USER's display queries here, once, and
+   * never looks them up through the loader inside its own lock. */
+  void(W32API * user_display)(BOOL(W32API *)(DWORD *), BOOL(W32API *)(DWORD *));
+  *(void **)(&user_display) = GetProcAddress(module, "w32_gdi_user_display");
+  if (user_display)
+    user_display(w32_user_display_caps, w32_user_display_format);
 }
 
 /* Owner-display renders in the owner's local GDI DC, then the viewer draws

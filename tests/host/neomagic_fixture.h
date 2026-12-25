@@ -16,6 +16,9 @@ struct fake_neo {
     uint64_t now, step;
     bool stuck, lost, zero_map, hide_failed, mismatch, corrupt, after_launch_stuck;
     struct fb_device fb;
+    uint8_t crt[256],gfx[256];
+    unsigned retraces;
+    bool retrace_stuck;
 };
 static struct fake_neo fake;
 static struct neo_engine test_engine;
@@ -100,8 +103,16 @@ static bool model_hide(void *ctx)
     if (!f->hide_failed) f->regs[(NEO_CURSOR+NEOREG_CURSCNTL)/4]=0;
     return !f->hide_failed;
 }
+static uint8_t model_indexed(void *ctx,bool gfx,uint8_t index)
+{ struct fake_neo *f=ctx;return gfx?f->gfx[index]:f->crt[index]; }
+static void model_indexed_write(void *ctx,bool gfx,uint8_t index,uint8_t value)
+{ struct fake_neo *f=ctx;if(gfx)f->gfx[index]=value;else f->crt[index]=value; }
+static uint8_t model_status(void *ctx)
+{ struct fake_neo *f=ctx;return f->retrace_stuck?0:(uint8_t)((f->retraces++&1u)?8:0); }
 static struct neo_io model_io(void)
-{ return (struct neo_io){&fake,model_read,model_write,model_now,model_drain,model_hide}; }
+{ return (struct neo_io){.ctx=&fake,.read=model_read,.write=model_write,.now=model_now,
+    .drain=model_drain,.hide=model_hide,.indexed=model_indexed,.indexed_write=model_indexed_write,
+    .input_status=model_status}; }
 static void model_reset(unsigned bpp,unsigned width)
 {
     memset(&fake,0,sizeof(fake)); memset(&test_engine,0,sizeof(test_engine));

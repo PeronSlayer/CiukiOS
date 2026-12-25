@@ -94,7 +94,8 @@ void fs_request_leave(struct fs_request_scope *scope)
 static void bgqual_drain(void (*presented)(uint32_t),uint32_t generation)
 {
     if (!bgqual_started) return;
-    assert(!BGQUAL_WRITES); /* record() performed no engine work */
+    if (!bgqual_reaps) assert(!BGQUAL_WRITES); /* initial record() performed no engine work */
+    unsigned reaped=bgqual_reaps;
     assert(bgqual_entry && !bgqual_running);
     bgqual_test=getenv("CIUKI_BGQUAL_TEST");
     presented(generation+(bgqual_test && !strcmp(bgqual_test,"stale")));
@@ -102,7 +103,7 @@ static void bgqual_drain(void (*presented)(uint32_t),uint32_t generation)
     bgqual_entry(bgqual_arg);
     g_current=0; bgqual_running=false; bgqual_task.state=T_ZOMBIE;
     presented(generation);
-    assert(!bgqual_scope && bgqual_reaps==1);
+    assert(!bgqual_scope && bgqual_reaps==reaped+1);
 #ifdef BGQUAL_LOSE_OWNER
     if (bgqual_test && !strcmp(bgqual_test,"ownerlost")) assert(BGQUAL_WRITES==bgqual_writes_at_loss);
 #endif

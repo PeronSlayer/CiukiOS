@@ -106,7 +106,9 @@ static void second_tx(struct second_model *h)
         struct e1_tx *t = (void *)nic_desc_at(d, true, h->tx_cursor);
         CHECK(t->low == nic_buffer_phys(d, true, 0) && !t->high && t->command == 0x0b);
         CHECK(t->length >= 60 && t->length <= NET_FRAME_MAX);
-        h->fixture.packet_io++; t->status = h->tx_error ? 3 : 1;
+        h->fixture.packet_io++;
+        if(wire_tx)wire_tx(model_dma(t->low,t->length),t->length);
+        t->status = h->tx_error ? 3 : 1;
         h->tx_cursor = (h->tx_cursor + 1) % 8; h->intel[0xc0 / 4] |= 1;
         return;
     }
@@ -114,7 +116,9 @@ static void second_tx(struct second_model *h)
         struct nic_desc *t = model_dma(model_get(h->fixture.reg + 0x24, 4), 16);
         CHECK(!t->word[0] && (t->word[1] & 0x8000) && t->word[2] == nic_buffer_phys(d, true, 0));
         unsigned len = t->word[1] & 0x1fff; CHECK(len >= 60 && len <= NET_FRAME_MAX && t->word[3] == (NIC_OWN | len));
-        h->fixture.packet_io++; model_put(h->fixture.reg + 0x24, 0, 4);
+        h->fixture.packet_io++;
+        if(wire_tx)wire_tx(model_dma(t->word[2],len),len);
+        model_put(h->fixture.reg + 0x24, 0, 4);
         h->tx_status = h->wire_done ? (h->tx_error ? 0x88 : 0xc0) : 0;
         model_put(h->fixture.reg + 0x0e, model_get(h->fixture.reg + 0x0e, 2) | 0x204, 2); return;
     }
@@ -125,6 +129,7 @@ static void second_tx(struct second_model *h)
         CHECK(t->word[field] == nic_buffer_phys(d, true, h->tx_cursor));
         unsigned len = h->kind == S_PCNET ? (-t->word[1]) & 0xfff : t->word[1] & 0x7ff;
         CHECK(len >= 60 && len <= NET_FRAME_MAX); h->fixture.packet_io++;
+        if(wire_tx)wire_tx(model_dma(t->word[field],len),len);
         if (h->kind == S_PCNET) { CHECK((t->word[1] & 0x03000000) == 0x03000000); t->word[1] &= ~NIC_OWN; if (h->tx_error) t->word[1] |= 0x40000000; h->csr[0] |= 0x200; }
         else { t->word[0] = h->tx_error ? 0x8000 : 0; if (h->kind == S_TULIP) model_put(h->fixture.reg + 0x28, model_get(h->fixture.reg + 0x28, 4) | 1, 4); else model_put(h->fixture.reg + 0x0c, model_get(h->fixture.reg + 0x0c, 2) | 2, 2); }
         h->tx_cursor = (h->tx_cursor + 1) % NIC_TX_COUNT;
@@ -424,8 +429,12 @@ static void test_second_admission(enum second_kind kind)
     if (kind == S_3COM) model_put(h.windows[4] + 6, 0xc00, 2);
     if (kind == S_RHINE) h.fixture.reg[8] = 0x1a;
     CHECK(second_attach(&h, &d) == -16 && !config_writes && !page_count && !d.touched);
-    second_setup(&h, &d, kind); g_boot.flags = 0;
+    /* fx-pirq: no route oracle; a function without a usable line is polled,
+     * one with a line attaches whatever the firmware profile. */
+    second_setup(&h, &d, kind); g_boot.flags = 0; functions[1].irq_line = 0xff;
     CHECK(!second_attach(&h, &d) && !d.irq_attached); CHECK(!netif_stop(&d));
+    second_setup(&h, &d, kind); g_boot.flags = 0;
+    CHECK(!second_attach(&h, &d) && d.irq_attached); CHECK(!netif_stop(&d));
     second_setup(&h, &d, kind); irq_add_fail = 1;
     CHECK(!second_attach(&h, &d) && d.running && !d.quarantined && !d.irq_attached);
     CHECK(!netif_stop(&d) && !page_count);

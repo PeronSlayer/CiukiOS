@@ -4,7 +4,8 @@
 #include "xddx_io.h"
 #include <stdarg.h>
 #include <string.h>
-struct xddx_file { void *handle; unsigned long owner; unsigned slot; };
+#include <stdio.h>
+struct xddx_file { void *handle; unsigned long owner; unsigned slot, writable; };
 static struct xddx_file *file_at(int fd)
 {
     return xddx_current && fd >= 4 && fd < 12 ? xddx_current->files[fd - 4] : NULL;
@@ -26,7 +27,7 @@ int xddx_file_open(const char *path, int flags, ...)
 long xddx_file_read(int fd, void *buffer, size_t bytes)
 {
     struct xddx_file *f = file_at(fd);
-    if (!f || (bytes && !buffer) || bytes > 0x1000000u) return -1;
+    if (!f || !xddx_current->sv->file_read || (bytes && !buffer) || bytes > 0x1000000u) return -1;
     if (!bytes) return 0;
     long got = xddx_current->sv->file_read(xddx_current->sv->ctx, f->handle, buffer, bytes);
     return got < 0 || (size_t)got > bytes ? -1 : got;
@@ -36,9 +37,10 @@ int xddx_file_close(int fd)
     struct xddx_file *f = file_at(fd);
     if (!f) return -1;
     xddx_current->files[fd - 4] = NULL;
+    int flush = f->writable ? xddx_current->sv->stream_flush(xddx_current->sv->ctx, f->handle) : 0;
     int result = xddx_current->sv->file_close(xddx_current->sv->ctx, f->handle);
     xfree(f);
-    return result < 0 ? -1 : 0;
+    return result < 0 || flush < 0 ? -1 : 0;
 }
 static int stream_fd(struct xddx_file *stream)
 {
@@ -48,8 +50,23 @@ static int stream_fd(struct xddx_file *stream)
 }
 struct xddx_file *xddx_fopen(const char *path, const char *mode)
 {
-    if (!mode || (strcmp(mode, "r") && strcmp(mode, "rb"))) return NULL;
-    return file_at(xddx_file_open(path, 0));
+    if (!mode || !path || !*path) return NULL;
+    if (!strcmp(mode, "r") || !strcmp(mode, "rb")) return file_at(xddx_file_open(path, 0));
+    if (strcmp(mode, "w") && strcmp(mode, "wb") && strcmp(mode, "w+") &&
+        strcmp(mode, "w+b") && strcmp(mode, "wb+") && strcmp(mode, "a") &&
+        strcmp(mode, "ab") && strcmp(mode, "a+") && strcmp(mode, "a+b") &&
+        strcmp(mode, "ab+") && strcmp(mode, "r+") && strcmp(mode, "r+b") && strcmp(mode, "rb+")) return NULL;
+    struct xddx *p = xddx_current;
+    if (!p || !p->sv || !p->sv->stream_open || !p->sv->stream_write ||
+        !p->sv->stream_flush || !p->sv->file_close) return NULL;
+    unsigned slot;
+    for (slot = 0; slot < 8 && p->files[slot]; slot++) {}
+    if (slot == 8) return NULL;
+    struct xddx_file *f = xcalloc(1, sizeof(*f));
+    if (!f) return NULL;
+    if (p->sv->stream_open(p->sv->ctx, path, mode, &f->handle) < 0) { xfree(f); return NULL; }
+    f->owner = p->alloc_owner; f->slot = slot; f->writable = 1; p->files[slot] = f;
+    return f;
 }
 size_t xddx_fread(void *buffer, size_t size, size_t count, struct xddx_file *stream)
 {
@@ -78,6 +95,64 @@ char *xddx_fgets(char *buffer, int size, struct xddx_file *stream)
     return n ? buffer : NULL;
 }
 int xddx_fclose(struct xddx_file *stream) { return xddx_file_close(stream_fd(stream)); }
+size_t xddx_fwrite(const void *buffer, size_t size, size_t count, struct xddx_file *stream)
+{
+    int fd = stream_fd(stream);
+    struct xddx_file *f = file_at(fd);
+    if (!f || !f->writable || !size || !count || !buffer || count > (size_t)-1 / size) return 0;
+    size_t total = size * count, done = 0;
+    while (done < total) {
+        /* Bound each provider call, without capping the stream or BO. */
+        size_t bytes = total - done;
+        if (bytes > 0x1000000u) bytes = 0x1000000u;
+        long got = xddx_current->sv->stream_write(xddx_current->sv->ctx, f->handle,
+                                                 (const unsigned char *)buffer + done, bytes);
+        if (got <= 0 || (size_t)got > bytes) break;
+        done += (size_t)got;
+    }
+    return done / size;
+}
+int xddx_fflush(struct xddx_file *stream)
+{
+    if (stream == XDDX_STDOUT || stream == XDDX_STDERR) return 0;
+    if (!stream) {
+        int result = 0;
+        for (unsigned i = 0; xddx_current && i < 8; i++)
+            if (xddx_current->files[i] && xddx_current->files[i]->writable &&
+                xddx_fflush(xddx_current->files[i])) result = -1;
+        return result;
+    }
+    struct xddx_file *f = file_at(stream_fd(stream));
+    return f && f->writable ? xddx_current->sv->stream_flush(xddx_current->sv->ctx, f->handle) : -1;
+}
+static void log_text(const char *format, ...)
+{
+    va_list args; va_start(args, format);
+    xddx_current->sv->log(xddx_current->sv->ctx, format, args); va_end(args);
+}
+int xddx_vfprintf(struct xddx_file *stream, const char *format, va_list args)
+{
+    if (!format) return -1;
+    int log = stream == XDDX_STDOUT || stream == XDDX_STDERR;
+    if (log ? !xddx_current || !xddx_current->sv->log : stream_fd(stream) < 0) return -1;
+    va_list copy; va_copy(copy, args);
+    int n = xddx_vsnprintf(NULL, 0, format, copy); va_end(copy);
+    if (n < 0) return -1;
+    char *text = xddx_malloc((size_t)n + 1);
+    if (!text) return -1;
+    int formatted = xddx_vsnprintf(text, (size_t)n + 1, format, args);
+    if (formatted < 0) { xfree(text); return -1; }
+    size_t written;
+    if (log) { log_text("%s", text); written = (size_t)n; }
+    else written = xddx_fwrite(text, 1, (size_t)n, stream);
+    xfree(text);
+    return written == (size_t)n ? n : -1;
+}
+int xddx_fprintf(struct xddx_file *stream, const char *format, ...)
+{
+    va_list args; va_start(args, format);
+    int ret = xddx_vfprintf(stream, format, args); va_end(args); return ret;
+}
 void xddx_io_release(unsigned long owner)
 {
     if (xddx_current)

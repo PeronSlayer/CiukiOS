@@ -1,5 +1,6 @@
 """fx-logoncursor: system scenes use the production desktop renderer."""
 import os
+import json
 import runpy
 from pathlib import Path
 import subprocess
@@ -40,6 +41,19 @@ class LogonFrameTests(unittest.TestCase):
                         str(ROOT / 'tests/host/security/pointer_dispatch_test.c'), '-o', str(program)], check=True)
         subprocess.run([str(program)], check=True)
 
+    def test_display_read_dispatch(self):
+        # fx-hlquit: read(display) reaches the desktop descriptor layer through the real dispatcher.
+        out = ROOT / 'build/host/security/logon_frames'
+        out.mkdir(parents=True, exist_ok=True)
+        program = out / 'display-read-dispatch'
+        subprocess.run(['clang', '-std=c17', '-O2', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
+                        '-flto', '-fuse-ld=lld', '-mllvm', '-inline-threshold=10000',
+                        '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                        '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-I', str(ROOT / 'src/kernel/include'),
+                        str(ROOT / 'tests/host/security/display_read_dispatch_test.c'), '-o', str(program)], check=True)
+        subprocess.run([str(program)], check=True, timeout=120)
+
     def test_i686(self):
         out = ROOT / 'build/host/security/logon_frames'
         out.mkdir(parents=True, exist_ok=True)
@@ -60,15 +74,35 @@ class LogonFrameTests(unittest.TestCase):
         sources = ['apps/logon/ui_main.c', 'apps/logon/client_ciuki.c',
                    *(s for s in SOURCES if not s.startswith('tests/') and s != 'apps/desktop/firstboot.c')]
         # fx-acctpics: the shipped LOGON_UI links libdeskui.a (build_logon.py) for the account pictures.
-        libdeskui = ROOT / 'build/apps/desktop/libdeskui.a'
-        self.assertTrue(libdeskui.is_file(), 'build the desktop first (make desktop)')
+        # Build this test's archive from the same units as build_desktop.py,
+        # rather than depending on a desktop built from another source state.
+        objects = []
+        for source in (*sorted((ROOT / 'apps/libdeskui').glob('*.c')),
+                       *(ROOT / 'apps/desktop' / name for name in ('protocol.c', 'compositor.c', 'theme.c'))):
+            obj = out / ('deskui_' + source.stem + '.o')
+            subprocess.run([str(cc), *flags, '-c', str(source), '-o', str(obj)], check=True)
+            objects.append(obj)
+        libdeskui = out / 'libdeskui.a'
+        libdeskui.unlink(missing_ok=True)
+        ar = json.loads((sdk / 'manifest.json').read_text())['tools']['llvm-ar']['path']
+        subprocess.run([ar, 'rcsD', str(libdeskui), *map(str, objects)], check=True)
         subprocess.run([str(cc), *flags, *(str(ROOT / s) for s in sources), str(libdeskui), '-Wl,--gc-sections',
                         '-o', str(out / 'logon-ui')], check=True)
         # A static link can succeed with unresolved weak shell hooks. Shipped
         # LOGON_UI must satisfy the same strict ELF check as the app builder.
         checker = runpy.run_path(str(ROOT / 'sdk/tests/check_sdk.py'))
         checker['inspect'](out / 'logon-ui')
-        self.assertEqual(subprocess.check_output(['nm', '-u', str(out / 'logon-ui')], text=True).strip(), '')
+        # fx-hostred: a0d8ed70e (the canonical build of 09e80a3cf stopped in
+        # apps/logon) made the app builder accept the restore-frame record's
+        # two weak hooks (check_sdk.py OPTIONAL_WEAK): LOGON links the
+        # compositor without desktop.c, and both calls are guarded
+        # (compositor.c fx-restoreframe). Those two may stay undefined, weak,
+        # while the app builder allows them; any other undefined symbol, or a
+        # strong one, still fails.
+        hooks = {'desk_restore_outside_collect', 'desk_restore_outside_line'} & checker['OPTIONAL_WEAK']
+        undefined = [line.split() for line in subprocess.check_output(['nm', '-u', str(out / 'logon-ui')],
+                                                                     text=True).splitlines() if line.strip()]
+        self.assertEqual([u for u in undefined if u[0] != 'w' or u[-1] not in hooks], [])
         # Reused compositor embeds upstream region code with internal linkage.
         # Neither it nor any new toolkit definition may collide with the SDK.
         def exports(path):

@@ -47,6 +47,8 @@ int du3_notify(struct du3_connection *c, unsigned op, uint32_t id,
      * creation or GL PRESENT must retain its definitive acknowledgement. */
     if (op!=DESK_DAMAGE && op!=DESK_SCROLL && op!=DESK_TEXT_CARET &&
         op!=DESK_V3_SOUND && op!=DESK_ACCESS_PUBLISH &&
+        /* fx-w32resize: the ACK of a move/size step is never answered */
+        !(op==DESK_V3_SIZEMOVE && payload && bytes==8 && desk_get32(payload)==DESK_SIZEMOVE_ACK) &&
         !(op==DESK_V3_FOREGROUND && payload && bytes>=4 && desk_get32(payload)==DESK_FG_MENU)) {
         errno=EINVAL; return -1;
     }

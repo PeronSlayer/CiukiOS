@@ -37,6 +37,7 @@ sys.path.insert(0,str(ROOT/'scripts/test'))
 from loader_model import selector, boot_options, F0_PROBES, F1_PROBES, F2_PROBES, SELECTOR_RE
 import run as runner
 import resources as res
+import quiesce
 from evidence import Parser,EvidenceError,ApplicationCapture,f2_metadata,F2_FIELDS
 
 
@@ -70,6 +71,7 @@ class FakeHost(runner.Host):
     def launch(self,args,cwd):
         assert args[:3]==['systemd-run','--user','--scope']
         assert 'MemoryMax=1500M' in args and 'MemorySwapMax=0' in args
+        assert 'RuntimeMaxSec=14400' in args
         actual=args[args.index('--')+1:]
         for name in ('commands.fifo','responses.fifo'):os.mkfifo(cwd/name)
         self.tx=os.open(cwd/'commands.fifo',os.O_RDWR|os.O_NONBLOCK)
@@ -105,6 +107,9 @@ class FakeHost(runner.Host):
         except ProcessLookupError:pass
 
 
+DRAINED='[storage] writeback drained seq=3 state=idle errors=0 accepted=812 tick_ms=21000'
+
+
 class RunnerTests(unittest.TestCase):
     def setUp(self):
         scratch=ROOT/'build/runner-host-tests';scratch.mkdir(parents=True,exist_ok=True)
@@ -119,8 +124,11 @@ class RunnerTests(unittest.TestCase):
         self.profile=dict(name='qemu-t23',machine='pc-i440fx-9.2',cpu='pentium3',accelerator='tcg',ram_mib=512,vga='std',audio='AC97')
         self.case=dict(id='boot',probe='boot',timeout=2,expected=dict(terminal='END',predicates=[dict(where={'event':'DATA'},fields={'tick':{'ge':10000}})]))
     def tearDown(self):self.env.stop();self.identity.stop();self.temp.cleanup()
-    def run_fake(self,records=None,**scenario):
+    def run_fake(self,records=None,drained=True,**scenario):
         if records is None:records=[{'event':'BEGIN'},{'event':'DATA','tick':'10000'},{'event':'END','status':'PASS'}]
+        # fx-quiesce: the guest's storage writer publishes this after the
+        # last line when its write-behind is empty (src/kernel/fs/mount.c).
+        if drained and quiesce.consumers(self.case):records=[*records,DRAINED]
         self.script.write_text(json.dumps(dict(records=records,**scenario)))
         host=FakeHost(self.cgroup)
         with res.ExclusiveLock(self.root/'shared.lock'):
@@ -160,7 +168,9 @@ class RunnerTests(unittest.TestCase):
     def test_ntfs_backend_statistics_survive_guest_failure_and_verifier_errors(self):
         self.case['fixtures']=[{'generator':'mkntfs','kind':'dirty','seed':1}]
         path=self.root/'ntfs.img';path.write_bytes(b'unchanged read-only fixture')
-        fixture={'generator':'mkntfs','kind':'dirty','oracle':{},'path':str(path),'sha256':runner.sha(path)}
+        # A dirty volume mounts read-only (fx-bc-ntfsw): its oracle names the RO reason.
+        fixture={'generator':'mkntfs','kind':'dirty','oracle':{'ro_reason':'ntfs_dirty','mount_reason':3},
+                 'path':str(path),'sha256':runner.sha(path)}
         manifest={'sha256':'fixture','declared':self.case['fixtures'],'manifest':[fixture]}
         zero={k:0 for k in ('rd_bytes','rd_operations','wr_bytes','wr_operations','flush_operations')}
         changed={**zero,'wr_bytes':512,'wr_operations':1,'flush_operations':1}
@@ -791,6 +801,80 @@ class RunnerTests(unittest.TestCase):
         result,_=self.run_fake(records=records)
         self.assertEqual(result['outcome'],'fail');self.assertIn('declarations',result['reason'])
 
+    def quiesce_case(self):
+        self.case['checks']={'offset':0,'size':len(self.image.read_bytes()),'listing_contains':['EMPTY']}
+        order=[]
+        @contextmanager
+        def export(host,overlay,directory,offset,size):
+            self.assertTrue((directory/'fake-stopped').exists());order.append('export');yield self.image
+        def check(host,args,directory):
+            return {'arguments':args,'returncode':0,'output':'EMPTY','output_sha256':'fixture'}
+        return order,patch.object(FakeHost,'export_readonly',export),patch.object(FakeHost,'checker',check)
+
+    def test_quiesce_waits_for_the_drained_record_after_the_last_line(self):
+        # fx-quiesce (acc-t23 B6 2bcc4822): the quit is the power cut; the
+        # overlay is read only after the guest said its write-behind is empty.
+        order,export,check=self.quiesce_case()
+        with export,check:
+            result,directory=self.run_fake(drained=False,delayed_records=[DRAINED],delay=.6)
+        self.assertEqual(result['outcome'],'pass',result['reason'])
+        q=result['quiesce']
+        self.assertEqual((q['status'],q['consumers'],q['record']['state'],q['record']['errors']),('drained',['checks'],'idle',0))
+        self.assertGreater(q['record_line'],q['reference_line'])
+        self.assertGreaterEqual(q['waited_seconds'],.2)
+        self.assertEqual(order,['export'])
+        lines=(directory/'serial.log').read_text().splitlines()
+        self.assertTrue(lines[q['reference_line']-1].endswith('event=END status=PASS'))
+        self.assertEqual(lines[q['record_line']-1],DRAINED)
+
+    def test_quiesce_bound_fails_closed_without_reading_the_disk(self):
+        order,export,check=self.quiesce_case()
+        # A record before the last line does not cover it (B6: the cancel
+        # record came after the unlink, the quit right after the record).
+        early=[{'event':'BEGIN'},{'event':'DATA','tick':'10000'},DRAINED,{'event':'END','status':'PASS'}]
+        with export,check,patch.object(quiesce,'QUIESCE_SECONDS',1.0):
+            for records in (None,early):
+                with self.subTest(early=records is not None):
+                    started=time.monotonic()
+                    result,directory=self.run_fake(records,drained=False)
+                    self.assertEqual(result['outcome'],'fail')
+                    self.assertIn('write-behind not drained: no [storage] writeback drained record after serial line',result['reason'])
+                    self.assertIn('(checks read the disk after the quit)',result['reason'])
+                    self.assertEqual(result['quiesce']['status'],'timeout')
+                    self.assertFalse(result['timeout']['occurred'])
+                    self.assertTrue(result['cleanup']['clean']);self.assertTrue(result['cleanup']['qmp_quit'])
+                    self.assertLess(time.monotonic()-started,15)
+                    self.assertTrue((directory/'run.qcow2').exists())   # failing evidence keeps its overlay
+        self.assertEqual(order,[])
+
+    def test_quiesce_stopped_record_covers_later_lines_and_errors_are_reported(self):
+        order,export,check=self.quiesce_case()
+        stopped='[storage] writeback drained seq=4 state=stopped errors=0 accepted=900 tick_ms=30000'
+        records=[{'event':'BEGIN'},{'event':'DATA','tick':'10000'},stopped,{'event':'ARM','action':'durable_shutdown'},{'event':'END','status':'PASS'}]
+        with export,check:
+            result,_=self.run_fake(records,drained=False)
+            self.assertEqual(result['outcome'],'pass',result['reason'])
+            self.assertEqual(result['quiesce']['record']['state'],'stopped')
+            self.assertLess(result['quiesce']['record_line'],result['quiesce']['reference_line'])
+            # A stopped record of an earlier boot never covers this one.
+            reboot=[{'event':'BEGIN'},stopped,'L:CPU signature=00000673',{'event':'DATA','tick':'10000'},{'event':'END','status':'PASS'}]
+            with patch.object(quiesce,'QUIESCE_SECONDS',1.0):
+                result,_=self.run_fake(reboot,drained=False)
+            self.assertEqual((result['outcome'],result['quiesce']['status']),('fail','timeout'))
+            lost=DRAINED.replace('errors=0','errors=1')
+            result,_=self.run_fake(drained=False,delayed_records=[lost],delay=.2)
+            self.assertEqual(result['outcome'],'pass',result['reason'])
+            self.assertEqual(result['quiesce']['record']['errors'],1)
+
+    def test_quiesce_only_for_disk_verdicts(self):
+        result,_=self.run_fake(drained=False)
+        self.assertEqual(result['outcome'],'pass',result['reason'])
+        self.assertNotIn('quiesce',result)
+        self.case['digests']=[{'kind':'file','source':'fixture','fixture':0,'path':'/X'}]
+        self.assertEqual(quiesce.consumers(self.case),())
+        self.case['digests']=[{'kind':'elf','path':'build/f0/x.elf','where':{}}]
+        self.assertEqual(quiesce.consumers(self.case),())
+
     def test_cut_is_guest_termination_and_reboot_uses_same_overlay(self):
         self.case['boots']=[{'actions':[{'type':'cut','after':{'event':'ARM','cut':'directory-publication'},'mode':'guest-termination'}],
                              'expected':{'terminal':'ARM','predicates':[]}},
@@ -965,7 +1049,9 @@ class RunnerTests(unittest.TestCase):
 #define main framebuffer_fixture_main
 /* Supply the console harness's sleep stub instead of the framebuffer stub. */
 #define FBDEV_FIXTURE_SLEEP
+#define FBDEV_FIXTURE_EXTERNAL_PREEMPT
 #include "tests/host/fbdev_test.c"
+#undef FBDEV_FIXTURE_EXTERNAL_PREEMPT
 #undef FBDEV_FIXTURE_SLEEP
 #undef main
 #undef GUARD
@@ -979,8 +1065,10 @@ const uint8_t font_cfn_sans[95+95*32] = { 0 };       /* f0-55 tagline font */
 const uint8_t font_cfn_latin1[96+96*32] = { 0 };     /* fx-doscp850 console Latin-1 glyphs */
 static unsigned prompt_serial;
 void serial_write(const char *s,size_t n) { CHECK(s && n && s[n-1]=='\n'); prompt_serial++; }
-void kpreempt_point(void) { }
 void task_sleep_ms(uint32_t ms) { CHECK(ms == 100); }
+/* FBDEV_FIXTURE_EXTERNAL_PREEMPT: this harness supplies the preemption point
+ * (fbdev.c and console.c yield since fx-kstall). */
+void kpreempt_point(void) {}
 static void *console_map(uint32_t phys,uint32_t size)
 {
     CHECK(phys==g_boot.fb_phys && size==g_boot.fb_pitch*g_boot.fb_height);
@@ -1239,7 +1327,7 @@ const char *records(void) { return evidence; }
             return {'schema_version':1,'image':'full','cases':[case]} if path.name=='f1-input.json' else profile
         with patch.object(runner,'ROOT',self.root),patch.object(runner,'load',side_effect=load), \
              patch.object(res,'common_lock',return_value=lock),patch.object(runner.Host,'preflight',return_value=3*res.GIB), \
-             patch.object(runner.subprocess,'run',side_effect=checked),patch.object(runner,'run_case',side_effect=boot), \
+             patch.object(runner.lifetime,'run',side_effect=checked),patch.object(runner,'run_case',side_effect=boot), \
              patch.object(runner.shutil,'which',return_value='fake'),patch.object(runner,'find_firmware',return_value=self.firmware), \
              patch('sys.stdout',new_callable=io.StringIO):
             code=runner.main(['f1-input','--image',str(self.image)])
@@ -1247,6 +1335,138 @@ const char *records(void) { return evidence; }
         summary=json.loads((directory.parent/'summary.json').read_text())
         self.assertEqual(summary['cases'][0]['outcome'],'not_run')
         with res.ExclusiveLock(res.slot_paths(lock)[0]):pass
+
+    # fx-hostprereq: a host_tests suite uses the PASS host-sweep record of a
+    # clean HEAD instead of re-running unittest discovery; anything else keeps
+    # the discovery path exactly as before.
+    HEAD='c'*40
+    DISCOVERY=[sys.executable,'-m','unittest','discover','-s','tests/host','-v']
+
+    def host_inventory(self,**changes):
+        """The real gate inventory under self.root, with optional host-sweep field changes."""
+        data=json.loads((ROOT/runner.release_gates.INVENTORY).read_text())
+        for item in data['gates']:
+            if item['id']==runner.release_gates.HOST_SWEEP:item.update(changes)
+        path=self.root/runner.release_gates.INVENTORY;path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_text(json.dumps(data))
+        return next(g for g in data['gates'] if g['id']==runner.release_gates.HOST_SWEEP)
+
+    def sweep_record(self,commit=HEAD,result='PASS',when='2026-12-23T12:00:00+00:00',**changes):
+        gates=runner.release_gates
+        item=next(g for g in gates.read_json(self.root/gates.INVENTORY)['gates'] if g['id']==gates.HOST_SWEEP)
+        path=gates.record_run(self.root,{**item,**changes},gates.identity('a'*64,'b'*64,commit),'fixture recorder',
+                              result=result,note='fixture host sweep')
+        record=json.loads(path.read_text());record['recorded_at']=when   # deterministic order
+        path.write_text(json.dumps(record,indent=2)+'\n')
+        return path
+
+    def host_main(self,identity,discovery=None):
+        """main() on an f1 suite under self.root; returns (code, discovery calls, summary, stdout, stderr)."""
+        lock=self.root/'common.lock';directory=self.root/'build/test-runs/f1-input/12345678'
+        (self.root/'config').mkdir(exist_ok=True)
+        (self.root/'config/toolchain.json').write_text(json.dumps({'qemu_machine':self.profile['machine']}))
+        case={**self.case,'id':'registry','probe':'registry','profile':'qemu-t23','selector':'f1:registry run={run_id}'}
+        profile={**self.profile,'icount':'shift=1,sleep=on'}
+        calls=[]
+        def checked(args,**kwargs):
+            calls.append((args,kwargs))
+            if discovery is not None:return discovery(args,**kwargs)
+            return subprocess.CompletedProcess(args,0,b'host fixture passed',b'')
+        def boot(*args,**kwargs):
+            shutil.rmtree(directory,ignore_errors=True);directory.mkdir(parents=True)
+            return {'run_id':'12345678','outcome':'pass','reason':'fixture boot'},directory
+        def load(path):
+            return {'schema_version':1,'image':'full','cases':[case]} if path.name=='f1-input.json' else profile
+        summary=self.root/'build/test-runs/f1-input/summary.json';summary.unlink(missing_ok=True)
+        with patch.object(runner,'ROOT',self.root),patch.object(runner,'load',side_effect=load), \
+             patch.object(runner,'git_identity',return_value=identity), \
+             patch.object(runner,'git_hidden_state',return_value=None), \
+             patch.object(res,'common_lock',return_value=lock),patch.object(runner.Host,'preflight',return_value=3*res.GIB), \
+             patch.object(runner.lifetime,'run',side_effect=checked),patch.object(runner,'run_case',side_effect=boot), \
+             patch.object(runner.shutil,'which',return_value='fake'),patch.object(runner,'find_firmware',return_value=self.firmware), \
+             patch('sys.stdout',new_callable=io.StringIO) as out,patch('sys.stderr',new_callable=io.StringIO) as err:
+            code=runner.main(['f1-input','--image',str(self.image)])
+        data=json.loads(summary.read_text()) if summary.is_file() else None
+        return code,calls,data,out.getvalue(),err.getvalue()
+
+    def test_host_sweep_record_replaces_discovery_on_a_clean_head(self):
+        self.host_inventory()
+        older=self.sweep_record(result='FAIL',when='2026-12-23T11:00:00+00:00')   # superseded by the later PASS
+        path=self.sweep_record()
+        code,calls,summary,out,err=self.host_main({'revision':self.HEAD,'dirty':False})
+        self.assertEqual((code,err),(0,''))
+        self.assertEqual(calls,[])   # no discovery subprocess at all
+        probe=summary['cases'][0]['evidence']['host_probe']
+        self.assertEqual(probe,{'outcome':'pass','source':'host-sweep record','record':str(path),
+                                'record_sha256':hashlib.sha256(path.read_bytes()).hexdigest(),
+                                'source_commit':self.HEAD,'recorded_at':'2026-12-23T12:00:00+00:00',
+                                'definition_sha256':runner.release_gates.read_json(path)['definition_sha256']})
+        self.assertNotEqual(probe['record'],str(older))
+        result=json.loads((self.root/'build/test-runs/f1-input/12345678/result.json').read_text())
+        self.assertEqual(result['host_probe'],probe)
+        self.assertIn('HOST: host-sweep record '+str(path),out)
+        self.assertIn('replaces unittest discovery',out)
+
+    def test_host_prerequisite_without_a_usable_record_runs_discovery_as_before(self):
+        clean={'revision':self.HEAD,'dirty':False}
+        def none():pass
+        def fail_newer():self.sweep_record();self.sweep_record(result='FAIL',when='2026-12-23T13:00:00+00:00')
+        def incomplete_newer():self.sweep_record();self.sweep_record(result='INCOMPLETE',when='2026-12-23T13:00:00+00:00')
+        def not_run_newer():self.sweep_record();self.sweep_record(result='NOT RUN',when='2026-12-23T13:00:00+00:00')
+        def other_commit():self.sweep_record(commit='d'*40)
+        def changed_definition():self.sweep_record();self.host_inventory(command='nice -n 19 make test-host-changed')
+        def old_definition():self.sweep_record(command='nice -n 19 make test-host-before')
+        def invalid_record():
+            self.sweep_record()
+            broken=self.sweep_record(when='2026-12-23T13:00:00+00:00')
+            record=json.loads(broken.read_text());record['recorded_by']='';broken.write_text(json.dumps(record))
+        def no_inventory():self.sweep_record();(self.root/runner.release_gates.INVENTORY).unlink()
+        rows={'no record':(none,clean,'no host-sweep record'),
+              'FAIL newer than PASS':(fail_newer,clean,'newest host-sweep record of this commit is FAIL'),
+              'INCOMPLETE newer than PASS':(incomplete_newer,clean,'is INCOMPLETE'),
+              'NOT RUN newer than PASS':(not_run_newer,clean,'is NOT RUN'),
+              'other commit':(other_commit,clean,'no host-sweep record of this commit and gate definition'),
+              'changed definition':(changed_definition,clean,'no host-sweep record of this commit and gate definition'),
+              'record of an older definition':(old_definition,clean,'no host-sweep record of this commit and gate definition'),
+              'invalid record':(invalid_record,clean,'invalid evidence record'),
+              'no inventory':(no_inventory,clean,'host-sweep evidence unavailable'),
+              'dirty tree':(self.sweep_record,{'revision':self.HEAD,'dirty':True},'not clean'),
+              'unknown dirty state':(self.sweep_record,{'revision':'unknown','dirty':'unknown'},'not clean'),
+              'unknown HEAD':(self.sweep_record,{'revision':'fixture','dirty':False},'HEAD is unknown')}
+        for label,(prepare,identity,reason) in rows.items():
+            with self.subTest(case=label):
+                shutil.rmtree(self.root/runner.release_gates.RECORDS,ignore_errors=True)
+                self.host_inventory();prepare()
+                code,calls,summary,out,err=self.host_main(identity)
+                self.assertEqual((code,err),(0,''))
+                self.assertEqual(len(calls),1)
+                args,kwargs=calls[0]
+                self.assertEqual(args,self.DISCOVERY)
+                self.assertEqual((kwargs['cwd'],kwargs['capture_output'],kwargs['timeout']),(self.root,True,2400))
+                self.assertEqual(kwargs['env']['PYTHONDONTWRITEBYTECODE'],'1')
+                probe=summary['cases'][0]['evidence']['host_probe']
+                self.assertEqual(set(probe),{'outcome','returncode','duration_seconds','output_sha256','fixture_outcomes'})
+                self.assertEqual((probe['outcome'],probe['returncode'],probe['fixture_outcomes']),('pass',0,'host fixture passed'))
+                self.assertIn('HOST: no usable host-sweep record (',out);self.assertIn(reason,out)
+
+    def test_host_discovery_refusals_unchanged_and_timeout_names_the_alternative(self):
+        self.host_inventory()
+        identity={'revision':self.HEAD,'dirty':True}
+        def failed(args,**kwargs):return subprocess.CompletedProcess(args,1,b'FAILED (failures=1)',b'')
+        def flood(args,**kwargs):return subprocess.CompletedProcess(args,0,b'x'*(res.LOG_CAP+1),b'')
+        def stuck(args,**kwargs):raise subprocess.TimeoutExpired(args,kwargs['timeout'])
+        code,calls,_,_,err=self.host_main(identity,failed)
+        self.assertEqual((code,err,len(calls)),(2,'REFUSED: host runner prerequisite failed\n',1))
+        code,calls,_,_,err=self.host_main(identity,flood)
+        self.assertEqual((code,err,len(calls)),(2,'REFUSED: host fixture evidence exceeds log cap\n',1))
+        code,calls,_,_,err=self.host_main(identity,stuck)
+        self.assertEqual((code,len(calls)),(2,1))
+        self.assertEqual(err,'REFUSED: '+str(subprocess.TimeoutExpired(self.DISCOVERY,2400))+'\n'+
+                         runner.HOST_SWEEP_ALTERNATIVE+'\n')
+        self.assertIn('timed out after 2400 seconds',err.splitlines()[0])
+        self.assertEqual(len(err.splitlines()),2)
+        for words in ('make test-host','release_gates.py record --gate host-sweep'):
+            self.assertIn(words,err.splitlines()[1])
 
     def test_checker_failure_retains_overlay_and_cannot_pass(self):
         self.case['checks']={'offset':0,'size':len(self.image.read_bytes())}
@@ -1310,6 +1530,75 @@ const char *records(void) { return evidence; }
         self.assertEqual(calls,['screen','real-fail'])
         summary=json.loads((self.root/'build/test-runs/fixture/summary.json').read_text())
         self.assertEqual([r['outcome'] for r in summary['cases']],['fail','fail','not_run'])
+
+
+@unittest.skipUnless(shutil.which('git'),'git required')
+class HostSweepCleanCheckoutTests(unittest.TestCase):
+    """fx-hostprereq: the real git_identity on a throwaway repository decides
+    whether the host-sweep record of HEAD may stand for the host tests."""
+    def git(self,*args):
+        return subprocess.run(['git','-c','user.name=t','-c','user.email=t@example.invalid','-c','commit.gpgsign=false',
+                               '-c','core.hooksPath=/dev/null',*args],cwd=self.root,check=True,
+                              stdout=subprocess.PIPE,stderr=subprocess.PIPE).stdout.decode().strip()
+
+    def setUp(self):
+        scratch=ROOT/'build/runner-host-tests';scratch.mkdir(parents=True,exist_ok=True)
+        self.temp=tempfile.TemporaryDirectory(dir=scratch);self.addCleanup(self.temp.cleanup);self.root=Path(self.temp.name)
+        gates=runner.release_gates
+        (self.root/'.gitignore').write_text('build/\n')
+        (self.root/'config').mkdir();(self.root/gates.INVENTORY).write_bytes((ROOT/gates.INVENTORY).read_bytes())
+        (self.root/'tests/host').mkdir(parents=True);(self.root/'tests/host/test_fixture.py').write_text('# tracked\n')
+        self.git('init','-q');self.git('add','.gitignore',gates.INVENTORY,'tests/host/test_fixture.py');self.git('commit','-q','-m','fixture')
+        self.head=self.git('rev-parse','HEAD')
+        item=next(g for g in gates.inventory(gates.read_json(self.root/gates.INVENTORY)) if g['id']==gates.HOST_SWEEP)
+        self.record=gates.record_run(self.root,item,gates.identity('a'*64,'b'*64,self.head),'fixture recorder',
+                                     result='PASS',note='fixture host sweep')
+
+    def test_clean_head_ignored_outputs_untracked_and_tracked_changes(self):
+        evidence,reason=runner.host_sweep_evidence(self.root)
+        self.assertIsNone(reason)
+        self.assertEqual((evidence['source'],evidence['source_commit'],evidence['record']),
+                         ('host-sweep record',self.head,str(self.record)))
+        (self.root/'build/test-runs').mkdir(parents=True);(self.root/'build/test-runs/out.log').write_text('ignored output')
+        self.assertIsNotNone(runner.host_sweep_evidence(self.root)[0])   # ignored build outputs allowed
+        untracked=self.root/'tests/host/test_untracked.py';untracked.write_text('# not in HEAD\n')
+        self.assertEqual(runner.host_sweep_evidence(self.root),
+                         (None,'the checkout is not clean against HEAD (tracked change or untracked file)'))
+        hidden={'GIT_CONFIG_COUNT':'1','GIT_CONFIG_KEY_0':'status.showUntrackedFiles','GIT_CONFIG_VALUE_0':'no'}
+        with patch.dict(os.environ,hidden):   # a user setting cannot hide the untracked file
+            self.assertEqual(self.git('status','--porcelain'),'')
+            self.assertIsNone(runner.host_sweep_evidence(self.root)[0])
+        untracked.unlink()
+        tracked=self.root/'tests/host/test_fixture.py';tracked.write_text('# changed content\n')
+        self.assertIsNone(runner.host_sweep_evidence(self.root)[0])
+        tracked.write_text('# tracked\n')
+        self.assertIsNotNone(runner.host_sweep_evidence(self.root)[0])
+        # review rv-hostprereq Low 2: an edit hidden from git status by
+        # assume-unchanged or skip-worktree, and a root inside another checkout.
+        for flag in ('--assume-unchanged','--skip-worktree'):
+            self.git('update-index',flag,'tests/host/test_fixture.py');tracked.write_text('# hidden edit\n')
+            self.assertEqual(self.git('status','--porcelain'),'')
+            self.assertEqual(runner.host_sweep_evidence(self.root),
+                             (None,'a tracked file is marked assume-unchanged or skip-worktree'))
+            self.git('update-index',flag.replace('--','--no-',1),'tests/host/test_fixture.py');tracked.write_text('# tracked\n')
+        inner=self.root/'build/copy';inner.mkdir(parents=True,exist_ok=True)
+        self.assertEqual(runner.git_hidden_state(inner),'the run root is not the top of its own git checkout')
+        self.assertIsNotNone(runner.host_sweep_evidence(self.root)[0])
+        self.git('commit','-q','--allow-empty','-m','next')   # HEAD moves: the record names the old commit
+        evidence,reason=runner.host_sweep_evidence(self.root)
+        self.assertIsNone(evidence);self.assertIn('no host-sweep record of this commit',reason)
+        # Owner decision 2026-12-25 (release_gates.CARRY): an approved carry from the
+        # swept commit lets its record stand for the new HEAD, and the evidence says so.
+        gates=runner.release_gates
+        item=next(g for g in gates.inventory(gates.read_json(self.root/gates.INVENTORY)) if g['id']==gates.HOST_SWEEP)
+        head=self.git('rev-parse','HEAD')
+        carry=gates.record_carry(self.root,item,gates.identity('a'*64,'b'*64,head),gates.identity('a'*64,'b'*64,self.head),
+                                 'fixture recorder','owner decision fixture')
+        evidence,reason=runner.host_sweep_evidence(self.root)
+        self.assertIsNone(reason)
+        self.assertEqual((evidence['source'],evidence['source_commit'],evidence['swept_commit'],evidence['record'],
+                          evidence['carry'],evidence['approval']),
+                         ('carried host-sweep record',head,self.head,str(self.record),str(carry),'owner decision fixture'))
 
 
 class F1SelectorTests(unittest.TestCase):
@@ -1441,8 +1730,13 @@ class F1RecordTests(unittest.TestCase):
             'case=ledger cycles=100 live_before=12 live_after=12 claims=100 releases=100 device_writes=0 mappings=0 buffers=0 ok=1',
             'case=resources buffers_allocated=100 buffers_freed=100 mappings=0 callbacks_pending=0 states=claimed,active,quiescing,released',
             'case=quarantine owner=registry-quarantine other_owner=registry-retry generation=101 idle=-14 release=-22 retry=-22 retained=1 device_writes=0',
-            'case=shared_irq irq=11 boundary=production_shadow frame=synthetic physical_unmasks=0 device_writes=0 callbacks_a=2 callbacks_b=1003',
-            'case=stuck_irq owner=fixture-b generation=1 passes=1003 unclaimed=1000 quarantined=1 eois=1003 removed_a=1 masked=1 ok=1',
+            'case=shared_irq irq=11 boundary=production_shadow frame=synthetic physical_unmasks=0 device_writes=0 callbacks_a=2 callbacks_b=3',
+            # fx-irqchain round 2: the stuck line by Linux note_interrupt's numbers, then polled and re-enabled.
+            'case=stuck_irq owner=fixture-b window=100000 threshold=99900 restarts=3 passes=100000 unclaimed=100000 counted=99998 disabled=1 quarantined=0 masked=1 eois=100000 ok=1',
+            'case=stuck_irq_poll owner=fixture-b gap_ms=100 poll_ms=100 lease_active=1 reported=1 polls=3 claimed=1 callbacks_if0=3 callbacks_b=100004 rearmed=3 reenabled=1 ok=1',
+            # fx-irqchain: a pass deferred past the interrupt, on the latch model and through core/work.c with its ring full.
+            'case=deferred_irq irq=10 latch=model budget_us=200 callbacks_c=1 callbacks_d=1 held=1 resumed=1 quarantined=0 ok=1',
+            'case=deferred_irq_ring_full irq=10 latch=production ring=64 capacity=64 entries=64 entries_first=0 entries_run=64 worker=1 held=1 resumed=1 quarantined=0 ok=1',
             'group=registry cycles=100 claim_delta=0 mapping_delta=0 buffer_delta=0 conflict_writes=0 stale_writes=0 unknown_size_writes=0',
             'group=registry quarantine_retained=1 second_claim_refused=1 irq_owner_errors=0',
             'group=metadata subcase=lifecycle owner=registry-scratch generation=100 errors=0 gate=registry timing_domain=icount']
@@ -1492,9 +1786,10 @@ class F1RecordTests(unittest.TestCase):
                 **self.fat_fixtures(),
                 'ata-fault-blkdebug':ata+[
                     'event=ARM action=read_fault lba=1048575',
-                    'group=ata-fault-blkdebug lba=1048575 result=-5 issued=1 status=41 error=04 elapsed_ms=0 deadline_ms=30000',
-                    'group=ata-fault-blkdebug next_result=-200 subsequent_commands=0 quarantine_retained=1 bios_calls=0',
-                    'case=retained owner=ata0 generation=1 claims=3',
+                    'group=ata-fault-blkdebug lba=1048575 result=-5 issued=12 status=41 error=04 elapsed_ms=40 deadline_ms=180000',
+                    'case=sense class=device key=5 asc=21 ascq=04 lba_valid=1 lba=1048575 retries=5',
+                    'group=ata-fault-blkdebug next_result=0 subsequent_commands=1 channel_kept=1 bios_calls=0',
+                    'case=kept owner=ata0 generation=1 claims=3',
                     'group=ata-fault-blkdebug survivor_ticks=150 survivor_progress=300 survivor_alive=1 eio=1 deadline_met=1']}
 
     def fat_fixtures(self):
@@ -1524,8 +1819,8 @@ class F1RecordTests(unittest.TestCase):
                'case=trace id=3 barrier=1 action=flush',meta]
         for fault in ('write','flush'):
             cache.extend([f'case=error layer=block_driver fault={fault} delayed=-5 flush=-5 unmount=-5 mounted=1',
-                          f'case=ata_error fault={fault} delayed=-5 flush=-5 unmount=-5 mounted=1 quarantined=1',
-                          'case=ata_quarantine owner=synthetic_ata generation=0 further_commands=0 real_commands=0 next=-200'])
+                          f'case=ata_error fault={fault} delayed=-5 flush=-5 unmount=-5 mounted=1 quarantined=0',
+                          'case=ata_in_service owner=synthetic_ata generation=0 further_commands=1 real_commands=0 next=0 quarantined=0'])
         for name in ('cache','cache-unsupported-flush','cache-delayed-error','cache-flush-error'):result[name]=cache
         files=[f'case=file id={i} size={size} sha256='+'c'*64 for i,size in enumerate((0,512,4194304))]
         write=['case=workload workload=zero_patch_v1 seed=12689417 root=F109',

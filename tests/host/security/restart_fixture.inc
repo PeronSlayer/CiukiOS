@@ -216,24 +216,46 @@ static const char *view_of(const char *path,const struct rb_identity *as,char *b
 }
 #if ROUND5
 #define FAKE_PINS 256
-static struct { char path[400]; uint32_t generation; int used; } fake_pins[FAKE_PINS];
+/* fx-inuse round 2: the kernel keys a pin on the object (posixpath.c
+ * px_pin_object: the slot while it still names the object the pin
+ * recorded). The fake records the host inode: pinned_at answers the object
+ * still in that place, slot_pin_at any pin of the place (reused in place
+ * by a new mark, dropped by an allowed change). */
+static struct { char path[400]; uint32_t generation; int used; ino_t object; } fake_pins[FAKE_PINS];
 static uint32_t pin_generation=1;
 static char fake_touched[64][400];
 static unsigned touched_count;
 static unsigned fence_refusals;
-static int pinned_at(const char *physical){for(unsigned i=0;i<FAKE_PINS;i++)if(fake_pins[i].used&&!strcasecmp(fake_pins[i].path,physical))return (int)i;return -1;}
+static int object_of(const char *physical,ino_t *out){char host[700];struct stat st;path_of(physical,host,sizeof(host));if(stat(host,&st))return -1;*out=st.st_ino;return 0;}
+static int slot_pin_at(const char *physical){for(unsigned i=0;i<FAKE_PINS;i++)if(fake_pins[i].used&&!strcasecmp(fake_pins[i].path,physical))return (int)i;return -1;}
+static int pinned_at(const char *physical)
+{
+    int at=slot_pin_at(physical);ino_t now;
+    return at>=0&&!object_of(physical,&now)&&now==fake_pins[at].object ? at : -1;
+}
+/* a slot rewritten outside the namespace's transactions (a raw writer): another
+ * object in the same place, no touch; the new file exists before the old goes,
+ * so the host cannot hand the old inode number back */
+static void raw_replace(const char *native,const char *data)
+{
+    char host[700],temporary[720];path_of(native,host,sizeof(host));snprintf(temporary,sizeof(temporary),"%s.raw",host);
+    FILE *f=fopen(temporary,"wb");assert(f);fputs(data,f);fclose(f);assert(!rename(temporary,host));
+}
 static int touched_at(const char *physical){for(unsigned i=0;i<touched_count;i++)if(!strcasecmp(fake_touched[i],physical))return 1;return 0;}
 static void touch(const char *physical)
 {
     if(!touched_at(physical)&&touched_count<64)snprintf(fake_touched[touched_count++],400,"%s",physical);
-    int at=pinned_at(physical);if(at>=0)memset(&fake_pins[at],0,sizeof(fake_pins[at]));   /* REGISTRY's own change takes the pin */
+    int at=slot_pin_at(physical);if(at>=0)memset(&fake_pins[at],0,sizeof(fake_pins[at]));   /* REGISTRY's own change takes the pin (a stale one goes too) */
 }
 static int pin_mark(const char *physical)
 {
+    ino_t object=0;(void)object_of(physical,&object);
     int at=pinned_at(physical);
     if(at>=0){fake_pins[at].generation=pin_generation;return 1;}
+    at=slot_pin_at(physical);   /* a stale pin of the place is replaced in place */
+    if(at>=0){fake_pins[at].generation=pin_generation;fake_pins[at].object=object;return 0;}
     for(unsigned i=0;i<FAKE_PINS;i++)if(!fake_pins[i].used){fake_pins[i].used=1;fake_pins[i].generation=pin_generation;
-        snprintf(fake_pins[i].path,400,"%s",physical);return 0;}
+        fake_pins[i].object=object;snprintf(fake_pins[i].path,400,"%s",physical);return 0;}
     return -ENOSPC;
 }
 /* fx-instacc round 6 (kernel posixpath.c px_pin_marks): one check's pins
@@ -241,8 +263,8 @@ static int pin_mark(const char *physical)
 static int pin_marks(const char *object,const char *parent)
 {
     unsigned need=0,free_entries=0;
-    if(object&&pinned_at(object)<0)need++;
-    if(parent&&pinned_at(parent)<0)need++;
+    if(object&&slot_pin_at(object)<0)need++;
+    if(parent&&slot_pin_at(parent)<0)need++;
     for(unsigned i=0;i<FAKE_PINS;i++)free_entries+=!fake_pins[i].used;
     if(free_entries<need)return -ENOSPC;
     if(object)(void)pin_mark(object);

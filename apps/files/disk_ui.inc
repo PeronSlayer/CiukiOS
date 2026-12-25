@@ -289,7 +289,7 @@ static int disk_backup_accept(struct du_ui *u,int button,void *ctx)
         }
         memcpy(outputs[i],path,strlen(path)+1);
     }
-    if (w->backup_mode==1 && !w->base[0]) return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("Differential needs the full backup's catalogue."));
+    if (w->backup_mode==1 && !w->base[0]) return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("Differential needs the full backup's catalog."));
     return 0;
 }
 int files_backup_open(struct files_app *a,const char *source,const char *archive,int mode)
@@ -437,6 +437,12 @@ static void disk_format_options(struct files_app *a)
     du_property_control(a->ui,9,DU_CHECKBOX,629,(struct du_rect){24,148,400,24},_("&Quick format (skip the surface check)"))->value=1;
     du_property_control(a->ui,10,DU_CHECKBOX,630,(struct du_rect){24,180,450,24},_("Copy &system files (unified CiukiDOS)"))->disabled=w->drive>=2 || !w->image_call;
     du_property_control(a->ui,11,DU_CHECKBOX,631,(struct du_rect){24,210,450,24},_("Copy system files &only (keep existing files)"))->disabled=w->drive>=2 || !w->image_call || w->format.filesystem!=12;
+    /* fx-win16beta round 3: SHFormatDrive's options preset the dialog, which the user can still change (Microsoft
+     * Learn, SHFormatDrive: they "alter the default format options in the dialog box"): SHFMT_OPT_FULL clears Quick,
+     * SHFMT_OPT_SYSONLY selects the startup disk (the system files copied after the format). */
+    if (a->format_options & FM_FORMAT_FULL) d->items[9].value=0;
+    if ((a->format_options & FM_FORMAT_SYSONLY) && !d->items[10].disabled) d->items[10].value=1;
+    a->format_options=0;
 }
 enum { D_DISK_TOOL=5300, W_DISK_TOOL };
 static void disk_tool_queue(struct files_app *a,int tool,unsigned drive)
@@ -491,7 +497,7 @@ static int disk_dialog_result(struct files_app *a,const struct du_event *e)
         break;
     case D_BACKUP:
         if (!e->index) {
-            const char *text=w->backup_mode==4 ? _("Compare the backup with the files on the disk?\nA blank restore folder compares the original locations.") : w->backup_mode==3 ? _("Restore files using the selected overwrite policy?\nExisting files may be replaced. A blank restore folder means original locations.") : w->backup_mode==2 ? _("Verify the complete backup catalogue and every file checksum?") : _("Create this backup job?\nIf the archive already exists, it will be replaced after the new archive is complete.");
+            const char *text=w->backup_mode==4 ? _("Compare the backup with the files on the disk?\nA blank restore folder compares the original locations.") : w->backup_mode==3 ? _("Restore files using the selected overwrite policy?\nExisting files may be replaced. A blank restore folder means original locations.") : w->backup_mode==2 ? _("Verify the complete backup catalog and every file checksum?") : _("Create this backup job?\nIf the archive already exists, it will be replaced after the new archive is complete.");
             du_message(a->ui,D_BACKUP_CONFIRM,_("Confirm Backup"),text,DU_DLG_ICON_WARNING,yes_no,2,1,1);
         }
         break;
@@ -546,6 +552,15 @@ static void disk_service(struct files_app *a)
             else disk_tool_choose(a,tool);
         }
     }
+    /* fx-win16beta round 3: --format=X: (SHELL.400 SHFormatDrive) opens the Format dialog of that drive once the
+     * window's first listing has read the media state. A drive the dialog refuses (C:, a fixed or optical drive, a
+     * letter without a drive) answers SHFMT_NOFORMAT, "the drive cannot be formatted" (Microsoft Learn,
+     * SHFormatDrive). */
+    if (a->format_request && !a->reading && !a->loading && !a->job_active && !du_dialog_id(a->ui) && !files_disk_busy(a) && !a->disk_pending) {
+        a->format_request=0;
+        int e=files_disk_open(a,(unsigned)a->format_drive,1);
+        if (e) a->format_result=e==-EINVAL || e==-EOPNOTSUPP ? FM_FORMAT_NOFORMAT : FM_FORMAT_ERROR;
+    }
     struct files_disk *w=a->disk;
     if (w && w->started) {
         pthread_mutex_lock(&w->lock); int done=w->done,error=w->error; struct fm_cleanup_progress view=w->view; struct bk_result backup=w->backup_result; pthread_mutex_unlock(&w->lock);
@@ -564,30 +579,38 @@ static void disk_service(struct files_app *a)
                     char text[240];
                     const char *phase=status.phase<5 ? _(phases[status.phase]) : _("Formatting disk");
                     snprintf(text,sizeof(text),_("%s\n%llu of %llu sectors%s"),phase,(unsigned long long)status.completed,(unsigned long long)status.total,
-                        status.state==CIUKI_FORMAT_CANCEL_REQUESTED ? _("\nCancelling...") : status.state==CIUKI_FORMAT_COMMITTING ? _("\nFinishing the filesystem publication...") : "");
+                        status.state==CIUKI_FORMAT_CANCEL_REQUESTED ? _("\nCanceling...") : status.state==CIUKI_FORMAT_COMMITTING ? _("\nFinishing the filesystem publication...") : "");
                     unsigned value=status.total ? (unsigned)((status.completed<status.total ? status.completed : status.total)*1000/status.total) : 0;
                     du_progress(a->ui,D_DISK_PROGRESS,_("Format"),text,value,status.total ? 1000 : 0);
                     a->ui->dialog.items[0].disabled=status.state!=CIUKI_FORMAT_RUNNING;
                 }
             }
             if (w->mode==DISK_BACKUP_RUN && du_dialog_id(a->ui)==D_DISK_PROGRESS) {
-                char text[200]; snprintf(text,sizeof(text),_("Files: %u    Folders: %u    Skipped: %u\nProcessed: %llu bytes"),backup.files,backup.folders,backup.skipped,(unsigned long long)backup.bytes);
+                char text[200], processed[32]; group(processed,sizeof(processed),backup.bytes);   /* fx-winunits2: grouped, as Windows prints exact byte counts */
+                snprintf(text,sizeof(text),_("Files: %u    Folders: %u    Skipped: %u\nProcessed: %s bytes"),backup.files,backup.folders,backup.skipped,processed);
                 if (strcmp(a->ui->dialog.text,text)) { snprintf(a->ui->dialog.text,sizeof(a->ui->dialog.text),"%s",text); du_invalidate(a->ui,a->ui->dialog.box); }
             }
             if (w->mode==DISK_CLEAN_RUN && du_dialog_id(a->ui)==D_DISK_PROGRESS) {
-                char text[200]; snprintf(text,sizeof(text),_("Deleted %u file(s), %llu bytes.\nSkipped: %u    Errors: %u"),view.items,(unsigned long long)view.bytes,view.skipped,view.errors);
+                char text[200], freed[32]; files_size_text(freed,sizeof(freed),view.bytes);   /* fx-winunits2: StrFormatByteSize, as Disk Cleanup's own sizes */
+                snprintf(text,sizeof(text),_("Deleted %u file(s), %s.\nSkipped: %u    Errors: %u"),view.items,freed,view.skipped,view.errors);
                 if (strcmp(a->ui->dialog.text,text)) { snprintf(a->ui->dialog.text,sizeof(a->ui->dialog.text),"%s",text); du_invalidate(a->ui,a->ui->dialog.box); }
             }
             return;
         }
         pthread_join(w->thread,NULL); w->started=0;
+        /* fx-win16beta round 3: the outcome --format=X: reports (FM_FORMAT_*): a completed format, a cancelled one, a
+         * failure, or a disk no format fits; a query that succeeds leaves the choice to the dialog that follows. */
+        if (w->mode==DISK_FORMAT_RUN) a->format_result=!error ? FM_FORMAT_DONE : error==-ECANCELED ? FM_FORMAT_CANCEL : FM_FORMAT_ERROR;
+        else if (w->mode==DISK_FORMAT_QUERY && (error || !w->format.supported_filesystems))
+            a->format_result=error==-ECANCELED ? FM_FORMAT_CANCEL : error ? FM_FORMAT_ERROR : FM_FORMAT_NOFORMAT;
         if (w->mode==DISK_COPY_WRITE || (w->mode==DISK_COPY_READ && error)) { free(w->image_data); w->image_data=NULL; }
         if (a->close_pending) { if (a->close) a->close(a); return; }
         if (w->mode!=DISK_SPACE_QUERY) du_dialog_close(a->ui);
         if (error && w->mode==DISK_SPACE_QUERY) { /* A background warning query is best effort. */ }
         else if (error && error!=-ECANCELED) error_box(a,w->mode==DISK_BACKUP_RUN ? _("Backup") : w->mode==DISK_COPY_READ || w->mode==DISK_COPY_WRITE ? _("Copy Disk") : w->mode==DISK_CLEAN_SCAN || w->mode==DISK_CLEAN_RUN ? _("Disk Cleanup") : _("Format"),_("The operation could not be completed:"),error);
         else if (w->mode==DISK_BACKUP_RUN) {
-            char text[320]; snprintf(text,sizeof(text),_("%s\nFiles: %u    Folders: %u    Skipped: %u\nProcessed: %llu bytes"),error==-ECANCELED ? _("Backup job cancelled.") : _("Backup job completed."),backup.files,backup.folders,backup.skipped,(unsigned long long)backup.bytes);
+            char text[320], processed[32]; group(processed,sizeof(processed),backup.bytes);
+            snprintf(text,sizeof(text),_("%s\nFiles: %u    Folders: %u    Skipped: %u\nProcessed: %s bytes"),error==-ECANCELED ? _("Backup job canceled.") : _("Backup job completed."),backup.files,backup.folders,backup.skipped,processed);
             /* fx-bc-st2: Compare and compare-after report their differences. */
             if (!error && (w->backup_mode==4 || (w->backup_compare && w->backup_mode<2))) {
                 size_t used=strlen(text);
@@ -610,18 +633,21 @@ static void disk_service(struct files_app *a)
             if (!(w->space.flags & CIUKI_MEDIA_SPACE_COUNTING))
                 w->warning=fm_cleanup_space_warning(&a->disk_low_seen,(char)('A'+w->drive),(uint64_t)w->space.total_clusters*w->space.cluster_bytes,(uint64_t)w->space.free_clusters*w->space.cluster_bytes);
         } else if (w->mode==DISK_CLEAN_RUN || w->mode==DISK_FORMAT_RUN) {
-            char text[256];
+            char text[256], amount[32], unit[32];
+            /* fx-winunits2: Windows 98's Format Results group the exact byte counts */
+            group(amount,sizeof(amount),(uint64_t)w->format.total_sectors*512); group(unit,sizeof(unit),w->format.cluster_bytes);
             if (w->mode==DISK_CLEAN_RUN) {
                 char first[96]; first[0]=0;
                 if (view.first_error) snprintf(first,sizeof(first),_("\nFirst error: %s"),ciuki_strerror(-view.first_error));
-                snprintf(text,sizeof(text),_("%s\nDeleted: %u file(s), %llu bytes\nSkipped: %u    Errors: %u%s"),view.state==FM_CLEAN_CANCELLED ? _("Disk Cleanup cancelled.") : _("Disk Cleanup finished."),
-                    view.items,(unsigned long long)view.bytes,view.skipped,view.errors,first);
+                files_size_text(amount,sizeof(amount),view.bytes);
+                snprintf(text,sizeof(text),_("%s\nDeleted: %u file(s), %s\nSkipped: %u    Errors: %u%s"),view.state==FM_CLEAN_CANCELLED ? _("Disk Cleanup canceled.") : _("Disk Cleanup finished."),
+                    view.items,amount,view.skipped,view.errors,first);
             }
-            else if (error==-ECANCELED) snprintf(text,sizeof(text),_("Format cancelled.\nCheck drive %c: before using it."),'A'+w->drive);
+            else if (error==-ECANCELED) snprintf(text,sizeof(text),_("Format canceled.\nCheck drive %c: before using it."),'A'+w->drive);
             else if (w->format.filesystem==CIUKI_FORMAT_FS_EXFAT)
-                snprintf(text,sizeof(text),_("%s\nDrive %c:    exFAT\nCapacity: %llu bytes\nAllocation unit: %u bytes\nLabel: %s"),_("Format complete."),
-                         'A'+w->drive,(unsigned long long)w->format.total_sectors*512,w->format.cluster_bytes,w->format.long_label);
-            else snprintf(text,sizeof(text),_("%s\nDrive %c:    FAT%u\nCapacity: %llu bytes\nAllocation unit: %u bytes\nLabel: %.11s%s"),w->system_only ? _("System files copied and boot sector verified.") : _("Format complete."),'A'+w->drive,w->format.filesystem,(unsigned long long)w->format.total_sectors*512,w->format.cluster_bytes,w->format.long_label,w->system_files && !w->system_only ? _("\nCiukiDOS system files and bootstrap installed.") : "");
+                snprintf(text,sizeof(text),_("%s\nDrive %c:    exFAT\nCapacity: %s bytes\nAllocation unit: %s bytes\nLabel: %s"),_("Format complete."),
+                         'A'+w->drive,amount,unit,w->format.long_label);
+            else snprintf(text,sizeof(text),_("%s\nDrive %c:    FAT%u\nCapacity: %s bytes\nAllocation unit: %s bytes\nLabel: %.11s%s"),w->system_only ? _("System files copied and boot sector verified.") : _("Format complete."),'A'+w->drive,w->format.filesystem,amount,unit,w->format.long_label,w->system_files && !w->system_only ? _("\nCiukiDOS system files and bootstrap installed.") : "");
             du_message(a->ui,D_DISK_SUMMARY,w->mode==DISK_CLEAN_RUN ? _("Disk Cleanup") : _("Format"),text,view.errors ? DU_DLG_ICON_WARNING : DU_DLG_ICON_INFO,NULL,0,0,0);
             if (a->worker) { a->drive_labels[w->drive].valid=0; scan_submit(a,SCAN_REFRESH,NULL,0); }
         }

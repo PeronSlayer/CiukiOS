@@ -250,7 +250,12 @@ static void catalogue(void)
         /* Actual PLL/CRTC programming and engine remain usable at these
          * non-default sizes, including a leave/enter firmware cycle. */
         assert(intel_ddx_fill(p, (int)mode.width - 1, (int)mode.height - 1, 1, 1, 0x1234) == 0);
-        assert(rd(chip.fb + ((mode.height - 1) * l.pitch_pixels + mode.width - 1) * 2, 2) == 0x1234);
+        /* fx-intelops round 6 (R5-3): with HAVE_DRI1 the DDX's pitch is the
+         * first member of i810_pitches holding the virtual width (xf86Mode.c
+         * 1366-1372), which may exceed the layout's. */
+        const unsigned stride = intel_ddx_display_width(p);
+        assert(stride >= l.pitch_pixels);
+        assert(rd(chip.fb + ((mode.height - 1) * stride + mode.width - 1) * 2, 2) == 0x1234);
         assert(intel_ddx_leave(p) == 0 && intel_ddx_enter(p, &l, &mode) == 0);
         finish(p);
     }

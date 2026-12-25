@@ -1,19 +1,19 @@
 # CiukiOS overview
 
-Longer background that used to live in the README: what the project wants to
-be, where the two code lines stand, the development steps, what the 1.0.0 beta implements
-and the older screenshot sets. Status text below is dated; the current state
-is in the [README](../README.md), the [Changelog](../CHANGELOG.md) and the
-[development diary](../dev_diary/README.md).
+This page describes the two code lines, the development steps, the
+1.0.0-beta.1 implementation and earlier screenshots. The first beta ISO came
+out on 25 December 2026.
+The ISO targets ordinary BIOS PCs of 1998–2004 and QEMU, VirtualBox and VMware.
+It uses the VESA framebuffer and software OpenGL where no family driver starts
+on the card. The [Changelog](../CHANGELOG.md) records the integrated changes.
 
 ## What CiukiOS wants to be
 
 CiukiOS is for people who own a late-1990s PC or laptop and want to play on
 it with a system that is open, understandable and still maintained.
 
-It is **not a Windows clone** and it does not try to run every Windows
-program: Windows 98 already exists and does that. CiukiOS aims at something
-narrower and more useful today:
+CiukiOS focuses on period games, their installers and the applications needed
+to use them. The project aims to provide:
 
 - a system that boots quickly, plays reliably, and whose source you can read;
 - **DOS games** running natively, with sound, full screen or in a window;
@@ -28,9 +28,8 @@ narrower and more useful today:
   fallback, and, only where it adds value, optional native ports of engines
   with public source.
 
-"Modern" means modern engineering, not a modern look: isolated processes,
-a kernel that owns the hardware, automated tests, and evidence for every
-claim. Completed features need recorded tests on QEMU and on the supported
+The kernel owns the hardware and isolates processes. Automated tests and
+recorded trials establish what works on QEMU and on the supported
 machines (laptops and assembled desktop PCs of 1998–2004, all from one
 image); unfinished work stays clearly marked
 as such.
@@ -46,7 +45,7 @@ There are two lines of code:
 | Line | Branch | What it is | State |
 | --- | --- | --- | --- |
 | **0.8** | [`legacy-0.8`](https://github.com/PeronSlayer/CiukiOS/tree/legacy-0.8) | The DOS-based system in the screenshots below: CiukiDOS kernel, graphical desktop, DOS games in windows, CiukWeb browser. | Frozen. Last release: prerelease **0.8.3 build 849** with a [Windows portable bundle](windows-portable-release.md). |
-| **Ciuki VMM** | `main` | **1.0.0-beta.1.** Protected-mode kernel, Windows 98-class resource management, native desktop, unified CiukiDOS, Win32 and Win16 compatibility, TCP/IP, NetSurf, OpenGL and Direct3D. Kernel-enforced accounts and private profiles apply across native, DOS and Windows programs. | Unreleased pending release-image acceptance and self-test approval. Base supplies disk/Setup media, Games edition adds twenty DOS titles, and VM packages derive from Base. Host tests, runtime harnesses and image-specific acceptance evidence have different scopes; physical and VM-host qualification remain incomplete. See the [release notes](release-notes-1.0-beta.md). |
+| **Ciuki VMM** | `main` | **1.0.0-beta.1.** Protected-mode kernel, Windows 98-class resource management, native desktop, unified CiukiDOS, Win32 and Win16 compatibility, TCP/IP, NetSurf, OpenGL and Direct3D. Kernel-enforced accounts and private profiles apply across native, DOS and Windows programs. | First beta ISO published on 25 December 2026 as three GitHub prereleases. Base supplies disk/Setup media, Games edition adds twenty DOS titles, and VM packages derive from Base. Hardware qualification continues during the beta. See the [release notes](release-notes-1.0-beta.md). |
 
 **Regressions of 20 October 2026, fixed.** The first QEMU boot of the
 integrated image found three regressions (application windows, wallpaper, DOS
@@ -72,15 +71,21 @@ network, 3D and DOS campaigns provide additional image-specific evidence.
 | --- | --- | --- |
 | F0 Foundations | Isolated processes, memory and real-time management | Implemented with host and earlier runtime evidence; final hardware qualification continues |
 | F1 Drivers and disk | Input, framebuffer, FAT32, ATA, USB and optical storage | Implemented; supported controllers and firmware need configuration-specific qualification |
-| F2 Native programs | POSIX-subset libc, desktop and applications | Implemented, with accounts, private profiles and improved launch/menu/Files behaviour |
+| F2 Native programs | POSIX-subset libc, desktop and applications | Implemented, with accounts, private profiles, resident Files with writable ZIP folders, and shared window resizing |
 | F3 DOS | Unified FreeDOS-based kernel, V86, DPMI, XMS/EMS, sound and persistent files | Twenty-title catalogue; sixteen promoted gameplay calibrations in the reviewed beta history, four still incomplete |
-| F4 Sound and media | Native and DOS sound, CD, music, NTFS | Implemented paths and host evidence, including the PCI sound-card families of 1998–2004; physical sound/device qualification continues |
-| F5 Windows games | Win32, installers, DirectDraw, DirectSound and DirectInput | Original installers and the menu and first map of a commercial 3D game run in host harnesses; full release-image play qualification remains separate. Win16 programs run through a protected-mode Win16 subsystem, limited to tested installers and programs |
+| F4 Sound and media | Native and DOS sound, CD, music, exFAT, NTFS writes on clean volumes | Implemented paths and host evidence, including the PCI sound-card families of 1998–2004; physical sound/device qualification continues |
+| F5 Windows games | Win32, installers, DirectDraw, DirectSound and DirectInput | InstallShield 6 COM servers and 21 Wine 10.0 DLLs for the DirectX 8.1 runtime are integrated. Win16 uses a protected-mode subsystem. Compatibility and release-image play qualification remain limited to tested programs |
 | F6 Network | TCP/IP, DHCP, DNS, HTTPS, NetSurf, DOS/Windows IPX and DirectPlay | Implemented with host and focused runtime tests; LAN and live-site compatibility require their own evidence |
 | F7 3D | OpenGL with software fallback and guarded device backends; Direct3D through wined3d | Software OpenGL and the Mesa/DRM ports of the families listed in the hardware support list are implemented; functional bring-up and supported states determine acceleration, with configuration-specific qualification still required |
 | F8 Native ports (optional) | Native ports where useful | Optional later work |
 
-Details and gates: [Roadmap](../Roadmap.md).
+Details and gates: [Roadmap](roadmap.md).
+
+The [release process](release-process.md) describes the gates each beta ISO
+passes before publication. After the first ISO, reviewed updates continue
+graphics-family acceleration, Win16 and Direct3D compatibility, hardware
+coverage, optional native ports and power management; the
+[roadmap](roadmap.md#after-the-beta) records the later work.
 
 ## What the 1.0.0 beta implements
 
@@ -99,7 +104,10 @@ Details and gates: [Roadmap](../Roadmap.md).
   WordPad, CiukPaint, Music, Task Manager, Classic Games and CiukIDE.
   Launch feedback, wrapped icon labels and buffered menu input improve use
   during disk activity. Account settings and desktop preferences follow the
-  active profile. Shut Down, Restart and Log Off notify Windows programs,
+  active profile. Files stays resident across folder windows and edits ZIP
+  folders as in Windows XP. Resizable windows lay out their contents through
+  the shared toolkit; Disk Management shows labelled partition blocks per
+  disk. Shut Down, Restart and Log Off notify Windows programs,
   respect refusals and offer End Task for unresponsive windows, following
   the Windows 98 end-session protocol.
 - **Resources and storage:** Windows 98/ME-class memory and scheduling,
@@ -119,7 +127,9 @@ Details and gates: [Roadmap](../Roadmap.md).
   a commercial 3D game have host-harness evidence. Win16 programs and
   installers use the protected-mode Win16 subsystem. Win32 adds cross-process
   input attachment, DDEML and raw DDE, MIDI input/thru and right-to-left GDI
-  layout. Direct3D queries preserve live DirectDraw surfaces and other objects. Commercial game data is not included, and
+  layout. DirectX 8.1 adds 21 Wine DLLs, including DirectPlay 8 and DirectMusic.
+  Direct3D 8 and 9 report the real adapter and video memory. Direct3D queries
+  preserve live DirectDraw surfaces and other objects. Commercial game data is not included, and
   a working harness is not release-image or hardware qualification.
 - **Network and browser:** lwIP TCP/IP, DHCP and DNS; NetSurf 3.11 with
   BearSSL TLS 1.2, Duktape JavaScript and improved modern CSS support.
@@ -173,9 +183,9 @@ game frames show the games starting up, not play.
 | --- | --- |
 | ![Control Panel and Calculator](screenshots/0.9.0/07-control-panel-calculator.png) | ![Games menu](screenshots/0.9.0/08-games-menu.png) |
 
-| Wolfenstein 3D (shareware) | DOOM (shareware) |
+| DOS shareware screenshot 1 | DOS shareware screenshot 2 |
 | --- | --- |
-| ![Wolfenstein 3D (shareware)](screenshots/0.9.0/09-wolfenstein-3d.png) | ![DOOM (shareware)](screenshots/0.9.0/10-doom.png) |
+| ![DOS shareware screenshot 1](screenshots/0.9.0/09-wolfenstein-3d.png) | ![DOS shareware screenshot 2](screenshots/0.9.0/10-doom.png) |
 
 ## The 0.8 line in pictures
 
@@ -183,7 +193,7 @@ Actual Linux QEMU captures of 0.8.3 ([capture details](screenshots/0.8.3/README.
 
 | Desktop | DOS game in its own window |
 | --- | --- |
-| ![CiukiOS 0.8.3 desktop](screenshots/0.8.3/desktop.png) | ![Doom in a DOS window](screenshots/0.8.3/doom.png) |
+| ![CiukiOS 0.8.3 desktop](screenshots/0.8.3/desktop.png) | ![DOS shareware in a window](screenshots/0.8.3/doom.png) |
 
 | CiukWeb over HTTPS | Display and monitor settings |
 | --- | --- |

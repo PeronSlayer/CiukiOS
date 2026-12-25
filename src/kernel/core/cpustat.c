@@ -23,9 +23,19 @@ extern void display_fullscreen_stall_poll(void) __attribute__((weak)); /* fx-22 
 static struct task *stat_task;
 static uint64_t window_start, irq_cycles, exited_cycles, classes[P_COUNT];
 static uint64_t stretch_max, resched_start, resched_max, paths[CPU_PATHS];
-static uint32_t stretch_eip, switches, overruns, boost_base;
+static uint32_t stretch_eip, stretch_caller, switches, overruns, boost_base;
 static char stretch_name[16] = "none", resched_name[16] = "none";
 static uint32_t stretch_id;
+/* fx-duke3dperf: windows are emitted at most once a minute (automatic), so
+ * the longest stretch of the windows in between was lost: boot 93 on the
+ * trial machine had six 39-40 ms desktop stretches, each an audio transport
+ * error-halt, and no [kernel] record of any of them. The longest stretch of
+ * every window since the last emitted one (task, EIP), the windows folded
+ * and those with a stretch over 20 ms reach the next emitted window. */
+static uint64_t stretch_peak;
+static uint32_t stretch_peak_eip, stretch_peak_id, stretch_peak_windows, stretch_peak_over;
+static uint32_t stretch_peak_caller;
+static char stretch_peak_name[16] = "none";
 /* consumed_us: the largest own device-window consumption at a demotion. */
 struct overrun_event { char name[16]; uint32_t id, count, consumed_us; };
 static struct overrun_event overrun_events[16], audio_events[4];
@@ -244,14 +254,16 @@ static void stretch_end(struct task *t, uint64_t now, uint32_t eip)
      * kernel PIT tick beyond 4 ms records its EIP; the 20 ms threshold of
      * the diagnostic dump is unchanged. */
     if (d > 4 * per_ms() && !t->stretch_sampled) {
-        t->active_stretch_eip = eip; t->stretch_sampled = true;
+        t->active_stretch_eip = eip; t->active_stretch_caller = t->delay_caller;
+        t->stretch_sampled = true;
     }
     if (d > t->max_stretch) {
         t->stretch_eip = t->stretch_sampled ? t->active_stretch_eip : eip;
+        t->stretch_caller = t->stretch_sampled ? t->active_stretch_caller : t->delay_caller;
         t->max_stretch = d;
     }
     if (d > stretch_max) {
-        stretch_max = d; stretch_eip = t->stretch_eip;
+        stretch_max = d; stretch_eip = t->stretch_eip; stretch_caller = t->stretch_caller;
         name_copy(stretch_name, t->name); stretch_id = t->id;
     }
     if (d > 20 * per_ms()) threshold = true;
@@ -384,15 +396,30 @@ void cpu_audio_producer(const struct task *t, unsigned boosts, unsigned over_bud
 void cpu_trap_enter(const struct trap_frame *tf)
 {
     if (g_current && ((tf->cs & 3) == 3 || (tf->eflags & (1u << 17)))) {
-        g_current->stretch_start = stamp();
+        uint64_t now = stamp();
+        g_current->stretch_start = now;
         g_current->stretch_sampled = false; g_current->active_stretch_eip = 0;
+        /* fx-hlperf2: the system call's CPU starts here (cpu_path_clock's
+         * value, IF still clear from the interrupt gate). */
+        if (tf->vector == 0x80) g_current->syscall_cpu = g_current->run_cycles + now - g_current->account_start;
     }
 }
 void cpu_user_return(void)
 {
     if (!g_current) return;
-    stretch_end(g_current, stamp(), g_current->active_stretch_eip);
+    uint64_t now = stamp();
+    stretch_end(g_current, now, g_current->active_stretch_eip);
     g_current->stretch_start = 0;
+    /* fx-hlperf2: a profiled call's remainder after its record point,
+     * mostly the IF-clear exit (trap.c cli, schedule(), user_return). A
+     * timer tick that falls in the IF-clear part is delivered after IRET,
+     * at the user return address (boot 197's "ntdll int 0x80 return"
+     * samples); its CPU is measured here instead. */
+    if (g_current->syscall_tail) {
+        g_current->syscall_tail = false;
+        uint64_t cpu = g_current->run_cycles + now - g_current->account_start;
+        lease_perf_tail(g_current, cpu > g_current->syscall_cpu ? cpu - g_current->syscall_cpu : 0);
+    }
 }
 /* fx-q3io: a kernel-mode tick inside a measured Win32 file call counts for
  * the call's current phase and for the interrupted EIP's 32-byte bucket
@@ -429,7 +456,12 @@ uint64_t cpu_irq_enter(const struct trap_frame *tf)
     if (g_current) charge(g_current, now);
     if (g_current && tf->vector == 0x20) {
         lease_perf_sample(g_current,(tf->cs&3)==3 || (tf->eflags&(1u<<17)),tf->eip);
-        if ((tf->cs & 3) == 3 || (tf->eflags & (1u << 17))) g_current->user_ticks++;
+        if ((tf->cs&3)==3 && !(tf->eflags&(1u<<17)))
+            lease_crt_sample(g_current,tf->eip,tf->user_esp,tf->ebp);
+        if ((tf->cs & 3) == 3 || (tf->eflags & (1u << 17))) {
+            g_current->user_ticks++;
+            if (g_current->w32_paint_mask && w32_paint_clock_tick) w32_paint_clock_tick(g_current);
+        }
         else {
             g_current->kernel_ticks++;
             stretch_end(g_current, now, tf->eip);
@@ -451,6 +483,18 @@ uint64_t cpu_path_clock(void)
     uint32_t f = irq_save();
     uint64_t now = stamp(), value = now;
     if (g_current) value = g_current->run_cycles + now - g_current->account_start;
+    irq_restore(f);
+    return value;
+}
+uint64_t cpu_call_end(void)
+{
+    uint32_t f = irq_save();
+    uint64_t value = 0;
+    if (g_current) {
+        uint64_t now = g_current->run_cycles + stamp() - g_current->account_start;
+        value = now > g_current->syscall_cpu ? now - g_current->syscall_cpu : 0;
+        g_current->syscall_cpu = now; g_current->syscall_tail = true;
+    }
     irq_restore(f);
     return value;
 }
@@ -528,9 +572,27 @@ static void cpu_emit(void)
         .start_boosts = sched_now.start_boosts - sched_base.start_boosts
     };
     sched_base = sched_now;
-    uint32_t site = stretch_eip, sid = stretch_id;
+    uint32_t site = stretch_eip, caller = stretch_caller, sid = stretch_id;
     char name[16], late[16];
     name_copy(name, stretch_name); name_copy(late, resched_name);
+    stretch_peak_windows++;
+    if (stretch_max > 20 * per_ms()) stretch_peak_over++;
+    if (stretch_max > stretch_peak) {
+        stretch_peak = stretch_max; stretch_peak_eip = stretch_eip; stretch_peak_id = stretch_id;
+        stretch_peak_caller = stretch_caller;
+        name_copy(stretch_peak_name, stretch_name);
+    }
+    uint64_t peak_time = stretch_peak;
+    uint32_t peak_site = stretch_peak_eip, peak_id = stretch_peak_id;
+    uint32_t peak_caller = stretch_peak_caller;
+    uint32_t peak_windows = stretch_peak_windows, peak_over = stretch_peak_over;
+    char peak_name[16];
+    name_copy(peak_name, stretch_peak_name);
+    if (emit) {
+        stretch_peak = 0; stretch_peak_eip = stretch_peak_id = stretch_peak_windows = stretch_peak_over = 0;
+        stretch_peak_caller = 0;
+        name_copy(stretch_peak_name, "none");
+    }
     unsigned event_count = overrun_used, lost = overrun_lost;
     memcpy(events, overrun_events, event_count * sizeof(*events));
     overrun_used = overrun_lost = 0;
@@ -557,7 +619,7 @@ static void cpu_emit(void)
     window_start = now; irq_cycles = exited_cycles = 0;
     memset(classes, 0, sizeof(classes)); memset(paths, 0, sizeof(paths));
     stretch_max = resched_max = 0; switches = overruns = 0;
-    stretch_eip = stretch_id = 0;
+    stretch_eip = stretch_id = stretch_caller = 0;
     name_copy(stretch_name, "none");
     name_copy(resched_name, "none");
     boost_base = g_starvation_boosts; forced = threshold = false;
@@ -662,8 +724,11 @@ static void cpu_emit(void)
     /* f1-90: the largest consumer of the shared device budget this window. */
     klog_periodic("[cpu] device_top task=%s#%u us=%llu", device_top.name, device_top.id,
         (unsigned long long)(device_top.cycles * 1000 / per_ms()));
-    klog_periodic("[kernel] stretch_max_ms=%u task=%s#%u eip=%08x resched_lat_max_ms=%u resched_task=%s irqoff_max_us=%u timer_gaps=%u/%u work_us=%u",
-        stretch, name, sid, site, latency, late, timing.critical_us, timing.gaps_software, timing.gaps_unclassified, timing.critical_work_us);
+    klog_periodic("[kernel] stretch_max_ms=%u task=%s#%u eip=%08x caller=%08x resched_lat_max_ms=%u resched_task=%s irqoff_max_us=%u timer_gaps=%u/%u work_us=%u",
+        stretch, name, sid, site, caller, latency, late, timing.critical_us, timing.gaps_software, timing.gaps_unclassified, timing.critical_work_us);
+    /* fx-duke3dperf: the longest stretch since the previous emitted window. */
+    klog_periodic("[kernel] stretch_peak ms=%u task=%s#%u eip=%08x caller=%08x windows=%u over20=%u",
+        ms(peak_time), peak_name, peak_id, peak_site, peak_caller, peak_windows, peak_over);
     klog_periodic("[kernel] irqoff_section=%s site=%08x irqoff_max_us=%u violations=%u work_us=%u firmware_us=%u unclassified=%u owner=%s",
         timing.critical_section ? timing.critical_section : "none", timing.critical_site,
         timing.critical_us, timing.budget_violations, timing.raw_work_us,
@@ -676,8 +741,16 @@ static void cpu_emit(void)
     klog_periodic("[cpu] irqwork max_us=%u owner=%s site=%08x section=%s",
         timing.critical_work_us, timing.work_owner[0] ? timing.work_owner : "none", timing.work_site,
         timing.work_section ? timing.work_section : "none");
-    klog_periodic("[cpu] deferred max_turn_us=%llu max_service_us=%llu coalesced=%llu turn_violations=%llu service_violations=%llu",
-        work.max_run_us, work.max_service_us, work.coalesced, work.budget_violations, work.service_violations);
+    /* coalesced: ring requests that found their entry already pending.
+     * latch_folds (fx-irqchain round 2, lead decision 3): raises that found
+     * their latch already raised. Since fx-w32wake and fx-irqchain several
+     * per-event requests (PS/2 bytes, the COM continuation, the timer
+     * service at every tick) are latches, so the per-millisecond reading of
+     * the trial analyses (fx-9: two per-tick works behind a demoted worker)
+     * is the sum of the two fields. */
+    klog_periodic("[cpu] deferred max_turn_us=%llu max_service_us=%llu coalesced=%llu latch_folds=%llu turn_violations=%llu service_violations=%llu",
+        work.max_run_us, work.max_service_us, work.coalesced, work.latch_coalesced, work.budget_violations,
+        work.service_violations);
     klog_periodic("[kernel] pic_mask writes=%u out_max_us=%u",
         timing.pic_mask_writes, timing.pic_mask_out_max_us);
     klog_periodic("[kernel] long_paths serial_spin_ms=0 serial_drop=%u console_repaint_ms=%u bootlog_drain_ms=%u bootlog_queued=%u elf_load_ms=%u zero_pages_ms=%u work_max_us=%llu",

@@ -82,6 +82,8 @@ upper:
 	@$(CAP) python3 scripts/win32/wine_help.py cached-build
 	@# fx-d3dinteg: Wine 9 graphics lane (wined3d, d3d8, d3d9, wineddraw), cached per archive/patch/recipe
 	@$(CAP) python3 scripts/win32/wine9_d3d.py --cached
+	@# fx-d3d89 round 2: DirectX 8.1 runtime lane (DirectPlay 8, DirectMusic, ...), cached per recipe
+	@$(CAP) python3 scripts/win32/wine_dx81.py cached-build
 
 kernel:
 	@python3 scripts/build_kernel.py
@@ -94,11 +96,12 @@ image:
 cd:
 	@$(CAP) python3 scripts/build_cd.py --image $(IMAGE)
 
+# fx-hostpar: the same tests as the former serial recipe (host_kernel_tests.sh,
+# loader_stub/test_static.py, `unittest discover -s tests/host`, the font
+# discovery), run as bounded units in parallel: CIUKI_HOST_JOBS workers
+# (default min(12, nproc - 2)), CIUKI_HOST_TIMEOUT seconds per unit (default 900).
 test-host:
-	@bash scripts/test/host_kernel_tests.sh
-	@python3 tests/loader_stub/test_static.py
-	@python3 -m unittest discover -s tests/host
-	@python3 -B -m unittest discover -s tests/host/font
+	@python3 scripts/test/host_sweep.py
 
 qemu-test-full:
 	@python3 scripts/test/run.py f0-smoke --image $(IMAGE)

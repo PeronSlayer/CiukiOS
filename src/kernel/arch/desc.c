@@ -11,6 +11,7 @@
 #include <ciuki/arch.h>
 #include <ciuki/cpu.h>
 #include <ciuki/abi.h>
+#include <ciuki/user_trap.h>
 #include "vga_io.h"
 #include "io_permissions.h"
 
@@ -179,6 +180,35 @@ uint32_t arch_debug_take(void)
     __asm__ volatile("mov %0, %%dr6" :: "r"(0xFFFF0FF0u));
     return dr6;
 }
+/* fx-tdfxfin Part 12 (ciuki/user_trap.h): the data breakpoints in force for
+ * the current ring-3 code (Intel SDM Vol. 3B 18.2.4: an L or G enable with
+ * R/W 01, write, or 11, read or write; LEN 00/01/11/10 = 1/2/4/8 bytes):
+ * only a VM's watchpoints loaded by arch_debug_load; a native or Win32
+ * thread has none (proc/win32/context.c: no debug-register authority). */
+uint32_t arch_user_breakpoints(uint32_t address[4])
+{
+    if (!debug_active)
+        return 0;
+    uint32_t dr7, keep = 0;
+    __asm__ volatile("mov %%dr7, %0" : "=r"(dr7));
+    __asm__ volatile("mov %%dr0, %0" : "=r"(address[0]));
+    __asm__ volatile("mov %%dr1, %0" : "=r"(address[1]));
+    __asm__ volatile("mov %%dr2, %0" : "=r"(address[2]));
+    __asm__ volatile("mov %%dr3, %0" : "=r"(address[3]));
+    for (unsigned i = 0; i < 4; i++) {
+        uint32_t rw = dr7 >> (16 + 4 * i) & 3u;
+        if ((dr7 >> (2 * i) & 3u) && (rw == 1u || rw == 3u))
+            keep |= dr7 & (3u << (2 * i) | 15u << (16 + 4 * i));
+    }
+    return keep;
+}
+/* DR6 of the single step just taken, reset for the next one (sticky bits,
+ * Vol. 3B 18.2.3); and the DR6 a #DB the executor raised reports. */
+uint32_t arch_user_dr6_take(void) { return arch_debug_take(); }
+void arch_user_dr6_report(uint32_t dr6)
+{
+    __asm__ volatile("mov %0, %%dr6" :: "r"(0xFFFF0FF0u | dr6));
+}
 uint8_t arch_cpu_family(void)
 {
     uint32_t a, b, c, d;
@@ -210,6 +240,60 @@ void arch_tls_switch(uint32_t base, bool native)
     set_gdt(CIUKI_TLS_GDT_INDEX, base, CIUKI_TLS_SIZE - 1, 0xF2, 0x40);
     uint16_t selector = native ? CIUKI_TLS_SELECTOR : SEL_KDATA;
     __asm__ volatile("mov %0, %%gs" :: "r"(selector) : "memory");
+}
+
+/* fx-tdfxfin Part 11 (ciuki/user_trap.h): the base and byte limit the
+ * processor applies for a DPL3 GDT selector of the current thread (the
+ * descriptor cache equals the GDT entry: every switch reloads FS/GS).
+ * Intel SDM Vol. 3A 3.4.5: present bit, DPL, type, G scales the limit. */
+int arch_user_segment(uint16_t selector, uint32_t *base, uint32_t *limit, uint8_t *type)
+{
+    unsigned index = selector >> 3;
+    /* fx-tdfxfin Part 13: the checks in the order of Intel SDM Vol. 2 MOV
+     * and Vol. 3A 5.7. A data load at CPL3 needs DPL >= max(CPL, RPL), so
+     * DPL 3 whatever the RPL; RPL is the caller's check (SS needs RPL ==
+     * CPL). Presence is tested last: not present is #NP (#SS for SS), not
+     * #GP, and answers -2 with the descriptor's fields filled. */
+    if ((selector & 4u) || !index || index >= sizeof(gdt) / sizeof(gdt[0])) return -1;
+    const struct gdt_entry *g = &gdt[index];
+    uint8_t access = g->access;
+    /* DPL 3, code/data descriptor; refuse expand-down data */
+    if (((access >> 5) & 3u) != 3u || !(access & 0x10u) ||
+        (!(access & 0x08u) && (access & 0x04u))) return -1;
+    uint32_t l = (uint32_t)g->lim0 | ((uint32_t)(g->gran & 0x0fu) << 16);
+    if (g->gran & 0x80u) l = (l << 12) | 0xfffu;
+    *base = (uint32_t)g->base0 | ((uint32_t)g->base1 << 16) | ((uint32_t)g->base2 << 24);
+    *limit = l;
+    if (type) *type = access & 0x0fu;
+    return (access & 0x80u) ? 0 : -2;
+}
+
+/* fx-tdfxfin Part 11 (vm/user_trap.c): what SLDT, STR, SGDT, SIDT and SMSW
+ * store at CPL3 on this CPU (Intel SDM Vol. 2: a memory SLDT/STR/SMSW
+ * stores 16 bits whatever the operand size; SGDT/SIDT six bytes, executed
+ * with the instruction's own operand size), as the NDIS host's mediated
+ * pages store them (ndis/userhost_kernel.c flag_system). CR4.UMIP set: CPL3
+ * would fault. */
+int arch_user_system(unsigned which, bool operand16, uint8_t out[6])
+{
+    if (read_cr4() & (1u << 11)) return 0;
+    struct __attribute__((packed)) { uint16_t limit; uint32_t base; } table = {0, 0};
+    uint16_t word = 0;
+    switch (which) {
+    case 0: __asm__ volatile("sldt %0" : "=m"(word)); break;
+    case 1: __asm__ volatile("str %0" : "=m"(word)); break;
+    case 2: if (operand16) __asm__ volatile(".byte 0x66\n\tsgdt %0" : "=m"(table));
+            else __asm__ volatile("sgdt %0" : "=m"(table));
+            break;
+    case 3: if (operand16) __asm__ volatile(".byte 0x66\n\tsidt %0" : "=m"(table));
+            else __asm__ volatile("sidt %0" : "=m"(table));
+            break;
+    case 4: __asm__ volatile("smsw %0" : "=m"(word)); break;
+    default: return 0;
+    }
+    if (which == 2 || which == 3) memcpy(out, &table, 6);
+    else { out[0] = (uint8_t)word; out[1] = (uint8_t)(word >> 8); }
+    return 1;
 }
 
 void arch_w32_fs_switch(uint32_t base)

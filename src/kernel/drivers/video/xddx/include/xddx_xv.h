@@ -13,6 +13,9 @@ struct xddx_xv_image {
     int dst_x, dst_y, dst_w, dst_h;
 };
 int xddx_xv_put_image(PixmapPtr, const struct xddx_xv_image *, RegionPtr);
+/* Preserve the actual DDX reply for protocols with a defined retry result.
+ * status changes only when PutImage ran; the native error/fault still applies. */
+int xddx_xv_put_image_status(PixmapPtr, const struct xddx_xv_image *, RegionPtr, int *status);
 int xddx_xv_stop(ScreenPtr, unsigned adaptor, unsigned port);
 int xddx_xv_set_attribute(ScreenPtr, unsigned adaptor, unsigned port, Atom, int32_t);
 int xddx_xv_get_attribute(ScreenPtr, unsigned adaptor, unsigned port, Atom, int32_t *);

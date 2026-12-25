@@ -26,7 +26,8 @@ CONTROL_INCLUDES = runpy.run_path(str(ROOT / "tests/host/control_host.py"))["INC
 TOOLKIT = [f"apps/libdeskui/{n}.c" for n in ("draw", "widgets", "list", "menu", "dialog", "controls", "commdlg", "textarea",
                                               "icons", "icon_map", "iconx", "fileicon")]
 FLAGS = ["nice", "-n", "19", "clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-D_POSIX_C_SOURCE=200809L",
-         "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined"]
+         "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
+         "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"]
 # Review copies kept for the lead (key screens of the lane).
 SHOTS = ("control-home", "control-display", "control-power", "control-access", "control-system", "control-devices-tab1",
          "control-regional", "control-datetime", "control-sounds", "control-programs", "control-keyboard", "control-network",
@@ -128,7 +129,7 @@ class ControlLaneTests(unittest.TestCase):
 
     def test_control_panel_pages(self):
         ft = load("cp_l10n_freetype", ROOT / "sdk/freetype/build.py")
-        sources = ["tests/host/l10n/control_l10n.c", "apps/control/app.c", "src/kernel/lib/sha256.c", "apps/desktop/power_policy.c",
+        sources = ["tests/host/l10n/control_l10n.c", "apps/control/app.c", "apps/libprint/netware_config.c", "apps/libprint/pointprint_nds_name.c", "src/kernel/lib/sha256.c", "apps/desktop/power_policy.c",
                    "apps/systools/devctl.c", "apps/systools/profiles.c", "apps/control/driver_pack_ui.c", "apps/control/display.c",
                    "apps/control/fonts.c", "sdk/libfont/font.c", "apps/libdeskui/text_ttf.c",
                    *(f"apps/desktop/{n}.c" for n in ("protocol", "settings", "sounds", "wallpaper", "image", "compositor", "theme")),
@@ -160,7 +161,8 @@ class ControlLaneTests(unittest.TestCase):
         if os.environ.get("CIUKI_LAYOUT_BASELINE"):
             self.skipTest("baseline evidence uses the original page action routes")
         ft = load("dialogs_l10n_freetype", ROOT / "sdk/freetype/build.py")
-        sources = ["tests/host/l10n/control_dialogs_l10n.c", "src/kernel/lib/sha256.c", "apps/desktop/power_policy.c",
+        sources = ["tests/host/l10n/control_dialogs_l10n.c", "apps/libprint/netware_config.c", "apps/libprint/pointprint_nds_name.c",
+                   "src/kernel/lib/sha256.c", "apps/desktop/power_policy.c",
                    "apps/systools/devctl.c", "apps/systools/profiles.c", "apps/control/driver_pack_ui.c", "apps/control/display.c",
                    "apps/control/fonts.c", "sdk/libfont/font.c", "apps/libdeskui/text_ttf.c",
                    *(f"apps/desktop/{n}.c" for n in ("protocol", "settings", "sounds", "wallpaper", "image", "compositor", "theme")), *TOOLKIT]

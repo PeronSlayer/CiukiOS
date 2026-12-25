@@ -35,7 +35,7 @@ static const struct ckm_provider providers[] = {
 CKM_PROVIDER(sis300_driver, .index = 0, .class_id = CKM_DISPLAY, .framebuffer_bar = 0,
     .id = "sis300", .name = "SiS 300 / 540 / 630", .attempt_files = {"accel.cfg", "sis300.cfg", "accel-3d-sis300-1039-%04x.cfg"}, .attempt_3d_mask = 1u<<2);
 CKM_PROVIDER(sis315_driver, .index = 1, .class_id = CKM_DISPLAY, .framebuffer_bar = 0,
-    .id = "sis315", .name = "SiS 315 / 330", .attempt_files = {"accel.cfg", "sis315.cfg"}, .attempt_3d_mask = 0);
+    .id = "sis315", .name = "SiS 315 / 330", .attempt_files = {"accel.cfg", "sis315.cfg", "accel-3d-sis315-1039-%04x.cfg"}, .attempt_3d_mask = 1u<<2);
 CKM_PCI_IDS(sis300_driver,
     CKM_PCI_ID(0, 0x1039, 0x0300, 3, 255),
     CKM_PCI_ID(0, 0x1039, 0x5300, 3, 255),

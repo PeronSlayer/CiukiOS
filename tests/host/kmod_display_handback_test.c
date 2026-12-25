@@ -30,7 +30,7 @@ static const struct kmod_binding fake_binding = {3, 7};
 bool display_driver_binding(struct display_binding_ref *out)
 { if (!fake_bound) return false; *out = fake_ref; return true; }
 static unsigned unbind_calls, exclusion_clears;
-void display_driver_unbind(void) { unbind_calls++; }
+void display_driver_unbind(void) { fixture_bound_driver = NULL; unbind_calls++; }
 void display_driver_exclusions_clear(void) { exclusion_clears++; }
 static int verify_result;
 int display_driver_verify_companion(uint32_t provider, const void *ops, const struct kmod_device *dev)
@@ -129,6 +129,7 @@ static void safe_then_text_test(void)
     fail_desktop_only = fail_safe_only = true;
     CHECK(!hand_back(0));
     CHECK(text_calls == 1 && recovery.state == CIUKI_DISPLAY_RECOVERY_TEXT && !fbdev_get()->present && !fbdev_get()->mapped);
+    CHECK(text_neutral_calls == 1 && strstr(text_neutral_last, "Press F5 to retry graphics"));   /* fx-chromerec Part 9 */
     CHECK(strstr(last_record(), "state=text") && settled_clear() && unbind_calls == 1 && accel_blocked);
     CHECK(!switching && !changing && !adapter);
     /* The desktop does not resume: a mode change still finds 2D blocked and no adapter. */
@@ -276,9 +277,17 @@ static uint32_t mod_lo, mod_hi;
 static bool r3d_busy;
 static int r3d_close_result;
 static unsigned r3d_slots, xddx_slots, ld_slots, r3d_unbinds, ld_clears, tasks_left, task_polls, join_done_at, unbind_at;
-static unsigned xddx_unbinds, xddx_unbind_at;
+static unsigned xddx_unbinds, xddx_unbind_at, historical_slots;
 static int xddx_unbind_result;
+static int private_ready_result;
+static unsigned private_ready_calls, private_ready_at;
 static unsigned trace_clock;
+static int private_ready(void)
+{
+    private_ready_calls++; private_ready_at = ++trace_clock;
+    CHECK(!r3d_slots && !xddx_slots); /* clients gone before private idle proof */
+    return private_ready_result;
+}
 static bool in_module(uint32_t lo, uint32_t hi) { return lo == mod_lo && hi == mod_hi; }
 static bool has_record(const char *a, const char *b)
 {
@@ -295,6 +304,7 @@ int w32_render3d_unbind(void)
 }
 unsigned render3d_references(uint32_t lo, uint32_t hi) { return in_module(lo, hi) ? r3d_slots : 0; }
 unsigned xddx_references(uint32_t lo, uint32_t hi) { return in_module(lo, hi) ? xddx_slots : 0; }
+unsigned gpuhist_dri_owner_references(uint32_t lo, uint32_t hi) { return in_module(lo, hi) ? historical_slots : 0; }
 /* The X server's run of the module's DDX port, destroyed at the binding's end. */
 int xddx_unbind(uint32_t lo, uint32_t hi)
 {
@@ -327,11 +337,14 @@ static void module_fixture(void)
 {
     bound_fixture();
     module_image.driver = real_driver;
+    module_image.driver.unbind_ready = private_ready;
     adapter = &module_image.driver; accel_recovered_2d = &module_image.driver;
+    fixture_bound_driver = &module_image.driver;
     mod_lo = (uint32_t)(uintptr_t)&module_image; mod_hi = mod_lo + (uint32_t)sizeof(module_image);
     r3d_busy = false; r3d_close_result = 0; r3d_unbinds = ld_clears = task_polls = join_done_at = unbind_at = 0;
     trace_clock = 0; r3d_slots = 3; xddx_slots = 2; ld_slots = 1; tasks_left = 0;
     xddx_unbinds = xddx_unbind_at = 0; xddx_unbind_result = 0;
+    private_ready_calls = private_ready_at = 0; private_ready_result = 0;
     probe_sleep = worker_tick;
 }
 static void render3d_unbind_test(void)
@@ -347,6 +360,9 @@ static void render3d_unbind_test(void)
     /* adapter, recovered_2d, the service's backend/device/checkpoint, the
      * X server run's descriptor and services, the adapter's owner record. */
     CHECK(ops()->slot_references(mod_lo, mod_hi) == 2 + 3 + 2 + 1);
+    historical_slots=4;
+    CHECK(ops()->slot_references(mod_lo, mod_hi) == 2 + 3 + 2 + 1 + 4);
+    historical_slots=0;
     /* The context closes: the unbind proceeds. The worker that the settled stop
      * asked to leave is joined first (three polls), then the service closes
      * and is freed, then every slot is cleared: nothing in the fake module's
@@ -355,6 +371,7 @@ static void render3d_unbind_test(void)
     CHECK(!hand_back(&reason) && !reason);
     CHECK(r3d_unbinds == 1 && ld_clears == 1 && join_done_at && join_done_at < unbind_at && task_polls >= 4);
     CHECK(xddx_unbinds == 1 && unbind_at < xddx_unbind_at);   /* the port's server run is destroyed too */
+    CHECK(private_ready_calls == 1 && xddx_unbind_at < private_ready_at);
     CHECK(settled_clear() && unbind_calls == 1 && recovery.state == CIUKI_DISPLAY_RECOVERY_NORMAL);
     CHECK(ops()->slot_references(mod_lo, mod_hi) == 0);
     CHECK(!has_record("join name=", 0));
@@ -370,6 +387,7 @@ static void render3d_unbind_test(void)
     CHECK(hand_back(&reason) == -EIO && reason && !strcmp(reason, "stop"));
     CHECK(adapter == &module_image.driver && unbind_calls == 0 && accel_blocked && !ld_clears && !changing);
     CHECK(!xddx_unbinds && ops()->slot_references(mod_lo, mod_hi) == 2 + 3 + 2 + 1);
+    CHECK(!private_ready_calls);
     r3d_close_result = 0;
     /* A server run that cannot be destroyed (a screen that does not close,
      * AGP memory still bound): the same, reason=stop, everything kept. */
@@ -377,9 +395,23 @@ static void render3d_unbind_test(void)
     xddx_unbind_result = -EIO; reason = 0;
     CHECK(hand_back(&reason) == -EIO && reason && !strcmp(reason, "stop") && xddx_unbinds == 1);
     CHECK(adapter == &module_image.driver && unbind_calls == 0 && !ld_clears && ops()->slot_references(mod_lo, mod_hi) == 2 + 2 + 1);
+    CHECK(!private_ready_calls);
     xddx_unbind_result = 0;
     puts("PASS kmod display 3D unbind: a service that cannot close, or a server run that cannot be destroyed, fails "
          "the stop with reason=stop, binding and slots kept, 2D blocked (KM10.8 \"Stop not proven idle\")");
+    /* NV04-NV2x retains private ROM/AGP/backing and failed session state
+     * even when every render client has detached. Exit cannot erase it. */
+    module_fixture(); private_ready_result = -EBUSY; reason = 0;
+    CHECK(hand_back(&reason) == -EBUSY && reason && !strcmp(reason, "stop"));
+    CHECK(private_ready_calls == 1 && xddx_unbind_at < private_ready_at);
+    CHECK(adapter == &module_image.driver && !unbind_calls && !ld_clears && accel_blocked && !changing);
+    CHECK(ops()->slot_references(mod_lo, mod_hi) == 2 + 1);
+    puts("PASS kmod display private idle proof: retained sub-owner veto after client teardown keeps the binding and slots in quarantine");
+    module_fixture(); private_ready_result = -EBUSY; reason = 0;
+    adapter = NULL; /* 2D withdrawn; the binding and its private refusal still exist */
+    CHECK(hand_back(&reason) == -EBUSY && reason && !strcmp(reason, "stop"));
+    CHECK(private_ready_calls == 1 && !unbind_calls && !ld_clears && accel_blocked);
+    puts("PASS kmod display private idle proof: a bound provider with 2D withdrawn still vetoes unbind");
     /* A worker that never leaves: the join is bounded (1000 polls) and
      * recorded; the unbind goes on and the unload's dry-run scan finds the
      * task (kind=task/stack), so the module stays loaded. */

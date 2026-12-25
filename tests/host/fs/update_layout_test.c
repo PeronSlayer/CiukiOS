@@ -66,15 +66,17 @@ int main(int argc,char **argv)
     CHECK(native_layout_probe(&vfs,2)==atoi(argv[2]));
     OK(vfs_table_init(&vfs,&table,2));
     CHECK(!volume.readonly);
-    if(!strcmp(argv[3],"stage")) {
+    if(!strcmp(argv[3],"stage") || !strcmp(argv[3],"reject")) {
         FILE *f=fopen(argv[4],"rb"); CHECK(f);
         CHECK(!fseek(f,0,SEEK_END)); long n=ftell(f); CHECK(n>0 && (uint64_t)n<=UINT32_MAX);
         struct update_source src={f,(uint32_t)n,read_package};
         char identity[UPDATE_HEX],reason[96]; OK(update_identity(&table,2,identity));
         int e=update_stage(&table,2,&src,identity,false,reason);
-        if(e) fprintf(stderr,"stage: %d %s\n",e,reason);
-        OK(e); fclose(f);
-        struct update_status st; OK(update_status(&table,2,&st)); CHECK(st.pending);
+        bool reject=!strcmp(argv[3],"reject");
+        if(reject) CHECK(e==-FS_EILSEQ);
+        else { if(e) fprintf(stderr,"stage: %d %s\n",e,reason); OK(e); }
+        fclose(f);
+        struct update_status st; OK(update_status(&table,2,&st)); CHECK(st.pending==!reject);
     } else if(!strcmp(argv[3],"apply") || !strcmp(argv[3],"rollback")) {
         struct update_result r;
         int e=!strcmp(argv[3],"apply") ? update_boot_apply(&table,2,&r) : update_boot_rollback(&table,2,&r);

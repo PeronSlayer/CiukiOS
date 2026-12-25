@@ -189,24 +189,56 @@ static struct board *board_open(const struct cm_display *d)
     }
     struct board *b = calloc(1, sizeof(*b));
     if (!b) return NULL;
+    b->screen.fd = -1;
     b->display = *d;
     b->regs = calloc(1, CM_TDFX_REGS_BYTES);
     b->buffer = malloc(sizeof(*b->buffer) + CM_TDFX_FIFO_BYTES);
     if (!b->regs || !b->buffer) goto fail;
+    /* A read-only capability context has no kernel client and performs no
+     * hardware operation. Its logical DRI screen needs no physical-topology
+     * request. Live rendering must obtain the actual owner's topology. */
+    struct cm_tdfx_topology topology = {1, 1, 1, 1};
+    if (!d->read_only && (d->ioctl(d->opaque, CM_TDFX_TOPOLOGY, &topology, sizeof(topology)) || topology.version != 1 ||
+        (topology.chips != 1 && topology.chips != 2 && topology.chips != 4) || topology.samples != 1 ||
+        topology.band_height != 1)) goto fail;
+    unsigned physical_samples = 1;
+    const char *aa_sample = getenv("FX_GLIDE_AA_SAMPLE");
+    if (!d->read_only && aa_sample) {
+        char *end;
+        unsigned long samples = strtoul(aa_sample, &end, 10);
+        if (!*aa_sample || *end || (samples != 1 && samples != 2 && samples != 4 && samples != 8)) goto fail;
+        const char *old = getenv("FX_GLIDE_FORCE_OLD_AA");
+        struct cm_tdfx_aa aa = {.version = 1, .samples = (uint32_t)samples,
+            .force_old = old && strtol(old, NULL, 0) != 0, .legacy_offsets = 1};
+        for (unsigned i = 0; i < CM_TDFX_JITTER_COUNT; i++) {
+            const char *value = getenv(cm_tdfx_jitter_name(i));
+            if (!value) continue;
+            /* Exactly gpci.c GLIDE_34GETENV on its defined input domain.
+             * No floating point crosses the kernel boundary. */
+            double scaled = atof(value)*16.0f;
+            if (!(scaled > -129.0 && scaled < 128.0)) goto fail;
+            aa.jitter.present |= 1u << i;
+            aa.jitter.value[i] = (uint32_t)((int)scaled+8)&127u;
+        }
+        if (d->ioctl(d->opaque, CM_TDFX_CONFIGURE_AA, &aa, sizeof aa) || aa.version != 1 ||
+            aa.samples != samples || aa.texture_bytes > d->texture_bytes || aa.texture_bytes < 1024u*1024u) goto fail;
+        b->display.texture_bytes = aa.texture_bytes;
+        physical_samples = aa.samples;
+    }
     uint32_t fifo = d->front - CM_TDFX_FIFO_BYTES - 4096u;
     b->device = (TDFXDRIRec){.regs = 0x3dfu, .regsSize = CM_TDFX_REGS_BYTES, .deviceID = (int)d->chipset,
         .width = (int)d->width, .height = (int)d->height, .mem = (int)d->framebuffer_bytes,
         .cpp = (int)(d->color_bits / 8u), .stride = (int)d->color_pitch, .fifoOffset = (int)fifo,
         .fifoSize = CM_TDFX_FIFO_BYTES, .fbOffset = (int)d->front, .backOffset = (int)d->back,
-        .depthOffset = (int)d->depth, .textureOffset = (int)d->texture, .textureSize = (int)d->texture_bytes,
+        .depthOffset = (int)d->depth, .textureOffset = (int)d->texture, .textureSize = (int)b->display.texture_bytes,
         .sarea_priv_offset = sizeof(drm_sarea_t)};
     /* No other DRI client shares the ring: the SAREA names this process as
      * the owner of the FIFO it starts at the ring's first word. */
     b->area.driver = (TDFXSAREAPriv){.fifoPtr = (int)fifo, .fifoRead = (int)fifo};
     struct cm_glide_io io = {.ctx = b, .regs = b->regs, .fifo = (uint32_t *)(void *)(d->framebuffer + fifo),
-        .fifo_offset = fifo, .fifo_words = CM_TDFX_FIFO_BYTES / 4u, .submit = submit, .lfb = lfb};
+        .fifo_offset = fifo, .fifo_words = CM_TDFX_FIFO_BYTES / 4u, .submit = submit, .lfb = lfb,
+        .physical_chips = topology.chips, .physical_samples = physical_samples};
     cm_glide_bind(&io);
-    b->screen.fd = -1;
     b->screen.DriverAPI = cm_tdfx_driDriverAPI;
     b->screen.ddx_version = (__DRIversion){1, 1, 0};
     b->screen.dri_version = (__DRIversion){4, 0, 0};
@@ -355,9 +387,21 @@ static void *create(const struct cm_display *d, void *share)
     c->board = board_open(d);
     if (!c->board) { free(c); return NULL; }
     c->board->contexts++;
+    /* fx-d3d89 round 3: the visual is one of the configs upstream builds.
+     * tdfxInitScreen calls tdfxFillInModes with pixel bits 24 at cpp 4
+     * (tdfx_screen.c 411-425), which passes GL_RGBA/GL_UNSIGNED_INT_8_8_8_8
+     * to driCreateConfigs (tdfx_screen.c 380-389), so every 32 bpp config
+     * is R8G8B8A8 (dri/common/utils.c bits_table row "Any RGBA"), and the
+     * 16 bpp configs are R5G6B5 without alpha. GLX matches a request for
+     * alpha 0 to such a config. tdfxSetSpanFunctions (tdfx_span.c
+     * 1354-1366) takes an 8/8/8/0 visual for a packed 24-bit framebuffer
+     * (tdfx##x##_RGB888: pixel x at byte x*3). On the 4-byte VSA-100 planes
+     * that read and wrote the wrong pixels through misaligned addresses.
+     * WGL's XRGB formats (gdi32 pixelformat.c) ask for alpha 0, so the
+     * request's alpha does not choose the visual. */
     struct gl_config visual = {.rgbMode = GL_TRUE, .doubleBufferMode = d->double_buffer,
         .redBits = d->color_bits == 16 ? 5 : 8, .greenBits = d->color_bits == 16 ? 6 : 8,
-        .blueBits = d->color_bits == 16 ? 5 : 8, .alphaBits = d->alpha_bits, .rgbBits = d->color_bits,
+        .blueBits = d->color_bits == 16 ? 5 : 8, .alphaBits = d->color_bits == 32 ? 8 : 0, .rgbBits = d->color_bits,
         .depthBits = d->depth_bits, .stencilBits = d->stencil_bits,
         .haveDepthBuffer = d->depth_bits ? GL_TRUE : GL_FALSE,
         .haveStencilBuffer = d->stencil_bits ? GL_TRUE : GL_FALSE};
@@ -406,6 +450,12 @@ static void cost(void *p, struct cm_cost *out)
 static int wire(void *p, cm_exchange call, unsigned cmd, void *data, size_t bytes)
 {
     struct ciuki_w32_render3d_args a = {.kind = CIUKI_DRM_CONTROL, .resource = cmd};
+    if (cmd == CM_TDFX_TOPOLOGY || cmd == CM_TDFX_CONFIGURE_AA) {
+        if (!data || bytes != (cmd == CM_TDFX_TOPOLOGY ? sizeof(struct cm_tdfx_topology) : sizeof(struct cm_tdfx_aa)))
+            return -EINVAL;
+        a.bytes = (uint32_t)bytes;
+        return call(p, &a, data);
+    }
     if (cmd != CM_TDFX_SUBMIT || bytes < 12u || bytes > 8u + CM_TDFX_FIFO_BYTES) return -EINVAL;
     a.bytes = (uint32_t)bytes;
     return call(p, &a, data);
@@ -420,4 +470,4 @@ static int share(void *a, void *b)
 /* No rebound: the textures live in the card heap only through Glide's
  * packet-5 downloads, whose RAM copies the device does not keep. */
 const struct cm_driver cm_tdfx_driver = {CM_TDFX_DRIVER, create, destroy, make_current, swap, finish, cost, wire, share,
-    65536, 0};
+    65536, 0, .window_present = 1 /* fx-gpuhist round 24: mesa_owner.c present_window */};

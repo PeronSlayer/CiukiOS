@@ -131,3 +131,50 @@ match the checked-in headers; they do not supply the missing public USER seam.
 Final application build and all 13 focused tests pass. Full Win32 discovery runs
 140 tests with one separately reproduced failure in the unchanged USER32
 teardown harness and 11 skips; see the f5-11 report for the unabridged result.
+
+## fx-d3dsav2d (2026-12-23): waiting callers wait for the normal-level present
+
+Release suite case `acc-d3dsav-d3d7-2d` failed on the chain20 image
+(a4446a3dd) with `RESULT fail stage=normal2d-primary-blt hr=887601ae`
+(DDERR_SURFACEBUSY) from `d3dsav.exe`'s Blt with DDBLT_WAIT to the windowed
+primary. The normal-level present (`surface.c` `dd_present`) marks the
+primary `busy` and releases the DirectDraw lock for USER's GetDC, GDI's
+StretchDIBits and ReleaseDC; on the pacing worker that present overlapped the
+program thread's next Blt while the desktop's open animation held the window.
+`dd_surface_ready` answered DDERR_SURFACEBUSY to a caller that had asked to
+wait (f5-11 code), and `provider.c` `ready()` answered it whatever the flags.
+
+Sources:
+
+- Microsoft [IDirectDrawSurface7::Blt](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdrawsurface7-blt):
+  DDBLT_WAIT "Postpones the DDERR_WASSTILLDRAWING return value if the
+  bitbltter is busy, and returns as soon as the bitblt can be set up or
+  another error occurs"; DDBLT_DONOTWAIT "Returns without bitbltting and also
+  returns DDERR_WASSTILLDRAWING if the bitbltter is busy"; Remarks: "Typically,
+  Blt returns immediately with an error if the bitbltter is busy".
+- Microsoft [IDirectDrawSurface7::Lock](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdrawsurface7-lock):
+  DDLOCK_WAIT "retries until a lock is obtained or another error occurs, such
+  as DDERR_SURFACEBUSY", the IDirectDrawSurface7 default; "Do not call
+  DirectDraw bitblt functions to bitblt from a locked region of a surface. If
+  you do, the bitblt returns either DDERR_SURFACEBUSY or DDERR_LOCKEDSURFACES."
+- Wine 10.0 `dlls/ddraw/surface.c` `ddraw_surface_update_frontbuffer` runs
+  under the wined3d mutex that the next Blt takes (the Blt waits);
+  `dlls/wined3d/texture.c` `wined3d_texture_blt` answers
+  WINEDDERR_SURFACEBUSY only for a mapped sub-resource (Lock, GetDC).
+
+Decision: the present is DirectDraw's own work on the surface, the "busy
+bitbltter" of the documentation. `internal.h` `dd_surface_idle` (a static
+inline used by `surface.c` `dd_surface_ready` and by `provider.c` `ready()`,
+so a fixture that links a historical `surface.c` with today's `provider.c`,
+`tests/host/win32/test_hlreturn.py`, needs no stub) waits for its end with the
+call's wait flag (DDBLT_WAIT, DDLOCK_WAIT or the DirectDraw 7 Lock default,
+GetDC, DDFLIP_WAIT) and answers DDERR_WASSTILLDRAWING without it. Lock, DC
+and provider-call states keep DDERR_SURFACEBUSY. Two callers never wait and
+keep DDERR_SURFACEBUSY: the presenting thread itself (its USER/GDI calls may
+enter DirectDraw again) and ExitProcess's thread after the other threads were
+terminated (`dd_present_settle`'s rule). The wait releases the DirectDraw
+lock and uses the services' word wait; the present wakes waiters when it
+clears `busy`. A device whose provider call is in flight (`provider_busy`)
+still answers DDERR_SURFACEBUSY (not changed: the provider calls back into
+DirectDraw on the same thread). Host evidence: `tests/host/win32/ddraw`
+mode `busy-wait` (report `build/codex/d3dsav2d-report.md`).

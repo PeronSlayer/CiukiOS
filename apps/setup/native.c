@@ -4,6 +4,7 @@
  * mutation stays exclusively inside the real setup_txn_execute backend. */
 #include "native.h"
 #include "setup_info.h"
+#include "../libdeskui/job.h"
 #include "../accounts/production.h"   /* sec-user-02: acct_io_posix for the account repair */
 #include "../../sdk/libdisk/include/libdisk.h"
 #include "../../sdk/sysroot-overlay/include/ciuki/devices.h"
@@ -21,6 +22,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -45,7 +47,14 @@ static struct {
     struct disk_list disks;
     unsigned cd_slot; uint32_t cd_generation;
     int mouse_x,mouse_y;
+    uint64_t opened_ns;
+    int first_frame;
     uint32_t export_generation[26], export_pinned;
+    struct {
+        uint32_t vendor, device, sub_vendor, sub_device;
+        char name[96];
+    } adapter_names[CIUKI_DEVICES_MAX];
+    unsigned adapter_names_count, adapter_names_next;
 } N;
 static int path(char *out,size_t cap,const char *dos)
 {
@@ -62,15 +71,33 @@ static int path(char *out,size_t cap,const char *dos)
     }
     out[used]=0;return 0;
 }
+static void record(void *,const char *);
+static void source_record(const char *event,const char *name,int result)
+{
+    char line[600];
+    if(!strcmp(event,"source_open"))snprintf(line,sizeof(line),"[setup] source_open path=%s result=%d",name,result);
+    else snprintf(line,sizeof(line),"[setup] source path=%s result=%d",name,result);
+    record(NULL,line);
+}
 static int read_file(void *ctx,const char *dos,char *buf,size_t cap,size_t *length)
 {
-    (void)ctx;char name[512];int r=path(name,sizeof(name),dos);if(r)return r;
-    int fd=open(name,O_RDONLY);if(fd<0)return -errno;
+    (void)ctx;*length=0;char name[512];int r=path(name,sizeof(name),dos);
+    if(r){source_record("source",dos,r);return r;}
+    int fd=open(name,O_RDONLY);int opened=fd<0 ? -errno : 0;
+    if(dos[0]=='C'||dos[0]=='D')source_record("source_open",name,opened);
+    if(fd<0){if(dos[0]=='C'||dos[0]=='D')source_record("source",dos,opened);return opened;}
     size_t used=0;
     while(used<cap){ssize_t n=read(fd,buf+used,cap-used);if(n<0&&errno==EINTR)continue;if(n<0){r=-errno;break;}if(!n)break;used+=(size_t)n;}
     if(!r&&used==cap){char extra;ssize_t n;do{n=read(fd,&extra,1);}while(n<0&&errno==EINTR);if(n>0)r=-EFBIG;else if(n<0)r=-errno;}
     if(close(fd)&&!r)r=-errno;
-    *length=used;return r;
+    *length=used;
+    if(dos[0]=='C'||dos[0]=='D')source_record("source",dos,r);
+    return r;
+}
+static int file_status(void *ctx,const char *dos)
+{
+    (void)ctx;char name[512];int r=path(name,sizeof(name),dos);if(r)return r;
+    struct stat info;return stat(name,&info) ? -errno : 0;
 }
 static int usb(const char *dos)
 {
@@ -123,6 +150,51 @@ static void remove_stale(const char *folder)
     closedir(d);
 }
 #define PUBLISH_CHUNK (64u*1024u)
+/* Blocking finalisation owns no UI state. Each operation is joined before
+ * its arguments or descriptor can be reclaimed. Only the calling/input
+ * thread invokes progress, so Esc remains readable even inside fsync or a
+ * media query. The rename is the atomic commit point: once started, report
+ * its result rather than claiming that a successful publication canceled. */
+enum publish_op { PUBLISH_SYNC, PUBLISH_MEDIA, PUBLISH_RENAME };
+struct publish_io {
+    enum publish_op op;
+    int fd, error;
+    const char *dos, *temporary, *name;
+};
+static void publish_work(void *ctx)
+{
+    struct publish_io *w=ctx;
+    if(w->op==PUBLISH_SYNC){
+        if(!w->error&&fsync(w->fd))w->error=-errno;
+        if(close(w->fd)&&!w->error)w->error=-errno;
+    }else if(w->op==PUBLISH_MEDIA){
+        if(!usb(w->dos))w->error=-ENXIO;
+    }else if(rename(w->temporary,w->name))w->error=-errno;
+}
+static int publish_cancelled(const struct st_write_progress *p)
+{ return p&&p->cancel&&*p->cancel; }
+static int publish_io(struct publish_io *w,const struct st_write_progress *p,enum st_write_stage stage,size_t n)
+{
+    if(p&&p->step)p->step(p->ctx,stage,n,n);
+    if(publish_cancelled(p)){
+        if(w->op!=PUBLISH_SYNC)return -ECANCELED;
+        if(!w->error)w->error=-ECANCELED; /* still close this descriptor */
+    }
+    if(p&&p->step){
+        struct du_job job={0};
+        int e=du_job_start(&job,publish_work,w);
+        if(e){if(w->op==PUBLISH_SYNC)(void)close(w->fd);return e;}
+        while(!du_job_ready(&job)){
+            p->step(p->ctx,stage,n,n);
+            struct timespec delay={.tv_nsec=10000000};
+            nanosleep(&delay,NULL);
+        }
+        du_job_finish(&job);
+        p->step(p->ctx,stage,n,n); /* also consume input queued just as I/O completed */
+    }else publish_work(w);
+    if(!w->error&&w->op!=PUBLISH_RENAME&&publish_cancelled(p))return -ECANCELED;
+    return w->error;
+}
 static int publish_file(void *ctx,const char *dos,const char *buf,size_t n,const struct st_write_progress *progress)
 {
     (void)ctx;if(!usb(dos))return -EROFS;
@@ -142,13 +214,13 @@ static int publish_file(void *ctx,const char *dos,const char *buf,size_t n,const
         size_t take=n-at<PUBLISH_CHUNK?n-at:PUBLISH_CHUNK;
         r=write_all(fd,buf+at,take);at+=take;
         if(!r&&!usb(dos))r=-ENXIO;
-        if(!r&&progress&&progress->step)progress->step(progress->ctx,at,n);
+        if(!r&&progress&&progress->step)progress->step(progress->ctx,ST_WRITE_SAVING,at,n);
         if(!r&&progress&&progress->cancel&&*progress->cancel)r=-ECANCELED;
     }
-    if(!r&&fsync(fd))r=-errno;if(close(fd)&&!r)r=-errno;
-    if(!r&&!usb(dos))r=-ENXIO;
-    if(!r&&progress&&progress->cancel&&*progress->cancel)r=-ECANCELED;
-    if(!r&&rename(temporary,name))r=-errno;
+    struct publish_io io={.op=PUBLISH_SYNC,.fd=fd,.error=r,.dos=dos,.temporary=temporary,.name=name};
+    r=publish_io(&io,progress,ST_WRITE_SYNCING,n);
+    if(!r){io.op=PUBLISH_MEDIA;io.error=0;r=publish_io(&io,progress,ST_WRITE_PUBLISHING,n);}
+    if(!r){io.op=PUBLISH_RENAME;io.error=0;r=publish_io(&io,progress,ST_WRITE_PUBLISHING,n);}
     if(r)(void)unlink(temporary);
     return r;
 }
@@ -160,12 +232,16 @@ static int read_sectors(void *ctx,unsigned disk,uint64_t lba,uint32_t count,void
 }
 static int list_dir(void *ctx,const char *dos,char (*names)[64],unsigned cap)
 {
+    if(!names&&cap)return -EINVAL;
     (void)ctx;char name[512];int r=path(name,sizeof(name),dos);if(r)return r;
     DIR *d=opendir(name);if(!d)return -errno;unsigned count=0;struct dirent *e;
+    errno=0;
     while((e=readdir(d))){if(e->d_name[0]=='.')continue;
-        if(count==cap||strlen(e->d_name)>=64){closedir(d);return -EOVERFLOW;}
-        snprintf(names[count++],64,"%s",e->d_name);}
-    closedir(d);return (int)count;
+        if(count==INT_MAX||(names&&count==cap)||strlen(e->d_name)>=64){closedir(d);return -EOVERFLOW;}
+        if(names)snprintf(names[count],64,"%s",e->d_name);
+        count++;}
+    r=errno ? -errno : (int)count;
+    if(closedir(d)&&r>=0)r=-errno;return r;
 }
 /* Headless hardware report (report_link.h): the same recipe as the desktop's
  * spawn_demo for a child's channel on descriptor 3. The program sends its text
@@ -245,9 +321,67 @@ static void present(void *c,const uint32_t *pixels,int width,int height)
         if(px<N.width&&py<N.height)N.pixels[(size_t)py*N.width+px]=(!x||x==y/2)?0:0xffffffu;
     }
     struct ciuki_rect rect={.src_x=0,.src_y=0,.dst_x=0,.dst_y=0,.width=N.width,.height=N.height};
-    if(ciuki_present(N.display,N.surface,&rect))record(NULL,"[setup] display present failed");
+    int result=ciuki_present(N.display,N.surface,&rect);
+    int error=result ? -errno : 0;
+    if(!N.first_frame){
+        N.first_frame=1;
+        uint64_t now=monotonic(NULL);
+        unsigned long long ms=now>=N.opened_ns?(now-N.opened_ns)/1000000u:0;
+        char line[128];snprintf(line,sizeof(line),"[setup] first-frame elapsed_ms=%llu result=%d",ms,error);
+        record(NULL,line);
+    }
+    if(result)record(NULL,"[setup] display present failed");
 }
-static int devices(void *c,struct ciuki_devices_info *v){(void)c;return ciuki_devices(v);}
+/* Same flat PCI database and subsystem-first ordering as Device Manager.
+ * Stream it: Setup need not retain the complete database in memory. */
+int st_pci_adapter_name(FILE *f,const struct ciuki_device_record *d,char *out,size_t cap)
+{
+    char key[32],sub[40],line[512],fallback[96]="";
+    snprintf(key,sizeof(key),"\"%04x:%04x\"",d->vendor,d->device);
+    snprintf(sub,sizeof(sub),"\"%04x:%04x:%04x:%04x\"",d->vendor,d->device,d->sub_vendor,d->sub_device);
+    while(fgets(line,sizeof(line),f)){
+        char *entry=strstr(line,sub);int specific=entry!=NULL;
+        if(!entry)entry=strstr(line,key);
+        if(!entry)continue;
+        entry=strchr(entry+(specific?strlen(sub):strlen(key)),':');
+        if(!entry)continue;
+        do {entry++;} while(*entry==' '||*entry=='\t');
+        if(*entry++!='"')continue;
+        char *end=strchr(entry,'"');
+        if(!end||end==entry||memchr(entry,'\\',(size_t)(end-entry)))continue;
+        *end=0;
+        if(specific && (d->sub_vendor||d->sub_device)){
+            snprintf(out,cap,"%s",entry);return 0;
+        }
+        if(!specific)snprintf(fallback,sizeof(fallback),"%s",entry);
+    }
+    if(ferror(f)||!fallback[0])return -ENOENT;
+    snprintf(out,cap,"%s",fallback);return 0;
+}
+static int devices(void *c,struct ciuki_devices_info *v)
+{
+    (void)c;int r=ciuki_devices(v);if(r)return r;
+    for(unsigned i=0;i<v->count && i<CIUKI_DEVICES_MAX;i++){
+        struct ciuki_device_record *d=&v->devices[i];
+        if(d->class_id!=CIUKI_DEVICE_NETWORK || d->state!=CIUKI_DEVICE_READY || d->bus_type!=CIUKI_BUS_PCI)continue;
+        unsigned slot=0;
+        for(;slot<N.adapter_names_count;slot++)
+            if(N.adapter_names[slot].vendor==d->vendor && N.adapter_names[slot].device==d->device &&
+               N.adapter_names[slot].sub_vendor==d->sub_vendor && N.adapter_names[slot].sub_device==d->sub_device)break;
+        if(slot==N.adapter_names_count){
+            if(slot<CIUKI_DEVICES_MAX)N.adapter_names_count++;
+            else {slot=N.adapter_names_next;N.adapter_names_next=(slot+1)%CIUKI_DEVICES_MAX;}
+            N.adapter_names[slot].vendor=d->vendor;N.adapter_names[slot].device=d->device;
+            N.adapter_names[slot].sub_vendor=d->sub_vendor;N.adapter_names[slot].sub_device=d->sub_device;
+            N.adapter_names[slot].name[0]=0;
+            FILE *f=fopen(ST_NATIVE_ROOT "/System/hwids/pci-ids.json","rb");
+            if(f){(void)st_pci_adapter_name(f,d,N.adapter_names[slot].name,sizeof(N.adapter_names[slot].name));fclose(f);}
+        }
+        if(N.adapter_names[slot].name[0])snprintf(d->name,sizeof(d->name),"%s",N.adapter_names[slot].name);
+        else if(d->driver[0])snprintf(d->name,sizeof(d->name),"%s",d->driver);
+    }
+    return 0;
+}
 static int memory(void *c,uint64_t *k){(void)c;struct ciuki_proc_system s={0};int r=ciuki_proc_list(&s,sizeof(s));if(r<0)return -1;*k=(uint64_t)s.usable_pages*4;return 0;}
 static int display(void *c,struct ciuki_display_info *v){(void)c;return ciuki_display_query(v);}
 static int framebuffer(void *c,unsigned *w,unsigned *h,unsigned *b){(void)c;*w=N.width;*h=N.height;*b=N.bpp;return 0;}
@@ -261,6 +395,7 @@ static int disks(void *c,struct st_disk *out,unsigned cap)
         struct st_disk *d=&out[used++];memset(d,0,sizeof(*d));d->present=1;d->slot=(uint8_t)(i/2);d->unit=(uint8_t)(i%2);
         memcpy(d->model,e->id.model,sizeof(d->model));memcpy(d->serial,e->id.serial,sizeof(d->serial));
         d->sectors=e->id.sectors;d->sector_size=e->id.sector_size;memcpy(d->fingerprint,e->id.table_fingerprint,32);
+        d->controller=e->id.controller;d->hardware=e->id.hardware;d->channel=e->id.channel;
         d->occupied=e->partitions>0||e->volumes>0||e->setup_incomplete;d->installable=e->installable;snprintf(d->refusal,sizeof(d->refusal),"%s",disk_refusal_text(e->refusal));
         d->part_count=e->partitions;
         for(unsigned p=0;p<d->part_count&&p<ST_PARTS;p++){
@@ -311,7 +446,19 @@ static int cd(void *c,struct st_cd *v)
     }
     return -ENODEV;
 }
-static int catalogue(void *c,struct st_size *out){(void)c;FILE *f=fopen(ST_NATIVE_ROOT "/mnt/d/CDMANIFE.JSN","rb");if(!f)return -errno;int r=st_manifest_sizes(f,out);fclose(f);return r;}
+static int catalogue(void *c,struct st_size *out)
+{
+    (void)c;const char *name=ST_NATIVE_ROOT "/mnt/d/CDMANIFE.JSN";
+    FILE *f=fopen(name,"rb");int r=f ? 0 : -errno;
+    source_record("source_open",name,r);
+    if(!f)return r;
+    errno=0;
+    int parsed=st_manifest_sizes(f,out);
+    r=ferror(f) ? (errno ? -errno : -EIO) : parsed ? -EINVAL : 0;
+    if(fclose(f)&&!r)r=-errno;
+    source_record("source","D:\\CDMANIFE.JSN",r);
+    return r;
+}
 static int release(void *c,char *out,size_t cap){(void)c;static char data[4096];size_t n=0;struct setup_release r;int e=read_file(NULL,"C:\\SYSTEM\\RELEASE.JSON",data,sizeof(data),&n);if(e)return e;if(setup_release_parse(data,n,&r))return -EINVAL;snprintf(out,cap,"%s",r.content_digest);return 0;}
 static int eject(void *c){(void)c;struct ciuki_media_cd_tray t={.version=CIUKI_MEDIA_CD_VERSION,.size=sizeof(t),.slot=N.cd_slot,.generation=N.cd_generation,.action=CIUKI_CD_TRAY_OPEN};return ciuki_devctl(N.media,MEDIA_CD_TRAY,&t,sizeof(t));}
 static int media_present(void *c){(void)c;struct ciuki_media_cd_state s={.version=CIUKI_MEDIA_CD_VERSION,.size=sizeof(s),.slot=N.cd_slot};if(N.media<0||ciuki_devctl(N.media,MEDIA_CD_STATE,&s,sizeof(s)))return -1;N.cd_generation=s.generation;return s.state==CIUKI_CD_NO_MEDIUM?0:1;}
@@ -319,7 +466,11 @@ static int reboot(void *c){(void)c;return ciuki_power(CIUKI_POWER_REBOOT)<0?-err
 static int power_off(void *c){(void)c;return ciuki_power(CIUKI_POWER_OFF)<0?-errno:0;}
 static int power_query(void *c){(void)c;int r=ciuki_power(CIUKI_POWER_QUERY);return r<0?-errno:r;}
 static int power_status(void *c,struct ciuki_power_status *s){(void)c;return ciuki_power_status(s)?-errno:0;}
-static char dest_letter(void *c){(void)c;if(disk_enumerate(&N.disks))return 0;return N.disks.disk[0].volumes?N.disks.disk[0].volume[0].letter:0;}
+static char dest_letter(void *c,unsigned disk)
+{
+    (void)c;if(disk>=DISK_SLOTS || disk_enumerate(&N.disks))return 0;
+    return N.disks.disk[disk].volumes ? N.disks.disk[disk].volume[0].letter : 0;
+}
 /* sec-user-02: kernel entropy for salts (never a fallback), and the
  * protected account store of one identified installed volume for the
  * confirmed repair. The account service's own POSIX store binding is reused:
@@ -339,9 +490,13 @@ static int repair_io(void *c,char letter,struct acct_io *out)
 /* fx-bc-st2: System Recovery reads the recovery set and writes the chosen
  * installation through native paths of its drive letters. */
 static int native_path(void *c,const char *dos,char *out,size_t cap){(void)c;return path(out,cap,dos);}
+static void upload_log(void *c,const void *data,size_t bytes,const char *description,volatile int *cancel,
+                       void (*tick)(void *),void *ctx,struct hr_upload_result *result)
+{ (void)c; hr_upload_memory(data,bytes,description,cancel,tick,ctx,result); }
 int st_native_open(struct st_host *h,int display_fd,int input_fd)
 {
     memset(&N,0,sizeof(N));N.surface=N.media=-1;N.display=display_fd;N.input=input_fd;
+    N.opened_ns=monotonic(NULL);
     struct ciuki_framebuffer_info fb={.size=sizeof(fb)};
     if(ciuki_display_info(N.display,&fb))return -errno;
     if(fb.width<ST_W||fb.height<ST_H||fb.width>2048||fb.height>2048)return -ENOTSUP;
@@ -353,9 +508,9 @@ int st_native_open(struct st_host *h,int display_fd,int input_fd)
     N.media=open(ST_NATIVE_ROOT "/dev/media",O_RDONLY);
     size_t length=0;int r=read_file(NULL,"C:\\system\\assets\\ciuki-portrait.xrgb",(char *)N.portrait,sizeof(N.portrait),&length);
     if(r||length!=sizeof(N.portrait)){st_native_close();return r?r:-EINVAL;}
-    *h=(struct st_host){.monotonic=monotonic,.realtime=realtime,.input=input,.present=present,.idle=idle,
+    *h=(struct st_host){.upload_log=upload_log,.monotonic=monotonic,.realtime=realtime,.input=input,.present=present,.idle=idle,
         .devices=devices,.memory=memory,.display=display,.framebuffer=framebuffer,.network=network,.disks=disks,.volumes=volumes,.cd=cd,.catalogue=catalogue,.release=release,
-        .read_file=read_file,.write_file=write_file,.publish_file=publish_file,.read_sectors=read_sectors,.list_dir=list_dir,.report_app=report_app,.record=record,.eject=eject,.media_present=media_present,.reboot=reboot,.power_off=power_off,.power_status=power_status,.power_query=power_query,.dest_letter=dest_letter,.portrait=N.portrait,
+        .read_file=read_file,.file_status=file_status,.write_file=write_file,.publish_file=publish_file,.read_sectors=read_sectors,.list_dir=list_dir,.report_app=report_app,.record=record,.eject=eject,.media_present=media_present,.reboot=reboot,.power_off=power_off,.power_status=power_status,.power_query=power_query,.dest_letter=dest_letter,.portrait=N.portrait,
         .entropy=entropy,.repair_io=repair_io,.native_path=native_path,.rtc_offset=rtc_offset};
     return 0;
 }

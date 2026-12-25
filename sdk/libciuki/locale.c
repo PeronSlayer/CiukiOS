@@ -118,6 +118,26 @@ const struct lc_numeric_T *__ciuki_numeric_locale(void)
     if(!selected[LC_NUMERIC]) return &_C_numeric_locale;
     return &numeric_table;
 }
+/* fx-winunits2: Shell StrFormatByteSize formats with the user's Regional Settings decimal separator whatever the
+ * C library locale of the program (CiukiOS programs stay in the C locale for their own parsing and printing, as
+ * C requires). A process that opted into the user's formats uses them; otherwise the session's regional settings
+ * are read once (machine defaults, then the user's own values, as setlocale(LC_ALL, "") reads them). */
+const char *__ciuki_user_decimal_point(void)
+{
+    static struct regional user;
+    static volatile int loaded;
+    if(selected[LC_NUMERIC]) return __global_locale.lconv.decimal_point;
+    if(!loaded) { struct regional r; system_region(&r); user=r; loaded=1; }
+    return user.value[REG_DECIMAL][0] ? user.value[REG_DECIMAL] : ".";
+}
+/* upd13b: the Regional Settings measurement system (iMeasure "0" metric, "1" U.S.), read once like the decimal point:
+ * a metric region's new pages are A4 (sizefmt.h CIUKI_USER_METRIC). */
+int __ciuki_user_metric(void)
+{
+    static volatile int metric=-1;
+    if(metric<0) { struct regional r; system_region(&r); metric=r.value[REG_MEASURE][0]=='0'; }
+    return metric;
+}
 static void update_time(void)
 {
     static const char *const mon[]={"gen","feb","mar","apr","mag","giu","lug","ago","set","ott","nov","dic"};

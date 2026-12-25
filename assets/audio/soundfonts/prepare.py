@@ -151,18 +151,28 @@ def reduce(data,factor=8):
     coverage(result)
     return result
 
+def reference_bank(archive):
+    """The build and host oracle share the pinned original input, not a loose SF2."""
+    archive=Path(archive)
+    provide=f'curl --fail --location --output {archive} {ARCHIVE_URL}'
+    if not archive.is_file():
+        raise ValueError(f'Missing FluidR3_GM.sf2 reference archive: {archive}. Provide it with: {provide}')
+    with archive.open('rb') as stream:
+        if hashlib.file_digest(stream,'sha256').hexdigest()!=ARCHIVE_SHA256:
+            raise ValueError(f'FluidR3 archive SHA-256 mismatch: {archive}. Provide it with: {provide}')
+    with tarfile.open(archive,'r:gz') as tar:
+        candidates=[m for m in tar.getmembers() if Path(m.name).name=='FluidR3_GM.sf2' and m.isfile()]
+        if len(candidates)!=1:raise ValueError('expected one GM bank')
+        full=tar.extractfile(candidates[0]).read()
+    if digest(full)!=FULL_SHA256:raise ValueError('full bank SHA-256 mismatch')
+    return full
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--archive',required=True,type=Path)
     args=parser.parse_args()
-    archive=args.archive.read_bytes()
-    if digest(archive)!=ARCHIVE_SHA256:
-        raise SystemExit('archive SHA-256 mismatch')
-    with tarfile.open(args.archive,'r:gz') as tar:
-        candidates=[m for m in tar.getmembers() if Path(m.name).name=='FluidR3_GM.sf2' and m.isfile()]
-        if len(candidates)!=1:raise SystemExit('expected one GM bank')
-        full=tar.extractfile(candidates[0]).read()
-    if digest(full)!=FULL_SHA256:raise SystemExit('full bank SHA-256 mismatch')
+    full=reference_bank(args.archive)
     reduced=reduce(full)
     tool=encoder()
     sf3=compress(full,tool)

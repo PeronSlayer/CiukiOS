@@ -1,6 +1,6 @@
 # fx-gap61 G2 network: NW-1, NW-6, NW-9, NW-10, NW-11, NW-12, NW-13, SS-2
 
-Lane `g61network` of `docs/directives/fx-gap61.md`, method `docs/directives/fx-areas.md`. Round 1 (sections below up to
+Lane `g61network` of `docs/directives/fx-gap61.md` (in git history), method `docs/directives/fx-areas.md`. Round 1 (sections below up to
 "Runtime checks") and round 2 (the last section).
 Recorded after `date -Is` returned `2026-11-19T13:51:20+01:00`; base `efe73e7d0`. Host evidence only;
 QEMU and hardware checks are listed at the end and in `build/codex/fx-gap61-network-report.md`.

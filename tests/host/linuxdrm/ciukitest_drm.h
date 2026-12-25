@@ -15,6 +15,8 @@
 #define DRM_CIUKITEST_COPY   0x07
 #define DRM_CIUKITEST_HANG   0x08
 #define DRM_CIUKITEST_INFO   0x09
+/* fx-gpuhist round 26: byte i of the object created with `tag` as its kernel view (.vmap) shows it */
+#define CIUKI_TEST_PATTERN(tag, i) ((unsigned char)(((i) * 29u) + ((i) >> 9) + (unsigned)(tag) + 3u))
 struct drm_ciukitest_create { __u64 size; __u32 handle; __u32 flags; __u64 tag; };
 struct drm_ciukitest_offset { __u32 handle; __u32 pad; __u64 offset; };
 struct drm_ciukitest_fence { __u32 handle; __u32 steps; __u64 seqno; };

@@ -1,6 +1,6 @@
 # fx-gamesquit — Worms Armageddon Alt+F4, Half-Life time to menu, acc-hl power-off
 
-Directive `docs/directives/fx-gamesquit.md`, base `wt/beta-img53L` (dc66d4e46).
+Directive `docs/directives/fx-gamesquit.md` (in git history), base `wt/beta-img53L` (dc66d4e46).
 Written 2026-11-21 22:15 CET. Evidence read in place (private, never copied):
 the trial machine's upd12n self-test (`legacy/local/physical/upd12n/games/AREAREPORT.TXT`),
 its netlog `legacy/local/physical/unknown/net/boot-000057-70a5bc3c-*.log` (build dc66d4e46c32),

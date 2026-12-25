@@ -16,13 +16,14 @@ if __name__ == '__main__':
     mode.add_argument('--indexed',action='store_true')
     mode.add_argument('--v86',action='store_true')
     mode.add_argument('--native',action='store_true')
+    mode.add_argument('--boot-fallback',action='store_true')
     args = parser.parse_args()
     out = ROOT / 'build/host/edid'
     out.mkdir(parents=True, exist_ok=True)
     env = {**os.environ, 'TMPDIR': str(out)}
     if args.target:
         flags=runpy.run_path(str(ROOT/'scripts/build_kernel.py'))['CFLAGS']
-        for name in ('drivers/video/panelprobe/panel_detect.c','core/bootinfo.c','core/display.c','core/task.c','core/main.c',
+        for name in ('drivers/video/panelprobe/panel_detect.c','core/bootinfo.c','core/display.c','core/task.c','core/main.c','core/init.c',
                      'core/selftest_checks.c','core/display_present.c','drivers/fbdev.c','drivers/video/swdib.c',
                      'vm/dosvm_vga_vbe.c','vm/vga_presenter.c','vm/biosvm.c','drivers/video/vesa/ddx.c','vm/dosvm_fullscreen.c',
                      'vm/dosvm_vga.c','vm/dpmi.c','vm/dpmi_dos.c','vm/virtual_vga.c','vm/virtual_vga_bios.c','vm/vga_hardware.c',
@@ -38,6 +39,9 @@ if __name__ == '__main__':
     suffix='loader-' if args.loader else ''
     binary = out / ('test-' + suffix + args.sanitizer.replace(',', '-'))
     source='edid_loader_test.c' if args.loader else 'edid_test.c'
+    if args.boot_fallback:
+        source='fbdev_boot_fallback_test.c'
+        binary=out/('boot-fallback-'+args.sanitizer.replace(',','-'))
     libraries=['-lx86emu'] if args.loader else []
     if args.indexed:
         source='indexed_display_test.c'
@@ -51,7 +55,7 @@ if __name__ == '__main__':
     run_args=[]
     if args.loader:
         wrapper=out/'loader.asm'
-        wrapper.write_text('%include "src/boot/ciukldr.asm"\nsection .edid_symbols\ndw display_ddc_read, display_panel_read, boot_info, display_palette_set\ndw mode_validate, display_mode_copy, mode_buffer, validate_windowed, candidate_mode, video_select\n')
+        wrapper.write_text('%include "src/boot/ciukldr.asm"\nsection .edid_symbols\ndw display_ddc_read, display_panel_read, boot_info, display_palette_set\ndw mode_validate, display_mode_copy, mode_buffer, validate_windowed, candidate_mode, video_select, preferred_mode, crc_test, hw_line\ncrc_test: mov si,0x6400\nmov cx,9\ncall cv_crc\nmov [0x6409],eax\nret\n')
         loader=out/'loader.bin'
         subprocess.run(['nasm','-f','bin',str(wrapper),'-o',str(loader)],cwd=ROOT,env=env,check=True)
         run_args=[str(loader)]

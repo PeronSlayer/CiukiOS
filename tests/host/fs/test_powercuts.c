@@ -1,6 +1,8 @@
 /* F0-25: cut every device event, using production log/settings/DOS paths. */
 #define LOG_RECOVERY_MAIN previous_log_fixture_main
 #include "test_log_recovery.c"
+#include <limits.h>
+#include <stdlib.h>
 #undef LOG_RECOVERY_MAIN
 #include <ciuki/blackbox.h>
 #include "../bootlog_paths.h" /* fx-folderids */
@@ -178,16 +180,25 @@ static void verify_reboot(uint32_t expected_log)
         CHECK(!scan.lost && !scan.crosslinks && !scan.corrupt && !scan.divergent && !scan.dirty);
     }
 }
-static void all_cuts(unsigned first_phase)
+/* Phases [first_phase, end_phase); only_mode<0 runs every mode of a phase;
+ * only the cuts first_cut..last_cut (1-based, inclusive) of each mode run.
+ * Each trial restores the seeded image by sector undo and each phase ends
+ * with the logical baseline, so a phase, a mode or a cut range can run
+ * alone (--part). */
+static void cuts(unsigned first_phase,unsigned end_phase,int only_mode,unsigned first_cut,unsigned last_cut)
 {
-    for (unsigned phase=first_phase;phase<8;phase++) {
+    for (unsigned phase=first_phase;phase<end_phase;phase++) {
         seed(phase);
         for (unsigned mode=0;mode<(phase>=5 ? 4u : 1u);mode++) {
+            if (only_mode>=0 && mode!=(unsigned)only_mode) continue;
             media[0].reorder=mode!=0;media[0].cut_mode=mode ? mode-1 : 0;
             struct storage *s=resume(phase);unsigned base=media[0].events;
             OK(interrupted_work(s,phase));unsigned events=media[0].events-base;CHECK(events);
             discard(s);fake_reset(&media[0]);
-            for (unsigned cut=1;cut<=events;cut++) {
+            unsigned end=last_cut<events ? last_cut : events;
+            CHECK(first_cut>=1 && first_cut<=end);
+            for (unsigned cut=first_cut;cut<=end;cut++) {
+                if (!(cut%256)) printf("POWER CUT progress phase=%u mode=%u checked=%u/%u\n",phase,mode,cut,events);
                 cutting_phase=phase; cutting_mode=mode; cutting_at=cut;
                 s=resume(phase);base=media[0].events;media[0].cut_at=base+cut;
                 int e=interrupted_work(s,phase);
@@ -209,7 +220,7 @@ static void all_cuts(unsigned first_phase)
                 }
                 verify_reboot(0);fake_reset(&media[0]);
             }
-            printf("PASS power cuts phase=%u mode=%u device_events=%u: RO reads, bounded repair, all files, settings, DOS games/base/overlay, log rotation, two clean FAT scans\n",phase,mode,events);
+            printf("PASS power cuts phase=%u mode=%u cuts=%u-%u device_events=%u: RO reads, bounded repair, all files, settings, DOS games/base/overlay, log rotation, two clean FAT scans\n",phase,mode,first_cut,end,events);
             fflush(stdout);
         }
         media[0].reorder=false;
@@ -224,6 +235,7 @@ static void all_cuts(unsigned first_phase)
         stop(cleanup,true);bootlog_reset();media[0].undo_count=0;
     }
 }
+static void all_cuts(unsigned first_phase) { cuts(first_phase,8,-1,1,UINT_MAX); }
 static void repair_cuts(void) {
     seed_workload();struct storage *s=start();OK(storage_enable_write(s,2));
     OK(bootlog_activate(&s->vfs,true,s->sequence));bootlog_capture("repair boot\n",12);
@@ -365,15 +377,48 @@ static void raw_integration(void) {
 }
 int main(int argc,char **argv)
 {
+    setvbuf(stdout,NULL,_IOLBF,0);
     bool settings_only=argc==5 && !strcmp(argv[4],"--settings");
-    CHECK(argc==4 || settings_only);for (unsigned i=0;i<3;i++) OK(fake_open(&media[i],argv[i+1]));
+    /* fx-hostfix round 2: --part runs one slice of the whole run, so that each
+     * fits a 15-minute host-test bound; together the parts are the whole run:
+     *   prelude          unpublished batches and reserved text cases
+     *   cuts:P[:M[:A-[B]]]
+     *                    the power cuts of phase P (0-7), of its mode M only
+     *                    (phases 5-7 have modes 0-3, the others mode 0), and
+     *                    of those only cuts A to B (1-based; no B: to the end)
+     *   tail             repair cuts, unsafe and bad media, imported
+     *                    rotation, raw integration */
+    const char *part=argc==6 && !strcmp(argv[4],"--part") ? argv[5] : NULL;
+    unsigned phase=0,first_cut=1,last_cut=UINT_MAX;int mode=-1;bool cut_part=false;
+    if (part && !strncmp(part,"cuts:",5)) {
+        char *end;phase=(unsigned)strtoul(part+5,&end,10);
+        bool ok=end!=part+5 && phase<8;
+        if (ok && *end==':') {
+            const char *m=end+1;mode=(int)strtoul(m,&end,10);ok=end!=m && mode<(phase>=5 ? 4 : 1);
+            if (ok && *end==':') {
+                const char *a=end+1;first_cut=(unsigned)strtoul(a,&end,10);ok=end!=a && first_cut>=1 && *end=='-';
+                if (ok && end[1]) { const char *b=end+1;last_cut=(unsigned)strtoul(b,&end,10);ok=end!=b && last_cut>=first_cut; }
+                else if (ok) end++;
+            }
+        }
+        CHECK(ok && !*end);cut_part=true;
+    }
+    CHECK(argc==4 || settings_only || cut_part || (part && (!strcmp(part,"prelude") || !strcmp(part,"tail"))));
+    for (unsigned i=0;i<3;i++) OK(fake_open(&media[i],argv[i+1]));
     baseline();
     if (settings_only) all_cuts(5);
+    else if (cut_part) cuts(phase,phase+1,mode,first_cut,last_cut);
+    else if (part && !strcmp(part,"prelude")) { unpublished_batches();reserved_text_cases(); }
+    else if (part) {
+        repair_cuts();unsafe_and_bad_media();imported_rotation();
+        /* Imported history is intentionally retained while seeding game files. */
+        raw_integration();
+    }
     else {
         unpublished_batches();reserved_text_cases();all_cuts(0);repair_cuts();unsafe_and_bad_media();imported_rotation();
         /* Imported history is intentionally retained while seeding game files. */
         raw_integration();
     }
     for (unsigned i=0;i<3;i++) fake_close(&media[i]);
-    printf("POWER CUT RESULT checks=%u failures=0 ASan/UBSan=enabled\n",checks);return 0;
+    printf("POWER CUT RESULT%s%s checks=%u failures=0 ASan/UBSan=enabled\n",part ? " part=" : "",part ? part : "",checks);return 0;
 }

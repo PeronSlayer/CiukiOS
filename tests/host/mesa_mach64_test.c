@@ -179,6 +179,18 @@ static void lifecycle(void)
            c.texture_bytes >= 256u * 256u * 2u * 2u && c.pitch == 1024);
     assert(mach64_mesa_layout(0x4c4d, 0x300000, 0x7fe000, 1024, 768, 32, &c) == -12);  /* 8 MiB: no room */
     assert(!mach64_mesa_layout(0x4c4d, 0x96000, 0x7fe000, 637, 480, 32, &c) && c.pitch == 640);
+    /* fx-m64true round 2: per client, as the ATI Windows driver decided
+     * hardware 3D per application. Armada E500 (VBE total 8323072 bytes,
+     * 0x7f0000) at its native 1024x768x32 desktop (heap from 3 MiB): a
+     * desktop-sized or 800x600x32 client does not fit with the DDX's
+     * minimum texture heap (-ENOMEM: that program goes on in software), a
+     * 640x480x32 window does; a full-screen game in its own 640x480x16 mode
+     * (heap after a 600 KiB frame) gets the hardware with 4 MiB or more of
+     * textures. */
+    assert(mach64_mesa_layout(0x4c4d, 0x300000, 0x7f0000, 1024, 768, 32, &c) == -12);
+    assert(mach64_mesa_layout(0x4c4d, 0x300000, 0x7f0000, 800, 600, 32, &c) == -12);
+    assert(!mach64_mesa_layout(0x4c4d, 0x300000, 0x7f0000, 640, 480, 32, &c));
+    assert(!mach64_mesa_layout(0x4c4d, 0x96000, 0x7f0000, 640, 480, 16, &c) && c.texture_bytes >= 4u * 1024u * 1024u);
     assert(mach64_mesa_resident_bytes() <= MACH64_MESA_RESIDENT_BYTES);
     puts("mach64 module lifecycle: DRM_MACH64_INIT_DMA (PCI, pseudo-DMA) log lines, FIFO 128, bounded idle, restore failure, GETPARAM, init failure, layout PASS");
 }
@@ -274,6 +286,14 @@ static void session(int bus_master, unsigned lag)
         assert(!cm_swap(ctx));
         assert(glGetError() == GL_NO_ERROR);
     }
+    /* fx-dxextras (MACH64-0001): glDrawBuffer retargets DST_OFF_PITCH;
+     * upstream kept the back plane for GL_FRONT (Direct3D 7 flips). */
+    glDrawBuffer(GL_FRONT); triangle(); assert(!cm_finish(ctx));
+    assert(m->last_dst == mock_offset_pitch(c->front, c->pitch));
+    glDrawBuffer(GL_BACK); triangle(); assert(!cm_finish(ctx));
+    assert(m->last_dst == mock_offset_pitch(c->back, c->pitch));
+    assert(glGetError() == GL_NO_ERROR);
+    puts("Mesa mach64 glDrawBuffer: GL_FRONT draws into the front plane, GL_BACK into the back plane PASS");
     /* fx-legacydrm round 6: a bus-master run ends at the owner's release
      * (here directly); pseudo-DMA: nothing to do. */
     assert(!mach64_mesa_release(m->drm));

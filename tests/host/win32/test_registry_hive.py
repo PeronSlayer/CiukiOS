@@ -86,8 +86,6 @@ def expected_load(model):
                 d = ansi_to_units(d.rstrip(b'\0')) + b'\0\0'
             elif t in (2, 7):
                 d = ansi_to_units(d)
-            elif t not in (0, 3, 4):
-                t = 3
             rows.append((n, t, d))
         out[key] = rows
     return out
@@ -199,6 +197,24 @@ class RegistryHiveTests(unittest.TestCase):
     def test_written_through_the_handed_files(self):
         self.run_mode('concurrent')
 
+    def test_numeric_import_refuses_malformed_types(self):
+        for kind, value in ((5, b'abc'), (11, b'abcdefg'), (65536, b'')):
+            with self.subTest(kind=kind):
+                data = F.creg_build({'values': [('Bad', kind, value)], 'children': []})
+                path = OUT / ('invalid-type-' + str(kind) + '.dat'); path.write_bytes(data)
+                self.run_mode('import-error', path)
+        # REG_LINK (6) is not malformed: fx-ndis round 15 (88af6f4df, apps/w32srv/registry.c wr_put) stores it
+        # as data, as Windows does in a key not created with REG_OPTION_CREATE_LINK (Wine 10.0
+        # dlls/advapi32/tests/registry.c test_symlinks: "REG_LINK can be created in non-link keys"; Windows
+        # 98's registry has no link keys). A hive holding one loads with its type and bytes intact.
+        with self.subTest(kind=6):
+            data = F.creg_build({'values': [('Link', 6, b'link')], 'children': []})
+            path = OUT / 'link-type-6.dat'; path.write_bytes(data)
+            work = self.run_mode('import', path)
+            loaded = read_dump(work / 'import.txt')
+            self.assertEqual(canonical(loaded), canonical(expected_load(F.creg_read(data))))
+            self.assertEqual(loaded[''], [('Link', 6, b'link')])
+
     def test_atomic_files_and_log_recovery(self):
         work = self.run_mode('atomic')
         self.assertIn('[win32] registry loaded-hive recovered from its log', self.stderr)
@@ -279,10 +295,11 @@ class RegistryHiveTests(unittest.TestCase):
         self.assertNotIn('Software\\OldMarker', new)
 
 
-# Windows 9x value types the service keeps (strings in ANSI, REG_MULTI_SZ, REG_NONE) and one it
-# does not (REG_DWORD_BIG_ENDIAN, kept as REG_BINARY).
+# Windows 9x ANSI strings plus exact numeric type codes and raw byte order.
 TYPES_TREE = {'values': [('', 1, b'root default'), ('Expand', 2, b'%windir%\\x\0'), ('Multi', 7, b'a\0b\x80\0\0'),
-                         ('None', 0, b''), ('BigEndian', 5, b'\0\0\0\1'), ('Bin', 3, bytes(range(40)))],
+                         ('None', 0, b''), ('BigEndian', 5, b'\0\0\0\1'), ('Bin', 3, bytes(range(40))),
+                         ('Qword', 11, bytes.fromhex('ffeeddccbbaa9988')),
+                         ('Opaque', 65535, bytes(range(256))), ('EmptyOpaque', 0x38, b'')],
               'children': [('Sub\xe9', {'values': [('Ansi\u0160', 1, b'\x81\x8d\xff')], 'children': [
                   ('Deep', {'values': [], 'children': []})]}),
                            ('Second', {'values': [('n', 4, struct.pack('<I', 0xdeadbeef))], 'children': []})]}

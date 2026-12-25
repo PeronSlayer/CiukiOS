@@ -58,18 +58,32 @@ void k32_widen(const char *a, WCHAR *out, DWORD n) {
   if (n)
     MultiByteToWideChar(1252, 0, a, (int)n, out, (int)n);
 }
-/* Optional argument: NULL stays NULL; a string becomes an owned ANSI copy. */
+/* Optional argument: NULL stays NULL; a string becomes an ANSI copy.
+ * fx-hlperf3: a copy that fits TEXT_STACK bytes (a path: MAX_PATH) is made
+ * in the caller's frame; only a longer one maps a buffer of its own. Before,
+ * every string argument of a W call mapped and released a page (a
+ * W32_VM_ALLOC, a demand-zero fault and a W32_VM_FREE); Wine 10.0 kernelbase
+ * converts into the TEB's static Unicode buffer or a process-heap block. */
+#define TEXT_STACK 264u
 struct text {
   char *p;
   DWORD n;
+  char stack[TEXT_STACK];
 };
 static int text(const WCHAR *w, struct text *t, DWORD error) {
   t->p = 0;
   t->n = 0;
+  if (w && k32_wlen(w) < TEXT_STACK) {
+    if (!k32_narrow(w, t->stack, TEXT_STACK, error))
+      return 0;
+    t->p = t->stack;
+    return 1;
+  }
   return !w || (t->p = k32_narrow_dup(w, &t->n, error)) != 0;
 }
 static void release(struct text *t) {
-  k32_free(t->p, t->n);
+  if (t->p != t->stack)
+    k32_free(t->p, t->n);
   t->p = 0;
 }
 /* "Length or required size" result of an ANSI call made with a local
@@ -283,28 +297,58 @@ DWORD W32API GetDriveTypeW(const WCHAR *root) {
   ROOT(root, a) return 1;
   return GetDriveTypeA(a);
 }
+/* fx-scstart: the Unicode entry of SetVolumeLabelA (files.c). A label that
+ * does not convert to code page 1252 (or is longer than any label) cannot be
+ * a FAT label: it is sent as "?", which the drive checks still precede (an
+ * empty drive answers ERROR_NOT_READY, a CD-ROM ERROR_ACCESS_DENIED) and a
+ * FAT volume refuses with ERROR_LABEL_TOO_LONG (154), FastFAT's answer for
+ * an illegal label. fx-ntfsbeta round 2: an NTFS volume takes the Unicode
+ * label itself (UTF-8 to the kernel), so any character reaches it. */
+BOOL W32API SetVolumeLabelW(const WCHAR *root, const WCHAR *label) {
+  extern BOOL k32_set_volume_label(const char *, const char *, const char *, int);
+  ROOT(root, a) return 0;
+  char l[262], u[CIUKI_MEDIA_LABEL_TEXT];
+  int too_long = 0;
+  if (label && !k32_narrow(label, l, sizeof(l), 154u)) {
+    l[0] = '?';
+    l[1] = 0;
+  }
+  if (label && WideCharToMultiByte(65001, 0, label, -1, u, (int)sizeof(u), 0, 0) <= 0)
+    too_long = 1;
+  return k32_set_volume_label(a, label ? l : 0, label && !too_long ? u : 0, too_long);
+}
+/* fx-ntfsbeta round 2: the label comes from the kernel's UTF-8 record, so a
+ * Unicode NTFS label reaches the caller whole; it was narrowed to code page
+ * 1252 through GetVolumeInformationA and widened back. */
 BOOL W32API GetVolumeInformationW(const WCHAR *root, WCHAR *label, DWORD label_size,
                                   DWORD *serial, DWORD *component, DWORD *flags, WCHAR *fs,
                                   DWORD fs_size) {
+  extern BOOL k32_volume_query(const char *, struct ciuki_w32_disk_info *);
+  extern void k32_volume_done(const struct ciuki_w32_disk_info *, DWORD);
   ROOT(root, a) return 0;
-  char l[80], f[40];
-  DWORD s, c, v;
-  if (!GetVolumeInformationA(a, l, sizeof(l), &s, &c, &v, f, sizeof(f)))
+  struct ciuki_w32_disk_info i;
+  if (!k32_volume_query(a, &i))
     return 0;
-  if ((label && w32_strlen(l) >= label_size) || (fs && w32_strlen(f) >= fs_size)) {
+  WCHAR l[sizeof(i.label)];
+  if (MultiByteToWideChar(65001, 0, i.label, -1, l, (int)(sizeof(l) / sizeof(*l))) <= 0)
+    l[0] = 0;
+  if ((label && k32_wlen(l) >= label_size) || (fs && w32_strlen(i.filesystem) >= fs_size)) {
     SetLastError(122);
+    k32_volume_done(&i, 122);
     return 0;
   }
   if (label)
-    k32_widen(l, label, w32_strlen(l) + 1);
+    for (DWORD n = 0; n <= k32_wlen(l); n++)
+      label[n] = l[n];
   if (fs)
-    k32_widen(f, fs, w32_strlen(f) + 1);
+    k32_widen(i.filesystem, fs, w32_strlen(i.filesystem) + 1);
   if (serial)
-    *serial = s;
+    *serial = i.serial;
   if (component)
-    *component = c;
+    *component = i.max_component;
   if (flags)
-    *flags = v;
+    *flags = i.filesystem_flags;
+  k32_volume_done(&i, 0);
   return 1;
 }
 DWORD W32API SearchPathW(const WCHAR *path, const WCHAR *file, const WCHAR *ext, DWORD cap,
@@ -341,12 +385,12 @@ static DWORD profile_string(const WCHAR *s, const WCHAR *k, const WCHAR *d, WCHA
   if (!out || !n)
     return 0;
   DWORD r = 0;
-  char *buffer = 0;
+  char *buffer = 0, stack[512]; /* fx-hlperf3: a short value in the frame */
   if (text(s, &ts, TEXT_ERROR)) {
     if (text(k, &tk, TEXT_ERROR)) {
       if (text(d, &td, TEXT_ERROR)) {
         if (text(f, &tf, NAME_ERROR)) {
-          buffer = k32_alloc(n);
+          buffer = n <= sizeof(stack) ? stack : k32_alloc(n);
           if (!buffer)
             SetLastError(8);
           else {
@@ -354,7 +398,8 @@ static DWORD profile_string(const WCHAR *s, const WCHAR *k, const WCHAR *d, WCHA
             r = win_ini ? GetProfileStringA(ts.p, tk.p, td.p, buffer, n)
                         : GetPrivateProfileStringA(ts.p, tk.p, td.p, buffer, n, tf.p);
             k32_widen(buffer, out, r + 2 < n ? r + 2 : n);
-            k32_free(buffer, n);
+            if (buffer != stack)
+              k32_free(buffer, n);
           }
           release(&tf);
         }
@@ -437,18 +482,26 @@ BOOL W32API WritePrivateProfileStructW(const WCHAR *s, const WCHAR *k, const voi
                                        DWORD bytes, const WCHAR *f) {
   return profile_struct(s, k, (void *)data, bytes, f, 1);
 }
-/* Debug text keeps going even with characters outside the code page. */
+/* Debug text keeps going even with characters outside the code page. As
+ * in Windows 98 and XP the converted text goes to OutputDebugStringA, whose
+ * last error stands (fx-safedisc round 7: 2 in an NT-version process). */
 void W32API OutputDebugStringW(const WCHAR *s) {
   static const WCHAR empty[1];
   DWORD saved = GetLastError(), n = k32_wlen(s) + 1;
-  char *a = k32_alloc(n);
-  if (a && WideCharToMultiByte(1252, 0, s ? s : empty, (int)n, a, (int)n, 0, 0))
+  char stack[512]; /* fx-hlperf3: a line of debug text in the frame */
+  char *a = n <= sizeof(stack) ? stack : k32_alloc(n);
+  if (a && WideCharToMultiByte(1252, 0, s ? s : empty, (int)n, a, (int)n, 0, 0)) {
+    SetLastError(saved);
     OutputDebugStringA(a);
-  k32_free(a, n);
+    saved = GetLastError();
+  }
+  if (a != stack)
+    k32_free(a, n);
   SetLastError(saved);
 }
 /* Ordinal comparison of UTF-16 code units; NULL sorts first. lstrcmpiW
- * folds with the NT upcase table (Latin-1 and CP1252 letters). */
+ * folds with the NT upcase table (ntdll RtlUpcaseUnicodeChar: Windows XP's,
+ * sdk/libreg/upcase.h, since fx-w32user). */
 static int compare(const WCHAR *a, const WCHAR *b, int fold) {
   if (!a || !b)
     return !a && !b ? 0 : a ? 1 : -1;

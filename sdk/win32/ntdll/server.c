@@ -148,7 +148,9 @@ static uint32_t server_exchange(const void *in,uint32_t n,void *out,uint32_t cap
     unsigned attempts=0;
     const struct w32r_request *request=in;
     /* fx-xf5: W32R_HIVE goes to the registry broker as the key calls do. */
-    if(request->op<=W32R_FLUSH || request->op==W32R_COMPAT || request->op==W32R_HIVE){e=registry_handle_exchange(in,n,out,cap,used);goto done;}
+    /* fx-ndis round 13: the co-installer capture's JOIN/PHASE as well. */
+    if(request->op<=W32R_FLUSH || request->op==W32R_COMPAT || request->op==W32R_HIVE || request->op==W32R_DRIVER_CAPTURE)
+        {e=registry_handle_exchange(in,n,out,cap,used);goto done;}
     if(pending){
         e=drive(pump,context);if(e)goto done;
         if(pending->hello)connected=1;

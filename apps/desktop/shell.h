@@ -54,7 +54,14 @@ void desk_shell_program_remove(struct desktop *, uint32_t);
 
 /* G30 Resource Meter: shown while a resmeter client has a window; levels as apps/systools rm_state (0 ok, 1 low, 2 critical). */
 struct sh_resources { int visible; unsigned system, user, gdi, level; };
-enum sh_tray_icon { SH_TRAY_VOLUME, SH_TRAY_NETWORK, SH_TRAY_NOTIFICATION, SH_TRAY_MEDIA, SH_TRAY_POWER, SH_TRAY_LANGUAGE, SH_TRAY_RESOURCES, SH_TRAY_ACCESS /* G25 */ };
+/* fx-cardbus: what the shell keeps of call 107's record. card: a card is in
+ * the socket and was not stopped (the tray icon, a Stop item); configured:
+ * a driver enabled one of its functions (Windows 98's insertion beep). */
+#define SH_PCCARD_PERIOD_NS 1000000000ull
+struct sh_pccard_socket { uint32_t number, surprises; uint8_t card, configured; char product[64]; };
+struct sh_pccard { uint32_t valid, generation, count; struct sh_pccard_socket socket[CIUKI_PCCARD_SOCKETS]; };
+enum sh_tray_icon { SH_TRAY_VOLUME, SH_TRAY_NETWORK, SH_TRAY_NOTIFICATION, SH_TRAY_MEDIA, SH_TRAY_POWER, SH_TRAY_LANGUAGE, SH_TRAY_RESOURCES, SH_TRAY_ACCESS /* G25 */, SH_TRAY_PCCARD /* fx-cardbus */,
+                   SH_TRAY_UPDATE /* fx-updatedist: Automatic Updates */ };
 enum sh_notify_action { SH_NOTIFY_DETAILS, SH_NOTIFY_MEDIA, SH_NOTIFY_NETWORK, SH_NOTIFY_VOLUME, SH_NOTIFY_LOWRES,
                        /* fx-notify system sources with their own actions */
                        SH_NOTIFY_UPDATE, SH_NOTIFY_DEVICE, SH_NOTIFY_POWER, SH_NOTIFY_PRINT, SH_NOTIFY_SCANDISK };
@@ -110,7 +117,10 @@ enum sh_menu_kind { SH_MENU_NONE, SH_MENU_START, SH_MENU_PROGRAMS, SH_MENU_DEVEL
                     SH_MENU_DRAG, SH_MENU_TASKBAR, SH_MENU_FIND,
                     SH_MENU_POWER /* G11: tray scheme choice */, SH_MENU_POWER_METER /* G11: tray right click */,
                     SH_MENU_TOOLBARS, SH_MENU_START_ITEM, SH_MENU_TOOLBAR_CONTEXT, SH_MENU_TOOLBAR_ALL, SH_MENU_ARRANGE, SH_MENU_CLASSIC_GAMES /* Programs > Games > Classic Games */, SH_MENU_ENTERTAINMENT, SH_MENU_COMMUNICATIONS /* Accessories > Communications (fx-tapi) */, SH_MENU_NOTIFY /* fx-notify: right click on a notification */, SH_MENU_LINK_ITEM, SH_MENU_WIN32_ITEM, SH_MENU_BUILTIN_ITEM, SH_MENU_GAME_ITEM, SH_MENU_START_BUTTON /* fx-w98audit: right click on Start: Open, Explore, Find */, SH_MENU_TRAY_VOLUME /* fx-w98audit: Open Volume Controls, Adjust Audio Properties */,
-                    SH_MENU_START_FCTX /* deskicons: a Start menu folder's context menu */, SH_MENU_START_SENDTO /* deskicons: Send To of a Start menu item */, SH_MENU_FOLDER_BASE=100 };
+                    SH_MENU_START_FCTX /* deskicons: a Start menu folder's context menu */, SH_MENU_START_SENDTO /* deskicons: Send To of a Start menu item */,
+                    SH_MENU_PCCARD /* fx-cardbus: the PC Card icon's Stop menu (left click) */, SH_MENU_PCCARD_PROPERTIES /* its right click */,
+                    SH_MENU_KINDS_END, SH_MENU_FOLDER_BASE=100 };
+_Static_assert(SH_MENU_KINDS_END <= SH_MENU_FOLDER_BASE, "menu kinds stay below the folder menus");
 /* fx-areafix2: a Start menu folder's menu is SH_MENU_FOLDER_BASE + its snapshot
  * folder (0..SH_FOLDERS-1); an installed-shortcut group menu (shell_g18.h) is
  * SH_LINK_MENU_BASE + link * SH_LINK_MENU_DEPTH + depth. The two ranges must
@@ -150,8 +160,15 @@ enum sh_action { SH_ACT_NONE, SH_ACT_SUBMENU, SH_ACT_LAUNCH, SH_ACT_ABOUT, SH_AC
                  SH_ACT_LINK_DELETE /* fx-w98audit: delete an installed shortcut (arg: v3 link index) */,
                  SH_ACT_START_CLIP /* deskicons: Start item Cut (arg 1) or Copy (arg 0) */, SH_ACT_START_SHORTCUT /* deskicons: Create Shortcut on the desktop (Send To > Desktop) */,
                  SH_ACT_START_SORT /* deskicons: Sort by Name of a Start menu folder */,
-                 SH_ACT_COLLECT_LOGS /* fx-testerlogs: System Tools > Collect logs for CiukiOS */, SH_ACT_ACTIONS_END };
+                 SH_ACT_COLLECT_LOGS /* fx-testerlogs: System Tools > Collect logs for CiukiOS */,
+                 SH_ACT_PCCARD_STOP /* fx-cardbus: Stop the card in socket arg */, SH_ACT_ACTIONS_END };
 _Static_assert(SH_ACT_ACTIONS_END <= 256, "sh_item.action is a byte");
+/* fx-startcollect: what SH_ACT_COLLECT_LOGS starts (fx-testerlogs), and the shortcut the Start menu seed writes
+ * for it beside Hardware Report (start_layout.h sh_layout_collect): stored under the English label, shown
+ * translated by the Start menu (shell.c seeded_label) as the other seeded shortcuts. */
+#define SH_COLLECT_LOGS_LABEL N_("Collect logs for CiukiOS")
+#define SH_COLLECT_LOGS_PROGRAM "hwreport"
+#define SH_COLLECT_LOGS_ARGUMENT "--collect"
 #define SH_ITEM_SEPARATOR 1u
 #define SH_ITEM_DISABLED 2u
 #define SH_ITEM_DEFAULT 4u
@@ -169,12 +186,25 @@ void sh_icon_text(char **slot, const char *text);
 void sh_icons_free(struct desktop *);
 /* fx-19 shell drag session (DoDragDrop): the desktop owns the pointer from
  * the drag threshold until the drop, Esc or a right-drag menu choice. */
-enum { SH_DROP_NONE, SH_DROP_DESKTOP, SH_DROP_ICON, SH_DROP_TRASH, SH_DROP_FILES, SH_DROP_APP, SH_DROP_TASK, SH_DROP_START, SH_DROP_QUICK, SH_DROP_TOOLBAR, SH_DROP_PROGRAM /* G19: folder and program icons */ };
+enum { SH_DROP_NONE, SH_DROP_DESKTOP, SH_DROP_ICON, SH_DROP_TRASH, SH_DROP_FILES, SH_DROP_APP, SH_DROP_TASK, SH_DROP_START, SH_DROP_QUICK, SH_DROP_TOOLBAR, SH_DROP_PROGRAM /* G19: folder and program icons */, SH_DROP_ZIP /* fx-explorerperf round 6: a .zip icon */ };
 #define SH_DRAG_IMAGE_ITEMS 8
 struct sh_dnd {
     int active, menu, loading;        /* loading: manifest worker, pointer stays with the source */
     int saving;                       /* fx-deskicons, desktop source: 1 manifest being written, 2 not written (no window target) */
     int released; int32_t release_x, release_y;   /* fx-deskicons, Files source: the button went up while loading; drop there when loaded */
+    /* fx-explorerperf round 3: the Files source's data object is a promise (a copy out of a compressed folder being
+     * extracted, fm_drag_save_pending): the drag stays loading and the object is read again at retry_ns; expected is
+     * the DRAG_BEGIN item count; promised: such a promise was seen (the drag copies, a release over a Files window
+     * drops there too). */
+    uint64_t retry_ns; unsigned expected; int promised;
+#define DESK_DRAG_RETRY_NS 100000000ull
+    /* fx-explorerperf round 4: a promise that names its items (fm_drag_save_promise) is dragged at once with them
+     * (desk_folder_drag_load / FA_DRAG_LOAD answer DESK_DRAG_PROMISED). Its drop asks the source for the data
+     * (DRAG_END with the effect, at the release); rendering: the drag then waits, loading and released, for the
+     * copies and drops them at the release point (dnd_defer); virtual_items: the items are the promise's names, not
+     * files yet (only they ask for the data). */
+    int rendering, virtual_items;
+#define DESK_DRAG_PROMISED 1
     int source;                       /* Files client index, or -1 for desktop icons */
     uint32_t source_pid, source_window_id, serial;
     unsigned button;                  /* CIUKI_BUTTON_LEFT or CIUKI_BUTTON_RIGHT */
@@ -199,6 +229,7 @@ struct sh_dnd {
     struct desk_box image;            /* drag image bounds as last painted */
 };
 void desk_shell_drag_ready(struct desktop *,int error,char **,char *,struct desk_file_item *,unsigned);
+uint64_t desk_shell_drag_retry_deadline(const struct desktop *);   /* fx-explorerperf round 3: 0, or when a promised drag is read again */
 #define SH_NOTICE_QUEUE 16u
 struct sh_service_notice {
     char title[48], text[320], details[640];
@@ -255,6 +286,11 @@ struct desk_shell {
     int icon_scroll; uint64_t band_scroll_ns;
     uint8_t *band_original; int band_capacity;
     struct sh_dnd dnd;
+    /* fx-explorerperf round 4: a drop made on a promise (a drag out of a compressed folder) whose source is extracting
+     * the copies it asked for (dnd_defer). The desktop stays usable meanwhile: the data object is read again at `at`
+     * (a short loading phase of dnd each time) and the drop is made at x, y when the copies are there; the source
+     * ending, or withdrawing the object (its copy cancelled), ends it. */
+    struct sh_dnd_render { int pending, source; uint32_t source_pid, source_window_id; unsigned expected, button, effect; int32_t x, y; uint64_t at; } dnd_render;
     int grid_w, grid_h; unsigned grid_res_w, grid_res_h;   /* fx-deskicons: the icon cell and screen of the last layout */
     uint64_t click_ns; int click_icon;
     /* fx-deskbasics: Windows 98 "slow double click": a second single click on
@@ -294,6 +330,9 @@ struct desk_shell {
     int power_events_valid, power_can_standby, power_can_hibernate;
     int power_meter_hidden;   /* !show_meter; zero (shown) in a zeroed desktop */
     uint32_t power_monitor_seconds, power_disk_sent;
+    /* fx-ndis round 11: the last POLICY version 2 record sent (power_disk_sent
+     * UNKNOWN forces the next poll to send again). */
+    struct ciuki_power_policy2 power_policy_sent;
     uint64_t power_sleep_notice_ns;
     /* fx-powerdisp (docs/design/power-display.md): the battery flyout, the
      * call-73 backlight record and its policy state, the slider (pick: the
@@ -309,9 +348,22 @@ struct desk_shell {
     /* Letters whose CD-ROM drive reported MEDIA_CD_STATE fault before its
      * media removal; these are drive failures, not user ejects. */
     uint32_t media_fault;
-    char media_labels[26][33];
+    char media_labels[26][CIUKI_MEDIA_LABEL_TEXT]; /* fx-ntfsbeta round 2: whole labels (were cut at 32 bytes) */
     struct desk_autoplay autoplay;
     int media_open, want_remove;
+    /* fx-cardbus round 2 (docs/design/pccard-cardbus.md 8): the PC Card
+     * sockets as call 107 last reported them (pccard.c polls, shell_pccard.inc
+     * shows the tray icon, its Stop menu, the beeps and the warning), the
+     * per-user options of desktop.cfg (zero: Windows 98's defaults) and the
+     * Stop request served by pccard.c (socket + 1). */
+    struct sh_pccard pccard;
+    int pccard_hidden, pccard_quiet, pccard_no_warning;
+    int want_pccard_stop;
+    uint64_t pccard_click_ns;
+    /* fx-updatedist: the Automatic Updates icon (Windows Me's tray globe):
+     * 0 hidden, 1 updates are available, 2 updates are ready to install;
+     * the agent's notification shows it, a click opens CiukiOS Update. */
+    int update_tray;
     unsigned media_scroll;
     uint32_t remove_generation;
     uint64_t network_poll_ns;
@@ -407,6 +459,12 @@ struct desk_shell {
     uint32_t *background; int background_valid, background_selected, background_outline;
     uint64_t background_rebuilds;
     uint32_t background_serial; /* f2-92: changes with every write to background */
+    /* fx-deskselect: the boxes are all that icon repaints in place changed
+     * since serial background_dirty_base (a selection or focus change): the
+     * off-screen copy (compositor.c desk_accel_cache_step) uploads those
+     * boxes again instead of the whole screen. A whole rebuild empties it. */
+    uint32_t background_dirty_base; unsigned background_dirty_count;
+    struct desk_box background_dirty[DESK_DIRTY_BOXES];
     struct desk_image image;        /* decoded file, owned by desktop.c */
     int image_failed;
     int wallpaper_pending;        /* owned frame is prepared by the wallpaper worker */
@@ -585,6 +643,12 @@ void desk_shell_power_flyout_parts(const struct desktop *, struct desk_box parts
 struct desk_box desk_shell_osd_box(const struct desktop *);
 /* G11: desktop.cfg was (re)loaded into sh.cfg: parse its power_* lines. */
 void desk_shell_power_config(struct desktop *);
+/* fx-cardbus round 2. config: the per-user pccard_* lines of desktop.cfg
+ * (pccard_prefs.h); update: a call 107 QUERY record (NULL: the call failed);
+ * stopped: the result of the Stop the shell asked for in want_pccard_stop. */
+void desk_shell_pccard_config(struct desktop *);
+void desk_shell_pccard_update(struct desktop *, const struct ciuki_pccard_info *);
+void desk_shell_pccard_stopped(struct desktop *, unsigned socket, int result);
 void desk_shell_power_scheme(struct desktop *, int scheme);   /* tray menu: make active and save */
 /* G30: the Resource Meter tray icon (hidden when !visible); damages only what changed. */
 void desk_shell_resources_update(struct desktop *, const struct sh_resources *);
@@ -596,6 +660,7 @@ void desk_run_browse_ready(struct desktop *, const char *, const struct du_file_
 /* fx-bigfolders: the worker's listing of any size; the Run dialog takes the entries and their names (both then NULL). */
 void desk_run_browse_ready_items(struct desktop *, const char *, struct du_file_item **entries, unsigned count, struct du_name_chunk **names, int);
 void desk_run_result(struct desktop *, const char *command, int error);
+void desk_run_result_text(struct desktop *, const char *command, const char *text);
 void desk_run_remember(struct desktop *, const char *command);
 int desk_internal_open(struct desktop *, int kind);
 int desk_internal_notice(struct desktop *, int kind);
@@ -632,7 +697,7 @@ void desk_shell_notify_system(struct desktop *, int kind, int urgency, const cha
                               const char *action_key, const char *action_label);
 int desk_shell_notify_native(struct desktop *, int client, const struct desk_packet *);
 /* fx-notify: DESK_NOTIFY from the desktop-started print spooler's channel. */
-void desk_shell_notify_service(struct desktop *, const struct desk_packet *);
+void desk_shell_notify_service(struct desktop *, int kind, const struct desk_packet *);   /* SH_NOTIFY_PRINT or SH_NOTIFY_UPDATE */
 /* fx-notify: devices at the session start (driver missing, Device Manager). */
 void desk_shell_notify_devices(struct desktop *, const struct ciuki_device_record *, unsigned count);
 void desk_shell_notify_settings(struct desktop *);

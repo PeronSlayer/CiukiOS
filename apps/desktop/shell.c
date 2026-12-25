@@ -7,7 +7,9 @@
  * theme (Platinum, Ciuki Blue). No file or kernel access here
  * (shell.h). Integer-only. */
 #include "../../sdk/sysroot-overlay/include/ciuki/sizefmt.h"
+#include "../../sdk/libreg/extfold.h"   /* fx-f9update round 5: extensions by the registry's folding */
 #include "desktop.h"
+#include "launch_path.h"
 #include <ciuki/mouse_motion.h>
 #include "numeric_alt.h"
 #include "utf8_match.h"
@@ -117,6 +119,9 @@ static void tooltip_hide(struct desktop *d);
 static void power_flyout_damage(struct desktop *d);   /* fx-powerdisp, shell_power.inc */
 static struct desk_box power_flyout(const struct desktop *d);
 static void power_flyout_close(struct desktop *d);
+struct sh_menu;
+static void pccard_menu(struct desktop *d, struct sh_menu *m);   /* fx-cardbus, shell_pccard.inc */
+static void pccard_tooltip(const struct desktop *d, char *text, size_t size);
 static void logon_paint(struct desktop *,struct desk_box);
 static struct desk_box logon_caret(struct desktop *);
 static struct desk_box address_caret(struct desktop *);
@@ -147,6 +152,10 @@ static void desktop_line_up(struct desktop *);
 /* fx-19 selection and drag session (defined after the icon painter). */
 static int drop_lit(const struct desktop *d, int k);
 static void dnd_commit(struct desktop *d, unsigned effect);
+static void dnd_finish(struct desktop *d, unsigned performed);   /* fx-explorerperf round 3 */
+static void dnd_defer(struct desktop *d, unsigned effect);        /* fx-explorerperf round 4 */
+/* fx-explorerperf round 6: a compressed (zipped) folder, by its name as Windows XP's shell registers it (.zip) */
+static int zip_icon_path(const char *path) { const char *dot = strrchr(path, '.'); return dot && !strcasecmp(dot, ".zip"); }
 static void draw_band(struct desktop *d, struct desk_box clip);
 static void draw_drag_image(struct desktop *d, struct desk_box clip);
 static int selection_sync(struct desktop *d);
@@ -436,7 +445,8 @@ static const struct program_info programs[] = {
     {"netsurf", "NetSurf", "internet-web-browser", "programs", NULL, ""},
     {"tasks", N_("Task Manager"), "tango-task-manager", "programs", NULL, NULL},
     {"dosbox", "DOS Box", "tango-dos-prompt", "programs", NULL, ""}, /* l10n-ignore */
-    {"demo", "Ciuki Demo", "tango-input-demo", "programs", NULL, "Developer"},   /* the keyboard/mouse input demo */ /* l10n-ignore */
+    {"gfxdemo", N_("Graphics Demo"), "tango-graphics-demo", "hidden", NULL, NULL},
+    {"demo", "Ciuki Demo", "tango-input-demo", "hidden", NULL, NULL},   /* the keyboard/mouse input demo */ /* l10n-ignore */
     {"lua", "Lua", "weather-clear-night", "programs", NULL, "Developer"}, /* l10n-ignore */
     {"printers", N_("Printers"), "printer", "programs", NULL, NULL},
     {"control", N_("Control Panel"), "preferences-desktop", "programs", NULL, NULL},
@@ -448,7 +458,6 @@ static const struct program_info programs[] = {
     {"mail", N_("Mail and News"), "internet-mail", "programs", NULL, ""},   /* fx-bc-net7 NW-9: Outlook Express's place beside the browser */
     {"cdplayer", N_("CD Player"), "tango-cd-player", "accessories", "C:\\WINDOWS\\CDPLAYER.EXE", "Accessories/Entertainment"},
     {"calc", N_("Calculator"), "accessories-calculator", "accessories", NULL, "Accessories"},
-    {"gfxdemo", N_("Graphics Demo"), "tango-graphics-demo", "accessories", NULL, "Developer"},
     {"charmap", N_("Character Map"), "accessories-character-map", "accessories", NULL, "Accessories/System Tools"}, /* l10n-ignore: folder path */
     {"wordpad", "WordPad", "tango-wordpad", "accessories", NULL, "Accessories"},
     {"briefcase", N_("Briefcase"), "tango-briefcase", "accessories", NULL, "Accessories"},
@@ -475,15 +484,15 @@ static const struct program_info programs[] = {
     {"sysinfo", N_("System Information"), "tango-system-information", "system-tools", NULL, "Accessories/System Tools"}, /* l10n-ignore: folder path */
     {"sysmon", N_("System Monitor"), "tango-system-monitor", "system-tools", NULL, "Accessories/System Tools"}, /* l10n-ignore: folder path */
     /* fx-bc-ux1: Welcome (BT-14, System Tools as Windows 98's "Welcome To
-     * Windows") and the update centre (SY-14, Start and Settings only). */
+     * Windows") and the update centre (SY-14, Start and Settings; fx-updatedist:
+     * also System Tools, where Windows Me lists Windows Update). */
     {"welcome", N_("Welcome to CiukiOS"), "start-here", "system-tools", NULL, "Accessories/System Tools"}, /* l10n-ignore: folder path */
-    {"update", N_("CiukiOS Update"), "system-software-update", "hidden", NULL, NULL},
+    {"update", N_("CiukiOS Update"), "system-software-update", "system-tools", NULL, "Accessories/System Tools"}, /* l10n-ignore: folder path */
     {"regedit", N_("Registry Editor"), "tango-registry-editor", "accessories", NULL, "Accessories/System Tools"}, /* l10n-ignore: folder path */
     {"viewer", N_("Image Viewer"), "tango-image-viewer", "accessories", NULL, "Accessories"},
-    {"hello", "Hello", "face-wink", "developer", NULL, "Developer"}, /* l10n-ignore */
     {"ciukide", "CiukIDE", "applications-development", "developer", NULL, "Developer"},
     {"tcc", "Tiny C Compiler", "tango-c-compiler", "developer", NULL, "Developer"}, /* l10n-ignore */
-    {"libc_smoke", "libc smoke test", "tango-library-test", "developer", NULL, "Developer"}, /* l10n-ignore */
+    {"libc_smoke", "libc smoke test", "tango-library-test", "hidden", NULL, NULL}, /* l10n-ignore */
     /* fx-iconaudit: Sound Recorder (Accessories > Entertainment) and Network
      * Neighborhood and Sharing (the desktop icon; no Start shortcut) had no row
      * and fell into Developer. */
@@ -531,8 +540,8 @@ static const char *desk_disk_tool_icon(unsigned k)
 const char *desk_program_start_group(const char *name)
 { const struct program_info *p = program_find(name); return p ? p->group : "Developer"; } /* l10n-ignore: folder path */
 /* fx-areafix1 (LIFE): a bundled /Programs program the Start menu lists that
- * opens no desktop window of its own (Lua, Hello, Tiny C Compiler, libc smoke
- * test). Windows 98 starts a console program in a console window (an MS-DOS
+ * opens no desktop window of its own (Lua and Tiny C Compiler). Windows 98
+ * starts a console program in a console window (an MS-DOS
  * program's window closes at its end only with "Close on exit", Resource Kit
  * ch. 25, wrkc25_3.htm); CiukiOS starts it in the Terminal (task_launch).
  * Hidden system helpers (the self-test driver, Setup's helpers), the bundled
@@ -562,8 +571,7 @@ static int builtin_snapshot(const struct desktop *d,const char *program,const ch
 }
 static int properties_link_path(const char *path)
 {
-    size_t n=strlen(path);
-    return (n>=4 && !strcasecmp(path+n-4,".lnk")) || (n>=6 && !strcasecmp(path+n-6,".ciuki"));
+    return ciuki_reg_suffix(path,".lnk") || ciuki_reg_suffix(path,".ciuki");
 }
 static int program_index(const struct desktop *d, const char *name)
 {
@@ -747,8 +755,8 @@ static void link_delete(struct desktop *d, int link, unsigned flags)
  * the rename) and draws this display form. */
 int desk_shortcut_hides_extension(const char *name)
 {
-    size_t n=name ? strlen(name) : 0;
-    return n>4 && !strcasecmp(name+n-4,".lnk");
+    const char *lnk=name ? ciuki_reg_suffix(name,".lnk") : NULL;
+    return lnk && lnk>name;
 }
 static const char *icon_shown(const struct sh_icon *ic, char *buffer, size_t size)
 {
@@ -807,6 +815,7 @@ static const char *custom_basename(const char *path)
 static int custom_folder_merged(const struct sh_folder_snapshot *s,int folder,unsigned depth)
 {
     if (folder==SH_ROOT_USER_PROGRAMS) return SH_ROOT_PROGRAMS;
+    if (folder==SH_ROOT_USER_START) return SH_ROOT_START;   /* fx-startmenu: the Start menu's top, both roots */
     if (folder<SH_ROOTS || depth>=SH_FOLDERS) return folder;
     for (unsigned k=0;k<s->count;k++) if (s->entries[k].folder==folder) {
         const struct sh_folder_item *e=&s->entries[k];
@@ -821,7 +830,7 @@ static int custom_folder_merged(const struct sh_folder_snapshot *s,int folder,un
 static int custom_folder_personal(const struct sh_folder_snapshot *s,int folder)
 {
     for (unsigned depth=0;depth<SH_FOLDERS;depth++) {
-        if (folder<SH_ROOTS) return folder==SH_ROOT_USER_PROGRAMS;
+        if (folder<SH_ROOTS) return folder==SH_ROOT_USER_PROGRAMS || folder==SH_ROOT_USER_START;
         unsigned k=0;while(k<s->count && s->entries[k].folder!=folder)k++;
         if(k==s->count)return 0;
         folder=s->entries[k].parent;
@@ -844,6 +853,7 @@ static const char *seeded_label(const char *label)
         if (programs[k].group && !strcmp(label,programs[k].label)) return _(programs[k].label);
     for (unsigned k=0;k<FM_DISK_TOOL_COUNT;k++)
         if (!strcmp(label,fm_disk_tools[k].label)) return D_("files",fm_disk_tools[k].label);
+    if (!strcmp(label,SH_COLLECT_LOGS_LABEL)) return _(SH_COLLECT_LOGS_LABEL);   /* fx-startcollect */
     return label;
 }
 static void custom_folder_items(struct desktop *d,struct sh_menu *m,int folder)
@@ -855,10 +865,12 @@ static void custom_folder_items(struct desktop *d,struct sh_menu *m,int folder)
      * ("custom scrolling menus", Resource Kit wrkapph_5); the Open Folder entry
      * remains only for a folder beyond the menu's capacity (SH_MENU_FOLDER_ITEMS). */
     unsigned shown=0;int extra=0;unsigned limit=m->kind==SH_MENU_START ? SH_ITEMS-11 : SH_MENU_FOLDER_ITEMS;
-    unsigned order[SH_ENTRIES],count=0;
+    /* fx-startmenu: at most SH_MENU_FOLDER_ITEMS rows per physical folder, two
+     * folders per merged menu (the 4 KiB frame of the target build). */
+    unsigned order[SH_MENU_MERGED_ITEMS],count=0;
     /* Keep common ordering, merge personal entries by case-insensitive name.
      * A personal shortcut replaces a common shortcut at the same position. */
-    for (unsigned pass=0;pass<2;pass++) for (unsigned k=0;k<s->count && count<SH_ENTRIES;k++) {
+    for (unsigned pass=0;pass<2;pass++) for (unsigned k=0;k<s->count;k++) {
         const struct sh_folder_item *e=&s->entries[k];
         int personal=custom_folder_personal(s,e->parent);
         if (personal!=(int)pass || custom_folder_merged(s,e->parent,0)!=folder) continue;
@@ -868,6 +880,7 @@ static void custom_folder_items(struct desktop *d,struct sh_menu *m,int folder)
             if (e->folder<0 || s->entries[order[at]].folder<0) order[at]=k;
             continue;
         }
+        if (count==SH_MENU_MERGED_ITEMS) { extra=1; continue; }
         if (personal) for (unsigned j=0;j<count;j++) {   /* fx-iconaudit: groups first, as the scan */
             const struct sh_folder_item *o=&s->entries[order[j]];
             if ((o->folder<0 && e->folder>=0) || ((o->folder>=0)==(e->folder>=0) && strcasecmp(o->label,e->label)>0)) {at=j;break;}
@@ -898,7 +911,14 @@ static void custom_folder_items(struct desktop *d,struct sh_menu *m,int folder)
          * name the program's), resolved by the Start menu worker. */
         if (e->folder<0 && e->own_icon && m->count && m->items[m->count-1].arg==(int16_t)k) m->items[m->count-1].file_icon=e->path;
     }
-    if (extra || s->truncated) item(m,_("More... Open Folder"),"folder",SH_ACT_FOLDER_EXPLORE,folder,0);
+    /* fx-startmenu: Windows 98 has no such row: its menus enumerate the
+     * folder when they open and scroll without a limit. This is CiukiOS's
+     * capacity fallback (the snapshot's bounds, customize.h), shown only in
+     * the menu whose own folder, or its merged peer, was cut; the trial's
+     * "More... Open Folder" in every menu came from the snapshot-wide flag. */
+    for (unsigned k=0;!extra && k<s->folders_count && k<SH_FOLDERS;k++)
+        if (s->cut[k] && custom_folder_merged(s,(int)k,0)==folder) extra=1;
+    if (extra) item(m,_("More... Open Folder"),"folder",SH_ACT_FOLDER_EXPLORE,folder,0);
 }
 static int custom_index(const struct desktop *d,const struct sh_item *it)
 {
@@ -1183,7 +1203,8 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
             if (!strcmp(label,_("My Documents"))) item_text(m,C_("menu:documents","&My Documents"),"user-home",SH_ACT_ICON_OPEN,1,0);
             else item(m,label,"user-home",SH_ACT_ICON_OPEN,1,0);
         }
-        item_text(m, C_("menu:documents","&Clear Recent Documents"), NULL, SH_ACT_CLEAR_RECENT, 0, d->sh.cfg.recent_count ? 0 : SH_ITEM_DISABLED);
+        /* upd13c: every Start menu entry has its icon (the self-test's menu census found this one without). */
+        item_text(m, C_("menu:documents","&Clear Recent Documents"), "edit-clear", SH_ACT_CLEAR_RECENT, 0, d->sh.cfg.recent_count ? 0 : SH_ITEM_DISABLED);
         break;
     case SH_MENU_SETTINGS: {
         unsigned off = program_index(d, "control") < 0 ? SH_ITEM_DISABLED : 0;
@@ -1339,7 +1360,7 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         item_text(m, C_("menu:window","&Restore"), NULL, SH_ACT_TASK_RESTORE, owner, !blocked && c && (minimized || c->zoomed) ? SH_ITEM_DEFAULT : SH_ITEM_DISABLED);
         item_text(m, C_("menu:window","&Move"), NULL, SH_ACT_TASK_MOVE, owner, blocked || minimized || (c && c->zoomed) ? SH_ITEM_DISABLED : 0);
         item_text(m, C_("menu:window","&Size"), NULL, SH_ACT_TASK_SIZE, owner, blocked || minimized || !c || !c->resizable || c->zoomed ? SH_ITEM_DISABLED : 0);
-        item_text(m, C_("menu:window","Mi&nimize"), NULL, SH_ACT_TASK_MINIMIZE, owner, blocked || minimized || (c && (c->owner_id || desk_dialog_window(c))) ? SH_ITEM_DISABLED : 0);
+        item_text(m, C_("menu:window","Mi&nimize"), NULL, SH_ACT_TASK_MINIMIZE, owner, blocked || minimized || (c && (c->owner_id || desk_dialog_window(c) || !desk_can_minimize(c))) ? SH_ITEM_DISABLED : 0);
         item_text(m, C_("menu:window","Ma&ximize"), NULL, SH_ACT_TASK_MAXIMIZE, owner, blocked || !c || !desk_can_zoom(c) || c->zoomed ? SH_ITEM_DISABLED : 0);
         if (owner>=0 && owner<DESK_CLIENTS && d->clients[owner].dosbox)
             item_text(m,C_("menu:window","&Full screen\tAlt+Enter"),NULL,SH_ACT_DOS_FULLSCREEN,owner,0);
@@ -1403,6 +1424,10 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         item(m,_("Notification Settings"),"preferences-system",SH_ACT_NOTIFY,1,program_index(d,"control")<0 ? SH_ITEM_DISABLED : 0);
         break;
     }
+    case SH_MENU_PCCARD: pccard_menu(d,m); break;   /* fx-cardbus: "Stop <card>" per card */
+    case SH_MENU_PCCARD_PROPERTIES:
+        item(m,_("Adjust PC Card Properties"),"preferences-system",SH_ACT_CONTROL,CP_PCCARD+1,program_index(d,"control")<0 ? SH_ITEM_DISABLED : 0);
+        break;
     case SH_MENU_POWER_METER: {
         unsigned off=program_index(d,"control")<0 ? SH_ITEM_DISABLED : 0;
         item(m,_("Open Power Meter"),"battery",SH_ACT_POWER_METER,0,off|SH_ITEM_DEFAULT);
@@ -1940,7 +1965,7 @@ static void start_shortcut_request(struct desktop *d)
         if (arg>=0 && (unsigned)arg<d->v3_link_count && d->v3_links[arg].source[0]=='/') {
             const char *base=strrchr(d->v3_links[arg].source,'/'); base=base ? base+1 : d->v3_links[arg].source;
             snprintf(linkname,sizeof(linkname),"%.58s",base);
-            size_t n=strlen(linkname); if (n>4 && !strcasecmp(linkname+n-4,".lnk")) linkname[n-4]=0;
+            char *lnk=(char *)ciuki_reg_suffix(linkname,".lnk"); if (lnk && lnk>linkname) *lnk=0;
             target=d->v3_links[arg].source; snprintf(label,sizeof(label),"%s",linkname);
         }
         break;
@@ -2037,6 +2062,7 @@ static void act(struct desktop *d, const struct sh_item *it)
         break;
     case SH_ACT_CONTROL:
         if (it->arg <= 0) launch_named(d, "control", NULL);
+        else if (it->arg-1==CP_UPDATE && program_index(d,"update")>=0) launch_named(d,"update",NULL);   /* fx-updatedist: its own window */
         else for (unsigned k=0;k<CP_APPLETS;k++) if (cp_applets[k].page==it->arg-1) {
             snprintf(argument,sizeof(argument),"--panel=%s",cp_applets[k].name); launch_named(d,"control",argument); break;
         }
@@ -2065,6 +2091,7 @@ static void act(struct desktop *d, const struct sh_item *it)
     case SH_ACT_TASKMAN: launch_named(d, "tasks", NULL); break;
     case SH_ACT_POWER_SCHEME: desk_shell_power_scheme(d, it->arg); break;
     case SH_ACT_POWER_METER: launch_named(d, "control", "--panel=power-meter"); break;
+    case SH_ACT_PCCARD_STOP: d->sh.pccard_click_ns=0; if (it->arg>=0) d->sh.want_pccard_stop=it->arg+1; break;   /* fx-cardbus: served by pccard.c off the UI thread */
     case SH_ACT_NOTIFY: nv_menu_action(d, it->arg); break;   /* fx-notify */
     case SH_ACT_GAME: launch_game(d, it->arg); break;
     case SH_ACT_KEYS:
@@ -2547,7 +2574,11 @@ void desk_shell_media_labels(struct desktop *d,const struct ciuki_media_volume v
     struct desk_box previous=d->sh.tooltip==4 ? tooltip_box(d) : (struct desk_box){0};
     int changed=0;
     for (unsigned i=3;i<26;i++) {
-        char label[33]; snprintf(label,sizeof(label),"%.32s",volumes[i].label);
+        /* fx-ntfsbeta round 2: the whole label (long_label; an NTFS label
+         * has up to 32 characters, 96 UTF-8 bytes). */
+        char label[CIUKI_MEDIA_LABEL_TEXT];
+        snprintf(label,sizeof(label),"%.*s",(int)sizeof(volumes[i].long_label)-1,
+                 volumes[i].long_label[0] ? volumes[i].long_label : volumes[i].label);
         if (strcmp(label,d->sh.media_labels[i])) { strcpy(d->sh.media_labels[i],label); changed=1; }
     }
     if (changed && d->sh.tooltip==4) { damage(d,previous); damage(d,tooltip_box(d)); }
@@ -2637,6 +2668,10 @@ static void tooltip_text(const struct desktop *d, char *text, size_t size)
         return;
     }
     if (d->sh.tooltip==8) { snprintf(text,size,"%s",_("Click here to begin.")); return; }
+    if (d->sh.tooltip==11) { pccard_tooltip(d,text,size); return; }   /* fx-cardbus */
+    if (d->sh.tooltip==12) {   /* fx-updatedist: the Automatic Updates icon */
+        snprintf(text,size,"%s",d->sh.update_tray==2 ? _("Updates are ready to install") : _("Updates are available")); return;
+    }
     if (d->sh.tooltip==9) {   /* fx-w98audit: the language indicator names the input language (Windows 98 internat) */
         snprintf(text,size,"%s",_(ciuki_keymap_info((unsigned)d->sh.cfg.keyboard)->name)); return;
     }
@@ -2698,7 +2733,9 @@ static struct desk_box tooltip_box(const struct desktop *d)
         d->sh.tooltip==6 ? desk_shell_tray_icon_box(d, SH_TRAY_POWER) :
         d->sh.tooltip==7 ? desk_shell_tray_icon_box(d, SH_TRAY_RESOURCES) :
         d->sh.tooltip==9 ? desk_shell_tray_icon_box(d, SH_TRAY_LANGUAGE) :
-        d->sh.tooltip==10 ? desk_shell_tray_icon_box(d, SH_TRAY_ACCESS) : clock_box(d);
+        d->sh.tooltip==10 ? desk_shell_tray_icon_box(d, SH_TRAY_ACCESS) :
+        d->sh.tooltip==11 ? desk_shell_tray_icon_box(d, SH_TRAY_PCCARD) :
+        d->sh.tooltip==12 ? desk_shell_tray_icon_box(d, SH_TRAY_UPDATE) : clock_box(d);
     struct desk_box result=tray_popup(d,anchor,w,h);
     if (d->sh.tooltip==8) {
         /* fx-startbar: "Click here to begin." hangs under the Start tab, left
@@ -2809,7 +2846,7 @@ static void draw_taskbar(struct desktop *d, struct desk_box clip)
         struct du_canvas bc = canvas(d, part);
         struct du_rect r = {button.x + 1, button.y, button.w - 2, button.h};
         /* fx-owned-dialogs: a task whose dialog is active shows its button pressed. */
-        int active = (desk_task_active(d, i) && !d->clients[i].minimized) != !!(d->clients[i].flash || d->clients[i].tray_flash);
+        int active = (desk_task_active(d, i) && !d->clients[i].minimized) != !!(d->clients[i].flash || d->clients[i].tray_flash || d->clients[i].flash_tray);
         int hot=d->sh.hover_target==16+i;
         struct desk_paint p=painter(&bc);
         desk_paint_task(&p,r.x,r.y,r.w,r.h,
@@ -2963,6 +3000,7 @@ int desk_shell_power_update(struct desktop *d, const struct ciuki_power_status *
 #include "shell_notify.h"
 #include "shell_tray.h"
 #include "shell_power.inc"   /* fx-powerdisp */
+#include "shell_pccard.inc"  /* fx-cardbus round 2 */
 
 static void power_alarm(struct desktop *d, int kind)
 {
@@ -3391,7 +3429,15 @@ static void draw_tray(struct desktop *d, struct du_canvas *canvas)
         struct desk_box mi=media_icon_box(d);
         du_icon_blit(&c,mi.x,mi.y,desk_shell_icon("drive-removable-media",SH_TRAY_ICON_SIZE),SH_TRAY_ICON_SIZE,DU_ICON_NORMAL);
     }
+    if (desk_shell_pccard_shown(d)) {   /* fx-cardbus: Tango has no PC Card icon; the flash card stands for it (icon_map.c device:pccard) */
+        struct desk_box pi=desk_shell_tray_icon_box(d, SH_TRAY_PCCARD);
+        du_icon_blit(&c,pi.x,pi.y,desk_shell_icon("media-flash",SH_TRAY_ICON_SIZE),SH_TRAY_ICON_SIZE,DU_ICON_NORMAL);
+    }
     if (desk_access_indicator_draw && desk_shell_tray_icon_box(d, SH_TRAY_ACCESS).w) desk_access_indicator_draw(d, &c, desk_shell_tray_icon_box(d, SH_TRAY_ACCESS));
+    if (d->sh.update_tray) {   /* fx-updatedist: Tango software-update-available (icon_map.c status:update-available) */
+        struct desk_box ui=desk_shell_tray_icon_box(d, SH_TRAY_UPDATE);
+        du_icon_blit(&c,ui.x,ui.y,desk_shell_icon("software-update-available",SH_TRAY_ICON_SIZE),SH_TRAY_ICON_SIZE,DU_ICON_NORMAL);
+    }
     struct desk_box notification = notification_icon_box(d);
     du_icon_blit(&c,notification.x,notification.y,desk_shell_icon("dialog-information",SH_TRAY_ICON_SIZE),SH_TRAY_ICON_SIZE,
                  d->sh.notify.visible_count || d->sh.notify.unread || d->sh.notify_history_open ? DU_ICON_NORMAL : DU_ICON_GHOST);
@@ -3787,7 +3833,7 @@ static int icons_snap(struct desktop *d, int marked_only, int dx, int dy)
         damage(d,desk_shell_icon_extent(d,k));
     }
     if (next && saved && !cfg_icon_grid_set_at(next,d->width,d->height,cw,ch)) saved=0;
-    if (next && saved) { d->sh.cfg=*next; d->sh.want_save=1; }
+    if (next && saved && strcmp(next->extra,d->sh.cfg.extra)) { d->sh.cfg=*next; d->sh.want_save=1; }   /* fx-duke3dperf round 3 */
     free(next); grid_free(grid); free(placed);
     d->sh.background_valid=0;
     return saved;
@@ -3945,7 +3991,10 @@ static int icons_layout(struct desktop *d)
     if (d->sh.icon_scroll>limit) d->sh.icon_scroll=limit;
     for (int k=0;k<d->sh.icon_count;k++) d->sh.icons[k].box.x-=d->sh.icon_scroll;
     free(order);
-    if (positions && saved) { d->sh.cfg=*positions; d->sh.want_save=1; }
+    /* fx-duke3dperf round 3: desktop.cfg is saved only when a position or the grid actually changed; an
+     * unchanged auto-arranged layout (each shortcut refresh) no longer rewrites it (two fsyncs, 0.4-0.85 s on
+     * the T23 during play, boot 93). */
+    if (positions && saved && strcmp(positions->extra,d->sh.cfg.extra)) { d->sh.cfg=*positions; d->sh.want_save=1; }
     free(positions);
     if (!saved) snprintf(d->notice,sizeof(d->notice),"No space remains for icon positions in desktop.cfg");
     return saved;
@@ -4030,8 +4079,9 @@ static void icons_build(struct desktop *d)
         const struct fm_entry *e=&d->sh.folder->model.entries[i];
         char path[FM_PATH]; if (fm_entry_path(&d->sh.folder->model,i,path)) return;   /* sec-user-05: physical in a merged view */
         const struct desk_catalog_entry *cat=desk_catalog_file(path);
+        const char *lnk=ciuki_reg_suffix(e->name,".lnk");   /* fx-regcase (review r5 finding 1): the shared helper */
         icon_add(d,e->name,e->meta.type==FM_DIR ? "files" : cat ? cat->name : "ciuknote",path,
-            e->meta.type==FM_DIR ? "folder" : strlen(e->name)>4 && fm_same_path(e->name+strlen(e->name)-4,".lnk") ? "emblem-symbolic-link" : e->meta.exec ? du_icon_file(e->name,0,1) : desk_document_icon(e->name,cat), SH_ACT_LAUNCH,0);
+            e->meta.type==FM_DIR ? "folder" : lnk && lnk>e->name ? "emblem-symbolic-link" : e->meta.exec ? du_icon_file(e->name,0,1) : desk_document_icon(e->name,cat), SH_ACT_LAUNCH,0);
         if (d->sh.icon_count!=(int)i+4) return;
         d->sh.icons[i+3].selected=(uint8_t)!!e->selected;
     }
@@ -4094,8 +4144,7 @@ static int shortcut_resolve(struct desktop *d, struct desk_launch_record *record
         if (!desk_launch_valid(record)) return -EINVAL;
         if (desk_target_url(record->target)) return 0;
         char path[FM_PATH]; int r=fm_posix_path(path,record->target); if (r) return r;
-        const char *ext=strrchr(path,'.');
-        if (!ext || strcasecmp(ext,".lnk")) return 0;
+        if (!ciuki_reg_suffix(path,".lnk")) return 0;
         struct desk_launch_record *next=malloc(sizeof(*next));if(!next)return -ENOMEM;
         r=desk_folder_link_read(d,path,next);
         if(!r && !desk_link_inherit(record,next))r=-E2BIG;
@@ -4114,8 +4163,7 @@ int desk_shell_open_record(struct desktop *d, const struct desk_launch_record *r
     if (desk_target_url(record->target)) return d->open_path ? d->open_path(d,record->target) : desk_task_launch(d,"netsurf",record->target);
     char path[FM_PATH];
     int r=fm_posix_path(path,record->target); if (r) return r;
-    const char *ext=strrchr(path,'.');
-    if (ext && !strcasecmp(ext,".lnk")) {
+    if (ciuki_reg_suffix(path,".lnk")) {
         /* Re-reading a nested link and searching for its moved target belong
          * to the same cancellable worker as the outer launch. */
         if(d->v3_launch)return d->v3_launch(d,record);
@@ -4431,8 +4479,7 @@ static void draw_icons(struct desktop *d, struct desk_box clip)
             du_icon_blit(&c, ix, iy, desk_shell_icon(target ? target : ic->icon, icon_size), icon_size, selected ? DU_ICON_SELECTED : DU_ICON_NORMAL);
             if (target) du_icon_blit(&c,ix+icon_size-16,iy+icon_size-16,desk_shell_icon("emblem-symbolic-link",16),16,DU_ICON_NORMAL);
         }
-        const char *extension=strrchr(ic->argument,'.');
-        if (strcmp(ic->icon,"emblem-symbolic-link") && (ic->action==SH_ACT_WIN32_LINK || (extension && !strcasecmp(extension,".lnk"))))
+        if (strcmp(ic->icon,"emblem-symbolic-link") && (ic->action==SH_ACT_WIN32_LINK || ciuki_reg_suffix(ic->argument,".lnk")))
             du_icon_blit(&c,ix+icon_size-16,iy+icon_size-16,desk_shell_icon("emblem-symbolic-link",16),16,DU_ICON_NORMAL);   /* G19: the link arrow */
         char lines[LABEL_MAX_LINES][32];
         char shown_label[FM_NAME];
@@ -4532,6 +4579,13 @@ int desk_shell_icon_marked(const struct desktop *d, int k)
 }
 static int drop_lit(const struct desktop *d, int k)
 { return d->sh.dnd.active && !d->sh.dnd.menu && d->sh.dnd.drop_index == k && k >= 0; }
+/* fx-deskselect: box b of the background was repainted in place. */
+static void background_written(struct desk_shell *s, struct desk_box b)
+{
+    if (!s->background_dirty_count) s->background_dirty_base=s->background_serial;
+    desk_box_list_add(s->background_dirty,&s->background_dirty_count,b);
+    s->background_serial++;
+}
 /* One icon's look changed: repair the cached wallpaper/icon layer there. */
 static void icon_repaint(struct desktop *d, int k)
 {
@@ -4543,7 +4597,7 @@ static void icon_repaint(struct desktop *d, int k)
         uint32_t *out = d->pixels; d->pixels = s->background;
         for (int y = b.y; y < b.y + b.h; y++)
             memcpy(s->background + (size_t)y * d->width + b.x, s->wall + (size_t)y * d->width + b.x, (size_t)b.w * 4);
-        draw_icons(d, b); s->background_serial++;
+        draw_icons(d, b); background_written(s, b);
         d->pixels = out;
     }
     damage(d, desk_shell_icon_extent(d,k));
@@ -4811,6 +4865,8 @@ static void dnd_free(struct desktop *d)
     free(g->paths); free(g->types); free(g->items); g->items=NULL;
     g->paths = NULL; g->types = NULL; g->count = 0;
     g->loading=0; g->saving=0; g->released=0;
+    g->retry_ns=0; g->promised=0;   /* fx-explorerperf round 3 */
+    g->rendering=0; g->virtual_items=0;   /* round 4 */
 }
 /* Which object is under the pointer and what a drop there would do. */
 static void dnd_evaluate(struct desktop *d)
@@ -4886,6 +4942,14 @@ static void dnd_evaluate(struct desktop *d)
             } else if (g->count && (k == 1 || entry_dir || (ic->action == SH_ACT_LAUNCH && !strcmp(ic->program, "files") && ic->argument[0] == '/'))) {
                 kind = SH_DROP_ICON; target = k; allowed = g->source_allowed;
                 snprintf(destination, sizeof(destination), "%s", ic->argument);
+            } else if (g->count && icon_is_entry(d,k) && d->sh.folder->model.entries[k-3].meta.type==FM_FILE && zip_icon_path(ic->argument)) {
+                /* fx-explorerperf round 6: a compressed (zipped) folder's icon takes dropped items as a folder does
+                 * (Windows XP, KB 306531): a copy, or a move on its volume or with Shift; never a compressed folder's own
+                 * items, the archive itself or a shell object */
+                kind = SH_DROP_ZIP; target = k; snprintf(destination, sizeof(destination), "%s", ic->argument);
+                allowed = g->promised || volume_optical(d, fm_volume(ic->argument)) ? 0 : g->source_allowed & (FM_EFFECT_COPY | FM_EFFECT_MOVE);
+                for (unsigned i = 0; i < g->count && allowed; i++)
+                    if (g->types[i] == 'S' || fm_same_path(g->paths[i], ic->argument) || fm_beneath(ic->argument, g->paths[i])) allowed = 0;
             } else if (g->count && (icon_is_entry(d,k) || ic->action==SH_ACT_WIN32_LINK)) {
                 if (g->resolved_icon==k) {
                     kind=g->resolved_kind; target=k;
@@ -4894,8 +4958,7 @@ static void dnd_evaluate(struct desktop *d)
                 } else {
                 memset(&g->resolved_item,0,sizeof(g->resolved_item));
                 const char *linkpath=ic->action==SH_ACT_WIN32_LINK ? icon_position_name(d,k) : ic->argument;
-                const char *ext=strrchr(linkpath,'.');
-                if (ic->action==SH_ACT_WIN32_LINK || (ext && !strcasecmp(ext,".lnk"))) {
+                if (ic->action==SH_ACT_WIN32_LINK || ciuki_reg_suffix(linkpath,".lnk")) {
                     struct desk_launch_record *record=malloc(sizeof(*record));
                     if (record && !desk_folder_link_read(d,linkpath,record) && !shortcut_resolve(d,record,0) && !desk_target_url(record->target)) {
                         char path[FM_PATH]; struct fm_meta meta;
@@ -4936,9 +4999,18 @@ static void dnd_evaluate(struct desktop *d)
             if (effect && fm_drop_check(g->paths, g->count, destination, effect)) effect = FM_EFFECT_NONE;
         }
         if (kind==SH_DROP_PROGRAM) effect=FM_EFFECT_COPY;
-        if ((kind == SH_DROP_ICON || kind == SH_DROP_TRASH || kind==SH_DROP_PROGRAM) && effect) drop_index = target;
+        if (kind==SH_DROP_ZIP) {   /* fx-explorerperf round 6: as into a folder; a compressed folder takes no shortcut */
+            effect = fm_drop_paths_effect(g->paths, g->types, g->count, destination, g->keys, allowed);
+            if (effect == FM_EFFECT_LINK) effect = FM_EFFECT_NONE;
+        }
+        if ((kind == SH_DROP_ICON || kind == SH_DROP_TRASH || kind==SH_DROP_PROGRAM || kind==SH_DROP_ZIP) && effect) drop_index = target;
     }
     allowed &= g->source_allowed; effect &= allowed;
+    /* fx-explorerperf round 5: a plain drag out of a compressed folder copies (an extraction); Shift moves; the Recycle Bin
+     * takes none of its items (an archive's members are deleted in its own window, permanently) */
+    if (g->promised && kind == SH_DROP_TRASH) effect = FM_EFFECT_NONE, allowed = 0;
+    else if (g->promised && !(kind == SH_DROP_FILES && target == g->source) &&   /* round 6: the source window's own answer stands */
+             effect == FM_EFFECT_MOVE && !(g->keys & FM_KEY_SHIFT) && (allowed & FM_EFFECT_COPY)) effect = FM_EFFECT_COPY;
     if (kind != g->kind || target != g->target) {
         g->folder_hover_ns = d->now_ns;
         g->folder_opened = 0;
@@ -4969,6 +5041,10 @@ static void dnd_start(struct desktop *d,int32_t origin_x,int32_t origin_y)
     g->source_allowed = volume_optical(d, g->source_volume) ? FM_EFFECT_COPY | FM_EFFECT_LINK : FM_EFFECTS;
     for (unsigned i=0;i<g->count;i++) if (g->types[i]=='S') g->source_allowed &= FM_EFFECT_LINK;
     for (unsigned i=0;i<g->count;i++) if (rb_stored_path(g->paths[i])) g->source_allowed &= FM_EFFECT_MOVE;
+    /* fx-explorerperf round 3: items copied out of a compressed folder are copies (KB 306531: a file taken out of a
+     * compressed folder is uncompressed). Round 5: compressed folders are writable; Shift moves the items out (the source
+     * removes the members once the target took the copies: apps/files/zip_edit.inc), a plain drag still copies (dnd_evaluate) */
+    if (g->promised) g->source_allowed &= FM_EFFECT_COPY | FM_EFFECT_MOVE;
     tooltip_hide(d);
     dnd_evaluate(d); dnd_image_damage(d); desk_cursor_update(d);
 }
@@ -4977,16 +5053,26 @@ int desk_shell_drag_begin(struct desktop *d, int client, unsigned button, unsign
 {
     struct sh_dnd *g = &d->sh.dnd;
     if (!d->shell || g->active || g->loading || d->sh.levels || d->sh.band || d->drag >= 0 || d->power.state) return -EBUSY;
+    if (d->sh.dnd_render.pending && d->sh.dnd_render.source == client) {   /* round 4: its data object is replaced */
+        fprintf(stderr, "[desktop] drag-render state=withdrawn error=%d\n", -ECANCELED); d->sh.dnd_render.pending = 0;
+    }
     dnd_free(d);
     if (d->wake) {
         g->source=client; g->source_pid=d->clients[client].pid; g->button=button==2 ? CIUKI_BUTTON_RIGHT : CIUKI_BUTTON_LEFT;
         g->source_window_id=d->clients[client].window_id;
-        g->start_x=d->mouse_x; g->start_y=d->mouse_y;
+        g->start_x=d->mouse_x; g->start_y=d->mouse_y; g->expected=count;
         int r=desk_folder_drag_begin_async(d,client,button,count);
         if (!r) g->loading=1;
         return r;
     }
     int r = desk_folder_drag_load(d, &g->paths, &g->types, &g->count);
+    if (r == DESK_DRAG_PROMISED) { r = 0; g->promised = 1; g->virtual_items = 1; }   /* fx-explorerperf round 4: the items at once */
+    if (r == -EINPROGRESS) {   /* fx-explorerperf round 3: read again until the source's copies are ready */
+        g->source=client; g->source_pid=d->clients[client].pid; g->button=button==2 ? CIUKI_BUTTON_RIGHT : CIUKI_BUTTON_LEFT;
+        g->source_window_id=d->clients[client].window_id; g->start_x=d->mouse_x; g->start_y=d->mouse_y; g->expected=count;
+        g->loading=1; g->promised=1; g->retry_ns=d->now_ns+DESK_DRAG_RETRY_NS;
+        return 0;
+    }
     if (!r && g->count != count) r = -EINVAL;
     if (!r) {
         g->items=calloc(g->count,sizeof(*g->items)); if (g->count && !g->items) r=-ENOMEM;
@@ -5055,6 +5141,31 @@ void desk_shell_drag_ready(struct desktop *d,int error,char **paths,char *types,
     int valid=g->loading && ((d->buttons&held) || g->released) && !d->power.state && !g->active;
     if (g->source>=0) valid=valid && g->source<DESK_CLIENTS && d->clients[g->source].window &&
         d->clients[g->source].pid==g->source_pid && d->clients[g->source].window_id==g->source_window_id;
+    /* fx-explorerperf round 4: a promise's items (DESK_DRAG_PROMISED) */
+    int promised=error==DESK_DRAG_PROMISED;
+    if (promised) error=0;
+    if (g->rendering) {
+        /* a dropped promise read again (dnd_render_poll): still extracting, withdrawn, or the copies to drop */
+        if (error || !valid || promised) {
+            for (unsigned i=0;i<count;i++) free(paths[i]);
+            free(paths); free(types); free(items);
+            if (error || !valid) {
+                fprintf(stderr,"[desktop] drag-render state=withdrawn error=%d\n",error ? error : -ESRCH);
+                d->sh.dnd_render.pending=0;
+            }
+            dnd_free(d);   /* the desktop takes input again until the next read */
+            return;
+        }
+        d->sh.dnd_render.pending=0; g->promised=1;
+    }
+    if (error==-EINPROGRESS && valid) {
+        /* fx-explorerperf round 3: the source's copies are still being extracted (its data object is a promise):
+         * the drag stays loading, a release is remembered, and the object is read again */
+        for (unsigned i=0;i<count;i++) free(paths[i]);
+        free(paths); free(types); free(items);
+        g->promised=1; g->retry_ns=d->now_ns+DESK_DRAG_RETRY_NS;
+        return;
+    }
     if (error || !valid) {
         for (unsigned i=0;i<count;i++) free(paths[i]);
         free(paths); free(types); free(items);
@@ -5062,13 +5173,30 @@ void desk_shell_drag_ready(struct desktop *d,int error,char **paths,char *types,
         return;
     }
     if (g->source>=0) { g->paths=paths; g->types=types; g->items=items; g->count=count; g->icon_count=0; }
+    if (promised) g->promised=1;
+    g->virtual_items=promised;
     if (g->released) {
         /* The drop point is where the button went up, not where the pointer is now. A Files or program
          * window negotiates its effect over several messages and cannot take a drop already made. */
         int32_t mx=d->mouse_x, my=d->mouse_y;
         d->mouse_x=g->release_x; d->mouse_y=g->release_y;
+        int rendered=g->rendering;
         g->loading=0; g->released=0; dnd_start(d,g->start_x,g->start_y);
-        if (g->kind==SH_DROP_FILES || g->kind==SH_DROP_APP || g->kind==SH_DROP_TASK) desk_shell_drag_cancel(d);
+        int files_drop=g->kind==SH_DROP_FILES && g->target>=0 && files_target(d,g->target) && (g->source_allowed&FM_EFFECT_COPY);
+        if (promised && !rendered && (files_drop || g->kind==SH_DROP_APP)) {
+            /* round 4: released before the promise's items were read, over a window: that drop asks for the data
+             * (a copy: all a compressed folder offers) */
+            dnd_defer(d,FM_EFFECT_COPY);
+        } else if (files_drop && g->promised) {
+            /* fx-explorerperf round 3: dropped on a Files window while the copies were extracted: a copy there (the
+             * target checks the point itself, files_drag_drop), as the drop would have been with the items ready */
+            struct desk_box b=desk_content(&d->clients[g->target]);
+            uint32_t w[4]={g->serial,(uint32_t)(d->mouse_x-b.x),(uint32_t)(d->mouse_y-b.y),FM_EFFECT_COPY};
+            dnd_send(d,g->target,DESK_DRAG_DROP,20,w,4);
+            if (rendered) fprintf(stderr,"[desktop] drag-render state=drop kind=%d performed=%u\n",g->kind,FM_EFFECT_COPY);
+            dnd_finish(d,FM_EFFECT_COPY);
+        }
+        else if (g->kind==SH_DROP_FILES || (g->kind==SH_DROP_APP && !rendered) || g->kind==SH_DROP_TASK) desk_shell_drag_cancel(d);
         else dnd_commit(d,g->effect);
         d->mouse_x=mx; d->mouse_y=my; desk_cursor_update(d);
         return;
@@ -5114,10 +5242,79 @@ static void dnd_reposition(struct desktop *d)
      * another icon; every position is saved. */
     if (!icons_snap(d,1,dx,dy)) desk_shell_message(d, _("Desktop"), _("No space remains for icon positions in desktop.cfg."), 1);
 }
+/* fx-explorerperf round 4 (lead decision 3, Windows XP): the drop of a promise (a drag out of a compressed folder)
+ * asks its source for the data: DRAG_END with the effect is the request (XP's data object extracts when the target's
+ * Drop calls IDataObject::GetData, with the copy progress dialog). The drag ends on the screen; the drop is made at
+ * this point when the copies are there (dnd_render_poll, desk_shell_drag_ready), the desktop staying usable meanwhile. */
+static void dnd_defer(struct desktop *d, unsigned effect)
+{
+    struct sh_dnd *g = &d->sh.dnd;
+    int src = g->source;
+    int valid = src >= 0 && src < DESK_CLIENTS && d->clients[src].window && d->clients[src].pid == g->source_pid &&
+                d->clients[src].window_id == g->source_window_id;
+    if (g->kind == SH_DROP_FILES) dnd_over(d, 1);   /* the target's DragLeave: its drop comes with the data */
+    if (valid) {
+        uint32_t w[1] = {effect};
+        dnd_send(d, src, DESK_DRAG_END, 8, w, 1);
+        d->sh.dnd_render = (struct sh_dnd_render){.pending = 1, .source = src, .source_pid = g->source_pid,
+            .source_window_id = g->source_window_id, .expected = g->count, .button = g->button == CIUKI_BUTTON_RIGHT ? 2u : 1u,
+            .effect = effect, .x = g->menu ? g->menu_x : d->mouse_x, .y = g->menu ? g->menu_y : d->mouse_y,
+            .at = d->now_ns + DESK_DRAG_RETRY_NS};
+        fprintf(stderr, "[desktop] drag-render state=request kind=%d effect=%u items=%u\n", g->kind, effect, g->count);
+    }
+    g->source = -1;   /* the request was the DRAG_END: dnd_finish sends none */
+    dnd_finish(d, FM_EFFECT_NONE);
+}
+/* The dropped promise is read again (a short loading phase of the drag session, then input is free again). */
+static void dnd_render_poll(struct desktop *d)
+{
+    struct sh_dnd *g = &d->sh.dnd;
+    struct sh_dnd_render *p = &d->sh.dnd_render;
+    if (!p->pending || d->now_ns < p->at) return;
+    p->at = d->now_ns + DESK_DRAG_RETRY_NS;
+    if (p->source < 0 || p->source >= DESK_CLIENTS || !d->clients[p->source].window || d->clients[p->source].pid != p->source_pid ||
+        d->clients[p->source].window_id != p->source_window_id) {
+        fprintf(stderr, "[desktop] drag-render state=withdrawn error=%d\n", -ESRCH); p->pending = 0; return;
+    }
+    if (g->active || g->loading || d->sh.levels || d->sh.band || d->drag >= 0 || d->power.state || d->sh.icon_drag >= 0) return;   /* next time */
+    dnd_free(d);
+    g->source = p->source; g->source_pid = p->source_pid; g->source_window_id = p->source_window_id;
+    g->button = p->button == 2 ? CIUKI_BUTTON_RIGHT : CIUKI_BUTTON_LEFT; g->expected = p->expected;
+    g->start_x = g->release_x = p->x; g->start_y = g->release_y = p->y;
+    g->loading = 1; g->released = 1; g->rendering = 1;
+    if (d->wake) {
+        int r = desk_folder_drag_begin_async(d, p->source, p->button, p->expected);
+        if (r) dnd_free(d);   /* the folder worker is busy: next time */
+        return;
+    }
+    char **paths = NULL; char *types = NULL; unsigned count = 0; struct desk_file_item *items = NULL;
+    int r = desk_folder_drag_load(d, &paths, &types, &count);
+    int promised = r == DESK_DRAG_PROMISED; if (promised) r = 0;
+    if (!r && count != p->expected) r = -EINVAL;
+    if (!r) { items = calloc(count, sizeof(*items)); if (count && !items) r = -ENOMEM; }
+    for (unsigned i = 0; !r && i < count; i++) r = desk_folder_capture_path(d, paths[i], &items[i]);
+    desk_shell_drag_ready(d, r ? r : promised ? DESK_DRAG_PROMISED : 0, paths, types, items, count);
+}
 static void dnd_commit(struct desktop *d, unsigned effect)
 {
     struct sh_dnd *g = &d->sh.dnd;
     if (!g->active) return;
+    if (g->virtual_items && !g->rendering && effect && (effect & g->allowed) == effect && g->kind == SH_DROP_FILES &&
+        g->target >= 0 && g->target == g->source && files_target(d, g->target)) {
+        /* fx-explorerperf round 6: a compressed folder's items dropped in its own window (another folder of the same
+         * archive): the window moves or copies the members inside the archive, so the drop needs no data (Windows XP's
+         * compressed folder takes its own data object as it is); the promise is withdrawn by the window */
+        int x = g->menu ? g->menu_x : d->mouse_x, y = g->menu ? g->menu_y : d->mouse_y;
+        struct desk_box b = desk_content(&d->clients[g->target]);
+        uint32_t w[4] = {g->serial, (uint32_t)(x - b.x), (uint32_t)(y - b.y), effect};
+        dnd_send(d, g->target, DESK_DRAG_DROP, 20, w, 4);
+        dnd_finish(d, effect); return;
+    }
+    if (g->virtual_items && !g->rendering && effect && (effect & g->allowed) == effect &&
+        (g->kind == SH_DROP_DESKTOP || g->kind == SH_DROP_ICON || g->kind == SH_DROP_FILES || g->kind == SH_DROP_APP || g->kind == SH_DROP_PROGRAM)) {
+        dnd_defer(d, effect); return;   /* fx-explorerperf round 4: the drop asks for the promised data */
+    }
+    int rendered = g->rendering;
     if (g->count && !g->items) {
         desk_shell_notify_error(d,_("Cannot complete drop"),-ESTALE); dnd_finish(d,FM_EFFECT_NONE); return;
     }
@@ -5154,22 +5351,30 @@ static void dnd_commit(struct desktop *d, unsigned effect)
         struct desk_launch_record *record=calloc(1,sizeof(*record)); int r=-ENOMEM;
         if (record) {
             const char *linkpath=ic->action==SH_ACT_WIN32_LINK ? icon_position_name(d,g->target) : ic->argument;
-            const char *ext=strrchr(linkpath,'.');
-            if (ic->action==SH_ACT_WIN32_LINK || (ext && !strcasecmp(ext,".lnk"))) { r=desk_folder_link_read(d,linkpath,record); if (!r) r=shortcut_resolve(d,record,0); }
+            if (ic->action==SH_ACT_WIN32_LINK || ciuki_reg_suffix(linkpath,".lnk")) { r=desk_folder_link_read(d,linkpath,record); if (!r) r=shortcut_resolve(d,record,0); }
             else { r=strlen(ic->argument)>=sizeof(record->target) ? -ENAMETOOLONG : 0;
                 if (!r) { strcpy(record->target,ic->argument); snprintf(record->label,sizeof(record->label),"%.63s",ic->label); record->show=1; } }
-            unsigned at=(unsigned)strlen(record->arguments);
+            /* fx-openwith: each dropped file in the spelling the program takes (launch_path.h). */
+            int kind=lp_target_kind(record->target);
             for (unsigned i=0;!r && i<g->count;i++) {
                 if (strchr(g->paths[i],'"')) { r=-EINVAL; break; }
-                size_t n=strlen(g->paths[i]); if (at+n+4>=sizeof(record->arguments)) { r=-ENAMETOOLONG; break; }
-                if (at) record->arguments[at++]=' ';
-                record->arguments[at++]='"'; memcpy(record->arguments+at,g->paths[i],n); at+=(unsigned)n;
-                record->arguments[at++]='"'; record->arguments[at]=0;
+                r=lp_append_document(record,kind,g->paths[i]);
+                if (r==-E2BIG) r=-ENAMETOOLONG;
             }
             if (!r) r=desk_shell_open_record(d,record,0);
             free(record);
         }
         if (r<0) desk_shell_notify_error(d,_("Cannot open dropped items"),r); else performed=FM_EFFECT_COPY;
+        break;
+    }
+    case SH_DROP_ZIP: {
+        /* fx-explorerperf round 6: Files compresses the items into the archive, with the copy progress dialog and
+         * Explorer's replace question (a Files window opens on the archive's folder, as Copy To and Send To do) */
+        int r = g->items && g->target >= 0 && g->target < d->sh.icon_count ?
+                desk_folder_zip_handoff(d, g->items, g->count, d->sh.icons[g->target].argument, effect == FM_EFFECT_MOVE) : -ESTALE;
+        if (r == -EBUSY) desk_shell_message(d, _("Desktop"), _("Another file operation is in progress.\nTry again when it has finished."), 1);
+        else if (r) desk_shell_notify_error(d, _("Desktop"), r);
+        else performed = effect;
         break;
     }
     case SH_DROP_APP:
@@ -5197,6 +5402,7 @@ static void dnd_commit(struct desktop *d, unsigned effect)
         desk_shell_message(d, _("Taskbar"), _("You cannot drop an item onto a button on the taskbar.\n\nHowever, if you drag the item over a button "
                            "without releasing the mouse button, the window will come forward after a moment, allowing you to drop the item inside the window."), 0);
     if (g->kind == SH_DROP_FILES && !performed) dnd_over(d, 1);
+    if (rendered) fprintf(stderr, "[desktop] drag-render state=drop kind=%d performed=%u\n", g->kind, performed);
     dnd_finish(d, performed);
 }
 int desk_shell_drag_motion(struct desktop *d)
@@ -5250,9 +5456,38 @@ static void dnd_key(struct desktop *d)
     unsigned keys = dnd_keys(d);
     if (keys != g->keys) { dnd_evaluate(d); desk_cursor_update(d); }
 }
+/* fx-explorerperf round 3: the promise is read again (on the folder worker when there is one). */
+static void dnd_retry(struct desktop *d)
+{
+    struct sh_dnd *g = &d->sh.dnd;
+    if (!g->loading || !g->retry_ns || d->now_ns < g->retry_ns) return;
+    g->retry_ns = 0;
+    if (g->source < 0 || g->source >= DESK_CLIENTS || !d->clients[g->source].window || d->clients[g->source].pid != g->source_pid ||
+        d->clients[g->source].window_id != g->source_window_id) { dnd_free(d); return; }
+    if (d->wake) {
+        int r = desk_folder_drag_begin_async(d, g->source, g->button == CIUKI_BUTTON_RIGHT ? 2u : 1u, g->expected);
+        if (r == -EBUSY) g->retry_ns = d->now_ns + DESK_DRAG_RETRY_NS;   /* the folder worker is busy: next time */
+        else if (r) dnd_free(d);
+        return;
+    }
+    char **paths = NULL; char *types = NULL; unsigned count = 0; struct desk_file_item *items = NULL;
+    int r = desk_folder_drag_load(d, &paths, &types, &count);
+    if (!r && count != g->expected) r = -EINVAL;
+    if (!r) { items = calloc(count, sizeof(*items)); if (count && !items) r = -ENOMEM; }
+    for (unsigned i = 0; !r && i < count; i++) r = desk_folder_capture_path(d, paths[i], &items[i]);
+    desk_shell_drag_ready(d, r, paths, types, items, count);
+}
+uint64_t desk_shell_drag_retry_deadline(const struct desktop *d)
+{
+    uint64_t at = d->sh.dnd.loading ? d->sh.dnd.retry_ns : 0;
+    if (d->sh.dnd_render.pending && (!at || d->sh.dnd_render.at < at)) at = d->sh.dnd_render.at;   /* round 4 */
+    return at;
+}
 static void dnd_tick(struct desktop *d)
 {
     struct sh_dnd *g = &d->sh.dnd;
+    dnd_retry(d);
+    dnd_render_poll(d);   /* fx-explorerperf round 4 */
     if (!g->active || g->menu) return;
     if (g->start_hover_ns && d->now_ns-g->start_hover_ns>=500000000ull && !d->menu_open) {
         g->opened_start=1;desk_menu_open(d,SH_MENU_START,0,0);dnd_evaluate(d);
@@ -5546,6 +5781,7 @@ void desk_shell_background(struct desktop *d, struct desk_box clip)
                 memcpy(s->background,s->wall,(size_t)d->width*d->height*4);
                 draw_icons(d,(struct desk_box){0,DESK_TOPBAR,(int)d->width,(int)d->height-DESK_BARS});
                 s->background_rebuilds++; s->background_valid=1; s->background_serial++;
+                s->background_dirty_count=0;   /* fx-deskselect: the whole screen changed */
             } else if (s->background_selected!=s->icon_selected || s->background_outline!=outline) {
                 int changed[2]={s->background_selected,s->icon_selected};
                 for (int k=0;k<2;k++) if (changed[k]>=0 && changed[k]<s->icon_count) {
@@ -5554,7 +5790,7 @@ void desk_shell_background(struct desktop *d, struct desk_box clip)
                             (struct desk_box){0,0,(int)d->width,(int)d->height},&b)) continue;
                     for (int y=b.y;y<b.y+b.h;y++) memcpy(s->background+(size_t)y*d->width+b.x,
                         s->wall+(size_t)y*d->width+b.x,(size_t)b.w*4);
-                    draw_icons(d,b); s->background_serial++;
+                    draw_icons(d,b); background_written(s,b);
                 }
             }
             d->pixels=out; s->background_selected=s->icon_selected; s->background_outline=outline;
@@ -5776,8 +6012,9 @@ static void draw_start(struct desktop *d, struct du_canvas *c)
     static uint32_t text[TW*TH];
     memset(text,0,sizeof(text));
     struct du_canvas tc={text,TW,TH,{0,0,TW,TH}};
-    /* fx-l10n: Windows 98 Italian names the button "Avvio"; the text mask
-     * (TW) and the 84 px tab hold either word before the curve. */
+    /* fx-itterms: the Italian Windows 98 SE button reads "Start" (explorer.exe
+     * string 578; the menu is "menu Avvio"); the text mask (TW) and the 84 px
+     * tab hold either word before the curve. */
     du_text_font(&tc,DESK_FONT_TITLE,0,0,C_("taskbar","Start"),0xffffffu);   /* fixed face: the tab is fixed (not the Appearance title font) */
     int ink_top=TH, ink_bottom=-1;
     for (int yy=0; yy<TH; yy++) for (int xx=0; xx<TW; xx++) if (text[yy*TW+xx]&0xff) {
@@ -5898,15 +6135,30 @@ unsigned desk_shell_occluders(const struct desktop *d,struct desk_box *boxes)
  * (the list view's WM_SETFOCUS/WM_KILLFOCUS repaint). */
 static int tooltip_visible(const struct desktop *d)
 { return d->sh.tooltip && !d->sh.notify_history_open && !d->sh.volume_open && !d->sh.network_open && !d->sh.media_open && !d->sh.power_open && !d->sh.levels; }
+/* fx-uiperf round 2: what a task button's icon is drawn from (client_pixels at the button's size): a Win32
+ * window's own icon (DESK_V3_WINDOW_ICON), else its icon name. The reconcile compares it on every turn for
+ * every button; client_icon's catalogue searches (2-3 us a window on the host model) are needed only for a
+ * window without an icon of its own. */
+static const void *task_icon_key(const struct desktop *d, int i)
+{
+    const struct desk_client *c = &d->clients[i]; int size = desk_scale(16);
+    if (size == 16 && (c->v3_icon_mask & 1u)) return c->v3_icon16;
+    if (size == 32 && (c->v3_icon_mask & 2u)) return c->v3_icon32;
+    return client_icon(d, i);
+}
 void desk_shell_reconcile(struct desktop *d)
 {
     bind_shell(d);
+    /* fx-uiperf round 2: the task buttons' places in one pass (desk_task_buttons), not desk_task_button per slot.
+     * Static: 5 KiB, over the 4 KiB frame limit; the reconcile runs on the desktop's loop thread only. */
+    static struct desk_box task_boxes[DESK_CLIENTS];
+    desk_task_buttons(d,task_boxes);
     for (int i=0;i<DESK_CLIENTS;i++) {
-        struct desk_task_shown now={.box=desk_task_button(d,i)}, *was=&d->task_shown[i];
+        struct desk_task_shown now={.box=task_boxes[i]}, *was=&d->task_shown[i];
         const struct desk_client *c=&d->clients[i];
         if (now.box.w>0) {
-            now.icon=client_icon(d,i);
-            now.flags=((desk_task_active(d,i) && !c->minimized) != !!(c->flash || c->tray_flash) ? 1u : 0u)|(d->sh.hover_target==16+i ? 2u : 0u)|(c->minimized ? 4u : 0u)|
+            now.icon=task_icon_key(d,i);
+            now.flags=((desk_task_active(d,i) && !c->minimized) != !!(c->flash || c->tray_flash || c->flash_tray) ? 1u : 0u)|(d->sh.hover_target==16+i ? 2u : 0u)|(c->minimized ? 4u : 0u)|
                 (d->sh.taskbar_key && d->sh.task_pick==i ? 8u : 0u);
             snprintf(now.title,sizeof(now.title),"%s",c->closing ? _("Closing...") : c->unresponsive ? _("Not responding") : c->title);
         }
@@ -6121,10 +6373,14 @@ static int internal_open(struct desktop *d, int kind, int notice)
      * the dialog went below it, and the owner's Esc and Alt+F4 went to the
      * held program ("close again") behind a busy pointer. A crash of a
      * program in the background still opens behind the foreground. */
-    if (background && notice && kind==DESK_INTERNAL_MESSAGE && foreground>=0 && foreground<DESK_CLIENTS &&
-        d->clients[foreground].pid && desk_fault_held(d,d->clients[foreground].pid))
+    int fault_modal=notice && kind==DESK_INTERNAL_MESSAGE && foreground>=0 && foreground<DESK_CLIENTS &&
+        d->clients[foreground].pid && desk_fault_held(d,d->clients[foreground].pid);
+    if (background && fault_modal)
         background=0;
-    if (!background) { desk_v3_revoke(d); desk_v3_pointer_release(d); }
+    if (!background) {
+        if (!fault_modal) desk_v3_revoke(d);
+        desk_v3_pointer_release(d);
+    }
     uint32_t owner=!notice && kind==DESK_INTERNAL_MESSAGE && d->focus>=0 ?
         (d->clients[d->focus].internal==DESK_INTERNAL_MESSAGE ? d->clients[d->focus].owner_id : d->clients[d->focus].window_id) : 0;
     if (kind==DESK_INTERNAL_RUN_BROWSE) {   /* fx-owned-dialogs-2: owned by Run */
@@ -6164,6 +6420,7 @@ static int internal_open(struct desktop *d, int kind, int notice)
     uint32_t w, h;
     internal_size(d, kind, &w, &h);
     c->internal = kind; c->window = 1; c->slot_tier = tier;
+    if (fault_modal) c->v3_style|=DESK_V3_SYSTEM_MODAL;
     c->owner_id=owner;
     if (kind != DESK_INTERNAL_MESSAGE && kind != DESK_INTERNAL_POWER && kind != DESK_INTERNAL_TRANSFER_PROMPT && !status)
         desk_sound(d,kind == DESK_INTERNAL_SHUTDOWN ? SOUND_QUESTION : kind==DESK_INTERNAL_END_TASK ? du_message_sound(DU_DLG_ICON_WARNING) : SOUND_WINDOW_OPEN);
@@ -6592,7 +6849,9 @@ int desk_about_owned(struct desktop *d, int client, int owned, const char *argum
     } else d->sh.about_app.active = 0;
     pending->valid = 0;
     int shown = d->about >= 0 && d->clients[d->about].window;
-    desk_about(d);
+    int activate=client<0 || client>=DESK_CLIENTS || desk_fg_client_may(d,client);
+    if (activate) desk_about(d);
+    else if (!shown) desk_internal_notice(d,DESK_INTERNAL_ABOUT);
     if (d->about < 0 || !d->clients[d->about].window) return 0;
     struct desk_client *c = &d->clients[d->about];
     uint32_t owner = owned && have && argument[0] ? d->clients[client].window_id : 0;
@@ -6611,9 +6870,10 @@ int desk_about_owned(struct desktop *d, int client, int owned, const char *argum
         if (x < work.x) x = work.x;
         if (y < work.y) y = work.y;
         desk_move(d, d->about, x, y);
-        desk_focus(d, d->about);
+        if (activate) desk_focus(d, d->about);
         damage(d, desk_taskbar(d));
     }
+    if (!activate) desk_background(d,d->about);
     return 0;
 }
 int desk_about_program(struct desktop *d, int client, const char *argument)
@@ -6624,6 +6884,12 @@ static int programs_entry(const struct desktop *d, int row)
 {
     for (unsigned k=0;k<d->v3_link_count;k++) if (!d->v3_links[k].desktop && row--==0) return (int)k;
     return -1;
+}
+/* upd13c: an AutoPlay action the medium offers (the dialog lists only these, one under the other). */
+static int autoplay_listed(const struct desk_autoplay *a,int k)
+{
+    if (a->content.cd_audio) return k==AP_MUSIC || k==AP_NOTHING;
+    return !((k==AP_MUSIC && !a->content.music[0]) || (k==AP_PICTURES && !a->content.picture[0]) || (k==AP_RUN && !a->content.inf.open[0]));
 }
 static void programs_open_selected(struct desktop *d)
 {
@@ -6657,7 +6923,11 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
         char size[96];
         du_icon_blit(&c,content.x+14,content.y+16,desk_shell_icon("input-gaming",32),32,DU_ICON_NORMAL);
         bold(&c,content.x+60,content.y+16,desk_games[d->sh.save_game-1].title,SH_INK);
-        snprintf(size,sizeof(size),_("Game data: %u bytes of %u MB"),d->sh.save_bytes,d->sh.save_quota/(1024u*1024u));
+        {   /* fx-winunits2: sizes as Windows prints them (StrFormatByteSize) */
+            char used[32],quota[32];
+            ciuki_format_size_as(used,sizeof(used),d->sh.save_bytes,_("%llu bytes")); ciuki_format_size_as(quota,sizeof(quota),d->sh.save_quota,_("%llu bytes"));
+            snprintf(size,sizeof(size),_("Game data: %s of %s"),used,quota);
+        }
         du_text(&c,content.x+14,content.y+62,size,SH_INK);
         du_text_wrap(&c,(struct du_rect){content.x+14,content.y+90,content.w-28,85},
             d->sh.save_confirm ? _("Reset this game's saved games, high scores and setup choices? This cannot be undone.") : d->sh.save_status,SH_INK);
@@ -6677,9 +6947,10 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
         desk_folder_prompt_paint(d,content,clip); return;
     case DESK_INTERNAL_AUTOPLAY: {
         struct desk_autoplay *a=&d->sh.autoplay;
-        char title[96];
-        snprintf(title,sizeof(title),"%.32s (%c:)",a->content.inf.label[0] ? a->content.inf.label :
-                 a->active.label[0] ? a->active.label : _("Removable media"),'A'+a->active.drive);
+        /* fx-ntfsbeta round 2: the volume's whole label (long_label). */
+        char title[CIUKI_MEDIA_LABEL_TEXT+16];
+        snprintf(title,sizeof(title),"%.*s (%c:)",(int)sizeof(a->active.long_label)-1,a->content.inf.label[0] ? a->content.inf.label :
+                 a->active.long_label[0] ? a->active.long_label : a->active.label[0] ? a->active.label : _("Removable media"),'A'+a->active.drive);
         if (a->content.cd_audio) snprintf(title,sizeof(title),"%s",_("Audio CD"));
         /* fx-exeicons: the medium's AUTORUN.INF icon= (Microsoft, "Autorun.inf Entries"). */
         char root[8]="/";
@@ -6688,10 +6959,11 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
         du_icon_blit(&c,content.x+12,content.y+12,medium ? medium : desk_shell_icon(a->active.flags & CIUKI_MEDIA_OPTICAL ? "media-optical" : "drive-removable-media",32),32,DU_ICON_NORMAL);
         bold(&c,content.x+56,content.y+12,title,SH_INK);
         du_text(&c,content.x+56,content.y+32,_("What do you want CiukiOS to do?"),SH_INK);
-        for (int k=0;k<AP_CHOICES;k++) {
-            if (a->content.cd_audio ? (k!=AP_MUSIC && k!=AP_NOTHING) :
-                ((k==AP_MUSIC && !a->content.music[0]) || (k==AP_PICTURES && !a->content.picture[0]) || (k==AP_RUN && !a->content.inf.open[0]))) continue;
-            struct du_rect row={content.x+12,content.y+58+k*24,content.w-24,23};
+        for (int k=0,n=0;k<AP_CHOICES;k++) {
+            if (!autoplay_listed(a,k)) continue;
+            /* upd13c: the listed actions one under the other, as Windows XP's AutoPlay lists only what the medium
+             * offers (a data CD left an empty row where Play music would be). */
+            struct du_rect row={content.x+12,content.y+58+(n++)*24,content.w-24,23};
             if (a->selected==k) du_fill(&c,row,SH_HOT);
             char label[100];
             du_text(&c,row.x+8,row.y+4,desk_autoplay_label(d,k,label,sizeof(label)),desk_autoplay_enabled(d,k) ? (a->selected==k ? SH_HOT_INK : SH_INK) : DU_GRAY);
@@ -6711,7 +6983,8 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
             int selected=row==d->sh.programs_selected;
             if (selected) du_fill(&c,(struct du_rect){content.x+8,y,content.w-16,22},SH_HOT);
             du_icon_blit(&c,content.x+12,y+3,desk_shell_icon("application-x-executable",16),16,DU_ICON_NORMAL);
-            du_text_fit(&c,content.x+36,y+4,content.w-48,d->v3_links[k].launch.label,selected ? SH_HOT_INK : SH_INK);
+            char shown[96];
+            du_text_fit(&c,content.x+36,y+4,content.w-48,shortcut_menu_label(d->v3_links[k].launch.label,shown,sizeof(shown)),selected ? SH_HOT_INK : SH_INK);
         }
         break;
     }
@@ -6880,8 +7153,9 @@ int desk_internal_click(struct desktop *d, int index, int32_t x, int32_t y)
     case DESK_INTERNAL_TRANSFER_PROMPT: desk_folder_prompt_click(d,x,y); return 1;
     case DESK_INTERNAL_AUTOPLAY: {
         struct desk_autoplay *a=&d->sh.autoplay;
-        int row=(y-content.y-58)/24;
-        if (y>=content.y+58 && y<content.y+178 && row<AP_CHOICES && desk_autoplay_enabled(d,row)) a->selected=row;
+        int row=(y-content.y-58)/24, action=-1;
+        for (int k=0,n=0;k<AP_CHOICES && action<0;k++) if (autoplay_listed(a,k) && n++==row) action=k;
+        if (y>=content.y+58 && y<content.y+178 && action>=0 && desk_autoplay_enabled(d,action)) a->selected=action;
         if (y>=content.y+182 && y<content.y+206 && a->active.id[0]) a->always=!a->always;
         if (desk_contains(button_box(content,0,2),x,y)) a->want_commit=1;
         else if (desk_contains(button_box(content,1,2),x,y)) desk_request_close(d,index);
@@ -7025,7 +7299,10 @@ int desk_shell_button(struct desktop *d, int button, int down)
          * still a drop: it is made at this point when the items arrive (it used to cancel the drag). A
          * release over a window ends the drag as before (the source's own window in most cases). */
         if (!down && (unsigned)button==d->sh.dnd.button) {
-            if (button==CIUKI_BUTTON_LEFT && d->sh.dnd.source>=0 && desk_hit(d,d->mouse_x,d->mouse_y)<0 && !d->sh.levels) { d->sh.dnd.released=1; d->sh.dnd.release_x=d->mouse_x; d->sh.dnd.release_y=d->mouse_y; }
+            int over=desk_hit(d,d->mouse_x,d->mouse_y);
+            /* fx-explorerperf round 3: while a promise is read again, a release over another Files window is a drop too */
+            int window_drop=d->sh.dnd.promised && over>=0 && over!=d->sh.dnd.source && files_target(d,over);
+            if (button==CIUKI_BUTTON_LEFT && d->sh.dnd.source>=0 && (over<0 || window_drop) && !d->sh.levels) { d->sh.dnd.released=1; d->sh.dnd.release_x=d->mouse_x; d->sh.dnd.release_y=d->mouse_y; }
             else desk_shell_drag_cancel(d);
         }
         return down; /* retain source release routing; ignore new presses */
@@ -7151,6 +7428,10 @@ int desk_shell_button(struct desktop *d, int button, int down)
                 if (program_index(d,"control")>=0) launch_named(d,"control","--panel=datetime");
             } else d->sh.clock_click_ns=d->now_ns ? d->now_ns : 1;
             return 1;
+        }
+        if (pccard_press(d,x,y,button)) return 1;   /* fx-cardbus: Stop menu, properties menu, double click */
+        if (button==CIUKI_BUTTON_LEFT && d->sh.update_tray && desk_contains(desk_shell_tray_icon_box(d,SH_TRAY_UPDATE),x,y)) {
+            shell_update_open(d); return 1;   /* fx-updatedist: as the notification's Install or Download */
         }
         if (button==CIUKI_BUTTON_RIGHT && desk_contains(desk_shell_tray_icon_box(d, SH_TRAY_POWER),x,y)) {
             /* G11: right click on the power meter (Windows 98: the battery status
@@ -7397,6 +7678,8 @@ static int hover_target(const struct desktop *d)
     if (d->sh.resources.visible && desk_contains(desk_shell_tray_icon_box(d,SH_TRAY_RESOURCES),x,y)) return 7;
     if (desk_contains(desk_shell_tray_icon_box(d,SH_TRAY_LANGUAGE),x,y)) return 9;   /* fx-w98audit */
     if (desk_contains(desk_shell_tray_icon_box(d,SH_TRAY_ACCESS),x,y)) return 10;
+    if (desk_shell_pccard_shown(d) && desk_contains(desk_shell_tray_icon_box(d,SH_TRAY_PCCARD),x,y)) return 11;   /* fx-cardbus */
+    if (d->sh.update_tray && desk_contains(desk_shell_tray_icon_box(d,SH_TRAY_UPDATE),x,y)) return 12;   /* fx-updatedist */
     for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window && desk_contains(desk_task_button(d,i),x,y)) return 16+i;
     if(desk_hit(d,x,y)<0 && !d->sh.levels && !d->sh.band && !d->sh.dnd.active &&
         (!d->sh.folder || !d->sh.folder->hide_infotips))
@@ -7516,10 +7799,10 @@ void desk_shell_tick(struct desktop *d)
 {
     if (!d->shell) return;
     osd_tick(d);   /* fx-powerdisp: the brightness OSD's two seconds */
-    /* The lease covers every shell pixel. Keep service/power recovery live,
+    /* A direct lease covers every shell pixel. Keep service/power recovery live,
      * and defer caret, hover, icon inventory and panel refresh until return.
      * Their retained deadlines are ignored by desktop_pause_ns as well. */
-    if (d->v3_lease_state) {
+    if (d->v3_lease_state && !d->v3_lease_composed) {
         service_notice_next(d);
         desk_power_policy_tick(d);
         if (desk_recovery_tick && !d->sh.gate) desk_recovery_tick(d);
@@ -8326,7 +8609,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
     }
     if (value && code!=DU_KEY_LALT) d->sh.alt_digits=0;
     if(value && code==DU_KEY_ESC && d->sh.confirm!=SH_CONFIRM_LINK_REPAIR && d->cancel_link && d->cancel_link(d)) {
-        snprintf(d->notice,sizeof(d->notice),_("Shortcut target search cancelled."));return 1;
+        snprintf(d->notice,sizeof(d->notice),_("Shortcut target search canceled."));return 1;
     }
     if ((code==CIUKI_KEY_PRINTSCREEN || code==0x54) &&
         dos_key_passes(d,(d->sh.modifiers&DU_ALT) ? CIUKI_DOSVM_KEY_ALT_PRTSC : CIUKI_DOSVM_KEY_PRTSC)) return dos_key_route(d,value);
@@ -8939,7 +9222,9 @@ static int census_kind(int kind)
 }
 /* One entry of a menu as the user opens it: built into a private copy (the
  * open menus are untouched), one row "label\ticon\taction\targ\tflags\t
- * hash16\thash32\tclass" (class own, generic or document). Returns the entry count, or -errno. */
+ * hash16\thash32\tclass\tsource" (class own, generic or document; source,
+ * fx-areafix, the hash of a shortcut's icon location or 0). Returns the
+ * entry count, or -errno. */
 int desk_shell_areatest_menu(struct desktop *d, int kind, unsigned index, char *out, size_t cap)
 {
     static struct sh_menu census;
@@ -8975,8 +9260,19 @@ int desk_shell_areatest_menu(struct desktop *d, int kind, unsigned index, char *
     char label[sizeof(it->label)]; size_t n=0;
     for (const char *p=it->label;*p && n+1<sizeof(label);p++) if (*p!='&' || p[1]=='&') label[n++]=*p=='\t' ? ' ' : *p;
     label[n]=0;
-    int w=snprintf(out,cap,"%s\t%s\t%u\t%d\t%u\t%08x\t%08x\t%s",label,it->icon ? it->icon : it->file_icon ? it->file_icon : "-",
-                   (unsigned)it->action,(int)it->arg,(unsigned)it->flags,(unsigned)hash[0],(unsigned)hash[1],cls);
+    /* fx-areafix item 6: where a shortcut's picture comes from (its
+     * IconLocation, else its target's own icon: Microsoft, Shell Links,
+     * "Shortcut icons"), as FNV-1a of "<file>,<index>" (0: none known). Two
+     * shortcuts to one program show one picture on Windows 98 too. */
+    uint32_t source=0; char location[DU_FILE_ICON_PATH+16];
+    if (it->file_icon && du_file_icon_location(it->file_icon,location,sizeof(location))==1) {
+        source=2166136261u;
+        for (const char *p=location;*p;p++) { source^=(uint8_t)*p; source*=16777619u; }
+        if (!source) source=1;
+    }
+    int w=snprintf(out,cap,"%s\t%s\t%u\t%d\t%u\t%08x\t%08x\t%s\t%08x",label,it->icon ? it->icon : it->file_icon ? it->file_icon : "-",
+                   (unsigned)it->action,(int)it->arg,(unsigned)it->flags,(unsigned)hash[0],(unsigned)hash[1],cls,(unsigned)source);
+    if (w>=9 && (size_t)w>=cap && (size_t)(w-9)<cap) { w-=9; out[w]=0; }   /* no room for the source: the row without it */
     if (w<0 || (size_t)w>=cap) return -ENAMETOOLONG;
     return census.count;
 }

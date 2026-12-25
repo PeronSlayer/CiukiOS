@@ -138,6 +138,13 @@ struct vfs_startup_hint {
 #define VFS_WATCHES 64u
 #define VFS_WATCH_OWNER 16u
 #define VFS_WATCH_DIRS 64u
+/* fx-duke3dperf: arming a subtree watch reads the tree inside the caller's
+ * system call; the walk reaches fs_service (the filesystem's preemption
+ * point) at least every VFS_WATCH_SCAN_SERVICE directory entries, as cached
+ * directory steps and FAT walks do. Trial machine boot 93: one 39-40 ms
+ * desktop stretch per shortcut-watch re-arm (C:/Games as a subtree) ran
+ * ahead of the full-screen DOS VM and the audio refill. */
+#define VFS_WATCH_SCAN_SERVICE 16u
 #define VFS_NOTIFY_FILE_NAME 0x001u
 #define VFS_NOTIFY_DIR_NAME 0x002u
 #define VFS_NOTIFY_ATTRIBUTES 0x004u
@@ -170,7 +177,12 @@ struct vfs_watch {
     uint64_t dir;
     uint32_t filter, owner, ndirs, drive; /* drive: letter index, 26 for none (network) */
     uint64_t dirs[VFS_WATCH_DIRS]; /* subtree: FAT clusters (root = 0) or fs_ro ids, dirs[0] = dir */
+    uint32_t scan_entries, scan_services; /* fx-duke3dperf: the arming walk (entries read, checkpoints) */
     bool subtree, pending, wide;
+    /* fx-q3cpu2 round 2: levels > 0 bounds a subtree watch to that many
+     * directory levels (the watched directory is level 1); level[i] is the
+     * level of dirs[i]. 0: the whole subtree. */
+    uint8_t levels, level[VFS_WATCH_DIRS];
     void (*signal)(void *);
     void *context;
 };
@@ -198,7 +210,19 @@ struct vfs_description { struct vfs_node *node; uint64_t position; unsigned refs
     uint32_t startup_order[VFS_STARTUP_READS],startup_begin;
     unsigned startup_count;
     bool startup_started,startup_written;
-    unsigned granted; /* sec-k03: POLICY_* rights frozen at a subject table's open; 0 = kernel table */ };
+    bool image_mount; /* retained ISO backing: deny delete as well as writes */
+    unsigned granted; /* sec-k03: POLICY_* rights frozen at a subject table's open; 0 = kernel table */
+    /* fx-dosclose: the device's accepted publication count after this
+     * description's own last change of a shared physical FAT file, while that
+     * change is not yet covered by a durable frontier; 0 when nothing of it
+     * is at risk or its loss was already reported, UINT64_MAX when unknown.
+     * A recorded lazy-write error reaches this description's close only when
+     * this count is newer than the device's last durable frontier.
+     * fx-dosclose round 2: lazy_first is the count of the oldest change not
+     * yet settled (durable outside every recorded loss, or reported); a later
+     * change extends lazy_version but never hides an earlier change that a
+     * recorded loss window (cache_completion fault_low/fault_high) covers. */
+    uint64_t lazy_version, lazy_first; };
 /* fx-chainwalk round 2: a legacy open (DOS 3Fh, unified IFS) matches a
  * vfs_node only while it is open, so an open, read, close per access learned
  * the chain from its first cluster every time. Recently read files keep their
@@ -340,12 +364,23 @@ struct vfs {
     bool hold_log_valid;
     struct vfs_pending_waits diagnostic_pending; /* namespace owner's values */
     struct vfs_contention_budget diagnostic_budget[27]; /* identity_lock; '-' is 26 */
+    bool diagnostic_owed; /* fx-q3load: a budget holds suppressed records (summary due); set under identity_lock */
     unsigned default_drive; /* operation's legacy path-resolution snapshot */
     struct fat_volume *volumes[26];
     uint32_t drive_flags[26];
     uint8_t slot_type[26]; /* VFS_SLOT_*, namespace lock; floppy/optical set once, VFS_SLOT_REMOVABLE cleared with its reader */
     struct fs_ro_volume *ro_volumes[26];
+    uint32_t image_uid[26], image_session[26]; /* virtual optical visibility; 0 session = ordinary drive */
     uint32_t generation[26];
+    /* fx-ntfsreparse: each letter's Windows mount manager unique ID (an MBR
+     * partition: the disk signature, then the partition's byte offset, 12
+     * bytes little-endian; winreg-kb "Mounted devices"), valid while
+     * volume_id_generation[d] equals generation[d] (set after the attach).
+     * A Volume{GUID} junction reaches the letter whose ID its volume's
+     * mount manager database names (vfs_link_locked). */
+    uint8_t volume_id[26][24], volume_id_length[26];
+    uint32_t volume_id_generation[26];
+    unsigned transaction_pins, range_lock_limit; /* namespace protected, limit is a high-water mark */
     struct vfs_node nodes[VFS_NODES];
     struct vfs_description descriptions[VFS_DESCRIPTIONS];
     struct vfs_table *tables[VFS_TABLES];
@@ -378,6 +413,11 @@ struct vfs {
     struct vfs_watch *watches[VFS_WATCHES]; /* identity_lock; fx-gap61 w32r3 */
     fs_lock watch_poll_lock; /* fx-gap61 w32r4: one network watch listing at a time; before the router lock */
     uint64_t next_watch_serial; /* identity_lock */
+    /* fx-duke3dperf (identity_lock): every subtree arming walk's directory
+     * entries, preemption checkpoints, and the longest run of entries read
+     * without a checkpoint (bounded by VFS_WATCH_SCAN_SERVICE). */
+    uint64_t watch_scan_entries;
+    uint32_t watch_scan_services, watch_scan_run_max;
     unsigned watch_poll_cursor; /* identity_lock */
     struct vfs_change changes[VFS_CHANGES];
     /* G29d start queue (identity_lock): ring of `startup_count` hints from
@@ -403,6 +443,8 @@ struct vfs_table {
      * find). NULL only for kernel tables from vfs_table_init (SYSTEM work:
      * drivers, logs, OWNER backend); never for a user-reachable frontend. */
     struct security_subject *subject;
+    /* Only the pager manager's private SYSTEM table supplies this. */
+    struct fat_tx_reserve *pagefile_reserve;
 };
 struct vfs_find {
     unsigned drive; uint32_t generation, directory, cursor;
@@ -430,6 +472,8 @@ void vfs_reserve_locked(struct vfs *, uint32_t drives);
  * deadline or cancellation (0, or -VFS_ETIMEOUT/-VFS_ECANCELLED/-FS_EBUSY
  * with nothing reserved). */
 int vfs_reserve_request_locked(struct vfs *, uint32_t drives, const struct vfs_request *);
+/* fx-ntfsreparse: reserve drives now or -FS_EBUSY, never waiting (vfs.c). */
+int vfs_reserve_try_locked(struct vfs *, uint32_t drives);
 void vfs_reserve_file_locked(struct vfs *, uint32_t drives,struct vfs_file_identity *);
 void vfs_unlock(struct vfs *);
 /* Diagnostic tag only: call under namespace before starting a mutation. */
@@ -464,6 +508,13 @@ int vfs_read_identity_locked(struct vfs *,struct vfs_file_identity *,struct fat_
 int vfs_read_identity_lent_locked(struct vfs *,struct vfs_file_identity *,struct fat_volume *,
     const struct fat_entry *,struct fat_cursor *,struct fat_points *,struct cache_stream *,bool *,uint64_t *,const uint64_t *,bool,
     int (*)(void *,uint64_t,size_t),void *,void *,size_t,size_t *);
+/* fx-q3load: the same read served only from resident cache sectors while the
+ * caller keeps the namespace (no drive reserved): 0, or -FS_EAGAIN with
+ * nothing consumed when the complete path above is needed (miss, in-flight
+ * I/O on the description, a conflicting reservation or mutation, any error). */
+int vfs_read_identity_cached_locked(struct vfs *,struct vfs_file_identity *,struct fat_volume *,
+    const struct fat_entry *,struct fat_cursor *,struct fat_points *,struct cache_stream *,const bool *,uint64_t,
+    void *,size_t,size_t *);
 /* Namespace/volume turn on entry and return. Native callers additionally
  * retain their px_node/description and borrowed parents across this call. */
 int vfs_fat_transaction_locked(struct vfs *,struct fat_volume *,struct fat_transaction_args);
@@ -532,17 +583,23 @@ uint64_t vfs_directory_generation(struct vfs *, struct fat_volume *, uint32_t di
  * subtree is read here). Fails -FS_ENOSPC at VFS_WATCH_OWNER watches of one
  * owner or VFS_WATCHES in all, -FS_EINVAL for an empty filter. signal(context)
  * runs under the identity lock, from the mutating task, and must not block. */
-int vfs_watch_add_locked(struct vfs *, struct fat_volume *, uint32_t dir, bool subtree, uint32_t filter,
+/* fx-q3cpu2 round 2: `subtree` is 0 (the directory alone), 1 (the whole
+ * subtree) or 2..VFS_WATCH_LEVELS levels of directories counted from the
+ * watched one. A bounded watch follows only those directories: it goes wide
+ * only if they outnumber VFS_WATCH_DIRS, not because the tree below them is
+ * large. A network watch treats every nonzero value as the whole subtree. */
+#define VFS_WATCH_LEVELS 8u
+int vfs_watch_add_locked(struct vfs *, struct fat_volume *, uint32_t dir, unsigned subtree, uint32_t filter,
                          uint32_t owner, void (*signal)(void *), void *context, struct vfs_watch **out);
 /* fx-gap61 w32r4: watch the fs_ro directory id `dir` of drive `drive`
  * (NTFS, CD-ROM), same rules; a subtree of a writable volume is read here. */
-int vfs_watch_add_ro_locked(struct vfs *, unsigned drive, struct fs_ro_volume *, uint64_t dir, bool subtree, uint32_t filter,
+int vfs_watch_add_ro_locked(struct vfs *, unsigned drive, struct fs_ro_volume *, uint64_t dir, unsigned subtree, uint32_t filter,
                             uint32_t owner, void (*signal)(void *), void *context, struct vfs_watch **out);
 /* fx-gap61 w32r4: watch a network directory: unc is its canonical UNC (np_resolve), display the caller's path
  * (listed through the caller's connection), uid/session the caller's np_identity. Takes no I/O; any lock may be
  * held. vfs_watch_prime_network then takes the first listing: call it with no VFS or router lock held, before
  * the watch is visible to anyone who could remove it. */
-int vfs_watch_add_network(struct vfs *, uint32_t uid, uint32_t session, const char *unc, const char *display, bool subtree,
+int vfs_watch_add_network(struct vfs *, uint32_t uid, uint32_t session, const char *unc, const char *display, unsigned subtree,
                           uint32_t filter, uint32_t owner, void (*signal)(void *), void *context, struct vfs_watch **out);
 void vfs_watch_prime_network(struct vfs *, struct vfs_watch *);
 /* fx-gap61 w32r4: list the next due network watch (at most VFS_WATCH_NET_DIRS directories) and signal it when a
@@ -590,7 +647,23 @@ static inline bool vfs_letter_taken(struct vfs *v, unsigned d) { return vfs_driv
  * removes the letter, even with live descriptions. No media writes. */
 int vfs_ro_check_locked(struct vfs *, unsigned drive);
 void vfs_ro_expire_locked(struct vfs *, unsigned drive);
+/* ---- fx-ntfsreparse: junctions and symbolic links (fs_ro.h) -------------
+ * vfs_volume_id_set_locked records drive's mount manager unique ID (at most
+ * 24 bytes) for the volume attached there now. vfs_link_locked reads the
+ * reparse point id of the fs_ro volume on drive (its letter reserved) and
+ * maps its target: 0 with *target the drive it names (FS_RO_LINK_DRIVE; a
+ * Volume{GUID} through the remote database of drive's own volume,
+ * "\System Volume Information\MountPointManagerRemoteDatabase", as the
+ * mount manager restores mount points; ROOTED and RELATIVE: drive itself).
+ * -FS_ENOENT when the target volume is not mounted (path not found),
+ * -FS_EOPNOTSUPP for a reparse point CiukiOS does not follow (it stays an
+ * entry, fx-ntfsbeta), other errors as the read. */
+void vfs_volume_id_set_locked(struct vfs *, unsigned drive, const void *id, unsigned length);
+int vfs_link_locked(struct vfs *, unsigned drive, uint64_t id, struct fs_ro_link *, unsigned *target);
 int vfs_detach(struct vfs *, unsigned drive); /* durable unmount, refuses opens */
+/* Namespace and full removal-set reservations held continuously since
+ * reference preflight and durable preparation. Publication only, no veto. */
+void vfs_detach_prepared_locked(struct vfs *, unsigned drive);
 CKM_EXPORT int vfs_table_init(struct vfs *, struct vfs_table *, unsigned default_drive);
 CKM_EXPORT void vfs_table_destroy(struct vfs_table *);
 /* ---- sec-k03: legacy-table subjects (one block) ----------------------
@@ -611,6 +684,10 @@ struct vfs_policy_target {
 #define VFS_POLICY_MISSING 1u   /* the leaf may be absent: ADD on its parent */
 #define VFS_POLICY_DIRECTORY 2u /* authorize the directory of a find pattern */
 #define VFS_POLICY_CREATE_DIR 4u /* missing leaf is a directory */
+/* fx-ntfsbeta: the leaf is a name operation's entry (stat, delete, rename):
+ * it may be one whose content the filesystem does not open (an NTFS EFS
+ * file, a junction, a symbolic link; px_resolve_entry_as_locked). */
+#define VFS_POLICY_ENTRY 8u
 /* ---- end sec-k03 ----------------------------------------------------- */
 int vfs_update_begin(void);
 int vfs_update_barrier(struct vfs_table *, unsigned drive);
@@ -680,6 +757,19 @@ int vfs_dos_resize(struct vfs_table *, int, uint64_t size);
 CKM_EXPORT int vfs_commit(struct vfs_table *, int);
 int vfs_flush_volume_until(struct vfs *, unsigned, const struct vfs_request *);
 int vfs_completion(struct vfs_table *, int, struct cache_completion *);
+/* fx-dosclose: write-behind error ownership (Windows 98 VCACHE model, see
+ * docs/design/fat-metadata-write-behind.md "Delayed write errors at close").
+ * changed records a description's own change (namespace lock held; the
+ * caller's volume reservation, when any, spans the cache query). delayed
+ * returns the device's recorded lazy-write error once, and only to a
+ * description whose change was not durable when it was recorded; a
+ * description with no such change gets 0 even on a failed device. */
+void vfs_description_changed_locked(struct vfs *, struct vfs_description *, struct fat_volume *);
+int vfs_description_delayed_locked(struct vfs *, struct vfs_description *, struct fat_volume *);
+/* fx-dosclose round 2: an explicit commit's result settles the description
+ * (durable, or its abandoned write already reported to the committer). */
+void vfs_description_committed_locked(struct vfs *, struct vfs_description *, struct fat_volume *, int);
+int vfs_delayed_error(struct vfs_table *, int);
 /* Identity calls serialize internally and retain no data pages. A mapping must
  * own a file/page reference independently of its descriptor. */
 int vfs_identity_get(struct vfs *, struct fat_volume *, struct fat_entry *, struct vfs_file_identity **);
@@ -705,6 +795,12 @@ void vfs_lookup_changed_locked(struct vfs *);
  * at its next lookup, dropping all shared runs and checkpoints. */
 bool vfs_chains_pinned_locked(struct vfs *, struct fat_volume *);
 void vfs_chains_moved_locked(struct vfs *, struct fat_volume *);
+/* fx-inuse round 3, namespace lock held, around one defragmentation step or
+ * native layout migration turn: begin (true) records the objects the
+ * restart pins hold in vol->pin_slots (false: no memory for the record);
+ * end (false) carries the pins of relocated objects to their new slots
+ * and frees the record. */
+bool vfs_relocation_locked(struct vfs *, struct fat_volume *, bool begin);
 int vfs_flush_drive(struct vfs_table *,unsigned drive);
 /* Internal, exclusive boot-log sink. Reserve once; write aligned data in
  * place; publish logical EOF periodically; finish releases unused clusters. */
@@ -742,6 +838,13 @@ struct vfs_pagefile_run { uint64_t lba; uint32_t sectors; };
  * any error. A zero cursor is empty. */
 struct vfs_pagefile_cursor { uint64_t generation; uint32_t first, cluster, index; };
 int vfs_pagefile_extend(struct vfs_table *, int, uint32_t size);
+/* fx-pagergrow: vfs_pagefile_extend with cache-accepted ordered metadata
+ * (no durability barrier per step), and the one durability barrier the
+ * pager takes per extent before it publishes any slot of it. carry (or
+ * NULL): a vfs_pagefile_map cursor of this chain that stays valid across
+ * the append, so the next extent's map walks only its own clusters. */
+int vfs_pagefile_reserve(struct vfs_table *, int, uint32_t size, struct vfs_pagefile_cursor *carry);
+int vfs_pagefile_commit(struct vfs_table *, int);
 /* SYSTEM pager only (kernel tables). The journal trims through
  * vfs_journal_trim, which a user's subject-bound table may call (fx-acc12). */
 int vfs_pagefile_trim(struct vfs_table *, int, uint32_t size);
@@ -776,13 +879,18 @@ int vfs_find_next(struct vfs_table *, struct vfs_find *, struct fat_entry *);
 int vfs_find_first_at(struct vfs_table *, const char *pattern, uint8_t mask, struct vfs_find *,
                       struct fat_entry *, struct fat_dir_hint *);
 int vfs_find_next_at(struct vfs_table *, struct vfs_find *, struct fat_entry *, struct fat_dir_hint *);
+/* fx-ntfsreparse: the reparse tag of the entry name a read-only provider
+ * search just returned (WIN32_FIND_DATA dwReserved0: "If the dwFileAttributes
+ * member includes the FILE_ATTRIBUTE_REPARSE_POINT attribute, this member
+ * specifies the reparse tag"); takes the namespace lock itself. */
+int vfs_find_reparse_tag(struct vfs *, const struct vfs_find *, const char *name, uint32_t *tag);
 bool vfs_dos_match(const char *pattern, const char *short_name);
 int vfs_rename(struct vfs_table *, const char *from, const char *to);
 /* Same subject/share checks; reserves new LFN slots for archive restoration.
  * The target must be absent: no replacement of another object. */
 int vfs_rename_relocate(struct vfs_table *,const char *from,const char *to);
 int vfs_delete(struct vfs_table *, const char *);
-int vfs_mkdir(struct vfs_table *, const char *, uint8_t attr);
+CKM_EXPORT int vfs_mkdir(struct vfs_table *, const char *, uint8_t attr);
 int vfs_rmdir(struct vfs_table *, const char *);
 int vfs_chdir(struct vfs_table *, const char *);
 int vfs_set_drive(struct vfs_table *, unsigned drive);

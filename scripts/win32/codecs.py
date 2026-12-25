@@ -17,7 +17,7 @@ MODULES = ('msacm32', 'imaadp32.acm', 'msadp32.acm', 'msgsm32.acm', 'msvfw32',
 FLAGS = ['--target=i686-pc-windows-msvc', '-march=pentiumpro', '-ffreestanding',
          '-fno-builtin', '-fno-stack-protector', '-mno-sse', '-mno-sse2', '-mno-mmx',
          '-O2', '-Wall', '-Wextra', '-Werror', '-I'+str(ROOT/'sdk/win32/include')]
-KERNEL = {'GetProcessHeap': 0, 'HeapAlloc': 12, 'HeapFree': 12,
+KERNEL = {'GetProcessHeap': 0, 'HeapAlloc': 12, 'HeapFree': 12, 'GetTickCount': 0,
           'CreateFileA': 28, 'WideCharToMultiByte': 32, 'GetFileSize': 8,
           'SetFilePointer': 16, 'ReadFile': 20, 'CloseHandle': 4,
           'GetModuleHandleA': 4, 'LoadLibraryA': 4, 'LoadLibraryW': 4,

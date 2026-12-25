@@ -27,7 +27,9 @@
  *                     one type for every alias. Round 6 (N7): without PAT
  *                     a WC request answers LINUXDRM_CACHING_KEPT_WB and the
  *                     pages stay write-back (the layer flushes caches
- *                     around AGP use), never UC-
+ *                     around AGP use), never UC-; fx-patwc round 2: except
+ *                     on the PAT-erratum CPUs (mtrr_pat_wc_erratum), where
+ *                     the pages become UC- as on Linux without PAT
  *   vmap, vunmap      vmm_vmap/vmm_vunmap with the pages' own direct-map
  *                     type (a list of mixed types is refused)
  *   ram_bytes         pmm_total_usable() pages
@@ -69,7 +71,20 @@
  *                     and the destroy to linuxdrm_user_invalidate/_release
  *                     under the DRM reservation (w32_render3d_locked)
  *   pat_enabled       fx-i915 round 9: mtrr_pat_write_combining (core/mtrr.c,
- *                     PAT programmed at boot)
+ *                     PAT programmed at boot; fx-patwc: 0 on the PAT-erratum
+ *                     CPUs, as Linux)
+ *   phys_wc_add/del   fx-patwc: arch_phys_wc_add/del, core/mtrr.c
+ *                     mtrr_phys_wc_add/mtrr_phys_wc_del
+ *   power_supplied    fx-radeonops final round: power_source_snapshot
+ *                     (core/power_source.c, cache only): 0 on battery, 1 on
+ *                     mains, APM backup or without a known supply
+ *   stolen_memory     fx-radeonops round after the final round (row 4,
+ *                     shared with fx-nvops): stolen_rule.h over g_boot.e820,
+ *                     then pmm_is_reserved for every managed page,
+ *                     vmm_cache_alias_ok(uncached) over the range, no
+ *                     assigned PCI memory BAR inside it, and a registry
+ *                     claim RES_MMIO "stolen-memory" held for the boot
+ *                     (review r2 finding 1; the same range reuses it)
  *   wake, hotplug: NULL. wake: polled handlers run inside the waiting
  *                     thread's own step. hotplug: no PROVIDER module is
  *                     linked yet. */
@@ -89,6 +104,9 @@ struct linuxdrm_kernel_stats {
     uint32_t caching_kept_wb;   /* round 6 (N7): write-combining requests left write-back (no PAT) */
     uint32_t ioremaps, ioremap_refused;   /* fx-r300 round 8 (D24): the platform's ioremap */
     uint32_t user_notifications;          /* fx-i915 round 9: memory changes forwarded to the layer */
+    uint32_t phys_wc_pairs, phys_wc_refused;   /* fx-patwc: arch_phys_wc_add device pairs held, refusals */
+    uint32_t caching_uc_minus;   /* fx-patwc round 2: WC requests made UC- (PAT-erratum CPUs, as Linux) */
+    uint32_t acpi_wait_ms;       /* fx-intelops round 2: the wait for the ACPI nodes before the first probe */
 };
 /* Installs the kernel's platform once (linuxdrm_init). 0 when the layer runs
  * on it, also on later calls; otherwise the layer's answer, kept. */

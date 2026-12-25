@@ -53,6 +53,7 @@ class DOSPropertiesTests(unittest.TestCase):
                 self.assertEqual(hashlib.sha256((frames / (frame + ".ppm")).read_bytes()).hexdigest(), digest, frame)
             self.assertIn("PASS G17 DOS program properties and window controls", result.stdout)
             self.assertIn("PASS fx-vme program profile", result.stdout)
+            self.assertIn('PASS fx-openwith round 2 "?" parameters prompt', result.stdout)
             self.assertIn("PASS fx-dosfit text", result.stdout)
             self.assertIn("PASS fx-dosfit graphics", result.stdout)
             self.assertIn("PASS fx-dosfit text 80x50:", result.stdout)

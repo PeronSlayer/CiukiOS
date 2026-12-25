@@ -34,8 +34,10 @@
  * done), one "STEP position total done" line each; stopping early is a
  * cancel) | sync | umount |
  * manifest | free | writes (requests so far) | check (read-only remount:
- * strict walk of every directory with hashes). Output lines: OK/ERR per
- * command, CUT, FAILED, FILE, DIR, FREE, AT, WRITES, FLAGS. */
+ * strict walk of every directory with hashes; ROMOUNT error reason) |
+ * rwprobe (fx-ntfslogmerge: a read-write mount attempt, unmounted at once;
+ * RWMOUNT error reason). Output lines: OK/ERR per command, CUT, FAILED,
+ * FILE, DIR, FREE, AT, WRITES, FLAGS, ROMOUNT, RWMOUNT. */
 #define _POSIX_C_SOURCE 200809L
 #include <ciuki/ntfs_rw.h>
 #include <ciuki/sha256.h>
@@ -194,7 +196,11 @@ static int walk_dir(const struct ntfs_ro_node *dir, const char *prefix, unsigned
         const struct ntfs_ro_entry *x=&l.v[i];
         if ((x->reference&0xffffffffffffULL)<24 || x->name_space==2) continue;
         char path[3072]; snprintf(path,sizeof(path),"%s/%s",prefix,x->name);
-        struct ntfs_ro_node n; e=ntfs_ro_open(vol,x->reference,&n); if (e) { printf("BAD %s %d\n",path,e); break; }
+        struct ntfs_ro_node n; e=ntfs_ro_open(vol,x->reference,&n);
+        /* fx-ntfsbeta: a reparse point or an EFS-encrypted file (index flags
+         * 0x400, 0x4000) is listed and never opened, as the kernel lists it. */
+        if (e==-95 && (x->file_attributes&0x4400)) { printf("LINK %s %x\n",path,x->file_attributes); e=0; continue; }
+        if (e) { printf("BAD %s %d\n",path,e); break; }
         if (n.directory) { printf("DIR %s %x\n",path,x->file_attributes); e=walk_dir(&n,path,depth+1); }
         else { char hex[65]; uint64_t size; e=hash_node(&n,hex,&size); if (e) { printf("BAD %s %d\n",path,e); break; }
                printf("FILE %s %llu %s %x %llx %llx %llx\n",path,(unsigned long long)size,hex,n.attributes,
@@ -246,6 +252,23 @@ int main(int argc, char **argv)
             e=mount_ro(); if (!e) { struct ntfs_ro_node root; e=ntfs_ro_root(vol,&root); if (!e) e=walk_dir(&root,"",0); ntfs_ro_unmount(vol); }
             pages_report(); if (paged.on && paged.held) e=-12;
             printf("%s check %d\n",e ? "ERR" : "OK",e); if (e) rc=1; continue;
+        }
+        if (!strcmp(cmd,"rwprobe")) {
+            /* fx-ntfslogmerge: whether the library takes the volume
+             * read-write as it stands (RWMOUNT 0 reason=0), or refuses it
+             * with a reason (dirty, recovery required, hibernated). A
+             * refusal is the answer, not an error; a taken mount is
+             * unmounted unchanged (WRITES counts any write). */
+            if (mounted) { ntfs_rw_unmount(vol); mounted=false; }
+            apply_window("none");
+            enum ntfs_ro_reason reason=NTFS_RO_INVALID;
+            e=paged.on ? ntfs_rw_mount_paged(ws,ntfs_ro_core_size(),&page_source,read_blocks,write_blocks,flush_blocks,0,512,disk.sectors,clock_ft,&vol,&reason)
+                       : ntfs_rw_mount(ws,ntfs_rw_workspace_size(),read_blocks,write_blocks,flush_blocks,0,512,disk.sectors,clock_ft,&vol,&reason);
+            printf("RWMOUNT %d reason=%d\n",e,(int)reason);
+            if (!e) { e=ntfs_rw_unmount(vol); if (e) printf("RWUNMOUNT %d\n",e); }
+            else e=0;
+            pages_report(); if (paged.on && paged.held) e=-12;
+            printf("%s rwprobe %d\n",e ? "ERR" : "OK",e); if (e) rc=1; continue;
         }
         if (!mounted) { if (mount_rw()) { printf("ERR mount\n"); return 1; } mounted=true; }
         struct ntfs_ro_node node,parent; char leaf[1024];
@@ -325,6 +348,16 @@ int main(int argc, char **argv)
         else if (!strcmp(cmd,"clock")) { clock_ft=strtoull(argv[++i],0,16); ntfs_rw_clock(vol,clock_ft); }
         else if (!strcmp(cmd,"free")) { uint64_t b; uint32_t cb; e=ntfs_rw_free_space(vol,&b,&cb); if (!e) printf("FREE %llu %u\n",(unsigned long long)b,cb); }
         else if (!strcmp(cmd,"umount")) { e=ntfs_rw_unmount(vol); mounted=false; pages_report(); if (!e && paged.on && paged.held) e=-12; }
+        else if (!strcmp(cmd,"label")) {
+            /* fx-ntfsbeta round 2: ntfs_rw_set_label; the argument is the
+             * label's UTF-16LE bytes in hex ("" for no label). */
+            const char *hex=argv[++i]; size_t n=strlen(hex)/4; uint16_t units[200];
+            if (strlen(hex)%4 || n>200) { fprintf(stderr,"bad label\n"); return 2; }
+            for (size_t k=0;k<n;k++) { unsigned lo,hi; sscanf(hex+k*4,"%2x%2x",&lo,&hi); units[k]=(uint16_t)(lo|hi<<8); }
+            e=ntfs_rw_set_label(vol,units,(uint32_t)n);
+        } else if (!strcmp(cmd,"getlabel")) {
+            char text[200]; e=ntfs_ro_label(vol,text,sizeof(text)); if (!e) printf("LABEL [%s]\n",text);
+        }
         else if (!strcmp(cmd,"writes")) printf("AT %llu\n",(unsigned long long)disk.writes);
         else if (!strcmp(cmd,"manifest")) { struct ntfs_ro_node root; e=ntfs_ro_root(vol,&root); if (!e) e=walk_dir(&root,"",0); }
         else { fprintf(stderr,"unknown command %s\n",cmd); return 2; }

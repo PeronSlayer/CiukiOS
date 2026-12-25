@@ -1,3 +1,4 @@
+#include "../desktop/present_stub.h"
 #include "../desktop/tabnav_walk.h"
 /* SPDX-License-Identifier: MIT
  * Instantiate the production form constructors even when a page's fixture

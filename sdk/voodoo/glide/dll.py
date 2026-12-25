@@ -14,11 +14,16 @@ four per-chip builds and a front DLL per API under the name games load:
   glide2x-voodoo1.dll, glide2x-voodoo2.dll   Glide2x sst1 / cvg
   glide3x.dll, glide2x.dll                   front DLLs (front.c): at process
                                              attach CM_VOODOO_QUERY names the
-                                             board, the matching per-chip DLL
-                                             is loaded and every export jumps
-                                             to its function (a stub of the
-                                             same stack size returning 0
-                                             without a board)
+                                             board; at the first call the
+                                             matching per-chip DLL is loaded
+                                             and every export jumps to its
+                                             function (a noncontinuable loader
+                                             error for a name that build
+                                             lacks). Without
+                                             a board the attach is refused:
+                                             the DLL does not load, as on a
+                                             Windows 9x machine where no 3dfx
+                                             kit was installed (fx-hlupd12u)
 
 fx-voodoo12 round 4: the per-chip DLLs also carry the CiukiOS window copy
 (window.c, window.h) for a session without the pass-through relay: the
@@ -54,7 +59,7 @@ HERE = Path(__file__).resolve().parent
 # DLL name of each per-chip build, and the front DLL of each API.
 BUILDS = {'sst1': 'glide3x-voodoo1', 'cvg': 'glide3x-voodoo2', 'g2-sst1': 'glide2x-voodoo1', 'g2-cvg': 'glide2x-voodoo2'}
 FRONTS = {'glide3x': ('sst1', 'cvg'), 'glide2x': ('g2-sst1', 'g2-cvg')}
-KERNEL32 = ['VirtualAlloc@16', 'VirtualFree@12', 'LoadLibraryA@4', 'GetProcAddress@8', 'FreeLibrary@4']
+KERNEL32 = ['VirtualAlloc@16', 'VirtualFree@12', 'LoadLibraryA@4', 'GetProcAddress@8', 'FreeLibrary@4', 'RaiseException@16', 'ExitProcess@4']
 ADVAPI32 = ['RegOpenKeyExA@20', 'RegQueryValueExA@24', 'RegCloseKey@4']
 # fx-voodoo12 round 4: the window copy's window system (dll.c, window.h).
 USER32 = ['GetActiveWindow@0', 'GetForegroundWindow@0', 'IsWindow@4', 'IsWindowVisible@4', 'IsIconic@4',
@@ -253,16 +258,13 @@ def front(out, name, chip_exports_by_chip):
              'void *cg_front_slots[%d];' % len(names)]
     # Each export jumps through its slot. A slot starts at the export's
     # resolver (front.c cg_front_resolve: the first call loads the board's
-    # DLL and fills every slot), and without a board or name it holds the
-    # fallback: 0 (fldz too for float results) and the export's own stack
-    # cleanup (ret $N, the stdcall argument bytes of the decorated name).
+    # DLL and fills every slot). A missing library/name reaches a terminal
+    # exception thunk with the export index; no API result is fabricated.
     asm = ['__asm__(".text\\n"']
     for i, n in enumerate(names):
-        size = n.rsplit('@', 1)[1]
         asm.append('        ".globl %s\\n%s:\\n jmp *_cg_front_slots+%d\\n"' % (n, n, 4 * i))
         asm.append('        "cg_resolve_%d:\\n pushl $%d\\n jmp cg_resolve_common\\n"' % (i, i))
-        asm.append('        "cg_fallback_%d:\\n%s xorl %%eax,%%eax\\n retl $%s\\n"' %
-                   (i, ' fldz\\n' if union[n] else '', size))
+        asm.append('        "cg_fallback_%d:\\n pushl $%d\\n call _cg_front_unavailable\\n ud2\\n"' % (i, i))
     asm.append('        "cg_resolve_common:\\n pushl %ecx\\n pushl %edx\\n pushl 8(%esp)\\n'
                ' call _cg_front_resolve\\n addl $4, %esp\\n popl %edx\\n popl %ecx\\n addl $4, %esp\\n'
                ' jmp *%eax\\n"')

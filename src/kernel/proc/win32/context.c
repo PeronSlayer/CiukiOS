@@ -5,12 +5,17 @@
 #include <ciuki/win32.h>
 /* User-modifiable EFLAGS: arithmetic flags, TF, DF, AC and ID (Windows
  * EFLAGS_USER_SANITIZE 0x3f4dd7 without the bits this kernel owns: IOPL,
- * NT, RF, VM, VIF and VIP). IF and bit 1 are forced on. */
-#define W32_FLAGS 0x00240dd5u
+ * NT, VM, VIF and VIP). RF is a nonprivileged resume flag: preserve it in
+ * fault CONTEXTs and NtContinue, as KeTrapFrameToContext does on NT.
+ * IF and bit 1 are forced on. */
+#define W32_FLAGS 0x00250dd5u
 void w32_context_capture(struct ciuki_w32_context *c, const struct trap_frame *tf)
 {
     memset(c, 0, sizeof(*c));
-    c->flags = W32_CONTEXT_FULL | W32_CONTEXT_FLOAT;
+    /* KiDispatchException also names CONTEXT_DEBUG_REGISTERS (bit 0x10).
+     * NT exports zero for an inactive thread, even though hardware DR7's
+     * reserved bit 10 reads as one. No debug-register authority is added. */
+    c->flags = W32_CONTEXT_FULL | W32_CONTEXT_FLOAT | 0x10u;
     c->gs = tf->gs; c->fs = tf->fs; c->es = tf->es; c->ds = tf->ds;
     c->edi = tf->edi; c->esi = tf->esi; c->ebx = tf->ebx; c->edx = tf->edx;
     c->ecx = tf->ecx; c->eax = tf->eax; c->ebp = tf->ebp; c->eip = tf->eip;
@@ -96,7 +101,7 @@ uint32_t w32_context_merge(struct ciuki_w32_context *dst, const struct ciuki_w32
  * has no no-execute bit, so heap code is a valid continuation). */
 void w32_context_sanitize(struct ciuki_w32_context *c, bool extended, uint32_t mask)
 {
-    c->flags = W32_CONTEXT_FULL | W32_CONTEXT_FLOAT | (extended && (c->flags & 0x20) ? W32_CONTEXT_EXTENDED : 0);
+    c->flags = W32_CONTEXT_FULL | W32_CONTEXT_FLOAT | 0x10u | (extended && (c->flags & 0x20) ? W32_CONTEXT_EXTENDED : 0);
     c->cs = SEL_UCODE; c->ss = c->ds = c->es = c->gs = SEL_UDATA; c->fs = CIUKI_W32_FS_SELECTOR;
     c->eflags = (c->eflags & W32_FLAGS) | 0x202;
     memset(c->debug, 0, sizeof(c->debug));
@@ -134,10 +139,64 @@ static unsigned skip_prefix(const uint8_t *code, unsigned bytes)
         code[i] == 0x26 || code[i] == 0x64 || code[i] == 0x65)) i++;
     return i;
 }
+/* Only classify the attempted instruction. Never read or change DR state. */
+unsigned w32_debug_move(const uint8_t *code, unsigned bytes)
+{
+    unsigned i = skip_prefix(code, bytes);
+    if (i + 2 >= bytes || code[i] != 0x0f) return 0;
+    return code[i+1] == 0x21 ? 1 : code[i+1] == 0x23 ? 2 : 0;
+}
 bool w32_sysenter(const uint8_t *code, unsigned bytes)
 {
     unsigned i = skip_prefix(code, bytes);
     return i < 14 && i + 1 < bytes && code[i] == 0x0f && code[i + 1] == 0x34;
+}
+/* fx-safedisc round 7: Windows NT's IDT gates 2Dh and 2Eh are open to
+ * CPL 3; CiukiOS's are not, so `int 2Dh`/`int 2Eh` raise #GP with the IDT
+ * bit and the vector in the error code (Intel SDM Vol. 3A 6.13, "Error
+ * Code"; EXT clear for INT n). In a process given the NT version answer:
+ *  - int 2Dh is KiDebugService: it skips one more byte (Eip++) and
+ *    raises STATUS_BREAKPOINT with 3 parameters EAX (the service), ECX
+ *    and EDX (ReactOS ntoskrnl/ke/i386/traphdlr.c KiDebugServiceHandler,
+ *    KiDebugHandler). "Windows uses the EIP register as an exception
+ *    address and then increments the EIP register value" (Check Point
+ *    Research, Anti-Debug: Assembly instructions, "INT 2D"): the address
+ *    is the next instruction, which ReactOS also gives for EAX 0
+ *    (BREAKPOINT_BREAK) and Wine 10.0 (dlls/ntdll/unix/signal_i386.c
+ *    handle_interrupt 0x2d) and ReactOS for other services put one byte
+ *    later. KiDispatchException backs a breakpoint's Context.Eip up by one
+ *    (ReactOS ntoskrnl/ke/i386/exp.c; Wine signal_i386.c
+ *    setup_raise_exception), so the handler sees the next instruction in
+ *    every source. Without a kernel debugger KdpStub handles
+ *    BREAKPOINT_PRINT (1), BREAKPOINT_LOAD_SYMBOLS (3) and
+ *    BREAKPOINT_UNLOAD_SYMBOLS (4) by stepping Eip one byte past the next
+ *    instruction, with no exception (ReactOS ntoskrnl/kd64/kdtrap.c
+ *    KdpStub; BREAKPOINT_COMMAND_STRING (5) joins them after Windows XP:
+ *    Server 2003 for Wine, Vista for Check Point).
+ *  - int 2Eh is KiSystemService, the NT 4.0/2000 system call gate. CiukiOS
+ *    has no NT system service table: every service number gets the answer
+ *    NT gives a number past its table, STATUS_INVALID_SYSTEM_SERVICE in
+ *    EAX, at the next instruction, with no exception. */
+unsigned w32_nt_gate(bool nt, struct trap_frame *tf, const uint8_t *code, unsigned bytes,
+                     struct ciuki_w32_exception *exc)
+{
+    uint32_t vector = (tf->err >> 3) & 0xffu;
+    if (!nt || tf->vector != 13 || (tf->err & 3u) != 2u || (vector != 0x2d && vector != 0x2e)) return W32_GATE_NONE;
+    unsigned i = skip_prefix(code, bytes);
+    if (i >= 14 || i + 1 >= bytes || code[i] != 0xcd || code[i + 1] != vector) return W32_GATE_NONE;
+    uint32_t next = tf->eip + i + 2;
+    if (vector == 0x2e) {
+        tf->eax = W32_STATUS_INVALID_SYSTEM_SERVICE;
+        tf->eip = next;
+        return W32_GATE_RESUME;
+    }
+    if (tf->eax == 1 || tf->eax == 3 || tf->eax == 4) {
+        tf->eip = next + 1;
+        return W32_GATE_RESUME;
+    }
+    *exc = (struct ciuki_w32_exception){.code = W32_EXCEPTION_BREAKPOINT, .address = next, .count = 3,
+        .information = {tf->eax, tf->ecx, tf->edx}};
+    return W32_GATE_BREAKPOINT;
 }
 bool w32_privileged(const uint8_t *code, unsigned bytes)
 {

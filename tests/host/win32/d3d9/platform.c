@@ -1,6 +1,7 @@
 /* Native Windows-boundary fixture. Wine COM and WineD3D are upstream code;
  * window storage and all GL/GDI rendering are CiukiOS production code.
  * SPDX-License-Identifier: MIT */
+#include <malloc.h>
 #include "wined3d_private.h"
 /* fx-d3dhl: the display mode of the fixture (default 320x240; --mode=WxH). */
 unsigned d3d_mode_w=320,d3d_mode_h=240;
@@ -29,7 +30,7 @@ static PEB host_peb;
 static WNDPROC class_proc;
 static struct { WNDPROC proc;LONG_PTR style,exstyle; } windows[24];
 static HWND foreground_window=(HWND)7;
-static struct { const void *key; pthread_mutex_t mutex; RTL_CRITICAL_SECTION_DEBUG debug; } locks[32];
+static struct { const void *key; pthread_mutex_t mutex; } locks[32];
 
 TEB *NtCurrentTeb(void) { return &host_teb; }
 HANDLE GetProcessHeap(void) { return (HANDLE)1; }
@@ -45,6 +46,11 @@ void WINAPI d3d_native_ExitProcess(UINT code) { exit(code); }
  * authored DirectDraw (module 2, stub entry points counting their calls) and
  * ntdll's w32_diag records Wine's choice. */
 int d3d_gl_refused;
+/* fx-d3dbeta round 2: a family boundary whose probe screen is refused
+ * (mesa_common.inc D3D_CAPS_REFUSED, a strong definition) keeps opengl32's
+ * gl_caps_context under --gl-refused: WineD3D's refusal is then the real one
+ * (wglMakeCurrent of the capability context fails), not an absent export. */
+__attribute__((weak)) int d3d_caps_screen_refused;
 int d3d_windowed; /* fx-d3dsav round 2: D3D8/9 windowed swapchain (GPU window region) */
 /* fx-d3dsav round 4 (--no-window-present): a family whose kernel driver has
  * no window present (every one but Savage, sdk/mesa cm_driver.window_present):
@@ -65,8 +71,35 @@ static HRESULT WINAPI authored_enumerate_ex(LPDDENUMCALLBACKEXA cb, void *c, DWO
 { (void)cb;(void)c;assert(f==DDENUM_ATTACHEDSECONDARYDEVICES);authored_calls[3]++;return AUTHORED_RESULT; }
 static HRESULT WINAPI authored_clipper(DWORD f, IDirectDrawClipper **out, IUnknown *o)
 { (void)f;(void)o;authored_calls[4]++;*out=NULL;return AUTHORED_RESULT; }
+/* fx-gtad3d round 2: d3d8/d3d9's answers (directx.c d3d8_ciuki_query), kept
+ * apart from the other records, bounded (snprintf truncates). */
+static char query_records[32768];
+static unsigned query_count[2]; /* fx-gtad3d round 3: records sent by d3d8.dll and d3d9.dll */
+/* fx-gtatexenv: wined3d's legacy texture-environment rejections (at most 32
+ * per process, legacy_rejection), kept for the scene's checks; bounded. */
+static char texenv_records[32*140];
+const char *d3d_native_texenv_records(void) { return texenv_records; }
+static int query_diag(const char *event, const char *module, const char *detail)
+{
+    if (!strcmp(event,"d3d-texenv") || !strcmp(event,"d3d-created")) {
+        assert(!strcmp(module,"wined3d.dll"));
+        printf("%s %s\n",event,detail);
+        if (!strcmp(event,"d3d-texenv")) {
+            size_t n=strlen(texenv_records);
+            snprintf(texenv_records+n,sizeof(texenv_records)-n,"%s;",detail);
+        }
+        return 1;
+    }
+    if (strcmp(event, "d3d-query")) return 0;
+    query_count[!strcmp(module,"d3d9.dll")]++;
+    size_t n=strlen(query_records);
+    snprintf(query_records+n,sizeof(query_records)-n,"%s %s;",module,detail);
+    return 1;
+}
+const char *d3d_native_query_records(void) { return query_records; }
 static void __cdecl fallback_diag(const char *event, const char *module, const char *detail)
 {
+    if (query_diag(event, module, detail)) return;
     size_t n=strlen(fallback_records);
     snprintf(fallback_records+n,sizeof(fallback_records)-n,"%s %s %s;",event,module,detail);
 }
@@ -75,6 +108,7 @@ static void __cdecl fallback_diag(const char *event, const char *module, const c
 static char diag_records[1024];
 static void __cdecl record_diag(const char *event, const char *module, const char *detail)
 {
+    if (query_diag(event, module, detail)) return;
     size_t n=strlen(diag_records);
     snprintf(diag_records+n,sizeof(diag_records)-n,"%s %s %s;",event,module,detail);
 }
@@ -85,8 +119,12 @@ const char *d3d_native_diag_records(void) { return diag_records; }
 static unsigned authored_loads, no_hal_calls;
 static HMODULE __cdecl authored_load(void) { authored_loads++; return AUTHORED_DDRAW; }
 static void WINAPI authored_no_hal(BOOL on) { assert(on); no_hal_calls++; }
+/* fx-gtad3d: under --caps-mode-change too, so that Wine's DirectDraw, if
+ * WineD3D refuses it, takes the authored DirectDraw as in production
+ * (ddraw main.c ddraw_ciuki_authored) instead of resolving to itself. */
+extern int d3d_caps_mode_change;
 HMODULE WINAPI d3d_native_LoadLibraryA(const char *name)
-{ return gl_refused && !strcasecmp(name,"ddraw.dll") ? AUTHORED_DDRAW : (HMODULE)1; }
+{ return (gl_refused || d3d_caps_mode_change) && !strcasecmp(name,"ddraw.dll") ? AUTHORED_DDRAW : (HMODULE)1; }
 HMODULE WINAPI d3d_native_LoadLibraryW(const WCHAR *name) { (void)name; return (HMODULE)1; }
 HMODULE WINAPI d3d_native_GetModuleHandleA(const char *name) { (void)name; return (HMODULE)1; }
 HMODULE WINAPI d3d_native_GetModuleHandleW(const WCHAR *name) { (void)name; return (HMODULE)1; }
@@ -103,7 +141,7 @@ FARPROC WINAPI d3d_native_GetProcAddress(HMODULE module, const char *name)
         if (!strcmp(name, "w32_ddraw_direct3d_no_hal")) return (FARPROC)authored_no_hal;
         return NULL;
     }
-    if (gl_refused && !strcmp(name, "gl_caps_context")) return NULL;
+    if (gl_refused && !d3d_caps_screen_refused && !strcmp(name, "gl_caps_context")) return NULL;
     if (gl_refused && !strcmp(name, "w32_ldr_authored_ddraw")) return (FARPROC)authored_load;
     if (gl_refused && !strcmp(name, "w32_diag")) return (FARPROC)fallback_diag;
     if (!strcmp(name, "w32_diag")) return (FARPROC)record_diag;
@@ -137,22 +175,40 @@ static pthread_mutex_t *lock_for(const void *key)
 }
 void WINAPI EnterCriticalSection(CRITICAL_SECTION *cs) { pthread_mutex_lock(lock_for(cs)); }
 void WINAPI LeaveCriticalSection(CRITICAL_SECTION *cs) { pthread_mutex_unlock(lock_for(cs)); }
-void WINAPI InitializeCriticalSection(CRITICAL_SECTION *cs) {
-    unsigned int i; (void)lock_for(cs);
-    for (i=0;i<ARRAY_SIZE(locks);++i) if(locks[i].key==cs) { cs->DebugInfo=&locks[i].debug;cs->DebugInfo->CriticalSection=cs;break; }
-}
+/* fx-d3d89 round 4: kernel32's critical sections are the CiukiOS core's
+ * (d3d9/core_critical.c builds sdk/win32/ntdll/critical.c): InitializeCriticalSection
+ * and InitializeCriticalSectionAndSpinCount forward to ntdll (scripts/win32/kernel32.py
+ * FORWARDS, kernel32/core.c), InitializeCriticalSectionEx checks its flags and passes
+ * them to RtlInitializeCriticalSectionEx (kernel32/upper.c), DeleteCriticalSection is
+ * RtlDeleteCriticalSection. The model never fills DebugInfo itself (it used to, which
+ * hid the NULL DebugInfo Wine 9.0's wined3d_lock_init_ stores through); only the
+ * locking is a host mutex. */
+extern LONG core_RtlInitializeCriticalSection(CRITICAL_SECTION *);
+extern LONG core_RtlInitializeCriticalSectionAndSpinCount(CRITICAL_SECTION *, ULONG);
+extern LONG core_RtlInitializeCriticalSectionEx(CRITICAL_SECTION *, ULONG, ULONG);
+extern LONG core_RtlDeleteCriticalSection(CRITICAL_SECTION *);
+void WINAPI InitializeCriticalSection(CRITICAL_SECTION *cs)
+{ (void)lock_for(cs); core_RtlInitializeCriticalSection(cs); }
 BOOL WINAPI InitializeCriticalSectionEx(CRITICAL_SECTION *cs, DWORD spin, DWORD flags)
-{ (void)spin; (void)flags; InitializeCriticalSection(cs); return TRUE; }
+{ if (!cs || (flags & 0x00ffffff)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    (void)lock_for(cs); return !core_RtlInitializeCriticalSectionEx(cs, spin & 0x00ffffff, flags); }
 BOOL WINAPI InitializeCriticalSectionAndSpinCount(CRITICAL_SECTION *cs, DWORD spin)
-{ return InitializeCriticalSectionEx(cs, spin, 0); }
+{ (void)lock_for(cs); return !core_RtlInitializeCriticalSectionAndSpinCount(cs, spin); }
 void WINAPI DeleteCriticalSection(CRITICAL_SECTION *cs)
-{ unsigned int i; for (i = 0; i < ARRAY_SIZE(locks); ++i) if (locks[i].key == cs)
+{ unsigned int i; core_RtlDeleteCriticalSection(cs); for (i = 0; i < ARRAY_SIZE(locks); ++i) if (locks[i].key == cs)
     { pthread_mutex_destroy(&locks[i].mutex); locks[i].key = NULL; return; } }
 void *WINAPI HeapAlloc(HANDLE heap, DWORD flags, SIZE_T size)
 { (void)heap; return flags & HEAP_ZERO_MEMORY ? calloc(1, size) : malloc(size); }
 BOOL WINAPI HeapFree(HANDLE heap, DWORD flags, void *p) { (void)heap; (void)flags; free(p); return TRUE; }
+/* fx-d3d89: HEAP_ZERO_MEMORY zeroes the bytes a reallocation adds (Microsoft
+ * HeapReAlloc; WineD3D's wined3d_array_reserve grows its arrays this way, e.g.
+ * the cached display-mode list). The old extent is the allocator's usable
+ * size (exactly the requested size under ASan). */
 void *WINAPI HeapReAlloc(HANDLE heap, DWORD flags, void *p, SIZE_T size)
-{ (void)heap; if (flags & HEAP_ZERO_MEMORY) abort(); return realloc(p, size); }
+{ (void)heap; size_t old = (flags & HEAP_ZERO_MEMORY) && p ? malloc_usable_size(p) : 0;
+    unsigned char *q = realloc(p, size);
+    if (q && (flags & HEAP_ZERO_MEMORY) && size > old) memset(q + old, 0, size - old);
+    return q; }
 extern unsigned d3d_host_window_create(void);
 extern unsigned d3d_host_window_dc(unsigned);
 extern void d3d_host_window_destroy(unsigned);
@@ -164,13 +220,36 @@ int WINAPI ReleaseDC(HWND window, HDC dc)
 { int ok=(uintptr_t)dc == d3d_host_window_dc((uintptr_t)window);if(ok && (uintptr_t)window<24)d3d_dc_releases[(uintptr_t)window]++;return ok; }
 ATOM WINAPI RegisterClassA(const WNDCLASSA *wc) { class_proc = wc->lpfnWndProc; return 1; }
 BOOL WINAPI UnregisterClassA(const char *name, HINSTANCE instance) { (void)name; (void)instance; return TRUE; }
+/* fx-gtad3d (--caps-mode-change): WineD3D's capability window (Wine 9
+ * platform patch, adapter_gl.c wined3d_caps_gl_ctx_create: hidden
+ * WS_OVERLAPPEDWINDOW at 0,0, SM_CXSCREEN x SM_CYSCREEN) keeps the client
+ * extent it was created with when another program changes the display mode
+ * afterwards: USER resizes no hidden window on a mode change. The T23 trial
+ * (boot 187, GTA III pid 28) recorded that client as 1018x741 on the
+ * 1024x768 desktop (CiukiOS USER's WS_OVERLAPPEDWINDOW frame takes 6 x 27
+ * pixels), the model here. Only under the option; every other run keeps one extent for all
+ * windows (the current mode). */
+int d3d_caps_mode_change;
+static unsigned caps_window, caps_window_w, caps_window_h;
+BOOL d3d_native_caps_window_extent(HDC dc, DWORD *w, DWORD *h)
+{
+    if (!d3d_caps_mode_change || !caps_window || (uintptr_t)dc != d3d_host_window_dc(caps_window)) return FALSE;
+    *w = caps_window_w; *h = caps_window_h; return TRUE;
+}
 HWND WINAPI CreateWindowExA(DWORD ex, const char *cls, const char *title, DWORD style,
     int x, int y, int w, int h, HWND parent, HMENU menu, HINSTANCE instance, void *param)
 { (void)cls; (void)title; (void)x; (void)y; (void)w; (void)h; (void)parent; (void)menu; (void)instance; (void)param;
-    if(!strcmp(title,"WineD3D fake window")) assert(!(style & (WS_VISIBLE|WS_POPUP)));
+    int caps=!strcmp(title,"WineD3D fake window");
+    if(caps) assert(!(style & (WS_VISIBLE|WS_POPUP)));
     unsigned id=d3d_host_window_create();windows[id].proc=class_proc;windows[id].style=style;windows[id].exstyle=ex;
+    if(caps && d3d_caps_mode_change) {
+        assert(!caps_window && (style & WS_OVERLAPPEDWINDOW) == WS_OVERLAPPEDWINDOW && w > 6 && h > 27);
+        caps_window=id; caps_window_w=(unsigned)w-6; caps_window_h=(unsigned)h-27;
+    }
     return (HWND)(uintptr_t)id; }
-BOOL WINAPI DestroyWindow(HWND window) { d3d_host_window_destroy((uintptr_t)window);return TRUE; }
+BOOL WINAPI DestroyWindow(HWND window)
+{ if((uintptr_t)window==caps_window) caps_window=0;
+    d3d_host_window_destroy((uintptr_t)window);return TRUE; }
 BOOL WINAPI IsWindow(HWND window) { return (uintptr_t)window>=7 && (uintptr_t)window<24 && d3d_host_window_dc((uintptr_t)window); }
 BOOL WINAPI IsWindowVisible(HWND window) { return IsWindow(window) && (windows[(uintptr_t)window].style & WS_VISIBLE); }
 BOOL WINAPI IsWindowUnicode(HWND window) { (void)window; return FALSE; }
@@ -197,14 +276,38 @@ BOOL WINAPI EnumDisplayDevicesW(const WCHAR *name, DWORD index, DISPLAY_DEVICEW 
     d3d_native_wcscpy(d->DeviceName,L"\\\\.\\DISPLAY1");
     d3d_native_wcscpy(d->DeviceString,L"CiukiOS host display fixture");
     d->StateFlags=DISPLAY_DEVICE_ATTACHED_TO_DESKTOP|DISPLAY_DEVICE_PRIMARY_DEVICE; return TRUE; }
+/* fx-d3d89: the mode list is the registry (start) mode and, when that is not
+ * 640x480, 640x480 in the same depth (a period display lists both; WineD3D
+ * caches the list, so it is static). While the mode-change Reset step tracks
+ * it, ChangeDisplaySettingsExW changes the current mode (NULL restores the
+ * registry mode); otherwise it is only counted, as before. */
+static int track_display_mode;
+static unsigned registry_w, registry_h;
+void d3d_native_track_display_mode(int on)
+{
+    if (on && !track_display_mode) { registry_w = d3d_mode_w; registry_h = d3d_mode_h; }
+    if (!on && track_display_mode) { d3d_mode_w = registry_w; d3d_mode_h = registry_h; }
+    track_display_mode = on;
+}
 BOOL WINAPI EnumDisplaySettingsExW(const WCHAR *name, DWORD index, DEVMODEW *m, DWORD flags)
-{ (void)name; (void)flags; if (index != ENUM_CURRENT_SETTINGS && index != ENUM_REGISTRY_SETTINGS && index) return FALSE;
-    memset(m,0,sizeof(*m)); m->dmSize=sizeof(*m); m->dmPelsWidth=d3d_mode_w; m->dmPelsHeight=d3d_mode_h;
+{ (void)name; (void)flags;
+    unsigned base_w = track_display_mode ? registry_w : d3d_mode_w, base_h = track_display_mode ? registry_h : d3d_mode_h;
+    unsigned w = d3d_mode_w, h = d3d_mode_h;
+    if (index == ENUM_REGISTRY_SETTINGS || !index) { w = base_w; h = base_h; }
+    else if (index == 1 && !(base_w == 640 && base_h == 480)) { w = 640; h = 480; }
+    else if (index != ENUM_CURRENT_SETTINGS) return FALSE;
+    memset(m,0,sizeof(*m)); m->dmSize=sizeof(*m); m->dmPelsWidth=w; m->dmPelsHeight=h;
     m->dmBitsPerPel=d3d_native_color_bits(); m->dmDisplayFrequency=60; m->dmFields=DM_PELSWIDTH|DM_PELSHEIGHT|DM_BITSPERPEL|DM_DISPLAYFREQUENCY;
     return TRUE; }
 unsigned d3d_display_changes;
 LONG WINAPI ChangeDisplaySettingsExW(const WCHAR *n, DEVMODEW *m, HWND w, DWORD f, void *p)
-{ (void)n; (void)m; (void)w; (void)f; (void)p; d3d_display_changes++; return DISP_CHANGE_SUCCESSFUL; }
+{ (void)n; (void)w; (void)f; (void)p; d3d_display_changes++;
+    if (track_display_mode) {
+        if (!m) { d3d_mode_w = registry_w; d3d_mode_h = registry_h; }
+        else if ((m->dmFields & (DM_PELSWIDTH|DM_PELSHEIGHT)) == (DM_PELSWIDTH|DM_PELSHEIGHT) && m->dmPelsWidth && m->dmPelsHeight)
+        { d3d_mode_w = m->dmPelsWidth; d3d_mode_h = m->dmPelsHeight; }
+    }
+    return DISP_CHANGE_SUCCESSFUL; }
 HMONITOR WINAPI MonitorFromPoint(POINT p, DWORD flags) { (void)p; (void)flags; return (HMONITOR)1; }
 HMONITOR WINAPI MonitorFromWindow(HWND w, DWORD flags) { (void)w; (void)flags; return (HMONITOR)1; }
 BOOL WINAPI GetMonitorInfoW(HMONITOR h, MONITORINFO *m)
@@ -217,9 +320,19 @@ BOOL WINAPI GetMonitorInfoW(HMONITOR h, MONITORINFO *m)
 unsigned char __wine_dbg_get_channel_flags(struct __wine_debug_channel *channel)
 { (void)channel; return 1u << __WINE_DBCL_ERR; }
 const char *__wine_dbg_strdup(const char *s) { static _Thread_local char b[1024]; snprintf(b,sizeof(b),"%s",s); return b; }
-int __wine_dbg_output(const char *s) { return fputs(s,stderr); }
+/* fx-gtad3d round 3: the run's ERR messages, also kept (bounded: snprintf
+ * truncates), so that a case can name the message behind a winediag record
+ * (--caps-mode-change=none). */
+static char wine_errors[8192];
+static int wine_error_open;
+static void wine_error_append(const char *s)
+{ size_t n=strlen(wine_errors); snprintf(wine_errors+n,sizeof(wine_errors)-n,"%s",s); }
+const char *d3d_native_wine_errors(void) { return wine_errors; }
+int __wine_dbg_output(const char *s)
+{ if (wine_error_open) { wine_error_append(s); wine_error_open=!strchr(s,'\n'); } return fputs(s,stderr); }
 int __wine_dbg_header(enum __wine_debug_class c, struct __wine_debug_channel *ch, const char *f)
-{ if (c != __WINE_DBCL_ERR) return 0; fprintf(stderr,"wine:%s:%s: ", ch->name, f); return 1; }
+{ if (c != __WINE_DBCL_ERR) return 0; fprintf(stderr,"wine:%s:%s: ", ch->name, f);
+  char head[160]; snprintf(head,sizeof(head),"wine:%s:%s: ",ch->name,f); wine_error_append(head); wine_error_open=1; return 1; }
 int __wine_setjmpex(void *buf, void *frame) { (void)buf; (void)frame; return 0; }
 DWORD __wine_exception_handler_page_fault(void *a, void *b, void *c, void *d)
 { (void)a; (void)b; (void)c; (void)d; abort(); }
@@ -379,6 +492,58 @@ static void gl_refused_check(void) {
     printf("FALLBACK records: %s\n",fallback_records);
     assert(!strcmp(fallback_records,"load wineddraw.dll direct3d:authored-fallback-gl-refused;"
                    "load d3d8.dll direct3d8:no-hal-gl-refused;load d3d9.dll direct3d9:no-hal-gl-refused;"));
+    /* fx-gtad3d round 2 (review r1 finding 3): the answers of the objects
+     * without a HAL are recorded, numbers only, once per distinct answer:
+     * the device queries' D3DERR_NOTAVAILABLE that the T23 trial's log could
+     * not show. */
+    printf("QUERY records: %s\n",query_records);
+    char want[160];
+    for(unsigned v=8;v<=9;v++) {
+        snprintf(want,sizeof(want),"d3d%u.dll GetAdapterCount:0:0:0:0:1:0:0:0:0;",v);assert(strstr(query_records,want));
+        snprintf(want,sizeof(want),"d3d%u.dll GetAdapterDisplayMode:0:0:0:0:0:%x:%x:",v,d3d_mode_w,d3d_mode_h);
+        assert(strstr(query_records,want));
+        for(unsigned type=1;type<=3;type++) {
+            snprintf(want,sizeof(want),"d3d%u.dll GetDeviceCaps:0:%x:0:0:8876086a:0:0:0:0;",v,type);
+            assert(strstr(query_records,want));
+        }
+        snprintf(want,sizeof(want),"d3d%u.dll CreateDevice:0:1:20:0:8876086a:0:0:0:0;",v);assert(strstr(query_records,want));
+        snprintf(want,sizeof(want),"d3d%u.dll CheckDeviceType:1:1:",v);assert(strstr(query_records,want)); /* adapter 1: INVALIDCALL */
+    }
+    assert(!strstr(query_records,"NVIDIA")&&!strstr(query_records,"Wine")); /* no identifier strings */
+    size_t before=strlen(query_records);
+    void *again=d3d8_native_Direct3DCreate8(220);
+    assert(again);no_hal_object(again,8);
+    assert(strlen(query_records)==before); /* the same answers again: no new record */
+    /* fx-gtad3d round 3 (review r2 findings 1 and 3): 96 records per module,
+     * then 16 kept for the answers that decide a program's path
+     * (GetDeviceCaps, CreateDevice, a failed call); the counters stop at
+     * their caps. A long run of distinct routine answers (GetAdapterIdentifier
+     * with 200 flag values) fills the 96 first. */
+    for(unsigned v=8;v<=9;v++) {
+        unsigned shift=v==9,*count=&query_count[v==9];
+        void *d3d=v==8?d3d8_native_Direct3DCreate8(220):d3d9_native_Direct3DCreate9(32);
+        unsigned char identifier[1200],caps[1024],params[64]={0};void *device=(void *)1;
+        assert(d3d && *count<96);
+        for(DWORD f=0;f<200;f++)
+            assert(SLOT(d3d,5,HRESULT (WINAPI *)(void *,UINT,DWORD,void *))(d3d,0,0x100+f,identifier)==S_OK);
+        assert(*count==96);
+        assert(SLOT(d3d,5,HRESULT (WINAPI *)(void *,UINT,DWORD,void *))(d3d,0,0x1000,identifier)==S_OK);
+        assert(*count==96); /* routine and over the cap: dropped */
+        SLOT(d3d,13+shift,HRESULT (WINAPI *)(void *,UINT,UINT,void *))(d3d,0,4,caps);
+        assert(*count==97);
+        assert(SLOT(d3d,15+shift,HRESULT (WINAPI *)(void *,UINT,UINT,HWND,DWORD,void *,void **))(d3d,0,1,(HWND)7,0x40,params,&device)==D3DERR_NOTAVAILABLE_HR);
+        assert(*count==98);
+        snprintf(want,sizeof(want),"d3d%u.dll GetDeviceCaps:0:4:",v);assert(strstr(query_records,want));
+        snprintf(want,sizeof(want),"d3d%u.dll CreateDevice:0:1:40:0:8876086a:",v);assert(strstr(query_records,want));
+        for(UINT format=100;format<130;format++) /* adapter 1: D3DERR_INVALIDCALL, failed calls */
+            assert(SLOT(d3d,9,HRESULT (WINAPI *)(void *,UINT,UINT,UINT,UINT,BOOL))(d3d,1,1,format,format,FALSE)==D3DERR_INVALIDCALL_HR);
+        assert(*count==112);
+        SLOT(d3d,13+shift,HRESULT (WINAPI *)(void *,UINT,UINT,void *))(d3d,0,5,caps);
+        assert(*count==112); /* the reserve is spent too */
+        assert(SLOT(d3d,2,ULONG (WINAPI *)(void *))(d3d)==0);
+    }
+    printf("PASS fx-gtad3d round 3 d3d-query budget: d3d8 and d3d9 each stop at 96 routine answers "
+           "and keep 16 more for GetDeviceCaps, CreateDevice and failed calls\n");
     printf("PASS fx-d3dsav GL provider refused: DirectDrawEnumerateA/ExA, DirectDrawCreate/Ex and "
            "DirectDrawCreateClipper reach the authored DirectDraw (private load, Direct3D without a HAL), "
            "Direct3D8/9 objects over NO3D: adapter queries answer, device queries and CreateDevice "
@@ -386,13 +551,43 @@ static void gl_refused_check(void) {
 }
 /* fx-d3dsav round 14 (scene.c, D3D7): a DirectDraw-first program's caps. */
 extern void ddraw_first(void);
-extern void provider_resources(void), public_bridge(void), public_presentation(void);
-static int d3d_public_bridge, d3d_public_present;
+extern void provider_resources(void), public_bridge(void), public_presentation(void), public_no_hal(void);
+extern void caps_mode_change7(void), caps_mode_change8(void), caps_mode_change9(void); /* fx-gtad3d (scene.c) */
+extern void probe_cost7(void), probe_cost8(void), probe_cost9(void); /* fx-d3dbeta (scene.c) */
+static int d3d_probe_cost;
+static int d3d_public_bridge, d3d_public_present, d3d_public_no_hal;
 int d3d_provider_resources;
 int d3d_ddraw_first;
 /* fx-d3dsav round 14: the upstream backport regressions (backport.c). */
 extern void backport7(void),backport8(void),backport9(void);
 int d3d_backport_mode;
+/* fx-gtatexconv: GTA III's first-run texture conversion on D3D8 (rwconv.c). */
+extern void rwconv8(void);
+int d3d_rwconv_mode,d3d_rwconv_draw,d3d_rwstream;
+#include "rwframe.h"
+int d3d_rwframe;
+struct rw_metrics rw;
+
+/* Count the upstream work even if a redundant load or sampler call
+ * returns early. Only linked into the Savage runner. */
+extern void __real_wined3d_buffer_load(struct wined3d_buffer *,struct wined3d_context *,const struct wined3d_state *);
+void __wrap_wined3d_buffer_load(struct wined3d_buffer *b,struct wined3d_context *c,const struct wined3d_state *s) {
+    if(d3d_rwframe) rw.loads++;
+    __real_wined3d_buffer_load(b,c,s);
+}
+extern void __real_wined3d_device_context_set_samplers(struct wined3d_device_context *,enum wined3d_shader_type,
+        unsigned,unsigned,struct wined3d_sampler *const *);
+void __wrap_wined3d_device_context_set_samplers(struct wined3d_device_context *c,enum wined3d_shader_type type,
+        unsigned start,unsigned count,struct wined3d_sampler *const *samplers) {
+    if(d3d_rwframe) rw.samplers++;
+    __real_wined3d_device_context_set_samplers(c,type,start,count,samplers);
+}
+struct gl_context;
+extern void __real__mesa_validate_all_lighting_tables(struct gl_context *);
+void __wrap__mesa_validate_all_lighting_tables(struct gl_context *c) {
+    if(d3d_rwframe) rw.tables++;
+    __real__mesa_validate_all_lighting_tables(c);
+}
 /* One calloc of d3d_calloc_fail_size bytes fails (the link wraps calloc). */
 extern void *__real_calloc(size_t,size_t);
 size_t d3d_calloc_fail_size;
@@ -410,6 +605,7 @@ extern void *__real_malloc(size_t);
 size_t d3d_malloc_fail_size;
 unsigned d3d_malloc_failures;
 void *__wrap_malloc(size_t size) {
+    if(d3d_rwframe) rw.allocations++;
     if(d3d_malloc_fail_size && size==d3d_malloc_fail_size) { d3d_malloc_fail_size=0;d3d_malloc_failures++;return NULL; }
     return __real_malloc(size);
 }
@@ -432,16 +628,26 @@ int main(int argc,char **argv) {
         else if(!strcmp(argv[i],"--windowed"))d3d_windowed=1;
         else if(!strcmp(argv[i],"--no-window-present"))d3d_no_window_present=1;
         else if(!strcmp(argv[i],"--ddraw-first"))d3d_ddraw_first=1; /* fx-d3dsav round 14 */
+        else if(!strcmp(argv[i],"--probe-cost"))d3d_probe_cost=1; /* fx-d3dbeta */
         else if(!strcmp(argv[i],"--public-bridge"))d3d_public_bridge=1;
+        else if(!strcmp(argv[i],"--public-no-hal"))d3d_public_no_hal=gl_refused=1;
         else if(!strcmp(argv[i],"--public-present"))d3d_public_present=1;
         else if(!strcmp(argv[i],"--provider-resources"))d3d_provider_resources=1;
         else if(!strcmp(argv[i],"--backport"))d3d_backport_mode=1; /* fx-d3dsav round 14 */
+        else if(!strcmp(argv[i],"--rwconv"))d3d_rwconv_mode=1; /* fx-gtatexconv */
+        else if(!strcmp(argv[i],"--rwconv-draw"))d3d_rwconv_mode=d3d_rwconv_draw=1;
+        else if(!strcmp(argv[i],"--rwstream"))d3d_rwconv_mode=d3d_rwstream=1;
+        else if(!strcmp(argv[i],"--rwstream-local")) { d3d_rwconv_mode=1;d3d_rwstream=2; }
+        else if(!strcmp(argv[i],"--rwframe")) { d3d_rwconv_mode=d3d_rwframe=1;d3d_rwstream=2; }
         else if(!strncmp(argv[i],"--texture=",10))d3d_texture_format=strtoul(argv[i]+10,NULL,0);
         else if(!strncmp(argv[i],"--depth=",8))d3d_depth_format=strtoul(argv[i]+8,NULL,0);
         else if(!strncmp(argv[i],"--mode=",7)) {
             char *x;d3d_mode_w=strtoul(argv[i]+7,&x,10);assert(*x=='x');d3d_mode_h=strtoul(x+1,NULL,10);
             assert(d3d_mode_w>=320 && d3d_mode_w<=1024 && d3d_mode_h>=240 && d3d_mode_h<=768);
         }
+        else if(!strcmp(argv[i],"--caps-mode-change=context"))d3d_caps_mode_change=1; /* fx-gtad3d */
+        else if(!strcmp(argv[i],"--caps-mode-change=formats"))d3d_caps_mode_change=2;
+        else if(!strcmp(argv[i],"--caps-mode-change=none"))d3d_caps_mode_change=3; /* fx-gtad3d round 3 */
         else if(!strncmp(argv[i],"--scene=",8)) { d3d_selected_scene=atoi(argv[i]+8);assert(d3d_selected_scene>=0 && d3d_selected_scene<=2); }
         else { fprintf(stderr,"Unknown fixture option: %s\n",argv[i]);return 2; }
     }
@@ -456,15 +662,23 @@ int main(int argc,char **argv) {
     d3d_native_surface_open(1);
     /* Only the Savage boundary models other modes (its kernel layout rule). */
     assert((d3d_mode_w==320 && d3d_mode_h==240) || d3d_native_driver()==1);
-    if(d3d_public_present)public_presentation();
+    if(d3d_public_no_hal)public_no_hal();
+    else if(d3d_public_present)public_presentation();
     else if(d3d_public_bridge)public_bridge();
     else if(d3d_provider_resources)provider_resources();
     else if(gl_refused)gl_refused_check();
+    else if(d3d_caps_mode_change) { if(version==7)caps_mode_change7();else if(version==8)caps_mode_change8();else {assert(version==9);caps_mode_change9();} }
     else if(d3d_ddraw_first) { assert(version==7);ddraw_first(); }
+    else if(d3d_probe_cost) { if(version==7)probe_cost7();else if(version==8)probe_cost8();else {assert(version==9);probe_cost9();} }
+    else if(d3d_rwconv_mode) { assert(version==8);rwconv8(); }
     else if(d3d_backport_mode) { if(version==7)backport7();else if(version==8)backport8();else {assert(version==9);backport9();} }
     else if(version==5)scene5();else if(version==6)scene6();else if(version==7)scene7();else if(version==8)scene8();else {assert(version==9);scene9();}
     d3d_native_surface_close(1);
-    for(unsigned i=0;i<ARRAY_SIZE(locks);i++)if(locks[i].key)DeleteCriticalSection((void *)locks[i].key);
+    /* fx-d3d89 round 4: the sections still registered are Wine's static ones (never deleted);
+     * only the host mutexes go. Their debug blocks stay reachable from them. */
+    extern unsigned d3d_core_debug_blocks;
+    printf("D3D_CORE critical-section debug blocks still live at exit=%u\n",d3d_core_debug_blocks);
+    for(unsigned i=0;i<ARRAY_SIZE(locks);i++)if(locks[i].key){pthread_mutex_destroy(&locks[i].mutex);locks[i].key=NULL;}
     return 0;
 }
 

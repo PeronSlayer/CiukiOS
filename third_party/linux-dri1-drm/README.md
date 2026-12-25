@@ -45,3 +45,12 @@ unchanged against the private Linux DRM service header of
 `src/kernel/drivers/video/mach64/mesa/include`; see
 [the validation record](../../docs/validation/fx-mesamach64.md).
 
+
+The `i810/` directory holds the Linux v6.1.100 i810 DRM module
+(byte-identical in v6.2.16, the last release; removed in v6.3 by commit
+`cab18866feade5ffa0cadc5e632528b2050e8e28`). The fx-mesai810 port compiles
+its verifier and emitters with `CIUKI_DRM_PORT`. The whole module
+(`src/kernel/drivers/video/i810/i810_drm`, fx-intelops) compiles every
+function against private Linux 6.1 service headers. Every change is listed in
+[`i810/PATCHES.md`](i810/PATCHES.md); see
+[the module contract](../../docs/design/i810-drm-complete.md).

@@ -40,7 +40,8 @@ int k32_status(int32_t s) {
     last_error = 87;
   return !s;
 }
-void *k32_alloc(DWORD n) { return calloc(1, n ? n : 1); }
+static unsigned k32_pages; /* fx-hlperf3: page mappings (W32_VM_ALLOC in production) */
+void *k32_alloc(DWORD n) { k32_pages++; return calloc(1, n ? n : 1); }
 void k32_free(void *p, DWORD n) {
   (void)n;
   free(p);
@@ -79,11 +80,8 @@ uint32_t w32_shim_stub(volatile uint32_t *once, const char *dll, const char *nam
 WCHAR W32API RtlUpcaseUnicodeChar(WCHAR c) {
   return (c >= 'a' && c <= 'z') || (c >= 0xe0 && c <= 0xfe && c != 0xf7) ? c - 32 : c;
 }
-NTSTATUS W32API RtlInitializeCriticalSectionAndSpinCount(RTL_CRITICAL_SECTION *cs, ULONG n) {
-  cs->SpinCount = n;
-  return 0;
-}
-/* Model process heap for the f5-20C debug blocks of InitializeCriticalSectionEx. */
+/* Model process heap for the debug blocks of ntdll's RtlInitializeCriticalSectionEx
+ * (sdk/win32/ntdll/critical.c, linked: f5-20C, fx-d3d89 round 4). */
 static int debug_blocks, fail_heap;
 HANDLE W32API GetProcessHeap(void) { return &peb; }
 void *W32API RtlAllocateHeap(void *heap, ULONG flags, uint32_t n) {
@@ -465,6 +463,24 @@ BOOL W32API GetVolumeInformationA(const char *r, char *label, DWORD ls, DWORD *s
   *flags = 6;
   return 1;
 }
+/* fx-ntfsbeta round 2 made GetVolumeInformationW read the kernel's UTF-8
+ * volume record (files.c k32_volume_query), which this fixture does not
+ * link: the fixture's volume, as GetVolumeInformationA above gives it
+ * (fx-hlperf3: the link failed since 25273361b). */
+BOOL k32_volume_query(const char *r, struct ciuki_w32_disk_info *i) {
+  record(0, r);
+  memset(i, 0, sizeof(*i));
+  snprintf(i->label, sizeof(i->label), "CIUKI\xc3\xa9");
+  snprintf(i->filesystem, sizeof(i->filesystem), "FAT32");
+  i->serial = 0x1234;
+  i->max_component = 255;
+  i->filesystem_flags = 6;
+  return 1;
+}
+void k32_volume_done(const struct ciuki_w32_disk_info *i, DWORD error) {
+  (void)i;
+  (void)error;
+}
 DWORD W32API GetPrivateProfileStringA(const char *s, const char *k, const char *d, char *out,
                                       DWORD n, const char *f) {
   record(0, s);
@@ -518,9 +534,12 @@ BOOL W32API WritePrivateProfileStructA(const char *s, const char *k, const void 
   seen_flags = n;
   return 1;
 }
+/* fx-safedisc round 7: OutputDebugStringA's last error stands after
+ * OutputDebugStringW: kept by Windows 98 (0), 2 in an NT-version process. */
+static DWORD debug_answer;
 void W32API OutputDebugStringA(const char *s) {
   record(0, s);
-  last_error = 0xdead;
+  if (debug_answer) last_error = debug_answer;
 }
 HANDLE W32API CreateSemaphoreA(SECURITY_ATTRIBUTES *sa, LONG i, LONG m, const char *n) {
   (void)sa;
@@ -957,6 +976,11 @@ static void unicode_layer(void) {
   CHECK(!strcmp(seen[0], "C:\\?") && last_error == 77);
   OutputDebugStringW(0);
   CHECK(!strcmp(seen[0], "") && last_error == 77);
+  debug_answer = 2;
+  OutputDebugStringW(han);
+  CHECK(!strcmp(seen[0], "C:\\?") && last_error == 2);
+  debug_answer = 0;
+  last_error = 77;
   CHECK(lstrcmpW(W("abc"), W("abd")) < 0 && lstrcmpW(W("b"), W("a")) > 0 && !lstrcmpW(W("x"), W("x")));
   CHECK(lstrcmpW(0, W("a")) < 0 && lstrcmpW(W("a"), 0) > 0 && !lstrcmpW(0, 0));
   CHECK(lstrcmpW(W("ab"), W("abc")) < 0);
@@ -1412,22 +1436,35 @@ static void runtime_tests(void) {
         once_runs == 2);
   CHECK(!InitOnceExecuteOnce(0, once_cb, 0, 0) && last_error == 87);
   RTL_CRITICAL_SECTION cs;
-  CHECK(InitializeCriticalSectionEx(&cs, 4000, 0x01000000) && cs.SpinCount == 4000);
+  void *const no_debug = (void *)~(uintptr_t)0;
+  teb.ProcessEnvironmentBlock = &peb;
+  peb.ProcessHeap = &peb;
+  CHECK(InitializeCriticalSectionEx(&cs, 4000, 0x01000000) && cs.SpinCount == 4000 &&
+        cs.DebugInfo == no_debug && cs.LockCount == -1);
   CHECK(!InitializeCriticalSectionEx(&cs, 0, 1) && last_error == 87);
-  /* f5-20C: RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO allocates an owned
-   * debug block (Wine names sections in Spare[0]); NO_DEBUG_INFO wins. */
+  /* f5-20C, fx-d3d89 round 4 (Wine 10.0 kernelbase InitializeCriticalSectionEx ->
+   * ntdll RtlInitializeCriticalSectionEx): RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO
+   * allocates an owned debug block (Wine names sections in Spare[0]) and wins over
+   * NO_DEBUG_INFO; without it DebugInfo is Wine's (void *)-1 marker. */
   memset(&cs, 0, sizeof(cs));
   CHECK(InitializeCriticalSectionEx(&cs, 0, 0x10000000) && cs.DebugInfo && debug_blocks == 1);
   RTL_CRITICAL_SECTION_DEBUG *debug = cs.DebugInfo;
   CHECK(debug->CreatorBackTraceIndex == W32_CS_DEBUG_OWNED && debug->CriticalSection == &cs &&
         !debug->Spare[0] && debug->ProcessLocksList.Flink == &debug->ProcessLocksList);
-  CHECK(RtlFreeHeap(&peb, 0, debug) && !debug_blocks);
+  CHECK(!RtlDeleteCriticalSection(&cs) && !cs.DebugInfo && !debug_blocks);
   memset(&cs, 0, sizeof(cs));
-  CHECK(InitializeCriticalSectionEx(&cs, 0, 0x11000000) && !cs.DebugInfo && !debug_blocks);
-  CHECK(InitializeCriticalSectionEx(&cs, 0, 0) && !cs.DebugInfo && !debug_blocks);
+  CHECK(InitializeCriticalSectionEx(&cs, 0, 0x11000000) && cs.DebugInfo != no_debug && debug_blocks == 1);
+  CHECK(!RtlDeleteCriticalSection(&cs) && !cs.DebugInfo && !debug_blocks);
+  CHECK(InitializeCriticalSectionEx(&cs, 0, 0) && cs.DebugInfo == no_debug && !debug_blocks);
+  CHECK(!RtlDeleteCriticalSection(&cs) && !cs.DebugInfo);
+  /* No process-heap block: a shared, never freed block, so a forced DebugInfo
+   * is never NULL (the store through it must not fault). */
   fail_heap = 1;
-  CHECK(!InitializeCriticalSectionEx(&cs, 0, 0x10000000) && last_error == 8 && !debug_blocks);
+  CHECK(InitializeCriticalSectionEx(&cs, 0, 0x10000000) && cs.DebugInfo && cs.DebugInfo != no_debug &&
+        !debug_blocks);
   fail_heap = 0;
+  ((RTL_CRITICAL_SECTION_DEBUG *)cs.DebugInfo)->Spare[0] = (uintptr_t)"kernel32_upper_test.c: shared";
+  CHECK(!RtlDeleteCriticalSection(&cs) && !cs.DebugInfo && !debug_blocks);
   /* Delay-load descriptor in a synthetic image: RVA-based attributes. */
   struct {
     uint32_t attributes, dll, module, iat, names, bound, unload, stamp;
@@ -1540,10 +1577,38 @@ static void console_and_w21(void) {
   CHECK(!ActivateActCtx(0, &cookie) && diagnostics == 11);
   puts("PASS kernel32 upper W21 activation context WOW64 description");
 }
+/* fx-hlperf3 item 2: the W profile, search and debug entry points convert
+ * their string arguments and short results in the frame; only a string
+ * longer than a path (263 characters) maps a buffer of its own. Before,
+ * every argument and the result buffer mapped and released a page (one
+ * W32_VM_ALLOC and one W32_VM_FREE each, and a demand-zero fault). */
+static void hlperf3_wide_buffers(void) {
+  WCHAR out[300], *part = 0;
+  unsigned before = k32_pages;
+  CHECK(GetPrivateProfileStringW(W("Sect\xe9"), W("Key"), W("def"), out, 300, W("C:\\A.INI")) == 5 &&
+        wide_equal(out, "valu\xe9"));
+  CHECK(GetProfileStringW(W("windows"), W("device"), W(""), out, 300) == 5);
+  CHECK(WritePrivateProfileStringW(W("S"), W("K"), W("v\xe9"), W("f.ini")));
+  CHECK(GetPrivateProfileIntW(W("S"), W("K"), 41, W("f.ini")) == 42);
+  (void)SearchPathW(W("C:\\GAME"), W("hl"), W(".exe"), 300, out, &part);
+  OutputDebugStringW(W("hlperf3"));
+  unsigned short_pages = k32_pages - before;
+  char text[281];
+  memset(text, 'a', 280);
+  text[280] = 0;
+  before = k32_pages;
+  CHECK(WritePrivateProfileStringW(W("S"), W("K"), W(text), W("f.ini")));
+  unsigned long_pages = k32_pages - before;
+  printf("COST fx-hlperf3 W entry points: 6 calls with short strings, page mappings %u (before 19: one per "
+         "string argument and result buffer); a 280-character value %u\n", short_pages, long_pages);
+  CHECK(!short_pages && long_pages == 1);
+  puts("PASS fx-hlperf3 W strings in the frame: profile, SearchPath and debug text map no page");
+}
 int main(void) {
   teb.ProcessEnvironmentBlock = &peb;
   peb.ProcessParameters = &parameters;
   unicode_layer();
+  hlperf3_wide_buffers();
   search_and_legacy_files();
   locale_tests();
   message_tests();

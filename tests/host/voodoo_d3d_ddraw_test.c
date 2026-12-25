@@ -33,6 +33,14 @@
 #include <stdio.h>
 #include <string.h>
 
+/* The ddraw fixture's support.c names the resident-GDI hooks that the engine's
+ * resident_test.inc defines (fx-hlaccel round 2, dfc21ec7c); this test replaces
+ * that engine, so it supplies the same model: resident GDI off, a virtual clock. */
+BOOL host_resident_gdi;
+static uint64_t resident_now;
+uint64_t host_resident_clock(void) { return resident_now; }
+void host_resident_wait(uint64_t target) { if (target > resident_now) resident_now = target; }
+
 static struct {
     DWORD device;              /* gl_board_query's answer, 0 none */
     unsigned queries, loads, frees, wine_creates, wine_creates_ex;

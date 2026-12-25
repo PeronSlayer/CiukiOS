@@ -257,6 +257,16 @@ def link_fields(raw):
     return tuple(fields)
 
 
+def _size(path):
+    """A file's size, 0 when it is gone. After a wait that ended on its deadline, a stall or
+    the cap, the installer's processes still run while the result is collected: a file
+    listed a moment before (a temporary file of setup.tmp) can be gone by its stat()."""
+    try:
+        return path.stat().st_size
+    except FileNotFoundError:
+        return 0
+
+
 def start_menu_uninstaller(root):
     """The command line of the Start menu shortcut whose file name says "uninstall" (C:\\WINDOWS\\Start Menu,
     the per-user profile menus included), as "target" arguments; None when there is none."""
@@ -264,7 +274,10 @@ def start_menu_uninstaller(root):
         parts = [p.casefold() for p in path.relative_to(root / 'C').parts]
         if 'start menu' not in parts or 'uninst' not in path.stem.casefold():
             continue
-        fields = link_fields(path.read_bytes())
+        try:
+            fields = link_fields(path.read_bytes())
+        except FileNotFoundError:   # gone since the listing (see _size)
+            continue
         if fields and fields[1]:
             return '"%s"%s' % (fields[1], ' ' + fields[2] if fields[2] else '')
     return None
@@ -574,7 +587,11 @@ def run_one(name, seconds=None, options=None, until=None):
                 with open(trace_file, 'w') as out:
                     for entry in list(service.trace):
                         out.write(' '.join(str(x) for x in entry) + '\n')
-            result['timeout'] = any(c.process.poll() is None for c in list(service.children))
+            # fx-comclean: poll every child (a list, not a short-circuiting
+            # generator), so each exited process is reaped and its exit code is
+            # read below. RPCSS never exits; any() stopped at it and the servers
+            # started after it read as running (exit None) although they had ended.
+            result['timeout'] = any([c.process.poll() is None for c in list(service.children)])
             installed_registry = uninstall_entries(service.registry)
             if os.environ.get('CIUKI_CENSUS_REGDUMP'):
                 # Local diagnosis only: registry create/set/delete requests with their access masks.
@@ -614,9 +631,9 @@ def run_one(name, seconds=None, options=None, until=None):
             program = [p for p in written if 'TEMP' not in p.parts and 'WINDOWS' not in p.parts]
             installed = [p for p in written if 'TEMP' not in p.parts and p.relative_to(service.root / 'C').parts[0]
                          not in ('WINDOWS', 'System', 'Program Files')]
-            result['written'] = {'files': len(written), 'bytes': sum(p.stat().st_size for p in written),
+            result['written'] = {'files': len(written), 'bytes': sum(_size(p) for p in written),
                                  'temp_files': len(temp), 'program_files': len(program),
-                                 'program_bytes': sum(p.stat().st_size for p in program),
+                                 'program_bytes': sum(_size(p) for p in program),
                                  'system_files': len([p for p in written if 'SYSTEM' in p.parts or 'SYSTEM32' in p.parts]),
                                  'links': len([p for p in written if p.suffix.lower() in ('.lnk', '.pif')]),
                                  'other_installed_files': len(installed)}
@@ -636,14 +653,14 @@ def run_one(name, seconds=None, options=None, until=None):
                 folder = Path(keep) / name
                 folder.mkdir(parents=True, exist_ok=True)
                 for path in written:
-                    if path.suffix.lower() in ('.exe', '.dll', '.tmp', '.ocx', '.e32') and path.stat().st_size > 64:
+                    if path.suffix.lower() in ('.exe', '.dll', '.tmp', '.ocx', '.e32') and _size(path) > 64:
                         shutil.copyfile(path, folder / path.name)
             result['uninstall_keys'] = len(installed_registry)
             if os.environ.get('CIUKI_CENSUS_VERBOSE'):
                 result['uninstall_values'] = {k: sorted(v) for k, v in installed_registry.items()}
             installed_files = result['written']['program_files'] + result['written']['system_files']
             hives = sorted((service.root / 'hives').rglob('*'))
-            result['hives_bytes'] = sum(p.stat().st_size for p in hives if p.is_file())
+            result['hives_bytes'] = sum(_size(p) for p in hives if p.is_file())
             result['dialogs'] = sum(1 for p in procs if p['dialogs'])
             stage = 'started'
             if any(p['dialogs'] or p['frames'] for p in procs):
@@ -680,6 +697,13 @@ def run_one(name, seconds=None, options=None, until=None):
     except Exception as error:  # the census records harness failures, it does not stop
         result['stage'] = 'harness-error'
         result['error'] = repr(error)[:300]
+        # Where it failed (file, line, function of the innermost frames of census.py and its helpers):
+        # an OSError's repr does not name its file.
+        import traceback
+        result['error_at'] = ['%s:%d %s' % (Path(f.filename).name, f.lineno, f.name)
+                              for f in traceback.extract_tb(error.__traceback__)[-3:]]
+        if getattr(error, 'filename', None):   # its extension only: names may be the vendor's
+            result['error_file'] = Path(str(error.filename)).suffix
     finally:
         for cleanup in reversed(case._cleanups):
             try:

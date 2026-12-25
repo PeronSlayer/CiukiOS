@@ -3,22 +3,43 @@
  * the host. Paths are redirected under argv[1]; the SYSTEM log service, the
  * media device and the recovery calls are scripted. */
 #include "desktop/replay_base.h"
+#include "../../apps/hwreport/report.h"
 #include <assert.h>
 #include <dirent.h>
 #include <stdarg.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 static const char *root;
+int t_hr_format(const struct hr_source *,char *,size_t,size_t *);
 static char *map(const char *path,char out[4096]) { snprintf(out,4096,"%s%s",root,path); return out; }
 /* Round 4: on_claim runs when a final .ZIP name is created exclusively
  * (another collector publishing that same name first). */
 static void (*on_claim)(const char *path);
+/* fx-isocollect R3: Cancel arrives while a publication operation waits. */
+static void (*during_claim_open)(int fd);
+static void (*during_claim_close)(void);
+static int claim_fd=-1;
+static unsigned claim_attempts;
 static int t_open(const char *p,int flags,...)
 { char m[4096]; mode_t mode=0; if (flags&O_CREAT) { va_list ap; va_start(ap,flags); mode=(mode_t)va_arg(ap,int); va_end(ap); }
   size_t k=strlen(p);
   struct stat taken;
   if ((flags&O_EXCL) && k>4 && !strcmp(p+k-4,".ZIP") && on_claim && stat(map(p,m),&taken)) { void (*hook)(const char *)=on_claim; on_claim=NULL; hook(p); }
-  if (!strcmp(p,"/dev/media")) return open("/dev/null",O_RDONLY); return open(map(p,m),flags,mode); }
+  if (!strcmp(p,"/dev/media")) return open("/dev/null",O_RDONLY);
+  int fd=open(map(p,m),flags,mode),error=errno;
+  if ((flags&O_EXCL) && k>4 && !strcmp(p+k-4,".ZIP")) {
+      claim_attempts++;if(fd>=0)claim_fd=fd;
+      if(during_claim_open)during_claim_open(fd);
+  }
+  errno=error;return fd; }
+static int t_close(int fd)
+{
+    int result=close(fd),error=errno;
+    if(fd==claim_fd){
+        claim_fd=-1;void (*hook)(void)=during_claim_close;during_claim_close=NULL;if(hook)hook();
+    }
+    errno=error;return result;
+}
 static FILE *t_fopen(const char *p,const char *mode) { char m[4096]; return fopen(map(p,m),mode); }
 static int t_stat(const char *p,struct stat *st) { char m[4096]; return stat(map(p,m),st); }
 static DIR *t_opendir(const char *p) { char m[4096]; return opendir(map(p,m)); }
@@ -26,12 +47,14 @@ static DIR *t_opendir(const char *p) { char m[4096]; return opendir(map(p,m)); }
  * MS-DOS rename does, and then fails the retry (EIO), so a writer that
  * deletes the old archive before its rename loses it. */
 static int rename_mode;
+static unsigned rename_calls;
 /* Round 3 (review-testerlogs-2 P2-7): an archive name that is visible and
  * empty when the completed temporary is renamed over it (a reservation a
  * terminated collector would leave behind as an invalid CIUKILOG.ZIP). */
 static unsigned visible_empty;
 static int t_rename(const char *a,const char *b)
 {
+    rename_calls++;
     char x[4096],y[4096]; struct stat st;
     if (rename_mode==1) {
         if (!stat(map(b,y),&st)) { errno=EEXIST; return -1; }
@@ -43,9 +66,19 @@ static int t_rename(const char *a,const char *b)
 }
 static int t_unlink(const char *a) { char x[4096]; return unlink(map(a,x)); }
 static size_t write_budget=(size_t)-1;
+static int fail_central;
+static void (*during_sync)(void);
+static void (*during_media)(void);
+static uint32_t during_media_op=MEDIA_GET_STATE;
+static int t_fsync(int fd)
+{
+    void (*hook)(void)=during_sync;during_sync=NULL;if(hook)hook();
+    return fsync(fd);
+}
 static void (*during_write)(void);   /* round 2: a second collector runs while the first one writes */
 static ssize_t t_write(int fd,const void *p,size_t n)
 {
+    if (fail_central && n>=4 && !memcmp(p,"PK\1\2",4)) { errno=ENODEV;return -1; }
     if (n>write_budget) { errno=ENOSPC; return -1; }
     write_budget-=n;
     void (*hook)(void)=during_write; during_write=NULL; if (hook) hook();
@@ -53,25 +86,30 @@ static ssize_t t_write(int fd,const void *p,size_t n)
 }
 #define hr_format t_hr_format
 #define open t_open
+#define close t_close
 #define fopen t_fopen
 #define stat(p,s) t_stat(p,s)
 #define opendir t_opendir
 #define rename t_rename
 #define unlink t_unlink
 #define write t_write
+#define fsync t_fsync
 #include "../../apps/hwreport/collect.c"
 #undef hr_format
 #undef open
+#undef close
 #undef fopen
 #undef stat
 #undef opendir
 #undef rename
 #undef unlink
 #undef write
+#undef fsync
 #include "../../sdk/libzip/ciukizip.h"
 /* ---- scripted kernel ---- */
 static int log_service=1;           /* 1 serves <root>/logs, 0 ENOSYS, 2 EPERM */
 static uint32_t generation=5;
+static void remove_at_sync(void) { generation++; }
 static const char *filesystem_f="FAT32";   /* MEDIA_GET_FILESYSTEM of F: (NULL: no answer) */
 static const char *logs_dir(char out[4096]) { snprintf(out,4096,"%s/system/logs",root); return out; }
 int ciuki_system_log_read(unsigned scope,const char *name,uint32_t offset,void *buffer,size_t capacity,size_t *got,uint32_t *total)
@@ -84,6 +122,24 @@ int ciuki_system_log_read(unsigned scope,const char *name,uint32_t offset,void *
     fseek(f,0,SEEK_END); long size=ftell(f); *total=(uint32_t)size; *got=0;
     if (offset<(uint32_t)size && capacity) { fseek(f,(long)offset,SEEK_SET); *got=fread(buffer,1,capacity,f); }
     fclose(f); return 0;
+}
+/* fx-updatedist round 7: ciuki_update_read (op UPDATE_CACHE READ) serves <root>/system/update/<name>. */
+static unsigned update_reads;
+int ciuki_update_read(const char *name,void *buffer,size_t capacity,size_t *got,uint32_t *total,uint32_t *written_utc)
+{
+    assert(name && buffer && capacity>=1 && capacity<=CIUKI_UPDATE_CACHE_FEED_MAX);
+    update_reads++;
+    if (got) *got=0;
+    if (total) *total=0;
+    if (written_utc) *written_utc=0;
+    if (strcmp(name,"BASE.TXT") && strcmp(name,"APPLIED.TXT") && strcmp(name,"FEED.TXT")) { errno=EINVAL; return -1; }
+    char p[4096]; snprintf(p,sizeof(p),"%s/system/update/%s",root,name);
+    FILE *f=fopen(p,"rb"); if (!f) { errno=ENOENT; return -1; }
+    fseek(f,0,SEEK_END); long size=ftell(f); fseek(f,0,SEEK_SET);
+    size_t n=fread(buffer,1,capacity,f); fclose(f);
+    if (got) *got=n;
+    if (total) *total=(uint32_t)size;
+    return 0;
 }
 int ciuki_system_log_list(unsigned scope,unsigned index,char name[CIUKI_SYSTEM_LOG_NAME_MAX],uint32_t *total)
 {
@@ -102,6 +158,7 @@ int ciuki_system_log_list(unsigned scope,unsigned index,char name[CIUKI_SYSTEM_L
 int ciuki_devctl(int fd,uint32_t op,void *out,uint32_t size)
 {
     (void)fd;
+    if(op==during_media_op){void (*hook)(void)=during_media;during_media=NULL;if(hook)hook();}
     if (op==MEDIA_GET_STATE) { assert(size==sizeof(struct ciuki_media_state)); struct ciuki_media_state *s=out;
         s->removable_mask=1u<<5; s->type[5]=CIUKI_MEDIA_USB; s->generation[5]=generation; return 0; }
     if (op==MEDIA_GET_SPACE) { struct ciuki_media_space *s=out; s->cluster_bytes=4096; s->total_clusters=1000; s->free_clusters=s->drive==5 ? 900 : 10; return 0; }
@@ -143,6 +200,12 @@ static unsigned temporaries(const char *folder)
     while ((e=readdir(d))) { size_t k=strlen(e->d_name); if (k>4 && !strcmp(e->d_name+k-4,".TMP")) n++; }
     closedir(d); return n;
 }
+static unsigned archives(const char *folder)
+{
+    char p[4096];DIR *d=opendir(map(folder,p));assert(d);unsigned n=0;struct dirent *e;
+    while((e=readdir(d))){size_t k=strlen(e->d_name);if(k>4&&!strcmp(e->d_name+k-4,".ZIP"))n++;}
+    closedir(d);return n;
+}
 static int same_file(const char *a,const char *b)
 {
     char x[4096],y[4096]; FILE *f=fopen(map(a,x),"rb"),*g=fopen(map(b,y),"rb"); if (!f || !g) { if (f) fclose(f); if (g) fclose(g); return 0; }
@@ -165,6 +228,40 @@ static void other_collector(const char *path)
 {
     char m[4096]; FILE *f=fopen(map(path,m),"wb"); assert(f);
     fputs("another collector's archive",f); fclose(f);
+}
+static unsigned cancel_phase;
+static volatile int *media_cancel;
+static void cancel_in_media(void) { assert(!*media_cancel);*media_cancel=1; }
+enum cancel_point { CANCEL_STATE, CANCEL_FILESYSTEM, CANCEL_CLAIM_OPEN, CANCEL_CLAIM_COLLISION, CANCEL_CLAIM_CLOSE };
+static enum cancel_point cancel_point;
+static void cancel_in_claim_open(int fd)
+{
+    if((fd>=0)==(cancel_point==CANCEL_CLAIM_OPEN)){
+        during_claim_open=NULL;cancel_in_media();
+    }
+}
+static void media_step(void *ctx,unsigned item,unsigned items,uint64_t done,uint64_t total)
+{
+    (void)items;(void)done;(void)total;
+    if (item==HR_PROGRESS_PUBLISHING) {
+        media_cancel=ctx;
+        if(cancel_point==CANCEL_STATE||cancel_point==CANCEL_FILESYSTEM){
+            during_media_op=cancel_point==CANCEL_STATE?MEDIA_GET_STATE:MEDIA_GET_FILESYSTEM;
+            during_media=cancel_in_media;
+        }else if(cancel_point==CANCEL_CLAIM_CLOSE)during_claim_close=cancel_in_media;
+        else during_claim_open=cancel_in_claim_open;
+    }
+}
+static void final_step(void *ctx,unsigned item,unsigned items,uint64_t done,uint64_t total)
+{
+    (void)items;(void)done;(void)total;
+    if (item==cancel_phase) *(volatile int *)ctx=1;
+}
+static uint32_t archive_crc(const char *path)
+{
+    char name[4096],b[1024];FILE *f=fopen(map(path,name),"rb");assert(f);
+    uint32_t crc=0;size_t n;while((n=fread(b,1,sizeof(b),f)))crc=hr_crc32_update(crc,b,n);
+    assert(!ferror(f));fclose(f);return crc;
 }
 int main(int argc,char **argv)
 {
@@ -244,6 +341,15 @@ int main(int argc,char **argv)
     assert(!io.size(io.ctx,"log:BOOT.LOG",&bytes) && bytes>40);
     char buf[64]; size_t got=0; assert(!io.read(io.ctx,"log:BOOT.LOG",6,buf,4,&got) && got==4 && !memcmp(buf,"VMM ",4));
     assert(io.size(io.ctx,"log:BOOT2.LOG",&bytes)==-ENOENT && !io.size(io.ctx,"file:/System/BUILD.TXT",&bytes));
+    /* fx-updatedist round 7: BASE.TXT (SYSTEM-only C:\SYSTEM\UPDATE) through the kernel's READ, also at an offset */
+    assert(io.size(io.ctx,"update:BASE.TXT",&bytes)==-ENOENT);
+    put("/system/update/BASE.TXT","0123456789abcdef\n");
+    unsigned reads_before=update_reads;
+    assert(!io.size(io.ctx,"update:BASE.TXT",&bytes) && bytes==17);
+    assert(!io.read(io.ctx,"update:BASE.TXT",10,buf,4,&got) && got==4 && !memcmp(buf,"abcd",4));
+    assert(!io.read(io.ctx,"update:BASE.TXT",17,buf,4,&got) && got==0);
+    assert(update_reads==reads_before+3 && io.size(io.ctx,"update:FEEDSEQ.TXT",&bytes)==-EINVAL);
+    { char rm[4096]; assert(!unlink(map("/system/update/BASE.TXT",rm))); }
     /* An older kernel (ENOSYS): the LOGS folder itself; no user scope. */
     log_service=0;
     machine=0; for (unsigned i=0;!io.list(io.ctx,i,leaf,&bytes);i++) { assert(strncmp(leaf,"ulog:",5)); machine++; }
@@ -365,10 +471,55 @@ int main(int argc,char **argv)
     assert(missing && strstr(missing,"Not collected: error")); free(missing);
     c->manifest_error=0;
     assert(!hr_collect_save(c,NULL));
+    /* Production formatter -> production scrubber -> ZIP -> sync -> publish,
+     * including generated entries after the last input reached 100%. */
+    assert(!hr_format(&n->source,c->report,HR_TEXT_MAX,&c->report_length));
+    for (unsigned mode=HR_MODE_DESKTOP;mode<=HR_MODE_SAFE;mode++) {
+        c->mode=mode;hr_collect_select(c,0);assert(!hr_collect_save(c,NULL));
+        char *real=entry(c->saved_path,"HARDWARE/CIUKIREP.TXT");
+        assert(real && strstr(real,"[CPU]") && strstr(real,"[Memory map]"));free(real);
+    }
+    uint32_t previous=archive_crc(c->saved_path);
+    /* The medium disappears during central-directory output or during sync.
+     * Neither path may replace the previous complete ZIP or leak a temporary. */
+    fail_central=1;assert(hr_collect_save(c,NULL)==-ENODEV);fail_central=0;
+    assert(!temporaries("/mnt/f") && archive_crc(c->saved_path)==previous);
+    during_sync=remove_at_sync;assert(hr_collect_save(c,NULL)==-ENODEV);generation=5;
+    assert(!temporaries("/mnt/f") && archive_crc(c->saved_path)==previous);
+    const unsigned phases[]={HR_PROGRESS_FINALISING,HR_PROGRESS_SYNCING,HR_PROGRESS_PUBLISHING};
+    for (unsigned i=0;i<3;i++) {
+        cancel=0;cancel_phase=phases[i];
+        struct hr_bundle_progress final_progress={(void *)&cancel,final_step,&cancel};
+        assert(hr_collect_save(c,&final_progress)==-ECANCELED);
+        assert(!temporaries("/mnt/f") && archive_crc(c->saved_path)==previous);
+    }
+    /* fx-isocollect R2/R3: Esc during the final state/filesystem query or
+     * a non-FAT name claim (successful open, collision, close). No rename,
+     * old ZIP unchanged, no temporary or empty claim left on any filesystem.
+     * A failed filesystem query must not bypass cancellation via fallback. */
+    const char *filesystems[]={"FAT32","NTFS",NULL};
+    for (unsigned mode=HR_MODE_DESKTOP;mode<=HR_MODE_SAFE;mode++) {
+        c->mode=mode;
+        for(unsigned fs=0;fs<3;fs++)for(cancel_point=CANCEL_STATE;cancel_point<=CANCEL_CLAIM_CLOSE;cancel_point++){
+            if(!fs&&cancel_point>=CANCEL_CLAIM_OPEN)continue; /* FAT needs no claim. */
+            filesystem_f=filesystems[fs];cancel=0;
+            unsigned before=rename_calls,claimed=claim_attempts,count=archives("/mnt/f");
+            struct hr_bundle_progress media_progress={(void *)&cancel,media_step,&cancel};
+            assert(hr_collect_save(c,&media_progress)==-ECANCELED && cancel);
+            assert(!during_media && !during_claim_open && !during_claim_close && claim_fd<0);
+            assert(rename_calls==before && !temporaries("/mnt/f") && archives("/mnt/f")==count);
+            assert(archive_crc(c->saved_path)==previous && same_file("/mnt/f/CIUKILOG.ZIP",c->saved_path));
+            if(cancel_point<=CANCEL_FILESYSTEM)assert(claim_attempts==claimed);
+            if(cancel_point==CANCEL_CLAIM_COLLISION)assert(claim_attempts==claimed+1);
+        }
+    }
+    filesystem_f="FAT32";
+    cancel=0;assert(!hr_collect_save(c,NULL));
     hr_collect_free(c); free(c); free(n);
     puts("PASS collect adapter: log service and ulog listing, older-kernel folder fallback, EPERM for a non-administrator, names from accounts/sharing, Safe Mode, compact on a small destination, atomic save, medium change, full disk, cancel");
     puts("PASS collect adapter round 2: exclusive per-collection temporary, another program's CIUKILOG.TMP untouched, two collectors at once, refused replacement keeps the old archive, no replacement off FAT (next free CIUKILnn.ZIP)");
     puts("PASS collect adapter round 3: off FAT the completed temporary takes the next free name with one rename, programs with provenance from the roots and the ledger, program names kept without provenance");
     puts("PASS collect adapter round 4: off FAT the final name claimed exclusively before the rename (a name another collector took is skipped, its archive intact), stale temporaries and empty claims removed, fresh ones kept");
+    puts("PASS isocollect round 3: desktop/Safe cancellation during media state/filesystem query and claim open/collision/close, no rename or leaked temporary/claim, previous ZIP intact");
     return 0;
 }

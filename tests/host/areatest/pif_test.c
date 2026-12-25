@@ -3,8 +3,14 @@
 #include "../desktop/replay_base.h"
 int ciuki_dosvm(uint32_t,struct ciuki_dosvm_command *);
 #include "../../../apps/areatest/pif_fixture.h"
+#include "../../../apps/dosbox/pif_launch.h"
 #include <assert.h>
 int main(void) {
+    assert(!dosbox_pif_requires_waited(0,1,0,1,1)); /* cx2.pif, properties only */
+    assert(dosbox_pif_requires_waited(0,1,0,1,0));  /* execution still waited */
+    assert(dosbox_pif_requires_waited(0,1,0,0,1));
+    assert(dosbox_pif_requires_waited(1,1,0,1,1));  /* cannot turn the witness into a shell */
+    assert(dosbox_pif_requires_waited(0,1,1,1,1));
     uint8_t bytes[DOSBOX_PIF_BYTES];assert(!at_pif_fixture(bytes));
     /* Independent checks of the PIFEX chain and the 386 memory fields. */
     assert(!memcmp(bytes+0x171,"MICROSOFT PIFEX",14));

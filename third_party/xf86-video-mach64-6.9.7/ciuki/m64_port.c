@@ -214,9 +214,41 @@ unsigned m64_port_video_ram_kb(int chip, uint32_t mem_cntl)
     unsigned v = GetBits(mem_cntl, CTL_MEM_SIZEB);
     return v < 8 ? (v + 1) * 512 : v < 12 ? (v - 3) * 1024 : (v - 7) * 2048;
 }
+/* fx-e500cursor: the CursorOffset ATIPreInit chooses (atipreinit.c
+ * 1783-1852, little-endian build): VideoRAM from MEM_CNTL (lines 806-825,
+ * never the firmware's VBE total), LinearSize from CONFIG_CNTL (1788-1808),
+ * AcceleratorVideoRAM = LinearSize less the 2 KiB MMIO tail when the
+ * registers are in the linear aperture (no auxiliary BAR2 aperture,
+ * atiprobe.c 216-247) or the chip predates the 264VT-B (1829-1836), then
+ * ServerVideoRAM = min(VideoRAM, AcceleratorVideoRAM) - 1 KiB (1838-1851).
+ * 0: ATIPreInit finds no linear aperture and fails ("Linear aperture not
+ * available", 1924-1929), so there is no cursor image. */
+uint32_t m64_port_cursor_offset(int chip, uint32_t mem_cntl, uint32_t config_cntl, bool mmio_in_linear)
+{
+    if (chip < 0) return 0;
+    int video_ram = (int)m64_port_video_ram_kb(chip, mem_cntl);
+    uint32_t linear_base = GetBits(config_cntl, CFG_MEM_AP_LOC) << 22, linear_size = 0;
+    if ((config_cntl & CFG_MEM_AP_SIZE) != CFG_MEM_AP_SIZE) {
+        linear_size = GetBits(config_cntl, CFG_MEM_AP_SIZE) << 22;
+        if (linear_base && !linear_size)
+            linear_size = (chip <= ATI_CHIP_88800GXD && video_ram < 4096) ? 4u * 1024 * 1024 : 8u * 1024 * 1024;
+    }
+    if (!linear_base || !linear_size) return 0;
+    int accelerator = (int)(linear_size >> 10);
+    if (mmio_in_linear || chip < ATI_CHIP_264VTB) accelerator -= 2;
+    int server = video_ram;
+    if (server > accelerator) server = accelerator;
+    server--;
+    return server > 0 ? (uint32_t)server << 10 : 0;
+}
 bool m64_port_chip_dri(int chip) { return chip >= ATI_CHIP_264GTPRO && chip <= ATI_CHIP_MOBILITY; }
 bool m64_port_chip_early(int chip) { return chip < ATI_CHIP_264VTB; }
 unsigned m64_port_chip_dac_bits(int chip) { return chip >= ATI_CHIP_264CT ? 8 : 6; }
+int m64_port_chip_panel_io(int chip)
+{
+    return chip == ATI_CHIP_264LT ? 1 :
+           chip == ATI_CHIP_264LTPRO || chip == ATI_CHIP_264XL || chip == ATI_CHIP_MOBILITY ? 2 : 0;
+}
 int m64_port_leave(struct xddx *p) { return xddx_leave(p); }
 int m64_port_close(struct xddx *p) { return xddx_close(p); }
 int m64_port_sync(struct xddx *p) { return xddx_sync(p); }
@@ -326,6 +358,7 @@ void m64_port_info(const struct xddx *p, struct m64_info *out)
     out->crt_display = pATI->OptionCRTDisplay;
     out->mmio_cache = pATI->OptionMMIOCache;
     out->cursor_offset = pATI->CursorOffset;
+    out->cursor_image = pATI->pCursorImage;
     out->linear_base = (uint32_t)pATI->LinearBase;
     out->linear_size = (uint32_t)pATI->LinearSize;
     out->cpio_base = (uint32_t)pATI->CPIOBase;
@@ -348,3 +381,20 @@ void m64_port_info(const struct xddx *p, struct m64_info *out)
     out->image_write = s->xaa && s->xaa->SetupForImageWrite && s->xaa->SubsequentImageWriteRect;
     out->hw_cursor = s->cursor != NULL;
 }
+
+int m64_port_resident_rows(struct xddx *p,unsigned rows)
+{
+    if(rows>ATIMach64MaxY+1u)return -EINVAL_;
+    int e=xddx_resident_rows(p,rows);if(e)return e;
+    ATIPtr a=ATIPTR(p->current->scrn);
+    unsigned bottom=rows?rows-1u:p->mode.height-1u;
+    if(a->NewHW.sc_bottom!=bottom) {
+        /* A kept firmware mode may have a visible-only scissor. Keep the
+         * DDX's authoritative context and its write cache consistent so
+         * both ordinary XAA draws and a DRI hand-back use admitted rows. */
+        a->NewHW.sc_bottom=bottom;e=m64_port_dri_sync(p);
+    }
+    return e;
+}
+int m64_port_adjust_frame(struct xddx *p,unsigned row){return xddx_adjust_frame(p,row);}
+int m64_port_wait_vblank(struct xddx *p){return xddx_wait_vblank(p);}

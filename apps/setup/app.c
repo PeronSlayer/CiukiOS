@@ -13,6 +13,7 @@
 #include "../hwreport/report_destination.h"
 #include "../hwreport/textframe.h"
 #include "../hwreport/bundle.h"       /* fx-testerlogs round 3: the collection's progress and Cancel */
+#include "../libdeskui/job.h"
 #include "../accounts/adapter.h"   /* sec-user-02: struct acct_io of the repair target */
 #include "../libdeskui/power_refusal.h"   /* fx-hlautorun */
 #include <errno.h>
@@ -91,18 +92,45 @@ static int compare_names(const void *x, const void *y)
 
 /* C:\system\licenses, labelled through D:\LICENSES\INDEX.TXT when it names
  * a file: "<8.3 name> <original name> [description]" (f9-01's mapping). */
+static void licences_clear(struct st_app *a)
+{
+    free(a->licence_names);a->licence_names=NULL;
+    free(a->licence_labels);a->licence_labels=NULL;
+    free(a->licence_lines);a->licence_lines=NULL;
+    a->licence_count=a->licence_capacity=0;
+}
 int st_licences_load(struct st_app *a)
 {
-    a->licence_count = 0;
-    if (!a->h.list_dir) return -ENOSYS;
-    int n = a->h.list_dir(a->h.ctx, "C:\\system\\licenses", a->licence_names, ST_LICENCES_MAX);
-    if (n < 0) return n;
-    a->licence_count = (unsigned)n;
-    qsort(a->licence_names, a->licence_count, sizeof(a->licence_names[0]), compare_names);
+    licences_clear(a);
+    int n = a->h.list_dir ? a->h.list_dir(a->h.ctx, "C:\\system\\licenses", NULL, 0) : -ENOSYS;
+    if (n < 0) { st_record(a,"[setup] source path=C:\\system\\licenses result=%d",n);return n; }
     size_t length = 0;
     int index = a->h.read_file(a->h.ctx, "D:\\LICENSES\\INDEX.TXT", a->file, ST_FILE_BYTES - 1, &length);
+    st_record(a,"[setup] source path=D:\\LICENSES\\INDEX.TXT result=%d",index);
     if (index) return index;
     a->file[length] = 0;
+    /* Reserve one slot per C: notice, one per possible ISO index row and
+     * the two index/source links. The read-only inventory is checked again
+     * after allocation; a changed source never becomes a partial list. */
+    size_t rows=1;for(size_t i=0;i<length;i++)if(a->file[i]=='\n')rows++;
+    size_t capacity=(size_t)n+rows+2;
+    int e=0;
+    if(capacity>UINT32_MAX-16 || capacity>SIZE_MAX/sizeof(*a->licence_labels) ||
+       capacity>SIZE_MAX/sizeof(*a->licence_names) || capacity+16>SIZE_MAX/sizeof(*a->licence_lines)) e=-EOVERFLOW;
+    if(!e) {
+        a->licence_names=calloc(capacity,sizeof(*a->licence_names));
+        a->licence_labels=calloc(capacity,sizeof(*a->licence_labels));
+        a->licence_lines=calloc(capacity+16,sizeof(*a->licence_lines));
+        if(!a->licence_names||!a->licence_labels||!a->licence_lines)e=-ENOMEM;
+    }
+    if(!e) {
+        int listed=a->h.list_dir(a->h.ctx,"C:\\system\\licenses",a->licence_names,(unsigned)capacity);
+        if(listed!=n)e=listed<0?listed:-EAGAIN;
+    }
+    st_record(a,"[setup] source path=C:\\system\\licenses result=%d",e);
+    if(e) { licences_clear(a);return e; }
+    a->licence_capacity=(unsigned)capacity;a->licence_count=(unsigned)n;
+    qsort(a->licence_names, a->licence_count, sizeof(a->licence_names[0]), compare_names);
     for (unsigned i = 0; i < a->licence_count; i++) {
         snprintf(a->licence_labels[i], sizeof(a->licence_labels[i]), "%s", a->licence_names[i]);
         for (char *line = a->file; line && *line;) {
@@ -131,7 +159,10 @@ int st_licences_load(struct st_app *a)
             for (;i<a->licence_count;i++)
                 if (!strncmp(origin,"payload:",8) && base && !compare_names(base+1,a->licence_names[i])) break;
             if (i==a->licence_count) {
-                if (a->licence_count==ST_LICENCES_MAX) return -EOVERFLOW;
+                if (a->licence_count==a->licence_capacity) {
+                    st_record(a,"[setup] source path=D:\\LICENSES\\INDEX.TXT result=%d",-EOVERFLOW);
+                    return -EOVERFLOW;
+                }
                 a->licence_count++;
                 snprintf(a->licence_names[i], sizeof(a->licence_names[i]), "D:\\LICENSES\\%s", short_name);
             }
@@ -139,10 +170,13 @@ int st_licences_load(struct st_app *a)
         }
         line = end ? end + 1 : NULL;
     }
-    if (a->licence_count + 2 > ST_LICENCES_MAX) return -EOVERFLOW;
+    if (a->licence_count + 2 > a->licence_capacity) {
+        st_record(a,"[setup] source path=D:\\LICENSES\\INDEX.TXT result=%d",-EOVERFLOW);
+        return -EOVERFLOW;
+    }
     unsigned i=a->licence_count++;
     snprintf(a->licence_names[i], sizeof(a->licence_names[i]), "D:\\LICENSES\\INDEX.TXT");
-    snprintf(a->licence_labels[i], sizeof(a->licence_labels[i]), _("Licence files and origin mapping (INDEX.TXT)"));
+    snprintf(a->licence_labels[i], sizeof(a->licence_labels[i]), _("License files and origin mapping (INDEX.TXT)"));
     i=a->licence_count++;
     snprintf(a->licence_names[i], sizeof(a->licence_names[i]), "D:\\LICENSES\\SOURCES.TXT");
     snprintf(a->licence_labels[i], sizeof(a->licence_labels[i]), _("Corresponding source archives and origins (SOURCES.TXT)"));
@@ -155,6 +189,7 @@ int st_text_load(struct st_app *a, const char *title, const char *path, const ch
     char *buffer = a->text.text;
     if (path) {
         int r = a->h.read_file(a->h.ctx, path, buffer, a->text.cap, &length);
+        st_record(a,"[setup] source path=%s result=%d",path,r);
         if (r == -EFBIG) return r;
         if (r) return r;
     } else {
@@ -196,7 +231,17 @@ int st_init(struct st_app *a, struct du_ui *u, const struct st_host *h)
     st_inventory(a);
     st_hw_evaluate(a);
     int licences = st_licences_load(a);
+    if(licences==-ENOMEM) {
+        a->failed_class=SETUP_ERR_MEMORY;stopped(a,st_error_id(SETUP_ERR_MEMORY),"LICENSES");
+        st_goto(a,ST_PAGE_FAILED);return 0;
+    }
+    if(licences || !a->release[0] || !a->sizes_ok)a->failed_class=SETUP_ERR_SOURCE_READ;
     int answers = st_answers_load(a);
+    uint32_t requested=a->answers.components;
+    a->answers.components=st_components_select(a,requested);
+    if(!(a->answers.components&SETUP_COMP_WINDOWS))a->answers.lobby=0;
+    if(requested!=a->answers.components)
+        st_record(a,"[setup] components unavailable=0x%02x selected=0x%02x",requested&~a->answers.components,a->answers.components);
     /* fx-l10n: Setup speaks the answer file's Language (English otherwise)
      * until the language page changes it (st_language_choose). */
     ciuki_intl_set_language(!strcmp(a->answers.language, "it") ? "it" : "en");
@@ -212,9 +257,9 @@ int st_init(struct st_app *a, struct du_ui *u, const struct st_host *h)
     a->net_manual = a->answers.network == SETUP_NET_STATIC;
     st_record(a, "[setup] mode=%s answers=%s hardware=%s", a->unattended ? "unattended" : "interactive",
               a->answers.source[0] ? a->answers.source : "none", a->stop ? st_stop_code(a->stop) : "supported");
-    if (licences || !a->release[0] || !a->sizes_ok) {
+    if (licences || !a->release[0] || !a->sizes_ok || a->failed_class==SETUP_ERR_SOURCE_READ) {
         a->failed_class = SETUP_ERR_SOURCE_READ;
-        stopped(a, "source_read", licences ? "LICENSES" : !a->release[0] ? "RELEASE.JSON" : "CDMANIFE.JSN");
+        stopped(a, "source_read", licences ? "LICENSES" : !a->release[0] ? "RELEASE.JSON" : !a->sizes_ok ? "CDMANIFE.JSN" : a->status.key);
         st_goto(a, ST_PAGE_FAILED);
         return 0;
     }
@@ -249,6 +294,7 @@ void st_free(struct st_app *a)
     st_accounts_clear(a);
     if (a->text_ready) du_ta_free(&a->text);
     free(a->file); a->file = NULL; a->text_ready = 0;
+    licences_clear(a);
     free(a->link_text); a->link_text = NULL; a->link_length = 0;
 }
 
@@ -288,6 +334,14 @@ void st_goto(struct st_app *a, enum st_page p)
         a->countdown_deadline = now_ns(a) + (uint64_t)ST_COUNTDOWN_S * 1000000000ull;
     }
     st_page_build(a);
+    st_record(a, "[setup] page=%s", st_page_name(p));
+    if (p == ST_PAGE_DISK) {
+        const struct st_disk *d=st_selected_disk(a);
+        if(d && d->installable)
+            st_record(a, "[setup] destination disk=%u install=%s",d->slot*2u+d->unit,
+                      d->install == ST_INSTALL_INCOMPLETE ? "incomplete" :
+                      d->install == ST_INSTALL_DONE ? "installed" : "none");
+    }
 }
 
 /* ---- validation of the pages that take typed answers ---- */
@@ -374,7 +428,9 @@ static int validate(struct st_app *a)
         s->account_seed = a->acct.seed; s->account_seed_length = sizeof(a->acct.seed);
     }
     if (a->page == ST_PAGE_NETWORK) {
-        if (a->adapter_none) s->network = SETUP_NET_NONE;
+        /* Missing hardware is not a request to disable a recovering/new NIC.
+         * The writer leaves automatic configuration absent until one is usable. */
+        if (a->adapter_none) s->network = SETUP_NET_DHCP;
         else if (!a->net_manual) s->network = SETUP_NET_DHCP;
         else {
             uint8_t ip[4], mask[4], gw[4] = {0}, dns[4] = {0};
@@ -400,7 +456,10 @@ static int validate(struct st_app *a)
     }
     if (a->page == ST_PAGE_DISK) {
         if (a->stop) return -1;
-        s->disk = SETUP_DISK_ATA0; s->present |= 1u << SETUP_KEY_DISK;
+        const struct st_disk *d=st_selected_disk(a);
+        if(!d || !d->installable)return -1;
+        s->disk=d->slot || d->unit ? (enum setup_disk_select)(SETUP_DISK_SLOT_BASE+d->slot*2u+d->unit) : SETUP_DISK_ATA0;
+        s->present |= 1u << SETUP_KEY_DISK;
     }
     return 0;
 }
@@ -409,7 +468,8 @@ static int validate(struct st_app *a)
 static void prepare(struct st_app *a)
 {
     struct setup_answers *s = &a->answers;
-    if (!s->unattended) { s->erase_disk = 1; s->disk = SETUP_DISK_ATA0; }   /* consent: Install on the summary */
+    s->components=st_components_select(a,s->components);
+    if (!s->unattended) { s->erase_disk = 1; }   /* consent: Install on the summary */
     s->hardware_report = a->report; s->hardware_report_length = a->report_length;
     s->log = &a->log;
     if (a->acct.seed_ready) { s->account_seed = a->acct.seed; s->account_seed_length = sizeof(a->acct.seed); }
@@ -438,17 +498,7 @@ static void prepare(struct st_app *a)
 }
 
 /* ---- the transaction ---- */
-static int is_system_path(const char *p)
-{
-    while (*p == '\\' || *p == '/') p++;
-    static const char *const roots[] = {"system", "windows", "programs"};
-    for (unsigned i = 0; i < 3; i++) {
-        size_t n = strlen(roots[i]), k = 0;
-        while (k < n && p[k] && (p[k] | 0x20) == roots[i][k]) k++;
-        if (k == n && (p[n] == '\\' || p[n] == '/' || !p[n])) return i < 2;
-    }
-    return 0;
-}
+
 
 /* ---- ACPI power button (lead decision 2026-10-23) ----
  * In Setup mode no desktop observes the kernel's coalesced shutdown request,
@@ -560,12 +610,19 @@ static int pump(struct st_app *a, int wait)
 static void cb_progress(void *ctx, const struct setup_progress *p)
 {
     struct st_app *a = ctx;
+    /* Phase changes and MiB copy boundaries only: bounded production
+     * diagnostics, without file names or account material. */
+    if (p->phase != a->progress.phase ||
+        (p->phase == SETUP_PHASE_COPY && p->bytes_done < p->bytes_total &&
+         (p->bytes_done >> 20) != (a->progress.bytes_done >> 20)))
+        st_record(a, "[setup] progress phase=%u bytes=%" PRIu64 " total=%" PRIu64,
+                  (unsigned)p->phase, p->bytes_done, p->bytes_total);
+    /* CONFIGURE is entered only after COPY's read-back verification walk. */
+    if (p->phase == SETUP_PHASE_CONFIGURE && a->progress.phase == SETUP_PHASE_COPY)
+        a->verified_files = a->progress.files_done;
     a->progress = *p; a->progress.step = NULL;
     snprintf(a->step, sizeof(a->step), "%s", p->step ? p->step : "");
-    if (p->phase == SETUP_PHASE_COPY && a->step[0]) {
-        int system = is_system_path(a->step);
-        a->copy_row_system = system; a->copy_row_programs = !system;
-    }
+    if (p->phase == SETUP_PHASE_COPY) st_copy_snapshot(&a->copy);
     a->ui->dirty = 1;
     uint64_t now = now_ns(a);
     if (now - a->last_frame >= 50000000u || p->phase == SETUP_PHASE_COMPLETE) { a->last_frame = now; pump(a, 0); }
@@ -632,8 +689,9 @@ static void install_run(struct st_app *a)
     a->execute_calls++;
     a->executing = 1; a->cancel = 0; a->error_valid = 0;
     memset(&a->progress, 0, sizeof(a->progress)); a->step[0] = 0;
+    a->verified_files = 0; st_copy_snapshot(&a->copy);
     a->tip = 0; a->tip_deadline = now_ns(a) + (uint64_t)ST_TIP_S * 1000000000ull;
-    st_record(a, "[setup] install disk=0 components=0x%02x unattended=%d", a->plan.components, a->unattended);
+    st_record(a, "[setup] install disk=%u components=0x%02x unattended=%d", a->plan.destination_disk, a->plan.components, a->unattended);
     st_goto(a, ST_PAGE_COPY);
     pump(a, 0);
     static const struct setup_callbacks callbacks = {cb_progress, cb_error, cb_cancel, cb_log};
@@ -646,9 +704,9 @@ static void install_run(struct st_app *a)
     st_log(a, "execute result=%d", r); /* l10n-ignore: log */
     if (r == 0) {
         a->progress.phase = SETUP_PHASE_COMPLETE;
-        a->dest_letter = a->h.dest_letter ? a->h.dest_letter(a->h.ctx) : 0;
+        a->dest_letter = a->h.dest_letter ? a->h.dest_letter(a->h.ctx,a->plan.destination_disk) : 0;
         char line[200];
-        snprintf(line, sizeof(line), "[setup] status=complete release=%s disk=0 letter=%c", a->release[0] ? a->release : "unknown",
+        snprintf(line, sizeof(line), "[setup] status=complete release=%s disk=%u letter=%c", a->release[0] ? a->release : "unknown", a->plan.destination_disk,
                  a->dest_letter ? a->dest_letter : '?');
         st_record(a, "%s", line);
         status_file(a, line + 8);
@@ -741,8 +799,8 @@ static void rescue_open(struct st_app *a)
 {
     a->rescue_return = a->page;
     st_record(a,"[rescue] action=inventory result=ok");
-    int disks = a->h.disks ? a->h.disks(a->h.ctx, a->disks, 4) : -1;
-    a->disk_count = disks > 0 && disks <= 4 ? disks : 0;
+    int disks = a->h.disks ? a->h.disks(a->h.ctx, a->disks, 16) : -1;
+    a->disk_count = disks > 0 && disks <= 16 ? disks : 0;
     int n = a->h.volumes ? a->h.volumes(a->h.ctx, a->volumes, 26) : -1;   /* a USB drive may be new */
     a->volume_count = n > 0 && n <= 26 ? n : 0;
     a->status_line[0] = 0;
@@ -903,13 +961,23 @@ static void collect_step(void *ctx, unsigned item, unsigned items, uint64_t done
     struct st_app *a = ctx;
     unsigned percent = total ? (unsigned)(done * 100u / total) : 0;
     if (percent > 100) percent = 100;
+    char text[sizeof(a->status_line)];
     /* fx-testerlogs round 4 (review 3 finding 11): item == items is the
      * writing of the complete archive to the USB drive, also cancellable. */
-    if (item >= items) snprintf(a->status_line, sizeof(a->status_line), _("Saving CIUKILOG.ZIP on the USB drive: %u%%. Esc cancels."), percent);
-    else snprintf(a->status_line, sizeof(a->status_line), _("Collecting logs: %u%%, part %u of %u. Esc cancels."), percent, item + 1, items);
-    a->ui->dirty = 1;
+    if (item == HR_PROGRESS_FINALISING) snprintf(text, sizeof(text), "%s", _("Finalising the ZIP. Esc cancels."));
+    else if (item == HR_PROGRESS_SYNCING) snprintf(text, sizeof(text), "%s", _("Syncing the ZIP. Keep the medium connected. Cancel stops saving."));
+    else if (item == HR_PROGRESS_PUBLISHING) snprintf(text, sizeof(text), "%s", _("Publishing CIUKILOG.ZIP. Keep the medium connected."));
+    else if (item >= items) snprintf(text, sizeof(text), _("Saving CIUKILOG.ZIP on the USB drive: %u%%. Esc cancels."), percent);
+    else snprintf(text, sizeof(text), _("Collecting logs: %u%%, part %u of %u. Esc cancels."), percent, item + 1, items);
+    int changed=strcmp(a->status_line,text)!=0;
+    if (changed) { snprintf(a->status_line,sizeof(a->status_line),"%s",text);a->ui->dirty=1; }
     uint64_t now = now_ns(a);
-    if (now - a->last_frame >= 50000000u) { a->last_frame = now; pump(a, 0); }
+    /* Publication callbacks also run immediately after blocking I/O. Drain
+     * queued Esc even if it completed inside the normal repaint interval. */
+    if (changed || item==HR_PROGRESS_SYNCING || item==HR_PROGRESS_PUBLISHING || now - a->last_frame >= 50000000u) {
+        a->last_frame = now;
+        if (pump(a, 0)<0 || a->quit) a->collect_cancel=1;
+    }
 }
 /* Present collection results independently of the disk worker, including
  * a partial collection's warning and the manual upload instructions. */
@@ -918,15 +986,43 @@ void st_rescue_result(struct st_app *a, const char *result, int error)
     char text[700];
     snprintf(text,sizeof(text),"%s",result);
     if (!error) {
+        if (a->upload_result_valid) {
+            size_t used=strlen(text);
+            snprintf(text+used,sizeof(text)-used,"\n\n%s %s",hr_upload_message(a->upload_result.status),a->upload_result.code);
+        }
         size_t used = strlen(text);
-        snprintf(text + used, sizeof(text) - used, _("\n\nOpen %s; the report page is linked there. Upload the ZIP by hand through the form, with a description of the problem. You can use another computer with Internet access. Nothing is sent automatically."), CIUKI_REPORT_URL);
+        if (!a->upload_result_valid || a->upload_result.status!=HR_UPLOAD_OK)
+            snprintf(text + used, sizeof(text) - used, _("\n\nOpen %s; the report page is linked there. Upload the ZIP by hand through the form, with a description of the problem. You can use another computer with Internet access. Only the checked box in this window allows sending."), CIUKI_REPORT_URL);
     }
     snprintf(a->status_line,sizeof(a->status_line),"%s",result);
     st_message(a, _("Collect logs to USB"), text, error ? DU_DLG_ICON_WARNING : DU_DLG_ICON_INFO);
 }
+struct upload_work { struct st_app *a; const void *data; size_t bytes; };
+static void rescue_upload_work(void *ctx)
+{
+    struct upload_work *w=ctx; struct st_app *a=w->a;
+    a->h.upload_log(a->h.ctx,w->data,w->bytes,a->upload_description,
+        &a->collect_cancel,NULL,NULL,&a->upload_result);
+}
+void st_rescue_upload(struct st_app *a, const void *data, size_t bytes)
+{
+    a->upload_result=(struct hr_upload_result){.status=HR_UPLOAD_OFFLINE};
+    a->upload_result_valid=1;
+    snprintf(a->status_line,sizeof(a->status_line),"%s",_("Sending the saved ZIP to ciukios.com... Cancel stops the upload."));
+    a->ui->dirty=1; pump(a,0);
+    if (a->h.upload_log) {
+        struct du_job job={0}; struct upload_work work={a,data,bytes};
+        if (du_job_start_ui(&job,rescue_upload_work,&work,a->ui)) a->upload_result.status=HR_UPLOAD_UNAVAILABLE;
+        else {
+            while (!du_job_ready(&job)) if (pump(a,1)<0 || a->quit) a->collect_cancel=1;
+            du_job_finish(&job);
+        }
+    }
+}
 
 static void rescue_collect_ui(struct st_app *a)
 {
+    a->upload_result_valid=0; a->upload_requested=0;
     snprintf(a->status_line, sizeof(a->status_line), _("Preparing the log collection..."));
     a->ui->dirty = 1; pump(a, 0);
     struct st_rescue_job *job = NULL;
@@ -941,21 +1037,25 @@ static void rescue_collect_ui(struct st_app *a)
     char text[700];
     snprintf(text, sizeof(text), _("CIUKILOG.ZIP will hold the logs of the installed system, its hardware report and Setup's records. "
                                    "User and computer names, addresses, file names in user folders and anything typed are removed first. "
-                                   "Nothing is sent anywhere.\n\nEstimated size: about %u KB (at most %u KB) on %c:.\n\nCollect the logs now?"),
+                                   "Only the checked box in this window allows sending the scrubbed ZIP and your description to ciukios.com.\n\nEstimated size: about %u KB (at most %u KB) on %c:.\n\nCollect the logs now?"),
              (unsigned)((estimate + 1023) / 1024), (unsigned)((upper + 1023) / 1024), st_rescue_drive(job));
     const char *const buttons[] = {_("Collect"), _("Cancel")};
     du_message(a->ui, ST_DLG_COLLECT, _("Collect logs to USB"), text, DU_DLG_ICON_QUESTION, buttons, 2, 0, 1);
     if (modal(a, ST_DLG_COLLECT) != 0) {
         st_rescue_free(job);
         st_record(a, "[rescue] action=collect_logs result=declined");
-        snprintf(a->status_line, sizeof(a->status_line), _("Collection cancelled: nothing was saved on the USB drive."));
+        snprintf(a->status_line, sizeof(a->status_line), _("Collection canceled: nothing was saved on the USB drive."));
         a->ui->dirty = 1; return;
     }
     a->collecting = 1; a->collect_cancel = 0;
+    a->upload_requested=!a->upload_disabled;
+    a->upload_result=(struct hr_upload_result){.status=HR_UPLOAD_SKIPPED};
+    a->upload_result_valid=!a->upload_requested;
     st_page_build(a);
     snprintf(a->status_line, sizeof(a->status_line), _("Collecting logs: %u%%, part %u of %u. Esc cancels."), 0u, 1u, 1u);
     struct hr_bundle_progress progress = {a, collect_step, &a->collect_cancel};
     e = st_rescue_run(a, job, &progress, result, sizeof(result));
+    a->upload_requested=0;
     st_rescue_free(job);
     a->collecting = 0;
     st_page_build(a);
@@ -975,6 +1075,13 @@ void st_action(struct st_app *a, int id)
     }
     if (a->executing && id != ST_ID_CANCEL) return;
     switch (id) {
+    case ST_ID_DISK_PREV: case ST_ID_DISK_NEXT:
+        if(a->page==ST_PAGE_DISK && a->disk_count>0) {
+            unsigned n=(unsigned)a->disk_count;
+            a->selected_disk=(a->selected_disk+(id==ST_ID_DISK_NEXT ? 1u : n-1u))%n;
+            a->plan_ok=0;st_goto(a,ST_PAGE_DISK);
+        }
+        break;
     case ST_ID_NEXT: { struct du_widget *w = du_get(a->ui, ST_ID_NEXT); if (w && !w->disabled) next(a); break; }
     case ST_ID_BACK: back(a); break;
     case ST_ID_EXIT: exit_request(a); break;
@@ -1168,6 +1275,10 @@ static void tick(struct st_app *a)
     power_tick(a);
     if (a->power_action || a->power_terminal || a->quit) return;
     power_poll(a);
+    if (a->page == ST_PAGE_NETWORK && a->now >= a->net_refresh_at) {
+        a->net_refresh_at = a->now + 250000000ull;
+        st_network_refresh(a);
+    }
     /* The restart countdown waits while the power dialog asks. */
     if (a->page == ST_PAGE_RESTART && !(a->ui->dialog.kind && a->ui->dialog.id == ST_DLG_POWER)) restart_tick(a);
     if (a->page == ST_PAGE_COPY && a->now >= a->tip_deadline) {

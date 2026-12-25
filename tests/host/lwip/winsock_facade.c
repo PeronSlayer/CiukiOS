@@ -101,7 +101,25 @@ unsigned ws_test_blocked(void)
 unsigned ws_test_leases(void)
 { unsigned n=0;lock();for(unsigned i=0;i<CIUKI_OPEN_MAX;i++)n+=leases[i].used;unlock();return n; }
 int ws_test_startup(void) { struct ws_data d;return WSAStartup(0x101,&d); }
+/* fx-q3net2: pinned calls in flight, the pin table's fallback to a
+ * duplicated lease, and a table filled by foreign owners for that test. */
+unsigned ws_test_pins(void) { unsigned n=0;lock();for(unsigned i=0;i<WS_PINS;i++)n+=pins[i].used;unlock();return n; }
+unsigned ws_test_pin_fallbacks(void) { lock();unsigned n=pin_fallbacks;unlock();return n; }
+unsigned ws_test_pin_capacity(void) { return WS_PINS; }
+void ws_test_pin_fill(int on)
+{
+    lock();for(unsigned i=0;i<WS_PINS;i++)pins[i]=on?(struct ws_pin){.owner=1,.tid=0x7fff0000u+i,.socket=1,.generation=generation,.used=1}:(struct ws_pin){0};
+    unlock();
+}
 void ws_test_exit(void) { CiukiWinsockThreadExit();clear_pointer_table(); }
+int ws_test_socket_fd(uintptr_t h)
+{
+    lock();int fd=-1;for(unsigned i=0;i<WS_SLOTS;i++)if(sockets[i].handle==h)fd=sockets[i].fd;
+    unlock();return fd;
+}
+int ws_test_hold_lease(uintptr_t h) { return acquire(h,0); }
+int ws_test_release_lease(int fd) { return release(fd); }
+int ws_test_draining(void) { lock();int yes=draining;unlock();return yes; }
 unsigned ws_test_tid(void) { return (unsigned)(uintptr_t)NtCurrentTeb()->ClientId.UniqueThread; }
 void ws_test_terminated(unsigned tid) { CiukiWinsockThreadCleanup(tid); }
 unsigned ws_test_dns_token(unsigned tid) {
@@ -360,8 +378,8 @@ int ws_test_failure_records(void)
     struct ciuki_sockaddr_in a={.family=AF_INET,.port=ws_htons(34142)};ULONG on=1;char byte;
     if(ioctlsocket(s,(int)0x8004667eu,&on) || ws_bind(s,&a,16))return 2;
     if(ws_recv(s,&byte,1,0)!=-1 || WSAGetLastError()!=10035 || diagnostics_sent)return 3;
-    if(ws_bind(s,&a,8)!=-1 || WSAGetLastError()!=10022 || diagnostics_sent!=1 ||
-        strcmp(diagnostic_text,"winsock check=addressed:10022 module=wsock32.dll"))return 4;
+    if(ws_bind(s,&a,8)!=-1 || WSAGetLastError()!=10014 || diagnostics_sent!=1 ||
+        strcmp(diagnostic_text,"winsock check=addressed:10014 module=wsock32.dll"))return 4;
     for(unsigned i=0;i<70;i++)(void)ws_bind(s,&a,8);
     if(diagnostics_sent!=65)return 5;
     if(closesocket(s))return 6;

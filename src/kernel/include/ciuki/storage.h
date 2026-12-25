@@ -59,6 +59,7 @@ struct optical_binding {
 struct storage_volume {
     struct blkpart part;
     struct blkdev io;                 /* counted forwarding view, never a snapshot copy */
+    struct fat_convert_view *conversion; /* Setup's validated read-only redo view */
     struct fat_volume fat;
     unsigned disk, partition, drive;
     int error;
@@ -73,6 +74,9 @@ struct storage_volume {
     _Alignas(8) uint64_t format_total;
     uint32_t format_error;
     bool write_requested; /* explicit activation authorizes deferred fixed-volume repair */
+    /* fx-dosclose round 2: write faults/lost sectors of this volume's device
+     * already logged by the storage writer (cache_fault_state counters). */
+    uint32_t faults_logged, lost_logged;
     uint32_t write_generation; /* medium on which that authorization was granted */
     bool optical; /* f9-01: Setup C: over the boot CD's image view; disk = ATA slot */
     uint32_t read_sequence, write_sequence;
@@ -125,12 +129,17 @@ struct storage_ntfs {
     bool removable;        /* fx-usbstick: removable medium (USB), owned by its storage_volume */
     const struct fs_ro_ops *ops; /* fx-usbstick: exfat_ops or ntfs_ops; NULL = ntfs_ops (fixed) */
     uint64_t reads, writes, flushes;
+    /* fx-ntfsreparse: the mount manager's unique ID of an MBR volume (disk
+     * signature, then the partition's byte offset, little-endian; winreg-kb
+     * "Mounted devices"), published per letter for \??\Volume{GUID} links. */
+    uint8_t unique_id[12], unique_id_length;
 };
 /* f9-02: raw whole-disk access and the destination lease (disklease.c,
  * cd-setup-plan.md 5.3). Protected by the VFS namespace lock. */
 #define STORAGE_LEASE_PHASE 32u
 #define STORAGE_LEASE_REASON 24u
 struct storage_lease {
+    bool recovery_pending; /* selected Setup disk: replay before its first raw write */
     bool partition_tool; /* constrained table editor, never Setup publish authority */
     /* Private proof of the empty FAT just durably initialized by this lease.
      * Consumed by selected-extent attachment, discarded on release/acquire. */
@@ -148,6 +157,8 @@ struct storage_disk {
     struct blkdev *dev;                 /* the slot's ATA device, set by storage_add_disk */
     char model[41], serial[21], firmware[9];
     bool lba48;
+    uint32_t controller, hardware, channel, unit, taskfile, control;
+    bool install_refused;
     struct storage_lease lease;
 };
 /* Kernel-created snapshot of the ACTUAL issuer, never user request fields. */
@@ -163,6 +174,10 @@ struct storage {
     struct storage_volume volumes[26];
     struct fs_ro_volume optical[STORAGE_DISKS];
     struct optical_binding optical_bindings[STORAGE_DISKS];
+    struct optical_image *images[8]; /* on-demand, stable until storage_destroy */
+    bool images_stopping;
+    bool optical_service_running;
+    uint32_t image_generation; /* monotonic across virtual slots and letter reuse */
     struct storage_ntfs ntfs[STORAGE_NTFS];
     int disk_errors[STORAGE_DISKS];
     bool disks[STORAGE_DISKS], ready, stopped;
@@ -174,9 +189,21 @@ struct storage {
     uint32_t sequence, writer_ticks;
     uint32_t hold_reported[26]; /* fx-23: hold start (+1) already named by storage_hold_watch */
     int writer_error;
+    /* fx-quiesce: the last "[storage] writeback drained" record (its serial
+     * ticket, time and count); final once Shut Down published its own. */
+    uint64_t drained_ticket;
+    uint32_t drained_ms, drained_seq;
+    bool drained_final;
     /* f9-01 Setup mode (cd-setup-plan.md 3.2/3.3): every ATA volume stays
      * read-only; C: is the boot CD's image view, D: its ISO 9660 tree. */
     bool setup_mode;
+    bool boot_identity;
+    unsigned system_disk;
+    uint32_t boot_signature, boot_volume_id, boot_partition_start, boot_partition_count;
+    /* fx-quiesce2: a test-selector (probe) boot. Its writer starts when a
+     * probe opens a write gate and keeps the probe contract of no disk sink
+     * (black box, boot status, boot log) unless the probe opens one. */
+    bool probe_boot;
     unsigned boot_cd_slot;
     struct cdview boot_cd;
     struct storage_disk raw[STORAGE_DISKS];
@@ -225,8 +252,9 @@ void storage_setup_records(struct ata_device *devices[STORAGE_DISKS]);
 int storage_setup(struct storage *, size_t cache_bytes);
 void storage_scandisk_policy(struct storage *, uint32_t boot_flags, bool autoscan_disabled);
 void storage_system_volume_settle(struct storage *, struct storage_volume *);
-/* disk is the IDE slot, independent of discovery order. Only MBR primary
- * entry 1 on slot 0 may become C:, all other FAT partitions start at D:. */
+/* disk is the ATA slot, independent of BIOS numbering. The loader identity
+ * selects the system disk; old handoffs retain slot 0. Other FAT volumes
+ * start at D:. Setup mounts fixed disks as data volumes only. */
 int storage_add_disk(struct storage *, unsigned disk, struct blkdev *);
 /* Boot batch: all fixed disks in physical slot order, with first-primary,
  * logical and remaining-primary passes before removable/optical media. */
@@ -251,6 +279,16 @@ int storage_remove_removable(struct storage *, struct blkdev *, bool surprise);
 int storage_removable_media_changed(struct storage *, struct blkdev *,
                                     bool (*cancel)(void *), void (*pause)(void *), void *);
 int storage_remove_removable_locked(struct storage *, struct blkdev *, bool surprise);
+/* Namespace held: reserve all device volumes and refuse live handles/cwd
+ * before any flush or detach. Reservation lasts through vfs_unlock. */
+int storage_preflight_removable_locked(struct storage *, struct blkdev *);
+/* Multi-device orderly removal: reserve the union first, preflight every
+ * device, prepare every device, then commit every device. Retain the full
+ * reservations through commit; preparation never withdraws a mount and
+ * commit performs no fallible checks or FAT I/O (other filesystem
+ * destructors retain their void cleanup semantics). Kernel-internal API. */
+int storage_prepare_removable_locked(struct storage *, struct blkdev *);
+void storage_commit_removable_locked(struct storage *, struct blkdev *);
 /* fx-usbstick round 3: FastFAT FatVerifyVolume for a removable device whose
  * medium reported a UNIT ATTENTION while its I/O is fenced (the driver
  * refuses READ/WRITE until it decides). probe reads the device directly
@@ -308,6 +346,7 @@ void storage_reserve_floppy(unsigned drive);
 void optical_service(struct storage *, uint64_t now_ms);
 void optical_start_service(struct storage *);
 int optical_eject(struct storage *, unsigned drive, uint32_t generation);
+int optical_eject_as(struct storage *, unsigned drive, uint32_t generation, const struct security_subject *);
 /* NTFS slot lifecycle. Mount returns the drive letter index (>= 3) or a
  * negative FS_E*; the refusal reason is ntfs[slot].ro.diagnostic. Unmount
  * refuses (EBUSY) while files are open and issues no media write. */
@@ -414,7 +453,15 @@ uint64_t storage_disk_writes(struct storage *, unsigned disk); /* raw + volume s
 bool storage_volume_pagefile(const struct storage *, const struct fat_volume *);
 int storage_publish_locked(struct storage *, unsigned disk, unsigned drive,
                            const struct partition *, uint32_t *reasons);
+/* Starts the shared storage writer once (idempotent): f9-02 Setup
+ * publication, disk leases, resize, and (fx-quiesce2) a write gate opened
+ * on a boot that started read-only, as probe boots do. */
 int storage_writer_start(struct storage *);
+#ifdef FS_HOST
+/* fx-quiesce2: host harnesses that model the writer define this; without
+ * it storage_writer_start changes nothing (no task exists on the host). */
+int storage_host_writer_create(struct storage *) __attribute__((weak));
+#endif
 
 /* Production probe helpers: no hardware or records in these decisions. */
 bool storage_probe_readonly(const char *selector, unsigned length);

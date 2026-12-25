@@ -1,0 +1,52 @@
+CiukiOS change to the Mesa 7.11.2 release file (fx-d3dbeta round 2,
+2026-12-20); not an upstream backport: Mesa 21.3.9 (texstate.c 330-334,
+matrix.c, get.c) still selects TextureMatrixStack[unit] for every unit
+glActiveTexture accepts. Listed in third_party/mesa-7.11.2/CORE-PATCHES.md;
+the three patches 0005-0007 are one change.
+
+    mesa: no texture matrix stack beyond MaxTextureCoordUnits
+
+    glActiveTexture accepts units up to MAX2(MaxCombinedTextureImageUnits,
+    MaxTextureCoordUnits): 32 on a context that keeps the core default of
+    MAX_COMBINED_TEXTURE_IMAGE_UNITS (the i830 context, savage, mga and the
+    other classic drivers that do not lower it; 24 on i915). The context has
+    MAX_TEXTURE_UNITS (16) texture matrix stacks. In MATRIX_MODE TEXTURE,
+    glActiveTexture and glMatrixMode pointed CurrentStack at
+    TextureMatrixStack[unit] for any accepted unit, past the array from unit
+    16, and every matrix command then wrote through it. WineD3D binds its
+    dummy textures on every combined unit and leaves the last one active;
+    the meta Clear restores it in TEXTURE mode (meta.c _mesa_meta_end), so a
+    Direct3D 7 Clear on Intel gen2 computes TextureMatrixStack[31].
+
+    OpenGL 2.1 section 2.11.2 (p. 47): the commands accessing the current
+    matrix stack when MATRIX_MODE is TEXTURE generate INVALID_OPERATION if
+    ACTIVE_TEXTURE >= MAX_TEXTURE_COORDS; section 6.1.2 (p. 249): so do the
+    queries of those matrices. CurrentStack now changes only to a unit below
+    MaxTextureCoordUnits (texstate.c, matrix.c glMatrixMode), the matrix
+    commands raise INVALID_OPERATION at a unit with no stack (matrix.c
+    invalid_texture_matrix), and so do the CURRENT_MATRIX queries in that
+    state (get.c; GL_TEXTURE_MATRIX and GL_TEXTURE_STACK_DEPTH already had
+    EXTRA_VALID_TEXTURE_UNIT). This is the check the disabled block of
+    _mesa_MatrixMode asks for ("do error checking in other places when we
+    actually try to access texture matrices beyond MaxTextureCoordUnits").
+
+    This patch: texstate.c, glActiveTexture.
+
+diff -u a/src/mesa/main/texstate.c b/src/mesa/main/texstate.c
+--- a/src/mesa/main/texstate.c
++++ b/src/mesa/main/texstate.c
+@@ -317,7 +317,13 @@
+    FLUSH_VERTICES(ctx, _NEW_TEXTURE);
+ 
+    ctx->Texture.CurrentUnit = texUnit;
+-   if (ctx->Transform.MatrixMode == GL_TEXTURE) {
++   /* A unit at or above MaxTextureCoordUnits has no texture matrix stack
++    * (TextureMatrixStack has MAX_TEXTURE_UNITS entries, fewer than the k
++    * units accepted above); the matrix commands raise INVALID_OPERATION
++    * there (matrix.c) and CurrentStack keeps a valid stack.
++    */
++   if (ctx->Transform.MatrixMode == GL_TEXTURE &&
++       texUnit < ctx->Const.MaxTextureCoordUnits) {
+       /* update current stack pointer */
+       ctx->CurrentStack = &ctx->TextureMatrixStack[texUnit];
+    }

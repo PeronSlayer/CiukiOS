@@ -2,6 +2,7 @@
  * with the layout_audit.h text-fit audit (fixed model data as in
  * tests/host/desktop/tasks_view_test.c). usage: tasks_l10n [out-folder]
  * Host review harness; never guest evidence. SPDX-License-Identifier: MIT */
+#include "../desktop/present_stub.h"
 #include "view.h"
 #include "layout_audit.h"
 #include <assert.h>

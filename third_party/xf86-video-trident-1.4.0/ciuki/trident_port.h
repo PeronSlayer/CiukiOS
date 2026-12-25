@@ -15,6 +15,10 @@ struct trident_info {
     unsigned panel_width, panel_height;
 
     uint32_t cursor_offset;
+    /* fx-e500cursor round 2: FbBase + CursorOffset, where
+     * TridentLoadCursorImage stores the 1 KiB image (trident_dac.c); NULL
+     * without a hardware cursor. */
+    const volatile void *cursor_image;
     unsigned scissor_bottom;
     unsigned engine_timeouts, retrace_timeouts, messages;
 };
@@ -30,6 +34,10 @@ int trident_port_leave(struct xddx *);
 int trident_port_close(struct xddx *);
 void trident_port_destroy(struct xddx *);
 int trident_port_sync(struct xddx *);
+/* Retained physical DRI owner only: full GPU/DMA idle has been proved and
+ * client aliases revoked. Calls upstream directly; caller must prove full
+ * idle/posted-write completion again before CPU hand-back. No lease here. */
+int trident_port_restore2d(struct xddx *);
 int trident_port_fill(struct xddx *, int x, int y, int w, int h, uint32_t pixel);
 int trident_port_copy(struct xddx *, int sx, int sy, int dx, int dy, int w, int h);
 int trident_port_pattern(struct xddx *, int x, int y, int w, int h, const uint8_t pattern[8], uint32_t fg, uint32_t bg);
@@ -45,4 +53,9 @@ int trident_port_blank(struct xddx *, bool);
 int trident_port_palette(struct xddx *, unsigned first, unsigned count, const uint8_t *rgb);
 const char *trident_port_fault(const struct xddx *);
 void trident_port_fault_clear(struct xddx *);
+/* Owner-admitted linear VRAM rows and upstream display-start programming. */
+int trident_port_resident_rows(struct xddx *, unsigned rows);
+int trident_port_adjust_frame(struct xddx *, unsigned row);
+int trident_port_wait_vblank(struct xddx *);
+void trident_port_home(struct xddx *); /* register-only, no wait, panic-safe */
 #endif

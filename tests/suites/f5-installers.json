@@ -910,7 +910,7 @@
       "profile": "qemu-t23",
       "selector": "f5:win32-wa run={run_id}",
       "timeout": 600,
-      "integration_pending": "deferred (Win16): InstallShield 3 NE setup stub; the Win16 subsystem f5-19 follows the 1.0 Beta (owner decision 2026-10-20)",
+      "integration_pending": "f5-15C: screens unpinned (sha256 null) until a reference run on the integrated image. No longer deferred for Win16: its InstallShield 3 NE setup stub runs on the Win16 subsystem, which enters the 1.0 Beta (owner decision 2026-12-19, fx-win16beta; it superseded the 2026-10-20 deferral)",
       "fixtures": [
         {
           "generator": "win32-workload",

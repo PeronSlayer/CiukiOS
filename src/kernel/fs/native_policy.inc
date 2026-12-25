@@ -17,6 +17,7 @@
 {"/CiukiOS/System/Settings/users.lock",POLICY_SECRET},
 {"/CiukiOS/System/PAGEFILE.SWP",POLICY_SECRET},
 {"/CiukiOS/System/VMM.ELF",POLICY_SEALED},
+{"/CiukiOS/System/fatresz",POLICY_SEALED},
 {"/CiukiOS/System/BOOT.CFG",POLICY_SEALED},
 {"/CiukiOS/System/SFC.LST",POLICY_SEALED},
 {"/CiukiOS/System/Update",POLICY_SEALED},
@@ -46,3 +47,4 @@
 {"/CIUKILDR",POLICY_SEALED},
 {"/BOOT.CFG",POLICY_SEALED},
 {"/System",POLICY_SEALED},
+{"/System/Update",POLICY_SEALED},

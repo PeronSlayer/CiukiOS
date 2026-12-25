@@ -35,6 +35,25 @@ struct xddx_agp_info {
 };
 /* Platform services. Mappings and port access come from leases the caller
  * already owns; the port never creates a hardware owner of its own. */
+/* Native VT admission around the complete original driver callbacks. The
+ * optional provider retains client files/BOs; no event grants a VGA lease.
+ * LEAVE_ABORT is issued only before LeaveVT starts. Once a callback has
+ * failed, admission stays closed until a qualified owner recovery. */
+enum xddx_dri1_vt_event {
+    XDDX_DRI1_LEAVE_PREPARE = 1,
+    XDDX_DRI1_LEAVE_ABORT,
+    XDDX_DRI1_LEAVE_COMMIT,
+    XDDX_DRI1_ENTER_PREPARE,
+    XDDX_DRI1_ENTER_ABORT,
+    XDDX_DRI1_ENTER_COMMIT,
+    XDDX_DRI1_RECOVER_PREPARE,
+    XDDX_DRI1_RECOVER_STOP,
+    XDDX_DRI1_RECOVER_START,
+    XDDX_DRI1_RECOVER_VERIFY,
+    XDDX_DRI1_RECOVER_COMMIT,
+    XDDX_DRI1_RECOVER_ABORT,
+    XDDX_DRI1_ENTER_VERIFY
+};
 struct xddx_services {
     void *ctx;
     /* Optional native read-only files. Close relinquishes the opaque handle
@@ -43,6 +62,15 @@ struct xddx_services {
     int (*file_open)(void *, const char *path, void **handle);
     long (*file_read)(void *, void *handle, void *buffer, size_t bytes);
     int (*file_close)(void *, void *handle);
+    /* Optional writable streams for upstream command decoders/AUB capture.
+     * mode uses the C fopen vocabulary. Open returns a handle only on
+     * success; close has the same consuming contract as file_close above.
+     * Write returns a short count or negative errno. No CPU BO copies. */
+    int (*stream_open)(void *, const char *path, const char *mode, void **handle);
+    long (*stream_write)(void *, void *handle, const void *, size_t);
+    int (*stream_flush)(void *, void *handle);
+    /* Borrowed immutable option string, valid through this server session. */
+    const char *(*environment)(void *, const char *name);
     /* Drivers may dereference the returned pointers directly (image transfer
      * areas, cursor images); each driver port documents which parts. All
      * other register access goes through reg_read/reg_write with the offset
@@ -173,5 +201,37 @@ struct xddx_services {
      * is negative errno; unmap/close failures retain the lease for retry. */
     const struct xddx_drm_ops *drm;
     void *drm_ctx;
+    /* Optional (f7-family-radeon-r300 21.22): misprite's SetCursor for the
+     * platform's software cursor (ramdac/xf86Cursor.c:296-374, 405-435,
+     * xorg-server 1.7.7): true when the platform must draw the current
+     * cursor (xddx_cursor_set), false when the hardware took it over (a
+     * forced hardware cursor). Called on the display worker inside the
+     * server entry that changed it; must not reenter the server. */
+    void (*sprite)(void *, bool software);
+    /* Optional paired VRAM allocation leases. Device BOs borrow the same
+     * display generation; offsets are bytes from the framebuffer BAR.
+     * Claim runs before publication, release before freeing backing. A
+     * refusal must retain the live allocation and latch the server fault. */
+    int (*vram_claim)(void *, uint32_t offset, uint32_t bytes);
+    int (*vram_release)(void *, uint32_t offset, uint32_t bytes);
+    /* Optional paired DMA backing for DDX transfers. The display owner
+     * allocates/pins the complete run; ordinary alloc is not a substitute.
+     * Release checks exact identity/extent and completion, returning a
+     * negative errno while hardware or a stale generation retains it. */
+    void *(*dma_alloc)(void *, size_t bytes);
+    int (*dma_free)(void *, void *address, size_t bytes);
+    /* Kernel-only DRI1 screen authority. Absent providers keep DRI1 refused.
+     * Called before initialization, hardware locking and resource retirement.
+     * The owner checks its captured generation and presenter serialization. */
+    int (*dri1_authorize)(void *ctx);
+    /* Bind a port's private record to this DRM transport's existing owner. */
+    int (*dri1_attach)(void *drm_ctx, void *driver_private, size_t bytes);
+    /* Check external client references before any display teardown. Busy
+     * retains a usable screen for retry, rather than a transport fault. */
+    int (*dri1_retire)(void *drm_ctx);
+    int (*dri1_vt)(void *drm_ctx, unsigned event);
+    /* Optional platform storage snapshot after admission/decoder/engine
+     * exclusion, before original LeaveVT can modify firmware VRAM. */
+    int (*vt_snapshot)(void *ctx);
 };
 #endif

@@ -39,15 +39,23 @@ bool proc_priority_nice_step(int nice_value, int *step);
 bool proc_priority_step_nice(int relative, int *nice_value);
 enum task_prio proc_priority_kind(uint32_t priority_class, int relative);
 struct security_subject;
-struct w32_delivery;
+struct w32_delivery {
+    struct w32_delivery *next;
+    uint32_t flags;
+    bool emergency;
+};
 struct w32_process;
 struct w32_thread;
+struct w32_object;
 struct proc_update_image;
 struct process {
     uint32_t pid, ppid, pgid, slot;
     struct security_subject *subject; /* immutable; assigned before publication */
     enum proc_personality personality;
     struct w32_process *w32;
+    /* fx-vcachefix: the Win32 process object from the start of the teardown
+     * (w32_process_died) until w32_process_ended signals it. */
+    struct w32_object *w32_ending;
     struct proc_update_image *update_images; /* loaded Win32 source basenames, until exit */
     bool update_images_unknown; /* allocation/census overflow: conservative fallback */
     uint32_t w32_image, w32_peb, w32_dispatcher, w32_stack_reserve, w32_stack_commit;
@@ -108,6 +116,7 @@ struct proc_thread {
     uint32_t tid, slot, value, tls, stack_base, stack_bytes;
     uint32_t teb, emergency, stack_limit, stack_guard, w32_reserve;
     struct w32_delivery *w32_delivery;
+    struct w32_delivery first_delivery;
     struct w32_thread *w32;
     struct process *process;
     struct process *launch_loading; /* provisional child for this thread's spawn I/O */
@@ -121,6 +130,7 @@ struct proc_thread {
     void (*cleanup)(void *operation);
     void *operation;
     bool detached, exiting, stopped, retained, in_handler, interrupted, in_syscall;
+    bool background; /* internal service; excluded from last-application-thread exit */
     /* fx-threadprio: the native thread's nice value (priority.c table). */
     int8_t nice;
 };
@@ -133,6 +143,10 @@ struct process *proc_find(uint32_t pid);
 struct process *proc_at_slot(unsigned slot);
 /* Security teardown includes unpublished reservations; never exposed to users. */
 struct process *proc_reserved_at_slot(unsigned slot);
+/* fx-inuse: the first live process whose current directory is this native
+ * namespace node (struct px_node *), else NULL; a refused folder move names
+ * it. Namespace lock held. */
+struct process *proc_cwd_holder(const void *cwd);
 struct proc_thread *proc_thread_for(const struct task *task);
 struct proc_thread *proc_thread_find(struct process *p, uint32_t tid);
 struct proc_thread *proc_thread_slot(unsigned slot);
@@ -141,6 +155,11 @@ int proc_priority_thread_apply(struct proc_thread *t, int nice_value);
 int proc_priority_call(struct process *caller, uint32_t operation, uint32_t scope, uint32_t id,
                        uint32_t encoding, int32_t value);
 struct process *proc_current(void);
+/* fx-commitwait round 2: the current task's process is being stopped. A
+ * kernel wait that sleeps in task_sleep_ms steps instead of on a kwait (the
+ * pagefile growth wait of a commit admission) ends early, so the process's
+ * teardown never waits out its deadline. False for kernel tasks. */
+bool proc_current_stopping(void);
 void proc_snapshot(struct proc_ledger *out);
 int proc_prepare(struct process *parent, struct process **out);
 void proc_discard(struct process *p);
@@ -181,6 +200,7 @@ void proc_thread_collect(struct proc_thread *thread);
 void proc_thread_cleanup(struct proc_thread *thread);
 int proc_thread_create(uint32_t args);
 __attribute__((noreturn)) void proc_thread_exit(uint32_t value);
+void proc_check_last_application_thread(struct process *p);
 int proc_thread_join(uint32_t tid, uint32_t value);
 int proc_thread_detach(uint32_t tid);
 int proc_tls_set(uint32_t base, uint32_t bytes);

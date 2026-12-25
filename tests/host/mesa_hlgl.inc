@@ -4,8 +4,12 @@
  * DRM verifier. The pixel format request is hw.dll's own (read from the
  * binary: PFD_DRAW_TO_WINDOW|PFD_SUPPORT_OPENGL|PFD_DOUBLEBUFFER, 24 colour
  * bits, 32 depth bits, no stencil; the GLQuake bSetupPixelFormat request).
- * hw.dll finds no GL_SGIS_multitexture in Mesa's extension string, so the
- * world takes the two-pass path. The calls follow the GoldSrc/GLQuake GL
+ * fx-hlfps3: a context with two texture units lists GL_SGIS_multitexture
+ * (sdk/mesa/loader.c), so hw.dll sets gl_texsort 0 and draws a world face
+ * once with both textures (R_DrawSequentialPoly, hw.dll 0x10082d27: GL_MODULATE
+ * on both units, glMTexCoord2fSGIS for 0x835E and 0x835F, glVertex3fv in
+ * GL_POLYGON); frames 4 and 5 keep the two-pass path a single-unit context
+ * (or -nomtex) takes. The calls follow the GoldSrc/GLQuake GL
  * renderer: GL_Init state, gl_ztrick depth ranges without depth clears,
  * R_SetupGL, two-pass lightmaps (GL_ZERO/GL_SRC_COLOR) with glTexSubImage2D
  * dynamic-light updates, GL_POLYGON world faces, studio model strips and
@@ -18,6 +22,10 @@
 #include "mesa_wgl_namespace.inc" /* fx-hlcd2, generated with mesa_extensions.c */
 /* fx-hlcd2: GL_Bind's texture binder, as GL_Init (below) chose it. */
 static void (W32API *hl_bind)(GLenum,GLuint);
+/* fx-hlfps3: qglMTexCoord2fSGIS and qglSelectTextureSGIS (gl_mtexable), as
+ * GL_Init's CheckMultiTextureExtensions (hw.dll 0x10094aa0) stored them. */
+static void (W32API *hl_mtexcoord)(unsigned,GLfloat,GLfloat);
+static void (W32API *hl_select)(unsigned);
 static int hl_listed(const char *list,const char *name)
 {
     size_t n=strlen(name);
@@ -55,8 +63,45 @@ static void hl_gl_init_extensions(void)
     /* An upstream alias is the exported core function: the same CiukiOS
      * dispatch (capability refusal, GL error record, provider changes). */
     assert((void *)hl_bind==(void *)w32_glBindTexture);
-    assert(!strstr(extensions,"GL_SGIS_multitexture ") &&
-           !wglGetProcAddress("glMTexCoord2fSGIS") && !wglGetProcAddress("glSelectTextureSGIS"));
+    /* fx-hlfps3: "GL_SGIS_multitexture " (strstr, with the space) on a context
+     * with two units, appended after Mesa's own names (each keeps its offset). */
+    /* The enum exists only with GL_ARB_multitexture (Mesa 7.11 get.c: a
+     * Banshee context without it answers GL_INVALID_ENUM). */
+    GLint units=1;
+    if(hl_listed(extensions,"GL_ARB_multitexture")) w32_glGetIntegerv(GL_MAX_TEXTURE_UNITS_ARB,&units);
+    hl_mtexcoord=0;hl_select=0;
+    if(units>=2) {
+        const char *sgis=strstr(extensions,"GL_SGIS_multitexture ");
+        assert(sgis && !strstr(sgis+1,"GL_SGIS_multitexture") && !strcmp(sgis,"GL_SGIS_multitexture ") &&
+               hl_listed(extensions,"GL_ARB_multitexture"));
+        hl_mtexcoord=(void (W32API *)(unsigned,GLfloat,GLfloat))wglGetProcAddress("glMTexCoord2fSGIS");
+        hl_select=(void (W32API *)(unsigned))wglGetProcAddress("glSelectTextureSGIS");
+        assert(hl_mtexcoord && hl_select);
+        /* The tokens and errors measured on the Windows 9x ICD (sis315_render.c):
+         * 0x835E + i selects the server unit as glActiveTextureARB; a later SGIS
+         * token is GL_INVALID_OPERATION, an ARB token GL_INVALID_ENUM. */
+        GLint active=0;
+        hl_select(0x835F);w32_glGetIntegerv(GL_ACTIVE_TEXTURE_ARB,&active);
+        assert(active==GL_TEXTURE1_ARB && w32_glGetError()==GL_NO_ERROR);
+        hl_select(GL_TEXTURE0_ARB);assert(w32_glGetError()==GL_INVALID_ENUM);
+        hl_select(0x835Eu+(GLenum)units);assert(w32_glGetError()==GL_INVALID_OPERATION);
+        w32_glGetIntegerv(GL_ACTIVE_TEXTURE_ARB,&active);assert(active==GL_TEXTURE1_ARB);
+        hl_mtexcoord(GL_TEXTURE1_ARB,0,0);assert(w32_glGetError()==GL_INVALID_ENUM);
+        hl_mtexcoord(0x835F,.25f,.75f);
+        GLfloat coord[4]={0};w32_glGetFloatv(GL_CURRENT_TEXTURE_COORDS,coord);   /* unit 1's */
+        assert(coord[0]==.25f && coord[1]==.75f && w32_glGetError()==GL_NO_ERROR);
+        hl_select(0x835E);w32_glGetIntegerv(GL_ACTIVE_TEXTURE_ARB,&active);
+        assert(active==GL_TEXTURE0_ARB && w32_glGetError()==GL_NO_ERROR);
+        /* glTexCoord stays on unit 0 (glSelectTextureCoordSetSGIS changes nothing). */
+        void (W32API *coord_set)(unsigned)=(void (W32API *)(unsigned))wglGetProcAddress("glSelectTextureCoordSetSGIS");
+        assert(coord_set);coord_set(0x835F);w32_glTexCoord2f(.5f,.5f);w32_glGetFloatv(GL_CURRENT_TEXTURE_COORDS,coord);
+        assert(coord[0]==.5f && coord[1]==.5f && w32_glGetError()==GL_NO_ERROR);
+        /* Inside glBegin/glEnd: a select is an error, a coordinate is not. */
+        w32_glBegin(GL_POINTS);hl_select(0x835E);hl_mtexcoord(0x835E,0,0);w32_glEnd();
+        assert(w32_glGetError()==GL_INVALID_OPERATION && w32_glGetError()==GL_NO_ERROR);
+    } else
+        assert(!strstr(extensions,"GL_SGIS_multitexture") &&
+               !wglGetProcAddress("glMTexCoord2fSGIS") && !wglGetProcAddress("glSelectTextureSGIS"));
     /* GL_EXT_vertex_array: aliases are the exports, the pointer calls with a
      * count are Mesa's own entry points through the stdcall thunks. */
     assert(hl_listed(extensions,"GL_EXT_vertex_array"));
@@ -80,7 +125,7 @@ static void hl_gl_init_extensions(void)
     assert(probe && (GLuint)bound==probe && w32_glGetError()==GL_NO_ERROR);
     hl_bind(GL_TEXTURE_2D,0);w32_glDeleteTextures(1,&probe);
     printf("PASS fx-hlcd2 hw.dll GL_Init extensions: GL_EXT_texture_object listed, glBindTextureEXT=w32_glBindTexture, "
-           "GL_EXT_vertex_array pointers through Mesa, no SGIS multitexture\n");
+           "GL_EXT_vertex_array pointers through Mesa, SGIS multitexture %s\n",hl_mtexcoord?"listed and resolved (2 units)":"absent (1 unit)");
 }
 /* fx-hlcd2: every Mesa static entry point of what the context advertises
  * (GL_VERSION's core versions above 1.1 and each GL_EXTENSIONS name) is
@@ -134,6 +179,23 @@ static unsigned hl_polygon(float x,float y,float z,float size,unsigned sides)
     for(unsigned i=0;i<sides;i++) {
         float a=(float)i/(float)sides*6.2831853f,c=cosf(a),s=sinf(a); /* convex, counter-clockwise */
         w32_glTexCoord2f(.5f+c*.5f,.5f+s*.5f);w32_glVertex3f(x+c*size,y+s*size,z);
+    }
+    w32_glEnd();
+    return sides-2;
+}
+/* fx-hlfps3: R_DrawSequentialPoly with gl_mtexable (hw.dll 0x10082d27):
+ * GL_SelectTexture(TEXTURE0_SGIS), GL_Bind(texture), GL_MODULATE;
+ * GL_EnableMultitexture (select 0x835F, glEnable(GL_TEXTURE_2D)), GL_Bind
+ * (lightmap page), glTexSubImage2D when the page was modified, GL_MODULATE;
+ * glBegin(GL_POLYGON) with qglMTexCoord2fSGIS(0x835E, s, t),
+ * qglMTexCoord2fSGIS(0x835F, ls, lt) and glVertex3fv per vertex. */
+static unsigned hl_polygon_mtex(float x,float y,float z,float size,unsigned sides)
+{
+    w32_glBegin(GL_POLYGON);
+    for(unsigned i=0;i<sides;i++) {
+        float a=(float)i/(float)sides*6.2831853f,c=cosf(a),s=sinf(a);
+        GLfloat v[3]={x+c*size,y+s*size,z};
+        hl_mtexcoord(0x835E,.5f+c*.5f,.5f+s*.5f);hl_mtexcoord(0x835F,.25f+c*.125f,.25f+s*.125f);w32_glVertex3fv(v);
     }
     w32_glEnd();
     return sides-2;
@@ -216,6 +278,9 @@ static void hl_gl(unsigned bpp)
     static uint32_t block[16*16];for(unsigned i=0;i<16*16;i++) block[i]=0xffc0a080u;
     struct cm_cost before;cm_get_cost(gl_mesa_context(gl_current()),&before);
     unsigned failures=0;
+    /* fx-hlfps3: the world section's submitted Savage words (world faces,
+     * grate, sky and the lightmap pass, between two glFlush), per frame. */
+    uint64_t section_command[6]={0},section_vertex[6]={0};
     for(unsigned frame=0;frame<6;frame++) {
         int ztrick=frame<4;
         /* R_Clear: gl_ztrick alternates halves of the depth range instead of clearing depth. */
@@ -237,16 +302,33 @@ static void hl_gl(unsigned bpp)
         GLfloat world[16];w32_glGetFloatv(GL_MODELVIEW_MATRIX,world);
         w32_glEnable(GL_CULL_FACE);w32_glDisable(GL_BLEND);w32_glDisable(GL_ALPHA_TEST);w32_glEnable(GL_DEPTH_TEST);
         failures+=q3_fallback_check("HL R_SetupGL");
-        /* R_DrawWorld: textured faces (REPLACE), then sky. */
-        w32_glTexEnvf(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_REPLACE);
-        hl_bind(GL_TEXTURE_2D,wall);
-        for(unsigned i=0;i<6;i++) hl_polygon(-30+i*12.f,-5,-40-i*2.f,10,5+i%3);
-        failures+=q3_fallback_check("HL world GL_POLYGON faces (REPLACE)");
+        /* R_DrawWorld: textured faces (REPLACE), then sky. fx-hlfps3: with
+         * gl_mtexable, frames 0-3 draw each face once with its lightmap. */
+        int mtex=hl_mtexcoord && frame<4;
+        struct cm_cost section;w32_glFlush();cm_get_cost(gl_mesa_context(gl_current()),&section);
+        if(mtex) {
+            hl_select(0x835E);hl_bind(GL_TEXTURE_2D,wall);w32_glTexEnvf(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_MODULATE);
+            hl_select(0x835F);w32_glEnable(GL_TEXTURE_2D);hl_bind(GL_TEXTURE_2D,lightmap);
+            w32_glTexSubImage2D(GL_TEXTURE_2D,0,(frame*16)%112,16,16,16,GL_RGBA,GL_UNSIGNED_BYTE,block);
+            w32_glTexEnvf(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_MODULATE);
+            for(unsigned i=0;i<6;i++) hl_polygon_mtex(-30+i*12.f,-5,-40-i*2.f,10,5+i%3);
+            /* GL_DisableMultitexture (0x10082940) */
+            w32_glDisable(GL_TEXTURE_2D);hl_select(0x835E);
+            w32_glTexEnvf(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_REPLACE);
+            failures+=q3_fallback_check("HL world GL_POLYGON faces, one pass with the lightmap (SGIS, MODULATE x2)");
+        } else {
+            w32_glTexEnvf(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_REPLACE);
+            hl_bind(GL_TEXTURE_2D,wall);
+            for(unsigned i=0;i<6;i++) hl_polygon(-30+i*12.f,-5,-40-i*2.f,10,5+i%3);
+            failures+=q3_fallback_check("HL world GL_POLYGON faces (REPLACE)");
+        }
         w32_glEnable(GL_ALPHA_TEST);hl_bind(GL_TEXTURE_2D,grate);hl_polygon(0,5,-35,6,4);w32_glDisable(GL_ALPHA_TEST);
         failures+=q3_fallback_check("HL alpha-tested {texture GT 0.666");
         hl_bind(GL_TEXTURE_2D,sky);hl_polygon(0,30,-200,80,4);
         failures+=q3_fallback_check("HL sky polygon");
-        /* R_BlendLightmaps: dynamic lights first update the page in place. */
+        /* R_BlendLightmaps: dynamic lights first update the page in place.
+         * With gl_texsort 0 no surface is left for this pass. */
+        if(!mtex) {
         hl_bind(GL_TEXTURE_2D,lightmap);
         w32_glTexSubImage2D(GL_TEXTURE_2D,0,(frame*16)%112,16,16,16,GL_RGBA,GL_UNSIGNED_BYTE,block);
         w32_glDepthMask(GL_FALSE);w32_glEnable(GL_BLEND);w32_glBlendFunc(GL_ZERO,GL_SRC_COLOR);
@@ -254,15 +336,18 @@ static void hl_gl(unsigned bpp)
         for(unsigned i=0;i<6;i++) hl_polygon(-30+i*12.f,-5,-40-i*2.f,10,5+i%3);
         w32_glDisable(GL_BLEND);w32_glDepthMask(GL_TRUE);w32_glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
         failures+=q3_fallback_check("HL two-pass lightmaps with glTexSubImage2D update");
-        /* Decals: multiplicative blend, polygon offset, alpha test. */
-        w32_glEnable(GL_POLYGON_OFFSET_FILL);w32_glPolygonOffset(-1,-2);
-        w32_glEnable(GL_BLEND);w32_glBlendFunc(GL_DST_COLOR,GL_SRC_COLOR);w32_glDepthMask(GL_FALSE);
-        w32_glEnable(GL_ALPHA_TEST);w32_glAlphaFunc(GL_GREATER,0);
+        }
+        { struct cm_cost after;w32_glFlush();cm_get_cost(gl_mesa_context(gl_current()),&after);
+          section_command[frame]=after.command_bytes-section.command_bytes;section_vertex[frame]=after.vertex_bytes-section.vertex_bytes; }
+        /* Decals: hw.dll's decal pass (fx-hldecal, 0x100863d0): alpha blend
+         * and alpha test, no depth writes, glPolygonOffset(1,+/-gl_polyoffset)
+         * with the sign of the gl_ztrick half (gldepthmin >= 0.5: +), default 4. */
+        w32_glEnable(GL_BLEND);w32_glEnable(GL_ALPHA_TEST);w32_glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);w32_glDepthMask(GL_FALSE);
+        w32_glEnable(GL_POLYGON_OFFSET_FILL);w32_glPolygonOffset(1,ztrick && !(frame&1) ? 4.0f : -4.0f);
         w32_glTexEnvf(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_MODULATE);w32_glColor4f(1,1,1,1);
         hl_bind(GL_TEXTURE_2D,decal);hl_polygon(-6,-5,-40,3,4);
-        w32_glDisable(GL_POLYGON_OFFSET_FILL);w32_glDisable(GL_ALPHA_TEST);w32_glAlphaFunc(GL_GREATER,.666f);
-        w32_glDisable(GL_BLEND);w32_glDepthMask(GL_TRUE);w32_glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
-        failures+=q3_fallback_check("HL decal DST_COLOR/SRC_COLOR with polygon offset");
+        w32_glDisable(GL_POLYGON_OFFSET_FILL);w32_glDisable(GL_ALPHA_TEST);w32_glDisable(GL_BLEND);w32_glDepthMask(GL_TRUE);
+        failures+=q3_fallback_check("HL decal SRC_ALPHA blend with polygon offset");
         /* Studio models: smooth shading, MODULATE, lit vertex colours. */
         w32_glShadeModel(GL_SMOOTH);w32_glTexEnvf(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_MODULATE);
         w32_glPushMatrix();w32_glTranslatef(5,-3,-30);w32_glRotatef(30,0,0,1);
@@ -331,6 +416,22 @@ static void hl_gl(unsigned bpp)
     assert(!failures && !cost.error && !cost.fallback_mask && cost.software_spans==before.software_spans &&
         model.gpu.rejected==rejected && model.presents==presents+6 && cost.draws>before.draws &&
         model.gpu.triangles>triangles);
+    /* Savage counts its bytes per CMDBUF, and glFlush submits one; other
+     * drivers count at their own flush points, so the bracket is Savage's. */
+    int savage=strstr((const char *)w32_glGetString(GL_RENDERER),"Savage")!=0;
+    if(savage) {
+        printf("HL world section (%u bpp), Savage command/vertex bytes per frame:",bpp);
+        for(unsigned frame=0;frame<6;frame++) printf(" %llu/%llu",(unsigned long long)section_command[frame],(unsigned long long)section_vertex[frame]);
+        printf("\n");
+    }
+    if(savage && hl_mtexcoord) {
+        /* Frames 2 and 4 draw the same faces; 2 in one pass, 4 in two. */
+        uint64_t one=section_command[2],two=section_command[4];
+        printf("PASS fx-hlfps3 HL world in one SGIS pass (%u bpp): %llu command bytes (%llu vertex) against %llu (%llu) in two passes, %.0f%% of the bytes\n",
+            bpp,(unsigned long long)one,(unsigned long long)section_vertex[2],(unsigned long long)two,
+            (unsigned long long)section_vertex[4],100.0*(double)(one+section_vertex[2])/(double)(two+section_vertex[4]));
+        assert(one && two && one<two && section_vertex[2]<section_vertex[4]);
+    }
     GLuint all[]={wall,grate,sky,water,skin,decal,sprite,hud,conback,chars,lightmap};
     w32_glDeleteTextures(11,all);
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));

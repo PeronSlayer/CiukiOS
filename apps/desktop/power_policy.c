@@ -243,6 +243,35 @@ int pp_active(const struct pp_config *c, const struct pp_summary *s)
     return PP_HOME;
 }
 int pp_source(const struct pp_summary *s) { return s && s->valid && s->on_battery ? PP_BATTERY : PP_AC; }
+static void policy_alarm(struct ciuki_power_alarm_policy *o, const struct pp_alarm *a)
+{
+    o->enabled = !!a->enabled;
+    o->level = a->level < 0 ? 0u : a->level > 100 ? 100u : (uint32_t)a->level;
+    o->action = a->action >= PP_ACTION_NONE && a->action <= PP_ACTION_HIBERNATE ? (uint32_t)a->action : CIUKI_POWER_ACTION_NONE;
+    o->flags = (a->sound ? CIUKI_POWER_ALARM_SOUND : 0) | (a->message ? CIUKI_POWER_ALARM_MESSAGE : 0) |
+               (a->force ? CIUKI_POWER_ALARM_FORCE : 0);
+}
+void pp_policy_record(const struct pp_config *c, const struct pp_summary *s, struct ciuki_power_policy2 *out)
+{
+    _Static_assert(PP_ACTION_STANDBY == CIUKI_POWER_ACTION_STANDBY && PP_ACTION_SHUTDOWN == CIUKI_POWER_ACTION_SHUTDOWN &&
+                   PP_ACTION_HIBERNATE == CIUKI_POWER_ACTION_HIBERNATE && PP_LID_STANDBY == CIUKI_POWER_ACTION_STANDBY &&
+                   PP_LID_SHUTDOWN == CIUKI_POWER_ACTION_SHUTDOWN && PP_LID_HIBERNATE == CIUKI_POWER_ACTION_HIBERNATE &&
+                   PP_AC == 0 && PP_BATTERY == 1, "POLICY version 2 action and source encodings"); /* l10n-ignore: static assertion */
+    memset(out, 0, sizeof(*out));
+    const struct pp_scheme *k = &c->schemes[pp_active(c, s)];
+    out->policy.disk_seconds = pp_timer(c, s, PP_DISKS);
+    for (int i = 0; i < PP_SOURCES; i++) {
+        out->standby_seconds[i] = k->timer[i][PP_STANDBY];
+        out->monitor_seconds[i] = k->timer[i][PP_MONITOR];
+        out->disk_timeout[i] = k->timer[i][PP_DISKS];
+    }
+    out->power_button = c->power_button == PP_BUTTON_STANDBY ? CIUKI_POWER_ACTION_STANDBY :
+                        c->power_button == PP_BUTTON_HIBERNATE ? CIUKI_POWER_ACTION_HIBERNATE : CIUKI_POWER_ACTION_SHUTDOWN;
+    out->lid = c->lid >= PP_LID_NONE && c->lid <= PP_LID_HIBERNATE ? (uint32_t)c->lid : CIUKI_POWER_ACTION_NONE;
+    out->settings = (c->password ? CIUKI_POWER_SETTINGS_PASSWORD : 0) | (c->hibernate ? CIUKI_POWER_SETTINGS_HIBERNATE : 0);
+    policy_alarm(&out->low, &c->low);
+    policy_alarm(&out->critical, &c->critical);
+}
 uint32_t pp_timer(const struct pp_config *c, const struct pp_summary *s, int which)
 {
     if (which < 0 || which >= PP_TIMERS) return 0;

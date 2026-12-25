@@ -610,10 +610,15 @@ def partition(image):
     return start * 512, sectors * 512
 
 
-def overlay_delta(host, image, overlay, directory, probe_spec=None):
-    """Host evidence of one run: canonical C: versus the overlay's C:."""
+def overlay_delta(host, image, overlay, directory, probe_spec=None, after=None):
+    """Host evidence of one run: canonical C: versus the overlay's C:.
+    fx-hlspace: `after` is the (byte offset, byte size) of the overlay's C: when the run grew it
+    before booting (disk_resize.stage_grow); by default the overlay's C: is the image's."""
     offset, size = partition(image)
-    with open(image, 'rb') as base_stream, host.export_readonly(overlay, directory, offset, size) as view:
+    view_offset, view_size = after or (offset, size)
+    if view_offset != offset or view_size < size:
+        raise ValueError('a grown C: keeps its start and does not shrink')
+    with open(image, 'rb') as base_stream, host.export_readonly(overlay, directory, view_offset, view_size) as view:
         with open(view, 'rb') as after_stream:
             return delta(FatVolume(base_stream, offset), FatVolume(after_stream, 0), probe_spec)
 

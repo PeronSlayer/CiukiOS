@@ -22,6 +22,9 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 SDK = ROOT / "build/tools/ciuki-sdk"
 EXTERNAL = ROOT / "build/external"
+# The print units the browser links (print dialog, EMF/PostScript rendering, network print). apps/libprint also holds the Point and Print / NetWare client
+# (pointprint_*, netprint_*, nwcred, netware_config: fx-pointprint), which needs the kernel headers, BearSSL and mspack and which the browser never calls.
+NETSURF_LIBPRINT = ("dialog.c", "emf.c", "netprint.c", "print.c", "render.c")
 LIBRARIES = ("libwapcaplet", "libparserutils", "libcss", "libhubbub", "libdom",
              "libnsutils", "libutf8proc", "libnslog", "libnspsl", "libnsgif", "libnsbmp", "libsvgtiny", "libnsfb")
 # fx-24: the content handlers of upstream NetSurf's framebuffer front end
@@ -110,7 +113,11 @@ def inputs(host=False):
             "help_bridge": {name:digest(ROOT / "sdk/win32/help" / name) for name in ("help_bridge.h","winhelp_wire.h")},
             "metafile_font": digest(ROOT / "apps/paint/default_font.h"),
             "stb_image": digest(ROOT / "third_party/stb/stb_image.h"),
-            "caret_clock": digest(ROOT / "src/shared/caret_clock.h"), "port": hashes(HERE), "sdk": digest(SDK / "manifest.json"), "epoch": EPOCH, "host": host,
+            "caret_clock": digest(ROOT / "src/shared/caret_clock.h"),
+            # fx-updatedist round 3: port/trust_store.h names the machine store by folder ID.
+            "machine_folders": {name:digest(ROOT / name) for name in ("sdk/private/machine_folders.h", "src/shared/native_locations.h",
+                                                                      "src/shared/native_machine_locations.inc")},
+            "port": hashes(HERE), "sdk": digest(SDK / "manifest.json"), "epoch": EPOCH, "host": host,
             "tools": {name: tool(name) for name in ("clang", "llvm-ar", "llvm-ranlib", "make", "perl", "pkg-config", "patch", "gawk", "flex", "bison")},
             "desktop": {str(p.relative_to(ROOT)): digest(p) for folder in ("apps/libdeskui", "apps/libprint", "apps/desktop")
                         for p in sorted((ROOT / folder).glob("*.[ch]"))},
@@ -132,6 +139,8 @@ def inputs(host=False):
             "cacert": hashes(ROOT / "third_party/cacert"),
             "test_ca": digest(ROOT / "tests/suites/fixtures/f6-browser/ca.pem"),  # f6-18 test-profile anchor
             "host_header":digest(ROOT / "tests/host/desktop/replay_base.h") if host else None,
+            "host_present_stub":{name:digest(ROOT / "tests/host/desktop" / name)
+                                 for name in ("present_stub.c", "present_stub.h", "print_spawn_stub.c")} if host else None,
             "host_abi":{name:digest(ROOT / "src/kernel/include/ciuki" / name) for name in ("abi.h","input_abi.h")} if host else None,
             "host_sdk_headers":hashes(ROOT / "sdk/sysroot-overlay/include/ciuki") if host else None,
             # fx-l10n: the catalog runtime is compiled into the front end.
@@ -662,13 +671,23 @@ def _build(src, folder, host, clean):
         stream.write("\nS_FRONTEND += ciuki/effects.c ciuki/duk_qjs.c ciuki/tabs.c ciuki/suggest.c ciuki/chrome_ui.c ciuki/js_memory.c ciuki/js_fetch.c ciuki/js_storage.c ciuki/printing.c ciuki/print_layout.c ciuki/navigation.c ciuki/multipart.c ciuki/framebench.c ciuki/window_names.c ciuki/window_proxy.c ciuki/library.c ciuki/recycle.c ciuki/scrollbar.c ciuki/js_ws.c ciuki/js_worker.c ciuki/context_menu.c ciuki/responsive.c ciuki/pac.c ciuki/offline_cache.c ciuki/autodial.c\n")
     # Build only the desktop toolkit, without its v1/v2 client transport.
     desk_objects=[]
-    for source in [p for p in sorted((ROOT / "apps/libdeskui").glob("*.c")) if p.name!="client.c"] + [ROOT / "src/kernel/lib/sha256.c", ROOT / "apps/control/dialup.c"] + sorted((ROOT / "apps/libprint").glob("*.c")) + [ROOT / "apps/desktop" / n for n in ("protocol.c", "compositor.c", "theme.c")] + [ROOT / "apps/files" / n for n in ("model.c", "vfs.c")] + ([ROOT / "apps/files/smb_client.c"] if host else []) + ([] if host else [ROOT / "apps/files/registry_transport.c"]):
+    for source in [p for p in sorted((ROOT / "apps/libdeskui").glob("*.c")) if p.name!="client.c"] + [ROOT / "src/kernel/lib/sha256.c", ROOT / "apps/control/dialup.c"] + [ROOT / "apps/libprint" / n for n in NETSURF_LIBPRINT] + [ROOT / "apps/desktop" / n for n in ("protocol.c", "compositor.c", "theme.c")] + [ROOT / "apps/files" / n for n in ("model.c", "vfs.c")] + ([ROOT / "apps/files/smb_client.c"] if host else []) + ([] if host else [ROOT / "apps/files/registry_transport.c"]):
         # The folder is part of the name: libdeskui/dialog.c and libprint/dialog.c (G31)
         # must not replace each other in the archive.
         obj=folder / ("desk-" + source.parent.name + "-" + source.stem + ".o")
         # NetSurf links no libreg: Files' registry transport keeps the session service path there (img46).
         broker=["-DFILES_REGISTRY_NO_BROKER"] if source.name=="registry_transport.c" else []
         run([cc,*cflags,*broker,*host_header,"-I" + str(adapter_headers),"-I" + str(ROOT),"-c",source,"-o",obj],env=env)
+        desk_objects.append(obj)
+    if host:
+        # Host RAM frontend: no desktop client service or presentation lease.
+        obj = folder / "desk-present-stub.o"
+        run([cc,*cflags,*host_header,"-I" + str(adapter_headers),"-I" + str(ROOT),
+             "-c",ROOT / "tests/host/desktop/present_stub.c","-o",obj],env=env)
+        desk_objects.append(obj)
+        obj = folder / "desk-print-spawn-stub.o"
+        run([cc,*cflags,*host_header,"-I" + str(adapter_headers),"-I" + str(ROOT),
+             "-c",ROOT / "tests/host/desktop/print_spawn_stub.c","-o",obj],env=env)
         desk_objects.append(obj)
     run(["llvm-ar","rcsD",prefix / "lib/libdeskui.a",*desk_objects],env=env)
     font_flags="-lfont -lfreetype"
@@ -770,7 +789,7 @@ def _build(src, folder, host, clean):
     if not host:
         checker=module("netsurf_sdk_checker",ROOT / "sdk/tests/check_sdk.py")
         elf=checker.inspect(stage / "Programs/netsurf")
-        elf["size_output"]=elf["size_output"].replace(str(stage / "Programs/netsurf"),"/Programs/netsurf")
+        elf["size_output"]=elf["size_output"].replace(checker.repository_path(stage / "Programs/netsurf"),"/Programs/netsurf")
         symbols=subprocess.check_output(["llvm-nm","-u",stage / "Programs/netsurf"],text=True)
         # libfont's optional registry references (SystemLink) stay weak without libreg:
         # NetSurf keeps the default DejaVu Sans glyph fallback (check_sdk.OPTIONAL_WEAK).

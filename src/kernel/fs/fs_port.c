@@ -8,6 +8,7 @@
 #include <ciuki/memory_limits.h>
 unsigned fs_host_contig_fail, fs_host_contig_live;
 unsigned fs_host_page_fail;
+bool fs_host_page_fail_all;
 /* Physical ownership, not the host malloc arena, limits parser/cache pages.
  * Private host metadata records runs without adding a kernel table limit
  * or weakening ASan redzones. Buffers retain alignment and zero fill. */
@@ -76,16 +77,16 @@ static void memory_free(void *p) {
     pthread_mutex_unlock(&memory_mutex); free(p); free(run);
 }
 void *fs_page_alloc(void) {
-    if (fs_host_page_fail && !--fs_host_page_fail) return NULL;
+    if (fs_host_page_fail_all || (fs_host_page_fail && !--fs_host_page_fail)) return NULL;
     return memory_alloc(HOST_PAGE_SIZE,false,false);
 }
 void *fs_normal_page_alloc(void) {
-    if (fs_host_page_fail && !--fs_host_page_fail) return NULL;
+    if (fs_host_page_fail_all || (fs_host_page_fail && !--fs_host_page_fail)) return NULL;
     return memory_alloc(HOST_PAGE_SIZE,true,false);
 }
 void fs_page_free(void *p) { memory_free(p); }
 void *fs_contig_alloc(size_t n) {
-    if (fs_host_contig_fail && !--fs_host_contig_fail) return NULL;
+    if (fs_host_page_fail_all || (fs_host_contig_fail && !--fs_host_contig_fail)) return NULL;
     return memory_alloc(n,false,true);
 }
 void fs_contig_free(void *p,size_t n) { (void)n; memory_free(p); }
@@ -143,6 +144,10 @@ void fs_lock_released(fs_lock *l) {
 void fs_assert_io_unlocked(void) {
     for (unsigned i=0;i<held_count;i++) if (held[i].rank/256==1 || held[i].rank/256==3) abort();
 }
+/* fx-tdfxfin Part 14 (review r2 finding 1): the filesystem locks this
+ * thread holds. In the kernel each one is a preemption hold (fs_port.h
+ * fs_lock_take -> kpreempt_hold), which this host model does not keep. */
+unsigned fs_host_locks_held(void) { return held_count; }
 #endif
 static fs_calendar_clock calendar;
 void fs_set_calendar_clock(fs_calendar_clock clock) { calendar=clock; }
@@ -209,7 +214,14 @@ uint64_t fs_filetime_now(void) {
  * creation fraction holds hundredths within that two-second interval, so
  * an odd RTC second contributes 100. No subsecond precision is invented.
  * CBI1 does not identify a century register: do not assume CMOS 32h. The
- * explicit pivot is 80: years 80..99 => 1980..1999, 00..79 => 2000..2079. */
+ * explicit pivot is 80: years 80..99 => 1980..1999, 00..79 => 2000..2079.
+ * fx-e500in: validity is the sample's own content, as in Linux, which never
+ * consults register D bit 7 (VRT) or register B SET before trusting a
+ * UIP-stable, calendar-valid time (drivers/rtc/rtc-mc146818-lib.c
+ * mc146818_get_time, drivers/rtc/lib.c rtc_valid_tm; RTC_VRT appears only
+ * in rtc-cmos.c's procfs "batt_status"). Both bits are recorded instead
+ * (fs_rtc_last): a Compaq Armada E500 booted with rtc_valid=0 and no record
+ * of which check refused it. */
 static bool rtc_number(uint8_t raw, bool binary, unsigned *out)
 {
     if (!binary && ((raw & 15) > 9 || (raw >> 4) > 9)) return false;
@@ -217,56 +229,76 @@ static bool rtc_number(uint8_t raw, bool binary, unsigned *out)
     return true;
 }
 
-bool fs_rtc_decode(const struct fs_rtc_sample *s, uint16_t *date, uint16_t *time, uint8_t *tenths)
+static unsigned rtc_decode(const struct fs_rtc_sample *s, uint16_t *date, uint16_t *time, uint8_t *tenths)
 {
-    if (!s || !date || !time || !tenths || !(s->valid & 0x80) || (s->control & 0x80)) return false;
     bool binary = !!(s->control & 4), mode24 = !!(s->control & 2);
     unsigned sec, min, hour, day, month, year;
     if (!rtc_number(s->second, binary, &sec) || !rtc_number(s->minute, binary, &min) ||
         !rtc_number(mode24 ? s->hour : s->hour & 0x7f, binary, &hour) ||
         !rtc_number(s->day, binary, &day) || !rtc_number(s->month, binary, &month) ||
-        !rtc_number(s->year, binary, &year)) return false;
-    if (sec > 59 || min > 59 || year > 99 || !month || month > 12) return false;
-    if (mode24) { if (hour > 23) return false; }
+        !rtc_number(s->year, binary, &year)) return FS_RTC_DIGIT;
+    if (sec > 59 || min > 59 || year > 99 || !month || month > 12) return FS_RTC_RANGE;
+    if (mode24) { if (hour > 23) return FS_RTC_RANGE; }
     else {
-        if (!hour || hour > 12) return false;
+        if (!hour || hour > 12) return FS_RTC_RANGE;
         hour = hour % 12 + ((s->hour & 0x80) ? 12 : 0);
     }
     year += year >= 80 ? 1900 : 2000;
     static const uint8_t days[] = { 31,28,31,30,31,30,31,31,30,31,30,31 };
     unsigned limit = days[month - 1];
     if (month == 2 && !(year % 4) && (year % 100 || !(year % 400))) limit++;
-    if (!day || day > limit) return false;
+    if (!day || day > limit) return FS_RTC_RANGE;
     *date = (uint16_t)((year - 1980) << 9 | month << 5 | day);
     *time = (uint16_t)(hour << 11 | min << 5 | sec / 2);
     *tenths = (uint8_t)((sec & 1) * 100);
-    return true;
+    return FS_RTC_OK;
 }
+bool fs_rtc_decode(const struct fs_rtc_sample *s, uint16_t *date, uint16_t *time, uint8_t *tenths)
+{
+    return s && date && time && tenths && rtc_decode(s, date, time, tenths) == FS_RTC_OK;
+}
+/* The last sample fs_rtc_read took and its verdict; diagnostics only. */
+static struct fs_rtc_report rtc_last;
+void fs_rtc_last(struct fs_rtc_report *out) { if (out) *out = rtc_last; }
 
 bool fs_rtc_read(const struct fs_rtc_ops *ops, void *ctx, uint16_t *date, uint16_t *time, uint8_t *tenths)
 {
     if (!ops || !ops->begin || !ops->end || !ops->read || !ops->now_ms || !ops->pause) return false;
     uint32_t start = ops->now_ms(ctx);
+    struct fs_rtc_report report = { .result = FS_RTC_UNSTABLE };
     /* 100 ms plus a finite stalled-clock escape; waits are outside IF=0. */
     for (unsigned attempt = 0; attempt < 1024; attempt++) {
         if ((uint32_t)(ops->now_ms(ctx) - start) >= 100) break;
         struct fs_rtc_sample s = { 0 };
         ops->begin(ctx);
         s.second = ops->read(ctx, 0);
-        bool stable = !(ops->read(ctx, 0x0a) & 0x80) && s.second == ops->read(ctx, 0);
+        uint8_t freq = ops->read(ctx, 0x0a);
+        bool stable = !(freq & 0x80) && s.second == ops->read(ctx, 0);
         if (stable) {
             s.control = ops->read(ctx, 0x0b);
             s.minute = ops->read(ctx, 2); s.hour = ops->read(ctx, 4);
             s.day = ops->read(ctx, 7); s.month = ops->read(ctx, 8); s.year = ops->read(ctx, 9);
             s.valid = ops->read(ctx, 0x0d);
-            stable = !(ops->read(ctx, 0x0a) & 0x80) && s.second == ops->read(ctx, 0) &&
+            freq = ops->read(ctx, 0x0a);
+            stable = !(freq & 0x80) && s.second == ops->read(ctx, 0) &&
                      s.control == ops->read(ctx, 0x0b);
         }
         ops->end(ctx);
-        if (stable) return fs_rtc_decode(&s, date, time, tenths);
+        report.sample = s; report.freq = freq; report.sampled = true;
+        if (stable) {
+            report.result = (uint8_t)rtc_decode(&s, date, time, tenths);
+            rtc_last = report;
+            return report.result == FS_RTC_OK;
+        }
         if (!ops->pause(ctx)) break;
     }
+    rtc_last = report;
     return false;
+}
+const char *fs_rtc_result_name(unsigned result)
+{
+    static const char *const names[] = { "ok", "unstable", "digit", "range" };
+    return result < sizeof(names) / sizeof(names[0]) ? names[result] : "unknown";
 }
 
 static uint8_t rtc_encode(unsigned v, bool binary) { return binary ? (uint8_t)v : (uint8_t)((v/10)*16+v%10); }
@@ -285,7 +317,9 @@ bool fs_rtc_write(const struct fs_rtc_writer *w,void *ctx,uint16_t date,uint16_t
     for (unsigned attempt=0;attempt<1024 && (uint32_t)(r->now_ms(ctx)-start)<100;attempt++) {
         r->begin(ctx);
         uint8_t b=r->read(ctx,0x0b);
-        if (!(r->read(ctx,0x0a)&128) && !(b&128) && (r->read(ctx,0x0d)&128)) {
+        /* fx-e500in: VRT (register D bit 7) is no precondition; a clock
+         * whose battery bit reads clear is still set and read back. */
+        if (!(r->read(ctx,0x0a)&128) && !(b&128)) {
             bool binary=!!(b&4),mode24=!!(b&2);
             w->write(ctx,0x0b,b|128);
             w->write(ctx,0,rtc_encode(second,binary)); w->write(ctx,2,rtc_encode(minute,binary));
@@ -339,6 +373,17 @@ void fs_task_clock(uint32_t *cpu_ms, uint32_t *blocked_ms)
     irq_restore(f);
 }
 void fs_calendar_init(void) { fs_set_calendar_clock(rtc_calendar); }
+/* fx-e500in: the boot [time] record's RTC fields (init.c). Register A, B, D
+ * and the raw fields as read, so a refused sample names its cause. */
+void fs_rtc_describe(char *out, size_t size)
+{
+    struct fs_rtc_report r; fs_rtc_last(&r);
+    const struct fs_rtc_sample *s = &r.sample;
+    if (!r.sampled) { ksnprintf(out, size, "rtc_result=%s rtc_sampled=0", fs_rtc_result_name(r.result)); return; }
+    ksnprintf(out, size, "rtc_result=%s rtc_a=%02x rtc_b=%02x rtc_d=%02x vrt=%u set=%u raw=%02x-%02x-%02x,%02x:%02x:%02x",
+              fs_rtc_result_name(r.result), r.freq, s->control, s->valid, (s->valid >> 7) & 1u, (s->control >> 7) & 1u,
+              s->year, s->month, s->day, s->hour, s->minute, s->second);
+}
 void fs_worker_enter(void) { fs_worker = g_current; service_tick = fs_now_ms(); }
 void fs_worker_leave(void) { fs_worker = 0; }
 void fs_service(void)
@@ -380,6 +425,20 @@ void fs_lock_long_wait(fs_lock *l, uint32_t ticket, uint32_t waited_ms, bool pol
      * protected boot-log record ("[storage] queue" is the only statistic). */
     klog_periodic("[storage] lock_wait task=%s rank=%u drive=%c owner=%s mode=%s ticket=%u serving=%u next=%u waited_ms=%u",
          who, rank, drive, by, polling ? "poll" : "fifo", polling ? 0u : ticket, serving, next, waited_ms);
+}
+/* fx-e500boot (fs_port.h fs_lock_self_check): the record first, so that the
+ * serial wire and the black box keep the lock's class even if the panic text
+ * is cut; then, for a wait nothing can end, the panic with the same facts.
+ * A request-bounded wait is recorded only (mode=request): its deadline ends
+ * it. Rank 1 is the namespace, 2 a drive's volume lock, 3 the block cache. */
+void fs_lock_recursive(fs_lock *l, uintptr_t site, bool fatal)
+{
+    const struct task *self = g_current;
+    unsigned rank = l->rank; char drive = l->drive ? l->drive : '-';
+    klog_periodic("[storage] lock_recursive task=%s#%u rank=%u drive=%c site=%08lx mode=%s", self ? self->name : "boot",
+         self ? self->id : 0u, rank, drive, (unsigned long)site, fatal ? "fifo" : "request");
+    if (fatal) panic("fs: recursive lock rank=%u drive=%c task=%s#%u site=%08lx", rank, drive,
+                     self ? self->name : "boot", self ? self->id : 0u, (unsigned long)site);
 }
 #else
 void fs_calendar_init(void) { }
