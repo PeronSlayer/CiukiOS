@@ -1587,6 +1587,18 @@ class HostSweepCleanCheckoutTests(unittest.TestCase):
         self.git('commit','-q','--allow-empty','-m','next')   # HEAD moves: the record names the old commit
         evidence,reason=runner.host_sweep_evidence(self.root)
         self.assertIsNone(evidence);self.assertIn('no host-sweep record of this commit',reason)
+        # Owner decision 2026-12-25 (release_gates.CARRY): an approved carry from the
+        # swept commit lets its record stand for the new HEAD, and the evidence says so.
+        gates=runner.release_gates
+        item=next(g for g in gates.inventory(gates.read_json(self.root/gates.INVENTORY)) if g['id']==gates.HOST_SWEEP)
+        head=self.git('rev-parse','HEAD')
+        carry=gates.record_carry(self.root,item,gates.identity('a'*64,'b'*64,head),gates.identity('a'*64,'b'*64,self.head),
+                                 'fixture recorder','owner decision fixture')
+        evidence,reason=runner.host_sweep_evidence(self.root)
+        self.assertIsNone(reason)
+        self.assertEqual((evidence['source'],evidence['source_commit'],evidence['swept_commit'],evidence['record'],
+                          evidence['carry'],evidence['approval']),
+                         ('carried host-sweep record',head,self.head,str(self.record),str(carry),'owner decision fixture'))
 
 
 class F1SelectorTests(unittest.TestCase):

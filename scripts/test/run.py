@@ -528,11 +528,18 @@ def host_sweep_evidence(root):
     found,reason=release_gates.host_sweep_record(root,commit)
     if found is None:
         return None,reason
-    if found['source_commit']!=commit:
+    carried=found.get('carried_to')
+    if (carried or found['source_commit'])!=commit:
         return None,'host-sweep record names another commit'
-    return {'outcome':'pass','source':'host-sweep record','record':found['path'],'record_sha256':found['sha256'],
-            'source_commit':commit,'recorded_at':found['recorded_at'],
-            'definition_sha256':found['definition_sha256']},None
+    evidence={'outcome':'pass','source':'host-sweep record','record':found['path'],'record_sha256':found['sha256'],
+              'source_commit':commit,'recorded_at':found['recorded_at'],
+              'definition_sha256':found['definition_sha256']}
+    if carried:
+        # Owner decision 2026-12-25 (release_gates.CARRY): the PASS sweep of the
+        # parent release commit stands for this one; the evidence says so.
+        evidence.update(source='carried host-sweep record',swept_commit=found['source_commit'],
+                        carry=found['carry'],approval=found['approval'])
+    return evidence,None
 
 
 def dosvm_constants():
@@ -3449,9 +3456,10 @@ def main(argv=None):
                 # (`make test-host`, a superset of this discovery) is the host evidence.
                 host_evidence,unused=host_sweep_evidence(ROOT)
                 if host_evidence is not None:
-                    print('HOST: host-sweep record %s (sha256 %s, source commit %s, recorded %s) replaces unittest discovery'%(
-                          host_evidence['record'],host_evidence['record_sha256'],host_evidence['source_commit'],
-                          host_evidence['recorded_at']),flush=True)
+                    print('HOST: %s %s (sha256 %s, source commit %s, recorded %s%s) replaces unittest discovery'%(
+                          host_evidence['source'],host_evidence['record'],host_evidence['record_sha256'],host_evidence['source_commit'],
+                          host_evidence['recorded_at'],
+                          ', swept on %s, carry %s'%(host_evidence['swept_commit'],host_evidence['carry']) if 'carry' in host_evidence else ''),flush=True)
                 else:
                     print('HOST: no usable host-sweep record ('+unused+'); running unittest discovery',flush=True)
                     started=time.monotonic()

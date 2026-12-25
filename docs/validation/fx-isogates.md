@@ -186,6 +186,15 @@ The recorder change:
   `physical-early-bios` and `physical-late-bios` are optional; sec-users
   su-10-resume counts through its host tests. 34 of the 38 gates are
   required.
+- Amended 2026-12-25 (owner decision, 1.0.0-beta.1): `f5-titles`,
+  `f5-installers` and `f5-play` are optional. Their cases wait for the
+  calibrations and reference runs the owner left out of the ISO on 19
+  December. 31 of the 38 gates are required. On the same day the owner
+  approved carried evidence for the release candidate: the QEMU suite and host
+  suite PASS records of the previous candidate stand for the new one through
+  carry records (`docs/release-process.md`, "Carried evidence"). Only the
+  suites touched by the fixes, f9-update, acc-installers, the image checks,
+  the boot smoke and the CD VM gates run again.
 
 Record them like any other host or manual gate, after reviewing the run:
 
@@ -207,4 +216,8 @@ host sweep, another commit, a changed sweep definition, the hardware record
 missing, on other media, failed and present, and the outcomes the evidence
 can never change (a failing row, a conflicting embedded verdict, a non-pending
 `not_run`, a required pending case, a declaration without host tests, stale
-media, an unknown or runner evidence gate).
+media, an unknown or runner evidence gate). It also covers carries: counted
+only without a candidate record, refused for image, VM and physical gates and
+for the same identity or an empty approval; the source verdict kept; a changed
+definition leaves them stale; no chaining; invalid carry files block; and a
+carried host sweep for pending cases and for `host_sweep_record`.

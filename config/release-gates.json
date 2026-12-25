@@ -174,7 +174,7 @@
         "disk_sha256",
         "iso_sha256"
       ],
-      "required": true
+      "required": false
     },
     {
       "id": "acc-disk-resize",
@@ -273,7 +273,7 @@
         "disk_sha256",
         "iso_sha256"
       ],
-      "required": true
+      "required": false
     },
     {
       "id": "f5-titles",
@@ -284,7 +284,7 @@
         "disk_sha256",
         "iso_sha256"
       ],
-      "required": true
+      "required": false
     },
     {
       "id": "fx-batchpause",

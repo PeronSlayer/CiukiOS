@@ -29,6 +29,16 @@ HOST_TEST = re.compile(r"tests/host/(?:[a-z0-9_]+/)*test[a-z0-9_]*\.py"
                        r"(?:::[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?)?")
 GATE_ID = re.compile(r"[a-z0-9][a-z0-9-]*")
 EVIDENCE_KINDS = ("host suite", "static image check", "virtual machine import", "physical machine")
+# Owner decision 2026-12-25 (1.0.0-beta.1, "prova ridotta"): a PASS of a QEMU
+# suite or host suite gate may be carried from one release identity to the
+# next by a carry record (CARRY, written only by `carry` with an approval).
+# It applies only while the candidate identity has no record of that gate (any
+# record of the candidate, even a FAIL, wins), only for the current gate
+# definition, and only when the source identity's own report row is PASS;
+# carries never chain. Image checks, VM imports and physical gates always run
+# on the candidate.
+CARRY_KINDS = ("QEMU suite", "host suite")
+CARRY = "carry.json"
 
 
 def require(condition, message):
@@ -333,6 +343,60 @@ def load_records(root):
     return records, errors
 
 
+def validate_carry(carry):
+    require(carry.get("schema_version") == 1 and carry.get("kind") == "carried evidence", "invalid carry schema")
+    identity(**carry["hashes"])
+    identity(**carry["carried_from"])
+    require(isinstance(carry.get("gate_id"), str), "missing gate id")
+    require(re.fullmatch(r"[0-9a-f]{64}", carry.get("definition_sha256", "")), "invalid gate definition hash")
+    for field in ("recorded_by", "approval"):
+        require(isinstance(carry.get(field), str) and carry[field].strip(), "invalid " + field)
+    date = datetime.fromisoformat(carry["recorded_at"])
+    require(date.tzinfo is not None and date.utcoffset().total_seconds() == 0, "carry date must be UTC")
+    return date
+
+
+def record_carry(root, gate, hashes, carried_from, recorded_by, approval, reader=None):
+    """Write an owner-approved carry of gate's evidence from carried_from to hashes; never executes a gate."""
+    identity(**hashes)
+    identity(**carried_from)
+    require(gate["kind"] in CARRY_KINDS, f"{gate['id']}: a {gate['kind']} gate cannot be carried")
+    require(any(hashes[key] != carried_from[key] for key in gate["bindings"]),
+            "a carry needs another identity for the gate's bindings")
+    carry = {"schema_version": 1, "kind": "carried evidence", "gate_id": gate["id"],
+             "recorded_at": datetime.now(timezone.utc).isoformat(), "hashes": hashes,
+             "carried_from": carried_from, "recorded_by": recorded_by, "approval": approval,
+             "definition_sha256": definition(root, gate, reader)}
+    validate_carry(carry)
+    target = root / RECORDS / uuid.uuid4().hex
+    target.mkdir(parents=True, exist_ok=False)
+    (target / CARRY).write_text(json.dumps(carry, indent=2) + "\n", encoding="utf-8")
+    return target / CARRY
+
+
+def load_carries(root):
+    """Every carry record as (date, path, carry), and one error line per invalid carry."""
+    carries, errors = [], []
+    for path in sorted((root / RECORDS).glob("*/" + CARRY)):
+        try:
+            carry = read_json(path)
+            carries.append((validate_carry(carry), path, carry))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
+            errors.append(f"invalid carry {path}: {error}")
+    return carries, errors
+
+
+def latest_carry(root, gate, carries, hashes, reader=None):
+    """The newest valid carry of this gate definition to this identity, or None."""
+    if gate["kind"] not in CARRY_KINDS:
+        return None
+    expected = definition(root, gate, reader)
+    matching = [(date, path, c) for date, path, c in carries if c["gate_id"] == gate["id"] and
+                c["definition_sha256"] == expected and
+                all(c["hashes"][key] == hashes[key] for key in gate["bindings"])]
+    return max(matching, key=lambda item: (item[0], str(item[1]))) if matching else None
+
+
 def latest_record(root, gate, records, hashes, reader=None):
     """The newest valid record of this gate definition and identity, or None.
 
@@ -346,7 +410,7 @@ def latest_record(root, gate, records, hashes, reader=None):
     return max(matching, key=lambda item: (item[0], str(item[1]))) if matching else None
 
 
-def host_sweep_record(root, source_commit):
+def host_sweep_record(root, source_commit, carry=True):
     """fx-hostprereq: the host-sweep record that stands for the host tests of source_commit.
 
     Returns (evidence, None) when report() would show the host-sweep gate PASS
@@ -357,6 +421,9 @@ def host_sweep_record(root, source_commit):
     (None, reason). evidence names the record file, the SHA-256 of the bytes
     that were validated, the commit, the recorded time and the definition.
     Nothing is executed; the caller checks that the checkout is HEAD, clean.
+    Without a record of this commit, an owner-approved carry (CARRY) returns
+    the source commit's evidence with carried_to (this commit), carry and
+    approval added; its source_commit stays the commit the sweep ran on.
     """
     try:
         require(isinstance(source_commit, str) and re.fullmatch("[0-9a-f]{40}", source_commit),
@@ -364,9 +431,20 @@ def host_sweep_record(root, source_commit):
         gate = next((g for g in inventory(read_json(root / INVENTORY)) if g["id"] == HOST_SWEEP), None)
         require(gate is not None and gate["kind"] == "host suite", "no host-sweep host suite in " + INVENTORY)
         records, errors = load_records(root)
+        carries, carry_errors = load_carries(root) if carry else ([], [])
+        errors += carry_errors
         if errors:
             return None, f"{len(errors)} invalid evidence record(s): {errors[0]}"
         chosen = latest_record(root, gate, records, {"source_commit": source_commit})
+        moved = latest_carry(root, gate, carries, {"source_commit": source_commit}) if chosen is None else None
+        if moved is not None:
+            # Owner-approved carry (CARRY_KINDS): the source commit's own PASS stands for this commit.
+            _, carry_path, item = moved
+            found, reason = host_sweep_record(root, item["carried_from"]["source_commit"], carry=False)
+            if found is None:
+                return None, "carried host-sweep: " + reason
+            return {**found, "carried_to": source_commit, "carry": str(carry_path),
+                    "approval": item["approval"]}, None
         if chosen is None:
             stale = any(r["gate_id"] == HOST_SWEEP for _, _, r in records)
             return None, ("no host-sweep record of this commit and gate definition" if stale else
@@ -384,14 +462,32 @@ def host_sweep_record(root, source_commit):
         return None, "host-sweep evidence unavailable: " + str(error)
 
 
-def report(root, data, hashes, reader=None):
+def report(root, data, hashes, reader=None, carry=True):
     identity(**hashes)
     gates = inventory(data)
     records, errors = load_records(root)
+    carries, carry_errors = load_carries(root) if carry else ([], [])
+    errors = errors + carry_errors
     by_id = {g["id"]: g for g in gates}
+    sources = {}
 
     def latest(gate):
         return latest_record(root, gate, records, hashes, reader)
+
+    def carried(gate):
+        """(result, reason, record) of an owner-approved carry to this identity, or None."""
+        moved = latest_carry(root, gate, carries, hashes, reader)
+        if moved is None:
+            return None
+        _, path, item = moved
+        source = item["carried_from"]
+        key = tuple(source[k] for k in HASHES)
+        if key not in sources:
+            sources[key] = report(root, data, source, reader, carry=False)
+        row = next(r for r in sources[key]["gates"] if r["id"] == gate["id"])
+        origin = f"carried from disk {source['disk_sha256'][:16]} commit {source['source_commit'][:9]} ({item['approval']}; {path})"
+        # The source row keeps its own verdict (a FAIL stays a FAIL).
+        return row["result"], f"{origin}: {row['reason']}", row["record"]
 
     def absent(gate_id):
         if any(r["gate_id"] == gate_id for _, _, r in records):
@@ -407,7 +503,8 @@ def report(root, data, hashes, reader=None):
             return "INCOMPLETE", "a runner gate is not pending-case evidence"
         chosen = latest(item)
         if chosen is None:
-            return "NOT RUN", absent(gate_id)
+            moved = carried(item)
+            return moved[:2] if moved else ("NOT RUN", absent(gate_id))
         return chosen[2]["result"], chosen[2]["note"] or chosen[2]["output"]
 
     rows = []
@@ -435,6 +532,8 @@ def report(root, data, hashes, reader=None):
                             "pending, counted through named evidence: " + ", ".join(counted)
                 except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
                     status, reason = "INCOMPLETE", "invalid runner evidence: " + str(error)
+        elif (moved := carried(gate)) is not None:
+            status, reason, chosen = moved
         else:
             reason = absent(gate["id"])
         rows.append({"id": gate["id"], "required": gate["required"], "result": status,
@@ -456,7 +555,7 @@ def format_report(value):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("record", "report"))
+    parser.add_argument("action", choices=("record", "report", "carry"))
     parser.add_argument("--disk-sha256", required=True)
     parser.add_argument("--iso-sha256", required=True)
     parser.add_argument("--source-commit", required=True)
@@ -467,6 +566,10 @@ def main(argv=None):
     parser.add_argument("--note", default="")
     parser.add_argument("--by")
     parser.add_argument("--json", action="store_true", help="report as JSON")
+    parser.add_argument("--from-disk-sha256", help="carry: the identity whose PASS is carried")
+    parser.add_argument("--from-iso-sha256")
+    parser.add_argument("--from-source-commit")
+    parser.add_argument("--approval", help="carry: the owner decision that approves it")
     args = parser.parse_args(argv)
     try:
         hashes = identity(args.disk_sha256, args.iso_sha256, args.source_commit)
@@ -478,6 +581,14 @@ def main(argv=None):
             require(gate is not None, "unknown --gate")
             print(record_run(ROOT, gate, hashes, args.by, result=args.result, note=args.note,
                              output=args.output, summary=args.summary))
+            return 0
+        if args.action == "carry":
+            require(args.by and args.by.strip() and args.approval and args.approval.strip(),
+                    "--by and --approval are required")
+            gate = next((g for g in gates if g["id"] == args.gate), None)
+            require(gate is not None, "unknown --gate")
+            source = identity(args.from_disk_sha256, args.from_iso_sha256, args.from_source_commit)
+            print(record_carry(ROOT, gate, hashes, source, args.by, args.approval))
             return 0
         value = report(ROOT, data, hashes)
         print(json.dumps(value, indent=2) if args.json else format_report(value))

@@ -496,6 +496,125 @@ class GateTests(unittest.TestCase):
         (self.root / gates.INVENTORY).unlink()
         self.assertIn("host-sweep evidence unavailable", gates.host_sweep_record(self.root, commit)[1])
 
+    # Owner decision 2026-12-25 (1.0.0-beta.1, "prova ridotta"): an approved carry
+    # lets the source identity's own PASS stand for a candidate without a record.
+    def carry(self, item, source, hashes=None, approval="owner decision fixture"):
+        return gates.record_carry(self.root, item, hashes or self.hashes, source, "fixture recorder", approval)
+
+    def source_records(self, source):
+        self.record(self.host, hashes=source)
+        summary = deepcopy(self.summary)
+        for row, key in zip(summary["cases"], ("disk_sha256", "iso_sha256")):
+            row["evidence"]["image"]["sha256"] = source[key]
+        path = self.root / "source-summary.json"
+        save(path, summary)
+        return self.record(self.runner, result=None, summary=path, hashes=source)
+
+    def test_carry_counts_the_source_pass_only_without_a_candidate_record(self):
+        source = gates.identity("1" * 64, "2" * 64, "3" * 40)
+        self.source_records(source)
+        self.record(self.manual)
+        results = lambda: {r["id"]: r["result"] for r in self.report()["gates"]}
+        self.assertEqual(results(), {"example": "NOT RUN", "physical": "PASS", "suite": "NOT RUN"})
+        self.carry(self.host, source)
+        self.carry(self.runner, source)
+        value = self.report()
+        self.assertTrue(value["ready"])
+        for row in (value["gates"][0], value["gates"][2]):
+            self.assertIn("carried from disk 1111111111111111 commit 333333333 (owner decision fixture", row["reason"])
+            self.assertIsNotNone(row["record"])
+        # Any record of the candidate, even a FAIL, wins over the carry.
+        self.record(self.host, "FAIL")
+        self.assertEqual(results()["example"], "FAIL")
+        self.assertFalse(self.report()["ready"])
+        self.record(self.host)
+        self.assertTrue(self.report()["ready"])
+
+    def test_carry_refusals_and_fail_closed_sources(self):
+        source = gates.identity("1" * 64, "2" * 64, "3" * 40)
+        for item in (self.manual, gate("image", "static image check"), gate("vm", "virtual machine import")):
+            with self.subTest(kind=item["kind"]), self.assertRaisesRegex(ValueError, "cannot be carried"):
+                self.carry(item, source)
+        with self.assertRaisesRegex(ValueError, "another identity"):
+            self.carry(self.host, {**source, "source_commit": self.hashes["source_commit"]})
+        with self.assertRaisesRegex(ValueError, "invalid approval"):
+            self.carry(self.host, source, approval=" ")
+        row = lambda data=None: self.report(data)["gates"][0]
+        self.carry(self.host, source)
+        self.assertEqual(row()["result"], "NOT RUN")   # the source identity has no record
+        self.assertIn("carried from", row()["reason"])
+        self.record(self.host, "FAIL", hashes=source)
+        self.assertEqual(row()["result"], "FAIL")      # the source verdict is kept
+        self.record(self.host, hashes=source)
+        self.assertEqual(row()["result"], "PASS")
+        # A changed gate definition leaves the carry (and the source record) stale.
+        changed = {**self.data, "gates": [gate(command="another command"), self.manual, self.runner]}
+        self.assertEqual(row(changed)["result"], "NOT RUN")
+        self.assertIn("stale", row(changed)["reason"])
+        # Carries never chain: source -> middle -> candidate needs a record of the middle.
+        middle = gates.identity("4" * 64, "5" * 64, "6" * 40)
+        other = gates.identity("7" * 64, "8" * 64, "9" * 40)
+        self.carry(self.host, middle, hashes=other)
+        self.carry(self.host, source, hashes=middle)
+        self.assertEqual(self.report(hashes=middle)["gates"][0]["result"], "PASS")
+        self.assertEqual(self.report(hashes=other)["gates"][0]["result"], "NOT RUN")
+        # An invalid carry blocks the report like an invalid record.
+        broken = self.carry(self.host, source, hashes=other)
+        item = gates.read_json(broken)
+        item["approval"] = ""
+        save(broken, item)
+        value = self.report()
+        self.assertFalse(value["ready"])
+        self.assertIn("invalid carry", value["errors"][0])
+        save(self.root / gates.INVENTORY, {"schema_version": 1, "gates": [gate(gates.HOST_SWEEP)]})
+        self.assertIn("1 invalid evidence record(s): invalid carry", gates.host_sweep_record(self.root, "c" * 40)[1])
+
+    def test_pending_case_counts_through_a_carried_host_sweep(self):
+        self.runner_record(self.pending_fixture())
+        parent = {**self.hashes, "source_commit": "d" * 40}
+        self.record(self.sweep, hashes=parent)
+        self.assertIn("host-sweep NOT RUN", self.runner_row()["reason"])
+        self.carry(self.sweep, parent)
+        self.assertEqual(self.runner_row()["result"], "PASS")
+        self.record(self.hardware)
+        self.assertTrue(self.report(self.pending_data)["ready"])
+        self.record(self.sweep, "FAIL", hashes=parent)   # a later parent verdict withdraws it
+        self.assertIn("pending, evidence not passed: host-sweep FAIL", self.runner_row()["reason"])
+
+    def test_host_sweep_record_follows_an_approved_carry(self):
+        data = self.sweep_inventory()
+        commit = self.hashes["source_commit"]
+        parent = {**self.hashes, "source_commit": "d" * 40}
+        swept = self.record(self.sweep, hashes=parent)
+        self.assertEqual(gates.host_sweep_record(self.root, commit),
+                         (None, "no host-sweep record of this commit and gate definition"))
+        moved = self.carry(self.sweep, parent)
+        found, reason = gates.host_sweep_record(self.root, commit)
+        self.assertIsNone(reason)
+        self.assertEqual((found["path"], found["source_commit"], found["carried_to"], found["carry"], found["approval"]),
+                         (str(swept), "d" * 40, commit, str(moved), "owner decision fixture"))
+        self.assertEqual(self.sweep_row(data)["result"], "PASS")
+        self.assertIsNone(gates.host_sweep_record(self.root, commit, carry=False)[0])
+        self.record(self.sweep, "FAIL", hashes=parent)
+        found, reason = gates.host_sweep_record(self.root, commit)
+        self.assertIsNone(found)
+        self.assertIn("carried host-sweep: the newest host-sweep record of this commit is FAIL", reason)
+        self.record(self.sweep, "FAIL")   # the candidate's own record wins
+        self.assertIn("of this commit is FAIL", gates.host_sweep_record(self.root, commit)[1])
+        self.assertNotIn("carried", gates.host_sweep_record(self.root, commit)[1])
+
+    def test_cli_carry(self):
+        save(self.root / gates.INVENTORY, {"schema_version": 1, "gates": [self.host]})
+        args = ["--disk-sha256", self.hashes["disk_sha256"], "--iso-sha256", self.hashes["iso_sha256"],
+                "--source-commit", self.hashes["source_commit"], "--gate", "example", "--by", "lead"]
+        source = ["--from-disk-sha256", "1" * 64, "--from-iso-sha256", "2" * 64, "--from-source-commit", "3" * 40]
+        with patch.object(gates, "ROOT", self.root), redirect_stdout(io.StringIO()), \
+                patch("sys.stderr", io.StringIO()) as errors:
+            self.assertEqual(gates.main(["carry", *args, *source]), 2)
+            self.assertIn("--approval", errors.getvalue())
+            self.assertEqual(gates.main(["carry", *args, *source, "--approval", "owner decision"]), 0)
+        self.assertEqual(len(list((self.root / gates.RECORDS).glob("*/" + gates.CARRY))), 1)
+
     def test_cli_record_and_report(self):
         save(self.root / gates.INVENTORY, {"schema_version": 1, "gates": [self.host]})
         args = ["--disk-sha256", self.hashes["disk_sha256"], "--iso-sha256", self.hashes["iso_sha256"],
@@ -521,9 +640,12 @@ class InventoryTests(unittest.TestCase):
         self.assertTrue({"f0-smoke", "f9-setup-install", "sec-users", "lan-t23", "f5-installers"} <= suites)
         # Owner decision 2026-12-19 (eb9fce4c7, docs/validation/fx-scstart.md "D1 superseded"): the StarCraft
         # CD install is not a 1.0 Beta gate. Owner decision 2026-12-23: 1.0.0-beta.1 is published on
-        # 25 December 2026 with the physical-machine gates optional. Every other gate stays required.
+        # 25 December 2026 with the physical-machine gates optional. Owner decision 2026-12-25: the f5
+        # calibration-bound gates (f5-titles, f5-installers, f5-play) are optional for 1.0.0-beta.1.
+        # Every other gate stays required.
         self.assertEqual({g["id"] for g in inventory if not g["required"]},
-                         {"acc-starcraft", "t23-standby-resume", "physical-early-bios", "physical-late-bios"})
+                         {"acc-starcraft", "t23-standby-resume", "physical-early-bios", "physical-late-bios",
+                          "f5-titles", "f5-installers", "f5-play"})
         for item in inventory:
             gates.definition(ROOT, item)
         cases, _ = gates.suite_definition(ROOT, "acc-t23")

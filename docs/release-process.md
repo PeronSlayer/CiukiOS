@@ -24,6 +24,19 @@ bind to the source commit; the other records bind to both disk and ISO
 SHA-256 values. Changing the gate or suite definition invalidates its old
 record. The lead records this evidence before publication.
 
+Carried evidence (owner decision 2026-12-25, 1.0.0-beta.1). A PASS of a QEMU
+suite or host suite gate may stand for a later release identity only through
+a carry record that names the owner's approval:
+`python3 scripts/release_gates.py carry --gate <id> --disk-sha256 … --iso-sha256 …
+--source-commit … --from-disk-sha256 … --from-iso-sha256 … --from-source-commit …
+--approval "<decision>" --by lead`. The report counts the carry only when the
+candidate has no record of that gate (any record of the candidate, even a FAIL,
+wins). The gate definition must be unchanged, and the source identity's own
+row must be PASS. The carried row names its source and approval. Carries never
+chain. Image checks, the CD VM gates and physical trials always run on the
+candidate. A carried host sweep also satisfies the runner's host-test
+prerequisite (`run.py` evidence `carried host-sweep record`).
+
 ## Research and implementation contract
 
 The release tool reads the existing `build_image.py` and `build_cd.py` schemas:
